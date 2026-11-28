@@ -2,7 +2,9 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
-## [0.4.0] - 2026-11-28
+## [0.4.1] - 2026-11-28
+
+0.4.0 was tagged but never released: its release build stopped at the third-party license check, because a dependency update had brought in a license (BSL-1.0) that was not on the list yet. 0.4.1 is the same code with that list updated, so this section covers everything since 0.3.1.
 
 This release adds a to-do list, rules and a Twin on each node, and an Inbox that is now the Web UI's home page. Highlights:
 
@@ -289,7 +291,7 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
-[0.4.0]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.0
+[0.4.1]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.1
 [0.3.1]: https://github.com/anycon-ai/anycon/releases/tag/v0.3.1
 [0.3.0]: https://github.com/anycon-ai/anycon/releases/tag/v0.3.0
 [0.2.0]: https://github.com/anycon-ai/anycon/releases/tag/v0.2.0

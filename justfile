@@ -84,6 +84,18 @@ lock-clean:
     open("bun.lock", "w").write(t)
     print("bun.lock: cleaned" if s != t else "bun.lock: already clean")
 
+# 第三方许可证：把发布时的三份清单（`anycon` 压缩包、hub 镜像、@anycon/protocol 的 wasm）用同样的命令各生成一遍，
+# 依赖带进来不在 packaging/about.toml 的 `accepted` 里的许可证时失败。要 cargo-about（cargo install cargo-about --locked --features cli）。
+licenses:
+    cargo fetch --locked
+    mkdir -p target/licenses
+    cargo about generate packaging/about.hbs -c packaging/about.toml -m crates/cli/Cargo.toml --frozen --fail \
+        -o target/licenses/anycon.txt
+    cargo about generate packaging/about.hbs -c packaging/about.toml -m crates/hub/Cargo.toml --frozen --fail \
+        --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu -o target/licenses/hub.txt
+    cargo about generate packaging/about.hbs -c packaging/about.toml -m crates/crypto/Cargo.toml --frozen --fail \
+        --features wasm --target wasm32-unknown-unknown -o target/licenses/wasm.txt
+
 lint:
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings

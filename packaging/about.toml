@@ -7,7 +7,8 @@
 # 所以先 `cargo fetch`（cargo-about 要读整个依赖图的 Cargo.toml）。`--target` 要一个一个写（`--target a --target b`）。
 #
 # 用在三处：`anycon` 的发布压缩包（.github/workflows/release.yml）、hub 镜像（docker/hub.Dockerfile 的 licenses 阶段）、
-# `@anycon/protocol` 的 wasm（packages/protocol/tools/prepack.sh）。
+# `@anycon/protocol` 的 wasm（packages/protocol/tools/prepack.sh）。`just licenses` 用同样的命令把三份各生成一遍，CI 的 `licenses` job
+# 每个 PR 都跑它。
 # 依赖引入了这里没有的许可证时 cargo-about 会报错退出：确认它允许以二进制形式分发后再加进 `accepted`。
 
 accepted = [

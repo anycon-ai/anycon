@@ -12,12 +12,12 @@ npm install @anycon/sdk
 ```ts
 import { pair, connect, policies } from '@anycon/sdk'
 
-const hub = 'https://hub.example.com'
+const hub = 'https://hub.anycon.ai'
 
 // Once: run `anycon pair` on the node to get a pairing code (16 characters by default; `--short`
 // gives 8, which is only suitable for a self-hosted hub). You can also pass the pairing link.
 await pair(hub, { code: '7K3P-Q2MX-W4NH-8CRD', name: 'ci-runner' })
-// await pair(hub, { code: 'https://hub.example.com/pair#code=7K3P-Q2MX-W4NH-8CRD', name: 'ci-runner' })
+// await pair(hub, { code: 'https://hub.anycon.ai/pair#code=7K3P-Q2MX-W4NH-8CRD', name: 'ci-runner' })
 
 const node = await connect(hub, { node: 'mac-mini' }) // `node` can be left out when only one node is paired
 const agents = await node.agents.list() // the valid model / thinking / permission-mode values come from here

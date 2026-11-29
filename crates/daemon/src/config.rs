@@ -1023,7 +1023,7 @@ pub fn default_config_toml(hub_url: Option<&str>, node_name: Option<&str>, works
     s.push_str("[hub]\n");
     match hub_url {
         Some(u) => s.push_str(&format!("url = {}\n", toml_str(u))),
-        None => s.push_str("# url = \"https://hub.example.com\"\n"),
+        None => s.push_str("# url = \"https://hub.anycon.ai\"\n"),
     }
     match node_name {
         Some(n) => s.push_str(&format!("name = {}\n", toml_str(n))),

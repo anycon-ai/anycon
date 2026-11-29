@@ -45,7 +45,7 @@ export const PAIR_ACK_TIMEOUT_MS = 30_000
 export interface PairOptions {
   /**
    * 在节点上 `anycon pair` 得到的短码：默认是 16 位 `XXXX-XXXX-XXXX-XXXX`，`anycon pair --short` 是 8 位 `XXXX-XXXX`，
-   * 大小写和连字符随意；也可以直接给配对链接（`https://hub.example.com/pair#code=XXXX-XXXX-XXXX-XXXX`）或 `#code=…`。
+   * 大小写和连字符随意；也可以直接给配对链接（`https://hub.anycon.ai/pair#code=XXXX-XXXX-XXXX-XXXX`）或 `#code=…`。
    */
   code: string
   /** 这台设备的显示名，节点上 `anycon devices` 里看到的就是它。 */

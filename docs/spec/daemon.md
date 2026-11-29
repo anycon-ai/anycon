@@ -43,7 +43,7 @@ launchd / systemd / 计划任务 ──► anycon daemon
 
 ```toml
 [hub]
-url = "https://hub.example.com"
+url = "https://hub.anycon.ai"
 name = "mac-mini"                     # 节点显示名，可在客户端改
 group = ""                            # 分组名，≤ 40 字符，缺省为空；名字相同的节点在客户端的清单里合并显示（§ 21.7）。热加载，可以远程改
 

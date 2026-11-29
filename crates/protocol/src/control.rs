@@ -22,7 +22,7 @@ pub enum DeviceKind {
 /// 设备自报信息。配对和每次 `auth` 都带。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ClientInfo {
-    /// 显示名，如 "mac-mini"、"Chrome · macOS · hub.example.com"。
+    /// 显示名，如 "mac-mini"、"Chrome · macOS · hub.anycon.ai"。
     pub name: String,
     pub kind: DeviceKind,
     /// 如 "macos-aarch64"、"linux-x86_64"、"browser"。

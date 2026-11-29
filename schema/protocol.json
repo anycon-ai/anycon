@@ -679,7 +679,7 @@
           "$ref": "#/definitions/DeviceKind"
         },
         "name": {
-          "description": "显示名，如 \"mac-mini\"、\"Chrome · macOS · hub.example.com\"。",
+          "description": "显示名，如 \"mac-mini\"、\"Chrome · macOS · hub.anycon.ai\"。",
           "type": "string"
         },
         "origin": {

@@ -1917,8 +1917,8 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 **决定**：
 
 1. **`multi` 不变**：预览域名和 `ANYCON_PUBLIC_URL` 同站时拒绝启动。
-2. **`single` 允许同站**：`hub.example.com` 可以配 `*.preview.example.com`、`*.hub.example.com` 或 `*.example.com`。不需要额外的开关，启动时打一条警告，写明多出来的风险。其余的检查（https、不能是公共后缀、不能是 IP）两种模式一样。
-3. **hub 自己的主机名优先于预览域名的匹配**：`*.example.com` 这种写法下 `hub.example.com` 也落在预览域名里，它照旧是主站。
+2. **`single` 允许同站**：`hub.your-domain.com` 可以配 `*.preview.your-domain.com`、`*.hub.your-domain.com` 或 `*.your-domain.com`。不需要额外的开关，启动时打一条警告，写明多出来的风险。其余的检查（https、不能是公共后缀、不能是 IP）两种模式一样。
+3. **hub 自己的主机名优先于预览域名的匹配**：`*.your-domain.com` 这种写法下 `hub.your-domain.com` 也落在预览域名里，它照旧是主站。
 4. **hub 的 cookie 带 `__Host-` 前缀**：session cookie 和 OAuth 的 state cookie 在带 `Secure` 时改名为 `__Host-anycon_session`、`__Host-anycon_oauth`（后者的 `Path` 因此从 `/auth/callback` 变成 `/`）。`ANYCON_PUBLIC_URL` 是 https 时 hub 只认带前缀的名字。不带 `Secure` 的场景（http：本机开发、局域网直连）用不了前缀，名字不变。两种模式都这样。
 5. **文档写明同站的风险和适用范围**（[spec/hub.md § 13.8](spec/hub.md#138-预览域名和-hub-同站只有-single)、[deploy.md § 4](deploy.md#4-反向代理)），并把 Public Suffix List 里的动态 DNS 子域（`*.myhub.duckdns.org` 一类，和任何别的域名都不同站）写成不想买域名时的做法。
 
@@ -1929,7 +1929,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 - 同站不等于同 origin：预览仍然读不到 Web UI 的 IndexedDB（Noise 私钥）、cookie 和 service worker，ADR-39「为什么要独立 origin」的理由不受影响。同站多出来的是 cookie 的写入范围、同站请求和较弱的进程隔离。
 - `__Host-` 前缀把 ADR-39 当初担心的那一条（覆盖 hub 的登录 cookie）在浏览器这一层挡住：只有 hub 自己的主机能种这个名字。它对没配预览的 hub 也有用——hub 常常放在一个还有别的站点的域名下。OAuth 的 state cookie 一起改，因为「攻击者种不下对应的 cookie」正是它防登录 CSRF 的前提。
 - https 时只认带前缀的名字、不留过渡期：过渡期里继续认旧名字，等于旧名字的 cookie 仍然能被同站的子域种出来当登录态用，前缀就白加了。代价是升级后浏览器里要重新登录一次；设备的配对不受影响（设备 token 在 IndexedDB 里，和 cookie 无关）。
-- hub 主机名优先：`*.example.com` 配一张 `*.example.com` 的证书就能同时盖住 hub 和预览，是只有一个域名时最省事的部署；不处理的话 hub 自己的请求会被当成「label 不合法」回 404。
+- hub 主机名优先：`*.your-domain.com` 配一张 `*.your-domain.com` 的证书就能同时盖住 hub 和预览，是只有一个域名时最省事的部署；不处理的话 hub 自己的请求会被当成「label 不合法」回 404。
 
 **否掉**：
 

@@ -1504,7 +1504,7 @@ export interface BrowseEntry {
 export interface ClientInfo {
   kind: DeviceKind;
   /**
-   * 显示名，如 "mac-mini"、"Chrome · macOS · hub.example.com"。
+   * 显示名，如 "mac-mini"、"Chrome · macOS · hub.anycon.ai"。
    */
   name: string;
   /**

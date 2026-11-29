@@ -463,7 +463,7 @@ impl std::fmt::Debug for Config {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("ANYCON_PUBLIC_URL is required (e.g. https://hub.example.com)")]
+    #[error("ANYCON_PUBLIC_URL is required (e.g. https://hub.your-domain.com)")]
     MissingPublicUrl,
     #[error("invalid {var}: {reason}")]
     Invalid { var: &'static str, reason: String },
@@ -1171,7 +1171,7 @@ pub fn check_preview_site(preview: &PreviewUrl, public_url: &Url, mode: Mode) ->
                 "the preview domain `{}` is in the same registrable domain (`{site}`) as ANYCON_PUBLIC_URL (`{}`). \
                  Pages under a sibling subdomain can set cookies for the whole domain and send same-site requests, \
                  and in multi mode anyone can sign up and run their own code in a preview, so the preview needs its \
-                 own domain (for example the hub at hub.example.com and previews at *.preview-example.net). \
+                 own domain (for example the hub at hub.your-domain.com and previews at *.preview-example.net). \
                  Sharing a domain is only allowed in single mode",
                 preview.domain,
                 public_url.host_str().unwrap_or_default()

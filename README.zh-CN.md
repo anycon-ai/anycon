@@ -58,7 +58,7 @@ hub 需要 Docker。`anycon`（daemon 和 CLI 是同一个二进制）支持 mac
 
 ```bash
 docker run -d --name anycon-hub -p 8900:8900 -v anycon-data:/data \
-  -e ANYCON_PUBLIC_URL=https://hub.example.com ghcr.io/anycon-ai/hub:latest
+  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:latest
 docker logs anycon-hub    # 首次启动会打印一次管理员 token
 ```
 
@@ -73,7 +73,8 @@ brew install anycon-ai/tap/anycon
 # 不用 Homebrew 的话（装到 ~/.local/bin）：
 curl -fsSL https://github.com/anycon-ai/anycon/releases/latest/download/install.sh | sh
 
-anycon init --hub https://hub.example.com --workspace ~/anycon --name mac-mini --yes
+# --hub：公共 hub，或第 1 步自建 hub 的 ANYCON_PUBLIC_URL
+anycon init --hub https://hub.anycon.ai --workspace ~/anycon --name mac-mini --yes
 anycon daemon             # 前台运行；或 `anycon service install` 注册为 launchd / systemd 服务
 anycon pair               # 另开一个终端：显示 16 位短码和配对链接（--qr 画二维码）
 ```
@@ -83,7 +84,8 @@ Windows 上在 PowerShell 里（装到 `%LOCALAPPDATA%\Programs\anycon\bin` 并�
 ```powershell
 irm https://github.com/anycon-ai/anycon/releases/latest/download/install.ps1 | iex
 
-anycon init --hub https://hub.example.com --workspace ~/anycon --name my-pc --yes
+# --hub：公共 hub，或第 1 步自建 hub 的 ANYCON_PUBLIC_URL
+anycon init --hub https://hub.anycon.ai --workspace ~/anycon --name my-pc --yes
 anycon service install    # 计划任务：登录时启动 daemon，没有控制台窗口
 anycon pair
 ```
@@ -99,7 +101,7 @@ anycon pair
 **CLI**：任何终端都能用。
 
 ```bash
-anycon connect https://hub.example.com --code 7K3P-Q2MX-4FWD-H8RT
+anycon connect https://hub.anycon.ai --code 7K3P-Q2MX-4FWD-H8RT
 anycon new --project my-app "跑一下测试，把失败的修了"
 ```
 
@@ -112,9 +114,9 @@ anycon new --project my-app "跑一下测试，把失败的修了"
 ```ts
 import { pair, connect } from '@anycon/sdk'
 
-await pair('https://hub.example.com', { code: '7K3P-Q2MX-4FWD-H8RT', name: 'ci-runner' }) // 一次性
+await pair('https://hub.anycon.ai', { code: '7K3P-Q2MX-4FWD-H8RT', name: 'ci-runner' }) // 一次性
 
-const node = await connect('https://hub.example.com', { node: 'mac-mini' })
+const node = await connect('https://hub.anycon.ai', { node: 'mac-mini' })
 const session = await node.sessions.create({ project: 'my-app', agent: 'claude-code' })
 for await (const ev of session.send('跑一下测试，把失败的修了')) {
   if (ev.type === 'text_delta') process.stdout.write(ev.text)

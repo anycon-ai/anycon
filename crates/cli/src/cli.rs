@@ -470,7 +470,7 @@ pub struct McpArgs {
 
 #[derive(Args, Debug)]
 pub struct InitArgs {
-    /// Hub URL, e.g. `https://hub.example.com`
+    /// Hub URL, e.g. `https://hub.anycon.ai`
     #[arg(long)]
     pub hub: Option<String>,
     /// Workspace root directory (default: ~/anycon)

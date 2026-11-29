@@ -110,12 +110,9 @@ pub async fn run(paths: &Paths, cfg: &Config, ctx: Option<&Ctx>) -> Vec<DoctorCh
 
     // 3. hub 可达
     match cfg.hub.url.as_deref().filter(|u| !u.is_empty()) {
-        None => out.push(check(
-            "hub",
-            false,
-            "hub.url is not set",
-            Some("anycon config set hub.url https://hub.example.com"),
-        )),
+        None => {
+            out.push(check("hub", false, "hub.url is not set", Some("anycon config set hub.url https://hub.anycon.ai")))
+        }
         Some(url) => {
             let health = format!("{}/healthz", url.trim_end_matches('/'));
             match crate::hub::http_get(&health, Duration::from_secs(5)).await {

@@ -58,7 +58,7 @@ You need Docker for the hub. The `anycon` binary (daemon and CLI in one) runs on
 
 ```bash
 docker run -d --name anycon-hub -p 8900:8900 -v anycon-data:/data \
-  -e ANYCON_PUBLIC_URL=https://hub.example.com ghcr.io/anycon-ai/hub:latest
+  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:latest
 docker logs anycon-hub    # prints a one-time admin token on first start
 ```
 
@@ -73,7 +73,8 @@ brew install anycon-ai/tap/anycon
 # or, without Homebrew (installs to ~/.local/bin):
 curl -fsSL https://github.com/anycon-ai/anycon/releases/latest/download/install.sh | sh
 
-anycon init --hub https://hub.example.com --workspace ~/anycon --name mac-mini --yes
+# --hub: the public hub, or your own hub's ANYCON_PUBLIC_URL from step 1
+anycon init --hub https://hub.anycon.ai --workspace ~/anycon --name mac-mini --yes
 anycon daemon             # foreground; or `anycon service install` for launchd / systemd
 anycon pair               # in another terminal: prints a 16-character code and a pairing link (--qr for a QR code)
 ```
@@ -83,7 +84,8 @@ On Windows, in PowerShell (installs to `%LOCALAPPDATA%\Programs\anycon\bin` and 
 ```powershell
 irm https://github.com/anycon-ai/anycon/releases/latest/download/install.ps1 | iex
 
-anycon init --hub https://hub.example.com --workspace ~/anycon --name my-pc --yes
+# --hub: the public hub, or your own hub's ANYCON_PUBLIC_URL from step 1
+anycon init --hub https://hub.anycon.ai --workspace ~/anycon --name my-pc --yes
 anycon service install    # a scheduled task that starts the daemon at logon, without a console window
 anycon pair
 ```
@@ -99,7 +101,7 @@ Prebuilt binaries are also attached to each [GitHub release](https://github.com/
 **CLI.** Use it from any terminal:
 
 ```bash
-anycon connect https://hub.example.com --code 7K3P-Q2MX-4FWD-H8RT
+anycon connect https://hub.anycon.ai --code 7K3P-Q2MX-4FWD-H8RT
 anycon new --project my-app "run the tests and fix whatever fails"
 ```
 
@@ -112,9 +114,9 @@ Output streams live, and you answer permission requests right in the terminal.
 ```ts
 import { pair, connect } from '@anycon/sdk'
 
-await pair('https://hub.example.com', { code: '7K3P-Q2MX-4FWD-H8RT', name: 'ci-runner' }) // once
+await pair('https://hub.anycon.ai', { code: '7K3P-Q2MX-4FWD-H8RT', name: 'ci-runner' }) // once
 
-const node = await connect('https://hub.example.com', { node: 'mac-mini' })
+const node = await connect('https://hub.anycon.ai', { node: 'mac-mini' })
 const session = await node.sessions.create({ project: 'my-app', agent: 'claude-code' })
 for await (const ev of session.send('run the tests and fix whatever fails')) {
   if (ev.type === 'text_delta') process.stdout.write(ev.text)

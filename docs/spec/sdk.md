@@ -18,9 +18,9 @@ SDK 是设备。首次使用要配对一次，之后密钥和 device token 存�
 
 ```python
 # 一次性：在 Mac mini 上 `anycon pair` 拿到短码
-await anycon.pair("https://hub.example.com", code="7K3P-Q2MX", name="ci-runner")
+await anycon.pair("https://hub.anycon.ai", code="7K3P-Q2MX", name="ci-runner")
 # 之后
-async with anycon.connect("https://hub.example.com", node="mac-mini") as node: ...
+async with anycon.connect("https://hub.anycon.ai", node="mac-mini") as node: ...
 ```
 
 - 存储位置：`~/.anycon/sdk/<hub-host>/<profile>/`，`profile` 默认 `default`，环境变量 `ANYCON_PROFILE` 可切（`profile` 只允许 `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` 且不含 `..`，不合法就抛 `invalid_profile`，不改写；`ANYCON_PROFILE` / `ANYCON_HOME` 为空串都当作未设置）。CI 里可以用 `ANYCON_DEVICE_KEY` / `ANYCON_DEVICE_TOKEN` 环境变量直接注入，不落盘
@@ -189,7 +189,7 @@ async def my_bot(session: anycon.AgentSession, prompt: str):
         yield anycon.ToolResult(output="…")
     yield anycon.Done(usage={"input_tokens": 10, "output_tokens": 20})
 
-anycon.serve(hub="https://hub.example.com", name="twin-host", workspace="~/twins")
+anycon.serve(hub="https://hub.anycon.ai", name="twin-host", workspace="~/twins")
 ```
 
 - `serve()` 首次运行打印短码（和 `anycon pair` 一样），之后用存下来的密钥

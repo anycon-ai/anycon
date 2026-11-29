@@ -3,8 +3,8 @@
  *
  * ```ts
  * import { pair, connect } from '@anycon/sdk'
- * await pair('https://hub.example.com', { code: '7K3P-Q2MX-W4NH-8CRD', name: 'ci-runner' })   // 一次性（默认 16 位短码，`--short` 是 8 位，或 #code= 链接）
- * const node = await connect('https://hub.example.com', { node: 'mac-mini' })
+ * await pair('https://hub.anycon.ai', { code: '7K3P-Q2MX-W4NH-8CRD', name: 'ci-runner' })   // 一次性（默认 16 位短码，`--short` 是 8 位，或 #code= 链接）
+ * const node = await connect('https://hub.anycon.ai', { node: 'mac-mini' })
  * const session = await node.sessions.create({ agent: 'claude-code', project: 'app' })
  * for await (const ev of session.send('跑一下测试')) {
  *   if (ev.type === 'text_delta') process.stdout.write(ev.text)

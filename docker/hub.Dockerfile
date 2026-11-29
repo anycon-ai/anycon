@@ -31,7 +31,7 @@
 #
 # 运行：
 #   docker run -d --name anycon-hub -p 127.0.0.1:8900:8900 \
-#     -v anycon-data:/data -e ANYCON_PUBLIC_URL=https://hub.example.com anycon-hub:dev
+#     -v anycon-data:/data -e ANYCON_PUBLIC_URL=https://hub.your-domain.com anycon-hub:dev
 #
 # 数据卷 /data 由 uid 65532（nonroot）写入。用命名卷即可开箱即用；
 # 用宿主机目录（bind mount）时要先 `chown -R 65532:65532 <dir>`。

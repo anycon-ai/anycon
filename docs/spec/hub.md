@@ -246,7 +246,7 @@ device
   id            随机 128 bit，对外的 DeviceId
   account_id
   kind          daemon | web | cli | sdk | twin
-  name          客户端提供，可改。Web 默认 "Chrome · macOS · hub.example.com"
+  name          客户端提供，可改。Web 默认 "Chrome · macOS · hub.anycon.ai"
   platform      客户端自报：os、arch、客户端版本
   origin        仅 web：该浏览器访问 hub 的 origin（区分局域网/公网两份）
   token_hash    当前 device token 的 blake2 哈希
@@ -473,7 +473,7 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `ANYCON_PREVIEW_URL` | （空 = 关闭预览） | 预览 origin 的模板：`https://*.<预览域名>[:端口]`，`*` 只能是最左边的一整段，代表 label。必须是 https；唯一的例外是本机开发和测试：主机是 `localhost` 或以 `.localhost` 结尾时可以是 http（如 `http://*.preview.localhost:8900`）。**`multi` 里预览域名不能和 `ANYCON_PUBLIC_URL` 的主机在同一个可注册域名下**（按 Public Suffix List 算 eTLD+1，`localhost` 一类除外），否则启动报错：同站的子域能往父域写 cookie、发同站请求，而 `multi` 是开放注册。**`single` 允许同站**（`hub.example.com` 配 `*.preview.example.com`、`*.hub.example.com` 或 `*.example.com`），启动时打一条警告，风险和适用范围见 § 13.8。两种模式都拒绝：域名本身就是公共后缀（`*.com`、`*.co.uk`）、带用户名密码、端口 0、主机是 IP。Public Suffix List 里的动态 DNS 后缀（`duckdns.org`、`dedyn.io` 一类）下每个子域各算一个可注册域名，所以 `*.myhub.duckdns.org` 和任何别的域名都不同站。二级泛域名（`*.preview.example.net`）可以，但 Cloudflare 的免费证书不覆盖它（[deploy.md](../deploy.md)）。公共 hub 是 `https://*.aiplace.app` |
+| `ANYCON_PREVIEW_URL` | （空 = 关闭预览） | 预览 origin 的模板：`https://*.<预览域名>[:端口]`，`*` 只能是最左边的一整段，代表 label。必须是 https；唯一的例外是本机开发和测试：主机是 `localhost` 或以 `.localhost` 结尾时可以是 http（如 `http://*.preview.localhost:8900`）。**`multi` 里预览域名不能和 `ANYCON_PUBLIC_URL` 的主机在同一个可注册域名下**（按 Public Suffix List 算 eTLD+1，`localhost` 一类除外），否则启动报错：同站的子域能往父域写 cookie、发同站请求，而 `multi` 是开放注册。**`single` 允许同站**（`hub.your-domain.com` 配 `*.preview.your-domain.com`、`*.hub.your-domain.com` 或 `*.your-domain.com`），启动时打一条警告，风险和适用范围见 § 13.8。两种模式都拒绝：域名本身就是公共后缀（`*.com`、`*.co.uk`）、带用户名密码、端口 0、主机是 IP。Public Suffix List 里的动态 DNS 后缀（`duckdns.org`、`dedyn.io` 一类）下每个子域各算一个可注册域名，所以 `*.myhub.duckdns.org` 和任何别的域名都不同站。二级泛域名（`*.preview.example.net`）可以，但 Cloudflare 的免费证书不覆盖它（[deploy.md](../deploy.md)）。公共 hub 是 `https://*.aiplace.app` |
 | `ANYCON_PREVIEW_BYTES_PER_MIN` | `536870912`（512 MiB），最小 `205824` | 每个账号预览流量（两个方向合计）每分钟的字节预算，令牌桶（§ 13.5） |
 | `ANYCON_PREVIEW_MAX_CONNECTIONS` | `16` | 每个账号同时在线的预览连接数上限 |
 
@@ -481,7 +481,7 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 
 ### 13.2 预览域名上的 HTTP
 
-`Host`（经受信反代时取原始 `Host`，不看 `X-Forwarded-Host`；HTTP/2 取 authority）匹配 `<label>.<预览域名>[:端口]` 的请求走这里，其余照旧走 § 2。匹配不区分大小写，忽略末尾的点；配置里没写端口时端口可写可不写（写也只能是默认端口），写了端口就必须一致。预览域名本身（没有 label 的那一层）不算，照旧走主站；`ANYCON_PUBLIC_URL` 的主机名也不算，哪怕它落在预览域名下（`single` 里 hub 在 `hub.example.com`、预览在 `*.example.com`），只比主机名、不看端口。label 必须是 26 位小写 base32（`[a-z2-7]{26}`），不是的 → `404`（纯文本）。预览域名上**没有** Web UI、`/api`、`/auth`；Web UI 的 origin 上也**取不到**预览的任何文件——两份前端分开构建（`web/dist`、`web/dist-preview`）、分开嵌入。否则 Web UI 的 origin 上可能被注册一个隧道到别人节点的 service worker，读走 IndexedDB 里的私钥。
+`Host`（经受信反代时取原始 `Host`，不看 `X-Forwarded-Host`；HTTP/2 取 authority）匹配 `<label>.<预览域名>[:端口]` 的请求走这里，其余照旧走 § 2。匹配不区分大小写，忽略末尾的点；配置里没写端口时端口可写可不写（写也只能是默认端口），写了端口就必须一致。预览域名本身（没有 label 的那一层）不算，照旧走主站；`ANYCON_PUBLIC_URL` 的主机名也不算，哪怕它落在预览域名下（`single` 里 hub 在 `hub.your-domain.com`、预览在 `*.your-domain.com`），只比主机名、不看端口。label 必须是 26 位小写 base32（`[a-z2-7]{26}`），不是的 → `404`（纯文本）。预览域名上**没有** Web UI、`/api`、`/auth`；Web UI 的 origin 上也**取不到**预览的任何文件——两份前端分开构建（`web/dist`、`web/dist-preview`）、分开嵌入。否则 Web UI 的 origin 上可能被注册一个隧道到别人节点的 service worker，读走 IndexedDB 里的私钥。
 
 | 路径 | 说明 |
 |---|---|

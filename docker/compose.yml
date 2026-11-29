@@ -28,7 +28,7 @@ services:
       - "127.0.0.1:8900:8900"
     environment:
       # 必填：公网地址（邀请链接、Origin 校验、cookie 属性用它；配对链接不用——那是 daemon 按自己配置的 hub.url 生成的）。
-      ANYCON_PUBLIC_URL: https://hub.example.com
+      ANYCON_PUBLIC_URL: https://hub.your-domain.com
       # 可选：固定管理员登录 token（不设则首次启动生成并写入 /data/admin-token）。
       # ANYCON_ADMIN_TOKEN: change-me-to-a-long-random-string
       # 反向代理的来源网段（决定是否信任 X-Forwarded-For / X-Forwarded-Proto；限速靠真实 IP，IPv6 按 /64 计）。

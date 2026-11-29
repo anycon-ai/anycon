@@ -9,10 +9,10 @@ Node ≥ 20 与浏览器同构（Node 用 `ws`，浏览器用原生 WebSocket）
 import { pair, connect, policies } from '@anycon/sdk'
 
 // 一次性：在节点上 `anycon pair` 拿到短码（默认 16 位；`--short` 是 8 位，只适合自建 hub）；也可以直接给配对链接
-await pair('https://hub.example.com', { code: '7K3P-Q2MX-W4NH-8CRD', name: 'ci-runner' })
-// await pair(hub, { code: 'https://hub.example.com/pair#code=7K3P-Q2MX-W4NH-8CRD', name: 'ci-runner' })
+await pair('https://hub.anycon.ai', { code: '7K3P-Q2MX-W4NH-8CRD', name: 'ci-runner' })
+// await pair(hub, { code: 'https://hub.anycon.ai/pair#code=7K3P-Q2MX-W4NH-8CRD', name: 'ci-runner' })
 
-const node = await connect('https://hub.example.com', { node: 'mac-mini' })   // 只配对了一个节点时可省略
+const node = await connect('https://hub.anycon.ai', { node: 'mac-mini' })   // 只配对了一个节点时可省略
 const agents = await node.agents.list()                       // 模型 / 思考 / 权限模式的取值来自这里
 const session = await node.sessions.create({
   project: 'app', agent: 'claude-code',

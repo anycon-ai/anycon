@@ -13,7 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// `anycon-hub help` 里的环境变量说明（只列和部署安全相关的几个，全部变量见 docs/deploy.md）。
 const ENV_HELP: &str = "ENVIRONMENT (the ones that matter for a safe deployment):
-  ANYCON_PUBLIC_URL        required. Public http(s) origin without a path, e.g. https://hub.example.com.
+  ANYCON_PUBLIC_URL        required. Public http(s) origin without a path, e.g. https://hub.your-domain.com.
                            When it is https the session cookie is always `Secure`.
   ANYCON_TRUSTED_PROXIES   comma-separated CIDRs/IPs of reverse proxies whose X-Forwarded-For and
                            X-Forwarded-Proto are believed. Default: 172.16.0.0/12 (the Docker default

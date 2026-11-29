@@ -33,7 +33,7 @@ docker run -d --name anycon-hub \
   --restart unless-stopped \
   -p 127.0.0.1:8900:8900 \
   -v ./anycon-data:/data \
-  -e ANYCON_PUBLIC_URL=https://hub.example.com \
+  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com \
   ghcr.io/anycon-ai/hub:latest
 ```
 
@@ -44,7 +44,7 @@ anycon-hub 0.1.0 listening on 0.0.0.0:8900
 mode: single
 first run — admin token (also saved to /data/admin-token):
   7f3a9c…
-open https://hub.example.com and paste it to log in
+open https://hub.your-domain.com and paste it to log in
 ```
 
 打开 hub 地址，粘贴 token 登录，之后这个浏览器不用再粘。不想用自动生成的 token 可以设 `ANYCON_ADMIN_TOKEN`；token 丢了的时候，改它重启就是恢复出口。注册默认关闭，之后加人用管理员生成的邀请链接。除了 token，配了 SMTP 还能用邮箱验证码登录（先用 token 登录，在「账号设置」里绑定邮箱），配了 OAuth 应用还能用 GitHub、Google 登录（§ 3.1）；passkey 还没实现。
@@ -80,7 +80,7 @@ hub 跑在家里、家里走局域网 IP 的部署方式见 § 4「家里跑 hub
 | `ANYCON_SMTP_URL` | （空 = 不发邮件） | 邮箱验证码登录和邮件通知（[ADR-37](decisions.md#adr-37-web-push邮箱验证码登录和邮件通知)）。`smtps://user:pass@smtp.example.com:465`（隐式 TLS）或 `smtp://user:pass@smtp.example.com:587`（STARTTLS，必须成功）；用户名密码里的特殊字符要百分号编码（`@` → `%40`）。`smtp+plain://host:25` 不加密，只允许本机和内网：`localhost`、`*.localhost`、回环 / 私有（RFC 1918）/ 链路本地 / `100.64.0.0/10`、IPv6 的 `::1` / `fc00::/7` / `fe80::/10`，写主机名也行（docker compose 里可以直接写服务名，`smtp+plain://mailpit:1025`）：hub 每次发信前自己解析它，解析出的地址必须**全部**是本机 / 内网，然后直接连这个 IP（不会被 DNS 搜索域或改解析骗到公网）。IP 字面量不在这些范围、或主机名解析出公网地址：IP 字面量启动就报错，主机名在发信时失败并记 warn（错误信息不带 URL，它含密码）——所以写错成公网主机名时，启动不会报错，要看第一封信的日志。配了它，登录页才出现「邮箱」，账号设置里才能绑定邮箱 |
 | `ANYCON_EMAIL_FROM` | （配了 SMTP 就必填） | 发件人，`Anycon <noreply@example.com>` 或裸地址。要是 SMTP 服务商允许的发件地址 |
 | `ANYCON_VAPID_SUBJECT` | `ANYCON_PUBLIC_URL`（https 时），否则 `mailto:` + 发件人，再没有就 `mailto:noreply@<PUBLIC_URL 的主机名>` | Web Push 的 VAPID `sub`：推送服务出问题时联系你的方式，`mailto:you@example.com` 或 https 地址。VAPID 密钥本身首次启动自动生成，存 `<DATA_DIR>/vapid.json`，**备份 `/data` 时一起备份**（丢了所有浏览器要重新开启推送） |
-| `ANYCON_PREVIEW_URL` | （空 = 关闭预览） | dev server 预览的 origin 模板（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)），如 `https://*.preview-example.net`：`*` 是最左边的一整段，代表每个预览的 label。要一条泛域名解析和一张泛域名证书，见 § 4「dev server 预览」。**`multi` 里预览域名必须和 `ANYCON_PUBLIC_URL` 不在同一个可注册域名下**（`hub.example.com` 配 `*.preview.example.com` 会启动报错）；`single` 允许同站，启动时打一条警告（[ADR-66](decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀)）。只有本机开发可以用 http：`http://*.preview.localhost:8900` |
+| `ANYCON_PREVIEW_URL` | （空 = 关闭预览） | dev server 预览的 origin 模板（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)），如 `https://*.preview-example.net`：`*` 是最左边的一整段，代表每个预览的 label。要一条泛域名解析和一张泛域名证书，见 § 4「dev server 预览」。**`multi` 里预览域名必须和 `ANYCON_PUBLIC_URL` 不在同一个可注册域名下**（`hub.your-domain.com` 配 `*.preview.your-domain.com` 会启动报错）；`single` 允许同站，启动时打一条警告（[ADR-66](decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀)）。只有本机开发可以用 http：`http://*.preview.localhost:8900` |
 | `ANYCON_PREVIEW_BYTES_PER_MIN` | `536870912`（512 MiB），最小 `205824` | 每个账号预览流量（两个方向合计）每分钟的预算。超了只暂停预览，不影响会话 |
 | `ANYCON_PREVIEW_MAX_CONNECTIONS` | `16` | 每个账号同时在线的预览连接数（一个预览域名的所有标签页共用一条） |
 | `ANYCON_TERMS_URL` / `ANYCON_PRIVACY_URL` | （空 = 不显示） | 服务条款、隐私政策的地址，两种模式都能用。配了的那个经 `/api/config` 的 `terms_url` / `privacy_url` 下发：登录页最下面显示「继续即表示你同意服务条款，并已阅读隐私政策」并链接过去（只配一个就只提那一个，新标签页打开），`anycon connect` 用邮箱验证码登录前也打印同一句话——这两处是账号被创建的地方（`multi` 的开放注册）。必须是 https：链接显示在登录页上，http 的地址在路上可以被换掉；只有 `localhost`、`*.localhost` 和本机 / 内网 IP 可以用 http（本机开发）。不能带用户名密码。不合法启动报错。开放注册的 hub（§ 9）应该配上；只给自己和邀请的人用的 hub 一般不需要 |
@@ -144,7 +144,7 @@ ANYCON_DATABASE_URL=postgres://anycon:密码@db.example.com:5432/anycon
 ### Caddy
 
 ```
-hub.example.com {
+hub.your-domain.com {
     reverse_proxy 127.0.0.1:8900
 }
 ```
@@ -156,7 +156,7 @@ Caddy 自动处理 TLS 和 WebSocket。
 ```nginx
 server {
     listen 443 ssl http2;
-    server_name hub.example.com;
+    server_name hub.your-domain.com;
     # ssl_certificate …
 
     location / {
@@ -177,7 +177,7 @@ server {
 ```yaml
 labels:
   - traefik.enable=true
-  - traefik.http.routers.anycon.rule=Host(`hub.example.com`)
+  - traefik.http.routers.anycon.rule=Host(`hub.your-domain.com`)
   - traefik.http.routers.anycon.tls.certresolver=letsencrypt
   - traefik.http.services.anycon.loadbalancer.server.port=8900
 ```
@@ -189,7 +189,7 @@ hub 也可以放在家里，不一定要 VPS：
 ```yaml
 # cloudflared config
 ingress:
-  - hostname: hub.example.com
+  - hostname: hub.your-domain.com
     service: http://localhost:8900
   - service: http_status:404
 ```
@@ -198,7 +198,7 @@ Cloudflare 免费版支持 WebSocket。注意 Cloudflare 会终止 TLS 并看到
 
 ### 家里跑 hub：局域网 + 公网
 
-hub 和 daemon 跑在同一台 Mac mini 上是常见配置：家里用 `http://192.168.1.10:8900` 直连，出门经 Cloudflare Tunnel 或端口转发走 `https://hub.example.com`。
+hub 和 daemon 跑在同一台 Mac mini 上是常见配置：家里用 `http://192.168.1.10:8900` 直连，出门经 Cloudflare Tunnel 或端口转发走 `https://hub.your-domain.com`。
 
 - `ANYCON_PUBLIC_URL` 填公网域名。局域网 IP 不用配置，hub 对私有网段和 localhost 的 http 请求自动放行
 - 局域网上用 token（`single`）或邮箱验证码登录。GitHub、Google（以及将来的 passkey）只在公网域名可用
@@ -218,11 +218,11 @@ hub 和 daemon 跑在同一台 Mac mini 上是常见配置：家里用 `http://1
 
 预览域名有三种选法：
 
-| 选法 | 例子（hub 在 `hub.example.com`） | 适用 | 说明 |
+| 选法 | 例子（hub 在 `hub.your-domain.com`） | 适用 | 说明 |
 |---|---|---|---|
 | 另一个域名 | `*.preview-example.net` | 两种模式；`multi` 只能用这种或下一种 | 隔离最完整。公共 hub 用 `aiplace.app` |
 | 动态 DNS 的免费子域 | `*.myhub.dedyn.io` | 两种模式 | 不用买域名，隔离和「另一个域名」一样。见下面的教程 |
-| hub 域名下的子域 | `*.preview.example.com`、`*.hub.example.com`、`*.example.com` | **只有 `single`** | 不用别的域名，但预览和 hub 同站，有额外的风险。见下面「同一个域名」 |
+| hub 域名下的子域 | `*.preview.example.com`、`*.hub.your-domain.com`、`*.example.com` | **只有 `single`** | 不用别的域名，但预览和 hub 同站，有额外的风险。见下面「同一个域名」 |
 
 **为什么 `multi` 不能同站**：预览里跑的是 agent 写的代码。同站的子域能往整个域名写 cookie、发同站请求，而 `multi` 是开放注册，任何人都能让别人的浏览器打开一个跑着自己代码的预览。`multi` 的 hub 配了同站的预览域名会拒绝启动。
 
@@ -255,8 +255,8 @@ hub 和 daemon 跑在同一台 Mac mini 上是常见配置：家里用 `http://1
 
 `single` 的 hub 上账号都是你自己建的或邀请的，所以允许把预览放在 hub 的域名下（[ADR-66](decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀)），三种写法都行：
 
-- `ANYCON_PREVIEW_URL=https://*.example.com`：hub 在 `hub.example.com` 时，一条 `*.example.com` 的解析和一张 `*.example.com` 的证书同时盖住 hub 和预览，最省事。hub 自己的主机名照旧是主站；这个域名下显式建了记录的其他子域不受泛域名解析影响。域名在 Cloudflare 上时，免费证书正好覆盖这一级
-- `https://*.preview.example.com` 或 `https://*.hub.example.com`：预览单独占一段，要一张对应的二级泛域名证书
+- `ANYCON_PREVIEW_URL=https://*.example.com`：hub 在 `hub.your-domain.com` 时，一条 `*.example.com` 的解析和一张 `*.example.com` 的证书同时盖住 hub 和预览，最省事。hub 自己的主机名照旧是主站；这个域名下显式建了记录的其他子域不受泛域名解析影响。域名在 Cloudflare 上时，免费证书正好覆盖这一级
+- `https://*.preview.example.com` 或 `https://*.hub.your-domain.com`：预览单独占一段，要一张对应的二级泛域名证书
 
 hub 启动时会打一条警告，这是正常的。**决定这么部署之前要知道**：预览仍然是另一个 origin，读不到 Web UI 里的密钥和会话；但它和 hub、和这个域名下的所有站点同站，预览页里的代码（agent 写的代码和它的依赖）因此多出几样能力：
 
@@ -323,7 +323,7 @@ services:
     image: ghcr.io/anycon-ai/hub:latest
     restart: unless-stopped
     environment:
-      ANYCON_PUBLIC_URL: https://hub.example.com
+      ANYCON_PUBLIC_URL: https://hub.your-domain.com
     volumes:
       - ./anycon-data:/data
 
@@ -471,7 +471,7 @@ cargo install --path crates/cli --locked; cargo install --path crates/windows-la
 预构建的二进制覆盖 macOS arm64 / x64、Linux x64 / arm64（glibc 2.35 及以上，Ubuntu 22.04、Debian 12 及更新）和 Windows x64（Windows 10 1809 / Server 2019 及以上；Windows on Arm 用 x64 版）；其它平台（musl、更老的 glibc）从源码构建。安装脚本校验 sha256、装到 `~/.local/bin`，不用 sudo；环境变量加在 `sh` 前面：`… | ANYCON_VERSION=0.1.0 sh` 装指定版本，`ANYCON_INSTALL_DIR` 改安装目录。Windows 的 `install.ps1` 同样校验 sha256，装到 `%LOCALAPPDATA%\Programs\anycon\bin` 并加进用户 PATH，不需要管理员权限，同名的环境变量先在 PowerShell 里设好（`$env:ANYCON_VERSION = '0.1.0'`）。每个 [GitHub Release](https://github.com/anycon-ai/anycon/releases) 附带各平台的压缩包、`SHA256SUMS` 和构建来源证明（`gh attestation verify <文件> --repo anycon-ai/anycon`），压缩包里有 `THIRD-PARTY-LICENSES.txt`。
 
 ```bash
-anycon init --hub https://hub.example.com --workspace ~/anycon
+anycon init --hub https://hub.anycon.ai --workspace ~/anycon   # 公共 hub；自建 hub 填它的 ANYCON_PUBLIC_URL
 anycon service install                   # launchd (macOS) / systemd user (Linux) / 计划任务 (Windows)
 anycon pair
 anycon doctor                            # 检查网络、agent CLI 是否安装、权限
@@ -529,7 +529,7 @@ docker run -d --name anycon-hub \
   --restart unless-stopped \
   -p 127.0.0.1:8900:8900 \
   -v ./anycon-data:/data \
-  -e ANYCON_PUBLIC_URL=https://hub.example.com \
+  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com \
   -e ANYCON_MODE=multi \
   -e ANYCON_ADMIN_EMAILS=you@example.com \
   -e ANYCON_SMTP_URL=smtps://user:pass@smtp.example.com:465 \

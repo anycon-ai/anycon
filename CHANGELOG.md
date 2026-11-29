@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [0.4.3] - 2026-11-29
+
+### Changed
+
+- Web UI: the first message of a new session shows up as soon as you press Send. Before, the input cleared and nothing appeared until the node answered `session.create` and the session page had loaded its history, which takes several round trips through the hub. Now the message shows as "Sending" above the input while the session is created, and the session page shows it as "Sent" right away instead of the loading skeleton; it is replaced by the copy from the event stream once the history arrives. If creating fails, the bubble goes away and the text and attachments go back into the input, as before.
+- Examples and hints that need a hub address now use the public hub, `https://hub.anycon.ai`, instead of `hub.example.com`: `anycon init` / `connect --hub` help, the `hub.url` line of the config template, the `anycon doctor` hint, the SDK's pair / connect examples and the Homebrew caveats. Settings that name a self-hosted hub's own address (`ANYCON_PUBLIC_URL`, the hub's own error and help text, compose files) use `hub.your-domain.com`.
+
 ## [0.4.2] - 2026-11-29
 
 ### Upgrading
@@ -126,7 +133,6 @@ This release adds a to-do list, rules and a Twin on each node, and an Inbox that
 
 ### Changed
 
-- Web UI: the first message of a new session shows up as soon as you press Send. Before, the input cleared and nothing appeared until the node answered `session.create` and the session page had loaded its history, which takes several round trips through the hub. Now the message shows as "Sending" above the input while the session is created, and the session page shows it as "Sent" right away instead of the loading skeleton; it is replaced by the copy from the event stream once the history arrives. If creating fails, the bubble goes away and the text and attachments go back into the input, as before.
 - The agent start timeout is now set per agent and defaults to 2 minutes instead of a fixed 60 seconds ([ADR-64](docs/decisions.md#adr-64-agent-启动超时按-agent-配置缺省-2-分钟), [spec](docs/spec/daemon.md#71-状态)). It covers the time from sending a message to the agent's first output, which for Claude Code includes the model reading the whole conversation, so a long conversation could time out on every message while a new session with the same agent worked. Set it with `agents.<id>.start_timeout` (`agents.acp.<id>.start_timeout` for ACP agents; 10s to 1h, hot-reloaded, applies to turns already starting). The remote config whitelist now has per-agent keys: `node.get_config` lists `agents.<id>.start_timeout` once for every agent in the config, with the value in effect (`2m` when the file doesn't set it), and `node.set_config` changes it with the same checks and `config.changed` audit as the other keys; no protocol change. The other `agents.*` keys (`command`, `env`, `enabled`, `default_*`) still can't be changed remotely. In the Web UI each agent card under node settings > Agents has an "Agent settings" block, saved apart from the new-session defaults; Limits no longer shows `agents.*` keys, and older daemons list none, so the block is hidden. The `agent_start_timeout` error message now names the actual wait, for example `agent did not respond within 2 minutes`.
 - CLI: an error that has no specific code is printed as `error: <message>` instead of `error: error: <message>`.
 - Hub: a device that stays connected has its last-seen time refreshed every 10 minutes (previously only when it connected and disconnected), so a "last seen within 15 minutes" filter roughly means "online now". With it the hub now stores the network prefix of the IP address each device last connected from (`devices.last_ip_prefix`: IPv4 /24, IPv6 /48, the same format as browser sessions and the audit log; never the full address). Only the latest value is kept. It is not returned by any API and not logged; it stays with the device record (revoked devices keep the value they had) and is deleted with the account. Database: migration `0005_device_ip_prefix.sql`.
@@ -307,6 +313,7 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
+[0.4.3]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.3
 [0.4.2]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.2
 [0.4.1]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.1
 [0.3.1]: https://github.com/anycon-ai/anycon/releases/tag/v0.3.1

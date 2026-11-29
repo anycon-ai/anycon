@@ -14,7 +14,8 @@ import { useBranches } from '@/features/worktree/useBranches'
 import { resolveDefaultsDetailed, selectionKey, toSessionSettings, type DefaultsResolution, type Selection } from '@/features/settings/resolve'
 import { isDangerousModeRejection } from '@/lib/errors'
 import { useNodeParam } from '@/lib/nav'
-import { useDrafts } from '@/stores/drafts'
+import { PendingBubble } from '@/features/session/ui/Messages'
+import { useDrafts, type PendingMessage } from '@/stores/drafts'
 import { useNewProject } from '@/stores/newProject'
 import { readyAgents, useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
@@ -54,6 +55,8 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
   const initial: Selection | null = resolved?.selection ?? null
   const [selection, setSelection] = useState<Selection | null>(initial)
   const [busy, setBusy] = useState(false)
+  // 正在建会话时，刚发出的第一条消息先以「发送中」气泡显示在输入框上方（输入框已经清空），建好之后跳到会话页
+  const [creating, setCreating] = useState<PendingMessage | null>(null)
   useEffect(() => setSelection(initial), [initial])
 
   // 工作位置（ADR-34）：节点支持 worktree 且项目是 git 仓库时多一行。仓库根目录 + 至少一个提交（`worktree_ready`）才能选「新 worktree」
@@ -147,6 +150,11 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
 
   return (
     <div data-testid="new-session-form">
+      {creating ? (
+        <div className="chat-column pb-2" data-testid="new-session-sending">
+          <PendingBubble msg={creating} nodeId={nodeId} onRetry={noop} onEdit={noop} onDelete={noop} />
+        </div>
+      ) : null}
       <Composer
         draftKey={draftKey}
         autoFocus={focus}
@@ -177,6 +185,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
         }}
         onSend={async (prompt, attachments) => {
           setBusy(true)
+          setCreating({ messageId: 'creating', content: prompt, attachments, createdAt: Date.now(), state: 'sending' })
           try {
             // 线路上不猜默认值：这一行出现并可用时，把用户看到的选择明确发出去；不可用 / 不显示时不带 `workspace`
             const base = effectiveBase(branches, pickedBase)
@@ -200,12 +209,16 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
             if (attachments.length > 0) void restoreAttachments({ draftKey, nodeId, accepted: support?.images ?? [], files: support?.files, limits: support?.limits, notify: (n) => toast.info(describeAttachNotice(n, t)) }, attachments, { expired })
           } finally {
             setBusy(false)
+            setCreating(null)
           }
         }}
       />
     </div>
   )
 }
+
+// 发送中的气泡没有重试 / 编辑 / 删除
+const noop = (): void => {}
 
 function PickerLabel({ children }: { children: string }) {
   return <p className="text-xs font-medium text-fg-subtle">{children}</p>

@@ -2510,7 +2510,12 @@ mod tests {
         // 同名占用时还原失败
         ws.create("beta", false, None).await.unwrap();
         assert_eq!(ws.restore(&entry.id).await.unwrap_err().stable_code(), Some(ErrorCode::Exists));
-        ws.trash("beta").await.unwrap_err(); // 同一秒内第二次回收同名：Exists（时间戳相同）或成功都可接受
+        // 第二次回收同名：回收站条目的 id 带秒级时间戳，和第一次落在同一秒就重名（Exists），跨了秒就成功。
+        // 两种都对；成功的那一条清掉，后面的断言只看第一条。
+        match ws.trash("beta").await {
+            Err(e) => assert_eq!(e.stable_code(), Some(ErrorCode::Exists)),
+            Ok(second) => ws.purge(&second.id).await.unwrap(),
+        }
         let _ = std::fs::remove_dir_all(f.root.join("beta"));
         assert_eq!(ws.restore(&entry.id).await.unwrap(), "beta");
         assert_eq!(std::fs::read_to_string(f.root.join("beta/f.txt")).unwrap(), "hello");

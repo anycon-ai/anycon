@@ -43,7 +43,7 @@ async fn temp_with_cookie(hub: &TestHub, cookie: &str, kind: DeviceKind, name: &
     FakeDevice::connect_with(hub, None, kind, name, &[("cookie", cookie)]).await
 }
 
-/// 另一个账号：返回 (账号 id, 带 `anycon_session` 的 cookie)。
+/// 另一个账号：返回 (账号 id, 带 `__Host-anycon_session` 的 cookie)。
 async fn other_account(hub: &TestHub) -> (String, String) {
     let store = hub.handle.store();
     let acc = store.create_account("someone else", false, now_ms()).await.unwrap();
@@ -52,7 +52,7 @@ async fn other_account(hub: &TestHub) -> (String, String) {
         .create_web_session(&acc.id, &hash_token(&raw), "test", "127.0.0.0/24", now_ms(), now_ms() + 3_600_000)
         .await
         .unwrap();
-    (acc.id, format!("anycon_session={raw}"))
+    (acc.id, format!("__Host-anycon_session={raw}"))
 }
 
 async fn seed_in(hub: &TestHub, account: &str, kind: DeviceKind, name: &str) -> Seeded {
@@ -406,7 +406,7 @@ async fn enroll_begin_is_refused_without_an_account_and_for_daemons() {
     // 没有账号：临时连接没带 cookie / cookie 无效
     let mut anon = FakeDevice::connect(&hub, None, DeviceKind::Web, "anon").await;
     begin_refused(&mut anon, &nid, Forbidden).await;
-    let mut bogus = temp_with_cookie(&hub, "anycon_session=not-a-real-session", DeviceKind::Cli, "bogus").await;
+    let mut bogus = temp_with_cookie(&hub, "__Host-anycon_session=not-a-real-session", DeviceKind::Cli, "bogus").await;
     begin_refused(&mut bogus, &nid, Forbidden).await;
     // 带了账号 cookie 的临时连接，但自称 daemon
     let mut tmp_daemon = temp_with_cookie(&hub, &admin, DeviceKind::Daemon, "d").await;

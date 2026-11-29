@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Upgrading
+
+- Browser sign-ins on an https hub end once: after the upgrade, sign in to the Web UI again. Paired devices are not affected. A script that picks the session out of `Set-Cookie` by the name `anycon_session=` has to accept `__Host-anycon_session=` on an https hub; one that sends back whatever `name=value` it received keeps working.
+
+### Added
+
+- Hub: a `single` hub may put dev server previews under its own domain ([ADR-66](docs/decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀)). `ANYCON_PREVIEW_URL` can now be in the same registrable domain as `ANYCON_PUBLIC_URL`, for example the hub at `hub.example.com` with previews at `*.preview.example.com`, `*.hub.example.com` or `*.example.com`, so a second domain is no longer required to self-host previews. The hub logs a warning at startup, and its own host name always stays the main site even when it falls under the preview domain. Previews remain a separate origin and cannot read the Web UI's keys, but code running in one can set cookies for the whole domain (including enough of them to keep that browser from loading sites on the domain until its cookies are cleared), read cookies other sites share with the whole domain, send same-site requests, and may share a renderer process with the Web UI. This suits a domain that hosts nothing but the hub; the details are in the [hub spec § 13.8](docs/spec/hub.md#138-预览域名和-hub-同站只有-single). `multi` hubs still refuse to start with a same-site preview domain.
+- Deploy guide: how to choose a preview domain, with a walkthrough for a free dynamic DNS subdomain (`*.myhub.dedyn.io`). Such a subdomain is a registrable domain of its own under the Public Suffix List, so it works in both modes and isolates previews as well as a second domain does.
+
+### Changed
+
+- Hub: the session cookie and the OAuth state cookie carry the `__Host-` prefix whenever they are `Secure` (`__Host-anycon_session`, `__Host-anycon_oauth`; the state cookie's `Path` becomes `/`). Another subdomain of the same registrable domain can no longer plant a cookie with the hub's cookie name to replace a sign-in or forge an OAuth callback. A hub whose `ANYCON_PUBLIC_URL` is https accepts only the prefixed names. Over plain http (local development, LAN access) the names are unchanged.
+
 ## [0.4.1] - 2026-11-28
 
 0.4.0 was tagged but never released: its release build stopped at the third-party license check, because a dependency update had brought in a license (BSL-1.0) that was not on the list yet. 0.4.1 is the same code with that list updated, so this section covers everything since 0.3.1.

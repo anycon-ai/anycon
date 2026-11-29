@@ -114,7 +114,7 @@ impl TestHub {
         self.handle.state.admin.as_ref().expect("single mode has a bootstrap admin").account_id.clone()
     }
 
-    /// `POST /auth/token`，返回 `Cookie` 头可直接使用的 `anycon_session=…`。
+    /// `POST /auth/token`，返回 `Cookie` 头可直接使用的 `__Host-anycon_session=…`。
     pub async fn login(&self, token: &str) -> String {
         let res = self
             .http
@@ -158,8 +158,9 @@ impl TestHub {
 
     pub async fn start_preview_with(tweak: impl FnOnce(&mut Config)) -> Self {
         Self::start_with(|c| {
-            c.preview =
-                Some(anycon_hub::config::parse_preview_url("http://*.preview.localhost", &c.public_url).unwrap());
+            c.preview = Some(
+                anycon_hub::config::parse_preview_url("http://*.preview.localhost", &c.public_url, c.mode).unwrap(),
+            );
             tweak(c);
         })
         .await

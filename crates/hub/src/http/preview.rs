@@ -54,6 +54,9 @@ pub struct PreviewSurface {
     url: PreviewUrl,
     csp: HeaderValue,
     hub_origin: String,
+    /// `ANYCON_PUBLIC_URL` 的主机名（小写）：它自己落在预览域名下时（`single` 里 hub 在 `hub.example.com`、
+    /// 预览在 `*.example.com`）仍然走主站。
+    hub_host: Option<String>,
 }
 
 impl PreviewSurface {
@@ -62,13 +65,28 @@ impl PreviewSurface {
         let url = state.config.preview.clone()?;
         let hub_origin = state.config.public_url.origin().ascii_serialization();
         let csp = HeaderValue::from_str(&preview_csp(&hub_origin)).expect("CSP is ascii");
-        Some(Arc::new(Self { state: state.clone(), url, csp, hub_origin }))
+        let hub_host = state.config.public_url.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase());
+        Some(Arc::new(Self { state: state.clone(), url, csp, hub_origin, hub_host }))
+    }
+
+    /// `Host` 头（`host[:port]`）的主机名是不是 hub 自己的。
+    fn is_hub_host(&self, host: &str) -> bool {
+        let host = host.trim();
+        let name = match host.rsplit_once(':') {
+            Some((name, port)) if port.parse::<u16>().is_ok() => name,
+            _ => host,
+        };
+        let name = name.strip_suffix('.').unwrap_or(name);
+        self.hub_host.as_deref().is_some_and(|hub| name.eq_ignore_ascii_case(hub))
     }
 }
 
-/// 最外层的按 `Host` 分流：预览域名上的请求在这里处理，其余交给主站的路由。
+/// 最外层的按 `Host` 分流：预览域名上的请求在这里处理，其余交给主站的路由。hub 自己的主机名优先于预览域名的匹配。
 pub async fn dispatch(State(surface): State<Arc<PreviewSurface>>, req: Request, next: Next) -> Response {
     let Some(host) = request_host(&req) else { return next.run(req).await };
+    if surface.is_hub_host(&host) {
+        return next.run(req).await;
+    }
     match surface.url.match_host(&host) {
         HostMatch::Other => next.run(req).await,
         HostMatch::InvalidLabel => surface.finish(not_found(), false),

@@ -80,7 +80,7 @@ hub 跑在家里、家里走局域网 IP 的部署方式见 § 4「家里跑 hub
 | `ANYCON_SMTP_URL` | （空 = 不发邮件） | 邮箱验证码登录和邮件通知（[ADR-37](decisions.md#adr-37-web-push邮箱验证码登录和邮件通知)）。`smtps://user:pass@smtp.example.com:465`（隐式 TLS）或 `smtp://user:pass@smtp.example.com:587`（STARTTLS，必须成功）；用户名密码里的特殊字符要百分号编码（`@` → `%40`）。`smtp+plain://host:25` 不加密，只允许本机和内网：`localhost`、`*.localhost`、回环 / 私有（RFC 1918）/ 链路本地 / `100.64.0.0/10`、IPv6 的 `::1` / `fc00::/7` / `fe80::/10`，写主机名也行（docker compose 里可以直接写服务名，`smtp+plain://mailpit:1025`）：hub 每次发信前自己解析它，解析出的地址必须**全部**是本机 / 内网，然后直接连这个 IP（不会被 DNS 搜索域或改解析骗到公网）。IP 字面量不在这些范围、或主机名解析出公网地址：IP 字面量启动就报错，主机名在发信时失败并记 warn（错误信息不带 URL，它含密码）——所以写错成公网主机名时，启动不会报错，要看第一封信的日志。配了它，登录页才出现「邮箱」，账号设置里才能绑定邮箱 |
 | `ANYCON_EMAIL_FROM` | （配了 SMTP 就必填） | 发件人，`Anycon <noreply@example.com>` 或裸地址。要是 SMTP 服务商允许的发件地址 |
 | `ANYCON_VAPID_SUBJECT` | `ANYCON_PUBLIC_URL`（https 时），否则 `mailto:` + 发件人，再没有就 `mailto:noreply@<PUBLIC_URL 的主机名>` | Web Push 的 VAPID `sub`：推送服务出问题时联系你的方式，`mailto:you@example.com` 或 https 地址。VAPID 密钥本身首次启动自动生成，存 `<DATA_DIR>/vapid.json`，**备份 `/data` 时一起备份**（丢了所有浏览器要重新开启推送） |
-| `ANYCON_PREVIEW_URL` | （空 = 关闭预览） | dev server 预览的 origin 模板（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)），如 `https://*.preview-example.net`：`*` 是最左边的一整段，代表每个预览的 label。**预览域名必须和 `ANYCON_PUBLIC_URL` 不在同一个可注册域名下**（`hub.example.com` 配 `*.preview.example.com` 会启动报错），要单独的域名和泛域名证书，见 § 4「dev server 预览」。只有本机开发可以用 http：`http://*.preview.localhost:8900` |
+| `ANYCON_PREVIEW_URL` | （空 = 关闭预览） | dev server 预览的 origin 模板（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)），如 `https://*.preview-example.net`：`*` 是最左边的一整段，代表每个预览的 label。要一条泛域名解析和一张泛域名证书，见 § 4「dev server 预览」。**`multi` 里预览域名必须和 `ANYCON_PUBLIC_URL` 不在同一个可注册域名下**（`hub.example.com` 配 `*.preview.example.com` 会启动报错）；`single` 允许同站，启动时打一条警告（[ADR-66](decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀)）。只有本机开发可以用 http：`http://*.preview.localhost:8900` |
 | `ANYCON_PREVIEW_BYTES_PER_MIN` | `536870912`（512 MiB），最小 `205824` | 每个账号预览流量（两个方向合计）每分钟的预算。超了只暂停预览，不影响会话 |
 | `ANYCON_PREVIEW_MAX_CONNECTIONS` | `16` | 每个账号同时在线的预览连接数（一个预览域名的所有标签页共用一条） |
 | `ANYCON_TERMS_URL` / `ANYCON_PRIVACY_URL` | （空 = 不显示） | 服务条款、隐私政策的地址，两种模式都能用。配了的那个经 `/api/config` 的 `terms_url` / `privacy_url` 下发：登录页最下面显示「继续即表示你同意服务条款，并已阅读隐私政策」并链接过去（只配一个就只提那一个，新标签页打开），`anycon connect` 用邮箱验证码登录前也打印同一句话——这两处是账号被创建的地方（`multi` 的开放注册）。必须是 https：链接显示在登录页上，http 的地址在路上可以被换掉；只有 `localhost`、`*.localhost` 和本机 / 内网 IP 可以用 http（本机开发）。不能带用户名密码。不合法启动报错。开放注册的 hub（§ 9）应该配上；只给自己和邀请的人用的 hub 一般不需要 |
@@ -207,15 +207,71 @@ hub 和 daemon 跑在同一台 Mac mini 上是常见配置：家里用 `http://1
 
 推荐把公网域名作为唯一入口，局域网 IP 留给没有公网域名、断网和首次设置的场景。原理见 [architecture.md § 3.3](architecture.md#33-局域网与公网两个-origin)。
 
-### dev server 预览：第二个域名
+### dev server 预览：预览域名
 
-预览跑在单独的泛域名上（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)、[spec/hub.md § 13](spec/hub.md#13-预览)）：每个预览是 `https://<label>.<预览域名>`，hub 用同一个端口、按 `Host` 区分。要准备三样：
+预览跑在单独的泛域名上（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)、[spec/hub.md § 13](spec/hub.md#13-预览)）：每个预览是 `https://<label>.<预览域名>`，hub 用同一个端口、按 `Host` 区分。没配 `ANYCON_PREVIEW_URL` 的 hub 上没有预览，Web UI 会提示「这个 hub 没有开启预览」。
 
-1. **一个单独的可注册域名**。不能是 hub 域名的子域：同站的子域能往父域写 cookie，预览里跑的是 agent 写的代码。公共 hub 用 `aiplace.app`
-2. **泛域名 DNS**：`*.<预览域名>` 指向 hub（和 hub 主域名同一台机器）
-3. **泛域名证书**：`*.<预览域名>`，Let's Encrypt 要用 DNS-01 验证（Caddy 要带对应 DNS 服务商插件的构建，或者用下面的 Cloudflare 方案）
+不管域名怎么选，都要准备两样：
 
-然后设 `ANYCON_PREVIEW_URL=https://*.<预览域名>`，重启 hub。反代要把原始 `Host` 传过去、支持 WebSocket，和主域名一样。nginx：
+1. **泛域名 DNS**：`*.<预览域名>` 指向 hub（和 hub 主域名同一台机器）
+2. **泛域名证书**：`*.<预览域名>`，Let's Encrypt 要用 DNS-01 验证（Caddy 要带对应 DNS 服务商插件的构建，或者用下面的 Cloudflare 方案）
+
+预览域名有三种选法：
+
+| 选法 | 例子（hub 在 `hub.example.com`） | 适用 | 说明 |
+|---|---|---|---|
+| 另一个域名 | `*.preview-example.net` | 两种模式；`multi` 只能用这种或下一种 | 隔离最完整。公共 hub 用 `aiplace.app` |
+| 动态 DNS 的免费子域 | `*.myhub.dedyn.io` | 两种模式 | 不用买域名，隔离和「另一个域名」一样。见下面的教程 |
+| hub 域名下的子域 | `*.preview.example.com`、`*.hub.example.com`、`*.example.com` | **只有 `single`** | 不用别的域名，但预览和 hub 同站，有额外的风险。见下面「同一个域名」 |
+
+**为什么 `multi` 不能同站**：预览里跑的是 agent 写的代码。同站的子域能往整个域名写 cookie、发同站请求，而 `multi` 是开放注册，任何人都能让别人的浏览器打开一个跑着自己代码的预览。`multi` 的 hub 配了同站的预览域名会拒绝启动。
+
+#### 不买域名：动态 DNS 的免费子域
+
+[Public Suffix List](https://publicsuffix.org/) 里收了一批动态 DNS 服务的后缀（`dedyn.io`、`duckdns.org` 等）。浏览器和 hub 都把这种后缀下的每个子域当成一个独立的可注册域名：`myhub.dedyn.io` 和你的 `example.com` 不同站，和别人的 `other.dedyn.io` 也不同站。所以它可以当预览域名用，`multi` 也行。
+
+以 [deSEC](https://desec.io)（`dedyn.io`，免费，支持泛域名记录和 DNS-01）加 nginx、[acme.sh](https://github.com/acmesh-official/acme.sh) 为例：
+
+1. 在 desec.io 注册，建一个域名，比如 `myhub.dedyn.io`
+2. 给它加一条泛域名记录：子域名填 `*`，类型 `A`，值是 hub 服务器的公网 IP（有 IPv6 再加一条 `AAAA`）
+3. 在账号里生成一个 API token，在服务器上签泛域名证书并装到 nginx 读得到的位置（acme.sh 会自动续期，续期后执行 `--reloadcmd`）：
+
+   ```bash
+   export DEDYN_TOKEN="<你的 token>"
+   acme.sh --issue --dns dns_desec -d 'myhub.dedyn.io' -d '*.myhub.dedyn.io'
+   acme.sh --install-cert -d 'myhub.dedyn.io' \
+     --fullchain-file /etc/nginx/certs/myhub.dedyn.io.crt \
+     --key-file /etc/nginx/certs/myhub.dedyn.io.key \
+     --reloadcmd 'systemctl reload nginx'
+   ```
+
+4. nginx 加一个 `server_name *.myhub.dedyn.io;` 的 server 块（下面有完整的例子），证书指向上一步的两个文件
+5. hub 设 `ANYCON_PREVIEW_URL=https://*.myhub.dedyn.io`，重启
+6. 检查：`curl https://<hub 域名>/api/config` 里 `preview_origin_template` 是 `https://{label}.myhub.dedyn.io`；`curl -i https://aaaaaaaaaaaaaaaaaaaaaaaaaa.myhub.dedyn.io/__anycon/config.json` 回 `200`
+
+别的动态 DNS 服务也可以，条件是三条：它的后缀在 Public Suffix List 里（不在的话，同一个后缀下别人的子域和你同站）、支持泛域名解析、能用 DNS-01 签泛域名证书。预览地址依赖这家服务一直可用；它停了，预览打不开，会话不受影响。
+
+#### 同一个域名：只有 `single`
+
+`single` 的 hub 上账号都是你自己建的或邀请的，所以允许把预览放在 hub 的域名下（[ADR-66](decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀)），三种写法都行：
+
+- `ANYCON_PREVIEW_URL=https://*.example.com`：hub 在 `hub.example.com` 时，一条 `*.example.com` 的解析和一张 `*.example.com` 的证书同时盖住 hub 和预览，最省事。hub 自己的主机名照旧是主站；这个域名下显式建了记录的其他子域不受泛域名解析影响。域名在 Cloudflare 上时，免费证书正好覆盖这一级
+- `https://*.preview.example.com` 或 `https://*.hub.example.com`：预览单独占一段，要一张对应的二级泛域名证书
+
+hub 启动时会打一条警告，这是正常的。**决定这么部署之前要知道**：预览仍然是另一个 origin，读不到 Web UI 里的密钥和会话；但它和 hub、和这个域名下的所有站点同站，预览页里的代码（agent 写的代码和它的依赖）因此多出几样能力：
+
+- **给整个域名种 cookie**。hub 自己的登录 cookie 带 `__Host-` 前缀，种不出同名的，登录态顶不掉。但它可以种一大堆 cookie，让这个浏览器打不开 `example.com` 下的站点（包括 hub），直到你清掉这个域名的 cookie；同域名下按名字读 cookie 的其他站点会读到它种的值
+- **读到其他站点发给整个域名的 cookie**（设了 `Domain=example.com` 又没有 `HttpOnly` 的）
+- **发同站请求**。hub 的写接口要专门的请求头，过不去；同域名下只靠 `SameSite` cookie 防 CSRF 的其他站点挡不住
+- **可能和 Web UI 共用一个渲染进程**：浏览器的进程隔离按站划分，对 Spectre 一类旁路攻击的隔离比跨站弱
+
+谁能把代码跑进预览：这个 hub 上每个账号的节点上的 agent，以及每个账号本人（他可以把指向自己节点的预览链接发给别人打开），受邀的账号也算。
+
+所以同站适合「这个域名下只有 hub，或者只有不怕上面这几条的东西，账号都是自己人」。域名下还有邮箱后台、支付、别的登录站点时，用另一个域名或上面的动态 DNS 子域。
+
+#### 反代和 Cloudflare
+
+DNS 和证书备好之后，设 `ANYCON_PREVIEW_URL=https://*.<预览域名>`，重启 hub。反代要把原始 `Host` 传过去、支持 WebSocket，和主域名一样。nginx：
 
 ```nginx
 server {

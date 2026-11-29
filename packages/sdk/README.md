@@ -264,13 +264,15 @@ The most common approach is to do the first pairing in a browser (the Web UI's s
 
 ```bash
 curl -si -X POST "$HUB/auth/token" -H 'X-Anycon: 1' -H 'Content-Type: application/json' \
-  -d "{\"token\":\"$ANYCON_ADMIN_TOKEN\"}" | grep -i '^set-cookie: anycon_session='
+  -d "{\"token\":\"$ANYCON_ADMIN_TOKEN\"}" | grep -iE '^set-cookie: (__Host-)?anycon_session='
 ```
+
+The cookie's name depends on the hub's address: `__Host-anycon_session` on an https hub, `anycon_session` over plain http (localhost, LAN). Send back the `name=value` pair exactly as you received it.
 
 ```ts
 // 1) The first time: with the cookie (run `anycon pair --json` on the node to get the code).
 //    This SDK device also becomes the first paired device.
-await pair(hub, { code, name: 'bootstrap', storage, headers: { Cookie: 'anycon_session=…' } })
+await pair(hub, { code, name: 'bootstrap', storage, headers: { Cookie: '__Host-anycon_session=…' } })
 // 2) Any new device after that (run `anycon pair` on the node again): no cookie needed
 await pair(hub, { code: code2, name: 'ci-runner' })
 ```

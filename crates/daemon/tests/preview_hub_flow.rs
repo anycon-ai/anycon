@@ -34,7 +34,7 @@ impl Hub {
         let mut c = HubConfig::new("http://127.0.0.1", dir.path()).unwrap();
         c.listen = format!("127.0.0.1:{port}").parse().unwrap();
         c.preview = Some(
-            anycon_hub::config::parse_preview_url(&format!("http://*.preview.localhost:{port}"), &c.public_url)
+            anycon_hub::config::parse_preview_url(&format!("http://*.preview.localhost:{port}"), &c.public_url, c.mode)
                 .unwrap(),
         );
         tweak(&mut c);

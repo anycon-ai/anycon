@@ -29,7 +29,7 @@
 - 判断后端和提炼规则（ADR-54 第 3、4 条）：没配后端、或者 `judge.daily_calls = 0` 时 daemon 能否发出任何模型请求；`api` 后端的请求能否带出决策点摘录和已有规则之外的会话内容；密钥、提示或回应能否进到日志、审计、`node.get_config`、`node.info` 或 hub 看得到的地方；已配对设备能否远程设置后端（地址、密钥、要跑的 agent）；提炼出的规则能否不经人确认就生效；Claude Code 的一次性调用能否用上任何工具
 - 被提示注入的 agent 能否借 Web UI 把数据发往第三方
 - 更新检查（ADR-57）：请求里能否带出账号、设备、节点、安装的标识或会话内容；`[update] check = false` / `ANYCON_UPDATE_CHECK=0` 之后 daemon 是否仍联系 anycon.ai；已配对设备能否远程打开它；CLI 的其他命令、`anycon mcp`、SDK 是否发这个请求；伪造的回应能否让终端、日志或 Web UI 显示校验过的版本号以外的文字，或让提示里的链接指向 `https://github.com/anycon-ai/anycon/releases/` 以外的地方
-- dev server 预览（ADR-39）：预览页里的代码能否读到 Web UI 的密钥或登录态；hub 能否在不持有票据的情况下打开隧道或看到隧道内容；能否经预览访问 daemon 机器上不该放行的端口（会话之外、`preview.allow_ports` 之外、本机 hub）；吊销设备或关闭预览后隧道是否仍能使用；目录预览（ADR-62）能否读到所在项目目录之外的文件、以 `.` 开头的文件和目录（`.anycon/worktrees/<名字>/` 前缀之外），或者列出目录内容
+- dev server 预览（ADR-39）：预览页里的代码能否读到 Web UI 的密钥或登录态（预览域名和 hub 同站时也算：能否种出或顶掉 hub 的 `__Host-` cookie、让同站请求通过 hub 的写接口，ADR-66）；hub 能否在不持有票据的情况下打开隧道或看到隧道内容；能否经预览访问 daemon 机器上不该放行的端口（会话之外、`preview.allow_ports` 之外、本机 hub）；吊销设备或关闭预览后隧道是否仍能使用；目录预览（ADR-62）能否读到所在项目目录之外的文件、以 `.` 开头的文件和目录（`.anycon/worktrees/<名字>/` 前缀之外），或者列出目录内容
 
 ## 自建用户如何获知安全更新
 
@@ -65,6 +65,8 @@
 **不是沙箱。** agent 以 daemon 用户的身份运行，anycon 提供审批和 workspace 路径边界，不提供 OS 级隔离。已配对设备等于能在那台机器上让 agent 干活。**关联的本机目录**（`workspace.link`，ADR-33）同样交给了已配对设备：里面的文件可以不经审批读取（`fs.read`，进审计），agent 在里面按所选权限模式改文件（normal 风险的模式不逐个审批）。daemon 拒绝关联隐藏目录、常见的系统 / 凭证 / 自启动目录和 anycon 数据目录，但这张拒绝表是启发式的，挡不住所有「写进去就会被执行」的位置；显式放行一个拒绝项会放开它下面的一切。**建议把 `workspace.link_roots` 收窄到代码目录**（比如 `["~/work"]`），设成 `[]` 就关闭关联。 已知窗口：turn 进行中关联目录被换掉（比如换成指向别处的符号链接），daemon 每约 2 秒复核一次、发现后收掉 agent 进程，在这之前 agent 不经审批执行的动作仍可能落到新目标上；报告时请说明是否超出了这个窗口。
 
 **dev server 预览。** 预览运行时（引导页、service worker、shim）同样由 hub 下发，和 Web UI 同一个信任前提。预览 origin 的 IndexedDB 里存着这个预览的 hub 令牌和票据密钥，预览页里的 dev app（agent 写的代码和它的依赖）读得到它们：拿到的人在过期前（默认 24 小时）能访问这一个端口，关闭预览（`preview.close`）或吊销签发它的设备立即失效。dev app 里写死的 `localhost` 地址、自己的 service worker 在预览里不工作。见 [ADR-39](docs/decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)。
+
+**预览域名和 hub 同站。** `multi` 的 hub（包括公共 hub）要求预览域名是另一个可注册域名。`single` 的 hub 允许部署者把预览放在 hub 的域名下（比如 `hub.example.com` 配 `*.preview.example.com`），启动时有警告。这时预览仍然是另一个 origin，读不到 Web UI 的密钥；hub 自己的 cookie 带 `__Host-` 前缀，预览页种不出同名的。但预览页里的代码能给整个域名种 cookie、发同站请求：它能让这个浏览器打不开该域名下的站点（种大量 cookie），能影响同域名下其他按名字读 cookie 或只靠 `SameSite` 防 CSRF 的站点，并且可能和 Web UI 共用渲染进程。这些是这种部署方式的已知限制，不算漏洞；在同站部署下绕过 `__Host-` 前缀、让同站请求通过 hub 的写接口，算。见 [ADR-66](docs/decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀)。
 
 **目录预览。** 消息里指向项目中 HTML 文件的链接经同一条隧道打开：daemon 只读地提供那个项目目录（不给以 `.` 开头的文件和目录，不列目录）。报告是 agent 写的代码，在预览 origin 里运行时能读到同一个项目里的其他文件，并发到第三方，和 dev app 一样；它只在你点开时运行。项目外的文件打不开。见 [ADR-62](docs/decisions.md#adr-62-消息里的本地文件链接在应用内打开html-报告经预览隧道按项目目录提供)。
 

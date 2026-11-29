@@ -601,7 +601,7 @@ impl Config {
             cfg.limits.daemon_bytes_per_min = parse_rate("ANYCON_RATE_DAEMON_BYTES_PER_MIN", s)?;
         }
         if let Some(s) = raw.preview_url.as_deref().filter(|s| !s.trim().is_empty()) {
-            cfg.preview = Some(parse_preview_url(s, &cfg.public_url)?);
+            cfg.preview = Some(parse_preview_url(s, &cfg.public_url, cfg.mode)?);
         }
         if let Some(s) = raw.preview_bytes_per_min.as_deref() {
             cfg.limits.preview_bytes_per_min = parse_rate("ANYCON_PREVIEW_BYTES_PER_MIN", s)?;
@@ -745,7 +745,7 @@ impl Config {
     }
 
     /// 启动时要打的警告（由 [`crate::run`] 逐条输出）：被当前模式忽略的变量，以及 OAuth 配了但
-    /// `ANYCON_PUBLIC_URL` 不是 https。文字里不含邮箱、凭据这类值。
+    /// `ANYCON_PUBLIC_URL` 不是 https，预览域名和 hub 同站（`single`）。文字里不含邮箱、凭据这类值。
     pub fn startup_warnings(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .ignored_vars
@@ -759,16 +759,30 @@ impl Config {
                     .into(),
             );
         }
+        if self.preview_shares_site() {
+            out.push(
+                "ANYCON_PREVIEW_URL is in the same registrable domain as ANYCON_PUBLIC_URL (allowed in single mode \
+                 only). Code running in a preview can set cookies for the whole domain and send same-site requests \
+                 to every site under it; the hub's own cookies are protected by the __Host- prefix, other sites on \
+                 the domain are not. Use a separate domain for previews if that matters to you (docs/deploy.md)"
+                    .into(),
+            );
+        }
         out
+    }
+
+    /// 预览域名和 `ANYCON_PUBLIC_URL` 在同一个可注册域名下（只有 `single` 允许，[`check_preview_site`]）。
+    pub fn preview_shares_site(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| shared_site(p, &self.public_url).is_some())
     }
 
     /// 启动前的最后检查（环境变量路径在 [`Config::from_vars`] 里已经检查过；程序化构造的配置也要过这一关）：
     /// `multi` 至少要有一种登录途径，配了 SMTP 必须有发件人，`smtp+plain` 的主机写法要过 [`check_plain_host`]（IP 字面量必须是本机 / 内网），
-    /// 预览域名不能和 `ANYCON_PUBLIC_URL` 在同一个可注册域名下。
+    /// `multi` 里预览域名不能和 `ANYCON_PUBLIC_URL` 在同一个可注册域名下。
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check_sign_in()?;
         if let Some(preview) = &self.preview {
-            check_preview_site(preview, &self.public_url)?;
+            check_preview_site(preview, &self.public_url, self.mode)?;
         }
         if let Some(smtp) = &self.smtp {
             if self.email_from.is_none() {
@@ -1077,8 +1091,9 @@ fn is_localhost_name(host: &str) -> bool {
 ///
 /// - `*` 只能是最左边的一整段；不带路径 / query / fragment / 用户名；
 /// - 必须是 https，唯一的例外是主机是 `localhost` 或 `*.localhost`（本机开发和测试）；
-/// - 预览域名不能是一个公共后缀（`*.com`），也不能和 `ANYCON_PUBLIC_URL` 在同一个可注册域名下（[`check_preview_site`]）。
-pub fn parse_preview_url(s: &str, public_url: &Url) -> Result<PreviewUrl, ConfigError> {
+/// - 预览域名不能是一个公共后缀（`*.com`）；`multi` 里也不能和 `ANYCON_PUBLIC_URL` 在同一个可注册域名下
+///   （[`check_preview_site`]）。
+pub fn parse_preview_url(s: &str, public_url: &Url, mode: Mode) -> Result<PreviewUrl, ConfigError> {
     const VAR: &str = "ANYCON_PREVIEW_URL";
     let s = s.trim();
     let bad = |why: &str| invalid(VAR, format!("{s:?}: {why}"));
@@ -1121,32 +1136,48 @@ pub fn parse_preview_url(s: &str, public_url: &Url) -> Result<PreviewUrl, Config
         ));
     }
     let preview = PreviewUrl { scheme, domain, port: url.port() };
-    check_preview_site(&preview, public_url)?;
+    check_preview_site(&preview, public_url, mode)?;
     Ok(preview)
 }
 
-/// 预览域名不能和 `ANYCON_PUBLIC_URL` 的主机在同一个可注册域名（eTLD+1，按 Public Suffix List）下：
-/// 同站的子域能往父域写 cookie（cookie tossing），覆盖 hub 的登录 cookie。
+/// 预览域名和 `ANYCON_PUBLIC_URL` 的主机共同的可注册域名（eTLD+1，按 Public Suffix List）；不同站是 `None`。
 /// `ANYCON_PUBLIC_URL` 是 IP 字面量或 `localhost` 一类时不比（没有可注册域名这回事）。
-pub fn check_preview_site(preview: &PreviewUrl, public_url: &Url) -> Result<(), ConfigError> {
+fn shared_site(preview: &PreviewUrl, public_url: &Url) -> Option<String> {
     let public_host = match public_url.host() {
         Some(url::Host::Domain(d)) => d.trim_end_matches('.').to_ascii_lowercase(),
-        _ => return Ok(()),
+        _ => return None,
     };
     if is_localhost_name(&public_host) || is_localhost_name(&preview.domain) {
-        return Ok(());
+        return None;
     }
     match (psl::domain_str(&public_host), psl::domain_str(&preview.domain)) {
-        (Some(a), Some(b)) if a == b => Err(invalid(
+        (Some(a), Some(b)) if a == b => Some(a.to_string()),
+        _ => None,
+    }
+}
+
+/// `multi` 里预览域名不能和 `ANYCON_PUBLIC_URL` 的主机在同一个可注册域名下：同站的子域能往父域写 cookie、
+/// 发同站请求，而 `multi` 是开放注册，谁都能让别人的浏览器打开一个跑着自己代码的预览。
+/// `single` 允许（ADR-66）：账号都是部署者自己建的或邀请的，同站带来的风险由部署者自己权衡，
+/// 启动时打一条警告（[`Config::startup_warnings`]）；hub 自己的 cookie 靠 `__Host-` 前缀挡住同站子域的覆盖。
+pub fn check_preview_site(preview: &PreviewUrl, public_url: &Url, mode: Mode) -> Result<(), ConfigError> {
+    if !mode.is_multi() {
+        return Ok(());
+    }
+    match shared_site(preview, public_url) {
+        Some(site) => Err(invalid(
             "ANYCON_PREVIEW_URL",
             format!(
-                "the preview domain `{}` is in the same registrable domain (`{a}`) as ANYCON_PUBLIC_URL's `{public_host}`. \
-                 Pages under a sibling subdomain could set cookies for the hub's domain, so the preview needs its own \
-                 domain (for example the hub at hub.example.com and previews at *.preview-example.net)",
-                preview.domain
+                "the preview domain `{}` is in the same registrable domain (`{site}`) as ANYCON_PUBLIC_URL (`{}`). \
+                 Pages under a sibling subdomain can set cookies for the whole domain and send same-site requests, \
+                 and in multi mode anyone can sign up and run their own code in a preview, so the preview needs its \
+                 own domain (for example the hub at hub.example.com and previews at *.preview-example.net). \
+                 Sharing a domain is only allowed in single mode",
+                preview.domain,
+                public_url.host_str().unwrap_or_default()
             ),
         )),
-        _ => Ok(()),
+        None => Ok(()),
     }
 }
 
@@ -2105,41 +2136,85 @@ mod tests {
         }
     }
 
-    #[test]
-    fn preview_domain_must_not_share_a_registrable_domain_with_the_hub() {
-        let hub_and_preview = |hub: &str, preview: &str| {
-            Config::from_vars(vars(&[("ANYCON_PUBLIC_URL", hub), ("ANYCON_PREVIEW_URL", preview)]))
-        };
-        for (hub, preview) in [
-            ("https://hub.example.com", "https://*.preview.example.com"),
-            ("https://hub.example.com", "https://*.example.com"),
-            ("https://example.com", "https://*.preview.example.com"),
-            ("https://hub.example.co.uk", "https://*.preview.example.co.uk"),
-            ("https://a.b.example.com:8443", "https://*.c.example.com"),
-        ] {
-            let err = hub_and_preview(hub, preview).expect_err(preview).to_string();
-            assert!(err.contains("same registrable domain") && err.contains("cookies"), "{hub} vs {preview}: {err}");
+    /// 同一个可注册域名下的 (hub, 预览) 组合。
+    const SAME_SITE: [(&str, &str); 6] = [
+        ("https://hub.example.com", "https://*.preview.example.com"),
+        ("https://hub.example.com", "https://*.example.com"),
+        ("https://hub.example.com", "https://*.hub.example.com"),
+        ("https://example.com", "https://*.preview.example.com"),
+        ("https://hub.example.co.uk", "https://*.preview.example.co.uk"),
+        ("https://a.b.example.com:8443", "https://*.c.example.com"),
+    ];
+
+    fn hub_and_preview(mode: Mode, hub: &str, preview: &str) -> Result<Config, ConfigError> {
+        let mut v = vec![("ANYCON_PUBLIC_URL", hub), ("ANYCON_PREVIEW_URL", preview)];
+        if mode.is_multi() {
+            v.push(("ANYCON_MODE", "multi"));
+            v.extend_from_slice(&SMTP);
         }
-        // 不同的可注册域名：可以。PSL 的私有部分也算（github.io 下每个用户是一个独立的站点）
+        Config::from_vars(vars(&v))
+    }
+
+    #[test]
+    fn multi_preview_domain_must_not_share_a_registrable_domain_with_the_hub() {
+        for (hub, preview) in SAME_SITE {
+            let err = hub_and_preview(Mode::Multi, hub, preview).expect_err(preview).to_string();
+            assert!(
+                err.contains("same registrable domain") && err.contains("cookies") && err.contains("single mode"),
+                "{hub} vs {preview}: {err}"
+            );
+        }
+        // 不同的可注册域名：可以。PSL 的私有部分也算（github.io、duckdns.org 下每个用户是一个独立的站点）
         for (hub, preview) in [
             ("https://hub.example.com", "https://*.example.net"),
             ("https://hub.example.co.uk", "https://*.example.org.uk"),
             ("https://one.github.io", "https://*.two.github.io"),
+            ("https://hub.example.com", "https://*.myhub.duckdns.org"),
+            ("https://hub.example.com", "https://*.myhub.dedyn.io"),
             ("https://hub.example.com", "https://*.preview.localhost"),
         ] {
-            assert!(hub_and_preview(hub, preview).is_ok(), "{hub} vs {preview}");
+            let c = hub_and_preview(Mode::Multi, hub, preview).unwrap_or_else(|e| panic!("{hub} vs {preview}: {e}"));
+            assert!(!c.preview_shares_site() && c.startup_warnings().is_empty(), "{hub} vs {preview}");
         }
         // ANYCON_PUBLIC_URL 是 IP 字面量或 localhost 一类：不比
         for hub in ["http://192.168.1.10:8080", "http://[::1]:8080", "http://localhost:8080", "http://hub.localhost"] {
-            assert!(hub_and_preview(hub, "http://*.preview.localhost:8080").is_ok(), "{hub}");
-            assert!(hub_and_preview(hub, "https://*.preview-example.net").is_ok(), "{hub}");
+            assert!(hub_and_preview(Mode::Multi, hub, "http://*.preview.localhost:8080").is_ok(), "{hub}");
+            assert!(hub_and_preview(Mode::Multi, hub, "https://*.preview-example.net").is_ok(), "{hub}");
         }
         // 程序化构造的配置在 validate() 里过同一关
-        let mut c = Config::new("https://hub.example.com", std::path::Path::new("/nonexistent")).unwrap();
+        let mut c = hub_and_preview(Mode::Multi, "https://hub.example.com", "https://*.example.net").unwrap();
         c.preview = Some(PreviewUrl { scheme: "https", domain: "preview.example.com".into(), port: None });
         assert!(c.validate().unwrap_err().to_string().contains("same registrable domain"));
         c.preview = Some(PreviewUrl { scheme: "https", domain: "example.net".into(), port: None });
         assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn single_allows_a_preview_domain_in_the_hubs_registrable_domain_and_warns() {
+        for (hub, preview) in SAME_SITE {
+            let c = hub_and_preview(Mode::Single, hub, preview).unwrap_or_else(|e| panic!("{hub} vs {preview}: {e}"));
+            assert!(c.preview_shares_site(), "{hub} vs {preview}");
+            let warnings = c.startup_warnings();
+            assert_eq!(warnings.len(), 1, "{hub} vs {preview}: {warnings:?}");
+            assert!(warnings[0].contains("same registrable domain") && warnings[0].contains("__Host-"), "{warnings:?}");
+            assert!(c.validate().is_ok());
+        }
+        // 不同站、没配预览、localhost：没有警告
+        for (hub, preview) in [
+            ("https://hub.example.com", "https://*.example.net"),
+            ("https://hub.example.com", "https://*.myhub.duckdns.org"),
+            ("http://hub.localhost:8080", "http://*.preview.localhost:8080"),
+            ("http://192.168.1.10:8080", "https://*.preview-example.net"),
+        ] {
+            let c = hub_and_preview(Mode::Single, hub, preview).unwrap();
+            assert!(!c.preview_shares_site() && c.startup_warnings().is_empty(), "{hub} vs {preview}");
+        }
+        let c = with(&[]).unwrap();
+        assert!(!c.preview_shares_site() && c.startup_warnings().is_empty());
+        // 其余规则不分模式：公共后缀、http 照样拒绝
+        for bad in ["https://*.com", "http://*.preview.example.com"] {
+            assert!(hub_and_preview(Mode::Single, "https://hub.example.com", bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

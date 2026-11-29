@@ -231,12 +231,14 @@ hub 上的设备都属于某个账号。配对时账号这样定（规则见 doc
 
 ```bash
 curl -si -X POST "$HUB/auth/token" -H 'X-Anycon: 1' -H 'Content-Type: application/json' \
-  -d "{\"token\":\"$ANYCON_ADMIN_TOKEN\"}" | grep -i '^set-cookie: anycon_session='
+  -d "{\"token\":\"$ANYCON_ADMIN_TOKEN\"}" | grep -iE '^set-cookie: (__Host-)?anycon_session='
 ```
+
+cookie 的名字看 hub 的地址：https 的 hub 是 `__Host-anycon_session`，http（本机、局域网）是 `anycon_session`。把响应里的 `名字=值` 原样带回去就行。
 
 ```ts
 // 1) 第一次：带 cookie（节点上先 `anycon pair --json` 取短码）。这台 SDK 设备同时成了第一个已配对设备。
-await pair(hub, { code, name: 'bootstrap', storage, headers: { Cookie: 'anycon_session=…' } })
+await pair(hub, { code, name: 'bootstrap', storage, headers: { Cookie: '__Host-anycon_session=…' } })
 // 2) 之后任何新设备（节点上再跑一次 `anycon pair`）：不需要 cookie
 await pair(hub, { code: code2, name: 'ci-runner' })
 ```

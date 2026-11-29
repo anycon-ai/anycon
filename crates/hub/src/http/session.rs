@@ -1,8 +1,13 @@
 //! 浏览器登录会话：cookie 读写、会话查找、Axum 提取器。
 //!
-//! cookie 名 `anycon_session`，值是 32 字节随机数的 hex（库里只存哈希）。
+//! cookie 的值是 32 字节随机数的 hex（库里只存哈希）。
 //! 属性：`HttpOnly; SameSite=Lax; Path=/`，**不设 Domain**；`Secure` 当 `ANYCON_PUBLIC_URL` 是 https（始终设），
 //! 或者请求经由 https（可信代理转发的 `X-Forwarded-Proto: https`）。会话滑动续期。
+//!
+//! 名字跟着 `Secure` 走（ADR-66）：带 `Secure` 时叫 `__Host-anycon_session`，不带时叫 `anycon_session`。
+//! 浏览器只接受安全来源、不带 `Domain`、`Path=/` 的 `__Host-` cookie，所以同一个可注册域名下的别的子域
+//! （比如同站的预览页）种不出这个名字，没法用自己的会话顶掉 hub 的登录态。`ANYCON_PUBLIC_URL` 是 https 时
+//! 只认带前缀的名字（[`own_cookie_value`]）。
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -14,11 +19,15 @@ use axum::http::{header, HeaderMap, HeaderValue};
 use crate::accounts;
 use crate::app::AppState;
 use crate::clientip::{self, ClientCtx};
+use crate::config::Config;
 use crate::error::{ApiError, ApiResult};
 use crate::store::{Account, Device, WebSession};
 use crate::util::{clip, hash_token, ip_prefix, new_secret, now_ms};
 
+/// 不带 `Secure` 时的名字（http：本机开发、局域网直连）。
 pub const COOKIE_NAME: &str = "anycon_session";
+/// 带 `Secure` 时的名字。
+pub const HOST_COOKIE_NAME: &str = "__Host-anycon_session";
 
 /// 从 `Cookie` 头里取指定名字的值。
 pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -32,12 +41,27 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.trim().to_string())
 }
 
+/// 读 hub 自己种的 cookie：有两个名字，带 `Secure` 时种的 `host_name`（`__Host-` 前缀）和不带时种的 `plain_name`。
+/// `ANYCON_PUBLIC_URL` 是 https 时只认 `host_name`：不带前缀的名字同站的子域也种得出来。
+/// 是 http 时（没有 `Secure`，也就没有前缀可用）两个都认，带前缀的优先。空值当作没有。
+pub fn own_cookie_value(config: &Config, headers: &HeaderMap, plain_name: &str, host_name: &str) -> Option<String> {
+    let non_empty = |name: &str| cookie_value(headers, name).filter(|v| !v.is_empty());
+    match non_empty(host_name) {
+        Some(v) => Some(v),
+        None if config.public_url.scheme() == "https" => None,
+        None => non_empty(plain_name),
+    }
+}
+
+/// 请求带的登录 cookie 的值（[`own_cookie_value`]）。
+pub fn session_cookie_value(config: &Config, headers: &HeaderMap) -> Option<String> {
+    own_cookie_value(config, headers, COOKIE_NAME, HOST_COOKIE_NAME)
+}
+
 pub fn set_cookie_header(value: &str, max_age_secs: u64, secure: bool) -> HeaderValue {
-    let secure = if secure { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!(
-        "{COOKIE_NAME}={value}; Path=/; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}"
-    ))
-    .expect("cookie header is ascii")
+    let (name, secure) = if secure { (HOST_COOKIE_NAME, "; Secure") } else { (COOKIE_NAME, "") };
+    HeaderValue::from_str(&format!("{name}={value}; Path=/; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}"))
+        .expect("cookie header is ascii")
 }
 
 pub fn clear_cookie_header(secure: bool) -> HeaderValue {
@@ -46,8 +70,8 @@ pub fn clear_cookie_header(secure: bool) -> HeaderValue {
 
 /// 查 cookie 对应的会话（未过期），并按需滑动续期。返回的账号 `is_admin` 已经是有效值（[`accounts::is_effective_admin`]）。
 pub async fn lookup_session(state: &Arc<AppState>, headers: &HeaderMap) -> ApiResult<Option<(WebSession, Account)>> {
-    let Some(raw) = cookie_value(headers, COOKIE_NAME) else { return Ok(None) };
-    if raw.is_empty() || raw.len() > 256 {
+    let Some(raw) = session_cookie_value(&state.config, headers) else { return Ok(None) };
+    if raw.len() > 256 {
         return Ok(None);
     }
     let now = now_ms();
@@ -251,12 +275,51 @@ mod tests {
     #[test]
     fn cookie_attributes() {
         let plain = set_cookie_header("v", 100, false);
-        let s = plain.to_str().unwrap();
-        assert!(s.starts_with("anycon_session=v;"));
-        assert!(s.contains("HttpOnly") && s.contains("SameSite=Lax") && s.contains("Path=/"));
-        assert!(!s.contains("Secure") && !s.contains("Domain"));
+        assert_eq!(plain.to_str().unwrap(), "anycon_session=v; Path=/; Max-Age=100; HttpOnly; SameSite=Lax");
+        // 带 Secure 时名字有 `__Host-` 前缀；前缀要求的三样都在：Secure、Path=/、没有 Domain
         let secure = set_cookie_header("v", 100, true);
-        assert!(secure.to_str().unwrap().contains("; Secure"));
-        assert!(clear_cookie_header(false).to_str().unwrap().contains("Max-Age=0"));
+        assert_eq!(
+            secure.to_str().unwrap(),
+            "__Host-anycon_session=v; Path=/; Max-Age=100; HttpOnly; SameSite=Lax; Secure"
+        );
+        assert_eq!(
+            clear_cookie_header(false).to_str().unwrap(),
+            "anycon_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+        );
+        // 清的是同一个名字
+        assert!(clear_cookie_header(true).to_str().unwrap().starts_with("__Host-anycon_session=; Path=/; Max-Age=0;"));
+    }
+
+    #[test]
+    fn an_https_hub_only_reads_the_host_prefixed_cookie() {
+        let headers = |cookie: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::COOKIE, HeaderValue::from_static(cookie));
+            h
+        };
+        let config = |url: &str| Config::new(url, std::path::Path::new("/nonexistent")).unwrap();
+        let https = config("https://hub.example.com");
+        let http = config("http://192.168.1.10:8900");
+
+        // https：不带前缀的名字（同站的子域种得出来）不认，哪怕它排在前面
+        assert_eq!(session_cookie_value(&https, &headers("anycon_session=tossed")), None);
+        assert_eq!(
+            session_cookie_value(&https, &headers("anycon_session=tossed; __Host-anycon_session=real")).as_deref(),
+            Some("real")
+        );
+        assert_eq!(session_cookie_value(&https, &headers("__Host-anycon_session=")), None);
+        assert_eq!(session_cookie_value(&https, &headers("other=1")), None);
+
+        // http：没有 Secure 就没有前缀可用，认不带前缀的；两个都在时带前缀的优先（请求经 https 的反代进来时种的）
+        assert_eq!(session_cookie_value(&http, &headers("anycon_session=lan")).as_deref(), Some("lan"));
+        assert_eq!(
+            session_cookie_value(&http, &headers("anycon_session=lan; __Host-anycon_session=tls")).as_deref(),
+            Some("tls")
+        );
+        assert_eq!(
+            session_cookie_value(&http, &headers("__Host-anycon_session=; anycon_session=lan")).as_deref(),
+            Some("lan")
+        );
+        assert_eq!(session_cookie_value(&http, &headers("anycon_session=")), None);
     }
 }

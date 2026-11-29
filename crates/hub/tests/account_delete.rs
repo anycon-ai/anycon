@@ -82,7 +82,7 @@ async fn deleting_my_account_removes_its_data_closes_its_connections_and_clears_
     let res = delete(&hub, "/api/me", &alice_cookie).await;
     assert_eq!(res.status(), 204);
     let cleared = set_cookie_raw(&res);
-    assert!(cleared.starts_with("anycon_session=;") && cleared.contains("Max-Age=0"), "{cleared}");
+    assert!(cleared.starts_with("__Host-anycon_session=;") && cleared.contains("Max-Age=0"), "{cleared}");
 
     // 连接：永久连接、带她 cookie 的临时连接都以 4004 关闭
     assert_eq!(closed_with(&mut n).await, Some(4004));

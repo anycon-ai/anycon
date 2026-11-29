@@ -63,7 +63,7 @@ pub async fn session_created_at(hub: &TestHub, account_id: &str, created_at_ms: 
         )
         .await
         .unwrap();
-    format!("anycon_session={raw}")
+    format!("__Host-anycon_session={raw}")
 }
 
 /// 带登录 cookie 的临时连接（浏览器，或 CLI 临时登录拿到的会话）。

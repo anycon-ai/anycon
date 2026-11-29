@@ -778,6 +778,8 @@ ADR-1 拆成两层来看：
 
 **部分修订**：ADR-34（「不经 hub 反代 dev server」：仍不反代明文，预览按本条做）、ADR-1 的修订说明里「经 hub 反代 dev server 仍然不做」同理。
 
+**已被 [ADR-66](#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀) 部分修订**：第 2 条「预览域名必须和 hub 不在同一个可注册域名下」和否掉的「预览放在同站子域下」只对 `multi` 成立，`single` 允许同站；「覆盖 hub 的登录 cookie」这一条由 `__Host-` 前缀挡住。预览放在 hub 的 origin 上仍然不做。
+
 
 ---
 
@@ -1904,3 +1906,46 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 - 读写次数只在内存里，daemon 在一轮中间重启，这一轮的次数会少。
 - 写入每次都记一条审计（只有长度和条数），巡查很频繁时审计条目会多。
 - 不认识 `keep_state` 的旧客户端在编辑重复规则时会把整个 `repeat` 发回去、不带这两个字段，开关就被关掉（条目还在）；`auto_close` 已经有同样的问题。
+
+
+---
+
+## ADR-66 single 模式允许预览域名和 hub 同站；hub 的 cookie 加 `__Host-` 前缀
+
+**背景**：ADR-39 要求预览域名和 hub 不在同一个可注册域名下，hub 启动时检查。自己部署 `single` hub 的人大多只有一个域名，为了预览要再准备一个域名、一条泛域名解析和一张泛域名证书；没配的 hub 上预览整个不可用。另外，hub 的登录 cookie 叫 `anycon_session`，同一个可注册域名下任何别的子域（不只是预览）都能种一个同名的 cookie 顶掉它，OAuth 的 state cookie 也一样。
+
+**决定**：
+
+1. **`multi` 不变**：预览域名和 `ANYCON_PUBLIC_URL` 同站时拒绝启动。
+2. **`single` 允许同站**：`hub.example.com` 可以配 `*.preview.example.com`、`*.hub.example.com` 或 `*.example.com`。不需要额外的开关，启动时打一条警告，写明多出来的风险。其余的检查（https、不能是公共后缀、不能是 IP）两种模式一样。
+3. **hub 自己的主机名优先于预览域名的匹配**：`*.example.com` 这种写法下 `hub.example.com` 也落在预览域名里，它照旧是主站。
+4. **hub 的 cookie 带 `__Host-` 前缀**：session cookie 和 OAuth 的 state cookie 在带 `Secure` 时改名为 `__Host-anycon_session`、`__Host-anycon_oauth`（后者的 `Path` 因此从 `/auth/callback` 变成 `/`）。`ANYCON_PUBLIC_URL` 是 https 时 hub 只认带前缀的名字。不带 `Secure` 的场景（http：本机开发、局域网直连）用不了前缀，名字不变。两种模式都这样。
+5. **文档写明同站的风险和适用范围**（[spec/hub.md § 13.8](spec/hub.md#138-预览域名和-hub-同站只有-single)、[deploy.md § 4](deploy.md#4-反向代理)），并把 Public Suffix List 里的动态 DNS 子域（`*.myhub.duckdns.org` 一类，和任何别的域名都不同站）写成不想买域名时的做法。
+
+**原因**：
+
+- 同站的风险来自「谁能让代码跑在预览 origin 上」。`multi` 是开放注册：任何人注册一个账号、接一台自己的节点，就能把指向它的预览链接发给别人，对方的浏览器里就有了一段同站的、攻击者写的代码。`single` 里账号是部署者自己建的或邀请的，能跑在预览里的只有这些人的节点上的代码；这个范围由部署者自己控制，风险也该由他权衡，而不是让 hub 替他决定「必须再买一个域名」。
+- 不设开关：`single` 里把预览域名写成同站的子域本身就是明确的选择，再加一个「我知道风险」的变量只是多一步。启动警告让误配的人看得到。
+- 同站不等于同 origin：预览仍然读不到 Web UI 的 IndexedDB（Noise 私钥）、cookie 和 service worker，ADR-39「为什么要独立 origin」的理由不受影响。同站多出来的是 cookie 的写入范围、同站请求和较弱的进程隔离。
+- `__Host-` 前缀把 ADR-39 当初担心的那一条（覆盖 hub 的登录 cookie）在浏览器这一层挡住：只有 hub 自己的主机能种这个名字。它对没配预览的 hub 也有用——hub 常常放在一个还有别的站点的域名下。OAuth 的 state cookie 一起改，因为「攻击者种不下对应的 cookie」正是它防登录 CSRF 的前提。
+- https 时只认带前缀的名字、不留过渡期：过渡期里继续认旧名字，等于旧名字的 cookie 仍然能被同站的子域种出来当登录态用，前缀就白加了。代价是升级后浏览器里要重新登录一次；设备的配对不受影响（设备 token 在 IndexedDB 里，和 cookie 无关）。
+- hub 主机名优先：`*.example.com` 配一张 `*.example.com` 的证书就能同时盖住 hub 和预览，是只有一个域名时最省事的部署；不处理的话 hub 自己的请求会被当成「label 不合法」回 404。
+
+**否掉**：
+
+- **所有模式都放开，或者加一个 `multi` 也能用的开关**：公共 hub 上同站意味着任何注册用户都能对其他用户的浏览器做 cookie 注入和同站请求，这不是运营者能替用户接受的风险。
+- **`single` 里也要求显式开关**：见原因。
+- **预览放在 hub 的 origin 上（路径或端口）**：同 origin 能读 IndexedDB 里的私钥；cookie 不按端口隔离，换端口也挡不住。ADR-39 的结论不变。
+- **`__Host-` 前缀之外保留旧名字一段时间**：见原因。
+- **只改 session cookie，不改 state cookie**：state cookie 的 `Path=/auth/callback` 和前缀要求的 `Path=/` 冲突，但它只活 10 分钟、`HttpOnly`，多随几个请求发出去没有实际代价。
+
+**代价 / 限制**：
+
+- 同站时前缀挡不住的部分（见 spec/hub.md § 13.8 的表）：预览页里的代码能给整个域名种 cookie（按名字读 cookie 的其他站点会受影响；种很多大 cookie 能让这个浏览器打不开该域名下的站点，包括 hub，直到清掉 cookie）、能读其他站点发给整个域名的非 `HttpOnly` cookie、发的请求算同站（只靠 `SameSite` 挡 CSRF 的其他站点挡不住）、可能和 Web UI 共用渲染进程（对 Spectre 一类旁路攻击的隔离比跨站弱）。
+- `single` 里受邀的账号也在这个信任范围里：他能让别人的浏览器打开一个跑着自己代码的预览。
+- 升级到带这条改动的版本后，https 的 hub 上所有浏览器会话要重新登录一次。
+- 自己拿 `Set-Cookie` 的脚本（SDK 的首次配对示例）在 https 的 hub 上拿到的名字变了；原样把 `name=value` 送回去的不受影响，按名字 `anycon_session=` 过滤的要改。
+- http 的 hub（没有 `Secure`）没有前缀可用，和以前一样；局域网明文本来就没有这一层保护。
+
+**部分修订**：ADR-39 第 2 条和「否掉」里的「同站子域」（只对 `multi` 成立）。
+

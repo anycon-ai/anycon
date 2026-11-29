@@ -46,9 +46,11 @@ const ENV_HELP: &str = "ENVIRONMENT (the ones that matter for a safe deployment)
                            The Web Push key pair is generated on first start into <data>/vapid.json: back it up.
   ANYCON_PREVIEW_URL       optional. Enables dev server preview: the origin template for previews, `*` being the
                            whole leftmost label, e.g. https://*.preview-example.net. https only (plain http just
-                           for localhost development: http://*.preview.localhost:8900). The preview domain must
-                           NOT be in the same registrable domain as ANYCON_PUBLIC_URL (the hub refuses to start),
-                           and needs its own wildcard DNS record and certificate. Unset = no preview.
+                           for localhost development: http://*.preview.localhost:8900). It needs its own wildcard
+                           DNS record and certificate. In multi mode the preview domain must NOT be in the same
+                           registrable domain as ANYCON_PUBLIC_URL (the hub refuses to start). Single mode allows
+                           it and logs a warning: code running in a preview can then set cookies for, and send
+                           same-site requests to, every site under that domain. Unset = no preview.
   ANYCON_PREVIEW_BYTES_PER_MIN  preview traffic budget per account, both directions together, default 536870912
                            (512 MiB). Minimum 205824. Over budget only the previews are paused, never the sessions.
   ANYCON_PREVIEW_MAX_CONNECTIONS  preview connections one account may have open at once, default 16.

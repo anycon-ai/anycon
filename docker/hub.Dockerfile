@@ -119,7 +119,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 # ---------- 第三方许可证 ----------
 # hub 二进制和嵌进 Web UI 的 Noise wasm 各一份（Web UI 里 npm 包的清单由 vite 构建生成，见 web/scripts/third-party-licenses.ts）。
-# cargo-about 的版本钉死，只有版本变了这一层才重新编译。
+# cargo-about 的版本钉死（和 release.yml、ci.yml 一致），只有版本变了这一层才重新编译。
 FROM ${RUST_IMAGE} AS about-tools
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \

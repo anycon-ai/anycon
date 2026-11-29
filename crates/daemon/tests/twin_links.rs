@@ -224,12 +224,13 @@ impl Rig {
 
     /// 唤醒 A 的 Twin，等这一次运行结束（时钟只由测试拨：先唤醒、再拨过 60 秒的合并窗口、再推一下调度）。每次只拨几分钟：
     /// 一次拨过 30 分钟的兜底定时（`tick`）会让调度自己再加一个触发，把合并窗口又往后推。
+    ///
+    /// 先唤醒、后拨时钟：之前留下的触发（比如加项时的 `todo`）在拨时钟之前没有到期。反过来的话，后台调度可能在唤醒之前就醒来、
+    /// 按那个触发先跑一次，用掉排好的那一份回答，这次唤醒的运行拿不到回答（假后端回 `Internal`）。
     async fn wake(&mut self) -> TwinRun {
         let before: Vec<String> = self.runs().await.into_iter().map(|r| r.id).collect();
-        self.clock += 2 * 60_000;
-        self.a.ctx.judge.clock().set(self.clock);
         let _: Empty = self.a_cli.call(&self.a, methods::TWIN_WAKE, json!({})).await.unwrap();
-        self.clock += 61_000;
+        self.clock += 3 * 60_000 + 1_000;
         self.a.ctx.judge.clock().set(self.clock);
         let _: TwinGetResult = self.a_cli.call(&self.a, methods::TWIN_SET, json!({ "paused": false })).await.unwrap();
         self.wait_run(&before).await
@@ -679,8 +680,14 @@ async fn taking_over_on_b_tells_a_which_stops_its_twin_and_the_result_of_that_tu
     let remote_now: Todo = r.b_cli.call(&r.b, methods::TODO_GET, json!({ "id": remote.id })).await.unwrap();
     assert_eq!(remote_now.handler, TodoHandler::Me);
 
-    // A 取回：`handler` 改成 `me`，「经过」里有带 B 的 `node_id` 的 `taken_over` 和 `handler`，问题作废，B 那条的 `by` 照抄
-    wait_until!("A to learn about the takeover", r.a_get(&todo.id).await.handler == TodoHandler::Me);
+    // A 取回：`handler` 改成 `me`，「经过」里有带 B 的 `node_id` 的 `taken_over` 和 `handler`，问题作废，B 那条的 `by` 照抄。
+    // `handler` 和「经过」在事务提交时就看得到，作废问题、记审计在那之后：等最后一步（审计里的 `twin.taken_over`），下面才都成立
+    let todo_id = todo.id.clone();
+    wait_until!("A to record the takeover", {
+        let audit: NodeAuditResult = r.a_cli.call(&r.a, methods::NODE_AUDIT, json!({ "limit": 100 })).await.unwrap();
+        audit.entries.iter().any(|e| e.action == "twin.taken_over" && e.target.as_deref() == Some(&todo_id))
+    });
+    assert_eq!(r.a_get(&todo.id).await.handler, TodoHandler::Me);
     let history = r.a_history(&todo.id).await;
     assert_eq!(taken_over_of(&history), vec![Some(r.b_id.clone())], "{history:?}");
     let by_on_b = on_b.iter().find_map(|e| match &e.data {
@@ -696,8 +703,6 @@ async fn taking_over_on_b_tells_a_which_stops_its_twin_and_the_result_of_that_tu
         .iter()
         .any(|e| matches!(&e.data, TodoEventData::Handler { from: TodoHandler::Twin, to: TodoHandler::Me, .. })));
     assert!(r.open_questions().await.is_empty(), "the open question was voided");
-    let audit: NodeAuditResult = r.a_cli.call(&r.a, methods::NODE_AUDIT, json!({ "limit": 100 })).await.unwrap();
-    assert!(audit.entries.iter().any(|e| e.action == "twin.taken_over" && e.target.as_deref() == Some(&todo.id)));
 
     // 放行：B 上这一轮的结果记进 A 的「经过」，但 A 的 Twin 不被它唤醒（这一项已经不归它）
     r.b.fake.last_handle().release();

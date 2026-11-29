@@ -1334,7 +1334,8 @@ async fn get_reports_last_run_queue_and_deferred() {
 async fn a_dispatched_item_is_working_not_queued() {
     let (td, fake) = fixture(true).await;
     td.new_repo("p");
-    let a = todo(&td, "a").await;
+    // 标题里有 `hold`：派出去的会话一直在跑。不然假 agent 立刻答完，会话在 `get` 之前就空闲了，这一项又算回排队
+    let a = todo(&td, "a hold").await;
     let b = todo(&td, "b").await;
     plan(&td, &fake, &a, "dispatch").await;
     let g = get(&td.ctx).await.unwrap();

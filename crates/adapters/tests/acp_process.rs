@@ -471,7 +471,9 @@ async fn cancelling_answers_pending_requests_with_cancelled_and_ends_the_turn() 
     // agent 看到的：cancelled 的答复，和一条 session/cancel 通知
     let outcome = h.log_entries().into_iter().find(|e| e["kind"] == "permission_outcome").unwrap();
     assert_eq!(outcome["outcome"], json!({"outcome": "cancelled"}));
-    assert_eq!(h.requests("session/cancel")[0]["params"], json!({"sessionId": resume.agent_session_id}));
+    // 假 agent 收到取消的答复就结束 turn，随后才读到并记下 `session/cancel`：turn_done 之后日志里不一定已经有它，要等
+    let cancel = h.wait_stdin("session/cancel", |m| m["method"] == "session/cancel").await;
+    assert_eq!(cancel["params"], json!({"sessionId": resume.agent_session_id}));
     // daemon 随后按拒绝答复同一个请求：已经答复过，什么也不发生
     handle.respond_permission(&p.request_id, decide("reject-once")).await.unwrap();
     // 取消之后会话还能继续

@@ -576,6 +576,7 @@ function createFingerprint(nodeId: string, input: CreateSessionInput, attachment
 }
 
 export async function createSession(nodeId: string, input: CreateSessionInput): Promise<string> {
+  const createdAt = Date.now()
   const attachments = input.attachments ?? []
   const hasMessage = !!input.prompt || attachments.length > 0
   const fingerprint = hasMessage ? createFingerprint(nodeId, input, attachments) : null
@@ -603,5 +604,11 @@ export async function createSession(nodeId: string, input: CreateSessionInput): 
       .request<SessionSummary>(nodeId, 'session.get', { session_id: id })
       .then((s) => useSessions.getState().upsertSummaries(nodeId, [s]))
       .catch(warnOnError('fetch the new session’s details'))
+  // 第一条消息已经被 daemon 接受（写进了事件流）：记成「已发送」的发送中消息，跳到会话页时立刻显示，
+  // 不用等历史拉回来；回显到了之后由事件流里的那条取代（和 `sendMessage` 同一套清理）
+  if (messageId) {
+    useDrafts.getState().startInflight({ messageId, sessionId: id, content: input.prompt ?? '', attachments: [...attachments], createdAt, queued: false, accepted: true })
+    scheduleEchoCheck(nodeId, id, messageId)
+  }
   return id
 }

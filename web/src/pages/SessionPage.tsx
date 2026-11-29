@@ -371,7 +371,9 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
     />
   )
 
-  const loading = !open || (open.phase === 'loading' && (view?.blocks.length ?? 0) === 0)
+  // 刚发出的消息（新建会话的第一条也是）不藏在骨架屏后面：历史还没拉回来时先显示它，历史到了排在它前面
+  const justSent = pending.some((m) => m.state === 'sending' || m.state === 'accepted' || m.state === 'queued')
+  const loading = (!open || (open.phase === 'loading' && (view?.blocks.length ?? 0) === 0)) && !justSent
 
   // 顶栏的视图开关：「聊天」一直有；「改动」要 git；「预览」要 hub 和节点都支持（只剩「聊天」时不显示开关）
   const viewOptions: SegmentedOption<MainView>[] = [

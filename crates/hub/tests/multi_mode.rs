@@ -250,7 +250,10 @@ async fn the_first_email_login_creates_the_account_and_the_second_reuses_it() {
     let res = post_json(&hub, "/auth/email/verify", json!({ "email": "grace.hopper@example.com", "code": code })).await;
     assert_eq!(res.status(), 204);
     let raw = set_cookie_raw(&res);
-    assert!(raw.starts_with("anycon_session=") && raw.contains("HttpOnly") && raw.contains("SameSite=Lax"), "{raw}");
+    assert!(
+        raw.starts_with("__Host-anycon_session=") && raw.contains("HttpOnly") && raw.contains("SameSite=Lax"),
+        "{raw}"
+    );
     assert!(raw.contains("; Secure"), "{raw}");
 
     // 第二次登录（另一个浏览器）：同一个账号，没有新账号

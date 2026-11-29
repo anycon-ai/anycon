@@ -105,7 +105,10 @@ async fn the_session_cookie_has_the_same_attributes_as_a_token_login() {
     let res = post_json(&hub, "/auth/email/verify", json!({ "email": "a@example.com", "code": code }), &[]).await;
     assert_eq!(res.status(), 204);
     let raw = set_cookie_raw(&res);
-    assert!(raw.starts_with("anycon_session=") && raw.contains("HttpOnly") && raw.contains("SameSite=Lax"), "{raw}");
+    assert!(
+        raw.starts_with("__Host-anycon_session=") && raw.contains("HttpOnly") && raw.contains("SameSite=Lax"),
+        "{raw}"
+    );
     assert!(raw.contains("; Secure") && !raw.contains("Domain"), "{raw}");
 }
 

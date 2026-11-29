@@ -130,7 +130,7 @@ async fn oauth_flows_never_log_codes_states_tokens_secrets_subjects_or_emails() 
                 .get_all("set-cookie")
                 .iter()
                 .filter_map(|v| v.to_str().ok())
-                .find(|c| c.starts_with("anycon_session="))
+                .find(|c| c.starts_with("__Host-anycon_session="))
                 .map(|c| c.split(';').next().unwrap().to_string());
             (state, code, location, session)
         }
@@ -182,7 +182,7 @@ async fn oauth_flows_never_log_codes_states_tokens_secrets_subjects_or_emails() 
     let forged_code = "attacker-supplied-code-0123456789";
     let res = http
         .get(hub.url(&format!("/auth/callback/github?code={forged_code}&state={forged_state}")))
-        .header("cookie", format!("anycon_oauth={forged_state}"))
+        .header("cookie", format!("__Host-anycon_oauth={forged_state}"))
         .send()
         .await
         .unwrap();

@@ -73,7 +73,7 @@ hub **不**做：解析消息内容、存会话历史、存附件、搜索、运
 ### 2.3 客户端
 
 - **Web UI**：React SPA，嵌在 hub 里，由 hub 下发给浏览器。自己管理 WebSocket 和状态层，只和 `packages/protocol` 共享类型与编解码，不依赖 `@anycon/sdk`。因为代码来自 hub，它的信任基础是「你信任这个 hub 的运营者」，CLI / SDK 没有这个前提（§ 5.6）
-- **预览运行时**：预览 origin（`<label>.<预览域名>`）上的引导页、service worker 和 shim，同样由 hub 下发，但和 Web UI 分开构建、跑在另一个可注册域名下：预览的是 agent 写的任意代码，不能和 Web UI 同 origin（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）
+- **预览运行时**：预览 origin（`<label>.<预览域名>`）上的引导页、service worker 和 shim，同样由 hub 下发，但和 Web UI 分开构建、跑在另一个 origin 上：预览的是 agent 写的任意代码，不能和 Web UI 同 origin（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）。`multi` 里预览域名必须是另一个可注册域名；`single` 允许和 hub 同站，由部署者自己权衡（[ADR-66](decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀））
 - **CLI**：`anycon send`、`anycon ls`、`anycon attach` 等，走和 Web 同一套协议
 - **TS SDK / Python SDK**：两个方向——作为客户端调用节点，或把自定义 agent 注册为节点。v0.1 只有 TS SDK 的客户端方向（[roadmap](roadmap.md)）
 
@@ -154,7 +154,7 @@ hub 跑在家里时的典型用法：家里走 `http://192.168.1.10:8900`，出�
 
 hub 这边：
 
-- cookie 的 `Secure` 按请求协议决定（`ANYCON_PUBLIC_URL` 是 https 时始终带），不设 `Domain`，各 origin 各自登录一次
+- cookie 的 `Secure` 按请求协议决定（`ANYCON_PUBLIC_URL` 是 https 时始终带），不设 `Domain`，各 origin 各自登录一次。带 `Secure` 时名字有 `__Host-` 前缀，同一个可注册域名下别的子域种不出同名的 cookie（[ADR-66](decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀））
 - WebSocket 的 Origin 校验接受 `ANYCON_PUBLIC_URL` 和请求自身的 Host。Host 只用于这个校验、cookie 属性，以及 OAuth `start` 判断请求是不是来自公网地址（不是就 302 到 `ANYCON_PUBLIC_URL` 上的同一路径，目标只由配置的公网地址拼出），**不用于生成任何链接**，避免 Host 头投毒。所以反代要把原始 `Host` 传给 hub（[deploy.md § 4](deploy.md#4-反向代理)）
 - 私有网段（RFC 1918）和 localhost 的 http 请求自动放行，不需要配置项
 - `ANYCON_PUBLIC_URL` 仍是公网域名：OAuth 回调、配对链接、WebAuthn RP ID 只用它
@@ -300,7 +300,8 @@ hub 这边：
 | Twin（[spec/daemon.md § 26](spec/daemon.md#26-twin)） | **Twin 会在你允许的项目里派发会话，使用 agent 声明的自动审批模式（没有时回退到其缺省模式），固定带「不 push、不开 PR」，不能批准权限。** 没有可用的分拣后端或允许项目为空时不运行。分拣会把交给 Twin 的项、之前的结果、问题和回答及生效规则发给判断后端：`api` 由 daemon 经 HTTPS 直接发给配置的模型服务、不经 hub；`agent` 由本机 agent CLI 发给它的模型服务。就 daemon 能执行的动作而言，被注入的内容最多让它对清单里的一项选错动作，不能让它改正文或批准权限；固定动作的校验不限制判断后端自身能访问什么（Codex 一次性调用仍可运行只读命令）。「不 push」是命令模式的护栏，不是沙箱边界。问题和交回推送只新增类别和不透明的清单项落点，内容仍经 E2E 通道取得。Twin 派出的会话的 PR 状态由 daemon 用本机的 `gh` 取：只有 PR 号、状态、检查汇总、评审条数和最新时间进入分拣输入，评审和评论的正文不进，因为公开仓库里任何人都能发评论；需要处理评审意见时 Twin 派发一个会话，由那个会话里的 agent 自己用 `gh` 读（受 agent 自己的权限约束）。 |
 | Twin 连接（[spec/daemon.md § 27](spec/daemon.md#27-twin-连接)） | **Twin 连接让一个节点的 Twin 在另一个节点（B）上记项并派发，B 因此多了一台受限设备（`twin` 种类）。** 只能由人建立：在 B 上用 `node.twin_link_code` 发出一个只接受 Twin 设备的 16 位短码（10 分钟有效、同一时间一个），普通短码、接入码和节点口令一律不接受 `twin` 种类的设备。限制由 B 的 daemon 按设备种类强制，不是靠对方自觉：`twin` 设备只能调一张方法白名单，而且只能碰它自己建的项和它自己派出的会话（名单之外、别人的项和会话一律 `forbidden`，`forbidden` 先于 `not_found`，探测不出别人的东西存不存在）；推给它的通知只有它自己的项和会话的四种，会话列表、权限请求、清单、接入、安全事件、项目和 agent 的变化都不推，也不发 `notify`；`node.info` 不给它目录路径和判断后端。范围（开放哪些项目、同时几个会话、每天几次、用哪个 agent 和模式）存在 B 上、由 B 的人定，缺省什么都不开放，派发的会话固定带「不 push、不开 PR」和 worktree。B 的 `[twin] accept_links = false`（远程只能收紧）随时断开所有 Twin 连接。**A 被入侵、A 的判断被注入，都能在 B 对这条连接开放的项目里让 B 的 agent 干活**；上限是 B 的范围设置、B 上 agent 的审查器和「不 push、不开 PR」（命令模式的护栏，不是沙箱边界）。A 上的标题、正文和 Twin 的说明会写进 B 的数据库，B 上会话的结果会取回 A；经 hub 的仍是端到端密文，hub 多看到的元数据是「A 的 Twin 这台设备和 B 配了对」，以及两者之间流量的大小和时间。Twin 设备的密钥只在 A 的 daemon 进程里，没有给判断后端或 A 上别的本机进程用的代理，也没有「经 A 调 B」的 RPC 方法：B 上的动作只由 A 的 Twin 的计划（A 的 daemon 确定性地执行）和 daemon 后台对远程项做的只读同步发出，A 上别的本机进程没有直接用 B 的入口，只能像用户一样往 A 的清单里记项、交给 Twin（agent 记的项要人先收下）。建立和吊销时，B 给它所有已配对的设备发安全事件和 `security` 推送并记审计。已有 Twin 设备的 B 降级到不认识 `twin` 种类的旧版本之前，先吊销这些设备。 |
 | 提示注入的 agent 借浏览器外泄数据 | Markdown 里的远程图片默认不加载（点击才加载）；hub 给 Web UI 加 CSP（`connect-src 'self'`、`img-src 'self' data: blob:`、`frame-ancestors 'none'`），页面不能向第三方发请求。agent 自己的网络请求走权限审批 |
-| 预览页里的 dev app 攻击 Web UI | dev app 是 agent 写的任意代码。它跑在独立的预览 origin 上（另一个可注册域名，hub 启动时检查），读不到 Web UI 的 IndexedDB 和 cookie；预览运行时和 Web UI 分开构建、分开嵌入，Web UI 的 origin 上注册不了预览的 service worker；内嵌预览的 iframe 不给 `allow-top-navigation`，Web UI 不处理来自它的消息（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)） |
+| 预览页里的 dev app 攻击 Web UI | dev app 是 agent 写的任意代码。它跑在独立的预览 origin 上，读不到 Web UI 的 IndexedDB 和 cookie；预览运行时和 Web UI 分开构建、分开嵌入，Web UI 的 origin 上注册不了预览的 service worker；内嵌预览的 iframe 不给 `allow-top-navigation`，Web UI 不处理来自它的消息（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）。`multi` 里预览域名是另一个可注册域名（hub 启动时检查），和 hub 不同站 |
+| 预览域名和 hub 同站（只有 `single` 允许） | 部署者选择把预览放在 hub 的可注册域名下时，预览页里的代码能给整个域名种 cookie、发同站请求。hub 的登录 cookie 和 OAuth state cookie 带 `__Host-` 前缀，同站的子域种不出同名的，顶不掉登录态；写操作要 `X-Anycon` 头、WebSocket 校验 `Origin`，同站请求过不去。**挡不住的**：种大量 cookie 让这个浏览器打不开该域名下的站点（含 hub），直到清掉 cookie；读到、覆盖同域名下其他站点发给整个域名的 cookie，绕过它们只靠 `SameSite` 的 CSRF 防护；浏览器的进程隔离按站划分，预览页可能和 Web UI 共用渲染进程。能把代码跑进预览的是这个 hub 上的账号（含受邀的）和他们节点上的 agent（[ADR-66](decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀)、[spec/hub.md § 13.8](spec/hub.md#138-预览域名和-hub-同站只有-single)） |
 | 目录预览里的 HTML 报告读项目文件、外发（[ADR-62](decisions.md#adr-62-消息里的本地文件链接在应用内打开html-报告经预览隧道按项目目录提供)） | 报告是 agent 写的任意代码，和 dev app 一样跑在独立的预览 origin 上，读不到 Web UI 的密钥和登录态。它能经隧道读到同一个项目目录里的文件，再发给第三方（预览 origin 不限制外发请求）。daemon 只读地提供这一个项目目录（scratch 会话合用 `.scratch`），路径检查和 `fs.read` 同一套；不给以 `.` 开头的文件和目录（`.git`、`.env` 等；只放行 worktree 所在的 `.anycon/worktrees/<名字>/` 前缀），不列目录。报告只在用户点开时运行。项目外的文件不提供，`fs` 的边界没有放宽 |
 | 经预览访问 daemon 机器上的其他服务 | daemon 只转发到回环地址，默认只放行会话自己起的服务监听的端口，其余端口要在那台机器上写进 `preview.allow_ports`；本机 hub 的端口永远不行。票据由 daemon 签发、用 Noise PSK 校验，hub 伪造不了；hub 的预览令牌另外保证只有和这台节点配对过的设备能申请。残余：预览 origin 里的令牌和票据对 dev app 的 JS 可见，拿到它们的人在过期前能访问这个端口 |
 | 账号被盗 | 盗号者能看元数据、能发起接入请求，但成为设备需要短码（只能从已配对设备或 daemon 机器获得）、已配对设备的批准，或节点口令，三样都不经 hub（§ 5.2.1）。他能做的坏事：用接入请求反复推送骚扰你、把节点口令接入试到锁死；已配对设备不受影响，每次都有通知 |
@@ -311,7 +312,7 @@ hub 这边：
 | 局域网明文 HTTP 下 token 或 cookie 被嗅探 | 同网段攻击者能拿到登录态，权限同账号被盗；会话内容仍是 Noise 密文。介意就家里也走 https 公网域名（§ 3.3） |
 | 用未验证邮箱的 OAuth 身份冒领他人账号 | 只有 provider 声明已验证的邮箱才用来匹配账号；没有、未验证或读不到的邮箱从不用于匹配，也不会成为账号的邮箱。想把这样的身份加到已有账号，要先登录那个账号再在设置里关联（§ 3.2，[ADR-40](decisions.md#adr-40-multi-模式开放注册管理员配额账号删除和-oauth-绑定)） |
 | 验证码暴力破解 / 邮件轰炸 | 6 位码 10 分钟、错 5 次作废；按 IP 和邮箱限速。限速依赖真实 IP，`ANYCON_TRUSTED_PROXIES` 配错就失效 |
-| OAuth 回调 CSRF / 授权码注入 / 登录 CSRF | `state` 是 32 字节随机数，库里只存哈希，10 分钟、单次使用、绑定 provider；回调时浏览器里的 `anycon_oauth` cookie（`HttpOnly; SameSite=Lax; Path=/auth/callback`）必须和 URL 里的 `state` 一致——攻击者能让受害者的浏览器打开带攻击者 `state` 的回调地址，但种不下对应的 cookie。换 token 用 PKCE（S256）。关联身份的 `state` 记着发起关联的账号，回调时登录态必须还是它，攻击者没法把自己的 GitHub 关联进别人的账号。登录后的跳转 `next` 只收站内路径（不收 `//`、`/\` 开头和带控制字符的），不会变成开放重定向；回调地址只用配置的 `ANYCON_PUBLIC_URL`，不用 `Host`（§ 3.3） |
+| OAuth 回调 CSRF / 授权码注入 / 登录 CSRF | `state` 是 32 字节随机数，库里只存哈希，10 分钟、单次使用、绑定 provider；回调时浏览器里的 state cookie（`HttpOnly; SameSite=Lax`；https 上是 `__Host-anycon_oauth`，http 上是 `anycon_oauth; Path=/auth/callback`）必须和 URL 里的 `state` 一致——攻击者能让受害者的浏览器打开带攻击者 `state` 的回调地址，但种不下对应的 cookie；`__Host-` 前缀让同一个可注册域名下的其他子域也种不下。换 token 用 PKCE（S256）。关联身份的 `state` 记着发起关联的账号，回调时登录态必须还是它，攻击者没法把自己的 GitHub 关联进别人的账号。登录后的跳转 `next` 只收站内路径（不收 `//`、`/\` 开头和带控制字符的），不会变成开放重定向；回调地址只用配置的 `ANYCON_PUBLIC_URL`，不用 `Host`（§ 3.3） |
 
 「账号被盗」那几条值得强调：**账号本身的权限很小**。账号能做的是管理设备列表和看元数据；能和 daemon 说话的是设备，不是账号。账号内接入（§ 5.2.1）不改变这一点：账号只能把请求送到 daemon 门口，开门要已配对设备的批准或节点口令。这也是登录门槛可以比一般 SaaS 低、不做密码和二次验证的原因。
 

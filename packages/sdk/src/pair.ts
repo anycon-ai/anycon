@@ -60,7 +60,8 @@ export interface PairOptions {
    *
    * 最重要的用途是**账号归属**：从未配对过的节点（daemon 第一次连 hub）在 hub 上还没有账号，而 SDK 作为
    * 临时连接没有 cookie，两边都没有账号时 hub 判 `forbidden`。第一次配对要带上管理员 / 用户的登录 cookie：
-   * `headers: { Cookie: 'anycon_session=…' }`（`POST /auth/token` 拿，见 README「账号归属」）。
+   * `headers: { Cookie: '__Host-anycon_session=…' }`（`POST /auth/token` 拿，原样带回响应里的 `名字=值`：
+   * https 的 hub 上名字带 `__Host-` 前缀，http 的不带；见 README「账号归属」）。
    * 节点有了账号之后，不带 cookie 的 SDK 配对会被 hub 归到节点的账号下。
    */
   headers?: Record<string, string>

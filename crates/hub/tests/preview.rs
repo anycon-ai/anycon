@@ -197,6 +197,62 @@ async fn hosts_under_the_preview_domain_need_a_valid_label_and_the_configured_po
     }
 }
 
+/// `single` 允许预览域名和 hub 同站（ADR-66）。hub 在 `hub.example.com`、预览在 `*.example.com` 时，
+/// hub 自己的主机名也落在预览域名下：它优先，照旧是主站。
+#[tokio::test]
+async fn in_single_mode_the_preview_may_share_the_hubs_domain_and_the_hubs_own_host_stays_the_main_site() {
+    let hub = TestHub::start_with(|c| {
+        c.public_url = "https://hub.example.com".parse().unwrap();
+        c.preview =
+            Some(anycon_hub::config::parse_preview_url("https://*.example.com", &c.public_url, c.mode).unwrap());
+    })
+    .await;
+    let label = new_label();
+    let get = |host: String, path: &'static str| {
+        let req = hub.http.get(hub.url(path)).header("host", host);
+        async move { req.send().await.unwrap() }
+    };
+
+    // hub 自己的主机名：主站（大小写、端口、末尾的点都不影响）
+    for host in ["hub.example.com", "HUB.Example.com", "hub.example.com:443", "hub.example.com."] {
+        let res = get(host.to_string(), "/api/config").await;
+        assert_eq!(res.status(), 200, "{host}");
+        assert_eq!(res.headers()["x-frame-options"], "DENY", "{host}: the main site's headers");
+        let cfg: Value = res.json().await.unwrap();
+        assert_eq!(cfg["public_url"], "https://hub.example.com", "{host}");
+        assert_eq!(cfg["preview_origin_template"], "https://{label}.example.com", "{host}");
+        // 主站上照旧取不到预览运行时
+        assert_eq!(get(host.to_string(), "/__anycon/sw.js").await.status(), 404, "{host}");
+    }
+    let main = get("hub.example.com".to_string(), "/").await;
+    let csp = main.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("frame-src https://*.example.com; frame-ancestors 'none';"), "{csp}");
+
+    // label 那一层：预览，只允许被 hub 的 origin 嵌入
+    let res = get(format!("{label}.example.com"), "/__anycon/config.json").await;
+    assert_eq!(res.status(), 200);
+    assert_preview_headers(&res);
+    let cfg: Value = res.json().await.unwrap();
+    assert_eq!(
+        (cfg["label"].as_str(), cfg["hub_origin"].as_str()),
+        (Some(label.as_str()), Some("https://hub.example.com"))
+    );
+    let res = get(format!("{label}.example.com"), "/__anycon/enter").await;
+    let csp = res.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("frame-ancestors https://hub.example.com;"), "{csp}");
+    // 预览域名上没有主站的接口
+    let res = get(format!("{label}.example.com"), "/api/config").await;
+    assert!(res.headers().get("x-frame-options").is_none(), "served by the preview surface, not the main site");
+    assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/html"), "the enter page");
+
+    // 预览域名下别的名字：不是 label，纯文本 404
+    for host in ["www.example.com", "hub2.example.com", "x.hub.example.com"] {
+        let res = get(host.to_string(), "/api/config").await;
+        assert_eq!(res.status(), 404, "{host}");
+        assert_preview_headers(&res);
+    }
+}
+
 #[tokio::test]
 async fn the_main_domain_is_unaffected_and_never_serves_the_preview_runtime() {
     let hub = TestHub::start_preview().await;

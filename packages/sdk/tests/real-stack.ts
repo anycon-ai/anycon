@@ -244,7 +244,7 @@ export interface RealStack {
   daemonProxy?: ThrottleProxy
   /** SDK ↔ hub 之间的限速代理（有 `clientLink` 时）。 */
   clientProxy?: ThrottleProxy
-  /** 管理员登录 cookie（`anycon_session=…`），用于第一次配对。 */
+  /** 管理员登录 cookie（http 的 hub：`anycon_session=…`；https 的带 `__Host-` 前缀），用于第一次配对。 */
   adminCookie: string
   workspace: string
   daemonLog: () => string
@@ -319,7 +319,7 @@ export async function startStack(options: StackOptions = {}): Promise<RealStack>
     })
     if (login.status !== 204) throw new Error(`admin login failed: HTTP ${login.status}`)
     const adminCookie = (login.headers.getSetCookie()[0] ?? '').split(';')[0] ?? ''
-    if (!adminCookie.startsWith('anycon_session=')) throw new Error('no anycon_session cookie')
+    if (!/^(__Host-)?anycon_session=/.test(adminCookie)) throw new Error('no anycon_session cookie')
 
     // 限速代理：必须在 daemon 起来之前就位。
     let daemonProxy: ThrottleProxy | undefined

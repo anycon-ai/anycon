@@ -3,6 +3,8 @@
 //! `state` 本身是 32 字节随机数的 hex：它出现在授权 URL 和浏览器的 `anycon_oauth` cookie 里，库里只存哈希。
 //! 回调时 cookie 必须和 URL 里的 `state` 一致（常数时间比较），这把「授权码注入」和登录 CSRF 挡在外面：
 //! 攻击者能让受害者的浏览器访问一个带攻击者 `state` 的回调，但没法给受害者的浏览器种下对应的 cookie。
+//! 「种不下」靠的是 `__Host-` 前缀（ADR-66）：带 `Secure` 时 cookie 叫 `__Host-anycon_oauth`，同一个可注册域名下
+//! 别的子域种不出这个名字；`ANYCON_PUBLIC_URL` 是 https 时回调只认它（[`crate::http::session::own_cookie_value`]）。
 
 use std::time::Duration;
 
@@ -17,9 +19,12 @@ use sha2::{Digest, Sha256};
 /// 授权 state 的有效期。
 pub const STATE_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// 不带 `Secure` 时的名字（http：本机开发）。
 pub const COOKIE_NAME: &str = "anycon_oauth";
-/// cookie 只发给回调路径。
+/// 不带 `Secure` 时 cookie 只发给回调路径。
 pub const COOKIE_PATH: &str = "/auth/callback";
+/// 带 `Secure` 时的名字。`__Host-` 前缀要求 `Path=/`，所以这时它随每个请求发给 hub（最多 10 分钟，回调时清掉）。
+pub const HOST_COOKIE_NAME: &str = "__Host-anycon_oauth";
 
 /// `next` 的长度上限（字节）。
 const NEXT_MAX_BYTES: usize = 512;
@@ -56,7 +61,8 @@ pub fn location_value(path: &str) -> String {
     utf8_percent_encode(path, LOCATION).to_string()
 }
 
-/// 授权开始时种的 cookie：`anycon_oauth=<state>; Path=/auth/callback; Max-Age=600; HttpOnly; SameSite=Lax[; Secure]`。
+/// 授权开始时种的 cookie。带 `Secure`：`__Host-anycon_oauth=<state>; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure`；
+/// 不带：`anycon_oauth=<state>; Path=/auth/callback; Max-Age=600; HttpOnly; SameSite=Lax`。
 /// `SameSite=Lax` 够用：提供方回到回调是顶层 GET 导航。
 pub fn set_cookie_header(state: &str, secure: bool) -> HeaderValue {
     cookie_header(state, STATE_TTL.as_secs(), secure)
@@ -68,9 +74,10 @@ pub fn clear_cookie_header(secure: bool) -> HeaderValue {
 }
 
 fn cookie_header(value: &str, max_age_secs: u64, secure: bool) -> HeaderValue {
-    let secure = if secure { "; Secure" } else { "" };
+    let (name, path, secure) =
+        if secure { (HOST_COOKIE_NAME, "/", "; Secure") } else { (COOKIE_NAME, COOKIE_PATH, "") };
     HeaderValue::from_str(&format!(
-        "{COOKIE_NAME}={value}; Path={COOKIE_PATH}; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}"
+        "{name}={value}; Path={path}; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}"
     ))
     .expect("cookie header is ascii")
 }
@@ -145,10 +152,19 @@ mod tests {
         let set = set_cookie_header("abc", false);
         let s = set.to_str().unwrap();
         assert_eq!(s, "anycon_oauth=abc; Path=/auth/callback; Max-Age=600; HttpOnly; SameSite=Lax");
-        assert_eq!(set_cookie_header("abc", true).to_str().unwrap(), format!("{s}; Secure"));
-        let clear = clear_cookie_header(true);
-        let c = clear.to_str().unwrap();
-        assert!(c.starts_with("anycon_oauth=;") && c.contains("Max-Age=0") && c.ends_with("; Secure"), "{c}");
-        assert!(!s.contains("Domain"));
+        // 带 Secure：`__Host-` 前缀和它要求的 Path=/
+        assert_eq!(
+            set_cookie_header("abc", true).to_str().unwrap(),
+            "__Host-anycon_oauth=abc; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure"
+        );
+        // 清的是同一个名字、同一个路径
+        assert_eq!(
+            clear_cookie_header(true).to_str().unwrap(),
+            "__Host-anycon_oauth=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"
+        );
+        assert_eq!(
+            clear_cookie_header(false).to_str().unwrap(),
+            "anycon_oauth=; Path=/auth/callback; Max-Age=0; HttpOnly; SameSite=Lax"
+        );
     }
 }

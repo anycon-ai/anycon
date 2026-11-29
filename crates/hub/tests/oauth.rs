@@ -1,6 +1,6 @@
 //! GitHub / Google 登录、账号关联和身份 API。提供方是 `tests/common/fake_oauth.rs` 里本机的假服务，测试自己扮演浏览器：
 //! `GET /auth/oauth/<p>/start`（带 `Host: hub.test`，也就是配置的公网地址）→ 把 `Location` 交给假提供方的授权页 →
-//! 把它回的回调地址连同 `anycon_oauth` cookie 送回 hub。
+//! 把它回的回调地址连同 `__Host-anycon_oauth` cookie 送回 hub。
 
 mod common;
 #[path = "common/fake_oauth.rs"]
@@ -88,23 +88,23 @@ impl Redirect {
     }
 
     fn session(&self) -> String {
-        self.cookie("anycon_session")
+        self.cookie("__Host-anycon_session")
             .unwrap_or_else(|| panic!("no session cookie, status {} {:?}", self.status, self.location))
     }
 
     fn has_session(&self) -> bool {
-        self.cookie("anycon_session").is_some()
+        self.cookie("__Host-anycon_session").is_some()
     }
 
     fn oauth_cookie(&self) -> Option<String> {
-        self.cookie("anycon_oauth")
+        self.cookie("__Host-anycon_oauth")
     }
 
-    /// 清掉 `anycon_oauth` 的那条 `Set-Cookie`。
+    /// 清掉 `__Host-anycon_oauth` 的那条 `Set-Cookie`。
     fn clears_oauth_cookie(&self) -> bool {
         self.cookies
             .iter()
-            .any(|c| c.starts_with("anycon_oauth=;") && c.contains("Max-Age=0") && c.contains("Path=/auth/callback"))
+            .any(|c| c.starts_with("__Host-anycon_oauth=;") && c.contains("Max-Age=0") && c.contains("Path=/;"))
     }
 }
 
@@ -180,7 +180,7 @@ impl Env {
     async fn sign_in(&self, provider: &str, user: FakeUser, query: &str, session: Option<&str>) -> Redirect {
         self.fake.set_user(provider, user);
         let start = self.start(provider, query, session).await;
-        let oauth = start.oauth_cookie().expect("start sets the anycon_oauth cookie");
+        let oauth = start.oauth_cookie().expect("start sets the __Host-anycon_oauth cookie");
         let back = self.authorize(&start).await;
         let cookies = match session {
             Some(s) => format!("{oauth}; {s}"),
@@ -281,8 +281,8 @@ async fn a_new_github_user_signs_up_in_multi_with_the_verified_email_and_lands_o
     let done = env.get_as(&back, PUBLIC_HOST, Some(&oauth)).await;
 
     assert_eq!((done.status, done.location()), (302, "/chat?a=1"));
-    // 会话 cookie 在前（只看第一个 Set-Cookie 的客户端拿到的是会话），然后清掉 anycon_oauth
-    assert!(done.cookies[0].starts_with("anycon_session="), "{:?}", done.cookies);
+    // 会话 cookie 在前（只看第一个 Set-Cookie 的客户端拿到的是会话），然后清掉 __Host-anycon_oauth
+    assert!(done.cookies[0].starts_with("__Host-anycon_session="), "{:?}", done.cookies);
     assert!(done.cookies[0].contains("HttpOnly") && done.cookies[0].contains("SameSite=Lax"));
     assert!(done.clears_oauth_cookie(), "{:?}", done.cookies);
 
@@ -485,12 +485,9 @@ async fn the_hub_speaks_oauth_correctly_to_the_provider() {
     assert_eq!(state.len(), 64);
     assert!(state.bytes().all(|b| b.is_ascii_hexdigit()));
     assert!(!start.location().contains(fake_oauth::CLIENT_SECRET));
-    // cookie：绑定这个 state，只发给回调路径；公网地址是 https 所以带 Secure
-    let cookie = start.cookies.iter().find(|c| c.starts_with("anycon_oauth=")).unwrap();
-    assert_eq!(
-        cookie,
-        &format!("anycon_oauth={state}; Path=/auth/callback; Max-Age=600; HttpOnly; SameSite=Lax; Secure")
-    );
+    // cookie：绑定这个 state；公网地址是 https 所以带 Secure 和 `__Host-` 前缀（前缀要求 Path=/）
+    let cookie = start.cookies.iter().find(|c| c.starts_with("__Host-anycon_oauth=")).unwrap();
+    assert_eq!(cookie, &format!("__Host-anycon_oauth={state}; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure"));
     assert_eq!(start.cookies.len(), 1);
     // 库里只有 state 的哈希
     assert!(env.store().take_oauth_state(&state, now_ms()).await.unwrap().is_none(), "the raw state is not a key");
@@ -706,13 +703,13 @@ async fn linking_needs_a_signed_in_session_at_start_and_at_the_callback() {
     assert_eq!((start.status, start.location()), (302, "/login?oauth_error=not_signed_in&provider=github"));
     assert!(start.cookies.is_empty());
     // cookie 是个不存在的会话也一样
-    let start = env.start("github", "?link=1", Some("anycon_session=nope")).await;
+    let start = env.start("github", "?link=1", Some("__Host-anycon_session=nope")).await;
     assert_eq!(start.location(), "/login?oauth_error=not_signed_in&provider=github");
     assert!(env.fake.requests().is_empty());
 
     // callback：流程是 alice 发起的，但回调时没带会话 / 带的是 bob 的会话 / 会话已登出
     env.fake.set_user("github", gh("1"));
-    for session in [None, Some(bob.clone()), Some("anycon_session=expired".to_string())] {
+    for session in [None, Some(bob.clone()), Some("__Host-anycon_session=expired".to_string())] {
         let start = env.start("github", "?link=1", Some(&alice)).await;
         let oauth = start.oauth_cookie().unwrap();
         let back = env.authorize(&start).await;
@@ -740,7 +737,7 @@ async fn linking_needs_a_signed_in_session_at_start_and_at_the_callback() {
 // state
 // ---------------------------------------------------------------------------
 
-/// 从 start 到授权页，停在回调之前：（state，回调地址，`anycon_oauth` cookie）。
+/// 从 start 到授权页，停在回调之前：（state，回调地址，`__Host-anycon_oauth` cookie）。
 async fn prepare(env: &Env, provider: &str, user: FakeUser) -> (String, String, String) {
     env.fake.set_user(provider, user);
     let start = env.start(provider, "", None).await;
@@ -773,7 +770,9 @@ async fn the_cookie_must_match_the_state_in_the_url() {
     for (what, cookies) in [
         ("no cookie", None),
         ("another flow's cookie", Some(other_oauth.clone())),
-        ("empty cookie", Some("anycon_oauth=".to_string())),
+        ("empty cookie", Some("__Host-anycon_oauth=".to_string())),
+        // 不带 `__Host-` 前缀的名字同站的子域种得出来：https 的 hub 不认
+        ("the state under the unprefixed name", Some(format!("anycon_oauth={state}"))),
         ("the state as another cookie name", Some(format!("anycon_other={state}"))),
         ("a truncated cookie", Some(oauth[..oauth.len() - 1].to_string())),
     ] {
@@ -805,8 +804,9 @@ async fn a_missing_garbage_or_expired_state_is_invalid() {
     assert_eq!(env.callback("github", "", None).await.error(), "invalid_state");
     // state 不存在（cookie 与之一致也没用）
     let garbage = "f".repeat(64);
-    let done =
-        env.callback("github", &format!("code={code}&state={garbage}"), Some(&format!("anycon_oauth={garbage}"))).await;
+    let done = env
+        .callback("github", &format!("code={code}&state={garbage}"), Some(&format!("__Host-anycon_oauth={garbage}")))
+        .await;
     assert_eq!(done.error(), "invalid_state");
     // 过期：直接在库里放一个已经过期的 state（cookie 一致）
     let expired = "e".repeat(64);
@@ -826,8 +826,9 @@ async fn a_missing_garbage_or_expired_state_is_invalid() {
         )
         .await
         .unwrap();
-    let done =
-        env.callback("github", &format!("code={code}&state={expired}"), Some(&format!("anycon_oauth={expired}"))).await;
+    let done = env
+        .callback("github", &format!("code={code}&state={expired}"), Some(&format!("__Host-anycon_oauth={expired}")))
+        .await;
     assert_eq!(done.error(), "invalid_state");
     assert!(env.fake.requests_to("token").is_empty(), "the provider is never called for a bad state");
     assert_eq!(env.accounts().await, 0);

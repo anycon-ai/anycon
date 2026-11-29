@@ -15,7 +15,7 @@ use crate::store::{NewAudit, RedeemOutcome};
 use crate::util::{clip, ct_eq, hash_token, ip_prefix, new_id, now_ms};
 
 use super::json::ApiJson;
-use super::session::{clear_cookie_header, cookie_secure, cookie_value, start_session, Client, COOKIE_NAME};
+use super::session::{clear_cookie_header, cookie_secure, session_cookie_value, start_session, Client};
 
 #[derive(Deserialize)]
 pub struct TokenReq {
@@ -62,7 +62,7 @@ pub async fn login_token(
 
 /// `POST /auth/logout`：删当前浏览器会话并清 cookie。没登录也返回 204。
 pub async fn logout(State(state): State<Arc<AppState>>, client: Client, headers: HeaderMap) -> ApiResult<Response> {
-    if let Some(raw) = cookie_value(&headers, COOKIE_NAME) {
+    if let Some(raw) = session_cookie_value(&state.config, &headers) {
         state.store.delete_web_session_by_hash(&hash_token(&raw)).await?;
     }
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear_cookie_header(cookie_secure(&state, &client)))])

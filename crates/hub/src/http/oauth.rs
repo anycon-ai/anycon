@@ -34,12 +34,12 @@ use crate::config::{Mode, OAuthProvider};
 use crate::error::{ApiError, ApiResult};
 use crate::oauth::login::{self, SignIn};
 use crate::oauth::provider;
-use crate::oauth::state::{self, COOKIE_NAME, STATE_TTL};
+use crate::oauth::state::{self, COOKIE_NAME, HOST_COOKIE_NAME, STATE_TTL};
 use crate::oauth::OAuthErrorCode;
 use crate::store::{NewOAuthState, OAuthPurpose, OAuthState};
 use crate::util::{ct_eq, hash_token, new_secret, now_ms};
 
-use super::session::{cookie_secure, cookie_value, lookup_session, start_session, Authed, Client};
+use super::session::{cookie_secure, lookup_session, own_cookie_value, start_session, Authed, Client};
 
 /// 授权码的长度上限（提供方的码都远短于此）。
 const CODE_MAX_LEN: usize = 2048;
@@ -295,7 +295,8 @@ async fn claim_state(
     provider: OAuthProvider,
     params: &Params,
 ) -> ApiResult<Option<OAuthState>> {
-    let (Some(state_param), Some(cookie)) = (params.get("state"), cookie_value(headers, COOKIE_NAME)) else {
+    let cookie = own_cookie_value(&app.config, headers, COOKIE_NAME, HOST_COOKIE_NAME);
+    let (Some(state_param), Some(cookie)) = (params.get("state"), cookie) else {
         return Ok(None);
     };
     if state_param.is_empty() || state_param.len() > STATE_MAX_LEN || !ct_eq(&cookie, state_param) {

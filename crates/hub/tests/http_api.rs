@@ -40,7 +40,7 @@ async fn token_login_me_logout() {
         .unwrap();
     assert_eq!(res.status(), 204);
     let raw = set_cookie_raw(&res);
-    assert!(raw.starts_with("anycon_session="), "{raw}");
+    assert!(raw.starts_with("__Host-anycon_session="), "{raw}");
     assert!(raw.contains("HttpOnly"));
     assert!(raw.contains("SameSite=Lax"));
     assert!(raw.contains("Path=/"));
@@ -50,6 +50,13 @@ async fn token_login_me_logout() {
         "ANYCON_PUBLIC_URL is https => Secure, even for a request that looks like plain http"
     );
     let cookie = cookie_pair(&res);
+
+    // https 的 hub 只认带 `__Host-` 前缀的名字：同一个值换成不带前缀的名字（同站的子域种得出来）不算登录，
+    // 排在真 cookie 前面也顶不掉它
+    let value = cookie.strip_prefix("__Host-anycon_session=").unwrap();
+    assert_eq!(hub.get("/api/me", &format!("anycon_session={value}")).await.status(), 401);
+    let both = format!("anycon_session=someone-elses-session; {cookie}");
+    assert_eq!(hub.get("/api/me", &both).await.status(), 200);
 
     // /api/me
     let me: Value = hub.get("/api/me", &cookie).await.json().await.unwrap();
@@ -660,8 +667,9 @@ async fn html_csp_gets_a_frame_src_for_the_preview_domain_only_when_preview_is_c
 
     // 预览域名带端口时，端口也在 frame-src 里（浏览器的来源表达式要带端口）
     let hub = TestHub::start_with(|c| {
-        c.preview =
-            Some(anycon_hub::config::parse_preview_url("http://*.preview.localhost:8080", &c.public_url).unwrap());
+        c.preview = Some(
+            anycon_hub::config::parse_preview_url("http://*.preview.localhost:8080", &c.public_url, c.mode).unwrap(),
+        );
     })
     .await;
     let res = hub.http.get(hub.url("/")).send().await.unwrap();
@@ -683,7 +691,8 @@ async fn config_exposes_the_preview_origin_template_or_null() {
     assert_eq!(cfg["mode"], "single");
 
     let hub = TestHub::start_with(|c| {
-        c.preview = Some(anycon_hub::config::parse_preview_url("https://*.aiplace.app", &c.public_url).unwrap());
+        c.preview =
+            Some(anycon_hub::config::parse_preview_url("https://*.aiplace.app", &c.public_url, c.mode).unwrap());
     })
     .await;
     let cfg: serde_json::Value = hub.http.get(hub.url("/api/config")).send().await.unwrap().json().await.unwrap();

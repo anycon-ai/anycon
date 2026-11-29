@@ -48,6 +48,8 @@ worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self';
 
 登录只发生在 Web UI。所有写操作都要求 `Content-Type: application/json` 且带 `X-Anycon: 1` 头，配合 `SameSite=Lax` cookie 挡 CSRF。
 
+**session cookie**：值是 32 字节随机数的 hex（库里只存哈希），属性 `Path=/; HttpOnly; SameSite=Lax`，不设 `Domain`。`ANYCON_PUBLIC_URL` 是 https，或者请求经由 https 时带 `Secure`。名字跟着 `Secure` 走（[ADR-66](../decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀)）：带 `Secure` 时是 `__Host-anycon_session`，不带时（http：本机开发、局域网直连）是 `anycon_session`。浏览器只接受安全来源种的、不带 `Domain`、`Path=/` 的 `__Host-` cookie，所以同一个可注册域名下别的子域种不出这个名字，没法用另一个会话顶掉登录态。读的时候，`ANYCON_PUBLIC_URL` 是 https 就只认带前缀的名字；是 http 时两个都认，带前缀的优先。
+
 | 路径 | 说明 |
 |---|---|
 | `POST /auth/token` | `{ token }` → 设 session cookie。仅 `single` 模式（`multi` 里 `404 not_found`）。失败按 IP 限速 |
@@ -69,12 +71,12 @@ worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self';
 - 每个 IP 每分钟 20 次，超了 `429`
 - 回调只回得到公网地址（`redirect_uri` 是 `${ANYCON_PUBLIC_URL}/auth/callback/<provider>`）。请求的 `Host` 不是 `ANYCON_PUBLIC_URL` 的主机（和端口）时，先 `302` 到公网地址上的同一路径和 query，在那里重新开始。目标只由配置里的公网地址拼出，不用 `Host` 拼链接；这一跳至多一次：跳转地址的 query 末尾带标记 `hop=1`，带着它的请求不再跳转，直接按公网地址上的请求处理（所以反代改写了 `Host` 也不会循环）。标记只管跳转：处理请求之前先从参数里去掉，不进 `oauth_states`，也不会带给提供方。所以反代还是要传原始 `Host`（[deploy.md § 4](../deploy.md#4-反向代理)）
 - `link=1` 需要登录态；没有 → `302 /login?oauth_error=not_signed_in&provider=<p>`，不去 provider
-- 登记一次授权：随机 `state`（32 字节，hex）、PKCE verifier、用途（`login` / `link` / `invite`）、`next`、`link` 的账号或 `invite` 的邀请码哈希，写进 `oauth_states`（`state` 只存哈希），10 分钟有效。种 cookie `anycon_oauth=<state>`：`Path=/auth/callback; Max-Age=600; HttpOnly; SameSite=Lax`，`Secure` 的规则同 session cookie。然后 `302` 到 provider 的授权地址，scope：GitHub `read:user user:email`，Google `openid email profile`
+- 登记一次授权：随机 `state`（32 字节，hex）、PKCE verifier、用途（`login` / `link` / `invite`）、`next`、`link` 的账号或 `invite` 的邀请码哈希，写进 `oauth_states`（`state` 只存哈希），10 分钟有效。种 state cookie：`Max-Age=600; HttpOnly; SameSite=Lax`，`Secure` 和名字的规则同 session cookie——带 `Secure` 时是 `__Host-anycon_oauth=<state>; Path=/`（前缀要求 `Path=/`），不带时是 `anycon_oauth=<state>; Path=/auth/callback`。然后 `302` 到 provider 的授权地址，scope：GitHub `read:user user:email`，Google `openid email profile`
 
 **`GET /auth/callback/:provider?code=&state=`**（失败时 provider 带的是 `?error=`）
 
-- 响应永远是 `302`，带 `Cache-Control: no-store`，并清掉 `anycon_oauth` cookie。内部出错也是 302（`server_error`），不返回 JSON
-- 校验 `state`：必须有；`anycon_oauth` cookie 必须和它一致（常数时间比较）；库里有、没过期、属于这个 provider。通过就**原子取走**（单次使用）。任何一条不满足 → `invalid_state`。cookie 把这次回调绑在发起授权的那个浏览器上：攻击者能让受害者的浏览器打开带攻击者 `state` 的回调地址，但种不下对应的 cookie
+- 响应永远是 `302`，带 `Cache-Control: no-store`，并清掉 state cookie。内部出错也是 302（`server_error`），不返回 JSON
+- 校验 `state`：必须有；state cookie 必须和它一致（常数时间比较；`ANYCON_PUBLIC_URL` 是 https 时只认 `__Host-anycon_oauth`）；库里有、没过期、属于这个 provider。通过就**原子取走**（单次使用）。任何一条不满足 → `invalid_state`。cookie 把这次回调绑在发起授权的那个浏览器上：攻击者能让受害者的浏览器打开带攻击者 `state` 的回调地址，但种不下对应的 cookie（`__Host-` 前缀让同站的子域也种不下）
 - provider 带回 `error=access_denied`（用户点了拒绝）→ `cancelled`；其他 `error`、缺 `code`、换 token 或取用户信息失败 / 超时 → `provider_error`
 - 和 provider 的出站调用：每次（连接 + 请求 + 读完响应）10 秒超时，不跟随重定向，响应体最多 256 KiB。access token 只在内存里用来调用户信息接口，不存、不记日志。Google 调 userinfo 接口，不解析 `id_token`。GitHub 的 `/user/emails` 返回 `401` / `403` / `404`（授权里没有邮箱权限）时不算失败：照常登录，只是没有已验证邮箱；`5xx` 或超时 → `provider_error`
 - `link` 用途：当前 session cookie 必须还是发起关联的那个账号（否则 `not_signed_in`）；身份已经在本账号 → 什么都不做算成功；已经在别的账号 → `identity_taken`；本账号在这个 provider 已经有别的身份 → `already_linked`。不碰账号的邮箱。审计 `identity_linked`
@@ -359,7 +361,7 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 
 邮箱相关的每日上限超出时回 `429`，`Retry-After` 可能是几个小时；这些计数和其它限速桶一样在内存里，hub 重启就清零。知道某个邮箱地址的人能用掉它当天的码额度、或一直占着 60 秒的重发窗口——这是接受的拒绝服务，token 登录不受影响。
 
-限速键是真实 IP，依赖 `ANYCON_TRUSTED_PROXIES`；**IPv6 按 /64 归并**（一个住宅前缀内的地址共用一个桶，轮换地址绕不过去）。默认受信网段是 `172.16.0.0/12`（Docker 默认桥接网段）：不在 Docker 里部署时必须显式设置，否则反代后所有人共用反代 IP 的桶，或者（客户端恰好在这个网段）能伪造 `X-Forwarded-For`。`ANYCON_PUBLIC_URL` 是 https 时 cookie 始终带 `Secure`，不看转发头。令牌桶，内存实现，每个 hub 进程各自计数、重启清零。换成 Postgres 存储也一样：Postgres 只换存储，限速计数、每日配对名额、在线连接表和配对撮合都在进程内存里，所以 hub 仍然只能跑一个实例（[deploy.md § 1](../deploy.md#1-边界)）；多开几个实例指向同一个库，限速是各算各的，路由表也不共享，不是支持的部署方式。
+限速键是真实 IP，依赖 `ANYCON_TRUSTED_PROXIES`；**IPv6 按 /64 归并**（一个住宅前缀内的地址共用一个桶，轮换地址绕不过去）。默认受信网段是 `172.16.0.0/12`（Docker 默认桥接网段）：不在 Docker 里部署时必须显式设置，否则反代后所有人共用反代 IP 的桶，或者（客户端恰好在这个网段）能伪造 `X-Forwarded-For`。`ANYCON_PUBLIC_URL` 是 https 时 cookie 始终带 `Secure`（名字也就始终带 `__Host-` 前缀，§ 2.2），不看转发头。令牌桶，内存实现，每个 hub 进程各自计数、重启清零。换成 Postgres 存储也一样：Postgres 只换存储，限速计数、每日配对名额、在线连接表和配对撮合都在进程内存里，所以 hub 仍然只能跑一个实例（[deploy.md § 1](../deploy.md#1-边界)）；多开几个实例指向同一个库，限速是各算各的，路由表也不共享，不是支持的部署方式。
 
 ## 8. 数据表
 
@@ -471,15 +473,15 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `ANYCON_PREVIEW_URL` | （空 = 关闭预览） | 预览 origin 的模板：`https://*.<预览域名>[:端口]`，`*` 只能是最左边的一整段，代表 label。必须是 https；唯一的例外是本机开发和测试：主机是 `localhost` 或以 `.localhost` 结尾时可以是 http（如 `http://*.preview.localhost:8900`）。**预览域名不能和 `ANYCON_PUBLIC_URL` 的主机在同一个可注册域名下**（按 Public Suffix List 算 eTLD+1，`localhost` 一类除外），否则启动报错：同站的子域能往父域写 cookie。也拒绝：域名本身就是公共后缀（`*.com`、`*.co.uk`）、带用户名密码、端口 0、主机是 IP。二级泛域名（`*.preview.example.net`）可以，但 Cloudflare 的免费证书不覆盖它（[deploy.md](../deploy.md)）。公共 hub 是 `https://*.aiplace.app` |
+| `ANYCON_PREVIEW_URL` | （空 = 关闭预览） | 预览 origin 的模板：`https://*.<预览域名>[:端口]`，`*` 只能是最左边的一整段，代表 label。必须是 https；唯一的例外是本机开发和测试：主机是 `localhost` 或以 `.localhost` 结尾时可以是 http（如 `http://*.preview.localhost:8900`）。**`multi` 里预览域名不能和 `ANYCON_PUBLIC_URL` 的主机在同一个可注册域名下**（按 Public Suffix List 算 eTLD+1，`localhost` 一类除外），否则启动报错：同站的子域能往父域写 cookie、发同站请求，而 `multi` 是开放注册。**`single` 允许同站**（`hub.example.com` 配 `*.preview.example.com`、`*.hub.example.com` 或 `*.example.com`），启动时打一条警告，风险和适用范围见 § 13.8。两种模式都拒绝：域名本身就是公共后缀（`*.com`、`*.co.uk`）、带用户名密码、端口 0、主机是 IP。Public Suffix List 里的动态 DNS 后缀（`duckdns.org`、`dedyn.io` 一类）下每个子域各算一个可注册域名，所以 `*.myhub.duckdns.org` 和任何别的域名都不同站。二级泛域名（`*.preview.example.net`）可以，但 Cloudflare 的免费证书不覆盖它（[deploy.md](../deploy.md)）。公共 hub 是 `https://*.aiplace.app` |
 | `ANYCON_PREVIEW_BYTES_PER_MIN` | `536870912`（512 MiB），最小 `205824` | 每个账号预览流量（两个方向合计）每分钟的字节预算，令牌桶（§ 13.5） |
 | `ANYCON_PREVIEW_MAX_CONNECTIONS` | `16` | 每个账号同时在线的预览连接数上限 |
 
-启动时 info 打出生效的预览 origin 模板（没配就打「preview disabled」）。
+启动时 info 打出生效的预览 origin 模板（没配就打「preview disabled」）；`single` 里预览域名和 hub 同站时另打一条 warn。
 
 ### 13.2 预览域名上的 HTTP
 
-`Host`（经受信反代时取原始 `Host`，不看 `X-Forwarded-Host`；HTTP/2 取 authority）匹配 `<label>.<预览域名>[:端口]` 的请求走这里，其余照旧走 § 2。匹配不区分大小写，忽略末尾的点；配置里没写端口时端口可写可不写（写也只能是默认端口），写了端口就必须一致。预览域名本身（没有 label 的那一层）不算，照旧走主站。label 必须是 26 位小写 base32（`[a-z2-7]{26}`），不是的 → `404`（纯文本）。预览域名上**没有** Web UI、`/api`、`/auth`；Web UI 的 origin 上也**取不到**预览的任何文件——两份前端分开构建（`web/dist`、`web/dist-preview`）、分开嵌入。否则 Web UI 的 origin 上可能被注册一个隧道到别人节点的 service worker，读走 IndexedDB 里的私钥。
+`Host`（经受信反代时取原始 `Host`，不看 `X-Forwarded-Host`；HTTP/2 取 authority）匹配 `<label>.<预览域名>[:端口]` 的请求走这里，其余照旧走 § 2。匹配不区分大小写，忽略末尾的点；配置里没写端口时端口可写可不写（写也只能是默认端口），写了端口就必须一致。预览域名本身（没有 label 的那一层）不算，照旧走主站；`ANYCON_PUBLIC_URL` 的主机名也不算，哪怕它落在预览域名下（`single` 里 hub 在 `hub.example.com`、预览在 `*.example.com`），只比主机名、不看端口。label 必须是 26 位小写 base32（`[a-z2-7]{26}`），不是的 → `404`（纯文本）。预览域名上**没有** Web UI、`/api`、`/auth`；Web UI 的 origin 上也**取不到**预览的任何文件——两份前端分开构建（`web/dist`、`web/dist-preview`）、分开嵌入。否则 Web UI 的 origin 上可能被注册一个隧道到别人节点的 service worker，读走 IndexedDB 里的私钥。
 
 | 路径 | 说明 |
 |---|---|
@@ -540,3 +542,19 @@ base-uri 'none'; form-action 'none'
 | `preview_tokens` | token_hash（主键）、label、node_id、account_id、device_id（签发它的设备）、created_at_ms、expires_at_ms |
 
 都是元数据：hub 知道哪个账号的哪台节点有哪些 label、谁什么时候申请了令牌；不知道 label 对应哪个端口或目录。新表放在新的 migration（`0002_preview.sql`，SQLite 和 Postgres 各一份）里。
+
+### 13.8 预览域名和 hub 同站（只有 `single`）
+
+[ADR-66](../decisions.md#adr-66-single-模式允许预览域名和-hub-同站hub-的-cookie-加-__host--前缀)。`single` 里账号都是部署者自己建的或邀请的，所以允许预览域名和 `ANYCON_PUBLIC_URL` 在同一个可注册域名下，部署者不必再准备一个域名。hub 的行为只有两处不同：启动时不报错而是打警告（§ 13.1），hub 自己的主机名优先于预览域名的匹配（§ 13.2）。其余完全一样：预览仍然是另一个 **origin**，读不到 Web UI 的 IndexedDB、cookie 和 service worker，隧道、票据、令牌的校验都不变。
+
+同站之后，预览页里的代码（agent 写的代码和它的依赖；以及这个 hub 上任何一个账号——他可以把指向自己节点的预览链接发给别人打开）多出这些能力：
+
+| 能做的事 | hub 这边 | 同一个域名下的其他站点 |
+|---|---|---|
+| 给整个可注册域名种 cookie（`Domain=example.com`） | session cookie 和 OAuth 的 state cookie 带 `__Host-` 前缀（§ 2.2），种不出同名的，顶不掉登录态，也伪造不了 OAuth 回调 | 按名字读 cookie 的站点会读到它种的值 |
+| 种很多、很大的 cookie | 请求头超过反代或 hub 的上限，这个浏览器打不开 hub，直到清掉这个域名的 cookie。只影响可用性 | 同样打不开 |
+| 读发给整个域名的 cookie | hub 不种这样的 cookie（不设 `Domain`） | 别的站点设了 `Domain=example.com` 又没有 `HttpOnly` 的 cookie，它读得到 |
+| 发同站请求（`SameSite=Lax` / `Strict` 的 cookie 会跟着发） | 写操作要 `X-Anycon: 1`，hub 不开 CORS，跨 origin 的请求带不上这个头；WebSocket 升级校验 `Origin`。读不到响应 | 只靠 `SameSite` 挡 CSRF 的站点挡不住它 |
+| 和 Web UI 共用渲染进程 | 浏览器的进程隔离按站划分，同站的页面可能在同一个进程里，对 Spectre 一类旁路攻击的隔离比跨站弱 | 同左 |
+
+所以同站适合：这个域名下只有 hub（或只有你信得过预览代码的东西），hub 上的账号都是自己人。域名下还有别的重要站点时，用另一个域名，或者 Public Suffix List 里的动态 DNS 子域（[deploy.md § 4](../deploy.md#4-反向代理)）。

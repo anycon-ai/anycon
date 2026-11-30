@@ -41,6 +41,8 @@
     "src",
     "vite.config.ts",
     "vitest.config.ts",
-    "scripts/third-party-licenses.ts"
+    "scripts/third-party-licenses.ts",
+    "scripts/release-version.ts",
+    "scripts/release-version.test.ts"
   ]
 }

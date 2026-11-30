@@ -84,6 +84,8 @@ ARG NPM_REGISTRY=
 RUN env ${NPM_REGISTRY:+BUN_CONFIG_REGISTRY=$NPM_REGISTRY} bun install --frozen-lockfile --filter @anycon/web
 COPY packages/protocol packages/protocol
 COPY --from=wasm /src/packages/protocol/wasm packages/protocol/wasm
+# Web UI 和预览运行时的版本号取自根 Cargo.toml 的 [workspace.package] version（web/scripts/release-version.ts）。
+COPY Cargo.toml Cargo.toml
 COPY web web
 # web/vite.config.ts 在 wasm 缺失时会换成运行时才报错的桩，所以这里显式确认真的 wasm 进了产物。
 # `bun run --cwd web build` 同时产出 web/dist（Web UI）和 web/dist-preview（预览运行时：引导页、service worker、shim）。

@@ -26,7 +26,7 @@ export default defineConfig({
         test: {
           name: 'preview',
           environment: 'node',
-          include: ['preview/**/*.test.ts'],
+          include: ['preview/**/*.test.ts', 'scripts/**/*.test.ts'],
           restoreMocks: true,
         },
       },

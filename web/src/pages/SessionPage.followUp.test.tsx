@@ -165,14 +165,17 @@ describe('SessionPage: follow-up', () => {
     await waitFor(() => expect(useUi.getState().toasts.map((x) => x.text)).toEqual(['Not found.']))
   })
 
-  it('on a narrow screen there is no chip beside the input; the header flag is still there', async () => {
+  it('on a narrow screen there is no chip beside the input; the flag is in the header’s “⋯” menu', async () => {
     const mm = vi.spyOn(window, 'matchMedia').mockImplementation(
       (query: string) => ({ matches: false, media: query, onchange: null, addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false }) as unknown as MediaQueryList,
     )
     try {
       seed()
+      const user = userEvent.setup()
       render(<SessionPage sessionId={SID} />)
-      expect(await screen.findByTestId('follow-up-toggle')).toBeInTheDocument()
+      await user.click(await screen.findByTestId('session-more'))
+      expect(screen.getByTestId('menu-follow-up')).toBeInTheDocument()
+      expect(screen.queryByTestId('follow-up-toggle')).toBeNull()
       expect(screen.queryByTestId('follow-up-chip')).toBeNull()
     } finally {
       mm.mockRestore()

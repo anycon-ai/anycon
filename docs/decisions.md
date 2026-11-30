@@ -2029,3 +2029,87 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 - 被停用的用户删不了自己的账号，要写信，由运营者处理。
 - 停用备注是管理员写的、关于某个用户的文字，属于个人数据：一直留到账号被删除，随账号一起删。
 - 每日配对的用量照旧只在内存里，hub 重启清零；单独设的上限在库里，重启不丢。
+
+---
+
+## ADR-68 管理控制台：概览、账号、审计、系统分开；采样和计数器在 hub 里
+
+**背景**：[ADR-67](#adr-67-管理员的账号处置停用单独配额账号详情反馈和举报不进-hub) 之后，`/admin` 仍是一个单页：账号列表、邀请、hub 状态叠在一起。账号列表按创建时间从早到晚、只有「加载更多」，账号过万时最新注册的人在一百页之后，没有总数、过滤和排序；hub 状态是 `/api/admin/status` 的键值逐行打印，只有此刻的快照，看不到趋势和依赖（数据库、SMTP、推送、OAuth）是否正常；全局审计只有接口（`GET /api/admin/audit`），没有页面，库里只按时间建了索引；限速、配额拒绝、登录失败只在日志里。[spec/hub.md § 11](spec/hub.md#11-生命周期与运维) 计划的 `/metrics` 还没有做，而 [deploy.md § 7.2](deploy.md#72-小机器怎么监控) 说明小机器放不下一套 Prometheus。这一条定管理界面怎么分模块、hub 为此多存和多给什么。行为细节见 [spec/hub.md § 2.4 / § 8 / § 9 / § 11](spec/hub.md) 和 [spec/web.md § 4.10](spec/web.md)。
+
+**决定**：
+
+1. **`/admin` 是一个带二级导航的子布局**（和 `/settings` 同一种做法），每个模块一个路由：
+
+   | 路由 | 模块 | 内容 |
+   |---|---|---|
+   | `/admin` | 概览 | 在线账号和节点、账号总数、近 24 小时 / 7 天新增、停用数；依赖的状态；需要注意的事项；24 小时在线曲线 |
+   | `/admin/accounts` | 账号 | 表格：名称、邮箱、状态、角色、设备数、最近在线、加入时间；搜索、过滤、排序、总数 |
+   | `/admin/accounts/:id` | 账号详情 | ADR-67 的内容不变，分成概况、设备、配额、活动四个标签 |
+   | `/admin/audit` | 审计 | 全局审计，按事件、账号、设备、操作者、时间范围过滤，带几个预设视图 |
+   | `/admin/system` | 系统 | 分组的运行状态、依赖、计数器、趋势（24 小时 / 7 天 / 30 天）、在线客户端的版本分布、只读的生效配置 |
+   | `/admin/invites` | 邀请 | 仅 `single`，内容不变 |
+
+   管理区顶部有一个跳转框：输入账号 id、设备 id 或完整的邮箱，直接到对应的账号详情。
+
+2. **账号列表** `GET /api/admin/accounts`：
+   - 新的过滤参数，可以和 `q` 及彼此同时用：`status=active|suspended`、`role=admin`（有效管理员，含 `ANYCON_ADMIN_EMAILS` 派生的）、`quota=custom`（有单独配额；界面只在 `multi` 里给这个过滤）、`online=1`（此刻有永久连接在线）。认不出的取值 `400 bad_request`。
+   - 排序：`sort=created|last_seen`、`order=asc|desc`，缺省 `created` + `desc`（最新注册的在前；之前是从早到晚）。游标带着排序方式，换了排序再用旧游标 `400`。
+   - 每行多三项：`devices`（未吊销的设备数）、`last_seen_ms`（任一设备最近一次被看到的时间，从没有过就不出现）、`online`。
+   - 响应头 `X-Total-Count`：符合当前过滤条件的账号数，和游标无关。
+   - 库里：`accounts` 加 `last_seen_ms`（`NOT NULL DEFAULT 0`，0 是从没被看到过），在写 `devices.last_seen_ms` 的那几处一起更新；迁移时用已有设备的最大值回填。加索引 `(last_seen_ms, id)` 和 `(created_at_ms, id)`，两种排序的翻页各用一个。
+
+3. **跳转** `GET /api/admin/lookup?q=`：`q` 正好等于一个账号 id、一个设备 id（包括已吊销的）或一个账号的邮箱时，回 `{ account_id, matched: "account" | "device" | "email" }`，否则 `404 not_found`。不做子串匹配（那是账号列表的搜索）。
+
+4. **审计** `GET /api/admin/audit`：
+   - `hub_audit` 加一列 `actor_id`：管理员对别的账号做的操作（`admin_granted` / `admin_revoked`、`account_suspended` / `account_unsuspended`、`quota_changed`、`sessions_revoked`、管理员发起的 `device_revoked` 和 `account_deleted`）写入操作者的账号 id。`detail.by` 照旧保留。响应的每一行多一个 `actor_id?`。升级之前的行不回填，这一列是空的。
+   - 新的过滤参数：`event` 可以是逗号分隔的多个事件名（最多 20 个）；`device=<设备 id>`；`actor=<账号 id>`；`by_admin=1`（`actor_id` 非空）；`from=` / `to=`（毫秒时间戳，含 `from`、不含 `to`）。都是正好相等，可以同时给。
+   - 加索引 `(account_id, id)`、`(event, id)`，以及只含非空行的 `(actor_id, id)`。
+   - 页面上的预设视图只是几组固定的参数：管理员操作（`by_admin=1`）、登录失败（`event=login_fail`）、账号生命周期（`account_created`、`account_deleted`、`account_suspended`、`account_unsuspended`）。
+   - 审计行里的 IP 前缀和 UA 在全局审计页同样不显示（和账号详情一致，ADR-67 第 5 条不改）。
+
+5. **计数器和依赖状态，在内存里**。hub 进程里一组原子计数器，从启动算起：`login_ok`、`login_fail`、`accounts_created`、`ws_auth_fail`（设备认证失败）、`rate_limited`（任何一处限速触发）、`quota_rejected`（任何一项配额拒绝）、`envelopes_forwarded`、`envelopes_undelivered`（对端不在线或被背压丢弃）、`emails_sent` / `emails_failed`、`pushes_sent` / `pushes_failed`。只有数量，没有账号、设备、IP 的维度。依赖状态：`smtp`、`push`、`github`、`google` 各记最近一次成功和最近一次失败的时间，在 hub 真的用到它们时记录，不主动探测（不发测试邮件）；推送订阅已失效（`404` / `410`）不算推送服务的失败。重启后都从零开始。
+
+6. **采样落库**。每 5 分钟（对齐到整 5 分钟）往新表 `hub_samples` 写一行：时间戳（主键）；此刻的在线计数（`online_accounts`、`online_devices`、`online_daemons`、`online_clients`、`connections`、`previews`）；库里的账号数和设备数；第 5 条里各计数器在这 5 分钟里的增量。保留 30 天，每小时清理。表里没有任何账号、设备或 IP。hub 停着的时段没有行。
+   - `GET /api/admin/series?range=24h|7d|30d` → `{ step_ms, points: [...] }`。`24h` 是原始的 5 分钟一点，`7d` 合成 1 小时一点，`30d` 合成 4 小时一点；合并时在线计数和总数取桶里的最大值，计数器的增量求和。没有数据的桶不出现。
+
+7. **`GET /api/admin/status` 改成分组的结构**：
+   - `instance`：`mode`、`version`、`started_at_ms`、`uptime_ms`；
+   - `online`：原来的九项在线计数；
+   - `accounts`：`total`、`suspended`、`custom_quota`、`new_24h`、`new_7d`、`new_30d`；
+   - `storage`：`backend`（`sqlite` / `postgres`）、`db_size_bytes`、`devices`、`audit_rows`、`queue_enabled`；
+   - `dependencies`：`database`（这次请求现查一次）、`smtp`、`push`、`github`、`google`，每项 `{ name, configured, ok?, last_ok_ms?, last_error_ms? }`；
+   - `counters`：第 5 条的计数器，从启动算起；
+   - `client_versions`：此刻在线的永久连接按（设备类型，自报的版本）计数，取最多的 20 组，其余合成一个 `other` 数；版本号是客户端自己报的，截到 32 个字符；
+   - `config`：生效配置里不敏感的部分——启用的登录方式、`multi` 的默认配额四项、预览是否开启、是否配了支持邮箱、`ANYCON_ADMIN_EMAILS` 的个数、审计和采样的保留天数、`/metrics` 是否开启。没有任何 secret，也没有邮箱地址。
+
+8. **`/metrics`**：配了 `ANYCON_METRICS_TOKEN`（至少 16 个字符，否则启动报错）才有，请求要带 `Authorization: Bearer <token>`，不对 `401`；没配时 `404`。Prometheus 文本格式：第 5 条的计数器、在线计数（gauge）、`anycon_hub_build_info{version,mode}`。标签里没有账号、设备、IP。它和管理页读的是同一组计数器。取代原来计划的 `ANYCON_METRICS` 开关。
+
+**原因**：
+
+- 分模块按「管理员来这里要回答什么问题」分：现在有没有事（概览）、找到一个人并处置（账号）、谁在什么时候做了什么（审计）、hub 自己跑得怎么样（系统）。叠在一页里，每一块都只能做成摘要。
+- 缺省最新注册在前：运营者看账号列表多半是看新来的人；老账号用搜索和过滤找。
+- 总数放响应头：响应体仍是裸数组，和 § 2.5 的分页约定一致。
+- `last_seen_ms` 冗余存一列：按它排序要翻页，翻页要索引；每次从 `devices` 聚合，排序就得扫全表。它由已有的 `devices.last_seen_ms` 推出，不是新的一类数据。
+- `actor_id` 单独一列：操作者原来只在 `detail` 这段 JSON 文本里，查不了「某个管理员做过什么」。不回填旧行：回填要在迁移里按后端各自的 JSON 函数解析文本，解析失败会让迁移失败、hub 起不来；审计只留 90 天，缺口自己会过去。
+- 趋势存在 hub 自己的库里：自建的人和 2 核 2 GB 的公共 hub 都没有 Prometheus（deploy.md § 7.2）。5 分钟一行、30 天约 8600 行，可以忽略。合并在读的时候在进程里做，两个存储后端不用各写一套聚合 SQL。
+- 采样表用固定的列，不用一段 JSON：运营者可以直接用 SQL 查，类型也明确。以后加指标要加迁移，可以接受。
+- 依赖状态被动记录：主动探测 SMTP 要么发信要么只测到握手，前者骚扰、后者说明不了能不能送达；真实调用的结果最说明问题。代价是没人用到的依赖没有状态，界面写「还没有调用过」。
+- `/metrics` 要 token：hub 通常整个放在反代后面对公网，不带鉴权的 `/metrics` 等于把在线人数和登录失败数公开；要求运营者在反代上另拦一条路径，容易漏。Prometheus 原生支持 bearer token。
+- 状态接口直接改结构、不留旧字段：它唯一的调用方是同一个 release 里的 Web UI（Web UI 的代码由 hub 下发）。
+
+**否掉**：
+
+- **只接 Prometheus + Grafana，管理页不画趋势**：见原因；`/metrics` 给已经有这套东西的人用，不是前提。
+- **在账号列表里做批量操作（批量停用、批量删除）**：误操作的代价按账号数放大，现在没有需要它的场景。出现了再定，届时要有预览和数量上限。
+- **拆分管理员角色（只读的客服角色）**：要改授权模型（§ 2.4 的「有效管理员只有一份实现」）。管理员多于几个人时再做。
+- **在审计页和账号页显示 IP 前缀、按 IP 前缀聚合登录失败**：ADR-67 的理由不变。处理撞库时它有用，等做专门的滥用处置时单独决定。
+- **按账号的用量统计（每个账号转发了多少信封）**：这是流量日志，不是管理需要的元数据；采样表和计数器都不带账号维度。
+- **维护公告（重启前给在线的人发通知）**：要加协议消息，和这一条无关。
+
+**代价 / 限制**：
+
+- 计数器和依赖状态重启后清零；采样里每次重启前最后不满 5 分钟的增量丢掉。
+- `hub_samples` 是 hub 多存的一类数据：只有总量，保留 30 天。[architecture.md § 5.6](architecture.md) 和数据表清单随之更新。
+- `status` 里的 `audit_rows` 是一次 `COUNT(*)`，审计表很大时这一个请求会慢；页面 30 秒才刷新一次。
+- 版本分布来自客户端自报的字符串，不可信，只用来看升级进度。
+- 管理员账号被盗时多拿到的是聚合数字和「设备 id → 账号」的对应（跳转接口）；账号的元数据和审计他本来就看得到。

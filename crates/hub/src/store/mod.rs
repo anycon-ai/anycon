@@ -13,6 +13,18 @@ use anycon_protocol::{DeviceKind, NotifyCategory};
 use async_trait::async_trait;
 use serde::Serialize;
 
+pub use crate::metrics::samples::Sample;
+use crate::metrics::{Counter, CounterValues};
+
+/// `hub_samples` 的列，顺序同 [`Sample::values`]（两个后端的 SQL 里用它拼列清单）。
+macro_rules! sample_columns {
+    () => {
+        "ts_ms, online_accounts, online_devices, online_daemons, online_clients, connections, previews, accounts, \
+         devices, login_ok, login_fail, accounts_created, ws_auth_fail, rate_limited, quota_rejected, \
+         envelopes_forwarded, envelopes_undelivered, emails_sent, emails_failed, pushes_sent, pushes_failed"
+    };
+}
+
 #[cfg(test)]
 mod conformance;
 mod oauth;
@@ -170,6 +182,11 @@ pub struct DeviceSeen {
     pub ip_prefix: String,
 }
 
+/// 审计保留多久（docs/spec/hub.md § 9：90 天），每小时清理一次。
+pub const AUDIT_RETENTION_MS: u64 = 90 * 24 * 3600 * 1000;
+/// 保留天数（`/api/admin/status.config.audit_retention_days`）。
+pub const AUDIT_RETENTION_DAYS: u64 = AUDIT_RETENTION_MS / (24 * 3600 * 1000);
+
 /// [`Store::touch_devices_seen`] 每个事务最多写几行：SQLite 只有一个写者，一个事务太大会让别的写入等太久。
 const TOUCH_CHUNK: usize = 500;
 
@@ -201,6 +218,8 @@ pub struct NewAudit {
     pub event: &'static str,
     pub account_id: Option<String>,
     pub device_id: Option<String>,
+    /// 管理员对别的账号做的操作：操作者的账号 id（ADR-68 第 4 条；`detail.by` 照旧写）。其余事件是 `None`。
+    pub actor_id: Option<String>,
     pub ip_prefix: Option<String>,
     pub user_agent: Option<String>,
     /// 只放元数据（方式、对端设备 id……），绝不放任何内容或秘密。
@@ -214,6 +233,9 @@ pub struct AuditEntry {
     pub event: String,
     pub account_id: Option<String>,
     pub device_id: Option<String>,
+    /// 管理员发起的操作的操作者（升级之前的行和其余事件没有，不出现在 JSON 里）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_id: Option<String>,
     pub ip_prefix: Option<String>,
     pub user_agent: Option<String>,
     pub detail: Option<serde_json::Value>,
@@ -465,12 +487,174 @@ impl QuotaOverride {
     }
 }
 
-/// 管理页审计列表的过滤条件（`GET /api/admin/audit?account=&event=`）：每一项 `Some` 时要求正好相等。
+/// 管理页审计列表的过滤条件（`GET /api/admin/audit`，docs/spec/hub.md § 2.4）：给了的每一项都要满足，都是正好相等。
 #[derive(Debug, Clone, Default)]
 pub struct AuditFilter {
     pub account_id: Option<String>,
-    pub event: Option<String>,
+    /// 事件名是其中之一；空 = 不限。
+    pub events: Vec<String>,
+    pub device_id: Option<String>,
+    /// 操作者（`actor_id`）正好是这个账号。
+    pub actor_id: Option<String>,
+    /// 只要管理员发起的操作（`actor_id` 非空）。
+    pub by_admin: bool,
+    /// `ts_ms >= from_ms`。
+    pub from_ms: Option<u64>,
+    /// `ts_ms < to_ms`。
+    pub to_ms: Option<u64>,
 }
+
+/// 管理页账号列表的过滤条件（`GET /api/admin/accounts`，ADR-68 第 2 条）。给了的每一项都要满足；过滤、排序、计数、
+/// 分页都在 SQL 里做，不把账号表读进内存。
+#[derive(Debug, Clone, Default)]
+pub struct AccountFilter {
+    /// 显示名或邮箱包含它（只有 ASCII 字母不区分大小写，`%`、`_` 是字面字符），或者账号 id 正好等于它。调用方已去掉首尾空白。
+    pub query: Option<String>,
+    /// `Some(true)` 只要被停用的，`Some(false)` 只要没停用的。
+    pub suspended: Option<bool>,
+    /// 只要有效管理员：库里的标记，或者邮箱在 [`AccountFilter::admin_emails`] 里。
+    pub admins_only: bool,
+    /// 算作管理员的邮箱（`multi` 的 `ANYCON_ADMIN_EMAILS`，规范化后的；`single` 是空的）。只在 `admins_only` 时用。
+    pub admin_emails: Vec<String>,
+    /// 只要有单独配额的（`account_quotas` 里有行）。
+    pub custom_quota: bool,
+    /// 只要 id 在这个集合里的（此刻有永久连接在线的账号，来自路由表）。`None` = 不限。
+    pub online: Option<Vec<String>>,
+}
+
+/// 管理页账号列表的排序列。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountSort {
+    /// `created_at_ms, id`。
+    Created,
+    /// `last_seen_ms, id`（账号名下任一设备最近一次被看到的时间，0 = 从没有过）。
+    LastSeen,
+}
+
+/// 账号列表的排序：列 + 方向。keyset 游标是这一列的值和 id。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountOrder {
+    pub sort: AccountSort,
+    pub desc: bool,
+}
+
+/// 管理页账号列表的一行：账号，加未吊销的设备数和最近在线时间。
+#[derive(Debug, Clone)]
+pub struct AdminAccountRow {
+    pub account: Account,
+    /// 未吊销的设备数。
+    pub devices: u32,
+    /// `accounts.last_seen_ms`：0 = 从没被看到过。
+    pub last_seen_ms: u64,
+}
+
+impl AdminAccountRow {
+    /// 这一行在当前排序列上的值（算 keyset 游标用）。
+    pub fn sort_key(&self, sort: AccountSort) -> u64 {
+        match sort {
+            AccountSort::Created => self.account.created_at_ms,
+            AccountSort::LastSeen => self.last_seen_ms,
+        }
+    }
+}
+
+/// `/api/admin/status` 里来自库的数字。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AdminStats {
+    pub accounts: u64,
+    pub suspended: u64,
+    /// 有单独配额的账号。
+    pub custom_quota: u64,
+    /// `created_at_ms` 在最近 24 小时 / 7 天 / 30 天之内的账号。
+    pub new_24h: u64,
+    pub new_7d: u64,
+    pub new_30d: u64,
+    /// 未吊销的设备。
+    pub devices: u64,
+    /// `hub_audit` 的行数（一次 `COUNT(*)`）。
+    pub audit_rows: u64,
+    pub db_size_bytes: u64,
+}
+
+/// [`Store::admin_stats`] 里「新增」的三个窗口。
+const NEW_ACCOUNT_WINDOWS_MS: [u64; 3] = [24 * 3600 * 1000, 7 * 24 * 3600 * 1000, 30 * 24 * 3600 * 1000];
+
+/// 「新增账号」三个窗口的起点（`now_ms` 往回 24 小时 / 7 天 / 30 天）。
+fn new_account_since(now_ms: u64) -> [i64; 3] {
+    NEW_ACCOUNT_WINDOWS_MS.map(|w| now_ms.saturating_sub(w) as i64)
+}
+
+/// 字符串列表写成 JSON 数组（SQLite 用 `json_each(?)` 把它展开成集合，几万个 id 也只是一个参数）。
+fn json_list(items: &[String]) -> String {
+    serde_json::to_string(items).unwrap_or_else(|_| "[]".into())
+}
+
+impl Sample {
+    /// 按 [`sample_columns!`] 的顺序展开成整数，写库用。
+    fn values(&self) -> [i64; 21] {
+        let mut out = [0i64; 21];
+        let gauges = [
+            self.ts_ms,
+            self.online_accounts,
+            self.online_devices,
+            self.online_daemons,
+            self.online_clients,
+            self.connections,
+            self.previews,
+            self.accounts,
+            self.devices,
+        ];
+        for (slot, v) in out.iter_mut().zip(gauges.into_iter().chain(Counter::ALL.map(|c| self.counters.get(c)))) {
+            *slot = i64::try_from(v).unwrap_or(i64::MAX);
+        }
+        out
+    }
+
+    /// [`Sample::values`] 的反过来（读库用）。
+    fn from_values(v: [u64; 21]) -> Sample {
+        let mut counters = CounterValues::default();
+        for (i, c) in Counter::ALL.into_iter().enumerate() {
+            counters.set(c, v[9 + i]);
+        }
+        Sample {
+            ts_ms: v[0],
+            online_accounts: v[1],
+            online_devices: v[2],
+            online_daemons: v[3],
+            online_clients: v[4],
+            connections: v[5],
+            previews: v[6],
+            accounts: v[7],
+            devices: v[8],
+            counters,
+        }
+    }
+}
+
+/// [`sample_columns!`] 里的列名，按顺序（读库时按名字取列）。
+const SAMPLE_COLUMNS: [&str; 21] = [
+    "ts_ms",
+    "online_accounts",
+    "online_devices",
+    "online_daemons",
+    "online_clients",
+    "connections",
+    "previews",
+    "accounts",
+    "devices",
+    "login_ok",
+    "login_fail",
+    "accounts_created",
+    "ws_auth_fail",
+    "rate_limited",
+    "quota_rejected",
+    "envelopes_forwarded",
+    "envelopes_undelivered",
+    "emails_sent",
+    "emails_failed",
+    "pushes_sent",
+    "pushes_failed",
+];
 
 pub fn category_to_str(c: NotifyCategory) -> &'static str {
     match c {
@@ -524,6 +708,8 @@ pub fn kind_from_str(s: &str) -> StoreResult<DeviceKind> {
 
 #[async_trait]
 pub trait Store: Send + Sync + 'static {
+    /// 后端的名字：`sqlite` / `postgres`（`/api/admin/status.storage.backend`）。
+    fn backend_name(&self) -> &'static str;
     /// `/readyz`：数据库可用。
     async fn ping(&self) -> StoreResult<()>;
     async fn stats(&self) -> StoreResult<StoreStats>;
@@ -706,11 +892,12 @@ pub trait Store: Send + Sync + 'static {
     /// 账号下未吊销的设备。
     async fn list_devices(&self, account_id: &str) -> StoreResult<Vec<Device>>;
     async fn rename_device(&self, id: &str, name: &str) -> StoreResult<()>;
-    /// 记下设备此刻被看到：`last_seen_ms = now_ms`，`last_ip_prefix = ip_prefix`（覆盖，只留最近一次）。
-    /// 已吊销的设备不动（吊销时留下的值原样保留）；设备不存在什么都不做。
+    /// 记下设备此刻被看到：`last_seen_ms = now_ms`，`last_ip_prefix = ip_prefix`（覆盖，只留最近一次）；
+    /// 它的账号的 `accounts.last_seen_ms` 也推到 `now_ms`（只增不减）。
+    /// 已吊销的设备不动（吊销时留下的值原样保留），账号也不动；设备不存在什么都不做。
     async fn touch_device_seen(&self, id: &str, ip_prefix: &str, now_ms: u64) -> StoreResult<()>;
-    /// 同 [`Store::touch_device_seen`]，一次处理一批（连着的设备定期刷新用）。按设备 id 的字节序分块写，每块一个事务；
-    /// 中途失败时已经写完的块保留（刷新是幂等的，下一轮再写）。
+    /// 同 [`Store::touch_device_seen`]，一次处理一批（连着的设备定期刷新用）。按设备 id 的字节序分块写，每块一个事务，
+    /// 每块写完再更新这些设备的账号的 `last_seen_ms`；中途失败时已经写完的块保留（刷新是幂等的，下一轮再写）。
     async fn touch_devices_seen(&self, seen: &[DeviceSeen], now_ms: u64) -> StoreResult<()>;
     /// 置 `revoked_at_ms` 并删除其全部配对、push 订阅，以及它签发的预览令牌和（它是节点时）它的全部预览 label 与令牌；
     /// 返回被删配对的另一端。设备不存在或已吊销返回空。
@@ -750,7 +937,7 @@ pub trait Store: Send + Sync + 'static {
     async fn list_audit(&self, limit: u32, before_id: Option<i64>) -> StoreResult<Vec<AuditEntry>> {
         self.list_audit_where(limit, before_id, &AuditFilter::default()).await
     }
-    /// 同 [`Store::list_audit`]，只要满足 `filter` 的行（管理页按账号、按事件看）。
+    /// 同 [`Store::list_audit`]，只要满足 `filter` 的行（管理页按账号、事件、设备、操作者、时间范围看）。
     async fn list_audit_where(
         &self,
         limit: u32,
@@ -759,11 +946,33 @@ pub trait Store: Send + Sync + 'static {
     ) -> StoreResult<Vec<AuditEntry>>;
     async fn purge_audit_before(&self, ts_ms: u64) -> StoreResult<u64>;
 
+    // ---- 管理控制台（ADR-68，docs/spec/hub.md § 2.4、§ 8） ----
+    /// 管理页账号列表：满足 `filter` 的账号按 `order` 排，keyset 分页（`after` 是上一页最后一项的 `(排序列的值, id)`）。
+    async fn admin_list_accounts(
+        &self,
+        filter: &AccountFilter,
+        order: AccountOrder,
+        limit: u32,
+        after: Option<(u64, String)>,
+    ) -> StoreResult<Vec<AdminAccountRow>>;
+    /// 满足 `filter` 的账号有多少（`X-Total-Count`）。
+    async fn admin_count_accounts(&self, filter: &AccountFilter) -> StoreResult<u64>;
+    /// 一个账号的列表行（详情、授予管理员、停用的响应）。不存在是 `None`。
+    async fn admin_account_row(&self, account_id: &str) -> StoreResult<Option<AdminAccountRow>>;
+    /// 管理页状态里来自库的数字（`now_ms` 用来算「最近新增」）。
+    async fn admin_stats(&self, now_ms: u64) -> StoreResult<AdminStats>;
+    /// 写一行采样。同一个 `ts_ms` 已经有了就什么都不做。
+    async fn insert_sample(&self, sample: &Sample) -> StoreResult<()>;
+    /// `ts_ms >= from_ms` 的采样，按 `ts_ms` 升序。
+    async fn list_samples(&self, from_ms: u64) -> StoreResult<Vec<Sample>>;
+    /// 删掉 `ts_ms < ts_ms` 的采样，返回删了几行。
+    async fn purge_samples_before(&self, ts_ms: u64) -> StoreResult<u64>;
+
     // ---- kv ----
     async fn kv_get(&self, key: &str) -> StoreResult<Option<String>>;
     async fn kv_set(&self, key: &str, value: &str) -> StoreResult<()>;
 
-    // ---- multi：配额、账号删除、管理员标记、账号搜索 ----
+    // ---- multi：配额、账号删除、管理员标记 ----
     /// 账号名下未吊销的设备数，和其中 daemon 的数：`(devices, daemons)`。
     async fn count_devices(&self, account_id: &str) -> StoreResult<(u32, u32)>;
     /// 原子地「按配额检查 + 建设备」：`devices` 全建好，或者（会超出上限）一台都不建。
@@ -783,11 +992,6 @@ pub trait Store: Send + Sync + 'static {
     /// `used_by IS NULL` 会让这张邀请重新变得可用）、以它的邮箱发的登录码，然后删账号本身（其余表由外键级联删），
     /// 最后写入 `tombstone`（唯一留下的审计行）。账号不存在返回 `false`，什么都不写。
     async fn delete_account(&self, account_id: &str, tombstone: NewAudit, now_ms: u64) -> StoreResult<bool>;
-    /// 管理页搜索：显示名或邮箱包含 `query`（不区分大小写），或账号 id 正好等于 `query`；`query` 先去首尾空白。
-    /// 分页同 [`Store::list_accounts`]（最早创建的在前，`after` 是上一页最后一项的 `(created_at_ms, id)`）。
-    /// `query` 里的 `%`、`_` 当字面字符，不是通配符。
-    async fn search_accounts(&self, query: &str, limit: u32, after: Option<(u64, String)>)
-        -> StoreResult<Vec<Account>>;
 
     // ---- 管理员的账号处置：停用、单独配额（ADR-67，docs/spec/hub.md § 2.7、§ 7.1） ----
     /// 停用账号：一个事务里写停用的三列，并删掉这个账号的全部浏览器会话和预览令牌（预览 label 的绑定留着）。

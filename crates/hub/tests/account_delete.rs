@@ -69,6 +69,7 @@ async fn deleting_my_account_removes_its_data_closes_its_connections_and_clears_
                     event,
                     account_id: account_id.cloned(),
                     device_id: device_id.map(str::to_string),
+                    actor_id: None,
                     ip_prefix: Some("10.1.2.0/24".into()),
                     user_agent: Some("agent".into()),
                     detail: None,
@@ -324,12 +325,12 @@ async fn account_search_matches_names_and_emails_case_insensitively_and_ids_exac
     assert_eq!(ids(&search(&grace).await), vec![grace.clone()], "exact id");
     assert!(ids(&search(&grace[..12]).await).is_empty(), "a part of an id is not a match");
     assert!(ids(&search("zzz").await).is_empty());
-    // 空白的 q = 没有 q：全部（boss、ada、émile、grace），最早创建的在前
+    // 空白的 q = 没有 q：全部（boss、ada、émile、grace），缺省最新创建的在前
     assert_eq!(ids(&search("   ").await).len(), 4);
     assert_eq!(
         ids(&search("example.com").await),
-        [boss.clone(), ada.clone()],
-        "boss@ and ada@ share the domain, oldest first"
+        [ada.clone(), boss.clone()],
+        "boss@ and ada@ share the domain, newest first"
     );
 
     // 行的形状：有效管理员标记 + 由配置授予的标记

@@ -22,6 +22,7 @@
 //! | 吊销设备（`revoke_device`） | 写事务 | 先 `SELECT … FOR UPDATE` 锁设备行：和并发的配对 / 令牌签发（外键检查拿 `FOR KEY SHARE`）互斥，之后的删除看得到它们已提交的行；并发的第二次吊销在新版本上看到已吊销，返回空 |
 //! | 设备 token 轮换（`rotate_device_token`） | 一条 `UPDATE`，`WHERE` 里带「没吊销、`token_hash` 还是请求方的那个、距上次轮换够久」 | 同一条 `UPDATE`：并发的第二条等第一条提交（行锁），在新版本的行上重新判断 `WHERE`，`token_hash = current` 已不成立，0 行，只有一个赢家；它和吊销（`FOR UPDATE`）互斥，吊销先到就是 `Unavailable` |
 //! | 删账号（`delete_account`） | 写事务 | 先 `SELECT … FOR UPDATE` 锁账号行，并发的第二个删除看不到它、返回 `false`，不会多写一条墓碑审计 |
+//! | 账号最近在线（`touch_device_seen`、`touch_devices_seen` 里的 `accounts.last_seen_ms`） | 和设备行在同一个写事务里 | 设备行的事务提交之后单独一条语句：按 id 排序 `FOR NO KEY UPDATE` 锁这些账号行再 `GREATEST(…)`，不和设备行的锁放在同一个事务里（删账号是先账号后设备）；撞上死锁重来，更新幂等 |
 //! | 吊销 / 登录方式一类的「读后改」 | hub 内存里按账号的锁（[`crate::accounts::LoginMethodLocks`]） | 同一把锁（不在库里），多条语句各自原子 |
 //!
 //! 每个多语句事务都包在 [`with_retry`] 里：Postgres 在死锁（`40P01`）和串行化失败（`40001`）时会中止其中一个事务，
@@ -61,8 +62,8 @@ use super::{
     RotateOutcome, SetEmailOutcome, Store, StoreError, StoreResult, StoreStats, WebSession,
 };
 use super::{touch_order, AuditFilter, CreateDevicesOutcome, DeviceLimits, DeviceSeen, TOUCH_CHUNK};
+use super::{AccountFilter, AccountOrder, AdminAccountRow, AdminStats, QuotaOverride, Sample, Suspension};
 use super::{Identity, IdentityAccountOutcome, LinkIdentityOutcome, NewIdentityAccount, NewOAuthState, OAuthState};
-use super::{QuotaOverride, Suspension};
 
 /// 连接池上限。hub 是单实例，同一时刻的写入不多；这个数够一批并发请求，又远低于 Postgres 默认的 `max_connections = 100`。
 const MAX_CONNECTIONS: u32 = 10;
@@ -74,6 +75,16 @@ const TX_ATTEMPTS: u32 = 5;
 /// 设备被看到：吊销了的不动（见 [`Store::touch_device_seen`]）。
 const TOUCH_DEVICE_SQL: &str =
     "UPDATE devices SET last_seen_ms = $1, last_ip_prefix = $2 WHERE id = $3 AND revoked_at_ms IS NULL";
+
+/// 这些设备（`$2`）的账号最近一次被看到：`accounts.last_seen_ms` 只增不减，吊销了的设备不算。
+///
+/// 单独一条语句（自己一个事务），不和设备行的更新放在同一个事务里：删账号是「先锁账号行、再删设备」，设备和账号在一个事务里
+/// 先后加锁就是相反的顺序。这里只锁账号行，而且按 id 的字节序（`FOR NO KEY UPDATE`，和建设备时锁账号行的顺序、强度一样）：
+/// 和别的事务的加锁顺序一致，不会互相死锁；万一撞上，由 [`with_retry`] 重来（更新是幂等的）。
+const TOUCH_ACCOUNTS_SQL: &str = "UPDATE accounts SET last_seen_ms = GREATEST(last_seen_ms, $1) WHERE id IN \
+     (SELECT id FROM accounts WHERE id IN \
+        (SELECT account_id FROM devices WHERE id = ANY($2) AND revoked_at_ms IS NULL) \
+      ORDER BY id COLLATE \"C\" FOR NO KEY UPDATE)";
 
 /// 库里已应用的最新迁移版本；还没有迁移记录（新库）时为 `None`。
 async fn applied_version(pool: &PgPool) -> Option<i64> {
@@ -300,6 +311,10 @@ impl PostgresStore {
 
 #[async_trait]
 impl Store for PostgresStore {
+    fn backend_name(&self) -> &'static str {
+        "postgres"
+    }
+
     async fn ping(&self) -> StoreResult<()> {
         sqlx::query("SELECT 1").execute(&self.pool).await.map_err(be)?;
         Ok(())
@@ -1087,13 +1102,16 @@ impl Store for PostgresStore {
             .execute(&self.pool)
             .await
             .map_err(be)?;
-        Ok(())
+        let ids = [id.to_string()];
+        with_retry(|| self.touch_accounts_seen(&ids, now_ms)).await
     }
 
     async fn touch_devices_seen(&self, seen: &[DeviceSeen], now_ms: u64) -> StoreResult<()> {
         let ordered = touch_order(seen);
         for chunk in ordered.chunks(TOUCH_CHUNK) {
             with_retry(|| self.touch_devices_seen_tx(chunk, now_ms)).await?;
+            let ids: Vec<String> = chunk.iter().map(|s| s.id.clone()).collect();
+            with_retry(|| self.touch_accounts_seen(&ids, now_ms)).await?;
         }
         Ok(())
     }
@@ -1155,13 +1173,14 @@ impl Store for PostgresStore {
     async fn insert_audit(&self, e: NewAudit, now_ms: u64) -> StoreResult<()> {
         let detail = e.detail.map(|v| v.to_string());
         sqlx::query(
-            "INSERT INTO hub_audit (ts_ms, event, account_id, device_id, ip_prefix, user_agent, detail) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO hub_audit (ts_ms, event, account_id, device_id, actor_id, ip_prefix, user_agent, detail) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(now_ms as i64)
         .bind(e.event)
         .bind(e.account_id)
         .bind(e.device_id)
+        .bind(e.actor_id)
         .bind(e.ip_prefix.as_deref().map(nul))
         .bind(e.user_agent.as_deref().map(nul))
         .bind(detail)
@@ -1177,15 +1196,24 @@ impl Store for PostgresStore {
         before_id: Option<i64>,
         filter: &AuditFilter,
     ) -> StoreResult<Vec<AuditEntry>> {
+        let events = (!filter.events.is_empty()).then_some(filter.events.as_slice());
         let rows = sqlx::query(
-            "SELECT id, ts_ms, event, account_id, device_id, ip_prefix, user_agent, detail FROM hub_audit \
+            "SELECT id, ts_ms, event, account_id, device_id, actor_id, ip_prefix, user_agent, detail FROM hub_audit \
              WHERE ($1::BIGINT IS NULL OR id < $1) AND ($2::TEXT IS NULL OR account_id = $2) \
-               AND ($3::TEXT IS NULL OR event = $3) \
-             ORDER BY id DESC LIMIT $4",
+               AND ($3::TEXT[] IS NULL OR event = ANY($3)) \
+               AND ($4::TEXT IS NULL OR device_id = $4) AND ($5::TEXT IS NULL OR actor_id = $5) \
+               AND (NOT $6::BOOLEAN OR actor_id IS NOT NULL) \
+               AND ($7::BIGINT IS NULL OR ts_ms >= $7) AND ($8::BIGINT IS NULL OR ts_ms < $8) \
+             ORDER BY id DESC LIMIT $9",
         )
         .bind(before_id)
         .bind(filter.account_id.as_deref())
-        .bind(filter.event.as_deref())
+        .bind(events)
+        .bind(filter.device_id.as_deref())
+        .bind(filter.actor_id.as_deref())
+        .bind(filter.by_admin)
+        .bind(filter.from_ms.map(|v| v.min(i64::MAX as u64) as i64))
+        .bind(filter.to_ms.map(|v| v.min(i64::MAX as u64) as i64))
         .bind(i64::from(limit))
         .fetch_all(&self.pool)
         .await
@@ -1199,6 +1227,7 @@ impl Store for PostgresStore {
                     event: s(r, "event")?,
                     account_id: s_opt(r, "account_id")?,
                     device_id: s_opt(r, "device_id")?,
+                    actor_id: s_opt(r, "actor_id")?,
                     ip_prefix: s_opt(r, "ip_prefix")?,
                     user_agent: s_opt(r, "user_agent")?,
                     detail,
@@ -1314,15 +1343,6 @@ impl Store for PostgresStore {
         with_retry(|| self.delete_account_tx(account_id, &tombstone, now_ms)).await
     }
 
-    async fn search_accounts(
-        &self,
-        query: &str,
-        limit: u32,
-        after: Option<(u64, String)>,
-    ) -> StoreResult<Vec<Account>> {
-        self.search_accounts_impl(query, limit, after).await
-    }
-
     // ---- 管理员的账号处置（实现在 admin.rs） ----
 
     async fn suspend_account(
@@ -1363,6 +1383,42 @@ impl Store for PostgresStore {
 
     async fn list_account_quotas(&self) -> StoreResult<Vec<(String, QuotaOverride)>> {
         self.list_account_quotas_impl().await
+    }
+
+    // ---- 管理控制台（实现在 admin.rs） ----
+
+    async fn admin_list_accounts(
+        &self,
+        filter: &AccountFilter,
+        order: AccountOrder,
+        limit: u32,
+        after: Option<(u64, String)>,
+    ) -> StoreResult<Vec<AdminAccountRow>> {
+        self.admin_list_accounts_impl(filter, order, limit, after).await
+    }
+
+    async fn admin_count_accounts(&self, filter: &AccountFilter) -> StoreResult<u64> {
+        self.admin_count_accounts_impl(filter).await
+    }
+
+    async fn admin_account_row(&self, account_id: &str) -> StoreResult<Option<AdminAccountRow>> {
+        self.admin_account_row_impl(account_id).await
+    }
+
+    async fn admin_stats(&self, now_ms: u64) -> StoreResult<AdminStats> {
+        self.admin_stats_impl(now_ms).await
+    }
+
+    async fn insert_sample(&self, sample: &Sample) -> StoreResult<()> {
+        self.insert_sample_impl(sample).await
+    }
+
+    async fn list_samples(&self, from_ms: u64) -> StoreResult<Vec<Sample>> {
+        self.list_samples_impl(from_ms).await
+    }
+
+    async fn purge_samples_before(&self, ts_ms: u64) -> StoreResult<u64> {
+        self.purge_samples_before_impl(ts_ms).await
     }
 }
 
@@ -1545,6 +1601,12 @@ impl PostgresStore {
     /// 要么那些事务先提交、下面的删除能看到它们写的行，要么它们等这里提交。已经吊销的设备在锁等待之后重新判断，返回空。
     /// 一块设备的「被看到」，一个事务。行按 id 的字节序逐条更新：和别的事务锁 `devices` 行的顺序一致，撞上死锁时
     /// 由 [`with_retry`] 整块重来（更新是幂等的）。
+    /// [`TOUCH_ACCOUNTS_SQL`]：这些设备的账号的 `last_seen_ms`。
+    async fn touch_accounts_seen(&self, device_ids: &[String], now_ms: u64) -> Result<(), sqlx::Error> {
+        sqlx::query(TOUCH_ACCOUNTS_SQL).bind(now_ms as i64).bind(device_ids).execute(&self.pool).await?;
+        Ok(())
+    }
+
     async fn touch_devices_seen_tx(&self, chunk: &[&DeviceSeen], now_ms: u64) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         for s in chunk {

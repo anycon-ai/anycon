@@ -307,8 +307,11 @@ test.describe('multi 模式', () => {
     expect(me.display_name).toBe('mx-admin') // 邮箱的本地部分
     expect(me.login_methods).toEqual(['email']) // 没有 token
 
-    await admin.goto('/admin')
+    // 管理区（ADR-68）：账号表在 /admin/accounts；multi 没有「邀请」这一项
+    await admin.goto('/admin/accounts')
     await expect(admin.getByTestId('admin-accounts')).toBeVisible()
+    await expect(admin.getByTestId('admin-nav-accounts')).toBeVisible()
+    await expect(admin.getByTestId('admin-nav-invites')).toHaveCount(0)
     await expect(admin.getByTestId('admin-invites')).toHaveCount(0)
     await expect(admin.getByTestId('invite-new')).toHaveCount(0)
     const row = admin.getByTestId(`admin-account-${adminId}`)
@@ -319,6 +322,9 @@ test.describe('multi 模式', () => {
     // 配置里的管理员在页面上取消不了，自己也删不了
     await expect(admin.getByTestId(`admin-revoke-${adminId}`)).toBeDisabled()
     await expect(admin.getByTestId(`admin-delete-${adminId}`)).toBeDisabled()
+    // 运行状态在「系统」里
+    await admin.getByTestId('admin-nav-system').click()
+    await expect(admin).toHaveURL(/\/admin\/system$/)
     await expect(admin.getByTestId('admin-status')).toContainText('multi')
 
     const accounts = await json<AdminAccount[]>(adminContext, '/api/admin/accounts')
@@ -404,7 +410,7 @@ test.describe('multi 模式', () => {
     expect(await json<unknown[]>(userContext, '/api/me/identities')).toEqual([])
 
     // 管理员的账号列表里看得到这个用户（不是管理员，可以被授予）；搜索按名字 / 邮箱子串
-    await admin.goto('/admin')
+    await admin.goto('/admin/accounts')
     const userRow = admin.getByTestId(`admin-account-${userId}`)
     await expect(userRow).toContainText(USER_EMAIL)
     await expect(admin.getByTestId(`admin-by-config-${userId}`)).toHaveCount(0)
@@ -531,7 +537,7 @@ test.describe('multi 模式', () => {
     expect((await userContext.request.get(url('/api/me'))).status()).toBe(401)
     expect((await secondContext!.request.get(url('/api/me'))).status()).toBe(401)
     // 管理员的列表里没有了（页面和接口）
-    await admin.goto('/admin')
+    await admin.goto('/admin/accounts')
     await expect(admin.getByTestId(`admin-account-${adminId}`)).toBeVisible()
     await expect(admin.getByTestId(`admin-account-${userId}`)).toHaveCount(0)
     expect(await adminSees()).not.toContain(userId)
@@ -559,7 +565,7 @@ test.describe('multi 模式', () => {
         daily_pairings: 0,
       })
       // 管理员的列表里是新的这个，旧的没有回来
-      await admin.goto('/admin')
+      await admin.goto('/admin/accounts')
       await expect(admin.getByTestId(`admin-account-${me.id}`)).toContainText(USER_EMAIL)
       await expect(admin.getByTestId(`admin-account-${userId}`)).toHaveCount(0)
     } finally {

@@ -107,7 +107,9 @@ async fn issue_code(state: &AppState, email: &str, purpose: EmailPurpose, accoun
     let kind = if purpose == EmailPurpose::Login { CodeKind::Login } else { CodeKind::Bind };
     let (subject, body, html) = code_mail(lang, kind, &code, (ttl.as_secs() / 60).max(1));
     let tag = email_tag(email);
-    match mailer.send(OutgoingMail { to: email.to_string(), subject, body, html: Some(html) }).await {
+    let sent = mailer.send(OutgoingMail { to: email.to_string(), subject, body, html: Some(html) }).await;
+    state.metrics.email_result(sent.is_ok(), now_ms());
+    match sent {
         Ok(()) => tracing::info!(to = %tag, purpose = purpose.as_str(), "email code sent"),
         Err(e) => tracing::warn!(
             to = %tag,
@@ -183,6 +185,7 @@ fn audit_email_login(client: &Client, event: &'static str, account: Option<Strin
         event,
         account_id: account,
         device_id: None,
+        actor_id: None,
         ip_prefix: Some(ip_prefix(client.ctx.ip)),
         user_agent: Some(clip(&client.user_agent, 300)),
         detail: Some(serde_json::json!({ "method": "email" })),
@@ -207,17 +210,20 @@ pub async fn login_send(
 ) -> ApiResult<Json<SendOk>> {
     require_email(&state)?;
     if let Err(wait) = state.limits.email_send.check(client.ctx.ip) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "email_send", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }
     let email = normalize_email(&req.email).ok_or_else(invalid_email)?;
     // 对所有邮箱一视同仁（不管有没有绑定账号），这样 429 本身不泄露任何东西。
     if let Err(wait) = state.account_limits.email_resend.check(&format!("login:{email}")) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "email_resend", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }
     // 每个邮箱每天最多 10 个码：同样对所有邮箱一视同仁，换 IP 也一样。
     if let Err(wait) = state.account_limits.email_daily_codes.try_record(&daily_key(EmailPurpose::Login, &email)) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "email_daily_codes", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }
@@ -254,6 +260,7 @@ pub async fn login_verify(
     let started = Instant::now();
     require_email(&state)?;
     if let Err(wait) = state.limits.email_verify.check(client.ctx.ip) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "email_verify", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }
@@ -296,6 +303,7 @@ pub async fn bind_send(
 ) -> ApiResult<Json<SendOk>> {
     require_email(&state)?;
     if let Err(wait) = state.limits.bind_send.check(client.ctx.ip) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "bind_send", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }
@@ -311,10 +319,12 @@ pub async fn bind_send(
     }
     // 60 秒的重发间隔按（账号，邮箱）计：别的账号对同一个邮箱要码，不会占掉你的窗口。
     if let Err(wait) = state.account_limits.email_resend.check(&format!("bind:{}:{email}", auth.account.id)) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "email_resend", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }
     if let Err(wait) = state.account_limits.email_daily_codes.try_record(&daily_key(EmailPurpose::Bind, &email)) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "email_daily_codes", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }
@@ -336,6 +346,7 @@ pub async fn bind_verify(
     let started = Instant::now();
     require_email(&state)?;
     if let Err(wait) = state.limits.bind_verify.check(client.ctx.ip) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "bind_verify", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }

@@ -35,6 +35,7 @@ fn device_not_found() -> ApiError {
 /// 推送 API 的账号级限速（30 次 / 分钟）。
 fn rate_limit(state: &AppState, auth: &Authed) -> ApiResult<()> {
     state.account_limits.push_api.check(&auth.account.id).map_err(|wait| {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "push_api", "rate limited");
         ApiError::rate_limited(wait)
     })
@@ -184,6 +185,7 @@ pub async fn test_push(
     // 测试推送只放 60 秒：错过了就没必要再响。
     let opts = PushOptions { ttl: 60, urgency: Urgency::Normal };
     let outcome = state.push.send(&sub, br#"{"category":"test"}"#, opts).await;
+    state.metrics.push_result(&outcome, crate::util::now_ms());
     let result = match outcome {
         PushOutcome::Delivered => TestResult { result: "ok", status: None },
         PushOutcome::Gone => {

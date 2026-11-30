@@ -1399,17 +1399,17 @@ async fn admin_status_counts_who_is_online_and_who_is_active_without_naming_anyo
     let status = || async { hub.get("/api/admin/status", &cookie).await.json::<Value>().await.unwrap() };
     let online = |v: &Value| {
         [
-            "online_connections",
-            "online_devices",
-            "online_accounts",
-            "online_accounts_with_client",
-            "online_daemons",
-            "online_clients",
-            "active_connections_1m",
+            "connections",
+            "devices",
+            "accounts",
+            "accounts_with_client",
+            "daemons",
+            "clients",
+            "active_1m",
             "pairing_in_progress",
-            "online_previews",
+            "previews",
         ]
-        .map(|k| v[k].as_u64().unwrap_or_else(|| panic!("{k} missing in {v}")))
+        .map(|k| v["online"][k].as_u64().unwrap_or_else(|| panic!("online.{k} missing in {v}")))
     };
     assert_eq!(online(&status().await), [0; 9]);
 
@@ -1458,5 +1458,5 @@ async fn admin_status_counts_who_is_online_and_who_is_active_without_naming_anyo
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let v = status().await;
-    assert_eq!((v["online_accounts"].as_u64(), v["online_accounts_with_client"].as_u64()), (Some(1), Some(0)));
+    assert_eq!((v["online"]["accounts"].as_u64(), v["online"]["accounts_with_client"].as_u64()), (Some(1), Some(0)));
 }

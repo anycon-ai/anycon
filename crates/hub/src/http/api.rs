@@ -1,4 +1,5 @@
-//! `/api/*`：账号、登录 token、浏览器会话、设备、邀请、管理。全部（除 `/api/config`）要求登录态；
+//! `/api/*`：账号、登录 token、浏览器会话、设备、邀请。全部（除 `/api/config`）要求登录态；
+//! 管理控制台的读接口在 [`super::console`]，对单个账号的处置在 [`super::admin`]。
 //! 写操作的 `X-Anycon: 1` 校验在路由层的中间件里（见 `http::csrf`）。
 
 use std::collections::{HashMap, HashSet};
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::accounts;
 use crate::app::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::store::{Account, AuditFilter, Device, NewAudit, Suspension};
+use crate::store::{Account, Device, NewAudit};
 use crate::util::{hash_token, ip_prefix, new_secret, now_ms, random_hex};
 
 use super::json::ApiJson;
@@ -46,7 +47,7 @@ pub struct PageQuery {
 
 impl PageQuery {
     /// 每页条数：缺省 100，夹在 `1..=500`；不是数字 → 400。
-    fn limit(&self) -> ApiResult<u32> {
+    pub(super) fn limit(&self) -> ApiResult<u32> {
         match self.limit.as_deref() {
             None | Some("") => Ok(DEFAULT_PAGE),
             Some(s) => s
@@ -56,7 +57,7 @@ impl PageQuery {
         }
     }
 
-    fn cursor(&self) -> Option<&str> {
+    pub(super) fn cursor(&self) -> Option<&str> {
         self.cursor.as_deref().filter(|c| !c.is_empty())
     }
 }
@@ -77,7 +78,11 @@ fn decode_cursor(raw: &str) -> ApiResult<(u64, String)> {
 }
 
 /// 多取一条判断有没有下一页：取 `limit + 1` 条，多出来的那条丢掉，并据最后保留的一项算下一页游标。
-fn split_page<T>(mut rows: Vec<T>, limit: u32, cursor_of: impl Fn(&T) -> String) -> (Vec<T>, Option<String>) {
+pub(super) fn split_page<T>(
+    mut rows: Vec<T>,
+    limit: u32,
+    cursor_of: impl Fn(&T) -> String,
+) -> (Vec<T>, Option<String>) {
     let limit = limit as usize;
     if rows.len() <= limit {
         return (rows, None);
@@ -87,7 +92,7 @@ fn split_page<T>(mut rows: Vec<T>, limit: u32, cursor_of: impl Fn(&T) -> String)
     (rows, next)
 }
 
-fn page_response<T: Serialize>(items: Vec<T>, next: Option<String>) -> Response {
+pub(super) fn page_response<T: Serialize>(items: Vec<T>, next: Option<String>) -> Response {
     let mut res = Json(items).into_response();
     if let Some(c) = next.and_then(|c| HeaderValue::from_str(&c).ok()) {
         res.headers_mut().insert(HeaderName::from_static(NEXT_CURSOR_HEADER), c);
@@ -532,194 +537,8 @@ pub async fn delete_invite(
     }
 }
 
-// ---------------------------------------------------------------------------
-// 管理
-// ---------------------------------------------------------------------------
-
-/// 「最近有流量」的窗口：`active_connections_1m`。
-const ACTIVE_WINDOW_MS: u64 = 60_000;
-
-/// `GET /api/admin/status`。`online_*`、`active_connections_1m`、`pairing_in_progress` 都是此刻 hub 内存里的计数
-/// （路由表、撮合表、接入会话表），只有数量，不含账号 id、设备 id 和 IP；重启后从零开始。
-#[derive(Serialize)]
-pub struct AdminStatus {
-    mode: &'static str,
-    version: &'static str,
-    started_at_ms: u64,
-    uptime_ms: u64,
-    /// 全部连接：永久连接、临时连接（配对用）、预览连接。
-    online_connections: usize,
-    /// 永久连接（设备）。
-    online_devices: usize,
-    /// 有至少一条永久连接在线的账号。
-    online_accounts: usize,
-    /// 有至少一台非 daemon 设备（web / cli / sdk）在线的账号。
-    online_accounts_with_client: usize,
-    online_daemons: usize,
-    online_clients: usize,
-    /// 最近 60 秒内转发过或收到过 `data` 信封的永久连接。
-    active_connections_1m: usize,
-    /// 进行中的配对撮合加接入会话（只在内存里，重启就没了）。
-    pairing_in_progress: usize,
-    online_previews: usize,
-    devices: u64,
-    accounts: u64,
-    queue_enabled: bool,
-    db_size_bytes: u64,
-}
-
-pub async fn admin_status(State(state): State<Arc<AppState>>, auth: Authed) -> ApiResult<Json<AdminStatus>> {
-    auth.require_admin()?;
-    let stats = state.store.stats().await?;
-    let now = now_ms();
-    let online = state.registry.online_stats(now, ACTIVE_WINDOW_MS);
-    Ok(Json(AdminStatus {
-        mode: state.config.mode.as_str(),
-        version: VERSION,
-        started_at_ms: state.started_at_ms,
-        uptime_ms: now.saturating_sub(state.started_at_ms),
-        online_connections: online.connections,
-        online_devices: online.devices,
-        online_accounts: online.accounts,
-        online_accounts_with_client: online.accounts_with_client,
-        online_daemons: online.daemons,
-        online_clients: online.clients,
-        active_connections_1m: online.active,
-        pairing_in_progress: state.broker.matches_in_progress() + state.enrolls.in_progress(),
-        online_previews: online.previews,
-        devices: stats.devices,
-        accounts: stats.accounts,
-        queue_enabled: false,
-        db_size_bytes: stats.db_size_bytes,
-    }))
-}
-
-/// 审计列表的过滤参数（`?account=&event=`）：空白等于没给，超过 [`MAX_SEARCH_CHARS`] 个字符 `400`。
-#[derive(Deserialize)]
-pub struct AuditQuery {
-    #[serde(default)]
-    account: Option<String>,
-    #[serde(default)]
-    event: Option<String>,
-}
-
-fn audit_filter_value(raw: Option<String>, name: &str) -> ApiResult<Option<String>> {
-    let Some(v) = raw.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else { return Ok(None) };
-    if v.chars().count() > MAX_SEARCH_CHARS {
-        return Err(ApiError::bad_request(format!("{name} is too long")));
-    }
-    Ok(Some(v))
-}
-
-/// `GET /api/admin/audit?limit=&cursor=&account=&event=`：最新的在前，游标是上一页最后一条的 id。
-/// `account`、`event` 是正好相等的过滤（docs/spec/hub.md § 2.4）。
-pub async fn admin_audit(
-    State(state): State<Arc<AppState>>,
-    auth: Authed,
-    Query(q): Query<PageQuery>,
-    Query(f): Query<AuditQuery>,
-) -> ApiResult<Response> {
-    auth.require_admin()?;
-    let limit = q.limit()?;
-    let before =
-        q.cursor().map(|c| c.parse::<i64>().map_err(|_| ApiError::bad_request("invalid cursor"))).transpose()?;
-    let filter = AuditFilter {
-        account_id: audit_filter_value(f.account, "account")?,
-        event: audit_filter_value(f.event, "event")?,
-    };
-    let rows = state.store.list_audit_where(limit + 1, before, &filter).await?;
-    let (entries, next) = split_page(rows, limit, |e| e.id.to_string());
-    Ok(page_response(entries, next))
-}
-
-/// 管理页的账号行：账号元数据，`is_admin` 是**有效**值，`admin_by_config` 标出它是靠 `ANYCON_ADMIN_EMAILS` 当上的
-/// （这种管理员改不了库里的标记，要改配置）。`suspended_at_ms` 只在账号被停用时有（来自内存里的停用集合）；
-/// `suspended_by`、`suspend_note` 只在详情和停用接口的响应里有（[`AdminAccountView::with_suspension`]）。
-#[derive(Serialize)]
-pub struct AdminAccountView {
-    id: String,
-    display_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    email: Option<String>,
-    is_admin: bool,
-    admin_by_config: bool,
-    created_at_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    suspended_at_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    suspended_by: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    suspend_note: Option<String>,
-}
-
-impl AdminAccountView {
-    /// 带上库里的停用信息（操作者、备注）。没停用就清掉停用的字段。
-    pub fn with_suspension(mut self, suspension: Option<Suspension>) -> Self {
-        match suspension {
-            Some(s) => {
-                self.suspended_at_ms = Some(s.suspended_at_ms);
-                self.suspended_by = s.suspended_by;
-                self.suspend_note = s.note;
-            }
-            None => {
-                self.suspended_at_ms = None;
-                self.suspended_by = None;
-                self.suspend_note = None;
-            }
-        }
-        self
-    }
-}
-
-/// 管理页账号列表的搜索参数。
-#[derive(Deserialize)]
-pub struct AccountSearch {
-    /// 显示名或邮箱的子串（不区分大小写），或者正好等于账号 id。空白等于没给。
-    #[serde(default)]
-    q: Option<String>,
-}
-
-/// 搜索串最长多少个字符。
-const MAX_SEARCH_CHARS: usize = 200;
-
-/// 一个账号在管理页里的样子（`is_admin` 是有效值，`admin_by_config` 见 [`AdminAccountView`]）。
-pub fn admin_account_view(state: &AppState, a: Account) -> AdminAccountView {
-    AdminAccountView {
-        is_admin: accounts::is_effective_admin(&state.config, &a),
-        admin_by_config: accounts::admin_by_config(&state.config, &a),
-        suspended_at_ms: state.registry.suspended_at(&a.id),
-        suspended_by: None,
-        suspend_note: None,
-        id: a.id,
-        display_name: a.display_name,
-        email: a.email,
-        created_at_ms: a.created_at_ms,
-    }
-}
-
-/// `GET /api/admin/accounts?q=&limit=&cursor=`：账号元数据，最早创建的在前（spec § 2.4）。
-/// `q` 搜显示名和邮箱（子串，不区分大小写）或账号 id（精确）；分页同没有 `q` 时。
-pub async fn admin_accounts(
-    State(state): State<Arc<AppState>>,
-    auth: Authed,
-    Query(q): Query<PageQuery>,
-    Query(search): Query<AccountSearch>,
-) -> ApiResult<Response> {
-    auth.require_admin()?;
-    let limit = q.limit()?;
-    let after = q.cursor().map(decode_cursor).transpose()?;
-    let needle = search.q.as_deref().map(str::trim).filter(|n| !n.is_empty());
-    if needle.is_some_and(|n| n.chars().count() > MAX_SEARCH_CHARS) {
-        return Err(ApiError::bad_request(format!("q must be at most {MAX_SEARCH_CHARS} characters")));
-    }
-    let rows = match needle {
-        Some(needle) => state.store.search_accounts(needle, limit + 1, after).await?,
-        None => state.store.list_accounts(limit + 1, after).await?,
-    };
-    let (rows, next) = split_page(rows, limit, |a| encode_cursor(a.created_at_ms, &a.id));
-    let views: Vec<AdminAccountView> = rows.into_iter().map(|a| admin_account_view(&state, a)).collect();
-    Ok(page_response(views, next))
-}
+/// 搜索 / 过滤串最长多少个字符（账号列表的 `q`、审计的过滤、跳转的 `q`）。
+pub const MAX_SEARCH_CHARS: usize = 200;
 
 #[cfg(test)]
 mod tests {

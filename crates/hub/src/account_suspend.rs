@@ -54,6 +54,7 @@ pub async fn suspend(
             .audit(NewAudit {
                 event: "account_suspended",
                 account_id: Some(account_id.to_string()),
+                actor_id: Some(by.to_string()),
                 ip_prefix: Some(ip_prefix.to_string()),
                 detail: Some(json!({ "by": by })),
                 ..Default::default()
@@ -85,6 +86,7 @@ pub async fn unsuspend(state: &AppState, account_id: &str, by: &str, ip_prefix: 
             .audit(NewAudit {
                 event: "account_unsuspended",
                 account_id: Some(account_id.to_string()),
+                actor_id: Some(by.to_string()),
                 ip_prefix: Some(ip_prefix.to_string()),
                 detail: Some(json!({ "by": by })),
                 ..Default::default()
@@ -117,6 +119,7 @@ pub async fn revoke_sessions(state: &AppState, account_id: &str, by: &str, ip_pr
         .audit(NewAudit {
             event: "sessions_revoked",
             account_id: Some(account_id.to_string()),
+            actor_id: Some(by.to_string()),
             ip_prefix: Some(ip_prefix.to_string()),
             detail: Some(json!({ "by": by, "count": count })),
             ..Default::default()

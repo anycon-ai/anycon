@@ -52,6 +52,7 @@ pub async fn audit(
             event,
             account_id: account_id.map(str::to_string),
             device_id: None,
+            actor_id: None,
             ip_prefix: Some(ip_prefix(client.ctx.ip)),
             user_agent: Some(clip(&client.user_agent, 300)),
             detail: Some(detail),

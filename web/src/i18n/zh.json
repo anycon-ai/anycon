@@ -2185,32 +2185,12 @@
     "pending": "待使用",
     "expires": "{{when}} 过期",
     "revoke": "撤销",
-    "status": "hub 状态",
-    "statusKeys": {
-      "mode": "模式",
-      "version": "版本",
-      "started_at_ms": "启动时间",
-      "uptime_ms": "运行时长",
-      "online_connections": "当前连接数（全部）",
-      "online_devices": "在线设备",
-      "online_accounts": "在线账号",
-      "online_accounts_with_client": "开着客户端的账号",
-      "online_daemons": "在线节点",
-      "online_clients": "在线客户端",
-      "active_connections_1m": "最近一分钟有流量的连接",
-      "pairing_in_progress": "进行中的配对和接入",
-      "online_previews": "预览连接",
-      "devices": "设备数",
-      "accounts": "账号数",
-      "queue_enabled": "离线队列",
-      "db_size_bytes": "数据库大小"
-    },
     "accounts": {
       "title": "账号",
       "search": "搜索账号",
       "searchPlaceholder": "按名称、邮箱或 ID 搜索",
       "none": "还没有账号。",
-      "noMatch": "没有符合搜索条件的账号。",
+      "noMatch": "没有符合条件的账号。",
       "you": "你",
       "byConfig": "管理员 · 由 ANYCON_ADMIN_EMAILS 指定",
       "byConfigHint": "这个账号的邮箱写在 ANYCON_ADMIN_EMAILS 里，所以是管理员。要取消，请修改 hub 的配置。",
@@ -2227,7 +2207,31 @@
       "deleted": "已删除 {{name}}。",
       "loadMore": "加载更多",
       "suspended": "已停用",
-      "suspendedSince": "{{when}}起停用"
+      "suspendedSince": "{{when}}起停用",
+      "sortLabel": "排序",
+      "sort": {
+        "created_desc": "最新加入",
+        "created_asc": "最早加入",
+        "last_seen_desc": "最近在线",
+        "last_seen_asc": "最久没在线"
+      },
+      "filters": "过滤",
+      "statusLabel": "状态",
+      "statusAll": "全部账号",
+      "statusActive": "正常",
+      "statusSuspended": "已停用",
+      "adminsOnly": "只看管理员",
+      "customQuota": "单独设了配额",
+      "onlineNow": "此刻在线",
+      "total_other": "共 {{n}} 个账号",
+      "totalMatching_other": "符合条件的有 {{n}} 个",
+      "colName": "账号",
+      "colDevices": "设备",
+      "colLastSeen": "最近在线",
+      "colJoined": "加入时间",
+      "colActions": "操作",
+      "online": "在线",
+      "neverSeen": "从未"
     },
     "account": {
       "title": "账号",
@@ -2273,7 +2277,13 @@
       "deviceRevoked": "已吊销 {{name}}。",
       "notFoundTitle": "找不到这个账号",
       "notFoundBody": "这个 hub 上没有这个 ID 的账号，可能已经被删除了。",
-      "backToList": "返回账号列表"
+      "backToList": "返回账号列表",
+      "tabs": {
+        "overview": "概况",
+        "devices_other": "设备（{{count}}）",
+        "quota": "配额",
+        "activity": "活动"
+      }
     },
     "quota": {
       "title": "配额",
@@ -2317,7 +2327,11 @@
         "invite_created": "创建邀请",
         "invite_used": "使用邀请",
         "account_deleted": "删除账号"
-      }
+      },
+      "account": "账号 {{id}}",
+      "accountYou": "你的账号",
+      "byPrefix": "操作者",
+      "openInAudit": "在审计里查看"
     },
     "errors": {
       "account_suspended": "这个账号已被停用。先恢复它，才能设为管理员。",
@@ -2332,7 +2346,186 @@
       "suspend": {
         "bad_request": "hub 没有接受这条备注。备注最多 500 个字符。"
       }
+    },
+    "nav": {
+      "overview": "概览",
+      "accounts": "账号",
+      "audit": "审计",
+      "system": "系统",
+      "invites": "邀请"
+    },
+    "jump": {
+      "label": "跳到一个账号",
+      "placeholder": "粘贴账号 ID、设备 ID 或邮箱",
+      "go": "前往",
+      "notFound": "没有匹配的。请输入完整的账号 ID、设备 ID 或邮箱地址；按名字的一部分找，请用「账号」里的搜索。"
+    },
+    "invitesMultiTitle": "这个 hub 没有邀请",
+    "invitesMultiBody": "邀请只在 single 模式里有。multi 模式下任何人都可以注册。",
+    "auditPage": {
+      "hint": "谁在什么时候做了什么。只有元数据：登录记录的 IP 前缀和浏览器信息不在这里显示。记录保留 90 天。",
+      "presets": "视图",
+      "preset": {
+        "all": "全部",
+        "admin": "管理员操作",
+        "login_fail": "登录失败",
+        "lifecycle": "账号的创建、删除和停用"
+      },
+      "eventsLabel": "按事件过滤",
+      "eventsAll": "全部事件",
+      "eventsCount_other": "{{count}} 种事件",
+      "eventsClear": "全部事件",
+      "moreFilters": "账号、设备、操作者、时间",
+      "account": "账号 ID",
+      "device": "设备 ID",
+      "actor": "操作者（账号 ID）",
+      "from": "从",
+      "to": "到（不含）",
+      "badRange": "结束时间要晚于开始时间。",
+      "apply": "应用",
+      "clear": "清除过滤",
+      "none": "还没有任何记录。",
+      "noMatch": "没有符合条件的记录。"
+    },
+    "overview": {
+      "onlineAccounts": "在线账号",
+      "onlineNodes": "在线节点",
+      "onlineDevices": "在线设备",
+      "totalAccounts": "账号总数",
+      "new24h": "24 小时内新增",
+      "new7d": "7 天内新增",
+      "suspended": "已停用"
+    },
+    "attention": {
+      "title": "需要注意",
+      "none": "没有需要注意的事。",
+      "error": "故障",
+      "warning": "提醒",
+      "details": "查看",
+      "database_down": "上一次查看状态时数据库没有响应。",
+      "dependency_failing": "{{name}}：最近一次调用失败（{{when}}），之后还没有成功过。",
+      "login_fail_other": "最近一小时有 {{count}} 次登录失败（到 {{threshold}} 次提醒）。",
+      "rate_limited_other": "最近一小时有 {{count}} 次请求被限速（到 {{threshold}} 次提醒）。",
+      "quota_rejected_other": "最近一小时有 {{count}} 次操作因配额被拒（到 {{threshold}} 次提醒）。"
+    },
+    "deps": {
+      "title": "依赖",
+      "names": {
+        "database": "数据库",
+        "smtp": "邮件（SMTP）",
+        "push": "Web Push",
+        "github": "GitHub 登录",
+        "google": "Google 登录"
+      },
+      "state": {
+        "ok": "正常",
+        "error": "失败",
+        "unused": "启动以来没用过",
+        "not_configured": "没有配置"
+      },
+      "name": "服务",
+      "stateLabel": "状态",
+      "lastOk": "最近一次成功",
+      "lastError": "最近一次失败",
+      "checkedNow": "这次请求时查的",
+      "hint": "hub 在真正用到一项服务时记录结果，不主动探测。重启之后，一项服务在再次被用到之前显示「启动以来没用过」。"
+    },
+    "charts": {
+      "online24h": "过去 24 小时在线",
+      "online": "在线账号和设备",
+      "signIns": "登录",
+      "limits": "限速和配额拒绝",
+      "envelopes": "转发的消息"
+    },
+    "series": {
+      "online_accounts": "在线账号",
+      "online_devices": "在线设备",
+      "online_daemons": "在线节点",
+      "online_clients": "在线客户端",
+      "connections": "连接",
+      "previews": "预览连接",
+      "accounts": "账号",
+      "devices": "设备",
+      "login_ok": "登录成功",
+      "login_fail": "登录失败",
+      "accounts_created": "新建账号",
+      "ws_auth_fail": "设备认证失败",
+      "rate_limited": "被限速的请求",
+      "quota_rejected": "被配额拒绝的操作",
+      "envelopes_forwarded": "转发的消息",
+      "envelopes_undelivered": "没送达的消息",
+      "emails_sent": "发出的邮件",
+      "emails_failed": "发送失败的邮件",
+      "pushes_sent": "发出的推送",
+      "pushes_failed": "发送失败的推送"
+    },
+    "system": {
+      "instance": "实例",
+      "mode": "模式",
+      "version": "版本",
+      "started": "启动时间",
+      "uptime": "运行时长",
+      "connections": "此刻的连接",
+      "online": {
+        "connections": "全部连接（含配对和预览）",
+        "devices": "在线设备",
+        "accounts": "在线账号",
+        "accounts_with_client": "开着客户端的账号",
+        "daemons": "在线节点",
+        "clients": "在线客户端",
+        "active_1m": "最近一分钟有流量的连接",
+        "pairing_in_progress": "进行中的配对和接入",
+        "previews": "预览连接"
+      },
+      "accounts": "账号",
+      "accountsTotal": "总数",
+      "accountsSuspended": "已停用",
+      "accountsCustomQuota": "单独设了配额",
+      "accountsNew24h": "24 小时内新增",
+      "accountsNew7d": "7 天内新增",
+      "accountsNew30d": "30 天内新增",
+      "storage": "存储",
+      "backend": "数据库",
+      "dbSize": "数据库大小",
+      "devices": "设备",
+      "auditRows": "审计记录",
+      "queue": "离线队列",
+      "never": "从未",
+      "counters": "hub 启动以来",
+      "countersHint": "只有数量，没有账号、设备或 IP。hub 重启后从零开始。",
+      "versions": "在线客户端的版本",
+      "versionsNone": "没有设备在线。",
+      "versionKind": "类型",
+      "versionCount": "在线数",
+      "versionsOther": "其他版本",
+      "versionsHint": "版本号是客户端自己报的，用来看升级进度，不能当作证明。",
+      "config": "配置（只读）",
+      "loginMethods": "登录方式",
+      "quotaDefaults": "默认配额",
+      "quotaDefaultsValue": "{{devices}} 台设备 · {{daemons}} 个节点 · {{connections}} 个连接 · 每天 {{pairings}} 次配对",
+      "quotaDefaultsValueNoPairingLimit": "{{devices}} 台设备 · {{daemons}} 个节点 · {{connections}} 个连接 · 每天配对次数不限",
+      "preview": "预览",
+      "supportEmail": "配了支持邮箱",
+      "adminEmails": "ANYCON_ADMIN_EMAILS 里的地址数",
+      "auditRetention": "审计保留",
+      "sampleRetention": "趋势采样保留",
+      "days_other": "{{count}} 天",
+      "metrics": "/metrics 接口",
+      "trends": "趋势",
+      "range": "时间范围",
+      "ranges": {
+        "24h": "24 小时",
+        "7d": "7 天",
+        "30d": "30 天"
+      }
     }
+  },
+  "chart": {
+    "empty": "还没有采样。",
+    "emptyHint": "hub 每 5 分钟写一次采样；它没在运行的时段是空的。",
+    "summary_other": "{{count}} 个采样，从 {{from}} 到 {{to}}。最新：{{latest}}。最高：{{peak}}。",
+    "showTable": "以表格显示",
+    "time": "时间"
   },
   "errors": {
     "nodeOffline": "节点离线，没有发出去。",

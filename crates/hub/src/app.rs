@@ -12,6 +12,7 @@ use crate::accounts::LoginMethodLocks;
 use crate::config::Config;
 use crate::enroll::Enrolls;
 use crate::mail::Mailer;
+use crate::metrics::{Counter, Metrics};
 use crate::oauth::OAuthRuntime;
 use crate::pairing::Broker;
 use crate::push::PushService;
@@ -136,6 +137,8 @@ pub struct AppState {
     pub login_method_locks: LoginMethodLocks,
     /// 账号单独设的配额在内存里的一份（[`crate::quota::QuotaOverrides`]，ADR-67）。启动时由 [`AppState::load_account_policy`] 填。
     pub quota_overrides: QuotaOverrides,
+    /// 计数器和依赖状态（[`crate::metrics`]，ADR-68）：只有数量，从启动算起。
+    pub metrics: Metrics,
     pub bg: Background,
 }
 
@@ -193,6 +196,7 @@ impl AppState {
             oauth,
             login_method_locks: LoginMethodLocks::default(),
             quota_overrides: QuotaOverrides::default(),
+            metrics: Metrics::default(),
             bg: Background::default(),
         })
     }
@@ -214,8 +218,14 @@ impl AppState {
     }
 
     /// 写一条 hub 审计。失败只记日志，不影响主流程。
+    ///
+    /// `login_ok` / `login_fail` / `account_created` 只在这里发生，对应的计数器（[`Counter::for_audit_event`]）也在这里计，
+    /// 写库失败也照计（事情确实发生了）。
     pub async fn audit(&self, entry: NewAudit) {
         let event = entry.event;
+        if let Some(counter) = Counter::for_audit_event(event) {
+            self.metrics.inc(counter);
+        }
         if let Err(e) = self.store.insert_audit(entry, now_ms()).await {
             tracing::warn!(event, error = %e, "failed to write audit entry");
         }
@@ -226,19 +236,20 @@ impl AppState {
     /// 库里置 `revoked_at` 并删配对；在线则以 4004 断开；告诉原来的对端它下线了。
     /// 返回 `false` 表示设备不存在或早已吊销。
     pub async fn revoke_device(&self, device_id: &str, actor: Option<&str>) -> Result<bool, crate::store::StoreError> {
-        self.revoke_device_audited(device_id, serde_json::json!({ "by_device": actor })).await
+        self.revoke_device_audited(device_id, serde_json::json!({ "by_device": actor }), None).await
     }
 
     /// 管理员吊销别人账号的设备（`DELETE /api/admin/accounts/:id/devices/:device_id`）：同一条路径，审计的 `detail.by`
-    /// 是操作者的账号 id。
+    /// 和 `actor_id` 是操作者的账号 id。
     pub async fn revoke_device_by_admin(&self, device_id: &str, admin: &str) -> Result<bool, crate::store::StoreError> {
-        self.revoke_device_audited(device_id, serde_json::json!({ "by": admin })).await
+        self.revoke_device_audited(device_id, serde_json::json!({ "by": admin }), Some(admin)).await
     }
 
     async fn revoke_device_audited(
         &self,
         device_id: &str,
         detail: serde_json::Value,
+        actor_id: Option<&str>,
     ) -> Result<bool, crate::store::StoreError> {
         let Some(device) = self.store.get_device(device_id).await? else { return Ok(false) };
         if device.revoked_at_ms.is_some() {
@@ -262,6 +273,7 @@ impl AppState {
             event: "device_revoked",
             account_id: Some(device.account_id.clone()),
             device_id: Some(device_id.to_string()),
+            actor_id: actor_id.map(str::to_string),
             ip_prefix: None,
             user_agent: None,
             detail: Some(detail),

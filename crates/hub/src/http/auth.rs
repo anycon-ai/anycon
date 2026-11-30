@@ -27,6 +27,7 @@ fn audit_login(client: &Client, event: &'static str, account: Option<String>, me
         event,
         account_id: account,
         device_id: None,
+        actor_id: None,
         ip_prefix: Some(ip_prefix(client.ctx.ip)),
         user_agent: Some(clip(&client.user_agent, 300)),
         detail: Some(serde_json::json!({ "method": method })),
@@ -40,6 +41,7 @@ pub async fn login_token(
     ApiJson(req): ApiJson<TokenReq>,
 ) -> ApiResult<Response> {
     if let Err(wait) = state.limits.auth_token.check(client.ctx.ip) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "auth_token", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }
@@ -83,6 +85,7 @@ pub async fn login_invite(
     ApiJson(req): ApiJson<InviteReq>,
 ) -> ApiResult<Response> {
     if let Err(wait) = state.limits.invite.check(client.ctx.ip) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "invite", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }

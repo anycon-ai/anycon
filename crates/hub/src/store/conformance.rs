@@ -309,6 +309,11 @@ macro_rules! suite {
                 device_limits_follow_the_accounts_own_quota
                 the_audit_list_filters_by_account_and_event
                 suspension_and_quota_rows_go_away_with_the_account
+                the_admin_account_list_filters_counts_and_pages_in_all_four_orders
+                seeing_a_device_moves_its_accounts_last_seen_forward_only
+                admin_stats_count_accounts_devices_and_recent_sign_ups
+                a_sample_is_written_once_per_timestamp_and_purged_by_age
+                the_audit_list_filters_by_events_device_actor_and_time
             ];
             threaded: [
                 concurrent_attempts_get_at_most_max_attempts_comparisons_in_total
@@ -1370,6 +1375,14 @@ pub(crate) async fn deleting_an_account_removes_everything_it_owns_and_leaves_th
     assert_eq!(s.list_audit(50, None).await.unwrap().len(), audit.len());
 }
 
+/// 旧的「搜索账号」：只有 `query`，按创建时间从旧到新。
+async fn search(s: &Arc<dyn Store>, q: &str, limit: u32, after: Option<(u64, String)>) -> StoreResult<Vec<Account>> {
+    let q = q.trim();
+    let filter = AccountFilter { query: (!q.is_empty()).then(|| q.to_string()), ..Default::default() };
+    let order = AccountOrder { sort: AccountSort::Created, desc: false };
+    Ok(s.admin_list_accounts(&filter, order, limit, after).await?.into_iter().map(|r| r.account).collect())
+}
+
 pub(crate) async fn searching_accounts_matches_names_and_emails_in_any_ascii_case_and_exact_ids_with_keyset_pages(
     db: &TestDb,
 ) {
@@ -1388,26 +1401,26 @@ pub(crate) async fn searching_accounts_matches_names_and_emails_in_any_ascii_cas
     let names = |rows: Vec<Account>| rows.into_iter().map(|a| a.display_name).collect::<Vec<_>>();
 
     // 显示名：ASCII 部分不区分大小写；非 ASCII 的字符要大小写一致（SQLite 的 lower() 只折叠 ASCII，管理员搜索可以接受）
-    assert_eq!(names(s.search_accounts("ZOLA", 10, None).await.unwrap()), ["Émile Zola"]);
-    assert_eq!(names(s.search_accounts("  zola ", 10, None).await.unwrap()), ["Émile Zola"], "trimmed");
-    assert_eq!(names(s.search_accounts("Émile", 10, None).await.unwrap()), ["Émile Zola"]);
-    assert_eq!(names(s.search_accounts("éMILE", 10, None).await.unwrap()), Vec::<String>::new());
+    assert_eq!(names(search(s, "ZOLA", 10, None).await.unwrap()), ["Émile Zola"]);
+    assert_eq!(names(search(s, "  zola ", 10, None).await.unwrap()), ["Émile Zola"], "trimmed");
+    assert_eq!(names(search(s, "Émile", 10, None).await.unwrap()), ["Émile Zola"]);
+    assert_eq!(names(search(s, "éMILE", 10, None).await.unwrap()), Vec::<String>::new());
     // 邮箱子串，不区分大小写
-    assert_eq!(names(s.search_accounts("NEEDLE.person", 10, None).await.unwrap()), ["Someone Else"]);
-    assert_eq!(names(s.search_accounts("@Example.COM", 10, None).await.unwrap()), ["Émile Zola", "Someone Else"]);
+    assert_eq!(names(search(s, "NEEDLE.person", 10, None).await.unwrap()), ["Someone Else"]);
+    assert_eq!(names(search(s, "@Example.COM", 10, None).await.unwrap()), ["Émile Zola", "Someone Else"]);
     // 精确 id（子串不算）
-    assert_eq!(s.search_accounts(&ids[200], 10, None).await.unwrap()[0].id, ids[200]);
-    assert!(s.search_accounts(&ids[200][..10], 10, None).await.unwrap().is_empty());
+    assert_eq!(search(s, &ids[200], 10, None).await.unwrap()[0].id, ids[200]);
+    assert!(search(s, &ids[200][..10], 10, None).await.unwrap().is_empty());
     // 多个命中：按创建顺序，limit 截断，游标接着往后
-    let all = s.search_accounts("user-10", 100, None).await.unwrap();
+    let all = search(s, "user-10", 100, None).await.unwrap();
     assert_eq!(all.len(), 11, "user-10 and user-100..user-109");
-    let first = s.search_accounts("user-10", 5, None).await.unwrap();
+    let first = search(s, "user-10", 5, None).await.unwrap();
     let last = first.last().unwrap();
-    let rest = s.search_accounts("user-10", 100, Some((last.created_at_ms, last.id.clone()))).await.unwrap();
+    let rest = search(s, "user-10", 100, Some((last.created_at_ms, last.id.clone()))).await.unwrap();
     assert_eq!(first.len() + rest.len(), all.len());
     assert_eq!(rest.first().map(|a| &a.id), all.get(5).map(|a| &a.id));
     assert!(all.windows(2).all(|w| (w[0].created_at_ms, &w[0].id) < (w[1].created_at_ms, &w[1].id)));
-    assert!(s.search_accounts("zzz-nothing", 10, None).await.unwrap().is_empty());
+    assert!(search(s, "zzz-nothing", 10, None).await.unwrap().is_empty());
 }
 
 pub(crate) async fn like_wildcards_and_the_escape_character_in_a_search_are_literal(db: &TestDb) {
@@ -1419,17 +1432,17 @@ pub(crate) async fn like_wildcards_and_the_escape_character_in_a_search_are_lite
     }
     let names = |rows: Vec<Account>| rows.into_iter().map(|a| a.display_name).collect::<Vec<_>>();
     // `_` 只匹配下划线，不是「任意一个字符」
-    assert_eq!(names(s.search_accounts("a_b", 10, None).await.unwrap()), ["a_b"]);
-    assert_eq!(names(s.search_accounts("_", 10, None).await.unwrap()), ["a_b"]);
+    assert_eq!(names(search(s, "a_b", 10, None).await.unwrap()), ["a_b"]);
+    assert_eq!(names(search(s, "_", 10, None).await.unwrap()), ["a_b"]);
     // `%` 只匹配百分号，不是「任意串」
-    assert_eq!(names(s.search_accounts("100%", 10, None).await.unwrap()), ["100% sure"]);
-    assert_eq!(names(s.search_accounts("%", 10, None).await.unwrap()), ["100% sure"]);
+    assert_eq!(names(search(s, "100%", 10, None).await.unwrap()), ["100% sure"]);
+    assert_eq!(names(search(s, "%", 10, None).await.unwrap()), ["100% sure"]);
     // 反斜杠本身（转义字符）也是字面字符：`k\s` 只命中一个反斜杠的，`k\\s` 只命中两个的，单独的 `\` 两个都命中
-    assert_eq!(names(s.search_accounts(r"k\s", 10, None).await.unwrap()), [r"back\slash"]);
-    assert_eq!(names(s.search_accounts(r"k\\s", 10, None).await.unwrap()), [r"back\\slash"]);
-    assert_eq!(names(s.search_accounts(r"\", 10, None).await.unwrap()), [r"back\slash", r"back\\slash"]);
+    assert_eq!(names(search(s, r"k\s", 10, None).await.unwrap()), [r"back\slash"]);
+    assert_eq!(names(search(s, r"k\\s", 10, None).await.unwrap()), [r"back\\slash"]);
+    assert_eq!(names(search(s, r"\", 10, None).await.unwrap()), [r"back\slash", r"back\\slash"]);
     // 空查询是「全部」（HTTP 层已经把空白的 q 当作没有 q）
-    assert_eq!(s.search_accounts("  ", 100, None).await.unwrap().len(), 7);
+    assert_eq!(search(s, "  ", 100, None).await.unwrap().len(), 7);
 }
 
 // ---------------------------------------------------------------------------
@@ -2275,7 +2288,8 @@ pub(crate) async fn the_audit_list_filters_by_account_and_event(db: &TestDb) {
     }
     let by = |account: Option<&str>, event: Option<&str>| AuditFilter {
         account_id: account.map(str::to_string),
-        event: event.map(str::to_string),
+        events: event.map(str::to_string).into_iter().collect(),
+        ..Default::default()
     };
     let events = |rows: &[AuditEntry]| rows.iter().map(|r| r.event.clone()).collect::<Vec<_>>();
     assert_eq!(s.list_audit_where(10, None, &by(None, None)).await.unwrap().len(), 5);
@@ -2325,4 +2339,262 @@ pub(crate) async fn concurrent_suspensions_of_one_account_are_new_exactly_once(d
     let got = s.get_suspension(&a.id).await.unwrap().unwrap();
     let by = got.suspended_by.unwrap();
     assert!(by.starts_with("admin-"), "{by}");
+}
+
+// ---------------------------------------------------------------------------
+// 管理控制台（ADR-68）
+// ---------------------------------------------------------------------------
+
+fn ids_of(rows: &[AdminAccountRow]) -> Vec<String> {
+    rows.iter().map(|r| r.account.id.clone()).collect()
+}
+
+/// 把整个列表一页一页翻完（每页 `page` 条）。
+async fn all_pages(s: &Arc<dyn Store>, filter: &AccountFilter, order: AccountOrder, page: u32) -> Vec<AdminAccountRow> {
+    let mut out: Vec<AdminAccountRow> = Vec::new();
+    loop {
+        let after = out.last().map(|r| (r.sort_key(order.sort), r.account.id.clone()));
+        let rows = s.admin_list_accounts(filter, order, page, after).await.unwrap();
+        let done = rows.len() < page as usize;
+        out.extend(rows);
+        if done {
+            return out;
+        }
+    }
+}
+
+pub(crate) async fn the_admin_account_list_filters_counts_and_pages_in_all_four_orders(db: &TestDb) {
+    let s = &db.store;
+    let t0 = now_ms();
+    // 8 个账号；创建时间有重复（只能靠 id 兜底），最近在线时间有重复，有两个从没被看到过
+    let mut ids = Vec::new();
+    for i in 0..8u64 {
+        let email = format!("user{i}@example.com");
+        let acc = account(s.create_account_with_email(&format!("user-{i}"), Some(&email), t0 + i / 2).await.unwrap());
+        ids.push(acc.id);
+    }
+    for (i, id) in ids.iter().enumerate().take(6) {
+        let dev = format!("dev-{i}");
+        s.create_device(new_device(id, &dev, &format!("tok-{i}")), t0).await.unwrap();
+        s.touch_device_seen(&dev, "10.0.0.0/24", t0 + 100 + (i as u64 % 3)).await.unwrap();
+    }
+    // 第二台设备，已吊销：不算进设备数
+    s.create_device(new_device(&ids[0], "dev-extra", "tok-extra"), t0).await.unwrap();
+    s.revoke_device("dev-extra", t0 + 1).await.unwrap();
+
+    let everyone = AccountFilter::default();
+    for (sort, desc) in [
+        (AccountSort::Created, false),
+        (AccountSort::Created, true),
+        (AccountSort::LastSeen, false),
+        (AccountSort::LastSeen, true),
+    ] {
+        let order = AccountOrder { sort, desc };
+        let rows = all_pages(s, &everyone, order, 3).await;
+        assert_eq!(rows.len(), 8, "{order:?}: nothing lost or repeated");
+        let keys: Vec<(u64, String)> = rows.iter().map(|r| (r.sort_key(sort), r.account.id.clone())).collect();
+        let mut sorted = keys.clone();
+        sorted.sort();
+        if desc {
+            sorted.reverse();
+        }
+        assert_eq!(keys, sorted, "{order:?}: ordered by the column, then the id");
+        // 一次取完和翻页的结果一样
+        assert_eq!(ids_of(&s.admin_list_accounts(&everyone, order, 100, None).await.unwrap()), ids_of(&rows));
+    }
+    assert_eq!(s.admin_count_accounts(&everyone).await.unwrap(), 8);
+
+    // 一行的内容：未吊销的设备数、最近在线时间
+    let row = s.admin_account_row(&ids[0]).await.unwrap().unwrap();
+    assert_eq!((row.devices, row.last_seen_ms), (1, t0 + 100));
+    assert_eq!(row.account.email.as_deref(), Some("user0@example.com"));
+    let never = s.admin_account_row(&ids[7]).await.unwrap().unwrap();
+    assert_eq!((never.devices, never.last_seen_ms), (0, 0));
+    assert!(s.admin_account_row("nobody").await.unwrap().is_none());
+
+    // 停用
+    s.suspend_account(&ids[1], "admin", None, t0).await.unwrap();
+    let suspended = AccountFilter { suspended: Some(true), ..Default::default() };
+    let active = AccountFilter { suspended: Some(false), ..Default::default() };
+    let created_asc = AccountOrder { sort: AccountSort::Created, desc: false };
+    assert_eq!(ids_of(&s.admin_list_accounts(&suspended, created_asc, 10, None).await.unwrap()), [ids[1].clone()]);
+    assert_eq!(s.admin_count_accounts(&active).await.unwrap(), 7);
+
+    // 有效管理员：库里的标记，或者邮箱在列表里
+    s.set_account_admin(&ids[2], true).await.unwrap();
+    let admins = AccountFilter {
+        admins_only: true,
+        admin_emails: vec!["user3@example.com".into(), "nobody@example.com".into()],
+        ..Default::default()
+    };
+    // ids[2] 和 ids[3] 的创建时间相同：按 id 排
+    let mut expected = vec![ids[2].clone(), ids[3].clone()];
+    expected.sort();
+    assert_eq!(ids_of(&s.admin_list_accounts(&admins, created_asc, 10, None).await.unwrap()), expected);
+    assert_eq!(s.admin_count_accounts(&admins).await.unwrap(), 2);
+    let flag_only = AccountFilter { admins_only: true, ..Default::default() };
+    assert_eq!(s.admin_count_accounts(&flag_only).await.unwrap(), 1);
+
+    // 单独配额
+    let quota = QuotaOverride { devices: Some(3), ..Default::default() };
+    s.set_account_quota(&ids[4], quota, "admin", t0).await.unwrap();
+    let custom = AccountFilter { custom_quota: true, ..Default::default() };
+    assert_eq!(ids_of(&s.admin_list_accounts(&custom, created_asc, 10, None).await.unwrap()), [ids[4].clone()]);
+
+    // 在线集合（来自路由表）：空集合什么都不要，`None` 不限
+    let online =
+        AccountFilter { online: Some(vec![ids[5].clone(), ids[6].clone(), "gone".into()]), ..Default::default() };
+    assert_eq!(s.admin_count_accounts(&online).await.unwrap(), 2);
+    let none_online = AccountFilter { online: Some(Vec::new()), ..Default::default() };
+    assert_eq!(s.admin_count_accounts(&none_online).await.unwrap(), 0);
+
+    // 条件一起用
+    let both = AccountFilter {
+        query: Some("USER-".into()),
+        suspended: Some(false),
+        online: Some(vec![ids[1].clone(), ids[5].clone()]),
+        ..Default::default()
+    };
+    assert_eq!(ids_of(&s.admin_list_accounts(&both, created_asc, 10, None).await.unwrap()), [ids[5].clone()]);
+    assert_eq!(s.admin_count_accounts(&both).await.unwrap(), 1);
+}
+
+pub(crate) async fn seeing_a_device_moves_its_accounts_last_seen_forward_only(db: &TestDb) {
+    let s = &db.store;
+    let now = now_ms();
+    let a = s.create_account("a", false, now).await.unwrap();
+    let b = s.create_account("b", false, now).await.unwrap();
+    s.create_device(new_device(&a.id, "a1", "t-a1"), now).await.unwrap();
+    s.create_device(new_device(&a.id, "a2", "t-a2"), now).await.unwrap();
+    s.create_device(new_device(&b.id, "b1", "t-b1"), now).await.unwrap();
+    let seen = |id: String| async move { s.admin_account_row(&id).await.unwrap().unwrap().last_seen_ms };
+
+    s.touch_device_seen("a1", "10.0.0.0/24", now + 50).await.unwrap();
+    assert_eq!(seen(a.id.clone()).await, now + 50);
+    assert_eq!(seen(b.id.clone()).await, 0, "another account is untouched");
+    // 时间倒退（另一台设备晚到的刷新）不把它往回拨
+    s.touch_device_seen("a2", "10.0.0.0/24", now + 20).await.unwrap();
+    assert_eq!(seen(a.id.clone()).await, now + 50);
+
+    // 一批：两个账号都往前走
+    let batch = [
+        DeviceSeen { id: "a2".into(), ip_prefix: "10.0.0.0/24".into() },
+        DeviceSeen { id: "b1".into(), ip_prefix: "10.0.0.0/24".into() },
+    ];
+    s.touch_devices_seen(&batch, now + 80).await.unwrap();
+    assert_eq!((seen(a.id.clone()).await, seen(b.id.clone()).await), (now + 80, now + 80));
+    s.touch_devices_seen(&batch, now + 70).await.unwrap();
+    assert_eq!(seen(a.id.clone()).await, now + 80, "a batch does not move it back either");
+
+    // 吊销了的设备不算
+    s.revoke_device("b1", now + 90).await.unwrap();
+    s.touch_device_seen("b1", "10.0.0.0/24", now + 200).await.unwrap();
+    s.touch_devices_seen(&batch[1..], now + 300).await.unwrap();
+    assert_eq!(seen(b.id.clone()).await, now + 80);
+}
+
+pub(crate) async fn admin_stats_count_accounts_devices_and_recent_sign_ups(db: &TestDb) {
+    let s = &db.store;
+    let now = now_ms();
+    let day = 24 * 3600 * 1000;
+    let old = s.create_account("old", false, now - 40 * day).await.unwrap();
+    let month = s.create_account("month", false, now - 20 * day).await.unwrap();
+    s.create_account("week", false, now - 3 * day).await.unwrap();
+    s.create_account("today", false, now - 1000).await.unwrap();
+    s.suspend_account(&old.id, "admin", None, now).await.unwrap();
+    s.set_account_quota(&month.id, QuotaOverride { daemons: Some(1), ..Default::default() }, "admin", now)
+        .await
+        .unwrap();
+    s.create_device(new_device(&old.id, "d1", "t1"), now).await.unwrap();
+    s.create_device(new_device(&old.id, "d2", "t2"), now).await.unwrap();
+    s.revoke_device("d2", now).await.unwrap();
+    s.insert_audit(NewAudit { event: "login_ok", ..Default::default() }, now).await.unwrap();
+    s.insert_audit(NewAudit { event: "login_fail", ..Default::default() }, now).await.unwrap();
+
+    let st = s.admin_stats(now).await.unwrap();
+    assert_eq!((st.accounts, st.suspended, st.custom_quota), (4, 1, 1));
+    assert_eq!((st.new_24h, st.new_7d, st.new_30d), (1, 2, 3));
+    assert_eq!(st.devices, 1, "revoked devices do not count");
+    // 停用、改配额在别处写审计，库这一层不保证：只要求至少有上面两行
+    assert!(st.audit_rows >= 2, "{}", st.audit_rows);
+    assert!(st.db_size_bytes > 0);
+}
+
+pub(crate) async fn a_sample_is_written_once_per_timestamp_and_purged_by_age(db: &TestDb) {
+    let s = &db.store;
+    let big = u64::MAX >> 1;
+    let mut first =
+        Sample { ts_ms: 1_000, online_accounts: 2, online_devices: 3, previews: 1, accounts: 9, ..Default::default() };
+    first.counters.login_ok = 4;
+    first.counters.pushes_failed = big;
+    s.insert_sample(&first).await.unwrap();
+    // 同一个时间戳再写一次什么都不做
+    s.insert_sample(&Sample { ts_ms: 1_000, accounts: 100, ..Default::default() }).await.unwrap();
+    let second = Sample { ts_ms: 2_000, connections: 7, devices: 5, ..Default::default() };
+    let third = Sample { ts_ms: 3_000, online_clients: 1, online_daemons: 2, ..Default::default() };
+    s.insert_sample(&third).await.unwrap();
+    s.insert_sample(&second).await.unwrap();
+
+    assert_eq!(s.list_samples(0).await.unwrap(), [first, second, third], "every column round-trips, oldest first");
+    assert_eq!(s.list_samples(2_000).await.unwrap(), [second, third]);
+    assert!(s.list_samples(3_001).await.unwrap().is_empty());
+    assert_eq!(s.purge_samples_before(2_000).await.unwrap(), 1);
+    assert_eq!(s.list_samples(0).await.unwrap(), [second, third]);
+    assert_eq!(s.purge_samples_before(2_000).await.unwrap(), 0);
+}
+
+pub(crate) async fn the_audit_list_filters_by_events_device_actor_and_time(db: &TestDb) {
+    let s = &db.store;
+    let t0 = now_ms();
+    let rows: [(&'static str, Option<&str>, Option<&str>); 6] = [
+        ("login_ok", None, None),
+        ("device_paired", Some("dev-1"), None),
+        ("account_suspended", None, Some("admin-1")),
+        ("quota_changed", None, Some("admin-2")),
+        ("device_revoked", Some("dev-1"), Some("admin-1")),
+        ("device_revoked", Some("dev-2"), None),
+    ];
+    for (i, (event, device, actor)) in rows.into_iter().enumerate() {
+        let entry = NewAudit {
+            event,
+            account_id: Some("acc".into()),
+            device_id: device.map(str::to_string),
+            actor_id: actor.map(str::to_string),
+            ..Default::default()
+        };
+        s.insert_audit(entry, t0 + i as u64 * 10).await.unwrap();
+    }
+    let events = |rows: Vec<AuditEntry>| rows.into_iter().map(|r| r.event).collect::<Vec<_>>();
+    let list = |f: AuditFilter| async move { events(s.list_audit_where(50, None, &f).await.unwrap()) };
+
+    // actor_id 原样存取
+    let all = s.list_audit_where(50, None, &AuditFilter::default()).await.unwrap();
+    let actors: Vec<Option<&str>> = all.iter().map(|r| r.actor_id.as_deref()).collect();
+    assert_eq!(actors, [None, Some("admin-1"), Some("admin-2"), Some("admin-1"), None, None], "newest first");
+
+    let several = AuditFilter { events: vec!["login_ok".into(), "quota_changed".into()], ..Default::default() };
+    assert_eq!(list(several).await, ["quota_changed", "login_ok"]);
+    let unknown = AuditFilter { events: vec!["nothing_like_it".into()], ..Default::default() };
+    assert!(list(unknown).await.is_empty());
+    let device = AuditFilter { device_id: Some("dev-1".into()), ..Default::default() };
+    assert_eq!(list(device).await, ["device_revoked", "device_paired"]);
+    let actor = AuditFilter { actor_id: Some("admin-1".into()), ..Default::default() };
+    assert_eq!(list(actor).await, ["device_revoked", "account_suspended"]);
+    let by_admin = AuditFilter { by_admin: true, ..Default::default() };
+    assert_eq!(list(by_admin).await, ["device_revoked", "quota_changed", "account_suspended"]);
+    // from 含、to 不含
+    let window = AuditFilter { from_ms: Some(t0 + 10), to_ms: Some(t0 + 30), ..Default::default() };
+    assert_eq!(list(window).await, ["account_suspended", "device_paired"]);
+    let combined =
+        AuditFilter { events: vec!["device_revoked".into()], by_admin: true, from_ms: Some(t0), ..Default::default() };
+    assert_eq!(list(combined).await, ["device_revoked"]);
+    // 过滤和分页一起用
+    let page = s.list_audit_where(2, None, &by_admin_filter()).await.unwrap();
+    let rest = s.list_audit_where(10, Some(page[1].id), &by_admin_filter()).await.unwrap();
+    assert_eq!((page.len(), rest.len()), (2, 1));
+    assert_eq!(rest[0].event, "account_suspended");
+}
+
+fn by_admin_filter() -> AuditFilter {
+    AuditFilter { by_admin: true, ..Default::default() }
 }

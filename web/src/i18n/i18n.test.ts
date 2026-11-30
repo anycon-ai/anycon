@@ -15,6 +15,11 @@ import type { PreviewLocalCode } from '@/features/preview/ticket'
 import { unlockErrorKeys } from '@/features/unlock/errors'
 import { ADMIN_ERROR_CODES, ADMIN_SCOPED_ERROR_CODES } from '@/features/admin/errors'
 import { AUDIT_EVENTS } from '@/features/admin/audit'
+import type { AdminSection } from '@/features/admin/AdminLayout'
+import type { AttentionItem, DependencyState } from '@/features/admin/health'
+import { ACCOUNT_SORTS, AUDIT_PRESETS } from '@/features/admin/search'
+import type { ApiAdminSample, SeriesRange } from '@/api/types'
+import { ACCOUNT_TABS } from '@/pages/AdminAccountPage'
 import { OAUTH_ERROR_CODES, OAUTH_PROVIDERS } from '@/lib/oauth'
 import type { PairErrorCode } from '@/transport/client'
 import type { NodeConnState } from '@/transport/connection'
@@ -128,6 +133,15 @@ describe('i18n', () => {
       'log.level': ['error', 'warn', 'info', 'debug', 'trace'],
     }
     const logLevels: Record<NodeLogLevel, true> = { trace: true, debug: true, info: true, warn: true, error: true }
+    const adminSections: Record<AdminSection, true> = { overview: true, accounts: true, audit: true, system: true, invites: true }
+    const depStates: Record<DependencyState, true> = { ok: true, error: true, unused: true, not_configured: true }
+    const seriesRanges: Record<SeriesRange, true> = { '24h': true, '7d': true, '30d': true }
+    const attentionKinds: Record<AttentionItem['kind'], true> = { database_down: true, dependency_failing: true, login_fail: true, rate_limited: true, quota_rejected: true }
+    const sampleKeys: Record<Exclude<keyof ApiAdminSample, 'ts_ms'>, true> = {
+      online_accounts: true, online_devices: true, online_daemons: true, online_clients: true, connections: true, previews: true, accounts: true, devices: true,
+      login_ok: true, login_fail: true, accounts_created: true, ws_auth_fail: true, rate_limited: true, quota_rejected: true, envelopes_forwarded: true, envelopes_undelivered: true,
+      emails_sent: true, emails_failed: true, pushes_sent: true, pushes_failed: true,
+    }
     const want: string[] = [
       ...limitKeys.map((k) => `nodeSettings.limits.keys.${k}.label`),
       ...new Set(limitKeys.map((k) => `nodeSettings.limits.sections.${k.split('.')[0]}`)),
@@ -200,6 +214,16 @@ describe('i18n', () => {
       ...AUDIT_EVENTS.map((k) => `admin.audit.events.${k}`),
       ...ADMIN_ERROR_CODES.map((k) => `admin.errors.${k}`),
       ...Object.entries(ADMIN_SCOPED_ERROR_CODES).flatMap(([scope, codes]) => codes.map((k) => `admin.errors.${scope}.${k}`)),
+      // 管理控制台（ADR-68）：模块、依赖状态、采样字段、排序、预设、时间范围、详情页标签、「需要注意」的种类
+      ...Object.keys(adminSections).map((k) => `admin.nav.${k}`),
+      ...Object.keys(depStates).map((k) => `admin.deps.state.${k}`),
+      ...['database', 'smtp', 'push', 'github', 'google'].map((k) => `admin.deps.names.${k}`),
+      ...Object.keys(sampleKeys).map((k) => `admin.series.${k}`),
+      ...ACCOUNT_SORTS.map((k) => `admin.accounts.sort.${k}`),
+      ...AUDIT_PRESETS.map((p) => `admin.auditPage.preset.${p.id}`),
+      ...Object.keys(seriesRanges).map((k) => `admin.system.ranges.${k}`),
+      ...ACCOUNT_TABS.map((k) => `admin.account.tabs.${k}`),
+      ...Object.keys(attentionKinds).map((k) => `admin.attention.${k}`),
       'login.suspendedContact', 'quota.needMore',
       'setup.step1', 'setup.step2', 'setup.step3',
       'pair.steps.connecting', 'pair.steps.deriving', 'pair.steps.matching', 'pair.steps.handshaking', 'pair.steps.confirming', 'pair.steps.verifying',

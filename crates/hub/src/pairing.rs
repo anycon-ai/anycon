@@ -439,6 +439,7 @@ async fn create_devices(state: &Arc<AppState>, devices: Vec<NewDevice>, now: u64
                         DeviceLimit::Devices => "devices",
                         DeviceLimit::Daemons => "daemons",
                     };
+                    state.metrics.inc(crate::metrics::Counter::QuotaRejected);
                     tracing::info!(limit, "quota exceeded");
                     Err(PairFailReason::Quota)
                 }
@@ -527,6 +528,7 @@ async fn try_finalize(
                             event: "device_paired",
                             account_id: Some(account.clone()),
                             device_id: Some(i.id.clone()),
+                            actor_id: None,
                             ip_prefix: Some(ip_prefix(conn.ip)),
                             user_agent: None,
                             detail: Some(serde_json::json!({ "peer": peer, "kind": conn.client.kind })),
@@ -542,6 +544,7 @@ async fn try_finalize(
                     event: "device_enrolled",
                     account_id: Some(account.clone()),
                     device_id: Some(joiner_id.clone()),
+                    actor_id: None,
                     ip_prefix: Some(ip_prefix(joiner.ip)),
                     user_agent: None,
                     detail: Some(serde_json::json!({

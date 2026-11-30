@@ -43,6 +43,7 @@
 | `accent` / `accent-hover` / `accent-fg` / `accent-subtle` | `#4f46e5` / `#4338ca` / `#fff` / `#eef0ff` | `#297aa0` / `#2b7da3` / `#fff` / `#1f323b` | 主按钮、选中态底、边框 / 焦点环 |
 | `accent-text` | `#4f46e5` | `#48a0c7` | 强调色的文字和图标（链接、选中勾、进行中图标）。深色下 `accent` 做文字对比度不够，所以单独一档 |
 | `success` / `warning` / `danger` / `info`（各带 `-subtle` 底色） | `#15803d` `#a16207` `#dc2626` `#1d4ed8` | `#73c991` `#e5ba7d` `#f48771` `#57a3f8` | 状态；`danger` 同时是危险权限模式的标识色 |
+| `chart-1` / `chart-2` | `#257de0` / `#f47230` | `#338ced` / `#e76624` | 图表的系列色（`ui/LineChart.tsx`），按顺序分配、不循环。状态色不当系列色用。`chart-2` 对浅色底不到 3:1，所以图表都带数据表 |
 
 规则：
 

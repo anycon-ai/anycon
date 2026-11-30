@@ -84,6 +84,7 @@ hub 跑在家里、家里走局域网 IP 的部署方式见 § 4「家里跑 hub
 | `ANYCON_PREVIEW_BYTES_PER_MIN` | `536870912`（512 MiB），最小 `205824` | 每个账号预览流量（两个方向合计）每分钟的预算。超了只暂停预览，不影响会话 |
 | `ANYCON_PREVIEW_MAX_CONNECTIONS` | `16` | 每个账号同时在线的预览连接数（一个预览域名的所有标签页共用一条） |
 | `ANYCON_TERMS_URL` / `ANYCON_PRIVACY_URL` | （空 = 不显示） | 服务条款、隐私政策的地址，两种模式都能用。配了的那个经 `/api/config` 的 `terms_url` / `privacy_url` 下发：登录页最下面显示「继续即表示你同意服务条款，并已阅读隐私政策」并链接过去（只配一个就只提那一个，新标签页打开），`anycon connect` 用邮箱验证码登录前也打印同一句话——这两处是账号被创建的地方（`multi` 的开放注册）。必须是 https：链接显示在登录页上，http 的地址在路上可以被换掉；只有 `localhost`、`*.localhost` 和本机 / 内网 IP 可以用 http（本机开发）。不能带用户名密码。不合法启动报错。开放注册的 hub（§ 9）应该配上；只给自己和邀请的人用的 hub 一般不需要 |
+| `ANYCON_METRICS_TOKEN` | （空 = 不开） | 开启 `GET /metrics`（Prometheus 文本格式，[spec/hub.md § 2.1](spec/hub.md#21-静态与健康)），两种模式都能用。至少 16 个字符、不含空白（不合法启动报错，不回显值），用一个长随机串，例如 `openssl rand -hex 32`。抓取时带 `Authorization: Bearer <token>`（Prometheus 的 `authorization: { credentials: … }` 或 `bearer_token`）；没带或不对 `401`，没配时 `/metrics` 是 `404`。内容只有计数器（登录成功 / 失败、新账号、设备认证失败、限速、配额拒绝、转发 / 未送达的信封、邮件和推送的成功 / 失败）、此刻的在线计数和 `anycon_hub_build_info{version,mode}`，没有账号、设备和 IP 的标签。token 不进日志 |
 | `ANYCON_SUPPORT_EMAIL` | （空 = 不显示） | 用户写信联系这个 hub 的运营者的地址，两种模式都能用。经 `/api/config` 的 `support_email` 下发：Web UI 的「帮助与反馈」对话框里显示它（账号问题、申请额度、举报滥用写到这里），账号被停用、额度用完时的提示里也指向它。hub 不收也不存任何反馈：邮件由用户自己的邮件客户端发出。必须是合法的邮箱，不合法启动报错（不回显值）。没配时对话框里只有 GitHub Issues 的链接（软件本身的问题），不显示邮箱。公共 hub 配 `contact@anycon.ai` |
 
 **已识别、但还没有实现**的变量：设置了不会报错，hub 启动时在日志里警告「ignored」。这些是后续版本的设计目标：
@@ -92,7 +93,6 @@ hub 跑在家里、家里走局域网 IP 的部署方式见 § 4「家里跑 hub
 |---|---|---|
 | `ANYCON_QUEUE_ENABLED` / `ANYCON_QUEUE_MAX_COUNT` / `ANYCON_QUEUE_MAX_BYTES` / `ANYCON_QUEUE_TTL` | v0.1.x | hub 侧离线队列（默认 `false`、50 条、256 KiB、1 小时）。关闭时 hub 不暂存任何消息，对端离线的消息留在客户端本地待重发 |
 | 其余的 `ANYCON_QUOTA_*`（队列配额等） | 随队列 | 上面四个之外的配额变量 |
-| `ANYCON_METRICS` | v0.3 | `/metrics` Prometheus 端点（这一个目前只在 debug 日志里提一句，不在启动警告里） |
 
 如果 hub 发现自己被 `http://` 而非 `https://` 访问（通过 `X-Forwarded-Proto` 或 `ANYCON_PUBLIC_URL` 判断），启动日志会给醒目警告，但不拦截——本地开发要用。
 
@@ -388,7 +388,7 @@ docker run -d --name anycon-hub …                 # 和 § 2 同样的参数�
 
 0.4 起的版本遇到同样的情况会直接说「数据是更新版本的 anycon 写的（数据库迁移 n 这个版本不认识）；用更新的版本，或者恢复升级之前的备份」（hub 说的是 SQLite 文件或 Postgres 库，daemon 说的是数据目录的路径）。hub 和节点一起升级时先升级 hub：0.4 的 Twin 连接和 Twin 提问的推送要求 hub 也是 0.4，0.3.x 的 hub 拒绝 Twin 设备、也不推送 Twin 提问；其余功能在相邻 minor 之间照常（见下面的兼容策略）。
 
-**重启前看一眼有多少人在用。** 管理员在 `/admin` 的「hub 状态」（`GET /api/admin/status`，[spec/hub.md § 2.4](spec/hub.md#24-管理-apiadmin)）里能看到此刻的数字：在线设备、在线账号、开着客户端的账号（有浏览器、CLI 或 SDK 设备在线）、在线节点和客户端、最近一分钟有流量的连接、进行中的配对和接入、预览连接。只有数量，不含账号、设备和 IP；数字来自 hub 内存，重启后从零开始。重启会打断的东西（[spec/hub.md § 3.1](spec/hub.md#31-连接生命周期)）：
+**重启前看一眼有多少人在用。** 管理员在 `/admin` 的概览和「系统」页（`GET /api/admin/status`，[spec/hub.md § 2.4](spec/hub.md#24-管理-apiadmin)）里能看到此刻的数字：在线设备、在线账号、开着客户端的账号（有浏览器、CLI 或 SDK 设备在线）、在线节点和客户端、最近一分钟有流量的连接、进行中的配对和接入、预览连接。只有数量，不含账号、设备和 IP；数字来自 hub 内存，重启后从零开始。重启会打断的东西（[spec/hub.md § 3.1](spec/hub.md#31-连接生命周期)）：
 
 - `docker stop`（SIGTERM）触发优雅关停：hub 不再接受新连接，给每条连接发 `4002 restarting`，最多等 5 秒再退出。daemon、Web UI 和 SDK 收到 `4002` 后在 1–3 秒的随机延迟后重连；新 hub 起来之前连不上的，按各自的退避继续重试
 - 进行中的配对和接入只在 hub 内存里，会失败，要重新发起
@@ -400,7 +400,8 @@ docker run -d --name anycon-hub …                 # 和 § 2 同样的参数�
 - `GET /healthz` → `200`，JSON `{ "status": "ok", "version": … }`，不查库
 - `GET /readyz` → 数据库可用时 `200`，否则 `503`（SQLite 和 Postgres 都是）
 - 镜像自带的 `HEALTHCHECK`（`anycon-hub healthcheck`）只探本机的 `/healthz`，不读 `ANYCON_DATABASE_URL`、不连库：用 Postgres 时它照样能用，Postgres 暂时不可用也不会让容器被判 unhealthy 而被重启（反代和编排要「数据库可用才接流量」的话用 `/readyz`）
-- `/metrics`（Prometheus 格式：在线设备数、信封转发速率、未送达数、握手失败数、队列深度）是 v0.3 的计划，v0.1 没有。在那之前，此刻的在线人数看 `/admin` 的「hub 状态」（§ 6）
+- `GET /metrics`：配了 `ANYCON_METRICS_TOKEN`（§ 3）才有，Prometheus 文本格式，带 `Authorization: Bearer <token>` 抓取。有计数器（从 hub 启动算起，重启清零）、此刻的在线计数和版本，没有直方图和队列深度
+- 不跑 Prometheus 也能看：`/admin` 的「系统」页有依赖状态（数据库现查；SMTP、推送、GitHub、Google 是 hub 最近一次真的用到它们时成功还是失败）、同一组计数器、在线客户端的版本分布，以及 24 小时 / 7 天 / 30 天的趋势。趋势来自 hub 每 5 分钟写进库里 `hub_samples` 表的一行（在线计数、账号数和设备数、各计数器的增量，没有账号、设备和 IP），保留 30 天。此刻的在线人数看 `/admin` 的概览（§ 6）
 
 ### 7.1 探测什么
 
@@ -415,7 +416,7 @@ docker run -d --name anycon-hub …                 # 和 § 2 同样的参数�
 
 ### 7.2 小机器怎么监控
 
-2 核 2 GB 这一档跑 hub + Postgres + 反代绰绰有余，但放不下一套 Prometheus + Grafana（光 Prometheus 就要几百 MB 内存）。在 `/metrics` 实现之前，hub 自己也没有可抓的指标，所以按下面分层：
+2 核 2 GB 这一档跑 hub + Postgres + 反代绰绰有余，但放不下一套 Prometheus + Grafana（光 Prometheus 就要几百 MB 内存）。hub 自己的趋势在 `/admin` 的「系统」页（§ 7，存在 hub 自己的库里，不需要 Prometheus）；`/metrics` 留给已经有 Prometheus 的人。其余按下面分层：
 
 - **可用性**：§ 7.1 的外部探测，告警发邮件或 IM
 - **主机资源**：先用云厂商自带的主机监控（CPU、内存、磁盘、公网出入带宽，大多免费、带告警，不占机器资源）。建议的告警：内存 > 85% 持续 5 分钟、磁盘 > 80%、公网出带宽 > 上限的 80% 持续 5 分钟。要看到每个容器的用量，再装一个轻量的 agent（例如 Beszel 的 agent，常驻内存几十 MB 以内），面板放在别的机器上

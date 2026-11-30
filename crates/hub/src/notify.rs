@@ -186,6 +186,7 @@ async fn push_to_device(
         }
     };
     let outcome = state.push.send(&sub, &push_payload(category, node, session), push_options(category)).await;
+    state.metrics.push_result(&outcome, crate::util::now_ms());
     if outcome == PushOutcome::Gone {
         // 按订阅 id 删：这期间设备可能已经换了新订阅，不能误删。
         if let Err(e) = state.store.delete_push_subscription_by_id(&sub.id).await {
@@ -226,7 +227,9 @@ async fn mail_account(
     let link = link_for(&state.config.public_url_str(), category, node, session);
     let Some((subject, body)) = notification_mail(category, node_name, &link) else { return };
     let tag = email_tag(&email);
-    match mailer.send(OutgoingMail { to: email.clone(), subject, body, html: None }).await {
+    let sent = mailer.send(OutgoingMail { to: email.clone(), subject, body, html: None }).await;
+    state.metrics.email_result(sent.is_ok(), crate::util::now_ms());
+    match sent {
         Ok(()) => tracing::info!(to = %tag, category = category_to_str(category), "notification email sent"),
         Err(e) => tracing::warn!(
             to = %tag,

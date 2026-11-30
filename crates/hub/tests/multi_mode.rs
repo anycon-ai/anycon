@@ -403,7 +403,7 @@ async fn admin_emails_make_exactly_those_accounts_admins() {
     assert_eq!(flags("guest@example.com"), (false, false));
     let stored = hub.handle.store().find_account_by_email("boss@example.com").await.unwrap().unwrap();
     assert!(!stored.is_admin, "the config-derived admin is never written into the database flag");
-    assert_eq!(hub.get("/api/admin/status", &boss).await.json::<Value>().await.unwrap()["mode"], "multi");
+    assert_eq!(hub.get("/api/admin/status", &boss).await.json::<Value>().await.unwrap()["instance"]["mode"], "multi");
 }
 
 #[tokio::test]

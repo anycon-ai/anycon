@@ -7,6 +7,7 @@ export type BannerKind =
   | 'hub_revoked'
   | 'hub_version'
   | 'hub_quota'
+  | 'hub_suspended'
   | 'node_offline'
   | 'enroll_request'
   | 'storage'
@@ -38,6 +39,7 @@ export function pickBanner(i: BannerInput): BannerKind | null {
     if (i.hubHalt === 'revoked' || i.hubHalt === 'invalid_token') return 'hub_revoked'
     if (i.hubHalt === 'version') return 'hub_version'
     if (i.hubHalt === 'quota') return 'hub_quota'
+    if (i.hubHalt === 'suspended') return 'hub_suspended'
     if (i.hubPhase !== 'hub_authed' && !(i.hubPhase === 'hub_connecting' && (i.hubAttempt ?? 1) === 0)) return 'hub_reconnecting'
   }
   if (i.nodeConn === 'peer_offline') return 'node_offline'

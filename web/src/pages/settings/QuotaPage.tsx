@@ -4,7 +4,9 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Progress } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import { accountKeys, useQuota } from '@/api/accounts'
+import { useMe } from '@/api/queries'
 import type { ApiQuota } from '@/api/types'
+import { SupportEmailLine } from '@/features/help/SupportEmailLink'
 import { describeError } from '@/lib/errors'
 import { useHub } from '@/stores/hub'
 import { Card, Chip, Skeleton } from '@/ui/Misc'
@@ -31,11 +33,13 @@ const ROWS: Row[] = ['devices', 'daemons', 'connections', 'dailyPairings']
  * `/settings/quota`（只有 `multi`）：设备、节点、同时在线的连接、滚动 24 小时内的配对次数各用了多少、上限多少。
  * hub 在这些数变化时通过 `quota_update` 推给在线的连接（存在 hub store 里）：它一变，这里就重新拉一次 `/api/quota`
  * （推送里没有「今日配对次数」，所以不直接用推送的数）。
+ * 上限是运营者定的（可以给单个账号单独设，ADR-67）：配了支持邮箱时，下面一行「需要更多额度？」指向它，信里带上账号 id。
  */
 export function QuotaPage() {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const quota = useQuota()
+  const me = useMe()
   const pushed = useHub((s) => s.quota)
   const seen = useRef(pushed)
   useEffect(() => {
@@ -66,6 +70,7 @@ export function QuotaPage() {
           ))}
         </Card>
       ) : null}
+      <SupportEmailLine i18nKey="quota.needMore" topic="quota" accountId={me.data?.id} className="text-fg-muted" testId="quota-need-more" />
     </div>
   )
 }

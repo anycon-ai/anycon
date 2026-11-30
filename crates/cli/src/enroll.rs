@@ -208,7 +208,14 @@ pub(crate) fn error_fields(r: &HttpResponse) -> (String, String, Option<u64>) {
 }
 
 pub(crate) fn api_error(what: &str, r: &HttpResponse) -> CliError {
-    let (_, detail, retry) = error_fields(r);
+    let (code, detail, retry) = error_fields(r);
+    // 账号被 hub 的管理员停用（docs/spec/hub.md § 2.7）：单独说，不和「没登录」混在一起。
+    if r.status == 403 && code == "account_suspended" {
+        return CliError::denied(
+            "account_suspended",
+            format!("{what} failed: this account has been suspended by the operator of this hub; contact them"),
+        );
+    }
     let msg = if detail.is_empty() {
         format!("{what} failed (HTTP {})", r.status)
     } else {

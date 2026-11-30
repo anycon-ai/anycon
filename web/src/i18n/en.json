@@ -67,7 +67,9 @@
       "both": "By continuing, you agree to the <terms>Terms of Service</terms> and acknowledge the <privacy>Privacy Policy</privacy>.",
       "terms": "By continuing, you agree to the <terms>Terms of Service</terms>.",
       "privacy": "By continuing, you acknowledge the <privacy>Privacy Policy</privacy>."
-    }
+    },
+    "suspended": "This account has been suspended by the operator of this hub, so you can’t sign in.",
+    "suspendedContact": "To ask about it, write to <mail>{{email}}</mail>."
   },
   "oauth": {
     "continueWith": "Continue with {{provider}}",
@@ -90,7 +92,8 @@
       "identity_taken": "That {{provider}} account is already linked to another account on this hub.",
       "already_linked": "Your account is already linked to a different {{provider}} account. Unlink that one first.",
       "not_signed_in": "You need to be signed in to link a {{provider}} account. Sign in, then try again.",
-      "server_error": "The hub hit an error while finishing the {{provider}} sign-in. Try again in a moment; if it keeps happening, tell the hub administrator."
+      "server_error": "The hub hit an error while finishing the {{provider}} sign-in. Try again in a moment; if it keeps happening, tell the hub administrator.",
+      "account_suspended": "The account for this {{provider}} sign-in has been suspended by the operator of this hub."
     }
   },
   "invite": {
@@ -143,7 +146,8 @@
     "enrollOne": "A device wants to join {{node}}.",
     "enrollMany": "{{count}} devices want to join your nodes.",
     "review": "Review",
-    "quotaView": "View limits"
+    "quotaView": "View limits",
+    "suspended": "This account has been suspended by the operator of this hub."
   },
   "sidebar": {
     "menu": "Menu",
@@ -2145,7 +2149,8 @@
         "label": "Pairings in the last 24 hours",
         "hint": "Pairing and enrollment attempts. Each one counts for 24 hours."
       }
-    }
+    },
+    "needMore": "Need higher limits? Write to <mail>{{email}}</mail>."
   },
   "appearance": {
     "theme": "Theme",
@@ -2244,7 +2249,116 @@
       "deleteBody": "Removes the account with its devices, pairings and sign-in methods from this hub, and disconnects it right away. Session history lives on that person’s nodes and is not deleted. This cannot be undone.",
       "deleteConfirm": "Delete account",
       "deleted": "{{name}} was deleted.",
-      "loadMore": "Load more"
+      "loadMore": "Load more",
+      "suspended": "Suspended",
+      "suspendedSince": "Suspended since {{when}}"
+    },
+    "account": {
+      "title": "Account",
+      "id": "Account ID",
+      "joined": "Joined",
+      "loginMethods": "Sign-in methods",
+      "methodEmail": "Email code",
+      "methodToken": "Access token",
+      "noMethods": "None",
+      "browserSessions": "Browser sessions",
+      "sessionsCount_one": "{{count}} signed-in browser",
+      "sessionsCount_other": "{{count}} signed-in browsers",
+      "signOutAll": "Sign out all browsers",
+      "signOutAllTitle": "Sign {{name}} out of all browsers?",
+      "signOutAllBody_one": "Ends the {{count}} browser session of this account. Its devices stay paired and connected; the person has to sign in again in their browser.",
+      "signOutAllBody_other": "Ends all {{count}} browser sessions of this account. Its devices stay paired and connected; the person has to sign in again in each browser.",
+      "signedOutToast": "{{name}} was signed out of all browsers.",
+      "suspend": "Suspend",
+      "suspendTitle": "Suspend {{name}}?",
+      "suspendBody": "They are signed out and all their devices are disconnected right away, and they can’t sign in or connect until you unsuspend the account. Devices, pairings and sign-in methods are kept, and the devices still count toward the quota.",
+      "suspendConfirm": "Suspend account",
+      "suspendedToast": "{{name}} is suspended.",
+      "noteLabel": "Note for administrators (optional)",
+      "noteFieldHint": "Only administrators see it, here. {{used}} / {{max}} characters.",
+      "noteTooLong": "The note can be at most {{max}} characters.",
+      "editNote": "Edit note",
+      "editNoteTitle": "Edit the suspension note",
+      "saveNote": "Save note",
+      "noteSaved": "The note was saved.",
+      "suspendedAt": "Suspended on {{when}}",
+      "suspendedAtBy": "Suspended on {{when}} by {{by}}",
+      "byYou": "you",
+      "noNote": "No note.",
+      "noteHint": "The note is only shown to administrators on this page. The person who was suspended doesn’t see it.",
+      "unsuspend": "Unsuspend",
+      "unsuspendTitle": "Unsuspend {{name}}?",
+      "unsuspendBody": "Their devices reconnect on their own with the credentials they already have. Browsers have to sign in again.",
+      "unsuspendedToast": "{{name}} is no longer suspended.",
+      "devices": "Devices ({{count}})",
+      "noDevices": "This account has no devices.",
+      "deviceVersion": "version {{version}}",
+      "deviceCreated": "added {{when}}",
+      "revokeBody": "The device is disconnected right away and can’t connect to this hub again; it has to pair again. Nodes it was paired with keep its key until the owner removes it there.",
+      "revokeNodeBody": "The hub stops routing to this node and drops its pairings. Projects and session history on that machine are not deleted; to use it again, the owner has to pair it again.",
+      "deviceRevoked": "{{name}} was revoked.",
+      "notFoundTitle": "Account not found",
+      "notFoundBody": "There is no account with this ID on this hub. It may have been deleted.",
+      "backToList": "Back to accounts"
+    },
+    "quota": {
+      "title": "Quota",
+      "hint": "Limits for this account only. Leave a field empty to use the hub default (ANYCON_QUOTA_*). Each limit is a whole number from {{min}} to {{max}}. Lowering a limit doesn’t disconnect existing devices or connections; it only stops new ones.",
+      "default": "Default",
+      "defaultValue": "Default ({{value}})",
+      "custom": "Set for this account",
+      "invalid": "Enter a whole number from {{min}} to {{max}}, or leave it empty for the default.",
+      "reset": "Reset all to defaults",
+      "resetDone": "All limits are back to the defaults.",
+      "saved": "The limits were saved."
+    },
+    "audit": {
+      "title": "Activity",
+      "none": "No activity recorded for this account.",
+      "device": "device {{id}}",
+      "by": "by {{who}}",
+      "byYou": "by you",
+      "bySelf": "by the account itself",
+      "count_one": "{{count}} session",
+      "count_other": "{{count}} sessions",
+      "events": {
+        "login_ok": "Signed in",
+        "login_fail": "Sign-in failed",
+        "account_created": "Account created",
+        "email_changed": "Email changed",
+        "token_created": "Access token created",
+        "token_deleted": "Access token deleted",
+        "identity_linked": "Sign-in provider linked",
+        "identity_unlinked": "Sign-in provider unlinked",
+        "admin_granted": "Made administrator",
+        "admin_revoked": "Administrator role removed",
+        "account_suspended": "Suspended",
+        "account_unsuspended": "Unsuspended",
+        "quota_changed": "Quota changed",
+        "sessions_revoked": "Signed out of all browsers",
+        "device_paired": "Device paired",
+        "token_rotated": "Device token rotated",
+        "enroll_started": "Device enrollment started",
+        "device_enrolled": "Device enrolled",
+        "device_revoked": "Device revoked",
+        "invite_created": "Invitation created",
+        "invite_used": "Invitation used",
+        "account_deleted": "Account deleted"
+      }
+    },
+    "errors": {
+      "account_suspended": "This account is suspended. Unsuspend it before making it an administrator.",
+      "target_is_admin": "Administrators can’t be suspended. Remove the administrator role first; for an administrator listed in ANYCON_ADMIN_EMAILS, change the hub configuration.",
+      "not_found": "This account no longer exists.",
+      "device": {
+        "not_found": "That device is no longer on this account. It may have been revoked already."
+      },
+      "quota": {
+        "bad_request": "The hub didn’t accept these limits. Each one must be a whole number from 1 to 10000, or empty for the default."
+      },
+      "suspend": {
+        "bad_request": "The hub didn’t accept the note. It can be at most 500 characters."
+      }
     }
   },
   "errors": {
@@ -2291,7 +2405,9 @@
       "reauth_required": "For your security, this needs a recent sign-in. Sign in again and retry.",
       "bootstrap_admin": "This is the hub’s first administrator account and can’t be deleted or demoted.",
       "cannot_modify_self": "You can’t do this to your own account.",
-      "admin_by_config": "This administrator is set in the hub’s configuration (ANYCON_ADMIN_EMAILS), so it can’t be removed here."
+      "admin_by_config": "This administrator is set in the hub’s configuration (ANYCON_ADMIN_EMAILS), so it can’t be removed here.",
+      "account_suspended": "This account has been suspended by the operator of this hub.",
+      "target_is_admin": "Administrators can’t be suspended. Remove the administrator role first."
     },
     "tooLarge": "That is too large to send in one request.",
     "dropped": {
@@ -3267,6 +3383,34 @@
       "groupActivity": "What Twin did",
       "groupOutcome": "How it ended",
       "showTable": "Day by day"
+    }
+  },
+  "help": {
+    "title": "Help & feedback",
+    "intro": "Where to go depends on what it’s about.",
+    "issuesTitle": "Bugs and feature requests",
+    "issuesBody": "Anycon is open source. Report bugs and suggest features in the project’s GitHub issues.",
+    "issuesPrivacy": "Issues are public. Don’t paste session content, tokens or keys, and remove anything private from logs and screenshots.",
+    "issuesLink": "Open GitHub issues",
+    "supportTitle": "Account problems, quota requests and abuse reports",
+    "supportBody": "Write to the people who run this hub. The email opens in your mail app with your account ID and the versions below filled in; add your own words before sending.",
+    "supportLink": "Email {{email}}",
+    "writeToOperator": "Email the operator",
+    "detailsTitle": "Details to include",
+    "copyAll": "Copy all",
+    "copyItem": "Copy {{item}}",
+    "nothingSent": "Nothing here is sent to the hub. This dialog only opens links.",
+    "details": {
+      "account": "Account ID",
+      "hubVersion": "Hub version",
+      "webVersion": "Web UI version"
+    },
+    "mail": {
+      "subjectGeneral": "Anycon: help with my account",
+      "subjectQuota": "Anycon: quota request",
+      "subjectSuspended": "Anycon: suspended account",
+      "subjectWithAccount": "{{subject}} ({{id}})",
+      "placeholder": "Describe your question or request here."
     }
   }
 }

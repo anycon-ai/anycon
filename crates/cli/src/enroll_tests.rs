@@ -1166,6 +1166,15 @@ fn hub_error_bodies_are_read_in_the_real_nested_shape_and_the_older_flat_one() {
     let r = resp(401, &[], r#"{"error":"invalid_token","message":"invalid token"}"#);
     assert_eq!(error_fields(&r), ("invalid_token".into(), "invalid token".into(), None));
     assert_eq!(api_error("signing in", &resp(500, &[], "<html>")).message, "signing in failed (HTTP 500)");
+    // 账号被停用：有自己的错误码和说法，不当成「没登录」
+    let r = resp(403, &[], r#"{"error":{"code":"account_suspended","message":"this account has been suspended"}}"#);
+    let e = api_error("signing in", &r);
+    assert_eq!((e.exit, e.code.as_str()), (EXIT_DENIED, "account_suspended"));
+    assert!(
+        e.message.starts_with("signing in failed: this account has been suspended by the operator"),
+        "{}",
+        e.message
+    );
 }
 
 #[tokio::test]

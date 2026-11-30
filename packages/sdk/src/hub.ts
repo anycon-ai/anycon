@@ -93,8 +93,18 @@ function authFailError(reason: AuthFailReason): Error {
       return new ConnectionError('the hub refused the connection: quota exceeded')
     case 'protocol':
       return new ConnectionError('the hub refused the connection: protocol error')
+    // 账号被 hub 的管理员停用（docs/spec/hub.md § 2.7）：不是 NodeRejected，凭据留着，账号恢复后照常能连。
+    case 'suspended':
+      return new ConnectionError(SUSPENDED_MESSAGE, { closeCode: CLOSE_CODE.SUSPENDED })
+    case 'unknown':
+      return new ConnectionError(
+        'the hub refused the connection for a reason this SDK version does not know; updating @anycon/sdk may help',
+      )
   }
 }
+
+const SUSPENDED_MESSAGE =
+  'this account has been suspended by the operator of this hub; contact them (the device stays paired)'
 
 export class HubConnection extends Emitter<HubEvents> {
   readonly #opts: HubConnectionOptions
@@ -402,6 +412,9 @@ export class HubConnection extends Emitter<HubEvents> {
       return new NodeRejected(
         'this device has been revoked by the hub (close code 4004): pair it again',
       )
+    }
+    if (code === CLOSE_CODE.SUSPENDED) {
+      return new ConnectionError(SUSPENDED_MESSAGE, { closeCode: code })
     }
     return undefined
   }

@@ -332,6 +332,22 @@ async fn logging_in_again_finds_the_account_by_identity_not_by_name_or_email() {
 }
 
 #[tokio::test]
+async fn a_suspended_account_is_turned_away_at_the_callback_with_its_own_code() {
+    let env = Env::multi(&[GITHUB]).await;
+    let first = env.sign_in_ok("github", gh("100").name("Ann").email("ann@example.com", true)).await;
+    let id = env.me(&first).await["id"].as_str().unwrap().to_string();
+    let store = env.hub.handle.store();
+    store.suspend_account(&id, "admin", None, anycon_hub::util::now_ms()).await.unwrap();
+    env.hub.handle.state.load_account_policy().await.unwrap();
+
+    let done = env.sign_in("github", gh("100").name("Ann").email("ann@example.com", true), "", None).await;
+    assert_eq!((done.status, done.path()), (302, "/login".to_string()));
+    assert_eq!(done.error(), "account_suspended");
+    assert!(!done.has_session());
+    assert_eq!(env.audit_count("login_ok", "method", "github").await, 1, "only the first sign-in");
+}
+
+#[tokio::test]
 async fn a_verified_email_links_the_identity_to_the_account_that_owns_that_email() {
     let env = Env::multi(&[GITHUB, GOOGLE]).await;
     let by_email = env.email_sign_in("alice@example.com").await;

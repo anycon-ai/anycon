@@ -15,6 +15,7 @@ import { useUi } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import type { NodeConnState } from '@/transport/connection'
+import { SupportEmailAction } from '@/features/help/SupportEmailLink'
 import { pickBanner, type BannerKind } from './banner'
 
 const toneOf: Record<BannerKind, 'danger' | 'warning' | 'info'> = {
@@ -23,6 +24,7 @@ const toneOf: Record<BannerKind, 'danger' | 'warning' | 'info'> = {
   hub_revoked: 'danger',
   hub_version: 'danger',
   hub_quota: 'danger',
+  hub_suspended: 'danger',
   node_offline: 'warning',
   enroll_request: 'info',
   storage: 'warning',
@@ -102,6 +104,11 @@ export function StatusBanner({ nodeId, nodeConn }: { nodeId: string | null; node
           {t('banner.quotaView')}
         </Button>
       )
+      break
+    case 'hub_suspended':
+      // 不清凭据、不自动重连（hub.md § 2.7）；支持邮箱单独一个组件取，没配就只有这句话
+      text = t('banner.suspended')
+      action = <SupportEmailAction />
       break
     case 'node_offline':
       text = t('banner.nodeOffline')

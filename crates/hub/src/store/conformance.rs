@@ -304,6 +304,11 @@ macro_rules! suite {
                 expired_states_are_purged_in_bulk
                 creating_an_account_with_its_identity_is_all_or_nothing
                 creating_an_account_through_an_invite_redeems_it_atomically
+                suspending_keeps_the_account_drops_its_sessions_and_preview_tokens_and_can_be_undone
+                a_quota_override_replaces_as_a_whole_and_an_empty_one_removes_the_row
+                device_limits_follow_the_accounts_own_quota
+                the_audit_list_filters_by_account_and_event
+                suspension_and_quota_rows_go_away_with_the_account
             ];
             threaded: [
                 concurrent_attempts_get_at_most_max_attempts_comparisons_in_total
@@ -321,6 +326,7 @@ macro_rules! suite {
                 batches_spanning_two_accounts_complete_whatever_the_order
                 repeated_races_for_the_last_free_slot_never_overshoot
                 concurrent_rotations_of_one_device_succeed_exactly_once_per_interval
+                concurrent_suspensions_of_one_account_are_new_exactly_once
             ]
         );
     };
@@ -2137,4 +2143,186 @@ pub(crate) async fn repeated_races_for_the_last_free_slot_never_overshoot(db: &T
         assert_eq!(created, 1, "round {round}: {outcomes:?}");
         assert_eq!(s.count_devices(&a.id).await.unwrap().0, 1, "round {round}");
     }
+}
+
+// ---- ADR-67：账号停用、单独配额、审计过滤 ----
+
+pub(crate) async fn suspending_keeps_the_account_drops_its_sessions_and_preview_tokens_and_can_be_undone(db: &TestDb) {
+    let s = &db.store;
+    let now = now_ms();
+    let acc = preview_fixture(&**s, now).await;
+    let other = s.create_account("other", false, now).await.unwrap();
+    s.issue_preview_token(new_token("pt", "l1", "n1", "w", &acc, now + 60_000), now, PREVIEW_LIMITS).await.unwrap();
+    s.create_web_session(&acc, "sess-a", "ua", "10.0.0.0/24", now, now + 60_000).await.unwrap();
+    s.create_web_session(&other.id, "sess-b", "ua", "10.0.0.0/24", now, now + 60_000).await.unwrap();
+    assert!(s.get_suspension(&acc).await.unwrap().is_none());
+
+    assert_eq!(s.suspend_account(&acc, "admin-1", Some("spam"), now).await.unwrap(), Some(true));
+    let got = s.get_suspension(&acc).await.unwrap().expect("suspended");
+    assert_eq!(
+        got,
+        Suspension { suspended_at_ms: now, suspended_by: Some("admin-1".into()), note: Some("spam".into()) }
+    );
+    // 浏览器会话和预览令牌没了；设备、label、别的账号都在
+    assert!(s.find_web_session("sess-a", now).await.unwrap().is_none());
+    assert!(s.find_web_session("sess-b", now).await.unwrap().is_some());
+    assert!(s.find_preview_token("pt").await.unwrap().is_none());
+    assert_eq!(s.list_preview_labels("n1").await.unwrap(), vec!["l1".to_string()]);
+    assert_eq!(s.count_devices(&acc).await.unwrap(), (4, 2), "devices are not revoked");
+    assert_eq!(s.list_suspended_accounts().await.unwrap(), vec![(acc.clone(), now)]);
+
+    // 再停用一次：只换备注，时间和操作者不动
+    assert_eq!(s.suspend_account(&acc, "admin-2", None, now + 5).await.unwrap(), Some(false));
+    let again = s.get_suspension(&acc).await.unwrap().unwrap();
+    assert_eq!((again.suspended_at_ms, again.suspended_by.as_deref(), again.note), (now, Some("admin-1"), None));
+
+    assert_eq!(s.unsuspend_account(&acc).await.unwrap(), Some(true));
+    assert!(s.get_suspension(&acc).await.unwrap().is_none());
+    assert_eq!(s.unsuspend_account(&acc).await.unwrap(), Some(false), "idempotent");
+    assert!(s.list_suspended_accounts().await.unwrap().is_empty());
+
+    // 不存在的账号：什么都不写
+    assert_eq!(s.suspend_account("nobody", "admin-1", None, now).await.unwrap(), None);
+    assert_eq!(s.unsuspend_account("nobody").await.unwrap(), None);
+    assert!(s.get_suspension("nobody").await.unwrap().is_none());
+}
+
+pub(crate) async fn a_quota_override_replaces_as_a_whole_and_an_empty_one_removes_the_row(db: &TestDb) {
+    let s = &db.store;
+    let now = now_ms();
+    let a = s.create_account("a", false, now).await.unwrap();
+    let b = s.create_account("b", false, now).await.unwrap();
+    assert_eq!(s.get_account_quota(&a.id).await.unwrap(), QuotaOverride::default());
+
+    let first = QuotaOverride { devices: Some(50), daemons: Some(5), connections: None, daily_pairings: Some(100) };
+    assert!(s.set_account_quota(&a.id, first, "admin", now).await.unwrap());
+    assert_eq!(s.get_account_quota(&a.id).await.unwrap(), first);
+    // 整体替换：没写的项变回「用默认」
+    let second = QuotaOverride { connections: Some(30), ..QuotaOverride::default() };
+    assert!(s.set_account_quota(&a.id, second, "admin", now + 1).await.unwrap());
+    assert_eq!(s.get_account_quota(&a.id).await.unwrap(), second);
+    let third = QuotaOverride { devices: Some(10_000), ..QuotaOverride::default() };
+    assert!(s.set_account_quota(&b.id, third, "admin", now).await.unwrap());
+    let mut all = s.list_account_quotas().await.unwrap();
+    all.sort_by(|x, y| x.0.cmp(&y.0));
+    let mut expected = vec![(a.id.clone(), second), (b.id.clone(), third)];
+    expected.sort_by(|x, y| x.0.cmp(&y.0));
+    assert_eq!(all, expected);
+
+    // 全空 = 删掉这一行
+    assert!(s.set_account_quota(&a.id, QuotaOverride::default(), "admin", now + 2).await.unwrap());
+    assert_eq!(s.get_account_quota(&a.id).await.unwrap(), QuotaOverride::default());
+    assert_eq!(s.list_account_quotas().await.unwrap().len(), 1);
+
+    // 不存在的账号：两种写法都报 false，什么都不写
+    assert!(!s.set_account_quota("nobody", first, "admin", now).await.unwrap());
+    assert!(!s.set_account_quota("nobody", QuotaOverride::default(), "admin", now).await.unwrap());
+    assert_eq!(s.list_account_quotas().await.unwrap().len(), 1);
+}
+
+pub(crate) async fn device_limits_follow_the_accounts_own_quota(db: &TestDb) {
+    let s = &db.store;
+    let now = now_ms();
+    let a = s.create_account("a", false, now).await.unwrap();
+    let b = s.create_account("b", false, now).await.unwrap();
+    let defaults = DeviceLimits { devices: 2, daemons: 1 };
+    // a 单独放宽 daemon 数，b 收紧设备总数；没设的项用传入的默认
+    s.set_account_quota(&a.id, QuotaOverride { daemons: Some(3), devices: Some(5), ..Default::default() }, "x", now)
+        .await
+        .unwrap();
+    s.set_account_quota(&b.id, QuotaOverride { devices: Some(1), ..Default::default() }, "x", now).await.unwrap();
+    for id in ["a1", "a2", "a3"] {
+        assert!(created(&**s, vec![device(&a.id, id, DeviceKind::Daemon)], defaults).await, "{id}");
+    }
+    match s.create_devices_within_limits(vec![device(&a.id, "a4", DeviceKind::Daemon)], defaults, now).await.unwrap() {
+        CreateDevicesOutcome::Exceeded(DeviceLimit::Daemons) => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        created(&**s, vec![device(&a.id, "aw1", DeviceKind::Web), device(&a.id, "aw2", DeviceKind::Web)], defaults)
+            .await
+    );
+    match s.create_devices_within_limits(vec![device(&a.id, "aw3", DeviceKind::Web)], defaults, now).await.unwrap() {
+        CreateDevicesOutcome::Exceeded(DeviceLimit::Devices) => {}
+        other => panic!("{other:?}"),
+    }
+    // b：设备总数 1（单独设的），daemon 数用默认 1
+    assert!(created(&**s, vec![device(&b.id, "b1", DeviceKind::Web)], defaults).await);
+    match s.create_devices_within_limits(vec![device(&b.id, "b2", DeviceKind::Daemon)], defaults, now).await.unwrap() {
+        CreateDevicesOutcome::Exceeded(DeviceLimit::Devices) => {}
+        other => panic!("{other:?}"),
+    }
+    // 去掉单独设的值：回到默认（a 已经超了默认，不能再建）
+    s.set_account_quota(&a.id, QuotaOverride::default(), "x", now).await.unwrap();
+    assert!(!created(&**s, vec![device(&a.id, "a5", DeviceKind::Cli)], defaults).await);
+}
+
+pub(crate) async fn the_audit_list_filters_by_account_and_event(db: &TestDb) {
+    let s = &db.store;
+    let now = now_ms();
+    for (i, (event, account)) in [
+        ("login_ok", Some("a")),
+        ("device_paired", Some("a")),
+        ("login_ok", Some("b")),
+        ("login_fail", None),
+        ("login_ok", Some("a")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let entry = NewAudit { event, account_id: account.map(str::to_string), ..Default::default() };
+        s.insert_audit(entry, now + i as u64).await.unwrap();
+    }
+    let by = |account: Option<&str>, event: Option<&str>| AuditFilter {
+        account_id: account.map(str::to_string),
+        event: event.map(str::to_string),
+    };
+    let events = |rows: &[AuditEntry]| rows.iter().map(|r| r.event.clone()).collect::<Vec<_>>();
+    assert_eq!(s.list_audit_where(10, None, &by(None, None)).await.unwrap().len(), 5);
+    let a = s.list_audit_where(10, None, &by(Some("a"), None)).await.unwrap();
+    assert_eq!(events(&a), ["login_ok", "device_paired", "login_ok"], "newest first");
+    let logins = s.list_audit_where(10, None, &by(None, Some("login_ok"))).await.unwrap();
+    assert_eq!(logins.len(), 3);
+    let a_logins = s.list_audit_where(10, None, &by(Some("a"), Some("login_ok"))).await.unwrap();
+    assert_eq!(a_logins.len(), 2);
+    // 分页和过滤一起用
+    let page = s.list_audit_where(1, None, &by(Some("a"), Some("login_ok"))).await.unwrap();
+    let rest = s.list_audit_where(10, Some(page[0].id), &by(Some("a"), Some("login_ok"))).await.unwrap();
+    assert_eq!((page.len(), rest.len()), (1, 1));
+    assert!(rest[0].id < page[0].id);
+    assert!(s.list_audit_where(10, None, &by(Some("nobody"), None)).await.unwrap().is_empty());
+}
+
+pub(crate) async fn suspension_and_quota_rows_go_away_with_the_account(db: &TestDb) {
+    let s = &db.store;
+    let now = now_ms();
+    let a = s.create_account("a", false, now).await.unwrap();
+    s.suspend_account(&a.id, "admin", Some("note"), now).await.unwrap();
+    s.set_account_quota(&a.id, QuotaOverride { devices: Some(4), ..Default::default() }, "admin", now).await.unwrap();
+    let tombstone = NewAudit { event: "account_deleted", account_id: Some(a.id.clone()), ..Default::default() };
+    assert!(s.delete_account(&a.id, tombstone, now).await.unwrap());
+    assert!(s.list_suspended_accounts().await.unwrap().is_empty());
+    assert!(s.list_account_quotas().await.unwrap().is_empty());
+}
+
+pub(crate) async fn concurrent_suspensions_of_one_account_are_new_exactly_once(db: &TestDb) {
+    let s = db.store.clone();
+    let now = now_ms();
+    let a = s.create_account("a", false, now).await.unwrap();
+    let tasks: Vec<_> = (0..8)
+        .map(|i| {
+            let (s, id) = (s.clone(), a.id.clone());
+            tokio::spawn(async move { s.suspend_account(&id, &format!("admin-{i}"), None, now + i).await.unwrap() })
+        })
+        .collect();
+    let mut newly = 0;
+    for t in tasks {
+        if t.await.unwrap() == Some(true) {
+            newly += 1;
+        }
+    }
+    assert_eq!(newly, 1, "exactly one of the racing suspensions is the one that suspended the account");
+    let got = s.get_suspension(&a.id).await.unwrap().unwrap();
+    let by = got.suspended_by.unwrap();
+    assert!(by.starts_with("admin-"), "{by}");
 }

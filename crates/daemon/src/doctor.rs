@@ -146,6 +146,13 @@ pub async fn run(paths: &Paths, cfg: &Config, ctx: Option<&Ctx>) -> Vec<DoctorCh
             Some(s) if s.connected && s.authenticated_with_token => {
                 out.push(check("device_token", true, "authenticated with the hub", None))
             }
+            // 账号被 hub 的管理员停用：凭据没问题，不要让人去重新配对（那会扔掉恢复后还能用的 token）。
+            Some(s) if has_token && s.auth_fail.as_deref() == Some("suspended") => out.push(check(
+                "device_token",
+                false,
+                format!("token present but the hub refuses it: {}", crate::client::SUSPENDED_MESSAGE),
+                Some("keep this node as it is: it reconnects on its own once the account is unsuspended"),
+            )),
             Some(s) if has_token => {
                 let why = s.auth_fail.or(s.last_error).unwrap_or_else(|| "not connected".into());
                 out.push(check(

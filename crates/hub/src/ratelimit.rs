@@ -197,7 +197,17 @@ impl<K: Hash + Eq + Clone> WindowCounter<K> {
         self.try_record_at(key, Instant::now())
     }
 
+    /// 同 [`WindowCounter::try_record`]，这一个键的上限由调用方给（每个账号可以有自己的上限，docs/spec/hub.md § 7.1）。
+    /// `limit` 至少按 1 算。
+    pub fn try_record_within(&self, key: &K, limit: u32) -> Result<(), Duration> {
+        self.try_record_at_limit(key, Instant::now(), limit.max(1) as usize)
+    }
+
     fn try_record_at(&self, key: &K, now: Instant) -> Result<(), Duration> {
+        self.try_record_at_limit(key, now, self.limit)
+    }
+
+    fn try_record_at_limit(&self, key: &K, now: Instant, limit: usize) -> Result<(), Duration> {
         let mut map = self.events.lock().expect("window counter mutex");
         if !map.contains_key(key) && map.len() >= self.max_keys {
             Self::sweep_map(&mut map, now, self.window);
@@ -207,7 +217,7 @@ impl<K: Hash + Eq + Clone> WindowCounter<K> {
         }
         let q = map.entry(key.clone()).or_default();
         Self::expire(q, now, self.window);
-        if q.len() >= self.limit {
+        if q.len() >= limit {
             let oldest = q.front().copied().unwrap_or(now);
             return Err((oldest + self.window).saturating_duration_since(now).max(Duration::from_secs(1)));
         }
@@ -220,11 +230,19 @@ impl<K: Hash + Eq + Clone> WindowCounter<K> {
         self.is_full_at(key, Instant::now())
     }
 
+    /// 同 [`WindowCounter::is_full`]，上限由调用方给（见 [`WindowCounter::try_record_within`]）。
+    pub fn is_full_within(&self, key: &K, limit: u32) -> bool {
+        self.is_full_at_limit(key, Instant::now(), limit.max(1) as usize)
+    }
+
     fn is_full_at(&self, key: &K, now: Instant) -> bool {
+        self.is_full_at_limit(key, now, self.limit)
+    }
+
+    fn is_full_at_limit(&self, key: &K, now: Instant, limit: usize) -> bool {
         let map = self.events.lock().expect("window counter mutex");
-        map.get(key).is_some_and(|q| {
-            q.iter().filter(|t| now.saturating_duration_since(**t) < self.window).count() >= self.limit
-        })
+        map.get(key)
+            .is_some_and(|q| q.iter().filter(|t| now.saturating_duration_since(**t) < self.window).count() >= limit)
     }
 
     /// 窗口里现在有几个事件（不创建键，不记事件）。`GET /api/quota` 展示用量用它。
@@ -533,5 +551,28 @@ mod tests {
         idle.check(&2, 10).unwrap(); // 只看一眼会建一个满的桶，sweep 把它清掉
         idle.sweep();
         assert_eq!(idle.len(), 0);
+    }
+
+    #[test]
+    fn a_window_counter_can_apply_a_per_key_limit_given_by_the_caller() {
+        let day = Duration::from_secs(24 * 3600);
+        let c: WindowCounter<String> = WindowCounter::new(2, day);
+        let (small, big) = ("small".to_string(), "big".to_string());
+        let t0 = Instant::now();
+        // 默认上限 2；`big` 这个键的调用方给 4
+        for i in 0..4 {
+            assert!(c.try_record_at_limit(&big, t0 + Duration::from_secs(i), 4).is_ok(), "{i}");
+        }
+        assert!(c.try_record_at_limit(&big, t0 + Duration::from_secs(5), 4).is_err());
+        assert!(c.is_full_at_limit(&big, t0 + Duration::from_secs(5), 4));
+        assert!(!c.is_full_at_limit(&big, t0 + Duration::from_secs(5), 5), "a higher limit has room again");
+        // 上限也可以比默认小
+        c.try_record_at_limit(&small, t0, 1).unwrap();
+        assert!(c.try_record_at_limit(&small, t0, 1).is_err());
+        assert!(c.try_record_at(&small, t0).is_ok(), "the default limit of 2 still has room");
+        assert_eq!(c.count_at(&big, t0 + Duration::from_secs(5)), 4);
+        // 0 按 1 算
+        assert!(c.try_record_within(&"zero".to_string(), 0).is_ok());
+        assert!(c.try_record_within(&"zero".to_string(), 0).is_err());
     }
 }

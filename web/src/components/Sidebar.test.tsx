@@ -15,8 +15,14 @@ import { useNewProject } from '@/stores/newProject'
 
 const navigate = vi.hoisted(() => vi.fn())
 const devices = vi.hoisted(() => ({ data: undefined as unknown, dataUpdatedAt: 0 }))
+const me = vi.hoisted(() => ({ data: undefined as unknown }))
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, { node: 'nnnnnnnn' }))
-vi.mock('@/api/queries', () => ({ useMe: () => ({ data: undefined }), useDevices: () => devices, logout: vi.fn() }))
+vi.mock('@/api/queries', () => ({
+  useMe: () => me,
+  useDevices: () => devices,
+  useConfig: () => ({ data: { mode: 'multi', protocol_version: 1, version: '0.4.3', login_methods: ['email'], support_email: 'help@hub.example' } }),
+  logout: vi.fn(),
+}))
 
 import { Sidebar, SidebarRail } from './Sidebar'
 import { useShortcuts } from './useShortcuts'
@@ -35,6 +41,7 @@ function Shortcuts() {
 beforeEach(() => {
   resetSeq()
   navigate.mockReset()
+  me.data = undefined
   devices.data = undefined
   devices.dataUpdatedAt = 0
   useNewProject.setState({ request: null })
@@ -441,5 +448,18 @@ describe('account menu — notification settings (ADR-37)', () => {
     await user.click(screen.getByTestId('account-menu'))
     await user.click(await screen.findByTestId('notification-settings'))
     expect(navigate).toHaveBeenCalledWith({ to: '/settings/notifications' })
+  })
+})
+
+describe('account menu — help & feedback (ADR-67)', () => {
+  it('opens the help dialog, which carries this account’s id', async () => {
+    const user = userEvent.setup()
+    me.data = { id: 'acct-9', display_name: 'U', is_admin: false, login_methods: ['email'] }
+    wrap(<Sidebar nodeId={NODE} />)
+    await user.click(screen.getByTestId('account-menu'))
+    await user.click(await screen.findByTestId('help-feedback'))
+    expect(await screen.findByTestId('help-dialog')).toBeInTheDocument()
+    expect(screen.getByTestId('help-detail-account')).toHaveTextContent('acct-9')
+    expect(decodeURIComponent(screen.getByTestId('help-support-link').getAttribute('href')!)).toContain('Account ID: acct-9')
   })
 })

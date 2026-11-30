@@ -65,6 +65,9 @@ pub async fn delete_account(state: &AppState, account_id: &str, by: DeletedBy) -
         state.registry.unregister(&id, conn.id);
         conn.close(close_code::REVOKED, "revoked");
     }
+    // 内存里的停用标记和单独配额跟着账号走（库里的已经随账号删了）。
+    state.registry.unsuspend_account(account_id);
+    state.quota_overrides.set(account_id, crate::store::QuotaOverride::default());
     tracing::info!(by = by.as_str(), devices = devices.len(), connections, "account deleted");
     Ok(true)
 }

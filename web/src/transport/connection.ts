@@ -9,8 +9,11 @@ import { CLOSE_CODE } from '@/lib/constants'
 
 export type HubPhase = 'hub_disconnected' | 'hub_connecting' | 'hub_authed'
 
-/** 不再自动重连的终态，需要用户操作。 */
-export type HubHalt = null | 'superseded' | 'revoked' | 'invalid_token' | 'version' | 'quota'
+/**
+ * 不再自动重连的终态，需要用户操作。`suspended`：账号被 hub 的运营者停用（`auth_fail { suspended }` / 关闭码 4006，hub.md § 2.7）。
+ * 它和 `revoked` 不同，凭据留着：账号恢复后重新登录（停用时浏览器会话已被删掉），凭原来的 token 连上。
+ */
+export type HubHalt = null | 'superseded' | 'revoked' | 'invalid_token' | 'version' | 'quota' | 'suspended'
 
 export interface HubMachine {
   phase: HubPhase
@@ -67,6 +70,9 @@ export function hubReduce(m: HubMachine, e: HubEvent, rng: () => number = Math.r
           return { ...base, halt: 'version', retryInMs: null }
         case 'quota':
           return { ...base, halt: 'quota', retryInMs: null }
+        case 'suspended':
+          return { ...base, halt: 'suspended', retryInMs: null }
+        // `protocol`，以及这一版不认识的原因（`unknown`，更新的 hub 加的）：当作暂时连不上，退避后再试
         default:
           return { ...base, attempt: m.attempt + 1, retryInMs: backoffDelay(m.attempt, rng) }
       }
@@ -76,6 +82,8 @@ export function hubReduce(m: HubMachine, e: HubEvent, rng: () => number = Math.r
       if (m.halt && m.halt !== 'superseded') return { ...base, retryInMs: null }
       if (e.code === CLOSE_CODE.SUPERSEDED) return { ...base, halt: 'superseded', retryInMs: null }
       if (e.code === CLOSE_CODE.REVOKED) return { ...base, halt: 'revoked', retryInMs: null }
+      // 在线时账号被停用：hub 直接以 4006 关掉，收不到 `auth_fail`
+      if (e.code === CLOSE_CODE.SUSPENDED) return { ...base, halt: 'suspended', retryInMs: null }
       if (e.code === CLOSE_CODE.RESTARTING) return { ...base, retryInMs: restartDelay(rng) }
       return { ...base, attempt: m.attempt + 1, retryInMs: backoffDelay(m.attempt, rng) }
     }

@@ -67,7 +67,9 @@
       "both": "继续即表示你同意<terms>服务条款</terms>，并已阅读<privacy>隐私政策</privacy>。",
       "terms": "继续即表示你同意<terms>服务条款</terms>。",
       "privacy": "继续即表示你已阅读<privacy>隐私政策</privacy>。"
-    }
+    },
+    "suspended": "这个账号已被这个 hub 的运营者停用，无法登录。",
+    "suspendedContact": "有疑问可以写信到 <mail>{{email}}</mail>。"
   },
   "oauth": {
     "continueWith": "使用 {{provider}} 继续",
@@ -90,7 +92,8 @@
       "identity_taken": "这个 {{provider}} 账号已经关联到本 hub 上的另一个账号了。",
       "already_linked": "你的账号已经关联了另一个 {{provider}} 账号。请先解除那一个。",
       "not_signed_in": "关联 {{provider}} 账号需要先登录。请登录后再试。",
-      "server_error": "hub 在完成 {{provider}} 登录时出错了。请稍后重试；如果一直这样，请告诉 hub 管理员。"
+      "server_error": "hub 在完成 {{provider}} 登录时出错了。请稍后重试；如果一直这样，请告诉 hub 管理员。",
+      "account_suspended": "这个 {{provider}} 登录对应的账号已被这个 hub 的运营者停用。"
     }
   },
   "invite": {
@@ -142,7 +145,8 @@
     "enrollOne": "有设备请求接入 {{node}}。",
     "enrollMany": "有 {{count}} 台设备请求接入你的节点。",
     "review": "查看",
-    "quotaView": "查看用量"
+    "quotaView": "查看用量",
+    "suspended": "这个账号已被这个 hub 的运营者停用。"
   },
   "sidebar": {
     "menu": "菜单",
@@ -2121,7 +2125,8 @@
         "label": "24 小时内的配对",
         "hint": "配对和接入的尝试次数，每次计 24 小时。"
       }
-    }
+    },
+    "needMore": "需要更多额度？写信到 <mail>{{email}}</mail>。"
   },
   "appearance": {
     "theme": "主题",
@@ -2220,7 +2225,113 @@
       "deleteBody": "会把这个账号连同它的设备、配对和登录方式从这个 hub 上删除，并立即断开它的连接。会话记录保存在对方自己的节点上，不会被删除。此操作无法撤销。",
       "deleteConfirm": "删除账号",
       "deleted": "已删除 {{name}}。",
-      "loadMore": "加载更多"
+      "loadMore": "加载更多",
+      "suspended": "已停用",
+      "suspendedSince": "{{when}}起停用"
+    },
+    "account": {
+      "title": "账号",
+      "id": "账号 ID",
+      "joined": "加入时间",
+      "loginMethods": "登录方式",
+      "methodEmail": "邮箱验证码",
+      "methodToken": "访问 token",
+      "noMethods": "没有",
+      "browserSessions": "浏览器会话",
+      "sessionsCount_other": "{{count}} 个已登录的浏览器",
+      "signOutAll": "退出全部浏览器",
+      "signOutAllTitle": "让 {{name}} 退出全部浏览器？",
+      "signOutAllBody_other": "结束这个账号的全部 {{count}} 个浏览器会话。它的设备照常配对、在线；对方要在浏览器里重新登录。",
+      "signedOutToast": "{{name}} 已退出全部浏览器。",
+      "suspend": "停用",
+      "suspendTitle": "停用 {{name}}？",
+      "suspendBody": "对方会立即退出登录，全部设备立即断开；恢复之前既不能登录也连不上。设备、配对和登录方式都保留，设备照旧计入配额。",
+      "suspendConfirm": "停用账号",
+      "suspendedToast": "已停用 {{name}}。",
+      "noteLabel": "给管理员看的备注（可不填）",
+      "noteFieldHint": "只有管理员能在这里看到。{{used}} / {{max}} 个字符。",
+      "noteTooLong": "备注最多 {{max}} 个字符。",
+      "editNote": "修改备注",
+      "editNoteTitle": "修改停用备注",
+      "saveNote": "保存备注",
+      "noteSaved": "备注已保存。",
+      "suspendedAt": "{{when}} 停用",
+      "suspendedAtBy": "{{when}} 由 {{by}} 停用",
+      "byYou": "你",
+      "noNote": "没有备注。",
+      "noteHint": "备注只在这一页给管理员看，被停用的人看不到。",
+      "unsuspend": "恢复",
+      "unsuspendTitle": "恢复 {{name}}？",
+      "unsuspendBody": "设备会凭原来的凭据自己重新连上；浏览器要重新登录。",
+      "unsuspendedToast": "已恢复 {{name}}。",
+      "devices": "设备（{{count}}）",
+      "noDevices": "这个账号没有设备。",
+      "deviceVersion": "版本 {{version}}",
+      "deviceCreated": "{{when}}添加",
+      "revokeBody": "设备会立即断开，之后连不上这个 hub，要重新配对。和它配对过的节点仍留着它的公钥，要由对方在节点上移除。",
+      "revokeNodeBody": "hub 不再向这台节点转发，并删掉它的配对。那台机器上的项目和会话记录不会被删除；要再用它，对方得重新配对。",
+      "deviceRevoked": "已吊销 {{name}}。",
+      "notFoundTitle": "找不到这个账号",
+      "notFoundBody": "这个 hub 上没有这个 ID 的账号，可能已经被删除了。",
+      "backToList": "返回账号列表"
+    },
+    "quota": {
+      "title": "配额",
+      "hint": "只对这个账号生效的上限。留空就用 hub 的默认值（ANYCON_QUOTA_*）。每一项是 {{min}} 到 {{max}} 的整数。调低不会断开已有的设备和连接，只拦新的。",
+      "default": "默认",
+      "defaultValue": "默认（{{value}}）",
+      "custom": "单独设置",
+      "invalid": "请输入 {{min}} 到 {{max}} 的整数，或留空用默认值。",
+      "reset": "全部恢复默认",
+      "resetDone": "已全部恢复默认值。",
+      "saved": "上限已保存。"
+    },
+    "audit": {
+      "title": "活动记录",
+      "none": "这个账号还没有活动记录。",
+      "device": "设备 {{id}}",
+      "by": "操作者 {{who}}",
+      "byYou": "操作者是你",
+      "bySelf": "账号本人",
+      "count_other": "{{count}} 个会话",
+      "events": {
+        "login_ok": "登录",
+        "login_fail": "登录失败",
+        "account_created": "创建账号",
+        "email_changed": "邮箱变更",
+        "token_created": "创建访问 token",
+        "token_deleted": "删除访问 token",
+        "identity_linked": "关联登录方式",
+        "identity_unlinked": "解除关联登录方式",
+        "admin_granted": "设为管理员",
+        "admin_revoked": "取消管理员",
+        "account_suspended": "停用",
+        "account_unsuspended": "恢复",
+        "quota_changed": "修改配额",
+        "sessions_revoked": "退出全部浏览器",
+        "device_paired": "配对设备",
+        "token_rotated": "轮换设备 token",
+        "enroll_started": "发起设备接入",
+        "device_enrolled": "设备接入",
+        "device_revoked": "吊销设备",
+        "invite_created": "创建邀请",
+        "invite_used": "使用邀请",
+        "account_deleted": "删除账号"
+      }
+    },
+    "errors": {
+      "account_suspended": "这个账号已被停用。先恢复它，才能设为管理员。",
+      "target_is_admin": "不能停用管理员。请先取消管理员身份；如果是写在 ANYCON_ADMIN_EMAILS 里的管理员，要修改 hub 的配置。",
+      "not_found": "这个账号已经不存在了。",
+      "device": {
+        "not_found": "这台设备已经不在这个账号下，可能已经被吊销了。"
+      },
+      "quota": {
+        "bad_request": "hub 没有接受这些上限。每一项要是 1 到 10000 的整数，或留空用默认值。"
+      },
+      "suspend": {
+        "bad_request": "hub 没有接受这条备注。备注最多 500 个字符。"
+      }
     }
   },
   "errors": {
@@ -2267,7 +2378,9 @@
       "reauth_required": "出于安全考虑，这个操作需要最近刚登录过。请重新登录后再试。",
       "bootstrap_admin": "这是 hub 的首个管理员账号，不能删除，也不能取消管理员。",
       "cannot_modify_self": "不能对自己的账号做这个操作。",
-      "admin_by_config": "这位管理员是在 hub 配置（ANYCON_ADMIN_EMAILS）里指定的，不能在这里取消。"
+      "admin_by_config": "这位管理员是在 hub 配置（ANYCON_ADMIN_EMAILS）里指定的，不能在这里取消。",
+      "account_suspended": "这个账号已被这个 hub 的运营者停用。",
+      "target_is_admin": "不能停用管理员，请先取消管理员身份。"
     },
     "tooLarge": "内容太大，一次发不出去。",
     "dropped": {
@@ -3225,6 +3338,34 @@
       "groupActivity": "Twin 做了什么",
       "groupOutcome": "结果",
       "showTable": "按天的明细"
+    }
+  },
+  "help": {
+    "title": "帮助与反馈",
+    "intro": "按问题的类型选去处。",
+    "issuesTitle": "bug 和功能建议",
+    "issuesBody": "Anycon 是开源软件。bug 和功能建议请提到项目在 GitHub 上的 Issues 里。",
+    "issuesPrivacy": "Issues 是公开的。不要贴会话内容、token 和密钥，日志和截图里的私人信息也要去掉。",
+    "issuesLink": "打开 GitHub Issues",
+    "supportTitle": "账号问题、申请额度、举报滥用",
+    "supportBody": "写信给运营这个 hub 的人。邮件会在你的邮件应用里打开，账号 ID 和下面的版本号已经填好，补上你要说的再发送。",
+    "supportLink": "写信到 {{email}}",
+    "writeToOperator": "写信给运营者",
+    "detailsTitle": "附上这些信息",
+    "copyAll": "全部复制",
+    "copyItem": "复制{{item}}",
+    "nothingSent": "这里不会向 hub 发送任何东西，只是打开链接。",
+    "details": {
+      "account": "账号 ID",
+      "hubVersion": "hub 版本",
+      "webVersion": "网页版本"
+    },
+    "mail": {
+      "subjectGeneral": "Anycon：账号问题",
+      "subjectQuota": "Anycon：申请额度",
+      "subjectSuspended": "Anycon：账号被停用",
+      "subjectWithAccount": "{{subject}}（{{id}}）",
+      "placeholder": "在这里写下你的问题或请求。"
     }
   }
 }

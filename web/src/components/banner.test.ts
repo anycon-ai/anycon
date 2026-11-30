@@ -31,6 +31,7 @@ describe('pickBanner', () => {
     expect(pickBanner({ ...base, hubPhase: 'hub_disconnected', hubHalt: 'superseded' })).toBe('hub_superseded')
     expect(pickBanner({ ...base, hubPhase: 'hub_disconnected', hubHalt: 'revoked' })).toBe('hub_revoked')
     expect(pickBanner({ ...base, hubPhase: 'hub_disconnected', hubHalt: 'version' })).toBe('hub_version')
+    expect(pickBanner({ ...base, hubPhase: 'hub_disconnected', hubHalt: 'suspended', nodeConn: 'peer_offline', unsent: 2 })).toBe('hub_suspended')
   })
   it('puts the notification prompt between unsent and update', () => {
     expect(pickBanner({ ...base, notificationsPrompt: true, updateReady: true })).toBe('notifications')

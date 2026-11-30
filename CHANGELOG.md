@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- Hub admins can manage a single account ([ADR-67](docs/decisions.md#adr-67-管理员的账号处置停用单独配额账号详情反馈和举报不进-hub)). A new account page under `/admin` shows its metadata: devices (name, kind, platform, last seen, and version while online; no IP prefixes), sign-in method kinds, the number of browser sessions, usage, and its audit records. From there an admin can:
+  - **Suspend** an account (with a note only admins see) and lift the suspension. The account cannot sign in, and every connection closes with the new close code `4006`. Devices stay paired, and they reconnect with their existing tokens once the account is lifted. Admins cannot be suspended.
+  - **Set its own limits** (`multi`): devices, daemons, connections, daily pairings, each 1–10000 or the `ANYCON_QUOTA_*` default. Lowering a limit does not disconnect anything.
+  - **Sign it out of all browsers** and **revoke one of its devices**.
+- Hub: `ANYCON_SUPPORT_EMAIL`, the address users write to about their account, limits or abuse. It is published as `support_email` in `/api/config`.
+- Web UI: a "Help & feedback" dialog, reachable from the account menu and the sign-in page. It links to GitHub Issues and, when configured, the support email, with a prefilled `mailto:` carrying the account id and versions. Nothing is sent to the hub.
+- Web UI: a banner and a sign-in message for a suspended account. The quota page now has a "Need higher limits?" line.
+- Hub: `GET /api/admin/audit` can be filtered with `?account=` and `?event=`.
+
+### Changed
+
+- Protocol: `auth_fail` has a new reason, `suspended`, and close code `4006 suspended`. A reason a client does not recognize now reads as `unknown` instead of failing to parse.
+- Daemon, CLI and SDK: a suspended account is not treated as a revoked device. Credentials are kept; the daemon retries every 10 minutes, and `anycon doctor` no longer suggests re-pairing in that case.
+
+### Fixed
+
+- Web UI and the preview runtime now carry the release version, taken from the root `Cargo.toml` at build time. Before, they always reported `0.1.0`, the unchanged version in `web/package.json`: that number showed up as the version of every browser device.
+
+### Upgrading
+
+- Clients older than this release do not recognize `suspended` or `4006`. If their account is suspended, they keep reconnecting with backoff and never show "suspended".
+
 ## [0.4.3] - 2026-11-29
 
 ### Changed

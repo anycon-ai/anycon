@@ -53,6 +53,23 @@ describe('hub state machine', () => {
     expect(hubRun([{ type: 'auth_fail', reason: 'protocol' }]).retryInMs).toBe(1000)
   })
 
+  it('account suspended (auth_fail suspended, or close 4006 while online): stops reconnecting, and coming back to the page does not lift it', () => {
+    const viaAuth = hubRun([{ type: 'connect' }, { type: 'auth_fail', reason: 'suspended' }])
+    expect(viaAuth).toMatchObject({ phase: 'hub_disconnected', halt: 'suspended', retryInMs: null })
+    const viaClose = hubRun([{ type: 'connect' }, { type: 'auth_ok' }, { type: 'closed', code: 4006 }])
+    expect(viaClose).toMatchObject({ phase: 'hub_disconnected', halt: 'suspended', retryInMs: null })
+    // auth_fail 之后 hub 还会以 4006 关闭：仍是停用，不变成普通断开
+    expect(hubRun([{ type: 'closed', code: 4006 }], viaAuth)).toMatchObject({ halt: 'suspended', retryInMs: null })
+    expect(hubRun([{ type: 'visible' }], viaClose)).toEqual(viaClose)
+    expect(hubReduce(viaClose, { type: 'suspend' })).toMatchObject({ halt: 'suspended', retryInMs: null })
+  })
+
+  it('an auth_fail reason this version does not know (a newer hub) is a temporary failure: back off and retry', () => {
+    const m = hubRun([{ type: 'connect' }, { type: 'auth_fail', reason: 'unknown' }])
+    expect(m).toMatchObject({ phase: 'hub_disconnected', halt: null, attempt: 1, retryInMs: 1000 })
+    expect(hubRun([{ type: 'connect' }, { type: 'auth_fail', reason: 'unknown' }], m).retryInMs).toBe(2000)
+  })
+
   it('visibility: reconnects immediately when disconnected (and takes a superseded connection back), but not from a hard halt', () => {
     const backoff = hubRun([{ type: 'closed', code: 1006 }, { type: 'closed', code: 1006 }])
     expect(hubRun([{ type: 'visible' }], backoff)).toMatchObject({ retryInMs: 0, attempt: 0 })

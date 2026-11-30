@@ -962,6 +962,15 @@ impl HubLink {
                         let d = jitter(backoff.max(Duration::from_secs(30)));
                         backoff = (backoff * 2).min(Duration::from_secs(60));
                         d
+                    } else if code == Some(close_code::SUSPENDED) {
+                        // 账号被 hub 的管理员停用（docs/spec/hub.md § 2.7）：不是终态，凭据留着，隔 10 分钟再试。
+                        let msg = crate::client::SUSPENDED_MESSAGE;
+                        tracing::error!("{msg}");
+                        self.state.update(|s| {
+                            s.last_error = Some(msg.into());
+                            s.auth_fail = Some("suspended".into());
+                        });
+                        Duration::from_secs(600)
                     } else if code == Some(close_code::REVOKED) {
                         let msg = "this device was revoked on the hub; re-pair it (`anycon init --force`, then `anycon pair`)";
                         tracing::error!("{msg}");

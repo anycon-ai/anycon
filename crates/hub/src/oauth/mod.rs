@@ -46,6 +46,8 @@ pub enum OAuthErrorCode {
     NotSignedIn,
     /// hub 这边出错（库不可用之类）：不是用户或提供方的问题，稍后重试。
     ServerError,
+    /// 对应到的账号被 hub 的管理员停用（docs/spec/hub.md § 2.7）。
+    AccountSuspended,
 }
 
 impl OAuthErrorCode {
@@ -62,6 +64,7 @@ impl OAuthErrorCode {
             OAuthErrorCode::AlreadyLinked => "already_linked",
             OAuthErrorCode::NotSignedIn => "not_signed_in",
             OAuthErrorCode::ServerError => "server_error",
+            OAuthErrorCode::AccountSuspended => "account_suspended",
         }
     }
 }

@@ -1,5 +1,5 @@
 // 传输层测试的脚手架：假 WebSocket + 假 hub + 假 daemon（用假 crypto 做 responder）。
-import type { ClientInfo, Control, EnrollFailReason, ErrorCode, NotifyBody } from '@/protocol'
+import type { AuthFailReason, ClientInfo, Control, EnrollFailReason, ErrorCode, NotifyBody } from '@/protocol'
 import { AnyconClient, type ClientStorage, type HubSnapshot, type NodeSnapshot, type WebSocketLike } from '@/transport/client'
 import type { FullCrypto, Handshake, Keypair, Transport } from '@/transport/crypto'
 import { FakeEnrollDaemon } from './enrollDaemon'
@@ -86,7 +86,7 @@ export class FakeHub {
   authFrames: Extract<Control, { type: 'auth' }>[] = []
   /** 下一次 auth 之后给的正式身份；有 token 时 device_id=CLIENT_ID。 */
   autoAuth = true
-  authFail: 'invalid' | 'revoked' | 'version' | 'quota' | 'protocol' | null = null
+  authFail: AuthFailReason | null = null
   /** 非 null 时，带了不在集合里的 device token 的 `auth` 得到 `auth_fail { invalid }`（模拟轮换之后过期的旧 token）。 */
   validTokens: Set<string> | null = null
   /** 收到的 `rotate_token` 请求数（按连接不分）。 */

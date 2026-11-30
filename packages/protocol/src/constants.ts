@@ -27,6 +27,8 @@ export const CLOSE_CODE = {
   REVOKED: 4004,
   /** 第一帧 auth 超时。 */
   AUTH_TIMEOUT: 4005,
+  /** 账号被 hub 的运营者停用（docs/spec/hub.md § 2.7）。不清凭据，停止自动重连或长退避；恢复后凭原来的 token 重连。 */
+  SUSPENDED: 4006,
 } as const
 
 /** 内层方法名。`域.动作`。键名与 `crates/protocol/src/methods.rs` 的常量名一致。 */

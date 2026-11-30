@@ -15,8 +15,12 @@ const LIMITED: ApiQuota = { devices: 4, devices_max: 10, daemons: 3, daemons_max
 
 let quota: ApiQuota
 
-function mount(reply?: () => { status: number; body: unknown }) {
-  const api = installFakeApi({ 'GET /api/quota': reply ?? (() => ({ body: quota })) })
+function mount(reply?: () => { status: number; body: unknown }, supportEmail?: string) {
+  const api = installFakeApi({
+    'GET /api/quota': reply ?? (() => ({ body: quota })),
+    'GET /api/config': () => ({ mode: 'multi', protocol_version: 1, version: '0.4.3', login_methods: ['email'], ...(supportEmail ? { support_email: supportEmail } : {}) }),
+    'GET /api/me': () => ({ id: 'acct-3', display_name: 'U', is_admin: false, login_methods: ['email'] }),
+  })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={queryClient}>
@@ -88,6 +92,21 @@ describe('QuotaPage', () => {
     await screen.findByTestId('quota-devices-value')
     await new Promise((r) => setTimeout(r, 50))
     expect(api.callsTo('GET /api/quota')).toHaveLength(1)
+  })
+
+  it('with a support email configured: “Need higher limits?” writes to it, with the account id in the mail', async () => {
+    mount(undefined, 'help@hub.example')
+    const line = await screen.findByTestId('quota-need-more')
+    expect(line).toHaveTextContent('Need higher limits? Write to help@hub.example.')
+    await waitFor(() => expect(decodeURIComponent(screen.getByTestId('quota-need-more-link').getAttribute('href')!)).toContain('subject=Anycon: quota request (acct-3)'))
+  })
+
+  it('without a support email there is no such line', async () => {
+    const api = mount()
+    await screen.findByTestId('quota-devices-value')
+    await waitFor(() => expect(api.callsTo('GET /api/config')).toHaveLength(1))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByTestId('quota-need-more')).toBeNull()
   })
 
   it('a failed request is reported', async () => {

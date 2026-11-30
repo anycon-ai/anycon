@@ -164,7 +164,7 @@ export type Control =
       device_token: string;
       type: "token_rotated";
     };
-export type AuthFailReason = "invalid" | "revoked" | "version" | "quota" | "protocol";
+export type AuthFailReason = "invalid" | "revoked" | "version" | "quota" | "protocol" | "suspended" | "unknown";
 /**
  * 配对中的角色：daemon（或已配对设备代发）是 `host`，新设备是 `joiner`。
  * Noise XXpsk3 由 **joiner 发起**（initiator），host 是 responder。

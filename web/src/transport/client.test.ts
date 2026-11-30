@@ -95,6 +95,55 @@ describe('AnyconClient — hub connection', () => {
     t.client.stop()
   })
 
+  it('account suspended (auth_fail suspended): halts without forgetting the device token, and does not reconnect by itself', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const t = setup()
+    t.hub.authFail = 'suspended'
+    await t.client.start('acct1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.hubStates.at(-1)).toMatchObject({ phase: 'hub_disconnected', halt: 'suspended', retryInMs: null })
+    expect(t.storage.identity?.device_token).toBe('tok')
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(FakeSocket.instances).toHaveLength(1)
+    // 回到前台也不自动重连
+    await t.client.onVisible()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(FakeSocket.instances).toHaveLength(1)
+    t.client.stop()
+  })
+
+  it('account suspended while online (close 4006): halts and keeps the token, unlike 4004', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const t = setup()
+    await t.client.start('acct1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.hubStates.at(-1)?.phase).toBe('hub_authed')
+    t.hub.socket.serverClose(4006)
+    expect(t.hubStates.at(-1)).toMatchObject({ phase: 'hub_disconnected', halt: 'suspended', retryInMs: null })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(FakeSocket.instances).toHaveLength(1)
+    expect(t.storage.identity?.device_token).toBe('tok')
+    t.client.stop()
+  })
+
+  it('an unknown auth_fail reason backs off and tries again with the same token', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const t = setup()
+    t.hub.authFail = 'unknown'
+    await t.client.start('acct1')
+    await vi.advanceTimersByTimeAsync(0)
+    const s = t.hubStates.at(-1)!
+    expect(s).toMatchObject({ halt: null })
+    expect(s.retryInMs).toBeGreaterThan(0)
+    t.hub.authFail = null
+    await vi.advanceTimersByTimeAsync(s.retryInMs!)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(FakeSocket.instances).toHaveLength(2)
+    expect(t.hub.authFrames.at(-1)?.device_token).toBe('tok')
+    expect(t.hubStates.at(-1)?.phase).toBe('hub_authed')
+    t.client.stop()
+  })
+
   it('shows a version halt on auth_fail version', async () => {
     const t = setup()
     t.hub.authFail = 'version'

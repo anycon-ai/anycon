@@ -33,7 +33,7 @@ fn bootstrap_admin() -> ApiError {
     ApiError::new(StatusCode::CONFLICT, "bootstrap_admin", "the bootstrap admin account cannot be modified this way")
 }
 
-fn cannot_modify_self() -> ApiError {
+pub(super) fn cannot_modify_self() -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "cannot_modify_self", "you cannot do this to your own account")
 }
 
@@ -115,6 +115,14 @@ async fn set_admin(
         return Err(cannot_modify_self());
     }
     let target: Account = state.store.get_account(id).await?.ok_or_else(ApiError::not_found)?;
+    // 被停用的账号先恢复再授予（docs/spec/hub.md § 2.7）：停用和管理员身份不同时成立。
+    if grant && state.registry.is_suspended(id) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "account_suspended",
+            "this account is suspended; unsuspend it before granting the admin role",
+        ));
+    }
     if !grant {
         if accounts::is_bootstrap_admin(state, id) {
             return Err(bootstrap_admin());

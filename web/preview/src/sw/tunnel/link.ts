@@ -3,8 +3,9 @@
 // 每个 service worker 实例一条。
 //
 // 状态：idle → connecting → waiting_peer → handshaking → ready；断线按 0.5 秒起翻倍封顶 10 秒重连（backoff）。
-// 终态（之后的请求直接返回错误页、不再重连）：`auth_fail { invalid }`（以及 version / protocol / revoked）、关闭码 4004、
-// `GOAWAY`、握手被拒、握手失败（对端不是钉住的 daemon）、票据过期。
+// 终态（之后的请求直接返回错误页、不再重连）：`auth_fail { invalid }`（以及 version / protocol / revoked / suspended）、
+// 关闭码 4004 和 4006（账号被停用，hub.md § 2.7）、`GOAWAY`、握手被拒、握手失败（对端不是钉住的 daemon）、票据过期。
+// `auth_fail { quota }` 和这一版不认识的原因（`unknown`）按退避重试。
 import {
   CLOSE_CODE,
   PROTOCOL_VERSION,
@@ -387,6 +388,8 @@ export class PreviewTunnel {
     this.sender = null
     this.dropSession('connection to the hub closed')
     if (code === CLOSE_CODE.REVOKED) return this.terminal('revoked', 'closed by the hub (4004)')
+    // 账号被停用：停用时预览令牌已经删了，重连只会被拒，和 4004 一样停在错误页
+    if (code === CLOSE_CODE.SUSPENDED) return this.terminal('revoked', 'account suspended (4006)')
     // 4002：hub 在重启，1–3 秒后再来，不当作失败
     if (code === CLOSE_CODE.RESTARTING) return this.scheduleReconnect('hub restarting', 1_000 + this.rng() * 2_000, false)
     this.scheduleReconnect(`websocket closed (${code})`)
@@ -464,6 +467,9 @@ export class PreviewTunnel {
       case 'auth_fail':
         if (ctrl.reason === 'version' || ctrl.reason === 'protocol') return this.terminal('version', ctrl.reason)
         if (ctrl.reason === 'quota') return this.failConnection('too many previews are open (quota)')
+        if (ctrl.reason === 'suspended') return this.terminal('revoked', 'account suspended')
+        // 更新的 hub 加的原因：当作暂时连不上
+        if (ctrl.reason === 'unknown') return this.failConnection('the hub refused the preview (unknown reason)')
         return this.terminal('unauthorized', ctrl.reason)
       case 'peer_online':
         if (ctrl.device !== node || !this.authed) return

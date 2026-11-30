@@ -47,6 +47,12 @@ pub enum AuthFailReason {
     Quota,
     /// 第一帧不是 auth 或超时。
     Protocol,
+    /// 设备所在的账号被 hub 的管理员停用（docs/spec/hub.md § 2.7）。不是终态：凭据留着，账号恢复后照常能连，随后的关闭码是
+    /// [`close_code::SUSPENDED`]。
+    Suspended,
+    /// 这个版本不认识的原因（更新的 hub）。按「暂时连不上」处理：长退避后再试，不清凭据。
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -239,11 +245,27 @@ pub mod close_code {
     pub const SLOW_CONSUMER: u16 = 4003;
     pub const REVOKED: u16 = 4004;
     pub const AUTH_TIMEOUT: u16 = 4005;
+    /// 账号被停用（docs/spec/hub.md § 2.7）：认证时先收到 `auth_fail { suspended }`，已经在线的连接在停用那一刻直接收到它。
+    /// 不清凭据，长退避或停止自动重连。
+    pub const SUSPENDED: u16 = 4006;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suspended_round_trips_and_a_newer_auth_fail_reason_reads_as_unknown() {
+        let v = serde_json::to_value(AuthFailReason::Suspended).unwrap();
+        assert_eq!(v, serde_json::json!("suspended"));
+        assert_eq!(serde_json::from_value::<AuthFailReason>(v).unwrap(), AuthFailReason::Suspended);
+        let future: AuthFailReason = serde_json::from_value(serde_json::json!("future_reason")).unwrap();
+        assert_eq!(future, AuthFailReason::Unknown);
+        // msgpack（控制消息的编码）也一样
+        let ctl = Control::AuthFail { reason: AuthFailReason::Suspended };
+        let bytes = rmp_serde::to_vec_named(&ctl).unwrap();
+        assert_eq!(rmp_serde::from_slice::<Control>(&bytes).unwrap(), ctl);
+    }
 
     #[test]
     fn twin_is_a_device_kind_and_a_newer_kind_reads_as_unknown() {

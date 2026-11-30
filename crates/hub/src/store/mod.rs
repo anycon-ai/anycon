@@ -429,6 +429,49 @@ pub enum CreateDevicesOutcome {
     Exceeded(DeviceLimit),
 }
 
+/// 账号的停用状态（docs/spec/hub.md § 2.7）。`Debug` 不输出备注（管理员写的、关于某个用户的文字）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct Suspension {
+    pub suspended_at_ms: u64,
+    /// 操作者的账号 id。
+    pub suspended_by: Option<String>,
+    /// 管理员写给管理员看的备注。
+    pub note: Option<String>,
+}
+
+impl std::fmt::Debug for Suspension {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Suspension")
+            .field("suspended_at_ms", &self.suspended_at_ms)
+            .field("suspended_by", &self.suspended_by)
+            .field("note", &self.note.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+/// 一个账号单独设的配额（docs/spec/hub.md § 7.1）：每一项 `None` = 用全局默认（`ANYCON_QUOTA_*`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct QuotaOverride {
+    pub devices: Option<u32>,
+    pub daemons: Option<u32>,
+    pub connections: Option<u32>,
+    pub daily_pairings: Option<u32>,
+}
+
+impl QuotaOverride {
+    /// 四项都没设（库里没有这一行）。
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// 管理页审计列表的过滤条件（`GET /api/admin/audit?account=&event=`）：每一项 `Some` 时要求正好相等。
+#[derive(Debug, Clone, Default)]
+pub struct AuditFilter {
+    pub account_id: Option<String>,
+    pub event: Option<String>,
+}
+
 pub fn category_to_str(c: NotifyCategory) -> &'static str {
     match c {
         NotifyCategory::PermissionRequested => "permission_requested",
@@ -703,7 +746,17 @@ pub trait Store: Send + Sync + 'static {
 
     // ---- 审计 ----
     async fn insert_audit(&self, entry: NewAudit, now_ms: u64) -> StoreResult<()>;
-    async fn list_audit(&self, limit: u32, before_id: Option<i64>) -> StoreResult<Vec<AuditEntry>>;
+    /// 最新的在前（`id DESC`）。`before_id` 是上一页最后一项的 id。
+    async fn list_audit(&self, limit: u32, before_id: Option<i64>) -> StoreResult<Vec<AuditEntry>> {
+        self.list_audit_where(limit, before_id, &AuditFilter::default()).await
+    }
+    /// 同 [`Store::list_audit`]，只要满足 `filter` 的行（管理页按账号、按事件看）。
+    async fn list_audit_where(
+        &self,
+        limit: u32,
+        before_id: Option<i64>,
+        filter: &AuditFilter,
+    ) -> StoreResult<Vec<AuditEntry>>;
     async fn purge_audit_before(&self, ts_ms: u64) -> StoreResult<u64>;
 
     // ---- kv ----
@@ -713,10 +766,11 @@ pub trait Store: Send + Sync + 'static {
     // ---- multi：配额、账号删除、管理员标记、账号搜索 ----
     /// 账号名下未吊销的设备数，和其中 daemon 的数：`(devices, daemons)`。
     async fn count_devices(&self, account_id: &str) -> StoreResult<(u32, u32)>;
-    /// 原子地「按配额检查 + 建设备」：`devices` 全建好，或者（会超出 `limits`）一台都不建。
+    /// 原子地「按配额检查 + 建设备」：`devices` 全建好，或者（会超出上限）一台都不建。
     ///
     /// 检查和插入在同一个写事务里，数的是库里**此刻**未吊销的设备（包括同一事务里前面刚插入的），所以并发的两次
     /// 配对 / 接入收尾对同一个账号不会一起冲过上限。`devices` 可以是几个账号的，每台按自己的账号数。
+    /// `limits` 是全局默认；账号在 `account_quotas` 里单独设了的项以那里为准，在同一个事务里读。
     async fn create_devices_within_limits(
         &self,
         devices: Vec<NewDevice>,
@@ -734,6 +788,36 @@ pub trait Store: Send + Sync + 'static {
     /// `query` 里的 `%`、`_` 当字面字符，不是通配符。
     async fn search_accounts(&self, query: &str, limit: u32, after: Option<(u64, String)>)
         -> StoreResult<Vec<Account>>;
+
+    // ---- 管理员的账号处置：停用、单独配额（ADR-67，docs/spec/hub.md § 2.7、§ 7.1） ----
+    /// 停用账号：一个事务里写停用的三列，并删掉这个账号的全部浏览器会话和预览令牌（预览 label 的绑定留着）。
+    /// 已经停用的账号只替换备注，停用时间和操作者不动（会话和令牌照样再删一遍，停用期间本来也不该有）。
+    /// 账号不存在返回 `None`，什么都不写；否则返回这一次是不是从「没停用」变成「停用」。
+    async fn suspend_account(
+        &self,
+        account_id: &str,
+        by: &str,
+        note: Option<&str>,
+        now_ms: u64,
+    ) -> StoreResult<Option<bool>>;
+    /// 恢复：清掉停用的三列。账号不存在返回 `None`；否则返回原来是不是停用的。
+    async fn unsuspend_account(&self, account_id: &str) -> StoreResult<Option<bool>>;
+    /// 账号的停用状态；没停用（或账号不存在）是 `None`。
+    async fn get_suspension(&self, account_id: &str) -> StoreResult<Option<Suspension>>;
+    /// 全部被停用的账号：`(账号 id, 停用时间)`。hub 启动时用它填内存里的集合。
+    async fn list_suspended_accounts(&self) -> StoreResult<Vec<(String, u64)>>;
+    /// 账号单独设的配额（没设过是全 `None`）。
+    async fn get_account_quota(&self, account_id: &str) -> StoreResult<QuotaOverride>;
+    /// 整体替换账号单独设的配额；`quota` 四项全空时删掉这一行。账号不存在返回 `false`，什么都不写。
+    async fn set_account_quota(
+        &self,
+        account_id: &str,
+        quota: QuotaOverride,
+        by: &str,
+        now_ms: u64,
+    ) -> StoreResult<bool>;
+    /// 全部单独设过的配额。hub 启动时用它填内存里的那一份。
+    async fn list_account_quotas(&self) -> StoreResult<Vec<(String, QuotaOverride)>>;
 }
 
 #[cfg(test)]

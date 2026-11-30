@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, KeyRound, Ticket } from 'lucide-react'
+import { AlertTriangle, KeyRound, LifeBuoy, Ticket } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '@/api/client'
 import { keys, loginWithInvite, loginWithToken, useConfig, useMe } from '@/api/queries'
@@ -9,6 +9,8 @@ import { CenterLayout } from '@/components/CenterLayout'
 import { EmailLogin } from '@/features/auth/EmailLogin'
 import { LegalNotice } from '@/features/auth/LegalNotice'
 import { OAuthButtons } from '@/features/auth/OAuthButtons'
+import { HelpDialog } from '@/features/help/HelpDialog'
+import { SupportEmailLine } from '@/features/help/SupportEmailLink'
 import { consumeAccountDeleted } from '@/lib/accountDeleted'
 import { clearInvite, readInvite } from '@/lib/invite'
 import { clearPendingPairCode } from '@/lib/loginRedirect'
@@ -22,8 +24,11 @@ import { Card, Skeleton } from '@/ui/Misc'
 
 /**
  * 登录页（spec/web.md § 4.1）。顺序：GitHub / Google → 邮箱 → token（只在 hub 提供时，有别的方式就折叠起来），
- * hub 配了服务条款 / 隐私政策的地址时最下面是指向它们的一行。Web UI 里账号只在这一页创建（邀请页也转到这里）。
+ * hub 配了服务条款 / 隐私政策的地址时最下面是指向它们的一行，再下面是「帮助与反馈」（登录不进来的人也找得到，ADR-67）。
+ * Web UI 里账号只在这一页创建（邀请页也转到这里）。
  * `oauthError` / `provider`：OAuth 回调失败时 hub 重定向带回来的 `?oauth_error=&provider=`。
+ * 账号被停用（token / 邮箱验证码登录的 `403 account_suspended`，OAuth 的 `oauth_error=account_suspended`）时，表单上方是一条
+ * 说明，配了支持邮箱就带上它。
  */
 export function LoginPage({ redirect, oauthError, provider }: { redirect?: string; oauthError?: string; provider?: string }) {
   const { t } = useTranslation()
@@ -35,6 +40,9 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
   const [tokenOpen, setTokenOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [suspended, setSuspended] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const showSuspended = suspended || oauthError === 'account_suspended'
   const multi = isMultiMode(config.data)
   // `multi` 没有邀请：以前留在 sessionStorage 里的码不再有意义
   const invite = multi ? null : readInvite()
@@ -72,6 +80,7 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
   const fail = (e: unknown): void => {
     if (e instanceof ApiError) {
       if (e.status === 429) setError(rateLimitedText(t, e.retryAfter ?? 60))
+      else if (e.code === 'account_suspended') setSuspended(true)
       else if (e.code === 'invite_invalid' || e.code === 'invite_expired' || e.code === 'invite_used') setError(t(`login.${e.code}`))
       else if (e.code === 'invalid_token' || e.status === 401) setError(t('login.invalidToken'))
       else if (e.status === 0) setError(t('login.network'))
@@ -90,6 +99,7 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
     if (!token.trim()) return
     setBusy(true)
     setError(null)
+    setSuspended(false)
     try {
       await loginWithToken(token.trim())
       await done()
@@ -131,7 +141,15 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
           </p>
         ) : (
           <div className="mt-5 space-y-5">
-            {oauthError ? (
+            {showSuspended ? (
+              <div role="alert" className="rounded-md border border-danger/40 bg-danger-subtle p-3 text-sm text-danger" data-testid="login-suspended">
+                <p className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                  <span>{t('login.suspended')}</span>
+                </p>
+                <SupportEmailLine i18nKey="login.suspendedContact" topic="suspended" className="mt-2 pl-6" testId="login-suspended-email" />
+              </div>
+            ) : oauthError ? (
               <p role="alert" className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger-subtle p-3 text-sm text-danger" data-testid="oauth-error" data-code={oauthError}>
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
                 <span>{oauthErrorText(t, oauthError, provider)}</span>
@@ -153,7 +171,7 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
             {providers.length > 0 ? <OAuthButtons providers={providers} publicUrl={config.data?.public_url} next={safeRedirect(redirect)} invite={invite} /> : null}
             {providers.length > 0 && (emailEnabled || (tokenEnabled && !tokenFolded)) ? <Divider label={t('login.or')} /> : null}
 
-            {emailEnabled ? <EmailLogin onSignedIn={done} autoFocus={!invite && providers.length === 0} signUp={multi} /> : null}
+            {emailEnabled ? <EmailLogin onSignedIn={done} onSuspended={() => setSuspended(true)} autoFocus={!invite && providers.length === 0} signUp={multi} /> : null}
 
             {tokenEnabled && !tokenFolded ? (
               <form onSubmit={(e) => void submit(e)} className="space-y-3">
@@ -189,6 +207,13 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
           </div>
         )}
       </Card>
+      <div className="mt-4 flex justify-center">
+        <button type="button" onClick={() => setHelpOpen(true)} className="inline-flex items-center gap-1.5 text-xs text-fg-subtle hover:text-fg hover:underline" data-testid="login-help">
+          <LifeBuoy className="size-3.5" aria-hidden />
+          {t('help.title')}
+        </button>
+      </div>
+      {helpOpen ? <HelpDialog open onOpenChange={setHelpOpen} /> : null}
     </CenterLayout>
   )
 }

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::accounts;
 use crate::app::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::store::{Account, Device, NewAudit};
+use crate::store::{Account, AuditFilter, Device, NewAudit, Suspension};
 use crate::util::{hash_token, ip_prefix, new_secret, now_ms, random_hex};
 
 use super::json::ApiJson;
@@ -132,6 +132,9 @@ pub struct ConfigView {
     /// 隐私政策的地址（`ANYCON_PRIVACY_URL`）；没配就不出现。
     #[serde(skip_serializing_if = "Option::is_none")]
     privacy_url: Option<String>,
+    /// 用户写信联系运营者的地址（`ANYCON_SUPPORT_EMAIL`，ADR-67）；没配就不出现。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    support_email: Option<String>,
 }
 
 pub async fn config(State(state): State<Arc<AppState>>) -> Json<ConfigView> {
@@ -147,6 +150,7 @@ pub async fn config(State(state): State<Arc<AppState>>) -> Json<ConfigView> {
         preview_origin_template: state.config.preview.as_ref().map(|p| p.origin_template()),
         terms_url: state.config.terms_url.clone(),
         privacy_url: state.config.privacy_url.clone(),
+        support_email: state.config.support_email.clone(),
     })
 }
 
@@ -590,23 +594,47 @@ pub async fn admin_status(State(state): State<Arc<AppState>>, auth: Authed) -> A
     }))
 }
 
-/// `GET /api/admin/audit?limit=&cursor=`：最新的在前，游标是上一页最后一条的 id。
+/// 审计列表的过滤参数（`?account=&event=`）：空白等于没给，超过 [`MAX_SEARCH_CHARS`] 个字符 `400`。
+#[derive(Deserialize)]
+pub struct AuditQuery {
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    event: Option<String>,
+}
+
+fn audit_filter_value(raw: Option<String>, name: &str) -> ApiResult<Option<String>> {
+    let Some(v) = raw.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else { return Ok(None) };
+    if v.chars().count() > MAX_SEARCH_CHARS {
+        return Err(ApiError::bad_request(format!("{name} is too long")));
+    }
+    Ok(Some(v))
+}
+
+/// `GET /api/admin/audit?limit=&cursor=&account=&event=`：最新的在前，游标是上一页最后一条的 id。
+/// `account`、`event` 是正好相等的过滤（docs/spec/hub.md § 2.4）。
 pub async fn admin_audit(
     State(state): State<Arc<AppState>>,
     auth: Authed,
     Query(q): Query<PageQuery>,
+    Query(f): Query<AuditQuery>,
 ) -> ApiResult<Response> {
     auth.require_admin()?;
     let limit = q.limit()?;
     let before =
         q.cursor().map(|c| c.parse::<i64>().map_err(|_| ApiError::bad_request("invalid cursor"))).transpose()?;
-    let rows = state.store.list_audit(limit + 1, before).await?;
+    let filter = AuditFilter {
+        account_id: audit_filter_value(f.account, "account")?,
+        event: audit_filter_value(f.event, "event")?,
+    };
+    let rows = state.store.list_audit_where(limit + 1, before, &filter).await?;
     let (entries, next) = split_page(rows, limit, |e| e.id.to_string());
     Ok(page_response(entries, next))
 }
 
 /// 管理页的账号行：账号元数据，`is_admin` 是**有效**值，`admin_by_config` 标出它是靠 `ANYCON_ADMIN_EMAILS` 当上的
-/// （这种管理员改不了库里的标记，要改配置）。
+/// （这种管理员改不了库里的标记，要改配置）。`suspended_at_ms` 只在账号被停用时有（来自内存里的停用集合）；
+/// `suspended_by`、`suspend_note` 只在详情和停用接口的响应里有（[`AdminAccountView::with_suspension`]）。
 #[derive(Serialize)]
 pub struct AdminAccountView {
     id: String,
@@ -616,6 +644,31 @@ pub struct AdminAccountView {
     is_admin: bool,
     admin_by_config: bool,
     created_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suspended_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suspended_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suspend_note: Option<String>,
+}
+
+impl AdminAccountView {
+    /// 带上库里的停用信息（操作者、备注）。没停用就清掉停用的字段。
+    pub fn with_suspension(mut self, suspension: Option<Suspension>) -> Self {
+        match suspension {
+            Some(s) => {
+                self.suspended_at_ms = Some(s.suspended_at_ms);
+                self.suspended_by = s.suspended_by;
+                self.suspend_note = s.note;
+            }
+            None => {
+                self.suspended_at_ms = None;
+                self.suspended_by = None;
+                self.suspend_note = None;
+            }
+        }
+        self
+    }
 }
 
 /// 管理页账号列表的搜索参数。
@@ -634,6 +687,9 @@ pub fn admin_account_view(state: &AppState, a: Account) -> AdminAccountView {
     AdminAccountView {
         is_admin: accounts::is_effective_admin(&state.config, &a),
         admin_by_config: accounts::admin_by_config(&state.config, &a),
+        suspended_at_ms: state.registry.suspended_at(&a.id),
+        suspended_by: None,
+        suspend_note: None,
         id: a.id,
         display_name: a.display_name,
         email: a.email,

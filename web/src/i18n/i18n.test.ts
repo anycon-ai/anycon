@@ -13,6 +13,8 @@ import type { PushStatus } from '@/features/push/usePush'
 import { PREVIEW_DAEMON_REASONS, PREVIEW_HUB_CODES } from '@/features/preview/errors'
 import type { PreviewLocalCode } from '@/features/preview/ticket'
 import { unlockErrorKeys } from '@/features/unlock/errors'
+import { ADMIN_ERROR_CODES, ADMIN_SCOPED_ERROR_CODES } from '@/features/admin/errors'
+import { AUDIT_EVENTS } from '@/features/admin/audit'
 import { OAUTH_ERROR_CODES, OAUTH_PROVIDERS } from '@/lib/oauth'
 import type { PairErrorCode } from '@/transport/client'
 import type { NodeConnState } from '@/transport/connection'
@@ -97,7 +99,9 @@ describe('i18n', () => {
     const prErrors = ['no_pr', 'gh_not_installed', 'gh_not_authenticated', 'no_remote', 'error']
     const apiCodes = ['unauthorized', 'invalid_token', 'forbidden', 'csrf', 'not_found', 'invite_invalid', 'invite_expired', 'invite_used', 'bad_request', 'unsupported_media_type', 'payload_too_large', 'rate_limited', 'internal', 'network', 'email_taken', 'invalid_code', 'last_login_method', 'push_endpoint_not_allowed', 'device_not_found', 'subscription_not_found', 'invalid_email',
       // multi 模式（账号删除、管理员管理）
-      'reauth_required', 'bootstrap_admin', 'cannot_modify_self', 'admin_by_config']
+      'reauth_required', 'bootstrap_admin', 'cannot_modify_self', 'admin_by_config',
+      // 账号停用（ADR-67）
+      'account_suspended', 'target_is_admin']
     // Web Push / 邮箱通知（ADR-37）：浏览器不能推送的原因、推送动作的错误、通知类别、推送卡片的状态、推送文案
     const pushUnsupported: Record<UnsupportedReason, true> = { insecure: true, no_service_worker: true, no_push: true, ios_install: true }
     const pushErrors: Record<PushErrorCode, true> = { dismissed: true, denied: true, no_registration: true, subscribe_failed: true, unsubscribe_failed: true }
@@ -192,6 +196,11 @@ describe('i18n', () => {
       'oauth.errors.generic', 'oauth.provider.unknown',
       ...OAUTH_PROVIDERS.map((k) => `oauth.provider.${k}`),
       ...['devices', 'daemons', 'connections', 'dailyPairings'].flatMap((k) => [`quota.rows.${k}.label`, `quota.rows.${k}.hint`]),
+      // 管理页（ADR-67）：审计的事件名、按操作区分的错误说法；`Trans` 里的文案 key 不是 `t('…')`，单独列出
+      ...AUDIT_EVENTS.map((k) => `admin.audit.events.${k}`),
+      ...ADMIN_ERROR_CODES.map((k) => `admin.errors.${k}`),
+      ...Object.entries(ADMIN_SCOPED_ERROR_CODES).flatMap(([scope, codes]) => codes.map((k) => `admin.errors.${scope}.${k}`)),
+      'login.suspendedContact', 'quota.needMore',
       'setup.step1', 'setup.step2', 'setup.step3',
       'pair.steps.connecting', 'pair.steps.deriving', 'pair.steps.matching', 'pair.steps.handshaking', 'pair.steps.confirming', 'pair.steps.verifying',
       'permission.allowedBy', 'permission.deniedBy', 'system.thinking', 'system.current',

@@ -34,7 +34,7 @@ use crate::store::{Device, NewAudit, RotateOutcome};
 use crate::util::{hash_token, ip_prefix, new_id, new_secret, now_ms};
 
 use super::outq::{OutQueue, OutRx, Outbound, PushError};
-use super::registry::{Conn, ConnInit, ConnectionQuotaFull, PreviewMeta};
+use super::registry::{Conn, ConnInit, PreviewMeta, Refused};
 use super::sticky::{Cause, TooManyReturned, MAX_RETURNED};
 use super::UpgradeCtx;
 
@@ -70,6 +70,7 @@ fn close_reason(code: u16) -> &'static str {
         close_code::SLOW_CONSUMER => "slow consumer",
         close_code::REVOKED => "revoked",
         close_code::AUTH_TIMEOUT => "auth failed",
+        close_code::SUSPENDED => "suspended",
         _ => "closing",
     }
 }
@@ -79,6 +80,7 @@ async fn reject(socket: &mut WebSocket, reason: AuthFailReason) {
     let code = match reason {
         AuthFailReason::Revoked => close_code::REVOKED,
         AuthFailReason::Protocol => close_code::AUTH_TIMEOUT,
+        AuthFailReason::Suspended => close_code::SUSPENDED,
         _ => 1008,
     };
     if let Some(b) = control_bytes("", 1, &Control::AuthFail { reason }) {
@@ -158,6 +160,11 @@ async fn authenticate(state: &Arc<AppState>, socket: &mut WebSocket, preview_lab
                 reject(socket, AuthFailReason::Invalid).await;
                 return None;
             };
+            // 停用时令牌已经删了；这里兜住「查到令牌之后、停用提交之前」的那一刻（登记时在路由表的锁里还会再查一次）。
+            if state.registry.is_suspended(&t.account_id) {
+                reject(socket, AuthFailReason::Suspended).await;
+                return None;
+            }
             let meta = PreviewMeta {
                 account_id: t.account_id,
                 node_id: t.node_id,
@@ -174,6 +181,11 @@ async fn authenticate(state: &Arc<AppState>, socket: &mut WebSocket, preview_lab
     let device = match device_token {
         None => None,
         Some(token) => match state.store.find_device_by_token_hash(&hash_token(&token), now_ms()).await {
+            // 账号被停用（docs/spec/hub.md § 2.7）：设备没有吊销，token 还认得，但不让连。登记进路由表时在锁里再查一次。
+            Ok(Some(d)) if d.revoked_at_ms.is_none() && state.registry.is_suspended(&d.account_id) => {
+                reject(socket, AuthFailReason::Suspended).await;
+                return None;
+            }
             Ok(Some(d)) if d.revoked_at_ms.is_none() => Some(d),
             Ok(Some(_)) => {
                 reject(socket, AuthFailReason::Revoked).await;
@@ -263,10 +275,8 @@ pub async fn run_socket(state: Arc<AppState>, mut socket: WebSocket, ctx: Upgrad
         // 预览连接：账号的预览连接数检查和登记是同一把锁里的一步（并发接入也不会超）。节点在线时它会收到 `preview_peer`，
         // 节点收到的是 `preview_peer` 而不是 `peer_online`（`Registry::register_preview`）。
         let max = state.config.limits.preview_max_connections as usize;
-        if state.registry.register_preview(&conn, max, auth_ok).is_err() {
-            tracing::info!(limit = "preview_connections", "quota exceeded");
-            conn.send_control(&Control::AuthFail { reason: AuthFailReason::Quota });
-            conn.close(1008, "closing");
+        if let Err(refused) = state.registry.register_preview(&conn, max, auth_ok) {
+            refuse(&conn, refused, "preview_connections");
             let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer).await;
             writer.abort();
             return;
@@ -275,7 +285,7 @@ pub async fn run_socket(state: Arc<AppState>, mut socket: WebSocket, ctx: Upgrad
     } else {
         // `multi` 的连接配额：账号别的设备已经有 `connections` 条永久连接在线就拒绝，同一设备顶掉自己的旧连接不算。
         // 检查和登记是同一把锁里的一步（并发认证不会一起冲过上限）。临时连接不受限。
-        let quota_limits = state.config.quota.filter(|_| permanent);
+        let quota_limits = conn.account_id().filter(|_| permanent).and_then(|a| quota::limits_for(&state, &a));
         let auth_ok = |peers_online, connections| Control::AuthOk {
             device_id: device_id.clone(),
             server_time_ms: now_ms(),
@@ -287,10 +297,8 @@ pub async fn run_socket(state: Arc<AppState>, mut socket: WebSocket, ctx: Upgrad
         let max_connections = quota_limits.map(|l| l.connections as usize);
         let reg = match state.registry.register_counted(&conn, max_connections, auth_ok) {
             Ok(reg) => reg,
-            Err(ConnectionQuotaFull) => {
-                tracing::info!(limit = "connections", "quota exceeded");
-                conn.send_control(&Control::AuthFail { reason: AuthFailReason::Quota });
-                conn.close(1008, "closing");
+            Err(refused) => {
+                refuse(&conn, refused, "connections");
                 let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer).await;
                 writer.abort();
                 return;
@@ -430,6 +438,22 @@ pub async fn run_socket(state: Arc<AppState>, mut socket: WebSocket, ctx: Upgrad
         tracing::info!(peer = %id, "preview disconnected");
     } else {
         tracing::debug!(temp_id = %id, "temporary connection closed");
+    }
+}
+
+/// 登记被路由表拒绝（[`Refused`]）：发 `auth_fail`，再按原因关闭。配额满了是 `1008`（日志记是哪一项，不记账号），
+/// 账号被停用是 `4006`。
+fn refuse(conn: &Conn, refused: Refused, quota_limit: &'static str) {
+    match refused {
+        Refused::Quota => {
+            tracing::info!(limit = quota_limit, "quota exceeded");
+            conn.send_control(&Control::AuthFail { reason: AuthFailReason::Quota });
+            conn.close(1008, "closing");
+        }
+        Refused::Suspended => {
+            conn.send_control(&Control::AuthFail { reason: AuthFailReason::Suspended });
+            conn.close(close_code::SUSPENDED, "suspended");
+        }
     }
 }
 

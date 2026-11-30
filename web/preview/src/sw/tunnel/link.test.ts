@@ -177,6 +177,7 @@ describe('terminal states', () => {
     ['revoked', 'unauthorized'],
     ['version', 'version'],
     ['protocol', 'version'],
+    ['suspended', 'revoked'],
   ] as const)('auth_fail %s is final (%s)', async (reason, kind) => {
     const rig = new Rig()
     rig.tunnel.start()
@@ -196,6 +197,25 @@ describe('terminal states', () => {
     expect(rig.tunnel.state.phase).toBe('backoff')
     await vi.advanceTimersByTimeAsync(500)
     expect(rig.sockets).toHaveLength(2)
+  })
+
+  it('auth_fail with a reason this version does not know (a newer hub) is not final: it backs off and tries again', async () => {
+    const rig = new Rig()
+    rig.tunnel.start()
+    rig.socket.open()
+    rig.hubControl({ type: 'auth_fail', reason: 'unknown' })
+    expect(rig.tunnel.state.phase).toBe('backoff')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(rig.sockets).toHaveLength(2)
+  })
+
+  it('close code 4006 (the account was suspended) is final, like 4004', async () => {
+    const rig = new Rig()
+    await rig.ready()
+    rig.socket.serverClose(CLOSE_CODE.SUSPENDED)
+    expect(rig.tunnel.state).toMatchObject({ phase: 'terminal', kind: 'revoked' })
+    vi.advanceTimersByTime(60_000)
+    expect(rig.sockets).toHaveLength(1)
   })
 
   it('close code 4004 is final', async () => {

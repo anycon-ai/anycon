@@ -59,6 +59,11 @@ impl ApiError {
         Self::new(StatusCode::NOT_FOUND, "not_found", "not found")
     }
 
+    /// 账号被 hub 的管理员停用（docs/spec/hub.md § 2.7）：登录、设备 token 调接口时。
+    pub fn account_suspended() -> Self {
+        Self::new(StatusCode::FORBIDDEN, "account_suspended", "this account has been suspended by the hub operator")
+    }
+
     /// 限速：429 + `Retry-After`（秒，向上取整）。
     pub fn rate_limited(wait: Duration) -> Self {
         let secs = wait.as_secs_f64().ceil().max(1.0) as u64;

@@ -30,6 +30,11 @@ export interface ApiConfig {
   terms_url?: string
   /** 隐私政策的地址（`ANYCON_PRIVACY_URL`）；没配时没有这个字段。 */
   privacy_url?: string
+  /**
+   * 写信联系这个 hub 运营者的地址（`ANYCON_SUPPORT_EMAIL`，ADR-67）：「帮助与反馈」、停用横幅、登录页的停用提示和配额页指向它。
+   * 没配时没有这个字段。
+   */
+  support_email?: string
 }
 export interface ApiMe {
   id: string
@@ -69,6 +74,63 @@ export interface ApiAdminAccount {
   /** 管理员身份来自 `ANYCON_ADMIN_EMAILS`：在管理页取消不了，要改 hub 配置。 */
   admin_by_config: boolean
   created_at_ms: number
+  /** 账号被停用的时间；只在被停用时出现（hub.md § 2.7）。 */
+  suspended_at_ms?: number | null
+}
+/** `GET /api/admin/accounts/:id` 里的账号行：列表那一行，被停用时多操作者和备注。 */
+export interface ApiAdminAccountFull extends ApiAdminAccount {
+  /** 停用它的管理员的账号 id。 */
+  suspended_by?: string | null
+  /** 管理员写的备注，只给管理员看。 */
+  suspend_note?: string | null
+}
+/** 账号详情里的一台设备（未吊销的）。不含 IP 前缀（hub.md § 5）。 */
+export interface ApiAdminDevice {
+  id: string
+  name: string
+  /** `daemon` / `web` / `cli` / `sdk` / `twin`；更新的 hub 可能多出别的值，原样显示。 */
+  kind: string
+  platform: string
+  origin?: string | null
+  created_at_ms: number
+  last_seen_ms?: number | null
+  online: boolean
+  /** 它此刻这条连接报的客户端版本；只在在线时有。 */
+  version?: string | null
+}
+/** 单独设的配额：每一项是 1–10000 的整数，`null` 是用 hub 的默认值（`ANYCON_QUOTA_*`）。 */
+export interface ApiQuotaOverride {
+  devices: number | null
+  daemons: number | null
+  connections: number | null
+  daily_pairings: number | null
+}
+/** 账号详情里的配额（只在 `multi`）：用量和**生效**的上限（同 `GET /api/quota`），加单独设的值。 */
+export interface ApiAdminQuota extends ApiQuota {
+  override: ApiQuotaOverride
+}
+/** `GET /api/admin/accounts/:id`（hub.md § 2.4）。 */
+export interface ApiAdminAccountDetail {
+  account: ApiAdminAccountFull
+  /** 只有种类，含义同 `GET /api/me`。 */
+  login_methods: LoginMethod[]
+  devices: ApiAdminDevice[]
+  /** 未过期的浏览器会话的个数（不给 UA 和 IP 前缀）。 */
+  browser_sessions: number
+  /** 只在 `multi` 里有。 */
+  quota?: ApiAdminQuota
+}
+/**
+ * `GET /api/admin/audit` 的一行（hub.md § 9）。`detail` 只有元数据（方式、操作者的账号 id、计数……），形状随事件不同。
+ * hub 还会给登录类事件带 `ip_prefix` / `user_agent`，管理页不显示（ADR-67 第 5 条）。
+ */
+export interface ApiAuditEntry {
+  id: number
+  ts_ms: number
+  event: string
+  account_id?: string | null
+  device_id?: string | null
+  detail?: Record<string, unknown> | null
 }
 export interface ApiBrowserSession {
   id: string

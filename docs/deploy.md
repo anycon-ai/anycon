@@ -64,7 +64,7 @@ hub 跑在家里、家里走局域网 IP 的部署方式见 § 4「家里跑 hub
 | `ANYCON_MODE` | `single` | `single` 或 `multi`（不区分大小写），其他值启动报错。`multi` 是开放注册 + 配额，没有 bootstrap token、token 登录和邀请，要求至少配一种登录途径（SMTP 或 OAuth），见 § 9 |
 | `ANYCON_ADMIN_TOKEN` | （首启自动生成） | 仅 `single`。管理员登录 token。不设则首次启动生成并写入 `/data/admin-token`。改它重启即重置登录。`multi` 里设了会被忽略（启动警告），也不生成、不读写 `admin-token` |
 | `ANYCON_ADMIN_EMAILS` | （空） | 仅 `multi`。逗号分隔的邮箱：账号邮箱在这个列表里的就是管理员（读取时判断，不写进库里，所以改了重启即生效，去掉就失去权限）。每一项必须是合法邮箱，不合法启动报错（错误里只说第几项，不回显地址）。`single` 里设了被忽略（警告）。`multi` 里留空会警告：这时只有库里已经被授予管理员的账号能管理 hub，而全新的库里没有这样的账号 |
-| `ANYCON_QUOTA_DEVICES` | `10` | 仅 `multi`。每个账号最多多少台（未吊销的）设备，含 daemon。正整数，≥ 1 |
+| `ANYCON_QUOTA_DEVICES` | `10` | 仅 `multi`。每个账号最多多少台（未吊销的）设备，含 daemon。正整数，≥ 1。这四个 `ANYCON_QUOTA_*` 是默认值：管理员可以在 `/admin` 里给单个账号单独设任意几项（§ 9） |
 | `ANYCON_QUOTA_DAEMONS` | `3` | 仅 `multi`。每个账号最多多少台 daemon（节点） |
 | `ANYCON_QUOTA_CONNECTIONS` | `10` | 仅 `multi`。每个账号最多同时多少条在线连接（正式设备的；临时连接和预览连接不算） |
 | `ANYCON_QUOTA_DAILY_PAIRINGS` | `20` | 仅 `multi`。每个账号滚动 24 小时内最多多少次配对和接入，每个成功的撮合记一次（节点发起时记节点的账号，第一次启动、还没有账号的节点由配对它的账号记；输错短码不记）。计数在内存里，hub 重启清零 |
@@ -84,6 +84,7 @@ hub 跑在家里、家里走局域网 IP 的部署方式见 § 4「家里跑 hub
 | `ANYCON_PREVIEW_BYTES_PER_MIN` | `536870912`（512 MiB），最小 `205824` | 每个账号预览流量（两个方向合计）每分钟的预算。超了只暂停预览，不影响会话 |
 | `ANYCON_PREVIEW_MAX_CONNECTIONS` | `16` | 每个账号同时在线的预览连接数（一个预览域名的所有标签页共用一条） |
 | `ANYCON_TERMS_URL` / `ANYCON_PRIVACY_URL` | （空 = 不显示） | 服务条款、隐私政策的地址，两种模式都能用。配了的那个经 `/api/config` 的 `terms_url` / `privacy_url` 下发：登录页最下面显示「继续即表示你同意服务条款，并已阅读隐私政策」并链接过去（只配一个就只提那一个，新标签页打开），`anycon connect` 用邮箱验证码登录前也打印同一句话——这两处是账号被创建的地方（`multi` 的开放注册）。必须是 https：链接显示在登录页上，http 的地址在路上可以被换掉；只有 `localhost`、`*.localhost` 和本机 / 内网 IP 可以用 http（本机开发）。不能带用户名密码。不合法启动报错。开放注册的 hub（§ 9）应该配上；只给自己和邀请的人用的 hub 一般不需要 |
+| `ANYCON_SUPPORT_EMAIL` | （空 = 不显示） | 用户写信联系这个 hub 的运营者的地址，两种模式都能用。经 `/api/config` 的 `support_email` 下发：Web UI 的「帮助与反馈」对话框里显示它（账号问题、申请额度、举报滥用写到这里），账号被停用、额度用完时的提示里也指向它。hub 不收也不存任何反馈：邮件由用户自己的邮件客户端发出。必须是合法的邮箱，不合法启动报错（不回显值）。没配时对话框里只有 GitHub Issues 的链接（软件本身的问题），不显示邮箱。公共 hub 配 `contact@anycon.ai` |
 
 **已识别、但还没有实现**的变量：设置了不会报错，hub 启动时在日志里警告「ignored」。这些是后续版本的设计目标：
 
@@ -511,7 +512,7 @@ Mac 睡眠后 daemon 会自动重连，但如果 Mac mini 要 7×24 可用，系
 
 ## 9. 公共 hub 与 `multi` 模式
 
-公共 hub（https://hub.anycon.ai）运行的是同一份 release，只是配置不同：`ANYCON_MODE=multi`，加上 SMTP、GitHub / Google 的 OAuth 应用、`ANYCON_ADMIN_EMAILS`、它自己选的 `ANYCON_QUOTA_*`，以及指向它的服务条款和隐私政策的 `ANYCON_TERMS_URL=https://anycon.ai/terms`、`ANYCON_PRIVACY_URL=https://anycon.ai/privacy`（登录页据此显示链接，§ 3）。自建的人也可以这样配，得到一个开放注册的 hub。
+公共 hub（https://hub.anycon.ai）运行的是同一份 release，只是配置不同：`ANYCON_MODE=multi`，加上 SMTP、GitHub / Google 的 OAuth 应用、`ANYCON_ADMIN_EMAILS`、它自己选的 `ANYCON_QUOTA_*`，以及指向它的服务条款和隐私政策的 `ANYCON_TERMS_URL=https://anycon.ai/terms`、`ANYCON_PRIVACY_URL=https://anycon.ai/privacy`（登录页据此显示链接，§ 3）和 `ANYCON_SUPPORT_EMAIL=contact@anycon.ai`（「帮助与反馈」里的联系邮箱）。自建的人也可以这样配，得到一个开放注册的 hub。
 
 `multi` 和默认的 `single` 的区别（[architecture.md § 3](architecture.md#3-运行模式)）：
 
@@ -537,9 +538,9 @@ docker run -d --name anycon-hub \
   ghcr.io/anycon-ai/hub:latest
 ```
 
-用 `ANYCON_ADMIN_EMAILS` 里的邮箱登录（第一次登录就会创建账号），就是管理员；之后在 `/admin` 里可以搜索账号、授予 / 取消管理员、删除账号。靠 `ANYCON_ADMIN_EMAILS` 当上的管理员在页面上取消不了，要改配置。已有的 `single` 数据库可以直接切到 `multi`：账号和设备原样保留，token 和邀请登录停止工作，所以原来的管理员账号要有邮箱或 OAuth 身份才进得来。反过来切回 `single` 也行：bootstrap token 登录的账号由 `kv.bootstrap_admin_id` 记着（升级前跑过 `single` 的库沿用当时最早的管理员；记着的账号被删了就新建一个 `admin` 账号），不会因为 `multi` 里把管理员授予了别的用户就登录到那个用户的账号里。
+用 `ANYCON_ADMIN_EMAILS` 里的邮箱登录（第一次登录就会创建账号），就是管理员；之后在 `/admin` 里可以搜索账号、看账号详情（设备、登录方式的种类、用量，只有元数据）、授予 / 取消管理员、给单个账号单独设配额、停用 / 恢复账号、踢掉它的浏览器会话、吊销它的设备、删除账号（[spec/hub.md § 2.4](spec/hub.md#24-管理-apiadmin)）。停用可以恢复，设备和数据都留着；删除不可恢复。靠 `ANYCON_ADMIN_EMAILS` 当上的管理员在页面上取消不了，要改配置。已有的 `single` 数据库可以直接切到 `multi`：账号和设备原样保留，token 和邀请登录停止工作，所以原来的管理员账号要有邮箱或 OAuth 身份才进得来。反过来切回 `single` 也行：bootstrap token 登录的账号由 `kv.bootstrap_admin_id` 记着（升级前跑过 `single` 的库沿用当时最早的管理员；记着的账号被删了就新建一个 `admin` 账号），不会因为 `multi` 里把管理员授予了别的用户就登录到那个用户的账号里。
 
-**限制**：每个账号的上限就是 `ANYCON_QUOTA_*` 的值（默认 10 台设备、其中最多 3 台 daemon、10 条同时在线的连接、滚动 24 小时内 20 次配对 / 接入）。公共 hub 用的数字以它自己的配置为准，用户在「账号设置 → 配额」里看得到。达到设备数或 daemon 数上限时，新的配对或接入被拒绝并提示；达到连接数上限时，新的连接被拒绝；都不影响已有的。客户端通过 `auth_ok.quota` 和 `quota_update` 看到当前用量（[protocol.md § 8](protocol.md#8-控制消息hub--设备)）。不限制中继流量；预览流量另有按账号的限速（`ANYCON_PREVIEW_BYTES_PER_MIN`）。
+**限制**：每个账号的上限默认是 `ANYCON_QUOTA_*` 的值（默认 10 台设备、其中最多 3 台 daemon、10 条同时在线的连接、滚动 24 小时内 20 次配对 / 接入），管理员可以给单个账号单独调高或调低其中任意几项（调低不断开已有的设备和连接）。公共 hub 用的数字以它自己的配置为准，用户在「账号设置 → 配额」里看得到。达到设备数或 daemon 数上限时，新的配对或接入被拒绝并提示；达到连接数上限时，新的连接被拒绝；都不影响已有的。客户端通过 `auth_ok.quota` 和 `quota_update` 看到当前用量（[protocol.md § 8](protocol.md#8-控制消息hub--设备)）。不限制中继流量；预览流量另有按账号的限速（`ANYCON_PREVIEW_BYTES_PER_MIN`）。
 
 公共 hub 不开启离线队列，因此不暂存任何数据：节点离线时消息留在你的客户端本地，节点上线后自动重发。
 

@@ -1,4 +1,5 @@
-//! Postgres 实现里 `multi` 模式用到的那几个操作：设备配额下的原子建设备、账号删除、管理员标记、管理页账号搜索。
+//! Postgres 实现里 `multi` 模式用到的那几个操作：设备配额下的原子建设备（上限按账号的单独配额取）、账号删除、管理员标记、
+//! 管理页账号搜索。
 //!
 //! `Store` 里对应的方法（`// ---- multi：…` 那一节）只是转到这里；SQL 放在子模块里，是为了不和 `postgres.rs`
 //! 里按表分节的主体交错。并发语义见 `postgres.rs` 开头的表。
@@ -53,10 +54,12 @@ impl PostgresStore {
             let inserted = sqlx::query(
                 "INSERT INTO devices (id, account_id, kind, name, platform, origin, token_hash, created_at_ms) \
                  SELECT $1, $2, $3, $4, $5, $6, $7, $8 \
-                 WHERE (SELECT COUNT(*) FROM devices WHERE account_id = $2 AND revoked_at_ms IS NULL) < $9 \
+                 WHERE (SELECT COUNT(*) FROM devices WHERE account_id = $2 AND revoked_at_ms IS NULL) \
+                       < COALESCE((SELECT devices FROM account_quotas WHERE account_id = $2), $9) \
                    AND ($3 <> 'daemon' OR \
                         (SELECT COUNT(*) FROM devices \
-                         WHERE account_id = $2 AND revoked_at_ms IS NULL AND kind = 'daemon') < $10)",
+                         WHERE account_id = $2 AND revoked_at_ms IS NULL AND kind = 'daemon') \
+                       < COALESCE((SELECT daemons FROM account_quotas WHERE account_id = $2), $10))",
             )
             .bind(&d.id)
             .bind(&d.account_id)
@@ -72,14 +75,18 @@ impl PostgresStore {
             .await?
             .rows_affected();
             if inserted == 0 {
-                // 还握着账号行的锁，数出来的数字和刚才的判断一致：设备总数先满，就报设备总数。
-                let total: i64 =
-                    sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE account_id = $1 AND revoked_at_ms IS NULL")
-                        .bind(&d.account_id)
-                        .fetch_one(&mut *tx)
-                        .await?;
+                // 还握着账号行的锁，数出来的数字和刚才的判断一致：设备总数先满，就报设备总数。上限同样按单独配额取。
+                let row = sqlx::query(
+                    "SELECT (SELECT COUNT(*) FROM devices WHERE account_id = $1 AND revoked_at_ms IS NULL) AS total, \
+                            COALESCE((SELECT devices FROM account_quotas WHERE account_id = $1)::BIGINT, $2) AS max",
+                )
+                .bind(&d.account_id)
+                .bind(i64::from(limits.devices))
+                .fetch_one(&mut *tx)
+                .await?;
+                let (total, max): (i64, i64) = (row.try_get("total")?, row.try_get("max")?);
                 tx.rollback().await?;
-                let hit = if total >= i64::from(limits.devices) { DeviceLimit::Devices } else { DeviceLimit::Daemons };
+                let hit = if total >= max { DeviceLimit::Devices } else { DeviceLimit::Daemons };
                 return Ok(CreateDevicesOutcome::Exceeded(hit));
             }
             created.push(Device {

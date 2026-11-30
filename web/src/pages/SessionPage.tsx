@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { FileDiff, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
+import { FileDiff, Flag, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { Project } from '@/protocol'
@@ -54,6 +54,7 @@ import { useSessions } from '@/stores/sessions'
 import { toast, useUi } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Input } from '@/ui/Field'
+import { MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator } from '@/ui/Menu'
 import { Chip, EmptyState, Segmented, Skeleton, Spinner, type SegmentedOption } from '@/ui/Misc'
 import { Drawer, Dialog } from '@/ui/Overlay'
 
@@ -79,6 +80,8 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const nodeParam = useNodeParam(nodeId)
   const { summary, open } = useSessionData(sessionId)
   const xl = useMediaQuery('(min-width: 1200px)', true)
+  // 手机（< sm）：顶栏只留标题、会话状态点和「⋯」，视图切换、完成后提醒、信息面板都收进「⋯」
+  const phone = !useMediaQuery('(min-width: 640px)', true)
   const panelOpen = usePrefs((s) => s.infoPanelOpen)
   const setPrefs = usePrefs((s) => s.set)
   const rightDrawer = useUi((s) => s.rightDrawerOpen)
@@ -430,6 +433,8 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
       <SelectionCapture />
       <PageHeader
         root
+        // 手机上节点状态不单独显示：节点不在线时会话状态点本身就是「离线」
+        showNodeStatus={!phone}
         crumbs={[
           { label: entry.name, to: { to: '/n/$node', params: { node: nodeParam } } },
           ...(project ? [{ label: project, to: { to: '/n/$node/p/$project', params: { node: nodeParam, project } } }] : []),
@@ -437,7 +442,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
         ]}
         meta={
           <>
-            {viewOptions.length > 1 ? (
+            {viewOptions.length > 1 && !phone ? (
               <Segmented size="sm" ariaLabel={t('session.view.label')} value={mainView} onChange={(v) => setMainChoice({ sessionId, view: v })} testId="main-view" options={viewOptions} />
             ) : null}
             {summary?.todo_id ? <TodoOriginLink nodeId={nodeId} todoId={summary.todo_id} className="inline-flex min-w-0 max-w-40 shrink items-center gap-1 rounded-full bg-bg-muted px-2 py-0.5 text-xs font-medium text-fg-muted hover:text-fg max-sm:hidden" /> : null}
@@ -459,11 +464,42 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
         }
         actions={
           <>
-            <ExtractMenu key={`${nodeId}:${sessionId}`} nodeId={nodeId} sessionId={sessionId} />
-            <FollowUpToggle on={followUp} disabled={offline || followUpBusy} onToggle={() => changeFollowUp(!followUp)} />
-            <Button variant="ghost" size="icon" aria-label={t('info.toggle')} onClick={() => (xl ? setPrefs({ infoPanelOpen: !panelOpen }) : setRightDrawer(true))} data-testid="info-toggle">
-              {xl && panelOpen ? <PanelRightClose className="size-4" /> : <PanelRight className="size-4" />}
-            </Button>
+            <ExtractMenu key={`${nodeId}:${sessionId}`} nodeId={nodeId} sessionId={sessionId}>
+              {phone ? (
+                <>
+                  {viewOptions.length > 1 ? (
+                    <>
+                      <MenuLabel>{t('session.view.label')}</MenuLabel>
+                      <MenuRadioGroup value={mainView} onValueChange={(v) => setMainChoice({ sessionId, view: v as MainView })}>
+                        {viewOptions.map((o) => (
+                          <MenuRadioItem key={o.value} value={o.value} testId={`menu-${o.testId ?? o.value}`}>
+                            <span className="inline-flex items-center gap-2">
+                              {o.title}
+                              {o.value === 'changes' && uncommitted > 0 ? <span className="rounded-full bg-bg-muted px-1.5 text-[0.6875rem] leading-4 tabular-nums">{uncommitted}</span> : null}
+                            </span>
+                          </MenuRadioItem>
+                        ))}
+                      </MenuRadioGroup>
+                      <MenuSeparator />
+                    </>
+                  ) : null}
+                  <MenuItem icon={<Flag className={followUp ? 'size-4 shrink-0 fill-current text-info' : 'size-4 shrink-0'} aria-hidden />} disabled={offline || followUpBusy} onSelect={() => changeFollowUp(!followUp)} testId="menu-follow-up">
+                    {followUp ? t('followUp.unmark') : t('followUp.mark')}
+                  </MenuItem>
+                  <MenuItem icon={<PanelRight className="size-4 shrink-0" aria-hidden />} onSelect={() => setRightDrawer(true)} testId="menu-info">
+                    {t('info.title')}
+                  </MenuItem>
+                </>
+              ) : null}
+            </ExtractMenu>
+            {phone ? null : (
+              <>
+                <FollowUpToggle on={followUp} disabled={offline || followUpBusy} onToggle={() => changeFollowUp(!followUp)} />
+                <Button variant="ghost" size="icon" aria-label={t('info.toggle')} onClick={() => (xl ? setPrefs({ infoPanelOpen: !panelOpen }) : setRightDrawer(true))} data-testid="info-toggle">
+                  {xl && panelOpen ? <PanelRightClose className="size-4" /> : <PanelRight className="size-4" />}
+                </Button>
+              </>
+            )}
           </>
         }
       />

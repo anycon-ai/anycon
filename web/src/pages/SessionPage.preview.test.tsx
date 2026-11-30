@@ -10,6 +10,7 @@ import { FakeRpc } from '@/test/fakeRpc'
 import { installFakeApi } from '@/test/fakeApi'
 import { openResult, PREVIEW_NODE, PREVIEW_TEMPLATE, previewNodeInfo, previewPort, seedDeviceToken } from '@/test/preview'
 import { mockRouter } from '@/test/routerMock'
+import { resetViewport, setViewport } from '@/test/viewport'
 import { setRpc } from '@/transport/instance'
 import { resetDrafts } from '@/stores/drafts'
 import { useGit } from '@/stores/git'
@@ -65,12 +66,15 @@ beforeEach(async () => {
   rpc = new FakeRpc()
   setRpc(rpc)
   installFakeApi({ 'POST /api/preview/tokens': () => ({ token: 'hub-token', origin: 'https://x', expires_at_ms: Date.now() + 86_400_000 }) })
-  useUi.setState({ toasts: [] })
+  useUi.setState({ toasts: [], rightDrawerOpen: false })
   useGit.setState({ bySession: {} })
   usePrefs.setState({ infoPanelOpen: true })
   resetDrafts()
 })
-afterEach(() => setRpc(null))
+afterEach(() => {
+  setRpc(null)
+  resetViewport()
+})
 
 describe('SessionPage: the Preview switch', () => {
   it('is the third part of the top-bar switch (Chat / Changes / Preview) when the hub and the node both support preview', async () => {
@@ -197,5 +201,46 @@ describe('SessionPage: the Preview view', () => {
     await user.click(await screen.findByTestId('main-view-preview'))
     expect(await screen.findByTestId('preview-offline')).toBeInTheDocument()
     expect(rpc.methods()).not.toContain('preview.ports')
+  })
+})
+
+describe('SessionPage on a phone: the header keeps only the title, the status dot and “⋯”', () => {
+  it('moves the view switch, the follow-up flag and the info panel into the “⋯” menu', async () => {
+    setViewport('phone')
+    rpc.handlers['session.set_marks'] = () => ({})
+    seed()
+    const user = userEvent.setup()
+    render(<SessionPage sessionId={SID} />)
+    await screen.findByTestId('composer-box')
+    const header = screen.getByTestId('session-status').closest('header')!
+    for (const id of ['main-view', 'follow-up-toggle', 'info-toggle', 'node-status']) expect(screen.queryByTestId(id)).toBeNull()
+    expect(header).toContainElement(screen.getByTestId('session-more'))
+
+    await user.click(screen.getByTestId('session-more'))
+    expect(screen.getByTestId('menu-main-view-chat')).toHaveAttribute('data-state', 'checked')
+    expect(screen.getByTestId('menu-main-view-changes')).toBeInTheDocument()
+    await user.click(screen.getByTestId('menu-main-view-preview'))
+    expect(await screen.findByTestId('preview-view')).toBeInTheDocument()
+
+    await user.click(screen.getByTestId('session-more'))
+    expect(screen.getByTestId('menu-follow-up')).toHaveTextContent('Notify when done')
+    await user.click(screen.getByTestId('menu-follow-up'))
+    await waitFor(() => expect(rpc.calls.filter((c) => c.method === 'session.set_marks').map((c) => c.params)).toEqual([{ session_id: SID, follow_up: true }]))
+
+    await user.click(screen.getByTestId('session-more'))
+    await user.click(screen.getByTestId('menu-info'))
+    expect(useUi.getState().rightDrawerOpen).toBe(true)
+  })
+
+  it('a session without git or preview still gets the menu, just without the view choices', async () => {
+    setViewport('phone')
+    seed({ git: false, preview: false, summary: { worktree: null } })
+    const user = userEvent.setup()
+    render(<SessionPage sessionId={SID} />)
+    await screen.findByTestId('composer-box')
+    await user.click(screen.getByTestId('session-more'))
+    expect(screen.queryByTestId('menu-main-view-chat')).toBeNull()
+    expect(screen.getByTestId('menu-follow-up')).toBeInTheDocument()
+    expect(screen.getByTestId('menu-info')).toBeInTheDocument()
   })
 })

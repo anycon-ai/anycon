@@ -1,15 +1,13 @@
-//! Postgres 实现里 `multi` 模式用到的那几个操作：设备配额下的原子建设备（上限按账号的单独配额取）、账号删除、管理员标记、
-//! 管理页账号搜索。
+//! Postgres 实现里 `multi` 模式用到的那几个操作：设备配额下的原子建设备（上限按账号的单独配额取）、账号删除、管理员标记。
 //!
 //! `Store` 里对应的方法（`// ---- multi：…` 那一节）只是转到这里；SQL 放在子模块里，是为了不和 `postgres.rs`
 //! 里按表分节的主体交错。并发语义见 `postgres.rs` 开头的表。
 
 use sqlx::Row;
 
-use super::{account_from, be, cursor, PostgresStore};
+use super::{be, PostgresStore};
 use crate::store::{
-    kind_to_str, like_contains, Account, CreateDevicesOutcome, Device, DeviceLimit, DeviceLimits, NewAudit, NewDevice,
-    StoreResult,
+    kind_to_str, CreateDevicesOutcome, Device, DeviceLimit, DeviceLimits, NewAudit, NewDevice, StoreResult,
 };
 
 use super::nul;
@@ -115,40 +113,6 @@ impl PostgresStore {
         Ok(r.rows_affected() > 0)
     }
 
-    /// 管理页搜索：账号 id 精确相等，或显示名 / 邮箱包含 `query`（`LIKE … ESCAPE`，通配符已转义），
-    /// 和 `list_accounts` 一样按 `(created_at_ms, id)` 的 keyset 分页。过滤和分页都在 SQL 里，不把账号表读进内存。
-    ///
-    /// 规则和 SQLite 版一致：**只有 ASCII 字母不区分大小写**。SQLite 的 `lower()` 只折叠 ASCII；Postgres 的 `lower()` 随数据库的
-    /// locale 连非 ASCII 字符一起折叠，所以这里用 `translate()` 只把 `A`–`Z` 换成 `a`–`z`，查询串在这边用
-    /// `to_ascii_lowercase` 做同样的折叠。非 ASCII 的显示名（`É`、`Ü`）要大小写完全一致才命中。
-    pub(super) async fn search_accounts_impl(
-        &self,
-        query: &str,
-        limit: u32,
-        after: Option<(u64, String)>,
-    ) -> StoreResult<Vec<Account>> {
-        let raw = query.trim();
-        let pattern = like_contains(&raw.to_ascii_lowercase());
-        let (after_ms, after_id) = cursor(after);
-        let rows = sqlx::query(
-            "SELECT id, display_name, email, is_admin, created_at_ms FROM accounts \
-             WHERE ($1::BIGINT IS NULL OR (created_at_ms, id COLLATE \"C\") > ($1::BIGINT, $2::TEXT)) \
-               AND (id = $3 \
-                    OR translate(display_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') LIKE $4 ESCAPE '\\' \
-                    OR translate(email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') LIKE $4 ESCAPE '\\') \
-             ORDER BY created_at_ms, id COLLATE \"C\" LIMIT $5",
-        )
-        .bind(after_ms)
-        .bind(after_id)
-        .bind(raw)
-        .bind(pattern)
-        .bind(i64::from(limit))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(be)?;
-        rows.iter().map(account_from).collect()
-    }
-
     /// 删账号，一个事务。先 `FOR UPDATE` 锁账号行：并发的第二个删除等到第一个提交之后看不到这个账号，返回 `false`，
     /// 不会多写一条墓碑审计。
     pub(super) async fn delete_account_tx(
@@ -184,13 +148,14 @@ impl PostgresStore {
         sqlx::query("DELETE FROM accounts WHERE id = $1").bind(account_id).execute(&mut *tx).await?;
         let detail = tombstone.detail.as_ref().map(|v| v.to_string());
         sqlx::query(
-            "INSERT INTO hub_audit (ts_ms, event, account_id, device_id, ip_prefix, user_agent, detail) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO hub_audit (ts_ms, event, account_id, device_id, actor_id, ip_prefix, user_agent, detail) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(now_ms as i64)
         .bind(tombstone.event)
         .bind(&tombstone.account_id)
         .bind(&tombstone.device_id)
+        .bind(&tombstone.actor_id)
         .bind(tombstone.ip_prefix.as_deref().map(nul))
         .bind(tombstone.user_agent.as_deref().map(nul))
         .bind(detail)

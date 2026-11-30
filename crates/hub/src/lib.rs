@@ -19,6 +19,7 @@ pub mod enroll;
 pub mod error;
 pub mod http;
 pub mod mail;
+pub mod metrics;
 pub mod notify;
 pub mod oauth;
 pub mod pairing;
@@ -272,10 +273,48 @@ async fn refresh_devices_seen(state: &AppState) {
     }
 }
 
-/// 定时清理：过期的配对登记 / 撮合和接入会话（每秒）、限速桶、过期会话、过期的邮箱验证码 / 预览令牌 / OAuth state（每分钟）、90 天前的审计（每小时）。
-/// 另外每 `timing.device_seen_refresh` 刷新一次在线设备的 `last_seen`（[`refresh_devices_seen`]）。
+/// 写一行采样（ADR-68 第 6 条）：`ts_ms` 是对齐的整点，`counters` 是上一行之后各计数器的增量（调用方已经算好），
+/// 在线计数此刻现取，总数查一次库。日志只记失败。
+async fn write_sample(state: &AppState, ts_ms: u64, counters: metrics::CounterValues) {
+    let online = state.registry.online_stats(now_ms(), 0);
+    let stats = match state.store.stats().await {
+        Ok(stats) => stats,
+        Err(e) => {
+            tracing::warn!(error = %e, "failed to take a sample: cannot count accounts and devices");
+            return;
+        }
+    };
+    let sample = store::Sample {
+        ts_ms,
+        online_accounts: online.accounts as u64,
+        online_devices: online.devices as u64,
+        online_daemons: online.daemons as u64,
+        online_clients: online.clients as u64,
+        connections: online.connections as u64,
+        previews: online.previews as u64,
+        accounts: stats.accounts,
+        devices: stats.devices,
+        counters,
+    };
+    if let Err(e) = state.store.insert_sample(&sample).await {
+        tracing::warn!(error = %e, "failed to write a sample");
+    }
+}
+
+/// 下一个采样整点（墙上时间对齐到 `interval`，而且在 `after` 之后）对应的 tokio 时刻，和那个整点的毫秒时间戳。
+/// 定时器比墙上时间早醒一点时，不会再算出刚写过的那个整点。
+fn next_sample_at(interval: Duration, after: u64) -> (tokio::time::Instant, u64) {
+    let interval_ms = (interval.as_millis() as u64).max(1);
+    let now = now_ms();
+    let at = metrics::samples::next_boundary(now.max(after), interval_ms);
+    (tokio::time::Instant::now() + Duration::from_millis(at.saturating_sub(now)), at)
+}
+
+/// 定时清理：过期的配对登记 / 撮合和接入会话（每秒）、限速桶、过期会话、过期的邮箱验证码 / 预览令牌 / OAuth state（每分钟）、
+/// 90 天前的审计和 30 天前的采样（每小时）。
+/// 另外每 `timing.device_seen_refresh` 刷新一次在线设备的 `last_seen`（[`refresh_devices_seen`]），每到 `timing.sample_interval`
+/// 的整点写一行采样（[`write_sample`]）。
 async fn background_tasks(state: Arc<AppState>) {
-    const AUDIT_RETENTION_MS: u64 = 90 * 24 * 3600 * 1000;
     let skip = tokio::time::MissedTickBehavior::Skip;
     let mut every_sec = tokio::time::interval(Duration::from_secs(1));
     let mut every_min = tokio::time::interval(Duration::from_secs(60));
@@ -289,8 +328,25 @@ async fn background_tasks(state: Arc<AppState>) {
     seen_refresh.set_missed_tick_behavior(skip);
     // 刷新在自己的任务里写库，不挡住每秒的清理；上一轮还没写完（库很慢）就跳过这一轮。
     let mut refreshing: Option<JoinHandle<()>> = None;
+    // 采样：每次都按墙上时间重新算下一个整点（不攒 tokio 时钟和墙上时间的漂移）。增量相对上一行的快照，第一行相对启动时的零。
+    let sample_interval = state.config.timing.sample_interval.max(Duration::from_millis(10));
+    let (at, mut sample_ts) = next_sample_at(sample_interval, 0);
+    let sample_timer = tokio::time::sleep_until(at);
+    tokio::pin!(sample_timer);
+    let mut last_counters = metrics::CounterValues::default();
     loop {
         tokio::select! {
+            _ = &mut sample_timer => {
+                // 计数器的快照在这里同步取（便宜），写库放到后台，不挡住别的定时任务。
+                let counters = state.metrics.snapshot();
+                let delta = counters.since(&last_counters);
+                last_counters = counters;
+                let (st, ts) = (state.clone(), sample_ts);
+                tokio::spawn(async move { write_sample(&st, ts, delta).await });
+                let (at, ts) = next_sample_at(sample_interval, sample_ts);
+                sample_ts = ts;
+                sample_timer.as_mut().reset(at);
+            }
             _ = seen_refresh.tick() => {
                 if refreshing.as_ref().is_none_or(|h| h.is_finished()) {
                     let st = state.clone();
@@ -341,8 +397,12 @@ async fn background_tasks(state: Arc<AppState>) {
                 }
             }
             _ = every_hour.tick() => {
-                if let Err(e) = state.store.purge_audit_before(now_ms().saturating_sub(AUDIT_RETENTION_MS)).await {
+                if let Err(e) = state.store.purge_audit_before(now_ms().saturating_sub(store::AUDIT_RETENTION_MS)).await {
                     tracing::warn!(error = %e, "failed to purge old audit entries");
+                }
+                let samples_before = now_ms().saturating_sub(metrics::samples::SAMPLE_RETENTION_MS);
+                if let Err(e) = state.store.purge_samples_before(samples_before).await {
+                    tracing::warn!(error = %e, "failed to purge old samples");
                 }
             }
         }

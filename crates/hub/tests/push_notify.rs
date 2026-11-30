@@ -769,6 +769,34 @@ async fn the_test_push_reports_gone_and_error() {
 }
 
 #[tokio::test]
+async fn push_results_are_counted_and_a_gone_subscription_is_not_a_push_service_failure() {
+    let rig = Rig::new().await;
+    let status = || async { rig.hub.get("/api/admin/status", &rig.cookie).await.json::<Value>().await.unwrap() };
+    let push_state = |v: &Value| {
+        let d = v["dependencies"].as_array().unwrap().iter().find(|d| d["name"] == "push").unwrap().clone();
+        (d.get("last_ok_ms").is_some(), d.get("last_error_ms").is_some())
+    };
+    let counts =
+        |v: &Value| (v["counters"]["pushes_sent"].as_u64().unwrap(), v["counters"]["pushes_failed"].as_u64().unwrap());
+    let test_push = || rig.hub.send(Method::POST, "/api/push/test", &rig.cookie, json!({ "device_id": rig.web.id }));
+
+    assert_eq!(push_state(&status().await), (false, false), "nothing pushed yet");
+    assert_eq!(test_push().await.status(), 200);
+    let v = status().await;
+    assert_eq!((counts(&v), push_state(&v)), ((1, 0), (true, false)));
+
+    rig.push.set_status(500);
+    test_push().await;
+    let v = status().await;
+    assert_eq!((counts(&v), push_state(&v)), ((1, 1), (true, true)));
+
+    // 410：订阅失效是推送服务正常的回答，两个计数都不加
+    rig.push.set_status(410);
+    test_push().await;
+    assert_eq!(counts(&status().await), (1, 1));
+}
+
+#[tokio::test]
 async fn the_test_push_checks_the_device_like_subscribing_does() {
     let rig = Rig::new().await;
     let (gid, guest) = rig.hub.invite_account(&rig.cookie).await;

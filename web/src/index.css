@@ -28,6 +28,9 @@
   --danger-subtle: #fdecec;
   --info: #1d4ed8;
   --info-subtle: #e8f0fe;
+  /* 图表的两个系列色（管理页的趋势）：蓝、橙，色觉障碍下也分得开；橙色对白底不到 3:1，所以每张图都带数据表 */
+  --chart-1: #257de0;
+  --chart-2: #f47230;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 4px 16px rgb(0 0 0 / 0.06);
   --msg-gap: 1.25rem;
   color-scheme: light;
@@ -57,6 +60,8 @@
   --danger-subtle: #3a1d1d; /* inputValidation.errorBackground */
   --info: #57a3f8; /* charts.blue */
   --info-subtle: #1e3a47; /* inputValidation.infoBackground */
+  --chart-1: #338ced; /* 同一对色相按深色底调过的一档 */
+  --chart-2: #e76624;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.35);
   color-scheme: dark;
 }
@@ -99,6 +104,8 @@ html[data-font='lg'] {
   --color-danger-subtle: var(--danger-subtle);
   --color-info: var(--info);
   --color-info-subtle: var(--info-subtle);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
   --shadow-pop: var(--shadow);
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
   --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;

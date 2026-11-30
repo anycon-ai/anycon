@@ -28,7 +28,7 @@ use crate::store::{Account, NewAudit, QuotaOverride};
 use crate::util::{ip_prefix, now_ms};
 
 use super::accounts::cannot_modify_self;
-use super::api::{admin_account_view, AdminAccountView};
+use super::console::{account_view, AdminAccountView};
 use super::json::ApiJson;
 use super::session::{Authed, Client};
 
@@ -50,9 +50,9 @@ async fn target(state: &AppState, auth: &Authed, id: &str) -> ApiResult<Account>
 }
 
 /// 带停用信息的账号行（详情和停用接口的响应）。
-async fn account_row(state: &AppState, account: Account) -> ApiResult<AdminAccountView> {
-    let suspension = state.store.get_suspension(&account.id).await?;
-    Ok(admin_account_view(state, account).with_suspension(suspension))
+async fn account_row(state: &AppState, account_id: &str) -> ApiResult<AdminAccountView> {
+    let suspension = state.store.get_suspension(account_id).await?;
+    Ok(account_view(state, account_id).await?.with_suspension(suspension))
 }
 
 // ---------------------------------------------------------------------------
@@ -137,7 +137,7 @@ pub async fn account_detail(
     let browser_sessions = state.store.list_web_sessions(&id, now_ms()).await?.len();
     let quota = quota_view(&state, &id).await?;
     Ok(Json(AdminAccountDetail {
-        account: account_row(&state, account).await?,
+        account: account_row(&state, &id).await?,
         login_methods,
         devices,
         browser_sessions,
@@ -182,8 +182,7 @@ pub async fn suspend(
     {
         return Err(ApiError::not_found());
     }
-    let account = state.store.get_account(&id).await?.ok_or_else(ApiError::not_found)?;
-    Ok(Json(account_row(&state, account).await?))
+    Ok(Json(account_row(&state, &id).await?))
 }
 
 /// `DELETE /api/admin/accounts/:id/suspend`。
@@ -200,8 +199,7 @@ pub async fn unsuspend(
     if account_suspend::unsuspend(&state, &id, &auth.account.id, &ip_prefix(client.ctx.ip)).await?.is_none() {
         return Err(ApiError::not_found());
     }
-    let account = state.store.get_account(&id).await?.ok_or_else(ApiError::not_found)?;
-    Ok(Json(account_row(&state, account).await?))
+    Ok(Json(account_row(&state, &id).await?))
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +266,7 @@ async fn set_quota(
         .audit(NewAudit {
             event: "quota_changed",
             account_id: Some(id.to_string()),
+            actor_id: Some(auth.account.id.clone()),
             ip_prefix: Some(ip_prefix(client.ctx.ip)),
             detail: Some(serde_json::json!({ "by": auth.account.id, "limits": quota })),
             ..Default::default()

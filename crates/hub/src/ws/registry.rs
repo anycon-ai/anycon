@@ -700,6 +700,32 @@ impl Registry {
         stats
     }
 
+    /// 此刻有永久连接在线的账号（管理页账号列表的 `online` 和 `online=1` 过滤）。一次取一整份：调用方拿它逐行查，
+    /// 不必对每一行都来锁路由表。
+    pub fn online_account_ids(&self) -> HashSet<String> {
+        self.table.read().expect("registry").permanent_by_account.keys().cloned().collect()
+    }
+
+    /// 此刻在线的永久连接按（设备类型，自报的版本）计数（`/api/admin/status.client_versions`）。版本是客户端自己报的字符串，
+    /// 截到 `max_version_chars` 个字符再分组。按数量从多到少、再按类型和版本排序。只有数量。
+    pub fn client_versions(&self, max_version_chars: usize) -> Vec<(DeviceKind, String, usize)> {
+        let mut groups: HashMap<(DeviceKind, String), usize> = HashMap::new();
+        {
+            let t = self.table.read().expect("registry");
+            for c in t.conns.values().filter(|c| c.is_permanent() && c.preview.is_none()) {
+                let version: String = c.client.version.chars().take(max_version_chars).collect();
+                *groups.entry((c.client.kind, version)).or_default() += 1;
+            }
+        }
+        let mut out: Vec<(DeviceKind, String, usize)> = groups.into_iter().map(|((k, v), n)| (k, v, n)).collect();
+        out.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| crate::store::kind_to_str(a.0).cmp(crate::store::kind_to_str(b.0)))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        out
+    }
+
     /// 此刻在线的永久连接的设备 id 和对端 IP（定期刷新 `last_seen` 用）。临时连接和预览连接不是设备，不在里面。
     pub fn permanent_endpoints(&self) -> Vec<(String, IpAddr)> {
         self.table

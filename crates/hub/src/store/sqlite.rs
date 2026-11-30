@@ -25,12 +25,16 @@ use super::{
     RotateOutcome, SetEmailOutcome, Store, StoreError, StoreResult, StoreStats, WebSession,
 };
 use super::{touch_order, AuditFilter, CreateDevicesOutcome, DeviceLimits, DeviceSeen, TOUCH_CHUNK};
+use super::{AccountFilter, AccountOrder, AdminAccountRow, AdminStats, QuotaOverride, Sample, Suspension};
 use super::{Identity, IdentityAccountOutcome, LinkIdentityOutcome, NewIdentityAccount, NewOAuthState, OAuthState};
-use super::{QuotaOverride, Suspension};
 
 /// 设备被看到：吊销了的不动（见 [`Store::touch_device_seen`]）。
 const TOUCH_DEVICE_SQL: &str =
     "UPDATE devices SET last_seen_ms = ?, last_ip_prefix = ? WHERE id = ? AND revoked_at_ms IS NULL";
+
+/// 这些设备（`?2` 是设备 id 的 JSON 数组）的账号最近一次被看到：`accounts.last_seen_ms` 只增不减，吊销了的设备不算。
+const TOUCH_ACCOUNTS_SQL: &str = "UPDATE accounts SET last_seen_ms = MAX(last_seen_ms, ?1) WHERE id IN \
+     (SELECT account_id FROM devices WHERE id IN (SELECT value FROM json_each(?2)) AND revoked_at_ms IS NULL)";
 
 /// 库里已应用的最新迁移版本；还没有迁移记录（新库）时为 `None`。
 async fn applied_version(pool: &SqlitePool) -> Option<i64> {
@@ -197,6 +201,10 @@ impl SqliteStore {
 
 #[async_trait]
 impl Store for SqliteStore {
+    fn backend_name(&self) -> &'static str {
+        "sqlite"
+    }
+
     async fn ping(&self) -> StoreResult<()> {
         sqlx::query("SELECT 1").fetch_one(&self.pool).await.map_err(be)?;
         Ok(())
@@ -1084,13 +1092,22 @@ impl Store for SqliteStore {
     }
 
     async fn touch_device_seen(&self, id: &str, ip_prefix: &str, now_ms: u64) -> StoreResult<()> {
+        // 一个事务：设备和它的账号一起推进（第一条就是写，一开始就拿写锁）。
+        let mut tx = self.pool.begin().await.map_err(be)?;
         sqlx::query(TOUCH_DEVICE_SQL)
             .bind(now_ms as i64)
             .bind(ip_prefix)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(be)?;
+        sqlx::query(TOUCH_ACCOUNTS_SQL)
+            .bind(now_ms as i64)
+            .bind(super::json_list(&[id.to_string()]))
+            .execute(&mut *tx)
+            .await
+            .map_err(be)?;
+        tx.commit().await.map_err(be)?;
         Ok(())
     }
 
@@ -1107,6 +1124,13 @@ impl Store for SqliteStore {
                     .await
                     .map_err(be)?;
             }
+            let ids: Vec<String> = chunk.iter().map(|s| s.id.clone()).collect();
+            sqlx::query(TOUCH_ACCOUNTS_SQL)
+                .bind(now_ms as i64)
+                .bind(super::json_list(&ids))
+                .execute(&mut *tx)
+                .await
+                .map_err(be)?;
             tx.commit().await.map_err(be)?;
         }
         Ok(())
@@ -1208,12 +1232,14 @@ impl Store for SqliteStore {
     async fn insert_audit(&self, e: NewAudit, now_ms: u64) -> StoreResult<()> {
         let detail = e.detail.map(|v| v.to_string());
         sqlx::query(
-            "INSERT INTO hub_audit (ts_ms, event, account_id, device_id, ip_prefix, user_agent, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO hub_audit (ts_ms, event, account_id, device_id, actor_id, ip_prefix, user_agent, detail) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(now_ms as i64)
         .bind(e.event)
         .bind(e.account_id)
         .bind(e.device_id)
+        .bind(e.actor_id)
         .bind(e.ip_prefix)
         .bind(e.user_agent)
         .bind(detail)
@@ -1229,14 +1255,24 @@ impl Store for SqliteStore {
         before_id: Option<i64>,
         filter: &AuditFilter,
     ) -> StoreResult<Vec<AuditEntry>> {
+        let events = (!filter.events.is_empty()).then(|| super::json_list(&filter.events));
         let rows = sqlx::query(
-            "SELECT id, ts_ms, event, account_id, device_id, ip_prefix, user_agent, detail FROM hub_audit \
-             WHERE (?1 IS NULL OR id < ?1) AND (?2 IS NULL OR account_id = ?2) AND (?3 IS NULL OR event = ?3) \
-             ORDER BY id DESC LIMIT ?4",
+            "SELECT id, ts_ms, event, account_id, device_id, actor_id, ip_prefix, user_agent, detail FROM hub_audit \
+             WHERE (?1 IS NULL OR id < ?1) AND (?2 IS NULL OR account_id = ?2) \
+               AND (?3 IS NULL OR event IN (SELECT value FROM json_each(?3))) \
+               AND (?4 IS NULL OR device_id = ?4) AND (?5 IS NULL OR actor_id = ?5) \
+               AND (?6 = 0 OR actor_id IS NOT NULL) \
+               AND (?7 IS NULL OR ts_ms >= ?7) AND (?8 IS NULL OR ts_ms < ?8) \
+             ORDER BY id DESC LIMIT ?9",
         )
         .bind(before_id)
         .bind(filter.account_id.as_deref())
-        .bind(filter.event.as_deref())
+        .bind(events)
+        .bind(filter.device_id.as_deref())
+        .bind(filter.actor_id.as_deref())
+        .bind(i64::from(filter.by_admin))
+        .bind(filter.from_ms.map(|v| v.min(i64::MAX as u64) as i64))
+        .bind(filter.to_ms.map(|v| v.min(i64::MAX as u64) as i64))
         .bind(i64::from(limit))
         .fetch_all(&self.pool)
         .await
@@ -1250,6 +1286,7 @@ impl Store for SqliteStore {
                     event: s(r, "event")?,
                     account_id: s_opt(r, "account_id")?,
                     device_id: s_opt(r, "device_id")?,
+                    actor_id: s_opt(r, "actor_id")?,
                     ip_prefix: s_opt(r, "ip_prefix")?,
                     user_agent: s_opt(r, "user_agent")?,
                     detail,
@@ -1405,7 +1442,7 @@ impl Store for SqliteStore {
         Ok(())
     }
 
-    // ---- multi：配额、账号删除、管理员标记、账号搜索（SQL 在 `multi.rs`） ----
+    // ---- multi：配额、账号删除、管理员标记（SQL 在 `multi.rs`） ----
 
     async fn count_devices(&self, account_id: &str) -> StoreResult<(u32, u32)> {
         self.count_devices_impl(account_id).await
@@ -1426,15 +1463,6 @@ impl Store for SqliteStore {
 
     async fn delete_account(&self, account_id: &str, tombstone: NewAudit, now_ms: u64) -> StoreResult<bool> {
         self.delete_account_impl(account_id, tombstone, now_ms).await
-    }
-
-    async fn search_accounts(
-        &self,
-        query: &str,
-        limit: u32,
-        after: Option<(u64, String)>,
-    ) -> StoreResult<Vec<Account>> {
-        self.search_accounts_impl(query, limit, after).await
     }
 
     // ---- 管理员的账号处置（实现在 admin.rs） ----
@@ -1477,6 +1505,42 @@ impl Store for SqliteStore {
 
     async fn list_account_quotas(&self) -> StoreResult<Vec<(String, QuotaOverride)>> {
         self.list_account_quotas_impl().await
+    }
+
+    // ---- 管理控制台（实现在 admin.rs） ----
+
+    async fn admin_list_accounts(
+        &self,
+        filter: &AccountFilter,
+        order: AccountOrder,
+        limit: u32,
+        after: Option<(u64, String)>,
+    ) -> StoreResult<Vec<AdminAccountRow>> {
+        self.admin_list_accounts_impl(filter, order, limit, after).await
+    }
+
+    async fn admin_count_accounts(&self, filter: &AccountFilter) -> StoreResult<u64> {
+        self.admin_count_accounts_impl(filter).await
+    }
+
+    async fn admin_account_row(&self, account_id: &str) -> StoreResult<Option<AdminAccountRow>> {
+        self.admin_account_row_impl(account_id).await
+    }
+
+    async fn admin_stats(&self, now_ms: u64) -> StoreResult<AdminStats> {
+        self.admin_stats_impl(now_ms).await
+    }
+
+    async fn insert_sample(&self, sample: &Sample) -> StoreResult<()> {
+        self.insert_sample_impl(sample).await
+    }
+
+    async fn list_samples(&self, from_ms: u64) -> StoreResult<Vec<Sample>> {
+        self.list_samples_impl(from_ms).await
+    }
+
+    async fn purge_samples_before(&self, ts_ms: u64) -> StoreResult<u64> {
+        self.purge_samples_before_impl(ts_ms).await
     }
 }
 

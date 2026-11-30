@@ -17,31 +17,40 @@ use crate::app::AppState;
 use crate::store::{NewAudit, StoreResult};
 use crate::util::now_ms;
 
-/// 谁发起的删除；写进 `account_deleted` 审计的 `detail.by`。
+/// 谁发起的删除；写进 `account_deleted` 审计的 `detail.by`（管理员删的另外在 `actor_id` 里记操作者的账号 id）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeletedBy {
+pub enum DeletedBy<'a> {
     /// 账号主人自己（`DELETE /api/me`）。
     Owner,
-    /// 管理员（`DELETE /api/admin/accounts/:id`）。
-    Admin,
+    /// 管理员（`DELETE /api/admin/accounts/:id`），带操作者的账号 id。
+    Admin(&'a str),
 }
 
-impl DeletedBy {
+impl DeletedBy<'_> {
     pub fn as_str(self) -> &'static str {
         match self {
             DeletedBy::Owner => "self",
-            DeletedBy::Admin => "admin",
+            DeletedBy::Admin(_) => "admin",
+        }
+    }
+
+    /// 审计的 `actor_id`：管理员删的才有。
+    fn actor_id(self) -> Option<String> {
+        match self {
+            DeletedBy::Owner => None,
+            DeletedBy::Admin(admin) => Some(admin.to_string()),
         }
     }
 }
 
 /// 删账号。账号不存在返回 `false`（比如两个请求同时删它，输的一方）。
-pub async fn delete_account(state: &AppState, account_id: &str, by: DeletedBy) -> StoreResult<bool> {
+pub async fn delete_account(state: &AppState, account_id: &str, by: DeletedBy<'_>) -> StoreResult<bool> {
     // 库里删了就查不到设备了，要靠它们中止内存里的配对 / 接入：先记下来。
     let devices = state.store.list_devices(account_id).await?;
     let tombstone = NewAudit {
         event: "account_deleted",
         account_id: Some(account_id.to_string()),
+        actor_id: by.actor_id(),
         detail: Some(json!({ "by": by.as_str() })),
         ..Default::default()
     };

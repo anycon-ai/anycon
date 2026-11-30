@@ -28,6 +28,7 @@ use serde::Deserialize;
 use crate::app::AppState;
 use crate::config::{Limits, Timing};
 use crate::enroll;
+use crate::metrics::Counter;
 use crate::pairing::{self, BeginError, ConfirmOutcome, Origin};
 use crate::quota;
 use crate::store::{Device, NewAudit, RotateOutcome};
@@ -75,8 +76,9 @@ fn close_reason(code: u16) -> &'static str {
     }
 }
 
-/// 认证阶段（尚未拆分 socket）的失败收尾。
-async fn reject(socket: &mut WebSocket, reason: AuthFailReason) {
+/// 认证阶段（尚未拆分 socket）的失败收尾。计一次 `ws_auth_fail`。
+async fn reject(state: &AppState, socket: &mut WebSocket, reason: AuthFailReason) {
+    state.metrics.inc(Counter::WsAuthFail);
     let code = match reason {
         AuthFailReason::Revoked => close_code::REVOKED,
         AuthFailReason::Protocol => close_code::AUTH_TIMEOUT,
@@ -108,7 +110,7 @@ async fn authenticate(state: &Arc<AppState>, socket: &mut WebSocket, preview_lab
             Ok(Some(Ok(Message::Binary(b)))) => break b,
             Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
             Ok(Some(Ok(Message::Text(_)))) => {
-                reject(socket, AuthFailReason::Protocol).await;
+                reject(state, socket, AuthFailReason::Protocol).await;
                 return None;
             }
         }
@@ -120,16 +122,16 @@ async fn authenticate(state: &Arc<AppState>, socket: &mut WebSocket, preview_lab
         .filter(|e| e.kind == Kind::Control && e.v == ENVELOPE_VERSION)
         .and_then(|e| e.control_body().ok());
     let Some(Control::Auth { device_token, protocol_version, client, preview_token }) = parsed else {
-        reject(socket, AuthFailReason::Protocol).await;
+        reject(state, socket, AuthFailReason::Protocol).await;
         return None;
     };
     if protocol_version.abs_diff(PROTOCOL_VERSION) > 1 {
-        reject(socket, AuthFailReason::Version).await;
+        reject(state, socket, AuthFailReason::Version).await;
         return None;
     }
     // 这个版本不认识的设备种类：hub 不知道它该有什么规则，也存不下它
     if client.kind == DeviceKind::Unknown {
-        reject(socket, AuthFailReason::Protocol).await;
+        reject(state, socket, AuthFailReason::Protocol).await;
         return None;
     }
 
@@ -137,12 +139,12 @@ async fn authenticate(state: &Arc<AppState>, socket: &mut WebSocket, preview_lab
     match (preview_label, preview_token) {
         (None, None) => {}
         (None, Some(_)) => {
-            reject(socket, AuthFailReason::Protocol).await;
+            reject(state, socket, AuthFailReason::Protocol).await;
             return None;
         }
         (Some(label), token) => {
             let Some(token) = token.filter(|_| device_token.is_none() && client.kind == DeviceKind::Web) else {
-                reject(socket, AuthFailReason::Protocol).await;
+                reject(state, socket, AuthFailReason::Protocol).await;
                 return None;
             };
             // 令牌不存在、过期、或绑定的不是主机名里的 label：一律 `invalid`（不说是哪一种）。
@@ -157,12 +159,12 @@ async fn authenticate(state: &Arc<AppState>, socket: &mut WebSocket, preview_lab
                 }
             };
             let Some(t) = found.filter(|t| t.label == label && t.expires_at_ms > now_ms() && token.len() <= 256) else {
-                reject(socket, AuthFailReason::Invalid).await;
+                reject(state, socket, AuthFailReason::Invalid).await;
                 return None;
             };
             // 停用时令牌已经删了；这里兜住「查到令牌之后、停用提交之前」的那一刻（登记时在路由表的锁里还会再查一次）。
             if state.registry.is_suspended(&t.account_id) {
-                reject(socket, AuthFailReason::Suspended).await;
+                reject(state, socket, AuthFailReason::Suspended).await;
                 return None;
             }
             let meta = PreviewMeta {
@@ -183,16 +185,16 @@ async fn authenticate(state: &Arc<AppState>, socket: &mut WebSocket, preview_lab
         Some(token) => match state.store.find_device_by_token_hash(&hash_token(&token), now_ms()).await {
             // 账号被停用（docs/spec/hub.md § 2.7）：设备没有吊销，token 还认得，但不让连。登记进路由表时在锁里再查一次。
             Ok(Some(d)) if d.revoked_at_ms.is_none() && state.registry.is_suspended(&d.account_id) => {
-                reject(socket, AuthFailReason::Suspended).await;
+                reject(state, socket, AuthFailReason::Suspended).await;
                 return None;
             }
             Ok(Some(d)) if d.revoked_at_ms.is_none() => Some(d),
             Ok(Some(_)) => {
-                reject(socket, AuthFailReason::Revoked).await;
+                reject(state, socket, AuthFailReason::Revoked).await;
                 return None;
             }
             Ok(None) => {
-                reject(socket, AuthFailReason::Invalid).await;
+                reject(state, socket, AuthFailReason::Invalid).await;
                 return None;
             }
             Err(e) => {
@@ -276,7 +278,7 @@ pub async fn run_socket(state: Arc<AppState>, mut socket: WebSocket, ctx: Upgrad
         // 节点收到的是 `preview_peer` 而不是 `peer_online`（`Registry::register_preview`）。
         let max = state.config.limits.preview_max_connections as usize;
         if let Err(refused) = state.registry.register_preview(&conn, max, auth_ok) {
-            refuse(&conn, refused, "preview_connections");
+            refuse(&state, &conn, refused, "preview_connections");
             let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer).await;
             writer.abort();
             return;
@@ -298,7 +300,7 @@ pub async fn run_socket(state: Arc<AppState>, mut socket: WebSocket, ctx: Upgrad
         let reg = match state.registry.register_counted(&conn, max_connections, auth_ok) {
             Ok(reg) => reg,
             Err(refused) => {
-                refuse(&conn, refused, "connections");
+                refuse(&state, &conn, refused, "connections");
                 let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer).await;
                 writer.abort();
                 return;
@@ -443,9 +445,11 @@ pub async fn run_socket(state: Arc<AppState>, mut socket: WebSocket, ctx: Upgrad
 
 /// 登记被路由表拒绝（[`Refused`]）：发 `auth_fail`，再按原因关闭。配额满了是 `1008`（日志记是哪一项，不记账号），
 /// 账号被停用是 `4006`。
-fn refuse(conn: &Conn, refused: Refused, quota_limit: &'static str) {
+fn refuse(state: &AppState, conn: &Conn, refused: Refused, quota_limit: &'static str) {
+    state.metrics.inc(Counter::WsAuthFail);
     match refused {
         Refused::Quota => {
+            state.metrics.inc(Counter::QuotaRejected);
             tracing::info!(limit = quota_limit, "quota exceeded");
             conn.send_control(&Control::AuthFail { reason: AuthFailReason::Quota });
             conn.close(1008, "closing");
@@ -649,6 +653,7 @@ async fn on_binary(state: &Arc<AppState>, conn: &Arc<Conn>, cs: &mut ConnState, 
         cs.limiter.check(now, frame.len(), byte_budget(conn, limits), limits.conn_envelopes_per_sec)
     };
     if let Some(retry_after_ms) = over {
+        state.metrics.inc(Counter::RateLimited);
         cs.on_over_limit(conn, now, retry_after_ms, &state.config.timing);
     }
     on_frame(state, conn, cs, frame, hdr, over.is_some(), now).await;
@@ -731,6 +736,7 @@ fn give_back(conn: &Conn, to: &str, seq: u64) {
 /// 集合满了（[`MAX_RETURNED`] 项）说明发送方无视回执一直在发新的，不守规则：不再退回、不再记，
 /// 以 `1008` 断开它，之后读到的帧都不处理。
 fn bounce(state: &AppState, conn: &Conn, cs: &mut ConnState, target: &Conn, to: &str, seq: u64, cause: Option<Cause>) {
+    state.metrics.inc(Counter::EnvelopesUndelivered);
     match state.registry.stick(conn.id, target, to, seq, cause) {
         Ok(()) => give_back(conn, to, seq),
         Err(TooManyReturned) => {
@@ -790,6 +796,7 @@ fn forward(
         state.broker.touch(&me, &hdr.to);
     }
     let Some(target) = state.registry.get(&hdr.to) else {
+        state.metrics.inc(Counter::EnvelopesUndelivered);
         tracing::debug!(device = %me, to = %hdr.to, kind = ?hdr.kind, seq = hdr.seq, "target offline");
         if hdr.kind == Kind::Notify {
             // 收件设备不在线：触发 Web Push / 邮件（后台判定，不阻塞转发；在线的设备经 WebSocket 收到信封，不推）。
@@ -816,17 +823,20 @@ fn forward(
     if hdr.kind == Kind::Handshake {
         if over {
             tracing::debug!(from = %me, to = %hdr.to, seq = hdr.seq, len, "backpressure: sender over its rate budget (handshake)");
+            state.metrics.inc(Counter::EnvelopesUndelivered);
             give_back(conn, &hdr.to, hdr.seq);
             return;
         }
         if let Some(wait) = preview_over_budget(state, preview_account.as_ref(), len) {
             tracing::debug!(from = %me, to = %hdr.to, seq = hdr.seq, len, "backpressure: preview budget used up (handshake)");
             cs.on_preview_over_budget(conn, &hdr.to, wait);
+            state.metrics.inc(Counter::EnvelopesUndelivered);
             give_back(conn, &hdr.to, hdr.seq);
             return;
         }
         match target.push_frame(frame) {
             Ok(()) => {
+                state.metrics.inc(Counter::EnvelopesForwarded);
                 charge(cs);
                 cs.limiter.note_progress();
                 // 这一对设备的传输在重新握手：旧传输上两个方向的顺序约束都作废
@@ -836,9 +846,11 @@ fn forward(
             }
             Err(PushError::Full) => {
                 tracing::debug!(from = %me, to = %hdr.to, seq = hdr.seq, len, "backpressure: target buffer full (handshake)");
+                state.metrics.inc(Counter::EnvelopesUndelivered);
                 give_back(conn, &hdr.to, hdr.seq);
             }
             Err(PushError::Closed) => {
+                state.metrics.inc(Counter::EnvelopesUndelivered);
                 conn.send_control(&Control::Undeliverable { to: hdr.to.clone(), seq: hdr.seq });
             }
         }
@@ -870,6 +882,7 @@ fn forward(
     }
     match target.push_frame(frame) {
         Ok(()) => {
+            state.metrics.inc(Counter::EnvelopesForwarded);
             charge(cs);
             cs.limiter.note_progress();
             if hdr.kind == Kind::Data {
@@ -890,6 +903,7 @@ fn forward(
             bounce(state, conn, cs, &target, &hdr.to, hdr.seq, Some(Cause::BufferFull));
         }
         Err(PushError::Closed) => {
+            state.metrics.inc(Counter::EnvelopesUndelivered);
             sticky.clear(conn.id, &hdr.to);
             conn.send_control(&Control::Undeliverable { to: hdr.to.clone(), seq: hdr.seq });
         }
@@ -907,6 +921,7 @@ async fn on_control(state: &Arc<AppState>, conn: &Arc<Conn>, cs: &mut ConnState,
                     return;
                 }
                 if cs.temp_pair_begins >= state.config.limits.temp_pair_begins_per_conn {
+                    state.metrics.inc(Counter::RateLimited);
                     tracing::info!(limit = "temp_pair_begin", "rate limited");
                     cs.receipt(conn, Control::PairFailed { reason: PairFailReason::RateLimited });
                     return;
@@ -934,6 +949,7 @@ async fn on_control(state: &Arc<AppState>, conn: &Arc<Conn>, cs: &mut ConnState,
         }
         Control::PairJoin { match_id } => {
             if state.limits.pair_join.check(conn.ip).is_err() {
+                state.metrics.inc(Counter::RateLimited);
                 tracing::info!(limit = "pair_join", "rate limited");
                 cs.receipt(conn, Control::PairFailed { reason: PairFailReason::RateLimited });
                 return;
@@ -1042,6 +1058,7 @@ async fn on_rotate_token(state: &Arc<AppState>, conn: &Arc<Conn>, cs: &mut ConnS
                     event: "token_rotated",
                     account_id: conn.account_id(),
                     device_id: Some(device.clone()),
+                    actor_id: None,
                     ip_prefix: Some(ip_prefix(conn.ip)),
                     user_agent: None,
                     detail: None,
@@ -1096,6 +1113,7 @@ async fn on_enroll_begin(state: &Arc<AppState>, conn: &Arc<Conn>, cs: &mut ConnS
     };
 
     if state.limits.enroll_begin.check(conn.ip).is_err() {
+        state.metrics.inc(Counter::RateLimited);
         tracing::info!(limit = "enroll_begin_ip", "rate limited");
         return rate_limited(cs);
     }
@@ -1117,6 +1135,7 @@ async fn on_enroll_begin(state: &Arc<AppState>, conn: &Arc<Conn>, cs: &mut ConnS
         }
     }
     if state.account_limits.enroll_begin.check(&account).is_err() {
+        state.metrics.inc(Counter::RateLimited);
         tracing::info!(limit = "enroll_begin_account", "rate limited");
         return rate_limited(cs);
     }
@@ -1149,6 +1168,7 @@ async fn on_enroll_begin(state: &Arc<AppState>, conn: &Arc<Conn>, cs: &mut ConnS
             event: "enroll_started",
             account_id: Some(account),
             device_id: conn.is_permanent().then(|| conn.device_id()),
+            actor_id: None,
             ip_prefix: Some(ip_prefix(conn.ip)),
             user_agent: None,
             detail: Some(serde_json::json!({ "node": node, "enroll_id": started.id })),

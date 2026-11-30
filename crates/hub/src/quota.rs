@@ -132,6 +132,7 @@ pub fn record_pairing_attempt(state: &AppState, account_id: &str) -> bool {
         return true;
     };
     if window.try_record_within(&account_id.to_string(), limit).is_err() {
+        state.metrics.inc(crate::metrics::Counter::QuotaRejected);
         tracing::info!(limit = "daily_pairings", "quota exceeded");
         return false;
     }
@@ -146,6 +147,7 @@ pub fn pairing_quota_left(state: &AppState, account_id: &str) -> bool {
         return true;
     };
     if window.is_full_within(&account_id.to_string(), limit) {
+        state.metrics.inc(crate::metrics::Counter::QuotaRejected);
         tracing::info!(limit = "daily_pairings", "quota exceeded");
         return false;
     }

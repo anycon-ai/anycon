@@ -1,5 +1,6 @@
-// /admin/accounts/:id（spec/web.md § 4.10，ADR-67）：账号详情和处置——停用 / 恢复（可带备注）、踢掉全部浏览器会话、吊销设备、
-// 单独配额（空 = 默认，1–10000，全部恢复默认）、删除，以及这个账号的审计（X-Next-Cursor 分页）。对自己禁用 hub 不许的操作。
+// /admin/accounts/:id（spec/web.md § 4.10，ADR-67、ADR-68）：账号详情和处置，分成概况、设备、配额、活动四个标签——
+// 停用 / 恢复（可带备注）、踢掉全部浏览器会话、吊销设备、单独配额（空 = 默认，1–10000，全部恢复默认）、删除，
+// 以及这个账号的审计（X-Next-Cursor 分页）。对自己禁用 hub 不许的操作。
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -13,7 +14,7 @@ const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, {}))
 vi.mock('@/components/PageHeader', () => ({ PageHeader: () => null }))
 
-import { AdminAccountPage } from './AdminAccountPage'
+import { AdminAccountPage, type AccountTab } from './AdminAccountPage'
 
 const DEFAULTS = { devices: 10, daemons: 3, connections: 10, daily_pairings: 20 }
 const NOW = 1_700_000_000_000
@@ -57,7 +58,7 @@ function listAudit(c: ApiCall) {
   return { body: rows.slice(from, from + AUDIT_PAGE), headers: from + AUDIT_PAGE < rows.length ? { 'X-Next-Cursor': String(from + AUDIT_PAGE) } : {} }
 }
 
-function mount(extra: Record<string, ApiHandler> = {}, opts: { meId?: string; isAdmin?: boolean; id?: string } = {}) {
+function mount(extra: Record<string, ApiHandler> = {}, opts: { meId?: string; isAdmin?: boolean; id?: string; tab?: AccountTab; onTabChange?: (t: AccountTab) => void } = {}) {
   const meId = opts.meId ?? 'me'
   const api = installFakeApi({
     'GET /api/me': () => ({ id: meId, display_name: 'Root', is_admin: opts.isAdmin ?? true, login_methods: ['email'] }),
@@ -95,13 +96,17 @@ function mount(extra: Record<string, ApiHandler> = {}, opts: { meId?: string; is
   })
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <AdminAccountPage id={opts.id ?? 'a1'} />
+      <AdminAccountPage id={opts.id ?? 'a1'} tab={opts.tab} onTabChange={opts.onTabChange} />
     </QueryClientProvider>,
   )
   return api
 }
 
 const toasts = () => useUi.getState().toasts.map((t) => `${t.kind}:${t.text}`)
+/** 切到一个标签（Radix Tabs 只挂载当前标签的内容）。 */
+async function openTab(user: ReturnType<typeof userEvent.setup>, tab: AccountTab) {
+  await user.click(await screen.findByTestId(`admin-account-tab-${tab}`))
+}
 
 beforeEach(() => {
   navigate.mockReset()
@@ -119,6 +124,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('AdminAccountPage — what it shows', () => {
   it('the account row, sign-in methods, browser session count, devices and quota', async () => {
+    const user = userEvent.setup()
     mount()
     const overview = await screen.findByTestId('admin-account-overview')
     expect(overview).toHaveTextContent('Alice')
@@ -127,7 +133,9 @@ describe('AdminAccountPage — what it shows', () => {
     expect(screen.getByTestId('admin-account-methods')).toHaveTextContent(/GitHub.*Email code/)
     expect(screen.getByTestId('admin-account-sessions')).toHaveTextContent('2 signed-in browsers')
     expect(screen.queryByTestId('admin-account-suspension')).toBeNull()
+    expect(screen.getByTestId('admin-account-tab-devices')).toHaveTextContent('Devices (2)')
 
+    await openTab(user, 'devices')
     const laptop = screen.getByTestId('admin-device-d1')
     expect(laptop).toHaveTextContent('laptop')
     expect(laptop).toHaveTextContent('daemon')
@@ -137,6 +145,7 @@ describe('AdminAccountPage — what it shows', () => {
     expect(screen.getByTestId('admin-device-d2')).toHaveTextContent('https://hub.example')
     expect(screen.queryByTestId('admin-device-version-d2')).toBeNull()
 
+    await openTab(user, 'quota')
     expect(screen.getByTestId('admin-quota-devices-usage')).toHaveTextContent('2 of 50')
     expect(screen.getByTestId('admin-quota-devices')).toHaveTextContent('Set for this account')
     expect(screen.getByTestId('admin-quota-daemons-usage')).toHaveTextContent('1 of 3')
@@ -157,22 +166,34 @@ describe('AdminAccountPage — what it shows', () => {
     expect(screen.queryByTestId('admin-suspend')).toBeNull()
   })
 
-  it('single mode (no quota in the detail): no quota section', async () => {
+  it('single mode (no quota in the detail): no quota tab, and ?tab=quota falls back to the overview', async () => {
     delete detail.quota
-    mount()
+    mount({}, { tab: 'quota', onTabChange: () => {} })
     await screen.findByTestId('admin-account-overview')
+    expect(screen.queryByTestId('admin-account-tab-quota')).toBeNull()
     expect(screen.queryByTestId('admin-account-quota')).toBeNull()
+  })
+
+  it('the tab comes from the address, and switching reports the new one', async () => {
+    const user = userEvent.setup()
+    const onTabChange = vi.fn()
+    mount({}, { tab: 'devices', onTabChange })
+    expect(await screen.findByTestId('admin-device-d1')).toBeInTheDocument()
+    expect(screen.queryByTestId('admin-account-overview')).toBeNull()
+    await openTab(user, 'activity')
+    expect(onTabChange).toHaveBeenCalledWith('activity')
   })
 
   it('an unknown id: says the account is not there, with a way back', async () => {
     mount({}, { id: 'gone' })
     expect(await screen.findByText('Account not found')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Back to accounts' })).toHaveAttribute('href', '/admin')
+    expect(screen.getByRole('link', { name: 'Back to accounts' })).toHaveAttribute('href', '/admin/accounts')
   })
 
-  it('not an administrator: nothing is requested', async () => {
+  it('not an administrator: nothing is requested (the admin layout shows “Administrators only”)', async () => {
     const api = mount({}, { isAdmin: false })
-    expect(await screen.findByText('Administrators only')).toBeInTheDocument()
+    await waitFor(() => expect(api.callsTo('GET /api/me')).toHaveLength(1))
+    await new Promise((r) => setTimeout(r, 50))
     expect(api.callsTo('GET /api/admin/accounts/a1')).toHaveLength(0)
   })
 })
@@ -264,12 +285,19 @@ describe('AdminAccountPage — suspend and unsuspend', () => {
 
 describe('AdminAccountPage — own account', () => {
   it('suspend, sign out all, delete and device revoke are disabled; quota editing is allowed', async () => {
+    const user = userEvent.setup()
     mount({}, { meId: 'a1' })
     await screen.findByTestId('admin-account-overview')
-    for (const id of ['admin-suspend', 'admin-sessions-revoke', 'admin-account-delete', 'admin-device-revoke-d1', 'admin-device-revoke-d2']) {
-      expect(screen.getByTestId(id)).toBeDisabled()
-      expect(screen.getByTestId(id)).toHaveAttribute('title', 'You can’t do this to your own account.')
+    const check = (ids: string[]) => {
+      for (const id of ids) {
+        expect(screen.getByTestId(id)).toBeDisabled()
+        expect(screen.getByTestId(id)).toHaveAttribute('title', 'You can’t do this to your own account.')
+      }
     }
+    check(['admin-suspend', 'admin-sessions-revoke', 'admin-account-delete'])
+    await openTab(user, 'devices')
+    check(['admin-device-revoke-d1', 'admin-device-revoke-d2'])
+    await openTab(user, 'quota')
     expect(screen.getByTestId('admin-quota-devices-input')).toBeEnabled()
     expect(screen.getByTestId('admin-quota-reset')).toBeEnabled()
   })
@@ -290,6 +318,7 @@ describe('AdminAccountPage — browser sessions and devices', () => {
   it('revoking a device asks first, then the device is gone', async () => {
     const user = userEvent.setup()
     const api = mount()
+    await openTab(user, 'devices')
     await user.click(await screen.findByTestId('admin-device-revoke-d2'))
     expect(await screen.findByTestId('admin-device-revoke-dialog')).toHaveTextContent('Revoke “Chrome · macOS”?')
     await user.click(screen.getByTestId('admin-device-revoke-confirm'))
@@ -301,6 +330,7 @@ describe('AdminAccountPage — browser sessions and devices', () => {
   it('a device that is no longer on the account (404) is explained in the dialog', async () => {
     const user = userEvent.setup()
     mount({ 'DELETE /api/admin/accounts/a1/devices/*': () => ({ status: 404, body: errorBody('not_found') }) })
+    await openTab(user, 'devices')
     await user.click(await screen.findByTestId('admin-device-revoke-d1'))
     await user.click(await screen.findByTestId('admin-device-revoke-confirm'))
     expect(await screen.findByTestId('admin-device-revoke-error')).toHaveTextContent('That device is no longer on this account.')
@@ -311,6 +341,7 @@ describe('AdminAccountPage — quota', () => {
   it('saving sends all four limits, empty ones as null, and shows the new effective limits', async () => {
     const user = userEvent.setup()
     const api = mount()
+    await openTab(user, 'quota')
     const devices = await screen.findByTestId('admin-quota-devices-input')
     expect(screen.getByTestId('admin-quota-save')).toBeDisabled() // 没改过
     await user.clear(devices)
@@ -328,6 +359,7 @@ describe('AdminAccountPage — quota', () => {
   it.each(['0', '10001', '2.5', 'many'])('“%s” is not a valid limit: the field says so and Save is disabled', async (bad) => {
     const user = userEvent.setup()
     const api = mount()
+    await openTab(user, 'quota')
     await user.type(await screen.findByTestId('admin-quota-daemons-input'), bad)
     expect(screen.getByTestId('admin-quota-daemons')).toHaveTextContent('Enter a whole number from 1 to 10000')
     expect(screen.getByTestId('admin-quota-daemons-input')).toHaveAttribute('aria-invalid', 'true')
@@ -338,6 +370,7 @@ describe('AdminAccountPage — quota', () => {
   it('“Reset all to defaults” sends DELETE and empties the fields; with nothing set it is disabled', async () => {
     const user = userEvent.setup()
     const api = mount()
+    await openTab(user, 'quota')
     await user.click(await screen.findByTestId('admin-quota-reset'))
     await waitFor(() => expect(screen.getByTestId('admin-quota-devices-input')).toHaveValue(''))
     expect(api.callsTo('DELETE /api/admin/accounts/a1/quota')).toHaveLength(1)
@@ -348,6 +381,7 @@ describe('AdminAccountPage — quota', () => {
   it('the hub refusing the limits is shown under the form', async () => {
     const user = userEvent.setup()
     mount({ 'PUT /api/admin/accounts/a1/quota': () => ({ status: 400, body: errorBody('bad_request') }) })
+    await openTab(user, 'quota')
     await user.type(await screen.findByTestId('admin-quota-daemons-input'), '5')
     await user.click(screen.getByTestId('admin-quota-save'))
     expect(await screen.findByTestId('admin-quota-error')).toHaveTextContent(/whole number from 1 to 10000/)
@@ -361,7 +395,7 @@ describe('AdminAccountPage — delete', () => {
     await user.click(await screen.findByTestId('admin-account-delete'))
     expect(await screen.findByTestId('admin-delete-dialog')).toHaveTextContent('Delete Alice?')
     await user.click(screen.getByTestId('admin-delete-confirm'))
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/admin' }))
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/admin/accounts' }))
     expect(api.callsTo('DELETE /api/admin/accounts/a1')).toHaveLength(1)
     expect(toasts()).toContain('success:Alice was deleted.')
   })
@@ -371,6 +405,7 @@ describe('AdminAccountPage — activity', () => {
   it('lists this account’s audit, newest first, and loads more with the cursor', async () => {
     const user = userEvent.setup()
     const api = mount()
+    await openTab(user, 'activity')
     const list = await screen.findByTestId('admin-audit-list')
     expect(within(list).getAllByRole('listitem').map((li) => li.getAttribute('data-event'))).toEqual(['quota_changed', 'device_paired'])
     expect(screen.getByTestId('admin-audit-5')).toHaveTextContent(/Quota changed.*by you.*Devices 50, Nodes Default/)
@@ -386,9 +421,20 @@ describe('AdminAccountPage — activity', () => {
   it('suspending adds to the activity (the list is fetched again)', async () => {
     const user = userEvent.setup()
     const api = mount()
+    await openTab(user, 'activity')
     await screen.findByTestId('admin-audit-list')
-    await user.click(screen.getByTestId('admin-suspend'))
+    await openTab(user, 'overview')
+    await user.click(await screen.findByTestId('admin-suspend'))
     await user.click(await screen.findByTestId('admin-suspend-confirm'))
+    await waitFor(() => expect(screen.queryByTestId('admin-suspend-dialog')).toBeNull())
+    await openTab(user, 'activity')
     await waitFor(() => expect(api.callsTo('GET /api/admin/audit').length).toBeGreaterThan(1))
+  })
+
+  it('links to the global audit log filtered to this account', async () => {
+    const user = userEvent.setup()
+    mount()
+    await openTab(user, 'activity')
+    expect(await screen.findByTestId('admin-account-audit-all')).toHaveAttribute('href', '/admin/audit?account=a1')
   })
 })

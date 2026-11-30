@@ -51,6 +51,7 @@ pub async fn ws_upgrade(
         return (StatusCode::SERVICE_UNAVAILABLE, "restarting").into_response();
     }
     if let Err(wait) = state.limits.ws_upgrade.check(client.ip) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "ws_upgrade", "rate limited");
         return ApiError::rate_limited(wait).into_response();
     }
@@ -87,6 +88,7 @@ pub async fn preview_ws_upgrade(
         return (StatusCode::SERVICE_UNAVAILABLE, "restarting").into_response();
     }
     if let Err(wait) = state.limits.preview_ws_upgrade.check(client.ip) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "preview_ws_upgrade", "rate limited");
         return ApiError::rate_limited(wait).into_response();
     }

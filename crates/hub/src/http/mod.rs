@@ -8,6 +8,7 @@ pub mod admin;
 pub mod api;
 mod assets;
 pub mod auth;
+pub mod console;
 pub mod email;
 pub mod json;
 pub mod notifications;
@@ -56,15 +57,17 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/devices", get(api::list_devices))
         .route("/devices/{id}", patch(api::patch_device).delete(api::delete_device))
         .route("/preview/tokens", post(preview_api::create_token))
-        .route("/admin/status", get(api::admin_status))
-        .route("/admin/accounts", get(api::admin_accounts))
+        .route("/admin/status", get(console::admin_status))
+        .route("/admin/series", get(console::admin_series))
+        .route("/admin/lookup", get(console::admin_lookup))
+        .route("/admin/accounts", get(console::admin_accounts))
         .route("/admin/accounts/{id}", get(admin::account_detail).delete(accounts::admin_delete_account))
         .route("/admin/accounts/{id}/admin", post(accounts::admin_grant).delete(accounts::admin_revoke))
         .route("/admin/accounts/{id}/suspend", post(admin::suspend).delete(admin::unsuspend))
         .route("/admin/accounts/{id}/quota", put(admin::put_quota).delete(admin::delete_quota))
         .route("/admin/accounts/{id}/sessions", delete(admin::revoke_sessions))
         .route("/admin/accounts/{id}/devices/{device_id}", delete(admin::revoke_device))
-        .route("/admin/audit", get(api::admin_audit));
+        .route("/admin/audit", get(console::admin_audit));
     if single {
         api = api
             .route("/me/tokens", get(api::list_tokens).post(api::create_token))
@@ -95,6 +98,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     let router = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .route("/metrics", get(console::metrics))
         .route("/v1/ws", get(ws::ws_upgrade))
         .route("/capture", get(assets::serve).post(capture_redirect))
         .nest("/api", api)

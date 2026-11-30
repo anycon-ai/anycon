@@ -65,8 +65,15 @@ fn capture() -> Capture {
 async fn logs_never_contain_secrets_or_envelope_bodies() {
     let capture = capture();
 
-    let hub = TestHub::start().await;
+    const METRICS_TOKEN: &str = "metrics-token-that-must-not-be-logged";
+    const WRONG_METRICS_TOKEN: &str = "wrong-metrics-token-that-must-not-be-logged";
+    let hub = TestHub::start_with(|c| c.metrics_token = Some(METRICS_TOKEN.into())).await;
     let mut secrets: Vec<(String, String)> = vec![("admin token".into(), hub.admin_token.clone())];
+    // `/metrics` 的 token：对的和错的都不进日志
+    for token in [METRICS_TOKEN, WRONG_METRICS_TOKEN] {
+        hub.http.get(hub.url("/metrics")).bearer_auth(token).send().await.unwrap();
+        secrets.push(("metrics token".into(), token.into()));
+    }
     // 配对用的短码 / match_id：除了日志，数据目录和 broker 状态里也不能有（admin-token 文件本来就存明文 admin token，所以不对所有秘密做这项检查）
     let mut pairing_secrets: Vec<(String, String)> = Vec::new();
 

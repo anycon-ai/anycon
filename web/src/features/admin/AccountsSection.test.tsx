@@ -1,6 +1,8 @@
-// /admin 的账号管理（spec/web.md § 4.10）：搜索、加载更多（X-Next-Cursor）、授予 / 取消管理员、删除，以及错误码映射。
+// /admin/accounts 的账号表（spec/web.md § 4.10，ADR-68 第 2 条）：搜索、过滤、排序、总数（X-Total-Count）、加载更多（X-Next-Cursor）、
+// 地址参数的来回、授予 / 取消管理员、删除，以及错误码映射。
+import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiAdminAccount } from '@/api/types'
@@ -11,6 +13,7 @@ import { mockRouter } from '@/test/routerMock'
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}))
 
 import { AccountsSection } from './AccountsSection'
+import type { AccountsSearch } from './search'
 
 const acct = (id: string, name: string, over: Partial<ApiAdminAccount> = {}): ApiAdminAccount => ({
   id,
@@ -33,10 +36,30 @@ function listAccounts(c: ApiCall) {
   const from = Number(url.searchParams.get('cursor') ?? 0)
   const all = accounts.filter((a) => !q || a.display_name.toLowerCase().includes(q) || (a.email ?? '').toLowerCase().includes(q) || a.id === url.searchParams.get('q'))
   const page = all.slice(from, from + PAGE)
-  return { body: page, headers: from + PAGE < all.length ? { 'X-Next-Cursor': String(from + PAGE) } : {} }
+  return { body: page, headers: { 'X-Total-Count': String(all.length), ...(from + PAGE < all.length ? { 'X-Next-Cursor': String(from + PAGE) } : {}) } }
 }
 
-function mount(extra: Record<string, ApiHandler> = {}, meId = 'me') {
+/** 页面的地址参数：组件改了什么都记在这里；`setSearch` 模拟从外面改地址（后退、点链接）。 */
+let searches: AccountsSearch[]
+let setSearch: (s: AccountsSearch) => void = () => {}
+
+function Harness({ meId, multi, initial }: { meId: string; multi: boolean; initial: AccountsSearch }) {
+  const [search, set] = useState(initial)
+  setSearch = set
+  return (
+    <AccountsSection
+      meId={meId}
+      multi={multi}
+      search={search}
+      onSearchChange={(next) => {
+        searches.push(next)
+        set(next)
+      }}
+    />
+  )
+}
+
+function mount(extra: Record<string, ApiHandler> = {}, meId = 'me', opts: { multi?: boolean; search?: AccountsSearch } = {}) {
   const api = installFakeApi({
     'GET /api/admin/accounts': listAccounts,
     'POST /api/admin/accounts/*': (c) => {
@@ -61,17 +84,19 @@ function mount(extra: Record<string, ApiHandler> = {}, meId = 'me') {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={queryClient}>
-      <AccountsSection meId={meId} />
+      <Harness meId={meId} multi={opts.multi ?? true} initial={opts.search ?? {}} />
     </QueryClientProvider>,
   )
   return api
 }
 
 const toasts = () => useUi.getState().toasts.map((t) => `${t.kind}:${t.text}`)
-const rows = () => within(screen.getByTestId('admin-account-list')).getAllByRole('listitem')
+const rows = () => within(screen.getByTestId('admin-account-list')).getAllByRole('row')
+const listCalls = (api: { callsTo: (k: string) => ApiCall[] }) => api.callsTo('GET /api/admin/accounts').map((c) => c.path)
 
 beforeEach(() => {
   PAGE = 10
+  searches = []
   useUi.setState({ toasts: [] })
   accounts = [
     acct('me', 'Root', { is_admin: true, admin_by_config: true }),
@@ -149,12 +174,20 @@ describe('search', () => {
     expect(searches[0]!.path).toBe('/api/admin/accounts?limit=50&q=ali')
   })
 
+  it('the term goes into the page address, without the default sort', async () => {
+    const user = userEvent.setup()
+    mount()
+    await screen.findByTestId('admin-account-me')
+    await user.type(screen.getByTestId('admin-account-search'), ' bob ')
+    await waitFor(() => expect(searches.at(-1)).toEqual({ q: 'bob' }))
+  })
+
   it('trims the term, and says when nothing matches', async () => {
     const user = userEvent.setup()
     const api = mount()
     await screen.findByTestId('admin-account-me')
     await user.type(screen.getByTestId('admin-account-search'), '  zzz ')
-    expect(await screen.findByText('No accounts match your search.')).toBeInTheDocument()
+    expect(await screen.findByText('No accounts match these filters.')).toBeInTheDocument()
     expect(api.calls.at(-1)!.path).toBe('/api/admin/accounts?limit=50&q=zzz')
   })
 
@@ -303,5 +336,93 @@ describe('suspended accounts (ADR-67)', () => {
     mount({ 'POST /api/admin/accounts/*': () => ({ status: 409, body: errorBody('account_suspended') }) })
     await user.click(await screen.findByTestId('admin-grant-a1'))
     await waitFor(() => expect(toasts()).toEqual(['error:This account is suspended. Unsuspend it before making it an administrator.']))
+  })
+})
+
+describe('table columns', () => {
+  it('devices, last seen (or online / never) and joined', async () => {
+    accounts[1] = acct('a1', 'Alice', { devices: 3, online: true, last_seen_ms: Date.now() })
+    accounts[2] = acct('a2', 'Bob', { devices: 1, online: false, last_seen_ms: Date.now() - 2 * 3_600_000 })
+    accounts[3] = acct('a3', 'Alicia', { devices: 0, online: false })
+    mount()
+    expect(await screen.findByTestId('admin-account-devices-a1')).toHaveTextContent('3')
+    expect(screen.getByTestId('admin-account-seen-a1')).toHaveTextContent('online')
+    expect(screen.getByTestId('admin-account-seen-a2')).toHaveTextContent(/2 hr/)
+    expect(screen.getByTestId('admin-account-seen-a3')).toHaveTextContent('never')
+    expect(screen.getByTestId('admin-account-joined-a1')).toHaveTextContent(/2023/)
+  })
+})
+
+describe('filters, sort and total (ADR-68)', () => {
+  it('shows the total from X-Total-Count, independent of the page size', async () => {
+    PAGE = 2
+    mount()
+    expect(await screen.findByTestId('admin-accounts-total')).toHaveTextContent('5 accounts')
+    expect(rows()).toHaveLength(2)
+  })
+
+  it('with a filter the total says “matching”', async () => {
+    mount({}, 'me', { search: { status: 'suspended' } })
+    expect(await screen.findByTestId('admin-accounts-total')).toHaveTextContent('5 matching accounts')
+  })
+
+  it('each control changes the address and the request', async () => {
+    const user = userEvent.setup()
+    const api = mount()
+    await screen.findByTestId('admin-account-me')
+    await user.selectOptions(screen.getByTestId('admin-accounts-status'), 'suspended')
+    await waitFor(() => expect(listCalls(api).at(-1)).toBe('/api/admin/accounts?limit=50&status=suspended'))
+    await user.click(screen.getByTestId('admin-accounts-admins'))
+    await waitFor(() => expect(listCalls(api).at(-1)).toBe('/api/admin/accounts?limit=50&status=suspended&role=admin'))
+    expect(screen.getByTestId('admin-accounts-admins')).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByTestId('admin-accounts-quota'))
+    await user.click(screen.getByTestId('admin-accounts-online'))
+    await waitFor(() => expect(listCalls(api).at(-1)).toBe('/api/admin/accounts?limit=50&status=suspended&role=admin&quota=custom&online=1'))
+    await user.selectOptions(screen.getByTestId('admin-accounts-sort'), 'last_seen_asc')
+    await waitFor(() => expect(listCalls(api).at(-1)).toBe('/api/admin/accounts?limit=50&status=suspended&role=admin&quota=custom&online=1&sort=last_seen&order=asc'))
+    expect(searches.at(-1)).toEqual({ status: 'suspended', role: 'admin', quota: 'custom', online: 1, sort: 'last_seen', order: 'asc' })
+    // 关掉一个过滤，地址里就没有它
+    await user.click(screen.getByTestId('admin-accounts-admins'))
+    await waitFor(() => expect(searches.at(-1)).toEqual({ status: 'suspended', quota: 'custom', online: 1, sort: 'last_seen', order: 'asc' }))
+    await user.selectOptions(screen.getByTestId('admin-accounts-status'), '')
+    await user.selectOptions(screen.getByTestId('admin-accounts-sort'), 'created_desc')
+    await waitFor(() => expect(searches.at(-1)).toEqual({ quota: 'custom', online: 1 }))
+  })
+
+  it('a linked view (address with filters) is requested as is and the controls show it', async () => {
+    const api = mount({}, 'me', { search: { q: 'ali', role: 'admin', online: 1, sort: 'last_seen' } })
+    await waitFor(() => expect(listCalls(api)[0]).toBe('/api/admin/accounts?limit=50&q=ali&role=admin&online=1&sort=last_seen'))
+    expect(screen.getByTestId('admin-account-search')).toHaveValue('ali')
+    expect(screen.getByTestId('admin-accounts-sort')).toHaveValue('last_seen_desc')
+    expect(screen.getByTestId('admin-accounts-online')).toHaveAttribute('aria-pressed', 'true')
+    expect(listCalls(api)).toHaveLength(1)
+  })
+
+  it('the address changing from outside (back) updates the search box and the list', async () => {
+    const api = mount({}, 'me', { search: { q: 'bob' } })
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    act(() => setSearch({ q: 'ali' }))
+    await waitFor(() => expect(screen.getByTestId('admin-account-search')).toHaveValue('ali'))
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(listCalls(api).at(-1)).toBe('/api/admin/accounts?limit=50&q=ali')
+    // 外面改的不会被搜索框当成新输入再写回去
+    expect(searches).toEqual([])
+  })
+
+  it('single: no custom-quota filter, and a quota=custom in the address is not sent', async () => {
+    const api = mount({}, 'me', { multi: false, search: { quota: 'custom' } })
+    await screen.findByTestId('admin-account-me')
+    expect(screen.queryByTestId('admin-accounts-quota')).toBeNull()
+    expect(listCalls(api)[0]).toBe('/api/admin/accounts?limit=50')
+  })
+
+  it('load more keeps the filters and adds the cursor', async () => {
+    PAGE = 2
+    const user = userEvent.setup()
+    const api = mount({}, 'me', { search: { status: 'active' } })
+    await screen.findByTestId('admin-account-me')
+    await user.click(screen.getByTestId('admin-accounts-more'))
+    await waitFor(() => expect(rows()).toHaveLength(4))
+    expect(listCalls(api).at(-1)).toBe('/api/admin/accounts?limit=50&status=active&cursor=2')
   })
 })

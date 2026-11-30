@@ -2,6 +2,35 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- Web UI: `/admin` is now a console with its own navigation ([ADR-68](docs/decisions.md#adr-68-管理控制台概览账号审计系统分开采样和计数器在-hub-里)), instead of one page:
+  - **Overview**: accounts and nodes online, total accounts, new accounts in 24 hours and 7 days, suspended accounts, the state of the database, SMTP, Web Push and OAuth providers, a list of things that need attention, and a 24-hour chart.
+  - **Accounts**: a table with device count, last seen and join date; search, filters (active or suspended, admins, custom quota, online now), sorting by join date or last seen, and the number of matching accounts. Filters and sorting are kept in the URL.
+  - **Audit log**: every audit entry of the hub, filtered by event, account, device, acting admin and time range, with preset views for admin actions, failed sign-ins and account lifecycle. IP prefixes and user agents are not shown.
+  - **System**: grouped status, counters since start, the versions of connected clients, the effective configuration without secrets, and trend charts for 24 hours, 7 days and 30 days.
+  - A jump box takes an account ID, a device ID or a full email address to that account's page.
+- Hub: `GET /api/admin/accounts` accepts `status`, `role`, `quota`, `online`, `sort` and `order`. Each row has `devices`, `last_seen_ms` and `online`, and the response carries `X-Total-Count`.
+- Hub: `GET /api/admin/lookup?q=` resolves an account ID, device ID or email address to an account.
+- Hub: audit entries of admin actions record the acting admin in `actor_id`. `GET /api/admin/audit` accepts several events in `event`, plus `device`, `actor`, `by_admin`, `from` and `to`.
+- Hub: counters for sign-ins, device authentication failures, rate limiting, quota refusals, relayed messages, emails and push notifications. They hold counts only, with no account, device or IP, and restart from zero with the hub.
+- Hub: a sample of the online counts and counter deltas is stored every 5 minutes in the new table `hub_samples` and kept for 30 days. `GET /api/admin/series?range=24h|7d|30d` returns it.
+- Hub: `GET /metrics` in Prometheus text format, enabled by `ANYCON_METRICS_TOKEN` (at least 16 characters) and read with `Authorization: Bearer <token>`. Without the variable the path answers `404`.
+
+### Changed
+
+- Hub: `GET /api/admin/accounts` lists the newest accounts first. Before, the oldest came first.
+- Hub: `GET /api/admin/status` returns grouped sections (`instance`, `online`, `accounts`, `storage`, `dependencies`, `counters`, `client_versions`, `config`) instead of a flat object.
+- Web UI: the account page under `/admin` is split into tabs: overview, devices, quota and activity.
+
+### Upgrading
+
+- Migration `0007_admin_console` adds a column and two indexes to `accounts`, a column and three indexes to `hub_audit`, and the table `hub_samples`. Back up the database first; there is no downgrade.
+- Scripts that read `GET /api/admin/status` or rely on the order of `GET /api/admin/accounts` need to be updated.
+- Audit entries written before the upgrade have no `actor_id`, so the "admin actions" view starts at the upgrade.
+
 ## [0.4.4] - 2026-11-29
 
 ### Added

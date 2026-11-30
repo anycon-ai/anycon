@@ -48,6 +48,7 @@ pub async fn create_token(
     };
     let device = &caller.device;
     if let Err(wait) = state.account_limits.preview_tokens.check(&device.id) {
+        state.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "preview_tokens", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }

@@ -22,7 +22,8 @@ export const SUSPEND_NOTE_MAX = 500
 
 type Dialogs = null | 'suspend' | 'note' | 'unsuspend' | 'sessions' | 'delete'
 
-function methodLabel(t: TFunction, m: LoginMethod | string): string {
+/** 登录方式的名字（详情页的登录方式、系统页的生效配置）。 */
+export function methodLabel(t: TFunction, m: LoginMethod | string): string {
   if (isOAuthProvider(m)) return t(`oauth.provider.${m}`)
   if (m === 'email') return t('admin.account.methodEmail')
   if (m === 'token') return t('admin.account.methodToken')
@@ -211,7 +212,7 @@ export function AccountOverview({ detail, meId }: { detail: ApiAdminAccountDetai
         }}
       />
 
-      <DeleteAccountConfirm account={open === 'delete' ? a : null} onClose={close} onDeleted={() => void navigate({ to: '/admin' })} />
+      <DeleteAccountConfirm account={open === 'delete' ? a : null} onClose={close} onDeleted={() => void navigate({ to: '/admin/accounts' })} />
     </Card>
   )
 }

@@ -233,6 +233,7 @@ pub async fn audit_account_created(state: &AppState, client: &Client, account_id
             event: "account_created",
             account_id: Some(account_id.to_string()),
             device_id: None,
+            actor_id: None,
             ip_prefix: Some(ip_prefix(client.ctx.ip)),
             user_agent: Some(clip(&client.user_agent, 300)),
             detail: Some(serde_json::json!({ "method": method })),

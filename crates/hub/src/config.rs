@@ -298,6 +298,8 @@ pub struct Timing {
     /// 一直连着的设备多久刷新一次 `last_seen_ms` / `last_ip_prefix`（docs/spec/hub.md § 3.1：10 分钟）。
     /// 所以「`last_seen` 在最近 15 分钟内」约等于「此刻在线或刚下线」。
     pub device_seen_refresh: Duration,
+    /// 采样间隔（ADR-68 第 6 条：5 分钟，对齐到这个间隔的整点）：每到一个整点往 `hub_samples` 写一行。
+    pub sample_interval: Duration,
 }
 
 impl Default for Timing {
@@ -323,6 +325,7 @@ impl Default for Timing {
             token_grace: Duration::from_secs(60),
             token_rotate_min_interval: Duration::from_secs(60),
             device_seen_refresh: Duration::from_secs(10 * 60),
+            sample_interval: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -430,7 +433,13 @@ pub struct Config {
     /// `ANYCON_SUPPORT_EMAIL`：用户写信联系这个 hub 的运营者的地址（规范化后的），经 `/api/config.support_email`
     /// 给 Web UI 的「帮助与反馈」和停用、配额的提示用（ADR-67）。两种模式都有。`None` = 不显示。
     pub support_email: Option<String>,
+    /// `ANYCON_METRICS_TOKEN`：配了才有 `/metrics`，请求要带 `Authorization: Bearer <它>`（ADR-68 第 8 条）。
+    /// 至少 [`METRICS_TOKEN_MIN_LEN`] 个字符。`Debug` 里不输出它。
+    pub metrics_token: Option<String>,
 }
+
+/// `ANYCON_METRICS_TOKEN` 最短几个字符。
+pub const METRICS_TOKEN_MIN_LEN: usize = 16;
 
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -461,6 +470,7 @@ impl std::fmt::Debug for Config {
             .field("terms_url", &self.terms_url)
             .field("privacy_url", &self.privacy_url)
             .field("support_email", &self.support_email.is_some())
+            .field("metrics_token", &self.metrics_token.as_ref().map(|_| "<redacted>"))
             .finish_non_exhaustive()
     }
 }
@@ -482,6 +492,21 @@ pub enum ConfigError {
 
 fn invalid(var: &'static str, reason: impl Into<String>) -> ConfigError {
     ConfigError::Invalid { var, reason: reason.into() }
+}
+
+/// `ANYCON_METRICS_TOKEN`：太短（不到 [`METRICS_TOKEN_MIN_LEN`] 个字符）或带空白、控制字符就报错。错误里不回显值。
+fn check_metrics_token(token: Option<&str>) -> Result<(), ConfigError> {
+    let Some(token) = token else { return Ok(()) };
+    if token.chars().count() < METRICS_TOKEN_MIN_LEN {
+        return Err(invalid(
+            "ANYCON_METRICS_TOKEN",
+            format!("must be at least {METRICS_TOKEN_MIN_LEN} characters (use a long random value)"),
+        ));
+    }
+    if token.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(invalid("ANYCON_METRICS_TOKEN", "must not contain whitespace or control characters"));
+    }
+    Ok(())
 }
 
 /// 分片信封里除密文以外的 `data` body 框架头：flags(1) + msg_id(4) + index(2) + count(2)。
@@ -541,6 +566,7 @@ impl Config {
             terms_url: None,
             privacy_url: None,
             support_email: None,
+            metrics_token: None,
         })
     }
 
@@ -647,6 +673,9 @@ impl Config {
                     .ok_or_else(|| invalid("ANYCON_SUPPORT_EMAIL", "not a valid email address".to_string()))?,
             );
         }
+
+        cfg.metrics_token = raw.metrics_token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        check_metrics_token(cfg.metrics_token.as_deref())?;
 
         // 管理员邮箱、配额、OAuth：不管哪个模式都解析和校验（笔误早点发现，切换模式时不会才炸），
         // 但只有 `multi` 用管理员邮箱和配额；`single` 里设了就警告被忽略。
@@ -793,6 +822,7 @@ impl Config {
     /// `multi` 里预览域名不能和 `ANYCON_PUBLIC_URL` 在同一个可注册域名下。
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check_sign_in()?;
+        check_metrics_token(self.metrics_token.as_deref())?;
         if let Some(preview) = &self.preview {
             check_preview_site(preview, &self.public_url, self.mode)?;
         }
@@ -1313,6 +1343,7 @@ struct RawConfig {
     terms_url: Option<String>,
     privacy_url: Option<String>,
     support_email: Option<String>,
+    metrics_token: Option<String>,
     admin_emails: Option<String>,
     quota_devices: Option<String>,
     quota_daemons: Option<String>,
@@ -1761,6 +1792,37 @@ mod tests {
         let err = with(&[("ANYCON_SUPPORT_EMAIL", "not-an-email")]).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid { var: "ANYCON_SUPPORT_EMAIL", .. }), "{err}");
         assert!(!err.to_string().contains("not-an-email"), "the value is not echoed: {err}");
+    }
+
+    #[test]
+    fn the_metrics_token_is_optional_long_and_validated_in_both_modes() {
+        assert_eq!(with(&[]).unwrap().metrics_token, None);
+        assert_eq!(with(&[("ANYCON_METRICS_TOKEN", "   ")]).unwrap().metrics_token, None);
+        let token = "0123456789abcdef";
+        let padded = format!(" {token} ");
+        let c = with(&[("ANYCON_METRICS_TOKEN", padded.as_str())]).unwrap();
+        assert_eq!(c.metrics_token.as_deref(), Some(token));
+        assert!(c.unknown_vars.is_empty() && c.unimplemented_vars.is_empty(), "{:?}", c.unknown_vars);
+        assert!(!format!("{c:?}").contains(token), "Debug does not print the token");
+        let c = multi(&[("ANYCON_METRICS_TOKEN", token)]).unwrap();
+        assert_eq!(c.metrics_token.as_deref(), Some(token));
+        for bad in ["short-token", "0123456789abcde", "0123456789 abcdef"] {
+            for err in [
+                with(&[("ANYCON_METRICS_TOKEN", bad)]).unwrap_err(),
+                multi(&[("ANYCON_METRICS_TOKEN", bad)]).unwrap_err(),
+            ] {
+                assert!(matches!(err, ConfigError::Invalid { var: "ANYCON_METRICS_TOKEN", .. }), "{bad}: {err}");
+                assert!(!err.to_string().contains(bad), "the value is not echoed: {err}");
+            }
+        }
+        // 程序化构造的配置也要过 `validate`
+        let mut c = with(&[]).unwrap();
+        c.metrics_token = Some("too-short".into());
+        assert!(matches!(c.validate(), Err(ConfigError::Invalid { var: "ANYCON_METRICS_TOKEN", .. })));
+        // 计划过的 `ANYCON_METRICS` 开关不是一个变量：照旧当作不认识的
+        let c = with(&[("ANYCON_METRICS", "1")]).unwrap();
+        assert_eq!(c.unknown_vars, vec!["ANYCON_METRICS"]);
+        assert!(c.unimplemented_vars.is_empty());
     }
 
     #[test]

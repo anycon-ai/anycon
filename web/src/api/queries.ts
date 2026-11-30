@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { revokeDevice } from '@/features/devices/revoke'
 import { forgetNode } from '@/features/devices/removeNode'
 import { apiFetch } from './client'
-import type { ApiAdminStatus, ApiBrowserSession, ApiConfig, ApiDevice, ApiInvite, ApiInviteCreated, ApiMe, ApiToken } from './types'
+import type { ApiBrowserSession, ApiConfig, ApiDevice, ApiInvite, ApiInviteCreated, ApiMe, ApiToken } from './types'
 
 export const keys = {
   config: ['config'] as const,
@@ -154,8 +154,4 @@ export function useDeleteInvite() {
     mutationFn: (id: string) => apiFetch(`/api/invites/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.invites }),
   })
-}
-
-export function useAdminStatus(enabled = true) {
-  return useQuery({ queryKey: keys.adminStatus, queryFn: () => apiFetch<ApiAdminStatus>('/api/admin/status'), enabled })
 }

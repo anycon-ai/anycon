@@ -152,6 +152,7 @@ pub async fn start(
     }
 
     if let Err(wait) = app.oauth.check_start(client.ctx.ip) {
+        app.metrics.inc(crate::metrics::Counter::RateLimited);
         tracing::info!(limit = "oauth_start", "rate limited");
         return Err(ApiError::rate_limited(wait));
     }
@@ -341,7 +342,9 @@ async fn complete(
 
     // 换 token、取用户信息（各 10 秒超时）。失败原因只记类别和状态码。
     let Some(http) = app.oauth.http() else { return failed(purpose, E::ProviderError) };
-    let profile = match provider::fetch_profile(http, &app.config, provider, code, &saved.pkce_verifier).await {
+    let fetched = provider::fetch_profile(http, &app.config, provider, code, &saved.pkce_verifier).await;
+    record_provider_call(app, provider, &fetched);
+    let profile = match fetched {
         Ok(profile) => profile,
         Err(e) => {
             tracing::warn!(provider = p, error = %e, "oauth: the provider call failed");
@@ -417,6 +420,21 @@ pub async fn delete_identity(
     app.store.unlink_identity(&auth.account.id, p).await?;
     login::audit(&app, &client, "identity_unlinked", Some(&auth.account.id), json!({ "provider": p })).await;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// 记下这次对提供方的调用成没成（`/api/admin/status` 的依赖状态，ADR-68 第 5 条）。提供方拒绝了授权码（`Rejected`，
+/// 比如码已经用过）是它正常的回答，算成功；连不上、超时、状态码不对、响应不对算失败；没配这个提供方不记。
+fn record_provider_call<T>(app: &AppState, provider: OAuthProvider, result: &Result<T, provider::ProviderError>) {
+    let dependency = match provider {
+        OAuthProvider::Github => crate::metrics::Dependency::Github,
+        OAuthProvider::Google => crate::metrics::Dependency::Google,
+    };
+    let now = now_ms();
+    match result {
+        Ok(_) | Err(provider::ProviderError::Rejected { .. }) => app.metrics.dependency_ok(dependency, now),
+        Err(provider::ProviderError::NotAvailable) => {}
+        Err(_) => app.metrics.dependency_error(dependency, now),
+    }
 }
 
 #[cfg(test)]

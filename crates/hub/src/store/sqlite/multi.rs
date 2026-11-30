@@ -1,15 +1,13 @@
-//! SQLite 实现里 `multi` 模式用到的那几个操作：设备配额下的原子建设备（上限按账号的单独配额取）、账号删除、管理员标记、
-//! 管理页账号搜索。
+//! SQLite 实现里 `multi` 模式用到的那几个操作：设备配额下的原子建设备（上限按账号的单独配额取）、账号删除、管理员标记。
 //!
 //! `Store` 里对应的方法（`// ---- multi：…` 那一节）只是转到这里；SQL 放在子模块里，是为了不和 `sqlite.rs`
 //! 里按表分节的主体交错。
 
 use sqlx::Row;
 
-use super::{account_from, be, SqliteStore};
+use super::{be, SqliteStore};
 use crate::store::{
-    kind_to_str, like_contains, Account, CreateDevicesOutcome, Device, DeviceLimit, DeviceLimits, NewAudit, NewDevice,
-    StoreResult,
+    kind_to_str, CreateDevicesOutcome, Device, DeviceLimit, DeviceLimits, NewAudit, NewDevice, StoreResult,
 };
 
 impl SqliteStore {
@@ -104,40 +102,6 @@ impl SqliteStore {
         Ok(r.rows_affected() > 0)
     }
 
-    /// 管理页搜索：账号 id 精确相等，或显示名 / 邮箱包含 `query`（`LIKE … ESCAPE`，通配符已转义），
-    /// 和 `list_accounts` 一样按 `(created_at_ms, id)` 的 keyset 分页。过滤和分页都在 SQL 里，不把账号表读进内存。
-    ///
-    /// 不区分大小写靠 `lower()`，查询串在这边用同样的规则转小写（`to_ascii_lowercase`）。SQLite 的 `lower()` 只折叠
-    /// ASCII：邮箱本来就存小写，不受影响；非 ASCII 的显示名（`É`、`Ü`）要大小写完全一致才命中，管理员搜索可以接受。
-    pub(super) async fn search_accounts_impl(
-        &self,
-        query: &str,
-        limit: u32,
-        after: Option<(u64, String)>,
-    ) -> StoreResult<Vec<Account>> {
-        let raw = query.trim();
-        let pattern = like_contains(&raw.to_ascii_lowercase());
-        let (after_ms, after_id) = match after {
-            Some((ms, id)) => (Some(ms as i64), Some(id)),
-            None => (None, None),
-        };
-        let rows = sqlx::query(
-            "SELECT id, display_name, email, is_admin, created_at_ms FROM accounts \
-             WHERE (?1 IS NULL OR (created_at_ms, id) > (?1, ?2)) \
-               AND (id = ?3 OR lower(display_name) LIKE ?4 ESCAPE '\\' OR lower(email) LIKE ?4 ESCAPE '\\') \
-             ORDER BY created_at_ms, id LIMIT ?5",
-        )
-        .bind(after_ms)
-        .bind(after_id)
-        .bind(raw)
-        .bind(pattern)
-        .bind(i64::from(limit))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(be)?;
-        rows.iter().map(account_from).collect()
-    }
-
     pub(super) async fn delete_account_impl(
         &self,
         account_id: &str,
@@ -173,13 +137,14 @@ impl SqliteStore {
         sqlx::query("DELETE FROM accounts WHERE id = ?").bind(account_id).execute(&mut *tx).await.map_err(be)?;
         let detail = tombstone.detail.map(|v| v.to_string());
         sqlx::query(
-            "INSERT INTO hub_audit (ts_ms, event, account_id, device_id, ip_prefix, user_agent, detail) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO hub_audit (ts_ms, event, account_id, device_id, actor_id, ip_prefix, user_agent, detail) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(now_ms as i64)
         .bind(tombstone.event)
         .bind(tombstone.account_id)
         .bind(tombstone.device_id)
+        .bind(tombstone.actor_id)
         .bind(tombstone.ip_prefix)
         .bind(tombstone.user_agent)
         .bind(detail)

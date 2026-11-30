@@ -23,7 +23,7 @@ use crate::quota::{self, QuotaView};
 use crate::store::{Account, NewAudit};
 use crate::util::{ip_prefix, now_ms};
 
-use super::api::{admin_account_view, AdminAccountView};
+use super::console::{account_view, AdminAccountView};
 use super::session::{clear_cookie_header, cookie_secure, Authed, Client};
 
 /// 「最近认证过」的窗口：删账号要求当前浏览器会话是这么久之内创建的。
@@ -92,7 +92,7 @@ pub async fn admin_delete_account(
     if accounts::is_bootstrap_admin(&state, &id) {
         return Err(bootstrap_admin());
     }
-    if !account_delete::delete_account(&state, &id, DeletedBy::Admin).await? {
+    if !account_delete::delete_account(&state, &id, DeletedBy::Admin(&auth.account.id)).await? {
         return Err(ApiError::not_found());
     }
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -140,14 +140,14 @@ async fn set_admin(
             .audit(NewAudit {
                 event: if grant { "admin_granted" } else { "admin_revoked" },
                 account_id: Some(id.to_string()),
+                actor_id: Some(auth.account.id.clone()),
                 ip_prefix: Some(ip_prefix(client.ctx.ip)),
                 detail: Some(serde_json::json!({ "by": auth.account.id })),
                 ..Default::default()
             })
             .await;
     }
-    let updated = state.store.get_account(id).await?.ok_or_else(ApiError::not_found)?;
-    Ok(Json(admin_account_view(state, updated)))
+    Ok(Json(account_view(state, id).await?))
 }
 
 /// `POST /api/admin/accounts/:id/admin`。

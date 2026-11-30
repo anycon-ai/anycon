@@ -2021,6 +2021,41 @@ Twin 是 daemon 里的一个调度者：被事件唤醒，看清单里交给它�
 - **「不 push、不开 PR」**：Twin 派出的会话总是带。adapter 不支持这个选项的 agent，`twin.set` 不接受，回 `invalid`（`data.reason = "no_push_unsupported"`）。
 - **未配置**：没有可用的分拣后端（§ 25 的 `triage` 位置），或者 `projects` 为空，就是未配置。未配置时不起定时器，也不调用模型。
 
+**样例：把 Twin 配起来。** `config.toml` 里只有两件事：给 `triage` 位置指一个判断后端（§ 25.1），以及 `[twin]` 的两个硬开关。范围（项目、agent、上限）不在文件里，用 `anycon twin set` 写进库。
+
+```toml
+[judge]
+triage = "haiku"                      # Twin 的分拣用这个后端；空 = 没有分拣后端，Twin 处于未配置
+extract = "haiku"                     # 提炼规则（§ 23.9）；空 = 跟随 triage，所以这一行和 triage 相同时可以省略
+advisor = "cc"                        # 顾问（§ 26.4 的 `ask_advisor`）；空 = 跟随 triage。这里换成更强的后端，只在分拣拿不准时才调用
+daily_calls = 40                      # 每个本地日所有位置合计的调用次数；Twin 每次唤醒至少一次，按需调大
+
+[judge.backends.haiku]
+kind = "api"
+format = "anthropic"
+model = "claude-haiku-5-5"
+api_key_env = "ANTHROPIC_API_KEY"     # 从 daemon 的环境读，密钥不写进文件；也可以改成 api_key = "…" 直接写（二选一，明文落盘）
+timeout = "5m"
+
+[judge.backends.cc]
+kind = "agent"                        # 一次性调用本机的 Claude Code，不需要 API 密钥
+agent = "claude-code"
+model = "sonnet"
+timeout = "10m"
+
+[twin]
+enabled = true                        # 这台机器自己跑 Twin；缺省就是 true，可以不写
+accept_links = false                  # 不接受别的节点的 Twin 连接（§ 27.2）；缺省 true，不需要时建议关掉
+```
+
+```sh
+anycon twin set --projects api,web --agent claude-code --max-sessions 2 --daily-dispatches 10
+anycon twin dry-run                   # 看每一项会怎么处理，不执行
+anycon todo add "把 README 的安装步骤更新到 0.4" --project web --twin
+```
+
+三个位置可以指向同一个后端，也可以各用各的；`extract` 和 `advisor` 都不写时全部跟随 `triage`，只配 `triage` 就够 Twin 用。不想用 API 时，把 `triage` 也指向 `kind = "agent"` 的后端（§ 25.1）。
+
 ### 26.3 唤醒
 
 触发器，每一种都只在 Twin 已配置、没暂停、`enabled` 开着时才算：

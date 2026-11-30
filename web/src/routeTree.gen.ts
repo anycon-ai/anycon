@@ -37,6 +37,7 @@ import { Route as AppShellSettingsSessionsRouteImport } from './routes/_app/_she
 import { Route as AppShellTodosIndexRouteImport } from './routes/_app/_shell/todos.index'
 import { Route as AppShellTwinIndexRouteImport } from './routes/_app/_shell/twin.index'
 import { Route as AppShellTwinNodeRouteImport } from './routes/_app/_shell/twin.$node'
+import { Route as AppShellAdminAccountsIdRouteImport } from './routes/_app/_shell/admin_.accounts.$id'
 import { Route as AppShellNNodeIndexRouteImport } from './routes/_app/_shell/n.$node.index'
 import { Route as AppShellNNodeNewRouteImport } from './routes/_app/_shell/n.$node.new'
 import { Route as AppShellNNodeSettingsRouteImport } from './routes/_app/_shell/n.$node.settings'
@@ -187,6 +188,11 @@ const AppShellTwinNodeRoute = AppShellTwinNodeRouteImport.update({
   path: '/twin/$node',
   getParentRoute: () => AppShellRoute,
 } as any)
+const AppShellAdminAccountsIdRoute = AppShellAdminAccountsIdRouteImport.update({
+  id: '/admin_/accounts/$id',
+  path: '/admin/accounts/$id',
+  getParentRoute: () => AppShellRoute,
+} as any)
 const AppShellNNodeIndexRoute = AppShellNNodeIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -256,6 +262,7 @@ export interface FileRoutesByFullPath {
   '/settings/': typeof AppShellSettingsIndexRoute
   '/todos/': typeof AppShellTodosIndexRoute
   '/twin/': typeof AppShellTwinIndexRoute
+  '/admin/accounts/$id': typeof AppShellAdminAccountsIdRoute
   '/n/$node/new': typeof AppShellNNodeNewRoute
   '/n/$node/settings': typeof AppShellNNodeSettingsRoute
   '/todos/$node/$todo': typeof AppShellTodosNodeTodoRoute
@@ -290,6 +297,7 @@ export interface FileRoutesByTo {
   '/settings': typeof AppShellSettingsIndexRoute
   '/todos': typeof AppShellTodosIndexRoute
   '/twin': typeof AppShellTwinIndexRoute
+  '/admin/accounts/$id': typeof AppShellAdminAccountsIdRoute
   '/n/$node/new': typeof AppShellNNodeNewRoute
   '/n/$node/settings': typeof AppShellNNodeSettingsRoute
   '/todos/$node/$todo': typeof AppShellTodosNodeTodoRoute
@@ -329,6 +337,7 @@ export interface FileRoutesById {
   '/_app/_shell/settings/': typeof AppShellSettingsIndexRoute
   '/_app/_shell/todos/': typeof AppShellTodosIndexRoute
   '/_app/_shell/twin/': typeof AppShellTwinIndexRoute
+  '/_app/_shell/admin_/accounts/$id': typeof AppShellAdminAccountsIdRoute
   '/_app/_shell/n/$node/new': typeof AppShellNNodeNewRoute
   '/_app/_shell/n/$node/settings': typeof AppShellNNodeSettingsRoute
   '/_app/_shell/todos/$node/$todo': typeof AppShellTodosNodeTodoRoute
@@ -367,6 +376,7 @@ export interface FileRouteTypes {
     | '/settings/'
     | '/todos/'
     | '/twin/'
+    | '/admin/accounts/$id'
     | '/n/$node/new'
     | '/n/$node/settings'
     | '/todos/$node/$todo'
@@ -401,6 +411,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/todos'
     | '/twin'
+    | '/admin/accounts/$id'
     | '/n/$node/new'
     | '/n/$node/settings'
     | '/todos/$node/$todo'
@@ -439,6 +450,7 @@ export interface FileRouteTypes {
     | '/_app/_shell/settings/'
     | '/_app/_shell/todos/'
     | '/_app/_shell/twin/'
+    | '/_app/_shell/admin_/accounts/$id'
     | '/_app/_shell/n/$node/new'
     | '/_app/_shell/n/$node/settings'
     | '/_app/_shell/todos/$node/$todo'
@@ -653,6 +665,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppShellTwinNodeRouteImport
       parentRoute: typeof AppShellRoute
     }
+    '/_app/_shell/admin_/accounts/$id': {
+      id: '/_app/_shell/admin_/accounts/$id'
+      path: '/admin/accounts/$id'
+      fullPath: '/admin/accounts/$id'
+      preLoaderRoute: typeof AppShellAdminAccountsIdRouteImport
+      parentRoute: typeof AppShellRoute
+    }
     '/_app/_shell/n/$node/': {
       id: '/_app/_shell/n/$node/'
       path: '/'
@@ -771,6 +790,7 @@ interface AppShellRouteChildren {
   AppShellTwinNodeRoute: typeof AppShellTwinNodeRoute
   AppShellTodosIndexRoute: typeof AppShellTodosIndexRoute
   AppShellTwinIndexRoute: typeof AppShellTwinIndexRoute
+  AppShellAdminAccountsIdRoute: typeof AppShellAdminAccountsIdRoute
   AppShellTodosNodeTodoRoute: typeof AppShellTodosNodeTodoRoute
   AppShellTodosNodeTodoReviewRoute: typeof AppShellTodosNodeTodoReviewRoute
 }
@@ -787,6 +807,7 @@ const AppShellRouteChildren: AppShellRouteChildren = {
   AppShellTwinNodeRoute: AppShellTwinNodeRoute,
   AppShellTodosIndexRoute: AppShellTodosIndexRoute,
   AppShellTwinIndexRoute: AppShellTwinIndexRoute,
+  AppShellAdminAccountsIdRoute: AppShellAdminAccountsIdRoute,
   AppShellTodosNodeTodoRoute: AppShellTodosNodeTodoRoute,
   AppShellTodosNodeTodoReviewRoute: AppShellTodosNodeTodoReviewRoute,
 }

@@ -1,10 +1,12 @@
-// `/admin` 的账号管理（`multi`；`single` 也能看列表、授予 / 取消管理员）：搜索（名字 / 邮箱子串，或精确 id）、
-// 「加载更多」（游标在 `X-Next-Cursor` 里）、授予 / 取消管理员、删账号（确认框）。
-// 错误码（spec/hub.md § 2.4、§ 2.5）映射成文案：cannot_modify_self、bootstrap_admin、admin_by_config、not_found。
+// `/admin` 的账号管理（两种模式都有）：搜索（名字 / 邮箱子串，或精确 id）、「加载更多」（游标在 `X-Next-Cursor` 里）、
+// 授予 / 取消管理员、删账号（确认框）；点名字进账号详情（`/admin/accounts/:id`：停用、配额、设备、审计）。
+// 错误码（spec/hub.md § 2.4、§ 2.5）映射成文案：cannot_modify_self、bootstrap_admin、admin_by_config、account_suspended
+// （被停用的账号授予不了管理员）、not_found。
 import { useEffect, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { Search, ShieldCheck, ShieldOff, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useAdminAccounts, useAdminDeleteAccount, useSetAccountAdmin } from '@/api/accounts'
+import { useAdminAccounts, useSetAccountAdmin } from '@/api/accounts'
 import type { ApiAdminAccount } from '@/api/types'
 import { describeError } from '@/lib/errors'
 import { formatDateTime } from '@/lib/format'
@@ -12,7 +14,8 @@ import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Input } from '@/ui/Field'
 import { Card, Chip, SectionTitle, Skeleton } from '@/ui/Misc'
-import { Dialog } from '@/ui/Overlay'
+import { DeleteAccountConfirm } from './DeleteAccountConfirm'
+import { adminErrorText } from './errors'
 
 /** 搜索框停止输入多久后才发请求。 */
 export const SEARCH_DEBOUNCE_MS = 300
@@ -28,9 +31,7 @@ export function AccountsSection({ meId }: { meId: string | undefined }) {
 
   const accounts = useAdminAccounts(q)
   const setAdmin = useSetAccountAdmin()
-  const del = useAdminDeleteAccount()
   const [target, setTarget] = useState<ApiAdminAccount | null>(null)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
 
   const rows = accounts.data?.pages.flatMap((p) => p.items) ?? []
 
@@ -59,12 +60,19 @@ export function AccountsSection({ meId }: { meId: string | undefined }) {
               <Card className="flex flex-wrap items-center gap-3 p-3">
                 <div className="min-w-0 flex-1">
                   <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                    <span className="truncate">{a.display_name}</span>
+                    <Link to="/admin/accounts/$id" params={{ id: a.id }} className="truncate hover:underline" data-testid={`admin-account-link-${a.id}`}>
+                      {a.display_name}
+                    </Link>
                     {self ? <Chip tone="neutral">{t('admin.accounts.you')}</Chip> : null}
                     {a.is_admin ? <Chip tone="accent">{t('settings.admin')}</Chip> : null}
                     {a.admin_by_config ? (
                       <Chip tone="info" title={t('admin.accounts.byConfigHint')} testId={`admin-by-config-${a.id}`}>
                         {t('admin.accounts.byConfig')}
+                      </Chip>
+                    ) : null}
+                    {a.suspended_at_ms !== undefined && a.suspended_at_ms !== null ? (
+                      <Chip tone="danger" title={t('admin.accounts.suspendedSince', { when: formatDateTime(a.suspended_at_ms, i18n.language) })} testId={`admin-suspended-${a.id}`}>
+                        {t('admin.accounts.suspended')}
                       </Chip>
                     ) : null}
                   </p>
@@ -82,7 +90,7 @@ export function AccountsSection({ meId }: { meId: string | undefined }) {
                       disabled={self || a.admin_by_config || setAdmin.isPending}
                       title={a.admin_by_config ? t('admin.accounts.byConfigHint') : self ? t('errors.api.cannot_modify_self') : undefined}
                       data-testid={`admin-revoke-${a.id}`}
-                      onClick={() => setAdmin.mutate({ id: a.id, grant: false }, { onSuccess: () => toast.success(t('admin.accounts.revoked', { name: a.display_name })), onError: (e) => toast.error(describeError(e, t)) })}
+                      onClick={() => setAdmin.mutate({ id: a.id, grant: false }, { onSuccess: () => toast.success(t('admin.accounts.revoked', { name: a.display_name })), onError: (e) => toast.error(adminErrorText(e, t)) })}
                     >
                       {t('admin.accounts.revokeAdmin')}
                     </Button>
@@ -95,7 +103,7 @@ export function AccountsSection({ meId }: { meId: string | undefined }) {
                       disabled={self || setAdmin.isPending}
                       title={self ? t('errors.api.cannot_modify_self') : undefined}
                       data-testid={`admin-grant-${a.id}`}
-                      onClick={() => setAdmin.mutate({ id: a.id, grant: true }, { onSuccess: () => toast.success(t('admin.accounts.granted', { name: a.display_name })), onError: (e) => toast.error(describeError(e, t)) })}
+                      onClick={() => setAdmin.mutate({ id: a.id, grant: true }, { onSuccess: () => toast.success(t('admin.accounts.granted', { name: a.display_name })), onError: (e) => toast.error(adminErrorText(e, t)) })}
                     >
                       {t('admin.accounts.grantAdmin')}
                     </Button>
@@ -108,10 +116,7 @@ export function AccountsSection({ meId }: { meId: string | undefined }) {
                     title={self ? t('errors.api.cannot_modify_self') : undefined}
                     aria-label={t('admin.accounts.delete')}
                     data-testid={`admin-delete-${a.id}`}
-                    onClick={() => {
-                      setDeleteError(null)
-                      setTarget(a)
-                    }}
+                    onClick={() => setTarget(a)}
                   >
                     <span className="hidden sm:inline">{t('admin.accounts.delete')}</span>
                   </Button>
@@ -130,47 +135,7 @@ export function AccountsSection({ meId }: { meId: string | undefined }) {
         </div>
       ) : null}
 
-      <Dialog
-        open={target !== null}
-        onOpenChange={(o) => {
-          if (!o && !del.isPending) setTarget(null)
-        }}
-        title={t('admin.accounts.deleteTitle', { name: target?.display_name ?? '' })}
-        description={t('admin.accounts.deleteBody')}
-        closeLabel={t('common.close')}
-        testId="admin-delete-dialog"
-      >
-        <div className="space-y-4">
-          {deleteError ? (
-            <p role="alert" className="rounded-md border border-danger/40 bg-danger-subtle p-3 text-sm text-danger" data-testid="admin-delete-error">
-              {deleteError}
-            </p>
-          ) : null}
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button variant="outline" disabled={del.isPending} onClick={() => setTarget(null)}>
-              {t('common.cancel')}
-            </Button>
-            <Button
-              variant="danger"
-              loading={del.isPending}
-              data-testid="admin-delete-confirm"
-              onClick={() => {
-                if (!target) return
-                setDeleteError(null)
-                del.mutate(target.id, {
-                  onSuccess: () => {
-                    toast.success(t('admin.accounts.deleted', { name: target.display_name }))
-                    setTarget(null)
-                  },
-                  onError: (e) => setDeleteError(describeError(e, t)),
-                })
-              }}
-            >
-              {t('admin.accounts.deleteConfirm')}
-            </Button>
-          </div>
-        </div>
-      </Dialog>
+      <DeleteAccountConfirm account={target} onClose={() => setTarget(null)} />
     </section>
   )
 }

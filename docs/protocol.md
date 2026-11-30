@@ -503,7 +503,7 @@ hub 管理员可开启（`ANYCON_QUEUE_ENABLED=true`）。开启后：
 |---|---|---|
 | `auth` | 设备→hub | 连接后第一帧：`{ device_token?, protocol_version, client, preview_token? }`，`device_token` 为空 = 还没有身份的临时连接；带 `preview_token` 的是预览连接（§ 11.1，只在预览域名上接受） |
 | `auth_ok` | hub→设备 | `{ device_id, server_time_ms, peers_online, quota? }`。`quota` 只在 `multi` 里对永久连接带：`{ devices, devices_max, daemons, daemons_max, connections, connections_max }`，是账号此刻的设备数、daemon 数、在线连接数（含这一条）和各自的上限；`single`、临时连接和预览连接没有 |
-| `auth_fail` | hub→设备 | `{ reason: invalid \| revoked \| version \| quota \| protocol }`，随后 hub 关闭连接。`quota`：账号的在线连接数已到上限（`multi`，[spec/hub.md § 7.1](spec/hub.md#71-配额仅-multi)），关闭码 `1008`；预览连接则是账号的预览连接数到上限（§ 11.1） |
+| `auth_fail` | hub→设备 | `{ reason: invalid \| revoked \| version \| quota \| protocol \| suspended }`，随后 hub 关闭连接。`quota`：账号的在线连接数已到上限（`multi`，[spec/hub.md § 7.1](spec/hub.md#71-配额仅-multi)），关闭码 `1008`；预览连接则是账号的预览连接数到上限（§ 11.1）。`suspended`：设备所在的账号被 hub 的管理员停用（[spec/hub.md § 2.7](spec/hub.md#27-账号停用)），关闭码 `4006`；**不是终态**，客户端留着凭据、长退避，账号恢复后照常能连；已经在线的连接在停用那一刻直接以 `4006` 关闭，不先收 `auth_fail`。不认识的 `reason`（更新的 hub 加的）读成 `unknown`，按暂时连不上处理，不清凭据 |
 | `pair_begin { match_id }` / `pair_registered { expires_at_ms }` / `pair_join { match_id }` / `pair_matched { peer, role }` / `pair_confirm { peer }` / `pair_done { peer, device_id?, device_token? }` / `pair_failed { reason }` | 见 §4.1 | `pair_failed.reason`：`not_found \| timeout \| peer_gone \| rate_limited \| quota \| forbidden`。`quota`（`multi`）：账号今天的配对次数用完了（`pair_begin` / `pair_join` 时），或这次配对要新建的设备会超出设备数 / daemon 数上限（两边 `pair_confirm` 之后，一台设备都不建） |
 | `enroll_begin { node }` / `enroll_started { enroll_id, node, expires_at_ms }` / `enroll_request { enroll_id, peer, expires_at_ms }` / `enroll_cancel { enroll_id }` / `enroll_failed { enroll_id?, reason }` | 见 §4.4 | 账号内接入。`enroll_begin` 只能由本账号的正式设备或带账号登录态的临时连接发；`enroll_request` 是 hub 发给 daemon 的；收尾复用 `pair_confirm` / `pair_done`，收尾失败发 `enroll_failed`（不是 `pair_failed`）；`enroll_cancel` 一个不存在的会话得到 `not_found`（这条回执走每秒一条的共享预算，可能被丢）。客户端发 `enroll_begin` 后要有自己的超时（回执限频时同一秒的第二条会被丢）。`enroll_failed.reason`：`forbidden \| not_found \| offline \| rate_limited \| quota \| busy \| timeout \| peer_gone \| cancelled`。`quota`（`multi`）同上：`enroll_begin` 时每日次数用完，或收尾时设备数 / daemon 数超限 |
 | `revoke { device }` | 设备→hub | 删除某设备路由（需已配对关系） |
@@ -557,7 +557,7 @@ crates/protocol (Rust, schemars)
 
 ### 11.1 连接与身份
 
-- 预览连接只在预览域名上接受：`wss://<label>.<预览域名>/v1/ws`，`Origin` 必须正好是这个预览 origin。第一帧 `auth { preview_token, protocol_version, client }`（不带 `device_token`，`client.kind = web`）。令牌不存在、过期、或绑定的不是这个主机名里的 label → `auth_fail { invalid }`；账号的预览连接数满 → `auth_fail { quota }`
+- 预览连接只在预览域名上接受：`wss://<label>.<预览域名>/v1/ws`，`Origin` 必须正好是这个预览 origin。第一帧 `auth { preview_token, protocol_version, client }`（不带 `device_token`，`client.kind = web`）。令牌不存在、过期、或绑定的不是这个主机名里的 label → `auth_fail { invalid }`；账号的预览连接数满 → `auth_fail { quota }`；账号被停用 → `auth_fail { suspended }`，关闭码 `4006`
 - hub 给它一个临时 id P（和设备 id 同样格式），`auth_ok.peers_online` 里有 D（D 在线时）。之后它只能和 D 互发 `handshake` / `data`，别的一律不转发（控制消息忽略，发给别人的信封回 `dropped { not_paired }`）。D 上下线时它收到 `peer_online` / `peer_offline`
 - hub 给 D 发 `preview_peer { peer: P, label }`；D 重连后，hub 对每条还在的预览连接再发一次。P 断开时 D 收到 `peer_offline { device: P }`
 - 同一个预览 origin 的所有标签页共用一个 service worker，也就共用一条预览连接

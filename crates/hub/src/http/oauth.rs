@@ -361,6 +361,10 @@ async fn complete(
         SignIn::Account(account) => account,
         SignIn::Rejected(code) => return failed(purpose, code),
     };
+    // 停用的账号：`start_session` 会回 403，这里先变成重定向里的错误码（回调不回 JSON）。
+    if app.registry.is_suspended(&account.id) {
+        return failed(purpose, E::AccountSuspended);
+    }
     let session_cookie = start_session(app, &account.id, client).await?;
     login::audit(app, client, "login_ok", Some(&account.id), json!({ "method": p })).await;
     let next = saved.next_path.as_deref().and_then(state::sanitize_next).unwrap_or_else(|| "/".to_string());
@@ -488,6 +492,7 @@ mod tests {
             (AlreadyLinked, "already_linked"),
             (NotSignedIn, "not_signed_in"),
             (ServerError, "server_error"),
+            (AccountSuspended, "account_suspended"),
         ];
         for (code, name) in all {
             assert_eq!(code.as_str(), name);

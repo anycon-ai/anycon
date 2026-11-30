@@ -3,8 +3,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installFakeApi } from '@/test/fakeApi'
+import { mockRouter } from '@/test/routerMock'
 
 vi.mock('@/components/PageHeader', () => ({ PageHeader: () => null }))
+vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}))
 
 import { AdminPage } from './AdminPage'
 

@@ -9,6 +9,7 @@
 //! 入口：[`run`] 起一个完整的 hub（测试用它起真实服务），二进制 `anycon-hub` 只是对它的薄封装。
 
 pub mod account_delete;
+pub mod account_suspend;
 pub mod accounts;
 pub mod app;
 pub mod bootstrap;
@@ -227,6 +228,7 @@ pub async fn run(config: Config) -> Result<Handle, RunError> {
     }
 
     let state = AppState::new(config, store, admin, push, mailer);
+    state.load_account_policy().await?;
     let app = http::router(state.clone());
 
     let shutdown = state.shutdown.clone();

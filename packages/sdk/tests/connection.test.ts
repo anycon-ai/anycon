@@ -4,6 +4,7 @@ import { describe, it } from 'node:test'
 
 import {
   Client,
+  ConnectionError,
   NodeOffline,
   NodeRejected,
   PairingRequired,
@@ -217,6 +218,50 @@ for (const impl of cryptoImpls) {
             'identity cleared',
           )
           await assert.rejects(client.node(), NodeRejected)
+        } finally {
+          await client.close()
+        }
+      } finally {
+        await env.stop()
+      }
+    })
+
+    it('账号被停用：auth_fail suspended → ConnectionError，凭据保留，恢复后照常连上', async () => {
+      const crypto = await impl.load()
+      const env = await startEnv(crypto)
+      try {
+        const paired = await env.pair()
+        env.hub.suspend(paired.deviceId)
+        const err = await connect(env.url, { storage: env.storage, crypto, ...FAST }).then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+        assert.ok(err instanceof ConnectionError, String(err))
+        assert.ok(!(err instanceof NodeRejected))
+        assert.match((err as Error).message, /suspended by the operator of this hub/)
+        assert.notEqual(await env.storage.get('identity'), undefined) // 不是吊销：凭据留着
+        env.hub.suspend(paired.deviceId, false)
+        const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })
+        await node.close()
+      } finally {
+        await env.stop()
+      }
+    })
+
+    it('已连接时账号被停用（close 4006）：Client 收到 error，不清凭据，不再重连', async () => {
+      const crypto = await impl.load()
+      const env = await startEnv(crypto)
+      try {
+        const paired = await env.pair()
+        const client = await Client.open(env.url, { storage: env.storage, crypto, ...FAST })
+        try {
+          const errors: Error[] = []
+          client.on('error', (e) => errors.push(e))
+          env.hub.suspend(paired.deviceId)
+          await until(() => errors.length === 1, 2000, 'suspended error')
+          assert.ok(errors[0] instanceof ConnectionError)
+          assert.equal((errors[0] as ConnectionError).closeCode, 4006)
+          assert.notEqual(await env.storage.get('identity'), undefined)
         } finally {
           await client.close()
         }

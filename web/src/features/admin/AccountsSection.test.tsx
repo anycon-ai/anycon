@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiAdminAccount } from '@/api/types'
 import { useUi } from '@/stores/ui'
 import { errorBody, installFakeApi, type ApiCall, type ApiHandler } from '@/test/fakeApi'
+import { mockRouter } from '@/test/routerMock'
+
+vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}))
+
 import { AccountsSection } from './AccountsSection'
 
 const acct = (id: string, name: string, over: Partial<ApiAdminAccount> = {}): ApiAdminAccount => ({
@@ -209,7 +213,7 @@ describe('grant / revoke admin', () => {
     ['admin_by_config', 409, /set in the hub’s configuration \(ANYCON_ADMIN_EMAILS\)/],
     ['bootstrap_admin', 409, /first administrator account/],
     ['cannot_modify_self', 400, /your own account/],
-    ['not_found', 404, /Not found/],
+    ['not_found', 404, /This account no longer exists/],
   ] as const)('a refused revoke (%s) is shown as an error and the row is unchanged', async (code, status, text) => {
     const user = userEvent.setup()
     mount({ 'DELETE /api/admin/accounts/*': () => ({ status, body: errorBody(code) }) })
@@ -224,7 +228,7 @@ describe('grant / revoke admin', () => {
     const user = userEvent.setup()
     mount({ 'POST /api/admin/accounts/*': () => ({ status: 404, body: errorBody('not_found') }) })
     await user.click(await screen.findByTestId('admin-grant-a1'))
-    await waitFor(() => expect(toasts()).toEqual(['error:Not found.']))
+    await waitFor(() => expect(toasts()).toEqual(['error:This account no longer exists.']))
   })
 })
 
@@ -256,7 +260,7 @@ describe('delete', () => {
   it.each([
     ['bootstrap_admin', 409, /first administrator account/],
     ['cannot_modify_self', 400, /your own account/],
-    ['not_found', 404, /Not found/],
+    ['not_found', 404, /This account no longer exists/],
   ] as const)('%s is explained inside the dialog, which stays open', async (code, status, text) => {
     const user = userEvent.setup()
     mount({ 'DELETE /api/admin/accounts/*': () => ({ status, body: errorBody(code) }) })
@@ -278,5 +282,26 @@ describe('delete', () => {
     await user.click(screen.getByTestId('admin-delete-a2'))
     expect(await screen.findByTestId('admin-delete-dialog')).toHaveTextContent('Delete Bob?')
     expect(screen.queryByTestId('admin-delete-error')).toBeNull()
+  })
+})
+
+describe('suspended accounts (ADR-67)', () => {
+  it('a suspended account carries a badge; the others do not', async () => {
+    accounts[1] = acct('a1', 'Alice', { suspended_at_ms: 1_700_000_100_000 })
+    mount()
+    expect(await screen.findByTestId('admin-suspended-a1')).toHaveTextContent('Suspended')
+    expect(screen.queryByTestId('admin-suspended-a2')).toBeNull()
+  })
+
+  it('the name opens the account detail page', async () => {
+    mount()
+    expect(await screen.findByTestId('admin-account-link-a1')).toHaveAttribute('href', '/admin/accounts/a1')
+  })
+
+  it('making a suspended account an administrator is refused (409 account_suspended) with its own explanation', async () => {
+    const user = userEvent.setup()
+    mount({ 'POST /api/admin/accounts/*': () => ({ status: 409, body: errorBody('account_suspended') }) })
+    await user.click(await screen.findByTestId('admin-grant-a1'))
+    await waitFor(() => expect(toasts()).toEqual(['error:This account is suspended. Unsuspend it before making it an administrator.']))
   })
 })

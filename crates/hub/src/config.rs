@@ -427,6 +427,9 @@ pub struct Config {
     pub terms_url: Option<String>,
     /// `ANYCON_PRIVACY_URL`：隐私政策的地址（`/api/config.privacy_url`）。
     pub privacy_url: Option<String>,
+    /// `ANYCON_SUPPORT_EMAIL`：用户写信联系这个 hub 的运营者的地址（规范化后的），经 `/api/config.support_email`
+    /// 给 Web UI 的「帮助与反馈」和停用、配额的提示用（ADR-67）。两种模式都有。`None` = 不显示。
+    pub support_email: Option<String>,
 }
 
 impl std::fmt::Debug for Config {
@@ -457,6 +460,7 @@ impl std::fmt::Debug for Config {
             .field("preview", &self.preview)
             .field("terms_url", &self.terms_url)
             .field("privacy_url", &self.privacy_url)
+            .field("support_email", &self.support_email.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -536,6 +540,7 @@ impl Config {
             preview: None,
             terms_url: None,
             privacy_url: None,
+            support_email: None,
         })
     }
 
@@ -634,6 +639,13 @@ impl Config {
         }
         if let Some(s) = raw.privacy_url.as_deref().filter(|s| !s.trim().is_empty()) {
             cfg.privacy_url = Some(parse_document_url("ANYCON_PRIVACY_URL", s)?);
+        }
+        if let Some(s) = raw.support_email.as_deref().filter(|s| !s.trim().is_empty()) {
+            // 不合法时只说不合法，不回显值（和 ANYCON_ADMIN_EMAILS 一样）。
+            cfg.support_email = Some(
+                crate::mail::normalize_email(s)
+                    .ok_or_else(|| invalid("ANYCON_SUPPORT_EMAIL", "not a valid email address".to_string()))?,
+            );
         }
 
         // 管理员邮箱、配额、OAuth：不管哪个模式都解析和校验（笔误早点发现，切换模式时不会才炸），
@@ -1300,6 +1312,7 @@ struct RawConfig {
     preview_max_connections: Option<String>,
     terms_url: Option<String>,
     privacy_url: Option<String>,
+    support_email: Option<String>,
     admin_emails: Option<String>,
     quota_devices: Option<String>,
     quota_daemons: Option<String>,
@@ -1734,6 +1747,20 @@ mod tests {
         // 什么都没有：用主机名兜底，仍然是合法的 mailto:
         let c = Config::from_vars(vars(&[("ANYCON_PUBLIC_URL", "http://192.168.1.5:8080")])).unwrap();
         assert_eq!(c.vapid_subject(), "mailto:noreply@192.168.1.5");
+    }
+
+    #[test]
+    fn the_support_email_is_optional_normalized_and_validated_in_both_modes() {
+        assert_eq!(with(&[]).unwrap().support_email, None);
+        assert_eq!(with(&[("ANYCON_SUPPORT_EMAIL", "  ")]).unwrap().support_email, None);
+        let c = with(&[("ANYCON_SUPPORT_EMAIL", " Contact@Example.com ")]).unwrap();
+        assert_eq!(c.support_email.as_deref(), Some("contact@example.com"));
+        let c = multi(&[("ANYCON_SUPPORT_EMAIL", "contact@example.com")]).unwrap();
+        assert_eq!(c.support_email.as_deref(), Some("contact@example.com"));
+        assert!(c.ignored_vars.is_empty() && c.unknown_vars.is_empty(), "{:?} {:?}", c.ignored_vars, c.unknown_vars);
+        let err = with(&[("ANYCON_SUPPORT_EMAIL", "not-an-email")]).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid { var: "ANYCON_SUPPORT_EMAIL", .. }), "{err}");
+        assert!(!err.to_string().contains("not-an-email"), "the value is not echoed: {err}");
     }
 
     #[test]

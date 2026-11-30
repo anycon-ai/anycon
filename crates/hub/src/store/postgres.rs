@@ -10,7 +10,9 @@
 //!
 //! | 操作 | SQLite | Postgres |
 //! |---|---|---|
-//! | 设备数 / daemon 数上限（`create_devices_within_limits`） | 写事务里 `INSERT … SELECT … WHERE 数量 < 上限` | 先 `SELECT … FOR NO KEY UPDATE` 锁住涉及的账号行（按 id 排序，批里有几个账号也不会互相死锁），再同样的 `INSERT … SELECT … WHERE`：同一账号的并发建设备排队，后到的数到的是前一个已提交的结果 |
+//! | 设备数 / daemon 数上限（`create_devices_within_limits`） | 写事务里 `INSERT … SELECT … WHERE 数量 < 上限`（上限从 `account_quotas` 取，没有用默认） | 先 `SELECT … FOR NO KEY UPDATE` 锁住涉及的账号行（按 id 排序，批里有几个账号也不会互相死锁），再同样的 `INSERT … SELECT … WHERE`：同一账号的并发建设备排队，后到的数到的是前一个已提交的结果 |
+//! | 停用账号（`suspend_account`） | 一个写事务：两条 `UPDATE accounts`，再删浏览器会话和预览令牌 | 同样一个事务；两条 `UPDATE` 拿着账号行的锁，并发的两次停用排队，只有先提交的那次「从没停用变成停用」 |
+//! | 单独配额（`set_account_quota`） | 一条 `INSERT … SELECT … WHERE EXISTS(账号) ON CONFLICT DO UPDATE` | 同一条语句：`ON CONFLICT` 在唯一索引上排队；账号同时被删时外键检查等删除提交，然后报错（极少见，当作内部错误） |
 //! | 邀请只能兑换一次（`redeem_invite`、`create_account_with_identity`） | 一条 `UPDATE … WHERE used_by IS NULL AND 未过期` | 同一条 `UPDATE`：行锁让并发的第二条等第一条提交，然后在新版本上重新判断 `used_by IS NULL`，不满足就是 0 行 |
 //! | 邮箱 / 外部身份唯一（`create_account_with_email`、`set_account_email`、`link_identity`、`create_account_with_identity`） | 唯一约束 | 唯一约束（并发的第二个 `INSERT` 等第一个提交或回滚，再报冲突） |
 //! | 一次性取走（`take_oauth_state`、`take_email_code`） | 一条 `DELETE`（`… RETURNING`） | 同一条 `DELETE`：并发的第二条等第一条提交，找不到行 |
@@ -48,6 +50,7 @@ use sqlx::{Connection, PgConnection, PgPool, Row};
 
 use crate::util::{new_id, ordered};
 
+mod admin;
 mod multi;
 mod oauth;
 
@@ -57,8 +60,9 @@ use super::{
     NotificationPref, PreviewIssueLimits, PreviewToken, PushSubscription, PushSubscriptionRow, RedeemOutcome,
     RotateOutcome, SetEmailOutcome, Store, StoreError, StoreResult, StoreStats, WebSession,
 };
-use super::{touch_order, CreateDevicesOutcome, DeviceLimits, DeviceSeen, TOUCH_CHUNK};
+use super::{touch_order, AuditFilter, CreateDevicesOutcome, DeviceLimits, DeviceSeen, TOUCH_CHUNK};
 use super::{Identity, IdentityAccountOutcome, LinkIdentityOutcome, NewIdentityAccount, NewOAuthState, OAuthState};
+use super::{QuotaOverride, Suspension};
 
 /// 连接池上限。hub 是单实例，同一时刻的写入不多；这个数够一批并发请求，又远低于 Postgres 默认的 `max_connections = 100`。
 const MAX_CONNECTIONS: u32 = 10;
@@ -1167,12 +1171,21 @@ impl Store for PostgresStore {
         Ok(())
     }
 
-    async fn list_audit(&self, limit: u32, before_id: Option<i64>) -> StoreResult<Vec<AuditEntry>> {
+    async fn list_audit_where(
+        &self,
+        limit: u32,
+        before_id: Option<i64>,
+        filter: &AuditFilter,
+    ) -> StoreResult<Vec<AuditEntry>> {
         let rows = sqlx::query(
             "SELECT id, ts_ms, event, account_id, device_id, ip_prefix, user_agent, detail FROM hub_audit \
-             WHERE ($1::BIGINT IS NULL OR id < $1) ORDER BY id DESC LIMIT $2",
+             WHERE ($1::BIGINT IS NULL OR id < $1) AND ($2::TEXT IS NULL OR account_id = $2) \
+               AND ($3::TEXT IS NULL OR event = $3) \
+             ORDER BY id DESC LIMIT $4",
         )
         .bind(before_id)
+        .bind(filter.account_id.as_deref())
+        .bind(filter.event.as_deref())
         .bind(i64::from(limit))
         .fetch_all(&self.pool)
         .await
@@ -1308,6 +1321,48 @@ impl Store for PostgresStore {
         after: Option<(u64, String)>,
     ) -> StoreResult<Vec<Account>> {
         self.search_accounts_impl(query, limit, after).await
+    }
+
+    // ---- 管理员的账号处置（实现在 admin.rs） ----
+
+    async fn suspend_account(
+        &self,
+        account_id: &str,
+        by: &str,
+        note: Option<&str>,
+        now_ms: u64,
+    ) -> StoreResult<Option<bool>> {
+        with_retry(|| self.suspend_account_tx(account_id, by, note, now_ms)).await
+    }
+
+    async fn unsuspend_account(&self, account_id: &str) -> StoreResult<Option<bool>> {
+        self.unsuspend_account_impl(account_id).await
+    }
+
+    async fn get_suspension(&self, account_id: &str) -> StoreResult<Option<Suspension>> {
+        self.get_suspension_impl(account_id).await
+    }
+
+    async fn list_suspended_accounts(&self) -> StoreResult<Vec<(String, u64)>> {
+        self.list_suspended_accounts_impl().await
+    }
+
+    async fn get_account_quota(&self, account_id: &str) -> StoreResult<QuotaOverride> {
+        self.get_account_quota_impl(account_id).await
+    }
+
+    async fn set_account_quota(
+        &self,
+        account_id: &str,
+        quota: QuotaOverride,
+        by: &str,
+        now_ms: u64,
+    ) -> StoreResult<bool> {
+        self.set_account_quota_impl(account_id, quota, by, now_ms).await
+    }
+
+    async fn list_account_quotas(&self) -> StoreResult<Vec<(String, QuotaOverride)>> {
+        self.list_account_quotas_impl().await
     }
 }
 

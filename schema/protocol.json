@@ -406,6 +406,16 @@
           "const": "protocol",
           "description": "第一帧不是 auth 或超时。",
           "type": "string"
+        },
+        {
+          "const": "suspended",
+          "description": "设备所在的账号被 hub 的管理员停用（docs/spec/hub.md § 2.7）。不是终态：凭据留着，账号恢复后照常能连，随后的关闭码是\n[`close_code::SUSPENDED`]。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的原因（更新的 hub）。按「暂时连不上」处理：长退避后再试，不清凭据。",
+          "type": "string"
         }
       ]
     },

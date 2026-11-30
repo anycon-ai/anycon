@@ -53,7 +53,7 @@ export function oauthStartUrl(provider: OAuthProvider, opts: OAuthStartOptions =
 }
 
 /** hub 在 OAuth 失败的重定向里放的 `oauth_error` 码（稳定，用来做 i18n）。 */
-export const OAUTH_ERROR_CODES = ['cancelled', 'provider_error', 'invalid_state', 'registration_closed', 'invite_invalid', 'invite_expired', 'invite_used', 'identity_taken', 'already_linked', 'not_signed_in', 'server_error'] as const
+export const OAUTH_ERROR_CODES = ['cancelled', 'provider_error', 'invalid_state', 'registration_closed', 'invite_invalid', 'invite_expired', 'invite_used', 'identity_taken', 'already_linked', 'not_signed_in', 'server_error', 'account_suspended'] as const
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number]
 
 /** 路由 search 参数里的字符串：非空字符串原样给，别的类型、空串当没有。 */

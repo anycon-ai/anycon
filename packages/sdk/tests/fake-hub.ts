@@ -37,6 +37,8 @@ interface Device {
   token: string
   kind: string
   revoked: boolean
+  /** 账号被停用（docs/spec/hub.md § 2.7）：token 还认得，但认证回 `auth_fail { suspended }`。 */
+  suspended?: boolean
   paired: Set<string>
 }
 
@@ -176,6 +178,13 @@ export class FakeHub {
     this.closeConnection(id, 4004)
   }
 
+  /** 停用设备所在的账号：在线的连接以 4006 关掉，之后认证回 `auth_fail { suspended }`。`false` 是恢复。 */
+  suspend(id: string, suspended = true): void {
+    const device = this.devices.get(id)
+    if (device) device.suspended = suspended
+    if (suspended) this.closeConnection(id, 4006)
+  }
+
   /** 服务端直接断开（模拟网络掉线，客户端看到 1006）。 */
   dropConnection(id: string): void {
     this.#conns.get(id)?.ws.terminate()
@@ -280,6 +289,11 @@ export class FakeHub {
       if (device.revoked) {
         this.#sendControl(conn, { type: 'auth_fail', reason: 'revoked' })
         conn.ws.close(1008, 'revoked')
+        return
+      }
+      if (device.suspended) {
+        this.#sendControl(conn, { type: 'auth_fail', reason: 'suspended' })
+        conn.ws.close(4006, 'suspended')
         return
       }
       conn.id = device.id

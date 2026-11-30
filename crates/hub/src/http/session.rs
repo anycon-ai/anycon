@@ -69,6 +69,7 @@ pub fn clear_cookie_header(secure: bool) -> HeaderValue {
 }
 
 /// 查 cookie 对应的会话（未过期），并按需滑动续期。返回的账号 `is_admin` 已经是有效值（[`accounts::is_effective_admin`]）。
+/// 账号被停用时当作没有会话（停用时会话已经删了，这里兜住停用之前一刻建出来的会话，docs/spec/hub.md § 2.7）。
 pub async fn lookup_session(state: &Arc<AppState>, headers: &HeaderMap) -> ApiResult<Option<(WebSession, Account)>> {
     let Some(raw) = session_cookie_value(&state.config, headers) else { return Ok(None) };
     if raw.len() > 256 {
@@ -78,6 +79,9 @@ pub async fn lookup_session(state: &Arc<AppState>, headers: &HeaderMap) -> ApiRe
     let Some((session, mut account)) = state.store.find_web_session(&hash_token(&raw), now).await? else {
         return Ok(None);
     };
+    if state.registry.is_suspended(&account.id) {
+        return Ok(None);
+    }
     // 授权用的账号带的是**有效**管理员标记（库里的标记，或 multi 里邮箱在 ANYCON_ADMIN_EMAILS），不是裸的库字段。
     account.is_admin = accounts::is_effective_admin(&state.config, &account);
     // 每分钟至多写一次库。
@@ -98,8 +102,12 @@ pub async fn account_from_cookie(state: &Arc<AppState>, headers: &HeaderMap) -> 
     }
 }
 
-/// 为账号创建浏览器会话，返回 `Set-Cookie` 头的值。
+/// 为账号创建浏览器会话，返回 `Set-Cookie` 头的值。所有登录途径都经过这里：账号被停用时不建会话，回
+/// `403 account_suspended`（调用方先校验凭据，所以凭据不对的请求看不到账号状态）。
 pub async fn start_session(state: &Arc<AppState>, account_id: &str, client: &Client) -> ApiResult<HeaderValue> {
+    if state.registry.is_suspended(account_id) {
+        return Err(ApiError::account_suspended());
+    }
     let raw = new_secret();
     let now = now_ms();
     let ttl = state.config.timing.session_ttl;
@@ -201,6 +209,9 @@ impl FromRequestParts<Arc<AppState>> for AccountReader {
     async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Self, Self::Rejection> {
         if let Some(token) = bearer_token(&parts.headers)? {
             return match state.store.find_device_by_token_hash(&hash_token(token), now_ms()).await? {
+                Some(d) if d.revoked_at_ms.is_none() && state.registry.is_suspended(&d.account_id) => {
+                    Err(ApiError::account_suspended())
+                }
                 Some(d) if d.revoked_at_ms.is_none() => Ok(AccountReader { account_id: d.account_id }),
                 _ => Err(ApiError::unauthorized()),
             };
@@ -225,6 +236,9 @@ impl FromRequestParts<Arc<AppState>> for DeviceBearer {
     async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Self, Self::Rejection> {
         let token = bearer_token(&parts.headers)?.ok_or_else(ApiError::unauthorized)?;
         match state.store.find_device_by_token_hash(&hash_token(token), now_ms()).await? {
+            Some(device) if device.revoked_at_ms.is_none() && state.registry.is_suspended(&device.account_id) => {
+                Err(ApiError::account_suspended())
+            }
             Some(device) if device.revoked_at_ms.is_none() => Ok(DeviceBearer { device }),
             _ => Err(ApiError::unauthorized()),
         }

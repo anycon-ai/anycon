@@ -250,6 +250,10 @@ struct Table {
     /// 账号 id → 它此刻有永久连接在线的设备 id（用集合：同一设备的新连接顶掉旧的，数量不变）。
     /// 临时连接（哪怕带着登录 cookie）和预览连接不在里面。
     permanent_by_account: HashMap<String, HashSet<String>>,
+    /// 被停用的账号 → 停用时间（docs/spec/hub.md § 2.7）。和路由表放在同一把锁里：登记连接时在锁里查它，
+    /// 停用时在锁里加进来并取出这个账号的全部连接，所以「停用之前登记上的连接都被关掉、之后的登记都被拒绝」。
+    /// hub 启动时从库里填（[`Registry::load_suspended`]），之后跟着停用 / 恢复改。
+    suspended: HashMap<String, u64>,
 }
 
 impl Table {
@@ -308,13 +312,14 @@ pub struct OnlineStats {
     pub previews: usize,
 }
 
-/// 账号的预览连接已经到上限。
+/// 登记连接被拒绝的原因（[`Registry::register_counted`]、[`Registry::register_preview`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PreviewQuotaFull;
-
-/// 账号的永久连接已经到上限（`multi` 的连接配额）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ConnectionQuotaFull;
+pub enum Refused {
+    /// 账号的永久连接（`multi` 的连接配额）或预览连接已经到上限。
+    Quota,
+    /// 账号被停用（docs/spec/hub.md § 2.7）。
+    Suspended,
+}
 
 #[derive(Default)]
 pub struct Registry {
@@ -352,20 +357,24 @@ impl Registry {
     ///   `Err`，什么都不登记、不通知。同一设备的旧连接（正被这条顶掉）不算。
     ///   检查、登记、生成 `auth_ok` 和通知在线对端都在同一把锁里，并发认证的两条连接不会一起冲过上限。
     /// - `auth_ok` 的第二个参数是登记之后这个账号的永久连接数（含这一条），给 `auth_ok.quota.connections` 用。
+    /// - 连接带着账号（永久连接，或带登录 cookie 的临时连接）而这个账号被停用了：`Err(Refused::Suspended)`，什么都不登记。
     pub fn register_counted(
         &self,
         conn: &Arc<Conn>,
         max_connections: Option<usize>,
         auth_ok: impl FnOnce(Vec<String>, usize) -> Control,
-    ) -> Result<Registered, ConnectionQuotaFull> {
+    ) -> Result<Registered, Refused> {
         let mut t = self.table.write().expect("registry");
         let device_id = conn.device_id();
+        if conn.account_id().is_some_and(|a| t.suspended.contains_key(&a)) {
+            return Err(Refused::Suspended);
+        }
         let counted_account = conn.account_id().filter(|_| conn.is_permanent());
         if let (Some(max), Some(account)) = (max_connections, &counted_account) {
             let devices = t.permanent_by_account.get(account);
             let others = devices.map_or(0, |d| d.len() - usize::from(d.contains(&device_id)));
             if others >= max {
-                return Err(ConnectionQuotaFull);
+                return Err(Refused::Quota);
             }
         }
         let superseded = t.conns.insert(device_id.clone(), conn.clone());
@@ -417,7 +426,8 @@ impl Registry {
         }
     }
 
-    /// 登记一条预览连接（`conn.preview` 必须是 `Some`）。账号的预览连接已经到 `max` 个返回 `Err`，什么都不登记。
+    /// 登记一条预览连接（`conn.preview` 必须是 `Some`）。账号的预览连接已经到 `max` 个返回 `Err(Refused::Quota)`，
+    /// 账号被停用返回 `Err(Refused::Suspended)`，都什么都不登记。
     ///
     /// 节点在线时：`auth_ok` 的 `peers_online` 是 `[节点]`，节点的对端集合加上它，并给节点发 `preview_peer { peer, label }`
     /// （**不发** `peer_online`）。检查数量、登记、通知节点都在同一把锁里，和节点的上下线不会交错。
@@ -426,11 +436,14 @@ impl Registry {
         conn: &Arc<Conn>,
         max: usize,
         auth_ok: impl FnOnce(Vec<String>) -> Control,
-    ) -> Result<(), PreviewQuotaFull> {
+    ) -> Result<(), Refused> {
         let meta = conn.preview.as_ref().expect("register_preview needs a preview connection");
         let mut t = self.table.write().expect("registry");
+        if t.suspended.contains_key(&meta.account_id) {
+            return Err(Refused::Suspended);
+        }
         if t.previews_by_account.get(&meta.account_id).copied().unwrap_or(0) >= max {
-            return Err(PreviewQuotaFull);
+            return Err(Refused::Quota);
         }
         let id = conn.device_id();
         t.conns.insert(id.clone(), conn.clone());
@@ -554,6 +567,34 @@ impl Registry {
             .filter(|c| c.account_id().as_deref() == Some(account_id))
             .cloned()
             .collect()
+    }
+
+    /// hub 启动时填被停用的账号（库里的 `accounts.suspended_at_ms`）。替换掉原来的内容。
+    pub fn load_suspended(&self, accounts: impl IntoIterator<Item = (String, u64)>) {
+        self.table.write().expect("registry").suspended = accounts.into_iter().collect();
+    }
+
+    /// 账号被停用的时间；没停用是 `None`。
+    pub fn suspended_at(&self, account_id: &str) -> Option<u64> {
+        self.table.read().expect("registry").suspended.get(account_id).copied()
+    }
+
+    pub fn is_suspended(&self, account_id: &str) -> bool {
+        self.suspended_at(account_id).is_some()
+    }
+
+    /// 停用账号（库已经提交之后）：同一把锁里把账号加进集合，并取出它此刻的**全部**连接（永久、带它 cookie 的临时、预览），
+    /// 由调用方关闭。之后这个账号的连接登记不进来（[`Registry::register_counted`]、[`Registry::register_preview`]）。
+    /// 已经停用的账号不改停用时间。
+    pub fn suspend_account(&self, account_id: &str, at_ms: u64) -> Vec<Arc<Conn>> {
+        let mut t = self.table.write().expect("registry");
+        t.suspended.entry(account_id.to_string()).or_insert(at_ms);
+        t.conns.values().filter(|c| c.account_id().as_deref() == Some(account_id)).cloned().collect()
+    }
+
+    /// 恢复（或账号被删）：从集合里去掉。返回原来在不在。
+    pub fn unsuspend_account(&self, account_id: &str) -> bool {
+        self.table.write().expect("registry").suspended.remove(account_id).is_some()
     }
 
     /// 临时连接换成正式身份。返回被顶掉的同 id 连接（正常不会有）。
@@ -963,6 +1004,51 @@ mod tests {
     }
 
     #[test]
+    fn a_suspended_account_cannot_register_anything_and_suspending_hands_back_every_connection_it_has() {
+        let r = Registry::default();
+        let seen = std::cell::Cell::new(0);
+        let (d1, _rx1) = conn_in(&r, "d1", "acc", true);
+        let (t1, _rx2) = conn_in(&r, "t1", "acc", false);
+        let (other, _rx3) = conn_in(&r, "o1", "acc-2", true);
+        r.register_counted(&d1, None, counted_auth_ok("d1", &seen)).unwrap();
+        r.register_counted(&t1, None, counted_auth_ok("t1", &seen)).unwrap();
+        r.register_counted(&other, None, counted_auth_ok("o1", &seen)).unwrap();
+        let (p1, _rx4) = preview(&r, "p1", "acc", "d1", "label-1");
+        r.register_preview(&p1, 5, auth_ok("p1")).unwrap();
+        assert!(!r.is_suspended("acc"));
+
+        // 停用：拿回这个账号的全部连接（永久、临时、预览），别的账号的不在里面
+        let mut victims: Vec<String> = r.suspend_account("acc", 42).iter().map(|c| c.device_id()).collect();
+        victims.sort();
+        assert_eq!(victims, ["d1", "p1", "t1"]);
+        assert_eq!(r.suspended_at("acc"), Some(42));
+        // 再停用一次不改时间
+        r.suspend_account("acc", 99);
+        assert_eq!(r.suspended_at("acc"), Some(42));
+
+        // 之后的登记一律被拒，什么都不登记
+        let (d2, _rx5) = conn_in(&r, "d2", "acc", true);
+        let (t2, _rx6) = conn_in(&r, "t2", "acc", false);
+        let (p2, _rx7) = preview(&r, "p2", "acc", "d1", "label-2");
+        assert!(matches!(r.register_counted(&d2, None, counted_auth_ok("d2", &seen)), Err(Refused::Suspended)));
+        assert!(matches!(r.register_counted(&t2, Some(100), counted_auth_ok("t2", &seen)), Err(Refused::Suspended)));
+        assert_eq!(r.register_preview(&p2, 5, auth_ok("p2")), Err(Refused::Suspended));
+        assert!(!r.is_online("d2") && !r.is_online("t2") && !r.is_online("p2"));
+        // 别的账号照常
+        let (o2, _rx8) = conn_in(&r, "o2", "acc-2", true);
+        assert!(r.register_counted(&o2, None, counted_auth_ok("o2", &seen)).is_ok());
+
+        // 恢复之后又能登记
+        assert!(r.unsuspend_account("acc"));
+        assert!(!r.unsuspend_account("acc"));
+        assert!(r.register_counted(&d2, None, counted_auth_ok("d2", &seen)).is_ok());
+
+        // 启动时整体替换
+        r.load_suspended([("x".to_string(), 1), ("y".to_string(), 2)]);
+        assert!(r.is_suspended("x") && r.is_suspended("y") && !r.is_suspended("acc"));
+    }
+
+    #[test]
     fn a_preview_is_indexed_by_node_and_account_and_the_indexes_are_cleaned_up() {
         let r = Registry::default();
         let (node, mut node_rx) = device(&r, "node", DeviceKind::Daemon);
@@ -990,7 +1076,7 @@ mod tests {
 
         // 满了：不登记，也不通知节点
         let (p3, _rx) = preview(&r, "p3", "acc", "node", "label-3");
-        assert_eq!(r.register_preview(&p3, 2, auth_ok("p3")), Err(PreviewQuotaFull));
+        assert_eq!(r.register_preview(&p3, 2, auth_ok("p3")), Err(Refused::Quota));
         assert!(!r.is_online("p3") && drain(&mut node_rx).is_empty() && !node.has_peer("p3"));
         // 别的账号有自己的额度
         let (q, _rx) = preview(&r, "q1", "acc-2", "node", "label-q");
@@ -1023,7 +1109,7 @@ mod tests {
 
         // 满了：不登记、不生成 auth_ok、不发任何东西
         seen.set(0);
-        assert!(matches!(r.register_counted(&c, Some(2), counted_auth_ok("c", &seen)), Err(ConnectionQuotaFull)));
+        assert!(matches!(r.register_counted(&c, Some(2), counted_auth_ok("c", &seen)), Err(Refused::Quota)));
         assert_eq!(seen.get(), 0, "auth_ok is not even built");
         assert!(!r.is_online("c") && drain(&mut c_rx).is_empty());
         assert_eq!(r.permanent_count_of("acc"), 2);

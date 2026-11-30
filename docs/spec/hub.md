@@ -10,7 +10,7 @@ hub 的每个功能都要能回答一个问题：**这个功能需要看消息�
 
 ## 2. HTTP 表面
 
-> **实现范围**：静态与健康、`/api/config`、`/auth/logout`；登录：`POST /auth/token` · `/auth/invite`（仅 `single`）、邮箱验证码（`/auth/email/*`，配了 SMTP 才有；`multi` 里对没注册的邮箱也发码、验证通过就建账号；[ADR-37](../decisions.md#adr-37-web-push邮箱验证码登录和邮件通知)）、GitHub / Google（`/auth/oauth/*` · `/auth/callback/*`，配了凭据的提供方才有，两种模式都有；[ADR-40](../decisions.md#adr-40-multi-模式开放注册管理员配额账号删除和-oauth-绑定)）；账号：`/api/me`（含 `sessions`、`email`、`identities`、`notifications`、`tokens`（仅 `single`））、`DELETE /api/me`、`/api/devices`、`/api/quota`、`/api/invites`（仅 `single`）、`/api/push/*`（Web Push）；管理：`/api/admin/status` · `audit` · `accounts`（搜索、授予 / 取消管理员、删除，仅管理员，只含账号元数据）。passkey 不在内（见 [roadmap](../roadmap.md)）；`/api/config` 里的 `queue_enabled` 恒为 `false`。
+> **实现范围**：静态与健康、`/api/config`、`/auth/logout`；登录：`POST /auth/token` · `/auth/invite`（仅 `single`）、邮箱验证码（`/auth/email/*`，配了 SMTP 才有；`multi` 里对没注册的邮箱也发码、验证通过就建账号；[ADR-37](../decisions.md#adr-37-web-push邮箱验证码登录和邮件通知)）、GitHub / Google（`/auth/oauth/*` · `/auth/callback/*`，配了凭据的提供方才有，两种模式都有；[ADR-40](../decisions.md#adr-40-multi-模式开放注册管理员配额账号删除和-oauth-绑定)）；账号：`/api/me`（含 `sessions`、`email`、`identities`、`notifications`、`tokens`（仅 `single`））、`DELETE /api/me`、`/api/devices`、`/api/quota`、`/api/invites`（仅 `single`）、`/api/push/*`（Web Push）；管理：`/api/admin/status` · `audit` · `accounts`（搜索、详情、授予 / 取消管理员、停用、单独配额、踢掉浏览器会话、吊销设备、删除，仅管理员，只含账号元数据）。passkey 不在内（见 [roadmap](../roadmap.md)）；`/api/config` 里的 `queue_enabled` 恒为 `false`。
 
 两种模式（`ANYCON_MODE`，[architecture.md § 3](../architecture.md#3-运行模式)）在 HTTP 表面上的差别：
 
@@ -32,7 +32,7 @@ hub 的每个功能都要能回答一个问题：**这个功能需要看消息�
 | `POST /capture` | Web UI 的「分享到 anycon」（PWA `share_target`，multipart，[web.md § 8](web.md#8-pwa)）。**只在有这个处理的 service worker 没接管这次导航时**才会到这里（没有这个处理的 service worker 在管这个页面时：（1）这个 origin 上还没有已激活的 service worker（第一次打开后还没装好，或用户清掉了站点数据而应用仍留在主屏）；（2）管着页面的是没有这个处理的旧版本 service worker——本项目的更新策略是用户确认后才换新（`registerType: 'prompt'`，不 `skipWaiting`、不 `clients.claim`），所以升级前就装着应用的用户，在接受更新、或关掉这个应用的所有窗口和标签页之前都是这种情况（重新加载不会让等待中的新 service worker 生效）；（3）浏览器或配置里 service worker 不可用、被禁用。被浏览器停掉的 service worker 不在其中：有 `fetch` 事件时浏览器会把它唤醒。浏览器是否在新 service worker 就绪之前就把新 manifest 里的分享入口露给系统，没有验证过，按「可能」对待）：接管时 service worker 自己拦下这个 POST，分享的内容留在浏览器里。hub 回 `303 See Other`，`Location: /capture`，并**把请求体丢弃（按帧读出来、立刻丢掉，最多读 1 MiB，不缓冲、不解析、不存、不进日志）**：处理器没有 `Multipart` / `Bytes` / `String` 这类提取器，请求体大小不触发 4xx；读掉 1 MiB 以内的请求体是为了让客户端在还在发的时候不会因为连接被关而收不到响应（hyper 只会自己丢弃很小的、没读的请求体，大一点的直接关连接，Windows 上客户端会因此丢掉响应）；超过 1 MiB 的不再读就回答，客户端可能看到连接中止，这是接受的。请求日志只有方法、路由模板和状态码。不在 `/api`、`/auth` 下，所以没有 CSRF 头检查：跨站表单 POST 到这里只会得到一个重定向。那一次分享的文字经过了 hub 和它前面的反代：在 hub 前面终止 TLS 的反代（或 CDN / 隧道）看得到请求体，它记不记取决于它的配置，hub 管不到；hub 自己不解析、不存、不记它，页面打开的是空的输入条，那一次分享丢了（[architecture.md § 5.6](../architecture.md#56-威胁模型)）。`GET /capture` 是 SPA 的页面 |
 | `GET /healthz` | 进程活着。返回版本号，不查库 |
 | `GET /readyz` | 数据库可用、migration 已跑完。反代和容器编排用这个 |
-| `GET /api/config` | 公开配置：`mode`、`public_url`、启用的登录方式 `login_methods`（顺序固定：`github`、`google`（配了对应的 OAuth 凭据）、`email`（配了 SMTP）、`token`（仅 `single`）；只有 `single` 且配了 SMTP 时是 `["email","token"]`）、是否开启队列、`vapid_public_key`（恒有值）、`push_available`（恒 `true`：VAPID 密钥缺失 hub 起不来）、协议版本、`preview_origin_template`（配了预览时如 `"https://{label}.aiplace.app"`，否则 `null`，§ 13）、`terms_url` / `privacy_url`（`ANYCON_TERMS_URL` / `ANYCON_PRIVACY_URL`，服务条款和隐私政策的地址，登录页据此显示链接；没配的那个不出现在响应里）。登录页和客户端启动时拉一次，不需要认证 |
+| `GET /api/config` | 公开配置：`mode`、`public_url`、启用的登录方式 `login_methods`（顺序固定：`github`、`google`（配了对应的 OAuth 凭据）、`email`（配了 SMTP）、`token`（仅 `single`）；只有 `single` 且配了 SMTP 时是 `["email","token"]`）、是否开启队列、`vapid_public_key`（恒有值）、`push_available`（恒 `true`：VAPID 密钥缺失 hub 起不来）、协议版本、`preview_origin_template`（配了预览时如 `"https://{label}.aiplace.app"`，否则 `null`，§ 13）、`terms_url` / `privacy_url`（`ANYCON_TERMS_URL` / `ANYCON_PRIVACY_URL`，服务条款和隐私政策的地址，登录页据此显示链接；没配的那个不出现在响应里）、`support_email`（`ANYCON_SUPPORT_EMAIL`，用户写信联系这个 hub 的运营者的地址，Web UI 的「帮助与反馈」和停用、配额的提示里显示它；没配就不出现，[ADR-67](../decisions.md#adr-67-管理员的账号处置停用单独配额账号详情反馈和举报不进-hub)）。登录页和客户端启动时拉一次，不需要认证 |
 
 **安全头**：HTML 响应（`index.html` 和 SPA 回退，含 304）带 `Content-Security-Policy`；JSON 和静态资源不带：
 
@@ -61,6 +61,8 @@ worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self';
 | `GET /auth/callback/:provider` | provider 授权后的回调。**成功和失败都是 `302`**，见 § 2.2.1 |
 | `POST /auth/logout` | 删当前 web session |
 
+**被停用的账号**（§ 2.7）登录不了：`POST /auth/token`、`POST /auth/email/verify` 在凭据校验通过之后、建会话之前检查，回 `403 account_suspended`（凭据不对时照旧是 `401`，不透露账号状态）；验证码照常发送，`/auth/email/send` 的响应和别的邮箱一样。OAuth 回调重定向带 `oauth_error=account_suspended`（§ 2.2.1）。停用时这个账号的浏览器会话已经删掉了；按 cookie 查会话时还会再查一次账号状态，被停用的账号的 cookie 一律当作没登录（`401`）。
+
 ### 2.2.1 OAuth 登录
 
 两种模式都有，配了 `ANYCON_OAUTH_<P>_CLIENT_ID` / `_CLIENT_SECRET` 的提供方才存在（[deploy.md § 3.1](../deploy.md#31-登录方式的配置)）。授权码流程 + PKCE（S256）+ `state`；账号怎么匹配、关联、创建见 [architecture.md § 3.2](../architecture.md#32-账号与身份)，取舍见 [ADR-40](../decisions.md#adr-40-multi-模式开放注册管理员配额账号删除和-oauth-绑定)。
@@ -82,7 +84,7 @@ worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self';
 - `link` 用途：当前 session cookie 必须还是发起关联的那个账号（否则 `not_signed_in`）；身份已经在本账号 → 什么都不做算成功；已经在别的账号 → `identity_taken`；本账号在这个 provider 已经有别的身份 → `already_linked`。不碰账号的邮箱。审计 `identity_linked`
 - `login` / `invite` 用途：`(provider, subject)` 已有账号 → 登录它；否则 provider **声明已验证**的邮箱等于某个账号的邮箱 → 把身份关联到那个账号并登录（审计 `identity_linked`；该账号在这个 provider 已有别的身份 → `already_linked`）；都没有 → `multi` 建新账号（邮箱 = 已验证的邮箱，没有就没邮箱；审计 `account_created { method: <provider> }`），`single` 带邀请码就兑换邀请建账号（`invite_invalid` / `invite_expired` / `invite_used`，审计 `account_created`、`invite_used`），不带 → `registration_closed`。建账号和绑身份（`single` 里还有兑换邀请）是库里的一个事务。**没有、未验证或读不到的邮箱从不用来匹配账号，也不会成为账号的邮箱**
 - 成功：登录 / 邀请用途 → 设 session cookie，`302` 到 `next`（默认 `/`），审计 `login_ok { method: <provider> }`；关联用途 → `302 /settings/login?linked=<provider>`
-- 失败：关联用途 → `302 /settings/login?oauth_error=<code>&provider=<p>`，其余 → `302 /login?oauth_error=<code>&provider=<p>`。`oauth_error` 码（稳定，Web UI 据此做 i18n）：`cancelled`、`provider_error`、`server_error`、`invalid_state`、`registration_closed`、`invite_invalid`、`invite_expired`、`invite_used`、`identity_taken`、`already_linked`、`not_signed_in`。`login` 用途在 `state` 校验通过之后的失败写审计 `login_fail { method: <provider> }`；`state` 本身就不对的请求不是一次登录尝试，不写
+- 失败：关联用途 → `302 /settings/login?oauth_error=<code>&provider=<p>`，其余 → `302 /login?oauth_error=<code>&provider=<p>`。`oauth_error` 码（稳定，Web UI 据此做 i18n）：`cancelled`、`provider_error`、`server_error`、`invalid_state`、`registration_closed`、`invite_invalid`、`invite_expired`、`invite_used`、`identity_taken`、`already_linked`、`not_signed_in`、`account_suspended`（登录或邀请用途对应到的账号被停用，§ 2.7）。`login` 用途在 `state` 校验通过之后的失败写审计 `login_fail { method: <provider> }`；`state` 本身就不对的请求不是一次登录尝试，不写
 
 ### 2.3 账号与设备 `/api/*`
 
@@ -97,7 +99,7 @@ worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self';
 | `GET /api/me/tokens` · `POST` · `DELETE /:id` | 登录 token。`POST` 返回明文一次，库里存 blake2 哈希。删的是账号最后一个登录 token、而账号没有别的登录方式（绑定了邮箱且配了 SMTP、hub 配了的提供方的 OAuth 身份）→ `409 last_login_method`；`single` 的 bootstrap 管理员始终有 bootstrap token（它不是库里的行），所以删得掉自己名下的 token；`id` 不属于本账号 → `404 not_found`。和解绑邮箱、解除身份一起按账号串行（见下）。仅 `single`（`multi` 里 `404 not_found`） |
 | `GET /api/me/passkeys` · `PATCH /:id`（改名）· `DELETE /:id` | |
 | `GET /api/me/identities` · `DELETE /:provider` | OAuth 身份，两种模式都有。`GET` → `[{ provider: "github" \| "google", created_at_ms }]`；库里只存 `(provider, subject, account_id, created_at_ms)`，不存也不返回用户名、邮箱、头像和 access token。`DELETE` → `204`（没绑过也是 `204`）；`:provider` 不是 `github` / `google` → `404 not_found`；这是账号唯一的登录方式 → `409 last_login_method`（只有 hub 现在配了的提供方才算登录方式）；和解绑邮箱、删登录 token 一起按账号串行（见下）。审计 `identity_unlinked`。一个账号在一个提供方最多一个身份 |
-| `GET /api/devices` | 本账号全部设备：id、名称、kind（`daemon` / `web` / `cli` / `sdk` / `twin`）、平台、origin（web 设备）、创建时间、最近在线、当前是否在线、与哪些设备配对。**也接受设备 token**（`Authorization: Bearer <device token>`，当前 token 或轮换后 60 秒宽限内的上一个 token 都认，§ 5；只读，返回内容和 cookie 登录时一样）：CLI 已经是这个 hub 上的设备时用它列节点，不必再登录一次（[spec/cli.md § 3.3](cli.md)）。带了 `Authorization` 头就只看它（不回退到 cookie）；token 不存在、已吊销、不是 `Bearer` 都是 `401 unauthorized`。设备 token 只开放这个接口和 `POST /api/preview/tokens`（§ 13.3，只认设备 token），`PATCH` / `DELETE` 和其余 `/api/*` 仍然只认登录 cookie |
+| `GET /api/devices` | 本账号全部设备：id、名称、kind（`daemon` / `web` / `cli` / `sdk` / `twin`）、平台、origin（web 设备）、创建时间、最近在线、当前是否在线、与哪些设备配对。**也接受设备 token**（`Authorization: Bearer <device token>`，当前 token 或轮换后 60 秒宽限内的上一个 token 都认，§ 5；只读，返回内容和 cookie 登录时一样）：CLI 已经是这个 hub 上的设备时用它列节点，不必再登录一次（[spec/cli.md § 3.3](cli.md)）。带了 `Authorization` 头就只看它（不回退到 cookie）；token 不存在、已吊销、不是 `Bearer` 都是 `401 unauthorized`；设备所在的账号被停用是 `403 account_suspended`（§ 2.7，`POST /api/preview/tokens` 也一样）。设备 token 只开放这个接口和 `POST /api/preview/tokens`（§ 13.3，只认设备 token），`PATCH` / `DELETE` 和其余 `/api/*` 仍然只认登录 cookie |
 | `PATCH /api/devices/:id` | 改名 |
 | `DELETE /api/devices/:id` | 吊销：断连接、删配对、删 push 订阅。**只是 hub 侧的一半**，daemon 侧的公钥删除由客户端通过 `node.revoke_device` 完成；UI 两步一起做 |
 | `GET /api/invites` · `POST` · `DELETE /:id` | 邀请链接。仅 `single`，管理员专用（`multi` 里 `404 not_found`，开放注册没有邀请）。单次使用、默认 7 天过期、可附备注。受邀者用链接兑换（`/auth/invite`），或者带着邀请码走 OAuth 登录（§ 2.2.1） |
@@ -114,10 +116,15 @@ worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self';
 | 路径 | 说明 |
 |---|---|
 | `GET /api/admin/status` | 模式、版本、启动时间、运行时长、设备数、账号数、队列状态、数据库大小，加上此刻的在线计数：`online_connections`（全部连接，含配对用的临时连接和预览连接）、`online_devices`（永久连接）、`online_accounts`（有永久连接在线的账号）、`online_accounts_with_client`（有非 daemon 设备在线的账号，即有人开着客户端）、`online_daemons` / `online_clients`（永久连接按设备类型分）、`active_connections_1m`（最近 60 秒内转发过或收到过 `data` 信封的永久连接）、`pairing_in_progress`（进行中的配对撮合加接入会话；还在等人输入短码的登记不算）、`online_previews`（预览连接）。在线计数都从 hub 内存里的路由表、撮合表和接入会话表现算，**只有数量**：响应和日志里没有账号 id、设备 id 和 IP；重启后从零开始。重启前可以看它判断会打断多少人（会打断什么见 § 3.1「关停」） |
-| `GET /api/admin/accounts` | 账号列表（只读元数据）：`{ id, display_name, email?, is_admin, admin_by_config, created_at_ms }`，按创建时间从早到晚。`is_admin` 是有效值；`admin_by_config` 为真表示这个账号是靠 `ANYCON_ADMIN_EMAILS` 当上的（要取消只能改配置）。分页见 § 2.5。`?q=`：显示名或邮箱包含它，或者**正好**等于账号 id；首尾空白去掉，空白等于没给，超过 200 个字符 `400 bad_request`；带 `q` 时分页方式不变。过滤和分页都在 SQL 里做（`LIKE … ESCAPE`，`q` 里的 `%`、`_` 当字面字符），不把账号表读进内存。**只有 ASCII 字母不区分大小写**，两个存储后端一样（SQLite 的 `lower()` 只折叠 ASCII；Postgres 的 `lower()` 会随数据库的 locale 折叠非 ASCII 字符，所以那边用 `translate()` 只把 `A`–`Z` 换成 `a`–`z`；邮箱存的本来就是小写）：显示名里的非 ASCII 字符（`É`、`ü`）要大小写完全一致才命中，管理员搜索可以接受这个限制 |
-| `POST /api/admin/accounts/:id/admin` · `DELETE` | 授予 / 取消库里的管理员标记，回更新后的账号行（`200`）。幂等：已经是（不是）管理员也 `200`。标记真的变了才写审计 `admin_granted` / `admin_revoked`（`account_id` = 目标账号，`detail.by` = 操作者的账号 id）。错误：目标是自己 `400 cannot_modify_self`；取消的是靠 `ANYCON_ADMIN_EMAILS` 当上的管理员 `409 admin_by_config`（`DELETE` 只清库里的标记，改变不了配置）；取消 `single` 的 bootstrap 管理员 `409 bootstrap_admin`；目标不存在 `404 not_found` |
-| `DELETE /api/admin/accounts/:id` | 删账号，`204`。过程同 `DELETE /api/me`（§ 2.6），审计里 `detail.by = admin`。错误：目标是自己 `400 cannot_modify_self`（自己删走 `DELETE /api/me`）；`single` 的 bootstrap 管理员 `409 bootstrap_admin`；不存在 `404 not_found` |
-| `GET /api/admin/audit` | hub 侧审计：登录、账号创建 / 删除、身份关联、管理员授予、设备增删、吊销、配对（只有元数据，见 § 9） |
+| `GET /api/admin/accounts` | 账号列表（只读元数据）：`{ id, display_name, email?, is_admin, admin_by_config, created_at_ms, suspended_at_ms? }`，按创建时间从早到晚。`is_admin` 是有效值；`admin_by_config` 为真表示这个账号是靠 `ANYCON_ADMIN_EMAILS` 当上的（要取消只能改配置）；`suspended_at_ms` 只在账号被停用时出现（§ 2.7）。分页见 § 2.5。`?q=`：显示名或邮箱包含它，或者**正好**等于账号 id；首尾空白去掉，空白等于没给，超过 200 个字符 `400 bad_request`；带 `q` 时分页方式不变。过滤和分页都在 SQL 里做（`LIKE … ESCAPE`，`q` 里的 `%`、`_` 当字面字符），不把账号表读进内存。**只有 ASCII 字母不区分大小写**，两个存储后端一样（SQLite 的 `lower()` 只折叠 ASCII；Postgres 的 `lower()` 会随数据库的 locale 折叠非 ASCII 字符，所以那边用 `translate()` 只把 `A`–`Z` 换成 `a`–`z`；邮箱存的本来就是小写）：显示名里的非 ASCII 字符（`É`、`ü`）要大小写完全一致才命中，管理员搜索可以接受这个限制 |
+| `GET /api/admin/accounts/:id` | 账号详情（只读元数据）：`{ account, login_methods, devices, browser_sessions, quota? }`。`account` 是列表的那一行，被停用时多 `suspended_by?`（操作者的账号 id）和 `suspend_note?`（管理员写的备注）。`login_methods` 只有种类，含义同 `GET /api/me`。`devices` 是未吊销的设备，`{ id, name, kind, platform, origin?, created_at_ms, last_seen_ms?, online, version? }`，`version` 只在设备此刻在线时有（来自它这条连接的 `client`，库里不存）；**不含** IP 前缀（§ 5）。`browser_sessions` 是未过期的浏览器会话的**个数**，不给 UA 和 IP 前缀。`quota` 只在 `multi` 里有：`GET /api/quota` 的八项（上限是这个账号生效的值）加 `override: { devices, daemons, connections, daily_pairings }`（单独设的值，没设的项是 `null`，§ 7.1）。不存在 `404 not_found` |
+| `POST /api/admin/accounts/:id/admin` · `DELETE` | 授予 / 取消库里的管理员标记，回更新后的账号行（`200`）。幂等：已经是（不是）管理员也 `200`。标记真的变了才写审计 `admin_granted` / `admin_revoked`（`account_id` = 目标账号，`detail.by` = 操作者的账号 id）。错误：目标是自己 `400 cannot_modify_self`；取消的是靠 `ANYCON_ADMIN_EMAILS` 当上的管理员 `409 admin_by_config`（`DELETE` 只清库里的标记，改变不了配置）；取消 `single` 的 bootstrap 管理员 `409 bootstrap_admin`；授予给被停用的账号 `409 account_suspended`；目标不存在 `404 not_found` |
+| `POST /api/admin/accounts/:id/suspend` · `DELETE` | 停用 / 恢复账号（§ 2.7），回更新后的账号行（`200`，带停用的三个字段）。`POST { note? }`：`note` 是给管理员看的备注，去掉首尾空白，空的当没有，超过 500 个字符 `400 bad_request`；已经停用的账号再 `POST` 只替换备注。`DELETE` 幂等。状态真的变了才写审计 `account_suspended` / `account_unsuspended`（`detail.by`），备注不进审计。错误：目标是自己 `400 cannot_modify_self`；目标是有效管理员 `409 target_is_admin`（库里的管理员先取消再停用，`ANYCON_ADMIN_EMAILS` 里的要改配置；bootstrap 管理员也是管理员）；不存在 `404 not_found`。两种模式都有 |
+| `PUT /api/admin/accounts/:id/quota` · `DELETE` | 单独配额（§ 7.1），仅 `multi`（`single` 里 `404 not_found`）。`PUT { devices, daemons, connections, daily_pairings }`：每一项是 1–10000 的整数，或 `null` / 不写（用 `ANYCON_QUOTA_*` 的值）；整体替换，不逐项合并；超出范围或不是整数 `400 bad_request`。`DELETE` 全部恢复默认。都回详情里的 `quota`（`200`）。改了之后给这个账号在线的永久连接发 `quota_update`；调低不断开已有的设备和连接。审计 `quota_changed`（`detail.by`、`detail.limits` 是改完的四项）。可以给自己设。不存在 `404 not_found` |
+| `DELETE /api/admin/accounts/:id/sessions` | 删掉这个账号的全部浏览器会话，并以 `4005` 关掉带它登录 cookie 的临时连接；设备不受影响。`204`。审计 `sessions_revoked`（`detail.by`、`detail.count`）。错误：目标是自己 `400 cannot_modify_self`（自己的会话在 `/api/me/sessions` 管）；不存在 `404 not_found` |
+| `DELETE /api/admin/accounts/:id/devices/:device_id` | 吊销这个账号的一台设备，和 `DELETE /api/devices/:id` 同一条路径（§ 5），`204`。审计照旧 `device_revoked`，`detail.by` 是操作者。错误：目标账号是自己 `400 cannot_modify_self`；设备不属于这个账号或已经吊销 `404 not_found` |
+| `DELETE /api/admin/accounts/:id` | 删账号，`204`。过程同 `DELETE /api/me`（§ 2.6），审计里 `detail.by = admin`。错误：目标是自己 `400 cannot_modify_self`（自己删走 `DELETE /api/me`）；`single` 的 bootstrap 管理员 `409 bootstrap_admin`；不存在 `404 not_found`。被停用的账号也能删 |
+| `GET /api/admin/audit` | hub 侧审计：登录、账号创建 / 删除 / 停用、身份关联、管理员授予、配额修改、设备增删、吊销、配对（只有元数据，见 § 9）。最新的在前，分页见 § 2.5。过滤：`?account=<账号 id>`（`account_id` 正好等于它）、`?event=<事件名>`（§ 9 的名字，正好相等），可以同时给，空的当没给，超过 200 个字符 `400 bad_request` |
 
 ### 2.5 错误格式与通用约定
 
@@ -128,7 +135,7 @@ worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self';
 - `code` 是稳定的 snake_case 枚举，客户端据此做 i18n；`message` 是英文调试信息
 - 限速返回 `429` + `Retry-After`
 - **移除登录方式要串行**：解绑邮箱、解除 OAuth 身份、删登录 token 都是「检查还剩别的登录方式 → 删」，不是一条 SQL。这三个操作共用一把按账号的锁，并且**在锁里重新读账号**、重新算 `login_methods` 再判断——不用请求开始时取的账号快照（别的请求可能刚把邮箱解绑了）。并发的两次移除不会各自以为对方还在，账号至少留一种登录方式。锁是进程内的（hub 只跑单实例）
-- 账号管理相关的错误码：`reauth_required`（403，删账号要求最近登录过）、`bootstrap_admin`（409）、`cannot_modify_self`（400）、`admin_by_config`（409）、`last_login_method`（409，解绑邮箱、解除身份或删登录 token 会让账号没有登录方式）、`email_taken`（409）。OAuth 的失败不是 JSON，是带 `oauth_error` 的重定向（§ 2.2.1）
+- 账号管理相关的错误码：`reauth_required`（403，删账号要求最近登录过）、`bootstrap_admin`（409）、`cannot_modify_self`（400）、`admin_by_config`（409）、`last_login_method`（409，解绑邮箱、解除身份或删登录 token 会让账号没有登录方式）、`email_taken`（409）、`account_suspended`（403：被停用的账号登录、用设备 token 调接口；409：给被停用的账号授予管理员）、`target_is_admin`（409，停用管理员）。OAuth 的失败不是 JSON，是带 `oauth_error` 的重定向（§ 2.2.1）
 - 可能很长的列表支持 `?limit=&cursor=`（keyset 分页，不做 offset 分页）：`/api/invites`（仅 `single`）、`/api/admin/audit`、`/api/admin/accounts`（带 `?q=` 时也一样）。`limit` 缺省 100，夹在 1–500（不是数字 → 400）；响应体仍是裸数组，下一页的游标（不透明字符串）在 `X-Next-Cursor` 响应头里，没有下一页就没有这个头；带着它原样传回 `?cursor=` 取下一页，格式不对的游标 → 400。`/api/devices`、`/api/me/sessions`、`/api/me/tokens` 是每账号的小集合，不分页
 - 不开 CORS。Web UI 同源；SDK 不走 HTTP API，只走 WebSocket。CLI 只有一个例外：账号内接入（§ 4.1）时临时调 `/auth/email/send` · `/auth/email/verify`（`single` 模式也可以 `/auth/token`），拿到的 session cookie 只放在内存里、只用于那一次 WebSocket 升级，结束就 `/auth/logout`（[ADR-36](../decisions.md#adr-36-账号内接入账号负责路由daemon-负责开门)）。它和浏览器一样要带 `X-Anycon: 1`。CLI 已经是这个 hub 上的设备时连这次临时登录都省了：列账号里的节点（`GET /api/devices`）带设备 token 就行（§ 2.3）
 
@@ -144,6 +151,26 @@ worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self';
 
 会话历史在节点上，hub 不碰，删账号也不影响它们；节点要接入别的账号或 hub 得重新配对。日志只记谁发起的（`self` / `admin`）和规模（设备数、连接数），不记账号 id。取舍见 [ADR-40](../decisions.md#adr-40-multi-模式开放注册管理员配额账号删除和-oauth-绑定)。
 
+### 2.7 账号停用
+
+`POST /api/admin/accounts/:id/suspend` 停用，`DELETE` 恢复（§ 2.4），两种模式都有。停用可以恢复：账号的设备、配对、身份、审计原样保留，设备不吊销、照旧计入配额（§ 7.1），恢复之后设备凭原来的 token 重新上线，不用重新配对。取舍见 [ADR-67](../decisions.md#adr-67-管理员的账号处置停用单独配额账号详情反馈和举报不进-hub)。
+
+停用的过程，先库后内存（和 § 2.6 同一个顺序）：
+
+1. **库里，一个事务**：`accounts` 写上 `suspended_at_ms`、`suspended_by`、`suspend_note`；删掉这个账号的全部浏览器会话和预览令牌（预览 label 的绑定留着）
+2. **内存里，库提交之后**：把账号记进 hub 内存里的「被停用账号」集合，再删一遍它的浏览器会话（兜住库提交到集合更新之间完成的登录：之后的登录都建不出会话）；中止它的设备上进行中的配对撮合和接入会话；以 `4006 suspended` 关掉它的每一条连接（永久连接、带它登录 cookie 的临时连接、预览连接）。集合和路由表在同一把锁里：登记连接时（§ 3.1）在这把锁里查它，所以停用之前登记上的连接一定被这一步关掉，之后的登记一定被拒绝
+
+停用期间：
+
+- 登录：凭据对了也回 `403 account_suspended`，OAuth 是 `oauth_error=account_suspended`（§ 2.2）；cookie 查不到会话
+- 设备：认证回 `auth_fail { suspended }`，以 `4006` 关闭（§ 3.1）；预览令牌认证也一样。设备 token 调 HTTP 接口回 `403 account_suspended`（§ 2.3）
+- 管理：不能被授予管理员（`409 account_suspended`）；可以被管理员删除（§ 2.6）。账号自己登录不进来，删不了自己
+- 账号先被停用、它的邮箱后来才写进 `ANYCON_ADMIN_EMAILS` 的，仍然是停用的：停用优先于管理员身份，要先恢复
+
+恢复：清掉三个字段，从内存的集合里去掉。设备在下一次重连时上线（daemon 遇到 `suspended` 隔 10 分钟再试，[daemon.md § 15](daemon.md)）；浏览器要重新登录。审计 `account_unsuspended`。
+
+hub 启动时从库里读出被停用的账号，填进内存的集合（hub 只跑单实例，[deploy.md § 1](../deploy.md#1-边界)）。日志只记停用 / 恢复这件事和关掉了几条连接，不记账号 id 和备注。
+
 ## 3. WebSocket 表面 `/v1/ws`
 
 协议帧格式见 [protocol.md § 2–3](../protocol.md#2-传输)。这里是 hub 侧的行为规则。
@@ -153,7 +180,7 @@ worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self';
 | 阶段 | 规则 |
 |---|---|
 | 升级 | 校验 `Origin`（`ANYCON_PUBLIC_URL`、自身 Host、私有网段 http 自动放行）。失败 `403` |
-| 认证 | 第一帧必须是 `control.auth { device_token, protocol_version }`，5 秒内未收到则关闭。token 查哈希：当前 token，或轮换之后 60 秒宽限内的上一个 token 都认（§ 5）；设备被吊销则 `auth_fail { reason: revoked }`（新旧 token 都是）；`multi` 里账号的在线连接数已到上限则 `auth_fail { reason: quota }`（§ 7.1） |
+| 认证 | 第一帧必须是 `control.auth { device_token, protocol_version }`，5 秒内未收到则关闭。token 查哈希：当前 token，或轮换之后 60 秒宽限内的上一个 token 都认（§ 5）；设备被吊销则 `auth_fail { reason: revoked }`（新旧 token 都是）；设备所在的账号被停用则 `auth_fail { reason: suspended }`（§ 2.7，预览令牌也一样；登记进路由表的那一刻在同一把锁里再查一次）；`multi` 里账号的在线连接数已到上限则 `auth_fail { reason: quota }`（§ 7.1） |
 | 单连接 | 一个设备同时只允许一条连接。新连接认证成功后旧连接收到 close code `4001 superseded`。手机切网时常见。顶掉自己的旧连接不算新增一条在线连接（§ 7.1） |
 | 上线通知 | 认证成功后，hub 向该设备发 `auth_ok { device_id, server_time_ms, peers_online, quota? }`（`peers_online` 是此刻在线的配对设备列表；`quota` 只在 `multi` 里对永久连接带，是账号的设备数 / daemon 数 / 在线连接数和各自的上限，`single`、临时连接和预览连接没有，§ 7.1），并向这些**在线的配对设备**发 `peer_online`。认证和配对完成时的 `peer_online` 都在路由表写锁内与下线通知定序；配对完成时先更新双方对端缓存，再给双方发 `pair_done`，只有对方此刻仍是路由表登记的那条连接才发 `peer_online`。`multi` 里账号的设备数、daemon 数或在线连接数变了，hub 再向该账号此刻在线的其他永久连接发 `quota_update` |
 | 心跳 | hub 每 30 秒 ping；90 秒无 pong 断开。设备侧不需要自己发心跳，但可以靠这些 ping 判断连接是否还活着：daemon 75 秒收不到任何帧就断开重连（daemon.md § 15） |
@@ -169,7 +196,8 @@ close code 全表（`auth_fail` 总是先于 close 发出）：
 | `4002 restarting` | hub 重启 / 关停 | 1–3 秒抖动后重连 |
 | `4003 slow_consumer` | 发送缓冲持续满 30 秒；或一条 `backpressure` 回执进不了它的控制消息队列（它不读 socket，再留着顺序就乱了） | 正常退避重连，重连后按 `seq` 补事件 |
 | `4004 revoked` | 设备已被吊销 | token 作废，停止重连，提示重新配对 |
-| `4005 auth_timeout` | 5 秒内没发 `auth`，或第一帧不是 `auth`（先收到 `auth_fail { protocol }`）；或者无身份的**临时连接**存活超过 10 分钟 | 客户端 bug / 配对没完成，不要自动重连；重新发起配对 |
+| `4005 auth_timeout` | 5 秒内没发 `auth`，或第一帧不是 `auth`（先收到 `auth_fail { protocol }`）；或者无身份的**临时连接**存活超过 10 分钟；或者管理员踢掉了这个账号的浏览器会话，带着它登录 cookie 的临时连接被关掉（§ 2.4） | 客户端 bug / 配对没完成，不要自动重连；重新发起配对 |
+| `4006 suspended` | 账号被停用（§ 2.7）：认证时先收到 `auth_fail { suspended }`；已经在线的连接在停用那一刻直接收到这个关闭码 | **不清凭据**，停止自动重连或长退避（daemon 10 分钟），提示「账号已被这个 hub 的运营者停用」。恢复后凭原来的 token 重连即可 |
 | `1008 policy` | 其余认证失败（`auth_fail { invalid \| version \| quota }`）；「一直被限速退回、期间没有任何信封被转发」持续 10 秒以上；或同一目标上被退回未放行的 `seq` 超过 4096 个（发送方不守规则） | `invalid` / `version` 是终态；`quota` 是账号的在线连接数满了（daemon 退避 60 秒再试，Web UI 停止重连并提示去看配额）；限速则退避 |
 | `1011 internal` | hub 内部错误 | 指数退避重连 |
 
@@ -322,7 +350,7 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 
 ### 7.1 配额（仅 `multi`）
 
-按账号计，由 `ANYCON_QUOTA_*` 配置（[deploy.md § 3](../deploy.md#3-环境变量)，每项是 ≥ 1 的整数）。`single` 没有配额：`auth_ok.quota` 为空，`GET /api/quota` 的上限恒为 `null`。
+按账号计，默认值由 `ANYCON_QUOTA_*` 配置（[deploy.md § 3](../deploy.md#3-环境变量)，每项是 ≥ 1 的整数）。管理员可以给单个账号单独设其中任意几项（`PUT /api/admin/accounts/:id/quota`，§ 2.4，[ADR-67](../decisions.md#adr-67-管理员的账号处置停用单独配额账号详情反馈和举报不进-hub)），设了的项以它为准，没设的项跟着全局默认。`single` 没有配额：`auth_ok.quota` 为空，`GET /api/quota` 的上限恒为 `null`；库里单独设的值保留，切到 `multi` 时生效。
 
 | 项 | 默认 | 计什么 | 在哪里检查 | 超限 |
 |---|---|---|---|---|
@@ -336,6 +364,7 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 - **设备数 / daemon 数**：「数 + 插」是一个事务里的 `INSERT … SELECT … WHERE 数量 < 上限`（每台设备一条），同一账号的并发收尾不会一起冲过上限：SQLite 靠唯一的写者（事务一开始就拿写锁），Postgres 先锁住涉及的账号行（`SELECT … FOR NO KEY UPDATE`，按 id 排序）再数，后到的事务数到的是前一个已提交的结果（§ 8.1）；一次收尾要建两台设备时整批在一个事务里，任何一台超限就一台都不建。吊销设备释放名额（吊销只置位 `revoked_at`，不计入）。重新配对两台已有的设备不建设备记录，不检查
 - **在线连接**：检查和登记是连接注册表同一把锁里的一步，并发认证的两条连接不会一起冲过上限。同一设备的新连接顶掉自己的旧连接不算新增（数的是「账号别的设备」）。临时连接不受限；`pair_done` 把临时连接原地升级成正式连接时不检查——一台设备至多一条连接，所以设备数配额仍然封住它
 - **每日配对与接入**：严格的滚动 24 小时窗口（不是按日历日清零，不会在零点附近一次放过两倍），计数在内存里，hub 重启清零。规则是**每个成功的撮合恰好记一次**。`pair_begin`、`enroll_begin` 在连接的账号已知时（正式设备，或带登录 cookie 的临时连接）检查并记一次，撮合表在这条登记上记一个「已记账」标记。`pair_join` 加入前先检查加入方的账号（用完了 → `pair_failed { quota }`）；撮合成立之前，登记已记账（host 有账号）就不再记，没记账（host 是第一次启动、没有账号的 daemon）就对加入方的账号检查并记一次——所有校验（短码对得上、没过期、不是自己加入自己、加入方没有别的撮合）都过了才记，记失败（和别的请求竞争到额度刚好用完）回 `pair_failed { quota }`，登记原样留着，撮合表里没有悬着的东西。输错的短码撮合不成，什么都不记。这样一次配对不会让双方各记一次，输错短码不烧名额，第一次启动的 daemon 的配对也不是免费的。加入方没有账号（也没有 host 的账号可记）时没有人可记，受 § 4 和 § 7.2 的 IP 限速约束
+- **生效上限**：一个账号每一项的上限是「单独设的值，没有就用全局默认」，只有一份实现。下面这些地方都经它取上限：设备数 / daemon 数在建设备的写事务里从 `account_quotas` 读（和数数、插入在同一个事务里）；在线连接数和每日配对在内存里：hub 启动时把 `account_quotas` 读进内存，写入提交之后更新内存（连接数在路由表的锁里检查，那里不能查库）；`auth_ok.quota`、`quota_update`、`GET /api/quota` 报的上限也是生效值。管理员改了之后，hub 给这个账号此刻在线的永久连接发一次 `quota_update`。调低不追溯：已有的设备和连接不动，只拦新的
 - **日志**：超限只记 `limit = "devices" | "daemons" | "connections" | "daily_pairings"`，不记账号 id
 
 **用量**：`auth_ok.quota` 在连接时带上（`devices`、`devices_max`、`daemons`、`daemons_max`、`connections`、`connections_max`）；之后账号的设备被创建、被吊销（API 或 `control.revoke`），或在线连接上线、下线，hub 向该账号此刻在线的**其他**永久连接发 `quota_update`（刚认证的那条已经在 `auth_ok` 里拿到了）。每日配对次数不在推送里，Web 在「设置 → 配额」用 `GET /api/quota`（§ 2.3）展示全部四项。队列配额（50 条 / 256 KiB / 1h，队列开启时）见 protocol.md § 7.2，目前没有实现。
@@ -369,7 +398,8 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 
 | 表 | 内容 |
 |---|---|
-| `accounts` | id、display_name、email（可空；`lower(email)` 唯一）、is_admin（库里的标记，不含 `ANYCON_ADMIN_EMAILS` 派生的管理员，§ 2.4）、created_at |
+| `accounts` | id、display_name、email（可空；`lower(email)` 唯一）、is_admin（库里的标记，不含 `ANYCON_ADMIN_EMAILS` 派生的管理员，§ 2.4）、created_at；停用（§ 2.7）：suspended_at_ms、suspended_by（操作者的账号 id，不设外键）、suspend_note（管理员写的备注，≤ 500 个字符），都可空 |
+| `account_quotas` | 单独配额（§ 7.1）：account_id（主键，随账号级联删除）、devices、daemons、connections、daily_pairings（各自可空，空 = 用全局默认）、updated_at_ms、updated_by。四项全空时没有这一行 |
 | `account_tokens` | 登录 token 哈希、label、last_used_at |
 | `passkeys` | credential id、公钥、counter、label、transports |
 | `identities` | provider、subject（提供方的稳定用户 id）、account_id、created_at_ms；`(provider, subject)` 主键，`(account_id, provider)` 唯一（一个账号在一个提供方最多一个身份）；随账号级联删除。**只有这四列**：不存用户名、邮箱、头像，更不存 access token |
@@ -386,13 +416,13 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 | `preview_labels` · `preview_tokens` | 预览 label 绑定的节点、预览令牌哈希（§ 13.7） |
 | `kv` | schema 版本等杂项；`single` 的 bootstrap token 哈希（`admin_token_hash`）和 bootstrap 管理员的账号 id（`bootstrap_admin_id`，§ 2.4）（VAPID 密钥在 `${ANYCON_DATA_DIR}/vapid.json`，不在库里，§ 6.1） |
 
-进行中的配对（`match_id`、撮合状态）、进行中的接入会话、限速计数和每日配对次数**只在内存**，不落库。`identities` 和 `oauth_states` 在迁移 `0003_identities.sql` 里，设备 token 轮换的三列在 `0004_token_rotation.sql` 里，`devices.last_ip_prefix` 在 `0005_device_ip_prefix.sql` 里；迁移只前进。
+进行中的配对（`match_id`、撮合状态）、进行中的接入会话、限速计数和每日配对次数**只在内存**，不落库。`identities` 和 `oauth_states` 在迁移 `0003_identities.sql` 里，设备 token 轮换的三列在 `0004_token_rotation.sql` 里，`devices.last_ip_prefix` 在 `0005_device_ip_prefix.sql` 里，账号停用的三列和 `account_quotas` 在 `0006_account_admin.sql` 里；迁移只前进。
 
 ### 8.1 存储后端：SQLite 和 Postgres
 
 `ANYCON_DATABASE_URL` 不设（或 `sqlite:…`）用 SQLite，`postgres://…` / `postgresql://…` 用 Postgres（[ADR-12](../decisions.md#adr-12-sqlx-双后端trait-抽象)）。hub 的其余代码只依赖 `Store` trait，两个实现的行为一致，由同一套测试（`crates/hub/src/store/conformance.rs`）验证。
 
-- **迁移**：两套，`crates/hub/migrations/sqlite/` 和 `crates/hub/migrations/postgres/`，编号和名字一一对应（`0001_init`、`0002_preview`、`0003_identities`、`0004_token_rotation`、`0005_device_ip_prefix`……），启动时跑当前后端那一套，只前进。以后加迁移两边按同一个编号各加一份（有测试检查两个目录的文件名一致）。库里记着本版本不认识的迁移（数据是更新版本的 hub 写的）时，hub 拒绝启动，说明这个 SQLite 文件或 Postgres 库是更新版本写的、该用更新的版本或恢复升级之前的备份；启动时应用了新的迁移，记一条 info 日志（`from`、`to` 是迁移前后的最新迁移编号，新库的 `from` 为 0），没有新迁移不记
+- **迁移**：两套，`crates/hub/migrations/sqlite/` 和 `crates/hub/migrations/postgres/`，编号和名字一一对应（`0001_init`、`0002_preview`、`0003_identities`、`0004_token_rotation`、`0005_device_ip_prefix`、`0006_account_admin`……），启动时跑当前后端那一套，只前进。以后加迁移两边按同一个编号各加一份（有测试检查两个目录的文件名一致）。库里记着本版本不认识的迁移（数据是更新版本的 hub 写的）时，hub 拒绝启动，说明这个 SQLite 文件或 Postgres 库是更新版本写的、该用更新的版本或恢复升级之前的备份；启动时应用了新的迁移，记一条 info 日志（`from`、`to` 是迁移前后的最新迁移编号，新库的 `from` 为 0），没有新迁移不记
 - **类型**：毫秒时间戳是 SQLite `INTEGER` / Postgres `BIGINT`（Rust 侧 `u64`，字段名以 `_ms` 结尾；`devices` 的 `prev_token_expires_at_ms`、`token_rotated_at_ms` 也是，`prev_token_hash` 是 `TEXT`）；布尔（`is_admin`、`push`、`email`）是 `INTEGER` 0/1 / `BOOLEAN`；自增 id（`email_codes.id`、`hub_audit.id`）是 `AUTOINCREMENT` / `GENERATED ALWAYS AS IDENTITY`；`hub_audit.detail` 是 JSON 文本，两边都是 `TEXT`（Postgres 不用 JSONB：hub 不解析它）。`preview_labels`、`preview_tokens` 在 Postgres 里多一个 `seq` 自增列：SQLite 靠隐含的 rowid 给同一毫秒写入的行排先后，Postgres 没有 rowid
 - **排序规则**：SQLite 的文本按字节比较，Postgres 的默认排序规则随数据库的 locale。需要和代码里一致的地方（`pairings` 的 `device_a < device_b`、`ORDER BY id`、keyset 分页的游标）在 Postgres 里显式用 `COLLATE "C"`，所以两边的排序和翻页结果相同
 
@@ -400,7 +430,9 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 
 | 操作 | Postgres 怎么保证 |
 |---|---|
-| 设备数 / daemon 数上限（`create_devices_within_limits`） | 先 `SELECT … FOR NO KEY UPDATE` 锁住涉及的账号行（按 id 排序），再 `INSERT … SELECT … WHERE 数量 < 上限`：同一账号的并发建设备排队，后到的事务数到的是前一个已提交的结果 |
+| 设备数 / daemon 数上限（`create_devices_within_limits`） | 先 `SELECT … FOR NO KEY UPDATE` 锁住涉及的账号行（按 id 排序），再 `INSERT … SELECT … WHERE 数量 < 上限`（上限在同一条语句里从 `account_quotas` 取，没有就用传入的默认值）：同一账号的并发建设备排队，后到的事务数到的是前一个已提交的结果 |
+| 停用账号（`suspend_account`） | 一个事务：`UPDATE accounts`（已停用时只换备注，不动时间和操作者），再删这个账号的浏览器会话和预览令牌。和并发的登录（建会话）谁先谁后都没关系：会话查找另外看内存里的停用集合 |
+| 单独配额（`set_account_quota`） | `INSERT … ON CONFLICT (account_id) DO UPDATE`，四项全空时 `DELETE`；账号不存在时外键失败，返回「不存在」 |
 | 邀请只能兑换一次（`redeem_invite`、OAuth 带邀请码注册） | 一条 `UPDATE … WHERE used_by IS NULL AND 未过期`：并发的第二条等第一条提交，在新版本上重新判断，不满足就是 0 行，整个事务回滚（不留账号） |
 | 邮箱、外部身份唯一（`create_account_with_email`、`set_account_email`、`link_identity`、`create_account_with_identity`） | 唯一约束；并发的第二个写入等第一个提交或回滚，再报冲突。账号 + 身份 + 邀请在一个事务里，任何一步冲突都什么都不留 |
 | 一次性取走（`take_oauth_state`、`take_email_code`） | 一条 `DELETE`（`RETURNING`）：并发的第二条等第一条提交，找不到行，只有一个赢家 |
@@ -421,7 +453,7 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 
 记录账号层面的安全事件，供账号设置页的「安全活动」和管理员页使用：
 
-`login_ok` / `login_fail`（`detail.method`：`token` / `invite` / `email` / `github` / `google`，IP 前缀、UA）· `account_created`（`detail.method`：`email` / `github` / `google` / `invite`，即这个账号是怎么建出来的）· `email_changed`（`bound` / `changed` / `removed`，不记邮箱）· `token_created` / `token_deleted` · `identity_linked` / `identity_unlinked`（`detail.provider`）· `admin_granted` / `admin_revoked`（`account_id` 是目标账号，`detail.by` 是操作者的账号 id）· `device_paired` · `token_rotated`（设备轮换了自己的 token：`device_id`、IP 前缀，不记 token）· `enroll_started`（节点、IP 前缀）/ `device_enrolled`（hub 不知道用的是哪种方法；接入只记它，不再同时记 `device_paired`）· `device_revoked` · `invite_created` / `used` · `account_deleted`（`detail.by`：`self` / `admin`）。passkey 的 `passkey_added` / `removed` 随 passkey 一起做
+`login_ok` / `login_fail`（`detail.method`：`token` / `invite` / `email` / `github` / `google`，IP 前缀、UA）· `account_created`（`detail.method`：`email` / `github` / `google` / `invite`，即这个账号是怎么建出来的）· `email_changed`（`bound` / `changed` / `removed`，不记邮箱）· `token_created` / `token_deleted` · `identity_linked` / `identity_unlinked`（`detail.provider`）· `admin_granted` / `admin_revoked`（`account_id` 是目标账号，`detail.by` 是操作者的账号 id）· `account_suspended` / `account_unsuspended`（同上；停用备注不进审计）· `quota_changed`（同上，另有 `detail.limits`：改完之后单独设的四项，`null` 是用默认）· `sessions_revoked`（管理员踢掉了这个账号的浏览器会话：`detail.by`、`detail.count`）· `device_paired` · `token_rotated`（设备轮换了自己的 token：`device_id`、IP 前缀，不记 token）· `enroll_started`（节点、IP 前缀）/ `device_enrolled`（hub 不知道用的是哪种方法；接入只记它，不再同时记 `device_paired`）· `device_revoked`（`detail.by_device` 是发起吊销的设备；管理员吊销的是 `detail.by`，操作者的账号 id）· `invite_created` / `used` · `account_deleted`（`detail.by`：`self` / `admin`）。passkey 的 `passkey_added` / `removed` 随 passkey 一起做
 
 删账号（§ 2.6）会把这个账号自己的审计行（包括登录记录）一起删掉，只留一行没有 IP 和 UA 的 `account_deleted`。
 
@@ -436,7 +468,7 @@ hub 对 `twin_question` 只识别类别词，不解析 Twin 的问题或回答�
 | HTTP 路由模板、状态码、耗时（不记实际 URI，所以回调地址里的 `code` / `state`、路径里的邀请码不会进日志） | 邮箱地址（用哈希前 8 位代替）、邀请码 |
 | 限速触发、配额拒绝（只记是哪一项，不记账号 id）；设备 token 轮换成功、被频率限制忽略的 `rotate_token`（只记设备 id） | OAuth `code`、`state`、PKCE verifier、access token、client secret，验证码 |
 | 推送结果（endpoint 主机名 + 状态码）、邮件发送结果（收件人哈希前 8 位 + SMTP 状态） | 推送 endpoint 的路径、p256dh / auth、VAPID 私钥、SMTP 密码、邮件正文 |
-| OAuth：提供方名、用途（`login` / `link` / `invite`）、失败的类别和提供方返回的状态码；账号删除：谁发起的（`self` / `admin`）和规模（设备数、连接数） | OAuth 提供方给的用户 id（`subject`）和邮箱、提供方的响应内容、被删账号的 id、管理员邮箱（`ANYCON_ADMIN_EMAILS` 只记个数） |
+| OAuth：提供方名、用途（`login` / `link` / `invite`）、失败的类别和提供方返回的状态码；账号删除：谁发起的（`self` / `admin`）和规模（设备数、连接数）；账号停用 / 恢复、管理员踢会话：关掉了几条连接 | OAuth 提供方给的用户 id（`subject`）和邮箱、提供方的响应内容、被删 / 被停用账号的 id、停用备注、管理员邮箱（`ANYCON_ADMIN_EMAILS` 只记个数）、支持邮箱 |
 | | 配对的 `match_id`（短码的函数） |
 | | 预览令牌；预览域名上的请求路径和 label（请求只记 `(preview)`，连接只记临时 id 和节点） |
 

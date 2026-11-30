@@ -16,8 +16,9 @@ import { RESEND_SECONDS, useResendCountdown } from './useResendCountdown'
 /**
  * `signUp`：`multi` 模式。发码给任何有效邮箱，验证通过后没有账号就建一个，所以文案说的是「登录或创建账号」，
  * 不再说「邮箱要先绑定」（`single` 里只有绑定过的邮箱才收得到码）。
+ * `onSuspended`：码对了、但账号被停用（`403 account_suspended`，hub.md § 2.2）。给了它就交给页面去说明，否则在码的下面说一句。
  */
-export function EmailLogin({ onSignedIn, autoFocus, signUp }: { onSignedIn: () => Promise<void>; autoFocus?: boolean; signUp?: boolean }) {
+export function EmailLogin({ onSignedIn, onSuspended, autoFocus, signUp }: { onSignedIn: () => Promise<void>; onSuspended?: () => void; autoFocus?: boolean; signUp?: boolean }) {
   const { t } = useTranslation()
   const [email, setEmail] = useState('')
   /** 码发到了哪个邮箱（规范化后的）；null = 还在第一步。 */
@@ -44,6 +45,7 @@ export function EmailLogin({ onSignedIn, autoFocus, signUp }: { onSignedIn: () =
       }
       if (e.status === 0) return setError({ kind, text: t('login.network') })
       if (e.code === 'invalid_email') return setError({ kind, text: t('login.emailInvalid') })
+      if (e.code === 'account_suspended') return onSuspended ? onSuspended() : setError({ kind, text: t('login.suspended') })
       if (kind === 'code' && (e.code === 'invalid_code' || e.status === 401)) return setError({ kind, text: t('login.codeInvalid') })
       return setError({ kind, text: e.message })
     }

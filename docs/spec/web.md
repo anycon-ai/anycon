@@ -39,7 +39,8 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 | `/n/:node/files/*` | 只读文件浏览（§ 4.7）。`*` 就是 `fs.list` / `fs.read` 的 `path`：`<项目名>/<相对路径>`（scratch 会话的工作目录是 `.scratch/<会话 id>/…`），每段做百分号编码；空（`/n/:node/files`）显示节点上的项目列表。选中的文件和目录都在 URL 里，可以分享 / 刷新 | 同上 |
 | `/n/:node/settings` | 节点设置：agent、设备、接入、workspace、限制、关于。`?tab=<agent\|devices\|enroll\|workspace\|limits\|about>` 直达某个标签；推送和安全提醒点进来用 `?tab=enroll`，`enroll_requested` 另带 `review=1`，自动弹出待批准请求的对话框 | 同上 |
 | `/settings` | 账号设置，子路由见 § 4.9 | 登录 |
-| `/admin` | 管理：账号（搜索、授予 / 取消管理员、删除）、邀请（仅 `single`）、hub 状态 | 管理员 |
+| `/admin` | 管理：账号（搜索、授予 / 取消管理员、删除，停用的标「已停用」）、邀请（仅 `single`）、hub 状态 | 管理员 |
+| `/admin/accounts/:id` | 一个账号的详情和处置（§ 4.10）：停用 / 恢复、踢掉全部浏览器会话、吊销设备、单独配额（仅 `multi`）、删除、这个账号的审计。从账号列表点名字进来，不嵌在 `/admin` 页面里 | 管理员 |
 
 本账号的节点、只是这个浏览器还没配对 → 跳到 `/unlock/:node`（从通知、书签、另一台设备发来的链接进来时常见）；不是本账号的节点、已吊销的节点 → 404 页带「返回」；节点离线不是 404，正常进入页面并显示离线状态。这个浏览器配对过、但账号下已经没有的节点（在别的设备上被移除了，§ 4.8）→ 整页说明「这台节点已从账号移除」，带「忘记这个节点」和「配对另一个节点」。判断用左栏已经拉过的 `GET /api/devices`（已配对的节点不为此专门去问 hub）；列表的拉取时间早于这个节点的配对时间时不算（刚配对的节点可能还不在缓存的列表里），列表没拉到时也不算。只提示、不自动删。
 
@@ -105,7 +106,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 
 在头部下方，按优先级只显示一条：
 
-1. 和 hub 断开，正在重连（红）。hub 终止这条连接、不再自动重连时换成对应的横幅：被另一个实例顶掉、设备被吊销、协议版本不兼容，以及（`multi`）账号的在线连接数到上限（`auth_fail { quota }`，红，带「查看用量」→ `/settings/quota`）
+1. 和 hub 断开，正在重连（红）。hub 终止这条连接、不再自动重连时换成对应的横幅：被另一个实例顶掉、设备被吊销、协议版本不兼容，（`multi`）账号的在线连接数到上限（`auth_fail { quota }`，红，带「查看用量」→ `/settings/quota`），以及账号被这个 hub 的运营者停用（`auth_fail { suspended }` 或关闭码 `4006`，红，[hub.md § 2.7](hub.md#27-账号停用)；配了 `support_email` 时带「写信给运营者」，`mailto:` 同 § 4.15）。停用时不清 device token（和 4004 不同），只是不再自动重连，回到前台也不重连；停用时浏览器会话已被删掉，账号恢复后重新登录，凭原来的 token 连上。`auth_fail` 的原因认不出（`unknown`，更新的 hub 加的）时当作暂时连不上，按退避重连
 2. 节点离线，消息会留在本地（黄）
 3. 有设备请求接入某台节点（蓝，带「查看」，打开批准对话框，§ 4.3.2；请求结束就消失）
 4. 这个浏览器没能在本地保存数据（黄）：任何一次 IndexedDB 写入失败（空间满、被禁用）都会亮，带「管理存储」→ `/settings/data` 和「关闭」。关闭只收起横幅，之后再有写入失败会再出来；在 `/settings/data` 清空缓存后也收起
@@ -120,12 +121,14 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 - 从 `GET /api/config` 拿 `mode` 和启用的登录方式（`login_methods`），没启用的不显示
 - 布局顺序：GitHub / Google 按钮 → 邮箱 → token（折叠在「使用 token」链接后，只在 `single`；只开了 token 时直接显示表单）。passkey 登录还没实现（[roadmap](../roadmap.md)），实现后排在最前面
 - **GitHub / Google**（`login_methods` 里有 `github` / `google` 才显示）：按钮是整页导航（`<a href>`）到 hub 的 `/auth/oauth/<p>/start?next=<登录后回到的路径>`，不是 fetch，授权码流程在 hub 里走完（[hub.md § 2.2.1](hub.md#221-oauth-登录)）。回调只回得到 `public_url`：当前页面的 origin 不是 `config.public_url` 的 origin（局域网 http、IP 直连）时按钮显示但禁用，悬停和按钮下面一行字说明「只能在 `<public_url>` 上使用」
-- **OAuth 失败**：hub 重定向回来带 `?oauth_error=<code>&provider=<p>`，在表单上方显示一条错误（每个码一句话，认不出的码给一句通用的）：`cancelled`、`provider_error`、`server_error`、`invalid_state`、`registration_closed`（「这个 hub 仅限受邀注册，而且没有账号对应这个 GitHub 账号。请向管理员要一个邀请链接」）、`invite_invalid` / `invite_expired` / `invite_used`、`identity_taken`、`already_linked`、`not_signed_in`
+- **OAuth 失败**：hub 重定向回来带 `?oauth_error=<code>&provider=<p>`，在表单上方显示一条错误（每个码一句话，认不出的码给一句通用的）：`cancelled`、`provider_error`、`server_error`、`invalid_state`、`registration_closed`（「这个 hub 仅限受邀注册，而且没有账号对应这个 GitHub 账号。请向管理员要一个邀请链接」）、`invite_invalid` / `invite_expired` / `invite_used`、`identity_taken`、`already_linked`、`not_signed_in`。`account_suspended` 不走这一条，见下面的「账号被停用」
 - 邮箱两步（`/api/config.login_methods` 里有 `email` 才显示。[ADR-37](../decisions.md#adr-37-web-push邮箱验证码登录和邮件通知)）：输入邮箱 → `POST /auth/email/send` → 输入 6 位码（`inputmode=numeric`、`autocomplete="one-time-code"`，输满自动提交）→ `POST /auth/email/verify`。按 hub 回的 `resend_after_secs`（缺省 60 秒）倒计时后才能重发；码不对显示「验证码不对或已过期」。文案按模式不同：
   - `single`：发码后显示「如果这个邮箱绑定了账号，验证码已经发出」（hub 不告诉你邮箱有没有绑定）；一句提示「邮箱要先在账号设置里绑定才能用来登录」
   - `multi`：页面副标题是「登录；还没有账号的话，登录时会自动为你创建一个」；提示「我们会给这个邮箱发一个 6 位验证码。如果这个邮箱还没有账号，输入验证码后会自动创建」；发码后显示「如果邮箱地址没错，6 位验证码已经发出……输入后即可登录；如果你是新用户，会同时创建账号」，按钮是「继续」（`multi` 里没有「先绑定」的说法，任何邮箱都能收到码）
 - 邀请（仅 `single`；`multi` 忽略暂存的码）：`/invite/:code` 把 code 暂存在 sessionStorage，登录页读到就显示「接受邀请」卡片，点了用 `/auth/invite` 兑换；有 OAuth 时卡片下提示「也可以用下面的第三方账号来创建账号」，GitHub / Google 按钮的 URL 带上 `invite=<code>`，由 hub 在 OAuth 登录时兑换。没有邀请的 `single` hub 上，邮箱码只给已绑定邮箱的账号用，OAuth 新用户会得到 `registration_closed`
 - **服务条款 / 隐私政策**：`/api/config` 带了 `terms_url` / `privacy_url`（hub 的 `ANYCON_TERMS_URL` / `ANYCON_PRIVACY_URL`）时，所有登录方式下面一行小字「继续即表示你同意服务条款，并已阅读隐私政策」，两个词各链接到对应地址（`target="_blank"`、`rel="noopener noreferrer"`）；只配了一个就只提那一个，都没配（自建 hub 的默认）就没有这一行。Web UI 里账号只在这一页创建（OAuth 从这里发起，邀请页也转到这里），所以只放这一处
+- **账号被停用**（[hub.md § 2.7](hub.md#27-账号停用)）：`POST /auth/token`、`POST /auth/email/verify` 回 `403 account_suspended`，或 OAuth 带回 `?oauth_error=account_suspended` 时，表单上方是一条红色说明「这个账号已被这个 hub 的运营者停用，无法登录」，配了 `support_email` 时下面一行「有疑问可以写信到 <邮箱>」（`mailto:` 同 § 4.15，没有账号 id）。不说成「token 无效」或「验证码不对」；重新提交 token 时说明收起
+- 卡片下面是「帮助与反馈」（§ 4.15），登录不进来的人也找得到
 - 删账号之后整页跳到 `/login` 时，显示一次「账号已删除」的提示（§ 4.9）
 - passkey 使用 conditional UI（实现后）：页面加载即发起 `navigator.credentials.get({ mediation: 'conditional' })`，有 passkey 的用户点一下自动填充就进去
 
@@ -415,7 +418,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 | `/settings/notifications` | **本浏览器的推送**：状态（未开启 / 已开启 / 被浏览器拒绝 / 不支持——不是安全上下文、没有 `PushManager`、iOS 没加到主屏）；「开启推送」→ `Notification.requestPermission()` → `pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })` → `POST /api/push/subscriptions`（带本浏览器的 web 设备 id；还没配对过任何节点的浏览器没有设备 id，提示先配对或解锁一台节点）；「关闭」退订并 `DELETE`；「发送测试推送」→ `POST /api/push/test`。订阅过期 / 被换掉（`pushsubscriptionchange`）时 service worker 重新订阅并上报。**每个类别**一行 push / email 两个开关（顺序：`permission_requested`、`error`、`enroll_requested`、`security`、`follow_up`、`turn_finished`、`session_idle`；`follow_up` 是标了「待处理」的会话完成了，默认只开 push；只有前四类有邮件开关，其余的邮件开关禁用；`GET` / `PUT /api/me/notifications`；`email_available = false` 时邮件那一列禁用并说明原因：hub 没配 SMTP，或账号没绑定邮箱）。**本账号的其他推送订阅**列表（hub 给的 `device_name`、推送服务主机名），可删除。测试推送的结果按 `{ result, status? }` 显示（`error` 时带上推送服务回的状态码） |
 | `/settings/appearance` | 主题（跟随系统 / 浅 / 深）、语言、字号、紧凑模式、侧栏显示运行中的会话（Recent 组的开关，默认开）、禁止页面缩放（只在 iOS / Android 上显示）、思考过程显示（折叠 / 展开 / 隐藏）、turn 完成时的提示音（`turnSound`，默认关，打开时试听一次）、turn 完成时震动（`turnVibrate`，默认关；只在 Android 上、有 `navigator.vibrate` 时显示——iOS Safari 没有这个 API，桌面浏览器没有马达，不给一个点了没用的开关）、Enter 行为。这两个只对 § 4.6 里「用户看着时实时结束」的 turn 起作用 |
 | `/settings/data` | 本机存储（导航里叫「本机存储」，两种模式都有）。**用量**：`navigator.storage.estimate()` 的已用 / 配额，文字加进度条，80% 以上变黄；浏览器不报告时说明不知道；下面一句说上限由浏览器按设备剩余空间定、清出空间会变大、无痕标签页少得多。**缓存**：缓存的会话事件条数（`events` 的条数，下面一句说明只留最近打开的 20 个会话、每个最多 2000 条，§ 6.2）和附件缓存的个数与大小；「清空缓存」先确认，确认框写明删掉什么（会话历史和附件的缓存，打开会话时从节点重新加载，节点离线时看不到）、留下什么（设备密钥、节点、草稿、未发送消息和它们的附件、会话列表、清单）。清空在一个事务里删掉全部 `events` 和 `event_meta`、把 `sessions.low_seq` 归零、删掉 `blobs` 里没被草稿 / 未发送消息 / 输入区 / 发送中的消息引用的记录（§ 6.2）；之后没打开的会话 `cached_seq` 归零，附件缓存的内存索引重建，存储横幅（§ 3.4）收起。**空间不足时保留数据**：`navigator.storage.persisted()` 的状态（已开启 / 未开启 / 不支持）；未开启时说明设备空间不足时浏览器可能删掉这个网站的数据（包括设备密钥，之后要重新配对），给「请求浏览器保留」（`navigator.storage.persist()`）；浏览器拒绝时说明它按使用情况决定，加到主屏幕或允许通知后可能不同。不提供导出本浏览器的设备密钥（ADR-23）|
-| `/settings/quota` | 仅 `multi`（导航里也只在 `multi` 出现）：`GET /api/quota` 的四项——设备、节点（daemon）、同时在线的连接、滚动 24 小时内的配对与接入次数。每行「已用 / 上限」和进度条，上限为 `null` 显示「不限」；用到 80% 标「快满了」，满了标「已满」。hub 通过 `quota_update` 推来的用量（存在 `hub` store 的 `quota`）一变，页面就重新拉一次 `/api/quota`（推送里没有每日配对次数）。页面上有去「设备」页的链接，移除不用的设备释放名额。配额类失败都指到这里：全局横幅（`auth_fail { quota }`，§ 3.4）、配对 / 接入 / 解锁出错时（`pair_failed` / `enroll_failed` 的 `quota`）错误文字后面的「查看用量」链接 |
+| `/settings/quota` | 仅 `multi`（导航里也只在 `multi` 出现）：`GET /api/quota` 的四项——设备、节点（daemon）、同时在线的连接、滚动 24 小时内的配对与接入次数。每行「已用 / 上限」和进度条，上限为 `null` 显示「不限」；用到 80% 标「快满了」，满了标「已满」。hub 通过 `quota_update` 推来的用量（存在 `hub` store 的 `quota`）一变，页面就重新拉一次 `/api/quota`（推送里没有每日配对次数）。页面上有去「设备」页的链接，移除不用的设备释放名额。配额类失败都指到这里：全局横幅（`auth_fail { quota }`，§ 3.4）、配对 / 接入 / 解锁出错时（`pair_failed` / `enroll_failed` 的 `quota`）错误文字后面的「查看用量」链接。配了 `support_email` 时最下面一行「需要更多额度？写信到 <邮箱>」（`mailto:` 同 § 4.15，主题是申请额度，带账号 id） |
 | `/settings/security` | 安全活动（hub 审计里本账号的部分） |
 
 **退出**有两种，账号菜单里分开放：
@@ -427,7 +430,16 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 
 有效管理员（`GET /api/me` 的 `is_admin`，[hub.md § 2.4](hub.md#24-管理-apiadmin)）才看得到，别人看到「只有管理员能看」。两种模式下内容大体一样：
 
-- **账号**：列表（按创建时间，显示名、邮箱或「没有邮箱」、加入时间）；搜索框（显示名 / 邮箱的子串，或精确的账号 id；ASCII 字母不区分大小写，显示名里的非 ASCII 字符要大小写一致；停止输入 300 ms 后才发请求，对应 `?q=`）；列表底部「加载更多」（游标在 `X-Next-Cursor`）。每行的标记：「你」、「管理员」，以及靠 `ANYCON_ADMIN_EMAILS` 当上的管理员的「管理员 · 由 ANYCON_ADMIN_EMAILS 指定」（`admin_by_config`，悬停说明要改 hub 配置才能取消）。每行的操作：授予 / 取消管理员、删除（确认框写明：账号连同它的设备、配对和登录方式从 hub 删除并立刻断开；会话历史在那个人的节点上，不会被删除；不可恢复）。自己那一行的授予 / 取消管理员和删除都禁用（`cannot_modify_self`）；靠配置当上的管理员的「取消」禁用（`admin_by_config`）。错误码 `cannot_modify_self`、`bootstrap_admin`、`admin_by_config`、`not_found` 各有一句文案
+- **账号**：列表（按创建时间，显示名、邮箱或「没有邮箱」、加入时间；点显示名进账号详情）；搜索框（显示名 / 邮箱的子串，或精确的账号 id；ASCII 字母不区分大小写，显示名里的非 ASCII 字符要大小写一致；停止输入 300 ms 后才发请求，对应 `?q=`）；列表底部「加载更多」（游标在 `X-Next-Cursor`）。每行的标记：「你」、「管理员」，靠 `ANYCON_ADMIN_EMAILS` 当上的管理员的「管理员 · 由 ANYCON_ADMIN_EMAILS 指定」（`admin_by_config`，悬停说明要改 hub 配置才能取消），以及被停用的账号的「已停用」（有 `suspended_at_ms`，悬停是停用时间）。每行的操作：授予 / 取消管理员、删除（确认框写明：账号连同它的设备、配对和登录方式从 hub 删除并立刻断开；会话历史在那个人的节点上，不会被删除；不可恢复）。自己那一行的授予 / 取消管理员和删除都禁用（`cannot_modify_self`）；靠配置当上的管理员的「取消」禁用（`admin_by_config`）。错误码 `cannot_modify_self`、`bootstrap_admin`、`admin_by_config`、`account_suspended`（给被停用的账号授予管理员，`409`：「这个账号已被停用。先恢复它，才能设为管理员」）、`not_found`（「这个账号已经不存在了」）各有一句文案
+- **账号详情** `/admin/accounts/:id`（`GET /api/admin/accounts/:id`，[ADR-67](../decisions.md#adr-67-管理员的账号处置停用单独配额账号详情反馈和举报不进-hub)）。只有元数据：设备没有 IP 前缀，浏览器会话只有个数。不存在（`404`）时整页说明「找不到这个账号」，带回到列表的链接
+  - **头部**：显示名、标记（同列表）、邮箱、账号 id（带复制）、加入时间、登录方式（只有种类：GitHub / Google / 邮箱验证码 / 访问 token）、浏览器会话的个数和「退出全部浏览器」（确认框写明设备照常在线、对方要重新登录；`DELETE …/sessions`；个数为 0 时禁用）
+  - **停用**：没停用时「停用」，确认框写明后果（立即退出登录、全部设备断开、恢复之前登录和连接都不行；设备、配对、登录方式保留，设备照旧计入配额），可填给管理员看的备注（≤ 500 个字符，按去掉首尾空白后的字符数算，超了确认按钮禁用；空的不发 `note`）。停用之后头部下面是一块红底的说明：什么时候、谁停用的（是自己就写「你」）、备注（或「没有备注」），一句「备注只给管理员看」；按钮换成「恢复」（确认框写明设备凭原来的凭据自己连上、浏览器要重新登录）和「修改备注」（同一个 `POST`，只换备注）。有效管理员的「停用」禁用，悬停和下面一行说明要先取消管理员（`ANYCON_ADMIN_EMAILS` 里的要改配置）
+  - **删除**：同列表的确认框；删掉之后回到 `/admin`
+  - **设备**：未吊销的设备，每台显示名称、种类、在线（此刻在线时带它报的版本）或最近在线、平台、web 设备的 origin、添加时间，「吊销」走确认框（`DELETE …/devices/:device_id`）。`404` 说「这台设备已经不在这个账号下」
+  - **配额**（只在 `multi`，详情里有 `quota` 时）：四项各一行——用量和生效的上限、「默认」或「单独设置」、一个输入框（单独设的值；空着是用默认，没单独设时占位文字写出默认值）。保存把四项一起 `PUT`，空的发 `null`；只收 1–10000 的整数，不合规则的那一项下面说明、保存禁用；没改过时保存也禁用。「全部恢复默认」是 `DELETE …/quota`，没有单独设的项时禁用。两种都用回来的 `quota` 刷新这一块。上面一句说明调低不断开已有的设备和连接
+  - **活动记录**：`GET /api/admin/audit?account=<id>`，最新的在前，「加载更多」（游标在 `X-Next-Cursor`）。每行时间、事件（§ 9 的事件名各有文案，认不出的原样显示）、`detail` 里的元数据（操作者——是自己就写「你」、方式、计数、改完的四项配额，别的键原样写成 `键: 值`）、涉及的设备 id 前 8 位。审计行里的 IP 前缀和 UA 不显示。停用、恢复、改配额、踢会话、吊销设备之后重新拉
+  - **对自己**：停用、退出全部浏览器、吊销设备、删除都禁用，悬停说明 `cannot_modify_self`（自己的会话和设备在账号设置里管）；配额可以给自己设
+  - 错误留在各自的确认框或表单里，可以重试：`cannot_modify_self`、`target_is_admin`（「不能停用管理员……」）、`account_suspended`、`bad_request`（配额：每一项要是 1–10000 的整数；备注：最多 500 个字符）、`not_found` 各有一句文案
 - **邀请**：仅 `single`（生成、复制、撤销）。`multi` 里不显示这一节，也不请求 `/api/invites`（那里是 404）
 - **hub 状态**（`GET /api/admin/status`）
 
@@ -618,6 +630,17 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 - 改回 node 只改当前节点，其他副本不动，编辑框明确说明。卡片显示「同组」「正在同步到 N 个节点」，失败标记打开对齐。来源保存后本地队列写失败时明确提示，并指引对齐补齐。
 - 当前空间两个以上支持规则的节点时提供「对齐同组节点」：在线节点各读整表，按 group 规则 id 并集比较文字、状态和范围，全部都有且相同才一致；否则逐节点列文字 / 状态 / 没有 / 离线未知，读取失败也未知。用户选节点版本推给其他节点，或都删掉，走同一队列。失败条目附原因，支持重试 / 放弃；有失败记录时即使空间只剩一个节点也可打开处理。
 
+### 4.15 帮助与反馈
+
+账号菜单里的「帮助与反馈」和登录页卡片下面的同名链接打开同一个对话框（[ADR-67](../decisions.md#adr-67-管理员的账号处置停用单独配额账号详情反馈和举报不进-hub) 第 6 条）。内容全在浏览器里拼好：hub 没有接收反馈的接口，对话框只读已经拉过的 `/api/config`，只是打开链接。
+
+- 一句固定的说明，然后两个渠道：
+  - **bug 和功能建议** → GitHub Issues（`https://github.com/anycon-ai/anycon/issues`，新标签页，`rel="noopener noreferrer"`），黄底提醒「Issues 是公开的，不要贴会话内容、token 和密钥，日志和截图里的私人信息也要去掉」
+  - **账号问题、申请额度、举报滥用** → `/api/config.support_email`（`ANYCON_SUPPORT_EMAIL`）。没配、或不像邮箱、或带 `?` `#` `&` `%` 时整节不显示。链接是 `mailto:`：主题按用途（账号问题 / 申请额度 / 账号被停用），登录了就在后面带账号 id；正文先空一行给用户写，`--` 下面是账号 id（登录了才有）、hub 版本（`/api/config.version`）、Web 版本（构建时注入，取根 `Cargo.toml` 的 `[workspace.package] version`，也就是这次 release 的版本，和同一个 release 的 hub 相同；`web/package.json` 的 version 不跟着发版改，不用它）。主题和正文按 RFC 6068 百分号编码，换行是 CRLF，文案跟界面语言
+- **附上这些信息**：账号 id（登录了才有）、hub 版本、Web 版本，各带复制按钮，另有「全部复制」（同 `mailto:` 正文里那几行），给不用 `mailto:` 的人用
+- 最下面一句「这里不会向 hub 发送任何东西，只是打开链接」
+- 同一个支持邮箱还出现在：停用横幅（§ 3.4）、登录页的停用说明（§ 4.1）、配额页的「需要更多额度？」（§ 4.9），`mailto:` 的拼法相同
+
 ## 5. 模型、思考、权限模式
 
 这是用户最常碰的三个选项，值得单独说。
@@ -742,7 +765,7 @@ hub 重连用指数退避 1s → 30s 加抖动；收到 `4002 restarting` 用 1�
 - **触发**：每次 `auth_ok` 之后，在用 device token 认证的连接上，token 到期（满 30 天；签发时间未知，或在「未来」——时钟被往回拨过，时间不可信——也算到期）就发 `rotate_token`。临时连接（没有 device token，只为配对而来）不发
 - **重发和复查**：hub 同一设备 1 分钟内只轮换一次，多余的请求既不回复也没有失败通知，所以没等到回执就要重发：发出 75 秒后还没拿到新 token 就再发一次，一条连接上头 3 次都这样间隔 75 秒（轮换成功、或 token 不再到期后重新计数）；之后以及没到期时，每小时检查一次、到期就再发：一个一直开着的标签页超过 30 天也会轮换，hub 一直不回复（比如不支持轮换）时也只是每小时一帧。断开和停止时清掉定时器，新连接 `auth_ok` 后重新开始。重发有用的情形：请求被当作「太频繁」忽略了，或者回执在同一条连接上丢了（hub 记着这条连接用的已经是新 token）。**重连之后不行**：用旧 token 认证的连接不能轮换（[hub.md § 5](hub.md#5-设备与设备-token)），回执丢了、标签页又在 60 秒宽限内用旧 token 重连的话不能再请求，宽限一过要重新配对
 - **落盘**：收到 `token_rotated` 后，新 token 和新的签发时间作为同一份 `keys` 记录一次写入 IndexedDB（单条记录的写入是原子的），内存里同时换上，之后的重连用新 token。新 token 只传这一次，所以写库失败也不回退，只在控制台报错——旧 token 只剩 60 秒，回退没有意义；这种情况下刷新页面之后可能要重新配对。没有 device token 的连接收到 `token_rotated` 一律忽略
-- **多个标签页**：同一个 origin 的标签页共用 IndexedDB 里的一份身份，各自在内存里留一份副本；一个标签页轮换之后，别的标签页内存里还是旧 token。三道防护：① 写 `keys` 在一个读写事务里「读 → 合并 → 写」：库里的 token 签发时间严格更晚、且是同一个设备身份（Noise 公钥相同）时保留库里的 token（连同签发时间和设备 id），旧副本改设备名之类的写入盖不掉新 token；② 请求轮换之前先读一次库，库里有签发更晚的 token 就换上、不再重复轮换；③ 旧副本的 token 过了宽限，hub 回 `auth_fail { invalid }` 时先重读库，库里有不同的 token 就换上它、马上重连，不当作失效。库里没有不同的 token 才清除、停在「需要重新配对」，清除只在库里的 token 仍是被拒的那份时进行，不会抹掉别的标签页刚存的新 token。设备被吊销（`auth_fail { revoked }` / 关闭码 4004）时清掉内存里的 token；库里的 token 如果已经不是这份就不动，它下次被 hub 拒绝时再清
+- **多个标签页**：同一个 origin 的标签页共用 IndexedDB 里的一份身份，各自在内存里留一份副本；一个标签页轮换之后，别的标签页内存里还是旧 token。三道防护：① 写 `keys` 在一个读写事务里「读 → 合并 → 写」：库里的 token 签发时间严格更晚、且是同一个设备身份（Noise 公钥相同）时保留库里的 token（连同签发时间和设备 id），旧副本改设备名之类的写入盖不掉新 token；② 请求轮换之前先读一次库，库里有签发更晚的 token 就换上、不再重复轮换；③ 旧副本的 token 过了宽限，hub 回 `auth_fail { invalid }` 时先重读库，库里有不同的 token 就换上它、马上重连，不当作失效。库里没有不同的 token 才清除、停在「需要重新配对」，清除只在库里的 token 仍是被拒的那份时进行，不会抹掉别的标签页刚存的新 token。设备被吊销（`auth_fail { revoked }` / 关闭码 4004）时清掉内存里的 token；库里的 token 如果已经不是这份就不动，它下次被 hub 拒绝时再清。账号被停用（`auth_fail { suspended }` / 关闭码 4006）不清 token，只停在「已停用」（§ 3.4）
 
 **配对完成的最后一步：`pair.ack`**。配对不是在 hub 发 `pair_done` 时结束的。握手成功、收到 `pair_done` 之后，浏览器用刚建立的 Noise 传输等 daemon 发来的第一条通知 `pair.ack`（`{ node_id, peer_id, name, version, fingerprint }`），逐项校验：`peer_id` 等于 hub 在 `pair_done` 里告诉自己的正式设备 id；`node_id` 等于 `pair_done.peer`；`fingerprint` 等于本地对握手得到的 daemon 静态公钥算出的指纹。全部通过才把节点（id、**认证过的**名称、公钥）写进 IndexedDB 并显示为已配对；节点名取 `pair.ack` 的，不取握手第 2 条里未经认证的那个。30 秒没收到、或任何一项对不上，就放弃，什么都不保存。本地已有同 id 但公钥不同的节点时不覆盖，提示用户先忘记旧节点。这样一个伪造 `pair_done` 的 hub 骗不了浏览器（它没有 PSK，造不出 `pair.ack`）。
 
@@ -899,7 +922,7 @@ v0.1 另含 [ADR-36](../decisions.md#adr-36-账号内接入账号负责路由dae
 **service worker**（`sw.js`）：
 
 - `install` 时 `skipWaiting`，`activate` 时 `clients.claim`
-- **隧道**：每个 service worker 实例一条。第一次有请求时建立：从 IndexedDB 读 `PreviewLaunch`，连 `wss://<自己的主机>/v1/ws`，用 `token` 认证，等节点在线，按 [protocol.md § 11](../protocol.md#11-预览隧道) 握手。断线按 0.5 秒起、翻倍、封顶 10 秒重连；`auth_fail { invalid | version | protocol }`、close `4004`、`GOAWAY` 和握手被拒都是终态，记下原因，之后的请求直接返回错误页，不再重连（`auth_fail { quota }` 按退避重试；读不了的握手回复重试，连续 3 次后算终态）。隧道在请求发出之前断了，这个请求重试一次；已经发出去的请求失败就失败
+- **隧道**：每个 service worker 实例一条。第一次有请求时建立：从 IndexedDB 读 `PreviewLaunch`，连 `wss://<自己的主机>/v1/ws`，用 `token` 认证，等节点在线，按 [protocol.md § 11](../protocol.md#11-预览隧道) 握手。断线按 0.5 秒起、翻倍、封顶 10 秒重连；`auth_fail { invalid | version | protocol | suspended }`、close `4004` 和 `4006`（账号被停用，错误页同 4004 的「这个预览已被关闭」）、`GOAWAY` 和握手被拒都是终态，记下原因，之后的请求直接返回错误页，不再重连（`auth_fail { quota }` 和认不出的原因 `unknown` 按退避重试；读不了的握手回复重试，连续 3 次后算终态）。隧道在请求发出之前断了，这个请求重试一次；已经发出去的请求失败就失败
 - **拦截**：同 origin、路径不以 `/__anycon/` 开头的请求全部走隧道；跨 origin 的请求不拦。请求头取 `event.request.headers`（名字小写），加上 cookie jar 里匹配的 `cookie`；service worker 看到的请求头里缺了浏览器在网络层才加的那些，补上 dev server 常用到的：非 GET 请求的 `origin`、按 referrer 策略的 `referer`、`sec-fetch-dest` / `-mode` / `-site`、`user-agent`、`accept-language`、`content-length`。请求体先整个读出来（上限 16 MiB，超了回 `413`）再分段发
 - **响应**：`new Response(流, { status, headers })`。`encoding = gzip` 时先过 `DecompressionStream('gzip')`。去掉 `set-cookie`（存进 cookie jar）和 `x-frame-options`；加 `content-security-policy: frame-ancestors 'self' <hub_origin>`（`hub_origin` 来自 `/__anycon/config.json`，读不到时只有 `'self'`；`'self'` 让 dev app 自己的同源 iframe 照常工作；dev server 自己的 CSP 头保留，浏览器取交集）。`204` / `304` 等没有正文的状态码不带流
 - **注入 shim**：导航请求（`request.mode === 'navigate'`）返回 `text/html` 时，在第一个 `<head>` 标签之后插入 `<script src="/__anycon/shim.js" data-cookies="…"></script>`；没有 `<head>` 就放在 `<html>` 之后，再没有就放在 doctype 之后，都没有才放最前面（放在 doctype 前面会让页面进怪异模式）。`data-cookies` 是这个路径上 cookie jar 里非 HttpOnly 的 cookie（和 `document.cookie` 同样的格式，HTML 转义）。流式处理，只缓冲到找到插入点为止（最多 64 KiB）。UTF-16 / UTF-32 的页面不注入

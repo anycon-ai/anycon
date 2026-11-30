@@ -2,12 +2,13 @@ import { Bot } from 'lucide-react'
 import { useMemo, useState, type HTMLAttributes } from 'react'
 import { Link, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bell, ChevronDown, ChevronRight, Flag, ListChecks, FolderGit2, FolderPlus, Inbox, LogOut, Pin, PinOff, Plus, ScanLine, ScrollText, Search, Settings, Shield, Trash2, User } from 'lucide-react'
+import { Bell, ChevronDown, ChevronRight, Flag, LifeBuoy, ListChecks, FolderGit2, FolderPlus, Inbox, LogOut, Pin, PinOff, Plus, ScanLine, ScrollText, Search, Settings, Shield, Trash2, User } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useMe } from '@/api/queries'
 import { describeError } from '@/lib/errors'
 import { resetClientState, signOut as signOutOfHub } from '@/app/session'
 import { useCameraAvailable } from '@/features/approve/useCameraAvailable'
+import { HelpDialog } from '@/features/help/HelpDialog'
 import { groupNodeSessions, isActiveStatus, type NodeProjectGroup } from '@/features/session/group'
 import { useInboxNowCount } from '@/features/inbox/useInbox'
 import { useCapture } from '@/features/todos/capture'
@@ -482,6 +483,7 @@ export function AccountFooter({ onNavigate }: { onNavigate?: () => void }) {
   const camera = useCameraAvailable()
   const [removeOpen, setRemoveOpen] = useState(false)
   const [signOutOpen, setSignOutOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
 
   // 普通退出：结束服务器会话、清内存、退订本浏览器的推送。设备 token、私钥、会话缓存都留在这个浏览器里（所以菜单里写明，退出后再提示一次）。
   const signOut = async (): Promise<void> => {
@@ -540,6 +542,9 @@ export function AccountFooter({ onNavigate }: { onNavigate?: () => void }) {
               {t('sidebar.admin')}
             </MenuItem>
           ) : null}
+          <MenuItem icon={<LifeBuoy className="size-4" />} testId="help-feedback" onSelect={() => setHelpOpen(true)}>
+            {t('help.title')}
+          </MenuItem>
           <MenuSeparator />
           <MenuItem icon={<LogOut className="size-4" />} testId="logout" hint={t('sidebar.signOutHint')} onSelect={() => setSignOutOpen(true)}>
             {t('sidebar.signOut')}
@@ -558,6 +563,8 @@ export function AccountFooter({ onNavigate }: { onNavigate?: () => void }) {
           setRemoveOpen(true)
         }}
       />
+      {/* 只在打开时挂上：关着的对话框没有要显示的东西，也就不必读配置、拼链接 */}
+      {helpOpen ? <HelpDialog open onOpenChange={setHelpOpen} accountId={me.data?.id} /> : null}
       <RemoveDeviceDialog
         open={removeOpen}
         onOpenChange={setRemoveOpen}

@@ -530,6 +530,7 @@ export class AnyconClient {
     this.onlinePeers.clear()
     for (const l of this.links.values()) l.hubDown()
     this.pairMailbox?.close()
+    // 只有吊销（4004）作废 token；账号被停用（4006）不清，恢复之后凭原来的 token 重连（hub.md § 2.7）
     if (code === CLOSE_CODE.REVOKED) void this.forgetToken(null)
     // 主动断开（页面在后台）不是失败：不计退避，也不安排重连
     this.dispatchHub(this.suspended ? { type: 'suspend' } : { type: 'closed', code })
@@ -899,7 +900,8 @@ export class AnyconClient {
       void this.recoverFromInvalidToken(rejected)
       return
     }
-    if (reason === 'revoked') void this.forgetToken(null) // 设备被吊销，它的所有 token 都作废，不分哪一份
+    // 设备被吊销，它的所有 token 都作废，不分哪一份。`suspended`（账号被停用）不清：恢复之后照常能连
+    if (reason === 'revoked') void this.forgetToken(null)
     this.dispatchHub({ type: 'auth_fail', reason })
     this.dropWsAfterAuthFail()
     this.scheduleReconnect()

@@ -12,6 +12,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { build, defaultClientConditions, defineConfig, type InlineConfig, type Plugin } from 'vite'
+import { releaseVersion } from './scripts/release-version'
 import { thirdPartyLicenses } from './scripts/third-party-licenses'
 
 const root = fileURLToPath(new URL('./preview', import.meta.url))
@@ -19,7 +20,8 @@ const outDir = fileURLToPath(new URL('./dist-preview', import.meta.url))
 const wasmFile = process.env.ANYCON_WASM_JS
   ? process.env.ANYCON_WASM_JS.replace(/anycon_crypto\.js$/, 'anycon_crypto_bg.wasm')
   : fileURLToPath(new URL('../packages/protocol/wasm/anycon_crypto_bg.wasm', import.meta.url))
-const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
+/** 这次 release 的版本（根 Cargo.toml），和 Web UI 的 `__APP_VERSION__` 同一个来源：见 scripts/release-version.ts。 */
+const version = releaseVersion()
 const BASE = '/__anycon/'
 
 /** 和 `vite.config.ts` 一样：wasm 胶水 js 不在时换成运行时才报错的桩，让 typecheck / test / build 仍然能过。 */
@@ -114,7 +116,7 @@ function previewRuntime(): Plugin {
     async closeBundle() {
       const define = {
         __PREVIEW_WASM_URL__: JSON.stringify(wasmPath ? `${BASE}${wasmPath}` : ''),
-        __PREVIEW_VERSION__: JSON.stringify(pkg.version),
+        __PREVIEW_VERSION__: JSON.stringify(version),
       }
       await build(classicBuild('src/sw.ts', 'sw.js', 'AnyconPreviewWorker', define))
       await build(classicBuild('src/shim.ts', 'shim.js', 'AnyconPreviewShim', define))
@@ -130,7 +132,7 @@ export default defineConfig({
     // workspace 包 @anycon/protocol 直接用 TS 源码（不依赖它的 dist 构建产物）
     conditions: ['source', ...defaultClientConditions],
   },
-  define: { __PREVIEW_WASM_URL__: '""', __PREVIEW_VERSION__: JSON.stringify(pkg.version) },
+  define: { __PREVIEW_WASM_URL__: '""', __PREVIEW_VERSION__: JSON.stringify(version) },
   plugins: [
     classicScriptFixups(),
     wasmFallback(),

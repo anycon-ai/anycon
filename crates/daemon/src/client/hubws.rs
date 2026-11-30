@@ -76,8 +76,17 @@ pub(crate) fn auth_fail_error(reason: AuthFailReason) -> ClientError {
         AuthFailReason::Protocol => {
             ClientError::general("the hub rejected the connection (protocol error)").with_reason(HUB_PROTOCOL_REASON)
         }
+        // 账号被 hub 的管理员停用（docs/spec/hub.md § 2.7）：凭据不动，恢复之后照常能连。
+        AuthFailReason::Suspended => ClientError::new(ErrorClass::General, "suspended", SUSPENDED_MESSAGE),
+        AuthFailReason::Unknown => ClientError::general(
+            "the hub rejected the connection for a reason this version of anycon does not know; updating anycon may help",
+        ),
     }
 }
+
+/// 账号被停用时给用户看的话（认证被拒和在线时被 `4006` 关掉都用它）。
+pub const SUSPENDED_MESSAGE: &str =
+    "this account has been suspended by the operator of this hub; contact them (the hub's Help & feedback page lists how)";
 
 /// 把 hub 的 close code 翻成人话。
 pub(crate) fn close_reason(code: Option<u16>) -> String {
@@ -87,6 +96,7 @@ pub(crate) fn close_reason(code: Option<u16>) -> String {
         Some(close_code::SLOW_CONSUMER) => "the hub dropped this connection because it could not keep up".into(),
         Some(close_code::REVOKED) => "this device was revoked; pair again with `anycon connect`".into(),
         Some(close_code::AUTH_TIMEOUT) => "the hub closed the connection (authentication timed out)".into(),
+        Some(close_code::SUSPENDED) => SUSPENDED_MESSAGE.into(),
         Some(c) => format!("the hub closed the connection (code {c})"),
         None => "the hub closed the connection".into(),
     }
@@ -143,9 +153,12 @@ impl HubWs {
                     return Err(ConnectFail::Other(ClientError::offline("the hub did not answer the authentication")))
                 }
                 Err(e) => {
-                    // AuthFail 总是先于 close；万一只收到了 4004，也当作已吊销
+                    // AuthFail 总是先于 close；万一只收到了 4004 / 4006，也当作已吊销 / 已停用
                     if h.close_code == Some(close_code::REVOKED) {
                         return Err(ConnectFail::Auth(AuthFailReason::Revoked));
+                    }
+                    if h.close_code == Some(close_code::SUSPENDED) {
+                        return Err(ConnectFail::Auth(AuthFailReason::Suspended));
                     }
                     return Err(ConnectFail::Other(e));
                 }
@@ -335,5 +348,21 @@ pub(crate) fn save_rotated_token(dir: Option<&Path>, token: &str) -> bool {
             ));
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_suspended_account_gets_its_own_error_and_close_reason_and_an_unknown_reason_is_not_terminal() {
+        let e = auth_fail_error(AuthFailReason::Suspended);
+        assert_eq!(e.code, "suspended");
+        assert!(e.message.contains("suspended by the operator of this hub"), "{}", e.message);
+        assert_eq!(close_reason(Some(close_code::SUSPENDED)), SUSPENDED_MESSAGE);
+        let unknown = auth_fail_error(AuthFailReason::Unknown);
+        assert!(unknown.message.contains("does not know"), "{}", unknown.message);
+        assert_eq!(unknown.code, "error", "a general error, not `not_paired`: the credentials stay");
     }
 }

@@ -4,6 +4,7 @@
 //! （docs/spec/hub.md § 13.2），不经过下面的路由和安全头层。
 
 pub mod accounts;
+pub mod admin;
 pub mod api;
 mod assets;
 pub mod auth;
@@ -22,7 +23,7 @@ use axum::extract::{DefaultBodyLimit, MatchedPath, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde_json::json;
 
@@ -57,8 +58,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/preview/tokens", post(preview_api::create_token))
         .route("/admin/status", get(api::admin_status))
         .route("/admin/accounts", get(api::admin_accounts))
-        .route("/admin/accounts/{id}", delete(accounts::admin_delete_account))
+        .route("/admin/accounts/{id}", get(admin::account_detail).delete(accounts::admin_delete_account))
         .route("/admin/accounts/{id}/admin", post(accounts::admin_grant).delete(accounts::admin_revoke))
+        .route("/admin/accounts/{id}/suspend", post(admin::suspend).delete(admin::unsuspend))
+        .route("/admin/accounts/{id}/quota", put(admin::put_quota).delete(admin::delete_quota))
+        .route("/admin/accounts/{id}/sessions", delete(admin::revoke_sessions))
+        .route("/admin/accounts/{id}/devices/{device_id}", delete(admin::revoke_device))
         .route("/admin/audit", get(api::admin_audit));
     if single {
         api = api

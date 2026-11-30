@@ -14,6 +14,7 @@ use sqlx::{Row, SqlitePool};
 
 use crate::util::{new_id, ordered};
 
+mod admin;
 mod multi;
 mod oauth;
 
@@ -23,8 +24,9 @@ use super::{
     NotificationPref, PreviewIssueLimits, PreviewToken, PushSubscription, PushSubscriptionRow, RedeemOutcome,
     RotateOutcome, SetEmailOutcome, Store, StoreError, StoreResult, StoreStats, WebSession,
 };
-use super::{touch_order, CreateDevicesOutcome, DeviceLimits, DeviceSeen, TOUCH_CHUNK};
+use super::{touch_order, AuditFilter, CreateDevicesOutcome, DeviceLimits, DeviceSeen, TOUCH_CHUNK};
 use super::{Identity, IdentityAccountOutcome, LinkIdentityOutcome, NewIdentityAccount, NewOAuthState, OAuthState};
+use super::{QuotaOverride, Suspension};
 
 /// 设备被看到：吊销了的不动（见 [`Store::touch_device_seen`]）。
 const TOUCH_DEVICE_SQL: &str =
@@ -1221,13 +1223,20 @@ impl Store for SqliteStore {
         Ok(())
     }
 
-    async fn list_audit(&self, limit: u32, before_id: Option<i64>) -> StoreResult<Vec<AuditEntry>> {
+    async fn list_audit_where(
+        &self,
+        limit: u32,
+        before_id: Option<i64>,
+        filter: &AuditFilter,
+    ) -> StoreResult<Vec<AuditEntry>> {
         let rows = sqlx::query(
             "SELECT id, ts_ms, event, account_id, device_id, ip_prefix, user_agent, detail FROM hub_audit \
-             WHERE (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?",
+             WHERE (?1 IS NULL OR id < ?1) AND (?2 IS NULL OR account_id = ?2) AND (?3 IS NULL OR event = ?3) \
+             ORDER BY id DESC LIMIT ?4",
         )
         .bind(before_id)
-        .bind(before_id)
+        .bind(filter.account_id.as_deref())
+        .bind(filter.event.as_deref())
         .bind(i64::from(limit))
         .fetch_all(&self.pool)
         .await
@@ -1426,6 +1435,48 @@ impl Store for SqliteStore {
         after: Option<(u64, String)>,
     ) -> StoreResult<Vec<Account>> {
         self.search_accounts_impl(query, limit, after).await
+    }
+
+    // ---- 管理员的账号处置（实现在 admin.rs） ----
+
+    async fn suspend_account(
+        &self,
+        account_id: &str,
+        by: &str,
+        note: Option<&str>,
+        now_ms: u64,
+    ) -> StoreResult<Option<bool>> {
+        self.suspend_account_impl(account_id, by, note, now_ms).await
+    }
+
+    async fn unsuspend_account(&self, account_id: &str) -> StoreResult<Option<bool>> {
+        self.unsuspend_account_impl(account_id).await
+    }
+
+    async fn get_suspension(&self, account_id: &str) -> StoreResult<Option<Suspension>> {
+        self.get_suspension_impl(account_id).await
+    }
+
+    async fn list_suspended_accounts(&self) -> StoreResult<Vec<(String, u64)>> {
+        self.list_suspended_accounts_impl().await
+    }
+
+    async fn get_account_quota(&self, account_id: &str) -> StoreResult<QuotaOverride> {
+        self.get_account_quota_impl(account_id).await
+    }
+
+    async fn set_account_quota(
+        &self,
+        account_id: &str,
+        quota: QuotaOverride,
+        by: &str,
+        now_ms: u64,
+    ) -> StoreResult<bool> {
+        self.set_account_quota_impl(account_id, quota, by, now_ms).await
+    }
+
+    async fn list_account_quotas(&self) -> StoreResult<Vec<(String, QuotaOverride)>> {
+        self.list_account_quotas_impl().await
     }
 }
 

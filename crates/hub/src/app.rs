@@ -15,8 +15,9 @@ use crate::mail::Mailer;
 use crate::oauth::OAuthRuntime;
 use crate::pairing::Broker;
 use crate::push::PushService;
+use crate::quota::QuotaOverrides;
 use crate::ratelimit::{ByteBudgets, KeyedLimiter, RateLimiter, WindowCounter};
-use crate::store::{NewAudit, Store};
+use crate::store::{NewAudit, Store, StoreResult};
 use crate::util::now_ms;
 use crate::ws::registry::Registry;
 
@@ -133,6 +134,8 @@ pub struct AppState {
     pub oauth: OAuthRuntime,
     /// 移除登录方式（解绑邮箱、解除 OAuth 绑定、删登录 token）的按账号串行化（[`crate::accounts::begin_login_method_removal`]）。
     pub login_method_locks: LoginMethodLocks,
+    /// 账号单独设的配额在内存里的一份（[`crate::quota::QuotaOverrides`]，ADR-67）。启动时由 [`AppState::load_account_policy`] 填。
+    pub quota_overrides: QuotaOverrides,
     pub bg: Background,
 }
 
@@ -189,8 +192,20 @@ impl AppState {
             mailer,
             oauth,
             login_method_locks: LoginMethodLocks::default(),
+            quota_overrides: QuotaOverrides::default(),
             bg: Background::default(),
         })
+    }
+
+    /// 从库里读出被停用的账号和单独设的配额，填进内存（路由表里的停用集合、[`AppState::quota_overrides`]）。
+    /// hub 启动时、开始接受连接之前调一次（hub 只跑单实例，之后内存跟着每次修改走）。
+    pub async fn load_account_policy(&self) -> StoreResult<()> {
+        let suspended = self.store.list_suspended_accounts().await?;
+        let quotas = self.store.list_account_quotas().await?;
+        tracing::info!(suspended = suspended.len(), quota_overrides = quotas.len(), "account policies loaded");
+        self.registry.load_suspended(suspended);
+        self.quota_overrides.load(quotas);
+        Ok(())
     }
 
     /// 邮箱功能（验证码登录、绑定、邮件通知）是否可用：配了 SMTP（或测试注入了发信实现）。
@@ -211,6 +226,20 @@ impl AppState {
     /// 库里置 `revoked_at` 并删配对；在线则以 4004 断开；告诉原来的对端它下线了。
     /// 返回 `false` 表示设备不存在或早已吊销。
     pub async fn revoke_device(&self, device_id: &str, actor: Option<&str>) -> Result<bool, crate::store::StoreError> {
+        self.revoke_device_audited(device_id, serde_json::json!({ "by_device": actor })).await
+    }
+
+    /// 管理员吊销别人账号的设备（`DELETE /api/admin/accounts/:id/devices/:device_id`）：同一条路径，审计的 `detail.by`
+    /// 是操作者的账号 id。
+    pub async fn revoke_device_by_admin(&self, device_id: &str, admin: &str) -> Result<bool, crate::store::StoreError> {
+        self.revoke_device_audited(device_id, serde_json::json!({ "by": admin })).await
+    }
+
+    async fn revoke_device_audited(
+        &self,
+        device_id: &str,
+        detail: serde_json::Value,
+    ) -> Result<bool, crate::store::StoreError> {
         let Some(device) = self.store.get_device(device_id).await? else { return Ok(false) };
         if device.revoked_at_ms.is_some() {
             return Ok(false);
@@ -235,7 +264,7 @@ impl AppState {
             device_id: Some(device_id.to_string()),
             ip_prefix: None,
             user_agent: None,
-            detail: Some(serde_json::json!({ "by_device": actor })),
+            detail: Some(detail),
         })
         .await;
         // 设备数（和被吊销设备自己的连接）变了：告诉账号其余在线的永久连接（`multi`）。

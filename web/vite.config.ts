@@ -1,13 +1,13 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import { defaultClientConditions, defineConfig, type Plugin } from 'vite'
+import { releaseVersion } from './scripts/release-version'
 import { thirdPartyLicenses } from './scripts/third-party-licenses'
 
-const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
 const hub = process.env.ANYCON_HUB_URL ?? 'http://127.0.0.1:8900'
 
 /**
@@ -36,7 +36,8 @@ function wasmFallback(): Plugin {
 // 开发时把 hub 的 HTTP / WS 表面代理到本地 hub（默认 :8900），浏览器只看到同一个 origin。
 export default defineConfig({
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version),
+    // 这次 release 的版本（根 Cargo.toml），不是 web/package.json 的：见 scripts/release-version.ts
+    __APP_VERSION__: JSON.stringify(releaseVersion()),
   },
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },

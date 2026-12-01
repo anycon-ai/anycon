@@ -204,6 +204,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     }
   }
 
+  const sendLabel = t(running ? (queueNotice ? 'composer.queue' : 'composer.interject') : 'composer.send')
   const showQueueNotice = queueNotice && running && (text.trim() || readyRefs.length > 0)
   const queued = (className: string) =>
     showQueueNotice ? (
@@ -311,7 +312,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
                 <Square className="size-4 fill-current" />
               </Button>
             ) : null}
-            <Button variant="primary" size="icon" aria-label={running ? t('composer.queue') : t('composer.send')} title={blockedReason ?? attachBlock ?? (running ? t('composer.queue') : t('composer.send'))} onClick={submit} disabled={!canSend} loading={sending} data-testid="composer-send" className="shrink-0 rounded-full">
+            <Button variant="primary" size="icon" aria-label={sendLabel} title={blockedReason ?? attachBlock ?? sendLabel} onClick={submit} disabled={!canSend} loading={sending} data-testid="composer-send" className="shrink-0 rounded-full">
               <ArrowUp className="size-4" />
             </Button>
           </div>

@@ -73,6 +73,9 @@ pub struct DaemonOptions {
     /// 更新检查去哪里（ADR-57）。缺省是 anycon.ai；测试夹具用 [`UpdateCheckOptions::off`] 或本机回环地址。
     /// 没有对应的配置键和环境变量：用户不能借它把 daemon 指向任意主机。
     pub update_check: UpdateCheckOptions,
+    /// ACP adapter 的等待时间（`adapters` 为 `None` 时用于 Antigravity 和配置里的 ACP agent）。测试里调短，
+    /// 比如 agy 后台唤醒的静默窗口。
+    pub acp_timings: anycon_adapters::acp::Timings,
 }
 
 impl Default for DaemonOptions {
@@ -86,6 +89,7 @@ impl Default for DaemonOptions {
             env_extra: Vec::new(),
             hub_silence_timeout: crate::hub::HUB_SILENCE_TIMEOUT,
             update_check: UpdateCheckOptions::default(),
+            acp_timings: anycon_adapters::acp::Timings::default(),
         }
     }
 }
@@ -204,7 +208,13 @@ impl Daemon {
         // 给了 adapter 集合（测试）就只用它；否则是三个内置 adapter，ACP agent 由工厂按配置里的名字补上
         let (adapters, acp_factory): (_, Option<crate::agents::AdapterFactory>) = match opts.adapters {
             Some(a) => (a, None),
-            None => (anycon_adapters::all(), Some(Arc::new(|name: &str| anycon_adapters::acp::adapter_for(name)))),
+            None => {
+                let t = opts.acp_timings;
+                let acp = move |name: &str| -> Arc<dyn Adapter> {
+                    Arc::new(anycon_adapters::AcpAdapter::with_timings(name, t))
+                };
+                (anycon_adapters::all_with_acp_adapter(&acp), Some(Arc::new(acp)))
+            }
         };
         let agents = Agents::with_factory(
             adapters,

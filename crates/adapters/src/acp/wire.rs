@@ -75,6 +75,8 @@ pub struct AgentCaps {
     pub prompt_capabilities: PromptCaps,
     #[serde(default, deserialize_with = "lenient")]
     pub session_capabilities: SessionCaps,
+    #[serde(default, rename = "_meta")]
+    pub meta: Value,
 }
 
 impl AgentCaps {

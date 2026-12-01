@@ -53,7 +53,7 @@ function seed(opts: { blobs?: boolean; files?: boolean; agent?: Partial<AgentInf
   rpc.handlers['session.send'] = () => ({ queued: false })
   const agent = mockAgent({ capabilities: IMAGE_CAPS, ...opts.agent })
   useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents: [agent], info: blobInfo(opts.blobs ?? true, opts.files), conn: opts.conn ?? 'ready' }) }, order: [NODE], loaded: true })
-  useSessions.setState({ list: { [SID]: { ...summary({ id: SID }), node_id: NODE, cached_seq: 0 } }, pending: {}, open: {} })
+  useSessions.setState({ list: { [SID]: { ...summary({ id: SID, agent: agent.id }), node_id: NODE, cached_seq: 0 } }, pending: {}, open: {} })
   useSessions.getState().openStart(NODE, SID, (opts.events ?? []).map((e) => ev(e)))
   useSessions.getState().openPatch(SID, { phase: 'ready', watching: true })
 }
@@ -90,6 +90,20 @@ afterEach(() => {
   setRpc(null)
   setImageCodec(null)
   io.restore()
+})
+
+it('renders an Antigravity session and sends into the active turn using only the capability', async () => {
+  seed({
+    agent: { id: 'antigravity', label: 'Antigravity CLI', driver: 'antigravity-acp', capabilities: { ...IMAGE_CAPS, interject: true } },
+    events: [{ type: 'status', state: 'running' }],
+  })
+  usePrefs.setState({ infoPanelOpen: true })
+  render(<SessionPage sessionId={SID} />)
+  expect(screen.getByTestId('info-agent-main')).toHaveTextContent('Antigravity CLI')
+  await userEvent.type(screen.getByTestId('composer-input'), 'Please steer')
+  expect(screen.queryByTestId('composer-queue-notice')).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Send into current turn' }))
+  await waitFor(() => expect(sends()[0]?.content).toBe('Please steer'))
 })
 
 describe('SessionPage: when the attach menu is offered', () => {

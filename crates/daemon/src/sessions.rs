@@ -1869,7 +1869,7 @@ impl Sessions {
         let cfg = self.d.config.get();
         let ac = cfg.adapter_config(agent).cloned().unwrap_or_default();
         // ACP agent 是一个进程服务多个会话，没有「这个会话的 id」可放（见 `DaemonEnv::for_session`）
-        let env_session_id = (info.driver != "acp").then_some(session_id);
+        let env_session_id = (!adapter.shares_process()).then_some(session_id);
         let env = self.d.env.for_session(&cfg, agent, env_session_id, &settings.env);
         let req = SpawnRequest {
             session_id: session_id.to_string(),
@@ -2944,6 +2944,7 @@ impl Sessions {
         // `clear` 掉的 model / thinking / mode 回到默认（和 create 不传这些字段时一致），然后按清除后的完整设置重新校验
         self.d.agents.refill_cleared(&st.row.agent, &info, &mut merged, &p.clear);
         self.d.agents.validate_settings(&st.row.agent, &info, &merged)?;
+        self.d.agents.validate_settings_change(&st.row.agent, &st.row.settings, &merged)?;
         let dangerous =
             merged.mode.as_deref().is_some_and(|m| self.d.agents.is_dangerous_mode(&st.row.agent, &info, m))
                 && merged.mode != st.row.settings.mode;

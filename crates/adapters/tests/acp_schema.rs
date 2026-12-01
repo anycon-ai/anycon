@@ -9,7 +9,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use anycon_agent_api::{AgentEvent, AgentHandle, PermissionDecision};
+use anycon_agent_api::{AgentEvent, PermissionDecision};
 use anycon_protocol::SessionSettings;
 use common::*;
 use serde_json::{json, Value};
@@ -127,18 +127,6 @@ fn validate_agent_output(h: &AcpHarness) {
         checked += 1;
     }
     assert!(checked > 5, "only {checked} messages from the agent were checked");
-}
-
-async fn started(h: &mut Box<dyn AgentHandle>) -> anycon_agent_api::ResumeHandle {
-    match next_event(h).await {
-        AgentEvent::Started { resume } => resume,
-        other => panic!("expected Started, got {other:?}"),
-    }
-}
-
-async fn run_turn(h: &mut Box<dyn AgentHandle>, text: &str) -> Vec<AgentEvent> {
-    h.send(input(text)).await.expect("send");
-    collect_until(h, is_turn_done).await
 }
 
 fn accept(answers: Value) -> PermissionDecision {
@@ -299,4 +287,23 @@ async fn legacy_modes_and_session_load_match_the_official_schema() {
     for expected in ["session/set_mode", "session/load"] {
         assert!(seen.contains(expected), "the scenario never sent {expected}: {seen:?}");
     }
+}
+
+#[tokio::test]
+async fn antigravity_meta_and_turn_traffic_match_the_official_schema() {
+    let h = AcpHarness::with_id("antigravity").var("FAKE_ACP_ANTIGRAVITY", "1");
+    let settings = SessionSettings { system_prompt_append: Some("A rule".into()), ..Default::default() };
+    let mut a = h.spawn(settings.clone(), None).await;
+    let resume = started(&mut a).await;
+    a.send(input("agy-hold")).await.unwrap();
+    collect_until(&mut a, |e| matches!(e, AgentEvent::Event(anycon_protocol::Event::TextDelta { .. }))).await;
+    a.send(interject("steered")).await.unwrap();
+    collect_until(&mut a, is_turn_done).await;
+    a.shutdown().await.unwrap();
+    let mut b = h.spawn(settings, Some(resume)).await;
+    started(&mut b).await;
+    b.shutdown().await.unwrap();
+    validate_agent_output(&h);
+    let seen = validate_log(&h);
+    assert!(seen.contains("session/new") && seen.contains("session/prompt") && seen.contains("session/resume"));
 }

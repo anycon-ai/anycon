@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Web UI: a get-started page for a browser that has no node yet. The setup wizard's pairing step has "Skip for now" when there is no node, which goes to the app and remembers the choice in this browser, so `/` no longer returns to the wizard. In the app, `/inbox` shows the get-started page instead of "Nothing is waiting for you": what anycon does, the commands to run on the machine with your agents, the pairing-code form, and a hint to use `anycon pair --qr` for a phone. After pairing it asks about a node password and notifications, as the wizard does, and opens the node.
 - Web UI: a connection diagram (your computer, the hub, this browser) on the get-started page, the wizard's pairing step and `/pair`. It follows the real pairing progress: keys derived on both sides, matching at the hub, the handshake, the node's confirmation, then the end-to-end channel lighting up behind the hub. It is plain SVG and CSS with no animation library, and shows the current step without motion when the system asks for reduced motion.
 - Web UI: "How is this secured?" on the get-started page explains pairing in five short steps with the same diagram. It says the hub sees metadata and that the Web UI's code is served by the hub, and links to the privacy model.
+- Native Antigravity CLI support via `agy acp`, including approvals, model and effort settings, system prompt rules, mid-turn steering, per-turn token usage, and replies from background wakeups. Configure it under `[agents.antigravity]`. `no_push` is not supported.
 
 ### Changed
 
@@ -18,6 +19,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- ACP tool details now recognize capitalized input keys, including `CommandLine` for shell commands. The composer labels mid-turn sends according to the agent's steering capability rather than always saying they will be queued.
 - Codex 0.171 and later: the new error kinds are classified again. API key, project and organization spend limits (`apiKeySpendLimitExceeded`, `projectSpendLimitExceeded`, `organizationSpendLimitExceeded`, split out of `usageLimitExceeded` in Codex 0.172) are `usage_limit` errors, without a reset time because a spend limit does not reset on its own; `bioPolicy` is a `policy_violation`. Before, they showed as a generic agent error. `inferenceHookDenied` (a workspace hook refused the request) stays a generic error with Codex's own message.
 
 ## [0.4.5] - 2026-11-30

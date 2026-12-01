@@ -28,8 +28,10 @@ use crate::common::{
 };
 
 use super::conn::{auth_message, map_failure, LaunchSpec, Timings};
+use super::effective_command;
 use super::options::{self, ConfigState};
-use super::registry::{effective_command, registry_entry};
+use super::profile::{Profile, ANTIGRAVITY_LOGIN};
+use super::registry::registry_entry;
 use super::rpc::{RpcFailure, AUTH_REQUIRED};
 use super::wire::{AgentCaps, InitializeResult};
 
@@ -54,13 +56,13 @@ impl ProbeMemo {
     }
 }
 
-pub fn capabilities(caps: &AgentCaps) -> AgentCapabilities {
+fn capabilities(caps: &AgentCaps, profile: Profile) -> AgentCapabilities {
     AgentCapabilities {
         // `session/resume` 或 `session/load` 有一个就能在进程退出后接上原来的会话
         resume: caps.can_restore(),
         interrupt: true,
-        // ACP v1 没有「往进行中的 turn 里插话」
-        interject: false,
+        // 通用 ACP v1 没有「往进行中的 turn 里插话」；Antigravity 有自己的 prompt 接管语义
+        interject: profile == Profile::Antigravity,
         attachments: if caps.prompt_capabilities.image {
             IMAGE_MIMES.iter().map(|m| m.to_string()).collect()
         } else {
@@ -72,8 +74,8 @@ pub fn capabilities(caps: &AgentCaps) -> AgentCapabilities {
         // 进程按 agent 共享，没有会话级的环境
         env: false,
         rewind: false,
-        // ACP 没有系统提示的入口：不声明，规则注入不到
-        system_prompt: false,
+        // 通用 ACP 没有系统提示的入口；Antigravity 只在握手明确声明时支持
+        system_prompt: profile.supports_append(caps),
         oneshot: false,
     }
 }
@@ -100,7 +102,7 @@ fn base_info(ctx: &ProbeContext, id: &str, label: &str) -> AgentInfo {
     AgentInfo {
         id: id.to_string(),
         label: label.to_string(),
-        driver: DRIVER.to_string(),
+        driver: Profile::for_id(id).driver().to_string(),
         enabled: ctx.config.enabled,
         status: AgentStatus::Ready,
         version: None,
@@ -122,6 +124,9 @@ fn fail(info: &mut AgentInfo, status: AgentStatus, code: &str, message: String, 
 
 /// 没装时的提示：注册表里的安装方式，自己加的 agent 让用户检查命令。
 fn install_hint(id: &str) -> String {
+    if let Some(hint) = Profile::for_id(id).install_hint() {
+        return hint.to_string();
+    }
     match registry_entry(id) {
         Some(e) => e.install_hint.to_string(),
         None => format!("install the agent, or fix `agents.acp.{id}.command`"),
@@ -157,6 +162,8 @@ fn first_line(s: &str) -> String {
 
 /// 完整探测。`probe_all`：`--version` 把所有候选都跑一遍（`doctor` 用）。
 pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: bool, memo: &ProbeMemo) -> ProbeReport {
+    let profile = Profile::for_id(id);
+    let config_path = profile.config_path(id);
     let budget = Budget::new(ctx.deadline);
     let display = registry_entry(id).map(|e| e.label).unwrap_or(label).to_string();
     let mut report = ProbeReport {
@@ -174,7 +181,7 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
             AgentStatus::Disabled,
             "disabled",
             format!("{display} is disabled in the config"),
-            Some(format!("set agents.acp.{id}.enabled = true")),
+            Some(format!("set {config_path}.enabled = true")),
         );
         return report;
     }
@@ -187,12 +194,17 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
             AgentStatus::Error,
             "no_command",
             format!("no command is configured for the ACP agent {id}"),
-            Some(format!("anycon config set agents.acp.{id}.command \"<your-agent> acp\"")),
+            Some(format!("anycon config set {config_path}.command \"<your-agent> acp\"")),
         );
         return report;
     };
-    let source =
-        if ctx.config.command.as_deref().is_some_and(|c| !c.trim().is_empty()) { "config" } else { "registry" };
+    let source = if ctx.config.command.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+        "config"
+    } else if profile == Profile::Antigravity {
+        "built-in"
+    } else {
+        "registry"
+    };
     report.command = Some((command.clone(), source));
     let spec = match parse_command(&command) {
         Ok(s) => s,
@@ -202,7 +214,7 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
                 AgentStatus::Error,
                 "invalid_command",
                 format!("invalid command in config: {e}"),
-                Some(format!("fix agents.acp.{id}.command")),
+                Some(format!("fix {config_path}.command")),
             );
             return report;
         }
@@ -215,7 +227,7 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
                 AgentStatus::Error,
                 "invalid_command",
                 format!("invalid command in config: the path must be absolute (got {})", spec.program),
-                Some(format!("fix agents.acp.{id}.command")),
+                Some(format!("fix {config_path}.command")),
             );
             return report;
         }
@@ -313,7 +325,7 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
     }
 
     // 3. 完整探测：拉起 agent，`initialize` + `session/new`
-    let launch = LaunchSpec { program: path.clone(), args: spec.args.clone(), env: Arc::new(env.clone()) };
+    let launch = LaunchSpec { program: path.clone(), args: spec.args.clone(), env: Arc::new(env.clone()), profile };
     let handshake = budget.cap(HANDSHAKE_CAP);
     if handshake.is_zero() {
         fail(
@@ -331,9 +343,20 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
         request: budget.cap(SESSION_CAP),
         close: CLOSE_CAP,
         shutdown: ShutdownTimings { after_stdin_close: Duration::from_millis(300), grace: Duration::from_secs(2) },
+        ..Timings::default()
     };
     let conn = match super::conn::Connection::start(&launch, &display, launch.fingerprint(), &probe_timings).await {
         Ok(c) => c,
+        Err(AdapterError::NotAuthenticated(m)) if profile == Profile::Antigravity => {
+            fail(
+                &mut report.info,
+                AgentStatus::NotAuthenticated,
+                "not_authenticated",
+                m,
+                Some(ANTIGRAVITY_LOGIN.into()),
+            );
+            return report;
+        }
         Err(AdapterError::UnsupportedVersion(m)) => {
             fail(&mut report.info, AgentStatus::UnsupportedVersion, "protocol_version", m, None);
             return report;
@@ -381,7 +404,11 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
                 AgentStatus::NotAuthenticated,
                 "login_required",
                 auth_message(&display, &conn.init, &e),
-                Some(login_hint(&command, &conn.init)),
+                Some(if profile == Profile::Antigravity {
+                    ANTIGRAVITY_LOGIN.to_string()
+                } else {
+                    login_hint(&command, &conn.init)
+                }),
             );
             // 登录之前拿不到模型列表：沿用上一次的
             if let Some(prev) = &ctx.previous {
@@ -418,16 +445,28 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
         if !ai.version.trim().is_empty() {
             report.info.version = Some(ai.version.trim().to_string());
         }
-        if registry_entry(id).is_none() {
+        if profile == Profile::Generic && registry_entry(id).is_none() {
             if let Some(n) = ai.display() {
                 report.info.label = n.to_string();
             }
         }
     }
-    report.info.capabilities = capabilities(&caps);
+    report.info.capabilities = capabilities(&caps, profile);
     if report.info.status == AgentStatus::Ready {
         report.info.models = options::models(&state);
         report.info.modes = options::modes(&state);
+        if profile == Profile::Antigravity {
+            for mode in &mut report.info.modes {
+                if mode.id == "plan" {
+                    mode.risk = anycon_protocol::ModeRisk::Safe;
+                }
+                mode.unattended = mode.id == "auto";
+            }
+            report
+                .info
+                .modes
+                .retain(|m| m.id != "dangerously-skip-permissions" && m.id != "--dangerously-skip-permissions");
+        }
         report.info.options = options::options(&state);
         memo.set(&path_str, &version_line);
     }

@@ -26,12 +26,14 @@ Environment (all optional)
   FAKE_ACP_STATE           directory where sessions are kept between processes (needed for resume / load across restarts)
   FAKE_ACP_CAPS            comma list of: resume, load, close, image   (default: resume,close,image)
   FAKE_ACP_CONFIG          options (default) | legacy (only `modes`) | none | nomodel (config options without a model selector)
+  FAKE_ACP_ANTIGRAVITY    1: agy capabilities, modes, prompt supersession, usage, tools and an unsolicited wakeup
   FAKE_ACP_AUTH            required (session/new and prompts need login) | terminal (same, with a terminal login method)
   FAKE_ACP_INIT            fail (exit 1 with a message on stderr) | hang | v2 (answers protocolVersion 2) | noversion
   FAKE_ACP_VERSION_TEXT / FAKE_ACP_VERSION_EXIT   the --version output / exit code
   FAKE_ACP_RESUME_FAIL     notfound | other   session/resume and session/load fail
   FAKE_ACP_DELAY_MS        pause between streamed chunks
   FAKE_ACP_IGNORE_CANCEL   `hold` never ends on its own
+  FAKE_ACP_WAKE_GAP_MS     agy `agy-wake-steps`: silence between the two steps of the wakeup (default 0)
 """
 import json
 import os
@@ -62,6 +64,7 @@ signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
 log({"kind": "argv", "args": args, "cwd": os.getcwd(), "anycon_env": {k: env.get(k) for k in ("ANYCON_AGENT", "ANYCON_SESSION_ID")}})
 
 FLAGS = set(filter(None, env.get("FAKE_ACP_CAPS", "resume,close,image").split(",")))
+AGY = env.get("FAKE_ACP_ANTIGRAVITY") == "1"
 CONFIG = env.get("FAKE_ACP_CONFIG", "options")
 STATE = env.get("FAKE_ACP_STATE")
 DELAY = float(env.get("FAKE_ACP_DELAY_MS", "0")) / 1000.0
@@ -127,6 +130,15 @@ def model_options(s):
 def config_options(s):
     c = s["config"]
     opts = []
+    if AGY:
+        for ident, category, current, choices in (
+            ("model", "model", "fast", ["fast"]),
+            ("thought_level", "thought_level", "high", ["low", "medium", "high", "xhigh"]),
+            ("mode", "mode", c["mode"], ["default", "accept-edits", "auto", "plan"]),
+        ):
+            opts.append({"id": ident, "name": ident, "category": category, "type": "select", "currentValue": current,
+                         "options": [{"value": v, "name": v} for v in choices]})
+        return opts
     if CONFIG in ("options", "nomodel"):
         opts.append({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": c["mode"],
                      "options": [{"value": "ask", "name": "Ask", "description": "Ask before changes"},
@@ -149,7 +161,7 @@ def config_options(s):
 
 def session_state(s):
     out = {}
-    if CONFIG in ("options", "nomodel"):
+    if AGY or CONFIG in ("options", "nomodel"):
         out["configOptions"] = config_options(s)
     if CONFIG == "legacy":
         out["modes"] = {"currentModeId": s["config"]["mode"], "availableModes": [
@@ -161,7 +173,7 @@ def save(s):
     if STATE:
         os.makedirs(STATE, exist_ok=True)
         with open(os.path.join(STATE, s["id"] + ".json"), "w") as f:
-            json.dump({"id": s["id"], "cwd": s["cwd"], "config": s["config"], "history": s["history"]}, f)
+            json.dump({k: s[k] for k in ("id", "cwd", "config", "history", "append") if k in s}, f)
 
 
 def load_saved(sid):
@@ -172,14 +184,17 @@ def load_saved(sid):
         return None
     with open(p) as f:
         d = json.load(f)
-    return {"id": d["id"], "cwd": d["cwd"], "config": d["config"], "history": d["history"], "cancel": threading.Event()}
+    return {**d, "cancel": threading.Event()}
 
 
-def new_session(cwd):
+def new_session(cwd, append=None):
     counter[0] += 1
     sid = "fake-%d-%d" % (os.getpid(), counter[0])
     s = {"id": sid, "cwd": cwd, "config": {"mode": "ask", "model": "fast", "effort": "medium", "brave": False, "ctx": "200k"},
          "history": [], "cancel": threading.Event()}
+    if AGY:
+        s["config"]["mode"] = "default"
+        s["append"] = append
     sessions[sid] = s
     save(s)
     return s
@@ -329,6 +344,116 @@ def run_prompt(msg_id, params):
     return finish()
 
 
+# ---------------------------------------------------------------- agy profile
+
+AGY_USAGE = {"inputTokens": 11, "outputTokens": 7, "cachedReadTokens": 5, "cachedWriteTokens": 3,
+             "thoughtTokens": 2, "totalTokens": 26}
+
+
+def agy_tool(sid, name, kind, input, ident):
+    return {"toolCallId": ident, "title": name, "kind": kind, "rawInput": input}
+
+
+def agy_tool_update(sid, tool, status, initial=False, **extra):
+    update(sid, {"sessionUpdate": "tool_call" if initial else "tool_call_update", **tool, "status": status, **extra})
+
+
+def agy_permission(sid, s, tool, turn=None):
+    agy_tool_update(sid, tool, "pending", initial=True)
+    opts = [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]
+    ans = ask("session/request_permission", {"sessionId": sid, "options": opts,
+              "toolCall": {**tool, "status": "pending"}}).get("result", {}).get("outcome", {})
+    if turn is not None:
+        turn["waiting"] = False
+    agy_tool_update(sid, tool, "completed" if ans.get("optionId") == "allow" else "failed")
+    return ans.get("outcome") == "cancelled" or s["cancel"].is_set()
+
+
+def agy_chunk(sid, text):
+    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+
+
+def run_agy_prompt(sid, s, t):
+    text = t["text"]
+    out = None
+    cancelled = False
+    if text == "agy-hold":
+        agy_chunk(sid, "working")
+        t["go"].wait(20)
+        cancelled = s["cancel"].is_set()
+        out = t["text"]
+    elif text in ("agy-permission", "agy-permission-race"):
+        if text == "agy-permission-race":
+            agy_chunk(sid, "about to request permission")
+            t["go"].wait(20)
+        cancelled = agy_permission(sid, s, agy_tool(sid, "Shell", "execute", {"CommandLine": "echo yes"}, "perm"), t)
+        out = "after permission"
+    elif text == "agy-tools":
+        shell = agy_tool(sid, "Shell", "execute", {"CommandLine": "echo anycon-probe"}, "shell")
+        agy_tool_update(sid, shell, "in_progress", initial=True)
+        output = ("Created At: 2026-12-01T03:26:38-05:00\nCompleted At: 2026-12-01T03:26:39-05:00\n"
+                  "Command exited with code 0.\n\nCommand output:\nanycon-probe\r\n")
+        agy_tool_update(sid, shell, "completed", rawOutput={"output": output, "exit_code": 0},
+                        content=[{"type": "content", "content": {"type": "text", "text": output}}])
+        for path, old in (("existing.txt", {"oldText": "old"}), ("new.txt", {})):
+            edit = agy_tool(sid, "Write file", "edit", {"Path": path, "Overwrite": True, "Content": "hi"}, path)
+            agy_tool_update(sid, edit, "in_progress", initial=True)
+            agy_tool_update(sid, edit, "completed", content=[{"type": "diff", "path": path, "newText": "hi", **old}])
+    elif text == "agy-append":
+        out = s.get("append") or "no system prompt"
+    else:
+        out = text
+    if out and not cancelled:
+        agy_chunk(sid, out)
+        s["history"].append({"user": text, "agent": out})
+        save(s)
+    s.pop("agy_turn", None)
+    reply(t["id"], {"stopReason": "cancelled"} if cancelled else {"stopReason": "end_turn", "usage": AGY_USAGE})
+    if text == "agy-wake":
+        # 与 prompt 响应紧接着到达，故意不等 adapter 调度另一个任务。
+        tool = agy_tool(sid, "Wake tool", "execute", {"CommandLine": "echo wake"}, "wake")
+        if not agy_permission(sid, s, tool):
+            agy_chunk(sid, "woke up")
+            update(sid, {"sessionUpdate": "usage_update", "used": 123, "size": 1048576})
+    if text == "agy-wake-steps":
+        # 后台唤醒里模型走两步：第一步的工具完成后静默一段（模型在想下一步），再出用量和下一个工具。
+        # 2026-12-01 录的 agy 1.5.21 真实流量就是这个形状，那次静默 4.15 秒。
+        first = agy_tool(sid, "Step one", "execute", {"CommandLine": "echo one"}, "step1")
+        agy_tool_update(sid, first, "in_progress", initial=True)
+        agy_tool_update(sid, first, "completed")
+        time.sleep(int(env.get("FAKE_ACP_WAKE_GAP_MS", "0")) / 1000)
+        update(sid, {"sessionUpdate": "usage_update", "used": 456, "size": 1048576})
+        second = agy_tool(sid, "Step two", "execute", {"CommandLine": "echo two"}, "step2")
+        agy_tool_update(sid, second, "in_progress", initial=True)
+        agy_tool_update(sid, second, "completed")
+        agy_chunk(sid, "second step")
+
+
+def start_agy_prompt(mid, p):
+    sid = p.get("sessionId")
+    s = sessions.get(sid)
+    if not s:
+        return reply_err(mid, -32002, "Resource not found")
+    text = " ".join(b.get("text", "") for b in p["prompt"] if b.get("type") == "text")
+    t = s.get("agy_turn")
+    if t:
+        if t["waiting"]:
+            reply_err(mid, -32603, "the running prompt is waiting for a permission or question answer")
+            t["go"].set()
+            return
+        reply(t["id"], {"stopReason": "end_turn"})
+        t["id"] = mid
+        t["text"] = text
+        if text != "agy-steer-hold":
+            t["go"].set()
+        return
+    s["cancel"].clear()
+    t = {"id": mid, "text": text, "waiting": text.startswith("agy-permission"), "go": threading.Event()}
+    s["agy_turn"] = t
+    threading.Thread(target=run_agy_prompt, args=(sid, s, t), daemon=True).start()
+
+
 # ---------------------------------------------------------------- dispatch
 
 def handle(msg):
@@ -355,6 +480,8 @@ def handle(msg):
             res["agentCapabilities"]["sessionCapabilities"]["resume"] = {}
         if "close" in FLAGS:
             res["agentCapabilities"]["sessionCapabilities"]["close"] = {}
+        if AGY and not env.get("FAKE_ACP_NO_APPEND"):
+            res["agentCapabilities"]["_meta"] = {"antigravity": {"systemPrompt": {"append": True}}}
         if need_auth():
             res["authMethods"] = [{"id": "login", "name": "Log in with Fake", "description": "Opens a browser"}]
             if env.get("FAKE_ACP_AUTH") == "terminal":
@@ -363,7 +490,8 @@ def handle(msg):
     if method == "session/new":
         if need_auth():
             return reply_err(mid, -32000, "Authentication required")
-        s = new_session(p.get("cwd"))
+        append = p.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append")
+        s = new_session(p.get("cwd"), append)
         res = {"sessionId": s["id"]}
         res.update(session_state(s))
         return reply(mid, res)
@@ -382,17 +510,23 @@ def handle(msg):
                 update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": h["agent"]}})
         return reply(mid, session_state(saved))
     if method == "session/prompt":
+        if AGY:
+            return start_agy_prompt(mid, p)
         threading.Thread(target=run_prompt, args=(mid, p), daemon=True).start()
         return
     if method == "session/cancel":
         s = sessions.get(p.get("sessionId"))
         if s:
             s["cancel"].set()
+            if s.get("agy_turn"):
+                s["agy_turn"]["go"].set()
         return
     if method == "session/close":
         s = sessions.pop(p.get("sessionId"), None)
         if s:
             s["cancel"].set()
+            if s.get("agy_turn"):
+                s["agy_turn"]["go"].set()
         return reply(mid, {})
     if method == "session/set_mode":
         s = sessions.get(p.get("sessionId"))
@@ -410,7 +544,9 @@ def handle(msg):
         cid, val = p.get("configId"), p.get("value")
         c = s["config"]
         valid = {"mode": ["ask", "code", "plan"], "model": ["fast", "smart"], "effort": model_options(s), "ctx": ["200k", "1m"]}
-        if cid == "brave":
+        if AGY:
+            c[cid] = val
+        elif cid == "brave":
             if not isinstance(val, bool):
                 return reply_err(mid, -32602, "brave needs a boolean")
             c["brave"] = val

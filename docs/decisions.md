@@ -1126,6 +1126,8 @@ ADR-1 拆成两层来看：
 7. **设置只发变化的**：拉起时和 agent 当前的值比，会话中和上一次**请求**的值比，所以 agent 自己切了模式（批准计划之后）不会被 daemon 记着的旧值冲掉。
 8. **取消没有 SIGINT 兜底**：`session/cancel`（未答复的请求先按 `cancelled` 答复）；agent 不理就靠 daemon 的取消宽限让句柄脱离。进程是共用的，杀进程会连累别的会话。
 
+**补充（[ADR-69](#adr-69-antigravity-cli-走原生-acp-profile)）**：Antigravity CLI 是一等 agent，复用这一实现，不进通用注册表；它的 ACP profile 有经实测的系统提示、插话、用量和后台唤醒扩展，其余 ACP agent 按本 ADR。
+
 **原因**：ACP 本来就是一条连接多个会话，每会话一个进程要为每个会话付 agent 的启动成本（连 MCP server、拉模型目录），而 ACP agent 也没有会话级环境的需求（Codex 当初改成每会话一个进程，主要原因就是会话级 `env`，ADR-26 修订）；每个 agent 单独一项是因为它们的模型、模式、登录方式、安装方式各不相同，合成一项 `acp` 客户端就得内置 agent 知识（ADR-24）；热增减是因为用户加一个 agent 期望马上能用，重启 daemon 会打断正在跑的会话。
 
 **否掉**：每会话一个进程（见上）；自动 `npx` / `uvx`（在用户机器上下载并执行东西）；声明 `fs` / `terminal` 让 daemon 代理（见 4）；自动 `authenticate`（见 5）；把 `acp` 做成一个 agent、`session.create` 里再选「哪个 ACP agent」（客户端要认识 agent）；用旧的 `models` / `session/set_model`（不在 v1 schema 里）、读草案里的 `PromptResponse.usage`（语义没定：单 turn 还是累计）；没装的注册表 agent 也一直列出（见 3）。
@@ -1135,7 +1137,7 @@ ADR-1 拆成两层来看：
 - 共享进程：没有会话级 `env`（带了 → `invalid_settings`，用 `agents.acp.<name>.env`）；同一个 agent 的会话在预览的端口归属里共用一个进程组；一个会话把进程搞崩，同一个 agent 的所有会话一起中断（各自标 `error`，下一条消息续接）。
 - 思考等级不按模型区分（探测时只看得到默认模型的那一组），换模型后 agent 给出别的等级时，daemon 用探测时那组校验，agent 不接受的值在设置时才报错。
 - `max_tokens` / `max_turn_requests` 按规格映射成 `max_turns`，daemon 会把会话标成 `ended`（进程还活着，能继续发消息）。
-- 本机没有装任何 ACP agent，真实 agent 的冒烟测试（OpenCode，`ANYCON_REAL_AGENT_TESTS=1`）没有跑过；各家 `rawInput` 的形状、有没有 `session/close` 的差异靠宽松解析兜底。
+- Antigravity CLI 的实机结果见 ADR-69。通用 ACP 的 OpenCode 冒烟测试需装对应 CLI 并设 `ANYCON_REAL_AGENT_TESTS=1`；各家 `rawInput` 的形状和 `session/close` 的差异靠宽松解析兜底。
 
 ## ADR-48 Claude Code：文件工具不写项目外（可选，默认关）
 
@@ -2113,3 +2115,25 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 - `status` 里的 `audit_rows` 是一次 `COUNT(*)`，审计表很大时这一个请求会慢；页面 30 秒才刷新一次。
 - 版本分布来自客户端自报的字符串，不可信，只用来看升级进度。
 - 管理员账号被盗时多拿到的是聚合数字和「设备 id → 账号」的对应（跳转接口）；账号的元数据和审计他本来就看得到。
+
+---
+
+## ADR-69 Antigravity CLI 走原生 ACP profile
+
+**背景**：Gemini CLI 的个人用户于 2026-06-18 迁到 Antigravity CLI（`agy`）。它能作为通用 ACP agent 接入，但 `agy acp` 的扩展需要 adapter 解释，不能由客户端按 agent 名字判断（ADR-24）。以下线路行为实测于 2026-12-01，agy 1.5.21、Antigravity Starter Quota。
+
+**决定**：
+
+1. **一等 agent**：id `antigravity`、label `Antigravity CLI`、driver `antigravity-acp`、配置 `[agents.antigravity]`、默认 `agy acp`；没装仍列在 `agent.list` / `doctor`，名字在通用 ACP 注册表里保留。复用 ADR-47 的连接、权限、选项、续接和共享进程；专属行为只在 Antigravity profile 开启。`-32000` 是未登录；不调 `authenticate`，引导 `agy`、`agy acp --login` 或 API key 的 `GEMINI_API_KEY`。
+2. **系统提示**：仅当 `initialize.agentCapabilities._meta.antigravity.systemPrompt.append` 是 `true` 时声明 `system_prompt`。规则和调用方的追加文字一起放进 `session/new.params._meta.antigravity.systemPrompt.append`；没有 `antigravity` 命名空间的写法不生效。原始文字随会话落盘；无 `_meta` 的新进程续接仍然服从它。续接时给一个不相关的追加，模型同时答出了新、旧两个指令里的值，证明它不是替换；所以 `resume` / `load` 不重发，只有原会话不存在、回退 `session/new` 时发。已有会话不接受修改或清除这段文字，避免设置看起来改了，agent 仍执行旧指令。
+3. **工具和用量**：通用 ACP 的命令、路径、搜索等键不区分大小写，识别 `CommandLine` / `command_line`。Antigravity 只在 shell 结果完全匹配已知时间戳、退出码和输出边界时剥包装；其它形状原样保留。覆盖已有文件的完成 diff 带 `oldText`，据此记修改而非创建。Antigravity 的 `PromptResponse.usage` 是本 turn 合计（含多次模型调用），四个输入 / 输出 / 缓存计数字段直接映射；`outputTokens` 已含思考，不能再加 `thoughtTokens`，协议不另存 `thoughtTokens` / `totalTokens`。通用 ACP 仍不读这份草案字段；`usage_update` 的窗口占用照旧，套餐标识没有占用百分比，不生成账号用量窗口。
+4. **插话**：新的 `session/prompt` 顶掉正在运行的请求，旧请求立即答 `end_turn`、无用量；更新和最终的 stop reason / usage 归最新请求，不因旧响应关闭 anycon turn。取消先答所有待答请求，再发一次 `session/cancel`。agy 在权限或提问待答时拒绝插话并保留原请求：已知待答就让 daemon 将消息排到下一轮；线上的竞态拒绝不结束当前 turn，提示用户回答后重发。没有可靠的已读回执，不发 `InterjectionRead`。
+5. **后台唤醒**：`run_command` 的 daemon 命令带 `NotificationTimeoutSeconds` 时，原 prompt 响应之后观察到了工具更新、文本和 `usage_update`，没有第二个 prompt 响应或其他可靠结束标志。没有 turn 时收到实际输出、计划、工具或待答请求，adapter 发 `TurnStarted` 并转发；没有 prompt 在跑、没有未完工具和未答请求，且静默 30 秒时收尾。窗口取 30 秒，因为模型两步之间的静默常常超过几秒：实测一次只有约 1 万 token 上下文的唤醒里，工具完成后过了 4.15 秒模型才开始下一步，上下文越大间隔越长。窗口太短会把一次唤醒拆成多个 turn，每个都推一次「turn 完成」，派发的会话还会在清单项的「经过」里留下几段不完整的报告。代价是后台活动结束后，会话多显示「运行中」最多 30 秒；两段活动之间静默超过 30 秒时仍会分成两个 turn。`session/load` 重放仍吞掉；没有可靠的后台任务计数，不发 `Background`，休眠期间仍可能被 `idle_timeout` 收掉。没有 prompt 响应的 turn 不估算 token 数。
+6. **模式**：来自 `configOptions`，`plan` 标 safe，`default` / `accept-edits` / `auto` 标 normal；只有 `auto` 标 unattended（并不保证不问人）。`--dangerously-skip-permissions` 是启动参数，不作模式暴露。
+
+**否掉**：
+
+- **无头 stream-json**（`agy -p --input-format stream-json --output-format stream-json`）：需审批的工具被软拒绝，不能把审批交给外部程序，也不能中断或改模型。同 ADR-26 否掉 `codex exec`。
+- **`no_push` 及按启动指纹分池**：`agy acp --settings '<json>'` 报未定义参数；把顶层 `--settings` 放在 `acp` 前虽能启动，但设了 `permissions.deny = ["command(git push)"]` 后，`default` 模式仍发出 `git push` 审批请求（在临时非仓库目录里拒绝，没有执行）。第一种启动方式不可用，第二种连 `default` 都不能保证直接拒绝，所以不再花额度测其余模式和跨会话隔离。不能用提示词或 adapter 在审批时过滤来代替 CLI 拒绝规则（自动批准的动作可能不发审批）；不改写用户的 `settings.json`。派发仍需明确 `no_push: false`（§ 22.5）。
+
+**代价 / 限制**：没有 ACP `rewind`（仅 TUI 提供）；共享进程没有会话级 `env`；协议没有斜杠命令列表事件，不转发 `available_commands_update`，但命令仍可作为文字发送（例如 `/schedule`）。免费档实测没有费用，adapter 不估算。详见 [Antigravity adapter 映射表](../crates/adapters/src/antigravity/README.md)。

@@ -1396,6 +1396,7 @@
     "placeholderScratch": "Describe a task to start a temporary session…",
     "send": "Send",
     "queue": "Queue for next turn",
+    "interject": "Send into current turn",
     "stop": "Stop",
     "stopConfirm": "Press Esc again to stop",
     "options": "Session options",

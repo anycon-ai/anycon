@@ -38,14 +38,19 @@ pub fn category(kind: &str) -> ToolCategory {
     }
 }
 
+/// 精确键名优先，兼容 agent 的不同大小写（例如 `Path` 和 `CommandLine`）。
+pub(crate) fn field<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.get(key).or_else(|| v.as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v))
+}
+
 fn str_field<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str)).map(str::trim).filter(|s| !s.is_empty())
+    keys.iter().find_map(|k| field(v, k).and_then(Value::as_str)).map(str::trim).filter(|s| !s.is_empty())
 }
 
 /// `execute` 的命令：字符串，或者 `["bash", "-lc", "…"]` 这样的数组（拼成一行）。
 fn command_of(raw: &Value) -> Option<String> {
-    for key in ["command", "cmd", "script"] {
-        match raw.get(key) {
+    for key in ["command", "cmd", "script", "commandLine", "command_line"] {
+        match field(raw, key) {
             Some(Value::String(s)) if !s.trim().is_empty() => return Some(s.trim().to_string()),
             Some(Value::Array(a)) => {
                 let parts: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
@@ -294,6 +299,38 @@ pub fn output_value(text: &str, raw_output: &Value, diffs: &[DiffBlock]) -> Valu
     }
 }
 
+/// 只剥掉已知的 agy 命令包装；其他输出（包括错误/后台命令状态）保留原样。
+pub(crate) fn antigravity_command_output<'a>(text: &str, raw_output: &'a Value) -> Option<&'a str> {
+    fn timestamp(s: &str) -> bool {
+        let Some((date, time)) = s.split_once('T') else { return false };
+        let clock = time
+            .split_once(['+', '-'])
+            .and_then(|(clock, zone)| digits_at(zone, b"00:00").then_some(clock))
+            .or_else(|| time.strip_suffix('Z'));
+        digits_at(date, b"0000-00-00")
+            && clock.is_some_and(|clock| {
+                let (hhmmss, fraction) = clock.split_once('.').map_or((clock, None), |(h, f)| (h, Some(f)));
+                digits_at(hhmmss, b"00:00:00")
+                    && fraction.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+            })
+    }
+    fn digits_at(s: &str, shape: &[u8]) -> bool {
+        s.len() == shape.len()
+            && s.bytes().zip(shape).all(|(b, &pat)| if pat == b'0' { b.is_ascii_digit() } else { b == pat })
+    }
+    let raw = raw_output.get("output")?.as_str()?;
+    if !text.is_empty() && text != raw {
+        return None;
+    }
+    let (created, rest) = raw.strip_prefix("Created At: ")?.split_once('\n')?;
+    let (completed, rest) = rest.strip_prefix("Completed At: ")?.split_once('\n')?;
+    if !timestamp(created) || !timestamp(completed) {
+        return None;
+    }
+    let code = exit_code_of(raw_output)?;
+    rest.strip_prefix(&format!("Command exited with code {code}.\n\nCommand output:\n"))
+}
+
 /// 命令的退出码：`rawOutput` 里常见的几种写法。
 fn exit_code_of(raw_output: &Value) -> Option<i32> {
     ["exit_code", "exitCode", "exit", "code", "status"]
@@ -317,6 +354,28 @@ pub fn result_detail(kind: &str, raw_output: &Value, unified_diff: Option<String
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn command_wrapper_is_stripped_only_when_the_entire_shape_matches() {
+        let wrapped = "Created At: 2026-12-01T03:26:38.2Z\nCompleted At: 2026-12-01T03:26:39-05:00\nCommand exited with code 2.\n\nCommand output:\nactual output\r\n";
+        let raw = json!({"output": wrapped, "exit_code": 2});
+        assert_eq!(antigravity_command_output(wrapped, &raw), Some("actual output\r\n"));
+        assert_eq!(antigravity_command_output("different", &raw), None);
+        assert_eq!(antigravity_command_output("", &json!({"output": wrapped, "exit_code": 0})), None);
+        let malformed = wrapped.replace("2026-12-01T03:26:38.2Z", "yesterday");
+        assert_eq!(antigravity_command_output("", &json!({"output": malformed, "exit_code": 2})), None);
+    }
+
+    #[test]
+    fn raw_input_keys_are_case_insensitive() {
+        let call = |kind, input| call_detail(kind, &input, &[], &[], "/workspace").unwrap();
+        let cmd = call("execute", json!({"CommandLine": "echo ok", "WorkingDirectory":"/other"}));
+        assert_eq!(cmd.command.as_deref(), Some("echo ok"));
+        assert_eq!(cmd.cwd.as_deref(), Some("/other"));
+        assert_eq!(call("execute", json!({"command_line":"pwd"})).command.as_deref(), Some("pwd"));
+        assert_eq!(call("read", json!({"Path":"file"})).path.as_deref(), Some("file"));
+        assert_eq!(call("search", json!({"Query":"needle"})).query.as_deref(), Some("needle"));
+    }
 
     #[test]
     fn kinds_map_to_categories() {

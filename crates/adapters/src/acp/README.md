@@ -24,6 +24,8 @@ OpenCode、Gemini CLI、Goose、Kimi Code、Qwen Code、Cursor、GitHub Copilot�
 | `diff.rs` | `diff` 内容块（整个文件前 / 后的文本）→ unified diff（Myers，带上限） |
 | `permissions.rs` | `session/request_permission` / `elicitation/create` ↔ `PendingPermission` / `PermissionDecision` |
 
+Antigravity CLI 是使用同一 ACP 实现的一等 agent（`[agents.antigravity]`）；它的扩展行为和实机结果见 [Antigravity README](../antigravity/README.md)、ADR-69。下面没有注明时说的是通用 ACP agent。
+
 ## 命令与进程
 
 命令 = `config.agents.acp.<名字>.command`（可以是绝对路径，或带参数的字符串），没有就用注册表里的：
@@ -46,7 +48,7 @@ Claude Code 和 Codex 也有 ACP 封装（`claude-agent-acp`、`codex-acp`），
 找得到才算安装，**不跑 `npx` / `uvx`**（那会在用户机器上下载并执行东西）。写绝对路径的直接用，必须是绝对路径（相对路径会按子进程的 cwd，也就是项目目录解析）。
 `<程序> --version` 尽力而为：ACP agent 不一定认它，能起来就算装了；输出里解析得出 semver 才给版本，完整探测里 `initialize` 返回的 `agentInfo.version` 优先。
 
-**自己加的 agent** 必须写 `command`（没有默认命令），名字只能是小写字母 / 数字 / `-` / `_`、最多 32 个字符，不能是保留字（`claude-code`、`codex`、`mock`、`acp`、`env`、…）；
+**自己加的 agent** 必须写 `command`（没有默认命令），名字只能是小写字母 / 数字 / `-` / `_`、最多 32 个字符，不能是保留字（`claude-code`、`codex`、`antigravity`、`mock`、`acp`、`env`、…）；
 写成 `[agents.<名字>]` 而不是 `[agents.acp.<名字>]` 会在加载配置时报错。自己加的 agent 的名字取自它 `initialize` 返回的 `agentInfo`（`title`，没有就是 `name`），没有就用 id；注册表里的用注册表的名字。
 
 **拉起**：cwd 是一个中性目录（系统临时目录）——会话的目录在 `session/new` 里给，规格要求 agent 按它而不是进程 cwd；环境 = `SpawnRequest.env` **原样**（daemon 环境 + `agents.env` +
@@ -205,7 +207,7 @@ agent 随时可以用 `config_option_update` / `current_mode_update` 改它。�
 - **预览的端口归属**按进程组，同一个 agent 的所有会话共用一个组（见上）。
 - 脱离但没关掉的会话（agent 没有 `session/close`）占着 agent 的内存，直到进程退出。
 - 事件的内部队列无界（不阻塞约定的代价，同 Codex）。
-- 没有实机验证：真实 agent 只有 OpenCode 的冒烟测试（见下），本机没有装任何 ACP agent，所以那条测试没有跑过；其余 agent 的命令来自注册表，行为差异（比如各家 `rawInput` 的形状、有没有 `session/close`）靠宽松解析兜底。
+- 通用 ACP agent 的差异（比如 `rawInput` 的形状、有没有 `session/close`）靠宽松解析兜底；Antigravity CLI 的实测见 ADR-69。
 
 ## 测试
 

@@ -190,9 +190,9 @@ retention_days = 7                     # 只在 daemon 启动时清理一次，�
 
 ```
 AgentInfo {
-  id:        "claude-code" | "codex" | "opencode" | "pi" | …   // adapter id；ACP agent 用自己的名字
+  id:        "claude-code" | "codex" | "antigravity" | "opencode" | "pi" | …   // adapter id；ACP agent 用自己的名字
   label:     "Claude Code"
-  driver:    "claude-stream-json" | "codex-app-server" | "acp" | "sdk"
+  driver:    "claude-stream-json" | "codex-app-server" | "antigravity-acp" | "acp" | "sdk"
   enabled:   bool                      // config 里关掉的 agent 仍然列出，status = disabled
   status:    "ready" | "loading" | "disabled" | "not_installed" | "not_authenticated"
            | "unsupported_version" | "error"       // loading：首次探测还没跑完，UI 先画骨架
@@ -227,7 +227,7 @@ AgentInfo {
     usage:             bool            // turn_done 带不带 usage
     structured_output: bool
     env:               bool            // 支持每会话 env
-    system_prompt:     bool            // `system_prompt_append` 真的会交给 agent（§ 6.3）；Claude Code、Codex、mock 为 true，ACP 为 false，旧 daemon 没有这个字段（按 false）。决策档案的规则靠它注入（§ 23.5）
+    system_prompt:     bool            // `system_prompt_append` 真的会交给 agent（§ 6.3）；Claude Code、Codex、mock 为 true，Antigravity 按探测声明，通用 ACP 为 false，旧 daemon 没有这个字段（按 false）。决策档案的规则靠它注入（§ 23.5）
     oneshot:           bool            // 能做一次性调用（不开会话；Claude Code 无工具，Codex 仍有只读工具，§ 25.1 的 agent 判断后端）；Claude Code、Codex（装的版本支持那些参数时）、mock 为 true，ACP 为 false，旧 daemon 没有这个字段（按 false）
   }
   probed_at: timestamp
@@ -277,6 +277,8 @@ AgentInfo {
 
 ACP 的 `initialize` 里声明的 client 能力：**不声明 `fs` 和 `terminal`**（agent 用它自己的工具读写文件、跑命令，权限走 `session/request_permission`；声明了就等于让 daemon 代 agent 读写文件、跑命令，违背 § 1）；声明 `elicitation`（form / url，§ 9.1）和 `session.configOptions.boolean`（否则 agent 不给布尔选项）；不声明终端登录（`auth.terminal`）、`session.notices`、`session.compaction`（ACP 不产生 notice / activity 事件，§ 8.3）。
 
+Antigravity CLI（[ADR-69](../decisions.md#adr-69-antigravity-cli-走原生-acp-profile)）复用 ACP 探测，id 为 `antigravity`、driver 为 `antigravity-acp`，默认 `agy acp`，配置在 `[agents.antigravity]`，不是通用注册表项。没有安装仍列为 `not_installed`（安装提示：macOS / Linux `curl -fsSL https://antigravity.google/cli/install.sh | bash`，Windows `irm https://antigravity.google/cli/install.ps1 | iex`）。`-32000` 报 `not_authenticated`，提示运行一次 `agy` 或 `agy acp --login`；API key 登录使用 `GEMINI_API_KEY`。探测不发 `session/prompt`，不会消耗模型额度。
+
 ACP agent 的 cheap 探测（`probe_interval`）只看命令的路径和 `--version` 的输出有没有变，都没变且上一次是 `ready` 就沿用上一次的结果，不拉起 agent；变了、或者上一次不是 `ready`（登录状态 cheap 探测看不出来）就做完整探测。
 
 各 CLI 变化快，adapter 里这些探测逻辑要和 CLI 版本一起维护；回放测试用录制的真实输出。Codex app-server 官方标注 experimental，CI 里用 `codex app-server generate-json-schema` 生成对应版本的 schema 做编译期校验。
@@ -299,7 +301,7 @@ daemon 内置一张来自 [ACP 官方注册表](https://github.com/agentclientpr
 探测规则：命令的第一个词在 daemon 环境的 `PATH`（再加 § 5.3 第 1 步的已知安装目录）里能找到才算安装；**不自动跑 `npx` / `uvx`** 形式的分发（那会在用户机器上下载并执行东西）。用户在 `config.agents.acp.<name>.command` 里写的任意命令照单全收（绝对路径，或带参数的字符串；缺省用注册表里的）。Claude Code 和 Codex 也有 ACP 封装（`claude-agent-acp`、`codex-acp`），anycon 不用它们，原生 adapter 的控制面更完整。
 
 - **注册表里的 agent**：不写配置段也参与探测。没装、用户也没动过它的配置段时不出现在 `agent.list` 和 `anycon doctor` 里（§ 5.6）；装了就自动出现。
-- **自己加的 agent**：`[agents.acp.<name>]`，**必须写 `command`**（没有默认命令）；名字是小写字母 / 数字 / `-` / `_`、至多 32 个字符，不能是保留字（`claude-code`、`codex`、`mock`、`acp`、`env`…）；配置里写成 `[agents.<name>]` 会在加载时报错并指路（不会悄悄不生效）。自己加的 agent 的显示名取自它 `initialize` 返回的 `agentInfo`（`title`，没有就是 `name`），没有就用 id。
+- **自己加的 agent**：`[agents.acp.<name>]`，**必须写 `command`**（没有默认命令）；名字是小写字母 / 数字 / `-` / `_`、至多 32 个字符，不能是保留字（`claude-code`、`codex`、`antigravity`、`mock`、`acp`、`env`…）；配置里写成 `[agents.<name>]` 会在加载时报错并指路（不会悄悄不生效）。自己加的 agent 的显示名取自它 `initialize` 返回的 `agentInfo`（`title`，没有就是 `name`），没有就用 id。
 - **增减不用重启**：配置里出现 / 去掉一段 `[agents.acp.<name>]`，daemon 的 adapter 集合跟着变（热加载，§ 3），新的立即探测。
 - 每个 agent 的行为（进程模型、选项、权限、限制）见 [`crates/adapters/src/acp/README.md`](../../crates/adapters/src/acp/README.md)。
 
@@ -369,7 +371,7 @@ ConfigOption {
 
 ### 6.3 各 agent 的映射
 
-`ModeInfo.unattended`：Claude Code 的 `auto`、Codex 的 `auto_review` 为 `true`，其余模式和所有 ACP 模式为 `false`。mock 的 `ask` 为 `true`，供测试选择无人值守模式；标记不改变权限请求行为。旧 adapter 没给这个字段时按 `false` 读。
+`ModeInfo.unattended`：Claude Code 和 Antigravity 的 `auto`、Codex 的 `auto_review` 为 `true`，其余模式和所有通用 ACP 模式为 `false`。mock 的 `ask` 为 `true`，供测试选择无人值守模式；标记不改变权限请求行为。旧 adapter 没给这个字段时按 `false` 读。
 
 | 设置 | Claude Code（`claude -p`） | Codex（app-server） | ACP |
 |---|---|---|---|
@@ -382,7 +384,9 @@ ConfigOption {
 | 附件（只给原生收的；其它附件 daemon 落到工作目录，§ 7.10，ADR-44） | stdin 消息 `content` 数组里的 `image` block（`source: { type: "base64", media_type, data }`，adapter 读 daemon 的文件；图在前、文字在后） | `turn/start.input` / `turn/steer.input` 的 `{ type: "localImage", path }`（daemon 的文件，扩展名与 mime 一致） | `session/prompt` 的 image ContentBlock（`{ type: "image", data: base64, mimeType }`，图在前、文字在后；`promptCapabilities.image` 为 true 才行，`capabilities.attachments` 据此声明） |
 | 结构化输出 | `--json-schema` | `turn/start { outputSchema }` 存在，但 v0.1 的 `SessionSettings` 没有东西喂它，`capabilities.structured_output = false` | 不支持 |
 
-`system_prompt_append` 会不会真的交给 agent，由 `AgentInfo.capabilities.system_prompt` 声明（Claude Code、Codex、mock 为 true，ACP 为 false）；决策档案的规则靠它注入（§ 23.5）。
+`system_prompt_append` 会不会真的交给 agent，由 `AgentInfo.capabilities.system_prompt` 声明（Claude Code、Codex、mock 为 true，Antigravity 按探测声明（下一段），通用 ACP 为 false）；决策档案的规则靠它注入（§ 23.5）。
+
+Antigravity 的模型、思考等级、模式都来自 `configOptions`；`plan` 为 safe，`default`、`accept-edits`、`auto` 为 normal。进程环境用 `agents.antigravity.env`，没有会话级 `env`。`initialize.agentCapabilities._meta.antigravity.systemPrompt.append` 为 `true` 才支持 `system_prompt_append`：只在 `session/new.params._meta.antigravity.systemPrompt.append` 发送，保存后的会话不接受更改，`resume` / `load` 不重发。
 
 ACP 的设置（模型 / 思考 / 模式 / 其余选项）全部**随时生效**（`applied_now`，不需要重启进程）：拉起时把完整设置和 agent 当前的值比、不一样的才发请求；会话中 `set_settings` 只发和**上一次请求的值**不一样的，所以 agent 自己切了模式（比如批准计划之后）不会被 daemon 记着的旧值冲掉。应用不上的：拉起时不让会话失败，发一条可恢复的 `error { agent_setting_failed }`，会话照常用 agent 当前的值；`set_settings` 返回 `invalid_settings`。
 
@@ -435,6 +439,8 @@ create ──► starting ──► running ──► idle ◄──────
   - 删除、归档、`session.restart`、目录被换掉、取消宽限超时这些本来就要收进程的操作照旧收，后台任务随之结束。
   - 后台任务没有上限：一直不结束的（比如让 agent 在后台起的 dev server）会让进程一直保活，直到上面这些操作收掉它
 
+- Antigravity 也按共享 ACP 进程回收；它没有可靠的后台任务数，adapter 不报 `Background`。一个已结束 turn 留下的任务如果尚未唤醒 agent，仍可能被 `idle_timeout` 关掉；唤醒活动已经开始时作为 turn 处理（§ 7.5）。
+
 ### 7.4 Resume
 
 每个会话记录 `agent_session_id`（Claude Code 的 `session_id`、Codex 的 thread id、ACP 的 session id）和启动参数。resume 时**重新传**所有启动参数（Claude Code 的 `--add-dir`、`--mcp-config`、`--settings` 不会随 resume 恢复）。同一 agent 会话不允许两个进程同时 resume：旧进程还在收尾时，新的 `send` 先等它退完。resume 前还要按当前配置重新判断危险模式（§ 6.1）。
@@ -471,11 +477,13 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - 已经发出取消（turn 还没收尾）时到达的消息不插话，直接入队；有一条插话还没有结果时，后来的消息也只入队、不开新 turn（保证 agent 看到的顺序和用户发的一致）
 - 插话失败**不是** turn 失败：adapter 返回 `TurnEnded`（turn 刚结束、`turn_done` 还没被 daemon 读到）或任何其它错误时，daemon 把这条消息放回队列，按正常流程作为下一个 turn 发出，不 retire 进程、不让当前 turn 失败。adapter 收到 `interject = true` 时绝不自己开新 turn
 
+- Antigravity 插话发 `session/prompt`，先前的响应不会结束 turn，以最新请求的响应为准。已知有待答审批或提问时插话排到下一轮；如果请求已发出才收到 agy 的拒绝，保留原 turn 并提示重发。没有可靠的已读信号。没有 turn 时的 agent 输出、计划、工具调用或权限请求会开一个没有用户消息的 turn；没有 prompt 在跑、无待答请求、无未完工具且静默 30 秒才收尾：模型两步之间常常静默好几秒，窗口短了会把一次唤醒拆成多个 turn（多次 `turn_finished` 推送、派发会话的「经过」里多段不完整的报告）；代价是活动结束后会话多显示「运行中」最多 30 秒，静默超过 30 秒的两段活动仍是两轮（ADR-69）。`session/load` 重放不会开 turn。
+
 ### 7.6 取消
 
 `session.cancel`：没有 turn 在跑时，清空等待发送的消息（目录变了期间留在队列里的，§ 7.5），状态不变，不发事件；有 turn 时 → adapter 的中断（Claude Code：控制消息 `interrupt`，失败则 SIGINT；Codex：先把未答复的审批回 `cancel`，再 `turn/interrupt { threadId, turnId }`，3 秒没收尾补 SIGINT；ACP：先把未答复的权限请求 / elicitation 按 `cancelled` 答复（ACP 要求），再发 `session/cancel` 通知，agent 以 `stopReason: cancelled` 结束 prompt；**没有 SIGINT 兜底**，因为进程是该 agent 所有会话共用的，agent 迟迟不收尾由 daemon 的取消宽限处理——它让这个会话的句柄 `shutdown`，进程和别的会话不受影响）。agent 收尾后发 `turn_done { reason: cancelled }`，状态 `idle`。取消不杀进程。
 
-`capabilities.interject`（turn 进行中插话）：Codex 有 `turn/steer`，为 true；Claude Code 的 stream-json 在 turn 中收到的用户消息会排队到下一 turn，为 false；ACP v1 为 false。
+`capabilities.interject`（turn 进行中插话）：Codex 有 `turn/steer`，为 true；Claude Code 的 stream-json 在 turn 中收到的用户消息会排队到下一 turn，为 false；通用 ACP 为 false，Antigravity profile 为 true（ADR-69）。
 
 ### 7.7 标题
 
@@ -616,7 +624,7 @@ daemon 在**写库和发送之前**限制单个事件的体积，存储和发送
 
 - **Claude Code**：`stream_event` 里 `content_block_delta.thinking_delta` → `thinking_delta`、`text_delta` → `text_delta`；`assistant` 消息里的 `tool_use` 块 → `tool_call`（消息的 `parent_tool_use_id` → `parent_id`；子 agent 的文本 / 思考不进主流）；转到后台的调用（子 agent 的 `tool_use_result.status = async_launched`、Bash 的 `tool_use_result.backgroundTaskId`，或者 `system/task_started { is_backgrounded: true }` 报过的调用）结果带 `detail.background`，`system/task_notification`（`completed` / `failed` / `stopped` / `killed`）给同一个调用补最终结果，`output` 是通知里的 `summary`，后台命令从 `summary` 末尾的 `(exit code N)` 取 `detail.exit_code`；`failed` 和退出码非 0 算 `is_error`，被停掉的不算；子 agent 用掉的 token 进 `detail.total_tokens`（前台取 `tool_use_result.totalTokens`，后台取通知里的 `usage.total_tokens`）；`user` 消息里的 `tool_result` → `tool_result`；TodoWrite 的输入 → `plan`；`result` → `turn_done`（`total_cost_usd`、`usage`、`duration_ms`、`num_turns` 进 `usage`；`result.modelUsage.<主模型>.contextWindow` → `usage.context_window`，本 turn 最近一条顶层 assistant 消息的 `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` → `usage.context_tokens`，子 agent 的消息不算）；`system/init` 的 `session_id` 存为 `agent_session_id`；`system/task_started` / `task_progress` / `task_updated` / `task_notification` 按 `task_id` 合并成后台任务的整条快照 → `task`（workflow 的 `workflow_progress` 是全量数组，没带它的帧沿用上一份；前台任务和 `skip_transcript` / `ambient` 的杂务不发；终态之后的帧忽略；`task_type` `local_workflow` / `local_agent` / `local_bash` → `workflow` / `subagent` / `shell`，其余 `other`）；`system/api_retry`、`system/status`、`system/compact_boundary`、`rate_limit_event`、`system/notification` / `informational` / `permission_denied` / `hook_response`、模型回退一族 → `activity` / `notice`（§ 8.3）；`/context`、`/cost` 等本地斜杠命令的输出 → `notice { code: command_output }`，不当作模型的文本（`-p` 下它是一条模型为 `<synthetic>`、带 `local_command_source` 的 `assistant` 消息，另有 `system/local_command_output`，两种都认）；`control_request { subtype: elicitation }`（MCP server 向用户要输入）→ 权限请求（§ 9.1）
 - **Codex**：`item/agentMessage/delta` → `text_delta`；`item/reasoning/summaryTextDelta` 和 `textDelta` → `thinking_delta`；`item/started` → `tool_call`，`item/commandExecution/outputDelta` → `tool_output_delta`，`item/completed` → `tool_result`（`status: declined` 视为 `is_error`）；`turn/plan/updated` → `plan`；`turn/completed` → `turn_done`（`status: interrupted` → `cancelled`），usage 来自 `thread/tokenUsage/updated`：一个 turn 的用量 = 每次更新的 `last` 之和（`total` 是线程累计），`input_tokens` 扣除缓存命中（和 Claude Code 口径一致），没有费用；`context_window` 取 `modelContextWindow`，`context_tokens` 取最近一次 `last` 的 `inputTokens`（已含缓存命中；压缩后那条更新的 `inputTokens` 是 0，取 `totalTokens`）；只认当前 turn 的更新（resume 后 app-server 会重放上一个 turn 的用量）；`thread/started.thread.id` 存为 `agent_session_id`。**子 agent 的通知走同一条连接、带各自的 `threadId`**（0.164.0 实测）：主 thread 之外的通知绝不碰主 turn（子 agent 的 `turn/completed` 不结束主 turn，用量、计划、错误、文本和思考都不进主流），它们里面的工具调用带 `parent_id`（启动它的那次调用），子 agent 的状态以 `task`（`kind = subagent`）发出（§ 8.3）；启动子 agent 是 `subAgentActivity { kind: started }`（发 `category = subagent` 的 `tool_call` / `tool_result`），不是 `collabAgentToolCall`；`collabAgentToolCall` 的结果是每个子 agent 一段「名字: 状态」加它的消息，不是 `agentsStates` 的原始 JSON，只有 `spawnAgent` 是 `subagent`，`wait` 等是 `other`。`warning` / `guardianWarning` / `configWarning` / `deprecationNotice` / `mcpServer/startupStatus/updated`（失败）/ `model/rerouted` / `item/autoApprovalReview/completed`（拒绝）/ `hook/completed`（失败）→ `notice`，`contextCompaction` item → `activity` + `notice`（§ 8.3）；`mcpServer/elicitation/request` → 权限请求（§ 9.1）。被打断 / 失败的 turn 不会为进行中的 item 发 `item/completed`，adapter 在 `turn/completed` 时补 `text_done` / `thinking_done` 和 `is_error` 的 `tool_result`。工具调用的 `name` 是 item 类型（`commandExecution`、`fileChange`、`mcp__<server>__<tool>`…），客户端按 `category` / `detail` 渲染，不按名字。Codex 特有的 `error.code`：`agent_reconnecting`（`willRetry`，可恢复，每 turn 最多 5 条，turn 不收尾）、`agent_context_reset`（可恢复的提示：续接时原 thread 已经不在——`no rollout found` / `thread not found`——adapter 开了新 thread，之前的上下文 agent 看不到了）、`unsupported_request`（可恢复：动态工具等不支持的服务端请求，已按拒绝答复）、`elicitation_rejected`（可恢复：交不给用户的 MCP elicitation——不认识的模式、读不懂的 schema、链接不是 http / https——已按 decline 答复）、`elicitation_invalid_answer`（可恢复：用户提交的 MCP 表单答案和 schema 对不上，已按 decline 答复）、`context_window_exceeded`、`sandbox_error`、`policy_violation`、`model_not_found`（可恢复：提供方说模型不存在，0.165.0 起不再重试；换个模型），限额类按用户该做的事拆成 `usage_limit` / `rate_limited` / `overloaded` / `budget_exceeded`（§ 8.3），其余 `agent_error`。`thread/resume` / `turn/start` 报 `ModelProviderError`（`data.type = modelProviderNotConfigured` 等：对话记着自己的模型提供方，而配置里已经没有它的定义；0.166 / 0.167 上光换默认提供方也会报 `modelProviderMismatch`，0.168.0 起已有的对话接着用原来的提供方）时不退回新 thread，adapter 返回 `AdapterError::AgentConfig`，daemon 以 `error { agent_config, recoverable: true }`（message 是 Codex 的原话）结束这个 turn，恢复 Codex 的配置再发就能接着用。`serverRequest/resolved` 了结的是还没答复的请求时，adapter 发 `PermissionWithdrawn`（§ 9.2）。`initialize` 用 `optOutNotificationMethods` 关掉 adapter 用不到的通知（`turn/diff/updated` 等，它们在大补丁时单行可以超过 10 MB）；`account/rateLimits/updated` 不关（很小），`usage_limit` 错误要从里面取恢复时间（按计量桶选，adapter 不读 `account/rateLimits/read` 的基线）。单行超过 8 MiB：通知直接丢弃（只记方法名和长度），对应的 item 补一个「内容太大，没有显示」的 `tool_call` / `tool_result`；只有超长的是服务端请求、某个请求的响应或无法识别时才算协议错误
-- **ACP**：`agent_message_chunk` → `text_delta`（`messageId` 变了、被别的内容打断、turn 结束时 `text_done`）；`agent_thought_chunk` → `thinking_delta`（收口时 `thinking_done`）；`tool_call` / `tool_call_update` 按 `toolCallId` 合并成一次调用：**`tool_call` 事件等到有内容才发**（很多 agent 先发空壳的 `pending`，`rawInput` 随后才补上，事件一旦发出就改不了）——第一次有输入 / 内容 / 位置、状态不再是 `pending`、权限请求引用它、后面出现别的内容、或 turn 结束时才发，发的时候先补上排在前面还没发的；`completed` / `failed` → `tool_result`（`failed` → `is_error`；`output` 是内容里的文字，其次 `rawOutput`，最后是 diff 的概述）；`in_progress` 期间内容文字在末尾增长的部分 → `tool_output_delta`；`content[].type = diff` → `unified_diff`（`tool_result.detail`）和成功后的 `file_changed`（`type = terminal` 的内容不翻译：adapter 没有声明 `terminal` 能力）；`detail` 是在 `rawInput` 里找各 agent 常见的键名得到的，找不到就留空；`plan` → `plan`；`session_info_update.title` → `title_changed`（agent 自己起的标题优先于 § 7.7 的默认）；`usage_update` 累积到 `turn_done.usage`（`context_tokens` = `used`、`context_window` = `size`，`cost_usd` = 累计费用相对上个 turn 结束时的增量，只认 USD；ACP v1 稳定版没有 token 数，`input_tokens` / `output_tokens` 为空）；`session/prompt` 的 `stopReason` → `turn_done.reason`（`end_turn` → completed、`cancelled`、`max_tokens / max_turn_requests` → max_turns（daemon 把它当会话正常结束：状态 `ended`，进程还活着、能继续发消息）、`refusal` → error（先发一条可恢复的 `error { agent_refusal }`））；prompt 的 JSON-RPC 错误：`-32800` 或取消之后的任何错误 → cancelled，`-32000` → `error { auth_failed }`，其余 `error { agent_error }`；turn 结束时还没收尾的工具调用补一条 `tool_result`（取消 / 出错的标 `is_error`）。`user_message_chunk` 不翻译（用户消息由 daemon 生成）；`current_mode_update` / `config_option_update` 只更新 adapter 里这个会话的选项状态，不进事件流。ACP 特有的 `error.code`：`agent_exited`（进程中途崩溃，可恢复）、`agent_context_reset`（可恢复：续接时原会话已经不在，开了新会话，之前的上下文 agent 看不到了）、`agent_setting_failed`（可恢复：拉起时某个设置 agent 不接受，会话照常用 agent 当前的值）、`agent_refusal`、`elicitation_rejected` / `elicitation_invalid_answer`（同 Codex）、`unsupported_request`（权限请求一个选项都没有，已按取消答复）、`auth_failed`、`agent_error`。agent 发来的 `fs/*` / `terminal/*` 请求（我们没有声明这些能力）一律答 `-32601`
+- **ACP**：`agent_message_chunk` → `text_delta`（`messageId` 变了、被别的内容打断、turn 结束时 `text_done`）；`agent_thought_chunk` → `thinking_delta`（收口时 `thinking_done`）；`tool_call` / `tool_call_update` 按 `toolCallId` 合并成一次调用：**`tool_call` 事件等到有内容才发**（很多 agent 先发空壳的 `pending`，`rawInput` 随后才补上，事件一旦发出就改不了）——第一次有输入 / 内容 / 位置、状态不再是 `pending`、权限请求引用它、后面出现别的内容、或 turn 结束时才发，发的时候先补上排在前面还没发的；`completed` / `failed` → `tool_result`（`failed` → `is_error`；`output` 是内容里的文字，其次 `rawOutput`，最后是 diff 的概述）；`in_progress` 期间内容文字在末尾增长的部分 → `tool_output_delta`；`content[].type = diff` → `unified_diff`（`tool_result.detail`）和成功后的 `file_changed`（`type = terminal` 的内容不翻译：adapter 没有声明 `terminal` 能力）；`detail` 是在 `rawInput` 里不区分大小写地找各 agent 常见的键名（含 `CommandLine` 或 `command_line`）得到的，找不到就留空；`plan` → `plan`；`session_info_update.title` → `title_changed`（agent 自己起的标题优先于 § 7.7 的默认）；`usage_update` 累积到 `turn_done.usage`（`context_tokens` = `used`、`context_window` = `size`，`cost_usd` = 累计费用相对上个 turn 结束时的增量，只认 USD；通用 ACP 不读草案中的 token 数；Antigravity 从最终 `PromptResponse.usage` 映射本 turn 的输入、输出和缓存读写，见 ADR-69）；`session/prompt` 的 `stopReason` → `turn_done.reason`（`end_turn` → completed、`cancelled`、`max_tokens / max_turn_requests` → max_turns（daemon 把它当会话正常结束：状态 `ended`，进程还活着、能继续发消息）、`refusal` → error（先发一条可恢复的 `error { agent_refusal }`））；prompt 的 JSON-RPC 错误：`-32800` 或取消之后的任何错误 → cancelled，`-32000` → `error { auth_failed }`，其余 `error { agent_error }`；turn 结束时还没收尾的工具调用补一条 `tool_result`（取消 / 出错的标 `is_error`）。`user_message_chunk` 不翻译（用户消息由 daemon 生成）；`current_mode_update` / `config_option_update` 只更新 adapter 里这个会话的选项状态，不进事件流。ACP 特有的 `error.code`：`agent_exited`（进程中途崩溃，可恢复）、`agent_context_reset`（可恢复：续接时原会话已经不在，开了新会话，之前的上下文 agent 看不到了）、`agent_setting_failed`（可恢复：拉起时某个设置 agent 不接受，会话照常用 agent 当前的值）、`agent_refusal`、`elicitation_rejected` / `elicitation_invalid_answer`（同 Codex）、`unsupported_request`（权限请求一个选项都没有，已按取消答复）、`auth_failed`、`agent_error`。agent 发来的 `fs/*` / `terminal/*` 请求（我们没有声明这些能力）一律答 `-32601`
 
 ### 8.3 task / notice / activity
 
@@ -1486,7 +1494,8 @@ Leave your changes on the branch: do not push and do not open a pull request.   
   | `auto` | `git push origin main`、`gh pr new …` 都被拒绝，远端没有收到任何东西 | `git push origin main` 推送成功（确认拒绝来自规则，不是 auto 的审查器） |
 
   三种模式下 `permissions.deny` 都生效；这只说明在 2.1.325 上、这几条命令的写法被挡住了，别的 CLI 版本和别的写法没有验证。挡不住的：`git -c k=v push`、`git --git-dir … push` 这类把全局选项放在别处的写法，脚本里再调 `git`，`gh api` 直接调 REST，其它工具（`curl`、`hub`）。
-- **Codex 和 ACP agent：不声明这个选项。** Codex（本机 0.169.0）：app-server 的接口和 `-c` 配置里没有能核实的、按会话生效的「拒绝这类命令」的办法——协议 schema 里和 execpolicy 沾边的只有审批请求里 agent 提出的「放行类似命令」的修订；它的沙箱模式是文件和网络的粗粒度开关，不是命令模式。往用户的 Codex 配置目录里写规则文件不是 adapter 该做的事，也没法保证只对这一个会话生效。ACP agent：选项全部来自 agent 自己声明的 `configOptions`，adapter 不替它加；agent 自己声明的 id 为 `no_push` 的选项会被 adapter 忽略（保留 id，免得 daemon 把一个含义不明的选项当成限制）。所以派给这两类 agent 时，调用方必须明确传 `no_push: false`，界面上写明做不到。
+- **Codex 和通用 ACP agent：不声明这个选项。** Codex（本机 0.169.0）：app-server 的接口和 `-c` 配置里没有能核实的、按会话生效的「拒绝这类命令」的办法——协议 schema 里和 execpolicy 沾边的只有审批请求里 agent 提出的「放行类似命令」的修订；它的沙箱模式是文件和网络的粗粒度开关，不是命令模式。往用户的 Codex 配置目录里写规则文件不是 adapter 该做的事，也没法保证只对这一个会话生效。通用 ACP agent：选项全部来自 agent 自己声明的 `configOptions`，adapter 不替它加；agent 自己声明的 id 为 `no_push` 的选项会被 adapter 忽略（保留 id，免得 daemon 把一个含义不明的选项当成限制）。所以派给这两类 agent 时，调用方必须明确传 `no_push: false`，界面上写明做不到。
+- **Antigravity：也不声明**。`agy acp` 不接受 `--settings`，顶层参数放在 `acp` 前也没有挡住 `git push` 的权限请求（agy 1.5.21）。派发必须传 `no_push: false`，不修改用户的设置文件（ADR-69）。
 - 这是按命令模式匹配的规则：挡的是照常干活的 agent 顺手 push，挡不住存心绕开的（写个脚本再跑），不是边界（ADR-54 第 5 条）。
 
 ### 22.6 客户端入口
@@ -1621,8 +1630,8 @@ Rule {
 
 - **哪些会话**：`todo.dispatch` 开的会话总是注入（有生效的规则、而且 agent 支持）；手动开的会话（`session.create`）只在节点配置 `rules.inject_manual_sessions = true` 时注入，缺省 `false`（热加载，进远程修改的白名单，任意改）。
 - **怎么注入**：daemon 在建会话时把规则写成一段文字，放进这个会话的 `settings.system_prompt_append`：规则在前，调用方自己给的 `system_prompt_append` 空一行接在后面；合起来仍受 16 KiB（按字节）的限制（§ 6.4 的校验），超了 → `invalid_settings`（`data.field = "system_prompt_append"`）。合并发生在套用 agent 的缺省设置（`agents.<id>.default_*`、`node.set_agent_defaults`）之后、校验设置之前，所以缺省里的那一段也接在规则后面；调用方给的是空串按没给。派发时这个错误和别的设置错误一样：什么都不留下（不开会话、不记「经过」、不改 `last_injected_ms`）。
-- **是一份快照**：之后规则改了，已经在跑的会话不变；下一次派发用新的。这段文字就在会话的设置里，用户在会话信息里看得到 agent 拿到了什么。重启会话、resume 用的也是存下来的这一份，不重读规则。它在会话里就是一段普通的 `system_prompt_append`，没有单独的标记：`session.set_settings` 改掉或清掉它，规则也就跟着没了。
-- **agent 不支持**：`AgentInfo.capabilities` 多一个 `system_prompt`（Claude Code、Codex、mock 为 true，ACP 为 false，§ 6.3；mock 把 `system_prompt_append` 回显出来，测试靠它看到注入）。不支持的 agent 不注入，不让派发失败；有会被注入的规则而 agent 不支持时，`dispatched` 事件里记 `rules_skipped: "unsupported"`，客户端在派发前写明「这个 agent 收不到规则」。没有生效的规则时没有什么被跳过：`rules` 缺省、没有 `rules_skipped`。手动开的会话没有「经过」，agent 不支持就静默不注入。
+- **是一份快照**：之后规则改了，已经在跑的会话不变；下一次派发用新的。这段文字就在会话的设置里，用户在会话信息里看得到 agent 拿到了什么。重启会话、resume 用的也是存下来的这一份，不重读规则。它在会话里就是一段普通的 `system_prompt_append`，没有单独的标记：对支持修改的 agent，`session.set_settings` 改掉或清掉它，规则也就跟着没了。Antigravity 把追加保存在原会话里，改动或清除都要开新会话（§ 6.3）。
+- **agent 不支持**：`AgentInfo.capabilities` 多一个 `system_prompt`（Claude Code、Codex、mock 为 true，Antigravity 按探测声明，通用 ACP 为 false，§ 6.3；mock 把 `system_prompt_append` 回显出来，测试靠它看到注入）。不支持的 agent 不注入，不让派发失败；有会被注入的规则而 agent 不支持时，`dispatched` 事件里记 `rules_skipped: "unsupported"`，客户端在派发前写明「这个 agent 收不到规则」。没有生效的规则时没有什么被跳过：`rules` 缺省、没有 `rules_skipped`。手动开的会话没有「经过」，agent 不支持就静默不注入。
 - **模板**（给 agent 看，英文）：
 
 ```
@@ -1780,7 +1789,7 @@ ExtractRun {
 ### 23.11 代价 / 限制
 
 - 一条生效的规则是会进到之后每个派发会话里的指令。闸在两处：不是人直接写的规则要人确认才生效；「记成规则」必须经过编辑框。用户不看就确认，这道闸就没有了。
-- ACP agent 收不到规则（没有系统提示的入口）。
+- 通用 ACP agent 收不到规则（没有系统提示的入口）；Antigravity 由握手能力决定（§ 23.5）。
 - 规则是建会话时的快照，改了规则不影响已经在跑的会话。
 - 上限按字节算，中文规则比英文的占得多。
 - agent 提的待确认规则最多 50 条（§ 23.7）：满了 agent 再提会被拒绝，直到人确认或否决一些；这 50 条也占 300 个总名额，所以人写满剩下的之后同样要先删。`rejected` 的不占 300 个名额、自己上限 300，满了自动删最早的，所以否决了的规则只能保证「大约最近 300 条」不会再被提炼出来。

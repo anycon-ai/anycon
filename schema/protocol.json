@@ -59,7 +59,7 @@
         },
         "system_prompt": {
           "default": false,
-          "description": "会话的 `system_prompt_append` 真的会交给 agent（docs/spec/daemon.md § 6.3）。为 false（ACP agent、旧 daemon）时，\n决策档案里的规则注入不到它的会话里（§ 23.5）。",
+          "description": "会话的 `system_prompt_append` 真的会交给 agent（docs/spec/daemon.md § 6.3）。为 false（通用 ACP agent、旧 daemon）时，\n决策档案里的规则注入不到它的会话里（§ 23.5）。",
           "type": "boolean"
         },
         "thinking_stream": {
@@ -145,14 +145,14 @@
           }
         },
         "driver": {
-          "description": "`claude-stream-json` | `codex-app-server` | `acp` | `sdk` | `mock`",
+          "description": "`claude-stream-json` | `codex-app-server` | `antigravity-acp` | `acp` | `sdk` | `mock`",
           "type": "string"
         },
         "enabled": {
           "type": "boolean"
         },
         "id": {
-          "description": "adapter id：`claude-code`、`codex`、`mock`、ACP agent 用自己的名字。",
+          "description": "adapter id：`claude-code`、`codex`、`antigravity`、`mock`、通用 ACP agent 用自己的名字。",
           "type": "string"
         },
         "issue": {

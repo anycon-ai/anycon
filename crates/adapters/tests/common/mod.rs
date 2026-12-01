@@ -181,6 +181,18 @@ pub async fn collect_until(h: &mut Box<dyn AgentHandle>, pred: impl Fn(&AgentEve
     }
 }
 
+pub async fn started(h: &mut Box<dyn AgentHandle>) -> ResumeHandle {
+    match next_event(h).await {
+        AgentEvent::Started { resume } => resume,
+        other => panic!("expected Started, got {other:?}"),
+    }
+}
+
+pub async fn run_turn(h: &mut Box<dyn AgentHandle>, text: &str) -> Vec<AgentEvent> {
+    h.send(input(text)).await.expect("send");
+    collect_until(h, is_turn_done).await
+}
+
 pub fn is_turn_done(e: &AgentEvent) -> bool {
     matches!(e, AgentEvent::Event(Event::TurnDone { .. }))
 }
@@ -388,6 +400,9 @@ pub fn fake_acp() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/bin/fake-acp-agent")
 }
 
+/// 测试里 agy 后台唤醒的 turn 静默多久收尾（生产 30 秒）。
+pub const ACP_FAST_WAKE_QUIET: Duration = Duration::from_secs(1);
+
 /// 测试里把等待时间都缩短。
 pub fn acp_fast_timings() -> anycon_adapters::acp::Timings {
     anycon_adapters::acp::Timings {
@@ -395,6 +410,7 @@ pub fn acp_fast_timings() -> anycon_adapters::acp::Timings {
         session: Duration::from_secs(20),
         request: Duration::from_secs(10),
         close: Duration::from_secs(3),
+        wake_quiet: ACP_FAST_WAKE_QUIET,
         shutdown: ShutdownTimings { after_stdin_close: Duration::from_millis(150), grace: Duration::from_millis(600) },
     }
 }
@@ -451,6 +467,12 @@ impl AcpHarness {
 
     pub fn var(mut self, k: &str, v: &str) -> Self {
         self.env.insert(k.to_string(), v.to_string());
+        self
+    }
+
+    /// 换一套等待时间（新的 adapter，进程池随之清空）。
+    pub fn timings(mut self, timings: anycon_adapters::acp::Timings) -> Self {
+        self.adapter = AcpAdapter::with_timings(&self.id, timings);
         self
     }
 

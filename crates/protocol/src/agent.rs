@@ -126,7 +126,7 @@ pub struct AgentCapabilities {
     /// 支持每会话 env。
     pub env: bool,
     pub rewind: bool,
-    /// 会话的 `system_prompt_append` 真的会交给 agent（docs/spec/daemon.md § 6.3）。为 false（ACP agent、旧 daemon）时，
+    /// 会话的 `system_prompt_append` 真的会交给 agent（docs/spec/daemon.md § 6.3）。为 false（通用 ACP agent、旧 daemon）时，
     /// 决策档案里的规则注入不到它的会话里（§ 23.5）。
     #[serde(default)]
     pub system_prompt: bool,
@@ -138,10 +138,10 @@ pub struct AgentCapabilities {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentInfo {
-    /// adapter id：`claude-code`、`codex`、`mock`、ACP agent 用自己的名字。
+    /// adapter id：`claude-code`、`codex`、`antigravity`、`mock`、通用 ACP agent 用自己的名字。
     pub id: String,
     pub label: String,
-    /// `claude-stream-json` | `codex-app-server` | `acp` | `sdk` | `mock`
+    /// `claude-stream-json` | `codex-app-server` | `antigravity-acp` | `acp` | `sdk` | `mock`
     pub driver: String,
     pub enabled: bool,
     pub status: AgentStatus,

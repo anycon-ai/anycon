@@ -70,6 +70,11 @@ export interface PrefsState {
    * 没有「原来的首页」可说，直接算看过；已经有偏好、但没有这一项的是升级上来的老用户，显示一次。
    */
   homeNoticeSeen: boolean
+  /**
+   * 首次向导里一台节点都没有时点了「先进去看看」（spec/web.md § 4.2）：之后打开 `/` 去主界面的零节点首页，不再回到 `/setup`。
+   * 按浏览器记；有了节点之后这一项就不起作用了。
+   */
+  setupSkipped: boolean
   /** key = `${nodeId}:${agentId}` */
   lastUsed: Record<string, Candidate>
   /** key = `${nodeId}:${project}`：这个浏览器在这个项目上次选的工作位置（ADR-34）。 */
@@ -143,6 +148,7 @@ export const usePrefs = create<PrefsState>()(
       lastTodoNodeBySpace: {},
       notifyBannerDismissed: false,
       homeNoticeSeen: !hadStoredPrefs(),
+      setupSkipped: false,
       lastUsed: {},
       lastWorkspace: {},
       customModels: {},
@@ -196,6 +202,7 @@ export const usePrefs = create<PrefsState>()(
         lastTodoNodeBySpace: s.lastTodoNodeBySpace,
         notifyBannerDismissed: s.notifyBannerDismissed,
         homeNoticeSeen: s.homeNoticeSeen,
+        setupSkipped: s.setupSkipped,
         lastUsed: s.lastUsed,
         lastWorkspace: s.lastWorkspace,
         customModels: s.customModels,

@@ -906,6 +906,7 @@
     "otherPlatform": "其他",
     "copyCommands": "复制命令",
     "skip": "跳过",
+    "skipToApp": "先进去看看",
     "installed": "我已经装好了",
     "pairTitle": "配对这个浏览器",
     "pairBody": "在那台机器上运行",
@@ -919,6 +920,41 @@
     "notifyTitle": "要开启通知吗？",
     "notifyBody": "会话需要你审批、出错或结束时，Anycon 可以通知你，即使这个标签页已经关掉。可以跳过，之后在 设置 → 通知 里改。",
     "notifyEnable": "开启通知"
+  },
+  "onboarding": {
+    "title": "开始使用",
+    "headline": "人离开电脑，agent 不停工。",
+    "subline": "它在你自己的机器上跑。你在任何浏览器里看进展、点批准、派新活，手机也行。",
+    "install": {
+      "title": "在跑 agent 的那台电脑上",
+      "body": "把这些命令粘贴到那台电脑的终端里执行。最后一条会打印一个短码。",
+      "agent": "那台电脑上还要装好并登录一个 coding agent，比如 Claude Code 或 Codex。"
+    },
+    "pair": {
+      "title": "在这里输入短码",
+      "phoneBefore": "要配对手机？改用",
+      "phoneAfter": "，用手机相机扫终端里的二维码。"
+    },
+    "diagram": {
+      "machine": "你的电脑",
+      "hub": "hub",
+      "browser": "这个浏览器"
+    },
+    "security": {
+      "open": "它是怎么保证安全的？",
+      "title": "配对怎样让会话内容只在你的设备之间",
+      "steps": "分步说明",
+      "scenes": {
+        "install": "你电脑上的 daemon 主动连到 hub，家里不用开任何端口。",
+        "code": "anycon pair 在你的电脑上生成短码，短码从不发给 hub。",
+        "derive": "你把短码输进这个浏览器。两边各自从短码算出两样东西：一个撮合 id，hub 用它把两条连接对上；一把密钥，只留在本机。",
+        "handshake": "两端用这把密钥做 Noise 握手，得到一条端到端加密的通道。通道经过 hub，hub 只转发，手里没有密钥。",
+        "use": "会话、审批和文件都在这条通道里走，只在两端解开。hub 只看到元数据：哪台设备和哪台通信、什么时候、多少字节。"
+      },
+      "webCode": "这个页面的代码由 hub 下发，所以用 Web UI 就意味着信任这个 hub 的运营者。敏感的工作请自建 hub，或者用 CLI。",
+      "privacy": "隐私模型",
+      "replay": "重播"
+    }
   },
   "pair": {
     "title": "配对节点",

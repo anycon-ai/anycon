@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nodeEntry } from '@/test/factories'
 import { mockRouter } from '@/test/routerMock'
 import { useNodes } from '@/stores/nodes'
+import { usePrefs } from '@/stores/prefs'
 
 const h = vi.hoisted(() => ({ navigate: vi.fn() }))
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), h.navigate, {}))
@@ -38,6 +39,7 @@ const NODE = 'n'.repeat(32)
 beforeEach(() => {
   h.navigate.mockReset()
   useNodes.setState({ byId: {}, order: [], loaded: true })
+  usePrefs.setState({ setupSkipped: false })
 })
 
 describe('SetupPage — after pairing', () => {
@@ -73,7 +75,34 @@ describe('SetupPage — after pairing', () => {
   })
 })
 
+describe('SetupPage — skipping with no node yet', () => {
+  it('lets the user into the app from the pairing step and remembers it, so "/" stops coming back here', async () => {
+    const user = userEvent.setup()
+    render(<SetupPage />)
+    await user.click(screen.getByTestId('setup-next'))
+    await user.click(screen.getByTestId('setup-skip-to-app'))
+    expect(usePrefs.getState().setupSkipped).toBe(true)
+    expect(h.navigate).toHaveBeenCalledWith({ to: '/inbox' })
+  })
+
+  it('offers the plain "skip" instead once this browser has a node', async () => {
+    useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE }) }, order: [NODE], loaded: true })
+    const user = userEvent.setup()
+    render(<SetupPage />)
+    await user.click(screen.getByTestId('setup-next'))
+    expect(screen.queryByTestId('setup-skip-to-app')).toBeNull()
+  })
+})
+
 describe('SetupPage — install step', () => {
+  it('copies commands that run straight through to the pairing code', () => {
+    render(<SetupPage />)
+    const commands = screen.getByTestId('setup-commands').textContent ?? ''
+    expect(commands).toContain('--yes')
+    expect(commands).toContain('anycon service install')
+    expect(commands.trim().endsWith('anycon pair')).toBe(true)
+  })
+
   it('picks the PowerShell installer on Windows', () => {
     const ua = vi
       .spyOn(navigator, 'userAgent', 'get')

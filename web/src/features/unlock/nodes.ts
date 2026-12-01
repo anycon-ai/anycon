@@ -40,12 +40,14 @@ export function unlockParam(node: ApiDevice, nodes: readonly ApiDevice[]): strin
 export type HomeTarget = { to: 'wait' } | { to: 'inbox' } | { to: 'unlock' } | { to: 'setup' }
 
 /**
- * `/` 去哪（spec/web.md § 2）：这个浏览器有已配对的节点 → `/inbox`；没有，但账号下有节点 → `/unlock`；账号下也没有 → `/setup`。
- * 设备列表拉不到（hub 不可达）时回落到 `/setup`——和以前没有 `/unlock` 时一样，那里能手输短码。
+ * `/` 去哪（spec/web.md § 2）：这个浏览器有已配对的节点 → `/inbox`；没有，但账号下有节点 → `/unlock`；账号下也没有 → `/setup`，
+ * 在这个浏览器上跳过过向导（`setupSkipped`）时去 `/inbox` 的零节点首页（§ 4.2.1）。
+ * 设备列表拉不到（hub 不可达）时回落到 `/setup`（或跳过过向导时的零节点首页）——两处都能手输短码。
  */
-export function homeTarget(i: { nodesLoaded: boolean; localOrder: readonly string[]; devices: readonly ApiDevice[] | undefined; devicesFailed: boolean }): HomeTarget {
+export function homeTarget(i: { nodesLoaded: boolean; localOrder: readonly string[]; devices: readonly ApiDevice[] | undefined; devicesFailed: boolean; setupSkipped?: boolean }): HomeTarget {
   if (!i.nodesLoaded) return { to: 'wait' }
   if (i.localOrder.length > 0) return { to: 'inbox' }
-  if (i.devices === undefined) return i.devicesFailed ? { to: 'setup' } : { to: 'wait' }
-  return accountNodes(i.devices).length > 0 ? { to: 'unlock' } : { to: 'setup' }
+  const noNode: HomeTarget = i.setupSkipped ? { to: 'inbox' } : { to: 'setup' }
+  if (i.devices === undefined) return i.devicesFailed ? noNode : { to: 'wait' }
+  return accountNodes(i.devices).length > 0 ? { to: 'unlock' } : noNode
 }

@@ -21,6 +21,7 @@ import { ACCOUNT_SORTS, AUDIT_PRESETS } from '@/features/admin/search'
 import type { ApiAdminSample, SeriesRange } from '@/api/types'
 import { ACCOUNT_TABS } from '@/pages/AdminAccountPage'
 import { OAUTH_ERROR_CODES, OAUTH_PROVIDERS } from '@/lib/oauth'
+import { SCENES } from '@/features/onboarding/diagram'
 import type { PairErrorCode } from '@/transport/client'
 import type { NodeConnState } from '@/transport/connection'
 import en from './en.json'
@@ -172,6 +173,7 @@ describe('i18n', () => {
       ...Object.keys(errCode).map((k) => `errors.rpc.${k}`),
       ...Object.keys(turnReason).map((k) => `turn.reason.${k}`),
       ...Object.keys(pairErr).map((k) => `pair.errors.${k}`),
+      ...SCENES.map((k) => `onboarding.security.scenes.${k}`),
       ...apiCodes.map((k) => `errors.api.${k}`),
       ...Object.keys(pushUnsupported).map((k) => `notifications.push.unsupported.${k}`),
       ...Object.keys(pushErrors).map((k) => `notifications.push.errors.${k}`),

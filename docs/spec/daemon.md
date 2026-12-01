@@ -384,7 +384,7 @@ ConfigOption {
 | 附件（只给原生收的；其它附件 daemon 落到工作目录，§ 7.10，ADR-44） | stdin 消息 `content` 数组里的 `image` block（`source: { type: "base64", media_type, data }`，adapter 读 daemon 的文件；图在前、文字在后） | `turn/start.input` / `turn/steer.input` 的 `{ type: "localImage", path }`（daemon 的文件，扩展名与 mime 一致） | `session/prompt` 的 image ContentBlock（`{ type: "image", data: base64, mimeType }`，图在前、文字在后；`promptCapabilities.image` 为 true 才行，`capabilities.attachments` 据此声明） |
 | 结构化输出 | `--json-schema` | `turn/start { outputSchema }` 存在，但 v0.1 的 `SessionSettings` 没有东西喂它，`capabilities.structured_output = false` | 不支持 |
 
-`system_prompt_append` 会不会真的交给 agent，由 `AgentInfo.capabilities.system_prompt` 声明（Claude Code、Codex、mock 为 true，通用 ACP 为 false）；决策档案的规则靠它注入（§ 23.5）。
+`system_prompt_append` 会不会真的交给 agent，由 `AgentInfo.capabilities.system_prompt` 声明（Claude Code、Codex、mock 为 true，Antigravity 按探测声明（下一段），通用 ACP 为 false）；决策档案的规则靠它注入（§ 23.5）。
 
 Antigravity 的模型、思考等级、模式都来自 `configOptions`；`plan` 为 safe，`default`、`accept-edits`、`auto` 为 normal。进程环境用 `agents.antigravity.env`，没有会话级 `env`。`initialize.agentCapabilities._meta.antigravity.systemPrompt.append` 为 `true` 才支持 `system_prompt_append`：只在 `session/new.params._meta.antigravity.systemPrompt.append` 发送，保存后的会话不接受更改，`resume` / `load` 不重发。
 
@@ -1494,7 +1494,7 @@ Leave your changes on the branch: do not push and do not open a pull request.   
   | `auto` | `git push origin main`、`gh pr new …` 都被拒绝，远端没有收到任何东西 | `git push origin main` 推送成功（确认拒绝来自规则，不是 auto 的审查器） |
 
   三种模式下 `permissions.deny` 都生效；这只说明在 2.1.325 上、这几条命令的写法被挡住了，别的 CLI 版本和别的写法没有验证。挡不住的：`git -c k=v push`、`git --git-dir … push` 这类把全局选项放在别处的写法，脚本里再调 `git`，`gh api` 直接调 REST，其它工具（`curl`、`hub`）。
-- **Codex 和 ACP agent：不声明这个选项。** Codex（本机 0.169.0）：app-server 的接口和 `-c` 配置里没有能核实的、按会话生效的「拒绝这类命令」的办法——协议 schema 里和 execpolicy 沾边的只有审批请求里 agent 提出的「放行类似命令」的修订；它的沙箱模式是文件和网络的粗粒度开关，不是命令模式。往用户的 Codex 配置目录里写规则文件不是 adapter 该做的事，也没法保证只对这一个会话生效。ACP agent：选项全部来自 agent 自己声明的 `configOptions`，adapter 不替它加；agent 自己声明的 id 为 `no_push` 的选项会被 adapter 忽略（保留 id，免得 daemon 把一个含义不明的选项当成限制）。所以派给这两类 agent 时，调用方必须明确传 `no_push: false`，界面上写明做不到。
+- **Codex 和通用 ACP agent：不声明这个选项。** Codex（本机 0.169.0）：app-server 的接口和 `-c` 配置里没有能核实的、按会话生效的「拒绝这类命令」的办法——协议 schema 里和 execpolicy 沾边的只有审批请求里 agent 提出的「放行类似命令」的修订；它的沙箱模式是文件和网络的粗粒度开关，不是命令模式。往用户的 Codex 配置目录里写规则文件不是 adapter 该做的事，也没法保证只对这一个会话生效。通用 ACP agent：选项全部来自 agent 自己声明的 `configOptions`，adapter 不替它加；agent 自己声明的 id 为 `no_push` 的选项会被 adapter 忽略（保留 id，免得 daemon 把一个含义不明的选项当成限制）。所以派给这两类 agent 时，调用方必须明确传 `no_push: false`，界面上写明做不到。
 - **Antigravity：也不声明**。`agy acp` 不接受 `--settings`，顶层参数放在 `acp` 前也没有挡住 `git push` 的权限请求（agy 1.5.21）。派发必须传 `no_push: false`，不修改用户的设置文件（ADR-69）。
 - 这是按命令模式匹配的规则：挡的是照常干活的 agent 顺手 push，挡不住存心绕开的（写个脚本再跑），不是边界（ADR-54 第 5 条）。
 

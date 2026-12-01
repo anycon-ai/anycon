@@ -5,13 +5,18 @@
 <h1 align="center">Anycon</h1>
 
 <p align="center">
-  coding agent 跑在你自己的机器上，从任何地方和它对话。
+  <strong>人离开电脑，agent 不停工。</strong>
 </p>
 
 <p align="center">
-  <a href="https://hub.anycon.ai"><strong>公共 hub</strong></a> ·
-  <a href="#快速开始">安装</a> ·
+  它在你自己的机器上跑。你用手机浏览器看进展、点批准、派新活。<br>
+  手机上什么都不用装。
+</p>
+
+<p align="center">
+  <a href="#快速开始"><strong>快速开始</strong></a> ·
   <a href="#功能">功能</a> ·
+  <a href="https://hub.anycon.ai">Web UI</a> ·
   <a href="#文档">文档</a> ·
   <a href="README.md">English</a>
 </p>
@@ -23,27 +28,30 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/zh/hero.webp" width="100%" alt="桌面上的 Anycon Web UI 里是一个做完的 Claude Code 会话，手机上的在等你批准一条命令">
+  <img src="docs/assets/readme/zh/hero.webp" width="100%" alt="动图：手机在前，后面是桌面上的 Anycon Web UI。「待处理」本来是空的，agent 的权限请求到了，点开会话，点了三次「允许」，agent 把失败的测试修好">
 </p>
 
-Anycon 把跑 coding agent 的那台机器（家里的 Mac mini、工作站、服务器）接到一个叫 **hub** 的小中继上。在办公桌前的浏览器里开一个会话，在手机上批准下一步，回到终端里接着做。机器主动出站连 hub：不需要公网 IP，不需要 VPN，不需要端口转发。
+agent 做到一半停下来，问你能不能运行一条命令，而你在地铁上。掏出手机打开一个网页，看一眼它做了什么，点「允许」，它接着干。趁还没忘，再把下一个想法发过去。
+
+这个网页就是 Anycon。跑 agent 的那台机器（家里的 Mac mini、工作站、服务器）主动出站连一个叫 **hub** 的小中继，你的浏览器在那里和它接上：不需要公网 IP，不需要 VPN，不需要端口转发。
 
 它能驱动 Claude Code、Codex，以及[经 ACP 接入的另外八个 agent](#支持的-agent)。agent 在那台机器上装好并登录了，Anycon 就能用它。
 
-## 你得到什么
+## 为什么用 Anycon
 
-- **是你的机器，不是厂商的沙箱。** agent 在你真实的代码目录里工作，本地数据库、GPU、凭据、装好的工具都在。
-- **用你自己的订阅。** Anycon 不转卖 token，它运行的是你已经登录的 agent CLI。
-- **在哪都连得上。** daemon 主动出站连 hub，你的机器不需要开任何入站端口。
+- **活不等人。** 会话跑在你的机器上，浏览器开不开都在跑。在手机上看进展、批准或拒绝请求、回复，或者开一个新任务。
+- **手机上什么都不用装。** Web UI 就是完整的客户端：任何现代浏览器里的一个网页。不用应用商店，不用 VPN app，不用 SSH 客户端。要不要添加到主屏幕随你。
+- **你的机器，你的订阅。** agent 在你真实的代码目录里工作，本地数据库、GPU、凭据、装好的工具都在。Anycon 运行的是你已经登录的 agent CLI，不转卖 token。
+
+底下还有：
+
 - **端到端加密。** 会话历史留在你的机器上。客户端和 daemon 之间是 Noise 会话，hub 只转发密文、只看到元数据。有一个大的例外，和 Web UI 的代码有关，见[隐私模型](#隐私模型)。
 - **所有 agent 在一处。** 每个 agent 有自己的模型、思考等级和权限模式，客户端从 daemon 那里得知，不内置。
-- **所有设备。** 能装到手机主屏的 Web UI、CLI、TypeScript SDK 和 MCP server，走的是同一套公开协议。
-- **真正的 git 工作流。** 每个会话可以有自己的 worktree 和分支：看 diff、同步 base、让 agent 提交和开 PR。
 - **一个容器就能自建。** hub 是一个 Docker 镜像加一个 SQLite 文件。也可以先用公共 hub，之后再搬。代码以 Apache-2.0 发布。
 
 ## 快速开始
 
-需要两样东西：跑 agent 的那台机器上的 `anycon`，和一个 hub。下面的步骤用 [hub.anycon.ai](https://hub.anycon.ai) 上的公共 hub；用自己的见[自建 hub](#自建-hub)。
+在跑 agent 的机器上敲几条命令，然后在任何设备上打开一个网页。需要两样东西：那台机器上的 `anycon`，和一个 hub。下面的步骤用 [hub.anycon.ai](https://hub.anycon.ai) 上的公共 hub；用自己的见[自建 hub](#自建-hub)。
 
 **1. 在跑 agent 的机器上安装 `anycon`**（daemon 和 CLI 是同一个二进制）
 
@@ -61,7 +69,7 @@ anycon service install    # 立即启动 daemon，以后登录时自启；想在
 anycon pair               # 显示 16 位短码和配对链接（--qr 画二维码）
 ```
 
-**3. 浏览器打开 [hub.anycon.ai](https://hub.anycon.ai)**，用邮箱登录，输入短码。完成：`~/anycon/` 下每个文件夹都是一个项目，可以直接开始工作。手机上打开同一个地址，添加到主屏幕，用同样的办法配对（或者在已经配对的浏览器上批准它）。
+**3. 浏览器打开 [hub.anycon.ai](https://hub.anycon.ai)**，用邮箱登录，输入短码。完成：`~/anycon/` 下每个文件夹都是一个项目，可以直接开始工作。别的什么都不用装：手机上用浏览器打开同一个地址，用同样的办法配对（或者在已经配对的浏览器上批准它）；要不要添加到主屏幕随你。
 
 **还需要一个 agent**：在那台机器上装好并登录，比如 [Claude Code](https://claude.com/product/claude-code) 或 [Codex CLI](https://developers.openai.com/codex/cli)。`anycon agents` 会列出 daemon 找到了哪些 agent。
 
@@ -91,6 +99,20 @@ docker logs anycon-hub    # 首次启动会打印一次管理员 token
 ## 功能
 
 <table>
+<tr>
+<td width="42%" valign="middle">
+
+### 在手机上，不用装 app
+
+在手机浏览器里打开同一个地址，就是小屏幕上的完整 Web UI：看会话、批准命令、记一项、开新任务。
+
+想要桌面图标，或者想在 agent 需要你、做完的时候收到推送，就把它添加到主屏幕。iOS 上只有加到主屏幕的网页应用才收得到推送。
+
+</td>
+<td width="58%" align="center">
+  <img src="docs/assets/readme/zh/phone.webp" width="100%" alt="三个手机画面：一个做完的会话、一个等你批准命令的会话、清单">
+</td>
+</tr>
 <tr>
 <td width="42%" valign="middle">
 
@@ -146,18 +168,6 @@ agent 起了 dev server 之后，在会话里直接打开它，电脑和手机�
 <tr>
 <td width="42%" valign="middle">
 
-### 在手机上
-
-把 Web UI 装成应用。agent 需要你或者做完的时候会推送通知，从通知到答复完一条请求只要点两下。
-
-</td>
-<td width="58%" align="center">
-  <img src="docs/assets/readme/zh/phone.webp" width="100%" alt="三个手机画面：一个做完的会话、一个等你批准命令的会话、清单">
-</td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
-
 ### 终端、脚本和别的 agent
 
 `anycon new` 把会话流式输出到终端，权限请求就地答复。[TypeScript SDK](packages/sdk) 在脚本里做同样的事。`anycon mcp` 让别的 agent 查看、搜索、驱动你的会话；它没有批准权限请求的工具，审批仍然在你手里。
@@ -197,6 +207,14 @@ for await (const ev of session.send('跑一下测试，把失败的修了')) {
   if (ev.type === 'permission') await ev.allow()
 }
 ```
+
+## 为什么不直接……
+
+**……用手机 SSH 进 tmux？** 可以，而且如果你要的就是终端，就该用它：Anycon 不做远程 shell。但那样要 VPN 或者开端口，要在手机键盘上敲终端，agent 在等你的时候也没人告诉你，除非自己搭一套。Anycon 给你的是审批按钮、渲染好的 diff，以及打开之后才有的推送通知，机器不用开任何入站端口。
+
+**……用 agent 厂商的云端或 app？** 云端 agent 跑在厂商的沙箱里：代码克隆进容器，依赖重装，内网服务够不到。厂商自己的远程功能只管它自家的 agent。Anycon 把你机器上的所有 agent 放在同一个网页后面，中继还可以自己跑。
+
+**……用带手机伴侣 app 的桌面应用？** 那样每台设备都要装，手机还要过应用商店。Anycon 的客户端是一个网址。
 
 ## 支持的 agent
 

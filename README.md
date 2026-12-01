@@ -5,13 +5,18 @@
 <h1 align="center">Anycon</h1>
 
 <p align="center">
-  Run coding agents on your own machine. Talk to them from anywhere.
+  <strong>Your coding agents keep working when you leave your desk.</strong>
 </p>
 
 <p align="center">
-  <a href="https://hub.anycon.ai"><strong>Public hub</strong></a> ·
-  <a href="#quick-start">Install</a> ·
+  They run on your own machine. You watch, approve, and hand out the next task from a phone browser.<br>
+  Nothing to install on the phone.
+</p>
+
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> ·
   <a href="#features">Features</a> ·
+  <a href="https://hub.anycon.ai">Web UI</a> ·
   <a href="#documentation">Docs</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
@@ -23,27 +28,30 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/en/hero.webp" width="100%" alt="The Anycon Web UI on a desktop with a finished Claude Code session, and on a phone asking to approve a command">
+  <img src="docs/assets/readme/en/hero.webp" width="100%" alt="Animation of a phone in front of the Anycon Web UI on a desktop: the inbox is empty, a permission request arrives, the session opens, Allow is tapped three times, and the agent fixes the failing test">
 </p>
 
-Anycon connects the machine that runs your coding agents (a Mac mini at home, a workstation, a server) to a small relay called the **hub**. Start a session in the browser at your desk, approve the next step from your phone, and pick it up again in a terminal. The machine dials out to the hub, so you don't need a public IP, a VPN, or port forwarding.
+An agent stops halfway through a task to ask whether it may run a command, and you are on a train. Open a web page on your phone, read what it did, tap **Allow**, and it carries on. Then type the next idea before you forget it.
+
+That page is Anycon. The machine that runs your agents (a Mac mini at home, a workstation, a server) dials out to a small relay called the **hub**, and your browser meets it there. You don't need a public IP, a VPN, or port forwarding.
 
 It drives Claude Code, Codex, and [eight more agents over ACP](#supported-agents). If an agent is installed and signed in on that machine, Anycon can run it.
 
-## What you get
+## Why Anycon
 
-- **Your machine, not a vendor sandbox.** Agents work in your real checkouts, with your local databases, GPUs, credentials, and tools already in place.
-- **Your subscriptions.** Anycon doesn't resell tokens. It runs the agent CLIs you are already signed in to.
-- **Reachable from anywhere.** The daemon dials out to the hub. Your machine needs no inbound port.
+- **Work doesn't wait for you.** Sessions run on your machine whether or not a browser is open. From your phone you read what happened, approve or deny a request, reply, or start something new.
+- **Nothing to install on your phone.** The Web UI is the whole client: a page in any modern browser. No app store, no VPN app, no SSH client. Adding it to the home screen is optional.
+- **Your machine, your subscriptions.** Agents work in your real checkouts, with your local databases, GPUs, credentials, and tools already in place. Anycon runs the agent CLIs you are already signed in to. It doesn't resell tokens.
+
+Underneath:
+
 - **End-to-end encrypted.** Session history stays on your machine. Clients and the daemon talk over Noise sessions, and the hub routes ciphertext and only sees metadata. There is one big caveat, about the Web UI's code: read the [privacy model](#privacy-model).
 - **Every agent in one place.** Each agent keeps its own models, reasoning levels, and permission modes. The clients learn them from the daemon.
-- **Every device.** A Web UI you can install as an app on your phone, a CLI, a TypeScript SDK, and an MCP server. They all speak the same open protocol.
-- **A real git workflow.** Give each session its own worktree and branch, review the diff, sync with the base branch, and let the agent commit and open the pull request.
 - **Self-host in one container.** The hub is one Docker image and one SQLite file. Or start on the public hub and move later. The code is Apache-2.0.
 
 ## Quick start
 
-You need two things: the `anycon` binary on the machine that runs your agents, and a hub. The steps below use the public hub at [hub.anycon.ai](https://hub.anycon.ai). To use your own, see [Run your own hub](#run-your-own-hub).
+A few commands on the machine that runs your agents, then a web page on any device. You need two things: the `anycon` binary on that machine, and a hub. The steps below use the public hub at [hub.anycon.ai](https://hub.anycon.ai). To use your own, see [Run your own hub](#run-your-own-hub).
 
 **1. Install `anycon`** on the machine that runs your agents. The daemon and the CLI are the same binary.
 
@@ -61,7 +69,7 @@ anycon service install    # starts the daemon now and at login; `anycon daemon` 
 anycon pair               # prints a 16-character pairing code and a link (--qr draws a QR code)
 ```
 
-**3. Open [hub.anycon.ai](https://hub.anycon.ai)** in a browser, sign in with your email address, and enter the pairing code. Every folder under `~/anycon/` is now a project you can work in. On your phone, open the same address, add it to the home screen, and pair it the same way (or approve it from a browser you already paired).
+**3. Open [hub.anycon.ai](https://hub.anycon.ai)** in a browser, sign in with your email address, and enter the pairing code. Every folder under `~/anycon/` is now a project you can work in. There is nothing else to install: on your phone, open the same address in its browser and pair it the same way (or approve it from a browser you already paired). Adding it to the home screen is optional.
 
 **You also need one agent** that is installed and signed in on that machine, for example [Claude Code](https://claude.com/product/claude-code) or [Codex CLI](https://developers.openai.com/codex/cli). `anycon agents` lists the agents the daemon found.
 
@@ -91,6 +99,20 @@ Then use your `ANYCON_PUBLIC_URL` as `--hub` in step 2, and sign in with the adm
 ## Features
 
 <table>
+<tr>
+<td width="42%" valign="middle">
+
+### On your phone, with no app
+
+Open the same address in your phone's browser. It is the full Web UI on a small screen: read a session, approve a command, jot down a to-do, start a new task.
+
+Add it to the home screen if you want an icon and push notifications when an agent needs you or has finished. On iOS, push notifications only reach web apps on the home screen.
+
+</td>
+<td width="58%" align="center">
+  <img src="docs/assets/readme/en/phone.webp" width="100%" alt="Three phone screens: a finished session, a session waiting for approval of a command, and the to-do list">
+</td>
+</tr>
 <tr>
 <td width="42%" valign="middle">
 
@@ -146,18 +168,6 @@ Jot down a to-do in two taps, hand it to an agent, and review the result when it
 <tr>
 <td width="42%" valign="middle">
 
-### On your phone
-
-Install the Web UI as an app. A push notification tells you when an agent needs you or has finished. Two taps take you from the notification to an answered request.
-
-</td>
-<td width="58%" align="center">
-  <img src="docs/assets/readme/en/phone.webp" width="100%" alt="Three phone screens: a finished session, a session waiting for approval of a command, and the to-do list">
-</td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
-
 ### Terminal, scripts, and other agents
 
 `anycon new` streams a session into your terminal and asks for approvals right there. The [TypeScript SDK](packages/sdk) does the same from a script. `anycon mcp` lets another agent list, search, and drive your sessions. It has no tool to approve permission requests, which stay with you.
@@ -197,6 +207,14 @@ for await (const ev of session.send('run the tests and fix whatever fails')) {
   if (ev.type === 'permission') await ev.allow()
 }
 ```
+
+## Why not just…
+
+**…SSH into tmux from my phone?** It works, and if a terminal is what you want, use it: Anycon has no remote shell. But you need a VPN or an open port, you type into a terminal on a phone keyboard, and nothing tells you an agent is waiting unless you build that yourself. Anycon gives you approval buttons, rendered diffs, and push notifications if you turn them on, with no inbound port on your machine.
+
+**…use the agent vendor's cloud or app?** Cloud agents run in the vendor's sandbox: your repo is cloned into a container, dependencies are reinstalled, and your internal services are out of reach. A vendor's own remote feature covers that vendor's agent. Anycon puts every agent on your machine behind one page, and you can run the relay yourself.
+
+**…use a desktop app with a companion mobile app?** Then every device needs an install, and the phone needs an app store. Anycon's client is a URL.
 
 ## Supported agents
 

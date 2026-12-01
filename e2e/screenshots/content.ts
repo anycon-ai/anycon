@@ -41,6 +41,10 @@ export interface Content {
   cliProject: string
   /** 脚本拒绝白名单之外的命令时附的话（会出现在会话里）。 */
   denyMessage: string
+  /**
+   * 动图首图里录的那个会话。提示词里直接写出要跑的命令，agent 的第一条请求多半就围绕它，落在审批白名单里。
+   */
+  record: { project: string; prompt: string }
 }
 
 const en: Content = {
@@ -118,7 +122,11 @@ const en: Content = {
   cliProject: 'data-pipeline',
   cliPrompt: 'Which jobs run every night, and in what order? Keep it short.',
   denyMessage:
-    'Use the Edit tool for file changes. I only approve test and dev-server commands here.',
+    'Use the Edit tool for file changes. I only approve tests, the dev server and read-only commands here.',
+  record: {
+    project: 'billing-service',
+    prompt: '`python3 -m unittest` fails on main. Find out why and fix it.',
+  },
 }
 
 const zh: Content = {
@@ -179,7 +187,11 @@ const zh: Content = {
   ],
   cliProject: 'data-pipeline',
   cliPrompt: '每天夜里跑哪些任务，按什么顺序？简短一点。',
-  denyMessage: '改文件请用编辑工具。这里我只批准跑测试和起 dev server 的命令。',
+  denyMessage: '改文件请用编辑工具。这里我只批准跑测试、起 dev server 和只读的查看命令。',
+  record: {
+    project: 'billing-service',
+    prompt: 'main 上 `python3 -m unittest` 跑不过，查一下原因并修好。',
+  },
 }
 
 export const CONTENT: Record<Lang, Content> = { en, zh }

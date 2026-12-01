@@ -5,7 +5,7 @@
 ## 前提
 
 - `claude`（Claude Code）在 `PATH` 里并且已经登录。**会话用的是你这台机器上的 Claude Code 账号，会消耗它的额度**（一种语言大约七个短会话）
-- `cwebp`（`brew install webp`），把 PNG 编码成 WebP
+- `cwebp` 和 `img2webp`（都在 `brew install webp` 里），把 PNG 编码成 WebP 和动图
 - 构建好的二进制和 Web UI，顺序同 e2e：
 
 ```bash
@@ -29,9 +29,12 @@ SHOTS_LANG=zh bun e2e/screenshots/capture.ts all
 | `sessions` | 配对一个桌面浏览器，按 `content.ts` 开会话、记清单项、派发一项、跑一条 CLI 命令 |
 | `shoot` | 桌面和手机两个浏览器截图（原始图在 `<SHOTS_ROOT>/raw/`），然后做 `compose` |
 | `compose` | 只用已有的原始图合成首图、三联手机图和终端图，编码后写进 `docs/assets/readme/<语言>/`。不需要 hub 在跑 |
+| `record` | 可选，不在 `all` 里。在手机视图里真实走一遍「待处理是空的 → 权限请求到了 → 点开会话 → 点允许 → agent 做完」，逐帧截图，合成动图覆盖 `hero.webp`。要先跑过 `shoot`（背景里的桌面窗口用它截的图），hub 和 daemon 由它自己起 |
 | `down` | 停掉 hub 和 daemon |
 
 调版式（`frames.ts`）只需要反复跑 `compose`；换截图的页面或位置跑 `shoot`。两者都不会再开新会话。注意 `shoot` 要求 daemon 一直没停过：停过之后，等审批的那条请求和预览会话起的 dev server 都不在了，要删掉 `SHOTS_ROOT` 从 `sessions` 重来。
+
+`record` 每录一条都新开一个会话，而且不保证一条就成：agent 的第一条请求脚本批不了时，那个会话被删掉重开（最多 4 次，每次只多花 agent 的头一两步）；中途有请求被拒的那一条画面里会留下被拒的记录，脚本会重录（最多 3 条，用第一条干净的）。所以一次 `record` 可能用掉好几个会话的额度，账号的用量接近上限时不要跑。
 
 环境变量：
 
@@ -55,13 +58,13 @@ SHOTS_LANG=zh bun e2e/screenshots/capture.ts all
 脚本替你点「允许」，但只在两种情况下（`capture.ts` 的 `mayApprove`）：
 
 - 修改文件，而且文件在示例 workspace 里
-- 在示例 workspace 里运行白名单上的命令（`SAFE_COMMANDS`：跑示例项目的测试、起示例的 dev server、请求本机回环地址的 `curl`）
+- 在示例 workspace 里运行放行的 shell 命令（`commandAllowed`）。命令先拆成段（`;`、`&&`）和管道的节（`|`），每一节都得放行：跑示例项目的测试、起示例的 dev server、请求本机回环地址的 `curl`，或者只读的查看（`git status` / `log` / `diff` / `show` / `ls-files`，跟相对路径的 `cat`、`ls`、`head`、`tail`、`wc`，`grep`，`echo`）。带 `$`、反引号、重定向到文件、`||`、`&` 的命令整条不批，`sed`、`rm`、`git commit` 这类也不在里面
 
-别的请求（包括计划和提问）留着不答，脚本报错停下。到 Web UI（`http://127.0.0.1:18900`，管理员 token 在 `capture.ts` 里）看一眼，自己答复，或者改白名单，再跑一遍同一步。agent 每次的做法不完全一样，遇到一两次是正常的。
+别的请求（包括计划和提问）留着不答，脚本报错停下。到 Web UI（`http://127.0.0.1:18900`，管理员 token 在 `capture.ts` 里）看一眼，自己答复，或者改 `capture.ts` 里的规则，再跑一遍同一步。agent 每次的做法不完全一样，遇到一两次是正常的。
 
 `content.ts` 里标了 `leavePending` 的会话故意停在第一条权限请求上：手机截图和「待处理」要用它。
 
 ## 截图里不出现什么
 
-- 会话信息面板里的「用量限额」卡片：那是运行脚本的人自己 agent 账号的数据，截图前用样式藏掉
+- 运行脚本的人自己 agent 账号的数据，截图和录制前用样式藏掉：会话信息面板里的「用量限额」卡片，和 agent 在会话里发的「接近 / 达到用量上限」提示
 - 账号显示名改成 `content.ts` 里的名字；示例仓库的提交作者是虚构的；hub 用管理员 token 登录，没有邮箱

@@ -71,20 +71,23 @@ export interface Composition {
   height?: number
 }
 
+/** 首图里手机屏幕那张图的元素 id：录制的动图逐帧换它的 `src`。 */
+export const PHONE_SCREEN_ID = 'phone-screen'
+
 /**
- * 首图：手机是主角，在前面、占满画面的高度；桌面窗口在它后面，往左偏、压暗一点。
- * 要讲的事是「一部手机就够用」，所以不让桌面窗口占满画面。
+ * 首图：手机是主角，在前面、占满画面的高度；桌面窗口在它后面，只露出左边一大半、压暗一点。
+ * 要讲的事是「一部手机就够用」。画面故意不宽：README 的栏宽只有八百多像素，画面越宽，手机里的字缩得越小。
  */
 export function heroPage(desktop: string, phone: string, address: string): Composition {
-  const width = 1600
-  const height = 1000
+  const width = 1200
+  const height = 900
   const body = `
-    <div class="window" style="left:48px; top:112px; width:1150px; opacity:0.82;">
+    <div class="window" style="left:40px; top:104px; width:1040px; opacity:0.8;">
       <div class="bar"><i></i><i></i><i></i><span>${escapeHtml(address)}</span></div>
       <img src="file://${desktop}">
     </div>
-    <div class="phone" style="right:84px; top:56px; width:428px; padding:11px; border-radius:52px;">
-      <img src="file://${phone}" style="border-radius:41px;">
+    <div class="phone" style="right:56px; top:30px; width:400px; padding:11px; border-radius:52px;">
+      <img id="${PHONE_SCREEN_ID}" src="file://${phone}" style="border-radius:41px;">
     </div>`
   return { html: page(width, height, body), width, height }
 }

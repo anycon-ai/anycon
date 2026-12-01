@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
-## [Unreleased]
+## [0.4.6] - 2026-12-01
 
 ### Added
 
@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Web UI: the install commands in the setup wizard match the README's quick start: `anycon init … --yes`, `anycon service install` and `anycon pair`. Before, `anycon init` without `--yes` asked for the node name and could read the next pasted line as the answer, and the block ended with `anycon daemon`, which keeps the terminal busy, without `anycon pair`.
 - Web UI: `/pair` opens the new node once the diagram has caught up and shown the channel, up to about three seconds after pairing completes (right away when the system asks for reduced motion).
+- Web UI: on screens narrower than 640px the session header keeps only the menu button, the title, the session status and "⋯". The Chat / Changes / Preview switch, the follow-up flag and the info panel toggle move into the "⋯" menu, and the node status chip is hidden because the session status already says when the node is offline.
 - Codex 0.168 and later keep each conversation on the model provider it started with: switching `model_provider` in `~/.codex/config.toml` no longer stops existing sessions, they go on with their own provider and only new sessions use the new one. A session whose provider has been removed from the config still ends its turn with `agent_config` until the provider is configured again. The adapter needed no change; tests and docs follow the new behaviour, verified on Codex 0.172.0 and Claude Code 2.1.333.
 
 ### Fixed
@@ -388,6 +389,7 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
+[0.4.6]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.6
 [0.4.5]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.5
 [0.4.4]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.4
 [0.4.3]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.3

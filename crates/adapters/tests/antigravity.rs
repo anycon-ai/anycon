@@ -181,8 +181,9 @@ async fn wake_turn_routes_permissions_and_finishes_when_quiet() {
     let evs = collect_until(&mut a, is_permission).await;
     let Some(AgentEvent::Permission(p)) = evs.last() else { unreachable!() };
     assert!(a.is_busy());
-    // 有未答请求的时候不能被静默收尾。
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(3200), a.events().recv()).await.is_err());
+    // 有未答请求的时候不能被静默收尾：等过一整个静默窗口也没有 turn_done。
+    let past_window = ACP_FAST_WAKE_QUIET + std::time::Duration::from_millis(500);
+    assert!(tokio::time::timeout(past_window, a.events().recv()).await.is_err());
     a.respond_permission(&p.request_id, PermissionDecision { option_id: Some("allow".into()), ..Default::default() })
         .await
         .unwrap();
@@ -193,5 +194,42 @@ async fn wake_turn_routes_permissions_and_finishes_when_quiet() {
         if u.input_tokens.is_none() && u.context_tokens == Some(123))
     );
     assert!(!a.is_busy());
+    a.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn wake_turn_stays_open_across_a_pause_between_model_steps() {
+    use std::time::Duration;
+    // 生产是 30 秒的窗口；真实流量里一次唤醒的两步之间静默了 4.15 秒，超过旧的 3 秒窗口（窗口的 1/10）。
+    // 这里按比例缩短：窗口 2 秒，两步之间静默 1 秒——超过「旧窗口」，短于新窗口。
+    let window = Duration::from_secs(2);
+    let gap = Duration::from_secs(1);
+    assert!(gap > window / 10 && gap < window);
+    let h = agy()
+        .var("FAKE_ACP_WAKE_GAP_MS", &gap.as_millis().to_string())
+        .timings(anycon_adapters::acp::Timings { wake_quiet: window, ..acp_fast_timings() });
+    let mut a = h.spawn(SessionSettings::default(), None).await;
+    started(&mut a).await;
+    assert_usage_and_done(&run_turn(&mut a, "agy-wake-steps").await);
+    assert_eq!(next_event(&mut a).await, AgentEvent::TurnStarted);
+    let evs = collect_until(&mut a, is_turn_done).await;
+    assert!(!evs.contains(&AgentEvent::TurnStarted), "the wakeup was split into several turns: {evs:?}");
+    assert_eq!(text_of(&evs), "second step");
+    let tools: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Event(Event::ToolResult { id, .. }) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools, ["step1", "step2"]);
+    assert!(matches!(
+        evs.last(),
+        Some(AgentEvent::Event(Event::TurnDone { reason: TurnDoneReason::Completed, usage: Some(u), .. }))
+        if u.context_tokens == Some(456)
+    ));
+    assert!(!a.is_busy());
+    // 收尾之后没有再开 turn。
+    assert!(tokio::time::timeout(window, a.events().recv()).await.is_err());
     a.shutdown().await.unwrap();
 }

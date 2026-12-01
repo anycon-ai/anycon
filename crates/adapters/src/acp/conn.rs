@@ -51,6 +51,11 @@ pub struct Timings {
     pub request: Duration,
     /// `session/close` 的上限。
     pub close: Duration,
+    /// agy 后台唤醒开的 turn 静默多久算结束（另外还要没有 prompt 在跑、没有未完成的工具、没有待答请求）。
+    /// agy 不发后台 turn 的结束标志，只能按静默判断。模型两步之间的静默常常超过几秒（上下文越大越长），
+    /// 窗口太短会把一次唤醒拆成多个 turn，每个都推一次「turn 完成」、给派发的会话写一段不完整的「经过」；
+    /// 代价是后台活动结束后，会话多显示「运行中」最多这么久。见 ADR-69。
+    pub wake_quiet: Duration,
     pub shutdown: ShutdownTimings,
 }
 
@@ -61,6 +66,7 @@ impl Default for Timings {
             session: Duration::from_secs(60),
             request: Duration::from_secs(30),
             close: Duration::from_secs(10),
+            wake_quiet: Duration::from_secs(30),
             shutdown: ShutdownTimings::default(),
         }
     }
@@ -383,7 +389,8 @@ impl Connection {
                 Some(self.rpc.request("session/resume", params, timings.session).await)
             } else if caps.load_session {
                 // 重放期间的更新一律吞掉：先登记，响应回来才放行
-                let s = Session::new(&sid, &cwd, model.clone(), false, self.rpc.clone(), self.profile);
+                let s =
+                    Session::new(&sid, &cwd, model.clone(), false, self.rpc.clone(), self.profile, timings.wake_quiet);
                 s.replaying.store(true, Ordering::SeqCst);
                 self.sessions.lock().expect("sessions lock").insert(sid.clone(), s.clone());
                 let r = self.rpc.request("session/load", params, timings.session).await;
@@ -402,7 +409,7 @@ impl Connection {
             };
             match result {
                 Some(Ok(v)) => {
-                    let s = Session::new(&sid, &cwd, model, false, self.rpc.clone(), self.profile);
+                    let s = Session::new(&sid, &cwd, model, false, self.rpc.clone(), self.profile, timings.wake_quiet);
                     s.set_state(ConfigState::from_response(&v));
                     self.sessions.lock().expect("sessions lock").insert(sid, s.clone());
                     return Ok((s, Opened::Resumed));
@@ -442,7 +449,7 @@ impl Connection {
         let Some(sid) = v.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string) else {
             return Err(AdapterError::Protocol("session/new: the response has no sessionId".into()));
         };
-        let s = Session::new(&sid, &cwd, model, true, self.rpc.clone(), self.profile);
+        let s = Session::new(&sid, &cwd, model, true, self.rpc.clone(), self.profile, timings.wake_quiet);
         s.set_state(ConfigState::from_response(&v));
         self.sessions.lock().expect("sessions lock").insert(sid, s.clone());
         Ok((s, reset.map(Opened::ContextReset).unwrap_or(Opened::New)))
@@ -529,9 +536,6 @@ async fn forward_events(mut queued: mpsc::UnboundedReceiver<AgentEvent>, tx: mps
     }
 }
 
-/// agy 的会话级通知没有一条「后台 turn 结束」。只在没有待答权限和未完工具时按静默收尾。
-const WAKE_QUIET: Duration = Duration::from_secs(3);
-
 type PromptResult = Result<Value, RpcError>;
 
 struct Prompt {
@@ -582,10 +586,20 @@ pub struct Session {
     /// `session/load` 在重放历史：更新一律吞掉。
     replaying: AtomicBool,
     exited: AtomicBool,
+    /// agy 后台唤醒的 turn 按静默收尾的窗口（[`Timings::wake_quiet`]）：agy 的会话级通知没有一条「后台 turn 结束」。
+    wake_quiet: Duration,
 }
 
 impl Session {
-    fn new(id: &str, cwd: &str, model: Option<String>, fresh: bool, rpc: Arc<Rpc>, profile: Profile) -> Arc<Self> {
+    fn new(
+        id: &str,
+        cwd: &str,
+        model: Option<String>,
+        fresh: bool,
+        rpc: Arc<Rpc>,
+        profile: Profile,
+        wake_quiet: Duration,
+    ) -> Arc<Self> {
         let (busy, _) = watch::channel(false);
         Arc::new(Session {
             id: id.to_string(),
@@ -600,6 +614,7 @@ impl Session {
             busy,
             replaying: AtomicBool::new(false),
             exited: AtomicBool::new(false),
+            wake_quiet,
         })
     }
 
@@ -895,8 +910,8 @@ impl Session {
         let serial = flow.next_serial();
         flow.wake = Some(Wake { serial, activity: Instant::now() });
         let weak = Arc::downgrade(self);
+        let mut sleep = self.wake_quiet;
         tokio::spawn(async move {
-            let mut sleep = WAKE_QUIET;
             loop {
                 tokio::time::sleep(sleep).await;
                 let Some(session) = weak.upgrade() else {
@@ -916,17 +931,17 @@ impl Session {
         if !self.is_attached() {
             return None;
         }
-        let left = WAKE_QUIET.saturating_sub(wake.activity.elapsed());
+        let left = self.wake_quiet.saturating_sub(wake.activity.elapsed());
         if !left.is_zero() {
             return Some(left);
         }
         let mut t = self.translator.lock().expect("translator lock");
         if !flow.prompts.is_empty() || self.has_pending() || (!t.is_cancelling() && t.has_open_tools()) {
-            return Some(WAKE_QUIET);
+            return Some(self.wake_quiet);
         }
         if let Some(params) = flow.deferred.take() {
             if self.write_prompt(&mut flow, params).is_ok() {
-                return Some(WAKE_QUIET);
+                return Some(self.wake_quiet);
             }
             // 写失败时由连接退出路径收尾，不能报告消息执行成功。
             return None;

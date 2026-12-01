@@ -343,6 +343,7 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
         request: budget.cap(SESSION_CAP),
         close: CLOSE_CAP,
         shutdown: ShutdownTimings { after_stdin_close: Duration::from_millis(300), grace: Duration::from_secs(2) },
+        ..Timings::default()
     };
     let conn = match super::conn::Connection::start(&launch, &display, launch.fingerprint(), &probe_timings).await {
         Ok(c) => c,

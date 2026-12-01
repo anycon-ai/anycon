@@ -33,6 +33,7 @@ Environment (all optional)
   FAKE_ACP_RESUME_FAIL     notfound | other   session/resume and session/load fail
   FAKE_ACP_DELAY_MS        pause between streamed chunks
   FAKE_ACP_IGNORE_CANCEL   `hold` never ends on its own
+  FAKE_ACP_WAKE_GAP_MS     agy `agy-wake-steps`: silence between the two steps of the wakeup (default 0)
 """
 import json
 import os
@@ -415,6 +416,18 @@ def run_agy_prompt(sid, s, t):
         if not agy_permission(sid, s, tool):
             agy_chunk(sid, "woke up")
             update(sid, {"sessionUpdate": "usage_update", "used": 123, "size": 1048576})
+    if text == "agy-wake-steps":
+        # 后台唤醒里模型走两步：第一步的工具完成后静默一段（模型在想下一步），再出用量和下一个工具。
+        # 2026-12-01 录的 agy 1.5.21 真实流量就是这个形状，那次静默 4.15 秒。
+        first = agy_tool(sid, "Step one", "execute", {"CommandLine": "echo one"}, "step1")
+        agy_tool_update(sid, first, "in_progress", initial=True)
+        agy_tool_update(sid, first, "completed")
+        time.sleep(int(env.get("FAKE_ACP_WAKE_GAP_MS", "0")) / 1000)
+        update(sid, {"sessionUpdate": "usage_update", "used": 456, "size": 1048576})
+        second = agy_tool(sid, "Step two", "execute", {"CommandLine": "echo two"}, "step2")
+        agy_tool_update(sid, second, "in_progress", initial=True)
+        agy_tool_update(sid, second, "completed")
+        agy_chunk(sid, "second step")
 
 
 def start_agy_prompt(mid, p):

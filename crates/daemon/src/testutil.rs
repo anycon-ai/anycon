@@ -1159,6 +1159,11 @@ impl TestDaemon {
                 env_extra: env_extra.to_vec(),
                 // 测试不联系 anycon.ai（ADR-57）：缺省关，打开时只指向本机回环地址
                 update_check: update_check.clone(),
+                acp_timings: anycon_adapters::acp::Timings {
+                    // agy 后台唤醒的 turn 按静默收尾：生产 30 秒，测试里缩短
+                    wake_quiet: Duration::from_secs(1),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         )

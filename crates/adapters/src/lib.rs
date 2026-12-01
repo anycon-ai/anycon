@@ -24,10 +24,15 @@ pub use mock::MockAdapter;
 
 /// 内置 adapter（claude-code、codex、antigravity、mock）。是否启用由 daemon 按配置决定（mock 的 `probe` 在未启用时返回 `Disabled`）。
 pub fn all() -> Vec<Arc<dyn Adapter>> {
+    all_with_acp_adapter(&acp::adapter_for)
+}
+
+/// [`all`]，内置的 ACP agent（antigravity）由 `acp_adapter` 按 id 造（daemon 的测试用它换上缩短的 [`acp::Timings`]）。
+pub fn all_with_acp_adapter(acp_adapter: &dyn Fn(&str) -> Arc<dyn Adapter>) -> Vec<Arc<dyn Adapter>> {
     vec![
         Arc::new(ClaudeCodeAdapter::new()),
         Arc::new(CodexAdapter::new()),
-        acp::adapter_for(acp::ANTIGRAVITY_ID),
+        acp_adapter(acp::ANTIGRAVITY_ID),
         Arc::new(MockAdapter::new()),
     ]
 }

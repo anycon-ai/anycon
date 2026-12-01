@@ -477,7 +477,7 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - 已经发出取消（turn 还没收尾）时到达的消息不插话，直接入队；有一条插话还没有结果时，后来的消息也只入队、不开新 turn（保证 agent 看到的顺序和用户发的一致）
 - 插话失败**不是** turn 失败：adapter 返回 `TurnEnded`（turn 刚结束、`turn_done` 还没被 daemon 读到）或任何其它错误时，daemon 把这条消息放回队列，按正常流程作为下一个 turn 发出，不 retire 进程、不让当前 turn 失败。adapter 收到 `interject = true` 时绝不自己开新 turn
 
-- Antigravity 插话发 `session/prompt`，先前的响应不会结束 turn，以最新请求的响应为准。已知有待答审批或提问时插话排到下一轮；如果请求已发出才收到 agy 的拒绝，保留原 turn 并提示重发。没有可靠的已读信号。没有 turn 时的 agent 输出、计划、工具调用或权限请求会开一个没有用户消息的 turn；无待答请求、无未完工具且静默 3 秒就收尾，可能把长间隔的唤醒拆成两轮。`session/load` 重放不会开 turn。
+- Antigravity 插话发 `session/prompt`，先前的响应不会结束 turn，以最新请求的响应为准。已知有待答审批或提问时插话排到下一轮；如果请求已发出才收到 agy 的拒绝，保留原 turn 并提示重发。没有可靠的已读信号。没有 turn 时的 agent 输出、计划、工具调用或权限请求会开一个没有用户消息的 turn；没有 prompt 在跑、无待答请求、无未完工具且静默 30 秒才收尾：模型两步之间常常静默好几秒，窗口短了会把一次唤醒拆成多个 turn（多次 `turn_finished` 推送、派发会话的「经过」里多段不完整的报告）；代价是活动结束后会话多显示「运行中」最多 30 秒，静默超过 30 秒的两段活动仍是两轮（ADR-69）。`session/load` 重放不会开 turn。
 
 ### 7.6 取消
 

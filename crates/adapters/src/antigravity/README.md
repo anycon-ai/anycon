@@ -21,7 +21,7 @@ enabled = true
 | `session/request_permission` | 原生选项经 anycon 审批；一直等审批或提问时不能插话，已知待答则排到下一轮 |
 | `tool_call`、`tool_call_update` | PascalCase 的 `rawInput` 照常识别；shell 输出在形状完全匹配时去掉包装，保留退出码；编辑 diff 有旧文本表示修改 |
 | `PromptResponse.usage` | `inputTokens` / `outputTokens` / `cachedReadTokens` / `cachedWriteTokens` → `turn_done.usage` 中对应字段，不另加思考 token；`usage_update` 给当前上下文窗口，不是套餐额度 |
-| prompt 外的文字、思考、计划、工具、权限 | 自动开 turn；无待答请求和未结束工具时，静默 3 秒收尾（没收到可靠的结束标志）；没有后台任务数，不保证空闲回收时保活 |
+| prompt 外的文字、思考、计划、工具、权限 | 自动开 turn；没有可靠的结束标志，按静默收尾：无待答请求和未结束工具时静默 30 秒（`acp::Timings::wake_quiet`）。模型两步之间常常静默好几秒，窗口短了会把一次唤醒拆成多个 turn；代价是活动结束后多显示「运行中」最多 30 秒。没有后台任务数，不保证空闲回收时保活 |
 | `session/resume` / `session/load` / `session/close` | 续接（重放不显示）及空闲脱离，最后一个会话脱离后关进程 |
 
 不提供 `no_push`（agy 1.5.21 的启动 `--settings` 不能可靠地在 ACP 下拒绝命令，见 ADR-69），派发时要明确关闭「不 push、不开 PR」。没有会话级 env、rewind、套餐占用百分比或斜杠命令列表事件；斜杠命令可按文字发送。

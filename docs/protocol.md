@@ -431,7 +431,7 @@ Event =
 
 | code | 含义 | 上游信号 | 恢复时间 `resets_at_ms` |
 |---|---|---|---|
-| `usage_limit` | 账号的用量 / 额度已达上限（套餐的会话 / 周 / 按模型窗口、用量额度的花费上限；Codex 的 `usageLimitExceeded` 还包括 API key 的计费额度用完，那种情况不会自己恢复） | Codex `codexErrorInfo = usageLimitExceeded`；Claude Code：首选 turn 里带 `api_error = usage_limit_reached` 的 API 错误消息（`@internal` 字段，上游说明只有账号自己的用量限额才带它），回退是 429 的 `result` 且最近一条 `rate_limit_event` 是 `rejected` | 上游给了才有：Codex 取 `account/rateLimits/updated` 里已用满（`usedPercent ≥ 100`）、恢复时间还在未来的窗口，按计量桶选（见下）；Claude Code 取 `rate_limit_info.resetsAt`，已经过去的不带。没有就缺省，不估算 |
+| `usage_limit` | 账号的用量 / 额度已达上限（套餐的会话 / 周 / 按模型窗口、用量额度的花费上限；Codex 的 `usageLimitExceeded` 还包括 API key 的计费额度用完，那种情况不会自己恢复；Codex 0.172 起把 API key / 项目 / 组织的花费上限单独报出来） | Codex `codexErrorInfo = usageLimitExceeded`、`apiKeySpendLimitExceeded`、`projectSpendLimitExceeded`、`organizationSpendLimitExceeded`；Claude Code：首选 turn 里带 `api_error = usage_limit_reached` 的 API 错误消息（`@internal` 字段，上游说明只有账号自己的用量限额才带它），回退是 429 的 `result` 且最近一条 `rate_limit_event` 是 `rejected` | 上游给了才有：Codex 只对 `usageLimitExceeded` 取 `account/rateLimits/updated` 里已用满（`usedPercent ≥ 100`）、恢复时间还在未来的窗口，按计量桶选（见下）；Claude Code 取 `rate_limit_info.resetsAt`，已经过去的不带。没有就缺省，不估算 |
 | `rate_limited` | 请求限流，稍后重试即可（旧 daemon 上，Codex 的用量耗尽等也还是这个码，所以文案保持中性） | Codex `rateLimitExceeded`、HTTP 429；Claude Code 的 `result` 是 429 且不满足上面的用量耗尽信号 | 不带 |
 | `overloaded` | 上游容量问题，和自己的额度无关，稍后重试或换模型 | Codex `serverOverloaded`、`policyCapacityUnavailable`（按策略分到的容量暂时没有）、`flexUnavailable`（"Flex capacity unavailable."）；Claude Code `result.api_error_status = 529` | 不带 |
 | `budget_exceeded` | 会话的 token 预算用完了，要改 agent 自己的配置 | Codex `sessionBudgetExceeded`（会话共享的 token 预算；Claude Code 的 `error_max_budget_usd` 没有 `error` 事件，只有 `turn_done { reason: budget }`） | 不带 |

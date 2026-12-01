@@ -222,10 +222,12 @@ for await (const ev of session.send('run the tests and fix whatever fails')) {
 |---|---|
 | Claude Code | Native adapter (bidirectional `stream-json`) |
 | Codex | Native adapter (`codex app-server`, `codex-cli` ≥ 0.157.0) |
-| OpenCode, Gemini CLI, Goose, Kimi Code, Qwen Code, Cursor, GitHub Copilot, Pi | [ACP](https://agentclientprotocol.com) v1 adapter. The command must already be on the daemon's `PATH`. Nothing is fetched with `npx` / `uvx`. |
+| Antigravity CLI | Native adapter (`agy acp`, `[agents.antigravity]`) |
+| Gemini CLI | ACP v1 adapter. Personal users migrated to Antigravity CLI on June 18, 2026. |
+| OpenCode, Goose, Kimi Code, Qwen Code, Cursor, GitHub Copilot, Pi | [ACP](https://agentclientprotocol.com) v1 adapter. The command must already be on the daemon's `PATH`. Nothing is fetched with `npx` / `uvx`. |
 | Any other ACP agent | `anycon config set agents.acp.<name>.command "<command>"` |
 
-Installed agents are picked up automatically. Turn one off with `anycon config set agents.<id>.enabled false` (`agents.acp.<id>.enabled` for an ACP agent). Planned next: custom agents registered as nodes through the SDK. See the [roadmap](docs/roadmap.md).
+Installed agents are picked up automatically. Turn one off with `anycon config set agents.<id>.enabled false` (`agents.acp.<id>.enabled` for a generic ACP agent). Planned next: custom agents registered as nodes through the SDK. See the [roadmap](docs/roadmap.md).
 
 ## Trade-offs
 

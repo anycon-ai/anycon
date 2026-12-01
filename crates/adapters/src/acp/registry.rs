@@ -78,8 +78,17 @@ pub fn registry_ids() -> impl Iterator<Item = &'static str> {
 
 /// 不能用作 ACP agent 名字的词：别的 adapter 的 id，以及 `[agents]` 表里本来就有含义的键（`config.agents.<键>` 和
 /// `config.agents.acp.<名字>` 在序列化的配置里共用一个命名空间）。
-pub const RESERVED_NAMES: &[&str] =
-    &["claude-code", "codex", "mock", "acp", "env", "env_from_login_shell", "probe_interval", "probe_timeout"];
+pub const RESERVED_NAMES: &[&str] = &[
+    "claude-code",
+    "codex",
+    "antigravity",
+    "mock",
+    "acp",
+    "env",
+    "env_from_login_shell",
+    "probe_interval",
+    "probe_timeout",
+];
 
 /// agent 名字的规则：小写字母 / 数字开头，之后可以有小写字母、数字、`-`、`_`，最多 32 个字符。名字会出现在命令行
 /// （`--agent <名字>`）、会话记录和配置键里，所以收紧到不需要转义的字符。

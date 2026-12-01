@@ -667,6 +667,23 @@ impl Agents {
         Ok(())
     }
 
+    pub(crate) fn validate_settings_change(
+        &self,
+        id: &str,
+        old: &SessionSettings,
+        new: &SessionSettings,
+    ) -> Result<(), RpcError> {
+        let adapter = self
+            .adapter(id)
+            .ok_or_else(|| RpcError::new(ErrorCode::AgentUnavailable, format!("unknown agent {id}")))?;
+        adapter.validate_settings_change(old, new).map_err(|e| match e {
+            anycon_agent_api::AdapterError::InvalidSettings { field, reason } => {
+                RpcError::invalid_settings(field, reason)
+            }
+            other => RpcError::new(ErrorCode::Invalid, other.to_string()),
+        })
+    }
+
     /// 某个 mode 是否是危险模式（审计用）。
     pub fn is_dangerous_mode(&self, id: &str, info: &AgentInfo, mode: &str) -> bool {
         let cfg = self.config.get();
@@ -1073,7 +1090,7 @@ mod tests {
         assert_eq!(f.fake.probe_calls.load(Ordering::SeqCst), 0, "disabled agents are not probed");
     }
 
-    /// 内置的真实 agent（claude-code、codex）没有 `[agents.<id>]` 段也参与探测；`mock` 没有段就不出现；
+    /// 内置的真实 agent 没有 `[agents.<id>]` 段也参与探测；`mock` 没有段就不出现；
     /// `enabled = false` 才关（daemon.md § 5.6）。
     #[tokio::test]
     async fn builtin_agents_are_probed_without_a_config_section_and_mock_is_not() {
@@ -1089,7 +1106,11 @@ mod tests {
                 shell: None,
                 warning: None,
             });
-            let fakes = [FakeAdapter::new("claude-code"), FakeAdapter::new("codex"), FakeAdapter::new("mock")];
+            let antigravity = FakeAdapter::new("antigravity");
+            *antigravity.driver.lock().unwrap() = "antigravity-acp";
+            *antigravity.status.lock().unwrap() = AgentStatus::NotInstalled;
+            let fakes =
+                [FakeAdapter::new("claude-code"), FakeAdapter::new("codex"), FakeAdapter::new("mock"), antigravity];
             let adapters: Vec<Arc<dyn Adapter>> = fakes.iter().map(|f| f.clone() as Arc<dyn Adapter>).collect();
             let agents = Agents::new(adapters, config.clone(), env, store, Clients::new(), paths).await;
             (d, agents, config, fakes)
@@ -1098,8 +1119,9 @@ mod tests {
         agents.refresh_all().await;
         let l = agents.list();
         let ids: Vec<&str> = l.agents.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, vec!["claude-code", "codex"], "no section needed; mock stays hidden");
-        assert!(l.agents.iter().all(|a| a.status == AgentStatus::Ready && a.enabled), "{:?}", l.agents);
+        assert_eq!(ids, vec!["antigravity", "claude-code", "codex"], "no section needed; mock stays hidden");
+        assert_eq!(l.agents[0].status, AgentStatus::NotInstalled);
+        assert!(l.agents[1..].iter().all(|a| a.status == AgentStatus::Ready && a.enabled), "{:?}", l.agents);
         assert_eq!(fakes[2].probe_calls.load(Ordering::SeqCst), 0, "mock is never probed without its section");
 
         // `enabled = false` 关掉其中一个：仍然列出（disabled），不探测

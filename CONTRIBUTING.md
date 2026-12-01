@@ -11,7 +11,7 @@
 | `crates/crypto` | Noise 握手与加密、CPace；同一份实现编译成 Rust / wasm（→ `packages/protocol/wasm`，生成产物不进仓库） |
 | `crates/hub` | `anycon-hub` 二进制；`docker/` 是它的镜像和 compose 示例 |
 | `crates/daemon` | daemon 核心：会话、workspace、worktree、权限、存储 |
-| `crates/adapters` | Claude Code / Codex / ACP（OpenCode、Gemini CLI 等一切说 ACP 的 agent）/ mock adapter |
+| `crates/adapters` | Claude Code / Codex / Antigravity CLI / ACP（OpenCode、Gemini CLI 等一切说 ACP 的 agent）/ mock adapter |
 | `crates/cli` | `anycon` 二进制（daemon + CLI 合一）；`scripts/dev.sh` 是 `just dev` 的实现 |
 | `web/` | Web UI（React + Vite），构建产物嵌入 hub |
 | `packages/protocol` | 生成的 TS 类型、信封 / JSON-RPC 编解码、wasm 封装 |

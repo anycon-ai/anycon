@@ -899,7 +899,7 @@ impl ClientSink for ChanSink {
 enum Kit {
     /// 假 adapter（`fake`）。
     Fake,
-    /// `anycon_adapters::all()`（真 mock / claude-code / codex，不含 ACP）。
+    /// `anycon_adapters::all()`（真 mock / claude-code / codex / antigravity，不含通用 ACP）。
     Real,
     /// daemon 默认的集合（三个内置的加上配置里的 ACP agent，随配置热增减）；带的是要等它探测完成的那个 agent。
     Acp(&'static str),
@@ -961,7 +961,7 @@ impl TestDaemon {
             .await
     }
 
-    /// 带 ACP agent 的 daemon：adapter 集合是 daemon 默认的（三个内置的加上配置里的 ACP agent），注册表里的 ACP agent 全部关掉
+    /// 带 ACP agent 的 daemon：adapter 集合是 daemon 默认的（内置 agent 加上配置里的通用 ACP agent），注册表里的 ACP agent 全部关掉
     /// （不碰机器上真装着的），要测的 agent 用 `overrides` 配（`agents.acp.<name>.command` …）。`ready_agent`：等它探测完成。
     pub async fn start_acp(overrides: &[(&str, &str)], ready_agent: &'static str) -> TestDaemon {
         Self::start_inner(
@@ -1098,7 +1098,7 @@ impl TestDaemon {
         } else {
             crate::config::set_value(&paths, &format!("agents.{ready_agent}.enabled"), "true").unwrap();
         }
-        // 内置的真实 agent 没有配置段也参与探测（daemon.md § 5.6）：测试不碰机器上真装着的 claude / codex
+        // 内置的真实 agent 没有配置段也参与探测（daemon.md § 5.6）：测试不碰机器上真装着的内置 agent
         for builtin in crate::config::BUILTIN_AGENTS {
             crate::config::set_value(&paths, &format!("agents.{builtin}.enabled"), "false").unwrap();
         }

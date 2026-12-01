@@ -16,7 +16,7 @@
 //! `error { agent_exited }`，然后 `Exited { error }`；daemon 据此把各个会话标成 error，下一条消息走 resume（agent 有
 //! `session/resume` / `session/load` 时接上原来的会话，否则开新会话并说明上下文没了）。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,12 +28,14 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::codex::rpc::{classify_oversize, OversizeKind};
 use crate::common::{ExitInfo, JsonlChild, LineEvent, ShutdownTimings, SpawnSpec, DEFAULT_MAX_LINE_BYTES};
 
 use super::options::ConfigState;
 use super::permissions::{self, NativePending};
+use super::profile::{Profile, ANTIGRAVITY_LOGIN};
 use super::rpc::{classify, Incoming, Rpc, RpcError, RpcFailure, AUTH_REQUIRED, METHOD_NOT_FOUND, RESOURCE_NOT_FOUND};
 use super::translate::{Out, PromptOutcome, Translator};
 use super::wire::{AgentCaps, InitializeResult};
@@ -68,6 +70,7 @@ impl Default for Timings {
 #[derive(Debug, Clone)]
 pub struct LaunchSpec {
     pub program: PathBuf,
+    pub(crate) profile: Profile,
     pub args: Vec<String>,
     /// 子进程的完整环境（daemon 环境 + `agents.env` + `agents.<id>.env`）。ACP 的进程按 agent 共享，所以没有会话级的环境。
     pub env: Arc<HashMap<String, String>>,
@@ -231,6 +234,7 @@ pub struct Connection {
     /// `initialize` 的结果。
     pub init: InitializeResult,
     pub label: String,
+    pub(crate) profile: Profile,
     fingerprint: String,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     state: Arc<ConnState>,
@@ -283,6 +287,11 @@ impl Connection {
         ));
         let init = match rpc.request("initialize", initialize_params(), timings.handshake).await {
             Ok(v) => InitializeResult::from_value(&v),
+            Err(RpcFailure::Rpc(e)) if e.code == AUTH_REQUIRED && spec.profile == Profile::Antigravity => {
+                child.close_stdin();
+                child.kill();
+                return Err(AdapterError::NotAuthenticated(format!("{} {ANTIGRAVITY_LOGIN}", e.message)));
+            }
             Err(e) => {
                 let err = startup_failure(&child, &state, e, "initialize").await;
                 child.close_stdin();
@@ -306,12 +315,22 @@ impl Connection {
             rpc,
             init,
             label: label.to_string(),
+            profile: spec.profile,
             fingerprint,
             sessions,
             state,
             attached: AtomicUsize::new(0),
             reader: Mutex::new(Some(reader)),
         }))
+    }
+
+    fn authentication_message(&self, error: &RpcError) -> String {
+        let mut message = auth_message(&self.label, &self.init, error);
+        if self.profile == Profile::Antigravity {
+            message.push_str(". ");
+            message.push_str(ANTIGRAVITY_LOGIN);
+        }
+        message
     }
 
     pub fn caps(&self) -> &AgentCaps {
@@ -364,7 +383,7 @@ impl Connection {
                 Some(self.rpc.request("session/resume", params, timings.session).await)
             } else if caps.load_session {
                 // 重放期间的更新一律吞掉：先登记，响应回来才放行
-                let s = Session::new(&sid, &cwd, model.clone(), false, self.rpc.clone());
+                let s = Session::new(&sid, &cwd, model.clone(), false, self.rpc.clone(), self.profile);
                 s.replaying.store(true, Ordering::SeqCst);
                 self.sessions.lock().expect("sessions lock").insert(sid.clone(), s.clone());
                 let r = self.rpc.request("session/load", params, timings.session).await;
@@ -383,7 +402,7 @@ impl Connection {
             };
             match result {
                 Some(Ok(v)) => {
-                    let s = Session::new(&sid, &cwd, model, false, self.rpc.clone());
+                    let s = Session::new(&sid, &cwd, model, false, self.rpc.clone(), self.profile);
                     s.set_state(ConfigState::from_response(&v));
                     self.sessions.lock().expect("sessions lock").insert(sid, s.clone());
                     return Ok((s, Opened::Resumed));
@@ -393,7 +412,7 @@ impl Connection {
                     reset = Some(e.message);
                 }
                 Some(Err(RpcFailure::Rpc(e))) if e.code == AUTH_REQUIRED => {
-                    return Err(AdapterError::NotAuthenticated(auth_message(&self.label, &self.init, &e)));
+                    return Err(AdapterError::NotAuthenticated(self.authentication_message(&e)));
                 }
                 Some(Err(e)) => return Err(startup_failure(&self.child, &self.state, e, "session/resume").await),
                 None => {
@@ -401,17 +420,29 @@ impl Connection {
                 }
             }
         }
-        let v = match self.rpc.request("session/new", json!({ "cwd": cwd, "mcpServers": [] }), timings.session).await {
+        let mut params = json!({ "cwd": cwd, "mcpServers": [] });
+        if let Some(append) = req.settings.system_prompt_append.as_deref() {
+            if !self.profile.supports_append(self.caps()) {
+                return Err(AdapterError::InvalidSettings {
+                    field: "system_prompt_append".into(),
+                    reason: "the running ACP server did not advertise system prompt append".into(),
+                });
+            }
+            if !append.is_empty() {
+                self.profile.add_append(&mut params, append);
+            }
+        }
+        let v = match self.rpc.request("session/new", params, timings.session).await {
             Ok(v) => v,
             Err(RpcFailure::Rpc(e)) if e.code == AUTH_REQUIRED => {
-                return Err(AdapterError::NotAuthenticated(auth_message(&self.label, &self.init, &e)));
+                return Err(AdapterError::NotAuthenticated(self.authentication_message(&e)));
             }
             Err(e) => return Err(startup_failure(&self.child, &self.state, e, "session/new").await),
         };
         let Some(sid) = v.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string) else {
             return Err(AdapterError::Protocol("session/new: the response has no sessionId".into()));
         };
-        let s = Session::new(&sid, &cwd, model, true, self.rpc.clone());
+        let s = Session::new(&sid, &cwd, model, true, self.rpc.clone(), self.profile);
         s.set_state(ConfigState::from_response(&v));
         self.sessions.lock().expect("sessions lock").insert(sid, s.clone());
         Ok((s, reset.map(Opened::ContextReset).unwrap_or(Opened::New)))
@@ -435,6 +466,7 @@ impl Connection {
         }
         if close || busy {
             self.sessions.lock().expect("sessions lock").remove(&session.id);
+            session.clear_flow(&mut session.flow.lock().expect("flow lock"));
         }
     }
 
@@ -497,12 +529,51 @@ async fn forward_events(mut queued: mpsc::UnboundedReceiver<AgentEvent>, tx: mps
     }
 }
 
+/// agy 的会话级通知没有一条「后台 turn 结束」。只在没有待答权限和未完工具时按静默收尾。
+const WAKE_QUIET: Duration = Duration::from_secs(3);
+
+type PromptResult = Result<Value, RpcError>;
+
+struct Prompt {
+    rpc_id: u64,
+    result: Option<PromptResult>,
+}
+
+struct Wake {
+    serial: u64,
+    activity: Instant,
+}
+
+#[derive(Default)]
+struct Flow {
+    serial: u64,
+    prompts: BTreeMap<u64, Prompt>,
+    wake: Option<Wake>,
+    /// 用户消息抢在后台 turn 的 TurnStarted 到达 daemon 前发下来、此刻 agent 又在等批准。
+    deferred: Option<Value>,
+}
+
+impl Flow {
+    fn next_serial(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+
+    fn touch(&mut self) {
+        if let Some(wake) = &mut self.wake {
+            wake.activity = Instant::now();
+        }
+    }
+}
+
 /// agent 里的一个会话，读任务和 `AcpHandle` 共用。
 pub struct Session {
     pub id: String,
     pub cwd: String,
     rpc: Arc<Rpc>,
     pub translator: Mutex<Translator>,
+    profile: Profile,
+    flow: Mutex<Flow>,
     pub state: Mutex<ConfigState>,
     events: Mutex<Option<mpsc::UnboundedSender<AgentEvent>>>,
     /// anycon 的 request_id → 原生上下文。
@@ -514,13 +585,15 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(id: &str, cwd: &str, model: Option<String>, fresh: bool, rpc: Arc<Rpc>) -> Arc<Self> {
+    fn new(id: &str, cwd: &str, model: Option<String>, fresh: bool, rpc: Arc<Rpc>, profile: Profile) -> Arc<Self> {
         let (busy, _) = watch::channel(false);
         Arc::new(Session {
             id: id.to_string(),
             cwd: cwd.to_string(),
             rpc,
-            translator: Mutex::new(Translator::new(cwd.to_string(), model, fresh)),
+            translator: Mutex::new(Translator::new(cwd.to_string(), model, fresh).with_profile(profile)),
+            profile,
+            flow: Mutex::new(Flow::default()),
             state: Mutex::new(ConfigState::default()),
             events: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
@@ -608,7 +681,7 @@ impl Session {
     }
 
     /// 一条 `session/update` 的 `update`。
-    fn on_update(&self, update: &Value) {
+    fn on_update(self: &Arc<Self>, update: &Value) {
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("config_option_update") => {
                 if let Some(opts) = update.get("configOptions") {
@@ -632,11 +705,21 @@ impl Session {
         if self.replaying.load(Ordering::SeqCst) {
             return;
         }
-        let outs = self.translator.lock().expect("translator lock").on_update(update);
-        self.dispatch(outs);
+        let mut flow = self.flow.lock().expect("flow lock");
+        let mut t = self.translator.lock().expect("translator lock");
+        let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        if matches!(
+            kind,
+            Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan")
+        ) {
+            self.wake(&mut flow, &mut t);
+        } else if kind == Some("usage_update") {
+            flow.touch();
+        }
+        self.dispatch(t.on_update(update));
     }
 
-    fn on_request(&self, id: Value, method: &str, params: &Value) {
+    fn on_request(self: &Arc<Self>, id: Value, method: &str, params: &Value) {
         if self.replaying.load(Ordering::SeqCst) {
             let result = if method == permissions::M_ELICITATION {
                 json!({ "action": "cancel" })
@@ -646,13 +729,13 @@ impl Session {
             self.rpc.reply(&id, result);
             return;
         }
-        let outs = {
-            let mut t = self.translator.lock().expect("translator lock");
-            if method == permissions::M_ELICITATION {
-                t.on_elicitation(id, params)
-            } else {
-                t.on_permission(id, params)
-            }
+        let mut flow = self.flow.lock().expect("flow lock");
+        let mut t = self.translator.lock().expect("translator lock");
+        self.wake(&mut flow, &mut t);
+        let outs = if method == permissions::M_ELICITATION {
+            t.on_elicitation(id, params)
+        } else {
+            t.on_permission(id, params)
         };
         self.dispatch(outs);
     }
@@ -662,27 +745,196 @@ impl Session {
         let found = {
             let mut p = self.pending.lock().expect("pending lock");
             let key = p.iter().find(|(_, n)| &n.rpc_id == request_id).map(|(k, _)| k.clone());
-            key.and_then(|k| p.remove(&k))
+            key.and_then(|k| p.remove(&k).map(|native| (k, native)))
         };
-        if let Some(native) = found {
+        if let Some((request_id, native)) = found {
             if let Ok(v) = permissions::build_response(&native, &Default::default(), true) {
                 self.rpc.reply(&native.rpc_id, v);
+            }
+            if self.profile == Profile::Antigravity {
+                self.emit(AgentEvent::PermissionWithdrawn { request_id });
             }
         }
     }
 
-    /// `session/prompt` 有了结局。
-    pub fn finish_prompt(&self, result: Result<Value, RpcFailure>) {
-        let outcome = match result {
-            Ok(v) => {
-                PromptOutcome::StopReason(v.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn").to_string())
+    pub(crate) fn send_prompt(self: &Arc<Self>, blocks: Vec<Value>, interject: bool) -> Result<(), AdapterError> {
+        let mut flow = self.flow.lock().expect("flow lock");
+        let mut t = self.translator.lock().expect("translator lock");
+        let active = t.is_busy();
+        let wake_only = flow.wake.is_some() && flow.prompts.is_empty();
+        let params = json!({ "sessionId": self.id, "prompt": blocks });
+        if interject {
+            if self.profile != Profile::Antigravity {
+                return Err(AdapterError::Unsupported(
+                    "ACP agents cannot take a message in the middle of a turn".into(),
+                ));
             }
-            Err(RpcFailure::Rpc(e)) => PromptOutcome::Error(e),
-            // 进程没了：收尾由读任务的退出路径做
-            Err(RpcFailure::Closed | RpcFailure::Timeout) => return,
+            if !active || t.is_cancelling() || self.has_pending() {
+                // agy 拒绝在权限/提问待答时插话；让 daemon 把它按原顺序放回队列。
+                return Err(AdapterError::TurnEnded);
+            }
+        } else if active {
+            if !wake_only || t.is_cancelling() || flow.deferred.is_some() {
+                return Err(AdapterError::Unsupported("the agent is already running a turn".into()));
+            }
+            if self.has_pending() {
+                flow.deferred = Some(params);
+                return Ok(());
+            }
+        }
+        if !active {
+            t.begin_turn();
+            self.busy.send_replace(true);
+        }
+        if let Err(e) = self.write_prompt(&mut flow, params) {
+            if !active {
+                t.abort_turn();
+                self.busy.send_replace(false);
+            }
+            return Err(map_failure("session/prompt", e));
+        }
+        Ok(())
+    }
+
+    fn write_prompt(self: &Arc<Self>, flow: &mut Flow, params: Value) -> Result<(), RpcFailure> {
+        let serial = flow.next_serial();
+        let session = Arc::downgrade(self);
+        let rpc_id = self.rpc.start_with("session/prompt", params, move |result| {
+            if let Some(session) = session.upgrade() {
+                session.finish_prompt(serial, result);
+            }
+        })?;
+        flow.prompts.insert(serial, Prompt { rpc_id, result: None });
+        Ok(())
+    }
+
+    fn clear_flow(&self, flow: &mut Flow) {
+        for (_, prompt) in std::mem::take(&mut flow.prompts) {
+            self.rpc.forget(prompt.rpc_id);
+        }
+        flow.wake = None;
+        flow.deferred = None;
+    }
+
+    fn finish_prompt(&self, serial: u64, result: PromptResult) {
+        let mut flow = self.flow.lock().expect("flow lock");
+        if !flow.prompts.contains_key(&serial) {
+            return;
+        }
+        if self.profile == Profile::Antigravity
+            && result.as_ref().is_err_and(|e| {
+                e.code == -32603
+                    && e.message.contains("the running prompt is waiting for a permission or question answer")
+            })
+            && (flow.prompts.len() > 1 || flow.wake.is_some())
+        {
+            // 权限请求和插话可能在线路上交错。拒绝的是插话，不是原来的 turn。
+            flow.prompts.remove(&serial);
+            self.emit_event(Event::Error {
+                code: "interjection_blocked".into(),
+                message: "Antigravity did not accept the message because it is waiting for an answer. Answer the request and resend the message.".into(),
+                recoverable: true, resets_at_ms: None, limit_scope: None,
+            });
+        } else if let Some(p) = flow.prompts.get_mut(&serial) {
+            p.result = Some(result);
+        }
+        // 只让最新收到的 prompt 完成 turn。被顶掉的响应可能先到，也可能晚到。
+        let Some(result) = flow.prompts.last_entry().and_then(|mut p| p.get_mut().result.take()) else {
+            return;
         };
-        let outs = self.translator.lock().expect("translator lock").finish_turn(outcome);
-        self.dispatch(outs);
+        self.clear_flow(&mut flow);
+        let mut t = self.translator.lock().expect("translator lock");
+        let (outcome, usage) = match &result {
+            Ok(v) => {
+                let stop = if self.profile == Profile::Antigravity && t.is_cancelling() {
+                    "cancelled"
+                } else {
+                    v.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn")
+                };
+                (PromptOutcome::StopReason(stop.into()), v.get("usage"))
+            }
+            Err(e) => (PromptOutcome::Error(e.clone()), None),
+        };
+        self.dispatch(t.finish_with_usage(outcome, usage));
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.pending.lock().expect("pending lock").is_empty()
+    }
+
+    /// 让计时从答复权限之后重新开始，避免刚批准就因为上一段静默收尾。
+    pub(crate) fn touch_wake(&self) {
+        self.flow.lock().expect("flow lock").touch();
+    }
+
+    pub(crate) fn cancel_turn(&self) {
+        let mut flow = self.flow.lock().expect("flow lock");
+        self.translator.lock().expect("translator lock").mark_cancel_requested();
+        flow.deferred = None;
+        flow.touch();
+        let pending: Vec<_> = self.pending.lock().expect("pending lock").drain().collect();
+        for (_, native) in pending {
+            if let Ok(v) = permissions::build_response(&native, &Default::default(), true) {
+                self.rpc.reply(&native.rpc_id, v);
+            }
+        }
+        self.rpc.notify("session/cancel", json!({ "sessionId": self.id }));
+    }
+
+    fn wake(self: &Arc<Self>, flow: &mut Flow, t: &mut Translator) {
+        if self.profile != Profile::Antigravity || !self.is_attached() {
+            return;
+        }
+        flow.touch();
+        if t.is_busy() {
+            return;
+        }
+        t.begin_turn();
+        self.busy.send_replace(true);
+        self.emit(AgentEvent::TurnStarted);
+        let serial = flow.next_serial();
+        flow.wake = Some(Wake { serial, activity: Instant::now() });
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut sleep = WAKE_QUIET;
+            loop {
+                tokio::time::sleep(sleep).await;
+                let Some(session) = weak.upgrade() else {
+                    return;
+                };
+                let Some(next) = session.check_wake(serial) else {
+                    return;
+                };
+                sleep = next;
+            }
+        });
+    }
+
+    fn check_wake(self: &Arc<Self>, serial: u64) -> Option<Duration> {
+        let mut flow = self.flow.lock().expect("flow lock");
+        let wake = flow.wake.as_ref().filter(|w| w.serial == serial)?;
+        if !self.is_attached() {
+            return None;
+        }
+        let left = WAKE_QUIET.saturating_sub(wake.activity.elapsed());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        let mut t = self.translator.lock().expect("translator lock");
+        if !flow.prompts.is_empty() || self.has_pending() || (!t.is_cancelling() && t.has_open_tools()) {
+            return Some(WAKE_QUIET);
+        }
+        if let Some(params) = flow.deferred.take() {
+            if self.write_prompt(&mut flow, params).is_ok() {
+                return Some(WAKE_QUIET);
+            }
+            // 写失败时由连接退出路径收尾，不能报告消息执行成功。
+            return None;
+        }
+        flow.wake = None;
+        let stop = if t.is_cancelling() { "cancelled" } else { "end_turn" };
+        self.dispatch(t.finish_turn(PromptOutcome::StopReason(stop.into())));
+        None
     }
 
     /// 进程退出：收尾，通知句柄。`expected`：我们自己在关（`shutdown`）。
@@ -690,6 +942,8 @@ impl Session {
         if self.exited.swap(true, Ordering::SeqCst) {
             return;
         }
+        let mut flow = self.flow.lock().expect("flow lock");
+        self.clear_flow(&mut flow);
         let fin = self.translator.lock().expect("translator lock").finish_process();
         self.dispatch(fin.out);
         self.busy.send_replace(false);

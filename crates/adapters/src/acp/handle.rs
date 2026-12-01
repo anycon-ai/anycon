@@ -2,7 +2,7 @@
 //!
 //! - `send`：`session/prompt`。请求写出去就返回（一个 turn 可以跑很久，`AgentHandle` 的 `send` 不能等它），等响应的任务在
 //!   响应到达时收尾 turn（`turn_done`）。agent 声明 `promptCapabilities.image` 时图片附件作 `image` 内容块（图在前、文字在后）。
-//!   `interject` 恒为假：ACP v1 没有往进行中的 turn 里插话。
+//!   通用 ACP 不支持插话；Antigravity profile 用新的 `session/prompt` 接管响应。
 //! - `cancel`：先把未答复的权限请求 / elicitation 按取消答复（规格要求取消时必须这样），再发 `session/cancel` 通知，
 //!   agent 以 `stopReason: cancelled` 结束 prompt。**不发 SIGINT 兜底**：进程是这个 agent 所有会话共用的，杀了会连累别的会话；
 //!   agent 迟迟不收尾由 daemon 的取消宽限处理（它会让这个句柄 `shutdown`）。
@@ -10,7 +10,7 @@
 //!   （`applied_now`），不需要重启。只设和上一次**请求值**不一样的：agent 自己切了模式（比如批准计划之后）不会被 daemon 记着的旧值冲掉。
 //! - `shutdown`：会话脱离（见 `conn.rs`）；最后一个句柄走的时候关进程。幂等（daemon 会调两次）。
 //!
-//! 设置里 ACP 不支持的字段（`env`、`system_prompt_append`、`max_turns`、`max_budget_usd`）在 `validate_settings_values` 里拒绝。
+//! `validate_settings_values` 拒绝会话级 `env`、`max_turns` / `max_budget_usd` 和未声明能力时的 `system_prompt_append`。
 
 use std::sync::Arc;
 
@@ -24,23 +24,30 @@ use tokio::sync::mpsc;
 
 use crate::common::IMAGE_MIMES;
 
-use super::conn::{map_failure, Connection, Pool, Session, Timings};
+use super::conn::{Connection, Pool, Session, Timings};
 use super::options::ModeTarget;
 use super::permissions;
+use super::profile::Profile;
 use super::rpc::{Rpc, RpcFailure};
 
 /// ACP 不支持的会话设置。
-pub fn validate_settings_values(s: &SessionSettings) -> Result<()> {
+pub(crate) fn validate_settings_values(s: &SessionSettings, profile: Profile, append_supported: bool) -> Result<()> {
     let unsupported = |field: &str, reason: &str| {
         Err(AdapterError::InvalidSettings { field: field.to_string(), reason: reason.to_string() })
     };
+    if !s.env.is_empty() && profile == Profile::Antigravity {
+        return unsupported(
+            "env",
+            "Antigravity shares a process across sessions; set the environment in agents.antigravity.env",
+        );
+    }
     if !s.env.is_empty() {
         return unsupported(
             "env",
             "an ACP agent runs as one process shared by all its sessions, so a per-session environment is not supported; set it with agents.acp.<id>.env",
         );
     }
-    if s.system_prompt_append.is_some() {
+    if s.system_prompt_append.is_some() && !append_supported {
         return unsupported("system_prompt_append", "not supported by ACP agents");
     }
     if s.max_turns.is_some() {
@@ -295,15 +302,6 @@ impl AcpHandle {
             self.announce_started();
         }
     }
-
-    fn cancel_pending_requests(&self) {
-        let pending: Vec<_> = self.session.pending.lock().expect("pending lock").drain().collect();
-        for (_, native) in pending {
-            if let Ok(v) = permissions::build_response(&native, &PermissionDecision::default(), true) {
-                self.conn.rpc.reply(&native.rpc_id, v);
-            }
-        }
-    }
 }
 
 #[async_trait::async_trait]
@@ -320,34 +318,12 @@ impl AgentHandle for AcpHandle {
         if self.conn.is_dead() {
             return Err(AdapterError::Exited("the ACP agent is not running".into()));
         }
-        if input.interject {
-            // `capabilities.interject` 是 false，daemon 不会这样发
-            return Err(AdapterError::Unsupported("ACP agents cannot take a message in the middle of a turn".into()));
-        }
-        if self.session.is_busy() {
-            return Err(AdapterError::Unsupported("the agent is already running a turn".into()));
-        }
         let blocks = prompt_blocks(&input, self.conn.caps().prompt_capabilities.image).await?;
-        self.session.translator.lock().expect("translator lock").begin_turn();
-        self.session.busy.send_replace(true);
-        let pending =
-            match self.conn.rpc.start("session/prompt", json!({ "sessionId": self.session.id, "prompt": blocks })) {
-                Ok(p) => p,
-                Err(e) => {
-                    self.session.translator.lock().expect("translator lock").abort_turn();
-                    self.session.busy.send_replace(false);
-                    return Err(map_failure("session/prompt", e));
-                }
-            };
-        let session = self.session.clone();
-        tokio::spawn(async move {
-            let result = pending.wait().await;
-            session.finish_prompt(result);
-        });
-        Ok(())
+        self.session.send_prompt(blocks, input.interject)
     }
 
     async fn respond_permission(&mut self, request_id: &str, decision: PermissionDecision) -> Result<()> {
+        self.session.touch_wake();
         let native = self.session.pending.lock().expect("pending lock").remove(request_id);
         let Some(native) = native else {
             // 取消 / 重复答复 / agent 自己了结的竞态：幂等。
@@ -381,7 +357,8 @@ impl AgentHandle for AcpHandle {
 
     async fn set_settings(&mut self, settings: &SessionSettings) -> Result<SettingsApply> {
         // 校验在做任何事之前，非法设置不会留下半截状态
-        validate_settings_values(settings)?;
+        validate_settings_values(settings, self.conn.profile, self.conn.profile.supports_append(self.conn.caps()))?;
+        self.conn.profile.validate_append_change(&self.requested, settings)?;
         if self.conn.is_dead() {
             return Err(AdapterError::Exited("the ACP agent is not running".into()));
         }
@@ -399,10 +376,7 @@ impl AgentHandle for AcpHandle {
         if !self.session.is_busy() {
             return Ok(());
         }
-        self.session.translator.lock().expect("translator lock").mark_cancel_requested();
-        // 未答复的请求按取消答复（规格：取消时必须），再通知 agent
-        self.cancel_pending_requests();
-        self.conn.rpc.notify("session/cancel", json!({ "sessionId": self.session.id }));
+        self.session.cancel_turn();
         Ok(())
     }
 
@@ -414,11 +388,7 @@ impl AgentHandle for AcpHandle {
         let busy = self.session.is_busy();
         if busy {
             // 关闭期间 / 之后到达的东西都是预期内的
-            self.session.translator.lock().expect("translator lock").mark_cancel_requested();
-            self.cancel_pending_requests();
-            if !self.conn.is_dead() {
-                self.conn.rpc.notify("session/cancel", json!({ "sessionId": self.session.id }));
-            }
+            self.session.cancel_turn();
         }
         // 进程还活着时通知读任务这是正常收尾：先发 `Exited`（daemon 把它当作句柄的终结），再脱离
         self.session.emit(AgentEvent::Exited { code: Some(0), error: None });

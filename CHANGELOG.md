@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- Native Antigravity CLI support via `agy acp`, including approvals, model and effort settings, system prompt rules, mid-turn steering, per-turn token usage, and replies from background wakeups. Configure it under `[agents.antigravity]`. `no_push` is not supported.
+
+### Fixed
+
+- ACP tool details now recognize capitalized input keys, including `CommandLine` for shell commands. The composer labels mid-turn sends according to the agent's steering capability rather than always saying they will be queued.
+
 ## [0.4.5] - 2026-11-30
 
 ### Added

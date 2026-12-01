@@ -262,7 +262,7 @@ pub trait Adapter: Send + Sync + 'static {
     /// 返回 `&str` 而不是 `&'static str`：ACP agent 的名字来自用户配置，运行时才知道。
     fn id(&self) -> &str;
     fn label(&self) -> &str;
-    /// `claude-stream-json` | `codex-app-server` | `acp` | `mock`
+    /// `claude-stream-json` | `codex-app-server` | `antigravity-acp` | `acp` | `mock`
     fn driver(&self) -> &'static str;
 
     /// 探测。永远返回一个 `AgentInfo`（失败也要返回 status + issue），不要 panic、不要无限等。
@@ -272,6 +272,16 @@ pub trait Adapter: Send + Sync + 'static {
     /// 默认实现按 `agent_info` 的 models / modes / options 检查；adapter 可覆盖加自己的规则。
     fn validate_settings(&self, info: &AgentInfo, settings: &SessionSettings) -> Result<()> {
         default_validate(info, settings)
+    }
+
+    /// 多个会话共用同一个 agent 进程时，daemon 不给进程注入某一个会话的 id。
+    fn shares_process(&self) -> bool {
+        false
+    }
+
+    /// 校验已有会话上的设置变更（包括进程不在时），在 daemon 写入新设置之前调用。
+    fn validate_settings_change(&self, _old: &SessionSettings, _new: &SessionSettings) -> Result<()> {
+        Ok(())
     }
 
     /// 不开会话的一次性调用；实现负责总超时与进程树清理，包括调用 future 被丢弃的情况。

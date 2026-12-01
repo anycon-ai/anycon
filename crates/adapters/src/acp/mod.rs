@@ -16,6 +16,7 @@ pub mod handle;
 pub mod options;
 pub mod permissions;
 pub mod probe;
+mod profile;
 pub mod registry;
 pub mod rpc;
 pub mod tools;
@@ -34,12 +35,15 @@ use crate::diagnose::fields_to_text;
 
 pub use conn::Timings;
 pub use probe::DRIVER;
+use profile::Profile;
+pub use profile::ANTIGRAVITY_ID;
 pub use registry::{registry_entry, registry_ids, validate_name, RegistryEntry, REGISTRY, RESERVED_NAMES};
 
 /// 一个 ACP agent。
 pub struct AcpAdapter {
     id: String,
     label: String,
+    profile: Profile,
     pool: Arc<conn::Pool>,
     timings: Timings,
     memo: probe::ProbeMemo,
@@ -53,10 +57,12 @@ impl AcpAdapter {
 
     /// 自定义等待时间（测试里把各种上限缩短）。
     pub fn with_timings(id: &str, timings: Timings) -> Self {
-        let label = registry_entry(id).map(|e| e.label.to_string()).unwrap_or_else(|| id.to_string());
+        let profile = Profile::for_id(id);
+        let label = profile.label().or_else(|| registry_entry(id).map(|e| e.label)).unwrap_or(id).to_string();
         Self {
             id: id.to_string(),
             label,
+            profile,
             pool: Arc::new(conn::Pool::new()),
             timings,
             memo: probe::ProbeMemo::default(),
@@ -75,18 +81,26 @@ impl Adapter for AcpAdapter {
     }
 
     fn driver(&self) -> &'static str {
-        DRIVER
+        self.profile.driver()
     }
 
     async fn probe(&self, ctx: &ProbeContext) -> AgentInfo {
         probe::run_probe(ctx, &self.id, &self.label, false, &self.memo).await.info
     }
 
-    /// 通用校验（模型 / 模式 / 选项存在）+ ACP 不支持的字段（`env`、`system_prompt_append`、`max_turns`、`max_budget_usd`），
+    /// 通用校验（模型 / 模式 / 选项存在）+ 当前 ACP profile 不支持的字段，
     /// 这样 daemon 在 `session.create` / `session.set_settings` 时就能以 `invalid_settings` 拒绝。
     fn validate_settings(&self, info: &AgentInfo, settings: &SessionSettings) -> Result<()> {
         default_validate(info, settings)?;
-        handle::validate_settings_values(settings)
+        handle::validate_settings_values(settings, self.profile, info.capabilities.system_prompt)
+    }
+
+    fn shares_process(&self) -> bool {
+        true
+    }
+
+    fn validate_settings_change(&self, old: &SessionSettings, new: &SessionSettings) -> Result<()> {
+        self.profile.validate_append_change(old, new)
     }
 
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
@@ -94,20 +108,24 @@ impl Adapter for AcpAdapter {
             return Err(AdapterError::Spawn(format!("{} is disabled in the config", self.id)));
         }
         self.validate_settings(&req.agent_info, &req.settings)?;
-        let command = registry::effective_command(&self.id, &req.config).ok_or_else(|| {
+        let config_path = self.profile.config_path(&self.id);
+        let command = effective_command(&self.id, &req.config).ok_or_else(|| {
             AdapterError::Spawn(format!(
-                "no command is configured for the ACP agent {}: set agents.acp.{}.command",
-                self.id, self.id
+                "no command is configured for the ACP agent {}: set {config_path}.command",
+                self.id
             ))
         })?;
         // 命令（含固定参数）当作配置里的 `command` 解析；探测时选中的路径优先，没有就现找
         let with_command = AdapterConfig { command: Some(command), ..req.config.clone() };
-        let hint = registry_entry(&self.id)
-            .map(|e| e.install_hint.to_string())
-            .unwrap_or_else(|| format!("fix agents.acp.{}.command", self.id));
+        let hint = self
+            .profile
+            .install_hint()
+            .or_else(|| registry_entry(&self.id).map(|e| e.install_hint))
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("fix {config_path}.command"));
         let (program, args) =
             resolve_program(&with_command, req.agent_info.path.as_deref(), &req.env, &self.id, &hint)?;
-        let launch = conn::LaunchSpec { program, args, env: req.env.clone() };
+        let launch = conn::LaunchSpec { program, args, env: req.env.clone(), profile: self.profile };
         if !req.cwd.is_dir() {
             return Err(AdapterError::Spawn(format!("working directory does not exist: {}", req.cwd.display())));
         }
@@ -163,6 +181,10 @@ impl Adapter for AcpAdapter {
         let fields = probe::diagnose_fields(ctx, &self.id, &self.label, &self.memo).await;
         Some((fields_to_text(&format!("{} ({})", self.label, self.id), &fields), fields))
     }
+}
+
+fn effective_command(id: &str, config: &AdapterConfig) -> Option<String> {
+    registry::effective_command(id, config).or_else(|| Profile::for_id(id).default_command().map(str::to_owned))
 }
 
 /// 一个 ACP agent 的 adapter。

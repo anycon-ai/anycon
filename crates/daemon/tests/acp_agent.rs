@@ -423,3 +423,129 @@ async fn defaults_for_an_acp_agent_are_written_under_agents_acp() {
     assert!(fake.models.iter().find(|m| m.id == "smart").unwrap().default);
     td.shutdown().await;
 }
+
+async fn start_antigravity() -> (TestDaemon, tempfile::TempDir) {
+    let d = tempfile::tempdir().unwrap();
+    let command = format!("\"{} acp\"", fake_agent().display());
+    let env = format!("{{ FAKE_ACP_ANTIGRAVITY = \"1\", FAKE_ACP_LOG = \"{}\", FAKE_ACP_STATE = \"{}\", ANYCON_VERSION_TIMEOUT_MS = \"20000\" }}",
+        d.path().join("fake-acp.log").display(), d.path().join("state").display());
+    let td = TestDaemon::start_acp(
+        &[
+            ("agents.antigravity.enabled", "true"),
+            ("agents.antigravity.command", &command),
+            ("agents.antigravity.env", &env),
+            ("rules.inject_manual_sessions", "true"),
+        ],
+        "antigravity",
+    )
+    .await;
+    (td, d)
+}
+
+#[tokio::test]
+async fn antigravity_injects_rules_into_real_acp_params_for_dispatch_and_manual_create() {
+    let (td, d) = start_antigravity().await;
+    let mut c = td.local_cli_client();
+    let agy = agent_list(&td, &mut c).await.into_iter().find(|i| i.id == "antigravity").unwrap();
+    assert!(agy.capabilities.system_prompt && agy.capabilities.interject);
+    assert_eq!(agy.driver, "antigravity-acp");
+    let rule: Rule = c
+        .call(
+            &td,
+            methods::RULE_ADD,
+            json!({"id": uuid::Uuid::new_v4().to_string(), "text": "Always use a small patch"}),
+        )
+        .await
+        .unwrap();
+    std::fs::create_dir(td.workspace.join("project")).unwrap();
+    let todo: Todo = c
+        .call(
+            &td,
+            methods::TODO_ADD,
+            json!({"id": uuid::Uuid::new_v4().to_string(), "title": "Test it", "project":"project"}),
+        )
+        .await
+        .unwrap();
+    let err = c
+        .call::<TodoDispatchResult>(&td, methods::TODO_DISPATCH, json!({"id":todo.id, "agent":"antigravity"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.stable_code(), Some(ErrorCode::Unsupported));
+    let dispatch: TodoDispatchResult = c.call(&td, methods::TODO_DISPATCH, json!({
+        "id":todo.id, "agent":"antigravity", "no_push":false, "settings":{"system_prompt_append":"Extra dispatch instruction"}
+    })).await.unwrap();
+    wait_idle(&td, &mut c, &dispatch.session.id).await;
+    let audit: TodoHistoryResult = c.call(&td, methods::TODO_HISTORY, json!({"id":todo.id})).await.unwrap();
+    assert!(audit.events.into_iter().any(|e| matches!(e.data, TodoEventData::Dispatched { rules, rules_skipped: None, .. } if rules == vec![rule.id.clone()])));
+    let manual: SessionSummary = c.call(&td, methods::SESSION_CREATE, json!({
+        "agent":"antigravity", "prompt":"agy-append", "message_id":"manual", "settings":{"system_prompt_append":"Extra manual instruction"}
+    })).await.unwrap();
+    wait_idle(&td, &mut c, &manual.id).await;
+    assert!(text(&history(&td, &mut c, &manual.id).await).contains("Always use a small patch"));
+    let launches = log_entries(&d);
+    for extra in ["Extra dispatch instruction", "Extra manual instruction"] {
+        assert!(launches.iter().any(|e| e["kind"] == "in"
+            && e["msg"]["method"] == "session/new"
+            && e["msg"]["params"]
+                .pointer("/_meta/antigravity/systemPrompt/append")
+                .and_then(Value::as_str)
+                .is_some_and(|append| append.contains("Always use a small patch") && append.ends_with(extra))));
+    }
+    assert_eq!(session_pids(&d, &td).iter().copied().collect::<std::collections::HashSet<_>>().len(), 1);
+    assert!(launches.iter().filter(|e| e["kind"] == "argv").all(|e| e["anycon_env"]["ANYCON_SESSION_ID"].is_null()));
+    let err = c
+        .call::<SessionSetSettingsResult>(
+            &td,
+            methods::SESSION_SET_SETTINGS,
+            json!({
+                "session_id":manual.id, "settings":{"system_prompt_append":"Changed"}
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.stable_code(), Some(ErrorCode::InvalidSettings));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn antigravity_steers_the_active_turn_and_routes_an_unsolicited_wake_turn() {
+    let (td, _d) = start_antigravity().await;
+    let mut c = td.client("a");
+    let s: SessionSummary = c
+        .call(&td, methods::SESSION_CREATE, json!({"agent":"antigravity", "prompt":"agy-hold", "message_id":"start"}))
+        .await
+        .unwrap();
+    let start = Instant::now();
+    while !text(&history(&td, &mut c, &s.id).await).contains("working") {
+        assert!(start.elapsed() < Duration::from_secs(15));
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    send(&td, &mut c, &s.id, "steer", "steered").await;
+    wait_idle(&td, &mut c, &s.id).await;
+    let first = history(&td, &mut c, &s.id).await;
+    assert!(text(&first).contains("steered"));
+    assert_eq!(first.iter().filter(|e| matches!(e, Event::TurnDone { .. })).count(), 1);
+    send(&td, &mut c, &s.id, "wake", "agy-wake").await;
+    let p = wait_permission(&td, &mut c).await;
+    let _: Value = c
+        .call(
+            &td,
+            methods::PERMISSION_RESPOND,
+            json!({"session_id": s.id, "request_id": p.request_id, "option_id":"allow"}),
+        )
+        .await
+        .unwrap();
+    wait_idle(&td, &mut c, &s.id).await;
+    let events = history(&td, &mut c, &s.id).await;
+    assert!(text(&events).contains("woke up"));
+    let starters: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::TurnStart { message_id, .. } => Some(message_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starters, ["start", "wake", ""]);
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::TurnDone { .. })).count(), 3);
+    td.shutdown().await;
+}

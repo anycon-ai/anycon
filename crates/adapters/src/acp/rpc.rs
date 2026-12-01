@@ -106,7 +106,8 @@ pub enum RpcFailure {
     Closed,
 }
 
-type Waiter = oneshot::Sender<Result<Value, RpcError>>;
+type Reply = Result<Value, RpcError>;
+type Waiter = Box<dyn FnOnce(Reply) + Send>;
 
 /// 已经写出去、还在等答复的请求。
 pub struct Pending {
@@ -138,18 +139,31 @@ impl Rpc {
         Self { child, next_id: AtomicU64::new(1), pending: Mutex::new(HashMap::new()), closed: AtomicBool::new(false) }
     }
 
-    fn forget(&self, id: u64) {
+    pub(crate) fn forget(&self, id: u64) {
         self.pending.lock().expect("rpc pending lock").remove(&id);
     }
 
     /// 写出一个请求，立刻返回（不等答复）。写不出去（进程已经没了）= `Closed`。
     pub fn start(&self, method: &str, params: Value) -> Result<Pending, RpcFailure> {
+        let (tx, rx) = oneshot::channel();
+        let id = self.start_with(method, params, move |result| {
+            let _ = tx.send(result);
+        })?;
+        Ok(Pending { id, rx })
+    }
+
+    /// 读任务在读到下一行之前处理响应，用于 prompt 结束和后续通知的有序交接。
+    pub(crate) fn start_with(
+        &self,
+        method: &str,
+        params: Value,
+        on_reply: impl FnOnce(Reply) + Send + 'static,
+    ) -> Result<u64, RpcFailure> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(RpcFailure::Closed);
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().expect("rpc pending lock").insert(id, tx);
+        self.pending.lock().expect("rpc pending lock").insert(id, Box::new(on_reply));
         // `close()` 可能刚好在上面两步之间跑完：再查一次，免得永远等不到
         if self.closed.load(Ordering::SeqCst) {
             self.forget(id);
@@ -159,7 +173,7 @@ impl Rpc {
             self.forget(id);
             return Err(RpcFailure::Closed);
         }
-        Ok(Pending { id, rx })
+        Ok(id)
     }
 
     /// 发一个请求并等答复，最多 `timeout`。
@@ -184,9 +198,7 @@ impl Rpc {
     pub fn resolve(&self, id: u64, result: Result<Value, RpcError>) {
         let waiter = self.pending.lock().expect("rpc pending lock").remove(&id);
         match waiter {
-            Some(w) => {
-                let _ = w.send(result);
-            }
+            Some(w) => w(result),
             None => tracing::debug!(id, "acp: response with no waiter"),
         }
     }

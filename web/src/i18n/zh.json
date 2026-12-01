@@ -1350,6 +1350,7 @@
     "placeholderScratch": "描述一个任务，开始临时会话…",
     "send": "发送",
     "queue": "排到下一轮",
+    "interject": "发送到当前轮",
     "stop": "停止",
     "stopConfirm": "再按一次 Esc 确认停止",
     "options": "会话选项",

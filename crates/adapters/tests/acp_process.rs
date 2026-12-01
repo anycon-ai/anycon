@@ -19,19 +19,6 @@ fn decide(option: &str) -> PermissionDecision {
     PermissionDecision { option_id: Some(option.to_string()), ..Default::default() }
 }
 
-async fn started(h: &mut Box<dyn AgentHandle>) -> ResumeHandle {
-    match next_event(h).await {
-        AgentEvent::Started { resume } => resume,
-        other => panic!("expected Started, got {other:?}"),
-    }
-}
-
-/// 发一条消息，一路收到 `TurnDone`。
-async fn run_turn(h: &mut Box<dyn AgentHandle>, text: &str) -> Vec<AgentEvent> {
-    h.send(input(text)).await.expect("send");
-    collect_until(h, is_turn_done).await
-}
-
 fn events_of(evs: &[AgentEvent]) -> Vec<Event> {
     evs.iter()
         .filter_map(|e| match e {

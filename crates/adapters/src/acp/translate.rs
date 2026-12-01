@@ -11,7 +11,7 @@
 //! - `plan` → `plan`；`session_info_update.title` → `AgentEvent::Title`（同一个标题只发一次）
 //! - `usage_update`（上下文占用 `used` / `size`，累计费用 `cost`）累积进 `turn_done.usage`：`context_tokens` / `context_window` 取最近一次，
 //!   `cost_usd` 是累计费用相对上一个 turn 结束时的增量（只认 USD；续接的会话不知道基线，第一个 turn 不报费用）。ACP v1 稳定版没有 token 数，
-//!   所以 `input_tokens` / `output_tokens` 为空；`PromptResponse.usage` 在草案里（语义是单 turn 还是累计还没定），不读
+//!   所以通用 profile 不读草案字段 `PromptResponse.usage`；Antigravity profile 已确认是单 turn 用量，按 ADR-69 映射
 //! - `session/prompt` 的 `stopReason` → `turn_done.reason`：`end_turn` → completed，`cancelled`，`max_tokens` / `max_turn_requests` →
 //!   max_turns，`refusal` → error（先发一条可恢复的 `error`）；JSON-RPC 错误：`-32800` 或者已经要求过取消 → cancelled，
 //!   `-32000` → `error { auth_failed }`，其余 `error { agent_error }`
@@ -31,6 +31,7 @@ use anycon_protocol::{
 use serde_json::{json, Value};
 
 use super::permissions::{self, NativePending};
+use super::profile::{Profile, ANTIGRAVITY_LOGIN};
 use super::rpc::{RpcError, AUTH_REQUIRED, REQUEST_CANCELLED};
 use super::tools::{self, ToolView};
 
@@ -104,6 +105,7 @@ impl ToolState {
 
 struct TurnState {
     started: Instant,
+    profile: Profile,
     cancel_requested: bool,
     text: Option<OpenText>,
     thought: Option<OpenThought>,
@@ -117,9 +119,10 @@ struct TurnState {
 }
 
 impl TurnState {
-    fn new() -> Self {
+    fn new(profile: Profile) -> Self {
         Self {
             started: Instant::now(),
+            profile,
             cancel_requested: false,
             text: None,
             thought: None,
@@ -133,6 +136,7 @@ impl TurnState {
 
 pub struct Translator {
     cwd: String,
+    profile: Profile,
     model: Option<String>,
     turn_counter: u64,
     /// 上一个 turn 结束时的累计费用；`None` = 不知道（续接的会话，第一个 turn 不报费用）。
@@ -217,7 +221,14 @@ fn finish_tool(turn: &mut TurnState, cwd: &str, id: &str, forced: Option<(bool, 
     let unified = (v.category() == ToolCategory::FileEdit && !diffs.is_empty())
         .then(|| tools::unified_diff(cwd, &diffs, v.kind == "delete"))
         .flatten();
-    let mut output = tools::output_value(&v.text(), &st.raw_output, &diffs);
+    let text = v.text();
+    let mut output = if turn.profile == Profile::Antigravity && v.category() == ToolCategory::Shell {
+        tools::antigravity_command_output(&text, &st.raw_output)
+            .map(|text| Value::String(text.to_string()))
+            .unwrap_or_else(|| tools::output_value(&text, &st.raw_output, &diffs))
+    } else {
+        tools::output_value(&text, &st.raw_output, &diffs)
+    };
     if let (Some((_, fallback)), true) = (forced, output.is_null()) {
         output = Value::String(fallback.to_string());
     }
@@ -264,7 +275,24 @@ fn plan_status(s: &str) -> PlanStatus {
 impl Translator {
     /// `fresh`：这是刚 `session/new` 出来的会话（累计费用从 0 算起）；续接的会话不知道基线。
     pub fn new(cwd: String, model: Option<String>, fresh: bool) -> Self {
-        Self { cwd, model, turn_counter: 0, cost_baseline: fresh.then_some(0.0), title: None, turn: None }
+        Self {
+            cwd,
+            profile: Profile::Generic,
+            model,
+            turn_counter: 0,
+            cost_baseline: fresh.then_some(0.0),
+            title: None,
+            turn: None,
+        }
+    }
+
+    pub(crate) fn with_profile(mut self, profile: Profile) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    pub(crate) fn has_open_tools(&self) -> bool {
+        self.turn.as_ref().is_some_and(|t| t.tools.values().any(|tool| !tool.finished))
     }
 
     pub fn set_model(&mut self, model: Option<String>) {
@@ -282,7 +310,7 @@ impl Translator {
     /// `send` 之前调用：开始新 turn。
     pub fn begin_turn(&mut self) {
         self.turn_counter += 1;
-        self.turn = Some(TurnState::new());
+        self.turn = Some(TurnState::new(self.profile));
     }
 
     /// `session/prompt` 没发出去：这个 turn 没有开始。
@@ -440,6 +468,10 @@ impl Translator {
 
     /// `session/prompt` 有了结局（响应或错误）：收尾这个 turn。没有 turn 在跑（进程退出时已经收尾了）= 什么也不做。
     pub fn finish_turn(&mut self, outcome: PromptOutcome) -> Vec<Out> {
+        self.finish_with_usage(outcome, None)
+    }
+
+    pub(crate) fn finish_with_usage(&mut self, outcome: PromptOutcome, native_usage: Option<&Value>) -> Vec<Out> {
         let mut out = Vec::new();
         let Some(mut turn) = self.turn.take() else { return out };
         let cwd = self.cwd.clone();
@@ -462,7 +494,14 @@ impl Translator {
             }
             PromptOutcome::Error(e) if e.code == AUTH_REQUIRED => (
                 TurnDoneReason::Error,
-                Some(("auth_failed", format!("The agent needs you to log in: {}", error_text(e)))),
+                Some((
+                    "auth_failed",
+                    if self.profile == Profile::Antigravity {
+                        format!("The agent needs you to log in: {}. {ANTIGRAVITY_LOGIN}", error_text(e))
+                    } else {
+                        format!("The agent needs you to log in: {}", error_text(e))
+                    },
+                )),
             ),
             PromptOutcome::Error(e) => (TurnDoneReason::Error, Some(("agent_error", error_text(e)))),
         };
@@ -498,13 +537,19 @@ impl Translator {
             }
             (None, _) => None,
         };
+        let tokens =
+            |key: &str| (self.profile == Profile::Antigravity).then_some(native_usage).flatten()?.get(key)?.as_u64();
         let usage = Usage {
+            input_tokens: tokens("inputTokens"),
+            output_tokens: tokens("outputTokens"),
+            cache_read_tokens: tokens("cachedReadTokens"),
+            cache_write_tokens: tokens("cachedWriteTokens"),
             duration_ms: turn.started.elapsed().as_millis() as u64,
             model: self.model.clone(),
             context_window: turn.context.map(|(_, size)| size),
             context_tokens: turn.context.map(|(used, _)| used),
             cost_usd,
-            ..Default::default()
+            limits: vec![],
         };
         out.push(ev(Event::TurnDone { turn_id: self.turn_counter, reason, usage: Some(usage) }));
         out

@@ -181,6 +181,18 @@ pub async fn collect_until(h: &mut Box<dyn AgentHandle>, pred: impl Fn(&AgentEve
     }
 }
 
+pub async fn started(h: &mut Box<dyn AgentHandle>) -> ResumeHandle {
+    match next_event(h).await {
+        AgentEvent::Started { resume } => resume,
+        other => panic!("expected Started, got {other:?}"),
+    }
+}
+
+pub async fn run_turn(h: &mut Box<dyn AgentHandle>, text: &str) -> Vec<AgentEvent> {
+    h.send(input(text)).await.expect("send");
+    collect_until(h, is_turn_done).await
+}
+
 pub fn is_turn_done(e: &AgentEvent) -> bool {
     matches!(e, AgentEvent::Event(Event::TurnDone { .. }))
 }

@@ -374,7 +374,7 @@ pub struct AgentsConfig {
 
 /// 内置的真实 agent：没有 `[agents.<id>]` 段也参与探测（没装就是 `not_installed`），写 `enabled = false` 才关。
 /// `mock` 不在其中：它只在显式开启时出现。ACP agent 见 [`AgentsConfig::acp`]。
-pub const BUILTIN_AGENTS: &[&str] = &["claude-code", "codex"];
+pub const BUILTIN_AGENTS: &[&str] = &["claude-code", "codex", anycon_adapters::acp::ANTIGRAVITY_ID];
 
 /// 缺省的 `agents` 子表：每个内置 agent 一项，`enabled = true`，其余缺省。文件里的段按键覆盖它。
 fn builtin_agent_defaults() -> BTreeMap<String, AdapterConfig> {
@@ -1645,7 +1645,7 @@ dangerous_modes = ["yolo"]
             let ac = cfg.adapter_config(id).unwrap_or_else(|| panic!("{id} has no default entry"));
             assert!(ac.enabled && ac.command.is_none() && ac.default_model.is_none(), "{id}: {ac:?}");
         }
-        assert_eq!(BUILTIN_AGENTS, &["claude-code", "codex"]);
+        assert_eq!(BUILTIN_AGENTS, &["claude-code", "codex", "antigravity"]);
         assert!(cfg.adapter_config("mock").is_none());
         assert!(Config::default().adapter_config("codex").unwrap().enabled);
         // 文件里写别的段不影响内置项；写 `enabled = false` 才关；其余键按键覆盖

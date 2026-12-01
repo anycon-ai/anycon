@@ -22,9 +22,14 @@ pub use codex::CodexAdapter;
 pub use diagnose::{diagnose, Diagnosable};
 pub use mock::MockAdapter;
 
-/// 三个内置 adapter（claude-code、codex、mock）。是否启用由 daemon 按配置决定（mock 的 `probe` 在未启用时返回 `Disabled`）。
+/// 内置 adapter（claude-code、codex、antigravity、mock）。是否启用由 daemon 按配置决定（mock 的 `probe` 在未启用时返回 `Disabled`）。
 pub fn all() -> Vec<Arc<dyn Adapter>> {
-    vec![Arc::new(ClaudeCodeAdapter::new()), Arc::new(CodexAdapter::new()), Arc::new(MockAdapter::new())]
+    vec![
+        Arc::new(ClaudeCodeAdapter::new()),
+        Arc::new(CodexAdapter::new()),
+        acp::adapter_for(acp::ANTIGRAVITY_ID),
+        Arc::new(MockAdapter::new()),
+    ]
 }
 
 /// [`all`] 加上 ACP agent：内置注册表里的，加上 `acp_names`（用户在 `[agents.acp.<name>]` 里加的）。
@@ -49,6 +54,7 @@ mod tests {
             [
                 "claude-code",
                 "codex",
+                "antigravity",
                 "mock",
                 "opencode",
                 "gemini",
@@ -68,6 +74,6 @@ mod tests {
     #[test]
     fn all_lists_every_builtin_adapter() {
         let ids: Vec<String> = super::all().iter().map(|a| a.id().to_string()).collect();
-        assert_eq!(ids, vec!["claude-code", "codex", "mock"]);
+        assert_eq!(ids, vec!["claude-code", "codex", "antigravity", "mock"]);
     }
 }

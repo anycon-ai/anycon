@@ -222,10 +222,12 @@ for await (const ev of session.send('跑一下测试，把失败的修了')) {
 |---|---|
 | Claude Code | 原生 adapter（`stream-json` 双向） |
 | Codex | 原生 adapter（`codex app-server`，`codex-cli` ≥ 0.157.0） |
-| OpenCode、Gemini CLI、Goose、Kimi Code、Qwen Code、Cursor、GitHub Copilot、Pi | [ACP](https://agentclientprotocol.com) v1 adapter。命令要已经在 daemon 的 `PATH` 里，不会用 `npx` / `uvx` 去下载 |
+| Antigravity CLI | 原生 adapter（`agy acp`，`[agents.antigravity]`） |
+| Gemini CLI | ACP v1 adapter；个人用户已于 2026-06-18 迁到 Antigravity CLI |
+| OpenCode、Goose、Kimi Code、Qwen Code、Cursor、GitHub Copilot、Pi | [ACP](https://agentclientprotocol.com) v1 adapter。命令要已经在 daemon 的 `PATH` 里，不会用 `npx` / `uvx` 去下载 |
 | 别的 ACP agent | `anycon config set agents.acp.<名字>.command "<命令>"` |
 
-装了就会自动出现，`anycon config set agents.<id>.enabled false` 关掉（ACP agent 是 `agents.acp.<id>.enabled`）。接下来：用 SDK 把自己的 agent 注册为节点，见[路线图](docs/roadmap.md)。
+装了就会自动出现，`anycon config set agents.<id>.enabled false` 关掉（通用 ACP agent 是 `agents.acp.<id>.enabled`）。接下来：用 SDK 把自己的 agent 注册为节点，见[路线图](docs/roadmap.md)。
 
 ## 代价
 

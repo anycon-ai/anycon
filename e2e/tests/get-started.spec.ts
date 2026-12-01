@@ -33,11 +33,17 @@ test('skip the wizard, then pair from the get-started page', async ({ browser })
     await pairBrowser(page, pairing.code, 'e2e-get-started')
     // 节点在配对收尾时就进了 store：这一页留着，问口令；连接图追上真实进度，通道亮起
     await expect(getStarted.getByTestId('setup-pw-skip')).toBeVisible({ timeout: CONNECT_TIMEOUT })
-    await expect(getStarted.getByTestId('connection-diagram')).toHaveAttribute('data-view', 'done', { timeout: 10_000 })
+    await expect(getStarted.getByTestId('connection-diagram')).toHaveAttribute(
+      'data-view',
+      'done',
+      { timeout: 10_000 },
+    )
     await page.getByTestId('setup-pw-skip').click()
     // 通知那一问：这个上下文收不了推送时自己跳过、直接进节点
     const skipNotify = page.getByTestId('setup-notify-skip')
-    await expect(skipNotify.or(page.getByTestId('node-status').first())).toBeVisible({ timeout: CONNECT_TIMEOUT })
+    await expect(skipNotify.or(page.getByTestId('node-status').first())).toBeVisible({
+      timeout: CONNECT_TIMEOUT,
+    })
     if (await skipNotify.isVisible()) await skipNotify.click()
     await expect(page).toHaveURL(/\/n\/[0-9a-f]+$/, { timeout: CONNECT_TIMEOUT })
     await expectNodeOnline(page)

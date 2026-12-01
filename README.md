@@ -5,11 +5,12 @@
 <h1 align="center">Anycon</h1>
 
 <p align="center">
-  Run coding agents on your own machine. Talk to them from anywhere.
+  Run coding agents on your own machine. Pick them up from any browser.<br>
+  No app to install. Take your phone anywhere and keep building.
 </p>
 
 <p align="center">
-  <a href="https://hub.anycon.ai"><strong>Public hub</strong></a> ·
+  <a href="https://hub.anycon.ai"><strong>Open in your browser</strong></a> ·
   <a href="#quick-start">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#documentation">Docs</a> ·
@@ -26,19 +27,22 @@
   <img src="docs/assets/readme/en/hero.webp" width="100%" alt="The Anycon Web UI on a desktop with a finished Claude Code session, and on a phone asking to approve a command">
 </p>
 
-Anycon connects the machine that runs your coding agents (a Mac mini at home, a workstation, a server) to a small relay called the **hub**. Start a session in the browser at your desk, approve the next step from your phone, and pick it up again in a terminal. The machine dials out to the hub, so you don't need a public IP, a VPN, or port forwarding.
+Anycon is a web app for the coding agents on your own machine. There is nothing to install on the device in your hand: open the hub's address in a browser on your phone, a tablet, or another computer, and your sessions are there. Start a task at your desk, approve the next step on the train, and send the follow-up the moment you think of it. The agents keep working on your machine in the meantime.
+
+The machine that runs the agents (a Mac mini at home, a workstation, a server) dials out to a small relay called the **hub**, so you don't need a public IP, a VPN, or port forwarding.
 
 It drives Claude Code, Codex, and [eight more agents over ACP](#supported-agents). If an agent is installed and signed in on that machine, Anycon can run it.
 
 ## What you get
 
+- **No app to install.** The Web UI is the whole client. Open the hub's address in any modern browser and sign in. Adding it to your phone's home screen is optional.
+- **Keep going from anywhere.** Sessions run on your machine whether or not a browser is open. From your phone you read what happened, approve or deny a request, reply, or start something new. The daemon dials out to the hub, so your machine needs no inbound port.
 - **Your machine, not a vendor sandbox.** Agents work in your real checkouts, with your local databases, GPUs, credentials, and tools already in place.
 - **Your subscriptions.** Anycon doesn't resell tokens. It runs the agent CLIs you are already signed in to.
-- **Reachable from anywhere.** The daemon dials out to the hub. Your machine needs no inbound port.
 - **End-to-end encrypted.** Session history stays on your machine. Clients and the daemon talk over Noise sessions, and the hub routes ciphertext and only sees metadata. There is one big caveat, about the Web UI's code: read the [privacy model](#privacy-model).
 - **Every agent in one place.** Each agent keeps its own models, reasoning levels, and permission modes. The clients learn them from the daemon.
-- **Every device.** A Web UI you can install as an app on your phone, a CLI, a TypeScript SDK, and an MCP server. They all speak the same open protocol.
 - **A real git workflow.** Give each session its own worktree and branch, review the diff, sync with the base branch, and let the agent commit and open the pull request.
+- **Scriptable too.** A CLI, a TypeScript SDK, and an MCP server speak the same open protocol as the Web UI.
 - **Self-host in one container.** The hub is one Docker image and one SQLite file. Or start on the public hub and move later. The code is Apache-2.0.
 
 ## Quick start
@@ -61,7 +65,7 @@ anycon service install    # starts the daemon now and at login; `anycon daemon` 
 anycon pair               # prints a 16-character pairing code and a link (--qr draws a QR code)
 ```
 
-**3. Open [hub.anycon.ai](https://hub.anycon.ai)** in a browser, sign in with your email address, and enter the pairing code. Every folder under `~/anycon/` is now a project you can work in. On your phone, open the same address, add it to the home screen, and pair it the same way (or approve it from a browser you already paired).
+**3. Open [hub.anycon.ai](https://hub.anycon.ai)** in a browser, sign in with your email address, and enter the pairing code. Every folder under `~/anycon/` is now a project you can work in. There is nothing else to install: on your phone, open the same address in its browser and pair it the same way (or approve it from a browser you already paired). Adding it to the home screen is optional.
 
 **You also need one agent** that is installed and signed in on that machine, for example [Claude Code](https://claude.com/product/claude-code) or [Codex CLI](https://developers.openai.com/codex/cli). `anycon agents` lists the agents the daemon found.
 
@@ -91,6 +95,20 @@ Then use your `ANYCON_PUBLIC_URL` as `--hub` in step 2, and sign in with the adm
 ## Features
 
 <table>
+<tr>
+<td width="42%" valign="middle">
+
+### On your phone, with no app
+
+Open the same address in your phone's browser. It is the full Web UI on a small screen: read a session, approve a command, jot down a to-do, start a new task.
+
+Add it to the home screen if you want an icon and push notifications when an agent needs you or has finished. On iOS, push notifications only reach web apps on the home screen.
+
+</td>
+<td width="58%" align="center">
+  <img src="docs/assets/readme/en/phone.webp" width="100%" alt="Three phone screens: a finished session, a session waiting for approval of a command, and the to-do list">
+</td>
+</tr>
 <tr>
 <td width="42%" valign="middle">
 
@@ -141,18 +159,6 @@ Jot down a to-do in two taps, hand it to an agent, and review the result when it
 </td>
 <td width="58%">
   <img src="docs/assets/readme/en/inbox.webp" width="100%" alt="The inbox with a command waiting for approval, opened next to the list, and a finished to-do waiting for review">
-</td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
-
-### On your phone
-
-Install the Web UI as an app. A push notification tells you when an agent needs you or has finished. Two taps take you from the notification to an answered request.
-
-</td>
-<td width="58%" align="center">
-  <img src="docs/assets/readme/en/phone.webp" width="100%" alt="Three phone screens: a finished session, a session waiting for approval of a command, and the to-do list">
 </td>
 </tr>
 <tr>

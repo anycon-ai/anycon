@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/zh/hero.webp" width="100%" alt="前面是一部手机，上面的 agent 在等你批准一条命令，有「允许」和「拒绝」按钮；后面是桌面上的 Anycon Web UI">
+  <img src="docs/assets/readme/zh/hero.webp" width="100%" alt="动图：手机在前，后面是桌面上的 Anycon Web UI。「待处理」本来是空的，agent 的权限请求到了，点开会话，点了三次「允许」，agent 把失败的测试修好">
 </p>
 
 agent 做到一半停下来，问你能不能运行一条命令，而你在地铁上。掏出手机打开一个网页，看一眼它做了什么，点「允许」，它接着干。趁还没忘，再把下一个想法发过去。

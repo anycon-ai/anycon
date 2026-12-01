@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/en/hero.webp" width="100%" alt="A phone showing an agent that waits for approval of a command, with Allow and Deny buttons, in front of the Anycon Web UI on a desktop">
+  <img src="docs/assets/readme/en/hero.webp" width="100%" alt="Animation of a phone in front of the Anycon Web UI on a desktop: the inbox is empty, a permission request arrives, the session opens, Allow is tapped three times, and the agent fixes the failing test">
 </p>
 
 An agent stops halfway through a task to ask whether it may run a command, and you are on a train. Open a web page on your phone, read what it did, tap **Allow**, and it carries on. Then type the next idea before you forget it.

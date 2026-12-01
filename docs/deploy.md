@@ -293,16 +293,18 @@ server {
 }
 ```
 
-**用 Cloudflare 时**（公共 hub 的做法）：
+**用 Cloudflare 代理时**：
 
-- 域名托管在 Cloudflare，加一条**橙云（代理）**的泛域名记录 `*` → hub 服务器。免费的 Universal SSL 覆盖一级泛域名 `*.<预览域名>`，所以 label 直接放在一级（`<label>.aiplace.app`，不要 `<label>.preview.aiplace.app`——二级泛域名要付费的证书）
+- 域名托管在 Cloudflare，加一条**橙云（代理）**的泛域名记录 `*` → hub 服务器。免费的 Universal SSL 覆盖一级泛域名 `*.<预览域名>`，所以 label 直接放在一级（`<label>.preview-example.net`，不要 `<label>.preview.preview-example.net`——二级泛域名要付费的证书）
 - 源站证书用 Cloudflare Origin CA 签一张 `*.<预览域名>` 的，SSL 模式 Full (strict)
 - WebSocket 默认就开着。**关掉会往页面里注入脚本或改写内容的功能**（Rocket Loader、Email Obfuscation、自动压缩 HTML 一类）：它们会被 CSP 拦掉，还会破坏 service worker 的引导
 - 缓存保持「遵循源站头」（Respect Existing Headers）：hub 给 `sw.js`、引导页发的是 `no-cache` / `no-store`
 - Cloudflare 终止 TLS，看得到外层信封和预览运行时的代码，看不到隧道里的内容；它在预览运行时的信任链上，和 Web UI 一样（下面「反代也是信任链的一环」）
 - 用 Cloudflare Tunnel 时，ingress 里加一条 `hostname: "*.<预览域名>"`，DNS 加一条泛域名 CNAME 指向隧道
 
-公共 hub 的预览流量全部经过它，`ANYCON_PREVIEW_BYTES_PER_MIN` 按机器带宽设。
+**公共 hub 的做法**：`hub.anycon.ai` 和 `*.aiplace.app` 都不经 Cloudflare 代理，两条记录是 DNS only（灰云），访问者直连 hub 所在的机器，TLS 终止在这台机器的 nginx 上。Cloudflare 对这两个域名只做 DNS。证书是 Let's Encrypt 的：`hub.anycon.ai` 用 HTTP-01，泛域名 `*.aiplace.app` 用 DNS-01。label 同样放在一级。
+
+预览的流量全部经过 hub 所在的机器，`ANYCON_PREVIEW_BYTES_PER_MIN` 按机器带宽设。
 
 ### hub 下发的响应头和 `index.html`
 

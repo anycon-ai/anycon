@@ -302,6 +302,8 @@ fn review_action_summary(action: &Value) -> Option<String> {
 ///
 /// 限额类的 `codexErrorInfo` 按用户该做的事分开：
 /// - `usageLimitExceeded` → `usage_limit`：套餐 / 周期用量耗尽，要等到恢复时间；
+/// - `apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` / `organizationSpendLimitExceeded`（0.172.0 从 `usageLimitExceeded`
+///   拆出来的 API key / 项目 / 组织花费上限）→ 也是 `usage_limit`，但不会按窗口自己恢复，所以不带恢复时间（见 `error_event`）；
 /// - `rateLimitExceeded` 和 HTTP 429 → `rate_limited`：短时请求限流，稍后重试；
 /// - `serverOverloaded`、`policyCapacityUnavailable`（0.166.0，按策略分到的容量暂时没有）、`flexUnavailable`（"Flex capacity unavailable."）
 ///   → `overloaded`：上游容量问题，和自己的额度无关；
@@ -312,14 +314,21 @@ pub fn error_code(e: &TurnError) -> (&'static str, bool) {
     let lower = e.message.to_ascii_lowercase();
     match e.info_name().as_deref() {
         Some("unauthorized") => ("auth_failed", false),
-        Some("usageLimitExceeded") => ("usage_limit", true),
+        Some(
+            "usageLimitExceeded"
+            | "apiKeySpendLimitExceeded"
+            | "projectSpendLimitExceeded"
+            | "organizationSpendLimitExceeded",
+        ) => ("usage_limit", true),
         Some("rateLimitExceeded") => ("rate_limited", true),
         Some("serverOverloaded" | "policyCapacityUnavailable" | "flexUnavailable") => ("overloaded", true),
         Some("sessionBudgetExceeded") => ("budget_exceeded", true),
         // 0.165.0 起提供方说模型不存在就不再重试：换个模型能接着用
         Some("modelNotFound") => ("model_not_found", true),
         Some("contextWindowExceeded") => ("context_window_exceeded", true),
-        Some("cyberPolicy" | "misalignmentPolicyViolation") => ("policy_violation", true),
+        // `bioPolicy` 是 0.171.0 加的。`inferenceHookDenied`（0.169.0，工作区的推理 hook 拒绝了请求）不是提供方的使用政策，
+        // 留在 `agent_error`，原话照样显示
+        Some("cyberPolicy" | "bioPolicy" | "misalignmentPolicyViolation") => ("policy_violation", true),
         Some("sandboxError") => ("sandbox_error", true),
         _ => match e.http_status() {
             Some(401 | 403) => ("auth_failed", false),
@@ -963,7 +972,12 @@ impl Translator {
             code: code.to_string(),
             message: error_message(e),
             recoverable,
-            resets_at_ms: if code == "usage_limit" { self.usage_resets_at_ms() } else { None },
+            // 只有套餐用量窗口会到点恢复；花费上限（`*SpendLimitExceeded`）要人去调额度，不能拿用量窗口的时间凑
+            resets_at_ms: if e.info_name().as_deref() == Some("usageLimitExceeded") {
+                self.usage_resets_at_ms()
+            } else {
+                None
+            },
             limit_scope: None,
         }
     }
@@ -2287,11 +2301,17 @@ mod tests {
         // 限额类按用户该做的事分开
         for (info, want) in [
             ("usageLimitExceeded", "usage_limit"),
+            ("apiKeySpendLimitExceeded", "usage_limit"),
+            ("projectSpendLimitExceeded", "usage_limit"),
+            ("organizationSpendLimitExceeded", "usage_limit"),
             ("rateLimitExceeded", "rate_limited"),
             ("serverOverloaded", "overloaded"),
             ("policyCapacityUnavailable", "overloaded"),
             ("flexUnavailable", "overloaded"),
             ("sessionBudgetExceeded", "budget_exceeded"),
+            ("cyberPolicy", "policy_violation"),
+            ("bioPolicy", "policy_violation"),
+            ("inferenceHookDenied", "agent_error"),
         ] {
             assert_eq!(error_code(&e(json!({"message": "m", "codexErrorInfo": info}))), (want, true), "{info}");
         }
@@ -2365,6 +2385,9 @@ mod tests {
         // 同一份快照，非用量类的错误不带
         assert_eq!(failed_turn_resets(&mut t, "rateLimitExceeded"), None);
         assert_eq!(failed_turn_resets(&mut t, "serverOverloaded"), None);
+        // 花费上限也是 `usage_limit`，但它不按用量窗口恢复，不能借用窗口的时间
+        assert_eq!(failed_turn_resets(&mut t, "apiKeySpendLimitExceeded"), None);
+        assert_eq!(failed_turn_resets(&mut t, "organizationSpendLimitExceeded"), None);
 
         // 没满的窗口不算；稀疏更新里缺的窗口（null）不会清掉之前记的
         let mut t = translator(None);

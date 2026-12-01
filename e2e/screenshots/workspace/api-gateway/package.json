@@ -1,0 +1,14 @@
+{
+  "name": "api-gateway",
+  "version": "1.4.0",
+  "private": true,
+  "description": "HTTP gateway in front of the order and catalog services.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

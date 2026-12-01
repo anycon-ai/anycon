@@ -60,7 +60,7 @@ hub 只嵌入它**编译时**看到的 `web/dist`：先编了 hub、后构建 we
 - commit 信息用 conventional commits；面向用户的变化记进 [CHANGELOG.md](CHANGELOG.md)
 - 新增设计决策写进 `docs/decisions.md`，推翻旧决策不删条目，加「已被 ADR-N 取代」
 - 注释和文档直接写事实和理由；需要出处时引用 `docs/` 里的章节或 ADR
-- 写安全 / 隐私相关的文字要精确：说「hub 只看到元数据」「Web UI 的代码由 hub 下发」，不要写「hub 永远看不到内容」这类绝对表述（[ADR-32](docs/decisions.md#adr-32-如实声明web-客户端代码由-hub-下发)）。改了威胁模型要同时改 `docs/architecture.md § 5.6`、两份 README 的隐私模型和 `SECURITY.md`
+- 写安全 / 隐私相关的文字要精确：说「hub 只看到元数据」「Web UI 的代码由 hub 下发」，不要写「hub 永远看不到内容」这类绝对表述（[ADR-32](docs/decisions.md#adr-32-如实声明web-客户端代码由-hub-下发)）。改了威胁模型要同时改 `docs/architecture.md § 5.6`、隐私模型的全文 `docs/privacy.md` / `docs/privacy.zh-CN.md`、两份 README 里的隐私要点和 `SECURITY.md`
 - 文档里不写竞品名字，只写方法
 
 ## 发布

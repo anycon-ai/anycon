@@ -1,0 +1,17 @@
+services:
+  api-gateway:
+    image: registry.example.com/api-gateway:1.3.2
+    deploy:
+      replicas: 3
+    environment:
+      PORT: 8080
+      API_KEYS_FILE: /run/secrets/api_keys
+    secrets: [api_keys]
+  billing-service:
+    image: registry.example.com/billing-service:2.3.0
+    deploy:
+      replicas: 2
+
+secrets:
+  api_keys:
+    external: true

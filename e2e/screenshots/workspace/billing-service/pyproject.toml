@@ -1,0 +1,5 @@
+[project]
+name = "billing-service"
+version = "2.3.1"
+requires-python = ">=3.11"
+description = "Invoices, payment retries and the nightly statement job."

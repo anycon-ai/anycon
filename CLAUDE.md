@@ -8,7 +8,7 @@
 - 依赖加在各自 crate 里：`cargo add -p <crate> <dep>`。根 `Cargo.toml` 的 `[workspace.dependencies]` 只放多个 crate 共用的依赖。
 - hub 代码里不出现任何会话内容：不解析 payload、不写日志、不存。这是 review 项。
 - 调用外部命令（git、agent CLI 等）都带超时。测试不依赖网络；真实 agent CLI 的测试放在 `#[ignore]` 或环境变量 `ANYCON_REAL_AGENT_TESTS=1` 后面。
-- 安全 / 隐私相关的文字要精确（ADR-32）：说「hub 只看到元数据」「Web UI 的代码由 hub 下发」，不写「hub 永远看不到内容」。改了威胁模型要同时改 `docs/architecture.md § 5.6`、两份 README 的隐私模型和 `SECURITY.md`。
+- 安全 / 隐私相关的文字要精确（ADR-32）：说「hub 只看到元数据」「Web UI 的代码由 hub 下发」，不写「hub 永远看不到内容」。改了威胁模型要同时改 `docs/architecture.md § 5.6`、隐私模型的全文 `docs/privacy.md` / `docs/privacy.zh-CN.md`、两份 README 里的隐私要点和 `SECURITY.md`。
 
 ## 命令
 

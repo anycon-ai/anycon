@@ -71,16 +71,21 @@ export interface Composition {
   height?: number
 }
 
-/** 首图：左边是桌面窗口，右下角压着一台手机。 */
+/**
+ * 首图：手机是主角，在前面、占满画面的高度；桌面窗口在它后面，往左偏、压暗一点。
+ * 要讲的事是「一部手机就够用」，所以不让桌面窗口占满画面。
+ */
 export function heroPage(desktop: string, phone: string, address: string): Composition {
   const width = 1600
-  const height = 1010
+  const height = 1000
   const body = `
-    <div class="window" style="left:56px; top:52px; width:1330px;">
+    <div class="window" style="left:48px; top:112px; width:1150px; opacity:0.82;">
       <div class="bar"><i></i><i></i><i></i><span>${escapeHtml(address)}</span></div>
       <img src="file://${desktop}">
     </div>
-    <div class="phone" style="right:56px; bottom:44px; width:288px;"><img src="file://${phone}"></div>`
+    <div class="phone" style="right:84px; top:56px; width:428px; padding:11px; border-radius:52px;">
+      <img src="file://${phone}" style="border-radius:41px;">
+    </div>`
   return { html: page(width, height, body), width, height }
 }
 

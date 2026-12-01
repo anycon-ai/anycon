@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Fixed
+
+- Codex 0.171 and later: the new error kinds are classified again. API key, project and organization spend limits (`apiKeySpendLimitExceeded`, `projectSpendLimitExceeded`, `organizationSpendLimitExceeded`, split out of `usageLimitExceeded` in Codex 0.172) are `usage_limit` errors, without a reset time because a spend limit does not reset on its own; `bioPolicy` is a `policy_violation`. Before, they showed as a generic agent error. `inferenceHookDenied` (a workspace hook refused the request) stays a generic error with Codex's own message.
+
+### Changed
+
+- Codex 0.168 and later keep each conversation on the model provider it started with: switching `model_provider` in `~/.codex/config.toml` no longer stops existing sessions, they go on with their own provider and only new sessions use the new one. A session whose provider has been removed from the config still ends its turn with `agent_config` until the provider is configured again. The adapter needed no change; tests and docs follow the new behaviour, verified on Codex 0.172.0 and Claude Code 2.1.333.
+
 ## [0.4.3] - 2026-11-29
 
 ### Changed

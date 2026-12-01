@@ -617,7 +617,7 @@ impl StubHome {
     fn new(plan: Value) -> Self {
         let stub = Stub::start(&plan);
         let home = tempfile::tempdir().unwrap();
-        write_stub_config(home.path(), stub.port, "fake", "");
+        write_stub_config(home.path(), &[("fake", stub.port), ("fake2", stub.port)], "fake", "");
         let mut env = real_env();
         env.insert("CODEX_HOME".into(), home.path().to_string_lossy().into_owned());
         // 本机的代理设置不能把 127.0.0.1 也绕出去
@@ -629,7 +629,13 @@ impl StubHome {
 
     /// 改写 `config.toml`：选中的提供方 + 额外的顶层设置（在任何表之前）。
     fn configure(&self, provider: &str, extra_top_level: &str) {
-        write_stub_config(self.home.path(), self.stub.port, provider, extra_top_level);
+        let port = self.stub.port;
+        write_stub_config(self.home.path(), &[("fake", port), ("fake2", port)], provider, extra_top_level);
+    }
+
+    /// 改写 `config.toml`：只定义 `providers` 里列出的提供方（名字、端口），选中 `provider`。
+    fn configure_providers(&self, provider: &str, providers: &[(&str, u16)]) {
+        write_stub_config(self.home.path(), providers, provider, "");
     }
 
     fn probe_ctx(&self) -> ProbeContext {
@@ -666,10 +672,10 @@ impl StubHome {
     }
 }
 
-fn write_stub_config(home: &Path, port: u16, provider: &str, extra_top_level: &str) {
-    let providers: String = ["fake", "fake2"]
+fn write_stub_config(home: &Path, providers: &[(&str, u16)], provider: &str, extra_top_level: &str) {
+    let providers: String = providers
         .iter()
-        .map(|n| {
+        .map(|(n, port)| {
             format!(
                 "[model_providers.{n}]\nname = \"{n}\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\nrequest_max_retries = 0\nstream_max_retries = 0\n\n"
             )
@@ -921,12 +927,13 @@ async fn real_a_steered_message_is_lost_when_the_turn_is_then_interrupted() {
     collect_until(&mut h, is_exited).await;
 }
 
-/// 0.166.0 起对话记着自己的模型提供方：`config.toml` 换了提供方之后，`turn/start` 和 `thread/resume` 都被拒
-/// （`data.type = modelProviderMismatch`）。adapter 报 `AgentConfig`（daemon 的 `agent_config`），不当成续接失败去开新 thread；
-/// 改回配置就能接着用，历史还在。
+/// 对话记着自己的模型提供方。0.168.0 起：`config.toml` 换了默认提供方，已加载的 thread 和冷续接的 thread 都接着用自己原来的
+/// 提供方，不报错（0.166 / 0.167 会报 `modelProviderMismatch`）；只有 thread 的提供方在配置里**没有定义**了，`thread/resume` 才被拒
+/// （`data.type = modelProviderNotConfigured`）。adapter 报 `AgentConfig`（daemon 的 `agent_config`），不当成续接失败去开新 thread；
+/// 把定义加回来就能接着用，历史还在。`fake2` 指向一个没人监听的端口：turn 要是被发到 `fake2`，就会失败而不是拿到假模型的回答。
 #[tokio::test]
 #[ignore = "needs the real codex CLI and ANYCON_REAL_AGENT_TESTS=1"]
-async fn real_a_provider_change_is_an_agent_config_error_and_reverting_it_recovers() {
+async fn real_a_thread_keeps_its_provider_and_a_removed_provider_is_an_agent_config_error() {
     if !enabled() {
         eprintln!("skipped: set ANYCON_REAL_AGENT_TESTS=1");
         return;
@@ -935,7 +942,14 @@ async fn real_a_provider_change_is_an_agent_config_error_and_reverting_it_recove
         eprintln!("skipped: no codex on this machine");
         return;
     }
-    let t = StubHome::new(json!([[{"text": "first answer"}], [{"text": "after the revert"}]]));
+    let t = StubHome::new(json!([
+        [{"text": "first answer"}],
+        [{"text": "second answer"}],
+        [{"text": "third answer"}],
+        [{"text": "after the restore"}]
+    ]));
+    let dead_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = t.stub.port;
     let info = Arc::new(CodexAdapter::new().probe(&t.probe_ctx()).await);
     assert_eq!(info.status, AgentStatus::Ready, "{:?}", info.issue);
     let mut h = t.spawn(info.clone(), SessionSettings::default()).await;
@@ -946,32 +960,48 @@ async fn real_a_provider_change_is_an_agent_config_error_and_reverting_it_recove
     h.send(input("first")).await.unwrap();
     collect_until(&mut h, is_turn_done).await;
 
-    // 同一个进程里换提供方：下一个 turn/start 被拒
-    t.configure("fake2", "");
-    match h.send(input("second")).await {
-        Err(anycon_agent_api::AdapterError::AgentConfig(m)) => assert!(m.contains("fake2"), "{m}"),
-        other => panic!("expected AgentConfig, got {other:?}"),
-    }
+    // 同一个进程里换默认提供方：下一个 turn 仍然发给 thread 自己的 `fake`
+    t.configure_providers("fake2", &[("fake", port), ("fake2", dead_port)]);
+    h.send(input("second")).await.unwrap();
+    let evs = collect_until(&mut h, is_turn_done).await;
+    assert!(text_of(&evs).contains("second answer"), "{:?}", names(&evs));
     h.shutdown().await.unwrap();
     collect_until(&mut h, is_exited).await;
 
-    // 新进程续接：同样被拒，而且没有退回 thread/start
-    match t.try_spawn(info.clone(), SessionSettings::default(), Some(resume.clone())).await {
-        Err(anycon_agent_api::AdapterError::AgentConfig(m)) => assert!(m.contains("fake"), "{m}"),
-        Err(e) => panic!("expected AgentConfig, got {e:?}"),
-        Ok(_) => panic!("resume must fail while the provider does not match"),
-    }
-
-    // 改回去：续接成功，还是同一个 thread
-    t.configure("fake", "");
-    let mut h = t.try_spawn(info, SessionSettings::default(), Some(resume.clone())).await.expect("resume after revert");
+    // 新进程冷续接：同样留在 `fake`，还是同一个 thread
+    let mut h = t.try_spawn(info.clone(), SessionSettings::default(), Some(resume.clone())).await.expect("cold resume");
     match next_event(&mut h).await {
         AgentEvent::Started { resume: again } => assert_eq!(again.agent_session_id, resume.agent_session_id),
         other => panic!("{other:?}"),
     }
     h.send(input("third")).await.unwrap();
     let evs = collect_until(&mut h, is_turn_done).await;
-    assert!(text_of(&evs).contains("after the revert"), "{:?}", names(&evs));
+    assert!(text_of(&evs).contains("third answer"), "{:?}", names(&evs));
+    h.shutdown().await.unwrap();
+    collect_until(&mut h, is_exited).await;
+
+    // 删掉 `fake` 的定义：续接被拒，而且没有退回 thread/start
+    t.configure_providers("fake2", &[("fake2", dead_port)]);
+    match t.try_spawn(info.clone(), SessionSettings::default(), Some(resume.clone())).await {
+        Err(anycon_agent_api::AdapterError::AgentConfig(m)) => {
+            eprintln!("removed provider: {m}");
+            assert!(m.contains("fake"), "{m}")
+        }
+        Err(e) => panic!("expected AgentConfig, got {e:?}"),
+        Ok(_) => panic!("resume must fail while the thread's provider is not configured"),
+    }
+
+    // 加回来：续接成功，还是同一个 thread
+    t.configure_providers("fake2", &[("fake", port), ("fake2", dead_port)]);
+    let mut h =
+        t.try_spawn(info, SessionSettings::default(), Some(resume.clone())).await.expect("resume after restore");
+    match next_event(&mut h).await {
+        AgentEvent::Started { resume: again } => assert_eq!(again.agent_session_id, resume.agent_session_id),
+        other => panic!("{other:?}"),
+    }
+    h.send(input("fourth")).await.unwrap();
+    let evs = collect_until(&mut h, is_turn_done).await;
+    assert!(text_of(&evs).contains("after the restore"), "{:?}", names(&evs));
     h.shutdown().await.unwrap();
     collect_until(&mut h, is_exited).await;
 }
@@ -1060,9 +1090,13 @@ async fn real_logged_in_turn() {
     let codex = real_codex().expect("codex");
     let env_for_cleanup = real_env();
     let mut h = adapter.spawn(req).await.expect("spawn real codex");
-    let thread_id = match next_event(&mut h).await {
-        AgentEvent::Started { resume } => resume.agent_session_id,
-        other => panic!("expected Started, got {other:?}"),
+    // 用户的 ~/.codex 可能让 app-server 在握手时就发 `configWarning`（比如配置里有废弃的键），它转成的 notice 排在 `Started` 前面
+    let thread_id = loop {
+        match next_event(&mut h).await {
+            AgentEvent::Started { resume } => break resume.agent_session_id,
+            AgentEvent::Event(Event::Notice { .. }) => continue,
+            other => panic!("expected Started, got {other:?}"),
+        }
     };
     h.send(input("reply with the single word pong")).await.unwrap();
     let evs = collect_until(&mut h, is_turn_done).await;

@@ -7,7 +7,7 @@ Claude Code 相同（`sessions.idle_timeout` 后进程退出，下次 `send` 用
 
 下面的「实测」除特别注明外都来自本机的 `codex-cli 0.157.1`（2026-10-12）；子 agent、MCP elicitation、上下文压缩、用量口径那一节
 （「子 agent、MCP elicitation、压缩上下文」）是 `codex-cli 0.164.0`（2026-10-26）的实测；「0.165 / 0.166 的变化」一节是 `codex-cli 0.166.0`（2026-11-02）的实测，
-`real_codex.rs` 的全部用例（除了要登录的 `real_logged_in_turn`）在 0.166.0 上通过。app-server 官方标注 experimental，字段会变，所以：
+`real_codex.rs` 的全部用例（除了要登录的 `real_logged_in_turn`）在 0.166.0 上通过；「0.168–0.172 的变化」一节是 `codex-cli 0.172.0`（2026-12-01）的实测，`real_codex.rs` 的全部用例（含 `real_logged_in_turn`，走自定义提供方）在 0.172.0 上通过。app-server 官方标注 experimental，字段会变，所以：
 线上格式只手写用到的子集（`wire.rs`，未知字段忽略、未知通知 / item 类型丢弃并 `debug!`）；CI 用
 `codex app-server generate-json-schema` 生成的 schema 校验全部 fixture 和 adapter 实际发出的每一条消息（见「测试」）。
 
@@ -40,7 +40,7 @@ leader 一退出就清整个进程组——都来自 `common/child.rs`，和 Cla
 
 ## 版本
 
-最低 **0.157.0**（`MIN_CLI_VERSION`，本机验证过的版本），没有上限；最近一次验证的是 0.166.0。更老 → `unsupported_version`，hint `npm i -g @openai/codex@latest`；
+最低 **0.157.0**（`MIN_CLI_VERSION`，本机验证过的版本），没有上限；最近一次验证的是 0.172.0。更老 → `unsupported_version`，hint `npm i -g @openai/codex@latest`；
 没装 → `not_installed`，hint `npm i -g @openai/codex`。版本解析不出来只 warn，不挡。
 
 ## 认证判定（`account/read` 为准，`codex login status` 兜底）
@@ -149,9 +149,10 @@ leader 一退出就清整个进程组——都来自 `common/child.rs`，和 Cla
    而失败）没有 rollout 文件，之后再 `send` 走 resume 会失败（本机实测 `no rollout found for thread id …`）；后者是 rollout 被删 / 被 Codex 自己归档了。回退时 `Started` 带新 id，
    紧跟着发一条可恢复的 **`error { code: "agent_context_reset", recoverable: true }`**（不让 turn 失败），消息里带 Codex 的原话和「之前的上下文 agent 看不到了」——否则模型像第一次见面一样回答，用户还以为它记得。
    其它 resume 错误照常报错。
-   **对话属于另一个模型提供方**（0.166.0 起）：`config.toml` 换了 `model_provider` 之后，`thread/resume` 和 `turn/start` 都报 `-32600`，
-   `error.data = { type: "modelProviderMismatch", modelProvider, currentModelProvider }`（另有 `modelProviderNotConfigured`、`modelProviderPolicyConflict`），
-   `message` 是给人看的一句（`This chat uses fake, but your current provider is fake2. Switch to fake to continue.`）。这**不是**续接失败：改回配置就能接着用、历史都在，
+   **对话记着自己的模型提供方**：0.168.0 起（#59503）`config.toml` 换了默认的 `model_provider`，已加载的 thread 和冷续接的 thread 都接着用自己原来的提供方，不报错；
+   只有 thread 的提供方在配置里**没有定义**了，`thread/resume` 才报 `-32600`，`error.data = { type: "modelProviderNotConfigured", … }`，`message` 是给人看的一句
+   （0.172.0 实测：`This chat uses model provider “fake”, which is no longer configured. Restore this provider’s configuration to continue.`）。
+   另有 `modelProviderMismatch`（显式传了不同的提供方；0.166 / 0.167 上换默认提供方就会报它，adapter 从不传 `modelProvider`）和 `modelProviderPolicyConflict`。这**不是**续接失败：把定义加回来就能接着用、历史都在，
    所以不退回 `thread/start`，而是 `AdapterError::AgentConfig(<message>)`，daemon 记成 `error { agent_config }`（可恢复）。按 `data.type` 以 `modelProvider` 开头识别。
 4. **`system_prompt_append` 只能在 thread 创建时给**。实测 `thread/resume { developerInstructions }` 被**忽略**（rollout 里持久化的赢，请求体里仍是旧指令）。
    所以后来的改动走 `thread/inject_items`，往 thread 的历史里追加一条 developer 消息（"从现在起按下面的指令，取代之前的附加指令：…"；清掉时是「之前的附加指令作废」）。
@@ -281,11 +282,11 @@ stdout 单行上限 8 MiB。真实 codex 0.157.1 上实测（本地假模型服�
 
 ## 限额类错误
 
-`codexErrorInfo`（schema 里 `CodexErrorInfo`，`codex-cli 0.167.0` 的 `generate-json-schema` 核对过取值）按用户该做的事分开：
+`codexErrorInfo`（schema 里 `CodexErrorInfo`，`codex-cli 0.172.0` 的稳定版 schema 核对过取值）按用户该做的事分开：
 
 | 码 | `recoverable` | 上游信号 | `resets_at_ms` |
 |---|---|---|---|
-| `usage_limit` | true | `usageLimitExceeded`（账号用量 / 额度耗尽；唯一的真实录制消息是 "Quota exceeded. Check your plan and billing details."，也就是它还包括 API key 的计费额度用完，那种情况不会自己恢复，所以文案不承诺“等恢复”） | `account/rateLimits/updated` 里已满（`usedPercent ≥ 100`）、`resetsAt`（Unix 秒）还在未来的窗口，**按计量桶选**，见下。没有可信的就不带，不估算 |
+| `usage_limit` | true | `usageLimitExceeded`（账号用量 / 额度耗尽；唯一的真实录制消息是 "Quota exceeded. Check your plan and billing details."，也就是它还包括 API key 的计费额度用完，那种情况不会自己恢复，所以文案不承诺“等恢复”）；`apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` / `organizationSpendLimitExceeded`（0.172.0 拆出来的 API key / 项目 / 组织花费上限） | `account/rateLimits/updated` 里已满（`usedPercent ≥ 100`）、`resetsAt`（Unix 秒）还在未来的窗口，**按计量桶选**，见下。没有可信的就不带，不估算。花费上限不按用量窗口恢复，一律不带 |
 | `rate_limited` | true | `rateLimitExceeded`；HTTP 429（`httpStatusCode` 或消息里的 `429 too many requests`） | 不带 |
 | `overloaded` | true | `serverOverloaded`；`policyCapacityUnavailable`（0.166.0，按策略分到的容量暂时没有——schema 没有写明含义，按名字当作上游暂时没有容量，稍后再试）；`flexUnavailable`（二进制里的文案 "Flex capacity unavailable."） | 不带 |
 | `budget_exceeded` | true | `sessionBudgetExceeded`：会话共享的 token 预算（`token_budget` 功能，二进制里的提示是 "weighted tokens left in the shared session token budget"）用完了，要改 Codex 自己的配置（anycon 没有这个设置项，Codex 也拒收 `max_budget_usd`）。不是套餐限额，所以不和 `usage_limit` 合并；`turn_done.reason` 仍是 `error`（改成 `budget` 会让 daemon 把会话标成已结束） | 不带 |
@@ -361,7 +362,7 @@ MCP 用一个只靠标准库的 stdio MCP server（一个工具在 `tools/call` 
 
 ## 0.165 / 0.166 的变化（`codex-cli 0.166.0` 实测，2026-11-02）
 
-- **提供方校验**：见「握手与 thread」第 3 条。`real_a_provider_change_is_an_agent_config_error_and_reverting_it_recovers` 固定了同进程 `turn/start`、新进程 `thread/resume`、改回配置后续接三步。
+- **提供方校验**：0.166 / 0.167 上换默认提供方会让 `turn/start` 和 `thread/resume` 报 `modelProviderMismatch`；0.168.0 起不再报，见「0.168–0.172 的变化」。
 - **thread 卸载**：`thread_unload_delay_secs` 默认值从 1800 降到 60（没有订阅者、也没有活动的 thread 才卸载）。adapter 一直连着、只开一个 thread，不受影响：
   空闲 75 秒（默认值）、以及设成 0 后空闲 5 秒，下一个 turn 都正常收到 `turn/completed`。`real_a_turn_after_an_idle_pause_still_completes_with_immediate_unloading` 用 0 固定下来。
 - **会话中途改 reasoning effort** 默认开启（`reasoning_effort_override` 转正）：每个 `turn/start` 带的 `effort` 照常生效，实测模型请求里的 `reasoning.effort` 第一个 turn `low`、第二个 turn `high`。
@@ -369,6 +370,18 @@ MCP 用一个只靠标准库的 stdio MCP server（一个工具在 `tools/call` 
 - **线上格式的新字段**：thread item 上的 `startedAtMs` / `completedAtMs`、通知顶层的 `emittedAtMs`、`Account` 的 `gcp` 类型和 `workspaceName`、`ThreadUsage.nativeUsageUsdMicros`（只在 `account/tokenUsage/read` 的响应里），adapter 都不读；`AccountRef.kind` 是字符串，`gcp` 照常解析。
 - **续接 / 分叉时保留已批准的权限设置**（#57227）：按更新日志，`acceptForSession` 一类的会话级批准在 `thread/resume` 之后可能仍然有效（daemon 空闲回收再续接也算）；**没有实测**，所以「和 Claude Code adapter 的行为差异」里没有写成事实。
 - npm 包装器改成 `execve` 原生二进制、standalone 包多了 `codex-exec-server`：进程组照常整个清掉，没有要改的。
+
+## 0.168–0.172 的变化（`codex-cli 0.172.0` 实测，2026-12-01）
+
+- **提供方跟着 thread 走**（0.168.0，#59503）：`real_a_thread_keeps_its_provider_and_a_removed_provider_is_an_agent_config_error` 固定了四步——换默认提供方（新的那个指向没人监听的端口）之后
+  同进程的 turn 和冷续接都还发给 thread 原来的提供方；删掉它的定义后续接报 `AgentConfig`、不退回 `thread/start`；加回来能接着同一个 thread。`handle.rs` 按 `data.type` 的 `modelProvider` 前缀识别，不用改。
+  对用户的影响：在 `config.toml` 里换了提供方，**已有的会话不会跟着换**，只有新会话用新的提供方。
+- **新的错误码**（稳定版 schema 的 `CodexErrorInfo`，tag 0.167.0 和 0.172.0 逐项对比）：`apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` / `organizationSpendLimitExceeded`（0.172.0，#62329，
+  从 `usageLimitExceeded` 拆出来的花费上限）、`bioPolicy`（0.171.0）。`inferenceHookDenied`（0.169.0）在 schema 里是单独的一个 `anyOf` 分支。映射见「限额类错误」和 `translate.rs` 的 `error_code`。
+- **握手时的 `configWarning`**：用户配置里有废弃的键（比如 `disable_response_storage`）时，0.172.0 在握手期间发一条 `configWarning`，转成的 `notice` 排在 `Started` 前面。daemon 不依赖这个顺序；
+  `real_logged_in_turn` 等 `Started` 时跳过 notice。
+- 稳定版接口其余没有影响 adapter 的变化：服务端请求和 `ThreadItem` 类型没有新增，`turn/start`、`thread/start`、`thread/resume` 的参数和响应不变，新通知只有 `thread/search/partial`（丢弃）。
+  `collaborationMode`、`permissions`、`thread/settings/update` 仍然只在 experimental schema 里，`plan_mode` 继续不提供。
 
 ## 和 Claude Code adapter 的行为差异
 
@@ -412,8 +425,8 @@ MCP 用一个只靠标准库的 stdio MCP server（一个工具在 `tools/call` 
     `real_a_steered_message_is_lost_when_the_turn_is_then_interrupted` 里被丢掉的 steer 则没有（固定「并入历史才有 `userMessage` 条目」这个信号，codex 改了行为它们会失败）；
   - `real_a_steered_message_is_lost_when_the_turn_is_then_interrupted`：模型请求在途时 `turn/steer` 一条消息、再 `cancel`，下一个 turn 的请求历史里没有那条消息（把「会丢」固定下来，codex 改了行为它会失败）；
     假服务（`tests/bin/fake-responses`）可以把收到的每个模型请求写进日志文件。
-  - `real_a_provider_change_is_an_agent_config_error_and_reverting_it_recovers` / `real_a_turn_after_an_idle_pause_still_completes_with_immediate_unloading`：见「0.165 / 0.166 的变化」
-    （`StubHome` 的 `config.toml` 里有 `fake` / `fake2` 两个提供方，`configure` 可以换选中的那个、加顶层设置）。
+  - `real_a_thread_keeps_its_provider_and_a_removed_provider_is_an_agent_config_error`：见「0.168–0.172 的变化」；`real_a_turn_after_an_idle_pause_still_completes_with_immediate_unloading`：见「0.165 / 0.166 的变化」
+    （`StubHome` 的 `config.toml` 里默认有 `fake` / `fake2` 两个提供方，`configure` 可以换选中的那个、加顶层设置，`configure_providers` 可以只定义其中一部分、让某个指向没人监听的端口）。
   - `real_logged_in_turn`：真的 `pong` 一轮，**会通过用户配置的提供方发一个真实请求**；没登录（`login status` 说未登录、`account/read` 又说要登录）就跳过；留在用户 `~/.codex` 里的 thread 事后归档（可逆）。
     需要时用 `--skip real_logged_in_turn` 跳过。
 

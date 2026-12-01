@@ -1,0 +1,58 @@
+[
+  {
+    "sku": "MUG-01",
+    "name": "Morning mug",
+    "note": "Speckled oat glaze, 350 ml",
+    "price": 1800,
+    "glaze": "#d9c7a8"
+  },
+  {
+    "sku": "BOWL-07",
+    "name": "Ramen bowl",
+    "note": "Deep, with a chopstick rest",
+    "price": 3200,
+    "glaze": "#8fa7a0"
+  },
+  {
+    "sku": "PLATE-12",
+    "name": "Dinner plate",
+    "note": "27 cm, raw rim",
+    "price": 2600,
+    "glaze": "#c9b8b0"
+  },
+  {
+    "sku": "JUG-03",
+    "name": "Pour-over jug",
+    "note": "Holds two cups",
+    "price": 4100,
+    "glaze": "#b4532a"
+  },
+  {
+    "sku": "CUP-05",
+    "name": "Espresso cup",
+    "note": "Set of two, 80 ml",
+    "price": 2200,
+    "glaze": "#3f4a57"
+  },
+  {
+    "sku": "VASE-09",
+    "name": "Bud vase",
+    "note": "Matte ash white",
+    "price": 2900,
+    "glaze": "#e3ddd2"
+  },
+  {
+    "sku": "DISH-02",
+    "name": "Butter dish",
+    "note": "With lid",
+    "price": 3400,
+    "glaze": "#a3b18a"
+  },
+  {
+    "sku": "TRAY-04",
+    "name": "Serving tray",
+    "note": "Oval, 32 cm",
+    "price": 4800,
+    "glaze": "#d4a373"
+  }
+]

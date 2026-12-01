@@ -1,0 +1,21 @@
+services:
+  api-gateway:
+    image: registry.example.com/api-gateway:1.4.0
+    environment:
+      PORT: 8080
+      API_KEYS_FILE: /run/secrets/api_keys
+    ports: ['8080:8080']
+    secrets: [api_keys]
+  billing-service:
+    image: registry.example.com/billing-service:2.3.1
+    depends_on: [postgres]
+  postgres:
+    image: postgres:17
+    volumes: ['pgdata:/var/lib/postgresql/data']
+
+volumes:
+  pgdata:
+
+secrets:
+  api_keys:
+    file: ./secrets/api_keys

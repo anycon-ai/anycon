@@ -2,6 +2,8 @@
 
 Playwright 端到端测试：真实 hub + daemon（mock agent）+ web。只测 chromium。
 
+`screenshots/` 不是测试：它生成两份 README 里的截图，见 [screenshots/README.md](screenshots/README.md)。
+
 ## 跑
 
 ```bash

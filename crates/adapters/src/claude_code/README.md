@@ -3,6 +3,7 @@
 驱动 `claude -p --output-format stream-json --input-format stream-json` 的双向模式：stdin 常开，一行一条 JSON；
 权限走 `control_request { subtype: can_use_tool }` / `control_response`。规格见 `docs/spec/daemon.md` § 5–9。
 下面的「实测」都来自真实 CLI **2.1.293**（本机已登录，2026-10-11；workflow / 本地命令 / elicitation / 上下文用量那几节是 **2.1.308**，2026-10-26，haiku 5.5；`--settings`、模型表、elicitation 超时撤回、Bash 超时是 **2.1.316**，2026-11-02），录制（已脱敏）在 `tests/fixtures/claude/real_*.jsonl`。
+2.1.333 上（2026-12-01）`real_claude.rs` 的五个用例和 `real_oneshot.rs` 的 Claude 用例全部通过，2.1.333 的另外几项实测见「2.1.333 的实测」。
 2.1.316 上 `real_claude.rs` 的五个用例全部通过（含 `real_block_outside_writes_refuses_a_write_outside_the_project`：打开 `block_outside_writes` 后，项目外的 Write 没有权限请求、文件没写出来、有一条 `notice { permission_denied }`；CLI 低于 2.1.314 时跳过）。
 录制入库前必须清洗（仓库公开）：`system/init` 里的 `slash_commands` / `skills` / `plugins` / `mcp_servers` / `tools` 换成 `example-*` 占位（保留结构和数量），
 模型输出和流式 delta 里的本机路径换成 `/work/proj`、`/home/user`（delta 被切碎了，要按 content block 拼起来再替换；workflow 的转录目录、任务输出文件、`memory_paths`、`messaging_socket_path` 同理，后两个直接删掉），`rate_limit_event` 的用量比例换成占位，
@@ -348,6 +349,20 @@ MCP server 在工具调用中途可以向用户要输入（`elicitation/create`�
   - 任何一行都不带 `[1m]`。
 - 探测进程带 `--strict-mcp-config`、`--no-session-persistence`、`--settings={"disableAllHooks":true}` 时照样约 3.8 秒回执，关 stdin 后约 2 秒退出，`~/.claude/projects/` 下不留会话目录。
 - 冷启动：进程起来到能回应控制请求约 4–5 秒；第一个 turn 的 `duration_ms` 也因此偏大。
+
+## 2.1.333 的实测（2026-12-01，haiku 5.5，Python 脚本直接驱动 stream-json，不是测试）
+
+adapter 还没有用到下面这些，记下来给以后的改动用：
+
+- **`apply_flag_settings` 控制请求**：`{"subtype": "apply_flag_settings", "settings": {...}}` 回 `success`，进程不重启，下一个 turn 生效。实测在第一个 turn 结束后发
+  `{"permissions": {"deny": ["Bash(echo *)"]}, "fastMode": true}`：第二个 turn 的 `echo two` 不发 `can_use_tool`，直接 `system/permission_denied`（`decision_reason_type: subcommandResults`）；
+  再发 `{"permissions": {"deny": []}}`，第三个 turn 的 `echo three` 照常执行。`fastMode` 同样生效：`result.fast_mode_disabled_reason` 从 `sdk_opt_in_required` 变成 `extra_usage_disabled`（这个账号没开 extra usage）。
+  也就是说 `fast_mode`、`no_push`（`permissions.deny`）、`block_outside_writes` 有可能从 `restart_required` 改成热生效；`permissions` 是不是整体替换、和启动时的 `--settings` 怎么合并，没有测。
+- **`system/session_state_changed`**：环境里有 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` 时发 `{state: "running"}`（在 `system/init` 之前）和 `{state: "idle"}`（在 `result` 之后）；不设就不发。`requires_action` 没有触发过。
+- **`system/session_title_changed`**：单 turn 的 `-p` 会话里没有出现。
+- **fast mode 与模型**：`initialize` 的 `models[]` 里 `supportsFastMode: true` 的是 `default` / `opus`（Opus 5.5）、Fable 5.2、`claude-opus-5`、`claude-opus-4-8`。2.1.316 的更新日志说 Opus 4.8 的 fast mode
+  2026-11-30 移除、之后报错不降级；2.1.333 上 `--model claude-opus-4-8 --settings '{"fastMode":true}'` 的 turn 正常完成（`system/init.fast_mode_state: on`，`result.fast_mode_state: off`，
+  `fast_mode_disabled_reason: extra_usage_disabled`），所以在没开 extra usage 的账号上看不出移除后的行为。`sonnet`（不支持 fast mode）带 `fastMode: true` 也只是 `fast_mode_state: off`，不报错。
 
 ## 未验证 / 假设
 

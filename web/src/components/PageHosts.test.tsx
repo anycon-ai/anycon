@@ -13,12 +13,25 @@ vi.mock('@tanstack/react-router', async (orig) => {
 })
 vi.mock('@/pages/InboxPage', () => ({ InboxPage: ({ active }: { active?: boolean }) => <div data-testid="page-inbox" data-active={String(active)}><input aria-label="draft" /><div data-testid="scroller" /></div> }))
 vi.mock('@/pages/TodosPage', () => ({ TodosPage: ({ active }: { active?: boolean }) => <div data-testid="page-todos" data-active={String(active)} /> }))
+vi.mock('@/features/onboarding/GetStarted', () => ({
+  GetStarted: ({ onHold }: { onHold: (hold: boolean) => void }) => (
+    <div data-testid="get-started">
+      <button type="button" data-testid="hold" onClick={() => onHold(true)} />
+      <button type="button" data-testid="release" onClick={() => onHold(false)} />
+    </div>
+  ),
+}))
 
+import { nodeEntry } from '@/test/factories'
+import { useNodes } from '@/stores/nodes'
 import { keptPageOf, KeptRoute, PhonePages, ToInbox } from './PageHosts'
+
+const NODE = 'a'.repeat(32)
 
 beforeEach(() => {
   resetViewport()
   state.pathname = '/inbox'
+  useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE }) }, order: [NODE], loaded: true })
 })
 
 describe('keptPageOf', () => {
@@ -83,5 +96,32 @@ describe('routes', () => {
     render(<ToInbox />)
     expect(screen.getByTestId('navigate')).toHaveAttribute('data-to', '/inbox')
     act(() => undefined)
+  })
+})
+
+describe('the inbox with no node yet (spec/web.md § 4.2.1)', () => {
+  it('is the get-started page while this browser has no node', () => {
+    useNodes.setState({ byId: {}, order: [], loaded: true })
+    render(<KeptRoute page="inbox" />)
+    expect(screen.getByTestId('get-started')).toBeInTheDocument()
+    expect(screen.queryByTestId('page-inbox')).toBeNull()
+  })
+
+  it('does not decide before the local nodes are loaded', () => {
+    useNodes.setState({ byId: {}, order: [], loaded: false })
+    render(<KeptRoute page="inbox" />)
+    expect(screen.queryByTestId('get-started')).toBeNull()
+  })
+
+  it('stays on it while pairing finishes, even after the new node lands in the store, and then shows the inbox', async () => {
+    const user = userEvent.setup()
+    useNodes.setState({ byId: {}, order: [], loaded: true })
+    render(<KeptRoute page="inbox" />)
+    await user.click(screen.getByTestId('hold'))
+    act(() => useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE }) }, order: [NODE], loaded: true }))
+    expect(screen.getByTestId('get-started')).toBeInTheDocument()
+    await user.click(screen.getByTestId('release'))
+    expect(screen.queryByTestId('get-started')).toBeNull()
+    expect(screen.getByTestId('page-inbox')).toBeInTheDocument()
   })
 })

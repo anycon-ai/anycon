@@ -1,54 +1,40 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { Check, Download, Link2, PartyPopper } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { CenterLayout } from '@/components/CenterLayout'
 import { PairForm } from '@/components/PairForm'
-import { NotificationsStep } from '@/features/setup/NotificationsStep'
-import { PasswordStep } from '@/features/setup/PasswordStep'
+import { ConnectionDiagram } from '@/features/onboarding/ConnectionDiagram'
+import { usePairView } from '@/features/onboarding/usePairView'
+import type { PairPhase } from '@/features/pairing/usePairing'
+import { AfterPairSteps } from '@/features/setup/AfterPairSteps'
+import { InstallCommands } from '@/features/setup/InstallCommands'
 import { useLinkCode } from '@/features/pairing/useLinkCode'
-import { detectOS } from '@/lib/device'
 import { shortNodeId } from '@/lib/ids'
 import { useNodes } from '@/stores/nodes'
+import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
-import { Card, CopyButton, Segmented } from '@/ui/Misc'
+import { Card } from '@/ui/Misc'
 
-type Platform = 'macos' | 'linux' | 'windows' | 'other'
-
-function guessPlatform(): Platform {
-  const os = detectOS()
-  if (os === 'macOS') return 'macos'
-  if (os === 'Linux') return 'linux'
-  if (os === 'Windows') return 'windows'
-  return 'macos'
-}
-
-/** 首次向导：装 daemon → 配对 → 完成（每步可跳过）。 */
+/**
+ * 首次向导：装 daemon → 配对 → 完成（每步可跳过，spec/web.md § 4.2）。
+ * 一台节点都没有时，配对这一步的「先进去看看」记下 `setupSkipped`、进主界面：那里的零节点首页同样能安装和配对（§ 4.2.1），
+ * 之后打开 `/` 也不再回到这里。
+ */
 export function SetupPage({ code: legacyCode }: { code?: string }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const linkCode = useLinkCode('/setup', legacyCode)
   const [step, setStep] = useState<1 | 2 | 3>(linkCode ? 2 : 1)
-  const [platform, setPlatform] = useState<Platform>(guessPlatform)
   const [pairedId, setPairedId] = useState<string | null>(null)
-  // 刚配好一台节点：先问要不要设口令（可跳过），再进「完成」
-  const [passwordAsked, setPasswordAsked] = useState(false)
-  // 然后问要不要给这个浏览器开通知（可跳过；浏览器收不了推送时自己跳过）
-  const [notifyAsked, setNotifyAsked] = useState(false)
-  const notifyDone = useCallback(() => setNotifyAsked(true), [])
-  const hub = useMemo(() => location.origin, [])
+  // 刚配好一台节点：先问要不要设口令，再问要不要开通知（都可跳过），然后才是「完成」
+  const [asked, setAsked] = useState(false)
+  const askedDone = useCallback(() => setAsked(true), [])
+  const [phase, setPhase] = useState<PairPhase>('idle')
+  const view = usePairView(phase)
   const nodeCount = useNodes((s) => s.order.length)
-
-  // 安装方式与 README / docs/deploy.md 一致：macOS 走 Homebrew tap，Linux 走发布页的安装脚本，Windows 走 PowerShell 安装脚本，
-  // 其余平台从源码构建
-  const init = [`anycon init --hub ${hub} --workspace ~/anycon`, 'anycon daemon']
-  const install: Record<Platform, string[]> = {
-    macos: ['brew install anycon-ai/tap/anycon', ...init],
-    linux: ['curl -fsSL https://github.com/anycon-ai/anycon/releases/latest/download/install.sh | sh', ...init],
-    windows: ['irm https://github.com/anycon-ai/anycon/releases/latest/download/install.ps1 | iex', ...init],
-    other: [`# ${t('setup.installSourceHint')}`, 'cargo install --git https://github.com/anycon-ai/anycon anycon-cli --locked', ...init],
-  }
+  const setPrefs = usePrefs((s) => s.set)
 
   return (
     <CenterLayout wide>
@@ -72,25 +58,7 @@ export function SetupPage({ code: legacyCode }: { code?: string }) {
               <h1 className="text-lg font-semibold">{t('setup.installTitle')}</h1>
             </div>
             <p className="text-sm text-fg-muted">{t('setup.installBody')}</p>
-            <Segmented
-              ariaLabel={t('setup.platform')}
-              value={platform}
-              onChange={setPlatform}
-              options={[
-                { value: 'macos', label: 'macOS' },
-                { value: 'linux', label: 'Linux' },
-                { value: 'windows', label: 'Windows' },
-                { value: 'other', label: t('setup.otherPlatform') },
-              ]}
-            />
-            <div className="rounded-md bg-bg-muted p-3">
-              <pre className="overflow-x-auto font-mono text-[0.8125rem] leading-relaxed" data-testid="setup-commands">
-                {install[platform].join('\n')}
-              </pre>
-              <div className="mt-2 flex justify-end">
-                <CopyButton text={install[platform].filter((l) => !l.startsWith('#')).join('\n')} label={t('setup.copyCommands')} />
-              </div>
-            </div>
+            <InstallCommands />
             <div className="flex justify-between gap-2">
               <Button variant="ghost" onClick={() => setStep(2)}>
                 {t('setup.skip')}
@@ -111,10 +79,12 @@ export function SetupPage({ code: legacyCode }: { code?: string }) {
             <p className="text-sm text-fg-muted">
               {t('setup.pairBody')} <code className="rounded bg-bg-muted px-1.5 py-0.5 font-mono text-[0.8125rem]">anycon pair</code>
             </p>
+            <ConnectionDiagram view={view} className="mx-auto max-w-sm" />
             <div className="mx-auto max-w-xs pt-1">
               <PairForm
                 initialCode={linkCode}
                 fromLink={!!linkCode}
+                onPhase={setPhase}
                 onPaired={(id) => {
                   setPairedId(id)
                   setStep(3)
@@ -129,16 +99,31 @@ export function SetupPage({ code: legacyCode }: { code?: string }) {
                 <Button variant="ghost" onClick={() => setStep(3)}>
                   {t('setup.skip')}
                 </Button>
-              ) : null}
+              ) : (
+                <Button
+                  variant="ghost"
+                  data-testid="setup-skip-to-app"
+                  onClick={() => {
+                    setPrefs({ setupSkipped: true })
+                    void navigate({ to: '/inbox' })
+                  }}
+                >
+                  {t('setup.skipToApp')}
+                </Button>
+              )}
             </div>
           </div>
         ) : null}
 
-        {step === 3 && pairedId && !passwordAsked ? <PasswordStep nodeId={pairedId} onDone={() => setPasswordAsked(true)} /> : null}
+        {step === 3 && pairedId && !asked ? (
+          <div className="space-y-4">
+            {/* 配对成功那一刻图还在追真实进度：留着它，让通道亮起来 */}
+            <ConnectionDiagram view={view} className="mx-auto max-w-sm" />
+            <AfterPairSteps nodeId={pairedId} onDone={askedDone} />
+          </div>
+        ) : null}
 
-        {step === 3 && pairedId && passwordAsked && !notifyAsked ? <NotificationsStep onDone={notifyDone} /> : null}
-
-        {step === 3 && (!pairedId || (passwordAsked && notifyAsked)) ? (
+        {step === 3 && (!pairedId || asked) ? (
           <div className="space-y-4 text-center">
             <PartyPopper className="mx-auto size-10 text-accent-text" />
             <h1 className="text-lg font-semibold">{t('setup.doneTitle')}</h1>

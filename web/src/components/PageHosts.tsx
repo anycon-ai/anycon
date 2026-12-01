@@ -5,7 +5,9 @@
 // `/sessions`、`/more` 是以前手机底部标签栏的页面，现在它们的内容都在左栏（手机上是抽屉）里，这两个地址回到「待处理」。
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Navigate, useNavigate, useRouterState, useSearch } from '@tanstack/react-router'
+import { GetStarted } from '@/features/onboarding/GetStarted'
 import { InboxPage } from '@/pages/InboxPage'
+import { useNodes } from '@/stores/nodes'
 import { TodoDetailPage } from '@/pages/TodoDetailPage'
 import { TodosPage } from '@/pages/TodosPage'
 import { useIsWide } from '@/lib/useMediaQuery'
@@ -28,8 +30,18 @@ function usePathname(): string {
   return useRouterState({ select: (s) => s.location.pathname })
 }
 
-/** `/inbox`：地址里带 `?node=&session=` 是从通知点进来的，页面定位那一条后把它们去掉（replace，不多一条历史记录）。 */
+/**
+ * `/inbox`：地址里带 `?node=&session=` 是从通知点进来的，页面定位那一条后把它们去掉（replace，不多一条历史记录）。
+ * 这个浏览器一台节点都没有时是零节点首页（spec/web.md § 4.2.1）；在那里配对开始之后，问完口令和通知之前一直留在那一页。
+ */
 function InboxHost() {
+  const noNodes = useNodes((s) => s.loaded && s.order.length === 0)
+  const [held, setHeld] = useState(false)
+  if (noNodes || held) return <GetStarted onHold={setHeld} />
+  return <InboxRoutePage />
+}
+
+function InboxRoutePage() {
   const pathname = usePathname()
   const search = useSearch({ strict: false }) as { node?: unknown; session?: unknown; todo?: unknown }
   const navigate = useNavigate()

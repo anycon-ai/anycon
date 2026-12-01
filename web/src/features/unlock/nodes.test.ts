@@ -74,4 +74,12 @@ describe('where "/" goes (spec/web.md § 2)', () => {
     expect(homeTarget({ ...base, devices: undefined })).toEqual({ to: 'wait' })
     expect(homeTarget({ ...base, devices: undefined, devicesFailed: true })).toEqual({ to: 'setup' })
   })
+
+  it('after the wizard was skipped in this browser, no node at all → the get-started page on /inbox (§ 4.2.1)', () => {
+    expect(homeTarget({ ...base, devices: [], setupSkipped: true })).toEqual({ to: 'inbox' })
+    expect(homeTarget({ ...base, devices: undefined, devicesFailed: true, setupSkipped: true })).toEqual({ to: 'inbox' })
+    // 账号下有节点时仍然去解锁：跳过的只是首次向导
+    expect(homeTarget({ ...base, setupSkipped: true })).toEqual({ to: 'unlock' })
+    expect(homeTarget({ ...base, devices: undefined, setupSkipped: true })).toEqual({ to: 'wait' })
+  })
 })

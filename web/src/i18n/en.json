@@ -913,6 +913,7 @@
     "otherPlatform": "Other",
     "copyCommands": "Copy commands",
     "skip": "Skip",
+    "skipToApp": "Skip for now",
     "installed": "I have installed it",
     "pairTitle": "Pair this browser",
     "pairBody": "On that machine, run",
@@ -926,6 +927,41 @@
     "notifyTitle": "Turn on notifications?",
     "notifyBody": "Anycon can tell you when a session needs your approval, hits an error or finishes, even when this tab is closed. It is optional, and you can change it later in Settings → Notifications.",
     "notifyEnable": "Turn on notifications"
+  },
+  "onboarding": {
+    "title": "Get started",
+    "headline": "Your coding agents keep working when you leave your desk.",
+    "subline": "They run on your own machine. You watch, approve, and hand out the next task from any browser, your phone included.",
+    "install": {
+      "title": "On the machine that runs your agents",
+      "body": "Paste these commands into a terminal there. The last one prints a pairing code.",
+      "agent": "That machine also needs a coding agent, such as Claude Code or Codex, installed and signed in."
+    },
+    "pair": {
+      "title": "Enter the pairing code here",
+      "phoneBefore": "Pairing a phone? Run",
+      "phoneAfter": " instead and scan the QR code with the phone’s camera."
+    },
+    "diagram": {
+      "machine": "Your computer",
+      "hub": "Hub",
+      "browser": "This browser"
+    },
+    "security": {
+      "open": "How is this secured?",
+      "title": "How pairing keeps your sessions private",
+      "steps": "How it works, step by step",
+      "scenes": {
+        "install": "The daemon on your computer connects out to the hub, so you don’t open any port at home.",
+        "code": "anycon pair generates a pairing code on your computer. The code is never sent to the hub.",
+        "derive": "You type the code into this browser. Each side derives two things from it: a match ID, which the hub uses to bring the two connections together, and a key, which stays on the device.",
+        "handshake": "The two ends run a Noise handshake with that key and get an end-to-end encrypted channel. It passes through the hub, which relays it but holds no key.",
+        "use": "Sessions, approvals and files travel inside that channel and are decrypted only at the two ends. The hub sees metadata: which device talks to which, when, and how many bytes."
+      },
+      "webCode": "This page’s code is served by the hub, so using the Web UI means trusting the hub’s operator. For sensitive work, run your own hub or use the CLI.",
+      "privacy": "Privacy model",
+      "replay": "Replay"
+    }
   },
   "pair": {
     "title": "Pair a node",

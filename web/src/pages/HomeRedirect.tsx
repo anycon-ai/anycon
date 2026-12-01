@@ -4,12 +4,13 @@ import { useTranslation } from 'react-i18next'
 import { useDevices } from '@/api/queries'
 import { homeTarget } from '@/features/unlock/nodes'
 import { useNodes } from '@/stores/nodes'
+import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
 import { Spinner } from '@/ui/Misc'
 
 /**
- * `/`：这个浏览器有已配对的节点 → `/inbox`（首页是「待处理」，spec/web.md § 2、§ 4.11）；没有，但账号下有节点 → `/unlock`；账号下也没有 → `/setup`
- * （spec/web.md § 2；判定在 `homeTarget`）。
+ * `/`：这个浏览器有已配对的节点 → `/inbox`（首页是「待处理」，spec/web.md § 2、§ 4.11）；没有，但账号下有节点 → `/unlock`；账号下也没有 → `/setup`，
+ * 跳过过向导时去 `/inbox` 的零节点首页（spec/web.md § 2；判定在 `homeTarget`）。
  */
 export function HomeRedirect() {
   const { t } = useTranslation()
@@ -19,7 +20,8 @@ export function HomeRedirect() {
   // 有已配对的节点时不需要问 hub 账号下有什么
   const needDevices = loaded && order.length === 0
   const devices = useDevices({ enabled: needDevices })
-  const target = homeTarget({ nodesLoaded: loaded, localOrder: order, devices: devices.data, devicesFailed: devices.isError })
+  const setupSkipped = usePrefs((s) => s.setupSkipped)
+  const target = homeTarget({ nodesLoaded: loaded, localOrder: order, devices: devices.data, devicesFailed: devices.isError, setupSkipped })
 
   useEffect(() => {
     switch (target.to) {

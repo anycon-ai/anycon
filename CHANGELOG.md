@@ -4,13 +4,21 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- Codex 0.171 and later: the new error kinds are classified again. API key, project and organization spend limits (`apiKeySpendLimitExceeded`, `projectSpendLimitExceeded`, `organizationSpendLimitExceeded`, split out of `usageLimitExceeded` in Codex 0.172) are `usage_limit` errors, without a reset time because a spend limit does not reset on its own; `bioPolicy` is a `policy_violation`. Before, they showed as a generic agent error. `inferenceHookDenied` (a workspace hook refused the request) stays a generic error with Codex's own message.
+- Web UI: a get-started page for a browser that has no node yet. The setup wizard's pairing step has "Skip for now" when there is no node, which goes to the app and remembers the choice in this browser, so `/` no longer returns to the wizard. In the app, `/inbox` shows the get-started page instead of "Nothing is waiting for you": what anycon does, the commands to run on the machine with your agents, the pairing-code form, and a hint to use `anycon pair --qr` for a phone. After pairing it asks about a node password and notifications, as the wizard does, and opens the node.
+- Web UI: a connection diagram (your computer, the hub, this browser) on the get-started page, the wizard's pairing step and `/pair`. It follows the real pairing progress: keys derived on both sides, matching at the hub, the handshake, the node's confirmation, then the end-to-end channel lighting up behind the hub. It is plain SVG and CSS with no animation library, and shows the current step without motion when the system asks for reduced motion.
+- Web UI: "How is this secured?" on the get-started page explains pairing in five short steps with the same diagram. It says the hub sees metadata and that the Web UI's code is served by the hub, and links to the privacy model.
 
 ### Changed
 
+- Web UI: the install commands in the setup wizard match the README's quick start: `anycon init … --yes`, `anycon service install` and `anycon pair`. Before, `anycon init` without `--yes` asked for the node name and could read the next pasted line as the answer, and the block ended with `anycon daemon`, which keeps the terminal busy, without `anycon pair`.
+- Web UI: `/pair` opens the new node once the diagram has caught up and shown the channel, up to about three seconds after pairing completes (right away when the system asks for reduced motion).
 - Codex 0.168 and later keep each conversation on the model provider it started with: switching `model_provider` in `~/.codex/config.toml` no longer stops existing sessions, they go on with their own provider and only new sessions use the new one. A session whose provider has been removed from the config still ends its turn with `agent_config` until the provider is configured again. The adapter needed no change; tests and docs follow the new behaviour, verified on Codex 0.172.0 and Claude Code 2.1.333.
+
+### Fixed
+
+- Codex 0.171 and later: the new error kinds are classified again. API key, project and organization spend limits (`apiKeySpendLimitExceeded`, `projectSpendLimitExceeded`, `organizationSpendLimitExceeded`, split out of `usageLimitExceeded` in Codex 0.172) are `usage_limit` errors, without a reset time because a spend limit does not reset on its own; `bioPolicy` is a `policy_violation`. Before, they showed as a generic agent error. `inferenceHookDenied` (a workspace hook refused the request) stays a generic error with Codex's own message.
 
 ## [0.4.5] - 2026-11-30
 

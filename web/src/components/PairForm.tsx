@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Check, Circle, Link2, Pencil, ShieldAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { QuotaLink } from '@/components/QuotaLink'
@@ -25,8 +25,10 @@ const ORDER: PairPhase[] = ['idle', 'connecting', 'deriving', 'matching', 'hands
  * 短码输入 + 进度 + 错误分支。`/pair` 和 `/setup` 共用。
  * `fromLink`：短码是从配对链接带进来的（`#code=`）。这种情况不自动开始，先显示确认步骤——
  * 否则别人的 daemon 生成的链接被已登录的用户点开，那台 daemon 就会被静默加进这个账号（docs/spec/web.md § 4.3）。
+ * `onPhase`：配对进行到哪一步（连接图跟着它走）。`done` 在 `onPaired` 之前同步报出：调用方常在 `onPaired` 里把表单换掉，
+ * 等 effect 报就来不及了。
  */
-export function PairForm({ initialCode, fromLink, onPaired }: { initialCode?: string; fromLink?: boolean; onPaired: (nodeId: string) => void }) {
+export function PairForm({ initialCode, fromLink, onPaired, onPhase }: { initialCode?: string; fromLink?: boolean; onPaired: (nodeId: string) => void; onPhase?: (phase: PairPhase) => void }) {
   const { t } = useTranslation()
   const [code, setCode] = useState(() => formatPairCodeInput(initialCode ?? ''))
   const [needsConfirm, setNeedsConfirm] = useState(() => !!fromLink && isCompletePairCode(initialCode ?? ''))
@@ -37,9 +39,16 @@ export function PairForm({ initialCode, fromLink, onPaired }: { initialCode?: st
   const deviceName = name || hubName || getClient().deviceName
   const busy = state.phase !== 'idle' && state.phase !== 'error' && state.phase !== 'done'
 
+  useEffect(() => {
+    if (state.phase !== 'done') onPhase?.(state.phase)
+  }, [state.phase, onPhase])
+
   const run = async (c: string): Promise<void> => {
     const id = await start(c, deviceName)
-    if (id) onPaired(id)
+    if (id) {
+      onPhase?.('done')
+      onPaired(id)
+    }
   }
 
   const submit = (e: FormEvent): void => {

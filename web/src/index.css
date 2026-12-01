@@ -454,6 +454,76 @@ html[data-font='lg'] {
   animation: anycon-check-draw 420ms cubic-bezier(0.65, 0, 0.35, 1) 60ms both;
 }
 
+/* 连接图（features/onboarding/ConnectionDiagram，DESIGN.md「进度图和讲解动画」）：部件出现时各自播一次入场动画，
+   留在图上时不重播，不循环。路径都带 pathLength = 1，所以虚线的长度按整条路径的比例算 */
+.cd-draw {
+  stroke-dasharray: 1;
+  animation: anycon-check-draw 600ms cubic-bezier(0.65, 0, 0.35, 1) both;
+}
+@keyframes anycon-cd-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.cd-fade {
+  animation: anycon-cd-fade 300ms ease-out both;
+}
+@keyframes anycon-cd-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.cd-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: anycon-cd-pop 360ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
+}
+/* 沿路径走的一个点：一段很短的虚线从路径起点之前移到终点之后，走完就看不见了。
+   起止都完全离开路径：正好落在端点上的零长度虚线会被圆头画成一个点 */
+@keyframes anycon-cd-travel {
+  from {
+    stroke-dashoffset: 0.1;
+  }
+  to {
+    stroke-dashoffset: -1.1;
+  }
+}
+.cd-travel {
+  stroke-dasharray: 0.06 2;
+  stroke-dashoffset: 0.1;
+  animation: anycon-cd-travel 700ms ease-in-out both;
+}
+/* 握手的三条消息：一来一回再一去（第一条从浏览器发出，所以先反着走） */
+.cd-handshake {
+  animation: anycon-cd-travel 380ms ease-in-out 3 alternate-reverse both;
+}
+.cd-packet {
+  animation-duration: 1000ms;
+  animation-iteration-count: 2;
+}
+@keyframes anycon-cd-flash {
+  0% {
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.cd-flash {
+  animation: anycon-cd-flash 700ms ease-out both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-pulse-soft,
   .stream-caret::after,
@@ -467,6 +537,16 @@ html[data-font='lg'] {
   .moment-pop,
   .moment-check path {
     animation: none;
+  }
+  /* 连接图：部件直接是终态；沿路径走的点和一闪而过的高亮在静态图里没有意义，不画 */
+  .cd-draw,
+  .cd-fade,
+  .cd-pop {
+    animation: none;
+  }
+  .cd-travel,
+  .cd-flash {
+    display: none;
   }
   /* 不做淡出：底色一直在，直到组件去掉 class */
   .search-flash {

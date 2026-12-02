@@ -277,6 +277,116 @@ async fn worktree_auto_archive_counts_only_commits_after_the_fork_point() {
 }
 
 #[tokio::test]
+async fn worktree_auto_archive_keeps_inherited_commits_after_the_source_branch_moves_or_disappears() {
+    for (delete_source, reset_child) in [(true, false), (false, false), (false, true)] {
+        let mut f = Fx::new().await;
+        enable_fork(&f.td).await;
+        let source = f.ready("source history").await;
+        let source_dir = f.dir_of(&source);
+        let base = f.td.git(&source_dir, &["rev-parse", "HEAD"]);
+        f.td.commit_file(&source_dir, "first.txt", "first", "first source commit");
+        let first = f.td.git(&source_dir, &["rev-parse", "HEAD"]);
+        f.td.commit_file(&source_dir, "second.txt", "second", "second source commit");
+        let start = f.td.git(&source_dir, &["rev-parse", "HEAD"]);
+        let child: SessionSummary = f
+            .call(methods::SESSION_FORK, json!({"session_id":source.id, "prompt":"start child", "message_id":uuid()}))
+            .await
+            .unwrap();
+        let child = f.wait_status(&child.id, SessionStatus::Idle).await;
+        let child_dir = f.dir_of(&child);
+        let child_ref = format!("refs/heads/{}", child.worktree.unwrap().branch);
+        assert_eq!(f.td.git(&child_dir, &["rev-parse", "HEAD"]), start);
+        if delete_source {
+            let _: Empty =
+                f.call(methods::SESSION_DELETE, json!({"session_id":source.id, "delete_branch":true})).await.unwrap();
+            assert!(!f.branches().contains(&source.worktree.unwrap().branch));
+        } else {
+            f.td.git(&source_dir, &["reset", "--hard", &base]);
+        }
+        let expected_tip = if reset_child {
+            f.td.git(&child_dir, &["reset", "--hard", &first]);
+            first
+        } else {
+            start
+        };
+        assert_eq!(
+            f.td.git(&f.repo, &["for-each-ref", "--format=%(refname)", "--contains", &expected_tip, "refs/heads/"]),
+            child_ref
+        );
+        if delete_source {
+            // 指向子分支的别名也会随子分支失去对提交的引用。
+            f.td.git(&f.repo, &["symbolic-ref", "refs/heads/alias", &child_ref]);
+        }
+
+        let _: Empty = f.call(methods::SESSION_ARCHIVE, json!({"session_id":child.id})).await.unwrap();
+        f.wait_wt_state(&child.id, WorktreeState::Removed).await;
+        assert!(!child_dir.exists());
+        assert_eq!(f.td.git(&f.repo, &["rev-parse", "--verify", &child_ref]), expected_tip);
+    }
+}
+
+#[tokio::test]
+async fn worktree_auto_archive_keeps_a_fork_that_is_the_last_ref_to_its_base() {
+    let mut f = Fx::new().await;
+    enable_fork(&f.td).await;
+    let initial = f.td.git(&f.repo, &["rev-parse", "HEAD"]);
+    f.td.commit_file(&f.repo, "base.txt", "base", "advance base");
+    let base = f.td.git(&f.repo, &["rev-parse", "HEAD"]);
+    let source = f.ready("source above base").await;
+    let source_dir = f.dir_of(&source);
+    f.td.commit_file(&source_dir, "source.txt", "source", "source commit");
+    let child: SessionSummary = f
+        .call(methods::SESSION_FORK, json!({"session_id":source.id, "prompt":"child above base", "message_id":uuid()}))
+        .await
+        .unwrap();
+    let child = f.wait_status(&child.id, SessionStatus::Idle).await;
+    let child_dir = f.dir_of(&child);
+    let child_ref = format!("refs/heads/{}", child.worktree.unwrap().branch);
+    f.td.git(&f.repo, &["reset", "--hard", &initial]);
+    f.td.git(&source_dir, &["reset", "--hard", &initial]);
+    f.td.git(&child_dir, &["reset", "--hard", &base]);
+    let _: Empty = f.call(methods::SESSION_ARCHIVE, json!({"session_id":child.id})).await.unwrap();
+    f.wait_wt_state(&child.id, WorktreeState::Removed).await;
+    assert_eq!(f.td.git(&f.repo, &["rev-parse", "--verify", &child_ref]), base);
+}
+
+#[tokio::test]
+async fn concurrent_fork_archives_keep_a_branch_for_their_inherited_commits() {
+    let mut f = Fx::new().await;
+    enable_fork(&f.td).await;
+    let source = f.ready("shared history").await;
+    let source_dir = f.dir_of(&source);
+    let base = f.td.git(&source_dir, &["rev-parse", "HEAD"]);
+    f.td.commit_file(&source_dir, "inherited.txt", "shared", "source commit");
+    let start = f.td.git(&source_dir, &["rev-parse", "HEAD"]);
+    let mut children = Vec::new();
+    for name in ["fork-a", "fork-b"] {
+        let child: SessionSummary = f
+            .call(
+                methods::SESSION_FORK,
+                json!({
+                    "session_id":source.id, "workspace":{"mode":"worktree", "branch":name},
+                    "prompt":"start child", "message_id":uuid()
+                }),
+            )
+            .await
+            .unwrap();
+        f.wait_status(&child.id, SessionStatus::Idle).await;
+        children.push(child.id);
+    }
+    f.td.git(&source_dir, &["reset", "--hard", &base]);
+    let mut other = f.td.client("concurrent archive");
+    let (a, b) = tokio::join!(
+        f.c.call::<Empty>(&f.td, methods::SESSION_ARCHIVE, json!({"session_id":children[0]})),
+        other.call::<Empty>(&f.td, methods::SESSION_ARCHIVE, json!({"session_id":children[1]})),
+    );
+    a.unwrap();
+    b.unwrap();
+    let refs = f.td.git(&f.repo, &["for-each-ref", "--format=%(refname)", "--contains", &start, "refs/heads/"]);
+    assert!(matches!(refs.as_str(), "refs/heads/fork-a" | "refs/heads/fork-b"), "{refs}");
+}
+
+#[tokio::test]
 async fn scratch_copies_files_and_reports_a_size_limit() {
     let mut f = Fx::new().await;
     enable_fork(&f.td).await;

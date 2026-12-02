@@ -460,6 +460,8 @@ pub struct WorktreeMgr {
     config: Arc<ConfigStore>,
     /// 串行化「分配分支名 / 目录名并登记」：两个并发创建不会拿到同一个名字。
     alloc: Arc<AsyncMutex<()>>,
+    /// 串行化分支的检查和删除，两个并发归档不能各自把对方当作保留提交的分支。
+    branch_disposal: AsyncMutex<()>,
     version: Option<String>,
     #[cfg(any(test, feature = "testing"))]
     pub hooks: TestHooks,
@@ -485,6 +487,7 @@ impl WorktreeMgr {
             workspace,
             config,
             alloc: Arc::new(AsyncMutex::new(())),
+            branch_disposal: AsyncMutex::new(()),
             version,
             #[cfg(any(test, feature = "testing"))]
             hooks: TestHooks::default(),
@@ -862,6 +865,7 @@ impl WorktreeMgr {
             }
         }
         if delete_branch {
+            let _guard = self.branch_disposal.lock().await;
             // 创建失败只清除还指在创建点的分支。
             if self.branch_tip(project_dir, &wt.branch).await.as_deref() == Some(worktree_start(wt)) {
                 let _ = self.git.at(project_dir).args(["branch", "-D", &wt.branch]).secs(30).run().await;
@@ -1003,9 +1007,32 @@ impl WorktreeMgr {
         self.status_in(dir).await.map(|s| s.uncommitted)
     }
 
-    /// 分支从创建点起自己新增的提交数，分叉时继承的提交不计入。
-    pub async fn own_commits(&self, project_dir: &Path, wt: &WorktreeRow) -> Option<u32> {
-        self.commits_since(project_dir, &wt.branch, worktree_start(wt)).await
+    /// 其它本地分支仍能保留从这个提交可达的历史。符号引用可能只是待删分支的别名。
+    async fn other_branch_contains(&self, project_dir: &Path, branch: &str, commit: &str) -> bool {
+        let current = format!("refs/heads/{branch}");
+        self.git_text(
+            project_dir,
+            &["for-each-ref", "--format=%(refname)%00%(symref)", "--contains", commit, "refs/heads/"],
+        )
+        .await
+        .is_some_and(|refs| {
+            refs.lines()
+                .filter_map(|line| line.strip_suffix('\0'))
+                .any(|name| name.starts_with("refs/heads/") && name != current)
+        })
+    }
+
+    /// 分叉起点还有其它分支保留时，从起点计算自己的提交。否则用原来的 base 计算。
+    async fn auto_deletable_branch(&self, project_dir: &Path, wt: &WorktreeRow) -> bool {
+        if let Some(start) = wt.start_sha.as_deref() {
+            if self.other_branch_contains(project_dir, &wt.branch, start).await {
+                return self.commits_since(project_dir, &wt.branch, start).await == Some(0);
+            }
+            // 分叉分支也可能已经退到 base，且 base 的引用已消失。
+            return self.commits_since(project_dir, &wt.branch, &wt.base_sha).await == Some(0)
+                && self.other_branch_contains(project_dir, &wt.branch, &wt.base_sha).await;
+        }
+        self.commits_since(project_dir, &wt.branch, &wt.base_sha).await == Some(0)
     }
 
     async fn commits_since(&self, project_dir: &Path, branch: &str, sha: &str) -> Option<u32> {
@@ -1134,11 +1161,12 @@ impl WorktreeMgr {
         }
         let _ = self.git.at(project_dir).args(["worktree", "prune"]).secs(30).run().await;
         if out.state == WorktreeState::Removed {
+            let _guard = self.branch_disposal.lock().await;
             let exists = self.branch_exists(project_dir, &wt.branch).await;
             let auto_delete = exists
                 && opts.disposal == WorktreeDisposal::Auto
-                && self.own_commits(project_dir, wt).await == Some(0)
-                && !self.has_upstream(project_dir, &wt.branch).await;
+                && !self.has_upstream(project_dir, &wt.branch).await
+                && self.auto_deletable_branch(project_dir, wt).await;
             if exists && ((opts.delete_branch && opts.disposal != WorktreeDisposal::Keep) || auto_delete) {
                 match self.git.at(project_dir).args(["branch", "-D", &wt.branch]).secs(30).run().await {
                     Ok(o) if o.success() => out.branch_deleted = true,
@@ -1167,6 +1195,7 @@ impl WorktreeMgr {
         opts: DisposeOpts,
         mut out: DisposeOutcome,
     ) -> DisposeOutcome {
+        let _guard = self.branch_disposal.lock().await;
         if opts.delete_branch
             && opts.disposal != WorktreeDisposal::Keep
             && self.branch_exists(project_dir, &wt.branch).await

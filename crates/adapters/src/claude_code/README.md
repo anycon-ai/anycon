@@ -420,3 +420,4 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters -- --ignored real_ --noc
 - 首次发送用 `--resume=<源 id> --fork-session --session-id=<新 UUID>`。Claude Code 2.1.332 在不同 cwd 找得到源，会按新 cwd 存新 id 的会话；收到新会话的 `system/init` 才报告 `Started`，找不到源时待分叉句柄留给重试。
 - 在一轮结束之前保存最后一条顶层 assistant 消息的 UUID，供 `--resume-session-at=<uuid>` 使用（包含该条消息，排除之后的内容）；`result.uuid` 不能用。源快照没有可用 UUID 时，分叉之后、第一条消息之前源会话的新内容也会被带进去。
 - 若 `system/init` 返回源会话 id，adapter 停止进程并报告 `fork_source_reused`。停止前 Claude Code 可能已把第一条用户消息追加到源会话的 JSONL。daemon 清除待分叉来源，子会话停在 `error`。需要重试时，从源会话重新分叉。
+- 若 daemon 在 adapter 杀掉进程之后、`fork_source_reused` 写入数据库之前崩溃，重启后下一次发送仍会尝试分叉。

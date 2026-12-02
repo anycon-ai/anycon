@@ -53,6 +53,8 @@ async fn archive_auto_removes_a_clean_worktree_and_its_branch_when_it_has_no_com
     let mut f = Fx::new().await;
     let s = f.ready("clean one").await;
     let dir = f.dir_of(&s);
+    let wt = f.td.ctx.store.get_worktree(&s.worktree.as_ref().unwrap().id).await.unwrap().unwrap();
+    assert!(wt.start_sha.is_none());
     let mut watcher = f.td.client("watcher");
     // 缺省处置是 auto：只带 session_id 的旧请求照常
     archive(&mut f, &s.id, None).await.unwrap();

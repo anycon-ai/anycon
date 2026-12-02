@@ -844,7 +844,9 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 - `failed` 的记录：失败当时已经清理过，之后的归档 / 删除 / `remove_worktree` **只改库，不碰磁盘和分支**：归档只归档（不发 `worktree_removed`），删除会话时记录一起删（名字随之释放），`remove_worktree` 只删记录。`creating`（崩溃残局）清理前核对没有别的记录（同项目、不同 id、非 `failed`）用同一路径或分支，判断「git 登记过这个路径」时不跟随符号链接（路径本身是符号链接就不认）
 - 重建（下一次 `send`）进行中删除会话：按删除请求的处置方式处理，不带 `delete_branch` 绝不 `-D` 已有分支；第一次创建进行中被删，分支是刚开的，照样清掉
 - `archive` / `delete` 先检查状态（queued / starting / running / waiting_permission 时 `archive` 返回 `busy`；`delete` 取消等审批的 turn，请求按拒绝处理），然后收掉 agent 进程（`retire_tracked`），再处理 worktree（会话标记为忙，git 不在会话锁里跑）：
-  - `auto`：没有未提交改动（含未跟踪）→ `git worktree remove <path>`；再看分支：从创建点（`start_sha`，缺省用 `base_sha`）起没有自己的提交，且没有上游 → `git branch -D <branch>`。`state = removed`，发 `worktree_removed`（`note` = `branch_deleted` 或 `branch_kept`，稳定取值，客户端据此显示分支去向）。有未提交改动 → 不动，`state = kept`，发 `worktree_kept`
+  - `auto`：没有未提交改动（含未跟踪）时用 `git worktree remove <path>` 删除目录。没有上游且没有需要此分支保留的提交时，用 `git branch -D <branch>` 删除分支。`state = removed`，发 `worktree_removed`（`note` = `branch_deleted` 或 `branch_kept`，稳定取值，客户端据此显示分支去向）。有未提交改动时保留目录，`state = kept`，发 `worktree_kept`。
+    - 有 `start_sha` 时，只有其它本地分支还能到达它才用它数新增提交。用有超时的 `git for-each-ref --contains <start_sha> refs/heads/` 检查，排除待删分支和符号引用。找不到这样的分支、检查失败或超时时，退回按 `base_sha` 数。计数为零时仍须确认另一本地分支能到达 `base_sha`，以保护回退到基准后只剩该分支保存的历史。daemon 串行执行分支检查和删除，防止同时归档的分支互相充当保留引用。
+    - 没有 `start_sha` 的 worktree 沿用原规则，按 `base_sha` 计数。
   - `keep`：不动；归档时 `state = kept`
   - `remove`：`git worktree remove --force <path>`，`state = removed`；`delete` 时再按 `delete_branch` 决定 `git branch -D`（不带就保留分支，哪怕没有自己的提交）
   - 之后 `git worktree prune`

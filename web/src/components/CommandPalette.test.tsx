@@ -42,7 +42,7 @@ describe('command palette — new project', () => {
     const user = userEvent.setup()
     const onOpenChange = vi.fn()
     render(<CommandPalette open onOpenChange={onOpenChange} />)
-    await user.click(screen.getByRole('button', { name: label }))
+    await user.click(screen.getByRole('option', { name: label }))
     expect(useNewProject.getState().request).toEqual({ nodeId: NODE, mode, then: 'project', pickNode: true })
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
@@ -74,7 +74,7 @@ let rpc: FakeRpc
 const searches = () => rpc.calls.filter((c) => c.method === 'session.search')
 
 // 假时间下不用 userEvent（它的异步包装靠 setTimeout 排空微任务，假时间下永远等不到）：输入、按键、点击都用同步的 fireEvent
-const input = (): HTMLElement => screen.getByRole('textbox')
+const input = (): HTMLElement => screen.getByRole('combobox')
 const typeQuery = (value: string): void => void fireEvent.change(input(), { target: { value } })
 const press = (key: string, init: KeyboardEventInit = {}): void => void fireEvent.keyDown(input(), { key, ...init })
 
@@ -195,9 +195,9 @@ describe('command palette — conversation search', () => {
     expect(searches().map((c) => c.nodeId)).toEqual([NODE])
     expect(screen.getAllByTestId('palette-hit')).toHaveLength(1)
     expect(screen.getByTestId('palette-skipped')).toHaveTextContent('Not searched (offline or not unlocked): desktop and nas.')
-    // 提示在这一组的最下面
-    const items = within(screen.getByTestId('palette-content-group').parentElement!).getAllByRole('listitem')
-    expect(items.at(-1)).toBe(screen.getByTestId('palette-skipped'))
+    // 提示在这一组的最下面（结果列表的最后一行，在 listbox 外面）
+    expect(screen.getByTestId('palette-results').lastElementChild).toBe(screen.getByTestId('palette-skipped'))
+    expect(screen.getByRole('listbox')).not.toContainElement(screen.getByTestId('palette-skipped'))
   })
 
   it('with no node online it makes no request and only shows the hint (no endless spinner)', async () => {
@@ -323,7 +323,7 @@ describe('command palette — conversation search', () => {
     const active = () => document.getElementById(input().getAttribute('aria-activedescendant')!)!
     // 默认选中第一条：本地的标题匹配
     expect(active()).toHaveTextContent('needle in a title')
-    expect(active()).toHaveAttribute('aria-current', 'true')
+    expect(active()).toHaveAttribute('aria-selected', 'true')
     press('ArrowDown')
     expect(active()).toHaveTextContent('title of h1')
     press('ArrowDown')
@@ -332,7 +332,7 @@ describe('command palette — conversation search', () => {
     expect(active()).toHaveTextContent('Add to to-dos: needle')
     press('ArrowUp')
     expect(active()).toHaveTextContent('title of h2')
-    expect(screen.getAllByRole('button').filter((b) => b.getAttribute('aria-current') === 'true')).toHaveLength(1)
+    expect(screen.getAllByRole('option').filter((b) => b.getAttribute('aria-selected') === 'true')).toHaveLength(1)
     press('Enter')
     expect(navigate).toHaveBeenCalledWith({ to: '/n/$node/s/$session', params: { node: 'nnnnnnnn', session: 'h2' }, search: { seq: 22 } })
   })
@@ -343,6 +343,8 @@ describe('command palette — conversation search', () => {
     typeQuery('needle')
     press('Enter', { isComposing: true })
     press('ArrowDown', { isComposing: true })
+    // Safari：确认候选的 Enter 到脚本时 isComposing 已经是 false，只剩 keyCode 229
+    press('Enter', { keyCode: 229 })
     expect(navigate).not.toHaveBeenCalled()
     press('Enter')
     expect(navigate).toHaveBeenCalledWith({ to: '/n/$node/s/$session', params: { node: 'nnnnnnnn', session: 'sess_t' } })
@@ -363,10 +365,10 @@ describe('command palette — add a to-do', () => {
   it('the first row is always “Add to to-dos: <text>” and is not filtered out; with nothing typed it opens the capture bar', async () => {
     setupTwoNodes()
     render(<CommandPalette open onOpenChange={() => {}} />)
-    const rows = () => screen.getAllByRole('button')
+    const rows = () => screen.getAllByRole('option')
     expect(rows()[0]).toHaveTextContent('Add a to-do…')
     typeQuery('zzz nothing matches')
-    expect(screen.getAllByRole('button')[0]).toHaveTextContent('Add to to-dos: zzz nothing matches')
+    expect(rows()[0]).toHaveTextContent('Add to to-dos: zzz nothing matches')
   })
 
   it('the default selection is the first real result, not the to-do row, so Enter never records by accident', async () => {
@@ -440,11 +442,11 @@ describe('command palette — Enter never records a to-do by accident', () => {
   it('hovering the to-do row does not select it: a resting pointer plus Enter never records', () => {
     render(<CommandPalette open onOpenChange={() => {}} />)
     typeQuery('q')
-    const addRow = screen.getByText(/Add to to-dos/).closest('button')!
+    const addRow = screen.getByRole('option', { name: /Add to to-dos/ })
     fireEvent.mouseMove(addRow)
     press('Enter')
     expect(quick).not.toHaveBeenCalled()
-    expect(addRow).not.toHaveAttribute('aria-current')
+    expect(addRow).toHaveAttribute('aria-selected', 'false')
   })
 })
 
@@ -483,5 +485,80 @@ describe('command palette — content search follows the space', () => {
     typeQuery('parser')
     await settle(400)
     expect(searches().map((c) => c.nodeId).sort()).toEqual([NODE, W1, W2].sort())
+  })
+})
+
+describe('command palette — screen reader semantics', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    rpc = new FakeRpc()
+    setRpc(rpc)
+    rpc.handlers['session.search'] = () => ({ hits: [] })
+  })
+  afterEach(() => {
+    setRpc(null)
+    vi.useRealTimers()
+  })
+
+  it('is a combobox that controls a listbox of options; the active option is aria-selected and named by aria-activedescendant', () => {
+    useSessions.setState({ list: { sess_t: { ...summary({ id: 'sess_t', title: 'needle in a title' }), node_id: NODE, cached_seq: 0 } }, pending: {}, open: {} })
+    render(<CommandPalette open onOpenChange={() => {}} />)
+    const box = input()
+    const listbox = screen.getByRole('listbox')
+    expect(box).toHaveAttribute('aria-controls', listbox.id)
+    expect(box).toHaveAttribute('aria-autocomplete', 'list')
+    expect(box).toHaveAttribute('aria-expanded', 'true')
+    typeQuery('needle')
+    const options = within(listbox).getAllByRole('option')
+    // 选项里没有嵌套的按钮，焦点留在输入框里
+    expect(within(listbox).queryAllByRole('button')).toHaveLength(0)
+    const selected = options.filter((o) => o.getAttribute('aria-selected') === 'true')
+    expect(selected).toHaveLength(1)
+    expect(box).toHaveAttribute('aria-activedescendant', selected[0]!.id)
+    expect(selected[0]).toHaveTextContent('needle in a title')
+    // 「没有找到」之类的提示不在 listbox 里
+    typeQuery('q')
+    expect(screen.getByText('Nothing found.')).toBeInTheDocument()
+    expect(listbox).not.toContainElement(screen.getByText('Nothing found.'))
+  })
+
+  it('puts conversation hits in a named group inside the listbox', async () => {
+    rpc.handlers['session.search'] = () => ({ hits: [hit('sess_1', 1, 'a <mark>needle</mark>')] })
+    render(<CommandPalette open onOpenChange={() => {}} />)
+    typeQuery('needle')
+    await settle(300)
+    const group = within(screen.getByRole('listbox')).getByRole('group', { name: 'In conversations' })
+    expect(within(group).getAllByRole('option')).toEqual(screen.getAllByTestId('palette-hit'))
+  })
+
+  it('clicking an option runs it without taking focus away from the input', () => {
+    const onOpenChange = vi.fn()
+    render(<CommandPalette open onOpenChange={onOpenChange} />)
+    const option = screen.getByRole('option', { name: 'New session' })
+    // mousedown 的默认动作（把焦点移走）被拦下
+    expect(fireEvent.mouseDown(option)).toBe(false)
+    fireEvent.click(option)
+    expect(navigate).toHaveBeenCalledWith({ to: '/n/$node/new', params: { node: 'nnnnnnnn' } })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('announces the number of results once typing settles, not on every keystroke', async () => {
+    useSessions.setState({ list: { sess_t: { ...summary({ id: 'sess_t', title: 'needle in a title' }), node_id: NODE, cached_seq: 0 } }, pending: {}, open: {} })
+    render(<CommandPalette open onOpenChange={() => {}} />)
+    const region = screen.getByTestId('palette-announce')
+    expect(region).toHaveAttribute('role', 'status')
+    await settle(1000)
+    // 没输入时不播
+    expect(region).toHaveTextContent('')
+    typeQuery('n')
+    await settle(300)
+    typeQuery('needle in')
+    await settle(300)
+    expect(region).toHaveTextContent('')
+    await settle(400)
+    expect(region).toHaveTextContent('1 result')
+    typeQuery('zzzz')
+    await settle(700)
+    expect(region).toHaveTextContent('0 results')
   })
 })

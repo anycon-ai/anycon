@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Outlet, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { shortNodeId } from '@/lib/ids'
@@ -33,6 +33,8 @@ import { cn } from '@/ui/cn'
  * 已登录页面的外壳：左栏 + 状态横幅 + 页面。
  * 左栏 ≥768px 时钉住就常驻占位、可拖动调宽；没钉住时只留一条窄条，悬停浮出、盖在页面上，移开收回。
  * 手机（< 768px）上左栏是抽屉：顶栏左边的菜单按钮打开，里面是和桌面同一个左栏，点了去处就收起（spec/web.md § 3.3）。
+ * 右边一栏（横幅 + 页面）是 `<main>`；第一个可聚焦的是「跳到正文」链接（平时看不见，Tab 到它才出现），跳过左栏。
+ * 左右的安全区（横屏 iPhone 的刘海、圆角）在这一层让出来，里面的左栏和页面都不用再管。
  */
 export function AppShell() {
   const { t } = useTranslation()
@@ -59,6 +61,7 @@ export function AppShell() {
   useRunningMoveGuard()
   const setLastSessionsPath = useUi((s) => s.setLastSessionsPath)
   const flyout = useRef<HTMLElement>(null)
+  const main = useRef<HTMLElement>(null)
   const { peek, close: closePeek, railProps } = useSidebarPeek(!sidebarOpen, flyout)
   const togglePin = (): void => setPrefs({ sidebarOpen: !sidebarOpen })
   const search = (): void => {
@@ -95,8 +98,27 @@ export function AppShell() {
     return () => window.removeEventListener('keydown', onKey)
   }, [setPalette])
 
+  // 焦点移到 <main>：临时给它 tabindex，失焦就去掉。一直挂着的话，鼠标点页面空白处焦点也会落到 <main> 上（而不是 body），
+  // 「待处理」页靠「没有焦点」判断的 Enter 就不认了
+  const skipToMain = (e: MouseEvent<HTMLAnchorElement>): void => {
+    e.preventDefault()
+    const el = main.current
+    if (!el) return
+    el.tabIndex = -1
+    el.focus()
+    el.addEventListener('blur', () => el.removeAttribute('tabindex'), { once: true })
+  }
+
   return (
-    <div className="flex h-screen-dvh overflow-hidden bg-bg">
+    <div className="flex h-screen-dvh overflow-hidden bg-bg pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
+      <a
+        href="#main"
+        onClick={skipToMain}
+        className="fixed top-[max(0.5rem,env(safe-area-inset-top))] left-[max(0.5rem,env(safe-area-inset-left))] z-50 rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-fg shadow-pop not-focus:sr-only"
+        data-testid="skip-to-content"
+      >
+        {t('common.skipToContent')}
+      </a>
       {/* z-30：浮出的左栏盖住页面，但在菜单 / 对话框（z-40 起）下面 */}
       {wide ? (
         <div className="relative z-30 flex shrink-0" data-testid="sidebar-dock">
@@ -141,7 +163,7 @@ export function AppShell() {
           />
         </Drawer>
       )}
-      <div className="relative flex min-w-0 flex-1 flex-col">
+      <main ref={main} id="main" className="relative flex min-w-0 flex-1 flex-col focus-visible:-outline-offset-2">
         {wide ? <CaptureHost /> : null}
         <StatusBannerForNode nodeId={nodeId} />
         {/* 手机上「待处理」「清单」常驻在这里（绝对定位叠在页面区上，去别的页面时只是藏起来）；其余页面照常走 Outlet */}
@@ -150,7 +172,7 @@ export function AppShell() {
           {wide || !kept ? <Outlet /> : null}
         </div>
         <PendingApprovalBanner nodeId={nodeId} />
-      </div>
+      </main>
       <CommandPalette open={palette} onOpenChange={setPalette} />
       {wide ? null : <CaptureHost />}
       <InboxAnnouncer />

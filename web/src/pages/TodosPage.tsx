@@ -23,6 +23,7 @@ import { cleanHintText } from '@/lib/hint'
 import { useNodeFilter } from '@/lib/nodeFilter'
 import { useIsWide } from '@/lib/useMediaQuery'
 import { useNodes } from '@/stores/nodes'
+import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
 import { Select } from '@/ui/Field'
 import { Dialog } from '@/ui/Overlay'
@@ -60,16 +61,23 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
   // 有别的支持清单的节点（不论选没选中）：才有「移到另一个节点…」
   const canMove = (item: ViewTodo): boolean => order.some((id) => id !== item.node_id && nodes[id]?.info?.capabilities.todo === true)
 
-  const groups = useMemo(() => groupTodos(view, filters), [view, filters])
+  // 地址里的项（短 id 或全长的节点 id 都认）：高亮用；详情本身由 `TodoDetailPane` 按同一套规则解析
+  const selectedNode = selected ? resolveTodoRoute(selected.node, order) : undefined
+  const selectedKey = selected && selectedNode ? `${selectedNode}:${selected.todo}` : null
+  // 打开着的项不挪位置（spec/web.md § 4.12）：记下它被打开时的样子，分组和排序按那时的来，换一项打开或离开这一页才归位。
+  // 打开时缓存里还没有它（刚进页面）就等它第一次出现
+  const [pin, setPin] = useState<{ key: string | null; at?: ViewTodo }>({ key: null })
+  const selectedItem = selectedKey ? view.find((x) => key(x) === selectedKey) : undefined
+  if (pin.key !== selectedKey || (!pin.at && selectedItem)) setPin({ key: selectedKey, ...(selectedItem ? { at: selectedItem } : {}) })
+  const pinned = pin.key === selectedKey ? pin.at : undefined
+
+  const groups = useMemo(() => groupTodos(view, filters, pinned), [view, filters, pinned])
   const closedExpanded = supporting.some((id) => nodeState[id]?.closed.expanded)
   const flat = useMemo(() => flatOrder(groups, closedExpanded, repeatOpen), [groups, closedExpanded, repeatOpen])
   const projects = useMemo(() => projectsOf(view), [view])
   const showNode = supporting.length > 1
   const hydrated = supporting.every((id) => nodeState[id]?.hydrated)
   const cachedNodes = supporting.filter((id) => nodes[id]?.conn !== 'ready').map((id) => cleanHintText(nodes[id]?.name) || id.slice(0, 8))
-  // 地址里的项（短 id 或全长的节点 id 都认）：高亮用；详情本身由 `TodoDetailPane` 按同一套规则解析
-  const selectedNode = selected ? resolveTodoRoute(selected.node, order) : undefined
-  const selectedKey = selected && selectedNode ? `${selectedNode}:${selected.todo}` : null
   const drafts = useDrafts((s) => s.drafts)
   // 编辑到一半、项却已经不在了（别处删了）的草稿：不在这一页的详情上时也要找得到，不然文字只有凭地址才够得着
   const outbox = useTodos((s) => s.outbox)
@@ -100,7 +108,8 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
   const open = (item: ViewTodo): void => void navigate({ to: '/todos/$node/$todo', params: { node: shortNodeId(item.node_id, order), todo: item.id } })
   const targets = (item: ViewTodo): ViewTodo[] => (multi && checked.size > 0 ? flat.filter((x) => checked.has(key(x))) : [item])
 
-  // 键盘（桌面，spec/web.md § 9）：J / K 移动，E 完成，Enter 打开，X 多选
+  // 键盘（桌面，spec/web.md § 9）：J / K 移动，E 完成，Enter 打开，X 多选。
+  // 外观设置里关掉「单键快捷键」后 J / K / E / X 不生效；Enter、Esc 不是字符键，照常
   useEffect(() => {
     if (!active) return
     const onKey = (e: KeyboardEvent): void => {
@@ -108,6 +117,7 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
       // 按住不放的重复按键一律忽略（按住 E 不能把一排项都完成）
       if (e.repeat) return
       const k = e.key.toLowerCase()
+      if (k.length === 1 && !usePrefs.getState().singleKeyShortcuts) return
       const at = flat.findIndex((x) => key(x) === cursor)
       // 没有光标、或光标那一行已经不在列表里（被完成 / 删掉 / 被筛掉）时，E / X / Enter 什么都不做；J / K 从头（或末尾）开始
       const cur = at >= 0 ? flat[at] : undefined

@@ -49,7 +49,7 @@ export const isHidden = (name: string): boolean => name.startsWith('.')
 
 /** 目录在前，然后按名字（不区分大小写、数字按大小比）；名字相同的按字节序，保证顺序确定。 */
 export function sortEntries(entries: FsEntry[]): FsEntry[] {
-  return [...entries].sort(
+  return entries.toSorted(
     (a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
   )
 }

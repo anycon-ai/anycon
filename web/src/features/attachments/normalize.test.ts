@@ -276,6 +276,8 @@ describe('normalizeImage: errors', () => {
     const p = normalizeImage(fileOf(PNG_HEAD, 100, 'broken.png', 'image/png'), { accepted: ALL, codec })
     await expect(p).rejects.toBeInstanceOf(ImageError)
     await expect(p).rejects.toMatchObject({ code: 'undecodable' })
+    // 解码器原来的错误留在 cause 里
+    await expect(p).rejects.toHaveProperty('cause', expect.any(Error))
   })
 
   it('reports an agent whose formats the node cannot take at all', async () => {

@@ -1265,7 +1265,7 @@ export class AnyconClient {
 
   private toEnrollError(e: unknown, run: EnrollRun): unknown {
     if (e instanceof EnrollError) return e
-    if (e instanceof PairError) return new EnrollError(e.code, e.message)
+    if (e instanceof PairError) return new EnrollError(e.code, e.message, {}, { cause: e })
     if (e instanceof MailboxTimeout) return new EnrollError('timeout')
     if (e instanceof MailboxClosed) return run.isCancelled ? new EnrollError('cancelled') : new EnrollError('hub_unavailable')
     return e

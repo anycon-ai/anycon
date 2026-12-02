@@ -5,7 +5,8 @@ import { useConfig } from '@/api/queries'
 import { CenterLayout } from '@/components/CenterLayout'
 import { stashInvite } from '@/lib/invite'
 import { isMultiMode } from '@/lib/oauth'
-import { Button } from '@/ui/Button'
+import { buttonClass } from '@/ui/Button'
+import { cn } from '@/ui/cn'
 import { Card, Spinner } from '@/ui/Misc'
 
 /**
@@ -30,7 +31,7 @@ export function InvitePage({ code }: { code: string }) {
   if (!settled || !multi)
     return (
       <div className="flex min-h-dvh items-center justify-center">
-        <Spinner className="size-6" />
+        <Spinner className="size-6" label={t('common.loading')} />
       </div>
     )
   return (
@@ -38,10 +39,8 @@ export function InvitePage({ code }: { code: string }) {
       <Card className="p-5" testId="invite-open-registration">
         <h1 className="text-lg font-semibold">{t('invite.openTitle')}</h1>
         <p className="mt-1 text-sm text-fg-muted">{t('invite.openBody')}</p>
-        <Link to="/login" className="mt-5 block">
-          <Button variant="primary" className="w-full" data-testid="invite-go-login">
-            {t('invite.openAction')}
-          </Button>
+        <Link to="/login" className={cn(buttonClass('primary'), 'mt-5 w-full justify-center')} data-testid="invite-go-login">
+          {t('invite.openAction')}
         </Link>
       </Card>
     </CenterLayout>

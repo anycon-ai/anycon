@@ -5,11 +5,16 @@
     "close": "关闭",
     "copy": "复制",
     "copied": "已复制",
+    "copyFailedShort": "复制失败",
     "dismiss": "忽略",
     "done": "完成",
     "save": "保存",
     "breadcrumb": "面包屑",
+    "skipToContent": "跳到正文",
+    "loading": "正在加载…",
     "copyFailed": "无法复制到剪贴板。",
+    "showAll": "展开全部",
+    "showLess": "收起",
     "yes": "是",
     "no": "否"
   },
@@ -17,7 +22,8 @@
     "reload": "重新加载",
     "startError": "启动失败：{{error}}",
     "hubUnreachable": "连不上 hub。",
-    "retry": "重试"
+    "retry": "重试",
+    "starting": "正在启动 Anycon…"
   },
   "notFound": {
     "title": "页面不存在",
@@ -31,6 +37,7 @@
     "tokenHint": "token 只显示一次。第一个管理员 token 会打印在 hub 日志里，并保存到 <data>/admin-token。",
     "submit": "登录",
     "invalidToken": "这个 token 无效。",
+    "tokenEmpty": "请输入访问 token。",
     "network": "连不上 hub，请检查网络后重试。",
     "rateLimited": "尝试次数过多，请 {{seconds}} 秒后再试。",
     "rateLimitedLong": "尝试次数过多，请 {{wait}} 后再试。",
@@ -52,6 +59,7 @@
     "emailChange": "换一个邮箱",
     "codeLabel": "6 位验证码",
     "codeInvalid": "验证码不对或已过期。",
+    "codeIncomplete": "请输入完整的 6 位验证码。",
     "codeResend": "重新发送验证码",
     "codeResendIn": "{{seconds}} 秒后可重新发送",
     "emailVerify": "登录",
@@ -259,6 +267,7 @@
     "openReviewPage": "去验收页",
     "laterBody": "agent 把这一项记进了你的清单。收下它就进清单，不要就丢掉。",
     "laterBodyOther": "这一项是自动记进你的清单的。收下它就进清单，不要就丢掉。",
+    "acceptOffline": "节点不在线。收下、丢掉和派发都要节点在线。",
     "closeDetail": "关闭详情",
     "node": "节点",
     "session": "会话",
@@ -715,8 +724,15 @@
       "from": "来自周期项",
       "fromTitle": "来自周期项：{{title}}",
       "templateGone": "这个周期项已经删除了。",
-      "note": "这一项是模板：节点到点会把它复制成一项新的待办，关闭它就不再复制。时间按节点的时钟算。",
-      "noteClosed": "这一项已经关闭，不再复制。重新打开才会继续。"
+      "note": "这是周期项（模板）：节点到点会把它复制成一项新的待办，时间按节点的时钟算。「停止重复」之后不再复制，已经复制出来的项不受影响。",
+      "noteClosed": "已停止重复，不再复制。「恢复重复」后从下一个时间点继续。",
+      "noteRunNow": "这是周期项（模板）：节点到点会把它复制成一项新的待办，时间按节点的时钟算。「现在执行一次」不等下一个时间点，马上复制一项；「停止重复」之后不再复制，已经复制出来的项不受影响。",
+      "stop": "停止重复",
+      "resume": "恢复重复",
+      "stopped": "「{{title}}」已停止重复",
+      "delete": "删除周期项",
+      "deleteTitle": "删除这个周期项？",
+      "deleteBody": "「{{title}}」会从节点上删除，不能恢复：以后不再复制，它的经过和跨次状态一起删掉。已经复制出来的项保留。"
     },
     "errors": {
       "title": {
@@ -866,7 +882,9 @@
     "todoReview": "{{title}} 做完了，等你验收。",
     "aTodo": "一项清单",
     "review": "去验收",
-    "view": "查看"
+    "view": "查看",
+    "region": "通知",
+    "actionsAvailable": "提示里有可用的操作。"
   },
   "followUp": {
     "mark": "完成后提醒我",
@@ -894,7 +912,10 @@
     "noContentMatch": "会话内容里没有找到。",
     "minChars": "至少输入 2 个字符才会搜索会话内容。",
     "failed": "无法搜索 {{names}}。",
-    "skipped": "未搜索（离线或未解锁）：{{names}}。"
+    "skipped": "未搜索（离线或未解锁）：{{names}}。",
+    "results": "搜索结果",
+    "resultCount_one": "{{count}} 个结果",
+    "resultCount_other": "{{count}} 个结果"
   },
   "setup": {
     "steps": "设置步骤",
@@ -1016,6 +1037,7 @@
     "versionBody": "节点使用协议 {{daemon}}，而网页使用协议 {{web}}。请升级 daemon 或刷新页面。",
     "noiseFailedTitle": "这台节点不再认识此设备",
     "noiseFailedBody": "可能节点被重装了，或这个浏览器被吊销。可以用账号重新解锁，或用短码重新配对。",
+    "lookingUp": "正在查找这台节点…",
     "repair": "重新配对",
     "forget": "忘记这个节点",
     "projectsOffline": "节点离线时看不到项目列表。",
@@ -1112,6 +1134,7 @@
     "hiddenHide": "隐藏隐藏文件",
     "scratch": "临时工作区",
     "emptyFolder": "这个文件夹是空的",
+    "folderError": "无法打开文件夹 {{name}}：{{error}}",
     "emptyFile": "这个文件是空的",
     "loading": "加载中\u2026",
     "loadingProgress": "加载中\u2026 {{loaded}} / {{total}}",
@@ -1165,7 +1188,7 @@
     "nothingSelected": "还没有选择目录。",
     "git": "git",
     "inProject": "项目：{{name}}",
-    "cannotLink": "不能关联",
+    "cannotLinkCurrent": "这个目录不能关联：它已经是项目，或者包含 / 位于工作区或 anycon 数据目录里。",
     "cannotLinkHint": "这个目录不能关联：它已经是项目，或者包含 / 位于工作区或 anycon 数据目录里。仍然可以进入。",
     "empty": "这里没有子目录。",
     "truncated": "只显示前 1000 个目录。可以直接输入路径往下走。",
@@ -1212,6 +1235,7 @@
     "loadOlder": "加载更早的消息",
     "newMessages": "新消息",
     "findingMessage": "正在加载这条消息…",
+    "loading": "正在加载会话…",
     "messageTooFar": "这条消息太靠前，没能直接跳到。向上滚动可以继续加载。",
     "turnFinished": "agent 已回复完毕。",
     "goneTitle": "找不到这个会话",
@@ -1245,6 +1269,9 @@
   "tool": {
     "copyCommand": "复制命令",
     "diff": "差异",
+    "diffOf": "{{path}} 的差异",
+    "output": "工具输出",
+    "input": "工具输入",
     "noOutput": "没有输出",
     "showMore": "再显示 {{count}} 行",
     "failed": "失败",
@@ -1353,7 +1380,10 @@
     "compacting": "正在压缩上下文…"
   },
   "code": {
-    "text": "文本"
+    "text": "文本",
+    "copy": "复制代码",
+    "label": "代码",
+    "labelLang": "{{lang}} 代码"
   },
   "permission": {
     "fromTodo": "来自清单项：",
@@ -2250,7 +2280,9 @@
     "enter": "Enter 键",
     "enterHint": "「自动」在桌面端发送，在触屏设备上换行。",
     "enterSend": "发送",
-    "enterNewline": "换行"
+    "enterNewline": "换行",
+    "singleKeyShortcuts": "单键快捷键",
+    "singleKeyShortcutsHint": "不带 ⌘ / Ctrl 的快捷键，比如 C、J / K、G 然后 I。用语音输入或容易误按时可以关掉；带 ⌘ / Ctrl 的快捷键照常可用。"
   },
   "admin": {
     "title": "管理",
@@ -3266,6 +3298,7 @@
       "intro": "输入你给这台节点设的口令。",
       "label": "节点口令",
       "hint": "在借来的电脑上，不要让浏览器保存口令。anycon 自己从不保存口令。",
+      "empty": "请输入节点口令。",
       "submit": "解锁"
     },
     "steps": {
@@ -3453,8 +3486,7 @@
     "questionLoading": "正在加载 Twin 的问题…",
     "give": "交给 Twin",
     "me": "我自己做",
-    "giveEach": "每次交给 Twin",
-    "meEach": "每次我自己做",
+    "eachCopy": { "label": "每次谁来做", "twin": "交给 Twin", "me": "我自己做", "toMe": "改成我自己做", "toTwin": "改成交给 Twin" },
     "openRun": "查看这次运行",
     "decision": "Twin 的决定：{{action}}",
     "handedBack": "Twin 交回给你",

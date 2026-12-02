@@ -3,6 +3,7 @@ import { parseSettingsTab } from '@/lib/settingsTabs'
 import { NodeSettingsPage } from '@/pages/NodeSettingsPage'
 
 export const Route = createFileRoute('/_app/_shell/n/$node/settings')({
+  staticData: { title: 'node.settings' },
   // `?tab=enroll`：安全提醒 / 接入请求的推送点进来直达「接入」标签；`review=1`：自动弹出待批准请求
   validateSearch: (s: Record<string, unknown>): { tab?: ReturnType<typeof parseSettingsTab>; review?: boolean } => ({
     tab: parseSettingsTab(s.tab),

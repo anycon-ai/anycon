@@ -317,7 +317,7 @@ function DayTable({ days }: { days: readonly TwinDayStats[] }) {
             </tr>
           </thead>
           <tbody>
-            {[...days].reverse().map((d) => {
+            {days.toReversed().map((d) => {
               const w = wakes(d)
               const cost = usageText(t, d.usage)
               return (

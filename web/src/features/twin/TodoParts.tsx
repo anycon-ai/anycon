@@ -16,29 +16,64 @@ import { usePeerName } from './peer'
 import { Markdown } from '@/components/Markdown'
 import { HistoryCard, historyQuoteClass, type HistoryTone } from '@/features/todos/ui/HistoryCard'
 
-export function TwinHandlerButton({ item }: { item: ViewTodo }) {
-  const { t } = useTranslation()
+/** 在「我」和 Twin 之间切换处理人。`shown`：节点支持 Twin、项已收下；`canToggle`：另外还没关闭，且交给 Twin 只从「还没开始」开始。 */
+function useHandlerToggle(item: ViewTodo) {
   const supported = useNodes((s) => s.byId[item.node_id]?.info?.capabilities.twin === true)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  if (!supported || item.unreviewed || isClosed(item.state) || (item.handler !== 'twin' && item.state !== 'open')) return null
+  const shown = supported && !item.unreviewed
+  const canToggle = shown && !isClosed(item.state) && (item.handler === 'twin' || item.state === 'open')
+  const toggle = (): void => {
+    setBusy(true)
+    setFailed(false)
+    void updateTodo(item.node_id, item.id, { handler: item.handler === 'twin' ? 'me' : 'twin' })
+      .then((r) => setFailed(!r.ok))
+      .finally(() => setBusy(false))
+  }
+  return { shown, canToggle, busy, failed, toggle }
+}
+
+/** 普通项详情动作行里的「交给 Twin / 我自己做」。周期项不用它，见 `TwinEachCopyRow`。 */
+export function TwinHandlerButton({ item }: { item: ViewTodo }) {
+  const { t } = useTranslation()
+  const h = useHandlerToggle(item)
+  if (!h.canToggle) return null
   return (
     <div className="space-y-2">
-      <Button
-        disabled={busy}
-        data-testid="todo-twin-handler"
-        onClick={() => {
-          setBusy(true)
-          setFailed(false)
-          void updateTodo(item.node_id, item.id, { handler: item.handler === 'twin' ? 'me' : 'twin' })
-            .then((r) => setFailed(!r.ok))
-            .finally(() => setBusy(false))
-        }}
-      >
-        {t(item.repeat ? (item.handler === 'twin' ? 'twin.meEach' : 'twin.giveEach') : item.handler === 'twin' ? 'twin.me' : 'twin.give')}
+      <Button disabled={h.busy} data-testid="todo-twin-handler" onClick={h.toggle}>
+        {t(item.handler === 'twin' ? 'twin.me' : 'twin.give')}
       </Button>
-      {failed ? <p role="alert">{t('twin.saveFailed')}</p> : null}
+      {h.failed ? <p role="alert">{t('twin.saveFailed')}</p> : null}
     </div>
+  )
+}
+
+/**
+ * 周期项详情里「重复」那几行中的一行（`<dt>` + `<dd>`，放进同一个 `<dl>`）：每次复制出来的项由谁处理。
+ * 这是周期项的一项设置，不是对模板本身的动作，所以写成「当前值 + 改成另一个」，不放进动作行。
+ */
+export function TwinEachCopyRow({ item }: { item: ViewTodo }) {
+  const { t } = useTranslation()
+  const h = useHandlerToggle(item)
+  if (!h.shown) return null
+  const twin = item.handler === 'twin'
+  return (
+    <>
+      <dt className="text-fg-subtle">{t('twin.eachCopy.label')}</dt>
+      <dd className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span data-testid="todo-each-copy-handler">{t(twin ? 'twin.eachCopy.twin' : 'twin.eachCopy.me')}</span>
+        {h.canToggle ? (
+          <button type="button" disabled={h.busy} onClick={h.toggle} className="font-medium text-accent-text hover:underline disabled:opacity-50" data-testid="todo-twin-handler">
+            {t(twin ? 'twin.eachCopy.toMe' : 'twin.eachCopy.toTwin')}
+          </button>
+        ) : null}
+        {h.failed ? (
+          <span role="alert" className="text-danger">
+            {t('twin.saveFailed')}
+          </span>
+        ) : null}
+      </dd>
+    </>
   )
 }
 type FrameProps = { icon: LucideIcon; tone?: HistoryTone; title: ReactNode; note?: ReactNode; actions?: ReactNode; children?: ReactNode; testId?: string }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, KeyRound, LifeBuoy, Ticket } from 'lucide-react'
@@ -12,6 +12,7 @@ import { OAuthButtons } from '@/features/auth/OAuthButtons'
 import { HelpDialog } from '@/features/help/HelpDialog'
 import { SupportEmailLine } from '@/features/help/SupportEmailLink'
 import { consumeAccountDeleted } from '@/lib/accountDeleted'
+import { focusAfterFailure } from '@/lib/focus'
 import { clearInvite, readInvite } from '@/lib/invite'
 import { clearPendingPairCode } from '@/lib/loginRedirect'
 import { rateLimitedText } from '@/features/auth/rateLimit'
@@ -39,7 +40,12 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
   const [token, setToken] = useState('')
   const [tokenOpen, setTokenOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  /** token 表单的错误（显示在输入框下面）。 */
   const [error, setError] = useState<string | null>(null)
+  /** 「接受邀请」的错误（显示在邀请卡片里，token 表单可能是折叠着的）。 */
+  const [inviteError, setInviteError] = useState<string | null>(null)
+  const tokenInput = useRef<HTMLInputElement>(null)
+  const inviteButton = useRef<HTMLButtonElement>(null)
   const [suspended, setSuspended] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const showSuspended = suspended || oauthError === 'account_suspended'
@@ -63,6 +69,11 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
     }
   }, [me.data, goBack])
 
+  // 接受邀请失败：按钮在请求期间是禁用的，焦点掉到了 <body> 上；按钮恢复之后把焦点还给它（说明连在它上面）
+  useEffect(() => {
+    if (inviteError && !busy) focusAfterFailure(inviteButton.current)
+  }, [inviteError, busy])
+
   // 删账号后整页跳过来的：提示一次（标记在 sessionStorage，读完就删）
   useEffect(() => {
     if (consumeAccountDeleted()) toast.success(t('settings.deleteAccountDone'))
@@ -77,15 +88,20 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
   const tokenFolded = tokenEnabled && hasOtherMethod && !tokenOpen
   const subtitle = multi ? t('login.subtitleMulti') : providers.length > 0 ? t('login.subtitleLinked') : emailEnabled ? t(tokenEnabled ? 'login.subtitleEmail' : 'login.subtitleEmailOnly') : t('login.subtitle')
 
-  const fail = (e: unknown): void => {
+  /** 失败的说明；账号被停用时返回 null（表单上方另有说明）。 */
+  const explain = (e: unknown): string | null => {
     if (e instanceof ApiError) {
-      if (e.status === 429) setError(rateLimitedText(t, e.retryAfter ?? 60))
-      else if (e.code === 'account_suspended') setSuspended(true)
-      else if (e.code === 'invite_invalid' || e.code === 'invite_expired' || e.code === 'invite_used') setError(t(`login.${e.code}`))
-      else if (e.code === 'invalid_token' || e.status === 401) setError(t('login.invalidToken'))
-      else if (e.status === 0) setError(t('login.network'))
-      else setError(e.message)
-    } else setError(t('login.network'))
+      if (e.status === 429) return rateLimitedText(t, e.retryAfter ?? 60)
+      if (e.code === 'account_suspended') {
+        setSuspended(true)
+        return null
+      }
+      if (e.code === 'invite_invalid' || e.code === 'invite_expired' || e.code === 'invite_used') return t(`login.${e.code}`)
+      if (e.code === 'invalid_token' || e.status === 401) return t('login.invalidToken')
+      if (e.status === 0) return t('login.network')
+      return e.message
+    }
+    return t('login.network')
   }
 
   const done = async (): Promise<void> => {
@@ -94,9 +110,14 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
     goBack()
   }
 
+  // 「登录」按钮不因为框是空的而禁用：提交时说一声，焦点回到输入框
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
-    if (!token.trim()) return
+    if (!token.trim()) {
+      setError(t('login.tokenEmpty'))
+      focusAfterFailure(tokenInput.current)
+      return
+    }
     setBusy(true)
     setError(null)
     setSuspended(false)
@@ -104,7 +125,8 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
       await loginWithToken(token.trim())
       await done()
     } catch (err) {
-      fail(err)
+      setError(explain(err))
+      focusAfterFailure(tokenInput.current)
     } finally {
       setBusy(false)
     }
@@ -113,12 +135,12 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
   const acceptInvite = async (): Promise<void> => {
     if (!invite) return
     setBusy(true)
-    setError(null)
+    setInviteError(null)
     try {
       await loginWithInvite(invite)
       await done()
     } catch (err) {
-      fail(err)
+      setInviteError(explain(err))
     } finally {
       setBusy(false)
     }
@@ -161,9 +183,14 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
                 <p className="flex items-center gap-2 font-medium">
                   <Ticket className="size-4" /> {t('login.invited')}
                 </p>
-                <Button variant="primary" className="mt-3 w-full" loading={busy} onClick={() => void acceptInvite()} data-testid="login-invite-accept">
+                <Button ref={inviteButton} variant="primary" className="mt-3 w-full" loading={busy} onClick={() => void acceptInvite()} aria-describedby={inviteError ? 'login-invite-error' : undefined} data-testid="login-invite-accept">
                   {t('login.acceptInvite')}
                 </Button>
+                {inviteError ? (
+                  <p id="login-invite-error" role="alert" className="mt-2 text-sm text-danger" data-testid="login-invite-error">
+                    {inviteError}
+                  </p>
+                ) : null}
                 {providers.length > 0 ? <p className="mt-2 text-xs text-fg-muted">{t('login.invitedOauth')}</p> : null}
               </div>
             ) : null}
@@ -174,24 +201,31 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
             {emailEnabled ? <EmailLogin onSignedIn={done} onSuspended={() => setSuspended(true)} autoFocus={!invite && providers.length === 0} signUp={multi} /> : null}
 
             {tokenEnabled && !tokenFolded ? (
-              <form onSubmit={(e) => void submit(e)} className="space-y-3">
-                <Field label={t('login.tokenLabel')} htmlFor="login-token" hint={t('login.tokenHint')} error={error}>
+              <form onSubmit={(e) => void submit(e)} noValidate className="space-y-3">
+                <Field label={t('login.tokenLabel')} htmlFor="login-token" hint={t('login.tokenHint')} error={error} announce>
+                  {/* token 就是这个账号的登录凭据：`current-password` 让密码管理器能存、能填（spec/web.md § 4.1） */}
                   <Input
+                    ref={tokenInput}
                     id="login-token"
+                    name="token"
                     data-testid="login-token-input"
                     type="password"
-                    autoComplete="off"
+                    autoComplete="current-password"
                     autoCapitalize="off"
                     autoCorrect="off"
                     spellCheck={false}
+                    required
                     autoFocus={!invite && (!hasOtherMethod || tokenOpen)}
                     value={token}
-                    onChange={(e) => setToken(e.target.value)}
+                    onChange={(e) => {
+                      setToken(e.target.value)
+                      setError(null)
+                    }}
                     placeholder="anycon_…"
                     aria-invalid={error ? true : undefined}
                   />
                 </Field>
-                <Button type="submit" variant="primary" className="w-full" loading={busy} disabled={!token.trim()} icon={<KeyRound className="size-4" />} data-testid="login-submit">
+                <Button type="submit" variant="primary" className="w-full" loading={busy} icon={<KeyRound className="size-4" />} data-testid="login-submit">
                   {t('login.submit')}
                 </Button>
               </form>
@@ -202,7 +236,6 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
               </button>
             ) : null}
             {!tokenEnabled && !hasOtherMethod ? <p className="text-sm text-fg-muted">{t('login.noMethods')}</p> : null}
-            {(!tokenEnabled || tokenFolded) && error ? <p className="text-sm text-danger">{error}</p> : null}
             <LegalNotice termsUrl={config.data?.terms_url} privacyUrl={config.data?.privacy_url} />
           </div>
         )}

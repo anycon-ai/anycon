@@ -77,7 +77,7 @@ export function overlayItem(nodeId: string, id: string, base: Todo | undefined, 
   let failed: ViewTodo['failed']
   // 这一项前面已经有发不出去的（失败的）记录：排在它后面的删除也发不出去，不能把项藏起来
   let blocked = false
-  for (const r of [...ops].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))) {
+  for (const r of ops.toSorted((a, b) => (a.seq ?? 0) - (b.seq ?? 0))) {
     if (r.op.kind === 'add') {
       // add 幂等：daemon 那边已经有这一项（重放中途断了）就保留它的样子，只标未同步
       cur = cur ? { ...cur, unsynced: true } : NEW_TODO(nodeId, id, r.op.params, r.created_at)

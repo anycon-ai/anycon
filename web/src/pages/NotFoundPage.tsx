@@ -1,7 +1,7 @@
 import { Link, useRouter } from '@tanstack/react-router'
 import { Compass } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Button } from '@/ui/Button'
+import { Button, buttonClass } from '@/ui/Button'
 import { EmptyState } from '@/ui/Misc'
 
 export function NotFoundPage({ title, body }: { title?: string; body?: string }) {
@@ -15,8 +15,8 @@ export function NotFoundPage({ title, body }: { title?: string; body?: string })
         action={
           <div className="flex gap-2">
             <Button onClick={() => router.history.back()}>{t('common.back')}</Button>
-            <Link to="/">
-              <Button variant="primary">{t('notFound.home')}</Button>
+            <Link to="/" className={buttonClass('primary')}>
+              {t('notFound.home')}
             </Link>
           </div>
         }

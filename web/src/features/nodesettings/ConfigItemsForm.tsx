@@ -46,6 +46,8 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded }: { nodeId:
   const [load, setLoad] = useState<Load>({ status: 'loading' })
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
+  /** 用户离开过的输入框：本地检查的错误只在离开之后显示，不在第一次输入时就报（清空时长框再写 `2m` 的中途不算错）。 */
+  const [touched, setTouched] = useState<Record<string, true>>({})
   const [saving, setSaving] = useState(false)
 
   // 整份配置都进 state（`node.set_config` 回的也是整份），只在这里按 `include` 取本标签的项；没渲染的项不参与保存
@@ -91,9 +93,12 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded }: { nodeId:
   }
   const canSave = !offline && !saving && dirty.length > 0 && Object.keys(problems).length === 0
 
+  const touch = (itemKey: string): void => setTouched((cur) => (cur[itemKey] ? cur : { ...cur, [itemKey]: true }))
+
   const reset = (): void => {
     setDrafts(initialDrafts(items))
     setErrors({})
+    setTouched({})
   }
 
   const save = async (): Promise<void> => {
@@ -104,6 +109,7 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded }: { nodeId:
       const res = await rpc().request<NodeConfigResult>(nodeId, 'node.set_config', { changes })
       setLoad({ status: 'ready', items: res.items })
       setDrafts(initialDrafts(res.items))
+      setTouched({})
       toast.success(t('nodeSettings.limits.saved'))
       // 分组、名字、判断后端和 Twin 开关变了没有通知：刷新 node.info，让空间切换、提炼入口和「不接受 Twin 连接」的提示跟着变
       if (changes.some((c) => c.key === 'hub.group' || c.key === 'hub.name' || c.key.startsWith('judge.') || c.key.startsWith('twin.'))) refreshNodeInfo(nodeId).catch(warnOnError('refresh node.info after changing node settings'))
@@ -137,7 +143,20 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded }: { nodeId:
   }, [items])
 
   const rows = (list: ConfigItem[], flush: boolean): React.ReactNode =>
-    list.map((item) => <LimitRow key={item.key} item={item} draft={drafts[item.key] ?? ''} disabled={offline || saving} problem={problems[item.key] ?? null} serverError={errors[item.key]} onChange={(v) => edit(item.key, v)} flush={flush} />)
+    list.map((item) => (
+      <LimitRow
+        key={item.key}
+        item={item}
+        draft={drafts[item.key] ?? ''}
+        disabled={offline || saving}
+        // 「保存」照样在有错时禁用（canSave 看的是全部 problems）；错误文字等用户离开这个框再显示
+        problem={touched[item.key] ? (problems[item.key] ?? null) : null}
+        serverError={errors[item.key]}
+        onChange={(v) => edit(item.key, v)}
+        onBlur={() => touch(item.key)}
+        flush={flush}
+      />
+    ))
 
   const actions = (size: 'sm' | undefined): React.ReactNode => (
     <div className="space-y-2">
@@ -197,7 +216,7 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded }: { nodeId:
   )
 }
 
-function LimitRow({ item, draft, disabled, problem, serverError, onChange, flush }: { item: ConfigItem; draft: Draft; disabled: boolean; problem: LimitProblem | null; serverError: string | undefined; onChange: (v: Draft) => void; flush: boolean }) {
+function LimitRow({ item, draft, disabled, problem, serverError, onChange, onBlur, flush }: { item: ConfigItem; draft: Draft; disabled: boolean; problem: LimitProblem | null; serverError: string | undefined; onChange: (v: Draft) => void; onBlur: () => void; flush: boolean }) {
   const { t } = useTranslation()
   const id = `limit-${item.key}`
   // 按 agent 的键每个 agent 一个，文案按最后一段取（`agentKeys.start_timeout`），不按完整的键
@@ -211,6 +230,8 @@ function LimitRow({ item, draft, disabled, problem, serverError, onChange, flush
   const off = disabled || readOnly || tightenLocked
   const shown = serverError ?? (problem ? problemMessage(item, problem, t) : undefined)
   const range = rangeHint(item, t)
+  // 说明、范围和错误都连到输入框上，读屏聚焦时一起读；本地检查的错误不做 alert（它随输入变），节点回的错误才是
+  const describedBy = [hint && `${id}-hint`, range && `${id}-range`, shown && `${id}-error`].filter(Boolean).join(' ') || undefined
 
   let control: React.ReactNode
   switch (item.kind) {
@@ -222,7 +243,7 @@ function LimitRow({ item, draft, disabled, problem, serverError, onChange, flush
       // 节点上的值不在选项里（比如手写的 `INFO`）：照样显示，免得下拉框悄悄显示成别的值
       const all = options.includes(String(draft)) ? options : [String(draft), ...options]
       control = (
-        <Select id={id} data-testid={id} aria-label={label} className="w-auto" value={String(draft)} disabled={off} onChange={(e) => onChange(e.target.value)}>
+        <Select id={id} data-testid={id} aria-label={label} aria-describedby={describedBy} className="w-auto" value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} onBlur={onBlur}>
           {all.map((o) => (
             <option key={o} value={o}>
               {item.key.startsWith('judge.') && o === '' ? t('nodeSettings.limits.judgeNone') : t(`nodeSettings.limits.options.${item.key}.${o}`, { defaultValue: o })}
@@ -233,10 +254,10 @@ function LimitRow({ item, draft, disabled, problem, serverError, onChange, flush
       break
     }
     case 'int':
-      control = <Input id={id} data-testid={id} aria-label={label} type="number" inputMode="numeric" step={1} min={item.min ?? undefined} max={item.max ?? undefined} className="w-28" value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} />
+      control = <Input id={id} data-testid={id} aria-label={label} aria-describedby={describedBy} type="number" inputMode="numeric" step={1} min={item.min ?? undefined} max={item.max ?? undefined} className="w-28" value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} onBlur={onBlur} />
       break
     default:
-      control = <Input id={id} data-testid={id} aria-label={label} className={item.kind === 'duration' ? 'w-28' : 'w-44'} value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} />
+      control = <Input id={id} data-testid={id} aria-label={label} aria-describedby={describedBy} className={item.kind === 'duration' ? 'w-28' : 'w-44'} value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} onBlur={onBlur} />
   }
 
   return (
@@ -247,9 +268,17 @@ function LimitRow({ item, draft, disabled, problem, serverError, onChange, flush
         </label>
         <div className="shrink-0">{control}</div>
       </div>
-      {hint ? <p className="text-xs text-fg-subtle">{hint}</p> : null}
+      {hint ? (
+        <p id={`${id}-hint`} className="text-xs text-fg-subtle">
+          {hint}
+        </p>
+      ) : null}
       {item.key.startsWith('judge.') && item.options?.length === 1 && item.options[0] === '' ? <p className="text-xs text-fg-subtle">{t('nodeSettings.limits.judgeLocal')}</p> : null}
-      {range ? <p className="text-xs text-fg-subtle">{range}</p> : null}
+      {range ? (
+        <p id={`${id}-range`} className="text-xs text-fg-subtle">
+          {range}
+        </p>
+      ) : null}
       {item.env_override ? (
         <p className="text-xs text-warning" data-testid={`limit-env-${item.key}`}>
           {t('nodeSettings.limits.envOverride', { name: envNames(item.key) })}
@@ -261,7 +290,7 @@ function LimitRow({ item, draft, disabled, problem, serverError, onChange, flush
         </p>
       ) : null}
       {shown ? (
-        <p className="text-xs text-danger" role="alert" data-testid={`limit-error-${item.key}`}>
+        <p id={`${id}-error`} className="text-xs text-danger" role={serverError ? 'alert' : undefined} data-testid={`limit-error-${item.key}`}>
           {shown}
         </p>
       ) : null}

@@ -90,6 +90,11 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
   const titleFor = (field: SettingsField): string | undefined => (disabled ? disabledReason : isPending(field) ? t('options.queuedChange') : undefined)
   // 右组的菜单从右边对齐（贴着输入框右缘），堆叠时从左边
   const rightAlign = stacked ? 'start' : 'end'
+  // 按钮上显示的是当前值；可访问名称是「选项: 当前值」（只写「模型」的话读屏听不到选的是哪个，也听不到危险的权限模式）
+  const modelText = model?.label ?? (value.model || t('options.modelAgentDefault'))
+  const thinkingText = thinking ? thinking.label || thinking.id : (value.thinking ?? t('options.thinking'))
+  const modeText = mode?.label ?? value.mode ?? t('options.mode')
+  const modeRisk = mode?.risk === 'dangerous' || mode?.risk === 'safe' ? `, ${t(`options.risk.${mode.risk}`)}` : ''
 
   // 模型：只有一个模型且不允许自定义时不显示
   const modelEl =
@@ -98,9 +103,9 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
         {stacked ? <p className="text-xs font-medium text-fg-subtle">{t('options.model')}</p> : null}
         <Menu>
           <MenuTrigger asChild>
-            <button type="button" disabled={disabled} title={titleFor('model')} className={trigger('model')} data-testid={`${idPrefix}-model`} data-value={value.model} data-pending={isPending('model') || undefined} aria-label={t('options.model')}>
+            <button type="button" disabled={disabled} title={titleFor('model')} className={trigger('model')} data-testid={`${idPrefix}-model`} data-value={value.model} data-pending={isPending('model') || undefined} aria-label={[`${t('options.model')}: ${modelText}`, ...(model?.tags ?? [])].join(', ')}>
               {stacked ? <Cpu className="size-3.5 shrink-0 text-fg-subtle" aria-hidden /> : null}
-              <span className="truncate">{model?.label ?? (value.model || t('options.modelAgentDefault'))}</span>
+              <span className="truncate">{modelText}</span>
               {model?.tags?.map((tag) => (
                 <Chip key={tag}>{tag}</Chip>
               ))}
@@ -148,9 +153,9 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
         {stacked ? <p className="text-xs font-medium text-fg-subtle">{t('options.thinking')}</p> : null}
         <Menu>
           <MenuTrigger asChild>
-            <button type="button" disabled={disabled} title={titleFor('thinking') ?? thinking?.description ?? undefined} className={trigger('thinking')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined} aria-label={t('options.thinking')}>
+            <button type="button" disabled={disabled} title={titleFor('thinking') ?? thinking?.description ?? undefined} className={trigger('thinking')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined} aria-label={`${t('options.thinking')}: ${thinkingText}`}>
               <Brain className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
-              <span className="truncate">{thinking ? thinking.label || thinking.id : (value.thinking ?? t('options.thinking'))}</span>
+              <span className="truncate">{thinkingText}</span>
               <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
             </button>
           </MenuTrigger>
@@ -191,10 +196,10 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
               data-value={value.mode ?? ''}
               data-risk={mode?.risk}
               data-pending={isPending('mode') || undefined}
-              aria-label={t('options.mode')}
+              aria-label={`${t('options.mode')}: ${modeText}${modeRisk}`}
             >
               <RiskIcon risk={mode?.risk} />
-              <span className="truncate">{mode?.label ?? value.mode ?? t('options.mode')}</span>
+              <span className="truncate">{modeText}</span>
               <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
             </button>
           </MenuTrigger>
@@ -225,7 +230,7 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
     extra.length > 0 ? (
       <Popover.Root>
         <Popover.Trigger asChild>
-          <button type="button" disabled={disabled} title={titleFor('more')} className={trigger('more')} data-testid={`${idPrefix}-more`} data-pending={isPending('more') || undefined} aria-label={t('options.more')}>
+          <button type="button" disabled={disabled} title={titleFor('more')} className={trigger('more')} data-testid={`${idPrefix}-more`} data-pending={isPending('more') || undefined}>
             <SlidersHorizontal className="size-3.5 text-fg-subtle" aria-hidden />
             {t('options.more')}
           </button>

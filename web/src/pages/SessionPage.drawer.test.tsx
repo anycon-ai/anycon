@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockAgent, nodeEntry, resetSeq, summary } from '@/test/factories'
 import { FakeRpc } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
+import { minWidthPx } from '@/test/viewport'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
@@ -30,7 +31,7 @@ function fakeViewport(initial: number) {
   let width = initial
   const listeners = new Map<string, Set<() => void>>()
   const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => {
-    const min = Number(/min-width:\s*(\d+)px/.exec(query)?.[1] ?? Number.NaN)
+    const min = minWidthPx(query) ?? Number.NaN
     const subs = listeners.get(query) ?? new Set<() => void>()
     listeners.set(query, subs)
     return {

@@ -67,8 +67,10 @@ export default defineConfig({
         display: 'standalone',
         start_url: '/',
         scope: '/',
-        background_color: '#0b0d10',
-        theme_color: '#0b0d10',
+        // manifest 不能按深浅色分开写，取深色主题的 --bg（#121314）：启动画面深底再进浅色页面只是变亮，
+        // 反过来是一下闪白。页面加载后浏览器界面改由 index.html 的 theme-color（public/theme.js 按实际主题改写）决定
+        background_color: '#121314',
+        theme_color: '#121314',
         icons: [
           { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },

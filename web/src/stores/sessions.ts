@@ -210,7 +210,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     }),
 
   openStart: (nodeId, sessionId, cached, baseline = null) => {
-    const sorted = cached.slice().sort((a, b) => a.seq - b.seq)
+    const sorted = cached.toSorted((a, b) => a.seq - b.seq)
     const view = sorted.length > 0 ? buildView(sorted, sorted[0]!.seq <= 1 ? baseline : null) : emptyView(baseline)
     set((s) => ({
       open: {
@@ -288,7 +288,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   replaceAll: (sessionId, events) => {
     const cur = get().open[sessionId]
     if (!cur) return
-    const sorted = events.slice().sort((a, b) => a.seq - b.seq)
+    const sorted = events.toSorted((a, b) => a.seq - b.seq)
     const view = buildView(sorted, (sorted[0]?.seq ?? 0) <= 1 ? cur.baseline : null)
     set((s) => ({
       open: {

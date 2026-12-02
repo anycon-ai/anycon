@@ -192,6 +192,10 @@ describe('ChangesTab: files and patches', () => {
     const patch = await within(row).findByTestId('diff-patch')
     await waitFor(() => expect(patch).toHaveTextContent('new line'))
     expect(patch).toHaveTextContent('old line')
+    // 这一格自己滚动：键盘能到、有名字；里面的 diff 不再是第二个滚动框
+    expect(within(row).getByRole('region', { name: 'Diff of src/a.ts' })).toBe(patch)
+    expect(patch).toHaveAttribute('tabindex', '0')
+    expect(within(patch).queryByRole('region')).toBeNull()
     expect(diffCalls().at(-1)).toEqual({ session_id: SID, against: 'base', path: 'src/a.ts' })
     // 再点一下收起
     await user.click(within(row).getByTestId('diff-file-toggle'))
@@ -578,9 +582,11 @@ describe('ChangesTab: quick messages (sent to the agent through session.send)', 
     serve({ status: gitStatus({ behind: 2 }) })
     mount({ archived: true, worktree: worktree({ state: 'kept' }) })
     await screen.findByTestId('git-status')
+    // 为什么是灰的写在按钮下面（不只是悬停提示），按钮的描述也指向它
+    expect(screen.getByTestId('git-archived-note')).toHaveTextContent('Unarchive the session to send messages to the agent.')
     for (const id of ['git-commit', 'git-create-pr']) {
       expect(screen.getByTestId(id)).toBeDisabled()
-      expect(screen.getByTestId(id)).toHaveAttribute('title', 'Unarchive the session to send messages to the agent.')
+      expect(screen.getByTestId(id)).toHaveAccessibleDescription('Unarchive the session to send messages to the agent.')
     }
     expect(screen.queryByTestId('git-sync')).toBeNull()
     expect(rpc.methods()).not.toContain('session.send')

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Dialog as RDialog, VisuallyHidden } from 'radix-ui'
 import { X } from 'lucide-react'
+import { isImeKey } from '@/lib/ime'
 import { cn } from './cn'
 
 interface Common {
@@ -19,7 +20,20 @@ interface Common {
   placement?: 'center' | 'top'
 }
 
-const overlay = 'fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] data-[state=open]:animate-in'
+const overlay = 'fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]'
+
+/** 右上角的关闭按钮：看得见的是 28px；粗指针（触屏）上用 `::after` 把点击区扩到 44px，外观不变。 */
+const closeButton = 'absolute z-10 rounded-md p-1.5 text-fg-subtle hover:bg-bg-hover hover:text-fg pointer-coarse:after:absolute pointer-coarse:after:-inset-2'
+/**
+ * 贴着屏幕右边的弹层（右侧抽屉、底部弹层）里关闭按钮的位置：横屏 iPhone 的刘海在右边时往里让。
+ * 绝对定位从内边距的外沿量起，弹层自己的 `pr-safe` 挪不动它，所以单独算
+ */
+const closeAtScreenRight = 'top-2 right-[max(--spacing(2),env(safe-area-inset-right,0px))]'
+
+/** 输入法正在组字时按 Esc 是取消组字，不是关掉弹层（判断见 `lib/ime`：Safari 上要靠 keyCode 229）。 */
+function keepOpenWhileComposing(e: KeyboardEvent): void {
+  if (isImeKey(e)) e.preventDefault()
+}
 
 /** 居中对话框。 */
 export function Dialog({ open, onOpenChange, title, description, children, hideTitle, closeLabel = 'Close', testId, size = 'md', placement = 'center' }: Common) {
@@ -30,6 +44,7 @@ export function Dialog({ open, onOpenChange, title, description, children, hideT
         <RDialog.Content
           data-testid={testId}
           {...(description ? {} : { 'aria-describedby': undefined })}
+          onEscapeKeyDown={keepOpenWhileComposing}
           className={cn(
             'fixed left-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 overflow-y-auto rounded-lg border border-border bg-surface p-5 shadow-pop focus:outline-none',
             placement === 'top' ? 'top-[max(1rem,8dvh)] max-h-[calc(100dvh-6rem)]' : 'top-1/2 max-h-[85dvh] -translate-y-1/2',
@@ -45,8 +60,8 @@ export function Dialog({ open, onOpenChange, title, description, children, hideT
           )}
           {description ? <RDialog.Description className="mt-1 text-sm text-fg-muted">{description}</RDialog.Description> : null}
           <div className="mt-4">{children}</div>
-          <RDialog.Close aria-label={closeLabel} className="absolute right-3 top-3 rounded-md p-1.5 text-fg-subtle hover:bg-bg-hover hover:text-fg">
-            <X className="size-4" />
+          <RDialog.Close aria-label={closeLabel} className={cn(closeButton, 'right-3 top-3')}>
+            <X className="size-4" aria-hidden />
           </RDialog.Close>
         </RDialog.Content>
       </RDialog.Portal>
@@ -54,7 +69,10 @@ export function Dialog({ open, onOpenChange, title, description, children, hideT
   )
 }
 
-/** 从侧边滑出的抽屉（左栏 / 右栏）。 */
+/**
+ * 从侧边滑出的抽屉（左栏 / 右栏）。它渲染在 portal 里、不在外壳里面，外壳让出的左右安全区管不到它：
+ * 贴着屏幕的那一边自己让出安全区（横屏 iPhone 的刘海），另一边不贴屏幕边、不用让。
+ */
 /** `width`：默认 22rem；「待处理」页在平板上从右边滑出的详情更宽。 */
 export function Drawer({ side, open, onOpenChange, title, children, closeLabel = 'Close', className, width = 'w-[min(22rem,88vw)]', onCloseAutoFocus }: Omit<Common, 'description' | 'hideTitle' | 'size'> & { side: 'left' | 'right'; className?: string; width?: string; /** 关掉时的焦点归还：调用方自己放焦点时 `preventDefault()`。 */ onCloseAutoFocus?: (e: Event) => void }) {
   return (
@@ -64,18 +82,19 @@ export function Drawer({ side, open, onOpenChange, title, children, closeLabel =
         <RDialog.Content
           aria-describedby={undefined}
           onCloseAutoFocus={onCloseAutoFocus}
+          onEscapeKeyDown={keepOpenWhileComposing}
           className={cn(
             'fixed inset-y-0 z-50 flex flex-col bg-bg shadow-pop focus:outline-none',
             width,
-            side === 'left' ? 'left-0 border-r border-border' : 'right-0 border-l border-border',
+            side === 'left' ? 'left-0 border-r border-border pl-safe' : 'right-0 border-l border-border pr-safe',
             className,
           )}
         >
           <VisuallyHidden.Root>
             <RDialog.Title>{title}</RDialog.Title>
           </VisuallyHidden.Root>
-          <RDialog.Close aria-label={closeLabel} className="absolute right-2 top-2 z-10 rounded-md p-1.5 text-fg-subtle hover:bg-bg-hover hover:text-fg">
-            <X className="size-4" />
+          <RDialog.Close aria-label={closeLabel} className={cn(closeButton, side === 'left' ? 'right-2 top-2' : closeAtScreenRight)}>
+            <X className="size-4" aria-hidden />
           </RDialog.Close>
           {children}
         </RDialog.Content>
@@ -84,7 +103,10 @@ export function Drawer({ side, open, onOpenChange, title, children, closeLabel =
   )
 }
 
-/** 底部弹层（手机上的选项面板、操作菜单）。 */
+/**
+ * 底部弹层（手机上的选项面板、操作菜单）。关闭按钮和对话框一样一直看得见：键盘走到它时焦点不会落在看不见的地方。
+ * 左右和底边都取 `p-4` 和安全区的较大值（横屏的刘海、Home 条）：它在 portal 里，外壳让出的安全区管不到它。
+ */
 export function Sheet({ open, onOpenChange, title, children, closeLabel = 'Close', testId }: Omit<Common, 'description' | 'hideTitle' | 'size'>) {
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
@@ -93,12 +115,15 @@ export function Sheet({ open, onOpenChange, title, children, closeLabel = 'Close
         <RDialog.Content
           data-testid={testId}
           aria-describedby={undefined}
-          className="pb-safe fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto rounded-t-xl border-t border-border bg-surface p-4 shadow-pop focus:outline-none"
+          onEscapeKeyDown={keepOpenWhileComposing}
+          className="fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto rounded-t-xl border-t border-border bg-surface p-4 pr-safe-4 pb-safe-4 pl-safe-4 shadow-pop focus:outline-none"
         >
           <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-border-strong" aria-hidden />
-          <RDialog.Title className="mb-3 text-sm font-semibold text-fg-muted">{title}</RDialog.Title>
+          <RDialog.Title className="mb-3 pr-10 text-sm font-semibold text-fg-muted">{title}</RDialog.Title>
           {children}
-          <RDialog.Close className="sr-only">{closeLabel}</RDialog.Close>
+          <RDialog.Close aria-label={closeLabel} className={cn(closeButton, closeAtScreenRight)}>
+            <X className="size-4" aria-hidden />
+          </RDialog.Close>
         </RDialog.Content>
       </RDialog.Portal>
     </RDialog.Root>

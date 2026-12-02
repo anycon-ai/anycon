@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Clock, ExternalLink, GitBranch, GitMerge, GitPullRequest, MoreHorizontal, RefreshCw, Sparkles, X } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -75,6 +75,7 @@ export function ChangesTab({ nodeId, sessionId, worktree, running, offline, arch
   const conflictFiles = showMerge ? storedConflicts : []
   const canSync = !!worktree && worktree.state === 'active' && !archived
   const cannotAsk = offline || archived
+  const archivedNoteId = useId()
 
   const refresh = (): void => {
     asked.current = { status: true, pr: true }
@@ -207,11 +208,11 @@ export function ChangesTab({ nodeId, sessionId, worktree, running, offline, arch
             {t('git.sync')}
           </Button>
         ) : null}
-        <Button variant="outline" icon={<Sparkles className="size-4" />} onClick={askCommit} disabled={cannotAsk || !branch} title={archived ? t('git.archivedNoAsk') : undefined} data-testid="git-commit">
+        <Button variant="outline" icon={<Sparkles className="size-4" />} onClick={askCommit} disabled={cannotAsk || !branch} aria-describedby={archived ? archivedNoteId : undefined} data-testid="git-commit">
           {t('git.commit')}
         </Button>
         {worktree ? (
-          <Button variant="outline" icon={<GitPullRequest className="size-4" />} onClick={askPr} disabled={cannotAsk || !branch || !base} title={archived ? t('git.archivedNoAsk') : undefined} data-testid="git-create-pr">
+          <Button variant="outline" icon={<GitPullRequest className="size-4" />} onClick={askPr} disabled={cannotAsk || !branch || !base} aria-describedby={archived ? archivedNoteId : undefined} data-testid="git-create-pr">
             {t('git.createPr')}
           </Button>
         ) : null}
@@ -245,6 +246,12 @@ export function ChangesTab({ nodeId, sessionId, worktree, running, offline, arch
           </MenuContent>
         </Menu>
       </section>
+      {/* 按钮为什么是灰的写出来（悬停提示在触屏和键盘上看不到，禁用的按钮也拿不到焦点） */}
+      {archived ? (
+        <p id={archivedNoteId} className="-mt-2 text-xs text-fg-muted" data-testid="git-archived-note">
+          {t('git.archivedNoAsk')}
+        </p>
+      ) : null}
 
       {sync ? <SyncResult sync={sync} showMerge={showMerge} onCommit={askCommit} onDismiss={() => setSync(null)} /> : null}
 
@@ -547,7 +554,8 @@ function FileRow({ nodeId, sessionId, against, file, rev }: { nodeId: string; se
             <p className="p-3 text-xs text-fg-subtle">{t('git.emptyPatch')}</p>
           ) : (
             <>
-              <div className="scroll-thin max-h-[70dvh] overflow-auto text-xs" data-testid="diff-patch">
+              {/* 这一格自己滚（横竖都是）：可聚焦、带名字，键盘能滚；里面的 diff 不再套一层滚动框 */}
+              <div tabIndex={0} role="region" aria-label={t('tool.diffOf', { path: file.path })} className="scroll-thin max-h-[70dvh] overflow-auto text-xs focus-visible:-outline-offset-2" data-testid="diff-patch">
                 <Suspense
                   fallback={
                     <div className="p-3">
@@ -555,7 +563,7 @@ function FileRow({ nodeId, sessionId, against, file, rev }: { nodeId: string; se
                     </div>
                   }
                 >
-                  <DiffView diff={patch.text} />
+                  <DiffView diff={patch.text} scroll={false} />
                 </Suspense>
               </div>
               {patch.truncated ? (

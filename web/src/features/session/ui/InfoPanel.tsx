@@ -182,7 +182,8 @@ export function InfoPanel(p: InfoPanelProps) {
             ) : (
               <p className="mb-1 text-xs text-fg-subtle">{t('info.rulesNote', { count: injectedRuleCount(p.injectedRules.text) })}</p>
             )}
-            <pre className="scroll-thin max-h-60 overflow-auto rounded-md border border-border bg-bg-subtle p-2 font-sans text-xs whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="info-rules-text">
+            {/* 自己滚动的框：可聚焦、带名字，键盘能滚 */}
+            <pre tabIndex={0} role="region" aria-label={t('info.rules')} className="scroll-thin max-h-60 overflow-auto rounded-md border border-border bg-bg-subtle p-2 font-sans text-xs whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="info-rules-text">
               {p.injectedRules.text}
             </pre>
           </Field>
@@ -196,7 +197,7 @@ export function InfoPanel(p: InfoPanelProps) {
         <Field label={t('info.created')}>{formatDateTime(p.createdAt, i18n.language)}</Field>
         {(p.options ?? []).map((o) => (
           <Field key={o.id} label={o.label} testId={`info-option-${o.id}`}>
-            {typeof o.value === 'boolean' ? t(o.value ? 'info.optionOn' : 'info.optionOff') : <span className="break-all">{o.text}</span>}
+            {typeof o.value === 'boolean' ? t(o.value ? 'info.optionOn' : 'info.optionOff') : <span className="break-words">{o.text}</span>}
           </Field>
         ))}
       </Card>
@@ -210,7 +211,7 @@ export function InfoPanel(p: InfoPanelProps) {
           testId="info-agent-main"
         />
         {hiddenSubagents > 0 ? (
-          <button type="button" className="py-1 pl-4 text-xs text-fg-subtle hover:text-fg-muted" onClick={() => setAllSubagents(true)} data-testid="info-subagents-more">
+          <button type="button" className="py-1 pl-4 text-xs text-fg-muted hover:text-fg" onClick={() => setAllSubagents(true)} data-testid="info-subagents-more">
             {t('info.showEarlierAgents', { count: hiddenSubagents })}
           </button>
         ) : null}
@@ -419,7 +420,7 @@ function Card({
         <section className={className} data-testid={testId} data-pulse={pulse} data-collapsed={collapsed || undefined}>
           {sweep}
           <h3 className={cn('text-[0.9375rem] font-medium', !collapsed && 'pb-1.5')}>
-            <Collapsible.Trigger className="group -mx-1 flex w-[calc(100%+0.5rem)] items-center gap-2 rounded-md px-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/40" data-testid={testId ? `${testId}-toggle` : undefined}>
+            <Collapsible.Trigger className="group -mx-1 flex w-[calc(100%+0.5rem)] items-center gap-2 rounded-md px-1 text-left" data-testid={testId ? `${testId}-toggle` : undefined}>
               <span className="min-w-0 flex-1 truncate">{title}</span>
               {aside}
               <ChevronDown className="size-4 shrink-0 text-fg-subtle transition-transform group-hover:text-fg-muted group-data-[state=closed]:-rotate-90" aria-hidden />

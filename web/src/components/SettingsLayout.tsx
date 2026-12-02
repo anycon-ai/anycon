@@ -20,8 +20,9 @@ export function SettingsLayout() {
   ] as const
   return (
     <>
-      <PageHeader root crumbs={[{ label: t('settings.title') }]} showNodeStatus={false} />
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      {/* 各个子页在正文里有自己的 <h1>（「外观」……），顶栏的「账号设置」不再是标题 */}
+      <PageHeader root heading={false} crumbs={[{ label: t('settings.title') }]} showNodeStatus={false} />
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 md:flex-row md:p-6">
           <nav aria-label={t('settings.title')} className="flex shrink-0 gap-1 overflow-x-auto md:w-48 md:flex-col">
             {items.map((i) => (
@@ -30,7 +31,8 @@ export function SettingsLayout() {
                 to={i.to}
                 activeOptions={{ exact: 'exact' in i && i.exact }}
                 data-testid={`settings-nav-${i.id}`}
-                className="rounded-md px-3 py-2 text-sm whitespace-nowrap text-fg-muted hover:bg-bg-hover data-[status=active]:bg-accent-subtle data-[status=active]:font-medium data-[status=active]:text-fg"
+                // 窄屏上这一排横向滚动，滚动容器会裁掉画在外面的焦点环：画在里面
+                className="rounded-md px-3 py-2 text-sm whitespace-nowrap text-fg-muted hover:bg-bg-hover focus-visible:-outline-offset-2 active:bg-fg/15 data-[status=active]:bg-accent-subtle data-[status=active]:font-medium data-[status=active]:text-fg forced-colors:data-[status=active]:outline-1 forced-colors:data-[status=active]:-outline-offset-1"
               >
                 {i.label}
               </Link>

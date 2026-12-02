@@ -400,12 +400,31 @@ describe('I have an access code', () => {
     const input = screen.getByTestId('unlock-code-input')
     expect(input).toHaveAttribute('inputmode', 'numeric')
     await user.type(input, '12345')
-    expect(screen.getByTestId('unlock-code-submit')).toBeDisabled()
     expect(client.calls).toHaveLength(0)
     await user.type(input, '6')
     await waitFor(() => expect(client.calls).toHaveLength(1))
     expect(client.last.req).toMatchObject({ method: 'code', approval: false })
     await expect(ask({ attemptsLeft: null, wrong: false })).resolves.toBe('123456')
+  })
+
+  it('pressing Unlock with fewer than 6 digits says so and starts nothing (the button is not disabled)', async () => {
+    const user = userEvent.setup()
+    view()
+    await open(user, 'code')
+    const input = screen.getByTestId('unlock-code-input')
+    await user.type(input, '12345')
+    const submit = screen.getByTestId('unlock-code-submit')
+    expect(submit).toBeEnabled()
+    await user.click(submit)
+    const msg = screen.getByTestId('unlock-code-incomplete')
+    expect(msg).toHaveAttribute('role', 'alert')
+    expect(input).toHaveAttribute('aria-describedby', msg.id)
+    expect(input).toHaveFocus()
+    await settle()
+    expect(client.calls).toHaveLength(0)
+    await user.type(input, '6')
+    expect(screen.queryByTestId('unlock-code-incomplete')).toBeNull()
+    await waitFor(() => expect(client.calls).toHaveLength(1))
   })
 
   it('ignores anything but digits (pasting "123-456" works)', async () => {
@@ -436,9 +455,32 @@ describe('I have an access code', () => {
     expect(screen.getByTestId('unlock-wrong-code')).toHaveTextContent(/2/)
     const input = screen.getByTestId('unlock-code-input')
     expect(input).toHaveValue('') // 清空让用户重输
+    expect(input).toHaveAttribute('aria-describedby', screen.getByTestId('unlock-wrong-code').id)
     await user.type(input, '222222')
     await expect(second).resolves.toBe('222222')
     expect(client.calls).toHaveLength(1) // 没有开新的接入
+  })
+
+  it('while the code is checked the box is read-only, not disabled: the focus stays in it for the retry', async () => {
+    const user = userEvent.setup()
+    view()
+    await open(user, 'code')
+    const input = screen.getByTestId('unlock-code-input')
+    await user.type(input, '111111')
+    await waitFor(() => expect(client.calls).toHaveLength(1))
+    expect(input).toHaveAttribute('readonly')
+    expect(input).toBeEnabled()
+    expect(input).toHaveFocus()
+    await expect(ask({ attemptsLeft: null, wrong: false })).resolves.toBe('111111')
+    act(() => {
+      hooks().stage('code')
+      void hooks().askCode!({ attemptsLeft: 2, wrong: true })
+    })
+    await screen.findByTestId('unlock-wrong-code')
+    expect(input).not.toHaveAttribute('readonly')
+    expect(input).toHaveFocus()
+    await user.keyboard('2')
+    expect(input).toHaveValue('2')
   })
 
   it('when all attempts are used up it says the code is void and offers to start over', async () => {
@@ -497,6 +539,37 @@ describe('node password', () => {
     act(() => client.last.reject(new EnrollError('wrong_secret')))
     expect(await screen.findByTestId('unlock-error')).toHaveTextContent(/password is wrong|口令不对/)
     expect(done).not.toHaveBeenCalled()
+  })
+
+  it('pressing Unlock with an empty box says so and starts nothing (the button is not disabled)', async () => {
+    const user = userEvent.setup()
+    view()
+    await open(user, 'password')
+    const submit = screen.getByTestId('unlock-password-submit')
+    expect(submit).toBeEnabled()
+    await user.click(submit)
+    const msg = screen.getByText(/Enter the node password|请输入节点口令/)
+    expect(msg).toHaveAttribute('role', 'alert')
+    const input = screen.getByTestId('unlock-password-input')
+    expect(input).toHaveFocus()
+    expect(input).toHaveAttribute('aria-describedby', msg.id)
+    expect(client.calls).toHaveLength(0)
+  })
+
+  it('the box stays focusable while the password is checked, and gets the focus back when it was wrong', async () => {
+    const user = userEvent.setup()
+    view()
+    await unlock(user, 'nope nope') // 点的是「解锁」按钮：它在请求期间禁用，焦点会掉
+    await waitFor(() => expect(client.calls.some((c) => c.req.method === 'password')).toBe(true))
+    const input = screen.getByTestId('unlock-password-input')
+    expect(input).toHaveAttribute('readonly')
+    expect(input).toBeEnabled()
+    act(() => client.last.reject(new EnrollError('wrong_secret')))
+    await screen.findByTestId('unlock-error')
+    expect(input).not.toHaveAttribute('readonly')
+    expect(input).toHaveFocus()
+    await user.keyboard('again')
+    expect(input).toHaveValue('again')
   })
 
   it('backoff: shows a countdown and keeps the button disabled until it is over', async () => {
@@ -617,5 +690,16 @@ describe('device name', () => {
     expect(client.calls[0]!.req.deviceName).toBe('Chrome · macOS · localhost')
     expect(client.calls[1]!.req).toMatchObject({ method: 'scan', deviceName: 'Library PC' })
     expect(client.calls[0]!.cancelled).toBe(true) // 旧的会话被取消（enroll_cancel）
+  })
+})
+
+describe('focus indicator', () => {
+  it('the entry headers keep the solid outline, drawn inside them (the list clips anything outside)', () => {
+    view()
+    for (const e of ['scan', 'approve', 'code', 'password'] as const) {
+      const trigger = screen.getByTestId(`unlock-trigger-${e}`)
+      expect(trigger).toHaveClass('focus-visible:-outline-offset-2')
+      expect(trigger.className).not.toMatch(/outline-none|ring-accent\//)
+    }
   })
 })

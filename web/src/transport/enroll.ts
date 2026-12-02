@@ -50,8 +50,9 @@ export class EnrollError extends Error {
     readonly code: EnrollErrorCode,
     message?: string,
     readonly detail: { retryAfterMs?: number; attemptsLeft?: number } = {},
+    options?: ErrorOptions,
   ) {
-    super(message ?? code)
+    super(message ?? code, options)
     this.name = 'EnrollError'
   }
   get retryAfterMs(): number | undefined {
@@ -95,14 +96,11 @@ export class EnrollRun {
   /** `pair_confirm` 只发一次（`code` 重试时同一个会话里不重发）。 */
   confirmSent = false
   private flag = false
-  private reject: (e: EnrollError) => void = () => {}
+  private readonly settle = Promise.withResolvers<never>()
   /** 取消时以 `EnrollError('cancelled')` 拒绝。流程里的每个等待都和它赛跑。 */
-  readonly cancelled: Promise<never>
+  readonly cancelled: Promise<never> = this.settle.promise
 
   constructor() {
-    this.cancelled = new Promise<never>((_, reject) => {
-      this.reject = reject
-    })
     // 没有人在赛跑时它被拒绝也不算未处理的 rejection
     this.cancelled.catch(() => {})
   }
@@ -114,7 +112,7 @@ export class EnrollRun {
   cancel(): void {
     if (this.flag) return
     this.flag = true
-    this.reject(new EnrollError('cancelled'))
+    this.settle.reject(new EnrollError('cancelled'))
   }
 }
 

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useState } from 'react'
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { Flag, FolderGit2, ListPlus, ScrollText, FolderOpen, FolderPlus, GitFork, MessageSquare, MessageSquareText, Plus, Server } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -16,6 +16,7 @@ import { formatDateTime, formatRelative } from '@/lib/format'
 import { describeMarkError } from '@/lib/errors'
 import { cleanHintText } from '@/lib/hint'
 import { shortNodeId } from '@/lib/ids'
+import { isImeKey } from '@/lib/ime'
 import { useCurrentNode } from '@/lib/nav'
 import { useNodeFilter } from '@/lib/nodeFilter'
 import { useNewProject, type NewProjectMode } from '@/stores/newProject'
@@ -59,10 +60,14 @@ function SnippetText({ parts }: { parts: ContentHit['snippet'] }) {
   )
 }
 
+/** 结果数停稳这么久之后才播报一次：边打字边播会盖过读屏念出的输入。 */
+const ANNOUNCE_DELAY_MS = 700
+
 /**
  * ⌘K：按标题搜本地已知的会话、项目、节点，执行「新建会话」「新建项目」「克隆仓库」「关联已有目录」；
  * 输入够长（≥ 2 个字符）时还对左栏勾选的在线节点做会话内容的全文搜索（daemon 的 `session.search`），命中单独成一组。
  * 键盘：↑ ↓ 在所有结果里移动，Enter 打开选中的那条（默认第一条），Esc 关闭。
+ * 无障碍结构是 combobox + listbox：焦点一直在输入框里，选中项靠 `aria-activedescendant` 指给读屏，结果数停手后播报一次。
  */
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const { t, i18n } = useTranslation()
@@ -79,6 +84,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const [q, setQ] = useState('')
   const [activeId, setActiveId] = useState<string | null>(null)
   const idBase = useId()
+  const resultsRef = useRef<HTMLDivElement>(null)
   const search = useContentSearch(q, open)
 
   // 关掉（点了某一项、Esc、再按一次 ⌘K）之后下次从空白开始：不留着旧的查询去重新搜一遍
@@ -187,15 +193,26 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const succeeded = search.searched - search.failed.length
   const tooShort = [...q.trim()].length === 1
 
+  // 结果数（不算「记到清单」那一行）：停稳之后才写进播报区域，没输入时不播
+  const countText = q.trim() ? t('palette.resultCount', { count: matches.length + hitItems.length }) : ''
+  const [announced, setAnnounced] = useState('')
+  useEffect(() => {
+    const id = setTimeout(() => setAnnounced(countText), ANNOUNCE_DELAY_MS)
+    return () => clearTimeout(id)
+  }, [countText])
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
     // 输入法选词时的 ↑ ↓ Enter 属于输入法
-    if (e.nativeEvent.isComposing) return
+    if (isImeKey(e)) return
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && selectable.length > 0) {
       e.preventDefault()
       const at = Math.max(0, selectable.findIndex((r) => r.id === active?.id))
       const next = selectable[(at + (e.key === 'ArrowDown' ? 1 : selectable.length - 1)) % selectable.length]!
       setActiveId(next.id)
-      document.getElementById(domId(next.id))?.scrollIntoView({ block: 'nearest' })
+      // 选项不可聚焦、列表区域也不在 Tab 顺序里：移到最后一条时滚到底，下面的提示（没搜的节点、失败）也能看到
+      const results = resultsRef.current
+      if (results && next === selectable.at(-1)) results.scrollTop = results.scrollHeight
+      else document.getElementById(domId(next.id))?.scrollIntoView({ block: 'nearest' })
     } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       // ⌘Enter：把输入的文字记成一项（没输入就什么都不做）
       e.preventDefault()
@@ -205,8 +222,25 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
     }
   }
 
-  const rowClass = (id: string): string => cn('flex w-full rounded-md px-2 py-2 text-left text-sm', active?.id === id && 'bg-bg-hover')
-  const rowProps = (id: string) => ({ id: domId(id), 'aria-current': active?.id === id ? ('true' as const) : undefined, onMouseMove: () => id !== 'add-todo' && setActiveId(id) })
+  // 选中项：底色之外还有一圈画在里面的描边（对底色 ≥ 3:1），强制颜色模式下底色被系统统一、描边照样画
+  const rowClass = (id: string): string => cn('flex w-full cursor-pointer rounded-md px-2 py-2 text-sm', active?.id === id && 'bg-accent-subtle outline-2 -outline-offset-2 outline-accent-text')
+  const optionProps = (id: string, run: () => void) => ({
+    id: domId(id),
+    role: 'option' as const,
+    'aria-selected': active?.id === id,
+    onClick: run,
+    // 点选项不把焦点从输入框拿走（选项本身不可聚焦）
+    onMouseDown: (e: React.MouseEvent) => e.preventDefault(),
+    onMouseMove: () => id !== 'add-todo' && setActiveId(id),
+  })
+  const listId = `${idBase}-list`
+  const groupLabelId = `${idBase}-content`
+  // 「会话内容」这一组的标题：有命中时在 listbox 里给那一组起名字，还没有命中时只是列表下面的一行字
+  const contentHeader = (id?: string) => (
+    <div id={id} className="px-2 pb-1 pt-3 text-xs font-medium text-fg-subtle" data-testid="palette-content-group">
+      {t('palette.content')}
+    </div>
+  )
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title={t('palette.title')} hideTitle closeLabel={t('common.close')} size="lg" placement="top">
@@ -220,29 +254,28 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
         }}
         placeholder={t('palette.placeholder')}
         aria-label={t('palette.placeholder')}
-        aria-controls={`${idBase}-list`}
+        role="combobox"
+        aria-expanded={selectable.length > 0}
+        aria-controls={listId}
+        aria-autocomplete="list"
         aria-activedescendant={active ? domId(active.id) : undefined}
         onKeyDown={onKeyDown}
       />
-      <ul id={`${idBase}-list`} className="scroll-thin mt-3 max-h-[min(26rem,60dvh)] space-y-0.5 overflow-y-auto">
-        {filtered.map((i) => (
-          <li key={i.id}>
-            <button type="button" onClick={i.run} className={cn(rowClass(i.id), 'items-center gap-2')} {...rowProps(i.id)}>
+      <div ref={resultsRef} className="scroll-thin mt-3 max-h-[min(26rem,60dvh)] space-y-0.5 overflow-y-auto" data-testid="palette-results">
+        {/* listbox 里只有选项（和带名字的一组内容命中）；提示文字放在它外面 */}
+        <div role="listbox" id={listId} aria-label={t('palette.results')} className="space-y-0.5">
+          {filtered.map((i) => (
+            <div key={i.id} className={cn(rowClass(i.id), 'items-center gap-2')} {...optionProps(i.id, i.run)}>
               <span className="text-fg-subtle">{i.icon}</span>
               <span className="min-w-0 flex-1 truncate">{i.label}</span>
               {i.hint ? <span className="shrink-0 text-xs text-fg-subtle">{i.hint}</span> : null}
-            </button>
-          </li>
-        ))}
-        {matches.length === 0 && !search.active ? <li className="px-2 py-6 text-center text-sm text-fg-subtle">{t('palette.empty')}</li> : null}
-        {search.active ? (
-          <>
-            <li role="presentation" className="px-2 pb-1 pt-3 text-xs font-medium text-fg-subtle" data-testid="palette-content-group">
-              {t('palette.content')}
-            </li>
-            {hitItems.map(({ id, hit, run }) => (
-              <li key={id}>
-                <button type="button" onClick={run} className={cn(rowClass(id), 'flex-col gap-0.5')} data-testid="palette-hit" {...rowProps(id)}>
+            </div>
+          ))}
+          {search.active && hitItems.length > 0 ? (
+            <div role="group" aria-labelledby={groupLabelId} className="space-y-0.5">
+              {contentHeader(groupLabelId)}
+              {hitItems.map(({ id, hit, run }) => (
+                <div key={id} className={cn(rowClass(id), 'flex-col gap-0.5')} data-testid="palette-hit" {...optionProps(id, run)}>
                   <span className="flex w-full items-center gap-2">
                     <MessageSquareText className="size-4 shrink-0 text-fg-subtle" aria-hidden />
                     <span className="min-w-0 flex-1 truncate font-medium">{hit.title || hit.sessionId}</span>
@@ -258,36 +291,46 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                   <span className="line-clamp-2 w-full break-words pl-6 text-xs text-fg-muted" data-testid="palette-hit-snippet">
                     <SnippetText parts={hit.snippet} />
                   </span>
-                </button>
-              </li>
-            ))}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+        {matches.length === 0 && !search.active ? <p className="px-2 py-6 text-center text-sm text-fg-subtle">{t('palette.empty')}</p> : null}
+        {search.active ? (
+          <>
+            {hitItems.length === 0 ? contentHeader() : null}
+            {/* 「正在搜索」只是过渡状态，不播报；结果数由下面的播报区域说 */}
             {search.searching ? (
-              <li role="status" className="flex items-center gap-2 px-2 py-2 text-xs text-fg-subtle" data-testid="palette-searching">
+              <p className="flex items-center gap-2 px-2 py-2 text-xs text-fg-subtle" data-testid="palette-searching">
                 <Spinner className="size-3.5" />
                 {t('palette.searching')}
-              </li>
+              </p>
             ) : succeeded > 0 && search.hits.length === 0 ? (
-              <li role="status" className="px-2 py-2 text-xs text-fg-subtle" data-testid="palette-no-content-match">
+              <p role="status" className="px-2 py-2 text-xs text-fg-subtle" data-testid="palette-no-content-match">
                 {t('palette.noContentMatch')}
-              </li>
+              </p>
             ) : null}
             {!search.searching && search.failed.length > 0 ? (
-              <li role="status" className="px-2 py-1 text-xs text-danger" data-testid="palette-failed">
+              <p role="status" className="px-2 py-1 text-xs text-danger" data-testid="palette-failed">
                 {t('palette.failed', { names: list.format(search.failed.map(nodeName)) })}
-              </li>
+              </p>
             ) : null}
             {notSearched.length > 0 ? (
-              <li className="px-2 py-1 text-xs text-fg-subtle" data-testid="palette-skipped">
+              <p className="px-2 py-1 text-xs text-fg-subtle" data-testid="palette-skipped">
                 {t('palette.skipped', { names: list.format(notSearched) })}
-              </li>
+              </p>
             ) : null}
           </>
         ) : tooShort ? (
-          <li className="px-2 py-2 text-xs text-fg-subtle" data-testid="palette-min-chars">
+          <p className="px-2 py-2 text-xs text-fg-subtle" data-testid="palette-min-chars">
             {t('palette.minChars')}
-          </li>
+          </p>
         ) : null}
-      </ul>
+      </div>
+      <p role="status" className="sr-only" data-testid="palette-announce">
+        {announced}
+      </p>
     </Dialog>
   )
 }

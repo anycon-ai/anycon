@@ -63,7 +63,7 @@ export interface AgentGroup {
  */
 export function groupAgents(phases: readonly TaskPhase[], agents: readonly TaskAgent[]): AgentGroup[] {
   const byIndex = (a: { index: number }, b: { index: number }): number => a.index - b.index
-  const sortedPhases = phases.slice().sort(byIndex)
+  const sortedPhases = phases.toSorted(byIndex)
   const known = new Set(sortedPhases.map((p) => p.index))
   const groups: AgentGroup[] = sortedPhases.map((phase) => ({ phase, agents: agents.filter((a) => a.phase_index === phase.index).sort(byIndex) }))
   const loose = agents.filter((a) => a.phase_index == null || !known.has(a.phase_index)).sort(byIndex)

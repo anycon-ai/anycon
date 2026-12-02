@@ -54,6 +54,17 @@ describe('SettingsControls', () => {
     expect(screen.getByTestId('option-thinking-high')).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('names each trigger with the option and its current value, including a dangerous mode', () => {
+    const { unmount } = render(<Harness />)
+    expect(screen.getByRole('button', { name: 'Model: Mock Large' })).toBe(screen.getByTestId('option-model'))
+    expect(screen.getByRole('button', { name: 'Thinking: high' })).toBe(screen.getByTestId('option-thinking'))
+    expect(screen.getByRole('button', { name: 'Permission mode: Ask' })).toBe(screen.getByTestId('option-mode'))
+    expect(screen.getByRole('button', { name: 'More' })).toBe(screen.getByTestId('option-more'))
+    unmount()
+    render(<Harness initial={{ mode: 'yolo' }} />)
+    expect(screen.getByTestId('option-mode')).toHaveAccessibleName('Permission mode: YOLO, dangerous')
+  })
+
   it('hides the thinking control for a model without thinking levels', () => {
     render(<Harness initial={{ model: 'mock-small', thinking: null }} />)
     expect(screen.queryByTestId('option-thinking')).toBeNull()

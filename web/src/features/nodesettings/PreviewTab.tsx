@@ -48,7 +48,7 @@ export function PreviewTab({ nodeId }: { nodeId: string }) {
     let alive = true
     rpc()
       .request<PreviewListResult>(nodeId, 'preview.list', {})
-      .then((res) => alive && setLoad({ status: 'ready', previews: [...res.previews].sort(comparePreviews) }))
+      .then((res) => alive && setLoad({ status: 'ready', previews: res.previews.toSorted(comparePreviews) }))
       .catch((error: unknown) => {
         console.warn('anycon: could not list the previews', error)
         if (alive) setLoad({ status: 'error', error })

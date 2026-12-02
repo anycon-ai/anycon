@@ -78,12 +78,12 @@ function useRecentSessions(selected: string[], enabled: boolean) {
   )
 }
 
-/** 钉住 / 取消钉住宽屏左栏的按钮：钉住时常驻占位，没钉住时收成窄条、悬停浮出（见 AppShell）。 */
-function PinButton({ pinned, onToggle, className }: { pinned: boolean; onToggle: () => void; className?: string }) {
+/** 钉住 / 取消钉住宽屏左栏的按钮：钉住时常驻占位，没钉住时收成窄条、悬停浮出（见 AppShell）。`className` 给尺寸（`size-*`）。 */
+function PinButton({ pinned, onToggle, className }: { pinned: boolean; onToggle: () => void; className: string }) {
   const { t } = useTranslation()
   const label = pinned ? t('sidebar.unpinSidebar') : t('sidebar.pinSidebar')
   return (
-    <button type="button" aria-label={label} title={label} aria-pressed={pinned} className={cn('rounded-md p-1.5 text-fg-subtle hover:bg-bg-hover hover:text-fg', className)} onClick={onToggle} data-testid="sidebar-pin">
+    <button type="button" aria-label={label} title={label} aria-pressed={pinned} className={cn('grid shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover hover:text-fg', press, coarse44, className)} onClick={onToggle} data-testid="sidebar-pin">
       {pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
     </button>
   )
@@ -102,7 +102,7 @@ export function Sidebar({ nodeId, onNavigate, onSearch, pin }: { nodeId: string 
         <Link to="/" onClick={onNavigate} className="mr-auto rounded-md px-1 py-1">
           <Logo />
         </Link>
-        {pin ? <PinButton pinned={pin.pinned} onToggle={pin.onToggle} /> : null}
+        {pin ? <PinButton pinned={pin.pinned} onToggle={pin.onToggle} className="size-7" /> : null}
       </div>
       <SpaceRow nodeId={nodeId} onNavigate={onNavigate} onSearch={onSearch} />
       <SidebarNav onNavigate={onNavigate} />
@@ -113,8 +113,16 @@ export function Sidebar({ nodeId, onNavigate, onSearch, pin }: { nodeId: string 
   )
 }
 
-/** 左栏导航行的样式：触屏上至少 44px 高。 */
-const row = 'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11'
+/** 按下时的反馈（悬停之外再深一档，触屏上没有悬停，只有这个）。 */
+const press = 'active:bg-fg/15'
+/** 粗指针（触屏）上的小图标按钮放大到 44px。 */
+const coarse44 = '[@media(pointer:coarse)]:size-11'
+/**
+ * 当前页那一行（`aria-current="page"`）：浅强调色底。强制颜色模式（Windows 高对比度）会去掉背景，再画一圈细框，不然看不出是哪一行。
+ */
+const here = 'bg-accent-subtle forced-colors:outline-1 forced-colors:-outline-offset-1'
+/** 左栏导航行的样式：至少 36px 高，触屏上至少 44px。 */
+const row = cn('flex min-h-9 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)
 
 /** 顶层导航：待处理、清单（旁边是「记一项」）。触屏上每行至少 44px 高。 */
 function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
@@ -123,9 +131,10 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   const todoCount = useOpenTodoCount()
   const todoAvailable = useTodoAvailable()
   const openCapture = useCapture((s) => s.openCapture)
-  const here = useRouterState({ select: (s) => s.location.pathname })
-  const current = here === '/inbox'
-  const todosHere = here === '/todos' || here.startsWith('/todos/')
+  const singleKeys = usePrefs((s) => s.singleKeyShortcuts)
+  const path = useRouterState({ select: (s) => s.location.pathname })
+  const current = path === '/inbox'
+  const todosHere = path === '/todos' || path.startsWith('/todos/')
   return (
     <nav className="space-y-0.5 px-2 pb-2" aria-label={t('sidebar.nav')} data-testid="sidebar-nav">
       <Link
@@ -134,7 +143,7 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
         aria-current={current ? 'page' : undefined}
         aria-label={count > 0 ? t('inbox.navLabel', { count }) : t('inbox.title')}
         data-testid="sidebar-inbox"
-        className={cn(row, current && 'bg-accent-subtle')}
+        className={cn(row, current && here)}
       >
         <Inbox className="size-4 shrink-0 text-fg-muted" aria-hidden />
         <span className="min-w-0 flex-1 truncate">{t('inbox.title')}</span>
@@ -152,7 +161,7 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
           aria-current={todosHere ? 'page' : undefined}
           aria-label={todoCount > 0 ? t('todos.navLabel', { count: todoCount }) : t('todos.title')}
           data-testid="sidebar-todos"
-          className={cn(row, 'min-w-0 flex-1', todosHere && 'bg-accent-subtle')}
+          className={cn(row, 'min-w-0 flex-1', todosHere && here)}
         >
           <ListChecks className="size-4 shrink-0 text-fg-muted" aria-hidden />
           <span className="min-w-0 flex-1 truncate">{t('todos.title')}</span>
@@ -162,7 +171,7 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
             </span>
           ) : null}
         </Link>
-        <button type="button" onClick={() => { onNavigate?.(); openCapture() }} aria-label={t('todos.addTitle')} title={`${t('todos.addTitle')} (C)`} className="grid place-items-center rounded-md p-1.5 text-fg-subtle hover:bg-bg-hover hover:text-fg [@media(pointer:coarse)]:size-11" data-testid="sidebar-capture">
+        <button type="button" onClick={() => { onNavigate?.(); openCapture() }} aria-label={t('todos.addTitle')} title={singleKeys ? `${t('todos.addTitle')} (C)` : t('todos.addTitle')} className={cn('grid size-7 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover hover:text-fg', press, coarse44)} data-testid="sidebar-capture">
           <Plus className="size-4" aria-hidden />
         </button>
       </div>
@@ -181,18 +190,18 @@ function TwinEntry({ onNavigate }: { onNavigate?: () => void }) {
   const twin = useTwinAvailable()
   const rules = useRulesAvailable()
   const summary = useTwinSummary()
-  const here = useRouterState({ select: (s) => s.location.pathname })
+  const path = useRouterState({ select: (s) => s.location.pathname })
   if (!twin && !rules) return null
-  const current = here === '/rules' || here === '/twin' || here.startsWith('/twin/')
+  const current = path === '/rules' || path === '/twin' || path.startsWith('/twin/')
   const Icon = twin ? Bot : ScrollText
   return (
     <div className="border-t border-border px-2 py-2" data-testid="sidebar-twin-bar">
-      <Link to={twin ? '/twin' : '/rules'} onClick={onNavigate} aria-current={current ? 'page' : undefined} data-testid="sidebar-twin" className={cn(row, current && 'bg-accent-subtle')}>
+      <Link to={twin ? '/twin' : '/rules'} onClick={onNavigate} aria-current={current ? 'page' : undefined} data-testid="sidebar-twin" className={cn(row, current && here)}>
         <Icon className="size-4 shrink-0 text-fg-muted" aria-hidden />
         <span className="min-w-0 flex-1">
           <span className="block truncate">{twin ? t('twin.title') : t('rules.title')}</span>
           {twin && summary ? (
-            <span className="block truncate text-xs font-normal text-fg-subtle" data-testid="sidebar-twin-summary">
+            <span className="block truncate text-xs font-normal text-fg-muted" data-testid="sidebar-twin-summary">
               {summary.text}
               {summary.offline ? ` · ${t('twin.offline')}` : ''}
             </span>
@@ -257,12 +266,13 @@ function SessionTree({ nodeId, onNavigate }: { nodeId: string | undefined; onNav
   const recent = useRecentSessions(selected, showRecent)
 
   return (
-    <nav className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-2" aria-label={t('sidebar.sessions')}>
+    // 自己滚动的容器会裁掉画在外面的焦点环（第一行的上沿）：里面的焦点环都画在元素内侧
+    <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 [&_:focus-visible]:-outline-offset-2" aria-label={t('sidebar.sessions')}>
       {selected.length > 0 ? (
         <>
           {recent.length > 0 ? (
             <div className="mb-2" data-testid="sidebar-recent">
-              <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-subtle uppercase">{t('sidebar.recent')}</p>
+              <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('sidebar.recent')}</p>
               {recent.map((s) => (
                 <SessionRow key={s.id} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} project={s.project ?? undefined} id={s.id} title={s.title} status={s.status} pending={s.pending_permissions} branch={s.worktree?.branch} active={params.session === s.id} onNavigate={onNavigate} {...marksOf(s)} />
               ))}
@@ -286,19 +296,19 @@ function SessionTree({ nodeId, onNavigate }: { nodeId: string | undefined; onNav
           ) : null}
           {grouped.scratch.length > 0 ? (
             <div className="mt-2">
-              <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-subtle uppercase">{t('sidebar.scratch')}</p>
+              <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('sidebar.scratch')}</p>
               {grouped.scratch.map((s) => (
                 <SessionRow key={s.id} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} id={s.id} title={s.title} status={s.status} pending={s.pending_permissions} branch={s.worktree?.branch} active={params.session === s.id} onNavigate={onNavigate} {...marksOf(s)} />
               ))}
             </div>
           ) : null}
           {grouped.projects.length === 0 && grouped.scratch.length === 0 ? (
-            <div className="px-2 py-6 text-center text-sm text-fg-subtle" data-testid="sidebar-empty">
+            <div className="px-2 py-6 text-center text-sm text-fg-muted" data-testid="sidebar-empty">
               <p>{t('sidebar.empty')}</p>
               {/* 左栏没有单独的「新会话」按钮，没有项目就没有「＋」可点：直接在这里打开新建项目对话框 */}
               {newProject ? (
-                <button type="button" onClick={newProject} className="mt-2 inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-medium text-accent-text hover:bg-bg-hover" data-testid="sidebar-new-project">
-                  <FolderPlus className="size-4" />
+                <button type="button" onClick={newProject} className={cn('mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-md px-2 py-1 font-medium text-accent-text hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)} data-testid="sidebar-new-project">
+                  <FolderPlus className="size-4" aria-hidden />
                   {t('project.new')}
                 </button>
               ) : null}
@@ -306,7 +316,7 @@ function SessionTree({ nodeId, onNavigate }: { nodeId: string | undefined; onNav
           ) : null}
         </>
       ) : (
-        <p className="px-2 py-6 text-center text-sm text-fg-subtle">{t('sidebar.noNode')}</p>
+        <p className="px-2 py-6 text-center text-sm text-fg-muted">{t('sidebar.noNode')}</p>
       )}
     </nav>
   )
@@ -323,8 +333,9 @@ export function SidebarRail({ nodeId, onSearch, onPin, ...rest }: { nodeId: stri
   const { selected } = useNodeFilter()
   const newProject = useNewProjectAction(nodeId, selected)
   const count = useInboxNowCount()
-  const here = useRouterState({ select: (s) => s.location.pathname })
-  const icon = 'rounded-md p-2 text-fg-subtle hover:bg-bg-hover hover:text-fg'
+  const path = useRouterState({ select: (s) => s.location.pathname })
+  const icon = cn('grid size-8 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover hover:text-fg', press, coarse44)
+  const todosHere = path === '/todos' || path.startsWith('/todos/')
   return (
     <div {...rest} className="relative z-10 flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border bg-bg-subtle pt-3 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-testid="sidebar-rail">
       <Link to="/" className="mb-2 rounded-md p-1" aria-label="Anycon">
@@ -344,14 +355,14 @@ export function SidebarRail({ nodeId, onSearch, onPin, ...rest }: { nodeId: stri
         <Link
           to="/inbox"
           aria-label={count > 0 ? t('inbox.navLabel', { count }) : t('inbox.title')}
-          aria-current={here === '/inbox' ? 'page' : undefined}
+          aria-current={path === '/inbox' ? 'page' : undefined}
           title={t('inbox.title')}
-          className={cn('relative', icon, here === '/inbox' && 'bg-accent-subtle')}
+          className={cn('relative', icon, path === '/inbox' && here)}
           data-testid="sidebar-rail-inbox"
         >
           <Inbox className="size-4" aria-hidden />
           {count > 0 ? (
-            <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-warning px-1 text-center text-[0.625rem] leading-4 font-semibold text-accent-fg" data-testid="sidebar-rail-inbox-count" aria-hidden>
+            <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-warning px-1 text-center text-[0.625rem] leading-4 font-semibold text-warning-fg" data-testid="sidebar-rail-inbox-count" aria-hidden>
               {count > 99 ? '99+' : count}
             </span>
           ) : null}
@@ -359,7 +370,7 @@ export function SidebarRail({ nodeId, onSearch, onPin, ...rest }: { nodeId: stri
       ) : null}
       {hasNodes && todoAvailable ? (
         <>
-          <Link to="/todos" aria-label={t('todos.title')} title={t('todos.title')} className={icon} data-testid="sidebar-rail-todos">
+          <Link to="/todos" aria-label={t('todos.title')} title={t('todos.title')} aria-current={todosHere ? 'page' : undefined} className={cn(icon, todosHere && here)} data-testid="sidebar-rail-todos">
             <ListChecks className="size-4" aria-hidden />
           </Link>
           <button type="button" aria-label={t('todos.addTitle')} title={t('todos.addTitle')} className={icon} onClick={() => useCapture.getState().openCapture()} data-testid="sidebar-rail-capture">
@@ -367,7 +378,7 @@ export function SidebarRail({ nodeId, onSearch, onPin, ...rest }: { nodeId: stri
           </button>
         </>
       ) : null}
-      <PinButton pinned={false} onToggle={onPin} className="mt-auto p-2" />
+      <PinButton pinned={false} onToggle={onPin} className="mt-auto size-8" />
     </div>
   )
 }
@@ -385,14 +396,22 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
   // 正看着的会话在折叠里时展开它：不能让当前会话从列表里消失
   const activeInFold = !!activeSession && fromTodo.some((s) => s.id === activeSession)
   const shown = all ? plain : plain.slice(0, RECENT_PER_PROJECT)
+  const projectHere = activeNode === nodeParam && activeProject === name && !activeSession
   return (
     <div>
-      <div className={cn('group flex items-center rounded-md', activeNode === nodeParam && activeProject === name && !activeSession && 'bg-bg-hover')}>
-        <button type="button" aria-label={open ? t('sidebar.collapse') : t('sidebar.expand')} aria-expanded={open} className="rounded p-1 text-fg-subtle hover:text-fg" onClick={() => setOpen((v) => !v)}>
-          {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+      <div className={cn('group flex items-center rounded-md', projectHere && 'bg-bg-hover')}>
+        {/* 展开按钮紧挨着项目链接：至少 24px，触屏上 44px，不靠伸出去的点击区（会盖住旁边的链接） */}
+        <button type="button" aria-label={open ? t('sidebar.collapse') : t('sidebar.expand')} aria-expanded={open} className={cn('grid size-6 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover hover:text-fg', press, coarse44)} onClick={() => setOpen((v) => !v)}>
+          {open ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
         </button>
-        <Link to="/n/$node/p/$project" params={{ node: nodeParam, project: name }} onClick={onNavigate} className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-2 text-sm font-medium">
-          <FolderGit2 className="size-3.5 shrink-0 text-fg-subtle" />
+        <Link
+          to="/n/$node/p/$project"
+          params={{ node: nodeParam, project: name }}
+          onClick={onNavigate}
+          aria-current={projectHere ? 'page' : undefined}
+          className={cn('flex min-h-9 min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 pr-2 pl-1 text-sm font-medium [@media(pointer:coarse)]:min-h-11', press, projectHere && 'forced-colors:outline-1 forced-colors:-outline-offset-1')}
+        >
+          <FolderGit2 className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
           <span className="truncate">{name}</span>
           {nodeName ? <span className="max-w-[45%] shrink-0 truncate text-xs font-normal text-fg-subtle">{nodeName}</span> : null}
           {group.pending > 0 ? <Chip tone="warning">{group.pending}</Chip> : null}
@@ -404,18 +423,18 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
           onClick={onNavigate}
           aria-label={t('sidebar.newInProject', { project: name })}
           title={t('sidebar.newInProject', { project: name })}
-          className="mr-1 shrink-0 rounded p-1 text-fg-subtle hover:bg-bg-hover hover:text-fg"
+          className={cn('mr-1 grid size-7 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover hover:text-fg', press, coarse44)}
           data-testid="sidebar-project-new"
           data-project={name}
         >
-          <Plus className="size-4" />
+          <Plus className="size-4" aria-hidden />
         </Link>
       </div>
       {open ? (
         <div className="ml-3 pl-1">
           {fromTodo.length > 0 ? (
             <div data-testid="sidebar-todo-fold" data-count={fromTodo.length}>
-              <button type="button" aria-expanded={foldOpen || activeInFold} onClick={() => setFoldOpen((v) => !v)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-fg-muted hover:bg-bg-hover" data-testid="sidebar-todo-fold-toggle">
+              <button type="button" aria-expanded={foldOpen || activeInFold} onClick={() => setFoldOpen((v) => !v)} className={cn('flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-fg-muted hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)} data-testid="sidebar-todo-fold-toggle">
                 {foldOpen || activeInFold ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
                 <span className="min-w-0 flex-1 truncate">{t('sidebar.fromTodo', { count: fromTodo.length })}</span>
                 {fromTodo.some((s) => isActiveStatus(s.status)) ? <span className="size-2 shrink-0 rounded-full bg-accent" role="img" aria-label={t('sidebar.fromTodoRunning')} /> : null}
@@ -434,7 +453,7 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
             <SessionRow key={s.id} nodeParam={nodeParam} id={s.id} title={s.title} status={s.status} pending={s.pending_permissions} branch={s.worktree?.branch} active={activeSession === s.id} onNavigate={onNavigate} {...marksOf(s)} />
           ))}
           {!all && plain.length > RECENT_PER_PROJECT ? (
-            <button type="button" className="px-2 py-1 text-xs text-fg-subtle hover:text-fg" onClick={() => setAll(true)}>
+            <button type="button" className={cn('inline-flex min-h-7 items-center rounded-md px-2 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg [@media(pointer:coarse)]:min-h-11', press)} onClick={() => setAll(true)}>
               {t('sidebar.showMore', { count: plain.length - RECENT_PER_PROJECT })}
             </button>
           ) : null}
@@ -460,10 +479,12 @@ function SessionRow({ nodeParam, nodeName, project, id, title, status, pending, 
       params={{ node: nodeParam, session: id }}
       onClick={onNavigate}
       aria-current={active ? 'page' : undefined}
-      className={cn('flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-bg-hover', active && 'bg-accent-subtle font-medium')}
+      className={cn('flex min-h-9 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press, active && cn(here, 'font-medium'))}
     >
       <SessionDot status={status} />
       <span className={cn('min-w-0 flex-1 truncate', unread && !active && 'font-semibold')}>{title || id}</span>
+      {/* 状态点是图形，状态的文字只给读屏（放在标题后面：先听到是哪个会话） */}
+      <span className="sr-only">{t(`status.session.${status}`)}</span>
       {meta ? <span className="max-w-[40%] shrink-0 truncate text-xs text-fg-subtle">{meta}</span> : null}
       {followUp ? <Flag className="size-3 shrink-0 text-info" aria-label={t('followUp.chip')} data-testid="sidebar-follow-up-flag" /> : null}
       {unread && !active ? <UnreadDot /> : null}
@@ -507,7 +528,7 @@ export function AccountFooter({ onNavigate }: { onNavigate?: () => void }) {
     <div className="border-t border-border p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       <Menu>
         <MenuTrigger asChild>
-          <button type="button" data-testid="account-menu" className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-bg-hover">
+          <button type="button" data-testid="account-menu" className={cn('flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-bg-hover', press)}>
             <span className="grid size-7 shrink-0 place-items-center rounded-full bg-accent-subtle text-accent-text">
               <User className="size-4" />
             </span>

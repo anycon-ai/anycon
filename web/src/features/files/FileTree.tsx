@@ -6,7 +6,7 @@ import { cn } from '@/ui/cn'
 import { Spinner } from '@/ui/Misc'
 import { describeFsError } from './errors'
 import type { DirCache } from './hooks'
-import { chain, fileKind, isHidden, joinPath } from './paths'
+import { baseName, chain, fileKind, isHidden, joinPath } from './paths'
 
 export interface FileTreeProps {
   /** 树根（项目目录）。 */
@@ -35,6 +35,21 @@ type Row =
   | { kind: 'status'; path: string; depth: number; status: 'loading' | 'error' | 'empty'; error?: unknown }
 
 const INDENT_PX = 14
+
+/**
+ * 每一行都是 treeitem（tree 里只能放 treeitem）：目录的状态行（加载中 / 空 / 读不了）也是，能用方向键走到。
+ * 行的标识：条目用路径；状态行用「目录路径 + \0」——加载中变成读不了、重试又变回加载中，都是同一行，焦点不丢。
+ */
+const rowId = (r: Row): string => (r.kind === 'entry' ? r.path : `${r.path}\0`)
+
+/** 每一行 treeitem 都有的属性（漫游 tabindex、层级、导航用的标识）。 */
+interface ItemProps {
+  role: 'treeitem'
+  'aria-level': number
+  tabIndex: number
+  'data-row': string
+  onFocus: () => void
+}
 
 export function FileTree({ root, rootLabel, selected, selectedIsDir, cache, expanded, setExpanded, showHidden, onOpenFile }: FileTreeProps) {
   const { t } = useTranslation()
@@ -74,9 +89,8 @@ export function FileTree({ root, rootLabel, selected, selectedIsDir, cache, expa
     return out
   }, [dirs, expanded, root, rootLabel, showHidden, onChain])
 
-  const entries = rows.filter((r): r is Extract<Row, { kind: 'entry' }> => r.kind === 'entry')
   // 能 Tab 进来的只有一行：上次聚焦的，没有就选中的，再没有就第一行
-  const tabStop = (focused && entries.some((r) => r.path === focused) ? focused : entries.some((r) => r.path === selected) ? selected : entries[0]?.path) ?? null
+  const tabStop = (focused && rows.some((r) => rowId(r) === focused) ? focused : rows.some((r) => r.kind === 'entry' && r.path === selected) ? selected : rows[0] && rowId(rows[0])) ?? null
 
   const toggle = (path: string, open: boolean): void =>
     setExpanded((prev) => {
@@ -85,28 +99,35 @@ export function FileTree({ root, rootLabel, selected, selectedIsDir, cache, expa
       else next.delete(path)
       return next
     })
-  const focusRow = (path: string): void => {
-    setFocused(path)
+  const focusRow = (id: string): void => {
+    setFocused(id)
     for (const el of treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []) {
-      if (el.dataset.path === path) {
+      if (el.dataset.row === id) {
         el.focus()
         return
       }
     }
   }
-  const activate = (r: Extract<Row, { kind: 'entry' }>): void => {
+  const activate = (r: Row): void => {
+    if (r.kind === 'status') {
+      if (r.status !== 'error') return
+      // 重试成功后这一行就没了：焦点先交给它的目录，不掉到页面上
+      focusRow(r.path)
+      cache.load(r.path)
+      return
+    }
     if (r.isDir) toggle(r.path, !r.expanded)
     else onOpenFile(r.path)
   }
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     const target = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]')
-    const i = entries.findIndex((r) => r.path === target?.dataset.path)
-    const cur = entries[i]
+    const i = rows.findIndex((r) => rowId(r) === target?.dataset.row)
+    const cur = rows[i]
     if (!cur || e.altKey || e.ctrlKey || e.metaKey) return
     const go = (j: number): void => {
       e.preventDefault()
-      const r = entries[Math.max(0, Math.min(entries.length - 1, j))]
-      if (r) focusRow(r.path)
+      const r = rows[Math.max(0, Math.min(rows.length - 1, j))]
+      if (r) focusRow(rowId(r))
     }
     switch (e.key) {
       case 'ArrowDown':
@@ -116,17 +137,20 @@ export function FileTree({ root, rootLabel, selected, selectedIsDir, cache, expa
       case 'Home':
         return go(0)
       case 'End':
-        return go(entries.length - 1)
-      case 'ArrowRight':
+        return go(rows.length - 1)
+      case 'ArrowRight': {
         e.preventDefault()
-        if (cur.isDir && !cur.expanded) toggle(cur.path, true)
-        else if (cur.isDir && entries[i + 1]?.depth === cur.depth + 1) focusRow(entries[i + 1]!.path)
+        if (cur.kind !== 'entry' || !cur.isDir) return
+        const next = rows[i + 1]
+        if (!cur.expanded) toggle(cur.path, true)
+        else if (next?.depth === cur.depth + 1) focusRow(rowId(next))
         return
+      }
       case 'ArrowLeft': {
         e.preventDefault()
-        if (cur.isDir && cur.expanded) return toggle(cur.path, false)
-        const parent = [...entries.slice(0, i)].reverse().find((r) => r.depth === cur.depth - 1)
-        if (parent) focusRow(parent.path)
+        if (cur.kind === 'entry' && cur.isDir && cur.expanded) return toggle(cur.path, false)
+        const parent = rows.slice(0, i).findLast((r) => r.depth === cur.depth - 1)
+        if (parent) focusRow(rowId(parent))
         return
       }
       case 'Enter':
@@ -150,41 +174,49 @@ export function FileTree({ root, rootLabel, selected, selectedIsDir, cache, expa
     }
   }, [selected, rows])
 
+  // 读不了的目录另外在树外的 live region 里说一遍：错误行在树里是 treeitem，不能是 alert
+  const errors = rows.flatMap((r) => (r.kind === 'status' && r.status === 'error' ? [t('files.folderError', { name: r.path === root ? rootLabel : baseName(r.path), error: describeFsError(r.error, t) })] : []))
+
   return (
-    <div ref={treeRef} role="tree" aria-label={t('files.tree')} className="py-1 text-sm" onKeyDown={onKeyDown} data-testid="files-tree">
-      {rows.map((r) =>
-        r.kind === 'entry' ? (
-          <div
-            key={r.path}
-            role="treeitem"
-            aria-level={r.depth + 1}
-            aria-expanded={r.isDir ? r.expanded : undefined}
-            aria-selected={r.path === selected}
-            tabIndex={r.path === tabStop ? 0 : -1}
-            data-path={r.path}
-            data-testid="files-row"
-            onClick={() => {
-              setFocused(r.path)
-              activate(r)
-            }}
-            onFocus={() => setFocused(r.path)}
-            style={{ paddingLeft: 8 + r.depth * INDENT_PX }}
-            className={cn(
-              'flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md py-1 pr-2 outline-none select-none hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-accent/60 md:min-h-7',
-              r.path === selected ? 'bg-accent-subtle text-accent-text' : 'text-fg',
-            )}
-          >
-            {r.isDir ? <ChevronRight className={cn('size-3.5 shrink-0 text-fg-subtle transition-transform', r.expanded && 'rotate-90')} aria-hidden /> : <span className="size-3.5 shrink-0" aria-hidden />}
-            <RowIcon row={r} />
-            <span className="min-w-0 truncate" title={r.name}>
-              {r.name}
-            </span>
-          </div>
-        ) : (
-          <StatusRow key={`${r.path}\0${r.status}`} row={r} cache={cache} />
-        ),
-      )}
-    </div>
+    <>
+      <div ref={treeRef} role="tree" aria-label={t('files.tree')} className="py-1 text-sm" onKeyDown={onKeyDown} data-testid="files-tree">
+        {rows.map((r) => {
+          const id = rowId(r)
+          const common: ItemProps = { role: 'treeitem', 'aria-level': r.depth + 1, tabIndex: id === tabStop ? 0 : -1, 'data-row': id, onFocus: () => setFocused(id) }
+          return r.kind === 'entry' ? (
+            <div
+              key={id}
+              {...common}
+              aria-expanded={r.isDir ? r.expanded : undefined}
+              aria-selected={r.path === selected}
+              data-path={r.path}
+              data-testid="files-row"
+              onClick={() => {
+                setFocused(id)
+                activate(r)
+              }}
+              style={{ paddingLeft: 8 + r.depth * INDENT_PX }}
+              className={cn(
+                // 树在滚动容器里：焦点框往里画，左右不被裁掉
+                'flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md py-1 pr-2 select-none hover:bg-bg-hover focus-visible:-outline-offset-2 md:min-h-7',
+                r.path === selected ? 'bg-accent-subtle text-accent-text' : 'text-fg',
+              )}
+            >
+              {r.isDir ? <ChevronRight className={cn('size-3.5 shrink-0 text-fg-subtle transition-transform', r.expanded && 'rotate-90')} aria-hidden /> : <span className="size-3.5 shrink-0" aria-hidden />}
+              <RowIcon row={r} />
+              <span className="min-w-0 truncate" title={r.name}>
+                {r.name}
+              </span>
+            </div>
+          ) : (
+            <StatusRow key={id} row={r} common={common} onRetry={() => activate(r)} />
+          )
+        })}
+      </div>
+      <p className="sr-only" role="status" data-testid="files-tree-errors">
+        {errors.join(' ')}
+      </p>
+    </>
   )
 }
 
@@ -194,29 +226,31 @@ function RowIcon({ row }: { row: Extract<Row, { kind: 'entry' }> }) {
   return fileKind(row.name).type === 'image' ? <FileImage className={cls} aria-hidden /> : <File className={cls} aria-hidden />
 }
 
-function StatusRow({ row, cache }: { row: Extract<Row, { kind: 'status' }>; cache: DirCache }) {
+/** 目录的状态行。读不了时整行就是「重试」：点它或在它上面按 Enter / 空格（树里每一行只有一个焦点，行里不再放按钮）。 */
+function StatusRow({ row, common, onRetry }: { row: Extract<Row, { kind: 'status' }>; common: ItemProps; onRetry: () => void }) {
   const { t } = useTranslation()
   const style = { paddingLeft: 8 + row.depth * INDENT_PX + 20 }
+  const cls = 'flex min-h-7 items-center gap-2 rounded-md py-1 pr-2 text-xs focus-visible:-outline-offset-2'
   if (row.status === 'loading')
     return (
-      <div className="flex min-h-7 items-center gap-2 py-1 text-xs text-fg-subtle" style={style} role="status" aria-busy="true" data-testid="files-row-loading">
+      <div {...common} className={cn(cls, 'text-fg-subtle')} style={style} aria-busy="true" data-testid="files-row-loading">
         <Spinner className="size-3.5" />
         {t('files.loading')}
       </div>
     )
   if (row.status === 'empty')
     return (
-      <div className="min-h-7 py-1 text-xs text-fg-subtle" style={style} data-testid="files-row-empty">
+      <div {...common} className={cn(cls, 'text-fg-subtle')} style={style} data-testid="files-row-empty">
         {t('files.emptyFolder')}
       </div>
     )
   return (
-    <div className="flex min-h-7 flex-wrap items-center gap-x-2 py-1 pr-2 text-xs text-warning" style={style} role="alert" data-testid="files-row-error" data-path={row.path}>
+    <div {...common} className={cn(cls, 'cursor-pointer flex-wrap gap-x-2 gap-y-0 text-warning hover:bg-bg-hover')} style={style} onClick={onRetry} data-testid="files-row-error" data-path={row.path}>
       <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
       <span className="min-w-0">{describeFsError(row.error, t)}</span>
-      <button type="button" className="rounded px-1 font-medium underline hover:text-fg" onClick={() => cache.load(row.path)} data-testid="files-row-retry">
+      <span className="rounded px-1 font-medium underline" data-testid="files-row-retry">
         {t('files.retry')}
-      </button>
+      </span>
     </div>
   )
 }

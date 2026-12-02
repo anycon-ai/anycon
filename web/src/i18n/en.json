@@ -1853,6 +1853,8 @@
     "tabAbout": "About",
     "agentsHint": "Agents found on the node. Defaults here apply to new sessions from every device.",
     "redetect": "Re-detect",
+    "notInstalled_one": "Not installed ({{count}})",
+    "notInstalled_other": "Not installed ({{count}})",
     "defaultsTitle": "Defaults for new sessions",
     "defaultsHint": "Stored on the node and shared by all your devices.",
     "saveDefaults": "Save as node default",

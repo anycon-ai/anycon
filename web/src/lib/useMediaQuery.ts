@@ -14,9 +14,12 @@ export function useMediaQuery(query: string, fallback = false): boolean {
   )
 }
 
-/** ≥768px：桌面 / 平板，选项栏内联；否则选项收进「⚙」底部弹层。 */
+/**
+ * ≥ 48rem（默认字号下 768px，Tailwind 的 `md`）：桌面 / 平板，选项栏内联；否则选项收进「⚙」底部弹层。
+ * JS 里的断点都写 rem、和 Tailwind 的断点同一个单位：浏览器默认字号不是 16px 时，两边才在同一个宽度切换。
+ */
 export function useIsWide(): boolean {
-  return useMediaQuery('(min-width: 768px)', true)
+  return useMediaQuery('(min-width: 48rem)', true)
 }
 
 /** 粗指针（手机 / 平板触屏）：Enter 默认换行。 */

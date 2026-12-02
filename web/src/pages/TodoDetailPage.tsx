@@ -8,7 +8,7 @@ export function TodoDetailPage({ node, todo }: { node: string; todo: string }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="todo-detail-page">
       <PageHeader crumbs={[{ label: t('todos.title'), to: { to: '/todos' } }, { label: t('todos.item') }]} showNodeStatus={false} />
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
         <TodoDetailPane node={node} todo={todo} />
       </div>
     </div>

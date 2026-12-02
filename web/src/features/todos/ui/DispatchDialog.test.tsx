@@ -236,6 +236,23 @@ describe('sending', () => {
     expect(b!.message_id).toBe(a!.message_id)
   })
 
+  it('works on a plain-http origin where crypto.randomUUID does not exist', async () => {
+    const user = userEvent.setup()
+    setup([claude()])
+    // 非安全上下文里没有这个方法：在实例上遮住原型上的那个，测完删掉
+    const own = Object.getOwnPropertyDescriptor(crypto, 'randomUUID')
+    Object.defineProperty(crypto, 'randomUUID', { value: undefined, configurable: true })
+    try {
+      render(<DispatchDialog item={item({ project: 'proj' })} open onOpenChange={vi.fn()} />)
+      await user.click(screen.getByTestId('dispatch-send'))
+      await waitFor(() => expect(dispatchCalls()).toHaveLength(1))
+      expect(dispatchCalls()[0]!.message_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    } finally {
+      if (own) Object.defineProperty(crypto, 'randomUUID', own)
+      else delete (crypto as { randomUUID?: unknown }).randomUUID
+    }
+  })
+
   it('different parameters get a different message id', async () => {
     const user = userEvent.setup()
     setup([claude()])

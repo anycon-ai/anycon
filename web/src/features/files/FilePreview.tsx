@@ -7,7 +7,7 @@ import { Markdown, type LocalFiles } from '@/components/Markdown'
 import { describePreviewError } from '@/features/preview/errors'
 import { openDirPreview } from '@/features/preview/openDir'
 import { formatBytes } from '@/lib/format'
-import { highlightCode } from '@/lib/highlight'
+import { HIGHLIGHT_MAX_CHARS, highlightCode } from '@/lib/highlight'
 import { toast } from '@/stores/ui'
 import { cn } from '@/ui/cn'
 import { CopyButton, Segmented, Skeleton } from '@/ui/Misc'
@@ -18,8 +18,6 @@ import { isWebPage } from './localPaths'
 import { ErrorBlock, Loading } from './parts'
 import { baseName, fileKind, parentOf, resolveLocalUrl } from './paths'
 
-/** 超过这么多字符的文本不做语法高亮（shiki 在主线程里跑，1 MiB 的文件会卡住页面）。 */
-export const HIGHLIGHT_MAX_CHARS = 200_000
 /** 超过这么多字符的 Markdown 默认先看源码（渲染要多花时间）；可以手动切到渲染。 */
 export const MARKDOWN_RENDER_MAX_CHARS = 300_000
 

@@ -60,7 +60,7 @@ export function TodoHistory({ item }: { item: ViewTodo }) {
   useEffect(() => {
     if ((dispatched || twinSupported || isTemplate) && ready && synced) void loadHistory(item.node_id, item.id)
   }, [dispatched, twinSupported, isTemplate, ready, synced, item.node_id, item.id])
-  const chronological = useMemo(() => [...entry.events].reverse(), [entry.events])
+  const chronological = useMemo(() => entry.events.toReversed(), [entry.events])
   // 每个会话是派给哪个 agent 的（`result` 行用）
   const agentOf = useMemo(() => {
     const m = new Map<string, string>()

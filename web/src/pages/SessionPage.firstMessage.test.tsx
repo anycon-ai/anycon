@@ -44,8 +44,9 @@ describe('SessionPage while the history is still loading', () => {
   })
 
   it('keeps the skeleton when nothing was just sent', () => {
-    const { container } = render(<SessionPage sessionId={SID} />)
-    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull()
+    render(<SessionPage sessionId={SID} />)
+    // 骨架旁边有一句只给读屏的「正在加载会话…」（role=status）
+    expect(screen.getByText('Loading the session…').closest('[role="status"]')).not.toBeNull()
     expect(screen.queryByTestId('message-user')).toBeNull()
   })
 })

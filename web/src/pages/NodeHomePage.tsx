@@ -10,9 +10,10 @@ import { PromoteDialog } from '@/components/PromoteDialog'
 import { SessionListItem } from '@/components/SessionListItem'
 import { readyAgents } from '@/stores/nodes'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
+import { usePageTitle } from '@/lib/pageTitle'
 import { usePrefs } from '@/stores/prefs'
 import { useSessions } from '@/stores/sessions'
-import { Button } from '@/ui/Button'
+import { Button, buttonClass } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { Card, Chip, EmptyState, SectionTitle, Skeleton } from '@/ui/Misc'
 
@@ -34,9 +35,10 @@ export function NodeHomePage() {
         .sort((a, b) => b.updated_at_ms - a.updated_at_ms),
     [list, nodeId],
   )
+  usePageTitle(entry?.name)
   if (!nodeId || !entry) return null
   const offline = entry.conn !== 'ready'
-  const projects = [...entry.projects].sort((a, b) => b.modified_at_ms - a.modified_at_ms)
+  const projects = entry.projects.toSorted((a, b) => b.modified_at_ms - a.modified_at_ms)
   const scratch = sessions.filter((s) => !s.project)
   const recent = sessions.slice(0, 8)
   const hasAgents = readyAgents(entry).length > 0
@@ -50,16 +52,16 @@ export function NodeHomePage() {
     <>
       <PageHeader
         root
+        // 正文里有节点名的 <h1>
+        heading={false}
         crumbs={[{ label: entry.name }]}
         actions={
-          <Link to="/n/$node/settings" params={{ node: nodeParam }} aria-label={t('node.settings')}>
-            <Button variant="ghost" size="icon" tabIndex={-1}>
-              <Settings className="size-4" />
-            </Button>
+          <Link to="/n/$node/settings" params={{ node: nodeParam }} aria-label={t('node.settings')} title={t('node.settings')} className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg active:bg-bg-muted" data-testid="node-settings-link">
+            <Settings className="size-4" aria-hidden />
           </Link>
         }
       />
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-4xl space-y-8 p-4 md:p-6">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <h1 className="text-xl font-semibold">{entry.name}</h1>
@@ -140,11 +142,17 @@ export function NodeHomePage() {
           <section aria-labelledby="scratch-title">
             <SectionTitle
               action={
-                <Link to="/n/$node/new" params={{ node: nodeParam }}>
-                  <Button size="sm" variant="outline" icon={<Sparkles className="size-4" />} tabIndex={-1} disabled={offline || !hasAgents}>
+                // 能用时是一个链接（长得像按钮）；离线或没有可用的 agent 时是一个真的禁用按钮，读屏也读得出不可用
+                offline || !hasAgents ? (
+                  <Button size="sm" variant="outline" icon={<Sparkles className="size-4" aria-hidden />} disabled data-testid="node-new-scratch">
                     {t('node.newScratch')}
                   </Button>
-                </Link>
+                ) : (
+                  <Link to="/n/$node/new" params={{ node: nodeParam }} className={buttonClass('outline', 'sm')} data-testid="node-new-scratch">
+                    <Sparkles className="size-4" aria-hidden />
+                    {t('node.newScratch')}
+                  </Link>
+                )
               }
             >
               <span id="scratch-title">{t('node.scratch')}</span>

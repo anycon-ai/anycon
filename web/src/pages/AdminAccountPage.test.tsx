@@ -280,6 +280,9 @@ describe('AdminAccountPage — suspend and unsuspend', () => {
     const btn = await screen.findByTestId('admin-suspend')
     expect(btn).toBeDisabled()
     expect(btn).toHaveAttribute('title', expect.stringMatching(/Remove the administrator role first/))
+    // 不只在悬停提示里：按钮下面有一行字，按钮用 aria-describedby 指向它
+    expect(screen.getByTestId('admin-account-disabled-hint')).toHaveTextContent(/Remove the administrator role first/)
+    expect(btn).toHaveAccessibleDescription(expect.stringMatching(/Remove the administrator role first/))
   })
 })
 
@@ -295,6 +298,8 @@ describe('AdminAccountPage — own account', () => {
       }
     }
     check(['admin-suspend', 'admin-sessions-revoke', 'admin-account-delete'])
+    expect(screen.getByTestId('admin-account-disabled-hint')).toHaveTextContent('You can’t do this to your own account.')
+    expect(screen.getByTestId('admin-account-delete')).toHaveAccessibleDescription('You can’t do this to your own account.')
     await openTab(user, 'devices')
     check(['admin-device-revoke-d1', 'admin-device-revoke-d2'])
     await openTab(user, 'quota')

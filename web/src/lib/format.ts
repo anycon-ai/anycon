@@ -1,7 +1,40 @@
-/** 14230 → "14.2k" */
+import i18next from 'i18next'
+
+/** 调用方没给语言时用界面当前的语言（i18next 还没初始化时按英文）。 */
+const uiLanguage = (): string => i18next.resolvedLanguage ?? 'en'
+
+/**
+ * 按语言缓存 `Intl` 的格式化器：构造一个要解析语言和选项，列表里每一行都会调，不能每次新建。
+ * 语言只有几种，缓存在页面的整个生命周期里复用。
+ */
+function perLanguage<T>(make: (lang: string) => T): (lang: string) => T {
+  const byLang = new Map<string, T>()
+  return (lang) => {
+    let f = byLang.get(lang)
+    if (f === undefined) {
+      f = make(lang)
+      byLang.set(lang, f)
+    }
+    return f
+  }
+}
+
+const relativeFormat = perLanguage((lang) => new Intl.RelativeTimeFormat(lang, { numeric: 'auto', style: 'short' }))
+const dateFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang))
+const dateTimeFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'short' }))
+const costFormat = perLanguage((lang) => new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }))
+const zeroCostFormat = perLanguage((lang) => new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD', minimumFractionDigits: 0, maximumFractionDigits: 0 }))
+
+/**
+ * token 数：1_234 → "1.2k"，14_230 → "14k"，2_500_000 → "2.5M"。
+ * 不跟界面语言走（不用 `Intl` 的 compact）：中英文界面里 token 数都习惯写 k / M，agent 自己的输出也这么写（如 `120k tokens`）；
+ * 中文的 compact 会把 200k 写成「20万」，和同一屏上 agent 输出里的数字对不上。
+ */
 export function compactNumber(n: number): string {
   if (n < 1000) return String(n)
-  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0).replace(/\.0$/, '')}k`
+  const k = (n / 1000).toFixed(n < 10_000 ? 1 : 0).replace(/\.0$/, '')
+  // 999_999 四舍五入成「1000k」时进到 M
+  if (Number(k) < 1000) return `${k}k`
   return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
 }
 
@@ -14,9 +47,14 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
-export function formatCost(usd: number): string {
-  if (usd === 0) return '$0'
-  return usd < 0.01 ? '<$0.01' : `$${usd.toFixed(2)}`
+/**
+ * 美元金额，货币符号和千分位按界面语言写（英文 `$1,234.50`，中文 `US$1,234.50`）。
+ * 0 写成 `$0`，不到一分写成 `<$0.01`，其余都是两位小数。
+ */
+export function formatCost(usd: number, lang: string = uiLanguage()): string {
+  if (usd === 0) return zeroCostFormat(lang).format(0)
+  const f = costFormat(lang)
+  return usd < 0.01 ? `<${f.format(0.01)}` : f.format(usd)
 }
 
 export function formatBytes(n: number): string {
@@ -34,14 +72,20 @@ export function formatBytes(n: number): string {
 export function formatRelative(ts: number, lang: string, now: number = Date.now()): string {
   const diff = ts - now
   const abs = Math.abs(diff)
-  const rtf = new Intl.RelativeTimeFormat(lang, { numeric: 'auto', style: 'short' })
+  const rtf = relativeFormat(lang)
   if (abs < 45_000) return rtf.format(0, 'second')
   if (abs < 3_600_000) return rtf.format(Math.round(diff / 60_000), 'minute')
   if (abs < 86_400_000) return rtf.format(Math.round(diff / 3_600_000), 'hour')
   if (abs < 30 * 86_400_000) return rtf.format(Math.round(diff / 86_400_000), 'day')
-  return new Date(ts).toLocaleDateString(lang)
+  return formatDate(ts, dateFormat(lang))
 }
 
 export function formatDateTime(ts: number, lang: string): string {
-  return new Date(ts).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' })
+  return formatDate(ts, dateTimeFormat(lang))
+}
+
+/** 时间戳超出范围（`Invalid Date`）时和 `toLocaleString` 一样返回 "Invalid Date"：`Intl.DateTimeFormat#format` 会抛错。 */
+function formatDate(ts: number, f: Intl.DateTimeFormat): string {
+  const d = new Date(ts)
+  return Number.isNaN(d.getTime()) ? String(d) : f.format(d)
 }

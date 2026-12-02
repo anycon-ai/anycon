@@ -65,8 +65,9 @@ describe('openCamera', () => {
   })
 
   it.each(['NotAllowedError', 'SecurityError', 'PermissionDeniedError'])('maps %s to "denied"', async (name) => {
-    setMedia({ getUserMedia: vi.fn().mockRejectedValue(Object.assign(new Error('x'), { name })) })
-    await expect(openCamera(video())).rejects.toMatchObject({ code: 'denied' })
+    const original = Object.assign(new Error('x'), { name })
+    setMedia({ getUserMedia: vi.fn().mockRejectedValue(original) })
+    await expect(openCamera(video())).rejects.toMatchObject({ code: 'denied', cause: original })
   })
 
   it('any other failure (no device, busy) is "unavailable"; no mediaDevices at all too', async () => {
@@ -81,8 +82,10 @@ describe('openCamera', () => {
     const track = { stop: vi.fn() }
     setMedia({ getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [track] }) })
     const el = video()
-    el.play = vi.fn().mockRejectedValue(new Error('autoplay'))
-    await expect(openCamera(el)).rejects.toMatchObject({ code: 'unavailable' })
+    const original = new Error('autoplay')
+    el.play = vi.fn().mockRejectedValue(original)
+    // 原来的错误留在 cause 里，排查时看得到
+    await expect(openCamera(el)).rejects.toMatchObject({ code: 'unavailable', message: 'autoplay', cause: original })
     expect(track.stop).toHaveBeenCalled()
   })
 })

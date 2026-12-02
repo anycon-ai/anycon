@@ -43,20 +43,21 @@ export function AdminLayout() {
   const crumbs: Crumb[] = [{ label: t('admin.title'), to: section === 'overview' ? undefined : { to: '/admin' } }]
   if (section !== 'overview') crumbs.push({ label: t(`admin.nav.${section}`), to: accountId ? { to: '/admin/accounts' } : undefined })
   if (accountId) crumbs.push({ label: account.data?.account.display_name ?? t('admin.account.title') })
-  const header = <PageHeader root={accountId === undefined} crumbs={crumbs} showNodeStatus={false} />
+  // 除了「邀请」，各模块在正文里有自己的 <h1>，那时顶栏的当前页不再是标题；「只有管理员能看」也没有，用顶栏的
+  const header = (heading: boolean) => <PageHeader root={accountId === undefined} heading={heading} crumbs={crumbs} showNodeStatus={false} />
 
   if (me.data && !isAdmin)
     return (
       <>
-        {header}
+        {header(true)}
         <EmptyState title={t('admin.forbiddenTitle')}>{t('admin.forbiddenBody')}</EmptyState>
       </>
     )
 
   return (
     <>
-      {header}
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      {header(section === 'invites')}
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:flex-row md:gap-6 md:p-6">
           <nav aria-label={t('admin.title')} className="scroll-thin -mx-1 flex shrink-0 gap-1 overflow-x-auto px-1 md:mx-0 md:w-44 md:flex-col md:px-0" data-testid="admin-nav">
             {items.map((i) => (
@@ -65,7 +66,8 @@ export function AdminLayout() {
                 to={i.to}
                 activeOptions={{ exact: 'exact' in i && i.exact }}
                 data-testid={`admin-nav-${i.id}`}
-                className="rounded-md px-3 py-2 text-sm whitespace-nowrap text-fg-muted hover:bg-bg-hover data-[status=active]:bg-accent-subtle data-[status=active]:font-medium data-[status=active]:text-fg"
+                // 窄屏上这一排横向滚动，滚动容器会裁掉画在外面的焦点环：画在里面
+                className="rounded-md px-3 py-2 text-sm whitespace-nowrap text-fg-muted hover:bg-bg-hover focus-visible:-outline-offset-2 active:bg-fg/15 data-[status=active]:bg-accent-subtle data-[status=active]:font-medium data-[status=active]:text-fg forced-colors:data-[status=active]:outline-1 forced-colors:data-[status=active]:-outline-offset-1"
               >
                 {t(`admin.nav.${i.id}`)}
               </Link>

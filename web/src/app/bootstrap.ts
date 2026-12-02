@@ -13,6 +13,7 @@ import { useHub } from '@/stores/hub'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import i18n from '@/i18n'
+import { setTitleCount } from '@/lib/pageTitle'
 import { createBackgroundWatcher, type BackgroundWatcher } from './backgroundIdle'
 import { watchForWipe } from './tabSync'
 
@@ -29,9 +30,9 @@ const background: BackgroundWatcher = createBackgroundWatcher({
   clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
 })
 
-/** 「待处理」里「现在」段的条数（`inboxNowCountFromStores`）→ 标签页标题前缀 + PWA 图标角标（支持的平台上）。 */
+/** 「待处理」里「现在」段的条数（`inboxNowCountFromStores`）→ 标签页标题前缀（页面名另由 `DocumentTitle` 写）+ PWA 图标角标（支持的平台上）。 */
 export function updateBadge(count: number): void {
-  document.title = count > 0 ? `(${count}) Anycon` : 'Anycon'
+  setTitleCount(count)
   const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> }
   // 角标 API 在很多环境里直接 reject（没装成 PWA 等），不影响功能
   if (count > 0) void nav.setAppBadge?.(count).catch((e: unknown) => console.debug('anycon: setAppBadge unavailable', e))

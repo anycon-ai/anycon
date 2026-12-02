@@ -1,12 +1,15 @@
 // 「待处理」页自己的键（spec/web.md § 9、§ 4.11）：J / K 上下移动、Enter 把焦点移进详情、⌘⇧A / ⌘⇧D 答复选中的权限请求。
-// 单字母键在输入框里、有对话框或菜单开着时都不生效。⌘⇧A / ⌘⇧D 的限制和会话页一样（`handleApproveShortcut`）：
+// 单字母键在输入框里、有对话框或菜单开着时都不生效，外观设置里关掉「单键快捷键」后 J / K 也不生效（Enter 不是字符键，照常）。
+// ⌘⇧A / ⌘⇧D 的限制和会话页一样（`handleApproveShortcut`）：
 // 只处理 `tool` 类请求、只选一次性选项、卡片不在可见区域时只滚过去、按住不放只算第一下；另外：有对话框或菜单开着不答复、
 // 节点不在线不答复（和禁用的按钮一致）、详情刚换到这条请求的头一小会儿（`ARM_DELAY_MS`）不答复。
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { answerFromShortcut } from '@/features/session/shortcutRespond'
 import { handleApproveShortcut, isRequestCardVisible, isTypingTarget, requestCardElement } from '@/features/session/shortcuts'
+import { scrollBehavior } from '@/lib/motion'
 import { useNodes } from '@/stores/nodes'
+import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { permissionBlock } from './block'
 import type { InboxItem } from './derive'
@@ -52,14 +55,14 @@ export function useInboxKeys({
           respond: (p) => void answerFromShortcut(nodeId, p, t, true),
           isVisible: isRequestCardVisible,
           reveal: (id) => {
-            requestCardElement(id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+            requestCardElement(id)?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
             toast.info(t('shortcut.reviewFirst'))
           },
         })
         return
       }
       if (mod || e.altKey || e.shiftKey || isTypingTarget(e.target) || overlayOpen()) return
-      if (key === 'j' || key === 'k') {
+      if ((key === 'j' || key === 'k') && usePrefs.getState().singleKeyShortcuts) {
         e.preventDefault()
         move(key === 'j' ? 1 : -1)
         return

@@ -14,12 +14,13 @@ function CommandOutput({ block }: { block: NoticeBlock }) {
   const text = block.message.replace(/\s+$/, '')
   return (
     <div className="text-sm" data-testid="notice-command-output" data-code={block.code} data-level={block.level}>
-      <button type="button" className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-fg-subtle hover:text-fg-muted disabled:hover:text-fg-subtle" aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!text}>
+      <button type="button" className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-fg-muted hover:text-fg disabled:hover:text-fg-muted" aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!text}>
         <span className="truncate">{t('notice.commandOutput')}</span>
         {text ? <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden /> : null}
       </button>
       {open && text ? (
-        <pre className="scroll-thin mt-1 max-h-96 overflow-auto rounded-lg border border-border bg-bg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="notice-output">
+        // 自己滚动的框要能用键盘滚（Safari 不会把焦点给滚动容器）：可聚焦、带名字
+        <pre tabIndex={0} role="region" aria-label={t('notice.commandOutput')} className="scroll-thin mt-1 max-h-96 overflow-auto rounded-lg border border-border bg-bg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="notice-output">
           {text}
         </pre>
       ) : null}

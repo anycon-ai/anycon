@@ -346,7 +346,7 @@ function ResolvedLine({ block, testState, danger, extra, below, children }: { bl
   const [open, setOpen] = useState(false)
   const hasDetail = testState === 'resolved' && !!block.detail.tool
   if (!hasDetail) {
-    const line = cn('py-0.5 text-sm [overflow-wrap:anywhere]', danger ? 'text-danger' : 'text-fg-subtle')
+    const line = cn('py-0.5 text-sm [overflow-wrap:anywhere]', danger ? 'text-danger' : 'text-fg-muted')
     if (!below) {
       return (
         <p className={line} data-testid="permission-card" data-state={testState} {...extra}>
@@ -363,7 +363,7 @@ function ResolvedLine({ block, testState, danger, extra, below, children }: { bl
   }
   return (
     <div className="text-sm" data-testid="permission-card" data-state={testState} {...extra}>
-      <button type="button" className={cn('flex max-w-full items-center gap-1.5 py-0.5 text-left', danger ? 'text-danger' : 'text-fg-subtle hover:text-fg-muted')} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className={cn('flex max-w-full items-center gap-1.5 py-0.5 text-left', danger ? 'text-danger' : 'text-fg-muted hover:text-fg')} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <span className="min-w-0 truncate">{children}</span>
         <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden />
       </button>
@@ -445,7 +445,10 @@ function ToolSummary({ block, unknownContent }: { block: PermissionBlock; unknow
               <DiffView diff={diff} />
             </Suspense>
           ) : null}
-          <pre className="scroll-thin max-h-60 overflow-auto p-2 font-mono text-xs">{JSON.stringify(tool.input, null, 2)}</pre>
+          {/* 自己滚动的框：可聚焦、带名字，键盘能滚；外框 overflow-hidden，焦点环画在里面 */}
+          <pre tabIndex={0} role="region" aria-label={t('tool.input')} className="scroll-thin max-h-60 overflow-auto p-2 font-mono text-xs focus-visible:-outline-offset-2">
+            {JSON.stringify(tool.input, null, 2)}
+          </pre>
         </div>
       ) : null}
     </div>

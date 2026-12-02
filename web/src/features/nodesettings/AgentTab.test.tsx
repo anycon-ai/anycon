@@ -73,7 +73,10 @@ describe('node settings: per-agent settings on the Agent tab', () => {
     const input = await within(card('mock')).findByTestId('limit-agents.mock.start_timeout')
     await user.clear(input)
     await user.type(input, '5s')
-    expect(within(card('mock')).getByRole('alert')).toHaveTextContent('between 10s and 1h')
+    expect(screen.getByTestId('agent-config-mock-save')).toBeDisabled()
+    // 本地检查的错误等离开输入框才显示
+    await user.tab()
+    expect(within(card('mock')).getByTestId('limit-error-agents.mock.start_timeout')).toHaveTextContent('between 10s and 1h')
     expect(screen.getByTestId('agent-config-mock-save')).toBeDisabled()
   })
 

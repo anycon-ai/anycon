@@ -54,19 +54,31 @@ export function compareTodos(a: ViewTodo, b: ViewTodo): number {
 /** 五个分组，加上没关闭的周期项（模板）：它们不是要处理的事，单独一组，不进「还没开始」。 */
 export type TodoGroups = Record<ListGroup, ViewTodo[]> & { repeat: ViewTodo[] }
 
+const slotOf = (t: ViewTodo): keyof TodoGroups => (t.repeat && !isClosed(t.state) ? 'repeat' : listGroupOf(t))
+const shown = (t: ViewTodo, f: TodoFilters): boolean => inList(t) && matches(t, f)
+
 /**
  * 等你决定（`activity = waiting`）、待验收（`activity = review`）、处理中（`activity = working`，或没有 `activity` 的 `working` 状态，
  * 加上别的客户端写的 `waiting` / `review` 状态）、还没开始（`open`）、已关闭（`done` / `dropped`）。不认识的 `activity` 当作没有。
+ *
+ * `pinned`：详情里打开着的那一项在打开它时的样子。只要那时它在列表里，就一直按那时的样子分组、排序、过滤，
+ * 显示的仍是它现在的内容（关闭了就划掉）：在详情里改状态、换处理人，或者别处改了它，它都不会从眼前挪走
+ * （spec/web.md § 4.12「打开着的项不挪位置」）。
  */
-export function groupTodos(items: readonly ViewTodo[], f: TodoFilters = NO_FILTERS): TodoGroups {
+export function groupTodos(items: readonly ViewTodo[], f: TodoFilters = NO_FILTERS, pinned?: ViewTodo): TodoGroups {
   const out: TodoGroups = { decide: [], review: [], working: [], open: [], closed: [], repeat: [] }
+  // 打开着的项按打开时的样子排序；其余按自己
+  let sortAs: { item: ViewTodo; as: ViewTodo } | undefined
   for (const t of items) {
-    if (!inList(t) || !matches(t, f)) continue
-    if (t.repeat && !isClosed(t.state)) out.repeat.push(t)
-    else out[listGroupOf(t)].push(t)
+    const at = pinned && t.node_id === pinned.node_id && t.id === pinned.id && shown(pinned, f) ? pinned : undefined
+    if (at) {
+      out[slotOf(at)].push(t)
+      sortAs = { item: t, as: at }
+    } else if (shown(t, f)) out[slotOf(t)].push(t)
   }
-  for (const g of LIST_GROUPS) out[g].sort(compareTodos)
-  out.repeat.sort(compareTemplates)
+  const as = (t: ViewTodo): ViewTodo => (t === sortAs?.item ? sortAs.as : t)
+  for (const g of LIST_GROUPS) out[g].sort((a, b) => compareTodos(as(a), as(b)))
+  out.repeat.sort((a, b) => compareTemplates(as(a), as(b)))
   return out
 }
 

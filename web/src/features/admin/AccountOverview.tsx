@@ -1,6 +1,6 @@
 // 账号详情的头部（spec/web.md § 4.10）：账号行的字段、停用信息、登录方式、浏览器会话的个数，以及停用 / 恢复、
 // 踢掉全部浏览器会话、删除。hub 不许对自己做的（停用、踢会话、删除）在自己的账号上禁用；有效管理员不能被停用，按钮也禁用。
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import type { TFunction } from 'i18next'
 import { Ban, LogOut, Pencil, Trash2, UserCheck } from 'lucide-react'
@@ -45,6 +45,9 @@ export function AccountOverview({ detail, meId }: { detail: ApiAdminAccountDetai
   // 有效管理员不能被停用（`409 target_is_admin`）：库里的先取消管理员，ANYCON_ADMIN_EMAILS 里的要改配置
   const suspendBlocked = self || a.is_admin
   const suspendHint = selfHint ?? (a.is_admin ? t('admin.errors.target_is_admin') : undefined)
+  // 为什么按钮是灰的：写在按钮下面（不只放在悬停提示里，键盘、触屏、读屏都看得到），禁用的按钮用 aria-describedby 指向它
+  const hintId = useId()
+  const describe = (hint: string | undefined): string | undefined => (hint ? hintId : undefined)
 
   const openDialog = (d: Dialogs): void => {
     setError(null)
@@ -107,7 +110,7 @@ export function AccountOverview({ detail, meId }: { detail: ApiAdminAccountDetai
         <dt className="text-fg-muted">{t('admin.account.browserSessions')}</dt>
         <dd className="flex flex-wrap items-center gap-2">
           <span data-testid="admin-account-sessions">{t('admin.account.sessionsCount', { count: detail.browser_sessions })}</span>
-          <Button size="sm" variant="outline" icon={<LogOut className="size-4" />} disabled={self || detail.browser_sessions === 0} title={selfHint} onClick={() => openDialog('sessions')} data-testid="admin-sessions-revoke">
+          <Button size="sm" variant="outline" icon={<LogOut className="size-4" />} disabled={self || detail.browser_sessions === 0} title={selfHint} aria-describedby={describe(selfHint)} onClick={() => openDialog('sessions')} data-testid="admin-sessions-revoke">
             {t('admin.account.signOutAll')}
           </Button>
         </dd>
@@ -130,23 +133,28 @@ export function AccountOverview({ detail, meId }: { detail: ApiAdminAccountDetai
       <div className="flex flex-wrap gap-2 border-t border-border pt-4">
         {suspended ? (
           <>
-            <Button size="sm" variant="primary" icon={<UserCheck className="size-4" />} disabled={self} title={selfHint} onClick={() => openDialog('unsuspend')} data-testid="admin-unsuspend">
+            <Button size="sm" variant="primary" icon={<UserCheck className="size-4" />} disabled={self} title={selfHint} aria-describedby={describe(selfHint)} onClick={() => openDialog('unsuspend')} data-testid="admin-unsuspend">
               {t('admin.account.unsuspend')}
             </Button>
-            <Button size="sm" variant="outline" icon={<Pencil className="size-4" />} disabled={self} title={selfHint} onClick={() => openDialog('note')} data-testid="admin-edit-note">
+            <Button size="sm" variant="outline" icon={<Pencil className="size-4" />} disabled={self} title={selfHint} aria-describedby={describe(selfHint)} onClick={() => openDialog('note')} data-testid="admin-edit-note">
               {t('admin.account.editNote')}
             </Button>
           </>
         ) : (
-          <Button size="sm" variant="outline-danger" icon={<Ban className="size-4" />} disabled={suspendBlocked} title={suspendHint} onClick={() => openDialog('suspend')} data-testid="admin-suspend">
+          <Button size="sm" variant="outline-danger" icon={<Ban className="size-4" />} disabled={suspendBlocked} title={suspendHint} aria-describedby={describe(suspendHint)} onClick={() => openDialog('suspend')} data-testid="admin-suspend">
             {t('admin.account.suspend')}
           </Button>
         )}
-        <Button size="sm" variant="outline-danger" icon={<Trash2 className="size-4" />} disabled={self} title={selfHint} onClick={() => openDialog('delete')} data-testid="admin-account-delete">
+        <Button size="sm" variant="outline-danger" icon={<Trash2 className="size-4" />} disabled={self} title={selfHint} aria-describedby={describe(selfHint)} onClick={() => openDialog('delete')} data-testid="admin-account-delete">
           {t('admin.accounts.delete')}
         </Button>
       </div>
-      {!suspended && a.is_admin && !self ? <p className="text-xs text-fg-subtle">{t('admin.errors.target_is_admin')}</p> : null}
+      {/* 自己的账号：这些按钮都不能用；管理员（没停用时）：「停用」不能用 */}
+      {selfHint || (!suspended && suspendHint) ? (
+        <p id={hintId} className="text-xs text-fg-muted" data-testid="admin-account-disabled-hint">
+          {selfHint ?? suspendHint}
+        </p>
+      ) : null}
 
       <ConfirmDialog
         open={open === 'suspend' || open === 'note'}

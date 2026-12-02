@@ -177,7 +177,7 @@ function resolveSelection(agent: AgentInfo, cs: Candidate[]): Selection {
     null
 
   const options = agentDefaultOptions(agent)
-  for (const c of [...cs].reverse()) {
+  for (const c of cs.toReversed()) {
     for (const o of agent.options ?? []) {
       const v = c.options?.[o.id]
       if (v !== undefined && validOption(o, v)) options[o.id] = v

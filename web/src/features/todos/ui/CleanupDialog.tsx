@@ -9,7 +9,6 @@ import { useNodes } from '@/stores/nodes'
 import { cleanHintText } from '@/lib/hint'
 import { useGit, useGitEntry } from '@/stores/git'
 import { useSessions, type SessionItem } from '@/stores/sessions'
-import { toast, useUi } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { CheckboxField, RadioChoices } from '@/ui/Choice'
 import { Dialog } from '@/ui/Overlay'
@@ -26,6 +25,17 @@ const DEFAULT_ROW: RowChoice = { kind: SAFE_CLEANUP.kind, deleteBranch: false, f
 const toChoice = (c: RowChoice): CleanupChoice => (c.kind === 'remove' ? { kind: 'remove', deleteBranch: c.deleteBranch, force: c.force } : { kind: c.kind })
 
 /**
+ * 一个 worktree 没清理成的说明。失败时对话框留着让用户改选，说明写在框里而不是弹提示条：
+ * 模态对话框开着时页面其余部分对读屏是隐藏的，提示条读不到，点它又算点在框外、会关掉对话框。
+ */
+interface FailureNote {
+  key: string
+  text: string
+  /** 会话在跑、归档被拒时：打开那个会话 */
+  open?: string
+}
+
+/**
  * 「不要了」之后：这一项派出的每个会话的 worktree（和分支）怎么处理（spec/web.md § 4.12）。**会话和它的记录都留着**，这里只处理 worktree 和分支。
  * 每个 worktree 单独选：缺省是「自动」（没有任何东西会丢才删，有未提交的改动就留着）；「删除」要等读到 git 状态之后才能选，
  * 有未提交的改动必须明确勾「丢弃这 N 个文件的改动」才能删；同时删分支另有一个勾选，写明分支上会丢几个提交。
@@ -34,6 +44,8 @@ export function CleanupDialog({ open, onOpenChange, nodeId, sessionIds }: { open
   const { t } = useTranslation()
   const [choices, setChoices] = useState<Record<string, RowChoice>>({})
   const [busy, setBusy] = useState(false)
+  const [info, setInfo] = useState<string | null>(null)
+  const [errors, setErrors] = useState<FailureNote[]>([])
   // 对话框开着期间只看打开时那几个会话：清掉了的（worktree 不在了）那一行自己消失，别的会话进来不改这里的选择
   const [ids] = useState(() => [...sessionIds])
   const list = useSessions((s) => s.list)
@@ -41,6 +53,8 @@ export function CleanupDialog({ open, onOpenChange, nodeId, sessionIds }: { open
   useEffect(() => {
     if (!open) return
     setChoices({})
+    setInfo(null)
+    setErrors([])
     // 只信打开之后读到的 git 状态：先丢掉会话页留下的旧状态（也让还在途的旧请求作废），再读
     for (const id of ids) {
       dropGit(id)
@@ -59,6 +73,8 @@ export function CleanupDialog({ open, onOpenChange, nodeId, sessionIds }: { open
   }
   const confirm = async (): Promise<void> => {
     setBusy(true)
+    setInfo(null)
+    setErrors([])
     let failed = 0
     let nothing = 0
     try {
@@ -78,7 +94,7 @@ export function CleanupDialog({ open, onOpenChange, nodeId, sessionIds }: { open
       setBusy(false)
     }
     // 会话本来就归档了、选的又是「自动」/「留着」：什么都没删，照实说，对话框留着让用户改选「删除」
-    if (nothing > 0 && failed === 0) toast.info(t('todos.reviewPage.cleanupNothing', { count: nothing }))
+    if (nothing > 0 && failed === 0) setInfo(t('todos.reviewPage.cleanupNothing', { count: nothing }))
     else if (failed === 0) onOpenChange(false)
   }
   const reportFailure = (e: unknown, s: SessionItem): void => {
@@ -87,10 +103,11 @@ export function CleanupDialog({ open, onOpenChange, nodeId, sessionIds }: { open
     // 会话在等审批或还在跑，归档被拒绝（busy）：说清是它的原因，给一个打开它的入口
     if (step === 'archive' && cause instanceof RpcCallError && cause.kind === 'rpc' && cause.code === 'busy' && (isSessionActive(s) || s.pending_permissions > 0)) {
       const node = shortNodeId(nodeId, useNodes.getState().order)
-      useUi.getState().push('error', t('todos.reviewPage.cleanupBusy', { branch: cleanHintText(s.worktree?.branch), status: t(`status.session.${s.status}`) }), { label: t('inbox.openSession'), run: () => navigateTo(`/n/${node}/s/${s.id}`) }, 12_000)
+      const text = t('todos.reviewPage.cleanupBusy', { branch: cleanHintText(s.worktree?.branch), status: t(`status.session.${s.status}`) })
+      setErrors((list) => [...list, { key: s.id, text, open: `/n/${node}/s/${s.id}` }])
       return
     }
-    toast.error(step === 'archive' ? describeArchiveError(cause, t) : describeGitError(cause, t))
+    setErrors((list) => [...list, { key: s.id, text: step === 'archive' ? describeArchiveError(cause, t) : describeGitError(cause, t) }])
   }
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)} title={t('todos.reviewPage.cleanupTitle')} description={t('todos.reviewPage.cleanupBody')} closeLabel={t('common.close')} testId="review-cleanup-dialog" size="lg">
@@ -101,6 +118,31 @@ export function CleanupDialog({ open, onOpenChange, nodeId, sessionIds }: { open
             <CleanupRow key={s.id} session={s} value={choices[s.id] ?? DEFAULT_ROW} onChange={(p) => set(s.id, p)} />
           ))}
         </ul>
+        {/* 播报区常驻：内容出现时才会被读 */}
+        <div role="status" data-testid="review-cleanup-info">
+          {info ? <p className="rounded-md border border-border bg-bg-subtle px-3 py-2 text-sm text-fg">{info}</p> : null}
+        </div>
+        <div role="alert" className="space-y-2" data-testid="review-cleanup-errors">
+          {errors.map((n) => (
+            <div key={n.key} className="rounded-md border border-danger/50 bg-danger-subtle px-3 py-2 text-sm text-danger" data-testid="review-cleanup-error">
+              <p>{n.text}</p>
+              {n.open ? (
+                <button
+                  type="button"
+                  className="mt-1 font-medium underline underline-offset-2 hover:no-underline"
+                  onClick={() => {
+                    if (!n.open) return
+                    onOpenChange(false)
+                    navigateTo(n.open)
+                  }}
+                  data-testid="review-cleanup-open-session"
+                >
+                  {t('inbox.openSession')}
+                </button>
+              ) : null}
+            </div>
+          ))}
+        </div>
         <div className="flex justify-end gap-2">
           <Button onClick={() => onOpenChange(false)} disabled={busy} data-testid="review-cleanup-keep">
             {t('todos.reviewPage.cleanupKeep')}

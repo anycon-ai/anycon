@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { FileDiff, Flag, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
+import { CloudOff, FileDiff, Flag, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { Project } from '@/protocol'
 import { SettingsControls } from '@/components/SettingsControls'
 import { Composer } from '@/components/Composer'
 import { PageHeader } from '@/components/PageHeader'
-import { SessionStatusChip } from '@/components/SessionListItem'
+import { SessionStatusIcon, sessionTone } from '@/components/StatusDot'
 import { attachmentSupport } from '@/features/attachments/support'
 import { sessionWorkDir } from '@/features/files/paths'
 import { discardRefs, restoreAttachments } from '@/features/attachments/composerUploads'
@@ -48,6 +48,7 @@ import { ToolFilesContext, type ToolFiles } from '@/features/session/ui/toolFile
 import { describeError, describeMarkError } from '@/lib/errors'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
 import { useMediaQuery } from '@/lib/useMediaQuery'
+import { usePageTitle } from '@/lib/pageTitle'
 import { pendingMessages, useDrafts } from '@/stores/drafts'
 import { useGitEntry } from '@/stores/git'
 import { usePrefs } from '@/stores/prefs'
@@ -80,9 +81,10 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const { nodeId, entry } = useCurrentNode()
   const nodeParam = useNodeParam(nodeId)
   const { summary, open } = useSessionData(sessionId)
-  const xl = useMediaQuery('(min-width: 1200px)', true)
+  // 断点用 rem，和 Tailwind 的 `xl`（75rem）、`sm`（40rem）一致：浏览器默认字号不是 16px 时两边也不会错开
+  const xl = useMediaQuery('(min-width: 75rem)', true)
   // 手机（< sm）：顶栏只留标题、会话状态点和「⋯」，视图切换、完成后提醒、信息面板都收进「⋯」
-  const phone = !useMediaQuery('(min-width: 640px)', true)
+  const phone = !useMediaQuery('(min-width: 40rem)', true)
   const panelOpen = usePrefs((s) => s.infoPanelOpen)
   const setPrefs = usePrefs((s) => s.set)
   const rightDrawer = useUi((s) => s.rightDrawerOpen)
@@ -165,6 +167,8 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   }, [wantedSeq, nodeId, nodeParam, sessionId, phase, catchingUp, navigate, t])
 
   const view = open?.view
+  // 标签页标题用会话标题（还没有标题时不覆盖）
+  usePageTitle(view?.title || summary?.title)
   const status = (open?.watching ? view?.status ?? summary?.status : summary?.status ?? view?.status) ?? 'idle'
   const running = isRunning(status)
   // 主 turn 结束后 agent 进程里还在跑的后台任务（后台 subagent、后台命令）。旧 daemon 不发这个字段，按 0 处理
@@ -458,12 +462,15 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
               </Chip>
             ) : null}
             {offline ? (
-              <Chip tone="neutral" testId="session-status" dotOnMobile title={t('status.session.offline')} className="shrink-0">
+              <Chip tone="neutral" testId="session-status" dotOnMobile title={t('status.session.offline')} icon={<CloudOff className="size-3 shrink-0" strokeWidth={2.5} aria-hidden />} className="shrink-0">
                 <span data-status="offline">{t('status.session.offline')}</span>
               </Chip>
             ) : (
+              // 状态各有各的形状（手机上 chip 只剩这个图标），不只靠颜色区分
               <span className="shrink-0" data-testid="session-status" data-status={status}>
-                <SessionStatusChip status={status} dotOnMobile />
+                <Chip tone={sessionTone(status)} title={t(`status.session.${status}`)} icon={<SessionStatusIcon status={status} />} dotOnMobile>
+                  {t(`status.session.${status}`)}
+                </Chip>
               </span>
             )}
           </>
@@ -518,10 +525,12 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           ) : showPreview ? (
             <PreviewView key={sessionId} nodeId={nodeId} sessionId={sessionId} template={previewTemplateOk} offline={offline} />
           ) : loading ? (
-            <div className="flex-1 space-y-4 p-6" aria-busy="true">
+            <div className="flex-1 space-y-4 p-6">
               <Skeleton className="ml-auto h-10 w-2/5" />
               <Skeleton className="h-24 w-4/5" />
-              <Spinner className="mx-auto" />
+              <div className="flex justify-center">
+                <Spinner label={t('session.loading')} />
+              </div>
             </div>
           ) : (
             <MessageList

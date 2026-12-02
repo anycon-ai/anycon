@@ -123,7 +123,7 @@ export const useNodes = create<NodesState>()((set, get) => {
     order: [],
     loaded: false,
     hydrate: (records) => {
-      const sorted = [...records].sort((a, b) => a.paired_at - b.paired_at)
+      const sorted = records.toSorted((a, b) => a.paired_at - b.paired_at)
       set({ byId: Object.fromEntries(sorted.map((r) => [r.node_id, entryFromRecord(r)])), order: sorted.map((r) => r.node_id), loaded: true })
     },
     add: (rec) =>

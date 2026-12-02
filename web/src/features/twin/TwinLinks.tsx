@@ -57,7 +57,7 @@ export function TwinLinks({ node }: { node: NodeEntry }) {
           {t('twinLinks.add')}
         </Button>
       </div>
-      <p className="text-sm text-fg-subtle">{t('twinLinks.hint')}</p>
+      <p className="text-sm text-fg-muted">{t('twinLinks.hint')}</p>
       {failed ? (
         <div role="alert" className="text-sm text-danger">
           {t('twinLinks.loadFailed')}{' '}
@@ -66,7 +66,7 @@ export function TwinLinks({ node }: { node: NodeEntry }) {
           </Button>
         </div>
       ) : null}
-      {links && !links.length ? <p className="text-sm text-fg-subtle">{t('twinLinks.none')}</p> : null}
+      {links && !links.length ? <p className="text-sm text-fg-muted">{t('twinLinks.none')}</p> : null}
       <ul className="space-y-2">
         {(links ?? []).map((link) => (
           <LinkRow key={link.node_id} link={link} online={online} onRemove={() => setRemoving(link)} />
@@ -109,7 +109,7 @@ function LinkRow({ link, online, onRemove }: { link: TwinLink; online: boolean; 
         <p className="flex flex-wrap items-center gap-2 font-medium">
           <span>{link.name}</span>
           {link.group ? <Chip>{link.group}</Chip> : null}
-          <span className="inline-flex items-center gap-1 text-sm font-normal text-fg-subtle" data-testid="twin-link-online">
+          <span className="inline-flex items-center gap-1 text-sm font-normal text-fg-muted" data-testid="twin-link-online">
             <Dot tone={link.online ? 'success' : 'neutral'} />
             {link.online ? t('twinLinks.online') : t('twinLinks.offline')}
           </span>
@@ -123,14 +123,14 @@ function LinkRow({ link, online, onRemove }: { link: TwinLink; online: boolean; 
           <p className="text-sm" data-testid="twin-link-projects">
             {open.length ? t('twinLinks.projects', { projects: open.join(', ') }) : t('twinLinks.noProjects')}
           </p>
-          <p className="text-sm text-fg-subtle" data-testid="twin-link-remaining">
+          <p className="text-sm text-fg-muted" data-testid="twin-link-remaining">
             {t('twinLinks.remaining', { sessions: status.remaining_sessions, dispatches: status.remaining_dispatches })}
           </p>
           {status.paused ? <p className="text-sm">{t('twinLinks.paused')}</p> : null}
           {!status.accept_links ? <p className="text-sm">{t('twinLinks.acceptOff')}</p> : null}
         </>
       ) : (
-        <p className="text-sm text-fg-subtle">{t('twinLinks.noStatus')}</p>
+        <p className="text-sm text-fg-muted">{t('twinLinks.noStatus')}</p>
       )}
     </li>
   )
@@ -230,12 +230,12 @@ function AddDialog({ node, links, onClose, onAdded }: { node: NodeEntry; links: 
         {confirmGroup && target ? (
           <div className="space-y-2" data-testid="twin-link-group-confirm">
             <p className="text-sm">{t('twinLinks.groupDiffers', { a: node.name, groupA: node.info?.group || t('twinLinks.noGroup'), b: target.name, groupB: target.info?.group || t('twinLinks.noGroup') })}</p>
-            <p className="text-sm text-fg-subtle">{t('twinLinks.groupWhy')}</p>
+            <p className="text-sm text-fg-muted">{t('twinLinks.groupWhy')}</p>
           </div>
         ) : (
           <fieldset className="space-y-2" disabled={busy}>
             <legend className="text-sm">{t('twinLinks.pick')}</legend>
-            {!candidates.length ? <p className="text-sm text-fg-subtle">{t('twinLinks.noCandidates')}</p> : null}
+            {!candidates.length ? <p className="text-sm text-fg-muted">{t('twinLinks.noCandidates')}</p> : null}
             {candidates.map((id) => {
               const entry = byId[id]!
               const block = candidateBlock(entry.info, entry.conn === 'ready', links.some((l) => l.node_id === id))
@@ -244,15 +244,15 @@ function AddDialog({ node, links, onClose, onAdded }: { node: NodeEntry; links: 
                   <input type="radio" name="twin-link-node" className="mt-1" disabled={!!block} checked={picked === id} onChange={() => setPicked(id)} />
                   <span>
                     {entry.name}
-                    {entry.info?.group ? <span className="ml-2 text-xs text-fg-subtle">{entry.info.group}</span> : null}
-                    {block ? <span className="block text-xs text-fg-subtle">{t(`twinLinks.blocked.${block}`)}</span> : null}
+                    {entry.info?.group ? <span className="ml-2 text-xs text-fg-muted">{entry.info.group}</span> : null}
+                    {block ? <span className="block text-xs text-fg-muted">{t(`twinLinks.blocked.${block}`)}</span> : null}
                   </span>
                 </label>
               )
             })}
           </fieldset>
         )}
-        {busy ? <p className="text-sm text-fg-subtle" role="status">{t('twinLinks.connecting')}</p> : null}
+        {busy ? <p className="text-sm text-fg-muted" role="status">{t('twinLinks.connecting')}</p> : null}
         {error ? (
           <p role="alert" className="text-sm text-danger" data-testid="twin-link-error">
             {error}

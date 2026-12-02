@@ -82,7 +82,8 @@ describe('NodeGuard', () => {
     h.devices.fetchStatus = 'fetching'
     render(<NodeGuard />)
     expect(screen.queryByTestId('not-found')).toBeNull()
-    expect(document.querySelector('[aria-busy="true"]')).not.toBeNull()
+    // 只有转圈：读屏能读到在等什么
+    expect(screen.getByRole('status')).toHaveTextContent('Looking up this node…')
   })
 
   it('a paired node the account no longer has (removed on another device) gets a page offering to forget it', async () => {

@@ -81,7 +81,8 @@ function MessageImage({ nodeId, att }: { nodeId?: string; att: AttachmentRef }) 
       style={{ width: box.w, aspectRatio: `${box.w} / ${box.h}` }}
     >
       {img.status === 'ready' && img.url ? (
-        <button type="button" onClick={() => setOpen(true)} aria-label={t('attachment.open', { name: att.name })} className="block size-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+        // 外框 overflow-hidden：焦点框往里画，不然被裁掉
+        <button type="button" onClick={() => setOpen(true)} aria-label={t('attachment.open', { name: att.name })} className="block size-full focus-visible:-outline-offset-2">
           <img src={img.url} alt={att.name} loading="lazy" width={att.width ?? undefined} height={att.height ?? undefined} className="size-full object-contain" draggable={false} />
         </button>
       ) : img.status === 'error' ? (

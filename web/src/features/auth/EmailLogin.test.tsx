@@ -47,17 +47,37 @@ describe('EmailLogin — step 1', () => {
     expect(screen.getByText(/Link your email in Account settings first|邮箱要先在账号设置里绑定/)).toBeInTheDocument()
   })
 
-  it('does not send anything until the address looks like an email', async () => {
+  it('the email box is a sign-in identifier for password managers', () => {
+    installFakeApi({})
+    render(<EmailLogin onSignedIn={signedIn} />)
+    const input = screen.getByTestId('login-email-input')
+    expect(input).toHaveAttribute('type', 'email')
+    expect(input).toHaveAttribute('autocomplete', 'username')
+    expect(input).toBeRequired()
+  })
+
+  it('does not send an address that does not look like an email: the button stays usable, says why and puts the focus back in the box', async () => {
     const api = installFakeApi({ 'POST /auth/email/send': () => undefined })
     const user = userEvent.setup()
     render(<EmailLogin onSignedIn={signedIn} />)
     const send = screen.getByTestId('login-email-send')
-    expect(send).toBeDisabled()
-    await user.type(screen.getByTestId('login-email-input'), 'not-an-email')
-    expect(send).toBeDisabled()
-    await user.type(screen.getByTestId('login-email-input'), '@x.io')
+    const input = screen.getByTestId('login-email-input')
     expect(send).toBeEnabled()
+    await user.type(input, 'me@company')
+    await user.click(send)
+    const error = screen.getByText(/Enter a valid email address|请输入有效的邮箱地址/)
+    expect(error).toHaveAttribute('role', 'alert')
+    expect(input).toHaveFocus()
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input.getAttribute('aria-describedby')).toBe(error.id)
     expect(api.calls).toHaveLength(0)
+    // 改了就收起，下一次提交再检查
+    await user.type(input, '.io')
+    expect(screen.queryByText(/Enter a valid email address|请输入有效的邮箱地址/)).toBeNull()
+    expect(input.getAttribute('aria-describedby')).toMatch(/-hint$/)
+    await user.click(send)
+    await screen.findByTestId('login-code-input')
+    expect(api.callsTo('POST /auth/email/send')[0]!.body).toEqual({ email: 'me@company.io' })
   })
 
   it('a rate limit (429) stays on step 1 and says how long to wait', async () => {
@@ -138,6 +158,37 @@ describe('EmailLogin — step 2', () => {
     // 可以再试
     await user.type(screen.getByTestId('login-code-input'), '111111')
     await waitFor(() => expect(screen.getByTestId('login-code-input')).toHaveValue(''))
+  })
+
+  it('while the code is checked the box is read-only, not disabled, so a wrong code can be retyped straight away', async () => {
+    let wrongCode: () => void = () => {}
+    installFakeApi({ 'POST /auth/email/send': () => undefined, 'POST /auth/email/verify': () => new Promise((r) => (wrongCode = () => r({ status: 401, body: errorBody('invalid_code') }))) })
+    const user = userEvent.setup()
+    render(<EmailLogin onSignedIn={signedIn} />)
+    await sendCodeTo(user)
+    const input = screen.getByTestId('login-code-input')
+    await user.type(input, '000000')
+    await waitFor(() => expect(input).toHaveAttribute('readonly'))
+    expect(input).toBeEnabled()
+    expect(input).toHaveFocus()
+    wrongCode()
+    expect(await screen.findByText(/That code is wrong or has expired|验证码不对或已过期/)).toHaveAttribute('role', 'alert')
+    expect(input).not.toHaveAttribute('readonly')
+    expect(input).toHaveFocus()
+    await user.keyboard('1')
+    expect(input).toHaveValue('1')
+  })
+
+  it('pressing the button with a short code says so and does not ask the hub', async () => {
+    const api = installFakeApi({ 'POST /auth/email/send': () => undefined })
+    const user = userEvent.setup()
+    render(<EmailLogin onSignedIn={signedIn} />)
+    await sendCodeTo(user)
+    await user.type(screen.getByTestId('login-code-input'), '123')
+    await user.click(screen.getByTestId('login-code-submit'))
+    expect(screen.getByText(/Enter all 6 digits|请输入完整的 6 位验证码/)).toBeInTheDocument()
+    expect(screen.getByTestId('login-code-input')).toHaveFocus()
+    expect(api.callsTo('POST /auth/email/verify')).toHaveLength(0)
   })
 
   it('can go back and use a different email', async () => {

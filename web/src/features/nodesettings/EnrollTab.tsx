@@ -6,6 +6,7 @@ import { EnrollRequestCard } from '@/features/approve/EnrollRequestCard'
 import { refreshEnrolls } from '@/features/approve/actions'
 import { describeError } from '@/lib/errors'
 import { formatCountdown } from '@/lib/expiry'
+import { focusAfterFailure } from '@/lib/focus'
 import { formatRelative } from '@/lib/format'
 import { cleanHintText } from '@/lib/hint'
 import { MIN_PASSWORD_CHARS, passwordLongEnough } from '@/lib/password'
@@ -250,22 +251,32 @@ export function SetPasswordDialog({ open, onOpenChange, replacing, busy, onSubmi
   const { t } = useTranslation()
   const [first, setFirst] = useState('')
   const [second, setSecond] = useState('')
-  const [touched, setTouched] = useState(false)
+  /** 上一次提交时没过的检查：提交时才算，改了任一个框就清掉（不在输入途中报错）。 */
+  const [problem, setProblem] = useState<'short' | 'mismatch' | null>(null)
+  const firstInput = useRef<HTMLInputElement>(null)
+  const secondInput = useRef<HTMLInputElement>(null)
   const reset = (): void => {
     setFirst('')
     setSecond('')
-    setTouched(false)
+    setProblem(null)
   }
   const close = (): void => {
     reset()
     onOpenChange(false)
   }
-  const tooShort = !passwordLongEnough(first)
-  const mismatch = first !== second
   const submit = (e: FormEvent): void => {
     e.preventDefault()
-    setTouched(true)
-    if (tooShort || mismatch) return
+    // 没过的那个框拿到焦点，读屏连同下面的错误一起读
+    if (!passwordLongEnough(first)) {
+      setProblem('short')
+      focusAfterFailure(firstInput.current)
+      return
+    }
+    if (first !== second) {
+      setProblem('mismatch')
+      focusAfterFailure(secondInput.current)
+      return
+    }
     const password = first
     reset() // 口令用完就丢
     void onSubmit(password)
@@ -282,12 +293,38 @@ export function SetPasswordDialog({ open, onOpenChange, replacing, busy, onSubmi
       closeLabel={t('common.close')}
       testId="enroll-password-dialog"
     >
-      <form className="space-y-3" onSubmit={submit}>
-        <Field label={t('enrollTab.newPassword')} htmlFor="enroll-pw-1" hint={t('enrollTab.passwordRule', { count: MIN_PASSWORD_CHARS })} error={touched && tooShort ? t('enrollTab.tooShort', { count: MIN_PASSWORD_CHARS }) : undefined}>
-          <Input id="enroll-pw-1" data-testid="enroll-pw-1" type="password" autoComplete="new-password" value={first} onChange={(e) => setFirst(e.target.value)} />
+      <form className="space-y-3" onSubmit={submit} noValidate>
+        <Field label={t('enrollTab.newPassword')} htmlFor="enroll-pw-1" hint={t('enrollTab.passwordRule', { count: MIN_PASSWORD_CHARS })} error={problem === 'short' ? t('enrollTab.tooShort', { count: MIN_PASSWORD_CHARS }) : undefined} announce>
+          <Input
+            ref={firstInput}
+            id="enroll-pw-1"
+            data-testid="enroll-pw-1"
+            type="password"
+            autoComplete="new-password"
+            required
+            aria-invalid={problem === 'short' ? true : undefined}
+            value={first}
+            onChange={(e) => {
+              setFirst(e.target.value)
+              setProblem(null)
+            }}
+          />
         </Field>
-        <Field label={t('enrollTab.repeatPassword')} htmlFor="enroll-pw-2" error={touched && !tooShort && mismatch ? t('enrollTab.mismatch') : undefined}>
-          <Input id="enroll-pw-2" data-testid="enroll-pw-2" type="password" autoComplete="new-password" value={second} onChange={(e) => setSecond(e.target.value)} />
+        <Field label={t('enrollTab.repeatPassword')} htmlFor="enroll-pw-2" error={problem === 'mismatch' ? t('enrollTab.mismatch') : undefined} announce>
+          <Input
+            ref={secondInput}
+            id="enroll-pw-2"
+            data-testid="enroll-pw-2"
+            type="password"
+            autoComplete="new-password"
+            required
+            aria-invalid={problem === 'mismatch' ? true : undefined}
+            value={second}
+            onChange={(e) => {
+              setSecond(e.target.value)
+              setProblem(null)
+            }}
+          />
         </Field>
         <div className="flex justify-end gap-2 pt-1">
           <Button variant="outline" onClick={close}>

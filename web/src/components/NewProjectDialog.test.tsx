@@ -273,6 +273,25 @@ describe('NewProjectDialog: existing folder', () => {
     expect(screen.getByTestId('project-clone-url')).toBeInTheDocument()
     expect(screen.getByTestId('project-new-submit')).toHaveTextContent('Clone')
   })
+
+  it('clone progress: a labelled progress bar, with the current step as text outside it (a progress bar’s children are not read)', async () => {
+    rpc.handlers['workspace.clone'] = () => ({ job_id: 'job1' })
+    const user = userEvent.setup()
+    mount('clone')
+    await user.type(screen.getByTestId('project-clone-url'), 'https://example.com/org/repo.git')
+    await user.click(screen.getByTestId('project-new-submit'))
+    await waitFor(() => expect(rpc.calls.some((c) => c.method === 'workspace.clone')).toBe(true))
+    act(() => useNodes.getState().jobProgress(NODE, { id: 'job1', stage: 'receiving', percent: 42, log: 'Receiving objects: 42%' }))
+    const bar = await screen.findByRole('progressbar', { name: /cloning/i })
+    expect(bar).toHaveAttribute('aria-valuenow', '42')
+    expect(bar).toHaveAccessibleDescription('Receiving objects: 42%')
+    expect(bar).not.toHaveTextContent(/./)
+    expect(screen.getByTestId('clone-progress-text')).toHaveTextContent('Receiving objects: 42%')
+    // 不知道百分比：不确定进度
+    act(() => useNodes.getState().jobProgress(NODE, { id: 'job1', stage: 'resolving', percent: null, log: null }))
+    expect(screen.getByRole('progressbar', { name: /cloning/i })).not.toHaveAttribute('aria-valuenow')
+    expect(screen.getByTestId('clone-progress-text')).toHaveTextContent('resolving')
+  })
 })
 
 describe('NewProjectDialog: opened from anywhere (sidebar, palette, new-session page)', () => {

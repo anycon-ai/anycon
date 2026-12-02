@@ -47,8 +47,9 @@ export class ImageError extends Error {
   constructor(
     public readonly code: ImageErrorCode,
     message?: string,
+    options?: ErrorOptions,
   ) {
-    super(message ?? code)
+    super(message ?? code, options)
     this.name = 'ImageError'
   }
 }
@@ -238,7 +239,7 @@ export async function normalizeImage(file: File, opts: NormalizeOptions): Promis
   try {
     image = await codec.decode(file)
   } catch (e) {
-    throw new ImageError('undecodable', e instanceof Error ? e.message : undefined)
+    throw new ImageError('undecodable', e instanceof Error ? e.message : undefined, { cause: e })
   }
   try {
     const { width, height } = image

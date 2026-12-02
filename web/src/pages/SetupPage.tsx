@@ -40,8 +40,8 @@ export function SetupPage({ code: legacyCode }: { code?: string }) {
     <CenterLayout wide>
       <ol className="mb-5 flex items-center justify-center gap-2 text-xs" aria-label={t('setup.steps')}>
         {[1, 2, 3].map((n) => (
-          <li key={n} className={cn('flex items-center gap-2', n === step ? 'font-semibold text-fg' : 'text-fg-subtle')}>
-            <span className={cn('grid size-5 place-items-center rounded-full border text-[0.6875rem]', n < step ? 'border-success bg-success text-white' : n === step ? 'border-accent text-accent-text' : 'border-border-strong')}>
+          <li key={n} className={cn('flex items-center gap-2', n === step ? 'font-semibold text-fg' : 'text-fg-muted')}>
+            <span className={cn('grid size-5 place-items-center rounded-full border text-[0.6875rem]', n < step ? 'border-success bg-success text-success-fg' : n === step ? 'border-accent text-accent-text' : 'border-border-strong')}>
               {n < step ? <Check className="size-3" /> : n}
             </span>
             {t(`setup.step${n}`)}

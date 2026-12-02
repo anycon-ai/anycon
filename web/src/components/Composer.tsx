@@ -6,6 +6,8 @@ import { addFiles, clearItems, hydrateFromDraft, removeItem, retryItem, type Att
 import { describeAttachNotice } from '@/features/attachments/errors'
 import { acceptsAttachment } from '@/features/attachments/support'
 import { ComposerAttachments } from '@/features/attachments/ui/ComposerAttachments'
+import { supportsFieldSizing } from '@/lib/fieldSizing'
+import { isImeKey } from '@/lib/ime'
 import { useIsTouch, useIsWide } from '@/lib/useMediaQuery'
 import { useDrafts, type AttachmentItem } from '@/stores/drafts'
 import { usePrefs } from '@/stores/prefs'
@@ -74,7 +76,6 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
   const wide = useIsWide()
   const touch = useIsTouch()
   const [sheet, setSheet] = useState(false)
-  const composing = useRef(false)
   const stopRef = useRef<HTMLButtonElement>(null)
   const [stopArmed, setStopArmed] = useState(false)
   const items = useDrafts((s) => s.items[draftKey])
@@ -100,10 +101,10 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     if (autoFocus || focusToken) ref.current?.focus()
   }, [autoFocus, focusToken])
 
-  // 自动增高
+  // 自动增高：支持 `field-sizing: content` 的浏览器由 CSS 处理（见 textarea 的 class），这里是不支持时的做法
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el) return
+    if (!el || supportsFieldSizing()) return
     el.style.height = 'auto'
     const line = parseFloat(getComputedStyle(el).lineHeight) || 22
     const max = line * MAX_ROWS + 16
@@ -194,9 +195,10 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-    // 按住不放（`e.repeat`）只算第一下：长按 Esc 不能「先装填再确认停止」，长按 Enter 不能连发
-    if (e.key === 'Escape') return e.repeat ? undefined : onEscape()
-    if (e.key !== 'Enter' || composing.current || e.nativeEvent.isComposing) return
+    // 按住不放（`e.repeat`）只算第一下：长按 Esc 不能「先装填再确认停止」，长按 Enter 不能连发。
+    // 输入法选词时的 Esc（取消组合）和 Enter（确认候选）属于输入法：连按两下 Esc 取消选词不能把 agent 停掉
+    if (e.key === 'Escape') return e.repeat || isImeKey(e) ? undefined : onEscape()
+    if (e.key !== 'Enter' || isImeKey(e)) return
     const mod = e.metaKey || e.ctrlKey
     if (enterSends ? !e.shiftKey : mod) {
       e.preventDefault()
@@ -252,7 +254,8 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
             {context}
           </div>
         ) : null}
-        <div className="relative rounded-2xl border border-border-strong bg-bg shadow-sm transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20" data-testid="composer-box">
+        {/* 聚焦时边框 + 1px 外环合成 2px 的实色强调色描边（对底色 ≥ 3:1） */}
+        <div className="relative rounded-2xl border border-border-strong bg-bg shadow-sm transition-colors focus-within:border-accent focus-within:ring-1 focus-within:ring-accent" data-testid="composer-box">
           {attach && list.length > 0 ? <ComposerAttachments nodeId={attach.nodeId} items={list} unsupported={unsupported} onRemove={(id) => removeItem(draftKey, attach.nodeId, id)} onRetry={(id) => retryItem(draftKey, id)} /> : null}
           <div className="flex items-end gap-1 p-2">
             {!wide && options ? (
@@ -300,15 +303,23 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
               onChange={(e) => setText(draftKey, e.target.value)}
               onKeyDown={onKeyDown}
               onPaste={onPaste}
-              onCompositionStart={() => (composing.current = true)}
-              onCompositionEnd={() => (composing.current = false)}
               placeholder={placeholder ?? t('composer.placeholder')}
               aria-label={t('composer.label')}
               enterKeyHint={enterSends ? 'send' : 'enter'}
-              className="max-h-[60dvh] min-h-9 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[0.9375rem] leading-6 placeholder:text-fg-subtle focus:outline-none"
+              className={cn(
+                'max-h-[60dvh] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[0.9375rem] leading-6 placeholder:text-fg-subtle',
+                // 焦点环画在整个框上（框的 focus-within）；强制颜色模式下没有 box-shadow，由 outline-hidden 留下的透明描边被系统画出来
+                'focus:outline-hidden',
+                // iOS Safari 聚焦字号小于 16px 的输入框会放大页面且不缩回：触屏上至少 16px
+                '[@media(pointer:coarse)]:text-[max(0.9375rem,16px)]',
+                // 按内容增高（最多 10 行，和上面脚本的上限一样）；空着时按 rows=1，不按占位文字的行数撑高
+                'supports-[field-sizing:content]:max-h-[min(60dvh,calc(10lh+16px))] supports-[field-sizing:content]:not-placeholder-shown:field-sizing-content',
+              )}
             />
             {running && onStop ? (
-              <Button ref={stopRef} variant="danger" size="icon" aria-label={t('composer.stop')} title={stopArmed ? t('composer.stopConfirm') : t('composer.stop')} onClick={onStop} onKeyDown={(e) => e.key === 'Escape' && !e.repeat && onEscape()} data-testid="composer-stop" data-armed={stopArmed} className={cn('shrink-0 rounded-full', stopArmed && 'ring-2 ring-danger ring-offset-2 ring-offset-bg')}>
+              // 危险色底上的图标用 danger-fg（深色主题里白色对比度不够）；Button 的 danger 变体自带 text-white，这里要压过它
+              // 「再按一次 Esc 确认」时描边换成危险色（盖住焦点环的强调色）；强制颜色模式下颜色被系统统一，改用双线描边区分
+              <Button ref={stopRef} variant="danger" size="icon" aria-label={t('composer.stop')} title={stopArmed ? t('composer.stopConfirm') : t('composer.stop')} onClick={onStop} onKeyDown={(e) => e.key === 'Escape' && !e.repeat && onEscape()} data-testid="composer-stop" data-armed={stopArmed} className={cn('shrink-0 rounded-full', stopArmed && 'outline-2 outline-offset-2 outline-danger forced-colors:outline-4 forced-colors:outline-double')}>
                 <Square className="size-4 fill-current" />
               </Button>
             ) : null}

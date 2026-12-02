@@ -1,6 +1,6 @@
 // 「记一项」的入口和输入条（spec/web.md § 4.12.1）：第一行标题、其余正文；发送后留着条并清空；撤销（离线也行）；校验提示；
 // 多个节点时的缺省；命令面板的快速记；会话页的引用预填。
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeInfo } from '@/protocol'
@@ -99,6 +99,56 @@ describe('capture bar and sheet', () => {
     act(() => useCapture.getState().openCapture({ text: '' }))
     await user.type(screen.getByTestId('capture-input'), 'quick{Enter}')
     await waitFor(() => expect(added().map((t) => t.title)).toEqual(['quick']))
+  })
+
+  it('an Enter or Esc that belongs to an input method neither sends nor closes the bar', async () => {
+    const user = userEvent.setup()
+    render(<CaptureHost />)
+    act(() => useCapture.getState().openCapture())
+    const input = screen.getByTestId('capture-input')
+    await user.type(input, 'にほんご')
+    // 确认候选的 Enter：Chrome / Firefox 带 isComposing，Safari 只剩 keyCode 229
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    // 取消组合的 Esc：不关输入条（CaptureHost 在 window 上的 Esc 也不关）
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 })
+    await flush()
+    expect(added()).toHaveLength(0)
+    expect(useCapture.getState().open).toBe(true)
+    expect(input).toHaveValue('にほんご')
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(useCapture.getState().open).toBe(false)
+  })
+
+  it('the full form grows with wrapped lines too where field-sizing is supported (CSS, up to 6 rows); the desktop bar stays one row', () => {
+    vi.stubGlobal('CSS', { supports: (p: string, v: string) => p === 'field-sizing' && v === 'content' })
+    try {
+      const full = render(<CaptureForm />)
+      const input = screen.getByTestId('capture-input')
+      expect(input.className).toContain('field-sizing-content')
+      expect(input.className).toContain('placeholder-shown:field-sizing-fixed')
+      expect(input.className).toContain('max-h-[calc(6lh+1.25rem+2px)]')
+      expect(input).toHaveAttribute('rows', '1')
+      full.unmount()
+      render(<CaptureForm compact />)
+      expect(screen.getByTestId('capture-input').className).not.toContain('field-sizing-content')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('without field-sizing the full form counts rows from line breaks, as before', async () => {
+    vi.stubGlobal('CSS', { supports: () => false })
+    try {
+      render(<CaptureForm />)
+      const input = screen.getByTestId('capture-input')
+      expect(input.className).not.toContain('field-sizing-content')
+      act(() => useCapture.getState().setText('a\nb\nc'))
+      expect(input).toHaveAttribute('rows', '3')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('optional project and due time are sent along', async () => {

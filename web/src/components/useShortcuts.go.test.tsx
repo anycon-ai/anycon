@@ -184,3 +184,20 @@ it('G A opens Twin only with capability and ignores typing', () => {
   press('g'); press('a')
   expect(navigate).not.toHaveBeenCalled()
 })
+
+describe('single-key shortcuts turned off (appearance setting)', () => {
+  afterEach(() => usePrefs.setState({ singleKeyShortcuts: true }))
+
+  it('G sequences and C do nothing; ⌘B still toggles the sidebar', () => {
+    usePrefs.setState({ singleKeyShortcuts: false, sidebarOpen: true })
+    useCapture.setState({ open: false })
+    render(<Harness />)
+    press('g')
+    press('i')
+    expect(navigate).not.toHaveBeenCalled()
+    press('c')
+    expect(useCapture.getState().open).toBe(false)
+    press('b', { metaKey: true })
+    expect(usePrefs.getState().sidebarOpen).toBe(false)
+  })
+})

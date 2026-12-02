@@ -14,6 +14,7 @@ import { Input, Select, Textarea } from '@/ui/Field'
 import { RpcCallError } from '@/transport/rpcClient'
 import { Dialog } from '@/ui/Overlay'
 import { Chip } from '@/ui/Misc'
+import { ClampedBlock } from '@/ui/ClampedBlock'
 import { setTodoState } from '../actions'
 import { changedElsewhere, dirtyFields, draftKey, useDrafts, type EditField, type EditValues } from '../drafts'
 import { deleteTodo, discardOp, retryOp, updateTodo } from '../service'
@@ -32,7 +33,7 @@ import { AutoCloseField, RepeatField, RepeatFromChip, RepeatTemplateChip, repeat
 import { formOf, repeatFromInput, repeatInputProblem, repeatToInput } from '../repeat'
 import { appendToNotes, useNodeSupportsState } from '../state'
 import { KeepStateField, RepeatPreview, StateExamples, StatePanel, type PreviewBase } from './StateBits'
-import { TwinHandlerButton } from '@/features/twin/TodoParts'
+import { TwinEachCopyRow, TwinHandlerButton } from '@/features/twin/TodoParts'
 import { TodoHistory } from './TodoHistory'
 import { fieldErrorText, outboxErrorText } from './errors'
 
@@ -70,6 +71,10 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
   const [moving, setMoving] = useState(false)
   const [dispatching, setDispatching] = useState(false)
   const bodyHintId = useId()
+  // 节点不在线时禁用的按钮：原因写成看得见的一行字，按钮用 aria-describedby 指向它（`title` 只有鼠标悬停才看得到）
+  const offlineId = useId()
+  const offlineDesc = online ? undefined : offlineId
+  const runNowBlockedId = useId()
   const [runningNow, setRunningNow] = useState(false)
   const [runNowError, setRunNowError] = useState<{ message: string; copyId?: string } | null>(null)
   const activity = activityOf(item)
@@ -167,6 +172,8 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
   // 单击「收下」的 agent 项：没有编辑控件，只有收下 / 丢掉（spec/web.md § 4.11、§ 4.12）
   // 只有 agent 项、或自己带着 `unreviewed` 的不认识的来源，才走「收下 / 丢掉」；人记的 `unreviewed` 恒为 false
   const pendingReview = item.unreviewed && !isHumanSource(item.source)
+  // 动作行里因为离线而禁用的按钮（周期项的「现在执行一次」、普通项的「让 agent 处理」）的原因
+  const offlineText = online || isClosed(item.state) ? null : item.repeat ? (intervalSupported ? t('todos.repeat.runNow.offline') : null) : t('dispatch.blocked.offline')
 
   const states = item.state === 'waiting' || item.state === 'review' ? [...UI_STATES, item.state] : UI_STATES
   return (
@@ -297,8 +304,10 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
             )}
           </div>
           {item.body ? (
-            <div className="rounded-md border border-border p-3" data-testid="todo-body">
-              <Markdown text={item.body} />
+            <div className="rounded-md border border-border">
+              <ClampedBlock contentClassName="p-3" testId="todo-body">
+                <Markdown text={item.body} />
+              </ClampedBlock>
             </div>
           ) : (
             <p className="text-sm text-fg-subtle">{t('todos.noBody')}</p>
@@ -324,14 +333,10 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
                     <dd data-testid="todo-repeat-keep-state">{t(item.repeat.state_hint_off ? 'todos.runState.keep.onNoNote' : 'todos.runState.keep.on')}</dd>
                   </>
                 ) : null}
+                <TwinEachCopyRow item={item} />
               </>
             ) : null}
           </dl>
-          {item.repeat ? (
-            <p className="text-sm text-fg-muted" data-testid="todo-repeat-note">
-              {t(isClosed(item.state) ? 'todos.repeat.noteClosed' : 'todos.repeat.note')}
-            </p>
-          ) : null}
           {item.repeat ? <RepeatPreview nodeId={item.node_id} base={{ id: item.id }} repeat={repeatInput} /> : null}
           <StatePanel item={item} />
         </>
@@ -341,52 +346,74 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
       {pendingReview ? (
         <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4" data-testid="todo-review">
           <p className="w-full text-sm text-fg-muted">{t(isAgentSource(item.source) ? 'inbox.laterBody' : 'inbox.laterBodyOther')}</p>
-          <Button variant="primary" disabled={!online} onClick={() => void updateTodo(item.node_id, item.id, { reviewed: true })} data-testid="todo-accept">
+          <Button variant="primary" disabled={!online} aria-describedby={offlineDesc} onClick={() => void updateTodo(item.node_id, item.id, { reviewed: true })} data-testid="todo-accept">
             {t('inbox.accept')}
           </Button>
-          <Button disabled={!online} onClick={() => void updateTodo(item.node_id, item.id, { state: 'dropped' })} data-testid="todo-dismiss">
+          <Button disabled={!online} aria-describedby={offlineDesc} onClick={() => void updateTodo(item.node_id, item.id, { state: 'dropped' })} data-testid="todo-dismiss">
             {t('inbox.dismiss')}
           </Button>
-          <Button disabled={!online} onClick={() => setDispatching(true)} data-testid="todo-dispatch">
+          <Button disabled={!online} aria-describedby={offlineDesc} onClick={() => setDispatching(true)} data-testid="todo-dispatch">
             {t('dispatch.action')}
           </Button>
+          {online ? null : (
+            <p id={offlineId} className="w-full text-sm text-fg-muted" data-testid="todo-offline-note">
+              {t('inbox.acceptOffline')}
+            </p>
+          )}
         </div>
       ) : (
       <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4" data-testid="todo-actions">
-        <label className="flex items-center gap-2 text-sm font-medium whitespace-nowrap">
-          {t('todos.state')}
-          <Select value={item.state} onChange={(e) => void setTodoState(item, e.target.value as ViewTodo['state'], { undo: false })} className="w-auto" data-testid="todo-state">
-            {states.map((s) => (
-              <option key={s} value={s}>
-                {t(`todos.states.${s}`)}
-              </option>
-            ))}
-          </Select>
-        </label>
-        {isClosed(item.state) ? (
-          <Button onClick={() => void setTodoState(item, 'open')} data-testid="todo-reopen">
-            {t('todos.reopen')}
-          </Button>
-        ) : (
-          <Button variant="primary" onClick={() => void setTodoState(item, 'done')} data-testid="todo-done">
-            {t('todos.done')}
-          </Button>
-        )}
-        {!isClosed(item.state) ? (
+        {item.repeat ? (
+          // 周期项是模板，不是要做的事：没有「状态」下拉（它只有在重复 / 停了两种），每个按钮的名字直接说它对模板做什么，
+          // 上面一句话说清这几个按钮的后果（复制出来的项不受影响）
           <>
-            <TwinHandlerButton item={item} />
-            {item.repeat && intervalSupported ? (
-              <Button disabled={!online || runningNow || !!openCopy} onClick={() => void runNow()} title={online ? undefined : t('todos.repeat.runNow.offline')} data-testid="todo-run-now">
+            <p className="w-full text-sm text-fg-muted" data-testid="todo-repeat-note">
+              {t(isClosed(item.state) ? 'todos.repeat.noteClosed' : intervalSupported ? 'todos.repeat.noteRunNow' : 'todos.repeat.note')}
+            </p>
+            {!isClosed(item.state) && intervalSupported ? (
+              <Button disabled={!online || runningNow || !!openCopy} onClick={() => void runNow()} aria-describedby={[offlineDesc, openCopy ? runNowBlockedId : undefined].filter(Boolean).join(' ') || undefined} data-testid="todo-run-now">
                 {t('todos.repeat.runNow.action')}
               </Button>
             ) : null}
-            {item.repeat ? null : (
-              <Button variant={isReview(item) ? 'outline' : 'primary'} disabled={!online} onClick={() => setDispatching(true)} title={online ? undefined : t('dispatch.blocked.offline')} data-testid="todo-dispatch">
-                {t('dispatch.action')}
+            {isClosed(item.state) ? (
+              <Button onClick={() => void setTodoState(item, 'open')} data-testid="todo-reopen">
+                {t('todos.repeat.resume')}
+              </Button>
+            ) : (
+              <Button onClick={() => void setTodoState(item, 'done')} data-testid="todo-done">
+                {t('todos.repeat.stop')}
               </Button>
             )}
           </>
-        ) : null}
+        ) : (
+          <>
+            <label className="flex items-center gap-2 text-sm font-medium whitespace-nowrap">
+              {t('todos.state')}
+              <Select value={item.state} onChange={(e) => void setTodoState(item, e.target.value as ViewTodo['state'], { undo: false })} className="w-auto" data-testid="todo-state">
+                {states.map((s) => (
+                  <option key={s} value={s}>
+                    {t(`todos.states.${s}`)}
+                  </option>
+                ))}
+              </Select>
+            </label>
+            {isClosed(item.state) ? (
+              <Button onClick={() => void setTodoState(item, 'open')} data-testid="todo-reopen">
+                {t('todos.reopen')}
+              </Button>
+            ) : (
+              <>
+                <Button variant="primary" onClick={() => void setTodoState(item, 'done')} data-testid="todo-done">
+                  {t('todos.done')}
+                </Button>
+                <TwinHandlerButton item={item} />
+                <Button variant={isReview(item) ? 'outline' : 'primary'} disabled={!online} aria-describedby={offlineDesc} onClick={() => setDispatching(true)} data-testid="todo-dispatch">
+                  {t('dispatch.action')}
+                </Button>
+              </>
+            )}
+          </>
+        )}
         {isReview(item) ? (
           <Link to="/todos/$node/$todo/review" params={{ node: shortNodeId(item.node_id, order), todo: item.id }} className="inline-flex min-h-9 items-center rounded-md border border-border-strong px-3 text-sm font-medium hover:bg-bg-hover max-md:min-h-11" data-testid="todo-review-link">
             {t('todos.reviewPage.open')}
@@ -398,14 +425,19 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
           </Button>
         ) : null}
         <Button variant="outline-danger" onClick={() => setConfirmDelete(true)} data-testid="todo-delete">
-          {t('todos.delete')}
+          {t(item.repeat ? 'todos.repeat.delete' : 'todos.delete')}
         </Button>
+        {offlineText ? (
+          <p id={offlineId} className="w-full text-sm text-fg-muted" data-testid="todo-offline-note">
+            {offlineText}
+          </p>
+        ) : null}
       </div>
       )}
 
       {item.repeat && intervalSupported && !isClosed(item.state) && !pendingReview ? (
         openCopy ? (
-          <p className="text-sm text-fg-muted" data-testid="todo-run-now-blocked">
+          <p id={runNowBlockedId} className="text-sm text-fg-muted" data-testid="todo-run-now-blocked">
             {t('todos.repeat.runNow.blocked')}{' '}
             <Link to="/todos/$node/$todo" params={{ node: shortNodeId(item.node_id, order), todo: openCopy.id }} className="font-medium text-accent-text hover:underline" data-testid="todo-run-now-open-copy">
               {t('todos.repeat.runNow.openPrevious')}
@@ -474,7 +506,14 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
         </div>
       </Dialog>
 
-      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete} title={t('todos.deleteTitle')} description={t('todos.deleteBody', { title: cleanOneLine(item.title, 80) })} closeLabel={t('common.close')} testId="todo-delete-dialog">
+      <Dialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title={t(item.repeat ? 'todos.repeat.deleteTitle' : 'todos.deleteTitle')}
+        description={t(item.repeat ? 'todos.repeat.deleteBody' : 'todos.deleteBody', { title: cleanOneLine(item.title, 80) })}
+        closeLabel={t('common.close')}
+        testId="todo-delete-dialog"
+      >
         <div className="flex justify-end gap-2">
           <Button onClick={() => setConfirmDelete(false)}>{t('common.cancel')}</Button>
           <Button
@@ -486,7 +525,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
             }}
             data-testid="todo-delete-confirm"
           >
-            {t('todos.delete')}
+            {t(item.repeat ? 'todos.repeat.delete' : 'todos.delete')}
           </Button>
         </div>
       </Dialog>

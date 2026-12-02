@@ -1,9 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Check, Circle, Link2, Pencil, ShieldAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { QuotaLink } from '@/components/QuotaLink'
 import { usePairing, type PairPhase } from '@/features/pairing/usePairing'
 import { extractPairCode, formatPairCodeInput, isCompletePairCode } from '@/lib/code'
+import { focusAfterFailure } from '@/lib/focus'
 import { useHub } from '@/stores/hub'
 import { getClient } from '@/transport/instance'
 import { Button } from '@/ui/Button'
@@ -38,10 +39,16 @@ export function PairForm({ initialCode, fromLink, onPaired, onPhase }: { initial
   const { state, start } = usePairing()
   const deviceName = name || hubName || getClient().deviceName
   const busy = state.phase !== 'idle' && state.phase !== 'error' && state.phase !== 'done'
+  const codeInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (state.phase !== 'done') onPhase?.(state.phase)
   }, [state.phase, onPhase])
+
+  // 失败了（短码不完整、不对、过期……）焦点回到短码框：配对期间它是只读的，点了按钮的人焦点已经掉到 <body> 上
+  useEffect(() => {
+    if (state.phase === 'error') focusAfterFailure(codeInput.current)
+  }, [state])
 
   const run = async (c: string): Promise<void> => {
     const id = await start(c, deviceName)
@@ -95,20 +102,24 @@ export function PairForm({ initialCode, fromLink, onPaired, onPhase }: { initial
     )
 
   const long = code.length > 9
-  const errKey = state.error ? (state.error === 'timeout' || state.error === 'handshake_failed' || state.error === 'peer_gone' ? 'pair.errors.retry' : `pair.errors.${state.error}`) : null
+  // 「短码不完整」在用户补全之后就不再显示；其余错误留到下一次提交
+  const error = state.error === 'invalid_code' && isCompletePairCode(code) ? null : state.error
+  const errKey = error ? (error === 'timeout' || error === 'handshake_failed' || error === 'peer_gone' ? 'pair.errors.retry' : `pair.errors.${error}`) : null
 
   return (
-    <form onSubmit={submit} className="space-y-4" aria-busy={busy}>
-      <Field label={t('pair.codeLabel')} htmlFor="pair-code" hint={t('pair.codeHint')} error={errKey ? <PairErrorText errKey={errKey} quota={state.error === 'quota'} /> : undefined}>
+    // 「配对」按钮不因为短码还不完整而禁用：提交后 usePairing 报 `invalid_code`，说明写在短码框下面
+    <form onSubmit={submit} noValidate className="space-y-4" aria-busy={busy}>
+      <Field label={t('pair.codeLabel')} htmlFor="pair-code" hint={t('pair.codeHint')} error={errKey ? <PairErrorText errKey={errKey} quota={error === 'quota'} /> : undefined} announce>
         <Input
+          ref={codeInput}
           id="pair-code"
           data-testid="pair-code-input"
           value={code}
           onChange={(e) => setCode(extractPairCode(e.target.value))}
           onPaste={(e) => {
-            // 整条配对链接（…/pair#code=XXXX-XXXX）粘贴进来也认，取其中的短码
+            // 整条配对链接（…/pair#code=XXXX-XXXX）粘贴进来也认，取其中的短码；只读（配对中）时不改
             e.preventDefault()
-            setCode(extractPairCode(e.clipboardData.getData('text')))
+            if (!busy) setCode(extractPairCode(e.clipboardData.getData('text')))
           }}
           autoComplete="off"
           autoCapitalize="characters"
@@ -116,17 +127,19 @@ export function PairForm({ initialCode, fromLink, onPaired, onPhase }: { initial
           spellCheck={false}
           inputMode="text"
           maxLength={19}
-          disabled={busy}
+          required
+          // 配对期间只读而不是禁用：禁用会把焦点踢到 <body>，失败后用户改短码时手机键盘也收起来了
+          readOnly={busy}
           placeholder="XXXX-XXXX"
           className={cn('h-12 text-center font-mono', long ? 'text-base tracking-[0.12em]' : 'text-xl tracking-[0.25em]')}
-          aria-invalid={state.error ? true : undefined}
+          aria-invalid={error ? true : undefined}
         />
       </Field>
 
       <div className="text-sm">
         {editingName ? (
           <Field label={t('pair.deviceName')} htmlFor="pair-device-name">
-            <Input id="pair-device-name" data-testid="pair-device-name" value={name || deviceName} onChange={(e) => setName(e.target.value)} disabled={busy} maxLength={80} />
+            <Input id="pair-device-name" data-testid="pair-device-name" value={name || deviceName} onChange={(e) => setName(e.target.value)} readOnly={busy} maxLength={80} />
           </Field>
         ) : (
           <p className="flex items-center gap-2 text-fg-muted">
@@ -154,7 +167,7 @@ export function PairForm({ initialCode, fromLink, onPaired, onPhase }: { initial
         </ol>
       ) : null}
 
-      <Button type="submit" variant="primary" size="lg" className="w-full" loading={busy} disabled={!isCompletePairCode(code)} icon={<Link2 className="size-4" />} data-testid="pair-submit">
+      <Button type="submit" variant="primary" size="lg" className="w-full" loading={busy} icon={<Link2 className="size-4" />} data-testid="pair-submit">
         {t('pair.submit')}
       </Button>
     </form>

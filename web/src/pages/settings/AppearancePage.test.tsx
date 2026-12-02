@@ -89,3 +89,36 @@ describe('AppearancePage — sound and vibration when a turn finishes', () => {
     expect(vibrate).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('AppearancePage — switch rows and language names', () => {
+  afterEach(() => usePrefs.setState({ compact: false }))
+
+  it('clicking the row text toggles the switch, not only the small pill; the hint stays readable', async () => {
+    const user = userEvent.setup()
+    render(<AppearancePage />)
+    const row = screen.getByTestId('compact-switch-row')
+    expect(row.tagName).toBe('LABEL')
+    await user.click(screen.getByText('Compact mode'))
+    expect(usePrefs.getState().compact).toBe(true)
+    expect(screen.getByTestId('compact-switch')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('names each language in that language, marked with lang', () => {
+    render(<AppearancePage />)
+    expect(screen.getByText('English')).toHaveAttribute('lang', 'en')
+    expect(screen.getByText('中文')).toHaveAttribute('lang', 'zh')
+  })
+})
+
+describe('AppearancePage — single-key shortcuts', () => {
+  afterEach(() => usePrefs.setState({ singleKeyShortcuts: true }))
+
+  it('are on by default and can be turned off', async () => {
+    const user = userEvent.setup()
+    render(<AppearancePage />)
+    const sw = screen.getByTestId('single-key-shortcuts-switch')
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    await user.click(sw)
+    expect(usePrefs.getState().singleKeyShortcuts).toBe(false)
+  })
+})

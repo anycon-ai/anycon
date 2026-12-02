@@ -427,6 +427,11 @@ impl Extractor {
         session: &str,
         trigger: ExtractTrigger,
     ) -> Result<RuleExtractResult, RpcError> {
+        let _activity = c
+            .installer
+            .activity
+            .try_read()
+            .map_err(|_| RpcError::new(ErrorCode::Busy, "daemon is installing an update"))?;
         if caller.is_mcp() {
             return Err(RpcError::new(ErrorCode::Forbidden, "rule extraction must be requested by a person"));
         }
@@ -508,6 +513,11 @@ impl Extractor {
         // 关停标记已设置，等启动检查结束，此后不会再开始调用。
         drop(self.state.lock().await);
         let _guard = self.idle.lock().await;
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.idle.try_lock().is_ok()
     }
 }
 

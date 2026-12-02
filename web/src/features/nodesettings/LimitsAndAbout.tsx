@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import type { NodeInfo, NodeStats } from '@/protocol'
+import type { NodeInfo, NodeStats, NodeUpdateStatus, UpdateReason } from '@/protocol'
 import { useRemoveNode } from '@/api/queries'
 import { describeError } from '@/lib/errors'
 import { formatBytes, formatDateTime, formatDuration } from '@/lib/format'
@@ -50,7 +50,7 @@ export function AboutTab({ nodeId }: { nodeId: string }) {
             <AboutRow label={t('nodeSettings.aboutDisk')}>{formatBytes(stats.disk_free_bytes)}</AboutRow>
           </>
         ) : null}
-        <UpdateRow info={info} />
+        <UpdateRow info={info} nodeId={nodeId} online={entry.conn === 'ready'} />
         <div className="flex flex-wrap gap-2 px-4 py-3">
           <Button variant="outline" size="sm" disabled={entry.conn !== 'ready'} onClick={() => setLogsOpen(true)} data-testid="logs-open">
             {t('nodeSettings.logs.open')}
@@ -82,18 +82,90 @@ function validUpdate(info: NodeInfo | undefined): { latest: string; url: string 
  * 「更新」一行：节点的更新检查（ADR-57）知道有更新的版本时，显示版本号和发布页链接。没有时不显示这一行：
  * `node.info` 不区分「已是最新」和「检查关着」，详情在节点的 `anycon doctor` 里。
  */
-function UpdateRow({ info }: { info: NodeInfo | undefined }) {
+function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeId: string; online: boolean }) {
   const { t } = useTranslation()
   const u = validUpdate(info)
-  if (!u) return null
+  const status = info?.update
+  const [pending, setPending] = useState(false)
+  if (!u && !status) return null
+  const managed = status?.managed_by === 'installer'
+  const busy = status && ['downloading', 'verifying', 'waiting_for_idle', 'installing', 'rolling_back'].includes(status.phase)
+  const rollback = status?.last_rollback
+  const blocked = u && rollback?.version === u.latest && ['startup_failed', 'health_timeout', 'snapshot_failed'].includes(rollback.reason)
+  const reasonText = (reason: UpdateReason) => {
+    const key = reason === 'health_timeout' && info?.platform.startsWith('macos-') ? 'health_timeout_macos' : reason
+    return t(`nodeSettings.update.reasons.${key}`, { defaultValue: t('nodeSettings.update.reasons.unknown') })
+  }
+  const command =
+    status?.managed_by === 'homebrew'
+      ? 'brew upgrade anycon'
+      : status?.managed_by === 'cargo'
+        ? 'cargo install --path crates/cli --locked'
+        : null
+  const install = async () => {
+    setPending(true)
+    try {
+      const update = await rpc().request<NodeUpdateStatus>(nodeId, 'node.update', {})
+      const nodes = useNodes.getState()
+      const current = nodes.byId[nodeId]?.info
+      if (current && current.update === status) nodes.patch(nodeId, { info: { ...current, update } })
+    } catch (error: unknown) {
+      toast.error(describeError(error, t))
+    } finally {
+      setPending(false)
+    }
+  }
   return (
     <AboutRow label={t('nodeSettings.aboutUpdate')}>
-      <span data-testid="node-update">
-        {t('nodeSettings.updateAvailable', { version: u.latest })}{' '}
-        <a href={u.url} target="_blank" rel="noopener noreferrer" className="font-medium text-accent-text hover:underline" data-testid="node-update-link">
-          {t('nodeSettings.updateReleaseNotes')}
-        </a>
-      </span>
+      {u ? (
+        <span data-testid="node-update">
+          {t('nodeSettings.updateAvailable', { version: u.latest })}{' '}
+          <a href={u.url} target="_blank" rel="noopener noreferrer" className="font-medium text-accent-text hover:underline" data-testid="node-update-link">
+            {t('nodeSettings.updateReleaseNotes')}
+          </a>
+        </span>
+      ) : t('nodeSettings.update.noKnownRelease')}
+      {status ? (
+        <span className="mt-1 flex flex-col items-end gap-1">
+          <span className="text-fg-muted">
+            {t(status.auto ? 'nodeSettings.update.autoOn' : 'nodeSettings.update.autoOff')}
+          </span>
+          <span aria-live="polite">
+            {status.phase !== 'idle' ? t(`nodeSettings.update.phases.${status.phase}`, {
+              version: status.version,
+              defaultValue: t('nodeSettings.update.phases.unknown'),
+            }) : null}
+            {status.reason ? <span className="block text-fg-muted">{reasonText(status.reason)}</span> : null}
+            {busy && !online ? <span className="block text-fg-muted">{t('nodeSettings.update.offlineProgress')}</span> : null}
+          </span>
+          {status.last_rollback && status.phase !== 'rolled_back' ? (
+            <span className="text-fg-muted">
+              {t('nodeSettings.update.lastRollback', {
+                version: status.last_rollback.version,
+                reason: reasonText(status.last_rollback.reason),
+              })}
+            </span>
+          ) : null}
+          {!managed ? (
+            <span className="text-fg-muted">
+              {t(`nodeSettings.update.managedBy.${status.managed_by}`, { defaultValue: t('nodeSettings.update.managedBy.unknown') })}
+              {command ? <code className="block text-xs">{command}</code> : null}
+            </span>
+          ) : null}
+          {managed && !status.remote ? <span className="text-fg-muted">{t('nodeSettings.update.reasons.remote_disabled')}</span> : null}
+          {blocked ? <span className="text-fg-muted">{t('nodeSettings.update.reasons.already_rolled_back')}</span> : null}
+          <Button
+            variant="outline"
+            size="sm"
+            loading={pending}
+            disabled={!online || !u || !managed || !status.remote || busy || !!blocked}
+            onClick={() => void install()}
+            data-testid="node-update-install"
+          >
+            {t('nodeSettings.update.install')}
+          </Button>
+        </span>
+      ) : null}
     </AboutRow>
   )
 }

@@ -125,6 +125,7 @@ pub struct Ctx {
     pub transfer: crate::transfer::Transfer,
     /// 更新检查（ADR-57）：`node.info.update_available` 和 doctor 读它。
     pub updates: Arc<UpdateChecker>,
+    pub(crate) installer: Arc<crate::update::Installer>,
     pub started_at_ms: u64,
     pub started: Instant,
     pub shutdown_tx: watch::Sender<bool>,
@@ -164,6 +165,7 @@ pub struct Daemon {
     _lock: Option<DaemonLock>,
     _watch: Option<WatchGuard>,
     socket_path: Option<std::path::PathBuf>,
+    health_gate: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
 }
 
 impl Daemon {
@@ -171,10 +173,27 @@ impl Daemon {
         std::fs::create_dir_all(&paths.home)?;
         crate::util::warn_err("restrict the home directory to its owner", crate::sys::restrict_to_owner(&paths.home));
         let lock = if opts.lock { Some(DaemonLock::acquire(&paths)?) } else { None };
+        #[cfg(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if lock.is_some() {
+            crate::util::warn_err("clean up leftover update downloads", crate::update::trial::clean_downloads(&paths));
+        }
         let identity = Arc::new(Identity::load(&paths)?);
         let config = ConfigStore::load(&paths)?;
         let cfg = config.get();
-        let store = Store::open(&paths.db()).await?;
+        #[cfg(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let snapshot = crate::update::trial::snapshot_path(&paths)?;
+        #[cfg(not(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        let snapshot: Option<std::path::PathBuf> = None;
+        let store = Store::open_for_update(&paths.db(), snapshot.as_deref()).await?;
         crate::util::warn_err("mark interrupted jobs as failed", store.jobs_fail_running(now_ms()).await);
         let login_shell = opts.login_shell.unwrap_or(cfg.agents.env_from_login_shell);
         let mut resolved = crate::env::resolve(login_shell, std::time::Duration::from_secs(15)).await;
@@ -294,6 +313,9 @@ impl Daemon {
         )
         .await?;
         let updates = UpdateChecker::new(&paths, config.clone(), opts.update_check.clone());
+        let installer =
+            crate::update::Installer::new(&paths, opts.update_check.endpoint != crate::update::Endpoint::Releases);
+        let health_gate = if snapshot.is_some() { Some(installer.activity.clone().write_owned().await) } else { None };
         let ctx = Arc::new(Ctx {
             paths: paths.clone(),
             config: config.clone(),
@@ -319,6 +341,7 @@ impl Daemon {
             identity: identity.clone(),
             transfer: Default::default(),
             updates: updates.clone(),
+            installer,
             started_at_ms: now_ms(),
             started: Instant::now(),
             shutdown_tx,
@@ -360,6 +383,7 @@ impl Daemon {
             tracing::debug!(reason = off.describe(), "update check is off");
         }
         tasks.push(updates.spawn(shutdown_rx.clone()));
+        tasks.push(ctx.installer.spawn(&ctx));
         // 出站保留缓冲里陈旧的信封（hub 早就不会再退回它们了）定期放掉，空闲的对端不占内存
         {
             let outbox = outbox.clone();
@@ -422,7 +446,7 @@ impl Daemon {
             version = env!("CARGO_PKG_VERSION"),
             "daemon started"
         );
-        Ok(Daemon { ctx, rpc, tasks, _lock: lock, _watch: watch_guard, socket_path })
+        Ok(Daemon { ctx, rpc, tasks, _lock: lock, _watch: watch_guard, socket_path, health_gate })
     }
 
     /// 优雅退出：停止接受新连接，先让 agent 收尾（SIGINT → 5 秒 → SIGKILL 由 adapter 负责），再关库。
@@ -452,6 +476,10 @@ impl Daemon {
     /// 等 SIGINT / SIGTERM（Windows：Ctrl+C、Ctrl+Break、关闭控制台、注销、关机，以及 `anycon service stop` 发的停止事件），
     /// 然后优雅退出。
     pub async fn run_until_signal(self) {
+        self.wait_for_shutdown().await;
+    }
+
+    async fn wait_for_shutdown(self) -> bool {
         #[cfg(windows)]
         let stop = match stop_event::create(&self.ctx.paths) {
             Ok(e) => Some(e),
@@ -468,19 +496,28 @@ impl Daemon {
             }
         }
         #[cfg(unix)]
-        wait_for_stop_signal().await;
+        let restart = tokio::select! {
+            biased;
+            _ = wait_for_stop_signal() => false,
+            _ = self.ctx.installer.restart_requested() => true,
+        };
+        #[cfg(not(unix))]
+        let restart = false;
         self.shutdown().await;
+        restart
     }
 }
 
 #[cfg(unix)]
-async fn wait_for_stop_signal() {
+pub(crate) fn wait_for_stop_signal() -> impl std::future::Future<Output = ()> {
     use tokio::signal::unix::{signal, SignalKind};
     let mut term = signal(SignalKind::terminate()).ok();
     let mut int = signal(SignalKind::interrupt()).ok();
-    tokio::select! {
-        _ = async { if let Some(s) = term.as_mut() { s.recv().await } else { std::future::pending().await } } => {}
-        _ = async { if let Some(s) = int.as_mut() { s.recv().await } else { std::future::pending().await } } => {}
+    async move {
+        tokio::select! {
+            _ = async { if let Some(s) = term.as_mut() { s.recv().await } else { std::future::pending().await } } => {}
+            _ = async { if let Some(s) = int.as_mut() { s.recv().await } else { std::future::pending().await } } => {}
+        }
     }
 }
 
@@ -609,7 +646,74 @@ pub mod stop_event {
 
 /// `anycon daemon`：启动并运行到收到信号。
 pub async fn run(paths: Paths) -> Result<(), DaemonError> {
-    let d = Daemon::start(paths, DaemonOptions::default()).await?;
-    d.run_until_signal().await;
+    let _ = run_with_exit_code(paths).await?;
     Ok(())
+}
+
+/// 读取 daemon 更新的跨进程角色，并在启动任何后代前从环境移除。
+///
+/// # Safety
+/// 必须在进程仍为单线程时调用。
+pub unsafe fn capture_update_role() {
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    unsafe {
+        crate::update::trial::capture_role();
+    }
+}
+
+/// 命令行入口。被监督的 daemon 用一个保留退出码交回控制权。
+pub async fn run_with_exit_code(paths: Paths) -> Result<u8, DaemonError> {
+    run_with_options(paths, DaemonOptions::default()).await
+}
+
+pub(crate) async fn run_with_options(paths: Paths, opts: DaemonOptions) -> Result<u8, DaemonError> {
+    if let Some(code) = resume_pending_update(&paths).await? {
+        return Ok(code);
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let supervisor_watch = crate::update::trial::watch_supervisor(&paths)?;
+    let d = Daemon::start(paths.clone(), opts).await;
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    if matches!(&d, Err(DaemonError::Store(StoreError::UpdateSnapshot))) && crate::update::trial::child() {
+        tracing::error!("could not make a database snapshot before update migration");
+        return Ok(crate::update::trial::SNAPSHOT_FAILED);
+    }
+    let mut d = d?;
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    if crate::update::trial::child() {
+        crate::update::trial::mark_healthy(&paths).await?;
+        d.ctx.installer.load_finished(&d.ctx);
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    if let Some(watch) = supervisor_watch {
+        watch.abort();
+    }
+    drop(d.health_gate.take());
+    let restart = d.wait_for_shutdown().await;
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    if restart {
+        return crate::update::trial::handoff(&paths);
+    }
+    #[cfg(not(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    let _ = restart;
+    Ok(0)
+}
+
+/// 在 CLI 读取配置和初始化日志前交给旧版监督进程，避免新版卡在早期启动。
+pub async fn resume_pending_update(paths: &Paths) -> Result<Option<u8>, DaemonError> {
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        crate::update::trial::startup(paths).await
+    }
+    #[cfg(not(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    {
+        let _ = paths;
+        Ok(None)
+    }
 }

@@ -425,6 +425,7 @@ jobs:
           (cd dist && sha256sum ./*.tar.gz ./*.zip install.sh install.ps1 | sed 's| \./| |' > SHA256SUMS)
           cat dist/SHA256SUMS
       - name: 构建来源证明（gh attestation verify）
+        id: provenance
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
@@ -432,6 +433,10 @@ jobs:
             dist/*.zip
             dist/install.sh
             dist/install.ps1
+      - name: 将来源证明加入 Release 资产
+        env:
+          BUNDLE_PATH: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp -- "$BUNDLE_PATH" dist/provenance.sigstore.json
       - name: Release notes（CHANGELOG 里这一版的段落 + 安装方式）
         run: |
           awk -v v="$VERSION" '

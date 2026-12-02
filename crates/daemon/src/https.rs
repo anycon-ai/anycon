@@ -104,12 +104,18 @@ enum Sink<'a> {
     Stream(&'a mut (dyn FnMut(&[u8]) -> Result<(), Error> + Send)),
 }
 
+enum Response {
+    Body(Bytes),
+    Redirect(http::HeaderValue),
+}
+
 async fn exchange<S>(
     io: S,
     req: http::Request<Full<Bytes>>,
     sink: Sink<'_>,
     accept_status: fn(http::StatusCode) -> bool,
-) -> Result<Bytes, Error>
+    read_redirect: bool,
+) -> Result<Response, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -118,6 +124,9 @@ where
         let _ = conn.await;
     }));
     let resp = sender.send_request(req).await.map_err(|_| Error::Http)?;
+    if read_redirect && matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return resp.headers().get(http::header::LOCATION).cloned().map(Response::Redirect).ok_or(Error::BadUrl);
+    }
     // 错误状态直接返回，既不跟随 Location，也不读取可能包含用户内容的错误体。
     if !accept_status(resp.status()) {
         return Err(Error::Status(resp.status().as_u16()));
@@ -131,7 +140,7 @@ where
                     Error::Body
                 }
             })?;
-            Ok(body.to_bytes())
+            Ok(Response::Body(body.to_bytes()))
         }
         Sink::Stream(on_chunk) => {
             let mut body = resp.into_body();
@@ -140,7 +149,7 @@ where
                     on_chunk(&data)?;
                 }
             }
-            Ok(Bytes::new())
+            Ok(Response::Body(Bytes::new()))
         }
     }
 }
@@ -151,7 +160,8 @@ async fn send(
     timeout: Duration,
     sink: Sink<'_>,
     accept_status: fn(http::StatusCode) -> bool,
-) -> Result<Bytes, Error> {
+    read_redirect: bool,
+) -> Result<Response, Error> {
     let work = async {
         let tcp =
             TcpStream::connect((target.host.as_str(), target.port)).await.map_err(|e| Error::Connect(e.kind()))?;
@@ -161,9 +171,9 @@ async fn send(
                 .connect(name, tcp)
                 .await
                 .map_err(|_| Error::Tls)?;
-            exchange(tls, req, sink, accept_status).await
+            exchange(tls, req, sink, accept_status, read_redirect).await
         } else {
-            exchange(tcp, req, sink, accept_status).await
+            exchange(tcp, req, sink, accept_status, read_redirect).await
         }
     };
     tokio::time::timeout(timeout, work).await.map_err(|_| Error::Timeout)?
@@ -177,7 +187,10 @@ pub(crate) async fn request(
     max_body_bytes: usize,
     accept_status: fn(http::StatusCode) -> bool,
 ) -> Result<Bytes, Error> {
-    send(target, req, timeout, Sink::Collect(max_body_bytes), accept_status).await
+    match send(target, req, timeout, Sink::Collect(max_body_bytes), accept_status, false).await? {
+        Response::Body(body) => Ok(body),
+        Response::Redirect(_location) => Err(Error::Http),
+    }
 }
 
 /// 流式回应：状态码可接受时，回应体按到达的顺序交给 `on_chunk`，读到结束为止；`on_chunk` 返回错误就断开连接。
@@ -189,5 +202,19 @@ pub(crate) async fn request_streaming(
     accept_status: fn(http::StatusCode) -> bool,
     on_chunk: &mut (dyn FnMut(&[u8]) -> Result<(), Error> + Send),
 ) -> Result<(), Error> {
-    send(target, req, timeout, Sink::Stream(on_chunk), accept_status).await.map(|_| ())
+    send(target, req, timeout, Sink::Stream(on_chunk), accept_status, false).await.map(|_| ())
+}
+
+/// 下载调用方判断每个 Location 是否允许。跳转回应的正文不读取。
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) async fn request_download(
+    target: &Target,
+    req: http::Request<Full<Bytes>>,
+    timeout: Duration,
+    on_chunk: &mut (dyn FnMut(&[u8]) -> Result<(), Error> + Send),
+) -> Result<Option<http::HeaderValue>, Error> {
+    match send(target, req, timeout, Sink::Stream(on_chunk), |s| s == http::StatusCode::OK, true).await? {
+        Response::Body(_) => Ok(None),
+        Response::Redirect(location) => Ok(Some(location)),
+    }
 }

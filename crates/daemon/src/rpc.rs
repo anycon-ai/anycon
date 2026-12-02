@@ -54,6 +54,9 @@ pub mod local_methods {
     /// 只在本机 socket 上有（经 hub 调用一律 `forbidden`，经 hub 的连接身份由配对的设备决定）。声明只影响这一条连接，
     /// 只是标注，不改变权限。
     pub const SET_CLIENT: &str = "local.set_client";
+    /// 本机用户显式检查或安装更新。
+    pub const UPDATE_CHECK: &str = "local.update_check";
+    pub const UPDATE: &str = "local.update";
 }
 
 fn err(code: ErrorCode, msg: impl Into<String>) -> RpcError {
@@ -67,6 +70,22 @@ fn params<T: DeserializeOwned>(v: Value) -> RpcResult<T> {
 
 fn ok<T: Serialize>(v: T) -> RpcResult<Value> {
     serde_json::to_value(v).map_err(|e| err(ErrorCode::Internal, e.to_string()))
+}
+
+fn update_error(error: crate::update::InstallError) -> RpcError {
+    use anycon_protocol::UpdateReason;
+    let code = match error.reason {
+        UpdateReason::Busy => ErrorCode::Busy,
+        UpdateReason::NoUpdate => ErrorCode::NotFound,
+        UpdateReason::UnsupportedInstallation => ErrorCode::Unsupported,
+        UpdateReason::RemoteDisabled | UpdateReason::AlreadyRolledBack => ErrorCode::Forbidden,
+        _ => ErrorCode::Internal,
+    };
+    let mut result = err(code, error.to_string());
+    if let Some(data) = &mut result.data {
+        data.reason = serde_json::to_value(error.reason).ok().and_then(|v| v.as_str().map(str::to_owned));
+    }
+    result
 }
 
 pub struct Rpc {
@@ -114,6 +133,11 @@ impl Rpc {
         if matches!(method, methods::TWIN_SET | methods::TWIN_WAKE | methods::TWIN_DRY_RUN | methods::TWIN_ANSWER) {
             crate::twin::human(caller)?;
         }
+        let _activity = if matches!(method, methods::NODE_INFO | local_methods::STATUS) {
+            None
+        } else {
+            Some(c.installer.activity.try_read().map_err(|_| err(ErrorCode::Busy, "daemon is installing an update"))?)
+        };
         match method {
             methods::TWIN_GET => {
                 let p: anycon_protocol::TwinGetParams = params(p)?;
@@ -162,8 +186,51 @@ impl Rpc {
                     info.workspace_roots.clear();
                     info.judge = None;
                     info.update_available = None;
+                    info.update = None;
+                    info.capabilities.update = false;
                 }
                 ok(info)
+            }
+            methods::NODE_UPDATE => {
+                if !p.is_null() && !p.as_object().is_some_and(serde_json::Map::is_empty) {
+                    return Err(err(ErrorCode::Invalid, "node.update takes no parameters"));
+                }
+                ok(c.installer
+                    .trigger(c, caller, crate::update::Trigger::Remote, c.updates.known_version())
+                    .map_err(update_error)?)
+            }
+            local_methods::UPDATE_CHECK | local_methods::UPDATE => {
+                if !caller.local {
+                    return Err(err(ErrorCode::Forbidden, "local socket required"));
+                }
+                if method == local_methods::UPDATE_CHECK {
+                    let latest = c.updates.check_manually().await.map_err(|_| {
+                        update_error(crate::update::install_error(anycon_protocol::UpdateReason::CheckFailed))
+                    })?;
+                    return ok(latest.map(|v| v.to_string()));
+                }
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct LocalUpdate {
+                    version: String,
+                    #[serde(default)]
+                    now: bool,
+                    #[serde(default)]
+                    claim: bool,
+                }
+                let request: LocalUpdate = params(p)?;
+                let version = c
+                    .updates
+                    .manual_version()
+                    .filter(|v| Some(*v) == crate::update::Version::parse_strict(&request.version));
+                ok(c.installer
+                    .trigger(
+                        c,
+                        caller,
+                        crate::update::Trigger::Local { now: request.now, claim: request.claim },
+                        version,
+                    )
+                    .map_err(update_error)?)
             }
             methods::NODE_DEVICES => ok(NodeDevicesResult { devices: c.peers.list() }),
             methods::NODE_REVOKE_DEVICE => {
@@ -870,6 +937,7 @@ impl Rpc {
                 todo_repeat_state: true,
                 twin_stats: true,
                 session_read_file: true,
+                update: true,
             },
             started_at_ms: c.started_at_ms,
             attachment_limits: Some(NodeAttachmentLimits {
@@ -890,6 +958,7 @@ impl Rpc {
                 }
             }),
             update_available: c.updates.available(),
+            update: Some(c.installer.status(&c.config.get())),
             judge: Some(c.judge.info()),
             twin_accept_links: c.config.get().twin.accept_links,
         }

@@ -53,6 +53,8 @@ pub struct ProtocolSchema {
     pub empty: Empty,
     // node
     pub node_info: NodeInfo,
+    pub node_update_status: NodeUpdateStatus,
+    pub node_update_changed: NodeUpdateChanged,
     pub workspace_root_info: WorkspaceRootInfo,
     pub node_devices_result: NodeDevicesResult,
     pub node_revoke_device_params: NodeRevokeDeviceParams,

@@ -12,6 +12,8 @@ import {
   type JobDone,
   type JobProgress,
   type NodeInfo,
+  type NodeUpdateChanged,
+  type NodeUpdateStatus,
   type NodeTwinLinkCodeResult,
   type PermissionRequest,
   type PermissionResolved,
@@ -135,6 +137,7 @@ export interface NodeEvents {
   permission_error: [error: unknown, request: PermissionRequest]
   agent_changed: [AgentListResult]
   workspace_changed: [WorkspaceChanged]
+  update_changed: [NodeUpdateChanged]
   /** 清单有项被新建、修改或删除（`todo.changed`，发给所有在线客户端，包括发起的那一个）。 */
   todo_changed: [TodoChanged]
   /** 清单项的「经过」多了一条（`todo.event`，docs/spec/daemon.md § 22；发给所有在线客户端）。`text` 是 agent 写的，按不可信内容渲染。 */
@@ -252,6 +255,7 @@ export class Node extends Emitter<NodeEvents> {
     this.#permissionTimeoutMs = options.permissionTimeoutMs ?? PERMISSION_TIMEOUT_MS
 
     link.on('ready', () => {
+      if (this.#info?.capabilities.update) this.#info = undefined
       this.emit('online')
       void this.#resyncSessions()
     })
@@ -264,6 +268,11 @@ export class Node extends Emitter<NodeEvents> {
       this.#sessions.get(se.session_id)?.dispatch(se)
     })
     rpc.onNotification<SessionChanged>(METHODS.SESSION_CHANGED, (c) => this.#onSessionChanged(c))
+    rpc.onNotification<NodeUpdateChanged>(METHODS.NODE_UPDATE_CHANGED, (change) => {
+      if (this.#info)
+        this.#info = { ...this.#info, ...change, update_available: change.update_available }
+      this.emit('update_changed', change)
+    })
     rpc.onNotification<PermissionRequest>(METHODS.PERMISSION_REQUEST, (req) => {
       this.emit('permission', req)
       this.observePermission(req)
@@ -403,6 +412,11 @@ export class Node extends Emitter<NodeEvents> {
       await this.#client.rememberNodeName(this.id, info.name)
     }
     return info
+  }
+
+  /** 安装节点已发现的正式版本，节点会在空闲时重启。 */
+  update(): Promise<NodeUpdateStatus> {
+    return this.call(METHODS.NODE_UPDATE, {})
   }
 
   readonly agents = {

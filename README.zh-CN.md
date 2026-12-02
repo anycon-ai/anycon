@@ -245,7 +245,8 @@ for await (const ev of session.send('跑一下测试，把失败的修了')) {
 - 配对短码在 daemon 本地生成，不发给 hub。默认的 16 位短码即使面对恶意 hub 也扛得住离线穷举
 - **dev server 预览**跑在单独的域名上，经自己的 Noise 隧道到 daemon。hub 看得到有一个预览开着、流量多大，看不到页面内容。预览的加载代码同样由 hub 下发，信任前提和 Web UI 一样
 - **agent 经 Anycon 能做的事由护栏限制，不是隔离**。`anycon mcp`、清单、规则和 Twin 各自限制了 agent 能做什么（都不能批准权限请求），但有 shell 的 agent 绕得开其中大部分
-- **daemon 每天检查一次更新，除非你关掉**。发给 `anycon.ai` 的请求里只有版本、系统和架构，没有账号、设备或节点的标识
+- **daemon 缺省每天向 anycon.ai 检查更新。** 对方看得到 IP、时间、版本、系统和架构。请求不带账号、设备、节点或安装标识。关掉定期检查后，本机 `anycon update` 仍可显式检查。
+- **安装更新会联系 GitHub。** 自动安装缺省关闭。仅当开启自动安装且检查到了新版，或本机用户、获准的已配对设备触发安装时，有独立安装标记的 daemon 才会下载 GitHub 资产（daemon 没在跑时由本机 CLI 安装）。GitHub 及其下载主机看得到 IP、时间和请求的版本。安装信任本仓库的 release 工作流（能改它或推版本标签的人）、GitHub Actions 的 OIDC、Sigstore public-good 实例。anycon.ai 被入侵可以压住更新、报一个假的更高版本并诱导下载请求，自动开启时最多让节点安装真实存在、校验通过且版本更高的正式发布。已配对设备被入侵时，`remote = true` 允许触发安装节点已知的最新正式版，不另做版本检查。这两条更新入口只安装校验通过且更高的版本。已配对设备不能通过节点设置接口修改 `auto`、`check` 或 `remote`。它也能开会话，让 agent 以节点用户身份运行命令，见 [architecture.md § 5.6](docs/architecture.md#56-威胁模型)。校验使用内置信任根，不联系 Rekor 或在线刷新信任根。
 
 全文在 [docs/privacy.zh-CN.md](docs/privacy.zh-CN.md)：账号里存了什么、hub 的管理员看得到什么和能做什么、浏览器里存了什么，以及 MCP、清单、规则、Twin 和 Twin 连接各自的确切限制。威胁模型见 [docs/architecture.md § 5.6](docs/architecture.md#56-威胁模型) 和 [SECURITY.md](SECURITY.md)。
 

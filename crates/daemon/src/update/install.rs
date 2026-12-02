@@ -905,6 +905,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scratch_fork_holds_the_restart_gate_until_the_copy_finishes() {
+        use anycon_protocol::{methods, AgentListResult, SessionStatus, SessionSummary};
+        use serde_json::json;
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        let mut daemon = crate::testutil::TestDaemon::start().await;
+        daemon.fake.fork_supported.store(true, Ordering::SeqCst);
+        let mut client = daemon.client("scratch fork");
+        let _: AgentListResult = client.call(&daemon, methods::AGENT_LIST, json!({"refresh": true})).await.unwrap();
+        let source: SessionSummary = client.call(&daemon, methods::SESSION_CREATE, json!({
+            "agent": "fake", "prompt": "start a scratch conversation", "message_id": uuid::Uuid::new_v4().to_string()
+        })).await.unwrap();
+        let timeout = Duration::from_secs(15);
+        assert!(
+            crate::testutil::eventually(timeout, || async {
+                let row = daemon.ctx.store.get_session(&source.id).await.unwrap().unwrap();
+                row.status == SessionStatus::Idle && row.agent_session_id.is_some()
+            })
+            .await
+        );
+        let installer = &daemon.ctx.installer;
+        assert!(installer.try_idle_gate(&daemon.ctx).await.is_some());
+
+        let (reached, resume) = daemon.ctx.sessions.pause_next_scratch_copy();
+        let child = {
+            let fork = client.call::<SessionSummary>(&daemon, methods::SESSION_FORK, json!({"session_id": source.id}));
+            tokio::pin!(fork);
+            tokio::select! {
+                reached = tokio::time::timeout(timeout, reached) => reached.unwrap().unwrap(),
+                result = &mut fork => panic!("fork returned before copying scratch: {result:?}"),
+            }
+            assert!(idle(&daemon.ctx).await);
+            assert!(installer.try_idle_gate(&daemon.ctx).await.is_none());
+            resume.send(()).unwrap();
+            tokio::time::timeout(timeout, fork).await.unwrap().unwrap()
+        };
+        assert!(daemon.ctx.store.get_session(&child.id).await.unwrap().unwrap().pending_fork.is_some());
+        assert!(installer.try_idle_gate(&daemon.ctx).await.is_some());
+        daemon.restart().await;
+        assert!(daemon.ctx.store.get_session(&child.id).await.unwrap().unwrap().pending_fork.is_some());
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn active_background_jobs_prevent_an_idle_restart() {
         let daemon = crate::testutil::TestDaemon::start().await;
         assert!(idle(&daemon.ctx).await);

@@ -410,6 +410,11 @@ pub fn unlink_file_at(dir: &File, name: &OsStr) -> io::Result<()> {
 /// 目录嵌套超过 [`REMOVE_MAX_DEPTH`] 层也报错（agent 能在里面造任意深的树）。
 #[cfg(unix)]
 pub fn remove_dir_at(parent: &File, name: &OsStr) -> io::Result<bool> {
+    remove_dir_at_with_depth(parent, name, REMOVE_MAX_DEPTH)
+}
+
+#[cfg(unix)]
+pub(crate) fn remove_dir_at_with_depth(parent: &File, name: &OsStr, max_depth: usize) -> io::Result<bool> {
     match mode_at(parent, name) {
         Ok(m) if m & libc::S_IFMT == libc::S_IFDIR => {}
         Ok(_) => return Err(io::Error::other("is not a plain directory")),
@@ -417,7 +422,7 @@ pub fn remove_dir_at(parent: &File, name: &OsStr) -> io::Result<bool> {
         Err(e) => return Err(e),
     }
     let dir = open_dir_segment(Some(parent), name).map_err(open_to_io)?;
-    remove_contents(&dir, 0)?;
+    remove_contents(&dir, 0, max_depth)?;
     drop(dir);
     unlinkat(parent, name, libc::AT_REMOVEDIR)?;
     Ok(true)
@@ -438,8 +443,8 @@ fn open_to_io(e: OpenError) -> io::Error {
 
 /// 删光目录 fd `dir` 里的内容（递归）。名字先读完再删：边读边删会让目录流的位置不可预期。
 #[cfg(unix)]
-fn remove_contents(dir: &File, depth: usize) -> io::Result<()> {
-    if depth > REMOVE_MAX_DEPTH {
+fn remove_contents(dir: &File, depth: usize, max_depth: usize) -> io::Result<()> {
+    if depth > max_depth {
         return Err(io::Error::other("the directory is nested too deeply"));
     }
     // SAFETY: `dup` 返回我们独占的新 fd；`fdopendir` 成功后目录流接管它（`closedir` 时一起关），失败时我们自己关。
@@ -473,7 +478,7 @@ fn remove_contents(dir: &File, depth: usize) -> io::Result<()> {
         match mode_at(dir, &name) {
             Ok(m) if m & libc::S_IFMT == libc::S_IFDIR => {
                 let sub = open_dir_segment(Some(dir), &name).map_err(open_to_io)?;
-                remove_contents(&sub, depth + 1)?;
+                remove_contents(&sub, depth + 1, max_depth)?;
                 drop(sub);
                 unlinkat(dir, &name, libc::AT_REMOVEDIR)?;
             }
@@ -486,20 +491,37 @@ fn remove_contents(dir: &File, depth: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// 打开一个目录并列出里面的名字（不含 `.` `..`），使用复核过的目录句柄枚举。
+pub fn list_dir_verified(path: &Path, boundary: &Path) -> Result<(PathBuf, Vec<OsString>), OpenError> {
+    list_dir_verified_at_most(path, boundary, usize::MAX)
+}
+
+fn dir_entry_limit() -> io::Error {
+    io::Error::other("directory entry limit exceeded")
+}
+
 /// 打开一个目录并列出里面的名字（不含 `.` `..`）。返回复核过的真实路径（调用方用它拼各个条目的路径）和名字。
 /// 枚举用打开的 fd（`fdopendir`；Windows：打开的句柄），不会因为路径又被换掉而列到别处。
 #[cfg(windows)]
-pub fn list_dir_verified(path: &Path, boundary: &Path) -> Result<(PathBuf, Vec<OsString>), OpenError> {
+pub(crate) fn list_dir_verified_at_most(
+    path: &Path,
+    boundary: &Path,
+    max_entries: usize,
+) -> Result<(PathBuf, Vec<OsString>), OpenError> {
     before_open(path);
     let f = win::open_verified(path, boundary, true)?;
     let real = fd_real_path(&f)?;
-    Ok((real, win::list_names(&f)?))
+    Ok((real, win::list_names(&f, max_entries)?))
 }
 
 /// 打开一个目录并列出里面的名字（不含 `.` `..`）。返回复核过的真实路径（调用方用它拼各个条目的路径）和名字。
 /// 枚举用打开的 fd（`fdopendir`），不会因为路径又被换掉而列到别处。
 #[cfg(unix)]
-pub fn list_dir_verified(path: &Path, boundary: &Path) -> Result<(PathBuf, Vec<OsString>), OpenError> {
+pub(crate) fn list_dir_verified_at_most(
+    path: &Path,
+    boundary: &Path,
+    max_entries: usize,
+) -> Result<(PathBuf, Vec<OsString>), OpenError> {
     before_open(path);
     let f = match OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path) {
         Ok(f) => f,
@@ -531,6 +553,10 @@ pub fn list_dir_verified(path: &Path, boundary: &Path) -> Result<(PathBuf, Vec<O
             }
             let name = CStr::from_ptr((*ent).d_name.as_ptr()).to_bytes();
             if name != b"." && name != b".." {
+                if names.len() == max_entries {
+                    libc::closedir(dirp);
+                    return Err(dir_entry_limit().into());
+                }
                 names.push(OsString::from_vec(name.to_vec()));
             }
         }
@@ -619,7 +645,7 @@ mod win {
     }
 
     /// 用打开的目录句柄枚举名字（不含 `.` `..`）。
-    pub(super) fn list_names(f: &File) -> io::Result<Vec<OsString>> {
+    pub(super) fn list_names(f: &File, max_entries: usize) -> io::Result<Vec<OsString>> {
         // u64 对齐的 64 KiB 缓冲
         let mut buf = vec![0u64; 8 * 1024];
         let mut names = Vec::new();
@@ -653,6 +679,9 @@ mod win {
                 };
                 let n = OsString::from(path_from_wide(name));
                 if n != "." && n != ".." {
+                    if names.len() == max_entries {
+                        return Err(super::dir_entry_limit());
+                    }
                     names.push(n);
                 }
                 if next == 0 {

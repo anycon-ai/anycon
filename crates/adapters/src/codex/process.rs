@@ -207,6 +207,8 @@ pub struct LaunchOptions {
     pub resume_instructions: Option<Option<String>>,
 }
 
+pub(crate) const FORK_TURN: &str = "fork_turn_id";
+
 impl LaunchOptions {
     /// 拉起（含 resume）时用：`settings` 是 daemon 传来的**完整目标设置**，没给的字段 = 清除，回到配置 / `AgentInfo`
     /// 的默认值（或「没有」），和 [`Self::resolve_desired`] 同一套语义。`ResumeHandle.launch_args` 只用来取
@@ -368,6 +370,17 @@ impl LaunchOptions {
         let mut p = self.base_params(cwd);
         p.insert("threadId".into(), json!(thread_id));
         p.insert("excludeTurns".into(), json!(true));
+        Value::Object(p)
+    }
+
+    /// 分叉时沿用同一套启动设置，只有源 thread 和历史边界来自快照。
+    pub fn thread_fork_params(&self, source: &ResumeHandle, cwd: &std::path::Path) -> Value {
+        let mut p = self.base_params(cwd);
+        p.insert("threadId".into(), json!(source.agent_session_id));
+        p.insert("excludeTurns".into(), json!(true));
+        if let Some(id) = source.launch_args[FORK_TURN].as_str() {
+            p.insert("lastTurnId".into(), json!(id));
+        }
         Value::Object(p)
     }
 

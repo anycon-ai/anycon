@@ -118,6 +118,7 @@ export const METHODS = {
   SESSION_LIST: 'session.list',
   SESSION_GET: 'session.get',
   SESSION_CREATE: 'session.create',
+  SESSION_FORK: 'session.fork',
   SESSION_SEND: 'session.send',
   SESSION_CANCEL: 'session.cancel',
   SESSION_SET_SETTINGS: 'session.set_settings',

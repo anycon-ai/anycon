@@ -168,6 +168,7 @@ pub struct ProtocolSchema {
     pub session_list_result: SessionListResult,
     pub session_id_params: SessionIdParams,
     pub session_create_params: SessionCreateParams,
+    pub session_fork_params: SessionForkParams,
     pub session_send_params: SessionSendParams,
     pub session_send_result: SessionSendResult,
     pub session_set_settings_params: SessionSetSettingsParams,

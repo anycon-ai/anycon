@@ -1272,7 +1272,7 @@ impl Sessions {
                 row.rel_path = self.d.worktrees.fresh_rel_path(&project_dir, &wt.project, &wt.branch, &wt.id).await;
             }
         }
-        // 重建不记旧身份：`create_on_disk` 把 identity 当作「已经创建过」，用 base_sha 之外的信息只靠分支
+        // 重建不记旧目录身份。优先复用分支，分支已删时用记录的创建点。
         row.identity = None;
         let created = self.d.worktrees.create_on_disk(&project_dir, &row, true).await.map_err(|msg| {
             err_reason(

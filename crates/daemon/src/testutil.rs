@@ -49,6 +49,7 @@ pub struct SpawnRecord {
     pub cwd: PathBuf,
     pub settings: SessionSettings,
     pub resume: Option<ResumeHandle>,
+    pub fork_from: Option<ResumeHandle>,
     pub env: HashMap<String, String>,
 }
 
@@ -114,6 +115,9 @@ pub struct FakeAdapter {
     pub spawns: Mutex<Vec<SpawnRecord>>,
     pub handles: Mutex<Vec<Arc<HandleLog>>>,
     pub resume_supported: AtomicBool,
+    pub fork_supported: AtomicBool,
+    /// 模拟分叉进程意外写入源会话。
+    pub fork_returns_source: AtomicBool,
     pub interject: AtomicBool,
     /// `capabilities.system_prompt`（探测时读，默认 true；改了要 `agent.list { refresh: true }` 重新探测）。
     pub system_prompt: AtomicBool,
@@ -193,6 +197,8 @@ impl FakeAdapter {
             spawns: Mutex::new(Vec::new()),
             handles: Mutex::new(Vec::new()),
             resume_supported: AtomicBool::new(true),
+            fork_supported: AtomicBool::new(false),
+            fork_returns_source: AtomicBool::new(false),
             interject: AtomicBool::new(false),
             system_prompt: AtomicBool::new(true),
             oneshot: AtomicBool::new(false),
@@ -277,6 +283,7 @@ impl FakeAdapter {
                 structured_output: false,
                 env: true,
                 rewind: false,
+                fork: self.fork_supported.load(Ordering::SeqCst),
                 system_prompt: self.system_prompt.load(Ordering::SeqCst),
                 oneshot: self.oneshot.load(Ordering::SeqCst),
             },
@@ -426,6 +433,7 @@ impl Adapter for FakeAdapter {
             cwd: req.cwd.clone(),
             settings: req.settings.clone(),
             resume: req.resume.clone(),
+            fork_from: req.fork_from.clone(),
             env: (*req.env).clone(),
         });
         let log = Arc::new(HandleLog::default());
@@ -443,7 +451,13 @@ impl Adapter for FakeAdapter {
             "max_budget_usd": req.settings.max_budget_usd,
         });
         let resume = ResumeHandle { agent_session_id, launch_args };
-        let _ = tx.try_send(AgentEvent::Started { resume: resume.clone() });
+        let event = match &req.fork_from {
+            Some(source) if self.fork_returns_source.load(Ordering::SeqCst) => {
+                AgentEvent::ForkSourceReused { source_id: source.agent_session_id.clone() }
+            }
+            _ => AgentEvent::Started { resume: resume.clone() },
+        };
+        let _ = tx.try_send(event);
         *log.injector.lock().unwrap() = Some(tx.downgrade());
         Ok(Box::new(FakeHandle {
             rx,

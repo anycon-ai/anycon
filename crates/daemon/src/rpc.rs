@@ -14,11 +14,11 @@ use anycon_protocol::{
     PermissionRespondParams, PreviewCloseParams, PreviewOpenParams, PreviewPortsParams, RenamedProject, RpcError,
     RpcId, RpcMessage, RpcRequest, RuleAddParams, RuleDeleteParams, RuleListParams, RulePreviewParams,
     RuleUpdateParams, SessionArchiveParams, SessionCreateParams, SessionDeleteParams, SessionDiffParams,
-    SessionGitStatusParams, SessionHistoryParams, SessionIdParams, SessionListParams, SessionMarkReadParams,
-    SessionPromoteParams, SessionRenameParams, SessionSearchParams, SessionSearchResult, SessionSendParams,
-    SessionSetMarksParams, SessionSetSettingsParams, SessionSyncBaseParams, SessionWorkspaceMode, TodoAddParams,
-    TodoDeleteParams, TodoDispatchParams, TodoDispatchPreviewParams, TodoHistoryParams, TodoIdParams, TodoListParams,
-    TodoUpdateParams, TrashEntry, WorkspaceBranchesParams, WorkspaceBrowseParams, WorkspaceCloneParams,
+    SessionForkParams, SessionGitStatusParams, SessionHistoryParams, SessionIdParams, SessionListParams,
+    SessionMarkReadParams, SessionPromoteParams, SessionRenameParams, SessionSearchParams, SessionSearchResult,
+    SessionSendParams, SessionSetMarksParams, SessionSetSettingsParams, SessionSyncBaseParams, SessionWorkspaceMode,
+    TodoAddParams, TodoDeleteParams, TodoDispatchParams, TodoDispatchPreviewParams, TodoHistoryParams, TodoIdParams,
+    TodoListParams, TodoUpdateParams, TrashEntry, WorkspaceBranchesParams, WorkspaceBrowseParams, WorkspaceCloneParams,
     WorkspaceCreateParams, WorkspaceLinkParams, WorkspaceNameParams, WorkspaceRemoveWorktreeParams,
     WorkspaceRenameParams, WorkspaceTrashIdParams, WorkspaceTrashListResult, WorkspaceWorktreesParams,
     PROTOCOL_VERSION,
@@ -513,6 +513,24 @@ impl Rpc {
                     .await;
                 ok(summary)
             }
+            methods::SESSION_FORK => {
+                let p: SessionForkParams = params(p)?;
+                let with_prompt = p.prompt.is_some();
+                let summary = Box::pin(c.sessions.fork_session(caller, p)).await?;
+                let dangerous = match (&summary.settings.mode, c.agents.info(&summary.agent)) {
+                    (Some(m), Some(info)) => c.agents.is_dangerous_mode(&summary.agent, &info, m),
+                    _ => false,
+                };
+                c.audit
+                    .record(
+                        caller,
+                        "session.fork",
+                        Some(&summary.id),
+                        json!({ "source": summary.forked_from, "agent": summary.agent, "project": summary.project, "model": summary.settings.model, "thinking": summary.settings.thinking, "mode": summary.settings.mode, "dangerous": dangerous, "with_prompt": with_prompt, "env_keys": summary.settings.env.keys().collect::<Vec<_>>() }),
+                    )
+                    .await;
+                ok(summary)
+            }
             methods::SESSION_SEND => {
                 let p: SessionSendParams = params(p)?;
                 let len = p.content.chars().count();
@@ -910,6 +928,7 @@ impl Rpc {
                 preview: c.preview.enabled(),
                 preview_dir: c.preview.enabled(),
                 todo: true,
+                session_fork: true,
                 rules: true,
                 rule_extract: true,
                 twin: true,

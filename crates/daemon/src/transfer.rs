@@ -166,6 +166,9 @@ pub struct SessionFile {
     /// agent 自己的会话 id。导出，但**导入时不收**：在别的机器上它对应的会话文件不存在，`--resume` 必然失败。
     #[serde(default)]
     pub agent_session_id: Option<String>,
+    /// 分叉来源仅作为历史引用导入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<anycon_protocol::SessionForkSource>,
     pub created_ms: u64,
     /// 最后活动时间：`sessions.updated_ms` 和最后一个事件的时间取较大的。
     pub updated_ms: u64,
@@ -193,6 +196,8 @@ pub struct WorktreeFile {
     pub base: String,
     pub base_display: String,
     pub base_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_sha: Option<String>,
     /// 相对项目目录的路径，`.anycon/worktrees/<名字>`。
     pub rel_path: String,
     /// 导出时的状态。

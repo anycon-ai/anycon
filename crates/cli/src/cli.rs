@@ -66,6 +66,8 @@ pub enum Command {
     Ls(LsArgs),
     /// Start a session and send its first message
     New(NewArgs),
+    /// Fork a session at the end of its current conversation
+    Fork(ForkArgs),
     /// Send another message to a session
     Send(SendArgs),
     /// Follow a session's event stream (Ctrl+C detaches; it does not cancel)
@@ -685,18 +687,8 @@ pub struct NewArgs {
     /// Agent-specific option as key=value (the value is parsed as JSON, or taken as a string if that fails)
     #[arg(short = 'o', long = "option", value_name = "KEY=VALUE")]
     pub options: Vec<String>,
-    /// Work in a new git worktree and branch (the project must be a repository root with at least one commit)
-    #[arg(long, conflicts_with = "here")]
-    pub worktree: bool,
-    /// Work in the project directory itself
-    #[arg(long, conflicts_with_all = ["base", "branch"])]
-    pub here: bool,
-    /// Ref to start the worktree's branch from (a branch, `origin/main`, or a commit); implies --worktree
-    #[arg(long, value_name = "REF")]
-    pub base: Option<String>,
-    /// Name of the worktree's branch (must not exist yet); implies --worktree
-    #[arg(long, value_name = "NAME")]
-    pub branch: Option<String>,
+    #[command(flatten)]
+    pub workspace: SessionWorkspaceArgs,
     /// Print only the session id; don't follow the output
     #[arg(long)]
     pub no_wait: bool,
@@ -714,6 +706,35 @@ pub struct NewArgs {
     /// Prompt for the first message; can be left out when --file is given
     #[arg(required_unless_present = "files")]
     pub prompt: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct SessionWorkspaceArgs {
+    /// Work in a new git worktree and branch (the project must be a repository root with at least one commit)
+    #[arg(long, conflicts_with = "here")]
+    pub worktree: bool,
+    /// Work in the project directory itself
+    #[arg(long, conflicts_with_all = ["base", "branch"])]
+    pub here: bool,
+    /// Ref to start the worktree's branch from (a branch, `origin/main`, or a commit); implies --worktree
+    #[arg(long, value_name = "REF")]
+    pub base: Option<String>,
+    /// Name of the worktree's branch (must not exist yet); implies --worktree
+    #[arg(long, value_name = "NAME")]
+    pub branch: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct ForkArgs {
+    /// Source session id or prefix
+    pub session: String,
+    /// Optional first message for the new session
+    pub prompt: Option<String>,
+    #[command(flatten)]
+    pub workspace: SessionWorkspaceArgs,
+    /// Print only the session id; don't follow the output
+    #[arg(long)]
+    pub no_wait: bool,
 }
 
 #[derive(Args, Debug)]
@@ -974,10 +995,18 @@ mod tests {
         let ok = parse(&["new", "--project", "p", "--worktree", "--base", "origin/main", "--branch", "x/y", "do it"])
             .unwrap();
         let Command::New(a) = ok.command else { panic!() };
-        assert!(a.worktree && !a.here);
-        assert_eq!((a.base.as_deref(), a.branch.as_deref()), (Some("origin/main"), Some("x/y")));
+        assert!(a.workspace.worktree && !a.workspace.here);
+        assert_eq!((a.workspace.base.as_deref(), a.workspace.branch.as_deref()), (Some("origin/main"), Some("x/y")));
         let Command::New(a) = parse(&["new", "--here", "hi"]).unwrap().command else { panic!() };
-        assert!(a.here);
+        assert!(a.workspace.here);
+        let Command::Fork(fork) =
+            Cli::try_parse_from(["anycon", "fork", "sess_source", "--base", "main", "--no-wait"]).unwrap().command
+        else {
+            panic!("expected fork");
+        };
+        assert_eq!(fork.session, "sess_source");
+        assert_eq!(fork.workspace.base.as_deref(), Some("main"));
+        assert!(fork.prompt.is_none() && fork.no_wait);
         // --worktree 和 --here 互斥；--base / --branch 和 --here 互斥
         assert!(parse(&["new", "--worktree", "--here", "hi"]).is_err());
         assert!(parse(&["new", "--here", "--base", "main", "hi"]).is_err());

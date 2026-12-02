@@ -46,6 +46,8 @@ await node.close()
 
 ## Per-session worktrees and git (ADR-34)
 
+Fork a conversation with `node.sessions.fork({ sessionId: session.id, prompt: 'Try another approach' })`. The prompt and attachments are optional. Pass `messageId` to retry the same first message, and pass `settings` or `workspace` to override inherited values. Pass `clear` to reset or remove inherited settings using the same rules as `session.setSettings()`. A worktree fork with a branch name and no explicit base still starts at the source commit and inherits the source worktree’s comparison base. Check `(await node.info()).capabilities.session_fork` and `AgentInfo.capabilities.fork` for the source agent. The child starts with its own history and usage. Read `child.summary.forked_from` to find the source session and inclusive history boundary. The SDK exports `ForkSessionParams`, `SessionForkParams`, and `SessionForkSource`.
+
 A session can work in a git worktree (and branch) that the daemon creates for it, leaving the project's main directory alone. `sessions.create` without `workspace` works in the project directory itself. The SDK **does not read the node's `worktree.default` for you**. If you want a worktree, pass one explicitly:
 
 ```ts

@@ -23,20 +23,20 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use anycon_agent_api::{
     AdapterError, AgentEvent, AgentHandle, PermissionDecision, ResumeHandle, SettingsApply, SpawnRequest, UserInput,
 };
 use anycon_protocol::{
-    methods, AgentStatus, AttachmentRef, ErrorCode, Event, MessageDeliveryState, ModeRisk, PermissionKind,
-    PermissionListParams, PermissionListResult, PermissionOptionKind, PermissionRequest, PermissionResolved,
-    PermissionRespondParams, RpcError, SearchHit, SessionChanged, SessionCounts, SessionCreateParams, SessionEvent,
-    SessionHistoryParams, SessionHistoryResult, SessionListParams, SessionListResult, SessionPromoteParams,
-    SessionSearchParams, SessionSendParams, SessionSendResult, SessionSetSettingsParams, SessionSetSettingsResult,
-    SessionSettings, SessionStatus, SessionSummary, SessionWorkspace, TaskStatus, TurnDoneReason, UsageTotals,
-    WorktreeState,
+    methods, AgentStatus, AttachmentRef, ClearableSetting, ErrorCode, Event, MessageDeliveryState, ModeRisk,
+    PermissionKind, PermissionListParams, PermissionListResult, PermissionOptionKind, PermissionRequest,
+    PermissionResolved, PermissionRespondParams, RpcError, SearchHit, SessionChanged, SessionCounts,
+    SessionCreateParams, SessionEvent, SessionForkParams, SessionForkSource, SessionHistoryParams,
+    SessionHistoryResult, SessionListParams, SessionListResult, SessionPromoteParams, SessionSearchParams,
+    SessionSendParams, SessionSendResult, SessionSetSettingsParams, SessionSetSettingsResult, SessionSettings,
+    SessionStatus, SessionSummary, SessionWorkspace, TaskStatus, TurnDoneReason, UsageTotals, WorktreeState,
 };
 use futures::future::{BoxFuture, FutureExt, Shared};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
@@ -55,6 +55,7 @@ use crate::workfiles::{self, PlaceError, WorkFiles};
 use crate::workspace::Workspace;
 use crate::worktree::{session_worktree, WorktreeMgr};
 
+mod fork;
 mod read_file;
 mod wt;
 
@@ -65,6 +66,17 @@ type RpcResult<T> = Result<T, RpcError>;
 
 fn err(code: ErrorCode, msg: impl Into<String>) -> RpcError {
     RpcError::new(code, msg)
+}
+
+const FORK_SOURCE_REUSED: &str = "fork_source_reused";
+const FORK_SOURCE_REUSED_MESSAGE: &str =
+    "The agent used the source conversation and may have added the first message to it. Create a new fork from the source to try again.";
+
+fn check_fork_start(st: &St) -> RpcResult<()> {
+    if st.row.fork_source_reused {
+        return Err(fork::invalid(FORK_SOURCE_REUSED, FORK_SOURCE_REUSED_MESSAGE));
+    }
+    Ok(())
 }
 
 /// `cancel` 之后 adapter 这么久还没结束 turn → 强制收尾并重启进程。
@@ -92,6 +104,12 @@ pub(crate) const FTS_FLUSH_BYTES: usize = 32 * 1024;
 const RESOLVED_MEMORY: usize = 2048;
 
 // ---------------------------------------------------------------- 内部类型
+
+enum AgentStart {
+    Fresh,
+    Resume(ResumeHandle),
+    Fork(ResumeHandle),
+}
 
 enum DriverCmd {
     /// `retry`：这条是**插话**（`input.interject = true`）时带上原消息；插话失败（任何错误）daemon 把它放回队列，
@@ -205,6 +223,8 @@ struct St {
     spawn_dir: Option<PathBuf>,
     /// 正在升格成项目（`promote` 的第二步，不持会话锁）：这段时间 `send` 返回 `busy`。
     promoting: bool,
+    /// scratch 复制期间保留目录，锁守卫在成功、失败或请求取消时释放。
+    scratch_copy: Arc<AsyncMutex<()>>,
     perms: Vec<PendingPerm>,
     needs_restart: bool,
     idle_since: Option<Instant>,
@@ -296,6 +316,7 @@ impl St {
             interjecting: 0,
             spawn_dir: None,
             promoting: false,
+            scratch_copy: Arc::new(AsyncMutex::new(())),
             perms: vec![],
             needs_restart: false,
             idle_since: None,
@@ -409,6 +430,9 @@ pub struct SessionDeps {
     pub blobs: Arc<Blobs>,
 }
 
+#[cfg(any(test, feature = "testing"))]
+type ScratchCopyPause = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
 pub struct Sessions {
     d: SessionDeps,
     map: RwLock<HashMap<String, Arc<Session>>>,
@@ -418,8 +442,10 @@ pub struct Sessions {
     releasing: Mutex<HashMap<String, u32>>,
     resolved: Mutex<ResolvedSet>,
     throttle: Mutex<HashMap<String, Throttle>>,
-    /// 带 prompt 的 `session.create` 串行化，配合 `message_id` 做幂等。
-    create_lock: AsyncMutex<()>,
+    /// 同一个首条消息 id 的创建串行化；不同 id 可并行。
+    create_locks: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
+    #[cfg(any(test, feature = "testing"))]
+    scratch_copy_pause: Mutex<Option<ScratchCopyPause>>,
     /// 测试里覆盖 `starting` 超时（毫秒）；0 = 不覆盖，按 agent 的配置（`agents.<id>.start_timeout`）。
     start_timeout_override_ms: std::sync::atomic::AtomicU64,
     /// 推迟的 `turn_finished` 兜底补发前等多久（毫秒）；默认 [`FINISH_NOTIFY_GRACE`]，测试里可以缩短。
@@ -489,7 +515,9 @@ impl Sessions {
             releasing: Mutex::new(HashMap::new()),
             resolved: Mutex::new(ResolvedSet::default()),
             throttle: Mutex::new(HashMap::new()),
-            create_lock: AsyncMutex::new(()),
+            create_locks: Mutex::new(HashMap::new()),
+            #[cfg(any(test, feature = "testing"))]
+            scratch_copy_pause: Mutex::new(None),
             start_timeout_override_ms: std::sync::atomic::AtomicU64::new(0),
             finish_notify_grace_ms: std::sync::atomic::AtomicU64::new(FINISH_NOTIFY_GRACE.as_millis() as u64),
             recheck_every: std::sync::atomic::AtomicU32::new(PROJECT_RECHECK_EVERY),
@@ -802,6 +830,27 @@ impl Sessions {
         self.create_for_todo(caller, p, None, rules).await
     }
 
+    pub async fn fork_session(self: &Arc<Self>, caller: &Caller, p: SessionForkParams) -> RpcResult<SessionSummary> {
+        let create = SessionCreateParams {
+            project: None,
+            agent: String::new(),
+            prompt: p.prompt,
+            message_id: p.message_id,
+            settings: p.settings.unwrap_or_default(),
+            attachments: p.attachments,
+            workspace: p.workspace,
+        };
+        self.create_session(caller, create, None, None, Some((p.session_id, p.clear))).await
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pause_next_scratch_copy(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, waiting) = oneshot::channel();
+        let (resume, pause) = oneshot::channel();
+        *self.scratch_copy_pause.lock().unwrap() = Some((reached, pause));
+        (waiting, resume)
+    }
+
     /// 手动开的会话要不要注入规则（§ 23.5）：节点配置 `rules.inject_manual_sessions = true`、agent 收得到 `system_prompt_append`、
     /// 而且有生效的规则。agent 不存在这类错误留给 `create_for_todo` 报。
     async fn manual_rules(&self, p: &SessionCreateParams) -> RpcResult<Option<crate::rules::Injection>> {
@@ -828,14 +877,30 @@ impl Sessions {
         todo_id: Option<String>,
         rules: Option<crate::rules::Injection>,
     ) -> RpcResult<SessionSummary> {
+        self.create_session(caller, p, todo_id, rules, None).await
+    }
+
+    async fn create_session(
+        self: &Arc<Self>,
+        caller: &Caller,
+        mut p: SessionCreateParams,
+        todo_id: Option<String>,
+        rules: Option<crate::rules::Injection>,
+        fork_source: Option<(String, Vec<ClearableSetting>)>,
+    ) -> RpcResult<SessionSummary> {
         let agents = &self.d.agents;
-        let info = agents
-            .info(&p.agent)
-            .ok_or_else(|| err(ErrorCode::AgentUnavailable, format!("unknown agent {}", p.agent)))?;
-        if info.status != AgentStatus::Ready {
-            return Err(unavailable(&info.status, &p.agent));
-        }
-        let p = SessionCreateParams { prompt: p.prompt.clone().filter(|x| !x.is_empty()), ..p };
+        let create_info = if fork_source.is_none() {
+            let info = agents
+                .info(&p.agent)
+                .ok_or_else(|| err(ErrorCode::AgentUnavailable, format!("unknown agent {}", p.agent)))?;
+            if info.status != AgentStatus::Ready {
+                return Err(unavailable(&info.status, &p.agent));
+            }
+            Some(info)
+        } else {
+            None
+        };
+        p.prompt = p.prompt.filter(|x| !x.is_empty());
         // 第一条消息：有文字、或者只有附件（ADR-35）
         let has_message = p.prompt.is_some() || !p.attachments.is_empty();
         if has_message && p.message_id.as_deref().is_none_or(str::is_empty) {
@@ -845,7 +910,22 @@ impl Sessions {
             return Err(err(ErrorCode::Invalid, "the prompt is too large (at most 1 MiB)"));
         }
         // 带第一条消息的创建按 message_id 幂等：客户端没收到响应重试时，返回第一次创建的会话，不再开第二个
-        let _create_guard = if has_message { Some(self.create_lock.lock().await) } else { None };
+        let _create_guard = if let (true, Some(mid)) = (has_message, p.message_id.as_deref()) {
+            let gate = {
+                let mut locks = self.create_locks.lock().unwrap();
+                locks.retain(|_, lock| lock.strong_count() > 0);
+                if let Some(gate) = locks.get(mid).and_then(Weak::upgrade) {
+                    gate
+                } else {
+                    let gate = Arc::new(AsyncMutex::new(()));
+                    locks.insert(mid.to_owned(), Arc::downgrade(&gate));
+                    gate
+                }
+            };
+            Some(gate.lock_owned().await)
+        } else {
+            None
+        };
         if let (true, Some(mid)) = (has_message, p.message_id.as_deref()) {
             let found = self
                 .d
@@ -875,10 +955,14 @@ impl Sessions {
                             content == p.prompt.as_deref().unwrap_or("")
                                 && blob_ids.iter().map(String::as_str).eq(given_blobs.iter().copied())
                         });
-                        if st.row.agent != p.agent || !same_project || !same_message {
+                        let same_origin = match &st.row.forked_from {
+                            Some(source) => fork_source.as_ref().is_some_and(|(id, _)| *id == source.session_id),
+                            None => fork_source.is_none() && st.row.agent == p.agent && same_project,
+                        };
+                        if !same_origin || !same_message {
                             return Err(err(
                                 ErrorCode::Invalid,
-                                format!("message_id {mid} was already used for a different session.create (another prompt, attachments, agent or project)"),
+                                format!("message_id {mid} was already used for a different session creation"),
                             ));
                         }
                         return Ok(self.summary(&st));
@@ -886,7 +970,35 @@ impl Sessions {
                 }
             }
         }
-        let mut settings = agents.apply_defaults(&p.agent, &info, p.settings.clone());
+        let (mut fork, clear) = match fork_source {
+            Some((id, clear)) => {
+                let fork = self.fork_snapshot(&id, p.workspace.as_ref()).await?;
+                p.agent.clone_from(&fork.agent);
+                p.project.clone_from(&fork.project);
+                if p.workspace.is_none() && fork.worktree.is_some() {
+                    p.workspace = Some(SessionWorkspace::Worktree { base: None, branch: None });
+                }
+                (Some(fork), clear)
+            }
+            None => (None, Vec::new()),
+        };
+        let info = create_info
+            .or_else(|| agents.info(&p.agent))
+            .ok_or_else(|| err(ErrorCode::AgentUnavailable, format!("unknown agent {}", p.agent)))?;
+        if fork.is_some() && !info.capabilities.fork {
+            return Err(err(ErrorCode::Unsupported, format!("agent {} does not support session.fork", p.agent)));
+        }
+        if info.status != AgentStatus::Ready {
+            return Err(unavailable(&info.status, &p.agent));
+        }
+        let mut settings = match &fork {
+            Some(fork) => {
+                let (mut settings, _) = Agents::merge_settings(&info, &fork.settings, &p.settings, &clear);
+                agents.refill_cleared(&p.agent, &info, &mut settings, &clear);
+                settings
+            }
+            None => agents.apply_defaults(&p.agent, &info, p.settings),
+        };
         let rules = rules.filter(|_| info.capabilities.system_prompt);
         if let Some(inj) = &rules {
             settings.system_prompt_append =
@@ -896,20 +1008,31 @@ impl Sessions {
         agents.validate_settings(&p.agent, &info, &settings)?;
 
         let id = new_session_id();
-        // 附件在建会话之前先核对一遍（blob 不存在 / 信息对不上…）：不能留下一个因为附件不对而没有第一条
-        // 消息的空会话。真正的绑定在 `send_locked` 里，和事件一起（它会再核对一次）
-        if !p.attachments.is_empty() {
-            self.d.blobs.resolve(&id, &p.attachments).await?;
-        }
+        // 先校验附件；只有所有 blob 仍可绑定时才提交会话和 worktree 预留。
+        let blobs = self.d.blobs.resolve(&id, &p.attachments).await?;
         // 项目：解析（missing / 被换成符号链接 / 规则不允许 → not_found）并记下它现在指向哪里
         let (project, project_loc) = match &p.project {
             Some(name) if !name.is_empty() => {
-                self.d.workspace.project_path(name)?;
+                if let Some(fork) = &fork {
+                    self.resolve_session_cwd(name, fork.project_loc.as_deref())?;
+                } else {
+                    self.d.workspace.project_path(name)?;
+                }
                 let loc = self.d.workspace.project_loc(name)?;
                 (Some(self.d.workspace.canonical_project_name(name)), Some(loc))
             }
             _ => {
-                self.d.workspace.scratch_dir(&id).map_err(|e| err(ErrorCode::Internal, format!("scratch dir: {e}")))?;
+                if matches!(p.workspace, Some(SessionWorkspace::Worktree { .. })) {
+                    return Err(err(ErrorCode::Invalid, "scratch sessions cannot use a worktree"));
+                }
+                if let Some(fork) = &fork {
+                    self.copy_fork_scratch(&fork.source, &id).await?;
+                } else {
+                    self.d
+                        .workspace
+                        .scratch_dir(&id)
+                        .map_err(|e| err(ErrorCode::Internal, format!("scratch dir: {e}")))?;
+                }
                 (None, None)
             }
         };
@@ -927,6 +1050,7 @@ impl Sessions {
                     project_loc: project_loc.clone(),
                     project_dir: &project_dir,
                     base: base.as_deref(),
+                    inherited: fork.as_mut().and_then(|source| source.worktree.take()),
                     branch: branch.as_deref(),
                     // 清单派发的会话：分支名不从第一条消息（标题和正文）里取，用清单项 id 的前 8 位，免得标题的字词进审计和日志
                     prompt: if todo_id.is_some() { None } else { p.prompt.as_deref() },
@@ -942,8 +1066,8 @@ impl Sessions {
             project,
             project_loc,
             agent: p.agent.clone(),
-            title: String::new(),
-            title_locked: false,
+            title: fork.as_ref().map_or_else(String::new, |f| f.title.clone()),
+            title_locked: fork.is_some(),
             status: SessionStatus::Idle,
             archived: false,
             follow_up: false,
@@ -959,27 +1083,34 @@ impl Sessions {
             preview: None,
             worktree_id: wt_plan.as_ref().map(|(w, _)| w.id.clone()),
             todo_id,
+            forked_from: fork.as_ref().map(|f| f.source.clone()),
+            pending_fork: fork.map(|f| f.resume),
+            fork_source_reused: false,
         };
         let mut st = St::new(row);
         st.idle_since = Some(Instant::now());
         // 会话行和 worktrees 行一起写库（state = creating）；分配锁到这里才放，并发的创建看得到这个名字
-        let _alloc_guard = match wt_plan {
-            Some((wt, guard)) => {
-                self.d
-                    .store
-                    .insert_session_with_worktree(&st.row, &wt)
-                    .await
-                    .map_err(|e| err(ErrorCode::Internal, format!("cannot record the session: {e}")))?;
-                st.wt = Some(wt);
-                st.wt_caller = Some(caller.clone());
-                Some(guard)
-            }
-            None => {
-                self.persist(&st).await;
-                None
-            }
+        let blob_ids: Vec<_> = blobs.iter().map(|row| row.id.clone()).collect();
+        let recorded =
+            self.d.store.insert_session_with_resources(&st.row, wt_plan.as_ref().map(|(wt, _)| wt), &blob_ids).await;
+        let failure = match recorded {
+            Ok(None) => None,
+            Ok(Some(blob_id)) => Some(self.d.blobs.binding_conflict(&blob_id).await),
+            Err(e) => Some(err(ErrorCode::Internal, format!("cannot record the session: {e}"))),
         };
-        self.emit(&mut st, Event::SettingsChanged { settings }).await;
+        if let Some(error) = failure {
+            if st.row.project.is_none() {
+                self.d.workspace.remove_scratch(&id);
+            }
+            return Err(error);
+        }
+        if let Some((wt, _alloc_guard)) = wt_plan {
+            st.wt = Some(wt);
+            st.wt_caller = Some(caller.clone());
+        }
+        if st.row.forked_from.is_none() {
+            self.emit(&mut st, Event::SettingsChanged { settings }).await;
+        }
         let sess = Arc::new(Session { id: id.clone(), st: AsyncMutex::new(st) });
         // 先持锁插入 map，再释放：别的调用在 create 完成前看不到半成品
         let mut guard = sess.st.lock().await;
@@ -989,16 +1120,15 @@ impl Sessions {
             crate::rules::mark_injected(&self.d.store, &inj.rule_ids).await;
         }
         if has_message {
-            let message_id = p.message_id.clone().unwrap_or_default();
-            self.send_locked(
+            self.accept_message(
                 &sess,
                 &mut guard,
                 caller,
-                message_id,
-                p.prompt.clone().unwrap_or_default(),
-                p.attachments,
+                p.message_id.unwrap_or_default(),
+                p.prompt.unwrap_or_default(),
+                blobs.iter().map(|row| self.d.blobs.attached(row)).collect(),
             )
-            .await?;
+            .await;
         }
         Ok(self.summary(&guard))
     }
@@ -1029,6 +1159,7 @@ impl Sessions {
             agent_session_id: st.row.agent_session_id.clone(),
             worktree: st.wt.as_ref().map(session_worktree),
             todo_id: st.row.todo_id.clone(),
+            forked_from: st.row.forked_from.clone(),
         }
     }
 
@@ -1162,6 +1293,7 @@ impl Sessions {
         if content.is_empty() && attachments.is_empty() {
             return Err(err(ErrorCode::Invalid, "content is empty"));
         }
+        check_fork_start(st)?;
         // 已归档的会话不能直接发消息（所有会话，ADR-34 修订）：归档时 worktree 可能已经删掉或保留着未提交的改动，
         // 归档状态下跑 turn 会绕开目录复核。先 `unarchive`
         if st.row.archived {
@@ -1170,6 +1302,7 @@ impl Sessions {
         if st.promoting {
             return Err(err(ErrorCode::Busy, "the session is being promoted to a project; try again in a moment"));
         }
+        st.scratch_copy_idle()?;
         if matches!(st.wt_busy, Some(WtBusy::Syncing | WtBusy::Archiving | WtBusy::Renaming)) {
             return Err(err(
                 ErrorCode::Busy,
@@ -1200,6 +1333,19 @@ impl Sessions {
             self.d.blobs.bind(&st.row.id, &rows).await?;
             rows.iter().map(|r| self.d.blobs.attached(r)).collect()
         };
+        Ok(self.accept_message(sess, st, caller, message_id, content, attached).await)
+    }
+
+    /// 记录已校验、附件已绑定的消息，并投递或排队。
+    async fn accept_message(
+        self: &Arc<Self>,
+        sess: &Arc<Session>,
+        st: &mut St,
+        caller: &Caller,
+        message_id: String,
+        content: String,
+        attached: Vec<Attached>,
+    ) -> SessionSendResult {
         // 事件里写 daemon 的记录（含宽高），不是客户端给的
         let refs: Vec<AttachmentRef> = attached.iter().map(|a| a.reference.clone()).collect();
         // 用户消息进事件流
@@ -1261,7 +1407,7 @@ impl Sessions {
                             self.fail_turn_with(st, &stable_code_str(&e), e.message.clone(), true).await;
                         }
                         self.persist(st).await;
-                        return Ok(SessionSendResult { turn_id: None, queued: true, duplicate: false });
+                        return SessionSendResult { turn_id: None, queued: true, duplicate: false };
                     }
                 }
                 if st.driver.is_some() {
@@ -1278,7 +1424,7 @@ impl Sessions {
                     if let Some(d) = &st.driver {
                         let _ = d.tx.send(DriverCmd::Send { input, retry: Some(msg), place });
                     }
-                    return Ok(SessionSendResult { turn_id: Some(turn_id), queued: false, duplicate: false });
+                    return SessionSendResult { turn_id: Some(turn_id), queued: false, duplicate: false };
                 }
             }
             let msg = self.new_backlog(st, message_id, content, ts, attached);
@@ -1289,18 +1435,14 @@ impl Sessions {
             }
             self.notify_changed(st);
             self.persist(st).await;
-            return Ok(SessionSendResult { turn_id: None, queued: true, duplicate: false });
+            return SessionSendResult { turn_id: None, queued: true, duplicate: false };
         }
 
         let msg = self.new_backlog(st, message_id, content, ts, attached);
         st.backlog.push(msg);
         self.persist(st).await;
         self.try_begin(sess, st).await;
-        Ok(SessionSendResult {
-            turn_id: st.turn.as_ref().map(|t| t.turn_id),
-            queued: st.turn.is_none(),
-            duplicate: false,
-        })
+        SessionSendResult { turn_id: st.turn.as_ref().map(|t| t.turn_id), queued: st.turn.is_none(), duplicate: false }
     }
 
     fn new_backlog(
@@ -1684,17 +1826,18 @@ impl Sessions {
     async fn finish_begin(self: Arc<Self>, sess: Arc<Session>, turn_id: u64) {
         // 旧进程（重启 / idle 超时 / 出错后摘掉的）可能还在关：等它关完再 resume，
         // 同一个 agent 会话不允许两个进程同时跑；顺便拿到它关闭前报告的 resume 信息
-        let closing = sess.st.lock().await.closing.take();
+        let closing = sess.st.lock().await.closing.clone();
         let old_resume = match closing {
             Some(c) => c.await,
             None => None,
         };
         // 取拉起参数（持锁很短），拉起过程中不持锁，期间到达的消息进 backlog，最终一起合并
-        let (agent, cwd_project, recorded_loc, scratch_id, settings, resume, gen, has_wt) = {
+        let (agent, cwd_project, recorded_loc, scratch_id, settings, resume, fork_from, gen, has_wt) = {
             let mut st = sess.st.lock().await;
             if st.deleted || st.turn.as_ref().map(|t| t.turn_id) != Some(turn_id) {
                 return;
             }
+            st.closing = None;
             st.driver_gen += 1;
             if let Some(r) = old_resume {
                 adopt_closing_resume(&mut st, r);
@@ -1716,9 +1859,15 @@ impl Sessions {
                 st.row.id.clone(),
                 st.row.settings.clone(),
                 resume,
+                st.row.pending_fork.clone(),
                 st.driver_gen,
                 st.wt.is_some(),
             )
+        };
+        let agent_start = match (fork_from, resume) {
+            (Some(source), _) => AgentStart::Fork(source),
+            (None, Some(resume)) => AgentStart::Resume(resume),
+            (None, None) => AgentStart::Fresh,
         };
         // 工作目录：项目每次都重新解析（missing / 被换成符号链接 / 按当前规则不再允许 → not_found），并且要和会话创建时
         // 记下的位置一致：解除关联后这个名字指向了别的目录，旧会话不能在新目录里续接
@@ -1746,7 +1895,7 @@ impl Sessions {
             Err(e) => Err(Err(e)),
             Ok((cwd, backfill)) => {
                 let spawn_cwd = wt_dir.clone().unwrap_or_else(|| cwd.clone());
-                match self.spawn_driver(&scratch_id, &agent, spawn_cwd, settings, resume, gen).await {
+                match self.spawn_driver(&scratch_id, &agent, spawn_cwd, settings, agent_start, gen).await {
                     Ok(d) => Ok((d, backfill, cwd)),
                     Err(e) => Err(Ok(e)),
                 }
@@ -1854,7 +2003,7 @@ impl Sessions {
         agent: &str,
         cwd: PathBuf,
         settings: SessionSettings,
-        resume: Option<ResumeHandle>,
+        start: AgentStart,
         gen: u64,
     ) -> Result<Driver, AdapterError> {
         let adapter = self
@@ -1872,6 +2021,13 @@ impl Sessions {
         // ACP agent 是一个进程服务多个会话，没有「这个会话的 id」可放（见 `DaemonEnv::for_session`）
         let env_session_id = (!adapter.shares_process()).then_some(session_id);
         let env = self.d.env.for_session(&cfg, agent, env_session_id, &settings.env);
+        let (resume, fork_from) = match start {
+            AgentStart::Fresh => (None, None),
+            AgentStart::Resume(resume) => (Some(resume), None),
+            AgentStart::Fork(source) if info.capabilities.fork => (None, Some(source)),
+            AgentStart::Fork(_) => return Err(AdapterError::Unsupported("agent does not support session.fork".into())),
+        };
+        let forking = fork_from.is_some();
         let req = SpawnRequest {
             session_id: session_id.to_string(),
             cwd,
@@ -1879,6 +2035,7 @@ impl Sessions {
             env,
             config: ac,
             resume,
+            fork_from,
             agent_info: info,
         };
         let handle = adapter.spawn(req).await?;
@@ -1888,7 +2045,7 @@ impl Sessions {
         let (tx, rx) = mpsc::unbounded_channel();
         let this = self.clone();
         let sid = session_id.to_string();
-        tokio::spawn(async move { driver_loop(this, sid, gen, handle, rx).await });
+        tokio::spawn(async move { driver_loop(this, sid, gen, handle, rx, forking).await });
         Ok(Driver { tx })
     }
 
@@ -2130,14 +2287,21 @@ impl Sessions {
     async fn on_agent_event(self: &Arc<Self>, sid: &str, gen: u64, ev: AgentEvent) {
         let Ok(sess) = self.get(sid) else { return };
         let mut st = sess.st.lock().await;
-        if st.deleted || st.driver_gen != gen {
+        // 旧进程仍可能在关闭时报告误用了源会话。只处理尚未完成的同一次分叉。
+        if st.deleted || (st.driver_gen != gen && !matches!(ev, AgentEvent::ForkSourceReused { .. })) {
             return;
         }
         match ev {
             AgentEvent::Started { resume } => {
-                st.row.agent_session_id = Some(resume.agent_session_id);
-                st.row.launch_args = resume.launch_args;
-                self.persist(&st).await;
+                if apply_agent_resume(&mut st, resume) {
+                    self.persist(&st).await;
+                }
+            }
+            AgentEvent::ResumeUpdated { resume } => {
+                if st.row.agent_session_id.as_deref() == Some(resume.agent_session_id.as_str()) {
+                    st.row.launch_args = resume.launch_args;
+                    self.persist(&st).await;
+                }
             }
             AgentEvent::Title(t) => {
                 self.mark_first_event(&mut st).await;
@@ -2171,6 +2335,11 @@ impl Sessions {
             }
             AgentEvent::Background { tasks } => {
                 self.on_background(&mut st, tasks).await;
+            }
+            AgentEvent::ForkSourceReused { source_id } => {
+                if st.row.pending_fork.as_ref().is_some_and(|r| r.agent_session_id == source_id) {
+                    self.on_fork_source_reused(&mut st).await;
+                }
             }
             AgentEvent::Exited { code, error } => {
                 self.on_exited(&mut st, code, error).await;
@@ -2262,7 +2431,16 @@ impl Sessions {
             }
             Event::TurnDone { reason, usage, .. } => {
                 if st.turn.is_some() {
-                    self.end_turn(st, reason, usage, None).await;
+                    let fork_failed = reason == TurnDoneReason::Error && st.row.pending_fork.is_some();
+                    if fork_failed {
+                        if let Some(driver) = self.detach_driver(st).await {
+                            self.retire(st, driver);
+                        }
+                    }
+                    self.end_turn(st, reason, usage, fork_failed.then_some(SessionStatus::Error)).await;
+                    if fork_failed {
+                        self.notify_error(st).await;
+                    }
                     self.notify_changed(st);
                 }
             }
@@ -2534,6 +2712,36 @@ impl Sessions {
             }
         }
         self.persist(st).await;
+    }
+
+    async fn on_fork_source_reused(self: &Arc<Self>, st: &mut St) {
+        st.row.pending_fork = None;
+        st.row.fork_source_reused = true;
+        st.backlog.clear();
+        if st.queued {
+            st.queued = false;
+            self.sched.lock().unwrap().remove(&st.row.id);
+            self.kick_pump();
+        }
+        self.detach_driver(st).await;
+        self.emit(
+            st,
+            Event::Error {
+                code: FORK_SOURCE_REUSED.into(),
+                message: FORK_SOURCE_REUSED_MESSAGE.into(),
+                recoverable: false,
+                resets_at_ms: None,
+                limit_scope: None,
+            },
+        )
+        .await;
+        if st.turn.is_some() {
+            self.end_turn(st, TurnDoneReason::Error, None, Some(SessionStatus::Error)).await;
+        } else {
+            self.set_status(st, SessionStatus::Error, None).await;
+        }
+        self.persist(st).await;
+        self.notify_error(st).await;
     }
 
     /// driver 报告一次**插话**送进去了（`send` 返回 `Ok`）。如果这期间 turn 已经结束、积压里有消息在等它的结果
@@ -2992,6 +3200,8 @@ impl Sessions {
         let sess = self.get(session_id)?;
         let closing = {
             let mut st = sess.st.lock().await;
+            check_fork_start(&st)?;
+            st.scratch_copy_idle()?;
             self.deny_all(&mut st, "session restarted").await;
             let old = self.detach_driver(&mut st).await;
             if st.turn.is_some() {
@@ -3090,6 +3300,7 @@ impl Sessions {
     pub async fn set_archived(self: &Arc<Self>, session_id: &str, archived: bool) -> RpcResult<()> {
         let sess = self.get(session_id)?;
         let mut st = sess.st.lock().await;
+        st.scratch_copy_idle()?;
         // spec § 7.1：queued / starting / running / waiting_permission 时不能归档（先停止或答复）：归档状态下不跑 turn
         if archived
             && matches!(
@@ -3140,6 +3351,7 @@ impl Sessions {
             if st.deleted {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
             }
+            st.scratch_copy_idle()?;
             if matches!(st.wt_busy, Some(WtBusy::Syncing | WtBusy::Archiving | WtBusy::Renaming)) {
                 return Err(err(ErrorCode::Busy, "the session's worktree is busy; try again in a moment"));
             }
@@ -3293,6 +3505,7 @@ impl Sessions {
             if st.row.project.is_some() {
                 return Err(err(ErrorCode::Invalid, "only scratch sessions can be promoted"));
             }
+            st.scratch_copy_idle()?;
             if st.promoting || st.turn.is_some() || st.row.status == SessionStatus::Queued {
                 return Err(err(ErrorCode::Busy, "a turn is in progress"));
             }
@@ -3902,7 +4115,11 @@ impl Sessions {
             let cutoff = now_ms().saturating_sub(days as u64 * 86_400_000);
             for sess in self.all() {
                 let st = sess.st.lock().await;
-                if st.row.project.is_none() && st.row.status == SessionStatus::Ended && st.row.updated_ms < cutoff {
+                if st.row.project.is_none()
+                    && st.row.status == SessionStatus::Ended
+                    && st.row.updated_ms < cutoff
+                    && st.scratch_copy_idle().is_ok()
+                {
                     self.d.workspace.remove_scratch(&st.row.id);
                 }
             }
@@ -4022,7 +4239,7 @@ impl Drop for AgentPidGuard {
 
 /// 独占 `AgentHandle` 的任务。
 ///
-/// `Exited` 是终态：收到并交给状态机之后 driver 就收尾，不会再从已经关闭的事件通道里合成第二个 `Exited`。
+/// `Exited` 和 `ForkSourceReused` 是终态：交给状态机之后 driver 就收尾，不从关闭的通道再合成一次退出。
 /// `biased`：事件优先于命令，先把 adapter 已经发出的事件（包括 `Exited`）处理完。
 async fn driver_loop(
     sessions: Arc<Sessions>,
@@ -4030,6 +4247,7 @@ async fn driver_loop(
     gen: u64,
     mut handle: Box<dyn AgentHandle>,
     mut cmds: mpsc::UnboundedReceiver<DriverCmd>,
+    forking: bool,
 ) {
     let _pid = AgentPidGuard { sessions: sessions.clone(), sid: sid.clone(), gen };
     loop {
@@ -4038,7 +4256,7 @@ async fn driver_loop(
             ev = handle.events().recv() => {
                 match ev {
                     Some(ev) => {
-                        let exited = matches!(ev, AgentEvent::Exited { .. });
+                        let exited = matches!(ev, AgentEvent::Exited { .. } | AgentEvent::ForkSourceReused { .. });
                         sessions.on_agent_event(&sid, gen, ev).await;
                         if exited {
                             break;
@@ -4102,9 +4320,27 @@ async fn driver_loop(
                         if let Err(e) = handle.shutdown().await {
                             tracing::warn!(session = %sid, error = %e, "agent shutdown failed");
                         }
-                        let _ = reply.send(resume);
-                        // 把剩下的事件读空，让 adapter 的读取任务正常收尾（事件已被代号过滤，不会再进状态机）
-                        let _ = tokio::time::timeout(Duration::from_secs(2), async { while handle.events().recv().await.is_some() {} }).await;
+                        // 读空剩余事件，让 adapter 正常收尾。误用源会话的结果必须先落库，下一轮才能决定是否启动。
+                        let drain = async {
+                            while let Some(ev) = handle.events().recv().await {
+                                if matches!(ev, AgentEvent::ForkSourceReused { .. }) {
+                                    return Some(ev);
+                                }
+                            }
+                            None
+                        };
+                        let delayed_reply = if forking && resume.is_none() {
+                            Some(reply)
+                        } else {
+                            let _ = reply.send(resume);
+                            None
+                        };
+                        if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), drain).await {
+                            sessions.on_agent_event(&sid, gen, ev).await;
+                        }
+                        if let Some(reply) = delayed_reply {
+                            let _ = reply.send(None);
+                        }
                         return;
                     }
                 }
@@ -4136,12 +4372,26 @@ fn describe_wait(d: Duration) -> String {
 /// 现在的设置旧（关闭期间 / 关闭之后用户改过、清过设置），所以没有存活进程时再按**当前**设置同步一遍，
 /// 否则 `set_settings` 刚清掉的值会被这个迟到的快照写回来。
 ///
-/// 无条件收下。发消息拉起新进程的路径用它：旧句柄是先等它关完才 spawn 的，期间没有更新的进程写过库；id 和库里不同只可能是
-/// 旧进程最后那个带新 id 的 `Started` 因为 `detach` 已经递增了 `driver_gen` 被丢了，这时关闭句柄的才是最新的。
-fn adopt_closing_resume(st: &mut St, r: ResumeHandle) {
+/// 待分叉时只收下已建立的、不同于源会话的句柄。
+fn apply_agent_resume(st: &mut St, r: ResumeHandle) -> bool {
+    if st.row.fork_source_reused {
+        return false;
+    }
+    if let Some(source) = &st.row.pending_fork {
+        if r.agent_session_id.is_empty() || r.agent_session_id == source.agent_session_id || !r.conversation_started() {
+            return false;
+        }
+        st.row.pending_fork = None;
+    }
     st.row.agent_session_id = Some(r.agent_session_id);
     st.row.launch_args = r.launch_args;
-    if st.driver.is_none() {
+    true
+}
+
+/// 收下最新的句柄。发消息拉起新进程的路径用它：旧句柄是先等它关完才 spawn 的，期间没有更新的进程写过库；id 和库里不同只可能是
+/// 旧进程最后那个带新 id 的 `Started` 因为 `detach` 已经递增了 `driver_gen` 被丢了，这时关闭句柄的才是最新的。
+fn adopt_closing_resume(st: &mut St, r: ResumeHandle) {
+    if apply_agent_resume(st, r) && st.driver.is_none() {
         sync_launch_args(&mut st.row.launch_args, &st.row.settings);
     }
 }
@@ -4188,9 +4438,8 @@ mod launch_args_tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn a_closing_handle_with_another_agent_session_id_is_not_adopted() {
-        let row = SessionRow {
+    fn session_row() -> SessionRow {
+        SessionRow {
             id: "s".into(),
             project: None,
             project_loc: None,
@@ -4204,6 +4453,9 @@ mod launch_args_tests {
             settings: SessionSettings::default(),
             agent_session_id: Some("B".into()),
             launch_args: json!({"conversation_started": false}),
+            forked_from: None,
+            pending_fork: None,
+            fork_source_reused: false,
             created_ms: 0,
             updated_ms: 0,
             last_seq: 0,
@@ -4212,8 +4464,12 @@ mod launch_args_tests {
             preview: None,
             worktree_id: None,
             todo_id: None,
-        };
-        let mut st = St::new(row);
+        }
+    }
+
+    #[test]
+    fn a_closing_handle_with_another_agent_session_id_is_not_adopted() {
+        let mut st = St::new(session_row());
         let old = ResumeHandle { agent_session_id: "A".into(), launch_args: json!({"conversation_started": false}) };
         assert!(!adopt_closing_resume_if_same_session(&mut st, old.clone()));
         assert_eq!(st.row.agent_session_id.as_deref(), Some("B"));
@@ -4229,6 +4485,25 @@ mod launch_args_tests {
         let any = ResumeHandle { agent_session_id: "C".into(), launch_args: json!({}) };
         assert!(adopt_closing_resume_if_same_session(&mut st, any));
         assert_eq!(st.row.agent_session_id.as_deref(), Some("C"));
+    }
+
+    #[test]
+    fn only_an_established_new_agent_session_consumes_the_pending_fork() {
+        let mut st = St::new(session_row());
+        st.row.agent_session_id = None;
+        let source = ResumeHandle { agent_session_id: "source".into(), launch_args: json!({}) };
+        st.row.pending_fork = Some(source.clone());
+        assert!(!apply_agent_resume(&mut st, source.clone()));
+        let child = |started| ResumeHandle {
+            agent_session_id: "child".into(),
+            launch_args: json!({"conversation_started": started}),
+        };
+        assert!(!apply_agent_resume(&mut st, child(false)));
+        assert_eq!(st.row.pending_fork.as_ref(), Some(&source));
+        assert!(st.row.agent_session_id.is_none());
+        assert!(apply_agent_resume(&mut st, child(true)));
+        assert!(st.row.pending_fork.is_none());
+        assert_eq!(st.row.agent_session_id.as_deref(), Some("child"));
     }
 
     #[test]

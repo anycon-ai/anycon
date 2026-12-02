@@ -22,7 +22,7 @@ import { useTodos } from '../store'
 import { isAgentSource, isHumanSource, isOtherSource } from '../source'
 import { isClosed, UI_STATES, type UpdateFields, type ViewTodo } from '../types'
 import { cleanHintText } from '@/lib/hint'
-import { bodyError, cleanOneLine, type FieldError } from '../validate'
+import { bodyError, cleanOneLine, TWIN_BODY_BYTES, utf8Bytes, type FieldError } from '../validate'
 import { dueFromInput } from './CaptureForm'
 import { activityOf, isReview } from '../activity'
 import { DispatchDialog } from './DispatchDialog'
@@ -85,6 +85,9 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
   const openCopy = useOpenCopy(item.node_id, item.id)
   const stateSupported = useNodeSupportsState(item.node_id)
 
+  // 交给 Twin 的项：备注比分拣读的长度长时说一声（不拦保存，派出去的 agent 拿到的是全文）
+  const draftBodyBytes = draft && item.handler === 'twin' ? utf8Bytes(draft.values.body) : 0
+  const twinReadsPart = draftBodyBytes > TWIN_BODY_BYTES
   const dirty = draft ? dirtyFields(draft) : []
   const repeatProblem = repeatInputProblem(draft?.values.repeat ?? '')
   // 编辑期间别处改了的字段：没改过的字段不会被发出去（保存只发用户改过的），在这里告诉用户；两边都改了的字段让用户选
@@ -210,6 +213,11 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
             <span id={bodyHintId} className="block text-xs font-normal text-fg-subtle" data-testid="todo-edit-body-hint">
               {t('todos.bodyHint')}
             </span>
+            {twinReadsPart ? (
+              <span className="block text-xs font-normal text-warning" role="status" data-testid="todo-edit-body-twin-limit">
+                {t('todos.bodyTwinLimit', { bytes: draftBodyBytes, limit: TWIN_BODY_BYTES })}
+              </span>
+            ) : null}
           </label>
           {stateSupported && draftForm.choice !== 'none' && draftForm.keepState ? <StateExamples onAppend={appendToBody} testId="todo-edit-state-examples" /> : null}
           <div className="flex flex-wrap gap-3">

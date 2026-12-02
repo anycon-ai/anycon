@@ -501,6 +501,7 @@
     "fieldBody": "备注",
     "noBody": "没有备注。",
     "bodyHint": "让 agent 处理或交给 Twin 时，标题和备注就是给它的任务说明：标题在前，备注接在后面。anycon 还会在后面加几段，比如要求最后写一份简短的报告。完整的内容可以在「让 agent 处理」里预览，周期项在「预览发给 agent 的内容」里看。",
+    "bodyTwinLimit": "备注现在有 {{bytes}} 字节。Twin 决定怎么处理这一项时只读前 {{limit}} 字节（汉字约 2600 个），派出去的 agent 仍然拿到全文。把 Twin 做决定要看的内容写在前面。",
     "runState": {
       "keep": {
         "label": "跨次保留状态",

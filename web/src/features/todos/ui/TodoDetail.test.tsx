@@ -1,6 +1,6 @@
 // 清单项详情（spec/web.md § 4.12）：编辑只发改了的字段、正文按消毒的 Markdown 渲染、删除要确认、agent 项的来源链接、
 // 失败的操作有「重试 / 丢弃」、不出现「让 agent 处理」。
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeInfo } from '@/protocol'
@@ -102,6 +102,29 @@ describe('editing', () => {
     const update = daemon.log.filter((l) => l.method === 'todo.update').at(-1)!
     expect(update.params).toEqual({ id: 't', title: 'new title' })
     expect(daemon.todos.get('t')).toMatchObject({ title: 'new title', body: 'old body', project: 'api' })
+  })
+
+  it('says how much of the notes the Twin reads once they are longer than that, only for an item handed to the Twin', async () => {
+    const user = userEvent.setup()
+    // 2667 个汉字是 8001 字节：字符数没到 8000，按字节算已经超了
+    const long = '字'.repeat(2667)
+    await show({ id: 't', title: 'x', body: long, handler: 'twin' })
+    await user.click(screen.getByTestId('todo-edit'))
+    const note = screen.getByTestId('todo-edit-body-twin-limit')
+    expect(note).toHaveTextContent(/8001/)
+    expect(note).toHaveTextContent(/8000/)
+    // 不拦保存
+    expect(screen.getByTestId('todo-save')).not.toBeDisabled()
+    // 缩到上限以内就没有了
+    fireEvent.change(screen.getByTestId('todo-edit-body'), { target: { value: '字'.repeat(2666) } })
+    expect(screen.queryByTestId('todo-edit-body-twin-limit')).toBeNull()
+  })
+
+  it('does not mention the Twin limit on an item you handle yourself', async () => {
+    const user = userEvent.setup()
+    await show({ id: 't', title: 'x', body: '字'.repeat(2667) })
+    await user.click(screen.getByTestId('todo-edit'))
+    expect(screen.queryByTestId('todo-edit-body-twin-limit')).toBeNull()
   })
 
   it('the notes field says that the title and notes are what an agent or the Twin gets', async () => {

@@ -7,6 +7,8 @@ import { repeatError } from './repeat'
 export const TITLE_MAX = 200
 export const PROJECT_MAX = 200
 export const BODY_MAX_BYTES = 16 * 1024
+/** Twin 决定怎么处理一项时读的备注长度（daemon 的分拣输入，docs/spec/daemon.md § 26.4）：超过的部分它看不到，派出去的 agent 仍然拿到全文。 */
+export const TWIN_BODY_BYTES = 8000
 
 /** 控制字符（含制表符、换行）和 U+2028 / U+2029：单行字段里都不许有。 */
 const LINE_BAD = /[\p{Cc}\u2028\u2029]/u

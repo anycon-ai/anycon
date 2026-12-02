@@ -502,6 +502,7 @@
     "fieldBody": "Notes",
     "noBody": "No notes.",
     "bodyHint": "When an agent or the twin handles this item, the title and notes are its instructions: the title first, then the notes. anycon also adds a few lines after them, such as asking for a short report at the end. To see the whole message, use the preview in “Let an agent handle it”, or “Preview what the agent receives” on a repeating item.",
+    "bodyTwinLimit": "The notes are {{bytes}} bytes. When the twin decides what to do with this item it reads only the first {{limit}} bytes; the agent it dispatches still receives all of them. Put what the twin needs for that decision near the top.",
     "runState": {
       "keep": {
         "label": "Keep state across runs",

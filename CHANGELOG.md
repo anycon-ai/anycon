@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- Web UI: editing an item that is handed to the twin shows a note under the notes field once they are longer than 8000 bytes: the current size, that the twin reads only the first 8000 bytes when it decides what to do, and that the dispatched agent still receives all of them. It does not block saving.
+
+### Fixed
+
+- Twin: triage read only the first 1800 bytes of an item's body (about 600 Chinese characters) and was not told the rest existed, so for a longer task description it asked you for requirements that were already written further down. It now reads the first 8000 bytes and, when a body is longer than that, is told how much it was shown and that the dispatched agent receives all of it. It is also told what a dispatch adds to the first message (the closing report request and, for copies of a repeating item that keeps state, the state commands and template id), so a body that says "the commands are below" no longer looks incomplete. An item in the triage input is now at most 12 KiB instead of 6 KiB; the 32 KiB total is unchanged, so fewer long items fit in one wake.
+
 ## [0.4.7] - 2026-12-02
 
 ### Added

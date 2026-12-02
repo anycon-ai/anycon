@@ -345,8 +345,8 @@ async fn supervise(
     timeout: Duration,
     stop_timeout: Duration,
 ) -> Result<u8, DaemonError> {
-    let log = crate::config::LogConfig::default();
-    let log_guard = crate::logging::init(&paths.logs_dir(), &log.level, log.retention_days, true);
+    // 日志保留策略由正常启动的 daemon 按配置执行，监督进程只追加日志。
+    let log_guard = crate::logging::init(&paths.logs_dir(), "info", 0, true);
     let result = supervise_inner(paths, &mut journal, role, timeout, stop_timeout).await;
     if let Err(error) = &result {
         tracing::error!(version = journal.version, %error, "update supervisor failed");

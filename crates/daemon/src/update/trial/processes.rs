@@ -232,6 +232,8 @@ async fn commits_the_candidate_and_preserves_the_old_executable() {
     let home = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(home.path());
     fixture.init_daemon().await;
+    let old_log = fixture.paths.logs_dir().join("daemon.log.2000-01-01");
+    File::create(&old_log).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
     let old_bin = fs::read(&fixture.exe).unwrap();
     fixture.stage("2.0.0", "daemon");
     let mut process = fixture.begin(TEST_TIMEOUT);
@@ -241,6 +243,7 @@ async fn commits_the_candidate_and_preserves_the_old_executable() {
     fixture.reached(&format!("supervisor {OLD} {}", process.pgid)).await;
     assert_eq!(fs::read(fixture.exe.with_file_name(".anycon.previous")).unwrap(), old_bin);
     assert!(fs::read_to_string(&fixture.exe).unwrap().contains(&format!("{ENTRY}='daemon'")));
+    assert!(old_log.exists());
     assert!(!recoverable(&fixture.paths).unwrap());
     assert_eq!(
         install::status_offline(&fixture.paths, &crate::config::Config::default()).phase,

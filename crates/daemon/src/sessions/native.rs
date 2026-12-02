@@ -167,34 +167,28 @@ async fn list_page(adapter: &dyn Adapter, req: &NativeSessionListRequest) -> Rpc
 }
 
 async fn verify(adapter: &dyn Adapter, req: &NativeSessionListRequest, id: &str) -> RpcResult<()> {
-    let missing = || err(ErrorCode::NotFound, "native session could not be verified in this project");
-    let mut req = req.clone();
-    let found = tokio::time::timeout(VERIFY_TIMEOUT, async {
-        let mut cursors = HashSet::new();
-        loop {
-            let page = match list_page(adapter, &req).await {
-                Ok(page) => page,
-                Err(e) if e.stable_code() == Some(ErrorCode::Unsupported) => return Err(e),
-                Err(_) => return Err(missing()),
-            };
-            if page.sessions.iter().any(|session| session.agent_session_id == id) {
-                return Ok(());
-            }
-            let Some(next) = page.next_cursor else { return Err(missing()) };
-            if next.len() > MAX_CURSOR_BYTES || !cursors.insert(next.clone()) {
-                return Err(missing());
-            }
-            req.cursor = Some(next);
-        }
-    })
-    .await;
-    found.unwrap_or_else(|_| Err(missing()))
+    let found = tokio::time::timeout(VERIFY_TIMEOUT, adapter.has_native_session(req.clone(), id))
+        .await
+        .map_err(|_| err(ErrorCode::AgentUnavailable, "native session verification timed out"))?
+        .map_err(adapter_error)?;
+    if found {
+        Ok(())
+    } else {
+        Err(err(ErrorCode::NotFound, "native session was not found in this project"))
+    }
 }
 
 fn adapter_error(error: AdapterError) -> RpcError {
     match error {
         AdapterError::Unsupported(message) => err(ErrorCode::Unsupported, message),
         AdapterError::InvalidSettings { reason, .. } => err(ErrorCode::Invalid, reason),
+        AdapterError::NativeSessionDirectorySymlink => {
+            let mut e = err(ErrorCode::AgentUnavailable, error.to_string());
+            if let Some(data) = &mut e.data {
+                data.reason = Some("native_projects_symlink".into());
+            }
+            e
+        }
         _ => err(ErrorCode::AgentUnavailable, "could not list the agent's native sessions"),
     }
 }

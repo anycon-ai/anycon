@@ -1228,6 +1228,7 @@
     "loading": "正在读取终端会话",
     "sessions": "终端会话",
     "empty": "这个项目目录下没有终端会话。",
+    "emptyPages": "最近几页没有匹配的会话。可以加载更多继续查找。",
     "openExisting": "已在 anycon 中 · 打开会话",
     "mode": "导入方式",
     "takeover": "接管",
@@ -1246,7 +1247,9 @@
     "errors": {
       "unsupported": "这个 agent 不支持导入终端会话。",
       "agent_unavailable": "这个 agent 当前不可用。",
-      "not_found": "无法确认这个终端会话属于该项目目录。"
+      "discovery_failed": "这个 agent 暂时无法查询终端会话，请重试。",
+      "native_projects_symlink": "Claude Code 的 projects 目录是符号链接。anycon 只扫描实际目录。",
+      "not_found": "在该项目目录下没有找到这个终端会话。"
     }
   },
   "fork": {

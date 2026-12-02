@@ -189,7 +189,9 @@ agent 随时可以用 `config_option_update` / `current_mode_update` 改它。�
 
 ## 原生会话导入
 
-`initialize.agentCapabilities.sessionCapabilities.list` 是对象且 agent 声明 `resume` 或 `loadSession` 时，`capabilities.import` 为 true。用独立的 ACP 查询进程调用稳定的 `session/list { cwd, cursor? }`。只保留返回的 cwd 解析到该项目目录的会话，按上游游标收集后，按更新时间降序给 anycon 分页。更新时间可缺失，稳定协议没有预览字段。查询进程带总时限，用完关闭。接管走现有的 `session/resume` 或 `session/load`，重放事件不显示。ACP 没有稳定的原生分叉方法，副本不可用。
+`initialize.agentCapabilities.sessionCapabilities.list` 是对象且 agent 声明 `resume` 或 `loadSession` 时，`capabilities.import` 为 true。用独立的 ACP 查询进程调用稳定的 `session/list { cwd, cursor? }`。只保留返回的 cwd 解析到该项目目录的会话。保留上游页序和游标，每页按更新时间降序排列。超过 anycon 页大小时，按更新时间和会话 id 在同一个上游页内续读。更新时间可缺失，稳定协议没有预览字段。查询进程带总时限，用完关闭。
+
+接管走现有的 `session/resume` 或 `session/load`，重放事件不显示。按续接后声明的会话选项应用模型和模式，agent 无法应用时发出 `agent_setting_failed`。通用 ACP 拒绝 `system_prompt_append`，Antigravity 只支持新建时设置，接管时拒绝。ACP 没有稳定的原生分叉方法，副本不可用。
 
 ## 会话的新开、续接、脱离
 

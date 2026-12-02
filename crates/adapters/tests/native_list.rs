@@ -98,7 +98,29 @@ async fn codex_passes_server_cursor_and_filters_to_project_and_interactive_sourc
 }
 
 #[tokio::test]
-async fn acp_walks_agent_cursors_and_sorts_before_anycon_pagination() {
+async fn codex_verifies_a_single_id_in_one_filtered_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let req = request(&tmp, "codex", false);
+    let adapter = CodexAdapter::new();
+    assert!(adapter.has_native_session(req.clone(), "older").await.unwrap());
+    assert!(!adapter.has_native_session(req.clone(), "missing").await.unwrap());
+    assert!(matches!(adapter.has_native_session(req.clone(), "ignored-filter").await, Err(AdapterError::Protocol(_))));
+    let rows = requests(&tmp);
+    let lists: Vec<_> = rows.iter().filter(|r| r["method"] == "thread/list").collect();
+    assert_eq!(lists.len(), 3);
+    for (r, id) in lists.into_iter().zip(["older", "missing", "ignored-filter"]) {
+        let p = &r["params"];
+        assert_eq!(p["includedThreadIds"], json!([id]));
+        assert_eq!(p["cwd"], json!(req.cwd));
+        assert_eq!(p["sourceKinds"], json!(["cli", "vscode", "appServer"]));
+        assert_eq!(p["archived"], false);
+        assert!(p["cursor"].is_null());
+    }
+    assert_processes_exited(&rows);
+}
+
+#[tokio::test]
+async fn acp_uses_a_keyset_inside_agent_pages_then_passes_the_upstream_cursor() {
     let tmp = tempfile::tempdir().unwrap();
     let mut req = request(&tmp, "acp", false);
     let adapter = AcpAdapter::new("test-native");
@@ -107,6 +129,9 @@ async fn acp_walks_agent_cursors_and_sorts_before_anycon_pagination() {
     assert_eq!(p.sessions[0].agent_session_id, "newer");
     assert_eq!(p.sessions[0].updated_ms, 1_767_312_061_250);
     assert!(p.sessions[0].preview.is_none());
+    req.cursor = p.next_cursor;
+    let p = adapter.list_native_sessions(req.clone()).await.unwrap();
+    assert_eq!(p.sessions[0].agent_session_id, "next-tie");
     req.cursor = p.next_cursor;
     let p = adapter.list_native_sessions(req.clone()).await.unwrap();
     assert_eq!(p.sessions[0].agent_session_id, "older");
@@ -118,9 +143,9 @@ async fn acp_walks_agent_cursors_and_sorts_before_anycon_pagination() {
     let rows = requests(&tmp);
     let lists: Vec<_> = rows.iter().filter(|v| v["method"] == "session/list").collect();
     assert!(lists.iter().all(|v| v["params"]["cwd"] == json!(req.cwd)));
-    assert!(lists[0]["params"]["cursor"].is_null());
-    assert_eq!(lists[1]["params"]["cursor"], "acp-next");
-    assert_eq!(lists[0]["pid"], lists[1]["pid"]);
+    assert_eq!(lists.len(), 4);
+    assert!(lists[..3].iter().all(|r| r["params"]["cursor"].is_null()));
+    assert_eq!(lists[3]["params"]["cursor"], "acp-next");
     assert_processes_exited(&rows);
 }
 

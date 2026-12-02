@@ -82,7 +82,11 @@ impl Adapter for CodexAdapter {
         &self,
         req: anycon_agent_api::NativeSessionListRequest,
     ) -> Result<anycon_protocol::SessionImportListResult> {
-        native::list(req).await
+        native::list(req, None).await
+    }
+
+    async fn has_native_session(&self, req: anycon_agent_api::NativeSessionListRequest, id: &str) -> Result<bool> {
+        native::has_session(req, id).await
     }
 
     fn native_resume_handle(&self, id: &str) -> Result<anycon_agent_api::ResumeHandle> {
@@ -110,5 +114,5 @@ impl Diagnosable for CodexAdapter {
 }
 
 fn native_resume(id: &str) -> Result<anycon_agent_api::ResumeHandle> {
-    crate::common::native::resume(id, serde_json::Value::Null)
+    crate::common::native::resume(id, serde_json::json!({ "instructions_applied": null }))
 }

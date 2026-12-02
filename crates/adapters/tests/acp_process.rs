@@ -799,6 +799,46 @@ async fn resume_uses_session_resume_in_a_new_process() {
 }
 
 #[tokio::test]
+async fn native_takeover_applies_acp_model_and_mode_after_resume_or_load() {
+    for (caps, method) in [("resume", "session/resume"), ("load", "session/load")] {
+        let h = AcpHarness::new().var("FAKE_ACP_CAPS", caps);
+        let mut origin = h.spawn(SessionSettings::default(), None).await;
+        let id = started(&mut origin).await.agent_session_id;
+        run_turn(&mut origin, "remember this").await;
+        origin.shutdown().await.unwrap();
+
+        let info = h.info().await;
+        let invalid = settings(|s| s.system_prompt_append = Some("Answer in French.".into()));
+        assert!(matches!(h.adapter.validate_settings(&info, &invalid),
+            Err(AdapterError::InvalidSettings { field, .. }) if field == "system_prompt_append"));
+
+        let resume = h.adapter.native_resume_handle(&id).unwrap();
+        let mut handle = h
+            .spawn(
+                settings(|s| {
+                    s.model = Some("smart".into());
+                    s.mode = Some("code".into());
+                }),
+                Some(resume),
+            )
+            .await;
+        assert_eq!(started(&mut handle).await.agent_session_id, id);
+        assert!(error_codes(&run_turn(&mut handle, "continue").await).is_empty());
+        assert_eq!(h.requests(method)[0]["params"]["sessionId"], id);
+        let sets = h.requests("session/set_config_option");
+        assert_eq!(sets[0]["params"], json!({"sessionId": id, "configId": "model", "value": "smart"}));
+        assert_eq!(sets[1]["params"], json!({"sessionId": id, "configId": "mode", "value": "code"}));
+        let methods = h.methods();
+        let opened = methods.iter().position(|m| m == method).unwrap();
+        assert_eq!(
+            &methods[opened + 1..opened + 4],
+            ["session/set_config_option", "session/set_config_option", "session/prompt"]
+        );
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn resume_falls_back_to_session_load_and_swallows_the_replayed_history() {
     let h = AcpHarness::new().var("FAKE_ACP_CAPS", "load,image");
     let mut handle = h.spawn(SessionSettings::default(), None).await;

@@ -530,17 +530,21 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 `session.import_list { project, agent, cursor?, limit? }` → `{ sessions, next_cursor? }`。每项为 `{ agent_session_id, title?, preview?, updated_ms, created_ms?, imported_session_id? }`。预览来自可获得的第一条用户消息开头，最多 200 字符。更新时间以 Unix 毫秒表示，缺失时为 0。按更新时间降序排列，缺省每页 30 项，`limit` 规整到 1–100。游标由实现提供，原样给下一页请求（项目、agent 不变）。一页可以少于 `limit` 或为空，直到没有 `next_cursor` 才到末尾。会话在翻页期间可能变化。
 
 - 项目按 ADR-33 定位和复核，原生会话的 cwd 必须解析到项目目录本身。其它目录（包括 anycon 的 worktree）和 scratch 不支持。Codex 和 ACP 查询时也把 canonical cwd 送给 agent 过滤，daemon 能看到的记录受 agent 的目录索引所限。
-- Claude Code 在 daemon 的 `CLAUDE_CONFIG_DIR`（缺省 `~/.claude`）下取 `projects/<cwd 编码>/`，cwd 的非 ASCII 字母数字字符编码为 `-`。只取修改时间最近的 1000 个 UUID 命名的常规 `.jsonl` 候选，按文件修改时间分页。每个候选只读开头 64 KiB，逐行尽量提取 cwd、标题和预览。目录编码可能重名，必须有顶层记录的 cwd 匹配；侧链记录、无法确认 cwd 的文件和符号链接不进入列表。格式由 Claude Code 管理，没读到标题或预览时省略。
-- Codex 用短生命周期的独立 app-server 进程调用 `thread/list`，传 `cwd`、`sourceKinds: ["cli", "vscode", "appServer"]` 和 `archived: false`，按 `updated_at` 降序，沿用上游游标。跳过子 agent 和临时线程。ACP 的 `session/list` 要在握手中声明，并要求 `session/resume` 或 `session/load`。查询进程用上游游标逐页收集再按更新时间给 anycon 分页；稳定协议没有预览字段。Antigravity 按同一能力判断。
+- Claude Code 在 daemon 的 `CLAUDE_CONFIG_DIR`（缺省 `~/.claude`）下取 `projects/<cwd 编码>/`。每个非 ASCII 字母数字的 UTF-16 码元编码为 `-`。按 Claude Code 2.1.332 的规则，编码超过 200 字符时，保留前 200 字符，再接 `-` 和原始路径哈希的绝对值（UTF-16 码元逐个乘 31 加入，32 位有符号回绕，绝对值用 36 进制表示）。
+- Claude Code 只取修改时间最近的 1000 个 UUID 命名的常规 `.jsonl` 候选，按修改时间降序、同一时间按文件名升序翻页。每个文件从开头逐行流式扫描，最多 8 MiB。常规大小的行解析 JSON 以尝试提取标题和预览。超过 8 KiB 的行只保留有界的顶层归属字段，因而能从大消息之后或后续行取 cwd。找到可用于核对归属的 cwd 就停止。目录编码可能重名，必须核对顶层的 cwd。跳过坏行、侧链和无法确认归属的文件，标题和预览可缺省。跳过符号链接，若 `projects` 本身是符号链接则返回 `agent_unavailable`，带 `data.reason = "native_projects_symlink"`。
+- Codex 用短生命周期的独立 app-server 进程调用 `thread/list`，传 `cwd`、`sourceKinds: ["cli", "vscode", "appServer"]` 和 `archived: false`，按 `updated_at` 降序，沿用上游游标。跳过子 agent 和临时线程。校验单个 id 时用同样的筛选条件加上 `includedThreadIds: [id]`。
+- ACP 的 `session/list` 要在握手中声明，并要求 `session/resume` 或 `session/load`。沿用 agent 提供的页序和上游游标。每个上游页按更新时间降序、同一时间按会话 id 升序排列，超过 anycon 页大小的部分按该排序键续读。稳定协议没有预览字段。Antigravity 按同一能力判断。
+- Claude Code 和 ACP 的本地游标以最后一个候选的时间和名称为界，较前位置插入或删除不会使后续未变动的条目漏出。翻页期间如果某个会话更新并排到游标之前，重新加载列表即可看到。
 - 子进程查询有总时限，结束后关闭进程。列出的标题和预览只用于这次结果，完整的原生文件和旧对话留在节点本机，不进入 anycon 的事件流、搜索或日志。远程客户端的列表结果经 Noise 传送，hub 只看到传输元数据。
 
-`session.import { project, agent, agent_session_id, copy?, settings? }` → `SessionSummary`。adapter 先校验 id 格式并生成私有续接句柄，daemon 再通过同一套列表逻辑确认 id 属于对应项目和 agent，无法确认时返回 `not_found`。验证最多等待 20 秒，写库前再次复核项目。两种模式都直接在项目目录工作，设置按 `session.create` 的默认值和校验处理，且须符合 adapter 对已有对话的设置限制。缺省取节点及 agent 的默认设置，原生会话之前的模型和模式不参与计算。比如 Antigravity 的 `system_prompt_append` 只能在新建原生对话时设置，接管时显式指定会返回 `invalid_settings`。
+`session.import { project, agent, agent_session_id, copy?, settings? }` → `SessionSummary`。adapter 先校验 id 格式并生成私有续接句柄，daemon 再通过列表的筛选规则确认 id 属于对应项目和 agent。查询成功但没有匹配时返回 `not_found`。超时、查询进程无法启动等查询失败返回 `agent_unavailable`。验证最多等待 20 秒，写库前再次复核项目。两种模式都直接在项目目录工作，设置按 `session.create` 的默认值和校验处理，且须符合 adapter 对已有对话的设置限制。缺省取节点及 agent 的默认设置，原生会话之前的模型和模式不参与计算。比如 Antigravity 的 `system_prompt_append` 只能在新建原生对话时设置，接管时指定会返回 `invalid_settings`。
 
 - **接管**（`copy` 缺省或为 false）：保存这个原生 id，第一次 `send` 走 § 7.4 的续接。之后在终端里续接同一个会话能看到经 anycon 追加的内容。已有任何现存 anycon 会话（包括归档或由 anycon 创建的会话）占用同 agent、同 id 时，回 `invalid`、`data.reason = "already_imported"`、`data.session_id` 为当前占用者。列表用 `imported_session_id` 标记它。会话的原生 id 变化（如续接失败后重开）或 anycon 会话删除后，旧 id 不再由该会话占用。
 - **导入副本**（`copy = true`）：沿用 `session.fork` 的待分叉机制，首次拉起时从当时的原生会话末尾分叉。原生源保留，副本有自己的 id，已有占用也可以导入副本。agent 不支持分叉时回 `unsupported`。两者都不自动发送消息。
 - **并发使用**：daemon 无法检测终端会话是否仍开着。接管后同时使用终端和 anycon 时，两边可以同时写同一个原生会话。终端会话还开着时用导入副本。
 - **历史**：新会话的事件和用量从零开始。摘要保留 `imported_from: { agent_session_id, copy, at_ms }` 供展示。旧对话供 agent 原生续接或分叉使用。这一版不把原生历史翻译成 anycon 事件。ZIP 保留来源字段，导入 ZIP 时不恢复当前原生 id 或待分叉句柄（§ 20）。
 - 节点和 agent 必须声明导入能力。两种 RPC 均拒绝 `twin` 设备。导入成功审计一条 `session.import`，包含会话 id、原生来源和设置元数据。MCP 没有这两个工具。
+- 列出与导入在同一客户端的其它请求之外并发执行。普通 daemon 更新等待这两个请求完成才进入安装，安装期间新的请求返回 `busy`。
 
 ### 7.9 历史分页
 

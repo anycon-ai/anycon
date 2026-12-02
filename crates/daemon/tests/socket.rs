@@ -204,6 +204,80 @@ async fn node_info_agent_list_and_end_to_end_session_over_the_socket() {
 }
 
 #[tokio::test]
+async fn native_queries_leave_permission_and_send_responsive_on_the_same_socket() {
+    let td = TestDaemon::start_with(&[], true).await;
+    td.fake.import_supported.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut s = Sock::connect(&td).await;
+    let _: AgentListResult = s.call(methods::AGENT_LIST, json!({"refresh": true})).await.unwrap();
+    let _: Project = s.call(methods::WORKSPACE_CREATE, json!({"name": "alpha"})).await.unwrap();
+
+    for (i, method) in [methods::SESSION_IMPORT_LIST, methods::SESSION_IMPORT].into_iter().enumerate() {
+        let running: SessionSummary = s
+            .call(
+                methods::SESSION_CREATE,
+                json!({
+                    "agent": "fake", "prompt": "run a permission check", "message_id": format!("permission-{i}")
+                }),
+            )
+            .await
+            .unwrap();
+        let other: SessionSummary = s.call(methods::SESSION_CREATE, json!({"agent": "fake"})).await.unwrap();
+        let _: Empty = s.call(methods::SESSION_WATCH, json!({"session_id": running.id})).await.unwrap();
+        let permission: PermissionRequest =
+            serde_json::from_value(s.next_note(|n| n.method == methods::PERMISSION_REQUEST).await.params).unwrap();
+        assert_eq!(permission.session_id, running.id);
+
+        let (entered, release) = td.fake.pause_next_native_list();
+        s.next += 1;
+        let query = s.next;
+        let request = RpcMessage::request(
+            query,
+            method,
+            json!({
+                "project": "alpha", "agent": "fake", "agent_session_id": "absent"
+            }),
+        );
+        s.send_raw(&String::from_utf8(request.encode()).unwrap()).await;
+        tokio::time::timeout(T, entered).await.unwrap().unwrap();
+
+        let _: Empty = s
+            .call(
+                methods::PERMISSION_RESPOND,
+                json!({
+                    "request_id": permission.request_id, "option_id": "allow"
+                }),
+            )
+            .await
+            .unwrap();
+        let _: SessionSendResult = s
+            .call(
+                methods::SESSION_SEND,
+                json!({
+                    "session_id": other.id, "message_id": format!("send-{i}"), "content": "Keep working"
+                }),
+            )
+            .await
+            .unwrap();
+
+        release.send(()).unwrap();
+        loop {
+            match s.read_msg().await {
+                RpcMessage::Response(r) if r.id == RpcId::Num(query) => {
+                    assert_eq!(
+                        r.error.and_then(|e| e.stable_code()),
+                        (method == methods::SESSION_IMPORT).then_some(ErrorCode::NotFound)
+                    );
+                    break;
+                }
+                RpcMessage::Notification(n) => s.notes.push(n),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+    td.shutdown().await;
+}
+
+#[tokio::test]
 async fn workspace_and_fs_methods_over_the_socket() {
     let td = TestDaemon::start_with(&[], true).await;
     let mut s = Sock::connect(&td).await;

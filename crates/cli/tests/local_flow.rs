@@ -6,6 +6,52 @@ use std::time::Duration;
 
 use common::*;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn native_list_keeps_successes_and_reports_each_failed_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("anycon");
+    let claude_home = tmp.path().join("claude");
+    let codex_home = tmp.path().join("codex");
+    let external = tmp.path().join("external");
+    for dir in [&claude_home, &codex_home, &external] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::os::unix::fs::symlink(&external, claude_home.join("projects")).unwrap();
+    init(&home, &tmp.path().join("workspace"), "box", Some("http://127.0.0.1:1")).await;
+    let claude = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/fake-claude");
+    let command = format!("'{}'", claude.display());
+    let env = [
+        ("HOME", tmp.path().to_str().unwrap()),
+        ("CODEX_HOME", codex_home.to_str().unwrap()),
+        ("CLAUDE_CONFIG_DIR", claude_home.to_str().unwrap()),
+        ("ANYCON_MOCK_AGENT", "1"),
+        ("ANYCON_AGENTS__CODEX__ENABLED", "false"),
+        ("ANYCON_AGENTS__CLAUDE-CODE__COMMAND", command.as_str()),
+    ];
+    let daemon = start_daemon(&home, &env).await;
+    let project = anycon(&home, &["projects", "create", "demo"], None, &env).await;
+    assert_eq!(project.code, 0, "{}", project.stderr);
+    for json in [false, true] {
+        let mut args = vec!["native", "ls", "--project", "demo"];
+        if json {
+            args.push("--json");
+        }
+        let r = anycon(&home, &args, None, &env).await;
+        assert_eq!(r.code, 1, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+        assert!(r.stderr.contains("claude-code: agent_unavailable"), "{}", r.stderr);
+        assert!(r.stdout.contains("Mock terminal session"), "{}", r.stdout);
+        if json {
+            let output = r.json();
+            assert_eq!(output["sessions"].as_array().unwrap().len(), 3);
+            assert_eq!(output["errors"][0]["agent"], "claude-code");
+            assert_eq!(output["errors"][0]["code"], "agent_unavailable");
+            assert_eq!(output["errors"][0]["reason"], "native_projects_symlink");
+        }
+    }
+    daemon.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exit_codes_before_and_after_init() {
     let d = tempfile::tempdir().unwrap();

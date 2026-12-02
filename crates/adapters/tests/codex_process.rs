@@ -1071,6 +1071,38 @@ async fn resume_only_trusts_the_thread_id_and_the_instructions_marker() {
 }
 
 #[tokio::test]
+async fn native_takeover_injects_the_requested_instructions_before_the_first_turn() {
+    let native_id = "thr-native";
+    let resume = CodexAdapter::new().native_resume_handle(native_id).unwrap();
+    let h = CodexHarness::new();
+    let mut handle =
+        h.spawn(settings(|s| s.system_prompt_append = Some("Answer in French.".into())), Some(resume.clone())).await;
+    assert_eq!(started(&mut handle).await.launch_args["instructions_applied"], "Answer in French.");
+    run_turn(&mut handle, "continue").await;
+    let relevant: Vec<_> = h
+        .stdin_messages()
+        .into_iter()
+        .filter(|m| matches!(m["method"].as_str(), Some("thread/resume" | "thread/inject_items" | "turn/start")))
+        .collect();
+    assert_eq!(
+        relevant.iter().map(|m| m["method"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["thread/resume", "thread/inject_items", "turn/start"]
+    );
+    let inject = &relevant[1]["params"];
+    assert_eq!(inject["threadId"], native_id);
+    assert!(inject["items"][0]["content"][0]["text"].as_str().unwrap().contains("Answer in French."));
+    handle.shutdown().await.unwrap();
+
+    let h = CodexHarness::new().var("FAKE_CODEX_INJECT_FAIL", "1");
+    let mut handle =
+        h.spawn(settings(|s| s.system_prompt_append = Some("Answer in French.".into())), Some(resume)).await;
+    let applied = started(&mut handle).await;
+    assert_eq!(applied.launch_args.get("instructions_applied"), Some(&Value::Null));
+    assert_eq!(h.requests("thread/inject_items").len(), 1);
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn resume_tells_the_thread_about_changed_instructions() {
     let h = CodexHarness::new();
     let resume =

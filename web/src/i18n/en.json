@@ -1235,6 +1235,7 @@
     "loading": "Loading terminal sessions",
     "sessions": "Terminal sessions",
     "empty": "No terminal sessions in this project directory.",
+    "emptyPages": "No matching sessions in the last few pages. Load more to keep looking.",
     "openExisting": "Already in anycon · Open session",
     "mode": "Import mode",
     "takeover": "Take over",
@@ -1253,7 +1254,9 @@
     "errors": {
       "unsupported": "This agent does not support importing terminal sessions.",
       "agent_unavailable": "This agent is unavailable.",
-      "not_found": "Anycon could not verify this terminal session in the project directory."
+      "discovery_failed": "This agent could not check terminal sessions. Try again.",
+      "native_projects_symlink": "Claude Code's projects directory is a symbolic link. Anycon only scans a real directory.",
+      "not_found": "This terminal session was not found in the project directory."
     }
   },
   "fork": {

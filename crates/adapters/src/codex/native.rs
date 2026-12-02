@@ -16,7 +16,20 @@ use crate::common::{neutral_cwd, JsonlChild, ShutdownTimings, SpawnSpec, DEFAULT
 
 const SOURCES: [&str; 3] = ["cli", "vscode", "appServer"];
 
-pub(super) async fn list(req: NativeSessionListRequest) -> Result<SessionImportListResult> {
+pub(super) async fn has_session(mut req: NativeSessionListRequest, id: &str) -> Result<bool> {
+    req.cursor = None;
+    let page = list(req, Some(id.to_owned())).await?;
+    if page.sessions.iter().any(|s| s.agent_session_id == id) {
+        return Ok(true);
+    }
+    // 旧 app-server 可能忽略筛选字段；拿到未读完的列表时不能断言不存在。
+    if page.next_cursor.is_some() {
+        return Err(AdapterError::Protocol("Codex did not finish verifying the native thread".into()));
+    }
+    Ok(false)
+}
+
+pub(super) async fn list(req: NativeSessionListRequest, id: Option<String>) -> Result<SessionImportListResult> {
     let (program, mut args) = process::resolve_program(&req.config, req.agent_info.path.as_deref(), &req.env)?;
     args.extend(process::app_server_args());
     let spec = SpawnSpec {
@@ -27,12 +40,12 @@ pub(super) async fn list(req: NativeSessionListRequest) -> Result<SessionImportL
         max_line_bytes: DEFAULT_MAX_LINE_BYTES,
     };
     // 即使调用方取消，也把查询进程关掉并等待它退出。
-    tokio::spawn(query(spec, req))
+    tokio::spawn(query(spec, req, id))
         .await
         .map_err(|_| AdapterError::Protocol("Codex native session query failed".into()))?
 }
 
-async fn query(spec: SpawnSpec, req: NativeSessionListRequest) -> Result<SessionImportListResult> {
+async fn query(spec: SpawnSpec, req: NativeSessionListRequest, id: Option<String>) -> Result<SessionImportListResult> {
     let deadline = Instant::now() + req.timeout;
     let (child, mut lines) = JsonlChild::spawn(&spec)?;
     let child = Arc::new(child);
@@ -59,7 +72,7 @@ async fn query(spec: SpawnSpec, req: NativeSessionListRequest) -> Result<Session
             .map_err(|e| request_error("initialize", e))?;
         rpc.notify("initialized");
         let cwd = req.cwd.to_str().ok_or_else(|| AdapterError::Protocol("project path is not UTF-8".into()))?;
-        let params = json!({
+        let mut params = json!({
             "cwd": cwd,
             "sourceKinds": SOURCES,
             "archived": false,
@@ -69,6 +82,9 @@ async fn query(spec: SpawnSpec, req: NativeSessionListRequest) -> Result<Session
             "sortDirection": "desc",
             "modelProviders": [],
         });
+        if let Some(id) = id {
+            params["includedThreadIds"] = json!([id]);
+        }
         let value =
             rpc.request("thread/list", params, remaining()).await.map_err(|e| request_error("thread/list", e))?;
         let data = value["data"]

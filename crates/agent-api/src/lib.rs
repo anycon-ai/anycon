@@ -261,6 +261,8 @@ pub enum AdapterError {
     InvalidSettings { field: String, reason: String },
     #[error("unsupported: {0}")]
     Unsupported(String),
+    #[error("Claude Code's projects directory is a symbolic link; anycon cannot scan it")]
+    NativeSessionDirectorySymlink,
     #[error("spawn failed: {0}")]
     Spawn(String),
     #[error("agent protocol error: {0}")]
@@ -318,6 +320,22 @@ pub trait Adapter: Send + Sync + 'static {
     /// 列出项目目录里的原生会话。实现负责超时、进程树清理和目录匹配。
     async fn list_native_sessions(&self, _req: NativeSessionListRequest) -> Result<SessionImportListResult> {
         Err(AdapterError::Unsupported("listing native sessions".into()))
+    }
+
+    /// 查找已校验格式的原生 id。默认使用和列表相同的分页规则。
+    async fn has_native_session(&self, mut req: NativeSessionListRequest, id: &str) -> Result<bool> {
+        let mut cursors = std::collections::HashSet::new();
+        loop {
+            let page = self.list_native_sessions(req.clone()).await?;
+            if page.sessions.iter().any(|session| session.agent_session_id == id) {
+                return Ok(true);
+            }
+            let Some(next) = page.next_cursor else { return Ok(false) };
+            if next.is_empty() || next.len() > 4096 || !cursors.insert(next.clone()) {
+                return Err(AdapterError::Protocol("invalid native session pagination".into()));
+            }
+            req.cursor = Some(next);
+        }
     }
 
     /// 校验原生会话 id，生成 adapter 私有的续接句柄。调用方还要通过列表验证会话归属。

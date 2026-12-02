@@ -26,17 +26,24 @@ for line in sys.stdin:
         cwd, cursor = params["cwd"], params.get("cursor")
         if kind == "codex":
             def entry(id_, updated, **overrides):
-                return {"id": id_, "cwd": cwd, "name": "Title", "preview": "A" * 250,
-                        "source": "cli", "createdAt": 7, "updatedAt": updated, **overrides}
-            result = {"data": [entry("older", 8)]} if cursor else {
-                "data": [entry("newer", 9), entry("wrong-cwd", 12, cwd=str(Path(cwd) / ".anycon/worktrees/test")),
-                         entry("child", 12, source={"subAgent": "review"}), entry("ephemeral", 12, ephemeral=True)],
-                "nextCursor": "codex-next"}
+                return {"id": id_, "name": "Title", "preview": "A" * 250, "createdAt": 7, "updatedAt": updated,
+                        **({"cwd": cwd, "source": "cli"} | overrides)}
+            newer, older = entry("newer", 9), entry("older", 8, source="appServer")
+            ids = params.get("includedThreadIds", [])
+            if ids and "ignored-filter" not in ids:
+                result = {"data": [t for t in [newer, older] if t["id"] in ids]}
+            else:
+                result = {"data": [older]} if cursor else {
+                    "data": [newer, entry("wrong-cwd", 12, cwd=str(Path(cwd) / ".anycon/worktrees/test")),
+                             entry("child", 12, source={"subAgent": "review"}), entry("ephemeral", 12, ephemeral=True)],
+                    "nextCursor": "codex-next"}
         else:
             def entry(id_, updated, **overrides):
                 return {"sessionId": id_, "title": id_, "cwd": cwd, "updatedAt": updated, **overrides}
-            result = {"sessions": [entry("newer", "2026-01-02T00:01:01.250Z"), entry("unknown", None)]} if cursor else {
+            result = {"sessions": [entry("unknown", None)]} if cursor else {
                 "sessions": [entry("older", "2026-01-01T00:00:00Z"),
+                             entry("newer", "2026-01-02T00:01:01.250Z"),
+                             entry("next-tie", "2026-01-02T00:01:01.250Z"),
                              entry("wrong-cwd", None, cwd=str(Path(cwd) / ".anycon/worktrees/test"))],
                 "nextCursor": "acp-next"}
     else:

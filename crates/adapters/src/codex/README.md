@@ -466,6 +466,8 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters --test real_codex -- --i
 
 ## 原生会话导入
 
-另起短生命周期的 app-server，`initialize` → `initialized` → `thread/list` → 关闭进程。请求按 `cwd` 精确过滤，取 `cli`、`vscode`、`appServer` 来源且 `archived: false`，按 `updated_at` 降序，由 app-server 提供游标。adapter 复核返回的 canonical cwd 并跳过临时或非交互 thread。返回标题、第一条用户消息的短预览（若可得）、创建及更新时间（秒转毫秒）。
+另起短生命周期的 app-server，`initialize` → `initialized` → `thread/list` → 关闭进程。请求按 `cwd` 精确过滤，取 `cli`、`vscode`、`appServer` 来源且 `archived: false`，按 `updated_at` 降序，由 app-server 提供游标。导入校验在同样的筛选条件上加 `includedThreadIds: [id]`，一次查询。adapter 复核返回的 canonical cwd 并跳过临时或非交互 thread。返回标题、第一条用户消息的短预览（若可得）、创建及更新时间（秒转毫秒）。
 
-接管走 `thread/resume`，按当前选项续接。副本走 `thread/fork`，原生来源没有 anycon 已记录的 turn 边界，使用首次发送时源对话的末尾。列表查询不会打开任何 thread。
+在 Codex 0.171.0 中，同一项目用本机模型替身分别完成一次交互式 `codex` 对话和一次 anycon app-server 对话，两条 thread 的 `source` 都是 `vscode`。上述 `sourceKinds` 列出了两条 thread，`includedThreadIds` 分别查到了对应 thread。anycon 列表只给由 anycon 创建的那条加上 `imported_session_id`。
+
+接管走 `thread/resume`，按当前选项续接。有追加系统提示时，用 `thread/inject_items` 在首轮前发给同一个 thread，成功后才记录为已应用。副本走 `thread/fork`，原生来源没有 anycon 已记录的 turn 边界，使用首次发送时源对话的末尾。列表查询不会打开任何 thread。

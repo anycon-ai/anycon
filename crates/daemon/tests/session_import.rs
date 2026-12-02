@@ -71,6 +71,20 @@ async fn send_and_wait(td: &TestDaemon, c: &mut TestClient, id: &str) -> Session
 }
 
 #[tokio::test]
+async fn import_distinguishes_missing_sessions_from_discovery_failures() {
+    let td = TestDaemon::start().await;
+    let mut c = td.client("a");
+    enable(&td, &mut c, false).await;
+    seed(&td, "proj", "present", 1);
+    let missing = c.call::<SessionSummary>(&td, methods::SESSION_IMPORT, import_params("absent")).await.unwrap_err();
+    assert_eq!(missing.stable_code(), Some(ErrorCode::NotFound));
+    td.fake.fail_native_list.store(true, Ordering::SeqCst);
+    let error = c.call::<SessionSummary>(&td, methods::SESSION_IMPORT, import_params("present")).await.unwrap_err();
+    assert_eq!(error.stable_code(), Some(ErrorCode::AgentUnavailable));
+    td.shutdown().await;
+}
+
+#[tokio::test]
 async fn native_discovery_and_takeover_verify_project_then_resume_after_restart() {
     let mut td = TestDaemon::start().await;
     let mut c = td.client("a");

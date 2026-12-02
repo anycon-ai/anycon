@@ -102,6 +102,8 @@ impl HandleLog {
     }
 }
 
+type NativeListPause = (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>);
+
 pub struct FakeAdapter {
     id: &'static str,
     pub probe_calls: AtomicUsize,
@@ -118,6 +120,8 @@ pub struct FakeAdapter {
     pub fork_supported: AtomicBool,
     pub import_supported: AtomicBool,
     pub native_sessions: Mutex<Vec<(PathBuf, anycon_protocol::NativeSession)>>,
+    pub fail_native_list: AtomicBool,
+    native_list_pause: Mutex<Option<NativeListPause>>,
     /// 模拟分叉进程意外写入源会话。
     pub fork_returns_source: AtomicBool,
     pub interject: AtomicBool,
@@ -185,6 +189,13 @@ pub enum AdapterErrorKind {
 }
 
 impl FakeAdapter {
+    pub fn pause_next_native_list(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (entered, reached) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        *self.native_list_pause.lock().unwrap() = Some((entered, wait));
+        (reached, release)
+    }
+
     pub fn new(id: &'static str) -> Arc<Self> {
         Arc::new(FakeAdapter {
             id,
@@ -202,6 +213,8 @@ impl FakeAdapter {
             fork_supported: AtomicBool::new(false),
             import_supported: AtomicBool::new(false),
             native_sessions: Mutex::new(Vec::new()),
+            fail_native_list: AtomicBool::new(false),
+            native_list_pause: Mutex::new(None),
             fork_returns_source: AtomicBool::new(false),
             interject: AtomicBool::new(false),
             system_prompt: AtomicBool::new(true),
@@ -423,6 +436,14 @@ impl Adapter for FakeAdapter {
         &self,
         req: anycon_agent_api::NativeSessionListRequest,
     ) -> anycon_agent_api::Result<anycon_protocol::SessionImportListResult> {
+        let pause = self.native_list_pause.lock().unwrap().take();
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+        if self.fail_native_list.load(Ordering::SeqCst) {
+            return Err(AdapterError::Protocol("mock native query failed".into()));
+        }
         let offset = req.cursor.as_deref().and_then(|c| c.parse::<usize>().ok()).unwrap_or_default();
         let mut sessions: Vec<_> = self
             .native_sessions

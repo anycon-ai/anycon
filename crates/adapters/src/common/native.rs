@@ -51,3 +51,11 @@ pub(crate) fn page(sessions: Vec<NativeSession>, offset: usize, limit: u32) -> S
     let next_cursor = (end < sessions.len()).then(|| end.to_string());
     SessionImportListResult { sessions: sessions.into_iter().skip(offset).take(limit as usize).collect(), next_cursor }
 }
+
+/// 先按完整精度的更新时间降序，再按稳定的文件名或会话 id 升序。
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SessionKey(pub std::cmp::Reverse<u64>, pub String);
+
+pub(crate) fn cursor_error() -> AdapterError {
+    AdapterError::InvalidSettings { field: "cursor".into(), reason: "invalid native session list cursor".into() }
+}

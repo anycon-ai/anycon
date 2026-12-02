@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, NativeSession, SessionImportListResult } from '@/protocol'
+import type { TFunction } from 'i18next'
 import { describeErrorIn } from '@/lib/errors'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { RpcCallError } from '@/transport/rpcClient'
@@ -77,6 +78,28 @@ export function NativeImportDialog({ nodeId, nodeParam, project, agents, offline
 
 type ImportMode = 'takeover' | 'copy'
 
+const MAX_AUTO_PAGES = 5
+
+async function findNativeSessions(nodeId: string, project: string, agent: string, cursor?: string): Promise<SessionImportListResult> {
+  const visited = new Set(cursor ? [cursor] : [])
+  for (let count = 1; ; count++) {
+    const page = await listNativeSessions(nodeId, { project, agent, cursor })
+    const next = page.next_cursor
+    if (!next || visited.has(next)) return { sessions: page.sessions }
+    if (page.sessions.length || count === MAX_AUTO_PAGES) return page
+    visited.add(next)
+    cursor = next
+  }
+}
+
+function discoveryError(error: unknown, t: TFunction): string {
+  if (error instanceof RpcCallError) {
+    if (error.reason === 'native_projects_symlink') return t('nativeImport.errors.native_projects_symlink')
+    if (error.code === 'agent_unavailable') return t('nativeImport.errors.discovery_failed')
+  }
+  return describeErrorIn(error, t, 'nativeImport.errors')
+}
+
 function NativeSessions({ nodeId, nodeParam, project, agent, saving, setSaving, onClose, onImported }: Omit<Props, 'agents' | 'offline'> & {
   agent: AgentInfo
   saving: boolean
@@ -86,6 +109,7 @@ function NativeSessions({ nodeId, nodeParam, project, agent, saving, setSaving, 
   const [page, setPage] = useState<SessionImportListResult>()
   const [attempt, setAttempt] = useState(0)
   const [listError, setListError] = useState<unknown>(null)
+  const [moreEmpty, setMoreEmpty] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [selected, setSelected] = useState('')
   const [mode, setMode] = useState<ImportMode>('takeover')
@@ -97,7 +121,7 @@ function NativeSessions({ nodeId, nodeParam, project, agent, saving, setSaving, 
 
   useEffect(() => {
     let current = true
-    void listNativeSessions(nodeId, { project, agent: agentId }).then(
+    void findNativeSessions(nodeId, project, agentId).then(
       (result) => { if (current) setPage(result) },
       (error: unknown) => { if (current) setListError(error) },
     )
@@ -110,10 +134,11 @@ function NativeSessions({ nodeId, nodeParam, project, agent, saving, setSaving, 
     setLoadingMore(true)
     setListError(null)
     try {
-      const next = await listNativeSessions(nodeId, { project, agent: agentId, cursor })
+      const next = await findNativeSessions(nodeId, project, agentId, cursor)
       const entries = new Map(page.sessions.map((s) => [s.agent_session_id, s]))
       next.sessions.forEach((s) => entries.set(s.agent_session_id, s))
-      setPage({ sessions: [...entries.values()].sort((a, b) => b.updated_ms - a.updated_ms), next_cursor: next.next_cursor === cursor ? undefined : next.next_cursor })
+      setPage({ sessions: [...entries.values()].sort((a, b) => b.updated_ms - a.updated_ms), next_cursor: next.next_cursor })
+      setMoreEmpty(next.sessions.length === 0)
     } catch (error) {
       setListError(error)
     } finally {
@@ -159,7 +184,7 @@ function NativeSessions({ nodeId, nodeParam, project, agent, saving, setSaving, 
   )
   const importErrorMessage = importError instanceof RpcCallError && importError.reason === 'already_imported'
     ? t('nativeImport.alreadyImported')
-    : importError ? describeErrorIn(importError, t, 'nativeImport.errors') : null
+    : importError ? discoveryError(importError, t) : null
 
   return (
     <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void submit() }}>
@@ -190,10 +215,17 @@ function NativeSessions({ nodeId, nodeParam, project, agent, saving, setSaving, 
           />
         </div>
       ) : null}
-      {page?.next_cursor ? <Button type="button" variant="outline" size="sm" loading={loadingMore} disabled={saving} onClick={() => void loadMore()}>{t('nativeImport.more')}</Button> : null}
+      {page?.next_cursor ? (
+        <div className="space-y-2">
+          {!loadingMore && (moreEmpty || page.sessions.length === 0) ? (
+            <p role="status" className="text-sm text-fg-muted">{t('nativeImport.emptyPages')}</p>
+          ) : null}
+          <Button type="button" variant="outline" size="sm" loading={loadingMore} disabled={saving} onClick={() => void loadMore()}>{t('nativeImport.more')}</Button>
+        </div>
+      ) : null}
       {listError ? (
         <div className="space-y-2">
-          <p role="alert" className="text-sm text-danger">{describeErrorIn(listError, t, 'nativeImport.errors')}</p>
+          <p role="alert" className="text-sm text-danger">{discoveryError(listError, t)}</p>
           {!page ? <Button type="button" variant="outline" size="sm" onClick={() => { setListError(null); setAttempt(attempt + 1) }}>{t('nativeImport.retry')}</Button> : null}
         </div>
       ) : null}

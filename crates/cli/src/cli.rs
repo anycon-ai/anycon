@@ -715,6 +715,9 @@ pub struct SessionWorkspaceArgs {
 #[derive(Subcommand, Debug)]
 pub enum NativeCmd {
     /// List native sessions in the project directory
+    ///
+    /// When listing all agents, results are printed even if some agents fail.
+    /// Failures are reported per agent and the command exits with a nonzero status.
     Ls {
         #[arg(long)]
         project: String,

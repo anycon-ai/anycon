@@ -1114,6 +1114,7 @@ pub async fn native(app: &App, command: NativeCmd) -> Result<u8> {
     let conn = app.conn().await?;
     match command {
         NativeCmd::Ls { project, agent } => {
+            let all_agents = agent.is_none();
             let agents = if let Some(agent) = agent {
                 vec![agent]
             } else {
@@ -1135,6 +1136,7 @@ pub async fn native(app: &App, command: NativeCmd) -> Result<u8> {
                 session: NativeSession,
             }
             let mut sessions = Vec::new();
+            let mut errors = Vec::new();
             for agent in agents {
                 let mut params = SessionImportListParams {
                     project: project.clone(),
@@ -1143,27 +1145,43 @@ pub async fn native(app: &App, command: NativeCmd) -> Result<u8> {
                     limit: Some(100),
                 };
                 let mut cursors = std::collections::HashSet::new();
-                loop {
+                let result = loop {
                     let page: SessionImportListResult =
-                        conn.call(methods::SESSION_IMPORT_LIST, serde_json::to_value(&params)?).await?;
+                        match conn.call(methods::SESSION_IMPORT_LIST, serde_json::to_value(&params)?).await {
+                            Ok(page) => page,
+                            Err(error) => break Err(error),
+                        };
                     sessions.extend(page.sessions.into_iter().map(|session| Entry { agent: agent.clone(), session }));
-                    let Some(next) = page.next_cursor else { break };
+                    let Some(next) = page.next_cursor else { break Ok(()) };
                     if !cursors.insert(next.clone()) {
-                        return Err(CliError::new(
+                        break Err(CliError::new(
                             EXIT_ERROR,
                             "invalid",
                             "native session list returned a repeated cursor",
                         ));
                     }
                     params.cursor = Some(next);
+                };
+                if let Err(error) = result {
+                    if !all_agents {
+                        return Err(error);
+                    }
+                    eprintln!("{}: {error}", visible(&agent));
+                    errors.push(
+                        json!({ "agent": agent, "code": error.code, "message": error.message, "reason": error.reason }),
+                    );
                 }
             }
             sessions.sort_by_key(|s| std::cmp::Reverse(s.session.updated_ms));
             if app.json() {
-                app.out.json_line(&json!({ "sessions": sessions }));
-            } else if sessions.is_empty() {
+                if all_agents {
+                    app.out.json_line(&json!({ "sessions": sessions, "errors": errors }));
+                } else {
+                    app.out.json_line(&json!({ "sessions": sessions }));
+                }
+            } else if sessions.is_empty() && errors.is_empty() {
                 println!("no native sessions");
-            } else {
+            } else if !sessions.is_empty() {
                 let mut rows = vec![["AGENT", "NATIVE SESSION ID", "UPDATED", "ANYCON SESSION", "TITLE / PREVIEW"]
                     .map(str::to_owned)
                     .to_vec()];
@@ -1179,6 +1197,7 @@ pub async fn native(app: &App, command: NativeCmd) -> Result<u8> {
                 }));
                 print!("{}", table(&rows));
             }
+            return Ok(if errors.is_empty() { 0 } else { EXIT_ERROR });
         }
         NativeCmd::Import { project, agent, agent_session_id, copy } => {
             let params = SessionImportParams { project, agent, agent_session_id, copy, settings: None };

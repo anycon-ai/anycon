@@ -21,6 +21,9 @@ import {
   type RequestOptions,
   type SessionChanged,
   type SessionEvent,
+  type SessionImportListParams,
+  type SessionImportListResult,
+  type SessionImportParams,
   type SessionListParams,
   type SessionSettings,
   type SessionSummary,
@@ -190,6 +193,11 @@ export interface CreateSessionParams {
    * 不会再开第二个（附件已经绑定到那个会话也不会得到 `blob_in_use`）。没有 `prompt` 也没有 `attachments` 时忽略。
    */
   messageId?: string
+}
+
+/** 接管已有 agent 会话，或在首次发送时分叉副本。 */
+export interface ImportSessionParams extends Omit<SessionImportParams, 'agent_session_id'> {
+  agentSessionId: string
 }
 
 /** 分叉沿用源会话的工作位置和设置，除非提供增量覆盖。 */
@@ -544,6 +552,14 @@ export class Node extends Emitter<NodeEvents> {
       if (params.onPermission) session.policy = params.onPermission
       return session
     },
+    /** 按页发现项目目录本身的原生会话。下一页传回 `next_cursor`。 */
+    listNative: (params: SessionImportListParams): Promise<SessionImportListResult> =>
+      this.call('session.import_list', params),
+    /** 接管原生会话，或以 `copy: true` 在首次发送时分叉。旧对话不进 anycon 事件流。 */
+    import: async ({ agentSessionId, ...params }: ImportSessionParams): Promise<Session> =>
+      this.#handle(
+        await this.call('session.import', { ...params, agent_session_id: agentSessionId }),
+      ),
     search: async (
       query: string,
       options: { project?: string; limit?: number } = {},

@@ -529,6 +529,12 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           </>
         }
       />
+      {summary?.imported_from ? (
+        <div className="border-b border-border bg-bg-muted px-4 py-2 text-sm text-fg-muted" data-testid="native-import-origin">
+          <span className="font-medium">{t(summary.imported_from.copy ? 'nativeImport.copyOrigin' : 'nativeImport.takeoverOrigin')}</span>
+          {' '}{t('nativeImport.history')}
+        </div>
+      ) : null}
       {summary?.forked_from ? <ForkOrigin key={`${nodeId}:${summary.forked_from.session_id}`} nodeId={nodeId} nodeParam={nodeParam} source={summary.forked_from} offline={offline} /> : null}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">

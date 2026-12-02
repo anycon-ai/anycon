@@ -315,6 +315,38 @@ for (const impl of cryptoImpls) {
       })
     })
 
+    it('lists native sessions with an opaque cursor and imports with a Session handle', async () => {
+      await withNode(await impl.load(), async (node, env) => {
+        const request = { project: 'app', agent: 'mock', limit: 1 }
+        const first = await node.sessions.listNative(request)
+        const next = await node.sessions.listNative({ ...request, cursor: first.next_cursor })
+        assert.equal(next.sessions[0]?.agent_session_id, 'native-2')
+        assert.deepEqual(paramsOf(env, 'session.import_list'), [
+          request,
+          { ...request, cursor: 'next' },
+        ])
+        const imported = await node.sessions.import({
+          project: request.project,
+          agent: request.agent,
+          agentSessionId: 'native-2',
+          copy: true,
+          settings: { mode: 'plan' },
+        })
+        assert.deepEqual(paramsOf(env, 'session.import'), [
+          {
+            project: 'app',
+            agent: 'mock',
+            agent_session_id: 'native-2',
+            copy: true,
+            settings: { mode: 'plan' },
+          },
+        ])
+        assert.equal(imported.summary.imported_from?.agent_session_id, 'native-2')
+        assert.equal(imported.summary.imported_from?.copy, true)
+        assert.equal(imported.summary.agent_session_id, undefined)
+      })
+    })
+
     it('gitStatus：includePr 才发 include_pr；worktree 会话带 base / ahead / behind，本地会话没有；scratch 会话 not_git', async () => {
       await withNode(await impl.load(), async (node, env) => {
         const wt = await node.sessions.create({

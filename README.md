@@ -239,6 +239,7 @@ Installed agents are picked up automatically. Turn one off with `anycon config s
 
 ## Privacy model
 
+- When you list or import terminal sessions, the daemon can read the beginning of local Claude Code session files to check the project directory and extract a title and short preview. The original files stay on the node. Available titles and previews reach the requesting device over Noise, and the hub sees only metadata.
 - Session history is stored **on your machine** (the daemon), never on the hub.
 - The daemon and every client talk over **Noise end-to-end encryption**. The hub sees metadata: which device talks to which, when, and how many bytes, plus account-level data like device names and account identifiers.
 - **The Web UI's code is served by the hub.** A malicious or compromised hub could serve modified JavaScript and read keys and plaintext in your browser. Using the Web UI therefore means trusting the operator of that hub. For sensitive use, **self-host the hub**, or use the **CLI / SDK**, whose code you install yourself.

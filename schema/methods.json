@@ -301,6 +301,18 @@
   },
   {
     "direction": "request",
+    "name": "session.import_list",
+    "params": "SessionImportListParams",
+    "result": "SessionImportListResult"
+  },
+  {
+    "direction": "request",
+    "name": "session.import",
+    "params": "SessionImportParams",
+    "result": "SessionSummary"
+  },
+  {
+    "direction": "request",
     "name": "session.send",
     "params": "SessionSendParams",
     "result": "SessionSendResult"

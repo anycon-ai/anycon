@@ -426,6 +426,11 @@ impl Workspace {
         &self.ns_lock
     }
 
+    /// 提交需要项目位置保持有效的记录之前持有；不在持锁时调用 agent。
+    pub(crate) async fn lock_namespace(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.ns_lock.lock().await
+    }
+
     // ---------------- 路径安全 ----------------
 
     /// 项目目录（必须存在）。校验名字、canonicalize、前缀检查。关联的项目优先：返回关联的目录

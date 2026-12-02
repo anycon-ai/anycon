@@ -421,3 +421,10 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters -- --ignored real_ --noc
 - 在一轮结束之前保存最后一条顶层 assistant 消息的 UUID，供 `--resume-session-at=<uuid>` 使用（包含该条消息，排除之后的内容）；`result.uuid` 不能用。源快照没有可用 UUID 时，分叉之后、第一条消息之前源会话的新内容也会被带进去。
 - 若 `system/init` 返回源会话 id，adapter 停止进程并报告 `fork_source_reused`。停止前 Claude Code 可能已把第一条用户消息追加到源会话的 JSONL。daemon 清除待分叉来源，子会话停在 `error`。需要重试时，从源会话重新分叉。
 - 若 daemon 在 adapter 杀掉进程之后、`fork_source_reused` 写入数据库之前崩溃，重启后下一次发送仍会尝试分叉。
+
+
+## 原生会话导入
+
+按 canonical cwd 定位 daemon 环境下 `CLAUDE_CONFIG_DIR`（缺省 `~/.claude`）的 `projects/<cwd 编码>`。路径里的非 ASCII 字母数字编码为 `-`，可能重名。只读按修改时间排序的最近 1000 个 UUID 命名的常规 JSONL 候选，按页扫描每个文件开头最多 64 KiB，跳过坏行、侧链记录和符号链接。顶层记录的 cwd 必须匹配，标题或开头预览可缺省。文件格式属于 Claude Code，daemon 不记录读到的内容，也不把旧历史转为事件。
+
+接管句柄设置 `conversation_started: true`，首条消息经 `--resume` 延续同一个 id。副本复用原生分叉，以首次发送时的源末尾为边界。两者使用项目目录和当前会话设置。

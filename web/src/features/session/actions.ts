@@ -6,6 +6,9 @@ import type {
   SessionArchiveParams,
   SessionCreateParams, SessionForkParams,
   SessionDeleteParams,
+  SessionImportListParams,
+  SessionImportListResult,
+  SessionImportParams,
   SessionEvent,
   SessionHistoryResult,
   SessionMarkReadParams,
@@ -630,5 +633,16 @@ export async function forkSession(nodeId: string, params: Pick<SessionForkParams
     useDrafts.getState().startInflight({ messageId, sessionId: session.id, content: params.prompt, attachments: [], createdAt, queued: false, accepted: true })
     scheduleEchoCheck(nodeId, session.id, messageId)
   }
+  return session.id
+}
+
+
+export function listNativeSessions(nodeId: string, params: SessionImportListParams): Promise<SessionImportListResult> {
+  return rpc().request<SessionImportListResult>(nodeId, 'session.import_list', params)
+}
+
+export async function importNativeSession(nodeId: string, params: SessionImportParams): Promise<string> {
+  const session = await rpc().request<SessionSummary>(nodeId, 'session.import', params)
+  useSessions.getState().upsertSummaries(nodeId, [session])
   return session.id
 }

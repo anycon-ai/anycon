@@ -286,6 +286,8 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
   - 项目是 git 仓库但 `worktree_ready = false`：按钮显示「当前目录」，浮层里的分段控件禁用并说明「项目目录不是仓库根目录，或者还没有提交」；非 git 项目、scratch 会话不显示这个按钮
   - 发送：这一行出现且可用时明确带 `workspace`（选「当前目录」就带 `{ mode: "local" }`），禁用 / 不显示时不带；`worktree_ready` 缺省（旧 daemon）按不可用处理。`session.create { …, workspace: { mode: "worktree", base, branch? } }`；创建后会话页头部先显示「正在创建 worktree…」，`git { action: worktree_created }` 之后变成分支 chip
 
+支持导入的节点，项目页显示「从终端导入」。对话框按 agent 选择，列表给出标题、可用预览、更新时间及现有 anycon 会话链接，并可继续加载后续页。列表为空、节点离线、agent 不支持或不可用时各有状态提示。选好原生会话后可接管或导入副本。已有占用时接管不可选，agent 不支持分叉时副本不可选。对话框说明 daemon 无法检测仍开启的终端，以及同时写入同一对话的风险，并建议终端仍开着时使用副本。成功后跳到新会话。
+
 ### 4.6 会话页 `/n/:node/s/:session`
 
 主界面。分三块：消息流、输入区、信息面板。
@@ -387,6 +389,8 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 - **有 worktree 的会话**：「归档」先弹确认框：说明 worktree 的处理（`auto`：没有未提交的改动就删掉 worktree——分支上有自己的提交就保留分支，没有就一起删；有未提交的改动就保留 worktree），选项「自动 / 保留 worktree / 删除 worktree（丢弃 N 个未提交的改动）」，N 来自 `git_status.uncommitted`。「删除」确认框多两项：worktree 同样三选一；「同时删除分支 anycon/x」复选框，分支上有自己的提交（`ahead > 0`）或没推送的提交时在旁边警告「N 个提交会丢失」。没有 worktree 的会话、worktree 已经 `removed` / `failed` 的会话行为不变（归档不弹框）
 
 会话顶栏的「⋯」菜单提供「分叉」（节点声明 `capabilities.session_fork` 时）。源会话忙或 agent 不支持时禁用并显示原因。对话框沿用新建会话的工作位置选择，缺省跟随来源；源 worktree 有未提交改动时，说明这些改动不会带过去。只填写分支名时仍由节点沿用源 worktree 的起点规则和比较基准。继承的设置被节点拒绝时，对话框说明原因，并可清除该设置或选择其它权限模式后重试。可选填第一条消息，成功后跳到新会话。会话顶部用 `forked_from` 显示「分叉自」和源会话链接。展开时才按分叉水位分页拉源对话（只读），不会观察源会话的后续事件或更新它的已读水位。源已删除时显示「来源已删除」。
+
+摘要有 `imported_from` 时，会话顶部提示其来自终端或是终端会话的副本。早期消息留在 agent 的原生历史，agent 在原生续接或分叉时仍可使用，新会话的消息列表从 anycon 内的第一条消息开始。
 
 ### 4.6.1 完成后提醒和未读
 

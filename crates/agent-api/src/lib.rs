@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anycon_protocol::{
     AgentInfo, AttachmentRef, DiagnosticField, Event, ModelInfo, PermissionDetail, PermissionKind, PermissionOption,
-    SessionSettings,
+    SessionImportListResult, SessionSettings,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -98,6 +98,19 @@ pub struct SpawnRequest {
     pub fork_from: Option<ResumeHandle>,
     /// 探测结果（校验设置、取模型默认值用）。
     pub agent_info: Arc<AgentInfo>,
+}
+
+/// 发现原生会话所需的项目位置和 agent 环境。
+#[derive(Clone)]
+pub struct NativeSessionListRequest {
+    /// 已解析的绝对项目目录。
+    pub cwd: PathBuf,
+    pub cursor: Option<String>,
+    pub limit: u32,
+    pub env: Arc<HashMap<String, String>>,
+    pub config: AdapterConfig,
+    pub agent_info: Arc<AgentInfo>,
+    pub timeout: Duration,
 }
 
 /// 一次性调用：调用方提供空临时目录，调用结束后负责删除。
@@ -300,6 +313,16 @@ pub trait Adapter: Send + Sync + 'static {
     /// 不开会话的一次性调用；实现负责总超时与进程树清理，包括调用 future 被丢弃的情况。
     async fn oneshot(&self, _req: OneshotRequest) -> std::result::Result<OneshotReply, OneshotError> {
         Err(OneshotError::Unsupported)
+    }
+
+    /// 列出项目目录里的原生会话。实现负责超时、进程树清理和目录匹配。
+    async fn list_native_sessions(&self, _req: NativeSessionListRequest) -> Result<SessionImportListResult> {
+        Err(AdapterError::Unsupported("listing native sessions".into()))
+    }
+
+    /// 校验原生会话 id，生成 adapter 私有的续接句柄。调用方还要通过列表验证会话归属。
+    fn native_resume_handle(&self, _id: &str) -> Result<ResumeHandle> {
+        Err(AdapterError::Unsupported("importing native sessions".into()))
     }
 
     /// 拉起或续接一个 agent 会话。

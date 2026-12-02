@@ -116,6 +116,8 @@ pub struct FakeAdapter {
     pub handles: Mutex<Vec<Arc<HandleLog>>>,
     pub resume_supported: AtomicBool,
     pub fork_supported: AtomicBool,
+    pub import_supported: AtomicBool,
+    pub native_sessions: Mutex<Vec<(PathBuf, anycon_protocol::NativeSession)>>,
     /// 模拟分叉进程意外写入源会话。
     pub fork_returns_source: AtomicBool,
     pub interject: AtomicBool,
@@ -198,6 +200,8 @@ impl FakeAdapter {
             handles: Mutex::new(Vec::new()),
             resume_supported: AtomicBool::new(true),
             fork_supported: AtomicBool::new(false),
+            import_supported: AtomicBool::new(false),
+            native_sessions: Mutex::new(Vec::new()),
             fork_returns_source: AtomicBool::new(false),
             interject: AtomicBool::new(false),
             system_prompt: AtomicBool::new(true),
@@ -284,6 +288,7 @@ impl FakeAdapter {
                 env: true,
                 rewind: false,
                 fork: self.fork_supported.load(Ordering::SeqCst),
+                import: self.import_supported.load(Ordering::SeqCst),
                 system_prompt: self.system_prompt.load(Ordering::SeqCst),
                 oneshot: self.oneshot.load(Ordering::SeqCst),
             },
@@ -412,6 +417,35 @@ impl Adapter for FakeAdapter {
         self.oneshot_requests.lock().unwrap().push(req);
         tokio::time::sleep(delay).await;
         self.oneshot_result.lock().unwrap().clone()
+    }
+
+    async fn list_native_sessions(
+        &self,
+        req: anycon_agent_api::NativeSessionListRequest,
+    ) -> anycon_agent_api::Result<anycon_protocol::SessionImportListResult> {
+        let offset = req.cursor.as_deref().and_then(|c| c.parse::<usize>().ok()).unwrap_or_default();
+        let mut sessions: Vec<_> = self
+            .native_sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(cwd, _)| cwd == &req.cwd)
+            .map(|(_, s)| s.clone())
+            .collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_ms));
+        let end = offset.saturating_add(req.limit as usize);
+        let next_cursor = (end < sessions.len()).then(|| end.to_string());
+        Ok(anycon_protocol::SessionImportListResult {
+            sessions: sessions.into_iter().skip(offset).take(req.limit as usize).collect(),
+            next_cursor,
+        })
+    }
+
+    fn native_resume_handle(&self, id: &str) -> anycon_agent_api::Result<ResumeHandle> {
+        if id.is_empty() {
+            return Err(AdapterError::InvalidSettings { field: "agent_session_id".into(), reason: "empty id".into() });
+        }
+        Ok(ResumeHandle { agent_session_id: id.into(), launch_args: json!({ "native": true }) })
     }
 
     async fn spawn(&self, req: SpawnRequest) -> anycon_agent_api::Result<Box<dyn AgentHandle>> {

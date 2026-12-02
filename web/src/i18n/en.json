@@ -1228,6 +1228,34 @@
     "headingScratch": "What should we work on?",
     "newProject": "New project…"
   },
+  "nativeImport": {
+    "title": "Import from terminal",
+    "agent": "Agent",
+    "offline": "The node is offline. Reconnect it to list terminal sessions.",
+    "loading": "Loading terminal sessions",
+    "sessions": "Terminal sessions",
+    "empty": "No terminal sessions in this project directory.",
+    "openExisting": "Already in anycon · Open session",
+    "mode": "Import mode",
+    "takeover": "Take over",
+    "takeoverHint": "Continue the same agent session. New messages also appear when you resume it in the terminal.",
+    "copy": "Import a copy",
+    "copyHint": "Fork a separate agent session when you send the first message. The original conversation stays as it was.",
+    "cannotCopy": "This agent does not support forking.",
+    "concurrency": "Anycon cannot detect an open terminal session. If you keep using it during takeover, the terminal and anycon can write to the same conversation. Import a copy if the terminal session is still open.",
+    "confirm": "Import session",
+    "more": "Load more",
+    "retry": "Retry",
+    "alreadyImported": "This native session is already in use by an anycon session.",
+    "takeoverOrigin": "Imported from the terminal.",
+    "copyOrigin": "Imported as a copy from the terminal.",
+    "history": "Earlier messages are outside this anycon history. The agent can use them when it resumes or forks the native conversation.",
+    "errors": {
+      "unsupported": "This agent does not support importing terminal sessions.",
+      "agent_unavailable": "This agent is unavailable.",
+      "not_found": "Anycon could not verify this terminal session in the project directory."
+    }
+  },
   "fork": {
     "retryHistory": "Retry loading history",
     "action": "Fork session",

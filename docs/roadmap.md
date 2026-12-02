@@ -169,6 +169,10 @@
 
 已实现：Claude Code、Codex、mock 的 `session.fork`，Web 会话菜单、`anycon fork` 和 TypeScript SDK。会话历史通过来源水位引用，worktree 从源分支当前提交开出。见 [daemon 规格 § 7.8](spec/daemon.md#从会话末尾分叉) 和 [ADR-71](decisions.md#adr-71-会话分叉引用历史第一次发送时分叉-agent-对话)。
 
+## 原生会话导入
+
+已实现：项目页「从终端导入」、`anycon native` 和 TypeScript SDK。Claude Code、Codex 和声明所需能力的 ACP agent 可以接管，支持分叉的 agent 可以在第一条消息时导入副本。原生历史保留在 agent，翻译为 anycon 事件留待后续。见 [daemon 规格 § 7.8](spec/daemon.md#从终端导入)。
+
 ## 之后再说
 
 - 可选 P2P 直连（WebRTC/ICE），同一局域网或打洞成功时绕过 hub；dev server 预览的流量最受益（ADR-39 的隧道协议和传输无关）

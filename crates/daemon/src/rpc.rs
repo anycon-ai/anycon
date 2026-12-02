@@ -14,14 +14,14 @@ use anycon_protocol::{
     PermissionRespondParams, PreviewCloseParams, PreviewOpenParams, PreviewPortsParams, RenamedProject, RpcError,
     RpcId, RpcMessage, RpcRequest, RuleAddParams, RuleDeleteParams, RuleListParams, RulePreviewParams,
     RuleUpdateParams, SessionArchiveParams, SessionCreateParams, SessionDeleteParams, SessionDiffParams,
-    SessionForkParams, SessionGitStatusParams, SessionHistoryParams, SessionIdParams, SessionListParams,
-    SessionMarkReadParams, SessionPromoteParams, SessionRenameParams, SessionSearchParams, SessionSearchResult,
-    SessionSendParams, SessionSetMarksParams, SessionSetSettingsParams, SessionSyncBaseParams, SessionWorkspaceMode,
-    TodoAddParams, TodoDeleteParams, TodoDispatchParams, TodoDispatchPreviewParams, TodoHistoryParams, TodoIdParams,
-    TodoListParams, TodoUpdateParams, TrashEntry, WorkspaceBranchesParams, WorkspaceBrowseParams, WorkspaceCloneParams,
-    WorkspaceCreateParams, WorkspaceLinkParams, WorkspaceNameParams, WorkspaceRemoveWorktreeParams,
-    WorkspaceRenameParams, WorkspaceTrashIdParams, WorkspaceTrashListResult, WorkspaceWorktreesParams,
-    PROTOCOL_VERSION,
+    SessionForkParams, SessionGitStatusParams, SessionHistoryParams, SessionIdParams, SessionImportListParams,
+    SessionImportParams, SessionListParams, SessionMarkReadParams, SessionPromoteParams, SessionRenameParams,
+    SessionSearchParams, SessionSearchResult, SessionSendParams, SessionSetMarksParams, SessionSetSettingsParams,
+    SessionSyncBaseParams, SessionWorkspaceMode, TodoAddParams, TodoDeleteParams, TodoDispatchParams,
+    TodoDispatchPreviewParams, TodoHistoryParams, TodoIdParams, TodoListParams, TodoUpdateParams, TrashEntry,
+    WorkspaceBranchesParams, WorkspaceBrowseParams, WorkspaceCloneParams, WorkspaceCreateParams, WorkspaceLinkParams,
+    WorkspaceNameParams, WorkspaceRemoveWorktreeParams, WorkspaceRenameParams, WorkspaceTrashIdParams,
+    WorkspaceTrashListResult, WorkspaceWorktreesParams, PROTOCOL_VERSION,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -464,6 +464,27 @@ impl Rpc {
                     .await;
                 ok(summary)
             }
+            methods::SESSION_IMPORT_LIST => {
+                let p: SessionImportListParams = params(p)?;
+                ok(c.sessions.import_list(p).await?)
+            }
+            methods::SESSION_IMPORT => {
+                let p: SessionImportParams = params(p)?;
+                let summary = c.sessions.import_native(p).await?;
+                let dangerous = match (&summary.settings.mode, c.agents.info(&summary.agent)) {
+                    (Some(m), Some(info)) => c.agents.is_dangerous_mode(&summary.agent, &info, m),
+                    _ => false,
+                };
+                c.audit
+                    .record(
+                        caller,
+                        "session.import",
+                        Some(&summary.id),
+                        json!({ "source": summary.imported_from, "agent": summary.agent, "project": summary.project, "model": summary.settings.model, "thinking": summary.settings.thinking, "mode": summary.settings.mode, "dangerous": dangerous, "env_keys": summary.settings.env.keys().collect::<Vec<_>>() }),
+                    )
+                    .await;
+                ok(summary)
+            }
             methods::SESSION_SEND => {
                 let p: SessionSendParams = params(p)?;
                 let len = p.content.chars().count();
@@ -862,6 +883,7 @@ impl Rpc {
                 preview_dir: c.preview.enabled(),
                 todo: true,
                 session_fork: true,
+                session_import: true,
                 rules: true,
                 rule_extract: true,
                 twin: true,

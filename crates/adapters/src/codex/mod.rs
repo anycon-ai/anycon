@@ -7,6 +7,7 @@
 //! `rpc`（JSON-RPC 行分类与请求 / 响应对应）、`wire`（线上格式的 serde 子集）、`translate`（通知 → 事件，纯同步）、
 //! `permissions`（审批 / 提问 ↔ 权限请求）、`tools`（item → category / 标题 / 渲染字段）、`handle`（`AgentHandle`）。
 
+mod native;
 mod oneshot;
 
 pub mod handle;
@@ -77,6 +78,17 @@ impl Adapter for CodexAdapter {
         oneshot::call(req).await
     }
 
+    async fn list_native_sessions(
+        &self,
+        req: anycon_agent_api::NativeSessionListRequest,
+    ) -> Result<anycon_protocol::SessionImportListResult> {
+        native::list(req).await
+    }
+
+    fn native_resume_handle(&self, id: &str) -> Result<anycon_agent_api::ResumeHandle> {
+        native_resume(id)
+    }
+
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
         if !req.config.enabled {
             return Err(AdapterError::Spawn("codex is disabled in the config".into()));
@@ -95,4 +107,8 @@ impl Diagnosable for CodexAdapter {
         let fields: Vec<DiagnosticField> = probe::diagnose_fields(ctx).await;
         (fields_to_text("Codex (codex)", &fields), fields)
     }
+}
+
+fn native_resume(id: &str) -> Result<anycon_agent_api::ResumeHandle> {
+    crate::common::native::resume(id, serde_json::Value::Null)
 }

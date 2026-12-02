@@ -56,6 +56,7 @@ use crate::workspace::Workspace;
 use crate::worktree::{session_worktree, WorktreeMgr};
 
 mod fork;
+mod native;
 mod read_file;
 mod wt;
 
@@ -957,7 +958,12 @@ impl Sessions {
                         });
                         let same_origin = match &st.row.forked_from {
                             Some(source) => fork_source.as_ref().is_some_and(|(id, _)| *id == source.session_id),
-                            None => fork_source.is_none() && st.row.agent == p.agent && same_project,
+                            None => {
+                                fork_source.is_none()
+                                    && st.row.imported_from.is_none()
+                                    && st.row.agent == p.agent
+                                    && same_project
+                            }
                         };
                         if !same_origin || !same_message {
                             return Err(err(
@@ -1084,6 +1090,7 @@ impl Sessions {
             worktree_id: wt_plan.as_ref().map(|(w, _)| w.id.clone()),
             todo_id,
             forked_from: fork.as_ref().map(|f| f.source.clone()),
+            imported_from: None,
             pending_fork: fork.map(|f| f.resume),
             fork_source_reused: false,
         };
@@ -1160,6 +1167,7 @@ impl Sessions {
             worktree: st.wt.as_ref().map(session_worktree),
             todo_id: st.row.todo_id.clone(),
             forked_from: st.row.forked_from.clone(),
+            imported_from: st.row.imported_from.clone(),
         }
     }
 
@@ -4453,6 +4461,7 @@ mod launch_args_tests {
             agent_session_id: Some("B".into()),
             launch_args: json!({"conversation_started": false}),
             forked_from: None,
+            imported_from: None,
             pending_fork: None,
             fork_source_reused: false,
             created_ms: 0,

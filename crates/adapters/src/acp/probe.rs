@@ -74,6 +74,7 @@ fn capabilities(caps: &AgentCaps, profile: Profile) -> AgentCapabilities {
         // 进程按 agent 共享，没有会话级的环境
         env: false,
         fork: false,
+        import: caps.can_import(),
         rewind: false,
         // 通用 ACP 没有系统提示的入口；Antigravity 只在握手明确声明时支持
         system_prompt: profile.supports_append(caps),

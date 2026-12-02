@@ -84,6 +84,12 @@ impl AgentCaps {
         self.session_capabilities.resume.is_some()
     }
 
+    pub fn can_import(&self) -> bool {
+        let caps = &self.session_capabilities;
+        caps.list.as_ref().is_some_and(Value::is_object)
+            && (self.load_session || caps.resume.as_ref().is_some_and(Value::is_object))
+    }
+
     pub fn can_close(&self) -> bool {
         self.session_capabilities.close.is_some()
     }

@@ -169,6 +169,9 @@ pub struct SessionFile {
     /// 分叉来源仅作为历史引用导入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<anycon_protocol::SessionForkSource>,
+    /// 原生来源仅供展示，ZIP 不恢复续接或待分叉句柄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_from: Option<anycon_protocol::SessionImportSource>,
     pub created_ms: u64,
     /// 最后活动时间：`sessions.updated_ms` 和最后一个事件的时间取较大的。
     pub updated_ms: u64,

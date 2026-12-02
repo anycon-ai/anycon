@@ -72,6 +72,7 @@ import {
   type PermissionRequest,
   type SessionArchiveParams,
   type SessionCreateParams,
+  type SessionForkParams,
   type SessionDeleteParams,
   type SessionDiffParams,
   type SessionDiffResult,
@@ -1326,7 +1327,7 @@ export class FakeDaemon {
       return { events: all.slice(0, limit), has_more: all.length > limit }
     })
 
-    on<SessionCreateParams, SessionSummary>('session.create', (p) => {
+    const createSession = (p: SessionCreateParams): SessionSummary => {
       if (p.agent === 'missing') {
         throw new AnyconRpcError(-32002, 'agent unavailable', {
           code: 'agent_unavailable',
@@ -1436,6 +1437,24 @@ export class FakeDaemon {
         }
       })()
       return summary
+    }
+    on('session.create', createSession)
+    on<SessionForkParams, SessionSummary>('session.fork', (p) => {
+      const source = this.#session(p.session_id).summary
+      const child = createSession({
+        agent: source.agent,
+        project: source.project,
+        prompt: p.prompt,
+        message_id: p.message_id,
+        attachments: p.attachments,
+        settings: { ...source.settings, ...p.settings },
+        workspace:
+          p.workspace ??
+          (source.worktree ? { mode: 'worktree', base: source.worktree.branch } : undefined),
+      })
+      child.forked_from ??= { session_id: source.id, seq: source.last_seq }
+      child.title = source.title
+      return child
     })
     on<{ session_id: string }, SessionSummary>(
       'session.get',

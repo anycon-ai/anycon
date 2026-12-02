@@ -277,6 +277,32 @@ for (const impl of cryptoImpls) {
       })
     })
 
+    it('sessions.fork：省略首条消息时不发 message_id，带消息时可按 messageId 重试', async () => {
+      await withNode(await impl.load(), async (node, env) => {
+        const source = await node.sessions.create({ agent: 'mock', project: 'app' })
+        const bare = await node.sessions.fork({ sessionId: source.id })
+        assert.deepEqual(paramsOf(env, 'session.fork')[0], { session_id: source.id })
+        assert.deepEqual(bare.summary.forked_from, { session_id: source.id, seq: 0 })
+        const params = {
+          sessionId: source.id,
+          prompt: 'try a new approach',
+          messageId: 'fork-key',
+          workspace: { mode: 'local' as const },
+          settings: { mode: 'plan' },
+        }
+        const child = await node.sessions.fork(params)
+        assert.equal((await node.sessions.fork(params)).id, child.id)
+        assert.deepEqual(paramsOf(env, 'session.fork')[1], {
+          session_id: source.id,
+          prompt: params.prompt,
+          message_id: params.messageId,
+          workspace: params.workspace,
+          settings: params.settings,
+        })
+        assert.equal(child.summary.settings.mode, 'plan')
+      })
+    })
+
     it('gitStatus：includePr 才发 include_pr；worktree 会话带 base / ahead / behind，本地会话没有；scratch 会话 not_git', async () => {
       await withNode(await impl.load(), async (node, env) => {
         const wt = await node.sessions.create({

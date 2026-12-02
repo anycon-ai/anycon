@@ -594,6 +594,8 @@ fn apply(
         read_seq: 0, // 事件写完后 `finish_session` 把它推到 last_seq
         settings: file.settings.clone(),
         agent_session_id: None,
+        forked_from: file.forked_from.clone(),
+        pending_fork: None,
         launch_args: serde_json::Value::Null,
         created_ms: file.created_ms,
         updated_ms: file.updated_ms,

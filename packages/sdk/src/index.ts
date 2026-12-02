@@ -32,6 +32,7 @@ export {
 export {
   Node,
   type CreateSessionParams,
+  type ForkSessionParams,
   type Job,
   type NodeEvents,
   type NodeOptions,
@@ -142,6 +143,8 @@ export type {
   SessionChanged,
   SessionDiffResult,
   SessionEvent,
+  SessionForkParams,
+  SessionForkSource,
   SessionGitStatus,
   SessionSettings,
   SessionSummary,

@@ -1081,27 +1081,58 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
             other?
         }
     };
-    if a.no_wait {
+    follow_created(app, &conn, &mut notes, &s, (!a.no_wait).then_some(message_id), a.show_thinking, a.auto_approve)
+        .await
+}
+
+pub async fn fork_session(app: &App, a: ForkArgs) -> Result<u8> {
+    let mut conn = app.conn().await?;
+    let session_id = resolve_session(&conn, &a.session).await?;
+    let prompt = a.prompt.filter(|text| !text.is_empty());
+    let message_id = prompt.as_ref().map(|_| uuid::Uuid::new_v4().to_string());
+    let mut notes = conn.notifications();
+    let params = anycon_protocol::SessionForkParams {
+        session_id,
+        workspace: crate::worktree_cmds::explicit_workspace(&a.workspace),
+        prompt,
+        message_id: message_id.clone(),
+        settings: None,
+        attachments: Vec::new(),
+    };
+    let session: SessionSummary = conn.call(methods::SESSION_FORK, serde_json::to_value(params)?).await?;
+    follow_created(app, &conn, &mut notes, &session, message_id.filter(|_| !a.no_wait), false, false).await
+}
+
+async fn follow_created(
+    app: &App,
+    conn: &Conn,
+    notes: &mut tokio::sync::mpsc::UnboundedReceiver<RpcNotification>,
+    session: &SessionSummary,
+    wait_message: Option<String>,
+    show_thinking: bool,
+    auto_approve: bool,
+) -> Result<u8> {
+    if wait_message.is_none() {
         if app.json() {
-            app.out.json_line(&s);
+            app.out.json_line(session);
         } else {
-            println!("{}", s.id);
+            println!("{}", session.id);
         }
         return Ok(0);
     }
     if !app.json() {
-        eprintln!("{}", app.out.err_dim(&format!("session {}", s.id)));
+        eprintln!("{}", app.out.err_dim(&format!("session {}", session.id)));
     }
     let end = follow(
-        &conn,
-        &mut notes,
+        conn,
+        notes,
         FollowOpts {
-            session_id: s.id.clone(),
-            show_thinking: a.show_thinking,
-            auto_approve: a.auto_approve,
+            session_id: session.id.clone(),
+            show_thinking,
+            auto_approve,
             out: app.out,
             start_seq: 0,
-            wait_message: Some(message_id),
+            wait_message,
         },
     )
     .await?;

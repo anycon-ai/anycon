@@ -521,6 +521,7 @@ fn session_file(
         follow_up: row.follow_up,
         settings: row.settings.clone(),
         agent_session_id: row.agent_session_id.clone(),
+        forked_from: row.forked_from.clone(),
         created_ms: row.created_ms,
         updated_ms: row.updated_ms.max(last_ts),
         last_seq,

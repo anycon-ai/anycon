@@ -1158,6 +1158,8 @@ fn row(id: &str, project: Option<&str>, status: SessionStatus) -> SessionRow {
         preview: Some("hi".into()),
         worktree_id: None,
         todo_id: None,
+        forked_from: None,
+        pending_fork: None,
     }
 }
 

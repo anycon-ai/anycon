@@ -1228,6 +1228,24 @@
     "headingScratch": "What should we work on?",
     "newProject": "New project…"
   },
+  "fork": {
+    "retryHistory": "Retry loading history",
+    "action": "Fork session",
+    "from": "Forked from",
+    "sourceDeleted": "Source session deleted",
+    "showHistory": "Show source history",
+    "hideHistory": "Hide source history",
+    "emptyHistory": "No messages at the fork point.",
+    "agentUnsupported": "This agent does not support forking.",
+    "busy": "Wait for the source session to finish its current and queued messages.",
+    "noConversation": "The source session has no agent conversation to fork.",
+    "branchMissing": "The source branch is gone. Choose a different base or use the project directory.",
+    "scratchError": "Could not copy the scratch directory. Check its contents and size.",
+    "base": "Source branch ({{branch}})",
+    "scratch": "Copy the source files into a new scratch directory.",
+    "uncommitted": "Uncommitted changes will not be carried over.",
+    "prompt": "First message (optional)"
+  },
   "session": {
     "view": { "label": "Session view", "chat": "Chat", "changes": "Changes", "preview": "Preview" },
     "pendingCount": "{{count}} waiting",

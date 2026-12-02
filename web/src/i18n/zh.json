@@ -1221,6 +1221,24 @@
     "headingScratch": "想做点什么？",
     "newProject": "新建项目…"
   },
+  "fork": {
+    "retryHistory": "重新加载历史",
+    "action": "分叉",
+    "from": "分叉自",
+    "sourceDeleted": "来源已删除",
+    "showHistory": "展开来源对话",
+    "hideHistory": "收起来源对话",
+    "emptyHistory": "分叉点之前没有消息。",
+    "agentUnsupported": "这个 agent 不支持分叉。",
+    "busy": "请等待源会话处理完当前和排队的消息。",
+    "noConversation": "源会话还没有可供分叉的 agent 对话。",
+    "branchMissing": "源分支已不存在。请选择其它基点，或使用项目目录。",
+    "scratchError": "无法复制 scratch 目录。请检查目录内容和大小。",
+    "base": "源分支（{{branch}}）",
+    "scratch": "将源文件复制到新的 scratch 目录。",
+    "uncommitted": "未提交的改动不会带过去。",
+    "prompt": "第一条消息（可选）"
+  },
   "session": {
     "view": { "label": "会话视图", "chat": "聊天", "changes": "改动", "preview": "预览" },
     "pendingCount": "{{count}} 个待审批",

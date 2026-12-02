@@ -102,6 +102,7 @@ impl Harness {
             env: Arc::new(self.env.clone()),
             config: self.config.clone(),
             resume,
+            fork_from: None,
             agent_info: self.info().await,
         }
     }
@@ -208,16 +209,19 @@ pub fn is_exited(e: &AgentEvent) -> bool {
 /// 把事件压成可读的类型名，便于断言顺序。
 pub fn names(evs: &[AgentEvent]) -> Vec<String> {
     evs.iter()
-        .map(|e| match e {
-            AgentEvent::Event(ev) => serde_json::to_value(ev).unwrap()["type"].as_str().unwrap().to_string(),
-            AgentEvent::Permission(_) => "PERMISSION".into(),
-            AgentEvent::PermissionWithdrawn { request_id } => format!("WITHDRAWN:{request_id}"),
-            AgentEvent::Started { .. } => "STARTED".into(),
-            AgentEvent::Title(_) => "TITLE".into(),
-            AgentEvent::TurnStarted => "TURN_STARTED".into(),
-            AgentEvent::InterjectionRead { message_id } => format!("INTERJECTION_READ:{message_id}"),
-            AgentEvent::Background { tasks } => format!("BACKGROUND:{tasks}"),
-            AgentEvent::Exited { .. } => "EXITED".into(),
+        .filter_map(|e| {
+            Some(match e {
+                AgentEvent::ResumeUpdated { .. } => return None,
+                AgentEvent::Event(ev) => serde_json::to_value(ev).unwrap()["type"].as_str().unwrap().to_string(),
+                AgentEvent::Permission(_) => "PERMISSION".into(),
+                AgentEvent::PermissionWithdrawn { request_id } => format!("WITHDRAWN:{request_id}"),
+                AgentEvent::Started { .. } => "STARTED".into(),
+                AgentEvent::Title(_) => "TITLE".into(),
+                AgentEvent::TurnStarted => "TURN_STARTED".into(),
+                AgentEvent::InterjectionRead { message_id } => format!("INTERJECTION_READ:{message_id}"),
+                AgentEvent::Background { tasks } => format!("BACKGROUND:{tasks}"),
+                AgentEvent::Exited { .. } => "EXITED".into(),
+            })
         })
         .collect()
 }
@@ -331,6 +335,7 @@ impl CodexHarness {
             env: Arc::new(self.env.clone()),
             config: self.config.clone(),
             resume,
+            fork_from: None,
             agent_info: info,
         }
     }
@@ -508,6 +513,7 @@ impl AcpHarness {
             env: Arc::new(self.env.clone()),
             config: self.config.clone(),
             resume,
+            fork_from: None,
             agent_info: self.info().await,
         }
     }

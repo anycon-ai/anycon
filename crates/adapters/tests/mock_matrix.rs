@@ -41,6 +41,7 @@ fn request(info: Arc<AgentInfo>, settings: SessionSettings, resume: Option<Resum
         env: Arc::new(HashMap::new()),
         config: AdapterConfig { enabled: true, ..Default::default() },
         resume,
+        fork_from: None,
         agent_info: info,
     }
 }
@@ -130,6 +131,7 @@ fn type_names(evs: &[AgentEvent]) -> Vec<String> {
             AgentEvent::Permission(_) => "PERMISSION".to_string(),
             AgentEvent::PermissionWithdrawn { request_id } => format!("WITHDRAWN:{request_id}"),
             AgentEvent::Started { .. } => "STARTED".to_string(),
+            AgentEvent::ResumeUpdated { .. } => "RESUME_UPDATED".to_string(),
             AgentEvent::Title(_) => "TITLE".to_string(),
             AgentEvent::TurnStarted => "TURN_STARTED".to_string(),
             AgentEvent::InterjectionRead { message_id } => format!("INTERJECTION_READ:{message_id}"),

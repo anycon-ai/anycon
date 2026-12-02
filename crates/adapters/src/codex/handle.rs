@@ -217,7 +217,7 @@ impl CodexHandle {
             info: req.agent_info.clone(),
             timings,
         };
-        let context_reset = match handle.handshake(&req.cwd).await {
+        let context_reset = match handle.handshake(&req.cwd, req.resume.as_ref(), req.fork_from.as_ref()).await {
             Ok(why) => why,
             Err(e) => {
                 // 起不来：别留进程
@@ -245,7 +245,12 @@ impl CodexHandle {
 
     /// `initialize` → `initialized` → `thread/start` | `thread/resume`。
     /// 返回 `Some(原因)` 表示续接不上原来的 thread、开了新的（`agent_context_reset`）。
-    async fn handshake(&mut self, cwd: &std::path::Path) -> Result<Option<String>> {
+    async fn handshake(
+        &mut self,
+        cwd: &std::path::Path,
+        resume: Option<&ResumeHandle>,
+        fork: Option<&ResumeHandle>,
+    ) -> Result<Option<String>> {
         let rpc = &self.shared.rpc;
         let child = &self.child;
         let t = self.timings.handshake;
@@ -257,7 +262,17 @@ impl CodexHandle {
         let mut resumed: Option<String> = self.current.resume_id.clone();
         let mut reset_reason: Option<String> = None;
         let mut response: Option<ThreadResponse> = None;
-        if let Some(id) = &resumed {
+        if let Some(source) = fork {
+            let params = self.current.thread_fork_params(source, cwd);
+            let thread = match rpc.request("thread/fork", params, t).await {
+                Ok(v) => parse_thread(&v, "thread/fork")?,
+                Err(e) => return Err(startup_failure(&self.shared, child, e, "thread/fork").await),
+            };
+            if thread.thread.id == source.agent_session_id {
+                return Err(AdapterError::Protocol("thread/fork returned the source thread id".into()));
+            }
+            response = Some(thread);
+        } else if let Some(id) = &resumed {
             let params = self.current.thread_resume_params(id, cwd);
             match rpc.request("thread/resume", params, t).await {
                 Ok(v) => response = Some(parse_thread(&v, "thread/resume")?),
@@ -291,7 +306,13 @@ impl CodexHandle {
         // 指令：新 thread 已经带着；续接的 thread 持久化的是旧指令，变了就追加一条 developer 消息
         let desired = self.current.system_prompt_append.clone();
         self.instructions_applied = desired.clone();
-        if resumed.is_some() {
+        if let Some(source) = fork {
+            // thread/fork 也保留 rollout 的指令，忽略请求中的 developerInstructions。
+            let inherited = source.launch_args["instructions_applied"].as_str();
+            if inherited != desired.as_deref() {
+                self.inject_instructions(&desired).await?;
+            }
+        } else if resumed.is_some() {
             if let Some(known) = self.current.resume_instructions.clone() {
                 if known != desired {
                     if let Err(e) = self.inject_instructions(&desired).await {
@@ -301,7 +322,17 @@ impl CodexHandle {
                 }
             }
         }
-        let launch_args = self.current.to_json(&self.instructions_applied);
+        let mut launch_args = self.current.to_json(&self.instructions_applied);
+        if fork.is_some() || resumed.is_some() {
+            let source = fork.or(resume);
+            launch_args["conversation_started"] =
+                json!(fork.is_some() || source.is_some_and(ResumeHandle::conversation_started));
+            if let Some(id) = source.and_then(|r| r.launch_args.get(process::FORK_TURN)) {
+                launch_args[process::FORK_TURN] = id.clone();
+            }
+        } else {
+            launch_args["conversation_started"] = json!(false);
+        }
         *self.shared.resume.lock().expect("resume lock") =
             ResumeHandle { agent_session_id: self.thread_id.clone(), launch_args };
         Ok(reset_reason)
@@ -324,17 +355,20 @@ impl CodexHandle {
     /// 把新的当前状态记下来，并让 `resume_handle()` 和 daemon 库里的 `launch_args` 都跟上
     /// （补发一个 `Started`，daemon 收到会更新并落库；尽力而为，daemon 在 shutdown 时还会用 `resume_handle()` 再取一次）。
     fn commit_launch_args(&self) {
-        let launch_args = self.current.to_json(&self.instructions_applied);
-        let resume = {
-            let mut r = self.shared.resume.lock().expect("resume lock");
-            if r.launch_args == launch_args {
-                return;
+        let mut launch_args = self.current.to_json(&self.instructions_applied);
+        let mut resume = self.shared.resume.lock().expect("resume lock");
+        for key in ["conversation_started", process::FORK_TURN] {
+            if let Some(value) = resume.launch_args.get(key) {
+                launch_args[key] = value.clone();
             }
-            r.launch_args = launch_args;
-            r.clone()
-        };
+        }
+        if resume.launch_args == launch_args {
+            return;
+        }
+        resume.launch_args = launch_args;
+        // 和读任务的 ForkPoint 在同一把锁里发布，较旧的快照不会盖掉较新的边界。
         if let Some(tx) = self.events_tx.upgrade() {
-            if tx.send(AgentEvent::Started { resume }).is_err() {
+            if tx.send(AgentEvent::Started { resume: resume.clone() }).is_err() {
                 tracing::debug!("codex: could not announce the updated launch_args");
             }
         }
@@ -432,6 +466,12 @@ async fn forward_events(mut queued: mpsc::UnboundedReceiver<AgentEvent>, tx: mps
 
 fn dispatch(shared: &Shared, events: &mpsc::UnboundedSender<AgentEvent>, out: Out) {
     match out {
+        Out::ForkPoint(id) => {
+            let mut resume = shared.resume.lock().expect("resume lock");
+            resume.launch_args["conversation_started"] = json!(true);
+            resume.launch_args[process::FORK_TURN] = json!(id);
+            let _ = events.send(AgentEvent::ResumeUpdated { resume: resume.clone() });
+        }
         Out::Event(ev) => {
             if let AgentEvent::Event(Event::TurnDone { .. }) = &ev {
                 // 先清 busy 再转发 TurnDone：消费者收到后可以立刻 send 下一条；

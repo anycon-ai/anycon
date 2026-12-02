@@ -53,6 +53,7 @@ async fn run(cli: Cli) -> Result<u8> {
         Command::Projects(a) => commands::projects(&app, a).await,
         Command::Ls(a) => commands::ls(&app, a).await,
         Command::New(a) => commands::new_session(&app, a).await,
+        Command::Fork(a) => commands::fork_session(&app, a).await,
         Command::Send(a) => commands::send(&app, a).await,
         Command::Attach(a) => commands::attach(&app, a).await,
         Command::Cancel { session } => commands::cancel(&app, session).await,

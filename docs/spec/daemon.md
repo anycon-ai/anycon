@@ -227,12 +227,16 @@ AgentInfo {
     usage:             bool            // turn_done 带不带 usage
     structured_output: bool
     env:               bool            // 支持每会话 env
+    rewind:            bool            // 支持回退
+    fork:              bool            // 支持 session.fork；Claude Code、Codex、mock 为 true，ACP、Antigravity 和旧 adapter 缺省 false
     system_prompt:     bool            // `system_prompt_append` 真的会交给 agent（§ 6.3）；Claude Code、Codex、mock 为 true，Antigravity 按探测声明，通用 ACP 为 false，旧 daemon 没有这个字段（按 false）。决策档案的规则靠它注入（§ 23.5）
     oneshot:           bool            // 能做一次性调用（不开会话；Claude Code 无工具，Codex 仍有只读工具，§ 25.1 的 agent 判断后端）；Claude Code、Codex（装的版本支持那些参数时）、mock 为 true，ACP 为 false，旧 daemon 没有这个字段（按 false）
   }
   probed_at: timestamp
 }
 ```
+
+`node.info.capabilities.session_fork` 声明节点是否提供 `session.fork`，旧节点缺省为 false。实际能否分叉取决于源会话的 `AgentInfo.capabilities.fork`。
 
 ### 5.3 探测流程
 
@@ -501,8 +505,20 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 | `session.delete` | 删 SQLite 里的事件和附件、scratch 目录、落到工作目录的附件（`<工作目录>/.anycon/attachments/<session_id>/`，只删这一个目录，§ 7.10）；agent 自己的会话文件（如 `~/.claude/projects/…`）**不动**，那是用户的。有 worktree 的会话：`delete { worktree, delete_branch }` 同上处理，被保留下来的 worktree 变成「没有会话的 worktree」 |
 | `session.restart` | 杀进程、resume。用于 agent 卡死或改了 `thinking` 后想立即生效 |
 | `session.rewind`（v0.3） | `{ message_id, scope: conversation \| files \| both }` 回退到某条用户消息之前。Claude Code 有文件检查点，Codex / ACP 看各自能力；`capabilities.rewind` 声明 |
-| `session.fork`（v0.3） | 从当前历史分出新会话：Claude Code `--fork-session`、Codex `thread/fork`、ACP `session/fork`（尚不稳定） |
+| `session.fork` | 从源会话末尾分出新会话，见下 |
 | `session.import`（v0.3） | 把 agent 原生会话（用户在终端里开的）导入为 anycon 会话：Codex `thread/list`、ACP `session/list`、Claude Code 读 `~/.claude/projects/<cwd>/` 下的会话 id（不解析内容，只拿 id 去 resume） |
+
+#### 从会话末尾分叉
+
+`session.fork { session_id, workspace?, prompt?, message_id?, attachments?, settings? }` → `SessionSummary`。源会话可以已归档。已有 turn、消息排队，或源工作位置正在变更时回 `invalid`（`data.reason = "busy"`）。没有 agent 会话（从未开始对话或从 ZIP 导入）时回 `invalid`（`no_agent_session`）。agent 不声明 `fork` 时回 `unsupported`，`twin` 设备无权调用。
+
+- 第一条消息和 `session.create` 一样可选，可只有附件（§ 7.10）；给了消息就要带 `message_id`，同一来源和消息的重试返回同一个新会话。标题沿用源会话标题。新会话不关联清单项、无需 Twin 跟进。设置完全继承，给了 `settings` 就用和 `session.set_settings` 一样的增量合并规则（含模型变更时的思考等级回落），按当前探测结果和节点配置重新校验。首次拉起之前再复核一次。
+- `forked_from: { session_id, seq }` 指向源会话调用时的 `last_seq`，含该事件。新会话的事件流和用量从零开始，不复制源历史、附件引用和全文搜索索引；查看旧对话用源会话的 `session.history { before_seq: seq + 1 }` 继续往前翻页。删除源会话后这个引用还在，客户端可以说明来源已删除。
+- daemon 保存当时的 agent 续接句柄作为待分叉来源。第一次发送时才让 adapter 分叉，返回新会话的 agent id 后清掉待分叉句柄。失败进入可恢复的 `error`，保留待分叉来源，下次发送再试。此后用新 id 正常续接。删除源 anycon 会话不会删除源的 agent 会话文件。
+- Codex 用 `thread/fork` 的 `lastTurnId`（含该 turn）；Claude Code 用 `--resume … --fork-session --session-id …`，并以 `--resume-session-at` 指向本轮最后一条顶层 assistant 消息的 UUID。有些旧会话没记录原生边界，Claude Code 中没有可用 assistant UUID 的一轮也不能固定边界。这些情况下会从首次拉起时的源对话末尾分叉，期间源会话新增的内容也会带进去；旧版 Codex 若不支持 `lastTurnId` 也有这个限制。Codex 分叉和续接都保留原生指令历史，覆盖 `system_prompt_append` 时向新 thread 追加更新后的 developer 指令。ACP 的 `session/fork` 尚不稳定，通用 ACP 和 Antigravity 都不声明支持。
+- 缺省沿用源工作位置：项目目录接着用，worktree 从源分支当前提交开新 worktree 和分支（§ 10.1）。源 worktree 的未提交改动不会带过去。显式传 `workspace` 可以覆盖这一选择。
+- scratch 分叉复制源目录到一个新的 scratch 目录，最多 256 MiB 常规文件、10,000 个目录项、128 层和 10 秒。符号链接复制链接自身；遇到不支持的特殊文件、复制错误或超限时返回 `invalid`（`scratch_copy_failed`），不留下可用的新会话。
+- 审计记录 `session.fork`、新会话 id、来源和创建时的设置元数据（§ 13）。ZIP 保存 `forked_from` 供查看（§ 20）。
 
 ### 7.9 历史分页
 
@@ -773,6 +789,8 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 
 ### 10.1 每会话 worktree
 
+`session.fork` 缺省沿用源分支在分叉时的提交 SHA，直到第一次发送才按常规路径建新 worktree；此后源分支推进也不会改变新 worktree 的起点。源 worktree 已移除时仍可从保留的本地分支取提交。分支也不存在时回 `invalid`（`source_branch_missing`）；客户端可改传 `local` 或另选 base。未提交的改动留在源 worktree。
+
 [ADR-34](../decisions.md#adr-34-web-ui-是开发者客户端体验对齐-claude-桌面版每个会话可以有自己的-worktree)。daemon 自己用 `git worktree` 建，agent 只看到一个 cwd。
 
 **能不能开**：`GitMeta.worktree_ready` = 项目目录（canonical）等于 `git rev-parse --show-toplevel`（canonical），并且 `git rev-parse --verify HEAD` 成功（至少一个提交）。随 `workspace.list` 现算、同一份 5 秒缓存。不满足时 `session.create { workspace: worktree }` 返回 `invalid`（`data.reason = "not_worktree_ready"`）。scratch 会话（没有 `project`）带 `worktree` 也是 `invalid`。
@@ -927,7 +945,7 @@ SQLite（WAL）。全部表：
 
 本机 socket 上的调用方 `device_id` 是 `local`，`device_name` 默认 `local-cli`。连接可以用 `local.set_client { client: "cli" | "mcp" }` 自报客户端种类（固定枚举，别的值 `invalid`；只在本机通道有，经 hub 调用 `forbidden`，经 hub 的连接身份由配对的设备决定），自报 `mcp` 之后这条连接的审计设备名是 `local-mcp`（`anycon mcp` 连上就声明，[ADR-49](../decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)）。它只用来在审计里分清「人敲的命令」和「agent 经 MCP 发的」：自报的，不改变任何权限，对故意不声明的本机进程没有约束力。
 
-记录的 action：`session.create` `session.send`（只记长度不记内容）`session.cancel` `session.delete` `session.set_settings` `permission.respond`（含 option 和 message）`workspace.create` `workspace.clone` `workspace.rename` `workspace.trash` `workspace.restore` `workspace.link`（记 canonical 路径）`workspace.unlink` `export` `import` `worktree.create` `worktree.remove` `session.sync_base` `fs.read`（分块读同一个文件只记一次，见下）`node.revoke_device` `node.pair_begin` `pair.completed` `enroll.requested` `enroll.approved` `enroll.denied` `enroll.code` `enroll.completed` `enroll.failed` `enroll.password_set` `enroll.password_cleared` `enroll.password_locked` `enroll.settings` `node.set_agent_defaults` `config.changed` `preview.open` `preview.close` `todo.add` `todo.update` `todo.delete`（只记长度和字段名，不记标题和正文，§ 21.5）`todo.dispatch`（只记会话 id、agent、工作位置和 `no_push`，§ 22.2；派发开的会话另记一条 `session.create`）`rule.add` `rule.update` `rule.delete`（只记长度、字段名和状态，不记规则的文字，§ 23.7）`rule.extract`（只记触发方式、结果、数量和后端，不记摘录或回应，§ 23.7）`twin.link`（`target` 是 B 的节点 id，`detail` 只有它的名称；不记短码）`twin.unlink` `twin.remote_dispatch`（派到别的节点，`detail` 是 `{ run_id, node_id, remote_todo_id }`，不记标题和正文，§ 27.4）。会话引起的 `activity` 变化不进审计（它不是修改，§ 22.3）。
+记录的 action：`session.create` `session.fork` `session.send`（只记长度不记内容）`session.cancel` `session.delete` `session.set_settings` `permission.respond`（含 option 和 message）`workspace.create` `workspace.clone` `workspace.rename` `workspace.trash` `workspace.restore` `workspace.link`（记 canonical 路径）`workspace.unlink` `export` `import` `worktree.create` `worktree.remove` `session.sync_base` `fs.read`（分块读同一个文件只记一次，见下）`node.revoke_device` `node.pair_begin` `pair.completed` `enroll.requested` `enroll.approved` `enroll.denied` `enroll.code` `enroll.completed` `enroll.failed` `enroll.password_set` `enroll.password_cleared` `enroll.password_locked` `enroll.settings` `node.set_agent_defaults` `config.changed` `preview.open` `preview.close` `todo.add` `todo.update` `todo.delete`（只记长度和字段名，不记标题和正文，§ 21.5）`todo.dispatch`（只记会话 id、agent、工作位置和 `no_push`，§ 22.2；派发开的会话另记一条 `session.create`）`rule.add` `rule.update` `rule.delete`（只记长度、字段名和状态，不记规则的文字，§ 23.7）`rule.extract`（只记触发方式、结果、数量和后端，不记摘录或回应，§ 23.7）`twin.link`（`target` 是 B 的节点 id，`detail` 只有它的名称；不记短码）`twin.unlink` `twin.remote_dispatch`（派到别的节点，`detail` 是 `{ run_id, node_id, remote_todo_id }`，不记标题和正文，§ 27.4）。会话引起的 `activity` 变化不进审计（它不是修改，§ 22.3）。
 
 `fs.read` 的 target 是请求里的 `path`，detail 是 `bytes`（文件总长）。一个大文件要分很多块读（`encoding = "base64"`，每块 512 KiB），逐块记会把审计表灌满、盖掉有意义的行，所以**同一台设备对同一路径的读，5 分钟内只记第一次**。窗口按（设备，路径）算而不是按「第 0 块」算：只读后面的块也会留下一条，不能靠跳过第 0 块绕开审计。窗口只在真正写了一行时刷新，持续读一个文件，每 5 分钟至少有一行；去重表只在内存里，daemon 重启就清空。
 
@@ -1039,7 +1057,9 @@ v0.1 另含：图片附件（§ 7.10，ADR-35）；账号内接入（§ 15.1，[
 
 **v0.2** 已有：dev server 预览（§ 19，[ADR-39](../decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）；ACP adapter（§ 5.7，[ADR-47](../decisions.md#adr-47-acp-adapter每个-agent-一个-adapter一个进程服务它的所有会话)）；任意文件附件落到会话工作目录（§ 7.10，[ADR-44](../decisions.md#adr-44-非图片附件落到会话工作目录)）；多个 workspace 根（§ 10，[ADR-45](../decisions.md#adr-45-多个-workspace-根)）；`node.get_config` / `node.set_config` 远程改配置（§ 3，[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)）、`node.logs`（§ 17）；`fs.read` 的 base64 分块读取（§ 16）；设备 token 轮换（§ 15）；`anycon export` / `import`（§ 20，[ADR-46](../decisions.md#adr-46-导出--导入一个-zip只走本机通道导入不带-agent-会话-id)）。
 
-**v0.3**：`session.fork`、`session.import`、自动更新、Prometheus。
+**已实现**：`session.fork`（Claude Code、Codex、mock；§ 7.8），ZIP 导出与导入（§ 20）。
+
+**计划**：原生会话导入（`session.import`）、自动更新、Prometheus。
 
 ## 19. 预览
 
@@ -1184,6 +1204,8 @@ sessions/<会话 id>/blobs/<blob_id>.<扩展名>
 **`sessions/<id>/blobs/<blob_id>.<扩展名>`**：附件的原始字节，不转码、不去 EXIF。
 
 ### 20.3 导出什么、不导出什么
+
+分叉会话的 `session.json` 可带 `forked_from: { session_id, seq }`。它只是历史引用，导入时不要求源会话存在；待分叉的 agent 句柄不导出。
 
 | | |
 |---|---|

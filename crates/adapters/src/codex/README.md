@@ -455,3 +455,9 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters --test real_codex -- --i
   `userMessage` 通知和 `turn/completed` 在同一个有序通道里、由 daemon 的 driver 逐条处理，确认一定先于 `turn_done` 被处理，所以不会因为通知还没处理而误标。
   不会标的情况：turn 以 `error` 收尾（比如接受之后进程崩溃）、daemon 在 turn 收尾前重启；确认丢失的情况（超过 8 MiB 被丢弃的 `userMessage` 通知）会多标。
 - 完整探测里 `account/read` 失败、而 `login status` 没变时，沿用的是同一个二进制上一次的权威判定：如果 `config.toml` 在这期间改了提供方而 `account/read` 又一直失败，要等它恢复才会更新（`login status` 看不出提供方）。
+
+## 分叉
+
+- 首次发送走 `thread/fork { threadId, lastTurnId?, cwd, excludeTurns: true, … }`，用 fork 响应里的新 thread id 报 `Started`。源 rollout 找不到或请求失败时不会改开空 thread，daemon 保留待分叉来源供重试。
+- 主 turn 的 `turn/completed` 通知先保存原生 turn id，再报告 turn 完成。`lastTurnId` 固定分叉边界（含该 turn，Codex 0.171.0）；没有记录边界的旧会话或不支持该参数的版本里，分叉之后、第一条消息之前源会话的新内容也会被带进去。
+- 分叉保留 rollout 已有的指令。Codex 0.171.0 会忽略 `thread/fork.developerInstructions`；如果覆盖 `system_prompt_append`，新 thread 在第一条消息前通过 `thread/inject_items` 收到更新（同续接）。

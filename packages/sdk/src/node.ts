@@ -191,6 +191,18 @@ export interface CreateSessionParams {
   messageId?: string
 }
 
+/** 分叉沿用源会话的工作位置和设置，除非提供增量覆盖。 */
+export interface ForkSessionParams extends Omit<
+  CreateSessionParams,
+  'agent' | 'project' | 'settings' | 'workspace'
+> {
+  sessionId: string
+  /** 相对源会话设置的增量覆盖。 */
+  settings?: SessionSettings
+  /** 缺省沿用源会话的工作位置类型。 */
+  workspace?: SessionWorkspace
+}
+
 /** 长任务（克隆）。 */
 export interface Job {
   readonly id: string
@@ -504,6 +516,21 @@ export class Node extends Emitter<NodeEvents> {
         agent: params.agent,
         ...(params.project !== undefined ? { project: params.project } : {}),
         settings: params.settings ?? {},
+        ...(params.workspace !== undefined ? { workspace: params.workspace } : {}),
+        ...(params.prompt ? { prompt: params.prompt } : {}),
+        ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
+        ...(hasMessage ? { message_id: params.messageId || randomId() } : {}),
+      })
+      const session = this.#handle(summary)
+      if (params.onPermission) session.policy = params.onPermission
+      return session
+    },
+    fork: async (params: ForkSessionParams): Promise<Session> => {
+      const attachments = params.attachments ?? []
+      const hasMessage = Boolean(params.prompt) || attachments.length > 0
+      const summary = await this.call('session.fork', {
+        session_id: params.sessionId,
+        ...(params.settings !== undefined ? { settings: params.settings } : {}),
         ...(params.workspace !== undefined ? { workspace: params.workspace } : {}),
         ...(params.prompt ? { prompt: params.prompt } : {}),
         ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),

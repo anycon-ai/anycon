@@ -105,6 +105,7 @@ async fn real_opencode_turn() {
         env: ctx.env.clone(),
         config: ctx.config.clone(),
         resume: None,
+        fork_from: None,
         agent_info: Arc::new(info),
     };
     let mut h = adapter.spawn(req).await.expect("spawn");
@@ -174,6 +175,7 @@ async fn real_antigravity_turn() {
             env: ctx.env,
             config: ctx.config,
             resume: None,
+            fork_from: None,
             agent_info: Arc::new(info),
         })
         .await

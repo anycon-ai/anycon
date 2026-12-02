@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use anycon_agent_api::ResumeHandle;
 use anycon_protocol::{
-    AgentInfo, AuditEntry, DeviceKind, Event, SearchHit, SessionEvent, SessionSettings, SessionStatus, UsageTotals,
-    WorktreeState,
+    AgentInfo, AuditEntry, DeviceKind, Event, SearchHit, SessionEvent, SessionForkSource, SessionSettings,
+    SessionStatus, UsageTotals, WorktreeState,
 };
 use futures::TryStreamExt;
 use serde_json::Value;
@@ -84,6 +84,8 @@ pub struct SessionRow {
     pub worktree_id: Option<String>,
     /// 会话从哪一项派出（`todo.dispatch`，docs/spec/daemon.md § 22.3）。只在创建时写，之后不变；这一项被删除后原样留着。
     pub todo_id: Option<String>,
+    pub forked_from: Option<SessionForkSource>,
+    pub pending_fork: Option<ResumeHandle>,
 }
 
 impl SessionRow {
@@ -426,12 +428,12 @@ impl Store {
     pub async fn upsert_session(&self, s: &SessionRow) -> Result<()> {
         sqlx::query(
             "INSERT INTO sessions (id, project, agent, title, title_locked, status, archived, settings, agent_session_id, launch_args, \
-             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id, forked_from, pending_fork) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(id) DO UPDATE SET project=excluded.project, project_loc=excluded.project_loc, title=excluded.title, title_locked=excluded.title_locked, \
              status=excluded.status, archived=excluded.archived, settings=excluded.settings, agent_session_id=excluded.agent_session_id, \
              launch_args=excluded.launch_args, updated_ms=excluded.updated_ms, last_seq=excluded.last_seq, \
              next_turn_id=excluded.next_turn_id, usage=excluded.usage, preview=excluded.preview, worktree_id=excluded.worktree_id, \
-             follow_up=excluded.follow_up, read_seq=excluded.read_seq",
+             follow_up=excluded.follow_up, read_seq=excluded.read_seq, pending_fork=excluded.pending_fork",
         )
         .bind(&s.id)
         .bind(&s.project)
@@ -454,6 +456,8 @@ impl Store {
         .bind(s.follow_up)
         .bind(s.read_seq as i64)
         .bind(&s.todo_id)
+        .bind(s.forked_from.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(s.pending_fork.as_ref().map(serde_json::to_string).transpose()?)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -485,6 +489,16 @@ impl Store {
             preview: r.try_get("preview")?,
             worktree_id: r.try_get("worktree_id")?,
             todo_id: r.try_get("todo_id")?,
+            forked_from: r
+                .try_get::<Option<String>, _>("forked_from")?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+            pending_fork: r
+                .try_get::<Option<String>, _>("pending_fork")?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
         })
     }
 
@@ -1642,7 +1656,7 @@ impl ImportTx {
     pub async fn insert_session(&mut self, s: &SessionRow) -> Result<bool> {
         let n = sqlx::query(
             "INSERT INTO sessions (id, project, agent, title, title_locked, status, archived, settings, agent_session_id, launch_args, \
-             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id, forked_from, pending_fork) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(id) DO NOTHING",
         )
         .bind(&s.id)
@@ -1666,6 +1680,8 @@ impl ImportTx {
         .bind(s.follow_up)
         .bind(s.read_seq as i64)
         .bind(&s.todo_id)
+        .bind(s.forked_from.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(s.pending_fork.as_ref().map(serde_json::to_string).transpose()?)
         .execute(&mut *self.tx)
         .await?
         .rows_affected();
@@ -1919,6 +1935,8 @@ mod tests {
             settings: SessionSettings { model: Some("m".into()), ..Default::default() },
             agent_session_id: Some("agent-1".into()),
             launch_args: serde_json::json!({"a": 1}),
+            forked_from: None,
+            pending_fork: None,
             created_ms: 1,
             updated_ms: 2,
             last_seq: 0,

@@ -48,6 +48,7 @@ async fn spawn_send_and_stream_text() {
     let evs = collect_until(&mut h, is_turn_done).await;
     // 第一条 `system/init` 把 `conversation_started` 翻成 true，所以多一个 STARTED
     assert_eq!(names(&evs), vec!["STARTED", "text_delta", "text_delta", "text_delta", "text_done", "turn_done"]);
+    assert_eq!(h.resume_handle().unwrap().launch_args["fork_message_uuid"], "00000000-0000-4000-8000-0000000000bb");
     match &evs[0] {
         AgentEvent::Started { resume } => {
             assert_eq!(resume.agent_session_id, sid);
@@ -1042,9 +1043,11 @@ async fn resume_passes_resume_flag_and_keeps_session_id() {
     }
     h.send(input("continue")).await.unwrap();
     let evs = collect_until(&mut h, is_turn_done).await;
-    // CLI 回显同一个 id → 没有第二个 Started
+    // CLI 回显同一个 id 时没有新的 Started；原生边界通过有序的 ResumeUpdated 发布。
     assert!(!names(&evs).contains(&"STARTED".to_string()));
-    assert_eq!(h.resume_handle().unwrap().agent_session_id, prior.agent_session_id);
+    let resume = h.resume_handle().unwrap();
+    assert_eq!(resume.launch_args["fork_message_uuid"], "00000000-0000-4000-8000-0000000000bb");
+    assert_eq!(resume.agent_session_id, prior.agent_session_id);
     let argv = fx.argv();
     assert!(argv.contains(&format!("--resume={}", prior.agent_session_id)));
     assert!(!argv.iter().any(|a| a.starts_with("--session-id")));
@@ -1678,4 +1681,42 @@ async fn a_session_that_reached_init_resumes_next_time() {
     fx2.wait_stdin_or_argv().await;
     assert!(fx2.argv().contains(&format!("--resume={id}")), "{:?}", fx2.argv());
     h2.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn fork_uses_a_new_uuid_and_announces_it_only_after_init() {
+    let fx = Harness::new().script("text_stream.jsonl");
+    let mut req = fx.request(SessionSettings::default(), None).await;
+    let source = "5edfb45d-370d-4ef6-828d-4d50733134c9";
+    let message = "f69ea076-b36b-4baf-a782-0a67a4d42322";
+    req.fork_from =
+        Some(ResumeHandle { agent_session_id: source.into(), launch_args: json!({"fork_message_uuid": message}) });
+    let mut handle = ClaudeCodeAdapter::with_timings(fast_timings()).spawn(req).await.unwrap();
+    assert!(handle.resume_handle().is_none());
+    handle.send(input("first forked message")).await.unwrap();
+    let AgentEvent::Started { resume } = next_event(&mut handle).await else { panic!("missing init") };
+    assert_ne!(resume.agent_session_id, source);
+    assert!(uuid_like(&resume.agent_session_id) && resume.conversation_started());
+    let args = fx.argv();
+    for arg in [
+        format!("--resume={source}"),
+        "--fork-session".into(),
+        format!("--resume-session-at={message}"),
+        format!("--session-id={}", resume.agent_session_id),
+    ] {
+        assert!(args.contains(&arg), "{args:?}");
+    }
+    collect_until(&mut handle, is_turn_done).await;
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_claude_fork_never_announces_a_session() {
+    let fx = Harness::new().var("FAKE_CLAUDE_RESUME_FAIL", "1");
+    let mut req = fx.request(SessionSettings::default(), None).await;
+    req.fork_from = Some(ResumeHandle { agent_session_id: "missing-source".into(), launch_args: Value::Null });
+    let mut handle = ClaudeCodeAdapter::with_timings(fast_timings()).spawn(req).await.unwrap();
+    let events = collect_until(&mut handle, |ev| matches!(ev, AgentEvent::Exited { .. })).await;
+    assert!(!events.iter().any(|ev| matches!(ev, AgentEvent::Started { .. })));
+    assert!(handle.resume_handle().is_none());
 }

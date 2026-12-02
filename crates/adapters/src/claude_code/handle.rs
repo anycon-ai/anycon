@@ -82,6 +82,7 @@ pub struct ClaudeHandle {
     config: AdapterConfig,
     info: Arc<AgentInfo>,
     timings: Timings,
+    fork_start: bool,
 }
 
 fn map_spawn_error(program: &std::path::Path, e: std::io::Error) -> AdapterError {
@@ -107,6 +108,14 @@ impl ClaudeHandle {
         let mut args = prefix_args;
         args.extend(process::base_args());
         args.extend(opts.to_args());
+        if let Some(source) = &req.fork_from {
+            process::check_session_id("fork source", &source.agent_session_id)?;
+            args.extend([format!("--resume={}", source.agent_session_id), "--fork-session".into()]);
+            if let Some(id) = source.launch_args[process::FORK_MESSAGE].as_str() {
+                process::check_session_id("fork message", id)?;
+                args.push(format!("--resume-session-at={id}"));
+            }
+        }
         let spec = SpawnSpec {
             program: program.clone(),
             args,
@@ -118,7 +127,11 @@ impl ClaudeHandle {
         let child = Arc::new(child);
 
         let session_id = opts.resume_id.clone().or_else(|| opts.session_id.clone()).unwrap_or_default();
-        let resume = ResumeHandle { agent_session_id: session_id.clone(), launch_args: opts.to_json() };
+        let mut launch_args = opts.to_json();
+        if let Some(id) = req.resume.as_ref().and_then(|r| r.launch_args.get(process::FORK_MESSAGE)) {
+            launch_args[process::FORK_MESSAGE] = id.clone();
+        }
+        let resume = ResumeHandle { agent_session_id: session_id.clone(), launch_args };
         let translator =
             Translator::new(req.cwd.to_string_lossy().into_owned(), resume.launch_args.clone(), Some(session_id));
         let (busy, _) = watch::channel(false);
@@ -134,7 +147,9 @@ impl ClaudeHandle {
         let (tx, rx) = mpsc::channel(256);
         let (queue, queued) = mpsc::unbounded_channel();
         // 我们自己生成 / 指定了会话 id，所以不用等 `system/init`（CLI 要等到第一条用户消息才发它）。
-        let _ = queue.send(AgentEvent::Started { resume });
+        if req.fork_from.is_none() {
+            let _ = queue.send(AgentEvent::Started { resume });
+        }
         let events_tx = queue.downgrade();
         tokio::spawn(forward_events(queued, tx));
         let reader = tokio::spawn(read_loop(shared.clone(), child.clone(), lines, queue));
@@ -149,6 +164,7 @@ impl ClaudeHandle {
             config: req.config.clone(),
             info: req.agent_info.clone(),
             timings,
+            fork_start: req.fork_from.is_some(),
         })
     }
 
@@ -228,7 +244,7 @@ impl ClaudeHandle {
         };
         // 补发一个 `Started`（daemon 收到会更新 launch_args 并落库）。尽力而为：通道满了就算了，
         // daemon 在 shutdown 时还会用 `resume_handle()` 再取一次。事件在翻译器锁里入队，和读任务发的 `Started` 保持先后顺序。
-        if let Some(tx) = self.events_tx.upgrade() {
+        if let Some(tx) = self.events_tx.upgrade().filter(|_| !self.fork_start || resume.conversation_started()) {
             if tx.send(AgentEvent::Started { resume }).is_err() {
                 tracing::debug!("claude: could not announce the updated launch_args");
             }
@@ -276,7 +292,9 @@ fn dispatch(shared: &Shared, child: &JsonlChild, tx: &mpsc::UnboundedSender<Agen
                 AgentEvent::TurnStarted => {
                     shared.busy.send_replace(true);
                 }
-                AgentEvent::Started { resume } => *shared.resume.lock().expect("resume lock") = resume.clone(),
+                AgentEvent::Started { resume } | AgentEvent::ResumeUpdated { resume } => {
+                    *shared.resume.lock().expect("resume lock") = resume.clone();
+                }
                 _ => {}
             }
             let _ = tx.send(ev);
@@ -611,7 +629,8 @@ impl AgentHandle for ClaudeHandle {
     }
 
     fn resume_handle(&self) -> Option<ResumeHandle> {
-        Some(self.shared.resume.lock().expect("resume lock").clone())
+        let resume = self.shared.resume.lock().expect("resume lock").clone();
+        (!self.fork_start || resume.conversation_started()).then_some(resume)
     }
 
     fn is_busy(&self) -> bool {

@@ -165,6 +165,10 @@
    - Twin 每次唤醒拿到一张已连接节点的表（名称、分组、是否在线、开放的项目、可用 agent、剩余名额）；分拣的 `dispatch` 多一个 `node` 字段，由 A 的 daemon 自己以 Twin 设备的身份在 B 上记项、派发，密钥不出 daemon 进程。没有代理：A 上没有「经 A 调 B」的方法（ADR-56「第 6 条的实现修订」）
    - hub 接受 `twin` 种类的设备；威胁模型的改动（A 被入侵、A 的判断被注入时，能在 B 对这条连接开放的项目里让 agent 干活；A 上别的本机进程没有直接用 B 的入口）已写进 architecture.md § 5.6、两份 README 和 `SECURITY.md`
 
+## 会话分叉
+
+已实现：Claude Code、Codex、mock 的 `session.fork`，Web 会话菜单、`anycon fork` 和 TypeScript SDK。会话历史通过来源水位引用，worktree 从源分支当前提交开出。见 [daemon 规格 § 7.8](spec/daemon.md#从会话末尾分叉) 和 [ADR-70](decisions.md#adr-70-会话分叉引用历史第一次发送时分叉-agent-对话)。
+
 ## 之后再说
 
 - 可选 P2P 直连（WebRTC/ICE），同一局域网或打洞成功时绕过 hub；dev server 预览的流量最受益（ADR-39 的隧道协议和传输无关）

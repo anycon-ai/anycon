@@ -35,6 +35,11 @@
           "description": "支持每会话 env。",
           "type": "boolean"
         },
+        "fork": {
+          "default": false,
+          "description": "支持以已有 agent 会话为起点分叉。",
+          "type": "boolean"
+        },
         "interject": {
           "description": "turn 进行中能否插话。",
           "type": "boolean"
@@ -133,6 +138,7 @@
           "default": {
             "attachments": [],
             "env": false,
+            "fork": false,
             "interject": false,
             "interrupt": false,
             "oneshot": false,
@@ -3822,6 +3828,11 @@
           "type": "boolean"
         },
         "search": {
+          "type": "boolean"
+        },
+        "session_fork": {
+          "default": false,
+          "description": "支持 `session.fork`。",
           "type": "boolean"
         },
         "session_read_file": {
@@ -7527,6 +7538,76 @@
       ],
       "type": "object"
     },
+    "SessionForkParams": {
+      "properties": {
+        "attachments": {
+          "items": {
+            "$ref": "#/definitions/AttachmentRef"
+          },
+          "type": "array"
+        },
+        "message_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "description": "可选的第一条消息，语义和 `session.create` 一样。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "相对源会话设置的增量覆盖。"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "缺省沿用源会话的工作位置类型。"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionForkSource": {
+      "description": "分叉时源会话的历史边界（含 seq）。",
+      "properties": {
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq"
+      ],
+      "type": "object"
+    },
     "SessionGitStatus": {
       "description": "会话工作目录的 git 状态。worktree 会话相对 base；在项目目录里工作的会话没有 base 相关字段。",
       "properties": {
@@ -8112,6 +8193,17 @@
           "default": false,
           "description": "用户标了「待处理」（docs/spec/web.md § 4.6.1）。纯标注，不影响会话的行为；只能由 `session.set_marks` 改，\n改它不动 `updated_at_ms`。",
           "type": "boolean"
+        },
+        "forked_from": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionForkSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "分叉时的源会话和事件水位；源会话删除后仍保留。"
         },
         "id": {
           "type": "string"
@@ -12896,6 +12988,9 @@
     "session_event": {
       "$ref": "#/definitions/SessionEvent"
     },
+    "session_fork_params": {
+      "$ref": "#/definitions/SessionForkParams"
+    },
     "session_git_status": {
       "$ref": "#/definitions/SessionGitStatus"
     },
@@ -13346,6 +13441,7 @@
     "session_list_result",
     "session_id_params",
     "session_create_params",
+    "session_fork_params",
     "session_send_params",
     "session_send_result",
     "session_set_settings_params",
@@ -13753,6 +13849,12 @@
       "direction": "request",
       "name": "session.create",
       "params": "SessionCreateParams",
+      "result": "SessionSummary"
+    },
+    {
+      "direction": "request",
+      "name": "session.fork",
+      "params": "SessionForkParams",
       "result": "SessionSummary"
     },
     {

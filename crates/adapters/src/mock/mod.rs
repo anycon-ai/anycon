@@ -186,6 +186,7 @@ impl Adapter for MockAdapter {
             structured_output: false,
             env: false,
             rewind: false,
+            fork: true,
             // 回显里能看到 `system_prompt_append`（README 的「回显」一节）
             system_prompt: true,
             oneshot: true,

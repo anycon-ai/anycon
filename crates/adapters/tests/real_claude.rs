@@ -57,6 +57,7 @@ async fn spawn_real(
         env: Arc::new(real_env()),
         config: AdapterConfig { enabled: true, ..Default::default() },
         resume,
+        fork_from: None,
         agent_info: info,
     };
     adapter.spawn(req).await.expect("spawn real claude")

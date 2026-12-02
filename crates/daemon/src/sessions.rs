@@ -33,10 +33,10 @@ use anycon_protocol::{
     methods, AgentStatus, AttachmentRef, ErrorCode, Event, MessageDeliveryState, ModeRisk, PermissionKind,
     PermissionListParams, PermissionListResult, PermissionOptionKind, PermissionRequest, PermissionResolved,
     PermissionRespondParams, RpcError, SearchHit, SessionChanged, SessionCounts, SessionCreateParams, SessionEvent,
-    SessionHistoryParams, SessionHistoryResult, SessionListParams, SessionListResult, SessionPromoteParams,
-    SessionSearchParams, SessionSendParams, SessionSendResult, SessionSetSettingsParams, SessionSetSettingsResult,
-    SessionSettings, SessionStatus, SessionSummary, SessionWorkspace, TaskStatus, TurnDoneReason, UsageTotals,
-    WorktreeState,
+    SessionForkParams, SessionForkSource, SessionHistoryParams, SessionHistoryResult, SessionListParams,
+    SessionListResult, SessionPromoteParams, SessionSearchParams, SessionSendParams, SessionSendResult,
+    SessionSetSettingsParams, SessionSetSettingsResult, SessionSettings, SessionStatus, SessionSummary,
+    SessionWorkspace, TaskStatus, TurnDoneReason, UsageTotals, WorktreeState,
 };
 use futures::future::{BoxFuture, FutureExt, Shared};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
@@ -55,6 +55,7 @@ use crate::workfiles::{self, PlaceError, WorkFiles};
 use crate::workspace::Workspace;
 use crate::worktree::{session_worktree, WorktreeMgr};
 
+mod fork;
 mod read_file;
 mod wt;
 
@@ -92,6 +93,12 @@ pub(crate) const FTS_FLUSH_BYTES: usize = 32 * 1024;
 const RESOLVED_MEMORY: usize = 2048;
 
 // ---------------------------------------------------------------- 内部类型
+
+enum AgentStart {
+    Fresh,
+    Resume(ResumeHandle),
+    Fork(ResumeHandle),
+}
 
 enum DriverCmd {
     /// `retry`：这条是**插话**（`input.interject = true`）时带上原消息；插话失败（任何错误）daemon 把它放回队列，
@@ -418,7 +425,7 @@ pub struct Sessions {
     releasing: Mutex<HashMap<String, u32>>,
     resolved: Mutex<ResolvedSet>,
     throttle: Mutex<HashMap<String, Throttle>>,
-    /// 带 prompt 的 `session.create` 串行化，配合 `message_id` 做幂等。
+    /// 带第一条消息的会话创建串行化，配合 `message_id` 做幂等。
     create_lock: AsyncMutex<()>,
     /// 测试里覆盖 `starting` 超时（毫秒）；0 = 不覆盖，按 agent 的配置（`agents.<id>.start_timeout`）。
     start_timeout_override_ms: std::sync::atomic::AtomicU64,
@@ -802,6 +809,19 @@ impl Sessions {
         self.create_for_todo(caller, p, None, rules).await
     }
 
+    pub async fn fork_session(self: &Arc<Self>, caller: &Caller, p: SessionForkParams) -> RpcResult<SessionSummary> {
+        let create = SessionCreateParams {
+            project: None,
+            agent: String::new(),
+            prompt: p.prompt,
+            message_id: p.message_id,
+            settings: p.settings.unwrap_or_default(),
+            attachments: p.attachments,
+            workspace: p.workspace,
+        };
+        self.create_session(caller, create, None, None, Some(p.session_id)).await
+    }
+
     /// 手动开的会话要不要注入规则（§ 23.5）：节点配置 `rules.inject_manual_sessions = true`、agent 收得到 `system_prompt_append`、
     /// 而且有生效的规则。agent 不存在这类错误留给 `create_for_todo` 报。
     async fn manual_rules(&self, p: &SessionCreateParams) -> RpcResult<Option<crate::rules::Injection>> {
@@ -828,14 +848,30 @@ impl Sessions {
         todo_id: Option<String>,
         rules: Option<crate::rules::Injection>,
     ) -> RpcResult<SessionSummary> {
+        self.create_session(caller, p, todo_id, rules, None).await
+    }
+
+    async fn create_session(
+        self: &Arc<Self>,
+        caller: &Caller,
+        mut p: SessionCreateParams,
+        todo_id: Option<String>,
+        rules: Option<crate::rules::Injection>,
+        fork_source: Option<String>,
+    ) -> RpcResult<SessionSummary> {
         let agents = &self.d.agents;
-        let info = agents
-            .info(&p.agent)
-            .ok_or_else(|| err(ErrorCode::AgentUnavailable, format!("unknown agent {}", p.agent)))?;
-        if info.status != AgentStatus::Ready {
-            return Err(unavailable(&info.status, &p.agent));
-        }
-        let p = SessionCreateParams { prompt: p.prompt.clone().filter(|x| !x.is_empty()), ..p };
+        let create_info = if fork_source.is_none() {
+            let info = agents
+                .info(&p.agent)
+                .ok_or_else(|| err(ErrorCode::AgentUnavailable, format!("unknown agent {}", p.agent)))?;
+            if info.status != AgentStatus::Ready {
+                return Err(unavailable(&info.status, &p.agent));
+            }
+            Some(info)
+        } else {
+            None
+        };
+        p.prompt = p.prompt.filter(|x| !x.is_empty());
         // 第一条消息：有文字、或者只有附件（ADR-35）
         let has_message = p.prompt.is_some() || !p.attachments.is_empty();
         if has_message && p.message_id.as_deref().is_none_or(str::is_empty) {
@@ -875,10 +911,14 @@ impl Sessions {
                             content == p.prompt.as_deref().unwrap_or("")
                                 && blob_ids.iter().map(String::as_str).eq(given_blobs.iter().copied())
                         });
-                        if st.row.agent != p.agent || !same_project || !same_message {
+                        let same_origin = match &st.row.forked_from {
+                            Some(source) => fork_source.as_ref() == Some(&source.session_id),
+                            None => fork_source.is_none() && st.row.agent == p.agent && same_project,
+                        };
+                        if !same_origin || !same_message {
                             return Err(err(
                                 ErrorCode::Invalid,
-                                format!("message_id {mid} was already used for a different session.create (another prompt, attachments, agent or project)"),
+                                format!("message_id {mid} was already used for a different session creation"),
                             ));
                         }
                         return Ok(self.summary(&st));
@@ -886,7 +926,31 @@ impl Sessions {
                 }
             }
         }
-        let mut settings = agents.apply_defaults(&p.agent, &info, p.settings.clone());
+        let fork = match fork_source {
+            Some(id) => {
+                let fork = self.fork_snapshot(&id).await?;
+                p.agent.clone_from(&fork.agent);
+                p.project.clone_from(&fork.project);
+                if p.workspace.is_none() {
+                    p.workspace = self.fork_workspace(&fork).await?;
+                }
+                Some(fork)
+            }
+            None => None,
+        };
+        let info = create_info
+            .or_else(|| agents.info(&p.agent))
+            .ok_or_else(|| err(ErrorCode::AgentUnavailable, format!("unknown agent {}", p.agent)))?;
+        if fork.is_some() && !info.capabilities.fork {
+            return Err(err(ErrorCode::Unsupported, format!("agent {} does not support session.fork", p.agent)));
+        }
+        if info.status != AgentStatus::Ready {
+            return Err(unavailable(&info.status, &p.agent));
+        }
+        let mut settings = match &fork {
+            Some(fork) => Agents::merge_settings(&info, &fork.settings, &p.settings, &[]).0,
+            None => agents.apply_defaults(&p.agent, &info, p.settings),
+        };
         let rules = rules.filter(|_| info.capabilities.system_prompt);
         if let Some(inj) = &rules {
             settings.system_prompt_append =
@@ -904,12 +968,26 @@ impl Sessions {
         // 项目：解析（missing / 被换成符号链接 / 规则不允许 → not_found）并记下它现在指向哪里
         let (project, project_loc) = match &p.project {
             Some(name) if !name.is_empty() => {
-                self.d.workspace.project_path(name)?;
+                if let Some(fork) = &fork {
+                    self.resolve_session_cwd(name, fork.project_loc.as_deref())?;
+                } else {
+                    self.d.workspace.project_path(name)?;
+                }
                 let loc = self.d.workspace.project_loc(name)?;
                 (Some(self.d.workspace.canonical_project_name(name)), Some(loc))
             }
             _ => {
-                self.d.workspace.scratch_dir(&id).map_err(|e| err(ErrorCode::Internal, format!("scratch dir: {e}")))?;
+                if matches!(p.workspace, Some(SessionWorkspace::Worktree { .. })) {
+                    return Err(err(ErrorCode::Invalid, "scratch sessions cannot use a worktree"));
+                }
+                if let Some(fork) = &fork {
+                    self.copy_fork_scratch(&fork.source, &id).await?;
+                } else {
+                    self.d
+                        .workspace
+                        .scratch_dir(&id)
+                        .map_err(|e| err(ErrorCode::Internal, format!("scratch dir: {e}")))?;
+                }
                 (None, None)
             }
         };
@@ -942,8 +1020,8 @@ impl Sessions {
             project,
             project_loc,
             agent: p.agent.clone(),
-            title: String::new(),
-            title_locked: false,
+            title: fork.as_ref().map_or_else(String::new, |f| f.title.clone()),
+            title_locked: fork.is_some(),
             status: SessionStatus::Idle,
             archived: false,
             follow_up: false,
@@ -959,6 +1037,8 @@ impl Sessions {
             preview: None,
             worktree_id: wt_plan.as_ref().map(|(w, _)| w.id.clone()),
             todo_id,
+            forked_from: fork.as_ref().map(|f| f.source.clone()),
+            pending_fork: fork.map(|f| f.resume),
         };
         let mut st = St::new(row);
         st.idle_since = Some(Instant::now());
@@ -975,11 +1055,18 @@ impl Sessions {
                 Some(guard)
             }
             None => {
-                self.persist(&st).await;
+                if let Err(e) = self.d.store.upsert_session(&st.row).await {
+                    if st.row.project.is_none() {
+                        self.d.workspace.remove_scratch(&st.row.id);
+                    }
+                    return Err(err(ErrorCode::Internal, format!("cannot record the session: {e}")));
+                }
                 None
             }
         };
-        self.emit(&mut st, Event::SettingsChanged { settings }).await;
+        if st.row.forked_from.is_none() {
+            self.emit(&mut st, Event::SettingsChanged { settings }).await;
+        }
         let sess = Arc::new(Session { id: id.clone(), st: AsyncMutex::new(st) });
         // 先持锁插入 map，再释放：别的调用在 create 完成前看不到半成品
         let mut guard = sess.st.lock().await;
@@ -1029,6 +1116,7 @@ impl Sessions {
             agent_session_id: st.row.agent_session_id.clone(),
             worktree: st.wt.as_ref().map(session_worktree),
             todo_id: st.row.todo_id.clone(),
+            forked_from: st.row.forked_from.clone(),
         }
     }
 
@@ -1690,7 +1778,7 @@ impl Sessions {
             None => None,
         };
         // 取拉起参数（持锁很短），拉起过程中不持锁，期间到达的消息进 backlog，最终一起合并
-        let (agent, cwd_project, recorded_loc, scratch_id, settings, resume, gen, has_wt) = {
+        let (agent, cwd_project, recorded_loc, scratch_id, settings, resume, fork_from, gen, has_wt) = {
             let mut st = sess.st.lock().await;
             if st.deleted || st.turn.as_ref().map(|t| t.turn_id) != Some(turn_id) {
                 return;
@@ -1716,9 +1804,15 @@ impl Sessions {
                 st.row.id.clone(),
                 st.row.settings.clone(),
                 resume,
+                st.row.pending_fork.clone(),
                 st.driver_gen,
                 st.wt.is_some(),
             )
+        };
+        let agent_start = match (fork_from, resume) {
+            (Some(source), _) => AgentStart::Fork(source),
+            (None, Some(resume)) => AgentStart::Resume(resume),
+            (None, None) => AgentStart::Fresh,
         };
         // 工作目录：项目每次都重新解析（missing / 被换成符号链接 / 按当前规则不再允许 → not_found），并且要和会话创建时
         // 记下的位置一致：解除关联后这个名字指向了别的目录，旧会话不能在新目录里续接
@@ -1746,7 +1840,7 @@ impl Sessions {
             Err(e) => Err(Err(e)),
             Ok((cwd, backfill)) => {
                 let spawn_cwd = wt_dir.clone().unwrap_or_else(|| cwd.clone());
-                match self.spawn_driver(&scratch_id, &agent, spawn_cwd, settings, resume, gen).await {
+                match self.spawn_driver(&scratch_id, &agent, spawn_cwd, settings, agent_start, gen).await {
                     Ok(d) => Ok((d, backfill, cwd)),
                     Err(e) => Err(Ok(e)),
                 }
@@ -1854,7 +1948,7 @@ impl Sessions {
         agent: &str,
         cwd: PathBuf,
         settings: SessionSettings,
-        resume: Option<ResumeHandle>,
+        start: AgentStart,
         gen: u64,
     ) -> Result<Driver, AdapterError> {
         let adapter = self
@@ -1872,6 +1966,12 @@ impl Sessions {
         // ACP agent 是一个进程服务多个会话，没有「这个会话的 id」可放（见 `DaemonEnv::for_session`）
         let env_session_id = (!adapter.shares_process()).then_some(session_id);
         let env = self.d.env.for_session(&cfg, agent, env_session_id, &settings.env);
+        let (resume, fork_from) = match start {
+            AgentStart::Fresh => (None, None),
+            AgentStart::Resume(resume) => (Some(resume), None),
+            AgentStart::Fork(source) if info.capabilities.fork => (None, Some(source)),
+            AgentStart::Fork(_) => return Err(AdapterError::Unsupported("agent does not support session.fork".into())),
+        };
         let req = SpawnRequest {
             session_id: session_id.to_string(),
             cwd,
@@ -1879,6 +1979,7 @@ impl Sessions {
             env,
             config: ac,
             resume,
+            fork_from,
             agent_info: info,
         };
         let handle = adapter.spawn(req).await?;
@@ -2135,9 +2236,15 @@ impl Sessions {
         }
         match ev {
             AgentEvent::Started { resume } => {
-                st.row.agent_session_id = Some(resume.agent_session_id);
-                st.row.launch_args = resume.launch_args;
-                self.persist(&st).await;
+                if apply_agent_resume(&mut st, resume) {
+                    self.persist(&st).await;
+                }
+            }
+            AgentEvent::ResumeUpdated { resume } => {
+                if st.row.agent_session_id.as_deref() == Some(resume.agent_session_id.as_str()) {
+                    st.row.launch_args = resume.launch_args;
+                    self.persist(&st).await;
+                }
             }
             AgentEvent::Title(t) => {
                 self.mark_first_event(&mut st).await;
@@ -2262,7 +2369,16 @@ impl Sessions {
             }
             Event::TurnDone { reason, usage, .. } => {
                 if st.turn.is_some() {
-                    self.end_turn(st, reason, usage, None).await;
+                    let fork_failed = reason == TurnDoneReason::Error && st.row.pending_fork.is_some();
+                    if fork_failed {
+                        if let Some(driver) = self.detach_driver(st).await {
+                            self.retire(st, driver);
+                        }
+                    }
+                    self.end_turn(st, reason, usage, fork_failed.then_some(SessionStatus::Error)).await;
+                    if fork_failed {
+                        self.notify_error(st).await;
+                    }
                     self.notify_changed(st);
                 }
             }
@@ -4135,12 +4251,23 @@ fn describe_wait(d: Duration) -> String {
 /// 现在的设置旧（关闭期间 / 关闭之后用户改过、清过设置），所以没有存活进程时再按**当前**设置同步一遍，
 /// 否则 `set_settings` 刚清掉的值会被这个迟到的快照写回来。
 ///
-/// 无条件收下。发消息拉起新进程的路径用它：旧句柄是先等它关完才 spawn 的，期间没有更新的进程写过库；id 和库里不同只可能是
-/// 旧进程最后那个带新 id 的 `Started` 因为 `detach` 已经递增了 `driver_gen` 被丢了，这时关闭句柄的才是最新的。
-fn adopt_closing_resume(st: &mut St, r: ResumeHandle) {
+/// 待分叉时只收下已建立的、不同于源会话的句柄。
+fn apply_agent_resume(st: &mut St, r: ResumeHandle) -> bool {
+    if let Some(source) = &st.row.pending_fork {
+        if r.agent_session_id.is_empty() || r.agent_session_id == source.agent_session_id || !r.conversation_started() {
+            return false;
+        }
+        st.row.pending_fork = None;
+    }
     st.row.agent_session_id = Some(r.agent_session_id);
     st.row.launch_args = r.launch_args;
-    if st.driver.is_none() {
+    true
+}
+
+/// 收下最新的句柄。发消息拉起新进程的路径用它：旧句柄是先等它关完才 spawn 的，期间没有更新的进程写过库；id 和库里不同只可能是
+/// 旧进程最后那个带新 id 的 `Started` 因为 `detach` 已经递增了 `driver_gen` 被丢了，这时关闭句柄的才是最新的。
+fn adopt_closing_resume(st: &mut St, r: ResumeHandle) {
+    if apply_agent_resume(st, r) && st.driver.is_none() {
         sync_launch_args(&mut st.row.launch_args, &st.row.settings);
     }
 }
@@ -4187,9 +4314,8 @@ mod launch_args_tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn a_closing_handle_with_another_agent_session_id_is_not_adopted() {
-        let row = SessionRow {
+    fn session_row() -> SessionRow {
+        SessionRow {
             id: "s".into(),
             project: None,
             project_loc: None,
@@ -4203,6 +4329,8 @@ mod launch_args_tests {
             settings: SessionSettings::default(),
             agent_session_id: Some("B".into()),
             launch_args: json!({"conversation_started": false}),
+            forked_from: None,
+            pending_fork: None,
             created_ms: 0,
             updated_ms: 0,
             last_seq: 0,
@@ -4211,8 +4339,12 @@ mod launch_args_tests {
             preview: None,
             worktree_id: None,
             todo_id: None,
-        };
-        let mut st = St::new(row);
+        }
+    }
+
+    #[test]
+    fn a_closing_handle_with_another_agent_session_id_is_not_adopted() {
+        let mut st = St::new(session_row());
         let old = ResumeHandle { agent_session_id: "A".into(), launch_args: json!({"conversation_started": false}) };
         assert!(!adopt_closing_resume_if_same_session(&mut st, old.clone()));
         assert_eq!(st.row.agent_session_id.as_deref(), Some("B"));
@@ -4228,6 +4360,25 @@ mod launch_args_tests {
         let any = ResumeHandle { agent_session_id: "C".into(), launch_args: json!({}) };
         assert!(adopt_closing_resume_if_same_session(&mut st, any));
         assert_eq!(st.row.agent_session_id.as_deref(), Some("C"));
+    }
+
+    #[test]
+    fn only_an_established_new_agent_session_consumes_the_pending_fork() {
+        let mut st = St::new(session_row());
+        st.row.agent_session_id = None;
+        let source = ResumeHandle { agent_session_id: "source".into(), launch_args: json!({}) };
+        st.row.pending_fork = Some(source.clone());
+        assert!(!apply_agent_resume(&mut st, source.clone()));
+        let child = |started| ResumeHandle {
+            agent_session_id: "child".into(),
+            launch_args: json!({"conversation_started": started}),
+        };
+        assert!(!apply_agent_resume(&mut st, child(false)));
+        assert_eq!(st.row.pending_fork.as_ref(), Some(&source));
+        assert!(st.row.agent_session_id.is_none());
+        assert!(apply_agent_resume(&mut st, child(true)));
+        assert!(st.row.pending_fork.is_none());
+        assert_eq!(st.row.agent_session_id.as_deref(), Some("child"));
     }
 
     #[test]

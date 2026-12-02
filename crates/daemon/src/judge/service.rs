@@ -374,6 +374,10 @@ impl Judge {
         let _guard = self.gate.lock().await;
     }
 
+    pub(crate) fn is_idle(&self) -> bool {
+        self.gate.try_lock().is_ok()
+    }
+
     pub async fn cleanup(&self) -> Result<(), StoreError> {
         let before = self.clock.now().saturating_sub(90 * 24 * 3600 * 1000);
         self.store.prune_extract_runs(before).await?;

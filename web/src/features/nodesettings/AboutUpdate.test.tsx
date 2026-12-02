@@ -1,24 +1,25 @@
 // 节点设置「关于」里的「更新」一行（ADR-57）：节点的更新检查知道有更新的版本时才显示，链接只能是那个版本的 GitHub 发布页。
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { NodeUpdateAvailable } from '@/protocol'
+import type { NodeUpdateAvailable, NodeUpdateStatus } from '@/protocol'
 import { nodeEntry, nodeInfo } from '@/test/factories'
 import { mockRouter } from '@/test/routerMock'
 import { useNodes } from '@/stores/nodes'
 
-const h = vi.hoisted(() => ({ navigate: vi.fn() }))
+const h = vi.hoisted(() => ({ navigate: vi.fn(), request: vi.fn() }))
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), h.navigate, { node: 'nnnnnnnn' }))
-vi.mock('@/transport/instance', () => ({ getClient: () => ({}), rpc: () => ({}) }))
+vi.mock('@/transport/instance', () => ({ getClient: () => ({}), rpc: () => ({ request: h.request }) }))
 
 import { AboutTab } from './LimitsAndAbout'
 
 const NODE = 'n'.repeat(32)
 
-function mount(update?: NodeUpdateAvailable) {
+function mount(update?: NodeUpdateAvailable, status?: NodeUpdateStatus, online = false) {
   // 节点离线：不去取 node.stats，只看 node.info 里已有的内容
   useNodes.setState({
-    byId: { [NODE]: nodeEntry({ id: NODE, conn: 'peer_offline', info: nodeInfo({ version: '0.3.1', update_available: update }) }) },
+    byId: { [NODE]: nodeEntry({ id: NODE, conn: online ? 'ready' : 'peer_offline', info: nodeInfo({ version: '0.3.1', update_available: update, update: status }) }) },
     order: [NODE],
     loaded: true,
   })
@@ -30,9 +31,16 @@ function mount(update?: NodeUpdateAvailable) {
 }
 
 const good: NodeUpdateAvailable = { latest: '0.4.0', url: 'https://github.com/anycon-ai/anycon/releases/tag/v0.4.0', checked_at_ms: 1 }
+const idle: NodeUpdateStatus = { managed_by: 'installer', auto: false, remote: true, phase: 'idle' }
 
 beforeEach(() => {
   h.navigate.mockReset()
+  h.request.mockReset()
+  h.request.mockImplementation(async (_nodeId: string, method: string) =>
+    method === 'node.update'
+      ? { ...idle, phase: 'waiting_for_idle', version: good.latest }
+      : { uptime_ms: 0, db_bytes: 0, disk_free_bytes: 0 },
+  )
 })
 
 describe('about: update notice', () => {
@@ -63,5 +71,21 @@ describe('about: update notice', () => {
       expect(screen.queryByTestId('node-update')).toBeNull()
       unmount()
     }
+  })
+
+  it('requests the known release and shows progress', async () => {
+    mount(good, idle, true)
+    await userEvent.click(screen.getByRole('button', { name: 'Update now' }))
+    expect(h.request).toHaveBeenCalledWith(NODE, 'node.update', {})
+    await waitFor(() => expect(screen.getByText('Waiting for active work to finish…')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
+  })
+
+  it('shows the installation method and rollback reason', () => {
+    mount(good, { ...idle, managed_by: 'homebrew', phase: 'rolled_back', version: good.latest, reason: 'health_timeout' })
+    expect(screen.getByText('brew upgrade anycon')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
+    expect(screen.getByText('Rolled back from v0.4.0.', { exact: false })).toBeInTheDocument()
+    expect(screen.getByText('The new daemon did not become healthy before the deadline.')).toBeInTheDocument()
   })
 })

@@ -195,6 +195,7 @@ export interface FakeDaemonOptions {
   keypair?: Keypair
   /** `node.info` 报的协议版本，默认当前版本。 */
   protocolVersion?: number
+  update?: import('@anycon/protocol').NodeUpdateStatus
   /** 启动时已认识的对端（模拟 daemon 重启后读 peers.json）。 */
   peers?: Peer[]
   /**
@@ -638,6 +639,7 @@ export class FakeDaemon {
         rules: true,
         rule_extract: true,
         twin: true,
+        ...(this.opts.update ? { update: true } : {}),
       },
       attachment_limits: {
         max_bytes: this.maxAttachmentBytes,
@@ -645,7 +647,15 @@ export class FakeDaemon {
         max_message_bytes: MAX_MESSAGE_BYTES,
       },
       started_at_ms: 1,
+      ...(this.opts.update ? { update: this.opts.update } : {}),
     }))
+    if (this.opts.update) {
+      on('node.update', () => {
+        const update = { ...this.opts.update, phase: 'waiting_for_idle', version: '9.0.0' }
+        this.#notifyAll('node.update_changed', { update })
+        return update
+      })
+    }
     on<{ if_none_match?: string | null; refresh?: boolean }, unknown>('agent.list', (p) =>
       p.if_none_match === 'etag-1' && !p.refresh
         ? { agents: [], etag: 'etag-1', not_modified: true }

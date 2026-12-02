@@ -56,6 +56,9 @@ pub struct NodeCapabilities {
     /// 支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。
     #[serde(default)]
     pub session_read_file: bool,
+    /// 支持更新状态和 `node.update`。安装方式和机器级开关见 `node.info.update`。
+    #[serde(default)]
+    pub update: bool,
 }
 
 /// 节点的 worktree 配置（`config.toml` 的 `[worktree]`），客户端据此决定新建会话的初始选择和分支名预览。
@@ -119,6 +122,9 @@ pub struct NodeInfo {
     /// 以及旧 daemon，都不给。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_available: Option<NodeUpdateAvailable>,
+    /// 当前机器的更新开关、安装方式和最近一次安装的状态。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<NodeUpdateStatus>,
     /// 判断后端的脱敏状态。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge: Option<crate::JudgeInfo>,
@@ -137,6 +143,81 @@ pub struct NodeUpdateAvailable {
     pub url: String,
     /// 得到这个结果的那次检查的时间。
     pub checked_at_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateManagedBy {
+    Installer,
+    Homebrew,
+    Cargo,
+    Dev,
+    Readonly,
+    Unmanaged,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePhase {
+    #[default]
+    Idle,
+    Downloading,
+    Verifying,
+    WaitingForIdle,
+    Installing,
+    Updated,
+    RolledBack,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateReason {
+    RemoteDisabled,
+    NoUpdate,
+    Busy,
+    AlreadyRolledBack,
+    UnsupportedInstallation,
+    CheckFailed,
+    DownloadFailed,
+    ProvenanceFailed,
+    InvalidArchive,
+    VersionProbeFailed,
+    InstallFailed,
+    Interrupted,
+    StartupFailed,
+    HealthTimeout,
+    SnapshotFailed,
+    RestoreFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct UpdateRollback {
+    pub version: String,
+    pub reason: UpdateReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NodeUpdateStatus {
+    pub managed_by: UpdateManagedBy,
+    pub auto: bool,
+    pub remote: bool,
+    pub phase: UpdatePhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<UpdateReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_rollback: Option<UpdateRollback>,
+}
+
+/// 更新状态变化时发送。字段缺省表示对应的 `node.info` 中也没有已知更新。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NodeUpdateChanged {
+    pub update: NodeUpdateStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_available: Option<NodeUpdateAvailable>,
 }
 
 /// 已配对的客户端设备（daemon 视角）。

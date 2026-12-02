@@ -1,0 +1,569 @@
+//! 更新的机器级策略、触发互斥和持久状态。
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anycon_protocol::{
+    NodeUpdateChanged, NodeUpdateStatus, UpdateManagedBy, UpdatePhase, UpdateReason, UpdateRollback,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::config::{Config, Paths};
+
+use super::{is_newer, Version, RUNNING_VERSION};
+
+const STATE: &str = "update-install.json";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct State {
+    phase: UpdatePhase,
+    version: Option<String>,
+    reason: Option<UpdateReason>,
+    last_rollback: Option<UpdateRollback>,
+    rejected: std::collections::BTreeSet<String>,
+}
+
+impl State {
+    fn active(&self) -> bool {
+        matches!(
+            self.phase,
+            UpdatePhase::Downloading | UpdatePhase::Verifying | UpdatePhase::WaitingForIdle | UpdatePhase::Installing
+        )
+    }
+
+    fn status(&self, cfg: &Config, managed_by: UpdateManagedBy) -> NodeUpdateStatus {
+        NodeUpdateStatus {
+            managed_by,
+            auto: cfg.update.auto,
+            remote: cfg.update.remote,
+            phase: self.phase,
+            version: self.version.clone(),
+            reason: self.reason,
+            last_rollback: self.last_rollback.clone(),
+        }
+    }
+}
+
+fn load(paths: &Paths) -> State {
+    std::fs::read(paths.home.join(STATE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save(paths: &Paths, state: &State) -> std::io::Result<()> {
+    crate::identity::write_private(&paths.home.join(STATE), &serde_json::to_string(state)?)
+}
+
+pub(super) fn finish_trial(paths: &Paths, version: &Version, reason: Option<UpdateReason>) -> std::io::Result<()> {
+    let mut state = load(paths);
+    let version = version.to_string();
+    state.version = Some(version.clone());
+    state.reason = reason;
+    state.phase = match reason {
+        Some(UpdateReason::RestoreFailed) => UpdatePhase::Failed,
+        Some(reason) => {
+            state.rejected.insert(version.clone());
+            state.last_rollback = Some(UpdateRollback { version, reason });
+            UpdatePhase::RolledBack
+        }
+        None => UpdatePhase::Updated,
+    };
+    save(paths, &state)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct InstallError {
+    pub reason: UpdateReason,
+    message: &'static str,
+}
+
+pub(crate) fn failure(reason: UpdateReason) -> InstallError {
+    let message = match reason {
+        UpdateReason::RemoteDisabled => "remote updates are disabled on this machine",
+        UpdateReason::NoUpdate => "no newer stable version is known",
+        UpdateReason::Busy => "an update is already in progress",
+        UpdateReason::AlreadyRolledBack => "this version was rolled back; retry it locally with anycon update",
+        UpdateReason::UnsupportedInstallation => "this installation cannot update itself",
+        UpdateReason::CheckFailed => "could not check anycon.ai for a newer release",
+        UpdateReason::DownloadFailed => "could not download the GitHub release assets",
+        UpdateReason::ProvenanceFailed => {
+            "could not verify GitHub build provenance; upgrade manually if the trust root has rotated"
+        }
+        UpdateReason::InvalidArchive => "the release archive has unexpected contents",
+        UpdateReason::VersionProbeFailed => "the downloaded executable did not report the expected version",
+        UpdateReason::InstallFailed => "could not replace the installed executable",
+        UpdateReason::Interrupted => "the update was interrupted",
+        UpdateReason::StartupFailed => "the new daemon exited before becoming healthy",
+        UpdateReason::HealthTimeout => "the new daemon did not become healthy before the deadline",
+        UpdateReason::SnapshotFailed => "could not make a database snapshot before migration",
+        UpdateReason::RestoreFailed => "could not restore the previous daemon or database",
+    };
+    InstallError { reason, message }
+}
+
+pub fn managed_by(paths: &Paths) -> UpdateManagedBy {
+    discover(paths).0
+}
+
+pub fn installation_help(managed_by: UpdateManagedBy) -> Option<&'static str> {
+    use UpdateManagedBy::*;
+    Some(match managed_by {
+        Installer => return None,
+        Homebrew => "Upgrade this Homebrew installation with `brew upgrade anycon`",
+        Cargo => "Upgrade from a source checkout with `cargo install --path crates/cli --locked`",
+        Dev => "Rebuild this development installation from source",
+        Readonly => "Upgrade manually with write access to the installation directory",
+        Unmanaged => "Upgrade manually or reinstall with the release install script",
+        Unsupported => "Self-update is unavailable on this platform. Run the release installer to upgrade",
+    })
+}
+
+fn discover(_paths: &Paths) -> (UpdateManagedBy, Option<PathBuf>) {
+    use UpdateManagedBy::*;
+    if !cfg!(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "aarch64", target_arch = "x86_64"))) {
+        return (Unsupported, None);
+    }
+    if cfg!(debug_assertions) {
+        return (Dev, None);
+    }
+    let Some(exe) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()) else {
+        return (Unmanaged, None);
+    };
+    let cargo = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    let brew = std::env::var_os("HOMEBREW_PREFIX").map(PathBuf::from);
+    let reason = classify(&exe, cargo.as_deref(), brew.as_deref());
+    (reason, (reason == Installer).then_some(exe))
+}
+
+fn classify(exe: &Path, cargo_home: Option<&Path>, brew_prefix: Option<&Path>) -> UpdateManagedBy {
+    use UpdateManagedBy::*;
+    let Some(parent) = exe.parent() else { return Unmanaged };
+    let canonical_or_original = |p: PathBuf| p.canonicalize().unwrap_or(p);
+    if cargo_home.is_some_and(|p| exe.starts_with(canonical_or_original(p.join("bin")))) {
+        return Cargo;
+    }
+    let brew_cellar = exe.components().any(|c| c.as_os_str() == "Cellar");
+    let brew_prefix = brew_prefix.is_some_and(|p| exe.starts_with(canonical_or_original(p.into())));
+    if brew_cellar || brew_prefix || exe.starts_with("/opt/homebrew") || exe.starts_with("/home/linuxbrew/.linuxbrew") {
+        return Homebrew;
+    }
+    if tempfile::NamedTempFile::new_in(parent).is_err() {
+        return Readonly;
+    }
+    let marker = parent.join(".anycon-install");
+    if exe.file_name().is_some_and(|n| n == "anycon")
+        && std::fs::read(&marker).is_ok_and(|m| m == b"anycon-release-install-v1\n")
+    {
+        Installer
+    } else {
+        Unmanaged
+    }
+}
+
+pub fn status_offline(paths: &Paths, cfg: &Config) -> NodeUpdateStatus {
+    load(paths).status(cfg, managed_by(paths))
+}
+
+pub async fn check_locally() -> Result<Option<String>, InstallError> {
+    super::fetch_latest(super::RELEASES_URL, super::REQUEST_TIMEOUT)
+        .await
+        .map_err(|_| failure(UpdateReason::CheckFailed))
+        .map(|v| is_newer(&v, RUNNING_VERSION).then(|| v.to_string()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Trigger {
+    Automatic,
+    Remote,
+    Local { now: bool },
+}
+
+pub(crate) struct Installer {
+    paths: Paths,
+    managed_by: UpdateManagedBy,
+    exe: Option<PathBuf>,
+    state: Mutex<State>,
+    published: Mutex<Option<NodeUpdateChanged>>,
+    pub activity: Arc<tokio::sync::RwLock<()>>,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    ready: tokio::sync::Notify,
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    restart_gate: Mutex<Option<tokio::sync::OwnedRwLockWriteGuard<()>>>,
+}
+
+impl Installer {
+    pub fn new(paths: &Paths, embedded: bool) -> Arc<Self> {
+        let (managed_by, exe) = if embedded { (UpdateManagedBy::Dev, None) } else { discover(paths) };
+        let mut state = load(paths);
+        if state.active() && state.phase != UpdatePhase::Installing {
+            state.phase = UpdatePhase::Failed;
+            state.reason = Some(UpdateReason::Interrupted);
+            crate::util::warn_err("save interrupted update state", save(paths, &state));
+        }
+        Arc::new(Self {
+            paths: paths.clone(),
+            managed_by,
+            exe,
+            state: Mutex::new(state),
+            published: Default::default(),
+            activity: Arc::new(tokio::sync::RwLock::new(())),
+            #[cfg(all(
+                any(target_os = "macos", target_os = "linux"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            ready: Default::default(),
+            #[cfg(all(
+                any(target_os = "macos", target_os = "linux"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            restart_gate: Default::default(),
+        })
+    }
+
+    pub fn status(&self, cfg: &Config) -> NodeUpdateStatus {
+        self.state.lock().unwrap().status(cfg, self.managed_by)
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub fn load_finished(&self, ctx: &crate::Ctx) {
+        *self.state.lock().unwrap() = load(&self.paths);
+        self.publish(ctx);
+    }
+
+    pub fn publish(&self, ctx: &crate::Ctx) {
+        let mut published = self.published.lock().unwrap();
+        let change =
+            NodeUpdateChanged { update: self.status(&ctx.config.get()), update_available: ctx.updates.available() };
+        if published.as_ref() != Some(&change) {
+            *published = Some(change.clone());
+            ctx.clients.broadcast(anycon_protocol::methods::NODE_UPDATE_CHANGED, change);
+        }
+    }
+
+    pub fn spawn(self: &Arc<Self>, ctx: &Arc<crate::Ctx>) -> tokio::task::JoinHandle<()> {
+        let ctx = ctx.clone();
+        let installer = self.clone();
+        tokio::spawn(async move {
+            let mut checks = ctx.updates.subscribe();
+            let mut config = ctx.config.subscribe();
+            let mut shutdown = ctx.shutdown_tx.subscribe();
+            let mut last = None;
+            loop {
+                let auto = ctx.config.get().update.auto;
+                installer.publish(&ctx);
+                if auto {
+                    if let Some(available) = ctx.updates.available() {
+                        if last != Some(available.checked_at_ms) {
+                            let result = installer.trigger(
+                                &ctx,
+                                &crate::clients::Caller::daemon(),
+                                Trigger::Automatic,
+                                Version::parse_strict(&available.latest),
+                            );
+                            if !result.is_err_and(|e| e.reason == UpdateReason::Busy) {
+                                last = Some(available.checked_at_ms);
+                            }
+                        }
+                    }
+                } else {
+                    last = None;
+                }
+                tokio::select! {
+                    _ = checks.changed() => {}
+                    _ = config.changed() => {}
+                    _ = shutdown.changed() => {}
+                }
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
+        })
+    }
+
+    pub fn trigger(
+        self: &Arc<Self>,
+        ctx: &Arc<crate::Ctx>,
+        caller: &crate::clients::Caller,
+        trigger: Trigger,
+        version: Option<Version>,
+    ) -> Result<NodeUpdateStatus, InstallError> {
+        let cfg = ctx.config.get();
+        if trigger == Trigger::Remote && !cfg.update.remote {
+            return Err(failure(UpdateReason::RemoteDisabled));
+        }
+        if self.exe.is_none() {
+            let mut error = failure(UpdateReason::UnsupportedInstallation);
+            if let Some(message) = installation_help(self.managed_by) {
+                error.message = message;
+            }
+            return Err(error);
+        }
+        let version =
+            version.filter(|v| is_newer(v, RUNNING_VERSION)).ok_or_else(|| failure(UpdateReason::NoUpdate))?;
+        let version_string = version.to_string();
+        self.reserve(trigger, &version_string)?;
+        self.publish(ctx);
+        let status = self.status(&cfg);
+        #[cfg(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            let caller = caller.clone();
+            let ctx = Arc::downgrade(ctx);
+            let installer = self.clone();
+            tokio::spawn(async move {
+                let Some(ctx) = ctx.upgrade() else { return };
+                ctx.audit.record(&caller, "node.update", Some(&version_string), serde_json::json!({
+                    "source": match trigger { Trigger::Local { .. } => "local", Trigger::Automatic => "automatic", Trigger::Remote => "remote" }
+                })).await;
+                if let Err(e) = installer.prepare(&ctx, trigger, version).await {
+                    tracing::warn!(reason = ?e.reason, "update failed");
+                    let _ = installer.transition(&ctx, UpdatePhase::Failed, Some(e.reason));
+                }
+            });
+        }
+        #[cfg(not(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        let _ = caller;
+        Ok(status)
+    }
+
+    fn reserve(&self, trigger: Trigger, version: &str) -> Result<(), InstallError> {
+        let mut state = self.state.lock().unwrap();
+        if state.active() {
+            return Err(failure(UpdateReason::Busy));
+        }
+        if !matches!(trigger, Trigger::Local { .. }) && state.rejected.contains(version) {
+            return Err(failure(UpdateReason::AlreadyRolledBack));
+        }
+        state.phase = UpdatePhase::Downloading;
+        state.version = Some(version.to_owned());
+        state.reason = None;
+        save(&self.paths, &state).map_err(|_| {
+            state.phase = UpdatePhase::Failed;
+            state.reason = Some(UpdateReason::InstallFailed);
+            failure(UpdateReason::InstallFailed)
+        })
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    async fn prepare(&self, ctx: &crate::Ctx, trigger: Trigger, version: Version) -> Result<(), InstallError> {
+        use super::release;
+        check_trigger(ctx, trigger)?;
+        let download = release::fetch(&self.paths.home, &version).await.map_err(InstallError::from)?;
+        self.transition(ctx, UpdatePhase::Verifying, None)?;
+        let prepared = tokio::task::spawn_blocking(move || download.verify(&version))
+            .await
+            .map_err(|_| failure(UpdateReason::InvalidArchive))??;
+        release::probe(&prepared.binary, &version.to_string()).await?;
+        let exe = self.exe.as_ref().ok_or_else(|| failure(UpdateReason::UnsupportedInstallation))?;
+        self.transition(ctx, UpdatePhase::WaitingForIdle, None)?;
+        loop {
+            check_trigger(ctx, trigger)?;
+            let gate = self.activity.clone().try_write_owned().ok();
+            if matches!(trigger, Trigger::Local { now: true }) || (gate.is_some() && idle(ctx).await) {
+                check_trigger(ctx, trigger)?;
+                self.transition(ctx, UpdatePhase::Installing, None)?;
+                super::trial::stage(&self.paths, exe, prepared, version, false)
+                    .map_err(|_| failure(UpdateReason::InstallFailed))?;
+                *self.restart_gate.lock().unwrap() = gate;
+                self.ready.notify_one();
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn transition(
+        &self,
+        ctx: &crate::Ctx,
+        phase: UpdatePhase,
+        reason: Option<UpdateReason>,
+    ) -> Result<(), InstallError> {
+        {
+            let mut s = self.state.lock().unwrap();
+            s.phase = phase;
+            s.reason = reason;
+            save(&self.paths, &s).map_err(|_| failure(UpdateReason::InstallFailed))?;
+        }
+        self.publish(ctx);
+        Ok(())
+    }
+
+    pub async fn restart_requested(&self) {
+        #[cfg(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        self.ready.notified().await;
+        #[cfg(not(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+async fn idle(ctx: &crate::Ctx) -> bool {
+    ctx.sessions.busy_agents().await.is_empty()
+        && ctx.twin.is_idle()
+        && ctx.judge.is_idle()
+        && ctx.extractor.is_idle()
+        && ctx.store.update_jobs_idle().await.unwrap_or(false)
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn check_trigger(ctx: &crate::Ctx, trigger: Trigger) -> Result<(), InstallError> {
+    let cfg = ctx.config.get();
+    if *ctx.shutdown_tx.borrow() || (trigger == Trigger::Automatic && !cfg.update.auto) {
+        return Err(failure(UpdateReason::Interrupted));
+    }
+    if trigger == Trigger::Remote && !cfg.update.remote {
+        return Err(failure(UpdateReason::RemoteDisabled));
+    }
+    Ok(())
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+impl From<super::release::Error> for InstallError {
+    fn from(error: super::release::Error) -> Self {
+        use super::release::Error;
+        failure(match error {
+            Error::Download(_) => UpdateReason::DownloadFailed,
+            Error::Provenance => UpdateReason::ProvenanceFailed,
+            Error::Archive => UpdateReason::InvalidArchive,
+            Error::VersionProbe => UpdateReason::VersionProbeFailed,
+            Error::Io(_) => UpdateReason::InstallFailed,
+        })
+    }
+}
+
+/// 本机 CLI 只有在拿到 daemon 单实例锁之后才能离线安装。
+pub async fn install_offline(paths: &Paths, version: &str) -> Result<(), InstallError> {
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let (_, exe) = discover(paths);
+        let exe = exe.ok_or_else(|| failure(UpdateReason::UnsupportedInstallation))?;
+        let version = Version::parse_strict(version)
+            .filter(|v| is_newer(v, RUNNING_VERSION))
+            .ok_or_else(|| failure(UpdateReason::NoUpdate))?;
+        std::fs::create_dir_all(&paths.home).map_err(|_| failure(UpdateReason::InstallFailed))?;
+        let _daemon = crate::daemon::DaemonLock::acquire(paths).map_err(|_| failure(UpdateReason::Busy))?;
+        if super::trial::recoverable(paths).map_err(|_| failure(UpdateReason::InstallFailed))? {
+            return Err(failure(UpdateReason::Busy));
+        }
+        let mut state = load(paths);
+        state.phase = UpdatePhase::Downloading;
+        state.version = Some(version.to_string());
+        state.reason = None;
+        save(paths, &state).map_err(|_| failure(UpdateReason::InstallFailed))?;
+        let result = async {
+            let download = super::release::fetch(&paths.home, &version).await?;
+            state.phase = UpdatePhase::Verifying;
+            save(paths, &state).map_err(|_| failure(UpdateReason::InstallFailed))?;
+            let prepared = tokio::task::spawn_blocking(move || download.verify(&version))
+                .await
+                .map_err(|_| failure(UpdateReason::InvalidArchive))??;
+            super::release::probe(&prepared.binary, &version.to_string()).await?;
+            state.phase = UpdatePhase::Installing;
+            save(paths, &state).map_err(|_| failure(UpdateReason::InstallFailed))?;
+            super::trial::stage(paths, &exe, prepared, version, true).map_err(|_| failure(UpdateReason::InstallFailed))
+        }
+        .await;
+        if let Err(e) = &result {
+            state.phase = UpdatePhase::Failed;
+            state.reason = Some(e.reason);
+            crate::util::warn_err("save failed update state", save(paths, &state));
+        }
+        result
+    }
+    #[cfg(not(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    {
+        let _ = (paths, version);
+        Err(failure(UpdateReason::UnsupportedInstallation))
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_install_script_homebrew_and_cargo_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let cargo = root.path().join("cargo");
+        let brew = root.path().join("brew");
+        let bin = root.path().join("standalone");
+        std::fs::create_dir(&bin).unwrap();
+        let standalone = bin.join("anycon");
+        std::fs::write(&standalone, b"exe").unwrap();
+        assert_eq!(classify(&standalone, Some(&cargo), Some(&brew)), UpdateManagedBy::Unmanaged);
+        std::fs::write(bin.join(".anycon-install"), b"anycon-release-install-v1\n").unwrap();
+        assert_eq!(classify(&standalone, Some(&cargo), Some(&brew)), UpdateManagedBy::Installer);
+        assert_eq!(classify(&cargo.join("bin/anycon"), Some(&cargo), None), UpdateManagedBy::Cargo);
+        assert_eq!(classify(&brew.join("bin/anycon"), None, Some(&brew)), UpdateManagedBy::Homebrew);
+        assert_eq!(
+            classify(&root.path().join("prefix/Cellar/anycon/1.0.0/bin/anycon"), None, None),
+            UpdateManagedBy::Homebrew
+        );
+        assert_eq!(managed_by(&Paths::new(root.path())), UpdateManagedBy::Dev);
+        // root 的 POSIX 目录写权限与普通用户不同。
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let old = std::fs::metadata(&bin).unwrap().permissions();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let readonly = classify(&standalone, None, None);
+            std::fs::set_permissions(&bin, old).unwrap();
+            assert_eq!(readonly, UpdateManagedBy::Readonly);
+        }
+    }
+
+    #[test]
+    fn only_one_request_reserves_the_installer_and_rollback_blocks_automatic_retry() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::new(home.path());
+        let installer = Installer::new(&paths, true);
+        std::thread::scope(|scope| {
+            let auto = scope.spawn(|| installer.reserve(Trigger::Automatic, "9.0.0"));
+            let local = scope.spawn(|| installer.reserve(Trigger::Local { now: false }, "9.0.0"));
+            let results = [auto.join().unwrap(), local.join().unwrap()];
+            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+            assert_eq!(results.iter().filter(|r| r.as_ref().is_err_and(|e| e.reason == UpdateReason::Busy)).count(), 1);
+        });
+        finish_trial(&paths, &Version::parse_strict("9.0.0").unwrap(), Some(UpdateReason::HealthTimeout)).unwrap();
+        let restarted = Installer::new(&paths, true);
+        assert_eq!(restarted.reserve(Trigger::Automatic, "9.0.0").unwrap_err().reason, UpdateReason::AlreadyRolledBack);
+        restarted.reserve(Trigger::Local { now: false }, "9.0.0").unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_background_jobs_prevent_an_idle_restart() {
+        let daemon = crate::testutil::TestDaemon::start().await;
+        assert!(idle(&daemon.ctx).await);
+        let mut job = crate::store::JobRow {
+            id: "update-test-job".into(),
+            kind: "test".into(),
+            target: None,
+            status: "running".into(),
+            error: None,
+            started_ms: 1,
+            ended_ms: None,
+        };
+        daemon.ctx.store.upsert_job(&job).await.unwrap();
+        assert!(!idle(&daemon.ctx).await);
+        job.status = "done".into();
+        daemon.ctx.store.upsert_job(&job).await.unwrap();
+        assert!(idle(&daemon.ctx).await);
+        daemon.shutdown().await;
+    }
+}

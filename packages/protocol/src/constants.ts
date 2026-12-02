@@ -39,6 +39,8 @@ export const METHODS = {
 
   // node
   NODE_INFO: 'node.info',
+  NODE_UPDATE: 'node.update',
+  NODE_UPDATE_CHANGED: 'node.update_changed',
   NODE_DEVICES: 'node.devices',
   NODE_REVOKE_DEVICE: 'node.revoke_device',
   NODE_PAIR_BEGIN: 'node.pair_begin',

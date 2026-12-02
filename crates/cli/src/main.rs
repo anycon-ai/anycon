@@ -42,6 +42,7 @@ async fn run(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Init(a) => commands::init(&app, a).await,
         Command::Daemon(a) => commands::daemon(&app, a).await,
+        Command::Update(a) => commands::update(&app, a).await,
         Command::Service(c) => commands::service(&app, c).await,
         Command::Pair(a) => commands::pair(&app, a).await,
         Command::Passwd(a) => passwd::passwd(&app, a).await,

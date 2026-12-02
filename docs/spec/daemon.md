@@ -132,8 +132,10 @@ accept_links = true                   # 接受别的节点的 Twin 连接（§ 2
 turn_finished = "when_unwatched"      # always | when_unwatched | never
 session_idle_after = "30m"
 
-[update]                              # 更新检查（ADR-57，§ 24）。热加载；不能远程改
-check = true                          # 大约每天一次问 https://anycon.ai/releases.json 有没有新版本，只提示、不下载；false = 不检查
+[update]                              # 更新检查与安装（§ 24）。热加载；不能远程改
+auto = false                          # 缺省手动安装
+remote = true                         # 已配对设备可触发安装
+check = true                          # 大约每天一次问 https://anycon.ai/releases.json 有没有新版本；false = 不做定期检查
 
 [log]
 level = "info"
@@ -1802,7 +1804,7 @@ ExtractRun {
 
 ## 24. 更新检查
 
-决定和取舍见 [ADR-57](../decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)。daemon 大约每天问一次 anycon.ai 有没有新的正式版本，有就提示。**不下载、不安装**；自动更新是路线图上另一件事。只有 `anycon daemon` 做这件事：CLI 的其他子命令、`anycon mcp`、SDK、hub 和 Web UI 都不发这个请求。
+决定和取舍见 [ADR-57](../decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)。daemon 大约每天问一次 anycon.ai 有没有新的正式版本，有就提示。缺省关闭自动安装。发布安装脚本装的 daemon 可由机器主人开启自动安装，也能由本机 CLI 或已配对设备触发，见 [ADR-70](../decisions.md#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚)。只有 daemon 定期检查。`anycon update` 可显式检查一次，哪怕 `check = false`。
 
 ### 24.1 请求
 
@@ -1824,10 +1826,12 @@ ExtractRun {
 | 设置 | 效果 |
 |---|---|
 | `config.toml` 的 `[update] check`（缺省 `true`） | `false` = 不检查。热加载：关掉之后不再发请求，`node.info` 不再带结果；打开之后最多 10 分钟内恢复 |
+| `config.toml` 的 `[update] auto`（缺省 `false`） | 热加载。对可自更新的安装，开启后在发现正式新版时下载、验证并等空闲安装 |
+| `config.toml` 的 `[update] remote`（缺省 `true`） | 热加载。为 false 时已配对设备的 `node.update` 被拒绝 |
 | 环境变量 `ANYCON_UPDATE_CHECK` | `0` / `false` / `off` / `no` 关，`1` / `true` / `on` / `yes` 开。盖过 `config.toml`，和别的环境变量覆盖一样；认不出来的值忽略并打一行 warn。通用写法 `ANYCON_UPDATE__CHECK=false` 也行 |
 | 开发构建 | 带 `debug_assertions` 的构建（`cargo build` / `cargo test` 的默认 profile）缺省**不**联系 anycon.ai，只有 `ANYCON_UPDATE_CHECK=1` 才检查。`just dev`、e2e（默认用 `target/debug`）、Rust 测试都在这条规则下；它们另外还显式关掉（`scripts/dev.sh`、e2e 的 `global-setup.ts` 和 `helpers/*` 设 `ANYCON_UPDATE_CHECK=0`，Rust 夹具用 `UpdateCheckOptions::off()`），拿正式构建跑也不出网 |
 
-`update.check` 不在远程修改的白名单里（`node.set_config` 回 `forbidden`，`data.reason = not_editable`），只能在机器上改：`anycon config set update.check false`。检查的地址没有配置键和环境变量；嵌入 daemon 的代码（测试）可以经 `DaemonOptions.update_check` 换成本机回环地址上的 `http://`，别的 `http://` 地址一律拒绝。
+`update.check`、`update.auto`、`update.remote` 都不在 `node.get_config` / `node.set_config` 的白名单里（`node.set_config` 回 `forbidden`，`data.reason = not_editable`），只能在机器上改：`anycon config set update.check false`。检查的地址没有配置键和环境变量；嵌入 daemon 的代码（测试）可以经 `DaemonOptions.update_check` 换成本机回环地址上的 `http://`，别的 `http://` 地址一律拒绝。
 
 ### 24.4 时间和状态
 
@@ -1843,6 +1847,33 @@ ExtractRun {
 - **`anycon doctor`**：`update` 一项，总是 `ok`（提示，不算失败）。内容是开关和原因（`off ([update] check = false in config.toml)`、`off (ANYCON_UPDATE_CHECK=0)`、`off in development builds (set ANYCON_UPDATE_CHECK=1 to check)`），或上次检查的结果（`up to date (checked anycon.ai 3h ago)`、`anycon 0.4.0 is available (this is 0.3.1): https://github.com/anycon-ai/anycon/releases/tag/v0.4.0 (checked 3h ago)`），连续失败时附上次数。daemon 没在跑时读状态文件，按 `anycon daemon` 的规则判断开关
 - **日志**：第一次看到某个新版本时一行 info：`a newer anycon release is available`，字段 `latest`、`running`、`url`
 - **`anycon init`** 结束时打印一行：daemon 每天问一次 anycon.ai、发送的是版本 / 系统 / 架构、anycon.ai 看得到 IP，以及怎么关
+
+### 24.6 安装入口和状态
+
+仅发布安装脚本装的 macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）独立二进制支持自更新。同目录的 `.anycon-install` 标记由安装脚本写入。解析后的 Homebrew 前缀 / Cellar、Cargo 的 `$CARGO_HOME/bin`（缺省 `~/.cargo/bin`）、开发构建、目录不可写和缺少安装脚本标记的文件都不给自更新。Windows 也不支持，运行中的 exe 无法用同一机制替换，计划任务还用 `anyconw.exe`。
+
+- 自动安装只在 `auto = true` 且检查已发现更新时尝试。
+- 本机 `anycon update` 检查一次，由用户确认（`-y` 跳过确认）。`--check` 只显示。`--now` 允许带着活跃工作重启。daemon 在线时从本机 socket 触发，离线时 CLI 拿到单实例锁后自己安装，下一次启动由旧版监督。
+- 远程 `node.update` 只接受空参数，只装 `node.info.update_available` 指出的正式版。不另发检查。拒绝 `remote = false`、Twin 设备、没有已知新版、不可自更新、已有更新在跑等情况。接受的触发记审计。
+
+`node.info.update` 和 `node.update_changed` 报告安装方式、两个开关、下载、校验、等空闲、安装、成功、回滚和失败及原因。安装和回滚状态在 `update-install.json`，同一节点一次只有一个更新。回滚的版本留在本机，自动和远程触发不重试，本机显式更新可再试。Twin 设备收不到这些状态或通知。
+
+### 24.7 下载、校验和安装
+
+- 版本是严格的、比运行版本高的正式 `X.Y.Z`。两个地址由版本和平台拼到 `https://github.com/anycon-ai/anycon/releases/download/v<版本>/`，分别取 `anycon-<target>.tar.gz` 和 `provenance.sigstore.json`。GitHub 发布资产实测跳到 `release-assets.githubusercontent.com`。跳转只允许这两个主机的 HTTPS 443，webpki 验证，最多 4 跳。两个资产合计最多 180 秒，压缩包最多 128 MiB，证明最多 512 KiB。下载放在数据目录下仅属主访问的临时目录，日志不带回应内容或跳转 URL。
+- 固定 `sigstore-verify` 0.17.0，关 TUF，用内置的 Sigstore public-good trusted root 和 ring。校验不用网络。必须通过 Fulcio 证书链、Rekor inclusion proof、签名 checkpoint 和 inclusion promise（SET）、证书在经过认证的日志时间有效。OIDC issuer 必须是 `https://token.actions.githubusercontent.com`，URI SAN 必须是 `https://github.com/anycon-ai/anycon/.github/workflows/release.yml@refs/tags/v<要安装的版本>`。DSSE 的 in-toto v1 payload 必须为 `https://slsa.dev/provenance/v1`，同一条 subject 要同时匹配包名和已下载压缩包的 SHA-256。缺证据或校验失败即放弃。
+- 解包最多 256 MiB。只写普通的 `anycon` 和许可证文件，校验顶层目录、路径和文件类型。任何符号链接、硬链接、设备或路径穿越均拒绝。原子替换前给候选程序 10 秒跑 `--version`，同时核对成功退出和版本。替换用同安装目录的临时文件加 rename。旧版保留到下一次成功安装。成功时尽力更新 `<安装目录>/../share/doc/anycon` 下的许可证。
+- 自动和远程触发，及默认本机触发，等到没有 `queued` / `starting` / `running` / `waiting_permission` 会话、agent 后台任务或 Twin 正在判断。此时收尾并启动监督进程。
+
+### 24.8 试启动、回滚和限制
+
+监督进程从旧二进制的备份 exec，使用原 daemon PID。它启动新 daemon 子进程，最多等 120 秒。新版必须完成 SQLite 打开和迁移、workspace 初始扫描、本机 socket 就绪，并稳定运行 5 秒之后才标记健康。无需连上 hub。候选退出或超时，先结束并回收它，恢复旧二进制和有的话 SQLite 快照，再从原安装路径启动旧版。SIGTERM / SIGINT 在试启动时取消并回滚，不另启 daemon；显式停止由服务管理器决定是否下次重启。
+
+launchd（`KeepAlive`）和 systemd（`Restart=always`）在候选退出时仍跟踪监督主 PID，它和候选处在原进程组 / control group。停止任务时管理器可向两者发送信号。若强制终止来不及还原，下次启动在打开数据库或扫描 workspace 之前按事务记录恢复。健康后监督进程继续等待子进程，并把停止信号传给它。前台启动使用同一过程。
+
+若新版有未执行迁移，先用 SQLite `VACUUM INTO` 写并同步快照，再运行迁移。找不到足够空间作快照时不执行迁移并回滚。恢复快照会丢掉失败试启动期间写入的数据。不能恢复时保留事务和错误以便诊断。
+
+只有上传了 bundle 的发布才能安装。Sigstore public-good 轮换密钥后，当前版本的内置信任根可能无法验证新证明。此时升级失败，用户需手动升级。嵌入的根来自 2026-12-02 取得的 `sigstore-trust-root` 0.17.0 发布包中的 `SIGSTORE_PRODUCTION_TRUSTED_ROOT`。GitHub 能看到下载请求的 IP、时间和版本，细节见 [隐私文档](../privacy.zh-CN.md)。
 
 ## 25. 判断后端
 

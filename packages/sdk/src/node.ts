@@ -254,7 +254,8 @@ export class Node extends Emitter<NodeEvents> {
     })
     rpc.onNotification<SessionChanged>(METHODS.SESSION_CHANGED, (c) => this.#onSessionChanged(c))
     rpc.onNotification<NodeUpdateChanged>(METHODS.NODE_UPDATE_CHANGED, (change) => {
-      if (this.#info) this.#info = { ...this.#info, ...change, update_available: change.update_available }
+      if (this.#info)
+        this.#info = { ...this.#info, ...change, update_available: change.update_available }
       this.emit('update_changed', change)
     })
     rpc.onNotification<PermissionRequest>(METHODS.PERMISSION_REQUEST, (req) => {

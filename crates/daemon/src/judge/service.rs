@@ -374,6 +374,7 @@ impl Judge {
         let _guard = self.gate.lock().await;
     }
 
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
     pub(crate) fn is_idle(&self) -> bool {
         self.gate.try_lock().is_ok()
     }

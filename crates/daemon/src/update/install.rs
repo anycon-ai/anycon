@@ -53,6 +53,7 @@ fn save(paths: &Paths, state: &State) -> std::io::Result<()> {
     crate::identity::write_private(&paths.home.join(STATE), &serde_json::to_string(state)?)
 }
 
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(super) fn finish_trial(paths: &Paths, version: &Version, reason: Option<UpdateReason>) -> std::io::Result<()> {
     let mut state = load(paths);
     let version = version.to_string();
@@ -396,6 +397,7 @@ impl Installer {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub async fn restart_requested(&self) {
         #[cfg(all(
             any(target_os = "macos", target_os = "linux"),

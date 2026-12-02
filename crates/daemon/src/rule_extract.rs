@@ -515,6 +515,7 @@ impl Extractor {
         let _guard = self.idle.lock().await;
     }
 
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
     pub(crate) fn is_idle(&self) -> bool {
         self.idle.try_lock().is_ok()
     }

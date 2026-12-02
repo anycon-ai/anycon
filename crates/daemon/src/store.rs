@@ -399,6 +399,7 @@ impl Store {
         &self.pool
     }
 
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
     pub(crate) async fn update_jobs_idle(&self) -> Result<bool> {
         Ok(!sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM jobs WHERE status = 'running')")
             .fetch_one(&self.pool)

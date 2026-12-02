@@ -2073,7 +2073,8 @@
         "readonly": "The installation directory is read-only. Upgrade it on the machine.",
         "unmanaged": "On the machine, run anycon update to confirm this standalone installation or reinstall with the release install script.",
         "root": "Self-update is unavailable as root. Run Anycon as the installation owner or upgrade manually.",
-        "unsupported": "This platform does not support self-update."
+        "unsupported": "This platform does not support self-update.",
+        "unknown": "The installation type is unknown."
       },
       "phases": {
         "downloading": "Downloading v{{version}}…",
@@ -2083,9 +2084,11 @@
         "rolling_back": "Rolling back v{{version}}. Waiting for the remaining daemon process to exit before restoring the database.",
         "updated": "Updated to v{{version}}.",
         "rolled_back": "Rolled back from v{{version}}.",
-        "failed": "Update to v{{version}} failed."
+        "failed": "Update to v{{version}} failed.",
+        "unknown": "Update status is unknown."
       },
       "reasons": {
+        "unknown": "Update reason is unknown.",
         "remote_disabled": "Remote updates are disabled on the machine.",
         "no_update": "No newer release is known.",
         "busy": "An update is already in progress.",

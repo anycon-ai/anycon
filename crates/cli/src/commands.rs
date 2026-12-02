@@ -260,6 +260,12 @@ pub async fn update(app: &App, args: UpdateArgs) -> Result<u8> {
             if let Some(guidance) = guidance {
                 println!("{guidance}.");
             }
+            if status.phase == UpdatePhase::Unknown {
+                println!("Update status is unknown.");
+            }
+            if let Some(UpdateReason::Unknown) = status.reason {
+                println!("{}.", reason_message(UpdateReason::Unknown));
+            }
             if let Some(rollback) = status.last_rollback {
                 println!("Last rollback from anycon {}. {}", rollback.version, reason_message(rollback.reason));
             }

@@ -94,7 +94,7 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
   const blocked = u && rollback?.version === u.latest && ['startup_failed', 'health_timeout', 'snapshot_failed'].includes(rollback.reason)
   const reasonText = (reason: UpdateReason) => {
     const key = reason === 'health_timeout' && info?.platform.startsWith('macos-') ? 'health_timeout_macos' : reason
-    return t(`nodeSettings.update.reasons.${key}`)
+    return t(`nodeSettings.update.reasons.${key}`, { defaultValue: t('nodeSettings.update.reasons.unknown') })
   }
   const command =
     status?.managed_by === 'homebrew'
@@ -131,7 +131,10 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
             {t(status.auto ? 'nodeSettings.update.autoOn' : 'nodeSettings.update.autoOff')}
           </span>
           <span aria-live="polite">
-            {status.phase !== 'idle' ? t(`nodeSettings.update.phases.${status.phase}`, { version: status.version }) : null}
+            {status.phase !== 'idle' ? t(`nodeSettings.update.phases.${status.phase}`, {
+              version: status.version,
+              defaultValue: t('nodeSettings.update.phases.unknown'),
+            }) : null}
             {status.reason ? <span className="block text-fg-muted">{reasonText(status.reason)}</span> : null}
             {busy && !online ? <span className="block text-fg-muted">{t('nodeSettings.update.offlineProgress')}</span> : null}
           </span>
@@ -145,7 +148,7 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
           ) : null}
           {!managed ? (
             <span className="text-fg-muted">
-              {t(`nodeSettings.update.managedBy.${status.managed_by}`)}
+              {t(`nodeSettings.update.managedBy.${status.managed_by}`, { defaultValue: t('nodeSettings.update.managedBy.unknown') })}
               {command ? <code className="block text-xs">{command}</code> : null}
             </span>
           ) : null}

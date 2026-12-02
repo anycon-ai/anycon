@@ -2051,7 +2051,8 @@
         "readonly": "安装目录只读，请在节点机器上升级。",
         "unmanaged": "在节点机器上运行 anycon update 并确认这份独立安装，或用发布安装脚本重新安装。",
         "root": "以 root 运行时无法自更新。请用安装所有者的身份运行 Anycon，或手动升级。",
-        "unsupported": "这个平台不支持自更新。"
+        "unsupported": "这个平台不支持自更新。",
+        "unknown": "安装类型未知。"
       },
       "phases": {
         "downloading": "正在下载 v{{version}}…",
@@ -2061,9 +2062,11 @@
         "rolling_back": "正在回滚 v{{version}}。等待残留 daemon 进程退出后恢复数据库。",
         "updated": "已更新到 v{{version}}。",
         "rolled_back": "已从 v{{version}} 回滚。",
-        "failed": "更新到 v{{version}} 失败。"
+        "failed": "更新到 v{{version}} 失败。",
+        "unknown": "更新状态未知。"
       },
       "reasons": {
+        "unknown": "更新原因未知。",
         "remote_disabled": "节点机器已关闭远程更新。",
         "no_update": "没有已知的更新版本。",
         "busy": "已有更新正在进行。",

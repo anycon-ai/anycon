@@ -114,4 +114,13 @@ describe('about: update notice', () => {
     expect(screen.getByText(/Self-update is unavailable as root/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
   })
+
+  it.each(['unknown', 'future_value'])('falls back to generic update text for %s', (value) => {
+    const update = { ...idle, managed_by: value, phase: value, reason: value } as NodeUpdateStatus
+    mount(good, update, true)
+    expect(screen.getByText('The installation type is unknown.')).toBeInTheDocument()
+    expect(screen.getByText('Update status is unknown.')).toBeInTheDocument()
+    expect(screen.getByText('Update reason is unknown.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
+  })
 })

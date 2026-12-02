@@ -156,6 +156,8 @@ pub enum UpdateManagedBy {
     Unmanaged,
     Root,
     Unsupported,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -171,6 +173,8 @@ pub enum UpdatePhase {
     Updated,
     RolledBack,
     Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -192,6 +196,8 @@ pub enum UpdateReason {
     HealthTimeout,
     SnapshotFailed,
     RestoreFailed,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -473,3 +479,36 @@ pub struct NodeLogsResult {
 /// 空参数 / 空结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Empty {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn node_info_accepts_future_update_values() {
+        let info: NodeInfo = serde_json::from_value(json!({
+            "node_id": "00".repeat(16),
+            "name": "node",
+            "version": "2.0.0",
+            "protocol_version": 1,
+            "platform": "linux-x86_64",
+            "capabilities": NodeCapabilities::default(),
+            "started_at_ms": 0,
+            "update": {
+                "managed_by": "future_installation",
+                "auto": false,
+                "remote": true,
+                "phase": "future_phase",
+                "reason": "future_reason",
+                "last_rollback": { "version": "3.0.0", "reason": "future_rollback_reason" }
+            }
+        }))
+        .unwrap();
+        let update = info.update.unwrap();
+        assert_eq!(update.managed_by, UpdateManagedBy::Unknown);
+        assert_eq!(update.phase, UpdatePhase::Unknown);
+        assert_eq!(update.reason, Some(UpdateReason::Unknown));
+        assert_eq!(update.last_rollback.unwrap().reason, UpdateReason::Unknown);
+    }
+}

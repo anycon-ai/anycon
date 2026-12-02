@@ -567,7 +567,9 @@ pub(crate) fn append_install_status(check: &mut DoctorCheck, status: &anycon_pro
     if let Some(help) = installation_help(status.managed_by) {
         let _ = write!(check.detail, ". {help}");
     }
-    if let Some(version) = &status.version {
+    if status.phase == UpdatePhase::Unknown {
+        let _ = write!(check.detail, ". Update status is unknown");
+    } else if let Some(version) = &status.version {
         if status.phase == UpdatePhase::RollingBack {
             let _ = write!(check.detail, ". Rolling back version {version}. Waiting for the previous daemon process to exit before database recovery");
         } else {

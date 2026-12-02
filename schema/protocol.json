@@ -11839,7 +11839,8 @@
         "readonly",
         "unmanaged",
         "root",
-        "unsupported"
+        "unsupported",
+        "unknown"
       ],
       "type": "string"
     },
@@ -11853,7 +11854,8 @@
         "rolling_back",
         "updated",
         "rolled_back",
-        "failed"
+        "failed",
+        "unknown"
       ],
       "type": "string"
     },
@@ -11874,7 +11876,8 @@
         "startup_failed",
         "health_timeout",
         "snapshot_failed",
-        "restore_failed"
+        "restore_failed",
+        "unknown"
       ],
       "type": "string"
     },

@@ -121,6 +121,7 @@ pub fn reason_message(reason: UpdateReason) -> &'static str {
         UpdateReason::HealthTimeout => "the new daemon did not become healthy before the deadline",
         UpdateReason::SnapshotFailed => "could not make a database snapshot before migration",
         UpdateReason::RestoreFailed => "could not restore the previous daemon or database",
+        UpdateReason::Unknown => "unknown update reason",
     }
 }
 
@@ -139,6 +140,7 @@ pub fn installation_help(managed_by: UpdateManagedBy) -> Option<&'static str> {
         Unmanaged => "Run `anycon update` locally to confirm this standalone installation, or reinstall with the release install script",
         Root => "Self-update is unavailable as root. Run anycon as the installation owner or upgrade manually",
         Unsupported => "Self-update is unavailable on this platform. Run the release installer to upgrade",
+        Unknown => "The installation type is unknown. Check the installation on the machine",
     })
 }
 
@@ -184,15 +186,71 @@ fn marked(exe: &Path) -> bool {
     std::fs::read(exe.with_file_name(MARKER)).is_ok_and(|m| m == MARKER_CONTENT.as_bytes())
 }
 
+fn cargo_registers_anycon(root: &Path) -> std::io::Result<Option<bool>> {
+    use figment::providers::{Format, Toml};
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::io::{Error, ErrorKind};
+
+    #[derive(Deserialize)]
+    struct Install {
+        bins: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct V2 {
+        installs: BTreeMap<String, Install>,
+    }
+
+    #[derive(Deserialize)]
+    struct V1 {
+        v1: BTreeMap<String, Vec<String>>,
+    }
+
+    let read = |path: &Path| {
+        if !fs::metadata(path)?.is_file() {
+            return Err(Error::from(ErrorKind::InvalidData));
+        }
+        fs::read_to_string(path)
+    };
+    let contains_anycon = |bins: &[String]| bins.iter().any(|bin| bin == "anycon");
+    let json = root.join(".crates2.json");
+    match json.symlink_metadata() {
+        Ok(_) => {
+            let cargo: V2 = serde_json::from_str(&read(&json)?)?;
+            return Ok(Some(cargo.installs.values().any(|install| contains_anycon(&install.bins))));
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+
+    let toml = root.join(".crates.toml");
+    match toml.symlink_metadata() {
+        Ok(_) => {
+            let cargo: V1 = Toml::from_str(&read(&toml)?).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+            Ok(Some(cargo.v1.values().any(|bins| contains_anycon(bins))))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn classify(exe: &Path, cargo_home: Option<&Path>, brew_prefix: Option<&Path>) -> UpdateManagedBy {
     use UpdateManagedBy::*;
     let Some(parent) = exe.parent() else { return Unmanaged };
     let canonical_or_original = |p: PathBuf| p.canonicalize().unwrap_or(p);
-    let cargo_metadata = parent.file_name().is_some_and(|name| name == "bin")
-        && parent.parent().is_some_and(|root| {
-            [".crates.toml", ".crates2.json"].iter().any(|name| root.join(name).symlink_metadata().is_ok())
-        });
-    if cargo_metadata || cargo_home.is_some_and(|p| exe.starts_with(canonical_or_original(p.join("bin")))) {
+    let standalone = exe.file_name().is_some_and(|n| n == "anycon") && marked(exe);
+    let cargo_metadata = if parent.file_name().is_some_and(|name| name == "bin") {
+        parent.parent().map_or(Ok(None), cargo_registers_anycon)
+    } else {
+        Ok(None)
+    };
+    let cargo = match cargo_metadata {
+        Ok(Some(registered)) => registered,
+        Ok(None) => cargo_home.is_some_and(|p| exe.starts_with(canonical_or_original(p.join("bin")))),
+        Err(_) => !standalone,
+    };
+    if cargo {
         return Cargo;
     }
     let brew_cellar = exe.components().any(|c| c.as_os_str() == "Cellar");
@@ -203,7 +261,7 @@ fn classify(exe: &Path, cargo_home: Option<&Path>, brew_prefix: Option<&Path>) -
     if tempfile::NamedTempFile::new_in(parent).is_err() {
         return Readonly;
     }
-    if exe.file_name().is_some_and(|n| n == "anycon") && marked(exe) {
+    if standalone {
         Installer
     } else {
         Unmanaged
@@ -682,20 +740,64 @@ mod tests {
 
     #[test]
     fn detects_custom_cargo_install_roots_without_the_shell_environment() {
-        for name in [".crates.toml", ".crates2.json"] {
+        for (name, other, anycon) in [
+            (
+                ".crates.toml",
+                "[v1]\n\"other 1.0.0 (registry+https://example.test/index)\" = [\"anycon-helper\"]",
+                "[v1]\n\"anycon-cli 1.0.0 (registry+https://example.test/index)\" = [\"anycon\"]",
+            ),
+            (
+                ".crates2.json",
+                r#"{"installs":{"other 1.0.0 (registry+https://example.test/index)":{"bins":["anycon-helper"]}}}"#,
+                r#"{"installs":{"anycon-cli 1.0.0 (registry+https://example.test/index)":{"bins":["anycon"]}}}"#,
+            ),
+        ] {
             let root = tempfile::tempdir().unwrap();
             let bin = root.path().join("bin");
             std::fs::create_dir(&bin).unwrap();
             let exe = bin.join("anycon");
             std::fs::write(&exe, b"exe").unwrap();
             assert_eq!(classify(&exe, None, None), UpdateManagedBy::Unmanaged);
-            std::fs::write(root.path().join(name), "").unwrap();
+            let metadata = root.path().join(name);
+            std::fs::write(&metadata, other).unwrap();
+            std::fs::write(bin.join(MARKER), MARKER_CONTENT).unwrap();
+            let managed_by = classify(&exe, None, None);
+            assert_eq!(managed_by, UpdateManagedBy::Installer);
+            assert_eq!(classify(&exe, Some(root.path()), None), UpdateManagedBy::Installer);
+            assert!(!authorize_install(managed_by, Some(&exe), false).unwrap());
+
+            std::fs::write(&metadata, anycon).unwrap();
             assert_eq!(classify(&exe, None, None), UpdateManagedBy::Cargo);
+            std::fs::remove_file(bin.join(MARKER)).unwrap();
             let error = authorize_install(UpdateManagedBy::Unmanaged, Some(&exe), true).unwrap_err();
             assert_eq!(error.reason, UpdateReason::UnsupportedInstallation);
             assert!(error.to_string().contains("cargo install"));
             assert!(!bin.join(MARKER).exists());
         }
+    }
+
+    #[test]
+    fn prefers_current_cargo_metadata_and_falls_back_to_the_marker_on_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let exe = bin.join("anycon");
+        std::fs::write(&exe, b"exe").unwrap();
+        let json = root.path().join(".crates2.json");
+        std::fs::write(root.path().join(".crates.toml"), "[v1]\n'legacy' = ['anycon']").unwrap();
+
+        std::fs::write(&json, r#"{"installs":{"other":{"bins":["other"]}}}"#).unwrap();
+        assert_eq!(classify(&exe, None, None), UpdateManagedBy::Unmanaged);
+        std::fs::write(&json, r#"{"unsupported_format":true}"#).unwrap();
+        assert_eq!(classify(&exe, None, None), UpdateManagedBy::Cargo);
+        std::fs::write(bin.join(MARKER), MARKER_CONTENT).unwrap();
+        assert_eq!(classify(&exe, None, None), UpdateManagedBy::Installer);
+
+        std::fs::remove_file(&json).unwrap();
+        std::fs::create_dir(&json).unwrap();
+        assert_eq!(classify(&exe, None, None), UpdateManagedBy::Installer);
+        std::fs::remove_file(bin.join(MARKER)).unwrap();
+        assert_eq!(classify(&exe, None, None), UpdateManagedBy::Cargo);
     }
 
     #[test]

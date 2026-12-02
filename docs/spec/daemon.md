@@ -1850,7 +1850,9 @@ ExtractRun {
 
 ### 24.6 安装入口和状态
 
-macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）的独立 `anycon` 二进制用同目录的 `.anycon-install` 标记启用自更新。安装脚本会写这个标记。已有的独立安装在目录可写时，可在本机运行 `anycon update` 并确认认领。更新通过启动健康检查并提交后才写标记，失败或没有新版时保留原状。`--check`、自动和远程触发都不会补写。解析后的 Homebrew 前缀 / Cellar、Cargo 的 `$CARGO_HOME/bin`（缺省 `~/.cargo/bin`）或安装根带 `.crates.toml` / `.crates2.json` 的 `bin/`、开发构建和目录不可写的安装各用原方式升级。以 root（有效 UID 为 0）运行时，自更新和认领均不可用，已有待恢复事务须由安装所有者启动处理。Windows 也不支持自更新，运行中的 exe 无法用同一机制替换，计划任务还用 `anyconw.exe`。
+macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）的独立 `anycon` 二进制用同目录的 `.anycon-install` 标记启用自更新。安装脚本会写这个标记。已有的独立安装在目录可写时，可在本机运行 `anycon update` 并确认认领。更新通过启动健康检查并提交后才写标记，失败或没有新版时保留原状。`--check`、自动和远程触发都不会补写。解析后的 Homebrew 前缀 / Cellar、Cargo 的 `$CARGO_HOME/bin`（缺省 `~/.cargo/bin`）或安装根的 Cargo 元数据登记了 `anycon` 的 `bin/`、开发构建和目录不可写的安装各用原方式升级。以 root（有效 UID 为 0）运行时，自更新和认领均不可用，已有待恢复事务须由安装所有者启动处理。Windows 也不支持自更新，运行中的 exe 无法用同一机制替换，计划任务还用 `anyconw.exe`。
+
+共享安装根优先读取 `.crates2.json`，缺少该文件时读取 `.crates.toml`。判断依据是登记的可执行文件名，两份元数据都没有时才按 `$CARGO_HOME/bin` 的路径判断。元数据存在但无法读取或识别时，有有效安装标记的 `anycon` 仍按独立安装处理，无标记的按 Cargo 安装处理并拒绝认领。
 
 - 自动安装只在 `auto = true` 且检查已发现更新时尝试。
 - 本机 `anycon update` 检查一次，由用户确认（`-y` 跳过确认）。`--check` 只显示。`--now` 允许带着活跃工作重启。daemon 在线时从本机 socket 触发，离线时 CLI 拿到单实例锁后自己安装，下一次启动由旧版监督。

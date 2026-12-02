@@ -30,7 +30,7 @@
 - 决策档案的规则（ADR-54）：agent 或自报了 `mcp` 的连接能否经协议的正常入口（不是存心绕开的本机进程）让一条规则不经人确认就生效，能否改或删别人写的规则；规则能否让权限请求被自动批准、放宽权限模式或「不 push、不开 PR」；规则文字能否进到日志、审计或 hub 看得到的地方
 - 判断后端和提炼规则（ADR-54 第 3、4 条）：没配后端、或者 `judge.daily_calls = 0` 时 daemon 能否发出任何模型请求；`api` 后端的请求能否带出决策点摘录和已有规则之外的会话内容；密钥、提示或回应能否进到日志、审计、`node.get_config`、`node.info` 或 hub 看得到的地方；已配对设备能否远程设置后端（地址、密钥、要跑的 agent）；提炼出的规则能否不经人确认就生效；Claude Code 的一次性调用能否用上任何工具
 - 被提示注入的 agent 能否借 Web UI 把数据发往第三方
-- 更新检查（ADR-57）：请求里能否带出账号、设备、节点、安装的标识或会话内容；`[update] check = false` / `ANYCON_UPDATE_CHECK=0` 之后 daemon 是否仍联系 anycon.ai；已配对设备能否远程打开它；CLI 的其他命令、`anycon mcp`、SDK 是否发这个请求；伪造的回应能否让终端、日志或 Web UI 显示校验过的版本号以外的文字，或让提示里的链接指向 `https://github.com/anycon-ai/anycon/releases/` 以外的地方
+- 更新（ADR-57 / ADR-70）：检查请求带出标识或会话内容，关闭后仍发出定期检查，已配对设备能通过节点设置接口修改 `[update]` 开关，下载跳转出允许名单，安装未经校验或版本不匹配的产物，或迁移失败后无法从已存快照回滚。
 - dev server 预览（ADR-39）：预览页里的代码能否读到 Web UI 的密钥或登录态（预览域名和 hub 同站时也算：能否种出或顶掉 hub 的 `__Host-` cookie、让同站请求通过 hub 的写接口，ADR-66）；hub 能否在不持有票据的情况下打开隧道或看到隧道内容；能否经预览访问 daemon 机器上不该放行的端口（会话之外、`preview.allow_ports` 之外、本机 hub）；吊销设备或关闭预览后隧道是否仍能使用；目录预览（ADR-62）能否读到所在项目目录之外的文件、以 `.` 开头的文件和目录（`.anycon/worktrees/<名字>/` 前缀之外），或者列出目录内容
 
 ## 自建用户如何获知安全更新
@@ -42,7 +42,7 @@
 
 ## 威胁模型
 
-原生会话发现可读取节点本机 Claude Code 会话文件的有限开头，核实项目目录并生成标题和短预览。原生记录留在节点，列表内容经 Noise 发给请求设备。Twin 设备无权调用。
+发现终端会话时，daemon 有上限地扫描本机 Claude Code 的会话文件，核对项目目录并提取可用的标题和短预览。Codex 和 ACP 由 daemon 启动的本机查询进程返回标题，Codex 还可返回第一条用户消息的开头。原生记录留在节点。daemon 不把标题和预览写进日志，通过端到端加密的 Noise 通道发给请求的已配对设备，hub 只看到传输元数据。Twin 设备无权调用。
 
 详见 [docs/architecture.md § 5.6](docs/architecture.md#56-威胁模型)。一句话版本：端到端加密保护的是会话内容（和 dev server 预览的内容）在 hub 上不可见；hub 看得到元数据；Web UI 和预览运行时的代码由 hub 下发。
 
@@ -90,4 +90,6 @@
 
 **元数据。** hub 看得到谁连谁、什么时候、多大的信封、连接来自哪个 IP（库里只存前缀：每台设备最近一次被看到时的 IPv4 /24 或 IPv6 /48，浏览器登录会话和审计记录里也是这种前缀）、设备名和账号标识（显示名、绑定的邮箱，以及关联的 GitHub / Google 身份的提供方和稳定用户 ID——不存用户名、头像和 access token）、账号的配额用量和最近一次被看到的时间；开着预览时还有预览 label、令牌的申请和预览连接的流量。anycon 不做流量混淆。账号被删除后，hub 上与它有关的设备、身份和审计记录一并删除，只留一条没有 IP 的删除记录。
 
-**更新检查让项目方看到你的 IP。** 除了连 hub 和替用户做的事（克隆仓库、用 `gh` 查 PR 状态；agent 自己的网络请求不算 daemon 的），daemon 自己发起的请求只有更新检查（缺省开，ADR-57）和配置了 `api` 判断后端时对那个模型服务的请求（见上）：打开时每天一次 `GET https://anycon.ai/releases.json`，请求里只有 `User-Agent: anycon/<版本> (<os>; <arch>)`，没有账号、设备、节点或安装的标识，也没有会话内容。anycon.ai 的服务器和它前面的网络服务商（目前是 Cloudflare）看得到请求的 IP 地址、时间和 User-Agent（版本、系统、架构）；项目把这些请求记在访问日志里最多 30 天，用来按国家、版本和平台数活跃的 daemon，之后只留计数。自建用户想和 anycon.ai 零联系，要在 `config.toml` 里设 `[update] check = false` 或在 daemon 的环境里设 `ANYCON_UPDATE_CHECK=0`（不在远程修改的白名单里，已配对设备打不开它）。回应不可信：被入侵的 anycon.ai 能显示一条假的「有新版本」或压下真的那条，显示出来的只有校验过的 `X.Y.Z` 和由它拼出来的 GitHub 发布页链接，daemon 不会因此下载或运行任何东西。
+**更新检查让项目方看到你的 IP。** daemon 的定期更新检查缺省开启，每天向 `https://anycon.ai/releases.json` 请求一次。请求只带版本、系统和架构（User-Agent），没有账号、设备、节点或安装标识，也没有会话内容。anycon.ai 和它前面的网络服务商（目前是 Cloudflare）看得到 IP 地址、时间和 User-Agent。项目把访问日志留至多 30 天，用于按国家、版本和平台计算活跃 daemon，之后只留计数。可在本机设 `[update] check = false` 或 `ANYCON_UPDATE_CHECK=0` 关闭定期检查。本机 `anycon update` / `anycon update --check` 是显式请求，即使定期检查关闭也会联系 anycon.ai。
+
+**安装更新会联系 GitHub。** 自动安装缺省关闭。仅当开启自动安装且检查到了新版，或本机用户、获准的已配对设备触发安装时，有独立安装标记的 daemon 才会下载 GitHub 资产（daemon 没在跑时由本机 CLI 安装）。GitHub 及其下载主机看得到 IP、时间和请求的版本。安装信任本仓库的 release 工作流（能改它或推版本标签的人）、GitHub Actions 的 OIDC、Sigstore public-good 实例。anycon.ai 被入侵可以压住更新、报一个假的更高版本并诱导下载请求，自动开启时最多让节点安装真实存在、校验通过且版本更高的正式发布。已配对设备被入侵时，`remote = true` 允许触发安装节点已知的最新正式版，不另做版本检查。这两条更新入口只安装校验通过且更高的版本。已配对设备不能通过节点设置接口修改 `auto`、`check` 或 `remote`。它也能开会话，让 agent 以节点用户身份运行命令，见 [architecture.md § 5.6](docs/architecture.md#56-威胁模型)。校验使用内置信任根，不联系 Rekor 或在线刷新信任根。

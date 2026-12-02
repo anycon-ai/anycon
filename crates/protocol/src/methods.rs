@@ -6,6 +6,8 @@ pub const PAIR_ACK: &str = "pair.ack";
 
 // node
 pub const NODE_INFO: &str = "node.info";
+pub const NODE_UPDATE: &str = "node.update";
+pub const NODE_UPDATE_CHANGED: &str = "node.update_changed";
 pub const NODE_DEVICES: &str = "node.devices";
 pub const NODE_REVOKE_DEVICE: &str = "node.revoke_device";
 pub const NODE_PAIR_BEGIN: &str = "node.pair_begin";
@@ -258,6 +260,8 @@ const fn notif(name: &'static str, params: &'static str) -> MethodSpec {
 pub const REGISTRY: &[MethodSpec] = &[
     notif(PAIR_ACK, "PairAck"),
     req(NODE_INFO, None, Some("NodeInfo")),
+    req(NODE_UPDATE, None, Some("NodeUpdateStatus")),
+    notif(NODE_UPDATE_CHANGED, "NodeUpdateChanged"),
     req(NODE_DEVICES, None, Some("NodeDevicesResult")),
     req(NODE_REVOKE_DEVICE, Some("NodeRevokeDeviceParams"), None),
     req(NODE_PAIR_BEGIN, Some("NodePairBeginParams"), Some("NodePairBeginResult")),

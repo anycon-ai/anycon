@@ -13,6 +13,18 @@
   },
   {
     "direction": "request",
+    "name": "node.update",
+    "params": null,
+    "result": "NodeUpdateStatus"
+  },
+  {
+    "direction": "notification",
+    "name": "node.update_changed",
+    "params": "NodeUpdateChanged",
+    "result": null
+  },
+  {
+    "direction": "request",
     "name": "node.devices",
     "params": null,
     "result": "NodeDevicesResult"

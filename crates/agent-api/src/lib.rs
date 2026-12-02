@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anycon_protocol::{
     AgentInfo, AttachmentRef, DiagnosticField, Event, ModelInfo, PermissionDetail, PermissionKind, PermissionOption,
@@ -261,7 +261,7 @@ pub enum AdapterError {
     InvalidSettings { field: String, reason: String },
     #[error("unsupported: {0}")]
     Unsupported(String),
-    #[error("Claude Code's projects directory is a symbolic link; anycon cannot scan it")]
+    #[error("Claude Code's projects directory is a symbolic link. Anycon only scans a real directory.")]
     NativeSessionDirectorySymlink,
     #[error("spawn failed: {0}")]
     Spawn(String),
@@ -322,10 +322,15 @@ pub trait Adapter: Send + Sync + 'static {
         Err(AdapterError::Unsupported("listing native sessions".into()))
     }
 
-    /// 查找已校验格式的原生 id。默认使用和列表相同的分页规则。
+    /// 查找已校验格式的原生 id。默认使用和列表相同的分页规则，所有页共享一次查询的时限。
     async fn has_native_session(&self, mut req: NativeSessionListRequest, id: &str) -> Result<bool> {
         let mut cursors = std::collections::HashSet::new();
+        let deadline = Instant::now() + req.timeout;
         loop {
+            req.timeout = deadline.saturating_duration_since(Instant::now());
+            if req.timeout.is_zero() {
+                return Err(AdapterError::Protocol("native session verification timed out".into()));
+            }
             let page = self.list_native_sessions(req.clone()).await?;
             if page.sessions.iter().any(|session| session.agent_session_id == id) {
                 return Ok(true);

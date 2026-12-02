@@ -40,6 +40,8 @@ pub enum Command {
     Init(InitArgs),
     /// Run the daemon in the foreground (leave backgrounding to launchd / systemd / the Windows scheduled task)
     Daemon(DaemonArgs),
+    /// Check for or install a verified update on this machine
+    Update(UpdateArgs),
     /// Install and manage the user-level service (launchd / systemd user unit / Windows scheduled task)
     #[command(subcommand)]
     Service(ServiceCmd),
@@ -500,6 +502,19 @@ pub struct DaemonArgs {
     /// Data directory, instead of ANYCON_HOME (used by the Windows scheduled task, which cannot set environment variables)
     #[arg(long, value_name = "DIR", hide = true)]
     pub home: Option<std::path::PathBuf>,
+}
+
+#[derive(Args, Debug)]
+pub struct UpdateArgs {
+    /// Check for a new release without installing it
+    #[arg(long)]
+    pub check: bool,
+    /// Install without an interactive confirmation
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+    /// Restart the daemon without waiting for active work to finish
+    #[arg(long, conflicts_with = "check")]
+    pub now: bool,
 }
 
 #[derive(Subcommand, Debug)]

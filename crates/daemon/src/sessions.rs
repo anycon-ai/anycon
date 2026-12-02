@@ -3666,6 +3666,7 @@ impl Sessions {
                 continue;
             }
             if st.turn.is_some()
+                || st.background_tasks != 0
                 || matches!(
                     st.row.status,
                     SessionStatus::Queued

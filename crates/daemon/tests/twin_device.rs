@@ -37,6 +37,7 @@ const ALLOWED: &[(&str, Scope)] = &[
 /// Twin 设备**不能**调的请求方法（每个都要被 `forbidden`，`data.reason = "twin_device"`）。注册表里新增了请求方法而这里没有，
 /// 测试失败：先决定它进不进 `ALLOWED`，进了要写清它只碰什么、加一条归属检查；不进就加到这里。
 const DENIED: &[&str] = &[
+    methods::NODE_UPDATE,
     methods::NODE_DEVICES,
     methods::NODE_REVOKE_DEVICE,
     methods::NODE_PAIR_BEGIN,
@@ -142,6 +143,7 @@ const PUSHED: &[&str] = &[methods::TODO_CHANGED, methods::TODO_EVENT, methods::S
 
 /// **不**推给 Twin 设备的通知。注册表里新增了通知而这里没有，测试失败：默认不推，要推得先改 `twin_device::PUSHED` 和归属判断。
 const NEVER_PUSHED: &[&str] = &[
+    methods::NODE_UPDATE_CHANGED,
     methods::PAIR_ACK,
     methods::NODE_ENROLL_REQUESTED,
     methods::NODE_ENROLL_RESOLVED,
@@ -714,6 +716,8 @@ async fn node_info_and_agent_list_show_a_twin_device_what_it_needs_and_no_paths(
     assert_eq!((info.node_id.clone(), info.name.clone()), (full.node_id.clone(), full.name.clone()));
     assert!(info.workspace_root.is_none() && info.workspace_roots.is_empty() && info.judge.is_none());
     assert!(info.update_available.is_none() && info.twin_accept_links && info.capabilities.twin);
+    assert!(full.update.is_some() && full.capabilities.update);
+    assert!(info.update.is_none() && !info.capabilities.update);
     let agents: AgentListResult = f.a.call(&f.td, methods::AGENT_LIST, json!({ "refresh": true })).await.unwrap();
     assert!(agents.agents.iter().all(|a| a.path.is_none()));
     // 重新探测只有人能触发：它的 `refresh` 不会让 agent 的命令行工具被再跑一遍

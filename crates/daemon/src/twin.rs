@@ -490,6 +490,11 @@ impl Twin {
         let _guard = self.gate.lock().await;
     }
 
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.gate.try_lock().is_ok()
+    }
+
     /// 测试和后台任务共用一次调度检查，时间只取 Judge 的可替换时钟。
     pub async fn poll(&self, c: &Arc<Ctx>) -> Result<()> {
         let s = c.store.twin_scope(LOCAL).await.map_err(internal)?;
@@ -680,6 +685,7 @@ async fn start(
     dry_run: bool,
     triggers: Vec<TwinTrigger>,
 ) -> Result<tokio::sync::oneshot::Receiver<Result<TwinRun>>> {
+    let _activity = c.installer.activity.try_read().map_err(|_| invalid("state", "updating"))?;
     if *c.shutdown_tx.borrow() {
         return Err(invalid("state", "cancelled"));
     }

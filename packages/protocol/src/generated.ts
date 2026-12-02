@@ -572,6 +572,37 @@ export type Kind = "handshake" | "data" | "notify" | "control";
 export type JudgeApiFormat = "anthropic" | "openai" | "unknown";
 export type JudgeBackendKind = "api" | "agent" | "unknown";
 export type JudgeProblem = "no_key" | "agent_missing" | "agent_unsupported" | "unknown";
+export type UpdateReason =
+  | "remote_disabled"
+  | "no_update"
+  | "busy"
+  | "already_rolled_back"
+  | "unsupported_installation"
+  | "check_failed"
+  | "download_failed"
+  | "provenance_failed"
+  | "invalid_archive"
+  | "version_probe_failed"
+  | "install_failed"
+  | "interrupted"
+  | "startup_failed"
+  | "health_timeout"
+  | "snapshot_failed"
+  | "restore_failed"
+  | "unknown";
+export type UpdateManagedBy =
+  "installer" | "homebrew" | "cargo" | "dev" | "readonly" | "unmanaged" | "root" | "unsupported" | "unknown";
+export type UpdatePhase =
+  | "idle"
+  | "downloading"
+  | "verifying"
+  | "waiting_for_idle"
+  | "installing"
+  | "rolling_back"
+  | "updated"
+  | "rolled_back"
+  | "failed"
+  | "unknown";
 /**
  * 节点配置 `worktree.default` 的取值，也是 `SessionWorkspace` 的两种模式。
  */
@@ -1043,6 +1074,8 @@ export interface ProtocolSchema {
   node_set_enroll_password_params: NodeSetEnrollPasswordParams;
   node_stats: NodeStats;
   node_twin_link_code_result: NodeTwinLinkCodeResult;
+  node_update_changed: NodeUpdateChanged;
+  node_update_status: NodeUpdateStatus;
   node_worktree_settings: NodeWorktreeSettings;
   notify_body: NotifyBody;
   notify_detail: NotifyDetail;
@@ -2096,6 +2129,10 @@ export interface NodeInfo {
    */
   twin_accept_links?: boolean;
   /**
+   * 当前机器的更新开关、安装方式和最近一次安装的状态。
+   */
+  update?: NodeUpdateStatus | null;
+  /**
    * 更新检查（ADR-57）知道有比这个 daemon 更新的正式版本时给出；没有更新的版本、检查关着、还没检查成功过，
    * 以及旧 daemon，都不给。
    */
@@ -2197,6 +2234,10 @@ export interface NodeCapabilities {
    */
   twin_stats?: boolean;
   /**
+   * 支持更新状态和 `node.update`。安装方式和机器级开关见 `node.info.update`。
+   */
+  update?: boolean;
+  /**
    * 有 workspace（文件夹即项目）。SDK 节点可能没有。
    */
   workspace: boolean;
@@ -2219,6 +2260,19 @@ export interface JudgeBackendInfo {
   model?: string | null;
   name: string;
   problem?: JudgeProblem | null;
+}
+export interface NodeUpdateStatus {
+  auto: boolean;
+  last_rollback?: UpdateRollback | null;
+  managed_by: UpdateManagedBy;
+  phase: UpdatePhase;
+  reason?: UpdateReason | null;
+  remote: boolean;
+  version?: string | null;
+}
+export interface UpdateRollback {
+  reason: UpdateReason;
+  version: string;
 }
 /**
  * 有更新的版本（`node.info.update_available`）。daemon 只在 `latest` 是严格的 `X.Y.Z` 且比自己的版本新时给出；
@@ -2407,6 +2461,13 @@ export interface NodeTwinLinkCodeResult {
    * 过期时间（10 分钟后）。
    */
   expires_ms: number;
+}
+/**
+ * 更新状态变化时发送。字段缺省表示对应的 `node.info` 中也没有已知更新。
+ */
+export interface NodeUpdateChanged {
+  update: NodeUpdateStatus;
+  update_available?: NodeUpdateAvailable | null;
 }
 /**
  * `kind = notify` 的 body（msgpack）。`category` 是外层唯一有语义的明文字段。

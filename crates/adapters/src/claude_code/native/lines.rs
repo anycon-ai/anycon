@@ -10,6 +10,7 @@ const MAX_FRAGMENT: usize = 8 * 1024;
 pub(super) enum Row {
     Short(Value),
     Long(Ownership),
+    Ignored,
 }
 
 #[derive(Default)]
@@ -20,13 +21,9 @@ pub(super) struct Ownership {
 }
 
 /// 读取一行。长行的 JSON 字符串和嵌套层级跨缓冲区继续，始终只保留首段及少量字段。
-pub(super) fn read_row(
-    reader: &mut impl BufRead,
-    left: &mut u64,
-    deadline: Instant,
-) -> io::Result<Option<Option<Row>>> {
+pub(super) fn read_row(reader: &mut impl BufRead, left: &mut u64, deadline: Instant) -> io::Result<Option<Row>> {
     let mut head = Vec::new();
-    let mut long = None;
+    let mut long: Option<Scan> = None;
     loop {
         if Instant::now() >= deadline {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "native session scan timed out"));
@@ -45,7 +42,7 @@ pub(super) fn read_row(
         let size = newline.unwrap_or(available);
         let bytes = &buf[..size];
         if let Some(scan) = &mut long {
-            Scan::push(scan, bytes);
+            scan.push(bytes);
         } else if head.len() + size <= MAX_FRAGMENT {
             head.extend_from_slice(bytes);
         } else {
@@ -63,11 +60,11 @@ pub(super) fn read_row(
     }
 }
 
-fn finish(head: &[u8], long: Option<Scan>) -> Option<Row> {
+fn finish(head: &[u8], long: Option<Scan>) -> Row {
     match long {
-        Some(scan) if scan.depth == 0 && scan.root_closed && !scan.ownership.invalid => Some(Row::Long(scan.ownership)),
-        Some(_) => None,
-        None => serde_json::from_slice(head).ok().map(Row::Short),
+        Some(scan) if scan.depth == 0 && scan.root_closed && !scan.ownership.invalid => Row::Long(scan.ownership),
+        Some(_) => Row::Ignored,
+        None => serde_json::from_slice(head).map_or(Row::Ignored, Row::Short),
     }
 }
 

@@ -182,6 +182,7 @@ pub async fn init(app: &App, a: InitArgs) -> Result<u8> {
         println!("Optional: once the daemon is running, `anycon passwd` sets a node password. With it you can unlock this node from a new device when none of your paired devices is at hand.");
         // 更新检查的说明（ADR-57）：每次 init 都打印，免得用户不知道 daemon 会联系 anycon.ai
         println!("Updates: the daemon asks anycon.ai once a day whether a newer release exists (it sends its version, OS and architecture; anycon.ai sees your IP address). To turn this off: `anycon config set update.check false` or ANYCON_UPDATE_CHECK=0.");
+        println!("Automatic installation is off by default. Enable it with `anycon config set update.auto true`, or run `anycon update` manually. Installation downloads assets from GitHub. To disallow paired devices from triggering it: `anycon config set update.remote false`.");
     }
     Ok(0)
 }
@@ -191,6 +192,11 @@ pub async fn daemon(app: &App, a: DaemonArgs) -> Result<u8> {
         Some(h) => anycon_daemon::config::Paths::new(h),
         None => app.paths.clone(),
     };
+    if let Some(code) =
+        anycon_daemon::daemon::resume_pending_update(&paths).await.map_err(|e| CliError::general(e.to_string()))?
+    {
+        return Ok(code);
+    }
     let cfg = Config::load(&paths).map_err(|e| {
         if paths.config_toml().exists() {
             CliError::general(e.to_string())
@@ -199,11 +205,118 @@ pub async fn daemon(app: &App, a: DaemonArgs) -> Result<u8> {
         }
     })?;
     let _guard = anycon_daemon::logging::init(&paths.logs_dir(), &cfg.log.level, cfg.log.retention_days, true);
-    match anycon_daemon::run(paths).await {
-        Ok(()) => Ok(0),
+    match anycon_daemon::daemon::run_with_exit_code(paths).await {
+        Ok(code) => Ok(code),
         Err(e) if e.is_not_initialized() => Err(CliError::not_initialized(e.to_string())),
         Err(e) => Err(CliError::general(e.to_string())),
     }
+}
+
+pub async fn update(app: &App, args: UpdateArgs) -> Result<u8> {
+    use anycon_daemon::local_methods;
+    use anycon_daemon::update::{
+        check_locally, install_offline, installation_help, reason_message, running_as_root, status_offline,
+        RUNNING_VERSION,
+    };
+    if !args.check && running_as_root() {
+        return Err(CliError::general(installation_help(UpdateManagedBy::Root).unwrap()));
+    }
+    let connection = match app.local_conn().await {
+        Ok(conn) => Some(conn),
+        Err(e) if e.exit == EXIT_OFFLINE || e.code == "not_initialized" => None,
+        Err(e) => return Err(e),
+    };
+    let mut status = None;
+    let mut current = RUNNING_VERSION.to_owned();
+    let latest = if let Some(conn) = &connection {
+        let info: NodeInfo = conn.call(methods::NODE_INFO, json!({})).await?;
+        current = info.version;
+        status = info.update;
+        if status.is_some() {
+            conn.call(local_methods::UPDATE_CHECK, json!({})).await?
+        } else if args.check {
+            check_locally().await.map_err(|e| CliError::general(e.to_string()))?
+        } else {
+            return Err(CliError::general(
+                "the running daemon lacks self-update support. Upgrade and restart it manually",
+            ));
+        }
+    } else {
+        check_locally().await.map_err(|e| CliError::general(e.to_string()))?
+    };
+    let status = status.unwrap_or_else(|| status_offline(&app.paths, &Config::load(&app.paths).unwrap_or_default()));
+    let install = status.managed_by;
+    let guidance = installation_help(install);
+    if args.check || latest.is_none() {
+        if app.json() {
+            app.out.json_line(
+                &json!({ "current": current, "latest": latest, "managed_by": install, "guidance": guidance, "update": status }),
+            );
+        } else {
+            if let Some(latest) = latest {
+                println!("anycon {latest} is available (running {current}).");
+            } else {
+                println!("anycon {current} is up to date.");
+            }
+            if let Some(guidance) = guidance {
+                println!("{guidance}.");
+            }
+            if status.phase == UpdatePhase::Unknown {
+                println!("Update status is unknown.");
+            }
+            if let Some(UpdateReason::Unknown) = status.reason {
+                println!("{}.", reason_message(UpdateReason::Unknown));
+            }
+            if let Some(rollback) = status.last_rollback {
+                println!("Last rollback from anycon {}. {}", rollback.version, reason_message(rollback.reason));
+            }
+        }
+        return Ok(0);
+    }
+    let version = latest.expect("latest was checked");
+    let claim = install == UpdateManagedBy::Unmanaged;
+    if let Some(guidance) = guidance.filter(|_| !claim) {
+        return Err(CliError::general(guidance));
+    }
+    if claim {
+        eprintln!("This installation is unmarked. It will be registered for self-update after anycon {version} is installed and the daemon passes its startup checks.");
+    }
+    if !args.yes {
+        if !std::io::stdin().is_terminal() || app.json() {
+            return Err(CliError::usage("use -y to confirm the installation non-interactively"));
+        }
+        if claim {
+            eprint!("Install anycon {version} from GitHub and register after a successful startup? [y/N] ");
+        } else {
+            eprint!("Install anycon {version} from GitHub? [y/N] ");
+        }
+        std::io::stderr().flush().map_err(|e| CliError::general(e.to_string()))?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).map_err(|e| CliError::general(e.to_string()))?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Ok(0);
+        }
+    }
+    if let Some(conn) = connection {
+        let mut params = json!({ "version": version, "now": args.now });
+        if claim {
+            params["claim"] = json!(true);
+        }
+        let status: NodeUpdateStatus = conn.call(local_methods::UPDATE, params).await?;
+        if app.json() {
+            app.out.json_line(&status);
+        } else {
+            println!("Update to anycon {version} started. Check progress with `anycon doctor`.");
+        }
+    } else {
+        install_offline(&app.paths, &version, claim).await.map_err(|e| CliError::general(e.to_string()))?;
+        if app.json() {
+            app.out.json_line(&json!({ "version": version, "phase": "installing" }));
+        } else {
+            println!("Installed anycon {version}. The next daemon startup will verify its health.");
+        }
+    }
+    Ok(0)
 }
 
 pub async fn service(app: &App, cmd: ServiceCmd) -> Result<u8> {

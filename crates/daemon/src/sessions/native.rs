@@ -7,7 +7,8 @@ use super::*;
 
 const PAGE_LIMIT: u32 = 100;
 const PAGE_TIMEOUT: Duration = Duration::from_secs(8);
-const VERIFY_TIMEOUT: Duration = Duration::from_secs(20);
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(15);
+const QUERY_CLEANUP_GRACE: Duration = Duration::from_secs(5);
 const MAX_CURSOR_BYTES: usize = 4096;
 
 impl Sessions {
@@ -160,14 +161,15 @@ impl Sessions {
 
 async fn list_page(adapter: &dyn Adapter, req: &NativeSessionListRequest) -> RpcResult<SessionImportListResult> {
     // 子进程的收尾有自己的短时限；留出这段时间后再取消调用。
-    tokio::time::timeout(req.timeout + Duration::from_secs(5), adapter.list_native_sessions(req.clone()))
+    tokio::time::timeout(req.timeout + QUERY_CLEANUP_GRACE, adapter.list_native_sessions(req.clone()))
         .await
         .map_err(|_| err(ErrorCode::AgentUnavailable, "native session listing timed out"))?
         .map_err(adapter_error)
 }
 
 async fn verify(adapter: &dyn Adapter, req: &NativeSessionListRequest, id: &str) -> RpcResult<()> {
-    let found = tokio::time::timeout(VERIFY_TIMEOUT, adapter.has_native_session(req.clone(), id))
+    let req = NativeSessionListRequest { timeout: VERIFY_TIMEOUT, ..req.clone() };
+    let found = tokio::time::timeout(VERIFY_TIMEOUT + QUERY_CLEANUP_GRACE, adapter.has_native_session(req, id))
         .await
         .map_err(|_| err(ErrorCode::AgentUnavailable, "native session verification timed out"))?
         .map_err(adapter_error)?;

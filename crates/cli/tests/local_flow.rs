@@ -21,17 +21,33 @@ async fn native_list_keeps_successes_and_reports_each_failed_agent() {
     init(&home, &tmp.path().join("workspace"), "box", Some("http://127.0.0.1:1")).await;
     let claude = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/fake-claude");
     let command = format!("'{}'", claude.display());
+    use anycon_daemon::config::{set_values, Config, Paths};
+    let other_agents: Vec<_> = Config::default().acp_names().map(|id| format!("agents.acp.{id}.enabled")).collect();
+    let mut overrides: Vec<_> = other_agents.iter().map(|key| (key.as_str(), "false")).collect();
+    overrides.extend([
+        ("agents.claude-code.command", command.as_str()),
+        ("agents.codex.enabled", "false"),
+        ("agents.antigravity.enabled", "false"),
+    ]);
+    set_values(&Paths::new(&home), &overrides).unwrap();
     let env = [
         ("HOME", tmp.path().to_str().unwrap()),
         ("CODEX_HOME", codex_home.to_str().unwrap()),
         ("CLAUDE_CONFIG_DIR", claude_home.to_str().unwrap()),
         ("ANYCON_MOCK_AGENT", "1"),
-        ("ANYCON_AGENTS__CODEX__ENABLED", "false"),
-        ("ANYCON_AGENTS__CLAUDE-CODE__COMMAND", command.as_str()),
     ];
     let daemon = start_daemon(&home, &env).await;
     let project = anycon(&home, &["projects", "create", "demo"], None, &env).await;
     assert_eq!(project.code, 0, "{}", project.stderr);
+    let agents = anycon(&home, &["agents", "--refresh", "--json"], None, &env).await;
+    assert_eq!(agents.code, 0, "{}", agents.stderr);
+    let agents = agents.json();
+    assert!(
+        agents["agents"].as_array().unwrap().iter().any(|agent| {
+            agent["id"] == "claude-code" && agent["status"] == "ready" && agent["capabilities"]["import"] == true
+        }),
+        "{agents}"
+    );
     for json in [false, true] {
         let mut args = vec!["native", "ls", "--project", "demo"];
         if json {
@@ -49,6 +65,39 @@ async fn native_list_keeps_successes_and_reports_each_failed_agent() {
             assert_eq!(output["errors"][0]["reason"], "native_projects_symlink");
         }
     }
+    daemon.stop().await;
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[tokio::test]
+async fn daemon_does_not_pass_its_update_role_to_the_login_shell() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    init(&home, &d.path().join("ws"), "box", None).await;
+    let shell = d.path().join("record-env");
+    std::fs::write(
+        &shell,
+        r#"#!/bin/sh
+printf '%s' "${ANYCON_UPDATE_ROLE-unset}" > "$ANYCON_HOME/shell-role"
+exec /usr/bin/env -0
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let daemon = start_daemon(
+        &home,
+        &[
+            ("SHELL", shell.to_str().unwrap()),
+            ("ANYCON_AGENTS__ENV_FROM_LOGIN_SHELL", "true"),
+            ("ANYCON_UPDATE_ROLE", "recover"),
+            ("HOME", home.to_str().unwrap()),
+            ("PATH", "/usr/bin:/bin"),
+        ],
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(home.join("shell-role")).unwrap(), "unset");
     daemon.stop().await;
 }
 

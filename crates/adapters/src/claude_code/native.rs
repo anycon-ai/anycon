@@ -2,7 +2,7 @@
 
 use std::collections::BinaryHeap;
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -141,13 +141,13 @@ fn session_filename(name: &str) -> bool {
 }
 
 fn metadata(file: File, id: &str, cwd: &Path, deadline: Instant) -> io::Result<Option<NativeSession>> {
-    let mut file = BufReader::new(file);
+    let mut file = BufReader::new(file.take(MAX_SCAN_BYTES));
     let mut left = MAX_SCAN_BYTES;
     let mut title = None;
     let mut preview = None;
     while let Some(row) = lines::read_row(&mut file, &mut left, deadline)? {
         let recorded_cwd = match row {
-            Some(lines::Row::Short(row)) => {
+            lines::Row::Short(row) => {
                 if row["isSidechain"].as_bool() == Some(true) || row["sessionId"].as_str().is_some_and(|sid| sid != id)
                 {
                     continue;
@@ -171,7 +171,7 @@ fn metadata(file: File, id: &str, cwd: &Path, deadline: Instant) -> io::Result<O
                 }
                 row["cwd"].as_str().map(str::to_owned)
             }
-            Some(lines::Row::Long(fields)) if fields.session_id.as_deref().is_none_or(|sid| sid == id) => fields.cwd,
+            lines::Row::Long(fields) if fields.session_id.as_deref().is_none_or(|sid| sid == id) => fields.cwd,
             _ => None,
         };
         if let Some(recorded_cwd) = recorded_cwd {
@@ -361,6 +361,7 @@ mod tests {
     const EMPTY: &str = "00000000-0000-4000-8000-000000000004";
     const SIDECHAIN: &str = "00000000-0000-4000-8000-000000000005";
     const LINK: &str = "00000000-0000-4000-8000-000000000006";
+    const IMAGE: &str = "00000000-0000-4000-8000-000000000007";
 
     async fn request(cwd: PathBuf, home: &Path, config: &Path) -> NativeSessionListRequest {
         let adapter = super::super::ClaudeCodeAdapter::new();
@@ -424,12 +425,17 @@ mod tests {
             format!(r#"{{"type":"user","message":{{"content":"{text}"}},"cwd":{real},"sessionId":"{MAIN}"}}"#,),
         )
         .unwrap();
+        fs::write(
+            path(IMAGE),
+            format!(r#"{{"type":"user","message":{{"content":[{{"type":"image","source":{{"data":"{image}"}}}}]}},"cwd":{real},"sessionId":"{IMAGE}"}}"#),
+        )
+        .unwrap();
         // 只有后续附件行的顶层 cwd 属于项目。正文里的 JSON 和嵌套键不能确认归属。
         fs::write(
             path(LARGE),
             format!(
                 r#"{{"message":{{"cwd":"/elsewhere","content":[{{"data":"{image}"}}]}},"type":"user"}}
-{{"sessionId":"{LARGE}","cwd":{real},"isSidechain":false,"type":"attachment"}}"#,
+{{"sessionId":"{LARGE}","type":"attachment","attachment":{{"data":"{text}"}},"cwd":{real},"isSidechain":false}}"#,
             ),
         )
         .unwrap();
@@ -454,9 +460,9 @@ mod tests {
         let mut req = request(cwd, tmp.path(), &config).await;
         req.limit = 10;
         let page = list(req.clone()).await.unwrap();
-        assert_eq!(page.sessions.len(), 3);
+        assert_eq!(page.sessions.len(), 4);
         for s in page.sessions {
-            assert!([MAIN, LARGE, LINK].contains(&s.agent_session_id.as_str()));
+            assert!([MAIN, LARGE, LINK, IMAGE].contains(&s.agent_session_id.as_str()));
             assert!(s.preview.is_none());
         }
         let adapter = super::super::ClaudeCodeAdapter::new();

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Daemon: opt-in automatic updates for script-installed macOS and Linux binaries. Use `anycon update` locally or Update now in a paired node’s settings. When an existing writable standalone installation has no installer marker, confirm the local `anycon update` prompt to register it for self-updates after a successful trial startup. Updates verify GitHub build provenance offline and wait for idle before restarting. A failed trial startup rolls back the binary and any database migration. The node, SDK and `anycon doctor` report progress and rollback reasons.
+
 - Import terminal sessions from the Web project page, `anycon native`, or the TypeScript SDK. Take over a Claude Code, Codex, or supported ACP session in its project directory. Agents that support forking can also create a separate copy on the first message. Earlier messages remain in the agent's native history.
 
 - Fork a Claude Code or Codex session from the Web session menu, `anycon fork`, or the TypeScript SDK. A fork inherits the source settings and can start in a new worktree at the source branch’s current commit while retaining the source worktree’s comparison base. Its own history and usage start fresh. The Web UI can show the source conversation up to the fork point.

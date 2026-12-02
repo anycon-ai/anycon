@@ -39,6 +39,8 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error("could not make a database snapshot before migration")]
+    UpdateSnapshot,
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -338,9 +340,32 @@ async fn applied_version(pool: &SqlitePool) -> Option<i64> {
         .flatten()
 }
 
+async fn snapshot_before_migration(pool: &SqlitePool, snapshot: &Path) -> Result<()> {
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let parent = snapshot.parent().ok_or(StoreError::UpdateSnapshot)?;
+        let temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| StoreError::UpdateSnapshot)?;
+        let path = temp.path().to_str().ok_or(StoreError::UpdateSnapshot)?;
+        sqlx::query("VACUUM INTO ?").bind(path).execute(pool).await.map_err(|_| StoreError::UpdateSnapshot)?;
+        crate::update::trial::save_snapshot(temp, snapshot).map_err(|_| StoreError::UpdateSnapshot)
+    }
+    #[cfg(not(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    {
+        let _ = (pool, snapshot);
+        Err(StoreError::UpdateSnapshot)
+    }
+}
+
 impl Store {
     /// 打开（必要时创建）数据库并跑迁移。
     pub async fn open(path: &Path) -> Result<Store> {
+        Self::open_for_update(path, None).await
+    }
+
+    pub(crate) async fn open_for_update(path: &Path, snapshot: Option<&Path>) -> Result<Store> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -354,6 +379,9 @@ impl Store {
         let pool = SqlitePoolOptions::new().max_connections(8).connect_with(opts).await?;
         let migrator = sqlx::migrate!("./migrations");
         let before = applied_version(&pool).await;
+        if let Some(snapshot) = snapshot.filter(|_| migrator.iter().any(|m| m.version > before.unwrap_or(0))) {
+            snapshot_before_migration(&pool, snapshot).await?;
+        }
         match migrator.run(&pool).await {
             Ok(()) => {}
             Err(sqlx::migrate::MigrateError::VersionMissing(version)) => {
@@ -376,6 +404,13 @@ impl Store {
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(crate) async fn update_jobs_idle(&self) -> Result<bool> {
+        Ok(!sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM jobs WHERE status = 'running')")
+            .fetch_one(&self.pool)
+            .await?)
     }
 
     /// 清单写入的锁（见 `todos.rs`）。

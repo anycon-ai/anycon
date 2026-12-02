@@ -122,3 +122,44 @@ async fn fixtures_have_the_check_off() {
     assert_eq!(td.ctx.updates.off_reason(), Some(anycon_daemon::update::Off::Embedder));
     td.shutdown().await;
 }
+
+#[tokio::test]
+async fn local_check_bypasses_the_switch_without_enabling_remote_install() {
+    use anycon_daemon::local_methods;
+    use std::sync::atomic::Ordering;
+
+    let (url, hits) = fake_site(r#"{"latest":"99.2.0"}"#).await;
+    let td = TestDaemon::start_with_update_check(UpdateCheckOptions {
+        first_delay: Some(Duration::from_secs(600)),
+        ..opts(url)
+    })
+    .await;
+    anycon_daemon::config::set_value(&td.paths, "update.check", "false").unwrap();
+    anycon_daemon::config::set_value(&td.paths, "update.remote", "false").unwrap();
+    td.ctx.config.reload().unwrap();
+    let mut remote = td.client_as(anycon_daemon::clients::Caller {
+        device_id: "paired-web".into(),
+        device_name: "Web".into(),
+        kind: DeviceKind::Web,
+        local: false,
+    });
+    let err = remote.call::<NodeUpdateStatus>(&td, methods::NODE_UPDATE, json!({})).await.unwrap_err();
+    assert_eq!(err.data.unwrap().reason.as_deref(), Some("remote_disabled"));
+    let err = remote.call::<Option<String>>(&td, local_methods::UPDATE_CHECK, json!({})).await.unwrap_err();
+    assert_eq!(err.stable_code(), Some(ErrorCode::Forbidden));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    let mut local = td.client_as(anycon_daemon::clients::Caller::local_cli());
+    let latest: Option<String> = local.call(&td, local_methods::UPDATE_CHECK, json!({})).await.unwrap();
+    assert_eq!(latest.as_deref(), Some("99.2.0"));
+    let info: NodeInfo = remote.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
+    assert!(info.update_available.is_none());
+    assert_eq!(info.update.unwrap().phase, UpdatePhase::Idle);
+    anycon_daemon::config::set_value(&td.paths, "update.remote", "true").unwrap();
+    td.ctx.config.reload().unwrap();
+    let err = remote.call::<NodeUpdateStatus>(&td, methods::NODE_UPDATE, json!({})).await.unwrap_err();
+    assert_eq!(err.stable_code(), Some(ErrorCode::Unsupported));
+    assert_eq!(err.data.unwrap().reason.as_deref(), Some("unsupported_installation"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    td.shutdown().await;
+}

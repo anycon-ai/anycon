@@ -270,6 +270,7 @@ fn internal(e: StoreError) -> RpcError {
 
 /// 看一遍所有模板，到点的复制出新的一项。返回这一遍复制了几项。时间取判断后端那只可替换的时钟。
 pub async fn tick(c: &Ctx) -> Result<usize, RpcError> {
+    let Ok(_activity) = c.installer.activity.try_read() else { return Ok(0) };
     let _w = c.store.todo_lock().lock().await;
     let now = c.judge.clock().now();
     let mut created = 0;

@@ -141,6 +141,8 @@ export const METHODS = {
   SESSION_DIFF: 'session.diff',
   /** params = SessionSyncBaseParams → SessionSyncBaseResult */
   SESSION_SYNC_BASE: 'session.sync_base',
+  /** params = SessionReadFileParams → FsReadResult；会话里「读文件」调用读的图片 / 文本，只读 */
+  SESSION_READ_FILE: 'session.read_file',
 
   // todo（清单）
   /** params = TodoListParams → TodoListResult */

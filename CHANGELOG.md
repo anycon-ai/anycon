@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- Web UI: an image button on "Read" rows when the agent read a PNG, JPEG, GIF or WebP file. Clicking it shows the image the agent saw below the row, and clicking again hides it. This also works for files outside the workspace, such as screenshots in `/tmp`. The image is fetched over the end-to-end channel only when you click, with the new `session.read_file` method. The client sends only the tool call's id. The daemon takes the path from its own event log and only serves files from file-read calls that finished successfully in that session; a read that was denied at approval does not count. The method returns images and text only, and each read is audited. Session events still carry no image bytes. `node.info` reports `capabilities.session_read_file`, and the button is hidden for older daemons.
+
 ## [0.4.6] - 2026-12-01
 
 ### Added

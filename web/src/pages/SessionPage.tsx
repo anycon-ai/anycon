@@ -44,6 +44,7 @@ import { sendQuickMessage } from '@/features/worktree/quick'
 import { useGitRefresh } from '@/features/worktree/useGitRefresh'
 import { MessageList } from '@/features/session/ui/MessageList'
 import { SessionFilesProvider, useSessionFiles } from '@/features/session/ui/LocalFiles'
+import { ToolFilesContext, type ToolFiles } from '@/features/session/ui/toolFilesContext'
 import { describeError, describeMarkError } from '@/lib/errors'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
 import { useMediaQuery } from '@/lib/useMediaQuery'
@@ -259,6 +260,10 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
     primaryRoot: entry?.info?.workspace_roots?.find((r) => r.primary)?.path ?? entry?.workspaceRoot ?? entry?.info?.workspace_root ?? undefined,
   })
 
+  // 「读文件」调用那一行的图片按钮（web.md § 4.6「读文件的图片」）：只在节点支持 `session.read_file` 时给
+  const canReadToolFiles = entry?.info?.capabilities.session_read_file === true
+  const toolFiles = useMemo<ToolFiles | undefined>(() => (nodeId && canReadToolFiles ? { nodeId, sessionId } : undefined), [nodeId, sessionId, canReadToolFiles])
+
   if (!nodeId || !entry) return null
 
   // 会话不存在（被别的设备删了 / 链接错）
@@ -430,6 +435,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
 
   return (
     <SessionFilesProvider value={localFiles}>
+      <ToolFilesContext.Provider value={toolFiles}>
       <SelectionCapture />
       <PageHeader
         root
@@ -687,6 +693,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           await renameSession(nodeId, sessionId, name)
         }}
       />
+      </ToolFilesContext.Provider>
     </SessionFilesProvider>
   )
 }

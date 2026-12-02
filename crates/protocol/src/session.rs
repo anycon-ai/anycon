@@ -277,6 +277,29 @@ pub struct SessionDiffParams {
     pub path: Option<String>,
 }
 
+/// `session.read_file`：读会话里一次「读文件」调用（`tool_call.category = file_read`）读的那个文件，给 Web 在调用那一行下面显示。
+/// 客户端只给调用的 id，路径由 daemon 从自己存的事件里取；只认已经成功结束的调用，只回图片和文本
+/// （docs/spec/daemon.md § 16）。结果是 [`crate::FsReadResult`]，两种 `encoding` 的语义和 `fs.read` 一样。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionReadFileParams {
+    pub session_id: SessionId,
+    /// `tool_call.id`。
+    pub tool_call_id: String,
+    /// 同 `FsReadParams.max_bytes`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+    /// 缺省 `text`。`base64` 只给图片（PNG / JPEG / GIF / WebP，按文件头判断），别的文件是 `invalid`（`data.reason = "unsupported_type"`）。
+    #[serde(default)]
+    pub encoding: crate::FsReadEncoding,
+    /// 同 `FsReadParams.offset`：只有 `encoding = base64` 能用。
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub offset: u64,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffFileStatus {
@@ -1114,6 +1137,26 @@ fn is_false(b: &bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_file_params_default_to_text_from_the_start() {
+        let p: SessionReadFileParams = serde_json::from_str(r#"{"session_id":"s","tool_call_id":"t"}"#).unwrap();
+        assert_eq!((p.encoding, p.max_bytes, p.offset), (crate::FsReadEncoding::Text, None, 0));
+        let p: SessionReadFileParams = serde_json::from_str(
+            r#"{"session_id":"s","tool_call_id":"t","encoding":"base64","max_bytes":10,"offset":524288}"#,
+        )
+        .unwrap();
+        assert_eq!((p.encoding, p.max_bytes, p.offset), (crate::FsReadEncoding::Base64, Some(10), 524_288));
+        let wire = serde_json::to_value(&SessionReadFileParams {
+            session_id: "s".into(),
+            tool_call_id: "t".into(),
+            max_bytes: None,
+            encoding: crate::FsReadEncoding::Text,
+            offset: 0,
+        })
+        .unwrap();
+        assert_eq!(wire, serde_json::json!({"session_id":"s","tool_call_id":"t","encoding":"text"}));
+    }
 
     #[test]
     fn follow_up_fired_is_omitted_when_false_and_defaults_to_false() {

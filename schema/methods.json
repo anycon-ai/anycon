@@ -415,6 +415,12 @@
   },
   {
     "direction": "request",
+    "name": "session.read_file",
+    "params": "SessionReadFileParams",
+    "result": "FsReadResult"
+  },
+  {
+    "direction": "request",
     "name": "todo.list",
     "params": "TodoListParams",
     "result": "TodoListResult"

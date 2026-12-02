@@ -1135,6 +1135,7 @@ export interface ProtocolSchema {
   session_list_result: SessionListResult;
   session_mark_read_params: SessionMarkReadParams;
   session_promote_params: SessionPromoteParams;
+  session_read_file_params: SessionReadFileParams;
   session_rename_params: SessionRenameParams;
   session_search_params: SessionSearchParams;
   session_search_result: SessionSearchResult;
@@ -2144,6 +2145,10 @@ export interface NodeCapabilities {
    */
   rules?: boolean;
   search: boolean;
+  /**
+   * 支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。
+   */
+  session_read_file?: boolean;
   /**
    * 支持清单（`todo.*`，docs/spec/daemon.md § 21）。旧 daemon 没有这个字段，读作 false。
    */
@@ -3492,6 +3497,30 @@ export interface SessionPromoteParams {
    */
   name: string;
   session_id: string;
+}
+/**
+ * `session.read_file`：读会话里一次「读文件」调用（`tool_call.category = file_read`）读的那个文件，给 Web 在调用那一行下面显示。
+ * 客户端只给调用的 id，路径由 daemon 从自己存的事件里取；只认已经成功结束的调用，只回图片和文本
+ * （docs/spec/daemon.md § 16）。结果是 [`crate::FsReadResult`]，两种 `encoding` 的语义和 `fs.read` 一样。
+ */
+export interface SessionReadFileParams {
+  /**
+   * 缺省 `text`。`base64` 只给图片（PNG / JPEG / GIF / WebP，按文件头判断），别的文件是 `invalid`（`data.reason = "unsupported_type"`）。
+   */
+  encoding?: FsReadEncoding & string;
+  /**
+   * 同 `FsReadParams.max_bytes`。
+   */
+  max_bytes?: number | null;
+  /**
+   * 同 `FsReadParams.offset`：只有 `encoding = base64` 能用。
+   */
+  offset?: number;
+  session_id: string;
+  /**
+   * `tool_call.id`。
+   */
+  tool_call_id: string;
 }
 export interface SessionRenameParams {
   session_id: string;

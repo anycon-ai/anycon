@@ -3824,6 +3824,11 @@
         "search": {
           "type": "boolean"
         },
+        "session_read_file": {
+          "default": false,
+          "description": "支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
         "todo": {
           "default": false,
           "description": "支持清单（`todo.*`，docs/spec/daemon.md § 21）。旧 daemon 没有这个字段，读作 false。",
@@ -7775,6 +7780,47 @@
       "required": [
         "session_id",
         "name"
+      ],
+      "type": "object"
+    },
+    "SessionReadFileParams": {
+      "description": "`session.read_file`：读会话里一次「读文件」调用（`tool_call.category = file_read`）读的那个文件，给 Web 在调用那一行下面显示。\n客户端只给调用的 id，路径由 daemon 从自己存的事件里取；只认已经成功结束的调用，只回图片和文本\n（docs/spec/daemon.md § 16）。结果是 [`crate::FsReadResult`]，两种 `encoding` 的语义和 `fs.read` 一样。",
+      "properties": {
+        "encoding": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FsReadEncoding"
+            }
+          ],
+          "default": "text",
+          "description": "缺省 `text`。`base64` 只给图片（PNG / JPEG / GIF / WebP，按文件头判断），别的文件是 `invalid`（`data.reason = \"unsupported_type\"`）。"
+        },
+        "max_bytes": {
+          "description": "同 `FsReadParams.max_bytes`。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "同 `FsReadParams.offset`：只有 `encoding = base64` 能用。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "tool_call_id": {
+          "description": "`tool_call.id`。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "tool_call_id"
       ],
       "type": "object"
     },
@@ -12877,6 +12923,9 @@
     "session_promote_params": {
       "$ref": "#/definitions/SessionPromoteParams"
     },
+    "session_read_file_params": {
+      "$ref": "#/definitions/SessionReadFileParams"
+    },
     "session_rename_params": {
       "$ref": "#/definitions/SessionRenameParams"
     },
@@ -13283,6 +13332,7 @@
     "pull_request_info",
     "diff_against",
     "session_diff_params",
+    "session_read_file_params",
     "diff_file_status",
     "diff_file",
     "session_diff_result",
@@ -13824,6 +13874,12 @@
       "name": "session.sync_base",
       "params": "SessionSyncBaseParams",
       "result": "SessionSyncBaseResult"
+    },
+    {
+      "direction": "request",
+      "name": "session.read_file",
+      "params": "SessionReadFileParams",
+      "result": "FsReadResult"
     },
     {
       "direction": "request",

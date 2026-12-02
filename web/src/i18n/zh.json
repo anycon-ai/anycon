@@ -1256,7 +1256,17 @@
     "truncated": "输出已截断（丢弃 {{bytes}} 字节）",
     "truncatedHint": "输出太大时，节点只保留开头和结尾，丢掉中间部分。",
     "liveTruncated": "实时输出已截断",
-    "liveTruncatedHint": "实时输出超过上限后不再继续推送；最终结果仍然包含开头和结尾。"
+    "liveTruncatedHint": "实时输出超过上限后不再继续推送；最终结果仍然包含开头和结尾。",
+    "image": {
+      "show": "显示 agent 读的这张图片",
+      "hide": "收起图片",
+      "errors": {
+        "not_found": "节点上已经没有这个文件了。",
+        "unsupported_type": "这个文件不是 PNG、JPEG、GIF 或 WebP 图片，不能在这里显示。",
+        "not_read": "agent 没有成功读到这个文件，所以不能显示。",
+        "not_file_read": "这次调用没有读文件。"
+      }
+    }
   },
   "plan": {
     "title": "计划",

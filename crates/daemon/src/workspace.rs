@@ -1768,58 +1768,71 @@ impl Workspace {
         if !md.is_file() {
             return Err(err(ErrorCode::Invalid, format!("{rel} is not a regular file")));
         }
-        let max = if base64 {
-            max_bytes.unwrap_or(FS_READ_CHUNK).min(FS_READ_CHUNK)
-        } else {
-            max_bytes.unwrap_or(FS_READ_DEFAULT).min(FS_READ_MAX)
-        };
+        let max = read_limit(encoding, max_bytes);
         // 从边界目录开始逐段 `openat`（每段 `O_NOFOLLOW`）：检查之后、打开之前目录被换成符号链接读不到边界外；
         // 不再拿「打开之前按路径 stat 的身份」去比（那个身份可能是换目录之后才取的）
         let rel_owned = rel.to_string();
-        let (mut buf, total) = tokio::task::spawn_blocking(move || -> RpcResult<(Vec<u8>, u64)> {
+        let (buf, total) = tokio::task::spawn_blocking(move || -> RpcResult<(Vec<u8>, u64)> {
             let mut f = crate::fsopen::open_file_in(&path, &boundary).map_err(|e| Self::open_error(&rel_owned, e))?;
-            let total = f.metadata().map_err(|e| err(ErrorCode::Internal, e.to_string()))?.len();
-            let mut buf = Vec::new();
-            // 文件末尾或之后：空块。不去 seek（`u64::MAX` 这样的偏移转成 `off_t` 会溢出，seek 报 `EINVAL`）
-            if offset < total {
-                if offset > 0 {
-                    std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(offset))
-                        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
-                }
-                std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, max), &mut buf)
-                    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
-            }
-            Ok((buf, total))
+            read_range(&mut f, offset, max)
         })
         .await
         .map_err(|e| err(ErrorCode::Internal, format!("fs.read: {e}")))??;
-        let truncated = total > offset.saturating_add(buf.len() as u64);
-        let text_len = text_prefix_len(&buf, truncated);
-        if base64 {
-            return Ok(FsReadResult {
-                text: String::new(),
-                binary: text_len.is_none(),
-                truncated,
-                bytes: total,
-                data_base64: Some(B64.encode(&buf)),
-                offset: Some(offset),
-            });
-        }
-        let Some(n) = text_len else {
-            return Ok(FsReadResult {
-                text: String::new(),
-                binary: true,
-                truncated,
-                bytes: total,
-                data_base64: None,
-                offset: None,
-            });
-        };
-        buf.truncate(n);
-        // `text_prefix_len` 已经保证 `buf[..n]` 是合法的 UTF-8
-        let text = String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        Ok(FsReadResult { text, binary: false, truncated, bytes: total, data_base64: None, offset: None })
+        Ok(read_result(buf, total, offset, encoding))
     }
+}
+
+/// 一次读多少原始字节：`base64` 缺省和上限都是一块（[`FS_READ_CHUNK`]）；文本缺省 [`FS_READ_DEFAULT`]、上限 [`FS_READ_MAX`]。
+pub(crate) fn read_limit(encoding: FsReadEncoding, max_bytes: Option<u64>) -> u64 {
+    match encoding {
+        FsReadEncoding::Base64 => max_bytes.unwrap_or(FS_READ_CHUNK).min(FS_READ_CHUNK),
+        FsReadEncoding::Text => max_bytes.unwrap_or(FS_READ_DEFAULT).min(FS_READ_MAX),
+    }
+}
+
+/// 从已经打开的文件的 `offset` 起读至多 `max` 个字节，连同文件总长一起返回。不管文件现在读到哪里，都从 `offset` 读起。阻塞调用。
+pub(crate) fn read_range(f: &mut std::fs::File, offset: u64, max: u64) -> RpcResult<(Vec<u8>, u64)> {
+    let total = f.metadata().map_err(|e| err(ErrorCode::Internal, e.to_string()))?.len();
+    let mut buf = Vec::new();
+    // 文件末尾或之后：空块。不去 seek（`u64::MAX` 这样的偏移转成 `off_t` 会溢出，seek 报 `EINVAL`）
+    if offset < total {
+        std::io::Seek::seek(f, std::io::SeekFrom::Start(offset))
+            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+        std::io::Read::read_to_end(&mut std::io::Read::take(&mut *f, max), &mut buf)
+            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+    }
+    Ok((buf, total))
+}
+
+/// 读到的字节 → `FsReadResult`（`fs.read` 和 `session.read_file` 共用，两种 `encoding` 的语义见 [`Workspace::fs_read_as`]）。
+pub(crate) fn read_result(mut buf: Vec<u8>, total: u64, offset: u64, encoding: FsReadEncoding) -> FsReadResult {
+    let base64 = encoding == FsReadEncoding::Base64;
+    let truncated = total > offset.saturating_add(buf.len() as u64);
+    let text_len = text_prefix_len(&buf, truncated);
+    if base64 {
+        return FsReadResult {
+            text: String::new(),
+            binary: text_len.is_none(),
+            truncated,
+            bytes: total,
+            data_base64: Some(B64.encode(&buf)),
+            offset: Some(offset),
+        };
+    }
+    let Some(n) = text_len else {
+        return FsReadResult {
+            text: String::new(),
+            binary: true,
+            truncated,
+            bytes: total,
+            data_base64: None,
+            offset: None,
+        };
+    };
+    buf.truncate(n);
+    // `text_prefix_len` 已经保证 `buf[..n]` 是合法的 UTF-8
+    let text = String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    FsReadResult { text, binary: false, truncated, bytes: total, data_base64: None, offset: None }
 }
 
 /// 读到的字节里可以当文本的前缀长度；`None` = 二进制。前 8 KiB 里有 NUL 就是二进制；不是合法 UTF-8 也是二进制，

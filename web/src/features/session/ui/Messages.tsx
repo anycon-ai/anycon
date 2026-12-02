@@ -1,9 +1,10 @@
 import { lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
-import { AlertTriangle, Bot, Check, ChevronRight, CircleDashed, Clock, Copy, ListChecks, Loader2, Pencil, RefreshCw, RotateCw, Trash2 } from 'lucide-react'
+import { AlertTriangle, Bot, Check, ChevronRight, CircleDashed, Clock, Copy, Image as ImageIcon, ListChecks, Loader2, Pencil, RefreshCw, RotateCw, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ToolResultDetail } from '@/protocol'
 import { Markdown } from '@/components/Markdown'
 import { copyText } from '@/lib/clipboard'
+import { isRecord } from '@/lib/guards'
 import { compactNumber, formatCost } from '@/lib/format'
 import type { TFunction } from 'i18next'
 import type { PendingMessage } from '@/stores/drafts'
@@ -21,6 +22,8 @@ import type { AssistantBlock, ErrorBlock, GitSystemBlock, PlanBlock, SystemBlock
 import { countCalls, subagentState, type ToolTree } from '../subagents'
 import { diffStats, splitLines, syntheticDiff, toolCommand, toolDescription, toolFileChanges, toolLabel, toolOutputText, toolPath, toolQuery, toolUrl } from '../text'
 import { useSessionLocalFiles } from './localFilesContext'
+import { ToolImage } from './ToolImage'
+import { useToolFiles } from './toolFilesContext'
 import { TaskList, TaskLiveContext } from './Tasks'
 
 const DiffView = lazy(() => import('./DiffView').then((m) => ({ default: m.DiffView })))
@@ -180,7 +183,11 @@ export function ThinkingView({ block }: { block: ThinkingBlock }) {
 
 const COLLAPSE_LINES = 20
 
-function ToolFrame({ block, summary, summaryTitle, children, defaultOpen, meta }: { block: ToolBlock; summary: ReactNode; summaryTitle?: string; children?: ReactNode; defaultOpen?: boolean; meta?: ReactNode }) {
+/**
+ * 一次工具调用：收起时一行，点开看输出。`actions` 是标题行右边的按钮（标题行本身是一个按钮，不能把按钮套在里面）；
+ * `below` 画在输出下面，和展开 / 收起无关。
+ */
+function ToolFrame({ block, summary, summaryTitle, children, defaultOpen, meta, actions, below }: { block: ToolBlock; summary: ReactNode; summaryTitle?: string; children?: ReactNode; defaultOpen?: boolean; meta?: ReactNode; actions?: ReactNode; below?: ReactNode }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(!!defaultOpen)
   // 转到后台的调用（后台命令、Workflow）：结果只是「已在后台启动」，真正的结果在补来的那条（或挂着的任务）里
@@ -188,22 +195,33 @@ function ToolFrame({ block, summary, summaryTitle, children, defaultOpen, meta }
   const failed = state === 'error'
   const running = state === 'running'
   const background = state === 'background'
+  const header = (
+    <button type="button" className={cn('flex min-w-0 max-w-full items-center gap-1.5 py-0.5 text-left', failed ? 'text-danger' : 'text-fg-subtle hover:text-fg-muted disabled:hover:text-fg-subtle')} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!children}>
+      <span className="min-w-0 truncate font-mono text-[0.8125rem]" title={summaryTitle}>
+        {summary}
+      </span>
+      {/* 失败不只靠红色：后面跟一个词 */}
+      {failed ? <span className="shrink-0 text-xs" data-testid="tool-failed">{t('tool.failed')}</span> : null}
+      {background ? <span className="shrink-0 text-xs">{t('tool.background')}</span> : null}
+      {running || background ? <Loader2 className="size-3.5 shrink-0 animate-spin" aria-label={t('status.session.running')} /> : null}
+      {meta}
+      <TruncationBadges detail={block.result?.detail} />
+      {children ? <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden /> : null}
+    </button>
+  )
   return (
     // 收起时是一行灰字（失败的是红字），不画卡片；展开的输出 / diff 放在下面的框里
     <div className="text-sm" data-testid="tool-block" data-category={block.category} data-state={state}>
-      <button type="button" className={cn('flex max-w-full items-center gap-1.5 py-0.5 text-left', failed ? 'text-danger' : 'text-fg-subtle hover:text-fg-muted disabled:hover:text-fg-subtle')} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!children}>
-        <span className="min-w-0 truncate font-mono text-[0.8125rem]" title={summaryTitle}>
-          {summary}
-        </span>
-        {/* 失败不只靠红色：后面跟一个词 */}
-        {failed ? <span className="shrink-0 text-xs" data-testid="tool-failed">{t('tool.failed')}</span> : null}
-        {background ? <span className="shrink-0 text-xs">{t('tool.background')}</span> : null}
-        {running || background ? <Loader2 className="size-3.5 shrink-0 animate-spin" aria-label={t('status.session.running')} /> : null}
-        {meta}
-        <TruncationBadges detail={block.result?.detail} />
-        {children ? <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden /> : null}
-      </button>
+      {actions ? (
+        <div className="flex max-w-full items-center gap-1">
+          {header}
+          {actions}
+        </div>
+      ) : (
+        header
+      )}
       {open && children ? <div className={cn('mt-1 overflow-hidden rounded-lg border', failed ? 'border-danger/60' : 'border-border')}>{children}</div> : null}
+      {below}
     </div>
   )
 }
@@ -269,6 +287,51 @@ function Terminal({ text, error, running }: { text: string; error?: boolean; run
   )
 }
 
+/** daemon 能经 `session.read_file` 读出来的图片（PNG / JPEG / GIF / WebP）：按扩展名，或者结果里带着图片（扩展名对不上的截图）。 */
+const READABLE_IMAGE = /\.(png|jpe?g|gif|webp)$/i
+
+function readsImage(block: ToolBlock, path: string): boolean {
+  if (READABLE_IMAGE.test(path)) return true
+  const out = block.result?.output
+  return Array.isArray(out) && out.some((p: unknown) => isRecord(p) && p.type === 'image')
+}
+
+/**
+ * 「读文件」：读的是图片、并且读成功了时，标题行右边多一个图片按钮，点了在这一行下面展开 agent 读的那张图
+ * （`session.read_file`，web.md § 4.6「读文件的图片」）；再点收起。节点不支持（没有 [`useToolFiles`]）时没有按钮。
+ */
+function FileReadView({ block, output, failed }: { block: ToolBlock; output: string; failed: boolean | undefined }) {
+  const { t } = useTranslation()
+  const files = useToolFiles()
+  const [shown, setShown] = useState(false)
+  const path = toolPath(block)
+  const canShow = !!files && !!path && !!block.result && !block.result.isError && readsImage(block, path)
+  return (
+    <ToolFrame
+      block={block}
+      summary={t('tool.read', { path: path ?? block.title })}
+      actions={
+        canShow ? (
+          <button
+            type="button"
+            className={cn('inline-flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-bg-hover hover:text-fg', shown ? 'text-accent-text' : 'text-fg-subtle')}
+            aria-pressed={shown}
+            aria-label={shown ? t('tool.image.hide') : t('tool.image.show')}
+            title={shown ? t('tool.image.hide') : t('tool.image.show')}
+            onClick={() => setShown((v) => !v)}
+            data-testid="tool-image-toggle"
+          >
+            <ImageIcon className="size-3.5" aria-hidden />
+          </button>
+        ) : undefined
+      }
+      below={canShow && shown && files && path ? <ToolImage nodeId={files.nodeId} sessionId={files.sessionId} toolCallId={block.toolId} path={path} /> : undefined}
+    >
+      {output ? <Terminal text={output} error={failed} /> : undefined}
+    </ToolFrame>
+  )
+}
+
 export function ToolView({ block }: { block: ToolBlock }) {
   const { t } = useTranslation()
   const output = toolOutputText(block)
@@ -319,11 +382,7 @@ export function ToolView({ block }: { block: ToolBlock }) {
       )
     }
     case 'file_read':
-      return (
-        <ToolFrame block={block} summary={t('tool.read', { path: toolPath(block) ?? block.title })}>
-          {output ? <Terminal text={output} error={failed} /> : undefined}
-        </ToolFrame>
-      )
+      return <FileReadView block={block} output={output} failed={failed} />
     case 'search': {
       const n = block.result?.detail?.match_count
       return (

@@ -14,7 +14,7 @@ use std::time::Duration;
 use anycon_daemon::judge::{JudgeReply, Usage};
 use anycon_daemon::testutil::{FakeHubLink, FakeJudgeBackend, TestClient, TestDaemon};
 use anycon_protocol::methods::{self, Direction, REGISTRY};
-use anycon_protocol::{DeviceKind, EnrollFrame, EnrollHint, EnrollMethod, Event, SessionEvent};
+use anycon_protocol::{DeviceKind, EnrollFrame, EnrollHint, EnrollMethod, Event, SessionEvent, ToolCategory};
 use jsonschema::Validator;
 use serde_json::{json, Value};
 
@@ -227,6 +227,33 @@ async fn walk_session(w: &mut Walk<'_>) {
     w.call(methods::SESSION_WATCH, json!({ "session_id": sid })).await;
     w.call(methods::SESSION_SEND, json!({ "session_id": sid, "message_id": "m2", "content": "say hello again" })).await;
     wait_idle(w, &sid).await;
+    // ---- session.read_file：库里记一次成功的「读文件」调用（会话空闲，seq 不会撞），再按调用 id 读回那张图
+    let shot = w.td.dir.path().join("walk-shot.png");
+    let shot_png = anycon_daemon::testutil::png_fixture(8, 8, 100, 1);
+    std::fs::write(&shot, &shot_png).unwrap();
+    for event in [
+        Event::ToolCall {
+            id: "walk-read".into(),
+            name: "Read".into(),
+            category: ToolCategory::FileRead,
+            title: "Read".into(),
+            input: json!({ "file_path": shot }),
+            detail: None,
+            parent_id: None,
+        },
+        Event::ToolResult { id: "walk-read".into(), output: json!([]), is_error: false, detail: None },
+    ] {
+        let seq = w.td.ctx.store.max_seq(&sid).await.unwrap() + 1;
+        let ev = SessionEvent { session_id: sid.clone(), seq, ts_ms: 1, turn_id: None, event };
+        w.td.ctx.store.append_event(&ev).await.unwrap();
+    }
+    let r = w
+        .call(
+            methods::SESSION_READ_FILE,
+            json!({ "session_id": sid, "tool_call_id": "walk-read", "encoding": "base64" }),
+        )
+        .await;
+    assert_eq!(r["bytes"], json!(shot_png.len()));
     // ---- blob（附件，ADR-35）：上传一张图、拉回来、丢掉一张没用的；带着附件发一条消息，下面的 history 里就有 `attachments`
     let png = anycon_daemon::testutil::png_fixture(64, 48, 1500, 1);
     let sha = anycon_daemon::testutil::sha256_hex(&png);

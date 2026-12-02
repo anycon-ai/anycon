@@ -88,6 +88,8 @@ const DENIED: &[&str] = &[
     methods::SESSION_PROMOTE,
     methods::SESSION_GIT_STATUS,
     methods::SESSION_SYNC_BASE,
+    // 读节点上的文件（哪怕是 agent 读过的）不属于 Twin 设备能做的事
+    methods::SESSION_READ_FILE,
     methods::TODO_UPDATE,
     methods::TODO_DELETE,
     methods::TODO_DISPATCH_PREVIEW,

@@ -151,6 +151,7 @@ pub struct ProtocolSchema {
     pub pull_request_info: PullRequestInfo,
     pub diff_against: DiffAgainst,
     pub session_diff_params: SessionDiffParams,
+    pub session_read_file_params: SessionReadFileParams,
     pub diff_file_status: DiffFileStatus,
     pub diff_file: DiffFile,
     pub session_diff_result: SessionDiffResult,

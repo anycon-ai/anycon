@@ -20,8 +20,13 @@ use crate::todo_dispatch::{actor_of, broadcast_event, truncate_utf8};
 
 const LOCAL: &str = "local";
 const MINUTE: u64 = 60_000;
-const ITEM_BYTES: usize = 6 * 1024;
+/// 分拣输入里一项的上限（§ 26.4）：标题、正文、回答、之前的结果和顾问的回复合起来。
+const ITEM_BYTES: usize = 12 * 1024;
 const INPUT_BYTES: usize = 32 * 1024;
+/// 分拣输入里正文的上限。项的正文最多 16 KiB，周期项的任务说明常有几 KiB：截得太短时模型看到的是半份说明，
+/// 会把后半份写着的要求当成没写而去问人。截了的时候在 `body` 那一行写明给了多少、派出去的 agent 拿到的是全文。
+/// Web 的编辑表单按同一个数提醒用户（`web/src/features/todos/validate.ts` 的 `TWIN_BODY_BYTES`），改这里要一起改。
+const BODY_BYTES: usize = 8000;
 
 type Result<T> = std::result::Result<T, RpcError>;
 
@@ -702,6 +707,10 @@ const SYSTEM: &str = "You are the node's twin. Choose one action per supplied it
     Ask the user about preferences; ask the advisor about technical uncertainty. \
     Do not dispatch work you are unsure can be done well. \
     You cannot approve permissions, change item text or close items. \
+    A dispatched agent receives the item's full title and body (also when the body is shortened here), \
+    the earlier results and a request for a closing report; for an item with a \"state:\" line, an agent dispatched \
+    on this node also receives the commands and the template id of the task's cross-run state. \
+    A body may refer to these: they are not missing, do not ask the user for them. \
     Return only a JSON object {\"items\":[{\"id\":\"supplied item id\",\"action\":\"wait\",\"reason\":\"required, \
     at most 500 characters\",\"rules\":[]}]}. dispatch may include project and note (at most 2048 bytes); \
     ask_user requires question (at most 1024 bytes) and optional options (at most 5, each at most 100 characters); \
@@ -740,15 +749,28 @@ async fn request(
     for t in todos {
         let earlier = c.store.todo_earlier_results(&t.id).await.map_err(internal)?;
         let prs: String = c.store.twin_pr_of_todo(&t.id).await.map_err(internal)?.iter().map(pr_line).collect();
+        // 只说「派发时会带上用法说明」：状态的条目和条数不进分拣的输入（§ 26.11）
+        let state = match crate::todo_state::hint_for(&c.store, t).await.map_err(internal)? {
+            Some(_) => "state: usage appended on dispatch\n",
+            None => "",
+        };
+        let (body, cut) = truncate_utf8(&t.body, BODY_BYTES);
+        let body_label = if cut {
+            format!("body (first {} of {} bytes; the dispatched agent receives all of it)", body.len(), t.body.len())
+        } else {
+            "body".to_string()
+        };
         let mut text = format!(
-            "id: {}\nproject: {}\ndispatches: {}\nactivity: {:?}\n{}title: {}\nbody:\n{}\n",
+            "id: {}\nproject: {}\ndispatches: {}\nactivity: {:?}\n{}{}title: {}\n{}:\n{}\n",
             t.id,
             t.project.as_deref().unwrap_or("(choose an allowed project)"),
             t.sessions.len() + t.remote.len(),
             t.activity,
             prs,
+            state,
             truncate_utf8(&t.title, 600).0,
-            truncate_utf8(&t.body, 1800).0
+            body_label,
+            body
         );
         let mut answers = String::new();
         for q in questions.iter().rev().filter(|q| q.todo_id == t.id) {

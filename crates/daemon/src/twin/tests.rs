@@ -252,6 +252,75 @@ async fn input_is_bounded_ordered_random_and_injects_rules() {
     td.shutdown().await;
 }
 
+/// 分拣输入里 `id` 是这一项的那一段。
+fn chunk_of<'a>(prompt: &'a str, id: &str) -> &'a str {
+    let from = prompt.find(&format!("id: {id}\n")).expect("the item is in the input");
+    let rest = &prompt[from..];
+    &rest[..rest.find("</DATA_").unwrap()]
+}
+
+#[tokio::test]
+async fn a_body_of_a_few_kib_is_whole_and_a_longer_one_says_how_much_is_shown() {
+    let (td, _) = fixture(false).await;
+    // 600 个汉字之后还有要求：1800 字节的地方不是正文的结尾
+    let mut whole = todo(&td, "review").await;
+    whole.body = format!("{}\n## 检查点\n最后一条要求", "巡".repeat(1700));
+    whole.updated_ms = 100;
+    td.ctx.store.todo_save(&whole).await.unwrap();
+    let mut long = todo(&td, "long").await;
+    long.body = format!("{}尾巴", "界".repeat(4000));
+    long.updated_ms = 200;
+    td.ctx.store.todo_save(&long).await.unwrap();
+    let scope = get(&td.ctx).await.unwrap().scope;
+    let sorted = items(&td.ctx, &scope).await.unwrap();
+    let (req, ids) = request(&td.ctx, &scope, &sorted, None, None).await.unwrap();
+    assert_eq!(ids, vec![whole.id.clone(), long.id.clone()]);
+
+    let a = chunk_of(&req.prompt, &whole.id);
+    assert!(a.contains(&format!("\nbody:\n{}\n", whole.body)), "the whole body, with a plain label");
+    // 截了的：标签写明给了多少、全文多长，切在码点边界上，后面的内容不在
+    let b = chunk_of(&req.prompt, &long.id);
+    let shown = BODY_BYTES / 3 * 3;
+    let label =
+        format!("\nbody (first {shown} of {} bytes; the dispatched agent receives all of it):\n", long.body.len());
+    assert!(b.contains(&label), "{}", &b[..200]);
+    assert!(b.contains(&"界".repeat(shown / 3)) && !b.contains(&"界".repeat(shown / 3 + 1)) && !b.contains("尾巴"));
+    assert!(b.len() <= ITEM_BYTES);
+    assert!(req.system.contains("receives the item's full title and body"));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_copy_of_a_template_with_state_says_the_usage_comes_with_the_dispatch() {
+    let (td, _) = fixture(false).await;
+    let (mut template, copy) = template_with_copy(&td, false).await;
+    let plain = todo(&td, "plain").await;
+    let input = || async {
+        let scope = get(&td.ctx).await.unwrap().scope;
+        let sorted = items(&td.ctx, &scope).await.unwrap();
+        request(&td.ctx, &scope, &sorted, None, None).await.unwrap().0
+    };
+    const LINE: &str = "\nstate: usage appended on dispatch\n";
+    // 模板没开跨次状态：没有这一行
+    assert!(!input().await.prompt.contains(LINE));
+
+    template.repeat.as_mut().unwrap().keep_state = true;
+    td.ctx.store.todo_save(&template).await.unwrap();
+    td.ctx.store.todo_state_set(&template.id, "hive!128@3f9c", "SECRET-VALUE", 1).await.unwrap();
+    let req = input().await;
+    assert!(chunk_of(&req.prompt, &copy.id).contains(LINE));
+    assert!(!chunk_of(&req.prompt, &plain.id).contains(LINE), "only the copies of that template");
+    // 只有这一行：模板 id、条目的键和值都不进分拣的输入
+    assert!(!req.prompt.contains(&template.id) && !req.prompt.contains("hive!128") && !req.prompt.contains("SECRET"));
+    assert!(req.system.contains("\"state:\" line"));
+
+    // 用法说明关掉了（人把它抄进了正文）：派发时不带，这里也不说
+    template.repeat.as_mut().unwrap().state_hint_off = true;
+    td.ctx.store.todo_save(&template).await.unwrap();
+    assert!(!input().await.prompt.contains(LINE));
+    td.shutdown().await;
+}
+
 #[tokio::test]
 async fn invalid_entries_are_independent_and_unknown_ids_cannot_touch_other_todos() {
     let (td, fake) = fixture(false).await;

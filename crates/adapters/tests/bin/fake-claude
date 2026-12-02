@@ -142,9 +142,11 @@ threading.Thread(target=reader, daemon=True).start()
 FIXTURE_SID = "11111111-2222-3333-4444-555555555555"
 state = {"pending_turns": 0, "abort": False, "emitted": 0, "session_id": FIXTURE_SID, "control_responses": 0}
 # like the real CLI, echo the session id we were launched with
-for flag in ("--session-id", "--resume"):
+for flag in ("--resume", "--session-id"):
     if flag_value(flag):
         state["session_id"] = flag_value(flag)
+if env.get("FAKE_CLAUDE_FORK_RETURNS_SOURCE") == "1":
+    state["session_id"] = flag_value("--resume")
 turn_index = 0
 
 

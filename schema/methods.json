@@ -295,6 +295,12 @@
   },
   {
     "direction": "request",
+    "name": "session.fork",
+    "params": "SessionForkParams",
+    "result": "SessionSummary"
+  },
+  {
+    "direction": "request",
     "name": "session.send",
     "params": "SessionSendParams",
     "result": "SessionSendResult"

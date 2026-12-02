@@ -101,6 +101,16 @@ pub struct SessionSummary {
     /// 会话从哪一项派出（`todo.dispatch`，docs/spec/daemon.md § 22.3）。这一项被删除后原样留着，客户端按「来源已删除」显示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo_id: Option<String>,
+    /// 分叉时的源会话和事件水位；源会话删除后仍保留。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<SessionForkSource>,
+}
+
+/// 分叉时源会话的历史边界（含 seq）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionForkSource {
+    pub session_id: SessionId,
+    pub seq: u64,
 }
 
 /// 会话在哪里工作。`session.create` 不带时是 `local`（线路上不猜默认值；客户端按节点的
@@ -430,6 +440,27 @@ pub struct SessionCreateParams {
     /// 在哪里工作；缺省 = `local`（ADR-34）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<SessionWorkspace>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionForkParams {
+    pub session_id: SessionId,
+    /// 缺省沿用源会话的工作位置类型。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<SessionWorkspace>,
+    /// 可选的第一条消息，语义和 `session.create` 一样。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
+    /// 相对源会话设置的增量覆盖。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<SessionSettings>,
+    /// 在合并后清除指定设置，规则同 `session.set_settings`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clear: Vec<ClearableSetting>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

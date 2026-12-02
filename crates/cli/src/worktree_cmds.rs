@@ -30,24 +30,13 @@ pub struct WorkspaceChoice {
 /// 选择新会话的工作位置：`--here` / `--worktree`（`--base` / `--branch` 隐含它）；都不给时，节点的 `worktree.default` 是
 /// `worktree` 且节点支持就先试 worktree（项目不能开时 daemon 返回 `not_worktree_ready`，调用方退回项目目录），否则不带。
 pub async fn choose_workspace(conn: &Conn, a: &NewArgs) -> Result<WorkspaceChoice> {
-    let explicit = a.worktree || a.base.is_some() || a.branch.is_some();
-    if a.here {
-        return Ok(WorkspaceChoice { workspace: Some(json!({ "mode": "local" })), defaulted: false });
-    }
-    if explicit {
-        if a.project.is_none() {
+    if let Some(workspace) = explicit_workspace(&a.workspace) {
+        if matches!(workspace, SessionWorkspace::Worktree { .. }) && a.project.is_none() {
             return Err(CliError::usage(
                 "--worktree / --base / --branch need a project (--project); scratch sessions work in their own folder",
             ));
         }
-        let mut w = json!({ "mode": "worktree" });
-        if let Some(b) = &a.base {
-            w["base"] = json!(b);
-        }
-        if let Some(b) = &a.branch {
-            w["branch"] = json!(b);
-        }
-        return Ok(WorkspaceChoice { workspace: Some(w), defaulted: false });
+        return Ok(WorkspaceChoice { workspace: Some(serde_json::to_value(workspace)?), defaulted: false });
     }
     if a.project.is_none() {
         return Ok(WorkspaceChoice { workspace: None, defaulted: false });
@@ -63,6 +52,17 @@ pub async fn choose_workspace(conn: &Conn, a: &NewArgs) -> Result<WorkspaceChoic
     } else {
         WorkspaceChoice { workspace: None, defaulted: false }
     })
+}
+
+/// 明确指定的工作位置；分叉缺省时由 daemon 按源会话决定。
+pub fn explicit_workspace(a: &SessionWorkspaceArgs) -> Option<SessionWorkspace> {
+    if a.here {
+        Some(SessionWorkspace::Local)
+    } else if a.worktree || a.base.is_some() || a.branch.is_some() {
+        Some(SessionWorkspace::Worktree { base: a.base.clone(), branch: a.branch.clone() })
+    } else {
+        None
+    }
 }
 
 /// daemon 因为「项目不是仓库根目录 / 没有提交」拒绝了 worktree（`data.reason = not_worktree_ready`，CLI 把它附在消息后面）。

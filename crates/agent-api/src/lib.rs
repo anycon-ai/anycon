@@ -76,6 +76,13 @@ pub struct ResumeHandle {
     pub launch_args: Value,
 }
 
+impl ResumeHandle {
+    /// 旧 adapter 没报这个标记时，按已有会话处理。
+    pub fn conversation_started(&self) -> bool {
+        self.launch_args.get("conversation_started").and_then(Value::as_bool) != Some(false)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SpawnRequest {
     pub session_id: String,
@@ -87,6 +94,8 @@ pub struct SpawnRequest {
     pub config: AdapterConfig,
     /// Some = 续接已有 agent 会话。
     pub resume: Option<ResumeHandle>,
+    /// 首次拉起时从这份 agent 会话快照分叉，与 resume 互斥。
+    pub fork_from: Option<ResumeHandle>,
     /// 探测结果（校验设置、取模型默认值用）。
     pub agent_info: Arc<AgentInfo>,
 }
@@ -184,6 +193,8 @@ pub struct PendingPermission {
 pub enum AgentEvent {
     /// 进程起来并拿到 agent 会话 id。resume 时也发（id 可能不变）。
     Started { resume: ResumeHandle },
+    /// 已建立会话的原生历史边界更新。与 turn 事件有序送达，daemon 据此保存分叉用的最新句柄。
+    ResumeUpdated { resume: ResumeHandle },
     /// 直接进会话事件流的事件。adapter **不要**发 `UserMessage`、`TurnStart`、`Status`、
     /// `Permission`、`PermissionResolved`、`SettingsChanged`、`TitleChanged`——这些由 daemon 生成。
     Event(Event),
@@ -211,6 +222,8 @@ pub enum AgentEvent {
     /// 进程里还在跑的后台任务数（变化时发，含降到 0）。大于 0 时 daemon 不按 `idle_timeout` 回收进程——
     /// 回收会连同这些任务一起杀掉（docs/spec/daemon.md § 7.3）。进程退出后 daemon 自己清零，adapter 不用补发。
     Background { tasks: u32 },
+    /// 分叉进程误用了源会话，可能已向源对话写入消息。终止这个子会话的重试。
+    ForkSourceReused { source_id: String },
     /// 进程退出。`error` 为空表示正常退出（如 idle 超时后 daemon 主动关的）。
     Exited { code: Option<i32>, error: Option<String> },
 }

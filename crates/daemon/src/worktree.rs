@@ -367,6 +367,10 @@ pub fn base_spec(wt: &WorktreeRow) -> String {
     }
 }
 
+fn worktree_start(wt: &WorktreeRow) -> &str {
+    wt.start_sha.as_deref().unwrap_or(&wt.base_sha)
+}
+
 // ---------------------------------------------------------------- 创建
 
 /// 分配分支名和目录名需要的输入。
@@ -377,11 +381,20 @@ pub struct PlanInput<'a> {
     pub project_loc: Option<String>,
     pub project_dir: &'a Path,
     pub base: Option<&'a str>,
+    pub inherited: Option<InheritedWorktreeBase>,
     pub branch: Option<&'a str>,
     /// 第一条消息，生成 slug 用。
     pub prompt: Option<&'a str>,
     /// 指定 slug（`branch` 没给时用它，而不是从 `prompt` 里取）：清单派发用内容无关的名字，标题的字词不进分支名、审计和日志。
     pub slug: Option<String>,
+}
+
+/// 源会话的比较基准与分叉时读取的分支提交。
+pub struct InheritedWorktreeBase {
+    pub base: String,
+    pub base_display: String,
+    pub base_sha: String,
+    pub start_sha: String,
 }
 
 /// 创建成功的结果。
@@ -447,6 +460,8 @@ pub struct WorktreeMgr {
     config: Arc<ConfigStore>,
     /// 串行化「分配分支名 / 目录名并登记」：两个并发创建不会拿到同一个名字。
     alloc: Arc<AsyncMutex<()>>,
+    /// 串行化分支的检查和删除，两个并发归档不能各自把对方当作保留提交的分支。
+    branch_disposal: AsyncMutex<()>,
     version: Option<String>,
     #[cfg(any(test, feature = "testing"))]
     pub hooks: TestHooks,
@@ -472,6 +487,7 @@ impl WorktreeMgr {
             workspace,
             config,
             alloc: Arc::new(AsyncMutex::new(())),
+            branch_disposal: AsyncMutex::new(()),
             version,
             #[cfg(any(test, feature = "testing"))]
             hooks: TestHooks::default(),
@@ -666,28 +682,33 @@ impl WorktreeMgr {
             ));
         }
         let cfg = self.config.get();
-        // base
-        let base = match i.base.filter(|b| !b.is_empty()) {
-            Some(b) => {
-                if !check_ref_text(b) {
-                    return Err(err_reason(ErrorCode::Invalid, "invalid base", "bad_base"));
+        let (base, base_display, base_sha, start_sha) = if let Some(fork) = i.inherited {
+            (fork.base, fork.base_display, fork.base_sha, Some(fork.start_sha))
+        } else {
+            let base = match i.base.filter(|b| !b.is_empty()) {
+                Some(b) => {
+                    if !check_ref_text(b) {
+                        return Err(err_reason(ErrorCode::Invalid, "invalid base", "bad_base"));
+                    }
+                    b.to_string()
                 }
-                b.to_string()
-            }
-            None => self
-                .default_base(dir)
-                .await
-                .ok_or_else(|| err_reason(ErrorCode::Invalid, "cannot determine a default base", "bad_base"))?,
+                None => self
+                    .default_base(dir)
+                    .await
+                    .ok_or_else(|| err_reason(ErrorCode::Invalid, "cannot determine a default base", "bad_base"))?,
+            };
+            let base_sha = self.resolve_commit(dir, &base).await.ok_or_else(|| {
+                err_reason(
+                    ErrorCode::Invalid,
+                    format!("base {base:?} does not name a commit in this repository"),
+                    "bad_base",
+                )
+            })?;
+            // 规范化：分支写法记完整引用名，其他写法（`HEAD`、`HEAD~1`、`@{u}`、标签、SHA）只记提交
+            let base = self.normalize_base(dir, &base, &base_sha).await;
+            let display = display_base(&base);
+            (base, display, base_sha, None)
         };
-        let base_sha = self.resolve_commit(dir, &base).await.ok_or_else(|| {
-            err_reason(
-                ErrorCode::Invalid,
-                format!("base {base:?} does not name a commit in this repository"),
-                "bad_base",
-            )
-        })?;
-        // 规范化：分支写法记完整引用名，其他写法（`HEAD`、`HEAD~1`、`@{u}`、标签、SHA）只记提交
-        let base = self.normalize_base(dir, &base, &base_sha).await;
         // 名字：分配锁里做，调用方落库之后才放
         let guard = self.alloc.clone().lock_owned().await;
         let rows: Vec<WorktreeRow> = self
@@ -770,9 +791,10 @@ impl WorktreeMgr {
             project: i.project.to_string(),
             rel_path: format!("{WORKTREES_REL}/{dir_name}"),
             branch,
-            base_display: display_base(&base),
+            base_display,
             base,
             base_sha,
+            start_sha,
             session_id: Some(i.session_id.to_string()),
             state: WorktreeState::Creating,
             identity: None,
@@ -843,16 +865,16 @@ impl WorktreeMgr {
             }
         }
         if delete_branch {
-            // 只删还指在 base 上的分支（没有任何提交），不会删掉有内容的
-            if self.branch_tip(project_dir, &wt.branch).await.as_deref() == Some(wt.base_sha.as_str()) {
+            let _guard = self.branch_disposal.lock().await;
+            // 创建失败只清除还指在创建点的分支。
+            if self.branch_tip(project_dir, &wt.branch).await.as_deref() == Some(worktree_start(wt)) {
                 let _ = self.git.at(project_dir).args(["branch", "-D", &wt.branch]).secs(30).run().await;
             }
         }
         let _ = self.git.at(project_dir).args(["worktree", "prune"]).secs(30).run().await;
     }
 
-    /// 在磁盘上建出（或重建）worktree。`rebuild = false`：新分支 `-b <branch>` 从 `base_sha` 开，建好后复制 `.worktreeinclude`（两种都复制）；
-    /// `rebuild = true`：分支还在就 `git worktree add <path> <branch>`，不在就 `-b <branch> <path> <base_sha>`，同样复制 `.worktreeinclude`。
+    /// 在磁盘上建出（或重建）worktree。新分支从记录的创建点开始；重建时优先复用仍存在的分支。两种都复制 `.worktreeinclude`。
     /// 失败时已经清理干净，返回英文原因。
     pub async fn create_on_disk(&self, project_dir: &Path, wt: &WorktreeRow, rebuild: bool) -> Result<Created, String> {
         if !rel_path_ok(&wt.rel_path) {
@@ -876,8 +898,9 @@ impl WorktreeMgr {
         }
         let tip = self.branch_tip(project_dir, &wt.branch).await;
         let branch_existed = tip.is_some();
-        // 分支已经在：重建总是复用它；新建时只有「还指在 base 上」才复用（上次创建中途崩溃留下的），否则是别人的分支
-        let reuse_branch = branch_existed && (rebuild || tip.as_deref() == Some(wt.base_sha.as_str()));
+        // 重建总是复用已有分支；新建只复用仍指在创建点的分支（上次创建中途崩溃留下的）。
+        let start = worktree_start(wt);
+        let reuse_branch = branch_existed && (rebuild || tip.as_deref() == Some(start));
         if branch_existed && !reuse_branch {
             return Err(format!("branch {} already exists", wt.branch));
         }
@@ -886,7 +909,7 @@ impl WorktreeMgr {
             args.extend([abs_str.as_str(), wt.branch.as_str()]);
         } else {
             // 新分支不跟踪 base（`--no-track` 只能和 `-b` 一起用）
-            args.extend(["--no-track", "-b", wt.branch.as_str(), abs_str.as_str(), wt.base_sha.as_str()]);
+            args.extend(["--no-track", "-b", wt.branch.as_str(), abs_str.as_str(), start]);
         }
         let added = self.git.at(project_dir).args(args).timeout(ADD_TIMEOUT).run().await;
         let fail = |msg: String| async move {
@@ -984,9 +1007,36 @@ impl WorktreeMgr {
         self.status_in(dir).await.map(|s| s.uncommitted)
     }
 
-    /// 分支上 `base_sha` 之后自己的提交数。
-    pub async fn own_commits(&self, project_dir: &Path, wt: &WorktreeRow) -> Option<u32> {
-        let range = format!("{}..refs/heads/{}", wt.base_sha, wt.branch);
+    /// 其它本地分支仍能保留从这个提交可达的历史。符号引用可能只是待删分支的别名。
+    async fn other_branch_contains(&self, project_dir: &Path, branch: &str, commit: &str) -> bool {
+        let current = format!("refs/heads/{branch}");
+        self.git_text(
+            project_dir,
+            &["for-each-ref", "--format=%(refname)%00%(symref)", "--contains", commit, "refs/heads/"],
+        )
+        .await
+        .is_some_and(|refs| {
+            refs.lines()
+                .filter_map(|line| line.strip_suffix('\0'))
+                .any(|name| name.starts_with("refs/heads/") && name != current)
+        })
+    }
+
+    /// 分叉起点还有其它分支保留时，从起点计算自己的提交。否则用原来的 base 计算。
+    async fn auto_deletable_branch(&self, project_dir: &Path, wt: &WorktreeRow) -> bool {
+        if let Some(start) = wt.start_sha.as_deref() {
+            if self.other_branch_contains(project_dir, &wt.branch, start).await {
+                return self.commits_since(project_dir, &wt.branch, start).await == Some(0);
+            }
+            // 分叉分支也可能已经退到 base，且 base 的引用已消失。
+            return self.commits_since(project_dir, &wt.branch, &wt.base_sha).await == Some(0)
+                && self.other_branch_contains(project_dir, &wt.branch, &wt.base_sha).await;
+        }
+        self.commits_since(project_dir, &wt.branch, &wt.base_sha).await == Some(0)
+    }
+
+    async fn commits_since(&self, project_dir: &Path, branch: &str, sha: &str) -> Option<u32> {
+        let range = format!("{sha}..refs/heads/{branch}");
         self.git_text(project_dir, &["rev-list", "--count", &range]).await?.parse().ok()
     }
 
@@ -1111,11 +1161,12 @@ impl WorktreeMgr {
         }
         let _ = self.git.at(project_dir).args(["worktree", "prune"]).secs(30).run().await;
         if out.state == WorktreeState::Removed {
+            let _guard = self.branch_disposal.lock().await;
             let exists = self.branch_exists(project_dir, &wt.branch).await;
             let auto_delete = exists
                 && opts.disposal == WorktreeDisposal::Auto
-                && self.own_commits(project_dir, wt).await == Some(0)
-                && !self.has_upstream(project_dir, &wt.branch).await;
+                && !self.has_upstream(project_dir, &wt.branch).await
+                && self.auto_deletable_branch(project_dir, wt).await;
             if exists && ((opts.delete_branch && opts.disposal != WorktreeDisposal::Keep) || auto_delete) {
                 match self.git.at(project_dir).args(["branch", "-D", &wt.branch]).secs(30).run().await {
                     Ok(o) if o.success() => out.branch_deleted = true,
@@ -1144,6 +1195,7 @@ impl WorktreeMgr {
         opts: DisposeOpts,
         mut out: DisposeOutcome,
     ) -> DisposeOutcome {
+        let _guard = self.branch_disposal.lock().await;
         if opts.delete_branch
             && opts.disposal != WorktreeDisposal::Keep
             && self.branch_exists(project_dir, &wt.branch).await
@@ -1313,7 +1365,7 @@ impl WorktreeMgr {
                 }
             }
             if !matches!(wt.state, WorktreeState::Creating | WorktreeState::Failed) {
-                ahead = self.own_commits(pd, wt).await.unwrap_or(0);
+                ahead = self.commits_since(pd, &wt.branch, &wt.base_sha).await.unwrap_or(0);
             }
         } else if matches!(wt.state, WorktreeState::Active | WorktreeState::Kept) {
             state = WorktreeState::Missing;
@@ -1487,6 +1539,7 @@ mod tests {
             base: base.into(),
             base_display: display_base(base),
             base_sha: "1111111111111111111111111111111111111111".into(),
+            start_sha: None,
             session_id: None,
             state: WorktreeState::Active,
             identity: None,
@@ -1594,6 +1647,7 @@ mod tests {
             base: "main".into(),
             base_display: "main".into(),
             base_sha: "0".into(),
+            start_sha: None,
             session_id: None,
             state: WorktreeState::Active,
             identity: Some(identity),

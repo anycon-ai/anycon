@@ -1126,6 +1126,7 @@ export interface ProtocolSchema {
   session_diff_params: SessionDiffParams;
   session_diff_result: SessionDiffResult;
   session_event: SessionEvent;
+  session_fork_params: SessionForkParams;
   session_git_status: SessionGitStatus;
   session_git_status_params: SessionGitStatusParams;
   session_history_params: SessionHistoryParams;
@@ -1277,6 +1278,10 @@ export interface AgentCapabilities {
    * 支持每会话 env。
    */
   env: boolean;
+  /**
+   * 支持以已有 agent 会话为起点分叉。
+   */
+  fork?: boolean;
   /**
    * turn 进行中能否插话。
    */
@@ -2145,6 +2150,10 @@ export interface NodeCapabilities {
    */
   rules?: boolean;
   search: boolean;
+  /**
+   * 支持 `session.fork`。
+   */
+  session_fork?: boolean;
   /**
    * 支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。
    */
@@ -3330,6 +3339,27 @@ export interface SessionEvent {
   ts_ms: number;
   turn_id?: number | null;
 }
+export interface SessionForkParams {
+  attachments?: AttachmentRef[];
+  /**
+   * 在合并后清除指定设置，规则同 `session.set_settings`。
+   */
+  clear?: ClearableSetting[];
+  message_id?: string | null;
+  /**
+   * 可选的第一条消息，语义和 `session.create` 一样。
+   */
+  prompt?: string | null;
+  session_id: string;
+  /**
+   * 相对源会话设置的增量覆盖。
+   */
+  settings?: SessionSettings | null;
+  /**
+   * 缺省沿用源会话的工作位置类型。
+   */
+  workspace?: SessionWorkspace | null;
+}
 /**
  * 会话工作目录的 git 状态。worktree 会话相对 base；在项目目录里工作的会话没有 base 相关字段。
  */
@@ -3439,6 +3469,10 @@ export interface SessionSummary {
    * 改它不动 `updated_at_ms`。
    */
   follow_up?: boolean;
+  /**
+   * 分叉时的源会话和事件水位；源会话删除后仍保留。
+   */
+  forked_from?: SessionForkSource | null;
   id: string;
   /**
    * 最后一个事件的 seq；客户端据此决定要不要拉增量。
@@ -3475,6 +3509,13 @@ export interface SessionSummary {
    * 会话在 anycon 建的 worktree 里工作时给出（ADR-34）；在项目目录本身工作时为空。
    */
   worktree?: SessionWorktree | null;
+}
+/**
+ * 分叉时源会话的历史边界（含 seq）。
+ */
+export interface SessionForkSource {
+  seq: number;
+  session_id: string;
 }
 export interface UsageTotals {
   cache_read_tokens: number;

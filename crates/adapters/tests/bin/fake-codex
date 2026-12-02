@@ -236,6 +236,14 @@ def handle_request(msg):
         state["threads"][tid] = {"cwd": params.get("cwd")}
         ok(rid, thread_response("thread_start_response.json", tid, params))
         emit({"method": "thread/started", "params": {"thread": thread_object(tid, params.get("cwd") or "/work/proj")}, "emittedAtMs": now_ms()})
+    elif method == "thread/fork":
+        if env.get("FAKE_CODEX_FORK_FAIL"):
+            return err(rid, "no rollout found for thread id %s" % params.get("threadId"))
+        tid = "thr-forked"
+        state["threads"][tid] = {"cwd": params.get("cwd")}
+        response = thread_response("thread_start_response.json", tid, params)
+        response["thread"]["forkedFromId"] = params["threadId"]
+        ok(rid, response)
     elif method == "thread/resume":
         tid = params.get("threadId")
         mode = env.get("FAKE_CODEX_RESUME_FAIL")

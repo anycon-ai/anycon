@@ -943,6 +943,54 @@ async fn a_message_may_have_only_attachments_and_is_not_indexed_for_search() {
 }
 
 #[tokio::test]
+async fn create_losing_a_blob_binding_race_leaves_no_scratch_session() {
+    let td = TestDaemon::start().await;
+    td.fake.fork_supported.store(true, Ordering::SeqCst);
+    let mut c = td.client("source and winner");
+    let _: AgentListResult = c.call(&td, methods::AGENT_LIST, json!({"refresh":true})).await.unwrap();
+    let source: SessionSummary = c
+        .call(&td, methods::SESSION_CREATE, json!({"agent":"fake", "prompt":"source", "message_id":"source"}))
+        .await
+        .unwrap();
+    assert!(
+        eventually(T, || async {
+            td.ctx.store.get_session(&source.id).await.unwrap().is_some_and(|r| r.status == SessionStatus::Idle)
+        })
+        .await
+    );
+    let contested = upload(&td, &mut c, "contested.png", &small_png(31)).await;
+    let uncontested = upload(&td, &mut c, "uncontested.png", &small_png(32)).await;
+    let (reached, resume) = td.ctx.sessions.pause_next_scratch_copy();
+    let mut fork_client = td.client("losing fork");
+    let fork = fork_client.call::<SessionSummary>(
+        &td,
+        methods::SESSION_FORK,
+        json!({"session_id":source.id, "message_id":"loser", "attachments":[uncontested, contested]}),
+    );
+    tokio::pin!(fork);
+    tokio::select! {
+        reached = tokio::time::timeout(T, reached) => reached.unwrap().unwrap(),
+        done = &mut fork => panic!("fork returned before binding: {done:?}"),
+    }
+    let winner: SessionSummary = c
+        .call(&td, methods::SESSION_CREATE, json!({"agent":"fake","message_id":"winner","attachments":[contested]}))
+        .await
+        .unwrap();
+    resume.send(()).unwrap();
+    let failure = tokio::time::timeout(T, &mut fork).await.unwrap().unwrap_err();
+    assert_eq!((code(&failure), reason(&failure)), (ErrorCode::Invalid, Some("blob_in_use")));
+    let sessions: SessionListResult = c.call(&td, methods::SESSION_LIST, json!({})).await.unwrap();
+    assert_eq!(sessions.sessions.len(), 2);
+    assert_eq!(td.ctx.store.load_sessions().await.unwrap().len(), 2);
+    let source_dir = td.ctx.workspace.scratch_path(&source.id);
+    assert_eq!(std::fs::read_dir(source_dir.parent().unwrap()).unwrap().count(), 2);
+    assert!(source_dir.is_dir() && td.ctx.workspace.scratch_path(&winner.id).is_dir());
+    let owner = td.ctx.store.blob_get(&contested.blob_id).await.unwrap().unwrap().session_id;
+    assert_eq!(owner.as_deref(), Some(winner.id.as_str()));
+    assert!(td.ctx.store.blob_get(&uncontested.blob_id).await.unwrap().unwrap().session_id.is_none());
+}
+
+#[tokio::test]
 async fn create_may_carry_attachments_with_or_without_a_prompt() {
     let td = TestDaemon::start().await;
     let mut c = td.client("a");

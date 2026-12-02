@@ -100,6 +100,7 @@ import type {
   SessionDiffParams,
   SessionDiffResult,
   SessionEvent,
+  SessionForkParams,
   SessionGitStatus,
   SessionGitStatusParams,
   SessionHistoryParams,
@@ -219,6 +220,7 @@ export interface RequestMethods {
   'session.list': { params: SessionListParams; result: SessionListResult }
   'session.get': { params: SessionIdParams; result: SessionSummary }
   'session.create': { params: SessionCreateParams; result: SessionSummary }
+  'session.fork': { params: SessionForkParams; result: SessionSummary }
   'session.send': { params: SessionSendParams; result: SessionSendResult }
   'session.cancel': { params: SessionIdParams; result: Empty }
   'session.set_settings': { params: SessionSetSettingsParams; result: SessionSetSettingsResult }

@@ -222,6 +222,8 @@ async fn walk_session(w: &mut Walk<'_>) {
         .await;
     let sid = s["id"].as_str().unwrap().to_string();
     wait_idle(w, &sid).await;
+    let fork = w.call(methods::SESSION_FORK, json!({ "session_id": sid })).await;
+    assert_eq!(fork["forked_from"]["session_id"], sid);
     w.call(methods::SESSION_LIST, json!({})).await;
     w.call(methods::SESSION_LIST, json!({ "project": "proj", "include_archived": true, "limit": 5 })).await;
     w.call(methods::SESSION_WATCH, json!({ "session_id": sid })).await;
@@ -557,6 +559,7 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     w.call(methods::NODE_STATS, json!({})).await;
     w.call(methods::NODE_DOCTOR, json!({})).await;
     w.call(methods::AGENT_LIST, json!({})).await;
+    td.fake.fork_supported.store(true, std::sync::atomic::Ordering::SeqCst);
     w.call(methods::AGENT_LIST, json!({ "refresh": true })).await;
     w.call(methods::AGENT_DIAGNOSE, json!({ "id": "fake" })).await;
     w.call(methods::NODE_SET_AGENT_DEFAULTS, json!({ "agent": "fake", "mode": "yolo" })).await;

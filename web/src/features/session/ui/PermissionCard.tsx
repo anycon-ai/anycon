@@ -53,7 +53,7 @@ export interface PermissionCardProps {
   /** 把 device id 翻成显示名；本机返回「你」。 */
   deviceLabel: (deviceId: string) => string
   /** `onAnswered`：答复成功之后调用（勾了「以后都这样」时才给）。 */
-  onRespond: (params: PermissionRespondParams, onAnswered?: () => void) => void
+  onRespond?: (params: PermissionRespondParams, onAnswered?: () => void) => void
   /** 已经发出答复、等 daemon 确认中。 */
   busy?: boolean
   /**
@@ -123,6 +123,8 @@ export function PermissionCard({ block, deviceLabel, onRespond, busy, targetMode
       </ResolvedLine>
     )
   }
+
+  if (!onRespond) return <ResolvedLine block={block} testState="settled" extra={{}}>{block.title}</ResolvedLine>
 
   const isQuestion = block.kind === 'question'
   // 问答卡片上 allow 类选项（adapter 给的「Submit answers」）就是提交按钮：带上 answers，答完才能点

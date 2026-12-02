@@ -49,6 +49,7 @@ impl App {
         let mut state = HubState::load(&h.dir, &h.hub_url);
         remote::refresh_node_name(&mut state, &n.id, &info.name);
         c.node_name = Some(crate::output::sanitize_label(&info.name, 64, &n.id));
+        c.remote_target = Some((h.hub_url.clone(), n.id.clone()));
         Ok(c)
     }
 
@@ -1049,14 +1050,16 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
     let attachments = crate::attach::upload_all(&conn, &files).await?;
     let message_id = uuid::Uuid::new_v4().to_string();
     let mut notes = conn.notifications();
-    let mut params = json!({ "project": a.project, "agent": agent, "prompt": a.prompt.unwrap_or_default(), "message_id": message_id, "settings": settings });
+    let prompt = a.prompt.unwrap_or_default();
+    let has_message = !prompt.is_empty() || !attachments.is_empty();
+    let mut params = json!({ "project": a.project, "agent": agent, "prompt": prompt, "message_id": message_id, "settings": settings });
     if !attachments.is_empty() {
         params["attachments"] = serde_json::to_value(&attachments)?;
     }
     if let Some(w) = &choice.workspace {
         params["workspace"] = w.clone();
     }
-    let created: Result<SessionSummary> = conn.call(methods::SESSION_CREATE, params.clone()).await;
+    let created = create_with_retry(app, &mut conn, &mut notes, methods::SESSION_CREATE, &params, has_message).await;
     let s: SessionSummary = match created {
         // 按节点默认值选的 worktree，而项目开不了（不是仓库根目录 / 没有提交）：退回项目目录，不算错
         Err(e) if choice.defaulted && crate::worktree_cmds::is_not_worktree_ready(&e) => {
@@ -1067,7 +1070,8 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
                 );
             }
             params.as_object_mut().map(|m| m.remove("workspace"));
-            let retried: Result<SessionSummary> = conn.call(methods::SESSION_CREATE, params).await;
+            let retried =
+                create_with_retry(app, &mut conn, &mut notes, methods::SESSION_CREATE, &params, has_message).await;
             if retried.is_err() {
                 crate::attach::discard_all(&conn, &attachments).await;
             }
@@ -1081,27 +1085,96 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
             other?
         }
     };
-    if a.no_wait {
+    follow_created(app, &conn, &mut notes, &s, (!a.no_wait).then_some(message_id), a.show_thinking, a.auto_approve)
+        .await
+}
+
+pub async fn fork_session(app: &App, a: ForkArgs) -> Result<u8> {
+    let mut conn = app.conn().await?;
+    let session_id = resolve_session(&conn, &a.session).await?;
+    let prompt = a.prompt.filter(|text| !text.is_empty());
+    let message_id = prompt.as_ref().map(|_| uuid::Uuid::new_v4().to_string());
+    let mut notes = conn.notifications();
+    let params = anycon_protocol::SessionForkParams {
+        session_id,
+        workspace: crate::worktree_cmds::explicit_workspace(&a.workspace),
+        prompt,
+        message_id: message_id.clone(),
+        settings: None,
+        attachments: Vec::new(),
+        clear: Vec::new(),
+    };
+    let params = serde_json::to_value(params)?;
+    let session =
+        create_with_retry(app, &mut conn, &mut notes, methods::SESSION_FORK, &params, message_id.is_some()).await?;
+    follow_created(app, &conn, &mut notes, &session, message_id.filter(|_| !a.no_wait), false, false).await
+}
+
+async fn create_with_retry(
+    app: &App,
+    conn: &mut Conn,
+    notes: &mut tokio::sync::mpsc::UnboundedReceiver<RpcNotification>,
+    method: &str,
+    params: &Value,
+    has_message: bool,
+) -> Result<SessionSummary> {
+    match conn.call(method, params).await {
+        Err(e) if has_message && matches!(e.code.as_str(), "offline" | "timeout") => {
+            if e.code == "offline" {
+                let fresh = if conn.local {
+                    app.local_conn().await?
+                } else {
+                    let Some((url, id)) = &conn.remote_target else { return Err(e) };
+                    let hubs = app.hubs();
+                    let Some((hub, node)) = hubs
+                        .iter()
+                        .filter(|h| &h.hub_url == url)
+                        .find_map(|h| h.nodes.iter().find(|n| &n.id == id).map(|n| (h, n)))
+                    else {
+                        return Err(e);
+                    };
+                    app.open_remote(hub, node).await?
+                };
+                *conn = fresh;
+                *notes = conn.notifications();
+            }
+            // 请求体保留第一次发出的 message_id；没有第一条消息时 daemon 没有幂等键，不能自动重试。
+            conn.call(method, params).await
+        }
+        other => other,
+    }
+}
+
+async fn follow_created(
+    app: &App,
+    conn: &Conn,
+    notes: &mut tokio::sync::mpsc::UnboundedReceiver<RpcNotification>,
+    session: &SessionSummary,
+    wait_message: Option<String>,
+    show_thinking: bool,
+    auto_approve: bool,
+) -> Result<u8> {
+    if wait_message.is_none() {
         if app.json() {
-            app.out.json_line(&s);
+            app.out.json_line(session);
         } else {
-            println!("{}", s.id);
+            println!("{}", session.id);
         }
         return Ok(0);
     }
     if !app.json() {
-        eprintln!("{}", app.out.err_dim(&format!("session {}", s.id)));
+        eprintln!("{}", app.out.err_dim(&format!("session {}", session.id)));
     }
     let end = follow(
-        &conn,
-        &mut notes,
+        conn,
+        notes,
         FollowOpts {
-            session_id: s.id.clone(),
-            show_thinking: a.show_thinking,
-            auto_approve: a.auto_approve,
+            session_id: session.id.clone(),
+            show_thinking,
+            auto_approve,
             out: app.out,
             start_seq: 0,
-            wait_message: Some(message_id),
+            wait_message,
         },
     )
     .await?;

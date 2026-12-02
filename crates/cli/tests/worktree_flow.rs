@@ -69,6 +69,33 @@ async fn world() -> (World, DaemonProc) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fork_with_worktree_or_branch_uses_the_source_commit_and_keeps_its_base() {
+    let (w, daemon) = world().await;
+    let source = w.a(&["new", "--agent", "mock", "--project", "demo", "--worktree", "fork source"]).await;
+    assert_eq!(source.code, 0, "{}", source.stderr);
+    let listed = w.a(&["ls", "--json"]).await.json();
+    let source = &listed["sessions"][0];
+    let id = source["id"].as_str().unwrap();
+    let dir = w.repo().join(source["worktree"]["path"].as_str().unwrap());
+    w.commit(&dir, "source.txt", "source commit", "commit on the source branch");
+    let commit = w.git(&dir, &["rev-parse", "HEAD"]);
+    for flags in [&[][..], &["--worktree"][..], &["--branch", "named-fork"][..]] {
+        let mut args = vec!["fork", id, "--json", "--no-wait"];
+        args.extend_from_slice(flags);
+        let child = w.a(&args).await;
+        assert_eq!(child.code, 0, "{}", child.stderr);
+        let result = child.json();
+        assert_eq!(result["worktree"]["base"], "main");
+        let sid = result["id"].as_str().unwrap();
+        let sent = w.a(&["send", sid, "first fork message"]).await;
+        assert_eq!(sent.code, 0, "{}", sent.stderr);
+        let cwd = w.repo().join(result["worktree"]["path"].as_str().unwrap());
+        assert_eq!(w.git(&cwd, &["rev-parse", "HEAD"]), commit);
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_worktree_session_from_new_to_diff_sync_archive_and_back() {
     let (w, daemon) = world().await;
     let repo = w.repo();

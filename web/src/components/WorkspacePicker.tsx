@@ -22,6 +22,8 @@ export interface WorkspacePickerProps {
   onBranchChange: (b: string) => void
   /** 节点配置 `worktree.branch_prefix`，用来拼分支名输入框的占位符。 */
   branchPrefix?: string
+  /** 分叉默认使用源 worktree 的分支；空值保留继承选择。 */
+  inheritedBaseLabel?: string
 }
 
 /** 当前下拉里显示的 base：用户选的，没选就是 `default_base`；分支列表没取到时为空（由 daemon 决定）。 */
@@ -89,11 +91,11 @@ export function WorkspaceButton(props: WorkspacePickerProps) {
  * 新建会话的「工作位置」（web.md § 4.5，ADR-34）：
  * `工作位置 [ 新 worktree ][ 当前目录 ]   基于 [main ▾]   分支 [anycon/自动]`。每项一行（放在「工作位置」按钮的浮层和手机的底部弹层里）。
  */
-export function WorkspacePicker({ mode, onModeChange, disabled, branches, base, onBaseChange, branch, onBranchChange, branchPrefix }: WorkspacePickerProps) {
+export function WorkspacePicker({ mode, onModeChange, disabled, branches, base, onBaseChange, branch, onBranchChange, branchPrefix, inheritedBaseLabel }: WorkspacePickerProps) {
   const { t } = useTranslation()
   const editing = mode === 'worktree' && !disabled
   const problem = editing ? branchNameProblem(branch) : null
-  const value = effectiveBase(branches, base)
+  const value = inheritedBaseLabel ? (base ?? '') : effectiveBase(branches, base)
   return (
     <div data-testid="new-session-workspace-row">
       <div className="flex flex-col items-stretch gap-2">
@@ -126,6 +128,7 @@ export function WorkspacePicker({ mode, onModeChange, disabled, branches, base, 
                 disabled={branches.state !== 'ready'}
                 onChange={(e) => onBaseChange(e.target.value)}
               >
+                {inheritedBaseLabel && branches.state === 'ready' ? <option value="">{inheritedBaseLabel}</option> : null}
                 <BaseOptions branches={branches} />
               </Select>
             </label>

@@ -8,6 +8,7 @@ import {
   type AgentInfo,
   type AttachmentRef,
   type AgentListResult,
+  type ClearableSetting,
   type JobDone,
   type JobProgress,
   type NodeInfo,
@@ -189,6 +190,20 @@ export interface CreateSessionParams {
    * 不会再开第二个（附件已经绑定到那个会话也不会得到 `blob_in_use`）。没有 `prompt` 也没有 `attachments` 时忽略。
    */
   messageId?: string
+}
+
+/** 分叉沿用源会话的工作位置和设置，除非提供增量覆盖。 */
+export interface ForkSessionParams extends Omit<
+  CreateSessionParams,
+  'agent' | 'project' | 'settings' | 'workspace'
+> {
+  sessionId: string
+  /** 相对源会话设置的增量覆盖。 */
+  settings?: SessionSettings
+  /** 在合并后清除指定设置，规则同 Session.setSettings。 */
+  clear?: ClearableSetting[]
+  /** 缺省沿用源会话的工作位置类型。 */
+  workspace?: SessionWorkspace
 }
 
 /** 长任务（克隆）。 */
@@ -504,6 +519,22 @@ export class Node extends Emitter<NodeEvents> {
         agent: params.agent,
         ...(params.project !== undefined ? { project: params.project } : {}),
         settings: params.settings ?? {},
+        ...(params.workspace !== undefined ? { workspace: params.workspace } : {}),
+        ...(params.prompt ? { prompt: params.prompt } : {}),
+        ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
+        ...(hasMessage ? { message_id: params.messageId || randomId() } : {}),
+      })
+      const session = this.#handle(summary)
+      if (params.onPermission) session.policy = params.onPermission
+      return session
+    },
+    fork: async (params: ForkSessionParams): Promise<Session> => {
+      const attachments = params.attachments ?? []
+      const hasMessage = Boolean(params.prompt) || attachments.length > 0
+      const summary = await this.call('session.fork', {
+        session_id: params.sessionId,
+        ...(params.settings !== undefined ? { settings: params.settings } : {}),
+        ...(params.clear?.length ? { clear: [...params.clear] } : {}),
         ...(params.workspace !== undefined ? { workspace: params.workspace } : {}),
         ...(params.prompt ? { prompt: params.prompt } : {}),
         ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),

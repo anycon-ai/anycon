@@ -277,6 +277,44 @@ for (const impl of cryptoImpls) {
       })
     })
 
+    it('sessions.fork：省略首条消息时不发 message_id，带消息时可按 messageId 重试', async () => {
+      await withNode(await impl.load(), async (node, env) => {
+        const source = await node.sessions.create({
+          agent: 'mock',
+          project: 'app',
+          workspace: { mode: 'worktree', base: 'develop' },
+          settings: { system_prompt_append: 'source instructions' },
+        })
+        await until(() => source.worktree?.state === 'active', 3000, 'source worktree active')
+        const sourceSeq = source.summary.last_seq
+        const bare = await node.sessions.fork({ sessionId: source.id })
+        assert.deepEqual(paramsOf(env, 'session.fork')[0], { session_id: source.id })
+        assert.deepEqual(bare.summary.forked_from, { session_id: source.id, seq: sourceSeq })
+        const params = {
+          sessionId: source.id,
+          prompt: 'try a new approach',
+          messageId: 'fork-key',
+          workspace: { mode: 'worktree' as const, branch: 'new-fork' },
+          settings: { mode: 'plan' },
+          clear: ['system_prompt_append' as const],
+        }
+        const child = await node.sessions.fork(params)
+        assert.equal((await node.sessions.fork(params)).id, child.id)
+        assert.deepEqual(paramsOf(env, 'session.fork')[1], {
+          session_id: source.id,
+          prompt: params.prompt,
+          message_id: params.messageId,
+          workspace: params.workspace,
+          settings: params.settings,
+          clear: params.clear,
+        })
+        assert.equal(child.summary.settings.mode, 'plan')
+        assert.equal(child.summary.settings.system_prompt_append, undefined)
+        assert.equal(source.summary.settings.system_prompt_append, 'source instructions')
+        assert.equal(child.summary.worktree?.base, 'develop')
+      })
+    })
+
     it('gitStatus：includePr 才发 include_pr；worktree 会话带 base / ahead / behind，本地会话没有；scratch 会话 not_git', async () => {
       await withNode(await impl.load(), async (node, env) => {
         const wt = await node.sessions.create({

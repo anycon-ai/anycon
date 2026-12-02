@@ -160,6 +160,7 @@ pub struct Translator {
     cwd: String,
     launch_args: Value,
     started_session_id: Option<String>,
+    fork_message: Option<String>,
     model: Option<String>,
     turn_counter: u64,
     busy: bool,
@@ -506,6 +507,7 @@ impl Translator {
             cwd: cwd.into(),
             launch_args,
             started_session_id,
+            fork_message: None,
             model: None,
             turn_counter: 0,
             busy: false,
@@ -552,8 +554,12 @@ impl Translator {
     /// 否则 daemon 存下的快照里还是被清除之前的值（resume 路径不读它，但快照不该过期）。
     /// 私有标记 `conversation_started` 由翻译器自己维护（见 `on_init`），新的 `launch_args` 不会把它改回去。
     pub fn set_launch_args(&mut self, mut launch_args: Value) {
-        if let (Some(m), Some(obj)) = (self.launch_args.get(MARKER).cloned(), launch_args.as_object_mut()) {
-            obj.insert(MARKER.to_string(), m);
+        if let Some(obj) = launch_args.as_object_mut() {
+            for key in [MARKER, super::process::FORK_MESSAGE] {
+                if let Some(value) = self.launch_args.get(key) {
+                    obj.insert(key.into(), value.clone());
+                }
+            }
         }
         self.launch_args = launch_args;
     }
@@ -596,6 +602,7 @@ impl Translator {
     /// 新 turn 开始时清掉按消息去重的表，长期保活的会话里不会无限增长。工具调用的表只在没有后台任务时清：
     /// 后台 subagent 的工具调用会跨 turn（调用在上一轮，结果在这一轮），清掉就丢了结果要用的工具名和路径。
     fn reset_turn_tables(&mut self) {
+        self.fork_message = None;
         self.blocks.clear();
         self.text_streamed.clear();
         self.thinking_streamed.clear();
@@ -791,12 +798,18 @@ impl Translator {
         // 只在真的发出 `Started` 时才翻：没带 `session_id` 的 init 不发 `Started`，翻了 daemon 的库里就永远是 false
         let first_init = self.launch_args.get(MARKER) == Some(&Value::Bool(false));
         if let Some(sid) = v.get("session_id").and_then(Value::as_str) {
+            let previous_point =
+                self.launch_args.as_object_mut().and_then(|args| args.remove(super::process::FORK_MESSAGE));
             if first_init || self.started_session_id.as_deref() != Some(sid) {
                 if first_init {
                     self.launch_args[MARKER] = Value::Bool(true);
                 }
                 self.started_session_id = Some(sid.to_string());
                 out.push(Out::Event(AgentEvent::Started {
+                    resume: ResumeHandle { agent_session_id: sid.to_string(), launch_args: self.launch_args.clone() },
+                }));
+            } else if previous_point.is_some() {
+                out.push(Out::Event(AgentEvent::ResumeUpdated {
                     resume: ResumeHandle { agent_session_id: sid.to_string(), launch_args: self.launch_args.clone() },
                 }));
             }
@@ -1399,6 +1412,7 @@ impl Translator {
             return;
         }
         if top && msg["model"].as_str() != Some("<synthetic>") {
+            self.fork_message = v["uuid"].as_str().filter(|id| uuid::Uuid::parse_str(id).is_ok()).map(str::to_owned);
             // 这条请求发给模型的上下文大小：输入 + 缓存读写（同一个 `message.id` 的每个 content block 都带同样的输入用量）
             let u = &msg["usage"];
             if u["input_tokens"].is_number() {
@@ -1715,6 +1729,14 @@ impl Translator {
         self.busy = false;
         self.agent_turn = false;
         self.cancel_requested = false;
+        if let (Some(sid), Some(uuid), Some(args)) =
+            (&self.started_session_id, self.fork_message.take(), self.launch_args.as_object_mut())
+        {
+            args.insert(super::process::FORK_MESSAGE.into(), Value::String(uuid));
+            out.push(Out::Event(AgentEvent::ResumeUpdated {
+                resume: ResumeHandle { agent_session_id: sid.clone(), launch_args: self.launch_args.clone() },
+            }));
+        }
         Self::push(out, Event::TurnDone { turn_id: self.turn_counter, reason, usage: Some(usage) });
     }
 

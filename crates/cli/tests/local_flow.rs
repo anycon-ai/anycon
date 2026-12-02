@@ -432,6 +432,78 @@ async fn auto_approve_warns_up_front_and_only_grants_one_time_tool_permissions()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fork_reuses_the_first_message_id_after_timeout_or_lost_connection() {
+    let source = format!("sess_{}", "a".repeat(22));
+    assert_create_retry("session.fork", &["fork", &source]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_reuses_the_first_message_id_after_timeout_or_lost_connection() {
+    assert_create_retry("session.create", &["new", "--agent", "mock", "--here"]).await;
+}
+
+async fn assert_create_retry(method: &'static str, command: &[&str]) {
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    for disconnect in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(home.join("config.toml"), "").unwrap();
+        let mut listener = anycon_daemon::local::bind(&anycon_daemon::config::Paths::new(home).sock()).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let server = tokio::spawn({
+            let seen = seen.clone();
+            async move {
+                while let Ok(socket) = listener.accept().await {
+                    let seen = seen.clone();
+                    tokio::spawn(async move {
+                        let (read, mut write) = tokio::io::split(socket);
+                        let mut lines = BufReader::new(read).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            let request: Value = serde_json::from_str(&line).unwrap();
+                            let result = if request["method"] == method {
+                                let first = {
+                                    let mut seen = seen.lock().unwrap();
+                                    seen.push(request["params"].clone());
+                                    seen.len() == 1
+                                };
+                                if first {
+                                    if disconnect {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                json!({
+                                    "id": format!("sess_{}", "b".repeat(22)), "agent":"mock", "title":"fork",
+                                    "status":"idle", "settings": {}, "created_at_ms":1, "updated_at_ms":1,
+                                    "last_seq":0, "pending_permissions":0
+                                })
+                            } else {
+                                json!({})
+                            };
+                            let reply = json!({"jsonrpc":"2.0", "id":request["id"], "result":result});
+                            let _ = write.write_all(format!("{reply}\n").as_bytes()).await;
+                        }
+                    });
+                }
+            }
+        });
+        let mut args = vec!["--local", "--timeout", "2"];
+        args.extend_from_slice(command);
+        args.extend(["--no-wait", "--json", "first message"]);
+        let result = anycon(home, &args, None, &[]).await;
+        assert_eq!(result.code, 0, "disconnect={disconnect}: {}", result.stderr);
+        server.abort();
+        let params = seen.lock().unwrap();
+        assert_eq!(params.len(), 2);
+        assert_eq!(params[0], params[1]);
+        assert!(uuid::Uuid::parse_str(params[0]["message_id"].as_str().unwrap()).is_ok());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_gives_up_when_the_node_claims_more_pages_but_sends_nothing_new() {
     use tokio::io::AsyncWriteExt;
     let d = tempfile::tempdir().unwrap();

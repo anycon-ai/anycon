@@ -55,6 +55,7 @@ test('take over a terminal session from its project', async ({ browser }, testIn
     await page.goto(projectUrl)
     await expectNodeOnline(page)
     await page.getByTestId('project-native-import').click()
+    await dialog.getByRole('combobox', { name: 'Agent' }).selectOption('mock')
     const existing = page.getByRole('link', { name: /already in anycon/i })
     await expect(existing).toHaveAttribute('href', new RegExp(`/s/${sessionId}$`))
     await existing.click()

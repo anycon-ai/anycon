@@ -67,6 +67,7 @@ import {
   type Event,
   type Handshake,
   type Keypair,
+  type NodeUpdateStatus,
   type PairAck,
   type PairSecrets,
   type PermissionRequest,
@@ -195,7 +196,7 @@ export interface FakeDaemonOptions {
   keypair?: Keypair
   /** `node.info` 报的协议版本，默认当前版本。 */
   protocolVersion?: number
-  update?: import('@anycon/protocol').NodeUpdateStatus
+  update?: NodeUpdateStatus
   /** 启动时已认识的对端（模拟 daemon 重启后读 peers.json）。 */
   peers?: Peer[]
   /**

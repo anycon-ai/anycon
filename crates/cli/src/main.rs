@@ -89,6 +89,8 @@ async fn run(cli: Cli) -> Result<u8> {
 }
 
 fn main() -> ExitCode {
+    // 尚未创建运行时或任何后台线程，可以清掉仅本次启动使用的环境变量。
+    unsafe { anycon_daemon::daemon::capture_update_role() };
     let cli = Cli::parse();
     // 不用 #[tokio::main]：交互提示用的 stdin 读取跑在阻塞线程上，终端里它会一直卡在 read；
     // 运行时 drop 时默认会等阻塞线程结束，导致命令跑完了进程却不退出。所以结束时 `shutdown_background`。

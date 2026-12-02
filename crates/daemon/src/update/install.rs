@@ -13,6 +13,8 @@ use crate::config::{Config, Paths};
 use super::{is_newer, Version, RUNNING_VERSION};
 
 const STATE: &str = "update-install.json";
+const MARKER: &str = ".anycon-install";
+const MARKER_CONTENT: &str = "anycon-release-install-v1\n";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,7 +64,12 @@ pub(super) fn finish_trial(paths: &Paths, version: &Version, reason: Option<Upda
     state.phase = match reason {
         Some(UpdateReason::RestoreFailed) => UpdatePhase::Failed,
         Some(reason) => {
-            state.rejected.insert(version.clone());
+            if matches!(
+                reason,
+                UpdateReason::StartupFailed | UpdateReason::HealthTimeout | UpdateReason::SnapshotFailed
+            ) {
+                state.rejected.insert(version.clone());
+            }
             state.last_rollback = Some(UpdateRollback { version, reason });
             UpdatePhase::RolledBack
         }
@@ -79,7 +86,11 @@ pub struct InstallError {
 }
 
 pub(crate) fn failure(reason: UpdateReason) -> InstallError {
-    let message = match reason {
+    InstallError { reason, message: reason_message(reason) }
+}
+
+pub fn reason_message(reason: UpdateReason) -> &'static str {
+    match reason {
         UpdateReason::RemoteDisabled => "remote updates are disabled on this machine",
         UpdateReason::NoUpdate => "no newer stable version is known",
         UpdateReason::Busy => "an update is already in progress",
@@ -87,19 +98,17 @@ pub(crate) fn failure(reason: UpdateReason) -> InstallError {
         UpdateReason::UnsupportedInstallation => "this installation cannot update itself",
         UpdateReason::CheckFailed => "could not check anycon.ai for a newer release",
         UpdateReason::DownloadFailed => "could not download the GitHub release assets",
-        UpdateReason::ProvenanceFailed => {
-            "could not verify GitHub build provenance; upgrade manually if the trust root has rotated"
-        }
+        UpdateReason::ProvenanceFailed => "could not verify GitHub build provenance; check the system clock and upgrade manually if verification still fails",
         UpdateReason::InvalidArchive => "the release archive has unexpected contents",
         UpdateReason::VersionProbeFailed => "the downloaded executable did not report the expected version",
         UpdateReason::InstallFailed => "could not replace the installed executable",
         UpdateReason::Interrupted => "the update was interrupted",
         UpdateReason::StartupFailed => "the new daemon exited before becoming healthy",
+        UpdateReason::HealthTimeout if cfg!(target_os = "macos") => "the new daemon did not become healthy before the deadline. macOS may be waiting for workspace access. Check System Settings > Privacy & Security > Files and Folders and the daemon logs (`anycon logs`)",
         UpdateReason::HealthTimeout => "the new daemon did not become healthy before the deadline",
         UpdateReason::SnapshotFailed => "could not make a database snapshot before migration",
         UpdateReason::RestoreFailed => "could not restore the previous daemon or database",
-    };
-    InstallError { reason, message }
+    }
 }
 
 pub fn managed_by(paths: &Paths) -> UpdateManagedBy {
@@ -114,7 +123,7 @@ pub fn installation_help(managed_by: UpdateManagedBy) -> Option<&'static str> {
         Cargo => "Upgrade from a source checkout with `cargo install --path crates/cli --locked`",
         Dev => "Rebuild this development installation from source",
         Readonly => "Upgrade manually with write access to the installation directory",
-        Unmanaged => "Upgrade manually or reinstall with the release install script",
+        Unmanaged => "Run `anycon update` locally to confirm this standalone installation, or reinstall with the release install script",
         Unsupported => "Self-update is unavailable on this platform. Run the release installer to upgrade",
     })
 }
@@ -135,7 +144,12 @@ fn discover(_paths: &Paths) -> (UpdateManagedBy, Option<PathBuf>) {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
     let brew = std::env::var_os("HOMEBREW_PREFIX").map(PathBuf::from);
     let reason = classify(&exe, cargo.as_deref(), brew.as_deref());
-    (reason, (reason == Installer).then_some(exe))
+    let eligible = matches!(reason, Installer | Unmanaged) && exe.file_name().is_some_and(|n| n == "anycon");
+    (reason, eligible.then_some(exe))
+}
+
+fn marked(exe: &Path) -> bool {
+    std::fs::read(exe.with_file_name(MARKER)).is_ok_and(|m| m == MARKER_CONTENT.as_bytes())
 }
 
 fn classify(exe: &Path, cargo_home: Option<&Path>, brew_prefix: Option<&Path>) -> UpdateManagedBy {
@@ -153,14 +167,31 @@ fn classify(exe: &Path, cargo_home: Option<&Path>, brew_prefix: Option<&Path>) -
     if tempfile::NamedTempFile::new_in(parent).is_err() {
         return Readonly;
     }
-    let marker = parent.join(".anycon-install");
-    if exe.file_name().is_some_and(|n| n == "anycon")
-        && std::fs::read(&marker).is_ok_and(|m| m == b"anycon-release-install-v1\n")
-    {
+    if exe.file_name().is_some_and(|n| n == "anycon") && marked(exe) {
         Installer
     } else {
         Unmanaged
     }
+}
+
+fn claim_executable(exe: &Path) -> Result<(), InstallError> {
+    if marked(exe) {
+        return Ok(());
+    }
+    let result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut marker = tempfile::NamedTempFile::new_in(
+            exe.parent().ok_or_else(|| std::io::Error::other("missing install directory"))?,
+        )?;
+        marker.write_all(MARKER_CONTENT.as_bytes())?;
+        marker.as_file().sync_all()?;
+        marker.persist_noclobber(exe.with_file_name(MARKER))?;
+        Ok(())
+    })();
+    if result.is_err() && !marked(exe) {
+        return Err(failure(UpdateReason::InstallFailed));
+    }
+    Ok(())
 }
 
 pub fn status_offline(paths: &Paths, cfg: &Config) -> NodeUpdateStatus {
@@ -235,7 +266,19 @@ impl Installer {
     }
 
     pub fn status(&self, cfg: &Config) -> NodeUpdateStatus {
-        self.state.lock().unwrap().status(cfg, self.managed_by)
+        self.state.lock().unwrap().status(cfg, self.managed_by())
+    }
+
+    fn managed_by(&self) -> UpdateManagedBy {
+        if self.managed_by == UpdateManagedBy::Unmanaged && self.exe.as_deref().is_some_and(marked) {
+            return UpdateManagedBy::Installer;
+        }
+        self.managed_by
+    }
+
+    pub fn claim(&self) -> Result<(), InstallError> {
+        let exe = self.exe.as_deref().ok_or_else(|| failure(UpdateReason::UnsupportedInstallation))?;
+        claim_executable(exe)
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -305,9 +348,10 @@ impl Installer {
         if trigger == Trigger::Remote && !cfg.update.remote {
             return Err(failure(UpdateReason::RemoteDisabled));
         }
-        if self.exe.is_none() {
+        let managed_by = self.managed_by();
+        if managed_by != UpdateManagedBy::Installer {
             let mut error = failure(UpdateReason::UnsupportedInstallation);
-            if let Some(message) = installation_help(self.managed_by) {
+            if let Some(message) = installation_help(managed_by) {
                 error.message = message;
             }
             return Err(error);
@@ -377,8 +421,9 @@ impl Installer {
         self.transition(ctx, UpdatePhase::WaitingForIdle, None)?;
         loop {
             check_trigger(ctx, trigger)?;
-            let gate = self.activity.clone().try_write_owned().ok();
-            if matches!(trigger, Trigger::Local { now: true }) || (gate.is_some() && idle(ctx).await) {
+            let forced = matches!(trigger, Trigger::Local { now: true });
+            let gate = if forced { None } else { self.try_idle_gate(ctx).await };
+            if forced || gate.is_some() {
                 check_trigger(ctx, trigger)?;
                 self.transition(ctx, UpdatePhase::Installing, None)?;
                 super::trial::stage(&self.paths, exe, prepared, version, false)
@@ -389,6 +434,15 @@ impl Installer {
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    async fn try_idle_gate(&self, ctx: &crate::Ctx) -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
+        if !idle(ctx).await {
+            return None;
+        }
+        let gate = self.activity.clone().try_write_owned().ok()?;
+        idle(ctx).await.then_some(gate)
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -459,18 +513,30 @@ impl From<super::release::Error> for InstallError {
 }
 
 /// 本机 CLI 只有在拿到 daemon 单实例锁之后才能离线安装。
-pub async fn install_offline(paths: &Paths, version: &str) -> Result<(), InstallError> {
+pub async fn install_offline(paths: &Paths, version: &str, claim: bool) -> Result<(), InstallError> {
     #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
-        let (_, exe) = discover(paths);
+        let (managed_by, exe) = discover(paths);
         let exe = exe.ok_or_else(|| failure(UpdateReason::UnsupportedInstallation))?;
+        if managed_by != UpdateManagedBy::Installer && !claim {
+            return Err(failure(UpdateReason::UnsupportedInstallation));
+        }
         let version = Version::parse_strict(version)
             .filter(|v| is_newer(v, RUNNING_VERSION))
             .ok_or_else(|| failure(UpdateReason::NoUpdate))?;
         std::fs::create_dir_all(&paths.home).map_err(|_| failure(UpdateReason::InstallFailed))?;
-        let _daemon = crate::daemon::DaemonLock::acquire(paths).map_err(|_| failure(UpdateReason::Busy))?;
+        let _daemon = crate::daemon::DaemonLock::acquire(paths).map_err(|e| match e {
+            crate::daemon::DaemonError::AlreadyRunning(_) => InstallError {
+                reason: UpdateReason::Busy,
+                message: "the daemon holds its lock but its local socket is unavailable; restore the connection or stop the daemon and retry",
+            },
+            _ => failure(UpdateReason::InstallFailed),
+        })?;
         if super::trial::recoverable(paths).map_err(|_| failure(UpdateReason::InstallFailed))? {
             return Err(failure(UpdateReason::Busy));
+        }
+        if claim {
+            claim_executable(&exe)?;
         }
         let mut state = load(paths);
         state.phase = UpdatePhase::Downloading;
@@ -502,7 +568,7 @@ pub async fn install_offline(paths: &Paths, version: &str) -> Result<(), Install
         any(target_arch = "x86_64", target_arch = "aarch64")
     )))]
     {
-        let _ = (paths, version);
+        let _ = (paths, version, claim);
         Err(failure(UpdateReason::UnsupportedInstallation))
     }
 }
@@ -521,7 +587,9 @@ mod tests {
         let standalone = bin.join("anycon");
         std::fs::write(&standalone, b"exe").unwrap();
         assert_eq!(classify(&standalone, Some(&cargo), Some(&brew)), UpdateManagedBy::Unmanaged);
-        std::fs::write(bin.join(".anycon-install"), b"anycon-release-install-v1\n").unwrap();
+        assert!(!bin.join(MARKER).exists());
+        claim_executable(&standalone).unwrap();
+        claim_executable(&standalone).unwrap();
         assert_eq!(classify(&standalone, Some(&cargo), Some(&brew)), UpdateManagedBy::Installer);
         assert_eq!(classify(&cargo.join("bin/anycon"), Some(&cargo), None), UpdateManagedBy::Cargo);
         assert_eq!(classify(&brew.join("bin/anycon"), None, Some(&brew)), UpdateManagedBy::Homebrew);
@@ -529,7 +597,11 @@ mod tests {
             classify(&root.path().join("prefix/Cellar/anycon/1.0.0/bin/anycon"), None, None),
             UpdateManagedBy::Homebrew
         );
-        assert_eq!(managed_by(&Paths::new(root.path())), UpdateManagedBy::Dev);
+        if cfg!(debug_assertions) {
+            assert_eq!(managed_by(&Paths::new(root.path())), UpdateManagedBy::Dev);
+        } else {
+            assert_ne!(managed_by(&Paths::new(root.path())), UpdateManagedBy::Dev);
+        }
         // root 的 POSIX 目录写权限与普通用户不同。
         if unsafe { libc::geteuid() } != 0 {
             use std::os::unix::fs::PermissionsExt;
@@ -569,6 +641,69 @@ mod tests {
         assert_eq!(status.phase, UpdatePhase::Failed);
         assert_eq!(status.reason, Some(UpdateReason::Interrupted));
         installer.reserve(Trigger::Local { now: false }, "9.0.0").unwrap();
+    }
+
+    #[test]
+    fn only_candidate_failures_block_automatic_and_remote_retry() {
+        for reason in [
+            UpdateReason::Interrupted,
+            UpdateReason::StartupFailed,
+            UpdateReason::HealthTimeout,
+            UpdateReason::SnapshotFailed,
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let paths = Paths::new(home.path());
+            finish_trial(&paths, &Version::parse_strict("9.0.0").unwrap(), Some(reason)).unwrap();
+            let state = load(&paths);
+            assert_eq!(state.last_rollback.unwrap().reason, reason);
+            assert_eq!(state.rejected.contains("9.0.0"), reason != UpdateReason::Interrupted);
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_and_remote_requests_do_not_claim_an_installation() {
+        let daemon = crate::testutil::TestDaemon::start().await;
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("anycon");
+        std::fs::write(&exe, b"exe").unwrap();
+        let mut installer = Installer::new(&daemon.paths, true);
+        let fixture = Arc::get_mut(&mut installer).unwrap();
+        fixture.managed_by = UpdateManagedBy::Unmanaged;
+        fixture.exe = Some(exe);
+        let caller = crate::clients::Caller::daemon();
+        let version = Version::parse_strict("99.0.0");
+        for trigger in [Trigger::Automatic, Trigger::Remote] {
+            let error = installer.trigger(&daemon.ctx, &caller, trigger, version).unwrap_err();
+            assert_eq!(error.reason, UpdateReason::UnsupportedInstallation);
+            assert!(!root.path().join(MARKER).exists());
+        }
+        installer.claim().unwrap();
+        assert!(root.path().join(MARKER).is_file());
+        assert_eq!(installer.status(&daemon.ctx.config.get()).managed_by, UpdateManagedBy::Installer);
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn checking_for_idle_does_not_block_rpc_even_when_the_database_is_busy() {
+        let daemon = crate::testutil::TestDaemon::start().await;
+        let pool = daemon.ctx.store.pool();
+        let mut connections = Vec::new();
+        for _ in 0..pool.options().get_max_connections() {
+            connections.push(pool.acquire().await.unwrap());
+        }
+        {
+            let idle_check = daemon.ctx.installer.try_idle_gate(&daemon.ctx);
+            tokio::pin!(idle_check);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut idle_check).await.is_err());
+            let result = daemon
+                .client("while-waiting")
+                .call::<serde_json::Value>(&daemon, anycon_protocol::methods::NODE_GET_CONFIG, serde_json::json!({}))
+                .await;
+            assert!(result.is_ok(), "ordinary RPC failed while checking for idle: {result:?}");
+            drop(connections);
+            assert!(idle_check.await.is_some());
+        }
+        daemon.shutdown().await;
     }
 
     #[tokio::test]

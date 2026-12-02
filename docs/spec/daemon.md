@@ -1850,30 +1850,41 @@ ExtractRun {
 
 ### 24.6 安装入口和状态
 
-仅发布安装脚本装的 macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）独立二进制支持自更新。同目录的 `.anycon-install` 标记由安装脚本写入。解析后的 Homebrew 前缀 / Cellar、Cargo 的 `$CARGO_HOME/bin`（缺省 `~/.cargo/bin`）、开发构建、目录不可写和缺少安装脚本标记的文件都不给自更新。Windows 也不支持，运行中的 exe 无法用同一机制替换，计划任务还用 `anyconw.exe`。
+macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）的独立 `anycon` 二进制用同目录的 `.anycon-install` 标记启用自更新。安装脚本会写这个标记。已有的独立安装在目录可写时，可在本机运行 `anycon update`，确认后补写标记并继续安装。`--check`、自动和远程触发都不会补写。解析后的 Homebrew 前缀 / Cellar、Cargo 的 `$CARGO_HOME/bin`（缺省 `~/.cargo/bin`）、开发构建和目录不可写的安装各用原方式升级。Windows 也不支持自更新，运行中的 exe 无法用同一机制替换，计划任务还用 `anyconw.exe`。
 
 - 自动安装只在 `auto = true` 且检查已发现更新时尝试。
 - 本机 `anycon update` 检查一次，由用户确认（`-y` 跳过确认）。`--check` 只显示。`--now` 允许带着活跃工作重启。daemon 在线时从本机 socket 触发，离线时 CLI 拿到单实例锁后自己安装，下一次启动由旧版监督。
 - 远程 `node.update` 只接受空参数，只装 `node.info.update_available` 指出的正式版。不另发检查。拒绝 `remote = false`、Twin 设备、没有已知新版、不可自更新、已有更新在跑等情况。接受的触发记审计。
 
-`node.info.update` 和 `node.update_changed` 报告安装方式、两个开关、下载、校验、等空闲、安装、成功、回滚和失败及原因。安装和回滚状态在 `update-install.json`，同一节点一次只有一个更新。回滚的版本留在本机，自动和远程触发不重试，本机显式更新可再试。Twin 设备收不到这些状态或通知。
+`node.info.update` 和 `node.update_changed` 报告安装方式、两个开关、下载、校验、等空闲、安装、成功、回滚和失败及原因。安装和回滚状态在 `update-install.json`，同一节点一次只有一个更新。停止重试的原因见 § 24.8。Twin 设备收不到这些状态或通知。
 
 ### 24.7 下载、校验和安装
 
-- 版本是严格的、比运行版本高的正式 `X.Y.Z`。两个地址由版本和平台拼到 `https://github.com/anycon-ai/anycon/releases/download/v<版本>/`，分别取 `anycon-<target>.tar.gz` 和 `provenance.sigstore.json`。GitHub 发布资产实测跳到 `release-assets.githubusercontent.com`。跳转只允许这两个主机的 HTTPS 443，webpki 验证，最多 4 跳。两个资产合计最多 180 秒，压缩包最多 128 MiB，证明最多 512 KiB。下载放在数据目录下仅属主访问的临时目录，日志不带回应内容或跳转 URL。
+- 版本是严格的、比运行版本高的正式 `X.Y.Z`。两个地址由版本和平台拼到 `https://github.com/anycon-ai/anycon/releases/download/v<版本>/`，分别取 `anycon-<target>.tar.gz` 和 `provenance.sigstore.json`。GitHub 发布资产实测跳到 `release-assets.githubusercontent.com`。跳转只允许这两个主机的 HTTPS 443，webpki 验证，最多 4 跳。两个资产合计最多 180 秒，压缩包最多 128 MiB，证明最多 512 KiB。下载放在数据目录下仅属主访问的 `.anycon-update-download-*` 临时目录。下次 daemon 启动会清理残留，进行中事务的目录保留。日志不带回应内容或跳转 URL。
 - 固定 `sigstore-verify` 0.17.0，关 TUF，用内置的 Sigstore public-good trusted root 和 ring。校验不用网络。必须通过 Fulcio 证书链、Rekor inclusion proof、签名 checkpoint 和 inclusion promise（SET）、证书在经过认证的日志时间有效。OIDC issuer 必须是 `https://token.actions.githubusercontent.com`，URI SAN 必须是 `https://github.com/anycon-ai/anycon/.github/workflows/release.yml@refs/tags/v<要安装的版本>`。DSSE 的 in-toto v1 payload 必须为 `https://slsa.dev/provenance/v1`，同一条 subject 要同时匹配包名和已下载压缩包的 SHA-256。缺证据或校验失败即放弃。
 - 解包最多 256 MiB。只写普通的 `anycon` 和许可证文件，校验顶层目录、路径和文件类型。任何符号链接、硬链接、设备或路径穿越均拒绝。原子替换前给候选程序 10 秒跑 `--version`，同时核对成功退出和版本。替换用同安装目录的临时文件加 rename。旧版保留到下一次成功安装。成功时尽力更新 `<安装目录>/../share/doc/anycon` 下的许可证。
-- 自动和远程触发，及默认本机触发，等到没有 `queued` / `starting` / `running` / `waiting_permission` 会话、agent 后台任务或 Twin 正在判断。此时收尾并启动监督进程。
+- 自动和远程触发，及默认本机触发，等到没有 `queued` / `starting` / `running` / `waiting_permission` 会话、agent 后台任务或 Twin 正在判断。等待期间 RPC、Twin 和周期项照常运行。首次确认空闲后才尝试锁住新任务入口，并在锁内复查，随后收尾并启动监督进程。
 
 ### 24.8 试启动、回滚和限制
 
 监督进程从旧二进制的备份 exec，使用原 daemon PID。它启动新 daemon 子进程，最多等 120 秒。新版必须完成 SQLite 打开和迁移、workspace 初始扫描、本机 socket 就绪，并稳定运行 5 秒之后才标记健康。无需连上 hub。候选退出或超时，先结束并回收它，恢复旧二进制和有的话 SQLite 快照，再从原安装路径启动旧版。SIGTERM / SIGINT 在试启动时取消并回滚，不另启 daemon；显式停止由服务管理器决定是否下次重启。
 
-launchd（`KeepAlive`）和 systemd（`Restart=always`）在候选退出时仍跟踪监督主 PID，它和候选处在原进程组 / control group。停止任务时管理器可向两者发送信号。若强制终止来不及还原，下次启动在打开数据库或扫描 workspace 之前按事务记录恢复。健康后监督进程继续等待子进程，并把停止信号传给它。前台启动使用同一过程。
+launchd（`KeepAlive`）和 systemd（`Restart=always`）在候选退出时仍跟踪监督主 PID，它和候选处在原进程组 / control group。停止任务时管理器可向两者发送信号。健康后监督进程继续等待子进程，并把停止信号传给它。前台启动使用同一过程。
+
+发出 SIGKILL 后，监督进程最多等候 10 秒回收候选。若候选仍未退出，先还原旧二进制，记录回滚原因并保留事务，然后退出。下次启动的 `recover` 进程等残留候选释放单实例锁，再还原数据库和启动旧版，等锁期间可响应服务停止信号。监督进程遭强制终止时也走该恢复入口。候选会在试启动期间检测父监督进程消失并退出。只有 `startup_failed`、`health_timeout` 和 `snapshot_failed` 会将该版本加入停止重试名单，机器重启、正常停止或 Staged 阶段中断产生的 `interrupted` 只记录回滚。本机显式更新仍可重试名单内的版本。
 
 若新版有未执行迁移，先用 SQLite `VACUUM INTO` 在这次试启动的私有临时目录写并同步快照，再运行迁移。找不到足够空间作快照时不执行迁移并回滚。恢复快照会丢掉失败试启动期间写入的数据。不能恢复时保留事务和错误以便诊断。
 
-只有上传了 bundle 的发布才能安装。Sigstore public-good 轮换密钥后，当前版本的内置信任根可能无法验证新证明。此时升级失败，用户需手动升级。嵌入的根来自 2026-12-02 取得的 `sigstore-trust-root` 0.17.0 发布包中的 `SIGSTORE_PRODUCTION_TRUSTED_ROOT`。GitHub 能看到下载请求的 IP、时间和版本，细节见 [隐私文档](../privacy.zh-CN.md)。
+**跨版本兼容。** 旧版监督进程与新版试启动进程分别来自不同版本。以下接口须保持兼容：
+
+- 进程入口为 `daemon --foreground --home <数据目录>`。`ANYCON_UPDATE_ROLE` 的值为 `supervisor`（启动试运行）、`child`（候选）或 `recover`（恢复未完成事务）。进程入口读完即从环境移除，exec 或启动下一进程时按需显式设置。
+- 数据目录的 `update-trial.json` 使用字段 `version`、`executable`、`backup`、`candidate`、`docs`、`offline`、`phase`。`phase` 取 `Staged`、`Testing` 或 `Committed`。`supervisor_pid` 和 `rollback_reason` 是可选字段，反序列化应忽略未知字段。`docs` 指向试启动的私有目录。
+- `docs/healthy` 表示健康，`docs/before-migration.sqlite` 是迁移前的快照，这里的 `docs` 是事务字段指向的目录。
+- 常驻候选退出码 `75` 表示新一轮更新已暂存，原监督进程读取新事务并 exec 到下一个旧版备份。试启动退出码 `76` 表示迁移前创建快照失败。
+
+**代价 / 限制。** 只有上传了 bundle 的发布才能安装。校验依赖带 Rekor v1 SET 和日志证明的 bundle。若 GitHub 改用只有 Rekor v2 或只有 RFC 3161 时间戳的证明，更新会校验失败。Sigstore public-good 轮换密钥后，内置信任根也可能无法验证新证明。校验失败时先核对系统时间，仍失败则手动升级。嵌入的根来自 2026-12-02 取得的 `sigstore-trust-root` 0.17.0 发布包中的 `SIGSTORE_PRODUCTION_TRUSTED_ROOT`。GitHub 能看到下载请求的 IP、时间和版本，细节见 [隐私文档](../privacy.zh-CN.md)。
+
+macOS 上，替换 ad-hoc 签名的二进制会改变 cdhash。系统可能重新要求访问外置卷、文稿或其他受 TCC 保护的位置，launchd 下的授权提示可能看不到，初次 workspace 扫描会卡在健康标记前并触发 `health_timeout`。遇到这种情况可查看节点上的「系统设置 > 隐私与安全性 > 文件与文件夹」和 daemon 日志。
 
 ## 25. 判断后端
 

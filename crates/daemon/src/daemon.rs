@@ -173,6 +173,13 @@ impl Daemon {
         std::fs::create_dir_all(&paths.home)?;
         crate::util::warn_err("restrict the home directory to its owner", crate::sys::restrict_to_owner(&paths.home));
         let lock = if opts.lock { Some(DaemonLock::acquire(&paths)?) } else { None };
+        #[cfg(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if lock.is_some() {
+            crate::util::warn_err("clean up leftover update downloads", crate::update::trial::clean_downloads(&paths));
+        }
         let identity = Arc::new(Identity::load(&paths)?);
         let config = ConfigStore::load(&paths)?;
         let cfg = config.get();
@@ -643,12 +650,29 @@ pub async fn run(paths: Paths) -> Result<(), DaemonError> {
     Ok(())
 }
 
+/// 读取 daemon 更新的跨进程角色，并在启动任何后代前从环境移除。
+///
+/// # Safety
+/// 必须在进程仍为单线程时调用。
+pub unsafe fn capture_update_role() {
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    unsafe {
+        crate::update::trial::capture_role();
+    }
+}
+
 /// 命令行入口。被监督的 daemon 用一个保留退出码交回控制权。
 pub async fn run_with_exit_code(paths: Paths) -> Result<u8, DaemonError> {
+    run_with_options(paths, DaemonOptions::default()).await
+}
+
+pub(crate) async fn run_with_options(paths: Paths, opts: DaemonOptions) -> Result<u8, DaemonError> {
     if let Some(code) = resume_pending_update(&paths).await? {
         return Ok(code);
     }
-    let d = Daemon::start(paths.clone(), DaemonOptions::default()).await;
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let supervisor_watch = crate::update::trial::watch_supervisor(&paths)?;
+    let d = Daemon::start(paths.clone(), opts).await;
     #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
     if matches!(&d, Err(DaemonError::Store(StoreError::UpdateSnapshot))) && crate::update::trial::child() {
         tracing::error!("could not make a database snapshot before update migration");
@@ -659,6 +683,10 @@ pub async fn run_with_exit_code(paths: Paths) -> Result<u8, DaemonError> {
     if crate::update::trial::child() {
         crate::update::trial::mark_healthy(&paths).await?;
         d.ctx.installer.load_finished(&d.ctx);
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    if let Some(watch) = supervisor_watch {
+        watch.abort();
     }
     drop(d.health_gate.take());
     let restart = d.wait_for_shutdown().await;

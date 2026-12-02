@@ -2070,7 +2070,7 @@
         "cargo": "Managed by Cargo.",
         "dev": "Development build. Rebuild it from source.",
         "readonly": "The installation directory is read-only. Upgrade it on the machine.",
-        "unmanaged": "Reinstall with the release install script to enable self-update.",
+        "unmanaged": "On the machine, run anycon update to confirm this standalone installation or reinstall with the release install script.",
         "unsupported": "This platform does not support self-update."
       },
       "phases": {
@@ -2090,13 +2090,14 @@
         "unsupported_installation": "This installation does not support self-update.",
         "check_failed": "Could not check for a newer release.",
         "download_failed": "Could not download the GitHub release.",
-        "provenance_failed": "Could not verify the release provenance. Upgrade manually if the trust root has rotated.",
+        "provenance_failed": "Could not verify the release provenance. Check the system clock and upgrade manually if verification still fails.",
         "invalid_archive": "The release archive has unexpected contents.",
         "version_probe_failed": "The executable did not report the expected version.",
         "install_failed": "Could not replace the installed executable.",
         "interrupted": "The update was interrupted.",
         "startup_failed": "The new daemon exited before becoming healthy.",
         "health_timeout": "The new daemon did not become healthy before the deadline.",
+        "health_timeout_macos": "The new daemon did not become healthy before the deadline. macOS may be waiting for workspace access. On the node, check System Settings > Privacy & Security > Files and Folders and the daemon logs.",
         "snapshot_failed": "Could not make a database snapshot before migration.",
         "restore_failed": "Could not restore the previous daemon or database."
       }

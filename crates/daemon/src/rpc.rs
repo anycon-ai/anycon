@@ -215,12 +215,17 @@ impl Rpc {
                     version: String,
                     #[serde(default)]
                     now: bool,
+                    #[serde(default)]
+                    claim: bool,
                 }
                 let request: LocalUpdate = params(p)?;
                 let version = c
                     .updates
                     .manual_version()
                     .filter(|v| Some(*v) == crate::update::Version::parse_strict(&request.version));
+                if request.claim && version.is_some() {
+                    c.installer.claim().map_err(update_error)?;
+                }
                 ok(c.installer
                     .trigger(c, caller, crate::update::Trigger::Local { now: request.now }, version)
                     .map_err(update_error)?)

@@ -36,7 +36,9 @@ mod install;
 mod provenance;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod release;
-pub use install::{check_locally, install_offline, installation_help, managed_by, status_offline, InstallError};
+pub use install::{
+    check_locally, install_offline, installation_help, managed_by, reason_message, status_offline, InstallError,
+};
 pub(crate) use install::{failure as install_error, Installer, Trigger};
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]

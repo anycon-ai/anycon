@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import type { NodeInfo, NodeStats, NodeUpdateStatus } from '@/protocol'
+import type { NodeInfo, NodeStats, NodeUpdateStatus, UpdateReason } from '@/protocol'
 import { useRemoveNode } from '@/api/queries'
 import { describeError } from '@/lib/errors'
 import { formatBytes, formatDateTime, formatDuration } from '@/lib/format'
@@ -90,8 +90,12 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
   if (!u && !status) return null
   const managed = status?.managed_by === 'installer'
   const busy = status && ['downloading', 'verifying', 'waiting_for_idle', 'installing'].includes(status.phase)
-  const blocked =
-    status?.last_rollback?.version === u?.latest && !!u ? t('nodeSettings.update.reasons.already_rolled_back') : null
+  const rollback = status?.last_rollback
+  const blocked = u && rollback?.version === u.latest && ['startup_failed', 'health_timeout', 'snapshot_failed'].includes(rollback.reason)
+  const reasonText = (reason: UpdateReason) => {
+    const key = reason === 'health_timeout' && info?.platform.startsWith('macos-') ? 'health_timeout_macos' : reason
+    return t(`nodeSettings.update.reasons.${key}`)
+  }
   const command =
     status?.managed_by === 'homebrew'
       ? 'brew upgrade anycon'
@@ -128,13 +132,13 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
           </span>
           <span aria-live="polite">
             {status.phase !== 'idle' ? t(`nodeSettings.update.phases.${status.phase}`, { version: status.version }) : null}
-            {status.reason ? <span className="block text-fg-muted">{t(`nodeSettings.update.reasons.${status.reason}`)}</span> : null}
+            {status.reason ? <span className="block text-fg-muted">{reasonText(status.reason)}</span> : null}
           </span>
           {status.last_rollback && status.phase !== 'rolled_back' ? (
             <span className="text-fg-muted">
               {t('nodeSettings.update.lastRollback', {
                 version: status.last_rollback.version,
-                reason: t(`nodeSettings.update.reasons.${status.last_rollback.reason}`),
+                reason: reasonText(status.last_rollback.reason),
               })}
             </span>
           ) : null}
@@ -145,7 +149,7 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
             </span>
           ) : null}
           {managed && !status.remote ? <span className="text-fg-muted">{t('nodeSettings.update.reasons.remote_disabled')}</span> : null}
-          {blocked ? <span className="text-fg-muted">{blocked}</span> : null}
+          {blocked ? <span className="text-fg-muted">{t('nodeSettings.update.reasons.already_rolled_back')}</span> : null}
           <Button
             variant="outline"
             size="sm"

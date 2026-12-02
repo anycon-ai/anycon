@@ -6,6 +6,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anycon_protocol::UpdateReason;
@@ -22,6 +23,7 @@ const SNAPSHOT: &str = "before-migration.sqlite";
 const HEALTH: &str = "healthy";
 const ROLE: &str = "ANYCON_UPDATE_ROLE";
 const TIMEOUT: Duration = Duration::from_secs(120);
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const STABILITY: Duration = Duration::from_secs(5);
 pub(crate) const RESTART: u8 = 75;
 pub(crate) const SNAPSHOT_FAILED: u8 = 76;
@@ -33,6 +35,34 @@ enum Phase {
     Committed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Child,
+    Supervisor,
+    Recover,
+}
+
+static PROCESS_ROLE: OnceLock<Option<Role>> = OnceLock::new();
+
+fn role_from_env() -> Option<Role> {
+    match std::env::var(ROLE).as_deref() {
+        Ok("child") => Some(Role::Child),
+        Ok("supervisor") => Some(Role::Supervisor),
+        Ok("recover") => Some(Role::Recover),
+        _ => None,
+    }
+}
+
+pub(crate) unsafe fn capture_role() {
+    PROCESS_ROLE.get_or_init(role_from_env);
+    // 调用方保证当前进程还没有其他线程。
+    unsafe { std::env::remove_var(ROLE) };
+}
+
+fn role() -> Option<Role> {
+    PROCESS_ROLE.get().copied().flatten()
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Journal {
     version: String,
@@ -42,6 +72,10 @@ struct Journal {
     docs: PathBuf,
     offline: bool,
     phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supervisor_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rollback_reason: Option<UpdateReason>,
 }
 
 impl Journal {
@@ -110,6 +144,23 @@ pub(crate) fn recoverable(paths: &Paths) -> io::Result<bool> {
     Ok(Journal::load(paths)?.is_some())
 }
 
+/// 只清理有明确更新前缀的目录，进行中的事务还要用它保存快照和健康标记。
+pub(crate) fn clean_downloads(paths: &Paths) -> io::Result<()> {
+    let home = paths.home.canonicalize()?;
+    let active = Journal::load(paths)?.map(|j| j.docs);
+    for entry in fs::read_dir(home)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with(release::DOWNLOAD_DIR_PREFIX)
+            && entry.file_type()?.is_dir()
+            && active.as_ref() != Some(&path)
+        {
+            crate::util::warn_err("remove a leftover update download", fs::remove_dir_all(path));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn stage(
     paths: &Paths,
     executable: &Path,
@@ -136,6 +187,8 @@ pub(super) fn stage(
         docs: prepared.directory.path().canonicalize()?,
         offline,
         phase: Phase::Staged,
+        supervisor_pid: None,
+        rollback_reason: None,
     };
     let _ = candidate.into_temp_path().keep()?;
     let _ = prepared.directory.keep();
@@ -156,18 +209,43 @@ pub(super) fn stage(
 }
 
 pub(crate) fn child() -> bool {
-    has_role("child")
-}
-
-fn has_role(role: &str) -> bool {
-    std::env::var_os(ROLE).is_some_and(|v| v == role)
+    role() == Some(Role::Child)
 }
 
 pub(crate) fn snapshot_path(paths: &Paths) -> io::Result<Option<PathBuf>> {
     if !child() {
         return Ok(None);
     }
-    Ok(Journal::load(paths)?.filter(|j| j.phase == Phase::Testing).map(|j| j.docs.join(SNAPSHOT)))
+    let journal = Journal::load(paths)?;
+    if let Some(journal) = journal.filter(|j| j.phase == Phase::Testing && j.rollback_reason.is_none()) {
+        if !parent_alive(journal.supervisor_pid) {
+            return Err(io::Error::other("the update supervisor has exited"));
+        }
+        return Ok(Some(journal.docs.join(SNAPSHOT)));
+    }
+    Err(io::Error::other("no active trial for the candidate daemon"))
+}
+
+fn parent_alive(expected: Option<u32>) -> bool {
+    expected.is_none_or(|pid| unsafe { libc::getppid() } as u32 == pid)
+}
+
+/// 父进程异常退出时，试启动的子进程不能继续持有数据库锁等待健康提交。
+pub(crate) fn watch_supervisor(paths: &Paths) -> io::Result<Option<tokio::task::JoinHandle<()>>> {
+    if !child() {
+        return Ok(None);
+    }
+    let Some(pid) = Journal::load(paths)?.and_then(|j| j.supervisor_pid) else { return Ok(None) };
+    let paths = paths.clone();
+    Ok(Some(tokio::spawn(async move {
+        loop {
+            match Journal::load(&paths) {
+                Ok(None | Some(Journal { phase: Phase::Committed, .. })) => return,
+                _ if !parent_alive(Some(pid)) => std::process::exit(1),
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    })))
 }
 
 /// 迁移前写完并同步快照之后才能开始写新版本的库。
@@ -203,12 +281,20 @@ pub(crate) fn handoff(paths: &Paths) -> Result<u8, DaemonError> {
 
 /// 普通启动遇上上次未完成的事务，先进入旧版监督进程再碰数据库或 workspace。
 pub(crate) async fn startup(paths: &Paths) -> Result<Option<u8>, DaemonError> {
+    startup_with_timeout(paths, TIMEOUT, STOP_TIMEOUT).await
+}
+
+async fn startup_with_timeout(
+    paths: &Paths,
+    timeout: Duration,
+    stop_timeout: Duration,
+) -> Result<Option<u8>, DaemonError> {
     if child() {
         return Ok(None);
     }
     let Some(journal) = Journal::load(paths)? else { return Ok(None) };
-    if has_role("supervisor") || has_role("recover") {
-        return supervise(paths, journal).await.map(Some);
+    if let Some(role @ (Role::Supervisor | Role::Recover)) = role() {
+        return supervise(paths, journal, role, timeout, stop_timeout).await.map(Some);
     }
     if journal.phase == Phase::Committed {
         let _lock = lock(&journal.executable.with_file_name(".anycon-update.lock"))?;
@@ -252,46 +338,92 @@ pub(crate) async fn mark_healthy(paths: &Paths) -> io::Result<()> {
     Ok(())
 }
 
-async fn supervise(paths: &Paths, mut journal: Journal) -> Result<u8, DaemonError> {
+async fn supervise(
+    paths: &Paths,
+    mut journal: Journal,
+    role: Role,
+    timeout: Duration,
+    stop_timeout: Duration,
+) -> Result<u8, DaemonError> {
+    let log = crate::config::LogConfig::default();
+    let log_guard = crate::logging::init(&paths.logs_dir(), &log.level, log.retention_days, true);
+    let result = supervise_inner(paths, &mut journal, role, timeout, stop_timeout).await;
+    if let Err(error) = &result {
+        tracing::error!(version = journal.version, %error, "update supervisor failed");
+    }
+    drop(log_guard); // exec 不会执行析构，先刷日志。
+    match result? {
+        Next::Exit(code) => Ok(code),
+        Next::Launch => Err(exec(&journal.executable, paths, None)),
+        Next::Trial(backup) => Err(exec(&backup, paths, Some("supervisor"))),
+    }
+}
+
+enum Next {
+    Exit(u8),
+    Launch,
+    Trial(PathBuf),
+}
+
+async fn supervise_inner(
+    paths: &Paths,
+    journal: &mut Journal,
+    role: Role,
+    timeout: Duration,
+    stop_timeout: Duration,
+) -> Result<Next, DaemonError> {
     let stop = crate::daemon::wait_for_stop_signal();
     tokio::pin!(stop);
     let update_lock = lock(&journal.executable.with_file_name(".anycon-update.lock"))?;
-    let daemon_lock = crate::daemon::DaemonLock::acquire(paths)?;
-    if has_role("recover") {
-        rollback(paths, &journal, UpdateReason::Interrupted)?;
-        drop(daemon_lock);
-        drop(update_lock);
-        return Err(exec(&journal.executable, paths, None));
+    if role == Role::Recover {
+        let reason = journal.rollback_reason.unwrap_or(UpdateReason::Interrupted);
+        tracing::info!(version = journal.version, ?reason, "recovering an interrupted update");
+        restore_binary(journal)?;
+        let recovered_lock = tokio::select! {
+            biased;
+            _ = &mut stop => None,
+            result = recovery_lock(paths) => Some(result?),
+        };
+        let Some(_daemon_lock) = recovered_lock else {
+            return Ok(Next::Exit(0));
+        };
+        rollback(paths, journal, reason)?;
+        return Ok(Next::Launch);
     }
+    let daemon_lock = crate::daemon::DaemonLock::acquire(paths)?;
     let health = journal.docs.join(HEALTH);
     without_file(&health)?;
+    journal.supervisor_pid = Some(std::process::id());
     journal.install(paths)?;
     drop(daemon_lock);
     let mut cmd = tokio::process::Command::from(daemon_command(&journal.executable, paths));
     cmd.env(ROLE, "child").kill_on_drop(true);
+    tracing::info!(version = journal.version, "starting update trial");
     let mut child = match cmd.spawn() {
         Ok(child) => child,
-        Err(_) => {
-            rollback(paths, &journal, UpdateReason::StartupFailed)?;
-            drop(update_lock);
-            return Err(exec(&journal.executable, paths, None));
+        Err(error) => {
+            tracing::warn!(%error, "could not start the candidate daemon");
+            rollback(paths, journal, UpdateReason::StartupFailed)?;
+            return Ok(Next::Launch);
         }
     };
-    let result = watch_candidate(&mut child, &health, TIMEOUT, &mut stop).await;
+    let result = watch_candidate(&mut child, &health, timeout, &mut stop).await;
     if let Err((reason, stop)) = result {
         let _ = child.start_kill();
-        tokio::time::timeout(Duration::from_secs(10), child.wait())
-            .await
-            .map_err(|_| io::Error::other("cannot stop the candidate daemon"))??;
+        if !matches!(tokio::time::timeout(stop_timeout, child.wait()).await, Ok(Ok(_))) {
+            // 候选尚可能持有 SQLite，先恢复可执行文件并记录原因。恢复进程等单实例锁再动数据库。
+            defer_rollback(paths, journal, reason)?;
+            tracing::warn!(version = journal.version, ?reason, "candidate did not exit; database recovery is pending");
+            return Ok(Next::Exit(if stop { 0 } else { 1 }));
+        }
         let _daemon_lock = crate::daemon::DaemonLock::acquire(paths)?;
-        rollback(paths, &journal, reason)?;
-        drop(_daemon_lock);
-        drop(update_lock);
-        return if stop { Ok(0) } else { Err(exec(&journal.executable, paths, None)) };
+        rollback(paths, journal, reason)?;
+        return Ok(if stop { Next::Exit(0) } else { Next::Launch });
     }
     journal.phase = Phase::Committed;
     journal.save(paths)?;
-    finalize(paths, &journal)?;
+    finalize(paths, journal)?;
+    tracing::info!(version = journal.version, "update trial committed");
     drop(update_lock);
     let status = tokio::select! {
         result = child.wait() => result?,
@@ -301,16 +433,25 @@ async fn supervise(paths: &Paths, mut journal: Journal) -> Result<u8, DaemonErro
                 unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
             }
             return match tokio::time::timeout(Duration::from_secs(20), child.wait()).await {
-                Ok(result) => result.map(|_| 0).map_err(Into::into),
-                Err(_) => { child.kill().await?; Ok(0) }
+                Ok(result) => result.map(|_| Next::Exit(0)).map_err(Into::into),
+                Err(_) => { let _ = child.start_kill(); Ok(Next::Exit(0)) }
             };
         }
     };
     if status.code() == Some(RESTART as i32) {
         let next = Journal::load(paths)?.ok_or_else(|| io::Error::other("update trial is missing"))?;
-        return Err(exec(&next.backup, paths, Some("supervisor")));
+        return Ok(Next::Trial(next.backup));
     }
-    Ok(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1))
+    Ok(Next::Exit(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1)))
+}
+
+async fn recovery_lock(paths: &Paths) -> Result<crate::daemon::DaemonLock, DaemonError> {
+    loop {
+        match crate::daemon::DaemonLock::acquire(paths) {
+            Err(DaemonError::AlreadyRunning(_)) => tokio::time::sleep(Duration::from_millis(250)).await,
+            result => return result,
+        }
+    }
 }
 
 async fn watch_candidate(
@@ -350,27 +491,39 @@ fn restore_snapshot(paths: &Paths, snapshot: &Path) -> io::Result<()> {
     sync_dir(&paths.home)
 }
 
+fn restore_binary(journal: &Journal) -> io::Result<()> {
+    // 候选文件还在代表没有 swap，例如在等待 exec 时停止了服务。
+    if journal.candidate.exists() {
+        return Ok(());
+    }
+    match same_file(&journal.executable, &journal.backup) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let parent = journal.executable.parent().ok_or_else(|| io::Error::other("missing install directory"))?;
+    let temp = release::private_dir(parent)?;
+    let previous = temp.path().join("restore");
+    fs::hard_link(&journal.backup, &previous)?;
+    fs::rename(previous, &journal.executable)?;
+    journal.sync_install_dir()
+}
+
+fn defer_rollback(paths: &Paths, journal: &mut Journal, reason: UpdateReason) -> io::Result<()> {
+    journal.rollback_reason = Some(reason);
+    let saved = journal.save(paths);
+    if let Err(error) = restore_binary(journal) {
+        let _ = install::finish_trial(paths, &journal.version()?, Some(UpdateReason::RestoreFailed));
+        return Err(error);
+    }
+    install::finish_trial(paths, &journal.version()?, Some(reason))?;
+    saved
+}
+
 fn rollback(paths: &Paths, journal: &Journal, reason: UpdateReason) -> io::Result<()> {
-    let result = (|| {
-        // 存在候选文件代表还没有 swap，例如在等待 exec 时停止了服务。
-        if !journal.candidate.exists()
-            && !same_file(&journal.executable, &journal.backup).or_else(|e| {
-                if e.kind() == io::ErrorKind::NotFound {
-                    Ok(false)
-                } else {
-                    Err(e)
-                }
-            })?
-        {
-            let parent = journal.executable.parent().ok_or_else(|| io::Error::other("missing install directory"))?;
-            let temp = release::private_dir(parent)?;
-            let previous = temp.path().join("restore");
-            fs::hard_link(&journal.backup, &previous)?;
-            fs::rename(previous, &journal.executable)?;
-            journal.sync_install_dir()?;
-        }
-        restore_snapshot(paths, &journal.docs.join(SNAPSHOT))
-    })();
+    tracing::warn!(version = journal.version, ?reason, "rolling back update trial");
+    let result = restore_binary(journal).and_then(|_| restore_snapshot(paths, &journal.docs.join(SNAPSHOT)));
     if let Err(error) = result {
         let _ = install::finish_trial(paths, &journal.version()?, Some(UpdateReason::RestoreFailed));
         return Err(error);
@@ -408,6 +561,9 @@ fn cleanup(paths: &Paths, journal: &Journal) -> io::Result<()> {
     let _ = fs::remove_dir_all(&journal.docs);
     Ok(())
 }
+
+#[cfg(test)]
+mod processes;
 
 #[cfg(test)]
 mod tests {
@@ -451,6 +607,68 @@ mod tests {
         fs::write(&binary, b"new binary").unwrap();
         stage(paths, exe, release::Prepared { directory, binary }, version, offline).unwrap();
         Journal::load(paths).unwrap().unwrap()
+    }
+
+    #[test]
+    fn journal_shape_is_compatible_across_releases() {
+        let value = serde_json::json!({
+            "version": "2.0.0",
+            "executable": "/install/anycon",
+            "backup": "/install/.anycon-candidate-example.backup",
+            "candidate": "/install/.anycon-candidate-example",
+            "docs": "/data/.anycon-update-download-example",
+            "offline": false,
+            "phase": "Testing",
+            "supervisor_pid": 123,
+            "rollback_reason": "health_timeout"
+        });
+        let journal: Journal = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(journal).unwrap(), value);
+        let mut extended = value.clone();
+        extended["future_field"] = serde_json::json!({"ignored": true});
+        let extended: Journal = serde_json::from_value(extended).unwrap();
+        assert_eq!(serde_json::to_value(extended).unwrap(), value);
+        let mut old = value;
+        old.as_object_mut().unwrap().remove("supervisor_pid");
+        old.as_object_mut().unwrap().remove("rollback_reason");
+        let old_journal: Journal = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(old_journal).unwrap(), old);
+        for (phase, json) in [(Phase::Staged, "Staged"), (Phase::Testing, "Testing"), (Phase::Committed, "Committed")] {
+            assert_eq!(serde_json::to_value(phase).unwrap(), json);
+        }
+        assert_eq!(ROLE, "ANYCON_UPDATE_ROLE");
+        assert_eq!(RESTART, 75);
+        assert_eq!(SNAPSHOT_FAILED, 76);
+        assert_eq!(HEALTH, "healthy");
+    }
+
+    #[test]
+    fn cleans_abandoned_downloads_and_preserves_the_active_trial() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::new(home.path());
+        let exe = home.path().join("anycon");
+        fs::write(&exe, b"old binary").unwrap();
+        let active_dir = tempfile::Builder::new().prefix(release::DOWNLOAD_DIR_PREFIX).tempdir_in(home.path()).unwrap();
+        let stale =
+            tempfile::Builder::new().prefix(release::DOWNLOAD_DIR_PREFIX).tempdir_in(home.path()).unwrap().keep();
+        let unrelated = release::private_dir(home.path()).unwrap();
+        let binary = active_dir.path().join("anycon");
+        fs::write(&binary, b"new binary").unwrap();
+        stage(
+            &paths,
+            &exe,
+            release::Prepared { directory: active_dir, binary },
+            Version::parse_strict("2.0.0").unwrap(),
+            false,
+        )
+        .unwrap();
+        let journal = Journal::load(&paths).unwrap().unwrap();
+
+        clean_downloads(&paths).unwrap();
+
+        assert!(!stale.exists());
+        assert!(journal.docs.is_dir());
+        assert!(unrelated.path().is_dir());
     }
 
     #[test]

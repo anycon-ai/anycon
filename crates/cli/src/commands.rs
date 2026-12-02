@@ -213,19 +213,21 @@ pub async fn daemon(app: &App, a: DaemonArgs) -> Result<u8> {
 
 pub async fn update(app: &App, args: UpdateArgs) -> Result<u8> {
     use anycon_daemon::local_methods;
-    use anycon_daemon::update::{check_locally, install_offline, installation_help, managed_by, RUNNING_VERSION};
+    use anycon_daemon::update::{
+        check_locally, install_offline, installation_help, reason_message, status_offline, RUNNING_VERSION,
+    };
     let connection = match app.local_conn().await {
         Ok(conn) => Some(conn),
         Err(e) if e.exit == EXIT_OFFLINE || e.code == "not_initialized" => None,
         Err(e) => return Err(e),
     };
-    let mut install = managed_by(&app.paths);
+    let mut status = None;
     let mut current = RUNNING_VERSION.to_owned();
     let latest = if let Some(conn) = &connection {
         let info: NodeInfo = conn.call(methods::NODE_INFO, json!({})).await?;
         current = info.version;
-        if let Some(update) = info.update {
-            install = update.managed_by;
+        status = info.update;
+        if status.is_some() {
             conn.call(local_methods::UPDATE_CHECK, json!({})).await?
         } else if args.check {
             check_locally().await.map_err(|e| CliError::general(e.to_string()))?
@@ -237,11 +239,13 @@ pub async fn update(app: &App, args: UpdateArgs) -> Result<u8> {
     } else {
         check_locally().await.map_err(|e| CliError::general(e.to_string()))?
     };
+    let status = status.unwrap_or_else(|| status_offline(&app.paths, &Config::load(&app.paths).unwrap_or_default()));
+    let install = status.managed_by;
     let guidance = installation_help(install);
     if args.check || latest.is_none() {
         if app.json() {
             app.out.json_line(
-                &json!({ "current": current, "latest": latest, "managed_by": install, "guidance": guidance }),
+                &json!({ "current": current, "latest": latest, "managed_by": install, "guidance": guidance, "update": status }),
             );
         } else {
             if let Some(latest) = latest {
@@ -252,18 +256,29 @@ pub async fn update(app: &App, args: UpdateArgs) -> Result<u8> {
             if let Some(guidance) = guidance {
                 println!("{guidance}.");
             }
+            if let Some(rollback) = status.last_rollback {
+                println!("Last rollback from anycon {}. {}", rollback.version, reason_message(rollback.reason));
+            }
         }
         return Ok(0);
     }
     let version = latest.expect("latest was checked");
-    if let Some(guidance) = guidance {
+    let claim = install == UpdateManagedBy::Unmanaged;
+    if let Some(guidance) = guidance.filter(|_| !claim) {
         return Err(CliError::general(guidance));
+    }
+    if claim {
+        eprintln!("This installation is unmarked. Confirmation registers it for self-update and installs anycon {version} from GitHub.");
     }
     if !args.yes {
         if !std::io::stdin().is_terminal() || app.json() {
             return Err(CliError::usage("use -y to confirm the installation non-interactively"));
         }
-        eprint!("Install anycon {version} from GitHub? [y/N] ");
+        if claim {
+            eprint!("Register this installation and update? [y/N] ");
+        } else {
+            eprint!("Install anycon {version} from GitHub? [y/N] ");
+        }
         std::io::stderr().flush().map_err(|e| CliError::general(e.to_string()))?;
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer).map_err(|e| CliError::general(e.to_string()))?;
@@ -272,15 +287,18 @@ pub async fn update(app: &App, args: UpdateArgs) -> Result<u8> {
         }
     }
     if let Some(conn) = connection {
-        let status: NodeUpdateStatus =
-            conn.call(local_methods::UPDATE, json!({ "version": version, "now": args.now })).await?;
+        let mut params = json!({ "version": version, "now": args.now });
+        if claim {
+            params["claim"] = json!(true);
+        }
+        let status: NodeUpdateStatus = conn.call(local_methods::UPDATE, params).await?;
         if app.json() {
             app.out.json_line(&status);
         } else {
             println!("Update to anycon {version} started. Check progress with `anycon doctor`.");
         }
     } else {
-        install_offline(&app.paths, &version).await.map_err(|e| CliError::general(e.to_string()))?;
+        install_offline(&app.paths, &version, claim).await.map_err(|e| CliError::general(e.to_string()))?;
         if app.json() {
             app.out.json_line(&json!({ "version": version, "phase": "installing" }));
         } else {

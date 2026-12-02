@@ -2048,7 +2048,7 @@
         "cargo": "通过 Cargo 安装。",
         "dev": "开发构建，请从源码重新构建。",
         "readonly": "安装目录只读，请在节点机器上升级。",
-        "unmanaged": "用发布安装脚本重新安装后即可自更新。",
+        "unmanaged": "在节点机器上运行 anycon update 并确认这份独立安装，或用发布安装脚本重新安装。",
         "unsupported": "这个平台不支持自更新。"
       },
       "phases": {
@@ -2068,13 +2068,14 @@
         "unsupported_installation": "这种安装方式不支持自更新。",
         "check_failed": "无法检查新版本。",
         "download_failed": "无法下载 GitHub 发布文件。",
-        "provenance_failed": "无法校验发布的来源证明。如果信任根已轮换，请手动升级。",
+        "provenance_failed": "无法校验发布的来源证明。请检查系统时间，若仍无法校验，请手动升级。",
         "invalid_archive": "发布包里的文件不符合预期。",
         "version_probe_failed": "新程序报告的版本与预期不符。",
         "install_failed": "无法替换已安装的程序。",
         "interrupted": "更新中断。",
         "startup_failed": "新版 daemon 达到健康状态前退出了。",
         "health_timeout": "新版 daemon 未能在时限内达到健康状态。",
+        "health_timeout_macos": "新版 daemon 未能在时限内达到健康状态。macOS 可能正在等待工作区访问授权。请在节点机器上查看「系统设置 > 隐私与安全性 > 文件与文件夹」以及 daemon 日志。",
         "snapshot_failed": "迁移前无法创建数据库快照。",
         "restore_failed": "无法恢复旧版 daemon 或数据库。"
       }

@@ -16,10 +16,10 @@ import { AboutTab } from './LimitsAndAbout'
 
 const NODE = 'n'.repeat(32)
 
-function mount(update?: NodeUpdateAvailable, status?: NodeUpdateStatus, online = false) {
+function mount(update?: NodeUpdateAvailable, status?: NodeUpdateStatus, online = false, platform = 'linux-x86_64') {
   // 节点离线：不去取 node.stats，只看 node.info 里已有的内容
   useNodes.setState({
-    byId: { [NODE]: nodeEntry({ id: NODE, conn: online ? 'ready' : 'peer_offline', info: nodeInfo({ version: '0.3.1', update_available: update, update: status }) }) },
+    byId: { [NODE]: nodeEntry({ id: NODE, conn: online ? 'ready' : 'peer_offline', info: nodeInfo({ version: '0.3.1', platform, update_available: update, update: status }) }) },
     order: [NODE],
     loaded: true,
   })
@@ -87,5 +87,18 @@ describe('about: update notice', () => {
     expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
     expect(screen.getByText('Rolled back from v0.4.0.', { exact: false })).toBeInTheDocument()
     expect(screen.getByText('The new daemon did not become healthy before the deadline.')).toBeInTheDocument()
+  })
+
+  it('shows the macOS permission hint and blocks retry after a health timeout', () => {
+    const last_rollback = { version: good.latest, reason: 'health_timeout' } as const
+    mount(good, { ...idle, phase: 'rolled_back', version: good.latest, reason: last_rollback.reason, last_rollback }, true, 'macos-aarch64')
+    expect(screen.getByText(/System Settings > Privacy & Security > Files and Folders/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
+  })
+
+  it('allows retry after an interrupted update', () => {
+    const last_rollback = { version: good.latest, reason: 'interrupted' } as const
+    mount(good, { ...idle, phase: 'rolled_back', version: good.latest, reason: last_rollback.reason, last_rollback }, true)
+    expect(screen.getByRole('button', { name: 'Update now' })).toBeEnabled()
   })
 })

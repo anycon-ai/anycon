@@ -19,6 +19,7 @@ use super::{provenance, Version};
 const BASE: &str = "https://github.com/anycon-ai/anycon/releases/download";
 const HOSTS: &[&str] = &["github.com", "release-assets.githubusercontent.com"];
 const BUNDLE: &str = "provenance.sigstore.json";
+pub(super) const DOWNLOAD_DIR_PREFIX: &str = ".anycon-update-download-";
 const MAX_REDIRECTS: usize = 4;
 const MAX_ARCHIVE: usize = 128 * 1024 * 1024;
 const MAX_BUNDLE: usize = 512 * 1024;
@@ -148,7 +149,10 @@ fn release_dir() -> String {
 }
 
 pub(super) async fn fetch(home: &Path, version: &Version) -> Result<Download, Error> {
-    let directory = private_dir(home)?;
+    let directory = tempfile::Builder::new()
+        .prefix(DOWNLOAD_DIR_PREFIX)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(home)?;
     let name = release_dir();
     let base = format!("{BASE}/v{version}");
     let mut archive = NamedTempFile::new_in(&directory)?;

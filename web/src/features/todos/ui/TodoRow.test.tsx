@@ -1,6 +1,7 @@
 // 清单行的触控行为（spec/web.md § 4.12）：长按弹菜单、抬手后的 click 不再「打开这一项」、多选时不滑动不长按、行不可选中文字。
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatDateTime } from '@/lib/format'
 import { todoItem } from '@/test/factories'
 import { LONG_PRESS_MS } from '../swipe'
 import type { ViewTodo } from '../types'
@@ -52,6 +53,16 @@ describe('TodoRow touch behaviour', () => {
   it('the row does not let the text be selected (select-none)', () => {
     render(<TodoRow item={item()} selected={false} multi={false} checked={false} {...handlers()} />)
     expect(screen.getByTestId('todo-row').className).toMatch(/select-none/)
+  })
+
+  it('a closed row shows when the item started; an open row does not', () => {
+    const created = Date.UTC(2026, 0, 2, 3, 4)
+    const closed: ViewTodo = { ...item(), state: 'done', created_ms: created, closed_ms: created + 60_000 }
+    const { unmount } = render(<TodoRow item={closed} selected={false} multi={false} checked={false} {...handlers()} />)
+    expect(screen.getByTestId('todo-main')).toHaveTextContent(`started ${formatDateTime(created, 'en')}`)
+    unmount()
+    render(<TodoRow item={{ ...item(), created_ms: created }} selected={false} multi={false} checked={false} {...handlers()} />)
+    expect(screen.getByTestId('todo-main')).not.toHaveTextContent('started')
   })
 
   it('a row with a half-written edit carries a visible chip', () => {

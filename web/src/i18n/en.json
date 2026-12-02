@@ -467,6 +467,7 @@
     "due": "Due",
     "none": "None",
     "dueAt": "due {{time}}",
+    "startedAt": "started {{time}}",
     "noSupport": "None of the selected nodes keeps a to-do list. Update the node’s daemon, or tick a node that does, to use to-dos.",
     "unsupportedTitle": "To-dos are not available here",
     "empty": "No to-dos",

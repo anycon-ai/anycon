@@ -466,6 +466,7 @@
     "due": "期望时间",
     "none": "无",
     "dueAt": "{{time}} 前",
+    "startedAt": "{{time}} 开始",
     "noSupport": "勾选的节点都没有清单。升级节点上的 daemon，或者勾上支持清单的节点，才能使用清单。",
     "unsupportedTitle": "这里用不了清单",
     "empty": "清单是空的",

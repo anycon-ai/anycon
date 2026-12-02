@@ -1850,13 +1850,13 @@ ExtractRun {
 
 ### 24.6 安装入口和状态
 
-macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）的独立 `anycon` 二进制用同目录的 `.anycon-install` 标记启用自更新。安装脚本会写这个标记。已有的独立安装在目录可写时，可在本机运行 `anycon update`，确认后补写标记并继续安装。`--check`、自动和远程触发都不会补写。解析后的 Homebrew 前缀 / Cellar、Cargo 的 `$CARGO_HOME/bin`（缺省 `~/.cargo/bin`）、开发构建和目录不可写的安装各用原方式升级。Windows 也不支持自更新，运行中的 exe 无法用同一机制替换，计划任务还用 `anyconw.exe`。
+macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）的独立 `anycon` 二进制用同目录的 `.anycon-install` 标记启用自更新。安装脚本会写这个标记。已有的独立安装在目录可写时，可在本机运行 `anycon update` 并确认认领。更新通过启动健康检查并提交后才写标记，失败或没有新版时保留原状。`--check`、自动和远程触发都不会补写。解析后的 Homebrew 前缀 / Cellar、Cargo 的 `$CARGO_HOME/bin`（缺省 `~/.cargo/bin`）或安装根带 `.crates.toml` / `.crates2.json` 的 `bin/`、开发构建和目录不可写的安装各用原方式升级。以 root（有效 UID 为 0）运行时，自更新和认领均不可用，已有待恢复事务须由安装所有者启动处理。Windows 也不支持自更新，运行中的 exe 无法用同一机制替换，计划任务还用 `anyconw.exe`。
 
 - 自动安装只在 `auto = true` 且检查已发现更新时尝试。
 - 本机 `anycon update` 检查一次，由用户确认（`-y` 跳过确认）。`--check` 只显示。`--now` 允许带着活跃工作重启。daemon 在线时从本机 socket 触发，离线时 CLI 拿到单实例锁后自己安装，下一次启动由旧版监督。
 - 远程 `node.update` 只接受空参数，只装 `node.info.update_available` 指出的正式版。不另发检查。拒绝 `remote = false`、Twin 设备、没有已知新版、不可自更新、已有更新在跑等情况。接受的触发记审计。
 
-`node.info.update` 和 `node.update_changed` 报告安装方式、两个开关、下载、校验、等空闲、安装、成功、回滚和失败及原因。安装和回滚状态在 `update-install.json`，同一节点一次只有一个更新。停止重试的原因见 § 24.8。Twin 设备收不到这些状态或通知。
+`node.info.update` 和 `node.update_changed` 报告安装方式、两个开关、下载、校验、等空闲、安装、回滚中、已回滚、成功和失败及原因。安装和回滚状态在 `update-install.json`，同一节点一次只有一个更新。停止重试的原因见 § 24.8。Twin 设备收不到这些状态或通知。
 
 ### 24.7 下载、校验和安装
 
@@ -1871,14 +1871,14 @@ macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）的独立 `anycon` 二进制
 
 launchd（`KeepAlive`）和 systemd（`Restart=always`）在候选退出时仍跟踪监督主 PID，它和候选处在原进程组 / control group。停止任务时管理器可向两者发送信号。健康后监督进程继续等待子进程，并把停止信号传给它。前台启动使用同一过程。
 
-发出 SIGKILL 后，监督进程最多等候 10 秒回收候选。若候选仍未退出，先还原旧二进制，记录回滚原因并保留事务，然后退出。下次启动的 `recover` 进程等残留候选释放单实例锁，再还原数据库和启动旧版，等锁期间可响应服务停止信号。监督进程遭强制终止时也走该恢复入口。候选会在试启动期间检测父监督进程消失并退出。只有 `startup_failed`、`health_timeout` 和 `snapshot_failed` 会将该版本加入停止重试名单，机器重启、正常停止或 Staged 阶段中断产生的 `interrupted` 只记录回滚。本机显式更新仍可重试名单内的版本。
+发出 SIGKILL 后，监督进程最多等候 10 秒回收候选。若候选仍未退出，先还原旧二进制，记录回滚原因并保留事务，然后退出。下次启动的 `recover` 进程等残留候选释放单实例锁，再还原数据库和启动旧版。等锁期间状态为 `rolling_back`，数据库恢复后才记为 `rolled_back`。首次等锁及此后每 30 秒在 daemon 日志记一条带持锁 PID 的警告，期间仍响应服务停止信号。如果残留进程卡在内核里不退出，等待可能持续下去。此时在节点机器上用 `anycon doctor` 查看当前状态，并检查 daemon 日志里的 PID 及系统授权。若无法让进程退出，可重启机器，再以安装所有者身份启动服务继续恢复。Web 离线时显示最近收到的状态并提示在节点上核对。监督进程遭强制终止时也走该恢复入口。候选会在试启动期间检测父监督进程消失并退出。只有 `startup_failed`、`health_timeout` 和 `snapshot_failed` 会将该版本加入停止重试名单，机器重启、正常停止或 Staged 阶段中断产生的 `interrupted` 只记录回滚。本机显式更新仍可重试名单内的版本。
 
 若新版有未执行迁移，先用 SQLite `VACUUM INTO` 在这次试启动的私有临时目录写并同步快照，再运行迁移。找不到足够空间作快照时不执行迁移并回滚。恢复快照会丢掉失败试启动期间写入的数据。不能恢复时保留事务和错误以便诊断。
 
 **跨版本兼容。** 旧版监督进程与新版试启动进程分别来自不同版本。以下接口须保持兼容：
 
 - 进程入口为 `daemon --foreground --home <数据目录>`。`ANYCON_UPDATE_ROLE` 的值为 `supervisor`（启动试运行）、`child`（候选）或 `recover`（恢复未完成事务）。进程入口读完即从环境移除，exec 或启动下一进程时按需显式设置。
-- 数据目录的 `update-trial.json` 使用字段 `version`、`executable`、`backup`、`candidate`、`docs`、`offline`、`phase`。`phase` 取 `Staged`、`Testing` 或 `Committed`。`supervisor_pid` 和 `rollback_reason` 是可选字段，反序列化应忽略未知字段。`docs` 指向试启动的私有目录。
+- 数据目录的 `update-trial.json` 使用字段 `version`、`executable`、`backup`、`candidate`、`docs`、`offline`、`phase`。`phase` 取 `Staged`、`Testing` 或 `Committed`。`supervisor_pid`、`rollback_reason` 和 `claim` 是可选字段（`claim` 缺省为 false，表示提交成功后是否补写安装标记），反序列化应忽略未知字段。`docs` 指向试启动的私有目录。
 - `docs/healthy` 表示健康，`docs/before-migration.sqlite` 是迁移前的快照，这里的 `docs` 是事务字段指向的目录。
 - 常驻候选退出码 `75` 表示新一轮更新已暂存，原监督进程读取新事务并 exec 到下一个旧版备份。试启动退出码 `76` 表示迁移前创建快照失败。
 

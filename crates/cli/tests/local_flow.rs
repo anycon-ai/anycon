@@ -6,6 +6,39 @@ use std::time::Duration;
 
 use common::*;
 
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[tokio::test]
+async fn daemon_does_not_pass_its_update_role_to_the_login_shell() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    init(&home, &d.path().join("ws"), "box", None).await;
+    let shell = d.path().join("record-env");
+    std::fs::write(
+        &shell,
+        r#"#!/bin/sh
+printf '%s' "${ANYCON_UPDATE_ROLE-unset}" > "$ANYCON_HOME/shell-role"
+exec /usr/bin/env -0
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let daemon = start_daemon(
+        &home,
+        &[
+            ("SHELL", shell.to_str().unwrap()),
+            ("ANYCON_AGENTS__ENV_FROM_LOGIN_SHELL", "true"),
+            ("ANYCON_UPDATE_ROLE", "recover"),
+            ("HOME", home.to_str().unwrap()),
+            ("PATH", "/usr/bin:/bin"),
+        ],
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(home.join("shell-role")).unwrap(), "unset");
+    daemon.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exit_codes_before_and_after_init() {
     let d = tempfile::tempdir().unwrap();

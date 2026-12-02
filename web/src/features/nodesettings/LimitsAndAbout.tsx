@@ -89,7 +89,7 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
   const [pending, setPending] = useState(false)
   if (!u && !status) return null
   const managed = status?.managed_by === 'installer'
-  const busy = status && ['downloading', 'verifying', 'waiting_for_idle', 'installing'].includes(status.phase)
+  const busy = status && ['downloading', 'verifying', 'waiting_for_idle', 'installing', 'rolling_back'].includes(status.phase)
   const rollback = status?.last_rollback
   const blocked = u && rollback?.version === u.latest && ['startup_failed', 'health_timeout', 'snapshot_failed'].includes(rollback.reason)
   const reasonText = (reason: UpdateReason) => {
@@ -133,6 +133,7 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
           <span aria-live="polite">
             {status.phase !== 'idle' ? t(`nodeSettings.update.phases.${status.phase}`, { version: status.version }) : null}
             {status.reason ? <span className="block text-fg-muted">{reasonText(status.reason)}</span> : null}
+            {busy && !online ? <span className="block text-fg-muted">{t('nodeSettings.update.offlineProgress')}</span> : null}
           </span>
           {status.last_rollback && status.phase !== 'rolled_back' ? (
             <span className="text-fg-muted">

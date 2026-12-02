@@ -30,7 +30,11 @@ impl State {
     fn active(&self) -> bool {
         matches!(
             self.phase,
-            UpdatePhase::Downloading | UpdatePhase::Verifying | UpdatePhase::WaitingForIdle | UpdatePhase::Installing
+            UpdatePhase::Downloading
+                | UpdatePhase::Verifying
+                | UpdatePhase::WaitingForIdle
+                | UpdatePhase::Installing
+                | UpdatePhase::RollingBack
         )
     }
 
@@ -45,6 +49,15 @@ impl State {
             last_rollback: self.last_rollback.clone(),
         }
     }
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(super) fn pending_rollback(paths: &Paths, version: &Version, reason: UpdateReason) -> std::io::Result<()> {
+    let mut state = load(paths);
+    state.phase = UpdatePhase::RollingBack;
+    state.version = Some(version.to_string());
+    state.reason = Some(reason);
+    save(paths, &state)
 }
 
 fn load(paths: &Paths) -> State {
@@ -124,6 +137,7 @@ pub fn installation_help(managed_by: UpdateManagedBy) -> Option<&'static str> {
         Dev => "Rebuild this development installation from source",
         Readonly => "Upgrade manually with write access to the installation directory",
         Unmanaged => "Run `anycon update` locally to confirm this standalone installation, or reinstall with the release install script",
+        Root => "Self-update is unavailable as root. Run anycon as the installation owner or upgrade manually",
         Unsupported => "Self-update is unavailable on this platform. Run the release installer to upgrade",
     })
 }
@@ -133,19 +147,37 @@ fn discover(_paths: &Paths) -> (UpdateManagedBy, Option<PathBuf>) {
     if !cfg!(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "aarch64", target_arch = "x86_64"))) {
         return (Unsupported, None);
     }
+    if running_as_root() {
+        return (Root, None);
+    }
     if cfg!(debug_assertions) {
         return (Dev, None);
     }
     let Some(exe) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()) else {
         return (Unmanaged, None);
     };
+    let reason = classify_current(&exe);
+    let eligible = matches!(reason, Installer | Unmanaged) && exe.file_name().is_some_and(|n| n == "anycon");
+    (reason, eligible.then_some(exe))
+}
+
+pub fn running_as_root() -> bool {
+    #[cfg(unix)]
+    {
+        (unsafe { libc::geteuid() }) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn classify_current(exe: &Path) -> UpdateManagedBy {
     let cargo = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
     let brew = std::env::var_os("HOMEBREW_PREFIX").map(PathBuf::from);
-    let reason = classify(&exe, cargo.as_deref(), brew.as_deref());
-    let eligible = matches!(reason, Installer | Unmanaged) && exe.file_name().is_some_and(|n| n == "anycon");
-    (reason, eligible.then_some(exe))
+    classify(exe, cargo.as_deref(), brew.as_deref())
 }
 
 fn marked(exe: &Path) -> bool {
@@ -156,7 +188,11 @@ fn classify(exe: &Path, cargo_home: Option<&Path>, brew_prefix: Option<&Path>) -
     use UpdateManagedBy::*;
     let Some(parent) = exe.parent() else { return Unmanaged };
     let canonical_or_original = |p: PathBuf| p.canonicalize().unwrap_or(p);
-    if cargo_home.is_some_and(|p| exe.starts_with(canonical_or_original(p.join("bin")))) {
+    let cargo_metadata = parent.file_name().is_some_and(|name| name == "bin")
+        && parent.parent().is_some_and(|root| {
+            [".crates.toml", ".crates2.json"].iter().any(|name| root.join(name).symlink_metadata().is_ok())
+        });
+    if cargo_metadata || cargo_home.is_some_and(|p| exe.starts_with(canonical_or_original(p.join("bin")))) {
         return Cargo;
     }
     let brew_cellar = exe.components().any(|c| c.as_os_str() == "Cellar");
@@ -174,7 +210,36 @@ fn classify(exe: &Path, cargo_home: Option<&Path>, brew_prefix: Option<&Path>) -
     }
 }
 
-fn claim_executable(exe: &Path) -> Result<(), InstallError> {
+fn unavailable(managed_by: UpdateManagedBy) -> InstallError {
+    let mut error = failure(UpdateReason::UnsupportedInstallation);
+    if let Some(message) = installation_help(managed_by) {
+        error.message = message;
+    }
+    error
+}
+
+fn authorize_install(managed_by: UpdateManagedBy, exe: Option<&Path>, claim: bool) -> Result<bool, InstallError> {
+    use UpdateManagedBy::*;
+    match (managed_by, exe, claim) {
+        (Installer, Some(_), _) => Ok(false),
+        (Unmanaged, Some(exe), true) => match classify_current(exe) {
+            Unmanaged => Ok(true),
+            Installer => Ok(false),
+            other => Err(unavailable(other)),
+        },
+        _ => Err(unavailable(managed_by)),
+    }
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(super) fn validate_claim(exe: &Path) -> Result<(), InstallError> {
+    authorize_install(if running_as_root() { UpdateManagedBy::Root } else { classify_current(exe) }, Some(exe), true)
+        .map(|_| ())
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(super) fn record_claim(exe: &Path) -> Result<(), InstallError> {
+    validate_claim(exe)?;
     if marked(exe) {
         return Ok(());
     }
@@ -209,7 +274,7 @@ pub async fn check_locally() -> Result<Option<String>, InstallError> {
 pub(crate) enum Trigger {
     Automatic,
     Remote,
-    Local { now: bool },
+    Local { now: bool, claim: bool },
 }
 
 pub(crate) struct Installer {
@@ -227,14 +292,15 @@ pub(crate) struct Installer {
 
 impl Installer {
     pub fn new(paths: &Paths, embedded: bool) -> Arc<Self> {
-        let (managed_by, exe) = if embedded { (UpdateManagedBy::Dev, None) } else { discover(paths) };
+        let (managed_by, exe) =
+            if embedded && !running_as_root() { (UpdateManagedBy::Dev, None) } else { discover(paths) };
         let mut state = load(paths);
         #[cfg(all(
             any(target_os = "macos", target_os = "linux"),
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        let trial_in_progress =
-            state.phase == UpdatePhase::Installing && super::trial::recoverable(paths).unwrap_or(false);
+        let trial_in_progress = matches!(state.phase, UpdatePhase::Installing | UpdatePhase::RollingBack)
+            && super::trial::recoverable(paths).unwrap_or(false);
         #[cfg(not(all(
             any(target_os = "macos", target_os = "linux"),
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -274,11 +340,6 @@ impl Installer {
             return UpdateManagedBy::Installer;
         }
         self.managed_by
-    }
-
-    pub fn claim(&self) -> Result<(), InstallError> {
-        let exe = self.exe.as_deref().ok_or_else(|| failure(UpdateReason::UnsupportedInstallation))?;
-        claim_executable(exe)
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -348,14 +409,11 @@ impl Installer {
         if trigger == Trigger::Remote && !cfg.update.remote {
             return Err(failure(UpdateReason::RemoteDisabled));
         }
-        let managed_by = self.managed_by();
-        if managed_by != UpdateManagedBy::Installer {
-            let mut error = failure(UpdateReason::UnsupportedInstallation);
-            if let Some(message) = installation_help(managed_by) {
-                error.message = message;
-            }
-            return Err(error);
-        }
+        let claim = authorize_install(
+            self.managed_by(),
+            self.exe.as_deref(),
+            matches!(trigger, Trigger::Local { claim: true, .. }),
+        )?;
         let version =
             version.filter(|v| is_newer(v, RUNNING_VERSION)).ok_or_else(|| failure(UpdateReason::NoUpdate))?;
         let version_string = version.to_string();
@@ -375,7 +433,7 @@ impl Installer {
                 ctx.audit.record(&caller, "node.update", Some(&version_string), serde_json::json!({
                     "source": match trigger { Trigger::Local { .. } => "local", Trigger::Automatic => "automatic", Trigger::Remote => "remote" }
                 })).await;
-                if let Err(e) = installer.prepare(&ctx, trigger, version).await {
+                if let Err(e) = installer.prepare(&ctx, trigger, version, claim).await {
                     tracing::warn!(reason = ?e.reason, "update failed");
                     let _ = installer.transition(&ctx, UpdatePhase::Failed, Some(e.reason));
                 }
@@ -385,7 +443,7 @@ impl Installer {
             any(target_os = "macos", target_os = "linux"),
             any(target_arch = "x86_64", target_arch = "aarch64")
         )))]
-        let _ = caller;
+        let _ = (caller, claim);
         Ok(status)
     }
 
@@ -408,7 +466,13 @@ impl Installer {
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
-    async fn prepare(&self, ctx: &crate::Ctx, trigger: Trigger, version: Version) -> Result<(), InstallError> {
+    async fn prepare(
+        &self,
+        ctx: &crate::Ctx,
+        trigger: Trigger,
+        version: Version,
+        claim: bool,
+    ) -> Result<(), InstallError> {
         use super::release;
         check_trigger(ctx, trigger)?;
         let download = release::fetch(&self.paths.home, &version).await.map_err(InstallError::from)?;
@@ -421,13 +485,19 @@ impl Installer {
         self.transition(ctx, UpdatePhase::WaitingForIdle, None)?;
         loop {
             check_trigger(ctx, trigger)?;
-            let forced = matches!(trigger, Trigger::Local { now: true });
+            let forced = matches!(trigger, Trigger::Local { now: true, .. });
             let gate = if forced { None } else { self.try_idle_gate(ctx).await };
             if forced || gate.is_some() {
                 check_trigger(ctx, trigger)?;
                 self.transition(ctx, UpdatePhase::Installing, None)?;
-                super::trial::stage(&self.paths, exe, prepared, version, false)
-                    .map_err(|_| failure(UpdateReason::InstallFailed))?;
+                super::trial::stage(
+                    &self.paths,
+                    exe,
+                    prepared,
+                    version,
+                    super::trial::StageOptions { offline: false, claim },
+                )
+                .map_err(|_| failure(UpdateReason::InstallFailed))?;
                 *self.restart_gate.lock().unwrap() = gate;
                 self.ready.notify_one();
                 return Ok(());
@@ -517,10 +587,8 @@ pub async fn install_offline(paths: &Paths, version: &str, claim: bool) -> Resul
     #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let (managed_by, exe) = discover(paths);
-        let exe = exe.ok_or_else(|| failure(UpdateReason::UnsupportedInstallation))?;
-        if managed_by != UpdateManagedBy::Installer && !claim {
-            return Err(failure(UpdateReason::UnsupportedInstallation));
-        }
+        let claim = authorize_install(managed_by, exe.as_deref(), claim)?;
+        let exe = exe.ok_or_else(|| unavailable(managed_by))?;
         let version = Version::parse_strict(version)
             .filter(|v| is_newer(v, RUNNING_VERSION))
             .ok_or_else(|| failure(UpdateReason::NoUpdate))?;
@@ -534,9 +602,6 @@ pub async fn install_offline(paths: &Paths, version: &str, claim: bool) -> Resul
         })?;
         if super::trial::recoverable(paths).map_err(|_| failure(UpdateReason::InstallFailed))? {
             return Err(failure(UpdateReason::Busy));
-        }
-        if claim {
-            claim_executable(&exe)?;
         }
         let mut state = load(paths);
         state.phase = UpdatePhase::Downloading;
@@ -553,7 +618,8 @@ pub async fn install_offline(paths: &Paths, version: &str, claim: bool) -> Resul
             super::release::probe(&prepared.binary, &version.to_string()).await?;
             state.phase = UpdatePhase::Installing;
             save(paths, &state).map_err(|_| failure(UpdateReason::InstallFailed))?;
-            super::trial::stage(paths, &exe, prepared, version, true).map_err(|_| failure(UpdateReason::InstallFailed))
+            super::trial::stage(paths, &exe, prepared, version, super::trial::StageOptions { offline: true, claim })
+                .map_err(|_| failure(UpdateReason::InstallFailed))
         }
         .await;
         if let Err(e) = &result {
@@ -588,8 +654,7 @@ mod tests {
         std::fs::write(&standalone, b"exe").unwrap();
         assert_eq!(classify(&standalone, Some(&cargo), Some(&brew)), UpdateManagedBy::Unmanaged);
         assert!(!bin.join(MARKER).exists());
-        claim_executable(&standalone).unwrap();
-        claim_executable(&standalone).unwrap();
+        std::fs::write(bin.join(MARKER), MARKER_CONTENT).unwrap();
         assert_eq!(classify(&standalone, Some(&cargo), Some(&brew)), UpdateManagedBy::Installer);
         assert_eq!(classify(&cargo.join("bin/anycon"), Some(&cargo), None), UpdateManagedBy::Cargo);
         assert_eq!(classify(&brew.join("bin/anycon"), None, Some(&brew)), UpdateManagedBy::Homebrew);
@@ -597,13 +662,15 @@ mod tests {
             classify(&root.path().join("prefix/Cellar/anycon/1.0.0/bin/anycon"), None, None),
             UpdateManagedBy::Homebrew
         );
-        if cfg!(debug_assertions) {
+        if running_as_root() {
+            assert_eq!(managed_by(&Paths::new(root.path())), UpdateManagedBy::Root);
+        } else if cfg!(debug_assertions) {
             assert_eq!(managed_by(&Paths::new(root.path())), UpdateManagedBy::Dev);
         } else {
             assert_ne!(managed_by(&Paths::new(root.path())), UpdateManagedBy::Dev);
         }
         // root 的 POSIX 目录写权限与普通用户不同。
-        if unsafe { libc::geteuid() } != 0 {
+        if !running_as_root() {
             use std::os::unix::fs::PermissionsExt;
             let old = std::fs::metadata(&bin).unwrap().permissions();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -614,13 +681,41 @@ mod tests {
     }
 
     #[test]
+    fn detects_custom_cargo_install_roots_without_the_shell_environment() {
+        for name in [".crates.toml", ".crates2.json"] {
+            let root = tempfile::tempdir().unwrap();
+            let bin = root.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let exe = bin.join("anycon");
+            std::fs::write(&exe, b"exe").unwrap();
+            assert_eq!(classify(&exe, None, None), UpdateManagedBy::Unmanaged);
+            std::fs::write(root.path().join(name), "").unwrap();
+            assert_eq!(classify(&exe, None, None), UpdateManagedBy::Cargo);
+            let error = authorize_install(UpdateManagedBy::Unmanaged, Some(&exe), true).unwrap_err();
+            assert_eq!(error.reason, UpdateReason::UnsupportedInstallation);
+            assert!(error.to_string().contains("cargo install"));
+            assert!(!bin.join(MARKER).exists());
+        }
+    }
+
+    #[test]
+    fn root_installation_cannot_be_updated_or_claimed() {
+        let exe = Path::new("/fake/bin/anycon");
+        for claim in [false, true] {
+            let error = authorize_install(UpdateManagedBy::Root, Some(exe), claim).unwrap_err();
+            assert_eq!(error.reason, UpdateReason::UnsupportedInstallation);
+            assert!(error.to_string().contains("unavailable as root"));
+        }
+    }
+
+    #[test]
     fn only_one_request_reserves_the_installer_and_rollback_blocks_automatic_retry() {
         let home = tempfile::tempdir().unwrap();
         let paths = Paths::new(home.path());
         let installer = Installer::new(&paths, true);
         std::thread::scope(|scope| {
             let auto = scope.spawn(|| installer.reserve(Trigger::Automatic, "9.0.0"));
-            let local = scope.spawn(|| installer.reserve(Trigger::Local { now: false }, "9.0.0"));
+            let local = scope.spawn(|| installer.reserve(Trigger::Local { now: false, claim: false }, "9.0.0"));
             let results = [auto.join().unwrap(), local.join().unwrap()];
             assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
             assert_eq!(results.iter().filter(|r| r.as_ref().is_err_and(|e| e.reason == UpdateReason::Busy)).count(), 1);
@@ -628,7 +723,7 @@ mod tests {
         finish_trial(&paths, &Version::parse_strict("9.0.0").unwrap(), Some(UpdateReason::HealthTimeout)).unwrap();
         let restarted = Installer::new(&paths, true);
         assert_eq!(restarted.reserve(Trigger::Automatic, "9.0.0").unwrap_err().reason, UpdateReason::AlreadyRolledBack);
-        restarted.reserve(Trigger::Local { now: false }, "9.0.0").unwrap();
+        restarted.reserve(Trigger::Local { now: false, claim: false }, "9.0.0").unwrap();
     }
 
     #[test]
@@ -640,7 +735,7 @@ mod tests {
         let status = installer.status(&Config::default());
         assert_eq!(status.phase, UpdatePhase::Failed);
         assert_eq!(status.reason, Some(UpdateReason::Interrupted));
-        installer.reserve(Trigger::Local { now: false }, "9.0.0").unwrap();
+        installer.reserve(Trigger::Local { now: false, claim: false }, "9.0.0").unwrap();
     }
 
     #[test]
@@ -677,9 +772,10 @@ mod tests {
             assert_eq!(error.reason, UpdateReason::UnsupportedInstallation);
             assert!(!root.path().join(MARKER).exists());
         }
-        installer.claim().unwrap();
-        assert!(root.path().join(MARKER).is_file());
-        assert_eq!(installer.status(&daemon.ctx.config.get()).managed_by, UpdateManagedBy::Installer);
+        let result = installer.trigger(&daemon.ctx, &caller, Trigger::Local { now: false, claim: true }, None);
+        assert_eq!(result.unwrap_err().reason, UpdateReason::NoUpdate);
+        assert!(!root.path().join(MARKER).exists());
+        assert_eq!(installer.status(&daemon.ctx.config.get()).managed_by, UpdateManagedBy::Unmanaged);
         daemon.shutdown().await;
     }
 

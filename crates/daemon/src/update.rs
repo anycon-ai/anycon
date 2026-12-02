@@ -37,7 +37,8 @@ mod provenance;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod release;
 pub use install::{
-    check_locally, install_offline, installation_help, managed_by, reason_message, status_offline, InstallError,
+    check_locally, install_offline, installation_help, managed_by, reason_message, running_as_root, status_offline,
+    InstallError,
 };
 pub(crate) use install::{failure as install_error, Installer, Trigger};
 
@@ -553,7 +554,7 @@ pub fn doctor_check(paths: &Paths, cfg: &Config, checker: Option<&UpdateChecker>
 }
 
 pub(crate) fn append_install_status(check: &mut DoctorCheck, status: &anycon_protocol::NodeUpdateStatus) {
-    use anycon_protocol::UpdateManagedBy;
+    use anycon_protocol::{UpdateManagedBy, UpdatePhase};
     use std::fmt::Write;
     let supported = status.managed_by == UpdateManagedBy::Installer;
     let _ = write!(
@@ -567,7 +568,11 @@ pub(crate) fn append_install_status(check: &mut DoctorCheck, status: &anycon_pro
         let _ = write!(check.detail, ". {help}");
     }
     if let Some(version) = &status.version {
-        let _ = write!(check.detail, ". Version {version}: {:?}", status.phase);
+        if status.phase == UpdatePhase::RollingBack {
+            let _ = write!(check.detail, ". Rolling back version {version}. Waiting for the previous daemon process to exit before database recovery");
+        } else {
+            let _ = write!(check.detail, ". Version {version}: {:?}", status.phase);
+        }
     }
     if let Some(reason) = status.reason {
         let _ = write!(check.detail, " ({})", install_error(reason));

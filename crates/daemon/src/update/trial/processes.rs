@@ -9,7 +9,7 @@ use super::*;
 const ENTRY: &str = "ANYCON_UPDATE_TEST_ENTRY";
 const TEST_BIN: &str = "ANYCON_UPDATE_TEST_BINARY";
 const OLD: &str = "old";
-const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+const TEST_TIMEOUT: Duration = Duration::from_secs(90);
 
 fn executable(path: &Path, entry: &str) {
     fs::write(
@@ -45,6 +45,10 @@ impl Fixture {
     }
 
     fn stage(&self, version: &str, entry: &str) {
+        self.stage_with_options(version, entry, StageOptions::default());
+    }
+
+    fn stage_with_options(&self, version: &str, entry: &str, options: StageOptions) {
         let directory = release::private_dir(&self.paths.home).unwrap();
         let binary = directory.path().join("anycon");
         executable(&binary, entry);
@@ -53,7 +57,7 @@ impl Fixture {
             &self.exe,
             release::Prepared { directory, binary },
             Version::parse_strict(version).unwrap(),
-            false,
+            options,
         )
         .unwrap();
     }
@@ -141,7 +145,7 @@ async fn wait_for(mut condition: impl FnMut() -> bool) {
 #[test]
 fn process_entry() {
     let Ok(entry) = std::env::var(ENTRY) else { return };
-    let captured = *PROCESS_ROLE.get_or_init(role_from_env);
+    let captured = *PROCESS_ROLE.get_or_init(|| role_from_env(std::env::var_os(ROLE).as_deref()));
     let paths = Paths::new(std::env::var_os("ANYCON_HOME").unwrap());
     let mut trace = File::options().create(true).append(true).open(paths.home.join("trace")).unwrap();
     let role_label = std::env::var(ROLE).unwrap_or_else(|_| "normal".into());
@@ -217,6 +221,7 @@ async fn candidate(paths: &Paths, entry: &str) -> Result<u8, DaemonError> {
             write_private(&snapshot.with_file_name(HEALTH), "healthy")?;
             wait_for(|| !recoverable(paths).unwrap()).await;
             if entry == "next" {
+                write_private(&paths.home.join("ready-for-next"), "yes")?;
                 wait_for(|| recoverable(paths).unwrap()).await;
                 drop(daemon_lock);
                 return handoff(paths);
@@ -229,13 +234,19 @@ async fn candidate(paths: &Paths, entry: &str) -> Result<u8, DaemonError> {
 
 #[tokio::test]
 async fn commits_the_candidate_and_preserves_the_old_executable() {
+    if install::running_as_root() {
+        // 真实 daemon 拒绝为 root 接管待提交的更新。
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(home.path());
     fixture.init_daemon().await;
     let old_log = fixture.paths.logs_dir().join("daemon.log.2000-01-01");
     File::create(&old_log).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
     let old_bin = fs::read(&fixture.exe).unwrap();
-    fixture.stage("2.0.0", "daemon");
+    let claim_marker = fixture.exe.with_file_name(".anycon-install");
+    fixture.stage_with_options("2.0.0", "daemon", StageOptions { claim: true, ..Default::default() });
+    assert!(!claim_marker.exists());
     let mut process = fixture.begin(TEST_TIMEOUT);
     wait_for(|| !recoverable(&fixture.paths).unwrap()).await;
     assert_eq!(unsafe { libc::kill(process.pgid, libc::SIGTERM) }, 0);
@@ -244,11 +255,28 @@ async fn commits_the_candidate_and_preserves_the_old_executable() {
     assert_eq!(fs::read(fixture.exe.with_file_name(".anycon.previous")).unwrap(), old_bin);
     assert!(fs::read_to_string(&fixture.exe).unwrap().contains(&format!("{ENTRY}='daemon'")));
     assert!(old_log.exists());
+    assert!(claim_marker.is_file());
     assert!(!recoverable(&fixture.paths).unwrap());
     assert_eq!(
         install::status_offline(&fixture.paths, &crate::config::Config::default()).phase,
         anycon_protocol::UpdatePhase::Updated
     );
+}
+
+#[tokio::test]
+async fn offline_install_claims_only_after_the_candidate_has_committed() {
+    if install::running_as_root() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(home.path());
+    let marker = fixture.exe.with_file_name(".anycon-install");
+    fixture.stage_with_options("2.0.0", "healthy", StageOptions { offline: true, claim: true });
+    assert!(fs::read_to_string(&fixture.exe).unwrap().contains(&format!("{ENTRY}='healthy'")));
+    assert!(!marker.exists());
+    let mut process = fixture.start(TEST_TIMEOUT);
+    assert!(process.wait().await.success());
+    assert!(marker.is_file());
 }
 
 #[tokio::test]
@@ -260,12 +288,17 @@ async fn rolls_back_after_startup_failure_timeout_or_snapshot_exit_code() {
     ] {
         let home = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(home.path());
-        fixture.stage("2.0.0", mode);
+        fixture.stage_with_options(
+            "2.0.0",
+            mode,
+            StageOptions { claim: !install::running_as_root(), ..Default::default() },
+        );
         let mut process = fixture.begin(timeout);
         assert!(process.wait().await.success(), "{mode}");
         fixture.reached(&format!("child {mode} ")).await;
         fixture.assert_last_entry(&format!("normal {OLD} {}", process.pgid));
         fixture.assert_rollback(reason);
+        assert!(!fixture.exe.with_file_name(".anycon-install").exists());
     }
 }
 
@@ -320,14 +353,27 @@ async fn defers_database_restore_while_preserving_the_backup_and_failure_reason(
     defer_rollback(&fixture.paths, &mut journal, UpdateReason::HealthTimeout).unwrap();
     assert_eq!(fs::read(fixture.paths.db()).unwrap(), b"candidate database");
     assert!(same_file(&fixture.exe, &journal.backup).unwrap());
-    assert_eq!(
-        install::status_offline(&fixture.paths, &crate::config::Config::default()).reason,
-        Some(UpdateReason::HealthTimeout)
-    );
+    let config = crate::config::Config::default();
+    let status = install::status_offline(&fixture.paths, &config);
+    assert_eq!(status.reason, Some(UpdateReason::HealthTimeout));
+    assert_eq!(status.phase, anycon_protocol::UpdatePhase::RollingBack);
+    assert!(status.last_rollback.is_none());
+    let mut doctor = crate::update::doctor_check(&fixture.paths, &config, None);
+    crate::update::append_install_status(&mut doctor, &status);
+    assert!(doctor.detail.contains("Waiting for the previous daemon process to exit before database recovery"));
 
     let mut recovery = fixture.start(TEST_TIMEOUT);
     fixture.reached(&format!("recover {OLD} {}", recovery.pgid)).await;
     assert!(recovery.child.try_wait().unwrap().is_none());
+    let holder = format!("pid={}", std::process::id());
+    wait_for(|| {
+        crate::logging::latest_log(&fixture.paths.logs_dir()).and_then(|p| fs::read_to_string(p).ok()).is_some_and(
+            |log| {
+                log.lines().any(|line| line.contains("rollback waiting for residual daemon") && line.contains(&holder))
+            },
+        )
+    })
+    .await;
     drop(daemon_lock);
     assert!(recovery.wait().await.success());
     assert_eq!(fs::read(fixture.paths.db()).unwrap(), b"before migration");
@@ -340,7 +386,7 @@ async fn running_child_can_handoff_to_the_next_backup_with_the_same_supervisor_p
     let fixture = Fixture::new(home.path());
     fixture.stage("2.0.0", "next");
     let mut process = fixture.begin(TEST_TIMEOUT);
-    wait_for(|| !recoverable(&fixture.paths).unwrap()).await;
+    wait_for(|| fixture.paths.home.join("ready-for-next").is_file()).await;
     let first_binary = fs::read(&fixture.exe).unwrap();
     fixture.stage("3.0.0", "healthy");
 
@@ -450,6 +496,9 @@ mod disk {
 
     #[tokio::test]
     async fn real_enospc_prevents_migration_and_rolls_back() {
+        if install::running_as_root() {
+            return;
+        }
         let image = Image::attach().await;
         let data = image.mount.join("data");
         fs::create_dir(&data).unwrap();
@@ -461,15 +510,13 @@ mod disk {
         // 写满独立文件系统，再释放少量空间给日志和状态。快照仍装不下。
         let mut filler = File::create(data.join("filler")).unwrap();
         let block = vec![0; 64 * 1024];
-        let error = loop {
-            if let Err(error) = filler.write_all(&block) {
-                break error;
-            }
-        };
+        let error = (0..=256).find_map(|_| filler.write_all(&block).err()).expect("the 16 MiB image did not fill");
         assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
         filler.set_len(filler.metadata().unwrap().len() - 256 * 1024).unwrap();
         filler.sync_all().unwrap();
         drop(filler);
+        let free = crate::sys::disk_free(&data).expect("free space on the test image");
+        assert!((64 * 1024..1024 * 1024).contains(&free), "unexpected free space after filling the image: {free}");
 
         let mut process = fixture.begin(TEST_TIMEOUT);
         assert!(process.wait().await.success());

@@ -11838,6 +11838,7 @@
         "dev",
         "readonly",
         "unmanaged",
+        "root",
         "unsupported"
       ],
       "type": "string"
@@ -11849,6 +11850,7 @@
         "verifying",
         "waiting_for_idle",
         "installing",
+        "rolling_back",
         "updated",
         "rolled_back",
         "failed"

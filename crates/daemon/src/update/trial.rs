@@ -1,5 +1,6 @@
 //! 更新事务和独立启动监督。服务的主 PID 在试启动前 exec 到旧版备份。
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::future::Future;
 use std::io;
@@ -25,6 +26,7 @@ const ROLE: &str = "ANYCON_UPDATE_ROLE";
 const TIMEOUT: Duration = Duration::from_secs(120);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const STABILITY: Duration = Duration::from_secs(5);
+const RECOVERY_WARN_INTERVAL: Duration = Duration::from_secs(30);
 pub(crate) const RESTART: u8 = 75;
 pub(crate) const SNAPSHOT_FAILED: u8 = 76;
 
@@ -35,7 +37,7 @@ enum Phase {
     Committed,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
     Child,
     Supervisor,
@@ -44,17 +46,17 @@ enum Role {
 
 static PROCESS_ROLE: OnceLock<Option<Role>> = OnceLock::new();
 
-fn role_from_env() -> Option<Role> {
-    match std::env::var(ROLE).as_deref() {
-        Ok("child") => Some(Role::Child),
-        Ok("supervisor") => Some(Role::Supervisor),
-        Ok("recover") => Some(Role::Recover),
+fn role_from_env(value: Option<&OsStr>) -> Option<Role> {
+    match value.and_then(OsStr::to_str) {
+        Some("child") => Some(Role::Child),
+        Some("supervisor") => Some(Role::Supervisor),
+        Some("recover") => Some(Role::Recover),
         _ => None,
     }
 }
 
 pub(crate) unsafe fn capture_role() {
-    PROCESS_ROLE.get_or_init(role_from_env);
+    PROCESS_ROLE.get_or_init(|| role_from_env(std::env::var_os(ROLE).as_deref()));
     // 调用方保证当前进程还没有其他线程。
     unsafe { std::env::remove_var(ROLE) };
 }
@@ -71,6 +73,8 @@ struct Journal {
     candidate: PathBuf,
     docs: PathBuf,
     offline: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    claim: bool,
     phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     supervisor_pid: Option<u32>,
@@ -161,17 +165,26 @@ pub(crate) fn clean_downloads(paths: &Paths) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+pub(super) struct StageOptions {
+    pub offline: bool,
+    pub claim: bool,
+}
+
 pub(super) fn stage(
     paths: &Paths,
     executable: &Path,
     prepared: release::Prepared,
     version: Version,
-    offline: bool,
+    options: StageOptions,
 ) -> io::Result<()> {
     let parent = executable.parent().ok_or_else(|| io::Error::other("missing install directory"))?;
     let _lock = lock(&executable.with_file_name(".anycon-update.lock"))?;
     if recoverable(paths)? {
         return Err(io::Error::other("an update is already staged"));
+    }
+    if options.claim {
+        install::validate_claim(executable).map_err(io::Error::other)?;
     }
     let mut candidate = tempfile::Builder::new().prefix(".anycon-candidate-").tempfile_in(parent)?;
     io::copy(&mut File::open(&prepared.binary)?, candidate.as_file_mut())?;
@@ -185,7 +198,8 @@ pub(super) fn stage(
         backup,
         candidate: candidate.path().to_owned(),
         docs: prepared.directory.path().canonicalize()?,
-        offline,
+        offline: options.offline,
+        claim: options.claim,
         phase: Phase::Staged,
         supervisor_pid: None,
         rollback_reason: None,
@@ -201,7 +215,7 @@ pub(super) fn stage(
         }
         return Err(e);
     }
-    if offline {
+    if options.offline {
         fs::rename(&journal.candidate, executable)?;
         journal.sync_install_dir()?;
     }
@@ -281,6 +295,12 @@ pub(crate) fn handoff(paths: &Paths) -> Result<u8, DaemonError> {
 
 /// 普通启动遇上上次未完成的事务，先进入旧版监督进程再碰数据库或 workspace。
 pub(crate) async fn startup(paths: &Paths) -> Result<Option<u8>, DaemonError> {
+    if install::running_as_root() && recoverable(paths)? {
+        return Err(io::Error::other(
+            "a pending update requires recovery by the installation owner; restart anycon without root",
+        )
+        .into());
+    }
     startup_with_timeout(paths, TIMEOUT, STOP_TIMEOUT).await
 }
 
@@ -379,6 +399,10 @@ async fn supervise_inner(
         let reason = journal.rollback_reason.unwrap_or(UpdateReason::Interrupted);
         tracing::info!(version = journal.version, ?reason, "recovering an interrupted update");
         restore_binary(journal)?;
+        crate::util::warn_err(
+            "save pending rollback status",
+            install::pending_rollback(paths, &journal.version()?, reason),
+        );
         let recovered_lock = tokio::select! {
             biased;
             _ = &mut stop => None,
@@ -446,9 +470,18 @@ async fn supervise_inner(
 }
 
 async fn recovery_lock(paths: &Paths) -> Result<crate::daemon::DaemonLock, DaemonError> {
+    let mut next_warning = tokio::time::Instant::now();
     loop {
         match crate::daemon::DaemonLock::acquire(paths) {
-            Err(DaemonError::AlreadyRunning(_)) => tokio::time::sleep(Duration::from_millis(250)).await,
+            Err(DaemonError::AlreadyRunning(pid)) => {
+                let now = tokio::time::Instant::now();
+                if now >= next_warning {
+                    let pid = if pid.parse::<u32>().is_ok() { pid.as_str() } else { "unknown" };
+                    tracing::warn!(%pid, "rollback waiting for residual daemon to release its lock");
+                    next_warning = now + RECOVERY_WARN_INTERVAL;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
             result => return result,
         }
     }
@@ -517,7 +550,10 @@ fn defer_rollback(paths: &Paths, journal: &mut Journal, reason: UpdateReason) ->
         let _ = install::finish_trial(paths, &journal.version()?, Some(UpdateReason::RestoreFailed));
         return Err(error);
     }
-    install::finish_trial(paths, &journal.version()?, Some(reason))?;
+    crate::util::warn_err(
+        "save pending rollback status",
+        install::pending_rollback(paths, &journal.version()?, reason),
+    );
     saved
 }
 
@@ -551,6 +587,12 @@ fn finalize(paths: &Paths, journal: &Journal) -> io::Result<()> {
         }
     }
     install::finish_trial(paths, &journal.version()?, None)?;
+    if journal.claim {
+        crate::util::warn_err(
+            "record standalone installation after successful update",
+            install::record_claim(&journal.executable),
+        );
+    }
     cleanup(paths, journal)
 }
 
@@ -605,7 +647,14 @@ mod tests {
         let directory = release::private_dir(&paths.home).unwrap();
         let binary = directory.path().join("anycon");
         fs::write(&binary, b"new binary").unwrap();
-        stage(paths, exe, release::Prepared { directory, binary }, version, offline).unwrap();
+        stage(
+            paths,
+            exe,
+            release::Prepared { directory, binary },
+            version,
+            StageOptions { offline, ..Default::default() },
+        )
+        .unwrap();
         Journal::load(paths).unwrap().unwrap()
     }
 
@@ -618,6 +667,7 @@ mod tests {
             "candidate": "/install/.anycon-candidate-example",
             "docs": "/data/.anycon-update-download-example",
             "offline": false,
+            "claim": true,
             "phase": "Testing",
             "supervisor_pid": 123,
             "rollback_reason": "health_timeout"
@@ -631,15 +681,20 @@ mod tests {
         let mut old = value;
         old.as_object_mut().unwrap().remove("supervisor_pid");
         old.as_object_mut().unwrap().remove("rollback_reason");
+        old.as_object_mut().unwrap().remove("claim");
         let old_journal: Journal = serde_json::from_value(old.clone()).unwrap();
         assert_eq!(serde_json::to_value(old_journal).unwrap(), old);
         for (phase, json) in [(Phase::Staged, "Staged"), (Phase::Testing, "Testing"), (Phase::Committed, "Committed")] {
             assert_eq!(serde_json::to_value(phase).unwrap(), json);
         }
         assert_eq!(ROLE, "ANYCON_UPDATE_ROLE");
+        assert_eq!(role_from_env(Some(OsStr::new("child"))), Some(Role::Child));
+        assert_eq!(role_from_env(Some(OsStr::new("supervisor"))), Some(Role::Supervisor));
+        assert_eq!(role_from_env(Some(OsStr::new("recover"))), Some(Role::Recover));
         assert_eq!(RESTART, 75);
         assert_eq!(SNAPSHOT_FAILED, 76);
         assert_eq!(HEALTH, "healthy");
+        assert_eq!(SNAPSHOT, "before-migration.sqlite");
     }
 
     #[test]
@@ -659,7 +714,7 @@ mod tests {
             &exe,
             release::Prepared { directory: active_dir, binary },
             Version::parse_strict("2.0.0").unwrap(),
-            false,
+            StageOptions::default(),
         )
         .unwrap();
         let journal = Journal::load(&paths).unwrap().unwrap();

@@ -2043,12 +2043,14 @@
       "autoOn": "自动更新已开启。在节点机器上修改。",
       "autoOff": "自动更新已关闭。在节点机器上修改。",
       "lastRollback": "上次从 v{{version}} 回滚。{{reason}}",
+      "offlineProgress": "节点已离线。在节点机器上运行 anycon doctor 可查看当前更新状态。",
       "managedBy": {
         "homebrew": "通过 Homebrew 安装。",
         "cargo": "通过 Cargo 安装。",
         "dev": "开发构建，请从源码重新构建。",
         "readonly": "安装目录只读，请在节点机器上升级。",
         "unmanaged": "在节点机器上运行 anycon update 并确认这份独立安装，或用发布安装脚本重新安装。",
+        "root": "以 root 运行时无法自更新。请用安装所有者的身份运行 Anycon，或手动升级。",
         "unsupported": "这个平台不支持自更新。"
       },
       "phases": {
@@ -2056,6 +2058,7 @@
         "verifying": "正在校验 v{{version}}…",
         "waiting_for_idle": "正在等待当前任务结束…",
         "installing": "正在安装并检查 v{{version}}…",
+        "rolling_back": "正在回滚 v{{version}}。等待残留 daemon 进程退出后恢复数据库。",
         "updated": "已更新到 v{{version}}。",
         "rolled_back": "已从 v{{version}} 回滚。",
         "failed": "更新到 v{{version}} 失败。"

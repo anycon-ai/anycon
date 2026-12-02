@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- Daemon: opt-in automatic updates for script-installed macOS and Linux binaries. Use `anycon update` locally or Update now in a paired node’s settings. When an existing writable standalone installation has no installer marker, confirm the local `anycon update` prompt to register it for self-updates. Updates verify GitHub build provenance offline and wait for idle before restarting. A failed trial startup rolls back the binary and any database migration. The node, SDK and `anycon doctor` report progress and rollback reasons.
+- Daemon: opt-in automatic updates for script-installed macOS and Linux binaries. Use `anycon update` locally or Update now in a paired node’s settings. When an existing writable standalone installation has no installer marker, confirm the local `anycon update` prompt to register it for self-updates after a successful trial startup. Updates verify GitHub build provenance offline and wait for idle before restarting. A failed trial startup rolls back the binary and any database migration. The node, SDK and `anycon doctor` report progress and rollback reasons.
 
 - Web UI: editing an item that is handed to the twin shows a note under the notes field once they are longer than 8000 bytes: the current size, that the twin reads only the first 8000 bytes when it decides what to do, and that the dispatched agent still receives all of them. It does not block saving.
 

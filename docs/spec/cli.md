@@ -64,7 +64,7 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 | `anycon service install \| uninstall \| start \| stop \| restart \| status` | 注册为用户级 launchd（macOS）/ systemd user unit（Linux）/ 当前用户的计划任务 `anycon`（Windows，登录时启动，不需要管理员权限，见下）。`install` 后自动 `start`，开机自启。`status` 显示进程状态和最近日志 |
 | `anycon doctor` | 诊断，见 § 5 |
 | `anycon version` | 版本、协议版本、平台 |
-| `anycon update [--check] [-y\|--yes] [--now]` | 显式检查正式新版（即使日常检查关闭）。`--check` 只显示。`-y` 跳过确认，`--now` 不等空闲。daemon 在线就经本机 socket 触发，离线就由 CLI 完成替换、下次启动时验证健康。独立安装缺少标记时，取得本机用户确认后补写标记并继续。Homebrew、Cargo、开发构建、只读路径和不支持的平台给升级说明（[daemon.md § 24](daemon.md#24-更新检查)） |
+| `anycon update [--check] [-y\|--yes] [--now]` | 显式检查正式新版（即使日常检查关闭）。`--check` 只显示。`-y` 跳过确认，`--now` 不等空闲。daemon 在线就经本机 socket 触发，离线就由 CLI 完成替换、下次启动时验证健康。独立安装缺少标记时，可由本机用户确认认领，更新健康提交后才补写标记。Homebrew、Cargo、开发构建、只读路径、root 和不支持的平台给升级说明（[daemon.md § 24](daemon.md#24-更新检查)） |
 
 **Windows 的服务**（[ADR-42](../decisions.md#adr-42-windows命名管道job-object计划任务)）：`install` 注册当前用户的计划任务 `anycon`——登录时启动、失败后每分钟重试、不限运行时长、用电池时照常运行，以登录用户的交互令牌运行（agent 要用用户的凭据）。任务运行和 `anycon.exe` 同目录的 `anyconw.exe`（GUI 子系统的小启动器），它以隐藏的控制台运行 `anycon.exe daemon --foreground`；找不到 `anyconw.exe` 时直接运行 `anycon.exe` 并提示会有控制台窗口。`stop` / `restart` 先触发 daemon 的停止事件让它优雅退出，15 秒内没退出再 `schtasks /End`（强制结束，agent 随 job 一起被清掉）。`status` 不解析 `schtasks` 的输出（按系统语言本地化）：「已注册」看 `schtasks /Query` 的退出码，「在跑」看本机通道连不连得上。
 

@@ -101,4 +101,17 @@ describe('about: update notice', () => {
     mount(good, { ...idle, phase: 'rolled_back', version: good.latest, reason: last_rollback.reason, last_rollback }, true)
     expect(screen.getByRole('button', { name: 'Update now' })).toBeEnabled()
   })
+
+  it('shows pending recovery separately from a completed rollback', () => {
+    mount(good, { ...idle, phase: 'rolling_back', version: good.latest, reason: 'health_timeout' })
+    expect(screen.getByText(/Waiting for the remaining daemon process to exit/)).toBeInTheDocument()
+    expect(screen.getByText(/Run anycon doctor on the node/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
+  })
+
+  it('shows why an installation running as root cannot update', () => {
+    mount(good, { ...idle, managed_by: 'root' }, true)
+    expect(screen.getByText(/Self-update is unavailable as root/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
+  })
 })

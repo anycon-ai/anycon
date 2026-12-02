@@ -589,9 +589,18 @@ export type UpdateReason =
   | "health_timeout"
   | "snapshot_failed"
   | "restore_failed";
-export type UpdateManagedBy = "installer" | "homebrew" | "cargo" | "dev" | "readonly" | "unmanaged" | "unsupported";
+export type UpdateManagedBy =
+  "installer" | "homebrew" | "cargo" | "dev" | "readonly" | "unmanaged" | "root" | "unsupported";
 export type UpdatePhase =
-  "idle" | "downloading" | "verifying" | "waiting_for_idle" | "installing" | "updated" | "rolled_back" | "failed";
+  | "idle"
+  | "downloading"
+  | "verifying"
+  | "waiting_for_idle"
+  | "installing"
+  | "rolling_back"
+  | "updated"
+  | "rolled_back"
+  | "failed";
 /**
  * 节点配置 `worktree.default` 的取值，也是 `SessionWorkspace` 的两种模式。
  */

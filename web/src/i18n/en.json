@@ -2065,12 +2065,14 @@
       "autoOn": "Automatic updates on. Change this on the machine.",
       "autoOff": "Automatic updates off. Change this on the machine.",
       "lastRollback": "Last rollback from v{{version}}. {{reason}}",
+      "offlineProgress": "The node is offline. Run anycon doctor on the node to see the current update status.",
       "managedBy": {
         "homebrew": "Managed by Homebrew.",
         "cargo": "Managed by Cargo.",
         "dev": "Development build. Rebuild it from source.",
         "readonly": "The installation directory is read-only. Upgrade it on the machine.",
         "unmanaged": "On the machine, run anycon update to confirm this standalone installation or reinstall with the release install script.",
+        "root": "Self-update is unavailable as root. Run Anycon as the installation owner or upgrade manually.",
         "unsupported": "This platform does not support self-update."
       },
       "phases": {
@@ -2078,6 +2080,7 @@
         "verifying": "Verifying v{{version}}…",
         "waiting_for_idle": "Waiting for active work to finish…",
         "installing": "Installing and checking v{{version}}…",
+        "rolling_back": "Rolling back v{{version}}. Waiting for the remaining daemon process to exit before restoring the database.",
         "updated": "Updated to v{{version}}.",
         "rolled_back": "Rolled back from v{{version}}.",
         "failed": "Update to v{{version}} failed."

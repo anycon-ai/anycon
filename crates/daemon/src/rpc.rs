@@ -223,11 +223,13 @@ impl Rpc {
                     .updates
                     .manual_version()
                     .filter(|v| Some(*v) == crate::update::Version::parse_strict(&request.version));
-                if request.claim && version.is_some() {
-                    c.installer.claim().map_err(update_error)?;
-                }
                 ok(c.installer
-                    .trigger(c, caller, crate::update::Trigger::Local { now: request.now }, version)
+                    .trigger(
+                        c,
+                        caller,
+                        crate::update::Trigger::Local { now: request.now, claim: request.claim },
+                        version,
+                    )
                     .map_err(update_error)?)
             }
             methods::NODE_DEVICES => ok(NodeDevicesResult { devices: c.peers.list() }),

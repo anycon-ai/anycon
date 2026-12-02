@@ -154,6 +154,7 @@ pub enum UpdateManagedBy {
     Dev,
     Readonly,
     Unmanaged,
+    Root,
     Unsupported,
 }
 
@@ -166,6 +167,7 @@ pub enum UpdatePhase {
     Verifying,
     WaitingForIdle,
     Installing,
+    RollingBack,
     Updated,
     RolledBack,
     Failed,

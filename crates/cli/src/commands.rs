@@ -214,8 +214,12 @@ pub async fn daemon(app: &App, a: DaemonArgs) -> Result<u8> {
 pub async fn update(app: &App, args: UpdateArgs) -> Result<u8> {
     use anycon_daemon::local_methods;
     use anycon_daemon::update::{
-        check_locally, install_offline, installation_help, reason_message, status_offline, RUNNING_VERSION,
+        check_locally, install_offline, installation_help, reason_message, running_as_root, status_offline,
+        RUNNING_VERSION,
     };
+    if !args.check && running_as_root() {
+        return Err(CliError::general(installation_help(UpdateManagedBy::Root).unwrap()));
+    }
     let connection = match app.local_conn().await {
         Ok(conn) => Some(conn),
         Err(e) if e.exit == EXIT_OFFLINE || e.code == "not_initialized" => None,
@@ -268,14 +272,14 @@ pub async fn update(app: &App, args: UpdateArgs) -> Result<u8> {
         return Err(CliError::general(guidance));
     }
     if claim {
-        eprintln!("This installation is unmarked. Confirmation registers it for self-update and installs anycon {version} from GitHub.");
+        eprintln!("This installation is unmarked. It will be registered for self-update after anycon {version} is installed and the daemon passes its startup checks.");
     }
     if !args.yes {
         if !std::io::stdin().is_terminal() || app.json() {
             return Err(CliError::usage("use -y to confirm the installation non-interactively"));
         }
         if claim {
-            eprint!("Register this installation and update? [y/N] ");
+            eprint!("Install anycon {version} from GitHub and register after a successful startup? [y/N] ");
         } else {
             eprint!("Install anycon {version} from GitHub? [y/N] ");
         }

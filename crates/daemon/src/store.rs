@@ -602,6 +602,22 @@ impl Store {
         Ok(evs)
     }
 
+    /// 会话里 id 为 `tool_id` 的工具调用和它的结果（`tool_call` / `tool_result` 事件，各取 seq 最大的一条）。
+    /// `events` 没有按工具调用 id 的索引：按主键前缀只扫这一个会话的事件。
+    pub async fn tool_call_events(&self, session_id: &str, tool_id: &str) -> Result<(Option<Event>, Option<Event>)> {
+        const SQL: &str =
+            "SELECT event FROM events WHERE session_id = ? AND kind = ? AND json_extract(event, '$.id') = ? \
+                           ORDER BY seq DESC LIMIT 1";
+        let mut out = [None, None];
+        for (slot, kind) in out.iter_mut().zip(["tool_call", "tool_result"]) {
+            let row: Option<String> =
+                sqlx::query_scalar(SQL).bind(session_id).bind(kind).bind(tool_id).fetch_optional(&self.pool).await?;
+            *slot = row.map(|ev| serde_json::from_str::<Event>(&ev)).transpose()?;
+        }
+        let [call, result] = out;
+        Ok((call, result))
+    }
+
     /// 历史的一页：只解码直到字节边界的候选，不为之后的每一页重复读取整段大事件；最近一页按升序返回。
     pub async fn history_page(
         &self,

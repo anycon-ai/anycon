@@ -109,6 +109,7 @@ import type {
   SessionListResult,
   SessionMarkReadParams,
   SessionPromoteParams,
+  SessionReadFileParams,
   SessionRenameParams,
   SessionSearchParams,
   SessionSearchResult,
@@ -236,6 +237,7 @@ export interface RequestMethods {
   'session.git_status': { params: SessionGitStatusParams; result: SessionGitStatus }
   'session.diff': { params: SessionDiffParams; result: SessionDiffResult }
   'session.sync_base': { params: SessionSyncBaseParams; result: SessionSyncBaseResult }
+  'session.read_file': { params: SessionReadFileParams; result: FsReadResult }
   'todo.list': { params: TodoListParams; result: TodoListResult }
   'todo.get': { params: TodoIdParams; result: Todo }
   'todo.add': { params: TodoAddParams; result: Todo }

@@ -55,6 +55,7 @@ use crate::workfiles::{self, PlaceError, WorkFiles};
 use crate::workspace::Workspace;
 use crate::worktree::{session_worktree, WorktreeMgr};
 
+mod read_file;
 mod wt;
 
 use wt::archived_error;

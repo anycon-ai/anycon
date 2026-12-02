@@ -18,7 +18,7 @@ const FS_READ_DEDUP_PRUNE_AT: usize = 1024;
 #[derive(Clone)]
 pub struct Audit {
     store: Store,
-    /// `(device_id, path)` -> 上次记 `fs.read` 的时间。
+    /// `(device_id, 方法名 + path)` -> 上次记这种读的时间。
     fs_reads: Arc<Mutex<HashMap<(String, String), u64>>>,
 }
 
@@ -27,14 +27,14 @@ impl Audit {
         Self { store, fs_reads: Arc::new(Mutex::new(HashMap::new())) }
     }
 
-    /// `fs.read` 的审计。一个大文件要分很多块读（每块 512 KiB），逐块记会把审计表灌满、盖掉有意义的行；
+    /// `fs.read` / `session.read_file` 的审计（`action` 是方法名）。一个大文件要分很多块读（每块 512 KiB），逐块记会把审计表灌满、盖掉有意义的行；
     /// 所以同一台设备在窗口内对同一路径的读只记第一次。窗口按「路径」而不是按「第 0 块」算：
     /// 否则跳过第 0 块、只读后面的块就能绕开审计。窗口只在真正写了一行时刷新，持续读一个文件每个窗口至少有一行。
-    pub async fn record_fs_read(&self, caller: &Caller, path: &str, bytes: u64) {
+    pub async fn record_file_read(&self, caller: &Caller, action: &str, path: &str, bytes: u64) {
         let now = now_ms();
         {
             let mut seen = self.fs_reads.lock().unwrap_or_else(|e| e.into_inner());
-            let key = (caller.device_id.clone(), path.to_string());
+            let key = (caller.device_id.clone(), format!("{action}\0{path}"));
             if seen.get(&key).is_some_and(|&t| now.saturating_sub(t) < FS_READ_DEDUP_MS) {
                 return;
             }
@@ -43,7 +43,7 @@ impl Audit {
             }
             seen.insert(key, now);
         }
-        self.record(caller, "fs.read", Some(path), serde_json::json!({ "bytes": bytes })).await;
+        self.record(caller, action, Some(path), serde_json::json!({ "bytes": bytes })).await;
     }
 
     pub async fn record(&self, caller: &Caller, action: &str, target: Option<&str>, mut detail: Value) {

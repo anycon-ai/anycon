@@ -416,7 +416,7 @@ impl Rpc {
             methods::FS_READ => {
                 let p: FsReadParams = params(p)?;
                 let r = c.workspace.fs_read_as(&p.path, p.max_bytes, p.encoding, p.offset).await?;
-                c.audit.record_fs_read(caller, &p.path, r.bytes).await;
+                c.audit.record_file_read(caller, methods::FS_READ, &p.path, r.bytes).await;
                 ok(r)
             }
 
@@ -539,6 +539,12 @@ impl Rpc {
             methods::SESSION_DIFF => {
                 let p: SessionDiffParams = params(p)?;
                 ok(Box::pin(c.sessions.diff(p)).await?)
+            }
+            methods::SESSION_READ_FILE => {
+                let p: anycon_protocol::SessionReadFileParams = params(p)?;
+                let (r, path) = c.sessions.read_file(p).await?;
+                c.audit.record_file_read(caller, methods::SESSION_READ_FILE, &path, r.bytes).await;
+                ok(r)
             }
             methods::SESSION_SYNC_BASE => {
                 let p: SessionSyncBaseParams = params(p)?;
@@ -844,6 +850,7 @@ impl Rpc {
                 todo_repeat_interval: true,
                 todo_repeat_state: true,
                 twin_stats: true,
+                session_read_file: true,
             },
             started_at_ms: c.started_at_ms,
             attachment_limits: Some(NodeAttachmentLimits {

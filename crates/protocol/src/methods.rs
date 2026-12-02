@@ -108,6 +108,8 @@ pub const SESSION_GIT_STATUS: &str = "session.git_status";
 pub const SESSION_DIFF: &str = "session.diff";
 /// 把 base 合并进 worktree 分支。
 pub const SESSION_SYNC_BASE: &str = "session.sync_base";
+/// 读会话里一次「读文件」调用读的文件（图片或文本），只读。
+pub const SESSION_READ_FILE: &str = "session.read_file";
 
 // todo（清单，docs/spec/daemon.md § 21）
 pub const TODO_LIST: &str = "todo.list";
@@ -320,6 +322,7 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(SESSION_GIT_STATUS, Some("SessionGitStatusParams"), Some("SessionGitStatus")),
     req(SESSION_DIFF, Some("SessionDiffParams"), Some("SessionDiffResult")),
     req(SESSION_SYNC_BASE, Some("SessionSyncBaseParams"), Some("SessionSyncBaseResult")),
+    req(SESSION_READ_FILE, Some("SessionReadFileParams"), Some("FsReadResult")),
     req(TODO_LIST, Some("TodoListParams"), Some("TodoListResult")),
     req(TODO_GET, Some("TodoIdParams"), Some("Todo")),
     req(TODO_ADD, Some("TodoAddParams"), Some("Todo")),

@@ -66,23 +66,31 @@ const aborted = (): Error => new DOMException('aborted', 'AbortError')
  * 旧 daemon 会忽略它不认识的 `offset`（回应里没有 `offset`）：这时只有整个文件在第一块里读完才能用，否则 `image_unsupported`——
  * 不然会把同一块重复拼起来，得到一张坏图。
  */
-export async function readFileBytes(nodeId: string, path: string, opts: ReadImageOptions = {}): Promise<ImageBytes> {
+export function readFileBytes(nodeId: string, path: string, opts: ReadImageOptions = {}): Promise<ImageBytes> {
+  return readChunked((offset) => rpc().request<FsReadResult>(nodeId, 'fs.read', { path, max_bytes: IMAGE_CHUNK_BYTES, encoding: 'base64', offset }), opts)
+}
+
+/** 读一块：base64 模式、从 `offset` 起、至多 [`IMAGE_CHUNK_BYTES`]（`fs.read` 和 `session.read_file` 的回应一样）。 */
+type ReadChunk = (offset: number) => Promise<FsReadResult>
+
+/** 按块把整个文件读出来（规则见 [`readFileBytes`]）。 */
+async function readChunked(readChunk: ReadChunk, opts: ReadImageOptions): Promise<ImageBytes> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await readFileBytesOnce(nodeId, path, opts)
+      return await readChunkedOnce(readChunk, opts)
     } catch (e) {
       if (!(e instanceof FsDataError && e.code === 'changed' && attempt === 0)) throw e
     }
   }
 }
 
-async function readFileBytesOnce(nodeId: string, path: string, { signal, onProgress, maxBytes = IMAGE_MAX_BYTES }: ReadImageOptions): Promise<ImageBytes> {
+async function readChunkedOnce(readChunk: ReadChunk, { signal, onProgress, maxBytes = IMAGE_MAX_BYTES }: ReadImageOptions): Promise<ImageBytes> {
   let out: Uint8Array | null = null
   let total = 0
   let offset = 0
   for (;;) {
     if (signal?.aborted) throw aborted()
-    const res = await rpc().request<FsReadResult>(nodeId, 'fs.read', { path, max_bytes: IMAGE_CHUNK_BYTES, encoding: 'base64', offset })
+    const res = await readChunk(offset)
     if (signal?.aborted) throw aborted()
     // 旧 daemon 不认识 `encoding`，当成文本读了：没有 `data_base64`
     if (typeof res.data_base64 !== 'string') throw new FsDataError('image_unsupported')
@@ -115,4 +123,15 @@ async function readFileBytesOnce(nodeId: string, path: string, { signal, onProgr
 /** 读图片预览要的全部字节，最多 [`IMAGE_MAX_BYTES`]。 */
 export function readImage(nodeId: string, path: string, opts: ReadImageOptions = {}): Promise<ImageBytes> {
   return readFileBytes(nodeId, path, { ...opts, maxBytes: IMAGE_MAX_BYTES })
+}
+
+/**
+ * 会话里一次「读文件」调用读的图片（`session.read_file`，docs/protocol.md § 5.4）：只给调用的 id，路径由 daemon 从它存的事件里取。
+ * 按块读，规则和 [`readFileBytes`] 一样，最多 [`IMAGE_MAX_BYTES`]。
+ */
+export function readToolImage(nodeId: string, sessionId: string, toolCallId: string, opts: ReadImageOptions = {}): Promise<ImageBytes> {
+  return readChunked(
+    (offset) => rpc().request<FsReadResult>(nodeId, 'session.read_file', { session_id: sessionId, tool_call_id: toolCallId, max_bytes: IMAGE_CHUNK_BYTES, encoding: 'base64', offset }),
+    { ...opts, maxBytes: IMAGE_MAX_BYTES },
+  )
 }

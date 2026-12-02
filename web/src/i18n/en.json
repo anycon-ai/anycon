@@ -1265,7 +1265,17 @@
     "truncated": "Output truncated ({{bytes}} bytes dropped)",
     "truncatedHint": "The node keeps the beginning and the end of a very large output and drops the middle.",
     "liveTruncated": "Live output truncated",
-    "liveTruncatedHint": "Streaming stopped after the live output limit; the final result still has the beginning and the end."
+    "liveTruncatedHint": "Streaming stopped after the live output limit; the final result still has the beginning and the end.",
+    "image": {
+      "show": "Show the image the agent read",
+      "hide": "Hide the image",
+      "errors": {
+        "not_found": "The file is no longer on the node.",
+        "unsupported_type": "This file is not a PNG, JPEG, GIF or WebP image, so it cannot be shown here.",
+        "not_read": "The agent did not read this file successfully, so it cannot be shown.",
+        "not_file_read": "This tool call did not read a file."
+      }
+    }
   },
   "plan": {
     "title": "Plan",

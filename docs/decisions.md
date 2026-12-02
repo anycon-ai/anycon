@@ -2138,7 +2138,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 
 **代价 / 限制**：没有 ACP `rewind`（仅 TUI 提供）；共享进程没有会话级 `env`；协议没有斜杠命令列表事件，不转发 `available_commands_update`，但命令仍可作为文字发送（例如 `/schedule`）。免费档实测没有费用，adapter 不估算。详见 [Antigravity adapter 映射表](../crates/adapters/src/antigravity/README.md)。
 
-## ADR-70 会话分叉引用历史，第一次发送时分叉 agent 对话
+## ADR-71 会话分叉引用历史，第一次发送时分叉 agent 对话
 
 **决定**：`session.fork` 保存 `forked_from { session_id, seq }` 和待分叉的 agent 句柄。来源水位是调用时源会话的末尾，源会话有 turn 或消息排队时拒绝。首次拉起由 adapter 创建自己的 agent 会话，成功后丢弃待分叉句柄。新 worktree 从源分支当时的提交开始，沿用源 worktree 的比较基准，scratch 复制到独立目录。协议、工作位置和错误见 [daemon.md § 7.8](spec/daemon.md#从会话末尾分叉)。
 

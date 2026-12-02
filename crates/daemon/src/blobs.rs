@@ -1157,18 +1157,21 @@ impl Blobs {
         let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
         match self.store.blobs_bind(session_id, &ids).await.map_err(|e| internal("cannot bind the attachments", e))? {
             Ok(()) => Ok(()),
-            Err(id) => match self.store.blob_get(&id).await.map_err(|e| internal("cannot read the blob record", e))? {
-                Some(_) => Err(err_reason(
-                    ErrorCode::Invalid,
-                    format!("attachment {id} already belongs to another session"),
-                    REASON_BLOB_IN_USE,
-                )),
-                None => Err(err_reason(
-                    ErrorCode::NotFound,
-                    format!("attachment {id} does not exist (expired?)"),
-                    REASON_BLOB,
-                )),
-            },
+            Err(id) => Err(self.binding_conflict(&id).await),
+        }
+    }
+
+    pub(crate) async fn binding_conflict(&self, id: &str) -> RpcError {
+        match self.store.blob_get(id).await {
+            Ok(Some(_)) => err_reason(
+                ErrorCode::Invalid,
+                format!("attachment {id} already belongs to another session"),
+                REASON_BLOB_IN_USE,
+            ),
+            Ok(None) => {
+                err_reason(ErrorCode::NotFound, format!("attachment {id} does not exist (expired?)"), REASON_BLOB)
+            }
+            Err(e) => internal("cannot read the blob record", e),
         }
     }
 }

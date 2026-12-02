@@ -89,6 +89,46 @@ async fn project_fork_persists_boundary_retries_spawn_and_can_outlive_the_source
 }
 
 #[tokio::test]
+async fn reusing_the_source_agent_session_stops_retries_even_after_daemon_restart() {
+    let mut f = Fx::new().await;
+    enable_fork(&f.td).await;
+    let source = f.create(Some("proj"), Some("original conversation"), None).await.unwrap();
+    f.wait_status(&source.id, SessionStatus::Idle).await;
+    f.td.fake.fork_returns_source.store(true, Ordering::SeqCst);
+    let child: SessionSummary = f
+        .call(
+            methods::SESSION_FORK,
+            json!({"session_id": source.id, "prompt": "first fork message", "message_id": uuid()}),
+        )
+        .await
+        .unwrap();
+    let failed = f.wait_status(&child.id, SessionStatus::Error).await;
+    assert!(failed.agent_session_id.is_none());
+    assert!(f.events(&child.id).await.iter().any(|e| matches!(
+        &e.event, Event::Error { code, recoverable: false, .. } if code == "fork_source_reused"
+    )));
+    let row = f.td.ctx.store.get_session(&child.id).await.unwrap().unwrap();
+    assert!(row.pending_fork.is_none());
+    assert_eq!(reason(&f.send(&child.id, "try again").await.unwrap_err()), Some("fork_source_reused"));
+
+    f.td.restart().await;
+    f.c = f.td.client("after restart");
+    let spawns = f.td.fake.spawns.lock().unwrap().len();
+    assert_eq!(reason(&f.send(&child.id, "retry").await.unwrap_err()), Some("fork_source_reused"));
+    let restart = f.call::<Empty>(methods::SESSION_RESTART, json!({"session_id": child.id})).await.unwrap_err();
+    assert_eq!(reason(&restart), Some("fork_source_reused"));
+    assert_eq!(f.get(&child.id).await.status, SessionStatus::Error);
+    assert_eq!(f.td.fake.spawns.lock().unwrap().len(), spawns);
+
+    f.td.fake.fork_returns_source.store(false, Ordering::SeqCst);
+    let new_child: SessionSummary = f
+        .call(methods::SESSION_FORK, json!({"session_id": source.id, "prompt": "new attempt", "message_id": uuid()}))
+        .await
+        .unwrap();
+    assert!(f.wait_status(&new_child.id, SessionStatus::Idle).await.agent_session_id.is_some());
+}
+
+#[tokio::test]
 async fn archived_worktree_forks_from_the_recorded_commit_and_excludes_dirty_files() {
     let mut f = Fx::new().await;
     enable_fork(&f.td).await;
@@ -105,13 +145,17 @@ async fn archived_worktree_forks_from_the_recorded_commit_and_excludes_dirty_fil
     assert_ne!(child_wt.branch, wt.branch);
     assert_eq!((&child_wt.base, &child_wt.base_sha), (&wt.base, &wt.base_sha));
     let mut inherited = vec![(child.id, child_wt)];
-    for workspace in [json!({"mode":"worktree"}), json!({"mode":"worktree", "branch":"named-fork"})] {
+    for workspace in [
+        json!({"mode":"worktree"}),
+        json!({"mode":"worktree", "branch":"named-fork"}),
+        json!({"mode":"worktree", "base":"", "branch":"empty-base-fork"}),
+    ] {
         let fork: SessionSummary =
             f.call(methods::SESSION_FORK, json!({"session_id": source.id, "workspace": workspace})).await.unwrap();
         let fork_wt = fork.worktree.unwrap();
         assert_eq!((&fork_wt.base, &fork_wt.base_sha), (&wt.base, &wt.base_sha));
-        if workspace["branch"].is_string() {
-            assert_eq!(fork_wt.branch, "named-fork");
+        if let Some(branch) = workspace["branch"].as_str() {
+            assert_eq!(fork_wt.branch, branch);
         }
         let record = f.td.ctx.store.get_worktree(&fork_wt.id).await.unwrap().unwrap();
         assert_eq!((record.base.as_str(), record.start_sha.as_deref()), ("refs/heads/main", Some(commit.trim())));
@@ -196,6 +240,40 @@ async fn archived_worktree_forks_from_the_recorded_commit_and_excludes_dirty_fil
         f.call(methods::SESSION_SYNC_BASE, json!({"session_id": child_id})).await.unwrap();
     assert_eq!((synced.outcome, synced.commits), (SyncOutcome::Merged, 1));
     assert!(f.repo.join(&child_wt.path).join("new-main.txt").is_file());
+}
+
+#[tokio::test]
+async fn worktree_auto_archive_counts_only_commits_after_the_fork_point() {
+    let mut f = Fx::new().await;
+    enable_fork(&f.td).await;
+    let source = f.ready("source worktree").await;
+    let source_dir = f.dir_of(&source);
+    f.td.commit_file(&source_dir, "source.txt", "inherited", "inherited commit");
+    let source_tip = f.td.git(&source_dir, &["rev-parse", "HEAD"]);
+    let source_branch = source.worktree.unwrap().branch;
+
+    for (branch, own_commit) in [("no-own-commits", false), ("has-own-commits", true)] {
+        let child: SessionSummary = f
+            .call(
+                methods::SESSION_FORK,
+                json!({
+                    "session_id": source.id, "workspace": {"mode":"worktree", "branch":branch},
+                    "prompt": "open child worktree", "message_id": uuid()
+                }),
+            )
+            .await
+            .unwrap();
+        let child = f.wait_status(&child.id, SessionStatus::Idle).await;
+        let worktrees: WorkspaceWorktreesResult = f.call(methods::WORKSPACE_WORKTREES, json!({})).await.unwrap();
+        assert_eq!(worktrees.worktrees.iter().find(|wt| wt.branch == branch).unwrap().ahead, 1);
+        if own_commit {
+            f.td.commit_file(&f.dir_of(&child), "child.txt", "own", "child commit");
+        }
+        let _: Empty = f.call(methods::SESSION_ARCHIVE, json!({"session_id": child.id})).await.unwrap();
+        f.wait_wt_state(&child.id, WorktreeState::Removed).await;
+        assert_eq!(!f.td.git(&f.repo, &["branch", "--list", branch]).trim().is_empty(), own_commit, "{branch}");
+        assert_eq!(f.td.git(&f.repo, &["rev-parse", &format!("refs/heads/{source_branch}")]), source_tip);
+    }
 }
 
 #[tokio::test]

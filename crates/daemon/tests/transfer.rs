@@ -1160,6 +1160,7 @@ fn row(id: &str, project: Option<&str>, status: SessionStatus) -> SessionRow {
         todo_id: None,
         forked_from: None,
         pending_fork: None,
+        fork_source_reused: false,
     }
 }
 

@@ -137,6 +137,7 @@ fn type_names(evs: &[AgentEvent]) -> Vec<String> {
             AgentEvent::InterjectionRead { message_id } => format!("INTERJECTION_READ:{message_id}"),
             AgentEvent::Background { tasks } => format!("BACKGROUND:{tasks}"),
             AgentEvent::Exited { .. } => "EXITED".to_string(),
+            AgentEvent::ForkSourceReused { .. } => "FORK_SOURCE_REUSED".to_string(),
         })
         .collect()
 }

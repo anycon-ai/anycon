@@ -433,6 +433,16 @@ async fn auto_approve_warns_up_front_and_only_grants_one_time_tool_permissions()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fork_reuses_the_first_message_id_after_timeout_or_lost_connection() {
+    let source = format!("sess_{}", "a".repeat(22));
+    assert_create_retry("session.fork", &["fork", &source]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_reuses_the_first_message_id_after_timeout_or_lost_connection() {
+    assert_create_retry("session.create", &["new", "--agent", "mock", "--here"]).await;
+}
+
+async fn assert_create_retry(method: &'static str, command: &[&str]) {
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -453,7 +463,7 @@ async fn fork_reuses_the_first_message_id_after_timeout_or_lost_connection() {
                         let mut lines = BufReader::new(read).lines();
                         while let Ok(Some(line)) = lines.next_line().await {
                             let request: Value = serde_json::from_str(&line).unwrap();
-                            let result = if request["method"] == "session.fork" {
+                            let result = if request["method"] == method {
                                 let first = {
                                     let mut seen = seen.lock().unwrap();
                                     seen.push(request["params"].clone());
@@ -480,14 +490,10 @@ async fn fork_reuses_the_first_message_id_after_timeout_or_lost_connection() {
                 }
             }
         });
-        let source = format!("sess_{}", "a".repeat(22));
-        let result = anycon(
-            home,
-            &["--local", "--timeout", "2", "fork", &source, "--no-wait", "--json", "first message"],
-            None,
-            &[],
-        )
-        .await;
+        let mut args = vec!["--local", "--timeout", "2"];
+        args.extend_from_slice(command);
+        args.extend(["--no-wait", "--json", "first message"]);
+        let result = anycon(home, &args, None, &[]).await;
         assert_eq!(result.code, 0, "disconnect={disconnect}: {}", result.stderr);
         server.abort();
         let params = seen.lock().unwrap();

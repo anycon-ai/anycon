@@ -514,7 +514,7 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 
 - 第一条消息和 `session.create` 一样可选，可只有附件（§ 7.10）；给了消息就要带 `message_id`，同一来源和消息的重试返回同一个新会话。标题沿用源会话标题。新会话不关联清单项、无需 Twin 跟进。默认继承设置，`settings` 和 `clear` 按 `session.set_settings` 的规则合并、清除或恢复默认值。合并后的设置按当前探测结果及节点配置校验，首次拉起前再复核。危险模式被禁用时返回 `forbidden`，并带 `data.field = "mode"`；会话环境变量被禁用或不再允许时可通过 `clear: ["env"]` 分叉。
 - `forked_from: { session_id, seq }` 指向源会话调用时的 `last_seq`，含该事件。新会话的事件流和用量从零开始，不复制源历史、附件引用和全文搜索索引；查看旧对话用源会话的 `session.history { before_seq: seq + 1 }` 继续往前翻页。删除源会话后这个引用还在，客户端可以说明来源已删除。
-- daemon 保存当时的 agent 续接句柄作为待分叉来源。第一次发送时才让 adapter 分叉，返回新会话的 agent id 后清掉待分叉句柄。失败进入可恢复的 `error`，保留待分叉来源，下次发送再试。此后用新 id 正常续接。删除源 anycon 会话不会删除源的 agent 会话文件。
+- daemon 保存当时的 agent 续接句柄作为待分叉来源。第一次发送时才让 adapter 分叉，返回新会话的 agent id 后清掉待分叉句柄，此后用新 id 正常续接。找不到源等拉起失败进入可恢复的 `error`，保留待分叉来源，下次发送再试。Claude Code 若返回源会话 id，可能已把第一条用户消息追加到源对话，子会话进入不可恢复的 `error`（`fork_source_reused`）并清除待分叉句柄。对这个子会话的发送新消息和重启请求返回 `invalid`（`data.reason = "fork_source_reused"`）。需要重试时可从源会话重新分叉。删除源 anycon 会话不会删除源的 agent 会话文件。
 - Codex 用 `thread/fork` 的 `lastTurnId`（含该 turn）；Claude Code 用 `--resume … --fork-session --session-id …`，并以 `--resume-session-at` 指向本轮最后一条顶层 assistant 消息的 UUID。有些旧会话没记录原生边界，Claude Code 中没有可用 assistant UUID 的一轮也不能固定边界。这些情况下会从首次拉起时的源对话末尾分叉，期间源会话新增的内容也会带进去；旧版 Codex 若不支持 `lastTurnId` 也有这个限制。Codex 分叉和续接都保留原生指令历史，覆盖 `system_prompt_append` 时向新 thread 追加更新后的 developer 指令。ACP 的 `session/fork` 尚不稳定，通用 ACP 和 Antigravity 都不声明支持。
 - 缺省沿用源工作位置。项目目录接着用，worktree 从源分支当前提交开新 worktree 和分支，沿用源会话的比较基准（§ 10.1）。源 worktree 的未提交改动不会带过去。显式传 `workspace` 可以覆盖这一选择。
 - scratch 分叉复制源目录到新目录，最多 256 MiB 常规文件、10,000 个目录项、128 层和 10 秒。源目录已被保留期清理时从空目录开始。符号链接复制链接自身，遇到不支持的特殊文件、复制错误或超限时返回 `invalid`（`scratch_copy_failed`）。启动时清理上次退出残留的 `.scratch/.fork-*` 临时目录。
@@ -538,7 +538,7 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - **存放**：`<数据目录>/blobs/<blob_id>.<ext>`（图片的 `ext` 按 mime：`png` `jpg` `gif` `webp`，Codex 按扩展名判断类型；非图片取自原文件名最后一个 `.` 之后的部分，只留 ASCII 字母数字、转小写、至多 16 个字符，没有扩展名、`.bashrc` 这种只有点前缀、含别的字符或太长的是 `bin`），上传中的写 `blobs/tmp/<blob_id>.part`；目录 0700、文件 0600。`blob_id` 是 32 位小写 hex，每个 RPC 入口都先按这个格式校验（它会进路径）。`put_end` 校验通过后 rename 成正式文件、写 `blobs` 表（`session_id` 为空 = 还没被引用；`path` 记的是 `blobs/` 下的文件名，不是绝对路径）。启动时清掉 `blobs/tmp/`，并删掉 `blobs/` 里没有记录的 `<blob_id>.<ext>` 文件（`ext` 是上面能产生的任何一种；崩溃留下的，别的名字不碰）；记录在、文件不在的 blob 按不存在处理（`not_found` / `blob`）
 - **上传状态**在内存里（daemon 重启会丢掉进行中的上传）：`blob_id` → 期望大小、规整后的 mime、name、sha256、已收的块、发起设备、最后活动时间。同一设备同时进行中的上传 ≤ 8；10 分钟没有新块的上传作废（删 `.part`）。`put_end` 先在锁内把上传标成「收尾中」（之后的 `put_chunk` → `invalid` / `finalizing`），等已经在写的块写完（每个上传一把读写锁：块拿读锁、收尾拿写锁），再算整个文件的 SHA-256；声明为四种图片之一的还要读文件头核对 mime（只是前缀比对，不解码：PNG `89 50 4E 47 0D 0A 1A 0A`、JPEG `FF D8 FF`、GIF `GIF87a` / `GIF89a`、WebP `RIFF????WEBP`），并尽量读出宽高（读不出来就省略，不算错）；非图片不看内容。并发的第二个 `put_end` 等第一个的结果。图片名字的扩展名和 mime 对不上时补上正确的扩展名
 - **mime**：`put_begin` 的 `mime` 去掉两端空白和 `;` 之后的参数；`type` / `subtype` 两段都是 RFC 6838 的 restricted-name（字母数字开头，之后是字母数字和 `! # $ & ^ _ . + -`），合计 ≤ 127 字节，就转小写照记；否则（含空串、`*/*`、`text`）记 `application/octet-stream`，**不报错**。只有记成 `image/png` `image/jpeg` `image/gif` `image/webp` 的才校验文件头（所以 `IMAGE/PNG` 配非 PNG 的内容是 `mime_mismatch`，`application/pdf` 配 PNG 的字节没有问题）
-- **发送**：`session.send` / `session.create` 的每个 `AttachmentRef` 按库里的记录核对（规则见 protocol.md § 5.6；agent 收不收这种 mime 不在这里管，不再有附件引起的 `unsupported`），事件 `user_message.attachments` 写 daemon 记录的元数据；消息被接受（写进事件流）时把 blob 绑定到会话（`UPDATE … WHERE session_id IS NULL OR session_id = 本会话`）。幂等重试：同一个 `message_id` 再来时附件的 `blob_id` 列表也要一致，否则 `invalid`
+- **发送**：`session.send`、`session.create` 和 `session.fork` 的每个 `AttachmentRef` 按库里的记录核对（规则见 protocol.md § 5.6；agent 收不收这种 mime 不在这里管，不再有附件引起的 `unsupported`），事件 `user_message.attachments` 写 daemon 记录的元数据。接受消息时，把 blob 一次性绑定到会话（`UPDATE … WHERE session_id IS NULL OR session_id = 本会话`）。创建或分叉时，绑定与新会话及 worktree 预留一起提交。绑定失败回滚这些记录并清理新建的 scratch 目录。幂等重试时，同一个 `message_id` 的附件 `blob_id` 列表也要一致，否则返回 `invalid`
 - **名字**：`put_begin` 拒绝控制字符（Cc）、双向控制符（U+200E U+200F U+202A–U+202E U+2066–U+2069）和 U+2028 / U+2029；`put_end` 记录的**图片**名字扩展名和 mime 对不上时补 `.<ext>`（`png` `jpg` `gif` `webp`；`photo` → `photo.png`，`x.html` → `x.html.jpg`，超过 255 字节先截断主名），非图片的名字原样记录。客户端要原样使用 `put_end` 返回的 `AttachmentRef`
 - **原生还是落盘**：在开 turn / 插话、要组装 `UserInput` 的那一刻，按该会话 agent **当时**的 `capabilities.attachments` 分流：mime 在里面 → 原生；不在（所有非图片，以及 agent 不收的图片格式）→ 落到工作目录。`capabilities.attachments` 为空的 agent 也能收到任何文件。两类可以出现在同一条消息里
 - **交给 adapter**：`UserInput.attachments` 是这条（或合并后的几条）消息里**原生**的附件，`attachment_paths` 是对应的正式文件路径，一一对应；积压合并（§ 7.5）时按消息顺序拼接；插话同样带附件。adapter 只会收到它原生支持的附件，所以 Claude Code / Codex 里对非图片 mime 的 `Unsupported` 检查留着，只是 daemon 不会触发它
@@ -790,9 +790,9 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 
 ### 10.1 每会话 worktree
 
-源在 worktree 中时，`session.fork` 省略 `workspace` 或传 `worktree` 且省略 `base` 都沿用源 worktree 的 `base` 和 `base_display`，用源分支在分叉点的提交创建新分支。daemon 持源会话锁读取分支提交和历史水位。显式传 `branch` 时采用这个名字。第一次发送才建 worktree，之后源分支推进也不会改变起点。源 worktree 已移除时仍可从保留的本地分支取提交。分支也不存在时回 `invalid`（`source_branch_missing`），客户端可改传 `local` 或另选 `base`。未提交的改动留在源 worktree。
+源在 worktree 中时，`session.fork` 省略 `workspace` 或传 `worktree` 且 `base` 缺省或为空字符串，都沿用源 worktree 的 `base` 和 `base_display`，用源分支在分叉点的提交创建新分支。daemon 持源会话锁读取分支提交和历史水位。显式传 `branch` 时采用这个名字。第一次发送才建 worktree，之后源分支推进也不会改变起点。源 worktree 已移除时仍可从保留的本地分支取提交。分支也不存在时回 `invalid`（`source_branch_missing`），客户端可改传 `local` 或另选 `base`。未提交的改动留在源 worktree。
 
-显式给出 `base` 时，创建点和比较基准都按 `session.create` 解析。直接在项目目录里的源会话选 `worktree` 但未给 `base` 时，用项目的默认 base。`base_sha` 仍是创建时解析的比较基准，用于计算分支自己的提交数，并在基准引用失效时供比较和同步回退。继承的基准引用当时已不可用时沿用源记录的 `base_sha`。`start_sha` 记录继承来源时的创建点，用于首次创建、重建和清理创建失败的分支。普通 worktree 和旧记录的 `start_sha` 缺省时使用 `base_sha`。ahead / behind、`diff against=base`、`session.sync_base` 和 PR 检查沿用普通 worktree 的比较规则。
+显式给出非空 `base` 时，创建点和比较基准都按 `session.create` 解析。直接在项目目录里的源会话选 `worktree` 而 `base` 缺省或为空字符串时，用项目的默认 base。`base_sha` 是创建时解析的比较基准，在基准引用失效时供比较和同步回退。继承的基准引用当时已不可用时沿用源记录的 `base_sha`。`start_sha` 记录继承来源时的创建点，用于首次创建、重建、清理创建失败的分支和归档时计算自己的提交数。普通 worktree 和旧记录的 `start_sha` 缺省时使用 `base_sha`。ahead / behind、`diff against=base`、`session.sync_base` 和 PR 检查沿用普通 worktree 的比较基准，因此 ahead 和 diff 可以包含继承的提交。
 
 [ADR-34](../decisions.md#adr-34-web-ui-是开发者客户端体验对齐-claude-桌面版每个会话可以有自己的-worktree)。daemon 自己用 `git worktree` 建，agent 只看到一个 cwd。
 
@@ -844,7 +844,7 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 - `failed` 的记录：失败当时已经清理过，之后的归档 / 删除 / `remove_worktree` **只改库，不碰磁盘和分支**：归档只归档（不发 `worktree_removed`），删除会话时记录一起删（名字随之释放），`remove_worktree` 只删记录。`creating`（崩溃残局）清理前核对没有别的记录（同项目、不同 id、非 `failed`）用同一路径或分支，判断「git 登记过这个路径」时不跟随符号链接（路径本身是符号链接就不认）
 - 重建（下一次 `send`）进行中删除会话：按删除请求的处置方式处理，不带 `delete_branch` 绝不 `-D` 已有分支；第一次创建进行中被删，分支是刚开的，照样清掉
 - `archive` / `delete` 先检查状态（queued / starting / running / waiting_permission 时 `archive` 返回 `busy`；`delete` 取消等审批的 turn，请求按拒绝处理），然后收掉 agent 进程（`retire_tracked`），再处理 worktree（会话标记为忙，git 不在会话锁里跑）：
-  - `auto`：没有未提交改动（含未跟踪）→ `git worktree remove <path>`；再看分支：相对 `base_sha` 没有自己的提交（`git rev-list --count <base_sha>..<branch>` = 0）且没有上游 → `git branch -D <branch>`。`state = removed`，发 `worktree_removed`（`note` = `branch_deleted` 或 `branch_kept`，稳定取值，客户端据此显示分支去向）。有未提交改动 → 不动，`state = kept`，发 `worktree_kept`
+  - `auto`：没有未提交改动（含未跟踪）→ `git worktree remove <path>`；再看分支：从创建点（`start_sha`，缺省用 `base_sha`）起没有自己的提交，且没有上游 → `git branch -D <branch>`。`state = removed`，发 `worktree_removed`（`note` = `branch_deleted` 或 `branch_kept`，稳定取值，客户端据此显示分支去向）。有未提交改动 → 不动，`state = kept`，发 `worktree_kept`
   - `keep`：不动；归档时 `state = kept`
   - `remove`：`git worktree remove --force <path>`，`state = removed`；`delete` 时再按 `delete_branch` 决定 `git branch -D`（不带就保留分支，哪怕没有自己的提交）
   - 之后 `git worktree prune`
@@ -901,7 +901,7 @@ SQLite（WAL）。全部表：
 
 | 表 | 内容 |
 |---|---|
-| `sessions` | id、project、agent、title、status、archived、follow_up（完成后提醒，会话完成时由 daemon 清掉，§ 14；迁移 `0015_follow_up_once.sql` 把升级时不在进行中的会话的标记清掉）、read_seq（已读水位，§ 7.8）、settings(JSON)、agent_session_id、launch_args(JSON)、created、updated、last_seq、usage 累计 |
+| `sessions` | id、project、agent、title、status、archived、follow_up（完成后提醒，会话完成时由 daemon 清掉，§ 14；迁移 `0015_follow_up_once.sql` 把升级时不在进行中的会话的标记清掉）、read_seq（已读水位，§ 7.8）、settings(JSON)、agent_session_id、launch_args(JSON)、forked_from（历史来源）、pending_fork（待分叉句柄）、fork_source_reused（终止分叉的标记，§ 7.8）、created、updated、last_seq、usage 累计 |
 | `linked_projects` | name（主键）、path（canonical，唯一）、created（ADR-33） |
 | `worktrees` | id（主键）、project_loc（同会话的位置记录）、project（名字，展示用）、rel_path、branch、base（规范化的引用名或完整 SHA）、base_display（展示名）、base_sha、start_sha（可空）、session_id（可空）、state、dev、ino、git_pointer（`.git` 指针文件内容，项目路径换成 `{project}`；早期版本建的记录为空）、created（ADR-34）。`sessions.worktree_id` 指向它 |
 | `events` | `(session_id, seq)` 主键、ts、turn_id、event(JSON) |

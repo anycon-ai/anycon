@@ -354,13 +354,17 @@ async fn read_loop(
         {
             let mut t = shared.translator.lock().expect("translator lock");
             for out in t.feed_line(&line) {
-                if matches!(&out, Out::Event(AgentEvent::Started { resume }) if fork_source.as_ref() == Some(&resume.agent_session_id))
-                {
-                    invalid_fork = true;
-                    child.kill();
-                    break 'read;
+                match out {
+                    Out::Event(AgentEvent::Started { resume })
+                        if fork_source.as_deref() == Some(resume.agent_session_id.as_str()) =>
+                    {
+                        invalid_fork = true;
+                        child.kill();
+                        let _ = tx.send(AgentEvent::ForkSourceReused { source_id: resume.agent_session_id });
+                        break 'read;
+                    }
+                    out => dispatch(&shared, &child, &tx, out),
                 }
-                dispatch(&shared, &child, &tx, out);
             }
         }
     }
@@ -386,6 +390,9 @@ async fn read_loop(
     shared.busy.send_replace(false);
     shared.pending.lock().expect("pending lock").clear();
     shared.acks.lock().expect("acks lock").clear();
+    if invalid_fork {
+        return;
+    }
 
     let expected = shared.shutting_down.load(Ordering::SeqCst) || fin.cancelled;
     let overflow = child.line_overflowed();
@@ -397,9 +404,7 @@ async fn read_loop(
             format!("{}: {tail}", exit.describe())
         }
     };
-    let error = if invalid_fork {
-        Some("Claude Code returned the source session id for a fork; the process was stopped".into())
-    } else if overflow {
+    let error = if overflow {
         // 协议错误：不管是不是正在关闭都要报
         Some(format!(
             "claude protocol error: a stdout line was longer than {DEFAULT_MAX_LINE_BYTES} bytes, the process was stopped ({detail})"
@@ -409,7 +414,7 @@ async fn read_loop(
     } else {
         Some(format!("claude exited unexpectedly ({detail})"))
     };
-    if fin.died_mid_turn && !invalid_fork {
+    if fin.died_mid_turn {
         let message = if overflow {
             format!("Claude Code sent a line over the {DEFAULT_MAX_LINE_BYTES}-byte limit and was stopped ({detail})")
         } else {

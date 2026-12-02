@@ -1003,9 +1003,13 @@ impl WorktreeMgr {
         self.status_in(dir).await.map(|s| s.uncommitted)
     }
 
-    /// 分支上 `base_sha` 之后自己的提交数。
+    /// 分支从创建点起自己新增的提交数，分叉时继承的提交不计入。
     pub async fn own_commits(&self, project_dir: &Path, wt: &WorktreeRow) -> Option<u32> {
-        let range = format!("{}..refs/heads/{}", wt.base_sha, wt.branch);
+        self.commits_since(project_dir, &wt.branch, worktree_start(wt)).await
+    }
+
+    async fn commits_since(&self, project_dir: &Path, branch: &str, sha: &str) -> Option<u32> {
+        let range = format!("{sha}..refs/heads/{branch}");
         self.git_text(project_dir, &["rev-list", "--count", &range]).await?.parse().ok()
     }
 
@@ -1332,7 +1336,7 @@ impl WorktreeMgr {
                 }
             }
             if !matches!(wt.state, WorktreeState::Creating | WorktreeState::Failed) {
-                ahead = self.own_commits(pd, wt).await.unwrap_or(0);
+                ahead = self.commits_since(pd, &wt.branch, &wt.base_sha).await.unwrap_or(0);
             }
         } else if matches!(wt.state, WorktreeState::Active | WorktreeState::Kept) {
             state = WorktreeState::Missing;

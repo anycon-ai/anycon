@@ -222,6 +222,8 @@ pub enum AgentEvent {
     /// 进程里还在跑的后台任务数（变化时发，含降到 0）。大于 0 时 daemon 不按 `idle_timeout` 回收进程——
     /// 回收会连同这些任务一起杀掉（docs/spec/daemon.md § 7.3）。进程退出后 daemon 自己清零，adapter 不用补发。
     Background { tasks: u32 },
+    /// 分叉进程误用了源会话，可能已向源对话写入消息。终止这个子会话的重试。
+    ForkSourceReused { source_id: String },
     /// 进程退出。`error` 为空表示正常退出（如 idle 超时后 daemon 主动关的）。
     Exited { code: Option<i32>, error: Option<String> },
 }

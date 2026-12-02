@@ -24,7 +24,7 @@ pub(super) struct ForkSnapshot {
     pub settings: SessionSettings,
 }
 
-fn invalid(reason: &str, message: impl Into<String>) -> RpcError {
+pub(super) fn invalid(reason: &str, message: impl Into<String>) -> RpcError {
     let mut e = err(ErrorCode::Invalid, message);
     if let Some(d) = e.data.as_mut() {
         d.reason = Some(reason.into());
@@ -67,7 +67,11 @@ impl Sessions {
             .resume_handle()
             .filter(|r| !r.agent_session_id.is_empty() && r.conversation_started())
             .ok_or_else(|| invalid("no_agent_session", "the source session has no agent conversation to fork"))?;
-        let inherit_base = matches!(workspace, None | Some(SessionWorkspace::Worktree { base: None, .. }));
+        let inherit_base = match workspace {
+            None => true,
+            Some(SessionWorkspace::Worktree { base, .. }) => base.as_deref().is_none_or(str::is_empty),
+            Some(SessionWorkspace::Local) => false,
+        };
         let worktree = match (&st.row.project, &st.wt) {
             (Some(project), Some(wt)) if inherit_base => {
                 // 读分支时仍持会话锁，同一个 send 不能跨过历史水位和分支快照。

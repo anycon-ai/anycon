@@ -1,0 +1,1 @@
+ALTER TABLE sessions ADD COLUMN fork_source_reused INTEGER NOT NULL DEFAULT 0;

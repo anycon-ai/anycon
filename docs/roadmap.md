@@ -167,7 +167,7 @@
 
 ## 会话分叉
 
-已实现：Claude Code、Codex、mock 的 `session.fork`，Web 会话菜单、`anycon fork` 和 TypeScript SDK。会话历史通过来源水位引用，worktree 从源分支当前提交开出。见 [daemon 规格 § 7.8](spec/daemon.md#从会话末尾分叉) 和 [ADR-70](decisions.md#adr-70-会话分叉引用历史第一次发送时分叉-agent-对话)。
+已实现：Claude Code、Codex、mock 的 `session.fork`，Web 会话菜单、`anycon fork` 和 TypeScript SDK。会话历史通过来源水位引用，worktree 从源分支当前提交开出。见 [daemon 规格 § 7.8](spec/daemon.md#从会话末尾分叉) 和 [ADR-71](decisions.md#adr-71-会话分叉引用历史第一次发送时分叉-agent-对话)。
 
 ## 之后再说
 

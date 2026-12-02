@@ -86,6 +86,7 @@ pub struct SessionRow {
     pub todo_id: Option<String>,
     pub forked_from: Option<SessionForkSource>,
     pub pending_fork: Option<ResumeHandle>,
+    pub fork_source_reused: bool,
 }
 
 impl SessionRow {
@@ -429,14 +430,19 @@ impl Store {
     // ---------------- sessions ----------------
 
     pub async fn upsert_session(&self, s: &SessionRow) -> Result<()> {
-        sqlx::query(
+        Self::bind_session(s)?.execute(&self.pool).await?;
+        Ok(())
+    }
+
+    fn bind_session(s: &SessionRow) -> Result<sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>> {
+        Ok(sqlx::query(
             "INSERT INTO sessions (id, project, agent, title, title_locked, status, archived, settings, agent_session_id, launch_args, \
-             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id, forked_from, pending_fork) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id, forked_from, pending_fork, fork_source_reused) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(id) DO UPDATE SET project=excluded.project, project_loc=excluded.project_loc, title=excluded.title, title_locked=excluded.title_locked, \
              status=excluded.status, archived=excluded.archived, settings=excluded.settings, agent_session_id=excluded.agent_session_id, \
              launch_args=excluded.launch_args, updated_ms=excluded.updated_ms, last_seq=excluded.last_seq, \
              next_turn_id=excluded.next_turn_id, usage=excluded.usage, preview=excluded.preview, worktree_id=excluded.worktree_id, \
-             follow_up=excluded.follow_up, read_seq=excluded.read_seq, pending_fork=excluded.pending_fork",
+             follow_up=excluded.follow_up, read_seq=excluded.read_seq, pending_fork=excluded.pending_fork, fork_source_reused=excluded.fork_source_reused",
         )
         .bind(&s.id)
         .bind(&s.project)
@@ -461,9 +467,7 @@ impl Store {
         .bind(&s.todo_id)
         .bind(s.forked_from.as_ref().map(serde_json::to_string).transpose()?)
         .bind(s.pending_fork.as_ref().map(serde_json::to_string).transpose()?)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        .bind(s.fork_source_reused))
     }
 
     fn row_to_session(r: &sqlx::sqlite::SqliteRow) -> Result<SessionRow> {
@@ -502,6 +506,7 @@ impl Store {
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()?,
+            fork_source_reused: r.try_get("fork_source_reused")?,
         })
     }
 
@@ -1352,6 +1357,19 @@ impl Store {
     /// 某一个绑不上（被别的会话抢先、或已经被删）时整个事务回滚，返回 `Ok(Err(那个 blob 的 id))`。
     pub async fn blobs_bind(&self, session_id: &str, ids: &[String]) -> Result<std::result::Result<(), String>> {
         let mut tx = self.pool.begin().await?;
+        if let Some(id) = Self::bind_blob_rows(&mut tx, session_id, ids).await? {
+            tx.rollback().await?;
+            return Ok(Err(id));
+        }
+        tx.commit().await?;
+        Ok(Ok(()))
+    }
+
+    async fn bind_blob_rows(
+        tx: &mut sqlx::SqliteConnection,
+        session_id: &str,
+        ids: &[String],
+    ) -> Result<Option<String>> {
         for id in ids {
             let n =
                 sqlx::query("UPDATE blobs SET session_id = ? WHERE id = ? AND (session_id IS NULL OR session_id = ?)")
@@ -1362,12 +1380,10 @@ impl Store {
                     .await?
                     .rows_affected();
             if n == 0 {
-                tx.rollback().await?;
-                return Ok(Err(id.clone()));
+                return Ok(Some(id.clone()));
             }
         }
-        tx.commit().await?;
-        Ok(Ok(()))
+        Ok(None)
     }
 
     /// 删一个**还没被引用**的 blob 行；返回是否删掉了（已被引用或不存在 = false）。
@@ -1509,15 +1525,29 @@ impl Store {
         Ok(())
     }
 
-    /// 会话行和它的 worktree 行一起写（`session.create { workspace: worktree }`）：先写 worktree 行，再写会话行。
-    /// 两张表之间没有外键；会话行写失败时 worktree 行也要撤掉，调用方负责（见 `Sessions::create`）。
+    /// 写入没有首条附件的会话和 worktree。
     pub async fn insert_session_with_worktree(&self, s: &SessionRow, w: &WorktreeRow) -> Result<()> {
-        self.upsert_worktree(w).await?;
-        if let Err(e) = self.upsert_session(s).await {
-            let _ = self.delete_worktree(&w.id).await;
-            return Err(e);
+        self.insert_session_with_resources(s, Some(w), &[]).await.map(|_| ())
+    }
+
+    /// 会话、worktree 预留和首条消息的附件绑定一起提交。绑定失败回滚全部，返回失败的 blob id。
+    pub(crate) async fn insert_session_with_resources(
+        &self,
+        s: &SessionRow,
+        worktree: Option<&WorktreeRow>,
+        blob_ids: &[String],
+    ) -> Result<Option<String>> {
+        let mut tx = self.pool.begin().await?;
+        Self::bind_session(s)?.execute(&mut *tx).await?;
+        if let Some(w) = worktree {
+            Self::bind_worktree(sqlx::query(Self::WORKTREE_UPSERT), w).execute(&mut *tx).await?;
         }
-        Ok(())
+        if let Some(id) = Self::bind_blob_rows(&mut tx, &s.id, blob_ids).await? {
+            tx.rollback().await?;
+            return Ok(Some(id));
+        }
+        tx.commit().await?;
+        Ok(None)
     }
 
     pub async fn get_worktree(&self, id: &str) -> Result<Option<WorktreeRow>> {
@@ -1942,6 +1972,7 @@ mod tests {
             launch_args: serde_json::json!({"a": 1}),
             forked_from: None,
             pending_fork: None,
+            fork_source_reused: false,
             created_ms: 1,
             updated_ms: 2,
             last_seq: 0,
@@ -2357,6 +2388,20 @@ mod tests {
         ] {
             assert_eq!(parse_worktree_state(worktree_state_str(st)), st);
         }
+    }
+
+    #[tokio::test]
+    async fn failed_blob_binding_rolls_back_the_session_and_worktree_reservation() {
+        let (_d, s) = temp_store().await;
+        let mut sess = row("s1", Some("proj"));
+        let w = wt_row("wt_a", Some("s1"));
+        sess.worktree_id = Some(w.id.clone());
+        let missing = "expired-blob".to_owned();
+        let failure = s.insert_session_with_resources(&sess, Some(&w), std::slice::from_ref(&missing)).await.unwrap();
+        assert_eq!(failure, Some(missing));
+        assert!(s.get_session(&sess.id).await.unwrap().is_none());
+        assert!(s.list_worktrees().await.unwrap().is_empty());
+        assert_eq!(s.insert_session_with_resources(&sess, Some(&w), &[]).await.unwrap(), None);
     }
 
     #[tokio::test]

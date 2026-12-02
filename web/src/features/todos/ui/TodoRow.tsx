@@ -43,6 +43,8 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
   const longPressed = useRef(false)
   const start = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> | null; id: number } | null>(null)
   const closed = isClosed(item.state)
+  // 周期项（模板）的动作换成说清楚对模板做什么的措辞（停止重复 / 恢复重复 / 删除周期项）
+  const template = !!item.repeat
   const agent = isAgentSource(item.source)
   const other = isOtherSource(item.source)
 
@@ -87,6 +89,7 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
   // 周期项（模板）这一行写规则和下一次的时间；已关闭的模板只写规则
   const repeatLine = item.repeat ? (closed ? repeatSummary(t, i18n.language, { ...item.repeat, next_ms: null }) : repeatSummary(t, i18n.language, item.repeat)) : undefined
   const meta = [item.project, nodeName, repeatLine, item.due_ms ? t('todos.dueAt', { time: formatDateTime(item.due_ms, i18n.language) }) : undefined].filter(Boolean).join(' · ')
+  // 整行 overflow-hidden（左右滑动时把移出去的部分裁掉）：里面按钮的焦点框往里画（-outline-offset-2），不然三边被裁掉
   return (
     <li className={cn('relative select-none overflow-hidden rounded-lg border', selected ? 'border-accent bg-accent-subtle' : 'border-border bg-surface')} data-testid="todo-row" data-id={item.id} data-state={item.state} data-selected={selected ? 'true' : undefined}>
       <div className="flex items-stretch" style={{ transform: dx ? `translateX(${dx}px)` : undefined, touchAction: 'pan-y' }} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onContextMenu={(e) => { if ((e.nativeEvent as unknown as { pointerType?: string }).pointerType === 'touch') e.preventDefault() }}>
@@ -107,7 +110,7 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
             else onOpen()
           }}
           aria-current={selected ? 'true' : undefined}
-          className={cn('flex min-h-11 min-w-0 flex-1 items-start gap-2 rounded-lg px-3 py-2.5 text-left', !selected && 'hover:bg-bg-hover')}
+          className={cn('flex min-h-11 min-w-0 flex-1 items-start gap-2 rounded-lg px-3 py-2.5 text-left focus-visible:-outline-offset-2 active:scale-[0.99]', !selected && 'hover:bg-bg-hover')}
           data-testid="todo-main"
         >
           {/* 选中 / 光标所在的行整张卡换底色和边框色，不加行首标记：加标记会把标题挤开，选中时行会跳 */}
@@ -145,7 +148,7 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
         </button>
         <Menu open={menu} onOpenChange={setMenu}>
           <MenuTrigger asChild>
-            <button type="button" aria-label={t('todos.actions', { title: cleanOneLine(item.title, 60) })} className="grid min-h-11 w-11 shrink-0 place-items-center text-fg-subtle hover:text-fg" data-testid="todo-menu">
+            <button type="button" aria-label={t('todos.actions', { title: cleanOneLine(item.title, 60) })} className="grid min-h-11 w-11 shrink-0 place-items-center rounded-lg text-fg-subtle hover:text-fg focus-visible:-outline-offset-2" data-testid="todo-menu">
               <MoreHorizontal className="size-4" aria-hidden />
             </button>
           </MenuTrigger>
@@ -155,16 +158,19 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
             </MenuItem>
             {closed ? (
               <MenuItem icon={<RotateCcw className="size-4" />} onSelect={onReopen} testId="todo-act-reopen">
-                {t('todos.reopen')}
+                {t(template ? 'todos.repeat.resume' : 'todos.reopen')}
               </MenuItem>
             ) : (
               <>
                 <MenuItem icon={<Check className="size-4" />} onSelect={() => onDone(true)} testId="todo-act-done">
-                  {t('todos.done')}
+                  {t(template ? 'todos.repeat.stop' : 'todos.done')}
                 </MenuItem>
-                <MenuItem icon={<X className="size-4" />} onSelect={onDrop} testId="todo-act-drop">
-                  {t('todos.drop')}
-                </MenuItem>
+                {/* 周期项只有「重复 / 停了」两种：「不做了」和「停止重复」是同一件事，不重复列 */}
+                {template ? null : (
+                  <MenuItem icon={<X className="size-4" />} onSelect={onDrop} testId="todo-act-drop">
+                    {t('todos.drop')}
+                  </MenuItem>
+                )}
               </>
             )}
             {onMove ? (
@@ -174,7 +180,7 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
             ) : null}
             <MenuSeparator />
             <MenuItem icon={<Trash2 className="size-4" />} danger onSelect={onDelete} testId="todo-act-delete">
-              {t('todos.delete')}
+              {t(template ? 'todos.repeat.delete' : 'todos.delete')}
             </MenuItem>
           </MenuContent>
         </Menu>

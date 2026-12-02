@@ -39,6 +39,11 @@ describe('UnlockPage', () => {
     expect(h.navigate).toHaveBeenCalledWith({ to: '/unlock/$node', params: { node: 'bbbbbbbb' } })
   })
 
+  it('rows draw the focus outline inside themselves: the rounded list clips anything outside', () => {
+    render(<UnlockPage />)
+    for (const row of screen.getAllByTestId('unlock-node-row')) expect(row).toHaveClass('focus-visible:-outline-offset-2')
+  })
+
   it('does not list a node this browser is already paired with', () => {
     h.devices.data = [dev(A), dev(B), dev('c'.repeat(32), { name: 'third' })]
     useNodes.setState({ byId: { [A]: nodeEntry({ id: A }) }, order: [A], loaded: true })

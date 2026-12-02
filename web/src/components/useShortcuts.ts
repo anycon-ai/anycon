@@ -5,6 +5,7 @@ import { pendingPermissions } from '@/features/session/reducer'
 import { answerFromShortcut } from '@/features/session/shortcutRespond'
 import { handleApproveShortcut, isRequestCardVisible, isTypingTarget, requestCardElement } from '@/features/session/shortcuts'
 import { shortNodeId } from '@/lib/ids'
+import { scrollBehavior } from '@/lib/motion'
 import { useCurrentNode } from '@/lib/nav'
 import { navigateTo } from '@/lib/navigate'
 import { useCapture } from '@/features/todos/capture'
@@ -23,6 +24,7 @@ export const GO_TIMEOUT_MS = 1500
  * 全局快捷键（spec/web.md § 9）：
  * ⌘. 开合右栏 · ⌘B 开合左栏 · ⌘N 当前项目新建会话 · [ / ] 上 / 下一个会话 · ⌘⇧A / ⌘⇧D 允许 / 拒绝最近一条待审批 ·
  * `G` 然后 `I` / `T` / `S` 去「待处理」/「清单」/「会话」· `C` 记一项（单字母键在输入框里、有对话框或菜单开着时都不生效）。
+ * 单字符的键（`G` 序列、`C`、`[` / `]`）在外观设置里关掉「单键快捷键」（`singleKeyShortcuts`）后都不生效。
  * ⌘K（命令面板）和 Esc（停止）在各自的组件里；「待处理」页自己的 J / K / Enter / ⌘⇧A / ⌘⇧D 在 `features/inbox/useInboxKeys.ts`。
  */
 export function useShortcuts(): void {
@@ -47,7 +49,9 @@ export function useShortcuts(): void {
       // `G` 然后 `I` / `S`：先按 G，GO_TIMEOUT_MS 内再按 I（待处理）或 S（会话，回到上次的会话）；别的键取消
       const waiting = goAt.current !== 0 && Date.now() - goAt.current < GO_TIMEOUT_MS
       if (e.key.length === 1 && !['Shift', 'Meta', 'Control', 'Alt'].includes(e.key)) goAt.current = 0
-      if (!mod && !e.altKey && !e.shiftKey && !e.repeat && !isTypingTarget(e.target) && !overlayOpen()) {
+      // 关掉了单键快捷键：下面只剩带 ⌘ / Ctrl 的组合键
+      const singleKeys = usePrefs.getState().singleKeyShortcuts
+      if (singleKeys && !mod && !e.altKey && !e.shiftKey && !e.repeat && !isTypingTarget(e.target) && !overlayOpen()) {
         if (key === 'g') {
           goAt.current = Date.now()
           return
@@ -116,14 +120,14 @@ export function useShortcuts(): void {
             respond: (p) => answerFromShortcut(nodeId, p, t),
             isVisible: isRequestCardVisible,
             reveal: (id) => {
-              requestCardElement(id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+              requestCardElement(id)?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
               toast.info(t('shortcut.reviewFirst'))
             },
           })
         }
         return
       }
-      if (!mod && !e.altKey && (e.key === '[' || e.key === ']') && !isTypingTarget(e.target) && nodeId && params.session) {
+      if (singleKeys && !mod && !e.altKey && (e.key === '[' || e.key === ']') && !isTypingTarget(e.target) && nodeId && params.session) {
         const i = order.findIndex((s) => s.id === params.session)
         const next = order[e.key === ']' ? i + 1 : i - 1]
         if (next) {

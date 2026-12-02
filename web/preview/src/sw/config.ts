@@ -6,9 +6,11 @@ export interface PreviewConfig {
 
 const URL_PATH = '/__anycon/config.json'
 const RETRY_AFTER_FAILURE_MS = 30_000
+/** 每个预览请求都要先等它：hub 不回应时不能让请求一直挂着，超时就按「读不到」处理（用回退值）。 */
+export const CONFIG_TIMEOUT_MS = 5_000
 
 export function createConfigLoader(
-  fetchFn: (input: string) => Promise<Response> = (input) => fetch(input, { cache: 'no-store' }),
+  fetchFn: (input: string) => Promise<Response> = (input) => fetch(input, { cache: 'no-store', signal: AbortSignal.timeout(CONFIG_TIMEOUT_MS) }),
   now: () => number = Date.now,
 ): () => Promise<PreviewConfig> {
   let cached: PreviewConfig | undefined

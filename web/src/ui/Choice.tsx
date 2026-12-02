@@ -14,7 +14,7 @@ export interface ChoiceOption<T extends string> {
 
 /**
  * 单选组（Radix RadioGroup）：每一项是一整行可点的标签，高度 ≥ 36px。
- * 选中状态不只靠颜色：实心圆点 + `data-state`。
+ * 选中状态不只靠颜色：实心圆点 + `data-state`。圆点是背景色画的，强制颜色模式下改成文字色，不然会被去掉。
  */
 export function RadioChoices<T extends string>({ value, onValueChange, options, ariaLabel, name, testId }: { value: T; onValueChange: (v: T) => void; options: ChoiceOption<T>[]; ariaLabel: string; name: string; testId?: string }) {
   return (
@@ -30,11 +30,11 @@ export function RadioChoices<T extends string>({ value, onValueChange, options, 
               data-testid={o.testId}
               className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-border-strong bg-bg focus-visible:ring-2 focus-visible:ring-accent/40 data-[state=checked]:border-accent"
             >
-              <RadioGroup.Indicator className="block size-2 rounded-full bg-accent" />
+              <RadioGroup.Indicator className="block size-2 rounded-full bg-accent forced-colors:bg-[CanvasText]" />
             </RadioGroup.Item>
             <label htmlFor={id} className={cn('min-w-0 flex-1 text-sm', o.disabled ? 'cursor-not-allowed' : 'cursor-pointer')}>
               {o.label}
-              {o.hint ? <span className="mt-0.5 block text-xs text-fg-subtle">{o.hint}</span> : null}
+              {o.hint ? <span className="mt-0.5 block text-xs text-fg-muted">{o.hint}</span> : null}
             </label>
           </div>
         )
@@ -63,7 +63,7 @@ export function CheckboxField({ id, checked, onCheckedChange, label, hint, disab
       </Checkbox.Root>
       <label htmlFor={id} className={cn('min-w-0 flex-1 text-sm', disabled ? 'cursor-not-allowed' : 'cursor-pointer')}>
         {label}
-        {hint ? <span className="mt-0.5 block text-xs text-fg-subtle">{hint}</span> : null}
+        {hint ? <span className="mt-0.5 block text-xs text-fg-muted">{hint}</span> : null}
       </label>
     </div>
   )

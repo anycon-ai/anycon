@@ -113,7 +113,10 @@ describe('Recent group (running sessions)', () => {
     const group = screen.getByTestId('sidebar-recent')
     expect(group).toHaveTextContent('Recent')
     const rows = [...group.querySelectorAll('a')]
-    expect(rows.map((a) => a.textContent)).toEqual(['freshweb', 'scratchy', 'oldapp'])
+    // 行上的文字是标题 + 项目；状态的文字只给读屏（sr-only），不算在看得见的文字里
+    const visible = (a: Element): string => [...a.querySelectorAll(':scope > span:not(.sr-only)')].map((s) => s.textContent).join('')
+    expect(rows.map(visible)).toEqual(['freshweb', 'scratchy', 'oldapp'])
+    expect(rows[0]).toHaveTextContent('Starting')
     // 项目树里同一个会话照常在：Recent 只是多一个入口
     expect(screen.getAllByText('old')).toHaveLength(2)
     // 位置在项目树上面

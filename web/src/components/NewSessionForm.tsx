@@ -246,7 +246,7 @@ function ProjectPicker({
       {stacked ? <PickerLabel>{t('newSession.project')}</PickerLabel> : null}
       <Menu>
         <MenuTrigger asChild>
-          <button type="button" className={optionTrigger(stacked)} aria-label={t('newSession.project')} data-testid="new-session-project" data-value={value ?? ''}>
+          <button type="button" className={optionTrigger(stacked)} aria-label={`${t('newSession.project')}: ${value ?? t('newSession.scratch')}`} data-testid="new-session-project" data-value={value ?? ''}>
             {value ? <FolderGit2 className="size-3.5 shrink-0 text-fg-subtle" aria-hidden /> : <MessageSquare className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />}
             <span className="max-w-48 truncate">{value ?? t('newSession.scratch')}</span>
             <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
@@ -286,7 +286,7 @@ function AgentPicker({ agents, value, onChange, stacked }: { agents: readonly Ag
       {stacked ? <PickerLabel>{t('options.agent')}</PickerLabel> : null}
       <Menu>
         <MenuTrigger asChild>
-          <button type="button" className={optionTrigger(stacked)} aria-label={t('options.agent')} data-testid="new-session-agent" data-value={value}>
+          <button type="button" className={optionTrigger(stacked)} aria-label={`${t('options.agent')}: ${current?.label ?? value}`} data-testid="new-session-agent" data-value={value}>
             <Bot className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
             <span className="truncate">{current?.label ?? value}</span>
             <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />

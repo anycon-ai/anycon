@@ -42,10 +42,10 @@ export interface InboxLocate {
   todo?: string
 }
 
-/** ≥ 1200px 左右分栏；平板详情从右边滑出；手机单栏、行内展开。 */
+/** ≥ 75rem（1200px）左右分栏；平板（≥ 48rem）详情从右边滑出；手机单栏、行内展开。断点用 rem，和 Tailwind 的 `xl` / `md` 一致。 */
 function useInboxMode(): InboxMode {
-  const xl = useMediaQuery('(min-width: 1200px)', true)
-  const md = useMediaQuery('(min-width: 768px)', true)
+  const xl = useMediaQuery('(min-width: 75rem)', true)
+  const md = useMediaQuery('(min-width: 48rem)', true)
   return xl ? 'split' : md ? 'overlay' : 'inline'
 }
 

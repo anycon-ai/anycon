@@ -39,9 +39,9 @@ export function AppGate({ me }: { me: ApiMe }) {
     )
   if (!started)
     return (
-      <div className="flex min-h-dvh flex-col items-center justify-center gap-3" aria-busy="true">
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-3">
         <Logo />
-        <Spinner className="size-5" />
+        <Spinner className="size-5" label={t('app.starting')} />
       </div>
     )
   return <Outlet />

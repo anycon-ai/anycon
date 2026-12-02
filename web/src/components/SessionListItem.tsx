@@ -11,12 +11,13 @@ import type { SessionItem } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { cn } from '@/ui/cn'
 import { Chip } from '@/ui/Misc'
-import { SessionDot, sessionTone, UnreadDot } from './StatusDot'
+import { SessionDot, SessionStatusIcon, sessionTone, UnreadDot } from './StatusDot'
 
 export function SessionStatusChip({ status, testId, dotOnMobile }: { status: SessionItem['status']; testId?: string; dotOnMobile?: boolean }) {
   const { t } = useTranslation()
   return (
-    <Chip tone={sessionTone(status)} testId={testId} dotOnMobile={dotOnMobile} pulse={status === 'running' || status === 'starting'} title={t(`status.session.${status}`)}>
+    // 图标的形状随状态不同（和左栏的状态点一致）：窄屏上 chip 只剩图标时，状态也不只靠颜色
+    <Chip tone={sessionTone(status)} testId={testId} dotOnMobile={dotOnMobile} pulse={status === 'running' || status === 'starting'} title={t(`status.session.${status}`)} icon={<SessionStatusIcon status={status} />}>
       {t(`status.session.${status}`)}
     </Chip>
   )

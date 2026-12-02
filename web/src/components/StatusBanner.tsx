@@ -12,7 +12,7 @@ import { useHub } from '@/stores/hub'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
 import { useUi } from '@/stores/ui'
-import { Button } from '@/ui/Button'
+import { Button, buttonClass } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import type { NodeConnState } from '@/transport/connection'
 import { SupportEmailAction } from '@/features/help/SupportEmailLink'
@@ -81,11 +81,10 @@ export function StatusBanner({ nodeId, nodeConn }: { nodeId: string | null; node
       break
     case 'hub_revoked':
       text = t('banner.revoked')
+      // 一个链接，样子和旁边的描边按钮一样（链接里不能再套按钮：两个 Tab 停顿、HTML 也不合法）
       action = (
-        <Link to="/pair">
-          <Button size="sm" variant="outline">
-            {t('banner.pairAgain')}
-          </Button>
+        <Link to="/pair" className={buttonClass('outline', 'sm')} data-testid="banner-pair-again">
+          {t('banner.pairAgain')}
         </Link>
       )
       break

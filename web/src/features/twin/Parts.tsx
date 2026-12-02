@@ -72,11 +72,12 @@ export function RunHistory({ nodeId, runs, runId }: { nodeId: string; runs: Twin
     <section className="space-y-2">
       <SectionTitle>{t('twin.runs')}</SectionTitle>
       {runs.length ? (
+        // 外框 overflow-hidden（圆角）：里面的展开按钮焦点框往里画（-outline-offset-2），不然被裁掉
         <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
           {groupRuns(runs).map((group) =>
             group.length > 1 ? (
               <Collapsible.Root key={group[0]!.id} defaultOpen={group.some((r) => r.id === runId)} className="group/idle">
-                <Collapsible.Trigger className="flex min-h-10 w-full items-center gap-2 px-3 text-left text-sm text-fg-muted hover:bg-bg-hover">
+                <Collapsible.Trigger className="flex min-h-10 w-full items-center gap-2 px-3 text-left text-sm text-fg-muted hover:bg-bg-hover focus-visible:-outline-offset-2">
                   <ChevronRight className="size-3.5 shrink-0 transition-transform group-data-[state=open]/idle:rotate-90" aria-hidden />
                   {t('twin.idleRuns', { count: group.length })}
                 </Collapsible.Trigger>
@@ -103,7 +104,7 @@ function RunLine({ nodeId, run, open }: { nodeId: string; run: TwinRun; open: bo
   const meta = [t('twin.processed', { count: run.items.length }), t('twin.runJudges', { count: run.judge_calls.length }), ...(usage ? [usage] : [])]
   return (
     <Collapsible.Root defaultOpen={open} id={`run-${run.id}`} className="group/run" data-testid="twin-run">
-      <Collapsible.Trigger className="flex min-h-10 w-full flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 text-left text-sm hover:bg-bg-hover">
+      <Collapsible.Trigger className="flex min-h-10 w-full flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 text-left text-sm hover:bg-bg-hover focus-visible:-outline-offset-2">
         {/* 左边是时间、触发和结果，右边是数量和用量；放不下时右边换到下一行，不叠在一起 */}
         <span className="flex min-w-0 grow items-center gap-2">
           <ResultDot run={run} />

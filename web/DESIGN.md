@@ -31,6 +31,13 @@
 
 用 CSS 变量定义，`@theme inline` 映射成 Tailwind 工具类（`bg-bg`、`text-fg-muted`、`border-border`、`bg-accent` …）。`<html class="dark">` 切换暗色；偏好为「跟随系统」时由 `ThemeEffects` 监听 `prefers-color-scheme`。`index.html` 在首帧前加载 `/theme.js` 套用主题，避免闪白（CSP 不允许内联脚本）。
 
+浏览器自己画的部分也跟着实际用的主题，而不只是系统设置：
+
+- `index.html` 声明 `<meta name="color-scheme" content="light dark">`，`:root` / `.dark` 再各自写 `color-scheme`，原生控件、滚动条、首帧画布跟着深浅走。
+- `theme-color`（手机地址栏 / 状态栏）在 `index.html` 里按系统深浅写了两条；`theme.js`（首帧前）和 `ThemeEffects`（之后）把两条都改成当前主题的 `--bg`，`color-scheme` 的 meta 也改成当前主题——用户选的主题和系统不同时，按系统给的值不对。这两个颜色在 `index.css`、`theme.js`、`ThemeEffects` 里各写一份，`ThemeEffects.test.tsx` 核对三处一致。
+- PWA manifest（`vite.config.ts`）不能按深浅分开写，`background_color` / `theme_color` 取深色的 `--bg` `#121314`：启动画面深底再进浅色页面只是变亮，反过来是一下闪白。
+- `:root` 上 `accent-color: var(--accent)`：原生的复选框、单选框、进度条用强调色，不用每个元素单写。
+
 | token | 浅色 | 深色 | 用途 |
 |---|---|---|---|
 | `bg` | `#ffffff` | `#121314` | 页面底色 |
@@ -39,14 +46,18 @@
 | `bg-hover` | `#f1f1f5` | `#2b2c2d` | 悬停 |
 | `surface` | `#ffffff` | `#202122` | 卡片、弹层 |
 | `border` / `border-strong` | `#e4e4ea` / `#cfcfd9` | `#2a2b2c` / `#333536` | 分隔线 / 控件边框 |
-| `fg` / `fg-muted` / `fg-subtle` | `#17171c` / `#565662` / `#858592` | `#bfbfbf` / `#8c8c8c` / `#777879` | 正文 / 次要 / 辅助（≥ 4.5:1 对比度的只有前两档，`fg-subtle` 只用于非关键信息） |
+| `fg` / `fg-muted` / `fg-subtle` | `#17171c` / `#565662` / `#858592` | `#bfbfbf` / `#8c8c8c` / `#777879` | 正文 / 次要 / 辅助。文字只用前两档（对各级底色 ≥ 4.5:1）；`fg-subtle` 对底色只有 3.2–4.2:1，见下面的规则 |
 | `accent` / `accent-hover` / `accent-fg` / `accent-subtle` | `#4f46e5` / `#4338ca` / `#fff` / `#eef0ff` | `#297aa0` / `#2b7da3` / `#fff` / `#1f323b` | 主按钮、选中态底、边框 / 焦点环 |
 | `accent-text` | `#4f46e5` | `#48a0c7` | 强调色的文字和图标（链接、选中勾、进行中图标）。深色下 `accent` 做文字对比度不够，所以单独一档 |
-| `success` / `warning` / `danger` / `info`（各带 `-subtle` 底色） | `#15803d` `#a16207` `#dc2626` `#1d4ed8` | `#73c991` `#e5ba7d` `#f48771` `#57a3f8` | 状态；`danger` 同时是危险权限模式的标识色 |
+| `success` / `warning` / `danger` / `info`（各带 `-subtle` 底色） | `#166534` `#a16207` `#b91c1c` `#1d4ed8` | `#73c991` `#e5ba7d` `#f48771` `#57a3f8` | 状态；`danger` 同时是危险权限模式的标识色。状态色做文字时对各自的 `-subtle` 底和页面底色都 ≥ 4.5:1（浅色 success / danger 因此用 800 / 700 档：chip 是 12px 的字） |
+| `success-fg` / `warning-fg` / `danger-fg` | `#fff` | `#121314` | 实心状态色底上的文字和图标（危险按钮、成功按钮、徽章、已完成步骤的圆圈）。深色下状态色是浅色调，白字不到 3:1，所以换成深色字。不要在 `bg-danger` 这类底上写 `text-white` |
+| `scrollbar-thumb` | 同 `fg-subtle` | 同 `fg-subtle` | `.scroll-thin` 的滑块（见「滚动条」）；`prefers-contrast: more` 下换成 `fg` |
 | `chart-1` / `chart-2` | `#257de0` / `#f47230` | `#338ced` / `#e76624` | 图表的系列色（`ui/LineChart.tsx`），按顺序分配、不循环。状态色不当系列色用。`chart-2` 对浅色底不到 3:1，所以图表都带数据表 |
 
 规则：
 
+- **`fg-subtle` 不做要读的文字。** 它只用于图标、装饰（分隔点、占位的「—」）、禁用态、输入框的占位文字，以及需要 ≥ 3:1 的非文字部件（开关关闭时的轨道、滚动条滑块）。说明、提示、区块标题、步骤名这类要读的字用 `fg-muted`。系统要求更高对比度（`prefers-contrast: more`）时 `fg-subtle` 整个换成 `fg-muted` 的值。
+- **强制颜色模式**（Windows 高对比度）下背景色和阴影会被去掉：只靠背景色画出来的东西（状态点、单选的圆点、开关的轨道和滑块、分段控件的选中项、菜单的高亮项）要在 `forced-colors:` 下改用系统色（`CanvasText`、`ButtonText`、`Highlight` / `HighlightText`、`GrayText`），不然整个看不见或分不出状态。
 - 不在组件里写十六进制色值，只用 token。需要半透明时用 `color-mix` 或 Tailwind 的 `/` 透明度写法（`border-danger/50`）。
 - 权限 `risk`：`safe` → success 色；`normal` → 中性；`dangerous` → danger 色，且会话头部一直显示红色 chip。
 - 代码高亮用 shiki 的双主题输出（`github-light` / `dark-plus`），颜色由 `--shiki-light` / `--shiki-dark` 变量切换；diff 的增删底色由 `success` / `danger` 混出。
@@ -64,18 +75,24 @@
 
 - 消息之间的间距是变量 `--msg-gap`（默认 `1.25rem`，紧凑模式 `0.625rem`）。
 - 圆角：`sm 6px`（小控件）、`md 10px`（按钮、输入框）、`lg 14px`（卡片、弹层）；用户消息气泡 `rounded-2xl`、`bg-muted` 浅灰底、正文色字；输入框是 `rounded-2xl` 的圆角框。
-- 点击目标 ≥ 36px 高（手机输入区按钮 40px）。
-- 安全区：`pb-safe` / `pt-safe`（`env(safe-area-inset-*)`），整页高度用 `100dvh`，键盘弹起时输入区跟随。
+- 点击目标：任何可点的东西至少 24×24px，粗指针（触屏，`pointer-coarse:`）上 44px；常规控件 36px 高（按钮 `md`、左栏的行），手机输入区按钮 40px。看得见的部分更小的（对话框右上角的关闭按钮 28px）在粗指针上用 `::after` 把点击区扩到 44px，外观不变；扩出去的点击区不互相重叠、不伸出屏幕。句子里的链接不算。
+- 安全区（刘海、Home 条；横屏 iPhone 的刘海在左边或右边）是 `index.css` 里的工具类，四个方向都有，和 `p-*` 按 Tailwind 的规则叠：
+  - `pt-safe` / `pb-safe` / `pl-safe` / `pr-safe`：那一边只有安全区，给那一边没有别的内边距的元素（顶栏）；
+  - `pt-safe-N` / `pb-safe-N` / `pl-safe-N` / `pr-safe-N`：那一边取 N 档间距和安全区的较大值（`pb-safe-4` = `max(1rem, env(safe-area-inset-bottom))`），没有刘海的设备上就是 `pb-4`。元素本来有内边距时用这个：`py-8 pb-safe` 会把底边距盖成安全区，没有刘海时是 0。
+  - 弹层渲染在 portal 里、不在外壳里面，外壳让出的安全区管不到它们，要自己让：侧边抽屉在贴屏幕的那一边 `pl-safe` / `pr-safe`，底部弹层 `p-4 pl-safe-4 pr-safe-4 pb-safe-4`；贴着屏幕右边的关闭按钮位置也取 `max(0.5rem, env(safe-area-inset-right))`（绝对定位从内边距外沿量起，内边距挪不动它）。
+- 整页高度用 `100dvh`，键盘弹起时输入区跟随：iOS 本来如此；Android Chrome 默认只缩可视视口、不缩布局视口（`100dvh` 不变，输入区被键盘盖住，靠滚动露出来），所以 `index.html` 的 viewport 带 `interactive-widget=resizes-content`，让布局视口随键盘缩小。
 
 ## 字号：三档
 
-整个界面用 `rem`，改根字号就整体缩放。外观设置里的「文字大小」写到 `<html data-font>`：
+整个界面用 `rem`，改根字号就整体缩放。外观设置里的「文字大小」写到 `<html data-font>`。「中」不写根字号，用浏览器的默认字号：用户在浏览器设置里调过字号就跟着变；另外两档是它的百分比，不写死像素：
 
-| 档 | 根字号 | 说明 |
-|---|---|---|
-| 小 `sm` | 14px | 信息密度高 |
-| 中 `md`（默认） | 16px | 正文 `0.9375rem` ≈ 15px |
-| 大 `lg` | 18px | 手机上阅读更舒服 |
+| 档 | 根字号 | 浏览器默认 16px 时 | 说明 |
+|---|---|---|---|
+| 小 `sm` | `87.5%` | 14px | 信息密度高 |
+| 中 `md`（默认） | 不设（浏览器默认） | 16px | 正文 `0.9375rem` ≈ 15px |
+| 大 `lg` | `112.5%` | 18px | 手机上阅读更舒服 |
+
+字号一律用 `rem` / `em`，不用 `px`（`px` 不随用户的字号设置变）。`h1`–`h3` 在 base 层带 `text-wrap: balance`，折行时各行长短接近；不给带底色或边框的块用它（它不改变块的宽度，右边会空出一截）。
 
 固定的层级（相对根字号）：页面标题 `1.25rem / 600`，区块标题 `0.75rem / 600 / 大写 / 字距`，正文 `0.9375rem`，控件 `0.8125–0.875rem`，辅助信息 `0.75rem`。代码一律 `--font-mono`，`0.8125rem`。中文回退到 PingFang SC / Noto Sans CJK / 微软雅黑。
 
@@ -84,26 +101,40 @@
 - 配色取自 VS Code「2026 Dark」（`extensions/theme-defaults/themes/2026-dark.json`）：编辑器底 `#121314` → 侧栏 `#191a1b` → 弹层 / 卡片 `#202122`，边框 `#2a2b2c`；层次靠明度差而不是阴影。
 - 强调色是 VS Code 的按钮蓝（`#297aa0`，白字）；作文字 / 图标用 `accent-text`（链接色 `#48a0c7`）。代码高亮用 shiki 的 `dark-plus`（VS Code 的 token 配色）。
 - `fg-subtle` 没有直接用主题的 `disabledForeground`（`#555555`，对比度不到 3:1），提亮到 `#777879`。
-- 阴影在深色下加深并拉大，只用于浮层（菜单、对话框、toast）。
+- 阴影在深色下加深并拉大，只用于浮层（菜单、对话框、toast）。阴影在强制颜色模式下会被去掉，不能拿它表达状态。
 - 图片 / 二维码这类自带底色的内容保持原样（二维码固定白底黑块，保证可扫）。
 
 ## 组件约定
 
-- **按钮** `Button`：`primary`（每个区域至多一个）/ `secondary` / `outline` / `ghost` / `danger` / `outline-danger` / `outline-success`；`sm` 32px、`md` 36px、`lg` 44px、`icon` 36px。加载态自动禁用并显示转圈。
+- **按钮** `Button`（长得像按钮的链接用 `buttonClass(variant, size)`，不抄 class）：`primary`（每个区域至多一个）/ `secondary` / `outline` / `ghost` / `danger` / `outline-danger` / `outline-success`；`sm` 32px、`md` 36px、`lg` 44px、`icon` 36px。加载态（`loading`）显示转圈、外观同禁用、点了没反应（也不提交表单），但不设 `disabled`：禁用的按钮会丢掉焦点，键盘用户按下去焦点就掉回 `<body>`；用 `aria-disabled` + `aria-busy` 告诉读屏。每种按钮都有按下态（`active:`）：触屏上没有悬停态，全局又关了点击高亮，没有它按下去没有任何变化。
 - **选项控件**：模型 = 下拉（显示 `label`、`description`、默认标记、`tags` 徽章）；思考 = 下拉（只列所选模型的等级）；权限 = 下拉（`risk` 决定图标和颜色，`dangerous` 选中前弹确认框）；其余 `ConfigOption` 折叠进「更多」。输入框下面那一行用无边框的文字按钮（`optionTrigger(false)`），左组项目 / 工作位置 / 权限 / 更多，右组 agent / 模型 / 思考；底部弹层里是撑满一行的带边框按钮。
 - **输入框** `Composer`：圆角框里上面是缩略图（点开看大图），下面一行「＋」菜单、输入框（无边框，焦点环画在整个框上）、停止 / 发送（圆形）。「＋」是 Radix DropdownMenu，新入口加成菜单项。
-- **目录选择器** `FolderPicker`（新建项目 →「已有目录」）：路径框 +「前往」、上一级按钮、面包屑（不能走出 root，多个 root 时多一个切换下拉）、当前目录一行（可选时有「选择当前目录」）、「显示隐藏目录」开关、子目录列表（`max-h-64` 自己滚动）。每行 ≥ 44px：点目录名进入，右侧「选择」才是选中；已是项目的行灰掉并标项目名，`linkable = false` 的标「不能关联」且没有「选择」。它常被放在 `<form>` 里，自己不用 `<form>`（回车在路径框里单独处理）。
-- **分段控件** `Segmented`：`fill` 让它撑满一行、各项等宽、窄屏文字换行（新建项目的三种方式用它，手机上不横向滚动）。
-- **状态 chip** `Chip`：圆角胶囊，底色用 `*-subtle`、文字用对应状态色。会话状态：运行中 accent、等待审批 warning、出错 danger、其余中性。
+- **目录选择器** `FolderPicker`（新建项目 →「已有目录」）：路径框 +「前往」、上一级按钮、面包屑（不能走出 root，多个 root 时多一个切换下拉）、当前目录一行（可选时有「选择当前目录」）、「显示隐藏目录」开关、子目录列表（`max-h-64` 自己滚动）。每行 ≥ 44px：点目录名进入，右侧「选择」才是选中；已是项目的行灰掉并标项目名；`linkable = false` 的行没有「选择」，目录名下面写一句看得见的原因（daemon 给了具体原因就写它，没给就写笼统的一句）。当前目录不能选时，原因同样是那一行里的文字，「选择当前目录」按钮用 `aria-describedby` 指向它——不只放在悬停提示里，键盘、触屏和读屏都看不到悬停提示。它常被放在 `<form>` 里，自己不用 `<form>`（回车在路径框里单独处理）。
+- **分段控件** `Segmented`：`fill` 让它撑满一行、各项等宽、窄屏文字换行（新建项目的三种方式用它，手机上不横向滚动）。选中项是卡片底 + 强调色的 1px 内描边 + `accent-text` 文字：卡片底对轨道（`bg-subtle`）只有 1.07:1，描边对两边都 ≥ 3:1；强制颜色模式下是系统高亮色。焦点环画在项目里面（不撑满时外框会横向滚动，往外画会被裁掉）。
+- **开关** `Switch`（旁边有说明文字时给 `describedBy`，读屏念完名字再念它）：关着时轨道是 `fg-subtle`，开着是 `accent`，白色滑块；轨道对卡片底、滑块对轨道在两套主题下都 ≥ 3:1，开关状态还看滑块在哪一边。轨道带 1px 透明边框，强制颜色模式下画成 `ButtonText`（开着时轨道是 `Highlight`、滑块 `HighlightText`）。
+- **标签页** `Tabs`：Radix 给面板 `tabIndex=0`，所以面板有看得见的焦点环（画在面板里面）；页面上有多组标签时给 `ariaLabel`。
+- **复制按钮** `CopyButton`：结果（「已复制」/「复制失败」）写进按钮后面一个只给读屏的 `role="status"`，不用 toast——模态框打开时 App 根节点是 `aria-hidden`，toast 在那里面读屏听不到。失败看得见：图标换成警告、按钮上显示「复制失败」（只有图标的也显示），过一会儿恢复。反馈期间按钮照样能点。只有图标时才设 `aria-label`，显示文字时文字就是名称。
+- **状态 chip** `Chip`：圆角胶囊，底色用 `*-subtle`、文字用对应状态色。会话状态：运行中 accent、等待审批 warning、出错 danger、其余中性。`dotOnMobile`：窄屏上文字只留给读屏，看得见的是 `icon`；没给 `icon` 时退成一个按语气着色的圆点——圆点只靠颜色，所以要在窄屏上分得清的状态各给一个不同的图标。
+- **状态的形状**（`components/StatusDot.tsx`，状态不只靠颜色）：会话状态各有各的形状——运行中 / 启动中是会呼吸的实心点，空闲是实心点，结束是空心圈，等审批是「!」，排队是钟，中断是暂停，出错是「×」。出错不能画成实心红点：那是「未读」的小红点。节点连接状态也各有图标：已连上是对勾圈，对端离线是断开的云，和 hub 断开是断开的 Wi-Fi，握手失败是拔下的插头，连接中是转圈。形状都画成 `currentColor`、对读屏隐藏，颜色和文字由外面给；顶栏的连接状态和会话状态 chip 用 `dotOnMobile` 并带上这些图标，手机上只剩图标也分得清。
+- **当前项**（左栏里正在看的那一行、导航里的当前去处）：`bg-accent-subtle` 底，外加 `aria-current`；底色在强制颜色模式下会被去掉，所以那时另画一圈 1px 的 outline。左栏的行 ≥ 36px 高，按下时有 `active:` 反馈（触屏上没有悬停态）。
 - **分支 chip** `BranchChip`（会话页底部：输入框上方靠右，ADR-34）：`⑂ 分支 ← base ↑N ↓N · N 个未提交`，胶囊保持 chip 大小、外面的按钮 ≥ 36px；`creating` 转圈 + 文字、`missing` / `failed` 警告图标 + 文字、`kept` / `removed` 中性并带状态词，状态不只靠颜色。手机（< 768px）在「⚙」底部弹层里。
-- **单选 / 复选** `RadioChoices` / `CheckboxField`（`ui/Choice.tsx`，Radix RadioGroup / Checkbox）：每项是一整行可点的标签（≥ 36px），可带一行小字说明；归档 / 删除 worktree 的确认框和节点设置的 worktree 删除框用它。
+- **单选 / 复选** `RadioChoices` / `CheckboxField`（`ui/Choice.tsx`，Radix RadioGroup / Checkbox）：每项是一整行可点的标签（≥ 36px），可带一行小字说明（`fg-muted`）；归档 / 删除 worktree 的确认框和节点设置的 worktree 删除框用它。单选的圆点在强制颜色模式下画成 `CanvasText`。
+- **菜单** `Menu*`（`ui/Menu.tsx`，Radix DropdownMenu）：指针移上去的高亮是 `bg-hover` 底；键盘走到的项另有一圈焦点环，画在项目里面（菜单自己会滚动），颜色用 `accent-text`（深色下 `accent` 对 `bg-hover` 不到 3:1）。高亮时小字说明换成正文色（深色下 `fg-muted` 对 `bg-hover` 不到 4.5:1）。强制颜色模式下高亮项是 `Highlight` / `HighlightText`。
 - **卡片**：1px `border` + `surface` 底；需要强调时换 `border-warning/50`（待审批）或 `border-danger/50`。
 - **数字和图表**（Twin 页「今天」「趋势」）：数字块是底色比卡片暗一档（`bg-subtle`）、不画边框的小块：带图标的标签、大号数字（比例数字，不用 `tabular-nums`）、一条小图、一行脚注；表格和坐标里的数字才用 `tabular-nums`。对上限的用量画细进度条：轨道是同色的 `-subtle`，80% 起换 warning、用满换 danger，旁边总有「还剩 N 次」这样的文字。图是普通的 div，不引入图表库：柱子最宽 24px、顶端 4px 圆角、底端方角，分段之间留 2px 底色的缝、不画边框；网格线是实线细线（`border`）；颜色只用 token，按作用选（主角 accent-text、失败 danger、其余 `fg-subtle`），图例总在，读数放在图外的一行里（不浮在柱子上），每张图都有一张表可看全部数字。改配色或加颜色前用对比度 / 色觉校验过浅深两套底色。
-- **覆盖层**：居中对话框（`Dialog`）、侧边抽屉（`Drawer`，手机上的左栏、窄屏的右栏）、底部弹层（`Sheet`，手机上的选项面板）。都基于 Radix Dialog，焦点困住、Esc 关闭。
-- **无障碍**：所有可交互元素有可访问名称；状态不只靠颜色（带文字或图标）；流式输出区域不做 token 级播报，turn 结束时通过一个 `aria-live="polite"` 的隐藏区域播报一句；`prefers-reduced-motion` 下关闭脉冲 / 光标 / 转圈动画，信息面板「Agent」卡片的扫光（`.token-sweep`）不显示，时刻反馈（「待处理」清空时 Logo 的一跳 `.moment-pop`、turn 收尾行对勾的描边 `.moment-check`）不动、直接显示终态，它们旁边的文字照常显示。
-- **动效**：常驻的只有三种——状态点的缓慢脉冲、流式文本末尾的光标、加载转圈。不做页面转场。另有两类只在特定时刻出现的：时刻反馈和引导里的进度图 / 讲解动画（下面两条）。
+- **覆盖层**：居中对话框（`Dialog`）、侧边抽屉（`Drawer`，手机上的左栏、窄屏的右栏）、底部弹层（`Sheet`，手机上的选项面板）。都基于 Radix Dialog，焦点困住、Esc 关闭——输入法正在组字时按 Esc 是取消组字，不关弹层。三种都有看得见的右上角关闭按钮（28px，粗指针上点击区 44px），键盘走到它时焦点不会落在看不见的地方。没有进出场动画。
+- **提示**（toast，`ui/Toaster.tsx`）：屏幕顶部一个名为「通知」的区域，里面是一个列表，每条提示是一项。停留时间：普通 5 秒，出错 8 秒，带动作（比如「撤销」）的 10 秒——撤销的时限就是这 10 秒。指针停在上面、焦点在里面、页面不在前台时都暂停计时。提示从不抢焦点；焦点所在的那条消失时，焦点移到相邻那条的关闭按钮，没有相邻的就回到原来的地方。播报只读提示的文字，带动作的后面加一句「有可用的操作」、不读按钮名：支持 `document.ariaNotify` 时用它，不支持时写进两个隐藏的播报区（一般的 `polite`，出错的 `assertive`）。提示本身不是播报区。
+- **无障碍**：所有可交互元素有可访问名称；状态不只靠颜色（带文字或图标，见「状态的形状」）；页面那一栏是 `<main id="main">`，`Tab` 到的第一个东西是「跳到正文」链接（平时看不见，聚焦时出现在左上角），按下去焦点进 `<main>`；一页只有一个 `<h1>`：通常是顶栏面包屑的当前页，正文里自己有 `<h1>` 的页面给 `PageHeader` 传 `heading={false}`，用标签代替面包屑的页面（Twin / 规则）给 `title`、渲染一个只给读屏的 `<h1>`；自己会滚动的框（代码块、diff、工具输出、日志）是可聚焦的具名区域（`tabIndex=0`、`role="region"`、`aria-label`），键盘能滚，焦点环画在框里面；提示（toast）的播报规则见「提示」；文字对底色 ≥ 4.5:1，控件边界、状态标记、焦点环 ≥ 3:1；焦点环是全局的 `:focus-visible`（2px `accent`，外移 2px），在会裁切 / 滚动的容器里改成画在里面（`focus-visible:-outline-offset-2`），不用 `outline-none` 去掉而不补；`prefers-contrast: more` 下 `fg-subtle` 升到 `fg-muted`、滚动条滑块用 `fg`；强制颜色模式见「颜色 token」的规则；流式输出区域不做 token 级播报，turn 结束时通过一个 `aria-live="polite"` 的隐藏区域播报一句；`prefers-reduced-motion` 下关闭脉冲 / 光标动画，转圈放慢到 6 秒一圈（停住的转圈看不出还在忙），过渡只留颜色和透明度（展开箭头的旋转、开关滑块的平移、宽高变化直接到终态，`index.css` 里一条全局规则），信息面板「Agent」卡片的扫光（`.token-sweep`）不显示，时刻反馈（「待处理」清空时 Logo 的一跳 `.moment-pop`、turn 收尾行对勾的描边 `.moment-check`）不动、直接显示终态，它们旁边的文字照常显示。
+- **动效**：常驻的只有三种——状态点的缓慢脉冲、流式文本末尾的光标、加载转圈。不做页面转场。过渡（`transition-*`）只用在颜色和小幅的位移 / 旋转上（展开箭头、开关滑块），`prefers-reduced-motion` 下位移和旋转的过渡统一关掉。另有两类只在特定时刻出现的：时刻反馈和引导里的进度图 / 讲解动画（下面两条）。
 - **时刻反馈**（第四类，`index.css` 里的 `.moment-*`）：在用户每天必经的时刻给一次确认，不做装饰。规则：一次性（class 在那一刻挂上，重渲染不重播）、不超过 600ms 左右、只由用户动作或任务完成触发、不循环、只动 transform / 描边、`prefers-reduced-motion` 下关闭。旁边总有一句文字说清楚发生了什么，动效本身不承载信息。现有两处：「待处理」清空时 Logo 轻轻一跳（`.moment-pop`，约 520ms），用户看着的 turn 正常完成时收尾行的对勾描一遍（`.moment-check`，约 420ms）。提示音和震动属于同一类，是外观设置里的偏好，默认关。
 - **进度图和讲解动画**（第五类，`index.css` 里的 `.cd-*`，组件 `features/onboarding/ConnectionDiagram`）：只用在引导里（配对页、零节点首页、「它是怎么保证安全的？」），说明「设备之间是怎么连上的」。规则：一张内联 SVG，不引入动画库；部件出现时各自播一次入场动画（描线、淡入、弹出、沿路径走的一个点），留在图上时不重播，不循环。配对时图由真实进度驱动，每一步至少停留一会儿、不跳步，失败立刻显示；讲解由时间线驱动，自动播一遍、停在最后一幕，每一幕都能点着跳过去，有「重播」。风格按文档插图：细线（1.25–2px），颜色只用 token，只有加密通道用 `accent`，不做辉光、点阵背景、霓虹。文字不画进 SVG（缩小后看不清，也没法翻译），标签和字幕是旁边的 HTML；图本身 `aria-hidden`，意思由旁边的文字说清楚（配对进度列表、讲解的字幕）。`prefers-reduced-motion` 下部件直接是终态，沿路径走的点和闪一下的高亮不画，配对图不追、直接显示真实阶段，讲解不自动播、直接是最后一幕。
+
+## 滚动条
+
+- 整页 / 整栏的主滚动区（页面内容、左栏会话树、设置页）用浏览器默认宽度的滚动条，颜色跟 `color-scheme` 走：细滑块太窄，手不稳的人拖不住。
+- 嵌在页面里的次要滚动区（代码块、diff、标签栏、日志框、表格、弹层里的列表）用 `.scroll-thin`：细滚动条，滑块是 `scrollbar-thumb`，轨道透明。滑块对各级底色（`bg` / `bg-subtle` / `surface` / `bg-muted`）都 ≥ 3:1——轨道透明（macOS 的浮动滚动条也不画轨道），所以只看滑块对容器底色。`prefers-contrast: more` 下滑块换成 `fg`。
+- 自己会滚动的框（代码块、diff、工具输出、日志）要能用键盘滚：`tabIndex=0`、`role="region"`、`aria-label` 说明里面是什么，焦点环画在框里面（`focus-visible:-outline-offset-2`，往外画会被外层裁掉）。
+- 不支持 `scrollbar-color` 的浏览器（Safari 26.2 之前）退回 `::-webkit-scrollbar`（`@supports not (scrollbar-color: auto)`）。不要给 `scrollbar-color` 加过渡（WebKit 每变一次就闪一下）。
 
 ## 响应式断点
 
@@ -112,3 +143,5 @@
 | < 768px | 单栏栈式；左栏是抽屉（顶栏菜单按钮）；会话页右栏是抽屉（顶栏「ⓘ」）；选项收进输入框左侧的「⚙」底部弹层 |
 | 768–1199px | 左栏（260px，可取消固定，`⌘B`，状态记在 localStorage；取消固定后留 48px 窄条，悬停浮出）+ 主区；右栏变成右侧抽屉 |
 | ≥ 1200px | 左栏 + 主区 + 右栏（320px，可收起，状态记在 localStorage） |
+
+表里的像素是浏览器默认字号 16px 时的值。断点都用 `rem` 写：CSS 里是 Tailwind 的 `sm` / `md` / `xl`（`40rem` / `48rem` / `75rem`），JS 里的媒体查询（`useMediaQuery`）也写 `rem`（`48rem`、`75rem`、`40rem`），不写 `px`——用户调大了浏览器的默认字号时，媒体查询里的 `rem` 跟着变，`px` 不变，两边就会在不同的宽度切换布局。

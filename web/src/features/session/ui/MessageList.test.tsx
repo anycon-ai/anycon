@@ -254,6 +254,44 @@ describe('MessageList', () => {
     expect(onLoadOlder).toHaveBeenCalled()
   })
 
+  it('a long (virtualized) session puts its rows after the “load older” button, not on top of it', () => {
+    // 行容器在滚动内容里往下挪了 60px（顶部留白 + 按钮）：第一行在容器里从 0 开始，不再从滚动内容的顶端开始
+    const offset = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === 'message-rows' ? 60 : 0
+    })
+    // 滚动框要有大小，virtualizer 才会画出行
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return this instanceof HTMLElement && this.dataset.testid === 'message-list' ? 600 : 0
+    })
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return this instanceof HTMLElement && this.dataset.testid === 'message-list' ? 800 : 0
+    })
+    // 每行量出来 50px 高
+    const rowHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.index !== undefined ? 50 : 0
+    })
+    try {
+      const view = buildView(evs(Array.from({ length: VIRTUALIZE_THRESHOLD + 5 }, (_, i) => ({ type: 'user_message' as const, message_id: `m${i}`, content: `msg ${i}`, by_device: 'me' }))))
+      render(<MessageList {...props({ blocks: view.blocks, hasMoreOlder: true })} />)
+      const rows = screen.getByTestId('message-rows')
+      const older = screen.getByTestId('load-older')
+      expect(older.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(rows.contains(older)).toBe(false)
+      // 行在自己的容器里从 0 开始排：第 i 行在 i × 50px，不再多出容器的偏移（否则第一行会画在按钮上面、最后一行压住底部留白）
+      const placed = [...rows.querySelectorAll<HTMLElement>('[data-index]')].slice(0, 3).map((r) => [r.dataset.index, r.style.transform])
+      expect(placed).toEqual([
+        ['0', 'translateY(0px)'],
+        ['1', 'translateY(50px)'],
+        ['2', 'translateY(100px)'],
+      ])
+    } finally {
+      offset.mockRestore()
+      height.mockRestore()
+      width.mockRestore()
+      rowHeight.mockRestore()
+    }
+  })
+
   it('keeps small sessions fully rendered (virtualization starts only past the threshold)', () => {
     const view = buildView(evs(Array.from({ length: VIRTUALIZE_THRESHOLD - 1 }, (_, i) => ({ type: 'user_message' as const, message_id: `m${i}`, content: `msg ${i}`, by_device: 'me' }))))
     render(<MessageList {...props({ blocks: view.blocks })} />)

@@ -104,7 +104,7 @@ function FilesBrowser({ nodeId, entry, path }: { nodeId: string; entry: NodeEntr
   } else {
     const treePane = (
       <aside className={cn('flex min-h-0 shrink-0 flex-col', wide ? 'w-72 border-r border-border lg:w-80' : 'min-w-0 flex-1')} data-testid="files-tree-pane">
-        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-1">
+        <div className="min-h-0 flex-1 overflow-y-auto px-1">
           {root ? (
             <FileTree
               root={root}
@@ -228,7 +228,7 @@ function PathBar({ node, path, root, rootLabel }: { node: string; path: string; 
 function ProjectList({ node, entry }: { node: string; entry: NodeEntry }) {
   const { t } = useTranslation()
   if (entry.projects.length === 0) return <EmptyState icon={<Folder className="size-10" />} title={t('files.noProjects')} />
-  const sorted = [...entry.projects].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+  const sorted = entry.projects.toSorted((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
   return (
     <nav aria-label={t('files.projects')} className="py-1" data-testid="files-projects">
       <ul>

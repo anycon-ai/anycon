@@ -67,7 +67,7 @@ export async function closeSession(nodeId: string, sessionId: string): Promise<v
 }
 
 function eventsOf(res: SessionHistoryResult): SessionEvent[] {
-  return res.events.slice().sort((a, b) => a.seq - b.seq)
+  return res.events.toSorted((a, b) => a.seq - b.seq)
 }
 
 /**

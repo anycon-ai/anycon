@@ -60,18 +60,21 @@ export function repeatSummary(t: TFunction, language: string, r: TodoRepeat): st
 /**
  * 「重复」：不重复 / 每天 / 工作日 / 每周（再选星期几）+ 时间；节点支持时（`intervalSupported`）还能选「每隔 N 分钟 / 小时」，
  * 这时时间是开始，多一个「到」。值是 `repeatToInput` 的字符串，由调用方存。
- * `disabledReason` 给了就整个禁用并写明原因。
+ * `disabledReason` 给了就整个禁用并写明原因：原因是看得见的一行字，每个控件用 `aria-describedby` 指向它
+ * （`title` 只有鼠标悬停才看得到，键盘、触屏和读屏都拿不到）。
  */
 export function RepeatField({ value, onChange, disabledReason, intervalSupported = false, testId = 'repeat', className }: { value: string; onChange: (v: string) => void; disabledReason?: string; intervalSupported?: boolean; testId?: string; className?: string }) {
   const { t } = useTranslation()
   const f = formOf(value)
   const set = (patch: Partial<typeof f>): void => onChange(inputOf({ ...f, ...patch }))
   const disabled = disabledReason !== undefined
+  const reasonId = useId()
+  const describedBy = disabledReason ? reasonId : undefined
   // 节点上已有的间隔不在常用选项里（比如命令行设的 90 分钟）：把它也列出来，不然下拉框会显示成别的值
   const everyChoices = REPEAT_EVERY_CHOICES.includes(f.every) ? REPEAT_EVERY_CHOICES : [...REPEAT_EVERY_CHOICES, f.every]
   return (
     <div className={className ?? 'flex flex-wrap items-center gap-1.5'} data-testid={testId}>
-      <Select value={f.choice} disabled={disabled} title={disabledReason} aria-label={t('todos.repeat.label')} onChange={(e) => set({ choice: e.target.value as RepeatChoice })} className="!h-9 w-auto" data-testid={`${testId}-kind`}>
+      <Select value={f.choice} disabled={disabled} aria-describedby={describedBy} aria-label={t('todos.repeat.label')} onChange={(e) => set({ choice: e.target.value as RepeatChoice })} className="!h-9 w-auto" data-testid={`${testId}-kind`}>
         {REPEAT_CHOICES.map((c) => (
           <option key={c} value={c}>
             {t(`todos.repeat.choice.${c}`)}
@@ -79,7 +82,7 @@ export function RepeatField({ value, onChange, disabledReason, intervalSupported
         ))}
       </Select>
       {f.choice === 'weekly' ? (
-        <Select value={String(f.weekday)} disabled={disabled} aria-label={t('todos.repeat.weekday')} onChange={(e) => set({ weekday: Number(e.target.value) })} className="!h-9 w-auto" data-testid={`${testId}-weekday`}>
+        <Select value={String(f.weekday)} disabled={disabled} aria-describedby={describedBy} aria-label={t('todos.repeat.weekday')} onChange={(e) => set({ weekday: Number(e.target.value) })} className="!h-9 w-auto" data-testid={`${testId}-weekday`}>
           {[1, 2, 3, 4, 5, 6, 7].map((d) => (
             <option key={d} value={d}>
               {t(`todos.repeat.day.${d}`)}
@@ -88,7 +91,7 @@ export function RepeatField({ value, onChange, disabledReason, intervalSupported
         </Select>
       ) : null}
       {f.choice !== 'none' && intervalSupported ? (
-        <Select value={String(f.every)} disabled={disabled} aria-label={t('todos.repeat.every.label')} onChange={(e) => set({ every: Number(e.target.value) })} className="!h-9 w-auto" data-testid={`${testId}-every`}>
+        <Select value={String(f.every)} disabled={disabled} aria-describedby={describedBy} aria-label={t('todos.repeat.every.label')} onChange={(e) => set({ every: Number(e.target.value) })} className="!h-9 w-auto" data-testid={`${testId}-every`}>
           {everyChoices.map((m) => (
             <option key={m} value={m}>
               {m === 0 ? t('todos.repeat.every.once') : m === 60 ? t('todos.repeat.every.oneHour') : m % 60 === 0 ? t('todos.repeat.every.hours', { n: m / 60 }) : t('todos.repeat.every.minutes', { n: m })}
@@ -96,14 +99,18 @@ export function RepeatField({ value, onChange, disabledReason, intervalSupported
           ))}
         </Select>
       ) : null}
-      {f.choice !== 'none' ? <Input type="time" value={f.at} disabled={disabled} aria-label={t(f.every > 0 ? 'todos.repeat.start' : 'todos.repeat.at')} onChange={(e) => set({ at: e.target.value })} className="!h-9 w-auto" data-testid={`${testId}-at`} /> : null}
+      {f.choice !== 'none' ? <Input type="time" value={f.at} disabled={disabled} aria-describedby={describedBy} aria-label={t(f.every > 0 ? 'todos.repeat.start' : 'todos.repeat.at')} onChange={(e) => set({ at: e.target.value })} className="!h-9 w-auto" data-testid={`${testId}-at`} /> : null}
       {f.choice !== 'none' && f.every > 0 ? (
         <>
           <span className="text-sm font-normal text-fg-muted">{t('todos.repeat.untilWord')}</span>
-          <Input type="time" value={f.until} disabled={disabled} aria-label={t('todos.repeat.until')} onChange={(e) => set({ until: e.target.value })} className="!h-9 w-auto" data-testid={`${testId}-until`} />
+          <Input type="time" value={f.until} disabled={disabled} aria-describedby={describedBy} aria-label={t('todos.repeat.until')} onChange={(e) => set({ until: e.target.value })} className="!h-9 w-auto" data-testid={`${testId}-until`} />
         </>
       ) : null}
-      {disabledReason ? <span className="text-xs text-fg-subtle">{disabledReason}</span> : null}
+      {disabledReason ? (
+        <span id={reasonId} className="text-xs text-fg-subtle" data-testid={`${testId}-disabled-reason`}>
+          {disabledReason}
+        </span>
+      ) : null}
     </div>
   )
 }

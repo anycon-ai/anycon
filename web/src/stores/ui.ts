@@ -36,11 +36,43 @@ interface UiState {
   setStorageError: (v: boolean) => void
   push: (kind: ToastKind, text: string, action?: ToastAction, durationMs?: number) => void
   dismiss: (id: number) => void
+  /** 提示条的计时暂停 / 继续：指针停在提示条上、焦点在里面、页面不可见时暂停（`Toaster` 调）。 */
+  setToastsPaused: (paused: boolean) => void
   setUpdateReady: (apply: (() => void) | null) => void
   setRightDrawer: (v: boolean) => void
 }
 
 let nextId = 1
+
+/** 提示条留多久（毫秒）。带动作的（撤销、查看）要给人时间读完再去点，所以更久。 */
+export const TOAST_MS = { plain: 5000, error: 8000, action: 10_000 } as const
+/** 暂停之后继续时至少再留这么久：指针刚移开就消失，看起来像是被移开的动作关掉的。 */
+export const TOAST_RESUME_MIN_MS = 1500
+/** 同时最多显示几条（新的进来时挤掉最早的）。 */
+const TOAST_MAX = 4
+
+/** 每条提示条的计时：暂停时记下剩余时间，继续时从剩余时间接着算。不放进 state，计时的变化不需要重渲染。 */
+interface ToastTimer {
+  remaining: number
+  startedAt: number
+  handle: ReturnType<typeof setTimeout> | null
+}
+const timers = new Map<number, ToastTimer>()
+let toastsPaused = false
+
+function startTimer(id: number, timer: ToastTimer): void {
+  timer.startedAt = Date.now()
+  timer.handle = setTimeout(() => {
+    timers.delete(id)
+    useUi.getState().dismiss(id)
+  }, timer.remaining)
+}
+
+function clearTimer(id: number): void {
+  const timer = timers.get(id)
+  if (timer?.handle) clearTimeout(timer.handle)
+  timers.delete(id)
+}
 
 export const useUi = create<UiState>()((set, get) => ({
   toasts: [],
@@ -59,11 +91,33 @@ export const useUi = create<UiState>()((set, get) => ({
   setStorageError: (storageError) => set({ storageError }),
   push: (kind, text, action, durationMs) => {
     const id = nextId++
-    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, text, ...(action ? { action } : {}) }] }))
-    // 带动作的留得久一点：要给人时间点
-    setTimeout(() => get().dismiss(id), durationMs ?? (kind === 'error' || action ? 7000 : 4000))
+    const kept = get().toasts.slice(-(TOAST_MAX - 1))
+    for (const t of get().toasts) if (!kept.includes(t)) clearTimer(t.id)
+    const timer: ToastTimer = { remaining: durationMs ?? (action ? TOAST_MS.action : kind === 'error' ? TOAST_MS.error : TOAST_MS.plain), startedAt: 0, handle: null }
+    timers.set(id, timer)
+    // 暂停期间进来的先不计时，继续时再开始
+    if (!toastsPaused) startTimer(id, timer)
+    set({ toasts: [...kept, { id, kind, text, ...(action ? { action } : {}) }] })
   },
-  dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  dismiss: (id) => {
+    clearTimer(id)
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))
+  },
+  setToastsPaused: (paused) => {
+    if (paused === toastsPaused) return
+    toastsPaused = paused
+    const now = Date.now()
+    for (const [id, timer] of timers) {
+      if (paused) {
+        if (timer.handle) clearTimeout(timer.handle)
+        timer.handle = null
+        timer.remaining = Math.max(0, timer.remaining - (now - timer.startedAt))
+      } else {
+        timer.remaining = Math.max(timer.remaining, TOAST_RESUME_MIN_MS)
+        startTimer(id, timer)
+      }
+    }
+  },
   setUpdateReady: (apply) => set({ updateReady: apply !== null, applyUpdate: apply }),
   setRightDrawer: (rightDrawerOpen) => set({ rightDrawerOpen }),
 }))

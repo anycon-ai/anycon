@@ -129,10 +129,12 @@ export function AssistantMessage({ block }: { block: AssistantBlock }) {
     <div className="group relative" data-seq={block.seq} data-testid="message-assistant" data-done={block.done}>
       <Markdown text={block.text} streaming={!block.done} local={local} />
       <MessageTodoMenu text={block.text} seq={block.seq} className="absolute -top-1 right-9" />
+      {/* 桌面上悬停或焦点进入这条回复时出现；触屏没有悬停，一直显示（否则是一个看不见、却点得到的按钮）；刚复制完的对勾也一直显示 */}
       <button
         type="button"
         aria-label={t('message.copyMarkdown')}
-        className="absolute -top-1 right-0 rounded-md border border-border bg-surface p-1.5 text-fg-subtle opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus:opacity-100"
+        data-copied={copied}
+        className="absolute -top-1 right-0 rounded-md border border-border bg-surface p-1.5 text-fg-subtle opacity-0 shadow-sm transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 focus:opacity-100 data-[copied=true]:opacity-100 [@media(hover:none)]:opacity-100"
         onClick={() => {
           copyText(block.text).then(
             () => {
@@ -169,7 +171,7 @@ export function ThinkingView({ block }: { block: ThinkingBlock }) {
   return (
     // 一行灰字（不是卡片）：「思考了 3 秒 ›」，点开在下面缩进显示思考内容
     <div className="text-sm" data-testid="thinking-block" data-done={block.done}>
-      <button type="button" className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-fg-subtle hover:text-fg-muted disabled:hover:text-fg-subtle" aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!hasText}>
+      <button type="button" className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-fg-muted hover:text-fg disabled:hover:text-fg-muted" aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!hasText}>
         <span className={cn('truncate', !block.done && 'animate-pulse-soft')}>{block.done ? t('thinking.done', { seconds: secs }) : t('thinking.running')}</span>
         {hasText ? <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden /> : null}
       </button>
@@ -196,7 +198,7 @@ function ToolFrame({ block, summary, summaryTitle, children, defaultOpen, meta, 
   const running = state === 'running'
   const background = state === 'background'
   const header = (
-    <button type="button" className={cn('flex min-w-0 max-w-full items-center gap-1.5 py-0.5 text-left', failed ? 'text-danger' : 'text-fg-subtle hover:text-fg-muted disabled:hover:text-fg-subtle')} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!children}>
+    <button type="button" className={cn('flex min-w-0 max-w-full items-center gap-1.5 py-0.5 text-left', failed ? 'text-danger' : 'text-fg-muted hover:text-fg disabled:hover:text-fg-muted')} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!children}>
       <span className="min-w-0 truncate font-mono text-[0.8125rem]" title={summaryTitle}>
         {summary}
       </span>
@@ -275,7 +277,8 @@ function Terminal({ text, error, running }: { text: string; error?: boolean; run
   if (!text) return running ? null : <p className="px-3 py-2 text-xs text-fg-subtle">{t('tool.noOutput')}</p>
   return (
     <div className="bg-bg">
-      <pre className={cn('scroll-thin max-h-96 overflow-auto px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]', error && 'text-danger')} data-testid="tool-output">
+      {/* 自己滚动的框要能用键盘滚（Safari 不会把焦点给滚动容器）：可聚焦、带名字；外框 overflow-hidden，焦点环画在里面 */}
+      <pre tabIndex={0} role="region" aria-label={t('tool.output')} className={cn('scroll-thin max-h-96 overflow-auto px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] focus-visible:-outline-offset-2', error && 'text-danger')} data-testid="tool-output">
         {shown.join('\n')}
       </pre>
       {folded ? (
@@ -402,7 +405,11 @@ export function ToolView({ block }: { block: ToolBlock }) {
         <ToolFrame block={block} summary={toolLabel(block)}>
           {hasInput || output ? (
             <div className="space-y-2 p-3">
-              {hasInput ? <pre className="scroll-thin max-h-60 overflow-auto font-mono text-xs">{safeJson(block.input)}</pre> : null}
+              {hasInput ? (
+                <pre tabIndex={0} role="region" aria-label={t('tool.input')} className="scroll-thin max-h-60 overflow-auto font-mono text-xs focus-visible:-outline-offset-2">
+                  {safeJson(block.input)}
+                </pre>
+              ) : null}
               {output ? <Terminal text={output} error={failed} /> : null}
             </div>
           ) : undefined}
@@ -441,7 +448,7 @@ export function SubagentView({ block, tree }: { block: ToolBlock; tree: ToolTree
   const local = useSessionLocalFiles()
   return (
     <div className="text-sm" data-testid="tool-block" data-category="subagent" data-state={state}>
-      <button type="button" className={cn('flex max-w-full items-center gap-1.5 py-0.5 text-left', state === 'error' ? 'text-danger' : 'text-fg-subtle hover:text-fg-muted')} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className={cn('flex max-w-full items-center gap-1.5 py-0.5 text-left', state === 'error' ? 'text-danger' : 'text-fg-muted hover:text-fg')} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <Bot className="size-3.5 shrink-0" aria-hidden />
         <span className="min-w-0 truncate font-medium" title={toolLabel(block)}>
           {toolLabel(block)}

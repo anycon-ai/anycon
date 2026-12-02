@@ -21,8 +21,15 @@ export function MenuContent({ children, className, align = 'start' }: { children
   )
 }
 
+/**
+ * 菜单项。指针移上去和键盘走到都会让 Radix 把焦点放到这一项并标 `data-highlighted`：底色 `bg-hover` 给指针看；
+ * 键盘走到时（`:focus-visible`）另有一圈焦点环，画在项目里面（菜单本身会滚动，往外画会被裁掉），
+ * 颜色用 `accent-text`：深色下 `accent` 对 `bg-hover` 不到 3:1。
+ * 高亮时小字说明换成正文色：深色下 `fg-muted` 对 `bg-hover` 不到 4.5:1。
+ * 强制颜色模式下底色被去掉，高亮改用系统的高亮色。
+ */
 const itemCls =
-  'relative flex cursor-pointer select-none items-start gap-2 rounded-md px-2.5 py-2 text-sm outline-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-bg-hover'
+  'group/item relative flex cursor-pointer select-none items-start gap-2 rounded-md px-2.5 py-2 text-sm focus-visible:-outline-offset-2 focus-visible:outline-accent-text data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-bg-hover forced-colors:data-[highlighted]:bg-[Highlight] forced-colors:data-[highlighted]:text-[HighlightText] forced-colors:data-[highlighted]:forced-color-adjust-none forced-colors:data-[highlighted]:**:text-[HighlightText]'
 
 export function MenuItem({ children, onSelect, danger, disabled, testId, icon, hint }: { children: ReactNode; onSelect?: () => void; danger?: boolean; disabled?: boolean; testId?: string; icon?: ReactNode; hint?: string }) {
   return (
@@ -30,7 +37,7 @@ export function MenuItem({ children, onSelect, danger, disabled, testId, icon, h
       {icon}
       <span className="min-w-0 flex-1">
         {children}
-        {hint ? <span className="mt-0.5 block text-xs font-normal text-fg-subtle">{hint}</span> : null}
+        {hint ? <span className="mt-0.5 block text-xs font-normal text-fg-muted group-data-[highlighted]/item:text-fg">{hint}</span> : null}
       </span>
     </DropdownMenu.Item>
   )
@@ -41,7 +48,7 @@ export function MenuSeparator() {
 }
 
 export function MenuLabel({ children }: { children: ReactNode }) {
-  return <DropdownMenu.Label className="px-2.5 py-1.5 text-xs font-medium text-fg-subtle">{children}</DropdownMenu.Label>
+  return <DropdownMenu.Label className="px-2.5 py-1.5 text-xs font-medium text-fg-muted">{children}</DropdownMenu.Label>
 }
 
 export const MenuRadioGroup = DropdownMenu.RadioGroup

@@ -134,3 +134,67 @@ describe('tablet and desktop', () => {
     expect(screen.getByTestId('inbox-live')).toHaveAttribute('aria-live', 'polite')
   })
 })
+
+describe('landmarks and the skip link', () => {
+  it('the page column is the <main> landmark; the first Tab stop is a skip link that moves focus into it', async () => {
+    const user = userEvent.setup()
+    render(<AppShell />)
+    const main = screen.getByRole('main')
+    expect(main).toHaveAttribute('id', 'main')
+    expect(main).toContainElement(screen.getByTestId('outlet'))
+    // 鼠标点页面空白处不该把焦点落到 <main> 上：平时它不可聚焦
+    expect(main).not.toHaveAttribute('tabindex')
+    await user.tab()
+    const skip = screen.getByRole('link', { name: 'Skip to content' })
+    expect(skip).toHaveFocus()
+    expect(skip).toHaveAttribute('href', '#main')
+    await user.keyboard('{Enter}')
+    expect(main).toHaveFocus()
+    await user.tab()
+    expect(main).not.toHaveAttribute('tabindex')
+  })
+})
+
+describe('PageHeader structure', () => {
+  it('the breadcrumb is an ordered list in a nav; the current page is the <h1> and is marked current', () => {
+    render(<PageHeader crumbs={[{ label: 'Node A', to: { to: '/n/$node', params: { node: 'aaaaaaaa' } } }, { label: 'Files' }]} showNodeStatus={false} />)
+    const nav = screen.getByRole('navigation', { name: 'Breadcrumb' })
+    const items = nav.querySelectorAll('ol > li')
+    expect(items).toHaveLength(2)
+    expect(items[0]!.querySelector('a')).toHaveTextContent('Node A')
+    const h1 = screen.getByRole('heading', { level: 1, name: 'Files' })
+    expect(h1).toHaveAttribute('aria-current', 'page')
+    expect(items[1]).toContainElement(h1)
+  })
+
+  it('heading={false}: the page has its own <h1>, the header only names the current page', () => {
+    render(<PageHeader root heading={false} crumbs={[{ label: 'Account settings' }]} showNodeStatus={false} />)
+    expect(screen.queryByRole('heading')).toBeNull()
+    expect(screen.getByText('Account settings')).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('with tabs instead of a breadcrumb, `title` is a heading for screen readers only', () => {
+    render(<PageHeader root title="Twin" tabs={<div>tabs</div>} showNodeStatus={false} />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Twin' })).toHaveClass('sr-only')
+  })
+
+  it('a clickable title (rename) stays a heading: the button is inside it, named by the title and described by the action', async () => {
+    const onClick = vi.fn()
+    const user = userEvent.setup()
+    render(<PageHeader root crumbs={[{ label: 'Fix login', onClick, actionLabel: 'Rename', testId: 'session-title' }]} showNodeStatus={false} />)
+    const h1 = screen.getByRole('heading', { level: 1, name: 'Fix login' })
+    const btn = screen.getByRole('button', { name: 'Fix login' })
+    expect(h1).toContainElement(btn)
+    expect(btn).toHaveAccessibleDescription('Rename')
+    await user.click(btn)
+    expect(onClick).toHaveBeenCalled()
+  })
+
+  it('the menu button says whether the sidebar drawer is open', () => {
+    render(<PageHeader root crumbs={[{ label: 'Inbox' }]} showNodeStatus={false} />)
+    const menu = screen.getByTestId('menu-button')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    act(() => useUi.getState().setLeftDrawer(true))
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+  })
+})

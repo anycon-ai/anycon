@@ -7,8 +7,9 @@ export class CameraError extends Error {
   constructor(
     readonly code: CameraErrorCode,
     message?: string,
+    options?: ErrorOptions,
   ) {
-    super(message ?? code)
+    super(message ?? code, options)
     this.name = 'CameraError'
   }
 }
@@ -33,8 +34,8 @@ export async function openCamera(video: HTMLVideoElement): Promise<() => void> {
     stream = await md.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
   } catch (e) {
     const name = (e as { name?: string } | null)?.name
-    if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') throw new CameraError('denied')
-    throw new CameraError('unavailable', e instanceof Error ? e.message : undefined)
+    if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') throw new CameraError('denied', undefined, { cause: e })
+    throw new CameraError('unavailable', e instanceof Error ? e.message : undefined, { cause: e })
   }
   video.srcObject = stream
   video.muted = true
@@ -47,7 +48,7 @@ export async function openCamera(video: HTMLVideoElement): Promise<() => void> {
     await video.play()
   } catch (e) {
     stop()
-    throw new CameraError('unavailable', e instanceof Error ? e.message : undefined)
+    throw new CameraError('unavailable', e instanceof Error ? e.message : undefined, { cause: e })
   }
   return stop
 }

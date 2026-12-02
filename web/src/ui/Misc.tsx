@@ -1,9 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Switch as RSwitch, Tabs as RTabs, ToggleGroup } from 'radix-ui'
-import { Check, Copy, Loader2 } from 'lucide-react'
+import { AlertTriangle, Check, Copy, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { copyText } from '@/lib/clipboard'
-import { toast } from '@/stores/ui'
 import { cn } from './cn'
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info'
@@ -18,11 +17,14 @@ export const tones: Record<Tone, string> = {
   info: 'bg-info-subtle text-info',
 }
 
-/** `dotOnMobile`：窄屏上只显示一个按语气着色的圆点（文字留给读屏），省出顶栏的空间；`pulse` 让圆点呼吸。 */
+/**
+ * `dotOnMobile`：窄屏上文字只留给读屏，省出顶栏的空间，看得见的只剩 `icon`；没给 `icon` 时是一个按语气着色的圆点
+ * （`pulse` 让它呼吸）。圆点只靠颜色区分状态，所以要在窄屏上分得清的状态各给一个不同的图标。
+ */
 export function Chip({ tone = 'neutral', children, className, testId, title, icon, dataState, dotOnMobile, pulse }: { tone?: Tone; children: ReactNode; className?: string; testId?: string; title?: string; icon?: ReactNode; dataState?: string; dotOnMobile?: boolean; pulse?: boolean }) {
   return (
     <span data-testid={testId} data-state={dataState} title={title} className={cn('inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap', tones[tone], dotOnMobile && 'max-sm:bg-transparent max-sm:px-1', className)}>
-      {dotOnMobile ? <Dot tone={tone} pulse={pulse} className="sm:hidden" /> : null}
+      {dotOnMobile && !icon ? <Dot tone={tone} pulse={pulse} className="sm:hidden" /> : null}
       {icon}
       <span className={cn('truncate', dotOnMobile && 'max-sm:sr-only')}>{children}</span>
     </span>
@@ -38,11 +40,23 @@ export function Dot({ tone = 'neutral', pulse, className }: { tone?: Tone; pulse
     danger: 'bg-danger',
     info: 'bg-info',
   }
-  return <span aria-hidden className={cn('inline-block size-2 shrink-0 rounded-full', color[tone], pulse && 'animate-pulse-soft', className)} />
+  // 强制颜色模式会去掉背景色，圆点画成文字色，至少还看得见（状态靠旁边的文字）
+  return <span aria-hidden className={cn('inline-block size-2 shrink-0 rounded-full forced-colors:bg-[CanvasText]', color[tone], pulse && 'animate-pulse-soft', className)} />
 }
 
-export function Spinner({ className }: { className?: string }) {
-  return <Loader2 aria-hidden className={cn('size-4 animate-spin text-fg-subtle', className)} />
+/**
+ * 转圈本身对读屏隐藏。`label`：这一处只有转圈、没有别的文字说明在加载什么时给，读屏会读到它（`role="status"`）；
+ * 旁边已经有文字的就不用给。
+ */
+export function Spinner({ className, label }: { className?: string; label?: string }) {
+  const icon = <Loader2 aria-hidden className={cn('size-4 animate-spin text-fg-subtle', className)} />
+  if (!label) return icon
+  return (
+    <span role="status" className="inline-flex">
+      {icon}
+      <span className="sr-only">{label}</span>
+    </span>
+  )
 }
 
 export function Skeleton({ className }: { className?: string }) {
@@ -75,47 +89,85 @@ export function EmptyState({ icon, title, children, action }: { icon?: ReactNode
   )
 }
 
-/** `iconOnly`：只显示图标（可访问名称和悬停提示仍是 label）。 */
+/**
+ * 复制按钮。结果写进按钮后面一个只给读屏的 `role="status"`（它不能放在按钮里面：按钮的子元素对读屏是展示性的）。
+ * 不用 toast 报结果：模态框打开时 App 根节点被设成 aria-hidden，toast 在那里面，读屏听不到；
+ * 这个状态区跟着按钮，在对话框里也播得出来。
+ * 失败也看得见：图标换成警告、按钮上显示「复制失败」（`iconOnly` 的也显示），过一会儿恢复。
+ * `iconOnly`：只显示图标，`label` 做可访问名称和悬停提示；显示文字时文字就是名称，不另设 aria-label。
+ */
 export function CopyButton({ text, label, className, iconOnly, testId }: { text: string; label?: string; className?: string; iconOnly?: boolean; testId?: string }) {
   const { t } = useTranslation()
-  const [done, setDone] = useState(false)
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const [announcement, setAnnouncement] = useState('')
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const name = label ?? t('common.copy')
+  const failedText = t('common.copyFailedShort')
+  const report = (ok: boolean): void => {
+    // 连着点：重新计时，不叠多个定时器；复制是幂等的，反馈期间按钮照样能点（失败了可以马上重试）
+    clearTimeout(timer.current)
+    setState(ok ? 'copied' : 'failed')
+    const message = ok ? t('common.copied') : failedText
+    // 和上一句一样时末尾换一个不换行空格：文字没变的话 VoiceOver 不会再播一次
+    setAnnouncement((prev) => (prev === message ? `${message}\u00a0` : message))
+    timer.current = setTimeout(
+      () => {
+        setState('idle')
+        setAnnouncement('')
+      },
+      ok ? 1500 : 4000,
+    )
+  }
+  const showsText = !iconOnly || state === 'failed'
   return (
-    <button
-      type="button"
-      aria-label={label ?? t('common.copy')}
-      title={iconOnly ? (label ?? t('common.copy')) : undefined}
-      data-testid={testId}
-      data-copied={done}
-      className={cn('inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-fg-subtle hover:bg-bg-hover hover:text-fg', className)}
-      onClick={() => {
-        const fail = (e?: unknown): void => {
-          console.warn('anycon: could not write to the clipboard', e)
-          toast.error(t('common.copyFailed'))
-        }
-        copyText(text).then(() => {
-          setDone(true)
-          setTimeout(() => setDone(false), 1500)
-        }, fail)
-      }}
-    >
-      {done ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
-      {iconOnly ? null : done ? t('common.copied') : (label ?? t('common.copy'))}
-    </button>
+    <>
+      <button
+        type="button"
+        aria-label={showsText ? undefined : name}
+        title={iconOnly ? name : undefined}
+        data-testid={testId}
+        data-copied={state === 'copied'}
+        data-failed={state === 'failed' || undefined}
+        className={cn('inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-bg-hover', state === 'failed' ? 'text-danger' : 'text-fg-muted hover:text-fg', className)}
+        onClick={() => {
+          copyText(text).then(
+            () => report(true),
+            (e: unknown) => {
+              console.warn('anycon: could not write to the clipboard', e)
+              report(false)
+            },
+          )
+        }}
+      >
+        {state === 'copied' ? <Check className="size-3.5 text-success" aria-hidden /> : state === 'failed' ? <AlertTriangle className="size-3.5" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
+        {state === 'failed' ? failedText : iconOnly ? null : state === 'copied' ? t('common.copied') : name}
+      </button>
+      <span role="status" className="sr-only">
+        {announcement}
+      </span>
+    </>
   )
 }
 
-export function Switch({ checked, onCheckedChange, label, disabled, id, testId }: { checked: boolean; onCheckedChange: (v: boolean) => void; label: string; disabled?: boolean; id?: string; testId?: string }) {
+/**
+ * 开关。关着时轨道是 `fg-subtle`（对卡片底 ≥ 3:1，白色滑块对轨道也 ≥ 3:1），开着是 `accent`；开关状态还看滑块在哪一边。
+ * 轨道一直带 1px 透明边框：平时看不出来，强制颜色模式下画成按钮文字色，轨道的轮廓才在（那时背景色都被去掉了）。
+ * 滑块的位置扣掉这 1px，看起来和没有边框时一样：离轨道外沿 0.5 档。
+ */
+export function Switch({ checked, onCheckedChange, label, disabled, id, testId, describedBy }: { checked: boolean; onCheckedChange: (v: boolean) => void; label: string; disabled?: boolean; id?: string; testId?: string; /** 开关旁边的说明文字的 id，读屏念完名字再念它。 */ describedBy?: string }) {
   return (
     <RSwitch.Root
       id={id}
       data-testid={testId}
       aria-label={label}
+      aria-describedby={describedBy}
       checked={checked}
       disabled={disabled}
       onCheckedChange={onCheckedChange}
-      className="relative h-5 w-9 shrink-0 rounded-full bg-border-strong transition-colors data-[state=checked]:bg-accent disabled:opacity-50"
+      className="relative h-5 w-9 shrink-0 rounded-full border border-transparent bg-fg-subtle transition-colors data-[state=checked]:bg-accent disabled:opacity-50 forced-colors:border-[ButtonText] forced-colors:data-[state=checked]:border-[Highlight] forced-colors:data-[state=checked]:bg-[Highlight] forced-colors:disabled:border-[GrayText]"
     >
-      <RSwitch.Thumb className="block size-4 translate-x-0.5 rounded-full bg-white shadow transition-transform data-[state=checked]:translate-x-[1.125rem]" />
+      <RSwitch.Thumb className="block size-4 translate-x-[calc(var(--spacing)*0.5-1px)] rounded-full bg-white shadow transition-transform data-[state=checked]:translate-x-[calc(var(--spacing)*4.5-1px)] forced-colors:bg-[ButtonText] forced-colors:data-[state=checked]:bg-[HighlightText] forced-colors:data-[disabled]:bg-[GrayText]" />
     </RSwitch.Root>
   )
 }
@@ -128,7 +180,12 @@ export interface SegmentedOption<T extends string> {
   title?: string
 }
 
-/** 分段控件（思考等级、主题等）。再次点击当前项不会取消选择。 */
+/**
+ * 分段控件（思考等级、主题等）。再次点击当前项不会取消选择。
+ * 选中项：卡片底 + 强调色的 1px 内描边 + 强调色文字。光靠底色差（surface 对 bg-subtle 只有 1.07:1）和阴影分不出来，
+ * 描边对两边的底色都 ≥ 3:1；强制颜色模式下阴影和底色都没了，改成系统的高亮色。
+ * 焦点环画在项目里面（负的 outline-offset）：不撑满一行时外框会横向滚动，往外画会被裁掉。
+ */
 export function Segmented<T extends string>({ value, onChange, options, ariaLabel, size = 'md', disabled, testId, fill }: { value: T | null; onChange: (v: T) => void; options: SegmentedOption<T>[]; ariaLabel: string; size?: 'sm' | 'md' | 'lg'; disabled?: boolean; testId?: string; fill?: boolean }) {
   return (
     <ToggleGroup.Root
@@ -150,7 +207,7 @@ export function Segmented<T extends string>({ value, onChange, options, ariaLabe
           data-testid={o.testId}
           title={o.title}
           className={cn(
-            'rounded-[0.3rem] font-medium text-fg-muted transition-colors hover:text-fg disabled:opacity-40 data-[state=on]:bg-surface data-[state=on]:text-fg data-[state=on]:shadow-sm',
+            'rounded-[0.3rem] font-medium text-fg-muted transition-colors hover:text-fg focus-visible:-outline-offset-2 disabled:opacity-40 data-[state=on]:bg-surface data-[state=on]:text-accent-text data-[state=on]:inset-ring data-[state=on]:inset-ring-accent forced-colors:data-[state=on]:bg-[Highlight] forced-colors:data-[state=on]:text-[HighlightText] forced-colors:data-[state=on]:forced-color-adjust-none',
             // fill：撑满一行、各项等宽，窄屏上文字换行而不是横向滚动
             fill ? 'min-w-0 flex-1 px-2 text-center leading-tight' : 'whitespace-nowrap',
             size === 'sm' ? 'px-2 py-1 text-xs' : size === 'lg' ? 'min-h-11 px-4 text-sm' : fill ? 'py-1.5 text-[0.8125rem]' : 'px-3 py-1.5 text-[0.8125rem]',
@@ -170,23 +227,52 @@ export interface TabItem {
   testId?: string
 }
 
-export function Tabs({ items, value, onValueChange, defaultValue }: { items: TabItem[]; value?: string; onValueChange?: (v: string) => void; defaultValue?: string }) {
+/**
+ * 标签放不下时标签栏横向滚动（手机上就是这样）。滚动容器的 overflow-y 也会变成 auto，所以：
+ * - 标签不能伸出标签栏：底下那条分隔线是标签栏自己的内阴影，选中的下划线是选中标签的 `::after`，
+ *   都画在标签栏里面，不靠 `-mb-px` 压线（压线会多出 1px，拖动时出现竖向滚动条）；
+ * - 焦点环画在标签里面（负的 outline-offset），不然上下会被标签栏裁掉。
+ * 下划线只画在选中的标签上：透明边框在强制颜色模式下会被画出来，每个标签都带线就分不出选中的了。
+ */
+export function Tabs({ items, value, onValueChange, defaultValue, ariaLabel }: { items: TabItem[]; value?: string; onValueChange?: (v: string) => void; defaultValue?: string; /** 标签栏的可访问名称（页面上有不止一组标签时给）。 */ ariaLabel?: string }) {
+  const listRef = useRef<HTMLDivElement>(null)
+  const [uncontrolled, setUncontrolled] = useState(defaultValue ?? items[0]?.value)
+  const active = value ?? uncontrolled
+  // 选中的标签不在视野里时（`?tab=` 直达、窄屏上切换）把它滚进来；只滚标签栏，不动页面
+  useEffect(() => {
+    const list = listRef.current
+    const tab = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    if (!list || !tab) return
+    const l = list.getBoundingClientRect()
+    const r = tab.getBoundingClientRect()
+    if (r.left < l.left) list.scrollLeft -= l.left - r.left
+    else if (r.right > l.right) list.scrollLeft += r.right - l.right
+  }, [active])
   return (
-    <RTabs.Root value={value} onValueChange={onValueChange} defaultValue={defaultValue ?? items[0]?.value} className="flex min-h-0 flex-col">
-      <RTabs.List className="scroll-thin flex shrink-0 gap-1 overflow-x-auto border-b border-border">
+    <RTabs.Root
+      value={value}
+      onValueChange={(v) => {
+        setUncontrolled(v)
+        onValueChange?.(v)
+      }}
+      defaultValue={defaultValue ?? items[0]?.value}
+      className="flex min-h-0 flex-col"
+    >
+      <RTabs.List ref={listRef} aria-label={ariaLabel} className="scroll-thin flex shrink-0 gap-1 overflow-x-auto overscroll-x-contain shadow-[inset_0_-1px_0_var(--border)]">
         {items.map((it) => (
           <RTabs.Trigger
             key={it.value}
             value={it.value}
             data-testid={it.testId}
-            className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm font-medium whitespace-nowrap text-fg-muted hover:text-fg data-[state=active]:border-accent data-[state=active]:text-fg"
+            className="relative shrink-0 rounded-sm px-3 py-2 text-sm font-medium whitespace-nowrap text-fg-muted hover:text-fg focus-visible:-outline-offset-2 aria-selected:text-fg aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-accent"
           >
             {it.label}
           </RTabs.Trigger>
         ))}
       </RTabs.List>
+      {/* Radix 给面板 tabIndex=0（面板里没有可聚焦的东西时，Tab 也能停到内容上），所以焦点环要看得见：画在面板里面，外层滚动容器裁不掉 */}
       {items.map((it) => (
-        <RTabs.Content key={it.value} value={it.value} className="min-h-0 pt-4 focus:outline-none">
+        <RTabs.Content key={it.value} value={it.value} className="min-h-0 rounded-md pt-4 focus-visible:-outline-offset-2">
           {it.content}
         </RTabs.Content>
       ))}
@@ -197,7 +283,7 @@ export function Tabs({ items, value, onValueChange, defaultValue }: { items: Tab
 export function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
     <div className="mb-2 flex items-center justify-between gap-2">
-      <h2 className="text-xs font-semibold tracking-wide text-fg-subtle uppercase">{children}</h2>
+      <h2 className="text-xs font-semibold tracking-wide text-fg-muted uppercase">{children}</h2>
       {action}
     </div>
   )

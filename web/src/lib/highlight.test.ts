@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { LANG_BY_EXT, LANG_BY_NAME } from '@/features/files/paths'
-import { highlightCode, resolveLang } from './highlight'
+import { clearHighlightCache, highlightCode, peekHighlight, resolveLang } from './highlight'
 
 describe('highlight languages', () => {
   it('every language the file browser picks by extension or file name can be loaded', () => {
@@ -35,5 +35,30 @@ describe('highlight languages', () => {
       const html = await highlightCode(code, lang)
       expect(html, lang).toContain('class="shiki')
     }
+  }, 30_000)
+})
+
+describe('highlight cache', () => {
+  beforeEach(() => clearHighlightCache())
+
+  it('remembers results by language and code, so a re-mount can render them synchronously', async () => {
+    expect(peekHighlight('let a = 1', 'ts')).toBeUndefined()
+    const html = await highlightCode('let a = 1', 'ts')
+    expect(html).toContain('class="shiki')
+    expect(peekHighlight('let a = 1', 'ts')).toBe(html)
+    // 别名解析到同一种语言
+    expect(peekHighlight('let a = 1', 'typescript')).toBe(html)
+    expect(peekHighlight('let a = 1', 'js')).toBeUndefined()
+    expect(peekHighlight('let a = 2', 'ts')).toBeUndefined()
+  }, 30_000)
+
+  it('a language without highlighting is known right away (null), with nothing to compute', () => {
+    expect(peekHighlight('hello', 'nope')).toBeNull()
+    expect(peekHighlight('hello', undefined)).toBeNull()
+  })
+
+  it('the same code asked for twice at once is highlighted once', async () => {
+    const [a, b] = await Promise.all([highlightCode('x = 1', 'python'), highlightCode('x = 1', 'python')])
+    expect(a).toBe(b)
   }, 30_000)
 })

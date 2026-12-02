@@ -18,6 +18,7 @@ import { useTodos } from '@/features/todos/store'
 import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
 import { useUi } from '@/stores/ui'
+import { UNDO_MS } from '@/features/todos/actions'
 
 const h = vi.hoisted(() => ({ navigate: vi.fn() }))
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), h.navigate, {}, { pathname: '/todos' }))
@@ -123,6 +124,26 @@ describe('groups', () => {
     expect(rows().map((r) => r.getAttribute('data-id'))).toEqual(['w'])
     await userEvent.selectOptions(screen.getByTestId('todos-filter-handler'), 'me')
     expect(rows().map((r) => r.getAttribute('data-id')).sort()).toEqual(['o', 'r'])
+  })
+
+  it('the item open in the detail stays where it is when it changes, and moves once another item is opened', async () => {
+    daemon.seed(todoItem({ id: 'o', title: 'later', updated_ms: 10 }), todoItem({ id: 'p', title: 'picked', updated_ms: 5 }))
+    await syncTodos(A)
+    const { rerender } = render(<TodosPage selected={{ node: A, todo: 'p' }} />)
+    await flush()
+    const ids = (g: string): string[] => within(screen.getByTestId(`todos-group-${g}`)).getAllByTestId('todo-row').map((r) => r.getAttribute('data-id') ?? '')
+    expect(ids('open')).toEqual(['o', 'p'])
+    // 详情里点了「完成」（或别处改了它）：还在原来那一组、原来的位置，划掉显示
+    act(() => handleTodoChanged(A, { id: 'p', todo: todoItem({ id: 'p', title: 'picked', state: 'done', updated_ms: 99 }) }))
+    await flush()
+    expect(ids('open')).toEqual(['o', 'p'])
+    expect(row('p')).toHaveAttribute('data-state', 'done')
+    expect(row('p')).toHaveAttribute('data-selected', 'true')
+    // 打开另一项：它才归到「已关闭」（折叠着）
+    rerender(<TodosPage selected={{ node: A, todo: 'o' }} />)
+    await flush()
+    expect(ids('open')).toEqual(['o'])
+    expect(rows().map((r) => r.getAttribute('data-id'))).toEqual(['o'])
   })
 
   it('an activity-only change (the same updated_ms) moves the row to its new group', async () => {
@@ -249,12 +270,27 @@ describe('keyboard', () => {
     await user.keyboard('e')
     expect(daemon.todos.get('a')!.state).toBe('open')
   })
+
+  it('with single-key shortcuts turned off, J / K / E / X do nothing', async () => {
+    usePrefs.setState({ singleKeyShortcuts: false })
+    try {
+      const user = userEvent.setup()
+      await load({ id: 'a', title: 'first', updated_ms: 30 }, { id: 'b', title: 'second', updated_ms: 20 })
+      await user.keyboard('jxe')
+      await flush()
+      expect(row('a')).not.toHaveAttribute('data-selected', 'true')
+      expect(screen.queryByTestId('todos-bulk')).toBeNull()
+      expect(daemon.todos.get('a')!.state).toBe('open')
+    } finally {
+      usePrefs.setState({ singleKeyShortcuts: true })
+    }
+  })
 })
 
 describe('phone', () => {
   beforeEach(() => setViewport('phone'))
 
-  it('swiping a row left marks it done with a 5 second undo; undo puts it back', async () => {
+  it('swiping a row left marks it done with an undo (the undo window, UNDO_MS); undo puts it back', async () => {
     const timers = vi.spyOn(globalThis, 'setTimeout')
     await load({ id: 'a', title: 'swipe me' })
     const main = within(row('a')).getByTestId('todo-main').parentElement!
@@ -264,7 +300,7 @@ describe('phone', () => {
     await flush()
     expect(daemon.todos.get('a')!.state).toBe('done')
     const toast = useUi.getState().toasts.find((t) => t.action)!
-    expect(timers.mock.calls.some((c) => c[1] === 5000)).toBe(true)
+    expect(timers.mock.calls.some((c) => c[1] === UNDO_MS)).toBe(true)
     await act(async () => {
       toast.action!.run()
     })

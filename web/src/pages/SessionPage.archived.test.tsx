@@ -101,7 +101,8 @@ describe('SessionPage: an archived session', () => {
     seed({ summary: { archived: true } })
     render(<SessionPage sessionId={SID} />)
     await user.click(await screen.findByTestId('session-unarchive'))
-    await waitFor(() => expect(screen.getByTestId('session-unarchive')).toBeDisabled())
+    // 加载中的按钮用 aria-disabled（焦点留在它上面），不是 disabled
+    await waitFor(() => expect(screen.getByTestId('session-unarchive')).toHaveAttribute('aria-disabled', 'true'))
     expect(screen.queryByTestId('composer-input')).toBeNull()
     // 只点了一次，在途时再点也不会重复发
     await user.click(screen.getByTestId('session-unarchive'))

@@ -46,7 +46,7 @@ export function twinQuestions(nodes: Record<string, NodeTwin>, ids: readonly str
 // 连续无事折成一组，仍保留每次运行，用户可以展开查看。
 export function groupRuns(runs: readonly TwinRun[]): TwinRun[][] {
   const groups: TwinRun[][] = []
-  for (const run of [...runs].sort((a, b) => b.started_ms - a.started_ms || b.id.localeCompare(a.id))) {
+  for (const run of runs.toSorted((a, b) => b.started_ms - a.started_ms || b.id.localeCompare(a.id))) {
     const last = groups.at(-1)
     if (run.result === 'idle' && !run.dry_run && last?.[0]?.result === 'idle' && !last[0].dry_run) last.push(run)
     else groups.push([run])

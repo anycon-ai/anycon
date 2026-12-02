@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createConfigLoader } from './config'
+import { CONFIG_TIMEOUT_MS, createConfigLoader } from './config'
 
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status })
 
@@ -11,6 +11,24 @@ describe('config loader', () => {
     expect(await load()).toEqual({ hubOrigin: 'https://hub.example' })
     expect(fetchFn).toHaveBeenCalledTimes(1)
     expect(fetchFn).toHaveBeenCalledWith('/__anycon/config.json')
+  })
+
+  it('the default fetch gives up after a few seconds, and that counts as a failure (no hanging preview requests)', async () => {
+    // 超时信号换成手里的：不用真等 5 秒
+    const ctl = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(ctl.signal)
+    // hub 不回应：请求只有被中止时才结束
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))))
+    try {
+      const pending = createConfigLoader()()
+      expect(timeout).toHaveBeenCalledWith(CONFIG_TIMEOUT_MS)
+      expect(fetchMock).toHaveBeenCalledWith('/__anycon/config.json', expect.objectContaining({ cache: 'no-store', signal: ctl.signal }))
+      ctl.abort(new DOMException('timed out', 'TimeoutError'))
+      expect(await pending).toEqual({})
+    } finally {
+      fetchMock.mockRestore()
+      timeout.mockRestore()
+    }
   })
 
   it('shares one request between concurrent callers', async () => {

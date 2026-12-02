@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiError } from '@/api/client'
 import { loginWithEmail, normalizeEmail, sendLoginCode } from '@/api/queries'
 import { isPlausibleEmail } from '@/lib/email'
+import { focusAfterFailure } from '@/lib/focus'
 import { Button } from '@/ui/Button'
 import { Field, Input } from '@/ui/Field'
 import { CodeInput } from '@/features/unlock/CodeInput'
@@ -30,6 +31,8 @@ export function EmailLogin({ onSignedIn, onSuspended, autoFocus, signUp }: { onS
   const [error, setError] = useState<{ kind: 'email' | 'code'; text: string } | null>(null)
   // 自动提交和手动点按钮可能同时到：同一时刻只让一次提交在途
   const submitting = useRef(false)
+  const emailInput = useRef<HTMLInputElement>(null)
+  const codeInput = useRef<HTMLInputElement>(null)
   const left = useResendCountdown(sentAt, cooldown)
 
   const fail = (kind: 'email' | 'code', e: unknown): void => {
@@ -52,10 +55,16 @@ export function EmailLogin({ onSignedIn, onSuspended, autoFocus, signUp }: { onS
     setError({ kind, text: t('login.network') })
   }
 
+  // 按钮不因为地址还不像邮箱而禁用：提交时说哪里不对，焦点回到输入框（`required` 只是告诉读屏这一项必填，校验由这里做）
   const send = async (e?: FormEvent): Promise<void> => {
     e?.preventDefault()
+    if (submitting.current) return
     const address = normalizeEmail(email)
-    if (!isPlausibleEmail(address) || submitting.current) return
+    if (!isPlausibleEmail(address)) {
+      setError({ kind: 'email', text: t('login.emailInvalid') })
+      focusAfterFailure(emailInput.current)
+      return
+    }
     submitting.current = true
     setBusy(true)
     setError(null)
@@ -67,6 +76,7 @@ export function EmailLogin({ onSignedIn, onSuspended, autoFocus, signUp }: { onS
       setCode('')
     } catch (err) {
       fail('email', err)
+      focusAfterFailure(emailInput.current)
     } finally {
       submitting.current = false
       setBusy(false)
@@ -74,7 +84,12 @@ export function EmailLogin({ onSignedIn, onSuspended, autoFocus, signUp }: { onS
   }
 
   const verify = async (digits: string): Promise<void> => {
-    if (sentTo === null || digits.length !== CODE_LENGTH || submitting.current) return
+    if (sentTo === null || submitting.current) return
+    if (digits.length !== CODE_LENGTH) {
+      setError({ kind: 'code', text: t('login.codeIncomplete') })
+      focusAfterFailure(codeInput.current)
+      return
+    }
     submitting.current = true
     setBusy(true)
     setError(null)
@@ -84,6 +99,8 @@ export function EmailLogin({ onSignedIn, onSuspended, autoFocus, signUp }: { onS
     } catch (err) {
       setCode('')
       fail('code', err)
+      // 校验期间输入框是只读的，焦点一直在里面（点了按钮的除外）：码不对就接着输
+      focusAfterFailure(codeInput.current)
     } finally {
       submitting.current = false
       setBusy(false)
@@ -92,25 +109,32 @@ export function EmailLogin({ onSignedIn, onSuspended, autoFocus, signUp }: { onS
 
   if (sentTo === null) {
     return (
-      <form onSubmit={(e) => void send(e)} className="space-y-3" data-testid="login-email-form">
-        <Field label={t('login.emailLabel')} htmlFor="login-email" hint={t(signUp ? 'login.emailHintSignUp' : 'login.emailHint')} error={error?.kind === 'email' ? error.text : null}>
+      <form onSubmit={(e) => void send(e)} noValidate className="space-y-3" data-testid="login-email-form">
+        <Field label={t('login.emailLabel')} htmlFor="login-email" hint={t(signUp ? 'login.emailHintSignUp' : 'login.emailHint')} error={error?.kind === 'email' ? error.text : null} announce>
+          {/* 登录用的账号标识：`username` 是密码管理器认的值（类型仍是 email，键盘和格式照旧） */}
           <Input
+            ref={emailInput}
             id="login-email"
+            name="email"
             data-testid="login-email-input"
             type="email"
             inputMode="email"
-            autoComplete="email"
+            autoComplete="username"
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
+            required
             autoFocus={autoFocus}
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => {
+              setEmail(e.target.value)
+              if (error?.kind === 'email') setError(null)
+            }}
             placeholder={t('login.emailPlaceholder')}
             aria-invalid={error?.kind === 'email' ? true : undefined}
           />
         </Field>
-        <Button type="submit" variant="primary" className="w-full" loading={busy} disabled={!isPlausibleEmail(normalizeEmail(email))} icon={<Mail className="size-4" />} data-testid="login-email-send">
+        <Button type="submit" variant="primary" className="w-full" loading={busy} icon={<Mail className="size-4" />} data-testid="login-email-send">
           {t('login.emailSend')}
         </Button>
       </form>
@@ -123,6 +147,7 @@ export function EmailLogin({ onSignedIn, onSuspended, autoFocus, signUp }: { onS
         e.preventDefault()
         void verify(code)
       }}
+      noValidate
       className="space-y-3"
       data-testid="login-code-form"
     >
@@ -130,10 +155,24 @@ export function EmailLogin({ onSignedIn, onSuspended, autoFocus, signUp }: { onS
         <p>{t(signUp ? 'login.emailSentSignUp' : 'login.emailSent')}</p>
         <p className="mt-1 font-medium break-all">{sentTo}</p>
       </div>
-      <Field label={t('login.codeLabel')} htmlFor="login-code" error={error?.kind === 'code' || error?.kind === 'email' ? error.text : null}>
-        <CodeInput id="login-code" label={t('login.codeLabel')} testId="login-code-input" value={code} onChange={setCode} onComplete={(d) => void verify(d)} disabled={busy} invalid={error?.kind === 'code'} autoFocus />
+      <Field label={t('login.codeLabel')} htmlFor="login-code" error={error?.kind === 'code' || error?.kind === 'email' ? error.text : null} announce>
+        <CodeInput
+          ref={codeInput}
+          id="login-code"
+          label={t('login.codeLabel')}
+          testId="login-code-input"
+          value={code}
+          onChange={(d) => {
+            setCode(d)
+            if (error?.kind === 'code') setError(null)
+          }}
+          onComplete={(d) => void verify(d)}
+          readOnly={busy}
+          invalid={error?.kind === 'code'}
+          autoFocus
+        />
       </Field>
-      <Button type="submit" variant="primary" className="w-full" loading={busy} disabled={code.length !== CODE_LENGTH} data-testid="login-code-submit">
+      <Button type="submit" variant="primary" className="w-full" loading={busy} data-testid="login-code-submit">
         {t(signUp ? 'login.emailVerifySignUp' : 'login.emailVerify')}
       </Button>
       <div className="flex flex-wrap items-center justify-between gap-2">

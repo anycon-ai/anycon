@@ -1,7 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Send } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { supportsFieldSizing } from '@/lib/fieldSizing'
 import { cleanHintText } from '@/lib/hint'
+import { isImeKey } from '@/lib/ime'
 import { useNodeFilter } from '@/lib/nodeFilter'
 import { spaceLabelOf } from '@/lib/spaces'
 import { pickDefaultNode, rememberTodoNode } from '../defaultNode'
@@ -10,6 +12,7 @@ import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
+import { cn } from '@/ui/cn'
 import { Input, Select, Textarea } from '@/ui/Field'
 import { useCapture } from '../capture'
 import { addTodo, deleteTodo } from '../service'
@@ -46,6 +49,8 @@ export function CaptureForm({ autoFocus = true, onEscape, compact }: { autoFocus
   const touch = useIsTouch()
   const nodeLabel = (id: string): string => cleanHintText(nodes[id]?.name) || id.slice(0, 8)
   const area = useRef<HTMLTextAreaElement>(null)
+  // 完整的表单在支持 `field-sizing: content` 的浏览器里按内容增高交给 CSS；空着时仍是一行（不按占位文字折出来的行数撑高）
+  const autoSize = !compact && supportsFieldSizing()
   const [pickedNode, setPickedNode] = useState<string | null>(null)
   const [handler, setHandler] = useState<'me' | 'twin'>(() => { try { return localStorage.getItem('anycon.todoHandler') === 'twin' ? 'twin' : 'me' } catch { return 'me' } })
   const [project, setProject] = useState('')
@@ -110,9 +115,10 @@ export function CaptureForm({ autoFocus = true, onEscape, compact }: { autoFocus
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === 'Escape' && onEscape) {
+      // 输入法选词时的 Esc 是取消组合，不关输入条。两种都 preventDefault：CaptureHost 在 window 上的 Esc 看到它就不再关
       e.preventDefault()
-      onEscape()
-    } else if (e.key === 'Enter' && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
+      if (!isImeKey(e)) onEscape()
+    } else if (e.key === 'Enter' && !e.shiftKey && !touch && !isImeKey(e)) {
       e.preventDefault()
       void send()
     }
@@ -152,7 +158,8 @@ export function CaptureForm({ autoFocus = true, onEscape, compact }: { autoFocus
       <div className="flex items-end gap-2">
         <Textarea
           ref={area}
-          rows={compact || !text.includes('\n') ? 1 : Math.min(6, text.split('\n').length)}
+          // 完整的表单按内容增高（最多 6 行）：CSS 处理时折行的长行也算，不支持时按换行数；桌面的一行输入条（compact）始终一行
+          rows={compact || autoSize || !text.includes('\n') ? 1 : Math.min(6, text.split('\n').length)}
           value={text}
           onChange={(e) => {
             setText(e.target.value)
@@ -164,7 +171,7 @@ export function CaptureForm({ autoFocus = true, onEscape, compact }: { autoFocus
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}
           readOnly={busy}
-          className="min-h-11 flex-1 resize-none py-2.5"
+          className={cn('min-h-11 flex-1 resize-none py-2.5', autoSize && 'max-h-[calc(6lh+1.25rem+2px)] field-sizing-content placeholder-shown:field-sizing-fixed')}
           data-testid="capture-input"
         />
         <Button type="submit" variant="primary" disabled={!canSend || busy} aria-label={t('todos.send')} className="!size-11 shrink-0 justify-center !p-0" data-testid="capture-send">

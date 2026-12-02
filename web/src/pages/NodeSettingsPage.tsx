@@ -29,8 +29,8 @@ export function NodeSettingsPage({ tab, review }: { tab?: SettingsTab; review?: 
   const shown = (tab === 'preview' && !hasPreview) || (tab === 'twin' && !hasTwin) ? 'agent' : (tab ?? 'agent')
   return (
     <>
-      <PageHeader crumbs={[{ label: entry.name, to: { to: '/n/$node', params: { node: nodeParam } } }, { label: t('node.settings') }]} />
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <PageHeader heading={false} crumbs={[{ label: entry.name, to: { to: '/n/$node', params: { node: nodeParam } } }, { label: t('node.settings') }]} />
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl p-4 md:p-6">
           <h1 className="mb-4 text-xl font-semibold">{t('node.settings')}</h1>
           <Tabs

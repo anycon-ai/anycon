@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SessionStatus } from '@/protocol'
 import { isFollowUp, isUnread } from './marks'
 
-const s = (over: Partial<{ status: SessionStatus; archived: boolean; follow_up: boolean; read_seq: number; last_seq: number }> = {}) => ({ status: 'idle' as SessionStatus, archived: false, follow_up: false, last_seq: 10, read_seq: 10, ...over })
+const s = (over: Partial<{ status: SessionStatus; background_tasks: number; archived: boolean; follow_up: boolean; read_seq: number; last_seq: number }> = {}) => ({ status: 'idle' as SessionStatus, archived: false, follow_up: false, last_seq: 10, read_seq: 10, ...over })
 
 describe('follow-up', () => {
   it('is marked in any status: there is no armed / ready split', () => {
@@ -29,6 +29,11 @@ describe('isUnread', () => {
     expect(isUnread(s({ status: 'running', last_seq: 99, read_seq: 1 }))).toBe(false)
     expect(isUnread(s({ status: 'waiting_permission', last_seq: 99, read_seq: 1 }))).toBe(false)
     expect(isUnread(s({ archived: true, last_seq: 99, read_seq: 1 }))).toBe(false)
+  })
+
+  it('stays dark while background tasks run after the main turn, and lights up once they are done', () => {
+    expect(isUnread(s({ status: 'idle', background_tasks: 1, last_seq: 99, read_seq: 1 }))).toBe(false)
+    expect(isUnread(s({ status: 'idle', background_tasks: 0, last_seq: 99, read_seq: 1 }))).toBe(true)
   })
 
   it('treats a missing watermark as read', () => {

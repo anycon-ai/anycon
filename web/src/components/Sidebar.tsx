@@ -9,7 +9,7 @@ import { describeError } from '@/lib/errors'
 import { resetClientState, signOut as signOutOfHub } from '@/app/session'
 import { useCameraAvailable } from '@/features/approve/useCameraAvailable'
 import { HelpDialog } from '@/features/help/HelpDialog'
-import { groupNodeSessions, isActiveStatus, type NodeProjectGroup } from '@/features/session/group'
+import { displayStatus, groupNodeSessions, isWorking, type NodeProjectGroup, type SessionDisplayStatus } from '@/features/session/group'
 import { useInboxNowCount } from '@/features/inbox/useInbox'
 import { useCapture } from '@/features/todos/capture'
 import { useTwinSummary } from '@/features/twin/Parts'
@@ -63,7 +63,7 @@ function marksOf(s: SessionItem): { unread: boolean; followUp?: true } {
 
 /**
  * 进行中的会话（只算勾选的节点），最近的在前：左栏「Recent」分组，省得挨个项目去找。
- * 「进行中」和项目页的筛选同一个口径（`isActiveStatus`）；等审批的会话在「待处理」页里，这里不重复列。
+ * 「进行中」和项目页的筛选同一个口径（`isWorking`：主 turn 在跑，或者还有后台任务）；等审批的会话在「待处理」页里，这里不重复列。
  */
 function useRecentSessions(selected: string[], enabled: boolean) {
   const list = useSessions((s) => s.list)
@@ -71,7 +71,7 @@ function useRecentSessions(selected: string[], enabled: boolean) {
     () =>
       enabled
         ? Object.values(list)
-            .filter((x) => selected.includes(x.node_id) && !x.archived && isActiveStatus(x.status) && !isWaiting(x))
+            .filter((x) => selected.includes(x.node_id) && !x.archived && isWorking(x) && !isWaiting(x))
             .sort((a, b) => b.updated_at_ms - a.updated_at_ms)
         : [],
     [list, selected, enabled],
@@ -274,7 +274,7 @@ function SessionTree({ nodeId, onNavigate }: { nodeId: string | undefined; onNav
             <div className="mb-2" data-testid="sidebar-recent">
               <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('sidebar.recent')}</p>
               {recent.map((s) => (
-                <SessionRow key={s.id} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} project={s.project ?? undefined} id={s.id} title={s.title} status={s.status} pending={s.pending_permissions} branch={s.worktree?.branch} active={params.session === s.id} onNavigate={onNavigate} {...marksOf(s)} />
+                <SessionRow key={s.id} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} project={s.project ?? undefined} id={s.id} title={s.title} status={displayStatus(s)} pending={s.pending_permissions} branch={s.worktree?.branch} active={params.session === s.id} onNavigate={onNavigate} {...marksOf(s)} />
               ))}
             </div>
           ) : null}
@@ -298,7 +298,7 @@ function SessionTree({ nodeId, onNavigate }: { nodeId: string | undefined; onNav
             <div className="mt-2">
               <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('sidebar.scratch')}</p>
               {grouped.scratch.map((s) => (
-                <SessionRow key={s.id} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} id={s.id} title={s.title} status={s.status} pending={s.pending_permissions} branch={s.worktree?.branch} active={params.session === s.id} onNavigate={onNavigate} {...marksOf(s)} />
+                <SessionRow key={s.id} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} id={s.id} title={s.title} status={displayStatus(s)} pending={s.pending_permissions} branch={s.worktree?.branch} active={params.session === s.id} onNavigate={onNavigate} {...marksOf(s)} />
               ))}
             </div>
           ) : null}
@@ -437,20 +437,20 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
               <button type="button" aria-expanded={foldOpen || activeInFold} onClick={() => setFoldOpen((v) => !v)} className={cn('flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-fg-muted hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)} data-testid="sidebar-todo-fold-toggle">
                 {foldOpen || activeInFold ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
                 <span className="min-w-0 flex-1 truncate">{t('sidebar.fromTodo', { count: fromTodo.length })}</span>
-                {fromTodo.some((s) => isActiveStatus(s.status)) ? <span className="size-2 shrink-0 rounded-full bg-accent" role="img" aria-label={t('sidebar.fromTodoRunning')} /> : null}
+                {fromTodo.some(isWorking) ? <span className="size-2 shrink-0 rounded-full bg-accent" role="img" aria-label={t('sidebar.fromTodoRunning')} /> : null}
                 {fromTodo.reduce((n, s) => n + s.pending_permissions, 0) > 0 ? <Chip tone="warning">{fromTodo.reduce((n, s) => n + s.pending_permissions, 0)}</Chip> : null}
               </button>
               {foldOpen || activeInFold ? (
                 <div className="ml-3 pl-1">
                   {fromTodo.map((s) => (
-                    <SessionRow key={s.id} nodeParam={nodeParam} id={s.id} title={s.title} status={s.status} pending={s.pending_permissions} branch={s.worktree?.branch} active={activeSession === s.id} onNavigate={onNavigate} {...marksOf(s)} />
+                    <SessionRow key={s.id} nodeParam={nodeParam} id={s.id} title={s.title} status={displayStatus(s)} pending={s.pending_permissions} branch={s.worktree?.branch} active={activeSession === s.id} onNavigate={onNavigate} {...marksOf(s)} />
                   ))}
                 </div>
               ) : null}
             </div>
           ) : null}
           {shown.map((s) => (
-            <SessionRow key={s.id} nodeParam={nodeParam} id={s.id} title={s.title} status={s.status} pending={s.pending_permissions} branch={s.worktree?.branch} active={activeSession === s.id} onNavigate={onNavigate} {...marksOf(s)} />
+            <SessionRow key={s.id} nodeParam={nodeParam} id={s.id} title={s.title} status={displayStatus(s)} pending={s.pending_permissions} branch={s.worktree?.branch} active={activeSession === s.id} onNavigate={onNavigate} {...marksOf(s)} />
           ))}
           {!all && plain.length > RECENT_PER_PROJECT ? (
             <button type="button" className={cn('inline-flex min-h-7 items-center rounded-md px-2 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg [@media(pointer:coarse)]:min-h-11', press)} onClick={() => setAll(true)}>
@@ -467,7 +467,7 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
  * `project`：不在项目树里的行（Recent）带上所属项目，不然看不出这个会话是哪个项目的。
  * `unread`：未读小红点。`followUp`：标了「完成后提醒」。
  */
-function SessionRow({ nodeParam, nodeName, project, id, title, status, pending, branch, active, unread, followUp, onNavigate }: { nodeParam: string; nodeName?: string; project?: string; id: string; title: string; status: Parameters<typeof SessionDot>[0]['status']; pending: number; branch?: string; active: boolean; unread?: boolean; followUp?: boolean; onNavigate?: () => void }) {
+function SessionRow({ nodeParam, nodeName, project, id, title, status, pending, branch, active, unread, followUp, onNavigate }: { nodeParam: string; nodeName?: string; project?: string; id: string; title: string; status: SessionDisplayStatus; pending: number; branch?: string; active: boolean; unread?: boolean; followUp?: boolean; onNavigate?: () => void }) {
   const { t } = useTranslation()
   const meta = [project, nodeName].filter(Boolean).join(' · ')
   return (

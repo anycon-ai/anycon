@@ -119,6 +119,7 @@
       "ended": "已结束",
       "error": "出错",
       "interrupted": "已中断",
+      "background": "后台运行",
       "offline": "节点离线"
     },
     "node": {

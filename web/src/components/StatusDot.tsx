@@ -2,13 +2,14 @@ import { CircleAlert, CircleCheck, CirclePause, CircleX, Clock, CloudOff, Loader
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/ui/cn'
 import type { Tone } from '@/ui/Misc'
-import type { SessionStatus } from '@/protocol'
+import type { SessionDisplayStatus } from '@/features/session/group'
 import type { NodeConnState } from '@/transport/connection'
 
-export function sessionTone(status: SessionStatus) {
+export function sessionTone(status: SessionDisplayStatus) {
   switch (status) {
     case 'running':
     case 'starting':
+    case 'background':
       return 'accent' as const
     case 'waiting_permission':
       return 'warning' as const
@@ -33,11 +34,11 @@ const toneText: Record<Tone, string> = {
 }
 
 /**
- * 会话状态的形状（DESIGN.md「状态不只靠颜色」）：运行中 / 启动中是会呼吸的实心点，空闲是实心点，结束是空心圈，
+ * 会话状态的形状（DESIGN.md「状态不只靠颜色」）：运行中 / 启动中 / 后台运行是会呼吸的实心点，空闲是实心点，结束是空心圈，
  * 等审批是「!」、排队是钟、中断是暂停、出错是「×」——出错和未读小红点（实心红点）一眼分得开。
  * 画成 currentColor、对读屏隐藏，颜色和文字由调用方给（`SessionDot` / chip）。
  */
-export function SessionStatusIcon({ status, className }: { status: SessionStatus; className?: string }) {
+export function SessionStatusIcon({ status, className }: { status: SessionDisplayStatus; className?: string }) {
   const box = cn('inline-grid size-3 shrink-0 place-items-center', className)
   const icon = 'size-3 shrink-0'
   switch (status) {
@@ -58,14 +59,14 @@ export function SessionStatusIcon({ status, className }: { status: SessionStatus
     default:
       return (
         <span aria-hidden className={box} data-shape="dot">
-          <span className={cn('size-2 rounded-full bg-current forced-colors:bg-[CanvasText]', (status === 'running' || status === 'starting') && 'animate-pulse-soft')} />
+          <span className={cn('size-2 rounded-full bg-current forced-colors:bg-[CanvasText]', (status === 'running' || status === 'starting' || status === 'background') && 'animate-pulse-soft')} />
         </span>
       )
   }
 }
 
 /** 列表行上的会话状态标记：只是图形（对读屏隐藏），状态的文字由调用方另外给（chip、行上的说明或只给读屏的文字）。 */
-export function SessionDot({ status }: { status: SessionStatus }) {
+export function SessionDot({ status }: { status: SessionDisplayStatus }) {
   return (
     <span className={cn('inline-flex shrink-0', toneText[sessionTone(status)])} data-status={status}>
       <SessionStatusIcon status={status} />

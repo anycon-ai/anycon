@@ -502,13 +502,15 @@ impl Daemon {
 }
 
 #[cfg(unix)]
-pub(crate) async fn wait_for_stop_signal() {
+pub(crate) fn wait_for_stop_signal() -> impl std::future::Future<Output = ()> {
     use tokio::signal::unix::{signal, SignalKind};
     let mut term = signal(SignalKind::terminate()).ok();
     let mut int = signal(SignalKind::interrupt()).ok();
-    tokio::select! {
-        _ = async { if let Some(s) = term.as_mut() { s.recv().await } else { std::future::pending().await } } => {}
-        _ = async { if let Some(s) = int.as_mut() { s.recv().await } else { std::future::pending().await } } => {}
+    async move {
+        tokio::select! {
+            _ = async { if let Some(s) = term.as_mut() { s.recv().await } else { std::future::pending().await } } => {}
+            _ = async { if let Some(s) = int.as_mut() { s.recv().await } else { std::future::pending().await } } => {}
+        }
     }
 }
 

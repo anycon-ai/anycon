@@ -155,6 +155,11 @@ async fn local_check_bypasses_the_switch_without_enabling_remote_install() {
     let info: NodeInfo = remote.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
     assert!(info.update_available.is_none());
     assert_eq!(info.update.unwrap().phase, UpdatePhase::Idle);
+    anycon_daemon::config::set_value(&td.paths, "update.remote", "true").unwrap();
+    td.ctx.config.reload().unwrap();
+    let err = remote.call::<NodeUpdateStatus>(&td, methods::NODE_UPDATE, json!({})).await.unwrap_err();
+    assert_eq!(err.stable_code(), Some(ErrorCode::Unsupported));
+    assert_eq!(err.data.unwrap().reason.as_deref(), Some("unsupported_installation"));
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     td.shutdown().await;
 }

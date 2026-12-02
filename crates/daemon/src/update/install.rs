@@ -198,7 +198,18 @@ impl Installer {
     pub fn new(paths: &Paths, embedded: bool) -> Arc<Self> {
         let (managed_by, exe) = if embedded { (UpdateManagedBy::Dev, None) } else { discover(paths) };
         let mut state = load(paths);
-        if state.active() && state.phase != UpdatePhase::Installing {
+        #[cfg(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let trial_in_progress =
+            state.phase == UpdatePhase::Installing && super::trial::recoverable(paths).unwrap_or(false);
+        #[cfg(not(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        let trial_in_progress = false;
+        if state.active() && !trial_in_progress {
             state.phase = UpdatePhase::Failed;
             state.reason = Some(UpdateReason::Interrupted);
             crate::util::warn_err("save interrupted update state", save(paths, &state));
@@ -546,6 +557,18 @@ mod tests {
         let restarted = Installer::new(&paths, true);
         assert_eq!(restarted.reserve(Trigger::Automatic, "9.0.0").unwrap_err().reason, UpdateReason::AlreadyRolledBack);
         restarted.reserve(Trigger::Local { now: false }, "9.0.0").unwrap();
+    }
+
+    #[test]
+    fn interrupted_install_without_a_journal_can_be_retried() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::new(home.path());
+        save(&paths, &State { phase: UpdatePhase::Installing, ..Default::default() }).unwrap();
+        let installer = Installer::new(&paths, true);
+        let status = installer.status(&Config::default());
+        assert_eq!(status.phase, UpdatePhase::Failed);
+        assert_eq!(status.reason, Some(UpdateReason::Interrupted));
+        installer.reserve(Trigger::Local { now: false }, "9.0.0").unwrap();
     }
 
     #[tokio::test]

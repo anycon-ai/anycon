@@ -34,6 +34,11 @@ const NOT_CALLED: &[(&str, &str)] = &[
         "needs a paired device; its result is `Empty` like every other `result: None` method, and tests/hub_flow.rs covers the call",
     ),
     (
+        methods::NODE_UPDATE,
+        "needs a script-installed release and a known newer version; the embedded fixture cannot self-update. \
+         tests/update_check.rs covers the RPC rejection paths, and NodeInfo exercises the same NodeUpdateStatus schema",
+    ),
+    (
         methods::NODE_TWIN_LINK_CODE,
         "needs a hub connection (the code is registered with the hub); tests/twin_link.rs validates its result \
          against NodeTwinLinkCodeResult (the test whose name starts with `a_twin_link_code_pairs_a_twin_device`)",

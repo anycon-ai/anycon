@@ -18,8 +18,8 @@ use crate::identity::write_private;
 use super::{install, release, Version};
 
 const JOURNAL: &str = "update-trial.json";
-const SNAPSHOT: &str = "update-trial.sqlite";
-const HEALTH: &str = "update-trial.healthy";
+const SNAPSHOT: &str = "before-migration.sqlite";
+const HEALTH: &str = "healthy";
 const ROLE: &str = "ANYCON_UPDATE_ROLE";
 const TIMEOUT: Duration = Duration::from_secs(120);
 const STABILITY: Duration = Duration::from_secs(5);
@@ -137,12 +137,17 @@ pub(super) fn stage(
         offline,
         phase: Phase::Staged,
     };
-    if let Err(e) = sync_dir(parent).and_then(|_| journal.save(paths)) {
-        let _ = without_file(&journal.backup);
-        return Err(e);
-    }
     let _ = candidate.into_temp_path().keep()?;
     let _ = prepared.directory.keep();
+    if let Err(e) = sync_dir(parent).and_then(|_| journal.save(paths)) {
+        // journal 可能已 rename，只是目录同步失败。留下恢复需要的文件。
+        if !paths.home.join(JOURNAL).exists() {
+            let _ = without_file(&journal.candidate);
+            let _ = without_file(&journal.backup);
+            let _ = fs::remove_dir_all(&journal.docs);
+        }
+        return Err(e);
+    }
     if offline {
         fs::rename(&journal.candidate, executable)?;
         journal.sync_install_dir()?;
@@ -159,7 +164,10 @@ fn has_role(role: &str) -> bool {
 }
 
 pub(crate) fn snapshot_path(paths: &Paths) -> io::Result<Option<PathBuf>> {
-    Ok((child() && Journal::load(paths)?.is_some_and(|j| j.phase == Phase::Testing)).then(|| paths.home.join(SNAPSHOT)))
+    if !child() {
+        return Ok(None);
+    }
+    Ok(Journal::load(paths)?.filter(|j| j.phase == Phase::Testing).map(|j| j.docs.join(SNAPSHOT)))
 }
 
 /// 迁移前写完并同步快照之后才能开始写新版本的库。
@@ -212,9 +220,9 @@ pub(crate) async fn startup(paths: &Paths) -> Result<Option<u8>, DaemonError> {
 }
 
 pub(crate) async fn mark_healthy(paths: &Paths) -> io::Result<()> {
-    if !child() || !recoverable(paths)? {
+    let Some(snapshot) = snapshot_path(paths)? else {
         return Ok(());
-    }
+    };
     tokio::time::sleep(STABILITY).await;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -237,7 +245,7 @@ pub(crate) async fn mark_healthy(paths: &Paths) -> io::Result<()> {
     })
     .await
     .map_err(|_| io::Error::other("daemon health probe timed out"))??;
-    write_private(&paths.home.join(HEALTH), "healthy")?;
+    write_private(&snapshot.with_file_name(HEALTH), "healthy")?;
     while recoverable(paths)? {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -245,6 +253,8 @@ pub(crate) async fn mark_healthy(paths: &Paths) -> io::Result<()> {
 }
 
 async fn supervise(paths: &Paths, mut journal: Journal) -> Result<u8, DaemonError> {
+    let stop = crate::daemon::wait_for_stop_signal();
+    tokio::pin!(stop);
     let update_lock = lock(&journal.executable.with_file_name(".anycon-update.lock"))?;
     let daemon_lock = crate::daemon::DaemonLock::acquire(paths)?;
     if has_role("recover") {
@@ -253,7 +263,8 @@ async fn supervise(paths: &Paths, mut journal: Journal) -> Result<u8, DaemonErro
         drop(update_lock);
         return Err(exec(&journal.executable, paths, None));
     }
-    without_file(&paths.home.join(HEALTH))?;
+    let health = journal.docs.join(HEALTH);
+    without_file(&health)?;
     journal.install(paths)?;
     drop(daemon_lock);
     let mut cmd = tokio::process::Command::from(daemon_command(&journal.executable, paths));
@@ -266,7 +277,7 @@ async fn supervise(paths: &Paths, mut journal: Journal) -> Result<u8, DaemonErro
             return Err(exec(&journal.executable, paths, None));
         }
     };
-    let result = watch_candidate(&mut child, paths, TIMEOUT, crate::daemon::wait_for_stop_signal()).await;
+    let result = watch_candidate(&mut child, &health, TIMEOUT, &mut stop).await;
     if let Err((reason, stop)) = result {
         let _ = child.start_kill();
         tokio::time::timeout(Duration::from_secs(10), child.wait())
@@ -284,7 +295,7 @@ async fn supervise(paths: &Paths, mut journal: Journal) -> Result<u8, DaemonErro
     drop(update_lock);
     let status = tokio::select! {
         result = child.wait() => result?,
-        _ = crate::daemon::wait_for_stop_signal() => {
+        _ = &mut stop => {
             if let Some(pid) = child.id() {
                 // child 尚未 wait，pid 不会被复用。
                 unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
@@ -304,7 +315,7 @@ async fn supervise(paths: &Paths, mut journal: Journal) -> Result<u8, DaemonErro
 
 async fn watch_candidate(
     child: &mut tokio::process::Child,
-    paths: &Paths,
+    health: &Path,
     timeout: Duration,
     stop: impl Future<Output = ()>,
 ) -> Result<(), (UpdateReason, bool)> {
@@ -317,15 +328,14 @@ async fn watch_candidate(
             UpdateReason::StartupFailed
         }, false)),
         result = tokio::time::timeout(timeout, async {
-            while !paths.home.join(HEALTH).is_file() {
+            while !health.is_file() {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }) => result.map_err(|_| (UpdateReason::HealthTimeout, false)),
     }
 }
 
-fn restore_snapshot(paths: &Paths) -> io::Result<()> {
-    let snapshot = paths.home.join(SNAPSHOT);
+fn restore_snapshot(paths: &Paths, snapshot: &Path) -> io::Result<()> {
     if !snapshot.exists() {
         return Ok(());
     }
@@ -335,7 +345,7 @@ fn restore_snapshot(paths: &Paths) -> io::Result<()> {
     }
     let temp = release::private_dir(&paths.home)?;
     let copy = temp.path().join("restore");
-    fs::hard_link(&snapshot, &copy)?;
+    fs::hard_link(snapshot, &copy)?;
     fs::rename(copy, db)?;
     sync_dir(&paths.home)
 }
@@ -359,7 +369,7 @@ fn rollback(paths: &Paths, journal: &Journal, reason: UpdateReason) -> io::Resul
             fs::rename(previous, &journal.executable)?;
             journal.sync_install_dir()?;
         }
-        restore_snapshot(paths)
+        restore_snapshot(paths, &journal.docs.join(SNAPSHOT))
     })();
     if let Err(error) = result {
         let _ = install::finish_trial(paths, &journal.version()?, Some(UpdateReason::RestoreFailed));
@@ -395,8 +405,6 @@ fn cleanup(paths: &Paths, journal: &Journal) -> io::Result<()> {
     without_file(&paths.home.join(JOURNAL))?;
     sync_dir(&paths.home)?;
     let _ = without_file(&journal.candidate);
-    let _ = without_file(&paths.home.join(SNAPSHOT));
-    let _ = without_file(&paths.home.join(HEALTH));
     let _ = fs::remove_dir_all(&journal.docs);
     Ok(())
 }
@@ -408,7 +416,7 @@ mod tests {
     #[tokio::test]
     async fn detects_startup_failure_snapshot_failure_and_a_hung_candidate() {
         let home = tempfile::tempdir().unwrap();
-        let paths = Paths::new(home.path());
+        let health = home.path().join(HEALTH);
         for (script, reason) in [
             ("exit 1", UpdateReason::StartupFailed),
             ("exit 76", UpdateReason::SnapshotFailed),
@@ -416,7 +424,7 @@ mod tests {
         ] {
             let mut child =
                 tokio::process::Command::new("/bin/sh").args(["-c", script]).kill_on_drop(true).spawn().unwrap();
-            let result = watch_candidate(&mut child, &paths, Duration::from_secs(2), std::future::pending()).await;
+            let result = watch_candidate(&mut child, &health, Duration::from_secs(2), std::future::pending()).await;
             assert_eq!(result, Err((reason, false)));
         }
     }
@@ -424,16 +432,16 @@ mod tests {
     #[tokio::test]
     async fn candidate_health_is_accepted_while_the_process_is_still_running() {
         let home = tempfile::tempdir().unwrap();
-        let paths = Paths::new(home.path());
+        let health = home.path().join(HEALTH);
         let mut child = tokio::process::Command::new("/bin/sh")
             .arg("-c")
             .arg("printf healthy > \"$1\"; exec sleep 10")
             .arg("anycon-test")
-            .arg(home.path().join(HEALTH))
+            .arg(&health)
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        assert_eq!(watch_candidate(&mut child, &paths, Duration::from_secs(5), std::future::pending()).await, Ok(()));
+        assert_eq!(watch_candidate(&mut child, &health, Duration::from_secs(5), std::future::pending()).await, Ok(()));
         assert!(child.try_wait().unwrap().is_none());
     }
 
@@ -462,9 +470,13 @@ mod tests {
 
         fs::write(&exe, b"second binary").unwrap();
         let journal = stage_fixture(&paths, &exe, Version::parse_strict("3.0.0").unwrap(), true);
+        let stale = release::private_dir(home.path()).unwrap();
+        fs::write(stale.path().join(SNAPSHOT), "old snapshot").unwrap();
+        fs::write(paths.db(), "current database").unwrap();
         assert_eq!(fs::read(&exe).unwrap(), b"new binary");
         rollback(&paths, &journal, UpdateReason::HealthTimeout).unwrap();
         assert_eq!(fs::read(&exe).unwrap(), b"second binary");
+        assert_eq!(fs::read_to_string(paths.db()).unwrap(), "current database");
         assert_eq!(fs::read(dir.join(".anycon.previous")).unwrap(), b"first binary");
         assert!(!recoverable(&paths).unwrap());
         let status = install::status_offline(&paths, &crate::config::Config::default());
@@ -496,10 +508,11 @@ mod tests {
                 .unwrap();
         assert!(!migrated);
         pool.close().await;
-        let store = crate::store::Store::open_for_update(&db, Some(&home.path().join(SNAPSHOT))).await.unwrap();
+        let snapshot = home.path().join(SNAPSHOT);
+        let store = crate::store::Store::open_for_update(&db, Some(&snapshot)).await.unwrap();
         sqlx::query("UPDATE sentinel SET value = 'after'").execute(store.pool()).await.unwrap();
         store.close().await;
-        restore_snapshot(&paths).unwrap();
+        restore_snapshot(&paths, &snapshot).unwrap();
         let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
         let value: String = sqlx::query_scalar("SELECT value FROM sentinel").fetch_one(&pool).await.unwrap();
         assert_eq!(value, "before");

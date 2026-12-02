@@ -132,8 +132,10 @@ accept_links = true                   # 接受别的节点的 Twin 连接（§ 2
 turn_finished = "when_unwatched"      # always | when_unwatched | never
 session_idle_after = "30m"
 
-[update]                              # 更新检查（ADR-57，§ 24）。热加载；不能远程改
-check = true                          # 大约每天一次问 https://anycon.ai/releases.json 有没有新版本，只提示、不下载；false = 不检查
+[update]                              # 更新检查与安装（§ 24）。热加载；不能远程改
+auto = false                          # 缺省手动安装
+remote = true                         # 已配对设备可触发安装
+check = true                          # 大约每天一次问 https://anycon.ai/releases.json 有没有新版本；false = 不做定期检查
 
 [log]
 level = "info"
@@ -950,7 +952,7 @@ SQLite（WAL）。全部表：
 
 本机 socket 上的调用方 `device_id` 是 `local`，`device_name` 默认 `local-cli`。连接可以用 `local.set_client { client: "cli" | "mcp" }` 自报客户端种类（固定枚举，别的值 `invalid`；只在本机通道有，经 hub 调用 `forbidden`，经 hub 的连接身份由配对的设备决定），自报 `mcp` 之后这条连接的审计设备名是 `local-mcp`（`anycon mcp` 连上就声明，[ADR-49](../decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)）。它只用来在审计里分清「人敲的命令」和「agent 经 MCP 发的」：自报的，不改变任何权限，对故意不声明的本机进程没有约束力。
 
-记录的 action：`session.create` `session.fork` `session.send`（只记长度不记内容）`session.cancel` `session.delete` `session.set_settings` `permission.respond`（含 option 和 message）`workspace.create` `workspace.clone` `workspace.rename` `workspace.trash` `workspace.restore` `workspace.link`（记 canonical 路径）`workspace.unlink` `export` `import` `worktree.create` `worktree.remove` `session.sync_base` `fs.read`（分块读同一个文件只记一次，见下）`node.revoke_device` `node.pair_begin` `pair.completed` `enroll.requested` `enroll.approved` `enroll.denied` `enroll.code` `enroll.completed` `enroll.failed` `enroll.password_set` `enroll.password_cleared` `enroll.password_locked` `enroll.settings` `node.set_agent_defaults` `config.changed` `preview.open` `preview.close` `todo.add` `todo.update` `todo.delete`（只记长度和字段名，不记标题和正文，§ 21.5）`todo.dispatch`（只记会话 id、agent、工作位置和 `no_push`，§ 22.2；派发开的会话另记一条 `session.create`）`rule.add` `rule.update` `rule.delete`（只记长度、字段名和状态，不记规则的文字，§ 23.7）`rule.extract`（只记触发方式、结果、数量和后端，不记摘录或回应，§ 23.7）`twin.link`（`target` 是 B 的节点 id，`detail` 只有它的名称；不记短码）`twin.unlink` `twin.remote_dispatch`（派到别的节点，`detail` 是 `{ run_id, node_id, remote_todo_id }`，不记标题和正文，§ 27.4）。会话引起的 `activity` 变化不进审计（它不是修改，§ 22.3）。
+记录的 action：`session.create` `session.fork` `node.update`（记目标版本和触发来源，§ 24.6） `session.send`（只记长度不记内容）`session.cancel` `session.delete` `session.set_settings` `permission.respond`（含 option 和 message）`workspace.create` `workspace.clone` `workspace.rename` `workspace.trash` `workspace.restore` `workspace.link`（记 canonical 路径）`workspace.unlink` `export` `import` `worktree.create` `worktree.remove` `session.sync_base` `fs.read`（分块读同一个文件只记一次，见下）`node.revoke_device` `node.pair_begin` `pair.completed` `enroll.requested` `enroll.approved` `enroll.denied` `enroll.code` `enroll.completed` `enroll.failed` `enroll.password_set` `enroll.password_cleared` `enroll.password_locked` `enroll.settings` `node.set_agent_defaults` `config.changed` `preview.open` `preview.close` `todo.add` `todo.update` `todo.delete`（只记长度和字段名，不记标题和正文，§ 21.5）`todo.dispatch`（只记会话 id、agent、工作位置和 `no_push`，§ 22.2；派发开的会话另记一条 `session.create`）`rule.add` `rule.update` `rule.delete`（只记长度、字段名和状态，不记规则的文字，§ 23.7）`rule.extract`（只记触发方式、结果、数量和后端，不记摘录或回应，§ 23.7）`twin.link`（`target` 是 B 的节点 id，`detail` 只有它的名称；不记短码）`twin.unlink` `twin.remote_dispatch`（派到别的节点，`detail` 是 `{ run_id, node_id, remote_todo_id }`，不记标题和正文，§ 27.4）。会话引起的 `activity` 变化不进审计（它不是修改，§ 22.3）。
 
 `fs.read` 的 target 是请求里的 `path`，detail 是 `bytes`（文件总长）。一个大文件要分很多块读（`encoding = "base64"`，每块 512 KiB），逐块记会把审计表灌满、盖掉有意义的行，所以**同一台设备对同一路径的读，5 分钟内只记第一次**。窗口按（设备，路径）算而不是按「第 0 块」算：只读后面的块也会留下一条，不能靠跳过第 0 块绕开审计。窗口只在真正写了一行时刷新，持续读一个文件，每 5 分钟至少有一行；去重表只在内存里，daemon 重启就清空。
 
@@ -1062,9 +1064,9 @@ v0.1 另含：图片附件（§ 7.10，ADR-35）；账号内接入（§ 15.1，[
 
 **v0.2** 已有：dev server 预览（§ 19，[ADR-39](../decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）；ACP adapter（§ 5.7，[ADR-47](../decisions.md#adr-47-acp-adapter每个-agent-一个-adapter一个进程服务它的所有会话)）；任意文件附件落到会话工作目录（§ 7.10，[ADR-44](../decisions.md#adr-44-非图片附件落到会话工作目录)）；多个 workspace 根（§ 10，[ADR-45](../decisions.md#adr-45-多个-workspace-根)）；`node.get_config` / `node.set_config` 远程改配置（§ 3，[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)）、`node.logs`（§ 17）；`fs.read` 的 base64 分块读取（§ 16）；设备 token 轮换（§ 15）；`anycon export` / `import`（§ 20，[ADR-46](../decisions.md#adr-46-导出--导入一个-zip只走本机通道导入不带-agent-会话-id)）。
 
-**已实现**：`session.fork`（Claude Code、Codex、mock；§ 7.8），ZIP 导出与导入（§ 20）。
+**已实现**：`session.fork`（Claude Code、Codex、mock；§ 7.8），ZIP 导出与导入（§ 20），daemon 更新与回滚（§ 24，ADR-70）。
 
-**计划**：原生会话导入（`session.import`）、自动更新、Prometheus。
+**计划**：原生会话导入（`session.import`）、Prometheus。
 
 ## 19. 预览
 
@@ -1829,7 +1831,7 @@ ExtractRun {
 
 ## 24. 更新检查
 
-决定和取舍见 [ADR-57](../decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)。daemon 大约每天问一次 anycon.ai 有没有新的正式版本，有就提示。**不下载、不安装**；自动更新是路线图上另一件事。只有 `anycon daemon` 做这件事：CLI 的其他子命令、`anycon mcp`、SDK、hub 和 Web UI 都不发这个请求。
+决定和取舍见 [ADR-57](../decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)。daemon 大约每天问一次 anycon.ai 有没有新的正式版本，有就提示。缺省关闭自动安装。发布安装脚本装的 daemon 可由机器主人开启自动安装，也能由本机 CLI 或已配对设备触发，见 [ADR-70](../decisions.md#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚)。只有 daemon 定期检查。`anycon update` 可显式检查一次，哪怕 `check = false`。
 
 ### 24.1 请求
 
@@ -1851,10 +1853,12 @@ ExtractRun {
 | 设置 | 效果 |
 |---|---|
 | `config.toml` 的 `[update] check`（缺省 `true`） | `false` = 不检查。热加载：关掉之后不再发请求，`node.info` 不再带结果；打开之后最多 10 分钟内恢复 |
+| `config.toml` 的 `[update] auto`（缺省 `false`） | 热加载。对可自更新的安装，开启后在发现正式新版时下载、验证并等空闲安装 |
+| `config.toml` 的 `[update] remote`（缺省 `true`） | 热加载。为 false 时已配对设备的 `node.update` 被拒绝 |
 | 环境变量 `ANYCON_UPDATE_CHECK` | `0` / `false` / `off` / `no` 关，`1` / `true` / `on` / `yes` 开。盖过 `config.toml`，和别的环境变量覆盖一样；认不出来的值忽略并打一行 warn。通用写法 `ANYCON_UPDATE__CHECK=false` 也行 |
 | 开发构建 | 带 `debug_assertions` 的构建（`cargo build` / `cargo test` 的默认 profile）缺省**不**联系 anycon.ai，只有 `ANYCON_UPDATE_CHECK=1` 才检查。`just dev`、e2e（默认用 `target/debug`）、Rust 测试都在这条规则下；它们另外还显式关掉（`scripts/dev.sh`、e2e 的 `global-setup.ts` 和 `helpers/*` 设 `ANYCON_UPDATE_CHECK=0`，Rust 夹具用 `UpdateCheckOptions::off()`），拿正式构建跑也不出网 |
 
-`update.check` 不在远程修改的白名单里（`node.set_config` 回 `forbidden`，`data.reason = not_editable`），只能在机器上改：`anycon config set update.check false`。检查的地址没有配置键和环境变量；嵌入 daemon 的代码（测试）可以经 `DaemonOptions.update_check` 换成本机回环地址上的 `http://`，别的 `http://` 地址一律拒绝。
+`update.check`、`update.auto`、`update.remote` 都不在 `node.get_config` / `node.set_config` 的白名单里（`node.set_config` 回 `forbidden`，`data.reason = not_editable`），只能在机器上改：`anycon config set update.check false`。检查的地址没有配置键和环境变量；嵌入 daemon 的代码（测试）可以经 `DaemonOptions.update_check` 换成本机回环地址上的 `http://`，别的 `http://` 地址一律拒绝。
 
 ### 24.4 时间和状态
 
@@ -1870,6 +1874,47 @@ ExtractRun {
 - **`anycon doctor`**：`update` 一项，总是 `ok`（提示，不算失败）。内容是开关和原因（`off ([update] check = false in config.toml)`、`off (ANYCON_UPDATE_CHECK=0)`、`off in development builds (set ANYCON_UPDATE_CHECK=1 to check)`），或上次检查的结果（`up to date (checked anycon.ai 3h ago)`、`anycon 0.4.0 is available (this is 0.3.1): https://github.com/anycon-ai/anycon/releases/tag/v0.4.0 (checked 3h ago)`），连续失败时附上次数。daemon 没在跑时读状态文件，按 `anycon daemon` 的规则判断开关
 - **日志**：第一次看到某个新版本时一行 info：`a newer anycon release is available`，字段 `latest`、`running`、`url`
 - **`anycon init`** 结束时打印一行：daemon 每天问一次 anycon.ai、发送的是版本 / 系统 / 架构、anycon.ai 看得到 IP，以及怎么关
+
+### 24.6 安装入口和状态
+
+macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）的独立 `anycon` 二进制用同目录的 `.anycon-install` 标记启用自更新。安装脚本会写这个标记。已有的独立安装在目录可写时，可在本机运行 `anycon update` 并确认认领。更新通过启动健康检查并提交后才写标记，失败或没有新版时保留原状。`--check`、自动和远程触发都不会补写。解析后的 Homebrew 前缀 / Cellar、Cargo 的 `$CARGO_HOME/bin`（缺省 `~/.cargo/bin`）或安装根的 Cargo 元数据登记了 `anycon` 的 `bin/`、开发构建和目录不可写的安装各用原方式升级。以 root（有效 UID 为 0）运行时，自更新和认领均不可用，已有待恢复事务须由安装所有者启动处理。Windows 也不支持自更新，运行中的 exe 无法用同一机制替换，计划任务还用 `anyconw.exe`。
+
+共享安装根优先读取 `.crates2.json`，缺少该文件时读取 `.crates.toml`。判断依据是登记的可执行文件名，两份元数据都没有时才按 `$CARGO_HOME/bin` 的路径判断。元数据存在但无法读取或识别时，有有效安装标记的 `anycon` 仍按独立安装处理，无标记的按 Cargo 安装处理并拒绝认领。
+
+- 自动安装只在 `auto = true` 且检查已发现更新时尝试。
+- 本机 `anycon update` 检查一次，由用户确认（`-y` 跳过确认）。`--check` 只显示。`--now` 允许带着活跃工作重启。daemon 在线时从本机 socket 触发，离线时 CLI 拿到单实例锁后自己安装，下一次启动由旧版监督。
+- 远程 `node.update` 只接受空参数，只装 `node.info.update_available` 指出的正式版。不另发检查。拒绝 `remote = false`、Twin 设备、没有已知新版、不可自更新、已有更新在跑等情况。接受的触发记审计。
+
+`node.info.update` 和 `node.update_changed` 报告安装方式、两个开关、下载、校验、等空闲、安装、回滚中、已回滚、成功和失败及原因。安装和回滚状态在 `update-install.json`，同一节点一次只有一个更新。停止重试的原因见 § 24.8。Twin 设备收不到这些状态或通知。
+
+### 24.7 下载、校验和安装
+
+- 版本是严格的、比运行版本高的正式 `X.Y.Z`。两个地址由版本和平台拼到 `https://github.com/anycon-ai/anycon/releases/download/v<版本>/`，分别取 `anycon-<target>.tar.gz` 和 `provenance.sigstore.json`。GitHub 发布资产实测跳到 `release-assets.githubusercontent.com`。跳转只允许这两个主机的 HTTPS 443，webpki 验证，最多 4 跳。两个资产合计最多 180 秒，压缩包最多 128 MiB，证明最多 512 KiB。下载放在数据目录下仅属主访问的 `.anycon-update-download-*` 临时目录。下次 daemon 启动会清理残留，进行中事务的目录保留。日志不带回应内容或跳转 URL。
+- 固定 `sigstore-verify` 0.17.0，关 TUF，用内置的 Sigstore public-good trusted root 和 ring。校验不用网络。必须通过 Fulcio 证书链、Rekor inclusion proof、签名 checkpoint 和 inclusion promise（SET）、证书在经过认证的日志时间有效。OIDC issuer 必须是 `https://token.actions.githubusercontent.com`，URI SAN 必须是 `https://github.com/anycon-ai/anycon/.github/workflows/release.yml@refs/tags/v<要安装的版本>`。DSSE 的 in-toto v1 payload 必须为 `https://slsa.dev/provenance/v1`，同一条 subject 要同时匹配包名和已下载压缩包的 SHA-256。缺证据或校验失败即放弃。
+- 解包最多 256 MiB。只写普通的 `anycon` 和许可证文件，校验顶层目录、路径和文件类型。任何符号链接、硬链接、设备或路径穿越均拒绝。原子替换前给候选程序 10 秒跑 `--version`，同时核对成功退出和版本。替换用同安装目录的临时文件加 rename。旧版保留到下一次成功安装。成功时尽力更新 `<安装目录>/../share/doc/anycon` 下的许可证。
+- 自动和远程触发，及默认本机触发，等到没有 `queued` / `starting` / `running` / `waiting_permission` 会话、agent 后台任务或 Twin 正在判断。等待期间 RPC、Twin 和周期项照常运行。首次确认空闲后才尝试锁住新任务入口，并在锁内复查，随后收尾并启动监督进程。
+- `session.fork` 在整个请求期间持有更新门的读锁，包括复制 scratch 目录和提交新会话。已保存但尚未首次发送的 `pending_fork` 是可跨重启恢复的待分叉句柄。
+
+### 24.8 试启动、回滚和限制
+
+监督进程从旧二进制的备份 exec，使用原 daemon PID。它启动新 daemon 子进程，最多等 120 秒。新版必须完成 SQLite 打开和迁移、workspace 初始扫描、本机 socket 就绪，并稳定运行 5 秒之后才标记健康。无需连上 hub。候选退出或超时，先结束并回收它，恢复旧二进制和有的话 SQLite 快照，再从原安装路径启动旧版。SIGTERM / SIGINT 在试启动时取消并回滚，不另启 daemon；显式停止由服务管理器决定是否下次重启。
+
+launchd（`KeepAlive`）和 systemd（`Restart=always`）在候选退出时仍跟踪监督主 PID，它和候选处在原进程组 / control group。停止任务时管理器可向两者发送信号。健康后监督进程继续等待子进程，并把停止信号传给它。前台启动使用同一过程。
+
+发出 SIGKILL 后，监督进程最多等候 10 秒回收候选。若候选仍未退出，先还原旧二进制，记录回滚原因并保留事务，然后退出。下次启动的 `recover` 进程等残留候选释放单实例锁，再还原数据库和启动旧版。等锁期间状态为 `rolling_back`，数据库恢复后才记为 `rolled_back`。首次等锁及此后每 30 秒在 daemon 日志记一条带持锁 PID 的警告，期间仍响应服务停止信号。如果残留进程卡在内核里不退出，等待可能持续下去。此时在节点机器上用 `anycon doctor` 查看当前状态，并检查 daemon 日志里的 PID 及系统授权。若无法让进程退出，可重启机器，再以安装所有者身份启动服务继续恢复。Web 离线时显示最近收到的状态并提示在节点上核对。监督进程遭强制终止时也走该恢复入口。候选会在试启动期间检测父监督进程消失并退出。只有 `startup_failed`、`health_timeout` 和 `snapshot_failed` 会将该版本加入停止重试名单，机器重启、正常停止或 Staged 阶段中断产生的 `interrupted` 只记录回滚。本机显式更新仍可重试名单内的版本。
+
+若新版有未执行迁移，先用 SQLite `VACUUM INTO` 在这次试启动的私有临时目录写并同步快照，再运行迁移。找不到足够空间作快照时不执行迁移并回滚。恢复快照会丢掉失败试启动期间写入的数据。不能恢复时保留事务和错误以便诊断。
+
+**跨版本兼容。** 旧版监督进程与新版试启动进程分别来自不同版本。以下接口须保持兼容：
+
+- 进程入口为 `daemon --foreground --home <数据目录>`。`ANYCON_UPDATE_ROLE` 的值为 `supervisor`（启动试运行）、`child`（候选）或 `recover`（恢复未完成事务）。进程入口读完即从环境移除，exec 或启动下一进程时按需显式设置。
+- 数据目录的 `update-trial.json` 使用字段 `version`、`executable`、`backup`、`candidate`、`docs`、`offline`、`phase`。`phase` 取 `Staged`、`Testing` 或 `Committed`。`supervisor_pid`、`rollback_reason` 和 `claim` 是可选字段（`claim` 缺省为 false，表示提交成功后是否补写安装标记），反序列化应忽略未知字段。`docs` 指向试启动的私有目录。
+- `docs/healthy` 表示健康，`docs/before-migration.sqlite` 是迁移前的快照，这里的 `docs` 是事务字段指向的目录。
+- 常驻候选退出码 `75` 表示新一轮更新已暂存，原监督进程读取新事务并 exec 到下一个旧版备份。试启动退出码 `76` 表示迁移前创建快照失败。
+
+**代价 / 限制。** 只有上传了 bundle 的发布才能安装。校验依赖带 Rekor v1 SET 和日志证明的 bundle。若 GitHub 改用只有 Rekor v2 或只有 RFC 3161 时间戳的证明，更新会校验失败。Sigstore public-good 轮换密钥后，内置信任根也可能无法验证新证明。校验失败时先核对系统时间，仍失败则手动升级。嵌入的根来自 2026-12-02 取得的 `sigstore-trust-root` 0.17.0 发布包中的 `SIGSTORE_PRODUCTION_TRUSTED_ROOT`。GitHub 能看到下载请求的 IP、时间和版本，细节见 [隐私文档](../privacy.zh-CN.md)。
+
+macOS 上，替换 ad-hoc 签名的二进制会改变 cdhash。系统可能重新要求访问外置卷、文稿或其他受 TCC 保护的位置，launchd 下的授权提示可能看不到，初次 workspace 扫描会卡在健康标记前并触发 `health_timeout`。遇到这种情况可查看节点上的「系统设置 > 隐私与安全性 > 文件与文件夹」和 daemon 日志。
 
 ## 25. 判断后端
 

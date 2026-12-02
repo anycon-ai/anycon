@@ -118,6 +118,10 @@ main() {
   cp "$src/anycon" "$install_dir/.anycon.new"
   chmod 755 "$install_dir/.anycon.new"
   mv -f "$install_dir/.anycon.new" "$install_dir/anycon"
+  # Mark script installations so anycon can distinguish them from copied binaries.
+  printf '%s\n' 'anycon-release-install-v1' > "$tmp/install-marker"
+  cp "$tmp/install-marker" "$install_dir/.anycon.new"
+  mv -f "$install_dir/.anycon.new" "$install_dir/.anycon-install"
 
   doc_dir="$(dirname "$install_dir")/share/doc/anycon"
   if mkdir -p "$doc_dir" 2>/dev/null; then

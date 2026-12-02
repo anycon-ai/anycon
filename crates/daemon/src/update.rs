@@ -1,5 +1,6 @@
-//! 更新检查（ADR-57，docs/spec/daemon.md § 24）：大约每天一次 `GET https://anycon.ai/releases.json`，有更新的正式版本时
-//! 在 `node.info.update_available`、`anycon doctor` 和一行 info 日志里提示。不下载、不安装。
+//! 更新检查和安装（ADR-57 / ADR-70，docs/spec/daemon.md § 24）。
+//! 大约每天一次 `GET https://anycon.ai/releases.json`，有正式新版时给节点和 doctor 提示。
+//! 安装由机器级开关和本机 / 远程入口控制，见 `install`、`release`、`trial`。
 //!
 //! - **请求**：只有 `Host` 和 `User-Agent: anycon/<版本> (<os>; <arch>)`，没有查询串、cookie 或任何账号 / 设备 / 节点 / 安装的标识。
 //!   anycon.ai 的访问日志按这个 User-Agent 数活跃的 daemon（国家、版本、平台），所以它的格式是对外的约定，见 [`user_agent`]。
@@ -29,6 +30,20 @@ use tokio::sync::watch;
 use crate::config::{Config, ConfigStore, Paths};
 use crate::https::{self, parse_target};
 use crate::util::now_ms;
+
+mod install;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod provenance;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod release;
+pub use install::{
+    check_locally, install_offline, installation_help, managed_by, reason_message, running_as_root, status_offline,
+    InstallError,
+};
+pub(crate) use install::{failure as install_error, Installer, Trigger};
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) mod trial;
 
 /// 生产环境的检查地址。
 pub const RELEASES_URL: &str = "https://anycon.ai/releases.json";
@@ -356,13 +371,24 @@ pub struct UpdateChecker {
     path: PathBuf,
     opts: UpdateCheckOptions,
     state: Mutex<State>,
+    checks: tokio::sync::Mutex<()>,
+    changed: watch::Sender<()>,
+    manual: Mutex<Option<Version>>,
 }
 
 impl UpdateChecker {
     pub fn new(paths: &Paths, config: Arc<ConfigStore>, opts: UpdateCheckOptions) -> Arc<Self> {
         let path = state_path(paths);
         let state = load_state(&path);
-        Arc::new(Self { config, path, opts, state: Mutex::new(state) })
+        Arc::new(Self {
+            config,
+            path,
+            opts,
+            state: Mutex::new(state),
+            checks: Default::default(),
+            changed: watch::channel(()).0,
+            manual: Default::default(),
+        })
     }
 
     fn url(&self) -> Option<&str> {
@@ -382,6 +408,34 @@ impl UpdateChecker {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
+    pub(crate) fn known_version(&self) -> Option<Version> {
+        if self.off_reason().is_some() {
+            return None;
+        }
+        let state = self.state();
+        state.last_success_ms?;
+        state.latest_version().filter(|version| is_newer(version, RUNNING_VERSION))
+    }
+
+    /// 显式检查和定期检查的状态分开：CLI 的 --check 不触发自动安装。
+    pub(crate) async fn check_manually(&self) -> Result<Option<Version>, CheckError> {
+        let _lock = self.checks.lock().await;
+        let url = self.url().ok_or(CheckError::BadUrl)?;
+        let result = fetch_latest(url, self.opts.timeout)
+            .await
+            .map(|version| is_newer(&version, RUNNING_VERSION).then_some(version));
+        *self.manual.lock().unwrap() = result.as_ref().ok().copied().flatten();
+        result
+    }
+
+    pub(crate) fn manual_version(&self) -> Option<Version> {
+        *self.manual.lock().unwrap()
+    }
+
     /// `node.info.update_available`：检查开着、最近一次成功的检查得到的版本比自己新时给出。
     pub fn available(&self) -> Option<NodeUpdateAvailable> {
         if self.off_reason().is_some() {
@@ -392,6 +446,7 @@ impl UpdateChecker {
 
     /// 做一次检查并更新状态。返回这次得到的版本。
     pub async fn check_now(&self) -> Result<Version, CheckError> {
+        let _lock = self.checks.lock().await;
         let url = self.url().ok_or(CheckError::BadUrl)?.to_string();
         let r = fetch_latest(&url, self.opts.timeout).await;
         let now = now_ms();
@@ -410,6 +465,7 @@ impl UpdateChecker {
             (prev, s.clone())
         };
         save_state(&self.path, &snapshot);
+        self.changed.send_replace(());
         match &r {
             Ok(v) => {
                 if is_newer(v, RUNNING_VERSION) && prev != Some(*v) {
@@ -495,6 +551,37 @@ pub fn doctor_check(paths: &Paths, cfg: &Config, checker: Option<&UpdateChecker>
     };
     let detail = doctor_detail(off, &state, RUNNING_VERSION, now_ms());
     DoctorCheck { id: "update".into(), ok: true, detail, fix: None }
+}
+
+pub(crate) fn append_install_status(check: &mut DoctorCheck, status: &anycon_protocol::NodeUpdateStatus) {
+    use anycon_protocol::{UpdateManagedBy, UpdatePhase};
+    use std::fmt::Write;
+    let supported = status.managed_by == UpdateManagedBy::Installer;
+    let _ = write!(
+        check.detail,
+        ". Self-update {} (auto {}, remote {})",
+        if supported { "available" } else { "unavailable" },
+        if status.auto { "on" } else { "off" },
+        if status.remote { "on" } else { "off" },
+    );
+    if let Some(help) = installation_help(status.managed_by) {
+        let _ = write!(check.detail, ". {help}");
+    }
+    if status.phase == UpdatePhase::Unknown {
+        let _ = write!(check.detail, ". Update status is unknown");
+    } else if let Some(version) = &status.version {
+        if status.phase == UpdatePhase::RollingBack {
+            let _ = write!(check.detail, ". Rolling back version {version}. Waiting for the previous daemon process to exit before database recovery");
+        } else {
+            let _ = write!(check.detail, ". Version {version}: {:?}", status.phase);
+        }
+    }
+    if let Some(reason) = status.reason {
+        let _ = write!(check.detail, " ({})", install_error(reason));
+    }
+    if let Some(rollback) = &status.last_rollback {
+        let _ = write!(check.detail, ". Last rollback from {} ({})", rollback.version, install_error(rollback.reason));
+    }
 }
 
 fn doctor_detail(off: Option<Off>, s: &State, running: &str, now: u64) -> String {

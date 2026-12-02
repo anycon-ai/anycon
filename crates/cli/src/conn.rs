@@ -35,6 +35,8 @@ pub struct Conn {
     pub local: bool,
     /// 远程连接的节点名（本机为 `None`）。
     pub node_name: Option<String>,
+    /// 重连时锁定原来的 hub 和节点。
+    pub remote_target: Option<(String, String)>,
     closed: ClosedReason,
     timeout: Duration,
 }
@@ -47,7 +49,7 @@ impl Conn {
         node_name: Option<String>,
         closed: ClosedReason,
     ) -> Conn {
-        Conn { tx, notes: Some(notes), local, node_name, closed, timeout: DEFAULT_TIMEOUT }
+        Conn { tx, notes: Some(notes), local, node_name, remote_target: None, closed, timeout: DEFAULT_TIMEOUT }
     }
 
     pub fn set_timeout(&mut self, d: Duration) {

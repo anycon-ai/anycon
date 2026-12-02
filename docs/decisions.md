@@ -2140,7 +2140,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 
 ## ADR-70 会话分叉引用历史，第一次发送时分叉 agent 对话
 
-**决定**：`session.fork` 保存 `forked_from { session_id, seq }` 和待分叉的 agent 句柄。来源水位是调用时源会话的末尾，源会话有 turn 或消息排队时拒绝。首次拉起由 adapter 创建自己的 agent 会话，成功后丢弃待分叉句柄。新 worktree 从源分支当时的提交开始，scratch 复制到独立目录。协议、工作位置和错误见 [daemon.md § 7.8](spec/daemon.md#从会话末尾分叉)。
+**决定**：`session.fork` 保存 `forked_from { session_id, seq }` 和待分叉的 agent 句柄。来源水位是调用时源会话的末尾，源会话有 turn 或消息排队时拒绝。首次拉起由 adapter 创建自己的 agent 会话，成功后丢弃待分叉句柄。新 worktree 从源分支当时的提交开始，沿用源 worktree 的比较基准，scratch 复制到独立目录。协议、工作位置和错误见 [daemon.md § 7.8](spec/daemon.md#从会话末尾分叉)。
 
 **原因**：anycon 的历史是展示和搜索用的事件流。agent 恢复需要自己的原生会话，里面还有工具消息、压缩上下文等原生状态。用原生分叉可以保留这些状态，而历史引用让客户端看到同一个源事件，不重复存储附件或污染全文搜索结果。
 

@@ -145,6 +145,8 @@ state = {"pending_turns": 0, "abort": False, "emitted": 0, "session_id": FIXTURE
 for flag in ("--resume", "--session-id"):
     if flag_value(flag):
         state["session_id"] = flag_value(flag)
+if env.get("FAKE_CLAUDE_FORK_RETURNS_SOURCE") == "1":
+    state["session_id"] = flag_value("--resume")
 turn_index = 0
 
 

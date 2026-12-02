@@ -1168,3 +1168,59 @@ async fn real_fork_pins_the_turn_and_updates_instructions_in_a_different_directo
     child.shutdown().await.unwrap();
     source.shutdown().await.unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs the real codex CLI and ANYCON_REAL_AGENT_TESTS=1"]
+async fn real_fork_can_resume_and_fork_again_before_its_first_turn() {
+    if !enabled() || real_codex().is_none() {
+        return;
+    }
+    let stub = StubHome::new(json!([[{"text": "source reply"}], [{"text": "grandchild reply"}]]));
+    let adapter = CodexAdapter::new();
+    let info = Arc::new(adapter.probe(&stub.probe_ctx()).await);
+    assert_eq!(info.status, AgentStatus::Ready, "{:?}", info.issue);
+    let mut source = stub.spawn(info.clone(), SessionSettings::default()).await;
+    let _ = started(&mut source).await;
+    source.send(input("source marker before the fork")).await.unwrap();
+    collect_until(&mut source, is_turn_done).await;
+    let point = source.resume_handle().unwrap();
+    assert!(point.launch_args["fork_turn_id"].is_string());
+    let request = |fork_from| SpawnRequest {
+        session_id: "sess_fork".into(),
+        cwd: stub.project.path().canonicalize().unwrap(),
+        settings: SessionSettings::default(),
+        env: Arc::new(stub.env.clone()),
+        config: stub.probe_ctx().config,
+        resume: None,
+        fork_from: Some(fork_from),
+        agent_info: info.clone(),
+    };
+    let mut child = adapter.spawn(request(point.clone())).await.unwrap();
+    let child_resume = started(&mut child).await;
+    assert_ne!(child_resume.agent_session_id, point.agent_session_id);
+    // 没有注入指令，也没开第一轮；直接杀掉 app-server，排除正常退出才刷盘的情况。
+    let pid = child.pid().expect("codex app-server pid");
+    let status = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::process::Command::new("kill").arg("-KILL").arg(pid.to_string()).kill_on_drop(true).status(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(status.success());
+    collect_until(&mut child, is_exited).await;
+    let mut resumed =
+        stub.try_spawn(info.clone(), SessionSettings::default(), Some(child_resume.clone())).await.unwrap();
+    assert_eq!(started(&mut resumed).await.agent_session_id, child_resume.agent_session_id);
+    resumed.shutdown().await.unwrap();
+    assert_eq!(child_resume.launch_args["fork_turn_id"], point.launch_args["fork_turn_id"]);
+    let mut grandchild = adapter.spawn(request(child_resume)).await.unwrap();
+    let _ = started(&mut grandchild).await;
+    grandchild.send(input("grandchild first turn")).await.unwrap();
+    collect_until(&mut grandchild, is_turn_done).await;
+    let last = stub.stub.requests().pop().expect("grandchild model request").to_string();
+    assert!(last.contains("source marker before the fork"));
+    grandchild.shutdown().await.unwrap();
+    source.shutdown().await.unwrap();
+}

@@ -619,7 +619,7 @@ export async function createSession(nodeId: string, input: CreateSessionInput): 
 }
 
 
-export async function forkSession(nodeId: string, params: Pick<SessionForkParams, 'session_id' | 'prompt' | 'workspace'>): Promise<string> {
+export async function forkSession(nodeId: string, params: Pick<SessionForkParams, 'session_id' | 'prompt' | 'workspace' | 'clear' | 'settings'>): Promise<string> {
   const fingerprint = params.prompt ? JSON.stringify([nodeId, 'session.fork', params]) : null
   const messageId = creationMessageId(fingerprint)
   const createdAt = Date.now()

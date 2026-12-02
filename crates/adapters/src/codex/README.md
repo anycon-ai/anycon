@@ -461,3 +461,4 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters --test real_codex -- --i
 - 首次发送走 `thread/fork { threadId, lastTurnId?, cwd, excludeTurns: true, … }`，用 fork 响应里的新 thread id 报 `Started`。源 rollout 找不到或请求失败时不会改开空 thread，daemon 保留待分叉来源供重试。
 - 主 turn 的 `turn/completed` 通知先保存原生 turn id，再报告 turn 完成。`lastTurnId` 固定分叉边界（含该 turn，Codex 0.171.0）；没有记录边界的旧会话或不支持该参数的版本里，分叉之后、第一条消息之前源会话的新内容也会被带进去。
 - 分叉保留 rollout 已有的指令。Codex 0.171.0 会忽略 `thread/fork.developerInstructions`；如果覆盖 `system_prompt_append`，新 thread 在第一条消息前通过 `thread/inject_items` 收到更新（同续接）。
+- 实测 Codex 0.171.0 在 `thread/fork` 响应时已写入子 thread 的 rollout。响应后、第一轮和指令注入前强制终止 app-server，新进程仍可用子 thread id 续接。分叉保留历史 turn id，子 thread 未开第一轮时，用同一个 `lastTurnId` 对它再次分叉也能保留对应历史。

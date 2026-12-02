@@ -7546,6 +7546,13 @@
           },
           "type": "array"
         },
+        "clear": {
+          "description": "在合并后清除指定设置，规则同 `session.set_settings`。",
+          "items": {
+            "$ref": "#/definitions/ClearableSetting"
+          },
+          "type": "array"
+        },
         "message_id": {
           "type": [
             "string",

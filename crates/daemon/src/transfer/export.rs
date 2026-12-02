@@ -533,6 +533,7 @@ fn session_file(
             base: w.base.clone(),
             base_display: w.base_display.clone(),
             base_sha: w.base_sha.clone(),
+            start_sha: w.start_sha.clone(),
             rel_path: w.rel_path.clone(),
             state: w.state,
             created_ms: w.created_ms,

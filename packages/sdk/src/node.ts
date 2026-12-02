@@ -8,6 +8,7 @@ import {
   type AgentInfo,
   type AttachmentRef,
   type AgentListResult,
+  type ClearableSetting,
   type JobDone,
   type JobProgress,
   type NodeInfo,
@@ -199,6 +200,8 @@ export interface ForkSessionParams extends Omit<
   sessionId: string
   /** 相对源会话设置的增量覆盖。 */
   settings?: SessionSettings
+  /** 在合并后清除指定设置，规则同 Session.setSettings。 */
+  clear?: ClearableSetting[]
   /** 缺省沿用源会话的工作位置类型。 */
   workspace?: SessionWorkspace
 }
@@ -531,6 +534,7 @@ export class Node extends Emitter<NodeEvents> {
       const summary = await this.call('session.fork', {
         session_id: params.sessionId,
         ...(params.settings !== undefined ? { settings: params.settings } : {}),
+        ...(params.clear?.length ? { clear: [...params.clear] } : {}),
         ...(params.workspace !== undefined ? { workspace: params.workspace } : {}),
         ...(params.prompt ? { prompt: params.prompt } : {}),
         ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),

@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- Fork a Claude Code or Codex session from the Web session menu, `anycon fork`, or the TypeScript SDK. A fork inherits the source settings and can start in a new worktree at the source branch’s current commit. Its own history and usage start fresh. The Web UI can show the source conversation up to the fork point.
+- Fork a Claude Code or Codex session from the Web session menu, `anycon fork`, or the TypeScript SDK. A fork inherits the source settings and can start in a new worktree at the source branch’s current commit while retaining the source worktree’s comparison base. Its own history and usage start fresh. The Web UI can show the source conversation up to the fork point.
 
 - Web UI: editing an item that is handed to the twin shows a note under the notes field once they are longer than 8000 bytes: the current size, that the twin reads only the first 8000 bytes when it decides what to do, and that the dispatched agent still receives all of them. It does not block saving.
 

@@ -1441,16 +1441,20 @@ export class FakeDaemon {
     on('session.create', createSession)
     on<SessionForkParams, SessionSummary>('session.fork', (p) => {
       const source = this.#session(p.session_id).summary
+      const settings = { ...source.settings, ...p.settings }
+      for (const field of p.clear ?? []) delete settings[field]
+      const workspace = p.workspace ?? (source.worktree ? { mode: 'worktree' } : undefined)
       const child = createSession({
         agent: source.agent,
         project: source.project,
         prompt: p.prompt,
         message_id: p.message_id,
         attachments: p.attachments,
-        settings: { ...source.settings, ...p.settings },
+        settings,
         workspace:
-          p.workspace ??
-          (source.worktree ? { mode: 'worktree', base: source.worktree.branch } : undefined),
+          workspace?.mode === 'worktree'
+            ? { ...workspace, base: workspace.base ?? source.worktree?.base }
+            : workspace,
       })
       child.forked_from ??= { session_id: source.id, seq: source.last_seq }
       child.title = source.title

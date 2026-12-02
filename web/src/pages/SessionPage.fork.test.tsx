@@ -65,7 +65,7 @@ beforeEach(async () => {
 afterEach(() => setRpc(null))
 
 describe('session fork', () => {
-  it('uses the source workspace by default, warns about changes, and sends the optional prompt', async () => {
+  it.each([undefined, 'named-fork'])('leaves the inherited base to the node with branch %s', async (branch) => {
     seed({ worktree: worktree({ branch: 'anycon/source' }) })
     rpc.handlers['session.fork'] = () => summary({ id: 'sess_child', forked_from: { session_id: SID, seq: 12 } })
     render(<SessionPage sessionId={SID} />)
@@ -74,7 +74,8 @@ describe('session fork', () => {
     await user.click(screen.getByTestId('menu-session-fork'))
     const dialog = screen.getByRole('dialog')
     expect(await within(dialog).findByText('Uncommitted changes will not be carried over.')).toBeInTheDocument()
-    expect(await within(dialog).findByRole('option', { name: 'Source branch (anycon/source)' })).toBeInTheDocument()
+    expect(await within(dialog).findByRole('option', { name: 'Source base (main)' })).toBeInTheDocument()
+    if (branch) await user.type(within(dialog).getByLabelText('Branch'), branch)
     await user.type(within(dialog).getByLabelText('First message (optional)'), 'Take the other approach')
     await user.click(within(dialog).getByRole('button', { name: 'Fork session' }))
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith({ to: '/n/$node/s/$session', params: { node: 'bbbbbbbb', session: 'sess_child' } }))
@@ -82,7 +83,7 @@ describe('session fork', () => {
       session_id: SID,
       prompt: 'Take the other approach',
       message_id: expect.any(String),
-      workspace: undefined,
+      workspace: branch ? { mode: 'worktree', branch } : undefined,
     })
   })
 
@@ -96,6 +97,72 @@ describe('session fork', () => {
     const item = screen.getByTestId('menu-session-fork')
     expect(item).toHaveAttribute('aria-disabled', 'true')
     expect(item).toHaveTextContent(hint)
+  })
+
+  it('explains rejected inherited env and mode and offers to omit them', async () => {
+    seed({ settings: { env: { FORK_VAR: 'source' }, mode: 'yolo' } })
+    let attempts = 0
+    rpc.handlers['session.fork'] = () => {
+      attempts += 1
+      if (attempts === 1) throw rpcError('invalid_settings', 'env.FORK_VAR', 'This variable is not allowed.')
+      if (attempts === 2) throw rpcError('forbidden', 'mode')
+      return summary({ id: 'sess_child' })
+    }
+    render(<SessionPage sessionId={SID} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('session-more'))
+    await user.click(screen.getByTestId('menu-session-fork'))
+    const dialog = within(screen.getByRole('dialog'))
+    const fork = dialog.getByRole('button', { name: 'Fork session' })
+    await user.click(fork)
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Cannot inherit env.FORK_VAR. This variable is not allowed.')
+    await user.click(dialog.getByRole('button', { name: 'Omit env' }))
+    await user.click(fork)
+    expect(await dialog.findByRole('alert')).toHaveTextContent('This node disallows the selected dangerous permission mode.')
+    await user.click(dialog.getByRole('button', { name: 'Omit mode' }))
+    await user.click(fork)
+    await waitFor(() => expect(h.navigate).toHaveBeenCalled())
+    expect(rpc.calls.filter((c) => c.method === 'session.fork').map((c) => c.params)).toMatchObject([
+      { session_id: SID },
+      { session_id: SID, clear: ['env'] },
+      { session_id: SID, clear: ['env', 'mode'] },
+    ])
+  })
+
+  it('offers safe modes when resetting the inherited mode still fails', async () => {
+    seed({ settings: { mode: 'yolo' } })
+    let attempts = 0
+    rpc.handlers['session.fork'] = () => {
+      if (++attempts < 3) throw rpcError('forbidden', 'mode')
+      return summary({ id: 'sess_child' })
+    }
+    render(<SessionPage sessionId={SID} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('session-more'))
+    await user.click(screen.getByTestId('menu-session-fork'))
+    const dialog = within(screen.getByRole('dialog'))
+    const fork = dialog.getByRole('button', { name: 'Fork session' })
+    await user.click(fork)
+    await user.click(await dialog.findByRole('button', { name: 'Omit mode' }))
+    await user.click(fork)
+    const mode = await dialog.findByRole('combobox', { name: 'Choose another permission mode' })
+    expect(within(mode).queryByRole('option', { name: 'YOLO' })).not.toBeInTheDocument()
+    await user.selectOptions(mode, 'plan')
+    await user.click(fork)
+    await waitFor(() => expect(h.navigate).toHaveBeenCalled())
+    const params = rpc.calls.filter((c) => c.method === 'session.fork').at(-1)?.params
+    expect(params).toMatchObject({ session_id: SID, settings: { mode: 'plan' } })
+    expect(params).not.toHaveProperty('clear')
+  })
+
+  it('describes the offline menu action without mentioning a send', async () => {
+    seed()
+    useNodes.getState().setConn(NODE, 'hub_disconnected')
+    render(<SessionPage sessionId={SID} />)
+    await userEvent.setup().click(screen.getByTestId('session-more'))
+    const item = screen.getByTestId('menu-session-fork')
+    expect(item).toHaveAttribute('aria-disabled', 'true')
+    expect(item).toHaveTextContent('Connect to this node to fork the session.')
   })
 
   it('loads the source transcript on demand up to the inclusive boundary', async () => {

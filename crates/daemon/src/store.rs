@@ -217,7 +217,10 @@ pub struct WorktreeRow {
     pub base: String,
     /// 展示名（短引用名，或提交的前 12 位）：对外的 `SessionWorktree.base` / `WorktreeInfo.base`、合并提交信息都用它。
     pub base_display: String,
+    /// 创建时解析的比较基准，也是 base 引用失效时的回退。
     pub base_sha: String,
+    /// 分支创建提交。普通 worktree 和旧记录缺省等于 base_sha。
+    pub start_sha: Option<String>,
     /// 所属会话；会话删除之后为空。
     pub session_id: Option<String>,
     pub state: WorktreeState,
@@ -1459,6 +1462,7 @@ impl Store {
             rel_path: r.try_get("rel_path")?,
             branch: r.try_get("branch")?,
             base_sha: r.try_get("base_sha")?,
+            start_sha: r.try_get("start_sha")?,
             base_display: {
                 let base: String = r.try_get("base")?;
                 let display: Option<String> = r.try_get("base_display")?;
@@ -1473,10 +1477,10 @@ impl Store {
         })
     }
 
-    const WORKTREE_UPSERT: &'static str = "INSERT INTO worktrees (id, project_loc, project, rel_path, branch, base, base_display, base_sha, session_id, state, dev, ino, git_pointer, created_ms) \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+    const WORKTREE_UPSERT: &'static str = "INSERT INTO worktrees (id, project_loc, project, rel_path, branch, base, base_display, base_sha, start_sha, session_id, state, dev, ino, git_pointer, created_ms) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
          ON CONFLICT(id) DO UPDATE SET project_loc=excluded.project_loc, project=excluded.project, rel_path=excluded.rel_path, \
-         branch=excluded.branch, base=excluded.base, base_display=excluded.base_display, base_sha=excluded.base_sha, session_id=excluded.session_id, \
+         branch=excluded.branch, base=excluded.base, base_display=excluded.base_display, base_sha=excluded.base_sha, start_sha=excluded.start_sha, session_id=excluded.session_id, \
          state=excluded.state, dev=excluded.dev, ino=excluded.ino, git_pointer=excluded.git_pointer";
 
     fn bind_worktree<'q>(
@@ -1491,6 +1495,7 @@ impl Store {
             .bind(&w.base)
             .bind(&w.base_display)
             .bind(&w.base_sha)
+            .bind(&w.start_sha)
             .bind(&w.session_id)
             .bind(worktree_state_str(w.state))
             .bind(w.identity.map(|(d, _)| d as i64))
@@ -2304,6 +2309,7 @@ mod tests {
             base: "refs/remotes/origin/main".into(),
             base_display: "origin/main".into(),
             base_sha: "abc123".into(),
+            start_sha: None,
             session_id: session.map(String::from),
             state: WorktreeState::Creating,
             identity: None,

@@ -3341,6 +3341,10 @@ export interface SessionEvent {
 }
 export interface SessionForkParams {
   attachments?: AttachmentRef[];
+  /**
+   * 在合并后清除指定设置，规则同 `session.set_settings`。
+   */
+  clear?: ClearableSetting[];
   message_id?: string | null;
   /**
    * 可选的第一条消息，语义和 `session.create` 一样。

@@ -3,6 +3,7 @@
 mod common;
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use anycon_agent_api::{AgentEvent, ResumeHandle};
 use anycon_daemon::testutil::{AdapterErrorKind, TestDaemon};
@@ -102,7 +103,20 @@ async fn archived_worktree_forks_from_the_recorded_commit_and_excludes_dirty_fil
     let child: SessionSummary = f.call(methods::SESSION_FORK, json!({"session_id": source.id})).await.unwrap();
     let child_wt = child.worktree.unwrap();
     assert_ne!(child_wt.branch, wt.branch);
-    assert_eq!(child_wt.base_sha, commit.trim());
+    assert_eq!((&child_wt.base, &child_wt.base_sha), (&wt.base, &wt.base_sha));
+    let mut inherited = vec![(child.id, child_wt)];
+    for workspace in [json!({"mode":"worktree"}), json!({"mode":"worktree", "branch":"named-fork"})] {
+        let fork: SessionSummary =
+            f.call(methods::SESSION_FORK, json!({"session_id": source.id, "workspace": workspace})).await.unwrap();
+        let fork_wt = fork.worktree.unwrap();
+        assert_eq!((&fork_wt.base, &fork_wt.base_sha), (&wt.base, &wt.base_sha));
+        if workspace["branch"].is_string() {
+            assert_eq!(fork_wt.branch, "named-fork");
+        }
+        let record = f.td.ctx.store.get_worktree(&fork_wt.id).await.unwrap().unwrap();
+        assert_eq!((record.base.as_str(), record.start_sha.as_deref()), ("refs/heads/main", Some(commit.trim())));
+        inherited.push((fork.id, fork_wt));
+    }
 
     std::fs::remove_file(dir.join("dirty.txt")).unwrap();
     std::fs::write(dir.join("later.txt"), "after the fork").unwrap();
@@ -113,7 +127,10 @@ async fn archived_worktree_forks_from_the_recorded_commit_and_excludes_dirty_fil
     assert!(archived.archived && !dir.exists());
 
     let from_archived: SessionSummary = f.call(methods::SESSION_FORK, json!({"session_id": source.id})).await.unwrap();
-    assert_ne!(from_archived.worktree.unwrap().base_sha, child_wt.base_sha);
+    let archived_fork_wt = from_archived.worktree.unwrap();
+    assert_eq!(archived_fork_wt.base_sha, wt.base_sha);
+    let record = f.td.ctx.store.get_worktree(&archived_fork_wt.id).await.unwrap().unwrap();
+    assert_ne!(record.start_sha.as_deref(), Some(commit.trim()));
     f.td.git(&f.repo, &["branch", "-D", &wt.branch]);
     let missing = f.call::<SessionSummary>(methods::SESSION_FORK, json!({"session_id": source.id})).await.unwrap_err();
     assert_eq!(reason(&missing), Some("source_branch_missing"));
@@ -128,11 +145,57 @@ async fn archived_worktree_forks_from_the_recorded_commit_and_excludes_dirty_fil
         .unwrap();
     assert!(override_local.worktree.is_none());
 
-    f.send(&child.id, "first message in the new worktree").await.unwrap();
-    f.wait_status(&child.id, SessionStatus::Idle).await;
-    let dest = f.repo.join(child_wt.path);
-    assert_eq!(std::fs::read_to_string(dest.join("committed.txt")).unwrap(), "at the fork point");
-    assert!(!dest.join("dirty.txt").exists() && !dest.join("later.txt").exists());
+    f.td.commit_file(&f.repo, "new-main.txt", "main moved", "advance the comparison base");
+    let main_tip = f.td.git(&f.repo, &["rev-parse", "HEAD"]);
+    let explicit: SessionSummary = f
+        .call(
+            methods::SESSION_FORK,
+            json!({
+                "session_id": source.id, "workspace": {"mode":"worktree", "base":"main"}
+            }),
+        )
+        .await
+        .unwrap();
+    let explicit_wt = explicit.worktree.unwrap();
+    assert_eq!(explicit_wt.base_sha, main_tip.trim());
+    let local = f.create(Some("proj"), Some("local source"), None).await.unwrap();
+    f.wait_status(&local.id, SessionStatus::Idle).await;
+    let from_local: SessionSummary = f
+        .call(
+            methods::SESSION_FORK,
+            json!({
+                "session_id": local.id, "workspace": {"mode":"worktree"}
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(from_local.worktree.unwrap().base_sha, main_tip.trim());
+
+    // 起点和基线都要跨 daemon 重启保存。
+    f.td.restart().await;
+    f.c = f.td.client("after restart");
+    for (id, fork_wt) in &inherited {
+        f.send(id, "first message in the new worktree").await.unwrap();
+        f.wait_status(id, SessionStatus::Idle).await;
+        let dest = f.repo.join(&fork_wt.path);
+        assert_eq!(f.td.git(&dest, &["rev-parse", "HEAD"]).trim(), commit.trim());
+        assert!(!dest.join("dirty.txt").exists() && !dest.join("later.txt").exists());
+    }
+    f.send(&explicit.id, "start at explicit base").await.unwrap();
+    f.wait_status(&explicit.id, SessionStatus::Idle).await;
+    assert_eq!(f.td.git(&f.repo.join(explicit_wt.path), &["rev-parse", "HEAD"]).trim(), main_tip.trim());
+
+    let (child_id, child_wt) = &inherited[0];
+    let status: SessionGitStatus = f.call(methods::SESSION_GIT_STATUS, json!({"session_id": child_id})).await.unwrap();
+    assert_eq!((status.base.as_deref(), status.ahead, status.behind), (Some("main"), Some(1), Some(1)));
+    let diff: SessionDiffResult =
+        f.call(methods::SESSION_DIFF, json!({"session_id": child_id, "against":"base"})).await.unwrap();
+    assert_eq!(diff.from_sha, wt.base_sha);
+    assert_eq!(diff.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["committed.txt"]);
+    let synced: SessionSyncBaseResult =
+        f.call(methods::SESSION_SYNC_BASE, json!({"session_id": child_id})).await.unwrap();
+    assert_eq!((synced.outcome, synced.commits), (SyncOutcome::Merged, 1));
+    assert!(f.repo.join(&child_wt.path).join("new-main.txt").is_file());
 }
 
 #[tokio::test]
@@ -191,6 +254,113 @@ async fn scratch_copies_files_and_reports_a_size_limit() {
 }
 
 #[tokio::test]
+async fn scratch_fork_blocks_source_mutations_without_blocking_reads_or_other_creates() {
+    let mut f = Fx::new().await;
+    enable_fork(&f.td).await;
+    let source = f.create(None, Some("scratch source"), None).await.unwrap();
+    f.wait_status(&source.id, SessionStatus::Idle).await;
+    let other = f.create(Some("proj"), Some("project source"), None).await.unwrap();
+    f.wait_status(&other.id, SessionStatus::Idle).await;
+    let mut fork_client = f.td.client("fork client");
+    let mut c = f.td.client("concurrent client");
+    let (reached, resume) = f.td.ctx.sessions.pause_next_scratch_copy();
+    let fork = fork_client.call::<SessionSummary>(
+        &f.td,
+        methods::SESSION_FORK,
+        json!({
+            "session_id": source.id, "prompt": "fork first message", "message_id": uuid()
+        }),
+    );
+    tokio::pin!(fork);
+    let limit = Duration::from_secs(15);
+    tokio::select! {
+        reached = tokio::time::timeout(limit, reached) => reached.unwrap().unwrap(),
+        done = &mut fork => panic!("fork returned before the copy: {done:?}"),
+    }
+    tokio::time::timeout(limit, async {
+        let sessions: SessionListResult = c.call(&f.td, methods::SESSION_LIST, json!({})).await.unwrap();
+        assert!(sessions.sessions.iter().any(|s| s.id == source.id));
+        let _: PermissionListResult = c.call(&f.td, methods::PERMISSION_LIST, json!({})).await.unwrap();
+        let _: SessionSummary = c
+            .call(
+                &f.td,
+                methods::SESSION_CREATE,
+                json!({
+                    "agent":"fake", "prompt": "another create", "message_id": uuid()
+                }),
+            )
+            .await
+            .unwrap();
+        let _: SessionSummary = c
+            .call(
+                &f.td,
+                methods::SESSION_FORK,
+                json!({
+                    "session_id": other.id, "prompt": "another fork", "message_id": uuid()
+                }),
+            )
+            .await
+            .unwrap();
+        let send = c
+            .call::<SessionSendResult>(
+                &f.td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id": source.id, "content":"hold", "message_id":uuid()
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(send.stable_code(), Some(ErrorCode::Busy));
+        let second_fork =
+            c.call::<SessionSummary>(&f.td, methods::SESSION_FORK, json!({"session_id": source.id})).await.unwrap_err();
+        assert_eq!((second_fork.stable_code(), reason(&second_fork)), (Some(ErrorCode::Invalid), Some("busy")));
+        let delete =
+            c.call::<Empty>(&f.td, methods::SESSION_DELETE, json!({"session_id": source.id})).await.unwrap_err();
+        assert_eq!(delete.stable_code(), Some(ErrorCode::Busy));
+        // 变更设置会推进事件水位，复制结束时应拒绝这个过期的快照。
+        let _: SessionSetSettingsResult = c
+            .call(
+                &f.td,
+                methods::SESSION_SET_SETTINGS,
+                json!({
+                    "session_id": source.id, "settings": {"mode":"plan"}
+                }),
+            )
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("other sessions must remain available while the copy is paused");
+    resume.send(()).unwrap();
+    let outdated = tokio::time::timeout(limit, &mut fork).await.unwrap().unwrap_err();
+    assert_eq!((outdated.stable_code(), reason(&outdated)), (Some(ErrorCode::Invalid), Some("busy")));
+    let after: SessionSummary = c.call(&f.td, methods::SESSION_FORK, json!({"session_id": source.id})).await.unwrap();
+    assert_eq!(after.settings.mode.as_deref(), Some("plan"));
+}
+
+#[tokio::test]
+async fn missing_scratch_forks_to_an_empty_directory_and_startup_cleans_only_temporary_copies() {
+    let mut f = Fx::new().await;
+    enable_fork(&f.td).await;
+    let source = f.create(None, Some("scratch source"), None).await.unwrap();
+    f.wait_status(&source.id, SessionStatus::Idle).await;
+    let scratch = f.td.workspace.join(".scratch");
+    std::fs::remove_dir_all(scratch.join(&source.id)).unwrap();
+    let child: SessionSummary = f.call(methods::SESSION_FORK, json!({"session_id": source.id})).await.unwrap();
+    assert_eq!(std::fs::read_dir(scratch.join(&child.id)).unwrap().count(), 0);
+    let pending_child =
+        f.call::<SessionSummary>(methods::SESSION_FORK, json!({"session_id": child.id})).await.unwrap_err();
+    assert_eq!(reason(&pending_child), Some("no_agent_session"));
+    let leftover = scratch.join(".fork-interrupted");
+    std::fs::create_dir_all(leftover.join("subdirectory")).unwrap();
+    std::fs::write(leftover.join("subdirectory/file"), "incomplete copy").unwrap();
+    f.td.restart().await;
+    assert!(!leftover.exists());
+    assert!(scratch.join(&child.id).is_dir());
+}
+
+#[tokio::test]
 async fn checks_source_state_capability_device_and_first_message_idempotency() {
     let mut f = Fx::new().await;
     let unsupported = f.create(Some("proj"), Some("first"), None).await.unwrap();
@@ -224,34 +394,54 @@ async fn checks_source_state_capability_device_and_first_message_idempotency() {
 
 #[tokio::test]
 async fn inherited_settings_are_checked_against_current_node_policy() {
-    let mut f = Fx::with(&[("permissions.allow_dangerous_modes", "true")]).await;
+    let mut f = Fx::with(&[
+        ("permissions.allow_dangerous_modes", "true"),
+        ("permissions.allow_session_env", "true"),
+        ("permissions.session_env_allow", "[\"FORK_VAR\"]"),
+    ])
+    .await;
     enable_fork(&f.td).await;
     let source: SessionSummary = f
         .call(
             methods::SESSION_CREATE,
             json!({
                 "agent": "fake", "project": "proj", "prompt": "original", "message_id": uuid(),
-                "settings": { "mode": "yolo" }
+                "settings": { "mode": "yolo", "env": {"FORK_VAR": "source value"}, "system_prompt_append": "source instructions" }
             }),
         )
         .await
         .unwrap();
     f.wait_status(&source.id, SessionStatus::Idle).await;
     anycon_daemon::config::set_value(&f.td.paths, "permissions.allow_dangerous_modes", "false").unwrap();
+    anycon_daemon::config::set_value(&f.td.paths, "permissions.allow_session_env", "false").unwrap();
     f.td.ctx.config.reload().unwrap();
     let rejected = f.call::<SessionSummary>(methods::SESSION_FORK, json!({"session_id":source.id})).await.unwrap_err();
+    assert_eq!(rejected.stable_code(), Some(ErrorCode::InvalidSettings));
+    assert_eq!(rejected.data.unwrap().field.as_deref(), Some("env"));
+    let rejected = f
+        .call::<SessionSummary>(methods::SESSION_FORK, json!({"session_id":source.id, "clear":["env"]}))
+        .await
+        .unwrap_err();
     assert_eq!(rejected.stable_code(), Some(ErrorCode::Forbidden));
+    assert_eq!(rejected.data.unwrap().field.as_deref(), Some("mode"));
 
     let child: SessionSummary = f
         .call(
             methods::SESSION_FORK,
             json!({
-                "session_id": source.id, "settings": {"mode": "plan"}
+                "session_id": source.id, "settings": {"mode": "plan"}, "clear": ["env", "system_prompt_append"]
             }),
         )
         .await
         .unwrap();
     assert_eq!(child.settings.mode.as_deref(), Some("plan"));
+    assert!(child.settings.env.is_empty() && child.settings.system_prompt_append.is_none());
+    let cleared: SessionSummary =
+        f.call(methods::SESSION_FORK, json!({"session_id":source.id, "clear":["mode","env"]})).await.unwrap();
+    assert_ne!(cleared.settings.mode.as_deref(), Some("yolo"));
+    let original = f.get(&source.id).await;
+    assert_eq!(original.settings.mode.as_deref(), Some("yolo"));
+    assert!(original.settings.env.contains_key("FORK_VAR"));
 }
 
 #[tokio::test]

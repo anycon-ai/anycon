@@ -160,7 +160,7 @@ await node.discardAttachment(ref)                                         // 传
 
 **清除设置**：`session.setSettings(settings, { clear? })`。`settings` 是增量（缺省的字段保持），要把某个值清掉（恢复为未设置 / agent 默认）在 `clear` 里点名：`['model', 'thinking', 'mode', 'env', 'system_prompt_append', 'max_turns', 'max_budget_usd']`，见 [daemon.md § 6](daemon.md#6-会话选项)。
 
-**分叉会话**：`const child = await node.sessions.fork({ sessionId: s.id, prompt: 'Try another approach' })`。参数类型是 `ForkSessionParams`；`prompt`、`attachments`、`messageId` 和 `onPermission` 同 `sessions.create`。可省略第一条消息。工作位置和设置继承来源，可用 `workspace` 和增量 `settings` 覆盖。节点用 `capabilities.session_fork`、agent 用 `capabilities.fork` 声明支持。返回的 `Session.summary.forked_from` 记录源会话和历史水位；新会话本身的 `events()` / `history()` 只包括自己的事件。原始 RPC 类型 `SessionForkParams` 和 `SessionForkSource` 同时从 SDK 导出。
+**分叉会话**：`const child = await node.sessions.fork({ sessionId: s.id, prompt: 'Try another approach' })`。参数类型是 `ForkSessionParams`；`prompt`、`attachments`、`messageId` 和 `onPermission` 同 `sessions.create`。可省略第一条消息。工作位置和设置继承来源，可用 `workspace` 和增量 `settings` 覆盖，也可用 `clear` 按 `session.setSettings` 的规则清除指定设置。worktree 来源只指定新分支名时，仍沿用源分支的提交作为起点和源 worktree 的比较基准。节点用 `capabilities.session_fork`、agent 用 `capabilities.fork` 声明支持。返回的 `Session.summary.forked_from` 记录源会话和历史水位；新会话本身的 `events()` / `history()` 只包括自己的事件。原始 RPC 类型 `SessionForkParams` 和 `SessionForkSource` 同时从 SDK 导出。
 
 ### 3.3 TS Twin 客户端
 

@@ -6,6 +6,8 @@ use std::path::Path;
 
 use super::*;
 use crate::fsopen::{self, OpenError};
+use crate::workspace::{SCRATCH_FORK_DEPTH, SCRATCH_FORK_PREFIX};
+use crate::worktree::{base_spec, InheritedWorktreeBase};
 
 const SCRATCH_COPY_TIMEOUT: Duration = Duration::from_secs(10);
 const SCRATCH_COPY_BYTES: u64 = 256 * 1024 * 1024;
@@ -17,7 +19,7 @@ pub(super) struct ForkSnapshot {
     pub agent: String,
     pub project: Option<String>,
     pub project_loc: Option<String>,
-    pub branch: Option<String>,
+    pub worktree: Option<InheritedWorktreeBase>,
     pub title: String,
     pub settings: SessionSettings,
 }
@@ -31,7 +33,11 @@ fn invalid(reason: &str, message: impl Into<String>) -> RpcError {
 }
 
 impl Sessions {
-    pub(super) async fn fork_snapshot(&self, id: &str) -> RpcResult<ForkSnapshot> {
+    pub(super) async fn fork_snapshot(
+        &self,
+        id: &str,
+        workspace: Option<&SessionWorkspace>,
+    ) -> RpcResult<ForkSnapshot> {
         let sess = self.get(id)?;
         let st = sess.st.lock().await;
         if st.deleted {
@@ -41,6 +47,7 @@ impl Sessions {
             || st.queued
             || !st.backlog.is_empty()
             || st.promoting
+            || st.scratch_copy.try_lock().is_err()
             || st.wt_busy.is_some()
             || matches!(
                 st.row.status,
@@ -60,44 +67,62 @@ impl Sessions {
             .resume_handle()
             .filter(|r| !r.agent_session_id.is_empty() && r.conversation_started())
             .ok_or_else(|| invalid("no_agent_session", "the source session has no agent conversation to fork"))?;
+        let inherit_base = matches!(workspace, None | Some(SessionWorkspace::Worktree { base: None, .. }));
+        let worktree = match (&st.row.project, &st.wt) {
+            (Some(project), Some(wt)) if inherit_base => {
+                // 读分支时仍持会话锁，同一个 send 不能跨过历史水位和分支快照。
+                if !self.d.worktrees.available() {
+                    return Err(err(ErrorCode::Unsupported, "git is not available on this node"));
+                }
+                let (dir, _) = self.resolve_session_cwd(project, st.row.project_loc.as_deref())?;
+                let start_sha = self.d.worktrees.branch_tip(&dir, &wt.branch).await.ok_or_else(|| {
+                    invalid(
+                        "source_branch_missing",
+                        format!(
+                            "the source branch {:?} no longer names a commit; select a workspace explicitly",
+                            wt.branch
+                        ),
+                    )
+                })?;
+                let base_sha =
+                    self.d.worktrees.resolve_commit(&dir, &base_spec(wt)).await.unwrap_or_else(|| wt.base_sha.clone());
+                Some(InheritedWorktreeBase {
+                    base: wt.base.clone(),
+                    base_display: wt.base_display.clone(),
+                    base_sha,
+                    start_sha,
+                })
+            }
+            _ => None,
+        };
         Ok(ForkSnapshot {
             source: SessionForkSource { session_id: st.row.id.clone(), seq: st.row.last_seq },
             resume,
             agent: st.row.agent.clone(),
             project: st.row.project.clone(),
             project_loc: st.row.project_loc.clone(),
-            branch: st.wt.as_ref().map(|wt| wt.branch.clone()),
+            worktree,
             title: st.row.title.clone(),
             settings: st.row.settings.clone(),
         })
     }
 
-    pub(super) async fn fork_workspace(&self, fork: &ForkSnapshot) -> RpcResult<Option<SessionWorkspace>> {
-        let (Some(project), Some(branch)) = (&fork.project, &fork.branch) else { return Ok(None) };
-        if !self.d.worktrees.available() {
-            return Err(err(ErrorCode::Unsupported, "git is not available on this node"));
-        }
-        let (dir, _) = self.resolve_session_cwd(project, fork.project_loc.as_deref())?;
-        // 目录可能已随归档删掉；从项目仓库读本地分支，之后只用取到的提交 SHA。
-        let base = self.d.worktrees.branch_tip(&dir, branch).await.ok_or_else(|| {
-            invalid(
-                "source_branch_missing",
-                format!("the source branch {branch:?} no longer names a commit; select a workspace explicitly"),
-            )
-        })?;
-        Ok(Some(SessionWorkspace::Worktree { base: Some(base), branch: None }))
-    }
-
     pub(super) async fn copy_fork_scratch(&self, source: &SessionForkSource, id: &str) -> RpcResult<()> {
         let sess = self.get(&source.session_id)?;
-        let st = sess.st.lock().await;
-        if st.deleted {
-            return Err(err(ErrorCode::NotFound, "session was deleted"));
+        let mark = {
+            let st = sess.st.lock().await;
+            check_scratch_source(&st, source.seq)?;
+            st.scratch_copy.clone().try_lock_owned().map_err(|_| invalid("busy", "the source session is busy"))?
+        };
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let pause = self.scratch_copy_pause.lock().unwrap().take();
+            if let Some((reached, resume)) = pause {
+                let _ = reached.send(());
+                let _ = resume.await;
+            }
         }
-        if st.row.last_seq != source.seq || st.row.project.is_some() || st.promoting {
-            return Err(invalid("busy", "the source scratch session changed while being forked; try again"));
-        }
-        let from = self.d.workspace.scratch_path(&st.row.id);
+        let from = self.d.workspace.scratch_path(&source.session_id);
         let to = self.d.workspace.scratch_path(id);
         let copy_error =
             |e: io::Error| invalid("scratch_copy_failed", format!("cannot copy the source scratch directory: {e}"));
@@ -108,7 +133,33 @@ impl Sessions {
             .map_err(|_| copy_error(io::Error::other("time limit exceeded")))?
             .map_err(|e| copy_error(io::Error::other(e)))?
             .map_err(copy_error)?;
-        fs::rename(tmp.path(), to).map_err(copy_error)
+        let published = {
+            let st = sess.st.lock().await;
+            check_scratch_source(&st, source.seq).and_then(|()| fs::rename(tmp.path(), to).map_err(copy_error))
+        };
+        drop(mark);
+        if published.is_err() {
+            let _ = tokio::task::spawn_blocking(move || drop(tmp)).await;
+        }
+        published
+    }
+}
+
+fn check_scratch_source(st: &St, seq: u64) -> RpcResult<()> {
+    if st.deleted {
+        return Err(err(ErrorCode::NotFound, "session was deleted"));
+    }
+    if st.row.last_seq != seq || st.row.project.is_some() || st.promoting {
+        return Err(invalid("busy", "the source scratch session changed while being forked; try again"));
+    }
+    Ok(())
+}
+
+impl St {
+    pub(super) fn scratch_copy_idle(&self) -> RpcResult<()> {
+        self.scratch_copy.try_lock().map(|_| ()).map_err(|_| {
+            err(ErrorCode::Busy, "the session's scratch directory is being copied for a fork; try again in a moment")
+        })
     }
 }
 
@@ -131,17 +182,23 @@ fn copy_scratch(from: &Path, deadline: Instant) -> io::Result<tempfile::TempDir>
     let mut budget = CopyBudget { deadline, bytes: SCRATCH_COPY_BYTES, entries: SCRATCH_COPY_ENTRIES };
     budget.check_deadline()?;
     let parent = from.parent().ok_or_else(|| io::Error::other("missing scratch root"))?;
-    if !fs::symlink_metadata(parent)?.is_dir() || !fs::symlink_metadata(from)?.is_dir() {
+    if !fs::symlink_metadata(parent)?.is_dir() {
         return Err(io::Error::other("the source is not a scratch directory"));
     }
-    let tmp = tempfile::Builder::new().prefix(".fork-").tempdir_in(parent)?;
-    copy_contents(from, from, tmp.path(), &mut budget, 0)?;
+    let tmp = tempfile::Builder::new().prefix(SCRATCH_FORK_PREFIX).tempdir_in(parent)?;
+    match fs::symlink_metadata(from) {
+        Ok(metadata) if metadata.is_dir() => copy_contents(from, from, tmp.path(), &mut budget, 0)?,
+        // scratch 的保留期只删工作目录；原生会话仍然可以分叉。
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(io::Error::other("the source is not a scratch directory")),
+        Err(e) => return Err(e),
+    }
     Ok(tmp)
 }
 
 fn copy_contents(boundary: &Path, from: &Path, to: &Path, budget: &mut CopyBudget, depth: usize) -> io::Result<()> {
     budget.check_deadline()?;
-    if depth > 128 {
+    if depth > SCRATCH_FORK_DEPTH {
         return Err(io::Error::other("too many nested directories"));
     }
     let (real, names) = fsopen::list_dir_verified_at_most(from, boundary, budget.entries).map_err(copy_open_error)?;

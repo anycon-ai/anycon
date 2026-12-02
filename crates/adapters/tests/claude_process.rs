@@ -1720,3 +1720,22 @@ async fn failed_claude_fork_never_announces_a_session() {
     assert!(!events.iter().any(|ev| matches!(ev, AgentEvent::Started { .. })));
     assert!(handle.resume_handle().is_none());
 }
+
+#[tokio::test]
+async fn claude_fork_stops_when_init_returns_the_source_id() {
+    let fx = Harness::new().script("text_stream.jsonl").var("FAKE_CLAUDE_FORK_RETURNS_SOURCE", "1");
+    let mut req = fx.request(SessionSettings::default(), None).await;
+    req.fork_from = Some(ResumeHandle {
+        agent_session_id: "5edfb45d-370d-4ef6-828d-4d50733134c9".into(),
+        launch_args: Value::Null,
+    });
+    let mut handle = ClaudeCodeAdapter::with_timings(fast_timings()).spawn(req).await.unwrap();
+    handle.send(input("first forked message")).await.unwrap();
+    let events = collect_until(&mut handle, is_exited).await;
+    assert!(
+        matches!(events.last(), Some(AgentEvent::Exited { error: Some(error), .. }) if error.contains("source session id"))
+    );
+    assert!(!events.iter().any(|ev| matches!(ev, AgentEvent::Started { .. }) || is_turn_done(ev)));
+    assert!(handle.resume_handle().is_none());
+    assert!(handle.send(input("another message")).await.is_err());
+}

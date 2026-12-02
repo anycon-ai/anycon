@@ -410,6 +410,11 @@ pub fn unlink_file_at(dir: &File, name: &OsStr) -> io::Result<()> {
 /// 目录嵌套超过 [`REMOVE_MAX_DEPTH`] 层也报错（agent 能在里面造任意深的树）。
 #[cfg(unix)]
 pub fn remove_dir_at(parent: &File, name: &OsStr) -> io::Result<bool> {
+    remove_dir_at_with_depth(parent, name, REMOVE_MAX_DEPTH)
+}
+
+#[cfg(unix)]
+pub(crate) fn remove_dir_at_with_depth(parent: &File, name: &OsStr, max_depth: usize) -> io::Result<bool> {
     match mode_at(parent, name) {
         Ok(m) if m & libc::S_IFMT == libc::S_IFDIR => {}
         Ok(_) => return Err(io::Error::other("is not a plain directory")),
@@ -417,7 +422,7 @@ pub fn remove_dir_at(parent: &File, name: &OsStr) -> io::Result<bool> {
         Err(e) => return Err(e),
     }
     let dir = open_dir_segment(Some(parent), name).map_err(open_to_io)?;
-    remove_contents(&dir, 0)?;
+    remove_contents(&dir, 0, max_depth)?;
     drop(dir);
     unlinkat(parent, name, libc::AT_REMOVEDIR)?;
     Ok(true)
@@ -438,8 +443,8 @@ fn open_to_io(e: OpenError) -> io::Error {
 
 /// 删光目录 fd `dir` 里的内容（递归）。名字先读完再删：边读边删会让目录流的位置不可预期。
 #[cfg(unix)]
-fn remove_contents(dir: &File, depth: usize) -> io::Result<()> {
-    if depth > REMOVE_MAX_DEPTH {
+fn remove_contents(dir: &File, depth: usize, max_depth: usize) -> io::Result<()> {
+    if depth > max_depth {
         return Err(io::Error::other("the directory is nested too deeply"));
     }
     // SAFETY: `dup` 返回我们独占的新 fd；`fdopendir` 成功后目录流接管它（`closedir` 时一起关），失败时我们自己关。
@@ -473,7 +478,7 @@ fn remove_contents(dir: &File, depth: usize) -> io::Result<()> {
         match mode_at(dir, &name) {
             Ok(m) if m & libc::S_IFMT == libc::S_IFDIR => {
                 let sub = open_dir_segment(Some(dir), &name).map_err(open_to_io)?;
-                remove_contents(&sub, depth + 1)?;
+                remove_contents(&sub, depth + 1, max_depth)?;
                 drop(sub);
                 unlinkat(dir, &name, libc::AT_REMOVEDIR)?;
             }

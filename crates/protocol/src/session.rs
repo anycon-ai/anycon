@@ -458,6 +458,9 @@ pub struct SessionForkParams {
     /// 相对源会话设置的增量覆盖。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SessionSettings>,
+    /// 在合并后清除指定设置，规则同 `session.set_settings`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clear: Vec<ClearableSetting>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -322,7 +322,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   // 分支 chip 宽屏放在输入框上方靠右，窄屏和其他选项一起在「⚙」底部弹层里；点了切到「改动」
   const branchChip = (layout: 'inline' | 'stacked') => (gitAvailable ? <BranchChip className={layout === 'inline' ? 'min-h-0' : undefined} worktree={worktree} status={gitStatus} onOpen={openChanges} /> : null)
   const uncommitted = gitStatus?.uncommitted ?? 0
-  const forkReason = offline ? t('errors.nodeOffline')
+  const forkReason = offline ? t('fork.offline')
     : !agent?.capabilities?.fork ? t('fork.agentUnsupported')
     : running ? t('fork.busy')
     : undefined
@@ -712,6 +712,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
         <ForkDialog
           nodeId={nodeId}
           source={summary}
+          agentModes={agent?.modes}
           branchPrefix={entry.info?.worktree?.branch_prefix}
           worktreeReady={!!entry.info?.capabilities.worktree && (!!worktree || !!projectMeta?.git?.worktree_ready)}
           uncommitted={uncommitted}

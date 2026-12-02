@@ -152,7 +152,8 @@ impl ClaudeHandle {
         }
         let events_tx = queue.downgrade();
         tokio::spawn(forward_events(queued, tx));
-        let reader = tokio::spawn(read_loop(shared.clone(), child.clone(), lines, queue));
+        let fork_source = req.fork_from.as_ref().map(|source| source.agent_session_id.clone());
+        let reader = tokio::spawn(read_loop(shared.clone(), child.clone(), lines, queue, fork_source));
         Ok(Self {
             child,
             shared,
@@ -344,13 +345,21 @@ async fn read_loop(
     child: Arc<JsonlChild>,
     mut lines: mpsc::Receiver<String>,
     tx: mpsc::UnboundedSender<AgentEvent>,
+    fork_source: Option<String>,
 ) {
-    while let Some(line) = lines.recv().await {
+    let mut invalid_fork = false;
+    'read: while let Some(line) = lines.recv().await {
         // 翻译 + 分发在同一把翻译器锁里（没有 await）：`Started` 写进 `shared.resume` 和 `commit` 改它互斥，
         // 否则 `commit` 可能插在中间，用旧的标记把刚翻成 true 的 `resume` 盖回去
         {
             let mut t = shared.translator.lock().expect("translator lock");
             for out in t.feed_line(&line) {
+                if matches!(&out, Out::Event(AgentEvent::Started { resume }) if fork_source.as_ref() == Some(&resume.agent_session_id))
+                {
+                    invalid_fork = true;
+                    child.kill();
+                    break 'read;
+                }
                 dispatch(&shared, &child, &tx, out);
             }
         }
@@ -369,8 +378,10 @@ async fn read_loop(
     let stderr = child.stderr_tail();
 
     let fin = shared.translator.lock().expect("translator lock").finish();
-    for out in fin.out {
-        dispatch(&shared, &child, &tx, out);
+    if !invalid_fork {
+        for out in fin.out {
+            dispatch(&shared, &child, &tx, out);
+        }
     }
     shared.busy.send_replace(false);
     shared.pending.lock().expect("pending lock").clear();
@@ -386,7 +397,9 @@ async fn read_loop(
             format!("{}: {tail}", exit.describe())
         }
     };
-    let error = if overflow {
+    let error = if invalid_fork {
+        Some("Claude Code returned the source session id for a fork; the process was stopped".into())
+    } else if overflow {
         // 协议错误：不管是不是正在关闭都要报
         Some(format!(
             "claude protocol error: a stdout line was longer than {DEFAULT_MAX_LINE_BYTES} bytes, the process was stopped ({detail})"
@@ -396,7 +409,7 @@ async fn read_loop(
     } else {
         Some(format!("claude exited unexpectedly ({detail})"))
     };
-    if fin.died_mid_turn {
+    if fin.died_mid_turn && !invalid_fork {
         let message = if overflow {
             format!("Claude Code sent a line over the {DEFAULT_MAX_LINE_BYTES}-byte limit and was stopped ({detail})")
         } else {

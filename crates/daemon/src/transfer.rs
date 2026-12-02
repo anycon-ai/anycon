@@ -196,6 +196,8 @@ pub struct WorktreeFile {
     pub base: String,
     pub base_display: String,
     pub base_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_sha: Option<String>,
     /// 相对项目目录的路径，`.anycon/worktrees/<名字>`。
     pub rel_path: String,
     /// 导出时的状态。

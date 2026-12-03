@@ -206,6 +206,52 @@ async fn wake_turn_routes_permissions_and_finishes_when_quiet() {
 }
 
 #[tokio::test]
+async fn an_opening_prompt_rejected_during_a_wake_leaves_the_permission_request_active() {
+    let h = agy();
+    let mut a = h.spawn(SessionSettings::default(), None).await;
+    started(&mut a).await;
+    assert_usage_and_done(&run_turn(&mut a, "agy-wake-prompt-race").await);
+    assert_eq!(next_event(&mut a).await, AgentEvent::TurnStarted);
+    collect_until(&mut a, |e| matches!(e, AgentEvent::Event(Event::TextDelta { text }) if text == "wake is active"))
+        .await;
+
+    // daemon 若还没处理 TurnStarted，此时送来的是普通开轮消息。
+    a.send(UserInput { message_id: "racing-input".into(), ..input("ordinary prompt") }).await.unwrap();
+    let evs = collect_until(&mut a, |e| matches!(e, AgentEvent::Event(Event::Error { .. }))).await;
+    assert!(
+        matches!(evs.last(), Some(AgentEvent::Event(Event::Error { code, .. })) if code == "interjection_blocked"),
+        "{evs:?}"
+    );
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, AgentEvent::OpeningPromptRejected { message_id } if message_id == "racing-input")),
+        "{evs:?}"
+    );
+    let request = evs
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::Permission(p) => Some(&p.request_id),
+            _ => None,
+        })
+        .expect("the wake requested permission before rejecting the prompt");
+    let past_window = ACP_FAST_WAKE_QUIET + std::time::Duration::from_millis(100);
+    assert!(tokio::time::timeout(past_window, a.events().recv()).await.is_err());
+    assert!(a.is_busy());
+
+    a.respond_permission(request, PermissionDecision { option_id: Some("allow".into()), ..Default::default() })
+        .await
+        .unwrap();
+    let evs = collect_until(&mut a, is_turn_done).await;
+    assert_eq!(text_of(&evs), "woke after permission");
+    assert!(evs.iter().any(|e| matches!(e, AgentEvent::Event(Event::ToolResult { is_error: false, .. }))), "{evs:?}");
+    assert!(
+        matches!(evs.last(), Some(AgentEvent::Event(Event::TurnDone { reason: TurnDoneReason::Completed, .. }))),
+        "{evs:?}"
+    );
+    a.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn wake_turn_stays_open_across_a_pause_between_model_steps() {
     use std::time::Duration;
     // 生产是 30 秒的窗口；真实流量里一次唤醒的两步之间静默了 4.15 秒，超过旧的 3 秒窗口（窗口的 1/10）。

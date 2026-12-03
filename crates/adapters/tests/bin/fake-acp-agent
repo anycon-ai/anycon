@@ -103,13 +103,15 @@ waiters = {}
 next_id = [9000]
 
 
-def ask(method, params, timeout=30):
+def ask(method, params, timeout=30, after_send=None):
     """A request to the client; blocks for its response."""
     next_id[0] += 1
     rid = next_id[0]
     q = queue.Queue()
     waiters[rid] = q
     send({"id": rid, "method": method, "params": params})
+    if after_send is not None:
+        after_send()
     try:
         return q.get(timeout=timeout)
     except queue.Empty:
@@ -358,12 +360,12 @@ def agy_tool_update(sid, tool, status, initial=False, **extra):
     update(sid, {"sessionUpdate": "tool_call" if initial else "tool_call_update", **tool, "status": status, **extra})
 
 
-def agy_permission(sid, s, tool, turn=None):
+def agy_permission(sid, s, tool, turn=None, after_send=None):
     agy_tool_update(sid, tool, "pending", initial=True)
     opts = [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
             {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]
     ans = ask("session/request_permission", {"sessionId": sid, "options": opts,
-              "toolCall": {**tool, "status": "pending"}}).get("result", {}).get("outcome", {})
+              "toolCall": {**tool, "status": "pending"}}, after_send=after_send).get("result", {}).get("outcome", {})
     if turn is not None:
         turn["waiting"] = False
     agy_tool_update(sid, tool, "completed" if ans.get("optionId") == "allow" else "failed")
@@ -416,6 +418,19 @@ def run_agy_prompt(sid, s, t):
         if not agy_permission(sid, s, tool):
             agy_chunk(sid, "woke up")
             update(sid, {"sessionUpdate": "usage_update", "used": 123, "size": 1048576})
+    if text == "agy-wake-prompt-race":
+        # 先发后台输出，普通 prompt 到达后发权限请求，再返回拒收。
+        requests = s["wake_prompt_race"] = queue.Queue()
+        agy_chunk(sid, "wake is active")
+        try:
+            rejected = requests.get(timeout=20)
+        except queue.Empty:
+            return
+        tool = agy_tool(sid, "Wake tool", "execute", {"CommandLine": "echo wake"}, "wake")
+        def reject():
+            reply_err(rejected, -32603, "the running prompt is waiting for a permission or question answer")
+        if not agy_permission(sid, s, tool, after_send=reject):
+            agy_chunk(sid, "woke after permission")
     if text == "agy-wake-steps":
         # 后台唤醒里模型走两步：第一步的工具完成后静默一段（模型在想下一步），再出用量和下一个工具。
         # 2026-12-01 录的 agy 1.5.21 真实流量就是这个形状，那次静默 4.15 秒。
@@ -435,6 +450,10 @@ def start_agy_prompt(mid, p):
     s = sessions.get(sid)
     if not s:
         return reply_err(mid, -32002, "Resource not found")
+    requests = s.pop("wake_prompt_race", None)
+    if requests is not None:
+        requests.put(mid)
+        return
     text = " ".join(b.get("text", "") for b in p["prompt"] if b.get("type") == "text")
     t = s.get("agy_turn")
     if t:

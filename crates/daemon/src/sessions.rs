@@ -199,6 +199,8 @@ struct TurnRt {
     by_agent: bool,
     /// 合并后交给 driver 开轮、尚未收到模型响应的消息。
     opening_messages: Vec<String>,
+    /// adapter 明确拒收了这批开轮消息，保留到收尾时标记送达不确定。
+    opening_rejected: bool,
     /// agent 自己的 turn 撞上开轮时，合并到同一轮里的这段输出无法确认用户消息。
     overlaps_agent_turn: bool,
     /// 已交给 driver、尚未确认读到的插话（按派发顺序）。即使 `Send` 还在命令通道里也算待确认。
@@ -1609,6 +1611,7 @@ impl Sessions {
             preparing: !wt_ready,
             by_agent: false,
             opening_messages: Vec::new(),
+            opening_rejected: false,
             overlaps_agent_turn: false,
             unread_interjections: Vec::new(),
         });
@@ -2474,6 +2477,12 @@ impl Sessions {
                     }
                 }
             }
+            AgentEvent::OpeningPromptRejected { message_id } => {
+                // 合并派发用这批消息第一条的 id。原 turn 可以继续，整批消息等到收尾时标记。
+                if let Some(turn) = st.turn.as_mut().filter(|t| t.opening_messages.first() == Some(&message_id)) {
+                    turn.opening_rejected = true;
+                }
+            }
             AgentEvent::TurnStarted => {
                 if let Some(turn) = st.turn.as_mut() {
                     turn.overlaps_agent_turn = true;
@@ -2515,6 +2524,7 @@ impl Sessions {
             preparing: false,
             by_agent: true,
             opening_messages: Vec::new(),
+            opening_rejected: false,
             overlaps_agent_turn: false,
             unread_interjections: Vec::new(),
         });
@@ -2567,7 +2577,7 @@ impl Sessions {
 
     async fn confirm_opening_messages(&self, st: &mut St) {
         let Some(turn) = st.turn.as_mut() else { return };
-        if turn.opening_messages.is_empty() {
+        if turn.opening_rejected || turn.opening_messages.is_empty() {
             return;
         }
         match self.d.store.confirm_message_deliveries(&st.row.id, &turn.opening_messages).await {
@@ -4846,6 +4856,53 @@ mod interject_order_tests {
             .unwrap();
         wait_for_status(td, c, &s.id, SessionStatus::Running).await;
         s.id
+    }
+
+    #[tokio::test]
+    async fn a_completed_wake_turn_keeps_a_rejected_opening_message_uncertain() {
+        let td = TestDaemon::start().await;
+        let mut c = td.client("a");
+        let sessions = &td.ctx.sessions;
+        for rejected in [false, true] {
+            let s: SessionSummary = c.call(&td, methods::SESSION_CREATE, json!({ "agent": "fake" })).await.unwrap();
+            let session = sessions.get(&s.id).unwrap();
+            let (tx, mut commands) = mpsc::unbounded_channel();
+            let gen = {
+                let mut st = session.st.lock().await;
+                st.driver = Some(Driver { tx });
+                st.driver_gen
+            };
+            let result = send(&td, &mut c, &s.id, "opening", "my message").await;
+            assert_eq!((result.turn_id, result.queued), (Some(1), false));
+            assert!(matches!(commands.try_recv().unwrap(), DriverCmd::Send { input, retry: None, .. }
+                if input.message_id == "opening" && !input.interject));
+
+            sessions.on_agent_event(&s.id, gen, AgentEvent::TurnStarted).await;
+            let rejected_id = if rejected { "opening" } else { "other" };
+            sessions
+                .on_agent_event(&s.id, gen, AgentEvent::OpeningPromptRejected { message_id: rejected_id.into() })
+                .await;
+            sessions
+                .on_agent_event(&s.id, gen, AgentEvent::Event(Event::TextDelta { text: "wake result".into() }))
+                .await;
+            assert!(td.ctx.store.message_delivery_pending(&s.id, "opening").await.unwrap());
+            sessions
+                .on_agent_event(
+                    &s.id,
+                    gen,
+                    AgentEvent::Event(Event::TurnDone { turn_id: 1, reason: TurnDoneReason::Completed, usage: None }),
+                )
+                .await;
+
+            let events = history(&td, &mut c, &s.id).await;
+            assert_delivery(&events, "opening", usize::from(rejected));
+            assert!(matches!(
+                events.iter().find(|e| matches!(e.event, Event::TurnDone { .. })).map(|e| &e.event),
+                Some(Event::TurnDone { reason: TurnDoneReason::Completed, .. })
+            ));
+            assert!(!td.ctx.store.message_delivery_pending(&s.id, "opening").await.unwrap());
+        }
+        td.shutdown().await;
     }
 
     #[tokio::test]

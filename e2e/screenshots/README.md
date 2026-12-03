@@ -28,7 +28,8 @@ SHOTS_LANG=zh bun e2e/screenshots/capture.ts all
 | `up` | 建示例 workspace，起 hub 和 daemon（脱离脚本进程，一直跑到 `down`） |
 | `sessions` | 配对一个桌面浏览器，按 `content.ts` 开会话、记清单项、派发一项、跑一条 CLI 命令 |
 | `shoot` | 桌面和手机两个浏览器截图（原始图在 `<SHOTS_ROOT>/raw/`），然后做 `compose` |
-| `compose` | 只用已有的原始图合成首图、三联手机图和终端图，编码后写进 `docs/assets/readme/<语言>/`。不需要 hub 在跑 |
+| `compose` | 只用已有的原始图合成首图、三联手机图和终端图，再出隐私模型图，编码后写进 `docs/assets/readme/<语言>/`。不需要 hub 在跑 |
+| `diagram` | 只出隐私模型图 `privacy.webp`：版式在 `frames.ts`，文字在 `content.ts`，不用截图，也不需要 hub、daemon 和 `claude`，不消耗额度。`compose` 最后也会做它 |
 | `record` | 可选，不在 `all` 里。在手机视图里真实走一遍「待处理是空的 → 权限请求到了 → 点开会话 → 点允许 → agent 做完」，逐帧截图，合成动图覆盖 `hero.webp`。要先跑过 `shoot`（背景里的桌面窗口用它截的图），hub 和 daemon 由它自己起 |
 | `down` | 停掉 hub 和 daemon |
 
@@ -44,12 +45,13 @@ SHOTS_LANG=zh bun e2e/screenshots/capture.ts all
 | `SHOTS_ROOT` | `<系统临时目录>/anycon-screenshots/<语言>` | hub 数据、daemon 的 `ANYCON_HOME`、浏览器配置、日志、原始截图。删掉它就是重来 |
 | `SHOTS_WORKSPACE` | `<SHOTS_ROOT>/workspace` | 示例 workspace。它的绝对路径会出现在截图里（工具调用、工作目录），想要一个短而中性的路径就单独指定；两种语言要用同一个路径时，跑完一种先把目录挪走 |
 | `SHOTS_HUB_PORT` | `18900` | hub 的端口 |
+| `SHOTS_WALLPAPER` | 无 | 首图背景用的桌面壁纸：一张 JPEG / PNG / WebP 的路径（HEIC 和视频壁纸要先转成其中一种）。现在的首图用的是 macOS 27 的「Golden Gate Sunset」的第一帧，3840×2160，转成了 sRGB。壁纸本身不放进仓库。不设就是深色背景，窗口和手机的轮廓看不清，`compose` 和 `record` 会提醒 |
 | `SHOTS_OUT` | `docs/assets/readme/<语言>` | 输出目录 |
 
 ## 文件
 
 - `workspace/`：示例项目的模板，一家虚构的陶瓷店的八个仓库。`seed.ts` 把它们复制出去、各建成一个有几次提交的 git 仓库
-- `content.ts`：两种语言的提示词、清单项、设备名
+- `content.ts`：两种语言的提示词、清单项、设备名，以及隐私模型图上的文字
 - `capture.ts`：流程和每一张截图
 - `frames.ts`：合成图的版式
 

@@ -239,19 +239,15 @@ for await (const ev of session.send('跑一下测试，把失败的修了')) {
 
 ## 隐私模型
 
-- 发现终端会话时，daemon 有上限地扫描本机 Claude Code 的会话文件，核对项目目录并提取可用的标题和短预览。Codex 和 ACP 由 daemon 启动的本机查询进程返回标题，Codex 还可返回第一条用户消息的开头。原生记录留在节点。daemon 不把标题和预览写进日志。已配对设备的远程请求走端到端加密的 Noise 通道，hub 只看到传输元数据。本机 CLI 经操作系统保护的本机 socket（Windows 上是命名管道）收结果，无需配对，也不走 Noise。
-- Claude Code 的文件检查点缺省开启。Claude Code 在本机配置目录保存编辑前的文件副本，并决定保留期。Anycon 不传输这些备份，也不将它们纳入 ZIP。可以在会话设置关闭「File checkpoints」，或在节点配置里用 `agents.claude-code.default_options.file_checkpoints = false` 修改默认值。关闭后，Anycon 拉起 Claude Code 时省去 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING` 环境变量。如果 Claude Code 自己的 `settings.json` 启用了检查点，仍会产生备份。已有备份会保留。
-- 会话历史存在**你的机器**（daemon）上，不在 hub
-- daemon 和每个客户端之间走 **Noise 端到端加密**。hub 看得到的是元数据：哪个设备连哪个设备、什么时候、多少字节，加上设备名、账号标识这类账号层信息
-- **Web UI 的代码由 hub 下发**。一个恶意或被入侵的 hub 可以下发改过的 JavaScript，读走浏览器里的密钥和明文。所以用 Web UI 就是信任那个 hub 的运营者。隐私敏感的场景请**自建 hub**，或者用 **CLI / SDK**（代码是你自己装的）
-- 配对短码在 daemon 本地生成，不发给 hub。默认的 16 位短码即使面对恶意 hub 也扛得住离线穷举
-- **dev server 预览**跑在单独的域名上，经自己的 Noise 隧道到 daemon。hub 看得到有一个预览开着、流量多大，看不到页面内容。预览的加载代码同样由 hub 下发，信任前提和 Web UI 一样
-- **已配对设备能改节点的大部分设置，改松要节点口令**。收紧不需要确认；放宽（以及新增或替换会把内容发给你指定的模型服务的 `api` 判断后端）要节点口令，口令必须在机器上用 `anycon passwd` 设，远程设的不算。唯一不要口令的放宽是允许预览一个端口，因为已配对设备本来就能经 agent 访问本机服务。agent 的命令和环境、hub 地址、更新检查、workspace 根目录、接入设置只能在机器上改。这不是沙箱：已配对设备仍能驱动有 shell 的 agent，它可以改 `config.toml`；在 Web UI 里输入的口令对 hub 下发的代码可见。详见 [docs/privacy.zh-CN.md](docs/privacy.zh-CN.md)
-- **agent 经 Anycon 能做的事由护栏限制，不是隔离**。`anycon mcp`、清单、规则和 Twin 各自限制了 agent 能做什么（都不能批准权限请求），但有 shell 的 agent 绕得开其中大部分
-- **daemon 缺省每天向 anycon.ai 检查更新。** 对方看得到 IP、时间、版本、系统和架构。请求不带账号、设备、节点或安装标识。关掉定期检查后，本机 `anycon update` 仍可显式检查。
-- **安装更新会联系 GitHub。** 自动安装缺省关闭。仅当开启自动安装且检查到了新版，或本机用户、获准的已配对设备触发安装时，有独立安装标记的 daemon 才会下载 GitHub 资产（daemon 没在跑时由本机 CLI 安装）。GitHub 及其下载主机看得到 IP、时间和请求的版本。安装信任本仓库的 release 工作流（能改它或推版本标签的人）、GitHub Actions 的 OIDC、Sigstore public-good 实例。anycon.ai 被入侵可以压住更新、报一个假的更高版本并诱导下载请求，自动开启时最多让节点安装真实存在、校验通过且版本更高的正式发布。已配对设备被入侵时，`remote = true` 允许触发安装节点已知的最新正式版，不另做版本检查。这两条更新入口只安装校验通过且更高的版本。已配对设备不能通过节点设置接口修改 `auto`、`check` 或 `remote`。它也能开会话，让 agent 以节点用户身份运行命令，见 [architecture.md § 5.6](docs/architecture.md#56-威胁模型)。校验使用内置信任根，不联系 Rekor 或在线刷新信任根。
+<p align="center">
+  <img src="docs/assets/readme/zh/privacy.webp" width="100%" alt="示意图：你的设备（CLI、SDK、Web UI）和你的机器（daemon）之间是一条 Noise 端到端加密的通道，从 hub 中间穿过。hub 转发密文，看得到元数据：哪个设备连哪个设备、什么时候、多少字节，以及设备名、账号标识这类账号信息。会话历史存在你的机器上，agent 也在那里以你的用户身份运行。一条箭头从 hub 指向 Web UI：Web UI 的代码由 hub 下发，用它就是信任这个 hub 的运营者；CLI 和 SDK 的代码是你自己装的">
+</p>
 
-全文在 [docs/privacy.zh-CN.md](docs/privacy.zh-CN.md)：账号里存了什么、hub 的管理员看得到什么和能做什么、浏览器里存了什么，以及 MCP、清单、规则、Twin 和 Twin 连接各自的确切限制。威胁模型见 [docs/architecture.md § 5.6](docs/architecture.md#56-威胁模型) 和 [SECURITY.md](SECURITY.md)。
+- 会话历史存在**你的机器**（daemon）上，不在 hub。daemon 和每个客户端之间走 **Noise 端到端加密**，hub 看得到的是元数据：哪个设备连哪个设备、什么时候、多少字节，加上设备名、账号标识这类账号层信息
+- **Web UI 的代码由 hub 下发**。一个恶意或被入侵的 hub 可以下发改过的 JavaScript，读走浏览器里的密钥和明文。所以用 Web UI 就是信任那个 hub 的运营者。隐私敏感的场景请**自建 hub**，或者用 **CLI / SDK**（代码是你自己装的）
+- **判断后端只有你配了才用**。配了之后，Twin 和规则提炼会把清单项、规则和会话摘录发给它：`api` 后端由 daemon 经 HTTPS 直接发给你配置的模型服务，不经 hub；`agent` 后端由本机的 agent CLI 发给它自己的模型服务
+
+这里只是要点。全文在 [docs/privacy.zh-CN.md](docs/privacy.zh-CN.md)：账号里存了什么、hub 的管理员看得到什么和能做什么、浏览器里存了什么、配对短码、dev server 预览、已配对设备能改哪些节点设置、daemon 检查和安装更新时联系谁，以及 MCP、清单、规则、Twin 和 Twin 连接各自的确切限制。威胁模型见 [docs/architecture.md § 5.6](docs/architecture.md#56-威胁模型) 和 [SECURITY.md](SECURITY.md)。
 
 ## 文档
 

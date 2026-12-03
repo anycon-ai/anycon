@@ -553,6 +553,7 @@ describe('shell command block', () => {
           { type: 'user_message', message_id: 'm1', content: 'first', by_device: 'me' },
           { type: 'user_message', message_id: 'm2', content: 'steer it', by_device: 'me' },
           { type: 'message_delivery', message_id: 'm2', state: 'uncertain' },
+          { type: 'turn_done', turn_id: 1, reason: 'error' },
         ]),
       )
 

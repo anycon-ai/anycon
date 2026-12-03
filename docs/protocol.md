@@ -467,7 +467,7 @@ Claude Code 的 `result.terminal_reason` 为 `blocking_limit`、`prompt_too_long
 
 **`rewind`：** 对话范围对用户消息覆盖 `[to_seq, seq)`，对其它事件覆盖 `[turn_seq, seq)`。旧事件省略 `turn_seq` 时取 `to_seq`。客户端按这两个起点折叠，保留原事件、用量和搜索索引。文件范围只显示恢复标记。支持新事件的客户端在 `session.watch` 和 `session.history` 传 `rewind_events: true`。缺省以同序号、同时间的 `notice { code: session_rewind, level: info }` 回退，以便旧客户端仍可解析整页和维护游标。新客户端忽略未识别的事件或范围值，继续读后续事件。
 
-**`message_delivery`：用户消息的送达状态。** turn 进行中发的消息（插话）被 agent 接受之后，turn 又在确认它被读到之前被取消的，agent 可能把它丢了（Codex 会这样）。daemon 对这样的每条消息发一个 `message_delivery { message_id, state: "uncertain" }`，排在那个 turn 的 `turn_done` 之前。事件流只追加，所以它不改 `user_message`，而是单独一条：客户端按 `message_id` 把「可能没有送达」挂到那条用户消息上，并提供「重发」入口（用新的 `message_id` 再发一次同样的内容和附件引用；附件已经属于这个会话，可以复用）。daemon 不会自动重发，因为消息也可能已经被读到，重发会重复。目前 `state` 只有 `uncertain`，客户端把不认识的取值当作没有标记。它是持久事件，历史回放时标记还在；规则细节见 [spec/daemon.md § 7.5](spec/daemon.md#75-turn-与消息合并)。
+**`message_delivery`：用户消息的送达状态。** daemon 无法确认一条已接受的消息是否被 agent 读到，又无法继续派发时，为该消息追加一条 `message_delivery { message_id, state: "uncertain" }`。它可以在 turn 收尾、清空队列、关闭或启动恢复时出现。客户端按 `message_id` 显示「可能没有送达」并提供「重发」，用新的 `message_id` 发同样的内容和已有的附件引用。agent 可能已经读到原消息，重发由用户决定。客户端把不认识的 `state` 当作没有标记。标记是持久事件，规则见 [spec/daemon.md § 7.5](spec/daemon.md#75-turn-与消息合并)。
 
 **`turn_done.usage` 的上下文字段**：`context_window`（模型的上下文窗口大小）和 `context_tokens`（turn 结束时上下文已经占用的 token，即最近一次模型请求的输入加缓存读写）。`input_tokens` 等是累计用量，`context_tokens` 是「此刻窗口里有多少」，客户端拿它们算占用比例；agent 不报就缺省。
 

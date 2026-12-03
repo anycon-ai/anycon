@@ -676,6 +676,10 @@ impl Store {
         "UPDATE turns SET ended_ms = ?, reason = ?, usage = ? WHERE session_id = ? AND turn_id = ?";
 
     pub async fn append_event(&self, ev: &SessionEvent) -> Result<()> {
+        Self::insert_event(&self.pool, ev).await
+    }
+
+    async fn insert_event<'e>(db: impl sqlx::SqliteExecutor<'e>, ev: &SessionEvent) -> Result<()> {
         let (kind, ref_id) = event_index(&ev.event);
         sqlx::query(Self::EVENT_INSERT)
             .bind(&ev.session_id)
@@ -685,9 +689,63 @@ impl Store {
             .bind(kind)
             .bind(ref_id)
             .bind(serde_json::to_string(&ev.event)?)
+            .execute(db)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn accept_user_message(&self, ev: &SessionEvent, message_id: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::insert_event(&mut *tx, ev).await?;
+        sqlx::query("INSERT INTO pending_message_deliveries (session_id,message_id,seq) VALUES (?,?,?)")
+            .bind(&ev.session_id)
+            .bind(message_id)
+            .bind(ev.seq as i64)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn pending_message_deliveries(&self, session_id: &str) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar("SELECT message_id FROM pending_message_deliveries WHERE session_id=? ORDER BY seq")
+            .bind(session_id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn message_delivery_pending(&self, session_id: &str, message_id: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, i64>("SELECT 1 FROM pending_message_deliveries WHERE session_id=? AND message_id=?")
+            .bind(session_id)
+            .bind(message_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .is_some())
+    }
+
+    pub async fn confirm_message_deliveries(&self, session_id: &str, message_ids: &[String]) -> Result<()> {
+        sqlx::query("DELETE FROM pending_message_deliveries WHERE session_id=? AND message_id IN (SELECT value FROM json_each(?))")
+            .bind(session_id)
+            .bind(serde_json::to_string(message_ids)?)
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// 只有仍待确认的消息可以打标。删除待确认项和写事件一起提交，迟到的回调和重启都不会重复标记。
+    pub async fn record_uncertain_delivery(&self, ev: &SessionEvent, message_id: &str) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let removed = sqlx::query("DELETE FROM pending_message_deliveries WHERE session_id=? AND message_id=?")
+            .bind(&ev.session_id)
+            .bind(message_id)
+            .execute(&mut *tx)
+            .await?;
+        let pending = removed.rows_affected() != 0;
+        if pending {
+            Self::insert_event(&mut *tx, ev).await?;
+        }
+        tx.commit().await?;
+        Ok(pending)
     }
 
     pub async fn commit_rewind(&self, row: &SessionRow, ev: &SessionEvent) -> Result<()> {

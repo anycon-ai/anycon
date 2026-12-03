@@ -31,10 +31,10 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use anycon_protocol::{
-    methods, AgentInfo, AgentListResult, AgentStatus, DiffAgainst, DiffFile, Event, ModeRisk, NodeInfo, PermissionKind,
-    PermissionListResult, SearchHit, SessionDiffResult, SessionEvent, SessionHistoryResult, SessionListResult,
-    SessionSearchResult, SessionSendResult, SessionStatus, SessionSummary, SessionWorkspaceMode, Todo, TodoListResult,
-    TurnDoneReason, Usage, WorkspaceListResult,
+    methods, AgentInfo, AgentListResult, AgentStatus, DiffAgainst, DiffFile, Event, MessageDeliveryState, ModeRisk,
+    NodeInfo, PermissionKind, PermissionListResult, SearchHit, SessionDiffResult, SessionEvent, SessionHistoryResult,
+    SessionListResult, SessionSearchResult, SessionSendResult, SessionStatus, SessionSummary, SessionWorkspaceMode,
+    Todo, TodoListResult, TurnDoneReason, Usage, WorkspaceListResult,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -418,7 +418,7 @@ fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "send_message",
             title: "Send a message to a session",
-            description: "Send a message to an existing session. With wait=true (default) it waits up to timeout_seconds for the agent to finish the turn that handles this message and returns that turn's text (segments around tool calls separated by a blank line), the session status and a usage summary. A queued message waits for a later turn. An interjection can be handled by the running turn. \
+            description: "Send a message to an existing session. With wait=true (default) it waits up to timeout_seconds for the agent to finish the turn that handles this message and returns that turn's text (segments around tool calls separated by a blank line), the session status and a usage summary. A queued message waits for a later turn. An interjection can be handled by the running turn. If delivery is uncertain, returns delivery_uncertain without a turn result. \
                  Refused when the session is in a permission mode marked dangerous, unless this server was started with --allow-dangerous-modes. \
                  If the session starts waiting for a permission decision it returns immediately with outcome `waiting_permission` and the request's title and kind: that has to be decided by a person on a paired device, this server cannot do it. \
                  If the time runs out it returns `still_running`; the turn (or the queued message) stays on the node, so check later with read_session. If the queued message is dropped (someone cancelled the session's queue) it returns `dropped`."
@@ -1082,7 +1082,7 @@ impl<N: Node> AnyconTools<N> {
     ///
     /// 每一轮：按 seq 增量拉历史（累积文字、记下还没答复的权限请求、看有没有我那一轮的 `turn_done`），再看会话状态。
     /// 权限请求一出现就返回 `waiting_permission`：等下去也只会等到超时，因为这里没有任何办法答复它。
-    /// 消息被丢掉（排队时有人 `session.cancel`）的情形靠状态判断：见下面 `Dropped` 的条件。
+    /// 这条消息的 `message_delivery { uncertain }` 优先于 turn 的结果；旧 daemon 的清队列仍按 `Dropped` 的条件推断。
     async fn wait_turn(
         &self,
         sid: &str,
@@ -1107,6 +1107,7 @@ impl<N: Node> AnyconTools<N> {
         // 插话的 turn 结束了，但插话可能失败（消息退回队列、作为下一个 turn 发出）：先把这个结果放着，
         // 看会话里还有没有动静，有就改等我的消息真正进的那个 turn，否则才用这个结果
         let mut pending_done: Option<TurnOutcome> = None;
+        let mut terminal_outcome = None;
         // 插话期间看到了 daemon 在插话失败时发的 `status { queued_messages }`：消息很可能退回了队列
         let mut requeued_seen = false;
         let mut newer_messages = HashSet::new();
@@ -1120,6 +1121,14 @@ impl<N: Node> AnyconTools<N> {
             let progressed = !page.events.is_empty();
             for ev in page.events {
                 after = ev.seq;
+                // 送达标记按消息识别。即使已经看到了 turn 的结果，仍检查本次历史分页里的剩余事件。
+                if matches!(&ev.event, Event::MessageDelivery { message_id: id, state: MessageDeliveryState::Uncertain } if id == message_id)
+                {
+                    return Ok(TurnOutcome::DeliveryUncertain);
+                }
+                if terminal_outcome.is_some() {
+                    continue;
+                }
                 let ev_turn = ev.turn_id;
                 match ev.event {
                     Event::UserMessage { message_id: m, .. } if m == message_id => saw = true,
@@ -1132,7 +1141,8 @@ impl<N: Node> AnyconTools<N> {
                         // 退回的插话按原到达顺序排队。由后来消息开启的 turn 说明队列提示来自别的消息。
                         if newer_messages.contains(&first) {
                             if let Some(done) = pending_done.take() {
-                                return self.finish_done(sid, done).await;
+                                terminal_outcome = Some(done);
+                                continue;
                             }
                         }
                         if pending_done.is_some() {
@@ -1184,9 +1194,10 @@ impl<N: Node> AnyconTools<N> {
                             session: None,
                         };
                         if started_after_me {
-                            return self.finish_done(sid, done).await;
+                            terminal_outcome = Some(done);
+                        } else {
+                            pending_done = Some(done);
                         }
-                        pending_done = Some(done);
                     }
                     Event::Status { state, queued_messages, .. }
                         if saw
@@ -1200,13 +1211,12 @@ impl<N: Node> AnyconTools<N> {
                     }
                     Event::Status { state, .. } if saw && my_turn.is_some() && is_terminal(state) => {
                         let (t, cut) = tail(&text, MAX_TEXT_CHARS);
-                        let s = self.rpc(methods::SESSION_GET, json!({ "session_id": sid })).await.ok();
-                        return Ok(TurnOutcome::Ended {
+                        terminal_outcome = Some(TurnOutcome::Ended {
                             state,
                             text: t,
                             text_truncated: text_truncated || cut,
-                            error: last_error,
-                            session: s,
+                            error: last_error.take(),
+                            session: None,
                         });
                     }
                     _ => {}
@@ -1214,6 +1224,9 @@ impl<N: Node> AnyconTools<N> {
             }
             if page.has_more {
                 continue;
+            }
+            if let Some(done) = terminal_outcome.take() {
+                return self.finish_done(sid, done).await;
             }
             if let Some((_, kind, title)) = open.first() {
                 let s = self.rpc(methods::SESSION_GET, json!({ "session_id": sid })).await.ok();
@@ -1298,6 +1311,9 @@ impl<N: Node> AnyconTools<N> {
             TurnOutcome::Done { reason, usage, text, text_truncated, error, .. } => {
                 TurnOutcome::Done { reason, usage, text, text_truncated, error, session: s }
             }
+            TurnOutcome::Ended { state, text, text_truncated, error, .. } => {
+                TurnOutcome::Ended { state, text, text_truncated, error, session: s }
+            }
             other => other,
         })
     }
@@ -1340,6 +1356,8 @@ enum TurnOutcome {
         turn_started: bool,
         session: SessionSummary,
     },
+    /// daemon 已记录这条消息的送达不确定标记。
+    DeliveryUncertain,
     /// 消息没有被处理：会话闲着，它没开过 turn，也不在队列里（排队时被 `session.cancel` 清掉了）。
     Dropped {
         session: SessionSummary,
@@ -1422,6 +1440,10 @@ impl TurnOutcome {
                 } else {
                     "The wait ran out before the turn was reported finished. Check the state with read_session."
                 });
+            }
+            TurnOutcome::DeliveryUncertain => {
+                v["outcome"] = json!("delivery_uncertain");
+                v["note"] = json!("The agent did not confirm reading the message. Check the conversation before sending it again, since it may already have been read.");
             }
             TurnOutcome::Dropped { session } => {
                 v["outcome"] = json!("dropped");
@@ -2151,6 +2173,42 @@ mod tests {
         );
         let v = text_of(&t.call("send_message", json!({ "session": SID, "message": "hi" })).await.unwrap());
         assert_eq!((v["outcome"].as_str(), v["text"].as_str()), (Some("completed"), Some("partial rest")), "{v}");
+    }
+
+    #[tokio::test]
+    async fn send_message_reports_uncertainty_instead_of_the_turn_result() {
+        for (status, reason) in [("error", "error"), ("idle", "cancelled"), ("ended", "completed"), ("interrupted", "")]
+        {
+            let first = vec![text_in(4, 1, "response to the old message"), user_msg(5)];
+            let mut last =
+                vec![event(SID, 6, json!({ "type": "message_delivery", "message_id": "{mid}", "state": "uncertain" }))];
+            if !reason.is_empty() {
+                last.push(event_in(SID, 7, 1, json!({ "type": "turn_done", "turn_id": 1, "reason": reason })));
+            }
+            last.push(event(SID, 8, json!({ "type": "status", "state": status })));
+            for pages in [vec![first.clone(), last.clone()], vec![[first.clone(), last].concat()]] {
+                let node = scripted_pages(pages, json!({ "turn_id": 1, "queued": false }), status, 8, "ask");
+                let t = tools(node, Options::default());
+                let v = text_of(&t.call("send_message", json!({ "session": SID, "message": "hi" })).await.unwrap());
+                assert_eq!(v["outcome"], "delivery_uncertain", "{v}");
+                assert!(v.get("text").is_none(), "{v}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn send_message_ignores_another_messages_uncertain_delivery() {
+        let script = vec![
+            user_msg(5),
+            event(SID, 6, json!({ "type": "message_delivery", "message_id": "other", "state": "uncertain" })),
+            text_in(7, 1, "answer to my message"),
+            done_event(8, 1, 9),
+        ];
+        let node = scripted_pages(vec![script], json!({ "turn_id": 1, "queued": false }), "idle", 8, "ask");
+        let t = tools(node, Options::default());
+        let v = text_of(&t.call("send_message", json!({ "session": SID, "message": "hi" })).await.unwrap());
+        assert_eq!(v["outcome"], "completed", "{v}");
+        assert_eq!(v["text"], "answer to my message", "{v}");
     }
 
     #[tokio::test]

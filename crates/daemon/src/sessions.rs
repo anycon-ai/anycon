@@ -197,10 +197,11 @@ struct TurnRt {
     preparing: bool,
     /// agent 自己开始的 turn（adapter 的 `TurnStarted`，没有用户消息，daemon.md § 7.5）。
     by_agent: bool,
-    /// 已交给 adapter、还没确认模型读到的插话（`message_id`，按派发顺序）：派发时记下，adapter 报 `InterjectionRead` 或者
-    /// 插话被拒（退回队列）时划掉。turn 以 `cancelled` 收尾时仍在这里的，记 `message_delivery { uncertain }`（daemon.md § 7.5）；
-    /// 别的收尾方式直接丢掉。派发时就记，是因为 turn 可能在 `send` 还没返回时由 daemon 自己判定为取消（取消宽限到期、
-    /// `session.restart`）：进程随后被收掉，这条消息即使 adapter 已经接受也不会有人读到。
+    /// 合并后交给 driver 开轮、尚未收到模型响应的消息。
+    opening_messages: Vec<String>,
+    /// agent 自己的 turn 撞上开轮时，合并到同一轮里的这段输出无法确认用户消息。
+    overlaps_agent_turn: bool,
+    /// 已交给 driver、尚未确认读到的插话（按派发顺序）。即使 `Send` 还在命令通道里也算待确认。
     unread_interjections: Vec<String>,
 }
 
@@ -222,6 +223,8 @@ struct St {
     /// 已经交给 driver、还没有结果的插话条数。大于 0 时后来的消息只入队、不开新 turn：
     /// 否则插话失败退回的消息会排在它后面，agent 看到的顺序和用户发的相反。
     interjecting: u32,
+    /// 正常收尾时仍未返回投递结果的插话。当前 driver 拒收后仍可按顺序退回积压。
+    interjection_after_turn: Option<String>,
     /// 进程拉起时项目目录的 canonical 路径（没有项目为 `None`）。复用活着的进程开新 turn 之前核对它没变。
     spawn_dir: Option<PathBuf>,
     /// 正在升格成项目（`promote` 的第二步，不持会话锁）：这段时间 `send` 返回 `busy`。
@@ -318,6 +321,7 @@ impl St {
             backlog: vec![],
             next_ord: 0,
             interjecting: 0,
+            interjection_after_turn: None,
             spawn_dir: None,
             promoting: false,
             scratch_copy: Arc::new(AsyncMutex::new(())),
@@ -597,6 +601,9 @@ impl Sessions {
             }
             let mut st = St::new(row);
             st.wt = wt;
+            if self.mark_pending_deliveries_uncertain(&mut st).await {
+                self.persist(&st).await;
+            }
             if was_active {
                 // 孤儿会话：把没有答复的权限请求在历史里收尾，状态改为 interrupted
                 for rid in self.d.store.unresolved_permissions(&id).await.unwrap_or_default() {
@@ -691,15 +698,65 @@ impl Sessions {
             | Event::TitleChanged { .. } => None,
             _ => st.turn.as_ref().map(|t| t.turn_id),
         };
-        st.row.last_seq += 1;
-        let se =
-            SessionEvent { session_id: st.row.id.clone(), seq: st.row.last_seq, ts_ms: now_ms(), turn_id, event: ev };
+        let se = SessionEvent {
+            session_id: st.row.id.clone(),
+            seq: st.row.last_seq + 1,
+            ts_ms: now_ms(),
+            turn_id,
+            event: ev,
+        };
         if let Err(e) = self.d.store.append_event(&se).await {
             tracing::error!(session = %st.row.id, seq = se.seq, error = %e, "failed to persist event");
         }
-        st.row.updated_ms = se.ts_ms;
-        self.d.clients.to_watchers(&st.row.id, methods::SESSION_EVENT, &se);
+        self.publish_event(st, &se);
         se
+    }
+
+    fn publish_event(&self, st: &mut St, se: &SessionEvent) {
+        st.row.last_seq = se.seq;
+        st.row.updated_ms = se.ts_ms;
+        self.d.clients.to_watchers(&st.row.id, methods::SESSION_EVENT, se);
+    }
+
+    async fn mark_delivery_uncertain(&self, st: &mut St, message_id: String, turn_id: Option<u64>) -> bool {
+        let se = SessionEvent {
+            session_id: st.row.id.clone(),
+            seq: st.row.last_seq + 1,
+            ts_ms: now_ms(),
+            turn_id,
+            event: Event::MessageDelivery { message_id: message_id.clone(), state: MessageDeliveryState::Uncertain },
+        };
+        match self.d.store.record_uncertain_delivery(&se, &message_id).await {
+            Ok(true) => {
+                self.publish_event(st, &se);
+                true
+            }
+            Ok(false) => false,
+            Err(e) => {
+                tracing::error!(session = %st.row.id, error = %e, "failed to record uncertain delivery");
+                false
+            }
+        }
+    }
+
+    /// 关闭或恢复节点时，内存里的命令和队列不能接续。只收尾尚未确认的持久记录。
+    async fn mark_pending_deliveries_uncertain(&self, st: &mut St) -> bool {
+        let before = st.row.last_seq;
+        match self.d.store.pending_message_deliveries(&st.row.id).await {
+            Ok(pending) => {
+                for id in pending {
+                    self.mark_delivery_uncertain(st, id, None).await;
+                }
+            }
+            Err(e) => tracing::error!(session = %st.row.id, error = %e, "failed to load pending message deliveries"),
+        }
+        st.row.last_seq != before
+    }
+
+    async fn discard_backlog(&self, st: &mut St) {
+        for msg in std::mem::take(&mut st.backlog) {
+            self.mark_delivery_uncertain(st, msg.message_id, None).await;
+        }
     }
 
     async fn persist(&self, st: &St) {
@@ -1158,7 +1215,7 @@ impl Sessions {
                 p.prompt.unwrap_or_default(),
                 blobs.iter().map(|row| self.d.blobs.attached(row)).collect(),
             )
-            .await;
+            .await?;
         }
         Ok(self.summary(&guard))
     }
@@ -1365,7 +1422,7 @@ impl Sessions {
             self.d.blobs.bind(&st.row.id, &rows).await?;
             rows.iter().map(|r| self.d.blobs.attached(r)).collect()
         };
-        Ok(self.accept_message(sess, st, caller, message_id, content, attached).await)
+        self.accept_message(sess, st, caller, message_id, content, attached).await
     }
 
     /// 记录已校验、附件已绑定的消息，并投递或排队。
@@ -1377,20 +1434,27 @@ impl Sessions {
         message_id: String,
         content: String,
         attached: Vec<Attached>,
-    ) -> SessionSendResult {
+    ) -> RpcResult<SessionSendResult> {
         // 事件里写 daemon 的记录（含宽高），不是客户端给的
         let refs: Vec<AttachmentRef> = attached.iter().map(|a| a.reference.clone()).collect();
-        // 用户消息进事件流
-        self.emit(
-            st,
-            Event::UserMessage {
+        // 用户事件和待确认项一起落库，之后才允许入队或交给 driver。
+        let se = SessionEvent {
+            session_id: st.row.id.clone(),
+            seq: st.row.last_seq + 1,
+            ts_ms: now_ms(),
+            turn_id: None,
+            event: Event::UserMessage {
                 message_id: message_id.clone(),
                 content: content.clone(),
                 by_device: caller.device_id.clone(),
                 attachments: refs.clone(),
             },
-        )
-        .await;
+        };
+        self.d.store.accept_user_message(&se, &message_id).await.map_err(|error| {
+            tracing::error!(session = %st.row.id, %error, "failed to persist accepted message");
+            err(ErrorCode::Internal, "cannot record the user message")
+        })?;
+        self.publish_event(st, &se);
         // 全文索引只收文字；没有文字（只有图片）不索引
         warn_err(
             "index user text",
@@ -1440,7 +1504,7 @@ impl Sessions {
                             self.fail_turn_with(st, &stable_code_str(&e), e.message.clone(), true).await;
                         }
                         self.persist(st).await;
-                        return SessionSendResult { turn_id: None, queued: true, duplicate: false };
+                        return Ok(SessionSendResult { turn_id: None, queued: true, duplicate: false });
                     }
                 }
                 if st.driver.is_some() {
@@ -1454,10 +1518,14 @@ impl Sessions {
                     if let Some(t) = st.turn.as_mut() {
                         t.unread_interjections.push(msg.message_id.clone());
                     }
-                    if let Some(d) = &st.driver {
-                        let _ = d.tx.send(DriverCmd::Send { input, retry: Some(msg), place });
+                    if st
+                        .driver
+                        .as_ref()
+                        .is_none_or(|d| d.tx.send(DriverCmd::Send { input, retry: Some(msg), place }).is_err())
+                    {
+                        self.fail_turn_with(st, "agent_exited", "agent command channel closed".into(), true).await;
                     }
-                    return SessionSendResult { turn_id: Some(turn_id), queued: false, duplicate: false };
+                    return Ok(SessionSendResult { turn_id: Some(turn_id), queued: false, duplicate: false });
                 }
             }
             let msg = self.new_backlog(st, message_id, content, ts, attached);
@@ -1468,14 +1536,18 @@ impl Sessions {
             }
             self.notify_changed(st);
             self.persist(st).await;
-            return SessionSendResult { turn_id: None, queued: true, duplicate: false };
+            return Ok(SessionSendResult { turn_id: None, queued: true, duplicate: false });
         }
 
         let msg = self.new_backlog(st, message_id, content, ts, attached);
         st.backlog.push(msg);
         self.persist(st).await;
         self.try_begin(sess, st).await;
-        SessionSendResult { turn_id: st.turn.as_ref().map(|t| t.turn_id), queued: st.turn.is_none(), duplicate: false }
+        Ok(SessionSendResult {
+            turn_id: st.turn.as_ref().map(|t| t.turn_id),
+            queued: st.turn.is_none(),
+            duplicate: false,
+        })
     }
 
     fn new_backlog(
@@ -1536,13 +1608,15 @@ impl Sessions {
             cancel_requested_at: None,
             preparing: !wt_ready,
             by_agent: false,
+            opening_messages: Vec::new(),
+            overlaps_agent_turn: false,
             unread_interjections: Vec::new(),
         });
         self.set_status(st, SessionStatus::Starting, None).await;
         self.emit(st, Event::TurnStart { turn_id, message_id: first_msg.clone() }).await;
         warn_err("record turn start", self.d.store.turn_start(&st.row.id, turn_id, &first_msg, now_ms()).await);
         if let Err(e) = self.recheck_settings(st) {
-            st.backlog.clear();
+            self.discard_backlog(st).await;
             self.fail_turn_with(st, &stable_code_str(&e), e.message.clone(), true).await;
             return;
         }
@@ -1569,8 +1643,7 @@ impl Sessions {
                 return;
             }
             let cwd = self.session_cwd(st);
-            let left = self.dispatch(st, cwd);
-            self.announce_leftover(st, left).await;
+            self.dispatch(st, cwd).await;
         } else {
             if let Some(d) = self.detach_driver(st).await {
                 self.retire(st, d);
@@ -1717,6 +1790,11 @@ impl Sessions {
     /// 它们不会再有下文（否则界面永远显示「运行中」）。会话本身要被删除的路径用不带 `emit` 的 `detach`。
     async fn detach_driver(&self, st: &mut St) -> Option<Driver> {
         let d = self.detach(st);
+        if let Some(id) = st.interjection_after_turn.take() {
+            if self.mark_delivery_uncertain(st, id, None).await {
+                self.persist(st).await;
+            }
+        }
         self.cancel_open_tasks(st).await;
         d
     }
@@ -1746,10 +1824,10 @@ impl Sessions {
 
     /// 把 backlog 合并后交给 driver。合并按消息顺序收：附件累计超过 20 个或 20 MiB（Claude 一次请求的体积有上限）
     /// 就停，剩下的留在队列里，本 turn 结束后自动作为下一个 turn 发出；第一条总是收（单条消息的附件在 `send` 时已经核对过上限）。
-    /// `cwd` 是会话现在的工作目录（agent 不原生收的附件要落到那里，ADR-44）。返回留在队列里的消息条数。
-    fn dispatch(&self, st: &mut St, cwd: Option<WorkDir>) -> usize {
+    /// `cwd` 是会话现在的工作目录（agent 不原生收的附件要落到那里，ADR-44）。
+    async fn dispatch(self: &Arc<Self>, st: &mut St, cwd: Option<WorkDir>) {
         if st.backlog.is_empty() {
-            return 0;
+            return;
         }
         let max_bytes = self.d.blobs.message_bytes_limit();
         let (mut count, mut bytes, mut take) = (0usize, 0u64, 0usize);
@@ -1776,11 +1854,14 @@ impl Sessions {
         );
         if let Some(t) = st.turn.as_mut() {
             t.dispatched = true;
+            t.opening_messages = msgs.into_iter().map(|m| m.message_id).collect();
         }
-        if let Some(d) = &st.driver {
-            let _ = d.tx.send(DriverCmd::Send { input, retry: None, place });
+        if st.driver.as_ref().is_none_or(|d| d.tx.send(DriverCmd::Send { input, retry: None, place }).is_err()) {
+            self.fail_turn_with(st, "agent_exited", "agent command channel closed".into(), true).await;
+        } else {
+            let left = st.backlog.len();
+            self.announce_leftover(st, left).await;
         }
-        st.backlog.len()
     }
 
     /// 该会话的 agent 原生收的附件 mime（`capabilities.attachments`，现在的探测结果）。
@@ -1883,7 +1964,7 @@ impl Sessions {
                 .filter(|_| self.d.agents.info(&st.row.agent).is_some_and(|i| i.capabilities.resume));
             // 配置在等待期间可能又变了：拉起前再复核一次
             if let Err(e) = self.recheck_settings(&st) {
-                st.backlog.clear();
+                self.discard_backlog(&mut st).await;
                 self.fail_turn_with(&mut st, &stable_code_str(&e), e.message.clone(), true).await;
                 return;
             }
@@ -1978,8 +2059,7 @@ impl Sessions {
                 let place_cwd = WorkDir { cwd: wt_dir.clone().unwrap_or_else(|| cwd.clone()), boundary: cwd.clone() };
                 st.spawn_dir = cwd_project.is_some().then_some(cwd);
                 st.driver = Some(driver);
-                let left = self.dispatch(&mut st, Some(place_cwd));
-                self.announce_leftover(&mut st, left).await;
+                self.dispatch(&mut st, Some(place_cwd)).await;
             }
             Ok((driver, _, _)) => {
                 // 拉起期间 turn 已经结束（取消 / 超时 / 删除）：新进程没人要了
@@ -2150,15 +2230,24 @@ impl Sessions {
         let Some(turn) = st.turn.as_ref() else { return };
         let turn_id = turn.turn_id;
         let by_agent = turn.by_agent;
-        let unread = st.turn.as_mut().map(|t| std::mem::take(&mut t.unread_interjections)).unwrap_or_default();
+        let completed = matches!(reason, TurnDoneReason::Completed | TurnDoneReason::MaxTurns | TurnDoneReason::Budget);
+        // 进程直接退出不等于 adapter 已经报告这一轮完成，即使退出码为 0。
+        let reported_completion = completed && force_status.is_none();
+        if reported_completion {
+            self.confirm_opening_messages(st).await;
+        }
+        let turn = st.turn.as_mut().expect("ending turn is still present");
+        let mut unread = std::mem::take(&mut turn.unread_interjections);
+        let opening = std::mem::take(&mut turn.opening_messages);
+        // 正常结束时，若有一条插话仍在 driver 的命令通道，允许当前 driver 拒收后按原顺序退回。
+        // 单个 driver 顺序处理事件与命令，尚未处理的这条总是最后派发的插话。
+        if reported_completion && st.interjecting != 0 && !unread.is_empty() {
+            st.interjection_after_turn = unread.pop();
+        }
         self.deny_all_inner(st, "turn ended", false).await;
         self.flush_text(st).await;
-        // 取消时 adapter 已经接受、却没确认读到的插话：agent 可能把它连同 turn 一起丢了（Codex），也可能已经读到。
-        // 标成「送达不确定」，由用户决定要不要重发；不自动重发（可能重复）。别的收尾方式（正常结束、出错）不标
-        if reason == TurnDoneReason::Cancelled {
-            for message_id in unread {
-                self.emit(st, Event::MessageDelivery { message_id, state: MessageDeliveryState::Uncertain }).await;
-            }
+        for id in opening.into_iter().chain(unread) {
+            self.mark_delivery_uncertain(st, id, Some(turn_id)).await;
         }
         self.emit(st, Event::TurnDone { turn_id, reason, usage: usage.clone() }).await;
         let reason_s = match reason {
@@ -2191,8 +2280,6 @@ impl Sessions {
             st.pending_results.push(crate::todo_dispatch::PendingResult { turn: turn_id, text, truncated });
             // 在结果记进「经过」之前，这一项的 `activity` 算 `working`（§ 22.3）
             self.todo_signal.hold(&st.row.id);
-            let completed =
-                matches!(reason, TurnDoneReason::Completed | TurnDoneReason::MaxTurns | TurnDoneReason::Budget);
             if !(completed && st.background_tasks > 0) {
                 self.release_pending_results(st);
             }
@@ -2363,6 +2450,7 @@ impl Sessions {
             }
             AgentEvent::Permission(p) => {
                 self.mark_first_event(&mut st).await;
+                self.confirm_opening_response(&mut st).await;
                 self.on_permission(&mut st, p).await;
             }
             AgentEvent::PermissionWithdrawn { request_id } => {
@@ -2376,10 +2464,20 @@ impl Sessions {
             AgentEvent::InterjectionRead { message_id } => {
                 // 模型读到了：不再可疑。没有 turn / 不认识的 id（重复的通知、已经收尾的 turn）什么都不做
                 if let Some(turn) = st.turn.as_mut() {
-                    turn.unread_interjections.retain(|m| m != &message_id);
+                    if turn.unread_interjections.contains(&message_id) {
+                        match self.d.store.confirm_message_deliveries(sid, std::slice::from_ref(&message_id)).await {
+                            Ok(()) => turn.unread_interjections.retain(|m| m != &message_id),
+                            Err(e) => {
+                                tracing::error!(session = %sid, error = %e, "failed to confirm interjection delivery")
+                            }
+                        }
+                    }
                 }
             }
             AgentEvent::TurnStarted => {
+                if let Some(turn) = st.turn.as_mut() {
+                    turn.overlaps_agent_turn = true;
+                }
                 self.begin_agent_turn(&mut st).await;
             }
             AgentEvent::Background { tasks } => {
@@ -2416,6 +2514,8 @@ impl Sessions {
             cancel_requested_at: None,
             preparing: false,
             by_agent: true,
+            opening_messages: Vec::new(),
+            overlaps_agent_turn: false,
             unread_interjections: Vec::new(),
         });
         self.set_status(st, SessionStatus::Running, None).await;
@@ -2465,7 +2565,30 @@ impl Sessions {
         }
     }
 
+    async fn confirm_opening_messages(&self, st: &mut St) {
+        let Some(turn) = st.turn.as_mut() else { return };
+        if turn.opening_messages.is_empty() {
+            return;
+        }
+        match self.d.store.confirm_message_deliveries(&st.row.id, &turn.opening_messages).await {
+            Ok(()) => turn.opening_messages.clear(),
+            Err(error) => tracing::error!(session = %st.row.id, %error, "failed to confirm turn input delivery"),
+        }
+    }
+
+    async fn confirm_opening_response(&self, st: &mut St) {
+        if st.turn.as_ref().is_some_and(|turn| !turn.overlaps_agent_turn) {
+            self.confirm_opening_messages(st).await;
+        }
+    }
+
     async fn on_event(self: &Arc<Self>, st: &mut St, e: Event) {
+        if matches!(
+            e,
+            Event::TextDelta { .. } | Event::ThinkingDelta { .. } | Event::ToolCall { .. } | Event::Plan { .. }
+        ) {
+            self.confirm_opening_response(st).await;
+        }
         match e {
             // 这些由 daemon 生成，adapter 不该发
             Event::UserMessage { .. }
@@ -2719,8 +2842,12 @@ impl Sessions {
     async fn on_exited(self: &Arc<Self>, st: &mut St, code: Option<i32>, error: Option<String>) {
         // 推进代号：这个 driver 之后的任何事件（包括通道关闭时合成的 Exited）都会被丢弃，一次退出只处理一次
         self.detach_driver(st).await;
+        let failed = error.is_some() || code.is_some_and(|c| c != 0);
+        // 正常退出且不支持续接的会话不能再 send，积压消息已经没有派发机会。
+        if !failed && !self.d.agents.info(&st.row.agent).is_some_and(|i| i.capabilities.resume) {
+            self.discard_backlog(st).await;
+        }
         if st.turn.is_some() {
-            let failed = error.is_some() || code.is_some_and(|c| c != 0);
             let msg = error.clone().unwrap_or_else(|| format!("agent exited (code {code:?})"));
             if failed {
                 if !st.saw_exit_error {
@@ -2744,7 +2871,7 @@ impl Sessions {
         } else {
             // 没有 turn 在跑时 agent 自己退出了
             self.deny_all(st, "agent exited").await;
-            if error.is_some() || code.is_some_and(|c| c != 0) {
+            if failed {
                 self.emit(
                     st,
                     Event::Error {
@@ -2768,7 +2895,7 @@ impl Sessions {
     async fn on_fork_source_reused(self: &Arc<Self>, st: &mut St) {
         st.row.pending_fork = None;
         st.row.fork_source_reused = true;
-        st.backlog.clear();
+        self.discard_backlog(st).await;
         if st.queued {
             st.queued = false;
             self.sched.lock().unwrap().remove(&st.row.id);
@@ -2795,6 +2922,15 @@ impl Sessions {
         self.notify_error(st).await;
     }
 
+    /// 事件优先于命令：driver 取到插话命令时，原 turn 可能已经结束。
+    async fn can_send_interjection(&self, sid: &str, gen: u64, message_id: &str) -> bool {
+        let Ok(sess) = self.get(sid) else { return false };
+        let st = sess.st.lock().await;
+        !st.deleted
+            && st.driver_gen == gen
+            && st.turn.as_ref().is_some_and(|t| t.unread_interjections.iter().any(|id| id == message_id))
+    }
+
     /// driver 报告一次**插话**送进去了（`send` 返回 `Ok`）。如果这期间 turn 已经结束、积压里有消息在等它的结果
     /// （有插话没结果时后来的消息只入队），现在可以接着开下一个 turn 了。
     ///
@@ -2803,11 +2939,15 @@ impl Sessions {
     async fn on_interject_done(self: &Arc<Self>, sid: &str, gen: u64) {
         let Ok(sess) = self.get(sid) else { return };
         let mut st = sess.st.lock().await;
-        if st.driver_gen != gen {
+        if st.deleted || st.driver_gen != gen {
             return;
         }
         st.interjecting = st.interjecting.saturating_sub(1);
-        if !st.deleted && st.turn.is_none() && st.interjecting == 0 && !st.backlog.is_empty() {
+        if let Some(id) = st.interjection_after_turn.take() {
+            self.mark_delivery_uncertain(&mut st, id, None).await;
+            self.persist(&st).await;
+        }
+        if st.turn.is_none() && st.interjecting == 0 && !st.backlog.is_empty() {
             self.requeue_for_backlog(&mut st).await;
         }
     }
@@ -2818,11 +2958,33 @@ impl Sessions {
     async fn on_interject_failed(self: &Arc<Self>, sid: &str, gen: u64, msg: Backlog, e: AdapterError) {
         let Ok(sess) = self.get(sid) else { return };
         let mut st = sess.st.lock().await;
-        // 摘掉 driver 后不能再把旧消息插到新 turn 后面。取消收尾时已为未确认的插话标记送达不确定。
-        if st.deleted || st.driver_gen != gen {
+        if st.deleted {
+            return;
+        }
+        // 摘掉 driver 后不能再把旧消息插到新 turn 后面。已确认或已标记时待确认记录已删除。
+        if st.driver_gen != gen {
+            if self.mark_delivery_uncertain(&mut st, msg.message_id, None).await {
+                self.persist(&st).await;
+            }
             return;
         }
         st.interjecting = st.interjecting.saturating_sub(1);
+        st.interjection_after_turn = None;
+        match self.d.store.message_delivery_pending(sid, &msg.message_id).await {
+            Ok(true) => {}
+            result => {
+                if let Err(error) = result {
+                    tracing::error!(session = %sid, %error, "failed to check pending interjection delivery");
+                    let turn_id = st.turn.as_ref().map(|t| t.turn_id);
+                    self.mark_delivery_uncertain(&mut st, msg.message_id, turn_id).await;
+                    self.persist(&st).await;
+                }
+                if st.turn.is_none() && st.interjecting == 0 && !st.backlog.is_empty() {
+                    self.requeue_for_backlog(&mut st).await;
+                }
+                return;
+            }
+        }
         // 被拒的插话没有被 agent 接受过，不会有「送达不确定」；它退回队列，作为下一个 turn 发出
         if let Some(turn) = st.turn.as_mut() {
             turn.unread_interjections.retain(|m| m != &msg.message_id);
@@ -3157,14 +3319,14 @@ impl Sessions {
             SessionStatus::Queued => {
                 self.sched.lock().unwrap().remove(&st.row.id);
                 st.queued = false;
-                st.backlog.clear();
+                self.discard_backlog(&mut st).await;
                 self.set_status(&mut st, SessionStatus::Idle, None).await;
             }
             SessionStatus::Starting | SessionStatus::Running | SessionStatus::WaitingPermission => {
                 self.deny_all(&mut st, "cancelled").await;
                 if st.driver.is_none() {
                     // 还在拉起进程：直接收尾，finish_begin 发现 turn 已变会把新进程关掉
-                    st.backlog.clear();
+                    self.discard_backlog(&mut st).await;
                     self.end_turn(&mut st, TurnDoneReason::Cancelled, None, None).await;
                 } else {
                     if let Some(t) = st.turn.as_mut() {
@@ -3178,7 +3340,7 @@ impl Sessions {
             _ => {
                 // 没有 turn 在跑：留在队列里等下一个 turn 的消息（比如目录没恢复时被挡下的）由取消清空
                 if st.turn.is_none() && !st.backlog.is_empty() {
-                    st.backlog.clear();
+                    self.discard_backlog(&mut st).await;
                     self.persist(&st).await;
                     self.notify_changed(&st);
                 }
@@ -3260,7 +3422,7 @@ impl Sessions {
             self.deny_all(&mut st, "session restarted").await;
             let old = self.detach_driver(&mut st).await;
             if st.turn.is_some() {
-                st.backlog.clear();
+                self.discard_backlog(&mut st).await;
                 self.end_turn(&mut st, TurnDoneReason::Cancelled, None, None).await;
             } else if st.row.status == SessionStatus::Queued {
                 self.sched.lock().unwrap().remove(&st.row.id);
@@ -4025,7 +4187,7 @@ impl Sessions {
                     if let Some(d) = self.detach_driver(&mut st).await {
                         self.retire(&mut st, d);
                     }
-                    st.backlog.clear();
+                    self.discard_backlog(&mut st).await;
                     self.end_turn(&mut st, TurnDoneReason::Cancelled, None, None).await;
                     continue;
                 }
@@ -4217,11 +4379,15 @@ impl Sessions {
             if let Some(d) = self.detach_driver(&mut st).await {
                 drivers.push(d);
             }
+            let marked = self.mark_pending_deliveries_uncertain(&mut st).await;
+            st.turn = None;
+            st.backlog.clear();
+            st.queued = false;
+            self.sched.lock().unwrap().remove(&st.row.id);
             if active {
-                st.turn = None;
-                st.queued = false;
-                self.sched.lock().unwrap().remove(&st.row.id);
                 self.set_status(&mut st, SessionStatus::Interrupted, None).await;
+            } else if marked {
+                self.persist(&st).await;
             }
         }
         let all = futures::future::join_all(drivers.into_iter().map(shutdown_driver));
@@ -4341,6 +4507,13 @@ async fn driver_loop(
                 };
                 match cmd {
                     DriverCmd::Send { mut input, retry, place } => {
+                        let retry = match retry {
+                            Some(msg) if !sessions.can_send_interjection(&sid, gen, &msg.message_id).await => {
+                                sessions.on_interject_failed(&sid, gen, msg, AdapterError::TurnEnded).await;
+                                continue;
+                            }
+                            retry => retry,
+                        };
                         // agent 不原生收的附件先落到工作目录（ADR-44）；落不了的不送进 adapter
                         if let Some(job) = place {
                             match sessions.place_files(job, input.content.is_empty()).await {
@@ -4622,6 +4795,192 @@ mod interject_order_tests {
             .unwrap()
     }
 
+    fn user_event(sid: &str, seq: u64, mid: &str) -> SessionEvent {
+        SessionEvent {
+            session_id: sid.into(),
+            seq,
+            ts_ms: now_ms(),
+            turn_id: None,
+            event: Event::UserMessage {
+                message_id: mid.into(),
+                content: if mid == "m2" { "second message".into() } else { mid.into() },
+                by_device: "a".into(),
+                attachments: vec![],
+            },
+        }
+    }
+
+    async fn history(td: &TestDaemon, c: &mut crate::testutil::TestClient, sid: &str) -> Vec<SessionEvent> {
+        let history: anycon_protocol::SessionHistoryResult =
+            c.call(td, methods::SESSION_HISTORY, json!({ "session_id": sid })).await.unwrap();
+        history.events
+    }
+
+    fn assert_delivery(events: &[SessionEvent], mid: &str, expected: usize) {
+        let count = events
+            .iter()
+            .filter(|ev| matches!(&ev.event, Event::MessageDelivery { message_id, state: MessageDeliveryState::Uncertain } if message_id == mid))
+            .count();
+        assert_eq!(count, expected, "unexpected number of delivery markers for {mid}: {events:?}");
+    }
+
+    async fn wait_for_status(td: &TestDaemon, c: &mut crate::testutil::TestClient, sid: &str, status: SessionStatus) {
+        let t = Instant::now();
+        loop {
+            let s: SessionSummary = c.call(td, methods::SESSION_GET, json!({ "session_id": sid })).await.unwrap();
+            if s.status == status {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(10), "expected {status:?}, got {:?}", s.status);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn start_running(td: &TestDaemon, c: &mut crate::testutil::TestClient) -> String {
+        td.fake.interject.store(true, std::sync::atomic::Ordering::SeqCst);
+        td.fake.interject_folds_into_turn.store(true, std::sync::atomic::Ordering::SeqCst);
+        td.ctx.agents.refresh_all().await;
+        let s: SessionSummary = c
+            .call(td, methods::SESSION_CREATE, json!({ "agent": "fake", "prompt": "hold this", "message_id": "m1" }))
+            .await
+            .unwrap();
+        wait_for_status(td, c, &s.id, SessionStatus::Running).await;
+        s.id
+    }
+
+    #[tokio::test]
+    async fn error_and_restart_mark_in_flight_interjections_before_the_late_failure() {
+        use crate::testutil::InterjectFailure;
+
+        for cancel in [false, true] {
+            let td = TestDaemon::start().await;
+            let mut c = td.client("a");
+            let sid = start_running(&td, &mut c).await;
+            let entered = Arc::new(tokio::sync::Notify::new());
+            *td.fake.interject_failure.lock().unwrap() = Some(InterjectFailure::HangThenReject(entered.clone()));
+            let result = send(&td, &mut c, &sid, "m2", "the in-flight interjection").await;
+            assert_eq!((result.turn_id, result.queued), (Some(1), false));
+            tokio::time::timeout(Duration::from_secs(10), entered.notified()).await.unwrap();
+            let queued = send(&td, &mut c, &sid, "m3", "the next message").await;
+            assert!(queued.queued);
+
+            let sessions = td.ctx.sessions.clone();
+            let sess = sessions.get(&sid).unwrap();
+            let restart = cancel.then(|| {
+                let sessions = sessions.clone();
+                let sid = sid.clone();
+                tokio::spawn(async move { sessions.restart(&sid).await.unwrap() })
+            });
+            if !cancel {
+                let mut st = sess.st.lock().await;
+                sessions.fail_turn_with(&mut st, "not_found", "project directory changed".into(), true).await;
+            }
+            let status = if cancel { SessionStatus::Idle } else { SessionStatus::Error };
+            wait_for_status(&td, &mut c, &sid, status).await;
+            let before = history(&td, &mut c, &sid).await;
+            assert_delivery(&before, "m2", 1);
+            assert_delivery(&before, "m3", usize::from(cancel));
+            let marker = before
+                .iter()
+                .find(|ev| matches!(&ev.event, Event::MessageDelivery { message_id, .. } if message_id == "m2"))
+                .unwrap();
+            let done = before.iter().find(|ev| matches!(&ev.event, Event::TurnDone { .. })).unwrap();
+            assert!(marker.seq < done.seq);
+
+            let closing = sess.st.lock().await.closing.clone().unwrap();
+            td.fake.interject_gate.notify_one();
+            tokio::time::timeout(Duration::from_secs(10), closing).await.unwrap();
+            if let Some(restart) = restart {
+                restart.await.unwrap();
+            }
+            assert_delivery(&history(&td, &mut c, &sid).await, "m2", 1);
+            let st = sess.st.lock().await;
+            let expected: &[&str] = if cancel { &[] } else { &["m3"] };
+            assert!(st.backlog.iter().map(|m| m.message_id.as_str()).eq(expected.iter().copied()));
+            drop(st);
+            td.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn exit_marks_the_interjection_even_when_the_driver_never_dequeues_the_send() {
+        for (code, status) in [(1, SessionStatus::Error), (0, SessionStatus::Ended)] {
+            let td = TestDaemon::start().await;
+            let mut c = td.client("a");
+            let sid = start_running(&td, &mut c).await;
+            let sessions = td.ctx.sessions.clone();
+            let sess = sessions.get(&sid).unwrap();
+            let handle = td.fake.last_handle();
+            {
+                let mut st = sess.st.lock().await;
+                // 先把 Exited 放进优先处理的事件通道，再放 Send。两个操作都在同一把会话锁下完成。
+                handle.inject(AgentEvent::Exited { code: Some(code), error: None }).await;
+                let r = sessions
+                    .accept_message(&sess, &mut st, &Caller::daemon(), "m2".into(), "queued on driver".into(), vec![])
+                    .await
+                    .unwrap();
+                assert_eq!((r.turn_id, r.queued), (Some(1), false));
+            }
+            wait_for_status(&td, &mut c, &sid, status).await;
+            assert_delivery(&history(&td, &mut c, &sid).await, "m2", 1);
+            assert!(handle.inputs.lock().unwrap().iter().all(|i| !i.interject));
+            td.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_marks_unconfirmed_interjections_and_the_marker_survives_restart() {
+        let mut td = TestDaemon::start().await;
+        let mut c = td.client("a");
+        let sid = start_running(&td, &mut c).await;
+        let r = send(&td, &mut c, &sid, "m2", "unconfirmed when the node shuts down").await;
+        assert_eq!((r.turn_id, r.queued), (Some(1), false));
+        td.stop().await;
+        let store = Store::open(&td.paths.db()).await.unwrap();
+        assert!(store.pending_message_deliveries(&sid).await.unwrap().is_empty());
+        store.close().await;
+
+        td.start_again().await;
+        wait_for_status(&td, &mut c, &sid, SessionStatus::Interrupted).await;
+        let events = history(&td, &mut c, &sid).await;
+        assert_delivery(&events, "m1", 0);
+        assert_delivery(&events, "m2", 1);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn startup_marks_durable_pending_messages_once_and_leaves_confirmed_messages_alone() {
+        let mut td = TestDaemon::start().await;
+        let mut c = td.client("a");
+        let s: SessionSummary = c
+            .call(&td, methods::SESSION_CREATE, json!({ "agent": "fake", "prompt": "hi", "message_id": "m1" }))
+            .await
+            .unwrap();
+        wait_for_status(&td, &mut c, &s.id, SessionStatus::Idle).await;
+        td.stop().await;
+
+        // 模拟 daemon 来不及收尾：消息提交到了 SQLite，内存里的 driver 和队列已经没有了。
+        let store = Store::open(&td.paths.db()).await.unwrap();
+        let seq = store.max_seq(&s.id).await.unwrap();
+        let mut row = store.load_sessions().await.unwrap().into_iter().find(|row| row.id == s.id).unwrap();
+        row.status = SessionStatus::Running;
+        store.upsert_session(&row).await.unwrap();
+        store.accept_user_message(&user_event(&s.id, seq + 1, "m2"), "m2").await.unwrap();
+        store.accept_user_message(&user_event(&s.id, seq + 2, "m3"), "m3").await.unwrap();
+        store.close().await;
+
+        td.start_again().await;
+        wait_for_status(&td, &mut c, &s.id, SessionStatus::Interrupted).await;
+        for _ in 0..2 {
+            let events = history(&td, &mut c, &s.id).await;
+            assert_delivery(&events, "m1", 0);
+            assert_delivery(&events, "m2", 1);
+            assert_delivery(&events, "m3", 1);
+            td.restart().await;
+        }
+        td.shutdown().await;
+    }
+
     #[tokio::test]
     async fn a_message_that_arrives_while_an_interjection_has_no_result_waits_behind_it() {
         let td = TestDaemon::start().await;
@@ -4647,6 +5006,10 @@ mod interject_order_tests {
             let mut st = sess.st.lock().await;
             assert!(st.turn.is_none() && st.driver.is_some());
             st.interjecting = 1;
+            let ev = user_event(&s.id, st.row.last_seq + 1, "m2");
+            td.ctx.store.accept_user_message(&ev, "m2").await.unwrap();
+            sessions.publish_event(&mut st, &ev);
+            st.interjection_after_turn = Some("m2".into());
             st.driver_gen
         };
         let inputs_before = td.fake.last_handle().inputs.lock().unwrap().len();
@@ -4731,6 +5094,9 @@ mod interject_order_tests {
         let gen = {
             let mut st = sess.st.lock().await;
             st.interjecting = 1; // 现在这个 driver 自己有一条插话没有结果
+            let ev = user_event(&s.id, st.row.last_seq + 1, "m2");
+            td.ctx.store.accept_user_message(&ev, "m2").await.unwrap();
+            sessions.publish_event(&mut st, &ev);
             st.driver_gen
         };
         let old = gen - 1;
@@ -4743,6 +5109,7 @@ mod interject_order_tests {
             assert_eq!(st.interjecting, 1, "a stale failure must not be counted either");
             assert!(st.backlog.is_empty(), "a stale failure must not queue a message behind a newer turn");
         }
+        assert_delivery(&history(&td, &mut c, &s.id).await, "m2", 1);
         td.shutdown().await;
     }
 }

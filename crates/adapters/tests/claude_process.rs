@@ -62,7 +62,20 @@ async fn spawn_send_and_stream_text() {
 
     // 用户消息按 stream-json 格式送到 stdin
     let msgs = fx.stdin_messages();
-    assert_eq!(msgs[0], json!({"type":"user","message":{"role":"user","content":"hello"},"parent_tool_use_id":null}));
+    let point = evs
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::RewindPoint { message_id, position, .. } if message_id == "m" => Some(position),
+            _ => None,
+        })
+        .unwrap();
+    assert!(uuid_like(msgs[0]["uuid"].as_str().unwrap()));
+    assert_eq!(
+        msgs[0],
+        json!({"type":"user","uuid":point["user"],"message":{"role":"user","content":"hello"},"parent_tool_use_id":null})
+    );
+    assert_eq!(point["before"], false);
+    assert_eq!(h.resume_handle().unwrap().launch_args["file_checkpointing_from_start"], true);
 
     // argv：固定部分 + 显式的默认设置 + 我们生成的 session id；带值的选项一律 `--flag=value`
     let argv = fx.argv();
@@ -88,6 +101,7 @@ async fn spawn_send_and_stream_text() {
     }
     let started = fx.log_entries().into_iter().find(|e| e["kind"] == "argv").unwrap();
     assert!(same_path(std::path::Path::new(started["cwd"].as_str().unwrap()), &fx.project), "cwd = req.cwd");
+    assert_eq!(started["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"], "1");
 
     // 关闭：关 stdin，进程自己退出，没有错误
     h.shutdown().await.unwrap();
@@ -173,9 +187,11 @@ async fn plain_text_messages_keep_the_string_content() {
     let mut h = fx.spawn(SessionSettings::default(), None).await;
     h.send(input("hello there")).await.unwrap();
     let msg = fx.wait_stdin("user message", |m| m["type"] == "user").await;
+    let uuid = msg["uuid"].as_str().unwrap();
+    assert!(uuid_like(uuid));
     assert_eq!(
         msg,
-        json!({"type": "user", "message": {"role": "user", "content": "hello there"}, "parent_tool_use_id": null})
+        json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": "hello there"}, "parent_tool_use_id": null})
     );
     collect_until(&mut h, is_turn_done).await;
     h.shutdown().await.unwrap();
@@ -191,12 +207,15 @@ async fn images_go_into_the_stdin_message_as_content_blocks_images_first() {
     h.send(with_files("what is in these?", files)).await.unwrap();
 
     let msg = fx.wait_stdin("user message", |m| m["type"] == "user").await;
+    let uuid = msg["uuid"].as_str().unwrap();
+    assert!(uuid_like(uuid));
     use base64::Engine;
     let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     assert_eq!(
         msg,
         json!({
             "type": "user",
+            "uuid": uuid,
             "message": {"role": "user", "content": [
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(png)}},
                 {"type": "image", "source": {"type": "base64", "media_type": "image/webp", "data": b64(webp)}},
@@ -1762,4 +1781,149 @@ async fn claude_fork_stops_when_init_returns_the_source_id() {
     handle.shutdown().await.unwrap();
     assert!(handle.events().recv().await.is_none());
     assert!(handle.send(input("another message")).await.is_err());
+}
+
+#[tokio::test]
+async fn rewind_checkpoint_and_deferred_resume_use_the_session_environment() {
+    let fx = Harness::new().script("text_stream.jsonl").var("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "0");
+    let adapter = ClaudeCodeAdapter::with_timings(fast_timings());
+    let sid = "00000000-0000-4000-8000-0000000000aa";
+    let user = "00000000-0000-4000-8000-0000000000ab";
+    let assistant = "00000000-0000-4000-8000-0000000000bb";
+    let position = json!({"user": user, "before": assistant});
+    let req = fx
+        .request(
+            SessionSettings::default(),
+            Some(ResumeHandle { agent_session_id: sid.into(), launch_args: json!({}) }),
+        )
+        .await;
+    adapter.rewind_files(req.clone(), &position).await.unwrap();
+    assert_eq!(&fx.argv()[..2], ["--resume", sid]);
+    let request = fx.stdin_messages().into_iter().find(|row| row["request"]["subtype"] == "rewind_files").unwrap();
+    assert_eq!(request["request"], json!({"subtype":"rewind_files","user_message_id":user,"dry_run":false}));
+    let result = adapter.rewind_conversation(req.clone(), &position).await.unwrap();
+    assert!(result.deferred);
+    let mut h =
+        adapter.spawn(anycon_agent_api::SpawnRequest { resume: Some(result.resume), ..req.clone() }).await.unwrap();
+    h.send(input("new branch")).await.unwrap();
+    let events = collect_until(&mut h, is_turn_done).await;
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::RewindApplied { .. })));
+    h.shutdown().await.unwrap();
+    let rows: Vec<_> = fx.log_entries().into_iter().filter(|e| e["kind"] == "argv").collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|e| e["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] == "1"));
+    assert!(rows[1]["args"].as_array().unwrap().contains(&json!(format!("--resume-session-at={assistant}"))));
+
+    let result = adapter.rewind_conversation(req.clone(), &json!({"user":user,"before":false})).await.unwrap();
+    let mut h = adapter.spawn(anycon_agent_api::SpawnRequest { resume: Some(result.resume), ..req }).await.unwrap();
+    h.send(input("new root")).await.unwrap();
+    let events = collect_until(&mut h, is_turn_done).await;
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::RewindApplied { resume } if resume.agent_session_id != sid)));
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn checkpoint_failure_warning_and_timeout_are_incomplete() {
+    for (mode, expected) in
+        [("skip", "file_rewind_incomplete"), ("fail", "file_rewind_incomplete"), ("hang", "file_rewind_timeout")]
+    {
+        let fx = Harness::new().var("FAKE_CLAUDE_REWIND", mode);
+        let timings =
+            anycon_adapters::claude_code::Timings { file_rewind_timeout: Duration::from_secs(2), ..fast_timings() };
+        let adapter = ClaudeCodeAdapter::with_timings(timings);
+        let id = "00000000-0000-4000-8000-0000000000aa";
+        let req = fx
+            .request(
+                SessionSettings::default(),
+                Some(ResumeHandle { agent_session_id: id.into(), launch_args: json!({}) }),
+            )
+            .await;
+        let failure = adapter.rewind_files(req, &json!({"user":id})).await.unwrap_err();
+        assert_eq!(failure.reason, expected);
+        assert!(failure.partial);
+        let details = match mode {
+            "skip" => "skippedLinks",
+            "fail" => "checkpoint rejected",
+            _ => "restore started",
+        };
+        assert!(failure.message.contains(details) || (mode == "hang" && failure.message.contains("timed out")));
+    }
+}
+
+#[tokio::test]
+async fn an_older_cli_falls_back_to_the_standalone_checkpoint_command() {
+    let fx = Harness::new().var("FAKE_CLAUDE_REWIND", "legacy");
+    let adapter = ClaudeCodeAdapter::with_timings(fast_timings());
+    let id = "00000000-0000-4000-8000-0000000000aa";
+    let req = fx
+        .request(SessionSettings::default(), Some(ResumeHandle { agent_session_id: id.into(), launch_args: json!({}) }))
+        .await;
+    adapter.rewind_files(req, &json!({"user":id})).await.unwrap();
+    let rows: Vec<_> = fx.log_entries().into_iter().filter(|e| e["kind"] == "argv").collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["args"], json!(["--resume", id, "--strict-mcp-config", "--rewind-files", id]));
+}
+
+#[tokio::test]
+async fn file_checkpoint_option_changes_on_restart_and_blocks_restore_while_disabled() {
+    let fx = Harness::new().script("text_stream.jsonl").var("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1");
+    let adapter = ClaudeCodeAdapter::with_timings(fast_timings());
+    let mut h = fx.spawn(SessionSettings::default(), None).await;
+    h.send(input("before turning checkpoints off")).await.unwrap();
+    let old = collect_until(&mut h, is_turn_done)
+        .await
+        .into_iter()
+        .find_map(|e| match e {
+            AgentEvent::RewindPoint { position, .. } => Some(position),
+            _ => None,
+        })
+        .unwrap();
+    assert!(old["user"].is_string());
+    let mut off = SessionSettings::default();
+    off.options.insert("file_checkpoints".into(), json!(false));
+    assert!(h.set_settings(&off).await.unwrap().restart_required);
+    let resume = h.resume_handle();
+    h.shutdown().await.unwrap();
+    let req = fx.request(off, resume).await;
+    assert_eq!(adapter.rewind_files_disabled(&req.settings, &req.config), Some("file_checkpoints_disabled"));
+    let error = adapter.rewind_files(req.clone(), &old).await.unwrap_err();
+    assert_eq!(error.reason, "file_checkpoints_disabled");
+    assert!(!error.partial);
+    let mut h = adapter.spawn(req).await.unwrap();
+    h.send(input("no checkpoint for this turn")).await.unwrap();
+    let events = collect_until(&mut h, is_turn_done).await;
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::RewindPoint { position, .. } if position["user"].is_null())));
+    assert!(h.set_settings(&SessionSettings::default()).await.unwrap().restart_required);
+    let resume = h.resume_handle();
+    h.shutdown().await.unwrap();
+    let req = fx.request(SessionSettings::default(), resume).await;
+    adapter.rewind_files(req, &old).await.unwrap();
+    let rows: Vec<_> = fx.log_entries().into_iter().filter(|e| e["kind"] == "argv").collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"], "1");
+    assert!(rows[1]["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"].is_null());
+    assert_eq!(rows[2]["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"], "1");
+}
+
+#[tokio::test]
+async fn structured_restore_ignores_stderr_and_missing_checkpoint_has_no_partial_flag() {
+    let id = "00000000-0000-4000-8000-0000000000aa";
+    let adapter = ClaudeCodeAdapter::with_timings(fast_timings());
+    for mode in ["warning", "missing"] {
+        let fx = Harness::new().var("FAKE_CLAUDE_REWIND", mode);
+        let req = fx
+            .request(
+                SessionSettings::default(),
+                Some(ResumeHandle { agent_session_id: id.into(), launch_args: json!({}) }),
+            )
+            .await;
+        let result = adapter.rewind_files(req, &json!({"user":id})).await;
+        if mode == "warning" {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.reason, "file_checkpoint_missing");
+            assert!(!error.partial);
+        }
+    }
 }

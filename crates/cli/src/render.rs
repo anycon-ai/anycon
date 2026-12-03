@@ -334,7 +334,23 @@ impl Renderer {
                     self.line(&self.out.dim(&attachment_line(a)));
                 }
             }
-            Event::TurnStart { .. } => {}
+            Event::TurnStart { .. } | Event::Unknown => {}
+            Event::Rewind { scope, message_count, .. } => {
+                self.end_thinking();
+                let text = if scope.conversation() {
+                    format!(
+                        "Rewound {} messages{}",
+                        message_count,
+                        if scope.files() { " and restored files" } else { "" }
+                    )
+                } else if scope.files() {
+                    "Files restored to an earlier checkpoint".into()
+                } else {
+                    return;
+                };
+                let line = self.out.dim(&text);
+                self.line(&line);
+            }
             Event::TextDelta { text } => {
                 self.end_thinking();
                 self.write(&safe_text(text));

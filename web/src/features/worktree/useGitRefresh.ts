@@ -7,8 +7,11 @@ import { dropGit, refreshGitStatus, scheduleGitRefresh } from './git'
 export function refreshKind(fresh: readonly SessionEvent[]): 'now' | 'debounced' | null {
   let kind: 'now' | 'debounced' | null = null
   for (const se of fresh) {
-    const type = se.event.type
-    if (type === 'turn_done' || type === 'git') return 'now'
+    const event = se.event
+    const type = event.type
+    if (type === 'turn_done' || type === 'git'
+      || (type === 'rewind' && (event.scope === 'both' || event.scope === 'files'))
+      || (type === 'notice' && event.code === 'file_rewind_incomplete')) return 'now'
     if (type === 'file_changed') kind = 'debounced'
   }
   return kind

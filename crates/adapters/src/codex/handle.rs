@@ -92,6 +92,7 @@ struct Shared {
     resume: Mutex<ResumeHandle>,
     /// 读任务发现的、必须结束这个进程的协议错误（比如待答复的请求超长）。
     fatal: Mutex<Option<String>>,
+    rewind_input: Mutex<Option<String>>,
 }
 
 pub struct CodexHandle {
@@ -168,6 +169,7 @@ impl CodexHandle {
         program: std::path::PathBuf,
         prefix_args: Vec<String>,
         timings: Timings,
+        rewinding: bool,
     ) -> Result<Self> {
         if !req.cwd.is_dir() {
             return Err(AdapterError::Spawn(format!("working directory does not exist: {}", req.cwd.display())));
@@ -194,6 +196,7 @@ impl CodexHandle {
             shutting_down: AtomicBool::new(false),
             resume: Mutex::new(ResumeHandle { agent_session_id: String::new(), launch_args: Value::Null }),
             fatal: Mutex::new(None),
+            rewind_input: Mutex::new(None),
         });
         // 读任务（读行 + 分类 + 处理响应 / 请求）不能被事件转发挡住：事件先进一个不限长的队列，由另一个任务往有界通道里送。
         // daemon 在等 send / cancel / set_settings 的返回时不读 `events()`，通道满了也不能卡住响应（不阻塞约定）。
@@ -217,15 +220,16 @@ impl CodexHandle {
             info: req.agent_info.clone(),
             timings,
         };
-        let context_reset = match handle.handshake(&req.cwd, req.resume.as_ref(), req.fork_from.as_ref()).await {
-            Ok(why) => why,
-            Err(e) => {
-                // 起不来：别留进程
-                handle.child.close_stdin();
-                handle.child.kill();
-                return Err(e);
-            }
-        };
+        let context_reset =
+            match handle.handshake(&req.cwd, req.resume.as_ref(), req.fork_from.as_ref(), rewinding).await {
+                Ok(why) => why,
+                Err(e) => {
+                    // 起不来：别留进程
+                    handle.child.close_stdin();
+                    handle.child.kill();
+                    return Err(e);
+                }
+            };
         let resume = handle.shared.resume.lock().expect("resume lock").clone();
         let _ = queue.send(AgentEvent::Started { resume });
         if let Some(why) = context_reset {
@@ -250,6 +254,7 @@ impl CodexHandle {
         cwd: &std::path::Path,
         resume: Option<&ResumeHandle>,
         fork: Option<&ResumeHandle>,
+        rewinding: bool,
     ) -> Result<Option<String>> {
         let rpc = &self.shared.rpc;
         let child = &self.child;
@@ -262,7 +267,7 @@ impl CodexHandle {
         let mut resumed: Option<String> = self.current.resume_id.clone();
         let mut reset_reason: Option<String> = None;
         let mut response: Option<ThreadResponse> = None;
-        if let Some(source) = fork {
+        if let Some(source) = fork.filter(|r| r.launch_args[process::REWIND_EMPTY] != true) {
             let params = self.current.thread_fork_params(source, cwd);
             let thread = match rpc.request("thread/fork", params, t).await {
                 Ok(v) => parse_thread(&v, "thread/fork")?,
@@ -276,6 +281,9 @@ impl CodexHandle {
             let params = self.current.thread_resume_params(id, cwd);
             match rpc.request("thread/resume", params, t).await {
                 Ok(v) => response = Some(parse_thread(&v, "thread/resume")?),
+                Err(e) if rewinding && is_no_rollout(&e) => {
+                    return Err(AdapterError::RewindUnavailable("native_thread_missing"));
+                }
                 Err(e) if is_no_rollout(&e) => {
                     let why = match &e {
                         RpcFailure::Rpc(err) => err.message.clone(),
@@ -287,6 +295,9 @@ impl CodexHandle {
                 }
                 Err(e) => return Err(startup_failure(&self.shared, child, e, "thread/resume").await),
             }
+        }
+        if rewinding && (response.is_none() || resumed.as_deref() != response.as_ref().map(|r| r.thread.id.as_str())) {
+            return Err(AdapterError::RewindUnavailable("native_thread_missing"));
         }
         if response.is_none() {
             let params = self.current.thread_start_params(cwd);
@@ -306,12 +317,15 @@ impl CodexHandle {
         // 指令：新 thread 已经带着；续接的 thread 持久化的是旧指令，变了就追加一条 developer 消息
         let desired = self.current.system_prompt_append.clone();
         self.instructions_applied = desired.clone();
-        if let Some(source) = fork {
+        if let Some(source) = fork.filter(|r| r.launch_args[process::REWIND_EMPTY] != true) {
             // thread/fork 也保留 rollout 的指令，忽略请求中的 developerInstructions。
             let inherited = source.launch_args["instructions_applied"].as_str();
             if inherited != desired.as_deref() {
                 self.inject_instructions(&desired).await?;
             }
+        } else if rewinding {
+            self.instructions_applied =
+                resume.and_then(|r| r.launch_args["instructions_applied"].as_str()).map(str::to_owned);
         } else if resumed.is_some() {
             if let Some(known) = self.current.resume_instructions.clone() {
                 if known != desired {
@@ -323,12 +337,16 @@ impl CodexHandle {
             }
         }
         let mut launch_args = self.current.to_json(&self.instructions_applied);
+        launch_args[process::HISTORY_MODE] = json!(response.thread.history_mode);
         if fork.is_some() || resumed.is_some() {
             let source = fork.or(resume);
             launch_args["conversation_started"] =
                 json!(fork.is_some() || source.is_some_and(ResumeHandle::conversation_started));
             if let Some(id) = source.and_then(|r| r.launch_args.get(process::FORK_TURN)) {
                 launch_args[process::FORK_TURN] = id.clone();
+                launch_args[process::REWIND_EMPTY] = json!(id == false);
+            } else if !rewinding && response.thread.history_mode.as_deref() == Some("paginated") {
+                launch_args[process::FORK_TURN] = self.last_turn().await.unwrap_or(Value::Null);
             }
         } else {
             launch_args["conversation_started"] = json!(false);
@@ -357,7 +375,7 @@ impl CodexHandle {
     fn commit_launch_args(&self) {
         let mut launch_args = self.current.to_json(&self.instructions_applied);
         let mut resume = self.shared.resume.lock().expect("resume lock");
-        for key in ["conversation_started", process::FORK_TURN] {
+        for key in ["conversation_started", process::FORK_TURN, process::HISTORY_MODE, process::REWIND_EMPTY] {
             if let Some(value) = resume.launch_args.get(key) {
                 launch_args[key] = value.clone();
             }
@@ -388,7 +406,46 @@ impl CodexHandle {
         }
     }
 
-    async fn start_turn(&mut self, items: Vec<Value>) -> Result<()> {
+    async fn last_turn(&self) -> Result<Value> {
+        let params = json!({"threadId": self.thread_id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"});
+        let value = self
+            .shared
+            .rpc
+            .request("thread/turns/list", params, self.timings.request)
+            .await
+            .map_err(|e| map_failure("thread/turns/list", e))?;
+        let data = value["data"]
+            .as_array()
+            .ok_or_else(|| AdapterError::Protocol("missing turn history in Codex response".into()))?;
+        Ok(data.first().map_or(Value::Bool(false), |turn| turn["id"].clone()))
+    }
+
+    pub(crate) async fn revert(&self, position: &Value) -> Result<ResumeHandle> {
+        let mut resume =
+            self.resume_handle().ok_or_else(|| AdapterError::RewindUnavailable("native_thread_missing"))?;
+        if resume.launch_args[process::HISTORY_MODE] != "paginated" {
+            return Err(AdapterError::RewindUnavailable("codex_history_not_paginated"));
+        }
+        let before = position["turn"].as_str().ok_or(AdapterError::RewindUnavailable("no_rewind_point"))?;
+        let boundary = &position["before"];
+        let params = json!({"threadId": self.thread_id, "beforeTurnId": before});
+        self.shared
+            .rpc
+            .request("thread/revert", params, self.timings.request)
+            .await
+            .map_err(|e| map_failure("thread/revert", e))?;
+        let boundary =
+            if boundary.is_null() { self.last_turn().await.unwrap_or(Value::Null) } else { boundary.clone() };
+        resume.launch_args[process::REWIND_EMPTY] = json!(boundary == false);
+        resume.launch_args[process::FORK_TURN] = boundary;
+        if let Some(instructions) = position.get("instructions_applied") {
+            resume.launch_args["instructions_applied"] = instructions.clone();
+        }
+        Ok(resume)
+    }
+
+    async fn start_turn(&mut self, items: Vec<Value>, message_id: String) -> Result<()> {
+        *self.shared.rewind_input.lock().expect("rewind input lock") = Some(message_id);
         self.shared.translator.lock().expect("translator lock").begin_turn();
         self.shared.busy.send_replace(true);
         let (mut params, next_sent) = self.current.turn_overrides(&self.sent);
@@ -403,6 +460,7 @@ impl CodexHandle {
                 Ok(())
             }
             Err(e) => {
+                self.shared.rewind_input.lock().expect("rewind input lock").take();
                 self.shared.translator.lock().expect("translator lock").abort_turn();
                 self.shared.busy.send_replace(false);
                 Err(map_failure("turn/start", e))
@@ -466,9 +524,28 @@ async fn forward_events(mut queued: mpsc::UnboundedReceiver<AgentEvent>, tx: mps
 
 fn dispatch(shared: &Shared, events: &mpsc::UnboundedSender<AgentEvent>, out: Out) {
     match out {
-        Out::ForkPoint(id) => {
+        Out::ForkPoint { id, checkpoint } => {
             let mut resume = shared.resume.lock().expect("resume lock");
+            let input = shared.rewind_input.lock().expect("rewind input lock").take();
+            if let Some(message_id) = input.filter(|_| checkpoint) {
+                let before = if !resume.conversation_started() {
+                    json!(false)
+                } else {
+                    resume.launch_args[process::FORK_TURN].clone()
+                };
+                let _ = events.send(AgentEvent::RewindPoint {
+                    message_id,
+                    agent_session_id: resume.agent_session_id.clone(),
+                    position: json!({
+                        "turn": id,
+                        "before": before,
+                        "history_mode": resume.launch_args[process::HISTORY_MODE],
+                        "instructions_applied": resume.launch_args["instructions_applied"],
+                    }),
+                });
+            }
             resume.launch_args["conversation_started"] = json!(true);
+            resume.launch_args[process::REWIND_EMPTY] = json!(false);
             resume.launch_args[process::FORK_TURN] = json!(id);
             let _ = events.send(AgentEvent::ResumeUpdated { resume: resume.clone() });
         }
@@ -649,7 +726,7 @@ impl AgentHandle for CodexHandle {
                 "Codex is already running a turn; a message for it must be sent with interject = true".into(),
             ));
         }
-        self.start_turn(items).await
+        self.start_turn(items, input.message_id).await
     }
 
     async fn respond_permission(&mut self, request_id: &str, decision: PermissionDecision) -> Result<()> {

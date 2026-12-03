@@ -482,7 +482,7 @@ anycon passwd                              # 一次：设节点口令。它也�
 anycon doctor                            # 检查网络、agent CLI 是否安装、权限
 ```
 
-**节点口令**：在 daemon 机器上运行一次 `anycon passwd`。已配对设备（Web 节点设置、SDK）收紧设置不需要确认，放宽（重新打开关掉的安全开关、增加允许的目录或环境变量、新建 `api` 判断后端等）要带这个口令；只有在本机设的口令才算，从已配对设备上设的不算。从旧版本升级的节点，已有的口令也要在本机重设一次才有这个用途（[ADR-74](decisions.md#adr-74-远程放宽节点配置节点口令作为主人确认)，[spec/daemon.md § 3](spec/daemon.md#3-配置-configtoml)）。
+**节点口令**：在 daemon 机器上运行一次 `anycon passwd`。已配对设备（Web 节点设置、SDK）收紧设置不需要确认，放宽（重新打开关掉的安全开关、增加允许的目录或环境变量、新建 `api` 判断后端等）要带这个口令；只有在本机设的口令才算，从已配对设备上设的不算。从旧版本升级的节点，已有的口令也要在本机重设一次才有这个用途（[ADR-75](decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)，[spec/daemon.md § 3](spec/daemon.md#3-配置-configtoml)）。
 
 升级（`brew upgrade anycon` 或重跑安装脚本）前先备份数据目录（§ 5）：daemon 数据库的迁移同样只前进，旧版本在新数据上拒绝启动，降级要恢复升级之前的备份（报错文字见 § 6）；hub 和节点一起升级时先升 hub。升级后 `anycon service restart` 换上新版本。服务文件记的路径升级后不变：Homebrew 装的记 formula 的固定入口 `<prefix>/opt/anycon/bin/anycon`，不记带版本号的 Cellar 路径。
 

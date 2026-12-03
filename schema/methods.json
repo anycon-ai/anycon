@@ -319,6 +319,18 @@
   },
   {
     "direction": "request",
+    "name": "session.rewind",
+    "params": "SessionRewindParams",
+    "result": "SessionRewindResult"
+  },
+  {
+    "direction": "request",
+    "name": "session.rewind_check",
+    "params": "SessionRewindCheckParams",
+    "result": "SessionRewindCheckResult"
+  },
+  {
+    "direction": "request",
     "name": "session.fork",
     "params": "SessionForkParams",
     "result": "SessionSummary"
@@ -356,7 +368,7 @@
   {
     "direction": "request",
     "name": "session.watch",
-    "params": "SessionIdParams",
+    "params": "SessionWatchParams",
     "result": null
   },
   {

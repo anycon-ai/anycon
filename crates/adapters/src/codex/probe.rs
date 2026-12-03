@@ -144,7 +144,8 @@ pub fn capabilities() -> AgentCapabilities {
         // `turn/start.outputSchema` 存在，但 `SessionSettings` 里没有东西可以喂给它
         structured_output: false,
         env: true,
-        rewind: false,
+        rewind: true,
+        rewind_files: false,
         fork: true,
         import: true,
         // `thread/start` 的 `developerInstructions`

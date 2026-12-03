@@ -53,7 +53,10 @@ use super::wire::{
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
     /// 已完成的主 turn，先于 TurnDone 保存，供后续分叉。
-    ForkPoint(String),
+    ForkPoint {
+        id: String,
+        checkpoint: bool,
+    },
     Event(AgentEvent),
     /// 权限请求：`native` 由 handle 记下，答复时用。
     Permission {
@@ -792,7 +795,7 @@ impl Translator {
         self.busy = false;
         self.cancel_requested = false;
         self.codex_turn = None;
-        out.push(Out::ForkPoint(turn.id.clone()));
+        out.push(Out::ForkPoint { id: turn.id.clone(), checkpoint: reason == TurnDoneReason::Completed });
         push(out, Event::TurnDone { turn_id: self.turn_counter, reason, usage: Some(usage) });
     }
 

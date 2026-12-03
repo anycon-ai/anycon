@@ -125,7 +125,11 @@ pub struct AgentCapabilities {
     pub structured_output: bool,
     /// 支持每会话 env。
     pub env: bool,
+    /// 支持回退原生对话。
     pub rewind: bool,
+    /// 支持恢复原生文件检查点。
+    #[serde(default)]
+    pub rewind_files: bool,
     /// 支持以已有 agent 会话为起点分叉。
     #[serde(default)]
     pub fork: bool,

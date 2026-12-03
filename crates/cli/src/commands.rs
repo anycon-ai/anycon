@@ -1227,6 +1227,131 @@ pub async fn fork_session(app: &App, a: ForkArgs) -> Result<u8> {
     follow_created(app, &conn, &mut notes, &session, message_id.filter(|_| !a.no_wait), false, false).await
 }
 
+async fn last_rewind_target(conn: &Conn, session_id: &str) -> Result<String> {
+    let mut before = None;
+    let mut spans = Vec::new();
+    loop {
+        let page: SessionHistoryResult = conn
+            .call(
+                methods::SESSION_HISTORY,
+                json!({
+                    "session_id": session_id, "before_seq": before.unwrap_or(i64::MAX as u64),
+                    "limit": 500, "rewind_events": true,
+                }),
+            )
+            .await?;
+        for entry in page.events.iter().rev() {
+            match &entry.event {
+                Event::Rewind { scope, to_seq, turn_seq, .. } if scope.conversation() => {
+                    spans.push(turn_seq.unwrap_or(*to_seq)..entry.seq);
+                }
+                Event::TurnStart { message_id, .. }
+                    if !message_id.is_empty() && !spans.iter().any(|range| range.contains(&entry.seq)) =>
+                {
+                    return Ok(message_id.clone());
+                }
+                _ => {}
+            }
+        }
+        before = page.events.first().map(|e| e.seq);
+        if !page.has_more || before.is_none() {
+            return Err(CliError::usage("this session has no turn-opening user message to rewind to"));
+        }
+    }
+}
+
+pub async fn rewind(app: &App, a: RewindArgs) -> Result<u8> {
+    let conn = app.conn().await?;
+    let info: NodeInfo = conn.call(methods::NODE_INFO, json!({})).await?;
+    if !info.capabilities.session_rewind {
+        return Err(CliError::new(EXIT_ERROR, "unsupported", "this node does not support rewind"));
+    }
+    let session_id = resolve_session(&conn, &a.session).await?;
+    let message_id = match a.target.to {
+        Some(id) => id,
+        None => last_rewind_target(&conn, &session_id).await?,
+    };
+    let scope = match a.scope {
+        RewindScopeArg::Conversation => RewindScope::Conversation,
+        RewindScopeArg::Files => RewindScope::Files,
+        RewindScopeArg::Both => RewindScope::Both,
+    };
+    let p = SessionRewindParams { session_id, message_id, scope };
+    let check: SessionRewindCheckResult = conn
+        .call(
+            methods::SESSION_REWIND_CHECK,
+            json!({
+                "session_id": p.session_id, "message_id": p.message_id,
+            }),
+        )
+        .await?;
+    for (requested, availability) in [(scope.conversation(), check.conversation), (scope.files(), check.files)] {
+        if requested && !availability.available {
+            let reason = availability.reason.unwrap_or_else(|| "unavailable".into());
+            let exit = if matches!(reason.as_str(), "unsupported" | "busy" | "codex_history_not_paginated") {
+                EXIT_ERROR
+            } else {
+                crate::error::EXIT_USAGE
+            };
+            return Err(CliError::new(exit, reason, "the requested rewind is unavailable for this message"));
+        }
+    }
+    if !a.yes {
+        if !std::io::stdin().is_terminal() || app.json() {
+            return Err(CliError::usage("use -y to confirm the rewind non-interactively"));
+        }
+        eprintln!("Rewind session {} to before message {}.", p.session_id, p.message_id);
+        if scope.conversation() {
+            eprintln!(
+                "This message and later history will be folded. The agent will continue from the earlier conversation."
+            );
+        }
+        if scope.files() {
+            eprintln!("Restore covers files changed through the agent's editing tools, including approved edits outside the working directory. Shell changes, Git commits, and pushes remain in place. On failure, files may be partially restored. Use Git to inspect a worktree.");
+        }
+        eprint!("Continue? [y/N] ");
+        std::io::stderr().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Ok(0);
+        }
+    }
+    let result: SessionRewindResult = match conn.call_slow(methods::SESSION_REWIND, &p).await {
+        Ok(result) => result,
+        Err(mut error) => {
+            if app.json() && (error.partial.is_some() || error.rewind_result.is_some()) {
+                let mut details = json!({"code": error.code, "reason": error.reason, "message": error.message});
+                if let Some(partial) = error.partial {
+                    details["partial"] = json!(partial);
+                }
+                if let Some(result) = &error.rewind_result {
+                    details["rewind_result"] = json!(result);
+                }
+                app.out.json_line(&json!({"error": details}));
+                return Ok(error.exit);
+            }
+            if error.partial == Some(true) {
+                error.message.push_str("\nThe working directory may be partially restored. Use Git to inspect and handle changes in a worktree.");
+            }
+            if error.rewind_result.is_some() {
+                error.message.push_str("\nFiles were restored. The conversation rewind failed.");
+            }
+            return Err(error);
+        }
+    };
+    if app.json() {
+        app.out.json_line(&result);
+    } else if result.conversation && result.files {
+        println!("Files restored and conversation rewound.");
+    } else if result.files {
+        println!("Files restored.");
+    } else {
+        println!("Conversation rewound.");
+    }
+    Ok(0)
+}
+
 pub async fn native(app: &App, command: NativeCmd) -> Result<u8> {
     let conn = app.conn().await?;
     match command {
@@ -1472,7 +1597,10 @@ async fn attach_start(conn: &Conn, s: &SessionSummary) -> Result<u64> {
     let mut turn_start: Option<u64> = None;
     for _ in 0..8 {
         let h: SessionHistoryResult = conn
-            .call(methods::SESSION_HISTORY, json!({ "session_id": s.id, "before_seq": before, "limit": 1000 }))
+            .call(
+                methods::SESSION_HISTORY,
+                json!({ "session_id": s.id, "rewind_events": true, "before_seq": before, "limit": 1000 }),
+            )
             .await?;
         if turn_start.is_none() {
             turn_start = h.events.iter().rev().find(|e| matches!(e.event, Event::TurnStart { .. })).map(|e| e.seq);
@@ -1572,8 +1700,12 @@ pub async fn history(app: &App, a: HistoryArgs) -> Result<u8> {
     let mut r = crate::render::Renderer::new(app.out, a.show_thinking);
     loop {
         let before = after;
-        let page: SessionHistoryResult =
-            conn.call(methods::SESSION_HISTORY, json!({ "session_id": sid, "after_seq": after, "limit": 500 })).await?;
+        let page: SessionHistoryResult = conn
+            .call(
+                methods::SESSION_HISTORY,
+                json!({ "session_id": sid, "rewind_events": true, "after_seq": after, "limit": 500 }),
+            )
+            .await?;
         for ev in &page.events {
             after = ev.seq;
             if app.json() {
@@ -2180,6 +2312,8 @@ mod tests {
                 limit: None,
                 todo_id: None,
                 session_id: None,
+                partial: None,
+                rewind_result: None,
             }));
             CliError::from(e)
         };

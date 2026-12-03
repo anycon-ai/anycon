@@ -393,7 +393,7 @@
 
 ## ADR-31 会话 env 默认关闭
 
-**已被 [ADR-74](#adr-74-远程放宽节点配置节点口令作为主人确认) 部分修订**：`permissions.allow_session_env` 和 `session_env_allow` 可以在已配对设备上改，往松的方向（打开开关、加条目）要节点口令；`agents.*.env` 仍然只能在机器上改。下文「运维配置」不再等于「只能在机器上」。
+**已被 [ADR-75](#adr-75-远程放宽节点配置节点口令作为主人确认) 部分修订**：`permissions.allow_session_env` 和 `session_env_allow` 可以在已配对设备上改，往松的方向（打开开关、加条目）要节点口令；`agents.*.env` 仍然只能在机器上改。下文「运维配置」不再等于「只能在机器上」。
 
 **决定**：`session.create.settings.env` 默认被拒绝（`permissions.allow_session_env = false`）。开启后，一个键要同时满足三条才接受（实现按 ②→①→③ 的顺序检查，所以黑名单键即使写进了允许列表也先按「黑名单」报错）：① 在运维配置的允许列表 `permissions.session_env_allow`（精确键名或 `PREFIX_*`，默认空；`anycon_agent_api::env_key_in_allowlist`）；② 通过 `anycon_agent_api::env_key_allowed`（合法标识符、不在 `ENV_PROTECTED`、不命中黑名单）；③ 不覆盖 `agents.*.env` 里运维配置的键。值 ≤ 8 KiB、≤ 64 个。每次设置都进审计（只记键名）。
 
@@ -422,7 +422,7 @@
 
 ## ADR-33 关联本机已有目录为项目
 
-**已被 [ADR-74](#adr-74-远程放宽节点配置节点口令作为主人确认) 部分修订**：`workspace.link_roots` 可以在已配对设备上改，加条目（放宽）要节点口令，删条目或清空不要；`workspace.root` / `extra_roots` 仍然只能在机器上改。下文里「`anycon config set workspace.link_roots …`」的提示仍然有效，只是不再是唯一的办法。
+**已被 [ADR-75](#adr-75-远程放宽节点配置节点口令作为主人确认) 部分修订**：`workspace.link_roots` 可以在已配对设备上改，加条目（放宽）要节点口令，删条目或清空不要；`workspace.root` / `extra_roots` 仍然只能在机器上改。下文里「`anycon config set workspace.link_roots …`」的提示仍然有效，只是不再是唯一的办法。
 
 **决定**：除了「根目录下的一级子文件夹」（ADR-9），客户端还可以用 `workspace.link { path, name? }` 把本机一个**已有目录**关联为项目（`Project.kind = linked`），不移动、不复制。daemon 只记「名字 → canonicalize 后的绝对路径」（SQLite `linked_projects` 表）。
 
@@ -587,7 +587,7 @@ ADR-1 拆成两层来看：
 
 ## ADR-36 账号内接入：账号负责路由，daemon 负责开门
 
-**已被 [ADR-74](#adr-74-远程放宽节点配置节点口令作为主人确认) 部分修订**：节点口令同时是「主人确认」：远程放宽配置要带它，而且只有在本机设的口令才算数。远程改 / 清除已有口令要带当前口令（第 5 条说「已配对设备上的 `node.set_enroll_password` 改」，现在指的是这个带 `current_password` 的形式）；口令接入的每次尝试同时计入主人确认的失败计数。下面「代价 / 限制」里的信任前提也适用于主人确认，「否掉」里的「口令只能在本机设置」仍然被否掉：节点还没有口令时远程可以第一次设置，只是设出来的口令不能做主人确认。
+**已被 [ADR-75](#adr-75-远程放宽节点配置节点口令作为主人确认) 部分修订**：节点口令同时是「主人确认」：远程放宽配置要带它，而且只有在本机设的口令才算数。远程改 / 清除已有口令要带当前口令（第 5 条说「已配对设备上的 `node.set_enroll_password` 改」，现在指的是这个带 `current_password` 的形式）；口令接入的每次尝试同时计入主人确认的失败计数。下面「代价 / 限制」里的信任前提也适用于主人确认，「否掉」里的「口令只能在本机设置」仍然被否掉：节点还没有口令时远程可以第一次设置，只是设出来的口令不能做主人确认。
 
 **背景**：公共 hub 的用处是随时随地换一台设备连上自己的节点。现在新设备只能走短码配对（ADR-29）：短码要从 daemon 本机或另一台已配对设备上拿，手边一台已配对设备都没有就进不去；公共 hub 上又只能手敲 16 位。
 
@@ -738,7 +738,7 @@ ADR-1 拆成两层来看：
 
 ## ADR-39 预览 dev server：Noise 隧道里的端口转发
 
-**已被 [ADR-74](#adr-74-远程放宽节点配置节点口令作为主人确认) 部分修订**：`preview.allow_ports` 可以在已配对设备上加 / 删（`preview.set_port_allowed`，不需要节点口令；`preview.ports { include_blocked }` 列出现在不能预览的端口），不再要求在机器上写 `config.toml`；`preview.enabled` 从关到开要节点口令。端口策略本身（只转发回环、默认只放行会话的端口、本机 hub 的端口永远不行）不变。
+**已被 [ADR-75](#adr-75-远程放宽节点配置节点口令作为主人确认) 部分修订**：`preview.allow_ports` 可以在已配对设备上加 / 删（`preview.set_port_allowed`，不需要节点口令；`preview.ports { include_blocked }` 列出现在不能预览的端口），不再要求在机器上写 `config.toml`；`preview.enabled` 从关到开要节点口令。端口策略本身（只转发回环、默认只放行会话的端口、本机 hub 的端口永远不行）不变。
 
 **背景**：远程使用时，agent 在 daemon 机器上起了 dev server，用户在手机或另一台电脑上看不到。ADR-34 定下「不经 hub 反代 dev server：hub 会看到明文。预览本地服务只能做成 Noise 隧道里的端口转发，单独立项」，这一条就是那个立项。细节见 [protocol.md § 11](protocol.md#11-预览隧道)、[spec/hub.md § 13](spec/hub.md#13-预览)、[spec/daemon.md § 19](spec/daemon.md#19-预览)、[spec/web.md § 13](spec/web.md#13-预览)。
 
@@ -953,7 +953,7 @@ ADR-1 拆成两层来看：
 
 ## ADR-43 远程修改节点配置：白名单，安全相关的只能收紧
 
-**已被 [ADR-74](#adr-74-远程放宽节点配置节点口令作为主人确认) 部分修订**：「只能收紧」改成「收紧自由，放宽要节点口令（主人确认）」；白名单扩大（`workspace.link_roots`、保留期、会话 env、`agents.<id>.enabled` / `dangerous_modes`、`sessions.history_retention`、`sessions.max_attachment_bytes`、`agents.probe_interval` 等，新增 `list` 种类和 `extended` 选择加入）；判断后端和预览端口有专门的远程方法。下面「决定」第 1 条的「只能收紧」清单和「刻意不在名单里」、「原因」里「远程能放宽的，只能是不扩大攻击面的设置」和「恢复要机器主人到场」、「否掉」里「放宽也允许，但要二次确认或口令」（口令现在正是这道确认）、「代价」里「不涉及放宽权限」，都以 ADR-74 为准；`agents.*.command` / `env`、`hub.url` / `hub.name`、`update.check`、`workspace.root` / `extra_roots`、`enroll.*` 仍然不在名单里。下文保留原样。
+**已被 [ADR-75](#adr-75-远程放宽节点配置节点口令作为主人确认) 部分修订**：「只能收紧」改成「收紧自由，放宽要节点口令（主人确认）」；白名单扩大（`workspace.link_roots`、保留期、会话 env、`agents.<id>.enabled` / `dangerous_modes`、`sessions.history_retention`、`sessions.max_attachment_bytes`、`agents.probe_interval` 等，新增 `list` 种类和 `extended` 选择加入）；判断后端和预览端口有专门的远程方法。下面「决定」第 1 条的「只能收紧」清单和「刻意不在名单里」、「原因」里「远程能放宽的，只能是不扩大攻击面的设置」和「恢复要机器主人到场」、「否掉」里「放宽也允许，但要二次确认或口令」（口令现在正是这道确认）、「代价」里「不涉及放宽权限」，都以 ADR-75 为准；`agents.*.command` / `env`、`hub.url` / `hub.name`、`update.check`、`workspace.root` / `extra_roots`、`enroll.*` 仍然不在名单里。下文保留原样。
 
 **已被 [ADR-54](#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限) 部分修订**：`hub.group`（节点的分组名，只是给客户端看的标签）进白名单，可以任意改，并且热加载；`hub.url` 和 `hub.name` 仍然不在名单里。
 
@@ -1325,7 +1325,7 @@ ADR-1 拆成两层来看：
 
 ## ADR-54 清单、决策档案和 Twin：都在 daemon 上，Twin 不能批准权限
 
-**已被 [ADR-74](#adr-74-远程放宽节点配置节点口令作为主人确认) 部分修订**：判断后端可以远程管理（`node.set_judge_backend` / `node.delete_judge_backend`）：`agent` 种类的后端直接配，`api` 种类要节点口令，远程不能设 `api_key_env`，用 `api_key_env` 或回环地址的后端仍然只能在机器上改。第 4 条里「API 的地址和密钥只写在那台机器的 `config.toml` 里，不能远程设置」据此修订。
+**已被 [ADR-75](#adr-75-远程放宽节点配置节点口令作为主人确认) 部分修订**：判断后端可以远程管理（`node.set_judge_backend` / `node.delete_judge_backend`）：`agent` 种类的后端直接配，`api` 种类要节点口令，远程不能设 `api_key_env`，用 `api_key_env` 或回环地址的后端仍然只能在机器上改。第 4 条里「API 的地址和密钥只写在那台机器的 `config.toml` 里，不能远程设置」据此修订。
 
 **第 8 条第 2 步的实现修订**：派发之后，会话引起的状态不写进清单项的 `state`，而是作为算出来的 `Todo.activity`（`working` / `waiting` / `review`）在每次返回这一项时现算；`state` 只由人设置（[spec/daemon.md § 22.3](spec/daemon.md#223-关联和-activity)）。
 
@@ -1506,7 +1506,7 @@ ADR-1 拆成两层来看：
 
 ## ADR-56 Twin 可以使用别的节点：daemon 作为受限设备配对，范围由被使用的节点定
 
-**已被 [ADR-74](#adr-74-远程放宽节点配置节点口令作为主人确认) 部分修订**：`twin.enabled` 和 `twin.accept_links` 现在可以在已配对设备上重新打开，要节点口令；关掉仍然自由。下文「只能收紧、不能远程放宽」据此修订。
+**已被 [ADR-75](#adr-75-远程放宽节点配置节点口令作为主人确认) 部分修订**：`twin.enabled` 和 `twin.accept_links` 现在可以在已配对设备上重新打开，要节点口令；关掉仍然自由。下文「只能收紧、不能远程放宽」据此修订。
 
 **第 6 条的实现修订**（规格见 [spec/daemon.md § 27](spec/daemon.md#27-twin-连接)）：Twin 的判断按 ADR-54「第 4 步的实现修订」做成了一次判断调用、结构化的计划、daemon 确定性执行，没有工具。所以跨节点也不需要「工具多一个 `node` 参数」和本机 socket 上的代理：分拣的 `dispatch` 多一个 `node` 字段，由 A 的 daemon 自己以 Twin 设备的身份在 B 上记项、派发。代价里「A 上任何一个会话里的 agent 都能经本机 socket 在 B 上派活」因此不再成立：A 上没有任何「经 A 调 B」的方法，别的本机进程只能像用户一样往 A 的清单里记项、交给 Twin（agent 记的项要人先收下）。B 上的白名单、推送过滤、范围、短码只接受 Twin 设备这几条照原样。
 
@@ -1618,7 +1618,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 
 **已被 [ADR-70](#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚) 部分修订**：第 8 条的「不下载、不安装」及「否掉」里的自动安装改为缺省关闭、可由机器主人开启或手动触发。第 1 条增加本机 `anycon update` 显式检查的入口。安装的信任边界和代价见 ADR-70。
 
-**已被 [ADR-74](#adr-74-远程放宽节点配置节点口令作为主人确认) 部分修订**：ADR-43 的白名单标准不再是「改错了顶多不方便」，放宽类的键也能远程改（要节点口令）。`update.*`（`check` / `auto` / `remote`）仍然不在白名单里：要不要对外联系、要不要自动安装，是机器主人在机器上做的决定（[ADR-70](#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚)）。
+**已被 [ADR-75](#adr-75-远程放宽节点配置节点口令作为主人确认) 部分修订**：ADR-43 的白名单标准不再是「改错了顶多不方便」，放宽类的键也能远程改（要节点口令）。`update.*`（`check` / `auto` / `remote`）仍然不在白名单里：要不要对外联系、要不要自动安装，是机器主人在机器上做的决定（[ADR-70](#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚)）。
 
 **背景**：自建的人没有渠道知道出了新版本（安全修复也一样），只能自己去看 GitHub Releases（[SECURITY.md](../SECURITY.md)「自建用户如何获知安全更新」）。项目方也不知道有多少 daemon 在跑、跑的是哪些版本和平台：hub 的统计只覆盖公共 hub，自建的完全看不到。两件事可以用同一个请求解决，但第二件是统计，要说清楚、默认可以关。
 
@@ -1853,7 +1853,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 
 ## ADR-64 agent 启动超时按 agent 配置，缺省 2 分钟
 
-**已被 [ADR-74](#adr-74-远程放宽节点配置节点口令作为主人确认) 部分修订**：按 agent 展开的键现在还有 `agents.<id>.enabled`（放宽要节点口令）和 `agents.<id>.dangerous_modes`（标得少是放宽，要节点口令），远程白名单也有了 `list` 种类，下面「`command` / `env` / `enabled` 这类……不会因此能远程改」和「列表、表格这类值放不进来」不再准确；`command` / `env` 仍然只能在机器上改。
+**已被 [ADR-75](#adr-75-远程放宽节点配置节点口令作为主人确认) 部分修订**：按 agent 展开的键现在还有 `agents.<id>.enabled`（放宽要节点口令）和 `agents.<id>.dangerous_modes`（标得少是放宽，要节点口令），远程白名单也有了 `list` 种类，下面「`command` / `env` / `enabled` 这类……不会因此能远程改」和「列表、表格这类值放不进来」不再准确；`command` / `env` 仍然只能在机器上改。
 
 **背景**：会话的 `starting` 超时原来固定 60 秒，从 turn 开始算，到收到 agent 的第一个事件为止（[spec/daemon.md § 7.1](spec/daemon.md#71-状态)）。对 Claude Code 来说，第一个事件是模型的第一段输出（思考或文本），所以这 60 秒除了拉起进程，还包含 API 处理整段上下文的时间。对话很长（几十万 token、带大量截图）时，这段时间会超过 60 秒。实际遇到的一个会话里，首个输出的延迟从 20 秒左右一路涨到 55 秒，之后每次都超过 60 秒、被判超时；同一个 agent 开新会话，上下文小，几秒就有输出。超时会摘掉进程，重发还是一样，这个会话就用不了了。
 
@@ -2264,7 +2264,25 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 
 ---
 
-## ADR-74 远程放宽节点配置：节点口令作为主人确认
+## ADR-74 会话回退保留原事件，以 agent 原生检查点为准
+
+**决定**：仅允许空闲会话回退到自己开启一轮的用户消息之前。按消息保存 adapter 私有回退点。成功时追加回退事件，原有事件保留。Codex 即时回退分页线程，Claude Code 的对话截断在下一轮启动时执行。选择两个范围时，文件完整恢复后才提交对话回退。
+
+**原因**：原生历史包含工具调用、压缩和 agent 内部状态。保留事件流可以继续翻页、搜索和按水位查看分叉来源，同时保留用量和清单里的结果。界面可在用户操作前查询两个范围的可用性。
+
+**否掉的方案**
+
+- 从库里删掉回退区间。会使历史水位、搜索结果和分叉来源失去原来的含义。
+- 用 Git 恢复文件。Git 不知道哪些是 agent 编辑工具改的，也无法覆盖未跟踪文件、非 Git 项目和 scratch。用 Git 回滚容易覆盖用户自己的改动。
+- 在回退 RPC 当时让 Claude Code 截断对话。stream-json 续接需要一条用户输入才能建立新的分支。等待真实下一轮可以避免发送一条人为提示词。
+- 解析 Claude Code 会话文件找用户 UUID。stream-json 支持发送时指定 UUID；使用该接口不依赖磁盘文件格式，也不用回显图片。
+- 给文件恢复做事务。需在 daemon 复制 agent 的检查点机制，或在恢复之前快照整个工作目录。磁盘开销和覆盖其它写入的风险超出此操作的收益。
+
+**代价 / 限制**：仓库、用户或进程的外部改动可能让检查点失效。文件恢复失败可能已改过一部分工作目录，成功退出的 CLI 也可能跳过路径；daemon 保留对话并警告。Claude Code 在自己的本机配置目录维护文件备份并决定保留时间，`file_checkpoints` 可关闭新检查点。备份和原生检查点不随 ZIP 移动。旧轮次没有回退点；Claude Code 的原生边界未知时也不能回退对话。详见 [daemon.md § 7.8](spec/daemon.md#回退到用户消息之前)。
+
+---
+
+## ADR-75 远程放宽节点配置：节点口令作为主人确认
 
 **背景**：anycon 的用途是在 Web UI 上操作 agent，但好几项功能要先登录到节点、手改 `config.toml` 才能用：Twin 要配 `judge.backends.*`；会话之外预览一个端口要写 `preview.allow_ports`；关联目录、会话 env、把任何一个「只能收紧」的开关重新打开，都要在机器上 `anycon config set`。[ADR-43](#adr-43-远程修改节点配置白名单安全相关的只能收紧) 的理由是「已配对设备可能被盗，放宽权限必须在机器上做」。文档里已经有两个事实削弱了它：
 
@@ -2280,7 +2298,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 3. **节点口令是主人级秘密**：
    - 只有在**节点本机**设的口令（`anycon passwd`）才是 `trusted`，才能做主人确认。远程第一次设置口令仍然允许（接入功能不变），但设出来的口令不算（`trusted = false`）。
    - 节点已经有口令时，远程改 / 清除要带 `current_password`（缺 → `current_password_required`，错 → `owner_wrong_password`）；改完沿用旧口令的来历，不会因为远程改了一次就变成可信。本机 socket 上的调用不需要当前口令，设出来的是 `trusted`；自报是 `mcp` 的本机连接按远程处理。
-   - 迁移 `0025_enroll_password_owner` 之前就存在的口令来历不明，一律按不可信：升级后要在机器上 `anycon passwd` 重设一次，远程放宽才起作用。
+   - 迁移 `0026_enroll_password_owner` 之前就存在的口令来历不明，一律按不可信：升级后要在机器上 `anycon passwd` 重设一次，远程放宽才起作用。
 4. **失败计数独立，并和口令接入共用**：主人确认连续输错有自己的持久计数，满 3 次后每次要等 2^(n−3) 分钟，封顶 24 小时，不会永久锁死；悲观计数（先落盘再比对，崩溃也算一次）、同时只处理一个确认。三个确认入口（`node.set_config` 的放宽、`node.set_judge_backend` 的 `api` 种类、远程改 / 清除口令）共用这个计数。**口令接入的每次尝试同样记一次**，并受它的退避约束：接入和主人确认用的是同一个口令，如果接入这条路径能不受同样的退避地猜，就成了绕过。`node.set_enroll_enabled { password: true }`（解除接入锁定）只清接入的计数，不清这个。输对（含口令接入成功）清零；在本机重设口令清零；清除口令一并消失。连续输错满 3 次通知其他已配对设备（`password_failures`）。
 5. **白名单扩大**，按键的类别（完整列表和范围见 [daemon.md § 3](spec/daemon.md#3-配置-configtoml)）：
    - 收紧自由、放宽要确认：`workspace.link_roots`、`workspace.trash_retention_days`、`workspace.scratch_retention_days`、`sessions.history_retention`、`permissions.allow_dangerous_modes`、`permissions.allow_session_env`、`permissions.session_env_allow`、`preview.enabled`、`twin.enabled`、`twin.accept_links`，以及按 agent 的 `agents.<id>.enabled`、`agents.<id>.dangerous_modes`（ACP 是 `agents.acp.<id>.…`）；

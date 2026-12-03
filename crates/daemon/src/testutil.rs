@@ -118,6 +118,7 @@ pub struct FakeAdapter {
     pub handles: Mutex<Vec<Arc<HandleLog>>>,
     pub resume_supported: AtomicBool,
     pub fork_supported: AtomicBool,
+    pub rewind_supported: AtomicBool,
     pub import_supported: AtomicBool,
     pub native_sessions: Mutex<Vec<(PathBuf, anycon_protocol::NativeSession)>>,
     pub fail_native_list: AtomicBool,
@@ -211,6 +212,7 @@ impl FakeAdapter {
             handles: Mutex::new(Vec::new()),
             resume_supported: AtomicBool::new(true),
             fork_supported: AtomicBool::new(false),
+            rewind_supported: AtomicBool::new(true),
             import_supported: AtomicBool::new(false),
             native_sessions: Mutex::new(Vec::new()),
             fail_native_list: AtomicBool::new(false),
@@ -299,7 +301,8 @@ impl FakeAdapter {
                 usage: true,
                 structured_output: false,
                 env: true,
-                rewind: false,
+                rewind: self.rewind_supported.load(Ordering::SeqCst),
+                rewind_files: self.rewind_supported.load(Ordering::SeqCst),
                 fork: self.fork_supported.load(Ordering::SeqCst),
                 import: self.import_supported.load(Ordering::SeqCst),
                 system_prompt: self.system_prompt.load(Ordering::SeqCst),
@@ -469,6 +472,41 @@ impl Adapter for FakeAdapter {
         Ok(ResumeHandle { agent_session_id: id.into(), launch_args: json!({ "native": true }) })
     }
 
+    async fn rewind_files(
+        &self,
+        _req: SpawnRequest,
+        position: &Value,
+    ) -> std::result::Result<(), anycon_agent_api::FileRewindError> {
+        if position["fail_files"] == true {
+            return Err(anycon_agent_api::FileRewindError {
+                reason: "file_rewind_incomplete",
+                message: "fake CLI skipped a path".into(),
+                partial: true,
+            });
+        }
+        if position["no_files"] == true {
+            return Err(anycon_agent_api::FileRewindError {
+                reason: "file_checkpoint_missing",
+                message: "fake CLI found no checkpoint".into(),
+                partial: false,
+            });
+        }
+        Ok(())
+    }
+
+    async fn rewind_conversation(
+        &self,
+        req: SpawnRequest,
+        position: &Value,
+    ) -> anycon_agent_api::Result<anycon_agent_api::ConversationRewind> {
+        if position["fail_conversation"] == true {
+            return Err(AdapterError::Protocol("fake CLI refused to rewind the conversation".into()));
+        }
+        let mut resume = req.resume.ok_or(AdapterError::RewindUnavailable("no_rewind_point"))?;
+        resume.launch_args["fake_rewind"] = position.clone();
+        Ok(anycon_agent_api::ConversationRewind { resume, deferred: true })
+    }
+
     async fn spawn(&self, req: SpawnRequest) -> anycon_agent_api::Result<Box<dyn AgentHandle>> {
         let delay = *self.spawn_delay.lock().unwrap();
         if !delay.is_zero() {
@@ -516,6 +554,7 @@ impl Adapter for FakeAdapter {
         *log.injector.lock().unwrap() = Some(tx.downgrade());
         Ok(Box::new(FakeHandle {
             rx,
+            rewinding: req.resume.as_ref().is_some_and(|r| !r.launch_args["fake_rewind"].is_null()),
             tx: Arc::new(Mutex::new(Some(tx))),
             log,
             resume,
@@ -539,6 +578,7 @@ impl Adapter for FakeAdapter {
 type PendingMap = Arc<Mutex<HashMap<String, oneshot::Sender<PermissionDecision>>>>;
 
 pub struct FakeHandle {
+    rewinding: bool,
     rx: mpsc::Receiver<AgentEvent>,
     tx: Arc<Mutex<Option<mpsc::Sender<AgentEvent>>>>,
     log: Arc<HandleLog>,
@@ -652,6 +692,10 @@ impl AgentHandle for FakeHandle {
         let tx = shared_tx.lock().unwrap().clone();
         let Some(tx) = tx else { return Err(AdapterError::Exited("closed".into())) };
         self.busy.store(true, Ordering::SeqCst);
+        if std::mem::take(&mut self.rewinding) {
+            let _ = tx.try_send(AgentEvent::RewindApplied { resume: self.resume.clone() });
+        }
+        let agent_session_id = self.resume.agent_session_id.clone();
         let (log, pending, busy, counter) =
             (self.log.clone(), self.pending.clone(), self.busy.clone(), self.perm_counter.clone());
         tokio::spawn(async move {
@@ -882,6 +926,19 @@ impl AgentHandle for FakeHandle {
                 if text.contains("maxturns") {
                     reason = TurnDoneReason::MaxTurns;
                 }
+            }
+            if reason != TurnDoneReason::Error && !input.interject {
+                let _ = tx
+                    .send(AgentEvent::RewindPoint {
+                        agent_session_id,
+                        message_id: input.message_id,
+                        position: json!({
+                            "fail_files": text.contains("fail-files"),
+                            "no_files": text.contains("no-files"),
+                            "fail_conversation": text.contains("fail-conversation"),
+                        }),
+                    })
+                    .await;
             }
             busy.store(false, Ordering::SeqCst);
             let _ = tx.send(turn_end(reason)).await;

@@ -50,7 +50,7 @@ export const METHODS = {
   NODE_SET_AGENT_DEFAULTS: 'node.set_agent_defaults',
   /** 可以远程查看的配置项（白名单，ADR-43）。 */
   NODE_GET_CONFIG: 'node.get_config',
-  /** 远程修改白名单里的配置项；安全相关的键收紧随意，放宽要节点口令（ADR-43、ADR-74）。 */
+  /** 远程修改白名单里的配置项；安全相关的键收紧随意，放宽要节点口令（ADR-43、ADR-75）。 */
   NODE_SET_CONFIG: 'node.set_config',
   /** 新建或整体替换一个判断后端（params = NodeSetJudgeBackendParams → JudgeInfo）；`kind = api` 要节点口令。 */
   NODE_SET_JUDGE_BACKEND: 'node.set_judge_backend',
@@ -122,6 +122,8 @@ export const METHODS = {
   SESSION_LIST: 'session.list',
   SESSION_GET: 'session.get',
   SESSION_CREATE: 'session.create',
+  SESSION_REWIND: 'session.rewind',
+  SESSION_REWIND_CHECK: 'session.rewind_check',
   SESSION_FORK: 'session.fork',
   SESSION_IMPORT_LIST: 'session.import_list',
   SESSION_IMPORT: 'session.import',

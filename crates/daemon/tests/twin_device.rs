@@ -79,6 +79,8 @@ const DENIED: &[&str] = &[
     methods::SESSION_LIST,
     methods::SESSION_CREATE,
     methods::SESSION_FORK,
+    methods::SESSION_REWIND,
+    methods::SESSION_REWIND_CHECK,
     methods::SESSION_IMPORT_LIST,
     methods::SESSION_IMPORT,
     methods::SESSION_SEND,
@@ -822,7 +824,7 @@ async fn no_notification_but_the_four_owned_kinds_reaches_a_twin_device() {
     f.td.ctx.clients.broadcast(methods::SESSION_EVENT, n(&foreign_session.id));
     assert_eq!(f.a.drain_now().iter().filter(|x| x.method == methods::SESSION_EVENT).count(), 0);
     // 别人 watch 的会话的事件也不会送到它
-    other_web.handle.watch(&foreign_session.id).unwrap();
+    other_web.handle.watch(&foreign_session.id, false).unwrap();
     f.td.ctx.clients.to_watchers(&foreign_session.id, methods::SESSION_EVENT, n(&foreign_session.id));
     assert!(f.a.drain_now().is_empty());
     // 另一台 Twin 设备看不到 a 的项和会话
@@ -933,4 +935,43 @@ async fn a_person_speaking_in_a_session_a_twin_device_dispatched_is_recorded_onc
     f.human.call::<Value>(&f.td, methods::SESSION_SEND, say(&second, "m3")).await.unwrap();
     assert_eq!(taken_over_events(&f.td, &mut f.human, &t.id).await.len(), 2);
     f.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn rewinding_a_session_dispatched_by_a_twin_records_takeover() {
+    let mut f = fixture().await;
+    let todo = add(&f.td, &mut f.a, "hand this to a person", "p").await.unwrap();
+    let id = dispatch(&f.td, &mut f.a, &todo.id).await.unwrap().session.id;
+    let deadline = std::time::Instant::now() + T;
+    loop {
+        let session: SessionSummary =
+            f.human.call(&f.td, methods::SESSION_GET, json!({"session_id":id})).await.unwrap();
+        if session.status == SessionStatus::Idle && session.usage.turns > 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let page: SessionHistoryResult =
+        f.human.call(&f.td, methods::SESSION_HISTORY, json!({"session_id":id})).await.unwrap();
+    let message = page
+        .events
+        .into_iter()
+        .find_map(|e| match e.event {
+            Event::TurnStart { message_id, .. } => Some(message_id),
+            _ => None,
+        })
+        .unwrap();
+    let _: SessionRewindResult = f
+        .human
+        .call(
+            &f.td,
+            methods::SESSION_REWIND,
+            json!({
+                "session_id":id,"message_id":message,"scope":"conversation",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(taken_over_events(&f.td, &mut f.human, &todo.id).await.len(), 1);
 }

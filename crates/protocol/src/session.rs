@@ -463,6 +463,61 @@ pub struct SessionCreateParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionRewindCheckParams {
+    pub session_id: SessionId,
+    pub message_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindScope {
+    Conversation,
+    Files,
+    Both,
+    #[serde(other)]
+    Unknown,
+}
+
+impl RewindScope {
+    pub fn conversation(self) -> bool {
+        matches!(self, Self::Conversation | Self::Both)
+    }
+
+    pub fn files(self) -> bool {
+        matches!(self, Self::Files | Self::Both)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionRewindParams {
+    pub session_id: SessionId,
+    pub message_id: String,
+    pub scope: RewindScope,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RewindAvailability {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionRewindCheckResult {
+    pub target: RewindAvailability,
+    pub conversation: RewindAvailability,
+    pub files: RewindAvailability,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionRewindResult {
+    pub seq: u64,
+    pub to_seq: u64,
+    pub conversation: bool,
+    pub files: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionForkParams {
     pub session_id: SessionId,
     /// 缺省沿用源会话的工作位置类型。
@@ -585,8 +640,17 @@ pub struct SessionSetSettingsResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionWatchParams {
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rewind_events: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionHistoryParams {
     pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rewind_events: bool,
     /// 返回 seq > after_seq 的事件。
     #[serde(default)]
     pub after_seq: u64,
@@ -850,6 +914,15 @@ pub struct UsageWindow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
+    Rewind {
+        message_id: String,
+        to_seq: u64,
+        /// 非用户事件从开轮的序号算起，缺省沿用旧事件的 `to_seq`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_seq: Option<u64>,
+        scope: RewindScope,
+        message_count: u64,
+    },
     /// 用户消息也进事件流，历史回放才完整。
     UserMessage {
         message_id: String,
@@ -1056,6 +1129,8 @@ pub enum Event {
         message_id: String,
         state: MessageDeliveryState,
     },
+    #[serde(other)]
+    Unknown,
 }
 
 /// `Event::MessageDelivery` 的状态。目前只有 `uncertain`；未来如有别的取值，客户端把不认识的当成没有标记。

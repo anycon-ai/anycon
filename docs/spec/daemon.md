@@ -144,7 +144,7 @@ retention_days = 7                     # 只在 daemon 启动时清理一次，�
 
 `anycon config set` 可改；标 **热加载** 的键改了立即生效：`workspace.link_roots`、`workspace.trash_retention_days`、`workspace.scratch_retention_days`、`hub.group`、`sessions.*`、`permissions.*`（含 `allow_dangerous_modes`、`allow_session_env`）、`agents.probe_interval`、`agents.*.default_*`、`agents.*.enabled`、`agents.*.start_timeout`、`agents.*.dangerous_modes`、整个 `agents.acp.*`（含新增 / 删除一个 ACP agent，不用重启）、`enroll.*`、`notify.*`、`log.level`、`worktree.*`、`preview.*`、`rules.*`、`judge.*`、`twin.enabled`、`twin.accept_links`、`update.check`。其余需重启，包括 `workspace.root` 和 `workspace.extra_roots`（根的集合在启动时定下来；`config set` 改了它们之后马上按启动时的规则判一遍，配置错误和暂时用不了的根在输出里警告，见 § 10「多个 workspace 根」）。`hub.url` 同时决定 `anycon pair` 给出的配对链接的地址（`${hub.url}/pair#code=…`）。
 
-**远程修改**（`node.get_config` / `node.set_config`，[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)，放宽的确认见 [ADR-74](../decisions.md#adr-74-远程放宽节点配置节点口令作为主人确认)）：客户端（Web 的节点设置各标签、SDK）可以读写下面这张白名单里的键，其余一律不行。只收热加载的键，改完不用重启。「远程」一列：**任意改**；**收紧自由，放宽要口令**（节点口令作为主人确认，下面细说，括号里是这个键「放宽」的方向）。
+**远程修改**（`node.get_config` / `node.set_config`，[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)，放宽的确认见 [ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）：客户端（Web 的节点设置各标签、SDK）可以读写下面这张白名单里的键，其余一律不行。只收热加载的键，改完不用重启。「远程」一列：**任意改**；**收紧自由，放宽要口令**（节点口令作为主人确认，下面细说，括号里是这个键「放宽」的方向）。
 
 | 键 | 类型与范围 | 远程 |
 |---|---|---|
@@ -251,7 +251,8 @@ AgentInfo {
     usage:             bool            // turn_done 带不带 usage
     structured_output: bool
     env:               bool            // 支持每会话 env
-    rewind:            bool            // 支持回退
+    rewind:            bool            // 支持回退对话；Claude Code、Codex、mock 为 true
+    rewind_files:      bool            // 支持恢复文件检查点；Claude Code、mock 为 true，旧 daemon 缺省 false
     fork:              bool            // 支持 session.fork；Claude Code、Codex、mock 为 true，ACP、Antigravity 和旧 adapter 缺省 false
     import:            bool            // 支持发现并续接原生会话；Claude Code、Codex、mock，及声明 list 和续接能力的 ACP
     system_prompt:     bool            // `system_prompt_append` 真的会交给 agent（§ 6.3）；Claude Code、Codex、mock 为 true，Antigravity 按探测声明，通用 ACP 为 false，旧 daemon 没有这个字段（按 false）。决策档案的规则靠它注入（§ 23.5）
@@ -531,10 +532,27 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 | `session.mark_read { session_id, seq }` | 已读水位推到 `seq`：`read_seq = max(read_seq, min(seq, last_seq))`，只增不减，所以重复、乱序的调用无害。变了才落库并发 `session.changed`（别的设备据此清掉未读点）；不改 `updated_ms`。水位在节点上，所有已配对设备共用一个。客户端的判断：会话不在运行（`status` 不是 `queued` / `starting` / `running` / `waiting_permission`）且 `last_seq > read_seq` 就是未读。通过 RPC 新建的会话 `read_seq = 0`，导入和升级前就存在的会话 `read_seq = last_seq`（视为已读） |
 | `session.delete` | 删 SQLite 里的事件和附件、scratch 目录、落到工作目录的附件（`<工作目录>/.anycon/attachments/<session_id>/`，只删这一个目录，§ 7.10）；agent 自己的会话文件（如 `~/.claude/projects/…`）**不动**，那是用户的。有 worktree 的会话：`delete { worktree, delete_branch }` 同上处理，被保留下来的 worktree 变成「没有会话的 worktree」 |
 | `session.restart` | 杀进程、resume。用于 agent 卡死或改了 `thinking` 后想立即生效 |
-| `session.rewind`（v0.3） | `{ message_id, scope: conversation \| files \| both }` 回退到某条用户消息之前。Claude Code 有文件检查点，Codex / ACP 看各自能力；`capabilities.rewind` 声明 |
+| `session.rewind_check` | 只读检查用户消息能否用于回退，见下 |
+| `session.rewind` | 回退对话、恢复文件，或先恢复文件再回退对话，见下 |
 | `session.fork` | 从源会话末尾分出新会话，见下 |
 | `session.import_list` | 列出项目目录本身的 agent 原生会话，见下 |
 | `session.import` | 接管原生会话或导入副本，见下 |
+
+#### 回退到用户消息之前
+
+`session.rewind_check { session_id, message_id }` → `{ target, conversation, files }`，每项含 `available`、不可用时含 `reason`。检查只读，提交时会重新校验。只有本会话自己开启新一轮的用户消息可以作目标。分叉来源、其它会话的消息或不存在的消息是 `not_own_message`；送入已有 turn 的插话及合并到同一轮的后续消息是 `not_turn_start`；已经折叠的消息是 `already_rewound`。最近一次对话回退的目标消息仍可单独恢复文件，用原检查点所在的原生会话 id；没有本机原生检查点是 `no_rewind_point`。agent 自己开启的 turn 没有用户目标。进行中、排队或等审批的 turn、正在运行的后台任务、分叉复制、归档和其它正在改动会话工作位置的操作使检查返回 `busy`。无原生对话的待分叉会话没有检查点。
+
+`session.rewind { session_id, message_id, scope }` → `{ seq, to_seq, conversation, files }`。后两个布尔值表示这次成功执行的范围。`scope` 必须为 `conversation`、`files` 或 `both`。不合法的目标返回 `invalid`（`data.reason` 同检查），忙时返回 `busy`，agent 不支持选择的范围时返回 `unsupported`。节点通过 `capabilities.session_rewind` 声明这两个方法。agent 通过 `rewind`、`rewind_files` 分别声明对话和文件能力。两者缺省关闭的旧节点按不支持处理。ACP 和 Antigravity 均不支持。Twin 设备不能调用，用户在 Twin 管理的派发会话中成功回退视为接手，和发消息一样。审计记成功的 `session.rewind` 和范围。已经或可能改过磁盘的失败也记审计。MCP 无回退工具。
+
+- 成功追加 `rewind { message_id, to_seq, turn_seq, scope, message_count }`。`to_seq` 是目标用户消息的 seq，`turn_seq` 是目标轮的 `turn_start` 的 seq。对话回退折叠两类事件。用户消息按 `[to_seq, seq)` 算，包括合并进该轮和之后排队的消息，`message_count` 是这部分的用户消息数。其它事件按 `[turn_seq, seq)` 算，保留用户排队时上一轮后来产生的输出。多次回退可覆盖先前的范围。旧事件缺少 `turn_seq` 时沿用 `to_seq`。原始事件仍可分页和搜索，先前用量、花费和清单「经过」里的结果仍保留。规则提炼仍按原有方式读事件，可能读到已回退的轮次。`files` 事件只显示恢复标记。
+- `both` 先恢复文件，完整成功后才提交对话回退。文件进程未启动时返回 `file_rewind_start_failed`，CLI 在恢复前确认找不到检查点时是 `file_checkpoint_missing`。超时或不完整分别返回 `file_rewind_timeout` 或 `file_rewind_incomplete`，并带经长度限制和脱敏处理的进程输出。有可能改过磁盘则带 `data.partial = true`，同期追加 `notice { code: file_rewind_incomplete, level: warning }`。文件失败时保留对话和待回退位置，不追加 `rewind`。如果文件已完整恢复而对话回退失败，追加 `files` 事件并返回对话错误，`data.rewind_result` 包含已完成的文件范围结果。文件恢复没有事务，工作目录可能停在中间状态。worktree 会话文件恢复成功或可能部分恢复时，刷新 Git 状态并通知客户端。
+- daemon 按 `(session_id, message_id)` 保存 adapter 给的私有回退点和原生会话 id。升级前、ZIP 导入和原生导入里未经过 anycon 交互的消息没有检查点。旧 Claude Code 会话在启用检查点后的轮次可以恢复文件。若一轮之前的原生对话边界未知，对话范围返回 `no_rewind_point`。
+- Claude Code 会话选项 `file_checkpoints` 缺省开启，节点可通过 `agents.claude-code.default_options.file_checkpoints` 修改默认。开启时，每次启动或续接都带 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`，启动参数记录会话是否从头启用。修改选项需要重启 agent，在下一次启动时生效。关闭时文件检查返回 `file_checkpoints_disabled`。关闭期间的轮次没有文件检查点，之前的备份由 Claude Code 保留，重新开启后，在备份尚存时可以使用。备份在 Claude Code 的本机配置目录，保留期由 Claude Code 决定。Anycon 不传输或导出备份。
+- 文件恢复覆盖 Write / Edit / NotebookEdit 修改的文件，包括当时获准在工作目录外编辑的文件。Shell 命令、Git 提交和 push 保留。关闭原进程后用相同 cwd、环境和 `--settings` 拉起一次性进程，加 `--strict-mcp-config` 跳过 MCP 配置，使用 stream-json 的 `rewind_files` 控制请求。正常退出且回执确认 `canRewind: true`、没有跳过路径时为成功，stderr 只用于诊断。明确不识别请求时使用独立 `claude --resume <id> --rewind-files <用户消息 UUID>`，stdin 为空，只接受退出码 0、stderr 为空且输出未截断。两条路径共享 90 秒的文件恢复时限，包括冷启动。Web 和 SDK 的写请求等待 120 秒，CLI 至少等待 150 秒，给关闭原进程、刷新 Git 和提交事件留出时间。
+- Claude Code 对话回退关闭原进程并保存 `pending_rewind`。下一轮用 `--resume <id> --resume-session-at <上一条顶层 assistant UUID>` 启动；回到全新原生对话的第一条消息之前时用新的原生会话。保留原生历史的导入或分叉若没有已知的上一条 assistant UUID，则无法对话回退到该轮。新的 turn 建立后才清除 `pending_rewind`。daemon 重启、归档和取消归档保留该位置。CLI 拒绝截断时，本轮进入可恢复的 `error`，位置保留。用户可以回退到更早可用的消息以换掉这个位置，再重发。回到全新原生对话的第一条消息之前会开启新的原生会话。一个 `--resume-drops-turn` 只能验证特定单轮，跨多轮回退时不用它。
+- Codex 在 RPC 中重新打开原生线程并调用有时限的 `thread/revert { threadId, beforeTurnId }`，不恢复文件。适用线程的 `historyMode` 必须为 `paginated`，否则范围返回 `unsupported`（`codex_history_not_paginated`）。
+- 回退对话后，原生分叉锚点随之退到保留的末尾。Claude Code 尚未发新消息时分叉沿用待回退位置。分叉历史仍以源的事件水位读取，所以此前的回退也能在子会话展开查看。
+- 写方法独立于同一客户端的请求队列执行，检查留在队列内。两者都持有更新门读锁，安装期间返回 `busy`，自动安装须等文件进程退出和状态写入后再继续。
 
 #### 从会话末尾分叉
 
@@ -639,6 +657,7 @@ plan              { entries: [ { content, status: pending | in_progress | comple
 file_changed      { path, kind: created | modified | deleted }   // 从 file_edit 类工具推导
 permission        { request_id, kind, title, detail, options: [...] }
 permission_resolved { request_id, option_id?, by_device, answers?, message? }   // answers / message：设备答复时带的原样记下（历史里显示问题和回答）；daemon 自己答复的没有
+rewind            { message_id, to_seq, turn_seq, scope: conversation | files | both, message_count }
 turn_done         { turn_id, reason: completed | cancelled | error | max_turns | budget,
                     usage?: { input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                               cost_usd?, duration_ms, model, context_window?, context_tokens?,
@@ -963,11 +982,12 @@ SQLite（WAL）。全部表：
 
 | 表 | 内容 |
 |---|---|
-| `sessions` | id、project、agent、title、status、archived、follow_up（完成后提醒，会话完成时由 daemon 清掉，§ 14；迁移 `0015_follow_up_once.sql` 把升级时不在进行中的会话的标记清掉）、read_seq（已读水位，§ 7.8）、settings(JSON)、agent_session_id、launch_args(JSON)、forked_from（历史来源）、origin_session（创建它的会话 id，§ 7.8「来源会话」；迁移 `0024_session_origin.sql`，升级前的会话为空、不回填）、pending_fork（待分叉句柄）、fork_source_reused（终止分叉的标记，§ 7.8）、created、updated、last_seq、usage 累计 |
+| `sessions` | id、project、agent、title、status、archived、follow_up（完成后提醒，会话完成时由 daemon 清掉，§ 14；迁移 `0015_follow_up_once.sql` 把升级时不在进行中的会话的标记清掉）、read_seq（已读水位，§ 7.8）、settings(JSON)、agent_session_id、launch_args(JSON)、forked_from（历史来源）、origin_session（创建它的会话 id，§ 7.8「来源会话」；迁移 `0024_session_origin.sql`，升级前的会话为空、不回填）、pending_fork（待分叉句柄）、pending_rewind（待回退句柄）、fork_source_reused（终止分叉的标记，§ 7.8）、created、updated、last_seq、usage 累计 |
 | `linked_projects` | name（主键）、path（canonical，唯一）、created（ADR-33） |
 | `worktrees` | id（主键）、project_loc（同会话的位置记录）、project（名字，展示用）、rel_path、branch、base（规范化的引用名或完整 SHA）、base_display（展示名）、base_sha、start_sha（可空）、session_id（可空）、state、dev、ino、git_pointer（`.git` 指针文件内容，项目路径换成 `{project}`；早期版本建的记录为空）、created（ADR-34）。`sessions.worktree_id` 指向它 |
 | `events` | `(session_id, seq)` 主键、ts、turn_id、event(JSON) |
 | `turns` | session_id、turn_id、message_id、started、ended、reason、usage(JSON)。汇总用，避免扫 events |
+| `session_rewind_points` | `(session_id, message_id)` 主键、原生会话 id、adapter 私有位置（JSON）。随会话删除、不进 ZIP |
 | `messages_fts` | FTS5 虚表：用户消息和 assistant 文本，`session.search` 用 |
 | `blobs` | id、session_id（空 = 还没被消息引用）、name、mime、size、sha256、width、height、path（`blobs/` 下的文件名）、created（§ 7.10）|
 | `peers` | 已配对客户端：device_id、pubkey、name、kind、paired_at、last_seen |
@@ -1075,7 +1095,7 @@ SQLite（WAL）。全部表：
   - **悲观计数**：发出自己的 CPace 份额**之前**先把连续失败次数 +1 写库，第 3 条校验通过后清零。所以错口令、超时、中途断开、`enroll_cancel`、daemon 崩溃都算一次失败
   - 退避：连续失败 n 次（n ≥ 3）后，下次允许尝试的时间是 2^(n−3) 分钟之后；n = 3 时发 `node.security_event { password_failures }`，n = 10 锁定，发 `node.security_event { password_locked }`。重新启用：本机 `anycon passwd --enable`，或已配对设备 `node.set_enroll_enabled { password: true }`，**接入**的计数清零（不清下面的主人确认计数）
   - 设置：本机 `anycon passwd`（Unix socket，交互输入两次），或已配对设备 `node.set_enroll_password { password?, current_password? }`。至少 8 个字符，不做复杂度规则。设置、修改、清除后两个计数都清零、解除锁定，发 `node.security_event { password_changed }`；已配对的设备不受影响。节点还没有口令时允许远程设置，因为接入功能要能在出门前后补设；已有口令时远程改 / 清除要带 `current_password`，见下
-  - **口令兼作主人确认**（[ADR-74](../decisions.md#adr-74-远程放宽节点配置节点口令作为主人确认)，§ 3）：`enroll_password` 表里有一列 `trusted`，只有在**节点本机**设的口令（`anycon passwd`，本机 socket 上的调用，自报 `mcp` 的本机连接除外）才是 `true`。远程第一次设置的口令是 `false`；迁移 `0025_enroll_password_owner` 之前就存在的口令也是 `false`（来历不明），在机器上 `anycon passwd` 重设一次之后才算数。`node.enroll_status` 的 `password.trusted` 把它给出来；`anycon passwd --status` 在不可信时提示。口令不可信时，放宽类的改动回 `owner_password_untrusted`，口令接入照常可用
+  - **口令兼作主人确认**（[ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)，§ 3）：`enroll_password` 表里有一列 `trusted`，只有在**节点本机**设的口令（`anycon passwd`，本机 socket 上的调用，自报 `mcp` 的本机连接除外）才是 `true`。远程第一次设置的口令是 `false`；迁移 `0026_enroll_password_owner` 之前就存在的口令也是 `false`（来历不明），在机器上 `anycon passwd` 重设一次之后才算数。`node.enroll_status` 的 `password.trusted` 把它给出来；`anycon passwd --status` 在不可信时提示。口令不可信时，放宽类的改动回 `owner_password_untrusted`，口令接入照常可用
   - **远程改 / 清除已有口令要 `current_password`**：缺 → `forbidden`（`data.field = "current_password"`，`data.reason = "current_password_required"`）；错 → `forbidden`（`owner_wrong_password`）；连续输错太多次 → `forbidden`（`owner_backoff`，`data.retry_after_ms`）。对了才改，改出来的口令沿用旧口令的 `trusted`（远程改不会让口令变可信）。本机 socket 上的调用方不需要，设出来的是可信的；自报 `mcp` 的本机连接和远程一样处理。没通过记审计 `enroll.password_change_rejected`
   - **主人确认的计数和口令接入共用一个秘密、一套退避**：主人确认有独立于接入的持久计数（`owner_failures` / `owner_next_allowed_at_ms`，规则见 § 3：满 3 次后 2^(n−3) 分钟，封顶 24 小时，不永久锁定）。**每次口令接入尝试在发出 CPace 份额之前，也同时把这个计数 +1 写库，第 3 条校验通过时清零**；它在退避中时，口令接入同样回 `rejected { backoff, retry_after_ms }`。这样不能靠口令接入这条路径绕过主人确认的退避去猜口令，`node.set_enroll_enabled { password: true }` 也不能借重置接入计数来无限猜。反过来，拿到账号的人可以用口令接入反复猜口令，让主人确认暂时不可用（最长 24 小时一档），也会推迟合法的口令接入；这影响的只是确认和接入，已配对设备照常可用，在机器上重设口令会清零
 - **完成**：`pair.ack` 发出后给其余已配对设备发 `node.security_event { device_enrolled }`（带方法和设备名）和 `notify { security }`
@@ -1099,7 +1119,7 @@ SQLite（WAL）。全部表：
 - `anycon mcp`（ADR-49）是本机 socket 上的又一个客户端：只暴露十一个映射到已有 RPC 的工具，没有批准 / 拒绝权限请求的工具（等待审批时调用立即返回 `waiting_permission`），`create_session` 拒绝选 `risk = dangerous` 的模式、`send_message` 拒绝向已处在这类模式的会话发消息（除非 `--allow-dangerous-modes`，`permissions.allow_dangerous_modes` 仍是上限）、没有会话 `env`，在 anycon 拉起的 agent 里（环境有 `ANYCON_AGENT`）默认拒绝会改状态的工具。其中 `add_todo` 例外：它能往节点的清单里加项（不开会话、不触发 turn，不需要 `--allow-nested`），加的项标着 agent 加的、没被收下，数量有上限（§ 21.2、§ 21.3）；没有任何修改、关闭、删除清单项的工具。这些约束在 MCP 这个接口上，daemon 对它没有额外的业务接口，也不能区分它和别的本机客户端，除了自报的审计身份 `local-mcp`（清单据此把它加的项记成 agent 加的、并且不让它清掉「未收下」，同样是自报的标注）；它不是对 agent 的隔离（有 shell 能力的 agent 本来就能直接用 CLI），上限是 `sessions.max_concurrent`、审批和 `config.toml`
 - 本机 socket 0600；CLI 不需要再认证。Windows 上是命名管道：属主和 DACL 都是当前用户、拒绝远程客户端、第一个实例独占名字；管道名字是全局的，客户端连上之后核对管道属主是当前用户，防别的本机用户抢先建同名管道冒充 daemon（ADR-42）
 - dev server 预览（§ 19）：只转发到 `127.0.0.1` / `::1`；默认只允许会话自己起的服务监听的端口，其余端口要显式写进 `preview.allow_ports`（已配对设备可以远程加 / 删，不要口令，§ 19.3）；本机 hub 的端口永远不允许。票据密钥只交给发起的客户端，不写日志、不进审计；吊销设备时作废它签发的票据
-- 远程改配置（§ 3，ADR-43、[ADR-74](../decisions.md#adr-74-远程放宽节点配置节点口令作为主人确认)）：只有一张白名单里的热加载键。往严的方向改自由；往松的方向改（打开开关、加允许的目录 / 环境变量、缩短保留期、重新启用 agent、减少危险模式标记）要带节点口令作为主人确认：口令必须是在机器上设的，输错有独立的持久退避（封顶 24 小时、不永久锁定），口令接入的尝试也计入它；确认失败、成功都进审计，成功的放宽还通知其他已配对设备。仍然只能在机器上改的，主要是 `agents.<id>.command` / `env`、`agents.env`、新增自定义 ACP agent、`hub.url` / `hub.name`、用 `api_key_env` 或回环地址定义的判断后端，另有 `update.*`（对外联系和安装更新，ADR-57、ADR-70）、`workspace.root` / `extra_roots`（启动时才读）、`enroll.*`（有专门的 RPC）（`hub.group` 在名单里，它只是客户端显示用的标签）；被环境变量覆盖的键只读；每次改动进审计（键、旧值、新值、设备）。这是对「丢了手机但不知道口令的人」的一道门，不是沙箱：有 shell 权限的 agent 能直接改 `config.toml`，口令是在 Web UI 里输入的，hub 下发的 Web 代码看得到它（ADR-32）。`anycon config set` / `config edit` 和 `anycon passwd` 的写操作在 anycon 拉起的 agent 里（环境有 `ANYCON_AGENT`）一律拒绝，同样只是护栏
+- 远程改配置（§ 3，ADR-43、[ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）：只有一张白名单里的热加载键。往严的方向改自由；往松的方向改（打开开关、加允许的目录 / 环境变量、缩短保留期、重新启用 agent、减少危险模式标记）要带节点口令作为主人确认：口令必须是在机器上设的，输错有独立的持久退避（封顶 24 小时、不永久锁定），口令接入的尝试也计入它；确认失败、成功都进审计，成功的放宽还通知其他已配对设备。仍然只能在机器上改的，主要是 `agents.<id>.command` / `env`、`agents.env`、新增自定义 ACP agent、`hub.url` / `hub.name`、用 `api_key_env` 或回环地址定义的判断后端，另有 `update.*`（对外联系和安装更新，ADR-57、ADR-70）、`workspace.root` / `extra_roots`（启动时才读）、`enroll.*`（有专门的 RPC）（`hub.group` 在名单里，它只是客户端显示用的标签）；被环境变量覆盖的键只读；每次改动进审计（键、旧值、新值、设备）。这是对「丢了手机但不知道口令的人」的一道门，不是沙箱：有 shell 权限的 agent 能直接改 `config.toml`，口令是在 Web UI 里输入的，hub 下发的 Web 代码看得到它（ADR-32）。`anycon config set` / `config edit` 和 `anycon passwd` 的写操作在 anycon 拉起的 agent 里（环境有 `ANYCON_AGENT`）一律拒绝，同样只是护栏
 - 远程管理判断后端和预览端口（§ 25.1、§ 19.3）：只给人用，自报 `mcp` 的连接和 Twin 设备 `forbidden`；`api` 后端要主人确认，没有 `api_key_env`、只收 `https`，密钥只写不读；预览端口加 / 删都不要口令：加进审计并通知其他已配对设备，删只进审计
 - `--add-dir` 之类扩大 agent 文件范围的参数不暴露给客户端
 - worktree（§ 10.1）：目录在项目里面，复核规则同关联项目；不把主仓库 `.git` 加进 agent 的可写目录；`.worktreeinclude` 只复制、不执行，不跟随符号链接；daemon 的 git 关掉 fsmonitor / hooks / 外部 diff / textconv / 合并签名，仓库配置里的 filter / merge driver / sshCommand / askPass / credential helper / uploadpack 仍会被执行（已知限制，§ 10.1「限制」）
@@ -1122,13 +1142,13 @@ SQLite（WAL）。全部表：
 
 ## 18. 版本范围
 
-**v0.1**：每会话 worktree、`session.git_status` / `diff` / `sync_base`、worktree 管理、PR 状态与自动归档（§ 10.1，ADR-34 提前进 v0.1）；Claude Code adapter 全部；Codex adapter（app-server，每会话一个进程；§ 5.4 / § 6.3 / § 8 / § 9 里 Codex 一列，`session.fork` / `import` 除外）；探测 § 5（Claude Code、Codex 两项）；选项 § 6；生命周期 § 7（不含 fork / import）；事件 § 8；权限 § 9；workspace § 10；存储；多客户端；审计；通知。
+**v0.1**：每会话 worktree、`session.git_status` / `diff` / `sync_base`、worktree 管理、PR 状态与自动归档（§ 10.1，ADR-34 提前进 v0.1）；Claude Code adapter 全部；Codex adapter（app-server，每会话一个进程；§ 5.4 / § 6.3 / § 8 / § 9 里 Codex 一列，`session.fork` / `import` 除外）；探测 § 5（Claude Code、Codex 两项）；选项 § 6；生命周期 § 7（不含 fork / import / rewind）；事件 § 8；权限 § 9；workspace § 10；存储；多客户端；审计；通知。
 
 v0.1 另含：图片附件（§ 7.10，ADR-35）；账号内接入（§ 15.1，[ADR-36](../decisions.md#adr-36-账号内接入账号负责路由daemon-负责开门)）。
 
 **v0.2** 已有：dev server 预览（§ 19，[ADR-39](../decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）；ACP adapter（§ 5.7，[ADR-47](../decisions.md#adr-47-acp-adapter每个-agent-一个-adapter一个进程服务它的所有会话)）；任意文件附件落到会话工作目录（§ 7.10，[ADR-44](../decisions.md#adr-44-非图片附件落到会话工作目录)）；多个 workspace 根（§ 10，[ADR-45](../decisions.md#adr-45-多个-workspace-根)）；`node.get_config` / `node.set_config` 远程改配置（§ 3，[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)）、`node.logs`（§ 17）；`fs.read` 的 base64 分块读取（§ 16）；设备 token 轮换（§ 15）；`anycon export` / `import`（§ 20，[ADR-46](../decisions.md#adr-46-导出--导入一个-zip只走本机通道导入不带-agent-会话-id)）。
 
-**已实现**：`session.fork`（Claude Code、Codex、mock），`session.import_list` / `session.import`（Claude Code、Codex、mock 和声明所需能力的 ACP，包括 Antigravity，§ 7.8），ZIP 导出与导入（§ 20），daemon 更新与回滚（§ 24，ADR-70）。
+**已实现**：`session.rewind_check` / `session.rewind`（Claude Code 和 mock 支持两类范围，Codex 支持对话）；`session.fork`（Claude Code、Codex、mock），`session.import_list` / `session.import`（Claude Code、Codex、mock 和声明所需能力的 ACP，包括 Antigravity，§ 7.8），ZIP 导出与导入（§ 20），daemon 更新与回滚（§ 24，ADR-70）。
 
 **计划**：Prometheus。
 
@@ -1313,6 +1333,8 @@ sessions/<会话 id>/blobs/<blob_id>.<扩展名>
 `--dry-run` 做完上面全部（读每个事件、给每个附件算 SHA-256），只是不写库、不放文件。
 
 ### 20.5 导入的会话是什么样的
+
+ZIP 保留 `rewind` 和普通提示事件。原生回退点及 `pending_rewind` 随原生会话 id 留在本机；导入者能展开原有的已回退历史，无法用 ZIP 恢复原生检查点。
 
 每个会话一个数据库事务（会话行、worktree 行、附件记录、事件、全文索引、turn 汇总）：附件先写到 `blobs/tmp/import-<随机>/`（0600，边写边核对 SHA-256），数据库都写成功之后 rename 到 `blobs/`，最后提交；任何一步失败都回滚并删掉已经放好的文件，不会留下半个会话。提交之后会话装进内存、向在线客户端发 `session.changed`，马上能列出、读历史、搜索。
 
@@ -1995,7 +2017,7 @@ macOS 上，替换 ad-hoc 签名的二进制会改变 cdhash。系统可能重�
 
 ### 25.1 配置
 
-后端写在 `config.toml`（§ 3）里，也可以在已配对设备上远程管理（[ADR-74](../decisions.md#adr-74-远程放宽节点配置节点口令作为主人确认)；以前只能在机器上手写）。远程可以：新建 / 整体替换 / 删除后端（下面「远程管理」），在已经配好的后端之间选哪一个，以及每天的调用次数（`node.set_config`，§ 3）。
+后端写在 `config.toml`（§ 3）里，也可以在已配对设备上远程管理（[ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)；以前只能在机器上手写）。远程可以：新建 / 整体替换 / 删除后端（下面「远程管理」），在已经配好的后端之间选哪一个，以及每天的调用次数（`node.set_config`，§ 3）。
 
 **远程管理**：`node.set_judge_backend` 新建或整体替换 `[judge.backends.<name>]`，`node.delete_judge_backend` 删除一个后端。两个都返回新的 `JudgeInfo`（§ 25.3），能力标志 `node.info.capabilities.judge_backends`（旧 daemon 读作 `false`，Web 不显示管理界面，只能在机器上配）。
 - **`node.set_judge_backend`** 的字段和 `config.toml` 里的一一对应：`name`（1–40 个字符，`[A-Za-z0-9_-]`）、`kind`、`agent`、`model`、`timeout`、`format`、`base_url`、`api_key`、`max_output_tokens`、`effort`，另有 `password`（节点口令）。**刻意没有 `api_key_env`**：远程调用方可以把 `base_url` 指向自己的服务器、再指定机器上任意环境变量，daemon 就会把它发出去。替换时写进去的是整张表，上一个版本的字段不会留下。字符串字段去掉首尾空白，`model` 最多 200 个字符（`data.reason = range`），`api_key` 最多 4096 个字符，`base_url` 最多 2048 个字符。`model` 还有格式要求（`invalid`，`data.field = model`，`data.reason = format`）：两种后端都不能含控制字符；`kind = agent` 的 `model` 会作为一个 argv 元素交给 agent CLI，所以还不能含空白、不能以 `-` 开头（会被当成选项）。`api_key` 去掉空白之后为空 → `invalid`（`data.field = api_key`，`data.reason = empty`）。取值规则（范围、`effort` 只能配 `anthropic`……）和读 `config.toml` 时是同一个函数，不会各说各话

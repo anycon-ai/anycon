@@ -68,6 +68,13 @@ pub enum Command {
     New(NewArgs),
     /// Fork a session at the end of its current conversation
     Fork(ForkArgs),
+    /// Rewind to just before a user message
+    ///
+    /// File restore covers edits made with the agent's editing tools, including approved
+    /// edits outside the working directory. Shell changes,
+    /// Git commits, and pushes remain in place. A failed restore can leave files
+    /// partially restored. Use Git to inspect and handle changes in a worktree.
+    Rewind(RewindArgs),
     /// List or import an agent's native sessions from a project directory
     #[command(subcommand)]
     Native(NativeCmd),
@@ -774,6 +781,41 @@ pub struct ForkArgs {
     pub no_wait: bool,
 }
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum RewindScopeArg {
+    Conversation,
+    Files,
+    Both,
+}
+
+#[derive(Args, Debug)]
+#[group(id = "rewind_target", required = true, multiple = false)]
+pub struct RewindTargetArgs {
+    /// ID of the user message to rewind to
+    #[arg(long)]
+    pub to: Option<String>,
+    /// Use the most recent user message that opened a turn and has not been rewound
+    #[arg(long)]
+    pub last: bool,
+}
+
+/// Restore files changed through the agent's editing tools, including approved edits outside
+/// the working directory. Shell changes, commits, and pushes
+/// remain in place. File restore is not atomic. On failure, inspect the worktree with Git.
+#[derive(Args, Debug)]
+pub struct RewindArgs {
+    /// Session id or prefix
+    pub session: String,
+    #[command(flatten)]
+    pub target: RewindTargetArgs,
+    /// What to rewind (default: conversation)
+    #[arg(long, value_enum, default_value = "conversation")]
+    pub scope: RewindScopeArg,
+    /// Skip confirmation. Required with --json and when stdin is not a terminal
+    #[arg(short, long)]
+    pub yes: bool,
+}
+
 #[derive(Args, Debug)]
 pub struct ArchiveArgs {
     /// Session id (a prefix is enough) or `last`
@@ -1025,6 +1067,17 @@ mod tests {
         let mut v = vec!["anycon"];
         v.extend(args);
         Cli::try_parse_from(v)
+    }
+
+    #[test]
+    fn rewind_requires_one_target_and_defaults_to_conversation() {
+        assert!(parse(&["rewind", "s1"]).is_err());
+        assert!(parse(&["rewind", "s1", "--last", "--to", "m1"]).is_err());
+        let Command::Rewind(args) = parse(&["rewind", "s1", "--last", "-y"]).unwrap().command else {
+            panic!("expected rewind command");
+        };
+        assert!(args.target.last && args.yes);
+        assert!(matches!(args.scope, RewindScopeArg::Conversation));
     }
 
     #[test]

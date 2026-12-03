@@ -16,6 +16,7 @@ export const NOTICE_TEXT_KEYS = {
   mcp_server_failed: 'notice.mcpServerFailed',
   permission_denied: 'notice.permissionDenied',
   auto_review: 'notice.autoReview',
+  file_rewind_incomplete: 'rewind.partial',
   hook_failed: 'notice.hookFailed',
 } as const satisfies Record<string, string>
 
@@ -43,7 +44,9 @@ export function formatResetTime(ms: number, lang: string, now: number = Date.now
 const INLINE_MAX = 160
 
 export function noticeText(t: TFunction, lang: string, b: NoticeBlock, modelLabel: (id: string) => string = (id) => id, now: number = Date.now()): NoticeText {
-  const message = b.message.trim()
+  const message = b.code === 'file_rewind_incomplete'
+    ? b.message.slice(b.message.indexOf('\n') + 1).trim()
+    : b.message.trim()
   if (!isLocalizedNotice(b.code)) {
     // agent_notice 和不认识的 code：原文就是内容；很长或多行的收成第一行，点开看全文
     const first = message.split('\n', 1)[0] ?? ''

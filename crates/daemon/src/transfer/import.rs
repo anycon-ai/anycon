@@ -598,6 +598,7 @@ fn apply(
         imported_from: file.imported_from.clone(),
         origin_session: file.origin_session.clone(),
         pending_fork: None,
+        pending_rewind: None,
         fork_source_reused: false,
         launch_args: serde_json::Value::Null,
         created_ms: file.created_ms,
@@ -845,6 +846,9 @@ fn scan_events(
         }
         let ev: SessionEvent =
             serde_json::from_slice(text).map_err(|e| bad(format!("{name} line {line_no}: not a valid event: {e}")))?;
+        if matches!(ev.event, Event::Unknown) {
+            return Err(bad(format!("{name} line {line_no}: unknown event type")));
+        }
         if ev.session_id != id {
             return Err(bad(format!("{name} line {line_no}: the event belongs to another session")));
         }

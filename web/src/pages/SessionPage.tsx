@@ -12,7 +12,7 @@ import { attachmentSupport } from '@/features/attachments/support'
 import { sessionWorkDir } from '@/features/files/paths'
 import { discardRefs, restoreAttachments } from '@/features/attachments/composerUploads'
 import { describeAttachmentFailure, describeAttachNotice } from '@/features/attachments/errors'
-import { archiveSession, cancelTurn, closeSession, deleteSession, loadHistoryTo, loadOlder, needsReupload, openSession, renameSession, restartSession, resendUnsent, sendMessage, setFollowUp, unarchiveSession, type SendOutcome } from '@/features/session/actions'
+import { archiveSession, cancelTurn, catchUp, closeSession, deleteSession, loadHistoryTo, loadOlder, needsReupload, openSession, renameSession, restartSession, resendUnsent, sendMessage, setFollowUp, unarchiveSession, type SendOutcome } from '@/features/session/actions'
 import { downloadText, exportMarkdown } from '@/features/session/export'
 import { isRunning, useDeviceLabel, useRespondPermission, useSessionData, useSessionSettings } from '@/features/session/hooks'
 import { isActiveStatus } from '@/features/session/group'
@@ -34,6 +34,7 @@ import { FollowUpBar, FollowUpChip, FollowUpToggle } from '@/features/session/ui
 import { useInjectedRules } from '@/features/rules/useInjectedRules'
 import { ExtractMenu } from '@/features/rules/ui/ExtractMenu'
 import { ForkDialog } from '@/features/session/ui/ForkDialog'
+import { RewindDialog } from '@/features/session/ui/RewindDialog'
 import { ForkOrigin } from '@/features/session/ui/ForkOrigin'
 import { InfoPanel } from '@/features/session/ui/InfoPanel'
 import { BackgroundTasksChip } from '@/features/session/ui/Tasks'
@@ -186,6 +187,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   useMarkRead({ nodeId, sessionId, lastSeq: view?.lastSeq, settled: !running, ready: open?.phase === 'ready' && !offline })
   const [followUpBusy, setFollowUpBusy] = useState(false)
   const [forkOpen, setForkOpen] = useState(false)
+  const [rewindTarget, setRewindTarget] = useState<{ sessionId: string; block: Pick<UserBlock, 'messageId' | 'content'> } | null>(null)
   const changeFollowUp = (on: boolean): void => {
     if (!nodeId) return
     setFollowUpBusy(true)
@@ -326,6 +328,10 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const forkReason = offline ? t('fork.offline')
     : !agent?.capabilities?.fork ? t('fork.agentUnsupported')
     : running ? t('fork.busy')
+    : undefined
+  const showRewind = entry.info?.capabilities.session_rewind && (agent?.capabilities?.rewind || agent?.capabilities?.rewind_files)
+  const rewindDisabledReason = offline ? t('rewind.offline')
+    : running || backgroundTasks > 0 || allPending.length > 0 || (view?.queuedMessages ?? 0) > 0 ? t('rewind.reasons.busy')
     : undefined
   const showFork = !!summary && !!entry.info?.capabilities.session_fork
 
@@ -601,6 +607,9 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
               isDangerousMode={isDangerousMode}
               onRetryTurn={running || offline || archived ? undefined : onRetryTurn}
               onResendMessage={offline || archived ? undefined : onResendMessage}
+              onRewind={showRewind ? (block) => setRewindTarget({ sessionId, block }) : undefined}
+              onRestoreRewound={showRewind && agent?.capabilities?.rewind_files ? (messageId) => setRewindTarget({ sessionId, block: { messageId, content: '' } }) : undefined}
+              rewindDisabledReason={rewindDisabledReason}
               resentMessageIds={resent}
               activity={isTurnActive(status) ? view?.activity : null}
               tasksLive={tasksMayProgress}
@@ -716,6 +725,28 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
         </Drawer>
       ) : null}
 
+      {rewindTarget?.sessionId === sessionId ? (
+        <RewindDialog
+          nodeId={nodeId}
+          sessionId={sessionId}
+          messageId={rewindTarget.block.messageId}
+          disabledReason={rewindDisabledReason}
+          onClose={() => setRewindTarget(null)}
+          onRewound={(result) => {
+            if ((useSessions.getState().open[sessionId]?.view.lastSeq ?? 0) < result.seq) {
+              void catchUp(nodeId, sessionId)
+            }
+            if (result.conversation) {
+              const drafts = useDrafts.getState()
+              const previous = drafts.byKey[sessionId]?.text
+              const target = rewindTarget.block.content
+              drafts.setText(sessionId, previous && target ? `${target}\n\n${previous}` : target || previous || '')
+              setFocusToken((n) => n + 1)
+            }
+            setRewindTarget(null)
+          }}
+        />
+      ) : null}
       {forkOpen && summary ? (
         <ForkDialog
           nodeId={nodeId}

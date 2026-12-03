@@ -91,6 +91,7 @@ pub struct SessionRow {
     /// 创建这个会话的会话。只在创建时写，之后不变；那个会话被删除后原样留着。
     pub origin_session: Option<String>,
     pub pending_fork: Option<ResumeHandle>,
+    pub pending_rewind: Option<ResumeHandle>,
     pub fork_source_reused: bool,
 }
 
@@ -522,12 +523,12 @@ impl Store {
     fn bind_session(s: &SessionRow) -> Result<sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>> {
         Ok(sqlx::query(
             "INSERT INTO sessions (id, project, agent, title, title_locked, status, archived, settings, agent_session_id, launch_args, \
-             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id, forked_from, pending_fork, fork_source_reused, imported_from, origin_session) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id, forked_from, pending_fork, fork_source_reused, imported_from, origin_session, pending_rewind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(id) DO UPDATE SET project=excluded.project, project_loc=excluded.project_loc, title=excluded.title, title_locked=excluded.title_locked, \
              status=excluded.status, archived=excluded.archived, settings=excluded.settings, agent_session_id=excluded.agent_session_id, \
              launch_args=excluded.launch_args, updated_ms=excluded.updated_ms, last_seq=excluded.last_seq, \
              next_turn_id=excluded.next_turn_id, usage=excluded.usage, preview=excluded.preview, worktree_id=excluded.worktree_id, \
-             follow_up=excluded.follow_up, read_seq=excluded.read_seq, pending_fork=excluded.pending_fork, fork_source_reused=excluded.fork_source_reused",
+             follow_up=excluded.follow_up, read_seq=excluded.read_seq, pending_fork=excluded.pending_fork, fork_source_reused=excluded.fork_source_reused, pending_rewind=excluded.pending_rewind",
         )
         .bind(&s.id)
         .bind(&s.project)
@@ -554,7 +555,8 @@ impl Store {
         .bind(s.pending_fork.as_ref().map(serde_json::to_string).transpose()?)
         .bind(s.fork_source_reused)
         .bind(s.imported_from.as_ref().map(serde_json::to_string).transpose()?)
-        .bind(&s.origin_session))
+        .bind(&s.origin_session)
+        .bind(s.pending_rewind.as_ref().map(serde_json::to_string).transpose()?))
     }
 
     fn row_to_session(r: &sqlx::sqlite::SqliteRow) -> Result<SessionRow> {
@@ -599,6 +601,11 @@ impl Store {
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()?,
+            pending_rewind: r
+                .try_get::<Option<String>, _>("pending_rewind")?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
             fork_source_reused: r.try_get("fork_source_reused")?,
         })
     }
@@ -637,6 +644,7 @@ impl Store {
             "DELETE FROM turns WHERE session_id = ?",
             "DELETE FROM messages_fts WHERE session_id = ?",
             "DELETE FROM blobs WHERE session_id = ?",
+            "DELETE FROM session_rewind_points WHERE session_id = ?",
             "DELETE FROM sessions WHERE id = ?",
         ] {
             sqlx::query(sql).bind(id).execute(&mut *tx).await?;
@@ -680,6 +688,104 @@ impl Store {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    pub async fn commit_rewind(&self, row: &SessionRow, ev: &SessionEvent) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::bind_session(row)?.execute(&mut *tx).await?;
+        let (kind, ref_id) = event_index(&ev.event);
+        sqlx::query(Self::EVENT_INSERT)
+            .bind(&ev.session_id)
+            .bind(ev.seq as i64)
+            .bind(ev.ts_ms as i64)
+            .bind(None::<i64>)
+            .bind(kind)
+            .bind(ref_id)
+            .bind(serde_json::to_string(&ev.event)?)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn set_rewind_point(
+        &self,
+        session: &str,
+        message: &str,
+        agent_session: &str,
+        position: &Value,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO session_rewind_points(session_id,message_id,agent_session_id,position)
+             SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM turns WHERE session_id=? AND message_id=?)",
+        )
+        .bind(session)
+        .bind(message)
+        .bind(agent_session)
+        .bind(serde_json::to_string(position)?)
+        .bind(session)
+        .bind(message)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn rewind_point(&self, session: &str, message: &str) -> Result<Option<(String, Value)>> {
+        let raw: Option<(String, String)> = sqlx::query_as(
+            "SELECT agent_session_id, position FROM session_rewind_points WHERE session_id=? AND message_id=?",
+        )
+        .bind(session)
+        .bind(message)
+        .fetch_optional(&self.pool)
+        .await?;
+        raw.map(|(id, position)| Ok((id, serde_json::from_str(&position)?))).transpose()
+    }
+
+    pub async fn rewind_turn_seq(&self, session: &str, message: &str) -> Result<Option<u64>> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            "SELECT seq FROM events WHERE session_id=? AND kind='turn_start'
+             AND json_extract(event,'$.message_id')=? ORDER BY seq LIMIT 1",
+        )
+        .bind(session)
+        .bind(message)
+        .fetch_optional(&self.pool)
+        .await?
+        .map(|seq| seq as u64))
+    }
+
+    pub async fn rewind_message_count(&self, session: &str, to_seq: u64) -> Result<u64> {
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events WHERE session_id=? AND seq>=? AND kind='user_message'")
+                .bind(session)
+                .bind(to_seq as i64)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(count as u64)
+    }
+
+    pub async fn is_rewound(&self, session: &str, seq: u64, is_user_message: bool) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM events WHERE session_id=?1 AND seq>?2 AND kind='rewind'
+             AND json_extract(event,'$.scope') IN ('conversation','both')
+             AND CASE WHEN ?3 THEN json_extract(event,'$.to_seq')
+             ELSE coalesce(json_extract(event,'$.turn_seq'), json_extract(event,'$.to_seq')) END <= ?2 LIMIT 1",
+        )
+        .bind(session)
+        .bind(seq as i64)
+        .bind(is_user_message)
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some())
+    }
+
+    pub async fn latest_rewind_message(&self, session: &str) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT json_extract(event,'$.message_id') FROM events WHERE session_id=? AND kind='rewind'
+             AND json_extract(event,'$.scope') IN ('conversation','both') ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(session)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     fn row_to_event(r: &sqlx::sqlite::SqliteRow) -> Result<SessionEvent> {
@@ -2092,6 +2198,7 @@ mod tests {
             imported_from: None,
             origin_session: None,
             pending_fork: None,
+            pending_rewind: None,
             fork_source_reused: false,
             created_ms: 1,
             updated_ms: 2,

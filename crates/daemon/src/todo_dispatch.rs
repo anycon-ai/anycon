@@ -1179,6 +1179,7 @@ pub(crate) async fn dispatch_inner(
         settings,
         attachments: vec![],
         workspace,
+        origin_session: None,
     };
     // 开会话：和 `session.create` 同一条路径。失败就整个失败，什么都没留下
     let session: SessionSummary = c.sessions.create_for_todo(caller, create, Some(old.id.clone()), rules).await?;

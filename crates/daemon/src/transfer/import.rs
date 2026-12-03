@@ -595,6 +595,7 @@ fn apply(
         settings: file.settings.clone(),
         agent_session_id: None,
         forked_from: file.forked_from.clone(),
+        origin_session: file.origin_session.clone(),
         pending_fork: None,
         fork_source_reused: false,
         launch_args: serde_json::Value::Null,

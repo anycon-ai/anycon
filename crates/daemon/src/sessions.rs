@@ -839,6 +839,8 @@ impl Sessions {
             settings: p.settings.unwrap_or_default(),
             attachments: p.attachments,
             workspace: p.workspace,
+            // 分叉不继承源会话的来源：它是用户另开的一支，历史引用在 `forked_from`
+            origin_session: None,
         };
         self.create_session(caller, create, None, None, Some((p.session_id, p.clear))).await
     }
@@ -1060,6 +1062,20 @@ impl Sessions {
                 Some(plan)
             }
         };
+        // 来源会话只在本节点有它时记下，否则丢掉这个字段、照常创建（和 `todo.add` 一样，§ 21.2）
+        let origin_session = match p.origin_session.take() {
+            Some(s)
+                if self
+                    .d
+                    .store
+                    .session_exists(&s)
+                    .await
+                    .map_err(|e| err(ErrorCode::Internal, format!("cannot check origin_session: {e}")))? =>
+            {
+                Some(s)
+            }
+            _ => None,
+        };
         let now = now_ms();
         let row = SessionRow {
             id: id.clone(),
@@ -1084,6 +1100,7 @@ impl Sessions {
             worktree_id: wt_plan.as_ref().map(|(w, _)| w.id.clone()),
             todo_id,
             forked_from: fork.as_ref().map(|f| f.source.clone()),
+            origin_session,
             pending_fork: fork.map(|f| f.resume),
             fork_source_reused: false,
         };
@@ -1160,6 +1177,7 @@ impl Sessions {
             worktree: st.wt.as_ref().map(session_worktree),
             todo_id: st.row.todo_id.clone(),
             forked_from: st.row.forked_from.clone(),
+            origin_session: st.row.origin_session.clone(),
         }
     }
 
@@ -4454,6 +4472,7 @@ mod launch_args_tests {
             agent_session_id: Some("B".into()),
             launch_args: json!({"conversation_started": false}),
             forked_from: None,
+            origin_session: None,
             pending_fork: None,
             fork_source_reused: false,
             created_ms: 0,

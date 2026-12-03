@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use anycon_agent_api::AgentEvent;
+use anycon_daemon::local_methods;
 use anycon_daemon::testutil::{eventually, AdapterErrorKind, TestClient, TestDaemon};
+use anycon_daemon::transfer::{ExportResult, ImportResult};
 use anycon_protocol::*;
 use serde_json::json;
 
@@ -1320,6 +1322,53 @@ async fn spawned_agents_get_their_own_session_id_and_nothing_can_override_it() {
             .unwrap_err();
         assert_eq!(e.data.unwrap().field.as_deref(), Some(format!("env.{key}").as_str()), "{key}");
     }
+    td.shutdown().await;
+}
+
+/// `origin_session`：本节点有这个会话就记下（列表、重启之后都在），没有或已删除就丢掉、照常创建；来源会话删除后引用留着。
+#[tokio::test]
+async fn origin_session_is_kept_only_for_existing_sessions_and_survives_restarts() {
+    let mut td = TestDaemon::start().await;
+    let mut a = td.client("a");
+    let parent = create(&td, &mut a, None).await;
+    assert_eq!(parent.origin_session, None);
+    let child: SessionSummary =
+        a.call(&td, methods::SESSION_CREATE, json!({ "agent": "fake", "origin_session": parent.id })).await.unwrap();
+    assert_eq!(child.origin_session.as_deref(), Some(parent.id.as_str()));
+
+    let gone = create(&td, &mut a, None).await;
+    let _: Empty = a.call(&td, methods::SESSION_DELETE, json!({ "session_id": gone.id })).await.unwrap();
+    for origin in [gone.id.as_str(), "sess_doesnotexist0000000000", ""] {
+        let s: SessionSummary =
+            a.call(&td, methods::SESSION_CREATE, json!({ "agent": "fake", "origin_session": origin })).await.unwrap();
+        assert_eq!(s.origin_session, None, "{origin:?}");
+    }
+
+    let list: SessionListResult = a.call(&td, methods::SESSION_LIST, json!({})).await.unwrap();
+    let listed: Vec<_> =
+        list.sessions.iter().filter_map(|s| s.origin_session.as_deref().map(|o| (s.id.as_str(), o))).collect();
+    assert_eq!(listed, [(child.id.as_str(), parent.id.as_str())]);
+    let audit: NodeAuditResult = a.call(&td, methods::NODE_AUDIT, json!({})).await.unwrap();
+    assert!(audit.entries.iter().any(|e| e.action == "session.create"
+        && e.target.as_deref() == Some(child.id.as_str())
+        && e.detail["origin_session"] == parent.id.as_str()));
+
+    let _: Empty = a.call(&td, methods::SESSION_DELETE, json!({ "session_id": parent.id })).await.unwrap();
+    td.restart().await;
+    let mut a = td.client("after restart");
+    assert_eq!(get(&td, &mut a, &child.id).await.origin_session.as_deref(), Some(parent.id.as_str()));
+
+    // 导出 / 导入：和 `forked_from` 一样是历史引用，目标节点上没有那个会话也照样带过去
+    let tmp = tempfile::tempdir().unwrap();
+    let zip = tmp.path().join("child.zip");
+    let params = json!({ "out": zip, "sessions": [child.id] });
+    let _: ExportResult = td.local_cli_client().call(&td, local_methods::EXPORT, params).await.unwrap();
+    let dest = TestDaemon::start().await;
+    let mut c = dest.local_cli_client();
+    let imported: ImportResult = c.call(&dest, local_methods::IMPORT, json!({ "file": zip })).await.unwrap();
+    assert_eq!(imported.imported, [child.id.clone()]);
+    assert_eq!(get(&dest, &mut c, &child.id).await.origin_session.as_deref(), Some(parent.id.as_str()));
+    dest.shutdown().await;
     td.shutdown().await;
 }
 

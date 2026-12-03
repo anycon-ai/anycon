@@ -508,7 +508,7 @@ impl Rpc {
                         caller,
                         "session.create",
                         Some(&summary.id),
-                        json!({ "agent": summary.agent, "project": summary.project, "model": summary.settings.model, "thinking": summary.settings.thinking, "mode": summary.settings.mode, "dangerous": dangerous, "with_prompt": p.prompt.is_some(), "env_keys": p.settings.env.keys().collect::<Vec<_>>() }),
+                        json!({ "agent": summary.agent, "project": summary.project, "model": summary.settings.model, "thinking": summary.settings.thinking, "mode": summary.settings.mode, "dangerous": dangerous, "with_prompt": p.prompt.is_some(), "env_keys": p.settings.env.keys().collect::<Vec<_>>(), "origin_session": summary.origin_session }),
                     )
                     .await;
                 ok(summary)

@@ -214,6 +214,27 @@ async fn ls_pages_until_it_has_everything() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_inside_an_agent_session_records_where_it_came_from() {
+    let n = node().await;
+    let new = ["new", "--agent", "mock", "--no-wait", "--json", "hello"];
+    let parent = n.cli(&new).await;
+    assert_eq!(parent.code, 0, "{}", parent.stderr);
+    assert!(parent.json()["origin_session"].is_null());
+    let sid = parent.json()["id"].as_str().unwrap().to_string();
+
+    let child = n.cli_env(&new, &[("ANYCON_AGENT", "1"), ("ANYCON_SESSION_ID", sid.as_str())]).await;
+    assert_eq!(child.code, 0, "{}", child.stderr);
+    assert_eq!(child.json()["origin_session"], sid.as_str());
+    // 空串、节点上没有的会话：照常创建，只是没有来源会话
+    for origin in ["", "sess_doesnotexist0000000000"] {
+        let r = n.cli_env(&new, &[("ANYCON_SESSION_ID", origin)]).await;
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        assert!(r.json()["origin_session"].is_null(), "{origin:?}");
+    }
+    n.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn inside_an_agent_session_add_is_marked_and_the_rest_is_refused() {
     let n = node().await;
     let created = n.cli(&["new", "--agent", "mock", "--no-wait", "--json", "hello"]).await;

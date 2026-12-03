@@ -1172,6 +1172,10 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
     if let Some(w) = &choice.workspace {
         params["workspace"] = w.clone();
     }
+    // 在 anycon 拉起的 agent 里建的会话记下来源会话；节点上没有那个会话时 daemon 自己丢掉
+    if let Some(origin) = std::env::var(anycon_daemon::env::SESSION_ID_ENV).ok().filter(|s| !s.is_empty()) {
+        params["origin_session"] = json!(origin);
+    }
     let created = create_with_retry(app, &mut conn, &mut notes, methods::SESSION_CREATE, &params, has_message).await;
     let s: SessionSummary = match created {
         // 按节点默认值选的 worktree，而项目开不了（不是仓库根目录 / 没有提交）：退回项目目录，不算错

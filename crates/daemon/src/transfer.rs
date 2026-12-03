@@ -169,6 +169,9 @@ pub struct SessionFile {
     /// 分叉来源仅作为历史引用导入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<anycon_protocol::SessionForkSource>,
+    /// 原生来源仅供展示，ZIP 不恢复续接或待分叉句柄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_from: Option<anycon_protocol::SessionImportSource>,
     /// 创建它的会话，同样只是历史引用：导入时不要求它存在。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_session: Option<String>,

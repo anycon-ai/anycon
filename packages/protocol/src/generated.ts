@@ -1165,6 +1165,9 @@ export interface ProtocolSchema {
   session_history_params: SessionHistoryParams;
   session_history_result: SessionHistoryResult;
   session_id_params: SessionIdParams;
+  session_import_list_params: SessionImportListParams;
+  session_import_list_result: SessionImportListResult;
+  session_import_params: SessionImportParams;
   session_list_params: SessionListParams;
   session_list_result: SessionListResult;
   session_mark_read_params: SessionMarkReadParams;
@@ -1315,6 +1318,10 @@ export interface AgentCapabilities {
    * 支持以已有 agent 会话为起点分叉。
    */
   fork?: boolean;
+  /**
+   * 可以发现本机原生会话并续接。
+   */
+  import?: boolean;
   /**
    * turn 进行中能否插话。
    */
@@ -2192,6 +2199,10 @@ export interface NodeCapabilities {
    */
   session_fork?: boolean;
   /**
+   * 支持 `session.import_list` 和 `session.import`。
+   */
+  session_import?: boolean;
+  /**
    * 支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。
    */
   session_read_file?: boolean;
@@ -2994,6 +3005,10 @@ export interface RpcErrorData {
   reason?: string | null;
   retry_after_ms?: number | null;
   /**
+   * `session.import` 接管被拒（`already_imported`）时，当前占用原生会话的会话 id。
+   */
+  session_id?: string | null;
+  /**
    * 指向另一项清单项：`todo.repeat_now` 被拒（`reason = "previous_open"`）时，还没关闭的那一份复制出来的项的 id。
    */
   todo_id?: string | null;
@@ -3510,6 +3525,37 @@ export interface SessionHistoryResult {
 export interface SessionIdParams {
   session_id: string;
 }
+export interface SessionImportListParams {
+  agent: string;
+  cursor?: string | null;
+  limit?: number | null;
+  project: string;
+}
+export interface SessionImportListResult {
+  next_cursor?: string | null;
+  sessions: NativeSession[];
+}
+export interface NativeSession {
+  agent_session_id: string;
+  created_ms?: number | null;
+  imported_session_id?: string | null;
+  preview?: string | null;
+  title?: string | null;
+  /**
+   * 原生记录没有更新时间时为 0。
+   */
+  updated_ms: number;
+}
+export interface SessionImportParams {
+  agent: string;
+  agent_session_id: string;
+  /**
+   * 缺省为接管。副本在第一次发送时分叉。
+   */
+  copy?: boolean;
+  project: string;
+  settings?: SessionSettings | null;
+}
 export interface SessionListParams {
   include_archived?: boolean;
   limit?: number | null;
@@ -3541,6 +3587,10 @@ export interface SessionSummary {
    */
   forked_from?: SessionForkSource | null;
   id: string;
+  /**
+   * 原生会话导入的来源；不代表当前的续接句柄。
+   */
+  imported_from?: SessionImportSource | null;
   /**
    * 最后一个事件的 seq；客户端据此决定要不要拉增量。
    */
@@ -3588,6 +3638,14 @@ export interface SessionSummary {
 export interface SessionForkSource {
   seq: number;
   session_id: string;
+}
+/**
+ * 原生会话导入时的来源。
+ */
+export interface SessionImportSource {
+  agent_session_id: string;
+  at_ms: number;
+  copy: boolean;
 }
 export interface UsageTotals {
   cache_read_tokens: number;

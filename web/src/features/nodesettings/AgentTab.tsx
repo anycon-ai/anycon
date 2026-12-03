@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { RefreshCw, Save } from 'lucide-react'
+import { ChevronRight, RefreshCw, Save } from 'lucide-react'
+import { Collapsible } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, AgentListResult } from '@/protocol'
 import { AgentIssueCard } from '@/components/AgentIssueCards'
@@ -11,7 +12,7 @@ import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
-import { Card, Chip, type Tone } from '@/ui/Misc'
+import { Card, Chip, CopyButton, type Tone } from '@/ui/Misc'
 import { ConfigItemsForm } from './ConfigItemsForm'
 import { agentKeyOf } from './limits'
 
@@ -44,6 +45,9 @@ export function AgentTab({ nodeId }: { nodeId: string }) {
   }
 
   if (!entry) return null
+  // 没装的 agent 不占一张带警告的卡：收进最下面默认折叠的一组，展开才看安装命令（全都没装时展开，不然页面是空的）
+  const installed = entry.agents.filter((a) => a.status !== 'not_installed')
+  const missing = entry.agents.filter((a) => a.status === 'not_installed')
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
@@ -54,11 +58,43 @@ export function AgentTab({ nodeId }: { nodeId: string }) {
       </div>
       {entry.agents.length === 0 ? <p className="text-sm text-fg-subtle">{t('agent.noneDetected')}</p> : null}
       <div className="space-y-4">
-        {entry.agents.map((a) => (
+        {installed.map((a) => (
           <AgentCard key={a.id} nodeId={nodeId} agent={a} offline={offline} />
         ))}
       </div>
+      {missing.length > 0 ? <NotInstalled agents={missing} defaultOpen={installed.length === 0} /> : null}
     </div>
+  )
+}
+
+/** 节点上没装的 agent：一行一个，名字、驱动、daemon 给的说明和安装命令（可复制）。 */
+function NotInstalled({ agents, defaultOpen }: { agents: AgentInfo[]; defaultOpen: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <Collapsible.Root defaultOpen={defaultOpen} className="group/missing" data-testid="agents-not-installed">
+      <Collapsible.Trigger className="flex min-h-10 items-center gap-2 rounded-md px-1 text-sm text-fg-muted hover:text-fg" data-testid="agents-not-installed-toggle">
+        <ChevronRight className="size-4 shrink-0 transition-transform group-data-[state=open]/missing:rotate-90" aria-hidden />
+        {t('nodeSettings.notInstalled', { count: agents.length })}
+      </Collapsible.Trigger>
+      <Collapsible.Content>
+        <ul className="divide-y divide-border rounded-lg border border-border">
+          {agents.map((a) => (
+            <li key={a.id} className="space-y-1 px-4 py-3 text-sm" data-agent={a.id} data-testid="agent-missing">
+              <p>
+                <span className="font-medium">{a.label}</span> <span className="text-xs text-fg-subtle">· {a.driver}</span>
+              </p>
+              {a.issue?.message ? <p className="text-xs text-fg-muted">{a.issue.message}</p> : null}
+              {a.issue?.hint ? (
+                <div className="flex items-center gap-2 rounded-md bg-bg-muted px-2 py-1.5">
+                  <code className="min-w-0 flex-1 overflow-x-auto font-mono text-xs whitespace-nowrap">{a.issue.hint}</code>
+                  <CopyButton text={a.issue.hint} />
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </Collapsible.Content>
+    </Collapsible.Root>
   )
 }
 

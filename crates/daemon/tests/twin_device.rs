@@ -77,6 +77,8 @@ const DENIED: &[&str] = &[
     methods::SESSION_LIST,
     methods::SESSION_CREATE,
     methods::SESSION_FORK,
+    methods::SESSION_IMPORT_LIST,
+    methods::SESSION_IMPORT,
     methods::SESSION_SEND,
     methods::SESSION_SET_SETTINGS,
     methods::SESSION_RENAME,

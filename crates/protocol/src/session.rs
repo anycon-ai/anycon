@@ -108,6 +108,17 @@ pub struct SessionSummary {
     /// 客户端按没有父会话处理。分叉出来的会话不继承。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_session: Option<SessionId>,
+    /// 原生会话导入的来源；不代表当前的续接句柄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_from: Option<SessionImportSource>,
+}
+
+/// 原生会话导入时的来源。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionImportSource {
+    pub agent_session_id: String,
+    pub copy: bool,
+    pub at_ms: u64,
 }
 
 /// 分叉时源会话的历史边界（含 seq）。
@@ -470,6 +481,50 @@ pub struct SessionForkParams {
     /// 在合并后清除指定设置，规则同 `session.set_settings`。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clear: Vec<ClearableSetting>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionImportListParams {
+    pub project: String,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NativeSession {
+    pub agent_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// 原生记录没有更新时间时为 0。
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_session_id: Option<SessionId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionImportListResult {
+    pub sessions: Vec<NativeSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionImportParams {
+    pub project: String,
+    pub agent: String,
+    pub agent_session_id: String,
+    /// 缺省为接管。副本在第一次发送时分叉。
+    #[serde(default)]
+    pub copy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<SessionSettings>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

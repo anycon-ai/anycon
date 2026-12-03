@@ -950,6 +950,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn detached_native_queries_share_the_update_restart_gate() {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        use anycon_protocol::{methods, AgentListResult, ErrorCode, RpcMessage};
+        use serde_json::json;
+        use tokio::sync::mpsc;
+
+        let daemon = crate::testutil::TestDaemon::start().await;
+        daemon.fake.import_supported.store(true, Ordering::SeqCst);
+        let mut client = daemon.client("native import");
+        let _: AgentListResult = client.call(&daemon, methods::AGENT_LIST, json!({"refresh": true})).await.unwrap();
+        std::fs::create_dir(daemon.workspace.join("project")).unwrap();
+        let (send, recv) = mpsc::unbounded_channel();
+        let (out, mut replies) = mpsc::unbounded_channel();
+        let worker = crate::rpc::spawn_serial_worker(daemon.rpc(), client.handle, recv, move |message| {
+            let _ = out.send(message);
+        });
+        let installer = &daemon.ctx.installer;
+        let timeout = Duration::from_secs(10);
+        for method in [methods::SESSION_IMPORT_LIST, methods::SESSION_IMPORT] {
+            let send_request = |id: u64| {
+                let RpcMessage::Request(req) = RpcMessage::request(
+                    id,
+                    method,
+                    json!({
+                        "project": "project", "agent": "fake", "agent_session_id": "missing",
+                    }),
+                ) else {
+                    unreachable!()
+                };
+                send.send(req).unwrap();
+            };
+            let (entered, release) = daemon.fake.pause_next_native_list();
+            send_request(1);
+            tokio::time::timeout(timeout, entered).await.unwrap().unwrap();
+            assert!(idle(&daemon.ctx).await);
+            assert!(installer.try_idle_gate(&daemon.ctx).await.is_none(), "{method} must block restart");
+            release.send(()).unwrap();
+            let RpcMessage::Response(reply) = tokio::time::timeout(timeout, replies.recv()).await.unwrap().unwrap()
+            else {
+                panic!("expected response")
+            };
+            assert_eq!(
+                reply.error.and_then(|e| e.stable_code()),
+                (method == methods::SESSION_IMPORT).then_some(ErrorCode::NotFound)
+            );
+
+            let installing = installer.try_idle_gate(&daemon.ctx).await.expect("request released the update gate");
+            send_request(2);
+            let RpcMessage::Response(reply) = tokio::time::timeout(timeout, replies.recv()).await.unwrap().unwrap()
+            else {
+                panic!("expected response")
+            };
+            assert_eq!(reply.error.unwrap().stable_code(), Some(ErrorCode::Busy));
+            drop(installing);
+        }
+        drop(send);
+        tokio::time::timeout(timeout, worker).await.unwrap().unwrap();
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn active_background_jobs_prevent_an_idle_restart() {
         let daemon = crate::testutil::TestDaemon::start().await;
         assert!(idle(&daemon.ctx).await);

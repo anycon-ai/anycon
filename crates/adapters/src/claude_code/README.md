@@ -421,3 +421,12 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters -- --ignored real_ --noc
 - 在一轮结束之前保存最后一条顶层 assistant 消息的 UUID，供 `--resume-session-at=<uuid>` 使用（包含该条消息，排除之后的内容）；`result.uuid` 不能用。源快照没有可用 UUID 时，分叉之后、第一条消息之前源会话的新内容也会被带进去。
 - 若 `system/init` 返回源会话 id，adapter 停止进程并报告 `fork_source_reused`。停止前 Claude Code 可能已把第一条用户消息追加到源会话的 JSONL。daemon 清除待分叉来源，子会话停在 `error`。需要重试时，从源会话重新分叉。
 - 若 daemon 在 adapter 杀掉进程之后、`fork_source_reused` 写入数据库之前崩溃，重启后下一次发送仍会尝试分叉。
+
+
+## 原生会话导入
+
+按 canonical cwd 定位 daemon 环境下 `CLAUDE_CONFIG_DIR`（缺省 `~/.claude`）的 `projects/<cwd 编码>`。Claude Code 2.1.332 将非 ASCII 字母数字的 UTF-16 码元编码为 `-`，编码超过 200 字符时保留前 200 字符，再接 `-` 和路径哈希的绝对值（按 UTF-16 码元做乘 31 加法，32 位有符号回绕，绝对值用 36 进制表示）。
+
+只查最近 1000 个 UUID 命名的常规 JSONL 候选，按修改时间和文件名续页。每个文件逐行流式扫描，最多 8 MiB，找到可核对归属的顶层 cwd 后停止。超过 8 KiB 的行跳过正文，只取有界的顶层归属字段，例如大截图的正文之后的 cwd。目录编码可能重名，必须核对 cwd。跳过侧链和符号链接。如果 `projects` 自身是符号链接，返回 `agent_unavailable`（`native_projects_symlink`）。文件格式由 Claude Code 管理，标题和开头预览可缺省。daemon 不记录读到的内容，也不把旧历史转为事件。
+
+接管句柄设置 `conversation_started: true`，首条消息经 `--resume` 延续同一个 id。副本复用原生分叉，以首次发送时的源末尾为边界。两者使用项目目录和当前会话设置。

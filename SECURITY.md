@@ -42,6 +42,8 @@
 
 ## 威胁模型
 
+发现终端会话时，daemon 有上限地扫描本机 Claude Code 的会话文件，核对项目目录并提取可用的标题和短预览。Codex 和 ACP 由 daemon 启动的本机查询进程返回标题，Codex 还可返回第一条用户消息的开头。原生记录留在节点。daemon 不把标题和预览写进日志，通过端到端加密的 Noise 通道发给请求的已配对设备，hub 只看到传输元数据。Twin 设备无权调用。
+
 详见 [docs/architecture.md § 5.6](docs/architecture.md#56-威胁模型)。一句话版本：端到端加密保护的是会话内容（和 dev server 预览的内容）在 hub 上不可见；hub 看得到元数据；Web UI 和预览运行时的代码由 hub 下发。
 
 ## 已知限制（已声明，不算漏洞，但欢迎讨论缓解办法）

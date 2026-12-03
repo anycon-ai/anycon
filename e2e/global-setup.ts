@@ -365,8 +365,8 @@ async function startDaemon(
     ['init', '--hub', hubUrl, '--workspace', dirs.workspaceDir, '--name', 'e2e-node', '--yes'],
     { env, stdio: 'pipe', timeout: 30_000 },
   )
-  // claude-code / codex 没有配置段也参与探测；本机装了真的 agent 时它是 ready，会成为默认 agent。E2E 只用 mock。
-  for (const id of ['claude-code', 'codex']) {
+  // 内置 adapter 没有配置段也参与探测。E2E 只用 mock。
+  for (const id of ['claude-code', 'codex', 'antigravity']) {
     execFileSync(cliBin, ['config', 'set', `agents.${id}.enabled`, 'false'], {
       env,
       stdio: 'pipe',

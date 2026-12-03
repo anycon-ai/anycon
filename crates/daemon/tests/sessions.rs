@@ -1366,7 +1366,7 @@ async fn origin_session_is_kept_only_for_existing_sessions_and_survives_restarts
     let dest = TestDaemon::start().await;
     let mut c = dest.local_cli_client();
     let imported: ImportResult = c.call(&dest, local_methods::IMPORT, json!({ "file": zip })).await.unwrap();
-    assert_eq!(imported.imported, [child.id.clone()]);
+    assert_eq!(imported.imported, std::slice::from_ref(&child.id));
     assert_eq!(get(&dest, &mut c, &child.id).await.origin_session.as_deref(), Some(parent.id.as_str()));
     dest.shutdown().await;
     td.shutdown().await;

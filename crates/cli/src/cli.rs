@@ -68,6 +68,9 @@ pub enum Command {
     New(NewArgs),
     /// Fork a session at the end of its current conversation
     Fork(ForkArgs),
+    /// List or import an agent's native sessions from a project directory
+    #[command(subcommand)]
+    Native(NativeCmd),
     /// Send another message to a session
     Send(SendArgs),
     /// Follow a session's event stream (Ctrl+C detaches; it does not cancel)
@@ -724,6 +727,40 @@ pub struct SessionWorkspaceArgs {
     pub branch: Option<String>,
 }
 
+#[derive(Subcommand, Debug)]
+pub enum NativeCmd {
+    /// List native sessions in the project directory
+    ///
+    /// When listing all agents, results are printed even if some agents fail.
+    /// Failures are reported per agent and the command exits with a nonzero status.
+    Ls {
+        #[arg(long)]
+        project: String,
+        /// Only show sessions from this agent (default: all ready agents that support import)
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Bring a terminal session into anycon
+    ///
+    /// By default, take over the same agent session. Continuing it in the terminal
+    /// while using anycon can make both clients write to the same session. The daemon
+    /// cannot detect an open terminal session. Use --copy if the terminal session is still open.
+    ///
+    /// With --copy, the first message forks a separate agent session and preserves
+    /// the original conversation. This requires an agent with fork support.
+    Import {
+        #[arg(value_name = "AGENT_SESSION_ID")]
+        agent_session_id: String,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        agent: String,
+        /// Fork a separate agent conversation when the first message is sent
+        #[arg(long)]
+        copy: bool,
+    },
+}
+
 #[derive(Args, Debug)]
 pub struct ForkArgs {
     /// Source session id or prefix
@@ -1082,6 +1119,21 @@ mod tests {
         // 短码配对和账号内接入的选项不能混着用
         assert!(parse(&["connect", "https://hub", "--code", "X", "--via", "scan"]).is_err());
         assert!(parse(&["connect", "https://hub", "--code", "X", "--email", "a@b.c"]).is_err());
+    }
+
+    #[test]
+    fn native_commands_take_a_project_and_only_import_requires_an_agent() {
+        let c = parse(&["native", "ls", "--project", "app", "--json"]).unwrap();
+        assert!(
+            c.json && matches!(c.command, Command::Native(NativeCmd::Ls { project, agent: None }) if project == "app")
+        );
+        let c = parse(&["native", "import", "thread-1", "--project", "app", "--agent", "codex", "--copy"]).unwrap();
+        assert!(
+            matches!(c.command, Command::Native(NativeCmd::Import { agent_session_id, copy: true, .. }) if agent_session_id == "thread-1")
+        );
+        assert!(parse(&["native", "import", "thread-1", "--project", "app"]).is_err());
+        let help = parse(&["native", "import", "--help"]).unwrap_err().to_string();
+        assert!(help.contains("write to the same session") && help.contains("--copy"));
     }
 
     #[test]

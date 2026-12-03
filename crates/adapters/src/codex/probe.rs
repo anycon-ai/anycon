@@ -146,6 +146,7 @@ pub fn capabilities() -> AgentCapabilities {
         env: true,
         rewind: false,
         fork: true,
+        import: true,
         // `thread/start` 的 `developerInstructions`
         system_prompt: true,
         oneshot: false,

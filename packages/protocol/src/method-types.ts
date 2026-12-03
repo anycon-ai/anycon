@@ -108,6 +108,9 @@ import type {
   SessionHistoryParams,
   SessionHistoryResult,
   SessionIdParams,
+  SessionImportListParams,
+  SessionImportListResult,
+  SessionImportParams,
   SessionListParams,
   SessionListResult,
   SessionMarkReadParams,
@@ -224,6 +227,8 @@ export interface RequestMethods {
   'session.get': { params: SessionIdParams; result: SessionSummary }
   'session.create': { params: SessionCreateParams; result: SessionSummary }
   'session.fork': { params: SessionForkParams; result: SessionSummary }
+  'session.import_list': { params: SessionImportListParams; result: SessionImportListResult }
+  'session.import': { params: SessionImportParams; result: SessionSummary }
   'session.send': { params: SessionSendParams; result: SessionSendResult }
   'session.cancel': { params: SessionIdParams; result: Empty }
   'session.set_settings': { params: SessionSetSettingsParams; result: SessionSetSettingsResult }

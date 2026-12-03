@@ -40,6 +40,11 @@
           "description": "支持以已有 agent 会话为起点分叉。",
           "type": "boolean"
         },
+        "import": {
+          "default": false,
+          "description": "可以发现本机原生会话并续接。",
+          "type": "boolean"
+        },
         "interject": {
           "description": "turn 进行中能否插话。",
           "type": "boolean"
@@ -139,6 +144,7 @@
             "attachments": [],
             "env": false,
             "fork": false,
+            "import": false,
             "interject": false,
             "interrupt": false,
             "oneshot": false,
@@ -3721,6 +3727,50 @@
       ],
       "type": "object"
     },
+    "NativeSession": {
+      "properties": {
+        "agent_session_id": {
+          "type": "string"
+        },
+        "created_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "imported_session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_ms": {
+          "description": "原生记录没有更新时间时为 0。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_session_id",
+        "updated_ms"
+      ],
+      "type": "object"
+    },
     "NodeAttachmentLimits": {
       "description": "附件的上限（`node.info`），客户端据此在上传之前就拒绝明显超限的文件。",
       "properties": {
@@ -3833,6 +3883,11 @@
         "session_fork": {
           "default": false,
           "description": "支持 `session.fork`。",
+          "type": "boolean"
+        },
+        "session_import": {
+          "default": false,
+          "description": "支持 `session.import_list` 和 `session.import`。",
           "type": "boolean"
         },
         "session_read_file": {
@@ -6470,6 +6525,13 @@
             "null"
           ]
         },
+        "session_id": {
+          "description": "`session.import` 接管被拒（`already_imported`）时，当前占用原生会话的会话 id。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "todo_id": {
           "description": "指向另一项清单项：`todo.repeat_now` 被拒（`reason = \"previous_open\"`）时，还没关闭的那一份复制出来的项的 id。",
           "type": [
@@ -7894,6 +7956,111 @@
       ],
       "type": "object"
     },
+    "SessionImportListParams": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "agent"
+      ],
+      "type": "object"
+    },
+    "SessionImportListResult": {
+      "properties": {
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/definitions/NativeSession"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "SessionImportParams": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "agent_session_id": {
+          "type": "string"
+        },
+        "copy": {
+          "default": false,
+          "description": "缺省为接管。副本在第一次发送时分叉。",
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "agent",
+        "agent_session_id"
+      ],
+      "type": "object"
+    },
+    "SessionImportSource": {
+      "description": "原生会话导入时的来源。",
+      "properties": {
+        "agent_session_id": {
+          "type": "string"
+        },
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "copy": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agent_session_id",
+        "copy",
+        "at_ms"
+      ],
+      "type": "object"
+    },
     "SessionListParams": {
       "properties": {
         "include_archived": {
@@ -8308,6 +8475,17 @@
         },
         "id": {
           "type": "string"
+        },
+        "imported_from": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionImportSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "原生会话导入的来源；不代表当前的续接句柄。"
         },
         "last_seq": {
           "description": "最后一个事件的 seq；客户端据此决定要不要拉增量。",
@@ -13186,6 +13364,15 @@
     "session_id_params": {
       "$ref": "#/definitions/SessionIdParams"
     },
+    "session_import_list_params": {
+      "$ref": "#/definitions/SessionImportListParams"
+    },
+    "session_import_list_result": {
+      "$ref": "#/definitions/SessionImportListResult"
+    },
+    "session_import_params": {
+      "$ref": "#/definitions/SessionImportParams"
+    },
     "session_list_params": {
       "$ref": "#/definitions/SessionListParams"
     },
@@ -13624,6 +13811,9 @@
     "session_id_params",
     "session_create_params",
     "session_fork_params",
+    "session_import_list_params",
+    "session_import_list_result",
+    "session_import_params",
     "session_send_params",
     "session_send_result",
     "session_set_settings_params",
@@ -14049,6 +14239,18 @@
       "direction": "request",
       "name": "session.fork",
       "params": "SessionForkParams",
+      "result": "SessionSummary"
+    },
+    {
+      "direction": "request",
+      "name": "session.import_list",
+      "params": "SessionImportListParams",
+      "result": "SessionImportListResult"
+    },
+    {
+      "direction": "request",
+      "name": "session.import",
+      "params": "SessionImportParams",
       "result": "SessionSummary"
     },
     {

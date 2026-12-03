@@ -74,6 +74,9 @@ import {
   type SessionArchiveParams,
   type SessionCreateParams,
   type SessionForkParams,
+  type SessionImportListParams,
+  type SessionImportListResult,
+  type SessionImportParams,
   type SessionDeleteParams,
   type SessionDiffParams,
   type SessionDiffResult,
@@ -1470,6 +1473,22 @@ export class FakeDaemon {
       child.forked_from ??= { session_id: source.id, seq: source.last_seq }
       child.title = source.title
       return child
+    })
+    on<SessionImportListParams, SessionImportListResult>('session.import_list', (p) => ({
+      sessions: [
+        { agent_session_id: p.cursor ? 'native-2' : 'native-1', updated_ms: p.cursor ? 100 : 200 },
+      ],
+      ...(p.cursor ? {} : { next_cursor: 'next' }),
+    }))
+    on<SessionImportParams, SessionSummary>('session.import', (p) => {
+      const s = createSession({ agent: p.agent, project: p.project, settings: p.settings ?? {} })
+      s.imported_from = {
+        agent_session_id: p.agent_session_id,
+        copy: p.copy ?? false,
+        at_ms: Date.now(),
+      }
+      if (!p.copy) s.agent_session_id = p.agent_session_id
+      return s
     })
     on<{ session_id: string }, SessionSummary>(
       'session.get',

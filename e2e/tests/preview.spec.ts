@@ -489,7 +489,11 @@ test.describe('dev server 预览（ADR-39）', () => {
       await expect(mine.getByTestId('preview-row-tunnels')).toContainText(/[1-9]/)
       // 端口策略说明，和端口管理一段（上游的端口是配置里允许的，有「移除」）
       await expect(settings.getByTestId('preview-policy')).toContainText('127.0.0.1')
-      await expect(settings.locator(`[data-testid="preview-port"][data-port="${state.upstreamPort}"][data-source="config"]`)).toBeVisible()
+      await expect(
+        settings.locator(
+          `[data-testid="preview-port"][data-port="${state.upstreamPort}"][data-source="config"]`,
+        ),
+      ).toBeVisible()
 
       // 关闭：确认对话框 → 列表变空（同一个 label 的全部票据一起作废）
       await rows.first().getByTestId('preview-row-close').click()

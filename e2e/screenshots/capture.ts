@@ -1,7 +1,7 @@
 /**
  * 生成 README 里的截图（`docs/assets/readme/<语言>/`）。用法和前提见同目录的 README.md。
  *
- *   bun e2e/screenshots/capture.ts <up|sessions|shoot|compose|record|all|down>
+ *   bun e2e/screenshots/capture.ts <up|sessions|shoot|compose|diagram|record|all|down>
  *
  * 它起一套真实的 hub + daemon（独立的数据目录，不碰 `~/.anycon`），把示例 workspace 建出来，用 Web UI 开几个
  * **真实的 Claude Code 会话**（用的是这台机器上已登录的 Claude Code，会消耗它的额度），再用 Chromium 截图、合成。
@@ -22,14 +22,21 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 import { chromium, type BrowserContext, type Locator, type Page } from '@playwright/test'
 
 import { CONTENT, type Lang, type SessionPlan } from './content.js'
-import { PHONE_SCREEN_ID, heroPage, phonesPage, terminalPage, type Composition } from './frames.js'
+import {
+  PHONE_SCREEN_ID,
+  heroPage,
+  phonesPage,
+  privacyPage,
+  terminalPage,
+  type Composition,
+} from './frames.js'
 import { seedWorkspace, writeGitConfig } from './seed.js'
 
 const execFileAsync = promisify(execFile)
@@ -51,6 +58,13 @@ const hubBin = process.env.SHOTS_HUB_BIN ?? join(repoRoot, 'target', 'debug', 'a
 const cliBin = process.env.SHOTS_CLI_BIN ?? join(repoRoot, 'target', 'debug', 'anycon')
 const adminToken = 'screenshots-admin-token-0123456789'
 const NODE_NAME = 'mac-mini'
+/**
+ * 首图背景用的桌面壁纸：一张浏览器能解码的图（JPEG / PNG / WebP）的路径。壁纸不放进仓库，所以没有缺省值；
+ * 没设就用深色背景，窗口和手机的轮廓会看不清。
+ */
+const wallpaper = process.env.SHOTS_WALLPAPER ? resolve(process.env.SHOTS_WALLPAPER) : undefined
+if (wallpaper && !existsSync(wallpaper))
+  throw new Error(`SHOTS_WALLPAPER: no such file: ${wallpaper}`)
 /** 首图里地址栏显示的地址（截图本身来自本机的 hub）。 */
 const SHOWN_ADDRESS = 'hub.anycon.ai'
 
@@ -80,6 +94,12 @@ function writeState(state: State): void {
 }
 
 const log = (...parts: unknown[]): void => console.log('[shots]', ...parts)
+
+/** 首图的壁纸；没设时在日志里说一声，因为出来的图和仓库里的不一样。 */
+function heroWallpaper(): string | undefined {
+  if (!wallpaper) log('SHOTS_WALLPAPER is not set: the hero gets the plain dark background')
+  return wallpaper
+}
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 // ---------------------------------------------------------------- 进程
@@ -929,7 +949,7 @@ async function compose(): Promise<void> {
     await render(
       context,
       'hero',
-      heroPage(raw('desktop-hero'), raw('phone-pending'), SHOWN_ADDRESS),
+      heroPage(raw('desktop-hero'), raw('phone-pending'), SHOWN_ADDRESS, heroWallpaper()),
     )
     await render(
       context,
@@ -942,6 +962,26 @@ async function compose(): Promise<void> {
       'cli',
       terminalPage(command, state.cliOutput ?? '', `${NODE_NAME} — anycon`),
     )
+  } finally {
+    await context.close()
+  }
+  await diagram()
+}
+
+/**
+ * 隐私模型图：只有版式和 `content.ts` 里的文字，不用截图，也不读状态文件，所以不需要先跑别的步骤，
+ * 也不开会话。
+ */
+async function diagram(): Promise<void> {
+  mkdirSync(outDir, { recursive: true })
+  mkdirSync(rawDir, { recursive: true })
+  const context = await chromium.launchPersistentContext(join(root, 'browser-compose'), {
+    headless: true,
+    deviceScaleFactor: 2,
+    colorScheme: 'dark',
+  })
+  try {
+    await render(context, 'privacy', privacyPage(content.privacy))
   } finally {
     await context.close()
   }
@@ -1288,7 +1328,7 @@ async function assemble(
   )
 
   // 5. 逐帧套进首图的版式：页面只开一次，每帧只换手机屏幕那张图
-  const composition = heroPage(raw('desktop-hero'), kept[0]!.file, SHOWN_ADDRESS)
+  const composition = heroPage(raw('desktop-hero'), kept[0]!.file, SHOWN_ADDRESS, heroWallpaper())
   const htmlFile = join(framesDir, 'hero.html')
   writeFileSync(htmlFile, composition.html)
   const context = await chromium.launchPersistentContext(join(root, 'browser-animate'), {
@@ -1337,6 +1377,8 @@ if (step === 'down') {
   await shoot()
 } else if (step === 'compose') {
   await compose()
+} else if (step === 'diagram') {
+  await diagram()
 } else if (step === 'record') {
   await up()
   await recordHero()
@@ -1346,5 +1388,7 @@ if (step === 'down') {
   await shoot()
   down()
 } else {
-  throw new Error(`unknown step "${step}": use up, sessions, shoot, compose, record, all or down`)
+  throw new Error(
+    `unknown step "${step}": use up, sessions, shoot, compose, diagram, record, all or down`,
+  )
 }

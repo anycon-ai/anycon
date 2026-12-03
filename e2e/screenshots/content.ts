@@ -28,6 +28,28 @@ export interface TodoPlan {
   done?: boolean
 }
 
+/**
+ * 隐私模型图（`privacy.webp`）上的文字。措辞跟 `docs/privacy*.md` 走：说 hub「看得到元数据」，
+ * 并且把「Web UI 的代码由 hub 下发」画在图上，不让图读成「hub 什么都看不到」（ADR-32）。
+ */
+export interface PrivacyDiagram {
+  devices: string
+  /** CLI / SDK 旁边的说明：代码是用户自己装的。 */
+  installedCode: string
+  /** Web UI 旁边的说明：代码由 hub 下发。 */
+  servedCode: string
+  tunnel: string
+  hubRole: string
+  /** hub 看得到的元数据，一行一条。最后一条要写成没列完的样子：账号层信息不止设备名和账号标识。 */
+  metadata: string[]
+  machine: string
+  history: string
+  agents: string
+  /** 底部那条提醒的两行：结论，和怎么办。 */
+  caveat: string
+  advice: string
+}
+
 export interface Content {
   /** Playwright 的 locale：界面语言跟着它走（外观设置是「自动」）。 */
   locale: string
@@ -45,6 +67,7 @@ export interface Content {
    * 动图首图里录的那个会话。提示词里直接写出要跑的命令，agent 的第一条请求多半就围绕它，落在审批白名单里。
    */
   record: { project: string; prompt: string }
+  privacy: PrivacyDiagram
 }
 
 const en: Content = {
@@ -127,6 +150,23 @@ const en: Content = {
     project: 'billing-service',
     prompt: '`python3 -m unittest` fails on main. Find out why and fix it.',
   },
+  privacy: {
+    devices: 'Your devices',
+    installedCode: 'code you installed yourself',
+    servedCode: 'code served by the hub',
+    tunnel: 'Noise end-to-end encryption',
+    hubRole: 'Routes ciphertext. Sees metadata:',
+    metadata: [
+      'which device talks to which',
+      'when, and how many bytes',
+      'device names, account identifiers and other account-level data',
+    ],
+    machine: 'Your machine',
+    history: 'Session history is stored here, not on the hub',
+    agents: 'Agents run here, as your user',
+    caveat: "The Web UI's code is served by the hub: using it means trusting that hub's operator.",
+    advice: 'For sensitive use, self-host the hub, or use the CLI / SDK.',
+  },
 }
 
 const zh: Content = {
@@ -191,6 +231,19 @@ const zh: Content = {
   record: {
     project: 'billing-service',
     prompt: 'main 上 `python3 -m unittest` 跑不过，查一下原因并修好。',
+  },
+  privacy: {
+    devices: '你的设备',
+    installedCode: '代码是你自己装的',
+    servedCode: '代码由 hub 下发',
+    tunnel: 'Noise 端到端加密',
+    hubRole: '转发密文，看得到元数据：',
+    metadata: ['哪个设备连哪个设备', '什么时候、多少字节', '设备名、账号标识这类账号信息'],
+    machine: '你的机器',
+    history: '会话历史存在这里，不在 hub',
+    agents: 'agent 在这里以你的用户身份运行',
+    caveat: 'Web UI 的代码由 hub 下发：用 Web UI 就是信任这个 hub 的运营者。',
+    advice: '隐私敏感的场景请自建 hub，或者用 CLI / SDK。',
   },
 }
 

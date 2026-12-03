@@ -22,6 +22,7 @@ import type {
   PermissionKind,
   PermissionOption,
   PlanEntry,
+  RewindScope,
   SessionEvent,
   SessionSettings,
   SessionStatus,
@@ -61,6 +62,7 @@ export interface TurnStartBlock extends BlockBase {
   type: 'turn_start'
   /** agent 自己开始的 turn（`message_id` 为空串：后台任务结束后 CLI 自己再跑的一轮），没有对应的用户消息。 */
   agentStarted: boolean
+  messageId?: string
 }
 export interface ThinkingBlock extends BlockBase {
   type: 'thinking'
@@ -199,7 +201,15 @@ export interface GitSystemBlock extends BlockBase {
 }
 export type SystemBlock = SettingsSystemBlock | GitSystemBlock
 
+export interface RewindBlock extends BlockBase {
+  type: 'rewind'
+  scope: RewindScope
+  toSeq: number
+  messageCount: number
+}
+
 export type Block =
+  | RewindBlock
   | UserBlock
   | TurnStartBlock
   | ThinkingBlock
@@ -412,6 +422,11 @@ function applyOne(w: Work, se: SessionEvent): void {
   const base = { seq: se.seq, ts: se.ts_ms, turnId: se.turn_id ?? w.currentTurn ?? undefined }
 
   switch (ev.type) {
+    case 'rewind': {
+      w.closeOpen()
+      w.push({ ...base, key: `rewind-${se.seq}`, type: 'rewind', scope: ev.scope, toSeq: ev.to_seq, messageCount: ev.message_count })
+      return
+    }
     case 'user_message': {
       if (w.blocks.some((b) => b.type === 'user' && b.messageId === ev.message_id)) return
       w.closeOpen()
@@ -424,7 +439,7 @@ function applyOne(w: Work, se: SessionEvent): void {
       w.activity = null
       w.currentTurn = ev.turn_id
       w.turnFiles[ev.turn_id] = []
-      w.push({ ...base, turnId: ev.turn_id, key: `t-${se.seq}`, type: 'turn_start', agentStarted: ev.message_id === '' })
+      w.push({ ...base, turnId: ev.turn_id, key: `t-${se.seq}`, type: 'turn_start', agentStarted: ev.message_id === '', messageId: ev.message_id || undefined })
       return
     }
     case 'text_delta': {

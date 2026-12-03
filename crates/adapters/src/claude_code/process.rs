@@ -30,6 +30,10 @@ pub const THINKING_OFF: &str = "off";
 
 /// `launch_args` 里 adapter 私有的标记：CLI 是否为这个会话 id 发过 `system/init`。缺省（旧数据）按 `true` 处理。
 pub const MARKER_CONVERSATION_STARTED: &str = "conversation_started";
+pub(crate) const CHECKPOINT_ENV: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
+pub(crate) const CHECKPOINT_FROM_START: &str = "file_checkpointing_from_start";
+pub(crate) const REWIND_PENDING: &str = "rewind_pending";
+pub(crate) const REWIND_EMPTY: &str = "rewind_to_empty";
 pub(crate) const FORK_MESSAGE: &str = "fork_message_uuid";
 
 /// 每个 `claude` 进程固定带的参数（带值的选项一律 `--flag=value`）。
@@ -443,6 +447,7 @@ impl LaunchOptions {
     /// 这里不再重复）；唯一的改动是关思考用 `MAX_THINKING_TOKENS=0`。
     pub fn child_env(&self, base: &HashMap<String, String>) -> HashMap<String, String> {
         let mut env = base.clone();
+        env.insert(CHECKPOINT_ENV.into(), "1".into());
         if self.thinking.as_deref() == Some(THINKING_OFF) {
             env.insert("MAX_THINKING_TOKENS".to_string(), "0".to_string());
         }

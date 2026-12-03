@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Rewind an idle session to before one of its own turn-opening user messages from the Web, `anycon rewind`, or the TypeScript SDK. Claude Code supports conversation rewind and restoring edits from file checkpoints. Codex supports conversation rewind in paginated threads. Rewound history remains available, and a failed file restore can leave the working directory partially restored.
+
 - Daemon: opt-in automatic updates for script-installed macOS and Linux binaries. Use `anycon update` locally or Update now in a paired node’s settings. When an existing writable standalone installation has no installer marker, confirm the local `anycon update` prompt to register it for self-updates after a successful trial startup. Updates verify GitHub build provenance offline and wait for idle before restarting. A failed trial startup rolls back the binary and any database migration. The node, SDK and `anycon doctor` report progress and rollback reasons.
 
 - Import terminal sessions from the Web project page, `anycon native`, or the TypeScript SDK. Take over a Claude Code, Codex, or supported ACP session in its project directory. Agents that support forking can also create a separate copy on the first message. Earlier messages remain in the agent's native history.

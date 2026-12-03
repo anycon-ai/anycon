@@ -211,7 +211,9 @@ pub fn names(evs: &[AgentEvent]) -> Vec<String> {
     evs.iter()
         .filter_map(|e| {
             Some(match e {
-                AgentEvent::ResumeUpdated { .. } => return None,
+                AgentEvent::ResumeUpdated { .. }
+                | AgentEvent::RewindPoint { .. }
+                | AgentEvent::RewindApplied { .. } => return None,
                 AgentEvent::Event(ev) => serde_json::to_value(ev).unwrap()["type"].as_str().unwrap().to_string(),
                 AgentEvent::Permission(_) => "PERMISSION".into(),
                 AgentEvent::PermissionWithdrawn { request_id } => format!("WITHDRAWN:{request_id}"),

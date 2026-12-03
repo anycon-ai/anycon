@@ -432,3 +432,23 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters -- --ignored real_ --noc
 目录编码可能重名，必须核对 cwd。跳过侧链和符号链接。如果 `projects` 自身是符号链接，返回 `agent_unavailable`（`native_projects_symlink`）。文件格式由 Claude Code 管理，daemon 不记录读到的内容，也不把旧历史转为事件。Claude Code 2.1.332 在另一个目录分叉时，会把复制的 user 和 assistant 记录中的 `sessionId` 和 `cwd` 都改成新会话的值。
 
 接管句柄设置 `conversation_started: true`，首条消息经 `--resume` 延续同一个 id。副本复用原生分叉，以首次发送时的源末尾为边界。两者使用项目目录和当前会话设置。
+
+## 回退
+
+每次启动或续接注入 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`。新用户消息的 stream-json 帧带 adapter 生成的 `uuid`，完成的用户 turn 保存这条 UUID 和之前最后一条顶层 assistant UUID。原生边界未知时只可用文件范围。续接由 daemon 保存待回退句柄，下一次发送带 `--resume-session-at`。空前缀使用新的 agent 会话。尚未续接前的分叉使用同一个边界，空前缀的分叉也使用新的 agent 会话。
+
+文件恢复另起短生命周期的续接进程（同工作目录、环境、`--settings`），初始化后向 stdin 写入 `rewind_files { user_message_id, dry_run: false }`。回执须有 `canRewind: true` 且 `skippedLinks` 缺省或为 0。明确不识别该请求的旧 CLI 使用 `--resume <id> --rewind-files <uuid>`，stdin 为空。两种路径共享时限，超时关闭进程组；退出码为 0、stderr 为空且输出未截断才可成功。Claude Code 在配置目录保存文件备份。Write / Edit / NotebookEdit 以外造成的改动由工作目录或 Git 自己管理。
+
+### 实测
+
+Claude Code 2.1.332，临时配置与项目，本地 Anthropic SSE 模型替身：
+
+- stdin 指定用户 UUID，关闭回显也能按 UUID 恢复第二轮 Write 之前的内容。开启回显时 `user.uuid` 与输入一致，保持关闭以免回显附件。
+- 旧会话在续接时启用环境变量后，新轮次能恢复。启用过的会话某次续接漏带变量，该轮返回 `Error: No file checkpoint found for this message.`。
+- stream-json 以第一轮最后一条 assistant UUID 截断，第三轮的模型请求保留第一轮、跳过第二轮，随后的普通续接保持新分支。以首个用户 UUID 为锚却会保留原提示词，因此空前缀开新原生会话。`--resume-drops-turn` 能验证单轮，跨多轮返回 `Resume rejected by --resume-drops-turn`，通用回退不传。
+- 同一轮修改两个文件后，把其中一个路径换成目录，再恢复到该轮之前。控制请求的预览列出了两个文件，实际恢复回执为 `{"canRewind":true,"skippedLinks":1}`，stderr 为空。用独立命令复现时，另一个文件已恢复，目录原样保留。退出码 0，stdout 如下（UUID 省略），stderr 发出警告：
+
+  ```text
+  Files rewound to state at message <uuid>
+  Warning: 1 tracked path was skipped: the tracked path is (or became) a link or other non-regular file, its directory changed since the checkpoint, it is behind a link in a folder that sandboxed commands can write, or its backup could not be safely read. Run with --debug for the paths.
+  ```

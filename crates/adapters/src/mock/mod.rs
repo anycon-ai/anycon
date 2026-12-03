@@ -196,7 +196,8 @@ impl Adapter for MockAdapter {
             usage: true,
             structured_output: false,
             env: false,
-            rewind: false,
+            rewind: true,
+            rewind_files: true,
             fork: true,
             import: true,
             // 回显里能看到 `system_prompt_append`（README 的「回显」一节）
@@ -253,6 +254,36 @@ impl Adapter for MockAdapter {
 
     fn native_resume_handle(&self, id: &str) -> Result<ResumeHandle> {
         crate::common::native::resume(id, serde_json::Value::Null)
+    }
+
+    fn rewind_unavailable(&self, position: &serde_json::Value, files: bool) -> Option<&'static str> {
+        (files && position.get("file").is_none()).then_some("no_rewind_point")
+    }
+
+    async fn rewind_files(
+        &self,
+        req: SpawnRequest,
+        position: &serde_json::Value,
+    ) -> std::result::Result<(), anycon_agent_api::FileRewindError> {
+        let checkpoint = position
+            .get("file")
+            .ok_or_else(|| anycon_agent_api::FileRewindError::before_start("missing mock file checkpoint"))?
+            .as_str()
+            .map(str::to_owned);
+        tokio::task::spawn_blocking(move || session::restore_file(&req.cwd, checkpoint.as_deref()))
+            .await
+            .map_err(|e| anycon_agent_api::FileRewindError::before_start(e.to_string()))?
+            .map_err(|e| anycon_agent_api::FileRewindError::before_start(e.to_string()))
+    }
+
+    async fn rewind_conversation(
+        &self,
+        req: SpawnRequest,
+        position: &serde_json::Value,
+    ) -> Result<anycon_agent_api::ConversationRewind> {
+        let mut resume = req.resume.ok_or(AdapterError::RewindUnavailable("no_rewind_point"))?;
+        resume.launch_args["mock_rewind"] = position["turn"].clone();
+        Ok(anycon_agent_api::ConversationRewind { resume, deferred: true })
     }
 
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {

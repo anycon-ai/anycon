@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, Loader2 } from 'lucide-react'
+import { Collapsible } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import type { PermissionRespondParams } from '@/protocol'
 import type { PendingMessage } from '@/stores/drafts'
@@ -13,6 +14,7 @@ import type { LiveFinish } from '../liveTurn'
 import { toolTree } from '../subagents'
 import { AssistantMessage, ErrorView, PendingBubble, PlanCard, SystemLine, ThinkingView, ToolNode, TurnDivider, TurnUsage, UserBubble, type ConflictActions } from './Messages'
 import { ActivityLine, NoticeLine } from './Notices'
+import { rewoundRanges } from '../rewind'
 import { PermissionCard, type SettledReason } from './PermissionCard'
 import { TaskLiveContext, TaskPanel } from './Tasks'
 
@@ -28,6 +30,9 @@ export interface MessageListProps {
   /** 这个会话的 id：权限卡片上的「记成规则」用它当出处（和 `nodeId` 一起给才有）。 */
   sessionId?: string
   blocks: Block[]
+  readOnly?: boolean
+  onRewind?: (block: UserBlock) => void
+  rewindDisabledReason?: string
   pending: PendingMessage[]
   hasMoreOlder: boolean
   loadingOlder: boolean
@@ -113,22 +118,85 @@ export function retryableErrorKey(blocks: Block[]): string | null {
   return null
 }
 
-function buildRows(p: MessageListProps): Row[] {
+function RewoundRows({ count, rows, focus }: { count: number; rows: Row[]; focus: boolean }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(focus)
+  useEffect(() => { if (focus) setOpen(true) }, [focus])
+  return (
+    <Collapsible.Root open={open} onOpenChange={setOpen} className="rounded-md border border-dashed border-border bg-bg-muted/50" data-testid="rewound-history">
+      <Collapsible.Trigger asChild>
+        <Button variant="ghost" size="sm" className="w-full justify-start">{t('rewind.folded', { count })}</Button>
+      </Collapsible.Trigger>
+      <Collapsible.Content className="space-y-2 border-t border-border p-3 opacity-80">
+        <TaskLiveContext.Provider value={false}>
+          {rows.map((row) => <div key={row.key}>{row.node}</div>)}
+        </TaskLiveContext.Provider>
+      </Collapsible.Content>
+    </Collapsible.Root>
+  )
+}
+
+function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t']): Row[] {
   const rows: Row[] = []
   const retryKey = p.onRetryTurn ? retryableErrorKey(p.blocks) : null
   const latestSync = p.git ? latestSyncBlock(p.blocks) : null
   // 子 agent 内部的调用收进它的块里，不单独成行（几个子 agent 并行时不再交错成一串）
-  const tree = toolTree(p.blocks)
+  const ranges = rewoundRanges(p.blocks)
+  const archivedBlocks = new Map<number, Block[]>()
+  const visible: Block[] = []
+  let rangeIndex = 0
+  for (const block of p.blocks) {
+    while (rangeIndex < ranges.length && ranges[rangeIndex]!.seq <= block.seq) rangeIndex++
+    const range = ranges[rangeIndex]
+    if (range && block.seq >= range.toSeq) {
+      const folded = archivedBlocks.get(range.seq) ?? []
+      folded.push(block)
+      archivedBlocks.set(range.seq, folded)
+    } else {
+      visible.push(block)
+    }
+  }
+  const turnMessages = new Set(visible.flatMap((b) => b.type === 'turn_start' && b.messageId ? [b.messageId] : []))
+  const tree = toolTree(visible)
   // 这一轮 agent 说的全部文字：turn_done 那一行的「复制」用
   let turnText: string[] = []
-  for (const b of p.blocks) {
+  for (const b of visible) {
     const start = rows.length
     switch (b.type) {
+      case 'rewind': {
+        if (b.scope === 'files') {
+          rows.push({ key: b.key, node: <div className="text-sm text-fg-muted">{t('rewind.filesRestored')}</div>, line: true })
+        } else if (b.scope === 'conversation' || b.scope === 'both') {
+          const historical = (archivedBlocks.get(b.seq) ?? []).filter((block) => block.type !== 'rewind')
+          const folded = buildRows({
+            ...p, blocks: historical, pending: [], readOnly: true, sessionId: undefined, onRespond: undefined,
+            onRewind: undefined, onResendMessage: undefined, onRetryTurn: undefined, activity: null, git: undefined,
+            liveFinish: null,
+          }, t)
+          const focus = p.focusSeq != null && p.focusSeq >= b.toSeq && p.focusSeq < b.seq
+          rows.push({ key: b.key, node: <RewoundRows count={b.messageCount} rows={folded} focus={focus} /> })
+        }
+        break
+      }
       case 'user':
         turnText = []
         rows.push({
           key: b.key,
-          node: <UserBubble block={b} nodeId={p.nodeId} onResend={p.onResendMessage ? () => p.onResendMessage?.(b) : undefined} resent={p.resentMessageIds?.has(b.messageId)} />,
+          node: <UserBubble
+            block={b}
+            nodeId={p.nodeId}
+            readOnly={p.readOnly}
+            onResend={p.onResendMessage ? () => p.onResendMessage?.(b) : undefined}
+            resent={p.resentMessageIds?.has(b.messageId)}
+            rewindAction={p.onRewind && turnMessages.has(b.messageId) ? (
+              <div className="flex items-center gap-2 text-xs text-fg-muted">
+                <Button size="sm" variant="ghost" disabled={!!p.rewindDisabledReason} onClick={() => p.onRewind?.(b)}>
+                  {t('rewind.action')}
+                </Button>
+                {p.rewindDisabledReason ? <span>{p.rewindDisabledReason}</span> : null}
+              </div>
+            ) : null}
+          />,
         })
         break
       case 'turn_start':
@@ -140,7 +208,7 @@ function buildRows(p: MessageListProps): Row[] {
         break
       case 'assistant':
         if (b.text.trim()) turnText.push(b.text.trim())
-        rows.push({ key: b.key, node: <AssistantMessage block={b} /> })
+        rows.push({ key: b.key, node: <AssistantMessage block={b} readOnly={p.readOnly} /> })
         break
       case 'tool':
         if (tree.nested.has(b.key)) break
@@ -192,7 +260,7 @@ function buildRows(p: MessageListProps): Row[] {
         break
       }
     }
-    for (let i = start; i < rows.length; i++) rows[i]!.seq = b.seq
+    for (let i = start; i < rows.length; i++) rows[i]!.seq = b.type === 'rewind' && b.scope !== 'files' ? b.toSeq : b.seq
   }
   if (p.activity) rows.push({ key: 'activity', node: <ActivityLine activity={p.activity} />, line: true })
   for (const m of p.pending) {
@@ -215,7 +283,7 @@ export function MessageList(props: MessageListProps) {
 
 function MessageListView(props: MessageListProps) {
   const { t } = useTranslation()
-  const rows = buildRows(props)
+  const rows = buildRows(props, t)
   const scrollRef = useRef<HTMLDivElement>(null)
   const [following, setFollowing] = useState(true)
   const [unseen, setUnseen] = useState(false)

@@ -471,3 +471,13 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters --test real_codex -- --i
 在 Codex 0.171.0 中，同一项目用本机模型替身分别完成一次交互式 `codex` 对话和一次 anycon app-server 对话，两条 thread 的 `source` 都是 `vscode`。上述 `sourceKinds` 列出了两条 thread，`includedThreadIds` 分别查到了对应 thread。anycon 列表只给由 anycon 创建的那条加上 `imported_session_id`。
 
 接管走 `thread/resume`，按当前选项续接。有追加系统提示时，用 `thread/inject_items` 在首轮前发给同一个 thread，成功后才记录为已应用。副本走 `thread/fork`，原生来源没有 anycon 已记录的 turn 边界，使用首次发送时源对话的末尾。列表查询不会打开任何 thread。
+
+## 回退
+
+主 turn 的完成通知带原生 turn id，adapter 在更新分叉锚点前保存目标 turn 与之前的边界。检查点记录线程的 `historyMode`，非 `paginated` 或没有报告模式的线程返回 `codex_history_not_paginated`。回退另起 app-server，`thread/resume` 必须指向原线程，然后执行有时限的 `thread/revert { threadId, beforeTurnId }`。不会使用普通续接缺失时的重开路径。成功更新分叉锚点，文件留在工作目录。
+
+### 实测
+
+Codex 0.171.0，临时 `CODEX_HOME` 与项目，模型用本地 Responses SSE 替身。正常的 `thread/start`、`thread/fork` 子线程、`codex exec` 创建后用 `thread/resume` 打开的线程均报告 `paginated`。三者的 `thread/revert` 成功，下一次模型请求保留目标之前的 turn，排除目标和其后的 turn。回到首个 turn 之前的模型请求不含该线程旧对话。
+
+独立 app-server 创建的 `vscode` 来源线程也通过导入用的 `thread/list { cwd, sourceKinds, includedThreadIds, archived: false }` 筛选，并在续接后按 anycon 首轮对应的 turn id 恢复到原生历史末尾。

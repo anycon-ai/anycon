@@ -146,6 +146,7 @@ impl Sessions {
             origin_session: None,
             imported_from: Some(SessionImportSource { agent_session_id: p.agent_session_id, copy: p.copy, at_ms: now }),
             pending_fork,
+            pending_rewind: None,
             fork_source_reused: false,
         };
         if let Some(owner) = self

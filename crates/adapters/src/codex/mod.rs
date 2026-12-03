@@ -93,6 +93,26 @@ impl Adapter for CodexAdapter {
         native_resume(id)
     }
 
+    fn rewind_unavailable(&self, position: &serde_json::Value, _files: bool) -> Option<&'static str> {
+        (position["history_mode"] != "paginated").then_some("codex_history_not_paginated")
+    }
+
+    async fn rewind_conversation(
+        &self,
+        req: SpawnRequest,
+        position: &serde_json::Value,
+    ) -> Result<anycon_agent_api::ConversationRewind> {
+        if !req.config.enabled {
+            return Err(AdapterError::Spawn("codex is disabled in the config".into()));
+        }
+        let opts = process::LaunchOptions::resolve(&req.settings, &req.config, &req.agent_info, req.resume.as_ref())?;
+        let (program, prefix) = process::resolve_program(&req.config, req.agent_info.path.as_deref(), &req.env)?;
+        let mut handle = CodexHandle::start(&req, opts, program, prefix, self.timings, true).await?;
+        let result = handle.revert(position).await;
+        let _ = handle.shutdown().await;
+        result.map(|resume| anycon_agent_api::ConversationRewind { resume, deferred: false })
+    }
+
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
         if !req.config.enabled {
             return Err(AdapterError::Spawn("codex is disabled in the config".into()));
@@ -101,7 +121,7 @@ impl Adapter for CodexAdapter {
         // `req.settings` 是完整目标设置；resume 只从 `req.resume` 取 thread id 和 `instructions_applied`
         let opts = process::LaunchOptions::resolve(&req.settings, &req.config, &req.agent_info, req.resume.as_ref())?;
         let (program, prefix) = process::resolve_program(&req.config, req.agent_info.path.as_deref(), &req.env)?;
-        Ok(Box::new(CodexHandle::start(&req, opts, program, prefix, self.timings).await?))
+        Ok(Box::new(CodexHandle::start(&req, opts, program, prefix, self.timings, false).await?))
     }
 }
 

@@ -90,7 +90,21 @@ else:
     signal.signal(signal.SIGINT, lambda *_: os._exit(130))
 
 log({"kind": "argv", "args": args, "cwd": os.getcwd(), "pid": os.getpid(),
-     "env": {k: env.get(k) for k in ("MAX_THINKING_TOKENS", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANYCON_TEST_VAR") if k in env}})
+     "env": {k: env.get(k) for k in ("MAX_THINKING_TOKENS", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANYCON_TEST_VAR", "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING") if k in env}})
+
+if flag_value("--rewind-files"):
+    assert sys.stdin.read() == ""
+    mode = env.get("FAKE_CLAUDE_REWIND")
+    if mode == "hang":
+        print("restore started", file=sys.stderr, flush=True)
+        time.sleep(60)
+    if mode == "fail":
+        print("checkpoint rejected", file=sys.stderr)
+        sys.exit(1)
+    print("Files rewound to state at message " + flag_value("--rewind-files"))
+    if mode == "skip":
+        print("A tracked path was skipped", file=sys.stderr)
+    sys.exit(0)
 
 if flag_value("--resume") is not None and env.get("FAKE_CLAUDE_RESUME_FAIL") == "1":
     sid = flag_value("--resume")
@@ -197,6 +211,19 @@ def handle_control_request(msg):
             ack(rid, error="Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions", error_code="bypass_not_launched")
         else:
             ack(rid, {"mode": req.get("mode")})
+    elif sub == "rewind_files":
+        mode = env.get("FAKE_CLAUDE_REWIND")
+        if mode == "legacy":
+            ack(rid, error="Unknown control request subtype: rewind_files")
+        elif mode == "hang":
+            print("restore started", file=sys.stderr, flush=True)
+            time.sleep(60)
+        elif mode == "fail":
+            ack(rid, error="checkpoint rejected")
+        elif mode == "skip":
+            ack(rid, {"canRewind": True, "skippedLinks": 1})
+        else:
+            ack(rid, {"canRewind": True})
     elif sub == "initialize":
         mode = env.get("FAKE_CLAUDE_INIT", "models")
         if mode == "error":

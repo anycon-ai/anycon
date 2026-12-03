@@ -119,11 +119,14 @@ pub async fn follow(
         eprintln!("{}", f.opts.out.err_yellow(AUTO_APPROVE_WARNING));
     }
     // 订阅在先，补历史在后；通知里 seq 不大于 last_seq 的丢弃
-    conn.call::<Empty>(methods::SESSION_WATCH, json!({ "session_id": sid })).await?;
+    conn.call::<Empty>(methods::SESSION_WATCH, json!({ "session_id": sid, "rewind_events": true })).await?;
     loop {
         let before = f.last_seq;
         let page: SessionHistoryResult = conn
-            .call(methods::SESSION_HISTORY, json!({ "session_id": sid, "after_seq": f.last_seq, "limit": 500 }))
+            .call(
+                methods::SESSION_HISTORY,
+                json!({ "session_id": sid, "rewind_events": true, "after_seq": f.last_seq, "limit": 500 }),
+            )
             .await?;
         for ev in &page.events {
             if let Some(end) = f.on_event(ev).await? {

@@ -229,7 +229,8 @@ AgentInfo {
     usage:             bool            // turn_done 带不带 usage
     structured_output: bool
     env:               bool            // 支持每会话 env
-    rewind:            bool            // 支持回退
+    rewind:            bool            // 支持回退对话；Claude Code、Codex、mock 为 true
+    rewind_files:      bool            // 支持恢复文件检查点；Claude Code、mock 为 true，旧 daemon 缺省 false
     fork:              bool            // 支持 session.fork；Claude Code、Codex、mock 为 true，ACP、Antigravity 和旧 adapter 缺省 false
     import:            bool            // 支持发现并续接原生会话；Claude Code、Codex、mock，及声明 list 和续接能力的 ACP
     system_prompt:     bool            // `system_prompt_append` 真的会交给 agent（§ 6.3）；Claude Code、Codex、mock 为 true，Antigravity 按探测声明，通用 ACP 为 false，旧 daemon 没有这个字段（按 false）。决策档案的规则靠它注入（§ 23.5）
@@ -509,10 +510,26 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 | `session.mark_read { session_id, seq }` | 已读水位推到 `seq`：`read_seq = max(read_seq, min(seq, last_seq))`，只增不减，所以重复、乱序的调用无害。变了才落库并发 `session.changed`（别的设备据此清掉未读点）；不改 `updated_ms`。水位在节点上，所有已配对设备共用一个。客户端的判断：会话不在运行（`status` 不是 `queued` / `starting` / `running` / `waiting_permission`）且 `last_seq > read_seq` 就是未读。通过 RPC 新建的会话 `read_seq = 0`，导入和升级前就存在的会话 `read_seq = last_seq`（视为已读） |
 | `session.delete` | 删 SQLite 里的事件和附件、scratch 目录、落到工作目录的附件（`<工作目录>/.anycon/attachments/<session_id>/`，只删这一个目录，§ 7.10）；agent 自己的会话文件（如 `~/.claude/projects/…`）**不动**，那是用户的。有 worktree 的会话：`delete { worktree, delete_branch }` 同上处理，被保留下来的 worktree 变成「没有会话的 worktree」 |
 | `session.restart` | 杀进程、resume。用于 agent 卡死或改了 `thinking` 后想立即生效 |
-| `session.rewind`（v0.3） | `{ message_id, scope: conversation \| files \| both }` 回退到某条用户消息之前。Claude Code 有文件检查点，Codex / ACP 看各自能力；`capabilities.rewind` 声明 |
+| `session.rewind_check` | 只读检查用户消息能否用于回退，见下 |
+| `session.rewind` | 回退对话、恢复文件，或先恢复文件再回退对话，见下 |
 | `session.fork` | 从源会话末尾分出新会话，见下 |
 | `session.import_list` | 列出项目目录本身的 agent 原生会话，见下 |
 | `session.import` | 接管原生会话或导入副本，见下 |
+
+#### 回退到用户消息之前
+
+`session.rewind_check { session_id, message_id }` → `{ target, conversation, files }`，每项含 `available`、不可用时含 `reason`。检查只读，提交时会重新校验。只有本会话自己开启新一轮的用户消息可以作目标。分叉来源、其它会话的消息或不存在的消息是 `not_own_message`；送入已有 turn 的插话及合并到同一轮的后续消息是 `not_turn_start`；已经折叠的消息是 `already_rewound`；没有本机原生检查点是 `no_rewind_point`。agent 自己开启的 turn 没有用户目标。进行中、排队或等审批的 turn、正在运行的后台任务、分叉复制、归档和其它正在改动会话工作位置的操作使检查返回 `busy`。无原生对话的待分叉会话没有检查点。
+
+`session.rewind { session_id, message_id, scope }` → `{ seq, to_seq, conversation, files }`。后两个布尔值表示这次成功执行的范围。`scope` 必须为 `conversation`、`files` 或 `both`。不合法的目标返回 `invalid`（`data.reason` 同检查），忙时返回 `busy`，agent 不支持选择的范围时返回 `unsupported`。节点通过 `capabilities.session_rewind` 声明这两个方法。agent 通过 `rewind`、`rewind_files` 分别声明对话和文件能力。两者缺省关闭的旧节点按不支持处理。ACP 和 Antigravity 均不支持。Twin 设备不能调用，用户在 Twin 管理的派发会话中成功回退视为接手，和发消息一样。审计记 `session.rewind` 和范围；MCP 无回退工具。
+
+- 成功追加 `rewind { message_id, to_seq, scope, message_count }`。`to_seq` 是目标用户消息的 seq，`message_count` 是目标到事件之间的用户消息数。对话回退使区间 `[to_seq, seq)` 成为可展开的已回退历史；多次回退可覆盖先前的区间。原始事件仍可分页和搜索，先前用量、花费和清单「经过」里的结果仍保留。规则提炼仍按原有方式读事件，可能读到已回退的轮次。`files` 事件只显示恢复标记。
+- `both` 先恢复文件，完整成功后才提交对话回退。文件进程未启动时返回 `file_rewind_start_failed`；超时或不完整分别返回 `file_rewind_timeout` 或 `file_rewind_incomplete`，并带经长度限制和脱敏处理的进程输出。有可能改过磁盘则带 `data.partial = true`，同期追加 `notice { code: file_rewind_incomplete, level: warning }`。文件失败时保留对话和待回退位置，不追加 `rewind`。文件恢复没有事务，工作目录可能停在中间状态。worktree 会话文件恢复成功或可能部分恢复时，刷新 Git 状态并通知客户端。
+- daemon 按 `(session_id, message_id)` 保存 adapter 给的私有回退点和原生会话 id。升级前、ZIP 导入和原生导入里未经过 anycon 交互的消息没有检查点。旧 Claude Code 会话在启用检查点后的轮次可以恢复文件。若一轮之前的原生对话边界未知，对话范围返回 `no_rewind_point`。
+- Claude Code 每次启动或续接都带 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`，启动参数记录会话是否从头启用。备份放在 Claude Code 自己的配置目录。文件恢复只覆盖 Write / Edit / NotebookEdit 修改的文件，shell 命令、Git 提交和 push 不在覆盖范围内。关闭原进程后用相同 cwd、环境和 `--settings` 拉起一次性续接进程，经 stream-json 的 `rewind_files` 控制请求恢复文件。检查 `canRewind` 和 `skippedLinks`，退出异常、输出截断、未收到完整成功回执或 stderr 非空都算失败。明确不识别请求的旧 CLI 回退到独立 `claude --resume <id> --rewind-files <用户消息 UUID>`，stdin 为空，只接受退出码 0、stderr 为空且输出未截断。跳过路径也可能退出 0。
+- Claude Code 对话回退关闭原进程并保存 `pending_rewind`。下一轮用 `--resume <id> --resume-session-at <上一条顶层 assistant UUID>` 启动；回到全新原生对话的第一条消息之前时用新的原生会话。保留原生历史的导入或分叉若没有已知的上一条 assistant UUID，则无法对话回退到该轮。新的 turn 建立后才清除 `pending_rewind`。daemon 重启、归档和取消归档保留该位置。CLI 拒绝截断时，本轮进入可恢复的 `error`，位置保留。用户可以恢复原生会话后重发，或在另一个会话继续。一个 `--resume-drops-turn` 只能验证特定单轮，跨多轮回退时不用它。
+- Codex 在 RPC 中重新打开原生线程并调用有时限的 `thread/revert { threadId, beforeTurnId }`，不恢复文件。适用线程的 `historyMode` 必须为 `paginated`，否则范围返回 `unsupported`（`codex_history_not_paginated`）。
+- 回退对话后，原生分叉锚点随之退到保留的末尾。Claude Code 尚未发新消息时分叉沿用待回退位置。分叉历史仍以源的事件水位读取，所以此前的回退也能在子会话展开查看。
+- 写方法独立于同一客户端的请求队列执行，检查留在队列内。两者都持有更新门读锁，安装期间返回 `busy`，自动安装须等文件进程退出和状态写入后再继续。
 
 #### 从会话末尾分叉
 
@@ -617,6 +634,7 @@ plan              { entries: [ { content, status: pending | in_progress | comple
 file_changed      { path, kind: created | modified | deleted }   // 从 file_edit 类工具推导
 permission        { request_id, kind, title, detail, options: [...] }
 permission_resolved { request_id, option_id?, by_device, answers?, message? }   // answers / message：设备答复时带的原样记下（历史里显示问题和回答）；daemon 自己答复的没有
+rewind            { message_id, to_seq, scope: conversation | files | both, message_count }
 turn_done         { turn_id, reason: completed | cancelled | error | max_turns | budget,
                     usage?: { input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                               cost_usd?, duration_ms, model, context_window?, context_tokens?,
@@ -941,11 +959,12 @@ SQLite（WAL）。全部表：
 
 | 表 | 内容 |
 |---|---|
-| `sessions` | id、project、agent、title、status、archived、follow_up（完成后提醒，会话完成时由 daemon 清掉，§ 14；迁移 `0015_follow_up_once.sql` 把升级时不在进行中的会话的标记清掉）、read_seq（已读水位，§ 7.8）、settings(JSON)、agent_session_id、launch_args(JSON)、forked_from（历史来源）、origin_session（创建它的会话 id，§ 7.8「来源会话」；迁移 `0024_session_origin.sql`，升级前的会话为空、不回填）、pending_fork（待分叉句柄）、fork_source_reused（终止分叉的标记，§ 7.8）、created、updated、last_seq、usage 累计 |
+| `sessions` | id、project、agent、title、status、archived、follow_up（完成后提醒，会话完成时由 daemon 清掉，§ 14；迁移 `0015_follow_up_once.sql` 把升级时不在进行中的会话的标记清掉）、read_seq（已读水位，§ 7.8）、settings(JSON)、agent_session_id、launch_args(JSON)、forked_from（历史来源）、origin_session（创建它的会话 id，§ 7.8「来源会话」；迁移 `0024_session_origin.sql`，升级前的会话为空、不回填）、pending_fork（待分叉句柄）、pending_rewind（待回退句柄）、fork_source_reused（终止分叉的标记，§ 7.8）、created、updated、last_seq、usage 累计 |
 | `linked_projects` | name（主键）、path（canonical，唯一）、created（ADR-33） |
 | `worktrees` | id（主键）、project_loc（同会话的位置记录）、project（名字，展示用）、rel_path、branch、base（规范化的引用名或完整 SHA）、base_display（展示名）、base_sha、start_sha（可空）、session_id（可空）、state、dev、ino、git_pointer（`.git` 指针文件内容，项目路径换成 `{project}`；早期版本建的记录为空）、created（ADR-34）。`sessions.worktree_id` 指向它 |
 | `events` | `(session_id, seq)` 主键、ts、turn_id、event(JSON) |
 | `turns` | session_id、turn_id、message_id、started、ended、reason、usage(JSON)。汇总用，避免扫 events |
+| `session_rewind_points` | `(session_id, message_id)` 主键、原生会话 id、adapter 私有位置（JSON）。随会话删除、不进 ZIP |
 | `messages_fts` | FTS5 虚表：用户消息和 assistant 文本，`session.search` 用 |
 | `blobs` | id、session_id（空 = 还没被消息引用）、name、mime、size、sha256、width、height、path（`blobs/` 下的文件名）、created（§ 7.10）|
 | `peers` | 已配对客户端：device_id、pubkey、name、kind、paired_at、last_seen |
@@ -1094,13 +1113,13 @@ SQLite（WAL）。全部表：
 
 ## 18. 版本范围
 
-**v0.1**：每会话 worktree、`session.git_status` / `diff` / `sync_base`、worktree 管理、PR 状态与自动归档（§ 10.1，ADR-34 提前进 v0.1）；Claude Code adapter 全部；Codex adapter（app-server，每会话一个进程；§ 5.4 / § 6.3 / § 8 / § 9 里 Codex 一列，`session.fork` / `import` 除外）；探测 § 5（Claude Code、Codex 两项）；选项 § 6；生命周期 § 7（不含 fork / import）；事件 § 8；权限 § 9；workspace § 10；存储；多客户端；审计；通知。
+**v0.1**：每会话 worktree、`session.git_status` / `diff` / `sync_base`、worktree 管理、PR 状态与自动归档（§ 10.1，ADR-34 提前进 v0.1）；Claude Code adapter 全部；Codex adapter（app-server，每会话一个进程；§ 5.4 / § 6.3 / § 8 / § 9 里 Codex 一列，`session.fork` / `import` 除外）；探测 § 5（Claude Code、Codex 两项）；选项 § 6；生命周期 § 7（不含 fork / import / rewind）；事件 § 8；权限 § 9；workspace § 10；存储；多客户端；审计；通知。
 
 v0.1 另含：图片附件（§ 7.10，ADR-35）；账号内接入（§ 15.1，[ADR-36](../decisions.md#adr-36-账号内接入账号负责路由daemon-负责开门)）。
 
 **v0.2** 已有：dev server 预览（§ 19，[ADR-39](../decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）；ACP adapter（§ 5.7，[ADR-47](../decisions.md#adr-47-acp-adapter每个-agent-一个-adapter一个进程服务它的所有会话)）；任意文件附件落到会话工作目录（§ 7.10，[ADR-44](../decisions.md#adr-44-非图片附件落到会话工作目录)）；多个 workspace 根（§ 10，[ADR-45](../decisions.md#adr-45-多个-workspace-根)）；`node.get_config` / `node.set_config` 远程改配置（§ 3，[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)）、`node.logs`（§ 17）；`fs.read` 的 base64 分块读取（§ 16）；设备 token 轮换（§ 15）；`anycon export` / `import`（§ 20，[ADR-46](../decisions.md#adr-46-导出--导入一个-zip只走本机通道导入不带-agent-会话-id)）。
 
-**已实现**：`session.fork`（Claude Code、Codex、mock），`session.import_list` / `session.import`（Claude Code、Codex、mock 和声明所需能力的 ACP，包括 Antigravity，§ 7.8），ZIP 导出与导入（§ 20），daemon 更新与回滚（§ 24，ADR-70）。
+**已实现**：`session.rewind_check` / `session.rewind`（Claude Code 和 mock 支持两类范围，Codex 支持对话）；`session.fork`（Claude Code、Codex、mock），`session.import_list` / `session.import`（Claude Code、Codex、mock 和声明所需能力的 ACP，包括 Antigravity，§ 7.8），ZIP 导出与导入（§ 20），daemon 更新与回滚（§ 24，ADR-70）。
 
 **计划**：Prometheus。
 
@@ -1278,6 +1297,8 @@ sessions/<会话 id>/blobs/<blob_id>.<扩展名>
 `--dry-run` 做完上面全部（读每个事件、给每个附件算 SHA-256），只是不写库、不放文件。
 
 ### 20.5 导入的会话是什么样的
+
+ZIP 保留 `rewind` 和普通提示事件。原生回退点及 `pending_rewind` 随原生会话 id 留在本机；导入者能展开原有的已回退历史，无法用 ZIP 恢复原生检查点。
 
 每个会话一个数据库事务（会话行、worktree 行、附件记录、事件、全文索引、turn 汇总）：附件先写到 `blobs/tmp/import-<随机>/`（0600，边写边核对 SHA-256），数据库都写成功之后 rename 到 `blobs/`，最后提交；任何一步失败都回滚并删掉已经放好的文件，不会留下半个会话。提交之后会话装进内存、向在线客户端发 `session.changed`，马上能列出、读历史、搜索。
 

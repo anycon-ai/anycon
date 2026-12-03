@@ -518,6 +518,16 @@ impl Rpc {
                     .await;
                 ok(summary)
             }
+            methods::SESSION_REWIND_CHECK => {
+                let p: anycon_protocol::SessionRewindCheckParams = params(p)?;
+                ok(c.sessions.rewind_check(p).await?)
+            }
+            methods::SESSION_REWIND => {
+                let p: anycon_protocol::SessionRewindParams = params(p)?;
+                let result = Box::pin(c.sessions.rewind(caller, &p)).await?;
+                c.audit.record(caller, method, Some(&p.session_id), json!({"scope": p.scope})).await;
+                ok(result)
+            }
             methods::SESSION_FORK => {
                 let p: SessionForkParams = params(p)?;
                 let with_prompt = p.prompt.is_some();
@@ -583,9 +593,9 @@ impl Rpc {
                 ok(r)
             }
             methods::SESSION_WATCH => {
-                let p: SessionIdParams = params(p)?;
+                let p: anycon_protocol::SessionWatchParams = params(p)?;
                 c.sessions.get_summary(&p.session_id).await?;
-                client.watch(&p.session_id).map_err(|_| {
+                client.watch(&p.session_id, p.rewind_events).map_err(|_| {
                     err(
                         ErrorCode::Invalid,
                         format!("a client can watch at most {} sessions", crate::clients::MAX_WATCHES),
@@ -955,6 +965,7 @@ impl Rpc {
                 preview_dir: c.preview.enabled(),
                 todo: true,
                 session_fork: true,
+                session_rewind: true,
                 session_import: true,
                 rules: true,
                 rule_extract: true,
@@ -1014,7 +1025,7 @@ fn runs_detached(req: &RpcRequest) -> bool {
         // `lsof` / `ps` 子进程（每条最多 3 秒）：不能把同一客户端后面的请求堵住
         methods::PREVIEW_PORTS => true,
         // 原生会话发现要读磁盘或等待查询进程；导入在返回前也要完成发现。
-        methods::SESSION_IMPORT_LIST | methods::SESSION_IMPORT => true,
+        methods::SESSION_IMPORT_LIST | methods::SESSION_IMPORT | methods::SESSION_REWIND => true,
         // git / gh 的调用可能很慢（`gh pr view` 20 秒、fetch 120 秒）：不能把同一客户端的 `permission.respond` 堵在后面。
         // 它们不依赖和别的请求的先后（`sync_base` 靠会话上的 `wt_busy` 标记和 `send` 互斥）
         methods::SESSION_GIT_STATUS

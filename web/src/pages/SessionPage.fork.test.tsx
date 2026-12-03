@@ -57,6 +57,7 @@ beforeEach(async () => {
   await resetDb()
   rpc = new FakeRpc()
   rpc.handlers['session.git_status'] = () => gitStatus({ uncommitted: 2 })
+  rpc.handlers['session.mark_read'] = () => ({})
   rpc.handlers['workspace.branches'] = () => ({ default_base: 'main', local: ['main'], remote: [] })
   h.navigate.mockReset()
   setRpc(rpc)
@@ -193,4 +194,58 @@ describe('session fork', () => {
     expect(await screen.findByText('Source session deleted')).toBeInTheDocument()
     expect(screen.queryByTestId('fork-history-toggle')).toBeNull()
   })
+})
+
+it('folds a rewind in the source history at the pinned fork position', async () => {
+  seed({ forked_from: { session_id: SOURCE, seq: 4 } })
+  rpc.handlers['session.get'] = () => summary({ id: SOURCE })
+  rpc.handlers['session.history'] = () => ({
+    has_more: false,
+    events: [
+      ev({ type: 'user_message', message_id: 'm1', content: 'old source prompt', by_device: 'me' }, { seq: 1, session_id: SOURCE }),
+      ev({ type: 'turn_start', turn_id: 1, message_id: 'm1' }, { seq: 2, session_id: SOURCE }),
+      ev({ type: 'rewind', scope: 'conversation', to_seq: 1, message_id: 'm1', message_count: 1 }, { seq: 4, session_id: SOURCE }),
+      ev({ type: 'user_message', message_id: 'm2', content: 'after fork', by_device: 'me' }, { seq: 5, session_id: SOURCE }),
+    ],
+  })
+  const user = userEvent.setup()
+  render(<SessionPage sessionId={SID} />)
+  await user.click(screen.getByTestId('fork-history-toggle'))
+  const history = within(screen.getByTestId('fork-history'))
+  expect(history.queryByText('old source prompt')).toBeNull()
+  await user.click(await history.findByRole('button', { name: 'Rewound 1 message' }))
+  expect(history.getByText('old source prompt')).toBeInTheDocument()
+  expect(history.queryByText('after fork')).toBeNull()
+  expect(history.queryByRole('button', { name: 'Rewind to here' })).toBeNull()
+})
+
+it('checks the target before rewinding and puts its text back in the composer', async () => {
+  seed()
+  const node = useNodes.getState().byId[NODE]!
+  const agent = node.agents[0]!
+  if (!node.info || !agent.capabilities) throw new Error('missing capabilities')
+  useNodes.setState({ byId: {
+    [NODE]: { ...node, info: { ...node.info, capabilities: { ...node.info.capabilities, session_rewind: true } },
+      agents: [{ ...agent, capabilities: { ...agent.capabilities, rewind: true } }] },
+  } })
+  useSessions.getState().ingest(SID, [
+    ev({ type: 'user_message', message_id: 'm1', content: 'rewrite this prompt', by_device: 'me' }, { seq: 1, session_id: SID }),
+    ev({ type: 'turn_start', turn_id: 1, message_id: 'm1' }, { seq: 2, session_id: SID }),
+  ])
+  rpc.handlers['session.rewind_check'] = () => ({
+    target: { available: true }, conversation: { available: true }, files: { available: false, reason: 'unsupported' },
+  })
+  rpc.handlers['session.rewind'] = () => ({ seq: 3, to_seq: 1, conversation: true, files: false })
+  rpc.handlers['session.history'] = () => ({ has_more: false, events: [
+    ev({ type: 'rewind', scope: 'conversation', to_seq: 1, message_id: 'm1', message_count: 1 }, { seq: 3, session_id: SID }),
+  ] })
+  const user = userEvent.setup()
+  render(<SessionPage sessionId={SID} />)
+  await user.click(screen.getByRole('button', { name: 'Rewind to here' }))
+  const dialog = within(screen.getByRole('dialog'))
+  expect(await dialog.findAllByText('The agent does not support this scope.')).toHaveLength(2)
+  await user.click(dialog.getByRole('button', { name: /^Rewind$/ }))
+  await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue('rewrite this prompt'))
+  expect(rpc.calls.find((call) => call.method === 'session.rewind_check')?.params).toEqual({ session_id: SID, message_id: 'm1' })
+  expect(rpc.calls.find((call) => call.method === 'session.rewind')?.params).toEqual({ session_id: SID, message_id: 'm1', scope: 'conversation' })
 })

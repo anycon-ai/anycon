@@ -583,3 +583,30 @@ describe('shell command block', () => {
     })
   })
 })
+
+it('folds rewound turns and expands them with no editing actions', async () => {
+  const user = userEvent.setup()
+  const onRewind = vi.fn()
+  const blocks = buildView(evs([
+    { type: 'user_message', message_id: 'keep', content: 'kept prompt', by_device: 'me' },
+    { type: 'turn_start', turn_id: 1, message_id: 'keep' },
+    { type: 'user_message', message_id: 'old', content: 'old prompt', by_device: 'me' },
+    { type: 'turn_start', turn_id: 2, message_id: 'old' },
+    { type: 'text_delta', text: 'old response' },
+    { type: 'rewind', scope: 'conversation', to_seq: 3, message_id: 'old', message_count: 1 },
+    { type: 'user_message', message_id: 'new', content: 'new prompt', by_device: 'me' },
+    { type: 'turn_start', turn_id: 3, message_id: 'new' },
+  ])).blocks
+  render(<MessageList {...props({ blocks, onRewind })} />)
+  const folded = screen.getByRole('button', { name: 'Rewound 1 message' })
+  expect(screen.queryByText('old prompt')).toBeNull()
+  await user.click(folded)
+  const range = screen.getByTestId('rewound-history')
+  expect(within(range).getByText('old prompt')).toBeInTheDocument()
+  expect(within(range).getByText('old response')).toBeInTheDocument()
+  expect(within(range).queryByRole('button', { name: 'Rewind to here' })).toBeNull()
+  const buttons = screen.getAllByRole('button', { name: 'Rewind to here' })
+  expect(buttons).toHaveLength(2)
+  await user.click(buttons[1]!)
+  expect(onRewind).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'new' }))
+})

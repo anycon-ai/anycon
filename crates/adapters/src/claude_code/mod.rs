@@ -7,6 +7,7 @@
 //! `input`（用户输入 → stream-json 用户消息，含图片附件）、`handle`（`AgentHandle`）。
 
 mod oneshot;
+mod rewind;
 
 mod native;
 
@@ -88,13 +89,34 @@ impl Adapter for ClaudeCodeAdapter {
         native::resume(id)
     }
 
+    fn rewind_unavailable(&self, position: &serde_json::Value, files: bool) -> Option<&'static str> {
+        rewind::unavailable(position, files)
+    }
+
+    async fn rewind_files(
+        &self,
+        req: SpawnRequest,
+        position: &serde_json::Value,
+    ) -> std::result::Result<(), anycon_agent_api::FileRewindError> {
+        rewind::restore(req, position, self.timings.control_timeout).await
+    }
+
+    async fn rewind_conversation(
+        &self,
+        req: SpawnRequest,
+        position: &serde_json::Value,
+    ) -> Result<anycon_agent_api::ConversationRewind> {
+        rewind::conversation(req, position)
+    }
+
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
         if !req.config.enabled {
             return Err(AdapterError::Spawn("claude-code is disabled in the config".into()));
         }
         self.validate_settings(&req.agent_info, &req.settings)?;
         // `req.settings` 是完整目标设置；resume 只从 `req.resume` 取 agent 会话 id，`launch_args` 不参与
-        let opts = process::LaunchOptions::resolve(&req.settings, &req.config, &req.agent_info, req.resume.as_ref())?;
+        let resume = req.resume.as_ref().filter(|r| r.launch_args[process::REWIND_EMPTY] != true);
+        let opts = process::LaunchOptions::resolve(&req.settings, &req.config, &req.agent_info, resume)?;
         let (program, prefix) = process::resolve_program(&req.config, req.agent_info.path.as_deref(), &req.env)?;
         Ok(Box::new(ClaudeHandle::start(&req, opts, program, prefix, self.timings)?))
     }

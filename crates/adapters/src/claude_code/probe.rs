@@ -224,7 +224,8 @@ pub fn capabilities() -> AgentCapabilities {
         usage: true,
         structured_output: true,
         env: true,
-        rewind: false,
+        rewind: true,
+        rewind_files: true,
         fork: true,
         import: true,
         // `--append-system-prompt`

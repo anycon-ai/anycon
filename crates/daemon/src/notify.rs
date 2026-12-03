@@ -191,7 +191,7 @@ mod tests {
         // when_unwatched：没人看才发
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let c = clients.register(Caller::local_cli(), Box::new(ChanSink(tx)));
-        c.watch("s3").unwrap();
+        c.watch("s3", false).unwrap();
         n.turn_finished("s3", false);
         assert_eq!(rec.0.lock().unwrap().len(), 2);
         n.turn_finished("s4", false);
@@ -215,7 +215,7 @@ mod tests {
         // 有人在看也照发；`never` 也拦不住；不再另发 turn_finished
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let c = clients.register(Caller::local_cli(), Box::new(ChanSink(tx)));
-        c.watch("s1").unwrap();
+        c.watch("s1", false).unwrap();
         n.turn_finished("s1", true);
         n.turn_finished("s1", true); // 60 秒内同类别去重
         n.turn_finished("s2", false); // 没标的照旧：never 不发

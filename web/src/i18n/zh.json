@@ -1261,6 +1261,39 @@
       "not_found": "在该项目目录下没有找到这个终端会话。"
     }
   },
+  "rewind": {
+    "action": "回退到这里",
+    "scope": "回退范围",
+    "confirm": "回退",
+    "checking": "正在检查能否回退…",
+    "offline": "节点已离线。",
+    "folded_other": "已回退 {{count}} 条消息",
+    "filesRestored": "已将文件恢复到一条用户消息之前的检查点。",
+    "partial": "文件恢复没有完成，工作目录可能已部分恢复。worktree 会话可以用 Git 查看和处理改动。",
+    "filesLimit": "只恢复 agent 用编辑工具改过的文件。shell 命令的改动、Git 提交和已经推送的内容会保留。恢复失败时，文件可能只恢复了一部分。worktree 会话可以用 Git 查看和处理改动。",
+    "scopes": {
+      "conversation": "对话",
+      "files": "文件",
+      "both": "对话和文件"
+    },
+    "details": {
+      "conversation": "折叠这条消息及之后的内容。agent 从更早的对话继续。",
+      "files": "恢复到这条消息之前的文件检查点，保留当前对话。",
+      "both": "先恢复文件。所有受跟踪的文件都恢复成功后，再回退对话。"
+    },
+    "reasons": {
+      "busy": "请等待会话空闲。",
+      "unsupported": "agent 不支持这个范围。",
+      "not_own_message": "这条消息属于另一个会话。",
+      "not_turn_start": "这条消息没有开启新一轮。",
+      "already_rewound": "这条消息已经回退。",
+      "no_rewind_point": "这条消息没有检查点。",
+      "codex_history_not_paginated": "这个 Codex 会话不支持分页历史。",
+      "agent_unavailable": "agent 暂不可用。",
+      "work_directory_unavailable": "工作目录不可用。",
+      "unavailable": "这个范围不可用。"
+    }
+  },
   "fork": {
     "retryHistory": "重新加载历史",
     "action": "分叉",

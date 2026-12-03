@@ -279,6 +279,13 @@ export type ErrorCode =
  */
 export type Event =
   | {
+      message_count: number;
+      message_id: string;
+      scope: RewindScope;
+      to_seq: number;
+      type: "rewind";
+    }
+  | {
       attachments?: AttachmentRef[];
       by_device: string;
       content: string;
@@ -507,7 +514,11 @@ export type Event =
       message_id: string;
       state: MessageDeliveryState;
       type: "message_delivery";
+    }
+  | {
+      type: "unknown";
     };
+export type RewindScope = "conversation" | "files" | "both" | "unknown";
 export type ToolCategory = "shell" | "file_edit" | "file_read" | "search" | "web" | "subagent" | "mcp" | "other";
 export type EditKind = "edit" | "write" | "delete" | "move";
 export type FileChangeKind = "created" | "modified" | "deleted";
@@ -1174,6 +1185,10 @@ export interface ProtocolSchema {
   session_promote_params: SessionPromoteParams;
   session_read_file_params: SessionReadFileParams;
   session_rename_params: SessionRenameParams;
+  session_rewind_check_params: SessionRewindCheckParams;
+  session_rewind_check_result: SessionRewindCheckResult;
+  session_rewind_params: SessionRewindParams;
+  session_rewind_result: SessionRewindResult;
   session_search_params: SessionSearchParams;
   session_search_result: SessionSearchResult;
   session_send_params: SessionSendParams;
@@ -1185,6 +1200,7 @@ export interface ProtocolSchema {
   session_summary: SessionSummary;
   session_sync_base_params: SessionSyncBaseParams;
   session_sync_base_result: SessionSyncBaseResult;
+  session_watch_params: SessionWatchParams;
   session_workspace: SessionWorkspace;
   session_workspace_mode: SessionWorkspaceMode;
   session_worktree: SessionWorktree;
@@ -1336,7 +1352,14 @@ export interface AgentCapabilities {
    * 进程退出后能否续接。
    */
   resume: boolean;
+  /**
+   * 支持回退原生对话。
+   */
   rewind: boolean;
+  /**
+   * 支持恢复原生文件检查点。
+   */
+  rewind_files?: boolean;
   structured_output: boolean;
   /**
    * 会话的 `system_prompt_append` 真的会交给 agent（docs/spec/daemon.md § 6.3）。为 false（通用 ACP agent、旧 daemon）时，
@@ -2207,6 +2230,10 @@ export interface NodeCapabilities {
    */
   session_read_file?: boolean;
   /**
+   * 支持 session.rewind 和 session.rewind_check。
+   */
+  session_rewind?: boolean;
+  /**
    * 支持清单（`todo.*`，docs/spec/daemon.md § 21）。旧 daemon 没有这个字段，读作 false。
    */
   todo?: boolean;
@@ -3002,6 +3029,10 @@ export interface RpcErrorData {
    */
   field?: string | null;
   limit?: number | null;
+  /**
+   * 文件恢复失败后，工作目录可能已部分恢复。
+   */
+  partial?: boolean | null;
   reason?: string | null;
   retry_after_ms?: number | null;
   /**
@@ -3516,6 +3547,7 @@ export interface SessionHistoryParams {
    * 默认 200，上限 1000。
    */
   limit?: number | null;
+  rewind_events?: boolean;
   session_id: string;
 }
 export interface SessionHistoryResult {
@@ -3697,6 +3729,30 @@ export interface SessionRenameParams {
   session_id: string;
   title: string;
 }
+export interface SessionRewindCheckParams {
+  message_id: string;
+  session_id: string;
+}
+export interface SessionRewindCheckResult {
+  conversation: RewindAvailability;
+  files: RewindAvailability;
+  target: RewindAvailability;
+}
+export interface RewindAvailability {
+  available: boolean;
+  reason?: string | null;
+}
+export interface SessionRewindParams {
+  message_id: string;
+  scope: RewindScope;
+  session_id: string;
+}
+export interface SessionRewindResult {
+  conversation: boolean;
+  files: boolean;
+  seq: number;
+  to_seq: number;
+}
 export interface SessionSearchParams {
   /**
    * 最多返回几条命中，默认 20，上限 200。
@@ -3804,6 +3860,10 @@ export interface SessionSyncBaseResult {
    */
   conflicts?: string[];
   outcome: SyncOutcome;
+}
+export interface SessionWatchParams {
+  rewind_events?: boolean;
+  session_id: string;
 }
 export interface Todo {
   /**

@@ -1270,6 +1270,40 @@
       "not_found": "This terminal session was not found in the project directory."
     }
   },
+  "rewind": {
+    "action": "Rewind to here",
+    "scope": "Rewind scope",
+    "confirm": "Rewind",
+    "checking": "Checking rewind availability…",
+    "offline": "The node is offline.",
+    "folded_one": "Rewound {{count}} message",
+    "folded_other": "Rewound {{count}} messages",
+    "filesRestored": "Files restored to the checkpoint before a user message.",
+    "partial": "File restore did not complete. The working directory may be partially restored. Use Git to inspect and handle changes in a worktree.",
+    "filesLimit": "File restore covers edits made with the agent’s editing tools. Shell changes, Git commits, and pushes remain in place. A failed restore can leave files partially restored. Use Git to inspect and handle changes in a worktree.",
+    "scopes": {
+      "conversation": "Conversation",
+      "files": "Files",
+      "both": "Conversation and files"
+    },
+    "details": {
+      "conversation": "Fold this message and everything after it. The agent will continue from the earlier conversation.",
+      "files": "Restore files to the checkpoint before this message. The conversation stays as it is.",
+      "both": "Restore files first. Fold the conversation only after every tracked file is restored."
+    },
+    "reasons": {
+      "busy": "Wait until the session is idle.",
+      "unsupported": "The agent does not support this scope.",
+      "not_own_message": "This message belongs to a different session.",
+      "not_turn_start": "This message did not open a turn.",
+      "already_rewound": "This message was already rewound.",
+      "no_rewind_point": "There is no checkpoint for this message.",
+      "codex_history_not_paginated": "This Codex thread does not support paginated history.",
+      "agent_unavailable": "The agent is unavailable.",
+      "work_directory_unavailable": "The working directory is unavailable.",
+      "unavailable": "This scope is unavailable."
+    }
+  },
   "fork": {
     "retryHistory": "Retry loading history",
     "action": "Fork session",

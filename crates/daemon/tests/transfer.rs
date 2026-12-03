@@ -1162,6 +1162,7 @@ fn row(id: &str, project: Option<&str>, status: SessionStatus) -> SessionRow {
         imported_from: None,
         origin_session: None,
         pending_fork: None,
+        pending_rewind: None,
         fork_source_reused: false,
     }
 }
@@ -1358,4 +1359,72 @@ async fn the_report_warns_when_retention_would_delete_what_was_just_imported() {
     );
     let r = import(&b, &mut cb, &old, false).await.unwrap();
     assert!(r.warnings.iter().any(|w| w.contains("history_retention") && w.contains("1 of")), "{:?}", r.warnings);
+}
+
+#[tokio::test]
+async fn rewind_events_survive_zip_but_native_points_and_pending_position_do_not() {
+    let source = TestDaemon::start().await;
+    let mut client = source.client("source");
+    let sid = make_session(&source, &mut client, None, "original first message", &[]).await;
+    let first = history(&source, &mut client, &sid)
+        .await
+        .into_iter()
+        .find_map(|entry| match entry.event {
+            Event::UserMessage { message_id, .. } => Some(message_id),
+            _ => None,
+        })
+        .unwrap();
+    let _: SessionSendResult = client
+        .call(
+            &source,
+            methods::SESSION_SEND,
+            json!({
+                "session_id":sid,"message_id":"second","content":"later message",
+            }),
+        )
+        .await
+        .unwrap();
+    wait_idle(&source, &mut client, &sid).await;
+    let _: SessionRewindResult = client
+        .call(
+            &source,
+            methods::SESSION_REWIND,
+            json!({
+                "session_id":sid,"message_id":"second","scope":"conversation",
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(source.ctx.store.get_session(&sid).await.unwrap().unwrap().pending_rewind.is_some());
+    let zip = source.dir.path().join("rewound.zip");
+    export(&source, &mut client, json!({"out":zip})).await.unwrap();
+
+    let dest = TestDaemon::start().await;
+    let mut client = dest.client("destination");
+    import(&dest, &mut client, &zip, false).await.unwrap();
+    let row = dest.ctx.store.get_session(&sid).await.unwrap().unwrap();
+    assert!(row.pending_rewind.is_none() && row.agent_session_id.is_none());
+    assert_eq!(count(&dest, "SELECT count(*) FROM session_rewind_points WHERE session_id=?", &sid).await, 0);
+    let page: SessionHistoryResult = client
+        .call(
+            &dest,
+            methods::SESSION_HISTORY,
+            json!({
+                "session_id":sid,"rewind_events":true,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(page.events.iter().any(|e| matches!(&e.event, Event::Rewind { message_id, .. } if message_id == "second")));
+    let check: SessionRewindCheckResult = client
+        .call(
+            &dest,
+            methods::SESSION_REWIND_CHECK,
+            json!({
+                "session_id":sid,"message_id":first,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(check.target.reason.as_deref(), Some("no_rewind_point"));
 }

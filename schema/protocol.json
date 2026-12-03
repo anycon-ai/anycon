@@ -62,6 +62,12 @@
           "type": "boolean"
         },
         "rewind": {
+          "description": "支持回退原生对话。",
+          "type": "boolean"
+        },
+        "rewind_files": {
+          "default": false,
+          "description": "支持恢复原生文件检查点。",
           "type": "boolean"
         },
         "structured_output": {
@@ -150,6 +156,7 @@
             "oneshot": false,
             "resume": false,
             "rewind": false,
+            "rewind_files": false,
             "structured_output": false,
             "system_prompt": false,
             "thinking_stream": false,
@@ -2203,6 +2210,38 @@
       "description": "会话事件。adapter 把各 agent 的原生事件翻译成这个集合（docs/spec/daemon.md § 8）。",
       "oneOf": [
         {
+          "properties": {
+            "message_count": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "message_id": {
+              "type": "string"
+            },
+            "scope": {
+              "$ref": "#/definitions/RewindScope"
+            },
+            "to_seq": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "rewind",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message_id",
+            "to_seq",
+            "scope",
+            "message_count"
+          ],
+          "type": "object"
+        },
+        {
           "description": "用户消息也进事件流，历史回放才完整。",
           "properties": {
             "attachments": {
@@ -2934,6 +2973,18 @@
             "type",
             "message_id",
             "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         }
@@ -3893,6 +3944,11 @@
         "session_read_file": {
           "default": false,
           "description": "支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
+        "session_rewind": {
+          "default": false,
+          "description": "支持 session.rewind 和 session.rewind_check。",
           "type": "boolean"
         },
         "todo": {
@@ -6448,6 +6504,32 @@
       ],
       "type": "object"
     },
+    "RewindAvailability": {
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "available"
+      ],
+      "type": "object"
+    },
+    "RewindScope": {
+      "enum": [
+        "conversation",
+        "files",
+        "both",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "RpcError": {
       "properties": {
         "code": {
@@ -6508,6 +6590,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "partial": {
+          "description": "文件恢复失败后，工作目录可能已部分恢复。",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -7918,6 +8007,9 @@
             "null"
           ]
         },
+        "rewind_events": {
+          "type": "boolean"
+        },
         "session_id": {
           "type": "string"
         }
@@ -8185,6 +8277,86 @@
       "required": [
         "session_id",
         "title"
+      ],
+      "type": "object"
+    },
+    "SessionRewindCheckParams": {
+      "properties": {
+        "message_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "message_id"
+      ],
+      "type": "object"
+    },
+    "SessionRewindCheckResult": {
+      "properties": {
+        "conversation": {
+          "$ref": "#/definitions/RewindAvailability"
+        },
+        "files": {
+          "$ref": "#/definitions/RewindAvailability"
+        },
+        "target": {
+          "$ref": "#/definitions/RewindAvailability"
+        }
+      },
+      "required": [
+        "target",
+        "conversation",
+        "files"
+      ],
+      "type": "object"
+    },
+    "SessionRewindParams": {
+      "properties": {
+        "message_id": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/definitions/RewindScope"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "message_id",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "SessionRewindResult": {
+      "properties": {
+        "conversation": {
+          "type": "boolean"
+        },
+        "files": {
+          "type": "boolean"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to_seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "to_seq",
+        "conversation",
+        "files"
       ],
       "type": "object"
     },
@@ -8634,6 +8806,20 @@
       "required": [
         "outcome",
         "commits"
+      ],
+      "type": "object"
+    },
+    "SessionWatchParams": {
+      "properties": {
+        "rewind_events": {
+          "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
       ],
       "type": "object"
     },
@@ -13391,6 +13577,18 @@
     "session_rename_params": {
       "$ref": "#/definitions/SessionRenameParams"
     },
+    "session_rewind_check_params": {
+      "$ref": "#/definitions/SessionRewindCheckParams"
+    },
+    "session_rewind_check_result": {
+      "$ref": "#/definitions/SessionRewindCheckResult"
+    },
+    "session_rewind_params": {
+      "$ref": "#/definitions/SessionRewindParams"
+    },
+    "session_rewind_result": {
+      "$ref": "#/definitions/SessionRewindResult"
+    },
     "session_search_params": {
       "$ref": "#/definitions/SessionSearchParams"
     },
@@ -13423,6 +13621,9 @@
     },
     "session_sync_base_result": {
       "$ref": "#/definitions/SessionSyncBaseResult"
+    },
+    "session_watch_params": {
+      "$ref": "#/definitions/SessionWatchParams"
     },
     "session_workspace": {
       "$ref": "#/definitions/SessionWorkspace"
@@ -13810,6 +14011,10 @@
     "session_list_result",
     "session_id_params",
     "session_create_params",
+    "session_rewind_params",
+    "session_rewind_check_params",
+    "session_rewind_result",
+    "session_rewind_check_result",
     "session_fork_params",
     "session_import_list_params",
     "session_import_list_result",
@@ -13818,6 +14023,7 @@
     "session_send_result",
     "session_set_settings_params",
     "session_set_settings_result",
+    "session_watch_params",
     "session_history_params",
     "session_history_result",
     "session_rename_params",
@@ -14237,6 +14443,18 @@
     },
     {
       "direction": "request",
+      "name": "session.rewind",
+      "params": "SessionRewindParams",
+      "result": "SessionRewindResult"
+    },
+    {
+      "direction": "request",
+      "name": "session.rewind_check",
+      "params": "SessionRewindCheckParams",
+      "result": "SessionRewindCheckResult"
+    },
+    {
+      "direction": "request",
       "name": "session.fork",
       "params": "SessionForkParams",
       "result": "SessionSummary"
@@ -14274,7 +14492,7 @@
     {
       "direction": "request",
       "name": "session.watch",
-      "params": "SessionIdParams",
+      "params": "SessionWatchParams",
       "result": null
     },
     {

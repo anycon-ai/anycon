@@ -21,6 +21,9 @@ import type {
   SessionGitStatus,
   SessionHistoryResult,
   SessionSendResult,
+  SessionRewindCheckResult,
+  SessionRewindResult,
+  RewindScope,
   SessionSettings,
   SessionSummary,
   SessionSyncBaseResult,
@@ -435,8 +438,23 @@ export class Session {
     await this.node.call('session.cancel', { session_id: this.id })
   }
 
+  /** 只读检查某条用户消息的对话和文件回退能力。 */
+  rewindCheck(messageId: string): Promise<SessionRewindCheckResult> {
+    return this.node.call('session.rewind_check', { session_id: this.id, message_id: messageId })
+  }
+
+  /** 回退至该条用户消息之前。文件失败可能已经改动部分文件。 */
+  rewind(messageId: string, scope: Exclude<RewindScope, 'unknown'> = 'conversation'): Promise<SessionRewindResult> {
+    return this.node.call(
+      'session.rewind',
+      { session_id: this.id, message_id: messageId, scope },
+      { timeoutMs: 120_000 },
+    )
+  }
+
   history(options: HistoryOptions = {}): Promise<SessionHistoryResult> {
     return this.node.call('session.history', {
+      rewind_events: true,
       session_id: this.id,
       after_seq: options.afterSeq ?? 0,
       ...(options.beforeSeq !== undefined ? { before_seq: options.beforeSeq } : {}),
@@ -598,7 +616,7 @@ export class Session {
   #ensureWatching(): Promise<void> {
     const run = this.#watchChain.then(async () => {
       if (this.#watched || this.#subs.size === 0) return
-      await this.node.call('session.watch', { session_id: this.id })
+      await this.node.call('session.watch', { session_id: this.id, rewind_events: true })
       this.#watched = true
     })
     this.#watchChain = run.catch(() => undefined)

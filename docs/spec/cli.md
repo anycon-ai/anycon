@@ -152,6 +152,8 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 
 `anycon native import <AGENT_SESSION_ID> --project <P> --agent <A> [--copy]` 导入同一项目目录里发现的原生会话，打印新会话 id，`--json` 输出会话摘要。默认接管，下一条消息续接同一个 agent 会话。终端还开着并同时使用时，两边可能同时写入，daemon 无法检测这一情况。此时用 `--copy`，第一次发送时分叉一份独立对话，需要 agent 支持分叉。原生旧对话继续由 agent 管理。ZIP 的导入命令是 `anycon import <ZIP>`。
 
+`anycon rewind <SESSION> (--to <MESSAGE_ID> | --last) [--scope conversation|files|both] [-y]`。缺省回退对话。`--last` 取最近一个未回退且开启了一轮的用户消息。检查目标和范围后向用户确认，非交互和 `--json` 用 `-y`。JSON 成功时输出 `SessionRewindResult`。文件恢复只覆盖 agent 编辑工具的改动，保留 shell 命令、Git 提交和已经推到远端的内容；失败时工作目录可能只恢复一部分，可用 Git 查看与处理 worktree。部分恢复的 JSON 错误包含 `partial: true`。
+
 ### 3.6 数据与审计（本机管理）
 
 | 命令 | 说明 |

@@ -173,6 +173,10 @@
 
 已实现：项目页「从终端导入」、`anycon native` 和 TypeScript SDK。Claude Code、Codex 和声明所需能力的 ACP agent 可以接管，支持分叉的 agent 可以在第一条消息时导入副本。原生历史保留在 agent，翻译为 anycon 事件留待后续。见 [daemon 规格 § 7.8](spec/daemon.md#从终端导入)。
 
+## 会话回退
+
+已实现 Web「回退到这里」、`anycon rewind` 和 TypeScript SDK。Claude Code 可回退对话与恢复文件检查点，Codex 支持分页线程的对话回退。被回退的事件仍可查看与搜索。见 [daemon 规格 § 7.8](spec/daemon.md#回退到用户消息之前)。
+
 ## 之后再说
 
 - 可选 P2P 直连（WebRTC/ICE），同一局域网或打洞成功时绕过 hub；dev server 预览的流量最受益（ADR-39 的隧道协议和传输无关）

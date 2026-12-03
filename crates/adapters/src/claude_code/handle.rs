@@ -108,7 +108,15 @@ impl ClaudeHandle {
         let mut args = prefix_args;
         args.extend(process::base_args());
         args.extend(opts.to_args());
-        if let Some(source) = &req.fork_from {
+        if let Some(r) = &req.resume {
+            if r.launch_args[process::REWIND_PENDING] == true {
+                if let Some(id) = r.launch_args[process::FORK_MESSAGE].as_str() {
+                    process::check_session_id("rewind message", id)?;
+                    args.push(format!("--resume-session-at={id}"));
+                }
+            }
+        }
+        if let Some(source) = req.fork_from.as_ref().filter(|r| r.launch_args[process::REWIND_EMPTY] != true) {
             process::check_session_id("fork source", &source.agent_session_id)?;
             args.extend([format!("--resume={}", source.agent_session_id), "--fork-session".into()]);
             if let Some(id) = source.launch_args[process::FORK_MESSAGE].as_str() {
@@ -128,12 +136,20 @@ impl ClaudeHandle {
 
         let session_id = opts.resume_id.clone().or_else(|| opts.session_id.clone()).unwrap_or_default();
         let mut launch_args = opts.to_json();
-        if let Some(id) = req.resume.as_ref().and_then(|r| r.launch_args.get(process::FORK_MESSAGE)) {
+        let source = req.fork_from.as_ref().or(req.resume.as_ref());
+        if let Some(id) = source.and_then(|r| r.launch_args.get(process::FORK_MESSAGE)) {
             launch_args[process::FORK_MESSAGE] = id.clone();
         }
+        launch_args[process::CHECKPOINT_FROM_START] = json!(
+            opts.resume_id.is_none()
+                || req.resume.as_ref().is_some_and(|r| r.launch_args[process::CHECKPOINT_FROM_START] == true)
+        );
+        let rewinding = req.resume.as_ref().is_some_and(|r| r.launch_args[process::REWIND_PENDING] == true);
+        let empty = source.is_none_or(|r| r.launch_args[process::REWIND_EMPTY] == true || !r.conversation_started());
         let resume = ResumeHandle { agent_session_id: session_id.clone(), launch_args };
-        let translator =
+        let mut translator =
             Translator::new(req.cwd.to_string_lossy().into_owned(), resume.launch_args.clone(), Some(session_id));
+        translator.set_rewind_context(empty, rewinding);
         let (busy, _) = watch::channel(false);
         let shared = Arc::new(Shared {
             translator: Mutex::new(translator),
@@ -147,7 +163,7 @@ impl ClaudeHandle {
         let (tx, rx) = mpsc::channel(256);
         let (queue, queued) = mpsc::unbounded_channel();
         // 我们自己生成 / 指定了会话 id，所以不用等 `system/init`（CLI 要等到第一条用户消息才发它）。
-        if req.fork_from.is_none() {
+        if req.fork_from.is_none() && !rewinding {
             let _ = queue.send(AgentEvent::Started { resume });
         }
         let events_tx = queue.downgrade();
@@ -293,7 +309,9 @@ fn dispatch(shared: &Shared, child: &JsonlChild, tx: &mpsc::UnboundedSender<Agen
                 AgentEvent::TurnStarted => {
                     shared.busy.send_replace(true);
                 }
-                AgentEvent::Started { resume } | AgentEvent::ResumeUpdated { resume } => {
+                AgentEvent::Started { resume }
+                | AgentEvent::ResumeUpdated { resume }
+                | AgentEvent::RewindApplied { resume } => {
                     *shared.resume.lock().expect("resume lock") = resume.clone();
                 }
                 _ => {}
@@ -455,8 +473,14 @@ impl AgentHandle for ClaudeHandle {
         }
         // 附件的校验和读文件都在改任何状态之前：失败时没有半截的 turn
         let images = input::load_images(&input).await?;
-        let msg = input::user_message(&input.content, images);
-        let turn = self.shared.translator.lock().expect("translator lock").submit_user_message(msg);
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let mut msg = input::user_message(&input.content, images);
+        msg["uuid"] = json!(uuid);
+        let turn = self.shared.translator.lock().expect("translator lock").submit_user_message_with_rewind(
+            msg,
+            input.message_id,
+            uuid,
+        );
         match turn {
             UserTurn::Busy => Err(AdapterError::Unsupported("Claude Code cannot take input during a turn".into())),
             UserTurn::Deferred => {

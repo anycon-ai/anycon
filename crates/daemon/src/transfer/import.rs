@@ -598,6 +598,7 @@ fn apply(
         imported_from: file.imported_from.clone(),
         origin_session: file.origin_session.clone(),
         pending_fork: None,
+        pending_rewind: None,
         fork_source_reused: false,
         launch_args: serde_json::Value::Null,
         created_ms: file.created_ms,

@@ -15,8 +15,10 @@ export function guessPlatform(): Platform {
 }
 
 /**
- * 每个平台的命令，和 README 的「快速开始」一致：macOS 走 Homebrew tap，Linux 走发布页的安装脚本，Windows 走 PowerShell 安装脚本，
- * 其余平台从源码构建。之后三条：
+ * 每个平台的命令，和 README 的「快速开始」一致：macOS 和 Linux 走发布页的安装脚本，Windows 走 PowerShell 安装脚本，
+ * 其余平台从源码构建。macOS / Linux 不用 Homebrew：只有安装脚本装的独立二进制能自更新（ADR-70）。
+ * 安装脚本装到 `~/.local/bin`，新机器上它常常不在当前 shell 的 PATH 里，所以紧跟一行 `export`，整块粘贴时下一行才找得到 `anycon`。
+ * 之后三条：
  * - `anycon init … --yes`：不问问题。整块粘贴进终端时，交互式的提问会把下一行命令读成回答（节点名）
  * - `anycon service install`：注册成服务并马上启动；`anycon daemon` 会占住前台，后面的命令就跑不到了
  * - `anycon pair`：最后一条，打印短码后等配对完成，终端就停在要输入的短码上
@@ -24,9 +26,13 @@ export function guessPlatform(): Platform {
  */
 export function installCommands(platform: Platform, hub: string, sourceHint: string): string[] {
   const setup = [`anycon init --hub ${hub} --workspace ~/anycon --yes`, 'anycon service install', 'anycon pair']
+  const script = [
+    'curl -fsSL https://github.com/anycon-ai/anycon/releases/latest/download/install.sh | sh',
+    'export PATH="$HOME/.local/bin:$PATH"',
+  ]
   const install: Record<Platform, string[]> = {
-    macos: ['brew install anycon-ai/tap/anycon'],
-    linux: ['curl -fsSL https://github.com/anycon-ai/anycon/releases/latest/download/install.sh | sh'],
+    macos: script,
+    linux: script,
     windows: ['irm https://github.com/anycon-ai/anycon/releases/latest/download/install.ps1 | iex'],
     other: [`# ${sourceHint}`, 'cargo install --git https://github.com/anycon-ai/anycon anycon-cli --locked'],
   }

@@ -57,9 +57,10 @@ agent 做到一半停下来，问你能不能运行一条命令，而你在地�
 
 | 平台 | 命令 |
 |---|---|
-| macOS（Homebrew） | `brew install anycon-ai/tap/anycon` |
 | macOS、Linux | `curl -fsSL https://github.com/anycon-ai/anycon/releases/latest/download/install.sh \| sh` |
 | Windows（PowerShell） | `irm https://github.com/anycon-ai/anycon/releases/latest/download/install.ps1 \| iex` |
+
+安装脚本装到 `~/.local/bin`，这个目录不在 `PATH` 里的话，脚本会打印要加的那一行。这样装的可以自更新：运行 `anycon update`，在 Web UI 的节点设置里点「立即更新」，或者用 `anycon config set update.auto true` 打开自动安装。也可以用 Homebrew（`brew install anycon-ai/tap/anycon`），但之后要用 `brew upgrade anycon` 升级。Windows 安装和从源码构建的也不能自更新。
 
 **2. 接到 hub 上并启动**
 
@@ -90,6 +91,7 @@ docker logs anycon-hub    # 首次启动会打印一次管理员 token
 
 - `anycon` 支持 macOS（Apple 芯片和 Intel）、Linux（x86_64 和 arm64，glibc 2.35 及以上）和 Windows（x64，Windows 10 1809 及以上）。安装脚本装到 `~/.local/bin`；Windows 上装到 `%LOCALAPPDATA%\Programs\anycon\bin` 并加进 PATH，不需要管理员权限。
 - `anycon service install` 在 macOS 上注册 launchd 服务，在 Linux 上注册 systemd 用户服务，在 Windows 上注册一个登录时启动 daemon、没有控制台窗口的计划任务。
+- 自更新（macOS 和 Linux，用安装脚本装的）从 GitHub 下载发布包，离线校验构建来源证明，等没有会话在跑时才重启；新版启动失败就还原二进制和数据库迁移。以 root 运行时不可用。已有的、没有安装标记的独立二进制，在本机运行 `anycon update` 并确认后纳入自更新。见 [docs/spec/daemon.md § 24](docs/spec/daemon.md#24-更新检查)。
 - 每个 [GitHub Release](https://github.com/anycon-ai/anycon/releases) 也附带预构建的二进制、校验和与构建来源证明。
 - hub 镜像有 `linux/amd64` 和 `linux/arm64` 两种架构，标签是 `<版本>`（如 `0.4.5`）、`<主>.<次>`（`0.4`）和 `latest`。生产环境请钉住版本。
 - 从源码构建：在克隆下来的仓库里跑 `cargo install --path crates/cli --locked`（需要较新的 stable Rust 工具链；Windows 上再装一个服务用的、没有控制台窗口的启动器：`cargo install --path crates/windows-launcher --locked`），hub 镜像用 `docker build -f docker/hub.Dockerfile -t anycon-hub .`。

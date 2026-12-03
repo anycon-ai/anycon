@@ -456,11 +456,16 @@ hub 转发所有会话流量（密文）。一个字节从发送方进来、再�
 
 ## 8. daemon 侧
 
-安装 `anycon`（daemon 和 CLI 是同一个二进制），三选一：
+安装 `anycon`（daemon 和 CLI 是同一个二进制）。macOS / Linux 首选安装脚本，只有它装的能自更新（[spec/daemon.md § 24](spec/daemon.md#24-更新检查)，ADR-70）：
 
 ```bash
-brew install anycon-ai/tap/anycon        # macOS / Linux 的 Homebrew
 curl -fsSL https://github.com/anycon-ai/anycon/releases/latest/download/install.sh | sh
+```
+
+另外两种方式不能自更新，各用自己的工具升级：
+
+```bash
+brew install anycon-ai/tap/anycon        # macOS / Linux 的 Homebrew，用 brew upgrade 升级
 cargo install --path crates/cli --locked # 从源码，在仓库根目录
 ```
 
@@ -484,7 +489,9 @@ anycon doctor                            # 检查网络、agent CLI 是否安装
 
 **节点口令**：在 daemon 机器上运行一次 `anycon passwd`。已配对设备（Web 节点设置、SDK）收紧设置不需要确认，放宽（重新打开关掉的安全开关、增加允许的目录或环境变量、新建 `api` 判断后端等）要带这个口令；只有在本机设的口令才算，从已配对设备上设的不算。从旧版本升级的节点，已有的口令也要在本机重设一次才有这个用途（[ADR-75](decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)，[spec/daemon.md § 3](spec/daemon.md#3-配置-configtoml)）。
 
-升级（`brew upgrade anycon` 或重跑安装脚本）前先备份数据目录（§ 5）：daemon 数据库的迁移同样只前进，旧版本在新数据上拒绝启动，降级要恢复升级之前的备份（报错文字见 § 6）；hub 和节点一起升级时先升 hub。升级后 `anycon service restart` 换上新版本。服务文件记的路径升级后不变：Homebrew 装的记 formula 的固定入口 `<prefix>/opt/anycon/bin/anycon`，不记带版本号的 Cellar 路径。
+**升级**：安装脚本装的节点用 `anycon update`（或 Web 节点设置里的「立即更新」；`anycon config set update.auto true` 打开自动安装，缺省关）。它校验 GitHub 构建来源证明，等空闲才重启（`--now` 不等），迁移前给数据库做快照，新版启动失败就还原二进制和快照，不需要手动 `anycon service restart`。已有的、没有安装标记的独立二进制，在本机运行一次 `anycon update` 并确认就纳入自更新。从 Homebrew 换到安装脚本：`brew uninstall anycon`，运行安装脚本，再 `anycon service install` 让服务指向新路径。
+
+其他安装方式（Homebrew、源码、Windows）手动升级（`brew upgrade anycon`、重新构建或重跑 `install.ps1`），升级前先备份数据目录（§ 5）：daemon 数据库的迁移同样只前进，旧版本在新数据上拒绝启动，降级要恢复升级之前的备份（报错文字见 § 6）；hub 和节点一起升级时先升 hub。升级后 `anycon service restart` 换上新版本。服务文件记的路径升级后不变：Homebrew 装的记 formula 的固定入口 `<prefix>/opt/anycon/bin/anycon`，不记带版本号的 Cellar 路径。
 
 Windows 上的服务是当前用户的计划任务 `anycon`：登录时启动、失败后每分钟重试、不限运行时长、用电池时照常运行，不需要管理员权限。任务运行同目录的 `anyconw.exe`，它不带控制台窗口地拉起 `anycon.exe daemon`；没有 `anyconw.exe` 时直接运行 `anycon.exe`，会有一个控制台窗口（关掉它 daemon 就停了）。daemon 在跑的时候 `anycon.exe` 被占用、不能覆盖，安装脚本先把旧文件改名再放新的，之后照样 `anycon service restart`（[ADR-42](decisions.md#adr-42-windows命名管道job-object计划任务)）。
 

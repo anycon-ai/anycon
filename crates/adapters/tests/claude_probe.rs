@@ -163,6 +163,7 @@ async fn ready_when_installed_and_logged_in() {
         info.options.iter().map(|o| (o.id.as_str(), o.kind, o.default.clone())).collect::<Vec<_>>(),
         vec![
             ("fast_mode", ConfigOptionKind::Bool, serde_json::json!(false)),
+            ("file_checkpoints", ConfigOptionKind::Bool, serde_json::json!(true)),
             ("block_outside_writes", ConfigOptionKind::Bool, serde_json::json!(false)),
             ("no_push", ConfigOptionKind::Bool, serde_json::json!(false)),
             ("chrome", ConfigOptionKind::Bool, serde_json::json!(false)),

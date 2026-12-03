@@ -1894,11 +1894,15 @@ async fn file_checkpoint_option_changes_on_restart_and_blocks_restore_while_disa
     let events = collect_until(&mut h, is_turn_done).await;
     assert!(events.iter().any(|e| matches!(e, AgentEvent::RewindPoint { position, .. } if position["user"].is_null())));
     assert!(h.set_settings(&SessionSettings::default()).await.unwrap().restart_required);
+    let resume = h.resume_handle();
     h.shutdown().await.unwrap();
+    let req = fx.request(SessionSettings::default(), resume).await;
+    adapter.rewind_files(req, &old).await.unwrap();
     let rows: Vec<_> = fx.log_entries().into_iter().filter(|e| e["kind"] == "argv").collect();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"], "1");
     assert!(rows[1]["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"].is_null());
+    assert_eq!(rows[2]["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"], "1");
 }
 
 #[tokio::test]

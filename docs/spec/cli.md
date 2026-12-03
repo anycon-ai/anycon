@@ -148,6 +148,10 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 | `anycon search "<query>" [--project]` | daemon 本地 FTS |
 | `anycon promote <session> <project-name>` | scratch 转项目 |
 
+`anycon native ls --project <P> [--agent <A>]` 列出原生会话。省略 `--agent` 时查所有就绪且支持导入的 agent。命令逐页获取结果，按更新时间排序，展示原生 id、标题或预览和现有 anycon 会话 id。`--json` 在 `sessions` 中返回带 `agent` 及 `session.import_list` 条目字段的对象。省略 `--agent` 时，某个 agent 查询失败仍会输出已取得的结果，stderr 逐个报告失败的 agent，退出码为 1。`--json` 同时在 `errors` 中返回各失败的 `{ agent, code, message, reason }`，无细分原因时 `reason` 为 `null`。
+
+`anycon native import <AGENT_SESSION_ID> --project <P> --agent <A> [--copy]` 导入同一项目目录里发现的原生会话，打印新会话 id，`--json` 输出会话摘要。默认接管，下一条消息续接同一个 agent 会话。终端还开着并同时使用时，两边可能同时写入，daemon 无法检测这一情况。此时用 `--copy`，第一次发送时分叉一份独立对话，需要 agent 支持分叉。原生旧对话继续由 agent 管理。ZIP 的导入命令是 `anycon import <ZIP>`。
+
 ### 3.6 数据与审计（本机管理）
 
 | 命令 | 说明 |

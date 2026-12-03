@@ -56,3 +56,5 @@ pub fn truncate_bytes(s: &str, max: usize) -> String {
     }
     format!("{}…", &s[..end])
 }
+
+pub(crate) mod native;

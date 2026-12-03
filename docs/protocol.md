@@ -243,6 +243,8 @@ daemon                      hub                        新客户端
 | `session.get` | C→D | `{ session_id }` → `SessionSummary` |
 | `session.create` | C→D | `{ project?, agent, prompt?, message_id?, attachments?, settings?, workspace? }`；带 `prompt` 或 `attachments` 时创建后立刻发第一条消息（`message_id` 必填，附件规则同 `session.send`，§ 5.6）；`project` 为空则是 scratch 会话。`settings` 结构见 [spec/daemon.md § 6.1](spec/daemon.md#61-sessionsettings)：`model`、`thinking`、`mode`、`options`、`env` 等。`workspace` 缺省是 `{ mode: "local" }`；`{ mode: "worktree", base?, branch? }` 让 daemon 新建 worktree 和分支（[spec/daemon.md § 10.1](spec/daemon.md#101-每会话-worktree)）：返回时 `worktree.state = creating`，建好之后才拉起 agent，失败时会话进入 `error`。项目不是 `worktree_ready` → `invalid`（`data.reason = "not_worktree_ready"`），分支已存在 → `exists`，`base` 解析不了 → `invalid`（`data.reason = "bad_base"`） |
 | `session.fork` | C→D | `{ session_id, workspace?, prompt?, message_id?, attachments?, settings?, clear? }` → `SessionSummary`。第一条消息和 `session.create` 一致。工作位置缺省随来源，`settings` 和 `clear` 沿用 `session.set_settings` 的增量覆盖与清除规则。仅在 `node.info.capabilities.session_fork` 和对应 `AgentInfo.capabilities.fork` 支持时可用；`invalid` 的原因包括 `busy`、`no_agent_session`、`source_branch_missing`、`scratch_copy_failed`。新会话的 `forked_from: { session_id, seq }` 指向源历史（含该 seq），可通过 `session.history { before_seq: seq + 1 }` 读取。详见 [spec/daemon.md § 7.8](spec/daemon.md#从会话末尾分叉) |
+| `session.import_list` | C→D | `{ project, agent, cursor?, limit? }` → `{ sessions, next_cursor? }`。每项为 `{ agent_session_id, title?, preview?, updated_ms, created_ms?, imported_session_id? }`。只列 cwd 解析到项目目录本身的原生会话，每页按更新时间降序。按 `next_cursor` 继续翻页，可能有空页。查询失败返回 `agent_unavailable`。 |
+| `session.import` | C→D | `{ project, agent, agent_session_id, copy?, settings? }` → `SessionSummary`。daemon 验证原生 id 属于该项目和 agent。查无匹配返回 `not_found`，查询失败返回 `agent_unavailable`。默认接管，已有占用回 `invalid`，带 `data.reason = "already_imported"`、`data.session_id`。副本在首次发送时分叉。摘要含 `imported_from: { agent_session_id, copy, at_ms }`，事件从零开始。节点声明 `session_import`、agent 声明 `import`，副本另需 `fork`。两种 RPC 都拒绝 Twin 设备。见 [daemon.md § 7.8](spec/daemon.md#从终端导入)。 |
 | `session.send` | C→D | 发送用户输入 `{ session_id, message_id, content, attachments? }`；`message_id` 由客户端生成，用于幂等重发（同一个 `message_id` 配不同的内容或附件 → `invalid`）。`attachments` 是 `blob.put_end` 的结果（§ 5.6），带附件时 `content` 可以为空。**没有单独的 resume 方法**：会话的 agent 进程已退出（空闲超时、daemon 重启、`interrupted`）时，`send` 会自动 resume（adapter 支持才行；不支持的会话转为 `ended`），`session.restart` 是显式重启。已归档的会话返回 `invalid`（`data.reason = "archived"`），先 `unarchive` |
 | `session.cancel` | C→D | 中断当前 turn；没有 turn 时清空等待发送的消息（关联项目目录变了期间留在队列里的） |
 | `session.set_settings` | C→D | `{ session_id, settings, clear? }`：`settings` 是增量（缺省 / `null` 的字段保持，`options` 里值为 `null` 表示删键），`clear` 列出要恢复为未设置的字段（`model` `thinking` `mode` `env` `system_prompt_append` `max_turns` `max_budget_usd`），在合并之后生效；turn 进行中返回 `busy`；成功后发 `settings_changed` 事件，结果带生效后的完整设置 |
@@ -498,6 +500,8 @@ hub 管理员可开启（`ANYCON_QUEUE_ENABLED=true`）。开启后：
 原因：逐条喂给 agent 会产生 N 个 turn 的 token 开销，而且「先做 X」「算了不做 X」这种序列会被真的执行一遍。合并后 agent 看到的是完整语境，自然处理撤回和重复发送。
 
 `permission.respond`、`session.cancel`、`workspace.*` 等不触发 agent turn 的消息按原顺序逐条处理，不合并。例外：又慢又不依赖顺序的只读 / 自带互斥的方法各自并发，不占同一客户端的串行队列——`agent.list { refresh }`、`agent.diagnose`、`node.doctor`、`session.git_status`、`session.diff`、`session.sync_base`（和 `send` 靠会话的「忙」标记互斥）、`workspace.list`（冷缓存最多等 3 秒）、`workspace.branches`、`workspace.worktrees`（`gh` 最长 20 秒、fetch 最长 120 秒，不能堵住同一客户端的 `permission.respond`）。
+
+`session.import_list` 和 `session.import` 也并发执行，同一连接仍可回复审批或向其它会话发送消息。
 
 ## 8. 控制消息（hub ↔ 设备）
 

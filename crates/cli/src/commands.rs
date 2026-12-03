@@ -1223,6 +1223,108 @@ pub async fn fork_session(app: &App, a: ForkArgs) -> Result<u8> {
     follow_created(app, &conn, &mut notes, &session, message_id.filter(|_| !a.no_wait), false, false).await
 }
 
+pub async fn native(app: &App, command: NativeCmd) -> Result<u8> {
+    let conn = app.conn().await?;
+    match command {
+        NativeCmd::Ls { project, agent } => {
+            let all_agents = agent.is_none();
+            let agents = if let Some(agent) = agent {
+                vec![agent]
+            } else {
+                let result: AgentListResult = conn.call(methods::AGENT_LIST, json!({})).await?;
+                result
+                    .agents
+                    .into_iter()
+                    .filter(|a| a.status == AgentStatus::Ready && a.capabilities.import)
+                    .map(|a| a.id)
+                    .collect()
+            };
+            if agents.is_empty() {
+                return Err(CliError::new(EXIT_ERROR, "unsupported", "no ready agent supports native session import"));
+            }
+            #[derive(serde::Serialize)]
+            struct Entry {
+                agent: String,
+                #[serde(flatten)]
+                session: NativeSession,
+            }
+            let mut sessions = Vec::new();
+            let mut errors = Vec::new();
+            for agent in agents {
+                let mut params = SessionImportListParams {
+                    project: project.clone(),
+                    agent: agent.clone(),
+                    cursor: None,
+                    limit: Some(100),
+                };
+                let mut cursors = std::collections::HashSet::new();
+                let result = loop {
+                    let page: SessionImportListResult =
+                        match conn.call(methods::SESSION_IMPORT_LIST, serde_json::to_value(&params)?).await {
+                            Ok(page) => page,
+                            Err(error) => break Err(error),
+                        };
+                    sessions.extend(page.sessions.into_iter().map(|session| Entry { agent: agent.clone(), session }));
+                    let Some(next) = page.next_cursor else { break Ok(()) };
+                    if !cursors.insert(next.clone()) {
+                        break Err(CliError::new(
+                            EXIT_ERROR,
+                            "invalid",
+                            "native session list returned a repeated cursor",
+                        ));
+                    }
+                    params.cursor = Some(next);
+                };
+                if let Err(error) = result {
+                    if !all_agents {
+                        return Err(error);
+                    }
+                    eprintln!("{}: {error}", visible(&agent));
+                    errors.push(
+                        json!({ "agent": agent, "code": error.code, "message": error.message, "reason": error.reason }),
+                    );
+                }
+            }
+            sessions.sort_by_key(|s| std::cmp::Reverse(s.session.updated_ms));
+            if app.json() {
+                if all_agents {
+                    app.out.json_line(&json!({ "sessions": sessions, "errors": errors }));
+                } else {
+                    app.out.json_line(&json!({ "sessions": sessions }));
+                }
+            } else if sessions.is_empty() && errors.is_empty() {
+                println!("no native sessions");
+            } else if !sessions.is_empty() {
+                let mut rows = vec![["AGENT", "NATIVE SESSION ID", "UPDATED", "ANYCON SESSION", "TITLE / PREVIEW"]
+                    .map(str::to_owned)
+                    .to_vec()];
+                rows.extend(sessions.into_iter().map(|Entry { agent, session: s }| {
+                    let label = s.title.as_deref().or(s.preview.as_deref()).unwrap_or_default();
+                    vec![
+                        crate::output::sanitize_label(&agent, 64, "-"),
+                        visible(&s.agent_session_id),
+                        if s.updated_ms > 0 { ago(s.updated_ms) } else { "-".into() },
+                        s.imported_session_id.unwrap_or_else(|| "-".into()),
+                        crate::output::sanitize_label(label, 72, "-"),
+                    ]
+                }));
+                print!("{}", table(&rows));
+            }
+            return Ok(if errors.is_empty() { 0 } else { EXIT_ERROR });
+        }
+        NativeCmd::Import { project, agent, agent_session_id, copy } => {
+            let params = SessionImportParams { project, agent, agent_session_id, copy, settings: None };
+            let session: SessionSummary = conn.call(methods::SESSION_IMPORT, serde_json::to_value(params)?).await?;
+            if app.json() {
+                app.out.json_line(&session);
+            } else {
+                println!("{}", session.id);
+            }
+        }
+    }
+    Ok(0)
+}
+
 async fn create_with_retry(
     app: &App,
     conn: &mut Conn,
@@ -2048,6 +2150,7 @@ mod tests {
                 used: None,
                 limit: None,
                 todo_id: None,
+                session_id: None,
             }));
             CliError::from(e)
         };

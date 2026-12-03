@@ -13,6 +13,7 @@
 pub mod conn;
 pub mod diff;
 pub mod handle;
+mod native;
 pub mod options;
 pub mod permissions;
 pub mod probe;
@@ -68,6 +69,31 @@ impl AcpAdapter {
             memo: probe::ProbeMemo::default(),
         }
     }
+
+    fn launch(
+        &self,
+        config: &AdapterConfig,
+        env: &Arc<std::collections::HashMap<String, String>>,
+        info: &AgentInfo,
+    ) -> Result<conn::LaunchSpec> {
+        let config_path = self.profile.config_path(&self.id);
+        let command = effective_command(&self.id, config).ok_or_else(|| {
+            AdapterError::Spawn(format!(
+                "no command is configured for the ACP agent {}: set {config_path}.command",
+                self.id
+            ))
+        })?;
+        // 探测时选中的路径优先，没有就现找。
+        let with_command = AdapterConfig { command: Some(command), ..config.clone() };
+        let hint = self
+            .profile
+            .install_hint()
+            .or_else(|| registry_entry(&self.id).map(|e| e.install_hint))
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("fix {config_path}.command"));
+        let (program, args) = resolve_program(&with_command, info.path.as_deref(), env, &self.id, &hint)?;
+        Ok(conn::LaunchSpec { program, args, env: env.clone(), profile: self.profile })
+    }
 }
 
 #[async_trait::async_trait]
@@ -103,29 +129,24 @@ impl Adapter for AcpAdapter {
         self.profile.validate_append_change(old, new)
     }
 
+    async fn list_native_sessions(
+        &self,
+        req: anycon_agent_api::NativeSessionListRequest,
+    ) -> Result<anycon_protocol::SessionImportListResult> {
+        let launch = self.launch(&req.config, &req.env, &req.agent_info)?;
+        native::list(req, launch, self.label.clone(), self.timings).await
+    }
+
+    fn native_resume_handle(&self, id: &str) -> Result<anycon_agent_api::ResumeHandle> {
+        native_resume(id)
+    }
+
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
         if !req.config.enabled {
             return Err(AdapterError::Spawn(format!("{} is disabled in the config", self.id)));
         }
         self.validate_settings(&req.agent_info, &req.settings)?;
-        let config_path = self.profile.config_path(&self.id);
-        let command = effective_command(&self.id, &req.config).ok_or_else(|| {
-            AdapterError::Spawn(format!(
-                "no command is configured for the ACP agent {}: set {config_path}.command",
-                self.id
-            ))
-        })?;
-        // 命令（含固定参数）当作配置里的 `command` 解析；探测时选中的路径优先，没有就现找
-        let with_command = AdapterConfig { command: Some(command), ..req.config.clone() };
-        let hint = self
-            .profile
-            .install_hint()
-            .or_else(|| registry_entry(&self.id).map(|e| e.install_hint))
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("fix {config_path}.command"));
-        let (program, args) =
-            resolve_program(&with_command, req.agent_info.path.as_deref(), &req.env, &self.id, &hint)?;
-        let launch = conn::LaunchSpec { program, args, env: req.env.clone(), profile: self.profile };
+        let launch = self.launch(&req.config, &req.env, &req.agent_info)?;
         if !req.cwd.is_dir() {
             return Err(AdapterError::Spawn(format!("working directory does not exist: {}", req.cwd.display())));
         }
@@ -212,4 +233,8 @@ where
         }
     }
     out
+}
+
+fn native_resume(id: &str) -> Result<anycon_agent_api::ResumeHandle> {
+    crate::common::native::resume(id, serde_json::Value::Null)
 }

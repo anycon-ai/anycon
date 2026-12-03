@@ -8,6 +8,8 @@
 
 mod oneshot;
 
+mod native;
+
 pub mod handle;
 pub mod input;
 pub mod models;
@@ -73,6 +75,17 @@ impl Adapter for ClaudeCodeAdapter {
         req: anycon_agent_api::OneshotRequest,
     ) -> std::result::Result<anycon_agent_api::OneshotReply, anycon_agent_api::OneshotError> {
         oneshot::call(req).await
+    }
+
+    async fn list_native_sessions(
+        &self,
+        req: anycon_agent_api::NativeSessionListRequest,
+    ) -> Result<anycon_protocol::SessionImportListResult> {
+        native::list(req).await
+    }
+
+    fn native_resume_handle(&self, id: &str) -> Result<anycon_agent_api::ResumeHandle> {
+        native::resume(id)
     }
 
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {

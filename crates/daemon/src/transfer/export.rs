@@ -522,6 +522,7 @@ fn session_file(
         settings: row.settings.clone(),
         agent_session_id: row.agent_session_id.clone(),
         forked_from: row.forked_from.clone(),
+        imported_from: row.imported_from.clone(),
         created_ms: row.created_ms,
         updated_ms: row.updated_ms.max(last_ts),
         last_seq,

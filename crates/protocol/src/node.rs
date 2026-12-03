@@ -32,6 +32,9 @@ pub struct NodeCapabilities {
     /// 支持 `session.fork`。
     #[serde(default)]
     pub session_fork: bool,
+    /// 支持 `session.import_list` 和 `session.import`。
+    #[serde(default)]
+    pub session_import: bool,
     /// 支持决策档案（`rule.*`，docs/spec/daemon.md § 23）。旧 daemon 没有这个字段，读作 false。
     #[serde(default)]
     pub rules: bool,

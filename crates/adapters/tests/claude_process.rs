@@ -1016,6 +1016,32 @@ async fn switching_into_bypass_needs_a_dangerous_launch() {
 }
 
 #[tokio::test]
+async fn native_takeover_passes_model_mode_and_system_prompt_to_the_resumed_process() {
+    let fx = Harness::new().script("text_stream.jsonl");
+    let id = "0d9d5f1e-6b1c-4a52-9a43-1d6f3a2b7c11";
+    let prior = ClaudeCodeAdapter::new().native_resume_handle(id).unwrap();
+    let target = SessionSettings {
+        model: Some("claude-haiku-5-5".into()),
+        mode: Some("acceptEdits".into()),
+        system_prompt_append: Some("Answer in French.".into()),
+        ..Default::default()
+    };
+    let mut h = fx.spawn(target, Some(prior)).await;
+    h.send(input("continue")).await.unwrap();
+    collect_until(&mut h, is_turn_done).await;
+    let argv = fx.argv();
+    for expected in [
+        format!("--resume={id}"),
+        "--model=claude-haiku-5-5".into(),
+        "--permission-mode=acceptEdits".into(),
+        "--append-system-prompt=Answer in French.".into(),
+    ] {
+        assert!(argv.contains(&expected), "missing {expected}: {argv:?}");
+    }
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn resume_passes_resume_flag_and_keeps_session_id() {
     let fx = Harness::new().script("text_stream.jsonl");
     // 落库的 launch_args 是旧的（和下面的目标设置不一样）：resume 只从里面取会话 id

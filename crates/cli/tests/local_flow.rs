@@ -6,6 +6,68 @@ use std::time::Duration;
 
 use common::*;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn native_list_keeps_successes_and_reports_each_failed_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("anycon");
+    let claude_home = tmp.path().join("claude");
+    let codex_home = tmp.path().join("codex");
+    let external = tmp.path().join("external");
+    for dir in [&claude_home, &codex_home, &external] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::os::unix::fs::symlink(&external, claude_home.join("projects")).unwrap();
+    init(&home, &tmp.path().join("workspace"), "box", Some("http://127.0.0.1:1")).await;
+    let claude = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/fake-claude");
+    let command = format!("'{}'", claude.display());
+    use anycon_daemon::config::{set_values, Config, Paths};
+    let other_agents: Vec<_> = Config::default().acp_names().map(|id| format!("agents.acp.{id}.enabled")).collect();
+    let mut overrides: Vec<_> = other_agents.iter().map(|key| (key.as_str(), "false")).collect();
+    overrides.extend([
+        ("agents.claude-code.command", command.as_str()),
+        ("agents.codex.enabled", "false"),
+        ("agents.antigravity.enabled", "false"),
+    ]);
+    set_values(&Paths::new(&home), &overrides).unwrap();
+    let env = [
+        ("HOME", tmp.path().to_str().unwrap()),
+        ("CODEX_HOME", codex_home.to_str().unwrap()),
+        ("CLAUDE_CONFIG_DIR", claude_home.to_str().unwrap()),
+        ("ANYCON_MOCK_AGENT", "1"),
+    ];
+    let daemon = start_daemon(&home, &env).await;
+    let project = anycon(&home, &["projects", "create", "demo"], None, &env).await;
+    assert_eq!(project.code, 0, "{}", project.stderr);
+    let agents = anycon(&home, &["agents", "--refresh", "--json"], None, &env).await;
+    assert_eq!(agents.code, 0, "{}", agents.stderr);
+    let agents = agents.json();
+    assert!(
+        agents["agents"].as_array().unwrap().iter().any(|agent| {
+            agent["id"] == "claude-code" && agent["status"] == "ready" && agent["capabilities"]["import"] == true
+        }),
+        "{agents}"
+    );
+    for json in [false, true] {
+        let mut args = vec!["native", "ls", "--project", "demo"];
+        if json {
+            args.push("--json");
+        }
+        let r = anycon(&home, &args, None, &env).await;
+        assert_eq!(r.code, 1, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+        assert!(r.stderr.contains("claude-code: agent_unavailable"), "{}", r.stderr);
+        assert!(r.stdout.contains("Mock terminal session"), "{}", r.stdout);
+        if json {
+            let output = r.json();
+            assert_eq!(output["sessions"].as_array().unwrap().len(), 3);
+            assert_eq!(output["errors"][0]["agent"], "claude-code");
+            assert_eq!(output["errors"][0]["code"], "agent_unavailable");
+            assert_eq!(output["errors"][0]["reason"], "native_projects_symlink");
+        }
+    }
+    daemon.stop().await;
+}
+
 #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[tokio::test]
 async fn daemon_does_not_pass_its_update_role_to_the_login_shell() {

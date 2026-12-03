@@ -24,6 +24,8 @@ enabled = true
 | prompt 外的文字、思考、计划、工具、权限 | 自动开 turn；没有可靠的结束标志，按静默收尾：无待答请求和未结束工具时静默 30 秒（`acp::Timings::wake_quiet`）。模型两步之间常常静默好几秒，窗口短了会把一次唤醒拆成多个 turn；代价是活动结束后多显示「运行中」最多 30 秒。没有后台任务数，不保证空闲回收时保活 |
 | `session/resume` / `session/load` / `session/close` | 续接（重放不显示）及空闲脱离，最后一个会话脱离后关进程 |
 
+Antigravity 1.5.21 在 `initialize` 声明稳定的 `session/list`、`session/resume` 和 `loadSession`。已登录时可按项目目录发现并接管原生会话，导入副本不可用。接管时原生会话已存在，不能通过 `settings.system_prompt_append` 添加提示。
+
 不提供 `no_push`（agy 1.5.21 的启动 `--settings` 不能可靠地在 ACP 下拒绝命令，见 ADR-69），派发时要明确关闭「不 push、不开 PR」。没有会话级 env、rewind、套餐占用百分比或斜杠命令列表事件；斜杠命令可按文字发送。
 
 测试：`anycon-adapters` 的 `antigravity` / `acp_schema`、`anycon-daemon` 的 `acp_agent` 都用假 agent。真机探测和一条短 turn 默认忽略；**后一项耗额度**，可用测试名单独选探测：

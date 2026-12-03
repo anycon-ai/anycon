@@ -21,6 +21,15 @@ async fn audit(td: &TestDaemon) -> Vec<AuditEntry> {
     td.ctx.audit.query(None, None, 200).await.into_iter().filter(|e| e.action == "config.changed").collect()
 }
 
+/// 平台上的绝对路径：Windows 上 `/srv` 不是绝对路径（没有盘符），`workspace.link_roots` 的校验会拒绝它。
+fn abs(p: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{p}")
+    } else {
+        p.to_string()
+    }
+}
+
 fn file(td: &TestDaemon) -> String {
     std::fs::read_to_string(td.paths.config_toml()).unwrap()
 }
@@ -889,7 +898,7 @@ async fn list_keys_need_the_opt_in_and_are_written_as_toml_arrays() {
     // 加条目：要口令；写出来是数组，其他内容和注释都在
     let before = file(&td);
     let e = phone
-        .call::<Value>(&td, methods::NODE_SET_CONFIG, changes(&[("workspace.link_roots", json!(["/srv/x"]))]))
+        .call::<Value>(&td, methods::NODE_SET_CONFIG, changes(&[("workspace.link_roots", json!([abs("/srv/x")]))]))
         .await
         .unwrap_err();
     assert_eq!(
@@ -904,7 +913,7 @@ async fn list_keys_need_the_opt_in_and_are_written_as_toml_arrays() {
             methods::NODE_SET_CONFIG,
             with_password(
                 &[
-                    ("workspace.link_roots", json!(["/srv/x", "~/y"])),
+                    ("workspace.link_roots", json!([abs("/srv/x"), "~/y"])),
                     ("permissions.session_env_allow", json!(["MY_FLAG", "FEATURE_*"])),
                 ],
                 OWNER_PW,
@@ -913,7 +922,7 @@ async fn list_keys_need_the_opt_in_and_are_written_as_toml_arrays() {
         .await
         .unwrap();
     let cfg = td.ctx.config.get();
-    assert_eq!(cfg.workspace.link_roots, vec!["/srv/x".to_string(), "~/y".to_string()]);
+    assert_eq!(cfg.workspace.link_roots, vec![abs("/srv/x"), "~/y".to_string()]);
     assert_eq!(cfg.permissions.session_env_allow, vec!["MY_FLAG".to_string(), "FEATURE_*".to_string()]);
     // 条目不合法：invalid，先于主人确认
     let e = phone

@@ -10,6 +10,15 @@ fn item<'a>(r: &'a NodeConfigResult, key: &str) -> &'a ConfigItem {
     r.items.iter().find(|i| i.key == key).unwrap()
 }
 
+/// 平台上的绝对路径：Windows 上 `/srv` 不是绝对路径（没有盘符），`workspace.link_roots` 的校验会拒绝它。
+fn abs(p: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{p}")
+    } else {
+        p.to_string()
+    }
+}
+
 fn changes(pairs: &[(&str, Value)]) -> Value {
     json!({ "changes": pairs.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>() })
 }
@@ -29,7 +38,7 @@ async fn keys_set_by_the_environment_are_read_only_remotely() {
     // `ANYCON_LOG` 接管日志过滤：`log.level` 改了也不生效
     std::env::set_var("ANYCON_LOG", "debug");
     // 列表键同样：环境变量里是 TOML 数组写法
-    std::env::set_var("ANYCON_WORKSPACE__LINK_ROOTS", r#"["/tmp"]"#);
+    std::env::set_var("ANYCON_WORKSPACE__LINK_ROOTS", format!(r#"["{}"]"#, abs("/tmp")));
 
     let td = TestDaemon::start().await;
     let mut c = td.client("web");
@@ -76,7 +85,7 @@ async fn keys_set_by_the_environment_are_read_only_remotely() {
         ("rules.extract_auto", json!(false)),
         ("agents.fake.start_timeout", json!("5m")),
         // 列表键：环境变量覆盖先于主人确认，不带口令也是 env_override
-        ("workspace.link_roots", json!(["/tmp", "/srv"])),
+        ("workspace.link_roots", json!([abs("/tmp"), abs("/srv")])),
         ("workspace.link_roots", json!([])),
     ] {
         let e = c

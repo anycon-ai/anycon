@@ -158,6 +158,12 @@ pub struct EnrollPasswordRow {
     /// 退避结束的时间（毫秒）；0 = 不在退避中。
     pub next_allowed_at_ms: u64,
     pub locked: bool,
+    /// 口令是在本机设的（`anycon passwd`），可以当主人确认；远程设的、迁移前就有的都是 false。
+    pub trusted: bool,
+    /// 主人确认连续输错的次数（悲观计数，含正在进行的那次）。和 `failures` 分开：接入那边的计数可以被远程清零，这个不行。
+    pub owner_failures: u32,
+    /// 主人确认的退避结束时间（毫秒）；0 = 不在退避中。
+    pub owner_next_allowed_at_ms: u64,
 }
 
 impl Drop for EnrollPasswordRow {
@@ -177,6 +183,9 @@ impl std::fmt::Debug for EnrollPasswordRow {
             .field("failures", &self.failures)
             .field("next_allowed_at_ms", &self.next_allowed_at_ms)
             .field("locked", &self.locked)
+            .field("trusted", &self.trusted)
+            .field("owner_failures", &self.owner_failures)
+            .field("owner_next_allowed_at_ms", &self.owner_next_allowed_at_ms)
             .finish_non_exhaustive()
     }
 }
@@ -1184,17 +1193,22 @@ impl Store {
             failures: r.try_get::<i64, _>("failures")? as u32,
             next_allowed_at_ms: r.try_get::<i64, _>("next_allowed_at_ms")? as u64,
             locked: r.try_get::<i64, _>("locked")? != 0,
+            trusted: r.try_get::<i64, _>("trusted")? != 0,
+            owner_failures: r.try_get::<i64, _>("owner_failures")? as u32,
+            owner_next_allowed_at_ms: r.try_get::<i64, _>("owner_next_allowed_at_ms")? as u64,
         }))
     }
 
     /// 设置 / 修改口令（整行替换，失败计数和锁定一并清零）。
     pub async fn enroll_password_set(&self, row: &EnrollPasswordRow) -> Result<()> {
         sqlx::query(
-            "INSERT INTO enroll_password (id, salt, prs, set_at_ms, set_by, failures, next_allowed_at_ms, locked) \
-             VALUES (1,?,?,?,?,?,?,?) \
+            "INSERT INTO enroll_password (id, salt, prs, set_at_ms, set_by, failures, next_allowed_at_ms, locked, \
+             trusted, owner_failures, owner_next_allowed_at_ms) \
+             VALUES (1,?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(id) DO UPDATE SET salt=excluded.salt, prs=excluded.prs, set_at_ms=excluded.set_at_ms, \
              set_by=excluded.set_by, failures=excluded.failures, next_allowed_at_ms=excluded.next_allowed_at_ms, \
-             locked=excluded.locked",
+             locked=excluded.locked, trusted=excluded.trusted, owner_failures=excluded.owner_failures, \
+             owner_next_allowed_at_ms=excluded.owner_next_allowed_at_ms",
         )
         .bind(row.salt.to_vec())
         .bind(row.prs.to_vec())
@@ -1203,6 +1217,9 @@ impl Store {
         .bind(row.failures as i64)
         .bind(row.next_allowed_at_ms as i64)
         .bind(row.locked as i64)
+        .bind(row.trusted as i64)
+        .bind(row.owner_failures as i64)
+        .bind(row.owner_next_allowed_at_ms as i64)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -1211,6 +1228,21 @@ impl Store {
     /// 清除口令（删行，计数一并没了）。返回之前有没有。
     pub async fn enroll_password_clear(&self) -> Result<bool> {
         Ok(sqlx::query("DELETE FROM enroll_password WHERE id = 1").execute(&self.pool).await?.rows_affected() > 0)
+    }
+
+    /// 写主人确认的失败计数（连续输错次数、退避结束时间）；不碰接入用的计数。没有口令行时什么都不做，返回 false。
+    pub async fn enroll_password_owner_record(
+        &self,
+        owner_failures: u32,
+        owner_next_allowed_at_ms: u64,
+    ) -> Result<bool> {
+        Ok(sqlx::query("UPDATE enroll_password SET owner_failures = ?, owner_next_allowed_at_ms = ? WHERE id = 1")
+            .bind(owner_failures as i64)
+            .bind(owner_next_allowed_at_ms as i64)
+            .execute(&self.pool)
+            .await?
+            .rows_affected()
+            > 0)
     }
 
     /// 写失败计数（连续失败次数、退避结束时间、是否锁定）。没有口令行时什么都不做，返回 false。

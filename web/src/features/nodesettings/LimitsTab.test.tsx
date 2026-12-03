@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ConfigChange, ConfigItem, NodeSetConfigParams } from '@/protocol'
-import { nodeEntry } from '@/test/factories'
+import { nodeEntry, nodeInfo } from '@/test/factories'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
@@ -389,7 +389,25 @@ describe('node settings: the Limits tab and an offline node', () => {
 })
 
 
+function nodeWith(caps: Record<string, boolean>): void {
+  const info = nodeInfo()
+  useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, info: { ...info, capabilities: { ...info.capabilities, ...caps } } }) }, order: [NODE], loaded: true })
+}
+
+it('an empty backend choice on an old node says to configure it in config.toml; on a node with backend management it points to the Twin tab', async () => {
+  items = [{ key: 'judge.triage', value: '', kind: 'enum', editable: 'any', options: [''] }]
+  nodeWith({})
+  const { unmount } = render(<LimitsTab nodeId={NODE} />)
+  expect(await screen.findByText('Configure backends in config.toml on this machine.')).toBeInTheDocument()
+  expect(screen.queryByText(/Add one under node settings/)).toBeNull()
+  unmount()
+  nodeWith({ judge_backends: true })
+  render(<LimitsTab nodeId={NODE} />)
+  expect(await screen.findByText('No backend yet. Add one under node settings → Twin, Judgement backends.')).toBeInTheDocument()
+})
+
 it('labels all extraction settings, names empty backend choices and refreshes node.info after selecting a backend', async () => {
+  nodeWith({ judge_backends: true })
   items = [
     { key: 'rules.extract_auto', value: false, kind: 'bool', editable: 'any' },
     { key: 'judge.extract', value: '', kind: 'enum', editable: 'any', options: ['', 'mock'] },
@@ -404,11 +422,11 @@ it('labels all extraction settings, names empty backend choices and refreshes no
   expect(screen.getByLabelText('Triage backend')).toBe(ctl('judge.triage'))
   expect(screen.getByLabelText('Daily judgment calls')).toHaveValue(20)
   expect(within(ctl('judge.extract')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Do not use', 'mock'])
-  expect(screen.getByText('Configure backends in config.toml on this machine.')).toBeInTheDocument()
+  expect(screen.getByText('No backend yet. Add one under node settings → Twin, Judgement backends.')).toBeInTheDocument()
   for (const row of screen.getAllByTestId('limit-row')) expect(row.querySelector('p')).not.toBeNull()
   await user.selectOptions(ctl('judge.extract'), 'mock')
   await user.click(ctl('rules.extract_auto'))
   await user.click(screen.getByTestId('limits-save'))
   await waitFor(() => expect(useNodes.getState().byId[NODE]?.info?.judge?.extract).toBe('mock'))
-  expect(setCalls()).toEqual([{ changes: [{ key: 'rules.extract_auto', value: true }, { key: 'judge.extract', value: 'mock' }] }])
+  expect(setCalls()).toEqual([{ changes: [{ key: 'rules.extract_auto', value: true }, { key: 'judge.extract', value: 'mock' }], extended: true }])
 })

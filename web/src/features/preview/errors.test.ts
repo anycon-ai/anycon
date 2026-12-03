@@ -2,7 +2,9 @@
 import i18n from 'i18next'
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '@/api/client'
+import { nodeEntry, nodeInfo } from '@/test/factories'
 import { rpcError } from '@/test/fakeRpc'
+import { useNodes } from '@/stores/nodes'
 import { RpcCallError } from '@/transport/rpcClient'
 import { describePreviewError } from './errors'
 import { PreviewLocalError, type PreviewLocalCode } from './ticket'
@@ -12,8 +14,32 @@ const t = i18n.t.bind(i18n)
 describe('describePreviewError', () => {
   it('forbidden: port_not_allowed and disabled have their own wording; other forbidden falls back', () => {
     expect(describePreviewError(rpcError('forbidden', undefined, 'port_not_allowed'), t)).toContain('preview.allow_ports')
-    expect(describePreviewError(rpcError('forbidden', undefined, 'disabled'), t)).toContain('preview.enabled')
+    expect(describePreviewError(rpcError('forbidden', undefined, 'disabled'), t)).toContain('preview.enabled in config.toml')
     expect(describePreviewError(rpcError('forbidden'), t)).toBe('The node does not allow this.')
+  })
+
+  describe('by node version', () => {
+    const NODE = 'n'.repeat(32)
+    const setCaps = (caps: Record<string, boolean>): void => {
+      const info = nodeInfo()
+      useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, info: { ...info, capabilities: { ...info.capabilities, ...caps } } }) }, order: [NODE], loaded: true })
+    }
+    const wording = (reason: string, nodeId?: string): string => describePreviewError(rpcError('forbidden', undefined, reason), t, nodeId)
+
+    it.each([['preview_ports_admin'], ['judge_backends']])('a node with %s sends the user to node settings', (cap) => {
+      setCaps({ [cap]: true })
+      expect(wording('disabled', NODE)).toContain('node settings → Limits')
+      expect(wording('port_not_allowed', NODE)).toContain('node settings → Preview')
+      expect(wording('disabled', NODE)).not.toContain('config.toml')
+    })
+
+    it('an old node, an unknown node and no node id keep pointing at the config file', () => {
+      setCaps({})
+      for (const id of [NODE, 'x'.repeat(32), undefined]) {
+        expect(wording('disabled', id)).toContain('preview.enabled in config.toml')
+        expect(wording('port_not_allowed', id)).toContain('preview.allow_ports in the node’s config.toml')
+      }
+    })
   })
 
   it('hub codes from the token endpoint', () => {

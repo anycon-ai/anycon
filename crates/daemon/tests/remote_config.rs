@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use anycon_daemon::clients::Caller;
 use anycon_daemon::testutil::{TestClient, TestDaemon};
 use anycon_protocol::*;
 use serde_json::{json, Value};
@@ -38,20 +39,32 @@ async fn get_config_lists_exactly_the_whitelist_with_the_effective_values() {
     // 固定的键在前；之后是每个 agent 的按 agent 键（ADR-64）
     let keys: Vec<&str> = r.items.iter().map(|i| i.key.as_str()).filter(|k| !k.starts_with("agents.")).collect();
     let agent_keys: Vec<&str> = r.items.iter().map(|i| i.key.as_str()).filter(|k| k.starts_with("agents.")).collect();
-    assert!(r.items[..keys.len()].iter().all(|i| !i.key.starts_with("agents.")));
+    // 没带 `extended: true`：形状和旧版本完全一样，没有列表项，也没有非开关的收紧型项
+    assert!(r.items.iter().all(|i| i.kind != ConfigValueKind::List));
     assert!(agent_keys.contains(&"agents.fake.start_timeout"), "{agent_keys:?}");
-    assert!(agent_keys.iter().all(|k| k.ends_with(".start_timeout")), "{agent_keys:?}");
+    assert!(agent_keys.contains(&"agents.fake.enabled"), "{agent_keys:?}");
+    assert!(!agent_keys.iter().any(|k| k.ends_with(".dangerous_modes")), "{agent_keys:?}");
+    assert!(
+        agent_keys
+            .iter()
+            .all(|k| k == &"agents.probe_interval" || k.ends_with(".start_timeout") || k.ends_with(".enabled")),
+        "{agent_keys:?}"
+    );
     assert_eq!(
         keys,
         vec![
             "hub.group",
             "sessions.max_concurrent",
             "sessions.idle_timeout",
+            "sessions.max_attachment_bytes",
             "permissions.allow_dangerous_modes",
+            "permissions.allow_session_env",
             "permissions.request_timeout",
             "worktree.default",
             "worktree.branch_prefix",
             "worktree.auto_archive_on_pr_close",
+            "worktree.include_max_files",
+            "worktree.include_max_bytes",
             "preview.enabled",
             "preview.ticket_ttl",
             "rules.inject_manual_sessions",
@@ -67,6 +80,8 @@ async fn get_config_lists_exactly_the_whitelist_with_the_effective_values() {
             "log.level",
         ]
     );
+    // 主人确认的状态：没设口令
+    assert_eq!(r.owner_confirm, Some(OwnerConfirm { status: OwnerConfirmStatus::Unset, retry_after_ms: None }));
     // 值是当前生效的（文件里改过的、没改的默认值）
     assert_eq!(item(&r, "sessions.max_concurrent").value, json!(5));
     assert_eq!(item(&r, "log.level").value, json!("warn"));
@@ -93,17 +108,17 @@ async fn get_config_lists_exactly_the_whitelist_with_the_effective_values() {
         // agent 只有按 agent 的那几个键（`start_timeout`），命令、环境、开关、默认值都不在
         "agents.fake.command",
         "agents.fake.env",
-        "agents.fake.enabled",
         "agents.fake.default_",
         "agents.env",
-        "workspace",
+        "workspace.root",
+        "extra_roots",
+        "link_roots",
         "hub.url",
         "hub.name",
         "enroll",
-        "allow_session_env",
+        "session_env_allow",
         "allow_ports",
-        "max_attachment_bytes",
-        "history_retention",
+        "agents.fake.dangerous_modes",
     ] {
         assert!(!text.contains(hidden), "{hidden} leaked into node.get_config: {text}");
     }
@@ -328,15 +343,14 @@ async fn keys_outside_the_whitelist_are_refused_and_nothing_is_written() {
         "agents.claude-code.env",
         "agents.env",
         "workspace.root",
-        "workspace.link_roots",
-        "permissions.allow_session_env",
-        "permissions.session_env_allow",
+        "workspace.extra_roots",
         "preview.allow_ports",
         "hub.url",
         "enroll.approval",
         "enroll.password",
-        "sessions.max_attachment_bytes",
-        "sessions.history_retention",
+        "agents.probe_timeout",
+        "agents.fake.command",
+        "agents.fake.default_mode",
         "log.retention_days",
     ] {
         let e = c
@@ -352,9 +366,9 @@ async fn keys_outside_the_whitelist_are_refused_and_nothing_is_written() {
 }
 
 #[tokio::test]
-async fn the_security_switches_can_be_turned_off_but_not_back_on() {
+async fn the_security_switches_can_be_turned_off_freely_and_back_on_only_with_the_owner_password() {
     let td = TestDaemon::start().await;
-    let mut c = td.client("stolen-phone");
+    let mut c = td.hub_client("dev-stolen", "stolen-phone");
     assert!(td.ctx.config.get().permissions.allow_dangerous_modes && td.ctx.config.get().preview.enabled);
     let info: NodeInfo = c.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
     assert!(info.capabilities.preview);
@@ -380,14 +394,14 @@ async fn the_security_switches_can_be_turned_off_but_not_back_on() {
     );
     assert!(c.wait_notification(Duration::from_secs(5), |n| n.method == methods::AGENT_CHANGED).await.is_some());
 
-    // false -> true：放宽，forbidden；文件和 daemon 的配置都不动，一个键也不写（同一请求里别的合法改动也不写）
+    // false -> true：放宽，没有口令（节点没设）：forbidden，文件和 daemon 的配置都不动，同一请求里别的合法改动也不写
     let before = file(&td);
     for key in ["permissions.allow_dangerous_modes", "preview.enabled"] {
         let e = c
             .call::<Value>(&td, methods::NODE_SET_CONFIG, changes(&[("log.level", json!("trace")), (key, json!(true))]))
             .await
             .unwrap_err();
-        assert_eq!(code(&e), (ErrorCode::Forbidden, Some(key.into()), Some("tighten_only".into())), "{key}");
+        assert_eq!(code(&e), (ErrorCode::Forbidden, Some(key.into()), Some("owner_password_unset".into())), "{key}");
     }
     assert_eq!(file(&td), before);
     assert!(!td.ctx.config.get().permissions.allow_dangerous_modes && !td.ctx.config.get().preview.enabled);
@@ -397,17 +411,588 @@ async fn the_security_switches_can_be_turned_off_but_not_back_on() {
     let _: NodeConfigResult =
         c.call(&td, methods::NODE_SET_CONFIG, changes(&[("preview.enabled", json!(false))])).await.unwrap();
 
-    // 审计里能看到是谁、关了什么
+    // 审计里能看到是谁、关了什么（收紧不带 owner_confirmed）
     let entries = audit(&td).await;
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().all(|e| e.device_name == "stolen-phone"));
     let e = entries.iter().find(|e| e.target.as_deref() == Some("permissions.allow_dangerous_modes")).unwrap();
     assert_eq!(e.detail, json!({ "old": true, "new": false }));
 
-    // 在机器上放宽（本机 CLI 的 `anycon config set`）仍然可以：远程的限制不影响机器主人
+    // 在机器上放宽（本机 CLI 的 `anycon config set`）仍然可以
     anycon_daemon::config::set_value_blocking(&td.paths, "preview.enabled", "true").await.unwrap();
     td.ctx.config.reload().unwrap();
     assert!(td.ctx.config.get().preview.enabled);
+    td.shutdown().await;
+}
+
+const OWNER_PW: &str = "owner password 1";
+
+fn local_caller() -> Caller {
+    Caller::local_cli()
+}
+
+async fn owner_row(td: &TestDaemon) -> anycon_daemon::store::EnrollPasswordRow {
+    td.ctx.store.enroll_password_get().await.unwrap().expect("a node password")
+}
+
+fn with_password(pairs: &[(&str, Value)], pw: &str) -> Value {
+    let mut v = changes(pairs);
+    v["password"] = json!(pw);
+    v
+}
+
+/// 主人确认的每一种失败原因、一项都不写、没有放宽时不看口令、成功时审计带 `owner_confirmed`、其他设备收到通知。
+#[tokio::test]
+async fn loosening_needs_a_trusted_password_and_reports_every_reason() {
+    let td = TestDaemon::start().await;
+    let mut phone = td.hub_client("dev-phone", "Phone");
+    let mut watcher = td.hub_client("dev-watch", "Watcher");
+    let _: NodeConfigResult = phone
+        .call(
+            &td,
+            methods::NODE_SET_CONFIG,
+            changes(&[("preview.enabled", json!(false)), ("twin.accept_links", json!(false))]),
+        )
+        .await
+        .unwrap();
+    let before = file(&td);
+    let _ = watcher.drain_now();
+    let loosen = || {
+        changes(&[("log.level", json!("debug")), ("preview.enabled", json!(true)), ("twin.accept_links", json!(true))])
+    };
+    let reason = |e: &RpcError| {
+        let (c, f, r) = code(e);
+        assert_eq!(
+            (c, f.as_deref()),
+            (ErrorCode::Forbidden, Some("preview.enabled")),
+            "the first loosening key is the field"
+        );
+        r.unwrap()
+    };
+
+    // 节点没有口令
+    let e = phone.call::<Value>(&td, methods::NODE_SET_CONFIG, loosen()).await.unwrap_err();
+    assert_eq!(reason(&e), "owner_password_unset");
+    let r: NodeConfigResult = phone.call(&td, methods::NODE_GET_CONFIG, json!({})).await.unwrap();
+    assert_eq!(r.owner_confirm.unwrap().status, OwnerConfirmStatus::Unset);
+
+    // 远程设了一个口令（节点还没有口令时可以直接设）：不可信，带对了也不行
+    phone.call::<Value>(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({ "password": OWNER_PW })).await.unwrap();
+    assert!(!owner_row(&td).await.trusted);
+    let st: NodeEnrollStatusResult = phone.call(&td, methods::NODE_ENROLL_STATUS, json!({})).await.unwrap();
+    assert!(st.password.set && !st.password.trusted);
+    let r: NodeConfigResult = phone.call(&td, methods::NODE_GET_CONFIG, json!({})).await.unwrap();
+    assert_eq!(r.owner_confirm.unwrap().status, OwnerConfirmStatus::Untrusted);
+    let e = phone
+        .call::<Value>(&td, methods::NODE_SET_CONFIG, with_password(&[("preview.enabled", json!(true))], OWNER_PW))
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&e), "owner_password_untrusted");
+    assert_eq!(owner_row(&td).await.owner_failures, 0, "an untrusted password is not even tried");
+
+    // 在机器上设一次：可信
+    let mut cli = td.local_cli_client();
+    cli.call::<Value>(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({ "password": OWNER_PW })).await.unwrap();
+    assert!(owner_row(&td).await.trusted);
+    let st: NodeEnrollStatusResult = phone.call(&td, methods::NODE_ENROLL_STATUS, json!({})).await.unwrap();
+    assert!(st.password.trusted);
+    let r: NodeConfigResult = phone.call(&td, methods::NODE_GET_CONFIG, json!({})).await.unwrap();
+    assert_eq!(r.owner_confirm, Some(OwnerConfirm { status: OwnerConfirmStatus::Ready, retry_after_ms: None }));
+
+    // 没带口令 / 口令不对
+    let e = phone.call::<Value>(&td, methods::NODE_SET_CONFIG, loosen()).await.unwrap_err();
+    assert_eq!(reason(&e), "owner_required");
+    let e = phone
+        .call::<Value>(
+            &td,
+            methods::NODE_SET_CONFIG,
+            with_password(
+                &loosen()["changes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| (c["key"].as_str().unwrap().to_string(), c["value"].clone()))
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.clone()))
+                    .collect::<Vec<_>>(),
+                "not the password",
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&e), "owner_wrong_password");
+    assert_eq!(owner_row(&td).await.owner_failures, 1);
+    // 一项都没写（包括不要求确认的 log.level）
+    assert_eq!(file(&td), before);
+    assert!(!td.ctx.config.get().preview.enabled && td.ctx.config.get().log.level == "info");
+
+    // 没有放宽的改动：口令完全被忽略，不校验、不计数
+    let _: NodeConfigResult = phone
+        .call(
+            &td,
+            methods::NODE_SET_CONFIG,
+            with_password(&[("log.level", json!("warn"))], "garbage that is never checked"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(td.ctx.config.get().log.level, "warn");
+    assert_eq!(owner_row(&td).await.owner_failures, 1);
+
+    // 对了：写入，审计带 owner_confirmed，失败计数清零
+    let r: NodeConfigResult = phone
+        .call(
+            &td,
+            methods::NODE_SET_CONFIG,
+            with_password(
+                &[("log.level", json!("debug")), ("preview.enabled", json!(true)), ("twin.accept_links", json!(true))],
+                OWNER_PW,
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(item(&r, "preview.enabled").value, json!(true));
+    assert!(td.ctx.config.get().preview.enabled && td.ctx.config.get().twin.accept_links);
+    assert_eq!(owner_row(&td).await.owner_failures, 0);
+    let changed = audit(&td).await;
+    let detail = |key: &str| changed.iter().find(|e| e.target.as_deref() == Some(key)).unwrap().detail.clone();
+    assert_eq!(detail("preview.enabled"), json!({ "old": false, "new": true, "owner_confirmed": true }));
+    assert_eq!(detail("twin.accept_links"), json!({ "old": false, "new": true, "owner_confirmed": true }));
+    assert_eq!(detail("log.level"), json!({ "old": "warn", "new": "debug" }), "only the loosening carries the flag");
+    // 被拒的确认进了审计：键名和原因，没有口令
+    let all = td.ctx.audit.query(None, None, 500).await;
+    let rejected: Vec<&AuditEntry> = all.iter().filter(|e| e.action == "config.owner_rejected").collect();
+    let reasons: Vec<&str> = rejected.iter().map(|e| e.detail["reason"].as_str().unwrap()).collect();
+    for want in ["owner_password_unset", "owner_password_untrusted", "owner_required", "owner_wrong_password"] {
+        assert!(reasons.contains(&want), "{want} missing from {reasons:?}");
+    }
+    assert!(rejected.iter().all(|e| e.detail["keys"].as_array().unwrap().iter().any(|k| k == "preview.enabled")));
+    let dump = serde_json::to_string(&all).unwrap();
+    assert!(!dump.contains(OWNER_PW) && !dump.contains("not the password") && !dump.contains("garbage"), "{dump}");
+    // 其他已配对设备收到 settings_changed
+    let n = watcher
+        .wait_notification(Duration::from_secs(5), |n| {
+            n.method == methods::NODE_SECURITY_EVENT
+                && n.params["kind"] == "settings_changed"
+                && n.params["by_device"] == "dev-phone"
+        })
+        .await;
+    assert!(n.is_some(), "a loosening is announced to the other devices");
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn owner_confirmation_backs_off_separately_from_enrollment_and_is_not_reset_remotely() {
+    let td = TestDaemon::start().await;
+    let mut phone = td.hub_client("dev-phone", "Phone");
+    let mut watcher = td.hub_client("dev-watch", "Watcher");
+    td.ctx.enroll.set_password(&local_caller(), Some(OWNER_PW.into())).await.unwrap();
+    anycon_daemon::config::set_value_blocking(&td.paths, "twin.enabled", "false").await.unwrap();
+    td.ctx.config.reload().unwrap();
+    let _ = watcher.drain_now();
+    let attempt = |pw: &str| with_password(&[("twin.enabled", json!(true))], pw);
+
+    for n in 1..=3u32 {
+        let e = phone.call::<Value>(&td, methods::NODE_SET_CONFIG, attempt("wrong password")).await.unwrap_err();
+        assert_eq!(code(&e).2.as_deref(), Some("owner_wrong_password"), "attempt {n}");
+        assert_eq!(owner_row(&td).await.owner_failures, n);
+    }
+    // 第 3 次连续失败：通知其他设备
+    let n = watcher
+        .wait_notification(Duration::from_secs(5), |n| {
+            n.method == methods::NODE_SECURITY_EVENT && n.params["kind"] == "password_failures"
+        })
+        .await
+        .expect("three failures in a row are announced");
+    assert_eq!(n.params["failures"], 3);
+
+    // 退避中：连对的口令也不收，带 retry_after_ms，不再计数
+    let e = phone.call::<Value>(&td, methods::NODE_SET_CONFIG, attempt(OWNER_PW)).await.unwrap_err();
+    assert_eq!(code(&e).2.as_deref(), Some("owner_backoff"));
+    let wait = e.data.as_ref().unwrap().retry_after_ms.expect("retry_after_ms");
+    assert!((50_000..=60_000).contains(&wait), "{wait}");
+    assert_eq!(owner_row(&td).await.owner_failures, 3);
+    let r: NodeConfigResult = phone.call(&td, methods::NODE_GET_CONFIG, json!({})).await.unwrap();
+    let oc = r.owner_confirm.unwrap();
+    assert_eq!(oc.status, OwnerConfirmStatus::Ready);
+    assert!(oc.retry_after_ms.is_some_and(|ms| ms > 0 && ms <= 60_000), "{oc:?}");
+
+    // `node.set_enroll_enabled { password: true }` 清的是接入的计数，不是这个
+    td.ctx.store.enroll_password_record(5, 0, false).await.unwrap();
+    phone.call::<Value>(&td, methods::NODE_SET_ENROLL_ENABLED, json!({ "password": true })).await.unwrap();
+    let row = owner_row(&td).await;
+    assert_eq!(
+        (row.failures, row.owner_failures),
+        (0, 3),
+        "the enrollment counter was reset, the owner counter was not"
+    );
+    let e = phone.call::<Value>(&td, methods::NODE_SET_CONFIG, attempt(OWNER_PW)).await.unwrap_err();
+    assert_eq!(code(&e).2.as_deref(), Some("owner_backoff"));
+
+    // 退避期满：第 4 次错了要等 2 分钟；之后 4、8…，24 小时封顶
+    td.ctx.enroll.clock().advance(61_000);
+    let e = phone.call::<Value>(&td, methods::NODE_SET_CONFIG, attempt("wrong password")).await.unwrap_err();
+    assert_eq!(code(&e).2.as_deref(), Some("owner_wrong_password"));
+    assert_eq!(owner_row(&td).await.owner_failures, 4);
+    let e = phone.call::<Value>(&td, methods::NODE_SET_CONFIG, attempt(OWNER_PW)).await.unwrap_err();
+    let wait = e.data.as_ref().unwrap().retry_after_ms.unwrap();
+    assert!((110_000..=120_000).contains(&wait), "{wait}");
+    // 期满之后对的口令通过，计数清零
+    td.ctx.enroll.clock().advance(121_000);
+    let _: NodeConfigResult = phone.call(&td, methods::NODE_SET_CONFIG, attempt(OWNER_PW)).await.unwrap();
+    assert!(td.ctx.config.get().twin.enabled);
+    let row = owner_row(&td).await;
+    assert_eq!((row.owner_failures, row.owner_next_allowed_at_ms), (0, 0));
+
+    // 在机器上重设口令也清零
+    td.ctx.store.enroll_password_owner_record(7, u64::MAX / 2).await.unwrap();
+    td.ctx.enroll.set_password(&local_caller(), Some("another owner pw".into())).await.unwrap();
+    let row = owner_row(&td).await;
+    assert_eq!((row.owner_failures, row.owner_next_allowed_at_ms, row.trusted), (0, 0, true));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_owner_attempts_cannot_get_around_the_backoff() {
+    let td = TestDaemon::start().await;
+    td.ctx.enroll.set_password(&local_caller(), Some(OWNER_PW.into())).await.unwrap();
+    anycon_daemon::config::set_value_blocking(&td.paths, "preview.enabled", "false").await.unwrap();
+    td.ctx.config.reload().unwrap();
+    let mut clients: Vec<_> = (0..6).map(|i| td.hub_client(&format!("dev-{i}"), "Phone")).collect();
+    let body = with_password(&[("preview.enabled", json!(true))], "wrong password");
+    let results = futures_join(&td, &mut clients, &body).await;
+    let wrong = results.iter().filter(|r| r.as_deref() == Some("owner_wrong_password")).count();
+    let backoff = results.iter().filter(|r| r.as_deref() == Some("owner_backoff")).count();
+    assert_eq!(
+        (wrong, backoff),
+        (3, 3),
+        "{results:?}: only three guesses fit before the backoff, however they interleave"
+    );
+    assert_eq!(owner_row(&td).await.owner_failures, 3);
+    td.shutdown().await;
+}
+
+/// 三个会校验主人口令的入口（放宽类的 `node.set_config`、远程改口令、`api` 后端）共用一个计数：同时各打 3 次错的口令，
+/// 过了退避挡板、真正做了校验的次数合计恰好是 3。
+#[tokio::test]
+async fn the_three_owner_entry_points_share_one_backoff_when_raced() {
+    let td = TestDaemon::start().await;
+    td.ctx.enroll.set_password(&local_caller(), Some(OWNER_PW.into())).await.unwrap();
+    anycon_daemon::config::set_value_blocking(&td.paths, "preview.enabled", "false").await.unwrap();
+    td.ctx.config.reload().unwrap();
+    let mut clients: Vec<_> = (0..9).map(|i| td.hub_client(&format!("dev-{i}"), "Phone")).collect();
+    let calls = clients.iter_mut().enumerate().map(|(i, c)| {
+        let td = &td;
+        async move {
+            let (method, body) = match i % 3 {
+                0 => (methods::NODE_SET_CONFIG, with_password(&[("preview.enabled", json!(true))], "wrong password")),
+                1 => (
+                    methods::NODE_SET_ENROLL_PASSWORD,
+                    json!({ "password": "attacker pw 1", "current_password": "wrong password" }),
+                ),
+                _ => (
+                    methods::NODE_SET_JUDGE_BACKEND,
+                    json!({
+                        "name": format!("b{i}"), "kind": "api", "format": "openai", "model": "m",
+                        "api_key": "k", "password": "wrong password"
+                    }),
+                ),
+            };
+            c.call::<Value>(td, method, body).await.unwrap_err().data.and_then(|d| d.reason)
+        }
+    });
+    let results = futures::future::join_all(calls).await;
+    let wrong = results.iter().filter(|r| r.as_deref() == Some("owner_wrong_password")).count();
+    let backoff = results.iter().filter(|r| r.as_deref() == Some("owner_backoff")).count();
+    assert_eq!(
+        (wrong, backoff),
+        (3, 6),
+        "{results:?}: three verifications in total, however the entry points interleave"
+    );
+    assert_eq!(owner_row(&td).await.owner_failures, 3);
+    // 谁也没改成：口令没变、配置没变、后端没建
+    assert!(!td.ctx.config.get().preview.enabled && !file(&td).contains("judge"));
+    td.shutdown().await;
+}
+
+async fn futures_join(
+    td: &TestDaemon,
+    clients: &mut [anycon_daemon::testutil::TestClient],
+    body: &Value,
+) -> Vec<Option<String>> {
+    let calls = clients.iter_mut().map(|c| async move {
+        c.call::<Value>(td, methods::NODE_SET_CONFIG, body.clone()).await.unwrap_err().data.and_then(|d| d.reason)
+    });
+    futures::future::join_all(calls).await
+}
+
+#[tokio::test]
+async fn a_remote_device_needs_the_current_password_to_change_or_clear_it() {
+    let td = TestDaemon::start().await;
+    let mut phone = td.hub_client("dev-phone", "Phone");
+    let mut cli = td.local_cli_client();
+    let status = |td: &TestDaemon| {
+        let td_store = td.ctx.store.clone();
+        async move { td_store.enroll_password_get().await.unwrap() }
+    };
+
+    // 没有口令：远程可以直接设，不可信
+    phone
+        .call::<Value>(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({ "password": "first remote pw" }))
+        .await
+        .unwrap();
+    assert!(!status(&td).await.unwrap().trusted);
+    // 已经有了：改要带当前口令。缺 -> current_password_required；错 -> owner_wrong_password；对 -> 改成，来历不变（仍不可信）
+    let e = phone
+        .call::<Value>(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({ "password": "attacker pw 1" }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (e.data.as_ref().unwrap().code, e.data.as_ref().unwrap().reason.as_deref()),
+        (ErrorCode::Forbidden, Some("current_password_required"))
+    );
+    let e = phone
+        .call::<Value>(
+            &td,
+            methods::NODE_SET_ENROLL_PASSWORD,
+            json!({ "password": "attacker pw 1", "current_password": "nope nope nope" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).2.as_deref(), Some("owner_wrong_password"));
+    let e = phone
+        .call::<Value>(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({ "current_password": "nope nope nope" }))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).2.as_deref(), Some("owner_wrong_password"), "clearing needs it too");
+    assert_eq!(status(&td).await.unwrap().owner_failures, 2);
+    phone
+        .call::<Value>(
+            &td,
+            methods::NODE_SET_ENROLL_PASSWORD,
+            json!({ "password": "second remote pw", "current_password": "first remote pw" }),
+        )
+        .await
+        .unwrap();
+    let row = status(&td).await.unwrap();
+    assert!(
+        !row.trusted && row.owner_failures == 0,
+        "success clears the counter; a remotely set password stays untrusted"
+    );
+
+    // 本机设：不需要当前口令，可信
+    cli.call::<Value>(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({ "password": "machine password" })).await.unwrap();
+    assert!(status(&td).await.unwrap().trusted);
+    // 远程改可信的口令：新口令沿用可信
+    phone
+        .call::<Value>(
+            &td,
+            methods::NODE_SET_ENROLL_PASSWORD,
+            json!({ "password": "changed remotely", "current_password": "machine password" }),
+        )
+        .await
+        .unwrap();
+    let row = status(&td).await.unwrap();
+    assert!(row.trusted, "a password changed with the right current password keeps its origin");
+    // 新口令生效：旧的不再通过
+    let e = phone
+        .call::<Value>(
+            &td,
+            methods::NODE_SET_ENROLL_PASSWORD,
+            json!({ "password": "x pass word", "current_password": "machine password" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).2.as_deref(), Some("owner_wrong_password"));
+
+    // 共用同一个退避：改口令连错 3 次，放宽配置也要等
+    for _ in 0..2 {
+        let _ = phone
+            .call::<Value>(
+                &td,
+                methods::NODE_SET_ENROLL_PASSWORD,
+                json!({ "password": "x pass word", "current_password": "wrong one" }),
+            )
+            .await;
+    }
+    assert_eq!(status(&td).await.unwrap().owner_failures, 3);
+    let e = phone
+        .call::<Value>(
+            &td,
+            methods::NODE_SET_ENROLL_PASSWORD,
+            json!({ "password": "x pass word", "current_password": "changed remotely" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).2.as_deref(), Some("owner_backoff"));
+    assert!(e.data.unwrap().retry_after_ms.is_some());
+    anycon_daemon::config::set_value_blocking(&td.paths, "twin.enabled", "false").await.unwrap();
+    td.ctx.config.reload().unwrap();
+    let e = phone
+        .call::<Value>(
+            &td,
+            methods::NODE_SET_CONFIG,
+            with_password(&[("twin.enabled", json!(true))], "changed remotely"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).2.as_deref(), Some("owner_backoff"));
+    // 本机不受退避影响，也不需要当前口令；清除不需要
+    cli.call::<Value>(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({})).await.unwrap();
+    assert!(status(&td).await.is_none());
+    let audit_all = td.ctx.audit.query(None, None, 500).await;
+    assert!(audit_all
+        .iter()
+        .any(|e| e.action == "enroll.password_change_rejected" && e.detail["reason"] == "current_password_required"));
+    let dump = serde_json::to_string(&audit_all).unwrap();
+    for secret in
+        ["first remote pw", "second remote pw", "machine password", "changed remotely", "wrong one", "attacker pw 1"]
+    {
+        assert!(!dump.contains(secret), "{secret} leaked into the audit log");
+    }
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn list_keys_need_the_opt_in_and_are_written_as_toml_arrays() {
+    let td = TestDaemon::start_with(&[("workspace.link_roots", "[\"~/a\", \"~/b\"]")], false).await;
+    let mut phone = td.hub_client("dev-phone", "Phone");
+    // 没带 extended：和以前一样，没有列表项；带了才有
+    let plain: NodeConfigResult = phone.call(&td, methods::NODE_GET_CONFIG, Value::Null).await.unwrap();
+    assert!(plain.items.iter().all(|i| i.kind != ConfigValueKind::List));
+    let r: NodeConfigResult = phone.call(&td, methods::NODE_GET_CONFIG, json!({ "extended": true })).await.unwrap();
+    let l = item(&r, "workspace.link_roots");
+    assert_eq!(
+        (l.kind, l.editable, l.value.clone(), l.max),
+        (ConfigValueKind::List, ConfigEditable::TightenOnly, json!(["~/a", "~/b"]), Some(32))
+    );
+    assert_eq!(item(&r, "permissions.session_env_allow").value, json!([]));
+    assert_eq!(item(&r, "agents.fake.dangerous_modes").kind, ConfigValueKind::List);
+    // 写列表键不受 extended 影响，返回的项由 extended 决定
+    let r: NodeConfigResult =
+        phone.call(&td, methods::NODE_SET_CONFIG, changes(&[("workspace.link_roots", json!(["~/a"]))])).await.unwrap();
+    assert!(r.items.iter().all(|i| i.kind != ConfigValueKind::List));
+    let mut body = changes(&[("workspace.link_roots", json!(["~/a"]))]);
+    body["extended"] = json!(true);
+    let r: NodeConfigResult = phone.call(&td, methods::NODE_SET_CONFIG, body.clone()).await.unwrap();
+    assert_eq!(
+        item(&r, "workspace.link_roots").value,
+        json!(["~/a"]),
+        "a no-op still returns the list items when asked"
+    );
+    assert!(file(&td).contains("link_roots = [\"~/a\"]"), "{}", file(&td));
+    assert_eq!(td.ctx.config.get().workspace.link_roots, vec!["~/a".to_string()]);
+    // 收紧到空：不需要口令
+    let _: NodeConfigResult =
+        phone.call(&td, methods::NODE_SET_CONFIG, changes(&[("workspace.link_roots", json!([]))])).await.unwrap();
+    assert!(td.ctx.config.get().workspace.link_roots.is_empty());
+    // 加条目：要口令；写出来是数组，其他内容和注释都在
+    let before = file(&td);
+    let e = phone
+        .call::<Value>(&td, methods::NODE_SET_CONFIG, changes(&[("workspace.link_roots", json!(["/srv/x"]))]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        code(&e),
+        (ErrorCode::Forbidden, Some("workspace.link_roots".into()), Some("owner_password_unset".into()))
+    );
+    assert_eq!(file(&td), before);
+    td.ctx.enroll.set_password(&local_caller(), Some(OWNER_PW.into())).await.unwrap();
+    let _: NodeConfigResult = phone
+        .call(
+            &td,
+            methods::NODE_SET_CONFIG,
+            with_password(
+                &[
+                    ("workspace.link_roots", json!(["/srv/x", "~/y"])),
+                    ("permissions.session_env_allow", json!(["MY_FLAG", "FEATURE_*"])),
+                ],
+                OWNER_PW,
+            ),
+        )
+        .await
+        .unwrap();
+    let cfg = td.ctx.config.get();
+    assert_eq!(cfg.workspace.link_roots, vec!["/srv/x".to_string(), "~/y".to_string()]);
+    assert_eq!(cfg.permissions.session_env_allow, vec!["MY_FLAG".to_string(), "FEATURE_*".to_string()]);
+    // 条目不合法：invalid，先于主人确认
+    let e = phone
+        .call::<Value>(&td, methods::NODE_SET_CONFIG, changes(&[("workspace.link_roots", json!(["relative"]))]))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), (ErrorCode::Invalid, Some("workspace.link_roots".into()), Some("format".into())));
+    // dangerous_modes：标得更多是收紧；少标是放宽
+    let _: NodeConfigResult = phone
+        .call(&td, methods::NODE_SET_CONFIG, changes(&[("agents.fake.dangerous_modes", json!(["yolo"]))]))
+        .await
+        .unwrap();
+    assert_eq!(td.ctx.config.get().adapter_config("fake").unwrap().dangerous_modes, vec!["yolo".to_string()]);
+    let e = phone
+        .call::<Value>(&td, methods::NODE_SET_CONFIG, changes(&[("agents.fake.dangerous_modes", json!([]))]))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).2.as_deref(), Some("owner_required"));
+    let _: NodeConfigResult = phone
+        .call(&td, methods::NODE_SET_CONFIG, with_password(&[("agents.fake.dangerous_modes", json!([]))], OWNER_PW))
+        .await
+        .unwrap();
+    assert!(td.ctx.config.get().adapter_config("fake").unwrap().dangerous_modes.is_empty());
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn history_retention_shortening_needs_the_password_and_the_new_any_keys_apply_at_once() {
+    let td = TestDaemon::start().await;
+    let mut phone = td.hub_client("dev-phone", "Phone");
+    td.ctx.enroll.set_password(&local_caller(), Some(OWNER_PW.into())).await.unwrap();
+    let e = phone
+        .call::<Value>(&td, methods::NODE_SET_CONFIG, changes(&[("sessions.history_retention", json!("30d"))]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        code(&e),
+        (ErrorCode::Forbidden, Some("sessions.history_retention".into()), Some("owner_required".into()))
+    );
+    assert!(td.ctx.config.get().history_retention().is_none());
+    let _: NodeConfigResult = phone
+        .call(&td, methods::NODE_SET_CONFIG, with_password(&[("sessions.history_retention", json!("30d"))], OWNER_PW))
+        .await
+        .unwrap();
+    assert_eq!(td.ctx.config.get().history_retention(), Some(Duration::from_secs(30 * 86400)));
+    // 变长不用口令
+    let _: NodeConfigResult = phone
+        .call(&td, methods::NODE_SET_CONFIG, changes(&[("sessions.history_retention", json!("forever"))]))
+        .await
+        .unwrap();
+    assert!(td.ctx.config.get().history_retention().is_none());
+
+    // 新的任意改的键
+    let _: NodeConfigResult = phone
+        .call(
+            &td,
+            methods::NODE_SET_CONFIG,
+            // 回收站保留期从缺省缩短到 3 天是放宽，要口令；其余的键口令被忽略
+            with_password(
+                &[
+                    ("sessions.max_attachment_bytes", json!("4MiB")),
+                    ("workspace.trash_retention_days", json!(3)),
+                    ("workspace.scratch_retention_days", json!(0)),
+                    ("worktree.include_max_files", json!(50)),
+                    ("worktree.include_max_bytes", json!("16MiB")),
+                    ("agents.probe_interval", json!("10m")),
+                    ("agents.fake.enabled", json!(false)),
+                ],
+                OWNER_PW,
+            ),
+        )
+        .await
+        .unwrap();
+    let cfg = td.ctx.config.get();
+    assert_eq!(cfg.max_attachment_bytes(), 4 * 1024 * 1024);
+    assert_eq!((cfg.workspace.trash_retention_days, cfg.workspace.scratch_retention_days), (3, 0));
+    assert_eq!((cfg.worktree.include_max_files, cfg.worktree_include_max_bytes()), (50, 16 * 1024 * 1024));
+    assert_eq!(cfg.probe_interval(), Duration::from_secs(600));
+    assert!(!cfg.adapter_config("fake").unwrap().enabled);
     td.shutdown().await;
 }
 
@@ -637,7 +1222,7 @@ async fn twin_switch_only_tightens_and_advisor_selects_configured_backends() {
         false,
     )
     .await;
-    let mut c = td.local_cli_client();
+    let mut c = td.hub_client("dev-phone", "Phone");
     let r: NodeConfigResult = c.call(&td, methods::NODE_GET_CONFIG, json!({})).await.unwrap();
     assert_eq!(item(&r, "twin.enabled").value, json!(true));
     assert_eq!(item(&r, "twin.enabled").editable, ConfigEditable::TightenOnly);
@@ -667,7 +1252,7 @@ async fn twin_switch_only_tightens_and_advisor_selects_configured_backends() {
         )
         .await
         .unwrap_err();
-    assert_eq!(code(&e), (ErrorCode::Forbidden, Some("twin.enabled".into()), Some("tighten_only".into())));
+    assert_eq!(code(&e), (ErrorCode::Forbidden, Some("twin.enabled".into()), Some("owner_password_unset".into())));
     assert_eq!(td.ctx.config.get().judge.advisor, "local");
     let e = c
         .call::<Value>(&td, methods::NODE_SET_CONFIG, changes(&[("judge.advisor", json!("missing"))]))

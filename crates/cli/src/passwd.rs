@@ -285,6 +285,9 @@ pub async fn passwd(app: &App, a: PasswdArgs) -> Result<u8> {
     if a.status {
         return status(app).await;
     }
+    // 设置 / 修改 / 清除口令、启用 / 停用口令接入都会改节点的安全状态：在 anycon 拉起的 agent 里不让做。
+    // 护栏，不是安全边界（和 `anycon config set` 一样，agent 能清掉环境变量，也能直接发 RPC）。
+    crate::commands::refuse_inside_agent_session("passwd")?;
     if a.clear {
         return clear(app, a.yes).await;
     }
@@ -317,8 +320,11 @@ async fn set(app: &App, from_stdin: bool) -> Result<u8> {
     };
     check_length(&pw)?;
     let conn = app.local_conn().await?;
-    conn.call_raw(methods::NODE_SET_ENROLL_PASSWORD, NodeSetEnrollPasswordParams { password: Some((*pw).clone()) })
-        .await?;
+    conn.call_raw(
+        methods::NODE_SET_ENROLL_PASSWORD,
+        NodeSetEnrollPasswordParams { password: Some((*pw).clone()), ..Default::default() },
+    )
+    .await?;
     if app.json() {
         app.out.json_line(&json!({ "password": "set" }));
     } else {
@@ -326,6 +332,7 @@ async fn set(app: &App, from_stdin: bool) -> Result<u8> {
         println!(
             "With it you can unlock this node from a new device when no paired device is at hand (`anycon connect <hub-url> --via password`, or the unlock page in the web UI)."
         );
+        println!("It can also confirm security-relevant setting changes made from your paired devices.");
     }
     Ok(0)
 }
@@ -340,7 +347,7 @@ async fn clear(app: &App, yes: bool) -> Result<u8> {
         }
     }
     let conn = app.local_conn().await?;
-    conn.call_raw(methods::NODE_SET_ENROLL_PASSWORD, NodeSetEnrollPasswordParams { password: None }).await?;
+    conn.call_raw(methods::NODE_SET_ENROLL_PASSWORD, NodeSetEnrollPasswordParams::default()).await?;
     if app.json() {
         app.out.json_line(&json!({ "password": "cleared" }));
     } else {
@@ -443,6 +450,11 @@ pub fn render_status(st: &NodeEnrollStatusResult) -> String {
             "not set".to_string()
         }
     ));
+    if p.set && !p.trusted {
+        out.push_str(
+            "                 (set from a paired device: it cannot confirm setting changes until you run `anycon passwd` here)\n",
+        );
+    }
     let state = match p.state {
         EnrollPasswordState::Enabled => "enabled",
         EnrollPasswordState::Disabled => "disabled",
@@ -652,6 +664,7 @@ mod tests {
                 retry_after_ms: None,
                 set_at_ms: None,
                 set_by: None,
+                trusted: false,
             },
             true,
         );
@@ -665,12 +678,16 @@ mod tests {
                 retry_after_ms: Some(90_500),
                 set_at_ms: Some(anycon_daemon::util::now_ms()),
                 set_by: Some("local".into()),
+                trusted: true,
             },
             false,
         );
         let t = render_status(&backing_off);
+        assert!(!t.contains("cannot confirm"), "a password set on the machine needs no note: {t}");
         assert!(t.contains("set just now, by local") && t.contains("4 in a row") && t.contains("91 s"), "{t}");
         assert!(t.contains("scan / join code: off"), "{t}");
+        let remote = status_of(EnrollPasswordStatus { trusted: false, ..backing_off.password.clone() }, true);
+        assert!(render_status(&remote).contains("cannot confirm setting changes until you run `anycon passwd` here"));
         let locked = status_of(
             EnrollPasswordStatus { state: EnrollPasswordState::Locked, failures: 10, ..backing_off.password.clone() },
             true,

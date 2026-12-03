@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { ArrowUp, Check, ChevronRight, Folder, FolderOpen, GitBranch } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { LinkBlock, WorkspaceBrowseResult } from '@/protocol'
@@ -6,6 +7,9 @@ import { browseFolders } from '@/features/workspace/actions'
 import { baseName, crumbsFor } from '@/features/workspace/paths'
 import { describeError, describeErrorIn } from '@/lib/errors'
 import { isImeKey } from '@/lib/ime'
+import { useNodeParam } from '@/lib/nav'
+import { managedSuffix, remoteSettings } from '@/lib/remoteSettings'
+import { useNodes } from '@/stores/nodes'
 import { RpcCallError } from '@/transport/rpcClient'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
@@ -19,6 +23,8 @@ export interface FolderPickerProps {
   onSelect: (path: string) => void
   /** 第一次 `workspace.browse` 就返回 `forbidden`（`link_roots` 为空）：整个功能在这个节点上不可用。 */
   onUnavailable?: () => void
+  /** 点「打开节点设置」离开当前页面之前（外面的对话框要关掉）。 */
+  onLeave?: () => void
 }
 
 /**
@@ -27,8 +33,12 @@ export interface FolderPickerProps {
  * 点目录名进入，点「选择」选中（`linkable = false` 的不给选择按钮，但能进入）。
  * 注意：它常被放在 `<form>` 里，所以自己不用 `<form>`（嵌套是非法的），路径框的回车自己处理。
  */
-export function FolderPicker({ nodeId, selected, onSelect, onUnavailable }: FolderPickerProps) {
+export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeave }: FolderPickerProps) {
   const { t } = useTranslation()
+  const nodeParam = useNodeParam(nodeId)
+  // 能在 Web UI 里改「可以关联的目录」的节点：说明指向节点设置；旧节点只能在配置文件里改
+  const info = useNodes((s) => s.byId[nodeId]?.info)
+  const managed = managedSuffix(info)
   const [result, setResult] = useState<WorkspaceBrowseResult | null>(null)
   const [loading, setLoading] = useState(true)
   const [showHidden, setShowHidden] = useState(false)
@@ -47,9 +57,11 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable }: Fold
   const seq = useRef(0)
   const crumbsRef = useRef<HTMLElement>(null)
   const unavailableCb = useRef(onUnavailable)
+  const managedRef = useRef(managed)
   const reasonId = useId()
   useEffect(() => {
     unavailableCb.current = onUnavailable
+    managedRef.current = managed
   })
 
   const load = useCallback(
@@ -82,7 +94,7 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable }: Fold
             setError(t(`folderPicker.errors.protected_${hit.blocked}`, { name: hit.name }))
             setErrorKind('protected')
           } else {
-            setError(describeErrorIn(e, t, 'folderPicker.errors'))
+            setError(describeErrorIn(e, t, 'folderPicker.errors', managedRef.current))
             setErrorKind('error')
           }
           setLoadError(describeError(e, t))
@@ -112,7 +124,12 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable }: Fold
       <Card tone="warning" className="p-3" testId="folder-picker-unavailable">
         <div role="status" className="space-y-1 text-sm">
           <p className="font-medium">{t('folderPicker.unavailableTitle')}</p>
-          <p className="text-fg-muted">{t('folderPicker.unavailableBody')}</p>
+          <p className="text-fg-muted">{t(`folderPicker.unavailableBody${managed}`)}</p>
+          {remoteSettings(info) ? (
+            <Link to="/n/$node/settings" params={{ node: nodeParam }} search={{ tab: 'workspace' }} onClick={onLeave} className="inline-block text-accent-text hover:underline" data-testid="folder-picker-settings-link">
+              {t('folderPicker.openSettings')}
+            </Link>
+          ) : null}
         </div>
       </Card>
     )
@@ -139,7 +156,7 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable }: Fold
     if (p && !loading) void load(p, showHidden)
   }
   // 不能关联的原因（`blocked`）；daemon 以后加了新的原因也有兜底文案
-  const blockedText = (b: LinkBlock): string => t(`folderPicker.blocked.${b}`, { defaultValue: t('folderPicker.cannotLinkHint') })
+  const blockedText = (b: LinkBlock): string => t(`folderPicker.blocked.${b}${managed}`, { defaultValue: t(`folderPicker.blocked.${b}`, { defaultValue: t('folderPicker.cannotLinkHint') }) })
   const crumbs = crumbsFor(result.path, result.roots)
   const currentRoot = crumbs[0]?.path ?? result.path
   const currentSelected = selected !== null && selected === result.path

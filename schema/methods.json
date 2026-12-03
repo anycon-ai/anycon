@@ -74,7 +74,7 @@
   {
     "direction": "request",
     "name": "node.get_config",
-    "params": null,
+    "params": "NodeGetConfigParams",
     "result": "NodeConfigResult"
   },
   {
@@ -82,6 +82,18 @@
     "name": "node.set_config",
     "params": "NodeSetConfigParams",
     "result": "NodeConfigResult"
+  },
+  {
+    "direction": "request",
+    "name": "node.set_judge_backend",
+    "params": "NodeSetJudgeBackendParams",
+    "result": "JudgeInfo"
+  },
+  {
+    "direction": "request",
+    "name": "node.delete_judge_backend",
+    "params": "NodeDeleteJudgeBackendParams",
+    "result": "JudgeInfo"
   },
   {
     "direction": "request",
@@ -790,5 +802,11 @@
     "name": "preview.ports",
     "params": "PreviewPortsParams",
     "result": "PreviewPortsResult"
+  },
+  {
+    "direction": "request",
+    "name": "preview.set_port_allowed",
+    "params": "PreviewSetPortAllowedParams",
+    "result": "PreviewSetPortAllowedResult"
   }
 ]

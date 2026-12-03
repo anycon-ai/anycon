@@ -72,7 +72,7 @@ function OpenWebButton({ nodeId, path, template }: { nodeId: string; path: strin
     <button
       type="button"
       className={HEADER_BUTTON}
-      onClick={() => void openDirPreview({ nodeId, fsPath: path, template, waitingText: t('markdown.opening'), onError: (e) => toast.error(describePreviewError(e, t)) })}
+      onClick={() => void openDirPreview({ nodeId, fsPath: path, template, waitingText: t('markdown.opening'), onError: (e) => toast.error(describePreviewError(e, t, nodeId)) })}
       aria-label={t('files.openWeb')}
       title={t('files.openWebHint')}
       data-testid="file-open-web"

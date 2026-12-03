@@ -65,6 +65,13 @@ pub struct NodeCapabilities {
     /// 支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。
     #[serde(default)]
     pub session_read_file: bool,
+    /// 支持 `node.set_judge_backend` / `node.delete_judge_backend`，`node.info.judge.backends[]` 带 `remote_editable`。
+    /// 旧 daemon 没有这个字段，读作 false。
+    #[serde(default)]
+    pub judge_backends: bool,
+    /// 支持 `preview.set_port_allowed`，`preview.ports` 认 `include_blocked`。旧 daemon 没有这个字段，读作 false。
+    #[serde(default)]
+    pub preview_ports_admin: bool,
     /// 支持更新状态和 `node.update`。安装方式和机器级开关见 `node.info.update`。
     #[serde(default)]
     pub update: bool,
@@ -385,7 +392,9 @@ pub struct NodeSetAgentDefaultsParams {
 pub enum ConfigEditable {
     /// 任意改（在取值约束之内）。
     Any,
-    /// 只能往更严的方向改：开关只能从 `true` 改成 `false`。想放宽要在节点机器上 `anycon config set`。
+    /// 收紧不需要确认；放宽（开关 `false` → `true`、列表多出条目、保留期变短……每个键自己的判断）要在
+    /// `node.set_config` 里带节点口令作为主人确认（`password`），或者在节点机器上 `anycon config set`。
+    /// 旧版本的 daemon 不收口令：放宽一律拒绝（`tighten_only`）。
     TightenOnly,
     /// 只读：不在白名单里的键不会出现在列表里；出现在这里的 `no` 是被 `ANYCON_*` 环境变量覆盖的键
     /// （环境变量盖过文件，远程改了也不生效）。
@@ -406,6 +415,9 @@ pub enum ConfigValueKind {
     Enum,
     /// 自由文本，长度（字符数）上限见 `max`；内容另有键自己的规则，不合法时 `node.set_config` 回 `invalid`。
     Text,
+    /// 字符串数组（JSON `["a","b"]`），`max` 是条目数上限；每个条目另有键自己的规则。
+    /// 只有 `node.get_config` / `node.set_config` 带 `extended: true` 时才返回这类项（旧客户端不认识这个种类）。
+    List,
 }
 
 /// `node.get_config` 的一项：一个可以远程查看的配置键。
@@ -426,15 +438,48 @@ pub struct ConfigItem {
     /// 取值下限：`int` 是数值，`duration` 是毫秒，`text` 不用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<u64>,
-    /// 取值上限：`int` 是数值，`duration` 是毫秒，`text` 是字符数。
+    /// 取值上限：`int` 是数值，`duration` 是毫秒，`text` 是字符数，`list` 是条目数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<u64>,
+}
+
+/// `node.get_config` 参数。整个参数对象可以省略（等于全部缺省）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NodeGetConfigParams {
+    /// 返回全部项。缺省 `false`：只返回已发布的客户端认识的项，也就是去掉 `kind = list` 的项和非开关（`kind` 不是 `bool`）的
+    /// `tighten_only` 项——旧客户端不认识 `list`，并且把 `tighten_only` 一律当成「只能关掉的开关」。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extended: bool,
+}
+
+/// 主人确认（节点口令）现在能不能用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerConfirmStatus {
+    /// 节点口令是在本机设的：放宽类的改动带上它就行。`retry_after_ms` 有值 = 连续输错太多次，正在退避。
+    Ready,
+    /// 节点没有设口令：放宽类的改动要先在本机 `anycon passwd`（或者先远程设一个口令，之后还要在本机重设一次它才算数）。
+    Unset,
+    /// 有口令，但它是远程设的，不能当主人确认：要在节点机器上 `anycon passwd` 重设一次。
+    Untrusted,
+}
+
+/// 节点的主人确认状态（`node.get_config` / `node.set_config` 的结果里）。旧 daemon 没有这个字段 = 不支持主人确认。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OwnerConfirm {
+    pub status: OwnerConfirmStatus,
+    /// `status = ready` 且连续输错太多次时：还要等多久才接受下一次确认。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
 }
 
 /// `node.get_config` / `node.set_config` 的结果：白名单里的全部配置项（顺序固定，按段分组）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NodeConfigResult {
     pub items: Vec<ConfigItem>,
+    /// 主人确认的状态；旧 daemon 不给 = 不支持（放宽类的改动只能在机器上做）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_confirm: Option<OwnerConfirm>,
 }
 
 /// `node.set_config` 的一项改动。
@@ -447,11 +492,32 @@ pub struct ConfigChange {
 
 /// `node.set_config` 参数。所有改动先校验，任何一项不合法就一项都不写。
 ///
-/// 错误：键不在白名单、被环境变量覆盖、想放宽只能收紧的键 → `forbidden`（`data.field` 是键，`data.reason` 是
-/// `not_editable` / `env_override` / `tighten_only`）；值的类型或取值不合法、键重复、`changes` 为空 → `invalid`（`data.field` 是键）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+/// 错误：
+/// - 键不在白名单、被环境变量覆盖 → `forbidden`（`data.field` 是键，`data.reason` 是 `not_editable` / `env_override`）；
+/// - 值的类型或取值不合法、键重复、`changes` 为空 → `invalid`（`data.field` 是键）；
+/// - 有放宽类的改动（`TightenOnly` 的键往宽松方向改）而主人确认没通过 → `forbidden`，`data.field` 是第一个放宽的键，
+///   `data.reason` 是 `owner_required`（没带 `password`）/ `owner_password_unset`（节点没有口令）/ `owner_password_untrusted`
+///   （口令是远程设的）/ `owner_backoff`（连续输错太多次，`data.retry_after_ms` 是还要等多久）/ `owner_wrong_password`。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NodeSetConfigParams {
     pub changes: Vec<ConfigChange>,
+    /// 节点口令，主人确认用。只有放宽类的改动才会校验；没有放宽类的改动时忽略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// 返回的 `items` 是否包含全部项（同 [`NodeGetConfigParams::extended`]）。写白名单里的键不受这个标志限制。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extended: bool,
+}
+
+impl std::fmt::Debug for NodeSetConfigParams {
+    /// 口令不进 Debug 输出（日志、panic 信息）。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeSetConfigParams")
+            .field("changes", &self.changes)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("extended", &self.extended)
+            .finish()
+    }
 }
 
 /// 日志级别，`node.logs` 的最低级别过滤。

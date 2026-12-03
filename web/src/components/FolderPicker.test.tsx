@@ -4,8 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowseEntry, WorkspaceBrowseParams, WorkspaceBrowseResult } from '@/protocol'
 import i18n from '@/i18n'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
+import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
+import { useNodes } from '@/stores/nodes'
+import { nodeEntry, nodeInfo } from '@/test/factories'
 import { FolderPicker } from './FolderPicker'
+
+const navigate = vi.hoisted(() => vi.fn())
+vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, { node: 'nnnnnnnn' }))
 
 const NODE = 'n'.repeat(32)
 const HOME = '/home/me'
@@ -54,7 +60,14 @@ function install(opts: { roots?: string[]; onBrowse?: (p: WorkspaceBrowseParams)
   }
 }
 
+/** 节点是不是带「Web UI 里改节点设置」的能力：旧 daemon 没有，说明里要指向配置文件。 */
+function setManaged(managed: boolean): void {
+  const info = nodeInfo()
+  useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, info: { ...info, capabilities: { ...info.capabilities, preview_ports_admin: managed } } }) }, order: [NODE], loaded: true })
+}
+
 beforeEach(() => {
+  setManaged(true)
   rpc = new FakeRpc()
   browseCalls = []
   setRpc(rpc)
@@ -234,7 +247,7 @@ describe('FolderPicker', () => {
     const input = screen.getByTestId('folder-path')
     await user.clear(input)
     await user.type(input, '/etc{Enter}')
-    expect(await screen.findByTestId('folder-error')).toHaveTextContent('outside the folders this node allows')
+    expect(await screen.findByTestId('folder-error')).toHaveTextContent('outside the folders this node lets you link')
     expect(names()).toEqual(['code', 'notes', 'workspace']) // 仍在原来的目录
     expect(input).toHaveValue('/etc') // 输入框留着，方便改
 
@@ -256,10 +269,36 @@ describe('FolderPicker', () => {
     render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} onUnavailable={onUnavailable} />)
     const card = await screen.findByTestId('folder-picker-unavailable')
     expect(card).toHaveTextContent('turned off on this node')
-    expect(card).toHaveTextContent('workspace.link_roots')
+    expect(card).toHaveTextContent('Workspace')
+    expect(screen.getByTestId('folder-picker-settings-link')).toHaveAttribute('href', `/n/${NODE.slice(0, 8)}/settings?tab=workspace`)
     expect(onUnavailable).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('folder-list')).toBeNull()
     expect(screen.queryByTestId('folder-path')).toBeNull()
+  })
+
+  it('an older node: the unavailable card names link_roots and has no link to settings', async () => {
+    setManaged(false)
+    rpc.handlers['workspace.browse'] = () => {
+      throw rpcError('forbidden')
+    }
+    render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />)
+    const card = await screen.findByTestId('folder-picker-unavailable')
+    expect(card).toHaveTextContent('link_roots')
+    expect(card).not.toHaveTextContent('node settings')
+    expect(screen.queryByTestId('folder-picker-settings-link')).toBeNull()
+  })
+
+  it('an older node: a refused path and a hidden folder are explained with workspace.link_roots', async () => {
+    setManaged(false)
+    const user = userEvent.setup()
+    install({ onBrowse: (p) => (p.path ? undefined : { path: HOME, parent: null, roots: [HOME], linkable: false, project: null, entries: [entry(HOME, 'h', { linkable: false, blocked: 'hidden' })] }) })
+    render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />)
+    await screen.findByTestId('folder-list')
+    expect(within(row('h')).getByTestId('folder-blocked-reason')).toHaveTextContent('workspace.link_roots')
+    const input = screen.getByTestId('folder-path')
+    await user.clear(input)
+    await user.type(input, '/etc{Enter}')
+    expect(await screen.findByTestId('folder-error')).toHaveTextContent('workspace.link_roots')
   })
 
   it('offers a retry when the first listing fails for another reason', async () => {
@@ -316,7 +355,7 @@ describe('FolderPicker', () => {
 
   describe('blocked (why a folder cannot be linked)', () => {
     const BLOCKED: Array<[NonNullable<BrowseEntry['blocked']>, RegExp]> = [
-      ['hidden', /Hidden folder: it can only be linked if it is listed explicitly in workspace\.link_roots/],
+      ['hidden', /Hidden folder: it can only be linked if it is listed explicitly under the folders that can be linked/],
       ['sensitive', /System or credentials folder, or one that contains them: it cannot be linked/],
       ['workspace', /Inside the anycon workspace, or containing it/],
       ['data_dir', /anycon’s data folder/],
@@ -488,7 +527,7 @@ describe('FolderPicker', () => {
         withBlocked(BLOCKED.map(([code]) => entry(HOME, code, { linkable: false, blocked: code })))
         render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />)
         await screen.findByTestId('folder-list')
-        expect(within(row('hidden')).getByTestId('folder-blocked-reason')).toHaveTextContent('隐藏目录：必须在 workspace.link_roots 里显式列出才能关联')
+        expect(within(row('hidden')).getByTestId('folder-blocked-reason')).toHaveTextContent('隐藏目录：必须在“可以关联的目录”里显式列出才能关联')
         expect(within(row('sensitive')).getByTestId('folder-blocked-reason')).toHaveTextContent('系统或凭证目录，或者包含它们：不能关联')
         expect(within(row('workspace')).getByTestId('folder-blocked-reason')).toHaveTextContent('工作区')
         expect(within(row('data_dir')).getByTestId('folder-blocked-reason')).toHaveTextContent('数据目录')

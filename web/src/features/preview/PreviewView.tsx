@@ -2,15 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { AlertTriangle, ExternalLink, Globe, RefreshCw, Square } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { PreviewPort } from '@/protocol'
+import type { PreviewPort, PreviewSetPortAllowedParams, PreviewSetPortAllowedResult } from '@/protocol'
 import { describeError } from '@/lib/errors'
 import { useIsWide } from '@/lib/useMediaQuery'
+import { rpc } from '@/transport/instance'
+import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Input, Select } from '@/ui/Field'
 import { Card, EmptyState, Spinner } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
-import { describePreviewError } from './errors'
+import { describeAllowPortError, describePreviewError, isPortNotAllowed } from './errors'
 import { closePreview, ensureTicket, knownTicket, launchUrl, normalizePreviewPath, refreshTicket, usableTicket } from './ticket'
 import { usePreviewPorts } from './usePreviewPorts'
 
@@ -79,6 +81,9 @@ export function PreviewView({ nodeId, sessionId, template, offline }: PreviewVie
   const [tabBusy, setTabBusy] = useState(false)
   const [stopOpen, setStopOpen] = useState(false)
   const [stopping, setStopping] = useState(false)
+  const [allowing, setAllowing] = useState(false)
+  // 节点支持改允许名单（`preview.set_port_allowed`）：「端口不在名单里」的错误旁边给「允许这个端口」
+  const canAllow = useNodes((st) => st.byId[nodeId]?.info?.capabilities.preview_ports_admin === true)
   const attempt = useRef(0)
   const frameSeq = useRef(0)
   const autoPicked = useRef(false)
@@ -208,11 +213,33 @@ export function PreviewView({ nodeId, sessionId, template, offline }: PreviewVie
       setStopOpen(false)
       toast.success(t('preview.stoppedToast', { port: selected }))
     } catch (e) {
-      toast.error(describePreviewError(e, t))
+      toast.error(describePreviewError(e, t, nodeId))
     } finally {
       setStopping(false)
     }
   }
+
+  const allowSelected = async (): Promise<void> => {
+    if (selected === null) return
+    setAllowing(true)
+    try {
+      const params: PreviewSetPortAllowedParams = { port: selected, allowed: true }
+      await rpc().request<PreviewSetPortAllowedResult>(nodeId, 'preview.set_port_allowed', params)
+      toast.success(t('preview.ports.allowedToast', { port: selected }))
+      ports.refresh()
+      void open(selected, path)
+    } catch (e) {
+      toast.error(describeAllowPortError(e, t))
+    } finally {
+      setAllowing(false)
+    }
+  }
+  const allowAction =
+    canAllow && isPortNotAllowed(error) && selected !== null ? (
+      <Button variant="primary" size="sm" loading={allowing} disabled={offline} onClick={() => void allowSelected()} data-testid="preview-allow-port">
+        {t('preview.ports.allowThis', { port: selected })}
+      </Button>
+    ) : null
 
   const retry = (): void => {
     if (selected !== null) void open(selected, path)
@@ -329,8 +356,8 @@ export function PreviewView({ nodeId, sessionId, template, offline }: PreviewVie
       {ports.detection === 'unavailable' ? <Notice testId="preview-detection-hint">{t('preview.detectionUnavailable')}</Notice> : null}
       {portsFailed ? <Notice testId="preview-ports-error">{t('preview.portsError', { error: describeError(ports.error, t) })}</Notice> : null}
       {error !== null && frame ? (
-        <Notice testId="preview-error" tone="danger">
-          {describePreviewError(error, t)}
+        <Notice testId="preview-error" tone="danger" action={allowAction}>
+          {describePreviewError(error, t, nodeId)}
         </Notice>
       ) : null}
 
@@ -355,12 +382,15 @@ export function PreviewView({ nodeId, sessionId, template, offline }: PreviewVie
               icon={<AlertTriangle className="size-6 text-danger" aria-hidden />}
               title={t('preview.errorTitle')}
               action={
-                <Button variant="outline" icon={<RefreshCw className="size-4" />} onClick={retry} disabled={selected === null} data-testid="preview-retry">
-                  {t('preview.retry')}
-                </Button>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {allowAction}
+                  <Button variant="outline" icon={<RefreshCw className="size-4" />} onClick={retry} disabled={selected === null} data-testid="preview-retry">
+                    {t('preview.retry')}
+                  </Button>
+                </div>
               }
             >
-              <span role="alert">{describePreviewError(error, t)}</span>
+              <span role="alert">{describePreviewError(error, t, nodeId)}</span>
             </EmptyState>
           </div>
         ) : phase === 'stopped' && selected !== null ? (
@@ -411,10 +441,11 @@ export function PreviewView({ nodeId, sessionId, template, offline }: PreviewVie
   )
 }
 
-function Notice({ children, testId, tone }: { children: string; testId: string; tone?: 'danger' }) {
+function Notice({ children, testId, tone, action }: { children: string; testId: string; tone?: 'danger'; action?: React.ReactNode }) {
   return (
     <Card tone={tone ?? 'warning'} className="mx-2 mt-2 shrink-0 px-3 py-2 text-xs md:mx-4" testId={testId}>
       <p role={tone === 'danger' ? 'alert' : 'status'}>{children}</p>
+      {action ? <div className="mt-2">{action}</div> : null}
     </Card>
   )
 }

@@ -599,9 +599,8 @@ impl Config {
         self.judge.validate().map_err(|e| bad("judge", e))?;
         parse_duration(&self.sessions.idle_timeout).map_err(|e| bad("sessions.idle_timeout", e))?;
         parse_size(&self.sessions.max_attachment_bytes).map_err(|e| bad("sessions.max_attachment_bytes", e))?;
-        if self.sessions.history_retention != "forever" {
-            parse_duration(&self.sessions.history_retention).map_err(|e| bad("sessions.history_retention", e))?;
-        }
+        validate_history_retention(&self.sessions.history_retention)
+            .map_err(|e| bad("sessions.history_retention", e))?;
         parse_duration(&self.permissions.request_timeout).map_err(|e| bad("permissions.request_timeout", e))?;
         parse_duration(&self.agents.probe_interval).map_err(|e| bad("agents.probe_interval", e))?;
         parse_duration(&self.agents.probe_timeout).map_err(|e| bad("agents.probe_timeout", e))?;
@@ -663,14 +662,7 @@ impl Config {
             }
         }
         for pat in &self.permissions.session_env_allow {
-            let name = pat.strip_suffix('*').unwrap_or(pat);
-            let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if !ok {
-                return Err(bad(
-                    "permissions.session_env_allow",
-                    format!("{pat:?} is not a variable name or a PREFIX_* pattern (a bare * is not a wildcard)"),
-                ));
-            }
+            validate_env_allow_entry(pat).map_err(|e| bad("permissions.session_env_allow", e))?;
         }
         Ok(())
     }
@@ -763,7 +755,7 @@ impl Config {
 
 /// `workspace.link_roots` / `workspace.extra_roots` 的一项：绝对路径，或 `~` / `~/…`（Windows 上 `~\…` 也行；不支持 `~user`），
 /// 不含 NUL / 控制字符。
-fn validate_abs_entry(r: &str) -> Result<(), String> {
+pub fn validate_abs_entry(r: &str) -> Result<(), String> {
     if r.is_empty() {
         return Err("an entry is empty".into());
     }
@@ -774,6 +766,24 @@ fn validate_abs_entry(r: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("{r:?} must be an absolute path, `~` or `~/…`"))
+}
+
+/// `permissions.session_env_allow` 的一项：变量名或 `PREFIX_*`（裸 `*` 不是通配符）。
+pub fn validate_env_allow_entry(pat: &str) -> Result<(), String> {
+    let name = pat.strip_suffix('*').unwrap_or(pat);
+    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        Ok(())
+    } else {
+        Err(format!("{pat:?} is not a variable name or a PREFIX_* pattern (a bare * is not a wildcard)"))
+    }
+}
+
+/// `sessions.history_retention` 的取值：`forever`，或一个时长。
+pub fn validate_history_retention(s: &str) -> Result<(), String> {
+    if s == "forever" {
+        return Ok(());
+    }
+    parse_duration(s).map(|_| ())
 }
 
 /// 主机名（系统调用，不起子进程；失败退回 `anycon-node`）。
@@ -971,7 +981,61 @@ pub fn set_values(paths: &Paths, edits: &[(&str, &str)]) -> Result<(), ConfigErr
 /// [`set_values`] 的带类型版本：值已经是 TOML 值，不再从文本猜类型。`node.set_config` 用它：
 /// `branch_prefix = "123"` 必须写成字符串，不能被当成整数。其余行为（保留注释、整体校验、原子替换、加锁）和 `set_values` 相同。
 pub fn set_toml_values(paths: &Paths, edits: Vec<(String, toml_edit::Value)>) -> Result<(), ConfigError> {
-    use toml_edit::{DocumentMut, Item, Table};
+    use toml_edit::{Item, Table};
+    edit_toml(paths, move |doc| {
+        for (key, mut value) in edits {
+            let segs: Vec<&str> = key.split('.').collect();
+            if segs.is_empty() || segs.iter().any(|s| s.is_empty()) {
+                return Err(ConfigError::Invalid(format!("bad key: {key}")));
+            }
+            let mut tbl: &mut Table = doc.as_table_mut();
+            for seg in &segs[..segs.len() - 1] {
+                tbl = table_in(tbl, seg)?;
+            }
+            let last = segs[segs.len() - 1];
+            // 覆盖已有值时保留它的行内注释
+            if let Some(old) = tbl.get(last).and_then(|i| i.as_value()) {
+                *value.decor_mut() = old.decor().clone();
+            }
+            tbl.insert(last, Item::Value(value));
+        }
+        Ok(())
+    })
+}
+
+/// 取 `tbl` 下名为 `seg` 的子表（不存在就建一个）；行内表（`seg = { .. }`）先展开成普通表。子表标成 implicit：
+/// 里面没有键时不会多出一行空的 `[seg]`。
+pub fn table_in<'a>(tbl: &'a mut toml_edit::Table, seg: &str) -> Result<&'a mut toml_edit::Table, ConfigError> {
+    use toml_edit::{Item, Table};
+    let entry = tbl.entry(seg).or_insert(Item::Table(Table::new()));
+    if entry.is_inline_table() {
+        let t = entry.as_inline_table().cloned().unwrap().into_table();
+        *entry = Item::Table(t);
+    }
+    let sub = entry.as_table_mut().ok_or_else(|| ConfigError::Invalid(format!("{seg} is not a table")))?;
+    sub.set_implicit(true);
+    Ok(sub)
+}
+
+/// [`edit_toml`] 的异步版（见 [`set_value_blocking`]）。
+pub async fn edit_toml_blocking(
+    paths: &Paths,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), ConfigError> + Send + 'static,
+) -> Result<(), ConfigError> {
+    let paths = paths.clone();
+    tokio::task::spawn_blocking(move || edit_toml(&paths, edit))
+        .await
+        .map_err(|e| ConfigError::Io(std::io::Error::other(format!("config write task failed: {e}"))))?
+}
+
+/// 读-改-写 `config.toml` 的通用形式：`edit` 直接改 TOML 文档（`toml_edit` 保留注释和格式），之后整份配置校验通过才原子替换。
+/// 进程内锁、`config.toml.lock`、唯一临时文件、0600 权限都和 [`set_toml_values`] 一样（它就是用这个实现的）。
+/// `edit` 返回错误时什么都不写。
+pub fn edit_toml(
+    paths: &Paths,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), ConfigError>,
+) -> Result<(), ConfigError> {
+    use toml_edit::DocumentMut;
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _flock = ConfigFileLock::acquire(&paths.home)?;
     let file = paths.config_toml();
@@ -983,28 +1047,7 @@ pub fn set_toml_values(paths: &Paths, edits: Vec<(String, toml_edit::Value)>) ->
             e.to_string()
         })
     })?;
-    for (key, mut value) in edits {
-        let segs: Vec<&str> = key.split('.').collect();
-        if segs.is_empty() || segs.iter().any(|s| s.is_empty()) {
-            return Err(ConfigError::Invalid(format!("bad key: {key}")));
-        }
-        let mut tbl: &mut Table = doc.as_table_mut();
-        for seg in &segs[..segs.len() - 1] {
-            let entry = tbl.entry(seg).or_insert(Item::Table(Table::new()));
-            if entry.is_inline_table() {
-                let t = entry.as_inline_table().cloned().unwrap().into_table();
-                *entry = Item::Table(t);
-            }
-            tbl = entry.as_table_mut().ok_or_else(|| ConfigError::Invalid(format!("{seg} is not a table")))?;
-            tbl.set_implicit(true);
-        }
-        let last = segs[segs.len() - 1];
-        // 覆盖已有值时保留它的行内注释
-        if let Some(old) = tbl.get(last).and_then(|i| i.as_value()) {
-            *value.decor_mut() = old.decor().clone();
-        }
-        tbl.insert(last, Item::Value(value));
-    }
+    edit(&mut doc)?;
     let new_text = doc.to_string();
     // 先校验再落盘：不影响环境变量覆盖，只校验文件本身
     let check_path = write_unique_private(&paths.home, ".config-check", &new_text)?;
@@ -1022,7 +1065,7 @@ pub fn set_toml_values(paths: &Paths, edits: Vec<(String, toml_edit::Value)>) ->
 /// 默认的 `config.toml` 文本（`anycon init` 用）。
 pub fn default_config_toml(hub_url: Option<&str>, node_name: Option<&str>, workspace_root: &str) -> String {
     let mut s = String::new();
-    s.push_str("# anycon daemon 配置。热加载的键：workspace.link_roots hub.group sessions.* permissions.* notify.* worktree.* enroll.* preview.* rules.* update.* log.level agents.<id>.default_* agents.<id>.enabled agents.<id>.start_timeout\n\n");
+    s.push_str("# anycon daemon 配置。热加载的键：workspace.link_roots workspace.trash_retention_days workspace.scratch_retention_days hub.group sessions.* permissions.* notify.* worktree.* enroll.* preview.* rules.* update.* log.level agents.probe_interval agents.<id>.default_* agents.<id>.enabled agents.<id>.start_timeout agents.<id>.dangerous_modes\n\n");
     s.push_str("[hub]\n");
     match hub_url {
         Some(u) => s.push_str(&format!("url = {}\n", toml_str(u))),
@@ -1129,6 +1172,10 @@ pub fn validate_start_timeout(s: &str) -> Result<(), String> {
 /// 某个配置键是否支持热加载（`config set` 提示用）。
 pub fn is_hot_key(key: &str) -> bool {
     if key == "workspace.link_roots"
+        // 清理任务每次跑都读最新配置
+        || key == "workspace.trash_retention_days"
+        || key == "workspace.scratch_retention_days"
+        || key == "agents.probe_interval"
         || key == "hub.group"
         || key.starts_with("sessions.")
         || key.starts_with("permissions.")
@@ -1151,7 +1198,11 @@ pub fn is_hot_key(key: &str) -> bool {
     }
     if let Some(rest) = key.strip_prefix("agents.") {
         let tail = rest.rsplit('.').next().unwrap_or("");
-        return tail == "enabled" || tail == "start_timeout" || tail.starts_with("default_");
+        // `dangerous_modes` 在每次算 `AgentInfo` / 判断模式风险时读最新配置
+        return tail == "enabled"
+            || tail == "start_timeout"
+            || tail == "dangerous_modes"
+            || tail.starts_with("default_");
     }
     false
 }

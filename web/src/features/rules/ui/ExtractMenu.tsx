@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Ellipsis } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useNodeParam } from '@/lib/nav'
 import { useNodes } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/ui/Menu'
@@ -14,16 +15,18 @@ import { extractRejectedText, extractResultText, startExtract, type ExtractState
 export function ExtractMenu({ nodeId, sessionId, children }: { nodeId: string; sessionId: string; children?: ReactNode }) {
   const { t } = useTranslation()
   const node = useNodes((s) => s.byId[nodeId])
+  const nodeParam = useNodeParam(nodeId)
   const [state, setState] = useState<ExtractState | null>(null)
   const stop = useRef<(() => void) | null>(null)
   useEffect(() => () => { stop.current?.() }, [nodeId, sessionId])
   const supported = !!node?.info?.capabilities.rule_extract
   if (!supported && !children) return null
   const configured = !!node?.info?.judge?.extract
+  const managed = node?.info?.capabilities.judge_backends === true
   const offline = node?.conn !== 'ready'
   const running = state?.kind === 'running'
-  const hint = !configured ? t('rules.extract.not_configured') : offline ? t('rules.extract.offline') : undefined
-  const message = state?.kind === 'done' ? extractResultText(state.run, t) : state?.kind === 'error' ? extractRejectedText(state.error, t) : state ? t(`rules.extract.${state.kind}`) : ''
+  const hint = !configured ? t(managed ? 'rules.extract.not_configuredManaged' : 'rules.extract.not_configured') : offline ? t('rules.extract.offline') : undefined
+  const message = state?.kind === 'done' ? extractResultText(state.run, t) : state?.kind === 'error' ? extractRejectedText(state.error, t, managed) : state ? t(`rules.extract.${state.kind}`) : ''
   return (
     <>
       <Menu>
@@ -38,7 +41,8 @@ export function ExtractMenu({ nodeId, sessionId, children }: { nodeId: string; s
             stop.current?.()
             stop.current = startExtract(nodeId, sessionId, setState)
           }}>{t('rules.extract.action')}</MenuItem>
-          {!configured ? <a className="block px-2.5 py-2 text-xs text-accent-text hover:underline" href="https://github.com/anycon-ai/anycon/blob/main/docs/spec/daemon.md#25-判断后端" target="_blank" rel="noopener noreferrer">{t('rules.extract.docs')}</a> : null}
+          {!configured && managed ? <Link to="/n/$node/settings" params={{ node: nodeParam }} search={{ tab: 'twin' }} className="block px-2.5 py-2 text-xs text-accent-text hover:underline" data-testid="rule-extract-setup">{t('rules.extract.setup')}</Link> : null}
+          {!configured && !managed ? <a className="block px-2.5 py-2 text-xs text-accent-text hover:underline" href="https://github.com/anycon-ai/anycon/blob/main/docs/spec/daemon.md#25-判断后端" target="_blank" rel="noopener noreferrer">{t('rules.extract.docs')}</a> : null}
           </>) : null}
         </MenuContent>
       </Menu>

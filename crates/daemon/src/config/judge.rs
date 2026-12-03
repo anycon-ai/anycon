@@ -205,13 +205,100 @@ impl From<JudgeBackendConfig> for RawBackend {
     }
 }
 
+impl JudgeBackendConfig {
+    /// 这个后端是在机器上定义的、不能远程改 / 删：用环境变量里的密钥（`api_key_env`），或者地址不是 `https`（回环 `http`）。
+    /// 远程调用方不能碰它们——否则可以把别人的 `base_url` 换成自己的服务器，让 daemon 把本机环境变量里的密钥发出去。
+    pub fn is_local_only(&self) -> bool {
+        match self {
+            JudgeBackendConfig::Api(c) => {
+                matches!(c.api_key, ApiKeySource::Env(_))
+                    || c.base_url.parse::<http::Uri>().map_or(true, |u| u.scheme_str() != Some("https"))
+            }
+            JudgeBackendConfig::Agent(_) => false,
+        }
+    }
+}
+
+/// 后端名的规则：1–40 个字符，`[A-Za-z0-9_-]`。
+pub fn valid_backend_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// 一个最多能有多少个后端（远程新建时的上限）。
+pub const MAX_REMOTE_BACKENDS: usize = 20;
+
+/// 远程管理（`node.set_judge_backend`）给出的后端字段。没有 `api_key_env`：见 [`NodeSetJudgeBackendParams`](anycon_protocol::NodeSetJudgeBackendParams)。
+#[derive(Default)]
+pub struct RemoteBackend {
+    pub api: bool,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub timeout: Option<String>,
+    pub format: Option<ApiFormat>,
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    pub max_output_tokens: Option<u32>,
+    pub effort: Option<Effort>,
+}
+
+impl RemoteBackend {
+    fn raw(&self) -> RawBackend {
+        RawBackend {
+            kind: if self.api { "api" } else { "agent" }.into(),
+            format: self.format,
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            api_key_env: None,
+            api_key: self.api_key.clone(),
+            max_output_tokens: self.max_output_tokens,
+            effort: self.effort,
+            timeout: self.timeout.clone(),
+            agent: self.agent.clone(),
+        }
+    }
+
+    /// 和读 `config.toml` 时同一个 `resolve`：规则不会各说各话。出错返回（字段名，说明）；说明不带字段的值。
+    pub fn resolve(&self) -> Result<JudgeBackendConfig, (Option<&'static str>, String)> {
+        self.raw().resolve().map_err(|msg| {
+            const FIELDS: [&str; 7] =
+                ["timeout", "base_url", "max_output_tokens", "effort", "model", "format", "agent"];
+            let field = FIELDS.into_iter().find(|f| msg.starts_with(f));
+            (field, msg)
+        })
+    }
+
+    /// 要写进 `[judge.backends.<name>]` 的整张表：只含这次给出的字段，上一个版本的字段不会留下。
+    pub fn to_table(&self) -> toml_edit::Table {
+        let raw = self.raw();
+        let mut t = toml_edit::Table::new();
+        t.insert("kind", toml_edit::value(raw.kind));
+        let text = |t: &mut toml_edit::Table, k: &str, v: Option<String>| {
+            if let Some(v) = v {
+                t.insert(k, toml_edit::value(v));
+            }
+        };
+        text(&mut t, "agent", raw.agent);
+        text(&mut t, "model", raw.model);
+        text(&mut t, "timeout", raw.timeout);
+        if let Some(f) = raw.format {
+            t.insert("format", toml_edit::value(if f == ApiFormat::Anthropic { "anthropic" } else { "openai" }));
+        }
+        text(&mut t, "base_url", raw.base_url);
+        text(&mut t, "api_key", raw.api_key);
+        if let Some(n) = raw.max_output_tokens {
+            t.insert("max_output_tokens", toml_edit::value(i64::from(n)));
+        }
+        if let Some(e) = raw.effort {
+            t.insert("effort", toml_edit::value(e.as_str()));
+        }
+        t
+    }
+}
+
 impl JudgeConfig {
     pub fn validate(&self) -> Result<(), String> {
         for (name, cfg) in &self.backends {
-            if name.is_empty()
-                || name.len() > 40
-                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            {
+            if !valid_backend_name(name) {
                 return Err("backend names must be 1-40 characters from [A-Za-z0-9_-]".into());
             }
             RawBackend::from(cfg.clone()).resolve()?;

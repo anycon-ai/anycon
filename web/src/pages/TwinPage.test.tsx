@@ -21,7 +21,7 @@ const B = 'b'.repeat(32)
 let rpc: FakeRpc
 let daemon: FakeTwinDaemon
 const info = (twin: boolean, stats = false): NodeInfo =>
-  ({ capabilities: { twin, todo: true, ...(stats ? { twin_stats: true } : {}) }, judge: { triage: 'triage', backends: [{ name: 'triage' }], daily_calls: 20 } }) as unknown as NodeInfo
+  ({ capabilities: { twin, todo: true, judge_backends: true, ...(stats ? { twin_stats: true } : {}) }, judge: { triage: 'triage', backends: [{ name: 'triage' }], daily_calls: 20 } }) as unknown as NodeInfo
 const midnight = new Date().setHours(0, 0, 0, 0)
 function setNode(stats: boolean): void {
   useNodes.setState({
@@ -59,7 +59,7 @@ describe('Twin page status head', () => {
     set({ state, enabled: state !== 'disabled', configured: state !== 'not_configured' })
     await load()
     expect(screen.getByTestId('twin-state')).toHaveTextContent(
-      { idle: 'On', running: 'On · judging', paused: 'Paused', budget: 'Budget used up', not_configured: 'Not configured', disabled: 'Twin is switched off on this machine' }[state],
+      { idle: 'On', running: 'On · judging', paused: 'Paused', budget: 'Budget used up', not_configured: 'Not configured', disabled: 'Twin is switched off on this node. Turn it back on in node settings → Twin; that asks for the node password.' }[state],
     )
   })
   it('says not configured even when the twin is also paused', async () => {
@@ -70,7 +70,7 @@ describe('Twin page status head', () => {
   it('says the machine switch wins over everything else', async () => {
     set({ enabled: false, configured: false, state: 'disabled' })
     await load()
-    expect(screen.getByTestId('twin-state')).toHaveTextContent('switched off on this machine')
+    expect(screen.getByTestId('twin-state')).toHaveTextContent('switched off on this node')
     expect(screen.queryByTestId('twin-setup')).not.toBeInTheDocument()
   })
   it('offers retry when loading failed', async () => {

@@ -8,6 +8,7 @@ import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Card, SectionTitle } from '@/ui/Misc'
+import { ConfigItemsForm, isWorkspaceKey } from './ConfigItemsForm'
 import { WorktreeSection } from './WorktreeSection'
 
 export function WorkspaceTab({ nodeId }: { nodeId: string }) {
@@ -62,6 +63,7 @@ export function WorkspaceTab({ nodeId }: { nodeId: string }) {
         )}
         <Row label={t('nodeSettings.wsProjects')}>{entry.projects.length}</Row>
       </Card>
+      <ConfigItemsForm nodeId={nodeId} include={isWorkspaceKey} prefix="workspace-config" />
       <section>
         <SectionTitle
           action={

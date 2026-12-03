@@ -562,7 +562,7 @@ pub struct PairArgs {
 
 /// `anycon passwd`: manage the node password (over the local socket). With no action flag it sets or changes the
 /// password (typed twice, not echoed); the password is never taken as a command-line argument, so it stays out of
-/// shell history.
+/// shell history. A password set here can also confirm security-relevant setting changes made from paired devices.
 #[derive(Args, Debug)]
 pub struct PasswdArgs {
     /// Read the password as one line from stdin (required when stdin is not a terminal)

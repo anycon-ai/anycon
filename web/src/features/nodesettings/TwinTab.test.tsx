@@ -108,13 +108,103 @@ describe('Twin tab: status line', () => {
   })
 
   it('explains a machine-disabled twin and an offline node', async () => {
+    setNode({ info: info({ capabilities: { twin: true, todo: true, judge_backends: true } } as unknown as Partial<NodeInfo>) })
     daemon.values.set(NODE, twinValue({ enabled: false, state: 'disabled' }))
     const { unmount } = render(<TwinTab nodeId={NODE} />)
-    await waitFor(() => expect(state()).toHaveTextContent('switched off on this machine'))
+    await waitFor(() => expect(state()).toHaveTextContent('Turn it back on in node settings → Twin; that asks for the node password'))
     unmount()
     setNode({ conn: 'peer_offline' })
     render(<TwinTab nodeId={NODE} />)
     expect(state()).toHaveTextContent('Node offline')
+  })
+})
+
+describe('Twin tab: wording by node version', () => {
+  const state = () => screen.getByTestId('twin-tab-state')
+  it('an old node says to turn twin back on on the machine, and to choose (not add) a triage backend', async () => {
+    setNode({ info: info({ judge: { triage: 'mock', backends: [{ name: 'mock', problem: 'x' }], daily_calls: 20 } } as unknown as Partial<NodeInfo>) })
+    daemon.values.set(NODE, twinValue({ enabled: false, state: 'disabled' }))
+    const { unmount } = render(<TwinTab nodeId={NODE} />)
+    await waitFor(() => expect(state()).toHaveTextContent('Set [twin] enabled = true on the machine'))
+    unmount()
+    daemon.values.set(NODE, twinValue({ state: 'paused', configured: false, scope: { paused: true, projects: [], max_sessions: 2, daily_dispatches: 10 } }))
+    render(<TwinTab nodeId={NODE} />)
+    const missing = await screen.findByTestId('twin-tab-missing')
+    expect(within(missing).getByText('No usable triage backend. Choose one under Judgment backends in node settings → Twin.')).toBeInTheDocument()
+  })
+
+  it('a node that manages backends from the Web UI says to add or choose one', async () => {
+    setNode({ info: info({ capabilities: { twin: true, todo: true, judge_backends: true }, judge: { triage: 'mock', backends: [{ name: 'mock', problem: 'x' }], daily_calls: 20 } } as unknown as Partial<NodeInfo>) })
+    daemon.values.set(NODE, twinValue({ state: 'paused', configured: false, scope: { paused: true, projects: [], max_sessions: 2, daily_dispatches: 10 } }))
+    render(<TwinTab nodeId={NODE} />)
+    const missing = await screen.findByTestId('twin-tab-missing')
+    expect(within(missing).getByText(/Add or choose one under Judgement backends/)).toBeInTheDocument()
+  })
+})
+
+describe('Twin tab: one-click judge setup and deleting a backend keep the form in step with the node', () => {
+  const oneshot = { env: false, interject: false, interrupt: true, resume: true, rewind: false, structured_output: false, thinking_stream: true, usage: true, oneshot: true }
+  const withBackends = (backends: Array<{ name: string }>, triage?: string): NodeInfo =>
+    info({ capabilities: { twin: true, todo: true, judge_backends: true }, judge: { backends: backends.map((b) => ({ ...b, kind: 'agent', agent: 'claude-code', remote_editable: true })), triage, daily_calls: 20 } } as unknown as Partial<NodeInfo>)
+  const serve = (state: { names: string[]; triage: string }): void => {
+    const sync = (): void => {
+      items = items.map((i) => (i.key === 'judge.triage' ? { ...i, value: state.triage, options: ['', ...state.names] } : i))
+    }
+    sync()
+    rpc.handlers['node.info'] = () => withBackends(state.names.map((name) => ({ name })), state.triage || undefined)
+    rpc.handlers['node.set_judge_backend'] = (p) => {
+      state.names = [...state.names, (p as { name: string }).name]
+      sync()
+      return { backends: state.names.map((name) => ({ name, kind: 'agent', agent: 'claude-code', remote_editable: true })), daily_calls: 20 }
+    }
+    rpc.handlers['node.delete_judge_backend'] = (p) => {
+      state.names = state.names.filter((n) => n !== (p as { name: string }).name)
+      if (!state.names.includes(state.triage)) state.triage = ''
+      sync()
+      return { backends: state.names.map((name) => ({ name, kind: 'agent', agent: 'claude-code', remote_editable: true })), daily_calls: 20 }
+    }
+    rpc.handlers['node.set_config'] = (p) => {
+      for (const ch of (p as NodeSetConfigParams).changes as ConfigChange[]) {
+        if (ch.key === 'judge.triage') state.triage = String(ch.value)
+        items = items.map((i) => (i.key === ch.key ? { ...i, value: ch.value } : i))
+      }
+      return { items }
+    }
+  }
+
+  it('after the one-click setup the triage choice shows the new backend and a later save of another setting does not send judge.triage', async () => {
+    const user = userEvent.setup()
+    const state = { names: [] as string[], triage: '' }
+    serve(state)
+    setNode({ info: withBackends([]), agents: [mockAgent({ id: 'claude-code', label: 'Claude Code', capabilities: oneshot })] })
+    render(<TwinTab nodeId={NODE} />)
+    await waitFor(() => expect((screen.getByTestId('limit-judge.triage') as HTMLSelectElement).value).toBe(''))
+    await user.click(await screen.findByTestId('judge-quick-claude-code'))
+    await waitFor(() => expect((screen.getByTestId('limit-judge.triage') as HTMLSelectElement).value).toBe('claude-code'))
+    expect(screen.getByTestId('twin-config-reset')).toBeDisabled()
+    await user.clear(screen.getByLabelText('Daily judgment calls'))
+    await user.type(screen.getByLabelText('Daily judgment calls'), '9')
+    await user.click(screen.getByTestId('twin-config-save'))
+    await waitFor(() => expect(setConfigCalls()).toHaveLength(2))
+    expect(setConfigCalls()[0]!.changes).toEqual([{ key: 'judge.triage', value: 'claude-code' }])
+    expect(setConfigCalls()[1]!.changes).toEqual([{ key: 'judge.daily_calls', value: 9 }])
+  })
+
+  it('deleting the backend the triage choice pointed to leaves no stale value, no error and a saveable form', async () => {
+    const user = userEvent.setup()
+    const state = { names: ['claude-code'], triage: 'claude-code' }
+    serve(state)
+    setNode({ info: withBackends([{ name: 'claude-code' }], 'claude-code') })
+    render(<TwinTab nodeId={NODE} />)
+    await waitFor(() => expect((screen.getByTestId('limit-judge.triage') as HTMLSelectElement).value).toBe('claude-code'))
+    await user.click(screen.getByTestId('judge-delete'))
+    await user.click(screen.getByTestId('judge-delete-confirm'))
+    await waitFor(() => expect((screen.getByTestId('limit-judge.triage') as HTMLSelectElement).value).toBe(''))
+    expect(screen.queryByTestId('limit-error-judge.triage')).toBeNull()
+    expect(screen.getByTestId('twin-config-reset')).toBeDisabled()
+    await user.clear(screen.getByLabelText('Daily judgment calls'))
+    await user.type(screen.getByLabelText('Daily judgment calls'), '3')
+    expect(screen.getByTestId('twin-config-save')).toBeEnabled()
   })
 })
 
@@ -128,7 +218,7 @@ describe('Twin tab: judge backends', () => {
     expect(screen.getByText(/shared by|share these backends/i)).toBeInTheDocument()
     await user.selectOptions(screen.getByTestId('limit-judge.triage'), 'other')
     await user.click(screen.getByTestId('twin-config-save'))
-    await waitFor(() => expect(setConfigCalls()).toEqual([{ changes: [{ key: 'judge.triage', value: 'other' }] }]))
+    await waitFor(() => expect(setConfigCalls()).toEqual([{ changes: [{ key: 'judge.triage', value: 'other' }], extended: true }]))
     await waitFor(() => expect(calls('node.info')).toHaveLength(1))
   })
 
@@ -137,7 +227,7 @@ describe('Twin tab: judge backends', () => {
     render(<TwinTab nodeId={NODE} />)
     await user.click(await screen.findByTestId('limit-twin.accept_links'))
     await user.click(screen.getByTestId('twin-config-save'))
-    await waitFor(() => expect(setConfigCalls()).toEqual([{ changes: [{ key: 'twin.accept_links', value: false }] }]))
+    await waitFor(() => expect(setConfigCalls()).toEqual([{ changes: [{ key: 'twin.accept_links', value: false }], extended: true }]))
     await waitFor(() => expect(calls('node.info')).toHaveLength(1))
   })
 
@@ -239,6 +329,15 @@ describe('Twin tab: used by other nodes', () => {
     expect(await screen.findByText('No other node’s Twin is paired with this node.')).toBeInTheDocument()
     expect(screen.getByTestId('twin-tab-accept-off')).toHaveTextContent('anycon config set twin.accept_links true')
     expect(screen.getByTestId('twin-tab-accept-off')).not.toHaveTextContent('above')
+  })
+
+  it('on a node with owner confirmation the accept-off note says to turn it back on here with the node password', async () => {
+    rpc.handlers['node.devices'] = () => ({ devices: [] })
+    setNode({ info: info({ twin_accept_links: false, capabilities: { twin: true, todo: true, judge_backends: true } } as unknown as Partial<NodeInfo>) })
+    render(<TwinTab nodeId={NODE} />)
+    const note = await screen.findByTestId('twin-tab-accept-off')
+    expect(note).toHaveTextContent('node password')
+    expect(note).not.toHaveTextContent('anycon config set')
   })
 })
 

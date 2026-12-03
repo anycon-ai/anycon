@@ -47,6 +47,12 @@ beforeEach(() => {
 })
 afterEach(() => setRpc(null))
 
+/** 节点是不是带「Web UI 里改节点设置」的能力（`preview_ports_admin` / `judge_backends`）：旧 daemon 没有，说明里要指向配置文件。 */
+function setManaged(managed: boolean): void {
+  const info = nodeInfo()
+  useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, info: { ...info, capabilities: { ...info.capabilities, preview_ports_admin: managed } } }) }, order: [NODE], loaded: true })
+}
+
 function mount(initialMode: NewProjectMode = 'existing') {
   const onOpenChange = vi.fn()
   render(<NewProjectDialog nodeId={NODE} open onOpenChange={onOpenChange} initialMode={initialMode} />)
@@ -228,6 +234,7 @@ describe('NewProjectDialog: existing folder', () => {
   })
 
   it('explains a forbidden link with every reason it can have (range, hidden, system folders, anycon’s own folders)', async () => {
+    setManaged(true)
     rpc.handlers['workspace.link'] = () => {
       throw rpcError('forbidden')
     }
@@ -238,17 +245,46 @@ describe('NewProjectDialog: existing folder', () => {
     await user.click(within(code).getByTestId('folder-select'))
     await user.click(screen.getByTestId('project-new-submit'))
     const err = await screen.findByTestId('project-new-error')
-    for (const part of ['workspace.link_roots', 'hidden', 'system or credentials folder', 'workspace or data folders']) expect(err).toHaveTextContent(part)
+    for (const part of ['node settings → Workspace', 'hidden', 'system or credentials folder', 'workspace or data folders']) expect(err).toHaveTextContent(part)
+  })
+
+  it('an older node: a forbidden link and an empty link_roots point at the config file, not at settings it does not have', async () => {
+    setManaged(false)
+    rpc.handlers['workspace.link'] = () => {
+      throw rpcError('forbidden')
+    }
+    const user = userEvent.setup()
+    mount()
+    await screen.findByTestId('folder-list')
+    const code = screen.getAllByTestId('folder-entry').find((e) => e.getAttribute('data-name') === 'code')!
+    await user.click(within(code).getByTestId('folder-select'))
+    await user.click(screen.getByTestId('project-new-submit'))
+    const err = await screen.findByTestId('project-new-error')
+    expect(err).toHaveTextContent('workspace.link_roots')
+    expect(err).not.toHaveTextContent('node settings')
+  })
+
+  it('an older node: the unavailable card names link_roots and offers no link to settings', async () => {
+    setManaged(false)
+    rpc.handlers['workspace.browse'] = () => {
+      throw rpcError('forbidden')
+    }
+    mount()
+    const card = await screen.findByTestId('folder-picker-unavailable')
+    expect(card).toHaveTextContent('link_roots')
+    expect(card).not.toHaveTextContent('node settings')
+    expect(screen.queryByTestId('folder-picker-settings-link')).toBeNull()
   })
 
   it('marks the way as unavailable and explains why when the node has no link_roots', async () => {
+    setManaged(true)
     rpc.handlers['workspace.browse'] = () => {
       throw rpcError('forbidden')
     }
     const user = userEvent.setup()
     mount()
     const card = await screen.findByTestId('folder-picker-unavailable')
-    expect(card).toHaveTextContent('workspace.link_roots')
+    expect(card).toHaveTextContent('node settings → Workspace')
     expect(screen.getByTestId('project-new-submit')).toBeDisabled()
     expect(screen.queryByTestId('project-link-name')).toBeNull()
     // 这一项带锁和说明；另外两种方式照常能用

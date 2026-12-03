@@ -9,6 +9,7 @@ import { rpc } from '@/transport/instance'
 import { useNodes, type NodeEntry } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import { Card, Chip, Dot, SectionTitle, Skeleton } from '@/ui/Misc'
+import { managedSuffix } from '@/lib/remoteSettings'
 import { TwinLinkScope } from './TwinLinkScope'
 
 export function TwinUsedBy({ node }: { node: NodeEntry }) {
@@ -41,7 +42,7 @@ export function TwinUsedBy({ node }: { node: NodeEntry }) {
         <p className="text-sm text-fg-muted">{t('nodeSettings.twin.usedByHint')}</p>
         {node.info?.twin_accept_links === false ? (
           <p className="text-sm text-warning" data-testid="twin-tab-accept-off">
-            {t('nodeSettings.twin.acceptOff')}
+            {t(`nodeSettings.twin.acceptOff${managedSuffix(node.info)}`)}
           </p>
         ) : null}
         {loading && !twins.length ? <Skeleton className="h-12" /> : null}

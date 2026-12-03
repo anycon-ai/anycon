@@ -233,6 +233,10 @@ pub struct EnrollPasswordStatus {
     /// 设置者：设备 id，本机 CLI 设置的是 `"local"`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_by: Option<String>,
+    /// 口令是在节点本机设的（`anycon passwd`），所以可以当主人确认（`node.set_config` 的放宽类改动）。
+    /// 远程设的口令是 `false`；没有口令、旧 daemon 也读作 `false`。
+    #[serde(default)]
+    pub trusted: bool,
 }
 
 /// `node.enroll_status` 结果。
@@ -244,10 +248,28 @@ pub struct NodeEnrollStatusResult {
 }
 
 /// `node.set_enroll_password` 参数。`password` 省略 = 清除。至少 8 个字符（按 Unicode 字符计，NFC 之后）。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+///
+/// 经 hub 来的设备（远程）：节点已经有口令时，改 / 清除要带 `current_password`，缺 → `forbidden`
+/// （`data.reason = "current_password_required"`），错 → `forbidden`（`owner_wrong_password`），连续错太多次 → `forbidden`
+/// （`owner_backoff`，`data.retry_after_ms`）。节点还没有口令时远程可以直接设（设出来的口令 `trusted = false`）。
+/// 本机 socket 上的调用方（`anycon passwd`）不需要 `current_password`，设出来的口令 `trusted = true`。
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NodeSetEnrollPasswordParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// 现在的节点口令（远程改 / 清除时必填）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_password: Option<String>,
+}
+
+impl std::fmt::Debug for NodeSetEnrollPasswordParams {
+    /// 口令不进 Debug 输出（日志、panic 信息）。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeSetEnrollPasswordParams")
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("current_password", &self.current_password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// `node.set_enroll_enabled` 参数：写 `[enroll]` 配置。`password: true` 同时解除锁定、失败计数清零。

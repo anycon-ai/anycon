@@ -8,6 +8,7 @@ import { ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { describeError } from '@/lib/errors'
 import { shortNodeId } from '@/lib/ids'
+import { managedSuffix, remoteSettings } from '@/lib/remoteSettings'
 import { useNodes, type NodeEntry } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import { Dialog } from '@/ui/Overlay'
@@ -111,7 +112,7 @@ export function StatusHead({ node, onError }: { node: NodeEntry; onError: (messa
           </h2>
           <span className="flex shrink-0 items-center gap-1.5 text-sm text-fg-muted">
             <Dot tone={headTone[head]} pulse={head === 'running'} />
-            <span data-testid="twin-state">{twinHeadLabel(t, head)}</span>
+            <span data-testid="twin-state">{twinHeadLabel(t, head, remoteSettings(node.info))}</span>
           </span>
         </div>
         {value && configured ? (
@@ -234,5 +235,5 @@ export function StatusHead({ node, onError }: { node: NodeEntry; onError: (messa
 /** 没有可用的分流后端时说明缺什么（和节点设置里的状态行同一个判断）。 */
 function MissingTriage({ node }: { node: NodeEntry }) {
   const { t } = useTranslation()
-  return missingTriage(node) ? <p>{t('twin.noTriage')}</p> : null
+  return missingTriage(node) ? <p>{t(`twin.noTriage${managedSuffix(node.info)}`)}</p> : null
 }

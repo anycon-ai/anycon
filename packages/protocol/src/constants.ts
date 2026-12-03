@@ -50,8 +50,12 @@ export const METHODS = {
   NODE_SET_AGENT_DEFAULTS: 'node.set_agent_defaults',
   /** 可以远程查看的配置项（白名单，ADR-43）。 */
   NODE_GET_CONFIG: 'node.get_config',
-  /** 远程修改白名单里的配置项；安全相关的键只能收紧（ADR-43）。 */
+  /** 远程修改白名单里的配置项；安全相关的键收紧随意，放宽要节点口令（ADR-43、ADR-75）。 */
   NODE_SET_CONFIG: 'node.set_config',
+  /** 新建或整体替换一个判断后端（params = NodeSetJudgeBackendParams → JudgeInfo）；`kind = api` 要节点口令。 */
+  NODE_SET_JUDGE_BACKEND: 'node.set_judge_backend',
+  /** 删除一个判断后端，并清掉指向它的 `judge.extract` / `triage` / `advisor`（params = NodeDeleteJudgeBackendParams → JudgeInfo）。 */
+  NODE_DELETE_JUDGE_BACKEND: 'node.delete_judge_backend',
   /** daemon 日志文件的尾部。 */
   NODE_LOGS: 'node.logs',
 
@@ -259,6 +263,8 @@ export const METHODS = {
   PREVIEW_LIST: 'preview.list',
   /** 可以预览的本机端口（params = PreviewPortsParams → PreviewPortsResult）。 */
   PREVIEW_PORTS: 'preview.ports',
+  /** 把一个端口加进 / 移出 `preview.allow_ports`（params = PreviewSetPortAllowedParams → PreviewSetPortAllowedResult）。 */
+  PREVIEW_SET_PORT_ALLOWED: 'preview.set_port_allowed',
 } as const
 
 export type MethodName = (typeof METHODS)[keyof typeof METHODS]

@@ -50,33 +50,33 @@ group = ""                            # 分组名，≤ 40 字符，缺省为空
 [workspace]
 root = "~/anycon"                     # 主根：放 .scratch/，新项目缺省建在这里（ADR-9）
 extra_roots = []                      # 额外的 workspace 根（绝对路径或 ~/…），每个根下的一级子文件夹同样是项目（ADR-45）。启动时读，改了要重启
-link_roots = ["~"]                    # 可以关联为项目的本机目录范围（ADR-33）；[] = 不允许关联。热加载
-trash_retention_days = 30             # 每个根的 .trash 自动清理
-scratch_retention_days = 7            # 已结束且未转项目的 scratch 会话目录
+link_roots = ["~"]                    # 可以关联为项目的本机目录范围（ADR-33）；[] = 不允许关联。热加载；可以远程改，加条目要节点口令
+trash_retention_days = 30             # 每个根的 .trash 自动清理；0 = 不自动清理。热加载；可以远程改，改短要节点口令
+scratch_retention_days = 7            # 已结束且未转项目的 scratch 会话目录；同上
 
 [sessions]
 max_concurrent = 6                    # 同时运行的 agent 进程数；超出进入 queued
 idle_timeout = "20m"                  # turn 结束（且后台任务都结束）后 agent 进程保活多久；"0" = 常驻不退出（省去 resume 但吃内存），§ 7.3
 max_attachment_bytes = "10MiB"        # 单个附件（blob）的上限，§ 7.10
-history_retention = "forever"         # 或 "90d"
+history_retention = "forever"         # 或 "90d"；可以远程改，改短要节点口令
 
 [permissions]
-allow_dangerous_modes = true          # 是否允许 risk = dangerous 的权限模式（bypass / full access）；每次拉起 / resume agent 时按当前值重新判断
+allow_dangerous_modes = true          # 是否允许 risk = dangerous 的权限模式（bypass / full access）；每次拉起 / resume agent 时按当前值重新判断。可以远程改，false → true 要节点口令
 request_timeout = "0"                 # 0 = 不超时；设了则到期自动 deny
-allow_session_env = false             # 是否接受客户端在 session.create / set_settings 里带 settings.env（ADR-31）。默认关
-session_env_allow = []                # 开启后允许的键：精确键名或 "PREFIX_*"（如 ["MY_FLAG", "FEATURE_*"]）。默认空 = 什么都不放行；键还要过黑名单（§ 5.5），并且不能覆盖 agents.env 里运维配置的键
+allow_session_env = false             # 是否接受客户端在 session.create / set_settings 里带 settings.env（ADR-31）。默认关；可以远程改，打开要节点口令
+session_env_allow = []                # 开启后允许的键：精确键名或 "PREFIX_*"（如 ["MY_FLAG", "FEATURE_*"]）。默认空 = 什么都不放行；键还要过黑名单（§ 5.5），并且不能覆盖 agents.env 里运维配置的键。可以远程改，加条目要节点口令
 
 [agents]
 env_from_login_shell = true           # 启动时用登录 shell 解析 PATH 等环境
-probe_interval = "30m"
+probe_interval = "30m"                # 1m–1d；可以远程改
 
 [agents.claude-code]
-enabled = true
-command = "claude"                    # 可写绝对路径，或带参数的命令
+enabled = true                         # 可以远程改，false → true 要节点口令
+command = "claude"                    # 可写绝对路径，或带参数的命令。只能在机器上改
 default_model = "opus"
 default_thinking = "high"
 default_mode = "acceptEdits"
-env = { }                             # 追加到子进程环境
+env = { }                             # 追加到子进程环境。只能在机器上改
 additional_models = [                 # 探测列表之外再加的模型（公司代理、Bedrock 名字等）
   { id = "my-proxy-model", label = "Proxy" },
 ]
@@ -89,7 +89,7 @@ default_mode = "workspace"
 
 [agents.acp.opencode]                 # ACP agent 按名注册；内置一张已知表（§ 5.7），用户可加 / 覆盖；表里的不写这一段也参与探测
 command = "opencode acp"              # 缺省用表里的；自己加的（不在表里）必须写。第一个词在 PATH 里找得到才算安装，不跑 npx / uvx
-dangerous_modes = []                  # ACP 不提供风险等级，由用户标记
+dangerous_modes = []                  # ACP 不提供风险等级，由用户标记。可以远程改，标得少（从列表里去掉条目）要节点口令
 # 其余键和别的 agent 一样：enabled、env、default_model / default_thinking / default_mode / default_options、start_timeout（additional_models 对 ACP 无效：ACP 只接受 agent 列表里的模型）
 
 [worktree]                            # 每会话 worktree（ADR-34，§ 10.1）。整段热加载
@@ -104,15 +104,15 @@ approval = true                       # 接受扫码批准和接入码；false =
 password = true                       # 设了节点口令时接受口令接入；口令本身用 anycon passwd 设，不写在这里
 
 [preview]                             # dev server 预览（ADR-39，§ 19）。整段热加载
-enabled = true                        # false = 不签发票据、断开全部预览隧道；node.info.capabilities.preview 跟着变
-allow_ports = []                      # 会话之外额外允许预览的本机端口，如 [3000, 8000]
+enabled = true                        # false = 不签发票据、断开全部预览隧道；node.info.capabilities.preview 跟着变。可以远程改，false → true 要节点口令
+allow_ports = []                      # 会话之外额外允许预览的本机端口，如 [3000, 8000]；可以远程加 / 删（`preview.set_port_allowed`，不要节点口令，§ 19.3）
 ticket_ttl = "24h"                    # 预览票据的有效期，5m–7d
 
 [rules]                               # 决策档案的规则注入（§ 23.5）。整段热加载
 inject_manual_sessions = false        # true = 手动开的会话（session.create）也带上生效的规则；缺省 false，只有清单派发的会话带
 extract_auto = false                  # true = 会话空闲之后自动提炼规则（§ 23.9）；要配了提炼用的判断后端
 
-[judge]                               # 判断后端（ADR-54 第 4 条，§ 25）。整段热加载；后端本身不能远程设置
+[judge]                               # 判断后端（ADR-54 第 4 条，§ 25）。整段热加载；后端可以远程管理（§ 25.1），用 api_key_env 或回环地址的后端除外
 extract = ""                          # 提炼规则用哪个后端；空 = 跟随 triage；都空 = 不提炼
 triage = ""                           # 分拣（第 4 步）
 advisor = ""                          # 顾问；空 = 跟随 triage
@@ -122,11 +122,11 @@ daily_calls = 20                      # 每个本地日所有位置合计最多�
 kind = "api"                          # api | agent
 format = "anthropic"                  # anthropic | openai
 model = "claude-haiku-5-5"
-api_key_env = "ANTHROPIC_API_KEY"
+api_key_env = "ANTHROPIC_API_KEY"     # 这样定义的后端只能在机器上改；远程新建的 api 后端用 api_key（明文落盘）
 
 [twin]                                # Twin 的机器级硬开关（§ 26.2）。热加载
-enabled = true                        # 远程只能关闭；恢复开启要在本机改
-accept_links = true                   # 接受别的节点的 Twin 连接（§ 27.2）；远程只能关闭
+enabled = true                        # 可以远程关闭；重新打开要节点口令
+accept_links = true                   # 接受别的节点的 Twin 连接（§ 27.2）；可以远程关闭，重新打开要节点口令
 
 [notify]
 turn_finished = "when_unwatched"      # always | when_unwatched | never
@@ -142,38 +142,60 @@ level = "info"
 retention_days = 7                     # 只在 daemon 启动时清理一次，长期不重启会累积
 ```
 
-`anycon config set` 可改；标 **热加载** 的键改了立即生效：`workspace.link_roots`、`hub.group`、`sessions.*`、`permissions.*`（含 `allow_dangerous_modes`、`allow_session_env`）、`agents.*.default_*`、`agents.*.enabled`、`agents.*.start_timeout`、整个 `agents.acp.*`（含新增 / 删除一个 ACP agent，不用重启）、`enroll.*`、`notify.*`、`log.level`、`worktree.*`、`preview.*`、`rules.*`、`judge.*`、`twin.enabled`、`twin.accept_links`、`update.check`。其余需重启，包括 `workspace.root` 和 `workspace.extra_roots`（根的集合在启动时定下来；`config set` 改了它们之后马上按启动时的规则判一遍，配置错误和暂时用不了的根在输出里警告，见 § 10「多个 workspace 根」）。`hub.url` 同时决定 `anycon pair` 给出的配对链接的地址（`${hub.url}/pair#code=…`）。
+`anycon config set` 可改；标 **热加载** 的键改了立即生效：`workspace.link_roots`、`workspace.trash_retention_days`、`workspace.scratch_retention_days`、`hub.group`、`sessions.*`、`permissions.*`（含 `allow_dangerous_modes`、`allow_session_env`）、`agents.probe_interval`、`agents.*.default_*`、`agents.*.enabled`、`agents.*.start_timeout`、`agents.*.dangerous_modes`、整个 `agents.acp.*`（含新增 / 删除一个 ACP agent，不用重启）、`enroll.*`、`notify.*`、`log.level`、`worktree.*`、`preview.*`、`rules.*`、`judge.*`、`twin.enabled`、`twin.accept_links`、`update.check`。其余需重启，包括 `workspace.root` 和 `workspace.extra_roots`（根的集合在启动时定下来；`config set` 改了它们之后马上按启动时的规则判一遍，配置错误和暂时用不了的根在输出里警告，见 § 10「多个 workspace 根」）。`hub.url` 同时决定 `anycon pair` 给出的配对链接的地址（`${hub.url}/pair#code=…`）。
 
-**远程修改**（`node.get_config` / `node.set_config`，[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)）：客户端（Web 的节点设置「限制」标签、SDK）可以读写下面这张白名单里的键，其余一律不行。只收热加载的键，改完不用重启。
+**远程修改**（`node.get_config` / `node.set_config`，[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)，放宽的确认见 [ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）：客户端（Web 的节点设置各标签、SDK）可以读写下面这张白名单里的键，其余一律不行。只收热加载的键，改完不用重启。「远程」一列：**任意改**；**收紧自由，放宽要口令**（节点口令作为主人确认，下面细说，括号里是这个键「放宽」的方向）。
 
 | 键 | 类型与范围 | 远程 |
 |---|---|---|
 | `hub.group` | 文本，最多 40 个 Unicode 码点，单行（不含控制字符和 U+2028 / U+2029），缺省为空；`config set` 和手写的 `config.toml` 同一条规则（加载时校验，不合格加载失败，和 `worktree.branch_prefix` 一样） | 任意改 |
+| `workspace.link_roots` | 列表（`kind = list`），最多 32 项，每项最多 1024 个字符，绝对路径或 `~` / `~/…`（ADR-33） | 收紧自由，放宽要口令（新列表里有旧列表没有的项） |
+| `workspace.trash_retention_days` / `workspace.scratch_retention_days` | 整数 0–3650，`0` = 不自动清理 | 收紧自由，放宽要口令（天数变少：删得更早、更不可恢复；`0` 最长） |
 | `sessions.max_concurrent` | 整数 1–32 | 任意改 |
 | `sessions.idle_timeout` | 时长 0–7d（`0` = 常驻） | 任意改 |
+| `sessions.max_attachment_bytes` | 大小，1MiB 到一条消息的附件合计上限（20MiB，§ 7.10）之间 | 任意改 |
+| `sessions.history_retention` | `forever`，或至少 `1d` 的时长（和 `config.toml` 同一条规则，远程多一个下限：`0` 之类的值会让下一次清理删掉全部历史） | 收紧自由，放宽要口令（保留期变短；`forever` 最长） |
+| `permissions.allow_dangerous_modes` | 布尔 | 收紧自由，放宽要口令（`false` → `true`） |
+| `permissions.allow_session_env` | 布尔 | 收紧自由，放宽要口令（`false` → `true`） |
+| `permissions.session_env_allow` | 列表，最多 64 项，每项最多 128 个字符，变量名或 `PREFIX_*`（裸 `*` 不是通配符） | 收紧自由，放宽要口令（有新增项） |
 | `permissions.request_timeout` | 时长 0–7d（`0` = 不超时） | 任意改 |
 | `worktree.default` | `worktree` \| `local` | 任意改 |
 | `worktree.branch_prefix` | 文本，最多 40 个字符，规则同 `validate_branch_prefix` | 任意改 |
 | `worktree.auto_archive_on_pr_close` | 布尔 | 任意改 |
+| `worktree.include_max_files` | 整数 1–100000 | 任意改 |
+| `worktree.include_max_bytes` | 大小 1MiB–1GiB | 任意改 |
+| `preview.enabled` | 布尔 | 收紧自由，放宽要口令（`false` → `true`） |
 | `preview.ticket_ttl` | 时长 5m–7d | 任意改 |
 | `rules.inject_manual_sessions` | 布尔（缺省 `false`）：手动开的会话是否也注入生效的规则（§ 23.5） | 任意改 |
 | `rules.extract_auto` | 布尔（缺省 `false`）：会话空闲之后自动提炼规则（§ 23.9） | 任意改 |
 | `judge.extract` / `judge.triage` / `judge.advisor` | 枚举：空，或者 `judge.backends` 里已有的一个名字（`options` 里列出这些名字） | 任意改 |
-| `twin.enabled` | 布尔（缺省 `true`）：Twin 的机器级硬开关（§ 26.2） | **只能收紧**：`true` → `false` |
-| `twin.accept_links` | 布尔（缺省 `true`）：接受别的节点的 Twin 连接（§ 27.2） | **只能收紧**：`true` → `false` |
+| `twin.enabled` | 布尔（缺省 `true`）：Twin 的机器级硬开关（§ 26.2） | 收紧自由，放宽要口令（`false` → `true`） |
+| `twin.accept_links` | 布尔（缺省 `true`）：接受别的节点的 Twin 连接（§ 27.2） | 收紧自由，放宽要口令（`false` → `true`） |
 | `judge.daily_calls` | 整数 0–1000 | 任意改 |
 | `notify.turn_finished` | `always` \| `when_unwatched` \| `never` | 任意改 |
 | `notify.session_idle_after` | 时长 0–7d | 任意改 |
+| `agents.probe_interval` | 时长 1m–1d | 任意改 |
 | `log.level` | `error` \| `warn` \| `info` \| `debug` \| `trace` | 任意改 |
-| `permissions.allow_dangerous_modes` | 布尔 | **只能收紧**：`true` → `false` |
-| `preview.enabled` | 布尔 | **只能收紧**：`true` → `false` |
 | `agents.<id>.start_timeout`（ACP agent 是 `agents.acp.<id>.start_timeout`） | 时长 10s–1h（§ 7.1）；**按 agent 展开**：配置里的每个 agent 一项（内置的、`[agents.<id>]` 段里的、ACP 注册表里的和用户加的），`value` 是当前生效值，文件里没写时是缺省的 `2m`（[ADR-64](../decisions.md#adr-64-agent-启动超时按-agent-配置缺省-2-分钟)） | 任意改 |
+| `agents.<id>.enabled`（ACP：`agents.acp.<id>.enabled`） | 布尔；按 agent 展开，文件里没写时是 `true`。重新启用主人停掉的 agent，等于放开远程设备能拉起的可执行文件 | 收紧自由，放宽要口令（`false` → `true`） |
+| `agents.<id>.dangerous_modes`（ACP：`agents.acp.<id>.dangerous_modes`） | 列表，最多 32 项，每项最多 64 个字符，权限模式 id（不含空白和控制字符）；按 agent 展开 | 收紧自由，放宽要口令（旧列表里有新列表没有的项：标得越少，危险模式越少被拦） |
 
-- **名单之外**的键既不出现在 `node.get_config` 里，也不接受（`forbidden`，`data.reason = not_editable`）：尤其是 `agents.*` 里除了上表按 agent 展开的那几个键之外的一切（`command` / `env` 等于远程执行任意命令；`enabled`、`default_*`（有 `node.set_agent_defaults`，带危险模式门禁）、`dangerous_modes`、`additional_models` 也不在）、`workspace.*`、`permissions.allow_session_env` / `session_env_allow`、`preview.allow_ports`、`hub.url` / `hub.name`、`enroll.*`（有专门的 RPC）、`sessions.max_attachment_bytes`、`sessions.history_retention`、`update.check`（要不要联系 anycon.ai 是机器主人的决定，ADR-57）、`judge.backends.*`（地址、密钥、要跑的 agent，§ 25.1）。想放宽权限，或改这些键，只能在机器上 `anycon config set`
-- **只能收紧**的开关远程想从 `false` 改成 `true`，回 `forbidden`（`data.reason = tighten_only`，同一请求里别的改动也不写）。Web 上这些开关在关着时禁用，并提示在机器上运行 `anycon config set <键> true`
-- **环境变量覆盖的键只读**：`node.get_config` 里 `env_override = true`、`editable = no`（`log.level` 还包括被 `ANYCON_LOG` / `RUST_LOG` 接管），`node.set_config` 回 `forbidden`（`data.reason = env_override`）。判断和加载配置时用同一个环境变量层，不会各说各话
-- **`node.get_config`** → `{ items: [{ key, value, kind, editable, env_override, options?, min?, max? }] }`：`value` 是当前生效值（默认值 → 文件 → 环境变量合并后）；`kind` 是 `bool` \| `int` \| `duration` \| `enum` \| `text`；`editable` 是 `any` \| `tighten_only` \| `no`；`options`（`enum`）、`min` / `max`（`int` 是数值，`duration` 是毫秒，`text` 的 `max` 是字符数）给客户端渲染控件和做本地校验用。顺序固定，按配置段分组；按 agent 的键排在最后（先内置和 `[agents.<id>]` 的，再 ACP 的），Web 把它们放在 Agent 标签各自的卡片里，不在「限制」里
-- **`node.set_config { changes: [{ key, value }] }`**：先校验**全部**改动，任何一项不合法就一项都不写——键重复、`changes` 为空、值的 JSON 类型和 `kind` 不符、超出范围、不在枚举里、时长写不出来都回 `invalid`（`data.field` 是键，`data.reason` 是 `duplicate` / `type` / `range` / `format`）；多个问题时报请求里的第一个。通过之后用 `anycon config set` 同一套逻辑写 `config.toml`（保留注释和格式、整份配置校验通过才原子替换，值按类型写——`branch_prefix = "123"` 写成字符串），再走同一条热加载路径，审计 `config.changed`（§ 13），返回新的 `node.get_config` 结果。和当前值相同的改动是空操作（不写、不审计）；全是空操作时直接返回当前结果。daemon 里同一时刻只处理一个 `node.set_config`（先重读一次文件，再算旧值、判断「只能收紧」），并发的两次不会互相覆盖成不一致的文件
+- **名单之外**的键既不出现在 `node.get_config` 里，也不接受（`forbidden`，`data.reason = not_editable`）。**仍然只能在机器上改**的，主要是三类：会让节点连不上的、能把机器上的秘密读出来的、能留下一个与模型无关的持久后门的——`agents.<id>.command` / `env`、`agents.env`、新增一个自定义 ACP agent（等于远程执行任意命令）；`hub.url` / `hub.name`（改错了节点连不上，远程已无法纠正）；`judge.backends` 里用 `api_key_env` 或回环 `http` 地址定义的后端（§ 25.1）。另有几项不属于这三类，各有自己的理由：`update.*`（`check` / `auto` / `remote`：要不要联系 anycon.ai、要不要安装更新是机器主人的决定，ADR-57、ADR-70，§ 24）；`workspace.root` / `workspace.extra_roots`（启动时才读，要重启）；`enroll.*`（有专门的 RPC）；`agents.<id>.default_*`（有 `node.set_agent_defaults`，带危险模式门禁）、`additional_models` 和白名单里没有的一切
+- **主人确认**：一次 `node.set_config` 里有放宽类的改动，就要带 `password`（节点口令）。没有放宽类的改动时 `password` 被忽略。校验顺序是：先整体校验全部改动（`invalid` / `not_editable` / `env_override` 优先），再确认主人，最后才写盘——任何一步失败都一项不写。确认没通过回 `forbidden`，`data.field` 是第一个放宽的键，`data.reason` 是：
+  - `owner_required`：没带 `password`；
+  - `owner_password_unset`：节点没有设口令（在机器上 `anycon passwd`）；
+  - `owner_password_untrusted`：口令是远程设的，或者是升级之前就有的，不能做主人确认（在机器上 `anycon passwd` 重设一次，§ 15.1）；
+  - `owner_backoff`：连续输错太多次，`data.retry_after_ms` 是还要等多久；
+  - `owner_wrong_password`：口令不对。
+- **失败计数和退避**：主人确认连续输错有独立的持久计数（`enroll_password.owner_failures` / `owner_next_allowed_at_ms`），悲观计数——先落盘再比对，崩溃、请求被取消也算一次；输错满 3 次后，每次要等 2^(n−3) 分钟才接受下一次（n 是连续输错次数），封顶 24 小时，**不永久锁定**；输对清零（口令接入成功、远程改口令时带对了当前口令，也清零）。输错满 3 次通知其他已配对设备（`node.security_event { password_failures }`，`by_device` 是发起的设备）。三个确认入口共用这一个计数：`node.set_config` 的放宽、`node.set_judge_backend` 的 `api` 种类（§ 25.1）、远程改 / 清除节点口令（§ 15.1）；**口令接入的每次尝试同样记一次**，并受它的退避约束（§ 15.1）。`node.set_enroll_enabled { password: true }` 只清接入的计数，不清这个；在机器上重设口令会清零。同一时刻只处理一个确认，并发不能绕过退避
+- **审计和通知**：放宽类的改动在 `config.changed` 的 `detail` 里多一个 `owner_confirmed: true`；确认没通过记 `config.owner_rejected`（`detail` 是 `{ keys, reason }`，输错时还有 `failures`，不含口令，§ 13）。放宽类的改动生效之后向其他已配对设备发 `node.security_event { settings_changed }`（`by_device` 是发起的设备）
+- **`NodeConfigResult.owner_confirm`**：`node.get_config` 和 `node.set_config` 的结果里都有，`{ status, retry_after_ms? }`。`status` 是 `ready`（口令是本机设的，可以确认；`retry_after_ms` 有值表示正在退避）、`unset`（没有口令）、`untrusted`（口令不是本机设的）。客户端据此在提交之前就提示该怎么办。旧 daemon 没有这个字段，表示不支持主人确认：放宽一律回 `forbidden`，`data.reason = tighten_only`
+- **环境变量覆盖的键只读**：`node.get_config` 里 `env_override = true`、`editable = no`（`log.level` 还包括被 `ANYCON_LOG` / `RUST_LOG` 接管），`node.set_config` 回 `forbidden`（`data.reason = env_override`）。收紧也不行：环境变量盖着，写进文件不生效。判断和加载配置时用同一个环境变量层，不会各说各话
+- **`node.get_config { extended? }`** → `{ items: [{ key, value, kind, editable, env_override, options?, min?, max? }], owner_confirm? }`：`value` 是当前生效值（默认值 → 文件 → 环境变量合并后）；`kind` 是 `bool` \| `int` \| `duration` \| `enum` \| `text` \| `list`；`editable` 是 `any` \| `tighten_only` \| `no`；`options`（`enum`）、`min` / `max`（`int` 是数值，`duration` 是毫秒，`text` 的 `max` 是字符数，`list` 的 `max` 是条目数上限）给客户端渲染控件和做本地校验用。`list` 的值是字符串数组，重复的项写入时只留第一个。顺序固定，按配置段分组；按 agent 的键排在最后（先内置和 `[agents.<id>]` 的，再 ACP 的），Web 把它们放在 Agent 标签各自的卡片里，不在「限制」里。参数对象可以省略
+- **`extended`**：已发布的客户端不认识 `list`，并且把 `tighten_only` 一律当成「只能关掉的开关」。所以 `node.get_config` 和 `node.set_config`（结果里的 `items`）不带 `extended: true` 时，只返回旧客户端认识的项：去掉 `kind = list` 的项和不是开关（`kind` 不是 `bool`）的 `tighten_only` 项，形状和以前完全一样。写白名单里的键不受这个标志限制。新客户端带 `extended: true` 拿全部项。被环境变量覆盖的项 `editable` 是 `no`，按它自己的种类判断
+- **`node.set_config { changes: [{ key, value }], password?, extended? }`**：先校验**全部**改动，任何一项不合法就一项都不写——键重复、`changes` 为空、值的 JSON 类型和 `kind` 不符、超出范围、不在枚举里、时长写不出来、列表的某一项不合格都回 `invalid`（`data.field` 是键，`data.reason` 是 `duplicate` / `type` / `range` / `format`）；多个问题时报请求里的第一个。通过之后（有放宽的改动先过主人确认），用 `anycon config set` 同一套逻辑写 `config.toml`（保留注释和格式、整份配置校验通过才原子替换，值按类型写——`branch_prefix = "123"` 写成字符串，列表写成 TOML 数组），再走同一条热加载路径，审计 `config.changed`（§ 13），返回新的 `node.get_config` 结果。和当前值相同的改动是空操作（不写、不审计）；全是空操作时直接返回当前结果。daemon 里同一时刻只处理一个 `node.set_config`（先重读一次文件，再算旧值、判断「是不是放宽」），并发的两次不会互相覆盖成不一致的文件
+- **谁能调**：任何已配对设备，没有设备分级；Twin 设备在它的方法白名单之外（§ 27.3）。主人确认靠的是口令，不是调用者的身份
+- **不是边界**：主人确认抬高的是经 RPC 远程放宽的门槛，并让它被审计、被通知。已配对设备仍然可以驱动一个有 shell 权限的 agent，那个 agent 可以直接改 `config.toml`；口令是在 Web UI 里输入的，hub 下发的 Web 代码能看到它（和设备私钥、口令接入同一个信任前提，[ADR-32](../decisions.md#adr-32-如实声明web-客户端代码由-hub-下发)）。威胁模型见 [architecture.md § 5.6](../architecture.md#56-威胁模型)
 - 范围（并发 1–32、时长上限 7d 等）只约束远程写入；`config.toml` 里手写的越界值照常加载，`node.get_config` 照实显示
 
 环境变量覆盖文件里的值，写法是 `ANYCON_<段>__<键>`（双下划线表示层级），比如 `ANYCON_SESSIONS__MAX_CONCURRENT=2`；数组按 TOML 写：`ANYCON_WORKSPACE__LINK_ROOTS='["/abs/path"]'`、`ANYCON_WORKSPACE__EXTRA_ROOTS='["/mnt/ext/projects"]'`。键名里带连字符的（`agents.claude-code.*`）没法用环境变量设，用 `anycon config set`。`ANYCON_HOME`、`ANYCON_LOG`、`ANYCON_MOCK_AGENT`、`ANYCON_UPDATE_CHECK`、`ANYCON_TWIN_COALESCE_MS` 不是配置键（`ANYCON_MOCK_AGENT=1` 等价于 `agents.mock.enabled = true`；`ANYCON_UPDATE_CHECK` 见 § 23；`ANYCON_TWIN_COALESCE_MS` **只用于测试**，缩短 Twin 唤醒的合并窗口，见 § 26.3，不能远程设置，也没有对应的配置键）。
@@ -1008,13 +1030,15 @@ SQLite（WAL）。全部表：
 
 本机 socket 上的调用方 `device_id` 是 `local`，`device_name` 默认 `local-cli`。连接可以用 `local.set_client { client: "cli" | "mcp" }` 自报客户端种类（固定枚举，别的值 `invalid`；只在本机通道有，经 hub 调用 `forbidden`，经 hub 的连接身份由配对的设备决定），自报 `mcp` 之后这条连接的审计设备名是 `local-mcp`（`anycon mcp` 连上就声明，[ADR-49](../decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)）。它只用来在审计里分清「人敲的命令」和「agent 经 MCP 发的」：自报的，不改变任何权限，对故意不声明的本机进程没有约束力。
 
-记录的 action：`session.create` `session.fork` `session.import` `node.update`（记目标版本和触发来源，§ 24.6） `session.send`（只记长度不记内容）`session.cancel` `session.delete` `session.set_settings` `permission.respond`（含 option 和 message）`workspace.create` `workspace.clone` `workspace.rename` `workspace.trash` `workspace.restore` `workspace.link`（记 canonical 路径）`workspace.unlink` `export` `import` `worktree.create` `worktree.remove` `session.sync_base` `fs.read`（分块读同一个文件只记一次，见下）`node.revoke_device` `node.pair_begin` `pair.completed` `enroll.requested` `enroll.approved` `enroll.denied` `enroll.code` `enroll.completed` `enroll.failed` `enroll.password_set` `enroll.password_cleared` `enroll.password_locked` `enroll.settings` `node.set_agent_defaults` `config.changed` `preview.open` `preview.close` `todo.add` `todo.update` `todo.delete`（只记长度和字段名，不记标题和正文，§ 21.5）`todo.dispatch`（只记会话 id、agent、工作位置和 `no_push`，§ 22.2；派发开的会话另记一条 `session.create`）`rule.add` `rule.update` `rule.delete`（只记长度、字段名和状态，不记规则的文字，§ 23.7）`rule.extract`（只记触发方式、结果、数量和后端，不记摘录或回应，§ 23.7）`twin.link`（`target` 是 B 的节点 id，`detail` 只有它的名称；不记短码）`twin.unlink` `twin.remote_dispatch`（派到别的节点，`detail` 是 `{ run_id, node_id, remote_todo_id }`，不记标题和正文，§ 27.4）。会话引起的 `activity` 变化不进审计（它不是修改，§ 22.3）。
+记录的 action：`session.create` `session.fork` `session.import` `node.update`（记目标版本和触发来源，§ 24.6） `session.send`（只记长度不记内容）`session.cancel` `session.delete` `session.set_settings` `permission.respond`（含 option 和 message）`workspace.create` `workspace.clone` `workspace.rename` `workspace.trash` `workspace.restore` `workspace.link`（记 canonical 路径）`workspace.unlink` `export` `import` `worktree.create` `worktree.remove` `session.sync_base` `fs.read`（分块读同一个文件只记一次，见下）`node.revoke_device` `node.pair_begin` `pair.completed` `enroll.requested` `enroll.approved` `enroll.denied` `enroll.code` `enroll.completed` `enroll.failed` `enroll.password_set` `enroll.password_cleared` `enroll.password_locked` `enroll.settings` `node.set_agent_defaults` `config.changed` `config.owner_rejected` `judge.backend_set` `judge.backend_deleted` `judge.owner_rejected` `preview.port_allowed` `preview.port_disallowed` `enroll.password_change_rejected` `preview.open` `preview.close` `todo.add` `todo.update` `todo.delete`（只记长度和字段名，不记标题和正文，§ 21.5）`todo.dispatch`（只记会话 id、agent、工作位置和 `no_push`，§ 22.2；派发开的会话另记一条 `session.create`）`rule.add` `rule.update` `rule.delete`（只记长度、字段名和状态，不记规则的文字，§ 23.7）`rule.extract`（只记触发方式、结果、数量和后端，不记摘录或回应，§ 23.7）`twin.link`（`target` 是 B 的节点 id，`detail` 只有它的名称；不记短码）`twin.unlink` `twin.remote_dispatch`（派到别的节点，`detail` 是 `{ run_id, node_id, remote_todo_id }`，不记标题和正文，§ 27.4）。会话引起的 `activity` 变化不进审计（它不是修改，§ 22.3）。
 
 `fs.read` 的 target 是请求里的 `path`，detail 是 `bytes`（文件总长）。一个大文件要分很多块读（`encoding = "base64"`，每块 512 KiB），逐块记会把审计表灌满、盖掉有意义的行，所以**同一台设备对同一路径的读，5 分钟内只记第一次**。窗口按（设备，路径）算而不是按「第 0 块」算：只读后面的块也会留下一条，不能靠跳过第 0 块绕开审计。窗口只在真正写了一行时刷新，持续读一个文件，每 5 分钟至少有一行；去重表只在内存里，daemon 重启就清空。
 
 `export` / `import` 的 target 是压缩包的**文件名**（不含目录），detail 只有数量（导出：`sessions` `events` `blobs` `bytes`；导入：`imported` `skipped` `failed` `events` `blobs`），不记路径、会话 id 和内容；`--dry-run` 的导入不改任何东西，不记审计。`session.create` / `session.set_settings` 的 detail 里带本次设置的 `env_keys`（**键名**，不带值）、`cleared`（被 `clear` 清掉的字段）和 `dangerous`（所选模式按当前配置算出的实际风险，不是写死的 false）；模式切换经审批触发时 `reason: permission_approved`；`node.revoke_device` 带 `hub_notified`（hub 侧的撤销是否已发出；hub 没连上时先记下，重连后补发）；`node.pair_begin` 只记 `{ long }`，**不记短码和 `match_id`**。`preview.open` 的 target 是端口，detail 带 `label`、`ticket_id`、`session_id`、`expires_at_ms`、`reused`（返回的是已有票据），**不记票据密钥**；`preview.close` 的 target 是 label，detail 带作废的票据数和断开的隧道数。隧道的建立和断开不进审计（service worker 会频繁重连），只记 debug 日志。`enroll.*` 记方法和结果（`enroll.failed` 带 `reason`，口令失败带当时的连续失败次数），**不记接入码、扫码密钥、口令和它的派生值**；接入完成前发起方还没有正式 id，`device_id` 记临时 id，`device_name` 记自报的 `hint` 加 ` (unverified)`；`enroll.completed` 记正式 id 和认证过的名字。`enroll.*` 的 `detail` 里 `method` / `result` / `reason` 是字符串（`result` 取 `requested` / `approved` / `denied` / `completed` / `failed` / `expired`），`failures` 是数字，另有 `attempts_left`、`approval`、`changed`、`failures_reset`、`password`、`source`。低价值的行（`enroll.requested`、预检拒绝）每分钟最多写 30 条。
 
-`config.changed`：`node.set_config`（§ 3）每个**真正变化**的键一条，`target` 是键，`detail` 是 `{ old, new }`（旧值和新值本身——白名单里没有敏感值，`device_id` / `device_name` 是发起的设备）；`node.set_agent_defaults` 写 `agents.<id>.default_*` 时一条，`target` 是 `agents.<id>.default_*`，`detail` 为空。直接改文件（`anycon config set`、手工编辑）不进审计：能碰那台机器的人本来就不受审计约束。和当前值相同的 `node.set_config` 改动是空操作，不进审计。
+`config.changed`：`node.set_config`（§ 3）每个**真正变化**的键一条，`target` 是键，`detail` 是 `{ old, new }`（旧值和新值本身——白名单里没有敏感值，`device_id` / `device_name` 是发起的设备），放宽类的改动多一个 `owner_confirmed: true`；`node.set_agent_defaults` 写 `agents.<id>.default_*` 时一条，`target` 是 `agents.<id>.default_*`，`detail` 为空。直接改文件（`anycon config set`、手工编辑）不进审计：能碰那台机器的人本来就不受审计约束。和当前值相同的 `node.set_config` 改动是空操作，不进审计。
+
+主人确认没通过时（§ 3）记一条，都不含口令、也不含新值：`config.owner_rejected`（`detail` 是 `{ keys, reason }`，输错时再有 `failures`）、`judge.owner_rejected`（`detail` 是 `{ name, reason }`，输错时同样再有 `failures`，§ 25.1）、`enroll.password_change_rejected`（远程改 / 清除节点口令没带或带错了当前口令，`detail` 是 `{ reason }`，输错时同样再有 `failures`，§ 15.1）。`judge.backend_set`（`target` 是后端名，`detail` 是 `{ kind, replaced, format?, model?, agent?, owner_confirmed? }`，**不含地址和密钥**）、`judge.backend_deleted`（`detail` 是 `{ kind, cleared }`，`cleared` 是被一并清掉的 `extract` / `triage` / `advisor` 位置）、`preview.port_allowed` / `preview.port_disallowed`（`target` 是端口，`detail` 是 `{ port }`；名单本来就是这样的空操作不记）。
 
 保留和会话历史同样的 `history_retention`。
 
@@ -1069,30 +1093,34 @@ SQLite（WAL）。全部表：
   - 存储：`enroll_password` 表只有 salt 和 `Argon2id(口令, salt, m = 64 MiB, t = 3, p = 1, out = 32)`，不存口令本身；派生在设置时做一次（放阻塞线程），接入时直接用存下的值当 CPace 的口令输入。口令两端都按 Unicode NFC 规范化后取 UTF-8
   - 每次尝试前检查：锁定 → `rejected { locked }`；没到下次允许的时间 → `rejected { backoff, retry_after_ms }`；已有一个口令尝试在进行 → `busy`（同时只允许一个，否则并发能绕过退避）
   - **悲观计数**：发出自己的 CPace 份额**之前**先把连续失败次数 +1 写库，第 3 条校验通过后清零。所以错口令、超时、中途断开、`enroll_cancel`、daemon 崩溃都算一次失败
-  - 退避：连续失败 n 次（n ≥ 3）后，下次允许尝试的时间是 2^(n−3) 分钟之后；n = 3 时发 `node.security_event { password_failures }`，n = 10 锁定，发 `node.security_event { password_locked }`。重新启用：本机 `anycon passwd --enable`，或已配对设备 `node.set_enroll_enabled { password: true }`，计数清零
-  - 设置：本机 `anycon passwd`（Unix socket，交互输入两次），或已配对设备 `node.set_enroll_password`。至少 8 个字符，不做复杂度规则。设置、修改、清除后计数清零、解除锁定，发 `node.security_event { password_changed }`；已配对的设备不受影响。允许远程设置是因为已配对设备本来就有 agent 的全部权限，限制它不增加安全
+  - 退避：连续失败 n 次（n ≥ 3）后，下次允许尝试的时间是 2^(n−3) 分钟之后；n = 3 时发 `node.security_event { password_failures }`，n = 10 锁定，发 `node.security_event { password_locked }`。重新启用：本机 `anycon passwd --enable`，或已配对设备 `node.set_enroll_enabled { password: true }`，**接入**的计数清零（不清下面的主人确认计数）
+  - 设置：本机 `anycon passwd`（Unix socket，交互输入两次），或已配对设备 `node.set_enroll_password { password?, current_password? }`。至少 8 个字符，不做复杂度规则。设置、修改、清除后两个计数都清零、解除锁定，发 `node.security_event { password_changed }`；已配对的设备不受影响。节点还没有口令时允许远程设置，因为接入功能要能在出门前后补设；已有口令时远程改 / 清除要带 `current_password`，见下
+  - **口令兼作主人确认**（[ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)，§ 3）：`enroll_password` 表里有一列 `trusted`，只有在**节点本机**设的口令（`anycon passwd`，本机 socket 上的调用，自报 `mcp` 的本机连接除外）才是 `true`。远程第一次设置的口令是 `false`；迁移 `0026_enroll_password_owner` 之前就存在的口令也是 `false`（来历不明），在机器上 `anycon passwd` 重设一次之后才算数。`node.enroll_status` 的 `password.trusted` 把它给出来；`anycon passwd --status` 在不可信时提示。口令不可信时，放宽类的改动回 `owner_password_untrusted`，口令接入照常可用
+  - **远程改 / 清除已有口令要 `current_password`**：缺 → `forbidden`（`data.field = "current_password"`，`data.reason = "current_password_required"`）；错 → `forbidden`（`owner_wrong_password`）；连续输错太多次 → `forbidden`（`owner_backoff`，`data.retry_after_ms`）。对了才改，改出来的口令沿用旧口令的 `trusted`（远程改不会让口令变可信）。本机 socket 上的调用方不需要，设出来的是可信的；自报 `mcp` 的本机连接和远程一样处理。没通过记审计 `enroll.password_change_rejected`
+  - **主人确认的计数和口令接入共用一个秘密、一套退避**：主人确认有独立于接入的持久计数（`owner_failures` / `owner_next_allowed_at_ms`，规则见 § 3：满 3 次后 2^(n−3) 分钟，封顶 24 小时，不永久锁定）。**每次口令接入尝试在发出 CPace 份额之前，也同时把这个计数 +1 写库，第 3 条校验通过时清零**；它在退避中时，口令接入同样回 `rejected { backoff, retry_after_ms }`。这样不能靠口令接入这条路径绕过主人确认的退避去猜口令，`node.set_enroll_enabled { password: true }` 也不能借重置接入计数来无限猜。反过来，拿到账号的人可以用口令接入反复猜口令，让主人确认暂时不可用（最长 24 小时一档），也会推迟合法的口令接入；这影响的只是确认和接入，已配对设备照常可用，在机器上重设口令会清零
 - **完成**：`pair.ack` 发出后给其余已配对设备发 `node.security_event { device_enrolled }`（带方法和设备名）和 `notify { security }`
 - **确认槽**：`pair_done` / `pair_failed` 里没有会话标识，所以同一时刻只有一个会话（配对或某个接入）在等 hub 的回执。两个接入同时握手成功时，后一个等槽（最多 15 秒）；配对和接入撞上时配对放弃，新设备重新配一次
 - **暂存设备的清理**：握手成功后暂存的设备（临时 id）在这些时候删掉——hub 的 `enroll_failed`（含收尾失败）、hub 断线、会话过期、停在「等 `pair_done`」超过 70 秒。`pair_failed` 一律归配对，不影响接入（hub 对接入的失败只发带 id 的 `enroll_failed`）。发起方是已配对的正式设备（重新接入）时，失败后恢复原来的记录，而不是删掉
-- **配置**：`[enroll]` 经 RPC 改了发一次 `node.security_event { settings_changed }`；直接改 `config.toml`（`anycon config set`、手动编辑）由配置监视发现后补报一次（`by_device = "local"`）并记审计 `enroll.settings`（`source: "config.toml"`）
+- **配置**：`[enroll]` 经 RPC 改了发一次 `node.security_event { settings_changed }`（放宽类的远程配置改动、新增 / 替换 `api` 判断后端和加预览端口生效之后也发这个事件，§ 3）；直接改 `config.toml`（`anycon config set`、手动编辑）由配置监视发现后补报一次（`by_device = "local"`）并记审计 `enroll.settings`（`source: "config.toml"`）
 - **提示信息**：`EnrollHello.hint` 未经认证，只用于 `node.enroll_requested` 和审计，清掉控制字符、按字符截到 64；正式的设备名取 XXpsk3 第 3 条里的 `ClientInfo`，和配对一样
 
 ## 16. 安全边界
 
 - agent 以 daemon 用户身份运行，没有沙箱；anycon 提供的是**审批**和**workspace 路径边界**，不是隔离（README 已声明）。关联目录（§ 10）也在边界之内：已配对设备可以不经审批读里面的文件，agent 按所选模式改文件；能关联哪些目录见 ADR-33 的五条规则
-- `dangerous` 模式：config 可禁；允许时每次 `session.create` / `set_settings` 选它都进审计
-- 会话 `env`：默认整体拒绝（`permissions.allow_session_env = false`）；开启后键必须在运维配置的允许列表 `permissions.session_env_allow` 里，再过黑名单兜底（`LD_*`、`DYLD_*`、`BASH_ENV`、`SHELLOPTS`、`PS4`、`LESSOPEN`、`NODE_*`、`ANTHROPIC_*`、`*_PROXY` 等，完整列表见 § 5.5），且不能覆盖 `agents.env` 里运维配置的键，键名进审计（ADR-31）
+- `dangerous` 模式：config 可禁（远程重新允许要节点口令，§ 3）；允许时每次 `session.create` / `set_settings` 选它都进审计
+- 会话 `env`：默认整体拒绝（`permissions.allow_session_env = false`）；开启后键必须在 `permissions.session_env_allow` 允许列表里（远程打开开关、加条目要节点口令，§ 3），再过黑名单兜底（`LD_*`、`DYLD_*`、`BASH_ENV`、`SHELLOPTS`、`PS4`、`LESSOPEN`、`NODE_*`、`ANTHROPIC_*`、`*_PROXY` 等，完整列表见 § 5.5），且不能覆盖 `agents.env` 里运维配置的键，键名进审计（ADR-31）
 - 附件（§ 7.10）：单个 ≤ `max_attachment_bytes`，一条消息 ≤ 20 个且合计 ≤ 20 MiB；任意文件都收，只有声明为四种图片的才校验文件头；`blob_id` 先校验格式再进路径，非图片的存储扩展名取自清洗过的文件名。agent 不原生收的附件由 daemon 复制进会话工作目录的 `.anycon/attachments/<session_id>/`（ADR-44）：每一级必须是真目录、拒绝符号链接（unix 上相对目录 fd 逐级 `O_NOFOLLOW` 打开，agent 在检查和创建之间换链接也写不出去；Windows 上有一个很短的残余窗口），目录 0700 / 文件 0600，`O_EXCL` 不覆盖已有文件，文件名里的 `.` / `..` 和 Windows 不允许的字符换掉，写之前确保 `info/exclude`，只在复核过的目录里写，`session.delete` 只删这个会话自己的那个目录。这不扩大已配对设备的能力（它本来就能让 agent 在工作目录里写任何文件），写的范围更小
 - `fs.read` 只读、限项目所在的 workspace 根目录（每个根各自）和关联目录内。文本模式默认读 1 MiB、最大 10 MiB（原始字节），超出的部分截断（`truncated = true`），不支持 `offset`。`encoding = "base64"`（Web 文件浏览的图片预览用它）把读到的字节原样放进 `data_base64`，同一份路径检查，**一次最多 512 KiB**（和 `blob.get` 一样；设备到 daemon 是一条有序的传输，大响应会挡住别的消息），用 `offset` 一块一块读，回显 `offset`；`offset` 在末尾或之后回空块。`binary` 的判断：前 8 KiB 里有 NUL、或不是合法 UTF-8（只有被截断时最后一个多字节字符被切开的情形除外）就是二进制，base64 模式按这一块判断。blob 通道（§ 7.10）只在 `blobs/` 里存文件、按 `blob_id` 读，不接受路径
 - `session.read_file`（[protocol.md § 5.4](../protocol.md#54-会话)）只读、不受 workspace 根目录限制，但范围是「agent 在这个会话里已经成功读过的文件」：客户端只给工具调用的 id，路径取自 daemon 自己存的 `tool_call` 事件，并且要求 `category = file_read`、同一个 id 有 `is_error = false` 的 `tool_result`——审批被拒、读失败、还没结束的调用都读不了，所以设备借它读不到 agent 没读到的文件。读的是文件**现在的**内容（跟随符号链接，和 agent 读时一样；unix 上带 `O_NONBLOCK` 打开、打开后确认是普通文件）。`base64` 只给四种图片，每一块都重新看文件头（只看第 0 块的话，从 offset 1 读起就能把任何文件当图片读走）；文本模式和 `fs.read` 一样不返回二进制内容。大小和分块同 `fs.read`；进审计；不在 Twin 设备的白名单里。已知限制：导入的会话（§ 20）带着导出那台机器上的 `tool_call` / `tool_result` 事件，它们指的路径在本机按本机解析——导入只能在本机 socket 上做，导入不可信的压缩包本来就要当心（§ 20.4）
 - 响应大小：`session.history` 一页 ≤ 192 KiB（§ 7.9），`tool_result.output` ≤ 64 KiB（§ 8.2），`session.send` ≤ 1 MiB；其余靠传输层分片（≤ 200 KiB / 片，重组上限 16 MiB）。大消息经 hub 的 4 MiB 发送缓冲时会被退回一部分并重发（hub 保证顺序，[protocol.md § 3.1](../protocol.md#31-消息大小)）；daemon 收到 `backpressure` / `rate_limited` 要暂停再按序重发，不能继续灌
 - 配对：短码本地生成、不发给 hub；joiner 要等 `pair.ack` 才落盘（§ 15）
-- 账号内接入（§ 15.1）：daemon 是唯一的验证点，hub 的限速不算数。口令只存 Argon2id 派生值；口令失败计数在发出 CPace 份额**之前**先写库；同时最多一个口令尝试、3 个接入会话；接入码和扫码密钥只在内存里，不落盘、不进日志和审计
+- 账号内接入（§ 15.1）：daemon 是唯一的验证点，hub 的限速不算数。口令只存 Argon2id 派生值；口令失败计数在发出 CPace 份额**之前**先写库，主人确认的计数同样先写库，并且口令接入的每次尝试也计入它；同时最多一个口令尝试、3 个接入会话；接入码和扫码密钥只在内存里，不落盘、不进日志和审计
 - 导出 / 导入（§ 20）：`local.export` / `local.import` 只在本机 socket 上，经 hub 一律 `forbidden`——它们读写 daemon 所在机器上调用方指定的路径。压缩包里是明文的会话内容（消息、工具输出、附件、会话 `env` 的值），输出文件 0600，要和数据目录一样保管。导入把压缩包当不可信输入：不按压缩包里的路径解压（附件只会写成 `blobs/<blob_id>.<扩展名>`，文件名是校验过格式再拼出来的）、条目名 / 符号链接 / 大小 / SHA-256 / 每个字段都校验，写进库里的 `settings` 在每次拉起 agent 前照常按当前配置复核（危险模式、会话 `env` 策略），`launch_args` 不收
 - `anycon mcp`（ADR-49）是本机 socket 上的又一个客户端：只暴露十一个映射到已有 RPC 的工具，没有批准 / 拒绝权限请求的工具（等待审批时调用立即返回 `waiting_permission`），`create_session` 拒绝选 `risk = dangerous` 的模式、`send_message` 拒绝向已处在这类模式的会话发消息（除非 `--allow-dangerous-modes`，`permissions.allow_dangerous_modes` 仍是上限）、没有会话 `env`，在 anycon 拉起的 agent 里（环境有 `ANYCON_AGENT`）默认拒绝会改状态的工具。其中 `add_todo` 例外：它能往节点的清单里加项（不开会话、不触发 turn，不需要 `--allow-nested`），加的项标着 agent 加的、没被收下，数量有上限（§ 21.2、§ 21.3）；没有任何修改、关闭、删除清单项的工具。这些约束在 MCP 这个接口上，daemon 对它没有额外的业务接口，也不能区分它和别的本机客户端，除了自报的审计身份 `local-mcp`（清单据此把它加的项记成 agent 加的、并且不让它清掉「未收下」，同样是自报的标注）；它不是对 agent 的隔离（有 shell 能力的 agent 本来就能直接用 CLI），上限是 `sessions.max_concurrent`、审批和 `config.toml`
 - 本机 socket 0600；CLI 不需要再认证。Windows 上是命名管道：属主和 DACL 都是当前用户、拒绝远程客户端、第一个实例独占名字；管道名字是全局的，客户端连上之后核对管道属主是当前用户，防别的本机用户抢先建同名管道冒充 daemon（ADR-42）
-- dev server 预览（§ 19）：只转发到 `127.0.0.1` / `::1`；默认只允许会话自己起的服务监听的端口，其余端口要显式写进 `preview.allow_ports`；本机 hub 的端口永远不允许。票据密钥只交给发起的客户端，不写日志、不进审计；吊销设备时作废它签发的票据
-- 远程改配置（§ 3，ADR-43）：只有一张白名单里的热加载键；`permissions.allow_dangerous_modes`、`preview.enabled`、`twin.enabled` 和 `twin.accept_links` 只能收紧、不能远程放宽；`agents.*`（只有按 agent 的 `start_timeout` 例外，它只决定 daemon 等多久，ADR-64）、`workspace.*`、`session_env_*`、`preview.allow_ports`、`hub.url` / `hub.name`、`enroll.*` 不在名单里（`hub.group` 在，它只是客户端显示用的标签）；被环境变量覆盖的键只读；每次改动进审计（键、旧值、新值、设备）。`config.toml` 仍然是机器主人的最后一道边界
+- dev server 预览（§ 19）：只转发到 `127.0.0.1` / `::1`；默认只允许会话自己起的服务监听的端口，其余端口要显式写进 `preview.allow_ports`（已配对设备可以远程加 / 删，不要口令，§ 19.3）；本机 hub 的端口永远不允许。票据密钥只交给发起的客户端，不写日志、不进审计；吊销设备时作废它签发的票据
+- 远程改配置（§ 3，ADR-43、[ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）：只有一张白名单里的热加载键。往严的方向改自由；往松的方向改（打开开关、加允许的目录 / 环境变量、缩短保留期、重新启用 agent、减少危险模式标记）要带节点口令作为主人确认：口令必须是在机器上设的，输错有独立的持久退避（封顶 24 小时、不永久锁定），口令接入的尝试也计入它；确认失败、成功都进审计，成功的放宽还通知其他已配对设备。仍然只能在机器上改的，主要是 `agents.<id>.command` / `env`、`agents.env`、新增自定义 ACP agent、`hub.url` / `hub.name`、用 `api_key_env` 或回环地址定义的判断后端，另有 `update.*`（对外联系和安装更新，ADR-57、ADR-70）、`workspace.root` / `extra_roots`（启动时才读）、`enroll.*`（有专门的 RPC）（`hub.group` 在名单里，它只是客户端显示用的标签）；被环境变量覆盖的键只读；每次改动进审计（键、旧值、新值、设备）。这是对「丢了手机但不知道口令的人」的一道门，不是沙箱：有 shell 权限的 agent 能直接改 `config.toml`，口令是在 Web UI 里输入的，hub 下发的 Web 代码看得到它（ADR-32）。`anycon config set` / `config edit` 和 `anycon passwd` 的写操作在 anycon 拉起的 agent 里（环境有 `ANYCON_AGENT`）一律拒绝，同样只是护栏
+- 远程管理判断后端和预览端口（§ 25.1、§ 19.3）：只给人用，自报 `mcp` 的连接和 Twin 设备 `forbidden`；`api` 后端要主人确认，没有 `api_key_env`、只收 `https`，密钥只写不读；预览端口加 / 删都不要口令：加进审计并通知其他已配对设备，删只进审计
 - `--add-dir` 之类扩大 agent 文件范围的参数不暴露给客户端
 - worktree（§ 10.1）：目录在项目里面，复核规则同关联项目；不把主仓库 `.git` 加进 agent 的可写目录；`.worktreeinclude` 只复制、不执行，不跟随符号链接；daemon 的 git 关掉 fsmonitor / hooks / 外部 diff / textconv / 合并签名，仓库配置里的 filter / merge driver / sshCommand / askPass / credential helper / uploadpack 仍会被执行（已知限制，§ 10.1「限制」）
 
@@ -1130,7 +1158,7 @@ v0.1 另含：图片附件（§ 7.10，ADR-35）；账号内接入（§ 15.1，[
 
 ### 19.1 配置与能力
 
-`[preview]`（§ 3），整段热加载。`node.info.capabilities.preview = preview.enabled`，`capabilities.preview_dir` 也等于它（目录预览跟着同一个开关，没有单独的配置）。改成 `enabled = false` 时：已有的票据保留（重新打开后还能用），对全部隧道发 `GOAWAY { disabled }` 并断开，`preview.open` 回 `forbidden`（`data.reason = "disabled"`），新握手回 `disabled`。`allow_ports` 里的端口必须是 1–65535。
+`[preview]`（§ 3），整段热加载。`node.info.capabilities.preview = preview.enabled`，`capabilities.preview_dir` 也等于它（目录预览跟着同一个开关，没有单独的配置）。改成 `enabled = false` 时：已有的票据保留（重新打开后还能用），对全部隧道发 `GOAWAY { disabled }` 并断开，`preview.open` 回 `forbidden`（`data.reason = "disabled"`），新握手回 `disabled`。`allow_ports` 里的端口必须是 1–65535。`preview.enabled` 可以远程改，`true` → `false` 自由，`false` → `true` 要节点口令（§ 3）；`allow_ports` 用 `preview.set_port_allowed` 改（§ 19.3），不走 `node.set_config`。`node.info.capabilities.preview_ports_admin` 表示 daemon 有 `preview.set_port_allowed`、`preview.ports` 认 `include_blocked`；旧 daemon 没有这个字段，读作 `false`，Web 不显示端口管理。
 
 ### 19.2 label 与票据
 
@@ -1148,11 +1176,18 @@ v0.1 另含：图片附件（§ 7.10，ADR-35）；账号内接入（§ 15.1，[
 
 1. **会话的进程**：某个会话正在监听这个端口，即监听进程的父进程链能走到这个会话 agent 主进程的 pid，或者它的进程组 id 等于 agent 主进程的 pid（adapter 用 `process_group(0)` 拉起 agent，`AgentHandle::pid()`）。agent 让 Bash 工具在后台起的 dev server 就是这种
 2. **会话的目录**：监听进程的工作目录在某个会话的工作目录里（项目目录或它的 worktree）。agent 进程已经因为空闲退出、但 dev server 还在跑时靠这一条
-3. **配置**：端口在 `preview.allow_ports` 里
+3. **配置**：端口在 `preview.allow_ports` 里（远程加端口时最多 64 项；这个上限只在远程写入时检查，`config.toml` 里手写的名单照常加载，不受它限制）
 
 永远不允许：本机 hub 的端口（`hub.url` 的主机是 `localhost` / 回环地址时）、端口 0。只看绑定在回环地址或通配地址（`0.0.0.0` / `::`）上的监听 socket——只绑在某个局域网地址上的服务从 `127.0.0.1` 连不上。
 
 一个端口上可能有不止一个监听者（IPv4 / IPv6 各一个、`SO_REUSEPORT`）：**每一个**都要符合上面的规则才放行，否则 daemon 先连的 `127.0.0.1` 可能落到别的进程上。这样「混合归属」的端口 `preview.ports` 不列出，`preview.open` 和隧道握手按 `port_not_allowed` 拒绝；写在 `allow_ports` 里的照样列出（`source = config`）。带 `session_id` 过滤时更严：端口上有任何一个监听者不属于这个会话就不列。
+
+**远程加 / 删 `allow_ports`**（`preview.set_port_allowed { port, allowed }` → `{ allow_ports }`，写入后的名单，升序）：
+- `preview.ports { include_blocked: true }` 在结果里多一个 `blocked: [{ port, pid?, process? }]`：探测到的、绑在回环或通配地址上、按上面的规则现在不能预览的监听端口（含混合归属的端口；不含端口 0 和本机 hub 的端口），按端口升序，最多 200 个；`process` 是可执行文件名，不含参数。探测不可用或预览关着时是空数组，这时加进 `allow_ports` 也预览不了。带 `session_id` 时 `include_blocked` 被忽略（问的是这个会话自己的端口）
+- `port` 不在 1–65535、是本机 hub 的端口（只拒绝加，名单里已经有它时仍然可以删）、加进去会超过 64 项（只检查远程写入，手写进 `config.toml` 的名单不受限）→ `invalid`（`data.field = "port"`，`data.reason` 是 `range` / `hub_port` / `too_many`）；`preview.allow_ports` 被 `ANYCON_*` 环境变量覆盖 → `forbidden`（`data.reason = env_override`）。已经在 / 本来就不在名单里是成功的空操作（不写文件、不进审计）
+- 写入走 `node.set_config` 同一套（保留注释和格式、整份配置校验、原子替换），和它共用串行化，之后热加载。审计 `preview.port_allowed` / `preview.port_disallowed`，加端口生效之后向其他已配对设备发 `settings_changed`，删端口只进审计，不通知
+- **不要节点口令**：只有已配对设备能拿到预览票据，而已配对设备本来就能让 agent 访问本机回环上的服务（[architecture.md § 5.6](../architecture.md#56-威胁模型)「经预览访问 daemon 机器上的其他服务」）；允许一个端口只是少了一道审批，不比让 agent `curl localhost` 更多。残余风险：预览令牌和票据对 dev app 的 JS 可见（ADR-39），被盗的已配对设备可以加端口、再预览那个端口上的服务；它同样能让 agent 去访问它，所以这里不是新增的能力，但绕开了审批。永久生效，没有临时授权；删除立即生效（端口策略每次读当前配置，隧道每 30 秒复核，不再允许就发 `GOAWAY`）
+- 自报 `mcp` 的连接和 Twin 设备 `forbidden`
 
 判断用的探测结果如果已经超过 0.5 秒，拒绝之前先重新探测一次（agent 刚拉起 dev server 就点「预览」时不会被缓存误拒）。
 
@@ -1982,7 +2017,17 @@ macOS 上，替换 ad-hoc 签名的二进制会改变 cdhash。系统可能重�
 
 ### 25.1 配置
 
-后端只能写在 `config.toml`（§ 3）里，不能远程设置：地址、密钥、要跑哪个 agent，都是这台机器自己的事，理由和 `agents.*` 一样（ADR-43）。远程能改的只有两样：在已经配好的后端之间选哪一个，以及每天的调用次数。
+后端写在 `config.toml`（§ 3）里，也可以在已配对设备上远程管理（[ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)；以前只能在机器上手写）。远程可以：新建 / 整体替换 / 删除后端（下面「远程管理」），在已经配好的后端之间选哪一个，以及每天的调用次数（`node.set_config`，§ 3）。
+
+**远程管理**：`node.set_judge_backend` 新建或整体替换 `[judge.backends.<name>]`，`node.delete_judge_backend` 删除一个后端。两个都返回新的 `JudgeInfo`（§ 25.3），能力标志 `node.info.capabilities.judge_backends`（旧 daemon 读作 `false`，Web 不显示管理界面，只能在机器上配）。
+- **`node.set_judge_backend`** 的字段和 `config.toml` 里的一一对应：`name`（1–40 个字符，`[A-Za-z0-9_-]`）、`kind`、`agent`、`model`、`timeout`、`format`、`base_url`、`api_key`、`max_output_tokens`、`effort`，另有 `password`（节点口令）。**刻意没有 `api_key_env`**：远程调用方可以把 `base_url` 指向自己的服务器、再指定机器上任意环境变量，daemon 就会把它发出去。替换时写进去的是整张表，上一个版本的字段不会留下。字符串字段去掉首尾空白，`model` 最多 200 个字符（`data.reason = range`），`api_key` 最多 4096 个字符，`base_url` 最多 2048 个字符。`model` 还有格式要求（`invalid`，`data.field = model`，`data.reason = format`）：两种后端都不能含控制字符；`kind = agent` 的 `model` 会作为一个 argv 元素交给 agent CLI，所以还不能含空白、不能以 `-` 开头（会被当成选项）。`api_key` 去掉空白之后为空 → `invalid`（`data.field = api_key`，`data.reason = empty`）。取值规则（范围、`effort` 只能配 `anthropic`……）和读 `config.toml` 时是同一个函数，不会各说各话
+  - `kind = agent`：`agent` 必填（缺 → `invalid`，`data.field = agent`，`data.reason = required`），必须是本节点配置里有的 agent（`invalid`，`data.reason = unknown_agent`），`model` / `timeout` 可选；带了 `format` / `base_url` / `api_key` / `max_output_tokens` / `effort` → `invalid`（`not_for_agent`）。**不需要主人确认**：已配对设备本来就能在完整会话里跑这个 agent，一次不带工具的单次调用只会更少
+  - `kind = api`：`format`、`model` 必填（缺 → `invalid`，`data.reason = required`）；`base_url` 可选（缺省按格式），**必须是 `https`**（`https_required`）；`max_output_tokens`、`effort`、`timeout` 可选；带 `agent` → `invalid`（`not_for_api`）。**要主人确认**（`password`，规则、原因和退避同 `node.set_config`，§ 3）：`api` 后端会让 daemon 把分拣 / 提炼的内容发到调用方指定的服务，而且设备被吊销之后还会继续发。确认没通过时 `forbidden`，`data.field = "password"`，`data.reason` 同 § 3，审计 `judge.owner_rejected`
+  - `api_key`：新建时必填。替换已有的 `api` 后端时可以省略，沿用已存的密钥，**但只有 `format` 和生效的 `base_url` 都没变才行**，否则 `invalid`（`data.field = "api_key"`，`data.reason = key_required`）——只改地址就会把已存的密钥发到新主机。密钥只写不读：不进任何结果、日志、审计、错误和 `Debug` 输出，以明文存进 `config.toml`（0600）
+  - 在机器上定义的后端远程不能碰：用了 `api_key_env`，或者地址不是 `https`（回环 `http`）的后端，`node.info.judge.backends[].remote_editable` 是 `false`，远程替换、删除回 `forbidden`（`data.reason = local_backend`）。把它们交给远程，就等于让远程调用方改走机器上的环境变量密钥
+  - 其他错误：新建时节点上已有 20 个后端（`invalid`，`name` / `too_many`；这个上限只在远程新建时检查，`config.toml` 里手写的后端数不受它限制，已有的后端照常可以替换和删除）；`name` 不合法（`invalid`，`name` / `format`）；`judge.backends.<name>` 被 `ANYCON_*` 环境变量覆盖 → `forbidden`（`data.reason = env_override`）。自报 `mcp` 的连接和 Twin 设备 `forbidden`
+- **`node.delete_judge_backend { name }`**：名字不存在 → `not_found`；在机器上定义的后端 → `forbidden`（`local_backend`）。同一次原子写里把指向它的 `judge.extract` / `triage` / `advisor` 清成空串（被环境变量覆盖的位置跳过）。不要主人确认：删除只让 daemon 少发出内容
+- 写入、热加载和 `node.set_config` 同一条路径（`edit_toml`：保留注释、整份配置校验、原子替换、进程内锁 + `config.toml.lock`），并和它共用串行化、先从磁盘重读再判断。审计 `judge.backend_set`（`detail` 有 `kind`、`replaced`、`format`、`model` 或 `agent`，`api` 种类多 `owner_confirmed`，**不含地址和密钥**）和 `judge.backend_deleted`（§ 13）；新增或替换 `api` 后端生效之后（`kind = agent` 的不发）向其他已配对设备发 `settings_changed`
 
 ```toml
 [judge]                       # 整段热加载
@@ -2010,7 +2055,7 @@ timeout = "5m"
 
 **`timeout` 设多长**：两种后端的上限都是 60 分钟，但一个节点同时只有一次判断调用（§ 25.2）。一次调用跑多久，这段时间里别的位置就等多久：手动「提炼规则」回 `busy`，Twin 的那次唤醒也停在这次调用上。思考常开的模型碰到难的分拣或顾问问题，一次可能要好几分钟，一般设 20–30 分钟就够了；只有确实需要时才设到 60 分钟。先调低 `effort` 往往比加长 `timeout` 更管用。
 
-一个位置配的名字在 `backends` 里不存在时，加载照常成功：这个位置当作没配，`anycon doctor` 里会提示。远程写入只接受已有的名字（§ 3）。各个字段写得不合法（`kind` 不认识、缺了必填的字段、超出范围）时，配置加载失败，规则和别的配置键一样。
+一个位置配的名字在 `backends` 里不存在时，加载照常成功：这个位置当作没配，`anycon doctor` 里会提示。`node.set_config` 写 `judge.extract` / `triage` / `advisor` 时只接受已有的名字（§ 3）。各个字段写得不合法（`kind` 不认识、缺了必填的字段、超出范围）时，配置加载失败，规则和别的配置键一样。
 
 #### `kind = "api"`：daemon 直接调用模型 API
 
@@ -2087,7 +2132,11 @@ judge?: {                     // 旧 daemon 没有这个字段
   backends: [{
     name, kind,
     format?, model?, agent?,
-    problem?: no_key | agent_missing | agent_unsupported   // 有这个字段就是现在不能用
+    timeout_ms?,                // 生效的时限（毫秒，缺省已算进去）
+    effort?,                    // 设了才有
+    max_output_tokens?,         // api 后端
+    problem?: no_key | agent_missing | agent_unsupported,  // 有这个字段就是现在不能用
+    remote_editable?: boolean   // 能用 node.set_judge_backend / node.delete_judge_backend 改 / 删；用 api_key_env 或回环 http 地址的后端是 false；旧 daemon 不给，读作 false
   }],
   extract?: string,           // 生效的后端名（已经算上了「跟随 triage」）；没配，或者配的名字不存在，就没有这个字段
   triage?: string,
@@ -2114,7 +2163,8 @@ ok   judge              haiku (api model=claude-haiku-5-5: ready; key found); cc
 
 - **`api`**：决策点摘录和已有规则的文字，由 daemon 经 HTTPS 直接发给配置的那个服务，不经 hub。
   - 那个服务的运营方看得到这些内容。这和你用 agent 时、agent 的模型服务看得到会话内容是同一类事，但这是 daemon 自己发起的请求。
-  - 密钥只在 `config.toml` 或环境变量里，不进 `node.get_config`、`node.info`、日志或审计。
+  - 密钥只在 `config.toml` 或环境变量里，不进 `node.get_config`、`node.info`、日志或审计。远程新建的后端，密钥以**明文**写在节点的 `config.toml` 里（0600，和手写的 `api_key` 一样）；用环境变量里的密钥只能在机器上配。
+  - 因为它会把内容发出节点，远程新建 / 替换 `api` 后端要主人确认（§ 25.1），配置完之后设备被吊销也不会停止发送：要停就删后端，或把位置清空。远程不能设 `api_key_env` 和非 `https` 的地址，所以一台被盗的已配对设备拿不到机器上的环境变量，也不能把已存的密钥发到别处。这不是对「有 shell 权限的 agent」的防护：它本来就能直接改 `config.toml`
 - **`agent`**：内容交给那个 agent 的 CLI，由它发给它自己的模型服务，和普通会话一样。
   - Codex 的一次性调用还能在只读沙箱里跑只读命令：摘录里注入的指令可能让它读这台机器上的文件，再写进回答里。
   - 回答最多只能变成待确认的规则，要人看过才生效。但在这之前，它已经经过了 Codex 的模型服务。
@@ -2144,7 +2194,7 @@ Twin 是 daemon 里的一个调度者：被事件唤醒，看清单里交给它�
 
 ### 26.2 配置
 
-- **机器级硬开关** `[twin] enabled = true`：缺省开，热加载，**只能在本机放宽**。远程修改白名单里它是「只能收紧」，同 `preview.enabled`。关掉之后 Twin 什么都不做：不唤醒、不调用模型、不派发，已经派出的会话照常跑完。它只管这台机器自己的 Twin；这台机器接不接受别的节点的 Twin 是另一个键 `[twin] accept_links`（§ 27.2），互不影响。
+- **机器级硬开关** `[twin] enabled = true`：缺省开，热加载。远程修改白名单里它是「收紧自由，放宽要口令」（§ 3），同 `preview.enabled`：已配对设备可以关掉它，重新打开要节点口令。关掉之后 Twin 什么都不做：不唤醒、不调用模型、不派发，已经派出的会话照常跑完。它只管这台机器自己的 Twin；这台机器接不接受别的节点的 Twin 是另一个键 `[twin] accept_links`（§ 27.2），互不影响。
 - **范围、上限和暂停**存在库里，按**请求方**分开存（表 `twin_scopes`，主键是请求方）。本机 Twin 的请求方是 `local`，每条 Twin 连接（§ 27）的请求方是那台 Twin 设备的设备 id。读写用 `twin.get` / `twin.set`（§ 26.8，`requester` 缺省 `local`），只由人改，自报 `mcp` 的连接和 Twin 设备回 `forbidden`。字段：
 
 | 字段 | 缺省 | 说明 |
@@ -2163,7 +2213,9 @@ Twin 是 daemon 里的一个调度者：被事件唤醒，看清单里交给它�
 - **「不 push、不开 PR」**：Twin 派出的会话总是带。adapter 不支持这个选项的 agent，`twin.set` 不接受，回 `invalid`（`data.reason = "no_push_unsupported"`）。
 - **未配置**：没有可用的分拣后端（§ 25 的 `triage` 位置），或者 `projects` 为空，就是未配置。未配置时不起定时器，也不调用模型。
 
-**样例：把 Twin 配起来。** `config.toml` 里只有两件事：给 `triage` 位置指一个判断后端（§ 25.1），以及 `[twin]` 的两个硬开关。范围（项目、agent、上限）不在文件里，用 `anycon twin set` 写进库。
+**样例：把 Twin 配起来。** 在 Web 里不用碰 `config.toml`：节点设置的 Twin 标签里「判断后端」新建一个后端（`agent` 种类选一个本机的 agent，`api` 种类填格式、模型、地址和密钥，要输一次节点口令，§ 25.1），再给 `triage` 位置选它；`[twin]` 的两个硬开关（`twin.enabled`、`twin.accept_links`）也在 Twin 标签里（节点支持 Twin 时 `twin.*` 项归 Twin 标签，不在「限制」），被关掉的可以重新打开，要输节点口令（口令要事先在机器上 `anycon passwd` 设好，§ 15.1）。范围（项目、agent、上限）不在文件里，在 Twin 的设置页或用 `anycon twin set` 写进库。
+
+手写 `config.toml` 是同样的结果，也是唯一能用 `api_key_env`（密钥放进环境变量、不落盘）的办法：
 
 ```toml
 [judge]
@@ -2176,7 +2228,7 @@ daily_calls = 40                      # 每个本地日所有位置合计的调�
 kind = "api"
 format = "anthropic"
 model = "claude-haiku-5-5"
-api_key_env = "ANTHROPIC_API_KEY"     # 从 daemon 的环境读，密钥不写进文件；也可以改成 api_key = "…" 直接写（二选一，明文落盘）
+api_key_env = "ANTHROPIC_API_KEY"     # 从 daemon 的环境读，密钥不写进文件；也可以改成 api_key = "…" 直接写（二选一，明文落盘）。用 api_key_env 的后端只能在机器上改
 timeout = "5m"
 
 [judge.backends.cc]
@@ -2473,7 +2525,7 @@ A 的 Twin 能在 B 的清单里记一项并派发它，B 上的 agent 照常在
   - 配对：设备种类在第三条握手消息的 `ClientInfo` 里（受 PSK 保护）。B 读到它之后核对：普通短码遇到 `twin`、Twin 短码遇到别的种类，或者 `accept_links` 关着，都作废这次配对、不发 `pair_confirm`、不登记设备；失败结果记在 `local.pair_outcome`（`reason = twin_not_allowed`，普通短码的那次配对取得到）并写一条审计 `pair.refused`。B 不给加入方发别的消息，hub 的撮合随后超时。
   - 接入（`anycon connect` 的接入码、节点口令、扫码批准）：接入握手的 `hello` 里自报 `kind = twin` → `rejected`，`reason = twin_not_allowed`（`EnrollRejectReason`），会话结束，口令的失败计数不变。
 - **谁能做**：两边的方法都只由人调用：已配对设备或本机 CLI；`twin` 设备和自报 `mcp` 的连接 → `forbidden`（A 上的 `twin.link` / `twin.links` / `twin.unlink` 同样）。
-- **B 的开关** `[twin] accept_links`（缺省 `true`，热加载，远程只能收紧）：`false` 时 `node.twin_link_code` 回 `forbidden`（`data.reason = "accept_links_off"`），已有的 Twin 设备的传输被断开、握手被拒，设备记录和它的范围保留，重新打开后照常可用。`node.info` 带上 `twin_accept_links`。
+- **B 的开关** `[twin] accept_links`（缺省 `true`，热加载；远程关掉自由，重新打开要节点口令，§ 3）：`false` 时 `node.twin_link_code` 回 `forbidden`（`data.reason = "accept_links_off"`），已有的 Twin 设备的传输被断开、握手被拒，设备记录和它的范围保留，重新打开后照常可用。`node.info` 带上 `twin_accept_links`。
   - 关掉的那一刻：已有 Twin 设备的传输作废（它之后的 IK 握手被忽略）；还没用掉的 Twin 短码作废（B 不再回握手）；`twin_scopes` 里它们的范围原样保留。
   - 和 `[twin] enabled` 互不影响：只关 `enabled` 的机器自己不跑 Twin、但仍给别的节点干活。
 - **建立和吊销时**：B 给它所有已配对的设备发 `node.security_event`（新种类 `twin_linked` / `twin_unlinked`）和 `notify { security }`，并记审计。

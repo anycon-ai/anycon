@@ -8,10 +8,11 @@ use std::sync::Arc;
 use anycon_protocol::{
     methods, AgentDiagnoseParams, AgentListParams, BlobGetParams, BlobIdParams, BlobPutBeginParams, BlobPutChunkParams,
     Empty, ErrorCode, FsListParams, FsReadParams, JobCancelParams, JobStarted, NodeAttachmentLimits, NodeAuditParams,
-    NodeAuditResult, NodeCapabilities, NodeDevicesResult, NodeEnrollApproveParams, NodeEnrollIdParams, NodeInfo,
-    NodeLogsParams, NodePairBeginParams, NodeRevokeDeviceParams, NodeSetAgentDefaultsParams, NodeSetConfigParams,
-    NodeSetEnrollEnabledParams, NodeSetEnrollPasswordParams, NodeStats, NodeWorktreeSettings, PermissionListParams,
-    PermissionRespondParams, PreviewCloseParams, PreviewOpenParams, PreviewPortsParams, RenamedProject, RpcError,
+    NodeAuditResult, NodeCapabilities, NodeDeleteJudgeBackendParams, NodeDevicesResult, NodeEnrollApproveParams,
+    NodeEnrollIdParams, NodeGetConfigParams, NodeInfo, NodeLogsParams, NodePairBeginParams, NodeRevokeDeviceParams,
+    NodeSetAgentDefaultsParams, NodeSetConfigParams, NodeSetEnrollEnabledParams, NodeSetEnrollPasswordParams,
+    NodeSetJudgeBackendParams, NodeStats, NodeWorktreeSettings, PermissionListParams, PermissionRespondParams,
+    PreviewCloseParams, PreviewOpenParams, PreviewPortsParams, PreviewSetPortAllowedParams, RenamedProject, RpcError,
     RpcId, RpcMessage, RpcRequest, RuleAddParams, RuleDeleteParams, RuleListParams, RulePreviewParams,
     RuleUpdateParams, SessionArchiveParams, SessionCreateParams, SessionDeleteParams, SessionDiffParams,
     SessionForkParams, SessionGitStatusParams, SessionHistoryParams, SessionIdParams, SessionImportListParams,
@@ -280,7 +281,7 @@ impl Rpc {
             methods::NODE_ENROLL_STATUS => ok(Box::pin(c.enroll.status()).await?),
             methods::NODE_SET_ENROLL_PASSWORD => {
                 let p: NodeSetEnrollPasswordParams = params(p)?;
-                Box::pin(c.enroll.set_password(caller, p.password)).await?;
+                Box::pin(c.enroll.change_password(caller, p)).await?;
                 ok(Empty {})
             }
             methods::NODE_SET_ENROLL_ENABLED => {
@@ -318,10 +319,21 @@ impl Rpc {
                     .await;
                 ok(Empty {})
             }
-            methods::NODE_GET_CONFIG => ok(crate::remote_config::get(c)),
+            methods::NODE_GET_CONFIG => {
+                let p: NodeGetConfigParams = params(p)?;
+                ok(crate::remote_config::get(c, p).await)
+            }
             methods::NODE_SET_CONFIG => {
                 let p: NodeSetConfigParams = params(p)?;
                 ok(crate::remote_config::set(c, caller, p).await?)
+            }
+            methods::NODE_SET_JUDGE_BACKEND => {
+                let p: NodeSetJudgeBackendParams = params(p)?;
+                ok(crate::remote_judge::set(c, caller, p).await?)
+            }
+            methods::NODE_DELETE_JUDGE_BACKEND => {
+                let p: NodeDeleteJudgeBackendParams = params(p)?;
+                ok(crate::remote_judge::delete(c, caller, p).await?)
             }
             methods::NODE_LOGS => {
                 let p: NodeLogsParams = params(p)?;
@@ -793,6 +805,11 @@ impl Rpc {
                 ok(c.preview.ports(p).await?)
             }
 
+            methods::PREVIEW_SET_PORT_ALLOWED => {
+                let p: PreviewSetPortAllowedParams = params(p)?;
+                ok(crate::remote_ports::set_port_allowed(c, caller, p).await?)
+            }
+
             // ---------------- blob（附件，ADR-35；不进审计：量大、没有安全意义）----------------
             methods::BLOB_PUT_BEGIN => {
                 let p: BlobPutBeginParams = params(p)?;
@@ -985,6 +1002,8 @@ impl Rpc {
                 todo_repeat_state: true,
                 twin_stats: true,
                 session_read_file: true,
+                judge_backends: true,
+                preview_ports_admin: true,
                 update: true,
             },
             started_at_ms: c.started_at_ms,

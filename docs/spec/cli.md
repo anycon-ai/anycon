@@ -81,10 +81,11 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 
 **`anycon passwd`**（节点口令，[daemon.md § 15.1](daemon.md#151-账号内接入)）：
 
-- 不带参数：设置或修改口令，交互输入两次、不回显，至少 8 个字符（`node.set_enroll_password`）。不是 TTY 时必须带 `--stdin`（从 stdin 读一行，去掉行尾换行），否则退出码 2。口令不接受命令行参数，免得进 shell 历史
+- 不带参数：设置或修改口令，交互输入两次、不回显，至少 8 个字符（`node.set_enroll_password`）。**在节点本机设的口令才算「主人口令」**（`trusted`）：它除了用来解锁新设备，还用来确认已配对设备远程放宽安全相关的设置（`node.set_config` 的 `password`、新建 API 判断后端，[daemon.md § 3](daemon.md#3-配置-configtoml)、[ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）；从已配对设备上设的口令不算。已有的口令也要在本机 `anycon passwd` 重设一次才算，升级之后想用远程放宽先做这一步。设置成功时打印一句说明它也能确认设置改动。不是 TTY 时必须带 `--stdin`（从 stdin 读一行，去掉行尾换行），否则退出码 2。口令不接受命令行参数，免得进 shell 历史
 - `--clear`：清除口令，之后口令解锁不可用。交互确认，`--yes` 跳过
-- `--enable` / `--disable`：启用 / 停用口令解锁（`node.set_enroll_enabled`，写 `enroll.password`）。被锁定时 `--enable` 先打印最近的失败记录（`node.audit` 里的 `enroll.failed`：时间、自报的设备名），确认后解除锁定、失败计数清零
-- `--status`：是否设置、状态（`enabled` / `disabled` / `locked`）、连续失败次数、下次允许尝试的时间、设置时间和设置者（`node.enroll_status`）
+- `--enable` / `--disable`：启用 / 停用口令解锁（`node.set_enroll_enabled`，写 `enroll.password`）。被锁定时 `--enable` 先打印最近的失败记录（`node.audit` 里的 `enroll.failed`：时间、自报的设备名），确认后解除锁定、口令接入的失败计数清零（只清这一个：主人确认的失败计数不清，它在输对或在本机重设口令时才清零，[daemon.md § 15.1](daemon.md#151-账号内接入)）
+- `--status`：是否设置、状态（`enabled` / `disabled` / `locked`）、连续失败次数、下次允许尝试的时间、设置时间和设置者（`node.enroll_status`）；口令不是在本机设的（`trusted = false`）时多一行说明：它还不能用来确认设置改动，要在这里运行 `anycon passwd`
+- **在 anycon 拉起的 agent 里**（环境里有 `ANYCON_AGENT`，和 `anycon mcp`、`anycon todo` 同一个判断）：设置、清除、`--enable`、`--disable` 一律拒绝（退出码 5，`forbidden`），请在自己的终端里运行；`--status` 照常。这是**护栏，不是安全边界**：agent 能清掉环境变量，也能直接发 RPC，能执行 shell 的 agent 本来也能改 `config.toml`（[daemon.md § 16](daemon.md#16-安全边界)）
 
 每次改动 daemon 都会通知所有已配对设备并记审计；口令和它的派生值都不进日志。
 
@@ -161,7 +162,7 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 | `anycon export [--out <file>] [--project <name>] [--since <date\|duration>] [--session <id>]... [--exclude-archived] [--force]` | 把会话历史（含附件，已归档的也在）导出成一个 zip，用于备份和搬迁。细节见下面「导出与导入」 |
 | `anycon import <file> [--dry-run]` | 导入 `anycon export` 产生的 zip：严格校验，已经存在的会话跳过、不覆盖。细节见下面 |
 | `anycon audit [--since] [--device] [--json]` | 本地审计日志 |
-| `anycon config get <key>` · `set <key> <value>` · `edit` · `path` | 读写 `config.toml`；`set` 后对支持热加载的键立即生效，否则提示重启。`set workspace.link_roots` 之后打印 daemon 对每一项的判定；`set workspace.root` / `workspace.extra_roots` 之后按 daemon 启动时的规则判一遍，配置错误（daemon 会拒绝启动）和暂时用不了的额外根（会被跳过）各打印一行警告（`--json` 在 `workspace_roots_warnings` 里）。只作用于本机，不提供远程版本：远程改配置是 Web / SDK 的 `node.set_config`，只有一张白名单（[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)），本机的 `config set` 不受白名单限制，也是放宽 `permissions.allow_dangerous_modes` / `preview.enabled` 的唯一办法 |
+| `anycon config get <key>` · `set <key> <value>` · `edit` · `path` | 读写 `config.toml`；`set` 后对支持热加载的键立即生效，否则提示重启。`set workspace.link_roots` 之后打印 daemon 对每一项的判定；`set workspace.root` / `workspace.extra_roots` 之后按 daemon 启动时的规则判一遍，配置错误（daemon 会拒绝启动）和暂时用不了的额外根（会被跳过）各打印一行警告（`--json` 在 `workspace_roots_warnings` 里）。只作用于本机，不提供远程版本：远程改配置是 Web / SDK 的 `node.set_config`，只有一张白名单，放宽类的改动要节点口令（[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)、[ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）；本机的 `config set` 不受白名单限制，是改白名单之外的键（agent 的 `command` / `env`、`hub.*`、`workspace.root` 等）的办法。`set` 和 `edit` 在 anycon 拉起的 agent 里（环境里有 `ANYCON_AGENT`）拒绝（退出码 5，`forbidden`），`get` 和 `path` 照常；这是护栏，不是安全边界 |
 | `anycon logs [-f] [-n 200]` | daemon 日志（本机读日志文件，不过滤；远程客户端用 `node.logs`，会去掉可能带会话文字的行，[daemon.md § 17](daemon.md#17-诊断)） |
 | `anycon stats` | 运行时长、会话数、磁盘占用、hub 连接状态 |
 

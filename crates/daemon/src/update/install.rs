@@ -893,9 +893,10 @@ mod tests {
             let idle_check = daemon.ctx.installer.try_idle_gate(&daemon.ctx);
             tokio::pin!(idle_check);
             assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut idle_check).await.is_err());
+            // 用一个不读库的方法：连接池这时是满的，读库的方法（比如 `node.get_config` 要查节点口令的状态）等的是连接，不是空闲检查
             let result = daemon
                 .client("while-waiting")
-                .call::<serde_json::Value>(&daemon, anycon_protocol::methods::NODE_GET_CONFIG, serde_json::json!({}))
+                .call::<serde_json::Value>(&daemon, anycon_protocol::methods::AGENT_LIST, serde_json::json!({}))
                 .await;
             assert!(result.is_ok(), "ordinary RPC failed while checking for idle: {result:?}");
             drop(connections);

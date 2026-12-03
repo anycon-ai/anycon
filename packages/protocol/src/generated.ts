@@ -25,7 +25,7 @@ export type ConfigEditable = "any" | "tighten_only" | "no";
 /**
  * 配置值的类型，客户端据此选控件。
  */
-export type ConfigValueKind = "bool" | "int" | "duration" | "enum" | "text";
+export type ConfigValueKind = "bool" | "int" | "duration" | "enum" | "text" | "list";
 /**
  * 控制消息集合。方向见注释：D = 设备，H = hub。
  */
@@ -581,12 +581,20 @@ export type MessageDeliveryState = "uncertain";
  */
 export type FsReadEncoding = "text" | "base64";
 /**
- * 信封种类。hub 对每种的处理见 docs/protocol.md § 3。
+ * `anthropic` 格式后端的思考深度（`effort`）。
  */
-export type Kind = "handshake" | "data" | "notify" | "control";
+export type JudgeEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type JudgeApiFormat = "anthropic" | "openai" | "unknown";
 export type JudgeBackendKind = "api" | "agent" | "unknown";
 export type JudgeProblem = "no_key" | "agent_missing" | "agent_unsupported" | "unknown";
+/**
+ * 信封种类。hub 对每种的处理见 docs/protocol.md § 3。
+ */
+export type Kind = "handshake" | "data" | "notify" | "control";
+/**
+ * 主人确认（节点口令）现在能不能用。
+ */
+export type OwnerConfirmStatus = "ready" | "unset" | "untrusted";
 export type UpdateReason =
   | "remote_disabled"
   | "no_update"
@@ -1061,11 +1069,14 @@ export interface ProtocolSchema {
   job_done: JobDone;
   job_progress: JobProgress;
   job_started: JobStarted;
+  judge_effort: JudgeEffort;
+  judge_info: JudgeInfo;
   kind: Kind;
   link_block: LinkBlock;
   node_audit_params: NodeAuditParams;
   node_audit_result: NodeAuditResult;
   node_config_result: NodeConfigResult;
+  node_delete_judge_backend_params: NodeDeleteJudgeBackendParams;
   node_devices_result: NodeDevicesResult;
   node_doctor_result: NodeDoctorResult;
   node_enroll_approve_params: NodeEnrollApproveParams;
@@ -1075,6 +1086,7 @@ export interface ProtocolSchema {
   node_enroll_list_result: NodeEnrollListResult;
   node_enroll_resolved: NodeEnrollResolved;
   node_enroll_status_result: NodeEnrollStatusResult;
+  node_get_config_params: NodeGetConfigParams;
   node_info: NodeInfo;
   node_log_level: NodeLogLevel;
   node_logs_params: NodeLogsParams;
@@ -1087,6 +1099,7 @@ export interface ProtocolSchema {
   node_set_config_params: NodeSetConfigParams;
   node_set_enroll_enabled_params: NodeSetEnrollEnabledParams;
   node_set_enroll_password_params: NodeSetEnrollPasswordParams;
+  node_set_judge_backend_params: NodeSetJudgeBackendParams;
   node_stats: NodeStats;
   node_twin_link_code_result: NodeTwinLinkCodeResult;
   node_update_changed: NodeUpdateChanged;
@@ -1094,12 +1107,15 @@ export interface ProtocolSchema {
   node_worktree_settings: NodeWorktreeSettings;
   notify_body: NotifyBody;
   notify_detail: NotifyDetail;
+  owner_confirm: OwnerConfirm;
+  owner_confirm_status: OwnerConfirmStatus;
   pair_ack: PairAck;
   permission_list_params: PermissionListParams;
   permission_list_result: PermissionListResult;
   permission_request: PermissionRequest;
   permission_resolved: PermissionResolved;
   permission_respond_params: PermissionRespondParams;
+  preview_blocked_port: PreviewBlockedPort;
   preview_body_encoding: PreviewBodyEncoding;
   preview_close_params: PreviewCloseParams;
   preview_detection: PreviewDetection;
@@ -1120,6 +1136,8 @@ export interface ProtocolSchema {
   preview_reset: PreviewReset;
   preview_reset_code: PreviewResetCode;
   preview_response_head: PreviewResponseHead;
+  preview_set_port_allowed_params: PreviewSetPortAllowedParams;
+  preview_set_port_allowed_result: PreviewSetPortAllowedResult;
   project: Project;
   project_kind: ProjectKind;
   prompt_segment: PromptSegment;
@@ -1618,7 +1636,7 @@ export interface ConfigItem {
   key: string;
   kind: ConfigValueKind;
   /**
-   * 取值上限：`int` 是数值，`duration` 是毫秒，`text` 是字符数。
+   * 取值上限：`int` 是数值，`duration` 是毫秒，`text` 是字符数，`list` 是条目数。
    */
   max?: number | null;
   /**
@@ -1717,6 +1735,11 @@ export interface EnrollPasswordStatus {
    */
   set_by?: string | null;
   state: EnrollPasswordState;
+  /**
+   * 口令是在节点本机设的（`anycon passwd`），所以可以当主人确认（`node.set_config` 的放宽类改动）。
+   * 远程设的口令是 `false`；没有口令、旧 daemon 也读作 `false`。
+   */
+  trusted?: boolean;
 }
 /**
  * 按 category 归一化的渲染字段。全部可选；`input` 仍原样保留。
@@ -2023,6 +2046,38 @@ export interface JobProgress {
 export interface JobStarted {
   job_id: string;
 }
+export interface JudgeInfo {
+  advisor?: string | null;
+  backends: JudgeBackendInfo[];
+  daily_calls: number;
+  extract?: string | null;
+  triage?: string | null;
+}
+export interface JudgeBackendInfo {
+  agent?: string | null;
+  /**
+   * 生效的思考深度；只有 `anthropic` 格式且设了才给。
+   */
+  effort?: JudgeEffort | null;
+  format?: JudgeApiFormat | null;
+  kind: JudgeBackendKind;
+  /**
+   * 生效的输出 token 上限；只有 `api` 后端给。
+   */
+  max_output_tokens?: number | null;
+  model?: string | null;
+  name: string;
+  problem?: JudgeProblem | null;
+  /**
+   * 可以用 `node.set_judge_backend` / `node.delete_judge_backend` 远程改 / 删。用环境变量里的密钥（`api_key_env`）
+   * 或回环 `http` 地址的后端是在机器上定义的，只能在机器上改，这里是 `false`。旧 daemon 不给，读作 `false`。
+   */
+  remote_editable?: boolean;
+  /**
+   * 生效的单次调用时限（毫秒），含缺省值。旧 daemon 不给。
+   */
+  timeout_ms?: number | null;
+}
 export interface NodeAuditParams {
   device_id?: string | null;
   limit?: number | null;
@@ -2044,6 +2099,26 @@ export interface AuditEntry {
  */
 export interface NodeConfigResult {
   items: ConfigItem[];
+  /**
+   * 主人确认的状态；旧 daemon 不给 = 不支持（放宽类的改动只能在机器上做）。
+   */
+  owner_confirm?: OwnerConfirm | null;
+}
+/**
+ * 节点的主人确认状态（`node.get_config` / `node.set_config` 的结果里）。旧 daemon 没有这个字段 = 不支持主人确认。
+ */
+export interface OwnerConfirm {
+  /**
+   * `status = ready` 且连续输错太多次时：还要等多久才接受下一次确认。
+   */
+  retry_after_ms?: number | null;
+  status: OwnerConfirmStatus;
+}
+/**
+ * `node.delete_judge_backend` 参数。名字不存在 → `not_found`；是在机器上定义的后端 → `forbidden`（`data.reason = "local_backend"`）。
+ */
+export interface NodeDeleteJudgeBackendParams {
+  name: string;
 }
 export interface NodeDevicesResult {
   devices: PeerDevice[];
@@ -2130,6 +2205,16 @@ export interface NodeEnrollStatusResult {
   password: EnrollPasswordStatus;
 }
 /**
+ * `node.get_config` 参数。整个参数对象可以省略（等于全部缺省）。
+ */
+export interface NodeGetConfigParams {
+  /**
+   * 返回全部项。缺省 `false`：只返回已发布的客户端认识的项，也就是去掉 `kind = list` 的项和非开关（`kind` 不是 `bool`）的
+   * `tighten_only` 项——旧客户端不认识 `list`，并且把 `tighten_only` 一律当成「只能关掉的开关」。
+   */
+  extended?: boolean;
+}
+/**
  * `node.info` 结果。
  */
 export interface NodeInfo {
@@ -2205,6 +2290,11 @@ export interface NodeCapabilities {
   file_attachments?: boolean;
   fs: boolean;
   /**
+   * 支持 `node.set_judge_backend` / `node.delete_judge_backend`，`node.info.judge.backends[]` 带 `remote_editable`。
+   * 旧 daemon 没有这个字段，读作 false。
+   */
+  judge_backends?: boolean;
+  /**
    * 支持 dev server 预览（`preview.*`，ADR-39），且节点配置 `preview.enabled = true`。
    */
   preview?: boolean;
@@ -2212,6 +2302,10 @@ export interface NodeCapabilities {
    * 支持目录预览（`preview.open { dir }`，ADR-62），且节点开着预览。旧 daemon 没有这个字段，读作 false。
    */
   preview_dir?: boolean;
+  /**
+   * 支持 `preview.set_port_allowed`，`preview.ports` 认 `include_blocked`。旧 daemon 没有这个字段，读作 false。
+   */
+  preview_ports_admin?: boolean;
   /**
    * 支持规则提炼 RPC；没有该字段时按不支持处理。
    */
@@ -2276,21 +2370,6 @@ export interface NodeCapabilities {
    * 支持每会话 worktree、`session.git_status` / `diff` / `sync_base`（ADR-34）。daemon 找不到 `git` 时为 false。
    */
   worktree?: boolean;
-}
-export interface JudgeInfo {
-  advisor?: string | null;
-  backends: JudgeBackendInfo[];
-  daily_calls: number;
-  extract?: string | null;
-  triage?: string | null;
-}
-export interface JudgeBackendInfo {
-  agent?: string | null;
-  format?: JudgeApiFormat | null;
-  kind: JudgeBackendKind;
-  model?: string | null;
-  name: string;
-  problem?: JudgeProblem | null;
 }
 export interface NodeUpdateStatus {
   auto: boolean;
@@ -2444,11 +2523,23 @@ export interface NodeSetAgentDefaultsParams {
 /**
  * `node.set_config` 参数。所有改动先校验，任何一项不合法就一项都不写。
  *
- * 错误：键不在白名单、被环境变量覆盖、想放宽只能收紧的键 → `forbidden`（`data.field` 是键，`data.reason` 是
- * `not_editable` / `env_override` / `tighten_only`）；值的类型或取值不合法、键重复、`changes` 为空 → `invalid`（`data.field` 是键）。
+ * 错误：
+ * - 键不在白名单、被环境变量覆盖 → `forbidden`（`data.field` 是键，`data.reason` 是 `not_editable` / `env_override`）；
+ * - 值的类型或取值不合法、键重复、`changes` 为空 → `invalid`（`data.field` 是键）；
+ * - 有放宽类的改动（`TightenOnly` 的键往宽松方向改）而主人确认没通过 → `forbidden`，`data.field` 是第一个放宽的键，
+ *   `data.reason` 是 `owner_required`（没带 `password`）/ `owner_password_unset`（节点没有口令）/ `owner_password_untrusted`
+ *   （口令是远程设的）/ `owner_backoff`（连续输错太多次，`data.retry_after_ms` 是还要等多久）/ `owner_wrong_password`。
  */
 export interface NodeSetConfigParams {
   changes: ConfigChange[];
+  /**
+   * 返回的 `items` 是否包含全部项（同 [`NodeGetConfigParams::extended`]）。写白名单里的键不受这个标志限制。
+   */
+  extended?: boolean;
+  /**
+   * 节点口令，主人确认用。只有放宽类的改动才会校验；没有放宽类的改动时忽略。
+   */
+  password?: string | null;
 }
 /**
  * `node.set_enroll_enabled` 参数：写 `[enroll]` 配置。`password: true` 同时解除锁定、失败计数清零。
@@ -2459,9 +2550,70 @@ export interface NodeSetEnrollEnabledParams {
 }
 /**
  * `node.set_enroll_password` 参数。`password` 省略 = 清除。至少 8 个字符（按 Unicode 字符计，NFC 之后）。
+ *
+ * 经 hub 来的设备（远程）：节点已经有口令时，改 / 清除要带 `current_password`，缺 → `forbidden`
+ * （`data.reason = "current_password_required"`），错 → `forbidden`（`owner_wrong_password`），连续错太多次 → `forbidden`
+ * （`owner_backoff`，`data.retry_after_ms`）。节点还没有口令时远程可以直接设（设出来的口令 `trusted = false`）。
+ * 本机 socket 上的调用方（`anycon passwd`）不需要 `current_password`，设出来的口令 `trusted = true`。
  */
 export interface NodeSetEnrollPasswordParams {
+  /**
+   * 现在的节点口令（远程改 / 清除时必填）。
+   */
+  current_password?: string | null;
   password?: string | null;
+}
+/**
+ * `node.set_judge_backend` 参数：新建或整体替换 `[judge.backends.<name>]`，字段和 `config.toml` 里的一一对应。
+ * 刻意没有 `api_key_env`：远程调用方可以把 `base_url` 指向自己的服务器、再指定本机任意环境变量，daemon 就会把它发出去。
+ *
+ * - `kind = agent`：`agent` 必填（本节点配置里有的 agent id），`model` / `timeout` 可选；带了 api 专用的字段 → `invalid`。不需要主人确认。
+ * - `kind = api`：`format`、`model` 必填；`base_url` 可选（缺省按格式），必须是 `https`；`max_output_tokens` / `effort` / `timeout` 可选。
+ *   `api_key` 新建时必填；替换已有的 api 后端时可以省略以沿用已存的密钥，但只有 `format` 和生效的 `base_url` 都没变才行，
+ *   否则 `invalid`（`data.field = "api_key"`，`data.reason = "key_required"`）。必须带 `password` 做主人确认。
+ *
+ * 错误：
+ * - `invalid`：参数不合法（`data.field` 是字段名）；`name` 不合法、后端已满 20 个；
+ * - `forbidden`：`data.reason = "local_backend"`（已有的同名后端是在机器上定义的）、`env_override`（`judge.backends` 被 `ANYCON_*` 覆盖）；
+ *   主人确认没通过时 `data.field = "password"`，`data.reason` 同 `node.set_config`（`owner_required` / `owner_password_unset` /
+ *   `owner_password_untrusted` / `owner_backoff`（带 `data.retry_after_ms`）/ `owner_wrong_password`）。
+ */
+export interface NodeSetJudgeBackendParams {
+  /**
+   * `kind = agent`：agent id。
+   */
+  agent?: string | null;
+  /**
+   * `kind = api`：密钥。只写不读：任何结果、日志、审计、错误里都没有它。
+   */
+  api_key?: string | null;
+  /**
+   * `kind = api`：服务地址，必须是 `https`；缺省按格式。
+   */
+  base_url?: string | null;
+  /**
+   * 只有 `format = anthropic` 能设。
+   */
+  effort?: JudgeEffort | null;
+  /**
+   * `kind = api`：回应格式。
+   */
+  format?: JudgeApiFormat | null;
+  kind: JudgeBackendKind;
+  max_output_tokens?: number | null;
+  model?: string | null;
+  /**
+   * 1–40 个字符，`[A-Za-z0-9_-]`。
+   */
+  name: string;
+  /**
+   * 节点口令，`kind = api` 时的主人确认。
+   */
+  password?: string | null;
+  /**
+   * 时限，如 `"2m"`（10s–60m）。
+   */
+  timeout?: string | null;
 }
 export interface NodeStats {
   agent_processes: number;
@@ -2580,6 +2732,17 @@ export interface PermissionRespondParams {
    */
   option_id?: string | null;
   request_id: string;
+}
+/**
+ * `preview.ports.blocked` 的一项。
+ */
+export interface PreviewBlockedPort {
+  pid?: number | null;
+  port: number;
+  /**
+   * 进程名（可执行文件名，不含参数）。
+   */
+  process?: string | null;
 }
 /**
  * `preview.close` 参数：作废这个 label 的全部票据，断开它的全部隧道。
@@ -2740,9 +2903,19 @@ export interface PreviewPort {
  * `preview.ports` 参数。带 `session_id` 只列这个会话的端口（外加配置里允许的端口）。
  */
 export interface PreviewPortsParams {
+  /**
+   * 同时列出现在不能预览的本机监听端口（结果的 `blocked`）。带 `session_id` 时忽略。
+   */
+  include_blocked?: boolean;
   session_id?: string | null;
 }
 export interface PreviewPortsResult {
+  /**
+   * 请求带了 `include_blocked` 时给出：绑在回环 / 通配地址上、按端口策略现在不能预览的监听端口（含混合归属的端口），
+   * 按端口排序，最多 200 个；探测不可用时是空数组。不带 `include_blocked` 时没有这个字段。
+   * 用 `preview.set_port_allowed` 把其中的端口加进 `preview.allow_ports`。
+   */
+  blocked?: PreviewBlockedPort[] | null;
   detection: PreviewDetection;
   ports: PreviewPort[];
 }
@@ -2780,6 +2953,25 @@ export interface PreviewResponseHead {
   encoding?: PreviewBodyEncoding & string;
   headers: [string, string][];
   status: number;
+}
+/**
+ * `preview.set_port_allowed` 参数：把 `port` 加进（`allowed = true`）/ 移出 `preview.allow_ports`。
+ * 端口不在 1–65535、是本机 hub 的端口、加进去会超过 64 个 → `invalid`（`data.field = "port"`）；
+ * `preview.allow_ports` 被 `ANYCON_*` 环境变量覆盖 → `forbidden`（`data.reason = "env_override"`）。
+ * 已经在 / 本来就不在名单里是成功的空操作（不写文件、不进审计）。
+ */
+export interface PreviewSetPortAllowedParams {
+  allowed: boolean;
+  /**
+   * 用 32 位整数收：超出范围的值回 `invalid` 而不是解析失败。
+   */
+  port: number;
+}
+/**
+ * `preview.set_port_allowed` 结果：写入之后 `preview.allow_ports` 的内容，升序。
+ */
+export interface PreviewSetPortAllowedResult {
+  allow_ports: number[];
 }
 /**
  * 一个项目 = 某个 workspace 根目录下的一个一级子文件夹，或一个关联的本机目录（`kind = linked`）。

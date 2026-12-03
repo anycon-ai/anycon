@@ -48,6 +48,8 @@ const DENIED: &[&str] = &[
     methods::NODE_TWIN_LINK_CODE,
     methods::NODE_GET_CONFIG,
     methods::NODE_SET_CONFIG,
+    methods::NODE_SET_JUDGE_BACKEND,
+    methods::NODE_DELETE_JUDGE_BACKEND,
     methods::NODE_LOGS,
     methods::NODE_ENROLL_LIST,
     methods::NODE_ENROLL_APPROVE,
@@ -138,6 +140,7 @@ const DENIED: &[&str] = &[
     methods::PREVIEW_CLOSE,
     methods::PREVIEW_LIST,
     methods::PREVIEW_PORTS,
+    methods::PREVIEW_SET_PORT_ALLOWED,
 ];
 
 /// 推给 Twin 设备的通知：只有这四种，并且只限它自己的项和会话。

@@ -478,8 +478,11 @@ cargo install --path crates/cli --locked; cargo install --path crates/windows-la
 anycon init --hub https://hub.anycon.ai --workspace ~/anycon   # 公共 hub；自建 hub 填它的 ANYCON_PUBLIC_URL
 anycon service install                   # launchd (macOS) / systemd user (Linux) / 计划任务 (Windows)
 anycon pair
+anycon passwd                              # 一次：设节点口令。它也用来确认已配对设备放宽节点设置（见下）
 anycon doctor                            # 检查网络、agent CLI 是否安装、权限
 ```
+
+**节点口令**：在 daemon 机器上运行一次 `anycon passwd`。已配对设备（Web 节点设置、SDK）收紧设置不需要确认，放宽（重新打开关掉的安全开关、增加允许的目录或环境变量、新建 `api` 判断后端等）要带这个口令；只有在本机设的口令才算，从已配对设备上设的不算。从旧版本升级的节点，已有的口令也要在本机重设一次才有这个用途（[ADR-75](decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)，[spec/daemon.md § 3](spec/daemon.md#3-配置-configtoml)）。
 
 升级（`brew upgrade anycon` 或重跑安装脚本）前先备份数据目录（§ 5）：daemon 数据库的迁移同样只前进，旧版本在新数据上拒绝启动，降级要恢复升级之前的备份（报错文字见 § 6）；hub 和节点一起升级时先升 hub。升级后 `anycon service restart` 换上新版本。服务文件记的路径升级后不变：Homebrew 装的记 formula 的固定入口 `<prefix>/opt/anycon/bin/anycon`，不记带版本号的 Cellar 路径。
 
@@ -510,7 +513,7 @@ Mac 睡眠后 daemon 会自动重连，但如果 Mac mini 要 7×24 可用，系
 
 **更新检查**（[ADR-57](decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)，[spec/daemon.md § 24](spec/daemon.md#24-更新检查)）：缺省开着时，daemon 起来几分钟后、之后大约每 24 小时一次向 `https://anycon.ai/releases.json` 发一个请求，有更新的正式版本就在 `anycon doctor`、Web UI 节点设置的「关于」和 daemon 日志里提示。安装脚本装的 macOS / Linux 二进制可用 `anycon update` 或节点设置的「立即更新」。自动安装缺省关闭，用 `anycon config set update.auto true` 开启。用 `anycon config set update.remote false` 禁止已配对设备触发安装。安装时从 GitHub 下载并离线校验发布来源证明，细节见 [daemon.md § 24](spec/daemon.md#24-更新检查)。请求里只有 `User-Agent: anycon/<版本> (<os>; <arch>)`，没有账号、设备、节点或安装的标识；anycon.ai 的服务器和它前面的网络服务商（目前是 Cloudflare）看得到请求的 IP 地址、时间和 User-Agent，项目把这些请求记在访问日志里最多 30 天，用来按国家、版本和平台数活跃的 daemon，之后只留计数。
 
-- 关掉：`anycon config set update.check false`（写进 `config.toml` 的 `[update] check`，热加载，不用重启），或在服务的环境里设 `ANYCON_UPDATE_CHECK=0`。已配对设备不能远程打开或关掉它
+- 关掉：`anycon config set update.check false`（写进 `config.toml` 的 `[update] check`，热加载，不用重启），或在服务的环境里设 `ANYCON_UPDATE_CHECK=0`。已配对设备不能远程打开或关掉它（`update.check` 不在远程配置的名单里，ADR-57）
 - 出站防火墙只放行 hub 的机器：不用额外放行，检查失败是安静的（debug 日志，连续 3 次失败时一行 warn），不影响别的功能；不想要那行 warn 就关掉它
 - 自己从源码 `cargo build`（不带 `--release`）的二进制是开发构建，缺省不检查
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConfigItem } from '@/protocol'
-import { agentKeyOf, envNames, formatLimitDuration, initialDrafts, isChanged, localProblem, parseDurationMs, sectionOf, toWire } from './limits'
+import { addListEntry, agentKeyOf, envNames, isAgentTabKey, isWorkspaceTabKey, formatLimitDuration, initialDrafts, isChanged, localProblem, parseDurationMs, sectionOf, toWire } from './limits'
 
 const int = (over: Partial<ConfigItem> = {}): ConfigItem => ({ key: 'sessions.max_concurrent', value: 3, kind: 'int', editable: 'any', min: 1, max: 32, ...over })
 const dur = (over: Partial<ConfigItem> = {}): ConfigItem => ({ key: 'preview.ticket_ttl', value: '24h', kind: 'duration', editable: 'any', min: 300_000, max: 604_800_000, ...over })
@@ -90,5 +90,41 @@ describe('node settings limits: helpers', () => {
     expect(localProblem(en, 'warn')).toBeNull()
     expect(localProblem(en, 'INFO')).toBeNull() // 节点上手写的值，没动就不算问题
     expect(localProblem(en, 'loud')).toBe('format')
+  })
+})
+
+describe('node settings limits: lists and where keys show', () => {
+  const list = (over: Partial<ConfigItem> = {}): ConfigItem => ({ key: 'workspace.link_roots', value: ['~/a'], kind: 'list', editable: 'tighten_only', max: 2, ...over })
+
+  it('drafts a list as an array and sees changes by content and order', () => {
+    expect(initialDrafts([list()])).toEqual({ 'workspace.link_roots': ['~/a'] })
+    expect(isChanged(list(), ['~/a'])).toBe(false)
+    expect(isChanged(list(), ['~/a', '~/b'])).toBe(true)
+    expect(isChanged(list({ value: ['a', 'b'] }), ['b', 'a'])).toBe(true)
+    expect(toWire(list(), ['x'])).toEqual(['x'])
+  })
+
+  it('adds trimmed, non-empty, non-duplicate entries', () => {
+    expect(addListEntry(['a'], '  b ')).toEqual(['a', 'b'])
+    expect(addListEntry(['a'], '   ')).toEqual(['a'])
+    expect(addListEntry(['a'], 'a')).toEqual(['a'])
+  })
+
+  it('flags more entries than max', () => {
+    expect(localProblem(list(), ['a', 'b'])).toBeNull()
+    expect(localProblem(list(), ['a', 'b', 'c'])).toBe('range')
+  })
+
+  it('routes every key to exactly one tab', () => {
+    expect(isAgentTabKey('agents.probe_interval')).toBe(true)
+    expect(isAgentTabKey('agents.codex.enabled')).toBe(true)
+    expect(isAgentTabKey('agents.acp.opencode.dangerous_modes')).toBe(true)
+    expect(isAgentTabKey('sessions.max_concurrent')).toBe(false)
+    for (const k of ['workspace.link_roots', 'workspace.trash_retention_days', 'workspace.scratch_retention_days', 'worktree.include_max_files', 'worktree.include_max_bytes']) {
+      expect(isWorkspaceTabKey(k)).toBe(true)
+      expect(isAgentTabKey(k)).toBe(false)
+    }
+    expect(isWorkspaceTabKey('worktree.default')).toBe(false)
+    expect(isWorkspaceTabKey('sessions.max_attachment_bytes')).toBe(false)
   })
 })

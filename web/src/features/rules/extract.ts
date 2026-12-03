@@ -82,9 +82,11 @@ export function extractErrorText(error: JudgeError | null | undefined, t: TFunct
   }
 }
 
-export function extractRejectedText(error: unknown, t: TFunction): string {
+/** `managed`：节点能在 Web UI 里管理判断后端——「没配置」时指向节点设置，而不是配置文件。 */
+export function extractRejectedText(error: unknown, t: TFunction, managed = false): string {
   if (error instanceof RpcCallError) {
     if (error.kind !== 'rpc') return t('rules.extract.interrupted')
+    if (error.reason === 'not_configured' && managed) return t('rules.extract.not_configuredManaged')
     if (error.reason === 'not_configured' || error.reason === 'busy') return t(`rules.extract.${error.reason}`)
     if (error.reason === 'budget') {
       // 通用错误类型可能还不认识较新节点带的预算字段，按数值收窄，不能显示任意内容。

@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project } from '@/protocol'
-import { mockAgent, nodeEntry, project } from '@/test/factories'
+import { mockAgent, nodeEntry, nodeInfo, project } from '@/test/factories'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
@@ -18,7 +18,7 @@ const NODE = 'n'.repeat(32)
 let rpc: FakeRpc
 
 function mount(projects: Project[], conn: 'ready' | 'peer_offline' = 'ready') {
-  useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, conn, projects, agents: [mockAgent()] }) }, order: [NODE], loaded: true })
+  useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, conn, projects, agents: [mockAgent()], info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, preview_ports_admin: true } }) }) }, order: [NODE], loaded: true })
   return render(<NodeHomePage />)
 }
 
@@ -80,7 +80,7 @@ describe('NodeHomePage: empty state', () => {
     const user = userEvent.setup()
     mount([])
     await user.click(screen.getByTestId('project-open-empty'))
-    expect(await screen.findByTestId('folder-picker-unavailable')).toHaveTextContent('workspace.link_roots')
+    expect(await screen.findByTestId('folder-picker-unavailable')).toHaveTextContent('node settings → Workspace')
   })
 })
 

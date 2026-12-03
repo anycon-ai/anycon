@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { AuditEntry, NodeAuditResult, NodeEnrollStatusResult, NodeSetEnrollEnabledParams, NodeSetEnrollPasswordParams } from '@/protocol'
+import type { TFunction } from 'i18next'
+import type { AuditEntry, NodeAuditResult, NodeConfigResult, NodeEnrollStatusResult, NodeGetConfigParams, NodeSetEnrollEnabledParams, NodeSetEnrollPasswordParams } from '@/protocol'
 import { EnrollRequestCard } from '@/features/approve/EnrollRequestCard'
 import { refreshEnrolls } from '@/features/approve/actions'
 import { describeError } from '@/lib/errors'
@@ -10,8 +11,10 @@ import { focusAfterFailure } from '@/lib/focus'
 import { formatRelative } from '@/lib/format'
 import { cleanHintText } from '@/lib/hint'
 import { MIN_PASSWORD_CHARS, passwordLongEnough } from '@/lib/password'
+import { useBackoffLeft } from '@/lib/useBackoff'
 import { useNow } from '@/lib/useNow'
 import { rpc } from '@/transport/instance'
+import { RpcCallError } from '@/transport/rpcClient'
 import { isPendingApproval, isPendingScan, useEnroll } from '@/stores/enroll'
 import { useHub } from '@/stores/hub'
 import { useNodes } from '@/stores/nodes'
@@ -20,6 +23,7 @@ import { Button } from '@/ui/Button'
 import { Field, Input } from '@/ui/Field'
 import { Card, Chip, SectionTitle, Skeleton, Switch, type Tone } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
+import { nodePasswordInputProps } from './nodePassword'
 
 const STATE_TONE: Record<'unset' | 'enabled' | 'disabled' | 'locked', Tone> = { unset: 'neutral', enabled: 'success', disabled: 'warning', locked: 'danger' }
 
@@ -45,6 +49,47 @@ function useEnrollStatus(nodeId: string) {
     if (online) void load()
   }, [online, load, tick])
   return { status, fetchedAt, failed, reload: load, online }
+}
+
+/**
+ * 节点是不是新到能用节点口令确认设置的改动、并要求改口令时带上现在的口令：看 `node.get_config` 的结果里有没有 `owner_confirm`。
+ * `null` = 还不知道（读取中或读取失败）：按「新」处理，多问一次现在的口令不会出错。
+ */
+function useOwnerSupport(nodeId: string, online: boolean): boolean | null {
+  const [support, setSupport] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (!online) return
+    let alive = true
+    const params: NodeGetConfigParams = {}
+    rpc()
+      .request<NodeConfigResult>(nodeId, 'node.get_config', params)
+      .then((res) => alive && setSupport(res.owner_confirm != null))
+      .catch((e: unknown) => console.warn('anycon: could not read the node config', e))
+    return () => {
+      alive = false
+    }
+  }, [nodeId, online])
+  return support
+}
+
+/** 改 / 清除口令被拒的原因（`forbidden` + `data.field = current_password`）；退避带上 daemon 说出「还要等多久」的时刻，好倒计时。 */
+type CurrentFailure = { kind: 'required' | 'wrong' } | { kind: 'backoff'; retryAfterMs: number; at: number }
+
+function currentPasswordFailure(e: unknown): CurrentFailure | null {
+  if (!(e instanceof RpcCallError) || e.kind !== 'rpc' || e.code !== 'forbidden') return null
+  if (e.reason === 'current_password_required') return { kind: 'required' }
+  if (e.reason === 'owner_wrong_password') return { kind: 'wrong' }
+  if (e.reason === 'owner_backoff') return { kind: 'backoff', retryAfterMs: e.retryAfterMs ?? 0, at: Date.now() }
+  return null
+}
+
+/** 「现在的口令」那一栏下面的说明；退避的倒计时每秒刷新，走完就不再显示。 */
+function useCurrentPasswordError(failure: CurrentFailure | null, t: TFunction): string | undefined {
+  const left = useBackoffLeft(failure?.kind === 'backoff' ? failure : null)
+  if (!failure) return undefined
+  if (failure.kind === 'required') return t('enrollTab.currentRequired')
+  if (failure.kind === 'wrong') return t('enrollTab.currentWrong')
+  return left > 0 ? t('enrollTab.currentBackoff', { time: formatCountdown(left) }) : undefined
 }
 
 /**
@@ -118,6 +163,19 @@ function PasswordSection({ nodeId, status, fetchedAt, online, reload }: { nodeId
   const devices = useNodes((s) => s.byId[nodeId]?.devices)
   const self = useHub((s) => s.snapshot.deviceId)
   const now = useNow(1000, !!status?.password.retry_after_ms)
+  const support = useOwnerSupport(nodeId, online)
+  // 现在有口令时，改 / 清除要先给现在的口令；旧 daemon 忽略它，所以只对确认是旧的节点不问
+  const [forceAsk, setForceAsk] = useState(false)
+  const [currentFailure, setCurrentFailure] = useState<CurrentFailure | null>(null)
+  const currentError = useCurrentPasswordError(currentFailure, t)
+  const [clearCurrent, setClearCurrent] = useState('')
+  // 两个对话框都关着时，上一次的错误和没用掉的输入都丢掉：再打开是干净的
+  useEffect(() => {
+    if (!setOpen && !clearOpen) {
+      setCurrentFailure(null)
+      setClearCurrent('')
+    }
+  }, [setOpen, clearOpen])
 
   const pw = status?.password
   const state: 'unset' | 'enabled' | 'disabled' | 'locked' = !pw || !pw.set ? 'unset' : pw.state
@@ -128,15 +186,22 @@ function PasswordSection({ nodeId, status, fetchedAt, online, reload }: { nodeId
     return cleanHintText(devices?.find((d) => d.device_id === id)?.name) || id.slice(0, 8)
   }
 
+  const hasPassword = state !== 'unset'
+  const askCurrent = hasPassword && (support !== false || forceAsk)
   const call = async (method: 'node.set_enroll_password' | 'node.set_enroll_enabled', params: NodeSetEnrollPasswordParams | NodeSetEnrollEnabledParams, ok: string): Promise<boolean> => {
     setBusy(true)
+    setCurrentFailure(null)
     try {
       await rpc().request(nodeId, method, params)
       toast.success(ok)
       await reload()
       return true
     } catch (e) {
-      toast.error(describeError(e, t))
+      const mine = method === 'node.set_enroll_password' ? currentPasswordFailure(e) : null
+      if (mine) {
+        setCurrentFailure(mine)
+        setForceAsk(true)
+      } else toast.error(describeError(e, t))
       return false
     } finally {
       setBusy(false)
@@ -156,6 +221,16 @@ function PasswordSection({ nodeId, status, fetchedAt, online, reload }: { nodeId
           {pw && pw.failures > 0 ? <Chip tone="warning">{t('enrollTab.failures', { count: pw.failures })}</Chip> : null}
         </div>
         <p className="text-sm text-fg-muted">{state === 'unset' ? t('enrollTab.passwordUnset') : t('enrollTab.passwordHint')}</p>
+        {support === true ? (
+          <p className="text-sm text-fg-muted" data-testid="enroll-password-uses">
+            {t('enrollTab.passwordUses')}
+          </p>
+        ) : null}
+        {support === true && hasPassword ? (
+          <p className={pw?.trusted ? 'text-xs text-fg-subtle' : 'text-xs text-warning'} data-testid="enroll-password-trust" data-trusted={pw?.trusted ? 'true' : 'false'}>
+            {pw?.trusted ? t('enrollTab.trusted') : t('enrollTab.untrusted')}
+          </p>
+        ) : null}
         {pw?.set && pw.set_at_ms ? (
           <p className="text-xs text-fg-subtle" data-testid="enroll-password-setter">
             {t('enrollTab.setAt', { when: formatRelative(pw.set_at_ms, i18n.language), who: setterName(pw.set_by) })}
@@ -198,13 +273,29 @@ function PasswordSection({ nodeId, status, fetchedAt, online, reload }: { nodeId
       <SetPasswordDialog
         open={setOpen}
         onOpenChange={setSetOpen}
-        replacing={state !== 'unset'}
+        replacing={hasPassword}
+        askCurrent={askCurrent}
+        currentError={currentError}
         busy={busy}
-        onSubmit={async (password) => {
-          if (await call('node.set_enroll_password', { password }, t('enrollTab.passwordSaved'))) setSetOpen(false)
+        onSubmit={async (password, current) => {
+          if (await call('node.set_enroll_password', { password, ...(current ? { current_password: current } : {}) }, t('enrollTab.passwordSaved'))) setSetOpen(false)
         }}
       />
-      <Dialog open={clearOpen} onOpenChange={setClearOpen} title={t('enrollTab.clearTitle')} description={t('enrollTab.clearBody')} closeLabel={t('common.close')} testId="enroll-clear-dialog">
+      <Dialog
+        open={clearOpen}
+        onOpenChange={setClearOpen}
+        title={t('enrollTab.clearTitle')}
+        description={t('enrollTab.clearBody')}
+        closeLabel={t('common.close')}
+        testId="enroll-clear-dialog"
+      >
+        {askCurrent ? (
+          <div className="mb-3">
+            <Field label={t('enrollTab.currentPassword')} htmlFor="enroll-clear-current" hint={t('enrollTab.currentHint')} error={currentError}>
+              <Input id="enroll-clear-current" data-testid="enroll-clear-current" type="password" {...nodePasswordInputProps} value={clearCurrent} onChange={(e) => setClearCurrent(e.target.value)} />
+            </Field>
+          </div>
+        ) : null}
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={() => setClearOpen(false)}>
             {t('common.cancel')}
@@ -212,12 +303,15 @@ function PasswordSection({ nodeId, status, fetchedAt, online, reload }: { nodeId
           <Button
             variant="danger"
             loading={busy}
+            disabled={askCurrent && clearCurrent === ''}
             data-testid="enroll-clear-confirm"
-            onClick={() =>
-              void call('node.set_enroll_password', {}, t('enrollTab.passwordCleared')).then((ok) => {
+            onClick={() => {
+              const current = clearCurrent
+              setClearCurrent('') // 口令用完就丢
+              void call('node.set_enroll_password', askCurrent ? { current_password: current } : {}, t('enrollTab.passwordCleared')).then((ok) => {
                 if (ok) setClearOpen(false)
               })
-            }
+            }}
           >
             {t('enrollTab.clearPassword')}
           </Button>
@@ -247,17 +341,20 @@ function PasswordSection({ nodeId, status, fetchedAt, online, reload }: { nodeId
 }
 
 /** 设置 / 修改口令：输两次、至少 8 个字符。口令只在这个对话框的状态里，提交后立刻清掉。 */
-export function SetPasswordDialog({ open, onOpenChange, replacing, busy, onSubmit }: { open: boolean; onOpenChange: (o: boolean) => void; replacing: boolean; busy: boolean; onSubmit: (password: string) => Promise<void> }) {
+export function SetPasswordDialog({ open, onOpenChange, replacing, busy, onSubmit, askCurrent, currentError }: { open: boolean; onOpenChange: (o: boolean) => void; replacing: boolean; busy: boolean; onSubmit: (password: string, current?: string) => Promise<void>; askCurrent?: boolean; currentError?: string }) {
   const { t } = useTranslation()
   const [first, setFirst] = useState('')
   const [second, setSecond] = useState('')
+  const [current, setCurrent] = useState('')
   /** 上一次提交时没过的检查：提交时才算，改了任一个框就清掉（不在输入途中报错）。 */
-  const [problem, setProblem] = useState<'short' | 'mismatch' | null>(null)
+  const [problem, setProblem] = useState<'current' | 'short' | 'mismatch' | null>(null)
+  const currentInput = useRef<HTMLInputElement>(null)
   const firstInput = useRef<HTMLInputElement>(null)
   const secondInput = useRef<HTMLInputElement>(null)
   const reset = (): void => {
     setFirst('')
     setSecond('')
+    setCurrent('')
     setProblem(null)
   }
   const close = (): void => {
@@ -267,6 +364,11 @@ export function SetPasswordDialog({ open, onOpenChange, replacing, busy, onSubmi
   const submit = (e: FormEvent): void => {
     e.preventDefault()
     // 没过的那个框拿到焦点，读屏连同下面的错误一起读
+    if (askCurrent && current === '') {
+      setProblem('current')
+      focusAfterFailure(currentInput.current)
+      return
+    }
     if (!passwordLongEnough(first)) {
       setProblem('short')
       focusAfterFailure(firstInput.current)
@@ -278,8 +380,9 @@ export function SetPasswordDialog({ open, onOpenChange, replacing, busy, onSubmi
       return
     }
     const password = first
+    const cur = askCurrent ? current : undefined
     reset() // 口令用完就丢
-    void onSubmit(password)
+    void onSubmit(password, cur)
   }
   return (
     <Dialog
@@ -294,6 +397,24 @@ export function SetPasswordDialog({ open, onOpenChange, replacing, busy, onSubmi
       testId="enroll-password-dialog"
     >
       <form className="space-y-3" onSubmit={submit} noValidate>
+        {askCurrent ? (
+          <Field label={t('enrollTab.currentPassword')} htmlFor="enroll-pw-current" hint={t('enrollTab.currentHint')} error={currentError ?? (problem === 'current' ? t('enrollTab.currentRequired') : undefined)} announce>
+            <Input
+              ref={currentInput}
+              id="enroll-pw-current"
+              data-testid="enroll-pw-current"
+              type="password"
+              {...nodePasswordInputProps}
+              required
+              aria-invalid={currentError !== undefined || problem === 'current' ? true : undefined}
+              value={current}
+              onChange={(e) => {
+                setCurrent(e.target.value)
+                setProblem(null)
+              }}
+            />
+          </Field>
+        ) : null}
         <Field label={t('enrollTab.newPassword')} htmlFor="enroll-pw-1" hint={t('enrollTab.passwordRule', { count: MIN_PASSWORD_CHARS })} error={problem === 'short' ? t('enrollTab.tooShort', { count: MIN_PASSWORD_CHARS }) : undefined} announce>
           <Input
             ref={firstInput}

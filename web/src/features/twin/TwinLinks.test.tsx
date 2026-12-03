@@ -176,7 +176,7 @@ describe('Adding a link', () => {
     expect(await screen.findByTestId('twin-link-group-confirm')).toHaveTextContent('no group')
   })
   it.each([
-    ['code', 'accept_links_off', 'forbidden', 'That node does not accept twin connections. Set [twin] accept_links = true on that machine.'],
+    ['code', 'accept_links_off', 'forbidden', 'That node does not accept twin connections. Set [twin] accept_links = true on that machine, or, if that node supports it, turn it back on in its node settings → Twin.'],
     ['link', 'not_found', 'not_found', 'The other node could not be reached for pairing: it must be on the same hub as this node, and the code must be fresh. Try again.'],
     ['link', 'timeout', 'unsupported', 'The other node did not accept the connection. It may have turned off accepting twin connections ([twin] accept_links).'],
     ['link', 'hub_changed', 'unsupported', "This node's twin connections were made on another hub. Disconnect them before connecting on this hub."],

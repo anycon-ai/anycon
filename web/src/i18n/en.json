@@ -1121,6 +1121,7 @@
     "nameTooLong": "That name is too long (255 bytes at most).",
     "linkErrors": {
       "forbidden": "This node does not allow linking that folder. It must be inside the allowed folders (workspace.link_roots), must not be hidden (unless it is listed there explicitly) or a system or credentials folder, and cannot contain or sit inside anycon’s own workspace or data folders.",
+      "forbiddenManaged": "This node does not allow linking that folder. It must be inside the folders the node lets you link (node settings → Workspace), must not be hidden (unless it is listed there explicitly) or a system or credentials folder, and cannot contain or sit inside anycon’s own workspace or data folders.",
       "exists": "That name is already used by another project, or this folder is already linked. Pick a different name.",
       "invalid": "That folder cannot be linked. It may already be part of the workspace, or the name is not valid.",
       "not_found": "That folder no longer exists."
@@ -1210,9 +1211,12 @@
     "retry": "Try again",
     "unavailableTitle": "Opening existing folders is turned off on this node",
     "unavailableBody": "The node’s workspace.link_roots setting is empty (or none of its folders exist), so no existing folder can be linked. Add a folder to link_roots in the node’s config file, for example link_roots = [\"~\"], then reopen this dialog.",
+    "unavailableBodyManaged": "No folder on this node is open for linking: the node’s link roots list is empty, or none of its folders exist. Add a folder under node settings → Workspace, Folders that can be linked, then reopen this dialog.",
+    "openSettings": "Open Workspace settings",
     "unavailableShort": "Turned off on this node",
     "errors": {
       "forbidden": "That folder is not open to this browser: it is outside the folders this node allows (workspace.link_roots), or it is a system or credentials folder.",
+      "forbiddenManaged": "That folder is not open to this browser: it is outside the folders this node lets you link (node settings → Workspace), or it is a system or credentials folder.",
       "invalid": "That path is not a folder this node can open.",
       "not_found": "That folder does not exist.",
       "protected_sensitive": "“{{name}}” cannot be opened because it is a protected system or credentials folder.",
@@ -1221,6 +1225,7 @@
     "selectNamed": "Select {{name}}",
     "blocked": {
       "hidden": "Hidden folder: it can only be linked if it is listed explicitly in workspace.link_roots.",
+      "hiddenManaged": "Hidden folder: it can only be linked if it is listed explicitly under the folders that can be linked (node settings → Workspace).",
       "sensitive": "System or credentials folder, or one that contains them: it cannot be linked.",
       "workspace": "Inside the anycon workspace, or containing it: it cannot be linked.",
       "data_dir": "anycon’s data folder, or inside or containing it: it cannot be linked.",
@@ -1838,8 +1843,10 @@
     "extract": {
       "action": "Extract rules",
       "more": "More",
+      "setup": "Open judgement backend settings",
       "docs": "Judgment backend documentation",
       "not_configured": "Configure a judgment backend in config.toml on this machine.",
+      "not_configuredManaged": "No judgement backend yet. Add one in node settings → Twin.",
       "offline": "This node is offline.",
       "running": "Extracting…",
       "empty": "There are no new decision points in this session.",
@@ -1910,6 +1917,121 @@
       "storageFailed": "The rule was saved, but group sync could not be stored. Use group alignment to copy it."
     }
   },
+  "ownerConfirm": {
+    "title": "Confirm with the node password",
+    "body": "This change loosens a security setting. The node asks for its password to make sure it is you.",
+    "password": "Node password",
+    "hint": "Sent to the node with this one request and not kept by this page. The Web UI code is served by the hub, so a password typed here is visible to that code.",
+    "confirm": "Confirm",
+    "wrong": "That is not the node password.",
+    "backoff": "The node is temporarily refusing password checks after repeated wrong attempts, from here or from another device. You can try again in {{time}}.",
+    "unset": "This node has no password yet, so it cannot confirm this change.",
+    "untrusted": "The node password was not set on the machine, so the node does not accept it for confirming this change.",
+    "onTheMachine": "Set the password once on the machine itself with `anycon passwd`. After that this change can be confirmed here.",
+    "openEnroll": "Open Access settings"
+  },
+  "judgeBackends": {
+    "title": "Judgement backends",
+    "hint": "What Twin and rule extraction use to make a judgement call.",
+    "add": "Add backend",
+    "empty": "No judgement backend yet. Add one to use Twin and rule extraction.",
+    "emptyWithAgents": "Or add one yourself with more control.",
+    "quickHint": "An agent on this node can make judgement calls without any setup. It runs one short request with no tools, with the login it already has.",
+    "quickUse": "Use {{agent}} for judgement",
+    "quickDone": "{{agent}} is now the triage backend. Rule extraction and the advisor use it too, unless you chose another backend for them.",
+    "quickNotSelected": "The backend “{{name}}” was added, but it could not be chosen for triage: {{error}}",
+    "finishHint": "The backend “{{name}}” was added, but it is not chosen for triage yet.",
+    "finishUse": "Use it for triage",
+    "kindAgent": "Agent",
+    "kindApi": "API",
+    "kindUnknown": "Unknown kind",
+    "kindAgentLong": "An agent on this node",
+    "kindApiLong": "An API service",
+    "slot": {
+      "triage": "Triage",
+      "extract": "Extraction",
+      "advisor": "Advisor"
+    },
+    "problem": {
+      "no_key": "No API key",
+      "agent_missing": "Agent not found on this node",
+      "agent_unsupported": "This agent cannot make one-shot calls",
+      "unknown": "Not usable"
+    },
+    "viaAgent": "Agent {{agent}}",
+    "viaFormat": "{{format}} format",
+    "local": "Defined on the machine (it uses an environment variable for its key, or a local address). It can only be changed there.",
+    "edit": "Edit",
+    "delete": "Delete",
+    "deleted": "Backend “{{name}}” deleted.",
+    "deleteTitle": "Delete the backend “{{name}}”?",
+    "deleteBody": "Nothing uses it right now.",
+    "deleteUsed": "It is currently used for: {{slots}}. Those choices will be cleared and calls stop until you pick another backend.",
+    "created": "Backend “{{name}}” added.",
+    "updated": "Backend “{{name}}” saved.",
+    "formCreate": "Add a judgement backend",
+    "formEdit": "Edit “{{name}}”",
+    "agentBody": "Uses an agent that is already installed and signed in on this node, for one short request with no tools. No password is needed.",
+    "apiBody": "Calls an API service you choose, directly from the node.",
+    "ownerBody": "An API backend sends content to a service of your choosing, so the node asks for its password first.",
+    "name": "Name",
+    "nameHint": "1 to 40 letters, digits, - or _. It cannot be changed later.",
+    "kind": "Kind",
+    "agent": "Agent",
+    "agentHint": "Only agents that can make one-shot calls are listed.",
+    "agentNotReady": "{{agent}} (not ready)",
+    "noOneshotAgents": "No agent on this node can make one-shot calls.",
+    "model": "Model",
+    "modelHintAgent": "Leave on the default to let the agent choose.",
+    "modelDefault": "Agent default",
+    "modelCustom": "Other…",
+    "format": "Format",
+    "formatHint": "Which request format the service speaks.",
+    "baseUrl": "Address",
+    "baseUrlHint": "An https address. Leave empty for the provider’s default address.",
+    "baseUrlHintEdit": "The node does not show the stored address. Whatever you leave here replaces it: leave it empty only if the backend uses the provider’s default address.",
+    "apiKey": "API key",
+    "apiKeyHint": "Stored in the node’s config file in plain text, and never shown again.",
+    "apiKeyHintEdit": "Leave empty to keep the stored key. That only works if the format and address stay the same; otherwise enter the key again.",
+    "maxTokens": "Max output tokens",
+    "effort": "Thinking effort",
+    "effortDefault": "Default",
+    "timeout": "Timeout",
+    "timeoutHint": "Optional, from 10s to 60m, like 2m. Empty uses the default.",
+    "editNote": "Saving replaces the whole backend. This node does not report the backend’s timeout or other optional settings, so anything left empty is reset to its default.",
+    "apiNotice": "Triage and extraction content, which can include session text, is sent from the node directly to this service over HTTPS, not through the hub. The API key is stored in the node’s config file in plain text. Setting this up needs the node password.",
+    "errors": {
+      "generic": "This value is not valid.",
+      "localBackend": "This backend was defined on the machine and can only be changed there.",
+      "envOverride": "Backends are set by an environment variable on the node, which overrides this setting.",
+      "name": {
+        "format": "Use 1 to 40 letters, digits, - or _.",
+        "too_many": "The node already has the most backends it allows. Delete one first."
+      },
+      "agent": {
+        "required": "Choose an agent.",
+        "unknown_agent": "The node does not have this agent."
+      },
+      "model": {
+        "required": "Enter a model.",
+        "format": "The model name cannot contain spaces or control characters, or start with a dash."
+      },
+      "base_url": {
+        "https_required": "The address must start with https://."
+      },
+      "api_key": {
+        "empty": "Enter the API key.",
+        "key_required": "Enter the API key again: the format or address changed, so the stored key cannot be reused."
+      },
+      "timeout": {
+        "range": "Enter a time between 10s and 60m, like 2m.",
+        "format": "Enter a time between 10s and 60m, like 2m."
+      },
+      "max_output_tokens": {
+        "format": "Enter a whole number above 0."
+      }
+    }
+  },
   "nodeSettings": {
     "tabAgent": "Agents",
     "tabDevices": "Devices",
@@ -1917,6 +2039,7 @@
     "tabLimits": "Limits",
     "tabTwin": "Twin",
     "twin": {
+      "judgeHintManaged": "Triage, the advisor and rule extraction share these backends. Choose which one each uses below.",
       "viewRuns": "View run status",
       "judgeHint": "Triage, the advisor and rule extraction share these backends. The backends themselves are defined in config.toml on this machine.",
       "firstSaveHint": "The first save keeps Twin paused and runs a dry run, so you can review what it would do before it starts.",
@@ -1924,6 +2047,7 @@
       "usedByHint": "Twins of other nodes that are paired with this node. Each one can act only in the projects you open to it.",
       "usedByNone": "No other node’s Twin is paired with this node.",
       "acceptOff": "This machine does not accept twin connections. Run `anycon config set twin.accept_links true` on this machine to accept them again.",
+      "acceptOffManaged": "This node does not accept twin connections. Turn “Accept other nodes’ twins” back on in this tab; that asks for the node password.",
       "revokeHint": "To remove a twin device, revoke it in the Devices tab.",
       "openDevices": "Open Devices"
     },
@@ -1939,6 +2063,8 @@
     "defaultsSaved": "Defaults saved",
     "agentConfigTitle": "Agent settings",
     "agentConfigHint": "Stored on the node; apply to all of this agent's sessions right away.",
+    "agentProbeTitle": "Agent detection",
+    "agentProbeHint": "Applies to all agents on this node.",
     "devicesHint": "Devices paired with this node.",
     "addDevice": "Add device",
     "addDeviceTitle": "Add a device",
@@ -1971,10 +2097,24 @@
       "discard": "Discard changes",
       "envOverride": "Set by the environment variable {{name}}, which overrides config.toml. Change it where the node is started.",
       "tightenOnly": "From here this can only be turned off. To turn it on again, run `{{command}}` on the node.",
+      "listEmpty": "No entries.",
+      "listRemove": "Remove {{entry}}",
+      "listAddLabel": "Add to {{label}}",
+      "listPlaceholder": "Type an entry",
+      "listAdd": "Add",
+      "listDuplicate": "That entry is already in the list.",
+      "listFull": "The list is full ({{max}} entries at most).",
+      "ownerNote": {
+        "ready": "Changes that loosen this setting ask for the node password.",
+        "unset": "Changes that loosen this setting need a node password, and this node has none yet. Set one on the machine with `anycon passwd`.",
+        "untrusted": "Changes that loosen this setting need a node password that was set on the machine with `anycon passwd`. The current one was not set on the machine."
+      },
       "rangeInt": "{{min}} to {{max}}",
       "rangeDuration": "{{min}} to {{max}}, written like 30s, 20m or 2h",
       "sections": {
         "hub": "Node",
+        "workspace": "Workspace folders",
+        "agents": "Agents",
         "sessions": "Sessions",
         "permissions": "Permissions",
         "worktree": "Worktrees",
@@ -1986,12 +2126,40 @@
         "judge": "Judgment backends"
       },
       "agentKeys": {
+        "enabled": {
+          "label": "Use this agent",
+          "hint": "Turn off to stop offering this agent for new sessions on this node. Turning it back on asks for the node password; turning it off does not."
+        },
+        "dangerous_modes": {
+          "label": "Dangerous modes",
+          "hint": "Modes of this agent that count as dangerous, such as bypass permissions or full access. They are only available while dangerous modes are allowed. Removing an entry from this list makes that mode ordinary and asks for the node password; adding one does not."
+        },
         "start_timeout": {
           "label": "Start timeout",
           "hint": "How long a session waits for the agent's first output after you send a message. Long conversations make the first output slower; raise this if sessions keep timing out."
         }
       },
       "keys": {
+        "workspace": {
+          "link_roots": {
+            "label": "Folders that can be linked",
+            "hint": "Existing folders on the machine that can be browsed and linked as projects: the folders listed here and everything inside them, for every paired device. Absolute paths, or ~ for the home folder. Adding a folder asks for the node password; removing one does not."
+          },
+          "trash_retention_days": {
+            "label": "Empty the trash after (days)",
+            "hint": "How long a deleted project stays in the trash before it is deleted for good. 0 means never. Making it shorter asks for the node password, because things are deleted sooner; making it longer does not."
+          },
+          "scratch_retention_days": {
+            "label": "Clean up scratch folders after (days)",
+            "hint": "How long a scratch folder that no session uses stays before it is deleted. 0 means never. Making it shorter asks for the node password, because things are deleted sooner; making it longer does not."
+          }
+        },
+        "agents": {
+          "probe_interval": {
+            "label": "Re-check agents every",
+            "hint": "How often the node looks again for installed and signed-in agents, like 30m. From 1m to 24h."
+          }
+        },
         "hub": {
           "group": {
             "label": "Group",
@@ -1999,6 +2167,14 @@
           }
         },
         "sessions": {
+          "max_attachment_bytes": {
+            "label": "Largest attachment",
+            "hint": "The biggest file that can be attached to a message, like 10MiB. At least 1MiB, and no more than the total one message may carry."
+          },
+          "history_retention": {
+            "label": "Keep session history for",
+            "hint": "`forever`, or a time of at least 1 day, like 90d. A shorter time permanently deletes older history at the next cleanup, so shortening it asks for the node password; lengthening does not."
+          },
           "max_concurrent": {
             "label": "Concurrent sessions",
             "hint": "How many sessions can run a turn at the same time. The others wait in a queue."
@@ -2009,6 +2185,14 @@
           }
         },
         "permissions": {
+          "allow_session_env": {
+            "label": "Let clients set environment variables for a session",
+            "hint": "When on, a device can pass environment variables to a session’s agent, limited to the names allowed below. Turning it on asks for the node password; turning it off does not."
+          },
+          "session_env_allow": {
+            "label": "Environment variables clients may set",
+            "hint": "Variable names, or PREFIX_* patterns, that a device may set for a session. Adding an entry asks for the node password; removing one does not."
+          },
           "allow_dangerous_modes": {
             "label": "Allow dangerous permission modes",
             "hint": "Modes such as bypass permissions or full access, where the agent acts without asking."
@@ -2019,6 +2203,14 @@
           }
         },
         "worktree": {
+          "include_max_files": {
+            "label": "Copied files limit",
+            "hint": "A new worktree copies the files listed in .worktreeinclude from the project. It copies at most this many files."
+          },
+          "include_max_bytes": {
+            "label": "Copied size limit",
+            "hint": "At most this much in total is copied into a new worktree from .worktreeinclude, like 1GiB. Between 1MiB and 1GiB."
+          },
           "default": {
             "label": "Where new sessions start",
             "hint": "In git projects: in a worktree of their own, or directly in the project folder. This only sets the initial choice."
@@ -2070,11 +2262,13 @@
         "twin": {
           "enabled": {
             "label": "Enable twin",
-            "hint": "Turn off all twin scheduling on this node. Turning it back on requires changing the setting on the machine."
+            "hint": "Turn off all twin scheduling on this node. Turning it back on requires changing the setting on the machine.",
+            "hintOwner": "Turn off all twin scheduling on this node. Turning it back on asks for the node password."
           },
           "accept_links": {
             "label": "Accept other nodes’ twins",
-            "hint": "Turn off to disconnect every twin connection from other nodes and refuse new ones. Their records and scopes are kept. Turning it back on requires changing the setting on the machine."
+            "hint": "Turn off to disconnect every twin connection from other nodes and refuse new ones. Their records and scopes are kept. Turning it back on requires changing the setting on the machine.",
+            "hintOwner": "Turn off to disconnect every twin connection from other nodes and refuse new ones. Their records and scopes are kept. Turning it back on asks for the node password."
           }
         },
         "judge": {
@@ -2131,7 +2325,8 @@
         "notEditable": "This setting cannot be changed from here."
       },
       "judgeNone": "Do not use",
-      "judgeLocal": "Configure backends in config.toml on this machine."
+      "judgeLocal": "Configure backends in config.toml on this machine.",
+      "judgeLocalManaged": "No backend yet. Add one under node settings → Twin, Judgement backends."
     },
     "logs": {
       "open": "View logs",
@@ -2997,14 +3192,16 @@
     "opening": "Opening the preview…",
     "emptyTitle": "No ports yet",
     "emptyBody": "When the agent starts a dev server, its port shows up here. You can also pick “Other port…” and enter one yourself.",
-    "detectionUnavailable": "This machine can’t detect listening ports, so only ports listed in preview.allow_ports can be previewed.",
+    "detectionUnavailable": "This machine can’t detect listening ports, so only ports that are explicitly allowed for preview can be opened.",
     "offline": "The node is offline. Ports and new previews are unavailable until it is back.",
     "portsError": "Could not list the ports: {{error}}",
     "errorTitle": "Could not open the preview",
     "retry": "Try again",
     "errors": {
       "port_not_allowed": "This port isn’t allowed for preview. By default only servers started by this session are. To preview another port, add it to preview.allow_ports in the node’s config.toml.",
+      "port_not_allowedManaged": "This port isn’t allowed for preview. By default only servers started by this session are. Allow it in node settings → Preview.",
       "disabled": "Preview is turned off on this node (preview.enabled in config.toml).",
+      "disabledManaged": "Preview is turned off on this node. It can be turned on in node settings → Limits.",
       "unauthorized": "The hub doesn’t accept this browser as a paired device. Sign in again or pair this browser with the node.",
       "local": {
         "no_device_token": "This browser has no device token for the hub yet. Pair it with a node first.",
@@ -3035,9 +3232,43 @@
       "closeTitleDir": "Close the preview of folder {{dir}}?",
       "folder": "Folder {{dir}}"
     },
+    "ports": {
+      "title": "What can be previewed now",
+      "hint": "Ports your devices can open as a preview. The node only ever connects to 127.0.0.1 and ::1. Ports started by a session or in a session’s folder are allowed automatically; others have to be allowed here.",
+      "unavailable": "This machine can’t detect listening ports, so only ports allowed here can be previewed. Ports started by sessions are not found either.",
+      "allowedTitle": "Allowed",
+      "allowedEmpty": "No port is open for preview right now.",
+      "source": {
+        "session": "Started by a session",
+        "workspace": "In a session’s folder",
+        "config": "Allowed in settings"
+      },
+      "session": "Open session",
+      "remove": "Remove",
+      "blockedTitle": "Other ports listening on this node",
+      "blockedHint": "Listening on this machine but not allowed for preview. Allowing a port lets every paired device preview whatever runs on it.",
+      "blockedEmpty": "No other listening ports found.",
+      "unknownProcess": "Unknown process",
+      "allow": "Allow",
+      "addLabel": "Allow a port by number",
+      "allowThis": "Allow port {{port}}",
+      "allowedToast": "Port {{port}} is now allowed for preview.",
+      "removedToast": "Port {{port}} is no longer allowed in settings.",
+      "errors": {
+        "invalid": {
+          "range": "Enter a port from 1 to 65535.",
+          "hub_port": "This is the node’s own port. It can never be previewed.",
+          "too_many": "The list of allowed ports is full. Remove one first."
+        },
+        "forbidden": {
+          "env_override": "The allowed ports are set by an environment variable on the node, which overrides this setting."
+        }
+      }
+    },
     "policy": {
       "title": "Which ports can be previewed",
       "default": "By default a preview can only reach servers started by the session itself: the listening process runs under the session’s agent, or was started in its working folder.",
+      "loopbackOnly": "Set preview.enabled to off under node settings → Limits to turn previews off for the whole node. The node only ever connects to 127.0.0.1 and ::1.",
       "allowPorts": "To allow other ports, list them in preview.allow_ports in the node’s config.toml. Set preview.enabled = false to turn previews off for the whole node. The node only ever connects to 127.0.0.1 and ::1."
     }
   },
@@ -3362,6 +3593,14 @@
     "failures_other": "{{count}} wrong attempts in a row",
     "passwordUnset": "No password yet. Set one to unlock this node from any device, even without a paired device at hand.",
     "passwordHint": "A new device can unlock this node by typing the password. The node checks it itself and limits wrong guesses; the hub never sees it.",
+    "passwordUses": "The password lets a new device join this node, and confirms changes that loosen security settings in node settings, such as opening more folders or turning off a safeguard. The Web UI code is served by the hub, so a password typed here is visible to that code.",
+    "trusted": "This password was set on the machine, so it can confirm changes to security settings.",
+    "untrusted": "This password was not set on the machine, so it can let devices join but the node does not accept it for confirming changes to security settings. Run `anycon passwd` once on the machine to fix that.",
+    "currentPassword": "Current node password",
+    "currentHint": "Needed to change or remove the password from here. Sent to the node with this request and not kept by this page.",
+    "currentRequired": "Enter the current node password.",
+    "currentWrong": "That is not the current node password.",
+    "currentBackoff": "The node is temporarily refusing password checks after repeated wrong attempts, from here or from another device. You can try again in {{time}}.",
     "setAt": "Set {{when}} by {{who}}",
     "backoff": "Too many wrong attempts. The next try is allowed in {{time}}.",
     "lockedBody": "Password unlock is locked after 10 wrong attempts in a row. Run anycon passwd --enable on the node, or turn it back on here.",
@@ -3544,7 +3783,7 @@
     "blocked": {
       "linked": "Already connected.",
       "unsupported": "This node’s version does not support being used by a Twin. Update it first.",
-      "acceptOff": "This node does not accept twin connections. Set [twin] accept_links = true on that machine.",
+      "acceptOff": "This node does not accept twin connections. Set [twin] accept_links = true on that machine, or, if that node supports it, turn it back on in its node settings → Twin.",
       "offline": "Offline. Try again when it is online."
     },
     "noGroup": "no group",
@@ -3555,7 +3794,7 @@
     "connectAnyway": "Connect anyway",
     "connecting": "Connecting…",
     "errors": {
-      "acceptLinksOff": "That node does not accept twin connections. Set [twin] accept_links = true on that machine.",
+      "acceptLinksOff": "That node does not accept twin connections. Set [twin] accept_links = true on that machine, or, if that node supports it, turn it back on in its node settings → Twin.",
       "notFound": "The other node could not be reached for pairing: it must be on the same hub as this node, and the code must be fresh. Try again.",
       "notAccepted": "The other node did not accept the connection. It may have turned off accepting twin connections ([twin] accept_links).",
       "hubChanged": "This node's twin connections were made on another hub. Disconnect them before connecting on this hub.",
@@ -3616,9 +3855,11 @@
     "doIt": "Do it this way",
     "trialHint": "Review a dry run before enabling Twin. A dry run uses one judgment and executes nothing.",
     "machineDisabled": "Twin is switched off on this machine. Set [twin] enabled = true on the machine to turn it on.",
+    "machineDisabledManaged": "Twin is switched off on this node. Turn it back on in node settings → Twin; that asks for the node password.",
     "noProjects": "No projects selected. Choose its scope below.",
     "noProjectsYet": "No projects selected yet.",
     "noTriage": "No usable triage backend. Choose one under Judgment backends in node settings → Twin.",
+    "noTriageManaged": "No usable triage backend. Add or choose one under Judgement backends in node settings → Twin.",
     "scope": "Scope and budget",
     "projects": "Allowed projects",
     "agent": "Agent",

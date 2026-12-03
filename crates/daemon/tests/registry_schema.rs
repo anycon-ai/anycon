@@ -149,6 +149,11 @@ async fn walk_config(w: &mut Walk<'_>, td: &TestDaemon) {
     let idle =
         set["items"].as_array().unwrap().iter().find(|i| i["key"] == json!("notify.session_idle_after")).unwrap();
     assert_eq!(idle["value"], json!("45m"));
+    // 判断后端的远程管理：agent 后端不要口令；删除之后摘要里没有它
+    let j = w.call(methods::NODE_SET_JUDGE_BACKEND, json!({ "name": "walk", "kind": "agent", "agent": "fake" })).await;
+    assert!(j["backends"].as_array().unwrap().iter().any(|b| b["name"] == "walk" && b["remote_editable"] == true));
+    let j = w.call(methods::NODE_DELETE_JUDGE_BACKEND, json!({ "name": "walk" })).await;
+    assert!(j["backends"].as_array().unwrap().is_empty());
     // 写 config.toml、热加载、审计 `config.changed`
     assert_eq!(td.ctx.config.get().notify.session_idle_after, "45m");
     let dir = td.paths.logs_dir();
@@ -585,6 +590,10 @@ async fn walk_preview(w: &mut Walk<'_>, td: &TestDaemon, psid: &str) {
         .unwrap()
         .iter()
         .any(|p| p["port"] == json!(preview_port) && p["source"] == json!("config")));
+    let pp = w.call(methods::PREVIEW_PORTS, json!({ "include_blocked": true })).await;
+    assert!(pp["blocked"].is_array());
+    let set = w.call(methods::PREVIEW_SET_PORT_ALLOWED, json!({ "port": preview_port, "allowed": false })).await;
+    assert_eq!(set["allow_ports"], json!([]));
     w.call(methods::PREVIEW_CLOSE, json!({ "label": pt["label"] })).await;
     drop(listener);
 }

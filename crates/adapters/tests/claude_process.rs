@@ -187,9 +187,11 @@ async fn plain_text_messages_keep_the_string_content() {
     let mut h = fx.spawn(SessionSettings::default(), None).await;
     h.send(input("hello there")).await.unwrap();
     let msg = fx.wait_stdin("user message", |m| m["type"] == "user").await;
+    let uuid = msg["uuid"].as_str().unwrap();
+    assert!(uuid_like(uuid));
     assert_eq!(
         msg,
-        json!({"type": "user", "message": {"role": "user", "content": "hello there"}, "parent_tool_use_id": null})
+        json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": "hello there"}, "parent_tool_use_id": null})
     );
     collect_until(&mut h, is_turn_done).await;
     h.shutdown().await.unwrap();
@@ -205,12 +207,15 @@ async fn images_go_into_the_stdin_message_as_content_blocks_images_first() {
     h.send(with_files("what is in these?", files)).await.unwrap();
 
     let msg = fx.wait_stdin("user message", |m| m["type"] == "user").await;
+    let uuid = msg["uuid"].as_str().unwrap();
+    assert!(uuid_like(uuid));
     use base64::Engine;
     let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     assert_eq!(
         msg,
         json!({
             "type": "user",
+            "uuid": uuid,
             "message": {"role": "user", "content": [
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(png)}},
                 {"type": "image", "source": {"type": "base64", "media_type": "image/webp", "data": b64(webp)}},

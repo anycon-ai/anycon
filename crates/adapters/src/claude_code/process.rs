@@ -443,8 +443,8 @@ impl LaunchOptions {
         })
     }
 
-    /// 子进程环境：**原样**用 daemon 给的环境（剔除「在某个 agent 会话里」的标记是 daemon 的事，只在 `env.rs` 做一次，
-    /// 这里不再重复）；唯一的改动是关思考用 `MAX_THINKING_TOKENS=0`。
+    /// 沿用 daemon 给的环境，启用文件检查点，关思考时再设置 `MAX_THINKING_TOKENS=0`。
+    /// 嵌套会话标记由 daemon 在 `env.rs` 清理。
     pub fn child_env(&self, base: &HashMap<String, String>) -> HashMap<String, String> {
         let mut env = base.clone();
         env.insert(CHECKPOINT_ENV.into(), "1".into());
@@ -812,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn env_is_passed_through_unchanged() {
+    fn env_is_passed_through_with_checkpoints_enabled() {
         // 剔除「嵌套会话」标记是 daemon 的事（env.rs，只做一次）；adapter 不再动它们
         let base = HashMap::from([
             ("CLAUDECODE".to_string(), "1".to_string()),
@@ -820,8 +820,10 @@ mod tests {
             ("KEEP".to_string(), "me".to_string()),
         ]);
         let env = resolve(SessionSettings::default(), None).unwrap().child_env(&base);
-        assert_eq!(env, base);
-        // 关思考是唯一的追加项
+        let mut want = base.clone();
+        want.insert(CHECKPOINT_ENV.into(), "1".into());
+        assert_eq!(env, want);
+        // 关思考时再追加 MAX_THINKING_TOKENS
         let off = resolve(
             SessionSettings {
                 model: Some("claude-opus-4-6".into()),
@@ -832,7 +834,6 @@ mod tests {
         )
         .unwrap()
         .child_env(&base);
-        let mut want = base.clone();
         want.insert("MAX_THINKING_TOKENS".into(), "0".into());
         assert_eq!(off, want);
     }

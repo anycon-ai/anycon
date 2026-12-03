@@ -13,7 +13,9 @@ test('rewind a turn and reuse its text in the composer', async ({ browser }) => 
   try {
     const id = (await runCli(state, ['new', '--agent', 'mock', '--no-wait', prompt])).trim()
     await page.goto(`${nodeBase(page)}/s/${id}`)
-    await expect(page.getByTestId('message-assistant').first()).toBeVisible({ timeout: TURN_TIMEOUT })
+    await expect(page.getByTestId('message-assistant').first()).toBeVisible({
+      timeout: TURN_TIMEOUT,
+    })
     await page.getByRole('button', { name: 'Rewind to here' }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Rewind', exact: true }).click()
     const input = page.getByTestId('composer-input')
@@ -21,10 +23,14 @@ test('rewind a turn and reuse its text in the composer', async ({ browser }) => 
     const folded = page.getByRole('button', { name: 'Rewound 1 message' })
     await expect(folded).toBeVisible()
     await folded.click()
-    await expect(page.getByTestId('rewound-history').getByTestId('message-user')).toContainText(prompt)
+    await expect(page.getByTestId('rewound-history').getByTestId('message-user')).toContainText(
+      prompt,
+    )
     await input.fill('Revised rewind prompt')
     await page.getByTestId('composer-send').click()
-    await expect(page.getByTestId('message-user').filter({ hasText: 'Revised rewind prompt' })).toBeVisible({ timeout: TURN_TIMEOUT })
+    await expect(
+      page.getByTestId('message-user').filter({ hasText: 'Revised rewind prompt' }),
+    ).toBeVisible({ timeout: TURN_TIMEOUT })
   } finally {
     await paired.context.close()
   }

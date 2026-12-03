@@ -444,7 +444,10 @@ export class Session {
   }
 
   /** 回退至该条用户消息之前。文件失败可能已经改动部分文件。 */
-  rewind(messageId: string, scope: Exclude<RewindScope, 'unknown'> = 'conversation'): Promise<SessionRewindResult> {
+  rewind(
+    messageId: string,
+    scope: Exclude<RewindScope, 'unknown'> = 'conversation',
+  ): Promise<SessionRewindResult> {
     return this.node.call(
       'session.rewind',
       { session_id: this.id, message_id: messageId, scope },

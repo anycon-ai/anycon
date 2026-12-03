@@ -270,6 +270,7 @@ async fn attachments_do_not_change_what_the_keywords_do() {
     let mut names = Vec::new();
     loop {
         match next(&mut h).await {
+            AgentEvent::RewindPoint { .. } => {}
             AgentEvent::Permission(p) => {
                 names.push("PERMISSION".to_string());
                 h.respond_permission(

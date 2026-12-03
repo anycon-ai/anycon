@@ -134,7 +134,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 - 邀请（仅 `single`；`multi` 忽略暂存的码）：`/invite/:code` 把 code 暂存在 sessionStorage，登录页读到就显示「接受邀请」卡片，点了用 `/auth/invite` 兑换，兑换失败的原因写在卡片里（不写到 token 框下面，token 表单可能是折叠着的）；有 OAuth 时卡片下提示「也可以用下面的第三方账号来创建账号」，GitHub / Google 按钮的 URL 带上 `invite=<code>`，由 hub 在 OAuth 登录时兑换。没有邀请的 `single` hub 上，邮箱码只给已绑定邮箱的账号用，OAuth 新用户会得到 `registration_closed`
 - **服务条款 / 隐私政策**：`/api/config` 带了 `terms_url` / `privacy_url`（hub 的 `ANYCON_TERMS_URL` / `ANYCON_PRIVACY_URL`）时，所有登录方式下面一行小字「继续即表示你同意服务条款，并已阅读隐私政策」，两个词各链接到对应地址（`target="_blank"`、`rel="noopener noreferrer"`）；只配了一个就只提那一个，都没配（自建 hub 的默认）就没有这一行。Web UI 里账号只在这一页创建（OAuth 从这里发起，邀请页也转到这里），所以只放这一处
 - **账号被停用**（[hub.md § 2.7](hub.md#27-账号停用)）：`POST /auth/token`、`POST /auth/email/verify` 回 `403 account_suspended`，或 OAuth 带回 `?oauth_error=account_suspended` 时，表单上方是一条红色说明「这个账号已被这个 hub 的运营者停用，无法登录」，配了 `support_email` 时下面一行「有疑问可以写信到 <邮箱>」（`mailto:` 同 § 4.15，没有账号 id）。不说成「token 无效」或「验证码不对」；重新提交 token 时说明收起
-- 卡片下面是「帮助与反馈」（§ 4.15），登录不进来的人也找得到
+- 卡片下面是语言切换和「帮助与反馈」（§ 4.15），登录不进来的人也找得到。语言切换是个小菜单（自动 / English / 中文），和外观设置里的「语言」是同一个偏好（按浏览器存），按钮上写当前实际用的语言
 - 删账号之后整页跳到 `/login` 时，显示一次「账号已删除」的提示（§ 4.9）
 - passkey 使用 conditional UI（实现后）：页面加载即发起 `navigator.credentials.get({ mediation: 'conditional' })`，有 passkey 的用户点一下自动填充就进去
 

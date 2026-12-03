@@ -1,9 +1,11 @@
-//! 分段读取 JSONL。长行只积累有限的顶层归属字段，跳过消息正文和嵌套字段。
+//! 分段读取 JSONL。长行只积累归属字段和用户预览需要的有限字段。
 
 use std::io::{self, BufRead};
 use std::time::Instant;
 
 use serde_json::Value;
+
+use crate::common::native::excerpt;
 
 const MAX_FRAGMENT: usize = 8 * 1024;
 
@@ -17,7 +19,16 @@ pub(super) enum Row {
 pub(super) struct Ownership {
     pub(super) cwd: Option<String>,
     pub(super) session_id: Option<String>,
+    pub(super) preview: Option<String>,
+    user: bool,
+    meta: bool,
     invalid: bool,
+}
+
+impl Ownership {
+    pub(super) fn is_user(&self) -> bool {
+        self.user && !self.meta
+    }
 }
 
 /// 读取一行。长行的 JSON 字符串和嵌套层级跨缓冲区继续，始终只保留首段及少量字段。
@@ -74,6 +85,12 @@ enum Field {
     Cwd,
     SessionId,
     Sidechain,
+    Meta,
+    RowType,
+    Message,
+    Content,
+    BlockType,
+    BlockText,
 }
 
 struct Fragment {
@@ -94,6 +111,21 @@ impl Fragment {
             self.overflow = true;
         }
     }
+
+    fn preview(mut self) -> Option<String> {
+        if !self.overflow {
+            return serde_json::from_slice::<String>(&self.bytes).ok().and_then(|text| excerpt(&text));
+        }
+        // 最后一个字符可能是 UTF-8 或 JSON 转义的半截，最多退到一个代理对的开头。
+        for _ in 0..=12 {
+            self.bytes.push(b'"');
+            if let Ok(text) = serde_json::from_slice::<String>(&self.bytes) {
+                return excerpt(&text);
+            }
+            self.bytes.truncate(self.bytes.len() - 2);
+        }
+        None
+    }
 }
 
 #[derive(Default)]
@@ -106,6 +138,11 @@ struct Scan {
     field: Option<Field>,
     fragment: Option<Fragment>,
     ownership: Ownership,
+    message: bool,
+    content: bool,
+    block: bool,
+    block_is_text: bool,
+    block_text: Option<String>,
 }
 
 impl Scan {
@@ -141,22 +178,35 @@ impl Scan {
                 self.ownership.invalid = true;
                 continue;
             }
-            if self.depth == 1 && self.previous == b':' {
+            if self.previous == b':' {
                 if let Some(field) = self.field.take() {
                     match (field, byte) {
-                        (Field::Sidechain, b'f') | (Field::Sidechain, b't') => {
+                        (Field::Sidechain | Field::Meta, b'f' | b't') => {
                             let mut fragment = Fragment::new(field);
                             fragment.push(byte);
                             self.fragment = Some(fragment);
                             continue;
                         }
-                        (Field::Cwd | Field::SessionId, b'"') => {
+                        (
+                            Field::Cwd | Field::SessionId | Field::RowType | Field::BlockType | Field::BlockText,
+                            b'"',
+                        )
+                        | (Field::Content, b'"')
+                            if self.ownership.preview.is_none()
+                                || !matches!(field, Field::BlockText | Field::Content) =>
+                        {
                             self.fragment = Some(Fragment::new(field));
                         }
-                        _ => self.ownership.invalid = true,
+                        (Field::Message, b'{') => self.message = true,
+                        (Field::Content, b'[') => self.content = true,
+                        (Field::Cwd | Field::SessionId | Field::Sidechain, _) => self.ownership.invalid = true,
+                        _ => {}
                     }
                 }
-            } else if self.depth == 1 && matches!(self.previous, b'{' | b',') && byte == b'"' {
+            } else if matches!(self.previous, b'{' | b',')
+                && byte == b'"'
+                && (self.depth == 1 || (self.depth == 2 && self.message) || (self.depth == 4 && self.block))
+            {
                 self.fragment = Some(Fragment::new(Field::Key));
             }
             match byte {
@@ -166,8 +216,26 @@ impl Scan {
                         fragment.push(byte);
                     }
                 }
-                b'{' | b'[' => self.depth += 1,
+                b'{' | b'[' => {
+                    if self.depth == 3 && self.content && byte == b'{' && self.ownership.preview.is_none() {
+                        self.block = true;
+                    }
+                    self.depth += 1;
+                }
                 b'}' | b']' => {
+                    match self.depth {
+                        4 if self.block => {
+                            if self.block_is_text {
+                                self.ownership.preview = self.block_text.take();
+                            }
+                            self.block_text = None;
+                            self.block_is_text = false;
+                            self.block = false;
+                        }
+                        3 => self.content = false,
+                        2 => self.message = false,
+                        _ => {}
+                    }
                     self.depth -= 1;
                     if self.depth == 0 {
                         self.root_closed = byte == b'}';
@@ -188,10 +256,17 @@ impl Scan {
                 self.field = if fragment.overflow {
                     None
                 } else {
-                    match serde_json::from_slice::<String>(bytes).ok().as_deref() {
-                        Some("cwd") => Some(Field::Cwd),
-                        Some("sessionId") => Some(Field::SessionId),
-                        Some("isSidechain") => Some(Field::Sidechain),
+                    let key = serde_json::from_slice::<String>(bytes).ok();
+                    match (self.depth, key.as_deref()) {
+                        (1, Some("cwd")) => Some(Field::Cwd),
+                        (1, Some("sessionId")) => Some(Field::SessionId),
+                        (1, Some("isSidechain")) => Some(Field::Sidechain),
+                        (1, Some("isMeta" | "isCompactSummary")) => Some(Field::Meta),
+                        (1, Some("type")) => Some(Field::RowType),
+                        (1, Some("message")) => Some(Field::Message),
+                        (2, Some("content")) => Some(Field::Content),
+                        (4, Some("type")) => Some(Field::BlockType),
+                        (4, Some("text")) => Some(Field::BlockText),
                         _ => None,
                     }
                 };
@@ -201,6 +276,12 @@ impl Scan {
                 self.ownership.invalid |=
                     fragment.overflow || !matches!(serde_json::from_slice::<bool>(bytes), Ok(false));
             }
+            Field::Meta => self.ownership.meta |= !matches!(serde_json::from_slice::<bool>(bytes), Ok(false)),
+            Field::RowType => self.ownership.user = is_type(bytes, "user"),
+            Field::BlockType => self.block_is_text = is_type(bytes, "text"),
+            Field::BlockText => self.block_text = fragment.preview(),
+            Field::Content => self.ownership.preview = fragment.preview(),
+            Field::Message => unreachable!("message is a container"),
             Field::Cwd | Field::SessionId => {
                 let field = match fragment.field {
                     Field::Cwd => &mut self.ownership.cwd,
@@ -217,4 +298,8 @@ impl Scan {
             }
         }
     }
+}
+
+fn is_type(bytes: &[u8], kind: &str) -> bool {
+    serde_json::from_slice::<String>(bytes).is_ok_and(|value| value == kind)
 }

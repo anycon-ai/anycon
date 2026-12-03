@@ -445,6 +445,7 @@ pub struct Sessions {
     throttle: Mutex<HashMap<String, Throttle>>,
     /// 同一个首条消息 id 的创建串行化；不同 id 可并行。
     create_locks: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
+    native_queries: Arc<tokio::sync::Semaphore>,
     #[cfg(any(test, feature = "testing"))]
     scratch_copy_pause: Mutex<Option<ScratchCopyPause>>,
     /// 测试里覆盖 `starting` 超时（毫秒）；0 = 不覆盖，按 agent 的配置（`agents.<id>.start_timeout`）。
@@ -517,6 +518,7 @@ impl Sessions {
             resolved: Mutex::new(ResolvedSet::default()),
             throttle: Mutex::new(HashMap::new()),
             create_locks: Mutex::new(HashMap::new()),
+            native_queries: Arc::new(tokio::sync::Semaphore::new(native::QUERY_CONCURRENCY)),
             #[cfg(any(test, feature = "testing"))]
             scratch_copy_pause: Mutex::new(None),
             start_timeout_override_ms: std::sync::atomic::AtomicU64::new(0),

@@ -533,11 +533,12 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 
 - 项目按 ADR-33 定位和复核，原生会话的 cwd 必须解析到项目目录本身。其它目录（包括 anycon 的 worktree）和 scratch 不支持。Codex 和 ACP 查询时也把 canonical cwd 送给 agent 过滤，daemon 能看到的记录受 agent 的目录索引所限。
 - Claude Code 在 daemon 的 `CLAUDE_CONFIG_DIR`（缺省 `~/.claude`）下取 `projects/<cwd 编码>/`。每个非 ASCII 字母数字的 UTF-16 码元编码为 `-`。按 Claude Code 2.1.332 的规则，编码超过 200 字符时，保留前 200 字符，再接 `-` 和原始路径哈希的绝对值（UTF-16 码元逐个乘 31 加入，32 位有符号回绕，绝对值用 36 进制表示）。
-- Claude Code 只取修改时间最近的 1000 个 UUID 命名的常规 `.jsonl` 候选，按修改时间降序、同一时间按文件名升序翻页。每个文件从开头逐行流式扫描，最多 8 MiB。常规大小的行解析 JSON 以尝试提取标题和预览。超过 8 KiB 的行只保留有界的顶层归属字段，因而能从大消息之后或后续行取 cwd。找到可用于核对归属的 cwd 就停止。目录编码可能重名，必须核对顶层的 cwd。跳过坏行、侧链和无法确认归属的文件，标题和预览可缺省。跳过符号链接，若 `projects` 本身是符号链接则返回 `agent_unavailable`，带 `data.reason = "native_projects_symlink"`。
+- Claude Code 只取修改时间最近的 1000 个 UUID 命名的常规 `.jsonl` 候选，按修改时间降序、同一时间按文件名升序翻页。每个文件从开头逐行流式扫描，最多 8 MiB。目录编码可能重名，必须核对顶层的 cwd。超过 8 KiB 的行只留少量字段，仍可核对大消息之后的 cwd，并尽量取首条普通用户消息的前 200 个字符。跳过坏行、侧链和无法确认归属的文件。确认归属后，从文件末尾 64 KiB 内取最后一条有效的 `ai-title` 或 `custom-title`（手动改名）记录，跳过窗口开头的半行。标题和预览都可能缺省。跳过符号链接，若 `projects` 本身是符号链接则返回 `agent_unavailable`，带 `data.reason = "native_projects_symlink"`。
+- Claude Code 一页扫描超时后返回已完成的候选所匹配的会话，下一页从最后一个完成的候选之后继续。整页一个候选都没处理完时返回 `agent_unavailable`。
 - Codex 用短生命周期的独立 app-server 进程调用 `thread/list`，传 `cwd`、`sourceKinds: ["cli", "vscode", "appServer"]` 和 `archived: false`，按 `updated_at` 降序，沿用上游游标。跳过子 agent 和临时线程。校验单个 id 时用同样的筛选条件加上 `includedThreadIds: [id]`。
 - ACP 的 `session/list` 要在握手中声明，并要求 `session/resume` 或 `session/load`。沿用 agent 提供的页序和上游游标。每个上游页按更新时间降序、同一时间按会话 id 升序排列，超过 anycon 页大小的部分按该排序键续读。稳定协议没有预览字段。Antigravity 按同一能力判断。
 - Claude Code 和 ACP 的本地游标以最后一个候选的时间和名称为界，较前位置插入或删除不会使后续未变动的条目漏出。翻页期间如果某个会话更新并排到游标之前，重新加载列表即可看到。
-- 子进程查询有总时限，结束后关闭进程。列出的标题和预览只用于这次结果，完整的原生文件和旧对话留在节点本机，不进入 anycon 的事件流、搜索或日志。远程客户端的列表结果经 Noise 传送，hub 只看到传输元数据。
+- 子进程查询有总时限，结束后关闭进程。列出的标题和预览只用于这次结果，完整的原生文件和旧对话留在节点本机，不进入 anycon 的事件流、搜索或日志。已配对设备从远程查询时经 Noise 接收列表，hub 只看到传输元数据。本机 CLI 走操作系统保护的本机通道，无需配对，也不走 Noise。
 
 `session.import { project, agent, agent_session_id, copy?, settings? }` → `SessionSummary`。adapter 先校验 id 格式并生成私有续接句柄，daemon 再通过列表的筛选规则确认 id 属于对应项目和 agent。查询成功但没有匹配时返回 `not_found`。超时、查询进程无法启动等查询失败返回 `agent_unavailable`。验证最多等待 20 秒，写库前再次复核项目。两种模式都直接在项目目录工作，设置按 `session.create` 的默认值和校验处理，且须符合 adapter 对已有对话的设置限制。缺省取节点及 agent 的默认设置，原生会话之前的模型和模式不参与计算。比如 Antigravity 的 `system_prompt_append` 只能在新建原生对话时设置，接管时指定会返回 `invalid_settings`。
 
@@ -546,7 +547,7 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - **并发使用**：daemon 无法检测终端会话是否仍开着。接管后同时使用终端和 anycon 时，两边可以同时写同一个原生会话。终端会话还开着时用导入副本。
 - **历史**：新会话的事件和用量从零开始。摘要保留 `imported_from: { agent_session_id, copy, at_ms }` 供展示。旧对话供 agent 原生续接或分叉使用。这一版不把原生历史翻译成 anycon 事件。ZIP 保留来源字段，导入 ZIP 时不恢复当前原生 id 或待分叉句柄（§ 20）。
 - 节点和 agent 必须声明导入能力。两种 RPC 均拒绝 `twin` 设备。导入成功审计一条 `session.import`，包含会话 id、原生来源和设置元数据。MCP 没有这两个工具。
-- 列出与导入在同一客户端的其它请求之外并发执行。普通 daemon 更新等待这两个请求完成才进入安装，安装期间新的请求返回 `busy`。
+- 列出与导入在同一客户端的其它请求之外并发执行。全节点最多同时执行 3 个原生查询，列表和导入校验共用名额。列表有 8 秒、导入校验有 15 秒可用于排队和查询，查询启动后另留最多 5 秒等收尾。排队超过时限返回 `busy`。排队期间不持有更新门，启动查询前检查更新门。安装期间新的查询返回 `busy`。
 
 ### 7.9 历史分页
 
@@ -1920,7 +1921,7 @@ macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）的独立 `anycon` 二进制
 - 固定 `sigstore-verify` 0.17.0，关 TUF，用内置的 Sigstore public-good trusted root 和 ring。校验不用网络。必须通过 Fulcio 证书链、Rekor inclusion proof、签名 checkpoint 和 inclusion promise（SET）、证书在经过认证的日志时间有效。OIDC issuer 必须是 `https://token.actions.githubusercontent.com`，URI SAN 必须是 `https://github.com/anycon-ai/anycon/.github/workflows/release.yml@refs/tags/v<要安装的版本>`。DSSE 的 in-toto v1 payload 必须为 `https://slsa.dev/provenance/v1`，同一条 subject 要同时匹配包名和已下载压缩包的 SHA-256。缺证据或校验失败即放弃。
 - 解包最多 256 MiB。只写普通的 `anycon` 和许可证文件，校验顶层目录、路径和文件类型。任何符号链接、硬链接、设备或路径穿越均拒绝。原子替换前给候选程序 10 秒跑 `--version`，同时核对成功退出和版本。替换用同安装目录的临时文件加 rename。旧版保留到下一次成功安装。成功时尽力更新 `<安装目录>/../share/doc/anycon` 下的许可证。
 - 自动和远程触发，及默认本机触发，等到没有 `queued` / `starting` / `running` / `waiting_permission` 会话、agent 后台任务或 Twin 正在判断。等待期间 RPC、Twin 和周期项照常运行。首次确认空闲后才尝试锁住新任务入口，并在锁内复查，随后收尾并启动监督进程。
-- `session.fork` 在整个请求期间持有更新门的读锁，包括复制 scratch 目录和提交新会话。并发执行的 `session.import_list` 和 `session.import` 也持有这把读锁，覆盖原生会话查询、进程收尾和导入提交。新的导入查询在安装门持有写锁期间返回 `busy`。已保存但尚未首次发送的 `pending_fork` 是可跨重启恢复的待分叉句柄。
+- `session.fork` 在整个请求期间持有更新门的读锁，包括复制 scratch 目录和提交新会话。并发执行的 `session.import_list` 和 `session.import` 拿到查询名额后持有这把读锁，直到 RPC 结束。daemon 侧等待超时时释放读锁，查询进程可能仍在后台收尾，期间继续占用查询名额。新的导入查询在安装门持有写锁期间返回 `busy`。已保存但尚未首次发送的 `pending_fork` 是可跨重启恢复的待分叉句柄。
 
 ### 24.8 试启动、回滚和限制
 

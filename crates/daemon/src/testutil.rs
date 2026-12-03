@@ -145,8 +145,8 @@ pub struct FakeAdapter {
     /// 设了就让之后所有插话按这种方式失败（`None` = 按真实 adapter 的约定：没有进行中的 turn 才 `TurnEnded`）。
     pub interject_failure: Arc<Mutex<Option<InterjectFailure>>>,
     /// 设了就让被接受的插话像真实 adapter 那样**并入当前 turn**：记下输入、返回 `Ok`，不另起一个会自己结束的任务
-    /// （默认的假 adapter 把每条输入都当成一个独立的小 turn）。是否确认「模型读到了」由测试用 `HandleLog::inject`
-    /// 注入 `AgentEvent::InterjectionRead` 来决定。
+    /// 测试「adapter 接受了但没确认读到」时必须打开此选项。默认把每条输入当成独立的小 turn，并自动确认插话。
+    /// 打开后由测试通过 `HandleLog::inject` 注入 `AgentEvent::InterjectionRead` 来确认。
     pub interject_folds_into_turn: Arc<AtomicBool>,
     /// `InterjectFailure::Hang` 等的门：`notify_one()` 放行一条挂住的（或下一条）插话。
     pub interject_gate: Arc<Notify>,

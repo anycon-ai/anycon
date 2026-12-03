@@ -257,6 +257,8 @@ pub enum AgentEvent {
     /// daemon 记 `message_delivery { state: uncertain }`（docs/spec/daemon.md § 7.5）。
     /// `capabilities.interject = true` 却不发它的 adapter，被接受而尚未确认的插话在收尾时算送达不确定。
     InterjectionRead { message_id: String },
+    /// agent 拒收了普通开轮请求，已在进行的自发 turn 继续。合并派发时带这一批首条消息的 id。
+    OpeningPromptRejected { message_id: String },
     /// 进程里还在跑的后台任务数（变化时发，含降到 0）。大于 0 时 daemon 不按 `idle_timeout` 回收进程——
     /// 回收会连同这些任务一起杀掉（docs/spec/daemon.md § 7.3）。进程退出后 daemon 自己清零，adapter 不用补发。
     Background { tasks: u32 },

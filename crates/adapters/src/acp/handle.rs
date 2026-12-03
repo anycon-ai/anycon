@@ -319,7 +319,7 @@ impl AgentHandle for AcpHandle {
             return Err(AdapterError::Exited("the ACP agent is not running".into()));
         }
         let blocks = prompt_blocks(&input, self.conn.caps().prompt_capabilities.image).await?;
-        self.session.send_prompt(blocks, input.interject.then_some(input.message_id))
+        self.session.send_prompt(blocks, input.message_id, input.interject)
     }
 
     async fn respond_permission(&mut self, request_id: &str, decision: PermissionDecision) -> Result<()> {

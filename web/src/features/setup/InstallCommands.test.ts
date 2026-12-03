@@ -19,8 +19,14 @@ describe('installCommands', () => {
   })
 
   it('installs from the right place for each platform', () => {
-    expect(installCommands('macos', HUB, 'hint')[0]).toBe('brew install anycon-ai/tap/anycon')
-    expect(installCommands('linux', HUB, 'hint')[0]).toContain('install.sh | sh')
+    // macOS 和 Linux 都用安装脚本：只有它装的二进制能自更新
+    for (const p of ['macos', 'linux'] as const) {
+      const lines = installCommands(p, HUB, 'hint')
+      expect(lines[0]).toContain('install.sh | sh')
+      // 安装目录可能还不在 PATH 里，下一行要能找到 anycon
+      expect(lines[1]).toBe('export PATH="$HOME/.local/bin:$PATH"')
+      expect(lines.join('\n')).not.toContain('brew')
+    }
     expect(installCommands('windows', HUB, 'hint')[0]).toContain('install.ps1 | iex')
     const other = installCommands('other', HUB, 'build from source')
     expect(other[0]).toBe('# build from source')

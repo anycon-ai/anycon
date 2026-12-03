@@ -57,9 +57,10 @@ A few commands on the machine that runs your agents, then a web page on any devi
 
 | Platform             | Command                                                                                     |
 | -------------------- | ------------------------------------------------------------------------------------------- |
-| macOS (Homebrew)     | `brew install anycon-ai/tap/anycon`                                                         |
 | macOS, Linux         | `curl -fsSL https://github.com/anycon-ai/anycon/releases/latest/download/install.sh \| sh`  |
 | Windows (PowerShell) | `irm https://github.com/anycon-ai/anycon/releases/latest/download/install.ps1 \| iex`       |
+
+The script installs to `~/.local/bin`. If that folder is not on your `PATH`, it prints the line to add. This install can update itself: run `anycon update`, use **Update now** in the node's settings in the Web UI, or turn on automatic installation with `anycon config set update.auto true`. Homebrew also works (`brew install anycon-ai/tap/anycon`), but then you upgrade with `brew upgrade anycon`. Windows installs and source builds can't update themselves either.
 
 **2. Connect it to the hub and start it.**
 
@@ -90,6 +91,7 @@ Then use your `ANYCON_PUBLIC_URL` as `--hub` in step 2, and sign in with the adm
 
 - `anycon` runs on macOS (Apple silicon and Intel), Linux (x86_64 and arm64, glibc 2.35 or newer), and Windows (x64, Windows 10 1809 or newer). The install script puts it in `~/.local/bin`. On Windows it goes to `%LOCALAPPDATA%\Programs\anycon\bin` and onto your PATH, with no administrator rights needed.
 - `anycon service install` registers a launchd agent on macOS, a systemd user service on Linux, and a scheduled task on Windows that starts the daemon at logon without a console window.
+- Self-update (macOS and Linux, installed with the script) downloads the release from GitHub, verifies its build provenance offline, waits until no session is running, and rolls back the binary and any database migration if the new version fails to start. It is off while running as root. An existing standalone binary without the installer's marker joins after you confirm a local `anycon update`. See [docs/spec/daemon.md § 24](docs/spec/daemon.md#24-更新检查).
 - Each [GitHub release](https://github.com/anycon-ai/anycon/releases) also carries the prebuilt binaries, with checksums and build provenance.
 - The hub image is built for `linux/amd64` and `linux/arm64` and tagged `<version>` (e.g. `0.4.5`), `<major>.<minor>` (`0.4`), and `latest`. Pin a version in production.
 - From source: `cargo install --path crates/cli --locked` in a clone (needs a current stable Rust toolchain; on Windows also `cargo install --path crates/windows-launcher --locked` for the console-less launcher the service uses), and `docker build -f docker/hub.Dockerfile -t anycon-hub .` for the hub image.

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Changed
+
+- The Web setup page and the README recommend the install script on macOS as well as Linux, because only script-installed binaries can update themselves. The copied commands add `~/.local/bin` to `PATH` for the current shell, so the next line finds `anycon`. Homebrew is still supported and upgrades with `brew upgrade anycon`.
+
 ## [0.4.8] - 2026-12-03
 
 ### Added

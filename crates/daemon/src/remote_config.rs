@@ -890,6 +890,15 @@ mod tests {
         p.first().is_some_and(|x| x.loosens)
     }
 
+    /// 平台上的绝对路径：Windows 上 `/srv` 不是绝对路径（没有盘符），`workspace.link_roots` 的校验会拒绝它。
+    fn abs(p: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{p}")
+        } else {
+            p.to_string()
+        }
+    }
+
     #[test]
     fn a_bool_switch_loosens_only_from_false_to_true() {
         let mut cfg = Config::default();
@@ -925,8 +934,8 @@ mod tests {
                 "workspace.link_roots",
                 json!(["~/a", "~/b"]),
                 json!(["~/a"]),
-                json!(["~/a", "~/b", "/srv"]),
-                json!(["~/a", "/srv"]),
+                json!(["~/a", "~/b", abs("/srv")]),
+                json!(["~/a", abs("/srv")]),
             ),
             (
                 "permissions.session_env_allow",
@@ -1023,9 +1032,9 @@ mod tests {
         let k = "workspace.link_roots";
         assert_eq!(bad(k, json!(["relative/path"])).2.as_deref(), Some("format"));
         assert_eq!(bad(k, json!(["~user/x"])).2.as_deref(), Some("format"));
-        assert_eq!(bad(k, json!(["/ok", "/a\u{7}b"])).2.as_deref(), Some("format"));
-        assert_eq!(bad(k, json!([format!("/{}", "a".repeat(1024))])).2.as_deref(), Some("range"));
-        for ok in [json!(["~"]), json!(["~/work", "/srv/x"]), json!([])] {
+        assert_eq!(bad(k, json!([abs("/ok"), abs("/a\u{7}b")])).2.as_deref(), Some("format"));
+        assert_eq!(bad(k, json!([abs(&format!("/{}", "a".repeat(1024)))])).2.as_deref(), Some("range"));
+        for ok in [json!(["~"]), json!(["~/work", abs("/srv/x")]), json!([])] {
             assert!(plan(&cfg, &[ch(k, ok)], &no_env).is_ok());
         }
         // 重复的条目只留第一个，写进 TOML 的是数组

@@ -28,7 +28,8 @@ SHOTS_LANG=zh bun e2e/screenshots/capture.ts all
 | `up` | 建示例 workspace，起 hub 和 daemon（脱离脚本进程，一直跑到 `down`） |
 | `sessions` | 配对一个桌面浏览器，按 `content.ts` 开会话、记清单项、派发一项、跑一条 CLI 命令 |
 | `shoot` | 桌面和手机两个浏览器截图（原始图在 `<SHOTS_ROOT>/raw/`），然后做 `compose` |
-| `compose` | 只用已有的原始图合成首图、三联手机图和终端图，编码后写进 `docs/assets/readme/<语言>/`。不需要 hub 在跑 |
+| `compose` | 只用已有的原始图合成首图、三联手机图和终端图，再出隐私模型图，编码后写进 `docs/assets/readme/<语言>/`。不需要 hub 在跑 |
+| `diagram` | 只出隐私模型图 `privacy.webp`：版式在 `frames.ts`，文字在 `content.ts`，不用截图，也不需要 hub、daemon 和 `claude`，不消耗额度。`compose` 最后也会做它 |
 | `record` | 可选，不在 `all` 里。在手机视图里真实走一遍「待处理是空的 → 权限请求到了 → 点开会话 → 点允许 → agent 做完」，逐帧截图，合成动图覆盖 `hero.webp`。要先跑过 `shoot`（背景里的桌面窗口用它截的图），hub 和 daemon 由它自己起 |
 | `down` | 停掉 hub 和 daemon |
 
@@ -49,7 +50,7 @@ SHOTS_LANG=zh bun e2e/screenshots/capture.ts all
 ## 文件
 
 - `workspace/`：示例项目的模板，一家虚构的陶瓷店的八个仓库。`seed.ts` 把它们复制出去、各建成一个有几次提交的 git 仓库
-- `content.ts`：两种语言的提示词、清单项、设备名
+- `content.ts`：两种语言的提示词、清单项、设备名，以及隐私模型图上的文字
 - `capture.ts`：流程和每一张截图
 - `frames.ts`：合成图的版式
 

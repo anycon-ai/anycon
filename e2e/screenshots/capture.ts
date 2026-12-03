@@ -1,7 +1,7 @@
 /**
  * 生成 README 里的截图（`docs/assets/readme/<语言>/`）。用法和前提见同目录的 README.md。
  *
- *   bun e2e/screenshots/capture.ts <up|sessions|shoot|compose|record|all|down>
+ *   bun e2e/screenshots/capture.ts <up|sessions|shoot|compose|diagram|record|all|down>
  *
  * 它起一套真实的 hub + daemon（独立的数据目录，不碰 `~/.anycon`），把示例 workspace 建出来，用 Web UI 开几个
  * **真实的 Claude Code 会话**（用的是这台机器上已登录的 Claude Code，会消耗它的额度），再用 Chromium 截图、合成。
@@ -29,7 +29,14 @@ import { promisify } from 'node:util'
 import { chromium, type BrowserContext, type Locator, type Page } from '@playwright/test'
 
 import { CONTENT, type Lang, type SessionPlan } from './content.js'
-import { PHONE_SCREEN_ID, heroPage, phonesPage, terminalPage, type Composition } from './frames.js'
+import {
+  PHONE_SCREEN_ID,
+  heroPage,
+  phonesPage,
+  privacyPage,
+  terminalPage,
+  type Composition,
+} from './frames.js'
 import { seedWorkspace, writeGitConfig } from './seed.js'
 
 const execFileAsync = promisify(execFile)
@@ -945,6 +952,26 @@ async function compose(): Promise<void> {
   } finally {
     await context.close()
   }
+  await diagram()
+}
+
+/**
+ * 隐私模型图：只有版式和 `content.ts` 里的文字，不用截图，也不读状态文件，所以不需要先跑别的步骤，
+ * 也不开会话。
+ */
+async function diagram(): Promise<void> {
+  mkdirSync(outDir, { recursive: true })
+  mkdirSync(rawDir, { recursive: true })
+  const context = await chromium.launchPersistentContext(join(root, 'browser-compose'), {
+    headless: true,
+    deviceScaleFactor: 2,
+    colorScheme: 'dark',
+  })
+  try {
+    await render(context, 'privacy', privacyPage(content.privacy))
+  } finally {
+    await context.close()
+  }
 }
 
 async function shoot(): Promise<void> {
@@ -1337,6 +1364,8 @@ if (step === 'down') {
   await shoot()
 } else if (step === 'compose') {
   await compose()
+} else if (step === 'diagram') {
+  await diagram()
 } else if (step === 'record') {
   await up()
   await recordHero()
@@ -1346,5 +1375,7 @@ if (step === 'down') {
   await shoot()
   down()
 } else {
-  throw new Error(`unknown step "${step}": use up, sessions, shoot, compose, record, all or down`)
+  throw new Error(
+    `unknown step "${step}": use up, sessions, shoot, compose, diagram, record, all or down`,
+  )
 }

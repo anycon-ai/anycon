@@ -84,7 +84,7 @@ export async function syncOpenSession(nodeId: string, sessionId: string): Promis
   if (!o || o.catchingUp) return
   st.openPatch(sessionId, { catchingUp: true })
   try {
-    const watch = timed('rpc session.watch', () => rpc().request(nodeId, 'session.watch', { session_id: sessionId }))
+    const watch = timed('rpc session.watch', () => rpc().request(nodeId, 'session.watch', { session_id: sessionId, rewind_events: true }))
       .then(() => useSessions.getState().openPatch(sessionId, { watching: true }))
       .catch((e: unknown) => {
         if (e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'not_found') throw e
@@ -121,7 +121,7 @@ async function pullHistory(nodeId: string, sessionId: string): Promise<void> {
     last = 0
   }
   if (last === 0) {
-    const res = await rpc().request<SessionHistoryResult>(nodeId, 'session.history', { session_id: sessionId, before_seq: MAX_SEQ, limit: HISTORY_PAGE })
+    const res = await rpc().request<SessionHistoryResult>(nodeId, 'session.history', { session_id: sessionId, rewind_events: true, before_seq: MAX_SEQ, limit: HISTORY_PAGE })
     const events = eventsOf(res)
     get().replaceAll(sessionId, events)
     get().openPatch(sessionId, { hasMoreOlder: res.has_more })
@@ -133,7 +133,7 @@ async function pullHistory(nodeId: string, sessionId: string): Promise<void> {
   for (let guard = 0; guard < 50; guard++) {
     const cur = get().open[sessionId]
     if (!cur) return
-    const res = await rpc().request<SessionHistoryResult>(nodeId, 'session.history', { session_id: sessionId, after_seq: cur.view.lastSeq, limit: INCREMENTAL_PAGE })
+    const res = await rpc().request<SessionHistoryResult>(nodeId, 'session.history', { session_id: sessionId, rewind_events: true, after_seq: cur.view.lastSeq, limit: INCREMENTAL_PAGE })
     const events = eventsOf(res)
     get().ingest(sessionId, events)
     if (!res.has_more || events.length === 0) break
@@ -178,7 +178,7 @@ export async function catchUp(nodeId: string, sessionId: string): Promise<void> 
 export async function loadOlder(sessionId: string): Promise<void> {
   const o = useSessions.getState().open[sessionId]
   if (!o || !o.hasMoreOlder || o.lowSeq <= 1) return
-  const res = await rpc().request<SessionHistoryResult>(o.nodeId, 'session.history', { session_id: sessionId, before_seq: o.lowSeq, limit: HISTORY_PAGE })
+  const res = await rpc().request<SessionHistoryResult>(o.nodeId, 'session.history', { session_id: sessionId, rewind_events: true, before_seq: o.lowSeq, limit: HISTORY_PAGE })
   useSessions.getState().prepend(sessionId, eventsOf(res), res.has_more)
 }
 
@@ -208,7 +208,7 @@ export async function loadHistoryTo(sessionId: string, seq: number): Promise<'re
     for (let page = 0; page < FOCUS_MAX_PAGES && low > want && hasMore; page++) {
       if (!useSessions.getState().open[sessionId]) return 'reached' // 翻页期间离开了这个会话
       const limit = Math.min(FOCUS_PAGE, Math.max(HISTORY_PAGE, low - want))
-      const res = await rpc().request<SessionHistoryResult>(first.nodeId, 'session.history', { session_id: sessionId, before_seq: low, limit })
+      const res = await rpc().request<SessionHistoryResult>(first.nodeId, 'session.history', { session_id: sessionId, rewind_events: true, before_seq: low, limit })
       const events = eventsOf(res)
       hasMore = res.has_more && events.length > 0
       if (events.length === 0) break

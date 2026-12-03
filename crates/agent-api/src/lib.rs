@@ -150,6 +150,27 @@ impl std::fmt::Debug for OneshotReply {
     }
 }
 
+/// 对话回退后的续接信息。延迟操作由 adapter 在下一轮以 RewindApplied 确认。
+#[derive(Debug)]
+pub struct ConversationRewind {
+    pub resume: ResumeHandle,
+    pub deferred: bool,
+}
+
+/// 文件恢复失败时，工作目录可能已经被更改。
+#[derive(Debug)]
+pub struct FileRewindError {
+    pub reason: &'static str,
+    pub message: String,
+    pub partial: bool,
+}
+
+impl FileRewindError {
+    pub fn before_start(message: impl Into<String>) -> Self {
+        Self { reason: "file_rewind_start_failed", message: message.into(), partial: false }
+    }
+}
+
 /// 固定错误分类，不携带提示、输出、命令或环境（其中可能有密钥）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OneshotError {
@@ -204,6 +225,10 @@ pub struct PendingPermission {
 /// adapter → daemon 的事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentEvent {
+    /// 同一会话的用户 turn 对应的原生回退点。
+    RewindPoint { message_id: String, agent_session_id: String, position: Value },
+    /// 待回退位置已在新 turn 中生效，可以改用普通续接。
+    RewindApplied { resume: ResumeHandle },
     /// 进程起来并拿到 agent 会话 id。resume 时也发（id 可能不变）。
     Started { resume: ResumeHandle },
     /// 已建立会话的原生历史边界更新。与 turn 事件有序送达，daemon 据此保存分叉用的最新句柄。
@@ -259,6 +284,8 @@ pub enum AdapterError {
     UnsupportedVersion(String),
     #[error("invalid setting {field}: {reason}")]
     InvalidSettings { field: String, reason: String },
+    #[error("rewind is unavailable: {0}")]
+    RewindUnavailable(&'static str),
     #[error("unsupported: {0}")]
     Unsupported(String),
     #[error("Claude Code's projects directory is a symbolic link. Anycon only scans a real directory.")]
@@ -346,6 +373,26 @@ pub trait Adapter: Send + Sync + 'static {
     /// 校验原生会话 id，生成 adapter 私有的续接句柄。调用方还要通过列表验证会话归属。
     fn native_resume_handle(&self, _id: &str) -> Result<ResumeHandle> {
         Err(AdapterError::Unsupported("importing native sessions".into()))
+    }
+
+    /// 根据设置返回文件恢复被关闭的原因，不读写原生会话。
+    fn rewind_files_disabled(&self, _settings: &SessionSettings, _config: &AdapterConfig) -> Option<&'static str> {
+        None
+    }
+
+    /// 根据已保存的回退点返回不可用原因，不读写原生会话。
+    fn rewind_unavailable(&self, _position: &Value, _files: bool) -> Option<&'static str> {
+        None
+    }
+
+    /// 调用前 daemon 已关闭这个会话原来的进程。
+    async fn rewind_files(&self, _req: SpawnRequest, _position: &Value) -> std::result::Result<(), FileRewindError> {
+        Err(FileRewindError::before_start("file rewind is unsupported"))
+    }
+
+    /// 调用前 daemon 已关闭这个会话原来的进程。
+    async fn rewind_conversation(&self, _req: SpawnRequest, _position: &Value) -> Result<ConversationRewind> {
+        Err(AdapterError::Unsupported("rewinding conversation".into()))
     }
 
     /// 拉起或续接一个 agent 会话。

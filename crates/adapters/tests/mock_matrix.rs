@@ -126,7 +126,9 @@ fn text_of(evs: &[AgentEvent]) -> String {
 
 fn type_names(evs: &[AgentEvent]) -> Vec<String> {
     evs.iter()
+        .filter(|e| !matches!(e, AgentEvent::RewindPoint { .. } | AgentEvent::RewindApplied { .. }))
         .map(|e| match e {
+            AgentEvent::RewindPoint { .. } | AgentEvent::RewindApplied { .. } => unreachable!(),
             AgentEvent::Event(ev) => serde_json::to_value(ev).unwrap()["type"].as_str().unwrap().to_string(),
             AgentEvent::Permission(_) => "PERMISSION".to_string(),
             AgentEvent::PermissionWithdrawn { request_id } => format!("WITHDRAWN:{request_id}"),
@@ -268,6 +270,7 @@ async fn attachments_do_not_change_what_the_keywords_do() {
     let mut names = Vec::new();
     loop {
         match next(&mut h).await {
+            AgentEvent::RewindPoint { .. } => {}
             AgentEvent::Permission(p) => {
                 names.push("PERMISSION".to_string());
                 h.respond_permission(

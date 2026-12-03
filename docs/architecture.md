@@ -281,6 +281,7 @@ daemon 自己发起的网络请求包括连接 hub、替用户执行的操作（
 |---|---|
 | hub 运营者窥探会话内容 | E2E：Noise 密钥只在 daemon 和客户端手里，hub 无密钥；节点清单的标题和正文（`todo.*`）也是用户内容，和会话内容一样只在这条通道里走，hub 只看到消息大小和时间这类元数据（§ 4）。**限定**：用 Web UI 时见下一行 |
 | 列出终端会话 | 发现终端会话时，daemon 有上限地扫描本机 Claude Code 的会话文件，核对项目目录并提取可用的标题和短预览。Codex 和 ACP 由 daemon 启动的本机查询进程返回标题，Codex 还可返回第一条用户消息的开头。原生记录留在节点。daemon 不把标题和预览写进日志。已配对设备的远程请求走端到端加密的 Noise 通道，hub 只看到传输元数据。本机 CLI 经操作系统保护的本机 socket（Windows 上是命名管道）收结果，无需配对，也不走 Noise。Twin 设备不能读列表。 |
+| Claude Code 的文件检查点 | Claude Code 的文件检查点缺省开启。Claude Code 在本机配置目录保存编辑前的文件副本，并决定保留期。Anycon 不传输这些备份，也不将它们纳入 ZIP。可以在会话设置关闭「文件检查点」，或在节点配置里用 `agents.claude-code.default_options.file_checkpoints = false` 修改默认值。 |
 | **hub 运营者（或入侵者）下发恶意 Web 代码** | **协议层无法防护**，见下面「Web 客户端代码的信任问题」。缓解：自建 hub；敏感场景用 CLI / SDK；CSP；钉发布版本。 |
 | hub 被入侵 / 数据库泄露 | 同上，只泄露元数据；被入侵的 hub 同样能下发恶意 Web 代码 |
 | hub 在配对时做中间人 | 短码由 daemon 本地生成、不经 hub；`match_id` 和 PSK 由短码经 Argon2id 派生，hub 只拿到 `match_id`；新客户端要等经加密传输送达的 `pair.ack` 才落盘。残余：hub 可以拿 `match_id` 离线穷举短码，Argon2id 把 8 位短码的代价推到数年 GPU、16 位不可行；经不信任的 hub 配对不要用 `--short` |

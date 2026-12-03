@@ -118,6 +118,8 @@ export const METHODS = {
   SESSION_LIST: 'session.list',
   SESSION_GET: 'session.get',
   SESSION_CREATE: 'session.create',
+  SESSION_REWIND: 'session.rewind',
+  SESSION_REWIND_CHECK: 'session.rewind_check',
   SESSION_FORK: 'session.fork',
   SESSION_IMPORT_LIST: 'session.import_list',
   SESSION_IMPORT: 'session.import',

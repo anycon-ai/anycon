@@ -55,6 +55,7 @@ async fn run(cli: Cli) -> Result<u8> {
         Command::Ls(a) => commands::ls(&app, a).await,
         Command::New(a) => commands::new_session(&app, a).await,
         Command::Fork(a) => commands::fork_session(&app, a).await,
+        Command::Rewind(a) => commands::rewind(&app, a).await,
         Command::Native(a) => commands::native(&app, a).await,
         Command::Send(a) => commands::send(&app, a).await,
         Command::Attach(a) => commands::attach(&app, a).await,

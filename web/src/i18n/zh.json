@@ -1261,6 +1261,42 @@
       "not_found": "在该项目目录下没有找到这个终端会话。"
     }
   },
+  "rewind": {
+    "action": "回退到这里",
+    "restoreAction": "恢复文件",
+    "scope": "回退范围",
+    "confirm": "回退",
+    "checking": "正在检查能否回退…",
+    "offline": "节点已离线。",
+    "folded_other": "已回退 {{count}} 条消息",
+    "filesRestored": "已将文件恢复到一条用户消息之前的检查点。",
+    "filesRestoredConversationFailed": "文件已恢复。对话回退失败。",
+    "partial": "文件恢复没有完成，工作目录可能已部分恢复。worktree 会话可以用 Git 查看和处理改动。",
+    "filesLimit": "只恢复 agent 用编辑工具改过的文件，包括获准在工作目录之外编辑的文件。shell 命令的改动、Git 提交和已经推送的内容会保留。恢复失败时，文件可能只恢复了一部分。worktree 会话可以用 Git 查看和处理改动。",
+    "scopes": {
+      "conversation": "对话",
+      "files": "文件",
+      "both": "对话和文件"
+    },
+    "details": {
+      "conversation": "折叠这条消息及之后的用户消息，以及从本轮开始的输出。agent 保留更早的轮次。",
+      "files": "恢复到这条消息之前的文件检查点，保留当前对话。",
+      "both": "先恢复文件。所有受跟踪的文件都恢复成功后，再回退对话。"
+    },
+    "reasons": {
+      "busy": "请等待会话空闲。",
+      "unsupported": "agent 不支持这个范围。",
+      "not_own_message": "这条消息属于另一个会话。",
+      "not_turn_start": "这条消息没有开启新一轮。",
+      "already_rewound": "这条消息已经回退。",
+      "no_rewind_point": "这条消息没有检查点。",
+      "file_checkpoints_disabled": "会话设置已关闭文件检查点。",
+      "codex_history_not_paginated": "这个 Codex 会话不支持分页历史。",
+      "agent_unavailable": "agent 暂不可用。",
+      "work_directory_unavailable": "工作目录不可用。",
+      "unavailable": "这个范围不可用。"
+    }
+  },
   "fork": {
     "retryHistory": "重新加载历史",
     "action": "分叉",
@@ -2779,6 +2815,7 @@
     "syncFailed": "和节点同步没有完全成功：{{error}}。当前看到的内容可能不是最新的。"
   },
   "agentError": {
+    "rewind_resume_rejected": "Claude Code 无法从保存的位置续接。回退到更早的消息可以替换这个位置。回到一段全新对话的第一条消息会开启新的 Claude Code 会话。",
     "agent_reconnecting": "与模型的连接中断，正在重连…",
     "unsupported_request": "agent 提出了 anycon 暂不支持的请求，已自动拒绝。",
     "context_window_exceeded": "对话已超出模型的上下文窗口。请新开一个会话，或发送更短的内容。",

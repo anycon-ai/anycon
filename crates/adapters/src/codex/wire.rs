@@ -639,9 +639,16 @@ pub struct IdRef {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadResponse {
-    pub thread: IdRef,
+    pub thread: ThreadMetadata,
     #[serde(default)]
     pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMetadata {
+    pub id: String,
+    pub history_mode: Option<String>,
 }
 
 /// `turn/start` 的响应。

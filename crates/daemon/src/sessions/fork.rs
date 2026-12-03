@@ -64,7 +64,9 @@ impl Sessions {
         }
         let resume = st
             .row
-            .resume_handle()
+            .pending_rewind
+            .clone()
+            .or_else(|| st.row.resume_handle())
             .filter(|r| !r.agent_session_id.is_empty() && r.conversation_started())
             .ok_or_else(|| invalid("no_agent_session", "the source session has no agent conversation to fork"))?;
         let inherit_base = match workspace {
@@ -161,6 +163,9 @@ fn check_scratch_source(st: &St, seq: u64) -> RpcResult<()> {
 
 impl St {
     pub(super) fn scratch_copy_idle(&self) -> RpcResult<()> {
+        if self.wt_busy == Some(WtBusy::Rewinding) {
+            return Err(err(ErrorCode::Busy, "the session is rewinding"));
+        }
         self.scratch_copy.try_lock().map(|_| ()).map_err(|_| {
             err(ErrorCode::Busy, "the session's scratch directory is being copied for a fork; try again in a moment")
         })

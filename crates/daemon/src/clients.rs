@@ -3,7 +3,7 @@
 //! 每个客户端有一个 [`ClientSink`]（通知出口）和一个 watch 集合。事件按 watcher 逐个发，
 //! 列表级通知（`session.changed`、`permission.request` 等）发给所有客户端（docs/spec/daemon.md § 12）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -100,7 +100,7 @@ pub struct ClientHandle {
     /// 本机连接可以用 `local.set_client` 改自己的审计身份，所以放在锁里；读用 [`ClientHandle::caller`]。
     caller: RwLock<Caller>,
     sink: Box<dyn ClientSink>,
-    watching: Mutex<HashSet<String>>,
+    watching: Mutex<HashMap<String, bool>>,
     /// 连接已经断开（[`Clients::unregister`] 置位）。长请求（导出 / 导入）据此取消。
     gone: AtomicBool,
 }
@@ -146,12 +146,12 @@ impl ClientHandle {
         self.gone.load(Ordering::SeqCst)
     }
 
-    pub fn watch(&self, session_id: &str) -> Result<(), WatchError> {
+    pub fn watch(&self, session_id: &str, rewind_events: bool) -> Result<(), WatchError> {
         let mut w = self.watching.lock().unwrap();
-        if !w.contains(session_id) && w.len() >= MAX_WATCHES {
+        if !w.contains_key(session_id) && w.len() >= MAX_WATCHES {
             return Err(WatchError::LimitReached);
         }
-        w.insert(session_id.to_string());
+        w.insert(session_id.to_string(), rewind_events);
         Ok(())
     }
 
@@ -160,11 +160,11 @@ impl ClientHandle {
     }
 
     pub fn is_watching(&self, session_id: &str) -> bool {
-        self.watching.lock().unwrap().contains(session_id)
+        self.watching.lock().unwrap().contains_key(session_id)
     }
 
     pub fn watched(&self) -> Vec<String> {
-        self.watching.lock().unwrap().iter().cloned().collect()
+        self.watching.lock().unwrap().keys().cloned().collect()
     }
 }
 
@@ -187,7 +187,7 @@ impl Clients {
             owners: self.owners.clone(),
             caller: RwLock::new(caller),
             sink,
-            watching: Mutex::new(HashSet::new()),
+            watching: Mutex::new(HashMap::new()),
             gone: AtomicBool::new(false),
         });
         self.map.lock().unwrap().insert(conn_id, h.clone());
@@ -258,6 +258,22 @@ impl Clients {
         count
     }
 
+    /// 旧客户端在相同序号收到认识的提示事件。
+    pub fn rewind_to_watchers(&self, event: &anycon_protocol::SessionEvent) {
+        let method = anycon_protocol::methods::SESSION_EVENT;
+        let (Some(native), Some(compat)) =
+            (RpcNotification::new(method, event), RpcNotification::new(method, crate::sessions::rewind_notice(event)))
+        else {
+            return;
+        };
+        for client in self.snapshot() {
+            let accepts = client.watching.lock().unwrap().get(&event.session_id).copied();
+            if let Some(accepts) = accepts {
+                client.notify(if accepts { &native } else { &compat });
+            }
+        }
+    }
+
     pub fn has_watchers(&self, session_id: &str) -> bool {
         self.snapshot().iter().any(|c| c.is_watching(session_id))
     }
@@ -318,12 +334,12 @@ mod tests {
         let (tx2, mut rx2) = mpsc::unbounded_channel();
         let a = clients.register(Caller::local_cli(), Box::new(ChanSink(tx1)));
         let b = clients.register(Caller::local_cli(), Box::new(ChanSink(tx2)));
-        a.watch("s1").unwrap();
+        a.watch("s1", false).unwrap();
         for i in 0..MAX_WATCHES - 1 {
-            a.watch(&format!("x{i}")).unwrap();
+            a.watch(&format!("x{i}"), false).unwrap();
         }
-        assert_eq!(a.watch("one-too-many"), Err(WatchError::LimitReached));
-        a.watch("s1").unwrap(); // 已在集合里，不算超限
+        assert_eq!(a.watch("one-too-many", false), Err(WatchError::LimitReached));
+        a.watch("s1", false).unwrap(); // 已在集合里，不算超限
         assert_eq!(clients.to_watchers("s1", "session.event", serde_json::json!({"n": 1})), 1);
         assert!(rx1.try_recv().is_ok());
         assert!(rx2.try_recv().is_err());

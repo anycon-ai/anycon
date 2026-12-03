@@ -58,6 +58,8 @@ use crate::worktree::{session_worktree, WorktreeMgr};
 mod fork;
 mod native;
 mod read_file;
+mod rewind;
+pub(crate) use rewind::rewind_notice;
 mod wt;
 
 use wt::archived_error;
@@ -301,6 +303,7 @@ enum WtBusy {
     /// 项目改名期间（`workspace.rename`）：目录已经挪了、worktree 的 `.git` 指针还没 `git worktree repair`，不能让周期检查 / `send`
     /// 在这个窗口里看到半截状态：`send` 返回 `busy`，周期检查跳过。
     Renaming,
+    Rewinding,
 }
 
 impl St {
@@ -1111,6 +1114,7 @@ impl Sessions {
             imported_from: None,
             origin_session,
             pending_fork: fork.map(|f| f.resume),
+            pending_rewind: None,
             fork_source_reused: false,
         };
         let mut st = St::new(row);
@@ -1872,7 +1876,9 @@ impl Sessions {
             }
             let resume = st
                 .row
-                .resume_handle()
+                .pending_rewind
+                .clone()
+                .or_else(|| st.row.resume_handle())
                 .filter(|_| self.d.agents.info(&st.row.agent).is_some_and(|i| i.capabilities.resume));
             // 配置在等待期间可能又变了：拉起前再复核一次
             if let Err(e) = self.recheck_settings(&st) {
@@ -2320,13 +2326,27 @@ impl Sessions {
             return;
         }
         match ev {
+            AgentEvent::RewindPoint { message_id, agent_session_id, position } => {
+                warn_err(
+                    "record rewind point",
+                    self.d.store.set_rewind_point(sid, &message_id, &agent_session_id, &position).await,
+                );
+            }
+            AgentEvent::RewindApplied { resume } => {
+                if st.row.pending_rewind.take().is_some() {
+                    apply_agent_resume(&mut st, resume);
+                    self.persist(&st).await;
+                }
+            }
             AgentEvent::Started { resume } => {
                 if apply_agent_resume(&mut st, resume) {
                     self.persist(&st).await;
                 }
             }
             AgentEvent::ResumeUpdated { resume } => {
-                if st.row.agent_session_id.as_deref() == Some(resume.agent_session_id.as_str()) {
+                if st.row.pending_rewind.is_none()
+                    && st.row.agent_session_id.as_deref() == Some(resume.agent_session_id.as_str())
+                {
                     st.row.launch_args = resume.launch_args;
                     self.persist(&st).await;
                 }
@@ -2454,19 +2474,21 @@ impl Sessions {
             | Event::PermissionResolved { .. }
             | Event::SettingsChanged { .. }
             | Event::TitleChanged { .. }
-            | Event::MessageDelivery { .. } => {
+            | Event::MessageDelivery { .. }
+            | Event::Rewind { .. } => {
                 tracing::warn!(session = %st.row.id, "adapter emitted a daemon-owned event type; dropped");
             }
             Event::TurnDone { reason, usage, .. } => {
                 if st.turn.is_some() {
-                    let fork_failed = reason == TurnDoneReason::Error && st.row.pending_fork.is_some();
-                    if fork_failed {
+                    let deferred_failed = reason == TurnDoneReason::Error
+                        && (st.row.pending_fork.is_some() || st.row.pending_rewind.is_some());
+                    if deferred_failed {
                         if let Some(driver) = self.detach_driver(st).await {
                             self.retire(st, driver);
                         }
                     }
-                    self.end_turn(st, reason, usage, fork_failed.then_some(SessionStatus::Error)).await;
-                    if fork_failed {
+                    self.end_turn(st, reason, usage, deferred_failed.then_some(SessionStatus::Error)).await;
+                    if deferred_failed {
                         self.notify_error(st).await;
                     }
                     self.notify_changed(st);
@@ -3172,6 +3194,9 @@ impl Sessions {
     ) -> RpcResult<(SessionSetSettingsResult, bool)> {
         let sess = self.get(&p.session_id)?;
         let mut st = sess.st.lock().await;
+        if st.wt_busy == Some(WtBusy::Rewinding) {
+            return Err(err(ErrorCode::Busy, "the session is rewinding"));
+        }
         if st.turn.is_some() || st.row.status == SessionStatus::Queued {
             return Err(err(ErrorCode::Busy, "a turn is in progress; settings are locked"));
         }
@@ -3203,6 +3228,9 @@ impl Sessions {
             // 没有存活进程（idle 关闭 / daemon 重启 / ended）：没有 adapter 会替我们更新 `launch_args`，它是上次进程启动时
             // 的快照，里面可能还有刚被清掉的值。同步改掉，adapter 回落到它也拿不到旧值
             sync_launch_args(&mut st.row.launch_args, &merged);
+            if let Some(pending) = &mut st.row.pending_rewind {
+                sync_launch_args(&mut pending.launch_args, &merged);
+            }
         }
         self.persist(&st).await;
         self.emit(&mut st, Event::SettingsChanged { settings: merged.clone() }).await;
@@ -3244,12 +3272,12 @@ impl Sessions {
             }
             st.needs_restart = false;
             // 关闭记在 `closing` 上：在它关完之前来的 send 会等着，不会同时 resume 出第二个进程
-            old.map(|d| self.retire_tracked(&mut st, d))
+            old.map(|d| (self.retire_tracked(&mut st, d), st.driver_gen))
         };
-        if let Some(c) = closing {
+        if let Some((c, gen)) = closing {
             if let Some(r) = c.await {
                 let mut st = sess.st.lock().await;
-                if adopt_closing_resume_if_same_session(&mut st, r) {
+                if st.driver_gen == gen && adopt_closing_resume_if_same_session(&mut st, r) {
                     self.persist(&st).await;
                 }
             }
@@ -3264,12 +3292,19 @@ impl Sessions {
     pub async fn history(&self, p: SessionHistoryParams) -> RpcResult<SessionHistoryResult> {
         self.get(&p.session_id)?;
         let limit = p.limit.unwrap_or(200).clamp(1, 1000);
-        let (events, has_more) = self
+        let (mut events, has_more) = self
             .d
             .store
             .history_page(&p.session_id, p.after_seq, p.before_seq, limit)
             .await
             .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+        if !p.rewind_events {
+            for event in &mut events {
+                if matches!(event.event, Event::Rewind { .. }) {
+                    *event = rewind_notice(event);
+                }
+            }
+        }
         Ok(SessionHistoryResult { events, has_more })
     }
 
@@ -3941,7 +3976,7 @@ impl Sessions {
         if !idle_timeout.is_zero() {
             finish_grace = finish_grace.min(idle_timeout);
         }
-        let mut to_shutdown: Vec<(Arc<Session>, ClosingFut)> = Vec::new();
+        let mut to_shutdown: Vec<(Arc<Session>, ClosingFut, u64)> = Vec::new();
         for sess in self.all() {
             let Ok(mut st) = sess.st.try_lock() else { continue };
             if st.deleted {
@@ -4018,7 +4053,7 @@ impl Sessions {
             {
                 if let Some(d) = self.detach_driver(&mut st).await {
                     let closing = self.retire_tracked(&mut st, d);
-                    to_shutdown.push((sess.clone(), closing));
+                    to_shutdown.push((sess.clone(), closing, st.driver_gen));
                 }
             }
             // idle：超时关进程；通知 session_idle（已归档的会话不提醒）
@@ -4034,7 +4069,7 @@ impl Sessions {
                         if can_resume {
                             if let Some(d) = self.detach_driver(&mut st).await {
                                 let closing = self.retire_tracked(&mut st, d);
-                                to_shutdown.push((sess.clone(), closing));
+                                to_shutdown.push((sess.clone(), closing, st.driver_gen));
                             }
                         }
                     }
@@ -4055,13 +4090,13 @@ impl Sessions {
                 }
             }
         }
-        for (sess, closing) in to_shutdown {
+        for (sess, closing, gen) in to_shutdown {
             let this = self.clone();
             tokio::spawn(async move {
                 // 旧进程关闭前报告的 resume 信息要存下来（下次 send 用它 resume）
                 if let Some(r) = closing.await {
                     let mut st = sess.st.lock().await;
-                    if adopt_closing_resume_if_same_session(&mut st, r) {
+                    if st.driver_gen == gen && adopt_closing_resume_if_same_session(&mut st, r) {
                         this.persist(&st).await;
                     }
                 }
@@ -4402,7 +4437,7 @@ fn describe_wait(d: Duration) -> String {
 ///
 /// 待分叉时只收下已建立的、不同于源会话的句柄。
 fn apply_agent_resume(st: &mut St, r: ResumeHandle) -> bool {
-    if st.row.fork_source_reused {
+    if st.row.fork_source_reused || st.row.pending_rewind.is_some() {
         return false;
     }
     if let Some(source) = &st.row.pending_fork {
@@ -4485,6 +4520,7 @@ mod launch_args_tests {
             imported_from: None,
             origin_session: None,
             pending_fork: None,
+            pending_rewind: None,
             fork_source_reused: false,
             created_ms: 0,
             updated_ms: 0,

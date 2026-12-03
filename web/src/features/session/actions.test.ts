@@ -619,9 +619,9 @@ describe('loadHistoryTo — jumping to a search hit far back in the history', ()
     expect(await loadHistoryTo(SID, 500)).toBe('reached')
     // 2801 → 1801 → 801 → 480（目标 500 前面留 20 个事件的上下文，最后一页只要 321 个）
     expect(historyCalls().slice(1)).toEqual([
-      { session_id: SID, before_seq: 2801, limit: 1000 },
-      { session_id: SID, before_seq: 1801, limit: 1000 },
-      { session_id: SID, before_seq: 801, limit: 321 },
+      { session_id: SID, before_seq: 2801, rewind_events: true, limit: 1000 },
+      { session_id: SID, before_seq: 1801, rewind_events: true, limit: 1000 },
+      { session_id: SID, before_seq: 801, rewind_events: true, limit: 321 },
     ])
     const o = useSessions.getState().open[SID]!
     expect(o.lowSeq).toBe(480)

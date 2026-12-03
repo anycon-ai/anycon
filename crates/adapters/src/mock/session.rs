@@ -195,6 +195,7 @@ pub(crate) struct MockHandle {
     token: CancellationToken,
     turn: Option<JoinHandle<()>>,
     resume: ResumeHandle,
+    rewinding: bool,
 }
 
 impl MockHandle {
@@ -207,6 +208,7 @@ impl MockHandle {
             .map(|r| r.agent_session_id.clone())
             .unwrap_or_else(|| format!("mock-{}", req.session_id));
         let resume = ResumeHandle { agent_session_id, launch_args: effective.launch_args() };
+        let rewinding = req.resume.as_ref().is_some_and(|r| !r.launch_args["mock_rewind"].is_null());
         let (tx, rx) = mpsc::channel(256);
         // 通道刚建好，一定放得下。
         let _ = tx.try_send(AgentEvent::Started { resume: resume.clone() });
@@ -223,7 +225,7 @@ impl MockHandle {
             task_seq: AtomicU64::new(0),
             turn_seq: AtomicU64::new(0),
         });
-        Ok(Self { shared, models, rx, tx: Some(tx), token: CancellationToken::new(), turn: None, resume })
+        Ok(Self { shared, models, rx, tx: Some(tx), token: CancellationToken::new(), turn: None, resume, rewinding })
     }
 }
 
@@ -250,8 +252,13 @@ impl AgentHandle for MockHandle {
         self.token = token.clone();
         let turn_id = self.shared.turn_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let shared = self.shared.clone();
-        let files: Vec<(AttachmentRef, PathBuf)> = input.attachments.into_iter().zip(input.attachment_paths).collect();
-        self.turn = Some(tokio::spawn(run_turn(shared, tx, token, turn_id, input.content, files)));
+        if std::mem::take(&mut self.rewinding) {
+            let _ = tx.try_send(AgentEvent::RewindApplied { resume: self.resume.clone() });
+        }
+        let agent_session_id = self.resume.agent_session_id.clone();
+        let files: Vec<(AttachmentRef, PathBuf)> =
+            input.attachments.iter().cloned().zip(input.attachment_paths.iter().cloned()).collect();
+        self.turn = Some(tokio::spawn(run_turn(shared, tx, token, turn_id, input, files, agent_session_id)));
         Ok(())
     }
 
@@ -413,10 +420,13 @@ async fn run_turn(
     tx: mpsc::Sender<AgentEvent>,
     token: CancellationToken,
     turn_id: u64,
-    prompt: String,
+    input: UserInput,
     files: Vec<(AttachmentRef, PathBuf)>,
+    agent_session_id: String,
 ) {
+    let prompt = input.content;
     let eff = shared.effective.lock().expect("effective lock").clone();
+    let file = file_checkpoint(&shared.cwd).ok();
     let lower = prompt.to_lowercase();
     let mut turn =
         Turn { shared: shared.clone(), tx: tx.clone(), token, turn_id, slow: lower.contains("slow"), out_chars: 0 };
@@ -437,6 +447,18 @@ async fn run_turn(
         context_tokens: Some(CONTEXT_BASE_TOKENS + in_chars + turn.out_chars),
         limits: Vec::new(),
     };
+    if reason != TurnDoneReason::Error {
+        let _ = tx
+            .send(AgentEvent::RewindPoint {
+                message_id: input.message_id,
+                agent_session_id,
+                position: match file {
+                    Some(file) => json!({"turn": turn_id, "file": file}),
+                    None => json!({"turn": turn_id}),
+                },
+            })
+            .await;
+    }
     // 先清 busy 再发 TurnDone：消费者收到 TurnDone 后可以立刻 send 下一条。
     shared.busy.store(false, Ordering::SeqCst);
     let _ = tx.send(AgentEvent::Event(Event::TurnDone { turn_id, reason, usage: Some(usage) })).await;
@@ -957,6 +979,52 @@ enum WriteError {
     Io(#[from] std::io::Error),
 }
 
+/// mock 只为自己写入的固定文件名保留检查点。
+fn file_checkpoint(cwd: &Path) -> std::io::Result<Option<String>> {
+    let path = cwd.join(WRITE_FILE_NAME);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(std::io::Error::other("the mock checkpoint path is not a regular file")),
+        Err(e) => return Err(e),
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    }
+    let file = opts.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("the mock checkpoint path is not a regular file"));
+    }
+    let mut contents = String::new();
+    file.take(WRITE_APPEND_MAX_BASE_BYTES + 256).read_to_string(&mut contents)?;
+    if contents.len() as u64 == WRITE_APPEND_MAX_BASE_BYTES + 256 {
+        return Err(std::io::Error::other("the mock checkpoint is too large"));
+    }
+    Ok(Some(contents))
+}
+
+pub(super) fn restore_file(cwd: &Path, checkpoint: Option<&str>) -> std::io::Result<()> {
+    let path = cwd.join(WRITE_FILE_NAME);
+    let existing = file_checkpoint(cwd)?;
+    if existing.as_deref() == checkpoint {
+        return Ok(());
+    }
+    let Some(contents) = checkpoint else { return std::fs::remove_file(path) };
+    let temporary = cwd.join(format!(".anycon-mock-{}", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let result = file.write_all(contents.as_bytes());
+    drop(file);
+    let result = result.and_then(|()| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result
+}
+
 /// 在 `cwd` 里写 `anycon-mock.txt`：不存在就创建（一行），存在就追加一行，内容是 [`write_line`]。
 ///
 /// 这是 mock 唯一会写的文件，而且只写 cwd 这一层这一个名字：
@@ -1082,5 +1150,25 @@ async fn write_file(t: &mut Turn) -> std::result::Result<(), Stop> {
             t.emit(Event::FileChanged { path: WRITE_FILE_NAME.into(), kind: w.kind }).await
         }
         Err(message) => t.emit(Event::ToolResult { id, output: json!(message), is_error: true, detail: None }).await,
+    }
+}
+
+#[cfg(test)]
+mod rewind_tests {
+    use super::*;
+
+    #[test]
+    fn rewind_restores_the_mock_edit_fixture() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let empty = file_checkpoint(cwd).unwrap();
+        write_mock_file(cwd, 1).unwrap();
+        let first = file_checkpoint(cwd).unwrap();
+        write_mock_file(cwd, 2).unwrap();
+
+        restore_file(cwd, first.as_deref()).unwrap();
+        assert_eq!(file_checkpoint(cwd).unwrap(), first);
+        restore_file(cwd, empty.as_deref()).unwrap();
+        assert!(!cwd.join(WRITE_FILE_NAME).exists());
     }
 }

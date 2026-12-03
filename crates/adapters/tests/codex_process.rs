@@ -1644,3 +1644,35 @@ async fn fork_requests_a_new_thread_at_the_saved_turn_with_new_launch_settings()
     assert!(error.to_string().contains("no rollout found"), "{error}");
     assert!(failed.requests("thread/start").is_empty());
 }
+
+#[tokio::test]
+async fn rewind_reopens_the_same_paginated_thread_and_reverts_before_the_turn() {
+    let fx = CodexHarness::new();
+    let adapter = CodexAdapter::with_timings(fx.timings);
+    let req = fx.request(SessionSettings::default(), None).await;
+    let mut handle = adapter.spawn(req.clone()).await.unwrap();
+    let sid = started(&mut handle).await.agent_session_id;
+    let events = run_turn(&mut handle, "original").await;
+    let point = events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::RewindPoint { position, .. } => Some(position.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(point["history_mode"], "paginated");
+    assert!(adapter.rewind_unavailable(&json!({"history_mode":"legacy"}), false).is_some());
+    let resume = handle.resume_handle().unwrap();
+    handle.shutdown().await.unwrap();
+    let result = adapter
+        .rewind_conversation(anycon_agent_api::SpawnRequest { resume: Some(resume), ..req }, &point)
+        .await
+        .unwrap();
+    assert!(!result.deferred);
+    assert_eq!(result.resume.agent_session_id, sid);
+    let messages = fx.stdin_messages();
+    let revert = messages.iter().position(|m| m["method"] == "thread/revert").unwrap();
+    assert_eq!(messages[revert]["params"], json!({"threadId":sid,"beforeTurnId":point["turn"]}));
+    assert!(messages[..revert].iter().any(|m| m["method"] == "thread/resume" && m["params"]["threadId"] == sid));
+    assert_eq!(messages.iter().filter(|m| m["method"] == "thread/start").count(), 1);
+}

@@ -59,6 +59,12 @@ pub struct RpcErrorData {
     /// `session.import` 接管被拒（`already_imported`）时，当前占用原生会话的会话 id。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<crate::SessionId>,
+    /// 文件恢复失败后，工作目录可能已部分恢复。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<bool>,
+    /// 文件已完整恢复，但对话回退失败时，记录成功执行的范围。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewind_result: Option<crate::SessionRewindResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -87,6 +93,8 @@ impl RpcError {
                 limit: None,
                 todo_id: None,
                 session_id: None,
+                partial: None,
+                rewind_result: None,
             })),
         }
     }

@@ -244,6 +244,10 @@ def handle_request(msg):
         response = thread_response("thread_start_response.json", tid, params)
         response["thread"]["forkedFromId"] = params["threadId"]
         ok(rid, response)
+    elif method == "thread/revert":
+        ok(rid, {"thread": thread_object(params["threadId"], os.getcwd()), "turnsBackwardsCursor": None})
+    elif method == "thread/turns/list":
+        ok(rid, {"data": [], "nextCursor": None})
     elif method == "thread/resume":
         tid = params.get("threadId")
         mode = env.get("FAKE_CODEX_RESUME_FAIL")

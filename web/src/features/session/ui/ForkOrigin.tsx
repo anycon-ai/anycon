@@ -76,6 +76,7 @@ function ForkHistory({ nodeId, source, onDeleted }: { nodeId: string; source: Se
     let active = true
     rpc().request<SessionHistoryResult>(nodeId, 'session.history', {
       session_id: source.session_id,
+      rewind_events: true,
       before_seq: before,
       limit: HISTORY_PAGE,
     }).then((page) => {
@@ -123,6 +124,7 @@ function ForkHistory({ nodeId, source, onDeleted }: { nodeId: string; source: Se
               modelLabel={label}
               modeLabel={label}
               tasksLive={false}
+              readOnly
             />
           </ToolFilesContext.Provider>
         </SessionFilesProvider>

@@ -117,6 +117,10 @@ import type {
   SessionPromoteParams,
   SessionReadFileParams,
   SessionRenameParams,
+  SessionRewindCheckParams,
+  SessionRewindCheckResult,
+  SessionRewindParams,
+  SessionRewindResult,
   SessionSearchParams,
   SessionSearchResult,
   SessionSendParams,
@@ -127,6 +131,7 @@ import type {
   SessionSummary,
   SessionSyncBaseParams,
   SessionSyncBaseResult,
+  SessionWatchParams,
   Todo,
   TodoAddParams,
   TodoChanged,
@@ -226,13 +231,15 @@ export interface RequestMethods {
   'session.list': { params: SessionListParams; result: SessionListResult }
   'session.get': { params: SessionIdParams; result: SessionSummary }
   'session.create': { params: SessionCreateParams; result: SessionSummary }
+  'session.rewind': { params: SessionRewindParams; result: SessionRewindResult }
+  'session.rewind_check': { params: SessionRewindCheckParams; result: SessionRewindCheckResult }
   'session.fork': { params: SessionForkParams; result: SessionSummary }
   'session.import_list': { params: SessionImportListParams; result: SessionImportListResult }
   'session.import': { params: SessionImportParams; result: SessionSummary }
   'session.send': { params: SessionSendParams; result: SessionSendResult }
   'session.cancel': { params: SessionIdParams; result: Empty }
   'session.set_settings': { params: SessionSetSettingsParams; result: SessionSetSettingsResult }
-  'session.watch': { params: SessionIdParams; result: Empty }
+  'session.watch': { params: SessionWatchParams; result: Empty }
   'session.unwatch': { params: SessionIdParams; result: Empty }
   'session.history': { params: SessionHistoryParams; result: SessionHistoryResult }
   'session.rename': { params: SessionRenameParams; result: Empty }

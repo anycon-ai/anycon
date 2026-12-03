@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use super::child::Reaped;
@@ -28,19 +28,24 @@ pub struct RunOutput {
     pub timed_out: bool,
     /// 起不来（找不到、无权限…）时的原因。
     pub spawn_error: Option<String>,
+    /// 已起进程，但等待它退出时出错。
+    pub wait_error: Option<String>,
     /// stdout 或 stderr 超过 [`MAX_CAPTURE_BYTES`]，被截断了。
     pub truncated: bool,
 }
 
 impl RunOutput {
     pub fn success(&self) -> bool {
-        self.code == Some(0) && !self.timed_out && self.spawn_error.is_none()
+        self.code == Some(0) && !self.timed_out && self.spawn_error.is_none() && self.wait_error.is_none()
     }
 
     /// 一句话描述失败原因，给 `AgentIssue.message` 用。
     pub fn failure_reason(&self) -> String {
         if let Some(e) = &self.spawn_error {
             return format!("failed to start: {e}");
+        }
+        if let Some(e) = &self.wait_error {
+            return format!("failed to wait for the process: {e}");
         }
         if self.timed_out {
             return "timed out".to_string();
@@ -54,24 +59,25 @@ impl RunOutput {
     }
 }
 
-/// 读到 EOF，最多留 `cap` 字节；超出的部分读掉丢弃。返回 `(内容, 是否截断)`。
-async fn read_capped<R: AsyncRead + Unpin>(mut r: R, cap: usize) -> (Vec<u8>, bool) {
-    let mut out = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let mut truncated = false;
-    loop {
-        match r.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let room = cap.saturating_sub(out.len());
-                out.extend_from_slice(&chunk[..n.min(room)]);
-                if n > room {
-                    truncated = true;
-                }
+#[derive(Default)]
+struct Capture {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl Capture {
+    /// 读到 EOF；超限后继续排空管道。超时取消时已捕获的内容仍可用于诊断。
+    async fn read(&mut self, mut reader: impl AsyncRead + Unpin) {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = reader.read(&mut chunk).await {
+            if n == 0 {
+                break;
             }
+            let room = MAX_CAPTURE_BYTES.saturating_sub(self.bytes.len());
+            self.bytes.extend_from_slice(&chunk[..n.min(room)]);
+            self.truncated |= n > room;
         }
     }
-    (out, truncated)
 }
 
 /// 运行 `program args…`：清空继承的环境，只用 `env`；stdin 为空；超时即杀（整个进程组）。
@@ -82,11 +88,23 @@ pub async fn run_capture(
     cwd: &Path,
     timeout: Duration,
 ) -> RunOutput {
+    run_capture_with_input(program, args, env, cwd, timeout, None).await
+}
+
+/// 和 run_capture 使用同一个进程组及超时，允许一次性写入协议请求后关 stdin。
+pub(crate) async fn run_capture_with_input(
+    program: &Path,
+    args: &[String],
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    timeout: Duration,
+    input: Option<&str>,
+) -> RunOutput {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .env_clear()
         .envs(env)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -109,36 +127,40 @@ pub async fn run_capture(
         }
     };
     let tree = Tree::attach(&child);
+    let stdin = child.stdin.take();
     let (stdout, stderr) = (child.stdout.take().expect("piped stdout"), child.stderr.take().expect("piped stderr"));
     let reap = Reaped::default();
+    let mut out = Capture::default();
+    let mut err = Capture::default();
     let work = async {
-        // leader 一退出就清掉进程组，免得后台进程拿着管道不放让读取一直不结束。
-        // 这是回收之后唯一的一次 killpg；`reap.wait` 在回收的同一刻置标志，超时分支据此不再发信号
+        // leader 一退出就清掉进程组，免得后台进程拖住管道。reap 防止超时分支再向已回收的进程发信号。
         let wait = async {
             let status = reap.wait(&mut child).await;
             tree.kill();
             status
         };
-        tokio::join!(read_capped(stdout, MAX_CAPTURE_BYTES), read_capped(stderr, MAX_CAPTURE_BYTES), wait)
+        let write = async move {
+            if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                let _ = stdin.write_all(input.as_bytes()).await;
+            }
+        };
+        let (_, _, _, status) = tokio::join!(out.read(stdout), err.read(stderr), write, wait);
+        status
     };
-    match tokio::time::timeout(timeout, work).await {
-        Ok(((out, out_cut), (err, err_cut), Ok(status))) => RunOutput {
-            code: status.code(),
-            stdout: String::from_utf8_lossy(&out).into_owned(),
-            stderr: String::from_utf8_lossy(&err).into_owned(),
-            timed_out: false,
-            spawn_error: None,
-            truncated: out_cut || err_cut,
-        },
-        Ok((_, _, Err(e))) => RunOutput { spawn_error: Some(e.to_string()), ..Default::default() },
+    let mut result = match tokio::time::timeout(timeout, work).await {
+        Ok(Ok(status)) => RunOutput { code: status.code(), ..Default::default() },
+        Ok(Err(e)) => RunOutput { wait_error: Some(e.to_string()), ..Default::default() },
         Err(_) => {
-            // 超时：future 已被丢弃。leader 还没被回收就整组杀掉（kill_on_drop 只杀 leader）；
-            // 已经回收了（读管道的一侧被逃出进程组的后台进程拖住的情形）就不再发信号——
-            // 回收时已经清过一次进程组，这时 pid 可能已被别的进程复用
-            reap.signal_if_alive(|| tree.kill());
+            if reap.signal_if_alive(|| tree.kill()) {
+                let _ = tokio::time::timeout(Duration::from_secs(1), reap.wait(&mut child)).await;
+            }
             RunOutput { timed_out: true, ..Default::default() }
         }
-    }
+    };
+    result.stdout = String::from_utf8_lossy(&out.bytes).into_owned();
+    result.stderr = String::from_utf8_lossy(&err.bytes).into_owned();
+    result.truncated = out.truncated || err.truncated;
+    result
 }
 
 #[cfg(all(test, unix))]

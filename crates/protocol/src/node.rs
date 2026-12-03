@@ -32,6 +32,9 @@ pub struct NodeCapabilities {
     /// 支持 `session.fork`。
     #[serde(default)]
     pub session_fork: bool,
+    /// 支持 session.rewind 和 session.rewind_check。
+    #[serde(default)]
+    pub session_rewind: bool,
     /// 支持 `session.import_list` 和 `session.import`。
     #[serde(default)]
     pub session_import: bool,

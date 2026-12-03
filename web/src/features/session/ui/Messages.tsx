@@ -34,7 +34,14 @@ const DiffView = lazy(() => import('./DiffView').then((m) => ({ default: m.DiffV
  * 消息被标了「可能没有送达」（`block.deliveryUncertain`）时，气泡下面显示提示和重发入口。`onResend` 不给（离线、已归档）就只显示提示；
  * `resent` 为 true 表示用户已经重发过一次，按钮换成「已重发」。重发是用户的决定，daemon 不会自动重发（可能重复）。
  */
-export function UserBubble({ block, nodeId, onResend, resent }: { block: UserBlock; nodeId?: string; onResend?: () => void; resent?: boolean }) {
+export function UserBubble({ block, nodeId, onResend, resent, rewindAction, readOnly }: {
+  block: UserBlock
+  nodeId?: string
+  onResend?: () => void
+  resent?: boolean
+  rewindAction?: ReactNode
+  readOnly?: boolean
+}) {
   const { t } = useTranslation()
   return (
     <div className="group relative flex flex-col items-end gap-1.5" data-seq={block.seq} data-testid="message-user" data-delivery={block.deliveryUncertain ? 'uncertain' : undefined}>
@@ -44,7 +51,8 @@ export function UserBubble({ block, nodeId, onResend, resent }: { block: UserBlo
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{block.content}</p>
         </div>
       ) : null}
-      {block.content ? <MessageTodoMenu text={block.content} seq={block.seq} className="absolute -left-9 top-1" /> : null}
+      {rewindAction}
+      {block.content && !readOnly ? <MessageTodoMenu text={block.content} seq={block.seq} className="absolute -left-9 top-1" /> : null}
       {block.deliveryUncertain ? (
         <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-fg-subtle" data-testid="message-delivery-uncertain">
           <Chip tone="warning">{t('message.deliveryUncertain')}</Chip>
@@ -120,7 +128,7 @@ export function PendingBubble({ msg, nodeId, onRetry, onEdit, onDelete }: { msg:
 
 // ---- assistant 文本 ----
 
-export function AssistantMessage({ block }: { block: AssistantBlock }) {
+export function AssistantMessage({ block, readOnly }: { block: AssistantBlock; readOnly?: boolean }) {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
   // agent 写的本地文件路径指节点上的文件（web.md § 4.6「本地文件链接」）
@@ -128,7 +136,7 @@ export function AssistantMessage({ block }: { block: AssistantBlock }) {
   return (
     <div className="group relative" data-seq={block.seq} data-testid="message-assistant" data-done={block.done}>
       <Markdown text={block.text} streaming={!block.done} local={local} />
-      <MessageTodoMenu text={block.text} seq={block.seq} className="absolute -top-1 right-9" />
+      {!readOnly ? <MessageTodoMenu text={block.text} seq={block.seq} className="absolute -top-1 right-9" /> : null}
       {/* 桌面上悬停或焦点进入这条回复时出现；触屏没有悬停，一直显示（否则是一个看不见、却点得到的按钮）；刚复制完的对勾也一直显示 */}
       <button
         type="button"

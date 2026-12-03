@@ -207,6 +207,8 @@ pub struct LaunchOptions {
     pub resume_instructions: Option<Option<String>>,
 }
 
+pub(crate) const HISTORY_MODE: &str = "history_mode";
+pub(crate) const REWIND_EMPTY: &str = "rewind_to_empty";
 pub(crate) const FORK_TURN: &str = "fork_turn_id";
 
 impl LaunchOptions {

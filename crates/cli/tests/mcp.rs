@@ -502,7 +502,7 @@ async fn a_message_sent_while_the_session_is_busy_gets_its_own_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_queued_message_that_is_cancelled_is_reported_as_dropped() {
+async fn a_queued_message_that_is_cancelled_has_a_persistent_delivery_warning() {
     let n = node().await;
     assert_eq!(n.cli(&["config", "set", "sessions.max_concurrent", "1"]).await.code, 0);
     tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -521,8 +521,22 @@ async fn a_queued_message_that_is_cancelled_is_reported_as_dropped() {
     assert!(started.elapsed() < Duration::from_secs(10), "reported soon after the cancel, not at the timeout");
     let text = r["result"]["content"][0]["text"].as_str().unwrap();
     let v: Value = serde_json::from_str(text).unwrap();
-    assert_eq!(v["outcome"], "dropped", "{v}");
-    assert!(!text.contains("keeps running"), "{v}");
+    assert_eq!(v["outcome"], "delivery_uncertain", "{v}");
+    assert!(v.get("text").is_none(), "{v}");
+
+    let history = n.cli(&["history", &bid, "--json"]).await.json_lines();
+    let message = history
+        .iter()
+        .map(|row| &row["event"])
+        .find(|event| event["type"] == "user_message" && event["content"] == "queued one")
+        .expect("accepted message in history");
+    let deliveries: Vec<_> = history
+        .iter()
+        .map(|row| &row["event"])
+        .filter(|event| event["type"] == "message_delivery" && event["message_id"] == message["message_id"])
+        .collect();
+    assert_eq!(deliveries.len(), 1, "{history:?}");
+    assert_eq!(deliveries[0]["state"], "uncertain");
     assert_eq!(m.close().await, 0);
     n.stop().await;
 }

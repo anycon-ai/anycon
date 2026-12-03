@@ -88,7 +88,9 @@ export function TodoRow({ item, nodeName, selected, hasDraft, multi, checked, on
 
   // 周期项（模板）这一行写规则和下一次的时间；已关闭的模板只写规则
   const repeatLine = item.repeat ? (closed ? repeatSummary(t, i18n.language, { ...item.repeat, next_ms: null }) : repeatSummary(t, i18n.language, item.repeat)) : undefined
-  const meta = [item.project, nodeName, repeatLine, item.due_ms ? t('todos.dueAt', { time: formatDateTime(item.due_ms, i18n.language) }) : undefined].filter(Boolean).join(' · ')
+  // 已关闭的行写这一项开始的时间（记下 / 周期项复制出来的那一刻，`created_ms`）：关闭的项多是一串同名的周期副本，靠它分辨哪一次
+  const startedLine = closed ? t('todos.startedAt', { time: formatDateTime(item.created_ms, i18n.language) }) : undefined
+  const meta = [item.project, nodeName, repeatLine, startedLine, item.due_ms ? t('todos.dueAt', { time: formatDateTime(item.due_ms, i18n.language) }) : undefined].filter(Boolean).join(' · ')
   // 整行 overflow-hidden（左右滑动时把移出去的部分裁掉）：里面按钮的焦点框往里画（-outline-offset-2），不然三边被裁掉
   return (
     <li className={cn('relative select-none overflow-hidden rounded-lg border', selected ? 'border-accent bg-accent-subtle' : 'border-border bg-surface')} data-testid="todo-row" data-id={item.id} data-state={item.state} data-selected={selected ? 'true' : undefined}>

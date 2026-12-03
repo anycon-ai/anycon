@@ -1725,7 +1725,9 @@ async fn wrong_passwords_back_off_then_lock_and_re_enabling_the_password_lets_th
     assert!(home_has_no_node(&hub, home.path()));
 
     // 时间快进到第 10 次：把库里的状态改成「已失败 9 次、退避结束」，再错一次 -> 锁定
+    // 主人确认的计数和接入的计数一起走（每次口令接入两边都记一次），所以两边都快进
     td.ctx.store.enroll_password_record(9, 0, false).await.unwrap();
+    td.ctx.store.enroll_password_owner_record(9, 0).await.unwrap();
     let e = err(attempt("still not the password").await);
     assert_eq!((e.exit, e.code.as_str()), (EXIT_DENIED, "wrong_secret"), "{}", e.message);
     let ev = web.next_note(|n| n.method == methods::NODE_SECURITY_EVENT && n.params["kind"] == "password_locked").await;
@@ -1741,6 +1743,11 @@ async fn wrong_passwords_back_off_then_lock_and_re_enabling_the_password_lets_th
     let _: Value = web.call(methods::NODE_SET_ENROLL_ENABLED, json!({ "password": true })).await.unwrap();
     let st: NodeEnrollStatusResult = status_client.call(&td, methods::NODE_ENROLL_STATUS, json!({})).await.unwrap();
     assert_eq!((st.password.failures, st.password.state), (0, EnrollPasswordState::Enabled));
+    // 重新启用只清接入这边的计数；主人确认的退避还在，口令接入也受它约束（口令接入是对主人口令的一次猜测）
+    let e = err(attempt(PW).await);
+    assert_eq!((e.exit, e.code.as_str()), (EXIT_DENIED, "backoff"), "{}", e.message);
+    // 等过了主人的退避（快进）：正确的口令就能接入
+    td.ctx.store.enroll_password_owner_record(0, 0).await.unwrap();
     let joined = attempt(PW).await.unwrap();
     assert_eq!((joined.method, joined.node.id.as_str()), (EnrollMethod::Password, node_id.as_str()));
     assert_device_works(&hub, home.path(), &node_id).await;

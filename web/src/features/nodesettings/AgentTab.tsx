@@ -13,7 +13,7 @@ import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Card, Chip, type Tone } from '@/ui/Misc'
 import { ConfigItemsForm } from './ConfigItemsForm'
-import { agentKeyOf } from './limits'
+import { AGENT_PROBE_KEY, agentKeyOf } from './limits'
 
 const STATUS_TONE: Record<AgentInfo['status'], Tone> = {
   ready: 'success',
@@ -52,6 +52,7 @@ export function AgentTab({ nodeId }: { nodeId: string }) {
           {t('nodeSettings.redetect')}
         </Button>
       </div>
+      <AgentProbe nodeId={nodeId} />
       {entry.agents.length === 0 ? <p className="text-sm text-fg-subtle">{t('agent.noneDetected')}</p> : null}
       <div className="space-y-4">
         {entry.agents.map((a) => (
@@ -117,8 +118,21 @@ function AgentCard({ nodeId, agent, offline }: { nodeId: string; agent: AgentInf
             </Button>
           </div>
         ) : null}
-        {agent.status === 'ready' ? <AgentConfig nodeId={nodeId} agentId={agent.id} /> : null}
+        {agent.status === 'ready' || agent.status === 'disabled' ? <AgentConfig nodeId={nodeId} agentId={agent.id} /> : null}
       </div>
+    </Card>
+  )
+}
+
+const isProbeKey = (key: string): boolean => key === AGENT_PROBE_KEY
+
+/** 所有 agent 共用的设置（多久重新检测一次可用的 agent）：节点没列出这个键（旧 daemon）时整块不显示。 */
+function AgentProbe({ nodeId }: { nodeId: string }) {
+  const { t } = useTranslation()
+  const heading = useMemo(() => ({ title: t('nodeSettings.agentProbeTitle'), hint: t('nodeSettings.agentProbeHint') }), [t])
+  return (
+    <Card className="p-4 empty:hidden" testId="agent-probe">
+      <ConfigItemsForm nodeId={nodeId} include={isProbeKey} prefix="agent-probe" embedded={heading} />
     </Card>
   )
 }

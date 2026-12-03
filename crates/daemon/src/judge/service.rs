@@ -5,12 +5,12 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use anycon_protocol::{
-    AgentInfo, AgentStatus, JudgeApiFormat, JudgeBackendInfo, JudgeBackendKind, JudgeError, JudgeErrorCode, JudgeInfo,
-    JudgeProblem, JudgeUsage,
+    AgentInfo, AgentStatus, JudgeApiFormat, JudgeBackendInfo, JudgeBackendKind, JudgeEffort, JudgeError,
+    JudgeErrorCode, JudgeInfo, JudgeProblem, JudgeUsage,
 };
 use tokio::sync::{watch, Mutex, OwnedMutexGuard};
 
-use super::{agent, api, resolve_api_key, ApiFormat, Backend, CallError, JudgeReply, JudgeRequest};
+use super::{agent, api, resolve_api_key, ApiFormat, Backend, CallError, Effort, JudgeReply, JudgeRequest};
 use crate::agents::Agents;
 use crate::config::{judge::is_loopback_http, Config, ConfigStore, JudgeBackendConfig, JudgeConfig};
 use crate::env::DaemonEnv;
@@ -187,6 +187,20 @@ fn selected(cfg: &JudgeConfig, position: Position) -> Option<&str> {
     cfg.backends.contains_key(name).then_some(name.as_str())
 }
 
+fn duration_ms(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn public_effort(e: Effort) -> JudgeEffort {
+    match e {
+        Effort::Low => JudgeEffort::Low,
+        Effort::Medium => JudgeEffort::Medium,
+        Effort::High => JudgeEffort::High,
+        Effort::Xhigh => JudgeEffort::Xhigh,
+        Effort::Max => JudgeEffort::Max,
+    }
+}
+
 /// 在线 node.info 和离线 doctor 使用同一套脱敏及可用性判断。
 pub fn describe(cfg: &Config, env: &HashMap<String, String>, agents: &[AgentInfo]) -> JudgeInfo {
     let backends = cfg
@@ -205,6 +219,10 @@ pub fn describe(cfg: &Config, env: &HashMap<String, String>, agents: &[AgentInfo
                 agent: None,
                 problem: (resolve_api_key(&c.api_key, env).is_none() && !is_loopback_http(&c.base_url))
                     .then_some(JudgeProblem::NoKey),
+                remote_editable: !backend.is_local_only(),
+                timeout_ms: Some(duration_ms(c.timeout)),
+                effort: c.effort.map(public_effort),
+                max_output_tokens: Some(c.max_output_tokens),
             },
             JudgeBackendConfig::Agent(c) => {
                 let info = agents.iter().find(|i| i.id == c.agent);
@@ -225,6 +243,10 @@ pub fn describe(cfg: &Config, env: &HashMap<String, String>, agents: &[AgentInfo
                         .or_else(|| cfg.adapter_config(&c.agent).and_then(|a| a.default_model.clone())),
                     agent: Some(c.agent.clone()),
                     problem,
+                    remote_editable: !backend.is_local_only(),
+                    timeout_ms: Some(duration_ms(c.timeout)),
+                    effort: None,
+                    max_output_tokens: None,
                 }
             }
         })

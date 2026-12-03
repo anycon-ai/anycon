@@ -1471,7 +1471,32 @@ fn config_error(e: anycon_daemon::config::ConfigError) -> CliError {
     }
 }
 
+/// 在 anycon 拉起的 agent 里（环境里有 `ANYCON_AGENT`，和 `anycon twin` / `todo` / `rule` 的写命令是同一个判断）拒绝改配置。
+/// 这是**护栏，不是安全边界**：agent 能清掉自己的环境变量再运行，能执行 shell 的 agent 本来也能直接改 `config.toml`。
+/// 它防的是 agent 照常干活时顺手把安全开关改松。`command` 是用户敲的命令（如 `config set`、`passwd`），进报错信息。
+pub(crate) fn refuse_inside_agent_session(command: &str) -> Result<()> {
+    if crate::mcp::started_inside_a_session() {
+        return Err(CliError::denied(
+            "forbidden",
+            format!(
+                "`anycon {command}` is not available inside an anycon agent session (ANYCON_AGENT is set); \
+                 run it from your own terminal"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn config_write_allowed(what: &str) -> Result<()> {
+    refuse_inside_agent_session(&format!("config {what}"))
+}
+
 pub async fn config(app: &App, cmd: ConfigCmd) -> Result<u8> {
+    match &cmd {
+        ConfigCmd::Set { .. } => config_write_allowed("set")?,
+        ConfigCmd::Edit => config_write_allowed("edit")?,
+        ConfigCmd::Path | ConfigCmd::Get { .. } => {}
+    }
     match cmd {
         ConfigCmd::Path => {
             if app.json() {

@@ -46,6 +46,8 @@ pub mod notify;
 pub mod peers;
 pub mod preview;
 pub mod remote_config;
+pub mod remote_judge;
+pub mod remote_ports;
 pub mod rpc;
 pub mod rule_extract;
 pub mod rules;

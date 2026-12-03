@@ -12,6 +12,9 @@ import { TwinLinks } from '@/features/twin/TwinLinks'
 import { Button } from '@/ui/Button'
 import { Card } from '@/ui/Misc'
 import { ConfigItemsForm, isTwinKey } from './ConfigItemsForm'
+import { JudgeBackends } from './JudgeBackends'
+import { managedSuffix, remoteSettings } from '@/lib/remoteSettings'
+import { canManageJudge } from './judgeBackends'
 import { TwinScopeSection } from './TwinScopeSection'
 import { TwinUsedBy } from './TwinUsedBy'
 
@@ -27,7 +30,9 @@ export function TwinTab({ nodeId }: { nodeId: string }) {
   }, [online, nodeId])
   if (!node) return null
   const value = entry?.value
-  const state = twinHeadLabel(t, twinHead(node, entry))
+  const manage = canManageJudge(node.info)
+  const refetchKey = (node.info?.judge?.backends ?? []).map((b) => b.name).join('|')
+  const state = twinHeadLabel(t, twinHead(node, entry), remoteSettings(node.info))
 
   return (
     <div className="space-y-6" data-testid="twin-tab">
@@ -51,14 +56,15 @@ export function TwinTab({ nodeId }: { nodeId: string }) {
         {online && value && !value.configured ? (
           <ul className="list-inside list-disc text-sm text-fg-muted" data-testid="twin-tab-missing">
             {!value.scope.projects.length ? <li>{t('twin.noProjects')}</li> : null}
-            {missingTriage(node) ? <li>{t('twin.noTriage')}</li> : null}
+            {missingTriage(node) ? <li>{t(`twin.noTriage${managedSuffix(node.info)}`)}</li> : null}
           </ul>
         ) : null}
       </Card>
 
-      <div className="space-y-2">
-        <p className="text-sm text-fg-muted">{t('nodeSettings.twin.judgeHint')}</p>
-        <ConfigItemsForm nodeId={nodeId} include={isTwinKey} prefix="twin-config" />
+      <div className="space-y-4">
+        {manage ? <JudgeBackends nodeId={nodeId} /> : null}
+        <p className="text-sm text-fg-muted">{manage ? t('nodeSettings.twin.judgeHintManaged') : t('nodeSettings.twin.judgeHint')}</p>
+        <ConfigItemsForm nodeId={nodeId} include={isTwinKey} prefix="twin-config" refetchKey={refetchKey} />
       </div>
 
       <section id="twin-scope" data-testid="twin-tab-scope">

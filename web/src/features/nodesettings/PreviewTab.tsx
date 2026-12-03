@@ -15,6 +15,7 @@ import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Card, Chip, SectionTitle, Spinner } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
+import { PortsSection } from './PortsSection'
 
 type Load = { status: 'loading' } | { status: 'ready'; previews: PreviewInfo[] } | { status: 'error'; error: unknown }
 
@@ -30,7 +31,7 @@ export function comparePreviews(a: PreviewInfo, b: PreviewInfo): number {
 /**
  * 节点设置 →「预览」（docs/spec/web.md § 4.8，ADR-39）：`preview.list` 的全部未过期票据——端口或目录（目录预览，ADR-62）、所属会话、签发设备、过期时间、
  * 此刻的隧道数。每行「关闭」调 `preview.close`：同一个 label 的全部票据一起作废，别的设备上开着的预览会断开。
- * 下面一段只读地说明端口策略；策略在 daemon 的配置里，这里改不了。
+ * 节点支持改端口名单（`preview_ports_admin`）时有一段端口管理（`PortsSection`）；旧 daemon 只有一段说明，名单只能在节点的配置里改。
  */
 export function PreviewTab({ nodeId }: { nodeId: string }) {
   const { t, i18n } = useTranslation()
@@ -38,6 +39,7 @@ export function PreviewTab({ nodeId }: { nodeId: string }) {
   const sessions = useSessions((s) => s.list)
   const nodeParam = useNodeParam(nodeId)
   const offline = entry?.conn !== 'ready'
+  const admin = entry?.info?.capabilities.preview_ports_admin === true
   const [load, setLoad] = useState<Load>({ status: 'loading' })
   const [reload, setReload] = useState(0)
   const [target, setTarget] = useState<PreviewInfo | null>(null)
@@ -67,7 +69,7 @@ export function PreviewTab({ nodeId }: { nodeId: string }) {
       setTarget(null)
       setReload((n) => n + 1)
     } catch (e) {
-      toast.error(describePreviewError(e, t))
+      toast.error(describePreviewError(e, t, nodeId))
     } finally {
       setBusy(false)
     }
@@ -155,11 +157,13 @@ export function PreviewTab({ nodeId }: { nodeId: string }) {
         </ul>
       </section>
 
+      {admin ? <PortsSection nodeId={nodeId} offline={offline} /> : null}
+
       <section data-testid="preview-policy">
         <SectionTitle>{t('preview.policy.title')}</SectionTitle>
         <div className="space-y-2 text-sm text-fg-muted">
           <p>{t('preview.policy.default')}</p>
-          <p>{t('preview.policy.allowPorts')}</p>
+          <p>{admin ? t('preview.policy.loopbackOnly') : t('preview.policy.allowPorts')}</p>
         </div>
       </section>
 

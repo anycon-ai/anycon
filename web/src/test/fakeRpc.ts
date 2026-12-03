@@ -27,7 +27,7 @@ export class FakeRpc implements NodeRpc {
   }
 }
 
-export function rpcError(code: ErrorCode, field?: string, reason?: string): RpcCallError {
-  return new RpcCallError('rpc', code, makeData(code, field, reason))
+export function rpcError(code: ErrorCode, field?: string, reason?: string, retryAfterMs?: number): RpcCallError {
+  return new RpcCallError('rpc', code, makeData(code, field, reason, retryAfterMs))
 }
-const makeData = (code: ErrorCode, field?: string, reason?: string) => ({ code: -32000, message: code, data: { code, field, reason } })
+const makeData = (code: ErrorCode, field?: string, reason?: string, retryAfterMs?: number) => ({ code: -32000, message: code, data: { code, field, reason, retry_after_ms: retryAfterMs } })

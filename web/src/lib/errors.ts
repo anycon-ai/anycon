@@ -42,11 +42,11 @@ export function describeError(e: unknown, t: TFunction): string {
 
 /**
  * 同一个错误码在不同操作里意思不同（`exists`：重名 / 已关联；`forbidden`：越界 / 功能关闭…）：
- * 先查 `${prefix}.${code}` 这一条专门的说法，没有再走通用的 `describeError`。
+ * 先查 `${prefix}.${code}` 这一条专门的说法，没有再走通用的 `describeError`。`suffix` 非空时先查带后缀的那一条（同一个错误按节点版本给不同的说法）。
  */
-export function describeErrorIn(e: unknown, t: TFunction, prefix: string): string {
+export function describeErrorIn(e: unknown, t: TFunction, prefix: string, suffix = ''): string {
   if (e instanceof RpcCallError && e.kind === 'rpc' && e.code) {
-    const text = t(`${prefix}.${e.code}`, { defaultValue: '' })
+    const text = (suffix ? t(`${prefix}.${e.code}${suffix}`, { defaultValue: '' }) : '') || t(`${prefix}.${e.code}`, { defaultValue: '' })
     if (text) return text
   }
   return describeError(e, t)

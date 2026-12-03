@@ -487,8 +487,9 @@ test.describe('dev server 预览（ADR-39）', () => {
       await expect(mine.getByTestId('preview-row-expires')).toBeVisible()
       // 这台设备的 iframe 里 service worker 连着隧道，此刻至少一条
       await expect(mine.getByTestId('preview-row-tunnels')).toContainText(/[1-9]/)
-      // 端口策略说明（只读）
-      await expect(settings.getByTestId('preview-policy')).toContainText('preview.allow_ports')
+      // 端口策略说明，和端口管理一段（上游的端口是配置里允许的，有「移除」）
+      await expect(settings.getByTestId('preview-policy')).toContainText('127.0.0.1')
+      await expect(settings.locator(`[data-testid="preview-port"][data-port="${state.upstreamPort}"][data-source="config"]`)).toBeVisible()
 
       // 关闭：确认对话框 → 列表变空（同一个 label 的全部票据一起作废）
       await rows.first().getByTestId('preview-row-close').click()

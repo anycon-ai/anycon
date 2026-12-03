@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { cancelJob, cloneProject, createProject, linkProject } from '@/features/workspace/actions'
 import { caseInsensitiveHost, defaultProjectName, nameClash, projectNameProblem } from '@/features/workspace/paths'
 import { describeError, describeErrorIn } from '@/lib/errors'
+import { managedSuffix } from '@/lib/remoteSettings'
 import { useNodeParam } from '@/lib/nav'
 import type { NewProjectMode } from '@/stores/newProject'
 import { useNodes } from '@/stores/nodes'
@@ -175,7 +176,7 @@ export function NewProjectDialog({
         setJobId(await cloneProject(nodeId, url.trim(), name.trim() || undefined, rootParam))
       }
     } catch (err) {
-      setError(mode === 'existing' ? describeErrorIn(err, t, 'project.linkErrors') : describeError(err, t))
+      setError(mode === 'existing' ? describeErrorIn(err, t, 'project.linkErrors', managedSuffix(useNodes.getState().byId[nodeId]?.info)) : describeError(err, t))
       setBusy(false)
     }
   }
@@ -233,7 +234,7 @@ export function NewProjectDialog({
         />
         {mode === 'existing' ? (
           <>
-            {unusableReason ? null : <FolderPicker key={nodeId} nodeId={nodeId} selected={picked} onSelect={pick} onUnavailable={() => setLinkUnavailable(true)} />}
+            {unusableReason ? null : <FolderPicker key={nodeId} nodeId={nodeId} selected={picked} onSelect={pick} onUnavailable={() => setLinkUnavailable(true)} onLeave={() => onOpenChange(false)} />}
             {!linkUnavailable && !unusableReason ? (
               <>
                 <p className="text-sm" data-testid="folder-selected">

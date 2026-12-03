@@ -1045,6 +1045,22 @@ async fn the_oldest_ticket_of_a_device_is_dropped_past_64_and_its_tunnel_closed(
 }
 
 #[tokio::test]
+async fn removing_a_port_with_set_port_allowed_ends_its_tunnels_at_the_next_recheck() {
+    let mut r = Rig::new().await;
+    r.td.ctx.preview.set_recheck_every(Duration::from_millis(200));
+    let (_t, mut pv) = r.tunnel().await;
+    let _hang = pv.start_request("GET", "/slow", &[], None).await;
+    pv.settle(Duration::from_millis(300)).await;
+    assert!(pv.goaway.is_none(), "still allowed");
+    // 经 RPC 把端口移出名单：策略每次读当前配置，不用重启
+    let res: PreviewSetPortAllowedResult =
+        r.call(methods::PREVIEW_SET_PORT_ALLOWED, json!({ "port": r.up.port, "allowed": false })).await.unwrap();
+    assert!(res.allow_ports.is_empty());
+    assert!(pv.wait_until(T, |p| p.goaway.is_some()).await, "no GOAWAY after the port was removed");
+    assert_eq!(pv.goaway.as_ref().unwrap().code, PreviewGoawayCode::PortNotAllowed);
+}
+
+#[tokio::test]
 async fn the_port_policy_is_rechecked_while_streams_are_active() {
     let mut r = Rig::new().await;
     r.td.ctx.preview.set_recheck_every(Duration::from_millis(200));

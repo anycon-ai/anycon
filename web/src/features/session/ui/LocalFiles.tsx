@@ -68,7 +68,7 @@ function WebPageLink({ nodeId, nodeParam, path, sessionId, template, children }:
   const onClick = (e: MouseEvent<HTMLAnchorElement>): void => {
     if (!plainClick(e)) return
     e.preventDefault()
-    void openDirPreview({ nodeId, fsPath: path, template, sessionId, waitingText: t('markdown.opening'), onError: (err) => toast.error(describePreviewError(err, t)) })
+    void openDirPreview({ nodeId, fsPath: path, template, sessionId, waitingText: t('markdown.opening'), onError: (err) => toast.error(describePreviewError(err, t, nodeId)) })
   }
   return (
     <Link to="/n/$node/files/$" params={{ node: nodeParam, _splat: path }} onClick={onClick} title={t('markdown.localWebPage')} data-testid="md-local-web" data-path={path}>

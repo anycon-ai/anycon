@@ -743,7 +743,7 @@
         },
         {
           "const": "tighten_only",
-          "description": "只能往更严的方向改：开关只能从 `true` 改成 `false`。想放宽要在节点机器上 `anycon config set`。",
+          "description": "收紧不需要确认；放宽（开关 `false` → `true`、列表多出条目、保留期变短……每个键自己的判断）要在\n`node.set_config` 里带节点口令作为主人确认（`password`），或者在节点机器上 `anycon config set`。\n旧版本的 daemon 不收口令：放宽一律拒绝（`tighten_only`）。",
           "type": "string"
         },
         {
@@ -772,7 +772,7 @@
           "$ref": "#/definitions/ConfigValueKind"
         },
         "max": {
-          "description": "取值上限：`int` 是数值，`duration` 是毫秒，`text` 是字符数。",
+          "description": "取值上限：`int` 是数值，`duration` 是毫秒，`text` 是字符数，`list` 是条目数。",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -879,6 +879,11 @@
         {
           "const": "text",
           "description": "自由文本，长度（字符数）上限见 `max`；内容另有键自己的规则，不合法时 `node.set_config` 回 `invalid`。",
+          "type": "string"
+        },
+        {
+          "const": "list",
+          "description": "字符串数组（JSON `[\"a\",\"b\"]`），`max` 是条目数上限；每个条目另有键自己的规则。\n只有 `node.get_config` / `node.set_config` 带 `extended: true` 时才返回这类项（旧客户端不认识这个种类）。",
           "type": "string"
         }
       ]
@@ -2005,6 +2010,11 @@
         },
         "state": {
           "$ref": "#/definitions/EnrollPasswordState"
+        },
+        "trusted": {
+          "default": false,
+          "description": "口令是在节点本机设的（`anycon passwd`），所以可以当主人确认（`node.set_config` 的放宽类改动）。\n远程设的口令是 `false`；没有口令、旧 daemon 也读作 `false`。",
+          "type": "boolean"
         }
       },
       "required": [
@@ -3380,6 +3390,17 @@
             "null"
           ]
         },
+        "effort": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/JudgeEffort"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "生效的思考深度；只有 `anthropic` 格式且设了才给。"
+        },
         "format": {
           "anyOf": [
             {
@@ -3392,6 +3413,15 @@
         },
         "kind": {
           "$ref": "#/definitions/JudgeBackendKind"
+        },
+        "max_output_tokens": {
+          "description": "生效的输出 token 上限；只有 `api` 后端给。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "model": {
           "type": [
@@ -3411,6 +3441,20 @@
               "type": "null"
             }
           ]
+        },
+        "remote_editable": {
+          "default": false,
+          "description": "可以用 `node.set_judge_backend` / `node.delete_judge_backend` 远程改 / 删。用环境变量里的密钥（`api_key_env`）\n或回环 `http` 地址的后端是在机器上定义的，只能在机器上改，这里是 `false`。旧 daemon 不给，读作 `false`。",
+          "type": "boolean"
+        },
+        "timeout_ms": {
+          "description": "生效的单次调用时限（毫秒），含缺省值。旧 daemon 不给。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -3424,6 +3468,17 @@
         "api",
         "agent",
         "unknown"
+      ],
+      "type": "string"
+    },
+    "JudgeEffort": {
+      "description": "`anthropic` 格式后端的思考深度（`effort`）。",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "type": "string"
     },
@@ -3801,6 +3856,11 @@
         "fs": {
           "type": "boolean"
         },
+        "judge_backends": {
+          "default": false,
+          "description": "支持 `node.set_judge_backend` / `node.delete_judge_backend`，`node.info.judge.backends[]` 带 `remote_editable`。\n旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
         "preview": {
           "default": false,
           "description": "支持 dev server 预览（`preview.*`，ADR-39），且节点配置 `preview.enabled = true`。",
@@ -3809,6 +3869,11 @@
         "preview_dir": {
           "default": false,
           "description": "支持目录预览（`preview.open { dir }`，ADR-62），且节点开着预览。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
+        "preview_ports_admin": {
+          "default": false,
+          "description": "支持 `preview.set_port_allowed`，`preview.ports` 认 `include_blocked`。旧 daemon 没有这个字段，读作 false。",
           "type": "boolean"
         },
         "rule_extract": {
@@ -3886,10 +3951,33 @@
             "$ref": "#/definitions/ConfigItem"
           },
           "type": "array"
+        },
+        "owner_confirm": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OwnerConfirm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "主人确认的状态；旧 daemon 不给 = 不支持（放宽类的改动只能在机器上做）。"
         }
       },
       "required": [
         "items"
+      ],
+      "type": "object"
+    },
+    "NodeDeleteJudgeBackendParams": {
+      "description": "`node.delete_judge_backend` 参数。名字不存在 → `not_found`；是在机器上定义的后端 → `forbidden`（`data.reason = \"local_backend\"`）。",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
       ],
       "type": "object"
     },
@@ -4043,6 +4131,16 @@
         "approval",
         "password"
       ],
+      "type": "object"
+    },
+    "NodeGetConfigParams": {
+      "description": "`node.get_config` 参数。整个参数对象可以省略（等于全部缺省）。",
+      "properties": {
+        "extended": {
+          "description": "返回全部项。缺省 `false`：只返回已发布的客户端认识的项，也就是去掉 `kind = list` 的项和非开关（`kind` 不是 `bool`）的\n`tighten_only` 项——旧客户端不认识 `list`，并且把 `tighten_only` 一律当成「只能关掉的开关」。",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "NodeInfo": {
@@ -4362,13 +4460,24 @@
       "type": "object"
     },
     "NodeSetConfigParams": {
-      "description": "`node.set_config` 参数。所有改动先校验，任何一项不合法就一项都不写。\n\n错误：键不在白名单、被环境变量覆盖、想放宽只能收紧的键 → `forbidden`（`data.field` 是键，`data.reason` 是\n`not_editable` / `env_override` / `tighten_only`）；值的类型或取值不合法、键重复、`changes` 为空 → `invalid`（`data.field` 是键）。",
+      "description": "`node.set_config` 参数。所有改动先校验，任何一项不合法就一项都不写。\n\n错误：\n- 键不在白名单、被环境变量覆盖 → `forbidden`（`data.field` 是键，`data.reason` 是 `not_editable` / `env_override`）；\n- 值的类型或取值不合法、键重复、`changes` 为空 → `invalid`（`data.field` 是键）；\n- 有放宽类的改动（`TightenOnly` 的键往宽松方向改）而主人确认没通过 → `forbidden`，`data.field` 是第一个放宽的键，\n  `data.reason` 是 `owner_required`（没带 `password`）/ `owner_password_unset`（节点没有口令）/ `owner_password_untrusted`\n  （口令是远程设的）/ `owner_backoff`（连续输错太多次，`data.retry_after_ms` 是还要等多久）/ `owner_wrong_password`。",
       "properties": {
         "changes": {
           "items": {
             "$ref": "#/definitions/ConfigChange"
           },
           "type": "array"
+        },
+        "extended": {
+          "description": "返回的 `items` 是否包含全部项（同 [`NodeGetConfigParams::extended`]）。写白名单里的键不受这个标志限制。",
+          "type": "boolean"
+        },
+        "password": {
+          "description": "节点口令，主人确认用。只有放宽类的改动才会校验；没有放宽类的改动时忽略。",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4395,8 +4504,15 @@
       "type": "object"
     },
     "NodeSetEnrollPasswordParams": {
-      "description": "`node.set_enroll_password` 参数。`password` 省略 = 清除。至少 8 个字符（按 Unicode 字符计，NFC 之后）。",
+      "description": "`node.set_enroll_password` 参数。`password` 省略 = 清除。至少 8 个字符（按 Unicode 字符计，NFC 之后）。\n\n经 hub 来的设备（远程）：节点已经有口令时，改 / 清除要带 `current_password`，缺 → `forbidden`\n（`data.reason = \"current_password_required\"`），错 → `forbidden`（`owner_wrong_password`），连续错太多次 → `forbidden`\n（`owner_backoff`，`data.retry_after_ms`）。节点还没有口令时远程可以直接设（设出来的口令 `trusted = false`）。\n本机 socket 上的调用方（`anycon passwd`）不需要 `current_password`，设出来的口令 `trusted = true`。",
       "properties": {
+        "current_password": {
+          "description": "现在的节点口令（远程改 / 清除时必填）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "password": {
           "type": [
             "string",
@@ -4404,6 +4520,94 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "NodeSetJudgeBackendParams": {
+      "description": "`node.set_judge_backend` 参数：新建或整体替换 `[judge.backends.<name>]`，字段和 `config.toml` 里的一一对应。\n刻意没有 `api_key_env`：远程调用方可以把 `base_url` 指向自己的服务器、再指定本机任意环境变量，daemon 就会把它发出去。\n\n- `kind = agent`：`agent` 必填（本节点配置里有的 agent id），`model` / `timeout` 可选；带了 api 专用的字段 → `invalid`。不需要主人确认。\n- `kind = api`：`format`、`model` 必填；`base_url` 可选（缺省按格式），必须是 `https`；`max_output_tokens` / `effort` / `timeout` 可选。\n  `api_key` 新建时必填；替换已有的 api 后端时可以省略以沿用已存的密钥，但只有 `format` 和生效的 `base_url` 都没变才行，\n  否则 `invalid`（`data.field = \"api_key\"`，`data.reason = \"key_required\"`）。必须带 `password` 做主人确认。\n\n错误：\n- `invalid`：参数不合法（`data.field` 是字段名）；`name` 不合法、后端已满 20 个；\n- `forbidden`：`data.reason = \"local_backend\"`（已有的同名后端是在机器上定义的）、`env_override`（`judge.backends` 被 `ANYCON_*` 覆盖）；\n  主人确认没通过时 `data.field = \"password\"`，`data.reason` 同 `node.set_config`（`owner_required` / `owner_password_unset` /\n  `owner_password_untrusted` / `owner_backoff`（带 `data.retry_after_ms`）/ `owner_wrong_password`）。",
+      "properties": {
+        "agent": {
+          "description": "`kind = agent`：agent id。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "api_key": {
+          "description": "`kind = api`：密钥。只写不读：任何结果、日志、审计、错误里都没有它。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "description": "`kind = api`：服务地址，必须是 `https`；缺省按格式。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/JudgeEffort"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "只有 `format = anthropic` 能设。"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/JudgeApiFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`kind = api`：回应格式。"
+        },
+        "kind": {
+          "$ref": "#/definitions/JudgeBackendKind"
+        },
+        "max_output_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "1–40 个字符，`[A-Za-z0-9_-]`。",
+          "type": "string"
+        },
+        "password": {
+          "description": "节点口令，`kind = api` 时的主人确认。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "时限，如 `\"2m\"`（10s–60m）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
       "type": "object"
     },
     "NodeStats": {
@@ -4604,6 +4808,47 @@
         "body"
       ],
       "type": "object"
+    },
+    "OwnerConfirm": {
+      "description": "节点的主人确认状态（`node.get_config` / `node.set_config` 的结果里）。旧 daemon 没有这个字段 = 不支持主人确认。",
+      "properties": {
+        "retry_after_ms": {
+          "description": "`status = ready` 且连续输错太多次时：还要等多久才接受下一次确认。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/OwnerConfirmStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "OwnerConfirmStatus": {
+      "description": "主人确认（节点口令）现在能不能用。",
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "节点口令是在本机设的：放宽类的改动带上它就行。`retry_after_ms` 有值 = 连续输错太多次，正在退避。",
+          "type": "string"
+        },
+        {
+          "const": "unset",
+          "description": "节点没有设口令：放宽类的改动要先在本机 `anycon passwd`（或者先远程设一个口令，之后还要在本机重设一次它才算数）。",
+          "type": "string"
+        },
+        {
+          "const": "untrusted",
+          "description": "有口令，但它是远程设的，不能当主人确认：要在节点机器上 `anycon passwd` 重设一次。",
+          "type": "string"
+        }
+      ]
     },
     "PairAck": {
       "description": "`pair.ack`：握手完成且 `PairDone` 之后，daemon 经新建立的 Noise 传输发给 joiner 的第一条通知。\njoiner 校验 `peer_id == 自己的正式 id`、`node_id == PairDone.peer` 后才落盘节点。",
@@ -4996,6 +5241,36 @@
           "type": "string"
         }
       ]
+    },
+    "PreviewBlockedPort": {
+      "description": "`preview.ports.blocked` 的一项。",
+      "properties": {
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "process": {
+          "description": "进程名（可执行文件名，不含参数）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
     },
     "PreviewBodyEncoding": {
       "description": "隧道里响应体的编码。`gzip`：`DATA` 帧拼起来是 gzip 流，预览页要先解压；`headers` 里已经去掉\n`content-encoding` / `content-length`。",
@@ -5410,6 +5685,10 @@
     "PreviewPortsParams": {
       "description": "`preview.ports` 参数。带 `session_id` 只列这个会话的端口（外加配置里允许的端口）。",
       "properties": {
+        "include_blocked": {
+          "description": "同时列出现在不能预览的本机监听端口（结果的 `blocked`）。带 `session_id` 时忽略。",
+          "type": "boolean"
+        },
         "session_id": {
           "type": [
             "string",
@@ -5421,6 +5700,16 @@
     },
     "PreviewPortsResult": {
       "properties": {
+        "blocked": {
+          "description": "请求带了 `include_blocked` 时给出：绑在回环 / 通配地址上、按端口策略现在不能预览的监听端口（含混合归属的端口），\n按端口排序，最多 200 个；探测不可用时是空数组。不带 `include_blocked` 时没有这个字段。\n用 `preview.set_port_allowed` 把其中的端口加进 `preview.allow_ports`。",
+          "items": {
+            "$ref": "#/definitions/PreviewBlockedPort"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "detection": {
           "$ref": "#/definitions/PreviewDetection"
         },
@@ -5606,6 +5895,43 @@
       "required": [
         "status",
         "headers"
+      ],
+      "type": "object"
+    },
+    "PreviewSetPortAllowedParams": {
+      "description": "`preview.set_port_allowed` 参数：把 `port` 加进（`allowed = true`）/ 移出 `preview.allow_ports`。\n端口不在 1–65535、是本机 hub 的端口、加进去会超过 64 个 → `invalid`（`data.field = \"port\"`）；\n`preview.allow_ports` 被 `ANYCON_*` 环境变量覆盖 → `forbidden`（`data.reason = \"env_override\"`）。\n已经在 / 本来就不在名单里是成功的空操作（不写文件、不进审计）。",
+      "properties": {
+        "allowed": {
+          "type": "boolean"
+        },
+        "port": {
+          "description": "用 32 位整数收：超出范围的值回 `invalid` 而不是解析失败。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port",
+        "allowed"
+      ],
+      "type": "object"
+    },
+    "PreviewSetPortAllowedResult": {
+      "description": "`preview.set_port_allowed` 结果：写入之后 `preview.allow_ports` 的内容，升序。",
+      "properties": {
+        "allow_ports": {
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "allow_ports"
       ],
       "type": "object"
     },
@@ -12563,6 +12889,12 @@
     "job_started": {
       "$ref": "#/definitions/JobStarted"
     },
+    "judge_effort": {
+      "$ref": "#/definitions/JudgeEffort"
+    },
+    "judge_info": {
+      "$ref": "#/definitions/JudgeInfo"
+    },
     "kind": {
       "$ref": "#/definitions/Kind"
     },
@@ -12577,6 +12909,9 @@
     },
     "node_config_result": {
       "$ref": "#/definitions/NodeConfigResult"
+    },
+    "node_delete_judge_backend_params": {
+      "$ref": "#/definitions/NodeDeleteJudgeBackendParams"
     },
     "node_devices_result": {
       "$ref": "#/definitions/NodeDevicesResult"
@@ -12604,6 +12939,9 @@
     },
     "node_enroll_status_result": {
       "$ref": "#/definitions/NodeEnrollStatusResult"
+    },
+    "node_get_config_params": {
+      "$ref": "#/definitions/NodeGetConfigParams"
     },
     "node_info": {
       "$ref": "#/definitions/NodeInfo"
@@ -12641,6 +12979,9 @@
     "node_set_enroll_password_params": {
       "$ref": "#/definitions/NodeSetEnrollPasswordParams"
     },
+    "node_set_judge_backend_params": {
+      "$ref": "#/definitions/NodeSetJudgeBackendParams"
+    },
     "node_stats": {
       "$ref": "#/definitions/NodeStats"
     },
@@ -12655,6 +12996,12 @@
     },
     "notify_detail": {
       "$ref": "#/definitions/NotifyDetail"
+    },
+    "owner_confirm": {
+      "$ref": "#/definitions/OwnerConfirm"
+    },
+    "owner_confirm_status": {
+      "$ref": "#/definitions/OwnerConfirmStatus"
     },
     "pair_ack": {
       "$ref": "#/definitions/PairAck"
@@ -12673,6 +13020,9 @@
     },
     "permission_respond_params": {
       "$ref": "#/definitions/PermissionRespondParams"
+    },
+    "preview_blocked_port": {
+      "$ref": "#/definitions/PreviewBlockedPort"
     },
     "preview_body_encoding": {
       "$ref": "#/definitions/PreviewBodyEncoding"
@@ -12733,6 +13083,12 @@
     },
     "preview_response_head": {
       "$ref": "#/definitions/PreviewResponseHead"
+    },
+    "preview_set_port_allowed_params": {
+      "$ref": "#/definitions/PreviewSetPortAllowedParams"
+    },
+    "preview_set_port_allowed_result": {
+      "$ref": "#/definitions/PreviewSetPortAllowedResult"
     },
     "project": {
       "$ref": "#/definitions/Project"
@@ -13257,6 +13613,13 @@
     "node_config_result",
     "config_change",
     "node_set_config_params",
+    "node_get_config_params",
+    "node_set_judge_backend_params",
+    "node_delete_judge_backend_params",
+    "judge_effort",
+    "judge_info",
+    "owner_confirm_status",
+    "owner_confirm",
     "node_log_level",
     "node_logs_params",
     "node_logs_result",
@@ -13447,6 +13810,9 @@
     "preview_port",
     "preview_detection",
     "preview_ports_result",
+    "preview_blocked_port",
+    "preview_set_port_allowed_params",
+    "preview_set_port_allowed_result",
     "preview_hello",
     "preview_launch",
     "preview_request_head",
@@ -13524,7 +13890,7 @@
     {
       "direction": "request",
       "name": "node.get_config",
-      "params": null,
+      "params": "NodeGetConfigParams",
       "result": "NodeConfigResult"
     },
     {
@@ -13532,6 +13898,18 @@
       "name": "node.set_config",
       "params": "NodeSetConfigParams",
       "result": "NodeConfigResult"
+    },
+    {
+      "direction": "request",
+      "name": "node.set_judge_backend",
+      "params": "NodeSetJudgeBackendParams",
+      "result": "JudgeInfo"
+    },
+    {
+      "direction": "request",
+      "name": "node.delete_judge_backend",
+      "params": "NodeDeleteJudgeBackendParams",
+      "result": "JudgeInfo"
     },
     {
       "direction": "request",
@@ -14210,6 +14588,12 @@
       "name": "preview.ports",
       "params": "PreviewPortsParams",
       "result": "PreviewPortsResult"
+    },
+    {
+      "direction": "request",
+      "name": "preview.set_port_allowed",
+      "params": "PreviewSetPortAllowedParams",
+      "result": "PreviewSetPortAllowedResult"
     }
   ],
   "x-anycon-protocol-version": 1

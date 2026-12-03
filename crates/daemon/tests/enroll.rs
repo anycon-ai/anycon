@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anycon_crypto::{Handshake, Keypair, Role, Transport};
-use anycon_daemon::clients::Caller;
+use anycon_daemon::clients::{Caller, LocalClientKind};
 use anycon_daemon::enroll::{password_backoff_ms, CODE_ATTEMPTS, CODE_TTL_MS, MAX_SESSIONS, SESSION_TTL_MS};
 use anycon_daemon::enroll_initiator::{base32_encode, Event, Finished, Initiator, InitiatorConfig};
 use anycon_daemon::notify::testing::Recorder;
@@ -587,6 +587,113 @@ async fn a_correct_password_clears_the_failure_count() {
     b.td.shutdown().await;
 }
 
+async fn owner_failures(b: &Bench) -> u32 {
+    b.td.ctx.store.enroll_password_get().await.unwrap().expect("a node password").owner_failures
+}
+
+/// 放宽 `preview.enabled` 的 `node.set_config`：失败时返回 `data.reason`。
+async fn loosen_with(b: &mut Bench, pw: &str) -> Result<(), Option<String>> {
+    let body = json!({ "changes": [{ "key": "preview.enabled", "value": true }], "password": pw });
+    b.call::<Value>(methods::NODE_SET_CONFIG, body).await.map(|_| ()).map_err(|e| e.data.and_then(|d| d.reason))
+}
+
+/// 接入口令和主人口令是同一个秘密：每次口令接入也算一次对主人口令的猜测，主人计数不被 `set_enroll_enabled` 清掉，
+/// 所以「重置接入计数 → 再猜」的循环最终被主人退避挡住。
+#[tokio::test]
+async fn password_enrollment_guesses_count_against_the_owner_backoff_and_a_reset_cannot_undo_it() {
+    let mut b = Bench::new().await;
+    b.set_password(PW).await;
+    b.call_ok(methods::NODE_SET_CONFIG, json!({ "changes": [{ "key": "preview.enabled", "value": false }] })).await;
+    b.notes(methods::NODE_SECURITY_EVENT);
+    for i in 1..=3u32 {
+        let (reason, retry, _) = pw_rejected(&mut b, "wrong password").await;
+        assert_eq!((reason, retry), (EnrollRejectReason::WrongSecret, None), "guess {i}");
+        assert_eq!(owner_failures(&b).await, i);
+        // 重置接入这边的计数：主人计数不动
+        b.call_ok(methods::NODE_SET_ENROLL_ENABLED, json!({ "password": true })).await;
+        assert_eq!(b.status().await.password.failures, 0);
+        assert_eq!(owner_failures(&b).await, i);
+    }
+    // 接入这边的计数早就清零了，第 4 次仍被拒绝：带退避，也不再多记
+    let (reason, retry, _) = pw_rejected(&mut b, PW).await;
+    assert_eq!(reason, EnrollRejectReason::Backoff);
+    assert!(retry.unwrap() > 0 && retry.unwrap() <= 60_000, "{retry:?}");
+    assert_eq!((b.status().await.password.failures, owner_failures(&b).await), (0, 3));
+    // 主人确认也在退避里，哪怕口令是对的
+    assert_eq!(loosen_with(&mut b, PW).await, Err(Some("owner_backoff".to_string())));
+    // 接入这边只有第 1 次到第 3 次各记了一次、每次都在重置前清了：没有 `password_failures` 重复发
+    assert!(b.security_kinds().iter().all(|k| k != "password_failures"), "enrollment never reached its own backoff");
+    // 退避过了：对的口令能接入，主人计数清零，主人确认可用
+    b.td.ctx.enroll.clock().advance(61_000);
+    pw_joins(&mut b, PW).await;
+    assert_eq!(owner_failures(&b).await, 0);
+    loosen_with(&mut b, PW).await.unwrap();
+    b.td.shutdown().await;
+}
+
+/// 一次失败的口令接入只发一条 `password_failures`（接入计数满 3 次时），主人计数同步走但不另发。
+#[tokio::test]
+async fn one_failed_password_enrollment_raises_password_failures_once() {
+    let mut b = Bench::new().await;
+    b.set_password(PW).await;
+    b.notes(methods::NODE_SECURITY_EVENT);
+    for _ in 0..3 {
+        pw_rejected(&mut b, "wrong password").await;
+    }
+    assert_eq!(owner_failures(&b).await, 3);
+    assert_eq!(b.security_kinds(), vec!["password_failures".to_string()]);
+    b.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_correct_password_enrollment_clears_the_owner_failure_count() {
+    let mut b = Bench::new().await;
+    b.set_password(PW).await;
+    pw_rejected(&mut b, "nope nope nope").await;
+    pw_rejected(&mut b, "nope nope nope").await;
+    assert_eq!(owner_failures(&b).await, 2);
+    pw_joins(&mut b, PW).await;
+    let row = b.td.ctx.store.enroll_password_get().await.unwrap().unwrap();
+    assert_eq!((row.owner_failures, row.owner_next_allowed_at_ms, row.failures), (0, 0, 0));
+    b.td.shutdown().await;
+}
+
+/// 本机连接自报 `mcp`（别的 agent 经 MCP 在操作）按远程调用方处理：已有口令时要带当前口令，设出来的口令不算主人的。
+#[tokio::test]
+async fn a_local_caller_that_reports_mcp_is_treated_like_a_remote_one_for_the_password() {
+    let b = Bench::new().await;
+    let enroll = &b.td.ctx.enroll;
+    let mcp = Caller::local(LocalClientKind::Mcp);
+    let get = || async { b.td.ctx.store.enroll_password_get().await.unwrap() };
+    let params = |pw: &str, cur: Option<&str>| NodeSetEnrollPasswordParams {
+        password: Some(pw.into()),
+        current_password: cur.map(Into::into),
+    };
+    // 还没有口令：可以设，但不可信
+    enroll.change_password(&mcp, params("agent chosen pw", None)).await.unwrap();
+    assert!(!get().await.unwrap().trusted);
+    // 本机的人重设：可信
+    enroll.change_password(&Caller::local_cli(), params(PW, None)).await.unwrap();
+    assert!(get().await.unwrap().trusted);
+    // 已有口令：mcp 不带当前口令不行，带错的不行，带对的才行（来历沿用旧口令，不会因为它而变成「本机设的」）
+    let reason = |e: RpcError| e.data.and_then(|d| d.reason);
+    let e = enroll.change_password(&mcp, params("agent chosen pw", None)).await.unwrap_err();
+    assert_eq!(reason(e).as_deref(), Some("current_password_required"));
+    let e = enroll.change_password(&mcp, params("agent chosen pw", Some("wrong one here"))).await.unwrap_err();
+    assert_eq!(reason(e).as_deref(), Some("owner_wrong_password"));
+    let e = enroll.change_password(&mcp, NodeSetEnrollPasswordParams { password: None, current_password: None }).await;
+    assert_eq!(reason(e.unwrap_err()).as_deref(), Some("current_password_required"));
+    assert!(get().await.is_some(), "the password was not cleared");
+    enroll.change_password(&mcp, params("agent chosen pw", Some(PW))).await.unwrap();
+    assert!(
+        get().await.unwrap().trusted,
+        "an existing trusted password stays trusted when changed with its current value"
+    );
+    // 同一个本机普通 CLI 调用方不需要当前口令
+    enroll.change_password(&Caller::local_cli(), params("another one here", None)).await.unwrap();
+    b.td.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_failure_is_counted_before_the_share_leaves_and_survives_a_disconnect_and_a_restart() {
     let mut b = Bench::new().await;
@@ -688,7 +795,18 @@ async fn password_rules_status_and_who_set_it() {
     assert!(st.set && st.set_at_ms.is_some());
     assert_eq!(st.set_by.as_deref(), Some("local"), "the local socket counts as `local`");
     // 已配对设备远程改：记设备 id
-    b.td.ctx.enroll.set_password(&caller("dev-remote"), Some(PW.into())).await.unwrap();
+    // （节点已经有口令：远程改要带当前口令）
+    b.td.ctx
+        .enroll
+        .change_password(
+            &caller("dev-remote"),
+            NodeSetEnrollPasswordParams {
+                password: Some(PW.into()),
+                current_password: Some("一二三四五六七八".into()),
+            },
+        )
+        .await
+        .unwrap();
     assert_eq!(b.status().await.password.set_by.as_deref(), Some("dev-remote"));
     // 改动通知所有已配对设备并进审计（不含口令）
     let events = b.notes(methods::NODE_SECURITY_EVENT);

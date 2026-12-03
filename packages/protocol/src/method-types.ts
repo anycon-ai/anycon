@@ -27,9 +27,11 @@ import type {
   JobDone,
   JobProgress,
   JobStarted,
+  JudgeInfo,
   NodeAuditParams,
   NodeAuditResult,
   NodeConfigResult,
+  NodeDeleteJudgeBackendParams,
   NodeDevicesResult,
   NodeDoctorResult,
   NodeEnrollApproveParams,
@@ -39,6 +41,7 @@ import type {
   NodeEnrollListResult,
   NodeEnrollResolved,
   NodeEnrollStatusResult,
+  NodeGetConfigParams,
   NodeInfo,
   NodeLogsParams,
   NodeLogsResult,
@@ -50,6 +53,7 @@ import type {
   NodeSetConfigParams,
   NodeSetEnrollEnabledParams,
   NodeSetEnrollPasswordParams,
+  NodeSetJudgeBackendParams,
   NodeStats,
   NodeTwinLinkCodeResult,
   PairAck,
@@ -64,6 +68,8 @@ import type {
   PreviewOpenResult,
   PreviewPortsParams,
   PreviewPortsResult,
+  PreviewSetPortAllowedParams,
+  PreviewSetPortAllowedResult,
   Project,
   RenamedProject,
   RepeatStateChanged,
@@ -187,8 +193,10 @@ export interface RequestMethods {
   'node.audit': { params: NodeAuditParams; result: NodeAuditResult }
   'node.set_agent_defaults': { params: NodeSetAgentDefaultsParams; result: Empty }
   'node.twin_link_code': { params: Empty; result: NodeTwinLinkCodeResult }
-  'node.get_config': { params: Empty; result: NodeConfigResult }
+  'node.get_config': { params: NodeGetConfigParams; result: NodeConfigResult }
   'node.set_config': { params: NodeSetConfigParams; result: NodeConfigResult }
+  'node.set_judge_backend': { params: NodeSetJudgeBackendParams; result: JudgeInfo }
+  'node.delete_judge_backend': { params: NodeDeleteJudgeBackendParams; result: JudgeInfo }
   'node.logs': { params: NodeLogsParams; result: NodeLogsResult }
   'node.enroll_list': { params: Empty; result: NodeEnrollListResult }
   'node.enroll_approve': { params: NodeEnrollApproveParams; result: NodeEnrollApproveResult }
@@ -284,6 +292,10 @@ export interface RequestMethods {
   'preview.close': { params: PreviewCloseParams; result: Empty }
   'preview.list': { params: Empty; result: PreviewListResult }
   'preview.ports': { params: PreviewPortsParams; result: PreviewPortsResult }
+  'preview.set_port_allowed': {
+    params: PreviewSetPortAllowedParams
+    result: PreviewSetPortAllowedResult
+  }
 }
 
 /** D→C 通知方法（没有响应）。 */

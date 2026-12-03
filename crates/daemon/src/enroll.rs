@@ -33,7 +33,7 @@ use anycon_protocol::{
     EnrollPasswordState, EnrollPasswordStatus, EnrollRejectReason, EnrollReplyStatus, EnrollResult,
     EnrollSessionStatus, ErrorCode, Kind, NodeEnrollApproveParams, NodeEnrollApproveResult, NodeEnrollCodeResult,
     NodeEnrollListResult, NodeEnrollResolved, NodeEnrollStatusResult, NodeSecurityEvent, NodeSetEnrollEnabledParams,
-    RpcError, SecurityEventKind, ENROLL_FRAME_VERSION,
+    NodeSetEnrollPasswordParams, OwnerConfirm, OwnerConfirmStatus, RpcError, SecurityEventKind, ENROLL_FRAME_VERSION,
 };
 use serde::Serialize;
 use zeroize::{Zeroize, Zeroizing};
@@ -85,6 +85,81 @@ pub fn password_backoff_ms(failures: u32) -> u64 {
     }
 }
 
+/// 主人确认（放宽类的远程配置改动、远程改 / 清除口令）连续输错满这么多次后开始退避。
+pub const OWNER_BACKOFF_FROM: u32 = 3;
+/// 主人确认的退避上限：24 小时。不会永久锁死：主人总能等，或者在本机 `anycon passwd` 重设。
+pub const OWNER_BACKOFF_CAP_MS: u64 = 24 * 3600 * 1000;
+
+/// 主人确认连续输错 `failures` 次之后要等多久才接受下一次：和口令接入同一条曲线（n >= 3 是 2^(n−3) 分钟），封顶 24 小时。
+pub fn owner_backoff_ms(failures: u32) -> u64 {
+    password_backoff_ms(failures).min(OWNER_BACKOFF_CAP_MS)
+}
+
+/// 主人确认没通过的原因。`reason()` 就是 `data.reason`。
+#[derive(Debug)]
+pub enum OwnerFail {
+    /// 请求里没有口令。
+    Required,
+    /// 远程改 / 清除口令没带当前口令。
+    CurrentRequired,
+    /// 节点没有口令。
+    Unset,
+    /// 有口令，但是远程设的，不能当主人确认。
+    Untrusted,
+    /// 连续输错太多次：还要等这么久（毫秒）。
+    Backoff(u64),
+    /// 口令不对；带上这次之后的连续输错次数。
+    Wrong(u32),
+    Internal(RpcError),
+}
+
+impl OwnerFail {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            OwnerFail::Required => "owner_required",
+            OwnerFail::CurrentRequired => "current_password_required",
+            OwnerFail::Unset => "owner_password_unset",
+            OwnerFail::Untrusted => "owner_password_untrusted",
+            OwnerFail::Backoff(_) => "owner_backoff",
+            OwnerFail::Wrong(_) => "owner_wrong_password",
+            OwnerFail::Internal(_) => "internal",
+        }
+    }
+
+    /// 变成 `forbidden`（`data.field` = `field`，`data.reason` = [`reason`](Self::reason)，退避时带 `data.retry_after_ms`）。
+    /// 消息里没有口令的任何信息。
+    pub fn into_rpc(self, field: &str) -> RpcError {
+        let reason = self.reason();
+        let (message, retry) = match self {
+            OwnerFail::Internal(e) => return e,
+            OwnerFail::Required => ("the node password is required to confirm this change", None),
+            OwnerFail::CurrentRequired => ("the current node password is required to change or clear it", None),
+            OwnerFail::Unset => ("this node has no password; set one with `anycon passwd` on the machine", None),
+            OwnerFail::Untrusted => {
+                ("the node password was set remotely; run `anycon passwd` on the machine once to make it count", None)
+            }
+            OwnerFail::Backoff(ms) => ("too many wrong passwords in a row; wait before trying again", Some(ms)),
+            OwnerFail::Wrong(_) => ("wrong node password", None),
+        };
+        let mut e = RpcError::new(ErrorCode::Forbidden, message);
+        if let Some(d) = e.data.as_mut() {
+            d.field = Some(field.to_string());
+            d.reason = Some(reason.to_string());
+            d.retry_after_ms = retry;
+        }
+        e
+    }
+}
+
+/// 常量时间比较两个派生值。
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
 /// 可以挂时钟：测试里拨快。生产就是 [`now_ms`]。
 #[derive(Default)]
 pub struct Clock {
@@ -131,6 +206,15 @@ fn clean_hint(h: &EnrollHint) -> EnrollHint {
 
 fn tag<T: Serialize>(v: &T) -> String {
     serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// 事件 / 审计里的操作者：本机 CLI 是 `"local"`，否则是设备 id。
+fn caller_label(caller: &Caller) -> String {
+    if caller.local {
+        "local".to_string()
+    } else {
+        caller.device_id.clone()
+    }
 }
 
 fn decode_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
@@ -996,6 +1080,25 @@ impl Enroll {
             let wait = row.next_allowed_at_ms - now;
             return self.reject(id, EnrollRejectReason::Backoff, Some(wait), None, false).await;
         }
+        // 接入口令和主人口令是同一个秘密：每次口令接入也是一次对主人口令的猜测，所以同时受主人计数约束。
+        // `set_enroll_enabled { password: true }` 只清接入计数，不清这个，所以靠它重置接入计数来无限猜是行不通的。
+        if row.owner_next_allowed_at_ms > now {
+            drop(guard);
+            release(self);
+            let wait = row.owner_next_allowed_at_ms - now;
+            return self.reject(id, EnrollRejectReason::Backoff, Some(wait), None, false).await;
+        }
+        let owner_n = row.owner_failures.saturating_add(1);
+        let owner_next = if owner_n >= OWNER_BACKOFF_FROM { now + owner_backoff_ms(owner_n) } else { 0 };
+        match self.store.enroll_password_owner_record(owner_n, owner_next).await {
+            Ok(true) => {}
+            Ok(false) | Err(_) => {
+                drop(guard);
+                release(self);
+                tracing::error!("cannot record the password attempt; refusing it");
+                return self.reject(id, EnrollRejectReason::Invalid, None, None, true).await;
+            }
+        }
         let n = row.failures.saturating_add(1);
         let next = if n >= BACKOFF_FROM { now + password_backoff_ms(n) } else { 0 };
         match self.store.enroll_password_record(n, next, n >= LOCK_AT).await {
@@ -1283,6 +1386,10 @@ impl Enroll {
                     Ok(Some(r)) if r.set_at_ms == stamp => {
                         if let Err(e) = self.store.enroll_password_record(0, 0, false).await {
                             tracing::error!(error = %e, "cannot clear the password failure count");
+                        }
+                        // 口令接入成功说明对方知道口令：主人计数也清零（和失败时同步 +1 的那次对应）
+                        if let Err(e) = self.store.enroll_password_owner_record(0, 0).await {
+                            tracing::error!(error = %e, "cannot clear the owner confirmation failure count");
                         }
                     }
                     // 口令在握手的过程中被改了 / 清了：这次接入用的是旧口令，不放行
@@ -1626,6 +1733,7 @@ impl Enroll {
                 retry_after_ms: None,
                 set_at_ms: None,
                 set_by: None,
+                trusted: false,
             },
             Some(r) => EnrollPasswordStatus {
                 set: true,
@@ -1640,20 +1748,197 @@ impl Enroll {
                 retry_after_ms: (r.next_allowed_at_ms > now && !r.locked).then(|| r.next_allowed_at_ms - now),
                 set_at_ms: Some(r.set_at_ms),
                 set_by: Some(r.set_by.clone()),
+                trusted: r.trusted,
             },
         };
         Ok(NodeEnrollStatusResult { approval: cfg.enroll.approval, password })
     }
 
-    /// `node.set_enroll_password`：设置 / 修改（`Some`）或清除（`None`）。口令至少 8 个字符（NFC 之后）。
+    /// 主人确认现在能不能用（`node.get_config` / `node.set_config` 结果里的 `owner_confirm`）。
+    pub async fn owner_status(&self) -> Result<OwnerConfirm, RpcError> {
+        let row = self
+            .store
+            .enroll_password_get()
+            .await
+            .map_err(|e| RpcError::new(ErrorCode::Internal, format!("cannot read the node password: {e}")))?;
+        Ok(match row {
+            None => OwnerConfirm { status: OwnerConfirmStatus::Unset, retry_after_ms: None },
+            Some(r) if !r.trusted => OwnerConfirm { status: OwnerConfirmStatus::Untrusted, retry_after_ms: None },
+            Some(r) => OwnerConfirm {
+                status: OwnerConfirmStatus::Ready,
+                retry_after_ms: Some(r.owner_next_allowed_at_ms.saturating_sub(self.now())).filter(|ms| *ms > 0),
+            },
+        })
+    }
+
+    /// 校验主人口令；调用方已经持有 `pw_lock`（同一时间只有一个主人确认在跑，并发不能绕过退避）。
+    ///
+    /// 悲观计数：先把连续输错次数 +1 写库（含退避结束时间），再派生比对，通过才清零——所以崩溃、请求被取消都算一次错。
+    /// 口令的派生走接入同一个 [`derive_enroll_password_prs`]（NFC、同样的 Argon2id 参数、节点盐），在阻塞线程里算，常量时间比较。
+    async fn verify_owner_locked(
+        &self,
+        row: &EnrollPasswordRow,
+        supplied: &str,
+        require_trusted: bool,
+    ) -> Result<(), OwnerFail> {
+        if require_trusted && !row.trusted {
+            return Err(OwnerFail::Untrusted);
+        }
+        let now = self.now();
+        if row.owner_next_allowed_at_ms > now {
+            return Err(OwnerFail::Backoff(row.owner_next_allowed_at_ms - now));
+        }
+        let internal = |what: &str, e: &dyn std::fmt::Display| {
+            OwnerFail::Internal(RpcError::new(ErrorCode::Internal, format!("{what}: {e}")))
+        };
+        let n = row.owner_failures.saturating_add(1);
+        let next = if n >= OWNER_BACKOFF_FROM { now + owner_backoff_ms(n) } else { 0 };
+        match self.store.enroll_password_owner_record(n, next).await {
+            Ok(true) => {}
+            Ok(false) => return Err(OwnerFail::Unset),
+            Err(e) => return Err(internal("cannot record the password attempt", &e)),
+        }
+        // 太长的输入一定不是口令（设置时就拒了），不必花一次 Argon2id
+        let matched = if supplied.len() > PASSWORD_MAX_BYTES {
+            false
+        } else {
+            let pw = Zeroizing::new(supplied.to_string());
+            let salt = row.salt;
+            let mut derived = tokio::task::spawn_blocking(move || derive_enroll_password_prs(&pw, &salt))
+                .await
+                .map_err(|e| internal("password derivation failed", &e))?
+                .map_err(|e| internal("password derivation failed", &e))?;
+            let eq = ct_eq_32(&derived, &row.prs);
+            derived.zeroize();
+            eq
+        };
+        if !matched {
+            return Err(OwnerFail::Wrong(n));
+        }
+        if let Err(e) = self.store.enroll_password_owner_record(0, 0).await {
+            tracing::error!(error = %e, "cannot clear the owner confirmation failure count");
+        }
+        Ok(())
+    }
+
+    /// 放宽类的远程配置改动的主人确认：节点有口令、口令是本机设的、请求里带了、不在退避中、对。`keys` 是这次要放宽的键
+    /// （第一个放进 `data.field`，全部进审计）。没通过时返回 `forbidden`，已经记审计；连续输错满 3 次通知其他已配对设备。
+    pub async fn confirm_owner(
+        &self,
+        caller: &Caller,
+        password: Option<&str>,
+        keys: &[String],
+    ) -> Result<(), RpcError> {
+        let field = keys.first().map(String::as_str).unwrap_or("");
+        self.confirm_owner_as(caller, password, "config.owner_rejected", field, serde_json::json!({ "keys": keys }))
+            .await
+    }
+
+    /// [`confirm_owner`](Self::confirm_owner) 的通用形式：失败时审计的动作名、`data.field` 和审计细节由调用方给
+    /// （判断后端的远程管理不是 `config.*` 的键，字段是 `password`）。校验、退避、通知和 `config` 改动是同一套。
+    pub async fn confirm_owner_as(
+        &self,
+        caller: &Caller,
+        password: Option<&str>,
+        action: &str,
+        field: &str,
+        detail: serde_json::Value,
+    ) -> Result<(), RpcError> {
+        let res = {
+            let _g = self.pw_lock.lock().await;
+            self.confirm_owner_locked(password).await
+        };
+        match res {
+            Ok(()) => Ok(()),
+            Err(fail) => {
+                self.owner_failed(caller, action, detail, &fail).await;
+                Err(fail.into_rpc(field))
+            }
+        }
+    }
+
+    async fn confirm_owner_locked(&self, password: Option<&str>) -> Result<(), OwnerFail> {
+        let row = match self.store.enroll_password_get().await {
+            Ok(Some(r)) => r,
+            Ok(None) => return Err(OwnerFail::Unset),
+            Err(e) => {
+                return Err(OwnerFail::Internal(RpcError::new(
+                    ErrorCode::Internal,
+                    format!("cannot read the node password: {e}"),
+                )))
+            }
+        };
+        if !row.trusted {
+            return Err(OwnerFail::Untrusted);
+        }
+        let now = self.now();
+        if row.owner_next_allowed_at_ms > now {
+            return Err(OwnerFail::Backoff(row.owner_next_allowed_at_ms - now));
+        }
+        let Some(pw) = password else { return Err(OwnerFail::Required) };
+        self.verify_owner_locked(&row, pw, true).await
+    }
+
+    /// 主人确认没通过：记审计（只有键名 / 原因，没有口令），输错满 3 次通知其他已配对设备（复用 `password_failures`）。
+    async fn owner_failed(&self, caller: &Caller, action: &str, mut detail: serde_json::Value, fail: &OwnerFail) {
+        if matches!(fail, OwnerFail::Internal(_)) {
+            return;
+        }
+        detail["reason"] = fail.reason().into();
+        if let OwnerFail::Wrong(n) = fail {
+            detail["failures"] = (*n).into();
+        }
+        self.audit.record(caller, action, None, detail).await;
+        if let OwnerFail::Wrong(n) = fail {
+            if *n == OWNER_BACKOFF_FROM {
+                let mut ev = self.event(SecurityEventKind::PasswordFailures);
+                ev.by_device = Some(caller_label(caller));
+                ev.failures = Some(*n);
+                self.security_event(ev).await;
+            }
+        }
+    }
+
+    /// 放宽类的远程配置改动生效之后，通知其他已配对设备（`settings_changed`，和 `[enroll]` 被改同一个种类）。
+    pub async fn announce_owner_change(&self, caller: &Caller) {
+        let mut ev = self.event(SecurityEventKind::SettingsChanged);
+        ev.by_device = Some(caller_label(caller));
+        self.security_event(ev).await;
+    }
+
+    /// `node.set_enroll_password`（不带当前口令的形式：本机调用方，或者节点还没有口令时）。
     pub async fn set_password(&self, caller: &Caller, password: Option<String>) -> Result<(), RpcError> {
-        let by = if caller.local { "local".to_string() } else { caller.device_id.clone() };
+        self.change_password(caller, NodeSetEnrollPasswordParams { password, current_password: None }).await
+    }
+
+    /// `node.set_enroll_password`：设置 / 修改（`password` 有值）或清除（省略）。口令至少 8 个字符（NFC 之后）。
+    ///
+    /// 本机调用方（`anycon passwd`，自报 `mcp` 的除外）不需要当前口令，设出来的口令是 `trusted`，主人确认的失败计数清零。
+    /// 远程调用方：节点还没有口令时可以直接设（`trusted = false`）；已经有口令时改 / 清除要带 `current_password`，
+    /// 对了才改，新口令沿用旧口令的 `trusted`。
+    pub async fn change_password(&self, caller: &Caller, params: NodeSetEnrollPasswordParams) -> Result<(), RpcError> {
+        let NodeSetEnrollPasswordParams { password, current_password } = params;
+        let current_password = current_password.map(Zeroizing::new);
+        let by = caller_label(caller);
+        // 本机连接自报 `mcp`（别的 agent 经 MCP 在操作）按远程调用方处理：要当前口令，设出来的口令也不算主人的
+        let on_machine = caller.local && !caller.is_mcp();
         let guard = self.pw_lock.lock().await;
         let previous = self
             .store
             .enroll_password_get()
             .await
             .map_err(|e| RpcError::new(ErrorCode::Internal, format!("cannot read the node password: {e}")))?;
+        if let (Some(prev), false) = (&previous, on_machine) {
+            let checked = match &current_password {
+                None => Err(OwnerFail::CurrentRequired),
+                Some(cur) => self.verify_owner_locked(prev, cur, false).await,
+            };
+            if let Err(fail) = checked {
+                drop(guard);
+                self.owner_failed(caller, "enroll.password_change_rejected", serde_json::json!({}), &fail).await;
+                return Err(fail.into_rpc("current_password"));
+            }
+        }
         let set = match password {
             Some(pw) => {
                 let pw = Zeroizing::new(pw);
@@ -1688,6 +1973,10 @@ impl Enroll {
                         failures: 0,
                         next_allowed_at_ms: 0,
                         locked: false,
+                        // 本机设的才算数；远程改（已经过当前口令校验）沿用旧口令的来历，远程新设的不算
+                        trusted: on_machine || previous.as_ref().is_some_and(|p| p.trusted),
+                        owner_failures: 0,
+                        owner_next_allowed_at_ms: 0,
                     })
                     .await
                     .map_err(|e| RpcError::new(ErrorCode::Internal, format!("cannot save the node password: {e}")))?;
@@ -1922,6 +2211,12 @@ mod tests {
         assert_eq!((3..=9).map(minutes).collect::<Vec<_>>(), vec![1, 2, 4, 8, 16, 32, 64], "2^(n-3) minutes");
         // 不会溢出
         assert!(password_backoff_ms(u32::MAX) > 0);
+        // 主人确认：同一条曲线，24 小时封顶，没有永久锁定
+        assert_eq!((0..3).map(owner_backoff_ms).collect::<Vec<_>>(), vec![0, 0, 0]);
+        assert_eq!((3..7).map(|n| owner_backoff_ms(n) / 60_000).collect::<Vec<_>>(), vec![1, 2, 4, 8]);
+        assert_eq!(owner_backoff_ms(3 + 10), 1024 * 60_000, "2^10 min is below the 24 h cap");
+        assert_eq!(owner_backoff_ms(3 + 11), OWNER_BACKOFF_CAP_MS, "2^11 min = 34 h is capped");
+        assert_eq!(owner_backoff_ms(u32::MAX), OWNER_BACKOFF_CAP_MS);
         assert_eq!(LOCK_AT, 10);
     }
 

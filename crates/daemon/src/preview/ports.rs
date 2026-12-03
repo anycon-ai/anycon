@@ -21,7 +21,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use anycon_protocol::{PreviewDetection, PreviewPort, PreviewPortSource};
+use anycon_protocol::{PreviewBlockedPort, PreviewDetection, PreviewPort, PreviewPortSource};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::Mutex as AsyncMutex;
@@ -382,6 +382,35 @@ pub fn list_ports(
         );
     }
     by_port.into_values().collect()
+}
+
+/// `blocked` 最多列多少个端口。
+pub const MAX_BLOCKED: usize = 200;
+
+/// 现在不能预览的监听端口（`preview.ports` 带 `include_blocked` 时）：探测到的回环 / 通配地址上的监听端口里，按端口策略
+/// 不放行的（不属于任何会话、混合归属……），不含端口 0 和本机 hub 的端口（它们永远不能放行）。按端口升序，最多
+/// [`MAX_BLOCKED`] 个。探测不可用、预览关着时是空的：这时把端口加进 `allow_ports` 也预览不了 / 不会被探测到。
+pub fn list_blocked(policy: &Policy<'_>, snap: &Snapshot, sessions: &[SessionTarget]) -> Vec<PreviewBlockedPort> {
+    if !policy.enabled || !snap.available {
+        return Vec::new();
+    }
+    let mut ports: Vec<u16> = snap.listeners.iter().map(|l| l.port).collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+        .into_iter()
+        .filter(|&port| port != 0 && policy.hub_port != Some(port))
+        .filter(|&port| check_port(port, policy, snap, sessions, false) != Verdict::Allowed)
+        .take(MAX_BLOCKED)
+        .map(|port| {
+            let l = snap.listeners_on(port).next();
+            PreviewBlockedPort {
+                port,
+                pid: l.map(|l| l.pid),
+                process: l.map(|l| snap.process_name(l)).filter(|n| !n.is_empty()),
+            }
+        })
+        .collect()
 }
 
 /// `hub.url` 指向本机时它的端口（回环主机：`localhost` / `127.x.x.x` / `::1` / `0.0.0.0`）；端口缺省按 scheme 取 80 / 443。
@@ -945,6 +974,36 @@ mod tests {
         let none = Snapshot::unavailable();
         assert_eq!(check_port(3000, &pol, &none, &sessions, true), Verdict::NotAllowed);
         assert_eq!(check_port(9000, &pol, &none, &sessions, true), Verdict::Allowed);
+    }
+
+    #[test]
+    fn blocked_ports_are_the_listeners_the_policy_does_not_allow() {
+        let p = procs(&[(100, 1, 100), (300, 100, 100), (600, 1, 600), (601, 1, 601), (700, 1, 700)]);
+        // 3000 会话的；4000 别人的；5000 混合归属（会话的 300 + 别人的 601）；6000 在 allow_ports 里；8081 是本机 hub；7000 别人的，进程名来自 ps
+        let s = snap(
+            &[(300, 3000), (600, 4000), (300, 5000), (601, 5000), (700, 6000), (700, 8081), (700, 7000), (600, 4000)],
+            p,
+            &[],
+        );
+        let sessions = vec![target("s1", Some(100), None)];
+        let pol = policy(true, &[6000], Some(8081));
+        let blocked = list_blocked(&pol, &s, &sessions);
+        let ports: Vec<u16> = blocked.iter().map(|b| b.port).collect();
+        assert_eq!(ports, vec![4000, 5000, 7000], "sorted; allowed, configured and hub ports are left out");
+        assert_eq!(blocked[0].pid, Some(600));
+        assert_eq!(blocked[0].process.as_deref(), Some("p600"));
+        // 加进 allow_ports 之后不再是 blocked
+        let pol2 = policy(true, &[6000, 4000], Some(8081));
+        assert_eq!(list_blocked(&pol2, &s, &sessions).iter().map(|b| b.port).collect::<Vec<_>>(), vec![5000, 7000]);
+        // 探测不可用 / 预览关着：空
+        assert!(list_blocked(&pol, &Snapshot::unavailable(), &sessions).is_empty());
+        assert!(list_blocked(&policy(false, &[], None), &s, &sessions).is_empty());
+        // 数量有上限
+        let many: Vec<(u32, u16)> = (0..300u16).map(|i| (600, 10_000 + i)).collect();
+        let big = snap(&many, procs(&[(600, 1, 600)]), &[]);
+        let list = list_blocked(&pol, &big, &sessions);
+        assert_eq!(list.len(), MAX_BLOCKED);
+        assert_eq!(list[0].port, 10_000);
     }
 
     #[test]

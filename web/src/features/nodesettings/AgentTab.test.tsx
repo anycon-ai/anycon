@@ -62,7 +62,7 @@ describe('node settings: per-agent settings on the Agent tab', () => {
     expect(within(card('mock')).getByTestId('agent-defaults-save')).toBeDisabled()
     await user.click(screen.getByTestId('agent-config-mock-save'))
     await waitFor(() => expect(rpc.methods()).toContain('node.set_config'))
-    expect(rpc.calls.find((c) => c.method === 'node.set_config')?.params).toEqual({ changes: [{ key: 'agents.mock.start_timeout', value: '5m' }] })
+    expect(rpc.calls.find((c) => c.method === 'node.set_config')?.params).toEqual({ changes: [{ key: 'agents.mock.start_timeout', value: '5m' }], extended: true })
     expect(rpc.methods()).not.toContain('node.set_agent_defaults')
     await waitFor(() => expect(screen.getByTestId('agent-config-mock-save')).toBeDisabled())
   })

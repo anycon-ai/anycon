@@ -129,11 +129,11 @@ describe('PreviewView: ports', () => {
     expect(screen.queryByTestId('preview-ports-error')).toBeNull()
   })
 
-  it('says so when the machine cannot detect ports (only preview.allow_ports can be previewed)', async () => {
+  it('says so when the machine cannot detect ports (only explicitly allowed ports can be previewed)', async () => {
     serve([previewPort(8080, { source: 'config', process: null })], 'unavailable')
     render(view())
     expect(await screen.findByTestId('preview-detection-hint')).toHaveTextContent('can’t detect listening ports')
-    expect(screen.getByTestId('preview-detection-hint')).toHaveTextContent('preview.allow_ports')
+    expect(screen.getByTestId('preview-detection-hint')).toHaveTextContent('explicitly allowed')
   })
 
   it('shows the empty state when no port is listening, and “Other port…” still works', async () => {
@@ -457,6 +457,46 @@ describe('PreviewView: stopping', () => {
     await user.click(await screen.findByTestId('preview-restart'))
     expect(await screen.findByTestId('preview-frame')).toBeInTheDocument()
     expect(openCalls()).toHaveLength(2)
+  })
+})
+
+describe('PreviewView: allowing a refused port', () => {
+  const refuse = (): void => {
+    serve([previewPort(3000)])
+    let allowed = false
+    rpc.handlers['preview.set_port_allowed'] = () => {
+      allowed = true
+      return { allow_ports: [22] }
+    }
+    rpc.handlers['preview.open'] = (p) => {
+      if ((p as PreviewOpenParams).port === 22 && !allowed) throw rpcError('forbidden', undefined, 'port_not_allowed')
+      return openResult({ port: (p as PreviewOpenParams).port })
+    }
+  }
+  const openRefused = async (user: ReturnType<typeof userEvent.setup>): Promise<void> => {
+    render(view())
+    await screen.findByTestId('preview-frame')
+    await user.selectOptions(screen.getByTestId('preview-port'), 'Other port…')
+    await user.type(screen.getByTestId('preview-other-port'), '22{Enter}')
+    await screen.findByTestId('preview-error')
+  }
+
+  it('offers “allow this port” when the node can change the list, and opens the port afterwards', async () => {
+    const info = previewNodeInfo()
+    useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, publicKey: NODE_KEY, info: { ...info, capabilities: { ...info.capabilities, preview_ports_admin: true } } }) }, order: [NODE], loaded: true })
+    refuse()
+    const user = userEvent.setup()
+    await openRefused(user)
+    await user.click(screen.getByTestId('preview-allow-port'))
+    await waitFor(() => expect(rpc.calls.filter((c) => c.method === 'preview.set_port_allowed').map((c) => c.params)).toEqual([{ port: 22, allowed: true }]))
+    await waitFor(() => expect(openCalls().length).toBeGreaterThan(2))
+  })
+
+  it('does not offer it on a node that cannot change the list', async () => {
+    refuse()
+    const user = userEvent.setup()
+    await openRefused(user)
+    expect(screen.queryByTestId('preview-allow-port')).toBeNull()
   })
 })
 

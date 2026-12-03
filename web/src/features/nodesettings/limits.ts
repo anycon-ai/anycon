@@ -2,8 +2,8 @@
 // 约束（范围、选项）来自 `node.get_config`，这里不写死任何键的规则；daemon 才是最终的校验者，本地校验只是少跑一趟。
 import type { ConfigItem } from '@/protocol'
 
-/** 表单里一项的草稿：开关是布尔，其余都是输入框里的文字。 */
-export type Draft = boolean | string
+/** 表单里一项的草稿：开关是布尔，列表是字符串数组，其余都是输入框里的文字。 */
+export type Draft = boolean | string | string[]
 
 /** 校验没过的原因，和 `node.set_config` 错误里的 `data.reason` 对应（`type` 和 `format` 合并成 `format`）。 */
 export type LimitProblem = 'format' | 'range'
@@ -22,6 +22,15 @@ export function agentKeyOf(key: string): { agent: string; tail: string } | null 
   return m ? { agent: m[1]!, tail: m[2]! } : null
 }
 
+/** 整个节点设置页里「按 agent」之外、但归 Agent 标签管的键（探测间隔是所有 agent 共用的）。 */
+export const AGENT_PROBE_KEY = 'agents.probe_interval'
+
+/** 这个键在「Agent」标签里（按 agent 的键，或共用的探测间隔），不在「限制」和「Workspace」里。 */
+export const isAgentTabKey = (key: string): boolean => agentKeyOf(key) !== null || key === AGENT_PROBE_KEY
+
+/** 「Workspace」标签管的键：工作区的目录、回收站 / 草稿目录的保留、worktree 复制文件的上限。 */
+export const isWorkspaceTabKey = (key: string): boolean => key.startsWith('workspace.') || key === 'worktree.include_max_files' || key === 'worktree.include_max_bytes'
+
 /** 被环境变量覆盖时，该去哪里改：覆盖这个键的环境变量名。`log.level` 还能被 `ANYCON_LOG` / `RUST_LOG` 接管。 */
 export function envNames(key: string): string {
   const own = `ANYCON_${key.replaceAll('.', '__').toUpperCase()}`
@@ -31,6 +40,7 @@ export function envNames(key: string): string {
 /** 节点上给出的当前值 → 表单草稿。 */
 export function toDraft(item: ConfigItem): Draft {
   if (item.kind === 'bool') return item.value === true
+  if (item.kind === 'list') return listOf(item.value)
   return item.value === null || item.value === undefined ? '' : String(item.value)
 }
 
@@ -58,9 +68,16 @@ export function formatLimitDuration(ms: number): string {
   return `${ms}ms`
 }
 
+/** 节点给的列表值 → 字符串数组（不是数组就当空）。 */
+export function listOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+
 /** 草稿 → 要发给 `node.set_config` 的值；填的东西连类型都不对（比如整数框里是 `abc`）时返回 undefined。 */
-export function toWire(item: ConfigItem, draft: Draft): boolean | number | string | undefined {
+export function toWire(item: ConfigItem, draft: Draft): boolean | number | string | string[] | undefined {
   switch (item.kind) {
+    case 'list':
+      return Array.isArray(draft) ? draft : []
     case 'bool':
       return draft === true
     case 'int': {
@@ -78,6 +95,10 @@ export function toWire(item: ConfigItem, draft: Draft): boolean | number | strin
 export function isChanged(item: ConfigItem, draft: Draft): boolean {
   const wire = toWire(item, draft)
   // 填的东西不合法也算「改过」：要让用户看到错误，而不是悄悄当成没改
+  if (Array.isArray(wire)) {
+    const cur = listOf(item.value)
+    return wire.length !== cur.length || wire.some((v, i) => v !== cur[i])
+  }
   return wire === undefined || wire !== item.value
 }
 
@@ -96,9 +117,35 @@ export function localProblem(item: ConfigItem, draft: Draft): LimitProblem | nul
     }
     case 'text':
       return item.max != null && [...String(draft)].length > item.max ? 'range' : null
+    case 'list':
+      return item.max != null && Array.isArray(draft) && draft.length > item.max ? 'range' : null
     case 'enum':
       return item.options?.includes(String(draft)) || String(draft) === item.value ? null : 'format'
     default:
       return null
   }
+}
+
+/**
+ * 重新读到节点的配置后，哪些草稿还留着：只留用户改过的项（草稿和上一份节点值不一样），其余都取新的节点值——
+ * 节点自己改了的值（删后端时清掉的 `judge.*`、一键设置选上的后端）不能被旧草稿盖回去。
+ * 留下的草稿如果是枚举、而新的选项里已经没有它（选的后端被删了），也丢掉。
+ */
+export function mergeDrafts(prev: readonly ConfigItem[], next: readonly ConfigItem[], current: Record<string, Draft>): Record<string, Draft> {
+  const out = initialDrafts([...next])
+  const before = new Map(prev.map((i) => [i.key, i]))
+  for (const item of next) {
+    const was = before.get(item.key)
+    const draft = current[item.key]
+    if (!was || draft === undefined || !isChanged(was, draft)) continue
+    if (item.kind === 'enum' && !(item.options ?? []).includes(String(draft))) continue
+    out[item.key] = draft
+  }
+  return out
+}
+
+/** 在列表草稿里加一项：去掉首尾空白，空的和重复的不加。返回新数组，没有变化时返回原数组。 */
+export function addListEntry(list: readonly string[], raw: string): string[] {
+  const v = raw.trim()
+  return v === '' || list.includes(v) ? [...list] : [...list, v]
 }

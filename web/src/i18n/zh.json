@@ -1085,6 +1085,7 @@
     "nameTooLong": "名称太长（最多 255 字节）。",
     "linkErrors": {
       "forbidden": "这个节点不允许关联该目录。目录必须在允许的范围内（workspace.link_roots），不能是隐藏目录（除非在那里显式列出）或系统 / 凭证目录，也不能包含或位于 anycon 自己的工作区、数据目录里。",
+      "forbiddenManaged": "这个节点不允许关联该目录。目录必须在节点允许关联的范围内（节点设置 →“Workspace”），不能是隐藏目录（除非在那里显式列出）或系统 / 凭证目录，也不能包含或位于 anycon 自己的工作区或数据目录里。",
       "exists": "这个名字已被别的项目占用，或这个目录已经关联过。换一个名字试试。",
       "invalid": "这个目录不能关联。它可能已经在工作区里，或者名称不合法。",
       "not_found": "这个目录已经不存在了。"
@@ -1173,9 +1174,12 @@
     "retry": "重试",
     "unavailableTitle": "这个节点关闭了「打开已有目录」",
     "unavailableBody": "节点的 workspace.link_roots 配置是空的（或其中的目录都不存在），所以不能关联任何已有目录。请在节点的配置文件里给 link_roots 加一个目录，例如 link_roots = [\"~\"]，然后重新打开这个对话框。",
+    "unavailableBodyManaged": "这台节点没有开放任何可关联的目录：关联目录范围是空的，或者其中的目录都不存在。请到节点设置 →“Workspace”的“可以关联的目录”里添加一个，然后重新打开这个对话框。",
+    "openSettings": "打开“Workspace”设置",
     "unavailableShort": "这个节点已关闭",
     "errors": {
       "forbidden": "这个目录不对浏览器开放：它不在节点允许的范围内（workspace.link_roots），或者是系统 / 凭证目录。",
+      "forbiddenManaged": "这个目录不对浏览器开放：它不在节点允许关联的目录范围内（节点设置 →“Workspace”），或者是系统 / 凭证目录。",
       "invalid": "这个路径不是节点能打开的目录。",
       "not_found": "这个目录不存在。",
       "protected_sensitive": "「{{name}}」不能打开：它是受保护的系统或凭证目录。",
@@ -1184,6 +1188,7 @@
     "selectNamed": "选择 {{name}}",
     "blocked": {
       "hidden": "隐藏目录：必须在 workspace.link_roots 里显式列出才能关联。",
+      "hiddenManaged": "隐藏目录：必须在“可以关联的目录”里显式列出才能关联（节点设置 →“Workspace”）。",
       "sensitive": "系统或凭证目录，或者包含它们：不能关联。",
       "workspace": "在 anycon 工作区里面，或包含工作区，不能关联。",
       "data_dir": "anycon 数据目录（或在它里面 / 包含它），不能关联。",
@@ -1686,8 +1691,10 @@
     "extract": {
       "action": "提炼规则",
       "more": "更多",
+      "setup": "打开判断后端设置",
       "docs": "判断后端配置文档",
       "not_configured": "在这台机器的 config.toml 里配置判断后端。",
+      "not_configuredManaged": "还没有判断后端。请到节点设置 →“Twin”里添加。",
       "offline": "节点已离线。",
       "running": "正在提炼…",
       "empty": "这个会话里没有新的决策点。",
@@ -1754,6 +1761,121 @@
       "storageFailed": "规则已保存，但同组同步未能写入本地存储。请在「对齐」里补齐。"
     }
   },
+  "ownerConfirm": {
+    "title": "用节点口令确认",
+    "body": "这项改动会放宽一项安全设置。节点要先验证节点口令，确认是你本人。",
+    "password": "节点口令",
+    "hint": "只随这一次请求发给节点，这个页面不会保存。Web UI 的代码由 hub 下发，所以在这里输入的口令对这些代码是可见的。",
+    "confirm": "确认",
+    "wrong": "节点口令不对。",
+    "backoff": "节点在连续输错后暂时拒绝校验口令（可能是在这里，也可能是别的设备输错的）。{{time}} 后可以再试。",
+    "unset": "这台节点还没有口令，无法确认这项改动。",
+    "untrusted": "这个节点口令不是在机器上设的，节点不接受它来确认这项改动。",
+    "onTheMachine": "请在这台机器上运行 `anycon passwd` 设一次口令，之后就能在这里确认。",
+    "openEnroll": "打开“接入”设置"
+  },
+  "judgeBackends": {
+    "title": "判断后端",
+    "hint": "Twin 和规则提炼用它们来做判断调用。",
+    "add": "添加后端",
+    "empty": "还没有判断后端。添加一个，才能使用 Twin 和规则提炼。",
+    "emptyWithAgents": "也可以自己添加，选项更多。",
+    "quickHint": "这台节点上的 agent 不用任何配置就能做判断调用：用它已有的登录，发一次不带工具的简短请求。",
+    "quickUse": "用 {{agent}} 做判断",
+    "quickDone": "{{agent}} 现在是分拣后端。提炼规则和顾问没有另选后端时，也会用它。",
+    "quickNotSelected": "后端“{{name}}”已添加，但没能选为分拣后端：{{error}}",
+    "finishHint": "后端“{{name}}”已添加，但还没有选作分拣后端。",
+    "finishUse": "用它做分拣",
+    "kindAgent": "Agent",
+    "kindApi": "API",
+    "kindUnknown": "未知类型",
+    "kindAgentLong": "节点上的 agent",
+    "kindApiLong": "API 服务",
+    "slot": {
+      "triage": "分拣",
+      "extract": "提炼",
+      "advisor": "顾问"
+    },
+    "problem": {
+      "no_key": "没有 API 密钥",
+      "agent_missing": "节点上找不到这个 agent",
+      "agent_unsupported": "这个 agent 不支持单次调用",
+      "unknown": "不可用"
+    },
+    "viaAgent": "Agent：{{agent}}",
+    "viaFormat": "{{format}} 格式",
+    "local": "在机器上定义的（密钥用环境变量，或用本机地址），只能在机器上修改。",
+    "edit": "编辑",
+    "delete": "删除",
+    "deleted": "已删除后端“{{name}}”。",
+    "deleteTitle": "删除后端“{{name}}”？",
+    "deleteBody": "目前没有用到它。",
+    "deleteUsed": "它现在用于：{{slots}}。这些选择会被清除，在你选了别的后端之前相关调用会停止。",
+    "created": "已添加后端“{{name}}”。",
+    "updated": "已保存后端“{{name}}”。",
+    "formCreate": "添加判断后端",
+    "formEdit": "编辑“{{name}}”",
+    "agentBody": "用这台节点上已安装并登录的 agent，发一次不带工具的简短请求。不需要节点口令。",
+    "apiBody": "由节点直接调用你选的 API 服务。",
+    "ownerBody": "API 后端会把内容发给你指定的服务，所以节点要先验证节点口令。",
+    "name": "名称",
+    "nameHint": "1 到 40 个字母、数字、- 或 _，之后不能改。",
+    "kind": "类型",
+    "agent": "Agent",
+    "agentHint": "只列出支持单次调用的 agent。",
+    "agentNotReady": "{{agent}}（未就绪）",
+    "noOneshotAgents": "这台节点上没有支持单次调用的 agent。",
+    "model": "模型",
+    "modelHintAgent": "保持默认就由 agent 自己选。",
+    "modelDefault": "agent 的默认值",
+    "modelCustom": "其他…",
+    "format": "格式",
+    "formatHint": "服务使用哪种请求格式。",
+    "baseUrl": "地址",
+    "baseUrlHint": "https 地址。留空表示用服务商的默认地址。",
+    "baseUrlHintEdit": "节点不会显示已保存的地址。这里留的内容会替换它：只有这个后端用的是服务商默认地址时才留空。",
+    "apiKey": "API 密钥",
+    "apiKeyHint": "以明文存在节点的配置文件里，之后不会再显示。",
+    "apiKeyHintEdit": "留空表示沿用已保存的密钥。只有格式和地址都没变时才行；否则请重新输入密钥。",
+    "maxTokens": "最大输出 token 数",
+    "effort": "思考强度",
+    "effortDefault": "默认",
+    "timeout": "超时",
+    "timeoutHint": "可选，10s 到 60m，如 2m。留空用默认值。",
+    "editNote": "保存会整体替换这个后端。这台节点没有报告这个后端的时限等可选设置，留空的项会恢复为默认值。",
+    "apiNotice": "分拣和提炼的内容（可能包含会话文字）由节点通过 HTTPS 直接发给这个服务，不经过 hub。API 密钥以明文存在节点的配置文件里。设置这一项需要节点口令。",
+    "errors": {
+      "generic": "这个值不合法。",
+      "localBackend": "这个后端是在机器上定义的，只能在机器上修改。",
+      "envOverride": "后端由节点上的环境变量设置，它会盖过这里的设置。",
+      "name": {
+        "format": "请用 1 到 40 个字母、数字、- 或 _。",
+        "too_many": "节点上的后端已达上限，请先删除一个。"
+      },
+      "agent": {
+        "required": "请选择一个 agent。",
+        "unknown_agent": "节点上没有这个 agent。"
+      },
+      "model": {
+        "required": "请填写模型。",
+        "format": "模型名不能含空格或控制字符，也不能以短横线开头。"
+      },
+      "base_url": {
+        "https_required": "地址必须以 https:// 开头。"
+      },
+      "api_key": {
+        "empty": "请填写 API 密钥。",
+        "key_required": "请重新输入密钥：格式或地址变了，不能沿用已保存的密钥。"
+      },
+      "timeout": {
+        "range": "请输入 10s 到 60m 之间的时间，如 2m。",
+        "format": "请输入 10s 到 60m 之间的时间，如 2m。"
+      },
+      "max_output_tokens": {
+        "format": "请输入大于 0 的整数。"
+      }
+    }
+  },
   "nodeSettings": {
     "tabAgent": "Agent",
     "tabDevices": "设备",
@@ -1761,6 +1883,7 @@
     "tabLimits": "限制",
     "tabTwin": "Twin",
     "twin": {
+      "judgeHintManaged": "分拣、顾问和规则提炼共用这些后端。在下面选择各自用哪一个。",
       "viewRuns": "查看运行状态",
       "judgeHint": "分拣、顾问和规则提炼共用这些后端；后端本身在这台机器的 config.toml 里定义。",
       "firstSaveHint": "第一次保存时 Twin 保持暂停，并先试跑一次，你看过它打算做什么再让它开始。",
@@ -1768,6 +1891,7 @@
       "usedByHint": "已和这个节点配对的别的节点的 Twin。每个 Twin 只能在你对它开放的项目里行动。",
       "usedByNone": "还没有别的节点的 Twin 和这个节点配对。",
       "acceptOff": "这台机器不接受 Twin 连接。要重新接受，请在这台机器上运行 `anycon config set twin.accept_links true`。",
+      "acceptOffManaged": "这个节点不接受 Twin 连接。请在这个标签里重新打开“接受别的节点的 Twin”；这需要节点口令。",
       "revokeHint": "要移除某个 Twin 设备，到“设备”标签里撤销它。",
       "openDevices": "打开“设备”"
     },
@@ -1781,6 +1905,8 @@
     "defaultsSaved": "默认选项已保存",
     "agentConfigTitle": "Agent 设置",
     "agentConfigHint": "存在节点上，对这个 agent 的所有会话立即生效。",
+    "agentProbeTitle": "Agent 检测",
+    "agentProbeHint": "对这台节点上的所有 agent 生效。",
     "devicesHint": "和这个节点配对的设备。",
     "addDevice": "添加设备",
     "addDeviceTitle": "添加设备",
@@ -1813,10 +1939,24 @@
       "discard": "放弃修改",
       "envOverride": "由环境变量 {{name}} 设置，它会盖过 config.toml。请到启动节点的地方修改。",
       "tightenOnly": "在这里只能关闭。要再打开，请在节点上运行 `{{command}}`。",
+      "listEmpty": "没有条目。",
+      "listRemove": "移除 {{entry}}",
+      "listAddLabel": "添加到“{{label}}”",
+      "listPlaceholder": "输入一个条目",
+      "listAdd": "添加",
+      "listDuplicate": "这一项已经在列表里了。",
+      "listFull": "列表已满（最多 {{max}} 项）。",
+      "ownerNote": {
+        "ready": "放宽这项设置的改动要节点口令。",
+        "unset": "放宽这项设置的改动需要节点口令，而这台节点还没有。请在机器上运行 `anycon passwd` 设一个。",
+        "untrusted": "放宽这项设置的改动需要在机器上用 `anycon passwd` 设的节点口令；现在这个不是在机器上设的。"
+      },
       "rangeInt": "{{min}} 到 {{max}}",
       "rangeDuration": "{{min}} 到 {{max}}，写法如 30s、20m、2h",
       "sections": {
         "hub": "节点",
+        "workspace": "工作区目录",
+        "agents": "Agent",
         "sessions": "会话",
         "permissions": "权限",
         "worktree": "Worktree",
@@ -1828,12 +1968,40 @@
         "judge": "判断后端"
       },
       "agentKeys": {
+        "enabled": {
+          "label": "使用这个 agent",
+          "hint": "关闭后，这台节点上的新会话不再提供这个 agent。重新打开要节点口令，关闭不要。"
+        },
+        "dangerous_modes": {
+          "label": "危险模式",
+          "hint": "这个 agent 里算作危险的模式，比如绕过权限、完全访问。它们只有在允许危险模式时才能用。从列表里移除一项会让那个模式变成普通模式，要节点口令；添加不要。"
+        },
         "start_timeout": {
           "label": "启动超时",
           "hint": "发出消息后多久没收到 agent 的任何输出就算超时。对话很长时 agent 开始输出得更慢，会话总是超时可以调大。"
         }
       },
       "keys": {
+        "workspace": {
+          "link_roots": {
+            "label": "可以关联的目录",
+            "hint": "机器上可以浏览、关联成项目的已有目录：这里列出的目录和它们里面的一切，对所有已配对设备开放。写绝对路径，或用 ~ 表示主目录。添加目录要节点口令，移除不要。"
+          },
+          "trash_retention_days": {
+            "label": "回收站保留天数",
+            "hint": "删除的项目在回收站里放多久后被彻底删除。0 表示不自动清理。改短要节点口令（东西会更早被删掉），改长不要。"
+          },
+          "scratch_retention_days": {
+            "label": "草稿目录保留天数",
+            "hint": "没有会话使用的草稿目录放多久后被删除。0 表示不自动清理。改短要节点口令（东西会更早被删掉），改长不要。"
+          }
+        },
+        "agents": {
+          "probe_interval": {
+            "label": "重新检测 agent 的间隔",
+            "hint": "节点多久重新检查一次有哪些 agent 已安装并登录，如 30m。范围 1m 到 24h。"
+          }
+        },
         "hub": {
           "group": {
             "label": "分组",
@@ -1841,6 +2009,14 @@
           }
         },
         "sessions": {
+          "max_attachment_bytes": {
+            "label": "单个附件上限",
+            "hint": "一条消息里单个附件的最大体积，如 10MiB。不小于 1MiB，也不能超过一条消息能带的总量。"
+          },
+          "history_retention": {
+            "label": "会话历史保留多久",
+            "hint": "`forever`（永久），或不少于 1 天的时间，如 90d。时间越短，下次清理时越早的历史会被永久删除，所以改短要节点口令，改长不要。"
+          },
           "max_concurrent": {
             "label": "同时运行的会话数",
             "hint": "最多有多少个会话可以同时跑 turn，其余的排队等待。"
@@ -1851,6 +2027,14 @@
           }
         },
         "permissions": {
+          "allow_session_env": {
+            "label": "允许客户端为会话设置环境变量",
+            "hint": "打开后，设备可以给会话的 agent 传环境变量，范围限于下面允许的名字。打开要节点口令，关闭不要。"
+          },
+          "session_env_allow": {
+            "label": "客户端可以设置的环境变量",
+            "hint": "设备可以为会话设置的变量名，或 PREFIX_* 形式的前缀。添加条目要节点口令，移除不要。"
+          },
           "allow_dangerous_modes": {
             "label": "允许危险权限模式",
             "hint": "比如绕过权限、完全访问这类 agent 不经询问就动手的模式。"
@@ -1861,6 +2045,14 @@
           }
         },
         "worktree": {
+          "include_max_files": {
+            "label": "复制文件数上限",
+            "hint": "新 worktree 会按 .worktreeinclude 从项目里复制文件，最多复制这么多个。"
+          },
+          "include_max_bytes": {
+            "label": "复制总大小上限",
+            "hint": "按 .worktreeinclude 复制进新 worktree 的内容总共不超过这个大小，如 1GiB。范围 1MiB 到 1GiB。"
+          },
           "default": {
             "label": "新会话的工作位置",
             "hint": "在 git 项目里：在会话自己的 worktree 里，还是直接在项目目录里。这只决定初始选择。"
@@ -1912,11 +2104,13 @@
         "twin": {
           "enabled": {
             "label": "启用 Twin",
-            "hint": "关闭这台节点的 Twin 调度；重新打开须在节点机器上修改。"
+            "hint": "关闭这台节点的 Twin 调度；重新打开须在节点机器上修改。",
+            "hintOwner": "关闭这台节点的 Twin 调度。重新打开要节点口令。"
           },
           "accept_links": {
             "label": "接受别的节点的 Twin",
-            "hint": "关闭后断开所有别的节点的 Twin 连接，并拒绝新的连接；它们的记录和范围保留。重新打开须在节点机器上修改。"
+            "hint": "关闭后断开所有别的节点的 Twin 连接，并拒绝新的连接；它们的记录和范围保留。重新打开须在节点机器上修改。",
+            "hintOwner": "关闭后断开所有别的节点的 Twin 连接，并拒绝新的连接；它们的记录和范围保留。重新打开要节点口令。"
           }
         },
         "judge": {
@@ -1973,7 +2167,8 @@
         "notEditable": "这个设置不能在这里修改。"
       },
       "judgeNone": "不使用",
-      "judgeLocal": "后端要在这台机器的 config.toml 里配置。"
+      "judgeLocal": "后端要在这台机器的 config.toml 里配置。",
+      "judgeLocalManaged": "还没有后端。请到节点设置 →“Twin”的“判断后端”里添加。"
     },
     "logs": {
       "open": "查看日志",
@@ -2768,14 +2963,16 @@
     "opening": "正在打开预览…",
     "emptyTitle": "还没有端口",
     "emptyBody": "agent 启动 dev server 之后，它的端口会出现在这里。也可以选“其他端口…”自己输入一个。",
-    "detectionUnavailable": "这台机器上没法探测端口，只能预览 preview.allow_ports 里的。",
+    "detectionUnavailable": "这台机器上没法探测端口，只能打开明确允许预览的端口。",
     "offline": "节点不在线。回来之前无法列出端口，也不能新开预览。",
     "portsError": "无法列出端口：{{error}}",
     "errorTitle": "无法打开预览",
     "retry": "重试",
     "errors": {
       "port_not_allowed": "这个端口不允许预览。默认只允许本会话自己启动的服务；要预览其他端口，请把它加到节点 config.toml 的 preview.allow_ports。",
+      "port_not_allowedManaged": "这个端口不允许预览。默认只允许本会话自己启动的服务；请到节点设置 →“预览”里允许它。",
       "disabled": "这个节点关闭了预览（config.toml 的 preview.enabled）。",
+      "disabledManaged": "这个节点关闭了预览。可以在节点设置 →“限制”里打开。",
       "unauthorized": "hub 不认这个浏览器是已配对的设备。请重新登录，或把这个浏览器重新与节点配对。",
       "local": {
         "no_device_token": "这个浏览器还没有 hub 的设备令牌。请先与节点配对。",
@@ -2805,9 +3002,43 @@
       "closeTitleDir": "关闭目录 {{dir}} 的预览？",
       "folder": "目录 {{dir}}"
     },
+    "ports": {
+      "title": "现在能预览什么",
+      "hint": "你的设备可以作为预览打开的端口。节点只会连接 127.0.0.1 和 ::1。会话启动的端口、会话目录里的端口自动允许，其他端口要在这里允许。",
+      "unavailable": "这台机器上没法探测端口，只能预览在这里允许的端口，会话启动的端口也找不到。",
+      "allowedTitle": "已允许",
+      "allowedEmpty": "现在没有开放预览的端口。",
+      "source": {
+        "session": "会话启动的",
+        "workspace": "在会话的目录里",
+        "config": "设置里允许的"
+      },
+      "session": "打开会话",
+      "remove": "移除",
+      "blockedTitle": "节点上其他在监听的端口",
+      "blockedHint": "在这台机器上监听，但不允许预览。允许一个端口，所有已配对的设备就都能预览它上面运行的东西。",
+      "blockedEmpty": "没有找到其他在监听的端口。",
+      "unknownProcess": "未知进程",
+      "allow": "允许",
+      "addLabel": "按端口号允许",
+      "allowThis": "允许端口 {{port}}",
+      "allowedToast": "端口 {{port}} 现在允许预览。",
+      "removedToast": "端口 {{port}} 不再在设置里允许。",
+      "errors": {
+        "invalid": {
+          "range": "请输入 1 到 65535 之间的端口。",
+          "hub_port": "这是节点自己的端口，永远不能预览。",
+          "too_many": "允许的端口列表已满，请先移除一个。"
+        },
+        "forbidden": {
+          "env_override": "允许的端口由节点上的环境变量设置，它会盖过这里的设置。"
+        }
+      }
+    },
     "policy": {
       "title": "哪些端口可以预览",
       "default": "默认只能预览会话自己启动的服务：监听进程在该会话 agent 的进程树里，或者工作目录在会话的工作目录里。",
+      "loopbackOnly": "在节点设置 →“限制”里关掉 preview.enabled 可以关掉整个节点的预览。节点只会连接 127.0.0.1 和 ::1。",
       "allowPorts": "要允许其他端口，把它们写进节点 config.toml 的 preview.allow_ports。设置 preview.enabled = false 可以关掉整个节点的预览。节点只会连接 127.0.0.1 和 ::1。"
     }
   },
@@ -3123,6 +3354,14 @@
     "failures_other": "连续输错 {{count}} 次",
     "passwordUnset": "还没有口令。设一个，手边没有已配对设备时也能在任何设备上解锁这台节点。",
     "passwordHint": "新设备输入口令即可解锁这台节点。口令由节点自己校验并限制猜测次数，hub 看不到。",
+    "passwordUses": "口令可以让新设备加入这台节点，也用来确认节点设置里放宽安全设置的改动（比如开放更多目录、关掉一项保护）。Web UI 的代码由 hub 下发，所以在这里输入的口令对这些代码是可见的。",
+    "trusted": "这个口令是在机器上设的，可以确认安全设置的改动。",
+    "untrusted": "这个口令不是在机器上设的：能让设备加入，但节点不接受它来确认安全设置的改动。请在机器上运行一次 `anycon passwd` 来解决。",
+    "currentPassword": "现在的节点口令",
+    "currentHint": "在这里修改或清除口令时需要。只随这次请求发给节点，这个页面不会保存。",
+    "currentRequired": "请输入现在的节点口令。",
+    "currentWrong": "现在的节点口令不对。",
+    "currentBackoff": "节点在连续输错后暂时拒绝校验口令（可能是在这里，也可能是别的设备输错的）。{{time}} 后可以再试。",
     "setAt": "{{when}}由 {{who}} 设置",
     "backoff": "输错次数过多。{{time}} 后才能再试。",
     "lockedBody": "连续输错 10 次，口令解锁已被锁定。在节点本机运行 anycon passwd --enable，或在这里重新启用。",
@@ -3304,7 +3543,7 @@
     "blocked": {
       "linked": "已经连接。",
       "unsupported": "这个节点的版本还不支持被 Twin 使用，请先更新。",
-      "acceptOff": "这个节点不接受 Twin 连接。请在那台机器上设置 [twin] accept_links = true。",
+      "acceptOff": "这个节点不接受 Twin 连接。请在那台机器上设置 [twin] accept_links = true；如果那个节点支持，也可以在它的节点设置 →“Twin”里重新打开。",
       "offline": "离线。等它在线再试。"
     },
     "noGroup": "无分组",
@@ -3315,7 +3554,7 @@
     "connectAnyway": "仍然连接",
     "connecting": "正在连接…",
     "errors": {
-      "acceptLinksOff": "那个节点不接受 Twin 连接。请在那台机器上设置 [twin] accept_links = true。",
+      "acceptLinksOff": "那个节点不接受 Twin 连接。请在那台机器上设置 [twin] accept_links = true；如果那个节点支持，也可以在它的节点设置 →“Twin”里重新打开。",
       "notFound": "配对时找不到对方节点：两个节点要在同一个 hub 上，短码也要是刚生成的。请再试一次。",
       "notAccepted": "对方节点没有接受这次连接，可能关掉了「接受别的节点的 Twin」（[twin] accept_links）。",
       "hubChanged": "这个节点已有的 Twin 连接是在另一个 hub 上建的，先断开它们，再在这个 hub 上连接。",
@@ -3376,9 +3615,11 @@
     "doIt": "就这么办",
     "trialHint": "第一次打开之前先看试跑结果。试跑计一次判断调用，不执行任何动作。",
     "machineDisabled": "这台机器上的 Twin 关着。需要在机器上设置 [twin] enabled = true 才能打开。",
+    "machineDisabledManaged": "这台节点上的 Twin 关着。请到节点设置 →“Twin”重新打开；这需要节点口令。",
     "noProjects": "没选项目，请在下面选择范围。",
     "noProjectsYet": "还没选项目。",
     "noTriage": "没有可用的分拣后端。请到节点设置 →「Twin」的“判断后端”里选一个。",
+    "noTriageManaged": "没有可用的分拣后端。请到节点设置 →“Twin”的“判断后端”里添加或选择一个。",
     "scope": "范围和预算",
     "projects": "能进哪些项目",
     "agent": "Agent",

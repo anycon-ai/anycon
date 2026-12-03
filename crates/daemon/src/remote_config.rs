@@ -1,31 +1,39 @@
 //! 远程查看 / 修改节点配置：`node.get_config` / `node.set_config`（[ADR-43](../../../docs/decisions.md)，docs/spec/daemon.md § 3）。
 //!
 //! `config.toml` 是机器主人的最后一道边界，而配对过的客户端可能被盗用，所以远程能碰的只有一张白名单（[`SPECS`]，外加按 agent
-//! 展开的 [`AGENT_SPECS`]）：只收热加载、不扩大攻击面的键；安全相关的开关（`permissions.allow_dangerous_modes`、`preview.enabled`、
-//! `twin.enabled`、`twin.accept_links`）只能从 `true` 改成 `false`，要放宽得在机器上 `anycon config set`。白名单之外的键
-//! （`agents.<id>.command` / `env` / `enabled` 等、`workspace.*`、`hub.url` / `hub.name`、`enroll.*`……）既不会返回，也不接受。
+//! 展开的 [`AGENT_SPECS`]）：只收热加载的键。白名单之外的键（`agents.<id>.command` / `env`、`workspace.root` / `extra_roots`、
+//! `hub.url` / `hub.name`、`enroll.*`……）既不会返回，也不接受。
+//!
+//! 安全相关的键（`TightenOnly`）往严的方向改不需要确认，往松的方向改（每个键自己的判断，见 [`Loosen`]）要带节点口令作为
+//! 主人确认（`NodeSetConfigParams.password`）：口令必须是在节点本机设的（`trusted`），连续输错有独立于接入的退避
+//! （[`crate::enroll::Enroll::confirm_owner`]）。校验顺序：先整体校验全部改动（任何 `invalid` / `not_editable` / `env_override`
+//! 优先），再确认主人，最后才写盘——任何一步失败都一项不写。
 //!
 //! 写入、热加载、审计复用本机 CLI 的同一套逻辑：[`crate::config::set_toml_values`]（保留注释和格式、整份配置校验通过才原子替换）
-//! → [`crate::config::ConfigStore::reload`] → 审计 `config.changed`。所有改动先在 [`plan`] 里整体校验，一项不合法就一项都不写。
+//! → [`crate::config::ConfigStore::reload`] → 审计 `config.changed`。
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anycon_protocol::{
-    ConfigChange, ConfigEditable, ConfigItem, ConfigValueKind, ErrorCode, NodeConfigResult, NodeSetConfigParams,
-    RpcError,
+    ConfigChange, ConfigEditable, ConfigItem, ConfigValueKind, ErrorCode, NodeConfigResult, NodeGetConfigParams,
+    NodeSetConfigParams, RpcError,
 };
 use serde_json::{json, Value};
 
 use crate::clients::Caller;
 use crate::config::{
-    validate_branch_prefix, validate_node_group, Config, ConfigError, ConfigStore, NODE_GROUP_MAX_CHARS,
-    PREVIEW_TTL_MAX, PREVIEW_TTL_MIN, START_TIMEOUT_DEFAULT, START_TIMEOUT_MAX, START_TIMEOUT_MIN,
+    validate_abs_entry, validate_branch_prefix, validate_env_allow_entry, validate_history_retention,
+    validate_node_group, Config, ConfigError, ConfigStore, NODE_GROUP_MAX_CHARS, PREVIEW_TTL_MAX, PREVIEW_TTL_MIN,
+    START_TIMEOUT_DEFAULT, START_TIMEOUT_MAX, START_TIMEOUT_MIN,
 };
 use crate::daemon::Ctx;
-use crate::util::parse_duration;
+use crate::util::{parse_duration, parse_size};
 
 const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
+const DAY: Duration = Duration::from_secs(24 * 3600);
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
 
 /// 一个键的取值规则。
 #[derive(Debug, Clone, Copy)]
@@ -48,94 +56,257 @@ enum Rule {
         max_chars: u64,
         check: fn(&str) -> Result<(), String>,
     },
+    /// 字符串数组：条目数上限、每个条目的字符数上限，外加每个条目自己的格式规则。重复的条目只留第一个。
+    List {
+        max_items: u64,
+        max_chars: u64,
+        check: fn(&str) -> Result<(), String>,
+    },
+}
+
+/// 往哪个方向改算「放宽」（需要主人确认）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Loosen {
+    /// 开关：`false` → `true` 是放宽。
+    BoolOn,
+    /// 列表：条目越多越松（允许的目录、环境变量）：新列表里有旧列表没有的条目就是放宽。
+    ListGrows,
+    /// 列表：条目越少越松（`dangerous_modes` 标得少，危险模式就少被拦）：旧列表里有新列表没有的条目就是放宽。
+    ListShrinks,
+    /// 保留期：变短（会删更多历史）是放宽；`forever` 最长。
+    RetentionShorter,
+    /// 天数（回收站 / scratch 的保留期）：变少（更早永久删除）是放宽；`0`（不自动清理）最长。
+    DaysShorter,
+}
+
+/// 一个键能不能远程改：任意改，或者收紧自由、放宽要主人确认。
+#[derive(Debug, Clone, Copy)]
+enum Edit {
+    Any,
+    Tighten(Loosen),
+}
+
+impl Edit {
+    fn editable(self) -> ConfigEditable {
+        match self {
+            Edit::Any => ConfigEditable::Any,
+            Edit::Tighten(_) => ConfigEditable::TightenOnly,
+        }
+    }
+}
+
+/// 天数的长度：`None` = `0`（不自动清理，最长）。读不出数字的旧值按最长算（最保守：任何新值都是缩短）。
+fn days_len(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|d| *d > 0)
+}
+
+/// 保留期的长度：`None` = `forever`（最长）。解析不了的旧值按 `forever` 算（最保守：任何新值都是缩短）。
+fn retention_len(v: &Value) -> Option<Duration> {
+    match v.as_str() {
+        Some("forever") | None => None,
+        Some(s) => parse_duration(s).ok(),
+    }
+}
+
+fn str_items(v: &Value) -> Vec<&str> {
+    v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+}
+
+/// 这次改动是不是放宽。
+fn is_loosening(how: Loosen, old: &Value, new: &Value) -> bool {
+    match how {
+        Loosen::BoolOn => old == &json!(false) && new == &json!(true),
+        Loosen::ListGrows => {
+            let old = str_items(old);
+            str_items(new).iter().any(|e| !old.contains(e))
+        }
+        Loosen::ListShrinks => {
+            let new = str_items(new);
+            str_items(old).iter().any(|e| !new.contains(e))
+        }
+        Loosen::RetentionShorter => match (retention_len(old), retention_len(new)) {
+            (None, None) => false,
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            (Some(o), Some(n)) => n < o,
+        },
+        Loosen::DaysShorter => match (days_len(old), days_len(new)) {
+            (None, None) => false,
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            (Some(o), Some(n)) => n < o,
+        },
+    }
 }
 
 /// 白名单的一项。
 struct Spec {
     key: &'static str,
     rule: Rule,
-    editable: ConfigEditable,
+    edit: Edit,
+}
+
+/// `sessions.max_attachment_bytes`：不低于 1 MiB，不高于一条消息的附件合计上限（[`crate::blobs::MAX_MESSAGE_BYTES`]，固定值）——
+/// 再大的单个附件也发不出去。
+fn check_attachment_size(s: &str) -> Result<(), String> {
+    let n = parse_size(s)?;
+    let max = crate::blobs::MAX_MESSAGE_BYTES;
+    if !(MIB..=max).contains(&n) {
+        return Err(format!("must be between 1MiB and {}MiB", max / MIB));
+    }
+    Ok(())
+}
+
+/// `worktree.include_max_bytes`：1 MiB – 1 GiB。
+fn check_include_size(s: &str) -> Result<(), String> {
+    let n = parse_size(s)?;
+    if !(MIB..=GIB).contains(&n) {
+        return Err("must be between 1MiB and 1GiB".into());
+    }
+    Ok(())
+}
+
+/// `sessions.history_retention`：`forever` 或时长（和 `config.toml` 同一条规则），远程再加一个下限：至少 1 天——
+/// `0` 之类的值会让下一次清理删掉全部历史。
+fn check_history_retention(s: &str) -> Result<(), String> {
+    validate_history_retention(s)?;
+    if s != "forever" && parse_duration(s)? < DAY {
+        return Err("must be at least 1d, or forever".into());
+    }
+    Ok(())
+}
+
+/// `agents.<id>.dangerous_modes` 的一项：模式 id，不含空白和控制字符。
+fn check_mode_id(s: &str) -> Result<(), String> {
+    if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("{s:?} is not a mode id"));
+    }
+    Ok(())
 }
 
 /// 可以远程查看 / 修改的键，也是 `node.get_config` 返回的顺序（按配置段分组）。
 ///
-/// 只放热加载的键（`config::is_hot_key`），所以改完不需要重启 daemon。刻意**不**在这里的：`agents.*`（`command` / `env` 等于远程执行
-/// 任意命令）、`workspace.*`、`permissions.allow_session_env` / `session_env_allow`、`preview.allow_ports`、`hub.url` / `hub.name`、`enroll.*`
-/// （已有专门的 RPC）、`sessions.max_attachment_bytes`、`sessions.history_retention`。
+/// 只放热加载的键（`config::is_hot_key`），所以改完不需要重启 daemon。刻意**不**在这里的：`agents.<id>.command` / `env`
+/// （等于远程执行任意命令）、`workspace.root` / `extra_roots`（启动时读）、`preview.allow_ports`、`hub.url` / `hub.name`、
+/// `enroll.*`（已有专门的 RPC）。
 const SPECS: &[Spec] = &[
     Spec {
         key: "hub.group",
         rule: Rule::Text { max_chars: NODE_GROUP_MAX_CHARS, check: validate_node_group },
-        editable: ConfigEditable::Any,
+        edit: Edit::Any,
     },
-    Spec { key: "sessions.max_concurrent", rule: Rule::Int { min: 1, max: 32 }, editable: ConfigEditable::Any },
     Spec {
-        key: "sessions.idle_timeout",
-        rule: Rule::Duration { min: Duration::ZERO, max: WEEK },
-        editable: ConfigEditable::Any,
+        key: "workspace.link_roots",
+        rule: Rule::List { max_items: 32, max_chars: 1024, check: validate_abs_entry },
+        edit: Edit::Tighten(Loosen::ListGrows),
     },
-    Spec { key: "permissions.allow_dangerous_modes", rule: Rule::Bool, editable: ConfigEditable::TightenOnly },
+    // 0 = 不自动清理；缩短会让删除更早变成永久的，和 `sessions.history_retention` 同一类危害
+    Spec {
+        key: "workspace.trash_retention_days",
+        rule: Rule::Int { min: 0, max: 3650 },
+        edit: Edit::Tighten(Loosen::DaysShorter),
+    },
+    Spec {
+        key: "workspace.scratch_retention_days",
+        rule: Rule::Int { min: 0, max: 3650 },
+        edit: Edit::Tighten(Loosen::DaysShorter),
+    },
+    Spec { key: "sessions.max_concurrent", rule: Rule::Int { min: 1, max: 32 }, edit: Edit::Any },
+    Spec { key: "sessions.idle_timeout", rule: Rule::Duration { min: Duration::ZERO, max: WEEK }, edit: Edit::Any },
+    Spec {
+        key: "sessions.max_attachment_bytes",
+        rule: Rule::Text { max_chars: 32, check: check_attachment_size },
+        edit: Edit::Any,
+    },
+    Spec {
+        key: "sessions.history_retention",
+        rule: Rule::Text { max_chars: 32, check: check_history_retention },
+        edit: Edit::Tighten(Loosen::RetentionShorter),
+    },
+    Spec { key: "permissions.allow_dangerous_modes", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
+    Spec { key: "permissions.allow_session_env", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
+    Spec {
+        key: "permissions.session_env_allow",
+        rule: Rule::List { max_items: 64, max_chars: 128, check: validate_env_allow_entry },
+        edit: Edit::Tighten(Loosen::ListGrows),
+    },
     Spec {
         key: "permissions.request_timeout",
         rule: Rule::Duration { min: Duration::ZERO, max: WEEK },
-        editable: ConfigEditable::Any,
+        edit: Edit::Any,
     },
-    Spec { key: "worktree.default", rule: Rule::Enum(&["worktree", "local"]), editable: ConfigEditable::Any },
+    Spec { key: "worktree.default", rule: Rule::Enum(&["worktree", "local"]), edit: Edit::Any },
     Spec {
         key: "worktree.branch_prefix",
         rule: Rule::Text { max_chars: 40, check: validate_branch_prefix },
-        editable: ConfigEditable::Any,
+        edit: Edit::Any,
     },
-    Spec { key: "worktree.auto_archive_on_pr_close", rule: Rule::Bool, editable: ConfigEditable::Any },
-    Spec { key: "preview.enabled", rule: Rule::Bool, editable: ConfigEditable::TightenOnly },
+    Spec { key: "worktree.auto_archive_on_pr_close", rule: Rule::Bool, edit: Edit::Any },
+    Spec { key: "worktree.include_max_files", rule: Rule::Int { min: 1, max: 100_000 }, edit: Edit::Any },
+    Spec {
+        key: "worktree.include_max_bytes",
+        rule: Rule::Text { max_chars: 32, check: check_include_size },
+        edit: Edit::Any,
+    },
+    Spec { key: "preview.enabled", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
     Spec {
         key: "preview.ticket_ttl",
         rule: Rule::Duration { min: PREVIEW_TTL_MIN, max: PREVIEW_TTL_MAX },
-        editable: ConfigEditable::Any,
+        edit: Edit::Any,
     },
-    Spec { key: "rules.inject_manual_sessions", rule: Rule::Bool, editable: ConfigEditable::Any },
-    Spec { key: "rules.extract_auto", rule: Rule::Bool, editable: ConfigEditable::Any },
-    Spec { key: "judge.extract", rule: Rule::JudgeBackend, editable: ConfigEditable::Any },
-    Spec { key: "judge.triage", rule: Rule::JudgeBackend, editable: ConfigEditable::Any },
-    Spec { key: "judge.advisor", rule: Rule::JudgeBackend, editable: ConfigEditable::Any },
-    Spec { key: "twin.enabled", rule: Rule::Bool, editable: ConfigEditable::TightenOnly },
-    Spec { key: "twin.accept_links", rule: Rule::Bool, editable: ConfigEditable::TightenOnly },
-    Spec { key: "judge.daily_calls", rule: Rule::Int { min: 0, max: 1000 }, editable: ConfigEditable::Any },
+    Spec { key: "rules.inject_manual_sessions", rule: Rule::Bool, edit: Edit::Any },
+    Spec { key: "rules.extract_auto", rule: Rule::Bool, edit: Edit::Any },
+    Spec { key: "judge.extract", rule: Rule::JudgeBackend, edit: Edit::Any },
+    Spec { key: "judge.triage", rule: Rule::JudgeBackend, edit: Edit::Any },
+    Spec { key: "judge.advisor", rule: Rule::JudgeBackend, edit: Edit::Any },
+    Spec { key: "twin.enabled", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
+    Spec { key: "twin.accept_links", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
+    Spec { key: "judge.daily_calls", rule: Rule::Int { min: 0, max: 1000 }, edit: Edit::Any },
+    Spec { key: "notify.turn_finished", rule: Rule::Enum(&["always", "when_unwatched", "never"]), edit: Edit::Any },
+    Spec { key: "notify.session_idle_after", rule: Rule::Duration { min: Duration::ZERO, max: WEEK }, edit: Edit::Any },
     Spec {
-        key: "notify.turn_finished",
-        rule: Rule::Enum(&["always", "when_unwatched", "never"]),
-        editable: ConfigEditable::Any,
+        key: "agents.probe_interval",
+        rule: Rule::Duration { min: Duration::from_secs(60), max: DAY },
+        edit: Edit::Any,
     },
-    Spec {
-        key: "notify.session_idle_after",
-        rule: Rule::Duration { min: Duration::ZERO, max: WEEK },
-        editable: ConfigEditable::Any,
-    },
-    Spec {
-        key: "log.level",
-        rule: Rule::Enum(&["error", "warn", "info", "debug", "trace"]),
-        editable: ConfigEditable::Any,
-    },
+    Spec { key: "log.level", rule: Rule::Enum(&["error", "warn", "info", "debug", "trace"]), edit: Edit::Any },
 ];
 
 /// 按 agent 展开的白名单项：配置里的每个 agent 一个键，`agents.<id>.<tail>`（ACP agent 是 `agents.acp.<id>.<tail>`），
-/// 排在 [`SPECS`] 之后（ADR-64）。只放只有 daemon 自己用、改了不扩大 agent 能做什么的键；`command` / `env` 等于远程执行任意命令，
-/// `enabled`、`default_*`（有 `node.set_agent_defaults`，带危险模式门禁）、`dangerous_modes` 都不在这里。
+/// 排在 [`SPECS`] 之后（ADR-64）。只放只有 daemon 自己用、改了不扩大 agent 能做什么的键，或者放宽要主人确认的键；
+/// `command` / `env` 等于远程执行任意命令，`default_*`（有 `node.set_agent_defaults`，带危险模式门禁）都不在这里。
 struct AgentSpec {
     tail: &'static str,
     rule: Rule,
+    edit: Edit,
     /// 当前生效的值：文件里没写时是缺省值，客户端照样看得到。
     current: fn(&Config, &str) -> Value,
 }
 
-const AGENT_SPECS: &[AgentSpec] = &[AgentSpec {
-    tail: "start_timeout",
-    rule: Rule::Duration { min: START_TIMEOUT_MIN, max: START_TIMEOUT_MAX },
-    current: |cfg, id| match cfg.adapter_config(id).and_then(|c| c.start_timeout.clone()) {
-        Some(s) => json!(s),
-        None => json!(format!("{}m", START_TIMEOUT_DEFAULT.as_secs() / 60)),
+const AGENT_SPECS: &[AgentSpec] = &[
+    AgentSpec {
+        tail: "start_timeout",
+        rule: Rule::Duration { min: START_TIMEOUT_MIN, max: START_TIMEOUT_MAX },
+        edit: Edit::Any,
+        current: |cfg, id| match cfg.adapter_config(id).and_then(|c| c.start_timeout.clone()) {
+            Some(s) => json!(s),
+            None => json!(format!("{}m", START_TIMEOUT_DEFAULT.as_secs() / 60)),
+        },
     },
-}];
+    AgentSpec {
+        tail: "enabled",
+        rule: Rule::Bool,
+        // 重新启用主人停掉的 agent，等于放开远程设备能拉起的可执行文件
+        edit: Edit::Tighten(Loosen::BoolOn),
+        current: |cfg, id| json!(cfg.adapter_config(id).is_none_or(|c| c.enabled)),
+    },
+    AgentSpec {
+        tail: "dangerous_modes",
+        rule: Rule::List { max_items: 32, max_chars: 64, check: check_mode_id },
+        edit: Edit::Tighten(Loosen::ListShrinks),
+        current: |cfg, id| json!(cfg.adapter_config(id).map(|c| c.dangerous_modes.clone()).unwrap_or_default()),
+    },
+];
 
 /// 白名单里的全部固定键（测试和文档核对用）；按 agent 展开的见 [`agent_spec_tails`]。
 pub fn whitelisted_keys() -> impl Iterator<Item = &'static str> {
@@ -151,7 +322,7 @@ pub fn agent_spec_tails() -> impl Iterator<Item = &'static str> {
 struct Resolved {
     key: String,
     rule: Rule,
-    editable: ConfigEditable,
+    edit: Edit,
     current: Value,
 }
 
@@ -161,7 +332,7 @@ fn resolved(cfg: &Config) -> Vec<Resolved> {
     let fixed = SPECS.iter().map(|spec| Resolved {
         key: spec.key.to_string(),
         rule: spec.rule,
-        editable: spec.editable,
+        edit: spec.edit,
         current: lookup(&root, spec.key).cloned().unwrap_or(Value::Null),
     });
     let agents = cfg
@@ -174,7 +345,7 @@ fn resolved(cfg: &Config) -> Vec<Resolved> {
         AGENT_SPECS.iter().map(move |spec| Resolved {
             key: format!("{prefix}.{}", spec.tail),
             rule: spec.rule,
-            editable: ConfigEditable::Any,
+            edit: spec.edit,
             current: (spec.current)(cfg, id),
         })
     });
@@ -198,10 +369,11 @@ fn kind_of(rule: &Rule) -> ConfigValueKind {
         Rule::Duration { .. } => ConfigValueKind::Duration,
         Rule::Enum(_) | Rule::JudgeBackend => ConfigValueKind::Enum,
         Rule::Text { .. } => ConfigValueKind::Text,
+        Rule::List { .. } => ConfigValueKind::List,
     }
 }
 
-/// `node.get_config`：白名单里的每个键，带当前生效值、能不能改、取值约束。`env_overridden` 判断一个键是不是被环境变量覆盖。
+/// 白名单里的每个键，带当前生效值、能不能改、取值约束（包括 `kind = list` 的项）。`env_overridden` 判断一个键是不是被环境变量覆盖。
 pub fn items(cfg: &Config, env_overridden: &dyn Fn(&str) -> bool) -> Vec<ConfigItem> {
     resolved(cfg)
         .into_iter()
@@ -219,12 +391,13 @@ pub fn items(cfg: &Config, env_overridden: &dyn Fn(&str) -> bool) -> Vec<ConfigI
                 }
                 Rule::Enum(values) => options = values.iter().map(|v| (*v).to_string()).collect(),
                 Rule::Text { max_chars, .. } => max = Some(max_chars),
+                Rule::List { max_items, .. } => max = Some(max_items),
             }
             ConfigItem {
                 key: spec.key,
                 value: spec.current,
                 kind: kind_of(&spec.rule),
-                editable: if env_override { ConfigEditable::No } else { spec.editable },
+                editable: if env_override { ConfigEditable::No } else { spec.edit.editable() },
                 env_override,
                 options,
                 min,
@@ -234,16 +407,34 @@ pub fn items(cfg: &Config, env_overridden: &dyn Fn(&str) -> bool) -> Vec<ConfigI
         .collect()
 }
 
+/// 旧客户端（请求里没带 `extended: true`）认识的项：不是 `kind = list`，也不是非开关的 `tighten_only`。
+/// 旧客户端把 `tighten_only` 一律当成「只能关掉的开关」，非开关的收紧型项（保留期、天数）它没法正确呈现。
+fn known_to_old_clients(i: &ConfigItem) -> bool {
+    i.kind != ConfigValueKind::List && !(i.editable == ConfigEditable::TightenOnly && i.kind != ConfigValueKind::Bool)
+}
+
+/// [`items`]，`extended = false`（旧客户端）时只留旧客户端认识的项（[`known_to_old_clients`]），看到的形状和以前完全一样。
+/// 被环境变量覆盖的项 `editable` 是 `no`，按它自己的种类判断，不受影响。
+pub fn items_for(cfg: &Config, env_overridden: &dyn Fn(&str) -> bool, extended: bool) -> Vec<ConfigItem> {
+    let mut all = items(cfg, env_overridden);
+    if !extended {
+        all.retain(known_to_old_clients);
+    }
+    all
+}
+
 /// 校验过、待写入的一项改动。
 #[derive(Debug)]
 pub struct Planned {
     pub key: String,
     pub old: Value,
     pub new: Value,
+    /// 这一项是放宽（需要主人确认）。
+    pub loosens: bool,
     toml: toml_edit::Value,
 }
 
-fn field_error(code: ErrorCode, key: &str, reason: &str, message: String) -> RpcError {
+pub(crate) fn field_error(code: ErrorCode, key: &str, reason: &str, message: String) -> RpcError {
     let mut e = RpcError::new(code, message);
     if let Some(d) = e.data.as_mut() {
         d.field = Some(key.to_string());
@@ -252,11 +443,11 @@ fn field_error(code: ErrorCode, key: &str, reason: &str, message: String) -> Rpc
     e
 }
 
-fn forbidden(key: &str, reason: &str, message: &str) -> RpcError {
+pub(crate) fn forbidden(key: &str, reason: &str, message: &str) -> RpcError {
     field_error(ErrorCode::Forbidden, key, reason, format!("{key}: {message}"))
 }
 
-fn invalid(key: &str, reason: &str, message: String) -> RpcError {
+pub(crate) fn invalid(key: &str, reason: &str, message: String) -> RpcError {
     field_error(ErrorCode::Invalid, key, reason, format!("{key}: {message}"))
 }
 
@@ -307,14 +498,34 @@ fn check(cfg: &Config, rule: &Rule, value: &Value) -> Result<(Value, toml_edit::
             valid(s).map_err(|e| ("format", e))?;
             Ok((json!(s), toml_edit::Value::from(s)))
         }
+        Rule::List { max_items, max_chars, check: valid } => {
+            let arr = value.as_array().ok_or(("type", "expected an array of strings".to_string()))?;
+            let mut items: Vec<&str> = Vec::with_capacity(arr.len());
+            for v in arr {
+                let s = v.as_str().ok_or(("type", "expected an array of strings".to_string()))?;
+                if s.chars().count() as u64 > *max_chars {
+                    return Err(("range", format!("each entry has at most {max_chars} characters")));
+                }
+                valid(s).map_err(|e| ("format", e))?;
+                if !items.contains(&s) {
+                    items.push(s);
+                }
+            }
+            if items.len() as u64 > *max_items {
+                return Err(("range", format!("at most {max_items} entries")));
+            }
+            let toml: toml_edit::Array = items.iter().copied().collect();
+            Ok((json!(items), toml_edit::Value::Array(toml)))
+        }
     }
 }
 
 /// 整体校验一次 `node.set_config`，不碰磁盘：任何一项出问题就返回错误（一项都不写）。按请求里的顺序检查，报第一个问题。
-/// 返回真正有变化的项（和当前值相同的改动是空操作，不写文件、不进审计）。
+/// 返回真正有变化的项（和当前值相同的改动是空操作，不写文件、不进审计），每一项标明是不是放宽（`loosens`）；
+/// 主人确认由调用方（[`set`]）在这之后做。
 ///
 /// - 键重复、`changes` 为空、值的类型或取值不对 → `invalid`（`data.field` 是键，`data.reason` 是 `duplicate` / `type` / `range` / `format`）
-/// - 键不在白名单（`not_editable`）、被环境变量覆盖（`env_override`）、想放宽只能收紧的键（`tighten_only`）→ `forbidden`
+/// - 键不在白名单（`not_editable`）、被环境变量覆盖（`env_override`）→ `forbidden`
 pub fn plan(
     cfg: &Config,
     changes: &[ConfigChange],
@@ -344,27 +555,32 @@ pub fn plan(
         let (new, toml) = check(cfg, &spec.rule, &ch.value).map_err(|(reason, msg)| invalid(key, reason, msg))?;
         // 旧值是当前生效的值（文件里没写的按 agent 键是缺省值）：改成和缺省值一样是空操作
         let old = spec.current.clone();
-        // 只能收紧的开关：新值是 `false`，或者和现在一样（空操作），才放行
-        if spec.editable == ConfigEditable::TightenOnly && new != json!(false) && new != old {
-            return Err(forbidden(
-                key,
-                "tighten_only",
-                "can only be turned off remotely; turn it on with `anycon config set` on the node",
-            ));
-        }
         if new != old {
-            out.push(Planned { key: key.to_string(), old, new, toml });
+            let loosens = matches!(spec.edit, Edit::Tighten(how) if is_loosening(how, &old, &new));
+            out.push(Planned { key: key.to_string(), old, new, loosens, toml });
         }
     }
     Ok(out)
 }
 
-/// 同一台 daemon 上的 `node.set_config` 一次只处理一个：「读当前值 → 校验 → 写 → 热加载 → 审计」是一个整体，
+/// 同一台 daemon 上的 `node.set_config` 一次只处理一个：「读当前值 → 校验 → 主人确认 → 写 → 热加载 → 审计」是一个整体，
 /// 并发的两次不会拿着过时的旧值互相覆盖（文件本身另有进程内锁 + `config.toml.lock` 保证每次读-改-写是原子的）。
-static SET_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// 主人口令的校验另有 `Enroll` 里的 `pw_lock` 串行化（和远程改口令共用），不靠这把锁。
+pub(crate) static SET_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 远程管理类方法（判断后端、预览端口）只给人用：自报是 `mcp` 的本机连接和 Twin 设备一律 `forbidden`。
+pub(crate) fn human_only(caller: &Caller) -> Result<(), RpcError> {
+    if caller.is_mcp() {
+        return Err(RpcError::new(ErrorCode::Forbidden, "this setting must be changed by a person"));
+    }
+    if caller.is_twin_device() {
+        return Err(crate::twin_device::twin_device_forbidden());
+    }
+    Ok(())
+}
 
 /// 重读 `config.toml`。figment 解析是同步的，放进阻塞线程。
-async fn reload(config: &Arc<ConfigStore>) -> Result<bool, RpcError> {
+pub(crate) async fn reload(config: &Arc<ConfigStore>) -> Result<bool, RpcError> {
     let config = config.clone();
     tokio::task::spawn_blocking(move || config.reload())
         .await
@@ -372,20 +588,31 @@ async fn reload(config: &Arc<ConfigStore>) -> Result<bool, RpcError> {
         .map_err(|e| RpcError::new(ErrorCode::Internal, format!("cannot reload the config: {e}")))
 }
 
-/// `node.get_config`。
-pub fn get(c: &Ctx) -> NodeConfigResult {
-    NodeConfigResult { items: items(&c.config.get(), &process_env_overrides) }
+async fn result(c: &Ctx, cfg: &Config, extended: bool) -> NodeConfigResult {
+    NodeConfigResult {
+        items: items_for(cfg, &process_env_overrides, extended),
+        owner_confirm: c.enroll.owner_status().await.ok(),
+    }
 }
 
-/// `node.set_config`：校验全部改动 → 写 `config.toml` → 热加载 → 审计 → 返回新的配置项列表。
+/// `node.get_config`。`extended` 为假时只返回旧客户端认识的项（见 [`items_for`]）。
+pub async fn get(c: &Ctx, p: NodeGetConfigParams) -> NodeConfigResult {
+    result(c, &c.config.get(), p.extended).await
+}
+
+/// `node.set_config`：校验全部改动 → 有放宽的改动就确认主人 → 写 `config.toml` → 热加载 → 审计 → 返回新的配置项列表。
 pub async fn set(c: &Ctx, caller: &Caller, p: NodeSetConfigParams) -> Result<NodeConfigResult, RpcError> {
     let _one_at_a_time = SET_LOCK.lock().await;
-    // 先让内存里的配置和磁盘一致：`anycon config set` 可能刚改过文件，热加载轮询还没到。旧值、「只能收紧」的判断都以此为准
+    // 先让内存里的配置和磁盘一致：`anycon config set` 可能刚改过文件，热加载轮询还没到。旧值、「是不是放宽」的判断都以此为准
     reload(&c.config).await?;
     let cfg = c.config.get();
     let planned = plan(&cfg, &p.changes, &process_env_overrides)?;
     if planned.is_empty() {
-        return Ok(NodeConfigResult { items: items(&cfg, &process_env_overrides) });
+        return Ok(result(c, &cfg, p.extended).await);
+    }
+    let loosened: Vec<String> = planned.iter().filter(|x| x.loosens).map(|x| x.key.clone()).collect();
+    if !loosened.is_empty() {
+        c.enroll.confirm_owner(caller, p.password.as_deref(), &loosened).await?;
     }
     let edits = planned.iter().map(|x| (x.key.clone(), x.toml.clone())).collect();
     crate::config::set_toml_values_blocking(&c.paths, edits).await.map_err(|e| match e {
@@ -396,11 +623,18 @@ pub async fn set(c: &Ctx, caller: &Caller, p: NodeSetConfigParams) -> Result<Nod
     // 和 `anycon config set`、`node.set_enroll_enabled` 同一条热加载路径：重读文件，订阅者（日志级别、预览、agent 列表……）各自生效
     reload(&c.config).await?;
     for x in &planned {
-        c.audit.record(caller, "config.changed", Some(&x.key), json!({ "old": x.old, "new": x.new })).await;
+        let mut detail = json!({ "old": x.old, "new": x.new });
+        if x.loosens {
+            detail["owner_confirmed"] = json!(true);
+        }
+        c.audit.record(caller, "config.changed", Some(&x.key), detail).await;
     }
     // 只记键名，不记值
     tracing::info!(keys = ?planned.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), device = %caller.device_id, "config changed by a client");
-    Ok(NodeConfigResult { items: items(&c.config.get(), &process_env_overrides) })
+    if !loosened.is_empty() {
+        c.enroll.announce_owner_change(caller).await;
+    }
+    Ok(result(c, &c.config.get(), p.extended).await)
 }
 
 #[cfg(test)]
@@ -472,28 +706,53 @@ mod tests {
         let keys: Vec<_> = whitelisted_keys().collect();
         assert!(keys.contains(&"hub.group"));
         for k in &keys {
-            for banned in ["agents", "workspace", "enroll"] {
-                assert!(!k.starts_with(&format!("{banned}.")), "{k}");
+            // 只有 `workspace.*` 里这三个（目录范围要主人确认，保留天数是清理节奏）；根目录本身启动时才读，不在
+            assert!(
+                !k.starts_with("workspace.")
+                    || matches!(
+                        *k,
+                        "workspace.link_roots" | "workspace.trash_retention_days" | "workspace.scratch_retention_days"
+                    ),
+                "{k}"
+            );
+            for banned in ["agents.env", "enroll"] {
+                assert!(!k.starts_with(&format!("{banned}.")) && *k != banned, "{k}");
             }
             // `hub.group` 是显示用的标签，在名单里；`hub.url` / `hub.name` 不在
             assert!(!matches!(*k, "hub.url" | "hub.name"), "{k}");
         }
-        // 按 agent 的键：命令、环境、开关、默认值（有自己的带门禁的接口）、危险模式标记都不在
+        // 固定的 agents.* 键只有探测周期
+        assert!(keys.iter().filter(|k| k.starts_with("agents.")).eq(["agents.probe_interval"].iter()));
+        // 按 agent 的键：命令、环境、默认值（有自己的带门禁的接口）都不在；放宽类的（`dangerous_modes`）要主人确认
         for tail in agent_spec_tails() {
             assert!(
-                !matches!(tail, "command" | "env" | "enabled" | "dangerous_modes" | "additional_models")
-                    && !tail.starts_with("default_"),
+                !matches!(tail, "command" | "env" | "additional_models") && !tail.starts_with("default_"),
                 "{tail}"
             );
         }
-        for banned in [
-            "permissions.allow_session_env",
-            "permissions.session_env_allow",
-            "preview.allow_ports",
-            "sessions.max_attachment_bytes",
-            "sessions.history_retention",
-        ] {
+        for banned in ["workspace.root", "workspace.extra_roots", "preview.allow_ports", "hub.url", "enroll.approval"] {
             assert!(!keys.contains(&banned), "{banned}");
+        }
+        // 每个放宽类的键都有放宽判断，也只有它们有
+        for spec in SPECS {
+            assert_eq!(
+                matches!(spec.edit, Edit::Tighten(_)),
+                matches!(
+                    spec.key,
+                    "workspace.link_roots"
+                        | "workspace.trash_retention_days"
+                        | "workspace.scratch_retention_days"
+                        | "sessions.history_retention"
+                        | "permissions.allow_dangerous_modes"
+                        | "permissions.allow_session_env"
+                        | "permissions.session_env_allow"
+                        | "preview.enabled"
+                        | "twin.enabled"
+                        | "twin.accept_links"
+                ),
+                "{}",
+                spec.key
+            );
         }
     }
 
@@ -505,7 +764,11 @@ mod tests {
         let list = items(&cfg, &no_env);
         let agents = cfg.agents.agent.len() + cfg.agents.acp.len();
         assert_eq!(list.len(), SPECS.len() + agents * AGENT_SPECS.len());
-        assert!(list[..SPECS.len()].iter().all(|i| !i.key.starts_with("agents.")), "fixed keys come first");
+        assert_eq!(
+            list[..SPECS.len()].iter().map(|i| i.key.as_str()).collect::<Vec<_>>(),
+            whitelisted_keys().collect::<Vec<_>>(),
+            "fixed keys come first"
+        );
         let get = |k: &str| list.iter().find(|i| i.key == k).unwrap();
 
         let c = get("sessions.max_concurrent");
@@ -560,8 +823,8 @@ mod tests {
         for key in [
             "agents.claude-code.command",
             "agents.claude-code.env",
-            "agents.claude-code.enabled",
             "agents.claude-code.default_mode",
+            "agents.claude-code.additional_models",
             // 不认识的 agent、写错了位置的 ACP / 内置 agent
             "agents.ghost.start_timeout",
             "agents.acp.claude-code.start_timeout",
@@ -570,14 +833,11 @@ mod tests {
             "judge.backends.local.api_key",
             "judge.backends.local.kind",
             "workspace.root",
-            "workspace.link_roots",
+            "workspace.extra_roots",
             "hub.url",
             "enroll.approval",
-            "permissions.allow_session_env",
-            "permissions.session_env_allow",
             "preview.allow_ports",
-            "sessions.max_attachment_bytes",
-            "sessions.history_retention",
+            "agents.probe_timeout",
             // 更新检查是机器主人在 config.toml / 环境变量里的决定，不远程改（ADR-57）
             "update.check",
             "no.such.key",
@@ -622,25 +882,279 @@ mod tests {
         }
     }
 
+    fn loosens(cfg: &Config, key: &str, v: Value) -> bool {
+        let p = plan(cfg, &[ch(key, v)], &no_env).unwrap();
+        assert!(p.len() <= 1);
+        p.first().is_some_and(|x| x.loosens)
+    }
+
     #[test]
-    fn the_two_security_switches_can_only_be_turned_off() {
+    fn a_bool_switch_loosens_only_from_false_to_true() {
         let mut cfg = Config::default();
-        for key in ["permissions.allow_dangerous_modes", "preview.enabled"] {
-            // true -> false：放行
-            cfg.permissions.allow_dangerous_modes = true;
-            cfg.preview.enabled = true;
-            let p = plan(&cfg, &[ch(key, json!(false))], &no_env).unwrap();
-            assert_eq!((p.len(), p[0].old.clone(), p[0].new.clone()), (1, json!(true), json!(false)));
-            // 已经是 true 再给 true：空操作
-            assert!(plan(&cfg, &[ch(key, json!(true))], &no_env).unwrap().is_empty());
-            // false -> true：放宽，拒绝
-            cfg.permissions.allow_dangerous_modes = false;
-            cfg.preview.enabled = false;
-            let e = plan(&cfg, &[ch(key, json!(true))], &no_env);
-            assert_eq!(err_of(e), (ErrorCode::Forbidden, Some(key.into()), Some("tighten_only".into())));
-            // false -> false：空操作
-            assert!(plan(&cfg, &[ch(key, json!(false))], &no_env).unwrap().is_empty());
+        for key in [
+            "permissions.allow_dangerous_modes",
+            "permissions.allow_session_env",
+            "preview.enabled",
+            "twin.enabled",
+            "twin.accept_links",
+        ] {
+            for (old, new, want) in [(true, false, false), (false, true, true)] {
+                cfg.permissions.allow_dangerous_modes = old;
+                cfg.permissions.allow_session_env = old;
+                cfg.preview.enabled = old;
+                cfg.twin.enabled = old;
+                cfg.twin.accept_links = old;
+                let p = plan(&cfg, &[ch(key, json!(new))], &no_env).unwrap();
+                assert_eq!((p.len(), p[0].old.clone(), p[0].new.clone()), (1, json!(old), json!(new)), "{key}");
+                assert_eq!(p[0].loosens, want, "{key}: {old} -> {new}");
+                // 和现在一样：空操作，不是放宽
+                assert!(plan(&cfg, &[ch(key, json!(old))], &no_env).unwrap().is_empty(), "{key}");
+            }
         }
+    }
+
+    #[test]
+    fn a_grow_list_loosens_when_an_entry_is_added() {
+        let mut cfg = Config::default();
+        cfg.workspace.link_roots = vec!["~/a".into(), "~/b".into()];
+        cfg.permissions.session_env_allow = vec!["FOO".into(), "BAR_*".into()];
+        for (key, same, fewer, more, swapped) in [
+            (
+                "workspace.link_roots",
+                json!(["~/a", "~/b"]),
+                json!(["~/a"]),
+                json!(["~/a", "~/b", "/srv"]),
+                json!(["~/a", "/srv"]),
+            ),
+            (
+                "permissions.session_env_allow",
+                json!(["FOO", "BAR_*"]),
+                json!(["FOO"]),
+                json!(["FOO", "BAR_*", "BAZ"]),
+                json!(["FOO", "BAZ"]),
+            ),
+        ] {
+            assert!(plan(&cfg, &[ch(key, same.clone())], &no_env).unwrap().is_empty(), "{key}: no-op");
+            assert!(!loosens(&cfg, key, fewer), "{key}: removing is free");
+            assert!(!loosens(&cfg, key, json!([])), "{key}: clearing is free");
+            assert!(loosens(&cfg, key, more), "{key}: adding needs the password");
+            assert!(loosens(&cfg, key, swapped), "{key}: replacing one entry adds one");
+            // 只是调换顺序：写，但不是放宽
+            let mut reordered = same.as_array().unwrap().clone();
+            reordered.reverse();
+            assert!(!loosens(&cfg, key, Value::Array(reordered)), "{key}: reordering is free");
+        }
+    }
+
+    #[test]
+    fn a_shrink_list_loosens_when_an_entry_is_removed() {
+        let mut cfg = Config::default();
+        cfg.agents.agent.get_mut("codex").unwrap().dangerous_modes = vec!["yolo".into(), "full".into()];
+        let key = "agents.codex.dangerous_modes";
+        assert!(plan(&cfg, &[ch(key, json!(["yolo", "full"]))], &no_env).unwrap().is_empty());
+        assert!(!loosens(&cfg, key, json!(["yolo", "full", "extra"])), "marking more modes dangerous is free");
+        assert!(loosens(&cfg, key, json!(["yolo"])), "unmarking one is a loosening");
+        assert!(loosens(&cfg, key, json!([])));
+        assert!(loosens(&cfg, key, json!(["yolo", "other"])), "replacing drops `full`");
+        assert!(!loosens(&cfg, key, json!(["full", "yolo"])));
+    }
+
+    #[test]
+    fn a_shorter_history_retention_is_the_loosening() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.sessions.history_retention, "forever");
+        let key = "sessions.history_retention";
+        // forever -> 有期限：缩短
+        assert!(loosens(&cfg, key, json!("90d")));
+        assert!(plan(&cfg, &[ch(key, json!("forever"))], &no_env).unwrap().is_empty());
+        cfg.sessions.history_retention = "30d".into();
+        assert!(loosens(&cfg, key, json!("7d")));
+        assert!(loosens(&cfg, key, json!("24h")));
+        assert!(!loosens(&cfg, key, json!("90d")));
+        assert!(!loosens(&cfg, key, json!("forever")));
+        assert!(!loosens(&cfg, key, json!("5w")), "5w = 35d is longer than 30d");
+        assert!(!loosens(&cfg, key, json!("720h")), "same length, different spelling");
+        // 格式和下限
+        let bad = |v: Value| err_of(plan(&cfg, &[ch(key, v)], &no_env));
+        assert_eq!(bad(json!("soon")).2.as_deref(), Some("format"));
+        assert_eq!(bad(json!("0")).2.as_deref(), Some("format"), "0 would delete all history");
+        assert_eq!(bad(json!("12h")).2.as_deref(), Some("format"));
+        assert_eq!(bad(json!(7)).2.as_deref(), Some("type"));
+        assert_eq!(bad(json!("x".repeat(33))).2.as_deref(), Some("range"));
+    }
+
+    #[test]
+    fn loosening_is_reported_per_change_and_validation_still_comes_first() {
+        let mut cfg = Config::default();
+        cfg.preview.enabled = false;
+        let p = plan(
+            &cfg,
+            &[ch("log.level", json!("debug")), ch("preview.enabled", json!(true)), ch("twin.enabled", json!(false))],
+            &no_env,
+        )
+        .unwrap();
+        assert_eq!(
+            p.iter().map(|x| (x.key.as_str(), x.loosens)).collect::<Vec<_>>(),
+            [("log.level", false), ("preview.enabled", true), ("twin.enabled", false)]
+        );
+        // 同时有放宽和不合法的值：先报不合法
+        let e = plan(&cfg, &[ch("preview.enabled", json!(true)), ch("log.level", json!("loud"))], &no_env);
+        assert_eq!(err_of(e), (ErrorCode::Invalid, Some("log.level".into()), Some("format".into())));
+        // 放宽的键被环境变量覆盖：env_override
+        let e = plan(&cfg, &[ch("preview.enabled", json!(true))], &|k| k == "preview.enabled");
+        assert_eq!(err_of(e).2.as_deref(), Some("env_override"));
+    }
+
+    #[test]
+    fn list_values_are_validated_per_entry_and_capped() {
+        let cfg = Config::default();
+        let bad = |key: &str, v: Value| err_of(plan(&cfg, &[ch(key, v)], &no_env));
+        let k = "permissions.session_env_allow";
+        assert_eq!(bad(k, json!("FOO")).2.as_deref(), Some("type"));
+        assert_eq!(bad(k, json!(["FOO", 3])).2.as_deref(), Some("type"));
+        assert_eq!(bad(k, json!(["*"])).2.as_deref(), Some("format"), "a bare * is not a wildcard");
+        assert_eq!(bad(k, json!(["A B"])).2.as_deref(), Some("format"));
+        assert_eq!(bad(k, json!([""])).2.as_deref(), Some("format"));
+        assert_eq!(bad(k, json!(["A".repeat(129)])).2.as_deref(), Some("range"));
+        let many: Vec<String> = (0..65).map(|i| format!("V{i}")).collect();
+        assert_eq!(bad(k, json!(many)).2.as_deref(), Some("range"));
+        let k = "workspace.link_roots";
+        assert_eq!(bad(k, json!(["relative/path"])).2.as_deref(), Some("format"));
+        assert_eq!(bad(k, json!(["~user/x"])).2.as_deref(), Some("format"));
+        assert_eq!(bad(k, json!(["/ok", "/a\u{7}b"])).2.as_deref(), Some("format"));
+        assert_eq!(bad(k, json!([format!("/{}", "a".repeat(1024))])).2.as_deref(), Some("range"));
+        for ok in [json!(["~"]), json!(["~/work", "/srv/x"]), json!([])] {
+            assert!(plan(&cfg, &[ch(k, ok)], &no_env).is_ok());
+        }
+        // 重复的条目只留第一个，写进 TOML 的是数组
+        let p = plan(&cfg, &[ch("permissions.session_env_allow", json!(["B", "A", "B"]))], &no_env).unwrap();
+        assert_eq!(p[0].new, json!(["B", "A"]));
+        assert_eq!(p[0].toml.to_string().trim(), r#"["B", "A"]"#);
+        let k = "agents.codex.dangerous_modes";
+        assert_eq!(bad(k, json!(["has space"])).2.as_deref(), Some("format"));
+        assert_eq!(bad(k, json!(["x".repeat(65)])).2.as_deref(), Some("range"));
+        assert!(plan(&cfg, &[ch(k, json!(["bypassPermissions"]))], &no_env).is_ok());
+    }
+
+    #[test]
+    fn list_items_are_hidden_unless_asked_for_and_keep_the_old_shape_otherwise() {
+        let cfg = Config::default();
+        let all = items(&cfg, &no_env);
+        let plain = items_for(&cfg, &no_env, false);
+        let extended = items_for(&cfg, &no_env, true);
+        assert_eq!(extended, all);
+        assert!(plain.iter().all(|i| i.kind != ConfigValueKind::List));
+        assert!(all.iter().any(|i| i.kind == ConfigValueKind::List));
+        assert_eq!(plain.len() + all.iter().filter(|i| !known_to_old_clients(i)).count(), all.len());
+        let l = all.iter().find(|i| i.key == "workspace.link_roots").unwrap();
+        assert_eq!((l.value.clone(), l.editable, l.max), (json!(["~"]), ConfigEditable::TightenOnly, Some(32)));
+        let d = all.iter().find(|i| i.key == "agents.codex.dangerous_modes").unwrap();
+        assert_eq!((d.value.clone(), d.editable, d.max), (json!([]), ConfigEditable::TightenOnly, Some(32)));
+    }
+
+    #[test]
+    fn exactly_the_lists_and_the_non_switch_tighten_only_items_are_hidden_without_extended() {
+        let cfg = Config::default();
+        let all = items(&cfg, &no_env);
+        let shown: Vec<String> = items_for(&cfg, &no_env, false).into_iter().map(|i| i.key).collect();
+        let mut hidden: Vec<String> = all.iter().map(|i| i.key.clone()).filter(|k| !shown.contains(k)).collect();
+        hidden.sort_unstable();
+        let mut want: Vec<String> = [
+            "workspace.link_roots",
+            "workspace.trash_retention_days",
+            "workspace.scratch_retention_days",
+            "sessions.history_retention",
+            "permissions.session_env_allow",
+        ]
+        .map(String::from)
+        .into();
+        want.extend(cfg.agents.agent.keys().map(|id| format!("agents.{id}.dangerous_modes")));
+        want.extend(cfg.agents.acp.keys().map(|id| format!("agents.acp.{id}.dangerous_modes")));
+        want.sort_unstable();
+        assert_eq!(hidden, want);
+        // 开关型的 tighten_only（旧客户端懂「只能关掉」）照常给
+        for k in ["preview.enabled", "twin.enabled", "permissions.allow_dangerous_modes", "agents.codex.enabled"] {
+            assert!(shown.iter().any(|s| s == k), "{k}");
+        }
+    }
+
+    #[test]
+    fn re_enabling_an_agent_is_loosening_and_turning_it_off_is_not() {
+        let mut cfg = Config::default();
+        let enabled = |cfg: &Config, key: &str, v: bool| {
+            plan(cfg, &[ch(key, json!(v))], &no_env).unwrap().first().is_some_and(|x| x.loosens)
+        };
+        assert!(!enabled(&cfg, "agents.codex.enabled", false));
+        assert!(!enabled(&cfg, "agents.acp.opencode.enabled", false));
+        cfg.agents.agent.get_mut("codex").unwrap().enabled = false;
+        assert!(enabled(&cfg, "agents.codex.enabled", true));
+        assert!(!enabled(&cfg, "agents.codex.enabled", false));
+        let item = items(&cfg, &no_env).into_iter().find(|i| i.key == "agents.codex.enabled").unwrap();
+        assert_eq!(item.editable, ConfigEditable::TightenOnly);
+    }
+
+    #[test]
+    fn shortening_trash_and_scratch_retention_loosens_and_zero_is_the_longest() {
+        let mut cfg = Config::default();
+        for key in ["workspace.trash_retention_days", "workspace.scratch_retention_days"] {
+            let set_old = |cfg: &mut Config, days: u32| {
+                if key == "workspace.trash_retention_days" {
+                    cfg.workspace.trash_retention_days = days;
+                } else {
+                    cfg.workspace.scratch_retention_days = days;
+                }
+            };
+            let loosens = |cfg: &Config, new: u64| {
+                plan(cfg, &[ch(key, json!(new))], &no_env).unwrap().first().is_some_and(|x| x.loosens)
+            };
+            set_old(&mut cfg, 30);
+            assert!(loosens(&cfg, 7), "{key}: 30 -> 7 shortens");
+            assert!(loosens(&cfg, 1), "{key}");
+            assert!(!loosens(&cfg, 90), "{key}: lengthening is free");
+            assert!(!loosens(&cfg, 0), "{key}: 0 (never clean up) is the longest");
+            assert!(!loosens(&cfg, 30), "{key}: no change");
+            set_old(&mut cfg, 0);
+            assert!(loosens(&cfg, 365), "{key}: 0 -> 365 shortens");
+            assert!(!loosens(&cfg, 0), "{key}");
+            let item = items(&cfg, &no_env).into_iter().find(|i| i.key == key).unwrap();
+            assert_eq!((item.kind, item.editable), (ConfigValueKind::Int, ConfigEditable::TightenOnly));
+        }
+    }
+
+    #[test]
+    fn the_new_any_keys_have_sane_ranges() {
+        let cfg = Config::default();
+        let bad = |key: &str, v: Value| err_of(plan(&cfg, &[ch(key, v)], &no_env));
+        let ok = |key: &str, v: Value| plan(&cfg, &[ch(key, v)], &no_env).is_ok();
+        // 附件：1 MiB – 20 MiB（一条消息的附件合计上限）
+        assert!(
+            ok("sessions.max_attachment_bytes", json!("1MiB")) && ok("sessions.max_attachment_bytes", json!("20MiB"))
+        );
+        assert_eq!(bad("sessions.max_attachment_bytes", json!("512KiB")).2.as_deref(), Some("format"));
+        assert_eq!(bad("sessions.max_attachment_bytes", json!("21MiB")).2.as_deref(), Some("format"));
+        assert_eq!(bad("sessions.max_attachment_bytes", json!("lots")).2.as_deref(), Some("format"));
+        assert_eq!(bad("sessions.max_attachment_bytes", json!(5)).2.as_deref(), Some("type"));
+        assert!(ok("worktree.include_max_bytes", json!("1MiB")) && ok("worktree.include_max_bytes", json!("1GiB")));
+        assert_eq!(bad("worktree.include_max_bytes", json!("2GiB")).2.as_deref(), Some("format"));
+        assert_eq!(bad("worktree.include_max_bytes", json!("1KiB")).2.as_deref(), Some("format"));
+        // 天数：0 = 不自动清理
+        for key in ["workspace.trash_retention_days", "workspace.scratch_retention_days"] {
+            assert!(ok(key, json!(0)) && ok(key, json!(3650)), "{key}");
+            assert_eq!(bad(key, json!(3651)).2.as_deref(), Some("range"), "{key}");
+            assert_eq!(bad(key, json!(-1)).2.as_deref(), Some("type"), "{key}");
+        }
+        assert!(ok("worktree.include_max_files", json!(1)) && ok("worktree.include_max_files", json!(100_000)));
+        assert_eq!(bad("worktree.include_max_files", json!(0)).2.as_deref(), Some("range"));
+        assert!(ok("agents.probe_interval", json!("1m")) && ok("agents.probe_interval", json!("24h")));
+        assert_eq!(bad("agents.probe_interval", json!("59s")).2.as_deref(), Some("range"));
+        assert_eq!(bad("agents.probe_interval", json!("25h")).2.as_deref(), Some("range"));
+        // 每个 agent 的 enabled
+        assert!(ok("agents.codex.enabled", json!(false)) && ok("agents.acp.opencode.enabled", json!(false)));
+        assert_eq!(bad("agents.codex.enabled", json!("no")).2.as_deref(), Some("type"));
+        let mut cfg = Config::default();
+        cfg.agents.agent.get_mut("codex").unwrap().enabled = false;
+        let p = plan(&cfg, &[ch("agents.codex.enabled", json!(true))], &no_env).unwrap();
+        assert_eq!((p[0].old.clone(), p[0].loosens), (json!(false), true));
     }
 
     #[test]

@@ -188,7 +188,7 @@ Jot down a to-do in two taps, hand it to an agent, and review the result when it
 - **Attachments.** Paste images for the model to see. Other files are copied into the session's working directory.
 - **Projects are folders.** Create, clone, or link an existing directory from any client.
 - **Several machines.** Pair as many nodes as you like and group them into spaces, such as home and work.
-- **Add a device without a pairing code.** Sign in, then unlock a node with its node password, or approve the request on a device that is already paired.
+- **Add a device without a pairing code.** Sign in, then unlock a node with its node password, or approve the request on a device that is already paired. Run `anycon passwd` once on the machine to set the password; it also confirms loosening changes to node settings made from a paired device.
 - **Web Push and email** notifications, an installable PWA, keyboard shortcuts and a command palette, English and Chinese.
 - **A hub for more than one person.** `multi` mode adds self-service sign-up and per-account quotas. Admins get a console for accounts, devices, and the audit log.
 
@@ -244,6 +244,7 @@ Installed agents are picked up automatically. Turn one off with `anycon config s
 - **The Web UI's code is served by the hub.** A malicious or compromised hub could serve modified JavaScript and read keys and plaintext in your browser. Using the Web UI therefore means trusting the operator of that hub. For sensitive use, **self-host the hub**, or use the **CLI / SDK**, whose code you install yourself.
 - Pairing codes are generated on the daemon and never sent to the hub. The default 16-character code holds up against offline guessing even by a malicious hub.
 - **Dev server previews** run on a separate domain and travel through their own Noise tunnel to the daemon. The hub sees that a preview is open and how much traffic it carries, not the pages. The preview loader is also served by the hub, so the same trust caveat as the Web UI applies.
+- **A paired device can change most node settings; loosening one needs the node password.** Tightening is free. Loosening (and adding or replacing an `api` judgement backend, which sends content to the model service you name) needs the node password, which must be set on the machine with `anycon passwd`; a remotely set password does not count. Allowing a preview port is the one loosening that needs no password, because a paired device can already reach local services through an agent. The agent command and environment, the hub address, the update check, the workspace roots and the enrollment settings stay machine-only. This is not a sandbox: a paired device can still drive an agent with a shell, which can edit `config.toml`, and a password typed in the Web UI is visible to the code the hub serves. See [docs/privacy.md](docs/privacy.md).
 - **What agents can do through Anycon is limited by guardrails, not isolation.** `anycon mcp`, to-dos, rules, and Twin each restrict what an agent may do (none of them can approve a permission request), but an agent with a shell can work around most of those limits.
 - **The daemon checks for updates once a day, unless you turn it off.** The request to `anycon.ai` carries the version, OS, and architecture, and no account, device, or node identifier.
 

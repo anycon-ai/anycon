@@ -15,8 +15,13 @@ pub const NODE_AUDIT: &str = "node.audit";
 pub const NODE_SET_AGENT_DEFAULTS: &str = "node.set_agent_defaults";
 /// 可以远程查看的配置项（白名单，ADR-43）。
 pub const NODE_GET_CONFIG: &str = "node.get_config";
-/// 远程修改白名单里的配置项；安全相关的键只能收紧（ADR-43）。
+/// 远程修改白名单里的配置项；安全相关的键收紧随意，放宽要节点口令（ADR-43、ADR-70）。
 pub const NODE_SET_CONFIG: &str = "node.set_config";
+/// 新建或整体替换一个判断后端（`[judge.backends.<name>]`；params = NodeSetJudgeBackendParams → JudgeInfo）。
+/// `kind = api` 要主人确认（节点口令）。
+pub const NODE_SET_JUDGE_BACKEND: &str = "node.set_judge_backend";
+/// 删除一个判断后端，并清掉指向它的 `judge.extract` / `triage` / `advisor`（params = NodeDeleteJudgeBackendParams → JudgeInfo）。
+pub const NODE_DELETE_JUDGE_BACKEND: &str = "node.delete_judge_backend";
 /// daemon 日志文件的尾部。
 pub const NODE_LOGS: &str = "node.logs";
 
@@ -225,6 +230,8 @@ pub const PREVIEW_CLOSE: &str = "preview.close";
 pub const PREVIEW_LIST: &str = "preview.list";
 /// 可以预览的本机端口（params = PreviewPortsParams → PreviewPortsResult）。
 pub const PREVIEW_PORTS: &str = "preview.ports";
+/// 把一个端口加进 / 移出 `preview.allow_ports`（params = PreviewSetPortAllowedParams → PreviewSetPortAllowedResult）。
+pub const PREVIEW_SET_PORT_ALLOWED: &str = "preview.set_port_allowed";
 
 /// 方向：C→D 请求，或 D→C 通知。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -263,8 +270,10 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(NODE_AUDIT, Some("NodeAuditParams"), Some("NodeAuditResult")),
     req(NODE_SET_AGENT_DEFAULTS, Some("NodeSetAgentDefaultsParams"), None),
     req(NODE_TWIN_LINK_CODE, None, Some("NodeTwinLinkCodeResult")),
-    req(NODE_GET_CONFIG, None, Some("NodeConfigResult")),
+    req(NODE_GET_CONFIG, Some("NodeGetConfigParams"), Some("NodeConfigResult")),
     req(NODE_SET_CONFIG, Some("NodeSetConfigParams"), Some("NodeConfigResult")),
+    req(NODE_SET_JUDGE_BACKEND, Some("NodeSetJudgeBackendParams"), Some("JudgeInfo")),
+    req(NODE_DELETE_JUDGE_BACKEND, Some("NodeDeleteJudgeBackendParams"), Some("JudgeInfo")),
     req(NODE_LOGS, Some("NodeLogsParams"), Some("NodeLogsResult")),
     req(NODE_ENROLL_LIST, None, Some("NodeEnrollListResult")),
     req(NODE_ENROLL_APPROVE, Some("NodeEnrollApproveParams"), Some("NodeEnrollApproveResult")),
@@ -378,6 +387,7 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(PREVIEW_CLOSE, Some("PreviewCloseParams"), None),
     req(PREVIEW_LIST, None, Some("PreviewListResult")),
     req(PREVIEW_PORTS, Some("PreviewPortsParams"), Some("PreviewPortsResult")),
+    req(PREVIEW_SET_PORT_ALLOWED, Some("PreviewSetPortAllowedParams"), Some("PreviewSetPortAllowedResult")),
 ];
 
 #[cfg(test)]

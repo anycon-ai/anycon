@@ -18,7 +18,8 @@ export function twinHead(node: Pick<NodeEntry, 'conn'>, entry: NodeTwin | undefi
   return 'unknown'
 }
 
-export function twinHeadLabel(t: TFunction, head: TwinHead): string {
+/** `managed`：节点支持在 Web UI 里改设置——「本机关闭」时说怎么在节点设置里重新打开，而不是去机器上改配置。 */
+export function twinHeadLabel(t: TFunction, head: TwinHead, managed = false): string {
   switch (head) {
     case 'offline':
       return t('twin.offline')
@@ -27,7 +28,7 @@ export function twinHeadLabel(t: TFunction, head: TwinHead): string {
     case 'failed':
       return t('twin.loadFailed')
     case 'disabled':
-      return t('twin.machineDisabled')
+      return t(managed ? 'twin.machineDisabledManaged' : 'twin.machineDisabled')
     default:
       return t(`twin.state.${head}`)
   }

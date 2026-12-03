@@ -86,6 +86,9 @@ pub struct PreviewListResult {
 pub struct PreviewPortsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionId>,
+    /// 同时列出现在不能预览的本机监听端口（结果的 `blocked`）。带 `session_id` 时忽略。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_blocked: bool,
 }
 
 /// 这个端口为什么允许预览（spec/daemon.md § 19.3）。
@@ -125,6 +128,39 @@ pub enum PreviewDetection {
 pub struct PreviewPortsResult {
     pub ports: Vec<PreviewPort>,
     pub detection: PreviewDetection,
+    /// 请求带了 `include_blocked` 时给出：绑在回环 / 通配地址上、按端口策略现在不能预览的监听端口（含混合归属的端口），
+    /// 按端口排序，最多 200 个；探测不可用时是空数组。不带 `include_blocked` 时没有这个字段。
+    /// 用 `preview.set_port_allowed` 把其中的端口加进 `preview.allow_ports`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<Vec<PreviewBlockedPort>>,
+}
+
+/// `preview.ports.blocked` 的一项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PreviewBlockedPort {
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// 进程名（可执行文件名，不含参数）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+}
+
+/// `preview.set_port_allowed` 参数：把 `port` 加进（`allowed = true`）/ 移出 `preview.allow_ports`。
+/// 端口不在 1–65535、是本机 hub 的端口、加进去会超过 64 个 → `invalid`（`data.field = "port"`）；
+/// `preview.allow_ports` 被 `ANYCON_*` 环境变量覆盖 → `forbidden`（`data.reason = "env_override"`）。
+/// 已经在 / 本来就不在名单里是成功的空操作（不写文件、不进审计）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PreviewSetPortAllowedParams {
+    /// 用 32 位整数收：超出范围的值回 `invalid` 而不是解析失败。
+    pub port: u32,
+    pub allowed: bool,
+}
+
+/// `preview.set_port_allowed` 结果：写入之后 `preview.allow_ports` 的内容，升序。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PreviewSetPortAllowedResult {
+    pub allow_ports: Vec<u16>,
 }
 
 /// 隧道握手第二条消息（daemon → 预览页）的 payload，JSON。到这一条预览页才确认对端持有票据、是钉住的 daemon。

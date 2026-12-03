@@ -28,11 +28,14 @@ async fn keys_set_by_the_environment_are_read_only_remotely() {
     std::env::set_var("ANYCON_AGENTS__FAKE__START_TIMEOUT", "3m");
     // `ANYCON_LOG` 接管日志过滤：`log.level` 改了也不生效
     std::env::set_var("ANYCON_LOG", "debug");
+    // 列表键同样：环境变量里是 TOML 数组写法
+    std::env::set_var("ANYCON_WORKSPACE__LINK_ROOTS", r#"["/tmp"]"#);
 
     let td = TestDaemon::start().await;
     let mut c = td.client("web");
-    let r: NodeConfigResult = c.call(&td, methods::NODE_GET_CONFIG, json!({})).await.unwrap();
+    let r: NodeConfigResult = c.call(&td, methods::NODE_GET_CONFIG, json!({ "extended": true })).await.unwrap();
     for key in [
+        "workspace.link_roots",
         "sessions.max_concurrent",
         "preview.enabled",
         "log.level",
@@ -72,6 +75,9 @@ async fn keys_set_by_the_environment_are_read_only_remotely() {
         ("judge.daily_calls", json!(2)),
         ("rules.extract_auto", json!(false)),
         ("agents.fake.start_timeout", json!("5m")),
+        // 列表键：环境变量覆盖先于主人确认，不带口令也是 env_override
+        ("workspace.link_roots", json!(["/tmp", "/srv"])),
+        ("workspace.link_roots", json!([])),
     ] {
         let e = c
             .call::<Value>(
@@ -101,6 +107,7 @@ async fn keys_set_by_the_environment_are_read_only_remotely() {
     std::env::remove_var("ANYCON_SESSIONS__MAX_CONCURRENT");
     std::env::remove_var("ANYCON_PREVIEW__ENABLED");
     std::env::remove_var("ANYCON_LOG");
+    std::env::remove_var("ANYCON_WORKSPACE__LINK_ROOTS");
     for key in [
         "ANYCON_TWIN__ENABLED",
         "ANYCON_JUDGE__ADVISOR",

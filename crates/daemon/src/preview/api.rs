@@ -228,7 +228,10 @@ impl Preview {
         let snap = self.detector().snapshot().await;
         let sessions = self.d.sessions.preview_targets().await;
         let ports = ports::list_ports(&policy, &snap, &sessions, p.session_id.as_deref());
-        Ok(PreviewPortsResult { ports, detection: snap.detection() })
+        // 只有不限会话时才有「不能预览」的端口：带 `session_id` 是在问这个会话自己的端口
+        let blocked =
+            (p.include_blocked && p.session_id.is_none()).then(|| ports::list_blocked(&policy, &snap, &sessions));
+        Ok(PreviewPortsResult { ports, detection: snap.detection(), blocked })
     }
 }
 

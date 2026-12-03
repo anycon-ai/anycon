@@ -183,6 +183,11 @@
     "showMore": "Show {{count}} more",
     "fromTodo": "From the to-do list: {{count}}",
     "fromTodoRunning": "Running",
+    "children_one": "{{count}} sub-session",
+    "children_other": "{{count}} sub-sessions",
+    "childrenWorking": "Running",
+    "childrenRunning_one": "{{count}} sub-session running",
+    "childrenRunning_other": "{{count}} sub-sessions running",
     "accountSettings": "Account settings",
     "admin": "Admin",
     "signOut": "Sign out",
@@ -1228,6 +1233,10 @@
     "headingProject": "What should we do in {{project}}?",
     "headingScratch": "What should we work on?",
     "newProject": "New project…"
+  },
+  "sessionOrigin": {
+    "createdBy": "Created by <parent/>",
+    "gone": "The session that created this one no longer exists"
   },
   "fork": {
     "retryHistory": "Retry loading history",

@@ -29,6 +29,7 @@ import { PreviewView } from '@/features/preview/PreviewView'
 import { ApprovalBanner } from '@/components/ApprovalBanner'
 import { SelectionCapture } from '@/features/todos/ui/SelectionCapture'
 import { ArchivedBar } from '@/features/session/ui/ArchivedBar'
+import { CreatedByOrigin } from '@/features/session/ui/CreatedByOrigin'
 import { FollowUpBar, FollowUpChip, FollowUpToggle } from '@/features/session/ui/FollowUp'
 import { useInjectedRules } from '@/features/rules/useInjectedRules'
 import { ExtractMenu } from '@/features/rules/ui/ExtractMenu'
@@ -530,6 +531,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
         }
       />
       {summary?.forked_from ? <ForkOrigin key={`${nodeId}:${summary.forked_from.session_id}`} nodeId={nodeId} nodeParam={nodeParam} source={summary.forked_from} offline={offline} /> : null}
+      {summary?.origin_session ? <CreatedByOrigin nodeId={nodeId} nodeParam={nodeParam} originId={summary.origin_session} /> : null}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           {showChanges ? (

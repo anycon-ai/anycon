@@ -133,7 +133,7 @@ leader 一退出就清整个进程组——都来自 `common/child.rs`，和 Cla
   但仍然按 `question` 实现了（实测打开 `default_mode_request_user_input` 特性时在默认模式下也会来）。
 - `max_turns` / `max_budget_usd`：Codex 没有对应项，设置带它们 → `invalid_settings`。
 - `structured_output` 能力标 false：`turn/start.outputSchema` 存在，但 `SessionSettings` 里没有东西可以喂给它。
-- `rewind` false。
+- `rewind_files` false。`rewind` true，支持下文的分页对话回退。
 
 ## 握手与 thread
 

@@ -167,7 +167,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
         if (b.scope === 'files') {
           rows.push({ key: b.key, node: <div className="text-sm text-fg-muted">{t('rewind.filesRestored')}</div>, line: true })
         } else if (b.scope === 'conversation' || b.scope === 'both') {
-          const historical = (archivedBlocks.get(b.seq) ?? []).filter((block) => block.type !== 'rewind')
+          const historical = (archivedBlocks.get(b.seq) ?? []).filter((block) => block.type !== 'rewind' || block.scope === 'files')
           const folded = buildRows({
             ...p, blocks: historical, pending: [], readOnly: true, sessionId: undefined, onRespond: undefined,
             onRewind: undefined, onResendMessage: undefined, onRetryTurn: undefined, activity: null, git: undefined,

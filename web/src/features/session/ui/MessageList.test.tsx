@@ -593,6 +593,7 @@ it('folds rewound turns and expands them with no editing actions', async () => {
     { type: 'user_message', message_id: 'old', content: 'old prompt', by_device: 'me' },
     { type: 'turn_start', turn_id: 2, message_id: 'old' },
     { type: 'text_delta', text: 'old response' },
+    { type: 'rewind', scope: 'files', to_seq: 3, message_id: 'old', message_count: 1 },
     { type: 'rewind', scope: 'conversation', to_seq: 3, message_id: 'old', message_count: 1 },
     { type: 'user_message', message_id: 'new', content: 'new prompt', by_device: 'me' },
     { type: 'turn_start', turn_id: 3, message_id: 'new' },
@@ -604,6 +605,7 @@ it('folds rewound turns and expands them with no editing actions', async () => {
   const range = screen.getByTestId('rewound-history')
   expect(within(range).getByText('old prompt')).toBeInTheDocument()
   expect(within(range).getByText('old response')).toBeInTheDocument()
+  expect(within(range).getByText(/files restored/i)).toBeInTheDocument()
   expect(within(range).queryByRole('button', { name: 'Rewind to here' })).toBeNull()
   const buttons = screen.getAllByRole('button', { name: 'Rewind to here' })
   expect(buttons).toHaveLength(2)

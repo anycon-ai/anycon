@@ -3228,6 +3228,9 @@ impl Sessions {
             // 没有存活进程（idle 关闭 / daemon 重启 / ended）：没有 adapter 会替我们更新 `launch_args`，它是上次进程启动时
             // 的快照，里面可能还有刚被清掉的值。同步改掉，adapter 回落到它也拿不到旧值
             sync_launch_args(&mut st.row.launch_args, &merged);
+            if let Some(pending) = &mut st.row.pending_rewind {
+                sync_launch_args(&mut pending.launch_args, &merged);
+            }
         }
         self.persist(&st).await;
         self.emit(&mut st, Event::SettingsChanged { settings: merged.clone() }).await;

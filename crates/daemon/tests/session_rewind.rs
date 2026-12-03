@@ -90,10 +90,26 @@ async fn deferred_rewind_survives_archive_and_restart_and_supplies_the_fork_boun
     let mut f = Fx::new().await;
     f.td.fake.fork_supported.store(true, Ordering::SeqCst);
     let _: AgentListResult = f.call(methods::AGENT_LIST, json!({"refresh":true})).await.unwrap();
-    let sid = create(&mut f, "m1", "source turn").await;
+    let session: SessionSummary = f
+        .call(
+            methods::SESSION_CREATE,
+            json!({
+                "agent":"fake","project":"proj","message_id":"m1","prompt":"source turn",
+                "settings":{"system_prompt_append":"old instructions"},
+            }),
+        )
+        .await
+        .unwrap();
+    let sid = session.id;
     f.wait_status(&sid, SessionStatus::Idle).await;
     rewind(&mut f, &sid, "m1", RewindScope::Conversation).await.unwrap();
-    let pending = f.td.ctx.store.get_session(&sid).await.unwrap().unwrap().pending_rewind.unwrap();
+    let mut pending = f.td.ctx.store.get_session(&sid).await.unwrap().unwrap().pending_rewind.unwrap();
+    assert_eq!(pending.launch_args["system_prompt_append"], "old instructions");
+    let _: SessionSetSettingsResult = f
+        .call(methods::SESSION_SET_SETTINGS, json!({"session_id":sid,"settings":{},"clear":["system_prompt_append"]}))
+        .await
+        .unwrap();
+    pending.launch_args.as_object_mut().unwrap().remove("system_prompt_append");
     let _: Empty = f.call(methods::SESSION_ARCHIVE, json!({"session_id": sid})).await.unwrap();
     f.td.restart().await;
     f.c = f.td.client("after restart");

@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
-## [Unreleased]
+## [0.4.8] - 2026-12-03
 
 ### Added
 
@@ -21,6 +21,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Fork a Claude Code or Codex session from the Web session menu, `anycon fork`, or the TypeScript SDK. A fork inherits the source settings and can start in a new worktree at the source branch’s current commit while retaining the source worktree’s comparison base. Its own history and usage start fresh. The Web UI can show the source conversation up to the fork point.
 - Sessions an agent creates with `anycon new` or the MCP `create_session` tool now remember which session created them. In the Web UI’s sidebar they fold under that session as “n sub-sessions”, with a dot while one is working and a count of pending approvals, and the Recent group lists only the parent while any of them is running. The sub-session’s page links back to its parent. This applies when the parent is on the same node, in the same project and not archived. Sessions created before this update, and sessions created from an ACP agent, stay listed on their own.
 
+- Web UI: the sign-in page has a language menu under the card (Automatic / English / 中文), so the interface language can be changed before signing in. It sets the same per-browser preference as Settings → Appearance.
 - Web UI: editing an item that is handed to the twin shows a note under the notes field once they are longer than 8000 bytes: the current size, that the twin reads only the first 8000 bytes when it decides what to do, and that the dispatched agent still receives all of them. It does not block saving.
 
 ### Changed
@@ -451,6 +452,7 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
+[0.4.8]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.8
 [0.4.7]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.7
 [0.4.6]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.6
 [0.4.5]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.5

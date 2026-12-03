@@ -1,20 +1,18 @@
 // 文件预览（docs/spec/web.md § 4.7）：文本（shiki 高亮）、Markdown（渲染 / 源码）、图片、二进制。
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { AlertTriangle, ExternalLink, FileImage as FileImageIcon, FileText, ImageOff } from 'lucide-react'
+import { AlertTriangle, FileImage as FileImageIcon, FileText, ImageOff } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useInView } from '@/features/attachments/hooks'
 import { Markdown, type LocalFiles } from '@/components/Markdown'
-import { describePreviewError } from '@/features/preview/errors'
-import { openDirPreview } from '@/features/preview/openDir'
 import { formatBytes } from '@/lib/format'
 import { HIGHLIGHT_MAX_CHARS, highlightCode } from '@/lib/highlight'
-import { toast } from '@/stores/ui'
 import { cn } from '@/ui/cn'
 import { CopyButton, Segmented, Skeleton } from '@/ui/Misc'
 import { IMAGE_CHUNK_BYTES, IMAGE_MAX_BYTES, readImage, readText, TEXT_MAX_BYTES } from './api'
 import { DownloadButton } from './DownloadButton'
 import { useAsync, useObjectUrl } from './hooks'
 import { isWebPage } from './localPaths'
+import { OpenWebButton } from './OpenWebButton'
 import { ErrorBlock, Loading } from './parts'
 import { baseName, fileKind, parentOf, resolveLocalUrl } from './paths'
 
@@ -59,28 +57,6 @@ export function FilePreview({ nodeId, path, root, size, reloadKey, linkTo, dirTe
         />
       )}
     </div>
-  )
-}
-
-/** 头部按钮的样式（和下载按钮一样）。 */
-const HEADER_BUTTON = 'inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-fg-subtle hover:bg-bg-hover hover:text-fg'
-
-/** HTML 文件头部的「以网页打开」：在新标签页里经目录预览打开（ADR-62）。页面的脚本在预览 origin 里运行，不在 Web UI 里。 */
-function OpenWebButton({ nodeId, path, template }: { nodeId: string; path: string; template: string }) {
-  const { t } = useTranslation()
-  return (
-    <button
-      type="button"
-      className={HEADER_BUTTON}
-      onClick={() => void openDirPreview({ nodeId, fsPath: path, template, waitingText: t('markdown.opening'), onError: (e) => toast.error(describePreviewError(e, t, nodeId)) })}
-      aria-label={t('files.openWeb')}
-      title={t('files.openWebHint')}
-      data-testid="file-open-web"
-    >
-      <ExternalLink className="size-3.5" aria-hidden />
-      {/* 窄屏上只有图标：头部还要放文件名 */}
-      <span className="hidden sm:inline">{t('files.openWeb')}</span>
-    </button>
   )
 }
 

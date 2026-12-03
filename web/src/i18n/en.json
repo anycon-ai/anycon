@@ -3324,6 +3324,8 @@
     "filesTruncated": "Showing the first 1000 files.",
     "patchTruncated": "Showing only the first {{size}}.",
     "binaryNoPatch": "Binary file. No preview.",
+    "fileDownload": "Download {{name}}",
+    "fileOpenWeb": "Open {{name}} as web page",
     "emptyPatch": "No textual changes.",
     "file": {
       "added": "Added",

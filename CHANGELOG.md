@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- Web: each file in a session's Changes view has a Download button, and HTML files also have Open as web page (when the node supports folder previews), the same as in the file browser. Deleted files have neither, and the buttons are hidden while the node is offline.
+
 ## [0.4.8] - 2026-12-03
 
 ### Added

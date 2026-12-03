@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiError } from '@/api/client'
 import { keys, loginWithInvite, loginWithToken, useConfig, useMe } from '@/api/queries'
 import { CenterLayout } from '@/components/CenterLayout'
+import { LanguageMenu } from '@/components/LanguageMenu'
 import { EmailLogin } from '@/features/auth/EmailLogin'
 import { LegalNotice } from '@/features/auth/LegalNotice'
 import { OAuthButtons } from '@/features/auth/OAuthButtons'
@@ -25,7 +26,7 @@ import { Card, Skeleton } from '@/ui/Misc'
 
 /**
  * 登录页（spec/web.md § 4.1）。顺序：GitHub / Google → 邮箱 → token（只在 hub 提供时，有别的方式就折叠起来），
- * hub 配了服务条款 / 隐私政策的地址时最下面是指向它们的一行，再下面是「帮助与反馈」（登录不进来的人也找得到，ADR-67）。
+ * hub 配了服务条款 / 隐私政策的地址时最下面是指向它们的一行；卡片下面是语言切换和「帮助与反馈」（登录不进来的人也找得到，ADR-67）。
  * Web UI 里账号只在这一页创建（邀请页也转到这里）。
  * `oauthError` / `provider`：OAuth 回调失败时 hub 重定向带回来的 `?oauth_error=&provider=`。
  * 账号被停用（token / 邮箱验证码登录的 `403 account_suspended`，OAuth 的 `oauth_error=account_suspended`）时，表单上方是一条
@@ -240,7 +241,8 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
           </div>
         )}
       </Card>
-      <div className="mt-4 flex justify-center">
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
+        <LanguageMenu />
         <button type="button" onClick={() => setHelpOpen(true)} className="inline-flex items-center gap-1.5 text-xs text-fg-subtle hover:text-fg hover:underline" data-testid="login-help">
           <LifeBuoy className="size-3.5" aria-hidden />
           {t('help.title')}

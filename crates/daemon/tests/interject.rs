@@ -229,6 +229,7 @@ async fn only_messages_handed_to_the_running_turn_are_marked_as_interjections() 
     assert_eq!(delivered(&td, "hold this"), vec![(false, "hold this".to_string())]);
     assert_eq!(delivered(&td, "steer please"), vec![(true, "steer please".to_string())]);
     assert_eq!(delivered(&td, "a fresh turn"), vec![(false, "a fresh turn".to_string())]);
+    assert!(!trace(&history(&td, &mut a, &s.id).await).iter().any(|event| event.starts_with("delivery:m2")));
     td.shutdown().await;
 }
 

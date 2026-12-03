@@ -17,7 +17,7 @@ enabled = true
 | `configOptions` (`model` / `thought_level` / `mode`) | 模型、思考等级和模式原样取值，经 `session/set_config_option` 设置；忽略旧字段 `models` 的合成 id |
 | `default` / `accept-edits`、`auto`、`plan` | 前三项 normal，`plan` safe；只有 `auto` unattended；危险跳过权限的启动旗标不是模式 |
 | `agentCapabilities._meta.antigravity.systemPrompt.append = true` | `capabilities.system_prompt`；新会话的规则和追加送到 `session/new.params._meta.antigravity.systemPrompt.append`，续接不重发、已有会话不接受修改 |
-| `session/prompt`、`session/cancel` | 图像和文字、插话、取消；以最新 prompt 响应结束当前 turn，忽略被顶掉的响应。不推断插话已读 |
+| `session/prompt`、`session/cancel` | 图像和文字、插话、取消；以最新 prompt 响应结束当前 turn；该 prompt 正常完成时确认对应的插话。被顶掉的响应不足以确认 |
 | `session/request_permission` | 原生选项经 anycon 审批；一直等审批或提问时不能插话，已知待答则排到下一轮 |
 | `tool_call`、`tool_call_update` | PascalCase 的 `rawInput` 照常识别；shell 输出在形状完全匹配时去掉包装，保留退出码；编辑 diff 有旧文本表示修改 |
 | `PromptResponse.usage` | `inputTokens` / `outputTokens` / `cachedReadTokens` / `cachedWriteTokens` → `turn_done.usage` 中对应字段，不另加思考 token；`usage_update` 给当前上下文窗口，不是套餐额度 |

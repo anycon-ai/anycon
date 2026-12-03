@@ -3,7 +3,7 @@
 
 mod common;
 
-use anycon_agent_api::{Adapter, AdapterError, AgentEvent, PermissionDecision};
+use anycon_agent_api::{Adapter, AdapterError, AgentEvent, PermissionDecision, UserInput};
 use anycon_protocol::{AgentStatus, Event, FileChangeKind, ModeRisk, SessionSettings, TurnDoneReason};
 use common::*;
 
@@ -115,20 +115,28 @@ async fn steering_finishes_only_on_the_latest_prompt_and_cancel_handles_both() {
     for cancel in [false, true] {
         a.send(input("agy-hold")).await.unwrap();
         collect_until(&mut a, |e| matches!(e, AgentEvent::Event(Event::TextDelta { .. }))).await;
-        a.send(interject("agy-steer-hold")).await.unwrap();
+        a.send(UserInput { message_id: "held".into(), ..interject("agy-steer-hold") }).await.unwrap();
         if cancel {
             a.cancel().await.unwrap();
         } else {
-            a.send(interject("steered")).await.unwrap();
+            a.send(UserInput { message_id: "latest".into(), ..interject("steered") }).await.unwrap();
         }
         let evs = collect_until(&mut a, is_turn_done).await;
-        assert!(!evs.iter().any(|e| matches!(e, AgentEvent::InterjectionRead { .. })));
+        let confirmed: Vec<_> = evs
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::InterjectionRead { message_id } => Some(message_id.as_str()),
+                _ => None,
+            })
+            .collect();
         if cancel {
+            assert!(confirmed.is_empty(), "{evs:?}");
             assert!(matches!(
                 evs.last(),
                 Some(AgentEvent::Event(Event::TurnDone { reason: TurnDoneReason::Cancelled, .. }))
             ));
         } else {
+            assert_eq!(confirmed, ["latest"], "{evs:?}");
             assert_eq!(text_of(&evs), "steered");
             assert_usage_and_done(&evs);
         }

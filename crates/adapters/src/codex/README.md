@@ -453,7 +453,7 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters --test real_codex -- --i
 - 一条已经被 `turn/steer` 接受、但模型还没读到的插话，如果随后用户 `cancel`，会被 codex 连同 turn 一起丢掉（上面「steer 之后 interrupt」）。codex 不会把它找回来，adapter 也不重发（可能已经并入了历史）；
   adapter 发 `InterjectionRead` 说明哪些读到了，daemon 把收尾时已派发但尚未确认的插话标成 `message_delivery { uncertain }`，由用户决定要不要重发。只有 `cancel` 之后才到的插话会被退回队列、作为下一个 turn 发出。
   `userMessage` 通知和 `turn/completed` 在同一个有序通道里、由 daemon 的 driver 逐条处理，确认一定先于 `turn_done` 被处理，所以不会因为通知还没处理而误标。
-  不会标的情况：turn 以 `error` 收尾（比如接受之后进程崩溃）、daemon 在 turn 收尾前重启；确认丢失的情况（超过 8 MiB 被丢弃的 `userMessage` 通知）会多标。
+  进程崩溃或 turn 以 `error` 收尾时，daemon 给仍待确认的插话补标。daemon 启动恢复时也会补标未确认的消息。确认通知丢失时（例如超过 8 MiB 的 `userMessage` 被丢弃），已读消息也可能被标记。
 - 完整探测里 `account/read` 失败、而 `login status` 没变时，沿用的是同一个二进制上一次的权威判定：如果 `config.toml` 在这期间改了提供方而 `account/read` 又一直失败，要等它恢复才会更新（`login status` 看不出提供方）。
 
 ## 分叉

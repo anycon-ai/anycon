@@ -497,9 +497,11 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - turn 进行中收到的 `send`：`capabilities.interject` 为 true 且当前可插话时直接送入（`UserInput.interject = true`）。其余消息入队，turn 结束后作为下一 turn 发出，事件 `status { state: running, queued_messages: n }` 让客户端显示「1 条待发送」
 - **消息送达**（ADR-50）：daemon 接受的用户消息最终必须满足一项：agent 已确认读到、仍在可继续派发的队列里、已在事件日志中记下 `message_delivery` 标记。普通开轮消息（含合并的积压消息）以该轮的实际响应或 adapter 报告的正常完成确认，单纯进程启动或退出不构成确认。agent 自己开的 turn 和用户 turn 合并时，合并的输出只能在 adapter 报告正常完成后确认送达。
   - Codex 的 `turn/steer` 返回 `{turnId}` 表示请求已被接受。adapter 在主 thread 的 `userMessage` 条目带回 `clientUserMessageId` 时发 `AgentEvent::InterjectionRead { message_id }`。daemon 忽略重复或不认识的 id。Codex 实测：如果 interrupt 先于消息并入历史，插话可能随 turn 一起丢弃。
+  - Antigravity 在结束这一轮的最新 `session/prompt` 正常完成时确认该请求对应的插话，并在 `turn_done` 前发 `InterjectionRead`。被取代或被拒绝的请求无法从响应确认送达。
   - 插话进入 driver 的命令通道前即登记。异常收尾（出错、取消、进程退出或关闭事件通道）给仍未确认的插话各写一条 `message_delivery { message_id, state: uncertain }`，排在 `turn_done` 之前。正常收尾也会标记已派发但未确认的插话。如果 driver 还没取到插话命令，正常收尾后由当前 driver 按到达顺序退回积压，作为下一轮发送。
   - 仍待确认的当前 driver 拒收结果可以把消息按原顺序退回积压。旧 driver 的迟到失败补记尚缺的标记，已有标记或已确认时直接收尾。代号不匹配的结果不改变当前 driver 的计数，也不重新入队。
   - 新接受的消息与待确认记录在同一次数据库事务中写入。确认时移除待确认记录；标记时在同一次事务中移除该记录并追加事件，因此每条消息至多有一个标记。队列被清空时标记被移除的消息。daemon 关闭或启动恢复时，给仍待确认的消息补记标记，重新打开会话即可从历史读到。存量历史和导入事件保留原有标记。
+  - 开轮消息在首条响应前遇到可恢复错误时仍可能标为送达不确定。错误允许恢复只说明可以继续会话，无法证明 agent 看到了消息。agent 也可能已经把原消息写进原生历史，重发前可检查会话。
   - 客户端按 `message_id` 把标记挂到对应的用户消息上。Web 显示「可能没有送达」并提供「重发」，使用新的 `message_id` 和已有的附件引用；CLI 打印警告。消息可能已经被 agent 读到，重发由用户决定。
 - 关联项目的会话在插话之前、放行权限请求之前，以及每 2 秒（共享的周期任务，覆盖有 turn 在跑的会话和**没有 turn 但 agent 进程还活着**的会话）都复核一次项目目录（ADR-33 第 5 条）。目录变了：
   - 插话不送出，消息退回队列。队列在项目解析失败时**保留**（不清掉）：目录恢复之后再发消息，退回的和新的一起作为下一个 turn 发出；目录没恢复时再发，新消息也进队列、turn 以 `not_found` 失败，队列仍保留；`session.cancel` 清空队列；
@@ -509,7 +511,8 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - 取消已发出、插话还没有结果或队列里已有消息时，新消息一律入队。插话还没有结果时不开始下一轮。即使上一条插话已返回，只要队列仍非空，新消息也排在队尾，按到达顺序送给 agent
 - 插话失败**不是** turn 失败：adapter 返回 `TurnEnded`（turn 刚结束、`turn_done` 还没被 daemon 读到）或任何其它错误时，只要 driver 仍是当前这一代，daemon 就按消息原到达顺序放回队列，随下一轮发出，不 retire 进程、不让当前 turn 失败。adapter 收到 `interject = true` 时绝不自己开新 turn
 
-- Antigravity 插话发 `session/prompt`，先前的响应不会结束 turn，以最新请求的响应为准。已知有待答审批或提问时插话排到下一轮；如果请求已发出才收到 agy 的拒绝，保留原 turn 并提示重发。没有可靠的已读信号。没有 turn 时的 agent 输出、计划、工具调用或权限请求会开一个没有用户消息的 turn；没有 prompt 在跑、无待答请求、无未完工具且静默 30 秒才收尾：模型两步之间常常静默好几秒，窗口短了会把一次唤醒拆成多个 turn（多次 `turn_finished` 推送、派发会话的「经过」里多段不完整的报告）；代价是活动结束后会话多显示「运行中」最多 30 秒，静默超过 30 秒的两段活动仍是两轮（ADR-69）。`session/load` 重放不会开 turn。
+- 因进程退出或 daemon 检查失败等原因收尾、会话进入 `error` 时，剩下的积压消息留在队列里，直到下一次 `session.send` 才派发。
+- Antigravity 插话发 `session/prompt`，以最新请求的响应为准。已知有待答审批或提问时插话排到下一轮；如果请求已发出才收到 agy 的拒绝，保留原 turn 并提示重发。没有 turn 时的 agent 输出、计划、工具调用或权限请求会开一个没有用户消息的 turn；没有 prompt 在跑、无待答请求、无未完工具且静默 30 秒才收尾：模型两步之间常常静默好几秒，窗口短了会把一次唤醒拆成多个 turn（多次 `turn_finished` 推送、派发会话的「经过」里多段不完整的报告）；代价是活动结束后会话多显示「运行中」最多 30 秒，静默超过 30 秒的两段活动仍是两轮（ADR-69）。`session/load` 重放不会开 turn。
 
 ### 7.6 取消
 

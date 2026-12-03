@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anycon_agent_api::AgentEvent;
 use anycon_daemon::judge::{JudgeReply, Usage};
 use anycon_daemon::testutil::{FakeHubLink, FakeJudgeBackend, TestClient, TestDaemon};
 use anycon_protocol::methods::{self, Direction, REGISTRY};
@@ -270,10 +271,11 @@ async fn walk_session(w: &mut Walk<'_>) {
     w.call(methods::SESSION_WATCH, json!({ "session_id": sid, "rewind_events": true })).await;
     w.call(methods::SESSION_SEND, json!({ "session_id": sid, "message_id": "m2", "content": "say hello again" })).await;
     wait_idle(w, &sid).await;
-    // ---- session.read_file：库里记一次成功的「读文件」调用（会话空闲，seq 不会撞），再按调用 id 读回那张图
+    // ---- session.read_file：从假 agent 发出成功的「读文件」事件，再按调用 id 读回那张图
     let shot = w.td.dir.path().join("walk-shot.png");
     let shot_png = anycon_daemon::testutil::png_fixture(8, 8, 100, 1);
     std::fs::write(&shot, &shot_png).unwrap();
+    let handle = w.td.fake.last_handle();
     for event in [
         Event::ToolCall {
             id: "walk-read".into(),
@@ -286,9 +288,21 @@ async fn walk_session(w: &mut Walk<'_>) {
         },
         Event::ToolResult { id: "walk-read".into(), output: json!([]), is_error: false, detail: None },
     ] {
-        let seq = w.td.ctx.store.max_seq(&sid).await.unwrap() + 1;
-        let ev = SessionEvent { session_id: sid.clone(), seq, ts_ms: 1, turn_id: None, event };
-        w.td.ctx.store.append_event(&ev).await.unwrap();
+        handle.inject(AgentEvent::Event(event)).await;
+    }
+    let deadline = std::time::Instant::now() + T;
+    loop {
+        let history = w.call(methods::SESSION_HISTORY, json!({ "session_id": sid })).await;
+        if history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["event"]["type"] == "tool_result" && row["event"]["id"] == "walk-read")
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the read tool result was not recorded");
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let r = w
         .call(

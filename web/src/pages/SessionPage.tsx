@@ -608,7 +608,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
               onRetryTurn={running || offline || archived ? undefined : onRetryTurn}
               onResendMessage={offline || archived ? undefined : onResendMessage}
               onRewind={showRewind ? (block) => setRewindTarget({ sessionId, block }) : undefined}
-              onRestoreRewound={showRewind && agent?.capabilities.rewind_files ? (messageId) => setRewindTarget({ sessionId, block: { messageId, content: '' } }) : undefined}
+              onRestoreRewound={showRewind && agent?.capabilities?.rewind_files ? (messageId) => setRewindTarget({ sessionId, block: { messageId, content: '' } }) : undefined}
               rewindDisabledReason={rewindDisabledReason}
               resentMessageIds={resent}
               activity={isTurnActive(status) ? view?.activity : null}

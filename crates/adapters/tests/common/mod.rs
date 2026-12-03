@@ -28,6 +28,7 @@ pub fn fast_timings() -> Timings {
     Timings {
         interrupt_fallback: Duration::from_millis(400),
         control_timeout: Duration::from_secs(10),
+        file_rewind_timeout: Duration::from_secs(15),
         shutdown: ShutdownTimings { after_stdin_close: Duration::from_millis(150), grace: Duration::from_millis(600) },
     }
 }

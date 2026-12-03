@@ -240,7 +240,7 @@ for await (const ev of session.send('跑一下测试，把失败的修了')) {
 ## 隐私模型
 
 - 发现终端会话时，daemon 有上限地扫描本机 Claude Code 的会话文件，核对项目目录并提取可用的标题和短预览。Codex 和 ACP 由 daemon 启动的本机查询进程返回标题，Codex 还可返回第一条用户消息的开头。原生记录留在节点。daemon 不把标题和预览写进日志。已配对设备的远程请求走端到端加密的 Noise 通道，hub 只看到传输元数据。本机 CLI 经操作系统保护的本机 socket（Windows 上是命名管道）收结果，无需配对，也不走 Noise。
-- Claude Code 的文件检查点缺省开启。Claude Code 在本机配置目录保存编辑前的文件副本，并决定保留期。Anycon 不传输这些备份，也不将它们纳入 ZIP。可以在会话设置关闭「文件检查点」，或在节点配置里用 `agents.claude-code.default_options.file_checkpoints = false` 修改默认值。
+- Claude Code 的文件检查点缺省开启。Claude Code 在本机配置目录保存编辑前的文件副本，并决定保留期。Anycon 不传输这些备份，也不将它们纳入 ZIP。可以在会话设置关闭「File checkpoints」，或在节点配置里用 `agents.claude-code.default_options.file_checkpoints = false` 修改默认值。关闭后，Anycon 拉起 Claude Code 时省去 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING` 环境变量。如果 Claude Code 自己的 `settings.json` 启用了检查点，仍会产生备份。已有备份会保留。
 - 会话历史存在**你的机器**（daemon）上，不在 hub
 - daemon 和每个客户端之间走 **Noise 端到端加密**。hub 看得到的是元数据：哪个设备连哪个设备、什么时候、多少字节，加上设备名、账号标识这类账号层信息
 - **Web UI 的代码由 hub 下发**。一个恶意或被入侵的 hub 可以下发改过的 JavaScript，读走浏览器里的密钥和明文。所以用 Web UI 就是信任那个 hub 的运营者。隐私敏感的场景请**自建 hub**，或者用 **CLI / SDK**（代码是你自己装的）

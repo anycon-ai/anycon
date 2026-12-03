@@ -4,6 +4,7 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
+use anycon_daemon::testutil::InterjectFailure;
 use anycon_protocol::*;
 use common::wt::{reason, Fx};
 use serde_json::{json, Value};
@@ -42,16 +43,8 @@ async fn events(f: &mut Fx, sid: &str) -> Vec<SessionEvent> {
     history.events
 }
 
-async fn send(f: &mut Fx, sid: &str, id: &str, text: &str) {
-    let _: SessionSendResult = f
-        .call(
-            methods::SESSION_SEND,
-            json!({
-                "session_id":sid,"message_id":id,"content":text,
-            }),
-        )
-        .await
-        .unwrap();
+async fn send(f: &mut Fx, sid: &str, id: &str, text: &str) -> SessionSendResult {
+    f.call(methods::SESSION_SEND, json!({ "session_id": sid, "message_id": id, "content": text })).await.unwrap()
 }
 
 #[tokio::test]
@@ -94,10 +87,26 @@ async fn scopes_append_history_and_rewinds_can_reach_earlier_turns() {
 #[tokio::test]
 async fn queued_rewind_preserves_the_previous_turn_tail_and_removes_merged_messages() {
     let mut f = Fx::new().await;
+    f.td.fake.interject.store(true, Ordering::SeqCst);
+    f.td.fake.interject_folds_into_turn.store(true, Ordering::SeqCst);
+    let _: AgentListResult = f.call(methods::AGENT_LIST, json!({"refresh":true})).await.unwrap();
     let sid = create(&mut f, "m1", "hold").await;
     f.wait_status(&sid, SessionStatus::Running).await;
-    send(&mut f, &sid, "m2", "queued first").await;
-    send(&mut f, &sid, "m3", "queued second").await;
+    *f.td.fake.interject_failure.lock().unwrap() = Some(InterjectFailure::Hang);
+    let steer = send(&mut f, &sid, "m1-steer", "interjection for the first turn").await;
+    assert_eq!((steer.turn_id, steer.queued), (Some(1), false));
+    assert!(send(&mut f, &sid, "m2", "queued first").await.queued);
+    f.td.fake.interject_gate.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while f.td.ctx.sessions.in_flight_interjections(&sid).await != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first interjection should finish while turn 1 is active");
+    *f.td.fake.interject_failure.lock().unwrap() = None;
+    let later = send(&mut f, &sid, "m3", "queued second").await;
+    assert_eq!((later.turn_id, later.queued), (None, true));
     f.td.fake.handles.lock().unwrap()[0].release();
     f.wait_status(&sid, SessionStatus::Idle).await;
     let result = rewind(&mut f, &sid, "m2", RewindScope::Conversation).await.unwrap();
@@ -113,7 +122,71 @@ async fn queued_rewind_preserves_the_previous_turn_tail_and_removes_merged_messa
     assert!(store.is_rewound(&sid, *turn_seq, false).await.unwrap());
     let merged = store.find_user_message(&sid, "m3").await.unwrap().unwrap();
     assert!(merged < *turn_seq && store.is_rewound(&sid, merged, true).await.unwrap());
+    let steer = store.find_user_message(&sid, "m1-steer").await.unwrap().unwrap();
+    assert!(!store.is_rewound(&sid, steer, true).await.unwrap());
+    {
+        let handle = f.td.fake.last_handle();
+        let inputs = handle.inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 3);
+        let merged_input = &inputs[2];
+        assert!(!merged_input.interject);
+        assert!(
+            merged_input.content.find("queued first").unwrap() < merged_input.content.find("queued second").unwrap()
+        );
+    }
     assert_eq!(check(&mut f, &sid, "m3").await.target.reason.as_deref(), Some("not_turn_start"));
+}
+
+#[tokio::test]
+async fn an_earlier_message_whose_turn_was_rewound_cannot_be_a_target() {
+    let mut f = Fx::new().await;
+    let sid = create(&mut f, "initial", "start").await;
+    let idle = f.wait_status(&sid, SessionStatus::Idle).await;
+    let store = &f.td.ctx.store;
+    let seq = idle.last_seq;
+    let user = |id: &str| Event::UserMessage {
+        message_id: id.into(),
+        content: id.into(),
+        by_device: "local".into(),
+        attachments: vec![],
+    };
+    // 旧 driver 的插话在 target 之前收到，迟到的失败却让它在 target 那一轮之后才开轮。
+    for (offset, turn_id, event) in [
+        (1, None, user("late")),
+        (2, None, user("target")),
+        (3, Some(2), Event::TurnStart { turn_id: 2, message_id: "target".into() }),
+        (4, Some(3), Event::TurnStart { turn_id: 3, message_id: "late".into() }),
+    ] {
+        store
+            .append_event(&SessionEvent { session_id: sid.clone(), seq: seq + offset, ts_ms: 1, turn_id, event })
+            .await
+            .unwrap();
+    }
+    store.turn_start(&sid, 3, "late", 1).await.unwrap();
+    store.set_rewind_point(&sid, "late", idle.agent_session_id.as_deref().unwrap(), &json!({})).await.unwrap();
+    assert!(check(&mut f, &sid, "late").await.conversation.available);
+    f.td.ctx
+        .store
+        .append_event(&SessionEvent {
+            session_id: sid.clone(),
+            seq: seq + 5,
+            ts_ms: 1,
+            turn_id: None,
+            event: Event::Rewind {
+                message_id: "target".into(),
+                to_seq: seq + 2,
+                turn_seq: Some(seq + 3),
+                scope: RewindScope::Conversation,
+                message_count: 1,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(check(&mut f, &sid, "late").await.target.reason.as_deref(), Some("already_rewound"));
+    assert_eq!(
+        reason(&rewind(&mut f, &sid, "late", RewindScope::Conversation).await.unwrap_err()),
+        Some("already_rewound")
+    );
 }
 
 #[tokio::test]

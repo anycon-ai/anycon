@@ -13,8 +13,11 @@ import { baseName } from './paths'
 
 const BUTTON = 'inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-fg-subtle hover:bg-bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-fg-subtle'
 
-/** `size`：目录列表里已知的大小；没有就等读第一块才知道。 */
-export function DownloadButton({ nodeId, path, size }: { nodeId: string; path: string; size?: number }) {
+/**
+ * `size`：目录列表里已知的大小；没有就等读第一块才知道。`label`：按钮的名字（读屏和悬停提示），缺省是「下载文件」；
+ * 列表里每行一个按钮时带上文件名。
+ */
+export function DownloadButton({ nodeId, path, size, label }: { nodeId: string; path: string; size?: number; label?: string }) {
   const { t } = useTranslation()
   const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -64,8 +67,8 @@ export function DownloadButton({ nodeId, path, size }: { nodeId: string; path: s
       className={BUTTON}
       onClick={start}
       disabled={tooLarge}
-      aria-label={t('files.download')}
-      title={tooLarge ? tooLargeText(size) : t('files.download')}
+      aria-label={label ?? t('files.download')}
+      title={tooLarge ? tooLargeText(size) : (label ?? t('files.download'))}
       data-testid="file-download"
     >
       <Download className="size-3.5" aria-hidden />

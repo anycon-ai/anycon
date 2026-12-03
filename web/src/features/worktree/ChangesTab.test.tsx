@@ -1,13 +1,19 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { DiffAgainst, DiffFile, SessionDiffParams, SessionGitStatus, SessionSyncBaseResult } from '@/protocol'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DiffAgainst, DiffFile, FsReadParams, PreviewLaunch, PreviewOpenParams, SessionDiffParams, SessionGitStatus, SessionSyncBaseResult } from '@/protocol'
+import { resetDb } from '@/db'
+import { clearTickets } from '@/features/preview/ticket'
 import i18n from '@/i18n'
-import { diffFile, gitStatus, patchFor, pullRequest, resetSeq, worktree } from '@/test/factories'
+import { diffFile, gitStatus, nodeEntry, patchFor, project, pullRequest, resetSeq, worktree } from '@/test/factories'
+import { installFakeApi } from '@/test/fakeApi'
+import { serveFs } from '@/test/fakeFs'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
+import { LABEL, NODE_KEY, openResult, PREVIEW_TEMPLATE, previewNodeInfo, seedDeviceToken } from '@/test/preview'
 import { setRpc } from '@/transport/instance'
 import { resetDrafts } from '@/stores/drafts'
 import { useGit } from '@/stores/git'
+import { useNodes } from '@/stores/nodes'
 import { useUi } from '@/stores/ui'
 import { dropGit } from './git'
 import { ChangesTab, safeHttpUrl, type ChangesTabProps } from './ChangesTab'
@@ -282,6 +288,107 @@ describe('ChangesTab: files and patches', () => {
     await user.click(screen.getByTestId('git-refresh'))
     await waitFor(() => expect(screen.getAllByTestId('diff-file-row')).toHaveLength(2))
     expect(diffCalls().length).toBeGreaterThan(before)
+  })
+})
+
+describe('ChangesTab: download and open as web page', () => {
+  // worktree 会话的工作目录在文件浏览里是 `<项目>/<worktree 相对路径>`；diff 的路径相对它
+  const WORK_DIR = 'app/.anycon/worktrees/fix-login'
+  const files = {
+    base: [
+      diffFile({ path: 'docs/report.html', status: 'added', additions: 3, deletions: 0 }),
+      diffFile({ path: 'src/a.ts', status: 'modified' }),
+      diffFile({ path: 'old.txt', status: 'deleted', additions: 0, deletions: 4 }),
+      diffFile({ path: 'img.png', status: 'modified', additions: 0, deletions: 0, binary: true }),
+    ],
+    uncommitted: [diffFile({ path: 'notes.htm', status: 'added', untracked: true, additions: 1, deletions: 0 })],
+  }
+  const rowOf = (path: string): HTMLElement => screen.getAllByTestId('diff-file-row').find((r) => r.getAttribute('data-path') === path)!
+  const reads = (): FsReadParams[] => rpc.calls.filter((c) => c.method === 'fs.read').map((c) => c.params as FsReadParams)
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    useNodes.setState(useNodes.getInitialState(), true)
+  })
+
+  it('has no buttons when the working folder is not known (the project folder is gone)', async () => {
+    serve({ files })
+    mount({ dirTemplate: PREVIEW_TEMPLATE })
+    await screen.findAllByTestId('diff-file-row')
+    expect(screen.queryByTestId('diff-file-actions')).toBeNull()
+  })
+
+  it('offers a download on every file that is still on disk, named after the file; a deleted file has none', async () => {
+    serve({ files })
+    mount({ workDir: WORK_DIR })
+    await screen.findAllByTestId('diff-file-row')
+    for (const path of ['docs/report.html', 'src/a.ts', 'img.png']) expect(within(rowOf(path)).getByTestId('file-download')).toHaveAccessibleName(`Download ${path.split('/').at(-1)}`)
+    expect(within(rowOf('old.txt')).queryByTestId('diff-file-actions')).toBeNull()
+    // 没有目录预览：没有「以网页打开」
+    expect(screen.queryByTestId('file-open-web')).toBeNull()
+  })
+
+  it('downloads the file from the session’s working folder, without opening its diff', async () => {
+    serveFs(rpc, { [`${WORK_DIR}/src/a.ts`]: 'export const a = 1\n' })
+    serve({ files })
+    const saved: Array<{ name: string; blob: Blob }> = []
+    const create = vi.spyOn(URL, 'createObjectURL')
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push({ name: this.download, blob: create.mock.calls.at(-1)![0] as Blob })
+    })
+    mount({ workDir: WORK_DIR })
+    await screen.findAllByTestId('diff-file-row')
+    await userEvent.click(within(rowOf('src/a.ts')).getByTestId('file-download'))
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(saved[0]!.name).toBe('a.ts')
+    expect(new TextDecoder().decode(new Uint8Array(await saved[0]!.blob.arrayBuffer()))).toBe('export const a = 1\n')
+    expect(reads()[0]!.path).toBe(`${WORK_DIR}/src/a.ts`)
+    // 下载按钮不在展开 diff 的按钮里
+    expect(within(rowOf('src/a.ts')).getByTestId('diff-file-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(diffCalls().some((c) => c.path !== undefined)).toBe(false)
+  })
+
+  it('opens an HTML file (also an untracked one) as a web page through a preview of the project folder', async () => {
+    await resetDb()
+    clearTickets()
+    await seedDeviceToken()
+    const base = previewNodeInfo()
+    useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, publicKey: NODE_KEY, projects: [project({ name: 'app' })], info: { ...base, capabilities: { ...base.capabilities, preview_dir: true } } }) }, order: [NODE], loaded: true })
+    rpc.handlers['preview.open'] = () => openResult({ port: undefined, dir: 'app' })
+    installFakeApi({ 'POST /api/preview/tokens': () => ({ token: 'hub-token', origin: `https://${LABEL}.preview.test`, expires_at_ms: Date.now() + 3_600_000 }) })
+    const tab = { opener: {} as unknown, document: { title: '', body: { textContent: '' } }, location: { replace: vi.fn() }, close: vi.fn() }
+    const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+    serve({ files })
+    mount({ workDir: WORK_DIR, dirTemplate: PREVIEW_TEMPLATE })
+    await screen.findAllByTestId('diff-file-row')
+    // 只有 HTML 文件有
+    expect(screen.getAllByTestId('file-open-web')).toHaveLength(1)
+    const button = within(rowOf('docs/report.html')).getByTestId('file-open-web')
+    expect(button).toHaveAccessibleName('Open report.html as web page')
+    await userEvent.click(button)
+    expect(open).toHaveBeenCalledWith('', '_blank')
+    await waitFor(() => expect(tab.location.replace).toHaveBeenCalledTimes(1))
+    expect(rpc.calls.find((c) => c.method === 'preview.open')!.params).toEqual({ dir: 'app', session_id: SID } satisfies PreviewOpenParams)
+    const url = new URL(tab.location.replace.mock.calls[0]![0] as string)
+    const b64 = url.hash.slice(1).replace(/-/g, '+').replace(/_/g, '/')
+    const launch = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))) as PreviewLaunch
+    expect(launch.dir).toBe('app')
+    expect(launch.path).toBe('/.anycon/worktrees/fix-login/docs/report.html')
+    expect(within(rowOf('docs/report.html')).getByTestId('diff-file-toggle')).toHaveAttribute('aria-expanded', 'false')
+
+    await userEvent.click(screen.getByTestId('diff-against-uncommitted'))
+    await waitFor(() => expect(screen.getAllByTestId('diff-file-row').map((r) => r.getAttribute('data-path'))).toEqual(['notes.htm']))
+    expect(within(rowOf('notes.htm')).getByTestId('file-open-web')).toBeInTheDocument()
+  })
+
+  it('has no buttons while the node is offline', async () => {
+    serve({ files })
+    const view = mount({ workDir: WORK_DIR, dirTemplate: PREVIEW_TEMPLATE })
+    await screen.findAllByTestId('diff-file-row')
+    expect(screen.getAllByTestId('diff-file-actions').length).toBeGreaterThan(0)
+    view.rerender(<ChangesTab nodeId={NODE} sessionId={SID} worktree={worktree()} running={false} offline workDir={WORK_DIR} dirTemplate={PREVIEW_TEMPLATE} />)
+    expect(screen.queryByTestId('diff-file-actions')).toBeNull()
   })
 })
 

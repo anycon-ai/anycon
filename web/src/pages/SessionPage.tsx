@@ -259,13 +259,17 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
 
   const { respond: onRespond, responding, settled } = useRespondPermission(nodeId)
 
+  // 工作目录在文件浏览里的路径（只读，docs/spec/web.md § 4.7）；会话还没加载出来时没有
+  const workDirFiles = summary ? sessionWorkDir(summary, projectMeta) : null
+  // 目录预览（ADR-62）：消息里指向 HTML 的链接、「改动」里 HTML 文件的「以网页打开」都要它
+  const dirTemplate = previewDirAvailable(previewTemplate, entry?.info) ? previewTemplate : null
   // 消息里的本地文件链接（web.md § 4.6「本地文件链接」，ADR-62）：按节点上的项目目录解析；HTML 在节点支持目录预览时经预览打开
   const localFiles = useSessionFiles({
     nodeId: nodeId ?? '',
     nodeParam,
     sessionId,
-    dirTemplate: previewDirAvailable(previewTemplate, entry?.info) ? previewTemplate : null,
-    workDir: summary ? sessionWorkDir(summary, projectMeta) : null,
+    dirTemplate,
+    workDir: workDirFiles,
     projects: entry?.projects ?? NO_PROJECTS,
     primaryRoot: entry?.info?.workspace_roots?.find((r) => r.primary)?.path ?? entry?.workspaceRoot ?? entry?.info?.workspace_root ?? undefined,
   })
@@ -299,8 +303,6 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const project = summary?.project
   const projectPath = project ? entry.projects.find((p) => p.name === project)?.path : undefined
   const workDir = projectPath && worktree ? `${projectPath.replace(/\/+$/, '')}/${worktree.path}` : projectPath
-  // 工作目录在文件浏览里的路径（只读，docs/spec/web.md § 4.7）；会话还没加载出来时没有
-  const workDirFiles = summary ? sessionWorkDir(summary, projectMeta) : null
   // 「预览」（ADR-39）：hub 配了预览、节点也支持（web.md § 13.1）。和 git 无关，非 git 会话也有
   const previewTemplateOk = previewAvailable(previewTemplate, entry.info) ? previewTemplate : null
   const choice = mainChoice?.sessionId === sessionId ? mainChoice.view : 'chat'
@@ -548,7 +550,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
         <div className="flex min-w-0 flex-1 flex-col">
           {showChanges ? (
             <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-3 md:p-4" data-testid="changes-view">
-              <ChangesTab key={sessionId} nodeId={nodeId} sessionId={sessionId} worktree={worktree} running={running} offline={offline} archived={archived} eventConflictFiles={eventConflictFiles} />
+              <ChangesTab key={sessionId} nodeId={nodeId} sessionId={sessionId} worktree={worktree} running={running} offline={offline} archived={archived} eventConflictFiles={eventConflictFiles} workDir={workDirFiles} dirTemplate={dirTemplate} />
             </div>
           ) : showPreview ? (
             <PreviewView key={sessionId} nodeId={nodeId} sessionId={sessionId} template={previewTemplateOk} offline={offline} />

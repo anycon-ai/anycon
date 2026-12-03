@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Web: each file in a session's Changes view has a Download button, and HTML files also have Open as web page (when the node supports folder previews), the same as in the file browser. Deleted files have neither, and the buttons are hidden while the node is offline.
+
 ### Changed
 
 - The Web setup page and the README recommend the install script on macOS as well as Linux, because only script-installed binaries can update themselves. The copied commands add `~/.local/bin` to `PATH` for the current shell, so the next line finds `anycon`. Homebrew is still supported and upgrades with `brew upgrade anycon`.

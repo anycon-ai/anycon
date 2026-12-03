@@ -3274,6 +3274,8 @@
     "filesTruncated": "只显示了前 1000 个文件。",
     "patchTruncated": "只显示了前 {{size}}。",
     "binaryNoPatch": "二进制文件，不能预览。",
+    "fileDownload": "下载 {{name}}",
+    "fileOpenWeb": "以网页打开 {{name}}",
     "emptyPatch": "没有文本改动。",
     "file": {
       "added": "新增",

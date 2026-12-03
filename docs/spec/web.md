@@ -373,7 +373,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
   - **同步 base**（worktree 会话，`behind > 0` 时高亮）：`session.sync_base`；`uncommitted_changes` 时提示「先提交或丢弃未提交的改动」并提供「让 agent 提交」；`conflicts` 时显示冲突文件 + 「让 agent 解决」「放弃合并」（`abort: true`）；`merging` 状态下按钮换成这两个
   - **让 agent 提交**、**创建 PR**、**让 agent 解决冲突**：快捷消息，经 `session.send` 发给 agent（turn 在跑时进入排队，和普通消息一样）。文案按界面语言，带上分支和 base，例如「把当前的改动提交到分支 anycon/x，提交信息概括改了什么」「把分支 anycon/x 推送到远端，用 gh pr create 向 main 开一个 PR，写清楚标题和描述」（base 是提交而不是分支时——`base` 是 `base_sha` 的前 12 位——不写目标分支，让 agent 用仓库的默认分支）「合并 main 时出现了冲突，解决 `git status` 里标为冲突的文件并完成合并提交」（不把仓库里的文件名拼进用户消息）。推送和 `gh` 走 agent 的权限审批
   - **刷新**
-- 分段控件「相对 base / 未提交」（在项目目录本身工作的会话只有「未提交」），下面是文件列表（`session.diff`）：路径、状态（新增 / 修改 / 删除 / 改名，`untracked` 标「未跟踪」）、`+N −M`，二进制标「二进制」；点一个文件展开它的 diff（`session.diff { path }` → 复用 `DiffView`），`patch_truncated` 时提示「只显示了前 256 KiB」。`truncated` 时列表底部提示
+- 分段控件「相对 base / 未提交」（在项目目录本身工作的会话只有「未提交」），下面是文件列表（`session.diff`）：路径、状态（新增 / 修改 / 删除 / 改名，`untracked` 标「未跟踪」）、`+N −M`，二进制标「二进制」；点一个文件展开它的 diff（`session.diff { path }` → 复用 `DiffView`），`patch_truncated` 时提示「只显示了前 256 KiB」。`truncated` 时列表底部提示。行尾有「下载」（`file-download`，和文件浏览 § 4.7 的同一个按钮：`fs.read` 分块读完再存盘）；`.html` / `.htm` 文件在能用目录预览（§ 13.1）时还有「以网页打开」（`file-open-web`，经项目目录的预览在新标签页里打开，同 § 4.7）。两种对比的终点都是工作区，`session.diff` 的路径相对会话的工作目录，所以文件浏览的路径是工作目录（同「概览」里 `info-workdir-link` 的规则）加上它；删除的文件、工作目录不知道（项目已不在列表里或目录不在了）、节点离线时没有这两个按钮。按钮和展开 diff 的按钮并排，点它们不展开
 - 刷新时机同分支 chip；切换会话时清空。进入这个视图时先出 git 状态，再单独发一次 `include_pr` 请求出 PR
 - 已归档的会话：快捷消息和「同步 base」禁用（先取消归档），按钮下面写明原因（`git-archived-note`，也是按钮的 `aria-describedby`）；worktree 不是 `active` / `kept`（创建中 / 不见了 / 已删除 / 没建成）时只显示说明
 

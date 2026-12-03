@@ -2,6 +2,10 @@ import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } fr
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Clock, ExternalLink, GitBranch, GitMerge, GitPullRequest, MoreHorizontal, RefreshCw, Sparkles, X } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { DownloadButton } from '@/features/files/DownloadButton'
+import { isWebPage } from '@/features/files/localPaths'
+import { OpenWebButton } from '@/features/files/OpenWebButton'
+import { baseName, joinPath } from '@/features/files/paths'
 import type { DiffAgainst, DiffFile, PullRequestInfo, SessionSyncBaseResult, SessionWorktree } from '@/protocol'
 import { copyText } from '@/lib/clipboard'
 import { formatBytes } from '@/lib/format'
@@ -33,12 +37,19 @@ export interface ChangesTabProps {
   archived?: boolean
   /** 消息流里最近一次 `sync_conflicts` 事件的文件，store 里没有冲突文件时用它。 */
   eventConflictFiles?: readonly string[]
+  /**
+   * 会话工作目录在文件浏览里的路径（`sessionWorkDir`）。`session.diff` 的路径相对它（daemon 用 `--relative`），
+   * 拼起来就是 `fs.read` 的路径：文件行上的「下载」「以网页打开」靠它。没有（项目目录不在了）就没有这两个按钮。
+   */
+  workDir?: string | null
+  /** 节点支持目录预览时是 hub 的预览 origin 模板（ADR-62）：HTML 文件的行上多一个「以网页打开」。 */
+  dirTemplate?: string | null
 }
 
 type SyncUi = { kind: 'ok'; res: SessionSyncBaseResult; base: string } | { kind: 'error'; error: unknown }
 
 /** 「改动」视图（web.md § 4.6）：状态行、PR、同步 base、快捷消息、相对 base / 未提交的文件列表和 patch。 */
-export function ChangesTab({ nodeId, sessionId, worktree, running, offline, archived = false, eventConflictFiles }: ChangesTabProps) {
+export function ChangesTab({ nodeId, sessionId, worktree, running, offline, archived = false, eventConflictFiles, workDir = null, dirTemplate = null }: ChangesTabProps) {
   const { t } = useTranslation()
   const entry = useGitEntry(sessionId)
   const { status } = entry
@@ -264,6 +275,8 @@ export function ChangesTab({ nodeId, sessionId, worktree, running, offline, arch
         rev={entry.rev}
         ready={hasStatus && !offline}
         base={base}
+        // 节点离线时读不了文件：不给按钮
+        files={workDir !== null && !offline ? { workDir, dirTemplate } : null}
       />
     </div>
   )
@@ -389,13 +402,19 @@ function SyncResult({ sync, showMerge, onCommit, onDismiss }: { sync: SyncUi; sh
 
 // ---- 改动列表 ----
 
+/** 文件行上的「下载」「以网页打开」要的：工作目录在文件浏览里的路径，和目录预览的模板（没有就不给「以网页打开」）。 */
+interface RowFiles {
+  workDir: string
+  dirTemplate: string | null
+}
+
 interface DiffList {
   against: DiffAgainst
   files: DiffFile[]
   truncated: boolean
 }
 
-function DiffSection({ nodeId, sessionId, hasWorktree, against, onAgainst, rev, ready, base }: { nodeId: string; sessionId: string; hasWorktree: boolean; against: DiffAgainst; onAgainst: (a: DiffAgainst) => void; rev: number; ready: boolean; base?: string }) {
+function DiffSection({ nodeId, sessionId, hasWorktree, against, onAgainst, rev, ready, base, files }: { nodeId: string; sessionId: string; hasWorktree: boolean; against: DiffAgainst; onAgainst: (a: DiffAgainst) => void; rev: number; ready: boolean; base?: string; files: RowFiles | null }) {
   const { t } = useTranslation()
   const [list, setList] = useState<DiffList | null>(null)
   const [error, setError] = useState<unknown>(null)
@@ -468,7 +487,7 @@ function DiffSection({ nodeId, sessionId, hasWorktree, against, onAgainst, rev, 
       {shown && shown.files.length > 0 ? (
         <ul className="divide-y divide-border rounded-md border border-border" data-testid="diff-files" aria-busy={loading}>
           {shown.files.map((f) => (
-            <FileRow key={`${f.path}`} nodeId={nodeId} sessionId={sessionId} against={against} file={f} rev={rev} />
+            <FileRow key={`${f.path}`} nodeId={nodeId} sessionId={sessionId} against={against} file={f} rev={rev} files={files} />
           ))}
         </ul>
       ) : null}
@@ -497,7 +516,7 @@ function PathLabel({ path, title }: { path: string; title: string }) {
 
 type Patch = { state: 'loading' } | { state: 'ok'; text: string; truncated: boolean } | { state: 'error'; error: unknown }
 
-function FileRow({ nodeId, sessionId, against, file, rev }: { nodeId: string; sessionId: string; against: DiffAgainst; file: DiffFile; rev: number }) {
+function FileRow({ nodeId, sessionId, against, file, rev, files }: { nodeId: string; sessionId: string; against: DiffAgainst; file: DiffFile; rev: number; files: RowFiles | null }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [patch, setPatch] = useState<Patch>({ state: 'loading' })
@@ -519,25 +538,37 @@ function FileRow({ nodeId, sessionId, against, file, rev }: { nodeId: string; se
 
   const statusLabel = file.untracked ? t('git.file.untracked') : t(`git.file.${file.status}`)
   const tone = file.status === 'added' ? 'success' : file.status === 'deleted' ? 'danger' : file.status === 'renamed' ? 'info' : 'warning'
+  // 两种对比的终点都是工作区：除了删掉的，列表里的文件现在都在磁盘上，能下载、能以网页打开
+  const fsPath = files && file.status !== 'deleted' ? joinPath(files.workDir, file.path) : null
+  const name = baseName(file.path)
   return (
     <li data-testid="diff-file-row" data-path={file.path} data-status={file.status} data-untracked={file.untracked ? 'true' : 'false'}>
-      <button type="button" className="flex min-h-9 w-full items-center gap-1.5 px-2 py-1.5 text-left hover:bg-bg-hover" aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="diff-file-toggle">
-        {open ? <ChevronDown className="size-4 shrink-0 text-fg-subtle" aria-hidden /> : <ChevronRight className="size-4 shrink-0 text-fg-subtle" aria-hidden />}
-        <span className="min-w-0 flex-1">
-          <PathLabel path={file.path} title={file.old_path ? `${file.old_path} → ${file.path}` : file.path} />
-          {file.old_path ? <span className="block truncate font-mono text-[0.6875rem] text-fg-subtle">← {file.old_path}</span> : null}
-        </span>
-        <Chip tone={tone} testId="diff-file-status">
-          {statusLabel}
-        </Chip>
-        {file.binary ? (
-          <span className="shrink-0 text-xs text-fg-subtle">{t('git.file.binary')}</span>
-        ) : (
-          <span className="shrink-0 font-mono text-xs" data-testid="diff-file-counts">
-            <span className="text-success">+{file.additions}</span> <span className="text-danger">−{file.deletions}</span>
+      <div className="flex items-center hover:bg-bg-hover">
+        <button type="button" className="flex min-h-9 min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left" aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="diff-file-toggle">
+          {open ? <ChevronDown className="size-4 shrink-0 text-fg-subtle" aria-hidden /> : <ChevronRight className="size-4 shrink-0 text-fg-subtle" aria-hidden />}
+          <span className="min-w-0 flex-1">
+            <PathLabel path={file.path} title={file.old_path ? `${file.old_path} → ${file.path}` : file.path} />
+            {file.old_path ? <span className="block truncate font-mono text-[0.6875rem] text-fg-subtle">← {file.old_path}</span> : null}
           </span>
-        )}
-      </button>
+          <Chip tone={tone} testId="diff-file-status">
+            {statusLabel}
+          </Chip>
+          {file.binary ? (
+            <span className="shrink-0 text-xs text-fg-subtle">{t('git.file.binary')}</span>
+          ) : (
+            <span className="shrink-0 font-mono text-xs" data-testid="diff-file-counts">
+              <span className="text-success">+{file.additions}</span> <span className="text-danger">−{file.deletions}</span>
+            </span>
+          )}
+        </button>
+        {/* 按钮不放进展开用的 <button> 里（按钮不能嵌套），和它并排 */}
+        {fsPath !== null ? (
+          <span className="flex shrink-0 items-center gap-0.5 pr-1" data-testid="diff-file-actions">
+            {files?.dirTemplate && isWebPage(file.path) ? <OpenWebButton nodeId={nodeId} path={fsPath} template={files.dirTemplate} sessionId={sessionId} iconOnly label={t('git.fileOpenWeb', { name })} /> : null}
+            <DownloadButton nodeId={nodeId} path={fsPath} label={t('git.fileDownload', { name })} />
+          </span>
+        ) : null}
+      </div>
       {open ? (
         <div className="border-t border-border bg-bg-subtle" data-testid="diff-patch-panel">
           {file.binary ? (

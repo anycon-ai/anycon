@@ -164,7 +164,7 @@ await node.discardAttachment(ref)                                         // 传
 
 **导入原生会话**：`node.sessions.listNative({ project: 'app', agent: 'codex', limit: 30 })` 返回 `SessionImportListResult`，把 `next_cursor` 作为下一次的 `cursor`。使用 `node.sessions.import({ project: 'app', agent: 'codex', agentSessionId, copy: true })` 返回 `Session`，`session.summary.imported_from` 记录来源。`ImportSessionParams` 可选 `settings`，缺省 `copy` 为接管。接管同一原生会话时终端和 anycon 可以同时写入，终端仍开启时用副本。副本需要 `AgentInfo.capabilities.fork`，两种模式均需要节点的 `session_import` 和 agent 的 `import` 能力。SDK 也导出 `NativeSession`、`SessionImportListParams`、`SessionImportListResult`、`SessionImportParams`、`SessionImportSource`。
 
-**回退**：`await session.rewindCheck(messageId)` 检查目标和两个范围，`await session.rewind(messageId, 'both')` 执行；省略范围时为 `conversation`。`SessionRewindCheckResult`、`SessionRewindResult` 和原始 RPC 类型从 SDK 导出。通过 `node.info().capabilities.session_rewind` 和 agent 能力判断是否支持。历史及实时流提供 `rewind`，原事件仍可读。文件恢复不完整时，原始 RPC 错误的 `data.partial` 表示工作目录可能已部分恢复。
+**回退**：`await session.rewindCheck(messageId)` 检查目标和两个范围，`await session.rewind(messageId, 'both')` 执行；省略范围时为 `conversation`。`SessionRewindCheckResult`、`SessionRewindResult` 和原始 RPC 类型从 SDK 导出。通过 `node.info().capabilities.session_rewind` 和 agent 能力判断是否支持。历史及实时流提供 `rewind`，原事件仍可读。文件恢复不完整时，原始 RPC 错误的 `data.partial` 表示工作目录可能已部分恢复。文件已完整恢复而对话回退失败时，错误的 `data.rewind_result` 给出成功的文件范围结果。
 
 ### 3.3 TS Twin 客户端
 

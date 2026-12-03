@@ -60,12 +60,16 @@ fn store_error(error: crate::store::StoreError) -> RpcError {
     err(ErrorCode::Internal, error.to_string())
 }
 
+struct RewindTarget {
+    message_seq: u64,
+    turn_seq: u64,
+    resume: ResumeHandle,
+    position: Value,
+    already_rewound: bool,
+}
+
 impl Sessions {
-    async fn rewind_target(
-        &self,
-        st: &St,
-        message: &str,
-    ) -> RpcResult<Result<(u64, ResumeHandle, Value), &'static str>> {
+    async fn rewind_target(&self, st: &St, message: &str) -> RpcResult<Result<RewindTarget, &'static str>> {
         if st.deleted {
             return Err(err(ErrorCode::NotFound, "session was deleted"));
         }
@@ -74,23 +78,27 @@ impl Sessions {
         }
         let sid = &st.row.id;
         let store = &self.d.store;
-        let Some(seq) = store.find_user_message(sid, message).await.map_err(store_error)? else {
+        let Some(message_seq) = store.find_user_message(sid, message).await.map_err(store_error)? else {
             return Ok(Err("not_own_message"));
         };
-        if !store.starts_turn(sid, message).await.map_err(store_error)? {
+        let Some(turn_seq) = store.rewind_turn_seq(sid, message).await.map_err(store_error)? else {
             return Ok(Err("not_turn_start"));
-        }
-        if store.is_rewound(sid, seq).await.map_err(store_error)? {
+        };
+        let already_rewound = store.is_rewound(sid, message_seq, true).await.map_err(store_error)?;
+        if already_rewound && store.latest_rewind_message(sid).await.map_err(store_error)?.as_deref() != Some(message) {
             return Ok(Err("already_rewound"));
         }
-        let Some(resume) = st.row.resume_handle() else {
+        let Some(mut resume) = st.row.resume_handle() else {
             return Ok(Err("no_rewind_point"));
         };
-        let Some(position) = store.rewind_point(sid, message, &resume.agent_session_id).await.map_err(store_error)?
-        else {
+        let Some((agent_session_id, position)) = store.rewind_point(sid, message).await.map_err(store_error)? else {
             return Ok(Err("no_rewind_point"));
         };
-        Ok(Ok((seq, resume, position)))
+        if resume.agent_session_id != agent_session_id && !already_rewound {
+            return Ok(Err("no_rewind_point"));
+        }
+        resume.agent_session_id = agent_session_id;
+        Ok(Ok(RewindTarget { message_seq, turn_seq, resume, position, already_rewound }))
     }
 
     fn rewind_directory(&self, st: &St) -> RpcResult<PathBuf> {
@@ -130,6 +138,9 @@ impl Sessions {
         let target = self.rewind_target(&st, &p.message_id).await?;
         let info = self.d.agents.info(&st.row.agent);
         let adapter = self.d.agents.adapter(&st.row.agent);
+        let cfg = self.d.config.get();
+        let config = cfg.adapter_config(&st.row.agent).cloned().unwrap_or_default();
+        let disabled = adapter.as_ref().and_then(|a| a.rewind_files_disabled(&st.row.settings, &config));
         let usable_directory = target.is_ok() && self.rewind_directory(&st).is_ok();
         let scope = |files: bool| {
             let supported = info.as_ref().is_some_and(|info| {
@@ -142,13 +153,15 @@ impl Sessions {
             let reason = match &target {
                 Err("busy") => Some("busy"),
                 _ if !supported || adapter.is_none() => Some("unsupported"),
+                _ if files && disabled.is_some() => disabled,
                 Err(reason) => Some(*reason),
+                Ok(target) if target.already_rewound && !files => Some("already_rewound"),
                 Ok(_) if info.as_ref().is_none_or(|info| info.status != AgentStatus::Ready) => {
                     Some("agent_unavailable")
                 }
-                Ok((_, _, position)) => adapter
+                Ok(target) => adapter
                     .as_ref()
-                    .and_then(|a| a.rewind_unavailable(position, files))
+                    .and_then(|a| a.rewind_unavailable(&target.position, files))
                     .or_else(|| (!usable_directory).then_some("work_directory_unavailable")),
             };
             availability(reason)
@@ -169,7 +182,7 @@ impl Sessions {
             return Err(reason_error(ErrorCode::Invalid, "unknown_scope", "unknown rewind scope"));
         }
         let session = self.get(&p.session_id)?;
-        let (guard, adapter, req, position, to_seq, closing, worktree) = {
+        let (guard, adapter, req, target, closing, worktree) = {
             let mut st = session.st.lock().await;
             if st.deleted {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
@@ -191,12 +204,30 @@ impl Sessions {
                     "the agent does not support the requested rewind scope",
                 ));
             }
-            let (to_seq, resume, position) = self.rewind_target(&st, &p.message_id).await?.map_err(|reason| {
+            let target = self.rewind_target(&st, &p.message_id).await?.map_err(|reason| {
                 reason_error(ErrorCode::Invalid, reason, "this message cannot be used as a rewind target")
             })?;
+            if p.scope.conversation() && target.already_rewound {
+                return Err(reason_error(
+                    ErrorCode::Invalid,
+                    "already_rewound",
+                    "this message has already been rewound",
+                ));
+            }
+            let cfg = self.d.config.get();
+            let config = cfg.adapter_config(agent).cloned().unwrap_or_default();
+            if p.scope.files() {
+                if let Some(reason) = adapter.rewind_files_disabled(&st.row.settings, &config) {
+                    return Err(reason_error(
+                        ErrorCode::Unsupported,
+                        reason,
+                        "file checkpoints are disabled for this session",
+                    ));
+                }
+            }
             for (requested, files) in [(p.scope.conversation(), false), (p.scope.files(), true)] {
                 if requested {
-                    if let Some(reason) = adapter.rewind_unavailable(&position, files) {
+                    if let Some(reason) = adapter.rewind_unavailable(&target.position, files) {
                         let code =
                             if reason == "no_rewind_point" { ErrorCode::Invalid } else { ErrorCode::Unsupported };
                         return Err(reason_error(code, reason, "the agent cannot rewind to this checkpoint"));
@@ -208,14 +239,13 @@ impl Sessions {
             }
             self.recheck_settings(&st)?;
             let cwd = self.rewind_directory(&st)?;
-            let cfg = self.d.config.get();
             let req = SpawnRequest {
                 session_id: p.session_id.clone(),
                 cwd,
                 settings: st.row.settings.clone(),
                 env: self.d.env.for_session(&cfg, agent, Some(&p.session_id), &st.row.settings.env),
-                config: cfg.adapter_config(agent).cloned().unwrap_or_default(),
-                resume: Some(resume),
+                config,
+                resume: Some(target.resume.clone()),
                 fork_from: None,
                 agent_info: info,
             };
@@ -229,7 +259,7 @@ impl Sessions {
             if let Some(driver) = self.detach_driver(&mut st).await {
                 self.retire(&mut st, driver);
             }
-            (guard, adapter, req, position, to_seq, st.closing.clone(), st.wt.is_some())
+            (guard, adapter, req, target, st.closing.clone(), st.wt.is_some())
         };
 
         if let Some(closing) = closing {
@@ -247,11 +277,12 @@ impl Sessions {
                 ));
             }
         }
-        let file_result = if p.scope.files() { adapter.rewind_files(req.clone(), &position).await } else { Ok(()) };
+        let file_result =
+            if p.scope.files() { adapter.rewind_files(req.clone(), &target.position).await } else { Ok(()) };
         let files_restored = p.scope.files() && file_result.is_ok();
         let refresh = worktree && (files_restored || file_result.as_ref().is_err_and(|e| e.partial));
         let conversation = if file_result.is_ok() && p.scope.conversation() {
-            adapter.rewind_conversation(req.clone(), &position).await.map(Some)
+            adapter.rewind_conversation(req.clone(), &target.position).await.map(Some)
         } else {
             Ok(None)
         };
@@ -265,24 +296,41 @@ impl Sessions {
             st.needs_restart = false;
             match (file_result, conversation) {
                 (Err(error), _) => Err(self.file_rewind_failure(&mut st, error, &req.env).await),
-                (Ok(()), Ok(conversation)) => self.append_rewind(&mut st, p, to_seq, conversation).await,
-                (Ok(()), Err(AdapterError::RewindUnavailable(reason))) => Err(reason_error(
-                    ErrorCode::Unsupported,
-                    reason,
-                    "the agent cannot rewind this native conversation",
-                )),
+                (Ok(()), Ok(conversation)) => self.append_rewind(&mut st, p, &target, conversation).await,
                 (Ok(()), Err(error)) => {
-                    Err(reason_error(ErrorCode::AgentUnavailable, "conversation_rewind_failed", error.to_string()))
+                    let mut error = match error {
+                        AdapterError::RewindUnavailable(reason) => reason_error(
+                            ErrorCode::Unsupported,
+                            reason,
+                            "the agent cannot rewind this native conversation",
+                        ),
+                        error => {
+                            reason_error(ErrorCode::AgentUnavailable, "conversation_rewind_failed", error.to_string())
+                        }
+                    };
+                    if files_restored {
+                        let files = SessionRewindParams { scope: RewindScope::Files, ..p.clone() };
+                        match self.append_rewind(&mut st, &files, &target, None).await {
+                            Ok(restored) => {
+                                if let Some(data) = &mut error.data {
+                                    data.rewind_result = Some(restored);
+                                }
+                            }
+                            Err(store_error) => error = store_error,
+                        }
+                    }
+                    Err(error)
                 }
             }
-            .inspect_err(|_| {
-                if refresh && files_restored {
+            .inspect_err(|error| {
+                if refresh && files_restored && error.data.as_ref().is_none_or(|data| data.rewind_result.is_none()) {
                     self.push_changed(self.changed_payload(&st), true);
                 }
             })
         };
         drop(guard);
-        if result.is_ok() {
+        if result.is_ok() || result.as_ref().is_err_and(|e| e.data.as_ref().is_some_and(|d| d.rewind_result.is_some()))
+        {
             let ctx = self.twin_ctx.read().unwrap().upgrade();
             if let Some(ctx) = ctx {
                 if let Err(error) = crate::twin::taken_over(&ctx, caller, &p.session_id).await {
@@ -297,7 +345,7 @@ impl Sessions {
         self: &Arc<Self>,
         st: &mut St,
         p: &SessionRewindParams,
-        to_seq: u64,
+        target: &RewindTarget,
         conversation: Option<ConversationRewind>,
     ) -> RpcResult<SessionRewindResult> {
         let mut row = st.row.clone();
@@ -312,19 +360,31 @@ impl Sessions {
         }
         row.last_seq += 1;
         row.updated_ms = now_ms();
-        let message_count = self.d.store.rewind_message_count(&row.id, to_seq).await.map_err(store_error)?;
+        let message_count =
+            self.d.store.rewind_message_count(&row.id, target.message_seq).await.map_err(store_error)?;
         let event = SessionEvent {
             session_id: row.id.clone(),
             seq: row.last_seq,
             ts_ms: row.updated_ms,
             turn_id: None,
-            event: Event::Rewind { message_id: p.message_id.clone(), to_seq, scope: p.scope, message_count },
+            event: Event::Rewind {
+                message_id: p.message_id.clone(),
+                to_seq: target.message_seq,
+                turn_seq: Some(target.turn_seq),
+                scope: p.scope,
+                message_count,
+            },
         };
         self.d.store.commit_rewind(&row, &event).await.map_err(store_error)?;
         st.row = row;
         self.d.clients.rewind_to_watchers(&event);
         self.push_changed(self.changed_payload(st), true);
-        Ok(SessionRewindResult { seq: event.seq, to_seq, conversation: p.scope.conversation(), files: p.scope.files() })
+        Ok(SessionRewindResult {
+            seq: event.seq,
+            to_seq: target.message_seq,
+            conversation: p.scope.conversation(),
+            files: p.scope.files(),
+        })
     }
 
     async fn file_rewind_failure(

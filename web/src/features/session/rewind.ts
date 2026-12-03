@@ -5,8 +5,12 @@ export function rewoundRanges(blocks: readonly Block[]): RewindBlock[] {
   const ranges: RewindBlock[] = []
   for (const block of blocks) {
     if (block.type !== 'rewind' || (block.scope !== 'conversation' && block.scope !== 'both')) continue
-    while (ranges.length > 0 && ranges[ranges.length - 1]!.seq > block.toSeq) ranges.pop()
+    while (ranges.length > 0 && ranges[ranges.length - 1]!.seq >= block.turnSeq) ranges.pop()
     ranges.push(block)
   }
   return ranges
+}
+
+export function inRewind(range: RewindBlock, seq: number, isUser: boolean): boolean {
+  return seq < range.seq && seq >= (isUser ? range.toSeq : range.turnSeq)
 }

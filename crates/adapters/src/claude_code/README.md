@@ -34,7 +34,7 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
 ```
 
 cwd = `req.cwd`；环境 = `req.env` **原样**（剔除 `ENV_STRIP` 即 `CLAUDECODE` 等「嵌套会话」标记现在只由 daemon 的 `env.rs` 做一次，adapter 不再剔；
-adapter 启用文件检查点，关思考时加 `MAX_THINKING_TOKENS=0`）；stdin 保持打开；子进程在**自己的进程组**里。
+adapter 按 `file_checkpoints` 设置文件检查点，关思考时加 `MAX_THINKING_TOKENS=0`）；stdin 保持打开；子进程在**自己的进程组**里。
 
 **不加 `--add-dir`**：argv 只由会话设置决定，和 cwd 无关；cwd 是 git worktree（`<项目>/.anycon/worktrees/<slug>`，ADR-34）时和普通目录完全一样。
 不把主仓库的 `.git` 放进可写目录（ADR-34 第 9 条）：那样 agent 不经审批就能往 `hooks/` 里写脚本，用户之后在终端里 `git commit` 会执行它们；adapter 不预先放行，写到 cwd 之外的动作走 agent 自己的权限流程。
@@ -85,6 +85,7 @@ daemon 在没有存活进程时（idle 关闭、daemon 重启、ended）改设�
 | `thinking` | `--effort`（`low`…`max`）；`off`（仅 4.6 系列）= 不传 `--effort` + 环境 `MAX_THINKING_TOKENS=0`；会话中无法改 → `restart_required` |
 | `mode` | `--permission-mode`；`bypassPermissions` 另加 `--dangerously-skip-permissions`；会话中 `set_permission_mode` |
 | `options.fast_mode` | `--settings` 里的 `"fastMode": true`（2.1.316 实测生效：`initialize` 回 `fast_mode_state: on`；`result` 里的 `fast_mode_disabled_reason: sdk_opt_in_required` 只出现在没开的时候）；改它 → `restart_required` |
+| `options.file_checkpoints` | 缺省开。开启时每次启动带 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`，关闭时移除该变量。修改它 → `restart_required`；关闭期间没有新文件检查点，已有备份可在重新开启后使用，保留期由 Claude Code 决定。 |
 | `options.block_outside_writes` | `--settings` 里的 `"permissions": {"blockWritesOutsideWorkingDirectories": true}`（ADR-48，默认关）：Write / Edit / NotebookEdit 在任何权限模式下都不写工作目录以外的路径，shell 命令不管。和 `fastMode` 合在**同一个** `--settings` 里（CLI 只取最后一个）。2.1.316 实测：被拦的写入不发 `can_use_tool`，直接 `system/permission_denied` + `is_error` 的 `tool_result`；CLI 自己的 plan 文件（`~/.claude/plans`）照常写；2.1.309 收下这个键但不生效。改它 → `restart_required` |
 | `options.no_push` | `--settings` 里的 `"permissions": {"deny": [...]}`（docs/spec/daemon.md § 22.5；默认关，清单派发时 daemon 缺省打开）：拒绝 `NO_PUSH_DENY_RULES`（`process.rs`）这十条规则——`Bash(git push)`、`Bash(git push *)`、`Bash(git -C * push)`、`Bash(git -C * push *)`、`Bash(gh pr create)`、`Bash(gh pr create *)`、`Bash(gh pr new)`、`Bash(gh pr new *)`（`new` 是 `create` 的别名）、`Bash(gh pr merge)`、`Bash(gh pr merge *)`。语法：`Bash(<命令>)` 精确匹配，`Bash(<命令> *)` 匹配带任意参数的同一条命令；每条命令各写带参数和不带参数两种，不依赖 `*` 是否匹配空参数。和 `fastMode`、`blockWritesOutsideWorkingDirectories` 合在**同一个** `--settings` 的同一个 `permissions` 对象里（CLI 只取最后一个 `--settings`）。2.1.325 实测（`claude -p`，`--allowedTools Bash` 放行所有 Bash 命令，对临时目录里的本地裸仓库，规则仍然生效）：`default` 模式下 `git push origin main`、`git push`、`git -C <目录> push origin main`、`cd <目录> && git push origin main`、`gh pr create …`、`gh pr new …` 都被拒绝；`bypassPermissions` 和 `auto` 模式下 `git push origin main`、`gh pr new …` 也都被拒绝；每次模型看到的都是权限被拒，远端没有任何新提交；不带规则时同一条 `git push origin main` 在 `default` 和 `auto` 下推送成功（对照；`bypassPermissions` 不带规则的对照没测）。别的 CLI 版本没有验证。**挡不住的**：`git -c k=v push`、`git --git-dir=… push` 这类把全局选项放在 `push` 前面别处的写法，脚本或别的程序里再调 `git`，`gh api` 直接调 REST，`curl`；它是按命令模式匹配的护栏，不是边界（ADR-54 第 5 条）。改它 → `restart_required` |
 | `options.chrome` | `--chrome`（默认关；关 = 不传，也不传 `--no-chrome`，没有这个参数的老 CLI 不受影响）：接上 Claude in Chrome 扩展。2.1.330 实测（`claude -p` + stream-json）：不带时 `system/init.mcp_servers` 里没有 `claude-in-chrome`、没有任何 `mcp__claude-in-chrome__*` 工具；带上后 `claude-in-chrome` 为 `connected`，多出 20 个工具。打开后 agent 操作的是节点那台机器上的 Chrome，用浏览器里已有的登录状态；扩展没装或没连上时 server 连不上，按 `mcp_servers` 的失败提示处理。权限：同一版本实测，`default` 模式、`--permission-prompt-tool=stdio`、用户设置里没有相关 allow 规则时，`mcp__claude-in-chrome__tabs_context_mcp` 不发 `can_use_tool` 就执行了，所以不能假设 Chrome 工具都会经过 anycon 的审批；会改动页面的工具（导航、点击、填表）是否发请求没有测过。改它 → `restart_required` |
@@ -435,9 +436,9 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters -- --ignored real_ --noc
 
 ## 回退
 
-每次启动或续接注入 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`。新用户消息的 stream-json 帧带 adapter 生成的 `uuid`，完成的用户 turn 保存这条 UUID 和之前最后一条顶层 assistant UUID。原生边界未知时只可用文件范围。续接由 daemon 保存待回退句柄，下一次发送带 `--resume-session-at`。空前缀使用新的 agent 会话。尚未续接前的分叉使用同一个边界，空前缀的分叉也使用新的 agent 会话。
+启用 `file_checkpoints` 时，每次启动或续接注入 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`。可在会话或节点默认选项关闭。新用户消息的 stream-json 帧带 adapter 生成的 `uuid`，完成的用户 turn 保存这条 UUID 和之前最后一条顶层 assistant UUID。原生边界未知时只可用文件范围。续接由 daemon 保存待回退句柄，下一次发送带 `--resume-session-at`。空前缀使用新的 agent 会话。尚未续接前的分叉使用同一个边界，空前缀的分叉也使用新的 agent 会话。
 
-文件恢复另起短生命周期的续接进程（同工作目录、环境、`--settings`），初始化后向 stdin 写入 `rewind_files { user_message_id, dry_run: false }`。回执须有 `canRewind: true` 且 `skippedLinks` 缺省或为 0。明确不识别该请求的旧 CLI 使用 `--resume <id> --rewind-files <uuid>`，stdin 为空。两种路径共享时限，超时关闭进程组；退出码为 0、stderr 为空且输出未截断才可成功。Claude Code 在配置目录保存文件备份。Write / Edit / NotebookEdit 以外造成的改动由工作目录或 Git 自己管理。
+文件恢复另起短生命周期的续接进程（同工作目录、环境、`--settings`），启动时补 `--strict-mcp-config`，跳过 MCP 配置。初始化后向 stdin 写入 `rewind_files { user_message_id, dry_run: false }`。回执须有 `canRewind: true` 且 `skippedLinks` 缺省或为 0。明确不识别该请求的旧 CLI 使用 `--resume <id> --rewind-files <uuid>`，stdin 为空。两种路径共享 90 秒时限，超时关闭进程组。控制回执明确确认完整恢复且进程正常退出时，stderr 只用于诊断。独立命令要求退出码 0、stderr 为空且输出未截断。已确认的缺少检查点错误发生在恢复前；其余无法确认是否改过磁盘的失败按可能部分恢复处理。Claude Code 在配置目录保存文件备份。恢复包含获准在工作目录外的 Write / Edit / NotebookEdit 改动。其它工具造成的改动由工作目录或 Git 自己管理。
 
 ### 实测
 
@@ -452,3 +453,8 @@ Claude Code 2.1.332，临时配置与项目，本地 Anthropic SSE 模型替身�
   Files rewound to state at message <uuid>
   Warning: 1 tracked path was skipped: the tracked path is (or became) a link or other non-regular file, its directory changed since the checkpoint, it is behind a link in a folder that sandboxed commands can write, or its backup could not be safely read. Run with --debug for the paths.
   ```
+
+- 分叉子会话第一轮建立后，以父会话末条 assistant UUID 作为子会话的 `--resume-session-at`，模型请求保留父轮，排除子会话的第一轮与父会话被截掉的后续轮。分叉保留该原生 UUID。
+- 用随机 UUID 作为 `--resume-session-at` 时退出码 1，`result.errors` 和 stderr 报 `No message found with message.uuid of: <uuid>`，模型请求数为 0。daemon 保留待回退位置，回退到更早的目标可以替换它。
+- 冷启动恢复（包含 initialize 与退出）实测控制请求为 1.88–4.03 秒，独立命令 3.18–5.83 秒。带 `--strict-mcp-config` 时仍能在同一 cwd、环境和 `--settings` 下恢复文件。配置本地 MCP 进程后，用启动标记确认普通控制进程启动该服务，strict 进程不启动。
+- 控制请求使用未知检查点 UUID 时，回执为 `{"subtype":"error","error":"No file checkpoint found for this message."}`，退出码 0，测试文件保持未恢复。独立命令用未知消息 UUID 时退出码 1，stderr 为 `Error: --rewind-files requires a user message UUID, but <uuid> is not a user message in this session`，文件保持原样。未得到 `canRewind: false` 的实测回执。

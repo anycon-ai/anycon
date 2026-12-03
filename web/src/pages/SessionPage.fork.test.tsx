@@ -197,26 +197,32 @@ describe('session fork', () => {
 })
 
 it('folds a rewind in the source history at the pinned fork position', async () => {
-  seed({ forked_from: { session_id: SOURCE, seq: 4 } })
+  seed({ forked_from: { session_id: SOURCE, seq: 6 } })
   rpc.handlers['session.get'] = () => summary({ id: SOURCE })
   rpc.handlers['session.history'] = () => ({
     has_more: false,
     events: [
-      ev({ type: 'user_message', message_id: 'm1', content: 'old source prompt', by_device: 'me' }, { seq: 1, session_id: SOURCE }),
+      ev({ type: 'user_message', message_id: 'm1', content: 'retained source prompt', by_device: 'me' }, { seq: 1, session_id: SOURCE }),
       ev({ type: 'turn_start', turn_id: 1, message_id: 'm1' }, { seq: 2, session_id: SOURCE }),
-      ev({ type: 'rewind', scope: 'conversation', to_seq: 1, message_id: 'm1', message_count: 1 }, { seq: 4, session_id: SOURCE }),
-      ev({ type: 'user_message', message_id: 'm2', content: 'after fork', by_device: 'me' }, { seq: 5, session_id: SOURCE }),
+      ev({ type: 'user_message', message_id: 'm2', content: 'old source prompt', by_device: 'me' }, { seq: 3, session_id: SOURCE }),
+      ev({ type: 'text_delta', text: 'retained source tail' }, { seq: 4, session_id: SOURCE }),
+      ev({ type: 'turn_start', turn_id: 2, message_id: 'm2' }, { seq: 5, session_id: SOURCE }),
+      ev({ type: 'rewind', scope: 'conversation', to_seq: 3, turn_seq: 5, message_id: 'm2', message_count: 1 }, { seq: 6, session_id: SOURCE }),
+      ev({ type: 'user_message', message_id: 'm3', content: 'after fork', by_device: 'me' }, { seq: 7, session_id: SOURCE }),
     ],
   })
   const user = userEvent.setup()
   render(<SessionPage sessionId={SID} />)
   await user.click(screen.getByTestId('fork-history-toggle'))
   const history = within(screen.getByTestId('fork-history'))
+  const fold = await history.findByRole('button', { name: 'Rewound 1 message' })
   expect(history.queryByText('old source prompt')).toBeNull()
-  await user.click(await history.findByRole('button', { name: 'Rewound 1 message' }))
+  expect(history.getByText('retained source tail')).toBeInTheDocument()
+  await user.click(fold)
   expect(history.getByText('old source prompt')).toBeInTheDocument()
   expect(history.queryByText('after fork')).toBeNull()
   expect(history.queryByRole('button', { name: 'Rewind to here' })).toBeNull()
+  expect(history.queryByRole('button', { name: 'Restore files' })).toBeNull()
 })
 
 it('checks the target before rewinding and puts its text back in the composer', async () => {

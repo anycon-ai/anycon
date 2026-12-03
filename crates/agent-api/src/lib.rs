@@ -375,6 +375,11 @@ pub trait Adapter: Send + Sync + 'static {
         Err(AdapterError::Unsupported("importing native sessions".into()))
     }
 
+    /// 根据设置返回文件恢复被关闭的原因，不读写原生会话。
+    fn rewind_files_disabled(&self, _settings: &SessionSettings, _config: &AdapterConfig) -> Option<&'static str> {
+        None
+    }
+
     /// 根据已保存的回退点返回不可用原因，不读写原生会话。
     fn rewind_unavailable(&self, _position: &Value, _files: bool) -> Option<&'static str> {
         None

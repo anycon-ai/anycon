@@ -721,25 +721,27 @@ impl Store {
         Ok(())
     }
 
-    pub async fn rewind_point(&self, session: &str, message: &str, agent_session: &str) -> Result<Option<Value>> {
-        let raw: Option<String> = sqlx::query_scalar(
-            "SELECT position FROM session_rewind_points WHERE session_id=? AND message_id=? AND agent_session_id=?",
+    pub async fn rewind_point(&self, session: &str, message: &str) -> Result<Option<(String, Value)>> {
+        let raw: Option<(String, String)> = sqlx::query_as(
+            "SELECT agent_session_id, position FROM session_rewind_points WHERE session_id=? AND message_id=?",
         )
         .bind(session)
         .bind(message)
-        .bind(agent_session)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(raw.as_deref().map(serde_json::from_str).transpose()?)
+        raw.map(|(id, position)| Ok((id, serde_json::from_str(&position)?))).transpose()
     }
 
-    pub async fn starts_turn(&self, session: &str, message: &str) -> Result<bool> {
-        Ok(sqlx::query_scalar::<_, i64>("SELECT 1 FROM turns WHERE session_id=? AND message_id=? LIMIT 1")
-            .bind(session)
-            .bind(message)
-            .fetch_optional(&self.pool)
-            .await?
-            .is_some())
+    pub async fn rewind_turn_seq(&self, session: &str, message: &str) -> Result<Option<u64>> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            "SELECT seq FROM events WHERE session_id=? AND kind='turn_start'
+             AND json_extract(event,'$.message_id')=? ORDER BY seq LIMIT 1",
+        )
+        .bind(session)
+        .bind(message)
+        .fetch_optional(&self.pool)
+        .await?
+        .map(|seq| seq as u64))
     }
 
     pub async fn rewind_message_count(&self, session: &str, to_seq: u64) -> Result<u64> {
@@ -752,17 +754,29 @@ impl Store {
         Ok(count as u64)
     }
 
-    pub async fn is_rewound(&self, session: &str, seq: u64) -> Result<bool> {
+    pub async fn is_rewound(&self, session: &str, seq: u64, is_user_message: bool) -> Result<bool> {
         Ok(sqlx::query_scalar::<_, i64>(
             "SELECT 1 FROM events WHERE session_id=?1 AND seq>?2 AND kind='rewind'
              AND json_extract(event,'$.scope') IN ('conversation','both')
-             AND json_extract(event,'$.to_seq')<=?2 LIMIT 1",
+             AND CASE WHEN ?3 THEN json_extract(event,'$.to_seq')
+             ELSE coalesce(json_extract(event,'$.turn_seq'), json_extract(event,'$.to_seq')) END <= ?2 LIMIT 1",
         )
         .bind(session)
         .bind(seq as i64)
+        .bind(is_user_message)
         .fetch_optional(&self.pool)
         .await?
         .is_some())
+    }
+
+    pub async fn latest_rewind_message(&self, session: &str) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT json_extract(event,'$.message_id') FROM events WHERE session_id=? AND kind='rewind'
+             AND json_extract(event,'$.scope') IN ('conversation','both') ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(session)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     fn row_to_event(r: &sqlx::sqlite::SqliteRow) -> Result<SessionEvent> {

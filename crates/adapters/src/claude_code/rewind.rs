@@ -57,10 +57,18 @@ pub(super) async fn restore(
     }
     let opts =
         LaunchOptions::resolve(&req.settings, &req.config, &req.agent_info, Some(resume)).map_err(before_start)?;
+    if !opts.file_checkpoints {
+        return Err(FileRewindError {
+            reason: "file_checkpoints_disabled",
+            message: "file checkpoints are disabled for this session".into(),
+            partial: false,
+        });
+    }
     let (program, mut args) =
         process::resolve_program(&req.config, req.agent_info.path.as_deref(), &req.env).map_err(before_start)?;
     args.extend(opts.to_args().into_iter().filter(|a| a.starts_with("--settings=")));
     args.extend(["--resume".into(), resume.agent_session_id.clone()]);
+    args.push("--strict-mcp-config".into());
     let env = opts.child_env(&req.env);
     let started = tokio::time::Instant::now();
     let mut control_args = args.clone();
@@ -79,8 +87,6 @@ pub(super) async fn restore(
         .map(|line| line["response"].clone());
     let result = reply.as_ref().filter(|reply| reply["subtype"] == "success").map(|reply| &reply["response"]);
     if out.success()
-        && out.stderr.is_empty()
-        && !out.truncated
         && result.is_some_and(|result| {
             result["canRewind"] == true && result.get("skippedLinks").is_none_or(|count| count.as_u64() == Some(0))
         })
@@ -119,7 +125,26 @@ fn restore_error(out: crate::common::RunOutput, reply: Option<&Value>, standalon
     if let Some(error) = out.spawn_error {
         return FileRewindError::before_start(error);
     }
-    let reason = if out.timed_out { "file_rewind_timeout" } else { "file_rewind_incomplete" };
+    // 2.1.332 在打开检查点之前以这条错误拒绝未知消息，尚未尝试恢复。
+    let no_checkpoint = !out.timed_out
+        && (reply.is_some_and(|reply| {
+            reply["subtype"] == "error" && reply["error"] == "No file checkpoint found for this message."
+        }) || (standalone
+            && out.stdout.trim().is_empty()
+            && (out.stderr.trim() == "Error: No file checkpoint found for this message."
+                || out
+                    .stderr
+                    .trim()
+                    .strip_prefix("Error: --rewind-files requires a user message UUID, but ")
+                    .and_then(|s| s.strip_suffix(" is not a user message in this session"))
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()))));
+    let reason = if out.timed_out {
+        "file_rewind_timeout"
+    } else if no_checkpoint {
+        "file_checkpoint_missing"
+    } else {
+        "file_rewind_incomplete"
+    };
     // initialize 的输出和其它帧可能含原生会话信息，只给用户看文件恢复本身的回执。
     let details = match reply {
         Some(reply) => reply["error"].as_str().map(str::to_owned).unwrap_or_else(|| reply["response"].to_string()),
@@ -137,5 +162,5 @@ fn restore_error(out: crate::common::RunOutput, reply: Option<&Value>, standalon
     } else {
         message
     };
-    FileRewindError { reason, message, partial: true }
+    FileRewindError { reason, message, partial: !no_checkpoint }
 }

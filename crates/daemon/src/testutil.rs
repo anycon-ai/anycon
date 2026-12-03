@@ -484,6 +484,13 @@ impl Adapter for FakeAdapter {
                 partial: true,
             });
         }
+        if position["no_files"] == true {
+            return Err(anycon_agent_api::FileRewindError {
+                reason: "file_checkpoint_missing",
+                message: "fake CLI found no checkpoint".into(),
+                partial: false,
+            });
+        }
         Ok(())
     }
 
@@ -492,6 +499,9 @@ impl Adapter for FakeAdapter {
         req: SpawnRequest,
         position: &Value,
     ) -> anycon_agent_api::Result<anycon_agent_api::ConversationRewind> {
+        if position["fail_conversation"] == true {
+            return Err(AdapterError::Protocol("fake CLI refused to rewind the conversation".into()));
+        }
         let mut resume = req.resume.ok_or(AdapterError::RewindUnavailable("no_rewind_point"))?;
         resume.launch_args["fake_rewind"] = position.clone();
         Ok(anycon_agent_api::ConversationRewind { resume, deferred: true })
@@ -922,7 +932,11 @@ impl AgentHandle for FakeHandle {
                     .send(AgentEvent::RewindPoint {
                         agent_session_id,
                         message_id: input.message_id,
-                        position: json!({"fail_files": text.contains("fail-files")}),
+                        position: json!({
+                            "fail_files": text.contains("fail-files"),
+                            "no_files": text.contains("no-files"),
+                            "fail_conversation": text.contains("fail-conversation"),
+                        }),
                     })
                     .await;
             }

@@ -283,6 +283,10 @@ export type Event =
       message_id: string;
       scope: RewindScope;
       to_seq: number;
+      /**
+       * 非用户事件从开轮的序号算起，缺省沿用旧事件的 `to_seq`。
+       */
+      turn_seq?: number | null;
       type: "rewind";
     }
   | {
@@ -3036,6 +3040,10 @@ export interface RpcErrorData {
   reason?: string | null;
   retry_after_ms?: number | null;
   /**
+   * 文件已完整恢复，但对话回退失败时，记录成功执行的范围。
+   */
+  rewind_result?: SessionRewindResult | null;
+  /**
    * `session.import` 接管被拒（`already_imported`）时，当前占用原生会话的会话 id。
    */
   session_id?: string | null;
@@ -3051,6 +3059,12 @@ export interface RpcErrorData {
    * 判断后端当天已经使用的次数与每日上限（reason = budget）。
    */
   used?: number | null;
+}
+export interface SessionRewindResult {
+  conversation: boolean;
+  files: boolean;
+  seq: number;
+  to_seq: number;
 }
 export interface RpcRequest {
   id: RpcId;
@@ -3746,12 +3760,6 @@ export interface SessionRewindParams {
   message_id: string;
   scope: RewindScope;
   session_id: string;
-}
-export interface SessionRewindResult {
-  conversation: boolean;
-  files: boolean;
-  seq: number;
-  to_seq: number;
 }
 export interface SessionSearchParams {
   /**

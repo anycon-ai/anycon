@@ -262,7 +262,7 @@ async fn walk_session(w: &mut Walk<'_>) {
     assert_eq!(fork["forked_from"]["session_id"], sid);
     w.call(methods::SESSION_LIST, json!({})).await;
     w.call(methods::SESSION_LIST, json!({ "project": "proj", "include_archived": true, "limit": 5 })).await;
-    w.call(methods::SESSION_WATCH, json!({ "session_id": sid })).await;
+    w.call(methods::SESSION_WATCH, json!({ "session_id": sid, "rewind_events": true })).await;
     w.call(methods::SESSION_SEND, json!({ "session_id": sid, "message_id": "m2", "content": "say hello again" })).await;
     wait_idle(w, &sid).await;
     // ---- session.read_file：库里记一次成功的「读文件」调用（会话空闲，seq 不会撞），再按调用 id 读回那张图
@@ -321,7 +321,14 @@ async fn walk_session(w: &mut Walk<'_>) {
     )
     .await;
     wait_idle(w, &sid).await;
-    w.call(methods::SESSION_HISTORY, json!({ "session_id": sid, "limit": 100 })).await;
+    let check = w.call(methods::SESSION_REWIND_CHECK, json!({ "session_id": sid, "message_id": "m2" })).await;
+    assert_eq!(check["conversation"]["available"], true);
+    assert_eq!(check["files"]["available"], true);
+    let rewind =
+        w.call(methods::SESSION_REWIND, json!({ "session_id": sid, "message_id": "m2", "scope": "both" })).await;
+    assert_eq!(rewind["conversation"], true);
+    assert_eq!(rewind["files"], true);
+    w.call(methods::SESSION_HISTORY, json!({ "session_id": sid, "limit": 100, "rewind_events": true })).await;
     w.call(methods::SESSION_SET_SETTINGS, json!({ "session_id": sid, "settings": { "model": "fake-small" } })).await;
     w.call(methods::SESSION_RENAME, json!({ "session_id": sid, "title": "A title" })).await;
     w.call(methods::SESSION_SEARCH, json!({ "query": "hello" })).await;

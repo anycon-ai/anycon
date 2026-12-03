@@ -204,7 +204,9 @@ export type SystemBlock = SettingsSystemBlock | GitSystemBlock
 export interface RewindBlock extends BlockBase {
   type: 'rewind'
   scope: RewindScope
+  messageId: string
   toSeq: number
+  turnSeq: number
   messageCount: number
 }
 
@@ -424,7 +426,7 @@ function applyOne(w: Work, se: SessionEvent): void {
   switch (ev.type) {
     case 'rewind': {
       w.closeOpen()
-      w.push({ ...base, key: `rewind-${se.seq}`, type: 'rewind', scope: ev.scope, toSeq: ev.to_seq, messageCount: ev.message_count })
+      w.push({ ...base, key: `rewind-${se.seq}`, type: 'rewind', scope: ev.scope, messageId: ev.message_id, toSeq: ev.to_seq, turnSeq: ev.turn_seq ?? ev.to_seq, messageCount: ev.message_count })
       return
     }
     case 'user_message': {

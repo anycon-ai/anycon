@@ -524,9 +524,19 @@ impl Rpc {
             }
             methods::SESSION_REWIND => {
                 let p: anycon_protocol::SessionRewindParams = params(p)?;
-                let result = Box::pin(c.sessions.rewind(caller, &p)).await?;
-                c.audit.record(caller, method, Some(&p.session_id), json!({"scope": p.scope})).await;
-                ok(result)
+                let result = Box::pin(c.sessions.rewind(caller, &p)).await;
+                let error = result.as_ref().err().and_then(|e| e.data.as_ref());
+                let partial = error.is_some_and(|d| d.partial == Some(true));
+                let files_only = error.is_some_and(|d| d.rewind_result.is_some());
+                if result.is_ok() || partial || files_only {
+                    let detail = if result.is_ok() {
+                        json!({"scope": p.scope})
+                    } else {
+                        json!({"scope": p.scope, "partial": partial, "files_restored": files_only, "reason": error.and_then(|d| d.reason.as_deref())})
+                    };
+                    c.audit.record(caller, method, Some(&p.session_id), detail).await;
+                }
+                ok(result?)
             }
             methods::SESSION_FORK => {
                 let p: SessionForkParams = params(p)?;

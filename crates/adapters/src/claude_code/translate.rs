@@ -164,6 +164,7 @@ pub struct Translator {
     rewind_boundary: Value,
     rewind_input: Option<(String, String)>,
     rewinding: bool,
+    file_checkpoints: bool,
     model: Option<String>,
     turn_counter: u64,
     busy: bool,
@@ -515,6 +516,7 @@ impl Translator {
             rewind_boundary,
             rewind_input: None,
             rewinding: false,
+            file_checkpoints: true,
             model: None,
             turn_counter: 0,
             busy: false,
@@ -577,11 +579,21 @@ impl Translator {
         self
     }
 
-    pub(super) fn set_rewind_context(&mut self, empty: bool, rewinding: bool) {
+    pub(super) fn set_rewind_context(&mut self, empty: bool, rewinding: bool, file_checkpoints: bool) {
         if empty {
             self.rewind_boundary = Value::Bool(false);
         }
         self.rewinding = rewinding;
+        self.file_checkpoints = file_checkpoints;
+    }
+
+    fn advance_rewind_boundary(&mut self) {
+        if let Some(uuid) = &self.fork_message {
+            self.rewind_boundary = Value::String(uuid.clone());
+        } else if self.rewind_boundary == false {
+            // 没有 assistant 的首轮可能已落盘，无法再当作已知的空前缀。
+            self.rewind_boundary = Value::Null;
+        }
     }
 
     pub(super) fn submit_user_message_with_rewind(&mut self, msg: Value, message_id: String, uuid: String) -> UserTurn {
@@ -1705,6 +1717,11 @@ impl Translator {
                         .filter(|s| !s.is_empty())
                 })
                 .unwrap_or_else(|| format!("Claude Code reported {subtype}"));
+            let code = if self.rewinding && message.starts_with("No message found with message.uuid of:") {
+                "rewind_resume_rejected"
+            } else {
+                code
+            };
             Self::push(
                 out,
                 Event::Error {
@@ -1754,7 +1771,7 @@ impl Translator {
             self.agent_turn = false;
             if !self.cancel_requested {
                 self.carry = Some(usage);
-                self.rewind_boundary = self.fork_message.clone().map_or(Value::Null, Value::String);
+                self.advance_rewind_boundary();
                 self.reset_turn_tables();
                 out.push(Out::Write(msg));
                 return;
@@ -1773,12 +1790,12 @@ impl Translator {
                 out.push(Out::Event(AgentEvent::RewindPoint {
                     message_id,
                     agent_session_id: sid.clone(),
-                    position: json!({ "user": uuid, "before": self.rewind_boundary }),
+                    position: json!({ "user": self.file_checkpoints.then_some(uuid), "before": self.rewind_boundary }),
                 }));
             }
         }
         self.rewind_input = None;
-        self.rewind_boundary = self.fork_message.clone().map_or(Value::Null, Value::String);
+        self.advance_rewind_boundary();
         if let (Some(sid), Some(uuid), Some(args)) =
             (&self.started_session_id, self.fork_message.take(), self.launch_args.as_object_mut())
         {
@@ -1856,6 +1873,32 @@ impl Translator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewind_keeps_the_last_assistant_boundary_across_error_and_cancel() {
+        let session = "00000000-0000-4000-8000-0000000000aa";
+        let before = "00000000-0000-4000-8000-0000000000ab";
+        let mut t = Translator::new("/w", json!({"fork_message_uuid": before}), Some(session.into()));
+        t.rewind_boundary = json!(before);
+        t.submit_user_message_with_rewind(json!({}), "error".into(), "uuid-error".into());
+        t.feed(&json!({"type":"result","subtype":"error_during_execution","is_error":true}));
+        t.submit_user_message_with_rewind(json!({}), "cancel".into(), "uuid-cancel".into());
+        t.cancel_requested = true;
+        t.feed(&json!({"type":"result","subtype":"error_during_execution","is_error":true}));
+        t.submit_user_message_with_rewind(json!({}), "next".into(), "uuid-next".into());
+        let result = t.feed(&json!({"type":"result","subtype":"success"}));
+        assert!(result.iter().any(|out| matches!(out, Out::Event(AgentEvent::RewindPoint { message_id, position, .. }) if message_id == "next" && position["before"] == before)));
+    }
+
+    #[test]
+    fn an_unknown_resume_anchor_reports_a_recoverable_rewind_error() {
+        let mut t = Translator::new("/w", json!({}), None);
+        t.set_rewind_context(false, true, true);
+        t.begin_turn();
+        let result = t.feed(&json!({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No message found with message.uuid of: 00000000-0000-4000-8000-0000000000aa"]}));
+        assert!(result.iter().any(|out| matches!(out, Out::Event(AgentEvent::Event(Event::Error { code, recoverable: true, .. })) if code == "rewind_resume_rejected")));
+        assert!(t.rewinding);
+    }
 
     fn advisor_events(lines: &[Value]) -> Vec<Event> {
         let mut t = Translator::new("/w", json!({}), None);

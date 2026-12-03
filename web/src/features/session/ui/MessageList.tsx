@@ -14,7 +14,7 @@ import type { LiveFinish } from '../liveTurn'
 import { toolTree } from '../subagents'
 import { AssistantMessage, ErrorView, PendingBubble, PlanCard, SystemLine, ThinkingView, ToolNode, TurnDivider, TurnUsage, UserBubble, type ConflictActions } from './Messages'
 import { ActivityLine, NoticeLine } from './Notices'
-import { rewoundRanges } from '../rewind'
+import { inRewind, rewoundRanges } from '../rewind'
 import { PermissionCard, type SettledReason } from './PermissionCard'
 import { TaskLiveContext, TaskPanel } from './Tasks'
 
@@ -32,6 +32,7 @@ export interface MessageListProps {
   blocks: Block[]
   readOnly?: boolean
   onRewind?: (block: UserBlock) => void
+  onRestoreRewound?: (messageId: string) => void
   rewindDisabledReason?: string
   pending: PendingMessage[]
   hasMoreOlder: boolean
@@ -118,15 +119,18 @@ export function retryableErrorKey(blocks: Block[]): string | null {
   return null
 }
 
-function RewoundRows({ count, rows, focus }: { count: number; rows: Row[]; focus: boolean }) {
+function RewoundRows({ count, rows, focus, restoreAction }: { count: number; rows: Row[]; focus: boolean; restoreAction?: ReactNode }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(focus)
   useEffect(() => { if (focus) setOpen(true) }, [focus])
   return (
     <Collapsible.Root open={open} onOpenChange={setOpen} className="rounded-md border border-dashed border-border bg-bg-muted/50" data-testid="rewound-history">
-      <Collapsible.Trigger asChild>
-        <Button variant="ghost" size="sm" className="w-full justify-start">{t('rewind.folded', { count })}</Button>
-      </Collapsible.Trigger>
+      <div className="flex items-center justify-between gap-2">
+        <Collapsible.Trigger asChild>
+          <Button variant="ghost" size="sm" className="grow justify-start">{t('rewind.folded', { count })}</Button>
+        </Collapsible.Trigger>
+        {restoreAction}
+      </div>
       <Collapsible.Content className="space-y-2 border-t border-border p-3 opacity-80">
         <TaskLiveContext.Provider value={false}>
           {rows.map((row) => <div key={row.key}>{row.node}</div>)}
@@ -148,7 +152,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
   for (const block of p.blocks) {
     while (rangeIndex < ranges.length && ranges[rangeIndex]!.seq <= block.seq) rangeIndex++
     const range = ranges[rangeIndex]
-    if (range && block.seq >= range.toSeq) {
+    if (range && inRewind(range, block.seq, block.type === 'user')) {
       const folded = archivedBlocks.get(range.seq) ?? []
       folded.push(block)
       archivedBlocks.set(range.seq, folded)
@@ -170,11 +174,20 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
           const historical = (archivedBlocks.get(b.seq) ?? []).filter((block) => block.type !== 'rewind' || block.scope === 'files')
           const folded = buildRows({
             ...p, blocks: historical, pending: [], readOnly: true, sessionId: undefined, onRespond: undefined,
-            onRewind: undefined, onResendMessage: undefined, onRetryTurn: undefined, activity: null, git: undefined,
+            onRewind: undefined, onRestoreRewound: undefined, onResendMessage: undefined, onRetryTurn: undefined, activity: null, git: undefined,
             liveFinish: null,
           }, t)
-          const focus = p.focusSeq != null && p.focusSeq >= b.toSeq && p.focusSeq < b.seq
-          rows.push({ key: b.key, node: <RewoundRows count={b.messageCount} rows={folded} focus={focus} /> })
+          const focusedUser = historical.some((block) => block.type === 'user' && block.seq === p.focusSeq)
+          const focus = p.focusSeq != null && (focusedUser || inRewind(b, p.focusSeq, false))
+          const restoreAction = b === ranges.at(-1) && p.onRestoreRewound ? (
+            <div className="flex items-center gap-2 text-xs text-fg-muted">
+              <Button variant="ghost" size="sm" disabled={!!p.rewindDisabledReason} onClick={() => p.onRestoreRewound?.(b.messageId)}>
+                {t('rewind.restoreAction')}
+              </Button>
+              {p.rewindDisabledReason ? <span>{p.rewindDisabledReason}</span> : null}
+            </div>
+          ) : null
+          rows.push({ key: b.key, seq: focusedUser ? p.focusSeq! : b.turnSeq, node: <RewoundRows count={b.messageCount} rows={folded} focus={focus} restoreAction={restoreAction} /> })
         }
         break
       }
@@ -260,7 +273,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
         break
       }
     }
-    for (let i = start; i < rows.length; i++) rows[i]!.seq = b.type === 'rewind' && b.scope !== 'files' ? b.toSeq : b.seq
+    for (let i = start; i < rows.length; i++) rows[i]!.seq ??= b.seq
   }
   if (p.activity) rows.push({ key: 'activity', node: <ActivityLine activity={p.activity} />, line: true })
   for (const m of p.pending) {

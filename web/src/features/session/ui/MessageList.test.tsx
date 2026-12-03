@@ -612,3 +612,31 @@ it('folds rewound turns and expands them with no editing actions', async () => {
   await user.click(buttons[1]!)
   expect(onRewind).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'new' }))
 })
+
+it('folds queued and merged prompts while leaving the preceding turn tail visible', async () => {
+  const user = userEvent.setup()
+  const onRestoreRewound = vi.fn()
+  const blocks = buildView(evs([
+    { type: 'user_message', message_id: 'first', content: 'first prompt', by_device: 'me' },
+    { type: 'turn_start', turn_id: 1, message_id: 'first' },
+    { type: 'text_delta', text: 'first turn opening' },
+    { type: 'user_message', message_id: 'queued', content: 'queued opener', by_device: 'me' },
+    { type: 'text_delta', text: 'first turn tail' },
+    { type: 'user_message', message_id: 'merged', content: 'merged prompt', by_device: 'me' },
+    { type: 'turn_start', turn_id: 2, message_id: 'queued' },
+    { type: 'text_delta', text: 'second turn answer' },
+    { type: 'rewind', scope: 'conversation', to_seq: 4, turn_seq: 7, message_id: 'queued', message_count: 2 },
+  ])).blocks
+  render(<MessageList {...props({ blocks, onRestoreRewound })} />)
+  expect(screen.getByText('first turn tail')).toBeInTheDocument()
+  expect(screen.queryByText('queued opener')).toBeNull()
+  expect(screen.queryByText('merged prompt')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Rewound 2 messages' }))
+  const folded = within(screen.getByTestId('rewound-history'))
+  expect(folded.getByText('queued opener')).toBeInTheDocument()
+  expect(folded.getByText('merged prompt')).toBeInTheDocument()
+  expect(folded.getByText('second turn answer')).toBeInTheDocument()
+  expect(folded.queryByText('first turn tail')).toBeNull()
+  await user.click(folded.getByRole('button', { name: 'Restore files' }))
+  expect(onRestoreRewound).toHaveBeenCalledWith('queued')
+})

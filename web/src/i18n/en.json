@@ -1272,6 +1272,7 @@
   },
   "rewind": {
     "action": "Rewind to here",
+    "restoreAction": "Restore files",
     "scope": "Rewind scope",
     "confirm": "Rewind",
     "checking": "Checking rewind availability…",
@@ -1279,15 +1280,16 @@
     "folded_one": "Rewound {{count}} message",
     "folded_other": "Rewound {{count}} messages",
     "filesRestored": "Files restored to the checkpoint before a user message.",
+    "filesRestoredConversationFailed": "Files were restored. The conversation rewind failed.",
     "partial": "File restore did not complete. The working directory may be partially restored. Use Git to inspect and handle changes in a worktree.",
-    "filesLimit": "File restore covers edits made with the agent’s editing tools. Shell changes, Git commits, and pushes remain in place. A failed restore can leave files partially restored. Use Git to inspect and handle changes in a worktree.",
+    "filesLimit": "File restore covers edits made with the agent’s editing tools, including approved edits outside the working directory. Shell changes, Git commits, and pushes remain in place. A failed restore can leave files partially restored. Use Git to inspect and handle changes in a worktree.",
     "scopes": {
       "conversation": "Conversation",
       "files": "Files",
       "both": "Conversation and files"
     },
     "details": {
-      "conversation": "Fold this message and everything after it. The agent will continue from the earlier conversation.",
+      "conversation": "Fold this message, later user messages, and output starting with this turn. The agent keeps the earlier turns.",
       "files": "Restore files to the checkpoint before this message. The conversation stays as it is.",
       "both": "Restore files first. Fold the conversation only after every tracked file is restored."
     },
@@ -1298,6 +1300,7 @@
       "not_turn_start": "This message did not open a turn.",
       "already_rewound": "This message was already rewound.",
       "no_rewind_point": "There is no checkpoint for this message.",
+      "file_checkpoints_disabled": "File checkpoints are turned off in this session’s settings.",
       "codex_history_not_paginated": "This Codex thread does not support paginated history.",
       "agent_unavailable": "The agent is unavailable.",
       "work_directory_unavailable": "The working directory is unavailable.",
@@ -2852,6 +2855,7 @@
     "syncFailed": "Could not fully sync with the node: {{error}}. What you see may be out of date."
   },
   "agentError": {
+    "rewind_resume_rejected": "Claude Code could not resume at the saved position. Rewind to an earlier message to replace that position. Rewinding to the first message of a new conversation starts a fresh Claude Code session.",
     "agent_reconnecting": "Connection to the model dropped — reconnecting…",
     "unsupported_request": "The agent asked for something anycon does not support yet, so the request was declined.",
     "context_window_exceeded": "The conversation no longer fits in the model’s context window. Start a new session, or send something shorter.",

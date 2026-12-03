@@ -89,6 +89,7 @@ export function RewindDialog({ nodeId, sessionId, messageId, disabledReason, onC
         {error ? (
           <div className="space-y-1 whitespace-pre-wrap text-sm text-danger" role="alert">
             {failed?.partial ? <p>{t('rewind.partial')}</p> : null}
+            {failed?.rewind_result?.files ? <p>{t('rewind.filesRestoredConversationFailed')}</p> : null}
             <p>{failed?.partial !== undefined && error instanceof Error ? error.message : describeError(error, t)}</p>
           </div>
         ) : null}

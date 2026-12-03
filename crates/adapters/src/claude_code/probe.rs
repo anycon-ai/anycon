@@ -140,6 +140,14 @@ pub fn options(models: &[ModelInfo]) -> Vec<ConfigOption> {
             choices: vec![],
             default: Value::Bool(false),
         },
+        ConfigOption {
+            id: OPTION_FILE_CHECKPOINTS.to_string(),
+            label: "File checkpoints".to_string(),
+            description: Some("Save local copies of files before editing so they can be restored later.".to_string()),
+            kind: ConfigOptionKind::Bool,
+            choices: vec![],
+            default: Value::Bool(true),
+        },
         // `permissions.blockWritesOutsideWorkingDirectories`（2.1.314+；更老的 CLI 收下但不生效）。默认关：打开后项目外的写入
         // 直接被拒、连权限请求都没有（ADR-48）
         ConfigOption {
@@ -203,6 +211,8 @@ pub fn options(models: &[ModelInfo]) -> Vec<ConfigOption> {
 
 /// 选项 id：文件工具不许写工作目录以外的路径。
 pub const OPTION_BLOCK_OUTSIDE_WRITES: &str = "block_outside_writes";
+/// 选项 id：由 Claude Code 为编辑工具生成本地文件检查点。
+pub const OPTION_FILE_CHECKPOINTS: &str = "file_checkpoints";
 /// 选项 id：不 push、不开 PR。
 pub const OPTION_NO_PUSH: &str = "no_push";
 /// 选项 id：`--chrome`（Claude in Chrome 扩展）。

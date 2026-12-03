@@ -917,6 +917,9 @@ pub enum Event {
     Rewind {
         message_id: String,
         to_seq: u64,
+        /// 非用户事件从开轮的序号算起，缺省沿用旧事件的 `to_seq`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_seq: Option<u64>,
         scope: RewindScope,
         message_count: u64,
     },

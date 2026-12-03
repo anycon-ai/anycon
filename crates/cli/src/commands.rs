@@ -1242,7 +1242,9 @@ async fn last_rewind_target(conn: &Conn, session_id: &str) -> Result<String> {
             .await?;
         for entry in page.events.iter().rev() {
             match &entry.event {
-                Event::Rewind { scope, to_seq, .. } if scope.conversation() => spans.push(*to_seq..entry.seq),
+                Event::Rewind { scope, to_seq, turn_seq, .. } if scope.conversation() => {
+                    spans.push(turn_seq.unwrap_or(*to_seq)..entry.seq);
+                }
                 Event::TurnStart { message_id, .. }
                     if !message_id.is_empty() && !spans.iter().any(|range| range.contains(&entry.seq)) =>
                 {
@@ -1305,7 +1307,7 @@ pub async fn rewind(app: &App, a: RewindArgs) -> Result<u8> {
             );
         }
         if scope.files() {
-            eprintln!("Restore covers files changed through the agent's editing tools. Shell changes, Git commits, and pushes remain in place. On failure, the working directory may be partially restored. Use Git to inspect a worktree.");
+            eprintln!("Restore covers files changed through the agent's editing tools, including approved edits outside the working directory. Shell changes, Git commits, and pushes remain in place. On failure, files may be partially restored. Use Git to inspect a worktree.");
         }
         eprint!("Continue? [y/N] ");
         std::io::stderr().flush()?;
@@ -1318,12 +1320,22 @@ pub async fn rewind(app: &App, a: RewindArgs) -> Result<u8> {
     let result: SessionRewindResult = match conn.call_slow(methods::SESSION_REWIND, &p).await {
         Ok(result) => result,
         Err(mut error) => {
-            if error.partial == Some(true) {
-                if app.json() {
-                    app.out.json_line(&json!({ "error": { "code": error.code, "reason": error.reason, "message": error.message, "partial": true } }));
-                    return Ok(error.exit);
+            if app.json() && (error.partial.is_some() || error.rewind_result.is_some()) {
+                let mut details = json!({"code": error.code, "reason": error.reason, "message": error.message});
+                if let Some(partial) = error.partial {
+                    details["partial"] = json!(partial);
                 }
+                if let Some(result) = &error.rewind_result {
+                    details["rewind_result"] = json!(result);
+                }
+                app.out.json_line(&json!({"error": details}));
+                return Ok(error.exit);
+            }
+            if error.partial == Some(true) {
                 error.message.push_str("\nThe working directory may be partially restored. Use Git to inspect and handle changes in a worktree.");
+            }
+            if error.rewind_result.is_some() {
+                error.message.push_str("\nFiles were restored. The conversation rewind failed.");
             }
             return Err(error);
         }
@@ -2276,6 +2288,7 @@ mod tests {
                 todo_id: None,
                 session_id: None,
                 partial: None,
+                rewind_result: None,
             }));
             CliError::from(e)
         };

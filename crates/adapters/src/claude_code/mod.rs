@@ -93,12 +93,21 @@ impl Adapter for ClaudeCodeAdapter {
         rewind::unavailable(position, files)
     }
 
+    fn rewind_files_disabled(
+        &self,
+        settings: &SessionSettings,
+        config: &anycon_agent_api::AdapterConfig,
+    ) -> Option<&'static str> {
+        (process::checkpoint_option(settings, config) == Some(&serde_json::Value::Bool(false)))
+            .then_some("file_checkpoints_disabled")
+    }
+
     async fn rewind_files(
         &self,
         req: SpawnRequest,
         position: &serde_json::Value,
     ) -> std::result::Result<(), anycon_agent_api::FileRewindError> {
-        rewind::restore(req, position, self.timings.control_timeout).await
+        rewind::restore(req, position, self.timings.file_rewind_timeout).await
     }
 
     async fn rewind_conversation(

@@ -36,6 +36,11 @@ pub(crate) const REWIND_PENDING: &str = "rewind_pending";
 pub(crate) const REWIND_EMPTY: &str = "rewind_to_empty";
 pub(crate) const FORK_MESSAGE: &str = "fork_message_uuid";
 
+pub(super) fn checkpoint_option<'a>(settings: &'a SessionSettings, config: &'a AdapterConfig) -> Option<&'a Value> {
+    let key = probe::OPTION_FILE_CHECKPOINTS;
+    settings.options.get(key).or_else(|| config.default_options.get(key))
+}
+
 /// 每个 `claude` 进程固定带的参数（带值的选项一律 `--flag=value`）。
 pub fn base_args() -> Vec<String> {
     [
@@ -175,6 +180,7 @@ pub struct LaunchOptions {
     pub fast_mode: bool,
     /// `permissions.blockWritesOutsideWorkingDirectories`：Write / Edit / NotebookEdit 在任何权限模式下都不写工作目录以外的路径。
     pub block_outside_writes: bool,
+    pub file_checkpoints: bool,
     /// 「不 push、不开 PR」（docs/spec/daemon.md § 22.5）：`permissions.deny` 里拒绝 [`NO_PUSH_DENY_RULES`]。
     pub no_push: bool,
     /// `--chrome`：接上 Claude in Chrome 扩展（无头模式下不带就没有 `claude-in-chrome` 这个 MCP server）。
@@ -302,6 +308,11 @@ impl LaunchOptions {
         };
         let fast_mode = bool_option("fast_mode")?;
         let block_outside_writes = bool_option(probe::OPTION_BLOCK_OUTSIDE_WRITES)?;
+        let file_checkpoints = match checkpoint_option(settings, config) {
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(invalid("options.file_checkpoints", "expected a boolean")),
+            None => true,
+        };
         let no_push = bool_option(probe::OPTION_NO_PUSH)?;
         let chrome = bool_option(probe::OPTION_CHROME)?;
 
@@ -321,6 +332,7 @@ impl LaunchOptions {
             max_budget_usd: settings.max_budget_usd,
             fast_mode,
             block_outside_writes,
+            file_checkpoints,
             no_push,
             chrome,
             advisor_model,
@@ -436,6 +448,7 @@ impl LaunchOptions {
             "max_budget_usd": self.max_budget_usd,
             "fast_mode": self.fast_mode,
             "block_outside_writes": self.block_outside_writes,
+            "file_checkpoints": self.file_checkpoints,
             "no_push": self.no_push,
             "chrome": self.chrome,
             "advisor_model": self.advisor_model,
@@ -447,7 +460,11 @@ impl LaunchOptions {
     /// 嵌套会话标记由 daemon 在 `env.rs` 清理。
     pub fn child_env(&self, base: &HashMap<String, String>) -> HashMap<String, String> {
         let mut env = base.clone();
-        env.insert(CHECKPOINT_ENV.into(), "1".into());
+        if self.file_checkpoints {
+            env.insert(CHECKPOINT_ENV.into(), "1".into());
+        } else {
+            env.remove(CHECKPOINT_ENV);
+        }
         if self.thinking.as_deref() == Some(THINKING_OFF) {
             env.insert("MAX_THINKING_TOKENS".to_string(), "0".to_string());
         }

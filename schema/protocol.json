@@ -2227,6 +2227,15 @@
               "minimum": 0,
               "type": "integer"
             },
+            "turn_seq": {
+              "description": "非用户事件从开轮的序号算起，缺省沿用旧事件的 `to_seq`。",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "type": {
               "const": "rewind",
               "type": "string"
@@ -6613,6 +6622,17 @@
             "integer",
             "null"
           ]
+        },
+        "rewind_result": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionRewindResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "文件已完整恢复，但对话回退失败时，记录成功执行的范围。"
         },
         "session_id": {
           "description": "`session.import` 接管被拒（`already_imported`）时，当前占用原生会话的会话 id。",

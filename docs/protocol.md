@@ -268,7 +268,7 @@ daemon                      hub                        新客户端
 | `session.rewind_check` | C→D | `{ session_id, message_id }` → `{ target, conversation, files }`，每项为 `{ available, reason? }` |
 | `session.rewind` | C→D | `{ session_id, message_id, scope }` → `{ seq, to_seq, conversation, files }`，范围为 `conversation`、`files` 或 `both`。后两个布尔值表示已完成的范围。未知范围解析成 `unknown`，请求这类范围返回 `invalid` |
 
-只接受本会话自己开启新一轮且有原生回退点的用户消息。失败原因见 [daemon.md § 7.8](spec/daemon.md#回退到用户消息之前)。文件恢复失败带 `data.reason`，`data.partial: true` 表示工作目录可能已部分恢复，此时另有普通 `notice` 警告。文件失败且没有完整执行回退时不产生 `rewind` 事件。
+只接受本会话自己开启新一轮且有原生回退点的用户消息。失败原因见 [daemon.md § 7.8](spec/daemon.md#回退到用户消息之前)。最新的对话回退目标仍允许单独恢复文件。文件恢复失败带 `data.reason`，`data.partial: true` 表示工作目录可能已部分恢复，此时另有普通 `notice` 警告。文件失败时不产生 `rewind` 事件。如果文件成功而对话失败，记录 `files` 事件，错误 `data.rewind_result` 带已完成的文件范围结果。
 
 ### 5.5 权限
 
@@ -408,7 +408,7 @@ Event =
   | { type: "task",             id, kind, tool_id?, title, status, usage?, last_tool?, summary?, phases?, agents? }   // 后台任务的状态快照，同一个 id 的后一条整条取代前一条；见下
   | { type: "notice",           code, level: info | warning, message, model_from?, model_to?, resets_at_ms? }      // agent 给用户的提示，不是错误；见下
   | { type: "activity",         state: none | retrying | compacting, attempt?, max_attempts?, delay_ms?, reason? }  // turn 进行中的临时状态；见下
-  | { type: "rewind",           message_id, to_seq, scope, message_count }
+  | { type: "rewind",           message_id, to_seq, turn_seq?, scope, message_count }
   | { type: "message_delivery", message_id, state: uncertain }   // 这条用户消息可能没有送达；见下
 ```
 
@@ -462,7 +462,7 @@ Claude Code 的 `result.terminal_reason` 为 `blocking_limit`、`prompt_too_long
 
 **`activity`：turn 进行中的临时状态。** agent 在做「非输出」的事时发：`retrying`（正在重试一次失败的 API 请求，`attempt` / `max_attempts` / `delay_ms`（距下一次重试）/ `reason`（错误摘要，如 `529 overloaded_error`））、`compacting`（正在压缩上下文）。客户端在 turn 进行中把它显示成一条临时状态，**收到任何内容事件（`text_delta`、`thinking_delta`、`tool_call`、`tool_result`…）、`turn_done` 或 `state = none` 时清掉**。它不进消息流的持久内容；历史回放时只需要看最后一条之后有没有内容事件。
 
-**`rewind`：** 对话范围覆盖 `[to_seq, seq)`，保留原事件、用量和搜索索引，客户端折叠已回退的块。文件范围只显示恢复标记。支持新事件的客户端在 `session.watch` 和 `session.history` 传 `rewind_events: true`。缺省以同序号、同时间的 `notice { code: session_rewind, level: info }` 回退，以便旧客户端仍可解析整页和维护游标。新客户端忽略未识别的事件或范围值，继续读后续事件。
+**`rewind`：** 对话范围对用户消息覆盖 `[to_seq, seq)`，对其它事件覆盖 `[turn_seq, seq)`。旧事件省略 `turn_seq` 时取 `to_seq`。客户端按这两个起点折叠，保留原事件、用量和搜索索引。文件范围只显示恢复标记。支持新事件的客户端在 `session.watch` 和 `session.history` 传 `rewind_events: true`。缺省以同序号、同时间的 `notice { code: session_rewind, level: info }` 回退，以便旧客户端仍可解析整页和维护游标。新客户端忽略未识别的事件或范围值，继续读后续事件。
 
 **`message_delivery`：用户消息的送达状态。** turn 进行中发的消息（插话）被 agent 接受之后，turn 又在确认它被读到之前被取消的，agent 可能把它丢了（Codex 会这样）。daemon 对这样的每条消息发一个 `message_delivery { message_id, state: "uncertain" }`，排在那个 turn 的 `turn_done` 之前。事件流只追加，所以它不改 `user_message`，而是单独一条：客户端按 `message_id` 把「可能没有送达」挂到那条用户消息上，并提供「重发」入口（用新的 `message_id` 再发一次同样的内容和附件引用；附件已经属于这个会话，可以复用）。daemon 不会自动重发，因为消息也可能已经被读到，重发会重复。目前 `state` 只有 `uncertain`，客户端把不认识的取值当作没有标记。它是持久事件，历史回放时标记还在；规则细节见 [spec/daemon.md § 7.5](spec/daemon.md#75-turn-与消息合并)。
 

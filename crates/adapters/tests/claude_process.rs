@@ -1829,7 +1829,7 @@ async fn checkpoint_failure_warning_and_timeout_are_incomplete() {
     {
         let fx = Harness::new().var("FAKE_CLAUDE_REWIND", mode);
         let timings =
-            anycon_adapters::claude_code::Timings { control_timeout: Duration::from_secs(2), ..fast_timings() };
+            anycon_adapters::claude_code::Timings { file_rewind_timeout: Duration::from_secs(2), ..fast_timings() };
         let adapter = ClaudeCodeAdapter::with_timings(timings);
         let id = "00000000-0000-4000-8000-0000000000aa";
         let req = fx
@@ -1861,5 +1861,65 @@ async fn an_older_cli_falls_back_to_the_standalone_checkpoint_command() {
     adapter.rewind_files(req, &json!({"user":id})).await.unwrap();
     let rows: Vec<_> = fx.log_entries().into_iter().filter(|e| e["kind"] == "argv").collect();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1]["args"], json!(["--resume", id, "--rewind-files", id]));
+    assert_eq!(rows[1]["args"], json!(["--resume", id, "--strict-mcp-config", "--rewind-files", id]));
+}
+
+#[tokio::test]
+async fn file_checkpoint_option_changes_on_restart_and_blocks_restore_while_disabled() {
+    let fx = Harness::new().script("text_stream.jsonl").var("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1");
+    let adapter = ClaudeCodeAdapter::with_timings(fast_timings());
+    let mut h = fx.spawn(SessionSettings::default(), None).await;
+    h.send(input("before turning checkpoints off")).await.unwrap();
+    let old = collect_until(&mut h, is_turn_done)
+        .await
+        .into_iter()
+        .find_map(|e| match e {
+            AgentEvent::RewindPoint { position, .. } => Some(position),
+            _ => None,
+        })
+        .unwrap();
+    assert!(old["user"].is_string());
+    let mut off = SessionSettings::default();
+    off.options.insert("file_checkpoints".into(), json!(false));
+    assert!(h.set_settings(&off).await.unwrap().restart_required);
+    let resume = h.resume_handle();
+    h.shutdown().await.unwrap();
+    let req = fx.request(off, resume).await;
+    assert_eq!(adapter.rewind_files_disabled(&req.settings, &req.config), Some("file_checkpoints_disabled"));
+    let error = adapter.rewind_files(req.clone(), &old).await.unwrap_err();
+    assert_eq!(error.reason, "file_checkpoints_disabled");
+    assert!(!error.partial);
+    let mut h = adapter.spawn(req).await.unwrap();
+    h.send(input("no checkpoint for this turn")).await.unwrap();
+    let events = collect_until(&mut h, is_turn_done).await;
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::RewindPoint { position, .. } if position["user"].is_null())));
+    assert!(h.set_settings(&SessionSettings::default()).await.unwrap().restart_required);
+    h.shutdown().await.unwrap();
+    let rows: Vec<_> = fx.log_entries().into_iter().filter(|e| e["kind"] == "argv").collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"], "1");
+    assert!(rows[1]["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"].is_null());
+}
+
+#[tokio::test]
+async fn structured_restore_ignores_stderr_and_missing_checkpoint_has_no_partial_flag() {
+    let id = "00000000-0000-4000-8000-0000000000aa";
+    let adapter = ClaudeCodeAdapter::with_timings(fast_timings());
+    for mode in ["warning", "missing"] {
+        let fx = Harness::new().var("FAKE_CLAUDE_REWIND", mode);
+        let req = fx
+            .request(
+                SessionSettings::default(),
+                Some(ResumeHandle { agent_session_id: id.into(), launch_args: json!({}) }),
+            )
+            .await;
+        let result = adapter.rewind_files(req, &json!({"user":id})).await;
+        if mode == "warning" {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.reason, "file_checkpoint_missing");
+            assert!(!error.partial);
+        }
+    }
 }

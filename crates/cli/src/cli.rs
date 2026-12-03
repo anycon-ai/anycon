@@ -70,7 +70,8 @@ pub enum Command {
     Fork(ForkArgs),
     /// Rewind to just before a user message
     ///
-    /// File restore covers edits made with the agent's editing tools. Shell changes,
+    /// File restore covers edits made with the agent's editing tools, including approved
+    /// edits outside the working directory. Shell changes,
     /// Git commits, and pushes remain in place. A failed restore can leave files
     /// partially restored. Use Git to inspect and handle changes in a worktree.
     Rewind(RewindArgs),
@@ -798,7 +799,8 @@ pub struct RewindTargetArgs {
     pub last: bool,
 }
 
-/// Restore files changed through the agent's editing tools. Shell changes, commits, and pushes
+/// Restore files changed through the agent's editing tools, including approved edits outside
+/// the working directory. Shell changes, commits, and pushes
 /// remain in place. File restore is not atomic. On failure, inspect the worktree with Git.
 #[derive(Args, Debug)]
 pub struct RewindArgs {

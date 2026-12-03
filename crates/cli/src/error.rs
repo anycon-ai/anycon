@@ -1,6 +1,6 @@
 //! CLI 错误与退出码（docs/spec/cli.md § 4）：0 成功；1 一般错误；2 参数错误；3 节点离线；4 未配对 / 未初始化；5 权限被拒；130 被 Ctrl+C 中断。
 
-use anycon_protocol::{ErrorCode, RpcError};
+use anycon_protocol::{ErrorCode, RpcError, SessionRewindResult};
 
 pub const EXIT_ERROR: u8 = 1;
 pub const EXIT_USAGE: u8 = 2;
@@ -20,11 +20,20 @@ pub struct CliError {
     /// daemon 错误的 `data.todo_id`（`todo.repeat_now` 的 `previous_open` 指向还没关闭的那份）。
     pub todo_id: Option<String>,
     pub partial: Option<bool>,
+    pub rewind_result: Option<Box<SessionRewindResult>>,
 }
 
 impl CliError {
     pub fn new(exit: u8, code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { exit, code: code.into(), message: message.into(), reason: None, todo_id: None, partial: None }
+        Self {
+            exit,
+            code: code.into(),
+            message: message.into(),
+            reason: None,
+            todo_id: None,
+            partial: None,
+            rewind_result: None,
+        }
     }
     pub fn general(message: impl Into<String>) -> Self {
         Self::new(EXIT_ERROR, "error", message)
@@ -100,6 +109,7 @@ impl From<RpcError> for CliError {
         let reason = e.data.as_ref().and_then(|d| d.reason.clone());
         let todo_id = e.data.as_ref().and_then(|d| d.todo_id.clone());
         let partial = e.data.as_ref().and_then(|d| d.partial);
+        let rewind_result = e.data.as_ref().and_then(|d| d.rewind_result.clone()).map(Box::new);
         CliError {
             exit,
             code: code.map(code_str).unwrap_or("error").to_string(),
@@ -107,6 +117,7 @@ impl From<RpcError> for CliError {
             reason,
             todo_id,
             partial,
+            rewind_result,
         }
     }
 }

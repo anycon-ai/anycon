@@ -187,7 +187,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   useMarkRead({ nodeId, sessionId, lastSeq: view?.lastSeq, settled: !running, ready: open?.phase === 'ready' && !offline })
   const [followUpBusy, setFollowUpBusy] = useState(false)
   const [forkOpen, setForkOpen] = useState(false)
-  const [rewindTarget, setRewindTarget] = useState<{ sessionId: string; block: UserBlock } | null>(null)
+  const [rewindTarget, setRewindTarget] = useState<{ sessionId: string; block: Pick<UserBlock, 'messageId' | 'content'> } | null>(null)
   const changeFollowUp = (on: boolean): void => {
     if (!nodeId) return
     setFollowUpBusy(true)
@@ -608,6 +608,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
               onRetryTurn={running || offline || archived ? undefined : onRetryTurn}
               onResendMessage={offline || archived ? undefined : onResendMessage}
               onRewind={showRewind ? (block) => setRewindTarget({ sessionId, block }) : undefined}
+              onRestoreRewound={showRewind && agent?.capabilities.rewind_files ? (messageId) => setRewindTarget({ sessionId, block: { messageId, content: '' } }) : undefined}
               rewindDisabledReason={rewindDisabledReason}
               resentMessageIds={resent}
               activity={isTurnActive(status) ? view?.activity : null}

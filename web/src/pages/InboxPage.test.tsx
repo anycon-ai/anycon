@@ -469,6 +469,18 @@ describe('keyboard', () => {
     expect(screen.getByTestId('permission-card')).toHaveAttribute('data-request', 'two')
   })
 
+  it('with single-key shortcuts turned off, J / K do nothing', () => {
+    usePrefs.setState({ singleKeyShortcuts: false })
+    try {
+      seed({ pending: [req('one', { created_at_ms: 1 }), req('two', { created_at_ms: 2 })] })
+      render(<InboxPage />)
+      key({ key: 'j' })
+      expect(screen.getByTestId('permission-card')).toHaveAttribute('data-request', 'one')
+    } finally {
+      usePrefs.setState({ singleKeyShortcuts: true })
+    }
+  })
+
   it('single-letter keys do nothing while focus is in an input', () => {
     seed({
       pending: [

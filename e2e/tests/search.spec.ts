@@ -61,7 +61,7 @@ test.describe.serial('会话内容搜索', () => {
     // 快捷键由外壳注册：等左栏出现（外壳已挂载）再按
     await expect(on.getByTestId('sidebar')).toBeVisible({ timeout: CONNECT_TIMEOUT })
     await on.keyboard.press('Control+K')
-    await expect(on.getByRole('textbox', { name: /Search|搜索/ })).toBeFocused()
+    await expect(on.getByRole('combobox', { name: /Search|搜索/ })).toBeFocused()
   }
 
   test('a. 命中带片段和高亮，HTML 只是文字，选中后打开会话并高亮那条消息', async () => {
@@ -72,7 +72,7 @@ test.describe.serial('会话内容搜索', () => {
 
     await page.goto(nodeBase(page))
     await openPalette()
-    const input = page.getByRole('textbox', { name: /Search|搜索/ })
+    const input = page.getByRole('combobox', { name: /Search|搜索/ })
     await input.fill('zanzibarpot')
     // 停手之前不搜
     await expect(page.getByTestId('palette-searching')).toBeVisible()
@@ -95,12 +95,12 @@ test.describe.serial('会话内容搜索', () => {
 
     // 键盘：默认选中第一条（标题匹配的本地项），↓ ↓ 到第二条内容命中，Enter 打开；落在会话页上、那条消息高亮，`?seq=` 随后被去掉
     await expect(
-      page.getByRole('button', { name: /^note the zanzibarpotato/ }).first(),
-    ).toHaveAttribute('aria-current', 'true')
+      page.getByRole('option', { name: /^note the zanzibarpotato/ }).first(),
+    ).toHaveAttribute('aria-selected', 'true')
     await input.press('ArrowDown')
-    await expect(hits.first()).toHaveAttribute('aria-current', 'true')
+    await expect(hits.first()).toHaveAttribute('aria-selected', 'true')
     await input.press('ArrowDown')
-    await expect(hits.nth(1)).toHaveAttribute('aria-current', 'true')
+    await expect(hits.nth(1)).toHaveAttribute('aria-selected', 'true')
     await input.press('Enter')
     await expect(page).toHaveURL(new RegExp(`${shortSessionUrl}(\\?seq=\\d+)?$`), {
       timeout: 15_000,
@@ -130,7 +130,7 @@ test.describe.serial('会话内容搜索', () => {
       ).toHaveCount(0)
 
       await openPalette(p2)
-      await p2.getByRole('textbox', { name: /Search|搜索/ }).fill('quokkafirst')
+      await p2.getByRole('combobox', { name: /Search|搜索/ }).fill('quokkafirst')
       const hit = p2.getByTestId('palette-hit').filter({ hasText: 'quokkafirst' }).first()
       await expect(hit).toBeVisible({ timeout: 15_000 })
       await hit.click()
@@ -156,7 +156,7 @@ test.describe.serial('会话内容搜索', () => {
       .getByTestId('sidebar')
       .getByRole('button', { name: /Search|搜索/ })
       .click()
-    const input = page.getByRole('textbox', { name: /Search|搜索/ })
+    const input = page.getByRole('combobox', { name: /Search|搜索/ })
     await expect(input).toBeFocused()
     await input.fill('zanzibarpot')
     await expect(page.getByTestId('palette-hit').first()).toBeVisible({ timeout: 15_000 })

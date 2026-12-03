@@ -64,7 +64,7 @@ export function ScopeForm({ node, value, busy, onSave, formId = `scope-${node.id
       }}
     >
       <h3 className="font-semibold">{t('twin.scope')}</h3>
-      {hint ? <p className="text-sm text-fg-subtle">{hint}</p> : null}
+      {hint ? <p className="text-sm text-fg-muted">{hint}</p> : null}
       <fieldset disabled={!ready || busy} className="space-y-3">
         <legend className="text-sm">{t('twin.projects')}</legend>
         {[...new Set([...node.projects.map((p) => p.name), ...projects])].map((p) => (
@@ -93,7 +93,7 @@ export function ScopeForm({ node, value, busy, onSave, formId = `scope-${node.id
               ))}
           </Select>
         </label>
-        {!selected ? <p className="text-xs text-fg-subtle">{t('twin.chooseAgent')}</p> : null}
+        {!selected ? <p className="text-xs text-fg-muted">{t('twin.chooseAgent')}</p> : null}
         <label className="block">
           {t('twin.model')}
           <Input disabled={!selected} list={`models-${formId}`} value={model} onChange={(e) => setModel(e.target.value)} placeholder={t('twin.default')} />
@@ -124,7 +124,7 @@ export function ScopeForm({ node, value, busy, onSave, formId = `scope-${node.id
           {t('twin.maxSessions')}
           <Input type="number" min={1} max={cap ?? undefined} value={max} onChange={(e) => setMax(Number(e.target.value))} />
         </label>
-        <p className="text-xs text-fg-subtle">{cap === null ? t('twin.capacityLoading') : cap < 1 ? t('twin.capacityZero') : t('twin.capacity', { max: cap })}</p>
+        <p className="text-xs text-fg-muted">{cap === null ? t('twin.capacityLoading') : cap < 1 ? t('twin.capacityZero') : t('twin.capacity', { max: cap })}</p>
         {capFailed ? (
           <p role="alert">
             {t('twin.capacityFailed')} <Button onClick={() => setRetry((n) => n + 1)}>{t('todos.retry')}</Button>

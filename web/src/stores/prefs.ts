@@ -36,6 +36,11 @@ export interface PrefsState {
   /** 看着的 turn 正常完成时短震一下（只在 Android 上提供）。默认关。 */
   turnVibrate: boolean
   enterBehavior: EnterBehavior
+  /**
+   * 单字符快捷键（`C`、`G` 序列、`[` / `]`、`J` / `K`、`E` / `X`）是否生效。默认开；用语音输入或容易误按的人可以在外观设置里关掉
+   * （WCAG 2.1.4）。带 ⌘ / Ctrl 的组合键、Enter、Esc 不受影响（spec/web.md § 9）。
+   */
+  singleKeyShortcuts: boolean
   projectView: ProjectView
   /** 文件浏览（`/n/:node/files`）是否显示以 `.` 开头的文件和目录。 */
   filesShowHidden: boolean
@@ -132,6 +137,7 @@ export const usePrefs = create<PrefsState>()(
       turnSound: false,
       turnVibrate: false,
       enterBehavior: 'auto',
+      singleKeyShortcuts: true,
       projectView: 'cards',
       filesShowHidden: false,
       infoPanelOpen: true,
@@ -186,6 +192,7 @@ export const usePrefs = create<PrefsState>()(
         turnSound: s.turnSound,
         turnVibrate: s.turnVibrate,
         enterBehavior: s.enterBehavior,
+        singleKeyShortcuts: s.singleKeyShortcuts,
         projectView: s.projectView,
         filesShowHidden: s.filesShowHidden,
         infoPanelOpen: s.infoPanelOpen,

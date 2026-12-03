@@ -15,14 +15,14 @@ use anycon_protocol::{
     PreviewCloseParams, PreviewOpenParams, PreviewPortsParams, PreviewSetPortAllowedParams, RenamedProject, RpcError,
     RpcId, RpcMessage, RpcRequest, RuleAddParams, RuleDeleteParams, RuleListParams, RulePreviewParams,
     RuleUpdateParams, SessionArchiveParams, SessionCreateParams, SessionDeleteParams, SessionDiffParams,
-    SessionGitStatusParams, SessionHistoryParams, SessionIdParams, SessionListParams, SessionMarkReadParams,
-    SessionPromoteParams, SessionRenameParams, SessionSearchParams, SessionSearchResult, SessionSendParams,
-    SessionSetMarksParams, SessionSetSettingsParams, SessionSyncBaseParams, SessionWorkspaceMode, TodoAddParams,
-    TodoDeleteParams, TodoDispatchParams, TodoDispatchPreviewParams, TodoHistoryParams, TodoIdParams, TodoListParams,
-    TodoUpdateParams, TrashEntry, WorkspaceBranchesParams, WorkspaceBrowseParams, WorkspaceCloneParams,
-    WorkspaceCreateParams, WorkspaceLinkParams, WorkspaceNameParams, WorkspaceRemoveWorktreeParams,
-    WorkspaceRenameParams, WorkspaceTrashIdParams, WorkspaceTrashListResult, WorkspaceWorktreesParams,
-    PROTOCOL_VERSION,
+    SessionForkParams, SessionGitStatusParams, SessionHistoryParams, SessionIdParams, SessionImportListParams,
+    SessionImportParams, SessionListParams, SessionMarkReadParams, SessionPromoteParams, SessionRenameParams,
+    SessionSearchParams, SessionSearchResult, SessionSendParams, SessionSetMarksParams, SessionSetSettingsParams,
+    SessionSyncBaseParams, SessionWorkspaceMode, TodoAddParams, TodoDeleteParams, TodoDispatchParams,
+    TodoDispatchPreviewParams, TodoHistoryParams, TodoIdParams, TodoListParams, TodoUpdateParams, TrashEntry,
+    WorkspaceBranchesParams, WorkspaceBrowseParams, WorkspaceCloneParams, WorkspaceCreateParams, WorkspaceLinkParams,
+    WorkspaceNameParams, WorkspaceRemoveWorktreeParams, WorkspaceRenameParams, WorkspaceTrashIdParams,
+    WorkspaceTrashListResult, WorkspaceWorktreesParams, PROTOCOL_VERSION,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -55,6 +55,9 @@ pub mod local_methods {
     /// 只在本机 socket 上有（经 hub 调用一律 `forbidden`，经 hub 的连接身份由配对的设备决定）。声明只影响这一条连接，
     /// 只是标注，不改变权限。
     pub const SET_CLIENT: &str = "local.set_client";
+    /// 本机用户显式检查或安装更新。
+    pub const UPDATE_CHECK: &str = "local.update_check";
+    pub const UPDATE: &str = "local.update";
 }
 
 fn err(code: ErrorCode, msg: impl Into<String>) -> RpcError {
@@ -68,6 +71,22 @@ fn params<T: DeserializeOwned>(v: Value) -> RpcResult<T> {
 
 fn ok<T: Serialize>(v: T) -> RpcResult<Value> {
     serde_json::to_value(v).map_err(|e| err(ErrorCode::Internal, e.to_string()))
+}
+
+fn update_error(error: crate::update::InstallError) -> RpcError {
+    use anycon_protocol::UpdateReason;
+    let code = match error.reason {
+        UpdateReason::Busy => ErrorCode::Busy,
+        UpdateReason::NoUpdate => ErrorCode::NotFound,
+        UpdateReason::UnsupportedInstallation => ErrorCode::Unsupported,
+        UpdateReason::RemoteDisabled | UpdateReason::AlreadyRolledBack => ErrorCode::Forbidden,
+        _ => ErrorCode::Internal,
+    };
+    let mut result = err(code, error.to_string());
+    if let Some(data) = &mut result.data {
+        data.reason = serde_json::to_value(error.reason).ok().and_then(|v| v.as_str().map(str::to_owned));
+    }
+    result
 }
 
 pub struct Rpc {
@@ -115,6 +134,16 @@ impl Rpc {
         if matches!(method, methods::TWIN_SET | methods::TWIN_WAKE | methods::TWIN_DRY_RUN | methods::TWIN_ANSWER) {
             crate::twin::human(caller)?;
         }
+        let native_query = match method {
+            methods::SESSION_IMPORT_LIST => Some(c.sessions.admit_native_query(false).await?),
+            methods::SESSION_IMPORT => Some(c.sessions.admit_native_query(true).await?),
+            _ => None,
+        };
+        let _activity = if matches!(method, methods::NODE_INFO | local_methods::STATUS) {
+            None
+        } else {
+            Some(c.installer.activity.try_read().map_err(|_| err(ErrorCode::Busy, "daemon is installing an update"))?)
+        };
         match method {
             methods::TWIN_GET => {
                 let p: anycon_protocol::TwinGetParams = params(p)?;
@@ -163,8 +192,51 @@ impl Rpc {
                     info.workspace_roots.clear();
                     info.judge = None;
                     info.update_available = None;
+                    info.update = None;
+                    info.capabilities.update = false;
                 }
                 ok(info)
+            }
+            methods::NODE_UPDATE => {
+                if !p.is_null() && !p.as_object().is_some_and(serde_json::Map::is_empty) {
+                    return Err(err(ErrorCode::Invalid, "node.update takes no parameters"));
+                }
+                ok(c.installer
+                    .trigger(c, caller, crate::update::Trigger::Remote, c.updates.known_version())
+                    .map_err(update_error)?)
+            }
+            local_methods::UPDATE_CHECK | local_methods::UPDATE => {
+                if !caller.local {
+                    return Err(err(ErrorCode::Forbidden, "local socket required"));
+                }
+                if method == local_methods::UPDATE_CHECK {
+                    let latest = c.updates.check_manually().await.map_err(|_| {
+                        update_error(crate::update::install_error(anycon_protocol::UpdateReason::CheckFailed))
+                    })?;
+                    return ok(latest.map(|v| v.to_string()));
+                }
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct LocalUpdate {
+                    version: String,
+                    #[serde(default)]
+                    now: bool,
+                    #[serde(default)]
+                    claim: bool,
+                }
+                let request: LocalUpdate = params(p)?;
+                let version = c
+                    .updates
+                    .manual_version()
+                    .filter(|v| Some(*v) == crate::update::Version::parse_strict(&request.version));
+                ok(c.installer
+                    .trigger(
+                        c,
+                        caller,
+                        crate::update::Trigger::Local { now: request.now, claim: request.claim },
+                        version,
+                    )
+                    .map_err(update_error)?)
             }
             methods::NODE_DEVICES => ok(NodeDevicesResult { devices: c.peers.list() }),
             methods::NODE_REVOKE_DEVICE => {
@@ -453,7 +525,46 @@ impl Rpc {
                         caller,
                         "session.create",
                         Some(&summary.id),
-                        json!({ "agent": summary.agent, "project": summary.project, "model": summary.settings.model, "thinking": summary.settings.thinking, "mode": summary.settings.mode, "dangerous": dangerous, "with_prompt": p.prompt.is_some(), "env_keys": p.settings.env.keys().collect::<Vec<_>>() }),
+                        json!({ "agent": summary.agent, "project": summary.project, "model": summary.settings.model, "thinking": summary.settings.thinking, "mode": summary.settings.mode, "dangerous": dangerous, "with_prompt": p.prompt.is_some(), "env_keys": p.settings.env.keys().collect::<Vec<_>>(), "origin_session": summary.origin_session }),
+                    )
+                    .await;
+                ok(summary)
+            }
+            methods::SESSION_FORK => {
+                let p: SessionForkParams = params(p)?;
+                let with_prompt = p.prompt.is_some();
+                let summary = Box::pin(c.sessions.fork_session(caller, p)).await?;
+                let dangerous = match (&summary.settings.mode, c.agents.info(&summary.agent)) {
+                    (Some(m), Some(info)) => c.agents.is_dangerous_mode(&summary.agent, &info, m),
+                    _ => false,
+                };
+                c.audit
+                    .record(
+                        caller,
+                        "session.fork",
+                        Some(&summary.id),
+                        json!({ "source": summary.forked_from, "agent": summary.agent, "project": summary.project, "model": summary.settings.model, "thinking": summary.settings.thinking, "mode": summary.settings.mode, "dangerous": dangerous, "with_prompt": with_prompt, "env_keys": summary.settings.env.keys().collect::<Vec<_>>() }),
+                    )
+                    .await;
+                ok(summary)
+            }
+            methods::SESSION_IMPORT_LIST => {
+                let p: SessionImportListParams = params(p)?;
+                ok(c.sessions.import_list(p, native_query.expect("native query admitted")).await?)
+            }
+            methods::SESSION_IMPORT => {
+                let p: SessionImportParams = params(p)?;
+                let summary = c.sessions.import_native(p, native_query.expect("native query admitted")).await?;
+                let dangerous = match (&summary.settings.mode, c.agents.info(&summary.agent)) {
+                    (Some(m), Some(info)) => c.agents.is_dangerous_mode(&summary.agent, &info, m),
+                    _ => false,
+                };
+                c.audit
+                    .record(
+                        caller,
+                        "session.import",
+                        Some(&summary.id),
+                        json!({ "source": summary.imported_from, "agent": summary.agent, "project": summary.project, "model": summary.settings.model, "thinking": summary.settings.thinking, "mode": summary.settings.mode, "dangerous": dangerous, "env_keys": summary.settings.env.keys().collect::<Vec<_>>() }),
                     )
                     .await;
                 ok(summary)
@@ -860,6 +971,8 @@ impl Rpc {
                 preview: c.preview.enabled(),
                 preview_dir: c.preview.enabled(),
                 todo: true,
+                session_fork: true,
+                session_import: true,
                 rules: true,
                 rule_extract: true,
                 twin: true,
@@ -870,6 +983,7 @@ impl Rpc {
                 session_read_file: true,
                 judge_backends: true,
                 preview_ports_admin: true,
+                update: true,
             },
             started_at_ms: c.started_at_ms,
             attachment_limits: Some(NodeAttachmentLimits {
@@ -890,6 +1004,7 @@ impl Rpc {
                 }
             }),
             update_available: c.updates.available(),
+            update: Some(c.installer.status(&c.config.get())),
             judge: Some(c.judge.info()),
             twin_accept_links: c.config.get().twin.accept_links,
         }
@@ -917,6 +1032,8 @@ fn runs_detached(req: &RpcRequest) -> bool {
         methods::AGENT_DIAGNOSE | methods::NODE_DOCTOR => true,
         // `lsof` / `ps` 子进程（每条最多 3 秒）：不能把同一客户端后面的请求堵住
         methods::PREVIEW_PORTS => true,
+        // 原生会话发现要读磁盘或等待查询进程；导入在返回前也要完成发现。
+        methods::SESSION_IMPORT_LIST | methods::SESSION_IMPORT => true,
         // git / gh 的调用可能很慢（`gh pr view` 20 秒、fetch 120 秒）：不能把同一客户端的 `permission.respond` 堵在后面。
         // 它们不依赖和别的请求的先后（`sync_base` 靠会话上的 `wt_busy` 标记和 `send` 互斥）
         methods::SESSION_GIT_STATUS

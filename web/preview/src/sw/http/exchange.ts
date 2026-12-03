@@ -76,12 +76,7 @@ export async function openHttp(
   headTimeoutMs: number = HEAD_TIMEOUT_MS,
 ): Promise<HttpExchange> {
   const queue = new ChunkQueue()
-  let resolveHead!: (h: PreviewResponseHead) => void
-  let rejectHead!: (e: Error) => void
-  const head = new Promise<PreviewResponseHead>((resolve, reject) => {
-    resolveHead = resolve
-    rejectHead = reject
-  })
+  const { promise: head, resolve: resolveHead, reject: rejectHead } = Promise.withResolvers<PreviewResponseHead>()
   head.catch(() => {}) // 没人等响应头就被中止时不算未处理的拒绝
 
   let stream: TunnelStream | undefined

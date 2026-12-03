@@ -10,6 +10,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { SessionDot } from '@/components/StatusDot'
 import { InboxActiveContext } from '@/features/inbox/active'
 import { useArmed } from '@/features/inbox/arming'
+import { displayStatus } from '@/features/session/group'
 import { SECTIONS, allItems, deriveInbox, isArmed, nowItems, type InboxItem, type InboxSectionId, type RequestItem } from '@/features/inbox/derive'
 import { GhostDetail, InboxDetail, InboxRow } from '@/features/inbox/ui/InboxItems'
 import { useMinute } from '@/features/inbox/ui/info'
@@ -42,10 +43,10 @@ export interface InboxLocate {
   todo?: string
 }
 
-/** ≥ 1200px 左右分栏；平板详情从右边滑出；手机单栏、行内展开。 */
+/** ≥ 75rem（1200px）左右分栏；平板（≥ 48rem）详情从右边滑出；手机单栏、行内展开。断点用 rem，和 Tailwind 的 `xl` / `md` 一致。 */
 function useInboxMode(): InboxMode {
-  const xl = useMediaQuery('(min-width: 1200px)', true)
-  const md = useMediaQuery('(min-width: 768px)', true)
+  const xl = useMediaQuery('(min-width: 75rem)', true)
+  const md = useMediaQuery('(min-width: 48rem)', true)
   return xl ? 'split' : md ? 'overlay' : 'inline'
 }
 
@@ -411,10 +412,10 @@ function InProgress({ sessions: allSessions, todos, showNode }: { sessions: Sess
                 data-testid="inbox-in-progress-row"
                 data-armed={isArmed(s) ? 'true' : undefined}
               >
-                <SessionDot status={s.status} />
+                <SessionDot status={displayStatus(s)} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{s.title || s.id}</span>
-                  <span className="block truncate text-xs text-fg-subtle">{[s.project, showNode ? nodes[s.node_id]?.name : undefined, t(`status.session.${s.status}`), formatRelative(s.updated_at_ms, i18n.language)].filter(Boolean).join(' · ')}</span>
+                  <span className="block truncate text-xs text-fg-subtle">{[s.project, showNode ? nodes[s.node_id]?.name : undefined, t(`status.session.${displayStatus(s)}`), formatRelative(s.updated_at_ms, i18n.language)].filter(Boolean).join(' · ')}</span>
                 </span>
                 {isArmed(s) ? <Chip tone="info">{t('inbox.willRemind')}</Chip> : null}
               </Link>

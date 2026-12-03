@@ -1,6 +1,6 @@
 // 验收页（spec/web.md § 4.12）：结论在前（最后一轮的结果、改动统计、审查器拒绝次数）、文件一个一个看、三个固定动作；
 // 通过之后的「提交、推送并开 PR」要先明确确认才会关掉「不 push」。
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DiffFile, SessionDiffParams } from '@/protocol'
@@ -10,6 +10,7 @@ import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
+import { setNavigator } from '@/lib/navigate'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
 import { useUi } from '@/stores/ui'
@@ -621,7 +622,10 @@ describe('clean-up details', () => {
     await mount()
     await open(user)
     await user.click(screen.getByTestId('review-cleanup-confirm'))
-    await waitFor(() => expect(useUi.getState().toasts.some((t) => /Nothing was removed/.test(t.text))).toBe(true))
+    // 说明写在对话框里（对话框开着时，框外的提示条读屏读不到）
+    await waitFor(() => expect(screen.getByTestId('review-cleanup-info')).toHaveTextContent(/Nothing was removed/))
+    expect(screen.getByTestId('review-cleanup-info')).toHaveAttribute('role', 'status')
+    expect(useUi.getState().toasts).toEqual([])
     expect(called('session.archive')).toEqual([])
     expect(called('workspace.remove_worktree')).toEqual([])
     expect(screen.getByTestId('review-cleanup-dialog')).toBeInTheDocument()
@@ -636,9 +640,19 @@ describe('clean-up details', () => {
     await mount()
     await open(user)
     await user.click(screen.getByTestId('review-cleanup-confirm'))
-    await waitFor(() => expect(useUi.getState().toasts.some((t) => /Cannot archive the session of anycon\/fix-login/.test(t.text))).toBe(true))
-    const toast = useUi.getState().toasts.find((t) => /Cannot archive/.test(t.text))!
-    expect(toast.action?.label).toMatch(/open/i)
+    await waitFor(() => expect(screen.getByTestId('review-cleanup-errors')).toHaveTextContent(/Cannot archive the session of anycon\/fix-login/))
+    expect(screen.getByTestId('review-cleanup-errors')).toHaveAttribute('role', 'alert')
+    expect(useUi.getState().toasts).toEqual([])
+    // 打开那个会话：对话框关掉，再跳过去
+    const go = vi.fn()
+    setNavigator(go)
+    try {
+      await user.click(within(screen.getByTestId('review-cleanup-errors')).getByRole('button', { name: 'Open session' }))
+      expect(go).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`/s/${SID}$`)))
+      await waitFor(() => expect(screen.queryByTestId('review-cleanup-dialog')).toBeNull())
+    } finally {
+      setNavigator(null)
+    }
   })
 
   it('the wording does not over-claim: a clean worktree still says the files git ignores go with it', async () => {

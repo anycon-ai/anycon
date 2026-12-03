@@ -41,14 +41,14 @@ export function NodeGuard() {
   if (!loaded)
     return (
       <div className="flex flex-1 items-center justify-center">
-        <Spinner className="size-6" />
+        <Spinner className="size-6" label={t('common.loading')} />
       </div>
     )
   if (!nodeId || !entry) {
     if (devices.isPending && devices.fetchStatus !== 'idle')
       return (
-        <div className="flex flex-1 items-center justify-center" aria-busy="true">
-          <Spinner className="size-6" />
+        <div className="flex flex-1 items-center justify-center">
+          <Spinner className="size-6" label={t('node.lookingUp')} />
         </div>
       )
     const nodes = accountNodes(devices.data)

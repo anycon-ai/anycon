@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { copyText } from '@/lib/clipboard'
 import { cleanHintText } from '@/lib/hint'
 import { resolveNodeParam } from '@/lib/ids'
 import { useNodeFilter } from '@/lib/nodeFilter'
 import { useSwitchToNode } from '@/lib/useSwitchToNode'
 import { useNodes } from '@/stores/nodes'
+import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Spinner } from '@/ui/Misc'
 import { draftKey, dirtyFields, useDrafts } from '../drafts'
@@ -120,7 +122,13 @@ function Gone({ nodeId, todo }: { nodeId: string; todo: string }) {
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" onClick={() => void navigator.clipboard?.writeText(all)} data-testid="todo-orphan-copy">
+        <Button size="sm" onClick={() => {
+            // 这里是找回没保存文字的地方：复制失败要说出来（局域网 http 上没有 `navigator.clipboard`，`copyText` 会走退路）
+            copyText(all).then(
+              () => toast.success(t('common.copied')),
+              () => toast.error(t('common.copyFailed')),
+            )
+          }} data-testid="todo-orphan-copy">
           {t('todos.copyText')}
         </Button>
         <Button

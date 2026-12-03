@@ -4,8 +4,11 @@ import type {
   AttachmentRef,
   PermissionRespondParams,
   SessionArchiveParams,
-  SessionCreateParams,
+  SessionCreateParams, SessionForkParams,
   SessionDeleteParams,
+  SessionImportListParams,
+  SessionImportListResult,
+  SessionImportParams,
   SessionEvent,
   SessionHistoryResult,
   SessionMarkReadParams,
@@ -32,7 +35,7 @@ import { RpcCallError } from '@/transport/rpcClient'
 import { onDraftsReset, useDrafts } from '@/stores/drafts'
 import { useSessions } from '@/stores/sessions'
 
-const HISTORY_PAGE = 200
+export const HISTORY_PAGE = 200
 const INCREMENTAL_PAGE = 500
 /** 缓存落后太多时不逐页补，直接丢掉缓存重新拉最近一屏。 */
 const MAX_INCREMENTAL_GAP = 2000
@@ -67,7 +70,7 @@ export async function closeSession(nodeId: string, sessionId: string): Promise<v
 }
 
 function eventsOf(res: SessionHistoryResult): SessionEvent[] {
-  return res.events.slice().sort((a, b) => a.seq - b.seq)
+  return res.events.toSorted((a, b) => a.seq - b.seq)
 }
 
 /**
@@ -575,17 +578,22 @@ function createFingerprint(nodeId: string, input: CreateSessionInput, attachment
   return JSON.stringify([nodeId, input.project ?? null, input.agent, input.prompt ?? '', attachments.map((a) => a.blob_id), input.settings, input.workspace ?? null])
 }
 
-export async function createSession(nodeId: string, input: CreateSessionInput): Promise<string> {
-  const createdAt = Date.now()
-  const attachments = input.attachments ?? []
-  const hasMessage = !!input.prompt || attachments.length > 0
-  const fingerprint = hasMessage ? createFingerprint(nodeId, input, attachments) : null
+function creationMessageId(fingerprint: string | null): string | undefined {
   const messageId = fingerprint ? (failedCreates.get(fingerprint) ?? uuid()) : undefined
   if (fingerprint && messageId) {
     failedCreates.delete(fingerprint) // 重新放到最后（最近用过）
     failedCreates.set(fingerprint, messageId)
     if (failedCreates.size > MAX_FAILED_CREATES) failedCreates.delete(failedCreates.keys().next().value!)
   }
+  return messageId
+}
+
+export async function createSession(nodeId: string, input: CreateSessionInput): Promise<string> {
+  const createdAt = Date.now()
+  const attachments = input.attachments ?? []
+  const hasMessage = !!input.prompt || attachments.length > 0
+  const fingerprint = hasMessage ? createFingerprint(nodeId, input, attachments) : null
+  const messageId = creationMessageId(fingerprint)
   const params: SessionCreateParams = {
     project: input.project ?? undefined,
     agent: input.agent,
@@ -611,4 +619,30 @@ export async function createSession(nodeId: string, input: CreateSessionInput): 
     scheduleEchoCheck(nodeId, id, messageId)
   }
   return id
+}
+
+
+export async function forkSession(nodeId: string, params: Pick<SessionForkParams, 'session_id' | 'prompt' | 'workspace' | 'clear' | 'settings'>): Promise<string> {
+  const fingerprint = params.prompt ? JSON.stringify([nodeId, 'session.fork', params]) : null
+  const messageId = creationMessageId(fingerprint)
+  const createdAt = Date.now()
+  const session = await rpc().request<SessionSummary>(nodeId, 'session.fork', { ...params, message_id: messageId })
+  if (fingerprint) failedCreates.delete(fingerprint)
+  useSessions.getState().upsertSummaries(nodeId, [session])
+  if (messageId && params.prompt) {
+    useDrafts.getState().startInflight({ messageId, sessionId: session.id, content: params.prompt, attachments: [], createdAt, queued: false, accepted: true })
+    scheduleEchoCheck(nodeId, session.id, messageId)
+  }
+  return session.id
+}
+
+
+export function listNativeSessions(nodeId: string, params: SessionImportListParams): Promise<SessionImportListResult> {
+  return rpc().request<SessionImportListResult>(nodeId, 'session.import_list', params)
+}
+
+export async function importNativeSession(nodeId: string, params: SessionImportParams): Promise<string> {
+  const session = await rpc().request<SessionSummary>(nodeId, 'session.import', params)
+  useSessions.getState().upsertSummaries(nodeId, [session])
+  return session.id
 }

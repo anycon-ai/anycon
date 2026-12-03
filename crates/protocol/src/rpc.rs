@@ -56,6 +56,9 @@ pub struct RpcErrorData {
     /// 指向另一项清单项：`todo.repeat_now` 被拒（`reason = "previous_open"`）时，还没关闭的那一份复制出来的项的 id。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo_id: Option<String>,
+    /// `session.import` 接管被拒（`already_imported`）时，当前占用原生会话的会话 id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<crate::SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -83,6 +86,7 @@ impl RpcError {
                 used: None,
                 limit: None,
                 todo_id: None,
+                session_id: None,
             })),
         }
     }

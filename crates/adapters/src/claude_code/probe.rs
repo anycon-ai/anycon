@@ -225,6 +225,8 @@ pub fn capabilities() -> AgentCapabilities {
         structured_output: true,
         env: true,
         rewind: false,
+        fork: true,
+        import: true,
         // `--append-system-prompt`
         system_prompt: true,
         oneshot: false,

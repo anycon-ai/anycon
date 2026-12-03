@@ -1158,6 +1158,11 @@ fn row(id: &str, project: Option<&str>, status: SessionStatus) -> SessionRow {
         preview: Some("hi".into()),
         worktree_id: None,
         todo_id: None,
+        forked_from: None,
+        imported_from: None,
+        origin_session: None,
+        pending_fork: None,
+        fork_source_reused: false,
     }
 }
 
@@ -1185,6 +1190,7 @@ fn wt_row(id: &str, session: &str, rel: &str, branch: &str, state: WorktreeState
         base: "refs/heads/main".into(),
         base_display: "main".into(),
         base_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+        start_sha: Some("1123456789abcdef0123456789abcdef01234567".into()),
         session_id: Some(session.into()),
         state,
         identity: Some((7, 99)),
@@ -1307,6 +1313,7 @@ async fn worktree_sessions_come_back_with_unusable_directories_and_only_the_meta
     let live_json: Value = serde_json::from_slice(&e[&format!("sessions/{live}/session.json")]).unwrap();
     assert_eq!(live_json["worktree"]["branch"], "anycon/live");
     assert_eq!(live_json["worktree"]["rel_path"], ".anycon/worktrees/live");
+    assert_eq!(live_json["worktree"]["start_sha"], "1123456789abcdef0123456789abcdef01234567");
     let text = live_json.to_string();
     for secret in ["project_loc", "git_pointer", "identity", "gitdir", "/some/where", "mcp_config"] {
         assert!(!text.contains(secret), "{secret} must not be exported: {text}");
@@ -1326,6 +1333,7 @@ async fn worktree_sessions_come_back_with_unusable_directories_and_only_the_meta
         let wid = b.ctx.store.get_session(sid).await.unwrap().unwrap().worktree_id.unwrap();
         assert!(!["wt_live", "wt_gone", "wt_failed"].contains(&wid.as_str()), "a fresh worktree id");
         let row = b.ctx.store.get_worktree(&wid).await.unwrap().unwrap();
+        assert_eq!(row.start_sha.as_deref(), Some("1123456789abcdef0123456789abcdef01234567"));
         assert_eq!((row.identity, row.git_pointer, row.project_loc), (None, None, None), "{sid}");
         assert_eq!(row.session_id.as_deref(), Some(sid.as_str()));
         assert_eq!(row.project, "proj");

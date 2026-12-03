@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { Lock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -58,6 +58,7 @@ export function NewProjectDialog({
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const progressTextId = useId()
   const [jobId, setJobId] = useState<string | null>(null)
   const [cloned, setCloned] = useState('')
   // 已有目录
@@ -288,11 +289,23 @@ export function NewProjectDialog({
           </label>
         ) : null}
         {job && !job.done ? (
-          <div role="progressbar" aria-valuenow={job.percent ?? undefined} aria-valuemin={0} aria-valuemax={100} aria-label={t('project.cloning')} className="space-y-1" data-testid="clone-progress">
-            <div className="h-1.5 overflow-hidden rounded-full bg-bg-muted">
-              <div className="h-full bg-accent transition-all" style={{ width: `${Math.max(5, job.percent ?? 5)}%` }} />
+          // progressbar 的子元素对读屏是展示性的：文字放在条外面，用 aria-describedby 关联；没有百分比时是不确定进度（不给 aria-valuenow）
+          <div className="space-y-1" data-testid="clone-progress">
+            <div
+              role="progressbar"
+              aria-valuenow={job.percent ?? undefined}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={t('project.cloning')}
+              aria-describedby={progressTextId}
+              className="h-1.5 overflow-hidden rounded-full bg-bg-muted"
+              data-testid="clone-progress-bar"
+            >
+              <div className="h-full bg-accent transition-all motion-reduce:transition-none" style={{ width: `${Math.max(5, job.percent ?? 5)}%` }} />
             </div>
-            <p className="truncate text-xs text-fg-subtle">{job.log || job.stage}</p>
+            <p id={progressTextId} className="truncate text-xs text-fg-muted" data-testid="clone-progress-text">
+              {job.log || job.stage}
+            </p>
           </div>
         ) : null}
         {error ? (
@@ -302,7 +315,7 @@ export function NewProjectDialog({
         ) : null}
         <div className="flex justify-end gap-2">
           {jobId && job && !job.done ? (
-            <Button variant="outline" onClick={() => void cancelJob(nodeId, jobId).catch((e: unknown) => toast.error(describeError(e, t)))}>
+            <Button variant="outline" onClick={() => void cancelJob(nodeId, jobId).catch((e: unknown) => setError(describeError(e, t)))}>
               {t('common.cancel')}
             </Button>
           ) : null}

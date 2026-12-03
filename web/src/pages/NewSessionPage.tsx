@@ -16,8 +16,8 @@ export function NewSessionPage({ project, agent }: { project?: string; agent?: s
   const missingProject = project ? entry.projects.find((p) => p.name === project && p.missing) : undefined
   return (
     <>
-      <PageHeader crumbs={[{ label: entry.name, to: { to: '/n/$node', params: { node: nodeParam } } }, { label: t('newSession.title') }]} />
-      <div className="scroll-thin flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <PageHeader heading={false} crumbs={[{ label: entry.name, to: { to: '/n/$node', params: { node: nodeParam } } }, { label: t('newSession.title') }]} />
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         <div className="flex flex-1 flex-col justify-center py-6">
           <h1 className="mb-4 px-4 text-center text-2xl font-semibold" data-testid="new-session-heading">
             {project ? t('newSession.headingProject', { project }) : t('newSession.headingScratch')}

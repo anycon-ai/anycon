@@ -33,14 +33,14 @@ const flush = async (): Promise<void> => {
 }
 
 const NODES = [A]
-function Live({ id, onDeleted }: { id: string; onDeleted?: () => void }) {
+function Live({ id, onDeleted, online = true }: { id: string; onDeleted?: () => void; online?: boolean }) {
   const item = useTodoView(NODES).find((v) => v.id === id)
-  return item ? <TodoDetail item={item} online onDeleted={onDeleted} /> : <p data-testid="gone">gone</p>
+  return item ? <TodoDetail item={item} online={online} onDeleted={onDeleted} /> : <p data-testid="gone">gone</p>
 }
-async function show(over: Parameters<typeof todoItem>[0], onDeleted?: () => void): Promise<void> {
+async function show(over: Parameters<typeof todoItem>[0], onDeleted?: () => void, online = true): Promise<void> {
   daemon.seed(todoItem(over))
   await syncTodos(A)
-  render(<Live id={over.id} onDeleted={onDeleted} />)
+  render(<Live id={over.id} onDeleted={onDeleted} online={online} />)
   await flush()
 }
 
@@ -337,6 +337,34 @@ describe('an unreviewed agent item', () => {
     await user.click(screen.getByTestId('todo-accept'))
     await flush()
     expect(daemon.todos.get('t')!.unreviewed).toBe(false)
+  })
+})
+
+describe('the node is offline', () => {
+  it('“let an agent handle it” is disabled and says why in text the button points to (not only in a title)', async () => {
+    await show({ id: 't', title: 'Fix it' }, undefined, false)
+    const note = screen.getByTestId('todo-offline-note')
+    expect(note).toHaveTextContent('Handing over needs the node online')
+    const dispatch = screen.getByTestId('todo-dispatch')
+    expect(dispatch).toBeDisabled()
+    expect(dispatch).toHaveAccessibleDescription(note.textContent ?? '')
+    expect(dispatch).not.toHaveAttribute('title')
+  })
+
+  it('an unreviewed agent item: accept, dismiss and hand over say why they are disabled', async () => {
+    await show({ id: 't', title: 'agent thing', source: { kind: 'agent' }, unreviewed: true }, undefined, false)
+    const note = screen.getByTestId('todo-offline-note')
+    expect(note).toHaveTextContent('Accepting, dismissing and handing over need the node online')
+    for (const id of ['todo-accept', 'todo-dismiss', 'todo-dispatch']) {
+      expect(screen.getByTestId(id)).toBeDisabled()
+      expect(screen.getByTestId(id)).toHaveAccessibleDescription(note.textContent ?? '')
+    }
+  })
+
+  it('online: no note, and the buttons have no description', async () => {
+    await show({ id: 't', title: 'Fix it' })
+    expect(screen.queryByTestId('todo-offline-note')).toBeNull()
+    expect(screen.getByTestId('todo-dispatch')).not.toHaveAttribute('aria-describedby')
   })
 })
 

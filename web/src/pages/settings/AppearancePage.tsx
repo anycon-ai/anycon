@@ -9,10 +9,23 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
     <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
       <div className="min-w-0">
         <p className="text-sm font-medium">{label}</p>
-        {hint ? <p className="text-xs text-fg-subtle">{hint}</p> : null}
+        {hint ? <p className="text-xs text-fg-muted">{hint}</p> : null}
       </div>
       <div className="shrink-0">{children}</div>
     </div>
+  )
+}
+
+/** 开关行：整行是一个 `<label>`，点文字也能切换，不只是右边那个小开关。开关在各种宽度下都靠右。 */
+function SwitchRow({ label, hint, checked, onCheckedChange, testId }: { label: string; hint?: string; checked: boolean; onCheckedChange: (v: boolean) => void; testId?: string }) {
+  return (
+    <label className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 sm:gap-6" data-testid={testId ? `${testId}-row` : undefined}>
+      <span className="min-w-0">
+        <span className="block text-sm font-medium">{label}</span>
+        {hint ? <span className="block text-xs text-fg-muted">{hint}</span> : null}
+      </span>
+      <Switch label={label} checked={checked} onCheckedChange={onCheckedChange} testId={testId} />
+    </label>
   )
 }
 
@@ -46,8 +59,9 @@ export function AppearancePage() {
             onChange={(v) => p.set({ language: v })}
             options={[
               { value: 'auto', label: t('appearance.auto') },
-              { value: 'en', label: 'English', testId: 'lang-en' },
-              { value: 'zh', label: '中文', testId: 'lang-zh' },
+              // 语言名用它自己的语言写，标上 lang，读屏按那种语言读
+              { value: 'en', label: <span lang="en">English</span>, testId: 'lang-en' },
+              { value: 'zh', label: <span lang="zh">中文</span>, testId: 'lang-zh' },
             ]}
           />
         </Row>
@@ -63,19 +77,11 @@ export function AppearancePage() {
             ]}
           />
         </Row>
-        <Row label={t('appearance.compact')} hint={t('appearance.compactHint')}>
-          <Switch label={t('appearance.compact')} checked={p.compact} onCheckedChange={(v) => p.set({ compact: v })} />
-        </Row>
-        <Row label={t('appearance.sidebarRecent')} hint={t('appearance.sidebarRecentHint')}>
-          <Switch label={t('appearance.sidebarRecent')} checked={p.sidebarRecent} onCheckedChange={(v) => p.set({ sidebarRecent: v })} testId="sidebar-recent-switch" />
-        </Row>
-        <Row label={t('appearance.sidebarFoldTodo')} hint={t('appearance.sidebarFoldTodoHint')}>
-          <Switch label={t('appearance.sidebarFoldTodo')} checked={p.sidebarFoldTodo} onCheckedChange={(v) => p.set({ sidebarFoldTodo: v })} testId="sidebar-fold-todo-switch" />
-        </Row>
+        <SwitchRow label={t('appearance.compact')} hint={t('appearance.compactHint')} checked={p.compact} onCheckedChange={(v) => p.set({ compact: v })} testId="compact-switch" />
+        <SwitchRow label={t('appearance.sidebarRecent')} hint={t('appearance.sidebarRecentHint')} checked={p.sidebarRecent} onCheckedChange={(v) => p.set({ sidebarRecent: v })} testId="sidebar-recent-switch" />
+        <SwitchRow label={t('appearance.sidebarFoldTodo')} hint={t('appearance.sidebarFoldTodoHint')} checked={p.sidebarFoldTodo} onCheckedChange={(v) => p.set({ sidebarFoldTodo: v })} testId="sidebar-fold-todo-switch" />
         {zoom ? (
-          <Row label={t('appearance.blockZoom')} hint={t(zoom === 'ios' ? 'appearance.blockZoomHintIos' : 'appearance.blockZoomHintAndroid')}>
-            <Switch label={t('appearance.blockZoom')} checked={p.blockZoom} onCheckedChange={(v) => p.set({ blockZoom: v })} testId="block-zoom" />
-          </Row>
+          <SwitchRow label={t('appearance.blockZoom')} hint={t(zoom === 'ios' ? 'appearance.blockZoomHintIos' : 'appearance.blockZoomHintAndroid')} checked={p.blockZoom} onCheckedChange={(v) => p.set({ blockZoom: v })} testId="block-zoom" />
         ) : null}
         <Row label={t('appearance.thinking')} hint={t('appearance.thinkingHint')}>
           <Segmented<ThinkingDisplay>
@@ -89,30 +95,28 @@ export function AppearancePage() {
             ]}
           />
         </Row>
-        <Row label={t('appearance.turnSound')} hint={t('appearance.turnSoundHint')}>
-          <Switch
-            label={t('appearance.turnSound')}
-            checked={p.turnSound}
-            onCheckedChange={(v) => {
-              p.set({ turnSound: v })
-              // 打开时试听一次：也借这次点按把浏览器的音频解锁
-              if (v) playChime()
-            }}
-            testId="turn-sound-switch"
-          />
-        </Row>
+        <SwitchRow
+          label={t('appearance.turnSound')}
+          hint={t('appearance.turnSoundHint')}
+          checked={p.turnSound}
+          onCheckedChange={(v) => {
+            p.set({ turnSound: v })
+            // 打开时试听一次：也借这次点按把浏览器的音频解锁
+            if (v) playChime()
+          }}
+          testId="turn-sound-switch"
+        />
         {vibrate ? (
-          <Row label={t('appearance.turnVibrate')} hint={t('appearance.turnVibrateHint')}>
-            <Switch
-              label={t('appearance.turnVibrate')}
-              checked={p.turnVibrate}
-              onCheckedChange={(v) => {
-                p.set({ turnVibrate: v })
-                if (v) vibrateOnce()
-              }}
-              testId="turn-vibrate-switch"
-            />
-          </Row>
+          <SwitchRow
+            label={t('appearance.turnVibrate')}
+            hint={t('appearance.turnVibrateHint')}
+            checked={p.turnVibrate}
+            onCheckedChange={(v) => {
+              p.set({ turnVibrate: v })
+              if (v) vibrateOnce()
+            }}
+            testId="turn-vibrate-switch"
+          />
         ) : null}
         <Row label={t('appearance.enter')} hint={t('appearance.enterHint')}>
           <Segmented<EnterBehavior>
@@ -126,6 +130,8 @@ export function AppearancePage() {
             ]}
           />
         </Row>
+        {/* WCAG 2.1.4：不带修饰键的单字符快捷键要能关掉（语音输入、误按） */}
+        <SwitchRow label={t('appearance.singleKeyShortcuts')} hint={t('appearance.singleKeyShortcutsHint')} checked={p.singleKeyShortcuts} onCheckedChange={(v) => p.set({ singleKeyShortcuts: v })} testId="single-key-shortcuts-switch" />
       </Card>
     </div>
   )

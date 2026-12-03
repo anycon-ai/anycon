@@ -4,6 +4,7 @@ import { ArrowDown, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { PermissionRespondParams } from '@/protocol'
 import type { PendingMessage } from '@/stores/drafts'
+import { scrollBehavior } from '@/lib/motion'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { errorSeverity } from '../errors'
@@ -35,7 +36,7 @@ export interface MessageListProps {
   respondingIds: ReadonlySet<string>
   /** 答复时 daemon 回了 `not_found` 的请求（id → 原因）：卡片显示说明、不再给按钮。 */
   settledIds?: ReadonlyMap<string, SettledReason>
-  onRespond: (params: PermissionRespondParams, onAnswered?: () => void) => void
+  onRespond?: (params: PermissionRespondParams, onAnswered?: () => void) => void
   onRetryPending: (messageId: string) => void
   onEditPending: (messageId: string) => void
   onDeletePending: (messageId: string) => void
@@ -226,6 +227,13 @@ function MessageListView(props: MessageListProps) {
   rowsRef.current = rows
   /** 刚被定位到的那一行（key），高亮一会儿。 */
   const [flash, setFlash] = useState<string | null>(null)
+  /** 虚拟化时行所在的容器：排在顶部留白和「加载更早」按钮后面，它在滚动内容里的偏移就是 virtualizer 的 `scrollMargin`。 */
+  const listRef = useRef<HTMLDivElement>(null)
+  const [scrollMargin, setScrollMargin] = useState(0)
+  const measureMargin = useCallback(() => {
+    const list = listRef.current
+    if (list) setScrollMargin(list.offsetTop)
+  }, [])
 
   const virtualizer = useVirtualizer({
     count: virtual ? rows.length : 0,
@@ -233,7 +241,10 @@ function MessageListView(props: MessageListProps) {
     estimateSize: () => 96,
     overscan: 10,
     getItemKey: (i) => rows[i]?.key ?? i,
+    scrollMargin,
   })
+  // 按钮出现 / 消失、换字号都会让行容器挪位置
+  useLayoutEffect(measureMargin, [measureMargin, virtual, props.hasMoreOlder, props.loadingOlder])
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current
@@ -275,11 +286,12 @@ function MessageListView(props: MessageListProps) {
     const el = scrollRef.current?.firstElementChild
     if (!el || typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(() => {
+      measureMargin()
       if (followingRef.current) scrollToBottom()
     })
     ro.observe(el)
     return () => ro.disconnect()
-  }, [scrollToBottom])
+  }, [scrollToBottom, measureMargin])
 
   // 搜索命中的定位：不再跟随底部，把那一行滚到中间并高亮。虚拟化时目标行可能还没渲染，交给 virtualizer 按下标滚
   const { focusSeq, onFocused } = props
@@ -305,13 +317,14 @@ function MessageListView(props: MessageListProps) {
   useEffect(() => {
     if (!props.scrollToRequest) return
     const el = scrollRef.current?.querySelector(`[data-request="${CSS.escape(props.scrollToRequest)}"]`)
-    el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    el?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
   }, [props.scrollToRequest])
 
   return (
     <div className="relative min-h-0 flex-1">
       <div ref={scrollRef} onScroll={onScroll} className="scroll-thin h-full overflow-y-auto" data-testid="message-list">
-        <div className="chat-column py-4" style={virtual ? { height: virtualizer.getTotalSize(), position: 'relative' } : undefined}>
+        {/* 虚拟化时 relative：行容器的 offsetTop 相对这里量，也就是它在滚动内容里的偏移 */}
+        <div className={cn('chat-column py-4', virtual && 'relative')}>
           {props.hasMoreOlder ? (
             <div className="flex justify-center pb-3">
               <Button variant="outline" size="sm" className="rounded-full bg-surface" onClick={props.onLoadOlder} disabled={props.loadingOlder} data-testid="load-older">
@@ -320,22 +333,26 @@ function MessageListView(props: MessageListProps) {
               </Button>
             </div>
           ) : null}
-          {virtual
-            ? virtualizer.getVirtualItems().map((v) => {
+          {virtual ? (
+            // 行绝对定位在自己的容器里，容器排在顶部留白和「加载更早」后面，第一行不会压在按钮上；`v.start` 含 scrollMargin，要减回去
+            <div ref={listRef} className="relative" style={{ height: virtualizer.getTotalSize() }} data-testid="message-rows">
+              {virtualizer.getVirtualItems().map((v) => {
                 const row = rows[v.index]
                 if (!row) return null
-                // 绝对定位不吃父级 padding，左右偏移用 chat-column 同一个 --chat-pad，否则内容会贴边、也对不上输入框
                 return (
-                  <div key={row.key} data-index={v.index} ref={virtualizer.measureElement} className={cn('absolute left-[var(--chat-pad)] right-[var(--chat-pad)] top-0', rowGap(rows, v.index), flash === row.key && 'search-flash')} style={{ transform: `translateY(${v.start}px)` }}>
+                  <div key={row.key} data-index={v.index} ref={virtualizer.measureElement} className={cn('absolute inset-x-0 top-0', rowGap(rows, v.index), flash === row.key && 'search-flash')} style={{ transform: `translateY(${v.start - scrollMargin}px)` }}>
                     {row.node}
                   </div>
                 )
-              })
-            : rows.map((row, i) => (
-                <div key={row.key} data-index={i} className={cn(rowGap(rows, i), flash === row.key && 'search-flash')}>
-                  {row.node}
-                </div>
-              ))}
+              })}
+            </div>
+          ) : (
+            rows.map((row, i) => (
+              <div key={row.key} data-index={i} className={cn(rowGap(rows, i), flash === row.key && 'search-flash')}>
+                {row.node}
+              </div>
+            ))
+          )}
         </div>
       </div>
       {props.finding ? (

@@ -111,6 +111,77 @@ describe('Composer', () => {
     expect(onSend).toHaveBeenCalledTimes(1)
   })
 
+  it('an Enter that confirms an input-method candidate does not send (isComposing, or keyCode 229 as Safari reports it)', async () => {
+    const onSend = vi.fn()
+    const user = userEvent.setup()
+    render(<Composer draftKey="s1" onSend={onSend} />)
+    const input = screen.getByTestId('composer-input')
+    await user.type(input, 'にほんご')
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(onSend).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 })
+    expect(onSend).toHaveBeenCalledWith('にほんご', [])
+  })
+
+  it('an Esc that cancels an input-method composition neither arms nor confirms Stop', async () => {
+    const onStop = vi.fn()
+    const user = userEvent.setup()
+    render(<Composer draftKey="s1" onSend={() => {}} onStop={onStop} running />)
+    const input = screen.getByTestId('composer-input')
+    await user.click(input)
+    // 输入法里连按两下 Esc（取消选词、再取消组合）
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 })
+    expect(screen.getByTestId('composer-stop')).toHaveAttribute('data-armed', 'false')
+    expect(input).toHaveFocus()
+    expect(onStop).not.toHaveBeenCalled()
+  })
+
+  it('draws a solid focus ring on the whole box, keeps a forced-colors outline on the textarea, and is at least 16px on touch screens', () => {
+    render(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} running />)
+    const box = screen.getByTestId('composer-box')
+    expect(box.className).toContain('focus-within:ring-accent')
+    expect(box.className).not.toMatch(/ring-accent\//)
+    const input = screen.getByTestId('composer-input')
+    expect(input.className).toContain('focus:outline-hidden')
+    expect(input.className).not.toContain('outline-none')
+    expect(input.className).toContain('[@media(pointer:coarse)]:text-[max(0.9375rem,16px)]')
+    // 危险色底上的停止图标用 danger-fg（Button 的 danger 样式自带，深色下白字对浅红底不到 3:1）
+    const stop = screen.getByTestId('composer-stop').className
+    expect(stop).toContain('text-danger-fg')
+    expect(stop).not.toContain('text-white')
+  })
+
+  it('marks the armed Stop with an outline (kept in forced-colors mode), not only a box-shadow ring', async () => {
+    const user = userEvent.setup()
+    render(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} running />)
+    await user.click(screen.getByTestId('composer-input'))
+    await user.keyboard('{Escape}')
+    const stop = screen.getByTestId('composer-stop')
+    expect(stop.className).toContain('outline-danger')
+    expect(stop.className).toContain('forced-colors:outline-double')
+  })
+
+  it('grows with its content: by script where field-sizing is not supported, by CSS (no inline height) where it is', async () => {
+    const user = userEvent.setup()
+    try {
+      vi.stubGlobal('CSS', { supports: () => false })
+      const first = render(<Composer draftKey="s1" onSend={() => {}} />)
+      await user.type(screen.getByTestId('composer-input'), 'x')
+      expect(screen.getByTestId('composer-input').style.height).not.toBe('')
+      first.unmount()
+      vi.stubGlobal('CSS', { supports: (p: string, v: string) => p === 'field-sizing' && v === 'content' })
+      render(<Composer draftKey="s2" onSend={() => {}} />)
+      const input = screen.getByTestId('composer-input')
+      await user.type(input, 'y')
+      expect(input.style.height).toBe('')
+      expect(input.className).toContain('supports-[field-sizing:content]:not-placeholder-shown:field-sizing-content')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('does not offer Stop when idle', () => {
     render(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} />)
     expect(screen.queryByTestId('composer-stop')).toBeNull()

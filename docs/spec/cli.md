@@ -29,6 +29,7 @@ CLI 作为客户端设备的密钥和 device token 存在 `~/.anycon/client/<hub
 ├── daemon.sock                 本机 CLI 通道（Windows 上是命名管道，不在这个目录里）
 ├── logs/daemon.log             滚动，默认保留 7 天
 ├── blobs/                      附件
+├── update-install.json         安装和回滚状态，0600
 ├── update-check.json           更新检查上次的时间和结果（daemon.md § 24），0600
 ├── client/<hub-host>/          CLI 作为客户端设备时的密钥和 token
 └── twin/                       Twin 设备（这个节点的 Twin 去使用别的节点时的身份，daemon.md § 27.1）：密钥、device token、已配对的节点，格式同 client/<hub-host>/，只有 daemon 进程读写
@@ -44,18 +45,26 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 - 配对 / 接入拿到新 token 时同时写入签发时间；`anycon init --force`（daemon）和 CLI 丢弃失效身份时（`connect` 发现已存的 token 被 hub 判为 `invalid` / `revoked`）会一并删掉它
 - 被别人抢先轮换的后果（旧 token 60 秒后失效，要重新配对并吊销旧设备）见 hub.md § 5
 
+更新相关配置可以用 `anycon config get <key>` 查看、用 `anycon config set <key> <value>` 在本机热加载。
+
+| 键 | 缺省 | 用途 |
+|---|---|---|
+| `update.check` | `true` | 定期向 anycon.ai 查询版本 |
+| `update.auto` | `false` | 有已知新版时自动安装（安装脚本版） |
+| `update.remote` | `true` | 允许普通已配对设备触发安装 |
+
 ## 3. 子命令
 
 ### 3.1 安装与运行
 
 | 命令 | 说明 |
 |---|---|
-| `anycon init --hub <url> --workspace <dir> [--name <node-name>]` | 生成 `config.toml` 和 Noise 密钥，创建 workspace 主根（含 `.trash/`、`.scratch/`）。额外的 workspace 根用 `anycon config set workspace.extra_roots '["/mnt/ext/projects"]'` 加（[ADR-45](../decisions.md#adr-45-多个-workspace-根)，启动时读，要重启）。交互式询问缺省项；`--yes` 全部用默认。已初始化则拒绝，除非 `--force`（会提示重新初始化将使所有已配对设备失效）。结束时提示一句：daemon 跑起来后可以用 `anycon passwd` 设节点口令，出门在外、手边没有已配对设备时用它解锁这台节点（ADR-36）；再打印一行英文说明更新检查：daemon 每天问一次 anycon.ai 有没有新版本（发送版本、系统和架构，anycon.ai 看得到 IP 地址），以及关法 `anycon config set update.check false` 或 `ANYCON_UPDATE_CHECK=0`（[daemon.md § 23](daemon.md#23-更新检查)） |
+| `anycon init --hub <url> --workspace <dir> [--name <node-name>]` | 生成 `config.toml` 和 Noise 密钥，创建 workspace 主根（含 `.trash/`、`.scratch/`）。额外的 workspace 根用 `anycon config set workspace.extra_roots '["/mnt/ext/projects"]'` 加（[ADR-45](../decisions.md#adr-45-多个-workspace-根)，启动时读，要重启）。交互式询问缺省项；`--yes` 全部用默认。已初始化则拒绝，除非 `--force`（会提示重新初始化将使所有已配对设备失效）。结束时提示一句：daemon 跑起来后可以用 `anycon passwd` 设节点口令，出门在外、手边没有已配对设备时用它解锁这台节点（ADR-36）；再打印一行英文说明更新检查：daemon 每天问一次 anycon.ai 有没有新版本（发送版本、系统和架构，anycon.ai 看得到 IP 地址），以及关法 `anycon config set update.check false` 或 `ANYCON_UPDATE_CHECK=0`（[daemon.md § 24](daemon.md#24-更新检查)） |
 | `anycon daemon [--foreground]` | 前台运行。默认即前台，日志到 stderr；由 launchd / systemd / Windows 计划任务托管时也是这个命令。没有 daemonize 选项，后台化交给服务管理器。隐藏参数 `--home <dir>` 代替 `ANYCON_HOME`（Windows 计划任务设不了环境变量） |
 | `anycon service install \| uninstall \| start \| stop \| restart \| status` | 注册为用户级 launchd（macOS）/ systemd user unit（Linux）/ 当前用户的计划任务 `anycon`（Windows，登录时启动，不需要管理员权限，见下）。`install` 后自动 `start`，开机自启。`status` 显示进程状态和最近日志 |
 | `anycon doctor` | 诊断，见 § 5 |
 | `anycon version` | 版本、协议版本、平台 |
-| `anycon update [--check]` | 还没做。检查并替换二进制，之后 `service restart`。现在只有 daemon 的更新检查提示新版本（`anycon doctor` 的 `update` 一项，daemon.md § 24），不替换二进制 |
+| `anycon update [--check] [-y\|--yes] [--now]` | 显式检查正式新版（即使日常检查关闭）。`--check` 只显示。`-y` 跳过确认，`--now` 不等空闲。daemon 在线就经本机 socket 触发，离线就由 CLI 完成替换、下次启动时验证健康。独立安装缺少标记时，可由本机用户确认认领，更新健康提交后才补写标记。Homebrew、Cargo、开发构建、只读路径、root 和不支持的平台给升级说明（[daemon.md § 24](daemon.md#24-更新检查)） |
 
 **Windows 的服务**（[ADR-42](../decisions.md#adr-42-windows命名管道job-object计划任务)）：`install` 注册当前用户的计划任务 `anycon`——登录时启动、失败后每分钟重试、不限运行时长、用电池时照常运行，以登录用户的交互令牌运行（agent 要用用户的凭据）。任务运行和 `anycon.exe` 同目录的 `anyconw.exe`（GUI 子系统的小启动器），它以隐藏的控制台运行 `anycon.exe daemon --foreground`；找不到 `anyconw.exe` 时直接运行 `anycon.exe` 并提示会有控制台窗口。`stop` / `restart` 先触发 daemon 的停止事件让它优雅退出，15 秒内没退出再 `schtasks /End`（强制结束，agent 随 job 一起被清掉）。`status` 不解析 `schtasks` 的输出（按系统语言本地化）：「已注册」看 `schtasks /Query` 的退出码，「在跑」看本机通道连不连得上。
 
@@ -72,7 +81,7 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 
 **`anycon passwd`**（节点口令，[daemon.md § 15.1](daemon.md#151-账号内接入)）：
 
-- 不带参数：设置或修改口令，交互输入两次、不回显，至少 8 个字符（`node.set_enroll_password`）。**在节点本机设的口令才算「主人口令」**（`trusted`）：它除了用来解锁新设备，还用来确认已配对设备远程放宽安全相关的设置（`node.set_config` 的 `password`、新建 API 判断后端，[daemon.md § 3](daemon.md#3-配置-configtoml)、[ADR-70](../decisions.md#adr-70-远程放宽节点配置节点口令作为主人确认)）；从已配对设备上设的口令不算。已有的口令也要在本机 `anycon passwd` 重设一次才算，升级之后想用远程放宽先做这一步。设置成功时打印一句说明它也能确认设置改动。不是 TTY 时必须带 `--stdin`（从 stdin 读一行，去掉行尾换行），否则退出码 2。口令不接受命令行参数，免得进 shell 历史
+- 不带参数：设置或修改口令，交互输入两次、不回显，至少 8 个字符（`node.set_enroll_password`）。**在节点本机设的口令才算「主人口令」**（`trusted`）：它除了用来解锁新设备，还用来确认已配对设备远程放宽安全相关的设置（`node.set_config` 的 `password`、新建 API 判断后端，[daemon.md § 3](daemon.md#3-配置-configtoml)、[ADR-74](../decisions.md#adr-74-远程放宽节点配置节点口令作为主人确认)）；从已配对设备上设的口令不算。已有的口令也要在本机 `anycon passwd` 重设一次才算，升级之后想用远程放宽先做这一步。设置成功时打印一句说明它也能确认设置改动。不是 TTY 时必须带 `--stdin`（从 stdin 读一行，去掉行尾换行），否则退出码 2。口令不接受命令行参数，免得进 shell 历史
 - `--clear`：清除口令，之后口令解锁不可用。交互确认，`--yes` 跳过
 - `--enable` / `--disable`：启用 / 停用口令解锁（`node.set_enroll_enabled`，写 `enroll.password`）。被锁定时 `--enable` 先打印最近的失败记录（`node.audit` 里的 `enroll.failed`：时间、自报的设备名），确认后解除锁定、口令接入的失败计数清零（只清这一个：主人确认的失败计数不清，它在输对或在本机重设口令时才清零，[daemon.md § 15.1](daemon.md#151-账号内接入)）
 - `--status`：是否设置、状态（`enabled` / `disabled` / `locked`）、连续失败次数、下次允许尝试的时间、设置时间和设置者（`node.enroll_status`）；口令不是在本机设的（`trusted = false`）时多一行说明：它还不能用来确认设置改动，要在这里运行 `anycon passwd`
@@ -126,7 +135,8 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 | 命令 | 说明 |
 |---|---|
 | `anycon ls [--project <p>] [--status running\|waiting\|idle\|ended] [--all]` | 会话列表，默认最近 20 条；有 worktree 的会话多一列 BRANCH |
-| `anycon new [--project <p>] [--agent <a>] [--model <m>] [--thinking <id>] [--mode <id>] [-o key=value]... [--worktree \| --here] [--base <ref>] [--branch <name>] [--file <path>]... [--no-wait] ["<prompt>"]` | 创建会话并发第一条消息。`--file` 附任意文件（可重复，规则同 `send`；带文件时 `<prompt>` 可省）：文件先传到节点（blob 通道），第一条消息带引用；建会话失败时把已传的文件丢掉。默认跟随输出直到本轮结束（等同 `attach`），`--no-wait` 只打印会话 id。`--project` 省略则 scratch。**工作位置**（ADR-34）：`--worktree` 在新的 worktree 和分支里工作，`--here` 在项目目录本身；都不给时按节点的 `worktree.default` 先试 worktree，项目开不了（`not_worktree_ready`）就退回项目目录并在 stderr 提示一行。`--base` / `--branch` 隐含 `--worktree`；对 scratch 或不能开 worktree 的项目给 `--worktree` 直接报错（退出码 2）。跟随输出时，worktree 建好会打印一行 `worktree: anycon/x (base main)`。`--model` / `--thinking` / `--mode` 的值是 `anycon agents` 列出的 id，不做翻译；`-o` 传 agent 特定选项 |
+| `anycon new [--project <p>] [--agent <a>] [--model <m>] [--thinking <id>] [--mode <id>] [-o key=value]... [--worktree \| --here] [--base <ref>] [--branch <name>] [--file <path>]... [--no-wait] ["<prompt>"]` | 创建会话并发第一条消息。带第一条消息时，创建请求遇到 `offline` 或 `timeout` 会用同一个 `message_id` 重试一次。`--file` 附任意文件（可重复，规则同 `send`；带文件时 `<prompt>` 可省）：文件先传到节点（blob 通道），第一条消息带引用；建会话失败时把已传的文件丢掉。默认跟随输出直到本轮结束（等同 `attach`），`--no-wait` 只打印会话 id。`--project` 省略则 scratch。**工作位置**（ADR-34）：`--worktree` 在新的 worktree 和分支里工作，`--here` 在项目目录本身；都不给时按节点的 `worktree.default` 先试 worktree，项目开不了（`not_worktree_ready`）就退回项目目录并在 stderr 提示一行。`--base` / `--branch` 隐含 `--worktree`；对 scratch 或不能开 worktree 的项目给 `--worktree` 直接报错（退出码 2）。跟随输出时，worktree 建好会打印一行 `worktree: anycon/x (base main)`。`--model` / `--thinking` / `--mode` 的值是 `anycon agents` 列出的 id，不做翻译；`-o` 传 agent 特定选项。环境里有非空的 `ANYCON_SESSION_ID`（在 anycon 拉起的 agent 里，ACP agent 除外）时带上 `origin_session`，新会话记下是哪个会话建的（节点上没有那个会话时丢掉，[daemon.md § 7.8](daemon.md#来源会话)）；没有对应的命令行参数 |
+| `anycon fork <session> [PROMPT] [--worktree \| --here] [--base <ref>] [--branch <name>] [--no-wait]` | 从源会话末尾分出新会话（`session` 接受唯一前缀）。工作位置缺省随来源，用 `--here` 或 `--worktree`（`--base` / `--branch` 隐含）覆盖。源是 worktree 且未指定 `--base` 时，从源分支当时的提交开新分支，保留源会话的比较基准，未提交改动留在源 worktree。指定 `--base` 时指定的提交同时决定起点和比较基准。没有 `PROMPT` 或给了 `--no-wait` 时只打印新 id（`--json` 打印会话摘要），带第一条消息时和 `new` 一样跟随到本轮结束，并在传输错误后用同一个 `message_id` 重试一次。 |
 | `anycon send <session> ["<text>"] [--image <path>]... [--file <path>]... [--no-wait]` | 续发。`--image` 附图（可重复；本地先检查文件头必须是 PNG / JPEG / GIF / WebP，原样上传，不缩放、不去 EXIF（含 GPS 位置）；长边超过 2000 px 或大于约 1.5 MiB 时在 stderr 提醒）。`--file` 附任意文件（可重复，ADR-44）：文件头认得出四种图片就按图片，否则按扩展名猜一个常见类型（`txt` `md` `csv` `html` `json` `xml` `yaml` `pdf` `zip` `gz` `tar` `svg` 和常见的源码扩展名，和 SDK 的 `uploadFile` 同一张表），猜不出来是 `application/octet-stream`；agent 原生收的类型（一般是图片）照常交给它，其余由节点存进会话工作目录的 `.anycon/attachments/<session_id>/`，并在发给 agent 的文字末尾附上路径清单（`anycon history` / 跟随输出里仍是你的原文，附件列成 `[attachment] 名字 (类型, 大小)`）。两者合计每条消息至多 20 个、合计 ≤ 20 MiB（本地检查，固定值），单个文件另受节点的 `sessions.max_attachment_bytes`（默认 10 MiB）限制，超了节点拒绝并说明是哪个文件；带附件时文字可省。旧节点（没有 `file_attachments`）只收图片。`<session>` 支持 id 前缀和 `last`（最近一个会话）。会话已归档时报错并提示 `anycon unarchive <session>`（退出码 2） |
 | `anycon attach <session>` | 跟随事件流，直到 `Ctrl+C`（只断开，不取消）。权限请求在终端交互式回答，按键按 `options[]` 生成（常见 `[a]llow / [s]ession / [d]eny`），`question` 类逐题提问（空行跳过整个提问；`optional` 的题——MCP elicitation 表单里非必填的属性——空行只是留空这一题、接着问下一题，答复里没有它）；`--auto-approve` 自动答复（危险，**启动时**就在 stderr 警告，不是等到第一次自动答复）：只自动批准 `tool` / `other` 类请求的 **allow_once** 选项（带 `detail.url`、要用户去浏览器里打开链接再确认的 `other` 请求除外：自动答复等于替用户声称已经完成了），没有 allow_once 就拒绝，绝不升级成 allow_always；`mode_change` / `plan` / `question` 不自动答复（交互终端里照常提示，非交互时留着等 `anycon approve` 或别的设备）。`new` / `send` 同理。**来自 agent 的文本（命令、路径、URL、标题、计划、问题、选项标签、转写行）一律先「可见化」**：控制字符、ANSI 转义、双向 / 零宽字符显示成转义序列，不能改写终端上已显示的内容；默认展示全文，超过 2000 字符才截断并注明 `…(+N chars; press v to view all)`，按 `v` 打印全文而不作答——被提示注入的 agent 不能把危险部分藏在截断之后或用 `\r` 盖掉 |
 | `anycon cancel <session>` | 中断当前 turn |
@@ -139,6 +149,10 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 | `anycon search "<query>" [--project]` | daemon 本地 FTS |
 | `anycon promote <session> <project-name>` | scratch 转项目 |
 
+`anycon native ls --project <P> [--agent <A>]` 列出原生会话。省略 `--agent` 时查所有就绪且支持导入的 agent。命令逐页获取结果，按更新时间排序，展示原生 id、标题或预览和现有 anycon 会话 id。`--json` 在 `sessions` 中返回带 `agent` 及 `session.import_list` 条目字段的对象。省略 `--agent` 时，某个 agent 查询失败仍会输出已取得的结果，stderr 逐个报告失败的 agent，退出码为 1。`--json` 同时在 `errors` 中返回各失败的 `{ agent, code, message, reason }`，无细分原因时 `reason` 为 `null`。
+
+`anycon native import <AGENT_SESSION_ID> --project <P> --agent <A> [--copy]` 导入同一项目目录里发现的原生会话，打印新会话 id，`--json` 输出会话摘要。默认接管，下一条消息续接同一个 agent 会话。终端还开着并同时使用时，两边可能同时写入，daemon 无法检测这一情况。此时用 `--copy`，第一次发送时分叉一份独立对话，需要 agent 支持分叉。原生旧对话继续由 agent 管理。ZIP 的导入命令是 `anycon import <ZIP>`。
+
 ### 3.6 数据与审计（本机管理）
 
 | 命令 | 说明 |
@@ -146,7 +160,7 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 | `anycon export [--out <file>] [--project <name>] [--since <date\|duration>] [--session <id>]... [--exclude-archived] [--force]` | 把会话历史（含附件，已归档的也在）导出成一个 zip，用于备份和搬迁。细节见下面「导出与导入」 |
 | `anycon import <file> [--dry-run]` | 导入 `anycon export` 产生的 zip：严格校验，已经存在的会话跳过、不覆盖。细节见下面 |
 | `anycon audit [--since] [--device] [--json]` | 本地审计日志 |
-| `anycon config get <key>` · `set <key> <value>` · `edit` · `path` | 读写 `config.toml`；`set` 后对支持热加载的键立即生效，否则提示重启。`set workspace.link_roots` 之后打印 daemon 对每一项的判定；`set workspace.root` / `workspace.extra_roots` 之后按 daemon 启动时的规则判一遍，配置错误（daemon 会拒绝启动）和暂时用不了的额外根（会被跳过）各打印一行警告（`--json` 在 `workspace_roots_warnings` 里）。只作用于本机，不提供远程版本：远程改配置是 Web / SDK 的 `node.set_config`，只有一张白名单，放宽类的改动要节点口令（[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)、[ADR-70](../decisions.md#adr-70-远程放宽节点配置节点口令作为主人确认)）；本机的 `config set` 不受白名单限制，是改白名单之外的键（agent 的 `command` / `env`、`hub.*`、`workspace.root` 等）的办法。`set` 和 `edit` 在 anycon 拉起的 agent 里（环境里有 `ANYCON_AGENT`）拒绝（退出码 5，`forbidden`），`get` 和 `path` 照常；这是护栏，不是安全边界 |
+| `anycon config get <key>` · `set <key> <value>` · `edit` · `path` | 读写 `config.toml`；`set` 后对支持热加载的键立即生效，否则提示重启。`set workspace.link_roots` 之后打印 daemon 对每一项的判定；`set workspace.root` / `workspace.extra_roots` 之后按 daemon 启动时的规则判一遍，配置错误（daemon 会拒绝启动）和暂时用不了的额外根（会被跳过）各打印一行警告（`--json` 在 `workspace_roots_warnings` 里）。只作用于本机，不提供远程版本：远程改配置是 Web / SDK 的 `node.set_config`，只有一张白名单，放宽类的改动要节点口令（[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)、[ADR-74](../decisions.md#adr-74-远程放宽节点配置节点口令作为主人确认)）；本机的 `config set` 不受白名单限制，是改白名单之外的键（agent 的 `command` / `env`、`hub.*`、`workspace.root` 等）的办法。`set` 和 `edit` 在 anycon 拉起的 agent 里（环境里有 `ANYCON_AGENT`）拒绝（退出码 5，`forbidden`），`get` 和 `path` 照常；这是护栏，不是安全边界 |
 | `anycon logs [-f] [-n 200]` | daemon 日志（本机读日志文件，不过滤；远程客户端用 `node.logs`，会去掉可能带会话文字的行，[daemon.md § 17](daemon.md#17-诊断)） |
 | `anycon stats` | 运行时长、会话数、磁盘占用、hub 连接状态 |
 
@@ -185,7 +199,7 @@ Windows 上 `~` 是 `%USERPROFILE%`。没有权限位：`anycon init` 和 daemon
 | `list_sessions` | `session.list` | 可按 `project`、`status`（`running` / `waiting` / `idle` / `ended` / `error` / `queued`）过滤，`include_archived`，`limit`（缺省 20，上限 100） |
 | `read_session` | `session.get` + `session.history` | 会话状态加最近 `limit` 条（缺省 20，上限 100）用户 / 助手消息的文字，每条 ≤ 4 000 字符、总共约 60 000 字符；不含工具输出。`next_before_seq` 传给 `before_seq` 往前翻。等待审批的会话带 `waiting_permission`（请求的标题和种类） |
 | `search_sessions` | `session.search` | 全文搜索（`query`、可选 `project`、`limit` 缺省 20 上限 50）；命中词用 `**` 包住 |
-| `create_session` | `agent.list` + `session.create` | `prompt`（必填）、`project`（省略 = scratch）、`agent`（只有一个 ready 时可省）、`model`、`thinking`、`mode`、`worktree`（省略 = 按节点的 `worktree.default`，项目开不了就退回项目目录，同 `anycon new`），再加 `wait` / `timeout_seconds`。**没有** `env` 和别的会话设置。拒绝危险模式和风险未知的模式（见标志） |
+| `create_session` | `agent.list` + `session.create` | `prompt`（必填）、`project`（省略 = scratch）、`agent`（只有一个 ready 时可省）、`model`、`thinking`、`mode`、`worktree`（省略 = 按节点的 `worktree.default`，项目开不了就退回项目目录，同 `anycon new`），再加 `wait` / `timeout_seconds`。**没有** `env` 和别的会话设置。拒绝危险模式和风险未知的模式（见标志）。环境里有非空的 `ANYCON_SESSION_ID` 时带上 `origin_session`，同 `anycon new` |
 | `send_message` | `session.send` | `session`（id、前缀或 `last`）、`message`、`wait`（缺省 true）、`timeout_seconds`（缺省 50，范围 1–600）。会话处在危险模式时拒绝（见标志） |
 | `cancel_turn` | `session.cancel` | 中断当前 turn |
 | `get_diff` | `session.diff` | `session`、可选 `uncommitted`、`path`；不带 `path` 列文件和行数（≤ 200 个），带 `path` 给补丁（≤ 10 万字符）。在项目目录本身工作的会话只有未提交的改动 |
@@ -328,7 +342,7 @@ Twin 的范围、运行记录和问题（[daemon.md § 26](daemon.md#26-twin)）
 | 节点口令（ADR-36）：是否设置、是否被锁定、连续失败次数 | 被锁定：先看 `anycon audit` 里的 `enroll.failed`，确认是自己输错的再 `anycon passwd --enable`；没设口令只是提示（可选），不算失败 |
 | 时钟偏差 < 60 秒 | Noise 不依赖时钟，但短码 TTL 和日志依赖 |
 | 附件（`blobs`，ADR-35）：文件数、字节数、进行中的上传；数据目录所在卷剩余空间 ≥ 1 GiB | 磁盘快满了：新的附件上传会被拒绝（`disk_full`），清理磁盘或删掉不用的会话 |
-| 更新检查（`update`，ADR-57）：开着还是关着（和原因）、上次成功检查的时间、有没有更新的版本（版本号和 GitHub 发布页链接）、连续失败的次数 | 总是通过，只是提示：有新版本时照 detail 里的链接升级；关掉用 `anycon config set update.check false`（[daemon.md § 24](daemon.md#24-更新检查)） |
+| 更新（`update`）：日常检查开关、最近检查结果、自更新是否可用、当前进度和上次回滚原因 | 总是通过。按安装方式提供升级说明。设置 `update.check`、`update.auto`、`update.remote` 在本机热加载（[daemon.md § 24](daemon.md#24-更新检查)） |
 
 `--json` 输出每项的 `{ id, ok, detail, fix }`，Web 的节点设置页「关于」标签也调用同一个 RPC（`node.doctor`）。
 

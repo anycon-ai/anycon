@@ -40,6 +40,8 @@ pub enum Command {
     Init(InitArgs),
     /// Run the daemon in the foreground (leave backgrounding to launchd / systemd / the Windows scheduled task)
     Daemon(DaemonArgs),
+    /// Check for or install a verified update on this machine
+    Update(UpdateArgs),
     /// Install and manage the user-level service (launchd / systemd user unit / Windows scheduled task)
     #[command(subcommand)]
     Service(ServiceCmd),
@@ -64,6 +66,11 @@ pub enum Command {
     Ls(LsArgs),
     /// Start a session and send its first message
     New(NewArgs),
+    /// Fork a session at the end of its current conversation
+    Fork(ForkArgs),
+    /// List or import an agent's native sessions from a project directory
+    #[command(subcommand)]
+    Native(NativeCmd),
     /// Send another message to a session
     Send(SendArgs),
     /// Follow a session's event stream (Ctrl+C detaches; it does not cancel)
@@ -497,6 +504,19 @@ pub struct DaemonArgs {
     pub home: Option<std::path::PathBuf>,
 }
 
+#[derive(Args, Debug)]
+pub struct UpdateArgs {
+    /// Check for a new release without installing it
+    #[arg(long)]
+    pub check: bool,
+    /// Install without an interactive confirmation
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+    /// Restart the daemon without waiting for active work to finish
+    #[arg(long, conflicts_with = "check")]
+    pub now: bool,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum ServiceCmd {
     Install,
@@ -670,18 +690,8 @@ pub struct NewArgs {
     /// Agent-specific option as key=value (the value is parsed as JSON, or taken as a string if that fails)
     #[arg(short = 'o', long = "option", value_name = "KEY=VALUE")]
     pub options: Vec<String>,
-    /// Work in a new git worktree and branch (the project must be a repository root with at least one commit)
-    #[arg(long, conflicts_with = "here")]
-    pub worktree: bool,
-    /// Work in the project directory itself
-    #[arg(long, conflicts_with_all = ["base", "branch"])]
-    pub here: bool,
-    /// Ref to start the worktree's branch from (a branch, `origin/main`, or a commit); implies --worktree
-    #[arg(long, value_name = "REF")]
-    pub base: Option<String>,
-    /// Name of the worktree's branch (must not exist yet); implies --worktree
-    #[arg(long, value_name = "NAME")]
-    pub branch: Option<String>,
+    #[command(flatten)]
+    pub workspace: SessionWorkspaceArgs,
     /// Print only the session id; don't follow the output
     #[arg(long)]
     pub no_wait: bool,
@@ -699,6 +709,69 @@ pub struct NewArgs {
     /// Prompt for the first message; can be left out when --file is given
     #[arg(required_unless_present = "files")]
     pub prompt: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct SessionWorkspaceArgs {
+    /// Work in a new git worktree and branch (the project must be a repository root with at least one commit)
+    #[arg(long, conflicts_with = "here")]
+    pub worktree: bool,
+    /// Work in the project directory itself
+    #[arg(long, conflicts_with_all = ["base", "branch"])]
+    pub here: bool,
+    /// Ref to start the worktree's branch from (a branch, `origin/main`, or a commit); implies --worktree
+    #[arg(long, value_name = "REF")]
+    pub base: Option<String>,
+    /// Name of the worktree's branch (must not exist yet); implies --worktree
+    #[arg(long, value_name = "NAME")]
+    pub branch: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum NativeCmd {
+    /// List native sessions in the project directory
+    ///
+    /// When listing all agents, results are printed even if some agents fail.
+    /// Failures are reported per agent and the command exits with a nonzero status.
+    Ls {
+        #[arg(long)]
+        project: String,
+        /// Only show sessions from this agent (default: all ready agents that support import)
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Bring a terminal session into anycon
+    ///
+    /// By default, take over the same agent session. Continuing it in the terminal
+    /// while using anycon can make both clients write to the same session. The daemon
+    /// cannot detect an open terminal session. Use --copy if the terminal session is still open.
+    ///
+    /// With --copy, the first message forks a separate agent session and preserves
+    /// the original conversation. This requires an agent with fork support.
+    Import {
+        #[arg(value_name = "AGENT_SESSION_ID")]
+        agent_session_id: String,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        agent: String,
+        /// Fork a separate agent conversation when the first message is sent
+        #[arg(long)]
+        copy: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct ForkArgs {
+    /// Source session id or prefix
+    pub session: String,
+    /// Optional first message for the new session
+    pub prompt: Option<String>,
+    #[command(flatten)]
+    pub workspace: SessionWorkspaceArgs,
+    /// Print only the session id; don't follow the output
+    #[arg(long)]
+    pub no_wait: bool,
 }
 
 #[derive(Args, Debug)]
@@ -959,10 +1032,18 @@ mod tests {
         let ok = parse(&["new", "--project", "p", "--worktree", "--base", "origin/main", "--branch", "x/y", "do it"])
             .unwrap();
         let Command::New(a) = ok.command else { panic!() };
-        assert!(a.worktree && !a.here);
-        assert_eq!((a.base.as_deref(), a.branch.as_deref()), (Some("origin/main"), Some("x/y")));
+        assert!(a.workspace.worktree && !a.workspace.here);
+        assert_eq!((a.workspace.base.as_deref(), a.workspace.branch.as_deref()), (Some("origin/main"), Some("x/y")));
         let Command::New(a) = parse(&["new", "--here", "hi"]).unwrap().command else { panic!() };
-        assert!(a.here);
+        assert!(a.workspace.here);
+        let Command::Fork(fork) =
+            Cli::try_parse_from(["anycon", "fork", "sess_source", "--base", "main", "--no-wait"]).unwrap().command
+        else {
+            panic!("expected fork");
+        };
+        assert_eq!(fork.session, "sess_source");
+        assert_eq!(fork.workspace.base.as_deref(), Some("main"));
+        assert!(fork.prompt.is_none() && fork.no_wait);
         // --worktree 和 --here 互斥；--base / --branch 和 --here 互斥
         assert!(parse(&["new", "--worktree", "--here", "hi"]).is_err());
         assert!(parse(&["new", "--here", "--base", "main", "hi"]).is_err());
@@ -1038,6 +1119,21 @@ mod tests {
         // 短码配对和账号内接入的选项不能混着用
         assert!(parse(&["connect", "https://hub", "--code", "X", "--via", "scan"]).is_err());
         assert!(parse(&["connect", "https://hub", "--code", "X", "--email", "a@b.c"]).is_err());
+    }
+
+    #[test]
+    fn native_commands_take_a_project_and_only_import_requires_an_agent() {
+        let c = parse(&["native", "ls", "--project", "app", "--json"]).unwrap();
+        assert!(
+            c.json && matches!(c.command, Command::Native(NativeCmd::Ls { project, agent: None }) if project == "app")
+        );
+        let c = parse(&["native", "import", "thread-1", "--project", "app", "--agent", "codex", "--copy"]).unwrap();
+        assert!(
+            matches!(c.command, Command::Native(NativeCmd::Import { agent_session_id, copy: true, .. }) if agent_session_id == "thread-1")
+        );
+        assert!(parse(&["native", "import", "thread-1", "--project", "app"]).is_err());
+        let help = parse(&["native", "import", "--help"]).unwrap_err().to_string();
+        assert!(help.contains("write to the same session") && help.contains("--copy"));
     }
 
     #[test]

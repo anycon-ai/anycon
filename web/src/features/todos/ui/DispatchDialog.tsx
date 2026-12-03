@@ -5,7 +5,7 @@ import type { AgentInfo, PromptSegment, SessionWorkspace } from '@/protocol'
 import { SettingsControls } from '@/components/SettingsControls'
 import { resolveDefaultsDetailed, selectionKey, toSessionSettings, type DefaultsResolution, type Selection } from '@/features/settings/resolve'
 import { cleanHintText } from '@/lib/hint'
-import { shortNodeId } from '@/lib/ids'
+import { shortNodeId, uuid } from '@/lib/ids'
 import { navigateTo } from '@/lib/navigate'
 import { readyAgents, useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
@@ -124,7 +124,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   const messageIdFor = (sig: string, attempt: { agentId: string; project: string; noPush: boolean; mode: 'worktree' | 'local' }): string => {
     const prev = idRef.current
     const reuse = prev && prev.sig === sig && prev.sessions === sessionCount
-    const id = reuse ? prev.id : crypto.randomUUID()
+    const id = reuse ? prev.id : uuid()
     idRef.current = { sig, id, sessions: sessionCount, attempt }
     return id
   }

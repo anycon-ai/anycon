@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { FileDiff, Flag, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
+import { CloudOff, FileDiff, Flag, GitFork, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { Project } from '@/protocol'
 import { SettingsControls } from '@/components/SettingsControls'
 import { Composer } from '@/components/Composer'
 import { PageHeader } from '@/components/PageHeader'
-import { SessionStatusChip } from '@/components/SessionListItem'
+import { SessionStatusIcon, sessionTone } from '@/components/StatusDot'
 import { attachmentSupport } from '@/features/attachments/support'
 import { sessionWorkDir } from '@/features/files/paths'
 import { discardRefs, restoreAttachments } from '@/features/attachments/composerUploads'
@@ -29,9 +29,12 @@ import { PreviewView } from '@/features/preview/PreviewView'
 import { ApprovalBanner } from '@/components/ApprovalBanner'
 import { SelectionCapture } from '@/features/todos/ui/SelectionCapture'
 import { ArchivedBar } from '@/features/session/ui/ArchivedBar'
+import { CreatedByOrigin } from '@/features/session/ui/CreatedByOrigin'
 import { FollowUpBar, FollowUpChip, FollowUpToggle } from '@/features/session/ui/FollowUp'
 import { useInjectedRules } from '@/features/rules/useInjectedRules'
 import { ExtractMenu } from '@/features/rules/ui/ExtractMenu'
+import { ForkDialog } from '@/features/session/ui/ForkDialog'
+import { ForkOrigin } from '@/features/session/ui/ForkOrigin'
 import { InfoPanel } from '@/features/session/ui/InfoPanel'
 import { BackgroundTasksChip } from '@/features/session/ui/Tasks'
 import { TodoOriginLink } from '@/features/todos/ui/TodoOrigin'
@@ -48,6 +51,7 @@ import { ToolFilesContext, type ToolFiles } from '@/features/session/ui/toolFile
 import { describeError, describeMarkError } from '@/lib/errors'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
 import { useMediaQuery } from '@/lib/useMediaQuery'
+import { usePageTitle } from '@/lib/pageTitle'
 import { pendingMessages, useDrafts } from '@/stores/drafts'
 import { useGitEntry } from '@/stores/git'
 import { usePrefs } from '@/stores/prefs'
@@ -80,9 +84,10 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const { nodeId, entry } = useCurrentNode()
   const nodeParam = useNodeParam(nodeId)
   const { summary, open } = useSessionData(sessionId)
-  const xl = useMediaQuery('(min-width: 1200px)', true)
+  // 断点用 rem，和 Tailwind 的 `xl`（75rem）、`sm`（40rem）一致：浏览器默认字号不是 16px 时两边也不会错开
+  const xl = useMediaQuery('(min-width: 75rem)', true)
   // 手机（< sm）：顶栏只留标题、会话状态点和「⋯」，视图切换、完成后提醒、信息面板都收进「⋯」
-  const phone = !useMediaQuery('(min-width: 640px)', true)
+  const phone = !useMediaQuery('(min-width: 40rem)', true)
   const panelOpen = usePrefs((s) => s.infoPanelOpen)
   const setPrefs = usePrefs((s) => s.set)
   const rightDrawer = useUi((s) => s.rightDrawerOpen)
@@ -165,6 +170,8 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   }, [wantedSeq, nodeId, nodeParam, sessionId, phase, catchingUp, navigate, t])
 
   const view = open?.view
+  // 标签页标题用会话标题（还没有标题时不覆盖）
+  usePageTitle(view?.title || summary?.title)
   const status = (open?.watching ? view?.status ?? summary?.status : summary?.status ?? view?.status) ?? 'idle'
   const running = isRunning(status)
   // 主 turn 结束后 agent 进程里还在跑的后台任务（后台 subagent、后台命令）。旧 daemon 不发这个字段，按 0 处理
@@ -178,6 +185,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   // 未读水位：开着会话页、会话停下来之后，把看到的位置报给 daemon（未读小红点据此消失）
   useMarkRead({ nodeId, sessionId, lastSeq: view?.lastSeq, settled: !running, ready: open?.phase === 'ready' && !offline })
   const [followUpBusy, setFollowUpBusy] = useState(false)
+  const [forkOpen, setForkOpen] = useState(false)
   const changeFollowUp = (on: boolean): void => {
     if (!nodeId) return
     setFollowUpBusy(true)
@@ -315,6 +323,11 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   // 分支 chip 宽屏放在输入框上方靠右，窄屏和其他选项一起在「⚙」底部弹层里；点了切到「改动」
   const branchChip = (layout: 'inline' | 'stacked') => (gitAvailable ? <BranchChip className={layout === 'inline' ? 'min-h-0' : undefined} worktree={worktree} status={gitStatus} onOpen={openChanges} /> : null)
   const uncommitted = gitStatus?.uncommitted ?? 0
+  const forkReason = offline ? t('fork.offline')
+    : !agent?.capabilities?.fork ? t('fork.agentUnsupported')
+    : running ? t('fork.busy')
+    : undefined
+  const showFork = !!summary && !!entry.info?.capabilities.session_fork
 
   const options = (layout: 'inline' | 'stacked') =>
     agent && selection ? (
@@ -458,12 +471,15 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
               </Chip>
             ) : null}
             {offline ? (
-              <Chip tone="neutral" testId="session-status" dotOnMobile title={t('status.session.offline')} className="shrink-0">
+              <Chip tone="neutral" testId="session-status" dotOnMobile title={t('status.session.offline')} icon={<CloudOff className="size-3 shrink-0" strokeWidth={2.5} aria-hidden />} className="shrink-0">
                 <span data-status="offline">{t('status.session.offline')}</span>
               </Chip>
             ) : (
+              // 状态各有各的形状（手机上 chip 只剩这个图标），不只靠颜色区分
               <span className="shrink-0" data-testid="session-status" data-status={status}>
-                <SessionStatusChip status={status} dotOnMobile />
+                <Chip tone={sessionTone(status)} title={t(`status.session.${status}`)} icon={<SessionStatusIcon status={status} />} dotOnMobile>
+                  {t(`status.session.${status}`)}
+                </Chip>
               </span>
             )}
           </>
@@ -471,32 +487,37 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
         actions={
           <>
             <ExtractMenu key={`${nodeId}:${sessionId}`} nodeId={nodeId} sessionId={sessionId}>
-              {phone ? (
-                <>
-                  {viewOptions.length > 1 ? (
-                    <>
-                      <MenuLabel>{t('session.view.label')}</MenuLabel>
-                      <MenuRadioGroup value={mainView} onValueChange={(v) => setMainChoice({ sessionId, view: v as MainView })}>
-                        {viewOptions.map((o) => (
-                          <MenuRadioItem key={o.value} value={o.value} testId={`menu-${o.testId ?? o.value}`}>
-                            <span className="inline-flex items-center gap-2">
-                              {o.title}
-                              {o.value === 'changes' && uncommitted > 0 ? <span className="rounded-full bg-bg-muted px-1.5 text-[0.6875rem] leading-4 tabular-nums">{uncommitted}</span> : null}
-                            </span>
-                          </MenuRadioItem>
-                        ))}
-                      </MenuRadioGroup>
-                      <MenuSeparator />
-                    </>
-                  ) : null}
-                  <MenuItem icon={<Flag className={followUp ? 'size-4 shrink-0 fill-current text-info' : 'size-4 shrink-0'} aria-hidden />} disabled={offline || followUpBusy} onSelect={() => changeFollowUp(!followUp)} testId="menu-follow-up">
-                    {followUp ? t('followUp.unmark') : t('followUp.mark')}
-                  </MenuItem>
-                  <MenuItem icon={<PanelRight className="size-4 shrink-0" aria-hidden />} onSelect={() => setRightDrawer(true)} testId="menu-info">
-                    {t('info.title')}
-                  </MenuItem>
-                </>
-              ) : null}
+              {phone || showFork ? <>
+                {phone ? (
+                  <>
+                    {viewOptions.length > 1 ? (
+                      <>
+                        <MenuLabel>{t('session.view.label')}</MenuLabel>
+                        <MenuRadioGroup value={mainView} onValueChange={(v) => setMainChoice({ sessionId, view: v as MainView })}>
+                          {viewOptions.map((o) => (
+                            <MenuRadioItem key={o.value} value={o.value} testId={`menu-${o.testId ?? o.value}`}>
+                              <span className="inline-flex items-center gap-2">
+                                {o.title}
+                                {o.value === 'changes' && uncommitted > 0 ? <span className="rounded-full bg-bg-muted px-1.5 text-[0.6875rem] leading-4 tabular-nums">{uncommitted}</span> : null}
+                              </span>
+                            </MenuRadioItem>
+                          ))}
+                        </MenuRadioGroup>
+                        <MenuSeparator />
+                      </>
+                    ) : null}
+                    <MenuItem icon={<Flag className={followUp ? 'size-4 shrink-0 fill-current text-info' : 'size-4 shrink-0'} aria-hidden />} disabled={offline || followUpBusy} onSelect={() => changeFollowUp(!followUp)} testId="menu-follow-up">
+                      {followUp ? t('followUp.unmark') : t('followUp.mark')}
+                    </MenuItem>
+                    <MenuItem icon={<PanelRight className="size-4 shrink-0" aria-hidden />} onSelect={() => setRightDrawer(true)} testId="menu-info">
+                      {t('info.title')}
+                    </MenuItem>
+                  </>
+                ) : null}
+                {showFork ? <MenuItem icon={<GitFork className="size-4 shrink-0" aria-hidden />} disabled={!!forkReason} hint={forkReason} onSelect={() => setForkOpen(true)} testId="menu-session-fork">
+                  {t('fork.action')}
+                </MenuItem> : null}
+              </> : null}
             </ExtractMenu>
             {phone ? null : (
               <>
@@ -509,6 +530,14 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           </>
         }
       />
+      {summary?.imported_from ? (
+        <div className="border-b border-border bg-bg-muted px-4 py-2 text-sm text-fg-muted" data-testid="native-import-origin">
+          <span className="font-medium">{t(summary.imported_from.copy ? 'nativeImport.copyOrigin' : 'nativeImport.takeoverOrigin')}</span>
+          {' '}{t('nativeImport.history')}
+        </div>
+      ) : null}
+      {summary?.forked_from ? <ForkOrigin key={`${nodeId}:${summary.forked_from.session_id}`} nodeId={nodeId} nodeParam={nodeParam} source={summary.forked_from} offline={offline} /> : null}
+      {summary?.origin_session ? <CreatedByOrigin nodeId={nodeId} nodeParam={nodeParam} originId={summary.origin_session} /> : null}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           {showChanges ? (
@@ -518,10 +547,12 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           ) : showPreview ? (
             <PreviewView key={sessionId} nodeId={nodeId} sessionId={sessionId} template={previewTemplateOk} offline={offline} />
           ) : loading ? (
-            <div className="flex-1 space-y-4 p-6" aria-busy="true">
+            <div className="flex-1 space-y-4 p-6">
               <Skeleton className="ml-auto h-10 w-2/5" />
               <Skeleton className="h-24 w-4/5" />
-              <Spinner className="mx-auto" />
+              <div className="flex justify-center">
+                <Spinner label={t('session.loading')} />
+              </div>
             </div>
           ) : (
             <MessageList
@@ -685,6 +716,22 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
         </Drawer>
       ) : null}
 
+      {forkOpen && summary ? (
+        <ForkDialog
+          nodeId={nodeId}
+          source={summary}
+          agentModes={agent?.modes}
+          branchPrefix={entry.info?.worktree?.branch_prefix}
+          worktreeReady={!!entry.info?.capabilities.worktree && (!!worktree || !!projectMeta?.git?.worktree_ready)}
+          uncommitted={uncommitted}
+          disabledReason={forkReason}
+          onClose={() => setForkOpen(false)}
+          onCreated={(id) => {
+            setForkOpen(false)
+            void navigate({ to: '/n/$node/s/$session', params: { node: nodeParam, session: id } })
+          }}
+        />
+      ) : null}
       <RenameDialog
         open={renameOpen}
         onOpenChange={setRenameOpen}

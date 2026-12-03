@@ -88,7 +88,7 @@
 - 任意文件附件：agent 不原生收的文件复制进会话工作目录（[ADR-44](decisions.md#adr-44-非图片附件落到会话工作目录)）；CLI 的 `anycon send` / `new --file`
 - Web 的会话全文搜索（⌘K 面板搜 daemon 的全文索引，命中直接定位到消息）
 - Web 的只读文件浏览（`/n/:node/files/*`）
-- 远程改节点配置（白名单，[ADR-43](decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)；安全相关的键收紧自由、放宽要节点口令确认，名单也扩大了，判断后端和预览端口可以远程管理，[ADR-70](decisions.md#adr-70-远程放宽节点配置节点口令作为主人确认)）、远程读日志
+- 远程改节点配置（白名单，[ADR-43](decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)；安全相关的键收紧自由、放宽要节点口令确认，名单也扩大了，判断后端和预览端口可以远程管理，[ADR-74](decisions.md#adr-74-远程放宽节点配置节点口令作为主人确认)）、远程读日志
 - 设备 token 轮换（30 天自动轮换，旧 token 60 秒宽限）
 - 多个 workspace 根（[ADR-45](decisions.md#adr-45-多个-workspace-根)）
 - `anycon export` / `import`：会话历史和附件的备份、换机器（[ADR-46](decisions.md#adr-46-导出--导入一个-zip只走本机通道导入不带-agent-会话-id)）
@@ -112,7 +112,7 @@
 - 从模板创建项目
 - 多客户端同时在线的状态同步细节
 - TS SDK 节点方向（用 TS 写自定义 agent）
-- daemon 自动更新与回滚（现在只有更新检查的提示，不下载不安装，[ADR-57](decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)）
+- daemon 自动更新与回滚（已实现，见 [ADR-70](decisions.md#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚)）
 - Prometheus metrics
 
 ## v0.4 — 清单与 Twin
@@ -147,7 +147,7 @@
    - 派出的会话对应的 PR 检查失败、被合并或关闭、有了评审意见时唤醒（扩展已有的 `gh` 轮询，要补上评审意见）
    - 每次唤醒分拣清单：范围内的派发（第 2 步的派发，权限模式用 agent 自己的自动审批模式），技术上拿不准的问更强的模型，偏好上拿不准的问用户；用户回答时勾了「以后都这样」的直接成为规则，没勾的 Twin 可以据此提一条待确认的规则
    - 范围和上限：能进哪些项目（默认一个都没有，逐个打开）、用哪个 agent / 模型 / 模式、同时派出几个会话、每天的预算；一键暂停；agent 加的项要人确认后才处理。范围、预算和运行约束按请求方存，不假设请求方只有本机 Twin（[ADR-56](decisions.md#adr-56-twin-可以使用别的节点daemon-作为受限设备配对范围由被使用的节点定) 第 8 条）
-   - 没有功能开关：没配判断后端或范围为空就是未配置，不起定时器、不调模型；`config.toml` 的 `[twin] enabled` 是本机判断的机器级硬关，远程收紧自由、放宽要节点口令（[ADR-56](decisions.md#adr-56-twin-可以使用别的节点daemon-作为受限设备配对范围由被使用的节点定) 第 1 条，[ADR-70](decisions.md#adr-70-远程放宽节点配置节点口令作为主人确认)）
+   - 没有功能开关：没配判断后端或范围为空就是未配置，不起定时器、不调模型；`config.toml` 的 `[twin] enabled` 是本机判断的机器级硬关，远程收紧自由、放宽要节点口令（[ADR-56](decisions.md#adr-56-twin-可以使用别的节点daemon-作为受限设备配对范围由被使用的节点定) 第 1 条，[ADR-74](decisions.md#adr-74-远程放宽节点配置节点口令作为主人确认)）
    - 运行约束：同一项连续失败到上限就停、会话长时间没进展算卡住，都转成「等你决定」；同时处理的项有上限，给人留并发名额
    - 运行记录：每次唤醒因为什么、对每一项做了什么决定和理由、花了多少，在 Web 的 Twin 页上能看；没事可做的唤醒不发通知；审计里有 Twin 自己的身份（不写死成本机的一个固定名字，第 5 步里还有别的节点的 Twin）
    - 用户在 Twin 派出的会话里发了消息就算接手，Twin 不再处理这一项
@@ -164,6 +164,14 @@
    - `config.toml` 的 `[twin] accept_links` 是「接受别的节点的 Twin」的机器级硬关，和 `[twin] enabled` 分开，同样是远程收紧自由、放宽要节点口令：只关 `enabled` 的机器自己不跑 Twin 但给别的节点干活
    - Twin 每次唤醒拿到一张已连接节点的表（名称、分组、是否在线、开放的项目、可用 agent、剩余名额）；分拣的 `dispatch` 多一个 `node` 字段，由 A 的 daemon 自己以 Twin 设备的身份在 B 上记项、派发，密钥不出 daemon 进程。没有代理：A 上没有「经 A 调 B」的方法（ADR-56「第 6 条的实现修订」）
    - hub 接受 `twin` 种类的设备；威胁模型的改动（A 被入侵、A 的判断被注入时，能在 B 对这条连接开放的项目里让 agent 干活；A 上别的本机进程没有直接用 B 的入口）已写进 architecture.md § 5.6、两份 README 和 `SECURITY.md`
+
+## 会话分叉
+
+已实现：Claude Code、Codex、mock 的 `session.fork`，Web 会话菜单、`anycon fork` 和 TypeScript SDK。会话历史通过来源水位引用，worktree 从源分支当前提交开出。见 [daemon 规格 § 7.8](spec/daemon.md#从会话末尾分叉) 和 [ADR-71](decisions.md#adr-71-会话分叉引用历史第一次发送时分叉-agent-对话)。
+
+## 原生会话导入
+
+已实现：项目页「从终端导入」、`anycon native` 和 TypeScript SDK。Claude Code、Codex 和声明所需能力的 ACP agent 可以接管，支持分叉的 agent 可以在第一条消息时导入副本。原生历史保留在 agent，翻译为 anycon 事件留待后续。见 [daemon 规格 § 7.8](spec/daemon.md#从终端导入)。
 
 ## 之后再说
 

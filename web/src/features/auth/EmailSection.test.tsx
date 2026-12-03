@@ -150,10 +150,14 @@ describe('email section — linking', () => {
     hub.email = 'old@example.com'
     hub.methods = ['token', 'email']
     const user = userEvent.setup()
-    mount()
+    const api = mount()
     await user.click(await screen.findByTestId('email-change'))
     await user.type(screen.getByTestId('email-input'), 'old@example.com')
-    expect(screen.getByTestId('email-send')).toBeDisabled() // 还是现在这个邮箱
+    // 还是现在这个邮箱：按钮照样能按，按了说明原因、焦点回到输入框，不发请求
+    await user.click(screen.getByTestId('email-send'))
+    expect(screen.getByText(/already your email|已经是你绑定的邮箱/)).toHaveAttribute('role', 'alert')
+    expect(screen.getByTestId('email-input')).toHaveFocus()
+    expect(api.callsTo('POST /api/me/email')).toHaveLength(0)
     await user.clear(screen.getByTestId('email-input'))
     await user.type(screen.getByTestId('email-input'), 'new@example.com')
     await user.click(screen.getByTestId('email-send'))

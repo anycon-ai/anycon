@@ -5,11 +5,16 @@
     "close": "关闭",
     "copy": "复制",
     "copied": "已复制",
+    "copyFailedShort": "复制失败",
     "dismiss": "忽略",
     "done": "完成",
     "save": "保存",
     "breadcrumb": "面包屑",
+    "skipToContent": "跳到正文",
+    "loading": "正在加载…",
     "copyFailed": "无法复制到剪贴板。",
+    "showAll": "展开全部",
+    "showLess": "收起",
     "yes": "是",
     "no": "否"
   },
@@ -17,7 +22,8 @@
     "reload": "重新加载",
     "startError": "启动失败：{{error}}",
     "hubUnreachable": "连不上 hub。",
-    "retry": "重试"
+    "retry": "重试",
+    "starting": "正在启动 Anycon…"
   },
   "notFound": {
     "title": "页面不存在",
@@ -31,6 +37,7 @@
     "tokenHint": "token 只显示一次。第一个管理员 token 会打印在 hub 日志里，并保存到 <data>/admin-token。",
     "submit": "登录",
     "invalidToken": "这个 token 无效。",
+    "tokenEmpty": "请输入访问 token。",
     "network": "连不上 hub，请检查网络后重试。",
     "rateLimited": "尝试次数过多，请 {{seconds}} 秒后再试。",
     "rateLimitedLong": "尝试次数过多，请 {{wait}} 后再试。",
@@ -52,6 +59,7 @@
     "emailChange": "换一个邮箱",
     "codeLabel": "6 位验证码",
     "codeInvalid": "验证码不对或已过期。",
+    "codeIncomplete": "请输入完整的 6 位验证码。",
     "codeResend": "重新发送验证码",
     "codeResendIn": "{{seconds}} 秒后可重新发送",
     "emailVerify": "登录",
@@ -111,6 +119,7 @@
       "ended": "已结束",
       "error": "出错",
       "interrupted": "已中断",
+      "background": "后台运行",
       "offline": "节点离线"
     },
     "node": {
@@ -173,6 +182,9 @@
     "showMore": "再显示 {{count}} 个",
     "fromTodo": "来自清单 {{count}}",
     "fromTodoRunning": "运行中",
+    "children_other": "{{count}} 个子会话",
+    "childrenWorking": "运行中",
+    "childrenRunning_other": "{{count}} 个子会话在跑",
     "accountSettings": "账号设置",
     "admin": "管理",
     "signOut": "退出登录",
@@ -259,6 +271,7 @@
     "openReviewPage": "去验收页",
     "laterBody": "agent 把这一项记进了你的清单。收下它就进清单，不要就丢掉。",
     "laterBodyOther": "这一项是自动记进你的清单的。收下它就进清单，不要就丢掉。",
+    "acceptOffline": "节点不在线。收下、丢掉和派发都要节点在线。",
     "closeDetail": "关闭详情",
     "node": "节点",
     "session": "会话",
@@ -457,6 +470,7 @@
     "due": "期望时间",
     "none": "无",
     "dueAt": "{{time}} 前",
+    "startedAt": "{{time}} 开始",
     "noSupport": "勾选的节点都没有清单。升级节点上的 daemon，或者勾上支持清单的节点，才能使用清单。",
     "unsupportedTitle": "这里用不了清单",
     "empty": "清单是空的",
@@ -715,8 +729,15 @@
       "from": "来自周期项",
       "fromTitle": "来自周期项：{{title}}",
       "templateGone": "这个周期项已经删除了。",
-      "note": "这一项是模板：节点到点会把它复制成一项新的待办，关闭它就不再复制。时间按节点的时钟算。",
-      "noteClosed": "这一项已经关闭，不再复制。重新打开才会继续。"
+      "note": "这是周期项（模板）：节点到点会把它复制成一项新的待办，时间按节点的时钟算。「停止重复」之后不再复制，已经复制出来的项不受影响。",
+      "noteClosed": "已停止重复，不再复制。「恢复重复」后从下一个时间点继续。",
+      "noteRunNow": "这是周期项（模板）：节点到点会把它复制成一项新的待办，时间按节点的时钟算。「现在执行一次」不等下一个时间点，马上复制一项；「停止重复」之后不再复制，已经复制出来的项不受影响。",
+      "stop": "停止重复",
+      "resume": "恢复重复",
+      "stopped": "「{{title}}」已停止重复",
+      "delete": "删除周期项",
+      "deleteTitle": "删除这个周期项？",
+      "deleteBody": "「{{title}}」会从节点上删除，不能恢复：以后不再复制，它的经过和跨次状态一起删掉。已经复制出来的项保留。"
     },
     "errors": {
       "title": {
@@ -866,7 +887,9 @@
     "todoReview": "{{title}} 做完了，等你验收。",
     "aTodo": "一项清单",
     "review": "去验收",
-    "view": "查看"
+    "view": "查看",
+    "region": "通知",
+    "actionsAvailable": "提示里有可用的操作。"
   },
   "followUp": {
     "mark": "完成后提醒我",
@@ -894,7 +917,10 @@
     "noContentMatch": "会话内容里没有找到。",
     "minChars": "至少输入 2 个字符才会搜索会话内容。",
     "failed": "无法搜索 {{names}}。",
-    "skipped": "未搜索（离线或未解锁）：{{names}}。"
+    "skipped": "未搜索（离线或未解锁）：{{names}}。",
+    "results": "搜索结果",
+    "resultCount_one": "{{count}} 个结果",
+    "resultCount_other": "{{count}} 个结果"
   },
   "setup": {
     "steps": "设置步骤",
@@ -1016,6 +1042,7 @@
     "versionBody": "节点使用协议 {{daemon}}，而网页使用协议 {{web}}。请升级 daemon 或刷新页面。",
     "noiseFailedTitle": "这台节点不再认识此设备",
     "noiseFailedBody": "可能节点被重装了，或这个浏览器被吊销。可以用账号重新解锁，或用短码重新配对。",
+    "lookingUp": "正在查找这台节点…",
     "repair": "重新配对",
     "forget": "忘记这个节点",
     "projectsOffline": "节点离线时看不到项目列表。",
@@ -1113,6 +1140,7 @@
     "hiddenHide": "隐藏隐藏文件",
     "scratch": "临时工作区",
     "emptyFolder": "这个文件夹是空的",
+    "folderError": "无法打开文件夹 {{name}}：{{error}}",
     "emptyFile": "这个文件是空的",
     "loading": "加载中\u2026",
     "loadingProgress": "加载中\u2026 {{loaded}} / {{total}}",
@@ -1166,7 +1194,7 @@
     "nothingSelected": "还没有选择目录。",
     "git": "git",
     "inProject": "项目：{{name}}",
-    "cannotLink": "不能关联",
+    "cannotLinkCurrent": "这个目录不能关联：它已经是项目，或者包含 / 位于工作区或 anycon 数据目录里。",
     "cannotLinkHint": "这个目录不能关联：它已经是项目，或者包含 / 位于工作区或 anycon 数据目录里。仍然可以进入。",
     "empty": "这里没有子目录。",
     "truncated": "只显示前 1000 个目录。可以直接输入路径往下走。",
@@ -1203,6 +1231,66 @@
     "headingScratch": "想做点什么？",
     "newProject": "新建项目…"
   },
+  "sessionOrigin": {
+    "createdBy": "由 <parent/> 创建",
+    "gone": "来源会话已不存在"
+  },
+  "nativeImport": {
+    "title": "从终端导入",
+    "agent": "Agent",
+    "offline": "节点已离线。重新连接后可以查看终端会话。",
+    "loading": "正在读取终端会话",
+    "sessions": "终端会话",
+    "empty": "这个项目目录下没有终端会话。",
+    "emptyPages": "最近几页没有匹配的会话。可以加载更多继续查找。",
+    "openExisting": "已在 anycon 中 · 打开会话",
+    "mode": "导入方式",
+    "takeover": "接管",
+    "takeoverHint": "继续同一个 agent 会话。以后在终端里续接时也能看到新消息。",
+    "copy": "导入副本",
+    "copyHint": "发送第一条消息时分叉出一个独立的 agent 会话，保留原来的对话。",
+    "cannotCopy": "这个 agent 不支持分叉。",
+    "concurrency": "anycon 无法检测终端会话是否仍开着。接管后如果同时使用终端和 anycon，两边可能同时写入同一段对话。终端会话还开着时，请导入副本。",
+    "confirm": "导入会话",
+    "more": "加载更多",
+    "retry": "重试",
+    "alreadyImported": "这个原生会话已被一个 anycon 会话占用。",
+    "takeoverOrigin": "从终端导入。",
+    "copyOrigin": "从终端导入的副本。",
+    "history": "更早的对话在这条 anycon 历史之外。agent 续接或分叉原生会话时仍能使用那些消息。",
+    "errors": {
+      "unsupported": "这个 agent 不支持导入终端会话。",
+      "agent_unavailable": "这个 agent 当前不可用。",
+      "discovery_failed": "这个 agent 暂时无法查询终端会话，请重试。",
+      "native_projects_symlink": "Claude Code 的 projects 目录是符号链接。anycon 只扫描实际目录。",
+      "not_found": "在该项目目录下没有找到这个终端会话。"
+    }
+  },
+  "fork": {
+    "retryHistory": "重新加载历史",
+    "action": "分叉",
+    "from": "分叉自",
+    "sourceDeleted": "来源已删除",
+    "showHistory": "展开来源对话",
+    "hideHistory": "收起来源对话",
+    "emptyHistory": "分叉点之前没有消息。",
+    "agentUnsupported": "这个 agent 不支持分叉。",
+    "offline": "连接到此节点后才能分叉。",
+    "busy": "请等待源会话处理完当前和排队的消息。",
+    "retryBusy": "源会话正忙，请等当前操作结束后重试。",
+    "noConversation": "源会话还没有可供分叉的 agent 对话。",
+    "branchMissing": "源分支已不存在。请选择其它基点，或使用项目目录。",
+    "scratchError": "无法复制 scratch 目录。请检查目录内容和大小。",
+    "base": "源会话的基线（{{base}}）",
+    "dangerousMode": "此节点禁止使用当前选择的危险权限模式。",
+    "settingRejected": "无法继承 {{setting}}。{{reason}}",
+    "omitSetting": "不带 {{setting}}",
+    "omittedSettings": "分叉时恢复默认值或清除以下设置：{{settings}}。",
+    "chooseMode": "选择其它权限模式",
+    "scratch": "将源文件复制到新的 scratch 目录。",
+    "uncommitted": "未提交的改动不会带过去。",
+    "prompt": "第一条消息（可选）"
+  },
   "session": {
     "view": { "label": "会话视图", "chat": "聊天", "changes": "改动", "preview": "预览" },
     "pendingCount": "{{count}} 个待审批",
@@ -1217,6 +1305,7 @@
     "loadOlder": "加载更早的消息",
     "newMessages": "新消息",
     "findingMessage": "正在加载这条消息…",
+    "loading": "正在加载会话…",
     "messageTooFar": "这条消息太靠前，没能直接跳到。向上滚动可以继续加载。",
     "turnFinished": "agent 已回复完毕。",
     "goneTitle": "找不到这个会话",
@@ -1250,6 +1339,9 @@
   "tool": {
     "copyCommand": "复制命令",
     "diff": "差异",
+    "diffOf": "{{path}} 的差异",
+    "output": "工具输出",
+    "input": "工具输入",
     "noOutput": "没有输出",
     "showMore": "再显示 {{count}} 行",
     "failed": "失败",
@@ -1358,7 +1450,10 @@
     "compacting": "正在压缩上下文…"
   },
   "code": {
-    "text": "文本"
+    "text": "文本",
+    "copy": "复制代码",
+    "label": "代码",
+    "labelLang": "{{lang}} 代码"
   },
   "permission": {
     "fromTodo": "来自清单项：",
@@ -1899,6 +1994,7 @@
     "tabAbout": "关于",
     "agentsHint": "节点上检测到的 agent。这里设置的默认选项会应用到所有设备的新会话。",
     "redetect": "重新检测",
+    "notInstalled_other": "未安装（{{count}}）",
     "defaultsTitle": "新会话的默认选项",
     "defaultsHint": "存在节点上，你的所有设备共享。",
     "saveDefaults": "保存为节点默认",
@@ -2202,6 +2298,55 @@
     "aboutUpdate": "更新",
     "updateAvailable": "有新版本 v{{version}}。",
     "updateReleaseNotes": "发布说明",
+    "update": {
+      "install": "立即更新",
+      "noKnownRelease": "没有已知的更新版本。",
+      "autoOn": "自动更新已开启。在节点机器上修改。",
+      "autoOff": "自动更新已关闭。在节点机器上修改。",
+      "lastRollback": "上次从 v{{version}} 回滚。{{reason}}",
+      "offlineProgress": "节点已离线。在节点机器上运行 anycon doctor 可查看当前更新状态。",
+      "managedBy": {
+        "homebrew": "通过 Homebrew 安装。",
+        "cargo": "通过 Cargo 安装。",
+        "dev": "开发构建，请从源码重新构建。",
+        "readonly": "安装目录只读，请在节点机器上升级。",
+        "unmanaged": "在节点机器上运行 anycon update 并确认这份独立安装，或用发布安装脚本重新安装。",
+        "root": "以 root 运行时无法自更新。请用安装所有者的身份运行 Anycon，或手动升级。",
+        "unsupported": "这个平台不支持自更新。",
+        "unknown": "安装类型未知。"
+      },
+      "phases": {
+        "downloading": "正在下载 v{{version}}…",
+        "verifying": "正在校验 v{{version}}…",
+        "waiting_for_idle": "正在等待当前任务结束…",
+        "installing": "正在安装并检查 v{{version}}…",
+        "rolling_back": "正在回滚 v{{version}}。等待残留 daemon 进程退出后恢复数据库。",
+        "updated": "已更新到 v{{version}}。",
+        "rolled_back": "已从 v{{version}} 回滚。",
+        "failed": "更新到 v{{version}} 失败。",
+        "unknown": "更新状态未知。"
+      },
+      "reasons": {
+        "unknown": "更新原因未知。",
+        "remote_disabled": "节点机器已关闭远程更新。",
+        "no_update": "没有已知的更新版本。",
+        "busy": "已有更新正在进行。",
+        "already_rolled_back": "这个版本已回滚。在节点机器上运行 anycon update 可重试。",
+        "unsupported_installation": "这种安装方式不支持自更新。",
+        "check_failed": "无法检查新版本。",
+        "download_failed": "无法下载 GitHub 发布文件。",
+        "provenance_failed": "无法校验发布的来源证明。请检查系统时间，若仍无法校验，请手动升级。",
+        "invalid_archive": "发布包里的文件不符合预期。",
+        "version_probe_failed": "新程序报告的版本与预期不符。",
+        "install_failed": "无法替换已安装的程序。",
+        "interrupted": "更新中断。",
+        "startup_failed": "新版 daemon 达到健康状态前退出了。",
+        "health_timeout": "新版 daemon 未能在时限内达到健康状态。",
+        "health_timeout_macos": "新版 daemon 未能在时限内达到健康状态。macOS 可能正在等待工作区访问授权。请在节点机器上查看「系统设置 > 隐私与安全性 > 文件与文件夹」以及 daemon 日志。",
+        "snapshot_failed": "迁移前无法创建数据库快照。",
+        "restore_failed": "无法恢复旧版 daemon 或数据库。"
+      }
+    },
     "removeTitle": "移除这台节点",
     "removeHint": "机器重装了或不再使用时用。把节点从账号里移除，并在这个浏览器里忘记它。节点离线也能移除。",
     "remove": "移除节点",
@@ -2403,7 +2548,9 @@
     "enter": "Enter 键",
     "enterHint": "「自动」在桌面端发送，在触屏设备上换行。",
     "enterSend": "发送",
-    "enterNewline": "换行"
+    "enterNewline": "换行",
+    "singleKeyShortcuts": "单键快捷键",
+    "singleKeyShortcutsHint": "不带 ⌘ / Ctrl 的快捷键，比如 C、J / K、G 然后 I。用语音输入或容易误按时可以关掉；带 ⌘ / Ctrl 的快捷键照常可用。"
   },
   "admin": {
     "title": "管理",
@@ -3463,6 +3610,7 @@
       "intro": "输入你给这台节点设的口令。",
       "label": "节点口令",
       "hint": "在借来的电脑上，不要让浏览器保存口令。anycon 自己从不保存口令。",
+      "empty": "请输入节点口令。",
       "submit": "解锁"
     },
     "steps": {
@@ -3652,8 +3800,7 @@
     "questionLoading": "正在加载 Twin 的问题…",
     "give": "交给 Twin",
     "me": "我自己做",
-    "giveEach": "每次交给 Twin",
-    "meEach": "每次我自己做",
+    "eachCopy": { "label": "每次谁来做", "twin": "交给 Twin", "me": "我自己做", "toMe": "改成我自己做", "toTwin": "改成交给 Twin" },
     "openRun": "查看这次运行",
     "decision": "Twin 的决定：{{action}}",
     "handedBack": "Twin 交回给你",

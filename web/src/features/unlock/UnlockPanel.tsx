@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react'
 import { Accordion } from 'radix-ui'
 import { ChevronDown, KeyRound, Lock, Pencil, QrCode as QrIcon, Send, Smartphone } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ApiDevice } from '@/api/types'
 import { describeError } from '@/lib/errors'
 import { formatCountdown } from '@/lib/expiry'
+import { focusAfterFailure } from '@/lib/focus'
 import { useNow } from '@/lib/useNow'
 import { useHub } from '@/stores/hub'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { getClient } from '@/transport/instance'
 import { Button } from '@/ui/Button'
-import { cn } from '@/ui/cn'
 import { Field, Input } from '@/ui/Field'
 import { Spinner } from '@/ui/Misc'
 import { QrCode } from '@/ui/QrCode'
@@ -106,7 +106,8 @@ export function UnlockPanel({ node, online, onDone, onNotFound }: { node: ApiDev
           return (
             <Accordion.Item key={id} value={id} disabled={!online} data-testid={`unlock-entry-${id}`} className="data-[disabled]:opacity-60">
               <Accordion.Header className="flex">
-                <Accordion.Trigger data-testid={`unlock-trigger-${id}`} className="group flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 data-[disabled]:cursor-not-allowed">
+                {/* 外框 overflow-hidden：焦点描边（全局的实线 accent）收进按钮里面，不然有三边被裁掉 */}
+                <Accordion.Trigger data-testid={`unlock-trigger-${id}`} className="group flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-bg-hover focus-visible:-outline-offset-2 data-[disabled]:cursor-not-allowed">
                   <Icon className="size-5 shrink-0 text-accent-text" aria-hidden />
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-medium">{t(`unlock.entries.${id}.title`)}</span>
@@ -241,10 +242,19 @@ function ApproveBody({ s, online, busy, u }: { s: UnlockState | null; online: bo
 function CodeBody({ s, online, busy, u }: { s: UnlockState | null; online: boolean; busy: boolean; u: Unlock }) {
   const { t } = useTranslation()
   const [code, setCode] = useState('')
+  /** 上一次按「解锁」时码还不够 6 位（输入就清掉）。 */
+  const [incomplete, setIncomplete] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
   const asking = s?.phase === 'code'
+  const retry = asking && !!s?.wrongCode
+  const failedAt = s?.phase === 'error' ? s.errorAt : null
   useEffect(() => {
-    if (asking && s?.wrongCode) setCode('')
-  }, [asking, s?.wrongCode, s?.attemptsLeft])
+    if (retry) setCode('')
+  }, [retry, s?.attemptsLeft])
+  // 码不对、或者这一次失败了：焦点回到输入框（校验期间它是只读的，点了「解锁」的人焦点已经掉到 <body> 上）
+  useEffect(() => {
+    if (retry || failedAt !== null) focusAfterFailure(input.current)
+  }, [retry, failedAt, s?.attemptsLeft])
   // 重试（同一个会话里再问一次）时直接回答；其余时候是一次新的接入
   const submit = (digits: string): void => {
     if (asking) u.submitCode(digits)
@@ -256,13 +266,35 @@ function CodeBody({ s, online, busy, u }: { s: UnlockState | null; online: boole
       <p className="text-sm text-fg-muted">{t('unlock.code.intro')}</p>
       <form
         className="space-y-3"
+        noValidate
         onSubmit={(e: FormEvent) => {
           e.preventDefault()
-          if (code.length === 6 && editable) submit(code)
+          if (!editable) return
+          // 按钮不因为码还没输满而禁用：按了说一声，焦点回到框里
+          if (code.length !== 6) {
+            setIncomplete(true)
+            focusAfterFailure(input.current)
+            return
+          }
+          submit(code)
         }}
       >
-        <CodeEntry value={code} onChange={setCode} onComplete={editable ? submit : undefined} disabled={!editable} wrong={asking && !!s?.wrongCode} attemptsLeft={s?.attemptsLeft ?? null} testId="unlock-code-input" />
-        <Button type="submit" variant="primary" className="w-full" disabled={!editable || code.length !== 6} loading={busy && !asking} data-testid="unlock-code-submit">
+        <CodeEntry
+          ref={input}
+          value={code}
+          onChange={(d) => {
+            setCode(d)
+            setIncomplete(false)
+          }}
+          onComplete={editable ? submit : undefined}
+          disabled={!online}
+          readOnly={!editable}
+          wrong={retry}
+          incomplete={incomplete && !retry}
+          attemptsLeft={s?.attemptsLeft ?? null}
+          testId="unlock-code-input"
+        />
+        <Button type="submit" variant="primary" className="w-full" disabled={!editable} loading={busy && !asking} data-testid="unlock-code-submit">
           {t('unlock.code.submit')}
         </Button>
       </form>
@@ -270,15 +302,25 @@ function CodeBody({ s, online, busy, u }: { s: UnlockState | null; online: boole
   )
 }
 
-function CodeEntry({ value, onChange, onComplete, disabled, wrong, attemptsLeft, testId }: { value: string; onChange: (d: string) => void; onComplete?: (d: string) => void; disabled: boolean; wrong: boolean; attemptsLeft: number | null; testId: string }) {
+/**
+ * `readOnly`：正在校验刚输的码，焦点留在框里；`disabled`：还不能输（节点离线、还没批准）。
+ * `wrong`：节点说码不对；`incomplete`：按了「解锁」时码还不够 6 位。两种说明都在按下 / 回话之后才出现，所以读出来（`role="alert"`）。
+ */
+function CodeEntry({ value, onChange, onComplete, disabled, readOnly, wrong, incomplete, attemptsLeft, testId, ref }: { value: string; onChange: (d: string) => void; onComplete?: (d: string) => void; disabled: boolean; readOnly?: boolean; wrong: boolean; incomplete?: boolean; attemptsLeft: number | null; testId: string; ref?: Ref<HTMLInputElement> }) {
   const { t } = useTranslation()
+  const errorId = useId()
+  const shown = wrong || !!incomplete
   return (
     <div className="space-y-1.5">
-      <CodeInput value={value} onChange={onChange} onComplete={onComplete} disabled={disabled} invalid={wrong} label={t('unlock.code.label')} testId={testId} />
+      <CodeInput ref={ref} value={value} onChange={onChange} onComplete={onComplete} disabled={disabled} readOnly={readOnly} invalid={shown} label={t('unlock.code.label')} testId={testId} describedBy={shown ? errorId : undefined} />
       {wrong ? (
-        <p className="text-xs text-danger" role="alert" data-testid="unlock-wrong-code">
+        <p id={errorId} className="text-xs text-danger" role="alert" data-testid="unlock-wrong-code">
           {t('unlock.errors.wrongCode')}
           {attemptsLeft !== null ? ` ${t('unlock.code.attempts', { count: attemptsLeft })}` : ''}
+        </p>
+      ) : incomplete ? (
+        <p id={errorId} className="text-xs text-danger" role="alert" data-testid="unlock-code-incomplete">
+          {t('login.codeIncomplete')}
         </p>
       ) : null}
     </div>
@@ -288,23 +330,43 @@ function CodeEntry({ value, onChange, onComplete, disabled, wrong, attemptsLeft,
 function PasswordBody({ s, online, busy, u }: { s: UnlockState | null; online: boolean; busy: boolean; u: Unlock }) {
   const { t } = useTranslation()
   const [password, setPassword] = useState('')
+  /** 上一次按「解锁」时框是空的（输入就清掉）。 */
+  const [empty, setEmpty] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  // 失败了焦点回到口令框：提交期间它是只读的，点了「解锁」的人焦点已经掉到 <body> 上
+  const failedAt = s?.phase === 'error' ? s.errorAt : null
+  useEffect(() => {
+    if (failedAt !== null) focusAfterFailure(input.current)
+  }, [failedAt])
   // 退避期间提交按钮禁用，倒计时走完自动恢复
   const now = useNow(1000, s?.error?.code === 'backoff')
   const waiting = backoffLeft(s?.error ?? null, s?.errorAt ?? null, now) > 0
   const submit = (e: FormEvent): void => {
     e.preventDefault()
-    if (!password || busy || waiting) return
+    if (busy || waiting) return
+    // 按钮不因为框是空的而禁用：按了说一声，焦点回到框里
+    if (!password) {
+      setEmpty(true)
+      focusAfterFailure(input.current)
+      return
+    }
     void u.start({ entry: 'password', password })
     // 口令用完就丢：交给传输层之后输入框立刻清空，不在组件状态里多留（输错了要重新输）
     setPassword('')
   }
   const field: ReactNode = (
     <Input
+      ref={input}
       id="unlock-password"
       data-testid="unlock-password-input"
       type="password"
       value={password}
-      onChange={(e) => setPassword(e.target.value)}
+      onChange={(e) => {
+        setPassword(e.target.value)
+        setEmpty(false)
+      }}
+      required
+      aria-invalid={empty ? true : undefined}
       // 借来的电脑上不要让浏览器存口令；anycon 自己从不保存
       autoComplete="off"
       autoCapitalize="off"
@@ -312,17 +374,18 @@ function PasswordBody({ s, online, busy, u }: { s: UnlockState | null; online: b
       spellCheck={false}
       data-1p-ignore
       data-lpignore="true"
-      disabled={!online || busy}
-      className={cn('h-11')}
+      disabled={!online}
+      readOnly={busy}
+      className="h-11"
     />
   )
   return (
-    <form className="space-y-3" onSubmit={submit} data-testid="unlock-password">
+    <form className="space-y-3" onSubmit={submit} noValidate data-testid="unlock-password">
       <p className="text-sm text-fg-muted">{t('unlock.password.intro')}</p>
-      <Field label={t('unlock.password.label')} htmlFor="unlock-password" hint={t('unlock.password.hint')}>
+      <Field label={t('unlock.password.label')} htmlFor="unlock-password" hint={t('unlock.password.hint')} error={empty ? t('unlock.password.empty') : undefined} announce>
         {field}
       </Field>
-      <Button type="submit" variant="primary" className="w-full" disabled={!online || !password || waiting} loading={busy} data-testid="unlock-password-submit">
+      <Button type="submit" variant="primary" className="w-full" disabled={!online || waiting} loading={busy} data-testid="unlock-password-submit">
         {t('unlock.password.submit')}
       </Button>
     </form>

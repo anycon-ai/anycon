@@ -160,6 +160,10 @@ await node.discardAttachment(ref)                                         // 传
 
 **清除设置**：`session.setSettings(settings, { clear? })`。`settings` 是增量（缺省的字段保持），要把某个值清掉（恢复为未设置 / agent 默认）在 `clear` 里点名：`['model', 'thinking', 'mode', 'env', 'system_prompt_append', 'max_turns', 'max_budget_usd']`，见 [daemon.md § 6](daemon.md#6-会话选项)。
 
+**分叉会话**：`const child = await node.sessions.fork({ sessionId: s.id, prompt: 'Try another approach' })`。参数类型是 `ForkSessionParams`；`prompt`、`attachments`、`messageId` 和 `onPermission` 同 `sessions.create`。可省略第一条消息。工作位置和设置继承来源，可用 `workspace` 和增量 `settings` 覆盖，也可用 `clear` 按 `session.setSettings` 的规则清除指定设置。worktree 来源只指定新分支名时，仍沿用源分支的提交作为起点和源 worktree 的比较基准。节点用 `capabilities.session_fork`、agent 用 `capabilities.fork` 声明支持。返回的 `Session.summary.forked_from` 记录源会话和历史水位；新会话本身的 `events()` / `history()` 只包括自己的事件。原始 RPC 类型 `SessionForkParams` 和 `SessionForkSource` 同时从 SDK 导出。
+
+**导入原生会话**：`node.sessions.listNative({ project: 'app', agent: 'codex', limit: 30 })` 返回 `SessionImportListResult`，把 `next_cursor` 作为下一次的 `cursor`。使用 `node.sessions.import({ project: 'app', agent: 'codex', agentSessionId, copy: true })` 返回 `Session`，`session.summary.imported_from` 记录来源。`ImportSessionParams` 可选 `settings`，缺省 `copy` 为接管。接管同一原生会话时终端和 anycon 可以同时写入，终端仍开启时用副本。副本需要 `AgentInfo.capabilities.fork`，两种模式均需要节点的 `session_import` 和 agent 的 `import` 能力。SDK 也导出 `NativeSession`、`SessionImportListParams`、`SessionImportListResult`、`SessionImportParams`、`SessionImportSource`。
+
 ### 3.3 TS Twin 客户端
 
 **已实现。** `Node.twin` 封装 daemon § 26.1–§ 26.8：`get()` → `TwinGetResult`，`set(TwinSetParams)` → 同一形状，`wake()` → `void`，`dryRun(RequestOptions?)` → `{ run }`，`runs(TwinRunsParams = {})` → `{ runs }`，`stats(TwinStatsParams = {})` → `{ days }`（`twin.stats`，`capabilities.twin_stats`），`questions(TwinQuestionsParams = {})` → `{ questions }`，`answer({ id, answer })` → `TwinQuestion`；`get(TwinGetParams = {})` 和 `set` 的 `requester` 读 / 改一条 Twin 连接的范围（被使用的节点上，值是 Twin 设备的设备 id，[daemon.md § 27.3](daemon.md#273-b-上twin-设备能做什么)）。Twin 连接（[daemon.md § 27](daemon.md#27-twin-连接)）：`node.twinLinkCode()` → `{ code, expires_ms }`（`node.twin_link_code`，在被使用的节点上）；`twin.link({ code, node_id })` → `TwinLink`、`twin.links()` → `{ links }`、`twin.unlink({ node_id })` → `void`（在使用别的节点的那一端），`twin.peerStatus()` → `TwinPeerStatus`（被使用的节点上，只有 Twin 设备能调）。短码是秘密：只把 `twinLinkCode()` 的结果直接交给 `twin.link`，SDK 不缓存、不写日志，调用方也不应显示或存下它。SDK 事件 `twin_changed` / `twin_question` 分别透传 `twin.changed` / `twin.question` 的通知体（含回答和作废）。不缓存、不重放；节点离线时失败，旧节点回 `unsupported`，调用方据 `capabilities.twin` 决定是否提供入口。类型直接引用协议，并从 SDK 入口重导出 `Twin*` 和 `TodoHandler`，不另建平行模型。
@@ -169,6 +173,10 @@ await node.discardAttachment(ref)                                         // 传
 `todos.add` / `update` 的 `handler` 使用协议的 `me | twin`；界面应先让人看过并收下 agent 项（`todo.update { id, reviewed: true }`），收下后再提供 `handler: twin` 的操作。daemon 也接受明确请求的原子收下并移交，但 SDK 不替调用方自动收下。所有 Twin 写权限和范围校验由 daemon 负责，SDK 不提供任何代答权限请求的 Twin 路径。
 
 **周期项的跨次状态**（[daemon.md § 26.11](daemon.md#2611-周期项的跨次状态)，`capabilities.todo_repeat_state`）：`node.todos` 上的薄封装，参数和结果直接是协议类型。`repeatPreview(TodoRepeatPreviewParams)` → `TodoRepeatPreviewResult`（模板编辑表单的分段预览和可复制的说明）；`stateGet(id, key)`、`stateSet(id, key, value = '')`、`stateDelete(id, key)`、`stateList(RepeatStateListParams)`（一页，翻页由调用方用 `after` 做）、`stateUnseen(id, keys)`、`stateClear(id)`，`id` 是模板或它复制出来的项。SDK 是给人用的客户端：这些封装不带 `agent` / `origin_session`（需要时用 `stateList` 的参数对象或直接发 RPC）。事件 `todo_state_changed` 透传 `todo.state_changed`（`{ id, count }`，不带键和值）。不缓存；旧节点回 `unsupported`。
+
+### 节点更新
+
+`await node.info()` 的 `capabilities.update` 表示节点有 `update` 状态。订阅 `node.on('update_changed', listener)` 接收状态和已知版本变化。`await node.update()` 请求安装已发现的正式新版，返回已接收的状态。机器本地的远程开关、安装方式、回滚记录和空闲条件均由 daemon 执行。SDK 只建立到节点的通道，资产下载由 daemon 完成。见 [daemon.md § 24](daemon.md#24-更新检查)。
 
 ## 4. 节点方向（自定义 agent）
 

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -20,19 +20,53 @@ beforeEach(() => {
 })
 
 describe('PairForm', () => {
-  it('formats 8- and 16-character codes while typing and enables submit for both', async () => {
+  it('formats 8- and 16-character codes while typing', async () => {
     const user = userEvent.setup()
     render(<PairForm onPaired={() => {}} />)
     const input = screen.getByTestId('pair-code-input')
     await user.type(input, '7k3pq2mx')
     expect(input).toHaveValue('7K3P-Q2MX')
-    expect(screen.getByTestId('pair-submit')).toBeEnabled()
     await user.type(input, 'abcd')
     expect(input).toHaveValue('7K3P-Q2MX-ABCD')
-    expect(screen.getByTestId('pair-submit')).toBeDisabled() // 12 位不合法
     await user.type(input, 'efghjk')
     expect(input).toHaveValue('7K3P-Q2MX-ABCD-EFGH') // 最多 16 位
-    expect(screen.getByTestId('pair-submit')).toBeEnabled()
+  })
+
+  it('an incomplete code is not sent: the button stays usable, the box says what a code looks like and gets the focus back', async () => {
+    const user = userEvent.setup()
+    render(<PairForm onPaired={() => {}} />)
+    const input = screen.getByTestId('pair-code-input')
+    await user.type(input, '7k3pq2mxabcd') // 12 位不合法
+    const submit = screen.getByTestId('pair-submit')
+    expect(submit).toBeEnabled()
+    await user.click(submit)
+    const error = await screen.findByText(/8 or 16 letters and digits|8 位或 16 位/)
+    expect(error).toHaveAttribute('role', 'alert')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input.getAttribute('aria-describedby')).toBe(error.id)
+    expect(input).toHaveFocus()
+    expect(pair).not.toHaveBeenCalled()
+    // 补全之后说明就收起
+    await user.type(input, 'efgh')
+    expect(screen.queryByText(/8 or 16 letters and digits|8 位或 16 位/)).toBeNull()
+    expect(input).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('keeps the code box focusable while pairing and puts the focus back in it when pairing fails', async () => {
+    const { PairError } = await import('@/transport/client')
+    let fail: (e: unknown) => void = () => {}
+    pair.mockImplementation(() => new Promise((_resolve, reject) => (fail = reject)))
+    const user = userEvent.setup()
+    render(<PairForm onPaired={() => {}} />)
+    const input = screen.getByTestId('pair-code-input')
+    await user.type(input, '7k3pq2mx')
+    await user.click(screen.getByTestId('pair-submit'))
+    await waitFor(() => expect(input).toHaveAttribute('readonly'))
+    expect(input).toBeEnabled()
+    act(() => fail(new PairError('not_found')))
+    expect(await screen.findByText(/does not exist or has expired|不存在或已过期/)).toBeInTheDocument()
+    expect(input).not.toHaveAttribute('readonly')
+    expect(input).toHaveFocus()
   })
 
   it('accepts a whole pairing link pasted into the box and takes the code from its #code= fragment', async () => {

@@ -658,10 +658,14 @@ impl Agents {
         }
         if let Some(mode) = &s.mode {
             if self.is_dangerous_mode(id, info, mode) && !cfg.permissions.allow_dangerous_modes {
-                return Err(RpcError::new(
+                let mut error = RpcError::new(
                     ErrorCode::Forbidden,
                     format!("mode {mode} is dangerous and permissions.allow_dangerous_modes is false"),
-                ));
+                );
+                if let Some(data) = &mut error.data {
+                    data.field = Some("mode".into());
+                }
+                return Err(error);
             }
         }
         Ok(())

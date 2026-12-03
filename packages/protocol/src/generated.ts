@@ -580,6 +580,37 @@ export type Kind = "handshake" | "data" | "notify" | "control";
  * 主人确认（节点口令）现在能不能用。
  */
 export type OwnerConfirmStatus = "ready" | "unset" | "untrusted";
+export type UpdateReason =
+  | "remote_disabled"
+  | "no_update"
+  | "busy"
+  | "already_rolled_back"
+  | "unsupported_installation"
+  | "check_failed"
+  | "download_failed"
+  | "provenance_failed"
+  | "invalid_archive"
+  | "version_probe_failed"
+  | "install_failed"
+  | "interrupted"
+  | "startup_failed"
+  | "health_timeout"
+  | "snapshot_failed"
+  | "restore_failed"
+  | "unknown";
+export type UpdateManagedBy =
+  "installer" | "homebrew" | "cargo" | "dev" | "readonly" | "unmanaged" | "root" | "unsupported" | "unknown";
+export type UpdatePhase =
+  | "idle"
+  | "downloading"
+  | "verifying"
+  | "waiting_for_idle"
+  | "installing"
+  | "rolling_back"
+  | "updated"
+  | "rolled_back"
+  | "failed"
+  | "unknown";
 /**
  * 节点配置 `worktree.default` 的取值，也是 `SessionWorkspace` 的两种模式。
  */
@@ -1056,6 +1087,8 @@ export interface ProtocolSchema {
   node_set_judge_backend_params: NodeSetJudgeBackendParams;
   node_stats: NodeStats;
   node_twin_link_code_result: NodeTwinLinkCodeResult;
+  node_update_changed: NodeUpdateChanged;
+  node_update_status: NodeUpdateStatus;
   node_worktree_settings: NodeWorktreeSettings;
   notify_body: NotifyBody;
   notify_detail: NotifyDetail;
@@ -1144,11 +1177,15 @@ export interface ProtocolSchema {
   session_diff_params: SessionDiffParams;
   session_diff_result: SessionDiffResult;
   session_event: SessionEvent;
+  session_fork_params: SessionForkParams;
   session_git_status: SessionGitStatus;
   session_git_status_params: SessionGitStatusParams;
   session_history_params: SessionHistoryParams;
   session_history_result: SessionHistoryResult;
   session_id_params: SessionIdParams;
+  session_import_list_params: SessionImportListParams;
+  session_import_list_result: SessionImportListResult;
+  session_import_params: SessionImportParams;
   session_list_params: SessionListParams;
   session_list_result: SessionListResult;
   session_mark_read_params: SessionMarkReadParams;
@@ -1295,6 +1332,14 @@ export interface AgentCapabilities {
    * 支持每会话 env。
    */
   env: boolean;
+  /**
+   * 支持以已有 agent 会话为起点分叉。
+   */
+  fork?: boolean;
+  /**
+   * 可以发现本机原生会话并续接。
+   */
+  import?: boolean;
   /**
    * turn 进行中能否插话。
    */
@@ -2169,6 +2214,10 @@ export interface NodeInfo {
    */
   twin_accept_links?: boolean;
   /**
+   * 当前机器的更新开关、安装方式和最近一次安装的状态。
+   */
+  update?: NodeUpdateStatus | null;
+  /**
    * 更新检查（ADR-57）知道有比这个 daemon 更新的正式版本时给出；没有更新的版本、检查关着、还没检查成功过，
    * 以及旧 daemon，都不给。
    */
@@ -2240,6 +2289,14 @@ export interface NodeCapabilities {
   rules?: boolean;
   search: boolean;
   /**
+   * 支持 `session.fork`。
+   */
+  session_fork?: boolean;
+  /**
+   * 支持 `session.import_list` 和 `session.import`。
+   */
+  session_import?: boolean;
+  /**
    * 支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。
    */
   session_read_file?: boolean;
@@ -2271,6 +2328,10 @@ export interface NodeCapabilities {
    */
   twin_stats?: boolean;
   /**
+   * 支持更新状态和 `node.update`。安装方式和机器级开关见 `node.info.update`。
+   */
+  update?: boolean;
+  /**
    * 有 workspace（文件夹即项目）。SDK 节点可能没有。
    */
   workspace: boolean;
@@ -2278,6 +2339,19 @@ export interface NodeCapabilities {
    * 支持每会话 worktree、`session.git_status` / `diff` / `sync_base`（ADR-34）。daemon 找不到 `git` 时为 false。
    */
   worktree?: boolean;
+}
+export interface NodeUpdateStatus {
+  auto: boolean;
+  last_rollback?: UpdateRollback | null;
+  managed_by: UpdateManagedBy;
+  phase: UpdatePhase;
+  reason?: UpdateReason | null;
+  remote: boolean;
+  version?: string | null;
+}
+export interface UpdateRollback {
+  reason: UpdateReason;
+  version: string;
 }
 /**
  * 有更新的版本（`node.info.update_available`）。daemon 只在 `latest` 是严格的 `X.Y.Z` 且比自己的版本新时给出；
@@ -2539,6 +2613,13 @@ export interface NodeTwinLinkCodeResult {
    * 过期时间（10 分钟后）。
    */
   expires_ms: number;
+}
+/**
+ * 更新状态变化时发送。字段缺省表示对应的 `node.info` 中也没有已知更新。
+ */
+export interface NodeUpdateChanged {
+  update: NodeUpdateStatus;
+  update_available?: NodeUpdateAvailable | null;
 }
 /**
  * `kind = notify` 的 body（msgpack）。`category` 是外层唯一有语义的明文字段。
@@ -3116,6 +3197,10 @@ export interface RpcErrorData {
   reason?: string | null;
   retry_after_ms?: number | null;
   /**
+   * `session.import` 接管被拒（`already_imported`）时，当前占用原生会话的会话 id。
+   */
+  session_id?: string | null;
+  /**
    * 指向另一项清单项：`todo.repeat_now` 被拒（`reason = "previous_open"`）时，还没关闭的那一份复制出来的项的 id。
    */
   todo_id?: string | null;
@@ -3466,6 +3551,12 @@ export interface SessionCreateParams {
    */
   message_id?: string | null;
   /**
+   * 发起这次创建的会话：agent 在自己的会话里建新会话时带上（`anycon new` 和 MCP `create_session` 读 `ANYCON_SESSION_ID`）。
+   * 本节点有这个会话时记在新会话上（`SessionSummary::origin_session`），没有就丢掉这个字段、照常创建。
+   * 只是调用方自报的归属标注，不影响新会话的行为和权限。
+   */
+  origin_session?: string | null;
+  /**
    * 空 = scratch。
    */
   project?: string | null;
@@ -3521,6 +3612,27 @@ export interface SessionEvent {
   session_id: string;
   ts_ms: number;
   turn_id?: number | null;
+}
+export interface SessionForkParams {
+  attachments?: AttachmentRef[];
+  /**
+   * 在合并后清除指定设置，规则同 `session.set_settings`。
+   */
+  clear?: ClearableSetting[];
+  message_id?: string | null;
+  /**
+   * 可选的第一条消息，语义和 `session.create` 一样。
+   */
+  prompt?: string | null;
+  session_id: string;
+  /**
+   * 相对源会话设置的增量覆盖。
+   */
+  settings?: SessionSettings | null;
+  /**
+   * 缺省沿用源会话的工作位置类型。
+   */
+  workspace?: SessionWorkspace | null;
 }
 /**
  * 会话工作目录的 git 状态。worktree 会话相对 base；在项目目录里工作的会话没有 base 相关字段。
@@ -3605,6 +3717,37 @@ export interface SessionHistoryResult {
 export interface SessionIdParams {
   session_id: string;
 }
+export interface SessionImportListParams {
+  agent: string;
+  cursor?: string | null;
+  limit?: number | null;
+  project: string;
+}
+export interface SessionImportListResult {
+  next_cursor?: string | null;
+  sessions: NativeSession[];
+}
+export interface NativeSession {
+  agent_session_id: string;
+  created_ms?: number | null;
+  imported_session_id?: string | null;
+  preview?: string | null;
+  title?: string | null;
+  /**
+   * 原生记录没有更新时间时为 0。
+   */
+  updated_ms: number;
+}
+export interface SessionImportParams {
+  agent: string;
+  agent_session_id: string;
+  /**
+   * 缺省为接管。副本在第一次发送时分叉。
+   */
+  copy?: boolean;
+  project: string;
+  settings?: SessionSettings | null;
+}
 export interface SessionListParams {
   include_archived?: boolean;
   limit?: number | null;
@@ -3631,11 +3774,24 @@ export interface SessionSummary {
    * 改它不动 `updated_at_ms`。
    */
   follow_up?: boolean;
+  /**
+   * 分叉时的源会话和事件水位；源会话删除后仍保留。
+   */
+  forked_from?: SessionForkSource | null;
   id: string;
+  /**
+   * 原生会话导入的来源；不代表当前的续接句柄。
+   */
+  imported_from?: SessionImportSource | null;
   /**
    * 最后一个事件的 seq；客户端据此决定要不要拉增量。
    */
   last_seq: number;
+  /**
+   * 创建它的会话（`SessionCreateParams::origin_session` 被记下时给出）。只在创建时写，之后不变；那个会话被删除后原样留着，
+   * 客户端按没有父会话处理。分叉出来的会话不继承。
+   */
+  origin_session?: string | null;
   pending_permissions: number;
   /**
    * 最后一条消息摘要（列表展示）。
@@ -3667,6 +3823,21 @@ export interface SessionSummary {
    * 会话在 anycon 建的 worktree 里工作时给出（ADR-34）；在项目目录本身工作时为空。
    */
   worktree?: SessionWorktree | null;
+}
+/**
+ * 分叉时源会话的历史边界（含 seq）。
+ */
+export interface SessionForkSource {
+  seq: number;
+  session_id: string;
+}
+/**
+ * 原生会话导入时的来源。
+ */
+export interface SessionImportSource {
+  agent_session_id: string;
+  at_ms: number;
+  copy: boolean;
 }
 export interface UsageTotals {
   cache_read_tokens: number;

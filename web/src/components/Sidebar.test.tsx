@@ -113,7 +113,10 @@ describe('Recent group (running sessions)', () => {
     const group = screen.getByTestId('sidebar-recent')
     expect(group).toHaveTextContent('Recent')
     const rows = [...group.querySelectorAll('a')]
-    expect(rows.map((a) => a.textContent)).toEqual(['freshweb', 'scratchy', 'oldapp'])
+    // 行上的文字是标题 + 项目；状态的文字只给读屏（sr-only），不算在看得见的文字里
+    const visible = (a: Element): string => [...a.querySelectorAll(':scope > span:not(.sr-only)')].map((s) => s.textContent).join('')
+    expect(rows.map(visible)).toEqual(['freshweb', 'scratchy', 'oldapp'])
+    expect(rows[0]).toHaveTextContent('Starting')
     // 项目树里同一个会话照常在：Recent 只是多一个入口
     expect(screen.getAllByText('old')).toHaveLength(2)
     // 位置在项目树上面
@@ -129,6 +132,19 @@ describe('Recent group (running sessions)', () => {
     expect(screen.queryByTestId('sidebar-waiting')).toBeNull()
     expect(screen.getByTestId('sidebar-recent')).not.toHaveTextContent('ask')
     expect(screen.getByTestId('sidebar-recent')).toHaveTextContent('busy')
+  })
+
+  it('keeps a session whose main turn is over while a background command still runs, labelled as running in background', () => {
+    setSessions({
+      bg: { project: 'app', status: 'idle', background_tasks: 1, updated_at_ms: 20 },
+      quiet: { project: 'app', status: 'idle', background_tasks: 0, updated_at_ms: 30 },
+    })
+    wrap(<Sidebar nodeId={NODE} />)
+    const rows = [...screen.getByTestId('sidebar-recent').querySelectorAll('a')]
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveTextContent('bg')
+    expect(rows[0]).toHaveTextContent('Running in background')
+    expect(rows[0]!.querySelector('[data-status]')).toHaveAttribute('data-status', 'background')
   })
 
   it('is absent when nothing is running', () => {

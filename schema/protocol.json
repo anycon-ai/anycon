@@ -35,6 +35,16 @@
           "description": "支持每会话 env。",
           "type": "boolean"
         },
+        "fork": {
+          "default": false,
+          "description": "支持以已有 agent 会话为起点分叉。",
+          "type": "boolean"
+        },
+        "import": {
+          "default": false,
+          "description": "可以发现本机原生会话并续接。",
+          "type": "boolean"
+        },
         "interject": {
           "description": "turn 进行中能否插话。",
           "type": "boolean"
@@ -133,6 +143,8 @@
           "default": {
             "attachments": [],
             "env": false,
+            "fork": false,
+            "import": false,
             "interject": false,
             "interrupt": false,
             "oneshot": false,
@@ -3770,6 +3782,50 @@
       ],
       "type": "object"
     },
+    "NativeSession": {
+      "properties": {
+        "agent_session_id": {
+          "type": "string"
+        },
+        "created_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "imported_session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_ms": {
+          "description": "原生记录没有更新时间时为 0。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_session_id",
+        "updated_ms"
+      ],
+      "type": "object"
+    },
     "NodeAttachmentLimits": {
       "description": "附件的上限（`node.info`），客户端据此在上传之前就拒绝明显超限的文件。",
       "properties": {
@@ -3889,6 +3945,16 @@
         "search": {
           "type": "boolean"
         },
+        "session_fork": {
+          "default": false,
+          "description": "支持 `session.fork`。",
+          "type": "boolean"
+        },
+        "session_import": {
+          "default": false,
+          "description": "支持 `session.import_list` 和 `session.import`。",
+          "type": "boolean"
+        },
         "session_read_file": {
           "default": false,
           "description": "支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。",
@@ -3922,6 +3988,11 @@
         "twin_stats": {
           "default": false,
           "description": "daemon 提供 `twin.stats`，`twin.get` 带 `last_run` / `next_wake_ms` / `queued` / `deferred`，`TwinRun` 带 `usage`\n（docs/spec/daemon.md § 26.8）。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
+        "update": {
+          "default": false,
+          "description": "支持更新状态和 `node.update`。安装方式和机器级开关见 `node.info.update`。",
           "type": "boolean"
         },
         "workspace": {
@@ -4201,6 +4272,17 @@
           "default": false,
           "description": "`[twin] accept_links`：这个节点现在接受别的节点的 Twin 连接（docs/spec/daemon.md § 27.2）。旧 daemon 没有这个字段，读作 `false`。",
           "type": "boolean"
+        },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NodeUpdateStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "当前机器的更新开关、安装方式和最近一次安装的状态。"
         },
         "update_available": {
           "anyOf": [
@@ -4697,6 +4779,77 @@
         "latest",
         "url",
         "checked_at_ms"
+      ],
+      "type": "object"
+    },
+    "NodeUpdateChanged": {
+      "description": "更新状态变化时发送。字段缺省表示对应的 `node.info` 中也没有已知更新。",
+      "properties": {
+        "update": {
+          "$ref": "#/definitions/NodeUpdateStatus"
+        },
+        "update_available": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NodeUpdateAvailable"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "update"
+      ],
+      "type": "object"
+    },
+    "NodeUpdateStatus": {
+      "properties": {
+        "auto": {
+          "type": "boolean"
+        },
+        "last_rollback": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UpdateRollback"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "managed_by": {
+          "$ref": "#/definitions/UpdateManagedBy"
+        },
+        "phase": {
+          "$ref": "#/definitions/UpdatePhase"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UpdateReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remote": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "managed_by",
+        "auto",
+        "remote",
+        "phase"
       ],
       "type": "object"
     },
@@ -6698,6 +6851,13 @@
             "null"
           ]
         },
+        "session_id": {
+          "description": "`session.import` 接管被拒（`already_imported`）时，当前占用原生会话的会话 id。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "todo_id": {
           "description": "指向另一项清单项：`todo.repeat_now` 被拒（`reason = \"previous_open\"`）时，还没关闭的那一份复制出来的项的 id。",
           "type": [
@@ -7702,6 +7862,13 @@
             "null"
           ]
         },
+        "origin_session": {
+          "description": "发起这次创建的会话：agent 在自己的会话里建新会话时带上（`anycon new` 和 MCP `create_session` 读 `ANYCON_SESSION_ID`）。\n本节点有这个会话时记在新会话上（`SessionSummary::origin_session`），没有就丢掉这个字段、照常创建。\n只是调用方自报的归属标注，不影响新会话的行为和权限。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "project": {
           "description": "空 = scratch。",
           "type": [
@@ -7850,6 +8017,83 @@
         "seq",
         "ts_ms",
         "event"
+      ],
+      "type": "object"
+    },
+    "SessionForkParams": {
+      "properties": {
+        "attachments": {
+          "items": {
+            "$ref": "#/definitions/AttachmentRef"
+          },
+          "type": "array"
+        },
+        "clear": {
+          "description": "在合并后清除指定设置，规则同 `session.set_settings`。",
+          "items": {
+            "$ref": "#/definitions/ClearableSetting"
+          },
+          "type": "array"
+        },
+        "message_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "description": "可选的第一条消息，语义和 `session.create` 一样。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "相对源会话设置的增量覆盖。"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "缺省沿用源会话的工作位置类型。"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionForkSource": {
+      "description": "分叉时源会话的历史边界（含 seq）。",
+      "properties": {
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "seq"
       ],
       "type": "object"
     },
@@ -8035,6 +8279,111 @@
       },
       "required": [
         "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionImportListParams": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "agent"
+      ],
+      "type": "object"
+    },
+    "SessionImportListResult": {
+      "properties": {
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/definitions/NativeSession"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "SessionImportParams": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "agent_session_id": {
+          "type": "string"
+        },
+        "copy": {
+          "default": false,
+          "description": "缺省为接管。副本在第一次发送时分叉。",
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "agent",
+        "agent_session_id"
+      ],
+      "type": "object"
+    },
+    "SessionImportSource": {
+      "description": "原生会话导入时的来源。",
+      "properties": {
+        "agent_session_id": {
+          "type": "string"
+        },
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "copy": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agent_session_id",
+        "copy",
+        "at_ms"
       ],
       "type": "object"
     },
@@ -8439,14 +8788,43 @@
           "description": "用户标了「待处理」（docs/spec/web.md § 4.6.1）。纯标注，不影响会话的行为；只能由 `session.set_marks` 改，\n改它不动 `updated_at_ms`。",
           "type": "boolean"
         },
+        "forked_from": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionForkSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "分叉时的源会话和事件水位；源会话删除后仍保留。"
+        },
         "id": {
           "type": "string"
+        },
+        "imported_from": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionImportSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "原生会话导入的来源；不代表当前的续接句柄。"
         },
         "last_seq": {
           "description": "最后一个事件的 seq；客户端据此决定要不要拉增量。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "origin_session": {
+          "description": "创建它的会话（`SessionCreateParams::origin_session` 被记下时给出）。只在创建时写，之后不变；那个会话被删除后原样留着，\n客户端按没有父会话处理。分叉出来的会话不继承。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "pending_permissions": {
           "format": "uint32",
@@ -12069,6 +12447,72 @@
       ],
       "type": "object"
     },
+    "UpdateManagedBy": {
+      "enum": [
+        "installer",
+        "homebrew",
+        "cargo",
+        "dev",
+        "readonly",
+        "unmanaged",
+        "root",
+        "unsupported",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "UpdatePhase": {
+      "enum": [
+        "idle",
+        "downloading",
+        "verifying",
+        "waiting_for_idle",
+        "installing",
+        "rolling_back",
+        "updated",
+        "rolled_back",
+        "failed",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "UpdateReason": {
+      "enum": [
+        "remote_disabled",
+        "no_update",
+        "busy",
+        "already_rolled_back",
+        "unsupported_installation",
+        "check_failed",
+        "download_failed",
+        "provenance_failed",
+        "invalid_archive",
+        "version_probe_failed",
+        "install_failed",
+        "interrupted",
+        "startup_failed",
+        "health_timeout",
+        "snapshot_failed",
+        "restore_failed",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "UpdateRollback": {
+      "properties": {
+        "reason": {
+          "$ref": "#/definitions/UpdateReason"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "reason"
+      ],
+      "type": "object"
+    },
     "Usage": {
       "properties": {
         "cache_read_tokens": {
@@ -12988,6 +13432,12 @@
     "node_twin_link_code_result": {
       "$ref": "#/definitions/NodeTwinLinkCodeResult"
     },
+    "node_update_changed": {
+      "$ref": "#/definitions/NodeUpdateChanged"
+    },
+    "node_update_status": {
+      "$ref": "#/definitions/NodeUpdateStatus"
+    },
     "node_worktree_settings": {
       "$ref": "#/definitions/NodeWorktreeSettings"
     },
@@ -13252,6 +13702,9 @@
     "session_event": {
       "$ref": "#/definitions/SessionEvent"
     },
+    "session_fork_params": {
+      "$ref": "#/definitions/SessionForkParams"
+    },
     "session_git_status": {
       "$ref": "#/definitions/SessionGitStatus"
     },
@@ -13266,6 +13719,15 @@
     },
     "session_id_params": {
       "$ref": "#/definitions/SessionIdParams"
+    },
+    "session_import_list_params": {
+      "$ref": "#/definitions/SessionImportListParams"
+    },
+    "session_import_list_result": {
+      "$ref": "#/definitions/SessionImportListResult"
+    },
+    "session_import_params": {
+      "$ref": "#/definitions/SessionImportParams"
     },
     "session_list_params": {
       "$ref": "#/definitions/SessionListParams"
@@ -13594,6 +14056,8 @@
     "error_code",
     "empty",
     "node_info",
+    "node_update_status",
+    "node_update_changed",
     "workspace_root_info",
     "node_devices_result",
     "node_revoke_device_params",
@@ -13709,6 +14173,10 @@
     "session_list_result",
     "session_id_params",
     "session_create_params",
+    "session_fork_params",
+    "session_import_list_params",
+    "session_import_list_result",
+    "session_import_params",
     "session_send_params",
     "session_send_result",
     "session_set_settings_params",
@@ -13838,6 +14306,18 @@
       "name": "node.info",
       "params": null,
       "result": "NodeInfo"
+    },
+    {
+      "direction": "request",
+      "name": "node.update",
+      "params": null,
+      "result": "NodeUpdateStatus"
+    },
+    {
+      "direction": "notification",
+      "name": "node.update_changed",
+      "params": "NodeUpdateChanged",
+      "result": null
     },
     {
       "direction": "request",
@@ -14131,6 +14611,24 @@
       "direction": "request",
       "name": "session.create",
       "params": "SessionCreateParams",
+      "result": "SessionSummary"
+    },
+    {
+      "direction": "request",
+      "name": "session.fork",
+      "params": "SessionForkParams",
+      "result": "SessionSummary"
+    },
+    {
+      "direction": "request",
+      "name": "session.import_list",
+      "params": "SessionImportListParams",
+      "result": "SessionImportListResult"
+    },
+    {
+      "direction": "request",
+      "name": "session.import",
+      "params": "SessionImportParams",
       "result": "SessionSummary"
     },
     {

@@ -60,7 +60,8 @@ export function UnlockPage() {
             <li key={n.id}>
               <button
                 type="button"
-                className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-bg-hover"
+                // 列表外框 overflow-hidden：焦点描边画在行里面，不然四边都被裁掉
+                className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-bg-hover focus-visible:-outline-offset-2"
                 onClick={() => void navigate({ to: '/unlock/$node', params: { node: unlockParam(n, all) } })}
                 data-testid="unlock-node-row"
                 data-node={n.id}

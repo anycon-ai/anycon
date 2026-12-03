@@ -38,6 +38,10 @@ pub async fn init(paths: &Paths, opts: &InitOptions) -> Result<InitOutcome, Init
     if initialized && !opts.force {
         return Err(InitError::AlreadyInitialized(paths.home.display().to_string()));
     }
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    if initialized && crate::update::trial::recoverable(paths)? {
+        return Err(InitError::Invalid("start the daemon to finish the pending update before reinitializing".into()));
+    }
     if let Some(h) = &opts.hub {
         crate::hub::ws_url(h).map_err(InitError::Invalid)?;
     }

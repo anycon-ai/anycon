@@ -139,7 +139,7 @@ stdin 上的用户消息，**没有附件时**和以前完全一样（`content` 
 ## 事件翻译（实测要点）
 
 - 非 `{` 开头的行忽略；不认识的 `type` / `subtype`（`commands_changed`、`thinking_tokens`、`task_summary`、`post_turn_summary`、`hook_started`…）忽略。认识的 `system/*`、`rate_limit_event` 见下面几节（Task / Activity / Notice）。
-- **`system/init` 每个 turn 都会再发一次，第一条用户消息之前不发。** 所以 `Started` 不等 init：新会话我们自己生成 `--session-id <uuid>`、续接用 `--resume <id>`，spawn 时就发 `Started`；init 带同一个 id 就不重复发，不同才再发一次；例外是这个会话的第一条 `system/init`（`launch_args.conversation_started` 从 false 翻成 true），同一个 id 也会再发一个 `Started` 让 daemon 落库。
+- **`system/init` 每个 turn 都会再发一次，第一条用户消息之前不发。** 普通创建和续接时 `Started` 不等 init：新会话我们自己生成 `--session-id <uuid>`、续接用 `--resume <id>`，spawn 时就发 `Started`；init 带同一个 id 就不重复发，不同才再发一次；例外是这个会话的第一条 `system/init`（`launch_args.conversation_started` 从 false 翻成 true），同一个 id 也会再发一个 `Started` 让 daemon 落库。
 - 文本 / 思考来自 `stream_event` 的 `content_block_delta`；每个 content block 另有一条自己的 `assistant` 消息（同一个 `message.id`）。文本已流式发过的不再从 `assistant` 重发（没开 partial messages 时才用 `assistant` 兜底）。
 - **思考内容是空的**：较新的 CLI 里 `thinking_delta.thinking` 是 `""`（只有 `estimated_tokens`，另有 `system/thinking_tokens`）。每个思考块发一条空的 `ThinkingDelta` 作「正在思考」标记，块结束发 `ThinkingDone`。`--effort low` 的简单问题往往根本没有思考块。
 - `tool_call` 在 `assistant` 消息里发（那里有完整 `input`）；`user` 消息里的 `tool_result` → `ToolResult`（`is_error` 取自块；Bash 失败时从 `Exit code N` 取退出码；Edit/Write 从 `tool_use_result.structuredPatch` / `create` 生成 unified diff；Glob/Grep 取 `numFiles` 作 `match_count`），成功的 file_edit 再发 `FileChanged`（`tool_use_result.type == "create"` → created，否则 modified）。工具输出文本超过 256 KiB 截断并加标记。
@@ -414,3 +414,21 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters -- --ignored real_ --noc
 **重新录制**：`real_*.jsonl` 是用一个小驱动脚本（Python，起 `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool=stdio --model=haiku`，
 写一条用户消息，自动答复 `control_request`，把 stdout 原样存下来）录的；Workflow 的 prompt 要明说「use a workflow」，elicitation 用 `tests/bin/elicit-mcp-server`（`--mcp-config` 或项目 `.mcp.json`）。
 录下来先按开头的规则清洗再入库，`real_recordings_carry_no_local_environment` 兜底。
+
+## 分叉
+
+- 首次发送用 `--resume=<源 id> --fork-session --session-id=<新 UUID>`。Claude Code 2.1.332 在不同 cwd 找得到源，会按新 cwd 存新 id 的会话；收到新会话的 `system/init` 才报告 `Started`，找不到源时待分叉句柄留给重试。
+- 在一轮结束之前保存最后一条顶层 assistant 消息的 UUID，供 `--resume-session-at=<uuid>` 使用（包含该条消息，排除之后的内容）；`result.uuid` 不能用。源快照没有可用 UUID 时，分叉之后、第一条消息之前源会话的新内容也会被带进去。
+- 若 `system/init` 返回源会话 id，adapter 停止进程并报告 `fork_source_reused`。停止前 Claude Code 可能已把第一条用户消息追加到源会话的 JSONL。daemon 清除待分叉来源，子会话停在 `error`。需要重试时，从源会话重新分叉。
+- 若 daemon 在 adapter 杀掉进程之后、`fork_source_reused` 写入数据库之前崩溃，重启后下一次发送仍会尝试分叉。
+
+
+## 原生会话导入
+
+按 canonical cwd 定位 daemon 环境下 `CLAUDE_CONFIG_DIR`（缺省 `~/.claude`）的 `projects/<cwd 编码>`。Claude Code 2.1.332 将非 ASCII 字母数字的 UTF-16 码元编码为 `-`，编码超过 200 字符时保留前 200 字符，再接 `-` 和路径哈希的绝对值（按 UTF-16 码元做乘 31 加法，32 位有符号回绕，绝对值用 36 进制表示）。
+
+只查最近 1000 个 UUID 命名的常规 JSONL 候选，按修改时间和文件名续页。每个文件从开头逐行流式扫描，最多 8 MiB，核对顶层 cwd 并尽量提取首条普通用户消息的前 200 个字符。长行只保留有界的字段，能从大截图之后核对 cwd，也能显示文本块的简短预览。确认归属后，再从文件末尾 64 KiB 取最后一条有效的 `ai-title` 或手动改名产生的 `custom-title`，跳过窗口开头的半行。标题和预览都可能缺省。扫描超时时保留已处理的候选，游标停在最后一个处理完的候选上。
+
+目录编码可能重名，必须核对 cwd。跳过侧链和符号链接。如果 `projects` 自身是符号链接，返回 `agent_unavailable`（`native_projects_symlink`）。文件格式由 Claude Code 管理，daemon 不记录读到的内容，也不把旧历史转为事件。Claude Code 2.1.332 在另一个目录分叉时，会把复制的 user 和 assistant 记录中的 `sessionId` 和 `cwd` 都改成新会话的值。
+
+接管句柄设置 `conversation_started: true`，首条消息经 `--resume` 延续同一个 id。副本复用原生分叉，以首次发送时的源末尾为边界。两者使用项目目录和当前会话设置。

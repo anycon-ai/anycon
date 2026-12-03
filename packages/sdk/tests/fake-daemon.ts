@@ -67,11 +67,16 @@ import {
   type Event,
   type Handshake,
   type Keypair,
+  type NodeUpdateStatus,
   type PairAck,
   type PairSecrets,
   type PermissionRequest,
   type SessionArchiveParams,
   type SessionCreateParams,
+  type SessionForkParams,
+  type SessionImportListParams,
+  type SessionImportListResult,
+  type SessionImportParams,
   type SessionDeleteParams,
   type SessionDiffParams,
   type SessionDiffResult,
@@ -195,6 +200,7 @@ export interface FakeDaemonOptions {
   keypair?: Keypair
   /** `node.info` 报的协议版本，默认当前版本。 */
   protocolVersion?: number
+  update?: NodeUpdateStatus
   /** 启动时已认识的对端（模拟 daemon 重启后读 peers.json）。 */
   peers?: Peer[]
   /**
@@ -638,6 +644,7 @@ export class FakeDaemon {
         rules: true,
         rule_extract: true,
         twin: true,
+        ...(this.opts.update ? { update: true } : {}),
       },
       attachment_limits: {
         max_bytes: this.maxAttachmentBytes,
@@ -645,7 +652,15 @@ export class FakeDaemon {
         max_message_bytes: MAX_MESSAGE_BYTES,
       },
       started_at_ms: 1,
+      ...(this.opts.update ? { update: this.opts.update } : {}),
     }))
+    if (this.opts.update) {
+      on('node.update', () => {
+        const update = { ...this.opts.update, phase: 'waiting_for_idle', version: '9.0.0' }
+        this.#notifyAll('node.update_changed', { update })
+        return update
+      })
+    }
     on<{ if_none_match?: string | null; refresh?: boolean }, unknown>('agent.list', (p) =>
       p.if_none_match === 'etag-1' && !p.refresh
         ? { agents: [], etag: 'etag-1', not_modified: true }
@@ -1326,7 +1341,7 @@ export class FakeDaemon {
       return { events: all.slice(0, limit), has_more: all.length > limit }
     })
 
-    on<SessionCreateParams, SessionSummary>('session.create', (p) => {
+    const createSession = (p: SessionCreateParams): SessionSummary => {
       if (p.agent === 'missing') {
         throw new AnyconRpcError(-32002, 'agent unavailable', {
           code: 'agent_unavailable',
@@ -1436,6 +1451,44 @@ export class FakeDaemon {
         }
       })()
       return summary
+    }
+    on('session.create', createSession)
+    on<SessionForkParams, SessionSummary>('session.fork', (p) => {
+      const source = this.#session(p.session_id).summary
+      const settings = { ...source.settings, ...p.settings }
+      for (const field of p.clear ?? []) delete settings[field]
+      const workspace = p.workspace ?? (source.worktree ? { mode: 'worktree' } : undefined)
+      const child = createSession({
+        agent: source.agent,
+        project: source.project,
+        prompt: p.prompt,
+        message_id: p.message_id,
+        attachments: p.attachments,
+        settings,
+        workspace:
+          workspace?.mode === 'worktree'
+            ? { ...workspace, base: workspace.base ?? source.worktree?.base }
+            : workspace,
+      })
+      child.forked_from ??= { session_id: source.id, seq: source.last_seq }
+      child.title = source.title
+      return child
+    })
+    on<SessionImportListParams, SessionImportListResult>('session.import_list', (p) => ({
+      sessions: [
+        { agent_session_id: p.cursor ? 'native-2' : 'native-1', updated_ms: p.cursor ? 100 : 200 },
+      ],
+      ...(p.cursor ? {} : { next_cursor: 'next' }),
+    }))
+    on<SessionImportParams, SessionSummary>('session.import', (p) => {
+      const s = createSession({ agent: p.agent, project: p.project, settings: p.settings ?? {} })
+      s.imported_from = {
+        agent_session_id: p.agent_session_id,
+        copy: p.copy ?? false,
+        at_ms: Date.now(),
+      }
+      if (!p.copy) s.agent_session_id = p.agent_session_id
+      return s
     })
     on<{ session_id: string }, SessionSummary>(
       'session.get',

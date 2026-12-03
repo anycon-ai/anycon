@@ -6,6 +6,101 @@ use std::time::Duration;
 
 use common::*;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn native_list_keeps_successes_and_reports_each_failed_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("anycon");
+    let claude_home = tmp.path().join("claude");
+    let codex_home = tmp.path().join("codex");
+    let external = tmp.path().join("external");
+    for dir in [&claude_home, &codex_home, &external] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::os::unix::fs::symlink(&external, claude_home.join("projects")).unwrap();
+    init(&home, &tmp.path().join("workspace"), "box", Some("http://127.0.0.1:1")).await;
+    let claude = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/fake-claude");
+    let command = format!("'{}'", claude.display());
+    use anycon_daemon::config::{set_values, Config, Paths};
+    let other_agents: Vec<_> = Config::default().acp_names().map(|id| format!("agents.acp.{id}.enabled")).collect();
+    let mut overrides: Vec<_> = other_agents.iter().map(|key| (key.as_str(), "false")).collect();
+    overrides.extend([
+        ("agents.claude-code.command", command.as_str()),
+        ("agents.codex.enabled", "false"),
+        ("agents.antigravity.enabled", "false"),
+    ]);
+    set_values(&Paths::new(&home), &overrides).unwrap();
+    let env = [
+        ("HOME", tmp.path().to_str().unwrap()),
+        ("CODEX_HOME", codex_home.to_str().unwrap()),
+        ("CLAUDE_CONFIG_DIR", claude_home.to_str().unwrap()),
+        ("ANYCON_MOCK_AGENT", "1"),
+    ];
+    let daemon = start_daemon(&home, &env).await;
+    let project = anycon(&home, &["projects", "create", "demo"], None, &env).await;
+    assert_eq!(project.code, 0, "{}", project.stderr);
+    let agents = anycon(&home, &["agents", "--refresh", "--json"], None, &env).await;
+    assert_eq!(agents.code, 0, "{}", agents.stderr);
+    let agents = agents.json();
+    assert!(
+        agents["agents"].as_array().unwrap().iter().any(|agent| {
+            agent["id"] == "claude-code" && agent["status"] == "ready" && agent["capabilities"]["import"] == true
+        }),
+        "{agents}"
+    );
+    for json in [false, true] {
+        let mut args = vec!["native", "ls", "--project", "demo"];
+        if json {
+            args.push("--json");
+        }
+        let r = anycon(&home, &args, None, &env).await;
+        assert_eq!(r.code, 1, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+        assert!(r.stderr.contains("claude-code: agent_unavailable"), "{}", r.stderr);
+        assert!(r.stdout.contains("Mock terminal session"), "{}", r.stdout);
+        if json {
+            let output = r.json();
+            assert_eq!(output["sessions"].as_array().unwrap().len(), 3);
+            assert_eq!(output["errors"][0]["agent"], "claude-code");
+            assert_eq!(output["errors"][0]["code"], "agent_unavailable");
+            assert_eq!(output["errors"][0]["reason"], "native_projects_symlink");
+        }
+    }
+    daemon.stop().await;
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[tokio::test]
+async fn daemon_does_not_pass_its_update_role_to_the_login_shell() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    init(&home, &d.path().join("ws"), "box", None).await;
+    let shell = d.path().join("record-env");
+    std::fs::write(
+        &shell,
+        r#"#!/bin/sh
+printf '%s' "${ANYCON_UPDATE_ROLE-unset}" > "$ANYCON_HOME/shell-role"
+exec /usr/bin/env -0
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let daemon = start_daemon(
+        &home,
+        &[
+            ("SHELL", shell.to_str().unwrap()),
+            ("ANYCON_AGENTS__ENV_FROM_LOGIN_SHELL", "true"),
+            ("ANYCON_UPDATE_ROLE", "recover"),
+            ("HOME", home.to_str().unwrap()),
+            ("PATH", "/usr/bin:/bin"),
+        ],
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(home.join("shell-role")).unwrap(), "unset");
+    daemon.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exit_codes_before_and_after_init() {
     let d = tempfile::tempdir().unwrap();
@@ -429,6 +524,78 @@ async fn auto_approve_warns_up_front_and_only_grants_one_time_tool_permissions()
     let status = tokio::time::timeout(Duration::from_secs(15), child.wait()).await.unwrap().unwrap();
     assert_eq!(status.code(), Some(0));
     daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fork_reuses_the_first_message_id_after_timeout_or_lost_connection() {
+    let source = format!("sess_{}", "a".repeat(22));
+    assert_create_retry("session.fork", &["fork", &source]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_reuses_the_first_message_id_after_timeout_or_lost_connection() {
+    assert_create_retry("session.create", &["new", "--agent", "mock", "--here"]).await;
+}
+
+async fn assert_create_retry(method: &'static str, command: &[&str]) {
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    for disconnect in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(home.join("config.toml"), "").unwrap();
+        let mut listener = anycon_daemon::local::bind(&anycon_daemon::config::Paths::new(home).sock()).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let server = tokio::spawn({
+            let seen = seen.clone();
+            async move {
+                while let Ok(socket) = listener.accept().await {
+                    let seen = seen.clone();
+                    tokio::spawn(async move {
+                        let (read, mut write) = tokio::io::split(socket);
+                        let mut lines = BufReader::new(read).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            let request: Value = serde_json::from_str(&line).unwrap();
+                            let result = if request["method"] == method {
+                                let first = {
+                                    let mut seen = seen.lock().unwrap();
+                                    seen.push(request["params"].clone());
+                                    seen.len() == 1
+                                };
+                                if first {
+                                    if disconnect {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                json!({
+                                    "id": format!("sess_{}", "b".repeat(22)), "agent":"mock", "title":"fork",
+                                    "status":"idle", "settings": {}, "created_at_ms":1, "updated_at_ms":1,
+                                    "last_seq":0, "pending_permissions":0
+                                })
+                            } else {
+                                json!({})
+                            };
+                            let reply = json!({"jsonrpc":"2.0", "id":request["id"], "result":result});
+                            let _ = write.write_all(format!("{reply}\n").as_bytes()).await;
+                        }
+                    });
+                }
+            }
+        });
+        let mut args = vec!["--local", "--timeout", "2"];
+        args.extend_from_slice(command);
+        args.extend(["--no-wait", "--json", "first message"]);
+        let result = anycon(home, &args, None, &[]).await;
+        assert_eq!(result.code, 0, "disconnect={disconnect}: {}", result.stderr);
+        server.abort();
+        let params = seen.lock().unwrap();
+        assert_eq!(params.len(), 2);
+        assert_eq!(params[0], params[1]);
+        assert!(uuid::Uuid::parse_str(params[0]["message_id"].as_str().unwrap()).is_ok());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

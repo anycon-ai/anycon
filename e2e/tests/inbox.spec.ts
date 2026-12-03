@@ -66,7 +66,8 @@ test.describe.serial('待处理', () => {
     })
     await expect(page.getByTestId('sidebar-waiting')).toHaveCount(0)
     await expect(page.getByTestId('sidebar-follow-up')).toHaveCount(0)
-    await expect(page).toHaveTitle(/^\(1\) Anycon/)
+    // 标题是「(1) 待处理 – Anycon」：前面是待处理的个数，后面是页面名
+    await expect(page).toHaveTitle(/^\(1\) .*Anycon$/)
   })
 
   test('b. 桌面：详情里是会话页同一个权限卡片，行上没有按钮；允许之后清空，会话那边显示已允许', async () => {

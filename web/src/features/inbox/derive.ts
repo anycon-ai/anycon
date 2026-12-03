@@ -5,7 +5,7 @@
 // 页面按 `SECTIONS` 的顺序逐段渲染，不需要改页面的骨架。
 import type { TwinQuestion } from '@/protocol'
 import type { PermissionKind } from '@/protocol'
-import { isActiveStatus } from '@/features/session/group'
+import { isWorking } from '@/features/session/group'
 import { isFollowUp } from '@/features/session/marks'
 import { pendingApprovals, type EnrollItem, type EnrollResolution } from '@/stores/enroll'
 import type { PendingPermission, SessionItem } from '@/stores/sessions'
@@ -168,7 +168,8 @@ export function deriveInbox(i: InboxInputs): InboxModel {
       now.push({ key: `waiting:${s.id}`, section: 'now', kind: 'waiting', nodeId: s.node_id, sessionId: s.id, session: s, sinceMs: s.updated_at_ms, expiresAtMs: null })
       continue
     }
-    if (isActiveStatus(s.status)) {
+    // 主 turn 在跑，或者主 turn 结束了、后台任务还在跑（后台命令、后台子 agent）
+    if (isWorking(s)) {
       inProgress.push(s)
       continue
     }
@@ -219,5 +220,5 @@ export function inboxNowCount(model: InboxModel): number {
 
 /** 「进行中」里标了「完成后提醒」的会话（`inProgress` 里的会话都在跑，所以只看有没有标）。 */
 export function isArmed(s: SessionItem): boolean {
-  return isFollowUp(s) && isActiveStatus(s.status)
+  return isFollowUp(s) && isWorking(s)
 }

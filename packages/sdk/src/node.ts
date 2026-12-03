@@ -8,9 +8,12 @@ import {
   type AgentInfo,
   type AttachmentRef,
   type AgentListResult,
+  type ClearableSetting,
   type JobDone,
   type JobProgress,
   type NodeInfo,
+  type NodeUpdateChanged,
+  type NodeUpdateStatus,
   type NodeTwinLinkCodeResult,
   type PermissionRequest,
   type PermissionResolved,
@@ -20,6 +23,9 @@ import {
   type RequestOptions,
   type SessionChanged,
   type SessionEvent,
+  type SessionImportListParams,
+  type SessionImportListResult,
+  type SessionImportParams,
   type SessionListParams,
   type SessionSettings,
   type SessionSummary,
@@ -134,6 +140,7 @@ export interface NodeEvents {
   permission_error: [error: unknown, request: PermissionRequest]
   agent_changed: [AgentListResult]
   workspace_changed: [WorkspaceChanged]
+  update_changed: [NodeUpdateChanged]
   /** 清单有项被新建、修改或删除（`todo.changed`，发给所有在线客户端，包括发起的那一个）。 */
   todo_changed: [TodoChanged]
   /** 清单项的「经过」多了一条（`todo.event`，docs/spec/daemon.md § 22；发给所有在线客户端）。`text` 是 agent 写的，按不可信内容渲染。 */
@@ -191,6 +198,25 @@ export interface CreateSessionParams {
   messageId?: string
 }
 
+/** 接管已有 agent 会话，或在首次发送时分叉副本。 */
+export interface ImportSessionParams extends Omit<SessionImportParams, 'agent_session_id'> {
+  agentSessionId: string
+}
+
+/** 分叉沿用源会话的工作位置和设置，除非提供增量覆盖。 */
+export interface ForkSessionParams extends Omit<
+  CreateSessionParams,
+  'agent' | 'project' | 'settings' | 'workspace'
+> {
+  sessionId: string
+  /** 相对源会话设置的增量覆盖。 */
+  settings?: SessionSettings
+  /** 在合并后清除指定设置，规则同 Session.setSettings。 */
+  clear?: ClearableSetting[]
+  /** 缺省沿用源会话的工作位置类型。 */
+  workspace?: SessionWorkspace
+}
+
 /** 长任务（克隆）。 */
 export interface Job {
   readonly id: string
@@ -237,6 +263,7 @@ export class Node extends Emitter<NodeEvents> {
     this.#permissionTimeoutMs = options.permissionTimeoutMs ?? PERMISSION_TIMEOUT_MS
 
     link.on('ready', () => {
+      if (this.#info?.capabilities.update) this.#info = undefined
       this.emit('online')
       void this.#resyncSessions()
     })
@@ -249,6 +276,11 @@ export class Node extends Emitter<NodeEvents> {
       this.#sessions.get(se.session_id)?.dispatch(se)
     })
     rpc.onNotification<SessionChanged>(METHODS.SESSION_CHANGED, (c) => this.#onSessionChanged(c))
+    rpc.onNotification<NodeUpdateChanged>(METHODS.NODE_UPDATE_CHANGED, (change) => {
+      if (this.#info)
+        this.#info = { ...this.#info, ...change, update_available: change.update_available }
+      this.emit('update_changed', change)
+    })
     rpc.onNotification<PermissionRequest>(METHODS.PERMISSION_REQUEST, (req) => {
       this.emit('permission', req)
       this.observePermission(req)
@@ -390,6 +422,11 @@ export class Node extends Emitter<NodeEvents> {
     return info
   }
 
+  /** 安装节点已发现的正式版本，节点会在空闲时重启。 */
+  update(): Promise<NodeUpdateStatus> {
+    return this.call(METHODS.NODE_UPDATE, {})
+  }
+
   readonly agents = {
     /** `agent.list`，带 etag 缓存；`refresh` 强制重探。 */
     list: async (options: { refresh?: boolean } = {}): Promise<AgentInfo[]> => {
@@ -513,6 +550,30 @@ export class Node extends Emitter<NodeEvents> {
       if (params.onPermission) session.policy = params.onPermission
       return session
     },
+    fork: async (params: ForkSessionParams): Promise<Session> => {
+      const attachments = params.attachments ?? []
+      const hasMessage = Boolean(params.prompt) || attachments.length > 0
+      const summary = await this.call('session.fork', {
+        session_id: params.sessionId,
+        ...(params.settings !== undefined ? { settings: params.settings } : {}),
+        ...(params.clear?.length ? { clear: [...params.clear] } : {}),
+        ...(params.workspace !== undefined ? { workspace: params.workspace } : {}),
+        ...(params.prompt ? { prompt: params.prompt } : {}),
+        ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
+        ...(hasMessage ? { message_id: params.messageId || randomId() } : {}),
+      })
+      const session = this.#handle(summary)
+      if (params.onPermission) session.policy = params.onPermission
+      return session
+    },
+    /** 按页发现项目目录本身的原生会话。下一页传回 `next_cursor`。 */
+    listNative: (params: SessionImportListParams): Promise<SessionImportListResult> =>
+      this.call('session.import_list', params),
+    /** 接管原生会话，或以 `copy: true` 在首次发送时分叉。旧对话不进 anycon 事件流。 */
+    import: async ({ agentSessionId, ...params }: ImportSessionParams): Promise<Session> =>
+      this.#handle(
+        await this.call('session.import', { ...params, agent_session_id: agentSessionId }),
+      ),
     search: async (
       query: string,
       options: { project?: string; limit?: number } = {},

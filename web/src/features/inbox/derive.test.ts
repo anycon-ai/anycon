@@ -179,6 +179,18 @@ describe('node filter and in-progress', () => {
     expect(isArmed(m.inProgress[0]!)).toBe(true)
     expect(isArmed(m.inProgress[1]!)).toBe(false)
   })
+
+  it('a session whose main turn is over but whose background command still runs stays in in-progress', () => {
+    const m = derive({
+      sessions: [
+        session({ id: 'bg', status: 'idle', background_tasks: 1, follow_up: true, updated_at_ms: 2 }),
+        session({ id: 'quiet', status: 'idle', background_tasks: 0, updated_at_ms: 3 }),
+      ],
+    })
+    expect(m.inProgress.map((s) => s.id)).toEqual(['bg'])
+    expect(isArmed(m.inProgress[0]!)).toBe(true)
+    expect(nowItems(m)).toEqual([])
+  })
 })
 
 describe('order of the Now section', () => {

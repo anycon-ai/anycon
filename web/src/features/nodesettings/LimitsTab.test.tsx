@@ -167,19 +167,30 @@ describe('node settings: the Limits tab', () => {
     expect(setCalls()).toEqual([])
   })
 
-  it('checks numbers and durations before asking the node, and blocks saving while one is wrong', async () => {
+  it('checks numbers and durations before asking the node, says what is wrong once the user leaves the box, and blocks saving while one is wrong', async () => {
     const user = userEvent.setup()
     render(<LimitsTab nodeId={NODE} />)
     await screen.findByTestId('limits-section-sessions')
     await user.clear(ctl('sessions.max_concurrent'))
     await user.type(ctl('sessions.max_concurrent'), '99')
-    expect(screen.getByTestId('limit-error-sessions.max_concurrent')).toHaveTextContent('Enter a whole number from 1 to 32.')
+    // 还在输入：不报错，但「保存」已经禁用
+    expect(screen.queryByTestId('limit-error-sessions.max_concurrent')).toBeNull()
     expect(screen.getByTestId('limits-save')).toBeDisabled()
-    await user.clear(ctl('sessions.idle_timeout'))
+    await user.clear(ctl('sessions.idle_timeout')) // 离开了上一个框
+    const maxError = screen.getByTestId('limit-error-sessions.max_concurrent')
+    expect(maxError).toHaveTextContent('Enter a whole number from 1 to 32.')
+    // 连在输入框上，不是 alert：它随输入变，读屏聚焦到框上时读
+    expect(maxError).not.toHaveAttribute('role')
+    expect(ctl('sessions.max_concurrent').getAttribute('aria-describedby')?.split(' ')).toContain(maxError.id)
+    expect(ctl('sessions.max_concurrent')).toHaveAttribute('aria-invalid', 'true')
+    // 清空了时长框、还没写完：不报错
+    expect(screen.queryByTestId('limit-error-sessions.idle_timeout')).toBeNull()
     await user.type(ctl('sessions.idle_timeout'), 'soon')
+    await user.tab()
     expect(screen.getByTestId('limit-error-sessions.idle_timeout')).toHaveTextContent('This value is not valid.')
     await user.clear(ctl('sessions.max_concurrent'))
     await user.type(ctl('sessions.max_concurrent'), '4')
+    expect(screen.queryByTestId('limit-error-sessions.max_concurrent')).toBeNull() // 离开过的框，改对了错误马上消失
     expect(screen.getByTestId('limits-save')).toBeDisabled()
     await user.clear(ctl('sessions.idle_timeout'))
     await user.type(ctl('sessions.idle_timeout'), '1h')

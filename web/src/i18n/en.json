@@ -5,11 +5,16 @@
     "close": "Close",
     "copy": "Copy",
     "copied": "Copied",
+    "copyFailedShort": "Copy failed",
     "dismiss": "Dismiss",
     "done": "Done",
     "save": "Save",
     "breadcrumb": "Breadcrumb",
+    "skipToContent": "Skip to content",
+    "loading": "Loading…",
     "copyFailed": "Could not copy to the clipboard.",
+    "showAll": "Show all",
+    "showLess": "Show less",
     "yes": "yes",
     "no": "no"
   },
@@ -17,7 +22,8 @@
     "reload": "Reload",
     "startError": "Could not start: {{error}}",
     "hubUnreachable": "Cannot reach the hub.",
-    "retry": "Retry"
+    "retry": "Retry",
+    "starting": "Starting Anycon…"
   },
   "notFound": {
     "title": "Page not found",
@@ -31,6 +37,7 @@
     "tokenHint": "Tokens are shown once. The first admin token is printed in the hub log and saved to <data>/admin-token.",
     "submit": "Sign in",
     "invalidToken": "That token is not valid.",
+    "tokenEmpty": "Enter your access token.",
     "network": "Could not reach the hub. Check your connection and try again.",
     "rateLimited": "Too many attempts. Try again in {{seconds}} s.",
     "rateLimitedLong": "Too many attempts. Try again in {{wait}}.",
@@ -52,6 +59,7 @@
     "emailChange": "Use a different email",
     "codeLabel": "6-digit code",
     "codeInvalid": "That code is wrong or has expired.",
+    "codeIncomplete": "Enter all 6 digits of the code.",
     "codeResend": "Send a new code",
     "codeResendIn": "Send a new code in {{seconds}} s",
     "emailVerify": "Sign in",
@@ -111,6 +119,7 @@
       "ended": "Ended",
       "error": "Error",
       "interrupted": "Interrupted",
+      "background": "Running in background",
       "offline": "Node offline"
     },
     "node": {
@@ -174,6 +183,11 @@
     "showMore": "Show {{count}} more",
     "fromTodo": "From the to-do list: {{count}}",
     "fromTodoRunning": "Running",
+    "children_one": "{{count}} sub-session",
+    "children_other": "{{count}} sub-sessions",
+    "childrenWorking": "Running",
+    "childrenRunning_one": "{{count}} sub-session running",
+    "childrenRunning_other": "{{count}} sub-sessions running",
     "accountSettings": "Account settings",
     "admin": "Admin",
     "signOut": "Sign out",
@@ -260,6 +274,7 @@
     "openReviewPage": "Open the review page",
     "laterBody": "An agent added this to your to-do list. Accept it to put it on the list, or dismiss it.",
     "laterBodyOther": "This to-do was added automatically. Accept it to put it on the list, or dismiss it.",
+    "acceptOffline": "The node is offline. Accepting, dismissing and handing over need the node online.",
     "closeDetail": "Close details",
     "node": "Node",
     "session": "Session",
@@ -458,6 +473,7 @@
     "due": "Due",
     "none": "None",
     "dueAt": "due {{time}}",
+    "startedAt": "started {{time}}",
     "noSupport": "None of the selected nodes keeps a to-do list. Update the node’s daemon, or tick a node that does, to use to-dos.",
     "unsupportedTitle": "To-dos are not available here",
     "empty": "No to-dos",
@@ -720,8 +736,15 @@
       "from": "From a repeating item",
       "fromTitle": "From the repeating item: {{title}}",
       "templateGone": "The repeating item was deleted.",
-      "note": "This item is a template. The node copies it into a new open item at each time; close it to stop. Times follow the node's clock.",
-      "noteClosed": "This item is closed, so it makes no more copies. Reopen it to start again."
+      "note": "This is a recurring item (a template): the node copies it into a new to-do at each time, by the node's clock. “Stop repeating” makes no more copies; the ones already made stay as they are.",
+      "noteClosed": "Repeating is stopped, so it makes no more copies. “Resume repeating” picks up from the next time.",
+      "noteRunNow": "This is a recurring item (a template): the node copies it into a new to-do at each time, by the node's clock. “Run once now” makes a copy right away instead of waiting. “Stop repeating” makes no more copies; the ones already made stay as they are.",
+      "stop": "Stop repeating",
+      "resume": "Resume repeating",
+      "stopped": "Stopped repeating “{{title}}”",
+      "delete": "Delete recurring item",
+      "deleteTitle": "Delete this recurring item?",
+      "deleteBody": "“{{title}}” will be deleted from the node and can't be restored. It makes no more copies, and its history and run state are deleted with it. To-dos it already made are kept."
     },
     "errors": {
       "title": {
@@ -873,7 +896,9 @@
     "todoReview": "{{title}} is ready to review.",
     "aTodo": "A to-do",
     "review": "Review",
-    "view": "View"
+    "view": "View",
+    "region": "Notifications",
+    "actionsAvailable": "Actions available."
   },
   "followUp": {
     "mark": "Notify when done",
@@ -901,7 +926,10 @@
     "noContentMatch": "No matches in conversations.",
     "minChars": "Type at least 2 characters to search conversations.",
     "failed": "Could not search {{names}}.",
-    "skipped": "Not searched (offline or not unlocked): {{names}}."
+    "skipped": "Not searched (offline or not unlocked): {{names}}.",
+    "results": "Results",
+    "resultCount_one": "{{count}} result",
+    "resultCount_other": "{{count}} results"
   },
   "setup": {
     "steps": "Setup steps",
@@ -1023,6 +1051,7 @@
     "versionBody": "The node speaks protocol {{daemon}} but this web app speaks {{web}}. Update the daemon or reload the page.",
     "noiseFailedTitle": "This node no longer recognizes this device",
     "noiseFailedBody": "It may have been reinstalled, or this browser was revoked. Unlock it again with your account, or pair again with a short code.",
+    "lookingUp": "Looking up this node…",
     "repair": "Pair again",
     "forget": "Forget this node",
     "projectsOffline": "The project list is not available while the node is offline.",
@@ -1120,6 +1149,7 @@
     "hiddenHide": "Hide hidden files",
     "scratch": "Temporary workspace",
     "emptyFolder": "This folder is empty",
+    "folderError": "Could not open the folder {{name}}: {{error}}",
     "emptyFile": "This file is empty",
     "loading": "Loading\u2026",
     "loadingProgress": "Loading\u2026 {{loaded}} of {{total}}",
@@ -1173,7 +1203,7 @@
     "nothingSelected": "No folder selected yet.",
     "git": "git",
     "inProject": "Project: {{name}}",
-    "cannotLink": "Cannot be linked",
+    "cannotLinkCurrent": "This folder cannot be linked: it is a project already, or it contains or sits inside the workspace or anycon’s data folder.",
     "cannotLinkHint": "This folder cannot be linked: it is a project already, or it contains or sits inside the workspace or anycon’s data folder. You can still open it.",
     "empty": "No subfolders here.",
     "truncated": "Only the first 1000 folders are shown. Type a path to go further.",
@@ -1210,6 +1240,66 @@
     "headingScratch": "What should we work on?",
     "newProject": "New project…"
   },
+  "sessionOrigin": {
+    "createdBy": "Created by <parent/>",
+    "gone": "The session that created this one no longer exists"
+  },
+  "nativeImport": {
+    "title": "Import from terminal",
+    "agent": "Agent",
+    "offline": "The node is offline. Reconnect it to list terminal sessions.",
+    "loading": "Loading terminal sessions",
+    "sessions": "Terminal sessions",
+    "empty": "No terminal sessions in this project directory.",
+    "emptyPages": "No matching sessions in the last few pages. Load more to keep looking.",
+    "openExisting": "Already in anycon · Open session",
+    "mode": "Import mode",
+    "takeover": "Take over",
+    "takeoverHint": "Continue the same agent session. New messages also appear when you resume it in the terminal.",
+    "copy": "Import a copy",
+    "copyHint": "Fork a separate agent session when you send the first message. The original conversation stays as it was.",
+    "cannotCopy": "This agent does not support forking.",
+    "concurrency": "Anycon cannot detect an open terminal session. If you keep using it during takeover, the terminal and anycon can write to the same conversation. Import a copy if the terminal session is still open.",
+    "confirm": "Import session",
+    "more": "Load more",
+    "retry": "Retry",
+    "alreadyImported": "This native session is already in use by an anycon session.",
+    "takeoverOrigin": "Imported from the terminal.",
+    "copyOrigin": "Imported as a copy from the terminal.",
+    "history": "Earlier messages are outside this anycon history. The agent can use them when it resumes or forks the native conversation.",
+    "errors": {
+      "unsupported": "This agent does not support importing terminal sessions.",
+      "agent_unavailable": "This agent is unavailable.",
+      "discovery_failed": "This agent could not check terminal sessions. Try again.",
+      "native_projects_symlink": "Claude Code's projects directory is a symbolic link. Anycon only scans a real directory.",
+      "not_found": "This terminal session was not found in the project directory."
+    }
+  },
+  "fork": {
+    "retryHistory": "Retry loading history",
+    "action": "Fork session",
+    "from": "Forked from",
+    "sourceDeleted": "Source session deleted",
+    "showHistory": "Show source history",
+    "hideHistory": "Hide source history",
+    "emptyHistory": "No messages at the fork point.",
+    "agentUnsupported": "This agent does not support forking.",
+    "offline": "Connect to this node to fork the session.",
+    "busy": "Wait for the source session to finish its current and queued messages.",
+    "retryBusy": "The source session is busy. Wait for it to finish, then try again.",
+    "noConversation": "The source session has no agent conversation to fork.",
+    "branchMissing": "The source branch is gone. Choose a different base or use the project directory.",
+    "scratchError": "Could not copy the scratch directory. Check its contents and size.",
+    "base": "Source base ({{base}})",
+    "dangerousMode": "This node disallows the selected dangerous permission mode.",
+    "settingRejected": "Cannot inherit {{setting}}. {{reason}}",
+    "omitSetting": "Omit {{setting}}",
+    "omittedSettings": "Use defaults or omit these settings when forking: {{settings}}.",
+    "chooseMode": "Choose another permission mode",
+    "scratch": "Copy the source files into a new scratch directory.",
+    "uncommitted": "Uncommitted changes will not be carried over.",
+    "prompt": "First message (optional)"
+  },
   "session": {
     "view": { "label": "Session view", "chat": "Chat", "changes": "Changes", "preview": "Preview" },
     "pendingCount": "{{count}} waiting",
@@ -1224,6 +1314,7 @@
     "loadOlder": "Load earlier messages",
     "newMessages": "New messages",
     "findingMessage": "Loading the message…",
+    "loading": "Loading the session…",
     "messageTooFar": "That message is too far back to jump to. Scroll up to load more.",
     "turnFinished": "The agent finished replying.",
     "goneTitle": "Session not found",
@@ -1258,6 +1349,9 @@
   "tool": {
     "copyCommand": "Copy command",
     "diff": "Diff",
+    "diffOf": "Diff of {{path}}",
+    "output": "Tool output",
+    "input": "Tool input",
     "noOutput": "No output",
     "showMore": "Show {{count}} more lines",
     "failed": "failed",
@@ -1368,7 +1462,10 @@
     "compacting": "Compacting context…"
   },
   "code": {
-    "text": "text"
+    "text": "text",
+    "copy": "Copy code",
+    "label": "Code",
+    "labelLang": "{{lang}} code"
   },
   "permission": {
     "fromTodo": "From to-do:",
@@ -1921,6 +2018,8 @@
     "tabAbout": "About",
     "agentsHint": "Agents found on the node. Defaults here apply to new sessions from every device.",
     "redetect": "Re-detect",
+    "notInstalled_one": "Not installed ({{count}})",
+    "notInstalled_other": "Not installed ({{count}})",
     "defaultsTitle": "Defaults for new sessions",
     "defaultsHint": "Stored on the node and shared by all your devices.",
     "saveDefaults": "Save as node default",
@@ -2224,6 +2323,55 @@
     "aboutUpdate": "Updates",
     "updateAvailable": "v{{version}} is available.",
     "updateReleaseNotes": "Release notes",
+    "update": {
+      "install": "Update now",
+      "noKnownRelease": "No newer release is known.",
+      "autoOn": "Automatic updates on. Change this on the machine.",
+      "autoOff": "Automatic updates off. Change this on the machine.",
+      "lastRollback": "Last rollback from v{{version}}. {{reason}}",
+      "offlineProgress": "The node is offline. Run anycon doctor on the node to see the current update status.",
+      "managedBy": {
+        "homebrew": "Managed by Homebrew.",
+        "cargo": "Managed by Cargo.",
+        "dev": "Development build. Rebuild it from source.",
+        "readonly": "The installation directory is read-only. Upgrade it on the machine.",
+        "unmanaged": "On the machine, run anycon update to confirm this standalone installation or reinstall with the release install script.",
+        "root": "Self-update is unavailable as root. Run Anycon as the installation owner or upgrade manually.",
+        "unsupported": "This platform does not support self-update.",
+        "unknown": "The installation type is unknown."
+      },
+      "phases": {
+        "downloading": "Downloading v{{version}}…",
+        "verifying": "Verifying v{{version}}…",
+        "waiting_for_idle": "Waiting for active work to finish…",
+        "installing": "Installing and checking v{{version}}…",
+        "rolling_back": "Rolling back v{{version}}. Waiting for the remaining daemon process to exit before restoring the database.",
+        "updated": "Updated to v{{version}}.",
+        "rolled_back": "Rolled back from v{{version}}.",
+        "failed": "Update to v{{version}} failed.",
+        "unknown": "Update status is unknown."
+      },
+      "reasons": {
+        "unknown": "Update reason is unknown.",
+        "remote_disabled": "Remote updates are disabled on the machine.",
+        "no_update": "No newer release is known.",
+        "busy": "An update is already in progress.",
+        "already_rolled_back": "This version was rolled back. Retry it with anycon update on the machine.",
+        "unsupported_installation": "This installation does not support self-update.",
+        "check_failed": "Could not check for a newer release.",
+        "download_failed": "Could not download the GitHub release.",
+        "provenance_failed": "Could not verify the release provenance. Check the system clock and upgrade manually if verification still fails.",
+        "invalid_archive": "The release archive has unexpected contents.",
+        "version_probe_failed": "The executable did not report the expected version.",
+        "install_failed": "Could not replace the installed executable.",
+        "interrupted": "The update was interrupted.",
+        "startup_failed": "The new daemon exited before becoming healthy.",
+        "health_timeout": "The new daemon did not become healthy before the deadline.",
+        "health_timeout_macos": "The new daemon did not become healthy before the deadline. macOS may be waiting for workspace access. On the node, check System Settings > Privacy & Security > Files and Folders and the daemon logs.",
+        "snapshot_failed": "Could not make a database snapshot before migration.",
+        "restore_failed": "Could not restore the previous daemon or database."
+      }
+    },
     "removeTitle": "Remove this node",
     "removeHint": "For a machine that was reinstalled or is no longer used. Removes the node from your account and forgets it on this browser. Works while the node is offline.",
     "remove": "Remove node",
@@ -2427,7 +2575,9 @@
     "enter": "Enter key",
     "enterHint": "Automatic sends on desktop and inserts a new line on touch devices.",
     "enterSend": "Sends",
-    "enterNewline": "New line"
+    "enterNewline": "New line",
+    "singleKeyShortcuts": "Single-key shortcuts",
+    "singleKeyShortcutsHint": "Shortcuts without ⌘ or Ctrl, such as C, J / K and G then I. Turn them off if you use speech input or press keys by accident; ⌘ / Ctrl shortcuts keep working."
   },
   "admin": {
     "title": "Admin",
@@ -3514,6 +3664,7 @@
       "intro": "Type the node password you set for this node.",
       "label": "Node password",
       "hint": "On a borrowed computer, do not let the browser save it. anycon never stores your password.",
+      "empty": "Enter the node password.",
       "submit": "Unlock"
     },
     "steps": {
@@ -3703,8 +3854,7 @@
     "questionLoading": "Loading the Twin question…",
     "give": "Give to Twin",
     "me": "I’ll do it",
-    "giveEach": "Each copy goes to the twin",
-    "meEach": "I’ll handle each copy",
+    "eachCopy": { "label": "Each copy", "twin": "Goes to Twin", "me": "You do it", "toMe": "Do them myself", "toTwin": "Give them to Twin" },
     "openRun": "Open this run",
     "decision": "Twin decided: {{action}}",
     "handedBack": "Twin handed this back to you",

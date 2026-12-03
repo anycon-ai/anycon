@@ -54,7 +54,8 @@ function mount(initial: string, over: { projects?: Project[]; conn?: 'ready' | '
   return render(<Harness initial={initial} />)
 }
 
-const rows = (): string[] => screen.getAllByRole('treeitem').map((r) => r.textContent ?? '')
+// 文件和目录的行（目录的状态行「加载中 / 空 / 读不了」也是 treeitem，这里不算）
+const rows = (): string[] => screen.getAllByTestId('files-row').map((r) => r.textContent ?? '')
 const row = (name: string): HTMLElement => screen.getByRole('treeitem', { name })
 const lists = (): string[] => rpc.calls.filter((c) => c.method === 'fs.list').map((c) => (c.params as { path: string }).path)
 
@@ -287,6 +288,34 @@ describe('FilesPage: errors', () => {
     await user.click(screen.getByTestId('files-row-retry'))
     expect(await screen.findByRole('treeitem', { name: 'main.ts' })).toBeInTheDocument()
     expect(screen.queryByTestId('files-row-error')).toBeNull()
+  })
+
+  it('the error row is a tree item: reachable with the arrow keys, Enter retries and focus goes back to the folder; it is announced outside the tree', async () => {
+    const user = userEvent.setup()
+    serveFs(rpc, FILES, { forbidden: ['app/src'] })
+    mount('app')
+    await user.click(await screen.findByRole('treeitem', { name: 'src' }))
+    const err = await screen.findByTestId('files-row-error')
+    expect(err).toHaveAttribute('role', 'treeitem')
+    expect(err).toHaveAttribute('aria-level', '3')
+    // 树里只有 treeitem
+    const tree = screen.getByTestId('files-tree')
+    expect(tree.querySelectorAll('[role]:not([role="treeitem"])')).toHaveLength(0)
+    expect(tree.querySelectorAll('button')).toHaveLength(0)
+    expect(screen.getByTestId('files-tree-errors')).toHaveAttribute('role', 'status')
+    expect(screen.getByTestId('files-tree-errors')).toHaveTextContent('Could not open the folder src: The node does not allow access to this path.')
+    row('src').focus()
+    await user.keyboard('{ArrowDown}')
+    expect(err).toHaveFocus()
+    await user.keyboard('{ArrowLeft}')
+    expect(row('src')).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(err).toHaveFocus()
+    serveFs(rpc, FILES)
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('treeitem', { name: 'main.ts' })).toBeInTheDocument()
+    expect(row('src')).toHaveFocus()
+    expect(screen.getByTestId('files-tree-errors')).toBeEmptyDOMElement()
   })
 
   it('a timeout while listing a folder is reported as such', async () => {

@@ -760,7 +760,7 @@ export function applyEvents(view: SessionView, events: readonly SessionEvent[]):
 }
 
 export function buildView(events: readonly SessionEvent[], initialSettings: SessionSettings | null = null): SessionView {
-  const sorted = events.slice().sort((a, b) => a.seq - b.seq)
+  const sorted = events.toSorted((a, b) => a.seq - b.seq)
   return applyEvents(emptyView(initialSettings), sorted)
 }
 

@@ -1,13 +1,14 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { FolderOpen, FolderPen, GitBranch, MoreHorizontal, Plus, Trash2, Unlink } from 'lucide-react'
+import { FolderOpen, FolderPen, GitBranch, MoreHorizontal, Plus, Terminal, Trash2, Unlink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { MissingProjectNotice } from '@/components/MissingProjectNotice'
 import { PageHeader } from '@/components/PageHeader'
 import { ProjectBadges } from '@/components/ProjectCard'
 import { SessionListItem } from '@/components/SessionListItem'
-import { isActiveStatus } from '@/features/session/group'
+import { isWorking } from '@/features/session/group'
 import { isFollowUp } from '@/features/session/marks'
+import { NativeImportDialog } from '@/features/session/ui/NativeImportDialog'
 import { renameProject, trashProject, unlinkProject } from '@/features/workspace/actions'
 import { describeError, describeErrorIn } from '@/lib/errors'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
@@ -28,6 +29,7 @@ export function ProjectPage({ project }: { project: string }) {
   const nodeParam = useNodeParam(nodeId)
   const list = useSessions((s) => s.list)
   const [filter, setFilter] = useState<Filter>('all')
+  const [importOpen, setImportOpen] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
   const [newName, setNewName] = useState(project)
   const [trashOpen, setTrashOpen] = useState(false)
@@ -40,7 +42,7 @@ export function ProjectPage({ project }: { project: string }) {
       Object.values(list)
         .filter((s) => s.node_id === nodeId && s.project === project)
         .filter((s) => (filter === 'archived' ? s.archived : !s.archived))
-        .filter((s) => (filter === 'active' ? isActiveStatus(s.status) : filter === 'waiting' ? s.status === 'waiting_permission' || s.pending_permissions > 0 : filter === 'followUp' ? isFollowUp(s) : true))
+        .filter((s) => (filter === 'active' ? isWorking(s) : filter === 'waiting' ? s.status === 'waiting_permission' || s.pending_permissions > 0 : filter === 'followUp' ? isFollowUp(s) : true))
         .sort((a, b) => b.updated_at_ms - a.updated_at_ms),
     [list, nodeId, project, filter],
   )
@@ -100,6 +102,7 @@ export function ProjectPage({ project }: { project: string }) {
     <>
       <PageHeader
         root
+        heading={false}
         crumbs={[{ label: entry.name, to: { to: '/n/$node', params: { node: nodeParam } } }, { label: project }]}
         actions={
           <>
@@ -143,12 +146,17 @@ export function ProjectPage({ project }: { project: string }) {
       />
       <div className="flex min-h-0 flex-1 flex-col">
         {/* 新建会话在单独的空白页（头部「新会话」、左栏项目旁的「＋」），这里只是项目的会话历史和管理 */}
-        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-3xl space-y-5 p-4 md:p-6">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl font-semibold">{project}</h1>
                 {meta ? <ProjectBadges project={meta} /> : null}
+                {!missing && entry.info?.capabilities.session_import ? (
+                  <Button className="ml-auto" variant="outline" size="sm" icon={<Terminal className="size-4" />} onClick={() => setImportOpen(true)} data-testid="project-native-import">
+                    {t('nativeImport.title')}
+                  </Button>
+                ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-subtle">
                 {meta?.git?.branch ? (
@@ -205,6 +213,21 @@ export function ProjectPage({ project }: { project: string }) {
         </div>
       </div>
 
+      {importOpen ? (
+        <NativeImportDialog
+          key={`${nodeId}:${project}`}
+          nodeId={nodeId}
+          nodeParam={nodeParam}
+          project={project}
+          agents={entry.agents}
+          offline={offline}
+          onClose={() => setImportOpen(false)}
+          onImported={(id) => {
+            setImportOpen(false)
+            void navigate({ to: '/n/$node/s/$session', params: { node: nodeParam, session: id } })
+          }}
+        />
+      ) : null}
       <Dialog open={renameOpen} onOpenChange={setRenameOpen} title={t('project.rename')} closeLabel={t('common.close')}>
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void onRename() }}>
           <Field label={t('project.name')} htmlFor="rename-project">

@@ -6,6 +6,8 @@ pub const PAIR_ACK: &str = "pair.ack";
 
 // node
 pub const NODE_INFO: &str = "node.info";
+pub const NODE_UPDATE: &str = "node.update";
+pub const NODE_UPDATE_CHANGED: &str = "node.update_changed";
 pub const NODE_DEVICES: &str = "node.devices";
 pub const NODE_REVOKE_DEVICE: &str = "node.revoke_device";
 pub const NODE_PAIR_BEGIN: &str = "node.pair_begin";
@@ -15,7 +17,7 @@ pub const NODE_AUDIT: &str = "node.audit";
 pub const NODE_SET_AGENT_DEFAULTS: &str = "node.set_agent_defaults";
 /// 可以远程查看的配置项（白名单，ADR-43）。
 pub const NODE_GET_CONFIG: &str = "node.get_config";
-/// 远程修改白名单里的配置项；安全相关的键收紧随意，放宽要节点口令（ADR-43、ADR-70）。
+/// 远程修改白名单里的配置项；安全相关的键收紧随意，放宽要节点口令（ADR-43、ADR-74）。
 pub const NODE_SET_CONFIG: &str = "node.set_config";
 /// 新建或整体替换一个判断后端（`[judge.backends.<name>]`；params = NodeSetJudgeBackendParams → JudgeInfo）。
 /// `kind = api` 要主人确认（节点口令）。
@@ -87,6 +89,9 @@ pub const FS_READ: &str = "fs.read";
 // session
 pub const SESSION_LIST: &str = "session.list";
 pub const SESSION_GET: &str = "session.get";
+pub const SESSION_FORK: &str = "session.fork";
+pub const SESSION_IMPORT_LIST: &str = "session.import_list";
+pub const SESSION_IMPORT: &str = "session.import";
 pub const SESSION_CREATE: &str = "session.create";
 pub const SESSION_SEND: &str = "session.send";
 pub const SESSION_CANCEL: &str = "session.cancel";
@@ -262,6 +267,8 @@ const fn notif(name: &'static str, params: &'static str) -> MethodSpec {
 pub const REGISTRY: &[MethodSpec] = &[
     notif(PAIR_ACK, "PairAck"),
     req(NODE_INFO, None, Some("NodeInfo")),
+    req(NODE_UPDATE, None, Some("NodeUpdateStatus")),
+    notif(NODE_UPDATE_CHANGED, "NodeUpdateChanged"),
     req(NODE_DEVICES, None, Some("NodeDevicesResult")),
     req(NODE_REVOKE_DEVICE, Some("NodeRevokeDeviceParams"), None),
     req(NODE_PAIR_BEGIN, Some("NodePairBeginParams"), Some("NodePairBeginResult")),
@@ -311,6 +318,9 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(SESSION_LIST, Some("SessionListParams"), Some("SessionListResult")),
     req(SESSION_GET, Some("SessionIdParams"), Some("SessionSummary")),
     req(SESSION_CREATE, Some("SessionCreateParams"), Some("SessionSummary")),
+    req(SESSION_FORK, Some("SessionForkParams"), Some("SessionSummary")),
+    req(SESSION_IMPORT_LIST, Some("SessionImportListParams"), Some("SessionImportListResult")),
+    req(SESSION_IMPORT, Some("SessionImportParams"), Some("SessionSummary")),
     req(SESSION_SEND, Some("SessionSendParams"), Some("SessionSendResult")),
     req(SESSION_CANCEL, Some("SessionIdParams"), None),
     req(SESSION_SET_SETTINGS, Some("SessionSetSettingsParams"), Some("SessionSetSettingsResult")),

@@ -54,11 +54,18 @@ describe('PasswordStep', () => {
     await user.type(screen.getByTestId('setup-pw-1'), 'short')
     await user.type(screen.getByTestId('setup-pw-2'), 'short')
     await user.click(screen.getByTestId('setup-pw-submit'))
-    expect(await screen.findByText(/^(Use at least 8 characters\.|至少 8 个字符。)$/)).toBeInTheDocument()
+    // 错误在提交时才出现，读出来，焦点到没过的那个框
+    const short = await screen.findByText(/^(Use at least 8 characters\.|至少 8 个字符。)$/)
+    expect(short).toHaveAttribute('role', 'alert')
+    expect(screen.getByTestId('setup-pw-1')).toHaveFocus()
+    expect(screen.getByTestId('setup-pw-1')).toHaveAttribute('aria-describedby', short.id)
     await user.clear(screen.getByTestId('setup-pw-1'))
+    expect(screen.queryByText(/^(Use at least 8 characters\.|至少 8 个字符。)$/)).toBeNull() // 改了就收起
     await user.type(screen.getByTestId('setup-pw-1'), 'long enough')
+    expect(screen.queryByText(/different|不一样/)).toBeNull() // 输入途中不报「不一样」
     await user.click(screen.getByTestId('setup-pw-submit'))
     expect(await screen.findByText(/different|不一样/)).toBeInTheDocument()
+    expect(screen.getByTestId('setup-pw-2')).toHaveFocus()
     expect(rpc.calls).toEqual([])
     expect(onDone).not.toHaveBeenCalled()
   })

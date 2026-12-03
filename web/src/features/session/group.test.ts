@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { summary } from '@/test/factories'
 import type { SessionItem } from '@/stores/sessions'
-import { groupNodeSessions, groupSessions } from './group'
+import { displayStatus, groupNodeSessions, groupSessions, isWorking } from './group'
 
 const item = (o: Partial<SessionItem>): SessionItem => ({ ...summary(), node_id: 'n', cached_seq: 0, ...o })
 
@@ -62,5 +62,22 @@ describe('groupNodeSessions', () => {
     )
     expect(g.scratch.map((s) => s.id)).toEqual(['2', '1'])
     expect(g.projects).toEqual([])
+  })
+})
+
+describe('isWorking / displayStatus', () => {
+  it('a session whose main turn is over but still has background tasks is working, shown as running in background', () => {
+    expect(isWorking({ status: 'idle', background_tasks: 1 })).toBe(true)
+    expect(displayStatus({ status: 'idle', background_tasks: 1 })).toBe('background')
+    // 回合数 / 预算用完的 ended 进程也可能还挂着后台任务（docs/spec/daemon.md § 7.3）
+    expect(displayStatus({ status: 'ended', background_tasks: 2 })).toBe('background')
+  })
+  it('an idle session without background tasks is not working; a running turn keeps its own status', () => {
+    expect(isWorking({ status: 'idle', background_tasks: 0 })).toBe(false)
+    expect(isWorking({ status: 'idle' })).toBe(false)
+    expect(displayStatus({ status: 'idle' })).toBe('idle')
+    expect(isWorking({ status: 'running' })).toBe(true)
+    expect(displayStatus({ status: 'running', background_tasks: 3 })).toBe('running')
+    expect(displayStatus({ status: 'waiting_permission', background_tasks: 3 })).toBe('waiting_permission')
   })
 })

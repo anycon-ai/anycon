@@ -79,7 +79,7 @@ pub struct Options {
     pub allow_dangerous_modes: bool,
     /// 会改状态的工具被拒绝（在 anycon 会话里启动、且没有 `--allow-nested`）。
     pub block_mutations: bool,
-    /// `add_todo` 记下的来源会话（环境里的 `ANYCON_SESSION_ID`；不在 anycon 拉起的 agent 里时为空）。
+    /// `add_todo` 和 `create_session` 带上的来源会话（环境里的 `ANYCON_SESSION_ID`；不在 anycon 拉起的 agent 里时为空）。
     pub origin_session: Option<String>,
 }
 
@@ -850,6 +850,9 @@ impl<N: Node> AnyconTools<N> {
         });
         if let Some(w) = &workspace.workspace {
             params["workspace"] = w.clone();
+        }
+        if let Some(origin) = &self.opts.origin_session {
+            params["origin_session"] = json!(origin);
         }
         let created: std::result::Result<SessionSummary, String> =
             self.rpc(methods::SESSION_CREATE, params.clone()).await;
@@ -1735,6 +1738,25 @@ mod tests {
         let t = tools(node, Options::default());
         let r = t.call("create_session", json!({ "prompt": "hi", "mode": "ask", "wait": false })).await.unwrap();
         assert!(!r.is_error, "{r:?}");
+    }
+
+    /// 环境里有来源会话（`--allow-nested` 下才开得了会话）时 `create_session` 带上它，没有时不带这个字段。
+    #[tokio::test]
+    async fn create_session_carries_the_origin_session_from_the_environment() {
+        for origin in [Some(SID.to_string()), None] {
+            let node = FakeNode::new(|m, _| match m {
+                "agent.list" => Ok(agent_list("ask")),
+                "node.info" => Err(CliError::general("no")),
+                "session.create" => Ok(session("sess_child", "running", 1)),
+                other => panic!("unexpected {other}"),
+            });
+            let t = tools(node.clone(), Options { origin_session: origin.clone(), ..Default::default() });
+            let r = t.call("create_session", json!({ "prompt": "hi", "wait": false })).await.unwrap();
+            assert!(!r.is_error, "{r:?}");
+            let calls = node.calls.lock().unwrap().clone();
+            let (_, p) = calls.iter().find(|(m, _)| m == "session.create").unwrap();
+            assert_eq!(p.get("origin_session").and_then(Value::as_str), origin.as_deref(), "{p}");
+        }
     }
 
     #[tokio::test]

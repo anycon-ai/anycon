@@ -15,19 +15,26 @@
   --fg: #17171c;
   --fg-muted: #565662;
   --fg-subtle: #858592;
+  /* 细滚动条的滑块：对各级底色（bg / bg-subtle / surface / bg-muted）都 ≥ 3:1，所以借 fg-subtle 的值 */
+  --scrollbar-thumb: var(--fg-subtle);
   --accent: #4f46e5;
   --accent-hover: #4338ca;
   --accent-fg: #ffffff;
   --accent-text: #4f46e5;
   --accent-subtle: #eef0ff;
-  --success: #15803d;
+  /* success / danger 用 700–800 档：12px 的 chip 文字在各自的 -subtle 底上也要 ≥ 4.5:1 */
+  --success: #166534;
   --success-subtle: #e7f6ec;
   --warning: #a16207;
   --warning-subtle: #fef6d8;
-  --danger: #dc2626;
+  --danger: #b91c1c;
   --danger-subtle: #fdecec;
   --info: #1d4ed8;
   --info-subtle: #e8f0fe;
+  /* 实心的 danger / success / warning 底上的文字和图标（危险按钮、停止按钮、徽章）。浅色是白字；深色下这三种是浅色调，白字不到 3:1，换成深底色 */
+  --danger-fg: #ffffff;
+  --success-fg: #ffffff;
+  --warning-fg: #ffffff;
   /* 图表的两个系列色（管理页的趋势）：蓝、橙，色觉障碍下也分得开；橙色对白底不到 3:1，所以每张图都带数据表 */
   --chart-1: #257de0;
   --chart-2: #f47230;
@@ -60,23 +67,32 @@
   --danger-subtle: #3a1d1d; /* inputValidation.errorBackground */
   --info: #57a3f8; /* charts.blue */
   --info-subtle: #1e3a47; /* inputValidation.infoBackground */
+  --danger-fg: #121314;
+  --success-fg: #121314;
+  --warning-fg: #121314;
   --chart-1: #338ced; /* 同一对色相按深色底调过的一档 */
   --chart-2: #e76624;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.35);
   color-scheme: dark;
 }
+/* 系统要求更高对比度时：辅助文字和图标升到次要文字那一档，滚动条滑块用正文色。
+   放在 .dark 后面、同样的优先级，所以两套主题都被盖住；var() 在 <html> 上解析，取的是当前主题的值 */
+@media (prefers-contrast: more) {
+  :root {
+    --fg-subtle: var(--fg-muted);
+    --scrollbar-thumb: var(--fg);
+  }
+}
 html[data-compact='1'] {
   --msg-gap: 0.625rem;
 }
-/* 字号三档：整个界面用 rem，改根字号即可 */
-html {
-  font-size: 16px;
-}
+/* 字号三档：整个界面用 rem，改根字号即可。「中」不写根字号，用浏览器的默认字号（用户在浏览器里调大过就跟着大）；
+   另外两档是它的百分比（默认 16px 时是 14px / 18px） */
 html[data-font='sm'] {
-  font-size: 14px;
+  font-size: 87.5%;
 }
 html[data-font='lg'] {
-  font-size: 18px;
+  font-size: 112.5%;
 }
 
 @theme inline {
@@ -104,6 +120,9 @@ html[data-font='lg'] {
   --color-danger-subtle: var(--danger-subtle);
   --color-info: var(--info);
   --color-info-subtle: var(--info-subtle);
+  --color-danger-fg: var(--danger-fg);
+  --color-success-fg: var(--success-fg);
+  --color-warning-fg: var(--warning-fg);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --shadow-pop: var(--shadow);
@@ -123,9 +142,9 @@ html[data-font='lg'] {
   width: 100%;
   max-width: 77rem;
   margin-inline: auto;
-  /* 绝对定位的子元素（虚拟滚动的行）不吃 padding，要用同一个值做 left / right；栏宽 ≤ 77rem 时它的包含块宽度和父容器相同，百分比算出来一致 */
-  --chat-pad: clamp(1rem, 9.375% - 2.1875rem, 2.5rem);
-  padding-inline: var(--chat-pad);
+  /* 虚拟滚动的行绝对定位在栏里自己的一层容器里（行是 `inset-x-0`；容器排在「加载更早的」按钮后面，偏移由虚拟列表的
+     scrollMargin 算）。那层容器在这里的内边距里面，所以行不用另外让出左右留白 */
+  padding-inline: clamp(1rem, 9.375% - 2.1875rem, 2.5rem);
 }
 
 @layer base {
@@ -133,6 +152,10 @@ html[data-font='lg'] {
   body,
   #root {
     height: 100%;
+  }
+  /* 原生复选框、单选框、进度条用强调色。写在 <html> 上，var() 取的是当前主题的值，子元素继承算好的颜色 */
+  :root {
+    accent-color: var(--accent);
   }
   body {
     background: var(--bg);
@@ -159,8 +182,15 @@ html[data-font='lg'] {
   [role='button'] {
     cursor: pointer;
   }
-  button:disabled {
+  button:disabled,
+  button[aria-disabled='true'] {
     cursor: not-allowed;
+  }
+  /* 标题折行时各行长短接近，不在下一行只剩一两个字 */
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
   }
   :focus-visible {
     outline: 2px solid var(--accent);
@@ -176,22 +206,66 @@ html[data-font='lg'] {
   }
 }
 
-/* 整页高度：手机上用 dvh，键盘弹起时输入区跟随 */
+/* 整页高度：手机上用 dvh，键盘弹起时输入区跟随（Android 上靠 index.html 视口的 interactive-widget=resizes-content） */
 .h-screen-dvh {
   height: 100vh;
   height: 100dvh;
 }
-.pb-safe {
-  padding-bottom: env(safe-area-inset-bottom);
+
+/* 安全区（刘海、Home 条；横屏 iPhone 的刘海在左边或右边）。都是 utilities 层的工具类，和 p-* / py-* 按 Tailwind 的规则叠：
+   - `pt-safe` / `pb-safe` / `pl-safe` / `pr-safe`：那一边只有安全区，给那一边没有别的内边距的元素；
+   - `pt-safe-N` / `pb-safe-N` / `pl-safe-N` / `pr-safe-N`：那一边取 N 档间距（同 `pt-N`）和安全区的较大值，没有刘海的设备上就是 `pt-N`。
+     元素本来有内边距时用这个，不要把 `py-8` 和 `pb-safe` 写在一起（后者会把底边距盖成安全区，没有刘海时是 0） */
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
 }
-.pt-safe {
-  padding-top: env(safe-area-inset-top);
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@utility pt-safe-* {
+  padding-top: max(calc(var(--spacing) * --value(number)), env(safe-area-inset-top, 0px));
+}
+@utility pb-safe-* {
+  padding-bottom: max(calc(var(--spacing) * --value(number)), env(safe-area-inset-bottom, 0px));
+}
+@utility pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+@utility pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+@utility pl-safe-* {
+  padding-left: max(calc(var(--spacing) * --value(number)), env(safe-area-inset-left, 0px));
+}
+@utility pr-safe-* {
+  padding-right: max(calc(var(--spacing) * --value(number)), env(safe-area-inset-right, 0px));
 }
 
-/* 细滚动条 */
+/* 细滚动条：只给嵌在页面里的次要滚动区（代码块、标签栏、日志框、表格…）。整页 / 整栏的主滚动区不用它，
+   留浏览器默认宽度的滚动条：细滑块太窄，手不稳的人拖不住（DESIGN.md「滚动条」）。
+   滑块对各级底色 ≥ 3:1；轨道透明（macOS 的浮动滚动条本来也不画轨道），所以只看滑块对容器底色的对比度。
+   不要给 scrollbar-color 加过渡：WebKit 每变一次就闪一下 */
 .scroll-thin {
   scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+/* 不支持 scrollbar-color 的浏览器（Safari 26.2 之前）：退回 ::-webkit-scrollbar。
+   要把 scrollbar-width 改回 auto，不然只支持 scrollbar-width 的浏览器会因为 thin 不画 ::-webkit-scrollbar */
+@supports not (scrollbar-color: auto) {
+  .scroll-thin {
+    scrollbar-width: auto;
+  }
+  .scroll-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .scroll-thin::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 4px;
+  }
+  .scroll-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 
 /* ---- Markdown ---- */
@@ -526,9 +600,19 @@ html[data-font='lg'] {
 
 @media (prefers-reduced-motion: reduce) {
   .animate-pulse-soft,
-  .stream-caret::after,
-  .animate-spin {
+  .stream-caret::after {
     animation: none !important;
+  }
+  /* 转圈不停，放慢到 6 秒一圈：停住的转圈看不出还在忙 */
+  .animate-spin {
+    animation-duration: 6s;
+  }
+  /* 过渡只留颜色和透明度：展开箭头的旋转、开关滑块的平移、宽高变化都直接到终态。
+     不在层里，所以压得过 Tailwind 的 transition-* 工具类；没有代码等 transitionend，直接跳到终态不会卡住什么 */
+  *,
+  ::before,
+  ::after {
+    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity, box-shadow, visibility;
   }
   .token-sweep {
     display: none;

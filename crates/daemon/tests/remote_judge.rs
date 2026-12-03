@@ -408,7 +408,9 @@ async fn deleting_a_backend_clears_the_slots_that_point_at_it_in_one_write() {
     assert_eq!((j.extract.as_deref(), j.advisor.as_deref()), (Some("envkey"), Some("envkey")));
     let cfg = td.ctx.config.get();
     assert_eq!((cfg.judge.extract.as_str(), cfg.judge.advisor.as_str(), cfg.judge.triage.as_str()), ("", "", "envkey"));
-    assert!(!file(&td).contains("remote"));
+    // 后端的表和指向它的位置都不在文件里了（文件里别处有 `remote` 这个词，比如 `[update] remote`，所以按写法查）
+    let after = file(&td);
+    assert!(!after.contains("backends.remote") && !after.contains("\"remote\""), "{after}");
     // 选项里也没有了
     let r: NodeConfigResult = phone.call(&td, methods::NODE_GET_CONFIG, json!({})).await.unwrap();
     assert!(r.items.iter().find(|i| i.key == "judge.extract").unwrap().options.iter().all(|o| o != "remote"));

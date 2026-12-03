@@ -15,10 +15,17 @@ pub use session::big_output_text;
 /// `write` 关键词写的文件名，以及每个 turn 写进去的那一行（测试 / e2e 用来对照）。
 pub use session::{write_line, LINK_URL, WRITE_FILE_NAME};
 
-use anycon_agent_api::{Adapter, AdapterConfig, AdapterError, AgentHandle, ProbeContext, Result, SpawnRequest};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use anycon_agent_api::{
+    Adapter, AdapterConfig, AdapterError, AgentHandle, NativeSessionListRequest, ProbeContext, Result, ResumeHandle,
+    SpawnRequest,
+};
 use anycon_protocol::{
     AgentCapabilities, AgentInfo, AgentIssue, AgentStatus, Choice, ConfigOption, ConfigOptionKind, DiagnosticField,
-    ModeInfo, ModeRisk, ModelInfo, ThinkingOptions,
+    ModeInfo, ModeRisk, ModelInfo, NativeSession, SessionImportListResult, ThinkingOptions,
 };
 
 use crate::common::now_ms;
@@ -32,12 +39,16 @@ pub const MODE_PLAN: &str = "plan";
 pub const MODE_YOLO: &str = "yolo";
 pub const ENABLE_HINT: &str = "set agents.mock.enabled = true or ANYCON_MOCK_AGENT=1";
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct MockAdapter;
+type ProjectSessions = HashMap<PathBuf, HashMap<String, NativeSession>>;
+
+#[derive(Debug, Default, Clone)]
+pub struct MockAdapter {
+    sessions: Arc<Mutex<ProjectSessions>>,
+}
 
 impl MockAdapter {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -186,6 +197,8 @@ impl Adapter for MockAdapter {
             structured_output: false,
             env: false,
             rewind: false,
+            fork: true,
+            import: true,
             // 回显里能看到 `system_prompt_append`（README 的「回显」一节）
             system_prompt: true,
             oneshot: true,
@@ -214,12 +227,53 @@ impl Adapter for MockAdapter {
         Ok(OneshotReply { text, input_tokens: Some(0), output_tokens: Some(0), cost_usd: Some(0.0) })
     }
 
+    async fn list_native_sessions(&self, req: NativeSessionListRequest) -> Result<SessionImportListResult> {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        let offset = crate::common::native::offset(req.cursor.as_deref())?;
+        let path = req.cwd.to_string_lossy();
+        let hash = Sha256::digest(path.as_bytes());
+        let digest = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&hash[..12]);
+        let mut sessions: HashMap<_, _> = self.sessions.lock().unwrap().get(&req.cwd).cloned().unwrap_or_default();
+        for index in 1..=3 {
+            let id = format!("mock-native-{digest}-{index}");
+            sessions.entry(id.clone()).or_insert_with(|| NativeSession {
+                agent_session_id: id,
+                title: Some(format!("Mock terminal session {index}")),
+                preview: Some(format!("A terminal conversation in the mock agent ({index})")),
+                updated_ms: 1_700_000_000_000 - index * 60_000,
+                created_ms: None,
+                imported_session_id: None,
+            });
+        }
+        let mut sessions: Vec<_> = sessions.into_values().collect();
+        crate::common::native::sort(&mut sessions);
+        Ok(crate::common::native::page(sessions, offset, req.limit))
+    }
+
+    fn native_resume_handle(&self, id: &str) -> Result<ResumeHandle> {
+        crate::common::native::resume(id, serde_json::Value::Null)
+    }
+
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
         if !req.config.enabled {
             return Err(AdapterError::Spawn(format!("mock agent is disabled: {ENABLE_HINT}")));
         }
         self.validate_settings(&req.agent_info, &req.settings)?;
-        Ok(Box::new(session::MockHandle::start(req)?))
+        let cwd = dunce::canonicalize(&req.cwd).unwrap_or_else(|_| req.cwd.clone());
+        let handle = session::MockHandle::start(req)?;
+        if let Some(resume) = handle.resume_handle() {
+            let id = resume.agent_session_id;
+            self.sessions.lock().unwrap().entry(cwd).or_default().entry(id.clone()).or_insert_with(|| NativeSession {
+                agent_session_id: id,
+                title: None,
+                preview: None,
+                updated_ms: now_ms(),
+                created_ms: None,
+                imported_session_id: None,
+            });
+        }
+        Ok(Box::new(handle))
     }
 }
 

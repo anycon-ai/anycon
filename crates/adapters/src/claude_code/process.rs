@@ -30,6 +30,7 @@ pub const THINKING_OFF: &str = "off";
 
 /// `launch_args` 里 adapter 私有的标记：CLI 是否为这个会话 id 发过 `system/init`。缺省（旧数据）按 `true` 处理。
 pub const MARKER_CONVERSATION_STARTED: &str = "conversation_started";
+pub(crate) const FORK_MESSAGE: &str = "fork_message_uuid";
 
 /// 每个 `claude` 进程固定带的参数（带值的选项一律 `--flag=value`）。
 pub fn base_args() -> Vec<String> {

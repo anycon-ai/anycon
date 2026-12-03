@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { Flag, GitBranch } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { setFollowUp } from '@/features/session/actions'
+import { displayStatus, type SessionDisplayStatus } from '@/features/session/group'
 import { isFollowUp, isUnread } from '@/features/session/marks'
 import { describeMarkError } from '@/lib/errors'
 import { formatRelative } from '@/lib/format'
@@ -11,12 +12,13 @@ import type { SessionItem } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { cn } from '@/ui/cn'
 import { Chip } from '@/ui/Misc'
-import { SessionDot, sessionTone, UnreadDot } from './StatusDot'
+import { SessionDot, SessionStatusIcon, sessionTone, UnreadDot } from './StatusDot'
 
-export function SessionStatusChip({ status, testId, dotOnMobile }: { status: SessionItem['status']; testId?: string; dotOnMobile?: boolean }) {
+export function SessionStatusChip({ status, testId, dotOnMobile }: { status: SessionDisplayStatus; testId?: string; dotOnMobile?: boolean }) {
   const { t } = useTranslation()
   return (
-    <Chip tone={sessionTone(status)} testId={testId} dotOnMobile={dotOnMobile} pulse={status === 'running' || status === 'starting'} title={t(`status.session.${status}`)}>
+    // 图标的形状随状态不同（和左栏的状态点一致）：窄屏上 chip 只剩图标时，状态也不只靠颜色
+    <Chip tone={sessionTone(status)} testId={testId} dotOnMobile={dotOnMobile} pulse={status === 'running' || status === 'starting' || status === 'background'} title={t(`status.session.${status}`)} icon={<SessionStatusIcon status={status} />}>
       {t(`status.session.${status}`)}
     </Chip>
   )
@@ -28,6 +30,7 @@ export function SessionStatusChip({ status, testId, dotOnMobile }: { status: Ses
  */
 export function SessionListItem({ session, showProject }: { session: SessionItem; showProject?: boolean }) {
   const { t, i18n } = useTranslation()
+  const shown = displayStatus(session)
   const nodeParam = useNodeParam(session.node_id)
   const offline = useNodes((n) => n.byId[session.node_id]?.conn !== 'ready')
   const marked = isFollowUp(session)
@@ -41,7 +44,7 @@ export function SessionListItem({ session, showProject }: { session: SessionItem
         data-testid="session-list-item"
       >
         <span className="mt-1.5">
-          <SessionDot status={session.status} />
+          <SessionDot status={shown} />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2">
@@ -69,7 +72,7 @@ export function SessionListItem({ session, showProject }: { session: SessionItem
           </span>
           {session.preview ? <span className="mt-1 line-clamp-1 block text-sm text-fg-muted">{session.preview}</span> : null}
         </span>
-        <SessionStatusChip status={session.status} />
+        <SessionStatusChip status={shown} />
       </Link>
       <button
         type="button"

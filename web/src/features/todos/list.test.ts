@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { todoItem } from '@/test/factories'
-import { flatOrder, groupTodos, inList, openCount, projectsOf } from './list'
+import { flatOrder, groupTodos, inList, NO_FILTERS, openCount, projectsOf } from './list'
 import { LONG_PRESS_MS, SWIPE_DISTANCE, swipeOffset, swipeVerdict } from './swipe'
 import type { ViewTodo } from './types'
 
@@ -30,6 +30,38 @@ describe('grouping', () => {
   it('orders by due time (earliest first, items without a due time after), then by most recent update', () => {
     const g = groupTodos([v({ id: 'old', updated_ms: 1 }), v({ id: 'new', updated_ms: 9 }), v({ id: 'late', due_ms: 500, updated_ms: 1 }), v({ id: 'soon', due_ms: 100, updated_ms: 1 })])
     expect(g.open.map((t) => t.id)).toEqual(['soon', 'late', 'new', 'old'])
+  })
+})
+
+describe('the open item stays put (pinned)', () => {
+  it('keeps its group and position from when it was opened, but shows what it is now', () => {
+    const before = v({ id: 'b', state: 'open', updated_ms: 5 })
+    const now = { ...before, state: 'done' as const, updated_ms: 99 }
+    const g = groupTodos([v({ id: 'a', updated_ms: 9 }), now, v({ id: 'c', updated_ms: 1 })], NO_FILTERS, before)
+    expect(g.open.map((t) => t.id)).toEqual(['a', 'b', 'c'])
+    expect(g.open[1]).toBe(now)
+    expect(g.closed).toEqual([])
+    // 没有打开着的项时照常归位
+    expect(groupTodos([now]).closed.map((t) => t.id)).toEqual(['b'])
+  })
+
+  it('a closed template stays among the repeating items', () => {
+    const tpl = v({ id: 't', repeat: { kind: 'daily', at: '09:00', next_ms: 1 } as never })
+    const g = groupTodos([{ ...tpl, state: 'done' }], NO_FILTERS, tpl)
+    expect(g.repeat.map((t) => t.id)).toEqual(['t'])
+    expect(g.closed).toEqual([])
+  })
+
+  it('stays even when the change takes it out of the filter, but a new filter it never matched hides it', () => {
+    const before = v({ id: 'x', handler: 'twin' } as never)
+    const now = { ...before, handler: 'me' } as ViewTodo
+    expect(groupTodos([now], { ...NO_FILTERS, handler: 'twin' }, before).open).toHaveLength(1)
+    expect(groupTodos([now], { ...NO_FILTERS, project: 'other' }, before).open).toHaveLength(0)
+  })
+
+  it('a pin for another item, or for an item that is gone, changes nothing', () => {
+    const g = groupTodos([v({ id: 'a', state: 'done' })], NO_FILTERS, v({ id: 'gone' }))
+    expect(g.closed.map((t) => t.id)).toEqual(['a'])
   })
 })
 

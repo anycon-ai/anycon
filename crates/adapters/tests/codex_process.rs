@@ -1071,6 +1071,38 @@ async fn resume_only_trusts_the_thread_id_and_the_instructions_marker() {
 }
 
 #[tokio::test]
+async fn native_takeover_injects_the_requested_instructions_before_the_first_turn() {
+    let native_id = "thr-native";
+    let resume = CodexAdapter::new().native_resume_handle(native_id).unwrap();
+    let h = CodexHarness::new();
+    let mut handle =
+        h.spawn(settings(|s| s.system_prompt_append = Some("Answer in French.".into())), Some(resume.clone())).await;
+    assert_eq!(started(&mut handle).await.launch_args["instructions_applied"], "Answer in French.");
+    run_turn(&mut handle, "continue").await;
+    let relevant: Vec<_> = h
+        .stdin_messages()
+        .into_iter()
+        .filter(|m| matches!(m["method"].as_str(), Some("thread/resume" | "thread/inject_items" | "turn/start")))
+        .collect();
+    assert_eq!(
+        relevant.iter().map(|m| m["method"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["thread/resume", "thread/inject_items", "turn/start"]
+    );
+    let inject = &relevant[1]["params"];
+    assert_eq!(inject["threadId"], native_id);
+    assert!(inject["items"][0]["content"][0]["text"].as_str().unwrap().contains("Answer in French."));
+    handle.shutdown().await.unwrap();
+
+    let h = CodexHarness::new().var("FAKE_CODEX_INJECT_FAIL", "1");
+    let mut handle =
+        h.spawn(settings(|s| s.system_prompt_append = Some("Answer in French.".into())), Some(resume)).await;
+    let applied = started(&mut handle).await;
+    assert_eq!(applied.launch_args.get("instructions_applied"), Some(&Value::Null));
+    assert_eq!(h.requests("thread/inject_items").len(), 1);
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn resume_tells_the_thread_about_changed_instructions() {
     let h = CodexHarness::new();
     let resume =
@@ -1565,4 +1597,50 @@ async fn no_context_reset_notice_for_new_or_successfully_resumed_threads() {
     let evs = run_turn(&mut handle, "next").await;
     assert!(error_codes(&evs).is_empty(), "{:?}", error_codes(&evs));
     handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn fork_requests_a_new_thread_at_the_saved_turn_with_new_launch_settings() {
+    let parent = CodexHarness::new().script("real_text_reasoning.jsonl");
+    let mut handle = parent.spawn(SessionSettings::default(), None).await;
+    assert!(!started(&mut handle).await.conversation_started());
+    run_turn(&mut handle, "first turn").await;
+    let snapshot = handle.resume_handle().unwrap();
+    assert_eq!(snapshot.launch_args["fork_turn_id"], "turn-0001");
+    run_turn(&mut handle, "later turn").await;
+    assert_eq!(handle.resume_handle().unwrap().launch_args["fork_turn_id"], "turn-0002");
+    handle.shutdown().await.unwrap();
+
+    let child = CodexHarness::new();
+    let settings = SessionSettings {
+        mode: Some("read_only".into()),
+        system_prompt_append: Some("Use the fork's instructions.".into()),
+        ..Default::default()
+    };
+    let mut req = child.request(settings.clone(), None).await;
+    let cwd = req.cwd.clone();
+    req.fork_from = Some(snapshot.clone());
+    let mut handle = CodexAdapter::with_timings(child.timings).spawn(req).await.unwrap();
+    let resume = started(&mut handle).await;
+    assert_eq!(resume.agent_session_id, "thr-forked");
+    let requests = child.requests("thread/fork");
+    let p = &requests[0]["params"];
+    assert_eq!(p["threadId"], snapshot.agent_session_id);
+    assert_eq!(p["lastTurnId"], "turn-0001");
+    assert_eq!(p["cwd"], cwd.to_string_lossy().as_ref());
+    assert_eq!(p["excludeTurns"], true);
+    assert_eq!(p["sandbox"], "read-only");
+    let injection = child.requests("thread/inject_items");
+    assert_eq!(injection[0]["params"]["threadId"], resume.agent_session_id);
+    assert!(injection[0]["params"]["items"].to_string().contains("Use the fork's instructions."));
+    assert!(child.requests("thread/start").is_empty() && child.requests("thread/resume").is_empty());
+    handle.shutdown().await.unwrap();
+
+    let failed = CodexHarness::new().var("FAKE_CODEX_FORK_FAIL", "1");
+    let mut req = failed.request(settings, None).await;
+    req.fork_from = Some(snapshot);
+    let result = CodexAdapter::with_timings(failed.timings).spawn(req).await;
+    let error = result.err().expect("fork should fail when the source is missing");
+    assert!(error.to_string().contains("no rollout found"), "{error}");
+    assert!(failed.requests("thread/start").is_empty());
 }

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowseEntry, WorkspaceBrowseParams, WorkspaceBrowseResult } from '@/protocol'
@@ -131,7 +131,9 @@ describe('FolderPicker', () => {
     const ws = row('workspace')
     expect(ws).toHaveAttribute('data-linkable', 'false')
     expect(within(ws).queryByTestId('folder-select')).toBeNull()
-    expect(within(ws).getByTestId('folder-unlinkable')).toBeInTheDocument()
+    // 没有具体原因时写笼统的原因：看得见的文字，不只在悬停提示里
+    expect(within(ws).getByTestId('folder-unlinkable')).toHaveTextContent('This folder cannot be linked')
+    expect(within(ws).getByTestId('folder-unlinkable')).not.toHaveAttribute('title')
     await user.click(within(ws).getByTestId('folder-enter'))
     await waitFor(() => expect(names()).toEqual(['proj']))
 
@@ -204,6 +206,38 @@ describe('FolderPicker', () => {
     await user.type(input, '~/notes{Enter}')
     await waitFor(() => expect(browseCalls.at(-1)?.path).toBe('~/notes'))
     expect(onSubmit).not.toHaveBeenCalled()
+    expect(input).toHaveAttribute('enterkeyhint', 'go')
+  })
+
+  it('an Enter that confirms an input-method candidate neither goes nor submits the surrounding form', async () => {
+    const onSubmit = vi.fn((e: { preventDefault: () => void }) => e.preventDefault())
+    render(
+      <form onSubmit={onSubmit}>
+        <FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />
+      </form>,
+    )
+    await screen.findByTestId('folder-list')
+    const input = screen.getByTestId('folder-path')
+    fireEvent.change(input, { target: { value: `${HOME}/code` } })
+    const calls = browseCalls.length
+    // Chrome / Firefox 带 isComposing；Safari 只剩 keyCode 229。两种都 preventDefault（外层表单不会被隐式提交）
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(false)
+    expect(fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })).toBe(false)
+    expect(browseCalls.length).toBe(calls)
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 })
+    await waitFor(() => expect(browseCalls.at(-1)?.path).toBe(`${HOME}/code`))
+  })
+
+  it('draws focus rings inside the scrolling breadcrumb and folder list, where an outside ring would be clipped', async () => {
+    const user = userEvent.setup()
+    render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />)
+    await screen.findByTestId('folder-list')
+    await user.click(within(row('code')).getByTestId('folder-enter'))
+    await waitFor(() => expect(names()).toEqual(['app', 'old-app']))
+    expect(screen.getAllByTestId('folder-crumb')[0]!.className).toContain('focus-visible:-outline-offset-2')
+    expect(within(row('app')).getByTestId('folder-enter').className).toContain('focus-visible:-outline-offset-2')
+    expect(within(row('app')).getByTestId('folder-select').className).toContain('focus-visible:outline-offset-1')
   })
 
   it('keeps the current folder and says why when a typed path is refused (outside the roots / missing)', async () => {
@@ -363,6 +397,25 @@ describe('FolderPicker', () => {
       expect(screen.getByTestId('folder-current-blocked')).toHaveTextContent('Hidden folder')
       expect(screen.getByTestId('folder-select-current')).toBeDisabled()
       expect(screen.getByTestId('folder-select-current')).toHaveAttribute('title', expect.stringContaining('Hidden folder'))
+      // 读屏读到按钮时连同原因
+      expect(screen.getByTestId('folder-select-current')).toHaveAccessibleDescription(/Hidden folder/)
+    })
+
+    it('shows a visible generic reason for a current folder that cannot be linked without a specific reason (older daemons), and links it to the button', async () => {
+      withBlocked([], { path: HOME, linkable: false })
+      render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />)
+      await screen.findByTestId('folder-list')
+      expect(screen.getByTestId('folder-current-blocked')).toHaveTextContent('This folder cannot be linked')
+      expect(screen.getByTestId('folder-select-current')).toHaveAccessibleDescription(/This folder cannot be linked/)
+    })
+
+    it('describes the disabled “Select this folder” of a project folder by its project chip', async () => {
+      withBlocked([], { path: `${HOME}/old`, linkable: false, project: 'old' })
+      render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />)
+      await screen.findByTestId('folder-list')
+      expect(screen.getByTestId('folder-select-current')).toBeDisabled()
+      expect(screen.getByTestId('folder-select-current')).toHaveAccessibleDescription('Project: old')
+      expect(screen.queryByTestId('folder-current-blocked')).toBeNull()
     })
 
     it('has an empty data-blocked on a linkable current folder, and no reason line for a folder that is already a project', async () => {

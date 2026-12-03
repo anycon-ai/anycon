@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project } from '@/protocol'
-import { mockAgent, nodeEntry, project } from '@/test/factories'
+import { mockAgent, nodeEntry, nodeInfo, project, summary } from '@/test/factories'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
@@ -169,5 +169,137 @@ describe('ProjectPage: files', () => {
     unmount()
     mount([project({ name: 'gone', kind: 'linked', missing: true })], 'gone')
     expect(screen.queryByTestId('project-files')).toBeNull()
+  })
+})
+
+describe('ProjectPage: native session import', () => {
+  function nativeProject({ conn = 'ready', canFork = true, supported = true }: {
+    conn?: 'ready' | 'peer_offline'
+    canFork?: boolean
+    supported?: boolean
+  } = {}) {
+    const info = nodeInfo()
+    const agent = mockAgent()
+    if (!agent.capabilities) throw new Error('missing mock agent capabilities')
+    useNodes.setState({
+      byId: {
+        [NODE]: nodeEntry({
+          id: NODE,
+          conn,
+          projects: [project({ name: 'plain' })],
+          info: { ...info, capabilities: { ...info.capabilities, session_import: true } },
+          agents: [mockAgent({ capabilities: { ...agent.capabilities, import: supported, fork: canFork } })],
+        }),
+      },
+      order: [NODE],
+      loaded: true,
+    })
+    return render(<ProjectPage project="plain" />)
+  }
+
+  it('shows the terminal metadata, sends copy mode, and opens the new session', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['session.import_list'] = (params) => (params as { cursor?: string }).cursor ? {
+      sessions: [{ agent_session_id: 'old', preview: 'Older conversation', imported_session_id: 'sess_taken', updated_ms: 2 }],
+    } : {
+      sessions: [{ agent_session_id: 'native', title: 'Terminal title', preview: 'First message', updated_ms: Date.now() }],
+      next_cursor: 'next',
+    }
+    rpc.handlers['session.import'] = () => summary({ id: 'sess_imported' })
+    nativeProject()
+    await user.click(screen.getByTestId('project-native-import'))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(await dialog.findByText('Terminal title')).toBeInTheDocument()
+    expect(dialog.getByText('First message')).toBeInTheDocument()
+    expect(dialog.getByText(/cannot detect an open terminal session/)).toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: 'Load more' }))
+    expect(await dialog.findByRole('link', { name: /already in anycon/i })).toHaveAttribute('href', expect.stringContaining('sess_taken'))
+    await user.click(dialog.getByText('Terminal title'))
+    await user.click(dialog.getByText('Import a copy', { exact: true }))
+    await user.click(dialog.getByRole('button', { name: 'Import session' }))
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/n/$node/s/$session', params: { node: 'nnnnnnnn', session: 'sess_imported' } }))
+    expect(rpc.calls.find((c) => c.method === 'session.import')?.params).toEqual({
+      project: 'plain', agent: 'mock', agent_session_id: 'native', copy: true,
+    })
+  })
+
+  it('describes unavailable copy support and disables taking over an occupied session', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['session.import_list'] = () => ({
+      sessions: [{ agent_session_id: 'taken', title: 'Already open', imported_session_id: 'sess_taken', updated_ms: 1 }],
+    })
+    nativeProject({ canFork: false })
+    await user.click(screen.getByTestId('project-native-import'))
+    await user.click(await screen.findByText('Already open'))
+    expect(screen.getByText('This agent does not support forking.')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /import a copy/i })).toBeDisabled()
+    expect(screen.getByRole('radio', { name: /take over/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Import session' })).toBeDisabled()
+  })
+
+  it('skips empty pages both on open and when loading more', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['session.import_list'] = (params) => {
+      const { cursor } = params as { cursor?: string }
+      if (cursor === 'first') return { sessions: [{ agent_session_id: 'one', title: 'First match', updated_ms: 2 }], next_cursor: 'more' }
+      if (cursor === 'last') return { sessions: [{ agent_session_id: 'two', title: 'Next match', updated_ms: 1 }] }
+      return { sessions: [], next_cursor: cursor === 'more' ? 'last' : 'first' }
+    }
+    nativeProject()
+    await user.click(screen.getByTestId('project-native-import'))
+    expect(await screen.findByText('First match')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByText('Next match')).toBeInTheDocument()
+    expect(screen.getByText('First match')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+  })
+
+  it('bounds empty-page requests and offers to continue from the saved cursor', async () => {
+    const user = userEvent.setup()
+    rpc.handlers['session.import_list'] = (params) => {
+      const { cursor } = params as { cursor?: string }
+      const page = Number(cursor ?? 0)
+      return page < 5 ? { sessions: [], next_cursor: String(page + 1) } : { sessions: [] }
+    }
+    nativeProject()
+    await user.click(screen.getByTestId('project-native-import'))
+    expect(await screen.findByText(/No matching sessions in the last few pages/)).toBeInTheDocument()
+    expect(rpc.methods().filter((m) => m === 'session.import_list')).toHaveLength(5)
+    await user.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByText('No terminal sessions in this project directory.')).toBeInTheDocument()
+    expect(rpc.calls.filter((c) => c.method === 'session.import_list').at(-1)?.params).toMatchObject({ cursor: '5' })
+  })
+
+  it.each([
+    { code: 'not_found' as const, message: 'This terminal session was not found in the project directory.' },
+    { code: 'agent_unavailable' as const, message: 'This agent could not check terminal sessions. Try again.' },
+  ])('explains $code after clicking import', async ({ code, message }) => {
+    const user = userEvent.setup()
+    rpc.handlers['session.import_list'] = () => ({ sessions: [{ agent_session_id: 'one', title: 'First match', updated_ms: 2 }] })
+    rpc.handlers['session.import'] = () => { throw rpcError(code) }
+    nativeProject()
+    await user.click(screen.getByTestId('project-native-import'))
+    await user.click(await screen.findByText('First match'))
+    await user.click(screen.getByRole('button', { name: 'Import session' }))
+    expect(await screen.findByText(message)).toBeInTheDocument()
+  })
+
+  it('explains why a symlinked Claude projects directory cannot be listed', async () => {
+    rpc.handlers['session.import_list'] = () => { throw rpcError('agent_unavailable', undefined, 'native_projects_symlink') }
+    nativeProject()
+    await userEvent.setup().click(screen.getByTestId('project-native-import'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('projects directory is a symbolic link')
+  })
+
+  it.each([
+    { supported: false, conn: 'ready' as const, message: 'This agent does not support importing terminal sessions.', lists: false },
+    { supported: true, conn: 'peer_offline' as const, message: 'The node is offline. Reconnect it to list terminal sessions.', lists: false },
+    { supported: true, conn: 'ready' as const, message: 'No terminal sessions in this project directory.', lists: true },
+  ])('shows $message', async ({ supported, conn, message, lists }) => {
+    rpc.handlers['session.import_list'] = () => ({ sessions: [] })
+    nativeProject({ supported, conn })
+    await userEvent.setup().click(screen.getByTestId('project-native-import'))
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(rpc.methods().includes('session.import_list')).toBe(lists)
   })
 })

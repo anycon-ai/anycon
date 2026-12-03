@@ -115,7 +115,7 @@ export function useUnlock(node: string, deviceName: string, onDone: (nodeId: str
         latest.current.onDone(res.nodeId)
       } catch (e) {
         if (!alive()) return
-        const error = e instanceof EnrollError ? e : new EnrollError('hub_unavailable', e instanceof Error ? e.message : String(e))
+        const error = e instanceof EnrollError ? e : new EnrollError('hub_unavailable', e instanceof Error ? e.message : String(e), {}, { cause: e })
         if (!(e instanceof EnrollError)) console.error('anycon: enrollment failed unexpectedly', e)
         // 二维码到期了 / 连接断了重连：换一个新的，用户不用点什么。页面在后台就不换了（没人看得见），回来由用户点
         if (req.entry === 'scan' && restartsByItself(error.code) && autoRestarts.current < MAX_AUTO_RESTARTS) {

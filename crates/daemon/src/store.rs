@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use anycon_agent_api::ResumeHandle;
 use anycon_protocol::{
-    AgentInfo, AuditEntry, DeviceKind, Event, SearchHit, SessionEvent, SessionSettings, SessionStatus, UsageTotals,
-    WorktreeState,
+    AgentInfo, AuditEntry, DeviceKind, Event, SearchHit, SessionEvent, SessionForkSource, SessionSettings,
+    SessionStatus, UsageTotals, WorktreeState,
 };
 use futures::TryStreamExt;
 use serde_json::Value;
@@ -39,6 +39,8 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error("could not make a database snapshot before migration")]
+    UpdateSnapshot,
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -84,6 +86,12 @@ pub struct SessionRow {
     pub worktree_id: Option<String>,
     /// 会话从哪一项派出（`todo.dispatch`，docs/spec/daemon.md § 22.3）。只在创建时写，之后不变；这一项被删除后原样留着。
     pub todo_id: Option<String>,
+    pub forked_from: Option<SessionForkSource>,
+    pub imported_from: Option<anycon_protocol::SessionImportSource>,
+    /// 创建这个会话的会话。只在创建时写，之后不变；那个会话被删除后原样留着。
+    pub origin_session: Option<String>,
+    pub pending_fork: Option<ResumeHandle>,
+    pub fork_source_reused: bool,
 }
 
 impl SessionRow {
@@ -224,7 +232,10 @@ pub struct WorktreeRow {
     pub base: String,
     /// 展示名（短引用名，或提交的前 12 位）：对外的 `SessionWorktree.base` / `WorktreeInfo.base`、合并提交信息都用它。
     pub base_display: String,
+    /// 创建时解析的比较基准，也是 base 引用失效时的回退。
     pub base_sha: String,
+    /// 分支创建提交。普通 worktree 和旧记录缺省等于 base_sha。
+    pub start_sha: Option<String>,
     /// 所属会话；会话删除之后为空。
     pub session_id: Option<String>,
     pub state: WorktreeState,
@@ -340,9 +351,32 @@ async fn applied_version(pool: &SqlitePool) -> Option<i64> {
         .flatten()
 }
 
+async fn snapshot_before_migration(pool: &SqlitePool, snapshot: &Path) -> Result<()> {
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let parent = snapshot.parent().ok_or(StoreError::UpdateSnapshot)?;
+        let temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| StoreError::UpdateSnapshot)?;
+        let path = temp.path().to_str().ok_or(StoreError::UpdateSnapshot)?;
+        sqlx::query("VACUUM INTO ?").bind(path).execute(pool).await.map_err(|_| StoreError::UpdateSnapshot)?;
+        crate::update::trial::save_snapshot(temp, snapshot).map_err(|_| StoreError::UpdateSnapshot)
+    }
+    #[cfg(not(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    {
+        let _ = (pool, snapshot);
+        Err(StoreError::UpdateSnapshot)
+    }
+}
+
 impl Store {
     /// 打开（必要时创建）数据库并跑迁移。
     pub async fn open(path: &Path) -> Result<Store> {
+        Self::open_for_update(path, None).await
+    }
+
+    pub(crate) async fn open_for_update(path: &Path, snapshot: Option<&Path>) -> Result<Store> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -356,6 +390,9 @@ impl Store {
         let pool = SqlitePoolOptions::new().max_connections(8).connect_with(opts).await?;
         let migrator = sqlx::migrate!("./migrations");
         let before = applied_version(&pool).await;
+        if let Some(snapshot) = snapshot.filter(|_| migrator.iter().any(|m| m.version > before.unwrap_or(0))) {
+            snapshot_before_migration(&pool, snapshot).await?;
+        }
         match migrator.run(&pool).await {
             Ok(()) => {}
             Err(sqlx::migrate::MigrateError::VersionMissing(version)) => {
@@ -378,6 +415,13 @@ impl Store {
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(crate) async fn update_jobs_idle(&self) -> Result<bool> {
+        Ok(!sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM jobs WHERE status = 'running')")
+            .fetch_one(&self.pool)
+            .await?)
     }
 
     /// 清单写入的锁（见 `todos.rs`）。
@@ -433,14 +477,57 @@ impl Store {
     // ---------------- sessions ----------------
 
     pub async fn upsert_session(&self, s: &SessionRow) -> Result<()> {
-        sqlx::query(
+        Self::bind_session(s)?.execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// 给列表里的原生会话标记当前占用者。归档也占用，按 agent 区分 id 命名空间。
+    pub(crate) async fn native_session_owners(
+        &self,
+        agent: &str,
+        sessions: &[anycon_protocol::NativeSession],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        let ids = serde_json::to_string(&sessions.iter().map(|s| &s.agent_session_id).collect::<Vec<_>>())?;
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT agent_session_id, min(id) FROM sessions \
+             WHERE agent = ? AND agent_session_id IN (SELECT value FROM json_each(?)) GROUP BY agent_session_id",
+        )
+        .bind(agent)
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// 接管的查重和写入共享一个写事务；两个客户端不能同时占用同一份原生会话。
+    pub(crate) async fn insert_native_session(&self, row: &SessionRow) -> Result<Option<String>> {
+        let Some(native_id) = &row.agent_session_id else {
+            self.upsert_session(row).await?;
+            return Ok(None);
+        };
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let owner =
+            sqlx::query_scalar("SELECT id FROM sessions WHERE agent = ? AND agent_session_id = ? ORDER BY id LIMIT 1")
+                .bind(&row.agent)
+                .bind(native_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if owner.is_none() {
+            Self::bind_session(row)?.execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(owner)
+    }
+
+    fn bind_session(s: &SessionRow) -> Result<sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>> {
+        Ok(sqlx::query(
             "INSERT INTO sessions (id, project, agent, title, title_locked, status, archived, settings, agent_session_id, launch_args, \
-             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id, forked_from, pending_fork, fork_source_reused, imported_from, origin_session) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(id) DO UPDATE SET project=excluded.project, project_loc=excluded.project_loc, title=excluded.title, title_locked=excluded.title_locked, \
              status=excluded.status, archived=excluded.archived, settings=excluded.settings, agent_session_id=excluded.agent_session_id, \
              launch_args=excluded.launch_args, updated_ms=excluded.updated_ms, last_seq=excluded.last_seq, \
              next_turn_id=excluded.next_turn_id, usage=excluded.usage, preview=excluded.preview, worktree_id=excluded.worktree_id, \
-             follow_up=excluded.follow_up, read_seq=excluded.read_seq",
+             follow_up=excluded.follow_up, read_seq=excluded.read_seq, pending_fork=excluded.pending_fork, fork_source_reused=excluded.fork_source_reused",
         )
         .bind(&s.id)
         .bind(&s.project)
@@ -463,9 +550,11 @@ impl Store {
         .bind(s.follow_up)
         .bind(s.read_seq as i64)
         .bind(&s.todo_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        .bind(s.forked_from.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(s.pending_fork.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(s.fork_source_reused)
+        .bind(s.imported_from.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(&s.origin_session))
     }
 
     fn row_to_session(r: &sqlx::sqlite::SqliteRow) -> Result<SessionRow> {
@@ -494,6 +583,23 @@ impl Store {
             preview: r.try_get("preview")?,
             worktree_id: r.try_get("worktree_id")?,
             todo_id: r.try_get("todo_id")?,
+            origin_session: r.try_get("origin_session")?,
+            forked_from: r
+                .try_get::<Option<String>, _>("forked_from")?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+            imported_from: r
+                .try_get::<Option<String>, _>("imported_from")?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+            pending_fork: r
+                .try_get::<Option<String>, _>("pending_fork")?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+            fork_source_reused: r.try_get("fork_source_reused")?,
         })
     }
 
@@ -1367,6 +1473,19 @@ impl Store {
     /// 某一个绑不上（被别的会话抢先、或已经被删）时整个事务回滚，返回 `Ok(Err(那个 blob 的 id))`。
     pub async fn blobs_bind(&self, session_id: &str, ids: &[String]) -> Result<std::result::Result<(), String>> {
         let mut tx = self.pool.begin().await?;
+        if let Some(id) = Self::bind_blob_rows(&mut tx, session_id, ids).await? {
+            tx.rollback().await?;
+            return Ok(Err(id));
+        }
+        tx.commit().await?;
+        Ok(Ok(()))
+    }
+
+    async fn bind_blob_rows(
+        tx: &mut sqlx::SqliteConnection,
+        session_id: &str,
+        ids: &[String],
+    ) -> Result<Option<String>> {
         for id in ids {
             let n =
                 sqlx::query("UPDATE blobs SET session_id = ? WHERE id = ? AND (session_id IS NULL OR session_id = ?)")
@@ -1377,12 +1496,10 @@ impl Store {
                     .await?
                     .rows_affected();
             if n == 0 {
-                tx.rollback().await?;
-                return Ok(Err(id.clone()));
+                return Ok(Some(id.clone()));
             }
         }
-        tx.commit().await?;
-        Ok(Ok(()))
+        Ok(None)
     }
 
     /// 删一个**还没被引用**的 blob 行；返回是否删掉了（已被引用或不存在 = false）。
@@ -1477,6 +1594,7 @@ impl Store {
             rel_path: r.try_get("rel_path")?,
             branch: r.try_get("branch")?,
             base_sha: r.try_get("base_sha")?,
+            start_sha: r.try_get("start_sha")?,
             base_display: {
                 let base: String = r.try_get("base")?;
                 let display: Option<String> = r.try_get("base_display")?;
@@ -1491,10 +1609,10 @@ impl Store {
         })
     }
 
-    const WORKTREE_UPSERT: &'static str = "INSERT INTO worktrees (id, project_loc, project, rel_path, branch, base, base_display, base_sha, session_id, state, dev, ino, git_pointer, created_ms) \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+    const WORKTREE_UPSERT: &'static str = "INSERT INTO worktrees (id, project_loc, project, rel_path, branch, base, base_display, base_sha, start_sha, session_id, state, dev, ino, git_pointer, created_ms) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
          ON CONFLICT(id) DO UPDATE SET project_loc=excluded.project_loc, project=excluded.project, rel_path=excluded.rel_path, \
-         branch=excluded.branch, base=excluded.base, base_display=excluded.base_display, base_sha=excluded.base_sha, session_id=excluded.session_id, \
+         branch=excluded.branch, base=excluded.base, base_display=excluded.base_display, base_sha=excluded.base_sha, start_sha=excluded.start_sha, session_id=excluded.session_id, \
          state=excluded.state, dev=excluded.dev, ino=excluded.ino, git_pointer=excluded.git_pointer";
 
     fn bind_worktree<'q>(
@@ -1509,6 +1627,7 @@ impl Store {
             .bind(&w.base)
             .bind(&w.base_display)
             .bind(&w.base_sha)
+            .bind(&w.start_sha)
             .bind(&w.session_id)
             .bind(worktree_state_str(w.state))
             .bind(w.identity.map(|(d, _)| d as i64))
@@ -1522,15 +1641,29 @@ impl Store {
         Ok(())
     }
 
-    /// 会话行和它的 worktree 行一起写（`session.create { workspace: worktree }`）：先写 worktree 行，再写会话行。
-    /// 两张表之间没有外键；会话行写失败时 worktree 行也要撤掉，调用方负责（见 `Sessions::create`）。
+    /// 写入没有首条附件的会话和 worktree。
     pub async fn insert_session_with_worktree(&self, s: &SessionRow, w: &WorktreeRow) -> Result<()> {
-        self.upsert_worktree(w).await?;
-        if let Err(e) = self.upsert_session(s).await {
-            let _ = self.delete_worktree(&w.id).await;
-            return Err(e);
+        self.insert_session_with_resources(s, Some(w), &[]).await.map(|_| ())
+    }
+
+    /// 会话、worktree 预留和首条消息的附件绑定一起提交。绑定失败回滚全部，返回失败的 blob id。
+    pub(crate) async fn insert_session_with_resources(
+        &self,
+        s: &SessionRow,
+        worktree: Option<&WorktreeRow>,
+        blob_ids: &[String],
+    ) -> Result<Option<String>> {
+        let mut tx = self.pool.begin().await?;
+        Self::bind_session(s)?.execute(&mut *tx).await?;
+        if let Some(w) = worktree {
+            Self::bind_worktree(sqlx::query(Self::WORKTREE_UPSERT), w).execute(&mut *tx).await?;
         }
-        Ok(())
+        if let Some(id) = Self::bind_blob_rows(&mut tx, &s.id, blob_ids).await? {
+            tx.rollback().await?;
+            return Ok(Some(id));
+        }
+        tx.commit().await?;
+        Ok(None)
     }
 
     pub async fn get_worktree(&self, id: &str) -> Result<Option<WorktreeRow>> {
@@ -1674,7 +1807,7 @@ impl ImportTx {
     pub async fn insert_session(&mut self, s: &SessionRow) -> Result<bool> {
         let n = sqlx::query(
             "INSERT INTO sessions (id, project, agent, title, title_locked, status, archived, settings, agent_session_id, launch_args, \
-             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id, forked_from, pending_fork, imported_from, origin_session) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(id) DO NOTHING",
         )
         .bind(&s.id)
@@ -1698,6 +1831,10 @@ impl ImportTx {
         .bind(s.follow_up)
         .bind(s.read_seq as i64)
         .bind(&s.todo_id)
+        .bind(s.forked_from.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(s.pending_fork.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(s.imported_from.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(&s.origin_session)
         .execute(&mut *self.tx)
         .await?
         .rows_affected();
@@ -1951,6 +2088,11 @@ mod tests {
             settings: SessionSettings { model: Some("m".into()), ..Default::default() },
             agent_session_id: Some("agent-1".into()),
             launch_args: serde_json::json!({"a": 1}),
+            forked_from: None,
+            imported_from: None,
+            origin_session: None,
+            pending_fork: None,
+            fork_source_reused: false,
             created_ms: 1,
             updated_ms: 2,
             last_seq: 0,
@@ -2318,6 +2460,7 @@ mod tests {
             base: "refs/remotes/origin/main".into(),
             base_display: "origin/main".into(),
             base_sha: "abc123".into(),
+            start_sha: None,
             session_id: session.map(String::from),
             state: WorktreeState::Creating,
             identity: None,
@@ -2365,6 +2508,20 @@ mod tests {
         ] {
             assert_eq!(parse_worktree_state(worktree_state_str(st)), st);
         }
+    }
+
+    #[tokio::test]
+    async fn failed_blob_binding_rolls_back_the_session_and_worktree_reservation() {
+        let (_d, s) = temp_store().await;
+        let mut sess = row("s1", Some("proj"));
+        let w = wt_row("wt_a", Some("s1"));
+        sess.worktree_id = Some(w.id.clone());
+        let missing = "expired-blob".to_owned();
+        let failure = s.insert_session_with_resources(&sess, Some(&w), std::slice::from_ref(&missing)).await.unwrap();
+        assert_eq!(failure, Some(missing));
+        assert!(s.get_session(&sess.id).await.unwrap().is_none());
+        assert!(s.list_worktrees().await.unwrap().is_empty());
+        assert_eq!(s.insert_session_with_resources(&sess, Some(&w), &[]).await.unwrap(), None);
     }
 
     #[tokio::test]

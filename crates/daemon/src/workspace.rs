@@ -49,6 +49,29 @@ use crate::util::{fmt_compact, now_ms, parse_compact};
 
 pub const TRASH_DIR: &str = ".trash";
 pub const SCRATCH_DIR: &str = ".scratch";
+pub(crate) const SCRATCH_FORK_PREFIX: &str = ".fork-";
+pub(crate) const SCRATCH_FORK_DEPTH: usize = 128;
+
+fn clean_abandoned_forks(root: &Path) {
+    let path = root.join(SCRATCH_DIR);
+    #[cfg(unix)]
+    let Ok(dir) = crate::fsopen::open_dir_chain(root, &path, &[]) else {
+        return;
+    };
+    let Ok((real, names)) = crate::fsopen::list_dir_verified(&path, root) else { return };
+    if real != path {
+        return;
+    }
+    for name in names.into_iter().filter(|name| name.to_str().is_some_and(|s| s.starts_with(SCRATCH_FORK_PREFIX))) {
+        #[cfg(unix)]
+        let result = crate::fsopen::remove_dir_at_with_depth(&dir, &name, SCRATCH_FORK_DEPTH).map(|_| ());
+        #[cfg(windows)]
+        let result = std::fs::remove_dir_all(path.join(&name));
+        if let Err(e) = result {
+            tracing::warn!(path = %path.join(&name).display(), error = %e, "cannot remove a leftover scratch fork");
+        }
+    }
+}
 /// 有缓存（哪怕过期）时 `workspace.list` 前台最多等多久，超了先返回缓存的旧值。
 const GIT_FRONT_BUDGET: Duration = Duration::from_millis(50);
 /// 没有任何缓存（冷启动）时前台最多等多久（每个项目各自算，互相并行）；超了先不带 `git` 返回，算完之后发
@@ -272,6 +295,10 @@ impl Workspace {
         std::fs::create_dir_all(root.join(TRASH_DIR))?;
         std::fs::create_dir_all(root.join(SCRATCH_DIR))?;
         let root = crate::sys::canonicalize(root)?;
+        let scratch_root = root.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || clean_abandoned_forks(&scratch_root)).await {
+            tracing::warn!(error = %e, "cannot clean up leftover scratch forks");
+        }
         let roots = {
             let cfg = config.get();
             let planned = crate::wsroots::plan_with(
@@ -397,6 +424,11 @@ impl Workspace {
     #[cfg(any(test, feature = "testing"))]
     pub fn ns_lock_for_test(&self) -> &tokio::sync::Mutex<()> {
         &self.ns_lock
+    }
+
+    /// 提交需要项目位置保持有效的记录之前持有；不在持锁时调用 agent。
+    pub(crate) async fn lock_namespace(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.ns_lock.lock().await
     }
 
     // ---------------- 路径安全 ----------------

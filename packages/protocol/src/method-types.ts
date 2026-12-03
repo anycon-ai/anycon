@@ -56,6 +56,8 @@ import type {
   NodeSetJudgeBackendParams,
   NodeStats,
   NodeTwinLinkCodeResult,
+  NodeUpdateChanged,
+  NodeUpdateStatus,
   PairAck,
   PermissionListParams,
   PermissionListResult,
@@ -106,11 +108,15 @@ import type {
   SessionDiffParams,
   SessionDiffResult,
   SessionEvent,
+  SessionForkParams,
   SessionGitStatus,
   SessionGitStatusParams,
   SessionHistoryParams,
   SessionHistoryResult,
   SessionIdParams,
+  SessionImportListParams,
+  SessionImportListResult,
+  SessionImportParams,
   SessionListParams,
   SessionListResult,
   SessionMarkReadParams,
@@ -185,6 +191,7 @@ import type {
 /** C→D 请求方法。 */
 export interface RequestMethods {
   'node.info': { params: Empty; result: NodeInfo }
+  'node.update': { params: Empty; result: NodeUpdateStatus }
   'node.devices': { params: Empty; result: NodeDevicesResult }
   'node.revoke_device': { params: NodeRevokeDeviceParams; result: Empty }
   'node.pair_begin': { params: NodePairBeginParams; result: NodePairBeginResult }
@@ -227,6 +234,9 @@ export interface RequestMethods {
   'session.list': { params: SessionListParams; result: SessionListResult }
   'session.get': { params: SessionIdParams; result: SessionSummary }
   'session.create': { params: SessionCreateParams; result: SessionSummary }
+  'session.fork': { params: SessionForkParams; result: SessionSummary }
+  'session.import_list': { params: SessionImportListParams; result: SessionImportListResult }
+  'session.import': { params: SessionImportParams; result: SessionSummary }
   'session.send': { params: SessionSendParams; result: SessionSendResult }
   'session.cancel': { params: SessionIdParams; result: Empty }
   'session.set_settings': { params: SessionSetSettingsParams; result: SessionSetSettingsResult }
@@ -301,6 +311,7 @@ export interface RequestMethods {
 /** D→C 通知方法（没有响应）。 */
 export interface NotificationMethods {
   'pair.ack': { params: PairAck }
+  'node.update_changed': { params: NodeUpdateChanged }
   'node.enroll_requested': { params: EnrollInfo }
   'node.enroll_resolved': { params: NodeEnrollResolved }
   'node.security_event': { params: NodeSecurityEvent }

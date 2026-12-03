@@ -328,18 +328,21 @@ impl Default for NotifyConfig {
     }
 }
 
-/// `[update]`：更新检查（ADR-57，docs/spec/daemon.md § 24）。热加载。不在远程修改的白名单里：
-/// 要不要联系 anycon.ai 是机器主人在 `config.toml` / 环境变量里的决定。
+/// `[update]`：更新检查与安装（docs/spec/daemon.md § 24）。热加载。仅机器主人可以改。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateConfig {
     /// `false` = daemon 不向 anycon.ai 请求版本信息。环境变量 `ANYCON_UPDATE_CHECK=0` 同样关掉它（[`crate::update`]）。
     pub check: bool,
+    /// 自动安装发现的正式版本。
+    pub auto: bool,
+    /// 允许普通已配对设备触发安装已知的新版本。
+    pub remote: bool,
 }
 
 impl Default for UpdateConfig {
     fn default() -> Self {
-        Self { check: true }
+        Self { check: true, auto: false, remote: true }
     }
 }
 
@@ -1062,7 +1065,7 @@ pub fn edit_toml(
 /// 默认的 `config.toml` 文本（`anycon init` 用）。
 pub fn default_config_toml(hub_url: Option<&str>, node_name: Option<&str>, workspace_root: &str) -> String {
     let mut s = String::new();
-    s.push_str("# anycon daemon 配置。热加载的键：workspace.link_roots workspace.trash_retention_days workspace.scratch_retention_days hub.group sessions.* permissions.* notify.* worktree.* enroll.* preview.* rules.* update.check log.level agents.probe_interval agents.<id>.default_* agents.<id>.enabled agents.<id>.start_timeout agents.<id>.dangerous_modes\n\n");
+    s.push_str("# anycon daemon 配置。热加载的键：workspace.link_roots workspace.trash_retention_days workspace.scratch_retention_days hub.group sessions.* permissions.* notify.* worktree.* enroll.* preview.* rules.* update.* log.level agents.probe_interval agents.<id>.default_* agents.<id>.enabled agents.<id>.start_timeout agents.<id>.dangerous_modes\n\n");
     s.push_str("[hub]\n");
     match hub_url {
         Some(u) => s.push_str(&format!("url = {}\n", toml_str(u))),
@@ -1124,9 +1127,11 @@ pub fn default_config_toml(hub_url: Option<&str>, node_name: Option<&str>, works
     s.push_str("\n[notify]\nturn_finished = \"when_unwatched\"\nsession_idle_after = \"30m\"\n");
     s.push_str("\n[update]\n");
     s.push_str("# 每天一次向 https://anycon.ai/releases.json 询问有没有新版本，有就在 anycon doctor 和 Web UI 的「关于」里提示；\n");
-    s.push_str("# 不下载、不安装。请求只带 User-Agent（版本、系统、架构）；anycon.ai 和它前面的网络服务商看得到 IP 地址和时间。\n");
+    s.push_str("# 检查请求只带 User-Agent（版本、系统、架构）；anycon.ai 和它前面的网络服务商看得到 IP 地址和时间。\n");
     s.push_str("# false = 不检查（环境变量 ANYCON_UPDATE_CHECK=0 同样关掉）。热加载\n");
     s.push_str("check = true\n");
+    s.push_str("# 自动安装已发现的正式版本（安装脚本版）。安装时从 GitHub 下载，空闲后重启。热加载\nauto = false\n");
+    s.push_str("# 允许已配对设备触发安装已发现的正式版本。热加载\nremote = true\n");
     s.push_str("\n[log]\nlevel = \"info\"\nretention_days = 7\n");
     s
 }
@@ -1182,7 +1187,7 @@ pub fn is_hot_key(key: &str) -> bool {
         || key.starts_with("judge.")
         || key == "twin.enabled"
         || key == "twin.accept_links"
-        || key == "update.check"
+        || matches!(key, "update.check" | "update.auto" | "update.remote")
         || key == "log.level"
     {
         return true;

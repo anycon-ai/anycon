@@ -594,6 +594,11 @@ fn apply(
         read_seq: 0, // 事件写完后 `finish_session` 把它推到 last_seq
         settings: file.settings.clone(),
         agent_session_id: None,
+        forked_from: file.forked_from.clone(),
+        imported_from: file.imported_from.clone(),
+        origin_session: file.origin_session.clone(),
+        pending_fork: None,
+        fork_source_reused: false,
         launch_args: serde_json::Value::Null,
         created_ms: file.created_ms,
         updated_ms: file.updated_ms,
@@ -961,6 +966,9 @@ fn validate_worktree(w: &WorktreeFile, has_project: bool) -> Result<(), String> 
     if !crate::worktree::is_hex_oid(&w.base_sha) {
         return Err("worktree.base_sha is not a commit id".into());
     }
+    if w.start_sha.as_deref().is_some_and(|sha| !crate::worktree::is_hex_oid(sha)) {
+        return Err("worktree.start_sha is not a commit id".into());
+    }
     if w.base_display.len() > 255 || w.base_display.chars().any(char::is_control) {
         return Err("worktree.base_display is not a plain name".into());
     }
@@ -1047,6 +1055,7 @@ fn worktree_row(w: &WorktreeFile, project: &str, session_id: &str) -> WorktreeRo
         base: w.base.clone(),
         base_display: w.base_display.clone(),
         base_sha: w.base_sha.clone(),
+        start_sha: w.start_sha.clone(),
         session_id: Some(session_id.to_string()),
         state,
         identity: None,
@@ -1155,6 +1164,7 @@ mod tests {
             base: base.into(),
             base_display: "main".into(),
             base_sha: sha.into(),
+            start_sha: None,
             rel_path: rel.into(),
             state: WorktreeState::Active,
             created_ms: 1,

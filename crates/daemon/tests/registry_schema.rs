@@ -14,7 +14,9 @@ use std::time::Duration;
 use anycon_daemon::judge::{JudgeReply, Usage};
 use anycon_daemon::testutil::{FakeHubLink, FakeJudgeBackend, TestClient, TestDaemon};
 use anycon_protocol::methods::{self, Direction, REGISTRY};
-use anycon_protocol::{DeviceKind, EnrollFrame, EnrollHint, EnrollMethod, Event, SessionEvent, ToolCategory};
+use anycon_protocol::{
+    DeviceKind, EnrollFrame, EnrollHint, EnrollMethod, Event, NativeSession, SessionEvent, ToolCategory,
+};
 use jsonschema::Validator;
 use serde_json::{json, Value};
 
@@ -32,6 +34,11 @@ const NOT_CALLED: &[(&str, &str)] = &[
     (
         methods::NODE_REVOKE_DEVICE,
         "needs a paired device; its result is `Empty` like every other `result: None` method, and tests/hub_flow.rs covers the call",
+    ),
+    (
+        methods::NODE_UPDATE,
+        "needs a script-installed release and a known newer version; the embedded fixture cannot self-update. \
+         tests/update_check.rs covers the RPC rejection paths, and NodeInfo exercises the same NodeUpdateStatus schema",
     ),
     (
         methods::NODE_TWIN_LINK_CODE,
@@ -217,6 +224,35 @@ async fn walk_workspace(w: &mut Walk<'_>, td: &TestDaemon) {
     w.call(methods::WORKSPACE_UNLINK, json!({ "name": "linked-proj" })).await;
 }
 
+async fn walk_native_sessions(w: &mut Walk<'_>) {
+    let cwd = w.td.ctx.workspace.project_path("proj").unwrap();
+    w.td.fake.native_sessions.lock().unwrap().push((
+        cwd,
+        NativeSession {
+            agent_session_id: "terminal-walk".into(),
+            title: Some("From the terminal".into()),
+            preview: Some("First message".into()),
+            updated_ms: 2,
+            created_ms: Some(1),
+            imported_session_id: None,
+        },
+    ));
+    let params = json!({ "project": "proj", "agent": "fake" });
+    let list = w.call(methods::SESSION_IMPORT_LIST, params.clone()).await;
+    assert_eq!(list["sessions"][0]["agent_session_id"], "terminal-walk");
+    let s = w
+        .call(
+            methods::SESSION_IMPORT,
+            json!({
+                "project": "proj", "agent": "fake", "agent_session_id": "terminal-walk", "settings": { "mode": "ask" },
+            }),
+        )
+        .await;
+    assert_eq!(s["imported_from"]["agent_session_id"], "terminal-walk");
+    let list = w.call(methods::SESSION_IMPORT_LIST, params).await;
+    assert_eq!(list["sessions"][0]["imported_session_id"], s["id"]);
+}
+
 async fn walk_session(w: &mut Walk<'_>) {
     // ---- session
     let s = w
@@ -227,6 +263,8 @@ async fn walk_session(w: &mut Walk<'_>) {
         .await;
     let sid = s["id"].as_str().unwrap().to_string();
     wait_idle(w, &sid).await;
+    let fork = w.call(methods::SESSION_FORK, json!({ "session_id": sid })).await;
+    assert_eq!(fork["forked_from"]["session_id"], sid);
     w.call(methods::SESSION_LIST, json!({})).await;
     w.call(methods::SESSION_LIST, json!({ "project": "proj", "include_archived": true, "limit": 5 })).await;
     w.call(methods::SESSION_WATCH, json!({ "session_id": sid })).await;
@@ -566,6 +604,8 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     w.call(methods::NODE_STATS, json!({})).await;
     w.call(methods::NODE_DOCTOR, json!({})).await;
     w.call(methods::AGENT_LIST, json!({})).await;
+    td.fake.fork_supported.store(true, std::sync::atomic::Ordering::SeqCst);
+    td.fake.import_supported.store(true, std::sync::atomic::Ordering::SeqCst);
     w.call(methods::AGENT_LIST, json!({ "refresh": true })).await;
     w.call(methods::AGENT_DIAGNOSE, json!({ "id": "fake" })).await;
     w.call(methods::NODE_SET_AGENT_DEFAULTS, json!({ "agent": "fake", "mode": "yolo" })).await;
@@ -576,6 +616,7 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
 
     Box::pin(walk_workspace(&mut w, &td)).await;
     Box::pin(walk_session(&mut w)).await;
+    Box::pin(walk_native_sessions(&mut w)).await;
     Box::pin(walk_todo(&mut w)).await;
     Box::pin(walk_rule(&mut w)).await;
     Box::pin(walk_rule_extract(&mut w)).await;

@@ -71,6 +71,9 @@ await node.worktrees.remove(id, { force: true, deleteBranch: false })   // 会�
 - `prompt` 时 `create()` 不替你收第一个 turn 的事件：创建后马上 `s.events({ fromSeq: 0 })`（补历史期间到的实时事件会扣住、补完再接上，seq 严格递增不重复）。权限策略也要等会话有进行中的 `events()` / `send()` 才会代答。`messageId` 可传自己的幂等键：`create()` 超时后重试传同一个，daemon 返回第一次创建的会话，不会再开第二个。
 - 创建被拒的原因看 `RpcError.code` / `.reason`：项目不是 `worktree_ready` → `invalid` / `not_worktree_ready`，分支已存在 → `exists`，`base` 解析不了 → `invalid` / `bad_base`。`syncBase` 的失败：turn 在跑 → `busy`；有未提交改动 → `invalid` / `uncommitted_changes`；上次合并停在冲突里 → `invalid` / `merge_in_progress`；fetch / merge 失败 → `internal` / `fetch_failed` / `git_failed`。`gitStatus` 在会话不在 git 仓库里时 → `invalid` / `not_git`。
 
+
+`node.sessions.listNative({ project: 'app', agent: 'codex' })` 列出项目目录里的终端会话，下一页传回 `next_cursor`。调用 `node.sessions.import({ project: 'app', agent: 'codex', agentSessionId, copy: true })` 返回会话，来源见 `session.summary.imported_from`。默认接管同一原生会话。终端仍开启时，两端有并发写入的可能，可以使用副本。副本在第一次发送时分叉，需要 agent 支持。旧对话留在原生历史。
+
 ## 附件（ADR-35、ADR-44）
 
 图片和文件先经 blob 通道传到节点（`blob.put_begin` → 512 KiB 一块、最多 2 块在途的 `blob.put_chunk` → `blob.put_end`），消息只带 daemon 返回的引用（`AttachmentRef`）：

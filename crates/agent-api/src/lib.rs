@@ -8,11 +8,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anycon_protocol::{
     AgentInfo, AttachmentRef, DiagnosticField, Event, ModelInfo, PermissionDetail, PermissionKind, PermissionOption,
-    SessionSettings,
+    SessionImportListResult, SessionSettings,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -76,6 +76,13 @@ pub struct ResumeHandle {
     pub launch_args: Value,
 }
 
+impl ResumeHandle {
+    /// 旧 adapter 没报这个标记时，按已有会话处理。
+    pub fn conversation_started(&self) -> bool {
+        self.launch_args.get("conversation_started").and_then(Value::as_bool) != Some(false)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SpawnRequest {
     pub session_id: String,
@@ -87,8 +94,23 @@ pub struct SpawnRequest {
     pub config: AdapterConfig,
     /// Some = 续接已有 agent 会话。
     pub resume: Option<ResumeHandle>,
+    /// 首次拉起时从这份 agent 会话快照分叉，与 resume 互斥。
+    pub fork_from: Option<ResumeHandle>,
     /// 探测结果（校验设置、取模型默认值用）。
     pub agent_info: Arc<AgentInfo>,
+}
+
+/// 发现原生会话所需的项目位置和 agent 环境。
+#[derive(Clone)]
+pub struct NativeSessionListRequest {
+    /// 已解析的绝对项目目录。
+    pub cwd: PathBuf,
+    pub cursor: Option<String>,
+    pub limit: u32,
+    pub env: Arc<HashMap<String, String>>,
+    pub config: AdapterConfig,
+    pub agent_info: Arc<AgentInfo>,
+    pub timeout: Duration,
 }
 
 /// 一次性调用：调用方提供空临时目录，调用结束后负责删除。
@@ -184,6 +206,8 @@ pub struct PendingPermission {
 pub enum AgentEvent {
     /// 进程起来并拿到 agent 会话 id。resume 时也发（id 可能不变）。
     Started { resume: ResumeHandle },
+    /// 已建立会话的原生历史边界更新。与 turn 事件有序送达，daemon 据此保存分叉用的最新句柄。
+    ResumeUpdated { resume: ResumeHandle },
     /// 直接进会话事件流的事件。adapter **不要**发 `UserMessage`、`TurnStart`、`Status`、
     /// `Permission`、`PermissionResolved`、`SettingsChanged`、`TitleChanged`——这些由 daemon 生成。
     Event(Event),
@@ -211,6 +235,8 @@ pub enum AgentEvent {
     /// 进程里还在跑的后台任务数（变化时发，含降到 0）。大于 0 时 daemon 不按 `idle_timeout` 回收进程——
     /// 回收会连同这些任务一起杀掉（docs/spec/daemon.md § 7.3）。进程退出后 daemon 自己清零，adapter 不用补发。
     Background { tasks: u32 },
+    /// 分叉进程误用了源会话，可能已向源对话写入消息。终止这个子会话的重试。
+    ForkSourceReused { source_id: String },
     /// 进程退出。`error` 为空表示正常退出（如 idle 超时后 daemon 主动关的）。
     Exited { code: Option<i32>, error: Option<String> },
 }
@@ -235,6 +261,8 @@ pub enum AdapterError {
     InvalidSettings { field: String, reason: String },
     #[error("unsupported: {0}")]
     Unsupported(String),
+    #[error("Claude Code's projects directory is a symbolic link. Anycon only scans a real directory.")]
+    NativeSessionDirectorySymlink,
     #[error("spawn failed: {0}")]
     Spawn(String),
     #[error("agent protocol error: {0}")]
@@ -287,6 +315,37 @@ pub trait Adapter: Send + Sync + 'static {
     /// 不开会话的一次性调用；实现负责总超时与进程树清理，包括调用 future 被丢弃的情况。
     async fn oneshot(&self, _req: OneshotRequest) -> std::result::Result<OneshotReply, OneshotError> {
         Err(OneshotError::Unsupported)
+    }
+
+    /// 列出项目目录里的原生会话。实现负责超时、进程树清理和目录匹配。
+    async fn list_native_sessions(&self, _req: NativeSessionListRequest) -> Result<SessionImportListResult> {
+        Err(AdapterError::Unsupported("listing native sessions".into()))
+    }
+
+    /// 查找已校验格式的原生 id。默认使用和列表相同的分页规则，所有页共享一次查询的时限。
+    async fn has_native_session(&self, mut req: NativeSessionListRequest, id: &str) -> Result<bool> {
+        let mut cursors = std::collections::HashSet::new();
+        let deadline = Instant::now() + req.timeout;
+        loop {
+            req.timeout = deadline.saturating_duration_since(Instant::now());
+            if req.timeout.is_zero() {
+                return Err(AdapterError::Protocol("native session verification timed out".into()));
+            }
+            let page = self.list_native_sessions(req.clone()).await?;
+            if page.sessions.iter().any(|session| session.agent_session_id == id) {
+                return Ok(true);
+            }
+            let Some(next) = page.next_cursor else { return Ok(false) };
+            if next.is_empty() || next.len() > 4096 || !cursors.insert(next.clone()) {
+                return Err(AdapterError::Protocol("invalid native session pagination".into()));
+            }
+            req.cursor = Some(next);
+        }
+    }
+
+    /// 校验原生会话 id，生成 adapter 私有的续接句柄。调用方还要通过列表验证会话归属。
+    fn native_resume_handle(&self, _id: &str) -> Result<ResumeHandle> {
+        Err(AdapterError::Unsupported("importing native sessions".into()))
     }
 
     /// 拉起或续接一个 agent 会话。

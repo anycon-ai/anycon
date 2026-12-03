@@ -33,17 +33,18 @@ function ChipControls({ item, onRemove, onRetry }: Pick<ChipProps, 'item' | 'onR
         </div>
       ) : null}
       {item.state === 'error' ? (
-        <button type="button" onClick={onRetry} aria-label={t('composer.attachmentRetry', { name: item.name })} title={describeAttachmentError(item.error, t)} data-testid="composer-attachment-retry" className="absolute inset-0 flex items-center justify-center bg-danger-subtle/80 text-danger hover:bg-danger-subtle">
+        <button type="button" onClick={onRetry} aria-label={t('composer.attachmentRetry', { name: item.name })} title={describeAttachmentError(item.error, t)} data-testid="composer-attachment-retry" className="absolute inset-0 flex items-center justify-center bg-danger-subtle/80 text-danger hover:bg-danger-subtle focus-visible:-outline-offset-2">
           <RotateCw className="size-5" aria-hidden />
         </button>
       ) : null}
-      <button type="button" onClick={onRemove} aria-label={t('composer.attachmentRemove', { name: item.name })} data-testid="composer-attachment-remove" className="absolute right-0.5 top-0.5 flex size-5 items-center justify-center rounded-full bg-bg/85 text-fg shadow-sm hover:bg-bg before:absolute before:-inset-2 before:content-['']">
+      <button type="button" onClick={onRemove} aria-label={t('composer.attachmentRemove', { name: item.name })} data-testid="composer-attachment-remove" className="absolute right-0.5 top-0.5 flex size-5 items-center justify-center rounded-full bg-bg/85 text-fg shadow-sm hover:bg-bg focus-visible:-outline-offset-2 before:absolute before:-inset-2 before:content-['']">
         <X className="size-3" aria-hidden />
       </button>
     </>
   )
 }
 
+// 外框 overflow-hidden（圆角裁图）：里面的按钮焦点框都往里画（-outline-offset-2），画在外面会被裁掉
 const chipClass = (item: AttachmentItem, unsupported?: boolean): string => cn('relative shrink-0 overflow-hidden rounded-lg border bg-bg-muted', item.state === 'error' ? 'border-danger/60' : 'border-border', unsupported && 'opacity-50')
 
 function ImageThumb({ nodeId, item, unsupported, onRemove, onRetry }: ChipProps) {
@@ -55,7 +56,7 @@ function ImageThumb({ nodeId, item, unsupported, onRemove, onRetry }: ChipProps)
   return (
     <div data-testid="composer-attachment" data-kind="image" data-state={item.state} data-name={item.name} data-unsupported={unsupported || undefined} title={item.name} className={cn(chipClass(item, unsupported), 'size-16')}>
       {src ? (
-        <button type="button" onClick={() => setOpen(true)} aria-label={t('attachment.open', { name: item.name })} data-testid="composer-attachment-open" className="block size-full cursor-zoom-in focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+        <button type="button" onClick={() => setOpen(true)} aria-label={t('attachment.open', { name: item.name })} data-testid="composer-attachment-open" className="block size-full cursor-zoom-in focus-visible:-outline-offset-2">
           <img src={src} alt={item.name} className="size-full object-cover" draggable={false} />
         </button>
       ) : (

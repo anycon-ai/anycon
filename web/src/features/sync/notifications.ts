@@ -1,5 +1,5 @@
 // daemon → 客户端的通知分发（session.event / session.changed / permission.* / agent.changed / workspace.changed / job.*）。
-import type { AgentListResult, JobDone, JobProgress, NodeDevicesResult, NodeEnrollResolved, PermissionRequest, PermissionResolved, SessionChanged, SessionEvent, SessionSummary, WorkspaceChanged, WorkspaceListResult } from '@/protocol'
+import type { AgentListResult, JobDone, JobProgress, NodeDevicesResult, NodeEnrollResolved, NodeUpdateChanged, PermissionRequest, PermissionResolved, SessionChanged, SessionEvent, SessionSummary, WorkspaceChanged, WorkspaceListResult } from '@/protocol'
 import { rpc } from '@/transport/instance'
 import { enqueueLive } from '@/features/session/actions'
 import { shortNodeId } from '@/lib/ids'
@@ -136,6 +136,17 @@ export function handleNotification(nodeId: string, method: string, params: unkno
     case 'node.security_event':
       handleSecurityEvent(nodeId, params)
       return
+    case 'node.update_changed': {
+      const change = params as Partial<NodeUpdateChanged> | null
+      const nodes = useNodes.getState()
+      const info = nodes.byId[nodeId]?.info
+      if (info && change?.update && typeof change.update.phase === 'string') {
+        nodes.patch(nodeId, {
+          info: { ...info, update: change.update, update_available: change.update_available },
+        })
+      }
+      return
+    }
     case 'agent.changed': {
       const res = params as Partial<AgentListResult> | null
       if (res?.agents && res.etag) useNodes.getState().setAgents(nodeId, res.agents, res.etag)

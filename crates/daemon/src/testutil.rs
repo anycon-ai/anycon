@@ -49,6 +49,7 @@ pub struct SpawnRecord {
     pub cwd: PathBuf,
     pub settings: SessionSettings,
     pub resume: Option<ResumeHandle>,
+    pub fork_from: Option<ResumeHandle>,
     pub env: HashMap<String, String>,
 }
 
@@ -101,6 +102,8 @@ impl HandleLog {
     }
 }
 
+type NativeListPause = (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>);
+
 pub struct FakeAdapter {
     id: &'static str,
     pub probe_calls: AtomicUsize,
@@ -114,6 +117,13 @@ pub struct FakeAdapter {
     pub spawns: Mutex<Vec<SpawnRecord>>,
     pub handles: Mutex<Vec<Arc<HandleLog>>>,
     pub resume_supported: AtomicBool,
+    pub fork_supported: AtomicBool,
+    pub import_supported: AtomicBool,
+    pub native_sessions: Mutex<Vec<(PathBuf, anycon_protocol::NativeSession)>>,
+    pub fail_native_list: AtomicBool,
+    native_list_pause: Mutex<Option<NativeListPause>>,
+    /// 模拟分叉进程意外写入源会话。
+    pub fork_returns_source: AtomicBool,
     pub interject: AtomicBool,
     /// `capabilities.system_prompt`（探测时读，默认 true；改了要 `agent.list { refresh: true }` 重新探测）。
     pub system_prompt: AtomicBool,
@@ -179,6 +189,13 @@ pub enum AdapterErrorKind {
 }
 
 impl FakeAdapter {
+    pub fn pause_next_native_list(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (entered, reached) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        *self.native_list_pause.lock().unwrap() = Some((entered, wait));
+        (reached, release)
+    }
+
     pub fn new(id: &'static str) -> Arc<Self> {
         Arc::new(FakeAdapter {
             id,
@@ -193,6 +210,12 @@ impl FakeAdapter {
             spawns: Mutex::new(Vec::new()),
             handles: Mutex::new(Vec::new()),
             resume_supported: AtomicBool::new(true),
+            fork_supported: AtomicBool::new(false),
+            import_supported: AtomicBool::new(false),
+            native_sessions: Mutex::new(Vec::new()),
+            fail_native_list: AtomicBool::new(false),
+            native_list_pause: Mutex::new(None),
+            fork_returns_source: AtomicBool::new(false),
             interject: AtomicBool::new(false),
             system_prompt: AtomicBool::new(true),
             oneshot: AtomicBool::new(false),
@@ -277,6 +300,8 @@ impl FakeAdapter {
                 structured_output: false,
                 env: true,
                 rewind: false,
+                fork: self.fork_supported.load(Ordering::SeqCst),
+                import: self.import_supported.load(Ordering::SeqCst),
                 system_prompt: self.system_prompt.load(Ordering::SeqCst),
                 oneshot: self.oneshot.load(Ordering::SeqCst),
             },
@@ -407,6 +432,43 @@ impl Adapter for FakeAdapter {
         self.oneshot_result.lock().unwrap().clone()
     }
 
+    async fn list_native_sessions(
+        &self,
+        req: anycon_agent_api::NativeSessionListRequest,
+    ) -> anycon_agent_api::Result<anycon_protocol::SessionImportListResult> {
+        let pause = self.native_list_pause.lock().unwrap().take();
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+        if self.fail_native_list.load(Ordering::SeqCst) {
+            return Err(AdapterError::Protocol("mock native query failed".into()));
+        }
+        let offset = req.cursor.as_deref().and_then(|c| c.parse::<usize>().ok()).unwrap_or_default();
+        let mut sessions: Vec<_> = self
+            .native_sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(cwd, _)| cwd == &req.cwd)
+            .map(|(_, s)| s.clone())
+            .collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_ms));
+        let end = offset.saturating_add(req.limit as usize);
+        let next_cursor = (end < sessions.len()).then(|| end.to_string());
+        Ok(anycon_protocol::SessionImportListResult {
+            sessions: sessions.into_iter().skip(offset).take(req.limit as usize).collect(),
+            next_cursor,
+        })
+    }
+
+    fn native_resume_handle(&self, id: &str) -> anycon_agent_api::Result<ResumeHandle> {
+        if id.is_empty() {
+            return Err(AdapterError::InvalidSettings { field: "agent_session_id".into(), reason: "empty id".into() });
+        }
+        Ok(ResumeHandle { agent_session_id: id.into(), launch_args: json!({ "native": true }) })
+    }
+
     async fn spawn(&self, req: SpawnRequest) -> anycon_agent_api::Result<Box<dyn AgentHandle>> {
         let delay = *self.spawn_delay.lock().unwrap();
         if !delay.is_zero() {
@@ -426,6 +488,7 @@ impl Adapter for FakeAdapter {
             cwd: req.cwd.clone(),
             settings: req.settings.clone(),
             resume: req.resume.clone(),
+            fork_from: req.fork_from.clone(),
             env: (*req.env).clone(),
         });
         let log = Arc::new(HandleLog::default());
@@ -443,7 +506,13 @@ impl Adapter for FakeAdapter {
             "max_budget_usd": req.settings.max_budget_usd,
         });
         let resume = ResumeHandle { agent_session_id, launch_args };
-        let _ = tx.try_send(AgentEvent::Started { resume: resume.clone() });
+        let event = match &req.fork_from {
+            Some(source) if self.fork_returns_source.load(Ordering::SeqCst) => {
+                AgentEvent::ForkSourceReused { source_id: source.agent_session_id.clone() }
+            }
+            _ => AgentEvent::Started { resume: resume.clone() },
+        };
+        let _ = tx.try_send(event);
         *log.injector.lock().unwrap() = Some(tx.downgrade());
         Ok(Box::new(FakeHandle {
             rx,

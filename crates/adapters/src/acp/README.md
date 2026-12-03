@@ -6,7 +6,7 @@ OpenCode、Gemini CLI、Goose、Kimi Code、Qwen Code、Cursor、GitHub Copilot�
 **依据的协议版本**：ACP **v1**（`initialize` 的 `protocolVersion: 1`；agent 回别的版本 → `unsupported_version`）。字段名、方法名以官方 JSON Schema
 `schema/v1/schema.json`（schema crate **1.28.0**，2026-10-30）和同日的 `docs/protocol/v1/*` 为准，不凭记忆；同一份 schema 入库在
 `tests/fixtures/acp/schema.v1.json`，`tests/acp_schema.rs` 用它校验 adapter 发出的每一条消息。**只用稳定的接口**：草案里（`schema.unstable.json`）的东西——`PromptResponse.usage`、
-`session/fork`、`session/set_title`、提供方管理、子 agent、MCP-over-ACP、plan 操作…——一律不用；稳定的 `session/list` / `session/delete` / `logout` 也没有用到（`session.import` 是 v0.3）；v2 仍是草案，不支持。
+`session/fork`、`session/set_title`、提供方管理、子 agent、MCP-over-ACP、plan 操作…——一律不用；稳定的 `session/list` 用于原生会话发现，`session/delete` / `logout` 没有用到；v2 仍是草案，不支持。
 
 每个 ACP agent 是一个独立的 adapter 实例（`AcpAdapter::new(<名字>)`），id 就是名字，配置在 `config.agents.acp.<名字>`，在 `agent.list` 里是独立的一项（`driver = "acp"`）。
 
@@ -187,6 +187,12 @@ agent 随时可以用 `config_option_update` / `current_mode_update` 改它。�
 - `session/request_permission` 的 `toolCall` 和 `tool_call_update` 同一个形状：合进已知的那次调用，并且这个调用此刻就会出现在事件流里（卡片引用它）。
 - `allow_always` / `reject_always` 的记忆由 agent 自己管（ACP 规定），anycon 不替它记。
 
+## 原生会话导入
+
+`initialize.agentCapabilities.sessionCapabilities.list` 是对象且 agent 声明 `resume` 或 `loadSession` 时，`capabilities.import` 为 true。用独立的 ACP 查询进程调用稳定的 `session/list { cwd, cursor? }`。只保留返回的 cwd 解析到该项目目录的会话。保留上游页序和游标，每页按更新时间降序排列。超过 anycon 页大小时，按更新时间和会话 id 在同一个上游页内续读。更新时间可缺失，稳定协议没有预览字段。查询进程带总时限，用完关闭。
+
+接管走现有的 `session/resume` 或 `session/load`，重放事件不显示。按续接后声明的会话选项应用模型和模式，agent 无法应用时发出 `agent_setting_failed`。通用 ACP 拒绝 `system_prompt_append`，Antigravity 只支持新建时设置，接管时拒绝。ACP 没有稳定的原生分叉方法，副本不可用。
+
 ## 会话的新开、续接、脱离
 
 - **新会话**：`session/new { cwd, mcpServers: [] }`（不传 MCP server：规格建议客户端不要把工作区里读到的 stdio server 配置发给 agent）。`Started` 带 agent 的 `sessionId` 作 `agent_session_id`，`launch_args` 是当前设置的快照
@@ -201,7 +207,7 @@ agent 随时可以用 `config_option_update` / `current_mode_update` 改它。�
 - **不支持 `session/set_model` / `models` 字段**（v1 稳定 schema 里没有）：agent 只在 `configOptions` 里给模型选择器才有模型选择。
 - **思考等级不按模型区分**（见上）：换模型后 agent 给了别的等级，daemon 用探测时的那组校验，agent 不接受的值在 `set_settings` 时报 `invalid_settings`、拉起时是 `agent_setting_failed`。
 - **没有 token 数**（`input_tokens` / `output_tokens` 为空）：`PromptResponse.usage` 在草案里，是单 turn 还是累计还没定，所以不读；只有上下文占用和（USD 的）费用。
-- **不支持**：`fs` / `terminal`（agent 用自己的工具）、终端登录（`auth.terminal`）、`authenticate`、notice / compaction、斜杠命令列表、MCP server 配置、`additionalDirectories`、`session/list` / `fork` / `delete`（`session.fork` / `session.import` 是 v0.3）、`logout`。
+- **不支持**：`fs` / `terminal`（agent 用自己的工具）、终端登录（`auth.terminal`）、`authenticate`、notice / compaction、斜杠命令列表、MCP server 配置、`additionalDirectories`、`session/fork` / `session/delete`、`logout`。
 - **没有取消的 SIGINT 兜底**（共享进程）：不理 `session/cancel` 的 agent 只能靠 daemon 的取消宽限（它让句柄 `shutdown`，有 `session/close` 的 agent 会因此停掉那个会话；没有的会话从池里摘掉，agent 里的活可能还在跑）。
 - **agent 自己切了模式** daemon 不知道（`settings_changed` 归 daemon 管，adapter 不能发）：`settings.mode` 和实际模式可能不一致；`switch_mode` 类的权限请求没有 `detail.mode`（每个选项对应的目标模式 ACP 没规定），所以批准计划不会让 daemon 跟着改模式。
 - **预览的端口归属**按进程组，同一个 agent 的所有会话共用一个组（见上）。

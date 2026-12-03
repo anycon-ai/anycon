@@ -1,4 +1,4 @@
-// 周期项的界面（spec/web.md § 14.6）：详情里的规则和「重复」控件（只在节点支持时出现）、模板没有「让 agent 处理」和「交给 Twin」、
+// 周期项的界面（spec/web.md § 14.6）：详情里的规则和「重复」控件（只在节点支持时出现）、模板没有「让 agent 处理」、动作用模板的措辞、「每次谁来做」是一项设置、
 // 复制出来的项的「来自周期项」、「经过」里的两种新事件、记一项里的「重复」。
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -14,12 +14,14 @@ import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
 import { RpcCallError } from '@/transport/rpcClient'
 import { useUi } from '@/stores/ui'
+import { setTodoState } from '../actions'
 import { useCapture } from '../capture'
 import { useDrafts } from '../drafts'
 import { useTodoHistory } from '../history'
 import { loadClosed, resetTodosMemory, syncTodos } from '../service'
 import { useTodoView } from '../store'
 import { CaptureForm } from './CaptureForm'
+import { RepeatField } from './RepeatBits'
 import { TodoDetail } from './TodoDetail'
 import { TodoRow } from './TodoRow'
 
@@ -71,16 +73,47 @@ afterEach(() => {
 const weekly = { kind: 'weekly', at: '09:00', weekday: 1, next_ms: Date.UTC(2030, 0, 7, 9, 0) } as const
 
 describe('a template in the detail', () => {
-  it('shows the rule and the next time, and offers no "let an agent do it"; the twin toggle is about each copy', async () => {
+  it('shows the rule and the next time, and offers no "let an agent do it"; who handles each copy is a setting with its current value', async () => {
     setNode(true, true)
     await show({ id: 't', title: 'Weekly review', repeat: weekly })
     expect(screen.getByTestId('todo-repeat-chip')).toBeInTheDocument()
     expect(screen.getByTestId('todo-repeat-rule')).toHaveTextContent(/Every Monday at 09:00/)
     expect(screen.getByTestId('todo-repeat-rule')).toHaveTextContent(/next/)
     expect(screen.queryByTestId('todo-dispatch')).toBeNull()
-    expect(screen.getByTestId('todo-twin-handler')).toHaveTextContent('Each copy goes to the twin')
+    expect(screen.getByTestId('todo-each-copy-handler')).toHaveTextContent('You do it')
+    expect(screen.getByTestId('todo-twin-handler')).toHaveTextContent('Give them to Twin')
     expect(screen.queryByTestId('todo-move')).toBeNull()
     expect(screen.getByTestId('todo-repeat-note')).toBeInTheDocument()
+  })
+
+  it('the actions say what they do to the template: no state picker, "Stop repeating", "Delete recurring item" with what it removes and keeps', async () => {
+    const user = userEvent.setup()
+    await show({ id: 't', title: 'Weekly review', repeat: weekly })
+    expect(screen.queryByTestId('todo-state')).toBeNull()
+    expect(screen.getByTestId('todo-repeat-note')).toHaveTextContent(/“Stop repeating” makes no more copies; the ones already made stay as they are/)
+    expect(screen.getByTestId('todo-done')).toHaveTextContent('Stop repeating')
+    expect(screen.getByTestId('todo-delete')).toHaveTextContent('Delete recurring item')
+    await user.click(screen.getByTestId('todo-delete'))
+    const dialog = screen.getByTestId('todo-delete-dialog')
+    expect(dialog).toHaveTextContent('Delete this recurring item?')
+    expect(dialog).toHaveTextContent(/history and run state are deleted with it\. To-dos it already made are kept/)
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    await user.click(screen.getByTestId('todo-done'))
+    await flush()
+    expect(daemon.todos.get('t')?.state).toBe('done')
+    expect(screen.getByTestId('todo-reopen')).toHaveTextContent('Resume repeating')
+    expect(screen.getByTestId('todo-repeat-note')).toHaveTextContent(/Repeating is stopped/)
+    await user.click(screen.getByTestId('todo-reopen'))
+    await flush()
+    expect(daemon.todos.get('t')?.state).toBe('open')
+  })
+
+  it('mentions "Run once now" only where the node has it', async () => {
+    setNode(true, false, true)
+    await show({ id: 't', title: 'Weekly review', repeat: weekly })
+    expect(screen.getByTestId('todo-run-now')).toBeInTheDocument()
+    expect(screen.getByTestId('todo-repeat-note')).toHaveTextContent(/“Run once now” makes a copy right away/)
   })
 
   it('a closed template says it no longer repeats and shows no next time', async () => {
@@ -142,7 +175,8 @@ describe('editing the rule', () => {
     await user.click(screen.getByTestId('todo-twin-handler'))
     await flush()
     expect(daemon.todos.get('t')?.handler).toBe('twin')
-    expect(screen.getByTestId('todo-twin-handler')).toHaveTextContent("I’ll handle each copy")
+    expect(screen.getByTestId('todo-each-copy-handler')).toHaveTextContent('Goes to Twin')
+    expect(screen.getByTestId('todo-twin-handler')).toHaveTextContent('Do them myself')
     await user.click(screen.getByTestId('todo-twin-handler'))
     await flush()
     expect(daemon.todos.get('t')?.handler).toBe('me')
@@ -213,6 +247,28 @@ describe('a copy', () => {
     render(<TodoRow item={tpl} selected={false} multi={false} checked={false} {...h} />)
     expect(screen.getByTestId('todo-main')).toHaveTextContent(/Every Monday at 09:00 · next/)
     expect(screen.queryByTestId('todo-handler')).toBeNull()
+  })
+
+  it("a template row's menu uses the template wording and has no separate “Drop”", async () => {
+    const user = userEvent.setup()
+    const tpl = { ...todoItem({ id: 'tpl', title: 'Weekly review', repeat: weekly }), node_id: A, unsynced: false }
+    const h = { onOpen: vi.fn(), onToggleCheck: vi.fn(), onDone: vi.fn(), onReopen: vi.fn(), onDrop: vi.fn(), onDelete: vi.fn() }
+    const { rerender } = render(<TodoRow item={tpl} selected={false} multi={false} checked={false} {...h} />)
+    await user.click(screen.getByTestId('todo-menu'))
+    expect(await screen.findByTestId('todo-act-done')).toHaveTextContent('Stop repeating')
+    expect(screen.queryByTestId('todo-act-drop')).toBeNull()
+    expect(screen.getByTestId('todo-act-delete')).toHaveTextContent('Delete recurring item')
+    await user.keyboard('{Escape}')
+    rerender(<TodoRow item={{ ...tpl, state: 'done' }} selected={false} multi={false} checked={false} {...h} />)
+    await user.click(screen.getByTestId('todo-menu'))
+    expect(await screen.findByTestId('todo-act-reopen')).toHaveTextContent('Resume repeating')
+  })
+
+  it('stopping a template from the list says “stopped repeating”, not “done”', async () => {
+    daemon.seed(todoItem({ id: 'tpl', title: 'Weekly review', repeat: weekly }))
+    await syncTodos(A)
+    await setTodoState({ ...todoItem({ id: 'tpl', title: 'Weekly review', repeat: weekly }), node_id: A }, 'done', { undo: true })
+    expect(useUi.getState().toasts.map((x) => x.text)).toEqual(['Stopped repeating “Weekly review”'])
   })
 })
 
@@ -407,6 +463,7 @@ describe('run once now', () => {
     // 新的一项已经在列表里；上一份没关闭，按钮禁用并说明原因
     expect(screen.getByTestId('todo-run-now')).toBeDisabled()
     expect(screen.getByTestId('todo-run-now-blocked')).toBeInTheDocument()
+    expect(screen.getByTestId('todo-run-now')).toHaveAccessibleDescription(/previous copy is still open/)
     expect(screen.getByTestId('todo-run-now-open-copy')).toHaveAttribute('href', expect.stringContaining(copies[0]!.id))
   })
 
@@ -417,7 +474,10 @@ describe('run once now', () => {
     render(<TodoDetail item={{ ...todoItem({ id: 't', title: 'Weekly review', repeat: tpl }), node_id: A, unsynced: false }} online={false} />)
     const button = screen.getByTestId('todo-run-now')
     expect(button).toBeDisabled()
-    expect(button).toHaveAttribute('title', expect.stringMatching(/offline/i))
+    // 原因是看得见的字，按钮指向它
+    expect(screen.getByTestId('todo-offline-note')).toHaveTextContent(/offline.*Running needs the node online/)
+    expect(button).toHaveAccessibleDescription(/offline/i)
+    expect(button).not.toHaveAttribute('title')
     expect(rpc.calls.some((c) => c.method === 'todo.repeat_now')).toBe(false)
   })
 
@@ -484,5 +544,19 @@ describe('the history of an interval template and its copies', () => {
     const row = await screen.findByTestId('history-row')
     expect(row).toHaveTextContent(/Closed automatically/)
     expect(row).not.toHaveTextContent(/You changed/)
+  })
+})
+
+describe('the repeat field when it cannot be changed', () => {
+  it('shows the reason as text and every control points to it (a title alone is not seen by keyboard, touch or screen reader users)', () => {
+    render(<RepeatField value="weekly:1@09:00-18:00/60" onChange={vi.fn()} disabledReason="The node is offline." intervalSupported testId="r" />)
+    const reason = screen.getByTestId('r-disabled-reason')
+    expect(reason).toHaveTextContent('The node is offline.')
+    for (const id of ['r-kind', 'r-weekday', 'r-every', 'r-at', 'r-until']) {
+      const el = screen.getByTestId(id)
+      expect(el).toBeDisabled()
+      expect(el).toHaveAccessibleDescription('The node is offline.')
+      expect(el).not.toHaveAttribute('title')
+    }
   })
 })

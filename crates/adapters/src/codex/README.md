@@ -455,3 +455,19 @@ ANYCON_REAL_AGENT_TESTS=1 cargo test -p anycon-adapters --test real_codex -- --i
   `userMessage` 通知和 `turn/completed` 在同一个有序通道里、由 daemon 的 driver 逐条处理，确认一定先于 `turn_done` 被处理，所以不会因为通知还没处理而误标。
   不会标的情况：turn 以 `error` 收尾（比如接受之后进程崩溃）、daemon 在 turn 收尾前重启；确认丢失的情况（超过 8 MiB 被丢弃的 `userMessage` 通知）会多标。
 - 完整探测里 `account/read` 失败、而 `login status` 没变时，沿用的是同一个二进制上一次的权威判定：如果 `config.toml` 在这期间改了提供方而 `account/read` 又一直失败，要等它恢复才会更新（`login status` 看不出提供方）。
+
+## 分叉
+
+- 首次发送走 `thread/fork { threadId, lastTurnId?, cwd, excludeTurns: true, … }`，用 fork 响应里的新 thread id 报 `Started`。源 rollout 找不到或请求失败时不会改开空 thread，daemon 保留待分叉来源供重试。
+- 主 turn 的 `turn/completed` 通知先保存原生 turn id，再报告 turn 完成。`lastTurnId` 固定分叉边界（含该 turn，Codex 0.171.0）；没有记录边界的旧会话或不支持该参数的版本里，分叉之后、第一条消息之前源会话的新内容也会被带进去。
+- 分叉保留 rollout 已有的指令。Codex 0.171.0 会忽略 `thread/fork.developerInstructions`；如果覆盖 `system_prompt_append`，新 thread 在第一条消息前通过 `thread/inject_items` 收到更新（同续接）。
+- 实测 Codex 0.171.0 在 `thread/fork` 响应时已写入子 thread 的 rollout。响应后、第一轮和指令注入前强制终止 app-server，新进程仍可用子 thread id 续接。分叉保留历史 turn id，子 thread 未开第一轮时，用同一个 `lastTurnId` 对它再次分叉也能保留对应历史。
+
+
+## 原生会话导入
+
+另起短生命周期的 app-server，`initialize` → `initialized` → `thread/list` → 关闭进程。请求按 `cwd` 精确过滤，取 `cli`、`vscode`、`appServer` 来源且 `archived: false`，按 `updated_at` 降序，由 app-server 提供游标。导入校验在同样的筛选条件上加 `includedThreadIds: [id]`，一次查询。adapter 复核返回的 canonical cwd 并跳过临时或非交互 thread。返回标题、第一条用户消息的短预览（若可得）、创建及更新时间（秒转毫秒）。
+
+在 Codex 0.171.0 中，同一项目用本机模型替身分别完成一次交互式 `codex` 对话和一次 anycon app-server 对话，两条 thread 的 `source` 都是 `vscode`。上述 `sourceKinds` 列出了两条 thread，`includedThreadIds` 分别查到了对应 thread。anycon 列表只给由 anycon 创建的那条加上 `imported_session_id`。
+
+接管走 `thread/resume`，按当前选项续接。有追加系统提示时，用 `thread/inject_items` 在首轮前发给同一个 thread，成功后才记录为已应用。副本走 `thread/fork`，原生来源没有 anycon 已记录的 turn 边界，使用首次发送时源对话的末尾。列表查询不会打开任何 thread。

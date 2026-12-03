@@ -171,7 +171,7 @@ export function LineChart({
             tabIndex={0}
             aria-labelledby={`${id}-title`}
             aria-describedby={`${id}-summary`}
-            className="relative h-40 touch-pan-y rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            className="relative h-40 touch-pan-y rounded-sm"
             onPointerMove={pick}
             onPointerDown={pick}
             onPointerLeave={() => setActive(null)}
@@ -256,7 +256,7 @@ export function LineChart({
               </tr>
             </thead>
             <tbody>
-              {[...points].reverse().map((p) => (
+              {points.toReversed().map((p) => (
                 <tr key={p.ts} className="border-t border-border">
                   <td className="px-2 py-1 text-fg-muted">{formatTime(p.ts)}</td>
                   {shown.map((s, si) => (

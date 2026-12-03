@@ -49,6 +49,7 @@ impl App {
         let mut state = HubState::load(&h.dir, &h.hub_url);
         remote::refresh_node_name(&mut state, &n.id, &info.name);
         c.node_name = Some(crate::output::sanitize_label(&info.name, 64, &n.id));
+        c.remote_target = Some((h.hub_url.clone(), n.id.clone()));
         Ok(c)
     }
 
@@ -181,6 +182,7 @@ pub async fn init(app: &App, a: InitArgs) -> Result<u8> {
         println!("Optional: once the daemon is running, `anycon passwd` sets a node password. With it you can unlock this node from a new device when none of your paired devices is at hand.");
         // 更新检查的说明（ADR-57）：每次 init 都打印，免得用户不知道 daemon 会联系 anycon.ai
         println!("Updates: the daemon asks anycon.ai once a day whether a newer release exists (it sends its version, OS and architecture; anycon.ai sees your IP address). To turn this off: `anycon config set update.check false` or ANYCON_UPDATE_CHECK=0.");
+        println!("Automatic installation is off by default. Enable it with `anycon config set update.auto true`, or run `anycon update` manually. Installation downloads assets from GitHub. To disallow paired devices from triggering it: `anycon config set update.remote false`.");
     }
     Ok(0)
 }
@@ -190,6 +192,11 @@ pub async fn daemon(app: &App, a: DaemonArgs) -> Result<u8> {
         Some(h) => anycon_daemon::config::Paths::new(h),
         None => app.paths.clone(),
     };
+    if let Some(code) =
+        anycon_daemon::daemon::resume_pending_update(&paths).await.map_err(|e| CliError::general(e.to_string()))?
+    {
+        return Ok(code);
+    }
     let cfg = Config::load(&paths).map_err(|e| {
         if paths.config_toml().exists() {
             CliError::general(e.to_string())
@@ -198,11 +205,118 @@ pub async fn daemon(app: &App, a: DaemonArgs) -> Result<u8> {
         }
     })?;
     let _guard = anycon_daemon::logging::init(&paths.logs_dir(), &cfg.log.level, cfg.log.retention_days, true);
-    match anycon_daemon::run(paths).await {
-        Ok(()) => Ok(0),
+    match anycon_daemon::daemon::run_with_exit_code(paths).await {
+        Ok(code) => Ok(code),
         Err(e) if e.is_not_initialized() => Err(CliError::not_initialized(e.to_string())),
         Err(e) => Err(CliError::general(e.to_string())),
     }
+}
+
+pub async fn update(app: &App, args: UpdateArgs) -> Result<u8> {
+    use anycon_daemon::local_methods;
+    use anycon_daemon::update::{
+        check_locally, install_offline, installation_help, reason_message, running_as_root, status_offline,
+        RUNNING_VERSION,
+    };
+    if !args.check && running_as_root() {
+        return Err(CliError::general(installation_help(UpdateManagedBy::Root).unwrap()));
+    }
+    let connection = match app.local_conn().await {
+        Ok(conn) => Some(conn),
+        Err(e) if e.exit == EXIT_OFFLINE || e.code == "not_initialized" => None,
+        Err(e) => return Err(e),
+    };
+    let mut status = None;
+    let mut current = RUNNING_VERSION.to_owned();
+    let latest = if let Some(conn) = &connection {
+        let info: NodeInfo = conn.call(methods::NODE_INFO, json!({})).await?;
+        current = info.version;
+        status = info.update;
+        if status.is_some() {
+            conn.call(local_methods::UPDATE_CHECK, json!({})).await?
+        } else if args.check {
+            check_locally().await.map_err(|e| CliError::general(e.to_string()))?
+        } else {
+            return Err(CliError::general(
+                "the running daemon lacks self-update support. Upgrade and restart it manually",
+            ));
+        }
+    } else {
+        check_locally().await.map_err(|e| CliError::general(e.to_string()))?
+    };
+    let status = status.unwrap_or_else(|| status_offline(&app.paths, &Config::load(&app.paths).unwrap_or_default()));
+    let install = status.managed_by;
+    let guidance = installation_help(install);
+    if args.check || latest.is_none() {
+        if app.json() {
+            app.out.json_line(
+                &json!({ "current": current, "latest": latest, "managed_by": install, "guidance": guidance, "update": status }),
+            );
+        } else {
+            if let Some(latest) = latest {
+                println!("anycon {latest} is available (running {current}).");
+            } else {
+                println!("anycon {current} is up to date.");
+            }
+            if let Some(guidance) = guidance {
+                println!("{guidance}.");
+            }
+            if status.phase == UpdatePhase::Unknown {
+                println!("Update status is unknown.");
+            }
+            if let Some(UpdateReason::Unknown) = status.reason {
+                println!("{}.", reason_message(UpdateReason::Unknown));
+            }
+            if let Some(rollback) = status.last_rollback {
+                println!("Last rollback from anycon {}. {}", rollback.version, reason_message(rollback.reason));
+            }
+        }
+        return Ok(0);
+    }
+    let version = latest.expect("latest was checked");
+    let claim = install == UpdateManagedBy::Unmanaged;
+    if let Some(guidance) = guidance.filter(|_| !claim) {
+        return Err(CliError::general(guidance));
+    }
+    if claim {
+        eprintln!("This installation is unmarked. It will be registered for self-update after anycon {version} is installed and the daemon passes its startup checks.");
+    }
+    if !args.yes {
+        if !std::io::stdin().is_terminal() || app.json() {
+            return Err(CliError::usage("use -y to confirm the installation non-interactively"));
+        }
+        if claim {
+            eprint!("Install anycon {version} from GitHub and register after a successful startup? [y/N] ");
+        } else {
+            eprint!("Install anycon {version} from GitHub? [y/N] ");
+        }
+        std::io::stderr().flush().map_err(|e| CliError::general(e.to_string()))?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).map_err(|e| CliError::general(e.to_string()))?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Ok(0);
+        }
+    }
+    if let Some(conn) = connection {
+        let mut params = json!({ "version": version, "now": args.now });
+        if claim {
+            params["claim"] = json!(true);
+        }
+        let status: NodeUpdateStatus = conn.call(local_methods::UPDATE, params).await?;
+        if app.json() {
+            app.out.json_line(&status);
+        } else {
+            println!("Update to anycon {version} started. Check progress with `anycon doctor`.");
+        }
+    } else {
+        install_offline(&app.paths, &version, claim).await.map_err(|e| CliError::general(e.to_string()))?;
+        if app.json() {
+            app.out.json_line(&json!({ "version": version, "phase": "installing" }));
+        } else {
+            println!("Installed anycon {version}. The next daemon startup will verify its health.");
+        }
+    }
+    Ok(0)
 }
 
 pub async fn service(app: &App, cmd: ServiceCmd) -> Result<u8> {
@@ -1049,14 +1163,20 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
     let attachments = crate::attach::upload_all(&conn, &files).await?;
     let message_id = uuid::Uuid::new_v4().to_string();
     let mut notes = conn.notifications();
-    let mut params = json!({ "project": a.project, "agent": agent, "prompt": a.prompt.unwrap_or_default(), "message_id": message_id, "settings": settings });
+    let prompt = a.prompt.unwrap_or_default();
+    let has_message = !prompt.is_empty() || !attachments.is_empty();
+    let mut params = json!({ "project": a.project, "agent": agent, "prompt": prompt, "message_id": message_id, "settings": settings });
     if !attachments.is_empty() {
         params["attachments"] = serde_json::to_value(&attachments)?;
     }
     if let Some(w) = &choice.workspace {
         params["workspace"] = w.clone();
     }
-    let created: Result<SessionSummary> = conn.call(methods::SESSION_CREATE, params.clone()).await;
+    // 在 anycon 拉起的 agent 里建的会话记下来源会话；节点上没有那个会话时 daemon 自己丢掉
+    if let Some(origin) = std::env::var(anycon_daemon::env::SESSION_ID_ENV).ok().filter(|s| !s.is_empty()) {
+        params["origin_session"] = json!(origin);
+    }
+    let created = create_with_retry(app, &mut conn, &mut notes, methods::SESSION_CREATE, &params, has_message).await;
     let s: SessionSummary = match created {
         // 按节点默认值选的 worktree，而项目开不了（不是仓库根目录 / 没有提交）：退回项目目录，不算错
         Err(e) if choice.defaulted && crate::worktree_cmds::is_not_worktree_ready(&e) => {
@@ -1067,7 +1187,8 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
                 );
             }
             params.as_object_mut().map(|m| m.remove("workspace"));
-            let retried: Result<SessionSummary> = conn.call(methods::SESSION_CREATE, params).await;
+            let retried =
+                create_with_retry(app, &mut conn, &mut notes, methods::SESSION_CREATE, &params, has_message).await;
             if retried.is_err() {
                 crate::attach::discard_all(&conn, &attachments).await;
             }
@@ -1081,27 +1202,198 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
             other?
         }
     };
-    if a.no_wait {
+    follow_created(app, &conn, &mut notes, &s, (!a.no_wait).then_some(message_id), a.show_thinking, a.auto_approve)
+        .await
+}
+
+pub async fn fork_session(app: &App, a: ForkArgs) -> Result<u8> {
+    let mut conn = app.conn().await?;
+    let session_id = resolve_session(&conn, &a.session).await?;
+    let prompt = a.prompt.filter(|text| !text.is_empty());
+    let message_id = prompt.as_ref().map(|_| uuid::Uuid::new_v4().to_string());
+    let mut notes = conn.notifications();
+    let params = anycon_protocol::SessionForkParams {
+        session_id,
+        workspace: crate::worktree_cmds::explicit_workspace(&a.workspace),
+        prompt,
+        message_id: message_id.clone(),
+        settings: None,
+        attachments: Vec::new(),
+        clear: Vec::new(),
+    };
+    let params = serde_json::to_value(params)?;
+    let session =
+        create_with_retry(app, &mut conn, &mut notes, methods::SESSION_FORK, &params, message_id.is_some()).await?;
+    follow_created(app, &conn, &mut notes, &session, message_id.filter(|_| !a.no_wait), false, false).await
+}
+
+pub async fn native(app: &App, command: NativeCmd) -> Result<u8> {
+    let conn = app.conn().await?;
+    match command {
+        NativeCmd::Ls { project, agent } => {
+            let all_agents = agent.is_none();
+            let agents = if let Some(agent) = agent {
+                vec![agent]
+            } else {
+                let result: AgentListResult = conn.call(methods::AGENT_LIST, json!({})).await?;
+                result
+                    .agents
+                    .into_iter()
+                    .filter(|a| a.status == AgentStatus::Ready && a.capabilities.import)
+                    .map(|a| a.id)
+                    .collect()
+            };
+            if agents.is_empty() {
+                return Err(CliError::new(EXIT_ERROR, "unsupported", "no ready agent supports native session import"));
+            }
+            #[derive(serde::Serialize)]
+            struct Entry {
+                agent: String,
+                #[serde(flatten)]
+                session: NativeSession,
+            }
+            let mut sessions = Vec::new();
+            let mut errors = Vec::new();
+            for agent in agents {
+                let mut params = SessionImportListParams {
+                    project: project.clone(),
+                    agent: agent.clone(),
+                    cursor: None,
+                    limit: Some(100),
+                };
+                let mut cursors = std::collections::HashSet::new();
+                let result = loop {
+                    let page: SessionImportListResult =
+                        match conn.call(methods::SESSION_IMPORT_LIST, serde_json::to_value(&params)?).await {
+                            Ok(page) => page,
+                            Err(error) => break Err(error),
+                        };
+                    sessions.extend(page.sessions.into_iter().map(|session| Entry { agent: agent.clone(), session }));
+                    let Some(next) = page.next_cursor else { break Ok(()) };
+                    if !cursors.insert(next.clone()) {
+                        break Err(CliError::new(
+                            EXIT_ERROR,
+                            "invalid",
+                            "native session list returned a repeated cursor",
+                        ));
+                    }
+                    params.cursor = Some(next);
+                };
+                if let Err(error) = result {
+                    if !all_agents {
+                        return Err(error);
+                    }
+                    eprintln!("{}: {error}", visible(&agent));
+                    errors.push(
+                        json!({ "agent": agent, "code": error.code, "message": error.message, "reason": error.reason }),
+                    );
+                }
+            }
+            sessions.sort_by_key(|s| std::cmp::Reverse(s.session.updated_ms));
+            if app.json() {
+                if all_agents {
+                    app.out.json_line(&json!({ "sessions": sessions, "errors": errors }));
+                } else {
+                    app.out.json_line(&json!({ "sessions": sessions }));
+                }
+            } else if sessions.is_empty() && errors.is_empty() {
+                println!("no native sessions");
+            } else if !sessions.is_empty() {
+                let mut rows = vec![["AGENT", "NATIVE SESSION ID", "UPDATED", "ANYCON SESSION", "TITLE / PREVIEW"]
+                    .map(str::to_owned)
+                    .to_vec()];
+                rows.extend(sessions.into_iter().map(|Entry { agent, session: s }| {
+                    let label = s.title.as_deref().or(s.preview.as_deref()).unwrap_or_default();
+                    vec![
+                        crate::output::sanitize_label(&agent, 64, "-"),
+                        visible(&s.agent_session_id),
+                        if s.updated_ms > 0 { ago(s.updated_ms) } else { "-".into() },
+                        s.imported_session_id.unwrap_or_else(|| "-".into()),
+                        crate::output::sanitize_label(label, 72, "-"),
+                    ]
+                }));
+                print!("{}", table(&rows));
+            }
+            return Ok(if errors.is_empty() { 0 } else { EXIT_ERROR });
+        }
+        NativeCmd::Import { project, agent, agent_session_id, copy } => {
+            let params = SessionImportParams { project, agent, agent_session_id, copy, settings: None };
+            let session: SessionSummary = conn.call(methods::SESSION_IMPORT, serde_json::to_value(params)?).await?;
+            if app.json() {
+                app.out.json_line(&session);
+            } else {
+                println!("{}", session.id);
+            }
+        }
+    }
+    Ok(0)
+}
+
+async fn create_with_retry(
+    app: &App,
+    conn: &mut Conn,
+    notes: &mut tokio::sync::mpsc::UnboundedReceiver<RpcNotification>,
+    method: &str,
+    params: &Value,
+    has_message: bool,
+) -> Result<SessionSummary> {
+    match conn.call(method, params).await {
+        Err(e) if has_message && matches!(e.code.as_str(), "offline" | "timeout") => {
+            if e.code == "offline" {
+                let fresh = if conn.local {
+                    app.local_conn().await?
+                } else {
+                    let Some((url, id)) = &conn.remote_target else { return Err(e) };
+                    let hubs = app.hubs();
+                    let Some((hub, node)) = hubs
+                        .iter()
+                        .filter(|h| &h.hub_url == url)
+                        .find_map(|h| h.nodes.iter().find(|n| &n.id == id).map(|n| (h, n)))
+                    else {
+                        return Err(e);
+                    };
+                    app.open_remote(hub, node).await?
+                };
+                *conn = fresh;
+                *notes = conn.notifications();
+            }
+            // 请求体保留第一次发出的 message_id；没有第一条消息时 daemon 没有幂等键，不能自动重试。
+            conn.call(method, params).await
+        }
+        other => other,
+    }
+}
+
+async fn follow_created(
+    app: &App,
+    conn: &Conn,
+    notes: &mut tokio::sync::mpsc::UnboundedReceiver<RpcNotification>,
+    session: &SessionSummary,
+    wait_message: Option<String>,
+    show_thinking: bool,
+    auto_approve: bool,
+) -> Result<u8> {
+    if wait_message.is_none() {
         if app.json() {
-            app.out.json_line(&s);
+            app.out.json_line(session);
         } else {
-            println!("{}", s.id);
+            println!("{}", session.id);
         }
         return Ok(0);
     }
     if !app.json() {
-        eprintln!("{}", app.out.err_dim(&format!("session {}", s.id)));
+        eprintln!("{}", app.out.err_dim(&format!("session {}", session.id)));
     }
     let end = follow(
-        &conn,
-        &mut notes,
+        conn,
+        notes,
         FollowOpts {
-            session_id: s.id.clone(),
-            show_thinking: a.show_thinking,
-            auto_approve: a.auto_approve,
+            session_id: session.id.clone(),
+            show_thinking,
+            auto_approve,
             out: app.out,
             start_seq: 0,
-            wait_message: Some(message_id),
+            wait_message,
         },
     )
     .await?;
@@ -1887,6 +2179,7 @@ mod tests {
                 used: None,
                 limit: None,
                 todo_id: None,
+                session_id: None,
             }));
             CliError::from(e)
         };

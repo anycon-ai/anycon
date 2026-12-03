@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { ArrowUp, Check, ChevronRight, Folder, FolderOpen, GitBranch } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -6,6 +6,7 @@ import type { LinkBlock, WorkspaceBrowseResult } from '@/protocol'
 import { browseFolders } from '@/features/workspace/actions'
 import { baseName, crumbsFor } from '@/features/workspace/paths'
 import { describeError, describeErrorIn } from '@/lib/errors'
+import { isImeKey } from '@/lib/ime'
 import { useNodeParam } from '@/lib/nav'
 import { managedSuffix, remoteSettings } from '@/lib/remoteSettings'
 import { useNodes } from '@/stores/nodes'
@@ -57,6 +58,7 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
   const crumbsRef = useRef<HTMLElement>(null)
   const unavailableCb = useRef(onUnavailable)
   const managedRef = useRef(managed)
+  const reasonId = useId()
   useEffect(() => {
     unavailableCb.current = onUnavailable
     managedRef.current = managed
@@ -143,7 +145,7 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
         </Button>
       </div>
     ) : (
-      <div className="flex items-center gap-2 py-6 text-sm text-fg-subtle" data-testid="folder-picker-loading">
+      <div className="flex items-center gap-2 py-6 text-sm text-fg-muted" data-testid="folder-picker-loading">
         <Spinner /> {t('folderPicker.loading')}
       </div>
     )
@@ -167,10 +169,12 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
           onChange={(e) => setPathInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
+              // 外层常是 <form>：回车不能提交它。输入法确认候选的回车也照样拦下，但不前往
               e.preventDefault()
-              go()
+              if (!isImeKey(e)) go()
             }
           }}
+          enterKeyHint="go"
           aria-label={t('folderPicker.path')}
           placeholder={t('folderPicker.pathPlaceholder')}
           data-testid="folder-path"
@@ -205,6 +209,7 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
             {result.roots.includes(currentRoot) ? null : <option value={currentRoot}>{currentRoot}</option>}
           </Select>
         ) : null}
+        {/* 横向滚动的容器会裁掉画在外面的焦点环：面包屑按钮的焦点环画在里面 */}
         <nav ref={crumbsRef} aria-label={t('common.breadcrumb')} className="scroll-thin min-w-0 flex-1 overflow-x-auto" data-testid="folder-crumbs">
           <ol className="flex w-max items-center text-sm">
             {crumbs.map((c, i) => {
@@ -217,7 +222,7 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
                       {c.label}
                     </span>
                   ) : (
-                    <button type="button" className="rounded-md px-1.5 py-1 text-fg-muted hover:bg-bg-hover hover:text-fg disabled:opacity-50" onClick={() => void load(c.path, showHidden)} disabled={loading} title={c.path} data-testid="folder-crumb">
+                    <button type="button" className="rounded-md px-1.5 py-1 text-fg-muted hover:bg-bg-hover hover:text-fg focus-visible:-outline-offset-2 disabled:opacity-50" onClick={() => void load(c.path, showHidden)} disabled={loading} title={c.path} data-testid="folder-crumb">
                       {c.label}
                     </button>
                   )}
@@ -231,14 +236,18 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
       <div className="flex items-center gap-2 rounded-md border border-border bg-bg-subtle px-3 py-2" data-testid="folder-current" data-path={result.path} data-linkable={result.linkable} data-blocked={result.blocked ?? ''} data-selected={currentSelected}>
         <FolderOpen className="size-4 shrink-0 text-accent-text" aria-hidden />
         <div className="min-w-0 flex-1">
-          <p className="text-xs text-fg-subtle">{t('folderPicker.current')}</p>
+          <p className="text-xs text-fg-muted">{t('folderPicker.current')}</p>
           <p className="truncate text-sm font-medium" title={result.path}>
             {baseName(result.path) || result.path}
           </p>
-          {result.project ? <Chip tone="accent">{t('folderPicker.inProject', { name: result.project })}</Chip> : null}
-          {result.blocked && !result.project ? (
-            <p className="text-xs text-fg-subtle" data-testid="folder-current-blocked">
-              {blockedText(result.blocked)}
+          {result.project ? (
+            <span id={reasonId}>
+              <Chip tone="accent">{t('folderPicker.inProject', { name: result.project })}</Chip>
+            </span>
+          ) : !result.linkable ? (
+            // 不能选的原因写在这里（不只放在按钮的悬停提示里：键盘、触屏和读屏都看不到悬停提示），按钮用 aria-describedby 指向它
+            <p id={reasonId} className="text-xs text-fg-muted" data-testid="folder-current-blocked">
+              {result.blocked ? blockedText(result.blocked) : t('folderPicker.cannotLinkCurrent')}
             </p>
           ) : null}
         </div>
@@ -246,7 +255,8 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
           size="sm"
           variant={currentSelected ? 'primary' : 'outline'}
           disabled={!result.linkable}
-          title={result.linkable ? undefined : result.blocked ? blockedText(result.blocked) : t('folderPicker.cannotLinkHint')}
+          title={result.linkable ? undefined : result.blocked ? blockedText(result.blocked) : t('folderPicker.cannotLinkCurrent')}
+          aria-describedby={result.linkable ? undefined : reasonId}
           onClick={() => onSelect(result.path)}
           icon={currentSelected ? <Check className="size-4" /> : undefined}
           data-testid="folder-select-current"
@@ -271,9 +281,10 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
         />
       </div>
 
+      {/* 列表自己滚动，会裁掉画在外面的焦点环：进入目录的整行按钮画在里面，「选择」按钮上下各留 4px，焦点环只往外 3px */}
       <ul className={cn('scroll-thin max-h-64 divide-y divide-border overflow-y-auto rounded-md border border-border', loading && 'opacity-60')} aria-busy={loading} data-testid="folder-list">
         {result.entries.length === 0 ? (
-          <li className="px-3 py-4 text-center text-sm text-fg-subtle" data-testid="folder-empty">
+          <li className="px-3 py-4 text-center text-sm text-fg-muted" data-testid="folder-empty">
             {t('folderPicker.empty')}
           </li>
         ) : null}
@@ -286,15 +297,20 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
                 type="button"
                 onClick={() => void load(e.path, showHidden)}
                 disabled={loading || noEnter}
-                className={cn('flex min-h-11 min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm hover:bg-bg-hover disabled:hover:bg-transparent', !e.linkable && 'text-fg-muted', (e.project || noEnter) && 'opacity-60')}
+                className={cn('flex min-h-11 min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm hover:bg-bg-hover focus-visible:-outline-offset-2 disabled:hover:bg-transparent', !e.linkable && 'text-fg-muted', (e.project || noEnter) && 'opacity-60')}
                 data-testid="folder-enter"
               >
                 <Folder className="size-4 shrink-0 text-fg-subtle" aria-hidden />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{e.name}</span>
                   {e.blocked && !e.project ? (
-                    <span className="block text-xs text-fg-subtle" data-testid="folder-blocked-reason">
+                    <span className="block text-xs text-fg-muted" data-testid="folder-blocked-reason">
                       {blockedText(e.blocked)}
+                    </span>
+                  ) : !e.linkable && !e.project ? (
+                    // 没给具体原因（旧 daemon）：写笼统的原因，同样是看得见的文字
+                    <span className="block text-xs text-fg-muted" data-testid="folder-unlinkable">
+                      {t('folderPicker.cannotLinkHint')}
                     </span>
                   ) : null}
                 </span>
@@ -307,15 +323,11 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
                   <Chip tone="accent" testId="folder-project">
                     {t('folderPicker.inProject', { name: e.project })}
                   </Chip>
-                ) : !e.linkable && !e.blocked ? (
-                  <Chip title={t('folderPicker.cannotLinkHint')} testId="folder-unlinkable">
-                    {t('folderPicker.cannotLink')}
-                  </Chip>
                 ) : null}
                 {noEnter ? null : <ChevronRight className="size-4 shrink-0 text-fg-subtle" aria-hidden />}
               </button>
               {e.linkable ? (
-                <Button size="sm" variant={isSelected ? 'primary' : 'outline'} className="mx-1.5 min-h-9 self-center" aria-pressed={isSelected} aria-label={t('folderPicker.selectNamed', { name: e.name })} onClick={() => onSelect(e.path)} disabled={loading} icon={isSelected ? <Check className="size-4" /> : undefined} data-testid="folder-select">
+                <Button size="sm" variant={isSelected ? 'primary' : 'outline'} className="mx-1.5 min-h-9 self-center focus-visible:outline-offset-1" aria-pressed={isSelected} aria-label={t('folderPicker.selectNamed', { name: e.name })} onClick={() => onSelect(e.path)} disabled={loading} icon={isSelected ? <Check className="size-4" /> : undefined} data-testid="folder-select">
                   {isSelected ? t('folderPicker.selected') : t('folderPicker.select')}
                 </Button>
               ) : null}
@@ -324,7 +336,7 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
         })}
       </ul>
       {result.truncated ? (
-        <p className="text-xs text-fg-subtle" data-testid="folder-truncated">
+        <p className="text-xs text-fg-muted" data-testid="folder-truncated">
           {t('folderPicker.truncated')}
         </p>
       ) : null}

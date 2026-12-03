@@ -73,7 +73,10 @@ describe('node settings: per-agent settings on the Agent tab', () => {
     const input = await within(card('mock')).findByTestId('limit-agents.mock.start_timeout')
     await user.clear(input)
     await user.type(input, '5s')
-    expect(within(card('mock')).getByRole('alert')).toHaveTextContent('between 10s and 1h')
+    expect(screen.getByTestId('agent-config-mock-save')).toBeDisabled()
+    // 本地检查的错误等离开输入框才显示
+    await user.tab()
+    expect(within(card('mock')).getByTestId('limit-error-agents.mock.start_timeout')).toHaveTextContent('between 10s and 1h')
     expect(screen.getByTestId('agent-config-mock-save')).toBeDisabled()
   })
 
@@ -84,5 +87,31 @@ describe('node settings: per-agent settings on the Agent tab', () => {
     expect(screen.queryByText('Agent settings')).toBeNull()
     expect(screen.queryByTestId('agent-config-mock-tab')).toBeNull()
     expect(within(card('mock')).getByTestId('agent-defaults-save')).toBeInTheDocument()
+  })
+})
+
+describe('node settings: agents that are not installed', () => {
+  const missing = codexAgent({ status: 'not_installed', version: null, path: null, issue: { code: 'not_installed', message: 'the `codex` command was not found', hint: 'npm i -g @openai/codex' } })
+
+  it('folds them into a collapsed group below the cards, with no warning card; expanding shows the install command', async () => {
+    const user = userEvent.setup()
+    useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents: [mockAgent(), missing] }) } })
+    render(<AgentTab nodeId={NODE} />)
+    expect(screen.getAllByTestId('agent-card')).toHaveLength(1)
+    expect(screen.queryByTestId('agent-issue')).toBeNull()
+    expect(screen.getByTestId('agents-not-installed-toggle')).toHaveTextContent('Not installed (1)')
+    expect(screen.queryByText('npm i -g @openai/codex')).toBeNull()
+    await user.click(screen.getByTestId('agents-not-installed-toggle'))
+    const row = screen.getByTestId('agent-missing')
+    expect(row).toHaveTextContent('Codex')
+    expect(row).toHaveTextContent('the `codex` command was not found')
+    expect(within(row).getByText('npm i -g @openai/codex')).toBeInTheDocument()
+  })
+
+  it('the group starts open when no agent is installed at all', () => {
+    useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents: [missing] }) } })
+    render(<AgentTab nodeId={NODE} />)
+    expect(screen.queryByTestId('agent-card')).toBeNull()
+    expect(screen.getByTestId('agent-missing')).toBeInTheDocument()
   })
 })

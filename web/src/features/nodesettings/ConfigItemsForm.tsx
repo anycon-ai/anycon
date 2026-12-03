@@ -60,6 +60,8 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded, refetchKey 
   const [load, setLoad] = useState<Load>({ status: 'loading' })
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
+  /** 用户离开过的输入框：本地检查的错误只在离开之后显示，不在第一次输入时就报（清空时长框再写 `2m` 的中途不算错）。 */
+  const [touched, setTouched] = useState<Record<string, true>>({})
   const [saving, setSaving] = useState(false)
   const [ownerPrompt, setOwnerPrompt] = useState<OwnerFailure | null>(null)
   // 最近一次从节点读到的全部项：重读时拿它判断哪些草稿是用户改过的
@@ -118,9 +120,12 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded, refetchKey 
   }
   const canSave = !offline && !saving && dirty.length > 0 && Object.keys(problems).length === 0
 
+  const touch = (itemKey: string): void => setTouched((cur) => (cur[itemKey] ? cur : { ...cur, [itemKey]: true }))
+
   const reset = (): void => {
     setDrafts(initialDrafts(items))
     setErrors({})
+    setTouched({})
   }
 
   /** 提交这批改动；`password` 是主人确认的口令（第一次不带，daemon 要了才带）。返回给口令对话框的结果。 */
@@ -135,6 +140,7 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded, refetchKey 
       setLoad({ status: 'ready', items: res.items, owner: res.owner_confirm ?? null })
       setDrafts(initialDrafts(res.items))
       setOwnerPrompt(null)
+      setTouched({})
       toast.success(t('nodeSettings.limits.saved'))
       // 分组、名字、判断后端和 Twin 开关变了没有通知：刷新 node.info，让空间切换、提炼入口和「不接受 Twin 连接」的提示跟着变
       if (changes.some((c) => c.key === 'hub.group' || c.key === 'hub.name' || c.key.startsWith('judge.') || c.key.startsWith('twin.'))) refreshNodeInfo(nodeId).catch(warnOnError('refresh node.info after changing node settings'))
@@ -181,7 +187,23 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded, refetchKey 
   }, [items])
 
   const rows = (list: ConfigItem[], flush: boolean): React.ReactNode =>
-    list.map((item) => <LimitRow key={item.key} item={item} owner={owner} judgeManaged={canManageJudge(entry?.info)} draft={drafts[item.key] ?? ''} disabled={offline || saving} problem={problems[item.key] ?? null} serverError={errors[item.key]} onChange={(v) => edit(item.key, v)} flush={flush} />)
+    list.map((item) => (
+      <LimitRow
+        key={item.key}
+        item={item}
+        owner={owner}
+        judgeManaged={canManageJudge(entry?.info)}
+        draft={drafts[item.key] ?? ''}
+        disabled={offline || saving}
+        // 「保存」照样在有错时禁用（canSave 看的是全部 problems）；错误文字等用户离开这个框再显示。
+        // 列表编辑器没有「离开输入框」这一步（条目是一条条加进去的），它的错误直接显示
+        problem={touched[item.key] || item.kind === 'list' ? (problems[item.key] ?? null) : null}
+        serverError={errors[item.key]}
+        onChange={(v) => edit(item.key, v)}
+        onBlur={() => touch(item.key)}
+        flush={flush}
+      />
+    ))
 
   const actions = (size: 'sm' | undefined): React.ReactNode => (
     <div className="space-y-2">
@@ -245,7 +267,7 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded, refetchKey 
   )
 }
 
-function LimitRow({ item, owner, judgeManaged, draft, disabled, problem, serverError, onChange, flush }: { item: ConfigItem; owner: OwnerConfirm | null; judgeManaged: boolean; draft: Draft; disabled: boolean; problem: LimitProblem | null; serverError: string | undefined; onChange: (v: Draft) => void; flush: boolean }) {
+function LimitRow({ item, owner, judgeManaged, draft, disabled, problem, serverError, onChange, onBlur, flush }: { item: ConfigItem; owner: OwnerConfirm | null; judgeManaged: boolean; draft: Draft; disabled: boolean; problem: LimitProblem | null; serverError: string | undefined; onChange: (v: Draft) => void; onBlur: () => void; flush: boolean }) {
   const { t } = useTranslation()
   const id = `limit-${item.key}`
   // 按 agent 的键每个 agent 一个，文案按最后一段取（`agentKeys.start_timeout`），不按完整的键
@@ -268,6 +290,7 @@ function LimitRow({ item, owner, judgeManaged, draft, disabled, problem, serverE
   const rangeId = `${id}-range`
   const tightenId = `${id}-tighten`
   const errorId = `${id}-error`
+  // 说明、范围、收紧说明和错误都连到输入框上，读屏聚焦时一起读；本地检查的错误不做 alert（它随输入变），节点回的错误才是
   const describedBy = [hint ? hintId : null, range ? rangeId : null, tighten ? tightenId : null, shown ? errorId : null].filter(Boolean).join(' ') || undefined
 
   let control: React.ReactNode
@@ -280,7 +303,7 @@ function LimitRow({ item, owner, judgeManaged, draft, disabled, problem, serverE
       // 节点上的值不在选项里（比如手写的 `INFO`）：照样显示，免得下拉框悄悄显示成别的值
       const all = options.includes(String(draft)) ? options : [String(draft), ...options]
       control = (
-        <Select id={id} data-testid={id} aria-label={label} className="w-auto" value={String(draft)} disabled={off} onChange={(e) => onChange(e.target.value)}>
+        <Select id={id} data-testid={id} aria-label={label} aria-describedby={describedBy} className="w-auto" value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} onBlur={onBlur}>
           {all.map((o) => (
             <option key={o} value={o}>
               {item.key.startsWith('judge.') && o === '' ? t('nodeSettings.limits.judgeNone') : t(`nodeSettings.limits.options.${item.key}.${o}`, { defaultValue: o })}
@@ -294,10 +317,10 @@ function LimitRow({ item, owner, judgeManaged, draft, disabled, problem, serverE
       control = <ListEditor id={id} label={label} labelId={`${id}-label`} describedBy={describedBy} value={Array.isArray(draft) ? draft : []} max={item.max} disabled={off} invalid={!!shown} onChange={onChange} />
       break
     case 'int':
-      control = <Input id={id} data-testid={id} aria-label={label} type="number" inputMode="numeric" step={1} min={item.min ?? undefined} max={item.max ?? undefined} className="w-28" value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} />
+      control = <Input id={id} data-testid={id} aria-label={label} aria-describedby={describedBy} type="number" inputMode="numeric" step={1} min={item.min ?? undefined} max={item.max ?? undefined} className="w-28" value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} onBlur={onBlur} />
       break
     default:
-      control = <Input id={id} data-testid={id} aria-label={label} className={item.kind === 'duration' ? 'w-28' : 'w-44'} value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} />
+      control = <Input id={id} data-testid={id} aria-label={label} aria-describedby={describedBy} className={item.kind === 'duration' ? 'w-28' : 'w-44'} value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} onBlur={onBlur} />
   }
 
   const stacked = item.kind === 'list'
@@ -337,7 +360,7 @@ function LimitRow({ item, owner, judgeManaged, draft, disabled, problem, serverE
         </p>
       ) : null}
       {shown ? (
-        <p className="text-xs text-danger" id={errorId} role="alert" data-testid={`limit-error-${item.key}`}>
+        <p className="text-xs text-danger" id={errorId} role={serverError ? 'alert' : undefined} data-testid={`limit-error-${item.key}`}>
           {shown}
         </p>
       ) : null}

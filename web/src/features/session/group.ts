@@ -1,4 +1,4 @@
-import type { Project } from '@/protocol'
+import type { Project, SessionStatus } from '@/protocol'
 import type { SessionItem } from '@/stores/sessions'
 
 export interface ProjectGroup {
@@ -70,6 +70,23 @@ export function groupNodeSessions(nodes: readonly { id: string; projects: readon
   return { projects, scratch }
 }
 
+/** 主 agent 在跑一个 turn：排队、启动、运行、等审批。只看 turn，不看后台任务；「进行中」用 [`isWorking`]。 */
 export function isActiveStatus(s: SessionItem['status']): boolean {
   return s === 'running' || s === 'starting' || s === 'waiting_permission' || s === 'queued'
+}
+
+/**
+ * 会话还在干活：主 turn 在跑（[`isActiveStatus`]），或者主 turn 结束了、agent 进程里还有后台任务
+ * （`background_tasks`：后台子 agent、`run_in_background` 的命令，docs/spec/daemon.md § 7.3）。
+ * 「进行中」（左栏 Recent、项目页筛选、「待处理」页底部）和未读都按这个口径（docs/spec/web.md § 4.6.1）。
+ */
+export function isWorking(s: Pick<SessionItem, 'status' | 'background_tasks'>): boolean {
+  return isActiveStatus(s.status) || (s.background_tasks ?? 0) > 0
+}
+
+/** 列表上显示的会话状态：主 turn 结束了、后台任务还在跑的会话显示「后台运行」，不显示「空闲」。 */
+export type SessionDisplayStatus = SessionStatus | 'background'
+
+export function displayStatus(s: Pick<SessionItem, 'status' | 'background_tasks'>): SessionDisplayStatus {
+  return !isActiveStatus(s.status) && (s.background_tasks ?? 0) > 0 ? 'background' : s.status
 }

@@ -119,6 +119,7 @@
       "ended": "Ended",
       "error": "Error",
       "interrupted": "Interrupted",
+      "background": "Running in background",
       "offline": "Node offline"
     },
     "node": {

@@ -6,7 +6,7 @@ import { MissingProjectNotice } from '@/components/MissingProjectNotice'
 import { PageHeader } from '@/components/PageHeader'
 import { ProjectBadges } from '@/components/ProjectCard'
 import { SessionListItem } from '@/components/SessionListItem'
-import { isActiveStatus } from '@/features/session/group'
+import { isWorking } from '@/features/session/group'
 import { isFollowUp } from '@/features/session/marks'
 import { renameProject, trashProject, unlinkProject } from '@/features/workspace/actions'
 import { describeError, describeErrorIn } from '@/lib/errors'
@@ -40,7 +40,7 @@ export function ProjectPage({ project }: { project: string }) {
       Object.values(list)
         .filter((s) => s.node_id === nodeId && s.project === project)
         .filter((s) => (filter === 'archived' ? s.archived : !s.archived))
-        .filter((s) => (filter === 'active' ? isActiveStatus(s.status) : filter === 'waiting' ? s.status === 'waiting_permission' || s.pending_permissions > 0 : filter === 'followUp' ? isFollowUp(s) : true))
+        .filter((s) => (filter === 'active' ? isWorking(s) : filter === 'waiting' ? s.status === 'waiting_permission' || s.pending_permissions > 0 : filter === 'followUp' ? isFollowUp(s) : true))
         .sort((a, b) => b.updated_at_ms - a.updated_at_ms),
     [list, nodeId, project, filter],
   )

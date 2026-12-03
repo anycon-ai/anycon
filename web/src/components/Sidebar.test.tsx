@@ -134,6 +134,19 @@ describe('Recent group (running sessions)', () => {
     expect(screen.getByTestId('sidebar-recent')).toHaveTextContent('busy')
   })
 
+  it('keeps a session whose main turn is over while a background command still runs, labelled as running in background', () => {
+    setSessions({
+      bg: { project: 'app', status: 'idle', background_tasks: 1, updated_at_ms: 20 },
+      quiet: { project: 'app', status: 'idle', background_tasks: 0, updated_at_ms: 30 },
+    })
+    wrap(<Sidebar nodeId={NODE} />)
+    const rows = [...screen.getByTestId('sidebar-recent').querySelectorAll('a')]
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveTextContent('bg')
+    expect(rows[0]).toHaveTextContent('Running in background')
+    expect(rows[0]!.querySelector('[data-status]')).toHaveAttribute('data-status', 'background')
+  })
+
   it('is absent when nothing is running', () => {
     wrap(<Sidebar nodeId={NODE} />)
     expect(screen.queryByTestId('sidebar-recent')).toBeNull()

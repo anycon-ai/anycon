@@ -311,21 +311,32 @@ async fn a_confirmed_interjection_is_not_marked_when_the_turn_is_cancelled() {
     td.shutdown().await;
 }
 
-/// 接受之后 turn 正常结束：不标（标记只和取消有关）。
+/// 无论 turn 正常结束还是出错，adapter 接受过但未确认的插话都需要明确标记。
 #[tokio::test]
-async fn an_unconfirmed_interjection_is_not_marked_when_the_turn_completes() {
-    let td = start().await;
-    td.fake.interject_folds_into_turn.store(true, Ordering::SeqCst);
-    let mut a = td.client("a");
-    let s = create(&td, &mut a, "hold this", "m1").await;
-    assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Running).await);
-    send(&td, &mut a, &s.id, "m2", "steer please").await;
-    assert!(eventually(T, || async { delivered(&td, "steer please").len() == 1 }).await);
-    td.fake.last_handle().release();
-    assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Idle).await);
-    let t = trace(&history(&td, &mut a, &s.id).await);
-    assert_eq!(t, vec!["user:m1", "turn_start:1:m1", "user:m2", "turn_done:1"], "{t:?}");
-    td.shutdown().await;
+async fn an_accepted_interjection_without_confirmation_is_marked_on_completion_or_error() {
+    for reason in [TurnDoneReason::Completed, TurnDoneReason::Error] {
+        let td = start().await;
+        td.fake.interject_folds_into_turn.store(true, Ordering::SeqCst);
+        let mut a = td.client("a");
+        let s = create(&td, &mut a, "hold this", "m1").await;
+        assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Running).await);
+        send(&td, &mut a, &s.id, "m2", "steer please").await;
+        assert!(
+            eventually(T, || async {
+                delivered(&td, "steer please").len() == 1 && td.ctx.sessions.in_flight_interjections(&s.id).await == 0
+            })
+            .await
+        );
+        if reason == TurnDoneReason::Completed {
+            td.fake.last_handle().release();
+        } else {
+            td.fake.last_handle().inject(AgentEvent::Event(Event::TurnDone { turn_id: 1, reason, usage: None })).await;
+        }
+        assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Idle).await);
+        let t = trace(&history(&td, &mut a, &s.id).await);
+        assert_eq!(t, vec!["user:m1", "turn_start:1:m1", "user:m2", "delivery:m2:Uncertain", "turn_done:1"], "{t:?}");
+        td.shutdown().await;
+    }
 }
 
 /// `send` 还没返回（driver 卡在 adapter 里）时 daemon 自己结束了 turn（这里是 `session.restart`；取消宽限到期同理）：
@@ -356,6 +367,7 @@ async fn an_interjection_in_flight_when_the_daemon_ends_the_turn_is_marked_and_i
     // 新进程上的新 turn：没有带过来的标记
     send(&td, &mut a, &s.id, "m3", "hold again").await;
     assert!(wait_trace(&td, &mut a, &s.id, |t| t.contains(&"turn_start:2:m3".to_string())).await);
+    assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Running).await);
     let _: Empty = a.call(&td, methods::SESSION_CANCEL, json!({ "session_id": s.id })).await.unwrap();
     assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Idle).await);
     let t = trace(&history(&td, &mut a, &s.id).await);
@@ -378,6 +390,7 @@ async fn a_rejected_interjection_that_goes_back_to_the_queue_is_never_marked() {
     // 取消第一个 turn：m2 作为第二个 turn 开始（也是 hold），再取消一次
     let _: Empty = a.call(&td, methods::SESSION_CANCEL, json!({ "session_id": s.id })).await.unwrap();
     assert!(wait_trace(&td, &mut a, &s.id, |t| t.contains(&"turn_start:2:m2".to_string())).await);
+    assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Running).await);
     let _: Empty = a.call(&td, methods::SESSION_CANCEL, json!({ "session_id": s.id })).await.unwrap();
     assert!(wait_status(&td, &mut a, &s.id, SessionStatus::Idle).await);
     let t = trace(&history(&td, &mut a, &s.id).await);

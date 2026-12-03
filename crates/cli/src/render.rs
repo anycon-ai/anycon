@@ -247,7 +247,7 @@ fn delivery_warning(message_id: &str, preview: Option<&str>) -> String {
         _ => format!("message {}", visible(message_id)),
     };
     format!(
-        "[warning: {what} may not have been delivered: the turn was cancelled before the agent confirmed reading it. Send it again if it matters]"
+        "[warning: {what} may not have been delivered: the agent did not confirm reading it. Send it again if it matters]"
     )
 }
 
@@ -1455,7 +1455,7 @@ mod tests {
     fn an_uncertain_delivery_names_the_message_and_never_prints_to_stdout() {
         assert_eq!(
             delivery_warning("m2", Some("fix the build")),
-            "[warning: message \"fix the build\" may not have been delivered: the turn was cancelled before the agent confirmed reading it. Send it again if it matters]"
+            "[warning: message \"fix the build\" may not have been delivered: the agent did not confirm reading it. Send it again if it matters]"
         );
         // 回放时没见过这条消息：退到 id（控制字符照常可见化）
         assert!(delivery_warning("m\x1b[2K2", None).starts_with("[warning: message m\\x1b[2K2 may not"));

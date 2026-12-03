@@ -1081,7 +1081,7 @@ impl Sessions {
             self.deny_all(&mut st, "session archived").await;
             let old = self.detach_driver(&mut st).await;
             if st.turn.is_some() {
-                st.backlog.clear();
+                self.discard_backlog(&mut st).await;
                 self.end_turn(&mut st, anycon_protocol::TurnDoneReason::Cancelled, None, None).await;
             }
             let closing = old.map(|d| self.retire_tracked(&mut st, d));

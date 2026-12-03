@@ -178,6 +178,8 @@ pub enum InterjectFailure {
     /// `send` 一直不返回，直到测试调用 `FakeAdapter::interject_gate.notify_one()`，然后像被接受一样返回（要配合
     /// `interject_folds_into_turn`）。用来摆出「插话在途时 daemon 自己结束了 turn」。
     Hang,
+    /// 进入 `send` 时通知测试，放行后返回失败。
+    HangThenReject(Arc<Notify>),
 }
 
 #[derive(Debug, Clone)]
@@ -661,6 +663,11 @@ impl AgentHandle for FakeHandle {
                 Some(InterjectFailure::TurnEnded) => return Err(AdapterError::TurnEnded),
                 Some(InterjectFailure::Other(m)) => return Err(AdapterError::Protocol(m)),
                 Some(InterjectFailure::Hang) => self.interject_gate.notified().await,
+                Some(InterjectFailure::HangThenReject(entered)) => {
+                    entered.notify_one();
+                    self.interject_gate.notified().await;
+                    return Err(AdapterError::Exited("closed".into()));
+                }
                 Some(InterjectFailure::EndTurnThenTurnEnded) => {
                     let tx = self.tx.lock().unwrap().clone();
                     if let Some(tx) = tx {

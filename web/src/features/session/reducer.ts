@@ -55,7 +55,7 @@ export interface UserBlock extends BlockBase {
   byDevice: string
   /** 消息带的图片附件（ADR-35），以 daemon 的记录为准（含宽高）。没有附件是空数组。 */
   attachments: AttachmentRef[]
-  /** `message_delivery { uncertain }`：这条插话被 agent 接受，但 turn 在确认它被读到之前被取消，可能没有送达（daemon.md § 7.5）。 */
+  /** `message_delivery { uncertain }`：daemon 无法确认 agent 读到了这条消息（daemon.md § 7.5）。 */
   deliveryUncertain?: boolean
 }
 export interface TurnStartBlock extends BlockBase {

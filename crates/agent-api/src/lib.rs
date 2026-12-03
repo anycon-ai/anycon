@@ -300,7 +300,7 @@ pub enum AdapterError {
     /// 文字是 agent 的原话，直接给用户看。
     #[error("{0}")]
     AgentConfig(String),
-    /// 插话（`UserInput.interject = true`）时目标 turn 已经结束。daemon 把消息退回队列，不算 turn 失败。
+    /// 插话（`UserInput.interject = true`）时目标 turn 已经结束。当前 driver 的拒收结果通常会使消息退回队列。
     #[error("the turn already ended")]
     TurnEnded,
     #[error(transparent)]
@@ -417,7 +417,7 @@ pub trait AgentHandle: Send {
     /// 发送用户输入。`input.interject = false`：开始一个新 turn。`input.interject = true`（只在 turn 进行中、
     /// `capabilities.interject` 为 true 时由 daemon 发出）：送进当前 turn；当前 turn 已经结束返回
     /// [`AdapterError::TurnEnded`]，不要自己开 turn。不支持插话的 adapter 收到 `interject = true` 返回
-    /// `AdapterError::Unsupported`。插话失败（任何错误）daemon 都把消息退回队列，不会因此让当前 turn 失败。
+    /// `AdapterError::Unsupported`。daemon 会将当前 driver 拒收的插话退回队列。非正常结束或 driver 已摘下时，尚未确认的消息会标记送达不确定。
     async fn send(&mut self, input: UserInput) -> Result<()>;
 
     async fn respond_permission(&mut self, request_id: &str, decision: PermissionDecision) -> Result<()>;

@@ -1214,28 +1214,26 @@ ADR-1 拆成两层来看：
 
 ---
 
-## ADR-50 被接受的插话在取消时标「送达不确定」，不重发
+## ADR-50 标记送达不确定的用户消息
 
-**背景**：agent 支持 turn 中插话时（`capabilities.interject`，目前是 Codex 的 `turn/steer`），被拒的插话 daemon 退回队列、不丢（daemon.md § 7.5）。被**接受**（`turn/steer` 返回 `{turnId}`）之后，消息要等 Codex 把它并入历史才算数；在这之前 turn 被取消（实测：steer 之后紧接着 interrupt），这条消息连同 turn 一起丢掉，既不进下一个 turn，也不是历史里的用户消息条目。0.167.0 实测，模型请求正在流式输出时 Codex 收到 steer 会放弃在途的请求、带上插话重新发一次，所以这个窗口（接受到并入历史）在流式阶段是毫秒级；工具执行期间会不会更长，没有验证。
+**背景**：Codex 接受 `turn/steer` 后，需要把消息并入历史，agent 才能读到它。实测在并入之前 interrupt，这条插话可能随 turn 一起丢掉。进程退出时也可能留下还在 driver 命令通道里的插话。队列和 driver 在 daemon 重启时消失。
 
 **决定**：
 
-1. Codex 在 `turn/steer` / `turn/start` 的参数里收 `clientUserMessageId`，并入历史时发的 `userMessage` 条目把它原样放在 `clientId` 里（0.167.0 实测，`crates/adapters/src/codex/README.md`）。adapter 用 `message_id` 作这个 id，看到对应条目就发 `AgentEvent::InterjectionRead { message_id }`。
-2. daemon 在把插话交给 adapter 时就记在当前 turn 上，收到 `InterjectionRead` 或者插话被拒（退回队列）就划掉；turn 以 `cancelled` 收尾时仍在的，每条发一个 `message_delivery { message_id, state: uncertain }`，排在 `turn_done` 之前。
-3. 事件日志只追加，所以是新事件，不改已经写下的 `user_message`；它进持久化的事件日志，历史回放时标记还在。
-4. **不自动重发**。Web 在那条消息上显示「可能没有送达」，「重发」用新的 `message_id` 发同样的内容和附件引用，由用户点；CLI 打印一行警告。
-5. 不能确认「读到了」的 adapter 就是保守判断（取消时被接受的插话一律标不确定）。
+1. 用 `message_id` 作 Codex 的 `clientUserMessageId`。主 thread 的 `userMessage` 条目带回这个 id 时，adapter 发 `AgentEvent::InterjectionRead`。普通开轮消息以该轮的实际响应或 adapter 报告的正常完成确认。
+2. 接受消息时把用户事件和待确认记录原子写入。确认送达时删除待确认记录。在 turn 出错、取消、进程退出、daemon 关闭或恢复时，给失去派发机会且未确认的消息追加 `message_delivery { state: uncertain }`，和删除待确认记录一起提交。由此保证迟到的回调和重复启动只留下一个标记。
+3. 当前 driver 拒收、消息仍待确认时按到达顺序退回积压。旧 driver 的迟到失败只补记尚缺的标记。
+4. Web 给对应消息显示「可能没有送达」和「重发」，CLI 打印警告。用户决定是否再发。细节见 daemon.md § 7.5。
 
-**原因**：daemon 无法分辨「被读到」和「丢了」，自动重发在前一种情况下会让 agent 看到两遍；不提示则丢了的消息用户毫不知情。把决定交给用户，代价只是偶尔多一次确认。用客户端自己给的 id 当确认依据，比在历史里比对文字可靠（相同文字的两条消息、被改写的文字都不会认错）。
+**原因**：显式确认能区分已读与结果不明；按 id 匹配能区分文字相同的消息。把待确认状态写进库，重启后仍能告诉用户哪些消息需要检查。
 
-**否掉**：自动重发（可能重复）；取消时一律不提示（用户不知道消息丢了）；取消后把被接受的插话全部退回队列（可能重复，且 Claude Code / ACP 本来就是排队而不是插话）；在 `user_message` 上加可变字段（事件流只追加）。
+**否掉**：自动重发（agent 可能读过）；把旧 driver 的插话插回新 turn 后面的队列（会打乱顺序）；在既有 `user_message` 上改状态字段（事件流只追加）。
 
 **代价 / 限制**：
 
-- 只处理 `cancelled`。不会标的情况（漏标）：turn 以 `error` 收尾（比如插话被接受后进程崩溃）；daemon 在 turn 收尾之前重启（记录在内存里）；agent 在没有取消的情况下丢了消息（没有观察到）。
-- `userMessage` 通知和 `turn/completed` 走同一个有序通道、由同一个 driver 逐条处理，`InterjectionRead` 一定先于 adapter 报的 `turn_done` 被处理，所以「读到了却被标上」只会出在 adapter 没法确认的情况（比如超过 8 MiB 被 adapter 丢弃的 `userMessage` 通知）。
-- 取消在 `send` 还没返回时由 daemon 自己判定（取消宽限到期、`session.restart`）：进程随后被收掉，那条消息即使被 adapter 接受也没有人读到，所以派发时就登记，turn 收尾时一并标上。
-- 进程摘掉后，daemon 按 driver 代号丢弃迟到的插话结果。取消时已经标为送达不确定的消息由用户决定是否重发。旧 driver 的失败结果不会越过新 turn 插回队列。
+- 每条新接受的消息多一次待确认表写入，再在确认或标记时清理。旧历史没有这项记录，保留已有事件。
+- 确认丢失或 adapter 无法发出已读通知时，已读消息也可能显示不确定。没有确认且已派发的插话即使在正常收尾时也会标记。
+- daemon 重启时队列不会自动重放。启动恢复把留在待确认表里的消息转为历史里的送达标记。
 
 ---
 

@@ -3359,6 +3359,12 @@ export interface SessionCreateParams {
    */
   message_id?: string | null;
   /**
+   * 发起这次创建的会话：agent 在自己的会话里建新会话时带上（`anycon new` 和 MCP `create_session` 读 `ANYCON_SESSION_ID`）。
+   * 本节点有这个会话时记在新会话上（`SessionSummary::origin_session`），没有就丢掉这个字段、照常创建。
+   * 只是调用方自报的归属标注，不影响新会话的行为和权限。
+   */
+  origin_session?: string | null;
+  /**
    * 空 = scratch。
    */
   project?: string | null;
@@ -3589,6 +3595,11 @@ export interface SessionSummary {
    * 最后一个事件的 seq；客户端据此决定要不要拉增量。
    */
   last_seq: number;
+  /**
+   * 创建它的会话（`SessionCreateParams::origin_session` 被记下时给出）。只在创建时写，之后不变；那个会话被删除后原样留着，
+   * 客户端按没有父会话处理。分叉出来的会话不继承。
+   */
+  origin_session?: string | null;
   pending_permissions: number;
   /**
    * 最后一条消息摘要（列表展示）。

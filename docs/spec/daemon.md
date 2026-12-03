@@ -322,7 +322,7 @@ launchd / systemd 起的 daemon 没有用户 shell 的 `PATH`，`nvm`、`bun`、
 - **Windows** 上不跑登录 shell，直接用进程环境：用户的环境变量在注册表里，进程（包括计划任务拉起的 daemon）启动时就拿到了；从 Git Bash 里启动时的 `SHELL` 是 MSYS 路径，不用它。Windows 的变量名不区分大小写，daemon 环境里的键统一大写（`Path` 存成 `PATH`），叠加配置和会话 env 时同名变量互相覆盖，不会以两种写法并存
 - 从 daemon 环境里**剔除** `CLAUDECODE`、`CLAUDE_CODE_ENTRYPOINT`、`CLAUDE_CODE_SSE_PORT`、`CLAUDE_AGENT_SDK_VERSION`、`ANYCON_AGENT`、`ANYCON_SESSION_ID`（见下一条，拉起 agent 时再放回去）这类「我正在某个 agent 会话里」的标记：用户常在 Claude Code 的终端里敲 `anycon daemon`，不剔除的话拉起的 Claude Code 会拒绝嵌套启动。剔除只在 daemon 构造环境时做一次，adapter 不再重复剔除
 - **拉起 agent 时最后一步**往环境里放 `ANYCON_AGENT=1`（`DaemonEnv::for_session`），标记「这个进程是 anycon 拉起的 agent，或它的子进程」。它在 daemon 环境、`agents.env`、会话 `env` 都叠加完之后才写，所以谁也覆盖不了（会话 env 里 `ANYCON_` 前缀本来也在黑名单里）。`anycon mcp` 看到它就默认拒绝会改状态的工具，防止 agent 在 anycon 会话里经 MCP 再开会话（[ADR-49](../decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)）；这只是防误用的护栏，agent 能改自己的环境。探测（`agent.list` 的探测、`doctor`）用的环境不带它
-- 同一步还放 `ANYCON_SESSION_ID=<这个会话的 id>`（`DaemonEnv::for_session` 的 `session_id` 参数）：`anycon mcp` 的 `add_todo` 和 `anycon todo add` 读到它，在 `todo.add` 里带上 `origin_session`，让清单项记下从哪个会话来（§ 21.2）。和 `ANYCON_AGENT` 一样写在最后，daemon 环境、`agents.env`、会话 `env` 都覆盖不了，探测环境里也没有。**ACP agent 例外**：它是一个进程服务多个会话（[ADR-47](../decisions.md#adr-47-acp-adapter每个-agent-一个-adapter一个进程服务它的所有会话)），进程环境里放某一个会话的 id 对别的会话是错的，而且 ACP 按环境区分连接池，放了就成了一个会话一个进程；所以 ACP agent 拿不到 `ANYCON_SESSION_ID`（`ANYCON_AGENT` 照放），它里面的 `anycon todo add` / `add_todo` 照常能用，只是这一项没有来源会话
+- 同一步还放 `ANYCON_SESSION_ID=<这个会话的 id>`（`DaemonEnv::for_session` 的 `session_id` 参数）：`anycon mcp` 的 `add_todo` 和 `anycon todo add` 读到它，在 `todo.add` 里带上 `origin_session`，让清单项记下从哪个会话来（§ 21.2）；`anycon new` 和 `anycon mcp` 的 `create_session` 读到它，在 `session.create` 里带上 `origin_session`，让新会话记下是谁建的（§ 7.8「来源会话」）。和 `ANYCON_AGENT` 一样写在最后，daemon 环境、`agents.env`、会话 `env` 都覆盖不了，探测环境里也没有。**ACP agent 例外**：它是一个进程服务多个会话（[ADR-47](../decisions.md#adr-47-acp-adapter每个-agent-一个-adapter一个进程服务它的所有会话)），进程环境里放某一个会话的 id 对别的会话是错的，而且 ACP 按环境区分连接池，放了就成了一个会话一个进程；所以 ACP agent 拿不到 `ANYCON_SESSION_ID`（`ANYCON_AGENT` 照放），它里面的 `anycon todo add` / `add_todo` / `anycon new` 照常能用，只是清单项和新会话没有来源会话
 - `config.agents.env` 和 `agents.<id>.env` 追加 / 覆盖。这是运维配的环境，**最高优先级**：会话 `env` 不能覆盖里面出现的键
 - 每会话可再传 `env`（`session.create.settings.env`），但**默认整体被拒绝**（`permissions.allow_session_env = false`，ADR-31）。开启之后一个键要同时满足三条才接受，拒绝时返回 `invalid_settings { field: "env.<KEY>", reason }`（实现按 2 → 1 → 3 的顺序检查，所以黑名单键即使写进了允许列表也先按「黑名单」报错；配置加载时对这种允许项会 warn）：
   1. 在运维配置的**允许列表** `permissions.session_env_allow` 里（`anycon_agent_api::env_key_in_allowlist`：每项是精确键名或 `PREFIX_*`，大小写敏感（Windows 上不区分），裸 `*` 不是通配；默认空，所以只开开关不配列表等于什么都不放行）
@@ -526,6 +526,16 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - scratch 分叉复制源目录到新目录，最多 256 MiB 常规文件、10,000 个目录项、128 层和 10 秒。源目录已被保留期清理时从空目录开始。符号链接复制链接自身，遇到不支持的特殊文件、复制错误或超限时返回 `invalid`（`scratch_copy_failed`）。启动时清理上次退出残留的 `.scratch/.fork-*` 临时目录。
 - 复制 scratch 期间，源会话的分叉请求返回 `invalid`（`busy`），发送新消息、重启、归档、取消归档、删除和转为项目返回 `busy`，保留期清理暂时跳过此目录。列表、审批列表和使用其他首条消息 ID 的会话创建及分叉可继续。发布副本前再核对源事件水位，期间如果事件水位推进，丢弃副本并返回 `invalid`（`busy`）。
 - 审计记录 `session.fork`、新会话 id、来源和创建时的设置元数据（§ 13）。ZIP 保存 `forked_from` 供查看（§ 20）。
+
+#### 来源会话
+
+`session.create { origin_session? }` 记下「这个会话是哪个会话建的」（[ADR-73](../decisions.md#adr-73-子会话记下创建它的会话左栏挂一层)）。客户端怎么用见 [web.md § 3.1](web.md#31-桌面-1200px)。
+
+- 带的 id 在本节点有对应的会话（含归档的）时写进会话行，随 `SessionSummary.origin_session` 返回（`session.create` / `get` / `list`）；没有（不存在、已删除、空串）就丢掉这个字段、照常创建，不报错，同 `todo.add`（§ 21.2）。只在创建时写，之后不变，所以 `session.changed` 不带它。
+- 来源会话之后被删除，子会话上的引用原样留着。
+- `session.fork` 出来的会话不继承源会话的 `origin_session`；清单派发（§ 22）开的会话没有它。
+- 值来自调用方自报，只用于展示归属，不给新会话任何权限，也不改变它的行为。`session.create` 的审计 detail 带记下的 `origin_session`（只是 id）。
+- `anycon new` 和 MCP `create_session` 从 `ANYCON_SESSION_ID` 取值（§ 5.5）。ACP agent 没有这个变量，它建的会话没有来源会话。
 
 #### 从终端导入
 
@@ -930,7 +940,7 @@ SQLite（WAL）。全部表：
 
 | 表 | 内容 |
 |---|---|
-| `sessions` | id、project、agent、title、status、archived、follow_up（完成后提醒，会话完成时由 daemon 清掉，§ 14；迁移 `0015_follow_up_once.sql` 把升级时不在进行中的会话的标记清掉）、read_seq（已读水位，§ 7.8）、settings(JSON)、agent_session_id、launch_args(JSON)、forked_from（历史来源）、pending_fork（待分叉句柄）、fork_source_reused（终止分叉的标记，§ 7.8）、created、updated、last_seq、usage 累计 |
+| `sessions` | id、project、agent、title、status、archived、follow_up（完成后提醒，会话完成时由 daemon 清掉，§ 14；迁移 `0015_follow_up_once.sql` 把升级时不在进行中的会话的标记清掉）、read_seq（已读水位，§ 7.8）、settings(JSON)、agent_session_id、launch_args(JSON)、forked_from（历史来源）、origin_session（创建它的会话 id，§ 7.8「来源会话」；迁移 `0024_session_origin.sql`，升级前的会话为空、不回填）、pending_fork（待分叉句柄）、fork_source_reused（终止分叉的标记，§ 7.8）、created、updated、last_seq、usage 累计 |
 | `linked_projects` | name（主键）、path（canonical，唯一）、created（ADR-33） |
 | `worktrees` | id（主键）、project_loc（同会话的位置记录）、project（名字，展示用）、rel_path、branch、base（规范化的引用名或完整 SHA）、base_display（展示名）、base_sha、start_sha（可空）、session_id（可空）、state、dev、ino、git_pointer（`.git` 指针文件内容，项目路径换成 `{project}`；早期版本建的记录为空）、created（ADR-34）。`sessions.worktree_id` 指向它 |
 | `events` | `(session_id, seq)` 主键、ts、turn_id、event(JSON) |
@@ -1238,7 +1248,7 @@ sessions/<会话 id>/blobs/<blob_id>.<扩展名>
 
 ### 20.3 导出什么、不导出什么
 
-分叉会话的 `session.json` 可带 `forked_from: { session_id, seq }`。它只是历史引用，导入时不要求源会话存在；待分叉的 agent 句柄不导出。worktree 元数据可带 `start_sha`，缺省使用 `base_sha`。 原生导入的 `imported_from` 同样是来源记录，随 ZIP 导出和导入。
+分叉会话的 `session.json` 可带 `forked_from: { session_id, seq }`。它只是历史引用，导入时不要求源会话存在；待分叉的 agent 句柄不导出。worktree 元数据可带 `start_sha`，缺省使用 `base_sha`。 原生导入的 `imported_from` 同样是来源记录，随 ZIP 导出和导入。`origin_session`（§ 7.8「来源会话」）和 `forked_from` 一样只是历史引用，导入时不要求那个会话存在。
 
 | | |
 |---|---|

@@ -22,7 +22,16 @@ async fn enable_fork(td: &TestDaemon) {
 async fn project_fork_persists_boundary_retries_spawn_and_can_outlive_the_source() {
     let mut f = Fx::new().await;
     enable_fork(&f.td).await;
-    let source = f.create(Some("proj"), Some("unique ancestor marker"), None).await.unwrap();
+    let parent = f.create(None, None, None).await.unwrap();
+    let source: SessionSummary = f
+        .call(
+            methods::SESSION_CREATE,
+            json!({"agent": "fake", "project": "proj", "prompt": "unique ancestor marker", "message_id": uuid(),
+                   "origin_session": parent.id}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(source.origin_session.as_deref(), Some(parent.id.as_str()));
     let source = f.wait_status(&source.id, SessionStatus::Idle).await;
     let old_agent_id = source.agent_session_id.as_deref().unwrap();
     let publish = |point: &str| AgentEvent::Started {
@@ -45,6 +54,7 @@ async fn project_fork_persists_boundary_retries_spawn_and_can_outlive_the_source
     assert_eq!(child.settings.model, source.settings.model);
     assert_eq!(child.settings.mode.as_deref(), Some("plan"));
     assert!(child.agent_session_id.is_none() && child.todo_id.is_none());
+    assert_eq!(child.origin_session, None, "a fork does not inherit the source's origin");
     assert_eq!(child.forked_from, Some(SessionForkSource { session_id: source.id.clone(), seq: source.last_seq }));
     assert!(f.events(&child.id).await.is_empty());
 

@@ -104,6 +104,10 @@ pub struct SessionSummary {
     /// 分叉时的源会话和事件水位；源会话删除后仍保留。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<SessionForkSource>,
+    /// 创建它的会话（`SessionCreateParams::origin_session` 被记下时给出）。只在创建时写，之后不变；那个会话被删除后原样留着，
+    /// 客户端按没有父会话处理。分叉出来的会话不继承。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_session: Option<SessionId>,
     /// 原生会话导入的来源；不代表当前的续接句柄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<SessionImportSource>,
@@ -451,6 +455,11 @@ pub struct SessionCreateParams {
     /// 在哪里工作；缺省 = `local`（ADR-34）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<SessionWorkspace>,
+    /// 发起这次创建的会话：agent 在自己的会话里建新会话时带上（`anycon new` 和 MCP `create_session` 读 `ANYCON_SESSION_ID`）。
+    /// 本节点有这个会话时记在新会话上（`SessionSummary::origin_session`），没有就丢掉这个字段、照常创建。
+    /// 只是调用方自报的归属标注，不影响新会话的行为和权限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_session: Option<SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

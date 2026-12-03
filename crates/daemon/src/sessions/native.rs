@@ -82,6 +82,7 @@ impl Sessions {
             worktree_id: None,
             todo_id: None,
             forked_from: None,
+            origin_session: None,
             imported_from: Some(SessionImportSource { agent_session_id: p.agent_session_id, copy: p.copy, at_ms: now }),
             pending_fork,
             fork_source_reused: false,

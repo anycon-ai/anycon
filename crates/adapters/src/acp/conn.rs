@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anycon_agent_api::{AdapterError, AgentEvent, ResumeHandle, SpawnRequest};
-use anycon_protocol::Event;
+use anycon_protocol::{Event, TurnDoneReason};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
@@ -540,6 +540,7 @@ type PromptResult = Result<Value, RpcError>;
 
 struct Prompt {
     rpc_id: u64,
+    interjection: Option<String>,
     result: Option<PromptResult>,
 }
 
@@ -772,13 +773,17 @@ impl Session {
         }
     }
 
-    pub(crate) fn send_prompt(self: &Arc<Self>, blocks: Vec<Value>, interject: bool) -> Result<(), AdapterError> {
+    pub(crate) fn send_prompt(
+        self: &Arc<Self>,
+        blocks: Vec<Value>,
+        interjection: Option<String>,
+    ) -> Result<(), AdapterError> {
         let mut flow = self.flow.lock().expect("flow lock");
         let mut t = self.translator.lock().expect("translator lock");
         let active = t.is_busy();
         let wake_only = flow.wake.is_some() && flow.prompts.is_empty();
         let params = json!({ "sessionId": self.id, "prompt": blocks });
-        if interject {
+        if interjection.is_some() {
             if self.profile != Profile::Antigravity {
                 return Err(AdapterError::Unsupported(
                     "ACP agents cannot take a message in the middle of a turn".into(),
@@ -801,7 +806,7 @@ impl Session {
             t.begin_turn();
             self.busy.send_replace(true);
         }
-        if let Err(e) = self.write_prompt(&mut flow, params) {
+        if let Err(e) = self.write_prompt(&mut flow, params, interjection) {
             if !active {
                 t.abort_turn();
                 self.busy.send_replace(false);
@@ -811,7 +816,12 @@ impl Session {
         Ok(())
     }
 
-    fn write_prompt(self: &Arc<Self>, flow: &mut Flow, params: Value) -> Result<(), RpcFailure> {
+    fn write_prompt(
+        self: &Arc<Self>,
+        flow: &mut Flow,
+        params: Value,
+        interjection: Option<String>,
+    ) -> Result<(), RpcFailure> {
         let serial = flow.next_serial();
         let session = Arc::downgrade(self);
         let rpc_id = self.rpc.start_with("session/prompt", params, move |result| {
@@ -819,7 +829,7 @@ impl Session {
                 session.finish_prompt(serial, result);
             }
         })?;
-        flow.prompts.insert(serial, Prompt { rpc_id, result: None });
+        flow.prompts.insert(serial, Prompt { rpc_id, interjection, result: None });
         Ok(())
     }
 
@@ -833,15 +843,12 @@ impl Session {
 
     fn finish_prompt(&self, serial: u64, result: PromptResult) {
         let mut flow = self.flow.lock().expect("flow lock");
-        if !flow.prompts.contains_key(&serial) {
-            return;
-        }
-        if self.profile == Profile::Antigravity
+        let Some(prompt) = flow.prompts.get_mut(&serial) else { return };
+        if prompt.interjection.is_some()
             && result.as_ref().is_err_and(|e| {
                 e.code == -32603
                     && e.message.contains("the running prompt is waiting for a permission or question answer")
             })
-            && (flow.prompts.len() > 1 || flow.wake.is_some())
         {
             // 权限请求和插话可能在线路上交错。拒绝的是插话，不是原来的 turn。
             flow.prompts.remove(&serial);
@@ -850,11 +857,14 @@ impl Session {
                 message: "Antigravity did not accept the message because it is waiting for an answer. Answer the request and resend the message.".into(),
                 recoverable: true, resets_at_ms: None, limit_scope: None,
             });
-        } else if let Some(p) = flow.prompts.get_mut(&serial) {
-            p.result = Some(result);
+        } else {
+            prompt.result = Some(result);
         }
         // 只让最新收到的 prompt 完成 turn。被顶掉的响应可能先到，也可能晚到。
-        let Some(result) = flow.prompts.last_entry().and_then(|mut p| p.get_mut().result.take()) else {
+        let Some((result, interjection)) = flow.prompts.last_entry().and_then(|mut p| {
+            let prompt = p.get_mut();
+            Some((prompt.result.take()?, prompt.interjection.take()))
+        }) else {
             return;
         };
         self.clear_flow(&mut flow);
@@ -870,7 +880,20 @@ impl Session {
             }
             Err(e) => (PromptOutcome::Error(e.clone()), None),
         };
-        self.dispatch(t.finish_with_usage(outcome, usage));
+        let outs = t.finish_with_usage(outcome, usage);
+        // agy 也用 end_turn 回被顶掉的 prompt。只有真正完成这一轮的插话有确切的送达证据。
+        if let Some(message_id) = interjection {
+            if matches!(
+                outs.last(),
+                Some(Out::Event(AgentEvent::Event(Event::TurnDone {
+                    reason: TurnDoneReason::Completed | TurnDoneReason::MaxTurns | TurnDoneReason::Budget,
+                    ..
+                })))
+            ) {
+                self.emit(AgentEvent::InterjectionRead { message_id });
+            }
+        }
+        self.dispatch(outs);
     }
 
     fn has_pending(&self) -> bool {
@@ -940,7 +963,7 @@ impl Session {
             return Some(self.wake_quiet);
         }
         if let Some(params) = flow.deferred.take() {
-            if self.write_prompt(&mut flow, params).is_ok() {
+            if self.write_prompt(&mut flow, params, None).is_ok() {
                 return Some(self.wake_quiet);
             }
             // 写失败时由连接退出路径收尾，不能报告消息执行成功。

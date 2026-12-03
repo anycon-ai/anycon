@@ -31,10 +31,10 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use anycon_protocol::{
-    methods, AgentInfo, AgentListResult, AgentStatus, DiffAgainst, DiffFile, Event, MessageDeliveryState, ModeRisk,
-    NodeInfo, PermissionKind, PermissionListResult, SearchHit, SessionDiffResult, SessionEvent, SessionHistoryResult,
-    SessionListResult, SessionSearchResult, SessionSendResult, SessionStatus, SessionSummary, SessionWorkspaceMode,
-    Todo, TodoListResult, TurnDoneReason, Usage, WorkspaceListResult,
+    methods, AgentInfo, AgentListResult, AgentStatus, DiffAgainst, DiffFile, Event, LimitScope, MessageDeliveryState,
+    ModeRisk, NodeInfo, PermissionKind, PermissionListResult, SearchHit, SessionDiffResult, SessionEvent,
+    SessionHistoryResult, SessionListResult, SessionSearchResult, SessionSendResult, SessionStatus, SessionSummary,
+    SessionWorkspaceMode, Todo, TodoListResult, TurnDoneReason, Usage, WorkspaceListResult,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -418,7 +418,7 @@ fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "send_message",
             title: "Send a message to a session",
-            description: "Send a message to an existing session. With wait=true (default) it waits up to timeout_seconds for the agent to finish the turn that handles this message and returns that turn's text (segments around tool calls separated by a blank line), the session status and a usage summary. A queued message waits for a later turn. An interjection can be handled by the running turn. If delivery is uncertain, returns delivery_uncertain without a turn result. \
+            description: "Send a message to an existing session. With wait=true (default) it waits up to timeout_seconds for the agent to finish the turn that handles this message and returns that turn's text (segments around tool calls separated by a blank line), the session status and a usage summary. A queued message waits for a later turn. An interjection can be handled by the running turn. If delivery is uncertain, returns delivery_uncertain with the turn end reason and error when available. \
                  Refused when the session is in a permission mode marked dangerous, unless this server was started with --allow-dangerous-modes. \
                  If the session starts waiting for a permission decision it returns immediately with outcome `waiting_permission` and the request's title and kind: that has to be decided by a person on a paired device, this server cannot do it. \
                  If the time runs out it returns `still_running`; the turn (or the queued message) stays on the node, so check later with read_session. If the queued message is dropped (someone cancelled the session's queue) it returns `dropped`."
@@ -1103,7 +1103,8 @@ impl<N: Node> AnyconTools<N> {
         // 上一段文字之后出现过工具调用 / 文字块结束：下一段文字前插一个空行，免得连成一片
         let mut break_before_next = false;
         let mut open: Vec<(String, PermissionKind, String)> = Vec::new();
-        let mut last_error: Option<(String, String)> = None;
+        let mut last_error = None;
+        let mut delivery_uncertain = false;
         // 插话的 turn 结束了，但插话可能失败（消息退回队列、作为下一个 turn 发出）：先把这个结果放着，
         // 看会话里还有没有动静，有就改等我的消息真正进的那个 turn，否则才用这个结果
         let mut pending_done: Option<TurnOutcome> = None;
@@ -1115,21 +1116,51 @@ impl<N: Node> AnyconTools<N> {
         let mut idle_polls = 0u32;
         let mut poll = Duration::from_millis(150);
         loop {
-            let page: SessionHistoryResult = self
+            let page: SessionHistoryResult = match self
                 .rpc(methods::SESSION_HISTORY, json!({ "session_id": sid, "after_seq": after, "limit": 500 }))
-                .await?;
+                .await
+            {
+                Ok(page) => page,
+                Err(_) if delivery_uncertain => {
+                    return Ok(TurnOutcome::DeliveryUncertain { reason: None, error: last_error });
+                }
+                Err(error) => return Err(error),
+            };
             let progressed = !page.events.is_empty();
             for ev in page.events {
                 after = ev.seq;
-                // 送达标记按消息识别。即使已经看到了 turn 的结果，仍检查本次历史分页里的剩余事件。
+                let ev_turn = ev.turn_id;
+                // 没有 turn 的标记来自清队列、关闭或恢复等路径，不归到碰巧看见的其它 turn。
                 if matches!(&ev.event, Event::MessageDelivery { message_id: id, state: MessageDeliveryState::Uncertain } if id == message_id)
                 {
-                    return Ok(TurnOutcome::DeliveryUncertain);
-                }
-                if terminal_outcome.is_some() {
+                    let Some(turn) = ev_turn else {
+                        return Ok(TurnOutcome::DeliveryUncertain { reason: None, error: None });
+                    };
+                    if my_turn == Some(turn) {
+                        match terminal_outcome.take().or_else(|| pending_done.take()) {
+                            Some(TurnOutcome::Done { reason, error, .. }) => {
+                                return Ok(TurnOutcome::DeliveryUncertain { reason: Some(reason), error });
+                            }
+                            Some(TurnOutcome::Ended { error, .. }) => {
+                                return Ok(TurnOutcome::DeliveryUncertain { reason: None, error });
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        my_turn = Some(turn);
+                        last_error = None;
+                        pending_done = None;
+                        terminal_outcome = None;
+                    }
+                    delivery_uncertain = true;
+                    saw = true;
                     continue;
                 }
-                let ev_turn = ev.turn_id;
+                if terminal_outcome.is_some()
+                    || (delivery_uncertain && !matches!(ev.event, Event::Error { .. } | Event::TurnDone { .. }))
+                {
+                    continue;
+                }
                 match ev.event {
                     Event::UserMessage { message_id: m, .. } if m == message_id => saw = true,
                     Event::UserMessage { message_id: m, .. }
@@ -1180,10 +1211,15 @@ impl<N: Node> AnyconTools<N> {
                     Event::ToolCall { .. } | Event::TextDone {} if my_turn.is_some() => break_before_next = true,
                     Event::Permission { request_id, kind, title, .. } => open.push((request_id, kind, title)),
                     Event::PermissionResolved { request_id, .. } => open.retain(|(id, _, _)| *id != request_id),
-                    Event::Error { code, message, .. } if saw && my_turn.is_some() => {
-                        last_error = Some((code, message))
+                    Event::Error { code, message, resets_at_ms, limit_scope, .. }
+                        if saw && my_turn.is_some() && ev_turn.is_none_or(|turn| my_turn == Some(turn)) =>
+                    {
+                        last_error = Some(TurnError { code, message, resets_at_ms, limit_scope });
                     }
                     Event::TurnDone { turn_id: t, reason, usage } if saw && my_turn == Some(t) => {
+                        if delivery_uncertain {
+                            return Ok(TurnOutcome::DeliveryUncertain { reason: Some(reason), error: last_error });
+                        }
                         let (txt, cut) = tail(&text, MAX_TEXT_CHARS);
                         let done = TurnOutcome::Done {
                             reason,
@@ -1228,11 +1264,31 @@ impl<N: Node> AnyconTools<N> {
             if let Some(done) = terminal_outcome.take() {
                 return self.finish_done(sid, done).await;
             }
-            if let Some((_, kind, title)) = open.first() {
-                let s = self.rpc(methods::SESSION_GET, json!({ "session_id": sid })).await.ok();
-                return Ok(TurnOutcome::WaitingPermission { kind: *kind, title: title.clone(), session: s });
+            if !delivery_uncertain {
+                if let Some((_, kind, title)) = open.first() {
+                    let s = self.rpc(methods::SESSION_GET, json!({ "session_id": sid })).await.ok();
+                    return Ok(TurnOutcome::WaitingPermission { kind: *kind, title: title.clone(), session: s });
+                }
             }
-            let s: SessionSummary = self.rpc(methods::SESSION_GET, json!({ "session_id": sid })).await?;
+            let s: SessionSummary = match self.rpc(methods::SESSION_GET, json!({ "session_id": sid })).await {
+                Ok(summary) => summary,
+                Err(_) if delivery_uncertain => {
+                    return Ok(TurnOutcome::DeliveryUncertain { reason: None, error: last_error });
+                }
+                Err(error) => return Err(error),
+            };
+            if delivery_uncertain {
+                if Instant::now() >= deadline
+                    || (s.last_seq <= after && (is_terminal(s.status) || s.status == SessionStatus::Idle))
+                {
+                    return Ok(TurnOutcome::DeliveryUncertain { reason: None, error: last_error });
+                }
+                // 标记已写入，下一页可能有这一轮的 turn_done。
+                if s.last_seq <= after {
+                    tokio::time::sleep(poll.min(deadline.saturating_duration_since(Instant::now()))).await;
+                }
+                continue;
+            }
             if s.status == SessionStatus::WaitingPermission {
                 // 开始之前就在等的请求（不在我们读到的事件里）
                 let list: PermissionListResult =
@@ -1333,7 +1389,7 @@ enum TurnOutcome {
         usage: Option<Usage>,
         text: String,
         text_truncated: bool,
-        error: Option<(String, String)>,
+        error: Option<TurnError>,
         session: Option<SessionSummary>,
     },
     /// 会话在这一轮里进入终态（error / ended / interrupted），没有 `turn_done`。
@@ -1341,7 +1397,7 @@ enum TurnOutcome {
         state: SessionStatus,
         text: String,
         text_truncated: bool,
-        error: Option<(String, String)>,
+        error: Option<TurnError>,
         session: Option<SessionSummary>,
     },
     WaitingPermission {
@@ -1357,11 +1413,35 @@ enum TurnOutcome {
         session: SessionSummary,
     },
     /// daemon 已记录这条消息的送达不确定标记。
-    DeliveryUncertain,
+    DeliveryUncertain {
+        reason: Option<TurnDoneReason>,
+        error: Option<TurnError>,
+    },
     /// 消息没有被处理：会话闲着，它没开过 turn，也不在队列里（排队时被 `session.cancel` 清掉了）。
     Dropped {
         session: SessionSummary,
     },
+}
+
+#[derive(Clone)]
+struct TurnError {
+    code: String,
+    message: String,
+    resets_at_ms: Option<u64>,
+    limit_scope: Option<LimitScope>,
+}
+
+impl TurnError {
+    fn to_json(&self) -> Value {
+        let mut error = json!({ "code": self.code, "message": clip(&self.message, 500).0 });
+        if let Some(resets_at_ms) = self.resets_at_ms {
+            error["resets_at_ms"] = json!(resets_at_ms);
+        }
+        if let Some(limit_scope) = self.limit_scope {
+            error["limit_scope"] = json!(limit_scope);
+        }
+        error
+    }
 }
 
 impl TurnOutcome {
@@ -1396,8 +1476,8 @@ impl TurnOutcome {
                 v["text"] = json!(text);
                 v["text_truncated"] = json!(text_truncated);
                 v["usage"] = usage_of(session, usage.as_ref());
-                if let Some((code, message)) = error {
-                    v["error"] = json!({ "code": code, "message": clip(message, 500).0 });
+                if let Some(error) = error {
+                    v["error"] = error.to_json();
                 }
                 if let Some(s) = session {
                     v["session_status"] = json!(status_str(s.status));
@@ -1409,8 +1489,8 @@ impl TurnOutcome {
                 v["text"] = json!(text);
                 v["text_truncated"] = json!(text_truncated);
                 v["usage"] = usage_of(session, None);
-                if let Some((code, message)) = error {
-                    v["error"] = json!({ "code": code, "message": clip(message, 500).0 });
+                if let Some(error) = error {
+                    v["error"] = error.to_json();
                 }
             }
             TurnOutcome::WaitingPermission { kind, title, session } => {
@@ -1441,8 +1521,14 @@ impl TurnOutcome {
                     "The wait ran out before the turn was reported finished. Check the state with read_session."
                 });
             }
-            TurnOutcome::DeliveryUncertain => {
+            TurnOutcome::DeliveryUncertain { reason, error } => {
                 v["outcome"] = json!("delivery_uncertain");
+                if let Some(reason) = reason {
+                    v["turn_end_reason"] = json!(reason);
+                }
+                if let Some(error) = error {
+                    v["error"] = error.to_json();
+                }
                 v["note"] = json!("The agent did not confirm reading the message. Check the conversation before sending it again, since it may already have been read.");
             }
             TurnOutcome::Dropped { session } => {
@@ -2193,6 +2279,53 @@ mod tests {
                 assert_eq!(v["outcome"], "delivery_uncertain", "{v}");
                 assert!(v.get("text").is_none(), "{v}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn uncertain_delivery_keeps_the_usage_limit_and_turn_end_reason() {
+        let events = vec![
+            user_msg(5),
+            event_in(SID, 6, 2, json!({ "type": "turn_start", "turn_id": 2, "message_id": "{mid}" })),
+            event_in(
+                SID,
+                7,
+                2,
+                json!({
+                    "type": "error",
+                    "code": "usage_limit",
+                    "message": "Usage limit reached",
+                    "recoverable": true,
+                    "resets_at_ms": 1_800_000_000_000u64,
+                    "limit_scope": "account",
+                }),
+            ),
+            event_in(
+                SID,
+                8,
+                2,
+                json!({
+                    "type": "message_delivery", "message_id": "{mid}", "state": "uncertain",
+                }),
+            ),
+            event_in(SID, 9, 2, json!({ "type": "turn_done", "turn_id": 2, "reason": "error" })),
+            event(SID, 10, json!({ "type": "status", "state": "idle" })),
+        ];
+        // 实时轮询可能在 error、送达标记和 turn_done 之间分开读到它们。
+        for pages in [vec![events.clone()], vec![events[..3].to_vec(), events[3..4].to_vec(), events[4..].to_vec()]] {
+            let node = scripted_pages(pages, json!({ "turn_id": 2, "queued": false }), "idle", 10, "ask");
+            let t = tools(node, Options::default());
+            let v = text_of(&t.call("send_message", json!({ "session": SID, "message": "hi" })).await.unwrap());
+            assert_eq!(v["outcome"], "delivery_uncertain", "{v}");
+            assert_eq!(v["turn_end_reason"], "error", "{v}");
+            assert_eq!(
+                v["error"],
+                json!({
+                    "code": "usage_limit", "message": "Usage limit reached",
+                    "resets_at_ms": 1_800_000_000_000u64, "limit_scope": "account",
+                })
+            );
+            assert!(v.get("text").is_none(), "{v}");
         }
     }
 

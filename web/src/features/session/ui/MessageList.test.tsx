@@ -571,6 +571,28 @@ describe('shell command block', () => {
       expect(onResendMessage.mock.calls[0]![0]).toMatchObject({ messageId: 'm2', content: 'steer it' })
     })
 
+    it('offers one resend for an opening message whose turn hit a usage limit', async () => {
+      const user = userEvent.setup()
+      const onResendMessage = vi.fn()
+      const onRetryTurn = vi.fn()
+      const blocks = buildView(evs([
+        { type: 'user_message', message_id: 'm1', content: 'opening message', by_device: 'me' },
+        { type: 'turn_start', turn_id: 1, message_id: 'm1' },
+        { type: 'error', code: 'usage_limit', message: 'Usage limit reached', recoverable: true, resets_at_ms: Date.now() + 60_000 },
+        { type: 'message_delivery', message_id: 'm1', state: 'uncertain' },
+        { type: 'turn_done', turn_id: 1, reason: 'error' },
+      ])).blocks
+      const { rerender } = render(<MessageList {...props({ blocks, onResendMessage, onRetryTurn })} />)
+      expect(screen.getByText('Usage limit reached')).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Send again' }))
+      expect(onResendMessage).toHaveBeenCalledTimes(1)
+      expect(onResendMessage.mock.calls[0]![0]).toMatchObject({ messageId: 'm1' })
+      expect(onRetryTurn).not.toHaveBeenCalled()
+      rerender(<MessageList {...props({ blocks, onResendMessage, onRetryTurn, resentMessageIds: new Set(['m1']) })} />)
+      expect(screen.queryByRole('button', { name: /^(Retry|Send again)$/ })).toBeNull()
+    })
+
     it('after it was sent again the button is replaced by “Sent again”', () => {
       render(<MessageList {...props({ blocks: view().blocks, onResendMessage: vi.fn(), resentMessageIds: new Set(['m2']) })} />)
       expect(screen.queryByTestId('message-resend')).toBeNull()

@@ -694,10 +694,13 @@ impl AgentHandle for FakeHandle {
         } else if self.busy.load(Ordering::SeqCst) && !self.interject {
             return Err(AdapterError::Unsupported("turn in progress".into()));
         }
-        self.log.inputs.lock().unwrap().push(input.clone());
         let shared_tx = self.tx.clone();
         let tx = shared_tx.lock().unwrap().clone();
         let Some(tx) = tx else { return Err(AdapterError::Exited("closed".into())) };
+        if input.interject {
+            let _ = tx.try_send(AgentEvent::InterjectionRead { message_id: input.message_id.clone() });
+        }
+        self.log.inputs.lock().unwrap().push(input.clone());
         self.busy.store(true, Ordering::SeqCst);
         if std::mem::take(&mut self.rewinding) {
             let _ = tx.try_send(AgentEvent::RewindApplied { resume: self.resume.clone() });

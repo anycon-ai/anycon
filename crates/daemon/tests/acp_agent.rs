@@ -507,6 +507,73 @@ async fn antigravity_injects_rules_into_real_acp_params_for_dispatch_and_manual_
     td.shutdown().await;
 }
 
+async fn wait_text(td: &TestDaemon, c: &mut TestClient, sid: &str, needle: &str) {
+    let start = Instant::now();
+    while !text(&history(td, c, sid).await).contains(needle) {
+        assert!(start.elapsed() < Duration::from_secs(15), "missing output: {needle}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn antigravity_marks_only_superseded_or_rejected_interjections() {
+    let (td, _d) = start_antigravity().await;
+    let mut c = td.client("a");
+    let mut marked = Vec::new();
+    for (prompt, initial_text, unconfirmed_id) in
+        [("agy-hold", "working", "superseded"), ("agy-permission-race", "about to request permission", "rejected")]
+    {
+        let s: SessionSummary = c
+            .call(
+                &td,
+                methods::SESSION_CREATE,
+                json!({
+                    "agent": "antigravity", "prompt": prompt, "message_id": format!("{unconfirmed_id}-start")
+                }),
+            )
+            .await
+            .unwrap();
+        wait_text(&td, &mut c, &s.id, initial_text).await;
+        send(&td, &mut c, &s.id, unconfirmed_id, "agy-steer-hold").await;
+        if unconfirmed_id == "rejected" {
+            let req = wait_permission(&td, &mut c).await;
+            let _: Value = c
+                .call(
+                    &td,
+                    methods::PERMISSION_RESPOND,
+                    json!({
+                        "session_id": s.id, "request_id": req.request_id, "option_id": "allow",
+                    }),
+                )
+                .await
+                .unwrap();
+        } else {
+            let done = Instant::now();
+            while td.ctx.sessions.in_flight_interjections(&s.id).await != 0 {
+                assert!(done.elapsed() < Duration::from_secs(10));
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            send(&td, &mut c, &s.id, "completed", "latest answer").await;
+        }
+        wait_idle(&td, &mut c, &s.id).await;
+        let events = history(&td, &mut c, &s.id).await;
+        if unconfirmed_id == "rejected" {
+            assert!(
+                events.iter().any(|e| matches!(e, Event::Error { code, .. } if code == "interjection_blocked")),
+                "{events:?}"
+            );
+        }
+        let answer = if unconfirmed_id == "rejected" { "after permission" } else { "latest answer" };
+        assert!(text(&events).contains(answer), "{events:?}");
+        marked.extend(events.into_iter().filter_map(|e| match e {
+            Event::MessageDelivery { message_id, state: MessageDeliveryState::Uncertain } => Some(message_id),
+            _ => None,
+        }));
+    }
+    assert_eq!(marked, ["superseded", "rejected"]);
+    td.shutdown().await;
+}
+
 #[tokio::test]
 async fn antigravity_steers_the_active_turn_and_routes_an_unsolicited_wake_turn() {
     let (td, _d) = start_antigravity().await;
@@ -515,15 +582,12 @@ async fn antigravity_steers_the_active_turn_and_routes_an_unsolicited_wake_turn(
         .call(&td, methods::SESSION_CREATE, json!({"agent":"antigravity", "prompt":"agy-hold", "message_id":"start"}))
         .await
         .unwrap();
-    let start = Instant::now();
-    while !text(&history(&td, &mut c, &s.id).await).contains("working") {
-        assert!(start.elapsed() < Duration::from_secs(15));
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    wait_text(&td, &mut c, &s.id, "working").await;
     send(&td, &mut c, &s.id, "steer", "steered").await;
     wait_idle(&td, &mut c, &s.id).await;
     let first = history(&td, &mut c, &s.id).await;
     assert!(text(&first).contains("steered"));
+    assert!(!first.iter().any(|e| matches!(e, Event::MessageDelivery { .. })), "{first:?}");
     assert_eq!(first.iter().filter(|e| matches!(e, Event::TurnDone { .. })).count(), 1);
     send(&td, &mut c, &s.id, "wake", "agy-wake").await;
     let p = wait_permission(&td, &mut c).await;

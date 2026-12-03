@@ -142,7 +142,9 @@ function RewoundRows({ count, rows, focus, restoreAction }: { count: number; row
 
 function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t']): Row[] {
   const rows: Row[] = []
-  const retryKey = p.onRetryTurn ? retryableErrorKey(p.blocks) : null
+  // 错误行的重试发送最后一条用户消息。它已在气泡里有重发入口时，只保留气泡上的入口。
+  const lastUser = p.blocks.findLast((b) => b.type === 'user')
+  const retryKey = p.onRetryTurn && !(p.onResendMessage && lastUser?.deliveryUncertain) ? retryableErrorKey(p.blocks) : null
   const latestSync = p.git ? latestSyncBlock(p.blocks) : null
   // 子 agent 内部的调用收进它的块里，不单独成行（几个子 agent 并行时不再交错成一串）
   const ranges = rewoundRanges(p.blocks)

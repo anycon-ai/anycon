@@ -1232,7 +1232,7 @@ ADR-1 拆成两层来看：
 **代价 / 限制**：
 
 - 每条新接受的消息多一次待确认表写入，再在确认或标记时清理。旧历史没有这项记录，保留已有事件。
-- 确认丢失或 adapter 无法发出已读通知时，已读消息也可能显示不确定。没有确认且已派发的插话即使在正常收尾时也会标记。
+- 确认丢失或缺乏判定依据时，已经读到的消息也可能显示不确定。Antigravity 可以确认正常完成 turn 的那条插话；同一轮里被取代或被拒的插话即使在正常收尾时也会标记。可恢复错误发生在首条响应之前时，原生会话可能已经保存了开轮消息，Web 只给这条消息提供一个重发入口。
 - daemon 重启时队列不会自动重放。启动恢复把留在待确认表里的消息转为历史里的送达标记。
 
 ---
@@ -2145,7 +2145,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 1. **一等 agent**：id `antigravity`、label `Antigravity CLI`、driver `antigravity-acp`、配置 `[agents.antigravity]`、默认 `agy acp`；没装仍列在 `agent.list` / `doctor`，名字在通用 ACP 注册表里保留。复用 ADR-47 的连接、权限、选项、续接和共享进程；专属行为只在 Antigravity profile 开启。`-32000` 是未登录；不调 `authenticate`，引导 `agy`、`agy acp --login` 或 API key 的 `GEMINI_API_KEY`。
 2. **系统提示**：仅当 `initialize.agentCapabilities._meta.antigravity.systemPrompt.append` 是 `true` 时声明 `system_prompt`。规则和调用方的追加文字一起放进 `session/new.params._meta.antigravity.systemPrompt.append`；没有 `antigravity` 命名空间的写法不生效。原始文字随会话落盘；无 `_meta` 的新进程续接仍然服从它。续接时给一个不相关的追加，模型同时答出了新、旧两个指令里的值，证明它不是替换；所以 `resume` / `load` 不重发，只有原会话不存在、回退 `session/new` 时发。已有会话不接受修改或清除这段文字，避免设置看起来改了，agent 仍执行旧指令。
 3. **工具和用量**：通用 ACP 的命令、路径、搜索等键不区分大小写，识别 `CommandLine` / `command_line`。Antigravity 只在 shell 结果完全匹配已知时间戳、退出码和输出边界时剥包装；其它形状原样保留。覆盖已有文件的完成 diff 带 `oldText`，据此记修改而非创建。Antigravity 的 `PromptResponse.usage` 是本 turn 合计（含多次模型调用），四个输入 / 输出 / 缓存计数字段直接映射；`outputTokens` 已含思考，不能再加 `thoughtTokens`，协议不另存 `thoughtTokens` / `totalTokens`。通用 ACP 仍不读这份草案字段；`usage_update` 的窗口占用照旧，套餐标识没有占用百分比，不生成账号用量窗口。
-4. **插话**：新的 `session/prompt` 顶掉正在运行的请求，旧请求立即答 `end_turn`、无用量；更新和最终的 stop reason / usage 归最新请求，不因旧响应关闭 anycon turn。取消先答所有待答请求，再发一次 `session/cancel`。agy 在权限或提问待答时拒绝插话并保留原请求：已知待答就让 daemon 将消息排到下一轮；线上的竞态拒绝不结束当前 turn，提示用户回答后重发。没有可靠的已读回执，不发 `InterjectionRead`。
+4. **插话**：新的 `session/prompt` 顶掉正在运行的请求，旧请求立即答 `end_turn`、无用量；更新和最终的 stop reason / usage 归最新请求，不因旧响应关闭 anycon turn。取消先答所有待答请求，再发一次 `session/cancel`。agy 在权限或提问待答时拒绝插话并保留原请求：已知待答就让 daemon 将消息排到下一轮；线上的竞态拒绝不结束当前 turn，提示用户回答后重发。在结束这一轮的最新 prompt 正常完成时发该插话的 `InterjectionRead`。被取代的 prompt 也会收到 `end_turn`，它不足以确认送达。
 5. **后台唤醒**：`run_command` 的 daemon 命令带 `NotificationTimeoutSeconds` 时，原 prompt 响应之后观察到了工具更新、文本和 `usage_update`，没有第二个 prompt 响应或其他可靠结束标志。没有 turn 时收到实际输出、计划、工具或待答请求，adapter 发 `TurnStarted` 并转发；没有 prompt 在跑、没有未完工具和未答请求，且静默 30 秒时收尾。窗口取 30 秒，因为模型两步之间的静默常常超过几秒：实测一次只有约 1 万 token 上下文的唤醒里，工具完成后过了 4.15 秒模型才开始下一步，上下文越大间隔越长。窗口太短会把一次唤醒拆成多个 turn，每个都推一次「turn 完成」，派发的会话还会在清单项的「经过」里留下几段不完整的报告。代价是后台活动结束后，会话多显示「运行中」最多 30 秒；两段活动之间静默超过 30 秒时仍会分成两个 turn。`session/load` 重放仍吞掉；没有可靠的后台任务计数，不发 `Background`，休眠期间仍可能被 `idle_timeout` 收掉。没有 prompt 响应的 turn 不估算 token 数。
 6. **模式**：来自 `configOptions`，`plan` 标 safe，`default` / `accept-edits` / `auto` 标 normal；只有 `auto` 标 unattended（并不保证不问人）。`--dangerously-skip-permissions` 是启动参数，不作模式暴露。
 

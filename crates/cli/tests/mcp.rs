@@ -115,12 +115,20 @@ struct Node {
 }
 
 async fn node() -> Node {
+    node_with_config(&[]).await
+}
+
+async fn node_with_config(changes: &[(&str, &str)]) -> Node {
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("home");
     init(&home, &d.path().join("ws"), "box", None).await;
     // 内置的真实 agent 没有配置段也会探测：都关掉，测试不碰真 CLI / 网络
     assert_eq!(anycon(&home, &["config", "set", "agents.claude-code.enabled", "false"], None, &[]).await.code, 0);
     assert_eq!(anycon(&home, &["config", "set", "agents.codex.enabled", "false"], None, &[]).await.code, 0);
+    for &(key, value) in changes {
+        let result = anycon(&home, &["config", "set", key, value], None, &[]).await;
+        assert_eq!(result.code, 0, "{key}: {}", result.stderr);
+    }
     let daemon = start_daemon(&home, &[("ANYCON_MOCK_AGENT", "1")]).await;
     Node { ws: d.path().join("ws"), _dir: d, home, daemon: Some(daemon) }
 }
@@ -478,6 +486,43 @@ async fn wait_status(n: &Node, session: &str, status: &str) {
         assert!(Instant::now() < deadline, "session {session} never became {status}: {now:?}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_antigravity_interjection_returns_its_answer() {
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/fake-acp-agent");
+    let command = format!("\"{} acp\"", fake.display());
+    let n = node_with_config(&[
+        ("agents.antigravity.enabled", "true"),
+        ("agents.antigravity.command", &command),
+        ("agents.antigravity.env", r#"{ FAKE_ACP_ANTIGRAVITY = "1", ANYCON_VERSION_TIMEOUT_MS = "20000" }"#),
+    ])
+    .await;
+    let mut m = Mcp::start(&n.home, &[], &[]).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let agents = m.ok("list_agents", json!({})).await;
+        if agents["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|agent| agent["id"] == "antigravity" && agent["status"] == "ready")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "antigravity never became ready: {agents}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let r = m.ok("create_session", json!({ "agent": "antigravity", "prompt": "agy-hold", "wait": false })).await;
+    let sid = r["session"]["id"].as_str().unwrap();
+    wait_status(&n, sid, "running").await;
+    let answer = m.ok("send_message", json!({ "session": sid, "message": "steered answer" })).await;
+    assert_eq!(answer["outcome"], "completed", "{answer}");
+    assert!(answer["text"].as_str().is_some_and(|text| text.contains("steered answer")), "{answer}");
+    assert_eq!(answer["usage"]["session_total"]["turns"], 1, "{answer}");
+    assert_eq!(m.close().await, 0);
+    n.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

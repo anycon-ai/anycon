@@ -529,7 +529,7 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 
 #### 来源会话
 
-`session.create { origin_session? }` 记下「这个会话是哪个会话建的」（[ADR-73](../decisions.md#adr-73-子会话记下创建它的会话左栏挂一层)）。客户端怎么用见 [web.md § 3.1](web.md#31-桌面1200px)。
+`session.create { origin_session? }` 记下「这个会话是哪个会话建的」（[ADR-73](../decisions.md#adr-73-子会话记下创建它的会话左栏挂一层)）。客户端怎么用见 [web.md § 3.1](web.md#31-桌面-1200px)。
 
 - 带的 id 在本节点有对应的会话（含归档的）时写进会话行，随 `SessionSummary.origin_session` 返回（`session.create` / `get` / `list`）；没有（不存在、已删除、空串）就丢掉这个字段、照常创建，不报错，同 `todo.add`（§ 21.2）。只在创建时写，之后不变，所以 `session.changed` 不带它。
 - 来源会话之后被删除，子会话上的引用原样留着。

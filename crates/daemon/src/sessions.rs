@@ -1414,9 +1414,10 @@ impl Sessions {
         if let Some(turn) = &st.turn {
             let interject = self.d.agents.info(&st.row.agent).is_some_and(|i| i.capabilities.interject);
             // 取消已经发出、turn 还没收尾时不插话（插进一个正在被中断的 turn，消息可能丢）；
-            // 有一条插话还没有结果时也只入队（顺序）
+            // 有插话还没有结果或队列里已有消息时也只入队，避免后来的消息先送达。
             let dispatched = turn.dispatched;
-            let steerable = dispatched && turn.cancel_requested_at.is_none() && st.interjecting == 0;
+            let steerable =
+                dispatched && turn.cancel_requested_at.is_none() && st.interjecting == 0 && st.backlog.is_empty();
             // 要落盘的附件需要知道工作目录；解析不了就不插话，排队等下一个 turn（那时目录会被重新解析和复核）
             let cwd = self.session_cwd(st);
             let native = self.native_mimes(&st.row.agent);
@@ -2817,18 +2818,16 @@ impl Sessions {
     async fn on_interject_failed(self: &Arc<Self>, sid: &str, gen: u64, msg: Backlog, e: AdapterError) {
         let Ok(sess) = self.get(sid) else { return };
         let mut st = sess.st.lock().await;
-        // driver 已经被摘掉时 `detach` 把计数清零了，迟到的结果不能再减一次现在这个 driver 的计数
-        if st.driver_gen == gen {
-            st.interjecting = st.interjecting.saturating_sub(1);
-        }
-        if st.deleted {
+        // 摘掉 driver 后不能再把旧消息插到新 turn 后面。取消收尾时已为未确认的插话标记送达不确定。
+        if st.deleted || st.driver_gen != gen {
             return;
         }
+        st.interjecting = st.interjecting.saturating_sub(1);
         // 被拒的插话没有被 agent 接受过，不会有「送达不确定」；它退回队列，作为下一个 turn 发出
         if let Some(turn) = st.turn.as_mut() {
             turn.unread_interjections.retain(|m| m != &msg.message_id);
         }
-        tracing::debug!(session = %sid, driver_current = st.driver_gen == gen, error = %e, "interjection was not delivered; queueing the message");
+        tracing::debug!(session = %sid, error = %e, "interjection was not delivered; queueing the message");
         let at = st.backlog.partition_point(|b| b.ord < msg.ord);
         st.backlog.insert(at, msg);
         if st.turn.is_some() {
@@ -4711,7 +4710,7 @@ mod interject_order_tests {
 
     /// 旧 driver 被摘掉后（`detach` 把计数清零、代号 +1），它迟到的插话结果（成功或失败）不能再减现在这个 driver 的计数。
     #[tokio::test]
-    async fn a_late_interjection_result_from_a_detached_driver_leaves_the_current_count_alone() {
+    async fn a_late_interjection_result_from_a_detached_driver_leaves_the_current_queue_alone() {
         let td = TestDaemon::start().await;
         td.fake.interject.store(true, std::sync::atomic::Ordering::SeqCst);
         td.ctx.agents.refresh_all().await;
@@ -4739,7 +4738,11 @@ mod interject_order_tests {
         assert_eq!(sess.st.lock().await.interjecting, 1, "a stale success must not be counted");
         let m2 = Backlog { message_id: "m2".into(), content: "x".into(), ts_ms: now_ms(), ord: 0, attachments: vec![] };
         sessions.on_interject_failed(&s.id, old, m2, AdapterError::Io(std::io::Error::other("gone"))).await;
-        assert_eq!(sess.st.lock().await.interjecting, 1, "a stale failure must not be counted either");
+        {
+            let st = sess.st.lock().await;
+            assert_eq!(st.interjecting, 1, "a stale failure must not be counted either");
+            assert!(st.backlog.is_empty(), "a stale failure must not queue a message behind a newer turn");
+        }
         td.shutdown().await;
     }
 }

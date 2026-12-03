@@ -84,7 +84,9 @@ impl Sessions {
         let Some(turn_seq) = store.rewind_turn_seq(sid, message).await.map_err(store_error)? else {
             return Ok(Err("not_turn_start"));
         };
-        let already_rewound = store.is_rewound(sid, message_seq, true).await.map_err(store_error)?;
+        // 旧版本可能在摘掉 driver 之后重新排队一条迟到的插话，使消息和开轮顺序不同。
+        let already_rewound = store.is_rewound(sid, message_seq, true).await.map_err(store_error)?
+            || store.is_rewound(sid, turn_seq, false).await.map_err(store_error)?;
         if already_rewound && store.latest_rewind_message(sid).await.map_err(store_error)?.as_deref() != Some(message) {
             return Ok(Err("already_rewound"));
         }

@@ -26,6 +26,7 @@
 //! 等一轮结束靠轮询 `session.history`（按 seq 增量）而不是 `session.watch`：watch 数有上限（每个连接 5 个），而一个 MCP 客户端
 //! 可以并发调用多次；轮询对并发和断线重连都没有额外状态。
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -417,7 +418,7 @@ fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "send_message",
             title: "Send a message to a session",
-            description: "Send a message to an existing session. With wait=true (default) it waits up to timeout_seconds for the agent to finish the turn that handles this message (when the session is busy, the message is queued and that is the next turn) and returns that turn's text (segments around tool calls separated by a blank line), the session status and a usage summary. \
+            description: "Send a message to an existing session. With wait=true (default) it waits up to timeout_seconds for the agent to finish the turn that handles this message and returns that turn's text (segments around tool calls separated by a blank line), the session status and a usage summary. A queued message waits for a later turn. An interjection can be handled by the running turn. \
                  Refused when the session is in a permission mode marked dangerous, unless this server was started with --allow-dangerous-modes. \
                  If the session starts waiting for a permission decision it returns immediately with outcome `waiting_permission` and the request's title and kind: that has to be decided by a person on a paired device, this server cannot do it. \
                  If the time runs out it returns `still_running`; the turn (or the queued message) stays on the node, so check later with read_session. If the queued message is dropped (someone cancelled the session's queue) it returns `dropped`."
@@ -1108,6 +1109,7 @@ impl<N: Node> AnyconTools<N> {
         let mut pending_done: Option<TurnOutcome> = None;
         // 插话期间看到了 daemon 在插话失败时发的 `status { queued_messages }`：消息很可能退回了队列
         let mut requeued_seen = false;
+        let mut newer_messages = HashSet::new();
         let mut pending_idle = 0u32;
         let mut idle_polls = 0u32;
         let mut poll = Duration::from_millis(150);
@@ -1121,7 +1123,18 @@ impl<N: Node> AnyconTools<N> {
                 let ev_turn = ev.turn_id;
                 match ev.event {
                     Event::UserMessage { message_id: m, .. } if m == message_id => saw = true,
+                    Event::UserMessage { message_id: m, .. }
+                        if saw && my_turn.is_some() && !started_after_me && pending_done.is_none() =>
+                    {
+                        newer_messages.insert(m);
+                    }
                     Event::TurnStart { turn_id: t, message_id: first } if saw => {
+                        // 退回的插话按原到达顺序排队。由后来消息开启的 turn 说明队列提示来自别的消息。
+                        if newer_messages.contains(&first) {
+                            if let Some(done) = pending_done.take() {
+                                return self.finish_done(sid, done).await;
+                            }
+                        }
                         if pending_done.is_some() {
                             // 插话失败的话，消息退回队列、随后和积压的消息合并成下一个 turn（`turn_start` 记的是积压里的
                             // 第一条，不一定是我的）。有退回的迹象就认下一个 turn；没有迹象时只认第一条就是我的那种
@@ -2138,6 +2151,36 @@ mod tests {
         );
         let v = text_of(&t.call("send_message", json!({ "session": SID, "message": "hi" })).await.unwrap());
         assert_eq!((v["outcome"].as_str(), v["text"].as_str()), (Some("completed"), Some("partial rest")), "{v}");
+    }
+
+    #[tokio::test]
+    async fn an_interjection_does_not_follow_a_turn_opened_by_a_newer_queued_message() {
+        let first = vec![
+            user_msg(5),
+            event(
+                SID,
+                6,
+                json!({ "type": "user_message", "message_id": "newer", "content": "later", "by_device": "local" }),
+            ),
+            requeued_status(7),
+            text_in(8, 1, "answer to interjection"),
+            done_event(9, 1, 1),
+        ];
+        let second = vec![
+            event_in(SID, 10, 2, json!({ "type": "turn_start", "turn_id": 2, "message_id": "newer" })),
+            text_in(11, 2, "answer to newer message"),
+            done_event(12, 2, 2),
+        ];
+        for pages in [vec![first.clone(), second.clone()], vec![[first, second].concat()]] {
+            let node = scripted_pages(pages, json!({ "turn_id": 1, "queued": false }), "idle", 12, "ask");
+            let t = tools(node, Options::default());
+            let v = text_of(&t.call("send_message", json!({ "session": SID, "message": "hi" })).await.unwrap());
+            assert_eq!(
+                (v["outcome"].as_str(), v["text"].as_str()),
+                (Some("completed"), Some("answer to interjection")),
+                "{v}"
+            );
+        }
     }
 
     /// 插话失败：消息退回队列，作为下一个 turn 的第一条发出。那个 turn 才是我的。

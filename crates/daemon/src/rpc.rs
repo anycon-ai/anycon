@@ -133,6 +133,11 @@ impl Rpc {
         if matches!(method, methods::TWIN_SET | methods::TWIN_WAKE | methods::TWIN_DRY_RUN | methods::TWIN_ANSWER) {
             crate::twin::human(caller)?;
         }
+        let native_query = match method {
+            methods::SESSION_IMPORT_LIST => Some(c.sessions.admit_native_query(false).await?),
+            methods::SESSION_IMPORT => Some(c.sessions.admit_native_query(true).await?),
+            _ => None,
+        };
         let _activity = if matches!(method, methods::NODE_INFO | local_methods::STATUS) {
             None
         } else {
@@ -533,11 +538,11 @@ impl Rpc {
             }
             methods::SESSION_IMPORT_LIST => {
                 let p: SessionImportListParams = params(p)?;
-                ok(c.sessions.import_list(p).await?)
+                ok(c.sessions.import_list(p, native_query.expect("native query admitted")).await?)
             }
             methods::SESSION_IMPORT => {
                 let p: SessionImportParams = params(p)?;
-                let summary = c.sessions.import_native(p).await?;
+                let summary = c.sessions.import_native(p, native_query.expect("native query admitted")).await?;
                 let dangerous = match (&summary.settings.mode, c.agents.info(&summary.agent)) {
                     (Some(m), Some(info)) => c.agents.is_dangerous_mode(&summary.agent, &info, m),
                     _ => false,

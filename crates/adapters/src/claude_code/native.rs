@@ -2,8 +2,9 @@
 
 use std::collections::BinaryHeap;
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anycon_agent_api::{env_home, env_key_canonical, AdapterError, NativeSessionListRequest, Result, ResumeHandle};
@@ -17,6 +18,7 @@ mod lines;
 
 const MAX_FILES: usize = 1000;
 const MAX_SCAN_BYTES: u64 = 8 * 1024 * 1024;
+const TITLE_TAIL_BYTES: u64 = 64 * 1024;
 
 pub(super) fn resume(id: &str) -> Result<ResumeHandle> {
     check_session_id("agent_session_id", id)?;
@@ -25,39 +27,63 @@ pub(super) fn resume(id: &str) -> Result<ResumeHandle> {
 
 pub(super) async fn list(req: NativeSessionListRequest) -> Result<SessionImportListResult> {
     let deadline = Instant::now() + req.timeout;
-    let work = tokio::task::spawn_blocking(move || scan(&req, deadline));
-    tokio::time::timeout_at(deadline.into(), work)
-        .await
-        .map_err(|_| timed_out())?
-        .map_err(|_| AdapterError::Protocol("Claude Code native session scan failed".into()))?
+    let progress = Arc::new(Mutex::new(PageProgress::default()));
+    let work = tokio::task::spawn_blocking({
+        let progress = progress.clone();
+        move || scan(&req, deadline, &progress)
+    });
+    let result = match tokio::time::timeout_at(deadline.into(), work).await {
+        Ok(result) => result.map_err(|_| AdapterError::Protocol("Claude Code native session scan failed".into()))?,
+        Err(_) => Err(timed_out().into()),
+    };
+    // 同步 I/O 可能尚未返回。已经完成的候选可独立发布，游标指向下一个待扫描的位置。
+    let completed = std::mem::take(&mut *progress.lock().unwrap());
+    completed.finish(result)
 }
 
-fn timed_out() -> AdapterError {
-    AdapterError::Protocol("Claude Code native session scan timed out".into())
+fn timed_out() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "Claude Code native session scan timed out")
 }
 
-fn scan(req: &NativeSessionListRequest, deadline: Instant) -> Result<SessionImportListResult> {
+#[derive(Default)]
+struct PageProgress {
+    processed: bool,
+    sessions: Vec<NativeSession>,
+    next: Option<SessionKey>,
+}
+
+impl PageProgress {
+    fn finish(self, result: Result<()>) -> Result<SessionImportListResult> {
+        match result {
+            Err(AdapterError::Io(e)) if e.kind() == io::ErrorKind::TimedOut && self.processed => {}
+            other => other?,
+        }
+        let next_cursor = self.next.map(|key| serde_json::to_string(&key)).transpose().map_err(|_| cursor_error())?;
+        Ok(SessionImportListResult { sessions: self.sessions, next_cursor })
+    }
+}
+
+fn scan(req: &NativeSessionListRequest, deadline: Instant, progress: &Mutex<PageProgress>) -> Result<()> {
     let after: Option<SessionKey> =
         req.cursor.as_deref().map(serde_json::from_str).transpose().map_err(|_| cursor_error())?;
-    let empty = SessionImportListResult { sessions: Vec::new(), next_cursor: None };
     let root = req
         .env
         .get(&*env_key_canonical("CLAUDE_CONFIG_DIR"))
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| env_home(&req.env).map(|home| Path::new(home).join(".claude")));
-    let Some(root) = root else { return Ok(empty) };
+    let Some(root) = root else { return Ok(()) };
     // 相对的配置目录和 Claude Code 进程一样，按工作目录解析。
     let root = match req.cwd.join(root).canonicalize() {
         Ok(dir) => dir,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(empty),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
     let dir_name = project_dir_name(&req.cwd);
     let dir = match directory::Directory::open(&root, &dir_name) {
         Ok(dir) => dir,
         Err(AdapterError::Io(e)) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
-            return Ok(empty)
+            return Ok(())
         }
         Err(e) => return Err(e),
     };
@@ -83,29 +109,42 @@ fn scan(req: &NativeSessionListRequest, deadline: Instant) -> Result<SessionImpo
         .filter(|key| after.as_ref().is_none_or(|after| key > after))
         .take(limit + 1)
         .collect();
-    let next_cursor = if candidates.len() > limit {
-        Some(serde_json::to_string(&candidates[limit - 1]).map_err(|_| cursor_error())?)
-    } else {
-        None
-    };
-    let mut sessions = Vec::new();
-    for SessionKey(std::cmp::Reverse(modified_ns), name) in candidates.into_iter().take(limit) {
+    scan_candidates(candidates, limit, deadline, progress, |name| {
+        let id = name.strip_suffix(".jsonl").expect("only session filenames are candidates");
+        let file = match dir.file(name) {
+            Ok(file) => file,
+            // 文件在两次打开之间消失或被换成非普通文件。
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        metadata(file, id, &req.cwd, deadline)
+    })?;
+    Ok(())
+}
+
+fn scan_candidates(
+    candidates: Vec<SessionKey>,
+    limit: usize,
+    deadline: Instant,
+    progress: &Mutex<PageProgress>,
+    mut read: impl FnMut(&str) -> io::Result<Option<NativeSession>>,
+) -> io::Result<()> {
+    let len = candidates.len();
+    for (index, key) in candidates.into_iter().take(limit).enumerate() {
         if Instant::now() >= deadline {
             return Err(timed_out());
         }
-        let Some(id) = name.strip_suffix(".jsonl") else { continue };
-        let file = match dir.file(&name) {
-            Ok(file) => file,
-            // 文件在两次打开之间消失或被换成非普通文件。
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => continue,
-            Err(e) => return Err(e.into()),
-        };
-        if let Some(mut session) = metadata(file, id, &req.cwd, deadline)? {
+        let session = read(&key.1)?;
+        let mut page = progress.lock().unwrap();
+        if let Some(mut session) = session {
+            let SessionKey(std::cmp::Reverse(modified_ns), _) = &key;
             session.updated_ms = modified_ns / 1_000_000;
-            sessions.push(session);
+            page.sessions.push(session);
         }
+        page.processed = true;
+        page.next = (index + 1 < len).then_some(key);
     }
-    Ok(SessionImportListResult { sessions, next_cursor })
+    Ok(())
 }
 
 fn project_dir_name(cwd: &Path) -> String {
@@ -140,28 +179,31 @@ fn session_filename(name: &str) -> bool {
     name.strip_suffix(".jsonl").is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
 }
 
-fn metadata(file: File, id: &str, cwd: &Path, deadline: Instant) -> io::Result<Option<NativeSession>> {
-    let mut file = BufReader::new(file.take(MAX_SCAN_BYTES));
+fn metadata(mut file: File, id: &str, cwd: &Path, deadline: Instant) -> io::Result<Option<NativeSession>> {
+    let mut head = BufReader::new((&mut file).take(MAX_SCAN_BYTES));
     let mut left = MAX_SCAN_BYTES;
-    let mut title = None;
+    let mut matched = false;
+    let mut seen_user = false;
     let mut preview = None;
-    while let Some(row) = lines::read_row(&mut file, &mut left, deadline)? {
+    while !matched || !seen_user {
+        let row = match lines::read_row(&mut head, &mut left, deadline) {
+            Ok(Some(row)) => row,
+            Ok(None) => break,
+            Err(_) if matched => break, // 归属已经确认，预览可以缺省。
+            Err(e) => return Err(e),
+        };
         let recorded_cwd = match row {
             lines::Row::Short(row) => {
                 if row["isSidechain"].as_bool() == Some(true) || row["sessionId"].as_str().is_some_and(|sid| sid != id)
                 {
                     continue;
                 }
-                if title.is_none() {
-                    title = ["customTitle", "aiTitle", "summary", "title"]
-                        .iter()
-                        .find_map(|key| row[*key].as_str().and_then(excerpt));
-                }
-                if preview.is_none()
+                if !seen_user
                     && row["type"] == "user"
                     && row["isMeta"].as_bool() != Some(true)
                     && row["isCompactSummary"].as_bool() != Some(true)
                 {
+                    seen_user = true;
                     let content = &row["message"]["content"];
                     preview = content.as_str().and_then(excerpt).or_else(|| {
                         content.as_array()?.iter().find_map(|block| {
@@ -171,18 +213,72 @@ fn metadata(file: File, id: &str, cwd: &Path, deadline: Instant) -> io::Result<O
                 }
                 row["cwd"].as_str().map(str::to_owned)
             }
-            lines::Row::Long(fields) if fields.session_id.as_deref().is_none_or(|sid| sid == id) => fields.cwd,
+            lines::Row::Long(fields) if fields.session_id.as_deref().is_none_or(|sid| sid == id) => {
+                if !seen_user && fields.is_user() {
+                    seen_user = true;
+                    preview = fields.preview;
+                }
+                fields.cwd
+            }
             _ => None,
         };
-        if let Some(recorded_cwd) = recorded_cwd {
-            return Ok(same_cwd(&recorded_cwd, cwd).then_some(NativeSession {
-                agent_session_id: id.into(),
-                title,
-                preview,
-                updated_ms: 0,
-                created_ms: None,
-                imported_session_id: None,
-            }));
+        if !matched {
+            if let Some(recorded_cwd) = recorded_cwd {
+                if !same_cwd(&recorded_cwd, cwd) {
+                    return Ok(None);
+                }
+                matched = true;
+            }
+        }
+    }
+    Ok(matched.then(|| NativeSession {
+        agent_session_id: id.into(),
+        title: tail_title(&mut file, id, deadline).unwrap_or_default(),
+        preview,
+        updated_ms: 0,
+        created_ms: None,
+        imported_session_id: None,
+    }))
+}
+
+fn tail_title(file: &mut File, id: &str, deadline: Instant) -> io::Result<Option<String>> {
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let offset = file.metadata()?.len().saturating_sub(TITLE_TAIL_BYTES);
+    let mut starts_on_line = true;
+    if offset != 0 {
+        file.seek(SeekFrom::Start(offset - 1))?;
+        let mut previous = [0];
+        file.read_exact(&mut previous)?;
+        starts_on_line = previous[0] == b'\n';
+    } else {
+        file.rewind()?;
+    }
+    let mut tail = Vec::new();
+    file.take(TITLE_TAIL_BYTES).read_to_end(&mut tail)?;
+    let bytes = if starts_on_line {
+        &tail[..]
+    } else if let Some(newline) = tail.iter().position(|&byte| byte == b'\n') {
+        &tail[newline + 1..]
+    } else {
+        return Ok(None);
+    };
+    for line in bytes.rsplit(|&byte| byte == b'\n') {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let Ok(row) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+        if row["sessionId"].as_str().is_some_and(|sid| sid != id) || row["isSidechain"].as_bool() == Some(true) {
+            continue;
+        }
+        let name = match row["type"].as_str() {
+            Some("ai-title") => row["aiTitle"].as_str(),
+            Some("custom-title") => row["customTitle"].as_str(),
+            _ => None,
+        };
+        if let Some(title) = name.and_then(excerpt) {
+            return Ok(Some(title));
         }
     }
     Ok(None)
@@ -427,7 +523,7 @@ mod tests {
         .unwrap();
         fs::write(
             path(IMAGE),
-            format!(r#"{{"type":"user","message":{{"content":[{{"type":"image","source":{{"data":"{image}"}}}}]}},"cwd":{real},"sessionId":"{IMAGE}"}}"#),
+            format!(r#"{{"type":"user","message":{{"content":[{{"type":"image","source":{{"data":"{image}","text":"ignored"}}}},{{"text":"Describe the image.","type":"text"}}]}},"cwd":{real},"sessionId":"{IMAGE}"}}"#),
         )
         .unwrap();
         // 只有后续附件行的顶层 cwd 属于项目。正文里的 JSON 和嵌套键不能确认归属。
@@ -462,8 +558,12 @@ mod tests {
         let page = list(req.clone()).await.unwrap();
         assert_eq!(page.sessions.len(), 4);
         for s in page.sessions {
-            assert!([MAIN, LARGE, LINK, IMAGE].contains(&s.agent_session_id.as_str()));
-            assert!(s.preview.is_none());
+            match s.agent_session_id.as_str() {
+                MAIN => assert_eq!(s.preview.as_deref(), Some(&text[..200])),
+                IMAGE => assert_eq!(s.preview.as_deref(), Some("Describe the image.")),
+                LARGE | LINK => assert!(s.preview.is_none()),
+                other => panic!("unexpected session {other}"),
+            }
         }
         let adapter = super::super::ClaudeCodeAdapter::new();
         assert!(adapter.has_native_session(req.clone(), LARGE).await.unwrap());
@@ -500,6 +600,73 @@ mod tests {
         let last = list(req).await.unwrap();
         assert_eq!(last.sessions[0].agent_session_id, COLLISION);
         assert!(last.next_cursor.is_none());
+    }
+
+    #[tokio::test]
+    async fn page_timeout_keeps_completed_candidates_and_retries_the_interrupted_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = dunce::canonicalize(tmp.path()).unwrap();
+        let config = cwd.join("config");
+        let dir = config.join("projects").join(project_dir_name(&cwd));
+        fs::create_dir_all(&dir).unwrap();
+        let name = |id| format!("{id}.jsonl");
+        let now = UNIX_EPOCH + Duration::from_secs(10);
+        for id in [MAIN, LARGE, IMAGE] {
+            fs::write(dir.join(name(id)), row(id, &cwd, false, json!("test")).to_string()).unwrap();
+            fs::OpenOptions::new().write(true).open(dir.join(name(id))).unwrap().set_modified(now).unwrap();
+        }
+        let mut req = request(cwd.clone(), tmp.path(), &config).await;
+        req.limit = 3;
+        let candidates: Vec<_> = [MAIN, LARGE, IMAGE]
+            .into_iter()
+            .map(|id| SessionKey(std::cmp::Reverse(10_000_000_000), name(id)))
+            .collect();
+        let deadline = Instant::now() + req.timeout;
+        let progress = Mutex::new(PageProgress::default());
+        let first = scan_candidates(candidates.clone(), 3, deadline, &progress, |_| Err(timed_out()));
+        assert!(matches!(
+            progress.into_inner().unwrap().finish(first.map_err(Into::into)),
+            Err(AdapterError::Io(e)) if e.kind() == io::ErrorKind::TimedOut
+        ));
+
+        let progress = Mutex::new(PageProgress::default());
+        let partial = scan_candidates(candidates, 3, deadline, &progress, |name| {
+            if name.starts_with(LARGE) {
+                return Err(timed_out());
+            }
+            metadata(File::open(dir.join(name))?, MAIN, &cwd, deadline)
+        });
+        let page = progress.into_inner().unwrap().finish(partial.map_err(Into::into)).unwrap();
+        assert_eq!(page.sessions[0].agent_session_id, MAIN);
+        req.cursor = page.next_cursor;
+        assert!(req.cursor.is_some());
+        let rest = list(req).await.unwrap();
+        assert_eq!(rest.sessions.iter().map(|s| s.agent_session_id.as_str()).collect::<Vec<_>>(), [LARGE, IMAGE]);
+        assert!(rest.next_cursor.is_none());
+    }
+
+    #[test]
+    fn title_uses_the_latest_complete_title_record_in_the_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = dunce::canonicalize(tmp.path()).unwrap();
+        let path = tmp.path().join("session.jsonl");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let user = row(MAIN, &cwd, false, json!("first message"));
+        let old = json!({"type":"ai-title", "aiTitle":"Old title", "sessionId":MAIN});
+        let latest = json!({"type":"custom-title", "customTitle":"New title", "sessionId":MAIN});
+        let foreign = json!({"type":"ai-title", "aiTitle":"Another session", "sessionId":IMAGE});
+        let wide = "x".repeat(TITLE_TAIL_BYTES as usize);
+        fs::write(&path, format!("{user}\n{wide}\n{old}\n{latest}\n{foreign}\n{{\"type\":\"ai-title\",")).unwrap();
+        let found = metadata(File::open(&path).unwrap(), MAIN, &cwd, deadline).unwrap().unwrap();
+        assert_eq!(found.title.as_deref(), Some("New title"));
+        assert_eq!(found.preview.as_deref(), Some("first message"));
+
+        // 尾窗正好落在一行的 JSON 部分开头，也不能把这一行当完整记录。
+        let suffix = format!("{latest}\n");
+        let padding = " ".repeat(TITLE_TAIL_BYTES as usize - suffix.len());
+        fs::write(&path, format!("{user}\nx{suffix}{padding}")).unwrap();
+        let found = metadata(File::open(&path).unwrap(), MAIN, &cwd, deadline).unwrap().unwrap();
+        assert!(found.title.is_none());
     }
 
     #[tokio::test]

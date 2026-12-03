@@ -1,25 +1,77 @@
 //! 发现本项目的 agent 原生会话，接管或记下待分叉来源。
 
+use std::future::Future;
+
 use anycon_agent_api::{Adapter, NativeSessionListRequest};
 use anycon_protocol::{SessionImportListParams, SessionImportListResult, SessionImportParams, SessionImportSource};
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::time::Instant as AsyncInstant;
 
 use super::*;
 
 const PAGE_LIMIT: u32 = 100;
+pub(super) const QUERY_CONCURRENCY: usize = 3;
 const PAGE_TIMEOUT: Duration = Duration::from_secs(8);
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(15);
 const QUERY_CLEANUP_GRACE: Duration = Duration::from_secs(5);
 const MAX_CURSOR_BYTES: usize = 4096;
 
+pub(crate) struct NativeQuery {
+    permit: OwnedSemaphorePermit,
+    deadline: AsyncInstant,
+}
+
+impl NativeQuery {
+    async fn run<T: Send + 'static, F: Future<Output = anycon_agent_api::Result<T>> + Send>(
+        self,
+        mut req: NativeSessionListRequest,
+        call: impl FnOnce(NativeSessionListRequest) -> F + Send + 'static,
+    ) -> RpcResult<T> {
+        req.timeout = self.deadline.saturating_duration_since(AsyncInstant::now());
+        if req.timeout.is_zero() {
+            return Err(query_busy());
+        }
+        let NativeQuery { permit, deadline } = self;
+        // daemon 请求可以先超时，adapter 的收尾仍占用名额，直到 adapter 返回。
+        let task = tokio::spawn(async move {
+            let _permit = permit;
+            call(req).await
+        });
+        tokio::time::timeout_at(deadline + QUERY_CLEANUP_GRACE, task)
+            .await
+            .map_err(|_| err(ErrorCode::AgentUnavailable, "native session query timed out"))?
+            .map_err(|_| err(ErrorCode::AgentUnavailable, "native session query failed"))?
+            .map_err(adapter_error)
+    }
+}
+
+fn query_busy() -> RpcError {
+    err(ErrorCode::Busy, "all native session query slots are in use")
+}
+
 impl Sessions {
-    pub(crate) async fn import_list(&self, p: SessionImportListParams) -> RpcResult<SessionImportListResult> {
+    pub(crate) async fn admit_native_query(&self, verify: bool) -> RpcResult<NativeQuery> {
+        let deadline = AsyncInstant::now() + if verify { VERIFY_TIMEOUT } else { PAGE_TIMEOUT };
+        let permit = tokio::time::timeout_at(deadline, self.native_queries.clone().acquire_owned())
+            .await
+            .map_err(|_| query_busy())?
+            .map_err(|_| query_busy())?;
+        Ok(NativeQuery { permit, deadline })
+    }
+
+    pub(crate) async fn import_list(
+        &self,
+        p: SessionImportListParams,
+        query: NativeQuery,
+    ) -> RpcResult<SessionImportListResult> {
         let (adapter, mut req, loc) = self.native_context(&p.project, &p.agent)?;
         req.cursor = p.cursor;
         if req.cursor.as_ref().is_some_and(|c| c.len() > MAX_CURSOR_BYTES || c.is_empty()) {
             return Err(err(ErrorCode::Invalid, "invalid native session list cursor"));
         }
         req.limit = p.limit.unwrap_or(30).clamp(1, PAGE_LIMIT);
-        let mut result = list_page(adapter.as_ref(), &req).await?;
+        let mut result =
+            query.run(req.clone(), move |req| async move { adapter.list_native_sessions(req).await }).await?;
         self.recheck_native_project(&p.project, &req.cwd, &loc)?;
         let owners = self
             .d
@@ -33,13 +85,22 @@ impl Sessions {
         Ok(result)
     }
 
-    pub(crate) async fn import_native(self: &Arc<Self>, p: SessionImportParams) -> RpcResult<SessionSummary> {
+    pub(crate) async fn import_native(
+        self: &Arc<Self>,
+        p: SessionImportParams,
+        query: NativeQuery,
+    ) -> RpcResult<SessionSummary> {
         let (adapter, req, loc) = self.native_context(&p.project, &p.agent)?;
         if p.copy && !req.agent_info.capabilities.fork {
             return Err(err(ErrorCode::Unsupported, format!("agent {} cannot fork native sessions", p.agent)));
         }
         let handle = adapter.native_resume_handle(&p.agent_session_id).map_err(adapter_error)?;
-        verify(adapter.as_ref(), &req, &p.agent_session_id).await?;
+        let id = p.agent_session_id.clone();
+        let found =
+            query.run(req.clone(), move |req| async move { adapter.has_native_session(req, &id).await }).await?;
+        if !found {
+            return Err(err(ErrorCode::NotFound, "native session was not found in this project"));
+        }
         let _namespace = self.d.workspace.lock_namespace().await;
         self.recheck_native_project(&p.project, &req.cwd, &loc)?;
         // 列表查询期间配置可能重载。确认找到的 id 仍属于将用于续接的 agent 环境。
@@ -157,27 +218,6 @@ impl Sessions {
             return Err(err(ErrorCode::NotFound, "the project directory changed while listing native sessions"));
         }
         Ok(())
-    }
-}
-
-async fn list_page(adapter: &dyn Adapter, req: &NativeSessionListRequest) -> RpcResult<SessionImportListResult> {
-    // 子进程的收尾有自己的短时限；留出这段时间后再取消调用。
-    tokio::time::timeout(req.timeout + QUERY_CLEANUP_GRACE, adapter.list_native_sessions(req.clone()))
-        .await
-        .map_err(|_| err(ErrorCode::AgentUnavailable, "native session listing timed out"))?
-        .map_err(adapter_error)
-}
-
-async fn verify(adapter: &dyn Adapter, req: &NativeSessionListRequest, id: &str) -> RpcResult<()> {
-    let req = NativeSessionListRequest { timeout: VERIFY_TIMEOUT, ..req.clone() };
-    let found = tokio::time::timeout(VERIFY_TIMEOUT + QUERY_CLEANUP_GRACE, adapter.has_native_session(req, id))
-        .await
-        .map_err(|_| err(ErrorCode::AgentUnavailable, "native session verification timed out"))?
-        .map_err(adapter_error)?;
-    if found {
-        Ok(())
-    } else {
-        Err(err(ErrorCode::NotFound, "native session was not found in this project"))
     }
 }
 

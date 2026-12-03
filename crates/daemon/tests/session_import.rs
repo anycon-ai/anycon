@@ -71,6 +71,50 @@ async fn send_and_wait(td: &TestDaemon, c: &mut TestClient, id: &str) -> Session
 }
 
 #[tokio::test]
+async fn lists_and_imports_share_query_slots_across_clients() {
+    let td = std::sync::Arc::new(TestDaemon::start().await);
+    let mut observer = td.client("observer");
+    enable(&td, &mut observer, false).await;
+    seed(&td, "proj", "present", 1);
+    let mut occupied = Vec::new();
+    for method in [methods::SESSION_IMPORT_LIST, methods::SESSION_IMPORT, methods::SESSION_IMPORT_LIST] {
+        let (entered, release) = td.fake.pause_next_native_list();
+        let td = td.clone();
+        let mut client = td.client(method);
+        let task = tokio::spawn(async move { client.call::<Value>(&td, method, import_params("present")).await });
+        tokio::time::timeout(Duration::from_secs(5), entered).await.unwrap().unwrap();
+        occupied.push((release, task));
+    }
+
+    {
+        tokio::time::pause();
+        let query = observer.call::<SessionImportListResult>(&td, methods::SESSION_IMPORT_LIST, list_params());
+        tokio::pin!(query);
+        assert!(futures::poll!(query.as_mut()).is_pending());
+        tokio::time::advance(Duration::from_secs(8)).await;
+        assert_eq!(query.await.unwrap_err().stable_code(), Some(ErrorCode::Busy));
+
+        // 即使原始列表 RPC 超时，查询没结束也要继续占着名额。
+        let (release, timed_out) = occupied.remove(0);
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert_eq!(timed_out.await.unwrap().unwrap_err().stable_code(), Some(ErrorCode::AgentUnavailable));
+        let mut next_client = td.client("next");
+        let next = next_client.call::<SessionImportListResult>(&td, methods::SESSION_IMPORT_LIST, list_params());
+        tokio::pin!(next);
+        assert!(futures::poll!(next.as_mut()).is_pending());
+        release.send(()).unwrap();
+        tokio::time::resume();
+        let next = next.await.unwrap();
+        assert_eq!(next.sessions[0].agent_session_id, "present");
+        for (release, task) in occupied {
+            release.send(()).unwrap();
+            let _ = task.await.unwrap();
+        }
+    }
+    std::sync::Arc::try_unwrap(td).ok().unwrap().shutdown().await;
+}
+
+#[tokio::test]
 async fn import_distinguishes_missing_sessions_from_discovery_failures() {
     let td = TestDaemon::start().await;
     let mut c = td.client("a");

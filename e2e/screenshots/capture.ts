@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -58,6 +58,13 @@ const hubBin = process.env.SHOTS_HUB_BIN ?? join(repoRoot, 'target', 'debug', 'a
 const cliBin = process.env.SHOTS_CLI_BIN ?? join(repoRoot, 'target', 'debug', 'anycon')
 const adminToken = 'screenshots-admin-token-0123456789'
 const NODE_NAME = 'mac-mini'
+/**
+ * 首图背景用的桌面壁纸：一张浏览器能解码的图（JPEG / PNG / WebP）的路径。壁纸不放进仓库，所以没有缺省值；
+ * 没设就用深色背景，窗口和手机的轮廓会看不清。
+ */
+const wallpaper = process.env.SHOTS_WALLPAPER ? resolve(process.env.SHOTS_WALLPAPER) : undefined
+if (wallpaper && !existsSync(wallpaper))
+  throw new Error(`SHOTS_WALLPAPER: no such file: ${wallpaper}`)
 /** 首图里地址栏显示的地址（截图本身来自本机的 hub）。 */
 const SHOWN_ADDRESS = 'hub.anycon.ai'
 
@@ -87,6 +94,12 @@ function writeState(state: State): void {
 }
 
 const log = (...parts: unknown[]): void => console.log('[shots]', ...parts)
+
+/** 首图的壁纸；没设时在日志里说一声，因为出来的图和仓库里的不一样。 */
+function heroWallpaper(): string | undefined {
+  if (!wallpaper) log('SHOTS_WALLPAPER is not set: the hero gets the plain dark background')
+  return wallpaper
+}
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 // ---------------------------------------------------------------- 进程
@@ -936,7 +949,7 @@ async function compose(): Promise<void> {
     await render(
       context,
       'hero',
-      heroPage(raw('desktop-hero'), raw('phone-pending'), SHOWN_ADDRESS),
+      heroPage(raw('desktop-hero'), raw('phone-pending'), SHOWN_ADDRESS, heroWallpaper()),
     )
     await render(
       context,
@@ -1315,7 +1328,7 @@ async function assemble(
   )
 
   // 5. 逐帧套进首图的版式：页面只开一次，每帧只换手机屏幕那张图
-  const composition = heroPage(raw('desktop-hero'), kept[0]!.file, SHOWN_ADDRESS)
+  const composition = heroPage(raw('desktop-hero'), kept[0]!.file, SHOWN_ADDRESS, heroWallpaper())
   const htmlFile = join(framesDir, 'hero.html')
   writeFileSync(htmlFile, composition.html)
   const context = await chromium.launchPersistentContext(join(root, 'browser-animate'), {

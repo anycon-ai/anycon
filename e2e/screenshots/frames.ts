@@ -80,24 +80,29 @@ export const PHONE_SCREEN_ID = 'phone-screen'
  * 首图：手机是主角，在前面、占满画面的高度；桌面窗口在它后面，只露出左边一大半、压暗一点。
  * 要讲的事是「一部手机就够用」。画面故意不宽：README 的栏宽只有八百多像素，画面越宽，手机里的字缩得越小。
  *
- * 背景用 logo 的蓝紫渐变，比窗口和手机外壳亮得多：两者都是近黑色，放在近黑的底上轮廓就看不出来了。
+ * 背景是一张桌面壁纸（`wallpaper`，浏览器能解码的图，居中铺满）：窗口和手机外壳都是近黑色，放在近黑的底上
+ * 轮廓看不出来，放在一张照片上就像真的桌面。窗口和手机盖住了画面的大半，壁纸只在四周露出一圈，
+ * 所以要挑四边都不太暗的照片。没给壁纸时用公共的深色背景，那样轮廓不清楚。
  * 窗口不透明，压暗靠盖在里面的一层半透明深色，不用 `opacity`：否则亮的背景会透进截图，字发灰。
  * 手机左边压在窗口上，那一段只能靠外壳自己的亮边框和窗口分开。
  * 两张截图的左上角都落在整数的设备像素上（动图是 1.5 倍），不会因为摆在半个像素上再糊一层。
  */
-export function heroPage(desktop: string, phone: string, address: string): Composition {
+export function heroPage(
+  desktop: string,
+  phone: string,
+  address: string,
+  wallpaper?: string,
+): Composition {
   const width = 1200
   const height = 900
+  const backdrop = wallpaper
+    ? `body { background: #0b0d10 url("${encodeURI(`file://${wallpaper}`)}") center / cover no-repeat; }`
+    : ''
   const css = `
-    body {
-      background:
-        radial-gradient(55% 65% at 8% 4%, rgb(67 199 250 / 55%), transparent 72%),
-        radial-gradient(60% 70% at 100% 100%, rgb(156 138 255 / 60%), transparent 75%),
-        linear-gradient(140deg, #294ceb 0%, #426bff 48%, #6258f5 100%);
-    }
+    ${backdrop}
     .window {
       border-color: rgb(255 255 255 / 22%);
-      box-shadow: 0 28px 60px rgb(8 10 24 / 45%), 0 2px 8px rgb(8 10 24 / 35%);
+      box-shadow: 0 30px 70px rgb(0 0 0 / 55%), 0 2px 10px rgb(0 0 0 / 40%);
     }
     .window::after {
       content: '';
@@ -110,7 +115,7 @@ export function heroPage(desktop: string, phone: string, address: string): Compo
       background:
         linear-gradient(#050506, #050506) padding-box,
         linear-gradient(160deg, #8a93a8, #3a3f4c 30%, #262a33 60%, #6b7386) border-box;
-      box-shadow: 0 0 0 1px rgb(0 0 0 / 55%), 0 30px 60px rgb(8 10 24 / 50%), 0 2px 10px rgb(8 10 24 / 40%);
+      box-shadow: 0 0 0 1px rgb(0 0 0 / 55%), 0 30px 70px rgb(0 0 0 / 60%), 0 2px 10px rgb(0 0 0 / 45%);
     }`
   // 窗口 left/top 是奇数：加上 1px 边框和 34px 标题栏，截图的左上角在 (42, 140)，乘 1.5 是整数。
   // 手机外壳 2px 边框 + 10px 内边距，屏幕的左上角在 (756, 42)

@@ -177,6 +177,7 @@
     "nodeSettings": "Node settings",
     "otherNodesWaiting": "{{count}} waiting on nodes outside the filter",
     "nodeHome": "Node home",
+    "manageNodes": "Manage nodes",
     "addNode": "Pair another node",
     "collapse": "Collapse",
     "expand": "Expand",
@@ -1058,6 +1059,16 @@
     "reunlock": "Unlock again",
     "removedTitle": "This node was removed from your account",
     "removedBody": "The hub no longer knows this node: it was removed or revoked on another device. Forgetting it deletes its pairing and cached sessions from this browser. Nothing on the node's machine is deleted."
+  },
+  "nodeList": {
+    "title": "Nodes",
+    "subtitle": "Every node paired with this browser, whatever the sidebar filter shows. Open any node’s home page or settings from here.",
+    "settings": "Settings",
+    "settingsOf": "Settings for {{node}}",
+    "projects_one": "{{count}} project",
+    "projects_other": "{{count}} projects",
+    "sessions_one": "{{count}} session",
+    "sessions_other": "{{count}} sessions"
   },
   "project": {
     "new": "New project",

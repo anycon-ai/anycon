@@ -1,4 +1,4 @@
-// 桌面左栏的导航（spec/web.md § 3.1）：「待处理」带「现在」的个数，在节点过滤器下面、会话树上面；节点菜单里有「节点首页」。
+// 桌面左栏的导航（spec/web.md § 3.1）：「待处理」带「现在」的个数，在节点过滤器下面、会话树上面；节点菜单里有「节点首页」和「管理节点」。
 import type { ReactNode } from 'react'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -97,6 +97,17 @@ describe('node menu', () => {
     await user.click(screen.getByTestId('node-switcher'))
     await user.click(await screen.findByTestId('node-home'))
     expect(navigate).toHaveBeenCalledWith({ to: '/n/$node', params: { node: 'nnnnnnnn' } })
+  })
+
+  it('has “Manage nodes”, the list of every node with its home and settings, before “Pair another node”', async () => {
+    const user = userEvent.setup()
+    wrap(<Sidebar nodeId={NODE} />)
+    await user.click(screen.getByTestId('node-switcher'))
+    const item = await screen.findByTestId('node-list')
+    expect(item).toHaveTextContent('Manage nodes')
+    expect(item.compareDocumentPosition(screen.getByTestId('node-add')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await user.click(item)
+    expect(navigate).toHaveBeenCalledWith({ to: '/nodes' })
   })
 })
 

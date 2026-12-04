@@ -6,11 +6,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Web: a Nodes page (`/nodes`, Manage nodes in the sidebar's node menu) lists every node paired with this browser, whatever the node filter shows, with links to each node's home page and settings. A node with no projects and no sessions can now reach its settings. Nodes this browser has not unlocked and nodes removed from the account are listed in their own groups.
 - Fork from an earlier turn. In the Web UI each turn has a Fork from here button next to its copy button. The last turn forks from the end of the session as before, and earlier turns fork the conversation as it was when that turn ended. Only the conversation is pinned: the new session's files are the working directory as it is now. The daemon records a fork point when each turn ends (Claude Code, and Codex threads with paginated history). Turns from before the update, and turns where the agent did not reply, have no fork point. `session.fork` takes `at_turn`, the new read-only `session.fork_check` reports whether a fork can start there, and `node.info` reports `capabilities.session_fork_at_turn`. The CLI has `anycon fork --at-turn`, and the SDK's `sessions.fork` takes `atTurn`.
 
 ### Changed
 
 - Web: Rewind to here is now an icon under each message that opened a turn, shown on hover or keyboard focus and always on touch screens, instead of a text button under every message. While it is unavailable, the reason is in its tooltip and screen-reader description, and pressing it shows the reason instead of a line of text under each message. The new Fork from here button works the same way.
+
+### Fixed
+
+- Web: on pages that do not belong to a node (Inbox, To-dos), Node home and Node settings in the node menu point to the last opened node only while it is ticked in the node filter; otherwise they point to the first ticked node.
 
 ## [0.4.9] - 2026-12-03
 

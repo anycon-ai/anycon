@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- Web: while a reply is streaming, only the block still being written is parsed again on each frame, instead of the whole message, so long replies stream more smoothly. The rendered result is the same. A reply that uses reference-style links or footnotes is parsed as a whole, as before.
 - Web: attachment uploads encode each chunk with the browser's built-in base64 encoder when it has one, which is much faster than the previous encoder. Browsers without it use the previous encoder; the bytes sent are the same.
 
 ## [0.5.0] - 2026-12-04

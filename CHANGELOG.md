@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- Web: syntax highlighting is computed in a Web Worker, so the page stays responsive while a long code block or file preview is being highlighted. The highlighted result is still inserted on the page, and the size limits are unchanged (20,000 characters for a code block in a message, 200,000 for a file preview). If the worker cannot start, highlighting is computed on the page as before. The offline cache grows by about 1.1 MiB because the worker carries its own copy of the highlighter.
 - Web: while a reply is streaming, only the block still being written is parsed again on each frame, instead of the whole message, so long replies stream more smoothly. The rendered result is the same. A reply that uses reference-style links or footnotes is parsed as a whole, as before.
 - Web: attachment uploads encode each chunk with the browser's built-in base64 encoder when it has one, which is much faster than the previous encoder. Browsers without it use the previous encoder; the bytes sent are the same.
 

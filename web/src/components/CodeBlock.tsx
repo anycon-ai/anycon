@@ -5,7 +5,7 @@ import { CopyButton } from '@/ui/Misc'
 
 /**
  * 代码块：语言标签 + 复制按钮；高亮异步加载，流式输出期间保持纯文本避免每个 token 重新高亮。
- * 超过 `CODE_BLOCK_HIGHLIGHT_MAX_CHARS` 的不高亮（shiki 在主线程里跑）。高亮结果有缓存：虚拟滚动里滚回来重新挂载时
+ * 超过 `CODE_BLOCK_HIGHLIGHT_MAX_CHARS` 的不高亮（高亮耗时随长度增长，结果的 HTML 要在主线程上插进页面）。高亮结果有缓存：虚拟滚动里滚回来重新挂载时
  * 第一帧就是高亮过的，行高不跳、也不重算。
  */
 export function CodeBlock({ code, lang, streaming }: { code: string; lang?: string; streaming?: boolean }) {

@@ -95,7 +95,8 @@ export default defineConfig({
       },
     }),
   ],
-  // 派生 Worker（src/transport/kdf.worker.ts）：动态 import wasm 胶水 js，要 ES module 格式；
+  // 两个 Worker 都要 ES module 格式：派生 Worker（src/transport/kdf.worker.ts）动态 import wasm 胶水 js；
+  // 高亮 Worker（src/lib/highlight.worker.ts）按需动态 import shiki 的语法和主题，ES 格式下它们拆成单独的块，不内联成一个大文件。
   // 主构建的插件不作用于 Worker 的构建，wasm 没构建时的桩要单独给它
   worker: {
     format: 'es',

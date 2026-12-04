@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Web: a Nodes page (`/nodes`, Manage nodes in the sidebar's node menu) lists every node paired with this browser, whatever the node filter shows, with links to each node's home page and settings. A node with no projects and no sessions can now reach its settings. Nodes this browser has not unlocked and nodes removed from the account are listed in their own groups.
 
+### Changed
+
+- Web: the Updates row in node settings (About) shows the command to run on the machine, with a copy button, instead of only saying to change it on the machine: `anycon config set update.auto true` / `false` to turn automatic updates on or off, and `anycon config set update.remote true` when remote updates are turned off. The automatic update line is shown only for script-installed nodes, the only ones it applies to. The Homebrew and Cargo upgrade commands also get a copy button.
+
 ### Fixed
 
 - Web: on pages that do not belong to a node (Inbox, To-dos), Node home and Node settings in the node menu point to the last opened node only while it is ticked in the node filter; otherwise they point to the first ticked node.

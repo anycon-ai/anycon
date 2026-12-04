@@ -2346,8 +2346,9 @@
     "update": {
       "install": "立即更新",
       "noKnownRelease": "没有已知的更新版本。",
-      "autoOn": "自动更新已开启。在节点机器上修改。",
-      "autoOff": "自动更新已关闭。在节点机器上修改。",
+      "autoOn": "自动更新已开启。要关闭，在节点机器上运行：",
+      "autoOff": "自动更新已关闭。要打开，在节点机器上运行：",
+      "remoteOff": "节点机器已关闭远程更新。要允许从这里更新，在节点机器上运行：",
       "lastRollback": "上次从 v{{version}} 回滚。{{reason}}",
       "offlineProgress": "节点已离线。在节点机器上运行 anycon doctor 可查看当前更新状态。",
       "managedBy": {

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Changed
+
+- Web: attachment uploads encode each chunk with the browser's built-in base64 encoder when it has one, which is much faster than the previous encoder. Browsers without it use the previous encoder; the bytes sent are the same.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added

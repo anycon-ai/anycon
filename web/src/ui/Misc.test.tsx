@@ -99,7 +99,7 @@ describe('Chip', () => {
 })
 
 describe('Segmented', () => {
-  it('marks the selected item with more than a background shade, and keeps the focus ring inside the scrolling track', () => {
+  it('marks the selected item as a raised tile without an accent ring, and keeps the focus ring inside the scrolling track', () => {
     render(
       <Segmented
         value="b"
@@ -113,10 +113,12 @@ describe('Segmented', () => {
     )
     const on = screen.getByRole('radio', { name: 'B' })
     expect(on).toHaveAttribute('data-state', 'on')
-    expect(on.className).toMatch(/data-\[state=on\]:inset-ring-accent/)
+    expect(on.className).toMatch(/data-\[state=on\]:bg-surface/)
+    expect(on.className).toMatch(/data-\[state=on\]:text-fg(\s|$)/)
+    expect(on.className).toMatch(/data-\[state=on\]:shadow-/)
+    expect(on.className).not.toMatch(/inset-ring-accent|text-accent-text/)
     expect(on.className).toMatch(/forced-colors:data-\[state=on\]:bg-\[Highlight\]/)
     expect(on.className).toMatch(/focus-visible:-outline-offset-2/)
-    expect(on.className).not.toMatch(/shadow-sm/)
   })
 })
 

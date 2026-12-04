@@ -2374,8 +2374,9 @@
     "update": {
       "install": "Update now",
       "noKnownRelease": "No newer release is known.",
-      "autoOn": "Automatic updates on. Change this on the machine.",
-      "autoOff": "Automatic updates off. Change this on the machine.",
+      "autoOn": "Automatic updates are on. To turn them off, run this on the machine:",
+      "autoOff": "Automatic updates are off. To turn them on, run this on the machine:",
+      "remoteOff": "Remote updates are turned off on the machine. To allow updating from here, run this on the machine:",
       "lastRollback": "Last rollback from v{{version}}. {{reason}}",
       "offlineProgress": "The node is offline. Run anycon doctor on the node to see the current update status.",
       "managedBy": {

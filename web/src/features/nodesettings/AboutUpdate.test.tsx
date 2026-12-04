@@ -81,6 +81,30 @@ describe('about: update notice', () => {
     expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
   })
 
+  it('gives the command that turns automatic updates on or off', () => {
+    const { unmount } = mount(good, idle, true)
+    expect(screen.getByTestId('node-update-auto')).toHaveTextContent('Automatic updates are off. To turn them on, run this on the machine:')
+    expect(screen.getByText('anycon config set update.auto true')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Copy command' })).toBeInTheDocument()
+    unmount()
+    mount(good, { ...idle, auto: true }, true)
+    expect(screen.getByTestId('node-update-auto')).toHaveTextContent('Automatic updates are on. To turn them off, run this on the machine:')
+    expect(screen.getByText('anycon config set update.auto false')).toBeInTheDocument()
+  })
+
+  it('gives the command that allows remote updates when they are off', () => {
+    mount(good, { ...idle, remote: false }, true)
+    expect(screen.getByTestId('node-update-remote-off')).toHaveTextContent('Remote updates are turned off on the machine.')
+    expect(screen.getByText('anycon config set update.remote true')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
+  })
+
+  it('does not offer the automatic update switch for installations that cannot update themselves', () => {
+    mount(good, { ...idle, managed_by: 'homebrew' }, true)
+    expect(screen.queryByTestId('node-update-auto')).toBeNull()
+    expect(screen.queryByText(/update\.auto/)).toBeNull()
+  })
+
   it('shows the installation method and rollback reason', () => {
     mount(good, { ...idle, managed_by: 'homebrew', phase: 'rolled_back', version: good.latest, reason: 'health_timeout' })
     expect(screen.getByText('brew upgrade anycon')).toBeInTheDocument()

@@ -10,7 +10,7 @@ import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
-import { Card } from '@/ui/Misc'
+import { Card, CopyButton } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { LogsDialog } from './LogsDialog'
 
@@ -127,9 +127,13 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
       ) : t('nodeSettings.update.noKnownRelease')}
       {status ? (
         <span className="mt-1 flex flex-col items-end gap-1">
-          <span className="text-fg-muted">
-            {t(status.auto ? 'nodeSettings.update.autoOn' : 'nodeSettings.update.autoOff')}
-          </span>
+          {/* 自动安装只对安装脚本装的节点起作用；开关不能远程改（daemon.md § 24.3），直接给出在机器上要运行的命令 */}
+          {managed ? (
+            <span className="flex flex-col items-end gap-1 text-fg-muted" data-testid="node-update-auto">
+              {t(status.auto ? 'nodeSettings.update.autoOn' : 'nodeSettings.update.autoOff')}
+              <MachineCommand command={`anycon config set update.auto ${status.auto ? 'false' : 'true'}`} />
+            </span>
+          ) : null}
           <span aria-live="polite">
             {status.phase !== 'idle' ? t(`nodeSettings.update.phases.${status.phase}`, {
               version: status.version,
@@ -147,12 +151,17 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
             </span>
           ) : null}
           {!managed ? (
-            <span className="text-fg-muted">
+            <span className="flex flex-col items-end gap-1 text-fg-muted">
               {t(`nodeSettings.update.managedBy.${status.managed_by}`, { defaultValue: t('nodeSettings.update.managedBy.unknown') })}
-              {command ? <code className="block text-xs">{command}</code> : null}
+              {command ? <MachineCommand command={command} /> : null}
             </span>
           ) : null}
-          {managed && !status.remote ? <span className="text-fg-muted">{t('nodeSettings.update.reasons.remote_disabled')}</span> : null}
+          {managed && !status.remote ? (
+            <span className="flex flex-col items-end gap-1 text-fg-muted" data-testid="node-update-remote-off">
+              {t('nodeSettings.update.remoteOff')}
+              <MachineCommand command="anycon config set update.remote true" />
+            </span>
+          ) : null}
           {blocked ? <span className="text-fg-muted">{t('nodeSettings.update.reasons.already_rolled_back')}</span> : null}
           <Button
             variant="outline"
@@ -214,6 +223,17 @@ function RemoveNodeCard({ nodeId, name }: { nodeId: string; name: string }) {
         </div>
       </Dialog>
     </Card>
+  )
+}
+
+/** 要在节点机器上运行的一条命令：等宽显示，旁边一个复制按钮。 */
+function MachineCommand({ command }: { command: string }) {
+  const { t } = useTranslation()
+  return (
+    <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-bg-muted py-0.5 pl-2 pr-0.5">
+      <code className="min-w-0 overflow-x-auto whitespace-nowrap font-mono text-xs text-fg">{command}</code>
+      <CopyButton text={command} iconOnly label={t('tool.copyCommand')} />
+    </span>
   )
 }
 

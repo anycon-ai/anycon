@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- Web: a Nodes page (`/nodes`, Manage nodes in the sidebar's node menu) lists every node paired with this browser, whatever the node filter shows, with links to each node's home page and settings. A node with no projects and no sessions can now reach its settings. Nodes this browser has not unlocked and nodes removed from the account are listed in their own groups.
+
+### Fixed
+
+- Web: on pages that do not belong to a node (Inbox, To-dos), Node home and Node settings in the node menu point to the last opened node only while it is ticked in the node filter; otherwise they point to the first ticked node.
+
 ## [0.4.9] - 2026-12-03
 
 ### Added

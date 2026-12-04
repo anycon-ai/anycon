@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router'
-import { Check, ChevronDown, Home, Lock, Plus, Server, ServerOff, Settings, Users } from 'lucide-react'
+import { Check, ChevronDown, Home, List, Lock, Plus, Server, ServerOff, Settings, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useDevices } from '@/api/queries'
 import { useInboxOutsideWhere } from '@/features/inbox/useInbox'
@@ -178,6 +178,17 @@ export function SpaceSwitcher({ nodeId, onNavigate, variant = 'sidebar' }: { nod
             {t('sidebar.nodeSettings')}
           </MenuItem>
         ) : null}
+        <MenuItem
+          icon={<List className="size-4" />}
+          // 所有节点的列表（`/nodes`）：不在勾选里、左栏里什么都没有的节点也从这里进它的首页和设置
+          onSelect={() => {
+            onNavigate?.()
+            void navigate({ to: '/nodes' })
+          }}
+          testId="node-list"
+        >
+          {t('sidebar.manageNodes')}
+        </MenuItem>
         <MenuItem
           icon={<Plus className="size-4" />}
           onSelect={() => {

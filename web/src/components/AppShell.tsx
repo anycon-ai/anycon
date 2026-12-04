@@ -3,6 +3,7 @@ import { Outlet, useNavigate, useParams, useRouterState } from '@tanstack/react-
 import { useTranslation } from 'react-i18next'
 import { shortNodeId } from '@/lib/ids'
 import { useCurrentNode } from '@/lib/nav'
+import { activeNodeOf, useNodeFilter } from '@/lib/nodeFilter'
 import { useIsWide } from '@/lib/useMediaQuery'
 import { useSessions } from '@/stores/sessions'
 import { useNodes } from '@/stores/nodes'
@@ -40,7 +41,7 @@ export function AppShell() {
   const { t } = useTranslation()
   const { nodeId } = useCurrentNode()
   const order = useNodes((s) => s.order)
-  const byId = useNodes((s) => s.byId)
+  const { selected } = useNodeFilter()
   const lastNode = usePrefs((s) => s.lastNode)
   const setPrefs = usePrefs((s) => s.set)
   const sidebarOpen = usePrefs((s) => s.sidebarOpen)
@@ -70,7 +71,7 @@ export function AppShell() {
   }
   useShortcuts()
 
-  const activeNode = nodeId ?? (lastNode && byId[lastNode] ? lastNode : order[0])
+  const activeNode = activeNodeOf(nodeId, lastNode, selected, order)
 
   // 换到宽屏时抽屉没有意义了，关掉它（不然窄回来时它还开着）
   useEffect(() => {

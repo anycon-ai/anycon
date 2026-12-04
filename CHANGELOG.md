@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- Fork from an earlier turn. In the Web UI each turn has a Fork from here button next to its copy button. The last turn forks from the end of the session as before, and earlier turns fork the conversation as it was when that turn ended. Only the conversation is pinned: the new session's files are the working directory as it is now. The daemon records a fork point when each turn ends (Claude Code, and Codex threads with paginated history). Turns from before the update, and turns where the agent did not reply, have no fork point. `session.fork` takes `at_turn`, the new read-only `session.fork_check` reports whether a fork can start there, and `node.info` reports `capabilities.session_fork_at_turn`. The CLI has `anycon fork --at-turn`, and the SDK's `sessions.fork` takes `atTurn`.
+
+### Changed
+
+- Web: Rewind to here is now an icon under each message that opened a turn, shown on hover or keyboard focus and always on touch screens, instead of a text button under every message. While it is unavailable, the reason is in its tooltip and screen-reader description, and pressing it shows the reason instead of a line of text under each message. The new Fork from here button works the same way.
+
 ## [0.4.9] - 2026-12-03
 
 ### Added

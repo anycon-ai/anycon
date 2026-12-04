@@ -536,6 +536,27 @@ pub struct SessionForkParams {
     /// 在合并后清除指定设置，规则同 `session.set_settings`。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clear: Vec<ClearableSetting>,
+    /// 从源会话这一轮结束时的对话分叉（daemon 在这一轮结束时记下的分叉点）；缺省是源会话末尾。
+    /// 只固定对话，工作位置仍是现在的状态。`node.info.capabilities.session_fork_at_turn` 为 true 时可用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_turn: Option<u64>,
+}
+
+/// `session.fork_check`：分叉现在能不能做。只读，`session.fork` 提交时重新校验。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionForkCheckParams {
+    pub session_id: SessionId,
+    /// 同 `session.fork` 的 `at_turn`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_turn: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionForkCheckResult {
+    pub available: bool,
+    /// 不可用的原因：`busy`、`unsupported`、`no_agent_session`、`no_fork_point`、`already_rewound`；之后可能多出新的值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

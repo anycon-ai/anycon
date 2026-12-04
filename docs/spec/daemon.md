@@ -262,7 +262,7 @@ AgentInfo {
 }
 ```
 
-`node.info.capabilities.session_fork` 声明节点是否提供 `session.fork`，旧节点缺省为 false。实际能否分叉取决于源会话的 `AgentInfo.capabilities.fork`。
+`node.info.capabilities.session_fork` 声明节点是否提供 `session.fork`，旧节点缺省为 false。实际能否分叉取决于源会话的 `AgentInfo.capabilities.fork`。`capabilities.session_fork_at_turn` 声明节点支持 `session.fork` 的 `at_turn` 和 `session.fork_check`（§ 7.8「从某一轮结束时分叉」）。
 
 `node.info.capabilities.session_import` 声明节点是否提供原生会话的列出与导入。agent 以 `AgentInfo.capabilities.import` 声明支持，导入副本另要求 `fork` 为 true。旧节点和 adapter 缺省为 false。
 
@@ -537,7 +537,8 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 | `session.restart` | 杀进程、resume。用于 agent 卡死或改了 `thinking` 后想立即生效 |
 | `session.rewind_check` | 只读检查用户消息能否用于回退，见下 |
 | `session.rewind` | 回退对话、恢复文件，或先恢复文件再回退对话，见下 |
-| `session.fork` | 从源会话末尾分出新会话，见下 |
+| `session.fork` | 从源会话末尾或某一轮结束时分出新会话，见下 |
+| `session.fork_check` | 只读检查现在能不能分叉（可带 `at_turn`），见下 |
 | `session.import_list` | 列出项目目录本身的 agent 原生会话，见下 |
 | `session.import` | 接管原生会话或导入副本，见下 |
 
@@ -569,7 +570,17 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - 缺省沿用源工作位置。项目目录接着用，worktree 从源分支当前提交开新 worktree 和分支，沿用源会话的比较基准（§ 10.1）。源 worktree 的未提交改动不会带过去。显式传 `workspace` 可以覆盖这一选择。
 - scratch 分叉复制源目录到新目录，最多 256 MiB 常规文件、10,000 个目录项、128 层和 10 秒。源目录已被保留期清理时从空目录开始。符号链接复制链接自身，遇到不支持的特殊文件、复制错误或超限时返回 `invalid`（`scratch_copy_failed`）。启动时清理上次退出残留的 `.scratch/.fork-*` 临时目录。
 - 复制 scratch 期间，源会话的分叉请求返回 `invalid`（`busy`），发送新消息、重启、归档、取消归档、删除和转为项目返回 `busy`，保留期清理暂时跳过此目录。列表、审批列表和使用其他首条消息 ID 的会话创建及分叉可继续。发布副本前再核对源事件水位，期间如果事件水位推进，丢弃副本并返回 `invalid`（`busy`）。
-- 审计记录 `session.fork`、新会话 id、来源和创建时的设置元数据（§ 13）。ZIP 保存 `forked_from` 供查看（§ 20）。
+- 审计记录 `session.fork`、新会话 id、来源（`at_turn` 分叉另记 `at_turn`）和创建时的设置元数据（§ 13）。ZIP 保存 `forked_from` 供查看（§ 20）。
+
+#### 从某一轮结束时分叉
+
+`session.fork { …, at_turn }` 从源会话第 `at_turn` 轮（`turn_done.turn_id`）结束时的对话分叉，其余参数、工作位置和第一条消息的规则同上（[ADR-76](../decisions.md#adr-76-从某一轮结束时分叉每一轮结束时记下分叉点)）。`session.fork_check { session_id, at_turn? } → { available, reason? }` 只读，用同一套规则判断现在能不能分叉，提交时重新校验；不带 `at_turn` 时检查从末尾分叉。节点用 `capabilities.session_fork_at_turn` 声明这两项。
+
+- **分叉点**：每一轮结束、`turn_done` 落库时，daemon 用 `Adapter::fork_boundary` 从会话当前的续接句柄里取出固定的分叉边界（Claude Code 是这一轮最后一条顶层 assistant 消息的 UUID，Codex 是 turn id），和这一轮开始时比较。变了就把 `(turn_id, turn_done 的 seq, 续接句柄)` 记进 `session_fork_points`。边界没变的轮次不记：agent 没有回复（Claude Code 没有 assistant 消息）、拉起失败、待回退或待分叉的位置没有用上。Codex 只认分页历史（`history_mode = paginated`）的线程，别的线程可能忽略 `lastTurnId`、把之后的轮次也带进分叉。升级前的轮次和导入的历史没有分叉点。ACP、Antigravity 没有分叉能力，也没有分叉点。
+- **分叉**：`forked_from.seq` 是那一轮 `turn_done` 的 seq，子会话展开来源对话时只读到这里。待分叉句柄是记下的续接句柄，第一次发送时照常由 adapter 分叉，所以对话停在那一轮结束时；那一轮之后源会话的对话不带过去。**只固定对话**：工作位置仍按分叉时的状态，项目目录接着用，worktree 从源分支当前的提交开，scratch 复制当前目录，不回到那一轮的时候。复制 scratch 时核对的是快照时源会话的 `last_seq`，不是分叉点的 seq。
+- **不能分叉**：没有这一轮的分叉点 → `invalid`（`no_fork_point`）；这一轮的 `turn_done` 已落在对话回退范围内（§ 7.8「回退到用户消息之前」的 `[turn_seq, seq)`）→ `invalid`（`already_rewound`）。源会话忙（`busy`）、agent 不支持分叉（`unsupported`）同从末尾分叉。`session.fork_check` 把这些写成 `reason`，`busy`、`unsupported`、`no_agent_session`、`no_fork_point`、`already_rewound`，之后可能多出新的值。
+- **重试**：带第一条消息时按 `message_id` 幂等，重试还要指向同一个分叉点（`forked_from.seq` 一致），否则 `invalid`。
+- 分叉点随会话删除，不进 ZIP（续接句柄是本机的）。`twin` 设备不能调用这两项。
 
 #### 来源会话
 
@@ -993,6 +1004,7 @@ SQLite（WAL）。全部表：
 | `pending_message_deliveries` | `(session_id, message_id)` 主键、用户事件的 seq。记录已接受但尚未确认送达的消息，供收尾和启动恢复使用 |
 | `turns` | session_id、turn_id、message_id、started、ended、reason、usage(JSON)。汇总用，避免扫 events |
 | `session_rewind_points` | `(session_id, message_id)` 主键、原生会话 id、adapter 私有位置（JSON）。随会话删除、不进 ZIP |
+| `session_fork_points` | `(session_id, turn_id)` 主键、那一轮 `turn_done` 的 seq、原生会话 id、`launch_args`（JSON），即这一轮结束时的续接句柄（§ 7.8「从某一轮结束时分叉」，迁移 `0028_session_fork_points.sql`）。随会话删除、不进 ZIP |
 | `messages_fts` | FTS5 虚表：用户消息和 assistant 文本，`session.search` 用 |
 | `blobs` | id、session_id（空 = 还没被消息引用）、name、mime、size、sha256、width、height、path（`blobs/` 下的文件名）、created（§ 7.10）|
 | `peers` | 已配对客户端：device_id、pubkey、name、kind、paired_at、last_seen |

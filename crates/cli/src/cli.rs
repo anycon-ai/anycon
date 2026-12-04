@@ -774,6 +774,11 @@ pub struct ForkArgs {
     pub session: String,
     /// Optional first message for the new session
     pub prompt: Option<String>,
+    /// Fork the conversation as it was at the end of this turn of the source: the `turn_id` of a `turn_done`
+    /// event in `anycon history --json`. Files are not rewound: the new session starts from the working
+    /// directory as it is now
+    #[arg(long, value_name = "TURN")]
+    pub at_turn: Option<u64>,
     #[command(flatten)]
     pub workspace: SessionWorkspaceArgs,
     /// Print only the session id; don't follow the output

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
-import { AlertTriangle, Bot, Check, ChevronRight, CircleDashed, Clock, Copy, Image as ImageIcon, ListChecks, Loader2, Pencil, RefreshCw, RotateCw, Trash2 } from 'lucide-react'
+import { AlertTriangle, Bot, Check, ChevronRight, CircleDashed, Clock, Copy, GitFork, Image as ImageIcon, ListChecks, Loader2, Pencil, RefreshCw, RotateCw, Trash2, Undo2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ToolResultDetail } from '@/protocol'
 import { Markdown } from '@/components/Markdown'
@@ -34,12 +34,15 @@ const DiffView = lazy(() => import('./DiffView').then((m) => ({ default: m.DiffV
  * 消息被标了「可能没有送达」（`block.deliveryUncertain`）时，气泡下面显示提示和重发入口。`onResend` 不给（离线、已归档）就只显示提示；
  * `resent` 为 true 表示用户已经重发过一次，按钮换成「已重发」。重发是用户的决定，daemon 不会自动重发（可能重复）。
  */
-export function UserBubble({ block, nodeId, onResend, resent, rewindAction, readOnly }: {
+/**
+ * 用户消息。`rewind`：开启一轮的消息下面的「回退到这里」图标，宽屏上悬停、键盘聚焦时才露出来，触屏上一直在。
+ */
+export function UserBubble({ block, nodeId, onResend, resent, rewind, readOnly }: {
   block: UserBlock
   nodeId?: string
   onResend?: () => void
   resent?: boolean
-  rewindAction?: ReactNode
+  rewind?: MessageAction
   readOnly?: boolean
 }) {
   const { t } = useTranslation()
@@ -51,7 +54,11 @@ export function UserBubble({ block, nodeId, onResend, resent, rewindAction, read
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{block.content}</p>
         </div>
       ) : null}
-      {rewindAction}
+      {rewind ? (
+        <div className="-mr-1.5 -mt-1 flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+          <IconAction action={rewind} label={t('rewind.action')} icon={<Undo2 className="size-3.5" aria-hidden />} testId="message-rewind" />
+        </div>
+      ) : null}
       {block.content && !readOnly ? <MessageTodoMenu text={block.content} seq={block.seq} className="absolute -left-9 top-1" /> : null}
       {block.deliveryUncertain ? (
         <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-fg-subtle" data-testid="message-delivery-uncertain">
@@ -562,11 +569,40 @@ function FinishCheck({ animate }: { animate: boolean }) {
 }
 
 /**
- * `turn_done` 那一行：「复制」、收尾的事实（用时 · 改了几个文件），再是模型、token、费用。
+ * 消息上的一个图标操作（回退、分叉）。`disabledReason` 不为空时按钮仍可聚焦，悬停和读屏说明原因；
+ * 点了不执行，只用提示条说出原因（触屏没有悬停，看不到 title）。
+ */
+export interface MessageAction {
+  onClick: () => void
+  disabledReason?: string
+}
+
+function IconAction({ action, label, icon, testId }: { action: MessageAction; label: string; icon: ReactNode; testId: string }) {
+  const disabled = !!action.disabledReason
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={action.disabledReason ?? label}
+      aria-disabled={disabled || undefined}
+      data-testid={testId}
+      className="inline-flex items-center rounded-md p-1.5 text-fg-muted hover:bg-bg-hover hover:text-fg aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-fg-muted"
+      onClick={() => {
+        if (action.disabledReason) toast.info(action.disabledReason)
+        else action.onClick()
+      }}
+    >
+      {icon}
+    </button>
+  )
+}
+
+/**
+ * `turn_done` 那一行：「复制」和「从这里分叉」、收尾的事实（用时 · 改了几个文件），再是模型、token、费用。
  * `finish`：这个 turn 是用户看着结束的（`useLiveTurnEnd`）。只有正常完成（`completed`）的才画对勾，`animate` 时描一遍；
  * 旧 turn 和没看着结束的不画对勾，事实照常写（它们来自事件本身，打开历史时也一样可靠）。
  */
-export function TurnUsage({ block, copyText, finish }: { block: TurnDoneBlock; copyText?: string; finish?: 'animate' | 'still' }) {
+export function TurnUsage({ block, copyText, finish, fork }: { block: TurnDoneBlock; copyText?: string; finish?: 'animate' | 'still'; fork?: MessageAction }) {
   const { t } = useTranslation()
   const u = block.usage
   const facts = turnFacts(block, t)
@@ -582,10 +618,16 @@ export function TurnUsage({ block, copyText, finish }: { block: TurnDoneBlock; c
   const completed = block.reason === 'completed'
   const reason = completed ? null : t(`turn.reason.${block.reason}`)
   const check = completed && finish !== undefined
-  if (parts.length === 0 && facts.length === 0 && !reason && !copyText && !check) return null
+  if (parts.length === 0 && facts.length === 0 && !reason && !copyText && !check && !fork) return null
   return (
     <div className="flex min-w-0 items-center gap-2 text-xs text-fg-subtle" data-testid="turn-done">
-      {copyText ? <CopyButton text={copyText} label={t('message.copyTurn')} iconOnly className="-ml-1.5 p-1.5" testId="turn-copy" /> : null}
+      {copyText || fork ? (
+        // 复制和分叉挨在一起：都是对这一轮做的事
+        <span className="-ml-1.5 flex shrink-0 items-center">
+          {copyText ? <CopyButton text={copyText} label={t('message.copyTurn')} iconOnly className="p-1.5" testId="turn-copy" /> : null}
+          {fork ? <IconAction action={fork} label={t('fork.fromHere')} icon={<GitFork className="size-3.5" aria-hidden />} testId="turn-fork" /> : null}
+        </span>
+      ) : null}
       {check ? <FinishCheck animate={finish === 'animate'} /> : null}
       {parts.length > 0 || facts.length > 0 || reason ? (
         <p className="min-w-0 truncate" data-testid="turn-usage">

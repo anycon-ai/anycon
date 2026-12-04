@@ -93,6 +93,10 @@ impl Adapter for CodexAdapter {
         native_resume(id)
     }
 
+    fn fork_boundary(&self, resume: &anycon_agent_api::ResumeHandle) -> Option<serde_json::Value> {
+        process::fork_boundary(resume)
+    }
+
     fn rewind_unavailable(&self, position: &serde_json::Value, _files: bool) -> Option<&'static str> {
         (position["history_mode"] != "paginated").then_some("codex_history_not_paginated")
     }

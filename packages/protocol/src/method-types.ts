@@ -108,6 +108,8 @@ import type {
   SessionDiffParams,
   SessionDiffResult,
   SessionEvent,
+  SessionForkCheckParams,
+  SessionForkCheckResult,
   SessionForkParams,
   SessionGitStatus,
   SessionGitStatusParams,
@@ -242,6 +244,7 @@ export interface RequestMethods {
   'session.rewind': { params: SessionRewindParams; result: SessionRewindResult }
   'session.rewind_check': { params: SessionRewindCheckParams; result: SessionRewindCheckResult }
   'session.fork': { params: SessionForkParams; result: SessionSummary }
+  'session.fork_check': { params: SessionForkCheckParams; result: SessionForkCheckResult }
   'session.import_list': { params: SessionImportListParams; result: SessionImportListResult }
   'session.import': { params: SessionImportParams; result: SessionSummary }
   'session.send': { params: SessionSendParams; result: SessionSendResult }

@@ -125,6 +125,9 @@ pub struct FakeAdapter {
     native_list_pause: Mutex<Option<NativeListPause>>,
     /// 模拟分叉进程意外写入源会话。
     pub fork_returns_source: AtomicBool,
+    /// 像真实 adapter 一样在每一轮（没出错、不是插话）结束前用 `ResumeUpdated` 报告新的分叉边界：
+    /// `launch_args.fake_fork` 是开这一轮的消息 id。缺省关，免得改动别的测试看到的 `launch_args`。
+    pub fork_boundaries: AtomicBool,
     pub interject: AtomicBool,
     /// `capabilities.system_prompt`（探测时读，默认 true；改了要 `agent.list { refresh: true }` 重新探测）。
     pub system_prompt: AtomicBool,
@@ -220,6 +223,7 @@ impl FakeAdapter {
             fail_native_list: AtomicBool::new(false),
             native_list_pause: Mutex::new(None),
             fork_returns_source: AtomicBool::new(false),
+            fork_boundaries: AtomicBool::new(false),
             interject: AtomicBool::new(false),
             system_prompt: AtomicBool::new(true),
             oneshot: AtomicBool::new(false),
@@ -467,6 +471,10 @@ impl Adapter for FakeAdapter {
         })
     }
 
+    fn fork_boundary(&self, resume: &ResumeHandle) -> Option<Value> {
+        resume.launch_args.get("fake_fork").filter(|v| v.is_string()).cloned()
+    }
+
     fn native_resume_handle(&self, id: &str) -> anycon_agent_api::Result<ResumeHandle> {
         if id.is_empty() {
             return Err(AdapterError::InvalidSettings { field: "agent_session_id".into(), reason: "empty id".into() });
@@ -564,6 +572,7 @@ impl Adapter for FakeAdapter {
             busy: Arc::new(AtomicBool::new(false)),
             restart_on_settings: self.restart_on_settings.load(Ordering::SeqCst),
             interject: self.interject.load(Ordering::SeqCst),
+            fork_boundaries: self.fork_boundaries.load(Ordering::SeqCst),
             perm_counter: Arc::new(AtomicUsize::new(0)),
             interject_failure: self.interject_failure.clone(),
             interject_folds_into_turn: self.interject_folds_into_turn.clone(),
@@ -589,6 +598,7 @@ pub struct FakeHandle {
     busy: Arc<AtomicBool>,
     restart_on_settings: bool,
     interject: bool,
+    fork_boundaries: bool,
     perm_counter: Arc<AtomicUsize>,
     interject_failure: Arc<Mutex<Option<InterjectFailure>>>,
     interject_folds_into_turn: Arc<AtomicBool>,
@@ -706,6 +716,7 @@ impl AgentHandle for FakeHandle {
             let _ = tx.try_send(AgentEvent::RewindApplied { resume: self.resume.clone() });
         }
         let agent_session_id = self.resume.agent_session_id.clone();
+        let boundary_args = self.fork_boundaries.then(|| self.resume.launch_args.clone());
         let (log, pending, busy, counter) =
             (self.log.clone(), self.pending.clone(), self.busy.clone(), self.perm_counter.clone());
         tokio::spawn(async move {
@@ -936,6 +947,12 @@ impl AgentHandle for FakeHandle {
                 if text.contains("maxturns") {
                     reason = TurnDoneReason::MaxTurns;
                 }
+            }
+            if let Some(mut launch_args) = boundary_args.filter(|_| reason != TurnDoneReason::Error && !input.interject)
+            {
+                launch_args["fake_fork"] = json!(input.message_id);
+                let resume = ResumeHandle { agent_session_id: agent_session_id.clone(), launch_args };
+                let _ = tx.send(AgentEvent::ResumeUpdated { resume }).await;
             }
             if reason != TurnDoneReason::Error && !input.interject {
                 let _ = tx

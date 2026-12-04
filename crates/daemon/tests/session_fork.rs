@@ -8,7 +8,7 @@ use std::time::Duration;
 use anycon_agent_api::{AgentEvent, ResumeHandle};
 use anycon_daemon::testutil::{AdapterErrorKind, TestDaemon};
 use anycon_protocol::*;
-use common::wt::{reason, uuid, Fx};
+use common::wt::{code, reason, uuid, Fx};
 use serde_json::json;
 
 async fn enable_fork(td: &TestDaemon) {
@@ -681,4 +681,143 @@ async fn zip_round_trip_keeps_the_origin_when_only_the_child_is_exported() {
         c.call::<SessionSummary>(&dest, methods::SESSION_GET, json!({"session_id": source.id})).await.unwrap_err();
     assert_eq!(missing.stable_code(), Some(ErrorCode::NotFound));
     assert!(dest.ctx.store.get_session(&child.id).await.unwrap().unwrap().pending_fork.is_none());
+}
+
+/// 每一轮结束时 `turn_done` 的 `(turn_id, seq)`。
+async fn turn_ends(f: &mut Fx, sid: &str) -> Vec<(u64, u64)> {
+    f.events(sid)
+        .await
+        .iter()
+        .filter_map(|e| match e.event {
+            Event::TurnDone { turn_id, .. } => Some((turn_id, e.seq)),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn send_as(f: &mut Fx, sid: &str, message_id: &str, text: &str) {
+    let _: SessionSendResult = f
+        .call(methods::SESSION_SEND, json!({ "session_id": sid, "message_id": message_id, "content": text }))
+        .await
+        .unwrap();
+    f.wait_status(sid, SessionStatus::Idle).await;
+}
+
+async fn fork_check(f: &mut Fx, sid: &str, at_turn: u64) -> SessionForkCheckResult {
+    f.call(methods::SESSION_FORK_CHECK, json!({ "session_id": sid, "at_turn": at_turn })).await.unwrap()
+}
+
+#[tokio::test]
+async fn forking_at_an_earlier_turn_uses_the_boundary_and_history_recorded_when_that_turn_ended() {
+    let mut f = Fx::new().await;
+    enable_fork(&f.td).await;
+    f.td.fake.fork_boundaries.store(true, Ordering::SeqCst);
+    let source: SessionSummary = f
+        .call(methods::SESSION_CREATE, json!({"agent": "fake", "project": "proj", "prompt": "one", "message_id": "m1"}))
+        .await
+        .unwrap();
+    f.wait_status(&source.id, SessionStatus::Idle).await;
+    send_as(&mut f, &source.id, "m2", "two").await;
+    send_as(&mut f, &source.id, "m3", "three").await;
+    let ends = turn_ends(&mut f, &source.id).await;
+    assert_eq!(ends.iter().map(|(turn, _)| *turn).collect::<Vec<_>>(), [1, 2, 3]);
+    let node: NodeInfo = f.call(methods::NODE_INFO, json!({})).await.unwrap();
+    assert!(node.capabilities.session_fork_at_turn);
+
+    let check = fork_check(&mut f, &source.id, 2).await;
+    assert!(check.available && check.reason.is_none(), "{check:?}");
+    let child: SessionSummary =
+        f.call(methods::SESSION_FORK, json!({"session_id": source.id, "at_turn": 2})).await.unwrap();
+    assert_eq!(child.forked_from, Some(SessionForkSource { session_id: source.id.clone(), seq: ends[1].1 }));
+    f.send(&child.id, "continue from turn two").await.unwrap();
+    f.wait_status(&child.id, SessionStatus::Idle).await;
+    let spawn = f.td.fake.spawns.lock().unwrap().last().unwrap().clone();
+    let fork = spawn.fork_from.expect("the child forks the native conversation");
+    assert_eq!(fork.launch_args["fake_fork"], "m2", "the boundary recorded when turn 2 ended");
+
+    let audit: NodeAuditResult = f.call(methods::NODE_AUDIT, json!({})).await.unwrap();
+    let entry = audit.entries.iter().find(|e| e.action == "session.fork" && e.target.as_deref() == Some(&child.id));
+    assert_eq!(entry.unwrap().detail["at_turn"], 2);
+
+    // 没记过分叉点的轮次
+    assert_eq!(fork_check(&mut f, &source.id, 9).await.reason.as_deref(), Some("no_fork_point"));
+    let missing = f.call::<SessionSummary>(methods::SESSION_FORK, json!({"session_id": source.id, "at_turn": 9})).await;
+    assert_eq!(reason(&missing.unwrap_err()), Some("no_fork_point"));
+}
+
+#[tokio::test]
+async fn turns_that_did_not_move_the_boundary_or_were_rewound_cannot_be_forked_from() {
+    let mut f = Fx::new().await;
+    enable_fork(&f.td).await;
+    f.td.fake.fork_boundaries.store(true, Ordering::SeqCst);
+    let source: SessionSummary = f
+        .call(methods::SESSION_CREATE, json!({"agent": "fake", "project": "proj", "prompt": "one", "message_id": "m1"}))
+        .await
+        .unwrap();
+    f.wait_status(&source.id, SessionStatus::Idle).await;
+    send_as(&mut f, &source.id, "m2", "two").await;
+    // agent 报错的一轮没有新的边界：从它分叉拿到的对话里没有这一轮，所以不记
+    let _: SessionSendResult = f
+        .call(methods::SESSION_SEND, json!({ "session_id": source.id, "message_id": "m3", "content": "error please" }))
+        .await
+        .unwrap();
+    f.wait(&source.id, "the failed turn", |s| {
+        s.status != SessionStatus::Running && s.status != SessionStatus::Starting
+    })
+    .await;
+    let ends = turn_ends(&mut f, &source.id).await;
+    assert_eq!(ends.len(), 3);
+    assert_eq!(fork_check(&mut f, &source.id, 3).await.reason.as_deref(), Some("no_fork_point"));
+    assert!(fork_check(&mut f, &source.id, 2).await.available);
+
+    // 回退到第二条消息之前：第二轮被折叠，第一轮还能分叉
+    let _: SessionRewindResult = f
+        .call(methods::SESSION_REWIND, json!({"session_id": source.id, "message_id": "m2", "scope": "conversation"}))
+        .await
+        .unwrap();
+    assert_eq!(fork_check(&mut f, &source.id, 2).await.reason.as_deref(), Some("already_rewound"));
+    let rewound = f.call::<SessionSummary>(methods::SESSION_FORK, json!({"session_id": source.id, "at_turn": 2})).await;
+    assert_eq!(reason(&rewound.unwrap_err()), Some("already_rewound"));
+    let child: SessionSummary =
+        f.call(methods::SESSION_FORK, json!({"session_id": source.id, "at_turn": 1})).await.unwrap();
+    assert_eq!(child.forked_from.unwrap().seq, ends[0].1);
+}
+
+#[tokio::test]
+async fn adapters_without_a_fixed_boundary_record_no_fork_points() {
+    let mut f = Fx::new().await;
+    enable_fork(&f.td).await;
+    let source = f.create(Some("proj"), Some("one"), None).await.unwrap();
+    f.wait_status(&source.id, SessionStatus::Idle).await;
+    assert_eq!(fork_check(&mut f, &source.id, 1).await.reason.as_deref(), Some("no_fork_point"));
+    // 末尾分叉照旧可用
+    let end: SessionForkCheckResult =
+        f.call(methods::SESSION_FORK_CHECK, json!({ "session_id": source.id })).await.unwrap();
+    assert!(end.available);
+}
+
+#[tokio::test]
+async fn a_scratch_source_can_be_forked_at_an_earlier_turn_and_retries_must_name_the_same_turn() {
+    let mut f = Fx::new().await;
+    enable_fork(&f.td).await;
+    f.td.fake.fork_boundaries.store(true, Ordering::SeqCst);
+    let source: SessionSummary =
+        f.call(methods::SESSION_CREATE, json!({"agent": "fake", "prompt": "one", "message_id": "m1"})).await.unwrap();
+    f.wait_status(&source.id, SessionStatus::Idle).await;
+    send_as(&mut f, &source.id, "m2", "two").await;
+    let ends = turn_ends(&mut f, &source.id).await;
+    // 分叉点的 seq 比源会话现在的末尾小：复制 scratch 时比的是快照时的末尾，不是分叉点
+    let params = json!({"session_id": source.id, "at_turn": 1, "prompt": "from turn one", "message_id": "fork-1"});
+    let child: SessionSummary = f.call(methods::SESSION_FORK, params.clone()).await.unwrap();
+    assert!(child.project.is_none());
+    assert_eq!(child.forked_from.as_ref().unwrap().seq, ends[0].1);
+    let again: SessionSummary = f.call(methods::SESSION_FORK, params).await.unwrap();
+    assert_eq!(again.id, child.id, "a retry returns the same child");
+    let other_turn = f
+        .call::<SessionSummary>(
+            methods::SESSION_FORK,
+            json!({"session_id": source.id, "at_turn": 2, "prompt": "from turn one", "message_id": "fork-1"}),
+        )
+        .await;
+    assert_eq!(code(&other_turn.unwrap_err()), ErrorCode::Invalid);
 }

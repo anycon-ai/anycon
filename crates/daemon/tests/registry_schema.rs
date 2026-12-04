@@ -266,6 +266,8 @@ async fn walk_session(w: &mut Walk<'_>) {
     wait_idle(w, &sid).await;
     let fork = w.call(methods::SESSION_FORK, json!({ "session_id": sid })).await;
     assert_eq!(fork["forked_from"]["session_id"], sid);
+    let fork_check = w.call(methods::SESSION_FORK_CHECK, json!({ "session_id": sid, "at_turn": 1 })).await;
+    assert_eq!(fork_check["available"], false, "the fake adapter reports no fork boundary unless asked to");
     w.call(methods::SESSION_LIST, json!({})).await;
     w.call(methods::SESSION_LIST, json!({ "project": "proj", "include_archived": true, "limit": 5 })).await;
     w.call(methods::SESSION_WATCH, json!({ "session_id": sid, "rewind_events": true })).await;

@@ -550,9 +550,14 @@ impl Rpc {
                 }
                 ok(result?)
             }
+            methods::SESSION_FORK_CHECK => {
+                let p: anycon_protocol::SessionForkCheckParams = params(p)?;
+                ok(c.sessions.fork_check(p).await?)
+            }
             methods::SESSION_FORK => {
                 let p: SessionForkParams = params(p)?;
                 let with_prompt = p.prompt.is_some();
+                let at_turn = p.at_turn;
                 let summary = Box::pin(c.sessions.fork_session(caller, p)).await?;
                 let dangerous = match (&summary.settings.mode, c.agents.info(&summary.agent)) {
                     (Some(m), Some(info)) => c.agents.is_dangerous_mode(&summary.agent, &info, m),
@@ -563,7 +568,7 @@ impl Rpc {
                         caller,
                         "session.fork",
                         Some(&summary.id),
-                        json!({ "source": summary.forked_from, "agent": summary.agent, "project": summary.project, "model": summary.settings.model, "thinking": summary.settings.thinking, "mode": summary.settings.mode, "dangerous": dangerous, "with_prompt": with_prompt, "env_keys": summary.settings.env.keys().collect::<Vec<_>>() }),
+                        json!({ "source": summary.forked_from, "at_turn": at_turn, "agent": summary.agent, "project": summary.project, "model": summary.settings.model, "thinking": summary.settings.thinking, "mode": summary.settings.mode, "dangerous": dangerous, "with_prompt": with_prompt, "env_keys": summary.settings.env.keys().collect::<Vec<_>>() }),
                     )
                     .await;
                 ok(summary)
@@ -992,6 +997,7 @@ impl Rpc {
                 preview_dir: c.preview.enabled(),
                 todo: true,
                 session_fork: true,
+                session_fork_at_turn: true,
                 session_rewind: true,
                 session_import: true,
                 rules: true,

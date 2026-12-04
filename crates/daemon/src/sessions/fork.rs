@@ -1,8 +1,10 @@
-//! 分叉时保存源会话的历史边界、续接句柄和工作位置。
+//! 分叉时保存源会话的历史边界、续接句柄和工作位置；每一轮结束时记下分叉点，供 `at_turn` 从那一轮分叉。
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
+
+use serde_json::Value;
 
 use super::*;
 use crate::fsopen::{self, OpenError};
@@ -15,6 +17,8 @@ const SCRATCH_COPY_ENTRIES: usize = 10_000;
 
 pub(super) struct ForkSnapshot {
     pub source: SessionForkSource,
+    /// 快照时源会话的 `last_seq`。复制 scratch 用它确认源目录在复制期间没变；`at_turn` 分叉时 `source.seq` 比它小。
+    pub watermark: u64,
     pub resume: ResumeHandle,
     pub agent: String,
     pub project: Option<String>,
@@ -33,13 +37,33 @@ pub(super) fn invalid(reason: &str, message: impl Into<String>) -> RpcError {
 }
 
 impl Sessions {
-    pub(super) async fn fork_snapshot(
+    /// 会话现在的分叉边界（`Adapter::fork_boundary`）。待分叉、待回退的会话还没有自己的原生边界。
+    pub(super) fn fork_boundary(&self, st: &St) -> Option<Value> {
+        if st.row.pending_fork.is_some() || st.row.pending_rewind.is_some() {
+            return None;
+        }
+        let resume = st.row.resume_handle()?;
+        self.d.agents.adapter(&st.row.agent)?.fork_boundary(&resume)
+    }
+
+    /// 一轮结束、`turn_done` 刚落库：边界比这一轮开始时变了，就把这一轮记成分叉点（§ 7.8）。没变的轮次（agent 没有回复、
+    /// 拉起失败、待回退的位置没用上）不记：从那里分叉拿到的对话里没有这一轮。
+    pub(super) async fn record_fork_point(&self, st: &St, turn_id: u64, before: Option<Value>) {
+        let Some(after) = self.fork_boundary(st) else { return };
+        if before.as_ref() == Some(&after) {
+            return;
+        }
+        let Some(resume) = st.row.resume_handle() else { return };
+        warn_err("record fork point", self.d.store.set_fork_point(&st.row.id, turn_id, st.row.last_seq, &resume).await);
+    }
+
+    /// 从哪里分叉：`(历史水位, 续接句柄)`，不能分叉时是原因（`session.fork_check` 和 `session.fork` 共用）。
+    /// `at_turn` 缺省是源会话末尾；给了就是那一轮结束时记下的分叉点，那一轮已经被回退时不能用。
+    async fn fork_source_at(
         &self,
-        id: &str,
-        workspace: Option<&SessionWorkspace>,
-    ) -> RpcResult<ForkSnapshot> {
-        let sess = self.get(id)?;
-        let st = sess.st.lock().await;
+        st: &St,
+        at_turn: Option<u64>,
+    ) -> RpcResult<Result<(u64, ResumeHandle), &'static str>> {
         if st.deleted {
             return Err(err(ErrorCode::NotFound, "session was deleted"));
         }
@@ -57,18 +81,56 @@ impl Sessions {
                     | SessionStatus::WaitingPermission
             )
         {
-            return Err(invalid("busy", "the source session is busy"));
+            return Ok(Err("busy"));
         }
         if self.d.agents.info(&st.row.agent).is_some_and(|i| !i.capabilities.fork) {
-            return Err(err(ErrorCode::Unsupported, format!("agent {} does not support session.fork", st.row.agent)));
+            return Ok(Err("unsupported"));
         }
-        let resume = st
-            .row
-            .pending_rewind
-            .clone()
-            .or_else(|| st.row.resume_handle())
-            .filter(|r| !r.agent_session_id.is_empty() && r.conversation_started())
-            .ok_or_else(|| invalid("no_agent_session", "the source session has no agent conversation to fork"))?;
+        let Some(turn) = at_turn else {
+            let resume = st
+                .row
+                .pending_rewind
+                .clone()
+                .or_else(|| st.row.resume_handle())
+                .filter(|r| !r.agent_session_id.is_empty() && r.conversation_started());
+            return Ok(resume.map(|r| (st.row.last_seq, r)).ok_or("no_agent_session"));
+        };
+        let store_error =
+            |e: crate::store::StoreError| err(ErrorCode::Internal, format!("cannot read the fork point: {e}"));
+        let Some((seq, resume)) = self.d.store.fork_point(&st.row.id, turn).await.map_err(store_error)? else {
+            return Ok(Err("no_fork_point"));
+        };
+        if self.d.store.is_rewound(&st.row.id, seq, false).await.map_err(store_error)? {
+            return Ok(Err("already_rewound"));
+        }
+        Ok(Ok((seq, resume)))
+    }
+
+    pub(crate) async fn fork_check(&self, p: SessionForkCheckParams) -> RpcResult<SessionForkCheckResult> {
+        let sess = self.get(&p.session_id)?;
+        let st = sess.st.lock().await;
+        let reason = self.fork_source_at(&st, p.at_turn).await?.err();
+        Ok(SessionForkCheckResult { available: reason.is_none(), reason: reason.map(str::to_owned) })
+    }
+
+    pub(super) async fn fork_snapshot(
+        &self,
+        id: &str,
+        workspace: Option<&SessionWorkspace>,
+        at_turn: Option<u64>,
+    ) -> RpcResult<ForkSnapshot> {
+        let sess = self.get(id)?;
+        let st = sess.st.lock().await;
+        let (seq, resume) = self.fork_source_at(&st, at_turn).await?.map_err(|reason| match reason {
+            "busy" => invalid("busy", "the source session is busy"),
+            "unsupported" => {
+                err(ErrorCode::Unsupported, format!("agent {} does not support session.fork", st.row.agent))
+            }
+            "no_agent_session" => invalid(reason, "the source session has no agent conversation to fork"),
+            "no_fork_point" => invalid(reason, "no fork point was recorded at the end of this turn"),
+            "already_rewound" => invalid(reason, "this turn has been rewound"),
+            _ => invalid(reason, "the session cannot be forked here"),
+        })?;
         let inherit_base = match workspace {
             None => true,
             Some(SessionWorkspace::Worktree { base, .. }) => base.as_deref().is_none_or(str::is_empty),
@@ -102,7 +164,8 @@ impl Sessions {
             _ => None,
         };
         Ok(ForkSnapshot {
-            source: SessionForkSource { session_id: st.row.id.clone(), seq: st.row.last_seq },
+            source: SessionForkSource { session_id: st.row.id.clone(), seq },
+            watermark: st.row.last_seq,
             resume,
             agent: st.row.agent.clone(),
             project: st.row.project.clone(),
@@ -113,11 +176,11 @@ impl Sessions {
         })
     }
 
-    pub(super) async fn copy_fork_scratch(&self, source: &SessionForkSource, id: &str) -> RpcResult<()> {
-        let sess = self.get(&source.session_id)?;
+    pub(super) async fn copy_fork_scratch(&self, source: &str, watermark: u64, id: &str) -> RpcResult<()> {
+        let sess = self.get(source)?;
         let mark = {
             let st = sess.st.lock().await;
-            check_scratch_source(&st, source.seq)?;
+            check_scratch_source(&st, watermark)?;
             st.scratch_copy.clone().try_lock_owned().map_err(|_| invalid("busy", "the source session is busy"))?
         };
         #[cfg(any(test, feature = "testing"))]
@@ -128,7 +191,7 @@ impl Sessions {
                 let _ = resume.await;
             }
         }
-        let from = self.d.workspace.scratch_path(&source.session_id);
+        let from = self.d.workspace.scratch_path(source);
         let to = self.d.workspace.scratch_path(id);
         let copy_error =
             |e: io::Error| invalid("scratch_copy_failed", format!("cannot copy the source scratch directory: {e}"));
@@ -141,7 +204,7 @@ impl Sessions {
             .map_err(copy_error)?;
         let published = {
             let st = sess.st.lock().await;
-            check_scratch_source(&st, source.seq).and_then(|()| fs::rename(tmp.path(), to).map_err(copy_error))
+            check_scratch_source(&st, watermark).and_then(|()| fs::rename(tmp.path(), to).map_err(copy_error))
         };
         drop(mark);
         if published.is_err() {

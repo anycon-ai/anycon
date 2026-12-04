@@ -312,6 +312,8 @@ for (const impl of cryptoImpls) {
         assert.equal(child.summary.settings.system_prompt_append, undefined)
         assert.equal(source.summary.settings.system_prompt_append, 'source instructions')
         assert.equal(child.summary.worktree?.base, 'develop')
+        await node.sessions.fork({ sessionId: source.id, atTurn: 1 })
+        assert.deepEqual(paramsOf(env, 'session.fork')[3], { session_id: source.id, at_turn: 1 })
       })
     })
 

@@ -34,6 +34,14 @@ export interface MessageListProps {
   onRewind?: (block: UserBlock) => void
   onRestoreRewound?: (messageId: string) => void
   rewindDisabledReason?: string
+  /**
+   * 每一轮末尾复制按钮旁边的「从这里分叉」：最后一轮是 `undefined`（源会话末尾），更早的轮次是那一轮的 `turn_id`
+   * （`session.fork` 的 `at_turn`）。不给就没有这个按钮；已回退的轮次在折叠里，也没有。
+   */
+  onFork?: (atTurn: number | undefined) => void
+  /** 节点支持从更早的轮次分叉（`capabilities.session_fork_at_turn`）；不支持时只有最后一轮有分叉按钮。 */
+  forkAtTurn?: boolean
+  forkDisabledReason?: string
   pending: PendingMessage[]
   hasMoreOlder: boolean
   loadingOlder: boolean
@@ -163,6 +171,8 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
     }
   }
   const turnMessages = new Set(visible.flatMap((b) => b.type === 'turn_start' && b.messageId ? [b.messageId] : []))
+  // 最后一轮从源会话末尾分叉（和「⋯」菜单里的「分叉」一样），更早的轮次带 `at_turn`
+  const lastDone = visible.findLast((b) => b.type === 'turn_done')
   const tree = toolTree(visible)
   // 这一轮 agent 说的全部文字：turn_done 那一行的「复制」用
   let turnText: string[] = []
@@ -176,7 +186,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
           const historical = (archivedBlocks.get(b.seq) ?? []).filter((block) => block.type !== 'rewind' || block.scope === 'files')
           const folded = buildRows({
             ...p, blocks: historical, pending: [], readOnly: true, sessionId: undefined, onRespond: undefined,
-            onRewind: undefined, onRestoreRewound: undefined, onResendMessage: undefined, onRetryTurn: undefined, activity: null, git: undefined,
+            onRewind: undefined, onRestoreRewound: undefined, onResendMessage: undefined, onRetryTurn: undefined, onFork: undefined, activity: null, git: undefined,
             liveFinish: null,
           }, t)
           const focusedUser = historical.some((block) => block.type === 'user' && block.seq === p.focusSeq)
@@ -203,14 +213,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
             readOnly={p.readOnly}
             onResend={p.onResendMessage ? () => p.onResendMessage?.(b) : undefined}
             resent={p.resentMessageIds?.has(b.messageId)}
-            rewindAction={p.onRewind && turnMessages.has(b.messageId) ? (
-              <div className="flex items-center gap-2 text-xs text-fg-muted">
-                <Button size="sm" variant="ghost" disabled={!!p.rewindDisabledReason} onClick={() => p.onRewind?.(b)}>
-                  {t('rewind.action')}
-                </Button>
-                {p.rewindDisabledReason ? <span>{p.rewindDisabledReason}</span> : null}
-              </div>
-            ) : null}
+            rewind={p.onRewind && turnMessages.has(b.messageId) ? { onClick: () => p.onRewind?.(b), disabledReason: p.rewindDisabledReason } : undefined}
           />,
         })
         break
@@ -258,10 +261,16 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
           line: (!!b.resolved && !(b.kind === 'question' && b.resolved.answers)) || !!p.settledIds?.get(b.requestId),
         })
         break
-      case 'turn_done':
-        rows.push({ key: b.key, node: <TurnUsage block={b} copyText={turnText.length > 0 ? turnText.join('\n\n') : undefined} finish={p.liveFinish?.key === b.key ? (p.liveFinish.animate ? 'animate' : 'still') : undefined} /> })
+      case 'turn_done': {
+        const last = b === lastDone
+        const onFork = p.onFork
+        const fork = onFork && (last || (p.forkAtTurn && b.turnId !== undefined))
+          ? { onClick: () => onFork(last ? undefined : b.turnId), disabledReason: p.forkDisabledReason }
+          : undefined
+        rows.push({ key: b.key, node: <TurnUsage block={b} copyText={turnText.length > 0 ? turnText.join('\n\n') : undefined} finish={p.liveFinish?.key === b.key ? (p.liveFinish.animate ? 'animate' : 'still') : undefined} fork={fork} /> })
         turnText = []
         break
+      }
       case 'error':
         rows.push({ key: b.key, node: <ErrorView block={b} onRetry={b.key === retryKey ? p.onRetryTurn : undefined} /> })
         break

@@ -337,6 +337,12 @@
   },
   {
     "direction": "request",
+    "name": "session.fork_check",
+    "params": "SessionForkCheckParams",
+    "result": "SessionForkCheckResult"
+  },
+  {
+    "direction": "request",
     "name": "session.import_list",
     "params": "SessionImportListParams",
     "result": "SessionImportListResult"

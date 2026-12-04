@@ -92,6 +92,7 @@ pub const SESSION_GET: &str = "session.get";
 pub const SESSION_REWIND: &str = "session.rewind";
 pub const SESSION_REWIND_CHECK: &str = "session.rewind_check";
 pub const SESSION_FORK: &str = "session.fork";
+pub const SESSION_FORK_CHECK: &str = "session.fork_check";
 pub const SESSION_IMPORT_LIST: &str = "session.import_list";
 pub const SESSION_IMPORT: &str = "session.import";
 pub const SESSION_CREATE: &str = "session.create";
@@ -323,6 +324,7 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(SESSION_REWIND, Some("SessionRewindParams"), Some("SessionRewindResult")),
     req(SESSION_REWIND_CHECK, Some("SessionRewindCheckParams"), Some("SessionRewindCheckResult")),
     req(SESSION_FORK, Some("SessionForkParams"), Some("SessionSummary")),
+    req(SESSION_FORK_CHECK, Some("SessionForkCheckParams"), Some("SessionForkCheckResult")),
     req(SESSION_IMPORT_LIST, Some("SessionImportListParams"), Some("SessionImportListResult")),
     req(SESSION_IMPORT, Some("SessionImportParams"), Some("SessionSummary")),
     req(SESSION_SEND, Some("SessionSendParams"), Some("SessionSendResult")),

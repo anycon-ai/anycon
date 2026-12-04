@@ -387,6 +387,14 @@ pub trait Adapter: Send + Sync + 'static {
         None
     }
 
+    /// 续接句柄里固定的分叉边界：拿这个句柄当 `fork_from` 分叉时，新会话的对话正好停在这里
+    /// （Claude Code 是一条顶层 assistant 消息的 UUID，Codex 是 turn id）。没有固定边界（分叉会带上原生对话
+    /// 当时的全部内容）时返回 `None`。daemon 在一轮结束时比较它有没有变，变了才把这一轮记成分叉点
+    /// （`session.fork` 的 `at_turn`）。只看句柄，不读写原生会话。
+    fn fork_boundary(&self, _resume: &ResumeHandle) -> Option<Value> {
+        None
+    }
+
     /// 调用前 daemon 已关闭这个会话原来的进程。
     async fn rewind_files(&self, _req: SpawnRequest, _position: &Value) -> std::result::Result<(), FileRewindError> {
         Err(FileRewindError::before_start("file rewind is unsupported"))

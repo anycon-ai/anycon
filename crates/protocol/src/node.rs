@@ -32,6 +32,9 @@ pub struct NodeCapabilities {
     /// 支持 `session.fork`。
     #[serde(default)]
     pub session_fork: bool,
+    /// 支持 `session.fork` 的 `at_turn`（从某一轮结束时分叉）和 `session.fork_check`。旧 daemon 没有这个字段，读作 false。
+    #[serde(default)]
+    pub session_fork_at_turn: bool,
     /// 支持 session.rewind 和 session.rewind_check。
     #[serde(default)]
     pub session_rewind: bool,

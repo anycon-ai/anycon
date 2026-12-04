@@ -182,8 +182,9 @@ export interface SegmentedOption<T extends string> {
 
 /**
  * 分段控件（思考等级、主题等）。再次点击当前项不会取消选择。
- * 选中项：卡片底 + 强调色的 1px 内描边 + 强调色文字。光靠底色差（surface 对 bg-subtle 只有 1.07:1）和阴影分不出来，
- * 描边对两边的底色都 ≥ 3:1；强制颜色模式下阴影和底色都没了，改成系统的高亮色。
+ * 样式是「轨道 + 浮起的选中块」：轨道不画边框，是叠在所在底色上的一层半透明正文色（放在哪种底上都比它暗一档 / 亮一档）；
+ * 选中项是卡片底的圆角块，带细阴影和一圈很淡的内描边，文字从 fg-muted 换成 fg。不用强调色描边：它在顶栏里太抢眼。
+ * 深色下 surface 和轨道几乎一样，选中块改用更亮的一层。强制颜色模式下阴影和底色都没了，改成系统的高亮色。
  * 焦点环画在项目里面（负的 outline-offset）：不撑满一行时外框会横向滚动，往外画会被裁掉。
  */
 export function Segmented<T extends string>({ value, onChange, options, ariaLabel, size = 'md', disabled, testId, fill }: { value: T | null; onChange: (v: T) => void; options: SegmentedOption<T>[]; ariaLabel: string; size?: 'sm' | 'md' | 'lg'; disabled?: boolean; testId?: string; fill?: boolean }) {
@@ -197,7 +198,7 @@ export function Segmented<T extends string>({ value, onChange, options, ariaLabe
       onValueChange={(v) => {
         if (v) onChange(v as T)
       }}
-      className={cn('max-w-full rounded-md border border-border-strong bg-bg-subtle p-0.5', fill ? 'flex' : 'inline-flex overflow-x-auto')}
+      className={cn('max-w-full rounded-md bg-fg/7 p-0.5 forced-colors:border forced-colors:border-[ButtonText]', fill ? 'flex' : 'inline-flex overflow-x-auto')}
     >
       {options.map((o) => (
         <ToggleGroup.Item
@@ -207,7 +208,7 @@ export function Segmented<T extends string>({ value, onChange, options, ariaLabe
           data-testid={o.testId}
           title={o.title}
           className={cn(
-            'rounded-[0.3rem] font-medium text-fg-muted transition-colors hover:text-fg focus-visible:-outline-offset-2 disabled:opacity-40 data-[state=on]:bg-surface data-[state=on]:text-accent-text data-[state=on]:inset-ring data-[state=on]:inset-ring-accent forced-colors:data-[state=on]:bg-[Highlight] forced-colors:data-[state=on]:text-[HighlightText] forced-colors:data-[state=on]:forced-color-adjust-none',
+            'rounded-[0.3rem] font-medium text-fg-muted transition-[color,background-color,box-shadow] hover:text-fg focus-visible:-outline-offset-2 disabled:opacity-40 data-[state=on]:bg-surface data-[state=on]:text-fg data-[state=on]:shadow-[0_1px_2px_rgb(0_0_0/0.08),0_1px_3px_rgb(0_0_0/0.06)] data-[state=on]:inset-ring data-[state=on]:inset-ring-black/5 dark:data-[state=on]:bg-fg/15 dark:data-[state=on]:inset-ring-white/5 forced-colors:data-[state=on]:bg-[Highlight] forced-colors:data-[state=on]:text-[HighlightText] forced-colors:data-[state=on]:forced-color-adjust-none',
             // fill：撑满一行、各项等宽，窄屏上文字换行而不是横向滚动
             fill ? 'min-w-0 flex-1 px-2 text-center leading-tight' : 'whitespace-nowrap',
             size === 'sm' ? 'px-2 py-1 text-xs' : size === 'lg' ? 'min-h-11 px-4 text-sm' : fill ? 'py-1.5 text-[0.8125rem]' : 'px-3 py-1.5 text-[0.8125rem]',

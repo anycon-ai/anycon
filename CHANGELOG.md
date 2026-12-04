@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-04
 
 ### Added
 
@@ -12,10 +12,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - Web: Rewind to here is now an icon under each message that opened a turn, shown on hover or keyboard focus and always on touch screens, instead of a text button under every message. While it is unavailable, the reason is in its tooltip and screen-reader description, and pressing it shows the reason instead of a line of text under each message. The new Fork from here button works the same way.
-
-### Changed
-
 - Web: the Updates row in node settings (About) shows the command to run on the machine, with a copy button, instead of only saying to change it on the machine: `anycon config set update.auto true` / `false` to turn automatic updates on or off, and `anycon config set update.remote true` when remote updates are turned off. The automatic update line is shown only for script-installed nodes, the only ones it applies to. The Homebrew and Cargo upgrade commands also get a copy button.
+- Web: the selected option in a segmented control (such as Chat / Changes / Preview in the session header) is a raised tile on a quiet track, with normal text color, instead of an accent outline and accent text. Windows high-contrast mode still marks it with the system highlight colors.
 
 ### Fixed
 
@@ -482,6 +480,7 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
+[0.5.0]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.0
 [0.4.9]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.9
 [0.4.8]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.8
 [0.4.7]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.7

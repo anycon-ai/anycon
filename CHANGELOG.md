@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
-## [Unreleased]
+## [0.4.9] - 2026-12-03
 
 ### Added
 
@@ -462,6 +462,7 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
+[0.4.9]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.9
 [0.4.8]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.8
 [0.4.7]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.7
 [0.4.6]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.6

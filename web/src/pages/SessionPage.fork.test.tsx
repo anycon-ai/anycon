@@ -255,3 +255,72 @@ it('checks the target before rewinding and puts its text back in the composer', 
   expect(rpc.calls.find((call) => call.method === 'session.rewind_check')?.params).toEqual({ session_id: SID, message_id: 'm1' })
   expect(rpc.calls.find((call) => call.method === 'session.rewind')?.params).toEqual({ session_id: SID, message_id: 'm1', scope: 'conversation' })
 })
+
+describe('fork from an earlier turn', () => {
+  function seedTurns(atTurn = true): void {
+    seed()
+    const node = useNodes.getState().byId[NODE]!
+    if (!node.info) throw new Error('missing node info')
+    useNodes.setState({ byId: {
+      [NODE]: { ...node, info: { ...node.info, capabilities: { ...node.info.capabilities, session_fork_at_turn: atTurn } } },
+    } })
+    useSessions.getState().ingest(SID, [
+      ev({ type: 'user_message', message_id: 'm1', content: 'first', by_device: 'me' }, { seq: 1, session_id: SID }),
+      ev({ type: 'turn_start', turn_id: 1, message_id: 'm1' }, { seq: 2, session_id: SID }),
+      ev({ type: 'text_delta', text: 'one' }, { seq: 3, session_id: SID }),
+      ev({ type: 'text_done' }, { seq: 4, session_id: SID }),
+      ev({ type: 'turn_done', turn_id: 1, reason: 'completed' }, { seq: 5, session_id: SID }),
+      ev({ type: 'user_message', message_id: 'm2', content: 'second', by_device: 'me' }, { seq: 6, session_id: SID }),
+      ev({ type: 'turn_start', turn_id: 2, message_id: 'm2' }, { seq: 7, session_id: SID }),
+      ev({ type: 'text_delta', text: 'two' }, { seq: 8, session_id: SID }),
+      ev({ type: 'text_done' }, { seq: 9, session_id: SID }),
+      ev({ type: 'turn_done', turn_id: 2, reason: 'completed' }, { seq: 10, session_id: SID }),
+    ])
+  }
+
+  it('checks that turn, says the files stay as they are, and forks with at_turn', async () => {
+    seedTurns()
+    rpc.handlers['session.fork_check'] = () => ({ available: true })
+    rpc.handlers['session.fork'] = () => summary({ id: 'sess_child', forked_from: { session_id: SID, seq: 5 } })
+    const user = userEvent.setup()
+    render(<SessionPage sessionId={SID} />)
+    const forks = await screen.findAllByTestId('turn-fork')
+    expect(forks).toHaveLength(2)
+    await user.click(forks[0]!)
+    const dialog = within(screen.getByRole('dialog', { name: 'Fork from here' }))
+    expect(dialog.getByTestId('fork-at-turn-note')).toHaveTextContent('Files are as they are now')
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Fork session' })).toBeEnabled())
+    expect(rpc.calls.find((call) => call.method === 'session.fork_check')?.params).toEqual({ session_id: SID, at_turn: 1 })
+    await user.click(dialog.getByRole('button', { name: 'Fork session' }))
+    await waitFor(() => expect(h.navigate).toHaveBeenCalledWith({ to: '/n/$node/s/$session', params: { node: 'bbbbbbbb', session: 'sess_child' } }))
+    expect(rpc.calls.find((call) => call.method === 'session.fork')?.params).toMatchObject({ session_id: SID, at_turn: 1 })
+  })
+
+  it('explains a turn that cannot be forked and keeps the button disabled', async () => {
+    seedTurns()
+    rpc.handlers['session.fork_check'] = () => ({ available: false, reason: 'no_fork_point' })
+    const user = userEvent.setup()
+    render(<SessionPage sessionId={SID} />)
+    await user.click((await screen.findAllByTestId('turn-fork'))[0]!)
+    const dialog = within(screen.getByRole('dialog'))
+    expect(await dialog.findByTestId('fork-unavailable')).toHaveTextContent('No fork point was recorded when this turn ended')
+    expect(dialog.getByRole('button', { name: 'Fork session' })).toBeDisabled()
+    expect(rpc.calls.some((call) => call.method === 'session.fork')).toBe(false)
+  })
+
+  it('the last turn forks from the end of the session without a check, like the menu item', async () => {
+    seedTurns(false)
+    rpc.handlers['session.fork'] = () => summary({ id: 'sess_child', forked_from: { session_id: SID, seq: 10 } })
+    const user = userEvent.setup()
+    render(<SessionPage sessionId={SID} />)
+    const forks = await screen.findAllByTestId('turn-fork')
+    expect(forks).toHaveLength(1)
+    await user.click(forks[0]!)
+    const dialog = within(screen.getByRole('dialog', { name: 'Fork session' }))
+    expect(dialog.queryByTestId('fork-at-turn-note')).toBeNull()
+    await user.click(dialog.getByRole('button', { name: 'Fork session' }))
+    await waitFor(() => expect(h.navigate).toHaveBeenCalled())
+    expect(rpc.calls.some((call) => call.method === 'session.fork_check')).toBe(false)
+    expect(rpc.calls.find((call) => call.method === 'session.fork')?.params).not.toHaveProperty('at_turn')
+  })
+})

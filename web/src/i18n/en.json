@@ -1346,7 +1346,13 @@
     "chooseMode": "Choose another permission mode",
     "scratch": "Copy the source files into a new scratch directory.",
     "uncommitted": "Uncommitted changes will not be carried over.",
-    "prompt": "First message (optional)"
+    "prompt": "First message (optional)",
+    "fromHere": "Fork from here",
+    "checking": "Checking whether this turn can be forked…",
+    "atTurnNote": "The new session’s conversation ends with this turn; later messages are not carried over. Files are as they are now, not as they were at this turn.",
+    "noForkPoint": "No fork point was recorded when this turn ended: the turn ran before the node was updated, the agent did not reply, or this agent cannot fork from an earlier turn. You can still fork from the end of the session.",
+    "alreadyRewound": "This turn has been rewound.",
+    "unavailable": "This turn cannot be forked right now."
   },
   "session": {
     "view": { "label": "Session view", "chat": "Chat", "changes": "Changes", "preview": "Preview" },

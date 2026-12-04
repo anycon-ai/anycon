@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ev, evs, resetSeq } from '@/test/factories'
 import type { PendingMessage } from '@/stores/drafts'
 import type { Event } from '@/protocol'
+import { useUi } from '@/stores/ui'
 import { applyEvents, buildView } from '../reducer'
 import { MessageList, retryableErrorKey, VIRTUALIZE_THRESHOLD, type MessageListProps } from './MessageList'
 
@@ -662,4 +663,128 @@ it('folds queued and merged prompts while leaving the preceding turn tail visibl
   expect(folded.queryByText('first turn tail')).toBeNull()
   await user.click(folded.getByRole('button', { name: 'Restore files' }))
   expect(onRestoreRewound).toHaveBeenCalledWith('queued')
+})
+
+describe('fork from a turn', () => {
+  const threeTurns = (): ReturnType<typeof buildView>['blocks'] => buildView(evs([
+    { type: 'user_message', message_id: 'm1', content: 'first', by_device: 'me' },
+    { type: 'turn_start', turn_id: 1, message_id: 'm1' },
+    { type: 'text_delta', text: 'one' },
+    { type: 'text_done' },
+    { type: 'turn_done', turn_id: 1, reason: 'completed' },
+    { type: 'user_message', message_id: 'm2', content: 'second', by_device: 'me' },
+    { type: 'turn_start', turn_id: 2, message_id: 'm2' },
+    { type: 'text_delta', text: 'two' },
+    { type: 'text_done' },
+    { type: 'turn_done', turn_id: 2, reason: 'completed' },
+    { type: 'user_message', message_id: 'm3', content: 'third', by_device: 'me' },
+    { type: 'turn_start', turn_id: 3, message_id: 'm3' },
+    { type: 'text_delta', text: 'three' },
+    { type: 'text_done' },
+    { type: 'turn_done', turn_id: 3, reason: 'completed' },
+  ])).blocks
+
+  it('puts “Fork from here” next to each turn’s copy button: earlier turns fork at their turn, the last one at the end of the session', async () => {
+    const user = userEvent.setup()
+    const onFork = vi.fn()
+    render(<MessageList {...props({ blocks: threeTurns(), onFork, forkAtTurn: true })} />)
+    const forks = screen.getAllByTestId('turn-fork')
+    expect(forks).toHaveLength(3)
+    expect(forks[0]).toHaveAccessibleName('Fork from here')
+    // 和复制按钮挨着
+    expect(forks[0]!.parentElement).toContainElement(screen.getAllByTestId('turn-copy')[0]!)
+    await user.click(forks[0]!)
+    expect(onFork).toHaveBeenLastCalledWith(1)
+    await user.click(forks[2]!)
+    expect(onFork).toHaveBeenLastCalledWith(undefined)
+  })
+
+  it('without node support for earlier turns only the last turn can be forked', () => {
+    render(<MessageList {...props({ blocks: threeTurns(), onFork: () => {}, forkAtTurn: false })} />)
+    expect(screen.getAllByTestId('turn-fork')).toHaveLength(1)
+    expect(screen.getAllByTestId('turn-done').at(-1)).toContainElement(screen.getByTestId('turn-fork'))
+  })
+
+  it('a disabled fork button stays focusable, explains why on hover, and a tap says why instead of forking', async () => {
+    const user = userEvent.setup()
+    const onFork = vi.fn()
+    useUi.setState({ toasts: [] })
+    render(<MessageList {...props({ blocks: threeTurns(), onFork, forkAtTurn: true, forkDisabledReason: 'Wait for the session.' })} />)
+    const fork = screen.getAllByTestId('turn-fork')[0]!
+    expect(fork).toHaveAttribute('aria-disabled', 'true')
+    expect(fork).toHaveAccessibleDescription('Wait for the session.')
+    await user.click(fork)
+    expect(onFork).not.toHaveBeenCalled()
+    expect(useUi.getState().toasts.map((x) => x.text)).toEqual(['Wait for the session.'])
+  })
+
+  it('has no fork button without onFork', () => {
+    render(<MessageList {...props({ blocks: threeTurns() })} />)
+    expect(screen.queryByTestId('turn-fork')).toBeNull()
+  })
+
+  it('has no fork button inside rewound turns; the turn before them becomes the last one', async () => {
+    const user = userEvent.setup()
+    const blocks = buildView(evs([
+      { type: 'user_message', message_id: 'keep', content: 'kept prompt', by_device: 'me' },
+      { type: 'turn_start', turn_id: 1, message_id: 'keep' },
+      { type: 'text_delta', text: 'kept' },
+      { type: 'text_done' },
+      { type: 'turn_done', turn_id: 1, reason: 'completed' },
+      { type: 'user_message', message_id: 'old', content: 'old prompt', by_device: 'me' },
+      { type: 'turn_start', turn_id: 2, message_id: 'old' },
+      { type: 'text_delta', text: 'old response' },
+      { type: 'text_done' },
+      { type: 'turn_done', turn_id: 2, reason: 'completed' },
+      { type: 'rewind', scope: 'conversation', to_seq: 6, turn_seq: 7, message_id: 'old', message_count: 1 },
+    ])).blocks
+    const onFork = vi.fn()
+    render(<MessageList {...props({ blocks, onFork, forkAtTurn: true })} />)
+    await user.click(screen.getByRole('button', { name: 'Rewound 1 message' }))
+    expect(within(screen.getByTestId('rewound-history')).queryByTestId('turn-fork')).toBeNull()
+    // 剩下的第一轮成了最后一轮：从会话末尾分叉
+    const forks = screen.getAllByTestId('turn-fork')
+    expect(forks).toHaveLength(1)
+    await user.click(forks[0]!)
+    expect(onFork).toHaveBeenCalledWith(undefined)
+  })
+})
+
+describe('rewind to a message', () => {
+  const twoTurns = (): ReturnType<typeof buildView>['blocks'] => buildView(evs([
+    { type: 'user_message', message_id: 'm1', content: 'first', by_device: 'me' },
+    { type: 'turn_start', turn_id: 1, message_id: 'm1' },
+    { type: 'turn_done', turn_id: 1, reason: 'completed' },
+    { type: 'user_message', message_id: 'm2', content: 'second', by_device: 'me' },
+    { type: 'turn_start', turn_id: 2, message_id: 'm2' },
+    { type: 'turn_done', turn_id: 2, reason: 'completed' },
+  ])).blocks
+
+  it('is an icon under each message that opened a turn, with no visible text', async () => {
+    const user = userEvent.setup()
+    const onRewind = vi.fn()
+    render(<MessageList {...props({ blocks: twoTurns(), onRewind })} />)
+    const icons = screen.getAllByRole('button', { name: 'Rewind to here' })
+    expect(icons).toHaveLength(2)
+    expect(icons[0]).toHaveAttribute('data-testid', 'message-rewind')
+    expect(icons[0]).toHaveTextContent('')
+    expect(within(screen.getAllByTestId('message-user')[1]!).getByTestId('message-rewind')).toBe(icons[1])
+    await user.click(icons[1]!)
+    expect(onRewind).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'm2' }))
+  })
+
+  it('while the session is busy the icon explains why and a tap says it instead of rewinding', async () => {
+    const user = userEvent.setup()
+    const onRewind = vi.fn()
+    useUi.setState({ toasts: [] })
+    render(<MessageList {...props({ blocks: twoTurns(), onRewind, rewindDisabledReason: 'Wait until the session is idle.' })} />)
+    const icon = screen.getAllByTestId('message-rewind')[0]!
+    expect(icon).toHaveAttribute('aria-disabled', 'true')
+    expect(icon).toHaveAccessibleDescription('Wait until the session is idle.')
+    // 原因不再在每条消息下面写一遍
+    expect(screen.queryByText('Wait until the session is idle.')).toBeNull()
+    await user.click(icon)
+    expect(onRewind).not.toHaveBeenCalled()
+    expect(useUi.getState().toasts.map((x) => x.text)).toEqual(['Wait until the session is idle.'])
+  })
 })

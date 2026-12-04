@@ -125,6 +125,7 @@ export const METHODS = {
   SESSION_REWIND: 'session.rewind',
   SESSION_REWIND_CHECK: 'session.rewind_check',
   SESSION_FORK: 'session.fork',
+  SESSION_FORK_CHECK: 'session.fork_check',
   SESSION_IMPORT_LIST: 'session.import_list',
   SESSION_IMPORT: 'session.import',
   SESSION_SEND: 'session.send',

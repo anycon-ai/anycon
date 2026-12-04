@@ -36,6 +36,15 @@ pub(crate) const REWIND_PENDING: &str = "rewind_pending";
 pub(crate) const REWIND_EMPTY: &str = "rewind_to_empty";
 pub(crate) const FORK_MESSAGE: &str = "fork_message_uuid";
 
+/// 分叉边界（`Adapter::fork_boundary`）：句柄当 `fork_from` 时用 `--resume-session-at` 指向的 assistant 消息 UUID。
+/// 回到空对话之前（`rewind_to_empty`）的句柄分叉出的是全新对话，没有边界。
+pub(super) fn fork_boundary(resume: &ResumeHandle) -> Option<Value> {
+    if resume.launch_args[REWIND_EMPTY] == true {
+        return None;
+    }
+    resume.launch_args[FORK_MESSAGE].as_str().filter(|id| !id.is_empty()).map(|id| Value::String(id.to_owned()))
+}
+
 pub(super) fn checkpoint_option<'a>(settings: &'a SessionSettings, config: &'a AdapterConfig) -> Option<&'a Value> {
     let key = probe::OPTION_FILE_CHECKPOINTS;
     settings.options.get(key).or_else(|| config.default_options.get(key))
@@ -1180,5 +1189,15 @@ mod tests {
         assert_eq!(respawned.model, cleared.model);
         assert_eq!(respawned.mode, cleared.mode);
         assert_eq!(respawned.resume_id.as_deref(), Some("sid"));
+    }
+
+    #[test]
+    fn fork_boundary_is_the_resume_at_message_unless_rewound_to_empty() {
+        let handle = |args: Value| ResumeHandle { agent_session_id: "s".into(), launch_args: args };
+        assert_eq!(fork_boundary(&handle(json!({ FORK_MESSAGE: "u1" }))), Some(json!("u1")));
+        assert_eq!(fork_boundary(&handle(json!({ FORK_MESSAGE: "u1", REWIND_EMPTY: true }))), None);
+        assert_eq!(fork_boundary(&handle(json!({ FORK_MESSAGE: "" }))), None);
+        assert_eq!(fork_boundary(&handle(json!({}))), None);
+        assert_eq!(fork_boundary(&handle(Value::Null)), None);
     }
 }

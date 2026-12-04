@@ -211,6 +211,15 @@ pub(crate) const HISTORY_MODE: &str = "history_mode";
 pub(crate) const REWIND_EMPTY: &str = "rewind_to_empty";
 pub(crate) const FORK_TURN: &str = "fork_turn_id";
 
+/// 分叉边界（`Adapter::fork_boundary`）：`thread/fork` 的 `lastTurnId`。只认分页历史的线程：这样的线程才能确认
+/// 按 turn 截断（和对话回退同一个前提），别的线程可能忽略 `lastTurnId`、把之后的 turn 也带进分叉。
+pub(super) fn fork_boundary(resume: &ResumeHandle) -> Option<Value> {
+    if resume.launch_args[HISTORY_MODE] != "paginated" || resume.launch_args[REWIND_EMPTY] == true {
+        return None;
+    }
+    resume.launch_args[FORK_TURN].as_str().filter(|id| !id.is_empty()).map(|id| Value::String(id.to_owned()))
+}
+
 impl LaunchOptions {
     /// 拉起（含 resume）时用：`settings` 是 daemon 传来的**完整目标设置**，没给的字段 = 清除，回到配置 / `AgentInfo`
     /// 的默认值（或「没有」），和 [`Self::resolve_desired`] 同一套语义。`ResumeHandle.launch_args` 只用来取
@@ -887,5 +896,22 @@ mod tests {
     #[test]
     fn app_server_args_are_just_the_subcommand() {
         assert_eq!(app_server_args(), vec!["app-server"]);
+    }
+
+    #[test]
+    fn fork_boundary_is_the_last_turn_of_a_paginated_thread() {
+        let handle = |args: Value| ResumeHandle { agent_session_id: "t".into(), launch_args: args };
+        assert_eq!(
+            fork_boundary(&handle(json!({ FORK_TURN: "turn-2", HISTORY_MODE: "paginated" }))),
+            Some(json!("turn-2"))
+        );
+        // 不是分页历史的线程可能忽略 lastTurnId
+        assert_eq!(fork_boundary(&handle(json!({ FORK_TURN: "turn-2", HISTORY_MODE: "legacy" }))), None);
+        assert_eq!(fork_boundary(&handle(json!({ FORK_TURN: "turn-2" }))), None);
+        assert_eq!(
+            fork_boundary(&handle(json!({ FORK_TURN: false, HISTORY_MODE: "paginated", REWIND_EMPTY: true }))),
+            None
+        );
+        assert_eq!(fork_boundary(&handle(json!({ HISTORY_MODE: "paginated" }))), None);
     }
 }

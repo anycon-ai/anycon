@@ -1192,6 +1192,8 @@ export interface ProtocolSchema {
   session_diff_params: SessionDiffParams;
   session_diff_result: SessionDiffResult;
   session_event: SessionEvent;
+  session_fork_check_params: SessionForkCheckParams;
+  session_fork_check_result: SessionForkCheckResult;
   session_fork_params: SessionForkParams;
   session_git_status: SessionGitStatus;
   session_git_status_params: SessionGitStatusParams;
@@ -2319,6 +2321,10 @@ export interface NodeCapabilities {
    * 支持 `session.fork`。
    */
   session_fork?: boolean;
+  /**
+   * 支持 `session.fork` 的 `at_turn`（从某一轮结束时分叉）和 `session.fork_check`。旧 daemon 没有这个字段，读作 false。
+   */
+  session_fork_at_turn?: boolean;
   /**
    * 支持 `session.import_list` 和 `session.import`。
    */
@@ -3658,7 +3664,29 @@ export interface SessionEvent {
   ts_ms: number;
   turn_id?: number | null;
 }
+/**
+ * `session.fork_check`：分叉现在能不能做。只读，`session.fork` 提交时重新校验。
+ */
+export interface SessionForkCheckParams {
+  /**
+   * 同 `session.fork` 的 `at_turn`。
+   */
+  at_turn?: number | null;
+  session_id: string;
+}
+export interface SessionForkCheckResult {
+  available: boolean;
+  /**
+   * 不可用的原因：`busy`、`unsupported`、`no_agent_session`、`no_fork_point`、`already_rewound`；之后可能多出新的值。
+   */
+  reason?: string | null;
+}
 export interface SessionForkParams {
+  /**
+   * 从源会话这一轮结束时的对话分叉（daemon 在这一轮结束时记下的分叉点）；缺省是源会话末尾。
+   * 只固定对话，工作位置仍是现在的状态。`node.info.capabilities.session_fork_at_turn` 为 true 时可用。
+   */
+  at_turn?: number | null;
   attachments?: AttachmentRef[];
   /**
    * 在合并后清除指定设置，规则同 `session.set_settings`。

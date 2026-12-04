@@ -93,6 +93,10 @@ impl Adapter for ClaudeCodeAdapter {
         rewind::unavailable(position, files)
     }
 
+    fn fork_boundary(&self, resume: &anycon_agent_api::ResumeHandle) -> Option<serde_json::Value> {
+        process::fork_boundary(resume)
+    }
+
     fn rewind_files_disabled(
         &self,
         settings: &SessionSettings,

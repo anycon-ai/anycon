@@ -1220,6 +1220,7 @@ pub async fn fork_session(app: &App, a: ForkArgs) -> Result<u8> {
         settings: None,
         attachments: Vec::new(),
         clear: Vec::new(),
+        at_turn: a.at_turn,
     };
     let params = serde_json::to_value(params)?;
     let session =

@@ -1334,7 +1334,13 @@
     "chooseMode": "选择其它权限模式",
     "scratch": "将源文件复制到新的 scratch 目录。",
     "uncommitted": "未提交的改动不会带过去。",
-    "prompt": "第一条消息（可选）"
+    "prompt": "第一条消息（可选）",
+    "fromHere": "从这里分叉",
+    "checking": "正在检查能否从这一轮分叉…",
+    "atTurnNote": "新会话的对话停在这一轮结束时，之后的消息不会带过去。文件是现在的状态，不会回到这一轮的时候。",
+    "noForkPoint": "这一轮结束时没有记下分叉点：可能是节点升级之前的轮次、agent 没有回复，或者这个 agent 不支持从中间分叉。仍然可以从会话末尾分叉。",
+    "alreadyRewound": "这一轮已经回退了。",
+    "unavailable": "现在不能从这一轮分叉。"
   },
   "session": {
     "view": { "label": "会话视图", "chat": "聊天", "changes": "改动", "preview": "预览" },

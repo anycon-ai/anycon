@@ -645,6 +645,7 @@ impl Store {
             "DELETE FROM messages_fts WHERE session_id = ?",
             "DELETE FROM blobs WHERE session_id = ?",
             "DELETE FROM session_rewind_points WHERE session_id = ?",
+            "DELETE FROM session_fork_points WHERE session_id = ?",
             "DELETE FROM sessions WHERE id = ?",
         ] {
             sqlx::query(sql).bind(id).execute(&mut *tx).await?;
@@ -786,6 +787,37 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// 记下一轮结束时的分叉点：`seq` 是这一轮 `turn_done` 的 seq，`resume` 是这一轮结束时的续接句柄（§ 7.8）。
+    pub async fn set_fork_point(&self, session: &str, turn: u64, seq: u64, resume: &ResumeHandle) -> Result<()> {
+        sqlx::query(
+            "INSERT OR REPLACE INTO session_fork_points(session_id,turn_id,seq,agent_session_id,launch_args)
+             VALUES (?,?,?,?,?)",
+        )
+        .bind(session)
+        .bind(turn as i64)
+        .bind(seq as i64)
+        .bind(&resume.agent_session_id)
+        .bind(serde_json::to_string(&resume.launch_args)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// 这一轮的分叉点：`(turn_done 的 seq, 续接句柄)`。
+    pub async fn fork_point(&self, session: &str, turn: u64) -> Result<Option<(u64, ResumeHandle)>> {
+        let raw: Option<(i64, String, String)> = sqlx::query_as(
+            "SELECT seq, agent_session_id, launch_args FROM session_fork_points WHERE session_id=? AND turn_id=?",
+        )
+        .bind(session)
+        .bind(turn as i64)
+        .fetch_optional(&self.pool)
+        .await?;
+        raw.map(|(seq, agent_session_id, launch_args)| {
+            Ok((seq as u64, ResumeHandle { agent_session_id, launch_args: serde_json::from_str(&launch_args)? }))
+        })
+        .transpose()
     }
 
     pub async fn rewind_point(&self, session: &str, message: &str) -> Result<Option<(String, Value)>> {

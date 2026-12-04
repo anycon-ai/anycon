@@ -186,7 +186,8 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   // 未读水位：开着会话页、会话停下来之后，把看到的位置报给 daemon（未读小红点据此消失）
   useMarkRead({ nodeId, sessionId, lastSeq: view?.lastSeq, settled: !running, ready: open?.phase === 'ready' && !offline })
   const [followUpBusy, setFollowUpBusy] = useState(false)
-  const [forkOpen, setForkOpen] = useState(false)
+  // 分叉对话框：`atTurn` 缺省是从会话末尾分叉（「⋯」菜单、最后一轮的分叉按钮），否则是更早那一轮的 `turn_id`
+  const [forkFrom, setForkFrom] = useState<{ atTurn?: number } | null>(null)
   const [rewindTarget, setRewindTarget] = useState<{ sessionId: string; block: Pick<UserBlock, 'messageId' | 'content'> } | null>(null)
   const changeFollowUp = (on: boolean): void => {
     if (!nodeId) return
@@ -522,7 +523,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
                     </MenuItem>
                   </>
                 ) : null}
-                {showFork ? <MenuItem icon={<GitFork className="size-4 shrink-0" aria-hidden />} disabled={!!forkReason} hint={forkReason} onSelect={() => setForkOpen(true)} testId="menu-session-fork">
+                {showFork ? <MenuItem icon={<GitFork className="size-4 shrink-0" aria-hidden />} disabled={!!forkReason} hint={forkReason} onSelect={() => setForkFrom({})} testId="menu-session-fork">
                   {t('fork.action')}
                 </MenuItem> : null}
               </> : null}
@@ -612,6 +613,10 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
               onRewind={showRewind ? (block) => setRewindTarget({ sessionId, block }) : undefined}
               onRestoreRewound={showRewind && agent?.capabilities?.rewind_files ? (messageId) => setRewindTarget({ sessionId, block: { messageId, content: '' } }) : undefined}
               rewindDisabledReason={rewindDisabledReason}
+              // 每一轮末尾复制按钮旁边的分叉：agent 不支持分叉时不放（「⋯」菜单里那一项照旧带着原因）
+              onFork={showFork && agent?.capabilities?.fork ? (atTurn) => setForkFrom(atTurn === undefined ? {} : { atTurn }) : undefined}
+              forkAtTurn={!!entry.info?.capabilities.session_fork_at_turn}
+              forkDisabledReason={forkReason}
               resentMessageIds={resent}
               activity={isTurnActive(status) ? view?.activity : null}
               tasksLive={tasksMayProgress}
@@ -749,18 +754,19 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           }}
         />
       ) : null}
-      {forkOpen && summary ? (
+      {forkFrom && summary ? (
         <ForkDialog
           nodeId={nodeId}
           source={summary}
+          atTurn={forkFrom.atTurn}
           agentModes={agent?.modes}
           branchPrefix={entry.info?.worktree?.branch_prefix}
           worktreeReady={!!entry.info?.capabilities.worktree && (!!worktree || !!projectMeta?.git?.worktree_ready)}
           uncommitted={uncommitted}
           disabledReason={forkReason}
-          onClose={() => setForkOpen(false)}
+          onClose={() => setForkFrom(null)}
           onCreated={(id) => {
-            setForkOpen(false)
+            setForkFrom(null)
             void navigate({ to: '/n/$node/s/$session', params: { node: nodeParam, session: id } })
           }}
         />

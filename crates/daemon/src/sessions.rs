@@ -33,10 +33,11 @@ use anycon_protocol::{
     methods, AgentStatus, AttachmentRef, ClearableSetting, ErrorCode, Event, MessageDeliveryState, ModeRisk,
     PermissionKind, PermissionListParams, PermissionListResult, PermissionOptionKind, PermissionRequest,
     PermissionResolved, PermissionRespondParams, RpcError, SearchHit, SessionChanged, SessionCounts,
-    SessionCreateParams, SessionEvent, SessionForkParams, SessionForkSource, SessionHistoryParams,
-    SessionHistoryResult, SessionListParams, SessionListResult, SessionPromoteParams, SessionSearchParams,
-    SessionSendParams, SessionSendResult, SessionSetSettingsParams, SessionSetSettingsResult, SessionSettings,
-    SessionStatus, SessionSummary, SessionWorkspace, TaskStatus, TurnDoneReason, UsageTotals, WorktreeState,
+    SessionCreateParams, SessionEvent, SessionForkCheckParams, SessionForkCheckResult, SessionForkParams,
+    SessionForkSource, SessionHistoryParams, SessionHistoryResult, SessionListParams, SessionListResult,
+    SessionPromoteParams, SessionSearchParams, SessionSendParams, SessionSendResult, SessionSetSettingsParams,
+    SessionSetSettingsResult, SessionSettings, SessionStatus, SessionSummary, SessionWorkspace, TaskStatus,
+    TurnDoneReason, UsageTotals, WorktreeState,
 };
 use futures::future::{BoxFuture, FutureExt, Shared};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
@@ -205,6 +206,8 @@ struct TurnRt {
     overlaps_agent_turn: bool,
     /// 已交给 driver、尚未确认读到的插话（按派发顺序）。即使 `Send` 还在命令通道里也算待确认。
     unread_interjections: Vec<String>,
+    /// 这一轮开始时的分叉边界（`Adapter::fork_boundary`）：结束时变了才记分叉点（§ 7.8）。
+    fork_boundary: Option<serde_json::Value>,
 }
 
 struct PendingPerm {
@@ -907,7 +910,7 @@ impl Sessions {
             // 分叉不继承源会话的来源：它是用户另开的一支，历史引用在 `forked_from`
             origin_session: None,
         };
-        self.create_session(caller, create, None, None, Some((p.session_id, p.clear))).await
+        self.create_session(caller, create, None, None, Some((p.session_id, p.clear, p.at_turn))).await
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -953,7 +956,7 @@ impl Sessions {
         mut p: SessionCreateParams,
         todo_id: Option<String>,
         rules: Option<crate::rules::Injection>,
-        fork_source: Option<(String, Vec<ClearableSetting>)>,
+        fork_source: Option<(String, Vec<ClearableSetting>, Option<u64>)>,
     ) -> RpcResult<SessionSummary> {
         let agents = &self.d.agents;
         let create_info = if fork_source.is_none() {
@@ -1023,7 +1026,18 @@ impl Sessions {
                                 && blob_ids.iter().map(String::as_str).eq(given_blobs.iter().copied())
                         });
                         let same_origin = match &st.row.forked_from {
-                            Some(source) => fork_source.as_ref().is_some_and(|(id, _)| *id == source.session_id),
+                            Some(source) => match &fork_source {
+                                // 从某一轮分叉的重试要指向同一个分叉点
+                                Some((id, _, Some(turn))) if *id == source.session_id => self
+                                    .d
+                                    .store
+                                    .fork_point(id, *turn)
+                                    .await
+                                    .map_err(|e| err(ErrorCode::Internal, format!("cannot check message_id: {e}")))?
+                                    .is_some_and(|(seq, _)| seq == source.seq),
+                                Some((id, _, None)) => *id == source.session_id,
+                                _ => false,
+                            },
                             None => {
                                 fork_source.is_none()
                                     && st.row.imported_from.is_none()
@@ -1043,8 +1057,8 @@ impl Sessions {
             }
         }
         let (mut fork, clear) = match fork_source {
-            Some((id, clear)) => {
-                let fork = self.fork_snapshot(&id, p.workspace.as_ref()).await?;
+            Some((id, clear, at_turn)) => {
+                let fork = self.fork_snapshot(&id, p.workspace.as_ref(), at_turn).await?;
                 p.agent.clone_from(&fork.agent);
                 p.project.clone_from(&fork.project);
                 if p.workspace.is_none() && fork.worktree.is_some() {
@@ -1098,7 +1112,7 @@ impl Sessions {
                     return Err(err(ErrorCode::Invalid, "scratch sessions cannot use a worktree"));
                 }
                 if let Some(fork) = &fork {
-                    self.copy_fork_scratch(&fork.source, &id).await?;
+                    self.copy_fork_scratch(&fork.source.session_id, fork.watermark, &id).await?;
                 } else {
                     self.d
                         .workspace
@@ -1602,6 +1616,7 @@ impl Sessions {
         st.last_text.reset();
         // worktree 还没建好 / 不见了的会话：拉起流程里先建（重建）它，期间 `starting` 的超时不算
         let wt_ready = st.wt.as_ref().is_none_or(|w| w.state == WorktreeState::Active);
+        let fork_boundary = self.fork_boundary(st);
         st.turn = Some(TurnRt {
             turn_id,
             dispatched: false,
@@ -1614,6 +1629,7 @@ impl Sessions {
             opening_rejected: false,
             overlaps_agent_turn: false,
             unread_interjections: Vec::new(),
+            fork_boundary,
         });
         self.set_status(st, SessionStatus::Starting, None).await;
         self.emit(st, Event::TurnStart { turn_id, message_id: first_msg.clone() }).await;
@@ -2233,6 +2249,7 @@ impl Sessions {
         let Some(turn) = st.turn.as_ref() else { return };
         let turn_id = turn.turn_id;
         let by_agent = turn.by_agent;
+        let fork_boundary = turn.fork_boundary.clone();
         let completed = matches!(reason, TurnDoneReason::Completed | TurnDoneReason::MaxTurns | TurnDoneReason::Budget);
         // 进程直接退出不等于 adapter 已经报告这一轮完成，即使退出码为 0。
         let reported_completion = completed && force_status.is_none();
@@ -2253,6 +2270,7 @@ impl Sessions {
             self.mark_delivery_uncertain(st, id, Some(turn_id)).await;
         }
         self.emit(st, Event::TurnDone { turn_id, reason, usage: usage.clone() }).await;
+        self.record_fork_point(st, turn_id, fork_boundary).await;
         let reason_s = match reason {
             TurnDoneReason::Completed => "completed",
             TurnDoneReason::Cancelled => "cancelled",
@@ -2515,6 +2533,7 @@ impl Sessions {
         st.row.next_turn_id += 1;
         st.saw_exit_error = false;
         st.delta_budgets.clear();
+        let fork_boundary = self.fork_boundary(st);
         st.turn = Some(TurnRt {
             turn_id,
             dispatched: true,
@@ -2527,6 +2546,7 @@ impl Sessions {
             opening_rejected: false,
             overlaps_agent_turn: false,
             unread_interjections: Vec::new(),
+            fork_boundary,
         });
         self.set_status(st, SessionStatus::Running, None).await;
         self.emit(st, Event::TurnStart { turn_id, message_id: String::new() }).await;

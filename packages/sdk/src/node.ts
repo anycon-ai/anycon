@@ -215,6 +215,11 @@ export interface ForkSessionParams extends Omit<
   clear?: ClearableSetting[]
   /** 缺省沿用源会话的工作位置类型。 */
   workspace?: SessionWorkspace
+  /**
+   * 从源会话这一轮（`turn_done` 的 `turn_id`）结束时的对话分叉；缺省是源会话末尾。只固定对话，工作目录是现在的状态。
+   * 节点用 `capabilities.session_fork_at_turn` 声明支持；那一轮没有记下分叉点时回 `invalid`（`no_fork_point`）。
+   */
+  atTurn?: number
 }
 
 /** 长任务（克隆）。 */
@@ -558,6 +563,7 @@ export class Node extends Emitter<NodeEvents> {
         ...(params.settings !== undefined ? { settings: params.settings } : {}),
         ...(params.clear?.length ? { clear: [...params.clear] } : {}),
         ...(params.workspace !== undefined ? { workspace: params.workspace } : {}),
+        ...(params.atTurn !== undefined ? { at_turn: params.atTurn } : {}),
         ...(params.prompt ? { prompt: params.prompt } : {}),
         ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
         ...(hasMessage ? { message_id: params.messageId || randomId() } : {}),

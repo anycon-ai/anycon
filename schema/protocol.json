@@ -4010,6 +4010,11 @@
           "description": "支持 `session.fork`。",
           "type": "boolean"
         },
+        "session_fork_at_turn": {
+          "default": false,
+          "description": "支持 `session.fork` 的 `at_turn`（从某一轮结束时分叉）和 `session.fork_check`。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
         "session_import": {
           "default": false,
           "description": "支持 `session.import_list` 和 `session.import`。",
@@ -8129,8 +8134,56 @@
       ],
       "type": "object"
     },
+    "SessionForkCheckParams": {
+      "description": "`session.fork_check`：分叉现在能不能做。只读，`session.fork` 提交时重新校验。",
+      "properties": {
+        "at_turn": {
+          "description": "同 `session.fork` 的 `at_turn`。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionForkCheckResult": {
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "不可用的原因：`busy`、`unsupported`、`no_agent_session`、`no_fork_point`、`already_rewound`；之后可能多出新的值。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "available"
+      ],
+      "type": "object"
+    },
     "SessionForkParams": {
       "properties": {
+        "at_turn": {
+          "description": "从源会话这一轮结束时的对话分叉（daemon 在这一轮结束时记下的分叉点）；缺省是源会话末尾。\n只固定对话，工作位置仍是现在的状态。`node.info.capabilities.session_fork_at_turn` 为 true 时可用。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "attachments": {
           "items": {
             "$ref": "#/definitions/AttachmentRef"
@@ -13908,6 +13961,12 @@
     "session_event": {
       "$ref": "#/definitions/SessionEvent"
     },
+    "session_fork_check_params": {
+      "$ref": "#/definitions/SessionForkCheckParams"
+    },
+    "session_fork_check_result": {
+      "$ref": "#/definitions/SessionForkCheckResult"
+    },
     "session_fork_params": {
       "$ref": "#/definitions/SessionForkParams"
     },
@@ -14399,6 +14458,8 @@
     "session_rewind_result",
     "session_rewind_check_result",
     "session_fork_params",
+    "session_fork_check_params",
+    "session_fork_check_result",
     "session_import_list_params",
     "session_import_list_result",
     "session_import_params",
@@ -14856,6 +14917,12 @@
       "name": "session.fork",
       "params": "SessionForkParams",
       "result": "SessionSummary"
+    },
+    {
+      "direction": "request",
+      "name": "session.fork_check",
+      "params": "SessionForkCheckParams",
+      "result": "SessionForkCheckResult"
     },
     {
       "direction": "request",

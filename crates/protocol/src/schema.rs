@@ -180,6 +180,8 @@ pub struct ProtocolSchema {
     pub session_rewind_result: SessionRewindResult,
     pub session_rewind_check_result: SessionRewindCheckResult,
     pub session_fork_params: SessionForkParams,
+    pub session_fork_check_params: SessionForkCheckParams,
+    pub session_fork_check_result: SessionForkCheckResult,
     pub session_import_list_params: SessionImportListParams,
     pub session_import_list_result: SessionImportListResult,
     pub session_import_params: SessionImportParams,

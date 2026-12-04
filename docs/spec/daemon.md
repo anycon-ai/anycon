@@ -1138,7 +1138,7 @@ SQLite（WAL）。全部表：
 - 只读现有的 `logs/daemon.log.<日期>`（§ 3 的 `[log]`，格式是 `tracing` 的默认文本：`<时间戳> <级别> <target>: <消息> <字段…>`），不另外收集、不另外存。从最新的文件尾部往回读；当天的文件不够 `lines` 行时接着读前一天的，一次调用最多扫描 4 MiB
 - `lines` 缺省 200，最多 1000（超出按 1000，0 按 1）；`level` 是**最低级别**（`trace` < `debug` < `info` < `warn` < `error`），缺省不过滤。没有时间戳的续行（多行的记录）跟随它所属记录的过滤结果；开头认不出所属记录的续行丢掉
 - 结果 `{ lines, truncated }`：`lines` 旧的在前，每行最多 2 KiB（超出的截断，行尾加 `…`）；`truncated = true` 表示还有更早的行没有返回（行数到了上限，或扫描量到了上限）。没有日志文件时返回空列表
-- **不含会话内容**：daemon 自己的日志只写 id、计数、路径、状态和错误，不写会话内容（核对过各个 `tracing` 调用点）。例外是**错误文字来自 agent 进程**的地方——adapter 的错误（`Protocol` / `Exited` 里可能带 agent 的 stderr 片段）、解析 agent 输出失败时 `serde_json` 引用的值、agent 自己的报错——所以 `node.logs` 返回前再过滤一道：
+- **内容过滤**：`node.logs` 按下面的规则过滤可能含会话文字的日志。错误文字可能来自 adapter 的 `Protocol` / `Exited` 错误（含 stderr 片段）、解析 agent 输出失败时 `serde_json` 引用的值或 agent 自己的报错。Twin 校验警告可包含模型生成的有限键名，见 § 26.7，这些警告照常返回。
   - target 是 `anycon_adapters`（含子模块）的行**整行不返回**（包括续行）。adapter 直接面对 agent 进程的输出，默认的 `log.level` 只给自己的 `anycon_daemon` / `anycon_cli` 调到所选级别，adapter 的日志停在 `warn`，设了 `ANYCON_LOG` 才会更多
   - target 是 `anycon_daemon::sessions`（含 `sessions::wt`）的行，`error=` 之后的文字换成 `error=[withheld]`，续行不返回：这个模块把 adapter 的错误和 git / gh 的输出原样写进 `error` 字段
   - 其余行原样返回，包括别的模块里的 `error=`（数据库、hub 连接、配置等）
@@ -1572,7 +1572,7 @@ TodoEvent {
   // state：     { from, to, by: { kind, device_id? } }   人改了状态（会话引起的变化是 activity，不在这里）
   // handed_back：{ reason, run_id? }
   // taken_over：{ by, node_id? }   `node_id` 有值表示接手发生在那个节点上（§ 27.4）
-  // twin_decision：{ run_id, action, reason }
+  // twin_decision：{ run_id, action, reason, skip_reason?, skip_detail? }   缺少 skip_reason 表示已执行或旧事件，§ 26.7
   // twin_question：{ question_id }
   // handler：{ from: me|twin, to: me|twin, by }
   // pr_event：{ session_id, event: checks_failed|merged|closed|reviewed, url? }   不含评审和评论的正文，§ 26.9
@@ -2274,7 +2274,7 @@ anycon todo add "把 README 的安装步骤更新到 0.4" --project web --twin
 
 ### 26.4 一次唤醒：分拣，然后执行
 
-**分拣是一次判断调用，输出是结构化的计划，不是让模型循环调用工具。** 执行由 daemon 确定性地完成。理由写在 ADR-54 的修订里。
+**每次分拣调用返回结构化计划，由 daemon 确定性地执行。** 首轮中格式不合法的条目可以在同一次唤醒里重试一次。选用结构化计划的理由见 ADR-54 的修订。
 
 **输入**（模板是英文的，给模型看）：
 
@@ -2304,10 +2304,35 @@ anycon todo add "把 README 的安装步骤更新到 0.4" --project web --twin
 | `hand_back` | — | `handler` 改回 `me`，「经过」里记一条「Twin 交回给你」和理由 |
 | `done` | — | 它认为做完了：`handler` 改回 `me`，「经过」里记一条「Twin 认为做完了」和理由。**不写 `state`**（§ 21.2：`state` 只由人设置）；这一项照常靠 `activity = review` 出现在「待验收」里，验收由人做。**唯一的例外**：这一项是周期项（§ 26.9）复制出来的、模板还在、并且模板现在开着 `repeat.auto_close`，daemon 同时把它的 `state` 设成 `done`（记 `closed_ms`），不进待验收，见 § 26.9「自动关闭」。`hand_back`、`wait`、提问从不关闭任何项 |
 
-- **`reason`** 必填，≤ 500 个字符，写进运行记录和这一项的「经过」。
+- **`reason`** 必填，去掉首尾空白后须非空，原值 ≤ 500 个字符，写进运行记录和这一项的「经过」。
 - **`rules?`**：可以带它所依据的规则 id 列表。它进运行记录，决定被执行时（试跑不算）还会更新这些规则的 `last_referenced_ms`（§ 26.10）。模型靠系统提示里规则文字后面的一行「规则 id，按上面的顺序」和每个项目的 `project_rule_ids` 知道每条规则的 id（过期的规则不在其中）。
-- **逐条校验**：这一项还符合 § 26.1、动作合法、附带的字段合法、名额和次数都还有。不合格的这一条不执行，在运行记录里写明原因（`invalid` / `out_of_scope` / `no_capacity` / `budget`；派到别的节点还有 `remote_unavailable` / `remote_refused`，§ 27.4）。
-- **整份输出解析不了**：这次唤醒算失败（`bad_output`），什么都不执行。
+- **逐条校验**：检查条目格式，再检查这一项还符合 § 26.1、动作的目标和配置可用、名额和次数都还有。不合格的条目在运行记录里写下跳过原因（`invalid` / `out_of_scope` / `no_capacity` / `budget`；派到别的节点还有 `remote_unavailable` / `remote_refused`，§ 27.4）。
+- **首轮整份输出解析不了**：这次唤醒算失败（`bad_output`），不执行模型给出的动作。
+
+**校验代码。** `skip_reason = invalid` 的决定带 daemon 生成的 `skip_detail`，形如 `<字段或阶段>:<问题>`，冒号两侧只用小写 ASCII 字母、数字和下划线。每条只记第一个没通过的检查。先检查反序列化所需的字段类型和必填字段，再检查取值和动作允许的字段。未知的附加字段仍可忽略。其他跳过原因不带 `skip_detail`。
+
+| 检查 | `skip_detail` |
+|---|---|
+| 条目结构 | `entry:type` |
+| 待办 id | `id:missing`、`id:type`、`id:empty` |
+| 动作 | `action:missing`、`action:type`、`action:unknown` |
+| 理由 | `reason:missing`、`reason:type`、`reason:empty`、`reason:too_long` |
+| 规则列表（最多 300 个字符串） | `rules:type`、`rules:too_many` |
+| 路由项目 | 格式检查：`project:type`、`project:not_allowed`。派发校验：`project:missing`（没有派发目标项目）、`project:invalid`（项目名格式无效） |
+| 派发说明 | `note:type`、`note:not_allowed`、`note:too_long` |
+| 提问文字 | `question:type`、`question:missing`、`question:empty`、`question:too_long`、`question:not_allowed` |
+| 提问选项 | `options:type`、`options:too_many`、`options:empty`（有空白选项）、`options:too_long`（有超长选项）、`options:not_allowed` |
+| 派发节点 | 格式检查：`node:type`、`node:not_allowed`、`node:empty`、`node:too_long`（超过 100 字节）。派发校验：`node:unknown`（未知 Twin 连接） |
+| 本地派发设置 | `dispatch:settings` |
+| 顾问 | `advisor:unavailable`（校验时不可用）、`advisor:repeated`（同一项再次问顾问）、`advisor:call_failed`（顾问调用失败）、`advisor:triage_failed`（顾问之后的分拣调用失败）、`advisor:bad_output`（顾问之后的分拣回复无法解析）、`advisor:no_decision`（顾问之后的分拣回复没有这一项） |
+| 执行错误归为 `invalid` 时 | `execute:invalid`、`execute:invalid_settings`、`execute:agent_unavailable`、`execute:node_busy`、`execute:busy`、`execute:already_resolved`、`execute:exists`、`execute:not_found`、`execute:forbidden`、`execute:unsupported`、`execute:protocol_mismatch`、`execute:internal`。RPC 错误没带稳定码时用 `execute:unknown` |
+
+**格式重试。** daemon 处理完首轮计划后，最多再调用一次分拣。候选项必须在首轮输入里、id 在首轮回复里只出现一次、格式校验没过，而且重读后仍符合 § 26.1。范围、名额、预算、动作校验、执行错误，以及顾问之后的分拣失败都不触发这次重试。首轮回复缺了某个项或整份回复无法解析，也不会为此重试。
+
+- 重试用最新的待办内容生成普通分拣请求，沿用输入大小上限，末尾列出实际带入的 id 和各自的 `skip_detail`，要求为每项返回完整条目，且 `reason` 为非空字符串。提示里只反馈 id 和检查代码。
+- 重试回复按同样的逐条处理方式校验和执行，仍可以问顾问。回复里其他 id 记 `out_of_scope`，不执行。重试中的格式错误是最终结果。
+- 重试调用占用 `judge.daily_calls`，已发起的调用 id 进 `run.judge_calls`。额度不足、调用失败、回复无法解析或少了某个重试项时，受影响的项以首轮决定为最终结果。已经执行的决定有效，重试失败本身不使唤醒失败；取消仍按 `cancelled` 处理。
+- 运行记录保留首轮格式错误（排在重试结果之前）。某项在重试回复里有对应条目时，待办「经过」和 `twin.decision` 审计只用重试的结果。未得到重试结果时写首轮决定。顾问的调用与后续决定各留原有记录。
 
 **运行约束**：
 
@@ -2315,7 +2340,7 @@ anycon todo add "把 README 的安装步骤更新到 0.4" --project web --twin
 - 它派出的会话在运行中 2 小时没有任何事件，算卡住：交回给你。会话不取消，交给你决定。派到别的节点的会话同样算，方法见 § 27.4（看的是那个会话的 `last_seq` 有没有变，时间用本节点自己的时钟），理由里写明是哪个节点上的会话。
 - 正在处理的项（派出的会话还没结束一轮的）最多 `max_sessions` 个；每天派发最多 `daily_dispatches` 次。
 
-**试跑**：`twin.dry_run` 走同样的输入和分拣，但只返回计划和校验结果，不执行、不建问题、不问顾问（`ask_advisor` 只列出来）。**暂停时也能试跑**：它只要求 Twin 已配置、`[twin] enabled` 开着、daemon 没在关停（不满足时 `invalid`，`data.reason = "not_configured"`）；试跑本来就是给暂停着的 Twin 用的：第一次配置先保存成暂停再试跑，恢复之前也先试跑（web.md § 14.8）。它计一次判断调用，同样留运行记录（`dry_run = true`）。
+**试跑**：`twin.dry_run` 走同样的输入、分拣和格式重试，但只返回计划和校验结果，不执行、不建问题、不问顾问（`ask_advisor` 只列出来）。**暂停时也能试跑**：它只要求 Twin 已配置、`[twin] enabled` 开着、daemon 没在关停（不满足时 `invalid`，`data.reason = "not_configured"`）；试跑本来就是给暂停着的 Twin 用的：第一次配置先保存成暂停再试跑，恢复之前也先试跑（web.md § 14.8）。首轮和格式重试各计一次判断调用，同样留运行记录（`dry_run = true`）。
 
 ### 26.5 Twin 的问题
 
@@ -2337,9 +2362,10 @@ Twin 派到别的节点 B 的会话（§ 27.4）里你发了消息，也算接�
 
 ### 26.7 运行记录、审计和通知
 
-- **表 `twin_runs`**：`id`、请求方、`started_ms`、`finished_ms`、触发（合并进来的几种）、`dry_run`、`result`（`done` / `idle` / `budget` / `failed` / `cancelled`）、看了哪些项、判断调用的 id、每项的决定（`action`、`reason`、`rules`、执行结果和不执行的原因）、错误码。
+- **表 `twin_runs`**：`id`、请求方、`started_ms`、`finished_ms`、触发（合并进来的几种）、`dry_run`、`result`（`done` / `idle` / `budget` / `failed` / `cancelled`）、看了哪些项、判断调用的 id、每项的决定（`action`、`reason`、`rules`、执行结果、`skip_reason` 和 `skip_detail`）、错误码。
   - 用量（`TwinRun.usage`）不在这张表里，读取时从 `judge_calls` 现算（§ 26.8）。
-  - 不存提示和模型的原始回答，存的是解析后的决定；`reason` 是模型写的，按 agent 写的内容显示。
+  - 保存解析后的决定。即使条目格式有误，能识别的动作也会保留；模型没有给字符串类型的 `reason` 时存空字符串。非空理由按 agent 写的内容展示。待办 `twin_decision` 事件同样带可选的 `skip_reason` 和 `skip_detail`，`skip_reason` 缺省表示已执行或旧事件。
+  - 不保存提示和模型的原始回答。每条 `invalid` 决定在 daemon 日志记一条 warn，字段是 `run_id`、已知的 `todo_id`（无法对应本次运行的项时为空）、`detail`、`unknown_keys` 和 `unknown_keys_omitted`。模型回答的窄例外只限该条目中不认识的键名：`unknown_keys` 最多 8 个键名，各须匹配 `[a-z0-9_]{1,32}`，其余只记总数。这些未知键及其值都不进决定或审计，键名只随 daemon 日志输出，可经 `node.logs` 读取。警告里没有模型给出的值或 serde 错误原文。
   - 保留 90 天。已回答或作废的问题同样清理，未回答的问题一直保留。派发来源单独存在 `twin_sessions`（Twin 设备派来的会话还有一列 `taken_ms`：这个会话里的接手已经记过一次，§ 27.3），会话还存在时不随运行记录清理，确保旧会话里的新消息仍能触发「你接手了」；连续失败计数存在 `twin_items`。
 - **审计**：Twin 做的每件事（派发、建问题、交回、改 `handler`）记审计，操作者是 `{ kind: twin, id: <请求方> }`，不写死成本机的一个名字。沿用审计的设备字段，`device_id` 填请求方、`device_name = "twin"`；新增的操作者放在 `detail.actor`，不写清单正文、问题、回答和理由。
 - **通知**：只有建了问题（`twin_question`）和交回给你（复用 `follow_up` 类别）才发。PR 事件（§ 26.9）不发。没事可做的唤醒不通知，派发也不单独通知：会话做完时照常有 `turn_finished`。
@@ -2353,7 +2379,7 @@ Twin 派到别的节点 B 的会话（§ 27.4）里你发了消息，也算接�
 | `twin.get` | C→D | `{ requester? }` → `{ scope, state, enabled, configured, today: { dispatches, judge_calls }, working: [todo_id], waiting: [todo_id], last_run?, next_wake_ms?, queued?, deferred? }`（后四项见本节下方「运行状态字段」）。`state` 是 `running` / `idle` / `paused` / `disabled` / `not_configured` / `budget`。`requester` 缺省或 `local` 是本机 Twin；也可以是一台 Twin 设备的设备 id（§ 27.3），读 B 给这条连接的范围，不是已配对的、种类是 `twin` 的设备 id → `not_found`（不接受名称或前缀）。对一台 Twin 设备：`enabled` 是 `[twin] accept_links`，`configured` 是范围里有没有项目，`state` 是 `disabled`（`accept_links` 关着）/ `paused` / `not_configured` / `budget`（今天的次数用完）/ `running`（它派出的会话在处理中）/ `idle`，`today.judge_calls` 恒为 0，`working` 是它在处理中的项，`waiting` 恒为空，`last_run` / `next_wake_ms` 缺省，`queued` / `deferred` 为空 |
 | `twin.set` | C→D | `{ requester?, paused?, projects?, agent?, model?, mode?, max_sessions?, daily_dispatches?, clear? }` → `twin.get` 的结果。校验见 § 26.2；`requester` 同 `twin.get`，改一台 Twin 设备的范围不动本机 Twin 的调度和状态；审计的 `target` 是被改的请求方 |
 | `twin.wake` | C→D | `{}` → `{}`：现在唤醒一次（照样受合并和串行约束） |
-| `twin.dry_run` | C→D | `{}` → `{ run }`：同步等到分拣结束（受判断后端的 `timeout` 约束） |
+| `twin.dry_run` | C→D | `{}` → `{ run }`：同步等到分拣和适用的格式重试结束（每次调用受判断后端的 `timeout` 约束） |
 | `twin.runs` | C→D | `{ limit?, before_ms? }` → `{ runs: [TwinRun] }` |
 | `twin.stats` | C→D | `{ days? }` → `{ days: [TwinDayStats] }`：最近几个本地日的统计，只读、只统计本机 Twin。`days` 取 1..=90，缺省 7，越界 → `invalid`，`data.field = "days"`。结果每个本地日（节点的时区）一项，按日期升序，最后一项是今天；没有活动的日子也在，数字为 0。字段见本节下方「`twin.stats`」 |
 | `twin.questions` | C→D | `{ open_only? }` → `{ questions: [TwinQuestion] }` |
@@ -2363,7 +2389,7 @@ Twin 派到别的节点 B 的会话（§ 27.4）里你发了消息，也算接�
 
 `twin.set.clear` 同 `todo.update`：合并后清空 `agent` / `model` / `mode`，恢复缺省选择；字段缺省表示保持不变。
 
-线路上的 `TwinScope` 是 § 26.2 的字段；`agent` / `model` / `mode` 可选。`TwinRun` 用 `requester` 表示请求方，`items` 是这次看的 todo id 列表，`judge_calls` 是判断调用 id 列表；`finished_ms` 在结束前缺省，`error?: JudgeError` 复用判断后端错误码。`TwinDecision` 含 `todo_id`、`action`、`reason`、`rules`、`outcome: executed | skipped`、`skip_reason?: invalid | out_of_scope | no_capacity | budget | remote_unavailable | remote_refused`（后两个是派发到别的节点时用的，§ 27.4）、`session_id?`、`question_id?`、`project?`、`node?`（派发到哪个节点，只用于显示）、`note?`、`question?`、`options?`；后三者保存校验后的动作参数，让试跑也能展示完整计划。`TwinQuestion.status` 是 `open | answered | void`，`options` 缺省空数组，`answered_by?` 是同「经过」的操作者。所有 Twin 枚举的未知值解析成 `Unknown`。
+线路上的 `TwinScope` 是 § 26.2 的字段；`agent` / `model` / `mode` 可选。`TwinRun` 用 `requester` 表示请求方，`items` 是这次看的 todo id 列表，`judge_calls` 是判断调用 id 列表；`finished_ms` 在结束前缺省，`error?: JudgeError` 复用判断后端错误码。`TwinDecision` 含 `todo_id`、`action`、`reason`、`rules`、`outcome: executed | skipped`、`skip_reason?: invalid | out_of_scope | no_capacity | budget | remote_unavailable | remote_refused`（后两个是派发到别的节点时用的，§ 27.4）、`skip_detail?`（`invalid` 时的校验代码，§ 26.4；旧记录可缺省）、`session_id?`、`question_id?`、`project?`、`node?`（派发到哪个节点，只用于显示）、`note?`、`question?`、`options?`；后三者保存校验后的动作参数，让试跑也能展示完整计划。`TwinQuestion.status` 是 `open | answered | void`，`options` 缺省空数组，`answered_by?` 是同「经过」的操作者。所有 Twin 枚举的未知值解析成 `Unknown`。
 
 `capabilities.twin = true`；daemon 实现本节全部 RPC 和通知。§ 26.9 和 § 26.10 也已实现。
 

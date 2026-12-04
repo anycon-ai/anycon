@@ -221,6 +221,9 @@ pub struct TwinDecision {
     pub outcome: TwinDecisionOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<TwinSkipReason>,
+    /// `invalid` 时由 daemon 生成的检查代码（docs/spec/daemon.md § 26.4）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

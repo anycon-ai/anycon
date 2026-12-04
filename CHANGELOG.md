@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - Web: on pages that do not belong to a node (Inbox, To-dos), Node home and Node settings in the node menu point to the last opened node only while it is ticked in the node filter; otherwise they point to the first ticked node.
+- Twin: an invalid decision now shows which validation check failed in the to-do history, run details and CLI. When the first triage reply contains a malformed entry for an eligible item, Twin retries that item once during the same wake.
 
 ## [0.4.9] - 2026-12-03
 

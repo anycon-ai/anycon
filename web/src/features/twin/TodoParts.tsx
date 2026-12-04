@@ -15,6 +15,7 @@ import { TwinQuestionForm } from './Question'
 import { usePeerName } from './peer'
 import { Markdown } from '@/components/Markdown'
 import { HistoryCard, historyQuoteClass, type HistoryTone } from '@/features/todos/ui/HistoryCard'
+import { DecisionSkip } from './Parts'
 
 /** 在「我」和 Twin 之间切换处理人。`shown`：节点支持 Twin、项已收下；`canToggle`：另外还没关闭，且交给 Twin 只从「还没开始」开始。 */
 function useHandlerToggle(item: ViewTodo) {
@@ -107,8 +108,9 @@ export function TwinHistoryEvent({ nodeId, event, time }: { nodeId: string; even
   switch (event.kind) {
     case 'twin_decision':
       return (
-        <Frame time={time} icon={Bot} tone="accent" note={t('twin.agentWritten')} title={t('twin.decision', { action: t(`twin.action.${event.action}`) })} actions={run(event.run_id)}>
-          <p className="whitespace-pre-wrap break-words">{event.reason}</p>
+        <Frame time={time} icon={Bot} tone="accent" note={event.reason ? t('twin.agentWritten') : undefined} title={t('twin.decision', { action: t(`twin.action.${event.action}`) })} actions={run(event.run_id)}>
+          {event.reason ? <p className="whitespace-pre-wrap break-words">{event.reason}</p> : null}
+          {event.skip_reason ? <DecisionSkip reason={event.skip_reason} detail={event.skip_detail} /> : null}
         </Frame>
       )
     case 'handed_back':

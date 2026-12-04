@@ -398,7 +398,8 @@ fn main() {
             reason: "Ready".into(),
             rules: vec!["rule".into()],
             outcome: TwinDecisionOutcome::Skipped,
-            skip_reason: Some(TwinSkipReason::NoCapacity),
+            skip_reason: Some(TwinSkipReason::Invalid),
+            skip_detail: Some("dispatch:settings".into()),
             session_id: None,
             question_id: None,
             project: Some("app".into()),
@@ -576,6 +577,16 @@ fn main() {
         ),
     ));
     for (name, data) in [
+        (
+            "todo_twin_decision_skipped",
+            TodoEventData::TwinDecision {
+                run_id: "r".into(),
+                action: TwinAction::Wait,
+                reason: String::new(),
+                skip_reason: Some(TwinSkipReason::Invalid),
+                skip_detail: Some("reason:missing".into()),
+            },
+        ),
         ("todo_repeat_created", TodoEventData::RepeatCreated { todo_id: "n".into(), at_ms: 3, manual: false }),
         ("todo_repeat_created_manual", TodoEventData::RepeatCreated { todo_id: "n".into(), at_ms: 3, manual: true }),
         ("todo_repeat_skipped", TodoEventData::RepeatSkipped { at_ms: 3 }),

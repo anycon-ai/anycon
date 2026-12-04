@@ -555,6 +555,10 @@ pub enum TodoEventData {
         run_id: String,
         action: crate::TwinAction,
         reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skip_reason: Option<crate::TwinSkipReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skip_detail: Option<String>,
     },
     TwinQuestion {
         question_id: String,

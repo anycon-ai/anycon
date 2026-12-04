@@ -113,6 +113,7 @@ export interface TwinDecision {
   reason: string
   outcome: string
   skip_reason?: string
+  skip_detail?: string
   session_id?: string
   question_id?: string
   node?: string

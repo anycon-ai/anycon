@@ -897,6 +897,27 @@
     }
   },
   {
+    "name": "rpc_todo_twin_decision_skipped",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "todo.event",
+      "params": {
+        "event": {
+          "action": "wait",
+          "kind": "twin_decision",
+          "reason": "",
+          "run_id": "r",
+          "seq": 2,
+          "skip_detail": "reason:missing",
+          "skip_reason": "invalid",
+          "ts_ms": 4
+        },
+        "todo_id": "t"
+      }
+    }
+  },
+  {
     "name": "rpc_twin_answer",
     "type": "rpc",
     "value": {
@@ -951,7 +972,8 @@
               "rules": [
                 "rule"
               ],
-              "skip_reason": "no_capacity",
+              "skip_detail": "dispatch:settings",
+              "skip_reason": "invalid",
               "todo_id": "t"
             }
           ],
@@ -1010,7 +1032,8 @@
               "rules": [
                 "rule"
               ],
-              "skip_reason": "no_capacity",
+              "skip_detail": "dispatch:settings",
+              "skip_reason": "invalid",
               "todo_id": "t"
             }
           ],
@@ -1405,7 +1428,8 @@
                 "rules": [
                   "rule"
                 ],
-                "skip_reason": "no_capacity",
+                "skip_detail": "dispatch:settings",
+                "skip_reason": "invalid",
                 "todo_id": "t"
               }
             ],

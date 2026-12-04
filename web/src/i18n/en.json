@@ -3894,6 +3894,7 @@
     "idleRuns": "{{count}} idle runs",
     "nothing": "Nothing to do.",
     "skipped": "Skipped: {{reason}}",
+    "skipDetail": " ({{detail}})",
     "rules": "Rules: {{rules}}",
     "older": "Earlier runs",
     "agentWritten": "Written by an agent",

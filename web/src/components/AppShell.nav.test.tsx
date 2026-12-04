@@ -133,6 +133,18 @@ describe('tablet and desktop', () => {
     render(<AppShell />)
     expect(screen.getByTestId('inbox-live')).toHaveAttribute('aria-live', 'polite')
   })
+
+  it('off a node page, “Node home” and “Node settings” point at the ticked node, not at a last opened node the filter hides', async () => {
+    const B = 'b'.repeat(32)
+    useNodes.setState({ byId: { [A]: nodeEntry({ id: A, name: 'yahaha' }), [B]: nodeEntry({ id: B, name: 'muhaha' }) }, order: [A, B], loaded: true })
+    usePrefs.setState({ lastNode: A, sidebarNodes: [B], sidebarSpace: null })
+    navigate.mockClear()
+    const user = userEvent.setup()
+    render(<AppShell />)
+    await user.click(screen.getByTestId('node-switcher'))
+    await user.click(await screen.findByTestId('node-home'))
+    expect(navigate).toHaveBeenCalledWith({ to: '/n/$node', params: { node: 'bbbbbbbb' } })
+  })
 })
 
 describe('landmarks and the skip link', () => {

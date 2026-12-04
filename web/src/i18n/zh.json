@@ -176,6 +176,7 @@
     "nodeSettings": "节点设置",
     "otherNodesWaiting": "过滤器之外的节点上有 {{count}} 件在等",
     "nodeHome": "节点首页",
+    "manageNodes": "管理节点",
     "addNode": "配对另一个节点",
     "collapse": "折叠",
     "expand": "展开",
@@ -1049,6 +1050,14 @@
     "reunlock": "重新解锁",
     "removedTitle": "这台节点已从账号移除",
     "removedBody": "hub 上已经没有这台节点了：它在别的设备上被移除或吊销了。忘记它会删掉这个浏览器里它的配对记录和会话缓存，节点机器上的东西不会被删除。"
+  },
+  "nodeList": {
+    "title": "节点",
+    "subtitle": "这个浏览器配对的所有节点，不管左栏的过滤器勾了哪些。从这里进任意一台的节点首页和节点设置。",
+    "settings": "设置",
+    "settingsOf": "设置：{{node}}",
+    "projects_other": "{{count}} 个项目",
+    "sessions_other": "{{count}} 个会话"
   },
   "project": {
     "new": "新建项目",

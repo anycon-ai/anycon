@@ -20,6 +20,7 @@ import { Route as AppShellAdminRouteImport } from './routes/_app/_shell/admin'
 import { Route as AppShellCaptureRouteImport } from './routes/_app/_shell/capture'
 import { Route as AppShellInboxRouteImport } from './routes/_app/_shell/inbox'
 import { Route as AppShellMoreRouteImport } from './routes/_app/_shell/more'
+import { Route as AppShellNodesRouteImport } from './routes/_app/_shell/nodes'
 import { Route as AppShellRulesRouteImport } from './routes/_app/_shell/rules'
 import { Route as AppShellSessionsRouteImport } from './routes/_app/_shell/sessions'
 import { Route as AppShellSettingsRouteImport } from './routes/_app/_shell/settings'
@@ -103,6 +104,11 @@ const AppShellInboxRoute = AppShellInboxRouteImport.update({
 const AppShellMoreRoute = AppShellMoreRouteImport.update({
   id: '/more',
   path: '/more',
+  getParentRoute: () => AppShellRoute,
+} as any)
+const AppShellNodesRoute = AppShellNodesRouteImport.update({
+  id: '/nodes',
+  path: '/nodes',
   getParentRoute: () => AppShellRoute,
 } as any)
 const AppShellRulesRoute = AppShellRulesRouteImport.update({
@@ -276,6 +282,7 @@ export interface FileRoutesByFullPath {
   '/capture': typeof AppShellCaptureRoute
   '/inbox': typeof AppShellInboxRoute
   '/more': typeof AppShellMoreRoute
+  '/nodes': typeof AppShellNodesRoute
   '/rules': typeof AppShellRulesRoute
   '/sessions': typeof AppShellSessionsRoute
   '/settings': typeof AppShellSettingsRouteWithChildren
@@ -317,6 +324,7 @@ export interface FileRoutesByTo {
   '/capture': typeof AppShellCaptureRoute
   '/inbox': typeof AppShellInboxRoute
   '/more': typeof AppShellMoreRoute
+  '/nodes': typeof AppShellNodesRoute
   '/rules': typeof AppShellRulesRoute
   '/sessions': typeof AppShellSessionsRoute
   '/unlock/$node': typeof AppUnlockNodeRoute
@@ -360,6 +368,7 @@ export interface FileRoutesById {
   '/_app/_shell/capture': typeof AppShellCaptureRoute
   '/_app/_shell/inbox': typeof AppShellInboxRoute
   '/_app/_shell/more': typeof AppShellMoreRoute
+  '/_app/_shell/nodes': typeof AppShellNodesRoute
   '/_app/_shell/rules': typeof AppShellRulesRoute
   '/_app/_shell/sessions': typeof AppShellSessionsRoute
   '/_app/_shell/settings': typeof AppShellSettingsRouteWithChildren
@@ -404,6 +413,7 @@ export interface FileRouteTypes {
     | '/capture'
     | '/inbox'
     | '/more'
+    | '/nodes'
     | '/rules'
     | '/sessions'
     | '/settings'
@@ -445,6 +455,7 @@ export interface FileRouteTypes {
     | '/capture'
     | '/inbox'
     | '/more'
+    | '/nodes'
     | '/rules'
     | '/sessions'
     | '/unlock/$node'
@@ -487,6 +498,7 @@ export interface FileRouteTypes {
     | '/_app/_shell/capture'
     | '/_app/_shell/inbox'
     | '/_app/_shell/more'
+    | '/_app/_shell/nodes'
     | '/_app/_shell/rules'
     | '/_app/_shell/sessions'
     | '/_app/_shell/settings'
@@ -603,6 +615,13 @@ declare module '@tanstack/react-router' {
       path: '/more'
       fullPath: '/more'
       preLoaderRoute: typeof AppShellMoreRouteImport
+      parentRoute: typeof AppShellRoute
+    }
+    '/_app/_shell/nodes': {
+      id: '/_app/_shell/nodes'
+      path: '/nodes'
+      fullPath: '/nodes'
+      preLoaderRoute: typeof AppShellNodesRouteImport
       parentRoute: typeof AppShellRoute
     }
     '/_app/_shell/rules': {
@@ -899,6 +918,7 @@ interface AppShellRouteChildren {
   AppShellCaptureRoute: typeof AppShellCaptureRoute
   AppShellInboxRoute: typeof AppShellInboxRoute
   AppShellMoreRoute: typeof AppShellMoreRoute
+  AppShellNodesRoute: typeof AppShellNodesRoute
   AppShellRulesRoute: typeof AppShellRulesRoute
   AppShellSessionsRoute: typeof AppShellSessionsRoute
   AppShellSettingsRoute: typeof AppShellSettingsRouteWithChildren
@@ -915,6 +935,7 @@ const AppShellRouteChildren: AppShellRouteChildren = {
   AppShellCaptureRoute: AppShellCaptureRoute,
   AppShellInboxRoute: AppShellInboxRoute,
   AppShellMoreRoute: AppShellMoreRoute,
+  AppShellNodesRoute: AppShellNodesRoute,
   AppShellRulesRoute: AppShellRulesRoute,
   AppShellSessionsRoute: AppShellSessionsRoute,
   AppShellSettingsRoute: AppShellSettingsRouteWithChildren,

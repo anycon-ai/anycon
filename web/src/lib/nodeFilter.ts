@@ -74,3 +74,14 @@ export function useNodeFilter(): {
 export function selectedNodes(order: readonly string[], saved: readonly string[] | null): string[] {
   return resolveSelection(order, {}, saved, null)
 }
+
+/**
+ * 外壳的「当前节点」（spec/web.md § 3.1）：节点下拉里的「节点首页」「节点设置」指它。
+ * 页面在某个节点上就是那个节点；不在节点上的页面（待处理、清单……）用上次打开的节点，它不在勾选里时改用第一个勾选的——
+ * 只勾了一个节点时菜单指的就是左栏里的那一台，不会指向左栏里看不到的另一台。
+ */
+export function activeNodeOf(pageNode: string | undefined, lastNode: string | null, selected: readonly string[], order: readonly string[]): string | undefined {
+  if (pageNode) return pageNode
+  if (lastNode && selected.includes(lastNode)) return lastNode
+  return selected[0] ?? order[0]
+}

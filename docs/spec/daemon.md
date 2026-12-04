@@ -1138,7 +1138,7 @@ SQLite（WAL）。全部表：
 - 只读现有的 `logs/daemon.log.<日期>`（§ 3 的 `[log]`，格式是 `tracing` 的默认文本：`<时间戳> <级别> <target>: <消息> <字段…>`），不另外收集、不另外存。从最新的文件尾部往回读；当天的文件不够 `lines` 行时接着读前一天的，一次调用最多扫描 4 MiB
 - `lines` 缺省 200，最多 1000（超出按 1000，0 按 1）；`level` 是**最低级别**（`trace` < `debug` < `info` < `warn` < `error`），缺省不过滤。没有时间戳的续行（多行的记录）跟随它所属记录的过滤结果；开头认不出所属记录的续行丢掉
 - 结果 `{ lines, truncated }`：`lines` 旧的在前，每行最多 2 KiB（超出的截断，行尾加 `…`）；`truncated = true` 表示还有更早的行没有返回（行数到了上限，或扫描量到了上限）。没有日志文件时返回空列表
-- **内容过滤**：`node.logs` 按下面的规则过滤可能含会话文字的日志。错误文字可能来自 adapter 的 `Protocol` / `Exited` 错误（含 stderr 片段）、解析 agent 输出失败时 `serde_json` 引用的值或 agent 自己的报错。Twin 校验警告可包含模型生成的有限键名，见 § 26.7，这些警告照常返回。
+- **daemon 自己的日志只写 id、计数、路径、状态和错误，不写会话内容。** 一处例外是错误文字来自 agent 进程，例如 adapter 的 `Protocol` / `Exited` 错误可能带 agent 的 stderr 片段，解析 agent 输出失败时 `serde_json` 可能引用值，agent 自己也可能报错。另一处例外是 Twin 校验警告，每条不合法决定最多记 8 个匹配 `[a-z0-9_]{1,32}` 的未知键名，其余只计数，字段值不进警告（§ 26.7）。`node.logs` 照常返回 Twin 警告，对可能带 agent 错误文字的记录返回前再按下面的 target 和字段名过滤一道。
   - target 是 `anycon_adapters`（含子模块）的行**整行不返回**（包括续行）。adapter 直接面对 agent 进程的输出，默认的 `log.level` 只给自己的 `anycon_daemon` / `anycon_cli` 调到所选级别，adapter 的日志停在 `warn`，设了 `ANYCON_LOG` 才会更多
   - target 是 `anycon_daemon::sessions`（含 `sessions::wt`）的行，`error=` 之后的文字换成 `error=[withheld]`，续行不返回：这个模块把 adapter 的错误和 git / gh 的输出原样写进 `error` 字段
   - 其余行原样返回，包括别的模块里的 `error=`（数据库、hub 连接、配置等）
@@ -2309,7 +2309,7 @@ anycon todo add "把 README 的安装步骤更新到 0.4" --project web --twin
 - **逐条校验**：检查条目格式，再检查这一项还符合 § 26.1、动作的目标和配置可用、名额和次数都还有。不合格的条目在运行记录里写下跳过原因（`invalid` / `out_of_scope` / `no_capacity` / `budget`；派到别的节点还有 `remote_unavailable` / `remote_refused`，§ 27.4）。
 - **首轮整份输出解析不了**：这次唤醒算失败（`bad_output`），不执行模型给出的动作。
 
-**校验代码。** `skip_reason = invalid` 的决定带 daemon 生成的 `skip_detail`，形如 `<字段或阶段>:<问题>`，冒号两侧只用小写 ASCII 字母、数字和下划线。每条只记第一个没通过的检查。先检查反序列化所需的字段类型和必填字段，再检查取值和动作允许的字段。未知的附加字段仍可忽略。其他跳过原因不带 `skip_detail`。
+**校验代码。** `skip_reason = invalid` 的决定带 daemon 生成的 `skip_detail`，形如 `<字段或阶段>:<问题>`，冒号两侧只用小写 ASCII 字母、数字和下划线。每条只记第一个没通过的检查。先检查反序列化所需的字段类型和必填字段，再检查取值。识别动作后才检查该动作允许携带的字段。未知的附加字段仍可忽略。其他跳过原因不带 `skip_detail`。
 
 | 检查 | `skip_detail` |
 |---|---|
@@ -2330,7 +2330,7 @@ anycon todo add "把 README 的安装步骤更新到 0.4" --project web --twin
 **格式重试。** daemon 处理完首轮计划后，最多再调用一次分拣。候选项必须在首轮输入里、id 在首轮回复里只出现一次、格式校验没过，而且重读后仍符合 § 26.1。范围、名额、预算、动作校验、执行错误，以及顾问之后的分拣失败都不触发这次重试。首轮回复缺了某个项或整份回复无法解析，也不会为此重试。
 
 - 重试用最新的待办内容生成普通分拣请求，沿用输入大小上限，末尾列出实际带入的 id 和各自的 `skip_detail`，要求为每项返回完整条目，且 `reason` 为非空字符串。提示里只反馈 id 和检查代码。
-- 重试回复按同样的逐条处理方式校验和执行，仍可以问顾问。回复里其他 id 记 `out_of_scope`，不执行。重试中的格式错误是最终结果。
+- 重试回复按同样的逐条处理方式校验和执行，仍可以问顾问。回复里未被重试的 id 只在运行记录里记为 `out_of_scope`，不执行，也不写该项的「经过」或审计。重试中的格式错误是最终结果。
 - 重试调用占用 `judge.daily_calls`，已发起的调用 id 进 `run.judge_calls`。额度不足、调用失败、回复无法解析或少了某个重试项时，受影响的项以首轮决定为最终结果。已经执行的决定有效，重试失败本身不使唤醒失败；取消仍按 `cancelled` 处理。
 - 运行记录保留首轮格式错误（排在重试结果之前）。某项在重试回复里有对应条目时，待办「经过」和 `twin.decision` 审计只用重试的结果。未得到重试结果时写首轮决定。顾问的调用与后续决定各留原有记录。
 
@@ -2367,7 +2367,7 @@ Twin 派到别的节点 B 的会话（§ 27.4）里你发了消息，也算接�
   - 保存解析后的决定。即使条目格式有误，能识别的动作也会保留；模型没有给字符串类型的 `reason` 时存空字符串。非空理由按 agent 写的内容展示。待办 `twin_decision` 事件同样带可选的 `skip_reason` 和 `skip_detail`，`skip_reason` 缺省表示已执行或旧事件。
   - 不保存提示和模型的原始回答。每条 `invalid` 决定在 daemon 日志记一条 warn，字段是 `run_id`、已知的 `todo_id`（无法对应本次运行的项时为空）、`detail`、`unknown_keys` 和 `unknown_keys_omitted`。模型回答的窄例外只限该条目中不认识的键名：`unknown_keys` 最多 8 个键名，各须匹配 `[a-z0-9_]{1,32}`，其余只记总数。这些未知键及其值都不进决定或审计，键名只随 daemon 日志输出，可经 `node.logs` 读取。警告里没有模型给出的值或 serde 错误原文。
   - 保留 90 天。已回答或作废的问题同样清理，未回答的问题一直保留。派发来源单独存在 `twin_sessions`（Twin 设备派来的会话还有一列 `taken_ms`：这个会话里的接手已经记过一次，§ 27.3），会话还存在时不随运行记录清理，确保旧会话里的新消息仍能触发「你接手了」；连续失败计数存在 `twin_items`。
-- **审计**：Twin 做的每件事（派发、建问题、交回、改 `handler`）记审计，操作者是 `{ kind: twin, id: <请求方> }`，不写死成本机的一个名字。沿用审计的设备字段，`device_id` 填请求方、`device_name = "twin"`；新增的操作者放在 `detail.actor`，不写清单正文、问题、回答和理由。
+- **审计**：Twin 做的每件事（派发、建问题、交回、改 `handler`）记审计，操作者是 `{ kind: twin, id: <请求方> }`，不写死成本机的一个名字。沿用审计的设备字段，`device_id` 填请求方、`device_name = "twin"`；操作者放在 `detail.actor`。`twin.decision` 的 `detail` 还含 `run_id`、`action`、`outcome`、`skip_reason`（执行时为 `null`），不合法时另含 daemon 生成的 `skip_detail`。审计不写清单正文、问题、回答和理由。
 - **通知**：只有建了问题（`twin_question`）和交回给你（复用 `follow_up` 类别）才发。PR 事件（§ 26.9）不发。没事可做的唤醒不通知，派发也不单独通知：会话做完时照常有 `turn_finished`。
 
 ### 26.8 RPC

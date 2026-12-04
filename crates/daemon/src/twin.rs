@@ -952,9 +952,6 @@ fn candidate_detail(p: &Candidate) -> Option<&'static str> {
     if p.rules.len() > 300 {
         return Some("rules:too_many");
     }
-    if p.node.is_some() && p.action != TwinAction::Dispatch {
-        return Some("node:not_allowed");
-    }
     let question_detail = |limit| match p.question.as_deref() {
         None => Some("question:missing"),
         Some(q) if q.trim().is_empty() => Some("question:empty"),
@@ -966,6 +963,8 @@ fn candidate_detail(p: &Candidate) -> Option<&'static str> {
     let question = p.question.is_some().then_some("question:not_allowed");
     let options = (!p.options.is_empty()).then_some("options:not_allowed");
     match p.action {
+        TwinAction::Unknown => Some("action:unknown"),
+        action if p.node.is_some() && action != TwinAction::Dispatch => Some("node:not_allowed"),
         TwinAction::Dispatch => question.or(options).or_else(|| {
             if p.note.as_ref().is_some_and(|n| n.len() > 2048) {
                 Some("note:too_long")
@@ -992,7 +991,6 @@ fn candidate_detail(p: &Candidate) -> Option<&'static str> {
             .or(note),
         TwinAction::AskAdvisor => question_detail(2048).or(options).or(project).or(note),
         TwinAction::Wait | TwinAction::HandBack | TwinAction::Done => project.or(note).or(question).or(options),
-        TwinAction::Unknown => Some("action:unknown"),
     }
 }
 
@@ -1621,14 +1619,11 @@ async fn publish_decision(c: &Ctx, run: &TwinRun, d: &TwinDecision) -> Result<()
             .await
             .map_err(internal)?;
         broadcast_event(&c.clients, &d.todo_id, ev);
-        c.audit
-            .record(
-                &Caller::twin(&run.requester),
-                "twin.decision",
-                Some(&d.todo_id),
-                json!({"run_id":run.id,"action":d.action,"outcome":d.outcome,"skip_reason":d.skip_reason}),
-            )
-            .await;
+        let mut detail = json!({"run_id":run.id,"action":d.action,"outcome":d.outcome,"skip_reason":d.skip_reason});
+        if let Some(skip_detail) = &d.skip_detail {
+            detail["skip_detail"] = json!(skip_detail);
+        }
+        c.audit.record(&Caller::twin(&run.requester), "twin.decision", Some(&d.todo_id), detail).await;
     }
     Ok(())
 }

@@ -972,16 +972,25 @@
               "rules": [
                 "rule"
               ],
-              "skip_detail": "dispatch:settings",
-              "skip_reason": "invalid",
+              "skip_reason": "no_capacity",
               "todo_id": "t"
+            },
+            {
+              "action": "wait",
+              "outcome": "skipped",
+              "reason": "",
+              "rules": [],
+              "skip_detail": "reason:missing",
+              "skip_reason": "invalid",
+              "todo_id": "other"
             }
           ],
           "dry_run": true,
           "finished_ms": 2,
           "id": "r",
           "items": [
-            "t"
+            "t",
+            "other"
           ],
           "judge_calls": [
             "j"
@@ -1032,16 +1041,25 @@
               "rules": [
                 "rule"
               ],
-              "skip_detail": "dispatch:settings",
-              "skip_reason": "invalid",
+              "skip_reason": "no_capacity",
               "todo_id": "t"
+            },
+            {
+              "action": "wait",
+              "outcome": "skipped",
+              "reason": "",
+              "rules": [],
+              "skip_detail": "reason:missing",
+              "skip_reason": "invalid",
+              "todo_id": "other"
             }
           ],
           "dry_run": true,
           "finished_ms": 2,
           "id": "r",
           "items": [
-            "t"
+            "t",
+            "other"
           ],
           "judge_calls": [
             "j"
@@ -1428,16 +1446,25 @@
                 "rules": [
                   "rule"
                 ],
-                "skip_detail": "dispatch:settings",
-                "skip_reason": "invalid",
+                "skip_reason": "no_capacity",
                 "todo_id": "t"
+              },
+              {
+                "action": "wait",
+                "outcome": "skipped",
+                "reason": "",
+                "rules": [],
+                "skip_detail": "reason:missing",
+                "skip_reason": "invalid",
+                "todo_id": "other"
               }
             ],
             "dry_run": true,
             "finished_ms": 2,
             "id": "r",
             "items": [
-              "t"
+              "t",
+              "other"
             ],
             "judge_calls": [
               "j"

@@ -804,8 +804,14 @@ fn describe_event(e: &TodoEvent) -> (String, Vec<String>) {
             ("handed back to you".into(), visible(reason).lines().map(str::to_string).collect())
         }
         TodoEventData::TakenOver { by: who, .. } => (format!("taken over by {}", by(who)), vec![]),
-        TodoEventData::TwinDecision { reason, .. } => {
-            ("twin decision".into(), visible(reason).lines().map(str::to_string).collect())
+        TodoEventData::TwinDecision { reason, skip_reason, skip_detail, .. } => {
+            let title = match skip_reason {
+                Some(skip) => {
+                    format!("twin decision (skipped: {})", crate::twin_cmds::skip_label(*skip, skip_detail.as_deref()))
+                }
+                None => "twin decision".into(),
+            };
+            (title, visible(reason).lines().map(str::to_string).collect())
         }
         TodoEventData::TwinQuestion { question_id } => {
             (format!("twin question {}", sanitize_label(question_id, 80, "?")), vec![])

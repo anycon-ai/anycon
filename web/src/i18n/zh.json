@@ -3844,6 +3844,7 @@
     "idleRuns": "{{count}} 次无事",
     "nothing": "无事可做。",
     "skipped": "跳过：{{reason}}",
+    "skipDetail": "（{{detail}}）",
     "rules": "依据规则：{{rules}}",
     "older": "更早的运行",
     "agentWritten": "Agent 写的",

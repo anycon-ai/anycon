@@ -72,20 +72,79 @@ fn tolerant_parser_and_action_field_validation() {
         if action.starts_with("ask_") {
             v["question"] = json!("Which approach?");
         }
-        assert!(legal(&serde_json::from_value(v.clone()).unwrap()));
-        v["reason"] = json!("a".repeat(501));
-        assert!(!legal(&serde_json::from_value(v).unwrap()));
+        assert!(candidate(&v).is_ok());
+        v["reason"] = json!("界".repeat(501));
+        assert_eq!(candidate(&v).err().as_deref(), Some("reason:too_long"), "{action}");
     }
     for v in [
-        json!({"id":"t","action":"wait","reason":"r","note":"no"}),
-        json!({"id":"t","action":"ask_user","reason":"r","question":"q","options":["a","a","a","a","a","a"]}),
-        json!({"id":"t","action":"dispatch","reason":"r","note":"x".repeat(2049)}),
-        json!({"id":"t","action":"ask_advisor","reason":"r","question":"x".repeat(2049)}),
-        json!({"id":"t","action":"ask_user","reason":"r","question":"x".repeat(1025)}),
-        json!({"id":"t","action":"future","reason":"r"}),
+        json!({"id":"t","action":"wait","reason":"界".repeat(500),"project":null,"question":null,"note":null,"node":null,"options":[]}),
+        json!({"id":"t","action":"dispatch","reason":"r","node":" ","note":""}),
+        json!({"id":"t","action":"ask_user","reason":"r","question":"q","options":["界".repeat(100)]}),
+        json!({"id":"t","action":{"wait":null},"reason":"r","explanation":"ignored"}),
+        json!(["t", "wait", "r", [], null, null, null, [], null]),
     ] {
-        assert!(!legal(&serde_json::from_value(v).unwrap()));
+        assert!(candidate(&v).is_ok(), "{v}");
     }
+}
+
+#[test]
+fn candidate_reports_the_first_failed_format_check() {
+    for (v, detail) in [
+        (json!(null), "entry:type"),
+        (json!({}), "id:missing"),
+        (json!({"id":4}), "id:type"),
+        (json!({"id":"","action":"wait","reason":"r"}), "id:empty"),
+        (json!({"id":"t"}), "action:missing"),
+        (json!({"id":"t","action":false}), "action:type"),
+        (json!({"id":"t","action":"future","reason":"r"}), "action:unknown"),
+        (json!({"id":"t","action":"future","reason":"r","node":"n"}), "action:unknown"),
+        (json!({"id":"t","action":"wait","explanation":"r"}), "reason:missing"),
+        (json!({"id":"t","action":"wait","reason":["r"]}), "reason:type"),
+        (json!({"id":"t","action":"wait","reason":"  "} ), "reason:empty"),
+        (json!({"id":"t","action":"wait","reason":"界".repeat(501)}), "reason:too_long"),
+        (json!({"id":"t","action":"wait","reason":"r","rules":[4]}), "rules:type"),
+        (json!({"id":"t","action":"wait","reason":"r","rules":vec!["r";301]}), "rules:too_many"),
+        (json!({"id":"t","action":"dispatch","reason":"r","project":false}), "project:type"),
+        (json!({"id":"t","action":"wait","reason":"r","project":""}), "project:not_allowed"),
+        (json!({"id":"t","action":"dispatch","reason":"r","note":true}), "note:type"),
+        (json!({"id":"t","action":"wait","reason":"r","note":"no"}), "note:not_allowed"),
+        (json!({"id":"t","action":"dispatch","reason":"r","note":"x".repeat(2049)}), "note:too_long"),
+        (json!({"id":"t","action":"ask_user","reason":"r"}), "question:missing"),
+        (json!({"id":"t","action":"ask_advisor","reason":"r","question":9}), "question:type"),
+        (json!({"id":"t","action":"ask_user","reason":"r","question":"  "}), "question:empty"),
+        (json!({"id":"t","action":"ask_advisor","reason":"r","question":"x".repeat(2049)}), "question:too_long"),
+        (json!({"id":"t","action":"ask_user","reason":"r","question":"x".repeat(1025)}), "question:too_long"),
+        (json!({"id":"t","action":"dispatch","reason":"r","question":""}), "question:not_allowed"),
+        (json!({"id":"t","action":"ask_user","reason":"r","question":"q","options":null}), "options:type"),
+        (json!({"id":"t","action":"ask_user","reason":"r","question":"q","options":vec!["a";6]}), "options:too_many"),
+        (json!({"id":"t","action":"ask_user","reason":"r","question":"q","options":[" "]}), "options:empty"),
+        (
+            json!({"id":"t","action":"ask_user","reason":"r","question":"q","options":["界".repeat(101)]}),
+            "options:too_long",
+        ),
+        (json!({"id":"t","action":"ask_advisor","reason":"r","question":"q","options":["a"]}), "options:not_allowed"),
+        (json!({"id":"t","action":"dispatch","reason":"r","node":[]}), "node:type"),
+        (json!({"id":"t","action":"dispatch","reason":"r","node":""}), "node:empty"),
+        (json!({"id":"t","action":"dispatch","reason":"r","node":"x".repeat(101)}), "node:too_long"),
+        (json!({"id":"t","action":"wait","reason":"r","node":"n"}), "node:not_allowed"),
+    ] {
+        assert_eq!(candidate(&v).err().as_deref(), Some(detail), "{v}");
+    }
+}
+
+#[test]
+fn invalid_diagnostics_bound_unknown_key_names() {
+    let mut entry =
+        json!({"id":"t","action":"wait","explanation":"model text","rules":[],"bad key":"x","BAD":"x","":"x"});
+    for n in 0..9 {
+        entry[format!("other_{n}")] = json!(n);
+    }
+    entry["x".repeat(33)] = json!("x");
+    let (keys, omitted) = unknown_keys(Some(&entry));
+    assert!(keys.contains(&"explanation"));
+    assert_eq!(keys.len(), 8);
+    assert_eq!(omitted, 6);
+    assert_eq!(unknown_keys(None), (vec![], 0));
 }
 
 #[tokio::test]
@@ -335,10 +394,279 @@ async fn invalid_entries_are_independent_and_unknown_ids_cannot_touch_other_todo
     assert_eq!(run.decisions[0].skip_reason, Some(TwinSkipReason::Invalid));
     assert_eq!(run.decisions[1].skip_reason, Some(TwinSkipReason::OutOfScope));
     assert_eq!(run.decisions[2].outcome, TwinDecisionOutcome::Executed);
+    assert_eq!(run.judge_calls.len(), 1);
     fake.push(Ok(JudgeReply { text: "not a plan".into(), ..Default::default() }));
     let bad = run_now(&td, false).await;
     assert_eq!(bad.error.unwrap().code, JudgeErrorCode::BadOutput);
     assert_eq!(td.ctx.store.todo_get(&t.id).await.unwrap().unwrap().handler, TodoHandler::Twin);
+    td.shutdown().await;
+}
+
+async fn decision_history(td: &TestDaemon, todo: &Todo) -> Vec<TodoEventData> {
+    history_of(td, &todo.id).await.into_iter().filter(|e| matches!(e, TodoEventData::TwinDecision { .. })).collect()
+}
+
+#[tokio::test]
+async fn duplicate_invalid_entries_are_not_retried() {
+    let (td, fake) = fixture(false).await;
+    let t = todo(&td, "appears twice").await;
+    reply(&fake, json!([{"id":t.id,"action":"done"}, {"id":t.id,"action":"done","reason":false}]));
+    reply(&fake, json!([{"id":t.id,"action":"done","reason":"Finished"}]));
+    let run = run_now(&td, false).await;
+    assert_eq!(run.judge_calls.len(), 1);
+    assert_eq!(fake.requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        run.decisions.iter().map(|d| (d.skip_reason, d.skip_detail.as_deref())).collect::<Vec<_>>(),
+        [(Some(TwinSkipReason::Invalid), Some("reason:missing")), (Some(TwinSkipReason::Invalid), Some("reason:type")),]
+    );
+    assert_eq!(td.ctx.store.todo_get(&t.id).await.unwrap().unwrap().handler, TodoHandler::Twin);
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_item_that_leaves_scope_after_its_first_decision_is_not_retried() {
+    let (td, fake) = fixture(false).await;
+    let mut t = todo(&td, "taken back").await;
+    let other = todo(&td, "still in scope").await;
+    reply(&fake, json!([{"id":t.id,"action":"wait"}, {"id":other.id,"action":"wait","reason":"Still working"}]));
+    reply(&fake, json!([{"id":t.id,"action":"ask_user","reason":"Unsure","question":"Continue?"}]));
+
+    // 有待重试的决定先写入运行记录。用清单锁挡住下一条决定的「经过」，在重读范围前改掉处理人。
+    let store = &td.ctx.store;
+    let guard = store.todo_lock().lock().await;
+    let rx = start(&td.ctx, false, vec![TwinTrigger::Manual]).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let runs = store.twin_runs(LOCAL, TwinRunsParams::default()).await.unwrap();
+            if runs.iter().flat_map(|r| &r.decisions).any(|d| d.todo_id == t.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first invalid decision was not saved");
+    t.handler = TodoHandler::Me;
+    store.todo_save(&t).await.unwrap();
+    drop(guard);
+
+    let run = rx.await.unwrap().unwrap();
+    assert_eq!(run.result, TwinRunResult::Done);
+    assert_eq!(run.judge_calls.len(), 1);
+    assert_eq!(fake.requests.lock().unwrap().len(), 1);
+    assert_eq!(run.decisions.len(), 2);
+    assert_eq!(run.decisions[0].todo_id, t.id);
+    assert_eq!(run.decisions[0].skip_detail.as_deref(), Some("reason:missing"));
+    assert_eq!(run.decisions[1].outcome, TwinDecisionOutcome::Executed);
+    assert!(store.twin_questions(LOCAL, false).await.unwrap().is_empty());
+    assert_eq!(
+        decision_history(&td, &t).await,
+        [TodoEventData::TwinDecision {
+            run_id: run.id,
+            action: TwinAction::Wait,
+            reason: String::new(),
+            skip_reason: Some(TwinSkipReason::Invalid),
+            skip_detail: Some("reason:missing".into()),
+        }]
+    );
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn retries_only_invalid_items_and_publishes_the_replacement() {
+    let (td, fake) = fixture(false).await;
+    let t = todo(&td, "needs retry").await;
+    let other = todo(&td, "handled immediately").await;
+    reply(
+        &fake,
+        json!([
+            {"id":t.id,"action":"done","explanation":"secret value"},
+            {"id":other.id,"action":"wait","reason":"Already handled"},
+        ]),
+    );
+    reply(&fake, json!([{"id":t.id,"action":"done","reason":"Finished"}]));
+    let run = run_now(&td, false).await;
+    assert_eq!(run.result, TwinRunResult::Done);
+    assert_eq!(run.judge_calls.len(), 2);
+    assert_eq!(td.ctx.judge.used_today().await.unwrap(), 2);
+    {
+        let requests = fake.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].system, requests[1].system);
+        assert!(requests[0].prompt.contains(&other.id));
+        assert!(requests[1].prompt.contains(&format!("id: {}", t.id)));
+        assert!(requests[1].prompt.contains(&json!([t.id, "reason:missing"]).to_string()));
+        assert!(requests[1].prompt.contains("non-empty string"));
+        for not_sent in [&other.id, "secret value", "explanation"] {
+            assert!(!requests[1].prompt.contains(not_sent));
+        }
+    }
+    assert_eq!(run.decisions.len(), 3);
+    let d = &run.decisions[0];
+    assert_eq!(d.todo_id, t.id);
+    assert_eq!(d.action, TwinAction::Done);
+    assert!(d.reason.is_empty());
+    assert_eq!(d.skip_reason, Some(TwinSkipReason::Invalid));
+    assert_eq!(d.skip_detail.as_deref(), Some("reason:missing"));
+    assert_eq!(run.decisions[1].todo_id, other.id);
+    assert_eq!(run.decisions[2].todo_id, t.id);
+    assert_eq!(run.decisions[2].outcome, TwinDecisionOutcome::Executed);
+    assert_eq!(run.decisions[2].skip_detail, None);
+    assert_eq!(td.ctx.store.todo_get(&t.id).await.unwrap().unwrap().handler, TodoHandler::Me);
+    assert_eq!(
+        decision_history(&td, &t).await,
+        [TodoEventData::TwinDecision {
+            run_id: run.id.clone(),
+            action: TwinAction::Done,
+            reason: "Finished".into(),
+            skip_reason: None,
+            skip_detail: None,
+        }]
+    );
+    let audit = td.ctx.audit.query(None, None, 100).await;
+    let decisions: Vec<_> =
+        audit.iter().filter(|e| e.action == "twin.decision" && e.target.as_deref() == Some(&t.id)).collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].detail["outcome"], "executed");
+    assert_eq!(decisions[0].detail["run_id"], run.id);
+    assert!(decisions[0].detail.get("skip_detail").is_none());
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn retry_still_invalid_is_final_and_cannot_execute_another_id() {
+    let (td, fake) = fixture(false).await;
+    let t = todo(&td, "needs retry").await;
+    let other = todo(&td, "not retried").await;
+    reply(&fake, json!([{"id":t.id,"action":"wait"}]));
+    reply(
+        &fake,
+        json!([
+            {"id":other.id,"action":"done","reason":"Wrong item"},
+            {"id":t.id,"action":"dispatch","reason":false},
+            {"id":t.id,"action":"done","reason":false},
+        ]),
+    );
+    let run = run_now(&td, false).await;
+    assert_eq!(run.decisions.len(), 4);
+    assert_eq!(run.judge_calls.len(), 2);
+    assert_eq!(fake.requests.lock().unwrap().len(), 2);
+    let foreign = &run.decisions[1];
+    assert_eq!(foreign.skip_reason, Some(TwinSkipReason::OutOfScope));
+    assert_eq!(foreign.skip_detail, None);
+    assert!(decision_history(&td, &other).await.is_empty());
+    assert_eq!(td.ctx.store.todo_get(&other.id).await.unwrap().unwrap().handler, TodoHandler::Twin);
+    assert_eq!(run.decisions[2].skip_detail.as_deref(), Some("reason:type"));
+    assert_eq!(
+        decision_history(&td, &t).await,
+        [TodoEventData::TwinDecision {
+            run_id: run.id,
+            action: TwinAction::Dispatch,
+            reason: String::new(),
+            skip_reason: Some(TwinSkipReason::Invalid),
+            skip_detail: Some("reason:type".into()),
+        }]
+    );
+    let audit = td.ctx.audit.query(None, None, 100).await;
+    let decisions: Vec<_> = audit.iter().filter(|e| e.action == "twin.decision").collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].target.as_deref(), Some(t.id.as_str()));
+    assert_eq!(decisions[0].detail["skip_reason"], "invalid");
+    assert_eq!(decisions[0].detail["skip_detail"], "reason:type");
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn unavailable_or_missing_retry_publishes_the_original_decision() {
+    for (retry, calls, result) in [
+        (None, 1, TwinRunResult::Done),
+        (Some(Err(CallError::Network)), 2, TwinRunResult::Done),
+        (Some(Ok(JudgeReply { text: "bad output".into(), ..Default::default() })), 2, TwinRunResult::Done),
+        (Some(Ok(JudgeReply { text: r#"{"items":[]}"#.into(), ..Default::default() })), 2, TwinRunResult::Done),
+        (Some(Err(CallError::Cancelled)), 2, TwinRunResult::Cancelled),
+    ] {
+        let (td, fake) = fixture(false).await;
+        let t = todo(&td, "needs retry").await;
+        let other = todo(&td, "can execute").await;
+        reply(&fake, json!([{"id":t.id,"action":"wait"}, {"id":other.id,"action":"done","reason":"Finished"}]));
+        if let Some(retry) = retry {
+            fake.push(retry);
+        } else {
+            crate::config::set_value(&td.paths, "judge.daily_calls", "1").unwrap();
+            td.ctx.config.reload().unwrap();
+        }
+        let run = run_now(&td, false).await;
+        assert_eq!(run.result, result);
+        assert_eq!(
+            run.error.as_ref().map(|e| e.code),
+            (result == TwinRunResult::Cancelled).then_some(JudgeErrorCode::Cancelled)
+        );
+        assert_eq!(run.judge_calls.len(), calls);
+        assert_eq!(fake.requests.lock().unwrap().len(), calls);
+        assert_eq!(run.decisions.len(), 2);
+        assert_eq!(run.decisions[1].outcome, TwinDecisionOutcome::Executed);
+        assert_eq!(
+            decision_history(&td, &t).await,
+            [TodoEventData::TwinDecision {
+                run_id: run.id,
+                action: TwinAction::Wait,
+                reason: String::new(),
+                skip_reason: Some(TwinSkipReason::Invalid),
+                skip_detail: Some("reason:missing".into()),
+            }]
+        );
+        td.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn retry_can_ask_advisor_but_does_not_retry_the_advisor_plan() {
+    let (td, fake) = fixture(false).await;
+    let t = todo(&td, "needs advice").await;
+    reply(&fake, json!([{"id":t.id,"action":"wait"}]));
+    reply(&fake, json!([{"id":t.id,"action":"ask_advisor","reason":"Unsure","question":"How?"}]));
+    fake.push(Ok(JudgeReply { text: "Use approach A".into(), ..Default::default() }));
+    reply(&fake, json!([{"id":t.id,"action":"done"}]));
+    let run = run_now(&td, false).await;
+    assert_eq!(run.result, TwinRunResult::Done);
+    assert_eq!(run.judge_calls.len(), 4);
+    assert_eq!(run.decisions.len(), 3);
+    assert_eq!(run.decisions[1].action, TwinAction::AskAdvisor);
+    assert_eq!(run.decisions[1].outcome, TwinDecisionOutcome::Executed);
+    assert_eq!(run.decisions[2].action, TwinAction::Done);
+    assert_eq!(run.decisions[2].skip_detail.as_deref(), Some("reason:missing"));
+    let events = decision_history(&td, &t).await;
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|e| !matches!(e, TodoEventData::TwinDecision { action: TwinAction::Wait, .. })));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn dry_run_retries_formats_and_shares_dispatch_capacity() {
+    let (td, fake) = fixture(false).await;
+    let t = todo(&td, "needs retry").await;
+    let other = todo(&td, "gets the slot").await;
+    set(
+        &td.ctx,
+        &Caller::local_cli(),
+        TwinSetParams { paused: Some(true), max_sessions: Some(1), ..Default::default() },
+    )
+    .await
+    .unwrap();
+    reply(&fake, json!([{"id":t.id,"action":"dispatch"}, {"id":other.id,"action":"dispatch","reason":"Ready"}]));
+    reply(&fake, json!([{"id":t.id,"action":"dispatch","reason":"Also ready"}]));
+    let run = dry_run(&td.ctx, &Caller::local_cli()).await.unwrap().run;
+    assert!(run.dry_run);
+    assert_eq!(run.result, TwinRunResult::Done);
+    assert_eq!(run.judge_calls.len(), 2);
+    assert_eq!(td.ctx.judge.used_today().await.unwrap(), 2);
+    assert_eq!(run.decisions.len(), 3);
+    assert_eq!(run.decisions[0].skip_detail.as_deref(), Some("reason:missing"));
+    assert_eq!(run.decisions[1].outcome, TwinDecisionOutcome::Executed);
+    assert_eq!(run.decisions[2].skip_reason, Some(TwinSkipReason::NoCapacity));
+    assert!(decision_history(&td, &t).await.is_empty());
+    assert!(decision_history(&td, &other).await.is_empty());
+    assert!(td.ctx.sessions.list(Default::default()).await.sessions.is_empty());
     td.shutdown().await;
 }
 
@@ -490,6 +818,7 @@ async fn advisor_retriages_only_that_item_and_only_once() {
     assert_eq!(result.judge_calls.len(), 3);
     assert_eq!(result.decisions.len(), 2);
     assert_eq!(result.decisions[1].skip_reason, Some(TwinSkipReason::Invalid));
+    assert_eq!(result.decisions[1].skip_detail.as_deref(), Some("advisor:repeated"));
     let req = fake.requests.lock().unwrap()[2].clone();
     assert!(req.prompt.contains("Use approach A"));
     assert!(!req.prompt.contains(&other.id));
@@ -498,10 +827,10 @@ async fn advisor_retriages_only_that_item_and_only_once() {
 
 #[tokio::test]
 async fn advisor_retriage_failure_skips_only_that_item() {
-    for next in [
-        Err(CallError::Network),
-        Ok(JudgeReply { text: "not a plan".into(), ..Default::default() }),
-        Ok(JudgeReply { text: "{\"items\":{}}".into(), ..Default::default() }),
+    for (next, detail) in [
+        (Err(CallError::Network), "advisor:triage_failed"),
+        (Ok(JudgeReply { text: "not a plan".into(), ..Default::default() }), "advisor:bad_output"),
+        (Ok(JudgeReply { text: r#"{"items":[]}"#.into(), ..Default::default() }), "advisor:no_decision"),
     ] {
         let (td, fake) = fixture(false).await;
         let t = todo(&td, "needs advice").await;
@@ -523,6 +852,8 @@ async fn advisor_retriage_failure_skips_only_that_item() {
         assert_eq!(run.decisions[1].todo_id, t.id);
         assert_eq!(run.decisions[1].outcome, TwinDecisionOutcome::Skipped);
         assert_eq!(run.decisions[1].skip_reason, Some(TwinSkipReason::Invalid));
+        assert_eq!(run.decisions[1].skip_detail.as_deref(), Some(detail));
+        assert!(run.decisions[1].reason.is_empty());
         assert_eq!(run.decisions[2].todo_id, other.id);
         assert_eq!(run.decisions[2].action, TwinAction::Done);
         assert_eq!(run.decisions[2].outcome, TwinDecisionOutcome::Executed);
@@ -1528,6 +1859,7 @@ fn decision(action: TwinAction, outcome: TwinDecisionOutcome) -> TwinDecision {
         rules: vec![],
         outcome,
         skip_reason: None,
+        skip_detail: None,
         session_id: None,
         question_id: None,
         note: None,

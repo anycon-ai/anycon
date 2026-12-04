@@ -260,6 +260,14 @@ fn print_link(l: &TwinLink) {
 fn label<T: serde::Serialize>(v: T) -> String {
     serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
 }
+
+pub(crate) fn skip_label(reason: TwinSkipReason, detail: Option<&str>) -> String {
+    let reason = label(reason);
+    match detail {
+        Some(detail) => format!("{reason}: {}", sanitize_label(detail, 100, "?")),
+        None => reason,
+    }
+}
 /// 状态输出里运行状态那几行（唤醒、排队）怎么打印。
 #[derive(Clone, Copy, PartialEq)]
 enum View {
@@ -338,7 +346,7 @@ fn print_run(r: &TwinRun) {
             sanitize_label(&d.todo_id, 80, "?"),
             label(d.action),
             label(d.outcome),
-            d.skip_reason.map(|s| format!(" ({})", label(s))).unwrap_or_default(),
+            d.skip_reason.map(|s| format!(" ({})", skip_label(s, d.skip_detail.as_deref()))).unwrap_or_default(),
             visible(&d.reason).replace('\n', "\n        ")
         );
     }

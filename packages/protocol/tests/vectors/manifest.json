@@ -897,6 +897,27 @@
     }
   },
   {
+    "name": "rpc_todo_twin_decision_skipped",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "todo.event",
+      "params": {
+        "event": {
+          "action": "wait",
+          "kind": "twin_decision",
+          "reason": "",
+          "run_id": "r",
+          "seq": 2,
+          "skip_detail": "reason:missing",
+          "skip_reason": "invalid",
+          "ts_ms": 4
+        },
+        "todo_id": "t"
+      }
+    }
+  },
+  {
     "name": "rpc_twin_answer",
     "type": "rpc",
     "value": {
@@ -953,13 +974,23 @@
               ],
               "skip_reason": "no_capacity",
               "todo_id": "t"
+            },
+            {
+              "action": "wait",
+              "outcome": "skipped",
+              "reason": "",
+              "rules": [],
+              "skip_detail": "reason:missing",
+              "skip_reason": "invalid",
+              "todo_id": "other"
             }
           ],
           "dry_run": true,
           "finished_ms": 2,
           "id": "r",
           "items": [
-            "t"
+            "t",
+            "other"
           ],
           "judge_calls": [
             "j"
@@ -1012,13 +1043,23 @@
               ],
               "skip_reason": "no_capacity",
               "todo_id": "t"
+            },
+            {
+              "action": "wait",
+              "outcome": "skipped",
+              "reason": "",
+              "rules": [],
+              "skip_detail": "reason:missing",
+              "skip_reason": "invalid",
+              "todo_id": "other"
             }
           ],
           "dry_run": true,
           "finished_ms": 2,
           "id": "r",
           "items": [
-            "t"
+            "t",
+            "other"
           ],
           "judge_calls": [
             "j"
@@ -1407,13 +1448,23 @@
                 ],
                 "skip_reason": "no_capacity",
                 "todo_id": "t"
+              },
+              {
+                "action": "wait",
+                "outcome": "skipped",
+                "reason": "",
+                "rules": [],
+                "skip_detail": "reason:missing",
+                "skip_reason": "invalid",
+                "todo_id": "other"
               }
             ],
             "dry_run": true,
             "finished_ms": 2,
             "id": "r",
             "items": [
-              "t"
+              "t",
+              "other"
             ],
             "judge_calls": [
               "j"

@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Collapsible } from 'radix-ui'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import type { TwinRun } from '@/protocol'
+import type { TwinRun, TwinSkipReason } from '@/protocol'
 import { shortNodeId } from '@/lib/ids'
 import { formatDateTime } from '@/lib/format'
 import { describeError } from '@/lib/errors'
@@ -24,7 +24,9 @@ export function Decisions({ nodeId, run }: { nodeId: string; run: TwinRun }) {
   const todos = useTodos((s) => s.nodes[nodeId]?.items)
   return (
     <div className="space-y-2">
-      <p className="text-xs text-fg-subtle">{t('twin.agentWritten')}</p>
+      {run.decisions.some((d) => d.reason || d.note || d.question || d.options?.length) ? (
+        <p className="text-xs text-fg-subtle">{t('twin.agentWritten')}</p>
+      ) : null}
       {run.error ? <p role="alert">{t(`twin.errors.${run.error.code}`, { status: run.error.status ?? '?' })}</p> : null}
       <ul className="space-y-2">
         {run.decisions.map((d, i) => (
@@ -34,7 +36,7 @@ export function Decisions({ nodeId, run }: { nodeId: string; run: TwinRun }) {
             </Link>
             <p>{t(`twin.action.${d.action}`)}</p>
             {d.node ? <DecisionNode id={d.node} /> : null}
-            <p className="whitespace-pre-wrap break-words">{d.reason}</p>
+            {d.reason ? <p className="whitespace-pre-wrap break-words">{d.reason}</p> : null}
             {d.action === 'dispatch' && d.note ? (
               <div>
                 <p className="text-xs text-fg-subtle">{t('twin.dispatchNote')}</p>
@@ -47,7 +49,7 @@ export function Decisions({ nodeId, run }: { nodeId: string; run: TwinRun }) {
                 {d.options.map((option, index) => <li key={index} className="whitespace-pre-wrap break-words">{option}</li>)}
               </ul>
             ) : null}
-            {d.outcome === 'skipped' ? <p>{t('twin.skipped', { reason: t(`twin.skip.${d.skip_reason ?? 'unknown'}`) })}</p> : null}
+            {d.outcome === 'skipped' ? <DecisionSkip reason={d.skip_reason} detail={d.skip_detail} /> : null}
             {d.rules.map((id) => (
               <Link key={id} to="/rules" search={{ node: shortNodeId(nodeId, order), rule: id }} className="mr-2 text-accent-text">
                 {t('twin.rules', { rules: id })}
@@ -60,6 +62,17 @@ export function Decisions({ nodeId, run }: { nodeId: string; run: TwinRun }) {
     </div>
   )
 }
+
+export function DecisionSkip({ reason, detail }: { reason?: TwinSkipReason | null; detail?: string | null }) {
+  const { t } = useTranslation()
+  return (
+    <p>
+      {t('twin.skipped', { reason: t(`twin.skip.${reason ?? 'unknown'}`) })}
+      {detail ? <code className="text-xs">{t('twin.skipDetail', { detail })}</code> : null}
+    </p>
+  )
+}
+
 /** 这条决定派到了哪个节点（`node` 缺省是本机，不显示）。 */
 function DecisionNode({ id }: { id: string }) {
   const { t } = useTranslation()

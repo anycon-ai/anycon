@@ -1,5 +1,5 @@
 // 处理人、经过、回答和验收理由均用协议数据与假节点验证。
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeInfo, TodoEvent } from '@/protocol'
@@ -7,7 +7,7 @@ import * as db from '@/db'
 import { nodeEntry, todoItem } from '@/test/factories'
 import { FakeRpc } from '@/test/fakeRpc'
 import { FakeTodoDaemon } from '@/test/fakeTodoDaemon'
-import { FakeTwinDaemon, twinQuestion } from '@/test/fakeTwinDaemon'
+import { FakeTwinDaemon, twinQuestion, twinRun } from '@/test/fakeTwinDaemon'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
@@ -25,6 +25,7 @@ import { TodoDetail } from '@/features/todos/ui/TodoDetail'
 import { FollowUpRuleHost } from '@/features/rules/ui/AlwaysDoThis'
 import { useFollowUp } from '@/features/rules/followUp'
 import { TwinHandlerButton, TwinReviewReason } from './TodoParts'
+import { Decisions } from './Parts'
 import { useTwin } from './store'
 import { syncTwin } from './service'
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn()))
@@ -54,6 +55,43 @@ function LiveHandler({ detail = false }: { detail?: boolean }) {
   return item ? detail ? <TodoDetail item={item} online /> : <TwinHandlerButton item={item} /> : null
 }
 describe('Twin in to-dos', () => {
+  it('shows skipped decisions in history and keeps old decision cards readable', async () => {
+    const events: TodoEvent[] = [
+      { seq: 3, ts_ms: 3, kind: 'twin_decision', run_id: 'r3', action: 'wait', reason: '', skip_reason: 'invalid', skip_detail: 'reason:missing' },
+      { seq: 2, ts_ms: 2, kind: 'twin_decision', run_id: 'r2', action: 'dispatch', reason: 'Ready', skip_reason: 'no_capacity' },
+      { seq: 1, ts_ms: 1, kind: 'twin_decision', run_id: 'r1', action: 'unknown', reason: 'Invalid decision' },
+    ]
+    rpc.handlers['todo.history'] = () => ({ events, has_more: false })
+    const item = { ...todoItem({ id: 't1', handler: 'twin' }), node_id: A, unsynced: false }
+    render(<TodoHistory item={item} />)
+    const [legacy, capacity, invalid] = await screen.findAllByTestId('history-row')
+    expect(invalid).toHaveAttribute('data-kind', 'twin_decision')
+    expect(invalid).toHaveTextContent('Skipped: Invalid decision (reason:missing)')
+    expect(invalid!.querySelector('code')).toHaveTextContent('reason:missing')
+    expect(invalid!.querySelector('p:empty')).toBeNull()
+    expect(within(invalid!).queryByText('Written by an agent')).toBeNull()
+    expect(within(invalid!).getByRole('link', { name: 'Open this run' })).toBeInTheDocument()
+    expect(capacity).toHaveTextContent('Skipped: No available session slots')
+    expect(capacity).toHaveTextContent('Ready')
+    expect(legacy).toHaveTextContent('Written by an agent')
+    expect(legacy).toHaveTextContent('Invalid decision')
+    expect(legacy).not.toHaveTextContent('Skipped:')
+  })
+
+  it('shows validation codes in run details without blank reasons', () => {
+    const base = { todo_id: 't1', rules: [], outcome: 'skipped' as const, skip_reason: 'invalid' as const }
+    render(<Decisions nodeId={A} run={twinRun({ decisions: [
+      { ...base, action: 'wait', reason: '', skip_detail: 'reason:missing' },
+      { ...base, action: 'unknown', reason: 'Invalid decision' },
+    ] })} />)
+    const [invalid, legacy] = screen.getAllByTestId('twin-decision')
+    expect(invalid).toHaveTextContent('Skipped: Invalid decision (reason:missing)')
+    expect(invalid!.querySelector('code')).toHaveTextContent('reason:missing')
+    expect(invalid!.querySelector('p:empty')).toBeNull()
+    expect(within(legacy!).getByText('Invalid decision')).toBeInTheDocument()
+    expect(within(legacy!).getByText('Skipped: Invalid decision')).toBeInTheDocument()
+  })
+
   it('gives a reviewed item to Twin and takes it back', async () => {
     const id = '11111111-2222-4333-8444-555555555555'
     daemon.seed(todoItem({ id }))

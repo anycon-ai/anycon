@@ -844,6 +844,8 @@ export type TodoEvent1 =
       kind: "twin_decision";
       reason: string;
       run_id: string;
+      skip_detail?: string | null;
+      skip_reason?: TwinSkipReason | null;
     }
   | {
       kind: "twin_question";
@@ -900,6 +902,8 @@ export type TodoEvent1 =
       kind: "unknown";
     };
 export type TwinAction = "dispatch" | "ask_user" | "ask_advisor" | "wait" | "hand_back" | "done" | "unknown";
+export type TwinSkipReason =
+  ("invalid" | "out_of_scope" | "no_capacity" | "budget" | "unknown") | "remote_unavailable" | "remote_refused";
 /**
  * [`TodoEventData::PrEvent`] 的种类。
  */
@@ -953,6 +957,8 @@ export type TodoEventData =
       kind: "twin_decision";
       reason: string;
       run_id: string;
+      skip_detail?: string | null;
+      skip_reason?: TwinSkipReason | null;
     }
   | {
       kind: "twin_question";
@@ -1009,8 +1015,6 @@ export type TodoEventData =
       kind: "unknown";
     };
 export type TwinDecisionOutcome = "executed" | "skipped" | "unknown";
-export type TwinSkipReason =
-  ("invalid" | "out_of_scope" | "no_capacity" | "budget" | "unknown") | "remote_unavailable" | "remote_refused";
 export type TwinRunResult = "done" | "idle" | "budget" | "failed" | "cancelled" | "unknown";
 export type TwinTrigger = ("todo" | "session" | "answer" | "tick" | "manual" | "unknown") | "pr";
 export type TwinState = "running" | "idle" | "paused" | "disabled" | "not_configured" | "budget" | "unknown";
@@ -4530,6 +4534,10 @@ export interface TwinDecision {
   reason: string;
   rules: string[];
   session_id?: string | null;
+  /**
+   * `invalid` 时由 daemon 生成的检查代码（docs/spec/daemon.md § 26.4）。
+   */
+  skip_detail?: string | null;
   skip_reason?: TwinSkipReason | null;
   todo_id: string;
 }

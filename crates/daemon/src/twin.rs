@@ -887,34 +887,161 @@ struct Candidate {
     /// 派发到哪个 Twin 连接的节点（节点表里的 id）；缺省 = 本机。
     node: Option<String>,
 }
-fn legal(p: &Candidate) -> bool {
-    if p.id.is_empty() || p.reason.trim().is_empty() || p.reason.chars().count() > 500 || p.rules.len() > 300 {
-        return false;
+// 字段类型和缺省值由 Candidate 的反序列化决定；失败时只报告固定的字段名和问题。
+// 反序列化错误本身可能带有模型写的值。
+enum CandidateField {
+    String,
+    Action,
+    Strings,
+    OptionalString,
+}
+const CANDIDATE_FIELDS: &[(&str, CandidateField)] = &[
+    ("id", CandidateField::String),
+    ("action", CandidateField::Action),
+    ("reason", CandidateField::String),
+    ("rules", CandidateField::Strings),
+    ("project", CandidateField::OptionalString),
+    ("note", CandidateField::OptionalString),
+    ("question", CandidateField::OptionalString),
+    ("options", CandidateField::Strings),
+    ("node", CandidateField::OptionalString),
+];
+
+fn candidate_type_detail(value: &Value) -> String {
+    let Some(entry) = value.as_object() else {
+        return "entry:type".into();
+    };
+    for (key, field) in CANDIDATE_FIELDS {
+        let Some(member) = entry.get(*key) else {
+            if matches!(field, CandidateField::String | CandidateField::Action) {
+                return format!("{key}:missing");
+            }
+            continue;
+        };
+        let valid = match field {
+            CandidateField::String => member.is_string(),
+            CandidateField::Action => TwinAction::deserialize(member).is_ok(),
+            CandidateField::Strings => member.as_array().is_some_and(|v| v.iter().all(Value::is_string)),
+            CandidateField::OptionalString => member.is_null() || member.is_string(),
+        };
+        if !valid {
+            return format!("{key}:type");
+        }
     }
-    let question_ok = |limit| p.question.as_ref().is_some_and(|q| !q.trim().is_empty() && q.len() <= limit);
-    if p.node.is_some() && p.action != TwinAction::Dispatch {
-        return false;
+    "entry:type".into()
+}
+
+fn candidate(value: &Value) -> std::result::Result<Candidate, String> {
+    let p = serde_json::from_value::<Candidate>(value.clone()).map_err(|_| candidate_type_detail(value))?;
+    if let Some(detail) = candidate_detail(&p) {
+        return Err(detail.into());
     }
+    Ok(p)
+}
+
+fn candidate_detail(p: &Candidate) -> Option<&'static str> {
+    if p.id.is_empty() {
+        return Some("id:empty");
+    }
+    if p.reason.trim().is_empty() {
+        return Some("reason:empty");
+    }
+    if p.reason.chars().count() > 500 {
+        return Some("reason:too_long");
+    }
+    if p.rules.len() > 300 {
+        return Some("rules:too_many");
+    }
+    let question_detail = |limit| match p.question.as_deref() {
+        None => Some("question:missing"),
+        Some(q) if q.trim().is_empty() => Some("question:empty"),
+        Some(q) if q.len() > limit => Some("question:too_long"),
+        Some(_) => None,
+    };
+    let project = p.project.is_some().then_some("project:not_allowed");
+    let note = p.note.is_some().then_some("note:not_allowed");
+    let question = p.question.is_some().then_some("question:not_allowed");
+    let options = (!p.options.is_empty()).then_some("options:not_allowed");
     match p.action {
-        TwinAction::Dispatch => {
-            p.question.is_none()
-                && p.options.is_empty()
-                && p.note.as_ref().is_none_or(|n| n.len() <= 2048)
-                && p.node.as_ref().is_none_or(|n| !n.is_empty() && n.len() <= 100)
-        }
-        TwinAction::AskUser => {
-            question_ok(1024)
-                && p.options.len() <= 5
-                && p.options.iter().all(|o| !o.trim().is_empty() && o.chars().count() <= 100)
-                && p.project.is_none()
-                && p.note.is_none()
-        }
-        TwinAction::AskAdvisor => question_ok(2048) && p.options.is_empty() && p.project.is_none() && p.note.is_none(),
-        TwinAction::Wait | TwinAction::HandBack | TwinAction::Done => {
-            p.project.is_none() && p.note.is_none() && p.question.is_none() && p.options.is_empty()
-        }
-        TwinAction::Unknown => false,
+        TwinAction::Unknown => Some("action:unknown"),
+        action if p.node.is_some() && action != TwinAction::Dispatch => Some("node:not_allowed"),
+        TwinAction::Dispatch => question.or(options).or_else(|| {
+            if p.note.as_ref().is_some_and(|n| n.len() > 2048) {
+                Some("note:too_long")
+            } else {
+                match p.node.as_deref() {
+                    Some("") => Some("node:empty"),
+                    Some(n) if n.len() > 100 => Some("node:too_long"),
+                    _ => None,
+                }
+            }
+        }),
+        TwinAction::AskUser => question_detail(1024)
+            .or_else(|| (p.options.len() > 5).then_some("options:too_many"))
+            .or_else(|| {
+                p.options.iter().find_map(|option| {
+                    if option.trim().is_empty() {
+                        Some("options:empty")
+                    } else {
+                        (option.chars().count() > 100).then_some("options:too_long")
+                    }
+                })
+            })
+            .or(project)
+            .or(note),
+        TwinAction::AskAdvisor => question_detail(2048).or(options).or(project).or(note),
+        TwinAction::Wait | TwinAction::HandBack | TwinAction::Done => project.or(note).or(question).or(options),
     }
+}
+
+fn unknown_keys(value: Option<&Value>) -> (Vec<&str>, usize) {
+    let mut keys = vec![];
+    let mut omitted = 0;
+    if let Some(entry) = value.and_then(Value::as_object) {
+        for key in entry.keys().filter(|k| CANDIDATE_FIELDS.iter().all(|(known, _)| known != k)) {
+            if keys.len() < 8
+                && (1..=32).contains(&key.len())
+                && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                keys.push(key.as_str());
+            } else {
+                omitted += 1;
+            }
+        }
+    }
+    (keys, omitted)
+}
+
+fn reject_invalid(run: &TwinRun, d: &mut TwinDecision, detail: String, value: Option<&Value>) {
+    let (unknown_keys, unknown_keys_omitted) = unknown_keys(value);
+    // 回复里的 id 可能是任意文字，只记 daemon 已知的 id。
+    let todo_id = run.items.iter().find(|id| *id == &d.todo_id).map_or("", String::as_str);
+    tracing::warn!(run_id=%run.id, todo_id, detail, ?unknown_keys, unknown_keys_omitted, "invalid twin decision");
+    d.skip_reason = Some(TwinSkipReason::Invalid);
+    d.skip_detail = Some(detail);
+}
+
+fn decision_entry(id: String, action: TwinAction, reason: &str) -> TwinDecision {
+    TwinDecision {
+        todo_id: id,
+        action,
+        reason: truncate_utf8(reason, 2000).0,
+        rules: vec![],
+        outcome: TwinDecisionOutcome::Skipped,
+        skip_reason: None,
+        skip_detail: None,
+        session_id: None,
+        question_id: None,
+        note: None,
+        question: None,
+        options: vec![],
+        project: None,
+        node: None,
+    }
+}
+
+fn entry_id(value: &Value) -> Option<&str> {
+    value.get("id").and_then(Value::as_str)
 }
 
 async fn judge(
@@ -984,7 +1111,7 @@ async fn run_inner(c: &Ctx, run: &mut TwinRun) -> std::result::Result<(), CallEr
     // 节点表（§ 27.4）：每次唤醒问一遍每条在线的 Twin 连接（`twin.peer_status`）
     let nodes = c.twin_links.table(c).await;
     let (req, ids) = request(c, &s, &todos, None, nodes.as_ref()).await.map_err(|_| CallError::Internal)?;
-    let mut considered = ids;
+    let mut considered = ids.clone();
     for id in &run.items {
         if !considered.contains(id) {
             considered.push(id.clone());
@@ -1004,160 +1131,305 @@ async fn run_inner(c: &Ctx, run: &mut TwinRun) -> std::result::Result<(), CallEr
         Err(ServiceError::Call(e)) => return Err(e),
         Err(_) => return Err(CallError::Internal),
     };
-    let plans = parse(&text)?;
-    let mut seen = HashSet::new();
-    let mut planned_dispatches = 0u32;
-    for value in plans {
-        if *c.shutdown_tx.borrow() {
-            return Err(CallError::Cancelled);
+    let mut triage = Triage { c, run, nodes: nodes.as_ref(), planned_dispatches: 0, pending: vec![] };
+    let result = match triage.apply_plans(parse(&text)?, &ids, false).await {
+        Ok(()) => triage.retry_format_failures().await,
+        Err(e) => Err(e),
+    };
+    // 取消或处理出错时，已经收到但没被替代的决定也要进「经过」。
+    let history = triage.publish_pending().await;
+    result.and(history)
+}
+
+/// 运行记录一直保存全部决定；只推迟待重试决定的「经过」和审计。
+struct PendingDecision {
+    original: usize,
+    retry: Option<usize>,
+}
+
+struct Triage<'a> {
+    c: &'a Ctx,
+    run: &'a mut TwinRun,
+    nodes: Option<&'a crate::twin_link::PeerTable>,
+    planned_dispatches: u32,
+    pending: Vec<PendingDecision>,
+}
+
+impl Triage<'_> {
+    async fn retry_format_failures(&mut self) -> std::result::Result<(), CallError> {
+        if self.pending.is_empty() {
+            return Ok(());
         }
-        let mut value = value;
-        let mut advised = false;
-        loop {
-            let candidate = serde_json::from_value::<Candidate>(value.clone());
-            let id = value.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-            let mut d = TwinDecision {
-                todo_id: id.clone(),
-                action: candidate.as_ref().map(|p| p.action).unwrap_or(TwinAction::Unknown),
-                reason: truncate_utf8(value.get("reason").and_then(Value::as_str).unwrap_or("Invalid decision"), 2000)
-                    .0,
-                rules: vec![],
-                outcome: TwinDecisionOutcome::Skipped,
-                skip_reason: None,
-                session_id: None,
-                question_id: None,
-                note: None,
-                question: None,
-                options: vec![],
-                project: None,
-                node: None,
-            };
-            let valid = run.items.contains(&id) && (!seen.contains(&id) || advised);
-            let fresh = c.store.todo_get(&id).await.map_err(|_| CallError::Internal)?;
-            let scope = c.store.twin_scope(LOCAL).await.map_err(|_| CallError::Internal)?;
-            let skip = if !candidate.as_ref().is_ok_and(legal) {
-                Some(TwinSkipReason::Invalid)
-            } else if !valid
-                || !fresh.as_ref().is_some_and(|t| in_scope(c, &scope, t))
-                || !(if run.dry_run { plannable(c, &scope) } else { enabled(c, &scope) })
-            {
-                Some(TwinSkipReason::OutOfScope)
-            } else {
-                None
-            };
-            if let Some(skip) = skip {
-                d.skip_reason = Some(skip);
-                record_decision(c, run, d).await.map_err(|_| CallError::Internal)?;
-                break;
-            }
-            seen.insert(id.clone());
-            let mut p = candidate.unwrap();
-            if let Some(project) = &p.project {
-                if let Ok(normalized) = crate::todos::check_project(project) {
-                    p.project = Some(normalized);
+        let c = self.c;
+        let scope = c.store.twin_scope(LOCAL).await.map_err(|_| CallError::Internal)?;
+        if !(if self.run.dry_run { plannable(c, &scope) } else { enabled(c, &scope) }) {
+            return Ok(());
+        }
+        let mut todos = vec![];
+        for pending in &self.pending {
+            let d = &self.run.decisions[pending.original];
+            if let Some(todo) = c.store.todo_get(&d.todo_id).await.map_err(|_| CallError::Internal)? {
+                if in_scope(c, &scope, &todo) {
+                    todos.push(todo);
                 }
             }
-            let todo = fresh.unwrap();
-            d.rules = p.rules.clone();
-            d.note = p.note.clone();
-            d.question = p.question.clone();
-            d.options = p.options.clone();
-            d.project = p.project.clone();
-            d.node = p.node.clone();
-            let skip = validate_action(c, &scope, &todo, &p).await.map_err(|_| CallError::Internal)?;
-            if let Some(skip) = skip {
-                d.skip_reason = Some(skip);
-                record_decision(c, run, d).await.map_err(|_| CallError::Internal)?;
-                break;
+        }
+        if todos.is_empty() {
+            return Ok(());
+        }
+        crate::todo_dispatch::fill_activity(&c.sessions, &mut todos).await;
+        let (mut req, ids) = request(c, &scope, &todos, None, self.nodes).await.map_err(|_| CallError::Internal)?;
+        let details: Vec<_> = self
+            .pending
+            .iter()
+            .map(|pending| &self.run.decisions[pending.original])
+            .filter(|d| ids.contains(&d.todo_id))
+            .map(|d| (&d.todo_id, &d.skip_detail))
+            .collect();
+        req.prompt.push_str(&format!(
+            "\n\nFor each invalid entry from the previous reply listed here by item ID and validation code {}, return a complete entry with reason as a non-empty string.",
+            json!(details)
+        ));
+        let text = match judge(c, Position::Triage, req, self.run).await {
+            Ok(text) => text,
+            Err(ServiceError::Call(CallError::Cancelled)) => return Err(CallError::Cancelled),
+            Err(_) => return Ok(()),
+        };
+        if let Ok(plans) = parse(&text) {
+            self.apply_plans(plans, &ids, true).await?;
+        }
+        Ok(())
+    }
+
+    fn pending_for(&self, id: &str) -> Option<usize> {
+        self.pending.iter().position(|pending| self.run.decisions[pending.original].todo_id == id)
+    }
+
+    async fn record(&mut self, decision: TwinDecision, publish: bool) -> std::result::Result<(), CallError> {
+        if publish {
+            let pending = self.pending_for(&decision.todo_id);
+            record_decision(self.c, self.run, decision).await.map_err(|_| CallError::Internal)?;
+            if let Some(i) = pending {
+                self.pending.remove(i);
             }
-            if run.dry_run {
-                if p.action == TwinAction::Dispatch {
-                    let status = get(c).await.map_err(|_| CallError::Internal)?;
-                    d.skip_reason =
-                        if status.today.dispatches.saturating_add(planned_dispatches) >= scope.daily_dispatches {
-                            Some(TwinSkipReason::Budget)
-                        } else if status.working.len().saturating_add(planned_dispatches as usize)
-                            >= scope.max_sessions as usize
-                        {
-                            Some(TwinSkipReason::NoCapacity)
+        } else {
+            save_decision(self.c, self.run, decision).await.map_err(|_| CallError::Internal)?;
+        }
+        Ok(())
+    }
+
+    async fn publish_pending(&mut self) -> std::result::Result<(), CallError> {
+        for pending in self.pending.drain(..) {
+            let d = &self.run.decisions[pending.retry.unwrap_or(pending.original)];
+            publish_decision(self.c, self.run, d).await.map_err(|_| CallError::Internal)?;
+        }
+        Ok(())
+    }
+
+    async fn apply_plans(
+        &mut self,
+        plans: Vec<Value>,
+        ids: &[String],
+        retry: bool,
+    ) -> std::result::Result<(), CallError> {
+        let c = self.c;
+        let mut seen = HashSet::new();
+        let mut duplicates = HashSet::new();
+        let mut named = HashSet::new();
+        for id in plans.iter().filter_map(entry_id) {
+            if !named.insert(id) {
+                duplicates.insert(id.to_owned());
+            }
+        }
+        for mut value in plans {
+            let id = entry_id(&value).unwrap_or_default().to_owned();
+            let in_batch = ids.contains(&id);
+            let mut advised = false;
+            loop {
+                if *c.shutdown_tx.borrow() {
+                    return Err(CallError::Cancelled);
+                }
+                let p = candidate(&value);
+                let action = p.as_ref().map(|p| p.action).unwrap_or_else(|_| {
+                    value.get("action").and_then(|v| TwinAction::deserialize(v).ok()).unwrap_or(TwinAction::Unknown)
+                });
+                let mut d =
+                    decision_entry(id.clone(), action, value.get("reason").and_then(Value::as_str).unwrap_or_default());
+                if retry && !in_batch && !id.is_empty() {
+                    d.skip_reason = Some(TwinSkipReason::OutOfScope);
+                    self.record(d, false).await?;
+                    break;
+                }
+                let publish = !retry || advised || self.pending_for(&id).is_some();
+                let mut p = match p {
+                    Ok(p) => p,
+                    Err(detail) => {
+                        reject_invalid(self.run, &mut d, detail, Some(&value));
+                        let index = self.run.decisions.len();
+                        if retry && !advised {
+                            if let Some(i) = self.pending_for(&id) {
+                                self.pending[i].retry.get_or_insert(index);
+                            }
+                            self.record(d, false).await?;
+                        } else if !retry && !advised && in_batch && !duplicates.contains(&id) {
+                            self.pending.push(PendingDecision { original: index, retry: None });
+                            self.record(d, false).await?;
                         } else {
-                            None
-                        };
-                    if d.skip_reason.is_some() {
-                        record_decision(c, run, d).await.map_err(|_| CallError::Internal)?;
+                            self.record(d, publish).await?;
+                        }
                         break;
                     }
-                    planned_dispatches += 1;
-                }
-                d.outcome = TwinDecisionOutcome::Executed;
-                record_decision(c, run, d).await.map_err(|_| CallError::Internal)?;
-                break;
-            }
-            if p.action == TwinAction::AskAdvisor {
-                if advised {
-                    d.skip_reason = Some(TwinSkipReason::Invalid);
-                    record_decision(c, run, d).await.map_err(|_| CallError::Internal)?;
-                    break;
-                }
-                let used = c.judge.used_today().await.map_err(|_| CallError::Internal)?;
-                if c.judge.daily_calls().saturating_sub(used) < 2 {
-                    d.skip_reason = Some(TwinSkipReason::Budget);
-                    record_decision(c, run, d).await.map_err(|_| CallError::Internal)?;
-                    break;
-                }
-                let (context, _) = request(c, &scope, std::slice::from_ref(&todo), None, nodes.as_ref())
-                    .await
-                    .map_err(|_| CallError::Internal)?;
-                let req = JudgeRequest {
-                    system: ADVISOR_SYSTEM.into(),
-                    prompt: format!("Question: {}\n{}", p.question.as_deref().unwrap(), context.prompt),
                 };
-                match judge(c, Position::Advisor, req, run).await {
-                    Ok(reply) => {
-                        d.outcome = TwinDecisionOutcome::Executed;
-                        record_decision(c, run, d).await.map_err(|_| CallError::Internal)?;
-                        let (req, _) = request(c, &scope, std::slice::from_ref(&todo), Some(&reply), nodes.as_ref())
-                            .await
-                            .map_err(|_| CallError::Internal)?;
-                        let next = match judge(c, Position::Triage, req, run).await {
-                            Ok(text) => parse(&text).unwrap_or_default(),
-                            Err(ServiceError::Call(CallError::Cancelled)) => return Err(CallError::Cancelled),
-                            Err(_) => vec![],
-                        };
-                        value = next
-                            .into_iter()
-                            .find(|v| v.get("id").and_then(Value::as_str) == Some(&id))
-                            .unwrap_or(json!({"id":id}));
+                let valid = self.run.items.contains(&id) && (!seen.contains(&id) || advised);
+                let fresh = c.store.todo_get(&id).await.map_err(|_| CallError::Internal)?;
+                let scope = c.store.twin_scope(LOCAL).await.map_err(|_| CallError::Internal)?;
+                let Some(todo) = fresh.filter(|t| {
+                    valid
+                        && in_scope(c, &scope, t)
+                        && if self.run.dry_run { plannable(c, &scope) } else { enabled(c, &scope) }
+                }) else {
+                    d.skip_reason = Some(TwinSkipReason::OutOfScope);
+                    self.record(d, publish).await?;
+                    break;
+                };
+                seen.insert(id.clone());
+                if let Some(project) = &p.project {
+                    if let Ok(normalized) = crate::todos::check_project(project) {
+                        p.project = Some(normalized);
+                    }
+                }
+                d.rules = p.rules.clone();
+                d.note = p.note.clone();
+                d.question = p.question.clone();
+                d.options = p.options.clone();
+                d.project = p.project.clone();
+                d.node = p.node.clone();
+                let skip = validate_action(c, &scope, &todo, &p).await.map_err(|_| CallError::Internal)?;
+                if let Some(skip) = skip {
+                    match skip {
+                        ActionSkip::Invalid(detail) => reject_invalid(self.run, &mut d, detail.into(), Some(&value)),
+                        ActionSkip::Reason(reason) => d.skip_reason = Some(reason),
+                    }
+                } else if self.run.dry_run {
+                    self.plan(&scope, &mut d).await?;
+                } else if p.action == TwinAction::AskAdvisor {
+                    if let Some(next) = self.ask_advisor(&scope, &todo, d, &value, advised, publish).await? {
+                        value = next;
                         advised = true;
                         continue;
                     }
-                    Err(ServiceError::Call(CallError::Cancelled)) => return Err(CallError::Cancelled),
-                    Err(_) => d.skip_reason = Some(TwinSkipReason::Invalid),
-                }
-            } else {
-                match Box::pin(execute(c, run, &scope, &todo, &p, &mut d)).await {
-                    Ok(()) => d.outcome = TwinDecisionOutcome::Executed,
-                    Err(e) => {
-                        d.skip_reason = Some(match e.data.as_ref().and_then(|d| d.reason.as_deref()) {
-                            Some("out_of_scope") => TwinSkipReason::OutOfScope,
-                            Some("no_capacity") => TwinSkipReason::NoCapacity,
-                            Some("budget") => TwinSkipReason::Budget,
-                            Some("remote_unavailable") => TwinSkipReason::RemoteUnavailable,
-                            Some("remote_refused") => TwinSkipReason::RemoteRefused,
-                            _ => TwinSkipReason::Invalid,
-                        });
-                        tracing::warn!(todo_id=%todo.id,code=?e.stable_code(),"twin action failed");
+                    break;
+                } else {
+                    match Box::pin(execute(c, self.run, &scope, &todo, &p, &mut d)).await {
+                        Ok(()) => d.outcome = TwinDecisionOutcome::Executed,
+                        Err(e) => {
+                            d.skip_reason = match e.data.as_ref().and_then(|d| d.reason.as_deref()) {
+                                Some("out_of_scope") => Some(TwinSkipReason::OutOfScope),
+                                Some("no_capacity") => Some(TwinSkipReason::NoCapacity),
+                                Some("budget") => Some(TwinSkipReason::Budget),
+                                Some("remote_unavailable") => Some(TwinSkipReason::RemoteUnavailable),
+                                Some("remote_refused") => Some(TwinSkipReason::RemoteRefused),
+                                _ => None,
+                            };
+                            if d.skip_reason.is_some() {
+                                tracing::warn!(todo_id=%todo.id,code=?e.stable_code(),"twin action failed");
+                            } else {
+                                let code = json!(e.stable_code());
+                                let detail = format!("execute:{}", code.as_str().unwrap_or("unknown"));
+                                reject_invalid(self.run, &mut d, detail, Some(&value));
+                            }
+                        }
                     }
                 }
+                self.record(d, publish).await?;
+                break;
             }
-            record_decision(c, run, d).await.map_err(|_| CallError::Internal)?;
-            break;
         }
+        Ok(())
     }
-    Ok(())
+
+    async fn plan(&mut self, scope: &TwinScope, d: &mut TwinDecision) -> std::result::Result<(), CallError> {
+        if d.action == TwinAction::Dispatch {
+            let status = get(self.c).await.map_err(|_| CallError::Internal)?;
+            if status.today.dispatches.saturating_add(self.planned_dispatches) >= scope.daily_dispatches {
+                d.skip_reason = Some(TwinSkipReason::Budget);
+                return Ok(());
+            }
+            if status.working.len().saturating_add(self.planned_dispatches as usize) >= scope.max_sessions as usize {
+                d.skip_reason = Some(TwinSkipReason::NoCapacity);
+                return Ok(());
+            }
+            self.planned_dispatches += 1;
+        }
+        d.outcome = TwinDecisionOutcome::Executed;
+        Ok(())
+    }
+
+    async fn ask_advisor(
+        &mut self,
+        scope: &TwinScope,
+        todo: &Todo,
+        mut d: TwinDecision,
+        value: &Value,
+        advised: bool,
+        publish: bool,
+    ) -> std::result::Result<Option<Value>, CallError> {
+        let c = self.c;
+        if advised {
+            reject_invalid(self.run, &mut d, "advisor:repeated".into(), Some(value));
+        } else if c.judge.daily_calls().saturating_sub(c.judge.used_today().await.map_err(|_| CallError::Internal)?) < 2
+        {
+            d.skip_reason = Some(TwinSkipReason::Budget);
+        } else {
+            let todo_slice = std::slice::from_ref(todo);
+            let (context, _) =
+                request(c, scope, todo_slice, None, self.nodes).await.map_err(|_| CallError::Internal)?;
+            let req = JudgeRequest {
+                system: ADVISOR_SYSTEM.into(),
+                prompt: format!("Question: {}\n{}", d.question.as_deref().unwrap(), context.prompt),
+            };
+            match judge(c, Position::Advisor, req, self.run).await {
+                Ok(reply) => {
+                    d.outcome = TwinDecisionOutcome::Executed;
+                    self.record(d, publish).await?;
+                    let (req, _) = request(c, scope, todo_slice, Some(&reply), self.nodes)
+                        .await
+                        .map_err(|_| CallError::Internal)?;
+                    let next = match judge(c, Position::Triage, req, self.run).await {
+                        Ok(text) => match parse(&text) {
+                            Ok(items) => {
+                                items.into_iter().find(|v| entry_id(v) == Some(&todo.id)).ok_or("advisor:no_decision")
+                            }
+                            Err(_) => Err("advisor:bad_output"),
+                        },
+                        Err(ServiceError::Call(CallError::Cancelled)) => return Err(CallError::Cancelled),
+                        Err(_) => Err("advisor:triage_failed"),
+                    };
+                    match next {
+                        Ok(value) => return Ok(Some(value)),
+                        Err(detail) => {
+                            d = decision_entry(todo.id.clone(), TwinAction::Unknown, "");
+                            reject_invalid(self.run, &mut d, detail.into(), None);
+                            self.record(d, publish).await?;
+                            return Ok(None);
+                        }
+                    }
+                }
+                Err(ServiceError::Call(CallError::Cancelled)) => return Err(CallError::Cancelled),
+                Err(_) => reject_invalid(self.run, &mut d, "advisor:call_failed".into(), Some(value)),
+            }
+        }
+        self.record(d, publish).await?;
+        Ok(None)
+    }
 }
 
-async fn validate_action(c: &Ctx, s: &TwinScope, t: &Todo, p: &Candidate) -> Result<Option<TwinSkipReason>> {
+enum ActionSkip {
+    Reason(TwinSkipReason),
+    Invalid(&'static str),
+}
+
+async fn validate_action(c: &Ctx, s: &TwinScope, t: &Todo, p: &Candidate) -> Result<Option<ActionSkip>> {
     if p.action == TwinAction::AskAdvisor {
         let info = c.judge.info();
         if !info
@@ -1165,7 +1437,7 @@ async fn validate_action(c: &Ctx, s: &TwinScope, t: &Todo, p: &Candidate) -> Res
             .as_ref()
             .is_some_and(|name| info.backends.iter().any(|b| &b.name == name && b.problem.is_none()))
         {
-            return Ok(Some(TwinSkipReason::Invalid));
+            return Ok(Some(ActionSkip::Invalid("advisor:unavailable")));
         }
     }
     if p.action != TwinAction::Dispatch {
@@ -1175,37 +1447,40 @@ async fn validate_action(c: &Ctx, s: &TwinScope, t: &Todo, p: &Candidate) -> Res
         return validate_remote(c, s, t, p, node).await;
     }
     let Some(project) = p.project.as_ref().or(t.project.as_ref()) else {
-        return Ok(Some(TwinSkipReason::Invalid));
+        return Ok(Some(ActionSkip::Invalid("project:missing")));
     };
     let project = match crate::todos::check_project(project) {
         Ok(p) => p,
-        Err(_) => return Ok(Some(TwinSkipReason::Invalid)),
+        Err(_) => return Ok(Some(ActionSkip::Invalid("project:invalid"))),
     };
     if !s.projects.iter().any(|a| c.workspace.same_project_name(a, &project)) {
-        return Ok(Some(TwinSkipReason::OutOfScope));
+        return Ok(Some(ActionSkip::Reason(TwinSkipReason::OutOfScope)));
     }
     if settings(c, s).is_err() {
-        return Ok(Some(TwinSkipReason::Invalid));
+        return Ok(Some(ActionSkip::Invalid("dispatch:settings")));
     }
     let status = get(c).await?;
-    Ok(capacity_skip(c, s, status.today.dispatches, status.working.len(), working_item(c, t).await?).await)
+    Ok(capacity_skip(c, s, status.today.dispatches, status.working.len(), working_item(c, t).await?)
+        .await
+        .map(ActionSkip::Reason))
 }
 
 /// 派发到别的节点（§ 27.4）：节点要是一条 Twin 连接，`project` 必填（B 上的项目名，不看 A 这一项的项目，范围由 B 把关）。
 /// A 自己的每日次数和名额照算；A 的 agent 设置不管，B 用它给这条连接定的。
-async fn validate_remote(
-    c: &Ctx,
-    s: &TwinScope,
-    t: &Todo,
-    p: &Candidate,
-    node: &str,
-) -> Result<Option<TwinSkipReason>> {
-    let project_ok = p.project.as_deref().is_some_and(|project| crate::todos::check_project(project).is_ok());
-    if !project_ok || !c.twin_links.knows(node) {
-        return Ok(Some(TwinSkipReason::Invalid));
+async fn validate_remote(c: &Ctx, s: &TwinScope, t: &Todo, p: &Candidate, node: &str) -> Result<Option<ActionSkip>> {
+    let Some(project) = &p.project else {
+        return Ok(Some(ActionSkip::Invalid("project:missing")));
+    };
+    if crate::todos::check_project(project).is_err() {
+        return Ok(Some(ActionSkip::Invalid("project:invalid")));
+    }
+    if !c.twin_links.knows(node) {
+        return Ok(Some(ActionSkip::Invalid("node:unknown")));
     }
     let status = get(c).await?;
-    Ok(capacity_skip(c, s, status.today.dispatches, status.working.len(), working_item(c, t).await?).await)
+    Ok(capacity_skip(c, s, status.today.dispatches, status.working.len(), working_item(c, t).await?)
+        .await
+        .map(ActionSkip::Reason))
 }
 
 /// 每日次数和名额（§ 26.2）：本机 Twin 和 Twin 设备（§ 27.3）共用。`dispatches` 是这个请求方这个本地日已经派发的次数，
@@ -1271,7 +1546,11 @@ pub(crate) async fn dispatch_settings_locked(
         node: None,
     };
     if let Some(skip) = validate_action(c, &scope, t, &candidate).await? {
-        return Err(invalid("dispatch", skip_reason_str(skip)));
+        let reason = match skip {
+            ActionSkip::Reason(reason) => skip_reason_str(reason),
+            ActionSkip::Invalid(_) => "invalid",
+        };
+        return Err(invalid("dispatch", reason));
     }
     settings(c, &scope)
 }
@@ -1305,34 +1584,48 @@ async fn working_item(c: &Ctx, t: &Todo) -> Result<bool> {
 }
 
 async fn record_decision(c: &Ctx, run: &mut TwinRun, d: TwinDecision) -> Result<()> {
-    if !run.dry_run && run.items.contains(&d.todo_id) && c.store.todo_get(&d.todo_id).await.map_err(internal)?.is_some()
-    {
-        let _guard = c.store.todo_lock().lock().await;
-        let ev = c
-            .store
-            .todo_event_append(
-                &d.todo_id,
-                c.judge.clock().now(),
-                TodoEventData::TwinDecision { run_id: run.id.clone(), action: d.action, reason: d.reason.clone() },
-            )
-            .await
-            .map_err(internal)?;
-        broadcast_event(&c.clients, &d.todo_id, ev);
-        c.audit
-            .record(
-                &Caller::twin(&run.requester),
-                "twin.decision",
-                Some(&d.todo_id),
-                json!({"run_id":run.id,"action":d.action,"outcome":d.outcome,"skip_reason":d.skip_reason}),
-            )
-            .await;
-    }
+    publish_decision(c, run, &d).await?;
+    save_decision(c, run, d).await
+}
+
+async fn save_decision(c: &Ctx, run: &mut TwinRun, d: TwinDecision) -> Result<()> {
     // 决定被执行（试跑不算）才算引用了它依据的规则（§ 26.10）
     if !run.dry_run && d.outcome == TwinDecisionOutcome::Executed {
         crate::rules::mark_referenced(&c.store, &d.rules, c.judge.clock().now()).await;
     }
     run.decisions.push(d);
     c.store.save_twin_run(run).await.map_err(internal)
+}
+
+async fn publish_decision(c: &Ctx, run: &TwinRun, d: &TwinDecision) -> Result<()> {
+    if !run.dry_run && run.items.contains(&d.todo_id) {
+        let _guard = c.store.todo_lock().lock().await;
+        if c.store.todo_get(&d.todo_id).await.map_err(internal)?.is_none() {
+            return Ok(());
+        }
+        let ev = c
+            .store
+            .todo_event_append(
+                &d.todo_id,
+                c.judge.clock().now(),
+                TodoEventData::TwinDecision {
+                    run_id: run.id.clone(),
+                    action: d.action,
+                    reason: d.reason.clone(),
+                    skip_reason: d.skip_reason,
+                    skip_detail: d.skip_detail.clone(),
+                },
+            )
+            .await
+            .map_err(internal)?;
+        broadcast_event(&c.clients, &d.todo_id, ev);
+        let mut detail = json!({"run_id":run.id,"action":d.action,"outcome":d.outcome,"skip_reason":d.skip_reason});
+        if let Some(skip_detail) = &d.skip_detail {
+            detail["skip_detail"] = json!(skip_detail);
+        }
+        c.audit.record(&Caller::twin(&run.requester), "twin.decision", Some(&d.todo_id), detail).await;
+    }
+    Ok(())
 }
 
 async fn execute(
@@ -1458,6 +1751,7 @@ async fn dispatch_failed(c: &Ctx, run: &mut TwinRun, caller: &Caller, t: &Todo, 
                 rules: vec![],
                 outcome: TwinDecisionOutcome::Executed,
                 skip_reason: None,
+                skip_detail: None,
                 session_id: None,
                 question_id: None,
                 note: None,
@@ -1805,6 +2099,7 @@ async fn constraints(c: &Ctx, run: &mut TwinRun) -> Result<()> {
                     rules: vec![],
                     outcome: TwinDecisionOutcome::Executed,
                     skip_reason: None,
+                    skip_detail: None,
                     session_id: None,
                     question_id: None,
                     note: None,

@@ -10170,6 +10170,22 @@
             },
             "run_id": {
               "type": "string"
+            },
+            "skip_detail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "skip_reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/TwinSkipReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -10584,6 +10600,22 @@
             },
             "run_id": {
               "type": "string"
+            },
+            "skip_detail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "skip_reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/TwinSkipReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -11812,6 +11844,13 @@
           "type": "array"
         },
         "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skip_detail": {
+          "description": "`invalid` 时由 daemon 生成的检查代码（docs/spec/daemon.md § 26.4）。",
           "type": [
             "string",
             "null"

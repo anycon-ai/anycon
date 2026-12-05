@@ -2,6 +2,7 @@
 // 保留真实握手的形状：XX 三条（initiator / responder / initiator），IK 两条；
 // PSK 不对、responder 公钥不符、传输层 nonce 乱序都会抛错。
 import type { Cpace, FullCrypto, Handshake, Keypair, Role, Transport } from '@/transport/crypto'
+import { MAX_OPENED, OpenError } from '@anycon/protocol'
 
 function rnd(n: number): Uint8Array {
   const b = new Uint8Array(n)
@@ -69,6 +70,23 @@ class FakeTransport implements Transport {
   }
   get remotePublic(): Uint8Array {
     return this.remote
+  }
+  seal(plaintext: Uint8Array, _compressMin?: number): Uint8Array {
+    // 假实现始终使用未压缩消息体，标记仍放在加密明文内部。
+    const sealed = new Uint8Array(1 + plaintext.length)
+    sealed.set(plaintext, 1)
+    return this.encrypt(sealed)
+  }
+  open(ciphertext: Uint8Array): Uint8Array {
+    let sealed: Uint8Array
+    try {
+      sealed = this.decrypt(ciphertext)
+    } catch {
+      throw new OpenError('decrypt failed', false)
+    }
+    if (sealed.length === 0 || sealed[0] !== 0x00) throw new OpenError('malformed sealed message', true)
+    if (sealed.length - 1 > MAX_OPENED) throw new OpenError('opened message exceeds size limit', true)
+    return sealed.slice(1)
   }
   free(): void {}
 }

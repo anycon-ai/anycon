@@ -2105,6 +2105,7 @@
         "workspace": "工作区目录",
         "agents": "Agent",
         "sessions": "会话",
+        "transport": "传输",
         "permissions": "权限",
         "worktree": "Worktree",
         "preview": "预览",
@@ -2129,6 +2130,16 @@
         }
       },
       "keys": {
+        "transport": {
+          "compression": {
+            "label": "压缩 RPC 消息",
+            "hint": "大消息先压缩再加密。客户端下次刷新节点信息后使用这些设置；客户端上传块不压缩。"
+          },
+          "compress_min_bytes": {
+            "label": "压缩起始大小（字节）",
+            "hint": "明文达到此大小时尝试压缩：256–1048576 字节，默认 1024。每条消息独立压缩，仅在消息体变小时使用。"
+          }
+        },
         "workspace": {
           "link_roots": {
             "label": "可以关联的目录",

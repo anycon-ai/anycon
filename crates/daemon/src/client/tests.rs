@@ -235,11 +235,11 @@ async fn a_big_request_is_fragmented_and_a_dropped_fragment_is_resent_with_the_s
             }
             got.push((env.seq, env.body.clone()));
             if let Some(ct) = reasm.push(frame::decode(&env.body).unwrap()).unwrap() {
-                let plain = srv_t.decrypt(&ct).unwrap();
+                let plain = srv_t.open(&ct).unwrap();
                 let RpcMessage::Request(req) = RpcMessage::decode(&plain).unwrap() else { panic!("request expected") };
                 assert_eq!(req.params["blob"].as_str().unwrap().len(), 300_000);
                 let resp = RpcMessage::result(req.id, serde_json::json!({ "ok": true })).encode();
-                let ct = srv_t.encrypt(&resp).unwrap();
+                let ct = srv_t.seal(&resp, None).unwrap();
                 seq += 1;
                 let b =
                     Envelope::new("node-1", "dev-1", K::Data, seq, frame::encode(&ct, 1).remove(0)).encode().unwrap();
@@ -249,7 +249,16 @@ async fn a_big_request_is_fragmented_and_a_dropped_fragment_is_resent_with_the_s
         got.len()
     });
     let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
-    let driver = Driver::new(ws, cli_t, "dev-1".into(), "node-1".into(), 0);
+    let mut driver = Driver::new(ws, cli_t, "dev-1".into(), "node-1".into(), 0);
+    // 分片和背压固定使用远端关闭压缩的设置，保持密文尺寸和片数。
+    driver.chan.node_info = Some(
+        serde_json::from_value(serde_json::json!({
+            "node_id": "node-1", "name": "node", "version": "test", "protocol_version": PROTOCOL_VERSION,
+            "platform": "test", "started_at_ms": 0, "capabilities": anycon_protocol::NodeCapabilities::default(),
+            "transport": {"compression": false, "compress_min_bytes": 1024}
+        }))
+        .unwrap(),
+    );
     let (req_tx, req_rx) = mpsc::unbounded_channel::<Req>();
     let (note_tx, _note_rx) = mpsc::unbounded_channel::<RpcNotification>();
     let run = tokio::spawn(driver.run(req_rx, note_tx));
@@ -323,12 +332,12 @@ async fn sticky_node(
                     for (_, f) in target.read(read_per_tick) {
                         let env = Envelope::decode(&f).unwrap();
                         let Some(ct) = reasm.push(frame::decode(&env.body).unwrap()).expect("fragments arrive in order") else { continue };
-                        let plain = srv_t.decrypt(&ct).expect("the secure channel stays in sync");
+                        let plain = srv_t.open(&ct).expect("the secure channel stays in sync");
                         let RpcMessage::Request(req) = RpcMessage::decode(&plain).unwrap() else { panic!("request expected") };
                         let len = req.params["blob"].as_str().unwrap().len();
                         seen.push(len);
                         let resp = RpcMessage::result(req.id, serde_json::json!({ "len": len })).encode();
-                        let ct = srv_t.encrypt(&resp).unwrap();
+                        let ct = srv_t.seal(&resp, None).unwrap();
                         ctl_seq += 1;
                         let b = Envelope::new("node-1", "dev-1", K::Data, ctl_seq, frame::encode(&ct, ctl_seq as u32).remove(0)).encode().unwrap();
                         ws.send(Message::Binary(b.into())).await.unwrap();
@@ -347,7 +356,16 @@ async fn run_driver(
     blobs: Vec<usize>,
 ) -> (Vec<serde_json::Value>, Duration, String) {
     let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
-    let driver = Driver::new(ws, cli_t, "dev-1".into(), "node-1".into(), 0);
+    let mut driver = Driver::new(ws, cli_t, "dev-1".into(), "node-1".into(), 0);
+    // 分片和背压固定使用远端关闭压缩的设置，保持密文尺寸和片数。
+    driver.chan.node_info = Some(
+        serde_json::from_value(serde_json::json!({
+            "node_id": "node-1", "name": "node", "version": "test", "protocol_version": PROTOCOL_VERSION,
+            "platform": "test", "started_at_ms": 0, "capabilities": anycon_protocol::NodeCapabilities::default(),
+            "transport": {"compression": false, "compress_min_bytes": 1024}
+        }))
+        .unwrap(),
+    );
     let (req_tx, req_rx) = mpsc::unbounded_channel::<Req>();
     let (note_tx, _note_rx) = mpsc::unbounded_channel::<RpcNotification>();
     let run = tokio::spawn(driver.run(req_rx, note_tx));
@@ -412,7 +430,16 @@ async fn a_bounced_seq_that_is_not_retained_ends_the_connection_instead_of_desyn
         while ws.next().await.is_some() {}
     });
     let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
-    let driver = Driver::new(ws, cli_t, "dev-1".into(), "node-1".into(), 0);
+    let mut driver = Driver::new(ws, cli_t, "dev-1".into(), "node-1".into(), 0);
+    // 分片和背压固定使用远端关闭压缩的设置，保持密文尺寸和片数。
+    driver.chan.node_info = Some(
+        serde_json::from_value(serde_json::json!({
+            "node_id": "node-1", "name": "node", "version": "test", "protocol_version": PROTOCOL_VERSION,
+            "platform": "test", "started_at_ms": 0, "capabilities": anycon_protocol::NodeCapabilities::default(),
+            "transport": {"compression": false, "compress_min_bytes": 1024}
+        }))
+        .unwrap(),
+    );
     let (_req_tx, req_rx) = mpsc::unbounded_channel::<Req>();
     let (note_tx, _note_rx) = mpsc::unbounded_channel::<RpcNotification>();
     let reason = tokio::time::timeout(Duration::from_secs(5), driver.run(req_rx, note_tx)).await.unwrap();

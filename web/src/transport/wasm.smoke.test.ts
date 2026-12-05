@@ -187,7 +187,22 @@ describe.skipIf(!hasWasm)('real wasm crypto', () => {
     client.stop()
   })
 
-  it.each([['forged'], ['none']] as const)('AnyconClient: real wasm pairing with ackMode=%s persists nothing (hub forged PairDone)', async (mode) => {
+  it('AnyconClient: real wasm ignores old-session data before pair.ack when pairing again', async () => {
+    const hub = new FakeHub({}, crypto)
+    hub.pairCodeOk = 'ABCD2345'
+    hub.ackMode = 'stale_then_good'
+    const { client, storage } = boot(hub, false)
+    storage.nodes.set(DAEMON_ID, { node_id: DAEMON_ID, name: 'old', public_key: hub.daemonKp.public, paired_at: 5, last_seen: 5 })
+    await client.start('acct1')
+    try {
+      await client.pair('ABCD-2345', 'x')
+      expect(storage.nodes.has(DAEMON_ID)).toBe(true)
+    } finally {
+      client.stop()
+    }
+  })
+
+  it.each([['forged'], ['none'], ['bad_marker'], ['bad_deflate']] as const)('AnyconClient: real wasm pairing with ackMode=%s persists nothing (hub forged PairDone)', async (mode) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const hub = new FakeHub({}, crypto)
@@ -201,7 +216,7 @@ describe.skipIf(!hasWasm)('real wasm crypto', () => {
         (e: unknown) => e,
       )
       await vi.advanceTimersByTimeAsync(60_000)
-      expect(await p).toMatchObject({ code: 'timeout' })
+      expect(await p).toMatchObject({ code: mode === 'none' || mode === 'forged' ? 'timeout' : 'handshake_failed' })
       expect(storage.nodes.size).toBe(0)
       client.stop()
     } finally {

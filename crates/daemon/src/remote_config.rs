@@ -211,6 +211,8 @@ const SPECS: &[Spec] = &[
         rule: Rule::Int { min: 0, max: 3650 },
         edit: Edit::Tighten(Loosen::DaysShorter),
     },
+    Spec { key: "transport.compression", rule: Rule::Bool, edit: Edit::Any },
+    Spec { key: "transport.compress_min_bytes", rule: Rule::Int { min: 256, max: 1048576 }, edit: Edit::Any },
     Spec { key: "sessions.max_concurrent", rule: Rule::Int { min: 1, max: 32 }, edit: Edit::Any },
     Spec { key: "sessions.idle_timeout", rule: Rule::Duration { min: Duration::ZERO, max: WEEK }, edit: Edit::Any },
     Spec {
@@ -1137,6 +1139,18 @@ mod tests {
         let cfg = Config::default();
         let bad = |key: &str, v: Value| err_of(plan(&cfg, &[ch(key, v)], &no_env));
         let ok = |key: &str, v: Value| plan(&cfg, &[ch(key, v)], &no_env).is_ok();
+        for value in [256, 1024, 1048576] {
+            assert!(ok("transport.compress_min_bytes", json!(value)));
+        }
+        for value in [0, 255, 1048577] {
+            assert_eq!(bad("transport.compress_min_bytes", json!(value)).2.as_deref(), Some("range"));
+        }
+        for value in [true, false] {
+            assert!(ok("transport.compression", json!(value)));
+        }
+        for key in ["transport.compression", "transport.compress_min_bytes"] {
+            assert_eq!(items(&cfg, &no_env).iter().find(|i| i.key == key).unwrap().editable, ConfigEditable::Any);
+        }
         // 附件：1 MiB – 20 MiB（一条消息的附件合计上限）
         assert!(
             ok("sessions.max_attachment_bytes", json!("1MiB")) && ok("sessions.max_attachment_bytes", json!("20MiB"))

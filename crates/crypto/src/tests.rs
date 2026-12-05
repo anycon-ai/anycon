@@ -37,6 +37,170 @@ fn reconnect_transports() -> (Transport, Transport, Keypair, Keypair) {
     (ci.into_transport().unwrap(), dr.into_transport().unwrap(), client, daemon)
 }
 
+/// 直接解密检查内部标记，再用同一通道验证 seal / open 往返。
+fn assert_sealed_roundtrip(plaintext: &[u8], compress_min: Option<usize>, marker: u8) {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    let sealed = b.decrypt(&a.seal(plaintext, compress_min).unwrap()).unwrap();
+    assert_eq!(sealed[0], marker);
+    if marker == 0 {
+        assert_eq!(&sealed[1..], plaintext);
+    } else {
+        assert!(sealed.len() - 1 < plaintext.len());
+    }
+    assert_eq!(b.open(&a.seal(plaintext, compress_min).unwrap()).unwrap(), plaintext);
+    assert_eq!(a.open(&b.seal(plaintext, compress_min).unwrap()).unwrap(), plaintext);
+}
+
+#[test]
+fn seal_roundtrip_and_compression_markers() {
+    let plaintext = vec![b'a'; 4096];
+    assert_sealed_roundtrip(&plaintext, None, 0);
+    assert_sealed_roundtrip(&plaintext, Some(plaintext.len() + 1), 0);
+    assert_sealed_roundtrip(&plaintext, Some(plaintext.len()), 1);
+    assert_sealed_roundtrip(&plaintext, Some(0), 1);
+}
+
+#[test]
+fn seal_threshold_boundary() {
+    let threshold = 4096;
+    assert_sealed_roundtrip(&vec![0; threshold], Some(threshold), 1);
+    assert_sealed_roundtrip(&vec![0; threshold - 1], Some(threshold), 0);
+}
+
+#[test]
+fn seal_empty_plaintext_roundtrips_without_compression() {
+    assert_sealed_roundtrip(b"", None, 0);
+    assert_sealed_roundtrip(b"", Some(0), 0);
+}
+
+#[test]
+fn seal_incompressible_input_uses_uncompressed_marker() {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    let mut plaintext = vec![0; 4096];
+    OsRng.fill_bytes(&mut plaintext);
+    let usual = a.encrypt(&plaintext).unwrap();
+    assert_eq!(b.decrypt(&usual).unwrap(), plaintext);
+    let ciphertext = a.seal(&plaintext, Some(1)).unwrap();
+    assert_eq!(ciphertext.len(), usual.len() + 1);
+    let sealed = b.decrypt(&ciphertext).unwrap();
+    assert_eq!(sealed[0], 0);
+    assert_eq!(&sealed[1..], plaintext);
+    assert_eq!(b.open(&a.seal(&plaintext, Some(1)).unwrap()).unwrap(), plaintext);
+}
+
+#[test]
+fn open_compressed_size_limit() {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    for len in [MAX_OPENED, MAX_OPENED + 1] {
+        let plaintext = vec![0; len];
+        let mut sealed = vec![1];
+        sealed.extend_from_slice(&compress_to_vec(&plaintext, 6));
+        let opened = b.open(&a.encrypt(&sealed).unwrap());
+        if len == MAX_OPENED {
+            let opened = opened.unwrap();
+            assert_eq!(opened, plaintext);
+            assert!(opened.capacity() <= MAX_OPENED);
+        } else {
+            assert!(matches!(opened, Err(Error::OpenedTooLarge)));
+        }
+    }
+}
+
+#[test]
+fn open_uncompressed_size_limit() {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    for len in [MAX_OPENED, MAX_OPENED + 1] {
+        let plaintext = vec![0; len];
+        let opened = b.open(&a.seal(&plaintext, None).unwrap());
+        if len == MAX_OPENED {
+            assert_eq!(opened.unwrap(), plaintext);
+        } else {
+            assert!(matches!(opened, Err(Error::OpenedTooLarge)));
+        }
+    }
+}
+
+#[test]
+fn open_rejects_corrupt_deflate() {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    // 0x07 指定 DEFLATE 保留块类型，不能作为合法流。
+    assert!(matches!(b.open(&a.encrypt(&[1, 0x07]).unwrap()), Err(Error::Decompression)));
+}
+
+#[test]
+fn open_rejects_truncated_deflate() {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    let mut sealed = vec![1];
+    sealed.extend_from_slice(&compress_to_vec(&vec![0; 4096], 6));
+    sealed.pop();
+    assert!(matches!(b.open(&a.encrypt(&sealed).unwrap()), Err(Error::Decompression)));
+    assert!(matches!(b.open(&a.encrypt(&[1]).unwrap()), Err(Error::Decompression)));
+}
+
+#[test]
+fn open_rejects_trailing_deflate_bytes() {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    for suffix in [vec![0], vec![0xff; 32], compress_to_vec(b"second stream", 6)] {
+        let mut sealed = vec![1];
+        sealed.extend_from_slice(&compress_to_vec(b"message", 6));
+        sealed.extend_from_slice(&suffix);
+        assert!(matches!(b.open(&a.encrypt(&sealed).unwrap()), Err(Error::Decompression)));
+    }
+}
+
+#[test]
+fn open_rejects_empty_message_and_unknown_markers() {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    assert!(matches!(b.open(&a.encrypt(b"").unwrap()), Err(Error::MalformedSealed)));
+    for marker in 2..=u8::MAX {
+        assert!(matches!(b.open(&a.encrypt(&[marker, 0]).unwrap()), Err(Error::MalformedSealed)));
+    }
+}
+
+#[test]
+fn open_bad_marker_consumes_nonce_and_next_message_opens() {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    let bad = a.encrypt(&[2]).unwrap();
+    assert!(matches!(b.open(&bad), Err(Error::MalformedSealed)));
+    assert!(matches!(b.open(&bad), Err(Error::Decrypt)));
+    // 解密成功已消耗 nonce，因此后续消息仍同步；调用方仍须按传输失败重建通道。
+    assert_eq!(b.open(&a.seal(b"next", None).unwrap()).unwrap(), b"next");
+}
+
+#[test]
+fn open_decrypt_failure_rolls_back_all_chunk_nonces() {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    let plaintext = vec![0; MAX_CHUNK + 1];
+    let ciphertext = a.seal(&plaintext, None).unwrap();
+    let mut bad = ciphertext.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(matches!(b.open(&bad), Err(Error::Decrypt)));
+    assert_eq!(b.open(&ciphertext).unwrap(), plaintext);
+}
+
+#[test]
+fn seal_large_messages_and_chunk_boundaries_roundtrip() {
+    for len in [MAX_CHUNK - 1, MAX_CHUNK, MAX_CHUNK + 1, MAX_CHUNK * 3] {
+        let plaintext = vec![b'a'; len];
+        assert_sealed_roundtrip(&plaintext, None, 0);
+        assert_sealed_roundtrip(&plaintext, Some(0), 1);
+    }
+}
+
+#[test]
+fn open_accepts_independent_raw_deflate_vectors() {
+    let (mut a, mut b, _, _) = reconnect_transports();
+    // RFC 1951 的固定 Huffman 块与存储块，均表示单个 ASCII 字符 A。
+    for deflate in [vec![0x73, 0x04, 0x00], vec![0x01, 0x01, 0x00, 0xfe, 0xff, 0x41]] {
+        let mut sealed = vec![1];
+        sealed.extend_from_slice(&deflate);
+        assert_eq!(b.open(&a.encrypt(&sealed).unwrap()).unwrap(), b"A");
+    }
+    let mut sealed = vec![1];
+    sealed.extend_from_slice(&compress_to_vec(b"", 6));
+    assert!(b.open(&a.encrypt(&sealed).unwrap()).unwrap().is_empty());
+}
+
 #[test]
 fn handshake_and_transport_are_send() {
     fn assert_send<T: Send>() {}

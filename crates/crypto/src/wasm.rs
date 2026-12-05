@@ -132,6 +132,16 @@ pub struct WasmTransport {
 
 #[wasm_bindgen]
 impl WasmTransport {
+    /// 将标记和消息体一起加密；未指定阈值时不压缩，达到阈值且体积变小时使用裸 DEFLATE。
+    pub fn seal(&mut self, plaintext: &[u8], compress_min: Option<u32>) -> Result<Vec<u8>, JsError> {
+        self.inner.seal(plaintext, compress_min.map(|min| min as usize)).map_err(js_err)
+    }
+
+    /// 解密并按内部标记解压；解密成功后的错误要求丢弃通道并重新握手。
+    pub fn open(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.inner.open(ciphertext).map_err(js_err)
+    }
+
     /// 加密任意长度明文；超过 65519 字节自动分片（`[u16 be 长度][密文]` 拼接）。
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, JsError> {
         self.inner.encrypt(plaintext).map_err(js_err)

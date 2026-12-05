@@ -66,6 +66,7 @@ export function startTransport(accountId: string): Promise<void> {
   }
   const client = getClient()
   client.setSink({
+    nodeInfo: (id) => useNodes.getState().byId[id]?.info,
     hub: (s) => useHub.getState().setSnapshot(s),
     node: (s) => useNodes.getState().setConn(s.nodeId, s.conn),
     nodesLoaded: (nodes) => {

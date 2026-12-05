@@ -18,6 +18,8 @@ for (const impl of cryptoImpls) {
     it('1 MB 的请求和 1 MB 的回复都分片通过 hub（上限 256 KiB），内容完整', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
+      // 重复载荷必须保留完整线上体积，才能覆盖双向分片与信封大小上限。
+      env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })
@@ -62,6 +64,8 @@ for (const impl of cryptoImpls) {
     it('一次连发多个大小不一的请求：msg_id 递增，各自重组，互不串', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
+      // 各个尺寸必须保留多片边界，才能覆盖不同消息的交错重组。
+      env.daemon.transportSettings.compression = false
       try {
         await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })
@@ -89,6 +93,8 @@ for (const impl of cryptoImpls) {
     it('分片中间被背压（粘住规则）：按升序原样重发各一次，daemon 既没见到缺口也没见到重复，请求成功', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
+      // 粘住退回从第 2 片开始触发，重复载荷必须以完整大小分片。
+      env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })
@@ -158,6 +164,8 @@ for (const impl of cryptoImpls) {
     it('hub 的信封上限比一片还小（dropped too_large）：请求立刻失败而不是挂着，随后重新握手恢复', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
+      // 重复载荷必须超过 hub 的信封上限，才能触发 too_large。
+      env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })

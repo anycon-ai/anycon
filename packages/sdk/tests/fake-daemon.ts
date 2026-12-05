@@ -247,6 +247,7 @@ const projectOf = (name: string) => ({
 })
 
 export class FakeDaemon {
+  transportSettings = { compression: true, compress_min_bytes: 1024 }
   readonly opts: FakeDaemonOptions
   readonly keypair: Keypair
   readonly peers = new Map<string, Peer>()
@@ -510,7 +511,15 @@ export class FakeDaemon {
             ...this.opts.pairAck,
           }
           const note = encodeRpc(makeNotification('pair.ack', ack))
-          this.#sendCiphertext(ctrl.peer, transport.encrypt(note))
+          this.#sendCiphertext(
+            ctrl.peer,
+            transport.seal(
+              note,
+              this.transportSettings.compression
+                ? this.transportSettings.compress_min_bytes
+                : undefined,
+            ),
+          )
         }
         transport?.free()
         break
@@ -592,7 +601,7 @@ export class FakeDaemon {
     try {
       const ciphertext = reassembler.push(decodeFrame(env.body))
       if (!ciphertext) return // 等后续分片
-      plain = transport.decrypt(ciphertext)
+      plain = transport.open(ciphertext)
     } catch {
       this.#resetPeer(env.from)
       return
@@ -615,7 +624,15 @@ export class FakeDaemon {
       send: (bytes) => {
         const transport = this.#transports.get(peerId)
         if (!transport) return
-        this.#sendCiphertext(peerId, transport.encrypt(bytes))
+        this.#sendCiphertext(
+          peerId,
+          transport.seal(
+            bytes,
+            this.transportSettings.compression
+              ? this.transportSettings.compress_min_bytes
+              : undefined,
+          ),
+        )
       },
     })
     const on = <P, R>(method: string, fn: (params: P) => R | Promise<R>) =>
@@ -627,6 +644,7 @@ export class FakeDaemon {
     // 测试用：原样回显参数（大消息分片往返）。
     on<unknown, unknown>('test.echo', (p) => p)
     on('node.info', () => ({
+      transport: { ...this.transportSettings },
       node_id: this.id,
       name: this.opts.name ?? 'fake-node',
       version: '0.0.0-test',

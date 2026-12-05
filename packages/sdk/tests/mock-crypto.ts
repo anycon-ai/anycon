@@ -5,6 +5,7 @@
  */
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 
+import { OpenError } from '@anycon/protocol'
 import type { Crypto, Handshake, Keypair, Role, Transport } from '@anycon/protocol'
 
 const ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
@@ -38,6 +39,20 @@ function makeTransport(key: Uint8Array, role: Role, remote: Uint8Array): Transpo
   }
   const ctrBytes = (n: number) => text(String(n))
   return {
+    seal(plaintext, _compressMin) {
+      return this.encrypt(cat(Uint8Array.of(0), plaintext))
+    },
+    open(ciphertext) {
+      let sealed: Uint8Array
+      try {
+        sealed = this.decrypt(ciphertext)
+      } catch {
+        throw new OpenError('decrypt failed', false)
+      }
+      if (sealed.length === 0 || sealed[0] !== 0) throw new OpenError('malformed sealed message', true)
+      if (sealed.length - 1 > 16 * 1024 * 1024) throw new OpenError('opened message exceeds size limit', true)
+      return sealed.slice(1)
+    },
     encrypt(plaintext) {
       const frames: Uint8Array[] = []
       const chunks: Uint8Array[] = []

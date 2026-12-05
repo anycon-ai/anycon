@@ -2133,6 +2133,7 @@
         "workspace": "Workspace folders",
         "agents": "Agents",
         "sessions": "Sessions",
+        "transport": "Transport",
         "permissions": "Permissions",
         "worktree": "Worktrees",
         "preview": "Preview",
@@ -2157,6 +2158,16 @@
         }
       },
       "keys": {
+        "transport": {
+          "compression": {
+            "label": "Compress RPC messages",
+            "hint": "Compress large messages before encryption. Clients use these settings after their next node info refresh. Upload chunks are sent without compression by clients."
+          },
+          "compress_min_bytes": {
+            "label": "Minimum compression size (bytes)",
+            "hint": "Try compression at or above this plaintext size: 256 to 1048576 bytes, default 1024. Each message is compressed independently; it is only used when the body becomes smaller."
+          }
+        },
         "workspace": {
           "link_roots": {
             "label": "Folders that can be linked",

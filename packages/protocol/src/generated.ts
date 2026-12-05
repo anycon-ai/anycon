@@ -2243,6 +2243,10 @@ export interface NodeInfo {
   protocol_version: number;
   started_at_ms: number;
   /**
+   * 当前 RPC 压缩设置；客户端按它决定发送方式，未知时使用默认值。
+   */
+  transport?: NodeTransportSettings | null;
+  /**
    * `[twin] accept_links`：这个节点现在接受别的节点的 Twin 连接（docs/spec/daemon.md § 27.2）。旧 daemon 没有这个字段，读作 `false`。
    */
   twin_accept_links?: boolean;
@@ -2380,6 +2384,19 @@ export interface NodeCapabilities {
    * 支持每会话 worktree、`session.git_status` / `diff` / `sync_base`（ADR-34）。daemon 找不到 `git` 时为 false。
    */
   worktree?: boolean;
+}
+/**
+ * RPC 传输的发送设置；接收方始终接受压缩和未压缩消息。
+ */
+export interface NodeTransportSettings {
+  /**
+   * 最小明文字节数。远程编辑范围为 256–1048576，使用时也夹到此范围。
+   */
+  compress_min_bytes: number;
+  /**
+   * 达到阈值时尝试压缩，只有消息体变小才使用裸 DEFLATE。
+   */
+  compression: boolean;
 }
 export interface NodeUpdateStatus {
   auto: boolean;

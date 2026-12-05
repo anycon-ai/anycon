@@ -4338,6 +4338,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NodeTransportSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "当前 RPC 压缩设置；客户端按它决定发送方式，未知时使用默认值。"
+        },
         "twin_accept_links": {
           "default": false,
           "description": "`[twin] accept_links`：这个节点现在接受别的节点的 Twin 连接（docs/spec/daemon.md § 27.2）。旧 daemon 没有这个字段，读作 `false`。",
@@ -4804,6 +4815,26 @@
         "agent_processes",
         "db_bytes",
         "disk_free_bytes"
+      ],
+      "type": "object"
+    },
+    "NodeTransportSettings": {
+      "description": "RPC 传输的发送设置；接收方始终接受压缩和未压缩消息。",
+      "properties": {
+        "compress_min_bytes": {
+          "description": "最小明文字节数。远程编辑范围为 256–1048576，使用时也夹到此范围。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "compression": {
+          "description": "达到阈值时尝试压缩，只有消息体变小才使用裸 DEFLATE。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "compression",
+        "compress_min_bytes"
       ],
       "type": "object"
     },

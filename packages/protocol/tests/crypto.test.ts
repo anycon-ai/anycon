@@ -122,7 +122,10 @@ describe('wasm 加载', { skip: wasmPresent ? false : 'wasm 未构建' }, () => 
       crypto.reconnect('responder', daemon),
     )
     const fails = (ciphertext: Uint8Array, nonceConsumed: boolean) => {
-      assert.throws(() => responder.open(ciphertext), (error: unknown) => error instanceof OpenError && error.nonceConsumed === nonceConsumed)
+      assert.throws(
+        () => responder.open(ciphertext),
+        (error: unknown) => error instanceof OpenError && error.nonceConsumed === nonceConsumed,
+      )
     }
     try {
       fails(new Uint8Array(0), false)

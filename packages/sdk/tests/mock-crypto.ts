@@ -49,8 +49,10 @@ function makeTransport(key: Uint8Array, role: Role, remote: Uint8Array): Transpo
       } catch {
         throw new OpenError('decrypt failed', false)
       }
-      if (sealed.length === 0 || sealed[0] !== 0) throw new OpenError('malformed sealed message', true)
-      if (sealed.length - 1 > 16 * 1024 * 1024) throw new OpenError('opened message exceeds size limit', true)
+      if (sealed.length === 0 || sealed[0] !== 0)
+        throw new OpenError('malformed sealed message', true)
+      if (sealed.length - 1 > 16 * 1024 * 1024)
+        throw new OpenError('opened message exceeds size limit', true)
       return sealed.slice(1)
     },
     encrypt(plaintext) {

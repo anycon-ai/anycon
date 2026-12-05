@@ -164,6 +164,11 @@ export interface StackOptions {
   daemonLink?: ProxyLimits
   /** 在 SDK ↔ hub 之间插一个限速代理；SDK 用 `stack.clientUrl` 去连。 */
   clientLink?: ProxyLimits
+  /**
+   * 关掉 daemon 的 RPC 压缩（`ANYCON_TRANSPORT__COMPRESSION=false`）。SDK 按 `node.info.transport` 决定压不压，
+   * 所以两个方向都不压。断言线上体积（速率预算、缓冲满）的用例要开它：测试数据是重复文本，压缩后只剩几十分之一。
+   */
+  uncompressed?: boolean
 }
 
 interface Captured {
@@ -340,6 +345,7 @@ export async function startStack(options: StackOptions = {}): Promise<RealStack>
       ANYCON_UPDATE_CHECK: '0',
       // 默认启动时要跑 `$SHELL -ilc` 解析环境，用户的 rc 重的话要好几秒；测试不需要。
       ANYCON_AGENTS__ENV_FROM_LOGIN_SHELL: 'false',
+      ...(options.uncompressed ? { ANYCON_TRANSPORT__COMPRESSION: 'false' } : {}),
       ANYCON_LOG: logLevel,
     }
     // `init` 写进配置文件的是直连地址；daemon 和 CLI 运行时用环境变量把 `hub.url` 改指向代理。

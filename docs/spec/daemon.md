@@ -632,9 +632,9 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 
 `session.resume` 在一次请求里返回同参数的 `session.list` 列表，并恢复 `open` 中各会话的观察和历史。`include_archived` 缺省 false，`project` / `limit` 的语义同列表；`open` 至多 `MAX_WATCHES = 5` 项，重复 id 或超限在注册任何观察之前返回 `invalid`。列表过滤、归档及 `limit` 不限制 `open` 的独立查询；返回项顺序与请求一致。
 
-每项先查会话，不存在则 `not_found`（`mode = replace`，空事件，`has_more = false`，不观察）；存在则按 `session.watch` 的路径注册观察（包括 `rewind_events` 和 `note_watched`）。注册成功为 `ok`，客户端观察名额已满为 `watch_failed`，后者仍返回历史。重复观察已有会话不占新名额。在会话锁内完成注册并按当前 last_seq 选模式，然后释放锁再读页。事件先落库再在会话锁内发布：注册前已提交的事件在页中，注册后发布的事件到达观察者，因此读页不必阻塞事件发布；客户端按 seq 去重重叠事件。
+每项先查会话，不存在则 `not_found`（`mode = replace`，空事件，`has_more = false`，不观察）；存在则按 `session.watch` 的路径注册观察（包括 `rewind_events` 和 `note_watched`）。注册成功为 `ok`，客户端观察名额已满为 `watch_failed`，后者仍返回历史。重复观察已有会话不占新名额。在会话锁内完成注册并按当前 last_seq 选模式，然后释放锁再读页。事件先落库再在会话锁内发布：注册前已提交的事件在页中，注册后发布的事件到达观察者，因此读页不必阻塞事件发布；客户端按 seq 去重重叠事件。注册观察后、读页前完成的删除使该项返回 `not_found`，同时释放观察；列表和其他项照常返回，其他读页错误仍使整个请求失败。
 
-- `after_seq = 0`、高于当前 `last_seq`、或 `last_seq - after_seq > MAX_INCREMENTAL_GAP = 2000` 时为 `replace`：返回最近 200 条以内的事件，升序，客户端丢掉旧缓存，`has_more` 表示还有更早的事件。阈值由 `crates/protocol` 定义并导出给 Web。
+- `after_seq = 0`、高于当前 `last_seq`、或 `last_seq - after_seq > MAX_INCREMENTAL_GAP = 2000` 时为 `replace`：返回最近 200 条以内的事件，升序，客户端丢掉旧缓存，`has_more` 表示还有更早的事件。阈值由 `crates/protocol` 定义；Web 使用 `packages/protocol/src/constants.ts` 中手写的 TS 镜像，测试解析 Rust 源码检查两者一致。
 - 其余为 `incremental`：返回 seq 大于 `after_seq` 的最多 500 条，升序，`has_more` 表示后面还有事件，使用 `session.history { after_seq }` 续读。已经追平时事件为空、`has_more = false`。
 - 两种模式直接调用 `session.history`，共用编码后 192 KiB 的逐页上限和单个超大事件独占一页的规则；字节截断时 `has_more = true`。`replace` 从最新端保留连续事件，最后一条始终是当前会话最后一条；更早的事件使用 `session.history { before_seq }` 向上翻页。
 

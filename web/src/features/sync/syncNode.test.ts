@@ -94,6 +94,45 @@ describe('syncNode with session_resume', () => {
     expect(rpc.methods()).not.toContain('session.history')
   })
 
+  it.each([false, true])('applies later resume items while an earlier continuation is pending, even when it fails=%s', async (fails) => {
+    fill()
+    useSessions.getState().upsertSummaries(NODE, [summary({ id: 's2', last_seq: 1 })])
+    useSessions.getState().openStart(NODE, 's2', [])
+    rpc.handlers['node.info'] = () => info({ capabilities: caps })
+    let releaseHistory!: () => void
+    rpc.handlers['session.history'] = (p) => {
+      expect(p).toEqual({ session_id: 's1', after_seq: 2, limit: 500, rewind_events: true })
+      return new Promise((resolve, reject) => {
+        releaseHistory = () => fails ? reject(rpcError('internal')) : resolve({ events: [event('s1', 3)], has_more: false })
+      })
+    }
+    rpc.handlers['session.resume'] = () => {
+      enqueueLive(event('s2', 2))
+      flushLive()
+      return {
+        sessions: [summary({ id: 's1', last_seq: 3 }), summary({ id: 's2', last_seq: 1 })],
+        open: [
+          { session_id: 's1', status: 'ok', mode: 'incremental', events: [event('s1', 2)], has_more: true },
+          { session_id: 's2', status: 'ok', mode: 'replace', events: [event('s2', 1)], has_more: false },
+        ],
+      }
+    }
+    const syncing = syncNode(NODE)
+    await vi.waitFor(() => expect(useSessions.getState().open.s2).toMatchObject({
+      phase: 'ready', watching: true, catchingUp: false, held: [], events: [event('s2', 1), event('s2', 2)],
+    }))
+    expect(useSessions.getState().open.s1!.catchingUp).toBe(true)
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ syncing: true, synced: false })
+    releaseHistory()
+    await syncing
+    expect(useSessions.getState().open.s1).toMatchObject({ catchingUp: false, watching: true, events: (fails ? [1, 2] : [1, 2, 3]).map((seq) => event('s1', seq)) })
+    expect(useSessions.getState().open.s2).toMatchObject({ phase: 'ready', catchingUp: false, watching: true })
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ syncing: false, synced: true })
+    expect(rpc.calls.filter((c) => c.method === 'session.history')).toHaveLength(1)
+    expect(rpc.methods()).not.toContain('session.watch')
+    expect(rpc.methods()).not.toContain('session.list')
+  })
+
   it.each(['incompatible', 'failed'] as const)('a %s node.info voids resume, discards live events and releases watches', async (kind) => {
     fill()
     rpc.handlers['node.info'] = () => {
@@ -135,6 +174,22 @@ describe('syncNode with session_resume', () => {
     expect(rpc.methods().indexOf('session.unwatch')).toBeLessThan(rpc.methods().indexOf('session.watch'))
     if (kind !== 'resume_and_list_error') expect(useSessions.getState().list.s1!.title).toBe('fallback')
     expect(useNodes.getState().byId[NODE]!.synced).toBe(true)
+  })
+
+  it.each(['offline', 'closed', 'undeliverable'] as const)('keeps an uncached session loading when the capability-lost fallback list fails with %s', async (kind) => {
+    fill()
+    useSessions.getState().openStart(NODE, 's1', [])
+    rpc.handlers['node.info'] = () => info({ capabilities: { ...caps, session_resume: false } })
+    rpc.handlers['session.resume'] = () => ({ sessions: [], open: [] })
+    rpc.handlers['session.list'] = () => { throw new RpcCallError(kind, 'fallback link down') }
+    await syncNode(NODE)
+    expect(rpc.calls.filter((c) => c.method === 'session.unwatch')).toEqual([{ nodeId: NODE, method: 'session.unwatch', params: { session_id: 's1' } }])
+    expect(rpc.calls.filter((c) => c.method === 'session.list')).toHaveLength(1)
+    expect(useSessions.getState().open.s1).toMatchObject({ phase: 'loading', catchingUp: false, watching: false, events: [], held: [] })
+    expect(useSessions.getState().open.s1!.error).toBeUndefined()
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ syncing: false, synced: false, syncFailed: false })
+    expect(rpc.methods()).not.toContain('session.watch')
+    expect(rpc.methods()).not.toContain('session.history')
   })
 
   it.each([false, true])('leaves another flow owning catch-up undisturbed when voided=%s', async (voided) => {

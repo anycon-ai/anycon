@@ -197,12 +197,12 @@ async function syncSessions(nodeId: string, caps: Caps, gate: Gate): Promise<voi
     const result = await request
     const missing = new Set(result.open.filter((item) => current(item.session_id) && item.status === 'not_found').map((item) => item.session_id))
     await applySessionList(nodeId, result.sessions, missing)
-    for (const item of result.open) {
-      if (!owned.has(item.session_id)) continue
+    await Promise.all(result.open.map(async (item) => {
+      if (!owned.has(item.session_id)) return
       unfinished.delete(item.session_id)
       if (current(item.session_id)) await applyResumedSession(nodeId, item, () => current(item.session_id))
       else if (!useSessions.getState().open[item.session_id]) void rpc().request(nodeId, 'session.unwatch', { session_id: item.session_id }).catch(() => undefined)
-    }
+    }))
     const handled = new Set([...owned.keys()].filter(current))
     for (const [id, instance] of delegated) {
       const o = useSessions.getState().open[id]
@@ -211,7 +211,7 @@ async function syncSessions(nodeId: string, caps: Caps, gate: Gate): Promise<voi
     syncRemainingOpen(nodeId, handled)
   } catch (e) {
     if (e instanceof RpcCallError && (e.kind === 'offline' || e.kind === 'closed' || e.kind === 'undeliverable')) {
-      if (allowed) for (const id of unfinished) if (current(id)) sessionSyncFailed(id, e)
+      if (allowed && !released) for (const id of unfinished) if (current(id)) sessionSyncFailed(id, e)
       throw e
     }
     await release()

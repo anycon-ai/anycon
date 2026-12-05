@@ -56,14 +56,6 @@ use crate::workfiles::{self, PlaceError, WorkFiles};
 use crate::workspace::Workspace;
 use crate::worktree::{session_worktree, WorktreeMgr};
 
-fn resume_mode(after_seq: u64, last_seq: u64) -> anycon_protocol::SessionResumeMode {
-    if after_seq == 0 || after_seq > last_seq || last_seq - after_seq > anycon_protocol::MAX_INCREMENTAL_GAP {
-        anycon_protocol::SessionResumeMode::Replace
-    } else {
-        anycon_protocol::SessionResumeMode::Incremental
-    }
-}
-
 mod fork;
 mod native;
 mod read_file;
@@ -454,6 +446,9 @@ pub struct SessionDeps {
 #[cfg(any(test, feature = "testing"))]
 type ScratchCopyPause = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
+#[cfg(feature = "testing")]
+type ResumePagePause = (String, oneshot::Sender<()>, oneshot::Receiver<()>);
+
 pub struct Sessions {
     d: SessionDeps,
     map: RwLock<HashMap<String, Arc<Session>>>,
@@ -468,6 +463,8 @@ pub struct Sessions {
     native_queries: Arc<tokio::sync::Semaphore>,
     #[cfg(any(test, feature = "testing"))]
     scratch_copy_pause: Mutex<Option<ScratchCopyPause>>,
+    #[cfg(feature = "testing")]
+    resume_page_pause: Mutex<Option<ResumePagePause>>,
     /// 测试里覆盖 `starting` 超时（毫秒）；0 = 不覆盖，按 agent 的配置（`agents.<id>.start_timeout`）。
     start_timeout_override_ms: std::sync::atomic::AtomicU64,
     /// 推迟的 `turn_finished` 兜底补发前等多久（毫秒）；默认 [`FINISH_NOTIFY_GRACE`]，测试里可以缩短。
@@ -541,6 +538,8 @@ impl Sessions {
             native_queries: Arc::new(tokio::sync::Semaphore::new(native::QUERY_CONCURRENCY)),
             #[cfg(any(test, feature = "testing"))]
             scratch_copy_pause: Mutex::new(None),
+            #[cfg(feature = "testing")]
+            resume_page_pause: Mutex::new(None),
             start_timeout_override_ms: std::sync::atomic::AtomicU64::new(0),
             finish_notify_grace_ms: std::sync::atomic::AtomicU64::new(FINISH_NOTIFY_GRACE.as_millis() as u64),
             recheck_every: std::sync::atomic::AtomicU32::new(PROJECT_RECHECK_EVERY),
@@ -3486,6 +3485,23 @@ impl Sessions {
 
     // ============================================================ 其它会话操作
 
+    fn resume_mode(after_seq: u64, last_seq: u64) -> anycon_protocol::SessionResumeMode {
+        if after_seq == 0 || after_seq > last_seq || last_seq - after_seq > anycon_protocol::MAX_INCREMENTAL_GAP {
+            anycon_protocol::SessionResumeMode::Replace
+        } else {
+            anycon_protocol::SessionResumeMode::Incremental
+        }
+    }
+
+    /// 在观察注册后、历史查找前暂停指定会话，允许删除与读页精确交错。
+    #[cfg(feature = "testing")]
+    pub fn pause_resume_before_history(&self, session_id: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        *self.resume_page_pause.lock().unwrap() = Some((session_id.into(), entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
     /// 先注册观察，再读取历史；数据库读页不占用会话锁。
     pub async fn resume(
         self: &Arc<Self>,
@@ -3530,12 +3546,27 @@ impl Sessions {
                 SessionResumeStatus::WatchFailed
             };
             let last = st.row.last_seq;
-            item.mode = resume_mode(o.after_seq, last);
+            item.mode = Self::resume_mode(o.after_seq, last);
             // 事件先落库再在会话锁内发布：注册前已提交的事件在历史里，注册后发布的事件到达观察者。
             // 因此先注册足以覆盖读页期间的事件，读数据库无需持有会话锁；重叠事件由客户端按 seq 去重。
             drop(st);
+            #[cfg(feature = "testing")]
+            {
+                let pause = {
+                    let mut slot = self.resume_page_pause.lock().unwrap();
+                    if slot.as_ref().is_some_and(|pause| pause.0 == o.session_id) {
+                        slot.take()
+                    } else {
+                        None
+                    }
+                };
+                if let Some((_, entered, release)) = pause {
+                    let _ = entered.send(());
+                    let _ = release.await;
+                }
+            }
             let replace = item.mode == SessionResumeMode::Replace;
-            let page = self
+            let page = match self
                 .history(SessionHistoryParams {
                     session_id: o.session_id,
                     after_seq: if replace { 0 } else { o.after_seq },
@@ -3543,7 +3574,19 @@ impl Sessions {
                     limit: Some(if replace { 200 } else { 500 }),
                     rewind_events: o.rewind_events,
                 })
-                .await?;
+                .await
+            {
+                Ok(page) => page,
+                Err(e) if e.stable_code() == Some(ErrorCode::NotFound) => {
+                    // 注册后完成的删除只影响这一项，并释放该会话的观察名额。
+                    client.unwatch(&item.session_id);
+                    item.status = SessionResumeStatus::NotFound;
+                    item.mode = SessionResumeMode::Replace;
+                    open.push(item);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             item.events = page.events;
             item.has_more = page.has_more;
             open.push(item);
@@ -5335,7 +5378,7 @@ mod start_timeout_tests {
 
 #[cfg(test)]
 mod resume_tests {
-    use super::resume_mode;
+    use super::Sessions;
     use anycon_protocol::SessionResumeMode::{Incremental, Replace};
 
     #[test]
@@ -5349,7 +5392,7 @@ mod resume_tests {
             (10, 10, Incremental),
             (8, 10, Incremental),
         ] {
-            assert_eq!(resume_mode(cached, last), mode, "cached={cached}, last={last}");
+            assert_eq!(Sessions::resume_mode(cached, last), mode, "cached={cached}, last={last}");
         }
     }
 }

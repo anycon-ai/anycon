@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn missing_session_resume_capability_means_false() {
-        let caps: super::NodeCapabilities = serde_json::from_value(serde_json::json!({
+        let caps: NodeCapabilities = serde_json::from_value(json!({
             "workspace": false, "fs": false, "search": false, "blobs": false, "audit": false
         }))
         .unwrap();

@@ -319,3 +319,51 @@ async fn event_published_after_page_read_is_received_live_without_holding_the_se
     assert_eq!(union, (2..=5).collect());
     td.stop().await;
 }
+
+#[tokio::test]
+async fn deletion_between_watch_and_history_only_marks_that_entry_not_found() {
+    let mut td = TestDaemon::start().await;
+    let mut c = td.client("resume-deleted-page");
+    let mut other = td.client("delete-during-resume");
+    let first = seed(&td, &mut c, "sess_resume_before_delete", 2, 1).await;
+    let deleted = seed(&td, &mut c, "sess_resume_deleted", 3, 1).await;
+    let last = seed(&td, &mut c, "sess_resume_after_delete", 4, 1).await;
+    let list: SessionListResult = c.call(&td, methods::SESSION_LIST, json!({})).await.unwrap();
+    let (registered, release) = td.ctx.sessions.pause_resume_before_history(&deleted);
+    let handle = c.handle.clone();
+    let deletion = async {
+        registered.await.unwrap();
+        assert!(handle.is_watching(&deleted));
+        let _: Value = other.call(&td, methods::SESSION_DELETE, json!({"session_id": deleted})).await.unwrap();
+        assert!(td.ctx.store.get_session(&deleted).await.unwrap().is_none());
+        release.send(()).unwrap();
+    };
+    let request = c.call::<SessionResumeResult>(
+        &td,
+        methods::SESSION_RESUME,
+        json!({"open": [
+            {"session_id": first, "after_seq": 0},
+            {"session_id": deleted, "after_seq": 1},
+            {"session_id": last, "after_seq": 0}
+        ]}),
+    );
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(request, deletion) }).await.unwrap();
+    let result = result.unwrap();
+    assert_eq!(result.sessions, list.sessions);
+    assert_eq!(
+        result.open.iter().map(|item| item.session_id.as_str()).collect::<Vec<_>>(),
+        vec![&first, &deleted, &last]
+    );
+    assert_eq!(result.open[0].status, SessionResumeStatus::Ok);
+    assert_eq!(seqs(&result.open[0].events), vec![1, 2]);
+    assert_eq!(result.open[1].status, SessionResumeStatus::NotFound);
+    assert_eq!(result.open[1].mode, SessionResumeMode::Replace);
+    assert!(result.open[1].events.is_empty());
+    assert!(!result.open[1].has_more);
+    assert!(!c.handle.is_watching(&deleted));
+    assert_eq!(result.open[2].status, SessionResumeStatus::Ok);
+    assert_eq!(seqs(&result.open[2].events), vec![1, 2, 3, 4]);
+    assert!(c.handle.is_watching(&first) && c.handle.is_watching(&last));
+    td.stop().await;
+}

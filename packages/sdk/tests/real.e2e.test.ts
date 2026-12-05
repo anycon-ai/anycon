@@ -601,12 +601,14 @@ async function bootstrapNode(stack: RealStack, name: string): Promise<Node> {
 // 连续 30 MiB 之后节点仍然可用、没有 30 秒超时。这两个用例依赖 hub 的粘住规则、hub 的 daemon 速率预算 100 MiB/分钟
 // （docs/spec/hub.md § 3.4）和 daemon 的升序重发，缺一边都可能失败；
 // 放在最后，这样即使失败也不影响上面的用例（失败时节点可能被 hub 断开）。
+// 这里和下面两个 describe 都关掉 RPC 压缩（`uncompressed`）：用例要的是完整的线上体积，重复文本压缩后过不了 hub 的
+// 发送缓冲，也打不满速率预算。压缩路径由上面 mock agent 那组用例覆盖。
 describe('SDK ↔ 真实 hub + daemon：大消息与大流量', { skip, timeout: 240_000 }, () => {
   let stack: RealStack
   let node: Node
 
   before(async () => {
-    stack = await startStack({ hubLog: HUB_DEBUG })
+    stack = await startStack({ hubLog: HUB_DEBUG, uncompressed: true })
     try {
       node = await bootstrapNode(stack, 'sdk-big')
     } catch (err) {
@@ -719,6 +721,7 @@ describe('SDK ↔ 真实 hub + daemon：受限链路', { skip, timeout: 300_000 
       hubLog: HUB_DEBUG,
       hubEnv: { ANYCON_RATE_DAEMON_BYTES_PER_MIN: String(32 * MIB) },
       daemonLink: { up: 6 * MIB },
+      uncompressed: true,
     })
     try {
       node = await bootstrapNode(stack, 'sdk-limited')
@@ -792,6 +795,7 @@ describe('SDK ↔ 真实 hub + daemon：停顿的客户端与并发大读', { sk
       hubEnv: { ANYCON_RATE_DAEMON_BYTES_PER_MIN: String(10 * 1024 * MIB) },
       daemonLink: { up: 6 * MIB },
       clientLink: { stallDown: { periodMs: 10_000, stallMs: 5000 } },
+      uncompressed: true,
     })
     try {
       node = await bootstrapNode(stack, 'sdk-stalled')

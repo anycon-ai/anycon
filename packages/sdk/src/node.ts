@@ -23,6 +23,7 @@ import {
   type RequestOptions,
   type SessionChanged,
   type SessionEvent,
+  type SessionEventsParams,
   type SessionImportListParams,
   type SessionImportListResult,
   type SessionImportParams,
@@ -279,6 +280,22 @@ export class Node extends Emitter<NodeEvents> {
     const rpc = link.rpc
     rpc.onNotification<SessionEvent>(METHODS.SESSION_EVENT, (se) => {
       this.#sessions.get(se.session_id)?.dispatch(se)
+    })
+    // 一批事件和依次到达的 `session.event` 等价：每条各自校验（只交给这个客户端打开着的会话），
+    // 形状不对的元素丢掉，不影响同批的其他事件，也不抛给连接。
+    rpc.onNotification<SessionEventsParams>(METHODS.SESSION_EVENTS, (batch) => {
+      const events: unknown = batch?.events
+      if (!Array.isArray(events)) return
+      for (const se of events as unknown[]) {
+        if (typeof se !== 'object' || se === null) continue
+        const { session_id: id, seq, event } = se as Partial<SessionEvent>
+        if (typeof id !== 'string' || typeof seq !== 'number' || typeof event !== 'object' || event === null) continue
+        try {
+          this.#sessions.get(id)?.dispatch(se as SessionEvent)
+        } catch {
+          // 一条事件处理失败不影响同批的其他事件
+        }
+      }
     })
     rpc.onNotification<SessionChanged>(METHODS.SESSION_CHANGED, (c) => this.#onSessionChanged(c))
     rpc.onNotification<NodeUpdateChanged>(METHODS.NODE_UPDATE_CHANGED, (change) => {

@@ -122,11 +122,19 @@ pub struct NodeTransportSettings {
     pub compression: bool,
     /// 最小明文字节数。远程编辑范围为 256–1048576，使用时也夹到此范围。
     pub compress_min_bytes: u64,
+    /// 同一个客户端的流式 delta 事件最多累积多少毫秒再合成一条 `session.events` 发出；`0` = 不累积。
+    /// 远程编辑范围 0–2000，使用时也夹到此范围。这是 daemon 自己的发送设置，客户端不需要它，只是随 `node.info` 一并报告。
+    #[serde(default = "default_batch_interval_ms")]
+    pub batch_interval_ms: u64,
+}
+
+fn default_batch_interval_ms() -> u64 {
+    100
 }
 
 impl Default for NodeTransportSettings {
     fn default() -> Self {
-        Self { compression: true, compress_min_bytes: 1024 }
+        Self { compression: true, compress_min_bytes: 1024, batch_interval_ms: default_batch_interval_ms() }
     }
 }
 
@@ -134,6 +142,11 @@ impl NodeTransportSettings {
     /// 发送时读取的有效阈值；手写配置超出远程编辑范围仍可加载。
     pub fn compress_min(&self) -> Option<usize> {
         self.compression.then(|| self.compress_min_bytes.clamp(256, 1048576) as usize)
+    }
+
+    /// 发送时读取的有效累积窗口；手写配置超出远程编辑范围仍可加载。`ZERO` = 不累积。
+    pub fn batch_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.batch_interval_ms.min(2000))
     }
 }
 
@@ -636,7 +649,19 @@ mod tests {
         assert!(serde_json::to_value(&info).unwrap().get("transport").is_none());
         info.transport = Some(NodeTransportSettings::default());
         let encoded = serde_json::to_value(&info).unwrap();
-        assert_eq!(encoded["transport"], json!({"compression":true,"compress_min_bytes":1024}));
+        assert_eq!(encoded["transport"], json!({"compression":true,"compress_min_bytes":1024,"batch_interval_ms":100}));
         assert_eq!(serde_json::from_value::<NodeInfo>(encoded).unwrap(), info);
+    }
+
+    #[test]
+    fn a_transport_section_without_the_batch_interval_reads_the_default_and_the_interval_is_clamped() {
+        let old: NodeTransportSettings =
+            serde_json::from_value(json!({"compression": false, "compress_min_bytes": 2048})).unwrap();
+        assert_eq!(old.batch_interval_ms, 100);
+        assert_eq!(old.batch_interval(), std::time::Duration::from_millis(100));
+        for (raw, effective) in [(0, 0), (2000, 2000), (2001, 2000), (u64::MAX, 2000)] {
+            let settings = NodeTransportSettings { batch_interval_ms: raw, ..old.clone() };
+            assert_eq!(settings.batch_interval(), std::time::Duration::from_millis(effective));
+        }
     }
 }

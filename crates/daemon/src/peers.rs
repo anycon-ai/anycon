@@ -60,12 +60,27 @@ const SEND_BATCH_BYTES: usize = 2 * 1024 * 1024;
 const SEND_BATCH_GAP: Duration = Duration::from_millis(5);
 /// 出站通道里还没写进 WebSocket 的字节超过这么多，写任务就先等。
 const BACKLOG_LIMIT: usize = 2 * 1024 * 1024;
+/// 一批最多放多少条事件。每条 delta 经 JSON 序列化后通常几十到几百字节，256 条在字节上限之前基本不会到；
+/// 这个上限的作用是给接收方一次处理的事件数设个界（客户端逐条应用，一批太长会让一帧里的工作量失控）。
+const BATCH_MAX_EVENTS: usize = 256;
+/// 一批里事件 JSON 的字节上限：64 KiB，小于一个分片（`frame::MAX_FRAGMENT`），所以一批永远是一条整信封，
+/// 不会因为累积而拖进分片和重发的路径；同时足够大，让传输层的压缩（阈值默认 1 KiB）对 delta 文本生效。
+const BATCH_MAX_BYTES: usize = 64 * 1024;
+const _: () = assert!(BATCH_MAX_BYTES < MAX_PLAIN_MESSAGE);
 /// 暂停期间多久看一次是否可以继续。
 const BLOCKED_POLL: Duration = Duration::from_millis(5);
 /// 在途窗口满了（保留的都可能还在路上）时多久再问一次有没有空位：空位只会随时间（老过 `IN_FLIGHT_GUARD`）出现。
 const WINDOW_POLL: Duration = Duration::from_millis(20);
 
 // ---------------------------------------------------------------- 发送队列
+
+/// [`PeerQueue::pop_if`] 的结果。
+enum Peek {
+    Empty,
+    /// 队首的消息不满足条件，留在队列里。
+    Held,
+    Taken(RpcMessage),
+}
 
 #[derive(Default)]
 struct QInner {
@@ -78,6 +93,8 @@ struct QInner {
 pub struct PeerQueue {
     inner: Mutex<QInner>,
     notify: Notify,
+    /// `drop_events` 跑过多少次。写任务拿它判断自己手里累积的批是不是在两次检查之间被丢弃过。
+    drops: std::sync::atomic::AtomicU64,
 }
 
 fn is_mergeable(ev: &Value) -> Option<&str> {
@@ -132,6 +149,20 @@ impl PeerQueue {
         self.inner.lock().unwrap().items.pop_front()
     }
 
+    /// 队首的消息满足 `take` 才取走，否则留在队列里（仍受合并和 `drop_events` 管）。
+    fn pop_if(&self, take: impl FnOnce(&RpcMessage) -> bool) -> Peek {
+        let mut q = self.inner.lock().unwrap();
+        match q.items.front() {
+            None => Peek::Empty,
+            Some(front) if take(front) => Peek::Taken(q.items.pop_front().expect("front exists")),
+            Some(_) => Peek::Held,
+        }
+    }
+
+    fn drops(&self) -> u64 {
+        self.drops.load(Ordering::SeqCst)
+    }
+
     fn set_coalesce(&self, on: bool) {
         self.inner.lock().unwrap().coalesce = on;
     }
@@ -146,6 +177,7 @@ impl PeerQueue {
 
     /// 丢掉排队中的 `session.event` 通知（客户端回来后按 seq 补）。
     fn drop_events(&self) {
+        self.drops.fetch_add(1, Ordering::SeqCst);
         self.inner
             .lock()
             .unwrap()
@@ -160,6 +192,104 @@ impl ClientSink for QueueSink {
     fn send(&self, n: RpcNotification) {
         self.0.queue.push(RpcMessage::Notification(n));
     }
+}
+
+// ---------------------------------------------------------------- 写任务里累积的批
+
+/// 队列里一条消息对批处理来说是什么。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// `session.event`，事件类型是 `text_delta` / `thinking_delta` / `tool_output_delta`（和 [`is_mergeable`] 同一组）。
+    Delta,
+    /// 其他 `session.event`（状态、权限请求、工具调用、turn 结束……）：交互性的，不能等。
+    Event,
+    /// 响应、别的通知，以及 params 不是对象的 `session.event`。
+    Other,
+}
+
+fn classify(msg: &RpcMessage) -> Class {
+    let RpcMessage::Notification(n) = msg else { return Class::Other };
+    if n.method != methods::SESSION_EVENT || !n.params.is_object() {
+        return Class::Other;
+    }
+    if n.params.get("event").and_then(is_mergeable).is_some() {
+        Class::Delta
+    } else {
+        Class::Event
+    }
+}
+
+/// 一条 `session.event` 通知的 params（一个 `SessionEvent`）编码后的字节数，用来算批的大小。
+fn event_bytes(msg: &RpcMessage) -> usize {
+    match msg {
+        RpcMessage::Notification(n) => n.params.to_string().len(),
+        _ => 0,
+    }
+}
+
+/// 一条消息放得进（空的或已有的）批吗：先用文字量粗筛，免得为一条几 MiB 的 delta 整个序列化一遍。
+fn may_fit(msg: &RpcMessage) -> bool {
+    match msg {
+        RpcMessage::Notification(n) => {
+            n.params.get("event").and_then(|e| e.get("text")).and_then(Value::as_str).map_or(0, str::len)
+                <= BATCH_MAX_BYTES
+        }
+        _ => false,
+    }
+}
+
+/// 写任务手里正在累积的一批事件：按队列顺序取出的 `session.event` 的 params，原样（不合并、不改 seq）。
+struct OpenBatch {
+    events: Vec<Value>,
+    /// `events` 编码后的字节数（不含外壳）。
+    bytes: usize,
+    /// 打开时起一个窗口的长度；到点就发，后来的事件不会把它往后推，所以没有事件因为批处理多等超过一个窗口。
+    deadline: tokio::time::Instant,
+    /// 打开时 [`PeerQueue::drops`] 的值。
+    drops: u64,
+}
+
+impl OpenBatch {
+    fn new(interval: Duration, drops: u64) -> OpenBatch {
+        OpenBatch { events: Vec::new(), bytes: 0, deadline: tokio::time::Instant::now() + interval, drops }
+    }
+
+    fn push(&mut self, msg: RpcMessage, bytes: usize) {
+        if let RpcMessage::Notification(n) = msg {
+            self.events.push(n.params);
+            self.bytes += bytes;
+        }
+    }
+
+    fn due(&self) -> bool {
+        tokio::time::Instant::now() >= self.deadline
+    }
+
+    fn full(&self) -> bool {
+        self.events.len() >= BATCH_MAX_EVENTS || self.bytes >= BATCH_MAX_BYTES
+    }
+
+    fn fits(&self, bytes: usize) -> bool {
+        self.events.len() < BATCH_MAX_EVENTS && self.bytes + bytes <= BATCH_MAX_BYTES
+    }
+
+    /// 变成要发的消息：两条或更多是 `session.events`，只有一条就是原来的 `session.event`。
+    fn into_message(mut self) -> RpcMessage {
+        if self.events.len() == 1 {
+            RpcMessage::notification(methods::SESSION_EVENT, self.events.remove(0))
+        } else {
+            RpcMessage::notification(methods::SESSION_EVENTS, serde_json::json!({ "events": self.events }))
+        }
+    }
+}
+
+/// 写任务下一步做什么。
+enum Step {
+    Send(RpcMessage),
+    /// 状态变了（开了一批、并入了一条），回到循环顶部再看。
+    Again,
+    /// 队列空：等新消息、停止，或者（有批开着时）这一批的到点时间。
+    Wait(Option<tokio::time::Instant>),
 }
 
 // ---------------------------------------------------------------- 单个 peer 会话
@@ -305,6 +435,62 @@ impl PeerSession {
         true
     }
 
+    /// 从队列里取下一条要发的消息；`[transport] batch_interval_ms` > 0 时把连续的 delta 事件累积成一批（`open`）。规则：
+    /// - 取到 delta 且没有批开着：用它开一批并起一个窗口的定时器，这一步不发；
+    /// - 批开着：队首是 `session.event` 就并进去（顺序、内容、seq 都不动）；并进来的不是 delta、批到了条数 / 字节上限、
+    ///   或到点，立即发出；队首是别的消息（响应、别的通知），或并进去会超过字节上限，先发这一批，那条留到下一步；
+    /// - 没有批开着时取到的非 delta 事件和别的消息照旧立即发；窗口为 0 时没有批，行为和不累积完全一样。
+    ///
+    /// 只在写任务里调用：批里的事件已经离开队列，所以 `try_merge` 碰不到它们；`drop_events` 在等待期间跑过的话，
+    /// 写任务会把整批一并丢掉（见 [`PeerSession::writer`]）。
+    fn take_next(&self, open: &mut Option<OpenBatch>) -> Step {
+        if open.as_ref().is_some_and(OpenBatch::due) {
+            return Step::Send(open.take().expect("checked").into_message());
+        }
+        let Some(batch) = open.as_mut() else {
+            let Some(msg) = self.queue.pop() else { return Step::Wait(None) };
+            if classify(&msg) == Class::Delta {
+                let interval = self.config.get().transport.batch_interval();
+                if !interval.is_zero() && may_fit(&msg) {
+                    let bytes = event_bytes(&msg);
+                    if bytes > BATCH_MAX_BYTES {
+                        return Step::Send(msg);
+                    }
+                    let mut batch = OpenBatch::new(interval, self.queue.drops());
+                    batch.push(msg, bytes);
+                    *open = Some(batch);
+                    return Step::Again;
+                }
+            }
+            return Step::Send(msg);
+        };
+        let mut bytes = 0;
+        let mut class = Class::Other;
+        let taken = self.queue.pop_if(|front| {
+            class = classify(front);
+            if class == Class::Other {
+                return false;
+            }
+            if !may_fit(front) {
+                return false;
+            }
+            bytes = event_bytes(front);
+            batch.fits(bytes)
+        });
+        match taken {
+            Peek::Empty => Step::Wait(Some(batch.deadline)),
+            Peek::Held => Step::Send(open.take().expect("open").into_message()),
+            Peek::Taken(msg) => {
+                batch.push(msg, bytes);
+                if class != Class::Delta || batch.full() {
+                    Step::Send(open.take().expect("open").into_message())
+                } else {
+                    Step::Again
+                }
+            }
+        }
+    }
+
     /// 写任务：取队列 → 加密 → 分片 → 发送。
     ///
     /// 发送方规则在 [`HubOutbox`]（保留原文、被退回后暂停并按升序原样重发、`rate_limited` 暂停整条连接）；这里只负责：
@@ -312,11 +498,18 @@ impl PeerSession {
     ///   恢复后才一起发（加密必须发生在真正发送前一刻，nonce 顺序 = 发送顺序）；一条消息写到一半被卡住，剩下的分片留在
     ///   手里等，不往保留缓冲里堆；
     /// - 在途窗口满了（保留的都可能还在路上）时**暂停写入新消息**，不逐出；
-    /// - 大消息每发 [`SEND_BATCH_BYTES`] 让出一下，让 hub 的退回回执先到。
+    /// - 大消息每发 [`SEND_BATCH_BYTES`] 让出一下，让 hub 的退回回执先到；
+    /// - 把到达间隔很近的 delta 事件累积成一条 `session.events`（[`PeerSession::take_next`]）。批只在这里：入队、合并和
+    ///   `drop_events` 照旧只看单条 `session.event`，本地 socket 的客户端不经过这里。批没有加密、没有占用 nonce，
+    ///   所以和队列里的消息一样：会话停止时直接丢掉（客户端重连后按 seq 补）；对端被卡住时批留在手里等（定时器已到点的话，
+    ///   恢复后第一个发出）；`drop_events` 在等待期间跑过（卡住超过 [`STALL_LIMIT`]）时批里的事件和队列里的一样被丢——
+    ///   留着它们会让客户端先收到一段、再收到跳过中间事件的后续，丢了它们得到的是同一个缺口，由客户端按 seq 补。
     async fn writer(self: Arc<Self>, outbox: Arc<HubOutbox>) {
         let mut blocked_since: Option<Instant> = None;
         // 自上次让出以来发了多少字节（跨消息累计：很多条 1 MiB 的消息也要隔一阵让出一下）
         let mut batch = 0usize;
+        // 正在累积的一批 delta 事件
+        let mut open: Option<OpenBatch> = None;
         loop {
             if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
@@ -326,12 +519,25 @@ impl PeerSession {
             }
             // 没有被卡住：回到逐条发送（暂停期间合并过的 delta 已经是合并后的样子，照发）
             self.queue.set_coalesce(false);
-            let Some(msg) = self.queue.pop() else {
-                tokio::select! {
-                    _ = self.queue.notify.notified() => {}
-                    _ = self.stop.notified() => return,
+            if open.as_ref().is_some_and(|b| b.drops != self.queue.drops()) {
+                open = None;
+            }
+            let msg = match self.take_next(&mut open) {
+                Step::Send(msg) => msg,
+                Step::Again => continue,
+                Step::Wait(deadline) => {
+                    tokio::select! {
+                        _ = self.queue.notify.notified() => {}
+                        _ = async {
+                            match deadline {
+                                Some(at) => tokio::time::sleep_until(at).await,
+                                None => std::future::pending().await,
+                            }
+                        } => {}
+                        _ = self.stop.notified() => return,
+                    }
+                    continue;
                 }
-                continue;
             };
             let Some(bodies) = self.seal(msg).await else { continue };
             let total: usize = bodies.iter().map(Vec::len).sum();
@@ -1904,6 +2110,7 @@ mod tests {
     use super::*;
     use crate::testutil::{eventually, SimHub};
     use anycon_protocol::{Envelope, Event, SessionEvent};
+    use serde_json::json;
 
     fn ev(seq: u64, sid: &str, e: Event) -> RpcMessage {
         RpcMessage::notification(
@@ -2162,7 +2369,11 @@ mod tests {
         let outbox = HubOutbox::new();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         outbox.attach(&"d".repeat(32), tx);
-        let sess = new_session(daemon_t);
+        // 这个用例逐条数信封（三条 delta 三个信封，被退回后按原 seq 重发），不累积事件批：批会把它们并成一个信封
+        let mut config = crate::config::Config::default();
+        config.transport.compression = false;
+        config.transport.batch_interval_ms = 0;
+        let sess = PeerSession::new(&"c".repeat(32), daemon_t, ConfigStore::with_config(Paths::new("/unused"), config));
         tokio::spawn(sess.clone().writer(outbox.clone()));
         for i in 1..=3u64 {
             sess.queue.push(ev(i, "s", Event::TextDelta { text: format!("t{i}") }));
@@ -2475,6 +2686,391 @@ mod tests {
             sess.stopped.load(std::sync::atomic::Ordering::SeqCst),
             "a session whose encrypted message was lost must be dropped (peer re-handshakes)"
         );
+    }
+
+    // ------------------------------------------------------------ 事件批（`session.events`）
+
+    /// 一个跑着写任务的对端：假 hub 出口（`rx`）和客户端侧的传输。压缩默认关（`tweak` 可以改）。
+    struct Rig {
+        sess: Arc<PeerSession>,
+        outbox: Arc<HubOutbox>,
+        rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+        client: Transport,
+        writer: tokio::task::JoinHandle<()>,
+    }
+
+    impl Rig {
+        fn start(tweak: impl FnOnce(&mut crate::config::Config)) -> Rig {
+            let mut config = crate::config::Config::default();
+            config.transport.compression = false;
+            tweak(&mut config);
+            Rig::with_store(ConfigStore::with_config(Paths::new("/unused"), config))
+        }
+
+        fn with_store(store: Arc<ConfigStore>) -> Rig {
+            let (daemon_t, client) = transport_pair();
+            let outbox = HubOutbox::new();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            outbox.attach(&"d".repeat(32), tx);
+            let sess = PeerSession::new(&"c".repeat(32), daemon_t, store);
+            let writer = tokio::spawn(sess.clone().writer(outbox.clone()));
+            Rig { sess, outbox, rx, client, writer }
+        }
+
+        fn push(&self, msg: RpcMessage) {
+            self.sess.queue.push(msg);
+        }
+
+        /// 下一条完整消息（整条信封）。
+        async fn msg(&mut self) -> RpcMessage {
+            let env = next_env(&mut self.rx).await;
+            RpcMessage::decode(&open(&mut self.client, &env.body)).unwrap()
+        }
+
+        /// 在 `within` 之内没有任何信封出来。
+        async fn nothing_for(&mut self, within: Duration) {
+            assert!(tokio::time::timeout(within, self.rx.recv()).await.is_err(), "nothing is sent yet");
+        }
+    }
+
+    /// 一条消息的方法名，以及它带的事件 (session_id, seq)。
+    fn shape(msg: &RpcMessage) -> (String, Vec<(String, u64)>) {
+        let RpcMessage::Notification(n) = msg else { return ("response".into(), vec![]) };
+        let one = |v: &Value| (v["session_id"].as_str().unwrap().to_string(), v["seq"].as_u64().unwrap());
+        let events = match n.method.as_str() {
+            m if m == methods::SESSION_EVENT => vec![one(&n.params)],
+            m if m == methods::SESSION_EVENTS => n.params["events"].as_array().unwrap().iter().map(one).collect(),
+            _ => vec![],
+        };
+        (n.method.clone(), events)
+    }
+
+    fn seqs(msg: &RpcMessage) -> Vec<u64> {
+        shape(msg).1.into_iter().map(|(_, seq)| seq).collect()
+    }
+
+    fn delta(seq: u64) -> RpcMessage {
+        ev(seq, "s", Event::TextDelta { text: format!("t{seq}") })
+    }
+
+    const WINDOW: Duration = Duration::from_millis(100);
+
+    #[test]
+    fn only_session_events_with_object_params_are_batched() {
+        assert!(classify(&delta(1)) == Class::Delta);
+        assert!(classify(&ev(1, "s", Event::ThinkingDelta { text: "x".into() })) == Class::Delta);
+        assert!(classify(&ev(1, "s", Event::ToolOutputDelta { id: "t".into(), text: "x".into() })) == Class::Delta);
+        assert!(classify(&ev(1, "s", Event::TextDone {})) == Class::Event);
+        assert!(classify(&RpcMessage::notification(methods::SESSION_CHANGED, json!({}))) == Class::Other);
+        assert!(classify(&RpcMessage::notification(methods::SESSION_EVENT, json!([1]))) == Class::Other);
+        assert!(classify(&RpcMessage::result(anycon_protocol::RpcId::Num(1), json!({}))) == Class::Other);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deltas_inside_one_window_leave_as_one_batch_with_all_events_in_order() {
+        let mut rig = Rig::start(|_| {});
+        let start = tokio::time::Instant::now();
+        for i in 1..=5 {
+            rig.push(delta(i));
+        }
+        let batch = rig.msg().await;
+        assert_eq!(shape(&batch).0, methods::SESSION_EVENTS);
+        assert_eq!(seqs(&batch), vec![1, 2, 3, 4, 5]);
+        // 内容原样：和单条发送时的 params 一一相同
+        let RpcMessage::Notification(n) = &batch else { panic!() };
+        let sent: Vec<Value> = (1..=5)
+            .map(|i| match delta(i) {
+                RpcMessage::Notification(n) => n.params,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(n.params["events"], Value::Array(sent));
+        assert!(start.elapsed() >= WINDOW && start.elapsed() < WINDOW * 2, "{:?}", start.elapsed());
+        rig.nothing_for(Duration::from_secs(1)).await;
+        rig.sess.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lone_delta_is_sent_as_a_plain_event_after_the_window_and_not_before() {
+        let mut rig = Rig::start(|_| {});
+        let start = tokio::time::Instant::now();
+        rig.push(delta(1));
+        rig.nothing_for(WINDOW - Duration::from_millis(1)).await;
+        let m = rig.msg().await;
+        assert_eq!(shape(&m), (methods::SESSION_EVENT.to_string(), vec![("s".to_string(), 1)]));
+        assert!(start.elapsed() >= WINDOW, "{:?}", start.elapsed());
+        rig.sess.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interactive_event_flushes_an_open_batch_at_once_and_is_its_last_element() {
+        let mut rig = Rig::start(|_| {});
+        let start = tokio::time::Instant::now();
+        rig.push(delta(1));
+        rig.push(delta(2));
+        rig.push(ev(3, "s", Event::TextDone {}));
+        let m = rig.msg().await;
+        assert_eq!((shape(&m).0.as_str(), seqs(&m)), (methods::SESSION_EVENTS, vec![1, 2, 3]));
+        assert_eq!(start.elapsed(), Duration::ZERO, "no waiting for the timer");
+        // 没有批开着时，非 delta 事件照旧立即单条发出
+        rig.push(ev(4, "s", Event::TextDone {}));
+        let m = rig.msg().await;
+        assert_eq!((shape(&m).0.as_str(), seqs(&m)), (methods::SESSION_EVENT, vec![4]));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // 批关闭后下一个 delta 开新的一批，窗口重新计
+        rig.push(delta(5));
+        rig.push(delta(6));
+        let m = rig.msg().await;
+        assert_eq!(seqs(&m), vec![5, 6]);
+        assert_eq!(start.elapsed(), WINDOW);
+        rig.sess.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_response_or_other_notification_behind_an_open_batch_goes_out_after_it_in_queue_order() {
+        let mut rig = Rig::start(|_| {});
+        let start = tokio::time::Instant::now();
+        rig.push(delta(1));
+        rig.push(delta(2));
+        rig.push(RpcMessage::result(anycon_protocol::RpcId::Num(7), json!({"ok": true})));
+        rig.push(delta(3));
+        rig.push(RpcMessage::notification(methods::SESSION_CHANGED, json!({"n": 1})));
+        rig.push(delta(4));
+        let order: Vec<(String, Vec<u64>)> = {
+            let mut v = Vec::new();
+            for _ in 0..5 {
+                let m = rig.msg().await;
+                v.push((shape(&m).0, seqs(&m)));
+            }
+            v
+        };
+        assert_eq!(
+            order,
+            vec![
+                (methods::SESSION_EVENTS.to_string(), vec![1, 2]),
+                ("response".to_string(), vec![]),
+                (methods::SESSION_EVENT.to_string(), vec![3]),
+                (methods::SESSION_CHANGED.to_string(), vec![]),
+                (methods::SESSION_EVENT.to_string(), vec![4]),
+            ],
+            "the peer sees the queue order"
+        );
+        assert_eq!(start.elapsed(), WINDOW, "only the trailing lone delta waited for its window");
+        rig.sess.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn later_deltas_do_not_extend_the_timer() {
+        let mut rig = Rig::start(|_| {});
+        let start = tokio::time::Instant::now();
+        rig.push(delta(1));
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        rig.push(delta(2));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        rig.push(delta(3));
+        let m = rig.msg().await;
+        assert_eq!(seqs(&m), vec![1, 2, 3]);
+        assert_eq!(start.elapsed(), WINDOW, "sent one window after the first delta, not after the last");
+        rig.sess.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_event_count_and_byte_caps_flush_early_and_a_huge_event_is_never_batched() {
+        let mut rig = Rig::start(|_| {});
+        let start = tokio::time::Instant::now();
+        for i in 1..=300 {
+            rig.push(delta(i));
+        }
+        let first = rig.msg().await;
+        assert_eq!(seqs(&first), (1..=BATCH_MAX_EVENTS as u64).collect::<Vec<_>>());
+        assert_eq!(start.elapsed(), Duration::ZERO, "the count cap flushes without waiting");
+        let rest = rig.msg().await;
+        assert_eq!(seqs(&rest), (BATCH_MAX_EVENTS as u64 + 1..=300).collect::<Vec<_>>());
+        assert_eq!(start.elapsed(), WINDOW);
+
+        // 字节上限：三条 20 KB 放得下（约 60 KB），第四条放不下，先发前三条，它自己另开一批（单条 -> 窗口到了作为 session.event）
+        let t = tokio::time::Instant::now();
+        for i in 1..=4 {
+            rig.push(ev(1000 + i, "s", Event::TextDelta { text: "x".repeat(20_000) }));
+        }
+        let m = rig.msg().await;
+        assert_eq!(seqs(&m), vec![1001, 1002, 1003]);
+        assert_eq!(t.elapsed(), Duration::ZERO);
+        let m = rig.msg().await;
+        assert_eq!((shape(&m).0.as_str(), seqs(&m)), (methods::SESSION_EVENT, vec![1004]));
+        assert_eq!(t.elapsed(), WINDOW);
+
+        // 单条就超过上限的事件不进批：立即单条发出，前面开着的批先走
+        let t = tokio::time::Instant::now();
+        rig.push(delta(2001));
+        rig.push(ev(2002, "s", Event::TextDelta { text: "y".repeat(BATCH_MAX_BYTES + 1) }));
+        rig.push(delta(2003));
+        let a = rig.msg().await;
+        let b = rig.msg().await;
+        assert_eq!((shape(&a).0.as_str(), seqs(&a)), (methods::SESSION_EVENT, vec![2001]));
+        assert_eq!((shape(&b).0.as_str(), seqs(&b)), (methods::SESSION_EVENT, vec![2002]));
+        assert_eq!(t.elapsed(), Duration::ZERO);
+        let c = rig.msg().await;
+        assert_eq!(seqs(&c), vec![2003]);
+        rig.sess.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_the_window_at_zero_every_message_leaves_alone_as_before() {
+        let mut rig = Rig::start(|c| c.transport.batch_interval_ms = 0);
+        let start = tokio::time::Instant::now();
+        rig.push(delta(1));
+        rig.push(delta(2));
+        rig.push(ev(3, "s", Event::TextDone {}));
+        rig.push(RpcMessage::result(anycon_protocol::RpcId::Num(1), json!({})));
+        rig.push(delta(4));
+        for expected in [vec![1], vec![2], vec![3], vec![], vec![4]] {
+            let m = rig.msg().await;
+            assert_ne!(shape(&m).0, methods::SESSION_EVENTS);
+            assert_eq!(seqs(&m), expected);
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        rig.sess.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hot_reload_changes_the_next_batch_and_a_handwritten_value_is_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_config(Paths::new(dir.path()), crate::config::Config::default());
+        let write = |ms: u64| {
+            std::fs::write(
+                store.paths().config_toml(),
+                format!("[transport]\ncompression = false\nbatch_interval_ms = {ms}\n"),
+            )
+            .unwrap();
+            assert!(store.reload().unwrap());
+        };
+        write(100);
+        let mut rig = Rig::with_store(store.clone());
+        // 窗口 100 ms；批开着的时候改配置不影响它
+        let t = tokio::time::Instant::now();
+        rig.push(delta(1));
+        rig.push(delta(2));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        write(300);
+        assert_eq!(seqs(&rig.msg().await), vec![1, 2]);
+        assert_eq!(t.elapsed(), WINDOW, "the open batch keeps the window it was opened with");
+        // 下一批用新值
+        let t = tokio::time::Instant::now();
+        rig.push(delta(3));
+        rig.push(delta(4));
+        assert_eq!(seqs(&rig.msg().await), vec![3, 4]);
+        assert_eq!(t.elapsed(), Duration::from_millis(300));
+        // 改成 0：下一个 delta 立即单条发出
+        write(0);
+        let t = tokio::time::Instant::now();
+        rig.push(delta(5));
+        let m = rig.msg().await;
+        assert_eq!((shape(&m).0.as_str(), seqs(&m)), (methods::SESSION_EVENT, vec![5]));
+        assert_eq!(t.elapsed(), Duration::ZERO);
+        // 手写的超范围值照常加载，使用时夹到 2000 ms
+        write(5000);
+        assert_eq!(store.get().transport.batch_interval_ms, 5000);
+        let t = tokio::time::Instant::now();
+        rig.push(delta(6));
+        rig.nothing_for(Duration::from_millis(1999)).await;
+        assert_eq!(seqs(&rig.msg().await), vec![6]);
+        assert_eq!(t.elapsed(), Duration::from_millis(2000));
+        rig.sess.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_with_an_open_batch_sends_nothing_and_does_not_advance_the_send_nonce() {
+        let mut rig = Rig::start(|_| {});
+        rig.push(delta(1));
+        rig.push(delta(2));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(rig.sess.queue.is_empty(), "the batch holds the events");
+        rig.sess.stop();
+        tokio::time::timeout(Duration::from_secs(5), &mut rig.writer).await.expect("the writer exits").unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(rig.rx.try_recv().is_err(), "the discarded batch was not sent");
+        // 没有为这批事件加密过：首个发送 nonce 仍未使用
+        let ct = rig.sess.transport.lock().unwrap().seal(b"first message", None).unwrap();
+        assert_eq!(rig.client.open(&ct).unwrap(), b"first message");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_large_batch_is_compressed_on_the_wire_and_opens_to_the_same_events() {
+        let mut rig = Rig::start(|c| c.transport.compression = true);
+        let mut expected = Vec::new();
+        for i in 1..=100u64 {
+            let m = ev(i, "s", Event::TextDelta { text: "abcdefghij".repeat(10) });
+            if let RpcMessage::Notification(n) = &m {
+                expected.push(n.params.clone());
+            }
+            rig.push(m);
+        }
+        let plain_len = RpcMessage::notification(methods::SESSION_EVENTS, json!({ "events": expected })).encode().len();
+        assert!(plain_len > 1024 && plain_len < BATCH_MAX_BYTES + 1024, "{plain_len}");
+        let env = next_env(&mut rig.rx).await;
+        let frame::DataFrame::Whole(ct) = frame::decode(&env.body).unwrap() else { panic!("one whole envelope") };
+        assert!(ct.len() < plain_len / 3, "{} bytes on the wire for {plain_len} of plaintext", ct.len());
+        let plain = rig.client.open(ct).unwrap();
+        let RpcMessage::Notification(n) = RpcMessage::decode(&plain).unwrap() else { panic!() };
+        assert_eq!(n.method, methods::SESSION_EVENTS);
+        assert_eq!(n.params["events"], Value::Array(expected));
+        rig.sess.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn events_of_two_sessions_keep_their_order_inside_one_batch() {
+        let mut rig = Rig::start(|_| {});
+        for (seq, sid) in [(1, "a"), (1, "b"), (2, "a"), (2, "b"), (3, "a")] {
+            rig.push(ev(seq, sid, Event::TextDelta { text: format!("{sid}{seq}") }));
+        }
+        let m = rig.msg().await;
+        let ids: Vec<(&str, u64)> = vec![("a", 1), ("b", 1), ("a", 2), ("b", 2), ("a", 3)];
+        assert_eq!(shape(&m).0, methods::SESSION_EVENTS);
+        assert_eq!(shape(&m).1, ids.into_iter().map(|(s, q)| (s.to_string(), q)).collect::<Vec<_>>());
+        rig.sess.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drop_events_while_a_batch_is_open_discards_the_batch_too() {
+        let mut rig = Rig::start(|_| {});
+        rig.push(delta(1));
+        rig.push(delta(2));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        rig.sess.queue.drop_events();
+        rig.nothing_for(Duration::from_secs(1)).await;
+        // 之后的事件照常成批（客户端发现缺口后按 seq 补）
+        rig.push(delta(5));
+        rig.push(delta(6));
+        assert_eq!(seqs(&rig.msg().await), vec![5, 6]);
+        rig.sess.stop();
+    }
+
+    /// 对端被限速时批留在手里等：恢复后先发这一批，队列里同期积累的 delta 照旧合并（`try_merge`），随后才发。
+    #[tokio::test]
+    async fn a_batch_waits_for_a_paused_peer_and_goes_out_before_what_queued_meanwhile() {
+        let mut rig = Rig::start(|c| c.transport.batch_interval_ms = 50);
+        rig.push(delta(1));
+        // 等写任务把 delta 1 取走、开了批
+        let opened = Instant::now();
+        while !rig.sess.queue.is_empty() {
+            assert!(opened.elapsed() < Duration::from_secs(5), "the writer takes the delta into a batch");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let at = Instant::now();
+        rig.outbox.on_rate_limited(400);
+        // 同步连推两条，写任务在这之前不会运行（单线程运行时）：队列处在合并状态（暂停期间写任务也会这样设），后一条并进前一条
+        rig.sess.queue.set_coalesce(true);
+        rig.push(delta(2));
+        rig.push(delta(3));
+        let first = rig.msg().await;
+        assert!(at.elapsed() >= Duration::from_millis(350), "paused first: {:?}", at.elapsed());
+        assert_eq!((shape(&first).0.as_str(), seqs(&first)), (methods::SESSION_EVENT, vec![1]));
+        let second = rig.msg().await;
+        assert_eq!((shape(&second).0.as_str(), seqs(&second)), (methods::SESSION_EVENT, vec![3]));
+        let RpcMessage::Notification(n) = &second else { panic!() };
+        assert_eq!(n.params["event"]["text"], "t2t3", "the queued deltas were merged while paused");
+        rig.sess.stop();
     }
 
     #[test]

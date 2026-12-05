@@ -68,6 +68,38 @@ describe('notifications are isolated per node', () => {
     expect(useSessions.getState().open['sess_a']!.events).toHaveLength(1)
   })
 
+  it('session.events is the same events one after another: same state, mixed sessions, a bad one is dropped alone', async () => {
+    useSessions.getState().upsertSummaries(NODE, [summary({ id: 'sess_c', title: 'second' })])
+    useSessions.getState().openStart(NODE, 'sess_a', [])
+    useSessions.getState().openStart(NODE, 'sess_c', [])
+    const e = (sid: string, seq: number, text: string) => ({ session_id: sid, seq, ts_ms: 1, event: { type: 'text_delta' as const, text } })
+    // 单条事件的基线
+    handleNotification(NODE, 'session.event', e('sess_a', 1, 'x'))
+    handleNotification(NODE, 'session.event', e('sess_c', 1, 'y'))
+    handleNotification(NODE, 'session.event', e('sess_a', 2, 'z'))
+    await new Promise((r) => setTimeout(r, 30))
+    const single = ['sess_a', 'sess_c'].map((id) => useSessions.getState().open[id]!.events.map((x) => [x.seq, x.event]))
+    useSessions.getState().openStart(NODE, 'sess_a', [])
+    useSessions.getState().openStart(NODE, 'sess_c', [])
+    // 同样的事件放进一批：另一个节点没有打开的会话（sess_b）、不是对象的元素、缺 session_id 的元素各自被丢掉，不影响其余
+    handleNotification(NODE, 'session.events', {
+      events: [e('sess_a', 1, 'x'), e('sess_c', 1, 'y'), e('sess_b', 1, 'no'), null, 7, { seq: 1 }, e('sess_a', 2, 'z')],
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    const batched = ['sess_a', 'sess_c'].map((id) => useSessions.getState().open[id]!.events.map((x) => [x.seq, x.event]))
+    expect(batched).toEqual(single)
+    expect(single[0]).toHaveLength(2)
+    expect(useSessions.getState().open['sess_b']).toBeUndefined()
+    // 另一个节点的一批：整批都进不来
+    handleNotification(NODE_B, 'session.events', { events: [e('sess_a', 3, 'evil')] })
+    // 形状不对的整条通知：丢弃，不抛
+    for (const bad of [null, undefined, {}, { events: 'x' }, { events: {} }, 5]) {
+      expect(() => handleNotification(NODE, 'session.events', bad)).not.toThrow()
+    }
+    await new Promise((r) => setTimeout(r, 30))
+    expect(useSessions.getState().open['sess_a']!.events).toHaveLength(2)
+  })
+
   it('permission requests/resolutions cannot touch another node’s session or request ids', () => {
     handleNotification(NODE, 'permission.request', perm('r1', 'sess_a'))
     expect(Object.keys(useSessions.getState().pending)).toEqual(['r1'])

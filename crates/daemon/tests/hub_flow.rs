@@ -435,6 +435,70 @@ async fn large_messages_cross_the_peer_transport_in_fragments() {
 }
 
 /// 默认压缩把多 MiB 文本放进一个整条信封，客户端仍收到完整内容。
+/// 一串 delta 加一个 turn 结束经真实 hub 到达客户端：事件完整、按序、seq 不变，信封数比事件数少，
+/// 而且 turn 结束没有等批的定时器（它是批里的最后一个元素，立即发出）。
+#[tokio::test]
+async fn a_stream_of_deltas_reaches_a_client_in_batches_complete_and_in_order() {
+    let hub = TestHub::start().await;
+    let td = TestDaemon::start_full(&[], true, Some(&hub.url())).await;
+    wait_daemon_connected(&td).await;
+    let mut web = pair_web(&td, &hub, "Batch Browser").await;
+    web.ik().await.unwrap();
+    // 窗口调到上限 2 s：turn 结束若在等定时器，下面的用时断言会失败（远程可改，不需要主人确认）
+    assert_eq!(td.ctx.config.get().transport.batch_interval_ms, 100, "batching is on by default");
+    let mut local = td.client("cli");
+    let _: NodeConfigResult = local
+        .call(
+            &td,
+            methods::NODE_SET_CONFIG,
+            json!({"changes": [{"key": "transport.batch_interval_ms", "value": 2000}]}),
+        )
+        .await
+        .unwrap();
+    let s: SessionSummary = web.call(methods::SESSION_CREATE, json!({ "agent": "fake" })).await.unwrap();
+    let _: Empty = web.call(methods::SESSION_WATCH, json!({ "session_id": s.id })).await.unwrap();
+    let before = web.data_seen;
+    let started = std::time::Instant::now();
+    let _: SessionSendResult = web
+        .call(methods::SESSION_SEND, json!({ "session_id": s.id, "message_id": "m-stream", "content": "streamdeltas" }))
+        .await
+        .unwrap();
+    let mut events: Vec<SessionEvent> = Vec::new();
+    loop {
+        let n = web.next_note(|n| n.method == methods::SESSION_EVENT).await;
+        let ev: SessionEvent = serde_json::from_value(n.params).unwrap();
+        let done = matches!(ev.event, Event::TurnDone { .. });
+        events.push(ev);
+        if done {
+            break;
+        }
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "the turn end is not held back by the batch timer: {:?}",
+        started.elapsed()
+    );
+    let seqs: Vec<u64> = events.iter().map(|e| e.seq).collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "ascending and untouched by batching: {seqs:?}");
+    let deltas: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::TextDelta { text } if text.starts_with('w') => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<String> = (0..60).map(|i| format!("w{i} ")).collect();
+    assert_eq!(deltas, expected.iter().map(String::as_str).collect::<Vec<_>>(), "every delta, in order, unmerged");
+    let envelopes = web.data_seen - before;
+    assert!(!web.batch_sizes.is_empty(), "at least one session.events arrived");
+    let mut schemas = Schemas::load();
+    for params in &web.batch_params {
+        schemas.check("SessionEventsParams", params, "session.events");
+    }
+    assert!(envelopes < events.len(), "{envelopes} envelopes for {} events", events.len());
+    td.shutdown().await;
+}
+
 #[tokio::test]
 async fn compressible_fs_response_crosses_the_real_hub_without_fragments() {
     let (_hub, td, mut web) = paired_web_over_a_small_envelope_hub().await;

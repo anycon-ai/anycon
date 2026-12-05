@@ -1198,6 +1198,7 @@ export interface ProtocolSchema {
   session_diff_params: SessionDiffParams;
   session_diff_result: SessionDiffResult;
   session_event: SessionEvent;
+  session_events_params: SessionEventsParams;
   session_fork_check_params: SessionForkCheckParams;
   session_fork_check_result: SessionForkCheckResult;
   session_fork_params: SessionForkParams;
@@ -2397,6 +2398,11 @@ export interface NodeCapabilities {
  * RPC 传输的发送设置；接收方始终接受压缩和未压缩消息。
  */
 export interface NodeTransportSettings {
+  /**
+   * 同一个客户端的流式 delta 事件最多累积多少毫秒再合成一条 `session.events` 发出；`0` = 不累积。
+   * 远程编辑范围 0–2000，使用时也夹到此范围。这是 daemon 自己的发送设置，客户端不需要它，只是随 `node.info` 一并报告。
+   */
+  batch_interval_ms?: number;
   /**
    * 最小明文字节数。远程编辑范围为 256–1048576，使用时也夹到此范围。
    */
@@ -3692,6 +3698,13 @@ export interface SessionEvent {
   session_id: string;
   ts_ms: number;
   turn_id?: number | null;
+}
+/**
+ * `session.events` 通知的 params：两条或更多 `SessionEvent`，按单条发送时的顺序排列，可以属于不同会话。
+ * 每条事件自带 `session_id` 和 `seq`，接收方把它们当作依次到达的 `session.event`。
+ */
+export interface SessionEventsParams {
+  events: SessionEvent[];
 }
 /**
  * `session.fork_check`：分叉现在能不能做。只读，`session.fork` 提交时重新校验。

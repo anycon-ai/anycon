@@ -68,6 +68,10 @@ pub const ALLOWED: &[(&str, Scope)] = &[
 
 /// 推给 Twin 设备的通知：只有这四种，并且只限它自己的项和会话。别的一律不推（会话列表、权限请求、清单、接入、安全事件、
 /// 项目和 agent 的变化…），也不给它发 `notify`。**新增的通知缺省不推。**
+///
+/// `session.events` 不在这里，也不用在：过滤对每条 `session.event` 在进入对端发送队列之前做完（`ClientHandle::notify`），
+/// 写任务之后才把队列里相邻的 `session.event` 并成一条 `session.events`，所以 Twin 设备在线路上可能收到 `session.events`，
+/// 但其中每条事件都是过滤放行过的。
 pub const PUSHED: &[&str] =
     &[methods::TODO_CHANGED, methods::TODO_EVENT, methods::SESSION_CHANGED, methods::SESSION_EVENT];
 

@@ -64,7 +64,7 @@ Envelope {
 | crypto：解密解压后的消息 | ≤ 16 MiB（`MAX_OPENED`） | 对端不可信，压缩和未压缩消息都受此上限限制；解压过程中限制输出容量，拒绝损坏、截断和尾随字节 |
 | daemon：响应内容 | `session.history` 一页编码后 ≤ 192 KiB；`tool_result.output` ≤ 64 KiB；`fs.read` 文本模式 ≤ 10 MiB，base64 模式一块 ≤ 512 KiB（原始字节，大文件用 `offset` 分块读）；`session.send` ≤ 1 MiB；`blob.put_chunk` / `blob.get` 一块 ≤ 512 KiB（base64 前） | daemon 主动控制，避免无意义的巨型消息，细节见 [spec/daemon.md § 7.9、§ 8.2](spec/daemon.md#79-历史分页) |
 
-RPC 每条消息独立压缩，消息之间不共享字典。发送方按节点的 `[transport]` 设置尝试压缩，只在消息体变小时使用；接收方始终接受两种形式，与自己的压缩配置无关。客户端使用缓存的 `node.info.transport { compression, compress_min_bytes }`，新信息到达后替换；未知时默认 `true` / `1024`。配置热加载后，客户端下次刷新 `node.info` 才采用新值。Web / TS SDK 客户端的 `blob.put_chunk` 始终不压缩；daemon 的响应照常压缩。解密成功后的标记或解压错误也会消耗 nonce，必须丢弃传输并重新握手。此内层格式要求本次发布的 daemon 与客户端一起升级，不协商版本或回退。
+RPC 每条消息独立压缩，消息之间不共享字典。发送方按节点的 `[transport]` 设置尝试压缩，只在消息体变小时使用；接收方始终接受两种形式，与自己的压缩配置无关。客户端使用缓存的 `node.info.transport { compression, compress_min_bytes }`，新信息到达后替换；未知时默认 `true` / `1024`。配置热加载后，客户端下次刷新 `node.info` 才采用新值。`node.info.transport` 还带 `batch_interval_ms`（daemon 发送流式事件批的窗口，§ 7.4），这是 daemon 自己的发送设置，客户端不需要它。Web / TS SDK 客户端的 `blob.put_chunk` 始终不压缩；daemon 的响应照常压缩。解密成功后的标记或解压错误也会消耗 nonce，必须丢弃传输并重新握手。此内层格式要求本次发布的 daemon 与客户端一起升级，不协商版本或回退。
 
 分片是**传输层**行为，对 JSON-RPC 层透明。Noise 传输用隐式递增的 nonce，所以任何一片丢失都会让整条传输失步：解密失败 / 分片乱序时，daemon 丢弃该客户端的传输并发 RESET，客户端丢弃传输并重新 IK 握手。
 
@@ -258,6 +258,7 @@ daemon                      hub                        新客户端
 | `session.watch` / `session.unwatch` | C→D | 订阅 / 退订该会话的 `session.event`。未 watch 的会话只收列表级 `session.changed` |
 | `session.history` | C→D | `{ session_id, after_seq?, limit?, before_seq? }` → `{ events, has_more }`。`after_seq` 拉增量；`before_seq` 向上翻页（返回 seq 小于它的最近 `limit` 条）；`limit` 默认 200、上限 1000。**一页还受字节上限约束**：编码后超过 192 KiB 就在这里截断并置 `has_more = true`（单个事件本身超限也单独成页），客户端按返回的最后一个 seq 继续拉 |
 | `session.event` | D→C notification | 会话事件流，见 §6。只发给 watcher |
+| `session.events` | D→C notification | `{ events: SessionEvent[] }`：两条或更多 `session.event`，按单条发送时的顺序排列，可以属于不同会话。接收方把它当作同样的事件依次到达，各条各自校验（每条自带 `session_id` 和 `seq`）。daemon 只对经 hub 的客户端发，规则见 § 7.4 |
 | `session.changed` | D→C notification | `{ session_id, title, status, archived, follow_up, follow_up_fired?, read_seq, pending_permissions, background_tasks, updated_at_ms, last_seq, deleted, worktree? }`，发给所有在线客户端；`deleted = true` 表示会话已被删除；`worktree` 带 worktree 的当前状态；`follow_up_fired` 缺省 = false 且为 false 时不序列化，只有 daemon 因为发了 `follow_up` 通知而消费标记（`follow_up` 已清成 false）的那一条带 true，是给客户端的一次性事件信号，不进会话摘要；`background_tasks` 是 agent 进程里还在跑的后台任务数（缺省 = 0，和 `SessionSummary` 的同名字段一样只反映 daemon 内存里的当前状态，见 [daemon.md § 7.3](spec/daemon.md#73-进程保活与-idle_timeout)） |
 | `session.rename` / `archive` / `unarchive` / `delete` / `restart` | C→D | 见 [spec/daemon.md § 7.8](spec/daemon.md#78-归档删除重启)。`archive` 的参数是 `{ session_id, worktree? }`（会话 queued / starting / running / waiting_permission 时返回 `busy`），`delete` 是 `{ session_id, worktree?, delete_branch? }`；`worktree` 取 `auto`（缺省）/ `keep` / `remove`，只带 `session_id` 的旧请求照旧合法 |
 | `session.set_marks` / `mark_read` | C→D | `set_marks { session_id, follow_up? }` 局部更新用户标注（「完成后提醒」）；`mark_read { session_id, seq }` 把已读水位推到 `seq`（只增不减，不超过 `last_seq`）。两者都不改 `updated_at_ms`，变化经 `session.changed`（带 `follow_up`、`read_seq`）发给所有在线客户端。见 [spec/daemon.md § 7.8](spec/daemon.md#78-归档删除重启) |
@@ -524,6 +525,19 @@ hub 管理员可开启（`ANYCON_QUEUE_ENABLED=true`）。开启后：
 `permission.respond`、`session.cancel`、`workspace.*` 等不触发 agent turn 的消息按原顺序逐条处理，不合并。例外：又慢又不依赖顺序的只读 / 自带互斥的方法各自并发，不占同一客户端的串行队列——`agent.list { refresh }`、`agent.diagnose`、`node.doctor`、`session.git_status`、`session.diff`、`session.sync_base`（和 `send` 靠会话的「忙」标记互斥）、`workspace.list`（冷缓存最多等 3 秒）、`workspace.branches`、`workspace.worktrees`（`gh` 最长 20 秒、fetch 最长 120 秒，不能堵住同一客户端的 `permission.respond`）。
 
 `session.import_list` 和 `session.import` 也并发执行，同一连接仍可回复审批或向其它会话发送消息。
+
+### 7.4 daemon 侧：流式事件的批
+
+agent 流式输出时，每个 `text_delta` / `thinking_delta` / `tool_output_delta` 单独作为一条 `session.event` 通知发出，各自带一层 JSON-RPC 外壳、一条 Noise 消息和一个 hub 信封；几十字节的文字实际要发三百多字节。daemon 对每个经 hub 的客户端，把一个很短的窗口里累积的 delta 放进一条 `session.events` 发出。规则：
+
+- 写任务从该客户端的发送队列里取到一个 delta 时开一批，并起一个 `[transport] batch_interval_ms`（默认 100 ms）的定时器；定时器不会被后来的事件重置，所以没有事件因为批处理多等超过一个窗口。
+- 批开着时，队列里接下来的 `session.event` 并进去；并进来的不是 delta（状态、权限请求、工具调用、turn 结束、错误、用户消息……）就立即发出这一批，它是最后一个元素，交互性的事件不被延迟。队首是别的消息（响应、其他通知）时先发这一批、再发那条消息，客户端看到的顺序就是队列的顺序。
+- 窗口到点、批到了 256 条或事件 JSON 到了 64 KiB 时也发出；单条事件超过 64 KiB 的不进批。只有一条的批作为 `session.event` 发出。窗口为 `0` 时不批，和以前逐条发送一样。
+- 事件不合并、不改写、不换序，每条保留自己的 `seq`；批只是同一批 `SessionEvent` 的另一种包法（下面的背压合并是另一回事，仍只在背压期间发生）。
+- 批在加密之前就是内存里的事件：会话停止时直接丢掉（客户端重连后按 `seq` 补）；对端被背压或限速卡住时批留着等；卡住超过 60 秒、daemon 丢弃排队中的 `session.event` 时，批里的事件一并丢弃，客户端发现 `seq` 缺口后补。
+- 本机 socket 上的客户端不经过这个写任务，不成批。
+
+**背压期间的合并**：hub 退回信封期间，同一个客户端队列里相邻的同类 delta 合并成一条事件（保留最后一个 `seq`）；这发生在入队一侧，批里的事件已经离开队列，不受它影响。
 
 ## 8. 控制消息（hub ↔ 设备）
 

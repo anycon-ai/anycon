@@ -149,7 +149,12 @@ const DENIED: &[&str] = &[
 const PUSHED: &[&str] = &[methods::TODO_CHANGED, methods::TODO_EVENT, methods::SESSION_CHANGED, methods::SESSION_EVENT];
 
 /// **不**推给 Twin 设备的通知。注册表里新增了通知而这里没有，测试失败：默认不推，要推得先改 `twin_device::PUSHED` 和归属判断。
+///
+/// `session.events` 在这里：它不经过推送过滤。过滤发生在通知进入对端发送队列之前（`ClientHandle::notify`），
+/// 经 hub 的写任务才把队列里相邻的 `session.event` 并成一条 `session.events`，所以一批里只会有这台设备本来就收得到的事件；
+/// 直接对 `notify` 发一条 `session.events` 一律不送。
 const NEVER_PUSHED: &[&str] = &[
+    methods::SESSION_EVENTS,
     methods::NODE_UPDATE_CHANGED,
     methods::PAIR_ACK,
     methods::NODE_ENROLL_REQUESTED,

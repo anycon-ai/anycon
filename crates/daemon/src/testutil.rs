@@ -927,6 +927,11 @@ impl AgentHandle for FakeHandle {
                         detail: None,
                     }))
                     .await;
+            } else if text.contains("streamdeltas") {
+                for i in 0..60 {
+                    let _ = tx.send(ev(Event::TextDelta { text: format!("w{i} ") })).await;
+                }
+                let _ = tx.send(ev(Event::TextDone {})).await;
             } else if text.contains("error") {
                 let _ = tx
                     .send(ev(Event::Error {
@@ -1919,6 +1924,14 @@ pub struct FakeWeb {
     pub last_ack: Option<PairAck>,
     /// 收到过多少个分片信封（测大消息确实分片了）。
     pub fragments_seen: usize,
+    /// 收到过多少个 `data` 信封（含分片）。
+    pub data_seen: usize,
+    /// 收到的每条 `session.events` 里有多少条事件。`recv_msg` 把它拆成依次到达的 `session.event`，
+    /// 所以不关心批的测试照旧一条一条读事件。
+    pub batch_sizes: Vec<usize>,
+    /// 收到的每条 `session.events` 的原始 params（按注册表里的类型校验用）。
+    pub batch_params: Vec<Value>,
+    unpacked: VecDeque<RpcMessage>,
 }
 
 impl FakeWeb {
@@ -1992,6 +2005,10 @@ impl FakeWeb {
             online: vec![],
             msg_id: 0,
             reasm: frame::Reassembler::new(),
+            data_seen: 0,
+            batch_sizes: Vec::new(),
+            batch_params: Vec::new(),
+            unpacked: VecDeque::new(),
             last_ack: None,
             fragments_seen: 0,
         };
@@ -2214,10 +2231,14 @@ impl FakeWeb {
 
     /// 读一个 Data 信封并解出内层消息。None = 超时。
     pub async fn recv_msg(&mut self, timeout: Duration) -> Option<RpcMessage> {
+        if let Some(msg) = self.unpacked.pop_front() {
+            return Some(msg);
+        }
         loop {
             let env = self.recv_env(timeout).await?;
             match env.kind {
                 Kind::Data => {
+                    self.data_seen += 1;
                     let ct = match frame::decode(&env.body).expect("data frame") {
                         frame::DataFrame::Reset => panic!("the daemon asked for a transport reset"),
                         f => {
@@ -2231,7 +2252,22 @@ impl FakeWeb {
                         }
                     };
                     let plain = self.transport.as_mut().unwrap().open(&ct).expect("decrypt");
-                    return Some(RpcMessage::decode(&plain).unwrap());
+                    let msg = RpcMessage::decode(&plain).unwrap();
+                    // 一批事件拆成依次到达的单条事件，和真正的客户端一样
+                    if let RpcMessage::Notification(n) = &msg {
+                        if n.method == anycon_protocol::methods::SESSION_EVENTS {
+                            let events = n.params["events"].as_array().expect("a batch carries an events array");
+                            self.batch_sizes.push(events.len());
+                            self.batch_params.push(n.params.clone());
+                            self.unpacked.extend(
+                                events.iter().map(|e| {
+                                    RpcMessage::notification(anycon_protocol::methods::SESSION_EVENT, e.clone())
+                                }),
+                            );
+                            return self.unpacked.pop_front();
+                        }
+                    }
+                    return Some(msg);
                 }
                 Kind::Control => self.controls.push_back(env.control_body().unwrap()),
                 _ => {}

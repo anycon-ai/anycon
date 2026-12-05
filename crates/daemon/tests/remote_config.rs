@@ -65,6 +65,7 @@ async fn get_config_lists_exactly_the_whitelist_with_the_effective_values() {
             "hub.group",
             "transport.compression",
             "transport.compress_min_bytes",
+            "transport.batch_interval_ms",
             "sessions.max_concurrent",
             "sessions.idle_timeout",
             "sessions.max_attachment_bytes",

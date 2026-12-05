@@ -248,6 +248,9 @@ const projectOf = (name: string) => ({
 
 export class FakeDaemon {
   transportSettings = { compression: true, compress_min_bytes: 1024 }
+  /** 打开后像真 daemon 一样把 delta 事件累积成 `session.events` 发出（非 delta 事件立刻带着已累积的一起发）。 */
+  batchEvents = false
+  readonly #batches = new Map<string, SessionEvent[]>()
   readonly opts: FakeDaemonOptions
   readonly keypair: Keypair
   readonly peers = new Map<string, Peer>()
@@ -1990,7 +1993,34 @@ export class FakeDaemon {
     }
     rec.events.push(se)
     rec.summary = { ...rec.summary, last_seq: se.seq, updated_at_ms: se.ts_ms }
-    for (const peerId of rec.watchers) this.#notify(peerId, 'session.event', se)
+    for (const peerId of rec.watchers) this.#deliverEvent(peerId, se)
+  }
+
+  #deliverEvent(peerId: string, se: SessionEvent): void {
+    if (!this.batchEvents) {
+      this.#notify(peerId, 'session.event', se)
+      return
+    }
+    const batch = this.#batches.get(peerId) ?? []
+    batch.push(se)
+    this.#batches.set(peerId, batch)
+    const delta = ['text_delta', 'thinking_delta', 'tool_output_delta'].includes(se.event.type)
+    if (!delta) this.flushBatch(peerId)
+    else if (batch.length === 1) setTimeout(() => this.flushBatch(peerId), 20)
+  }
+
+  /** 把这个对端累积的事件发出去：一条是 `session.event`，两条以上是 `session.events`。 */
+  flushBatch(peerId: string): void {
+    const batch = this.#batches.get(peerId)
+    if (!batch?.length) return
+    this.#batches.delete(peerId)
+    if (batch.length === 1) this.#notify(peerId, 'session.event', batch[0])
+    else this.#notify(peerId, 'session.events', { events: batch })
+  }
+
+  /** 测试用：直接给对端发一条任意的 `session.events`（畸形批用例）。 */
+  sendRawBatch(peerId: string, params: unknown): void {
+    this.#notify(peerId, 'session.events', params)
   }
 
   async #runTurn(

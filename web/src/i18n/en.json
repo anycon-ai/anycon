@@ -2166,6 +2166,10 @@
           "compress_min_bytes": {
             "label": "Minimum compression size (bytes)",
             "hint": "Try compression at or above this plaintext size: 256 to 1048576 bytes, default 1024. Each message is compressed independently; it is only used when the body becomes smaller."
+          },
+          "batch_interval_ms": {
+            "label": "Event batching window (ms)",
+            "hint": "How long streamed text, thinking and tool output may be collected into one message before it is sent to a client: 0 to 2000 ms, default 100, 0 sends every event on its own. Status changes, permission requests and turn ends are never delayed. Streamed text appears in steps of up to this long."
           }
         },
         "workspace": {

@@ -200,6 +200,7 @@ pub struct ProtocolSchema {
     pub session_promote_params: SessionPromoteParams,
     pub session_changed: SessionChanged,
     pub session_event: SessionEvent,
+    pub session_events_params: SessionEventsParams,
     pub event: Event,
     // todo（清单）
     pub todo_state: TodoState,

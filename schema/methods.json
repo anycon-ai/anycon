@@ -403,6 +403,12 @@
   },
   {
     "direction": "notification",
+    "name": "session.events",
+    "params": "SessionEventsParams",
+    "result": null
+  },
+  {
+    "direction": "notification",
     "name": "session.changed",
     "params": "SessionChanged",
     "result": null

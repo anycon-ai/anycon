@@ -189,6 +189,20 @@ impl Follower<'_> {
                     }
                 }
             }
+            // 一批事件 = 同样的事件依次到达；每条各自解析，坏的一条跳过，不影响同批的其余事件
+            methods::SESSION_EVENTS => {
+                let Value::Object(mut params) = n.params else { return Ok(None) };
+                let Some(Value::Array(events)) = params.remove("events") else { return Ok(None) };
+                for ev in events {
+                    if let Ok(ev) = serde_json::from_value::<SessionEvent>(ev) {
+                        if ev.session_id == sid {
+                            if let Some(end) = self.on_event(&ev).await? {
+                                return Ok(Some(end));
+                            }
+                        }
+                    }
+                }
+            }
             methods::PERMISSION_REQUEST => {
                 if let Ok(req) = serde_json::from_value::<PermissionRequest>(n.params) {
                     if req.session_id == sid {
@@ -647,6 +661,52 @@ mod tests {
         assert!(f.prompt.is_some() && responds(&calls).is_empty(), "re-asked, nothing answered");
         f.on_line("d").await.unwrap();
         assert_eq!(responds(&calls)[0]["option_id"], "deny");
+    }
+
+    fn note(method: &str, params: Value) -> RpcNotification {
+        RpcNotification { jsonrpc: "2.0".into(), method: method.into(), params }
+    }
+
+    fn delta(session: &str, seq: u64, text: &str) -> Value {
+        json!({ "session_id": session, "seq": seq, "ts_ms": 1, "event": { "type": "text_delta", "text": text } })
+    }
+
+    #[tokio::test]
+    async fn a_batch_of_events_leaves_the_follower_in_the_state_the_single_events_would() {
+        let events = vec![
+            delta("s", 1, "a"),
+            delta("other", 1, "no"),
+            delta("s", 2, "b"),
+            json!({ "session_id": "s", "seq": 3, "ts_ms": 1, "event": { "type": "turn_done", "turn_id": 1, "reason": "completed" } }),
+        ];
+        // 基线：一条一条
+        let (conn, _calls) = fake_conn();
+        let mut single = follower(&conn);
+        single.opts.wait_message = Some("m".into());
+        single.saw_message = true;
+        let mut single_end = None;
+        for ev in &events {
+            single_end = single_end.or(single.on_notification(note(methods::SESSION_EVENT, ev.clone())).await.unwrap());
+        }
+        // 同一组事件放进一批，混着别的会话的事件、形状不对的元素和重复的 seq
+        let (conn, _calls) = fake_conn();
+        let mut batched = follower(&conn);
+        batched.opts.wait_message = Some("m".into());
+        batched.saw_message = true;
+        let mut mixed = events.clone();
+        mixed.insert(1, json!(null));
+        mixed.insert(2, json!({ "session_id": "s", "seq": "x" }));
+        mixed.insert(4, delta("s", 1, "again"));
+        let batched_end =
+            batched.on_notification(note(methods::SESSION_EVENTS, json!({ "events": mixed }))).await.unwrap();
+        assert_eq!(batched.last_seq, single.last_seq);
+        assert_eq!(batched.last_seq, 3);
+        assert_eq!(batched_end, single_end);
+        assert_eq!(batched_end, Some(FollowEnd::TurnDone(TurnDoneReason::Completed)));
+        // 整条通知形状不对：忽略，不报错
+        for bad in [json!(null), json!({}), json!({ "events": "x" }), json!(5)] {
+            assert_eq!(batched.on_notification(note(methods::SESSION_EVENTS, bad)).await.unwrap(), None);
+        }
     }
 
     fn question_request(text: &str, questions: Vec<Question>) -> PermissionRequest {

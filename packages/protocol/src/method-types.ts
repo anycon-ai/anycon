@@ -108,6 +108,7 @@ import type {
   SessionDiffParams,
   SessionDiffResult,
   SessionEvent,
+  SessionEventsParams,
   SessionForkCheckParams,
   SessionForkCheckResult,
   SessionForkParams,
@@ -333,6 +334,7 @@ export interface NotificationMethods {
   'job.progress': { params: JobProgress }
   'job.done': { params: JobDone }
   'session.event': { params: SessionEvent }
+  'session.events': { params: SessionEventsParams }
   'session.changed': { params: SessionChanged }
   'todo.changed': { params: TodoChanged }
   'todo.event': { params: TodoEventNotice }

@@ -23,17 +23,31 @@ import { cleanHintText } from '@/lib/hint'
 import { inboxUrl, twinInboxUrl } from './pushText'
 import { handleSecurityEvent } from './securityEvent'
 
+/** 校验一条 `session.event`（或 `session.events` 里的一条）并交给逐帧队列。 */
+function acceptSessionEvent(nodeId: string, value: unknown, what: string): void {
+  // 事件只会发给 watcher：必须是这个节点打开的会话。别的节点（或没打开的会话）发来的一律丢弃，不能向别的节点的会话里注入事件
+  const sessionId = typeof value === 'object' && value !== null ? (value as { session_id?: unknown }).session_id : undefined
+  const open = typeof sessionId === 'string' ? useSessions.getState().open[sessionId] : undefined
+  if (!open || open.nodeId !== nodeId) {
+    console.warn(`anycon: dropped ${what} from node ${nodeId.slice(0, 8)} for a session it does not own or that is not open`)
+    return
+  }
+  enqueueLive(value as SessionEvent)
+}
+
 export function handleNotification(nodeId: string, method: string, params: unknown): void {
   switch (method) {
-    case 'session.event': {
-      // 事件只会发给 watcher：必须是这个节点打开的会话。别的节点（或没打开的会话）发来的一律丢弃，不能向别的节点的会话里注入事件
-      const ev = params as SessionEvent
-      const open = useSessions.getState().open[ev.session_id]
-      if (!open || open.nodeId !== nodeId) {
-        console.warn(`anycon: dropped a session.event from node ${nodeId.slice(0, 8)} for a session it does not own or that is not open`)
+    case 'session.event':
+      acceptSessionEvent(nodeId, params, 'a session.event')
+      return
+    case 'session.events': {
+      // 一批事件 = 同样的事件依次到达：每条各自校验，坏的一条丢掉，不影响同批的其余事件，更不能让连接出错
+      const events = (params as { events?: unknown } | null)?.events
+      if (!Array.isArray(events)) {
+        console.warn(`anycon: dropped a malformed session.events from node ${nodeId.slice(0, 8)}`)
         return
       }
-      enqueueLive(ev)
+      for (const ev of events as unknown[]) acceptSessionEvent(nodeId, ev, 'an event of a session.events')
       return
     }
     case 'session.changed': {

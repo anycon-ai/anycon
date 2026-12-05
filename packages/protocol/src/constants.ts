@@ -141,6 +141,8 @@ export const METHODS = {
   SESSION_HISTORY: 'session.history',
   /** D→C notification，params = SessionEvent */
   SESSION_EVENT: 'session.event',
+  /** D→C notification，params = SessionEventsParams：两条或更多 SessionEvent，按顺序 */
+  SESSION_EVENTS: 'session.events',
   /** D→C notification，params = SessionChanged */
   SESSION_CHANGED: 'session.changed',
   SESSION_RENAME: 'session.rename',

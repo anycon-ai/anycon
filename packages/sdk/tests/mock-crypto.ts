@@ -1,3 +1,4 @@
+import { OpenError } from '@anycon/protocol'
 /**
  * 不安全的玩具 `Crypto` 实现，只用于在没有 wasm 的环境里测 SDK 的流程（握手消息个数 / 先后手 / 公钥核对 /
  * 传输计数器 / 短码 PSK 校验）。形状和真实 Noise 一致：XX 三条、IK 两条、Transport 按序计数、分片格式相同。
@@ -38,6 +39,20 @@ function makeTransport(key: Uint8Array, role: Role, remote: Uint8Array): Transpo
   }
   const ctrBytes = (n: number) => text(String(n))
   return {
+    seal(plaintext, _compressMin) {
+      return this.encrypt(cat(Uint8Array.of(0), plaintext))
+    },
+    open(ciphertext) {
+      let sealed: Uint8Array
+      try {
+        sealed = this.decrypt(ciphertext)
+      } catch {
+        throw new OpenError('decrypt failed', false)
+      }
+      if (sealed.length === 0 || sealed[0] !== 0) throw new OpenError('malformed sealed message', true)
+      if (sealed.length - 1 > 16 * 1024 * 1024) throw new OpenError('opened message exceeds size limit', true)
+      return sealed.slice(1)
+    },
     encrypt(plaintext) {
       const frames: Uint8Array[] = []
       const chunks: Uint8Array[] = []

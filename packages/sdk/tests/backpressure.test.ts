@@ -48,6 +48,7 @@ async function withNode(
 ): Promise<void> {
   const crypto = await impl.load()
   const env = await startEnv(crypto)
+  env.daemon.transportSettings.compression = false
   try {
     const paired = await env.pair()
     const node = await connect(env.url, { storage: env.storage, crypto, ...FAST, ...options })

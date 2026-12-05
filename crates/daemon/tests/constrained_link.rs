@@ -126,7 +126,9 @@ async fn scenario(rounds: usize) {
     // daemon 的预算调大：这里要的是「缓冲满」的退回，不是限速
     let hub = TestHub::start(|c| c.limits.daemon_bytes_per_min = 10 * 1024 * 1024 * 1024).await;
     let proxy = throttled_proxy(hub.handle.addr, 6 * MIB).await;
-    let td = TestDaemon::start_full(&[], true, Some(&format!("http://{proxy}"))).await;
+    // 背压场景依赖完整的线上体积，重复文本不能被压缩缩小。
+    let td =
+        TestDaemon::start_full(&[("transport.compression", "false")], true, Some(&format!("http://{proxy}"))).await;
     assert!(eventually(T, || async { td.ctx.hub_state.get().connected }).await, "{:?}", td.ctx.hub_state.get());
 
     let cookie = hub.admin_cookie().await;

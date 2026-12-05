@@ -585,6 +585,7 @@ describe('AnyconClient — pairing (joiner, XXpsk3 initiator)', () => {
       hub.ackMode = ackMode
       hub.impersonate = opts.impersonate ?? false
       const t = setup({ paired: false, knowsNode: false, hub })
+      if (ackMode === 'stale_then_good') opts.existing = hub.daemonKp.public
       if (opts.existing) t.storage.nodes.set(DAEMON_ID, { node_id: DAEMON_ID, name: 'old', public_key: opts.existing, paired_at: 5, last_seen: 5 })
       await t.client.start('acct1')
       await vi.advanceTimersByTimeAsync(0)
@@ -600,10 +601,17 @@ describe('AnyconClient — pairing (joiner, XXpsk3 initiator)', () => {
       t.client.stop()
     })
 
-    it('ignores a forged (undecryptable) ack and times out without persisting', async () => {
-      const { t, result } = await run('forged')
-      expect((result as PairError).code).toBe('timeout')
+    it.each(['forged', 'bad_marker', 'bad_deflate'] as const)('does not persist an invalid ack (%s)', async (mode) => {
+      const { t, result } = await run(mode)
+      expect((result as PairError).code).toBe(mode === 'forged' ? 'timeout' : 'handshake_failed')
       expect(t.storage.nodes.size).toBe(0)
+      t.client.stop()
+    })
+
+    it('ignores in-flight data from the old session when pairing with the same node again', async () => {
+      const { t, result } = await run('stale_then_good')
+      expect(result).not.toBeInstanceOf(Error)
+      expect(t.storage.nodes.has(DAEMON_ID)).toBe(true)
       t.client.stop()
     })
 

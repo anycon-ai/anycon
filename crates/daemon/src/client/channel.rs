@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use anycon_crypto::Transport;
 use anycon_protocol::envelope::frame;
-use anycon_protocol::{Envelope, Kind, RpcMessage};
+use anycon_protocol::{methods, Envelope, Kind, NodeInfo, RpcId, RpcMessage};
 
 use crate::flow::{RatePause, Retained, SendFlow};
 
@@ -19,6 +19,9 @@ use crate::flow::{RatePause, Retained, SendFlow};
 const RESEND_BATCH_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) struct NodeChannel {
+    pub node_info: Option<NodeInfo>,
+    pending_info: Vec<RpcId>,
+    info_updated: bool,
     pub node_id: String,
     transport: Transport,
     msg_id: u32,
@@ -30,6 +33,9 @@ pub(crate) struct NodeChannel {
 impl NodeChannel {
     pub fn new(node_id: String, transport: Transport) -> NodeChannel {
         NodeChannel {
+            node_info: None,
+            pending_info: Vec::new(),
+            info_updated: false,
             node_id,
             transport,
             msg_id: 0,
@@ -51,14 +57,29 @@ impl NodeChannel {
 
     /// 加密一条请求、分片，返回要立刻发出的信封（`seq` 是整条 hub 连接共用的序号，逐片递增）。暂停中的片只入保留缓冲，
     /// 等 [`NodeChannel::take_resend`] 时按序发出。
-    pub fn encode_request(
+    pub async fn encode_request(
         &mut self,
         msg: &RpcMessage,
         device_id: &str,
         seq: &mut u64,
         rate: &RatePause,
     ) -> std::result::Result<Vec<Vec<u8>>, String> {
-        let ct = self.transport.encrypt(&msg.encode()).map_err(|e| format!("encrypt failed: {e}"))?;
+        let compress_min = self
+            .node_info
+            .as_ref()
+            .and_then(|info| info.transport.as_ref())
+            .cloned()
+            .unwrap_or_default()
+            .compress_min();
+        let packed = crate::transport::pack_message(msg.encode(), compress_min)
+            .await
+            .map_err(|e| format!("message packing failed: {e}"))?;
+        let ct = self.transport.encrypt(&packed).map_err(|e| format!("seal failed: {e}"))?;
+        if let RpcMessage::Request(req) = msg {
+            if req.method == methods::NODE_INFO {
+                self.pending_info.push(req.id.clone());
+            }
+        }
         self.msg_id = self.msg_id.wrapping_add(1);
         self.group += 1;
         let mut out = Vec::new();
@@ -75,6 +96,15 @@ impl NodeChannel {
             }
         }
         Ok(out)
+    }
+
+    /// 只有成功的 node.info 响应替换缓存后才提供副本，避免每条普通响应都复制节点信息。
+    pub fn take_info_update(&mut self) -> Option<NodeInfo> {
+        if std::mem::take(&mut self.info_updated) {
+            self.node_info.clone()
+        } else {
+            None
+        }
     }
 
     /// hub 退回了 `seq`：暂停，之后按升序原样重发。不在保留缓冲里就返回错误（通道结束）。
@@ -122,9 +152,84 @@ impl NodeChannel {
             },
             Err(e) => return Err(format!("a message from the node was malformed ({e}); run the command again")),
         };
-        let Ok(plain) = self.transport.decrypt(&ct) else {
+        let Ok(plain) = self.transport.open(&ct) else {
             return Err("a message from the node could not be decrypted (the secure channel is out of sync); run the command again".into());
         };
-        Ok(RpcMessage::decode(&plain).ok())
+        let msg = RpcMessage::decode(&plain).ok();
+        if let Some(RpcMessage::Response(resp)) = &msg {
+            if let Some(index) = self.pending_info.iter().position(|id| *id == resp.id) {
+                self.pending_info.swap_remove(index);
+                if resp.error.is_none() {
+                    if let Some(info) = resp.result.clone().and_then(|v| serde_json::from_value::<NodeInfo>(v).ok()) {
+                        self.node_info = Some(info);
+                        self.info_updated = true;
+                    }
+                }
+            }
+        }
+        Ok(msg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! 客户端通道的压缩设置来自远端 node.info，接收方不受本端发送设置限制。
+    use super::*;
+    use anycon_crypto::{Handshake, Keypair, Role};
+
+    fn channel_pair() -> (NodeChannel, Transport) {
+        let client = Keypair::generate();
+        let daemon = Keypair::generate();
+        let mut a = Handshake::reconnect(Role::Initiator, &client, Some(&daemon.public)).unwrap();
+        let mut b = Handshake::reconnect(Role::Responder, &daemon, None).unwrap();
+        b.read(&a.write(b"").unwrap()).unwrap();
+        a.read(&b.write(b"").unwrap()).unwrap();
+        (NodeChannel::new("daemon".into(), a.into_transport().unwrap()), b.into_transport().unwrap())
+    }
+
+    async fn send(chan: &mut NodeChannel, server: &mut Transport, method: &str, bytes: usize) -> Vec<u8> {
+        let req = RpcMessage::request(RpcId::Num(1), method, serde_json::json!({"text": "a".repeat(bytes)}));
+        let frames = chan.encode_request(&req, "client", &mut 0, &RatePause::default()).await.unwrap();
+        let mut reasm = frame::Reassembler::new();
+        let mut ciphertext = None;
+        for bytes in frames {
+            let env = Envelope::decode(&bytes).unwrap();
+            ciphertext = reasm.push(frame::decode(&env.body).unwrap()).unwrap();
+        }
+        server.decrypt(&ciphertext.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn remote_node_info_controls_next_send_and_roundtrips() {
+        let (mut chan, mut server) = channel_pair();
+        assert_eq!(send(&mut chan, &mut server, "test.echo", 2048).await[0], 1);
+        assert_eq!(send(&mut chan, &mut server, methods::BLOB_PUT_CHUNK, 2048).await[0], 1);
+        for (compression, min, marker) in [(true, 4096, 0), (true, 256, 1), (false, 256, 0)] {
+            let request = send(&mut chan, &mut server, methods::NODE_INFO, 0).await;
+            assert_eq!(request[0], 0);
+            let info = serde_json::json!({
+                "node_id": "daemon", "name": "daemon", "version": "test", "protocol_version": 1,
+                "platform": "test", "capabilities": anycon_protocol::NodeCapabilities::default(), "started_at_ms": 0,
+                "transport": {"compression": compression, "compress_min_bytes": min}
+            });
+            let response = RpcMessage::result(RpcId::Num(1), info);
+            let ct = server.seal(&response.encode(), Some(0)).unwrap();
+            let body = frame::encode(&ct, 1).remove(0);
+            let env = Envelope::new("daemon", "client", Kind::Data, 1, body);
+            assert!(matches!(chan.on_data(&env).unwrap(), Some(RpcMessage::Response(_))));
+            assert!(chan.take_info_update().is_some());
+            assert!(chan.take_info_update().is_none());
+            assert_eq!(send(&mut chan, &mut server, "test.echo", 2048).await[0], marker);
+            let ordinary =
+                server.seal(&RpcMessage::result(RpcId::Num(2), serde_json::json!({})).encode(), None).unwrap();
+            let env = Envelope::new("daemon", "client", Kind::Data, 2, frame::encode(&ordinary, 2).remove(0));
+            assert!(chan.on_data(&env).unwrap().is_some());
+            assert!(chan.take_info_update().is_none());
+        }
+        let request = RpcMessage::request(RpcId::Num(2), "test.echo", serde_json::json!({"x":1}));
+        let frame = chan.encode_request(&request, "client", &mut 0, &RatePause::default()).await.unwrap().remove(0);
+        let env = Envelope::decode(&frame).unwrap();
+        let frame::DataFrame::Whole(ct) = frame::decode(&env.body).unwrap() else { panic!("whole") };
+        assert_eq!(server.open(ct).unwrap(), request.encode());
     }
 }

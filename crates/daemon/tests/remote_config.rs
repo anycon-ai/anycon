@@ -63,6 +63,8 @@ async fn get_config_lists_exactly_the_whitelist_with_the_effective_values() {
         keys,
         vec![
             "hub.group",
+            "transport.compression",
+            "transport.compress_min_bytes",
             "sessions.max_concurrent",
             "sessions.idle_timeout",
             "sessions.max_attachment_bytes",

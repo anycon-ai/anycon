@@ -2,6 +2,7 @@
 // 一条 JSON-RPC = 一段 Noise 密文 = 一个或多个 `data` 信封（ADR-30：body 带 1 字节框架头，超过 200 KiB 分片）；
 // `handshake` 信封承载 Noise 握手消息。
 import { DUPLICATE_PEER_ONLINE_MS, HANDSHAKE_TIMEOUT_MS, RPC_TIMEOUT_MS } from '@/lib/constants'
+import { rpcCompressMin, type NodeInfo } from '@/protocol'
 import { bytesEqual } from '@/lib/bytes'
 import { mark, shortId } from '@/lib/timing'
 import { initialNode, nodeReduce, type NodeEvent, type NodeMachine } from './connection'
@@ -10,6 +11,8 @@ import { RpcClient } from './rpcClient'
 import { decodeFrame, encodeFrames, Reassembler } from './wire'
 
 export interface LinkContext {
+  /** 缓存或最新的 node.info；链路层不依赖节点 store。 */
+  nodeInfo?(nodeId: string): NodeInfo | undefined
   crypto: Crypto
   keypair: Keypair
   /** hub 当前能不能发（已认证、ws 开着）。加密会推进 nonce，所以必须先问再加密。 */
@@ -45,6 +48,7 @@ export class NodeLink {
   private readonly reassembler = new Reassembler()
   /** 出站消息 id（u32，每个节点自己递增，分片靠它区分消息）。 */
   private msgId = 0
+  private latestInfo: NodeInfo | undefined
 
   constructor(
     readonly nodeId: string,
@@ -52,7 +56,7 @@ export class NodeLink {
     private readonly ctx: LinkContext,
     rpcTimeoutMs: number = RPC_TIMEOUT_MS,
   ) {
-    this.rpc = new RpcClient((plain) => this.sendPlain(plain), rpcTimeoutMs)
+    this.rpc = new RpcClient((plain, method) => this.sendPlain(plain, method), rpcTimeoutMs)
     this.rpc.onNotification = (method, params) => this.ctx.onNotification(this.nodeId, method, params)
   }
 
@@ -67,9 +71,10 @@ export class NodeLink {
     this.ctx.onChange(this.nodeId)
   }
 
-  private sendPlain(plain: Uint8Array): number[] | null {
+  private sendPlain(plain: Uint8Array, method: string): number[] | null {
     if (!this.transport || !this.ctx.canSend()) return null
-    const bodies = encodeFrames(this.transport.encrypt(plain), this.msgId)
+    const compressMin = rpcCompressMin(plain.length, method, (this.latestInfo ?? this.ctx.nodeInfo?.(this.nodeId))?.transport)
+    const bodies = encodeFrames(this.transport.seal(plain, compressMin), this.msgId)
     this.msgId = (this.msgId + 1) >>> 0
     const seqs: number[] = []
     for (const body of bodies) {
@@ -255,7 +260,7 @@ export class NodeLink {
     if (!ciphertext) return // 分片还没收齐
     let plain: Uint8Array
     try {
-      plain = transport.decrypt(ciphertext)
+      plain = transport.open(ciphertext)
     } catch (e) {
       // 密文对不上（丢包 / 乱序 / 篡改）：这条会话不可信了，重新握手。
       return this.resetTransport(`decrypt failed: ${(e as Error).message}`)
@@ -273,8 +278,10 @@ export class NodeLink {
   }
 
   /** 发起请求。链路未就绪时立即以 `offline` 失败（调用方据此标记「未发送」）。 */
-  request<R = unknown>(method: string, params: unknown = {}, timeoutMs?: number): Promise<R> {
-    return this.rpc.request<R>(method, params, timeoutMs)
+  async request<R = unknown>(method: string, params: unknown = {}, timeoutMs?: number): Promise<R> {
+    const result = await this.rpc.request<R>(method, params, timeoutMs)
+    if (method === 'node.info') this.latestInfo = result as NodeInfo
+    return result
   }
 
   undeliverable(seq: number): boolean {

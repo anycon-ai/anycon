@@ -107,7 +107,7 @@ async fn ik_connect(
 /// 到 daemon 的加密通道的驱动：发请求（分片、发送方规则，见 [`NodeChannel`]）、收响应 / 通知（重组、解密）。
 pub(crate) struct Driver {
     ws: WsStream,
-    chan: NodeChannel,
+    pub(super) chan: NodeChannel,
     device_id: String,
     seq: u64,
     rate: RatePause,
@@ -210,7 +210,7 @@ impl Driver {
                     let Some(req) = req else { break "closed locally".to_string() };
                     next += 1;
                     let msg = RpcMessage::request(next, req.method, req.params);
-                    let frames = match self.chan.encode_request(&msg, &self.device_id, &mut self.seq, &self.rate) {
+                    let frames = match self.chan.encode_request(&msg, &self.device_id, &mut self.seq, &self.rate).await {
                         Ok(f) => f,
                         Err(e) => break e,
                     };

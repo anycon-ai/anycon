@@ -201,8 +201,10 @@ export class RpcTimeoutError extends Error {
 // ---------- RpcPeer ----------
 
 export interface RpcPeerOptions {
+  /** 成功响应与请求关联后同步通知，便于传输层更新 node.info 缓存。 */
+  onResult?: (method: string, result: unknown) => void
   /** 发出一条已编码的 JSON-RPC 消息（上层负责加密 + 装信封）。同步抛错会让对应 `request()` 拒绝。 */
-  send: (bytes: Uint8Array) => void
+  send: (bytes: Uint8Array, method?: string) => void
   /** `request()` 默认超时，毫秒。默认 30 秒。 */
   timeoutMs?: number
 }
@@ -228,7 +230,8 @@ type RequestHandler = (params: unknown) => unknown | Promise<unknown>
  * 请求 id 是递增整数；响应按 id 关联；通知按方法名分发（`'*'` 收所有）。
  */
 export class RpcPeer {
-  readonly #send: (bytes: Uint8Array) => void
+  readonly #onResult: RpcPeerOptions['onResult']
+  readonly #send: RpcPeerOptions['send']
   readonly #defaultTimeoutMs: number
   readonly #pending = new Map<RpcId, Pending>()
   readonly #notificationHandlers = new Map<string, Set<NotificationHandler>>()
@@ -236,6 +239,7 @@ export class RpcPeer {
   #nextId = 1
 
   constructor(options: RpcPeerOptions) {
+    this.#onResult = options.onResult
     this.#send = options.send
     this.#defaultTimeoutMs = options.timeoutMs ?? 30_000
   }
@@ -278,7 +282,7 @@ export class RpcPeer {
       signal?.addEventListener('abort', onAbort, { once: true })
       this.#pending.set(id, entry)
       try {
-        this.#send(encodeRpc(makeRequest(id, method, params ?? {})))
+        this.#send(encodeRpc(makeRequest(id, method, params ?? {})), method)
       } catch (err) {
         entry.cleanup()
         reject(err)
@@ -287,7 +291,7 @@ export class RpcPeer {
   }
 
   notify(method: string, params?: unknown): void {
-    this.#send(encodeRpc(makeNotification(method, params ?? {})))
+    this.#send(encodeRpc(makeNotification(method, params ?? {})), method)
   }
 
   /** 订阅通知。`method = '*'` 收全部。返回取消订阅函数。 */
@@ -346,7 +350,10 @@ export class RpcPeer {
     if (!entry) return
     entry.cleanup()
     if (msg.error) entry.reject(AnyconRpcError.fromWire(msg.error))
-    else entry.resolve(msg.result)
+    else {
+      this.#onResult?.(entry.method, msg.result)
+      entry.resolve(msg.result)
+    }
   }
 
   #onNotification(msg: RpcNotification): void {

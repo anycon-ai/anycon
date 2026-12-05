@@ -60,7 +60,7 @@ export class RpcCallError extends Error {
  * 发送一条明文 JSON-RPC。返回它占用的全部信封 seq（大消息会分成多片，每片一个信封）；
  * 返回 null 表示当前发不出去（链路没就绪）。
  */
-export type RpcSender = (plain: Uint8Array) => number[] | null
+export type RpcSender = (plain: Uint8Array, method: string) => number[] | null
 
 interface Pending {
   resolve: (v: unknown) => void
@@ -89,7 +89,7 @@ export class RpcClient {
     const id = this.nextId++
     const bytes = encodeRpc(makeRequest(id, method, params))
     if (bytes.length > MAX_REQUEST_BYTES) return Promise.reject(new RpcCallError('too_large', `${method}: request is ${bytes.length} bytes, the limit is ${MAX_REQUEST_BYTES}`))
-    const seqs = this.sender(bytes)
+    const seqs = this.sender(bytes, method)
     if (seqs === null) return Promise.reject(new RpcCallError('offline', `${method}: node link not ready`))
     return new Promise<R>((resolve, reject) => {
       const timer = setTimeout(() => this.settle(id, new RpcCallError('timeout', `${method}: timed out after ${timeoutMs} ms`)), timeoutMs)

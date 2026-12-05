@@ -5,12 +5,14 @@ import { describe, it } from 'node:test'
 
 import {
   CryptoUnavailableError,
+  OpenError,
   bytesOfHex,
   extractPairCode,
   formatPairCode,
   hexOf,
   isValidPairCode,
   loadCrypto,
+  rpcCompressMin,
   type Crypto,
   type Handshake,
 } from '../src/index.js'
@@ -80,6 +82,65 @@ describe('纯 JS 辅助', () => {
 })
 
 describe('wasm 加载', { skip: wasmPresent ? false : 'wasm 未构建' }, () => {
+  it('seal / open：双向往返、内部压缩标记、阈值和跨 Noise 分片消息', async () => {
+    const crypto = await loadCrypto()
+    const client = crypto.generateKeypair()
+    const daemon = crypto.generateKeypair()
+    const { initiator, responder } = drive(
+      crypto.reconnect('initiator', client, daemon.public),
+      crypto.reconnect('responder', daemon),
+    )
+    try {
+      const plaintext = enc('重复的 JSON 消息。'.repeat(10_000))
+      for (const [threshold, marker] of [
+        [undefined, 0],
+        [plaintext.length + 1, 0],
+        [plaintext.length, 1],
+        [0, 1],
+      ] as const) {
+        const ciphertext = initiator.seal(plaintext, threshold)
+        const framed = responder.decrypt(ciphertext)
+        assert.equal(framed[0], marker)
+        if (marker === 1) assert.ok(framed.length < plaintext.length)
+        else assert.deepEqual(framed.subarray(1), plaintext)
+        assert.deepEqual(responder.open(initiator.seal(plaintext, threshold)), plaintext)
+        assert.deepEqual(initiator.open(responder.seal(plaintext, threshold)), plaintext)
+      }
+      assert.deepEqual(responder.open(initiator.seal(new Uint8Array(0), 0)), new Uint8Array(0))
+    } finally {
+      initiator.free()
+      responder.free()
+    }
+  })
+
+  it('open errors report whether decryption consumed the receive nonce', async () => {
+    const crypto = await loadCrypto()
+    const client = crypto.generateKeypair()
+    const daemon = crypto.generateKeypair()
+    const { initiator, responder } = drive(
+      crypto.reconnect('initiator', client, daemon.public),
+      crypto.reconnect('responder', daemon),
+    )
+    const fails = (ciphertext: Uint8Array, nonceConsumed: boolean) => {
+      assert.throws(() => responder.open(ciphertext), (error: unknown) => error instanceof OpenError && error.nonceConsumed === nonceConsumed)
+    }
+    try {
+      fails(new Uint8Array(0), false)
+      const valid = initiator.seal(enc('ack'))
+      const forged = valid.slice()
+      forged[forged.length - 1]! ^= 0xff
+      fails(forged, false)
+      assert.deepEqual(responder.open(valid), enc('ack'))
+      fails(initiator.encrypt(new Uint8Array(0)), true)
+      fails(initiator.encrypt(Uint8Array.of(2)), true)
+      fails(initiator.encrypt(Uint8Array.of(1, 0x07)), true)
+      fails(initiator.seal(new Uint8Array(16 * 1024 * 1024 + 1), 0), true)
+    } finally {
+      initiator.free()
+      responder.free()
+    }
+  })
+
   it('配对握手 XXpsk3：joiner = initiator，三条消息，各自拿到对方公钥，传输往返', async () => {
     const crypto: Crypto = await loadCrypto()
     const code = crypto.generatePairCode()
@@ -295,5 +356,29 @@ describe('enroll crypto (ADR-36)', { skip: !wasmPresent }, () => {
       hexOf(c.deriveEnrollScanPsk(secret, 'a')),
       hexOf(c.deriveEnrollScanPsk(secret, 'b')),
     )
+  })
+})
+
+describe('RPC compression policy', () => {
+  it('uses the byte threshold inclusively and clamps handwritten values', () => {
+    assert.equal(rpcCompressMin(1023, 'test.echo'), undefined)
+    assert.equal(rpcCompressMin(1024, 'test.echo'), 1024)
+    assert.equal(
+      rpcCompressMin(255, 'test.echo', { compression: true, compress_min_bytes: 0 }),
+      undefined,
+    )
+    assert.equal(
+      rpcCompressMin(256, 'test.echo', { compression: true, compress_min_bytes: 0 }),
+      256,
+    )
+    assert.equal(
+      rpcCompressMin(1048576, 'test.echo', { compression: true, compress_min_bytes: 9999999 }),
+      1048576,
+    )
+    assert.equal(
+      rpcCompressMin(4096, 'test.echo', { compression: false, compress_min_bytes: 1024 }),
+      undefined,
+    )
+    assert.equal(rpcCompressMin(1048576, 'blob.put_chunk'), undefined)
   })
 })

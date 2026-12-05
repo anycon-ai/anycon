@@ -78,7 +78,7 @@ export interface FakeDaemonOpts {
  * - good：正确的 ack；none：不发（hub 伪造 PairDone 的情形）；forged：密文被篡改（解不开）；
  * - wrong_peer / wrong_node / wrong_fingerprint：能解开但内容和 PairDone / 握手对不上；not_ack：解得开但不是 pair.ack。
  */
-export type AckMode = 'good' | 'none' | 'forged' | 'wrong_peer' | 'wrong_node' | 'wrong_fingerprint' | 'not_ack'
+export type AckMode = 'good' | 'none' | 'forged' | 'stale_then_good' | 'bad_marker' | 'bad_deflate' | 'wrong_peer' | 'wrong_node' | 'wrong_fingerprint' | 'not_ack'
 
 export class FakeHub {
   daemonOnline = true
@@ -326,7 +326,7 @@ export class FakeHub {
       if (!ciphertext) return
       let plain: RpcMessage
       try {
-        plain = decodeRpc(this.daemonTransport.decrypt(ciphertext))
+        plain = decodeRpc(this.daemonTransport.open(ciphertext))
       } catch (e) {
         // 乱序 / 丢片：真 daemon 会丢弃传输并发 RESET
         this.decryptFailures += 1
@@ -452,7 +452,26 @@ export class FakeHub {
       fingerprint: this.ackMode === 'wrong_fingerprint' ? '00:00:00:00:00:00:00:00' : this.crypto.fingerprint(this.daemonKp.public),
     }
     const msg = this.ackMode === 'not_ack' ? makeNotification('session.changed', {}) : makeNotification('pair.ack', ack)
-    const ct = t.encrypt(encodeRpc(msg))
+    if (this.ackMode === 'stale_then_good') {
+      // 同一节点旧会话的在途消息使用旧密钥，先于新配对的确认到达。
+      const oldClient = this.crypto.generateKeypair()
+      const initiator = this.crypto.reconnect('initiator', oldClient, this.daemonKp.public)
+      const responder = this.crypto.reconnect('responder', this.daemonKp)
+      responder.read(initiator.write())
+      initiator.read(responder.write())
+      const oldReceiver = initiator.intoTransport()
+      const oldSender = responder.intoTransport()
+      try {
+        const stale = oldSender.seal(encodeRpc(makeNotification('session.changed', {})))
+        for (const body of encodeFrames(stale, this.daemonMsgId++)) sock.deliver(makeEnvelope(DAEMON_ID, CLIENT_ID, 'data', ++this.daemonSeq, body))
+      } finally {
+        oldReceiver.free()
+        oldSender.free()
+      }
+    }
+    const ct = this.ackMode === 'bad_marker' ? t.encrypt(Uint8Array.of(0xff))
+      : this.ackMode === 'bad_deflate' ? t.encrypt(Uint8Array.of(1, 0x07))
+        : t.seal(encodeRpc(msg))
     if (this.ackMode === 'forged') ct[ct.length - 1]! ^= 0xff
     for (const body of encodeFrames(ct, this.daemonMsgId++)) sock.deliver(makeEnvelope(DAEMON_ID, CLIENT_ID, 'data', ++this.daemonSeq, body))
   }
@@ -498,7 +517,7 @@ export class FakeHub {
 
   /** daemon → 客户端：加密、分片（每片一个 data 信封）。 */
   daemonSend(sock: FakeSocket, msg: RpcMessage): void {
-    const ct = this.daemonTransport!.encrypt(encodeRpc(msg))
+    const ct = this.daemonTransport!.seal(encodeRpc(msg))
     for (const body of encodeFrames(ct, this.daemonMsgId++)) sock.deliver(makeEnvelope(DAEMON_ID, CLIENT_ID, 'data', ++this.daemonSeq, body))
   }
 

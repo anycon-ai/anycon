@@ -353,6 +353,12 @@ async fn paired_web_over_a_small_envelope_hub() -> (TestHub, TestDaemon, FakeWeb
 #[tokio::test]
 async fn large_messages_cross_the_peer_transport_in_fragments() {
     let (_hub, td, mut web) = paired_web_over_a_small_envelope_hub().await;
+    // 分片断言依赖原始线上体积，重复文本不能被压缩缩小。
+    let mut local = td.client("cli");
+    let _: NodeConfigResult = local
+        .call(&td, methods::NODE_SET_CONFIG, json!({"changes": [{"key": "transport.compression", "value": false}]}))
+        .await
+        .unwrap();
 
     // 1) 150 KB 的 text_delta 事件（一个信封放得下，但很接近上限）
     let s: SessionSummary = web.call(methods::SESSION_CREATE, json!({ "agent": "fake" })).await.unwrap();
@@ -425,6 +431,44 @@ async fn large_messages_cross_the_peer_transport_in_fragments() {
     // 传输仍然同步：之后的小请求照常
     let info: NodeInfo = web.call(methods::NODE_INFO, json!({})).await.unwrap();
     assert_eq!(info.name, "test-node");
+    td.shutdown().await;
+}
+
+/// 默认压缩把多 MiB 文本放进一个整条信封，客户端仍收到完整内容。
+#[tokio::test]
+async fn compressible_fs_response_crosses_the_real_hub_without_fragments() {
+    let (_hub, td, mut web) = paired_web_over_a_small_envelope_hub().await;
+    assert!(td.ctx.config.get().transport.compression);
+    let text = "z".repeat(2 * 1024 * 1024);
+    std::fs::write(td.workspace.join("compressible.txt"), &text).unwrap();
+    let before = web.fragments_seen;
+    let result: FsReadResult =
+        web.call(methods::FS_READ, json!({"path": "compressible.txt", "max_bytes": text.len()})).await.unwrap();
+    assert_eq!(result.text, text);
+    assert!(!result.truncated);
+    // 明文需要十余个 200 KiB 分片；压缩后的响应只用整条信封。
+    assert_eq!(web.fragments_seen, before);
+    td.shutdown().await;
+}
+
+/// 高熵文件在开启压缩时仍需分片，重组和解压后逐字节相同。
+#[tokio::test]
+async fn incompressible_fs_response_crosses_the_real_hub_in_fragments() {
+    use rand::RngCore;
+    let (_hub, td, mut web) = paired_web_over_a_small_envelope_hub().await;
+    assert!(td.ctx.config.get().transport.compression);
+    let mut bytes = vec![0; 1024 * 1024];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    // JSON 可直接表示的随机文本；字符之间没有相关性，压缩后仍远超信封上限。
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let text: String = bytes.into_iter().map(|b| char::from(alphabet[usize::from(b & 63)])).collect();
+    std::fs::write(td.workspace.join("incompressible.txt"), &text).unwrap();
+    let before = web.fragments_seen;
+    let result: FsReadResult =
+        web.call(methods::FS_READ, json!({"path": "incompressible.txt", "max_bytes": text.len()})).await.unwrap();
+    assert_eq!(result.text, text);
+    assert!(!result.truncated);
+    assert!(web.fragments_seen >= before + 3, "high-entropy response still needs fragments");
     td.shutdown().await;
 }
 
@@ -681,7 +725,8 @@ async fn slow_fs_read(web: &mut FakeWeb, path: &str, hold: impl std::future::Fut
 async fn multi_mib_fs_reads_arrive_in_order_through_the_hub_even_when_the_client_reads_slowly() {
     const MIB: usize = 1024 * 1024;
     let hub = TestHub::start().await;
-    let td = TestDaemon::start_full(&[], true, Some(&hub.url())).await;
+    // 背压和累计流量按线上字节触发，重复文本必须以完整大小发送。
+    let td = TestDaemon::start_full(&[("transport.compression", "false")], true, Some(&hub.url())).await;
     wait_daemon_connected(&td).await;
     // 客户端 socket 的接收缓冲定死在 64 KiB：不定的话内核会把它自动调到几 MiB，客户端不读时大块数据被内核吞下，
     // hub 的发送缓冲满不满要看运气
@@ -721,7 +766,8 @@ async fn multi_mib_fs_reads_arrive_in_order_through_the_hub_even_when_the_client
 #[tokio::test]
 async fn thirty_mib_of_consecutive_traffic_leaves_the_node_usable() {
     let hub = TestHub::start().await;
-    let td = TestDaemon::start_full(&[], true, Some(&hub.url())).await;
+    // 背压和累计流量按线上字节触发，重复文本必须以完整大小发送。
+    let td = TestDaemon::start_full(&[("transport.compression", "false")], true, Some(&hub.url())).await;
     wait_daemon_connected(&td).await;
     let mut web = pair_web(&td, &hub, "Heavy User").await;
     assert!(eventually(T, || async { td.ctx.identity.device_token().is_some() }).await);

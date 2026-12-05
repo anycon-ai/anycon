@@ -1,6 +1,7 @@
+import { OpenError } from '@anycon/protocol'
 // 传输层的总管：hub WebSocket、认证、重连、配对、每个节点的 Noise 会话。
 // 对 UI 层只暴露 `ClientSink`（状态变化回调）和 `request(nodeId, method, params)`。
-import type { AuthFailReason, ClientInfo, Control, DropReason, EnrollMethod, NotifyBody, PairAck, PairFailReason } from '@/protocol'
+import type { AuthFailReason, ClientInfo, Control, DropReason, EnrollMethod, NodeInfo, NotifyBody, PairAck, PairFailReason } from '@/protocol'
 import { APP_VERSION, CLOSE_CODE, IDLE_PROBE_MS, METHODS, PAIR_ACK_TIMEOUT_MS, PAIR_STEP_TIMEOUT_MS, PROBE_TIMEOUT_MS, PROTOCOL_VERSION, ROTATE_QUICK_SENDS, ROTATE_RECHECK_MS, ROTATE_RETRY_MS, VISIBLE_PROBE_IDLE_MS } from '@/lib/constants'
 import { bytesEqual } from '@/lib/bytes'
 import { isValidPairCode } from '@/lib/code'
@@ -173,6 +174,8 @@ export interface EnrollRequest {
 }
 
 export interface ClientSink {
+  /** 当前缓存的节点信息，发送时读取。 */
+  nodeInfo?(nodeId: string): NodeInfo | undefined
   hub(s: HubSnapshot): void
   node(s: NodeSnapshot): void
   /** 与该节点的 Noise 握手完成，可以开始同步。 */
@@ -382,6 +385,7 @@ export class AnyconClient {
       return existing
     }
     const link = new NodeLink(rec.node_id, rec.public_key, {
+      nodeInfo: (id) => this.sink.nodeInfo?.(id),
       crypto: this.crypto!,
       keypair: this.keypair!,
       canSend: () => this.canLinkSend(rec.node_id),
@@ -1223,7 +1227,8 @@ export class AnyconClient {
 
   /**
    * 等 daemon 经配对传输发来的第一条通知 `pair.ack` 并校验。
-   * 解不开的 `data`（过期链路上的残留流量、hub 伪造的垃圾）直接忽略，继续等到超时；
+   * 非法框架、无法解密的旧链路残留或 hub 伪造的数据直接忽略，继续等待确认；
+   * 解密成功后的标记或解压错误已消耗 nonce，必须结束配对并释放传输。
    * 解得开但内容对不上 → `ack_invalid`。
    */
   private async awaitPairAck(mb: Mailbox<PairEvent>, transport: Transport, nodeId: string, myId: string | null, fingerprint: string): Promise<PairAck> {
@@ -1233,15 +1238,24 @@ export class AnyconClient {
       const ev = await this.expect(mb, ['data', 'failed'], Math.max(1, deadline - Date.now()))
       if (ev.t === 'failed') throw new PairError(ev.reason)
       if (ev.t !== 'data' || ev.from !== nodeId) continue
-      let plain: Uint8Array
+      let ciphertext: Uint8Array | undefined
       try {
-        const ciphertext = reassembler.push(decodeFrame(ev.body))
-        if (!ciphertext) continue
-        plain = transport.decrypt(ciphertext)
-      } catch (e) {
-        console.warn('anycon: ignoring a data frame that does not belong to the pairing transport', e)
+        ciphertext = reassembler.push(decodeFrame(ev.body))
+      } catch {
         reassembler.clear()
         continue
+      }
+      if (!ciphertext) continue
+      let plain: Uint8Array
+      try {
+        plain = transport.open(ciphertext)
+      } catch (error) {
+        // 旧连接的在途流量或 hub 伪造的数据没有消耗 nonce，仍可等待真正的确认。
+        if (error instanceof OpenError && !error.nonceConsumed) {
+          reassembler.clear()
+          continue
+        }
+        throw new PairError('handshake_failed', 'could not open pair.ack; the pairing transport must be discarded')
       }
       const ack = parsePairAck(plain)
       if (!ack) throw new PairError('ack_invalid', 'the first message after pairing is not a valid pair.ack')

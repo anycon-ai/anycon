@@ -7,7 +7,7 @@
 //! - **短码由 daemon 本地生成，不发给 hub**：hub 只拿到 `match_id`（`derive_pair_secrets(code)`，一次 Argon2id 同时出 PSK）；`PairDone` 之后 daemon 经刚建立的
 //!   Noise 传输发 `pair.ack`（带双方正式 id 和自己的公钥指纹），joiner 校验后才落盘——hub 伪造 `PairDone` 骗不到它；
 //! - 重连由客户端发起 IK：daemon 创建 responder 时把登记过的公钥传进去，不符则 `read` 报错，直接忽略；
-//! - 一条 JSON-RPC 消息 = 一次 `Transport::encrypt` 的完整输出 = 一个或多个 `data` 信封（`envelope::frame`：整条 / 分片 / 重置）；
+//! - 一条 JSON-RPC 消息 = 一次 `Transport::seal` 的完整输出 = 一个或多个 `data` 信封（`envelope::frame`：整条 / 分片 / 重置）；
 //!   接收方拼完整条才解密。解密失败或分片乱序 → 丢掉这个 peer 的传输、回一个 `RESET`，等它重新做 IK 握手；
 //! - 加密在真正发送前一刻、在每 peer 唯一的写任务里做，保证 nonce 顺序 = 发送顺序；
 //! - hub 的 `Backpressure` 意味着那封信封被丢了：暂停该 peer，合并队列里的 delta，稍后**按原 seq 原字节**重发（窗口内保留最近发出的信封体）；
@@ -165,6 +165,7 @@ impl ClientSink for QueueSink {
 // ---------------------------------------------------------------- 单个 peer 会话
 
 pub struct PeerSession {
+    config: Arc<ConfigStore>,
     pub device_id: String,
     transport: Mutex<Transport>,
     /// 入站分片重组（每个 peer 一个）。
@@ -181,8 +182,9 @@ pub struct PeerSession {
 }
 
 impl PeerSession {
-    fn new(device_id: &str, transport: Transport) -> Arc<PeerSession> {
+    fn new(device_id: &str, transport: Transport, config: Arc<ConfigStore>) -> Arc<PeerSession> {
         Arc::new(PeerSession {
+            config,
             device_id: device_id.to_string(),
             transport: Mutex::new(transport),
             reassembler: Mutex::new(frame::Reassembler::new()),
@@ -213,7 +215,7 @@ impl PeerSession {
     }
 
     /// 加密一条消息并切成若干 `data` 信封体（`frame::encode`）。超大的响应换成错误响应，超大的通知丢弃。
-    fn seal(&self, msg: RpcMessage) -> Option<Vec<Vec<u8>>> {
+    async fn seal(&self, msg: RpcMessage) -> Option<Vec<Vec<u8>>> {
         let mut plain = msg.encode();
         if plain.len() > MAX_PLAIN_MESSAGE {
             match &msg {
@@ -234,7 +236,15 @@ impl PeerSession {
                 }
             }
         }
-        let ct = match self.transport.lock().unwrap().encrypt(&plain) {
+        let compress_min = self.config.get().transport.compress_min();
+        let packed = match crate::transport::pack_message(plain, compress_min).await {
+            Ok(packed) => packed,
+            Err(error) => {
+                tracing::warn!(peer = %self.device_id, %error, "message packing failed");
+                return None;
+            }
+        };
+        let ct = match self.transport.lock().unwrap().encrypt(&packed) {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(peer = %self.device_id, error = %e, "encrypt failed");
@@ -319,7 +329,7 @@ impl PeerSession {
                 }
                 continue;
             };
-            let Some(bodies) = self.seal(msg) else { continue };
+            let Some(bodies) = self.seal(msg).await else { continue };
             let total: usize = bodies.iter().map(Vec::len).sum();
             if !self.wait_room(&outbox, total).await {
                 return;
@@ -1104,7 +1114,7 @@ impl Peers {
         };
         // 先替换旧会话，再回握手
         self.drop_session(from);
-        let sess = PeerSession::new(from, transport);
+        let sess = PeerSession::new(from, transport, self.config.clone());
         let caller =
             Caller { device_id: from.to_string(), device_name: rec.name.clone(), kind: rec.kind, local: false };
         let client = self.clients.register(caller, Box::new(QueueSink(sess.clone())));
@@ -1164,7 +1174,7 @@ impl Peers {
                 return;
             }
         };
-        let plain = match sess.transport.lock().unwrap().decrypt(&ciphertext) {
+        let plain = match sess.transport.lock().unwrap().open(&ciphertext) {
             Ok(p) => p,
             Err(e) => {
                 self.reset_peer(from, &format!("decrypt failed: {e}"));
@@ -1531,7 +1541,7 @@ impl Peers {
     /// 把 `pair.ack` 作为第一条 `data` 消息发给新设备（配对用的 XXpsk3 传输，只用这一次）。
     fn send_pair_ack(&self, to: &str, transport: &mut Transport, ack: PairAck) {
         let msg = RpcMessage::notification(methods::PAIR_ACK, ack);
-        let ct = match transport.encrypt(&msg.encode()) {
+        let ct = match transport.seal(&msg.encode(), self.config.get().transport.compress_min()) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!(error = %e, "cannot encrypt pair.ack");
@@ -1964,13 +1974,111 @@ mod tests {
     }
 
     fn new_session(transport: Transport) -> Arc<PeerSession> {
-        PeerSession::new(&"c".repeat(32), transport)
+        {
+            // 分片和背压用例固定关闭压缩，保证传输尺寸不受消息内容影响。
+            let mut config = crate::config::Config::default();
+            config.transport.compression = false;
+            PeerSession::new(&"c".repeat(32), transport, ConfigStore::with_config(Paths::new("/unused"), config))
+        }
+    }
+
+    fn ciphertext(bodies: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut reasm = frame::Reassembler::new();
+        let mut result = None;
+        for body in bodies {
+            result = reasm.push(frame::decode(&body).unwrap()).unwrap();
+        }
+        result.expect("complete message")
+    }
+
+    #[tokio::test]
+    async fn rpc_compression_obeys_live_config_and_clamps_handwritten_thresholds() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = ConfigStore::with_config(Paths::new(dir.path()), crate::config::Config::default());
+        let (daemon, mut client) = transport_pair();
+        let sess = PeerSession::new("client", daemon, config.clone());
+        let large = RpcMessage::result(anycon_protocol::RpcId::Num(1), serde_json::json!({"text": "a".repeat(8192)}));
+        let small = RpcMessage::result(anycon_protocol::RpcId::Num(2), serde_json::json!({"ok": true}));
+        let ct = ciphertext(sess.seal(large.clone()).await.unwrap());
+        assert!(ct.len() < large.encode().len());
+        assert_eq!(client.decrypt(&ct).unwrap()[0], 1);
+        assert_eq!(client.open(&ciphertext(sess.seal(large.clone()).await.unwrap())).unwrap(), large.encode());
+        assert_eq!(client.decrypt(&ciphertext(sess.seal(small).await.unwrap())).unwrap()[0], 0);
+        for (compression, min, bytes, marker) in
+            [(false, 1024, 8192, 0), (true, 1, 140, 0), (true, 10000000, 2 * 1024 * 1024, 1)]
+        {
+            let message =
+                RpcMessage::result(anycon_protocol::RpcId::Num(3), serde_json::json!({"text": "a".repeat(bytes)}));
+            if min == 1 {
+                assert!(message.encode().len() < 256);
+            }
+            std::fs::write(
+                config.paths().config_toml(),
+                format!("[transport]\ncompression = {compression}\ncompress_min_bytes = {min}\n"),
+            )
+            .unwrap();
+            assert!(config.reload().unwrap());
+            assert_eq!(client.decrypt(&ciphertext(sess.seal(message).await.unwrap())).unwrap()[0], marker);
+        }
+    }
+
+    #[tokio::test]
+    async fn compressed_rpc_roundtrips_across_fragments() {
+        use rand::RngCore;
+        let mut text = vec![0; 700_000];
+        rand::thread_rng().fill_bytes(&mut text);
+        let text: String = text.into_iter().map(|b| char::from(b'A' + b % 26)).collect();
+        let msg = RpcMessage::result(anycon_protocol::RpcId::Num(1), serde_json::json!({"text": text}));
+        let (daemon, mut client) = transport_pair();
+        let config = ConfigStore::with_config(Paths::new("/unused"), crate::config::Config::default());
+        let sess = PeerSession::new("client", daemon, config);
+        let bodies = sess.seal(msg.clone()).await.unwrap();
+        assert!(bodies.len() > 1);
+        let ct = ciphertext(bodies);
+        assert!(ct.len() < msg.encode().len());
+        assert_eq!(client.decrypt(&ct).unwrap()[0], 1);
+        assert_eq!(client.open(&ciphertext(sess.seal(msg.clone()).await.unwrap())).unwrap(), msg.encode());
+    }
+
+    #[tokio::test]
+    async fn invalid_sealed_messages_drop_the_peer_and_pair_ack_is_sealed() {
+        let daemon = crate::testutil::TestDaemon::start().await;
+        let peers = &daemon.ctx.peers;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        peers.outbox.attach(&"d".repeat(32), tx);
+        for bad in [vec![0xff], vec![1, 0x07]] {
+            let (server, mut client) = transport_pair();
+            let sess = PeerSession::new("client", server, daemon.ctx.config.clone());
+            peers.sessions.lock().unwrap().insert("client".into(), sess.clone());
+            let resets = peers.reset_count();
+            let ct = client.encrypt(&bad).unwrap();
+            peers.on_data("client", &frame::encode(&ct, 1).remove(0)).await;
+            assert!(!peers.sessions.lock().unwrap().contains_key("client"));
+            assert!(sess.stopped.load(Ordering::SeqCst));
+            assert_eq!(peers.reset_count(), resets + 1);
+            assert_eq!(next_env(&mut rx).await.body, frame::reset_body());
+        }
+        let (mut server, mut client) = transport_pair();
+        let ack = PairAck {
+            node_id: "daemon".into(),
+            peer_id: "client".into(),
+            name: "node".into(),
+            version: "test".into(),
+            fingerprint: "fingerprint".into(),
+        };
+        peers.send_pair_ack("client", &mut server, ack.clone());
+        let env = next_env(&mut rx).await;
+        let plain = client.open(&ciphertext(vec![env.body])).unwrap();
+        let RpcMessage::Notification(note) = RpcMessage::decode(&plain).unwrap() else { panic!("notification") };
+        assert_eq!(note.method, methods::PAIR_ACK);
+        assert_eq!(serde_json::from_value::<PairAck>(note.params).unwrap(), ack);
+        daemon.shutdown().await;
     }
 
     /// 客户端侧：拆框架头（整条）并解密。
     fn open(client: &mut Transport, body: &[u8]) -> Vec<u8> {
         match frame::decode(body).unwrap() {
-            frame::DataFrame::Whole(ct) => client.decrypt(ct).unwrap(),
+            frame::DataFrame::Whole(ct) => client.open(ct).unwrap(),
             other => panic!("expected a whole frame, got {other:?}"),
         }
     }
@@ -2069,7 +2177,7 @@ mod tests {
             assert!(matches!(frame::decode(&env.body).unwrap(), frame::DataFrame::Fragment { count: 4, .. }));
             ct = reasm.push(frame::decode(&env.body).unwrap()).unwrap();
         }
-        let plain = client_t.decrypt(&ct.expect("reassembled")).unwrap();
+        let plain = client_t.open(&ct.expect("reassembled")).unwrap();
         let (seq, text) = event_text(&plain);
         assert_eq!((seq, text.len()), (1, 700_000));
         // 第二片起被 hub 退回（粘住：后面两片也是）：之后按升序、原样重发（同 seq、同字节）
@@ -2115,7 +2223,7 @@ mod tests {
                 Some(ct) => ct,
                 None => continue,
             };
-            let plain = client.decrypt(&ct).expect("the secure channel stays in sync (no gap, no duplicate)");
+            let plain = client.open(&ct).expect("the secure channel stays in sync (no gap, no duplicate)");
             return RpcMessage::decode(&plain).unwrap();
         }
     }
@@ -2279,7 +2387,7 @@ mod tests {
             let e = all.remove(0);
             ct = reasm.push(frame::decode(&e.body).unwrap()).unwrap();
         }
-        let plain = client_t.decrypt(&ct.unwrap()).unwrap();
+        let plain = client_t.open(&ct.unwrap()).unwrap();
         assert_eq!(event_text(&plain).1.len(), 400_000);
         // 窗口又满了：小消息（权限请求、状态之类）不用等，大文件传输不该把交互卡住。
         // 先把能逐出的老信封清到窗口以内（保护期调成 0），再把保护期拉长到测试跑不完：之后发出的信封在这期间腾不出来，

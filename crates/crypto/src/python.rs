@@ -121,6 +121,22 @@ pub struct PyTransport {
 
 #[pymethods]
 impl PyTransport {
+    #[pyo3(signature = (plaintext, compress_min=None))]
+    fn seal<'py>(
+        &mut self,
+        py: Python<'py>,
+        plaintext: &[u8],
+        compress_min: Option<usize>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let out = self.inner.seal(plaintext, compress_min).map_err(py_err)?;
+        Ok(PyBytes::new(py, &out))
+    }
+
+    fn open<'py>(&mut self, py: Python<'py>, ciphertext: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        let out = self.inner.open(ciphertext).map_err(py_err)?;
+        Ok(PyBytes::new(py, &out))
+    }
+
     fn encrypt<'py>(&mut self, py: Python<'py>, plaintext: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
         let out = self.inner.encrypt(plaintext).map_err(py_err)?;
         Ok(PyBytes::new(py, &out))

@@ -112,9 +112,34 @@ pub struct NodeAttachmentLimits {
     pub max_message_bytes: u64,
 }
 
+/// RPC 传输的发送设置；接收方始终接受压缩和未压缩消息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NodeTransportSettings {
+    /// 达到阈值时尝试压缩，只有消息体变小才使用裸 DEFLATE。
+    pub compression: bool,
+    /// 最小明文字节数。远程编辑范围为 256–1048576，使用时也夹到此范围。
+    pub compress_min_bytes: u64,
+}
+
+impl Default for NodeTransportSettings {
+    fn default() -> Self {
+        Self { compression: true, compress_min_bytes: 1024 }
+    }
+}
+
+impl NodeTransportSettings {
+    /// 发送时读取的有效阈值；手写配置超出远程编辑范围仍可加载。
+    pub fn compress_min(&self) -> Option<usize> {
+        self.compression.then(|| self.compress_min_bytes.clamp(256, 1048576) as usize)
+    }
+}
+
 /// `node.info` 结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NodeInfo {
+    /// 当前 RPC 压缩设置；客户端按它决定发送方式，未知时使用默认值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<NodeTransportSettings>,
     pub node_id: DeviceId,
     pub name: String,
     /// 分组名（`[hub] group`）：名字相同的节点客户端合并显示；是标签，不是访问控制。为空或旧 daemon 时不给。
@@ -588,5 +613,18 @@ mod tests {
         assert_eq!(update.phase, UpdatePhase::Unknown);
         assert_eq!(update.reason, Some(UpdateReason::Unknown));
         assert_eq!(update.last_rollback.unwrap().reason, UpdateReason::Unknown);
+    }
+
+    #[test]
+    fn node_info_transport_is_optional_and_roundtrips() {
+        let base = json!({"node_id":"node", "name":"node", "version":"test", "protocol_version":1,
+            "platform":"test", "capabilities": NodeCapabilities::default(), "started_at_ms":0});
+        let mut info: NodeInfo = serde_json::from_value(base).unwrap();
+        assert!(info.transport.is_none());
+        assert!(serde_json::to_value(&info).unwrap().get("transport").is_none());
+        info.transport = Some(NodeTransportSettings::default());
+        let encoded = serde_json::to_value(&info).unwrap();
+        assert_eq!(encoded["transport"], json!({"compression":true,"compress_min_bytes":1024}));
+        assert_eq!(serde_json::from_value::<NodeInfo>(encoded).unwrap(), info);
     }
 }

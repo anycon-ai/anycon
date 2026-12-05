@@ -497,6 +497,8 @@ impl Default for TwinConfig {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// RPC 压缩设置，整段热加载；每条消息发送时读取当前值。
+    pub transport: anycon_protocol::NodeTransportSettings,
     pub hub: HubConfig,
     pub workspace: WorkspaceConfig,
     pub sessions: SessionsConfig,
@@ -1065,7 +1067,7 @@ pub fn edit_toml(
 /// 默认的 `config.toml` 文本（`anycon init` 用）。
 pub fn default_config_toml(hub_url: Option<&str>, node_name: Option<&str>, workspace_root: &str) -> String {
     let mut s = String::new();
-    s.push_str("# anycon daemon 配置。热加载的键：workspace.link_roots workspace.trash_retention_days workspace.scratch_retention_days hub.group sessions.* permissions.* notify.* worktree.* enroll.* preview.* rules.* update.* log.level agents.probe_interval agents.<id>.default_* agents.<id>.enabled agents.<id>.start_timeout agents.<id>.dangerous_modes\n\n");
+    s.push_str("# anycon daemon 配置。热加载的键：workspace.link_roots workspace.trash_retention_days workspace.scratch_retention_days hub.group sessions.* permissions.* notify.* transport.* worktree.* enroll.* preview.* rules.* update.* log.level agents.probe_interval agents.<id>.default_* agents.<id>.enabled agents.<id>.start_timeout agents.<id>.dangerous_modes\n\n");
     s.push_str("[hub]\n");
     match hub_url {
         Some(u) => s.push_str(&format!("url = {}\n", toml_str(u))),
@@ -1100,6 +1102,7 @@ pub fn default_config_toml(hub_url: Option<&str>, node_name: Option<&str>, works
     s.push_str("# start_timeout = \"2m\"\n");
     s.push_str("\n# ACP agent（OpenCode、Gemini CLI、Goose、Kimi Code、Qwen Code、Cursor、GitHub Copilot、Pi）装了就会自动出现；\n");
     s.push_str("# 自己加一个或改命令（热加载；自己加的必须写 command）：\n# [agents.acp.my-agent]\n# command = \"my-agent --acp\"\n");
+    s.push_str("\n[transport]\n# RPC 压缩（热加载）；阈值使用时限制到 256–1048576 字节\ncompression = true\ncompress_min_bytes = 1024\n");
     s.push_str("\n[worktree]\n");
     s.push_str("# 每会话 git worktree（热加载）。default 只影响客户端的初始选择：worktree | local\n");
     s.push_str("default = \"worktree\"\n");
@@ -1181,6 +1184,7 @@ pub fn is_hot_key(key: &str) -> bool {
         || key.starts_with("permissions.")
         || key.starts_with("notify.")
         || key.starts_with("worktree.")
+        || key.starts_with("transport.")
         || key.starts_with("enroll.")
         || key.starts_with("preview.")
         || key.starts_with("rules.")
@@ -1516,6 +1520,28 @@ dangerous_modes = ["yolo"]
     }
 
     #[test]
+    fn transport_defaults_parsing_clamping_and_reload() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::new(d.path());
+        let store = ConfigStore::load(&paths).unwrap();
+        assert!(store.get().transport.compression);
+        assert_eq!(store.get().transport.compress_min_bytes, 1024);
+        assert_eq!(store.get().transport.compress_min(), Some(1024));
+        assert!(is_hot_key("transport.compression") && is_hot_key("transport.compress_min_bytes"));
+        write(d.path(), "[transport]\ncompression = false\ncompress_min_bytes = 0\n");
+        assert!(store.reload().unwrap());
+        assert!(!store.get().transport.compression);
+        assert_eq!(store.get().transport.compress_min_bytes, 0);
+        assert_eq!(store.get().transport.compress_min(), None);
+        for (raw, effective) in [(1, 256), (2048, 2048), (1048577, 1048576)] {
+            write(d.path(), &format!("[transport]\ncompression = true\ncompress_min_bytes = {raw}\n"));
+            assert!(store.reload().unwrap());
+            assert_eq!(store.get().transport.compress_min_bytes, raw);
+            assert_eq!(store.get().transport.compress_min(), Some(effective));
+        }
+    }
+
+    #[test]
     fn hot_keys() {
         assert!(is_hot_key("sessions.max_concurrent"));
         assert!(is_hot_key("agents.claude-code.default_model"));
@@ -1629,10 +1655,12 @@ dangerous_modes = ["yolo"]
         let mut rx = store.subscribe();
         let _w = store.spawn_watcher();
         tokio::time::sleep(Duration::from_millis(1100)).await;
-        write(d.path(), "[sessions]\nmax_concurrent = 5\nidle_timeout = \"3s\"\n");
+        write(d.path(), "[sessions]\nmax_concurrent = 5\nidle_timeout = \"3s\"\n[transport]\ncompression = false\ncompress_min_bytes = 4096\n");
         tokio::time::timeout(Duration::from_secs(5), rx.changed()).await.unwrap().unwrap();
         assert_eq!(store.get().sessions.max_concurrent, 5);
         assert_eq!(store.get().idle_timeout(), Duration::from_secs(3));
+        assert!(!store.get().transport.compression);
+        assert_eq!(store.get().transport.compress_min_bytes, 4096);
         // 非法内容：保留旧值
         write(d.path(), "[sessions]\nmax_concurrent = \"x\"\n");
         tokio::time::sleep(Duration::from_millis(1500)).await;

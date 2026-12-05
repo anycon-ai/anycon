@@ -1,3 +1,4 @@
+import { OpenError } from '@anycon/protocol'
 // 内存假 Noise（NKpsk0 的形状），只用于单元测试，不安全，不要在生产里引用。
 // 保留真实握手的可观察行为：initiator 一条、responder 一条；PSK、prologue、钉住的公钥不对都会让握手失败；
 // 传输层有顺序 nonce 和校验，乱序 / 篡改会抛错。两端都从这里取，所以测试里能搭一个假 daemon。
@@ -62,6 +63,20 @@ class FakeTransport implements Transport {
     return this.xor(body)
   }
   free(): void {}
+  seal(plaintext: Uint8Array, _compressMin?: number): Uint8Array {
+    return this.encrypt(cat(Uint8Array.of(0), plaintext))
+  }
+  open(ciphertext: Uint8Array): Uint8Array {
+    let sealed: Uint8Array
+    try {
+      sealed = this.decrypt(ciphertext)
+    } catch {
+      throw new OpenError('decrypt failed', false)
+    }
+    if (sealed.length === 0 || sealed[0] !== 0) throw new OpenError('malformed sealed message', true)
+    if (sealed.length - 1 > 16 * 1024 * 1024) throw new OpenError('opened message exceeds size limit', true)
+    return sealed.slice(1)
+  }
 }
 
 class FakeHandshake implements Handshake {

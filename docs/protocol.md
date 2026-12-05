@@ -255,7 +255,7 @@ daemon                      hub                        新客户端
 | `session.send` | C→D | 发送用户输入 `{ session_id, message_id, content, attachments? }`；`message_id` 由客户端生成，用于幂等重发（同一个 `message_id` 配不同的内容或附件 → `invalid`）。`attachments` 是 `blob.put_end` 的结果（§ 5.6），带附件时 `content` 可以为空。**agent 进程由发送自动续接**：会话的 agent 进程已退出（空闲超时、daemon 重启、`interrupted`）时，`send` 会自动 resume（adapter 支持才行；不支持的会话转为 `ended`），`session.restart` 是显式重启。已归档的会话返回 `invalid`（`data.reason = "archived"`），先 `unarchive` |
 | `session.cancel` | C→D | 中断当前 turn；没有 turn 时清空等待发送的消息（关联项目目录变了期间留在队列里的） |
 | `session.set_settings` | C→D | `{ session_id, settings, clear? }`：`settings` 是增量（缺省 / `null` 的字段保持，`options` 里值为 `null` 表示删键），`clear` 列出要恢复为未设置的字段（`model` `thinking` `mode` `env` `system_prompt_append` `max_turns` `max_budget_usd`），在合并之后生效；turn 进行中返回 `busy`；成功后发 `settings_changed` 事件，结果带生效后的完整设置 |
-| `session.watch` / `session.unwatch` | C→D | 订阅 / 退订该会话的 `session.event`。未 watch 的会话只收列表级 `session.changed` |
+| `session.watch` / `session.unwatch` | C→D | 订阅 / 退订该会话的 `session.event`（实时事件也可能以 `session.events` 批的形式到达，§ 7.4）。未 watch 的会话只收列表级 `session.changed` |
 | `session.history` | C→D | `{ session_id, after_seq?, limit?, before_seq? }` → `{ events, has_more }`。`after_seq` 拉增量；`before_seq` 向上翻页（返回 seq 小于它的最近 `limit` 条）；`limit` 默认 200、上限 1000。**一页还受字节上限约束**：编码后超过 192 KiB 就在这里截断并置 `has_more = true`（单个事件本身超限也单独成页），客户端按返回的最后一个 seq 继续拉 |
 | `session.event` | D→C notification | 会话事件流，见 §6。只发给 watcher |
 | `session.events` | D→C notification | `{ events: SessionEvent[] }`：两条或更多 `session.event`，按单条发送时的顺序排列，可以属于不同会话。接收方把它当作同样的事件依次到达，各条各自校验（每条自带 `session_id` 和 `seq`）。daemon 只对经 hub 的客户端发，规则见 § 7.4 |
@@ -534,7 +534,7 @@ agent 流式输出时，每个 `text_delta` / `thinking_delta` / `tool_output_de
 - 批开着时，队列里接下来的 `session.event` 并进去；并进来的不是 delta（状态、权限请求、工具调用、turn 结束、错误、用户消息……）就立即发出这一批，它是最后一个元素，交互性的事件不被延迟。队首是别的消息（响应、其他通知）时先发这一批、再发那条消息，客户端看到的顺序就是队列的顺序。
 - 窗口到点、批到了 256 条或事件 JSON 到了 64 KiB 时也发出；单条事件超过 64 KiB 的不进批。只有一条的批作为 `session.event` 发出。窗口为 `0` 时不批，和以前逐条发送一样。
 - 事件不合并、不改写、不换序，每条保留自己的 `seq`；批只是同一批 `SessionEvent` 的另一种包法（下面的背压合并是另一回事，仍只在背压期间发生）。
-- 批在加密之前就是内存里的事件：会话停止时直接丢掉（客户端重连后按 `seq` 补）；对端被背压或限速卡住时批留着等；卡住超过 60 秒、daemon 丢弃排队中的 `session.event` 时，批里的事件一并丢弃，客户端发现 `seq` 缺口后补。
+- 批在加密之前就是内存里的事件：会话停止时直接丢掉（客户端重连后按 `seq` 补）；开着的批只存在于加密之前的等待里：对端被背压或限速卡住时批留着等；卡住超过 60 秒、daemon 丢弃排队中的 `session.event` 时，还没加密的批里的事件一并丢弃，客户端发现 `seq` 缺口后补。批一旦加密就和别的消息一样发完（在途窗口满了、或发出前对端被卡住时也是），那时丢弃只丢队列里的事件。
 - 本机 socket 上的客户端不经过这个写任务，不成批。
 
 **背压期间的合并**：hub 退回信封期间，同一个客户端队列里相邻的同类 delta 合并成一条事件（保留最后一个 `seq`）；这发生在入队一侧，批里的事件已经离开队列，不受它影响。

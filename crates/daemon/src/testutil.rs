@@ -1931,6 +1931,8 @@ pub struct FakeWeb {
     pub batch_sizes: Vec<usize>,
     /// 收到的每条 `session.events` 的原始 params（按注册表里的类型校验用）。
     pub batch_params: Vec<Value>,
+    /// 每条 `session.events` 收到的时刻（和 `batch_params` 一一对应）。
+    pub batch_at: Vec<std::time::Instant>,
     unpacked: VecDeque<RpcMessage>,
 }
 
@@ -2008,6 +2010,7 @@ impl FakeWeb {
             data_seen: 0,
             batch_sizes: Vec::new(),
             batch_params: Vec::new(),
+            batch_at: Vec::new(),
             unpacked: VecDeque::new(),
             last_ack: None,
             fragments_seen: 0,
@@ -2257,8 +2260,14 @@ impl FakeWeb {
                     if let RpcMessage::Notification(n) = &msg {
                         if n.method == anycon_protocol::methods::SESSION_EVENTS {
                             let events = n.params["events"].as_array().expect("a batch carries an events array");
+                            assert!(
+                                events.len() >= 2,
+                                "a session.events batch holds two or more events, got {}",
+                                events.len()
+                            );
                             self.batch_sizes.push(events.len());
                             self.batch_params.push(n.params.clone());
+                            self.batch_at.push(std::time::Instant::now());
                             self.unpacked.extend(
                                 events.iter().map(|e| {
                                     RpcMessage::notification(anycon_protocol::methods::SESSION_EVENT, e.clone())

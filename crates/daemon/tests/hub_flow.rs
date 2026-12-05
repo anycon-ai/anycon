@@ -434,7 +434,6 @@ async fn large_messages_cross_the_peer_transport_in_fragments() {
     td.shutdown().await;
 }
 
-/// 默认压缩把多 MiB 文本放进一个整条信封，客户端仍收到完整内容。
 /// 一串 delta 加一个 turn 结束经真实 hub 到达客户端：事件完整、按序、seq 不变，信封数比事件数少，
 /// 而且 turn 结束没有等批的定时器（它是批里的最后一个元素，立即发出）。
 #[tokio::test]
@@ -444,7 +443,7 @@ async fn a_stream_of_deltas_reaches_a_client_in_batches_complete_and_in_order() 
     wait_daemon_connected(&td).await;
     let mut web = pair_web(&td, &hub, "Batch Browser").await;
     web.ik().await.unwrap();
-    // 窗口调到上限 2 s：turn 结束若在等定时器，下面的用时断言会失败（远程可改，不需要主人确认）
+    // 窗口调到上限 2 s：turn 结束若在等定时器，末尾的结构检查会失败（远程可改，不需要主人确认）
     assert_eq!(td.ctx.config.get().transport.batch_interval_ms, 100, "batching is on by default");
     let mut local = td.client("cli");
     let _: NodeConfigResult = local
@@ -464,8 +463,10 @@ async fn a_stream_of_deltas_reaches_a_client_in_batches_complete_and_in_order() 
         .await
         .unwrap();
     let mut events: Vec<SessionEvent> = Vec::new();
+    let mut first_event_at = None;
     loop {
         let n = web.next_note(|n| n.method == methods::SESSION_EVENT).await;
+        first_event_at.get_or_insert_with(std::time::Instant::now);
         let ev: SessionEvent = serde_json::from_value(n.params).unwrap();
         let done = matches!(ev.event, Event::TurnDone { .. });
         events.push(ev);
@@ -474,8 +475,8 @@ async fn a_stream_of_deltas_reaches_a_client_in_batches_complete_and_in_order() 
         }
     }
     assert!(
-        started.elapsed() < Duration::from_millis(1500),
-        "the turn end is not held back by the batch timer: {:?}",
+        started.elapsed() < Duration::from_secs(20),
+        "a loose bound only; the structural check is below: {:?}",
         started.elapsed()
     );
     let seqs: Vec<u64> = events.iter().map(|e| e.seq).collect();
@@ -496,9 +497,25 @@ async fn a_stream_of_deltas_reaches_a_client_in_batches_complete_and_in_order() 
         schemas.check("SessionEventsParams", params, "session.events");
     }
     assert!(envelopes < events.len(), "{envelopes} envelopes for {} events", events.len());
+    // 结构上的证据：包含最后一个 delta 的那一批以 `text_done` 结尾。窗口是 2 s，若 `text_done` 没有把批立即冲出去，
+    // 最后的 delta 只能等定时器，`text_done` 会单独到达。（每一批至少两条由 `FakeWeb::recv_msg` 在收到时检查。）
+    let at = web
+        .batch_params
+        .iter()
+        .position(|p| p["events"].as_array().unwrap().iter().any(|e| e["event"]["text"] == "w59 "))
+        .expect("the last delta travelled in a batch");
+    let last_events = web.batch_params[at]["events"].as_array().unwrap();
+    if last_events.last().unwrap()["event"]["type"] != "text_done" {
+        // 别的消息（`session.changed`、`session.send` 的响应）夹在最后一个 delta 和 `text_done` 之间时，批也会在那里结束，
+        // `text_done` 随后单独到达，这不是错误。但那一批必须是被它冲出去的，不是等了定时器：定时器要 2 s，
+        // 而 60 个 delta 在毫秒内就产生了。
+        let waited = web.batch_at[at].duration_since(first_event_at.unwrap());
+        assert!(waited < Duration::from_millis(1500), "the last delta waited for the timer: {waited:?}");
+    }
     td.shutdown().await;
 }
 
+/// 默认压缩把多 MiB 文本放进一个整条信封，客户端仍收到完整内容。
 #[tokio::test]
 async fn compressible_fs_response_crosses_the_real_hub_without_fragments() {
     let (_hub, td, mut web) = paired_web_over_a_small_envelope_hub().await;

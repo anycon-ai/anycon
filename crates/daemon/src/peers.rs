@@ -219,23 +219,66 @@ fn classify(msg: &RpcMessage) -> Class {
     }
 }
 
-/// 一条 `session.event` 通知的 params（一个 `SessionEvent`）编码后的字节数，用来算批的大小。
-fn event_bytes(msg: &RpcMessage) -> usize {
-    match msg {
-        RpcMessage::Notification(n) => n.params.to_string().len(),
-        _ => 0,
+/// 数字节的写入器：超过上限就报错，让序列化提前停下。
+struct CountUpTo {
+    count: usize,
+    limit: usize,
+}
+
+impl std::io::Write for CountUpTo {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.count += buf.len();
+        if self.count > self.limit {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
-/// 一条消息放得进（空的或已有的）批吗：先用文字量粗筛，免得为一条几 MiB 的 delta 整个序列化一遍。
-fn may_fit(msg: &RpcMessage) -> bool {
-    match msg {
-        RpcMessage::Notification(n) => {
-            n.params.get("event").and_then(|e| e.get("text")).and_then(Value::as_str).map_or(0, str::len)
-                <= BATCH_MAX_BYTES
+/// 编码后大小的下界：每个字符串和对象键的字节数，加每个节点 1。累加超过 `limit` 就立即返回 `true`（编码一定超限）。
+/// 这一步的工作量正比于访问过的节点数，而不是字节数：第一个超限的字符串只取长度，不扫描内容；
+/// 通过之后每个字符串都不长于 `limit`，后面的序列化扫描因此也是有界的。
+fn lower_bound_exceeds(value: &Value, limit: usize) -> bool {
+    fn walk(value: &Value, left: &mut usize) -> bool {
+        let cost = |left: &mut usize, n: usize| match left.checked_sub(n) {
+            Some(rest) => {
+                *left = rest;
+                false
+            }
+            None => true,
+        };
+        if cost(left, 1) {
+            return true;
         }
-        _ => false,
+        match value {
+            Value::String(s) => cost(left, s.len()),
+            Value::Array(items) => items.iter().any(|v| walk(v, left)),
+            Value::Object(map) => map.iter().any(|(k, v)| cost(left, k.len()) || walk(v, left)),
+            _ => false,
+        }
     }
+    walk(value, &mut limit.clone())
+}
+
+/// 一条 `session.event` 通知的 params（一个 `SessionEvent`）编码后的字节数；超过 `limit` 返回 `None`。
+/// 先用 [`lower_bound_exceeds`] 按节点数（不是字节数）排除明显超限的事件，再用数字节的写入器序列化：
+/// 通过下界时每个字符串都不长于 `limit`，序列化最多写 `limit` 字节就停。在队列锁里量，所以必须短。
+fn event_bytes(msg: &RpcMessage, limit: usize) -> Option<usize> {
+    let RpcMessage::Notification(n) = msg else { return None };
+    params_bytes(&n.params, limit)
+}
+
+fn params_bytes(params: &Value, limit: usize) -> Option<usize> {
+    if lower_bound_exceeds(params, limit) {
+        return None;
+    }
+    let mut counter = CountUpTo { count: 0, limit };
+    serde_json::to_writer(&mut counter, params).ok()?;
+    Some(counter.count)
 }
 
 /// 写任务手里正在累积的一批事件：按队列顺序取出的 `session.event` 的 params，原样（不合并、不改 seq）。
@@ -451,11 +494,9 @@ impl PeerSession {
             let Some(msg) = self.queue.pop() else { return Step::Wait(None) };
             if classify(&msg) == Class::Delta {
                 let interval = self.config.get().transport.batch_interval();
-                if !interval.is_zero() && may_fit(&msg) {
-                    let bytes = event_bytes(&msg);
-                    if bytes > BATCH_MAX_BYTES {
-                        return Step::Send(msg);
-                    }
+                if !interval.is_zero() {
+                    // 单条超过上限的事件不进批，照旧单发
+                    let Some(bytes) = event_bytes(&msg, BATCH_MAX_BYTES) else { return Step::Send(msg) };
                     let mut batch = OpenBatch::new(interval, self.queue.drops());
                     batch.push(msg, bytes);
                     *open = Some(batch);
@@ -471,11 +512,14 @@ impl PeerSession {
             if class == Class::Other {
                 return false;
             }
-            if !may_fit(front) {
-                return false;
+            let left = BATCH_MAX_BYTES.saturating_sub(batch.bytes);
+            match event_bytes(front, left) {
+                Some(n) => {
+                    bytes = n;
+                    batch.fits(n)
+                }
+                None => false,
             }
-            bytes = event_bytes(front);
-            batch.fits(bytes)
         });
         match taken {
             Peek::Empty => Step::Wait(Some(batch.deadline)),
@@ -501,9 +545,11 @@ impl PeerSession {
     /// - 大消息每发 [`SEND_BATCH_BYTES`] 让出一下，让 hub 的退回回执先到；
     /// - 把到达间隔很近的 delta 事件累积成一条 `session.events`（[`PeerSession::take_next`]）。批只在这里：入队、合并和
     ///   `drop_events` 照旧只看单条 `session.event`，本地 socket 的客户端不经过这里。批没有加密、没有占用 nonce，
-    ///   所以和队列里的消息一样：会话停止时直接丢掉（客户端重连后按 seq 补）；对端被卡住时批留在手里等（定时器已到点的话，
-    ///   恢复后第一个发出）；`drop_events` 在等待期间跑过（卡住超过 [`STALL_LIMIT`]）时批里的事件和队列里的一样被丢——
-    ///   留着它们会让客户端先收到一段、再收到跳过中间事件的后续，丢了它们得到的是同一个缺口，由客户端按 seq 补。
+    ///   所以和队列里的消息一样：会话停止时直接丢掉（客户端重连后按 seq 补）。开着的批只存在于循环顶部的等待
+    ///   （对端被背压 / 限速卡住、或等定时器）里：卡住时批留在手里等，定时器已到点的话恢复后第一个发出；卡住超过
+    ///   [`STALL_LIMIT`]、`drop_events` 跑过时，批里的事件和队列里的一样被丢——留着它们会让客户端先收到一段、再收到
+    ///   跳过中间事件的后续，丢了它们得到的是同一个缺口，由客户端按 seq 补。批一旦加密（取出之后），就和别的消息一样发完：
+    ///   在途窗口满了、或发出前对端被卡住时，`drop_events` 只丢队列里的事件，不丢已经加密的这一批。
     async fn writer(self: Arc<Self>, outbox: Arc<HubOutbox>) {
         let mut blocked_since: Option<Instant> = None;
         // 自上次让出以来发了多少字节（跨消息累计：很多条 1 MiB 的消息也要隔一阵让出一下）
@@ -2916,6 +2962,77 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_multi_megabyte_event_behind_an_open_batch_is_measured_cheaply_and_goes_out_after_the_batch() {
+        let mut rig = Rig::start(|_| {});
+        let start = tokio::time::Instant::now();
+        rig.push(delta(1));
+        rig.push(delta(2));
+        let big = ev(
+            3,
+            "s",
+            Event::ToolCall {
+                id: "t".into(),
+                name: "Write".into(),
+                category: anycon_protocol::ToolCategory::Shell,
+                title: "write".into(),
+                input: json!({ "content": "z".repeat(3 * 1024 * 1024) }),
+                detail: None,
+                parent_id: None,
+            },
+        );
+        // 量大小：下界先把它挡掉（见 `the_size_measure_...`），不序列化
+        assert_eq!(event_bytes(&big, 1000), None);
+        assert!(event_bytes(&delta(1), 1000).is_some());
+        rig.push(big);
+        rig.push(delta(4));
+        let first = rig.msg().await;
+        assert_eq!((shape(&first).0.as_str(), seqs(&first)), (methods::SESSION_EVENTS, vec![1, 2]));
+        assert_eq!(start.elapsed(), Duration::ZERO, "the batch left as soon as the big event showed up");
+        // 大事件单独发出（分片），顺序在批之后
+        let mut reasm = frame::Reassembler::new();
+        let ct = loop {
+            // 告诉发送方这一封已经写进 WebSocket，积压才会下降（几 MiB 的消息超过积压上限，不 ack 写任务会等）
+            let bytes = tokio::time::timeout(Duration::from_secs(5), rig.rx.recv()).await.expect("envelope").unwrap();
+            rig.outbox.wire_done(bytes.len());
+            let env = Envelope::decode(&bytes).unwrap();
+            if let Some(ct) = reasm.push(frame::decode(&env.body).unwrap()).unwrap() {
+                break ct;
+            }
+        };
+        let second = RpcMessage::decode(&rig.client.open(&ct).unwrap()).unwrap();
+        assert_eq!((shape(&second).0.as_str(), seqs(&second)), (methods::SESSION_EVENT, vec![3]));
+        let third = rig.msg().await;
+        assert_eq!((shape(&third).0.as_str(), seqs(&third)), (methods::SESSION_EVENT, vec![4]));
+        rig.sess.stop();
+    }
+
+    #[test]
+    fn the_size_measure_rejects_by_node_count_first_and_the_serialiser_decides_the_rest() {
+        // 一个几 MiB、没有任何转义的字符串：下界只取它的长度就判超限，序列化器根本没被调用
+        let huge = json!({ "event": { "text": "z".repeat(3 * 1024 * 1024) } });
+        assert!(lower_bound_exceeds(&huge, 1000));
+        assert_eq!(params_bytes(&huge, 1000), None);
+        // 很多小节点：每个节点至少 1 字节，累加超限
+        let many = Value::Array((0..2000).map(|i| json!(i % 2)).collect());
+        assert!(lower_bound_exceeds(&many, 1000));
+        assert!(!lower_bound_exceeds(&many, 2001));
+        assert_eq!(params_bytes(&many, 1000), None);
+        // 下界没超、编码超了（转义、标点、数字）：由序列化步骤判定
+        let escaped = json!({ "t": "\n".repeat(100) });
+        assert!(!lower_bound_exceeds(&escaped, 150), "the lower bound counts one byte per newline");
+        let real = serde_json::to_string(&escaped).unwrap().len();
+        assert!(real > 150);
+        assert_eq!(params_bytes(&escaped, 150), None);
+        // 正好放得下
+        assert_eq!(params_bytes(&escaped, real), Some(real));
+        assert_eq!(params_bytes(&escaped, real - 1), None);
+        let small = json!({ "seq": 12, "ok": true, "x": [1, 2.5, null] });
+        let exact = small.to_string().len();
+        assert_eq!(params_bytes(&small, exact), Some(exact));
+        assert_eq!(params_bytes(&small, exact - 1), None);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn with_the_window_at_zero_every_message_leaves_alone_as_before() {
         let mut rig = Rig::start(|c| c.transport.batch_interval_ms = 0);
         let start = tokio::time::Instant::now();
@@ -3051,12 +3168,9 @@ mod tests {
     async fn a_batch_waits_for_a_paused_peer_and_goes_out_before_what_queued_meanwhile() {
         let mut rig = Rig::start(|c| c.transport.batch_interval_ms = 50);
         rig.push(delta(1));
-        // 等写任务把 delta 1 取走、开了批
-        let opened = Instant::now();
-        while !rig.sess.queue.is_empty() {
-            assert!(opened.elapsed() < Duration::from_secs(5), "the writer takes the delta into a batch");
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        // 单线程运行时：让出一次，写任务运行一轮，取走 delta 1、开了批后停在等待里；之后到限速生效之前不再让出
+        tokio::task::yield_now().await;
+        assert!(rig.sess.queue.is_empty(), "the writer took the delta into a batch");
         let at = Instant::now();
         rig.outbox.on_rate_limited(400);
         // 同步连推两条，写任务在这之前不会运行（单线程运行时）：队列处在合并状态（暂停期间写任务也会这样设），后一条并进前一条

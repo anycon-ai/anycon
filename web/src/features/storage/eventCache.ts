@@ -1,13 +1,14 @@
 // 会话历史缓存（IndexedDB `events`）的上限（spec/web.md § 6.2）：只留这个浏览器最近打开的 `KEEP_SESSIONS` 个会话，
 // 每个最多 `MAX_EVENTS_PER_SESSION` 条。打开会话时记下时间，最多每 `PRUNE_EVERY_MS` 淘汰一次。
 // 事件的大小差得很远（一条工具输出可能很大），按条数而不是字节算，是因为 IndexedDB 读不出记录大小、只能整条读出来量。
+import { MAX_INCREMENTAL_GAP } from '@/protocol'
 import * as db from '@/db'
 import { warnOnError } from '@/lib/log'
 import { useSessions } from '@/stores/sessions'
 
 export const KEEP_SESSIONS = 20
-/** 和打开会话时「缓存落后太多就整个丢掉」的门槛（`MAX_INCREMENTAL_GAP`，features/session/actions.ts）一样大。 */
-export const MAX_EVENTS_PER_SESSION = 2000
+/** 和打开会话时「缓存落后太多就整个丢掉」的门槛（协议常量 `MAX_INCREMENTAL_GAP`）一样大。 */
+export const MAX_EVENTS_PER_SESSION = MAX_INCREMENTAL_GAP
 export const PRUNE_EVERY_MS = 5 * 60 * 1000
 
 let lastPrune = Number.NEGATIVE_INFINITY

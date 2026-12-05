@@ -125,6 +125,8 @@ import type {
   SessionPromoteParams,
   SessionReadFileParams,
   SessionRenameParams,
+  SessionResumeParams,
+  SessionResumeResult,
   SessionRewindCheckParams,
   SessionRewindCheckResult,
   SessionRewindParams,
@@ -239,6 +241,7 @@ export interface RequestMethods {
   'fs.list': { params: FsListParams; result: FsListResult }
   'fs.read': { params: FsReadParams; result: FsReadResult }
   'session.list': { params: SessionListParams; result: SessionListResult }
+  'session.resume': { params: SessionResumeParams; result: SessionResumeResult }
   'session.get': { params: SessionIdParams; result: SessionSummary }
   'session.create': { params: SessionCreateParams; result: SessionSummary }
   'session.rewind': { params: SessionRewindParams; result: SessionRewindResult }

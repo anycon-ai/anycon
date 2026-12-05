@@ -509,6 +509,10 @@ impl Rpc {
                 let p: SessionListParams = params(p)?;
                 ok(c.sessions.list(p).await)
             }
+            methods::SESSION_RESUME => {
+                let p: anycon_protocol::SessionResumeParams = params(p)?;
+                ok(c.sessions.resume(client, p).await?)
+            }
             methods::SESSION_GET => {
                 let p: SessionIdParams = params(p)?;
                 ok(c.sessions.get_summary(&p.session_id).await?)
@@ -999,6 +1003,7 @@ impl Rpc {
                 todo: true,
                 session_fork: true,
                 session_fork_at_turn: true,
+                session_resume: true,
                 session_rewind: true,
                 session_import: true,
                 rules: true,

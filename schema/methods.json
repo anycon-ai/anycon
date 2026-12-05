@@ -307,6 +307,12 @@
   },
   {
     "direction": "request",
+    "name": "session.resume",
+    "params": "SessionResumeParams",
+    "result": "SessionResumeResult"
+  },
+  {
+    "direction": "request",
     "name": "session.get",
     "params": "SessionIdParams",
     "result": "SessionSummary"

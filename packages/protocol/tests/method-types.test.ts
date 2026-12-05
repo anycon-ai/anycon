@@ -20,6 +20,19 @@ const generated = readFileSync(GENERATED_TS, 'utf8')
 const resultOf = (name: string) => methods.find((m) => m.name === name)?.result
 
 describe('method-types.ts 由 schema/methods.json 生成', () => {
+  it('session.resume has generated request and result types', () => {
+    const params: RequestMethods['session.resume']['params'] = {
+      open: [{ session_id: 's', after_seq: 10, rewind_events: true }],
+    }
+    const result: RequestMethods['session.resume']['result'] = {
+      sessions: [],
+      open: [{ session_id: 's', status: 'ok', mode: 'incremental', events: [], has_more: false }],
+    }
+    assert.equal(params.open[0]!.after_seq, 10)
+    assert.equal(result.open[0]!.status, 'ok')
+    assert.equal(resultOf('session.resume'), 'SessionResumeResult')
+  })
+
   it('node.info has optional transport settings with required boolean and integer fields', () => {
     const transport: RequestMethods['node.info']['result']['transport'] = {
       compression: true,

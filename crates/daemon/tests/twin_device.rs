@@ -77,6 +77,7 @@ const DENIED: &[&str] = &[
     methods::FS_LIST,
     methods::FS_READ,
     methods::SESSION_LIST,
+    methods::SESSION_RESUME,
     methods::SESSION_CREATE,
     methods::SESSION_FORK,
     methods::SESSION_FORK_CHECK,

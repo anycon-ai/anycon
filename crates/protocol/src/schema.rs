@@ -173,6 +173,8 @@ pub struct ProtocolSchema {
     pub session_summary: SessionSummary,
     pub session_list_params: SessionListParams,
     pub session_list_result: SessionListResult,
+    pub session_resume_params: SessionResumeParams,
+    pub session_resume_result: SessionResumeResult,
     pub session_id_params: SessionIdParams,
     pub session_create_params: SessionCreateParams,
     pub session_rewind_params: SessionRewindParams,

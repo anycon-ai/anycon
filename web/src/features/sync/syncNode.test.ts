@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import * as db from '@/db'
 import { resetDb } from '@/db'
-import { FakeRpc } from '@/test/fakeRpc'
+import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { mockAgent, summary, todoItem } from '@/test/factories'
 import { ruleItem } from '@/test/fakeRulesDaemon'
 import { twinValue } from '@/test/fakeTwinDaemon'
@@ -16,7 +16,8 @@ import { resetRuleSync } from '@/features/rules/groupSync'
 import { useRules } from '@/features/rules/store'
 import { useTodos } from '@/features/todos/store'
 import { useTwin } from '@/features/twin/store'
-import type { NodeInfo } from '@/protocol'
+import type { NodeInfo, SessionEvent } from '@/protocol'
+import { enqueueLive, flushLive, syncOpenSession } from '@/features/session/actions'
 import { applySessionList, protocolCompatible, syncNode } from './syncNode'
 
 const NODE = 'n'.repeat(32)
@@ -50,6 +51,305 @@ describe('protocolCompatible', () => {
     expect(protocolCompatible(1, 1)).toBe(true)
     expect(protocolCompatible(2, 1)).toBe(true)
     expect(protocolCompatible(3, 1)).toBe(false)
+  })
+})
+
+describe('syncNode with session_resume', () => {
+  const caps = { audit: true, blobs: false, fs: false, search: true, workspace: false, session_resume: true }
+  const event = (sid: string, seq: number): SessionEvent => ({ session_id: sid, seq, ts_ms: seq, event: { type: 'text_delta', text: String(seq) } })
+
+  function fill(): void {
+    useNodes.getState().setInfo(NODE, info({ capabilities: caps }))
+    useSessions.getState().upsertSummaries(NODE, [summary({ id: 's1', last_seq: 1 })])
+    useSessions.getState().openStart(NODE, 's1', [event('s1', 1)])
+    rpc.handlers['agent.list'] = () => ({ agents: [], etag: 'e' })
+    rpc.handlers['permission.list'] = () => ({ requests: [] })
+    rpc.handlers['node.devices'] = () => ({ devices: [] })
+    rpc.handlers['node.enroll_list'] = () => ({ enrolls: [] })
+    rpc.handlers['session.unwatch'] = () => ({})
+  }
+
+  it('sends resume with node.info in the same tick, holding live events until both the gate and page are applied', async () => {
+    fill()
+    let releaseInfo!: (v: NodeInfo) => void
+    rpc.handlers['node.info'] = () => new Promise<NodeInfo>((r) => (releaseInfo = r))
+    rpc.handlers['session.resume'] = (params) => {
+      expect(params).toEqual({ include_archived: true, open: [{ session_id: 's1', after_seq: 1, rewind_events: true }] })
+      expect(useSessions.getState().open.s1!.catchingUp).toBe(true)
+      enqueueLive(event('s1', 3))
+      enqueueLive(event('s1', 4))
+      flushLive()
+      return { sessions: [summary({ id: 's1', last_seq: 3 })], open: [{ session_id: 's1', status: 'ok', mode: 'incremental', events: [event('s1', 2), event('s1', 3)], has_more: false }] }
+    }
+    const syncing = syncNode(NODE)
+    expect(rpc.methods()).toEqual(['node.info', 'agent.list', 'session.resume', 'permission.list', 'node.devices', 'node.enroll_list'])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(useSessions.getState().open.s1).toMatchObject({ catchingUp: true, watching: false, events: [event('s1', 1)], held: [event('s1', 3), event('s1', 4)] })
+    expect(useSessions.getState().list.s1!.last_seq).toBe(1)
+    releaseInfo(info({ capabilities: caps }))
+    await syncing
+    expect(useSessions.getState().open.s1).toMatchObject({ phase: 'ready', catchingUp: false, watching: true, held: [], events: [1, 2, 3, 4].map((seq) => event('s1', seq)) })
+    expect(rpc.methods()).not.toContain('session.list')
+    expect(rpc.methods()).not.toContain('session.watch')
+    expect(rpc.methods()).not.toContain('session.history')
+  })
+
+  it.each([false, true])('applies later resume items while an earlier continuation is pending, even when it fails=%s', async (fails) => {
+    fill()
+    useSessions.getState().upsertSummaries(NODE, [summary({ id: 's2', last_seq: 1 })])
+    useSessions.getState().openStart(NODE, 's2', [])
+    rpc.handlers['node.info'] = () => info({ capabilities: caps })
+    let releaseHistory!: () => void
+    rpc.handlers['session.history'] = (p) => {
+      expect(p).toEqual({ session_id: 's1', after_seq: 2, limit: 500, rewind_events: true })
+      return new Promise((resolve, reject) => {
+        releaseHistory = () => fails ? reject(rpcError('internal')) : resolve({ events: [event('s1', 3)], has_more: false })
+      })
+    }
+    rpc.handlers['session.resume'] = () => {
+      enqueueLive(event('s2', 2))
+      flushLive()
+      return {
+        sessions: [summary({ id: 's1', last_seq: 3 }), summary({ id: 's2', last_seq: 1 })],
+        open: [
+          { session_id: 's1', status: 'ok', mode: 'incremental', events: [event('s1', 2)], has_more: true },
+          { session_id: 's2', status: 'ok', mode: 'replace', events: [event('s2', 1)], has_more: false },
+        ],
+      }
+    }
+    const syncing = syncNode(NODE)
+    await vi.waitFor(() => expect(useSessions.getState().open.s2).toMatchObject({
+      phase: 'ready', watching: true, catchingUp: false, held: [], events: [event('s2', 1), event('s2', 2)],
+    }))
+    expect(useSessions.getState().open.s1!.catchingUp).toBe(true)
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ syncing: true, synced: false })
+    releaseHistory()
+    await syncing
+    expect(useSessions.getState().open.s1).toMatchObject({ catchingUp: false, watching: true, events: (fails ? [1, 2] : [1, 2, 3]).map((seq) => event('s1', seq)) })
+    expect(useSessions.getState().open.s2).toMatchObject({ phase: 'ready', catchingUp: false, watching: true })
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ syncing: false, synced: true })
+    expect(rpc.calls.filter((c) => c.method === 'session.history')).toHaveLength(1)
+    expect(rpc.methods()).not.toContain('session.watch')
+    expect(rpc.methods()).not.toContain('session.list')
+  })
+
+  it.each(['incompatible', 'failed'] as const)('a %s node.info voids resume, discards live events and releases watches', async (kind) => {
+    fill()
+    rpc.handlers['node.info'] = () => {
+      if (kind === 'failed') throw new RpcCallError('offline', 'link down')
+      return info({ capabilities: { ...caps, session_resume: true }, ...(kind === 'incompatible' ? { protocol_version: 9 } : {}) })
+    }
+    rpc.handlers['session.resume'] = () => {
+      enqueueLive(event('s1', 2))
+      flushLive()
+      return { sessions: [summary({ id: 's1', last_seq: 2, title: 'discarded' })], open: [{ session_id: 's1', status: 'ok', mode: 'replace', events: [event('s1', 2)], has_more: false }] }
+    }
+    await syncNode(NODE)
+    await vi.waitFor(() => expect(rpc.methods()).toContain('session.unwatch'))
+    expect(rpc.calls.filter((c) => c.method === 'session.unwatch')).toEqual([{ nodeId: NODE, method: 'session.unwatch', params: { session_id: 's1' } }])
+    expect(useSessions.getState().open.s1).toMatchObject({ events: [event('s1', 1)], catchingUp: false, watching: false, held: [] })
+    expect(useSessions.getState().list.s1!.last_seq).toBe(1)
+    expect(await db.getEvents('s1')).toEqual([])
+    expect(rpc.methods()).not.toContain('session.history')
+  })
+
+  it.each(['capability_lost', 'resume_error', 'resume_and_list_error'] as const)('falls back to list, watch and history on %s', async (kind) => {
+    fill()
+    rpc.handlers['node.info'] = () => info({ capabilities: { ...caps, session_resume: kind !== 'capability_lost' } })
+    rpc.handlers['session.resume'] = () => {
+      if (kind !== 'capability_lost') throw rpcError('invalid')
+      return { sessions: [summary({ id: 's1', title: 'stale resume' })], open: [{ session_id: 's1', status: 'ok', mode: 'replace', events: [event('s1', 99)], has_more: false }] }
+    }
+    rpc.handlers['session.list'] = () => {
+      if (kind === 'resume_and_list_error') throw rpcError('internal')
+      return { sessions: [summary({ id: 's1', last_seq: 2, title: 'fallback' })] }
+    }
+    rpc.handlers['session.watch'] = () => ({})
+    rpc.handlers['session.history'] = () => ({ events: [event('s1', 2)], has_more: false })
+    await syncNode(NODE)
+    await vi.waitFor(() => expect(useSessions.getState().open.s1).toMatchObject({ catchingUp: false, watching: true, phase: 'ready', events: [event('s1', 1), event('s1', 2)] }))
+    expect(rpc.calls.filter((c) => c.method === 'session.list')).toHaveLength(1)
+    expect(rpc.calls.filter((c) => c.method === 'session.watch')).toHaveLength(1)
+    expect(rpc.calls.filter((c) => c.method === 'session.history')).toHaveLength(1)
+    expect(rpc.methods().indexOf('session.unwatch')).toBeLessThan(rpc.methods().indexOf('session.watch'))
+    if (kind !== 'resume_and_list_error') expect(useSessions.getState().list.s1!.title).toBe('fallback')
+    expect(useNodes.getState().byId[NODE]!.synced).toBe(true)
+  })
+
+  it.each(['offline', 'closed', 'undeliverable'] as const)('keeps an uncached session loading when the capability-lost fallback list fails with %s', async (kind) => {
+    fill()
+    useSessions.getState().openStart(NODE, 's1', [])
+    rpc.handlers['node.info'] = () => info({ capabilities: { ...caps, session_resume: false } })
+    rpc.handlers['session.resume'] = () => ({ sessions: [], open: [] })
+    rpc.handlers['session.list'] = () => { throw new RpcCallError(kind, 'fallback link down') }
+    await syncNode(NODE)
+    expect(rpc.calls.filter((c) => c.method === 'session.unwatch')).toEqual([{ nodeId: NODE, method: 'session.unwatch', params: { session_id: 's1' } }])
+    expect(rpc.calls.filter((c) => c.method === 'session.list')).toHaveLength(1)
+    expect(useSessions.getState().open.s1).toMatchObject({ phase: 'loading', catchingUp: false, watching: false, events: [], held: [] })
+    expect(useSessions.getState().open.s1!.error).toBeUndefined()
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ syncing: false, synced: false, syncFailed: false })
+    expect(rpc.methods()).not.toContain('session.watch')
+    expect(rpc.methods()).not.toContain('session.history')
+  })
+
+  it.each([false, true])('leaves another flow owning catch-up undisturbed when voided=%s', async (voided) => {
+    fill()
+    rpc.handlers['node.info'] = () => info({ capabilities: caps, protocol_version: voided ? 9 : 1 })
+    let history!: (v: unknown) => void
+    rpc.handlers['session.watch'] = () => ({})
+    rpc.handlers['session.history'] = () => new Promise((r) => (history = r))
+    const original = syncOpenSession(NODE, 's1')
+    enqueueLive(event('s1', 3))
+    flushLive()
+    rpc.handlers['session.resume'] = (p) => {
+      expect(p).toMatchObject({ open: [] })
+      return { sessions: [summary({ id: 's1', last_seq: 2 })], open: [] }
+    }
+    await syncNode(NODE)
+    expect(useSessions.getState().open.s1).toMatchObject({ catchingUp: true, held: [event('s1', 3)], discardLive: false })
+    expect(rpc.methods()).not.toContain('session.unwatch')
+    expect(rpc.calls.filter((c) => c.method === 'session.watch')).toHaveLength(1)
+    history({ events: [event('s1', 2)], has_more: false })
+    await original
+    expect(useSessions.getState().open.s1).toMatchObject({ watching: true, catchingUp: false, events: [1, 2, 3].map((seq) => event('s1', seq)) })
+  })
+
+  it('does not restart another flow that finishes while resume is pending', async () => {
+    fill()
+    rpc.handlers['node.info'] = () => info({ capabilities: caps })
+    rpc.handlers['session.watch'] = () => ({})
+    let releaseHistory!: (v: unknown) => void
+    let releaseResume!: (v: unknown) => void
+    rpc.handlers['session.history'] = () => new Promise((r) => (releaseHistory = r))
+    const original = syncOpenSession(NODE, 's1')
+    rpc.handlers['session.resume'] = (p) => {
+      expect(p).toMatchObject({ open: [] })
+      return new Promise((r) => (releaseResume = r))
+    }
+    const syncing = syncNode(NODE)
+    releaseHistory({ events: [event('s1', 2)], has_more: false })
+    await original
+    releaseResume({ sessions: [summary({ id: 's1', last_seq: 2 })], open: [] })
+    await syncing
+    expect(rpc.calls.filter((c) => c.method === 'session.watch')).toHaveLength(1)
+    expect(rpc.calls.filter((c) => c.method === 'session.history')).toHaveLength(1)
+    expect(useSessions.getState().open.s1).toMatchObject({ watching: true, catchingUp: false, events: [event('s1', 1), event('s1', 2)] })
+  })
+
+  it.each([false, true])('skips a closed and reopened instance when voided=%s', async (voided) => {
+    fill()
+    let releaseInfo!: (v: NodeInfo) => void
+    let releaseResume!: (v: unknown) => void
+    let releaseHistory!: (v: unknown) => void
+    rpc.handlers['node.info'] = () => new Promise((r) => (releaseInfo = r))
+    rpc.handlers['session.resume'] = () => new Promise((r) => (releaseResume = r))
+    rpc.handlers['session.watch'] = () => ({})
+    rpc.handlers['session.history'] = () => new Promise((r) => (releaseHistory = r))
+    const syncing = syncNode(NODE)
+    const oldInstance = useSessions.getState().open.s1!.instance
+    useSessions.getState().openClose('s1')
+    useSessions.getState().openStart(NODE, 's1', [event('s1', 10)])
+    const original = syncOpenSession(NODE, 's1')
+    enqueueLive(event('s1', 12))
+    flushLive()
+    releaseInfo(info({ capabilities: caps, protocol_version: voided ? 9 : 1 }))
+    releaseResume({ sessions: [summary({ id: 's1', last_seq: 2 })], open: [{ session_id: 's1', status: 'ok', mode: 'replace', events: [event('s1', 2)], has_more: false }] })
+    await syncing
+    expect(useSessions.getState().open.s1!.instance).not.toBe(oldInstance)
+    expect(useSessions.getState().open.s1).toMatchObject({ catchingUp: true, events: [event('s1', 10)], held: [event('s1', 12)] })
+    expect(rpc.methods()).not.toContain('session.unwatch')
+    expect(await db.getEvents('s1')).toEqual([])
+    releaseHistory({ events: [event('s1', 11)], has_more: false })
+    await original
+    expect(useSessions.getState().open.s1).toMatchObject({ watching: true, catchingUp: false, events: [10, 11, 12].map((seq) => event('s1', seq)) })
+  })
+
+  it('limits resume to five owned sessions and independently syncs the rest after the list', async () => {
+    fill()
+    const sessions = Array.from({ length: 7 }, (_, i) => summary({ id: `s${i + 1}`, last_seq: 1, title: 'fresh' }))
+    for (const session of sessions.slice(1)) {
+      useSessions.getState().upsertSummaries(NODE, [session])
+      useSessions.getState().openStart(NODE, session.id, [])
+    }
+    rpc.handlers['node.info'] = () => info({ capabilities: caps })
+    rpc.handlers['session.resume'] = (p) => {
+      expect(p).toMatchObject({ open: sessions.slice(0, 5).map((s) => ({ session_id: s.id, after_seq: s.id === 's1' ? 1 : 0, rewind_events: true })) })
+      expect(useSessions.getState().open.s6!.catchingUp).toBe(false)
+      return { sessions, open: sessions.slice(0, 5).map((s) => ({ session_id: s.id, status: 'ok', mode: 'replace', events: [event(s.id, 1)], has_more: false })) }
+    }
+    rpc.handlers['session.watch'] = () => ({})
+    rpc.handlers['session.history'] = (p) => {
+      const sid = (p as { session_id: string }).session_id
+      expect(useSessions.getState().list[sid]!.title).toBe('fresh')
+      return { events: [event(sid, 1)], has_more: false }
+    }
+    await syncNode(NODE)
+    await vi.waitFor(() => expect(Object.values(useSessions.getState().open).every((o) => o.phase === 'ready' && !o.catchingUp)).toBe(true))
+    expect(rpc.calls.filter((c) => c.method === 'session.watch').map((c) => c.params)).toEqual(['s6', 's7'].map((session_id) => ({ session_id, rewind_events: true })))
+    expect(rpc.calls.filter((c) => c.method === 'session.history')).toHaveLength(2)
+    expect(rpc.methods()).not.toContain('session.list')
+  })
+
+  it('a missing session keeps its open view in the same not_found state as independent sync', async () => {
+    fill()
+    rpc.handlers['node.info'] = () => info({ capabilities: caps })
+    rpc.handlers['session.resume'] = () => ({ sessions: [], open: [{ session_id: 's1', status: 'not_found', mode: 'replace', events: [], has_more: false }] })
+    await syncNode(NODE)
+    expect(useSessions.getState().list.s1).toBeUndefined()
+    expect(useSessions.getState().open.s1).toMatchObject({ phase: 'error', error: 'not_found', watching: false, catchingUp: false })
+    expect(rpc.methods()).not.toContain('session.get')
+    expect(rpc.methods()).not.toContain('session.history')
+  })
+
+  it('a voided round releases catch-up and watches while the resume response is still pending', async () => {
+    fill()
+    rpc.handlers['node.info'] = () => info({ capabilities: caps, protocol_version: 9 })
+    let release!: (v: unknown) => void
+    rpc.handlers['session.resume'] = () => new Promise((r) => (release = r))
+    await syncNode(NODE)
+    await vi.waitFor(() => expect(rpc.methods()).toContain('session.unwatch'))
+    expect(useSessions.getState().open.s1!.catchingUp).toBe(false)
+    enqueueLive(event('s1', 2))
+    flushLive()
+    release({ sessions: [summary({ id: 's1', last_seq: 2 })], open: [{ session_id: 's1', status: 'ok', mode: 'replace', events: [event('s1', 2)], has_more: false }] })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(useSessions.getState().open.s1!.events).toEqual([event('s1', 1)])
+    expect(useSessions.getState().list.s1!.last_seq).toBe(1)
+  })
+
+  it('a session opened after sending resume is synced with watch and history after the list', async () => {
+    fill()
+    rpc.handlers['node.info'] = () => info({ capabilities: caps })
+    let release!: (v: unknown) => void
+    rpc.handlers['session.resume'] = () => new Promise((r) => (release = r))
+    rpc.handlers['session.watch'] = () => ({})
+    rpc.handlers['session.history'] = (p) => {
+      expect(useSessions.getState().list.s2!.title).toBe('fresh')
+      expect(p).toMatchObject({ session_id: 's2' })
+      return { events: [event('s2', 1)], has_more: false }
+    }
+    const syncing = syncNode(NODE)
+    useSessions.getState().upsertSummaries(NODE, [summary({ id: 's2' })])
+    useSessions.getState().openStart(NODE, 's2', [])
+    release({ sessions: [summary({ id: 's1', last_seq: 1 }), summary({ id: 's2', last_seq: 1, title: 'fresh' })], open: [{ session_id: 's1', status: 'ok', mode: 'incremental', events: [], has_more: false }] })
+    await syncing
+    await vi.waitFor(() => expect(useSessions.getState().open.s2).toMatchObject({ phase: 'ready', watching: true, catchingUp: false }))
+    expect(rpc.calls.filter((c) => c.method === 'session.watch')).toHaveLength(1)
+    expect(rpc.calls.find((c) => c.method === 'session.watch')!.params).toEqual({ session_id: 's2', rewind_events: true })
+    expect(useSessions.getState().open.s1!.watching).toBe(true)
+  })
+
+  it('a session closed before resume returns releases its daemon watch', async () => {
+    fill()
+    rpc.handlers['node.info'] = () => info({ capabilities: caps })
+    let release!: (v: unknown) => void
+    rpc.handlers['session.resume'] = () => new Promise((r) => (release = r))
+    const syncing = syncNode(NODE)
+    useSessions.getState().openClose('s1')
+    release({ sessions: [summary({ id: 's1', last_seq: 1 })], open: [{ session_id: 's1', status: 'ok', mode: 'incremental', events: [], has_more: false }] })
+    await syncing
+    expect(rpc.methods()).toContain('session.unwatch')
+    expect(useSessions.getState().open.s1).toBeUndefined()
   })
 })
 

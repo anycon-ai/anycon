@@ -269,6 +269,9 @@ async fn walk_session(w: &mut Walk<'_>) {
     let fork_check = w.call(methods::SESSION_FORK_CHECK, json!({ "session_id": sid, "at_turn": 1 })).await;
     assert_eq!(fork_check["available"], false, "the fake adapter reports no fork boundary unless asked to");
     w.call(methods::SESSION_LIST, json!({})).await;
+    w.call(methods::SESSION_RESUME, json!({ "open": [] })).await;
+    w.call(methods::SESSION_RESUME, json!({ "open": [{ "session_id": sid, "after_seq": 0, "rewind_events": true }] }))
+        .await;
     w.call(methods::SESSION_LIST, json!({ "project": "proj", "include_archived": true, "limit": 5 })).await;
     w.call(methods::SESSION_WATCH, json!({ "session_id": sid, "rewind_events": true })).await;
     w.call(methods::SESSION_SEND, json!({ "session_id": sid, "message_id": "m2", "content": "say hello again" })).await;

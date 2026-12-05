@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getDraft, putDraft, resetDb } from '@/db'
+import { getDraft, getEvents, putDraft, putEvents, resetDb } from '@/db'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { resetSeq, summary, worktree } from '@/test/factories'
 import { setRpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { pendingMessages, resetDrafts, useDrafts } from '@/stores/drafts'
 import { useSessions } from '@/stores/sessions'
-import { archiveSession, ATTACHMENTS_TOO_LARGE, BLOB_EXPIRED, BLOB_IN_USE, catchUp, countUnsent, createSession, deleteSession, enqueueLive, flushLive, flushUnsent, FOCUS_MAX_PAGES, loadHistoryTo, loadOlder, markRead, openSession, reapEchoed, respondPermission, resendUnsent, sendMessage, setFollowUp, setSessionSettings, unarchiveSession } from './actions'
+import { applyResumedSession, beginSessionCatchUp, cancelSessionCatchUp, finishSessionCatchUp, archiveSession, ATTACHMENTS_TOO_LARGE, BLOB_EXPIRED, BLOB_IN_USE, catchUp, countUnsent, createSession, deleteSession, enqueueLive, flushLive, flushUnsent, FOCUS_MAX_PAGES, loadHistoryTo, loadOlder, markRead, openSession, reapEchoed, respondPermission, resendUnsent, sendMessage, setFollowUp, setSessionSettings, unarchiveSession } from './actions'
 import { handleNotification } from '@/features/sync/notifications'
 import { diffSettings } from '@/features/settings/resolve'
-import type { AttachmentRef, SessionEvent } from '@/protocol'
+import type { AttachmentRef, SessionEvent, SessionResumeItem } from '@/protocol'
 
 const NODE = 'n'.repeat(32)
 const SID = 'sess_a'
@@ -32,6 +32,118 @@ beforeEach(async () => {
 afterEach(() => {
   setRpc(null)
   vi.useRealTimers()
+})
+
+describe('applying session.resume', () => {
+  const item = (over: Partial<SessionResumeItem> = {}): SessionResumeItem => ({
+    session_id: SID, status: 'ok', mode: 'incremental', events: [], has_more: false, ...over,
+  })
+
+  it('replaces memory and IndexedDB, including a cache ahead of rebuilt history', async () => {
+    useSessions.getState().openStart(NODE, SID, [delta(90), delta(91)])
+    await putEvents(SID, [delta(90), delta(91)])
+    beginSessionCatchUp(NODE, SID)
+    await applyResumedSession(NODE, item({ mode: 'replace', events: [delta(2), delta(3)], has_more: true }))
+    expect(useSessions.getState().open[SID]).toMatchObject({
+      events: [delta(2), delta(3)], watching: true, catchingUp: false, phase: 'ready', hasMoreOlder: true,
+    })
+    expect(await getEvents(SID)).toEqual([delta(2), delta(3)])
+    expect(useSessions.getState().list[SID]!.cached_seq).toBe(3)
+    expect(rpc.methods()).toEqual([])
+  })
+
+  it('flushes held live events beyond a replacement page and discards events older than that page', async () => {
+    useSessions.getState().openStart(NODE, SID, [delta(90)])
+    beginSessionCatchUp(NODE, SID)
+    for (const seq of [1, 3, 4, 5]) enqueueLive(delta(seq))
+    flushLive()
+    expect(useSessions.getState().open[SID]!.held).toEqual([1, 3, 4, 5].map((seq) => delta(seq)))
+    await applyResumedSession(NODE, item({ mode: 'replace', events: [delta(2), delta(3)], has_more: true }))
+    expect(useSessions.getState().open[SID]).toMatchObject({ events: [2, 3, 4, 5].map((seq) => delta(seq)), catchingUp: false, watching: true, held: [], hasMoreOlder: true })
+    await vi.waitFor(async () => expect(await getEvents(SID)).toEqual([2, 3, 4, 5].map((seq) => delta(seq))))
+    expect(rpc.methods()).toEqual([])
+  })
+
+  it('keeps history visible after watch_failed and sets has older from the response', async () => {
+    useSessions.getState().openStart(NODE, SID, [])
+    beginSessionCatchUp(NODE, SID)
+    await applyResumedSession(NODE, item({ status: 'watch_failed', mode: 'replace', events: [delta(1)], has_more: false }))
+    expect(useSessions.getState().open[SID]).toMatchObject({
+      events: [delta(1)], watching: false, catchingUp: false, phase: 'ready', hasMoreOlder: false,
+    })
+  })
+
+  it('marks a missing session as not_found and ends catch-up', async () => {
+    useSessions.getState().openStart(NODE, SID, [])
+    beginSessionCatchUp(NODE, SID)
+    await applyResumedSession(NODE, item({ status: 'not_found', mode: 'replace' }))
+    expect(useSessions.getState().open[SID]).toMatchObject({ phase: 'error', error: 'not_found', watching: false, catchingUp: false })
+  })
+
+  it('appends the page, continues incremental history, then flushes overlapping live events and reaps echoes', async () => {
+    const echo = seqEv(5, { type: 'user_message', message_id: 'echo', content: 'hello', by_device: 'me' })
+    useDrafts.getState().startInflight({ messageId: 'echo', sessionId: SID, content: 'hello', attachments: [], createdAt: 1, queued: false, accepted: true })
+    useSessions.getState().openStart(NODE, SID, [delta(1)])
+    beginSessionCatchUp(NODE, SID)
+    enqueueLive(delta(3))
+    enqueueLive(echo)
+    flushLive()
+    rpc.handlers['session.history'] = (p) => {
+      expect(p).toEqual({ session_id: SID, after_seq: 3, rewind_events: true, limit: 500 })
+      expect(useSessions.getState().open[SID]!.catchingUp).toBe(true)
+      return { events: [delta(4), echo], has_more: false }
+    }
+    await applyResumedSession(NODE, item({ events: [delta(2), delta(3)], has_more: true }))
+    expect(useSessions.getState().open[SID]).toMatchObject({ events: [delta(1), delta(2), delta(3), delta(4), echo], held: [], watching: true, catchingUp: false, phase: 'ready' })
+    expect(useDrafts.getState().inflight).toEqual({})
+    expect(rpc.methods()).toEqual(['session.history'])
+  })
+
+  it('an up-to-date incremental page preserves older history and its paging flag', async () => {
+    useSessions.getState().openStart(NODE, SID, [delta(3)])
+    useSessions.getState().openPatch(SID, { hasMoreOlder: true })
+    beginSessionCatchUp(NODE, SID)
+    await applyResumedSession(NODE, item())
+    expect(useSessions.getState().open[SID]).toMatchObject({ events: [delta(3)], hasMoreOlder: true, phase: 'ready', catchingUp: false })
+    expect(rpc.methods()).toEqual([])
+  })
+
+  it('a continuation failure releases catch-up and retains the history already received', async () => {
+    useSessions.getState().openStart(NODE, SID, [delta(1)])
+    beginSessionCatchUp(NODE, SID)
+    rpc.handlers['session.history'] = () => { throw rpcError('internal') }
+    await applyResumedSession(NODE, item({ events: [delta(2)], has_more: true }))
+    expect(useSessions.getState().open[SID]).toMatchObject({ events: [delta(1), delta(2)], catchingUp: false })
+  })
+
+  it('cancelling discards both held events and live events awaiting the animation frame', () => {
+    useSessions.getState().openStart(NODE, SID, [delta(1)])
+    beginSessionCatchUp(NODE, SID)
+    enqueueLive(delta(2))
+    flushLive()
+    enqueueLive(delta(3))
+    cancelSessionCatchUp(SID)
+    enqueueLive(delta(4))
+    flushLive()
+    expect(useSessions.getState().open[SID]).toMatchObject({ events: [delta(1)], held: [], watching: false, catchingUp: false })
+    expect(rpc.methods()).toEqual([])
+  })
+
+  it('finishing a page with a held gap keeps the subsequent gap fill in catch-up state', async () => {
+    useSessions.getState().openStart(NODE, SID, [delta(1)])
+    beginSessionCatchUp(NODE, SID)
+    enqueueLive(delta(3))
+    flushLive()
+    let release!: () => void
+    rpc.handlers['session.history'] = async () => {
+      await new Promise<void>((r) => (release = r))
+      return { events: [delta(2)], has_more: false }
+    }
+    finishSessionCatchUp(SID)
+    expect(useSessions.getState().open[SID]!.catchingUp).toBe(true)
+    release()
+    await vi.waitFor(() => expect(useSessions.getState().open[SID]).toMatchObject({ catchingUp: false, view: { lastSeq: 3 } }))
+  })
 })
 
 describe('sending messages', () => {

@@ -10,8 +10,34 @@
  * 角色：配对（XXpsk3）joiner 是 initiator、host（daemon）是 responder；重连（IK）客户端是 initiator。
  */
 import { PAIR_CODE_ALPHABET, PAIR_CODE_LEN, PAIR_CODE_LEN_LONG } from './constants.js'
+import type { NodeInfo } from './generated.js'
 
 export type Role = 'initiator' | 'responder'
+
+/** 解密并解压后的消息上限；与 Rust crypto 的 MAX_OPENED 一致，对端不可信。 */
+export const MAX_OPENED = 16 * 1024 * 1024
+
+/** RPC 发送阈值：未知节点使用默认设置；上传块避免同步压缩占用浏览器主线程。 */
+export function rpcCompressMin(
+  plaintextLength: number,
+  method: string | undefined,
+  settings?: NodeInfo['transport'],
+): number | undefined {
+  if (method === 'blob.put_chunk' || !(settings?.compression ?? true)) return undefined
+  const threshold = Math.min(1048576, Math.max(256, settings?.compress_min_bytes ?? 1024))
+  return plaintextLength >= threshold ? threshold : undefined
+}
+
+/** open 失败的阶段；只有解密成功后的错误会消耗接收 nonce。 */
+export class OpenError extends Error {
+  override readonly name = 'OpenError'
+  constructor(
+    message: string,
+    readonly nonceConsumed: boolean,
+  ) {
+    super(message)
+  }
+}
 
 /** X25519 静态密钥对。纯数据，可序列化保存（`secret` 是敏感信息，0600 / IndexedDB）。 */
 export interface Keypair {
@@ -33,6 +59,13 @@ export interface Transport {
   encrypt(plaintext: Uint8Array): Uint8Array
   /** 解密 `encrypt` 的输出，还原整条明文。乱序 / 篡改会抛错。 */
   decrypt(ciphertext: Uint8Array): Uint8Array
+  /** 将内部标记和消息体一起加密；省略阈值时不压缩，达到阈值且体积变小时使用裸 DEFLATE。 */
+  seal(plaintext: Uint8Array, compressMin?: number): Uint8Array
+  /**
+   * 解密并按内部标记解压，输出不超过 MAX_OPENED 字节。
+   * 失败抛出 OpenError；nonceConsumed 表示解密是否已成功。为 true 时必须丢弃通道并重新握手。
+   */
+  open(ciphertext: Uint8Array): Uint8Array
   /** 对端静态公钥。 */
   readonly remotePublic: Uint8Array
   /** 释放 wasm 内存。之后不能再用。 */
@@ -148,6 +181,8 @@ interface RawKeypair {
 interface RawTransport {
   encrypt(plaintext: Uint8Array): Uint8Array
   decrypt(ciphertext: Uint8Array): Uint8Array
+  seal(plaintext: Uint8Array, compressMin?: number): Uint8Array
+  open(ciphertext: Uint8Array): Uint8Array
   readonly remotePublic: Uint8Array | (() => Uint8Array)
   free(): void
 }
@@ -230,6 +265,20 @@ function wrapTransport(raw: RawTransport): Transport {
   return {
     encrypt: (plaintext) => raw.encrypt(plaintext),
     decrypt: (ciphertext) => raw.decrypt(ciphertext),
+    seal: (plaintext, compressMin) => raw.seal(plaintext, compressMin),
+    open: (ciphertext) => {
+      try {
+        return raw.open(ciphertext)
+      } catch (error) {
+        // Rust decrypt 对所有失败回滚 nonce；内部标记和解压错误发生在解密成功之后。
+        const message = error instanceof Error ? error.message : String(error)
+        const rolledBack =
+          message === 'decrypt failed' ||
+          message === 'malformed frame' ||
+          message.startsWith('noise: ')
+        throw new OpenError(message, !rolledBack)
+      }
+    },
     remotePublic: remote,
     free: () => raw.free(),
   }

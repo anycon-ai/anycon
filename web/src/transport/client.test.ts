@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CLIENT_ID, DAEMON_ID, FakeHub, FakeRpcError, FakeSocket, setupClient as setup, TEMP_ID, type AckMode } from '@/test/harness'
-import { IDLE_PROBE_MS, PROBE_TIMEOUT_MS } from '@/lib/constants'
+import { IDLE_PROBE_MS, PAIR_ACK_TIMEOUT_MS, PROBE_TIMEOUT_MS } from '@/lib/constants'
 import { PairError, type AnyconClient, type PairStage } from './client'
 import { encode } from '@msgpack/msgpack'
 import { decodeControl, makeEnvelope } from './wire'
@@ -585,6 +585,7 @@ describe('AnyconClient — pairing (joiner, XXpsk3 initiator)', () => {
       hub.ackMode = ackMode
       hub.impersonate = opts.impersonate ?? false
       const t = setup({ paired: false, knowsNode: false, hub })
+      if (ackMode === 'stale_then_good') opts.existing = hub.daemonKp.public
       if (opts.existing) t.storage.nodes.set(DAEMON_ID, { node_id: DAEMON_ID, name: 'old', public_key: opts.existing, paired_at: 5, last_seen: 5 })
       await t.client.start('acct1')
       await vi.advanceTimersByTimeAsync(0)
@@ -600,10 +601,66 @@ describe('AnyconClient — pairing (joiner, XXpsk3 initiator)', () => {
       t.client.stop()
     })
 
-    it('ignores a forged (undecryptable) ack and times out without persisting', async () => {
-      const { t, result } = await run('forged')
-      expect((result as PairError).code).toBe('timeout')
+    it('enforces the ack deadline while invalid frames remain queued', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      const hub = new FakeHub()
+      hub.pairCodeOk = 'ABCD2345'
+      const t = setup({ paired: false, knowsNode: false, hub })
+      const pairing = hub.crypto.pairing.bind(hub.crypto)
+      let opened = 0
+      vi.spyOn(hub.crypto, 'pairing').mockImplementation((role, local, psk) => {
+        const hs = pairing(role, local, psk)
+        if (role === 'initiator') {
+          const intoTransport = hs.intoTransport.bind(hs)
+          hs.intoTransport = () => {
+            const transport = intoTransport()
+            const open = transport.open.bind(transport)
+            transport.open = (ciphertext) => {
+              opened++
+              vi.setSystemTime(Date.now() + PAIR_ACK_TIMEOUT_MS / 2)
+              return open(ciphertext)
+            }
+            return transport
+          }
+        }
+        return hs
+      })
+      const deliver = FakeSocket.prototype.deliver
+      let injected = false
+      vi.spyOn(FakeSocket.prototype, 'deliver').mockImplementation(function (this: FakeSocket, env) {
+        if (!injected && env.kind === 'data' && env.from === DAEMON_ID) {
+          injected = true
+          const forged = env.body.slice()
+          forged[forged.length - 1]! ^= 0xff
+          // 排队的伪造流量在期限后仍可立即读取，后面还有真正的确认。
+          for (let i = 0; i < 3; i++) deliver.call(this, { ...env, body: forged })
+        }
+        deliver.call(this, env)
+      })
+      try {
+        await t.client.start('acct1')
+        const result = await pairWithTimers(t)
+        expect(result).toMatchObject({ code: 'timeout' })
+        expect(injected).toBe(true)
+        expect(opened).toBe(2)
+        expect(t.storage.nodes.size).toBe(0)
+      } finally {
+        t.client.stop()
+        vi.restoreAllMocks()
+      }
+    })
+
+    it.each(['forged', 'bad_marker', 'bad_deflate'] as const)('does not persist an invalid ack (%s)', async (mode) => {
+      const { t, result } = await run(mode)
+      expect((result as PairError).code).toBe(mode === 'forged' ? 'timeout' : 'handshake_failed')
       expect(t.storage.nodes.size).toBe(0)
+      t.client.stop()
+    })
+
+    it('ignores in-flight data from the old session when pairing with the same node again', async () => {
+      const { t, result } = await run('stale_then_good')
+      expect(result).not.toBeInstanceOf(Error)
+      expect(t.storage.nodes.has(DAEMON_ID)).toBe(true)
       t.client.stop()
     })
 

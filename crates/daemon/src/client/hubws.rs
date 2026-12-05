@@ -298,7 +298,7 @@ impl HubWs {
                     else {
                         continue;
                     };
-                    let plain = transport.decrypt(&ct).map_err(|_| {
+                    let plain = transport.open(&ct).map_err(|_| {
                         ClientError::new(
                             ErrorClass::NotPaired,
                             "pair_failed",

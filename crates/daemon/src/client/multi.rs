@@ -112,6 +112,7 @@ enum Cmd {
 
 #[derive(Default)]
 struct SharedInner {
+    node_info: HashMap<String, anycon_protocol::NodeInfo>,
     hub_connected: bool,
     statuses: HashMap<String, NodeStatus>,
     nodes: Vec<NodeEntry>,
@@ -958,14 +959,9 @@ impl Actor {
                 return Ok(());
             }
         };
-        live.sessions.insert(
-            id.clone(),
-            Session::Ready(Box::new(Ready {
-                chan: NodeChannel::new(id.clone(), transport),
-                pending: HashMap::new(),
-                next: 0,
-            })),
-        );
+        let mut chan = NodeChannel::new(id.clone(), transport);
+        chan.node_info = self.shared.lock().unwrap().node_info.get(&id).cloned();
+        live.sessions.insert(id.clone(), Session::Ready(Box::new(Ready { chan, pending: HashMap::new(), next: 0 })));
         self.set_status(&id, NodeStatus::Ready);
         self.emit(ClientEvent::NodeReady { node_id: id.clone() });
         for q in h.waiting {
@@ -980,6 +976,9 @@ impl Actor {
         match r.chan.on_data(&env) {
             Err(e) => self.restart_session(live, &id, &e).await?,
             Ok(Some(RpcMessage::Response(resp))) => {
+                if let Some(info) = r.chan.take_info_update() {
+                    self.shared.lock().unwrap().node_info.insert(id.clone(), info);
+                }
                 if let RpcId::Num(n) = resp.id {
                     if let Some(tx) = r.pending.remove(&n) {
                         let _ = tx.send(match resp.error {
@@ -1137,7 +1136,7 @@ impl Actor {
         r.next += 1;
         let id = r.next;
         let msg = RpcMessage::request(id, q.method, q.params);
-        match r.chan.encode_request(&msg, &h.device_id, &mut h.seq, rate) {
+        match r.chan.encode_request(&msg, &h.device_id, &mut h.seq, rate).await {
             Ok(frames) => {
                 r.pending.insert(id, q.reply);
                 send_frames(h, frames).await

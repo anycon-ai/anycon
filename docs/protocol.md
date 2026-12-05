@@ -26,7 +26,7 @@
 
 - 客户端和 daemon 都通过 WebSocket 连接 hub：`wss://<hub>/v1/ws`
 - 连接建立后第一帧是设备认证（`control.auth`，带设备 token，由配对时 hub 签发，之后可以用 `rotate_token` 轮换，§ 8）；还没有身份的设备（首次配对的新客户端、第一次启动的 daemon）用空 token 的临时连接，只能做配对或账号内接入（§ 4.4）
-- 之后每帧是一个外层信封，二进制帧，编码为 MessagePack（外层）；内层 payload 是 Noise 密文，解密后是 JSON
+- 之后每帧是一个外层信封，二进制帧，编码为 MessagePack（外层）；内层 payload 是 Noise 密文，解密并按内部标记解压后是 JSON
 - hub 有空闲超时，长时间无帧主动断开；daemon 自动重连，对用户透明
 - 心跳由 WebSocket ping/pong 承担，不占用信封
 
@@ -45,7 +45,7 @@ Envelope {
 | kind | body | hub 行为 |
 |---|---|---|
 | `handshake` | Noise 握手消息（接入时还有接入的前置消息和 CPace 份额，§ 4.4；预览隧道带版本和票据 id，§ 11.2） | 转发；配对期间按 `match_id` 撮合（hub 不知道短码），接入期间按 `enroll_id` |
-| `data` | 带 1 字节框架头的 Noise 密文：`0x00` 整条、`0x01` 分片（`msg_id / index / count`）、`0x02` 重置。单条 RPC 超过约 200 KiB 时分片，hub 只看到若干 `data` 信封；任何一片丢失即传输失步，接收方按重置处理、重新握手 | 转发；目标离线则回 `undeliverable`（或入队，若开启了队列）；超过 `ANYCON_MAX_ENVELOPE_BYTES` 回 `dropped { too_large }` |
+| `data` | 带 1 字节框架头的 Noise 密文（Noise 明文是 1 字节压缩标记加消息体：`0x00` 后跟原始 JSON，`0x01` 后跟裸 DEFLATE / RFC 1951，无 zlib 或 gzip 头）：`0x00` 整条、`0x01` 分片（`msg_id / index / count`）、`0x02` 重置。单条 RPC 超过约 200 KiB 时分片，hub 只看到若干 `data` 信封；任何一片丢失即传输失步，接收方按重置处理、重新握手 | 转发；目标离线则回 `undeliverable`（或入队，若开启了队列）；超过 `ANYCON_MAX_ENVELOPE_BYTES` 回 `dropped { too_large }` |
 | `notify` | `{ category: enum, session_id? }` 明文 + 可选密文详情 | 转发 + 按 category 触发 Web Push（收件设备离线时，[ADR-37](decisions.md#adr-37-web-push邮箱验证码登录和邮件通知)；daemon 只发 `category` + `session_id`，`detail` 为空——Transport 是有状态计数器，带外的密文详情会打乱数据流，要等有单独的封装密钥再做） |
 | `control` | hub ↔ 设备的控制消息（见 §8） | hub 自己处理，不转发 |
 
@@ -53,7 +53,7 @@ Envelope {
 
 ### 3.1 消息大小
 
-三层限制，从外到内：
+各层限制，从外到内：
 
 | 层 | 上限 | 说明 |
 |---|---|---|
@@ -61,7 +61,10 @@ Envelope {
 | hub：目标连接的发送缓冲 | 每连接 4 MiB（控制消息另有 64–256 KiB） | 满了不丢：hub 退回 `backpressure { to, seq }`，并**按 `(from, to)` 粘住**（见下）。持续 30 秒读不动的连接以 `4003` 断开 |
 | hub：每连接入站速率 | 客户端连接默认 10 MiB / 分钟；daemon 连接默认 100 MiB / 分钟（它是所有客户端的汇聚点；`ANYCON_RATE_*_BYTES_PER_MIN` 可调） | 超限**也不丢**：和缓冲满一样退回 `backpressure { to, seq }`，另外每秒至多一条 `rate_limited { retry_after_ms }` 告诉发送方停多久。只有持续超限 10 秒以上才以 `1008` 断开 |
 | 传输：一条 RPC 消息 | 分片 ≤ 200 KiB / 片，重组后密文 ≤ 16 MiB | 一条 JSON-RPC 消息加密后，超过一片就拆成 `msg_id / index / count` 的多个 `data` 信封，接收方收齐再解密（[ADR-30](decisions.md#adr-30-内层分片与大小上限)）。接收方严格按序：`index` 必须是期望的下一片且 `< count`，同一 `msg_id` 的 `count` 不能变 |
+| crypto：解密解压后的消息 | ≤ 16 MiB（`MAX_OPENED`） | 对端不可信，压缩和未压缩消息都受此上限限制；解压过程中限制输出容量，拒绝损坏、截断和尾随字节 |
 | daemon：响应内容 | `session.history` 一页编码后 ≤ 192 KiB；`tool_result.output` ≤ 64 KiB；`fs.read` 文本模式 ≤ 10 MiB，base64 模式一块 ≤ 512 KiB（原始字节，大文件用 `offset` 分块读）；`session.send` ≤ 1 MiB；`blob.put_chunk` / `blob.get` 一块 ≤ 512 KiB（base64 前） | daemon 主动控制，避免无意义的巨型消息，细节见 [spec/daemon.md § 7.9、§ 8.2](spec/daemon.md#79-历史分页) |
+
+RPC 每条消息独立压缩，消息之间不共享字典。发送方按节点的 `[transport]` 设置尝试压缩，只在消息体变小时使用；接收方始终接受两种形式，与自己的压缩配置无关。客户端使用缓存的 `node.info.transport { compression, compress_min_bytes }`，新信息到达后替换；未知时默认 `true` / `1024`。配置热加载后，客户端下次刷新 `node.info` 才采用新值。Web / TS SDK 客户端的 `blob.put_chunk` 始终不压缩；daemon 的响应照常压缩。解密成功后的标记或解压错误也会消耗 nonce，必须丢弃传输并重新握手。此内层格式要求本次发布的 daemon 与客户端一起升级，不协商版本或回退。
 
 分片是**传输层**行为，对 JSON-RPC 层透明。Noise 传输用隐式递增的 nonce，所以任何一片丢失都会让整条传输失步：解密失败 / 分片乱序时，daemon 丢弃该客户端的传输并发 RESET，客户端丢弃传输并重新 IK 握手。
 
@@ -173,7 +176,7 @@ daemon                      hub                        新客户端
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
-| `node.info` | C→D | 版本、能力、workspace 根（`workspace_root` 是主根；`workspace_roots: [{ path, primary, available }]` 列出所有根，主根在最前、额外根按配置顺序，`available = false` 是暂时用不了的根，ADR-45；老 daemon 不给 `workspace_roots`，客户端当作只有主根）、已安装 adapter 列表；`capabilities.worktree` 为 true 时带 `worktree { default_mode, branch_prefix }`（节点配置 `[worktree]`，ADR-34）；`capabilities.blobs` 为 true 时带 `attachment_limits { max_bytes, max_per_message, max_message_bytes }`，`capabilities.file_attachments` 表示能收任意文件（§ 5.6，ADR-44）；`capabilities.todo` 表示支持清单（§ 5.8，旧 daemon 没有这个字段，按 false）；`capabilities.rules` 表示支持决策档案（§ 5.9，同样旧 daemon 按 false）；`capabilities.session_read_file` 表示支持 `session.read_file`（§ 5.4，旧 daemon 按 false）；`capabilities.judge_backends` 表示支持 `node.set_judge_backend` / `node.delete_judge_backend`，并且 `judge.backends[]` 带 `remote_editable`（另有给编辑表单预填的非机密字段：生效的时限 `timeout_ms`、`effort`（设了才有）、`max_output_tokens`（`api` 后端）；摘要里仍然没有地址、密钥和环境变量名）（`true` = 可以远程改 / 删；用环境变量里的密钥或回环 `http` 地址的后端是在机器上定义的，为 `false`；旧 daemon 都按 false，[spec/daemon.md § 25.1](spec/daemon.md#251-配置)）；`capabilities.preview_ports_admin` 表示支持 `preview.set_port_allowed`，`preview.ports` 认 `include_blocked`（旧 daemon 按 false）；`group` 是节点的分组名（`[hub] group`，去掉首尾空白；为空或旧 daemon 时不给，客户端按空处理，[spec/daemon.md § 21.7](spec/daemon.md#217-多个节点)）；`twin_accept_links` 是 `[twin] accept_links`：这个节点现在接受别的节点的 Twin 连接（旧 daemon 没有这个字段，读作 `false`，[spec/daemon.md § 27.2](spec/daemon.md#272-建立和断开)；对 `twin` 种类的设备，`node.info` 不含目录路径、判断后端和更新状态）；`capabilities.update`（旧节点缺省 false）表示支持安装状态和触发方法。普通设备可读 `update` 的 `managed_by`、`auto`、`remote`、`phase` 和可选的 `version`、`reason`、`last_rollback`。安装方式、阶段和原因的新取值由旧客户端按 `unknown` 显示；`update_available { latest, url, checked_at_ms }` 只在节点的更新检查知道有更新的正式版本时给（`latest` 是 `X.Y.Z`，`url` 总是 `https://github.com/anycon-ai/anycon/releases/tag/v<latest>`；检查关着、已是最新、旧 daemon 都不给，[spec/daemon.md § 24](spec/daemon.md#24-更新检查)，ADR-57） |
+| `node.info` | C→D | 可选的 `transport { compression, compress_min_bytes }` 表示当前 RPC 发送压缩设置（默认 `true` / `1024`，阈值使用时夹到 256–1048576）；版本、能力、workspace 根（`workspace_root` 是主根；`workspace_roots: [{ path, primary, available }]` 列出所有根，主根在最前、额外根按配置顺序，`available = false` 是暂时用不了的根，ADR-45；老 daemon 不给 `workspace_roots`，客户端当作只有主根）、已安装 adapter 列表；`capabilities.worktree` 为 true 时带 `worktree { default_mode, branch_prefix }`（节点配置 `[worktree]`，ADR-34）；`capabilities.blobs` 为 true 时带 `attachment_limits { max_bytes, max_per_message, max_message_bytes }`，`capabilities.file_attachments` 表示能收任意文件（§ 5.6，ADR-44）；`capabilities.todo` 表示支持清单（§ 5.8，旧 daemon 没有这个字段，按 false）；`capabilities.rules` 表示支持决策档案（§ 5.9，同样旧 daemon 按 false）；`capabilities.session_read_file` 表示支持 `session.read_file`（§ 5.4，旧 daemon 按 false）；`capabilities.judge_backends` 表示支持 `node.set_judge_backend` / `node.delete_judge_backend`，并且 `judge.backends[]` 带 `remote_editable`（另有给编辑表单预填的非机密字段：生效的时限 `timeout_ms`、`effort`（设了才有）、`max_output_tokens`（`api` 后端）；摘要里仍然没有地址、密钥和环境变量名）（`true` = 可以远程改 / 删；用环境变量里的密钥或回环 `http` 地址的后端是在机器上定义的，为 `false`；旧 daemon 都按 false，[spec/daemon.md § 25.1](spec/daemon.md#251-配置)）；`capabilities.preview_ports_admin` 表示支持 `preview.set_port_allowed`，`preview.ports` 认 `include_blocked`（旧 daemon 按 false）；`group` 是节点的分组名（`[hub] group`，去掉首尾空白；为空或旧 daemon 时不给，客户端按空处理，[spec/daemon.md § 21.7](spec/daemon.md#217-多个节点)）；`twin_accept_links` 是 `[twin] accept_links`：这个节点现在接受别的节点的 Twin 连接（旧 daemon 没有这个字段，读作 `false`，[spec/daemon.md § 27.2](spec/daemon.md#272-建立和断开)；对 `twin` 种类的设备，`node.info` 不含目录路径、判断后端和更新状态）；`capabilities.update`（旧节点缺省 false）表示支持安装状态和触发方法。普通设备可读 `update` 的 `managed_by`、`auto`、`remote`、`phase` 和可选的 `version`、`reason`、`last_rollback`。安装方式、阶段和原因的新取值由旧客户端按 `unknown` 显示；`update_available { latest, url, checked_at_ms }` 只在节点的更新检查知道有更新的正式版本时给（`latest` 是 `X.Y.Z`，`url` 总是 `https://github.com/anycon-ai/anycon/releases/tag/v<latest>`；检查关着、已是最新、旧 daemon 都不给，[spec/daemon.md § 24](spec/daemon.md#24-更新检查)，ADR-57） |
 | `node.update` | C→D | `{}` → `NodeUpdateStatus`。触发下载 `node.info.update_available` 所列的更高正式版，验证后等空闲安装。不另发版本检查。远程关闭、回滚过的版本或 Twin 设备 → `forbidden`，没有已知新版 → `not_found`，安装方式不支持 → `unsupported`，已有更新或正在回滚 → `busy`。状态 `rolling_back` 表示恢复尚未完成，安装方式 `root` 表示有效 UID 为 0 时自更新不可用。细分原因在 `data.reason`，接受的触发记审计 |
 | `node.update_changed` | D→C | `{ update: NodeUpdateStatus, update_available? }`。检查结果、机器级开关或安装状态发生变化时通知。缺省的 `update_available` 清除旧提示。Twin 设备不接收 |
 | `node.devices` | C→D | 已配对设备列表 |

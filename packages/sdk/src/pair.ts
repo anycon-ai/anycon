@@ -325,7 +325,7 @@ function join(
         }
         const ciphertext = reassembler.push(frame)
         if (!ciphertext) return // 等后续分片
-        const msg = decodeRpc(transport.decrypt(ciphertext))
+        const msg = decodeRpc(transport.open(ciphertext))
         if (!isNotification(msg) || msg.method !== METHODS.PAIR_ACK) {
           fail(new PairingFailed('protocol', 'the first message from the node is not pair.ack'))
           return

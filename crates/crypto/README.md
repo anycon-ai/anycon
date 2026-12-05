@@ -19,8 +19,9 @@ Noise 握手与传输加密。一份 Rust 实现，三种用法：Rust crate（d
 - **PSK 到第 3 条才混入**：第 1、2 条的 payload 对主动中间人（hub）不保密也不可信。需要在配对期间交换的信息放第 3 条的 payload 里，或握手完成后走 Transport。第 3 条验证失败（短码不对）时 responder 的 `read` 返回 `Decrypt`（wasm 里是 `decrypt failed`）。
 - **对方静态公钥**：XX initiator 读完第 2 条后有；XX responder 读完第 3 条后有；IK initiator 一开始就有；IK responder 读完第 1 条后有。daemon 必须在 IK 读完第 1 条后核对 `remote_public()` 是否在 peers 里（或者创建 responder 时把期望公钥传给 `reconnect(Responder, kp, Some(&pk))`，不符时 `read` 返回 `InvalidKey`）。
 - **握手出错后该 `Handshake` 作废**：`read` 失败（包括公钥不符）后，所有后续调用都报错，重新建一个。
-- **传输分片**：`Transport::encrypt` 把明文按 65519 字节切片，每片输出 `[u16 大端 密文长度][密文]`（密文长度 = 片长 + 16），各片直接拼接。空明文是一片（长度字段 16，只有 tag）。`decrypt` 先整体校验边界：没有任何分片、长度头不全、长度 < 16、长度超出剩余字节、尾部多余字节，都是 `Malformed`；之后逐片解密，失败为 `Decrypt`。**一条 `encrypt` 的输出必须整体交给一次 `decrypt`**（一个 `data` 信封 = 一次）。
-- **nonce 是隐式计数器**：丢包、重放、乱序都会 `Decrypt`。失败的 `decrypt` 不推进接收计数器，所以通道仍可继续收合法消息。一个 `Transport` 只能顺序使用（`&mut self`）。
+- **传输分片**：`Transport::encrypt` 把明文按 65519 字节切片，每片输出 `[u16 大端 密文长度][密文]`（密文长度 = 片长 + 16），各片直接拼接。空明文是一片（长度字段 16，只有 tag）。`decrypt` 先整体校验边界：没有任何分片、长度头不全、长度 < 16、长度超出剩余字节、尾部多余字节，都是 `Malformed`；之后逐片解密，失败为 `Decrypt`。**一条 `encrypt` 的输出必须整体交给一次 `decrypt`**（RPC 的 `data` 分片须先完整重组）。
+- **RPC 内部格式**：`seal(plaintext, compress_min)` 先构造 `marker ‖ body` 再调用 `encrypt`；`0x00` 表示原文，`0x01` 表示裸 DEFLATE（RFC 1951，没有 zlib / gzip 头）。只有指定阈值、原文达到阈值且压缩后更小时才使用 `0x01`。`pack(plaintext, compress_min)` 只构造内部明文，不访问 nonce，可在加密锁之外或阻塞线程池中运行；`seal` 是 `pack` 与 `encrypt` 的组合。`open` 解密后读标记，严格拒绝空内部明文、未知标记、损坏或截断的流和流后的尾随字节。`MAX_OPENED = 16 * 1024 * 1024` 同时限制原文和解压后的大小，解压不会分配超出此限的输出缓冲；接收方始终接受两种标记。
+- **nonce 是隐式计数器**：丢包、重放、乱序都会 `Decrypt`。失败的 `decrypt` 不推进接收计数器，所以通道仍可继续收合法消息。`open` 的解密阶段失败也回滚 nonce；解密成功后的标记、解压或大小错误已经推进计数器，必须丢弃传输并重新握手。TS 封装将 `open` 错误包装为 `OpenError`，`nonceConsumed` 指明接收计数器是否已推进。一个 `Transport` 只能顺序使用（`&mut self`）。
 - 密钥：`Keypair.secret` 在 `Drop` 时清零（`Clone` 出来的副本同样）。`Keypair::generate` 用 `OsRng`（wasm 下是 `crypto.getRandomValues`），系统随机数不可用时 panic。
 - 指纹：BLAKE2s-256(公钥) 前 8 字节，小写 hex，`:` 分隔。
 
@@ -75,9 +76,9 @@ WasmKeypair.generate() / WasmKeypair.fromSecret(secret)      // .public / .secre
 WasmHandshake.pairing("initiator" | "responder", kp, psk)
 WasmHandshake.reconnect("initiator" | "responder", kp, remotePublic?)
   .isMyTurn() .write(payload) .read(message) .isFinished() .remotePublic() .intoTransport()
-WasmTransport.encrypt(pt) .decrypt(ct) .remotePublic()
+WasmTransport.encrypt(pt) .decrypt(ct) .seal(pt, compressMin?) .open(ct) .remotePublic()
 derivePairSecrets(code) → { matchId, psk }（用完 .free()）  derivePsk(code)  deriveMatchId(code)
 normalizeCode(code) generatePairCode() generatePairCodeLong() fingerprint(public)
 ```
 
-错误都是 JS `Error`，`message` 是 Rust 错误文本：`decrypt failed`、`malformed frame`、`invalid pair code`、`invalid key`、`not your turn to write`、`handshake not finished`、`handshake already finished`、`handshake aborted`、`noise: …`。`intoTransport()` 消费握手对象；用完的对象调 `.free()`（`Symbol.dispose` 也支持）。`secret` getter 返回拷贝，用完请自行清零。
+错误都是 JS `Error`，`message` 是 Rust 错误文本：`decrypt failed`、`malformed frame`、`malformed sealed message`、`decompression failed`、`opened message exceeds size limit`、`invalid pair code`、`invalid key`、`not your turn to write`、`handshake not finished`、`handshake already finished`、`handshake aborted`、`noise: …`。`intoTransport()` 消费握手对象；用完的对象调 `.free()`（`Symbol.dispose` 也支持）。`secret` getter 返回拷贝，用完请自行清零。

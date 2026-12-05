@@ -977,6 +977,7 @@ impl Rpc {
     fn node_info(&self) -> NodeInfo {
         let c = &self.ctx;
         NodeInfo {
+            transport: Some(c.config.get().transport.clone()),
             node_id: self.node_id(),
             name: c.config.get().node_name(),
             group: c.config.get().node_group(),

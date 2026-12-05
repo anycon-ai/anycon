@@ -2148,7 +2148,7 @@ impl FakeWeb {
                         Some(ct) => ct,
                         None => continue,
                     };
-                    let plain = pair_transport.decrypt(&ct).expect("pair.ack decrypts under the pairing transport");
+                    let plain = pair_transport.open(&ct).expect("pair.ack decrypts under the pairing transport");
                     match RpcMessage::decode(&plain).unwrap() {
                         RpcMessage::Notification(n) if n.method == anycon_protocol::methods::PAIR_ACK => {
                             break serde_json::from_value::<PairAck>(n.params).expect("PairAck shape")
@@ -2202,7 +2202,7 @@ impl FakeWeb {
         self.next_rpc += 1;
         let id = self.next_rpc;
         let msg = RpcMessage::request(id, method, params);
-        let ct = self.transport.as_mut().unwrap().encrypt(&msg.encode()).unwrap();
+        let ct = self.transport.as_mut().unwrap().seal(&msg.encode(), None).unwrap();
         self.msg_id += 1;
         let node = self.node_id.clone().unwrap();
         // 和真正的客户端一样：超过一片就分片（`envelope::frame`）
@@ -2230,7 +2230,7 @@ impl FakeWeb {
                             }
                         }
                     };
-                    let plain = self.transport.as_mut().unwrap().decrypt(&ct).expect("decrypt");
+                    let plain = self.transport.as_mut().unwrap().open(&ct).expect("decrypt");
                     return Some(RpcMessage::decode(&plain).unwrap());
                 }
                 Kind::Control => self.controls.push_back(env.control_body().unwrap()),

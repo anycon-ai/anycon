@@ -420,6 +420,7 @@ export class Node extends Emitter<NodeEvents> {
       throw new ProtocolMismatch(PROTOCOL_VERSION, info.protocol_version)
     }
     this.#info = info
+    this.#link.nodeInfo = info
     if (info.name && info.name !== this.#name) {
       this.#name = info.name
       await this.#client.rememberNodeName(this.id, info.name)

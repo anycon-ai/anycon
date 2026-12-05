@@ -6,7 +6,7 @@
  *                                         └→ noise_failed（daemon 不认识我们的公钥：被吊销或 daemon 重装）
  * 每次 `peer_online`（或 `auth_ok.peers_online` 含该节点）都重新握手；`peer_offline` / hub 断线丢弃 Transport。
  *
- * 一条 JSON-RPC 消息 = 一次 `Transport.encrypt` = 一个 `msg_id`；密文按 `frame`（ADR-30）切成一个 `WHOLE` 或
+ * 一条 JSON-RPC 消息 = 一次 `Transport.seal` = 一个 `msg_id`；密文按 `frame`（ADR-30）切成一个 `WHOLE` 或
  * 若干 `FRAGMENT`，每片一个 `data` 信封（hub 对单个信封有上限，默认 256 KiB）。Noise 的 nonce 是顺序的，
  * 所以任何一片丢失或乱序都意味着传输失步。hub 对已配对的 `(from, to)` 只会「转发」或「退回 `backpressure`」，
  * 从不静默丢弃，并且「粘住」：一个 `seq` 被退回后，后续信封一律退回，直到被退回的那些 `seq` 按序重发被转发
@@ -35,12 +35,14 @@ import {
   bytesOfHex,
   decodeFrame,
   encodeFrames,
+  rpcCompressMin,
   type Control,
   type Crypto,
   type DropReason,
   type Envelope,
   type Handshake,
   type Keypair,
+  type NodeInfo,
   type Transport,
 } from '@anycon/protocol'
 
@@ -107,6 +109,8 @@ const HS_RETRY_SPREAD_MS = 700
 const HS_RETRY_MAX_MS = RATE_WAIT_MAX_MS
 
 export class NodeLink extends Emitter<LinkEvents> {
+  /** 最近一次 node.info 的设置，重新握手期间仍保留到新信息到达。 */
+  nodeInfo: NodeInfo | undefined
   readonly rpc: RpcPeer
   readonly node: StoredNode
   readonly #hub: HubConnection
@@ -177,7 +181,10 @@ export class NodeLink extends Emitter<LinkEvents> {
     this.#hsTimeoutMs = options.handshakeTimeoutMs ?? 5000
     this.#hsAttempts = options.handshakeAttempts ?? 3
     this.rpc = new RpcPeer({
-      send: (bytes) => this.#sendData(bytes),
+      onResult: (method, result) => {
+        if (method === 'node.info') this.nodeInfo = result as NodeInfo
+      },
+      send: (bytes, method) => this.#sendData(bytes, method),
       ...(options.requestTimeoutMs !== undefined ? { timeoutMs: options.requestTimeoutMs } : {}),
     })
   }
@@ -410,7 +417,7 @@ export class NodeLink extends Emitter<LinkEvents> {
     if (!ciphertext) return // 还在等后续分片
     let plain: Uint8Array
     try {
-      plain = transport.decrypt(ciphertext)
+      plain = transport.open(ciphertext)
     } catch {
       // 计数器对不上或被篡改：丢弃 Transport，重新握手最稳妥（docs/protocol.md § 3.1、crates/crypto/README.md）。
       this.#resync('decryption failed')
@@ -429,13 +436,16 @@ export class NodeLink extends Emitter<LinkEvents> {
     if (this.#peerOnline) this.#startHandshake()
   }
 
-  #sendData(bytes: Uint8Array): void {
+  #sendData(bytes: Uint8Array, method?: string): void {
     if (this.#state === 'noise_failed') throw this.#failure ?? new NodeRejected()
     const transport = this.#transport
     if (this.#state !== 'ready' || !transport) {
       throw new NodeOffline(this.node.name ?? this.node.id)
     }
-    const ciphertext = transport.encrypt(bytes)
+    const ciphertext = transport.seal(
+      bytes,
+      rpcCompressMin(bytes.length, method, this.nodeInfo?.transport),
+    )
     const msgId = this.#msgId
     this.#msgId = (this.#msgId + 1) >>> 0
     // 同一条消息的各片连续发出，不与别的消息交错（接收方的重组器只跟踪一条）。

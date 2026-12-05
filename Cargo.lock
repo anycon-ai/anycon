@@ -208,6 +208,7 @@ dependencies = [
  "blake2",
  "curve25519-dalek",
  "getrandom 0.2.17",
+ "miniz_oxide",
  "pyo3",
  "rand 0.8.8",
  "serde_json",

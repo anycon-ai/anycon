@@ -259,7 +259,7 @@ fn decrypt_ack(mut t: Transport, body: &[u8]) -> PairAck {
         frame::DataFrame::Whole(ct) => ct.to_vec(),
         other => panic!("{other:?}"),
     };
-    let plain = t.decrypt(&ct).expect("pair.ack decrypts under the enrollment transport");
+    let plain = t.open(&ct).expect("pair.ack opens under the enrollment transport");
     match RpcMessage::decode(&plain).unwrap() {
         RpcMessage::Notification(n) if n.method == methods::PAIR_ACK => serde_json::from_value(n.params).unwrap(),
         other => panic!("first message must be pair.ack, got {other:?}"),
@@ -361,7 +361,7 @@ async fn assert_joined(b: &mut Bench, n: &Newcomer, formal: &str, secrets: &[&st
     hs.read(&reply).unwrap();
     let mut t = hs.into_transport().unwrap();
     let req = RpcMessage::request(1, methods::NODE_INFO, json!({}));
-    let ct = t.encrypt(&req.encode()).unwrap();
+    let ct = t.seal(&req.encode(), None).unwrap();
     for body in frame::encode(&ct, 1) {
         b.td.ctx.peers.on_data(formal, &body).await;
     }
@@ -380,7 +380,7 @@ async fn assert_joined(b: &mut Bench, n: &Newcomer, formal: &str, secrets: &[&st
         frame::DataFrame::Whole(ct) => ct.to_vec(),
         other => panic!("{other:?}"),
     };
-    let plain = t.decrypt(&ct).unwrap();
+    let plain = t.open(&ct).unwrap();
     let RpcMessage::Response(r) = RpcMessage::decode(&plain).unwrap() else { panic!() };
     assert_eq!(r.result.unwrap()["node_id"], json!(b.link.node_id));
     resolved

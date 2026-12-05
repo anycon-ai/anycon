@@ -21,6 +21,13 @@
 //!   这样 wasm 构建不需要 `--cfg getrandom_backend` 之类的 RUSTFLAGS。
 
 use blake2::{Blake2s256, Digest};
+use miniz_oxide::{
+    deflate::compress_to_vec,
+    inflate::{
+        core::{decompress, inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF, DecompressorOxide},
+        TINFLStatus,
+    },
+};
 use rand::{rngs::OsRng, RngCore};
 use snow::{
     params::{DHChoice, NoiseParams},
@@ -44,6 +51,9 @@ pub const PAIR_KDF_P_COST: u32 = 1;
 const PAIR_KDF_OUT: usize = 64;
 /// 单片明文上限（65535 - 16 字节 tag）。
 pub const MAX_CHUNK: usize = 65519;
+/// 与 `crates/protocol` 的重组密文上限 `MAX_MESSAGE` 同为 16 MiB，但本 crate 不依赖它。
+/// 对端不可信，因此此上限约束解压后的大小，未压缩消息也受同一限制。
+pub const MAX_OPENED: usize = 16 * 1024 * 1024;
 
 /// 短码字母表（去掉易混淆的 0/O、1/I/L）。与 `anycon_protocol::PAIR_CODE_ALPHABET` 一致，测试里有断言。
 /// 这里不依赖 protocol crate，避免把 serde / schemars 拖进 wasm。
@@ -69,6 +79,12 @@ pub enum Error {
     Decrypt,
     #[error("malformed frame")]
     Malformed,
+    #[error("malformed sealed message")]
+    MalformedSealed,
+    #[error("decompression failed")]
+    Decompression,
+    #[error("opened message exceeds size limit")]
+    OpenedTooLarge,
     #[error("invalid key")]
     InvalidKey,
     #[error("invalid pair code")]
@@ -448,6 +464,24 @@ impl Handshake {
     }
 }
 
+/// 构造加密前的内部标记和消息体，不访问传输状态；大消息可在阻塞线程池里打包。
+pub fn pack(plaintext: &[u8], compress_min: Option<usize>) -> Vec<u8> {
+    let compressed = if compress_min.is_some_and(|min| plaintext.len() >= min) {
+        // 发送方常在手机浏览器主线程运行 wasm，级别 6 在压缩率与阻塞时间之间取折中。
+        Some(compress_to_vec(plaintext, 6))
+    } else {
+        None
+    };
+    let (marker, body) = match compressed.as_deref() {
+        Some(body) if body.len() < plaintext.len() => (0x01, body),
+        _ => (0x00, plaintext),
+    };
+    let mut sealed = Vec::with_capacity(1 + body.len());
+    sealed.push(marker);
+    sealed.extend_from_slice(body);
+    sealed
+}
+
 /// 握手完成后的双向加密通道。
 pub struct Transport {
     state: TransportState,
@@ -455,6 +489,30 @@ pub struct Transport {
 }
 
 impl Transport {
+    /// 将压缩标记和消息体一起加密；只有达到阈值且压缩体更小时才使用裸 DEFLATE。
+    pub fn seal(&mut self, plaintext: &[u8], compress_min: Option<usize>) -> Result<Vec<u8>> {
+        self.encrypt(&pack(plaintext, compress_min))
+    }
+
+    /// 解密并读取内部标记，还原不超过 [`MAX_OPENED`] 字节的消息，拒绝 DEFLATE 尾随字节。
+    ///
+    /// 解密本身失败时沿用 [`Self::decrypt`] 的 nonce 回滚；解密成功后的任何错误都已推进接收 nonce，
+    /// 消息随之丢失。调用方必须按传输失败处理，丢弃通道并重新握手，不能回滚该 nonce。
+    pub fn open(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>> {
+        let mut sealed = self.decrypt(ciphertext)?;
+        match sealed.first() {
+            Some(0x00) => {
+                if sealed.len() - 1 > MAX_OPENED {
+                    return Err(Error::OpenedTooLarge);
+                }
+                sealed.remove(0);
+                Ok(sealed)
+            }
+            Some(0x01) => inflate_bounded(&sealed[1..]),
+            _ => Err(Error::MalformedSealed),
+        }
+    }
+
     /// 加密任意长度明文，自动分片，见模块文档。空明文也产出一个（只含 tag 的）分片。
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>> {
         // 空明文也要发一片（只有 tag），否则对端无法区分「空消息」和「没消息」。
@@ -517,6 +575,35 @@ impl Transport {
 
     pub fn remote_public(&self) -> [u8; 32] {
         self.remote
+    }
+}
+
+/// 底层解码器报告实际消耗的输入字节数，便于拒绝流结束后的垃圾或第二条压缩流。
+fn inflate_bounded(mut input: &[u8]) -> Result<Vec<u8>> {
+    let mut decoder = Box::<DecompressorOxide>::default();
+    let mut output = vec![0; input.len().saturating_mul(2).clamp(64, MAX_OPENED)];
+    let mut written = 0;
+    loop {
+        let (status, consumed, produced) =
+            decompress(&mut decoder, input, &mut output, written, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        input = &input[consumed..];
+        written += produced;
+        match status {
+            TINFLStatus::Done if input.is_empty() => {
+                output.truncate(written);
+                return Ok(output);
+            }
+            TINFLStatus::HasMoreOutput => {
+                if output.len() == MAX_OPENED {
+                    return Err(Error::OpenedTooLarge);
+                }
+                let new_len = (output.len() * 2).min(MAX_OPENED);
+                // 显式限制容量增长，避免 Vec 的自动扩容越过不可信消息的解压上限。
+                output.reserve_exact(new_len - output.len());
+                output.resize(new_len, 0);
+            }
+            _ => return Err(Error::Decompression),
+        }
     }
 }
 

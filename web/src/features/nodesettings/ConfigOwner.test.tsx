@@ -51,6 +51,30 @@ beforeEach(() => {
 afterEach(() => setRpc(null))
 
 describe('config form: list items', () => {
+  it('groups the editable transport keys and submits them without owner confirmation', async () => {
+    items.push(
+      { key: 'transport.compression', value: true, kind: 'bool', editable: 'any', ...base },
+      { key: 'transport.compress_min_bytes', value: 1024, kind: 'int', editable: 'any', min: 256, max: 1048576, ...base },
+    )
+    const user = userEvent.setup()
+    render(<LimitsTab nodeId={NODE} />)
+    const compression = await screen.findByTestId('limit-transport.compression')
+    expect(screen.getByText(/^(Transport|传输)$/)).toBeInTheDocument()
+    expect(compression).not.toBeDisabled()
+    expect(screen.queryByTestId('limit-tighten-transport.compression')).toBeNull()
+    const threshold = screen.getByTestId('limit-transport.compress_min_bytes')
+    await user.clear(threshold)
+    await user.type(threshold, '2048')
+    await user.click(compression)
+    await user.click(screen.getByTestId('limits-save'))
+    await waitFor(() => expect(sets()).toHaveLength(1))
+    expect(sets()[0]!.changes).toEqual(expect.arrayContaining([
+      { key: 'transport.compression', value: false },
+      { key: 'transport.compress_min_bytes', value: 2048 },
+    ]))
+    expect(sets()[0]!.password).toBeUndefined()
+  })
+
   it('asks for extended items, shows each key in its own tab and none twice', async () => {
     render(<LimitsTab nodeId={NODE} />)
     await screen.findByTestId('limit-permissions.allow_session_env')

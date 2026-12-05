@@ -12,7 +12,7 @@ import {
   renderMethodTypes,
   type MethodSpec,
 } from '../tools/gen-method-types.js'
-import { METHODS } from '../src/index.js'
+import { METHODS, type RequestMethods } from '../src/index.js'
 import { repoRoot } from './helpers.js'
 
 const methods = JSON.parse(readFileSync(METHODS_JSON, 'utf8')) as MethodSpec[]
@@ -20,6 +20,23 @@ const generated = readFileSync(GENERATED_TS, 'utf8')
 const resultOf = (name: string) => methods.find((m) => m.name === name)?.result
 
 describe('method-types.ts 由 schema/methods.json 生成', () => {
+  it('node.info has optional transport settings with required boolean and integer fields', () => {
+    const transport: RequestMethods['node.info']['result']['transport'] = {
+      compression: true,
+      compress_min_bytes: 1024,
+    }
+    assert.deepEqual(transport, { compression: true, compress_min_bytes: 1024 })
+    const schema = JSON.parse(readFileSync(`${repoRoot}schema/protocol.json`, 'utf8')) as {
+      definitions: Record<string, { required?: string[]; properties: Record<string, unknown> }>
+    }
+    assert.ok(!schema.definitions.NodeInfo!.required!.includes('transport'))
+    assert.ok('transport' in schema.definitions.NodeInfo!.properties)
+    assert.deepEqual(schema.definitions.NodeTransportSettings!.required!.toSorted(), [
+      'compress_min_bytes',
+      'compression',
+    ])
+  })
+
   it('已提交的文件与生成器输出逐字节一致（不一致就跑 `just gen-ts`）', () => {
     assert.equal(readFileSync(METHOD_TYPES_TS, 'utf8'), renderFromDisk())
   })

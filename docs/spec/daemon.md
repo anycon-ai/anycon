@@ -54,6 +54,10 @@ link_roots = ["~"]                    # 可以关联为项目的本机目录范�
 trash_retention_days = 30             # 每个根的 .trash 自动清理；0 = 不自动清理。热加载；可以远程改，改短要节点口令
 scratch_retention_days = 7            # 已结束且未转项目的 scratch 会话目录；同上
 
+[transport]                          # 整段热加载；每条消息发送时读取当前值
+compression = true                  # 压缩发送的 RPC 消息；接收方总接受两种形式
+compress_min_bytes = 1024            # 明文达到阈值才尝试压缩；远程 256–1048576，手写超范围在使用时夹到范围
+
 [sessions]
 max_concurrent = 6                    # 同时运行的 agent 进程数；超出进入 queued
 idle_timeout = "20m"                  # turn 结束（且后台任务都结束）后 agent 进程保活多久；"0" = 常驻不退出（省去 resume 但吃内存），§ 7.3
@@ -142,7 +146,7 @@ level = "info"
 retention_days = 7                     # 只在 daemon 启动时清理一次，长期不重启会累积
 ```
 
-`anycon config set` 可改；标 **热加载** 的键改了立即生效：`workspace.link_roots`、`workspace.trash_retention_days`、`workspace.scratch_retention_days`、`hub.group`、`sessions.*`、`permissions.*`（含 `allow_dangerous_modes`、`allow_session_env`）、`agents.probe_interval`、`agents.*.default_*`、`agents.*.enabled`、`agents.*.start_timeout`、`agents.*.dangerous_modes`、整个 `agents.acp.*`（含新增 / 删除一个 ACP agent，不用重启）、`enroll.*`、`notify.*`、`log.level`、`worktree.*`、`preview.*`、`rules.*`、`judge.*`、`twin.enabled`、`twin.accept_links`、`update.check`。其余需重启，包括 `workspace.root` 和 `workspace.extra_roots`（根的集合在启动时定下来；`config set` 改了它们之后马上按启动时的规则判一遍，配置错误和暂时用不了的根在输出里警告，见 § 10「多个 workspace 根」）。`hub.url` 同时决定 `anycon pair` 给出的配对链接的地址（`${hub.url}/pair#code=…`）。
+`anycon config set` 可改；标 **热加载** 的键改了立即生效：`workspace.link_roots`、`workspace.trash_retention_days`、`workspace.scratch_retention_days`、`hub.group`、`sessions.*`、`permissions.*`（含 `allow_dangerous_modes`、`allow_session_env`）、`agents.probe_interval`、`agents.*.default_*`、`agents.*.enabled`、`agents.*.start_timeout`、`agents.*.dangerous_modes`、整个 `agents.acp.*`（含新增 / 删除一个 ACP agent，不用重启）、`enroll.*`、`notify.*`、`log.level`、`transport.*`、`worktree.*`、`preview.*`、`rules.*`、`judge.*`、`twin.enabled`、`twin.accept_links`、`update.check`。其余需重启，包括 `workspace.root` 和 `workspace.extra_roots`（根的集合在启动时定下来；`config set` 改了它们之后马上按启动时的规则判一遍，配置错误和暂时用不了的根在输出里警告，见 § 10「多个 workspace 根」）。`hub.url` 同时决定 `anycon pair` 给出的配对链接的地址（`${hub.url}/pair#code=…`）。
 
 **远程修改**（`node.get_config` / `node.set_config`，[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)，放宽的确认见 [ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）：客户端（Web 的节点设置各标签、SDK）可以读写下面这张白名单里的键，其余一律不行。只收热加载的键，改完不用重启。「远程」一列：**任意改**；**收紧自由，放宽要口令**（节点口令作为主人确认，下面细说，括号里是这个键「放宽」的方向）。
 
@@ -151,6 +155,8 @@ retention_days = 7                     # 只在 daemon 启动时清理一次，�
 | `hub.group` | 文本，最多 40 个 Unicode 码点，单行（不含控制字符和 U+2028 / U+2029），缺省为空；`config set` 和手写的 `config.toml` 同一条规则（加载时校验，不合格加载失败，和 `worktree.branch_prefix` 一样） | 任意改 |
 | `workspace.link_roots` | 列表（`kind = list`），最多 32 项，每项最多 1024 个字符，绝对路径或 `~` / `~/…`（ADR-33） | 收紧自由，放宽要口令（新列表里有旧列表没有的项） |
 | `workspace.trash_retention_days` / `workspace.scratch_retention_days` | 整数 0–3650，`0` = 不自动清理 | 收紧自由，放宽要口令（天数变少：删得更早、更不可恢复；`0` 最长） |
+| `transport.compression` | 布尔，默认 `true` | 任意改，不要求主人确认 |
+| `transport.compress_min_bytes` | 整数 256–1048576，默认 1024；手写超范围仍加载，使用时夹到范围 | 任意改，不要求主人确认 |
 | `sessions.max_concurrent` | 整数 1–32 | 任意改 |
 | `sessions.idle_timeout` | 时长 0–7d（`0` = 常驻） | 任意改 |
 | `sessions.max_attachment_bytes` | 大小，1MiB 到一条消息的附件合计上限（20MiB，§ 7.10）之间 | 任意改 |

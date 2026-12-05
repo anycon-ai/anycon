@@ -25,7 +25,8 @@ describe('method-types.ts 由 schema/methods.json 生成', () => {
       open: [{ session_id: 's', after_seq: 10, rewind_events: true }],
     }
     const result: RequestMethods['session.resume']['result'] = {
-      sessions: [], open: [{ session_id: 's', status: 'ok', mode: 'incremental', events: [], has_more: false }],
+      sessions: [],
+      open: [{ session_id: 's', status: 'ok', mode: 'incremental', events: [], has_more: false }],
     }
     assert.equal(params.open[0]!.after_seq, 10)
     assert.equal(result.open[0]!.status, 'ok')

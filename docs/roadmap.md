@@ -183,6 +183,7 @@
 - CLI 端口转发（`anycon forward <节点> <端口>`，类似 `ssh -L`），复用预览隧道
 - 移动原生 App（先看 PWA 够不够）
 - 只读分享会话
+- 分享预览给没有配对的人（暂不实现，设想的方案和安全问题见 [ADR-77](decisions.md#adr-77-分享预览访客票据按兑换人数和有效期限制)）
 - 同步 passkey 接入（ADR-36「后续」）：已配对设备把 passkey 公钥登记到 daemon，新设备对 daemon 的挑战签名，防钓鱼、不用输入；依赖 passkey 登录
 - 多账号 / 团队
 - 清单在 hub 上的密文副本（节点离线时各设备之间也能同步清单）：依赖 hub 离线队列，条件见 [ADR-54](decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)「否掉」

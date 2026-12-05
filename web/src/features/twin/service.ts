@@ -30,13 +30,19 @@ export function wantTwinStats(id: string): () => void {
   }
 }
 const pending = new Map<string, Promise<void>>()
-const dirty = new Set<string>()
-export async function syncTwin(id: string): Promise<void> {
+/** 运行期间又有人要求重读：带闸门的调用把闸门留在这里，重读也要等它们放行才落地。 */
+const dirty = new Map<string, Array<Promise<boolean>>>()
+/**
+ * `gate`：`syncNode` 在新的 `node.info` 检查完之前不放行结果（版本不兼容 / 节点不再支持 Twin 时 resolve 成 false），这一轮作废就什么都不落地。
+ */
+export async function syncTwin(id: string, gate?: Promise<boolean>): Promise<void> {
   if (!supportsTwin(id) || useNodes.getState().byId[id]?.conn !== 'ready') return
   const running = pending.get(id)
   if (running) {
-    dirty.add(id)
-    return running
+    dirty.set(id, [...(dirty.get(id) ?? []), ...(gate ? [gate] : [])])
+    await running
+    if (gate) await gate // 自己的这一轮检查完之前不算同步完
+    return
   }
   const version = nextVersion(id)
   const task = (async () => {
@@ -56,10 +62,12 @@ export async function syncTwin(id: string): Promise<void> {
             })
           : Promise.resolve(undefined),
       ])
+      if (gate && !(await gate)) return
       if (versions.get(id) === version && supportsTwin(id)) {
         useTwin.getState().patch(id, { value, runs: runs.runs, questions: questions.questions, failed: false, ...(stats ? { stats: stats.days, statsFailed: false } : {}), ...(statsFailed ? { statsFailed: true } : {}) })
       }
     } catch {
+      if (gate && !(await gate)) return
       if (versions.get(id) === version) useTwin.getState().patch(id, { failed: true })
     }
   })()
@@ -67,7 +75,8 @@ export async function syncTwin(id: string): Promise<void> {
   await task
   if (pending.get(id) === task) {
     pending.delete(id)
-    if (dirty.delete(id)) await syncTwin(id)
+    const gates = dirty.get(id)
+    if (dirty.delete(id)) await syncTwin(id, gates && gates.length > 0 ? Promise.all(gates).then((ok) => ok.every(Boolean)) : undefined)
   }
 }
 function requireOnline(id: string): void {

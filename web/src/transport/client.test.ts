@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CLIENT_ID, DAEMON_ID, FakeHub, FakeRpcError, FakeSocket, setupClient as setup, TEMP_ID, type AckMode } from '@/test/harness'
-import { PairError, type PairStage } from './client'
+import { IDLE_PROBE_MS, PROBE_TIMEOUT_MS } from '@/lib/constants'
+import { PairError, type AnyconClient, type PairStage } from './client'
 import { encode } from '@msgpack/msgpack'
 import { decodeControl, makeEnvelope } from './wire'
 import { RpcCallError } from './rpcClient'
@@ -763,6 +764,304 @@ describe('AnyconClient — page in the background (spec/web.md § 7)', () => {
     const t = setup()
     expect(t.client.suspendForBackground()).toBe(true)
     expect(FakeSocket.instances).toHaveLength(0)
+  })
+})
+
+describe('AnyconClient — the network comes back (window `online`) and the foreground probe (spec/web.md § 6.4)', () => {
+  const TIMERS = ['setTimeout', 'clearTimeout', 'Date'] as const
+  /** 假 daemon 收到的 `node.info` 次数。 */
+  const probes = (hub: FakeHub): number => hub.received.filter((m) => 'method' in m && m.method === 'node.info').length
+  /** 一帧无害的流量：任何收到的帧都会重新数探测的 30 秒（用它把计时的起点钉住）。 */
+  const frame = async (hub: FakeHub): Promise<void> => {
+    hub.socket.deliver(makeEnvelope(DAEMON_ID, CLIENT_ID, 'notify', 999, encode({ category: 'security', session_id: null })))
+    await vi.advanceTimersByTimeAsync(0)
+  }
+  /** 客户端内部的探测定时器（`armProbe` / `scheduleProbe` 排的那一个）。 */
+  const probeTimerOf = (client: AnyconClient): unknown => (client as unknown as { probeTimer: unknown }).probeTimer
+
+  it('online while waiting for the backoff reconnects immediately', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const t = setup()
+    await t.client.start('acct1')
+    await vi.advanceTimersByTimeAsync(0)
+    t.hub.socket.serverClose(1006)
+    expect(t.hubStates.at(-1)!.retryInMs).toBeGreaterThan(0)
+    expect(FakeSocket.instances).toHaveLength(1)
+
+    await t.client.onOnline()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(FakeSocket.instances).toHaveLength(2) // 退避还没到点就重连了
+    await vi.waitFor(() => expect(t.hubStates.at(-1)?.phase).toBe('hub_authed'))
+    t.client.stop()
+  })
+
+  it('online in a terminal state does nothing', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const t = setup()
+    t.hub.authFail = 'revoked'
+    await t.client.start('acct1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.hubStates.at(-1)?.halt).toBe('revoked')
+
+    await t.client.onOnline()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(FakeSocket.instances).toHaveLength(1)
+    t.client.stop()
+  })
+
+  it('online does not take the connection back from a tab that superseded this one', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const t = setup()
+    await t.client.start('acct1')
+    await vi.advanceTimersByTimeAsync(0)
+    t.hub.socket.serverClose(4001) // 被别的标签页顶掉
+    expect(t.hubStates.at(-1)?.halt).toBe('superseded')
+
+    await t.client.onOnline() // `online` 在每个标签页里同时来：只有页面回到前台 / 用户点「在此使用」才夺回
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(FakeSocket.instances).toHaveLength(1)
+    expect(t.hubStates.at(-1)?.halt).toBe('superseded')
+    t.client.stop()
+  })
+
+  it('online while the page is deliberately disconnected for the background does nothing', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const t = setup()
+    await t.client.start('acct1')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    expect(t.client.suspendForBackground()).toBe(true)
+
+    await t.client.onOnline()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(FakeSocket.instances).toHaveLength(1) // 页面还在后台：回到前台（onVisible）再说
+    t.client.stop()
+  })
+
+  it('online while connected probes the node, and a probe that times out forces a reconnect', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub() // 不回 `node.info`：探测超时
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    expect(probes(hub)).toBe(0)
+
+    const probing = t.client.onOnline()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(probes(hub)).toBe(1) // 刚收到过帧也照探：网络可能在 socket 底下换过
+    expect(FakeSocket.instances).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS)
+    await probing
+    await vi.advanceTimersByTimeAsync(1)
+    expect(FakeSocket.instances).toHaveLength(2)
+    t.client.stop()
+  })
+
+  it('a frame that arrives while the probe is waiting keeps the connection (the reply may just be queued behind a sync burst)', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub() // 不回 `node.info`
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+
+    const probing = t.client.onOnline()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(probes(hub)).toBe(1)
+    await frame(hub) // 探测在途时又来了一帧：连接是活的
+    await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS)
+    await probing
+    await vi.advanceTimersByTimeAsync(1)
+    expect(FakeSocket.instances).toHaveLength(1) // 没回音也不重连
+    t.client.stop()
+  })
+
+  it('a probe that fails with anything other than a timeout does not reconnect', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub({
+      rpc: {
+        'node.info': () => {
+          throw new FakeRpcError('unsupported')
+        },
+      },
+    })
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    await frame(hub)
+
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS + PROBE_TIMEOUT_MS + 10)
+    expect(probes(hub)).toBe(1)
+    expect(FakeSocket.instances).toHaveLength(1)
+    t.client.stop()
+  })
+
+  it('online can fire repeatedly: no second probe while one is in flight', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub()
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+
+    const both = Promise.all([t.client.onOnline(), t.client.onOnline()])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(probes(hub)).toBe(1)
+    await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS)
+    await both
+    t.client.stop()
+  })
+
+  it('probes after 30 s without frames while the page is in the foreground, not before', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub({ rpc: { 'node.info': () => ({ name: 'n' }) } })
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    await frame(hub)
+    expect(probes(hub)).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS - 1)
+    expect(probes(hub)).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(probes(hub)).toBe(1)
+    t.client.stop()
+  })
+
+  it('a received frame restarts the wait', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub({ rpc: { 'node.info': () => ({ name: 'n' }) } })
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    await frame(hub)
+
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS - 1000)
+    await frame(hub) // 29 秒时的这一帧重新开始数
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS - 1)
+    expect(probes(hub)).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(probes(hub)).toBe(1)
+    t.client.stop()
+  })
+
+  it('does not probe while the page is hidden', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    let visible = true
+    const hub = new FakeHub({ rpc: { 'node.info': () => ({ name: 'n' }) } })
+    const t = setup({ hub, visible: () => visible })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    await frame(hub)
+
+    visible = false
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS * 4)
+    expect(probes(hub)).toBe(0)
+    t.client.stop()
+  })
+
+  it('keeps counting when the timer fires but the probe has to decline (pairing): a silently dead socket is probed once it can', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub({ rpc: { 'node.info': () => ({ name: 'n' }) } })
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    await frame(hub)
+    const state = t.client as unknown as { pairing: boolean }
+    state.pairing = true
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS)
+    expect(probes(hub)).toBe(0) // 配对中：这一轮不探
+    expect(probeTimerOf(t.client)).not.toBeNull() // 但接着数
+    state.pairing = false
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS)
+    expect(probes(hub)).toBe(1)
+    t.client.stop()
+  })
+
+  it('does not probe when no node link is ready', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub()
+    hub.daemonOnline = false
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.nodeStates.at(-1)?.conn).toBe('peer_offline'))
+
+    await t.client.onOnline()
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS * 2)
+    expect(probes(hub)).toBe(0)
+    expect(hub.dataFrames).toHaveLength(0)
+    t.client.stop()
+  })
+
+  it('does not probe while a pairing is in progress', async () => {
+    const hub = new FakeHub() // 不回 `node.info`：探测会超时
+    hub.pairCodeOk = 'ABCD2345'
+    hub.ackMode = 'none' // 配对卡在等 `pair.ack`：之后一直处于配对中
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    const pairing = t.client.pair('ABCD-2345', t.storage.identity!.device_name).catch((e: unknown) => e)
+    await vi.waitFor(() => expect((t.client as unknown as { pairDonePeer: string | null }).pairDonePeer).not.toBeNull())
+
+    await t.client.onOnline() // 链路就绪、hub 已认证、页面在前台：只有「正在配对」挡着
+    expect(probes(hub)).toBe(0)
+    t.client.cancelPairing()
+    expect(await pairing).toBeInstanceOf(PairError)
+    t.client.stop()
+  })
+
+  it('a probe that times out forces a reconnect, and nothing probes again while the first one is still waiting', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub() // 不回 `node.info`
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    await frame(hub)
+
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS)
+    expect(probes(hub)).toBe(1)
+    // 探测还在等回音的这 5 秒里又触发一次（`online`）：不会再发一条
+    const again = t.client.onOnline()
+    await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS)
+    await again
+    await vi.advanceTimersByTimeAsync(1)
+    expect(probes(hub)).toBe(1)
+    expect(FakeSocket.instances).toHaveLength(2)
+    t.client.stop()
+  })
+
+  it('clears the probe timer when the client is suspended for the background, disconnected or stopped', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+
+    const a = new FakeHub({ rpc: { 'node.info': () => ({ name: 'n' }) } })
+    const t = setup({ hub: a })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    expect(probeTimerOf(t.client)).not.toBeNull()
+    expect(t.client.suspendForBackground()).toBe(true)
+    expect(probeTimerOf(t.client)).toBeNull()
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS * 4)
+    expect(probes(a)).toBe(0)
+    t.client.stop()
+
+    const b = new FakeHub({ rpc: { 'node.info': () => ({ name: 'n' }) } })
+    const u = setup({ hub: b })
+    await u.client.start('acct1')
+    await vi.waitFor(() => expect(u.client.isReady(DAEMON_ID)).toBe(true))
+    expect(probeTimerOf(u.client)).not.toBeNull()
+    u.hub.socket.serverClose(4004) // 设备被吊销：不再重连
+    expect(probeTimerOf(u.client)).toBeNull()
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS * 4)
+    expect(probes(b)).toBe(0)
+    u.client.stop()
+
+    const c = new FakeHub({ rpc: { 'node.info': () => ({ name: 'n' }) } })
+    const v = setup({ hub: c })
+    await v.client.start('acct1')
+    await vi.waitFor(() => expect(v.client.isReady(DAEMON_ID)).toBe(true))
+    expect(probeTimerOf(v.client)).not.toBeNull()
+    v.client.stop()
+    expect(probeTimerOf(v.client)).toBeNull()
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS * 4)
+    expect(probes(c)).toBe(0)
   })
 })
 

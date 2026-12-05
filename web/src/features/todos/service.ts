@@ -176,11 +176,20 @@ function noteTouched(nodeId: string, id: string, todo: Todo | null): void {
 }
 
 /**
- * 连上节点之后：先重放待发改动，再把没关闭的项一页页翻完（`has_more` 为假为止），以 daemon 的结果为准。
+ * 连上节点之后：把没关闭的项一页页翻完（`has_more` 为假为止），以 daemon 的结果为准；重放待发改动排在版本检查之后。
  * 链路断了（离线）抛出，由 `syncNode` 当作「会再同步一次」。节点不支持清单时什么都不做。
+ * `gate`：`syncNode` 在新的 `node.info` 检查完之前不放行（版本不兼容 / 节点不再支持清单时 resolve 成 false）。
+ * 读请求（`todo.list`）先发出去、结果等闸门放行才落地；会改 daemon 状态的重放、以及「已关闭」的作废和重翻，
+ * 都在闸门放行之后才做——这一轮作废就什么都不发、不认领、不排重试。
  */
-export async function syncTodos(nodeId: string): Promise<void> {
+export async function syncTodos(nodeId: string, gate?: Promise<boolean>): Promise<void> {
   if (!nodeSupportsTodo(nodeId)) return
+  await reloadOutbox().catch(() => undefined)
+  // 队列里有待发改动时，列表要排在重放之后（以重放过的 daemon 状态为准），不能抢先发；没有就和 `node.info` 一起发
+  const queued = useTodos.getState().outbox.some((r) => r.node_id === nodeId && r.state === 'pending')
+  const early = queued ? undefined : listOpen(nodeId, gate)
+  early?.catch(() => undefined) // 这一轮作废时没人等它：接住失败，别变成未处理的 rejection（放行后 `await early` 仍会抛出）
+  if (gate && !(await gate)) return
   // 新的一次连接：上一次连接里翻到一半的「已关闭」作废（断线期间别处改过的项没有 `todo.changed`，不能让半趟的记录修剪它们）；展开着就重新翻
   closedWalks.delete(nodeId)
   const st = useTodos.getState().nodes[nodeId]
@@ -188,24 +197,24 @@ export async function syncTodos(nodeId: string): Promise<void> {
     useTodos.getState().patchNode(nodeId, (n) => ({ ...n, closed: { ...n.closed, loading: false, failed: false, complete: false, hasMore: false, cursor: undefined } }))
     if (st.closed.expanded) void loadClosed(nodeId)
   }
-  await reloadOutbox().catch(() => undefined)
   const replay = await replayOutbox(nodeId)
   // 重放被打断（节点又掉线）就不列了：队列还在，下次连上接着来
   if (replay === 'offline') throw new RpcCallError('offline', 'todo replay: node link not ready')
-  await listOpen(nodeId)
+  await (early ?? listOpen(nodeId))
 }
 
 /**
  * 唯一的列表实现（首次同步和重放之后的刷新共用），同一个节点一次只翻一份。翻页期间被 `todo.changed` 或本地动作改过 / 删掉的项
  * 不会被翻到的旧页盖掉或加回来，期间新建的项保留；翻完之后，daemon 没有了的没关闭的项从内存和 IndexedDB 里一起去掉。
  */
-function listOpen(nodeId: string): Promise<void> {
+function listOpen(nodeId: string, gate?: Promise<boolean>): Promise<void> {
   return serial(`list:${nodeId}`, async () => {
     const touched = new Map<string, Todo | null>()
     paging.set(nodeId, touched)
     useTodos.getState().patchNode(nodeId, (n) => ({ ...n, syncing: true }))
     try {
       const fetched = await listPages(nodeId)
+      if (gate && !(await gate)) return // 这一轮同步作废：翻到的页不落地
       // 翻到的页和翻页期间变过的项合并：墓碑删掉、期间新建 / 更新的（不比翻到的旧）保留
       const merge = (): Todo[] => {
         const result = new Map<string, Todo>()

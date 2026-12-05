@@ -557,7 +557,7 @@ export function memoryStorage(initial: { identity?: IdentityRecord; nodes?: Node
 }
 
 /** 一个接好假 hub / 假存储的 AnyconClient，记录它推给 UI 层的全部状态。 */
-export function setupClient(opts: { paired?: boolean; hub?: FakeHub; knowsNode?: boolean; tokenIssuedAtMs?: number | null } = {}) {
+export function setupClient(opts: { paired?: boolean; hub?: FakeHub; knowsNode?: boolean; tokenIssuedAtMs?: number | null; visible?: () => boolean } = {}) {
   FakeSocket.instances = []
   const hub = opts.hub ?? new FakeHub({ rpc: { 'node.info': () => ({ name: 'n' }) } })
   const kp = hub.crypto.generateKeypair()
@@ -586,6 +586,7 @@ export function setupClient(opts: { paired?: boolean; hub?: FakeHub; knowsNode?:
     origin: () => 'http://localhost',
     rng: () => 0.5,
     yieldToPaint: async () => {}, // 测试里不等下一帧（有些测试用假定时器）
+    ...(opts.visible ? { visible: opts.visible } : {}),
   })
   const hubStates: HubSnapshot[] = []
   const nodeStates: NodeSnapshot[] = []

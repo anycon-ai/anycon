@@ -1,5 +1,5 @@
 // 通知与整表交叉、离线写入、忘记节点时的在途请求。
-import { beforeEach, expect, it } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import type { NodeInfo, TwinGetResult } from '@/protocol'
 import { nodeEntry } from '@/test/factories'
 import { FakeRpc } from '@/test/fakeRpc'
@@ -60,4 +60,25 @@ it('a late successful write cannot restore a forgotten node', async () => {
   finish(twinValue())
   await expect(writing).rejects.toThrow()
   expect(useTwin.getState().nodes[A]).toBeUndefined()
+})
+it('a call that joins a running read waits for its own gate, and the re-read it asks for does not apply once the gate says no', async () => {
+  const finish: Array<(value: TwinGetResult) => void> = []
+  rpc.handlers['twin.get'] = () => new Promise<TwinGetResult>((resolve) => finish.push(resolve))
+  const first = syncTwin(A)
+  await vi.waitFor(() => expect(finish).toHaveLength(1))
+  let verdict!: (ok: boolean) => void
+  const gate = new Promise<boolean>((r) => (verdict = r))
+  let joined = false
+  const second = syncTwin(A, gate).then(() => (joined = true))
+  finish[0]!(twinValue({ state: 'idle' }))
+  await vi.waitFor(() => expect(finish).toHaveLength(2)) // 加入的那次要求的重读发出去了
+  await new Promise((r) => setTimeout(r, 10))
+  expect(joined).toBe(false) // 自己的闸门还没放行
+  finish[1]!(twinValue({ state: 'paused' }))
+  await new Promise((r) => setTimeout(r, 10))
+  expect(useTwin.getState().nodes[A]?.value?.state).toBe('idle') // 重读的结果压着，等闸门
+  verdict(false)
+  await Promise.all([first, second])
+  expect(joined).toBe(true)
+  expect(useTwin.getState().nodes[A]?.value?.state).toBe('idle') // 闸门说这一轮作废：重读不落地
 })

@@ -45,8 +45,13 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+#[cfg(feature = "testing")]
+type HistoryPageGate = (String, tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>);
+
 #[derive(Clone)]
 pub struct Store {
+    #[cfg(feature = "testing")]
+    history_page_gate: std::sync::Arc<std::sync::Mutex<Option<HistoryPageGate>>>,
     pool: SqlitePool,
     path: PathBuf,
     /// 清单的写入（读-改-写、上限检查）串行化：同一个库里一次只有一个 `todo.*` 写操作（`todos.rs`）。
@@ -411,6 +416,8 @@ impl Store {
             todo_lock: Default::default(),
             rule_lock: Default::default(),
             state_lock: Default::default(),
+            #[cfg(feature = "testing")]
+            history_page_gate: Default::default(),
         })
     }
 
@@ -929,6 +936,18 @@ impl Store {
         Ok((call, result))
     }
 
+    /// 在指定会话的下一页读取完成后暂停，以验证读页与实时发布之间的交错。
+    #[cfg(feature = "testing")]
+    pub fn pause_history_page(
+        &self,
+        session_id: &str,
+    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self.history_page_gate.lock().unwrap() = Some((session_id.into(), entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
     /// 历史的一页：只解码直到字节边界的候选，不为之后的每一页重复读取整段大事件；最近一页按升序返回。
     pub async fn history_page(
         &self,
@@ -968,6 +987,21 @@ impl Store {
             events.reverse();
         }
         let (events, cut) = crate::limits::cap_page(events, crate::limits::HISTORY_PAGE_MAX, before_seq.is_some());
+        #[cfg(feature = "testing")]
+        {
+            let gate = {
+                let mut slot = self.history_page_gate.lock().unwrap();
+                if slot.as_ref().is_some_and(|gate| gate.0 == session_id) {
+                    slot.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, entered, release)) = gate {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+        }
         Ok((events, has_more || cut))
     }
 

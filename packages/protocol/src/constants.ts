@@ -1,10 +1,14 @@
 /**
- * 常量。全部镜像 `crates/protocol`，`constants.test.ts` 会解析 Rust 源码做漂移检查：
+ * 常量。镜像 Rust 真源（协议及 daemon 观察名额），`constants.test.ts` 会解析 Rust 源码做漂移检查：
  * 改了 Rust 侧的方法名 / 版本号 / close code / 错误码数值，这里不同步测试就会红。
  */
 
 /** 内层 JSON-RPC 协议版本。相邻 minor 兼容，0.x 阶段可 break。 */
 export const PROTOCOL_VERSION = 1
+/** 增量追赶的最大事件间隔，镜像 crates/protocol/src/session.rs。 */
+export const MAX_INCREMENTAL_GAP = 2000
+/** 单个客户端的观察名额，镜像 crates/daemon/src/clients.rs 的 MAX_WATCHES。 */
+export const MAX_WATCHES = 5
 /** 外层信封版本。极少改动。 */
 export const ENVELOPE_VERSION = 1
 
@@ -120,6 +124,7 @@ export const METHODS = {
 
   // session
   SESSION_LIST: 'session.list',
+  SESSION_RESUME: 'session.resume',
   SESSION_GET: 'session.get',
   SESSION_CREATE: 'session.create',
   SESSION_REWIND: 'session.rewind',

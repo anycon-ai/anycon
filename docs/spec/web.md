@@ -846,16 +846,18 @@ rule_outbox { seq（自增）, node, rule_id, desired, state, error?, claimed_at
 2. 其余几步**同时发出**，不互相等待：每个请求都要经过一次 浏览器 → hub → daemon 的往返，串行发会多花好几个往返时间；daemon 对同一客户端仍按到达顺序处理（protocol.md § 7.3）。某一步出错只影响它自己那块数据，链路断了整轮作废、重连后再来
    - 同组规则：先重放 `rule_outbox`，再在支持规则的节点读 `rule.list`；队列失败不挡读表，通知不触发跨节点转发
    - `agent.list { if_none_match }` 刷新 agent 缓存；`workspace.list`（有 `workspace` 能力时）；`permission.list` 拉未决请求；`node.devices`；`node.enroll_list`
-   - `session.list` → 和本地比对：新会话插入；`last_seq` 更大的标记需要增量；本地有而远端没有的标记已删除。比对完之后处理当前打开的会话（下一步要用比对结果判断缓存是否作废）
-3. 当前打开的会话：`session.watch` 和 `session.history(after_seq)` 一起发（按到达顺序处理，watch 先生效，不会漏事件）；其他会话在打开时再拉。离开页面 `unwatch`。列表级变化（标题、状态、待审批数）通过 `session.changed` 推给所有在线客户端，不需要 watch
+   - 能力声明 `session_resume` 时发送 `session.resume { include_archived: true, open }` 代替 `session.list`；`open` 最多包含该节点 5 个当前打开且成功取得 catch-up 所有权的会话；已有追赶的会话由原流程负责，超出名额的会话在列表落地后独立同步。每项绑定打开实例，关闭后重新打开的实例不接纳迟到结果或清理。`after_seq` 取各自 `view.lastSeq`，`rewind_events: true`。发送前置 `catchingUp = true`，实时事件留在 `held`，结果通过版本闸门后再接上。列表部分沿用 `applySessionList` 比对；`replace` 清空 IndexedDB 和内存事件、安装返回页并缓存，`has_more` 设置向上翻页标志；`incremental` 接到已有视图，`has_more` 为 true 时沿用 `session.history { after_seq, limit: 500 }` 续读。`ok` 标记已观察；`watch_failed` 不观察但保留历史；`not_found` 显示会话不存在。收尾与独立会话同步共用：进入 ready、结束 catch-up、按 seq 去重接上 held、清理已回显的消息；错误路径也结束 catch-up。
+   - 没有 `session_resume` 时沿用 `session.list` → 和本地比对：新会话插入；`last_seq` 更大的标记需要增量；本地有而远端没有的标记已删除。比对完之后处理当前打开的会话（下一步要用比对结果判断缓存是否作废）。请求发出后才打开的会话同样在列表落地后走独立 `syncOpenSession`。
+3. 没有包含在 `session.resume` 请求中的打开会话：`session.watch` 和 `session.history(after_seq)` 一起发（按到达顺序处理，watch 先生效，不会漏事件）；其他会话在打开时再拉。离开页面 `unwatch`。列表级变化（标题、状态、待审批数）通过 `session.changed` 推给所有在线客户端，不需要 watch
 4. 全部完成后重发未发送的消息
 
 **本地缓存里有这个节点的 `node.info` 时**（不是第一次连它），第 1 步和第 2 步在同一个 tick 发出：`node.info` 先发（daemon 按到达顺序处理，它先得到答复），其余请求按**缓存的能力**决定发不发——省掉一次 浏览器 → hub → daemon 的往返。缓存里没有 `node.info`（第一次连这个节点）时保持上面的顺序：等 `node.info` 回来、知道能力之后再发。
 
 - **结果要等新的 `node.info` 检查完才落地**：其余请求的回复可能比 `node.info` 先到（或者同时到），在版本校验通过之前一个结果都不写进 store。版本不兼容时按第 1 步停在这里：列表、会话、权限请求、设备、清单、Twin、规则、接入请求全都保持原样，也不重发未发送的消息；`node.info` 本身失败时同样什么都不落地（链路断了照旧当作「会再同步一次」）
-- 缓存里有、新的 `node.info` 里没有的能力：请求已经发出去了，它的结果不落地（这一步失败本来就不影响别的步骤）
+- `session.resume` 的结果作废（版本不兼容、`node.info` 失败）时不应用列表或事件，清掉该轮 held 和待刷新的实时事件、退出 catch-up，并为请求中仍属于该轮的会话（包括已关闭且未重新打开的会话）尽力发 `session.unwatch`，失败忽略；不等待 resume 响应才能释放缓冲和观察。后续打开会话、向上翻页及补缺口仍使用 `session.watch` / `session.history`。
+- 新的 `node.info` 版本兼容但失去 `session_resume` 能力时，释放该请求拥有的 catch-up 和观察，再走 `session.list` → 应用列表 → 对当前打开会话独立 `syncOpenSession`。resume 的非链路错误同样回退；列表失败仍启动打开会话的独立同步。其他消失能力的提前请求结果不落地。
 - 缓存里没有、新的 `node.info` 里才有的能力：等 `node.info` 回来之后补发
-- **一轮同步里，会改 daemon 状态的请求一律排在版本检查之后**：清单和规则的待发队列（`todo_outbox`、`rule_outbox`）里的改动只在这一轮新的 `node.info` 回来、协议版本兼容之后才发；提前发出去的只有读请求。这一轮作废（版本不兼容、`node.info` 失败）时同步不启动重放、不认领、不排重试，队列原样留着。同步之外的触发（用户的改动、点「重试」、重试定时器）照常重放，不看这一轮的结果。清单队列里有待发改动时，`todo.list` 也排在重放之后（以重放过的结果为准），不抢先发；规则则是先重放队列，再读 `rule.list`
+- **一轮同步里，会改 daemon 存储数据的请求一律排在版本检查之后**：清单和规则的待发队列（`todo_outbox`、`rule_outbox`）里的改动只在这一轮新的 `node.info` 回来、协议版本兼容之后才发；提前发出去的是读请求和只注册连接级观察、不修改存储的 `session.resume`。这一轮作废（版本不兼容、`node.info` 失败）时同步不启动重放、不认领、不排重试，队列原样留着。同步之外的触发（用户的改动、点「重试」、重试定时器）照常重放，不看这一轮的结果。清单队列里有待发改动时，`todo.list` 也排在重放之后（以重放过的结果为准），不抢先发；规则则是先重放队列，再读 `rule.list`
 - 缓存里的 `node.info` 自己的协议版本就不兼容：当作没有缓存，走第一次连接的顺序（`node.info` 检查完之前什么都不发）
 
 连接各阶段（加载、连 hub、`auth_ok`、握手、就绪、每个同步请求、打开的会话就绪）用 `performance.mark` / `measure` 记录，名字带 `anycon:` 前缀，DevTools 的 Performance 面板可见；`localStorage['anycon.debug.timing'] = '1'` 时在控制台打印耗时表，控制台里 `anyconTiming()` 随时打印全部记录。只记阶段名、方法名和 id 前缀。

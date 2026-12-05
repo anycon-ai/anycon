@@ -88,6 +88,7 @@ pub const FS_READ: &str = "fs.read";
 
 // session
 pub const SESSION_LIST: &str = "session.list";
+pub const SESSION_RESUME: &str = "session.resume";
 pub const SESSION_GET: &str = "session.get";
 pub const SESSION_REWIND: &str = "session.rewind";
 pub const SESSION_REWIND_CHECK: &str = "session.rewind_check";
@@ -319,6 +320,7 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(FS_LIST, Some("FsListParams"), Some("FsListResult")),
     req(FS_READ, Some("FsReadParams"), Some("FsReadResult")),
     req(SESSION_LIST, Some("SessionListParams"), Some("SessionListResult")),
+    req(SESSION_RESUME, Some("SessionResumeParams"), Some("SessionResumeResult")),
     req(SESSION_GET, Some("SessionIdParams"), Some("SessionSummary")),
     req(SESSION_CREATE, Some("SessionCreateParams"), Some("SessionSummary")),
     req(SESSION_REWIND, Some("SessionRewindParams"), Some("SessionRewindResult")),

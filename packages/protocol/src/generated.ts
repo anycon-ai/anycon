@@ -763,6 +763,8 @@ export type SessionWorkspace =
  */
 export type ClearableSetting =
   ("thinking" | "mode" | "system_prompt_append" | "max_turns" | "max_budget_usd") | "model" | "env";
+export type SessionResumeMode = "incremental" | "replace";
+export type SessionResumeStatus = "ok" | "not_found" | "watch_failed";
 export type SyncOutcome = "up_to_date" | "merged" | "conflicts" | "aborted";
 /**
  * 清单项派出的会话现在的情况（算出来的，不存；`Todo.activity`）。
@@ -1213,6 +1215,8 @@ export interface ProtocolSchema {
   session_promote_params: SessionPromoteParams;
   session_read_file_params: SessionReadFileParams;
   session_rename_params: SessionRenameParams;
+  session_resume_params: SessionResumeParams;
+  session_resume_result: SessionResumeResult;
   session_rewind_check_params: SessionRewindCheckParams;
   session_rewind_check_result: SessionRewindCheckResult;
   session_rewind_params: SessionRewindParams;
@@ -2341,6 +2345,10 @@ export interface NodeCapabilities {
    * 支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。
    */
   session_read_file?: boolean;
+  /**
+   * 支持 session.resume：一次取得列表并追赶打开的会话。旧 daemon 没有此字段，读作 false。
+   */
+  session_resume?: boolean;
   /**
    * 支持 session.rewind 和 session.rewind_check。
    */
@@ -3983,6 +3991,31 @@ export interface SessionReadFileParams {
 export interface SessionRenameParams {
   session_id: string;
   title: string;
+}
+export interface SessionResumeParams {
+  include_archived?: boolean;
+  limit?: number | null;
+  open: SessionResumeOpen[];
+  project?: string | null;
+}
+export interface SessionResumeOpen {
+  after_seq: number;
+  rewind_events?: boolean;
+  session_id: string;
+}
+export interface SessionResumeResult {
+  open: SessionResumeItem[];
+  sessions: SessionSummary[];
+}
+export interface SessionResumeItem {
+  events: SessionEvent[];
+  has_more: boolean;
+  /**
+   * not_found 时为 replace，events 为空且 has_more 为 false。
+   */
+  mode: SessionResumeMode;
+  session_id: string;
+  status: SessionResumeStatus;
 }
 export interface SessionRewindCheckParams {
   message_id: string;

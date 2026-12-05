@@ -630,6 +630,16 @@ ACP：resume 时 adapter 先看进程里还有没有这个会话（之前脱离�
 - 为什么：传输层会分片（[ADR-30](../decisions.md#adr-30-内层分片与大小上限)），所以不再有「超过 hub 上限就丢」的问题；按字节分页是为了让每页大小有界——一页 1000 条带大输出的事件能有几 MiB，手机上解析、渲染、解密都吃力
 - `session.list` 没有字节分页：客户端应当传 `limit`（不传时返回全部，会话很多时响应会很大，靠传输层分片兜底）
 
+`session.resume` 在一次请求里返回同参数的 `session.list` 列表，并恢复 `open` 中各会话的观察和历史。`include_archived` 缺省 false，`project` / `limit` 的语义同列表；`open` 至多 `MAX_WATCHES = 5` 项，重复 id 或超限在注册任何观察之前返回 `invalid`。列表过滤、归档及 `limit` 不限制 `open` 的独立查询；返回项顺序与请求一致。
+
+每项先查会话，不存在则 `not_found`（`mode = replace`，空事件，`has_more = false`，不观察）；存在则按 `session.watch` 的路径注册观察（包括 `rewind_events` 和 `note_watched`）。注册成功为 `ok`，客户端观察名额已满为 `watch_failed`，后者仍返回历史。重复观察已有会话不占新名额。在会话锁内完成注册并按当前 last_seq 选模式，然后释放锁再读页。事件先落库再在会话锁内发布：注册前已提交的事件在页中，注册后发布的事件到达观察者，因此读页不必阻塞事件发布；客户端按 seq 去重重叠事件。
+
+- `after_seq = 0`、高于当前 `last_seq`、或 `last_seq - after_seq > MAX_INCREMENTAL_GAP = 2000` 时为 `replace`：返回最近 200 条以内的事件，升序，客户端丢掉旧缓存，`has_more` 表示还有更早的事件。阈值由 `crates/protocol` 定义并导出给 Web。
+- 其余为 `incremental`：返回 seq 大于 `after_seq` 的最多 500 条，升序，`has_more` 表示后面还有事件，使用 `session.history { after_seq }` 续读。已经追平时事件为空、`has_more = false`。
+- 两种模式直接调用 `session.history`，共用编码后 192 KiB 的逐页上限和单个超大事件独占一页的规则；字节截断时 `has_more = true`。`replace` 从最新端保留连续事件，最后一条始终是当前会话最后一条；更早的事件使用 `session.history { before_seq }` 向上翻页。
+
+`node.info.capabilities.session_resume = true` 表示可用，旧节点缺少字段读作 false。调用权限同 `session.list` / `session.watch`，无审计记录；Twin 设备的白名单不包含该方法，返回 `forbidden`。它只注册连接级观察、不修改存储数据，允许与只读请求一起在版本检查前发送；作废结果时客户端释放这些观察。
+
 ### 7.10 附件（[ADR-35](../decisions.md#adr-35-附件经-blob-通道传到-daemon消息只带引用)、[ADR-44](../decisions.md#adr-44-非图片附件落到会话工作目录)）
 
 方法和错误码见 [protocol.md § 5.6](../protocol.md#56-附件--blobadr-35)。daemon 这边：

@@ -4025,6 +4025,11 @@
           "description": "支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。",
           "type": "boolean"
         },
+        "session_resume": {
+          "default": false,
+          "description": "支持 session.resume：一次取得列表并追赶打开的会话。旧 daemon 没有此字段，读作 false。",
+          "type": "boolean"
+        },
         "session_rewind": {
           "default": false,
           "description": "支持 session.rewind 和 session.rewind_check。",
@@ -8709,6 +8714,130 @@
         "title"
       ],
       "type": "object"
+    },
+    "SessionResumeItem": {
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "#/definitions/SessionEvent"
+          },
+          "type": "array"
+        },
+        "has_more": {
+          "type": "boolean"
+        },
+        "mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SessionResumeMode"
+            }
+          ],
+          "description": "not_found 时为 replace，events 为空且 has_more 为 false。"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/SessionResumeStatus"
+        }
+      },
+      "required": [
+        "session_id",
+        "status",
+        "mode",
+        "events",
+        "has_more"
+      ],
+      "type": "object"
+    },
+    "SessionResumeMode": {
+      "enum": [
+        "incremental",
+        "replace"
+      ],
+      "type": "string"
+    },
+    "SessionResumeOpen": {
+      "properties": {
+        "after_seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rewind_events": {
+          "default": false,
+          "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "after_seq"
+      ],
+      "type": "object"
+    },
+    "SessionResumeParams": {
+      "properties": {
+        "include_archived": {
+          "default": false,
+          "type": "boolean"
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "open": {
+          "items": {
+            "$ref": "#/definitions/SessionResumeOpen"
+          },
+          "type": "array"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "open"
+      ],
+      "type": "object"
+    },
+    "SessionResumeResult": {
+      "properties": {
+        "open": {
+          "items": {
+            "$ref": "#/definitions/SessionResumeItem"
+          },
+          "type": "array"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/definitions/SessionSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions",
+        "open"
+      ],
+      "type": "object"
+    },
+    "SessionResumeStatus": {
+      "enum": [
+        "ok",
+        "not_found",
+        "watch_failed"
+      ],
+      "type": "string"
     },
     "SessionRewindCheckParams": {
       "properties": {
@@ -14082,6 +14211,12 @@
     "session_rename_params": {
       "$ref": "#/definitions/SessionRenameParams"
     },
+    "session_resume_params": {
+      "$ref": "#/definitions/SessionResumeParams"
+    },
+    "session_resume_result": {
+      "$ref": "#/definitions/SessionResumeResult"
+    },
     "session_rewind_check_params": {
       "$ref": "#/definitions/SessionRewindCheckParams"
     },
@@ -14521,6 +14656,8 @@
     "session_summary",
     "session_list_params",
     "session_list_result",
+    "session_resume_params",
+    "session_resume_result",
     "session_id_params",
     "session_create_params",
     "session_rewind_params",
@@ -14957,6 +15094,12 @@
       "name": "session.list",
       "params": "SessionListParams",
       "result": "SessionListResult"
+    },
+    {
+      "direction": "request",
+      "name": "session.resume",
+      "params": "SessionResumeParams",
+      "result": "SessionResumeResult"
     },
     {
       "direction": "request",

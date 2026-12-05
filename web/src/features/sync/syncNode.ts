@@ -1,11 +1,12 @@
 // 与某个节点建立 Noise 会话后的同步（spec/web.md § 6.3）：
-//   node.info（版本检查）+ 并发：agent.list{if_none_match} / workspace.list / session.list 比对（→ 当前打开的会话
-//   session.watch + session.history）/ permission.list / node.devices / node.enroll_list → 重发未发送消息
+//   node.info（版本检查）+ 并发：agent.list{if_none_match} / workspace.list / session.resume（列表和打开会话的追赶；
+//   不支持时用 session.list → session.watch + session.history）/ permission.list / node.devices / node.enroll_list → 重发未发送消息
 // 每一步都经过一次 浏览器 → hub → daemon 的往返，串行发要多花好几个 RTT；它们之间没有先后依赖，所以一起发。
 // daemon 对同一客户端的请求仍按到达顺序处理（protocol.md § 7.3），并发只省掉网络上的等待。
 // 本地缓存里有这个节点的 node.info（不是第一次连它）时，其余请求按缓存的能力和 node.info 同一个 tick 发出；
 // 但结果要等新的 node.info 检查完（版本兼容、能力还在）才落地——版本不兼容就整轮作废，什么都不写。
-import type { AgentListResult, NodeDevicesResult, NodeEnrollListResult, NodeInfo, PermissionListResult, SessionListResult, SessionSummary, WorkspaceListResult } from '@/protocol'
+import type { AgentListResult, NodeDevicesResult, NodeEnrollListResult, NodeInfo, PermissionListResult, SessionListResult, SessionResumeResult, SessionResumeOpen, SessionSummary, WorkspaceListResult } from '@/protocol'
+import { MAX_WATCHES } from '@/protocol'
 import * as db from '@/db'
 import { PROTOCOL_VERSION } from '@/lib/constants'
 import { storageFailed } from '@/lib/log'
@@ -18,7 +19,7 @@ import { toast } from '@/stores/ui'
 import { describeError } from '@/lib/errors'
 import { timed } from '@/lib/timing'
 import i18n from '@/i18n'
-import { flushUnsent, syncOpenSession } from '@/features/session/actions'
+import { applyResumedSession, beginSessionCatchUp, cancelSessionCatchUp, finishSessionCatchUp, flushUnsent, sessionSyncFailed, syncOpenSession } from '@/features/session/actions'
 import { resumeRuleSync } from '@/features/rules/groupSync'
 import { syncTwin } from '@/features/twin/service'
 import { syncRules } from '@/features/rules/service'
@@ -75,6 +76,7 @@ const gateFor = (gate: Gate, cap?: (c: Caps) => boolean): Promise<boolean> | und
 
 const wantsWorkspace = (c: Caps): boolean => !!c.workspace
 const wantsTodo = (c: Caps): boolean => c.todo === true
+const wantsResume = (c: Caps): boolean => c.session_resume === true
 const wantsTwin = (c: Caps): boolean => c.twin === true
 
 /**
@@ -98,17 +100,7 @@ function syncSteps(nodeId: string, cachedEtag: string | undefined): SyncStep[] {
           useNodes.getState().setProjects(nodeId, ws.root, ws.projects)
         }),
     },
-    {
-      start: (_caps, gate) =>
-        step('session.list', () => rpc().request<SessionListResult>(nodeId, 'session.list', { include_archived: true })).then(async (list) => {
-          if (!(await open(gate))) return
-          if (list) await applySessionList(nodeId, list.sessions)
-          // 当前打开的会话：立刻追历史 + watch。要等会话列表比对完：追历史靠它给的 last_seq 判断缓存是否作废 / 落后太多
-          for (const o of Object.values(useSessions.getState().open)) {
-            if (o.nodeId === nodeId) void syncOpenSession(nodeId, o.sessionId)
-          }
-        }),
-    },
+    { start: (caps, gate) => step('session.sync', () => syncSessions(nodeId, caps, gate)) },
     {
       start: (_caps, gate) =>
         step('permission.list', () => rpc().request<PermissionListResult>(nodeId, 'permission.list', {})).then(async (perms) => {
@@ -146,6 +138,95 @@ function syncSteps(nodeId: string, cachedEtag: string | undefined): SyncStep[] {
         }),
     },
   ]
+}
+
+/** 列表失败也继续恢复打开会话的观察和历史。 */
+async function syncSessionsLegacy(nodeId: string, gate: Gate): Promise<void> {
+  const list = await step('session.list', () => rpc().request<SessionListResult>(nodeId, 'session.list', { include_archived: true }))
+  if (!(await open(gate))) return
+  if (list) await applySessionList(nodeId, list.sessions)
+  syncRemainingOpen(nodeId, new Set())
+}
+
+/** resume 只注册连接级观察、不修改存储，允许和只读请求一起提前发送。 */
+async function syncSessions(nodeId: string, caps: Caps, gate: Gate): Promise<void> {
+  if (!wantsResume(caps)) return syncSessionsLegacy(nodeId, gate)
+  const owned = new Map<string, symbol | undefined>()
+  const delegated = new Map<string, symbol | undefined>()
+  const entries: SessionResumeOpen[] = []
+  for (const o of Object.values(useSessions.getState().open)) {
+    if (o.nodeId !== nodeId) continue
+    if (o.catchingUp) {
+      delegated.set(o.sessionId, o.instance)
+      continue
+    }
+    if (entries.length >= MAX_WATCHES || !beginSessionCatchUp(nodeId, o.sessionId)) continue
+    owned.set(o.sessionId, o.instance)
+    entries.push({ session_id: o.sessionId, after_seq: o.view.lastSeq, rewind_events: true })
+  }
+  const current = (id: string): boolean => {
+    const o = useSessions.getState().open[id]
+    return owned.has(id) && o?.nodeId === nodeId && o.instance === owned.get(id)
+  }
+  const release = async (): Promise<void> => {
+    const unwatches = []
+    for (const id of owned.keys()) {
+      const o = useSessions.getState().open[id]
+      // 重新打开的实例拥有自己的观察；迟到清理不能撤掉它。
+      if (o && !current(id)) continue
+      if (current(id)) cancelSessionCatchUp(id)
+      unwatches.push(rpc().request(nodeId, 'session.unwatch', { session_id: id }).catch(() => undefined))
+    }
+    await Promise.all(unwatches)
+  }
+  const request = timed('rpc session.resume', () => rpc().request<SessionResumeResult>(nodeId, 'session.resume', { include_archived: true, open: entries }))
+  // 闸门可能比响应晚到；提前接住拒绝，仍由下面的 try 处理结果。
+  request.catch(() => undefined)
+  const unfinished = new Set(owned.keys())
+  let released = false
+  let allowed = false
+  try {
+    allowed = await open(gate)
+    if (!allowed) return
+    if (!(await open(gate, wantsResume))) {
+      await release()
+      released = true
+      await syncSessionsLegacy(nodeId, undefined)
+      return
+    }
+    const result = await request
+    const missing = new Set(result.open.filter((item) => current(item.session_id) && item.status === 'not_found').map((item) => item.session_id))
+    await applySessionList(nodeId, result.sessions, missing)
+    for (const item of result.open) {
+      if (!owned.has(item.session_id)) continue
+      unfinished.delete(item.session_id)
+      if (current(item.session_id)) await applyResumedSession(nodeId, item, () => current(item.session_id))
+      else if (!useSessions.getState().open[item.session_id]) void rpc().request(nodeId, 'session.unwatch', { session_id: item.session_id }).catch(() => undefined)
+    }
+    const handled = new Set([...owned.keys()].filter(current))
+    for (const [id, instance] of delegated) {
+      const o = useSessions.getState().open[id]
+      if (o?.nodeId === nodeId && o.instance === instance) handled.add(id)
+    }
+    syncRemainingOpen(nodeId, handled)
+  } catch (e) {
+    if (e instanceof RpcCallError && (e.kind === 'offline' || e.kind === 'closed' || e.kind === 'undeliverable')) {
+      if (allowed) for (const id of unfinished) if (current(id)) sessionSyncFailed(id, e)
+      throw e
+    }
+    await release()
+    released = true
+    if (allowed) await syncSessionsLegacy(nodeId, undefined)
+  } finally {
+    if (!released && !allowed) await release()
+    else if (!released) for (const id of unfinished) if (current(id)) finishSessionCatchUp(id)
+  }
+}
+
+function syncRemainingOpen(nodeId: string, requested: Set<string>): void {
+  for (const o of Object.values(useSessions.getState().open)) {
+    if (o.nodeId === nodeId && !requested.has(o.sessionId)) void syncOpenSession(nodeId, o.sessionId)
+  }
 }
 
 export async function syncNode(nodeId: string): Promise<void> {
@@ -203,7 +284,7 @@ export async function syncNode(nodeId: string): Promise<void> {
   }
 }
 
-export async function applySessionList(nodeId: string, remote: SessionSummary[]): Promise<void> {
+export async function applySessionList(nodeId: string, remote: SessionSummary[], missingOpen: ReadonlySet<string> = new Set()): Promise<void> {
   const st = useSessions.getState()
   const local: Record<string, { cachedSeq: number }> = {}
   for (const s of Object.values(st.list)) if (s.node_id === nodeId) local[s.id] = { cachedSeq: s.cached_seq }
@@ -212,7 +293,7 @@ export async function applySessionList(nodeId: string, remote: SessionSummary[])
   // 正在看的会话在列表里不见了：先确认再判定已删除（list 可能被截断）
   const deleted: string[] = []
   for (const id of plan.deleted) {
-    if (st.open[id]) {
+    if (st.open[id] && !missingOpen.has(id)) {
       const still = await rpc()
         .request<SessionSummary>(nodeId, 'session.get', { session_id: id })
         .catch((e: unknown) => (e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'not_found' ? null : undefined))
@@ -224,7 +305,13 @@ export async function applySessionList(nodeId: string, remote: SessionSummary[])
     }
     deleted.push(id)
   }
-  if (deleted.length > 0) useSessions.getState().removeSessions(deleted, nodeId)
+  if (deleted.length > 0) {
+    // resume 已确认不存在的打开会话保留视图，以便按独立同步的规则显示 not_found。
+    const open = Object.fromEntries(Object.entries(useSessions.getState().open)
+      .filter(([id, o]) => deleted.includes(id) && missingOpen.has(id) && o.nodeId === nodeId))
+    useSessions.getState().removeSessions(deleted, nodeId)
+    if (Object.keys(open).length > 0) useSessions.setState((s) => ({ open: { ...s.open, ...open } }))
+  }
 
   for (const id of plan.reset) await db.clearEvents(id).catch(storageFailed('clear the stale event cache'))
   useSessions.getState().upsertSummaries(nodeId, plan.upsert)

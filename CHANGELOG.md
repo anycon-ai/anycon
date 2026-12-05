@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- Web: reconnecting to a node now brings the session list and open sessions up to date in one request instead of two when the node supports `session.resume`. Older nodes keep the existing sync flow.
 - RPC messages are now compressed before Noise encryption when their bodies become smaller. New hot-reloaded `[transport]` keys `compression` (default `true`) and `compress_min_bytes` (default `1024`) control sending; clients follow the node's reported settings and skip compression for upload chunks. This release's daemon and clients must be updated together; the preview tunnel keeps its existing transport format.
 - Web: reconnecting is faster after a phone or laptop loses its network. The page now listens to the browser's `online` event, so a connection that dropped while the page stayed in the foreground reconnects as soon as the network is back instead of waiting up to 30 seconds for the retry timer; a connection that is still open is checked right away, because the network may have changed underneath it.
 - Web: a connection that is open but dead is now detected while the page is in the foreground, not only when it comes back from the background. After 30 seconds without any traffic the page asks the node for its info; if there is no answer within 5 seconds it reconnects. Any traffic received restarts the wait, and nothing is sent while the page is hidden or no node is connected.

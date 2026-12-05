@@ -414,6 +414,59 @@ pub struct SessionListResult {
     pub sessions: Vec<SessionSummary>,
 }
 
+/// 缓存落后超过此事件数时改读最近一页，避免重连逐页补齐过长的历史。
+pub const MAX_INCREMENTAL_GAP: u64 = 2000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionResumeParams {
+    #[serde(default)]
+    pub include_archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    pub open: Vec<SessionResumeOpen>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionResumeOpen {
+    pub session_id: SessionId,
+    pub after_seq: u64,
+    #[serde(default)]
+    pub rewind_events: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionResumeStatus {
+    Ok,
+    NotFound,
+    WatchFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionResumeMode {
+    Incremental,
+    Replace,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionResumeItem {
+    pub session_id: SessionId,
+    pub status: SessionResumeStatus,
+    /// not_found 时为 replace，events 为空且 has_more 为 false。
+    pub mode: SessionResumeMode,
+    pub events: Vec<SessionEvent>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionResumeResult {
+    pub sessions: Vec<SessionSummary>,
+    pub open: Vec<SessionResumeItem>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionIdParams {
     pub session_id: SessionId,

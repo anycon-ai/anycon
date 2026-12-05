@@ -11,6 +11,7 @@ import type {
   SessionImportParams,
   SessionEvent,
   SessionHistoryResult,
+  SessionResumeItem,
   SessionMarkReadParams,
   SessionSendParams,
   SessionSendResult,
@@ -22,6 +23,7 @@ import type {
   SessionWorkspace,
   WorktreeDisposal,
 } from '@/protocol'
+import { MAX_INCREMENTAL_GAP } from '@/protocol'
 import * as db from '@/db'
 import { recordAnswered } from '@/features/inbox/today'
 import type { SettingsUpdate } from '@/features/settings/resolve'
@@ -37,8 +39,6 @@ import { useSessions } from '@/stores/sessions'
 
 export const HISTORY_PAGE = 200
 const INCREMENTAL_PAGE = 500
-/** 缓存落后太多时不逐页补，直接丢掉缓存重新拉最近一屏。 */
-const MAX_INCREMENTAL_GAP = 2000
 const MAX_SEQ = Number.MAX_SAFE_INTEGER
 
 // ---- 打开 / 同步 ----
@@ -79,14 +79,12 @@ function eventsOf(res: SessionHistoryResult): SessionEvent[] {
  * watch 仍在 history 之前生效，watch 与历史之间不会漏事件，又省一次往返。
  */
 export async function syncOpenSession(nodeId: string, sessionId: string): Promise<void> {
-  const st = useSessions.getState()
-  const o = st.open[sessionId]
-  if (!o || o.catchingUp) return
-  st.openPatch(sessionId, { catchingUp: true })
+  if (!beginSessionCatchUp(nodeId, sessionId)) return
   try {
     const watch = timed('rpc session.watch', () => rpc().request(nodeId, 'session.watch', { session_id: sessionId, rewind_events: true }))
       .then(() => useSessions.getState().openPatch(sessionId, { watching: true }))
       .catch((e: unknown) => {
+        useSessions.getState().openPatch(sessionId, { watching: false })
         if (e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'not_found') throw e
         // 观察失败（比如超过 5 个 watcher）不阻止查看历史
       })
@@ -94,20 +92,85 @@ export async function syncOpenSession(nodeId: string, sessionId: string): Promis
     const [w, h] = await Promise.allSettled([watch, timed('rpc session.history', () => pullHistory(nodeId, sessionId))])
     if (w.status === 'rejected') throw w.reason
     if (h.status === 'rejected') throw h.reason
-    mark(`session.ready ${shortId(sessionId)}`)
-    useSessions.getState().openPatch(sessionId, { phase: 'ready', error: undefined })
+    sessionReady(sessionId)
   } catch (e) {
-    const cur = useSessions.getState().open[sessionId]
-    if (e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'not_found') {
-      useSessions.getState().openPatch(sessionId, { phase: 'error', error: 'not_found' })
-    } else if (cur && cur.events.length === 0) {
-      useSessions.getState().openPatch(sessionId, { phase: 'error', error: e instanceof Error ? e.message : String(e) })
-    }
+    sessionSyncFailed(sessionId, e)
   } finally {
-    useSessions.getState().openPatch(sessionId, { catchingUp: false })
-    flushHeld(sessionId)
-    reapEchoed(sessionId)
+    finishSessionCatchUp(sessionId)
   }
+}
+
+/** 请求发出前开启缓冲，使响应到达之前的实时事件也能与历史按 seq 合并。 */
+export function beginSessionCatchUp(nodeId: string, sessionId: string): boolean {
+  const o = useSessions.getState().open[sessionId]
+  if (!o || o.nodeId !== nodeId || o.catchingUp) return false
+  useSessions.getState().openPatch(sessionId, { catchingUp: true, discardLive: false })
+  return true
+}
+
+function sessionReady(sessionId: string): void {
+  mark(`session.ready ${shortId(sessionId)}`)
+  useSessions.getState().openPatch(sessionId, { phase: 'ready', error: undefined })
+}
+
+export function sessionSyncFailed(sessionId: string, e: unknown): void {
+  const cur = useSessions.getState().open[sessionId]
+  if (e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'not_found') {
+    useSessions.getState().openPatch(sessionId, { phase: 'error', error: 'not_found', watching: false })
+  } else if (cur && cur.events.length === 0) {
+    useSessions.getState().openPatch(sessionId, { phase: 'error', error: e instanceof Error ? e.message : String(e) })
+  }
+}
+
+export function finishSessionCatchUp(sessionId: string): void {
+  useSessions.getState().openPatch(sessionId, { catchingUp: false })
+  flushHeld(sessionId)
+  reapEchoed(sessionId)
+}
+
+/** 作废的同步不接纳这一轮的实时事件，也不触发补缺口请求。 */
+export function cancelSessionCatchUp(sessionId: string): void {
+  liveBuffer.delete(sessionId)
+  useSessions.getState().openPatch(sessionId, { catchingUp: false, watching: false, held: [], discardLive: true })
+}
+
+/** resume 和独立 watch/history 共用换页、增量续读及收尾。 */
+export async function applyResumedSession(nodeId: string, item: SessionResumeItem, isCurrent: () => boolean = () => true): Promise<void> {
+  const sessionId = item.session_id
+  if (!isCurrent() || useSessions.getState().open[sessionId]?.nodeId !== nodeId) return
+  try {
+    useSessions.getState().openPatch(sessionId, { watching: item.status === 'ok' })
+    if (item.status === 'not_found') {
+      useSessions.getState().openPatch(sessionId, { phase: 'error', error: 'not_found' })
+      return
+    }
+    if (item.mode === 'replace') await replaceHistory(sessionId, item, isCurrent)
+    else {
+      useSessions.getState().ingest(sessionId, eventsOf(item))
+      if (item.has_more) await pullIncrementalHistory(nodeId, sessionId, isCurrent)
+    }
+    if (isCurrent()) sessionReady(sessionId)
+  } catch (e) {
+    if (isCurrent()) sessionSyncFailed(sessionId, e)
+  } finally {
+    if (isCurrent()) finishSessionCatchUp(sessionId)
+  }
+}
+
+async function replaceHistory(sessionId: string, res: SessionHistoryResult, isCurrent: () => boolean = () => true): Promise<void> {
+  if (!isCurrent()) return
+  await db.clearEvents(sessionId).catch(storageFailed('clear the stale event cache'))
+  const events = eventsOf(res)
+  const get = useSessions.getState
+  if (!isCurrent() || !get().open[sessionId]) return
+  get().replaceAll(sessionId, events)
+  get().openPatch(sessionId, { hasMoreOlder: res.has_more })
+  await db.putEvents(sessionId, events).catch(storageFailed('cache the session events'))
+  if (!isCurrent()) return
+  useSessions.setState((s) => {
+    const item = s.list[sessionId]
+    return item ? { list: { ...s.list, [sessionId]: { ...item, cached_seq: events.at(-1)?.seq ?? 0 } } } : s
+  })
 }
 
 async function pullHistory(nodeId: string, sessionId: string): Promise<void> {
@@ -116,24 +179,22 @@ async function pullHistory(nodeId: string, sessionId: string): Promise<void> {
   if (!o) return
   const remoteLast = get().list[sessionId]?.last_seq ?? 0
   let last = o.view.lastSeq
-  if (last > 0 && remoteLast - last > MAX_INCREMENTAL_GAP) {
-    await db.clearEvents(sessionId).catch(storageFailed('clear the stale event cache'))
-    last = 0
-  }
+  if (last > 0 && remoteLast - last > MAX_INCREMENTAL_GAP) last = 0
   if (last === 0) {
     const res = await rpc().request<SessionHistoryResult>(nodeId, 'session.history', { session_id: sessionId, rewind_events: true, before_seq: MAX_SEQ, limit: HISTORY_PAGE })
-    const events = eventsOf(res)
-    get().replaceAll(sessionId, events)
-    get().openPatch(sessionId, { hasMoreOlder: res.has_more })
-    db.putEvents(sessionId, events).catch(storageFailed('cache the session events'))
-    const item = get().list[sessionId]
-    if (item) useSessions.setState((s) => ({ list: { ...s.list, [sessionId]: { ...item, cached_seq: events.at(-1)?.seq ?? 0 } } }))
+    await replaceHistory(sessionId, res)
     return
   }
+  await pullIncrementalHistory(nodeId, sessionId)
+}
+
+async function pullIncrementalHistory(nodeId: string, sessionId: string, isCurrent: () => boolean = () => true): Promise<void> {
+  const get = useSessions.getState
   for (let guard = 0; guard < 50; guard++) {
     const cur = get().open[sessionId]
-    if (!cur) return
+    if (!isCurrent() || !cur) return
     const res = await rpc().request<SessionHistoryResult>(nodeId, 'session.history', { session_id: sessionId, rewind_events: true, after_seq: cur.view.lastSeq, limit: INCREMENTAL_PAGE })
+    if (!isCurrent()) return
     const events = eventsOf(res)
     get().ingest(sessionId, events)
     if (!res.has_more || events.length === 0) break
@@ -159,7 +220,7 @@ export async function catchUp(nodeId: string, sessionId: string): Promise<void> 
   const st = useSessions.getState()
   const o = st.open[sessionId]
   if (!o || o.catchingUp) return
-  st.openPatch(sessionId, { catchingUp: true })
+  st.openPatch(sessionId, { catchingUp: true, discardLive: false })
   const before = o.view.lastSeq
   let ok = false
   try {
@@ -227,6 +288,7 @@ const liveBuffer = new Map<string, SessionEvent[]>()
 let flushScheduled = false
 
 export function enqueueLive(event: SessionEvent): void {
+  if (useSessions.getState().open[event.session_id]?.discardLive) return
   const list = liveBuffer.get(event.session_id)
   if (list) list.push(event)
   else liveBuffer.set(event.session_id, [event])
@@ -245,7 +307,7 @@ export function flushLive(): void {
     liveBuffer.delete(sessionId)
     const st = useSessions.getState()
     const o = st.open[sessionId]
-    if (!o) continue
+    if (!o || o.discardLive) continue
     if (o.catchingUp) {
       st.openPatch(sessionId, { held: o.held.concat(events) })
       continue

@@ -15,6 +15,8 @@ import {
   FRAME_WHOLE,
   MAX_FRAGMENT,
   MAX_MESSAGE,
+  MAX_INCREMENTAL_GAP,
+  MAX_WATCHES,
   METHODS,
   PAIR_CODE_ALPHABET,
   PAIR_CODE_LEN,
@@ -58,6 +60,12 @@ describe('constants.ts 与 crates/protocol 一致', () => {
     for (const name of Object.keys(METHODS)) {
       assert.ok(rustMethods.has(name), `METHODS.${name} 在 methods.rs 里不存在`)
     }
+  })
+
+  it('追赶间隔和 daemon 观察名额与 Rust 真源一致', () => {
+    assert.equal(Number(/pub const MAX_INCREMENTAL_GAP: u64 = (\d+);/.exec(rust('session.rs'))?.[1]), MAX_INCREMENTAL_GAP)
+    const clients = readFileSync(`${repoRoot}crates/daemon/src/clients.rs`, 'utf8')
+    assert.equal(Number(/pub const MAX_WATCHES: usize = (\d+);/.exec(clients)?.[1]), MAX_WATCHES)
   })
 
   it('方法名值唯一', () => {

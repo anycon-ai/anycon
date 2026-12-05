@@ -17,6 +17,8 @@ export interface PendingPermission extends PermissionRequest {
 }
 
 export interface OpenSession {
+  /** 每次打开生成独立标识，异步同步结果只属于当时的实例。 */
+  instance?: symbol
   nodeId: string
   sessionId: string
   events: SessionEvent[]
@@ -27,6 +29,8 @@ export interface OpenSession {
   phase: 'loading' | 'ready' | 'error'
   error?: string
   catchingUp: boolean
+  /** 作废同步的实时流在下一次有效追赶开始前不接纳，避免迟到通知污染缓存。 */
+  discardLive?: boolean
   /** 有缺口时暂存的、更靠后的事件。 */
   held: SessionEvent[]
   watching: boolean
@@ -218,6 +222,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
         [sessionId]: {
           nodeId,
           sessionId,
+          instance: Symbol(sessionId),
           events: sorted,
           view,
           lowSeq: sorted[0]?.seq ?? 0,

@@ -127,9 +127,15 @@ for (const impl of cryptoImpls)
         const valid = a.seal(Uint8Array.of(42))
         const forged = valid.slice()
         forged[forged.length - 1]! ^= 0xff
-        assert.throws(() => b.open(forged), (error: unknown) => error instanceof OpenError && !error.nonceConsumed)
+        assert.throws(
+          () => b.open(forged),
+          (error: unknown) => error instanceof OpenError && !error.nonceConsumed,
+        )
         assert.deepEqual(b.open(valid), Uint8Array.of(42))
-        assert.throws(() => b.open(a.encrypt(Uint8Array.of(2))), (error: unknown) => error instanceof OpenError && error.nonceConsumed)
+        assert.throws(
+          () => b.open(a.encrypt(Uint8Array.of(2))),
+          (error: unknown) => error instanceof OpenError && error.nonceConsumed,
+        )
       } finally {
         a.free()
         b.free()

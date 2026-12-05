@@ -1374,6 +1374,13 @@ pub struct SessionEvent {
     pub event: Event,
 }
 
+/// `session.events` 通知的 params：两条或更多 `SessionEvent`，按单条发送时的顺序排列，可以属于不同会话。
+/// 每条事件自带 `session_id` 和 `seq`，接收方把它们当作依次到达的 `session.event`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionEventsParams {
+    pub events: Vec<SessionEvent>,
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }

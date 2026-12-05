@@ -860,6 +860,8 @@ rule_outbox { seq（自增）, node, rule_id, desired, state, error?, claimed_at
 - **一轮同步里，会改 daemon 存储数据的请求一律排在版本检查之后**：清单和规则的待发队列（`todo_outbox`、`rule_outbox`）里的改动只在这一轮新的 `node.info` 回来、协议版本兼容之后才发；提前发出去的是读请求和只注册连接级观察、不修改存储的 `session.resume`。这一轮作废（版本不兼容、`node.info` 失败）时同步不启动重放、不认领、不排重试，队列原样留着。同步之外的触发（用户的改动、点「重试」、重试定时器）照常重放，不看这一轮的结果。清单队列里有待发改动时，`todo.list` 也排在重放之后（以重放过的结果为准），不抢先发；规则则是先重放队列，再读 `rule.list`
 - 缓存里的 `node.info` 自己的协议版本就不兼容：当作没有缓存，走第一次连接的顺序（`node.info` 检查完之前什么都不发）
 
+**实时事件**：`session.event` 和 `session.events`（daemon 把流式 delta 累积成一批发来，[protocol.md § 7.4](../protocol.md#74-daemon-侧流式事件的批)）走同一条路：`handleNotification` 把一批拆成依次到达的单条事件，每条各自校验（必须是这个节点打开着的会话，否则丢弃并警告；不是对象的元素、`events` 不是数组的整条通知同样丢弃，同批的其余事件不受影响，连接不出错），然后进同一个按动画帧合并渲染的队列（`enqueueLive`），之后的 `held`、`ingest`、缺口检测与单条到达时完全一样。
+
 连接各阶段（加载、连 hub、`auth_ok`、握手、就绪、每个同步请求、打开的会话就绪）用 `performance.mark` / `measure` 记录，名字带 `anycon:` 前缀，DevTools 的 Performance 面板可见；`localStorage['anycon.debug.timing'] = '1'` 时在控制台打印耗时表，控制台里 `anyconTiming()` 随时打印全部记录。只记阶段名、方法名和 id 前缀。
 
 ### 6.4 连接状态机（每个节点）

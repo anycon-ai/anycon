@@ -57,6 +57,7 @@ scratch_retention_days = 7            # 已结束且未转项目的 scratch 会�
 [transport]                          # 整段热加载；每条消息发送时读取当前值
 compression = true                  # 压缩发送的 RPC 消息；接收方总接受两种形式
 compress_min_bytes = 1024            # 明文达到阈值才尝试压缩；远程 256–1048576，手写超范围在使用时夹到范围
+batch_interval_ms = 100              # 流式 delta 事件累积多久再合成一条 `session.events` 发给经 hub 的客户端；0 = 不累积；远程 0–2000，手写超范围在使用时夹到范围；§ 12
 
 [sessions]
 max_concurrent = 6                    # 同时运行的 agent 进程数；超出进入 queued
@@ -157,6 +158,7 @@ retention_days = 7                     # 只在 daemon 启动时清理一次，�
 | `workspace.trash_retention_days` / `workspace.scratch_retention_days` | 整数 0–3650，`0` = 不自动清理 | 收紧自由，放宽要口令（天数变少：删得更早、更不可恢复；`0` 最长） |
 | `transport.compression` | 布尔，默认 `true` | 任意改，不要求主人确认 |
 | `transport.compress_min_bytes` | 整数 256–1048576，默认 1024；手写超范围仍加载，使用时夹到范围 | 任意改，不要求主人确认 |
+| `transport.batch_interval_ms` | 整数 0–2000，默认 100，`0` = 不累积；手写超范围仍加载，使用时夹到 2000 | 任意改，不要求主人确认 |
 | `sessions.max_concurrent` | 整数 1–32 | 任意改 |
 | `sessions.idle_timeout` | 时长 0–7d（`0` = 常驻） | 任意改 |
 | `sessions.max_attachment_bytes` | 大小，1MiB 到一条消息的附件合计上限（20MiB，§ 7.10）之间 | 任意改 |
@@ -1051,6 +1053,7 @@ SQLite（WAL）。全部表：
 - `session.watch { session_id }` / `unwatch`：只有 watcher 收 `session.event`；一个客户端最多 watch 5 个会话
 - 列表级变化（`session.changed { id, title, status, pending_permissions, updated_at }`）发给所有在线客户端，频率限制 1 次 / 秒 / 会话
 - `permission` 事件**同时**作为 `permission.request` 通知发给所有在线客户端（不只 watcher），因为要能在列表页审批
+- **流式事件的批**（[protocol.md § 7.4](../protocol.md#74-daemon-侧流式事件的批)）：经 hub 的客户端各有一个写任务（`PeerSession::writer`），它从该客户端的发送队列取消息、加密、分片、发送；批只在这里做，入队（`PeerQueue::push`）、背压期间的合并和 `drop_events` 照旧只看队列里的单条 `session.event`，本机 socket 的客户端不经过它。写任务取到 `text_delta` / `thinking_delta` / `tool_output_delta`（和背压合并是同一组）且 `[transport] batch_interval_ms` > 0 时，用它开一批，起一个窗口长度的定时器（开批时读当前配置，热加载对下一批生效；手写的值使用时夹到 0–2000 ms）；定时器不重置，没有事件因批处理多等超过一个窗口。批开着时，队首是 `session.event` 就并进去，并进来的不是 delta（状态、权限请求、工具调用、turn 结束、错误、用户消息……）立即发出这一批、它是最后一个元素；队首是别的消息（响应、别的通知）或并进去会超过字节上限，先发这一批，那条留在队列里下一步再取，所以客户端看到的顺序就是队列顺序。窗口到点、批到 256 条（`BATCH_MAX_EVENTS`，给接收方一次处理的事件数设界）或事件 JSON 合计 64 KiB（`BATCH_MAX_BYTES`，小于一个分片，一批永远是一条整信封，也远小于单条消息的明文上限，且足够让传输压缩对 delta 文本生效）时也发出；单条超过 64 KiB 的事件不进批，照旧单发。一批发出时，两条以上是 `session.events { events }`，只有一条是原来的 `session.event`；加密、打包仍在真正发送前一刻、写任务里做，并保留打包后的停止检查和分片前的检查。事件不合并、不改写、不换序，各带自己的 `seq`。批在发出之前只是内存里的事件，没有占用 nonce：会话停止时直接丢掉，客户端重连后按 `seq` 补；开着的批只存在于循环顶部的等待（对端被 `backpressure` / 限速卡住、或等定时器）里：卡住时批留在手里等，到点的批恢复后第一个发出，等待期间队列里的 delta 照旧合并；卡住超过 60 秒、`drop_events` 丢掉队列里的 `session.event` 时，**还没加密**的批里的事件一并丢掉（留着它们只会让客户端先收到一段、再收到跳过中间事件的后续，得到的缺口相同，由客户端按 `seq` 补）。批一旦加密（取出之后）就和别的消息一样发完：在途窗口满了、或发出前对端被卡住时，批已经是加密好的消息，等完照发，那里的 `drop_events` 只丢队列里的事件。Twin 设备的推送过滤（§ 27.3）对每条 `session.event` 在它进入发送队列之前做完（`ClientHandle::notify`，`broadcast`、`to_watchers`、`rewind_to_watchers` 都经过它），批是之后才在写任务里组出来的，所以 Twin 设备在线路上可能收到 `session.events`，但其中每条事件都是过滤放行过的；`node.info.transport` 报告 `batch_interval_ms`，客户端不需要它
 - 慢客户端：hub 回 `backpressure` 时，daemon 对该客户端**合并** `text_delta` / `thinking_delta`（累积到下一次可发送时一次发出），其他事件不丢；持续 60 秒发不出去（被退回、被限速，或在途窗口一直是满的）就丢掉该客户端发送队列里排着的 `session.event` 通知（其余消息不丢，也不 `unwatch`），客户端回来后按 seq 补
 - 发送方规则（[protocol.md § 3.1](../protocol.md#31-消息大小)）：每个对端把最近发出的 `data` / `notify` 信封原文留在一个 16 MiB 的**在途窗口**里，只有同时满足「发出（含重发）已超过 10 s、seq 小于最小的待重发 seq、不属于正在写的那条消息」才逐出；窗口满了写入端**暂停**（≤ 256 KiB 的小消息可以多用 4 MiB 余量，权限请求不会被大文件卡住），不逐出。收到 `backpressure { to, seq }` 暂停该对端，等 `retry_after_ms`（没有就 100–300 ms 加抖动、连续几轮翻倍），把被退回的 `seq` 按升序原样重发（2 MiB 一批，重发也重新计 10 s），再继续；一条消息写到一半被退回时剩下的分片留在手里等，不先发出去。`rate_limited` 让整条 hub 连接的 `data` / `notify` 出站都暂停（封顶 60 秒，控制消息和握手不停）。`handshake` 信封（IK 回复、配对 XXpsk3 的第二条、账号内接入的握手帧）也留原文：发出时不排队、不受暂停影响，但被退回时和 `data` 一样排进重发，等过暂停后原样再发一次，不重置会话——响应方没有别的补救，丢了只能等对端超时。被退回的 `seq` 已不在窗口里：用同一个 `seq` 发一帧 `RESET` 占位让 hub 清掉粘住状态，然后重置该对端的传输；但如果这个 `seq` 早于当前会话（上次握手回复那一封）就只占位、不重置。写入端在对端被退回期间不再加密新消息（增量合并），连接上排队超过 2 MiB 就等，每发 2 MiB 让出 5 ms。**已知代价**：窗口填满后持续大流量的上限约 16 MiB / 10 s ≈ 1.6 MiB/s（单次 ≤ 16 MiB 的读不受影响）；要去掉得让 hub 给「已转发到某 seq」的正向回执，是协议改动。另外旧会话的占位 RESET 是一封真的 `data` 帧，会被 hub 转发给客户端，客户端在 ready 状态收到会多做一次重新握手（自愈、不丢数据）
 - `node.enroll_requested`、`node.enroll_resolved`、`node.security_event` 和 `permission.request` 一样发给所有在线客户端（§ 15.1）；`node.enroll_list` 给刚连上的客户端补齐进行中的接入
@@ -2604,7 +2607,7 @@ A 的 Twin 能在 B 的清单里记一项并派发它，B 上的 agent 照常在
   - `session.get`、`session.history`、`session.watch`、`session.unwatch`、`session.cancel`、`session.diff`——只针对**它自己派出的会话**（`session.diff` 是看改动的方法；`session.git_status` 会调用 `gh`，不开放）
 
   名单之外一律 `forbidden`（`data.reason = "twin_device"`），包括不存在的方法名和只给本机用的 `local.*`；**新增的方法缺省不在名单里**（比如周期项的跨次状态 `todo.state_*` 和 `todo.repeat_preview`，§ 26.11：Twin 设备不能记周期项，也就没有它能用的状态）。`forbidden` 先于 `not_found`：名单里的方法碰别人的项和会话、或者碰不存在的 id，答复一字不差（同一个 `forbidden`），Twin 设备探测不出别人的项和会话存不存在。`todo.add` 按 `id` 幂等，已存在而不是它自己建的 id 同样 `forbidden`，不会把别人的项原样返回；`todo.list` 只返回它自己建的项。
-- **推送过滤**：对 `twin` 设备只推它自己建的项的 `todo.changed` / `todo.event`、它派出的会话的 `session.changed`、它 watch 的会话的 `session.event`。别的一律不推（会话列表、权限请求、清单、周期项的跨次状态 `todo.state_changed`、接入、安全事件、项目和 agent 的变化），也不给它发 `notify`。**新增的通知缺省不推**。
+- **推送过滤**：对 `twin` 设备只推它自己建的项的 `todo.changed` / `todo.event`、它派出的会话的 `session.changed`、它 watch 的会话的 `session.event`（过滤对每条事件在它进入发送队列之前做；之后写任务可能把相邻的几条并成一条 `session.events`，见 § 12，其中的事件都已经通过过滤）。别的一律不推（会话列表、权限请求、清单、周期项的跨次状态 `todo.state_changed`、接入、安全事件、项目和 agent 的变化），也不给它发 `notify`。**新增的通知缺省不推**。
   - 会话刚派出时，它的第一条 `session.changed` 可能比归属登记早、不推；之后的都推，结果也可以从 `todo.event` 和 `session.get` 取。
 - **范围**：B 上每条 Twin 连接一份设置，存在 `twin_scopes`，请求方是这台 Twin 设备的设备 id（本机 Twin 是 `local`）。字段和 § 26.2 一样（`paused`、`projects`、`agent`、`model`、`mode`、`max_sessions`、`daily_dispatches`），缺省 `projects = []`，也就是什么都不开放。由 B 的人改：`twin.get` / `twin.set` 多一个可选的 `requester`（缺省 `local`），只接受已存在的 Twin 设备 id（§ 26.8）。
 - **记一项**（`todo.add` 来自 Twin 设备）：`project` 必须在这条连接开放的项目里，否则 `forbidden`（`data.reason = "out_of_scope"`）；不带 `project` → `invalid`；`source = { kind: twin, device_id }`（不看自报的 `agent: true`，也不记 `origin_session`）；`handler = me`、不是 `unreviewed`（开放给它的范围就是 B 的主人的决定）；不能带 `repeat`、不能带 `handler: twin`（`forbidden`，`data.reason = "twin_device"`）。这台设备建的、没关闭的项最多 100 个，满了 `invalid`（`data.field = "todos"`，`data.reason = "too_many_twin"`，同 agent 记的未收下项的上限 `too_many_unreviewed`）。B 自己的 Twin 不处理这些项（§ 26.1 的第六条条件；`todo.update` 把这样的项交给 Twin → `invalid`，`data.reason = "twin_source"`）。

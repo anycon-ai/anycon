@@ -1102,7 +1102,7 @@ pub fn default_config_toml(hub_url: Option<&str>, node_name: Option<&str>, works
     s.push_str("# start_timeout = \"2m\"\n");
     s.push_str("\n# ACP agent（OpenCode、Gemini CLI、Goose、Kimi Code、Qwen Code、Cursor、GitHub Copilot、Pi）装了就会自动出现；\n");
     s.push_str("# 自己加一个或改命令（热加载；自己加的必须写 command）：\n# [agents.acp.my-agent]\n# command = \"my-agent --acp\"\n");
-    s.push_str("\n[transport]\n# RPC 压缩（热加载）；阈值使用时限制到 256–1048576 字节\ncompression = true\ncompress_min_bytes = 1024\n");
+    s.push_str("\n[transport]\n# RPC 压缩（热加载）；阈值使用时限制到 256–1048576 字节\ncompression = true\ncompress_min_bytes = 1024\n# 同一个客户端的流式 delta 事件累积多久再合成一条通知发出（毫秒，0 = 不累积；使用时限制到 0–2000）\nbatch_interval_ms = 100\n");
     s.push_str("\n[worktree]\n");
     s.push_str("# 每会话 git worktree（热加载）。default 只影响客户端的初始选择：worktree | local\n");
     s.push_str("default = \"worktree\"\n");
@@ -1527,6 +1527,8 @@ dangerous_modes = ["yolo"]
         assert!(store.get().transport.compression);
         assert_eq!(store.get().transport.compress_min_bytes, 1024);
         assert_eq!(store.get().transport.compress_min(), Some(1024));
+        assert_eq!(store.get().transport.batch_interval_ms, 100);
+        assert_eq!(store.get().transport.batch_interval(), Duration::from_millis(100));
         assert!(is_hot_key("transport.compression") && is_hot_key("transport.compress_min_bytes"));
         write(d.path(), "[transport]\ncompression = false\ncompress_min_bytes = 0\n");
         assert!(store.reload().unwrap());
@@ -1539,6 +1541,22 @@ dangerous_modes = ["yolo"]
             assert_eq!(store.get().transport.compress_min_bytes, raw);
             assert_eq!(store.get().transport.compress_min(), Some(effective));
         }
+        // 只写旧的两个键：累积窗口读默认值；手写超范围的值照常加载，使用时夹到 0–2000
+        write(d.path(), "[transport]\ncompression = true\n");
+        assert!(store.reload().unwrap());
+        assert_eq!(store.get().transport.batch_interval_ms, 100);
+        for (raw, effective) in [(0, 0), (250, 250), (2000, 2000), (2001, 2000), (86_400_000, 2000)] {
+            write(d.path(), &format!("[transport]\nbatch_interval_ms = {raw}\n"));
+            assert!(store.reload().unwrap());
+            assert_eq!(store.get().transport.batch_interval_ms, raw);
+            assert_eq!(store.get().transport.batch_interval(), Duration::from_millis(effective));
+        }
+        assert!(is_hot_key("transport.batch_interval_ms"));
+        // 默认配置文本里的这个键能被读回
+        let text = default_config_toml(None, None, "/w");
+        let parsed: Config =
+            Figment::from(Serialized::defaults(Config::default())).merge(Toml::string(&text)).extract().unwrap();
+        assert_eq!(parsed.transport, anycon_protocol::NodeTransportSettings::default());
     }
 
     #[test]
@@ -1655,12 +1673,13 @@ dangerous_modes = ["yolo"]
         let mut rx = store.subscribe();
         let _w = store.spawn_watcher();
         tokio::time::sleep(Duration::from_millis(1100)).await;
-        write(d.path(), "[sessions]\nmax_concurrent = 5\nidle_timeout = \"3s\"\n[transport]\ncompression = false\ncompress_min_bytes = 4096\n");
+        write(d.path(), "[sessions]\nmax_concurrent = 5\nidle_timeout = \"3s\"\n[transport]\ncompression = false\ncompress_min_bytes = 4096\nbatch_interval_ms = 0\n");
         tokio::time::timeout(Duration::from_secs(5), rx.changed()).await.unwrap().unwrap();
         assert_eq!(store.get().sessions.max_concurrent, 5);
         assert_eq!(store.get().idle_timeout(), Duration::from_secs(3));
         assert!(!store.get().transport.compression);
         assert_eq!(store.get().transport.compress_min_bytes, 4096);
+        assert_eq!(store.get().transport.batch_interval_ms, 0);
         // 非法内容：保留旧值
         write(d.path(), "[sessions]\nmax_concurrent = \"x\"\n");
         tokio::time::sleep(Duration::from_millis(1500)).await;

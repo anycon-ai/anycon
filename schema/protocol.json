@@ -4826,6 +4826,13 @@
     "NodeTransportSettings": {
       "description": "RPC 传输的发送设置；接收方始终接受压缩和未压缩消息。",
       "properties": {
+        "batch_interval_ms": {
+          "default": 100,
+          "description": "同一个客户端的流式 delta 事件最多累积多少毫秒再合成一条 `session.events` 发出；`0` = 不累积。\n远程编辑范围 0–2000，使用时也夹到此范围。这是 daemon 自己的发送设置，客户端不需要它，只是随 `node.info` 一并报告。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "compress_min_bytes": {
           "description": "最小明文字节数。远程编辑范围为 256–1048576，使用时也夹到此范围。",
           "format": "uint64",
@@ -8167,6 +8174,21 @@
         "seq",
         "ts_ms",
         "event"
+      ],
+      "type": "object"
+    },
+    "SessionEventsParams": {
+      "description": "`session.events` 通知的 params：两条或更多 `SessionEvent`，按单条发送时的顺序排列，可以属于不同会话。\n每条事件自带 `session_id` 和 `seq`，接收方把它们当作依次到达的 `session.event`。",
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "#/definitions/SessionEvent"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "events"
       ],
       "type": "object"
     },
@@ -14160,6 +14182,9 @@
     "session_event": {
       "$ref": "#/definitions/SessionEvent"
     },
+    "session_events_params": {
+      "$ref": "#/definitions/SessionEventsParams"
+    },
     "session_fork_check_params": {
       "$ref": "#/definitions/SessionForkCheckParams"
     },
@@ -14683,6 +14708,7 @@
     "session_promote_params",
     "session_changed",
     "session_event",
+    "session_events_params",
     "event",
     "todo_state",
     "todo_source_kind",
@@ -15189,6 +15215,12 @@
       "direction": "notification",
       "name": "session.event",
       "params": "SessionEvent",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "session.events",
+      "params": "SessionEventsParams",
       "result": null
     },
     {

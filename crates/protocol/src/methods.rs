@@ -105,6 +105,8 @@ pub const SESSION_UNWATCH: &str = "session.unwatch";
 pub const SESSION_HISTORY: &str = "session.history";
 /// D→C notification，params = SessionEvent
 pub const SESSION_EVENT: &str = "session.event";
+/// D→C notification，params = SessionEventsParams：同一个 peer 在一个很短的窗口里累积的 delta 事件，按原顺序放在一条通知里
+pub const SESSION_EVENTS: &str = "session.events";
 /// D→C notification，params = SessionChanged
 pub const SESSION_CHANGED: &str = "session.changed";
 pub const SESSION_RENAME: &str = "session.rename";
@@ -336,6 +338,7 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(SESSION_UNWATCH, Some("SessionIdParams"), None),
     req(SESSION_HISTORY, Some("SessionHistoryParams"), Some("SessionHistoryResult")),
     notif(SESSION_EVENT, "SessionEvent"),
+    notif(SESSION_EVENTS, "SessionEventsParams"),
     notif(SESSION_CHANGED, "SessionChanged"),
     req(SESSION_RENAME, Some("SessionRenameParams"), None),
     req(SESSION_ARCHIVE, Some("SessionArchiveParams"), None),

@@ -244,6 +244,10 @@ impl PeerSession {
                 return None;
             }
         };
+        // 打包期间会话可能已被新握手替换，旧会话不能再推进 nonce 或发送数据。
+        if self.stopped.load(Ordering::SeqCst) {
+            return None;
+        }
         let ct = match self.transport.lock().unwrap().encrypt(&packed) {
             Ok(c) => c,
             Err(e) => {
@@ -344,6 +348,9 @@ impl PeerSession {
                 tokio::select! {
                     _ = outbox.wait_backlog_below(BACKLOG_LIMIT) => {}
                     _ = self.stop.notified() => return,
+                }
+                if self.stopped.load(Ordering::SeqCst) {
+                    return;
                 }
                 batch += body.len();
                 if outbox.send_in_group(&self.device_id, Kind::Data, body, Some(group)).is_none() {
@@ -1989,6 +1996,50 @@ mod tests {
             result = reasm.push(frame::decode(&body).unwrap()).unwrap();
         }
         result.expect("complete message")
+    }
+
+    #[test]
+    fn stopping_a_session_during_packing_discards_the_message_before_encryption() {
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        runtime.block_on(async {
+            let (daemon, mut client) = transport_pair();
+            let config = ConfigStore::with_config(Paths::new("/unused"), crate::config::Config::default());
+            let session = PeerSession::new("client", daemon, config);
+            let outbox = HubOutbox::new();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            outbox.attach(&"d".repeat(32), tx);
+            session.queue.push(RpcMessage::result(
+                anycon_protocol::RpcId::Num(1),
+                serde_json::json!({"text": "a".repeat(2 * 1024 * 1024)}),
+            ));
+
+            // 占住唯一的阻塞线程，使大消息的打包必然停在等待结果的位置。
+            let (started_tx, started_rx) = oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                started_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            });
+            started_rx.await.unwrap();
+            let mut writer = Box::pin(session.clone().writer(outbox.clone()));
+            std::future::poll_fn(|cx| {
+                assert!(std::future::Future::poll(writer.as_mut(), cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            assert!(session.queue.is_empty(), "the writer reached packing");
+            assert!(rx.try_recv().is_err());
+
+            session.stop();
+            release_tx.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), writer).await.unwrap();
+            blocker.await.unwrap();
+            assert!(rx.try_recv().is_err(), "the stopped session sent nothing");
+            // 没有加密过被丢弃的响应，传输的首个发送 nonce 仍未使用。
+            let ciphertext = session.transport.lock().unwrap().seal(b"first message", None).unwrap();
+            assert_eq!(client.open(&ciphertext).unwrap(), b"first message");
+        });
     }
 
     #[tokio::test]

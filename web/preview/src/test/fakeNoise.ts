@@ -1,7 +1,7 @@
-import { OpenError } from '@anycon/protocol'
 // 内存假 Noise（NKpsk0 的形状），只用于单元测试，不安全，不要在生产里引用。
 // 保留真实握手的可观察行为：initiator 一条、responder 一条；PSK、prologue、钉住的公钥不对都会让握手失败；
 // 传输层有顺序 nonce 和校验，乱序 / 篡改会抛错。两端都从这里取，所以测试里能搭一个假 daemon。
+import { OpenError } from '@anycon/protocol'
 import type { Handshake, PreviewCrypto, Transport } from '@anycon/protocol'
 
 function fnv(...parts: Uint8Array[]): number {

@@ -1,6 +1,6 @@
-import { OpenError } from '@anycon/protocol'
 // 传输层的总管：hub WebSocket、认证、重连、配对、每个节点的 Noise 会话。
 // 对 UI 层只暴露 `ClientSink`（状态变化回调）和 `request(nodeId, method, params)`。
+import { OpenError } from '@anycon/protocol'
 import type { AuthFailReason, ClientInfo, Control, DropReason, EnrollMethod, NodeInfo, NotifyBody, PairAck, PairFailReason } from '@/protocol'
 import { APP_VERSION, CLOSE_CODE, IDLE_PROBE_MS, METHODS, PAIR_ACK_TIMEOUT_MS, PAIR_STEP_TIMEOUT_MS, PROBE_TIMEOUT_MS, PROTOCOL_VERSION, ROTATE_QUICK_SENDS, ROTATE_RECHECK_MS, ROTATE_RETRY_MS, VISIBLE_PROBE_IDLE_MS } from '@/lib/constants'
 import { bytesEqual } from '@/lib/bytes'
@@ -1235,7 +1235,10 @@ export class AnyconClient {
     const deadline = Date.now() + PAIR_ACK_TIMEOUT_MS
     const reassembler = new Reassembler()
     for (;;) {
-      const ev = await this.expect(mb, ['data', 'failed'], Math.max(1, deadline - Date.now()))
+      // 邮箱里的排队消息不会启动超时定时器，持续的无效流量也必须受总期限约束。
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw new PairError('timeout')
+      const ev = await this.expect(mb, ['data', 'failed'], remaining)
       if (ev.t === 'failed') throw new PairError(ev.reason)
       if (ev.t !== 'data' || ev.from !== nodeId) continue
       let ciphertext: Uint8Array | undefined

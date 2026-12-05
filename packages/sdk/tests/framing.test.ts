@@ -18,6 +18,7 @@ for (const impl of cryptoImpls) {
     it('1 MB 的请求和 1 MB 的回复都分片通过 hub（上限 256 KiB），内容完整', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
+      // 重复载荷必须保留完整线上体积，才能覆盖双向分片与信封大小上限。
       env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
@@ -63,6 +64,7 @@ for (const impl of cryptoImpls) {
     it('一次连发多个大小不一的请求：msg_id 递增，各自重组，互不串', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
+      // 各个尺寸必须保留多片边界，才能覆盖不同消息的交错重组。
       env.daemon.transportSettings.compression = false
       try {
         await env.pair()
@@ -91,6 +93,7 @@ for (const impl of cryptoImpls) {
     it('分片中间被背压（粘住规则）：按升序原样重发各一次，daemon 既没见到缺口也没见到重复，请求成功', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
+      // 粘住退回从第 2 片开始触发，重复载荷必须以完整大小分片。
       env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
@@ -129,7 +132,6 @@ for (const impl of cryptoImpls) {
     it('hub 限速（单独到达的 rate_limited）：只暂停发送，到点再发；刚发过 data 也不重新握手、不报错', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
-      env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })
@@ -162,6 +164,7 @@ for (const impl of cryptoImpls) {
     it('hub 的信封上限比一片还小（dropped too_large）：请求立刻失败而不是挂着，随后重新握手恢复', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
+      // 重复载荷必须超过 hub 的信封上限，才能触发 too_large。
       env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
@@ -203,7 +206,6 @@ for (const impl of cryptoImpls) {
     it('解密失败：丢弃传输、重新 IK 握手，进行中的请求以 NodeOffline 失败，之后恢复', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
-      env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })
@@ -232,7 +234,6 @@ for (const impl of cryptoImpls) {
     it('分片乱序（从 index 1 开始）：当作传输失步，重新握手', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
-      env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })
@@ -260,7 +261,6 @@ for (const impl of cryptoImpls) {
     it('daemon 发 RESET：重新握手；未知 flags 的帧同样当作失步', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
-      env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })
@@ -296,7 +296,6 @@ for (const impl of cryptoImpls) {
     it('重组到一半断线：旧分片不会混进新传输的消息里', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
-      env.daemon.transportSettings.compression = false
       try {
         const paired = await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })
@@ -322,7 +321,6 @@ for (const impl of cryptoImpls) {
     it('close() 之后再请求仍然以 NodeOffline 失败（分片路径也不遗留）', async () => {
       const crypto = await impl.load()
       const env = await startEnv(crypto)
-      env.daemon.transportSettings.compression = false
       try {
         await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })

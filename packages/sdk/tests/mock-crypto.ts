@@ -1,4 +1,3 @@
-import { OpenError } from '@anycon/protocol'
 /**
  * 不安全的玩具 `Crypto` 实现，只用于在没有 wasm 的环境里测 SDK 的流程（握手消息个数 / 先后手 / 公钥核对 /
  * 传输计数器 / 短码 PSK 校验）。形状和真实 Noise 一致：XX 三条、IK 两条、Transport 按序计数、分片格式相同。
@@ -6,6 +5,7 @@ import { OpenError } from '@anycon/protocol'
  */
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 
+import { OpenError } from '@anycon/protocol'
 import type { Crypto, Handshake, Keypair, Role, Transport } from '@anycon/protocol'
 
 const ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'

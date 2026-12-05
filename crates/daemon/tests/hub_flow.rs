@@ -451,9 +451,9 @@ async fn compressible_fs_response_crosses_the_real_hub_without_fragments() {
     td.shutdown().await;
 }
 
-/// 高熵文件在开启压缩时仍需分片，重组和解压后逐字节相同。
+/// 高熵文本压缩后仍超过单片上限，经真实 hub 分片传输，重组和解压后逐字节相同。
 #[tokio::test]
-async fn incompressible_fs_response_crosses_the_real_hub_in_fragments() {
+async fn compressed_high_entropy_fs_response_crosses_the_real_hub_in_fragments() {
     use rand::RngCore;
     let (_hub, td, mut web) = paired_web_over_a_small_envelope_hub().await;
     assert!(td.ctx.config.get().transport.compression);

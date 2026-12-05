@@ -1,8 +1,10 @@
 // 与某个节点建立 Noise 会话后的同步（spec/web.md § 6.3）：
-//   node.info（版本检查）→ 并发：agent.list{if_none_match} / workspace.list / session.list 比对（→ 当前打开的会话
+//   node.info（版本检查）+ 并发：agent.list{if_none_match} / workspace.list / session.list 比对（→ 当前打开的会话
 //   session.watch + session.history）/ permission.list / node.devices / node.enroll_list → 重发未发送消息
 // 每一步都经过一次 浏览器 → hub → daemon 的往返，串行发要多花好几个 RTT；它们之间没有先后依赖，所以一起发。
 // daemon 对同一客户端的请求仍按到达顺序处理（protocol.md § 7.3），并发只省掉网络上的等待。
+// 本地缓存里有这个节点的 node.info（不是第一次连它）时，其余请求按缓存的能力和 node.info 同一个 tick 发出；
+// 但结果要等新的 node.info 检查完（版本兼容、能力还在）才落地——版本不兼容就整轮作废，什么都不写。
 import type { AgentListResult, NodeDevicesResult, NodeEnrollListResult, NodeInfo, PermissionListResult, SessionListResult, SessionSummary, WorkspaceListResult } from '@/protocol'
 import * as db from '@/db'
 import { PROTOCOL_VERSION } from '@/lib/constants'
@@ -48,59 +50,151 @@ export async function hydrateNodeSessions(nodeId: string): Promise<void> {
   }
 }
 
+type Caps = NodeInfo['capabilities']
+
+/**
+ * 结果落地的闸门：`syncNode` 在新的 `node.info` 检查完之前不放行其余请求的结果，`cap` 说的是这一步依赖的能力
+ * （缓存里没有就不发；落地前还要看新的 `node.info` 里它还在不在）。`undefined` = 不用等，`node.info` 已经检查过。
+ */
+type Gate = ((cap?: (c: Caps) => boolean) => Promise<boolean>) | undefined
+
+interface SyncStep {
+  /** 这一步依赖的能力；不依赖能力的步骤（`agent.list`、`session.list` …）总是发。 */
+  cap?: (c: Caps) => boolean
+  /** 会改 daemon 状态的步骤（重放待发改动）：只在新的 `node.info` 检查通过之后才发，不和 `node.info` 一起发。 */
+  afterCheck?: boolean
+  /** `caps` 是按哪一份能力决定发不发（缓存的，或刚拿到的）；把请求发出去，结果要等闸门放行才写进 store。 */
+  start(caps: Caps, gate: Gate): Promise<void>
+}
+
+/** 闸门放行了吗（没有闸门 = 放行）。 */
+const open = async (gate: Gate, cap?: (c: Caps) => boolean): Promise<boolean> => (gate ? await gate(cap) : true)
+
+/** 交给服务层（清单 / Twin）的闸门：它们自己发请求、自己等它放行。 */
+const gateFor = (gate: Gate, cap?: (c: Caps) => boolean): Promise<boolean> | undefined => gate?.(cap)
+
+const wantsWorkspace = (c: Caps): boolean => !!c.workspace
+const wantsTodo = (c: Caps): boolean => c.todo === true
+const wantsTwin = (c: Caps): boolean => c.twin === true
+
+/**
+ * 一次同步要发的全部请求（spec/web.md § 6.3）。`start` 只负责发和落地：读请求先发出去，结果攥在手里等闸门放行；
+ * 会改 daemon 状态的步骤（`afterCheck`）排在版本检查之后。
+ */
+function syncSteps(nodeId: string, cachedEtag: string | undefined): SyncStep[] {
+  return [
+    {
+      start: (_caps, gate) =>
+        step('agent.list', () => rpc().request<AgentListResult>(nodeId, 'agent.list', cachedEtag ? { if_none_match: cachedEtag } : {})).then(async (agents) => {
+          if (!agents || !(await open(gate))) return
+          if (!agents.not_modified) useNodes.getState().setAgents(nodeId, agents.agents, agents.etag)
+        }),
+    },
+    {
+      cap: wantsWorkspace,
+      start: (_caps, gate) =>
+        step('workspace.list', () => rpc().request<WorkspaceListResult>(nodeId, 'workspace.list', {})).then(async (ws) => {
+          if (!ws || !(await open(gate, wantsWorkspace))) return
+          useNodes.getState().setProjects(nodeId, ws.root, ws.projects)
+        }),
+    },
+    {
+      start: (_caps, gate) =>
+        step('session.list', () => rpc().request<SessionListResult>(nodeId, 'session.list', { include_archived: true })).then(async (list) => {
+          if (!(await open(gate))) return
+          if (list) await applySessionList(nodeId, list.sessions)
+          // 当前打开的会话：立刻追历史 + watch。要等会话列表比对完：追历史靠它给的 last_seq 判断缓存是否作废 / 落后太多
+          for (const o of Object.values(useSessions.getState().open)) {
+            if (o.nodeId === nodeId) void syncOpenSession(nodeId, o.sessionId)
+          }
+        }),
+    },
+    {
+      start: (_caps, gate) =>
+        step('permission.list', () => rpc().request<PermissionListResult>(nodeId, 'permission.list', {})).then(async (perms) => {
+          if (!perms || !(await open(gate))) return
+          useSessions.getState().setPending(nodeId, perms.requests)
+        }),
+    },
+    {
+      start: (_caps, gate) =>
+        step('node.devices', () => rpc().request<NodeDevicesResult>(nodeId, 'node.devices', {})).then(async (devices) => {
+          if (!devices || !(await open(gate))) return
+          useNodes.getState().setDevices(nodeId, devices.devices)
+        }),
+    },
+    // 清单（只有支持的节点）：读先发（`todo.list`），重放待发改动排在闸门放行之后（spec/web.md § 4.12、§ 6.3）
+    { cap: wantsTodo, start: (_caps, gate) => step('todo.sync', () => syncTodos(nodeId, gateFor(gate, wantsTodo))) },
+    // Twin（只有支持的节点）：整表读一份状态、运行记录和问题，之后靠通知合并重读
+    { cap: wantsTwin, start: (_caps, gate) => step('twin.sync', () => syncTwin(nodeId, gateFor(gate, wantsTwin))) },
+    // 同组规则：先重放 `rule_outbox`，再在支持规则的节点读 `rule.list`；队列失败不挡读表，通知不触发跨节点转发。
+    // 重放会改 daemon 的状态，所以整步排在版本检查之后
+    {
+      afterCheck: true,
+      start: (caps) =>
+        step('rule.sync', async () => {
+          await resumeRuleSync(nodeId).catch((e: unknown) => console.warn('anycon: could not resume rule sync', e))
+          if (caps.rules) await syncRules(nodeId)
+        }),
+    },
+    // 还在等批准的接入请求（打开页面 / 重连后补齐；之后靠 node.enroll_requested / enroll_resolved 增量）
+    {
+      start: (_caps, gate) =>
+        step('node.enroll_list', () => rpc().request<NodeEnrollListResult>(nodeId, 'node.enroll_list', {})).then(async (enrolls) => {
+          if (!enrolls || !(await open(gate))) return
+          useEnroll.getState().replaceNode(nodeId, enrolls.enrolls.map(parseEnrollInfo).filter((i) => i !== null))
+        }),
+    },
+  ]
+}
+
 export async function syncNode(nodeId: string): Promise<void> {
   const nodes = useNodes.getState()
   if (!nodes.byId[nodeId]) return
   nodes.patch(nodeId, { syncing: true, syncFailed: false })
+  // 闸门：新的 node.info 检查完之前，其余请求的结果一律不落地；这一轮作废（版本不兼容 / node.info 失败）时谁也不放行
+  let settle!: (info: NodeInfo | null) => void
+  const checked = new Promise<NodeInfo | null>((resolve) => (settle = resolve))
+  const gated: Gate = (cap) => checked.then((i) => i !== null && (!cap || cap(i.capabilities)))
   try {
-    const info = await timed('rpc node.info', () => rpc().request<NodeInfo>(nodeId, 'node.info', {}))
+    const stored = useNodes.getState().byId[nodeId]?.info
+    // 缓存里的 node.info 自己就版本不兼容：当作没有缓存，等新的 node.info 检查完再发其余请求
+    const cached = stored && protocolCompatible(stored.protocol_version) ? stored : undefined
+    const steps = syncSteps(nodeId, useNodes.getState().byId[nodeId]?.agentsEtag)
+    // node.info 先发（daemon 按到达顺序处理，它先得到答复）
+    const infoP = timed('rpc node.info', () => rpc().request<NodeInfo>(nodeId, 'node.info', {}))
+    // 本地缓存里有这个节点的 node.info：读请求按缓存的能力和 node.info 一起发（省掉一次 浏览器 → hub → daemon 的往返），
+    // 结果等新的 node.info 检查完才落地；会改 daemon 状态的步骤（重放待发改动）不发
+    const early = cached ? steps.filter((s) => !s.afterCheck && (!s.cap || s.cap(cached.capabilities))).map((s) => s.start(cached.capabilities, gated)) : []
+    // 这一轮作废时没人等它们：接住它们的失败，别变成未处理的 rejection
+    for (const p of early) p.catch(() => undefined)
+
+    let info: NodeInfo
+    try {
+      info = await infoP
+    } catch (e) {
+      settle(null)
+      throw e
+    }
     useNodes.getState().setInfo(nodeId, info)
     if (!protocolCompatible(info.protocol_version)) {
+      settle(null)
       useNodes.getState().patch(nodeId, { versionMismatch: true, syncing: false })
       return
     }
     useNodes.getState().patch(nodeId, { versionMismatch: false })
+    settle(info)
 
-    const cachedEtag = useNodes.getState().byId[nodeId]?.agentsEtag
+    // 会改 daemon 状态的步骤和缓存里没有的能力：现在补发（node.info 已经检查过，不用再等闸门）
+    const late = steps
+      .filter((s) => (cached ? !!s.afterCheck || (!!s.cap && !s.cap(cached.capabilities)) : true) && (!s.cap || s.cap(info.capabilities)))
+      .map((s) => s.start(info.capabilities, undefined))
     // 链路断了任何一步都会抛出（见 step），Promise.all 随之失败；其余各步自己吞掉错误、只影响自己那一块
-    await Promise.all([
-      step('agent.list', () => rpc().request<AgentListResult>(nodeId, 'agent.list', cachedEtag ? { if_none_match: cachedEtag } : {})).then((agents) => {
-        if (agents && !agents.not_modified) useNodes.getState().setAgents(nodeId, agents.agents, agents.etag)
-      }),
-      info.capabilities.workspace
-        ? step('workspace.list', () => rpc().request<WorkspaceListResult>(nodeId, 'workspace.list', {})).then((ws) => {
-            if (ws) useNodes.getState().setProjects(nodeId, ws.root, ws.projects)
-          })
-        : undefined,
-      step('session.list', () => rpc().request<SessionListResult>(nodeId, 'session.list', { include_archived: true })).then(async (list) => {
-        if (list) await applySessionList(nodeId, list.sessions)
-        // 当前打开的会话：立刻追历史 + watch。要等会话列表比对完：追历史靠它给的 last_seq 判断缓存是否作废 / 落后太多
-        for (const o of Object.values(useSessions.getState().open)) {
-          if (o.nodeId === nodeId) void syncOpenSession(nodeId, o.sessionId)
-        }
-      }),
-      step('permission.list', () => rpc().request<PermissionListResult>(nodeId, 'permission.list', {})).then((perms) => {
-        if (perms) useSessions.getState().setPending(nodeId, perms.requests)
-      }),
-      step('node.devices', () => rpc().request<NodeDevicesResult>(nodeId, 'node.devices', {})).then((devices) => {
-        if (devices) useNodes.getState().setDevices(nodeId, devices.devices)
-      }),
-      // 清单（只有支持的节点）：先重放离线期间的改动，再翻页（spec/web.md § 4.12）
-      info.capabilities.todo ? step('todo.sync', () => syncTodos(nodeId)) : undefined,
-      // 规则（只有支持的节点，docs/spec/daemon.md § 23）：整表读一份，之后靠 rule.changed
-      info.capabilities.twin ? step('twin.sync', () => syncTwin(nodeId)) : undefined,
-      step('rule.sync', async () => {
-        await resumeRuleSync(nodeId).catch((e: unknown) => console.warn('anycon: could not resume rule sync', e))
-        if (info.capabilities.rules) await syncRules(nodeId)
-      }),
-      // 还在等批准的接入请求（打开页面 / 重连后补齐；之后靠 node.enroll_requested / enroll_resolved 增量）
-      step('node.enroll_list', () => rpc().request<NodeEnrollListResult>(nodeId, 'node.enroll_list', {})).then((enrolls) => {
-        if (enrolls) useEnroll.getState().replaceNode(nodeId, enrolls.enrolls.map(parseEnrollInfo).filter((i) => i !== null))
-      }),
-    ])
+    await Promise.all([...early, ...late])
     await flushUnsent(nodeId)
     useNodes.getState().patch(nodeId, { synced: true, syncing: false, syncFailed: false })
   } catch (e) {
+    settle(null)
     // 链路断了是常态（会再同步一次）；其它错误让用户知道数据可能不是最新的
     console.warn(`anycon: syncing node ${nodeId.slice(0, 8)} failed`, e)
     const linkDown = e instanceof RpcCallError && (e.kind === 'offline' || e.kind === 'closed' || e.kind === 'undeliverable')

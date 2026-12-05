@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Changed
+
+- Web: reconnecting is faster after a phone or laptop loses its network. The page now listens to the browser's `online` event, so a connection that dropped while the page stayed in the foreground reconnects as soon as the network is back instead of waiting up to 30 seconds for the retry timer; a connection that is still open is checked right away, because the network may have changed underneath it.
+- Web: a connection that is open but dead is now detected while the page is in the foreground, not only when it comes back from the background. After 30 seconds without any traffic the page asks the node for its info; if there is no answer within 5 seconds it reconnects. Any traffic received restarts the wait, and nothing is sent while the page is hidden or no node is connected.
+- Web: after reconnecting to a node the page already knows, the node's info and the rest of the sync requests are sent together instead of one after the other, which removes one round trip through the hub before the session list, permissions, projects, to-dos, rules and Twin are up to date. Nothing is shown from those requests until the node's info has been checked, so an incompatible node version still leaves everything as it was.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added
@@ -480,6 +488,7 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
+[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.0
 [0.4.9]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.9
 [0.4.8]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.8

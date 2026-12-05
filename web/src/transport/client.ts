@@ -1,7 +1,7 @@
 // 传输层的总管：hub WebSocket、认证、重连、配对、每个节点的 Noise 会话。
 // 对 UI 层只暴露 `ClientSink`（状态变化回调）和 `request(nodeId, method, params)`。
 import type { AuthFailReason, ClientInfo, Control, DropReason, EnrollMethod, NotifyBody, PairAck, PairFailReason } from '@/protocol'
-import { APP_VERSION, CLOSE_CODE, METHODS, PAIR_ACK_TIMEOUT_MS, PAIR_STEP_TIMEOUT_MS, PROTOCOL_VERSION, ROTATE_QUICK_SENDS, ROTATE_RECHECK_MS, ROTATE_RETRY_MS } from '@/lib/constants'
+import { APP_VERSION, CLOSE_CODE, IDLE_PROBE_MS, METHODS, PAIR_ACK_TIMEOUT_MS, PAIR_STEP_TIMEOUT_MS, PROBE_TIMEOUT_MS, PROTOCOL_VERSION, ROTATE_QUICK_SENDS, ROTATE_RECHECK_MS, ROTATE_RETRY_MS, VISIBLE_PROBE_IDLE_MS } from '@/lib/constants'
 import { bytesEqual } from '@/lib/bytes'
 import { isValidPairCode } from '@/lib/code'
 import { isRecord } from '@/lib/guards'
@@ -204,6 +204,8 @@ export interface ClientDeps {
    * 页面自己的 wasm 实例就不会被撑大 64 MiB。
    */
   kdf?: (crypto: FullCrypto) => Kdf
+  /** 页面现在是不是在前台。默认读 `document.visibilityState`；探测只在页面看得见时发。 */
+  visible?: () => boolean
 }
 
 const WS_OPEN = 1
@@ -244,6 +246,12 @@ export class AnyconClient {
   /** 我们已经取消的接入会话 id：hub 对已结束的会话再收到 `enroll_cancel` 会回 `enroll_failed { not_found }`，别把它当成下一次接入的失败。 */
   private readonly staleEnrollIds: string[] = []
   private lastFrameAt = 0
+  /** 收到的帧数：探测用它判断「等回音期间有没有帧」（毫秒时间戳分不出同一毫秒里的两件事）。 */
+  private frameCount = 0
+  /** 前台探测的定时器（`IDLE_PROBE_MS` 之内没有帧就探一次）；停止 / 断开 / 后台挂起时清掉。 */
+  private probeTimer: ReturnType<typeof setTimeout> | null = null
+  /** 探测在途：同一时刻只探一个（`online` 可能连着来，探测定时器也可能刚好到点）。 */
+  private probing = false
   /** 页面在后台满 30 秒、主动断开了 hub 连接（`suspendForBackground`）：不重连，直到回到前台（`onVisible`）或用户操作。 */
   private suspended = false
   /** 出站信封：重发缓冲、`backpressure` 暂停 + 升序重发、`rate_limited` 暂停（见 sender.ts）。 */
@@ -318,6 +326,7 @@ export class AnyconClient {
     if (this.stableTimer) clearTimeout(this.stableTimer)
     this.reconnectTimer = this.authTimer = this.stableTimer = null
     this.clearRotateTimer()
+    this.clearProbeTimer()
     const ws = this.ws
     this.ws = null
     if (ws) {
@@ -475,6 +484,8 @@ export class AnyconClient {
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return
       this.lastFrameAt = Date.now()
+      this.frameCount++
+      this.armProbe()
       if (!(ev.data instanceof ArrayBuffer) && !(ev.data instanceof Uint8Array)) return
       this.onFrame(ev.data instanceof Uint8Array ? ev.data : new Uint8Array(ev.data))
     }
@@ -526,6 +537,7 @@ export class AnyconClient {
     if (this.stableTimer) clearTimeout(this.stableTimer)
     this.authTimer = this.stableTimer = null
     this.clearRotateTimer()
+    this.clearProbeTimer()
     this.sender.clear()
     this.onlinePeers.clear()
     for (const l of this.links.values()) l.hubDown()
@@ -570,6 +582,7 @@ export class AnyconClient {
     this.suspended = true
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     this.reconnectTimer = null
+    this.clearProbeTimer()
     const ws = this.ws
     if (!ws) {
       this.dispatchHub({ type: 'suspend' })
@@ -598,14 +611,89 @@ export class AnyconClient {
       }
       return
     }
-    if (this.hubMachine.phase !== 'hub_authed') return
-    const ready = [...this.links.values()].find((l) => l.ready)
-    if (!ready || Date.now() - this.lastFrameAt < 20_000) return
-    try {
-      await ready.request('node.info', {}, 5000)
-    } catch (e) {
-      if ((e as RpcCallError).kind === 'timeout') this.forceReconnect()
+    this.armProbe() // 回到前台：重新开始数 30 秒
+    await this.probe(VISIBLE_PROBE_IDLE_MS)
+  }
+
+  /**
+   * 浏览器的网络回来了（window 的 `online` 事件）：hub 断着就立即重连，不等退避；还连着就探一下——
+   * 网络可能在 socket 底下换过（Wi-Fi 切蜂窝、出了隧道），连接看着是开的，其实已经死了。
+   * 页面还在后台、连接是我们为了后台主动断的（`suspendForBackground`）时什么都不做：回到前台再说。
+   * 有终态时也不重连：`online` 在每个标签页里同时来，被别的标签页顶掉的那个不能借它把连接夺回去
+   * （只有页面回到前台或用户点「在此使用」才夺回）。
+   */
+  async onOnline(): Promise<void> {
+    if (!this.started || this.suspended) return
+    if (!this.ws) {
+      if (this.hubMachine.halt) return
+      this.dispatchHub({ type: 'visible' })
+      if (this.hubMachine.retryInMs === 0) {
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+        this.connect()
+      }
+      return
     }
+    // 浏览器刚说网络变了：不管最近有没有帧都探一下（`onVisible` 那 20 秒的门槛在这里没有意义）
+    await this.probe(0)
+  }
+
+  private clearProbeTimer(): void {
+    if (this.probeTimer) clearTimeout(this.probeTimer)
+    this.probeTimer = null
+  }
+
+  /** 排一次探测：`ms` 之后到点；到点时按最后一帧重新算，收到过帧就把剩下的时间数完再探。 */
+  private scheduleProbe(ms: number): void {
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = null
+      if (!this.started || this.suspended || !this.pageVisible()) return
+      const left = IDLE_PROBE_MS - (Date.now() - this.lastFrameAt)
+      if (left > 0) this.scheduleProbe(left)
+      else {
+        // 这一轮没发出去（正在配对、没有就绪的链路、hub 还没认证）：连接还开着就接着数，别等下一帧——静默死掉的 socket 不会再来帧
+        void this.probe(0).then((sent) => {
+          if (!sent && this.ws) this.armProbe()
+        })
+      }
+    }, ms)
+  }
+
+  /** 没有定时器在数的时候排一个（收到帧、回到前台时调用）：一帧一帧地重排太浪费，收到帧只更新 `lastFrameAt`。 */
+  private armProbe(): void {
+    if (this.probeTimer) return
+    if (!this.started || this.suspended || !this.pageVisible()) return
+    this.scheduleProbe(IDLE_PROBE_MS)
+  }
+
+  private pageVisible(): boolean {
+    return this.deps.visible ? this.deps.visible() : document.visibilityState === 'visible'
+  }
+
+  /**
+   * 向一条就绪的节点发 `node.info`，看这条连接是不是还活着：`PROBE_TIMEOUT_MS` 之内没有回音、而且这期间一帧都没收到，才强制重连
+   * （只有超时算连接死了；别的错误——链路自己断了、对端不认这个方法——各有各的处理，不在这里重连）。
+   * `idleMs` 是「多久没收到帧才值得探」：探测定时器排好的那一轮传 0（它已经等够了），回到前台时传 `VISIBLE_PROBE_IDLE_MS`。
+   * 同一时刻只有一个探测在途；正在配对 / 接入时不探：强制重连会把进行中的握手掐断（和 `suspendForBackground` 同一条理由）。
+   */
+  private async probe(idleMs: number): Promise<boolean> {
+    if (this.probing) return true // 在途的那一个收尾时会自己重新排
+    if (!this.started || this.suspended || this.pairing) return false
+    if (!this.ws || this.hubMachine.phase !== 'hub_authed') return false
+    if (!this.pageVisible() || (idleMs > 0 && Date.now() - this.lastFrameAt < idleMs)) return false
+    const ready = [...this.links.values()].find((l) => l.ready)
+    if (!ready) return false
+    this.probing = true
+    const framesAtSend = this.frameCount
+    try {
+      await ready.request('node.info', {}, PROBE_TIMEOUT_MS)
+    } catch (e) {
+      // 探测期间还在收帧（它排在重连之后那一串同步请求后面，慢链路上一轮要好几秒）：连接是活的，不重连
+      if ((e as RpcCallError).kind === 'timeout' && this.frameCount === framesAtSend) this.forceReconnect()
+    } finally {
+      this.probing = false
+      if (this.ws) this.armProbe() // 没收到帧、也没重连（比如链路自己断了）时，定时器已经用掉了：重新开始数；已经断开就不排
+    }
+    return true
   }
 
   /** 强制断开并立即重连（用户点「重试」/ 探测失败）。 */
@@ -911,6 +999,7 @@ export class AnyconClient {
   private dropWsAfterAuthFail(): void {
     if (this.authTimer) clearTimeout(this.authTimer)
     this.authTimer = null
+    this.clearProbeTimer()
     if (this.ws) {
       const ws = this.ws
       this.ws = null

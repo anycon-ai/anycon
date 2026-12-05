@@ -1,12 +1,21 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import * as db from '@/db'
 import { resetDb } from '@/db'
 import { FakeRpc } from '@/test/fakeRpc'
-import { mockAgent, summary } from '@/test/factories'
+import { mockAgent, summary, todoItem } from '@/test/factories'
+import { ruleItem } from '@/test/fakeRulesDaemon'
+import { twinValue } from '@/test/fakeTwinDaemon'
+import { RPC_TIMEOUT_MS } from '@/lib/constants'
+import { RpcCallError } from '@/transport/rpcClient'
 import { setRpc } from '@/transport/instance'
 import { useDrafts } from '@/stores/drafts'
 import { pendingApprovals, useEnroll } from '@/stores/enroll'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
+import { resetRuleSync } from '@/features/rules/groupSync'
+import { useRules } from '@/features/rules/store'
+import { useTodos } from '@/features/todos/store'
+import { useTwin } from '@/features/twin/store'
 import type { NodeInfo } from '@/protocol'
 import { applySessionList, protocolCompatible, syncNode } from './syncNode'
 
@@ -182,6 +191,293 @@ describe('syncNode', () => {
     rpc.handlers['session.list'] = () => ({ sessions: [] })
     await syncNode(NODE)
     expect(useNodes.getState().byId[NODE]).toMatchObject({ synced: true, syncFailed: false })
+  })
+})
+
+describe('syncNode with a cached node.info (spec/web.md § 6.3)', () => {
+  const ALL_STEPS = ['node.info', 'agent.list', 'session.list', 'permission.list', 'node.devices', 'node.enroll_list']
+
+  /** 除 `node.info` 外每一步都回一份能看出「落地了」的数据。 */
+  function fillSteps(): void {
+    rpc.handlers['agent.list'] = () => ({ agents: [mockAgent()], etag: 'e1' })
+    rpc.handlers['workspace.list'] = () => ({ root: '/w', projects: [{ name: 'demo', path: '/w/demo', modified_at_ms: 1, active_sessions: 0 }] })
+    rpc.handlers['session.list'] = () => ({ sessions: [summary({ id: 's1', last_seq: 4 })] })
+    rpc.handlers['permission.list'] = () => ({ requests: [{ session_id: 's1', request_id: 'r1', kind: 'tool', title: 'Run', detail: {}, options: [], created_at_ms: 1 }] })
+    rpc.handlers['node.devices'] = () => ({ devices: [{ device_id: 'd1', fingerprint: 'ab:cd', kind: 'web', name: 'Chrome', online: true, paired_at_ms: 1 }] })
+    rpc.handlers['node.enroll_list'] = () => ({ enrolls: [{ enroll_id: 'live', method: 'code', approval: true, status: 'wait_approval', created_at_ms: 1, expires_at_ms: Date.now() + 100_000 }] })
+  }
+
+  /** 没有任何一步的结果落地。 */
+  function expectNothingApplied(): void {
+    const n = useNodes.getState().byId[NODE]!
+    expect(n.agents).toHaveLength(0)
+    expect(n.projects).toHaveLength(0)
+    expect(n.devices).toHaveLength(0)
+    expect(useSessions.getState().list).toEqual({})
+    expect(useSessions.getState().pending).toEqual({})
+    expect(useEnroll.getState().items).toEqual({})
+  }
+
+  it('sends node.info and the other requests in the same tick, before any reply is delivered', async () => {
+    useNodes.getState().setInfo(NODE, info())
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const held = (v: unknown) => async () => {
+      await gate
+      return v
+    }
+    rpc.handlers['node.info'] = held(info())
+    rpc.handlers['agent.list'] = held({ agents: [], etag: 'e' })
+    rpc.handlers['workspace.list'] = held({ root: '/w', projects: [] })
+    rpc.handlers['session.list'] = held({ sessions: [] })
+    rpc.handlers['permission.list'] = held({ requests: [] })
+    rpc.handlers['node.devices'] = held({ devices: [] })
+    rpc.handlers['node.enroll_list'] = held({ enrolls: [] })
+    const syncing = syncNode(NODE)
+    // 没有任何一个回复之前，node.info 和其余请求都已经发出（少一次往返）
+    await vi.waitFor(() => expect(rpc.methods()).toEqual(['node.info', 'agent.list', 'workspace.list', 'session.list', 'permission.list', 'node.devices', 'node.enroll_list']))
+    release()
+    await syncing
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ synced: true, syncing: false, versionMismatch: false })
+  })
+
+  it('without a cached node.info keeps the old order: node.info first, nothing else until it answers', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    rpc.handlers['node.info'] = async () => {
+      await gate
+      return info()
+    }
+    fillSteps()
+    const syncing = syncNode(NODE)
+    await vi.waitFor(() => expect(rpc.methods()).toEqual(['node.info']))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(rpc.methods()).toEqual(['node.info']) // 第一次连这个节点：不知道它的能力，等 node.info
+    release()
+    await syncing
+    expect(rpc.methods()).toEqual(expect.arrayContaining(ALL_STEPS))
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ synced: true, agentsLoaded: true })
+  })
+
+  it('a cached node.info whose own protocol version is incompatible counts as no cache: nothing is sent until the fresh node.info is checked', async () => {
+    useNodes.getState().setInfo(NODE, info({ protocol_version: 9 }))
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    rpc.handlers['node.info'] = async () => {
+      await gate
+      return info()
+    }
+    fillSteps()
+    const syncing = syncNode(NODE)
+    await vi.waitFor(() => expect(rpc.methods()).toEqual(['node.info']))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(rpc.methods()).toEqual(['node.info'])
+    release()
+    await syncing
+    expect(rpc.methods()).toEqual(expect.arrayContaining(ALL_STEPS))
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ synced: true, versionMismatch: false })
+  })
+
+  it('a capability the fresh node.info no longer has: the request went out, its result is not applied', async () => {
+    useNodes.getState().setInfo(NODE, info())
+    rpc.handlers['node.info'] = () => info({ capabilities: { audit: true, blobs: false, fs: false, search: true, workspace: false } })
+    fillSteps()
+    await syncNode(NODE)
+    expect(rpc.methods()).toContain('workspace.list') // 按缓存的能力发了
+    expect(useNodes.getState().byId[NODE]!.projects).toHaveLength(0) // 新的 node.info 说没有这个能力：不落地
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ synced: true, agentsLoaded: true })
+  })
+
+  it('a capability only the fresh node.info has gets its request once node.info is in', async () => {
+    useNodes.getState().setInfo(NODE, info({ capabilities: { audit: true, blobs: false, fs: false, search: true, workspace: false } }))
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    rpc.handlers['node.info'] = async () => {
+      await gate
+      return info()
+    }
+    fillSteps()
+    const syncing = syncNode(NODE)
+    await vi.waitFor(() => expect(rpc.methods()).toEqual(['node.info', 'agent.list', 'session.list', 'permission.list', 'node.devices', 'node.enroll_list']))
+    expect(rpc.methods()).not.toContain('workspace.list') // 缓存里没有这个能力：node.info 回来之前不发
+    release()
+    await syncing
+    expect(rpc.methods()).toContain('workspace.list')
+    expect(useNodes.getState().byId[NODE]!.projects.map((p) => p.name)).toEqual(['demo'])
+  })
+
+  it('nothing is applied before the fresh node.info has been checked', async () => {
+    useNodes.getState().setInfo(NODE, info())
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    rpc.handlers['node.info'] = async () => {
+      await gate
+      return info({ protocol_version: 9 })
+    }
+    fillSteps()
+    const syncing = syncNode(NODE)
+    // 其余请求的回复都到了，只有 node.info 还压着：一个结果都不能落地
+    await vi.waitFor(() => expect(rpc.methods()).toEqual(expect.arrayContaining([...ALL_STEPS, 'workspace.list'])))
+    await new Promise((r) => setTimeout(r, 20))
+    expectNothingApplied()
+    release()
+    await syncing
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ versionMismatch: true, synced: false })
+    expectNothingApplied()
+  })
+})
+
+describe('syncNode with a cached node.info — steps that depend on a capability', () => {
+  const RICH = { audit: true, blobs: false, fs: false, search: true, workspace: true, todo: true, twin: true, rules: true } as const
+
+  beforeEach(() => {
+    useTodos.setState({ nodes: {}, outbox: [], outboxLoaded: false })
+    useTwin.setState({ nodes: {} })
+    useRules.getState().reset()
+  })
+  afterEach(() => resetRuleSync())
+
+  function fillCapabilitySteps(): void {
+    rpc.handlers['agent.list'] = () => ({ agents: [], etag: 'e' })
+    rpc.handlers['session.list'] = () => ({ sessions: [] })
+    rpc.handlers['permission.list'] = () => ({ requests: [] })
+    rpc.handlers['node.devices'] = () => ({ devices: [] })
+    rpc.handlers['node.enroll_list'] = () => ({ enrolls: [] })
+    rpc.handlers['workspace.list'] = () => ({ root: '/w', projects: [] })
+    rpc.handlers['todo.list'] = () => ({ todos: [todoItem({ id: 't1' })], has_more: false })
+    rpc.handlers['twin.get'] = () => twinValue()
+    rpc.handlers['twin.runs'] = () => ({ runs: [] })
+    rpc.handlers['twin.questions'] = () => ({ questions: [] })
+    rpc.handlers['rule.list'] = () => ({ rules: [], budget: { cap: 1000, node_bytes: 0, projects: {} } })
+  }
+
+  it('sends them in the same tick and applies their results once node.info checks out', async () => {
+    useNodes.getState().setInfo(NODE, info({ capabilities: RICH }))
+    rpc.handlers['node.info'] = () => info({ capabilities: RICH })
+    fillCapabilitySteps()
+    await syncNode(NODE)
+    expect(rpc.methods()).toEqual(expect.arrayContaining(['todo.list', 'twin.get', 'twin.runs', 'twin.questions', 'rule.list']))
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ synced: true, syncing: false, versionMismatch: false })
+    expect(Object.keys(useTodos.getState().nodes[NODE]?.items ?? {})).toEqual(['t1'])
+    expect(useTwin.getState().nodes[NODE]?.value).toMatchObject({ state: 'idle' })
+    expect(useRules.getState().nodes[NODE]?.loaded).toBe(true)
+  })
+
+  /** 压住 `node.info` 的回复；返回放行函数。 */
+  function holdInfo(result: NodeInfo): () => void {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    rpc.handlers['node.info'] = async () => {
+      await gate
+      return result
+    }
+    return release
+  }
+  const sentMutations = (): string[] => rpc.methods().filter((m) => /^(todo\.(add|update|delete)|rule\.(add|update|delete))$/.test(m))
+  const pendingTodo = (): Promise<number> => db.appendOutbox({ node_id: NODE, id: 't-out', op: { kind: 'add', params: { title: 'queued', body: '' } }, created_at: 1, state: 'pending' })
+  const pendingRule = (): Promise<void> => db.putRuleSync([{ node: NODE, rule_id: 'r-out', desired: { text: 'ask first', status: 'active', sync: 'group' }, state: 'pending' }])
+
+  it('an incompatible protocol version applies none of them, even though their replies arrived before node.info', async () => {
+    useNodes.getState().setInfo(NODE, info({ capabilities: RICH }))
+    useTodos.getState().patchNode(NODE, (n) => ({ ...n, closed: { ...n.closed, expanded: true, complete: true } }))
+    const release = holdInfo(info({ protocol_version: 9, capabilities: RICH }))
+    fillCapabilitySteps()
+    const syncing = syncNode(NODE)
+    await vi.waitFor(() => expect(rpc.methods()).toEqual(expect.arrayContaining(['twin.get', 'twin.runs', 'twin.questions', 'todo.list'])))
+    await new Promise((r) => setTimeout(r, 30)) // 回复都到了，只有 node.info 还压着
+    expect(useTodos.getState().nodes[NODE]?.items ?? {}).toEqual({})
+    expect(useTwin.getState().nodes[NODE]).toBeUndefined()
+    release()
+    await syncing
+    await new Promise((r) => setTimeout(r, 30))
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ versionMismatch: true, synced: false })
+    expect(useTodos.getState().nodes[NODE]?.items ?? {}).toEqual({})
+    expect(useTodos.getState().nodes[NODE]?.closed).toMatchObject({ expanded: true, complete: true }) // 「已关闭」没被作废、没被重翻
+    expect(rpc.calls.filter((c) => c.method === 'todo.list' && (c.params as { include_closed?: boolean }).include_closed)).toEqual([])
+    expect(useTwin.getState().nodes[NODE]).toBeUndefined()
+    expect(useRules.getState().nodes[NODE]).toBeUndefined()
+    expect(rpc.methods()).not.toContain('rule.list') // 规则排在版本检查之后
+  })
+
+  it('a pending to-do change is sent only after node.info has been checked (and the list waits for it)', async () => {
+    useNodes.getState().setInfo(NODE, info({ capabilities: RICH }))
+    await pendingTodo()
+    const release = holdInfo(info({ capabilities: RICH }))
+    fillCapabilitySteps()
+    rpc.handlers['todo.add'] = () => todoItem({ id: 't-out', title: 'queued' })
+    const syncing = syncNode(NODE)
+    await vi.waitFor(() => expect(rpc.methods()).toEqual(expect.arrayContaining(['twin.get', 'session.list'])))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(sentMutations()).toEqual([])
+    expect(rpc.methods()).not.toContain('todo.list')
+    release()
+    await syncing
+    expect(sentMutations()).toEqual(['todo.add'])
+    expect(rpc.methods().indexOf('todo.add')).toBeGreaterThan(rpc.methods().indexOf('node.info'))
+    expect(await db.listOutbox(NODE)).toEqual([])
+  })
+
+  it('a pending rule change is sent only after node.info has been checked, and rule.list comes after the replay', async () => {
+    useNodes.getState().setInfo(NODE, info({ capabilities: RICH }))
+    await pendingRule()
+    const release = holdInfo(info({ capabilities: RICH }))
+    fillCapabilitySteps()
+    rpc.handlers['rule.add'] = () => ruleItem({ id: 'r-out', text: 'ask first', status: 'active', sync: 'group' })
+    const syncing = syncNode(NODE)
+    await vi.waitFor(() => expect(rpc.methods()).toEqual(expect.arrayContaining(['twin.get', 'session.list'])))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(sentMutations()).toEqual([])
+    expect(rpc.methods()).not.toContain('rule.list')
+    release()
+    await syncing
+    expect(sentMutations()).toEqual(['rule.add'])
+    expect(rpc.methods().indexOf('rule.list')).toBeGreaterThan(rpc.methods().indexOf('rule.add'))
+    expect(await db.listRuleSync()).toEqual([])
+  })
+
+  it('a voided round (incompatible version) sends no mutation, keeps the queues and schedules no retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      useNodes.getState().setInfo(NODE, info({ capabilities: RICH }))
+      await pendingTodo()
+      await pendingRule()
+      rpc.handlers['node.info'] = () => info({ protocol_version: 9, capabilities: RICH })
+      fillCapabilitySteps()
+      await syncNode(NODE)
+      expect(useNodes.getState().byId[NODE]).toMatchObject({ versionMismatch: true })
+      await vi.advanceTimersByTimeAsync(RPC_TIMEOUT_MS + 5_000 + 1_000) // 重试定时器（如果有）到点
+      expect(sentMutations()).toEqual([])
+      expect(await db.listOutbox(NODE)).toHaveLength(1)
+      expect(await db.listRuleSync()).toHaveLength(1)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a failed node.info (link down) sends no mutation and keeps the queues', async () => {
+    useNodes.getState().setInfo(NODE, info({ capabilities: RICH }))
+    await pendingTodo()
+    await pendingRule()
+    rpc.handlers['node.info'] = () => {
+      throw new RpcCallError('offline', 'link down')
+    }
+    fillCapabilitySteps()
+    await syncNode(NODE)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(sentMutations()).toEqual([])
+    expect(await db.listOutbox(NODE)).toHaveLength(1)
+    expect(await db.listRuleSync()).toHaveLength(1)
+  })
+
+  it('a capability the fresh node.info no longer has: the request went out, its result is not applied', async () => {
+    useNodes.getState().setInfo(NODE, info({ capabilities: RICH }))
+    rpc.handlers['node.info'] = () => info({ capabilities: { audit: true, blobs: false, fs: false, search: true, workspace: true, todo: true, twin: false, rules: true } })
+    fillCapabilitySteps()
+    await syncNode(NODE)
+    expect(rpc.methods()).toContain('twin.get') // 按缓存的能力发了
+    expect(useTwin.getState().nodes[NODE]).toBeUndefined() // 新的 node.info 说没有 Twin：不落地
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ synced: true })
   })
 })
 

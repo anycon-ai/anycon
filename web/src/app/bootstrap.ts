@@ -91,6 +91,7 @@ export function startTransport(accountId: string): Promise<void> {
     void useDrafts.getState().loadAll() // 横幅里的「N 条未发送」要算上没打开过的会话
     useHub.getState().setStarted(true)
     document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('online', onOnline)
     background.arm() // 在后台标签页里打开的页面也算
     unsubBadge?.()
     // 数字和导航项是同一份模型（`features/inbox/model.ts`）：只在它的输入变了或定时器到了才重算
@@ -114,8 +115,14 @@ function onVisibility(): void {
   background.onVisibilityChange()
 }
 
+/** 浏览器的网络回来了（出隧道、Wi-Fi 切蜂窝）：断了的连接不等退避马上重连，还连着的探一下（`AnyconClient.onOnline`）。 */
+function onOnline(): void {
+  void getClient().onOnline()
+}
+
 export function stopTransport(): void {
   document.removeEventListener('visibilitychange', onVisibility)
+  window.removeEventListener('online', onOnline)
   background.dispose()
   unsubBadge?.()
   unsubBadge = null

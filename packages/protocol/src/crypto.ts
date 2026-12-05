@@ -31,7 +31,10 @@ export function rpcCompressMin(
 /** open 失败的阶段；只有解密成功后的错误会消耗接收 nonce。 */
 export class OpenError extends Error {
   override readonly name = 'OpenError'
-  constructor(message: string, readonly nonceConsumed: boolean) {
+  constructor(
+    message: string,
+    readonly nonceConsumed: boolean,
+  ) {
     super(message)
   }
 }
@@ -269,7 +272,10 @@ function wrapTransport(raw: RawTransport): Transport {
       } catch (error) {
         // Rust decrypt 对所有失败回滚 nonce；内部标记和解压错误发生在解密成功之后。
         const message = error instanceof Error ? error.message : String(error)
-        const rolledBack = message === 'decrypt failed' || message === 'malformed frame' || message.startsWith('noise: ')
+        const rolledBack =
+          message === 'decrypt failed' ||
+          message === 'malformed frame' ||
+          message.startsWith('noise: ')
         throw new OpenError(message, !rolledBack)
       }
     },

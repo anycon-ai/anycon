@@ -63,7 +63,10 @@ describe('constants.ts 与 crates/protocol 一致', () => {
   })
 
   it('追赶间隔和 daemon 观察名额与 Rust 真源一致', () => {
-    assert.equal(Number(/pub const MAX_INCREMENTAL_GAP: u64 = (\d+);/.exec(rust('session.rs'))?.[1]), MAX_INCREMENTAL_GAP)
+    assert.equal(
+      Number(/pub const MAX_INCREMENTAL_GAP: u64 = (\d+);/.exec(rust('session.rs'))?.[1]),
+      MAX_INCREMENTAL_GAP,
+    )
     const clients = readFileSync(`${repoRoot}crates/daemon/src/clients.rs`, 'utf8')
     assert.equal(Number(/pub const MAX_WATCHES: usize = (\d+);/.exec(clients)?.[1]), MAX_WATCHES)
   })

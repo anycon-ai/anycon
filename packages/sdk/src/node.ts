@@ -289,7 +289,13 @@ export class Node extends Emitter<NodeEvents> {
       for (const se of events as unknown[]) {
         if (typeof se !== 'object' || se === null) continue
         const { session_id: id, seq, event } = se as Partial<SessionEvent>
-        if (typeof id !== 'string' || typeof seq !== 'number' || typeof event !== 'object' || event === null) continue
+        if (
+          typeof id !== 'string' ||
+          typeof seq !== 'number' ||
+          typeof event !== 'object' ||
+          event === null
+        )
+          continue
         try {
           this.#sessions.get(id)?.dispatch(se as SessionEvent)
         } catch {

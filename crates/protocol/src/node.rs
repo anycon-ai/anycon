@@ -78,6 +78,9 @@ pub struct NodeCapabilities {
     /// 支持更新状态和 `node.update`。安装方式和机器级开关见 `node.info.update`。
     #[serde(default)]
     pub update: bool,
+    /// 支持 `node.update_check`（立即检查新版本）。旧 daemon 没有这个字段，读作 false。
+    #[serde(default)]
+    pub update_check: bool,
 }
 
 /// 节点的 worktree 配置（`config.toml` 的 `[worktree]`），客户端据此决定新建会话的初始选择和分支名预览。
@@ -230,6 +233,8 @@ pub enum UpdateReason {
     AlreadyRolledBack,
     UnsupportedInstallation,
     CheckFailed,
+    /// 节点关了更新检查（`update.check = false`、环境变量或开发构建）；远程设备不能代替机器的主人打开它。
+    CheckDisabled,
     DownloadFailed,
     ProvenanceFailed,
     InvalidArchive,
@@ -262,9 +267,15 @@ pub struct NodeUpdateStatus {
     pub reason: Option<UpdateReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_rollback: Option<UpdateRollback>,
+    /// 最近一次成功检查的时间；从没成功过则省略。旧 daemon 没有这个字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check_ms: Option<TimestampMs>,
+    /// 节点现在没在检查新版本（`update.check` 关着等）。旧 daemon 没有这个字段，读作 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_disabled: bool,
 }
 
-/// 更新状态变化时发送。字段缺省表示对应的 `node.info` 中也没有已知更新。
+/// 更新状态变化时发送，也是 `node.update_check` 的结果。字段缺省表示对应的 `node.info` 中也没有已知更新。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NodeUpdateChanged {
     pub update: NodeUpdateStatus,

@@ -455,7 +455,7 @@ async fn ws_session(stream: TcpStream, shared: Arc<Shared>, td: Arc<TestDaemon>,
                             };
                             my_id = id.clone();
                             shared.conns.lock().unwrap().insert(id.clone(), Conn { tx: tx.clone(), is_temp, client_confirmed: false, enroll_id: None });
-                            let ok = Control::AuthOk { device_id: id, server_time_ms: 0, peers_online: vec![], quota: None };
+                            let ok = Control::AuthOk { device_id: id, server_time_ms: 0, peers_online: vec![], quota: None, ping: false };
                             let _ = tx.send(control_bytes(1, &ok));
                         }
                         Control::EnrollBegin { node } => {

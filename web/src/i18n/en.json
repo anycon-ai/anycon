@@ -195,7 +195,7 @@
     "signOutHint": "Keeps this browser’s device key and cached sessions on this computer.",
     "signOutRemove": "Sign out and remove this device",
     "signOutRemoveHint": "Revokes this browser and deletes its keys and cached data. Use it on shared computers.",
-    "signOutFailed": "Could not sign out: {{error}}. You are still signed in.",
+    "signOutFailed": "Could not sign out. You are still signed in. Reason: {{error}}",
     "signedOutKept": "Signed out. This browser still keeps its device key and cached sessions. On a shared computer, use “Sign out and remove this device”.",
     "newInProject": "New session in {{project}}",
     "pinSidebar": "Pin sidebar (Ctrl+B)",
@@ -2390,6 +2390,10 @@
     "updateReleaseNotes": "Release notes",
     "update": {
       "install": "Update now",
+      "check": "Check for updates",
+      "checking": "Checking…",
+      "lastChecked": "Last checked {{time}}",
+      "checkOff": "Update checks are turned off on this node. To turn them on, run this on the machine:",
       "noKnownRelease": "No newer release is known.",
       "autoOn": "Automatic updates are on. To turn them off, run this on the machine:",
       "autoOff": "Automatic updates are off. To turn them on, run this on the machine:",
@@ -2424,6 +2428,7 @@
         "busy": "An update is already in progress.",
         "already_rolled_back": "This version was rolled back. Retry it with anycon update on the machine.",
         "unsupported_installation": "This installation does not support self-update.",
+        "check_disabled": "Update checks are turned off on this node.",
         "check_failed": "Could not check for a newer release.",
         "download_failed": "Could not download the GitHub release.",
         "provenance_failed": "Could not verify the release provenance. Check the system clock and upgrade manually if verification still fails.",
@@ -2444,7 +2449,7 @@
     "removeConfirmTitle": "Remove “{{name}}”?",
     "removeConfirmBody": "The hub stops routing to this node and drops all of its pairings; this browser forgets it. Projects and session history on that machine are not deleted. To use it again, run `anycon init --force` on it and pair again.",
     "removed": "Removed {{name}}.",
-    "removeFailed": "Could not remove the node: {{error}}. Nothing was changed; try again.",
+    "removeFailed": "Could not remove the node. Nothing was changed; try again. Reason: {{error}}",
     "longCode": "Long code (16 characters)",
     "longCodeHint": "Safer when you pair through a hub you do not run. Turn it off for a short code that is easier to type.",
     "tabEnroll": "Access",
@@ -2467,7 +2472,7 @@
     "revokeBody": "The device loses access immediately and has to pair again.",
     "revokeNodeBody": "The hub stops routing to this node and drops all of its pairings; this browser forgets it. Projects and session history on that machine are not deleted. To use it again, run `anycon init --force` on it and pair again.",
     "revokeSelf": "This is the browser you are using. You will have to pair it again.",
-    "revokeFailed": "Could not revoke the device: {{error}}. It may still be able to connect — try again.",
+    "revokeFailed": "Could not revoke the device. It may still be able to connect — try again. Reason: {{error}}",
     "revokedOffline": "{{count}} node(s) were offline and still hold this device’s key. The hub no longer routes to it; remove it from their device list once they are back."
   },
   "settings": {
@@ -3076,7 +3081,7 @@
       "not_paired": "The hub says this browser is no longer paired with {{node}}. Pair it again.",
       "thisNode": "this node"
     },
-    "syncFailed": "Could not fully sync with the node: {{error}}. What you see may be out of date."
+    "syncFailed": "Could not fully sync with “{{node}}”. What you see may be out of date. Reason: {{error}}"
   },
   "agentError": {
     "rewind_resume_rejected": "Claude Code could not resume at the saved position. Rewind to an earlier message to replace that position. Rewinding to the first message of a new conversation starts a fresh Claude Code session.",
@@ -3114,8 +3119,8 @@
     "confirm": "Sign out and remove",
     "retry": "Try again",
     "force": "Remove local data anyway",
-    "errorHub": "The hub did not revoke this device: {{error}}. Nothing was deleted. Try again, or remove the local data anyway (the device will stay registered on the hub until you revoke it from another browser).",
-    "errorLogout": "Signing out failed: {{error}}. Nothing was deleted.",
+    "errorHub": "The hub did not revoke this device. Nothing was deleted. Try again, or remove the local data anyway (the device will stay registered on the hub until you revoke it from another browser). Reason: {{error}}",
+    "errorLogout": "Signing out failed. Nothing was deleted. Reason: {{error}}",
     "reportSkipped": "{{count}} node(s) were offline, so they still hold this browser’s key. The hub no longer routes to it; remove it from their device list when they are back.",
     "continue": "Continue",
     "errorNodes": "These nodes could not revoke this browser: {{nodes}}. Nothing else was changed and nothing was deleted, so you can try again when they are online. If you remove the local data anyway, those nodes keep this browser’s key until you remove it from their device list."

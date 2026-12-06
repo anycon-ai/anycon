@@ -958,6 +958,10 @@
               },
               "type": "array"
             },
+            "ping": {
+              "description": "这个 hub 会回应 [`Control::Ping`]。旧 hub 没有这个字段（反序列化为 false），\n它会丢弃无法解码的控制消息，所以客户端只在它为 true 时才发 `ping`。",
+              "type": "boolean"
+            },
             "quota": {
               "anyOf": [
                 {
@@ -1506,6 +1510,44 @@
           "required": [
             "type",
             "device_token"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "D→H：连接探测。hub 原样回 [`Control::Pong`]（带同一个 `id`）。浏览器发不了 WebSocket ping，\nWeb 客户端用它确认到 hub 的连接还活着；只在 `auth_ok.ping` 为 true 时才发。",
+          "properties": {
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "ping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "H→D：[`Control::Ping`] 的回应，`id` 原样回显。",
+          "properties": {
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "pong",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
           ],
           "type": "object"
         }
@@ -4065,6 +4107,11 @@
           "description": "支持更新状态和 `node.update`。安装方式和机器级开关见 `node.info.update`。",
           "type": "boolean"
         },
+        "update_check": {
+          "default": false,
+          "description": "支持 `node.update_check`（立即检查新版本）。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
         "workspace": {
           "description": "有 workspace（文件夹即项目）。SDK 节点可能没有。",
           "type": "boolean"
@@ -4884,7 +4931,7 @@
       "type": "object"
     },
     "NodeUpdateChanged": {
-      "description": "更新状态变化时发送。字段缺省表示对应的 `node.info` 中也没有已知更新。",
+      "description": "更新状态变化时发送，也是 `node.update_check` 的结果。字段缺省表示对应的 `node.info` 中也没有已知更新。",
       "properties": {
         "update": {
           "$ref": "#/definitions/NodeUpdateStatus"
@@ -4909,6 +4956,19 @@
       "properties": {
         "auto": {
           "type": "boolean"
+        },
+        "check_disabled": {
+          "description": "节点现在没在检查新版本（`update.check` 关着等）。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
+        "last_check_ms": {
+          "description": "最近一次成功检查的时间；从没成功过则省略。旧 daemon 没有这个字段。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "last_rollback": {
           "anyOf": [
@@ -12806,26 +12866,35 @@
       "type": "string"
     },
     "UpdateReason": {
-      "enum": [
-        "remote_disabled",
-        "no_update",
-        "busy",
-        "already_rolled_back",
-        "unsupported_installation",
-        "check_failed",
-        "download_failed",
-        "provenance_failed",
-        "invalid_archive",
-        "version_probe_failed",
-        "install_failed",
-        "interrupted",
-        "startup_failed",
-        "health_timeout",
-        "snapshot_failed",
-        "restore_failed",
-        "unknown"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "remote_disabled",
+            "no_update",
+            "busy",
+            "already_rolled_back",
+            "unsupported_installation",
+            "check_failed",
+            "download_failed",
+            "provenance_failed",
+            "invalid_archive",
+            "version_probe_failed",
+            "install_failed",
+            "interrupted",
+            "startup_failed",
+            "health_timeout",
+            "snapshot_failed",
+            "restore_failed",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "check_disabled",
+          "description": "节点关了更新检查（`update.check = false`、环境变量或开发构建）；远程设备不能代替机器的主人打开它。",
+          "type": "string"
+        }
+      ]
     },
     "UpdateRollback": {
       "properties": {
@@ -14669,6 +14738,12 @@
       "name": "node.update",
       "params": null,
       "result": "NodeUpdateStatus"
+    },
+    {
+      "direction": "request",
+      "name": "node.update_check",
+      "params": null,
+      "result": "NodeUpdateChanged"
     },
     {
       "direction": "notification",

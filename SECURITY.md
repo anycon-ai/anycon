@@ -38,7 +38,7 @@
 - 订阅本仓库的 Security Advisories
 - 关注 GitHub Releases（RSS：`https://github.com/anycon-ai/anycon/releases.atom`）
 - 安全修复会同时发布补丁版本并在 release note 顶部标注
-- daemon 的更新检查（缺省开，[ADR-57](docs/decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)）大约每天一次向 anycon.ai 询问最新版本，有新版本时 `anycon doctor` 和 Web UI 节点设置的「关于」里会提示，并附 GitHub 发布页的链接。它只告诉你有新版本，不说明是不是安全修复，也不下载、不安装；关掉了它的（关法见下面「已知限制」里的「更新检查让项目方看到你的 IP」），靠上面三条
+- daemon 的更新检查（缺省开，[ADR-57](docs/decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)）大约每天一次向 anycon.ai 询问最新版本（已配对设备也可以在检查开着时从节点设置请求立即检查，每分钟最多一次），有新版本时 `anycon doctor` 和 Web UI 节点设置的「关于」里会提示，并附 GitHub 发布页的链接。它只告诉你有新版本，不说明是不是安全修复，也不下载、不安装；关掉了它的（关法见下面「已知限制」里的「更新检查让项目方看到你的 IP」），靠上面三条
 
 ## 威胁模型
 
@@ -94,6 +94,6 @@ Claude Code 的文件检查点缺省开启。Claude Code 在本机配置目录�
 
 **元数据。** hub 看得到谁连谁、什么时候、多大的信封、连接来自哪个 IP（库里只存前缀：每台设备最近一次被看到时的 IPv4 /24 或 IPv6 /48，浏览器登录会话和审计记录里也是这种前缀）、设备名和账号标识（显示名、绑定的邮箱，以及关联的 GitHub / Google 身份的提供方和稳定用户 ID——不存用户名、头像和 access token）、账号的配额用量和最近一次被看到的时间；开着预览时还有预览 label、令牌的申请和预览连接的流量。压缩消息的大小也反映内容的可压缩程度，相关侧信道和缓解措施见 [架构 § 5.6](docs/architecture.md#56-威胁模型)。anycon 不做流量混淆。账号被删除后，hub 上与它有关的设备、身份和审计记录一并删除，只留一条没有 IP 的删除记录。
 
-**更新检查让项目方看到你的 IP。** daemon 的定期更新检查缺省开启，每天向 `https://anycon.ai/releases.json` 请求一次。请求只带版本、系统和架构（User-Agent），没有账号、设备、节点或安装标识，也没有会话内容。anycon.ai 和它前面的网络服务商（目前是 Cloudflare）看得到 IP 地址、时间和 User-Agent。项目把访问日志留至多 30 天，用于按国家、版本和平台计算活跃 daemon，之后只留计数。可在本机设 `[update] check = false` 或 `ANYCON_UPDATE_CHECK=0` 关闭定期检查。本机 `anycon update` / `anycon update --check` 是显式请求，即使定期检查关闭也会联系 anycon.ai。
+**更新检查让项目方看到你的 IP。** daemon 的定期更新检查缺省开启，每天向 `https://anycon.ai/releases.json` 请求一次。请求只带版本、系统和架构（User-Agent），没有账号、设备、节点或安装标识，也没有会话内容。anycon.ai 和它前面的网络服务商（目前是 Cloudflare）看得到 IP 地址、时间和 User-Agent。项目把访问日志留至多 30 天，用于按国家、版本和平台计算活跃 daemon，之后只留计数。可在本机设 `[update] check = false` 或 `ANYCON_UPDATE_CHECK=0` 关闭定期检查。已配对设备也可以在节点设置里点「检查更新」（`node.update_check`）让 daemon 立即请求一次：只在这台机器的定期检查开着时可用（关着时被拒绝，远程设备不能替机器的主人打开它），每分钟最多真正请求一次，请求内容和定期检查相同。本机 `anycon update` / `anycon update --check` 是显式请求，即使定期检查关闭也会联系 anycon.ai。
 
 **安装更新会联系 GitHub。** 自动安装缺省关闭。仅当开启自动安装且检查到了新版，或本机用户、获准的已配对设备触发安装时，有独立安装标记的 daemon 才会下载 GitHub 资产（daemon 没在跑时由本机 CLI 安装）。GitHub 及其下载主机看得到 IP、时间和请求的版本。安装信任本仓库的 release 工作流（能改它或推版本标签的人）、GitHub Actions 的 OIDC、Sigstore public-good 实例。anycon.ai 被入侵可以压住更新、报一个假的更高版本并诱导下载请求，自动开启时最多让节点安装真实存在、校验通过且版本更高的正式发布。已配对设备被入侵时，`remote = true` 允许触发安装节点已知的最新正式版，不另做版本检查。这两条更新入口只安装校验通过且更高的版本。已配对设备不能通过节点设置接口修改 `auto`、`check` 或 `remote`。它也能开会话，让 agent 以节点用户身份运行命令，见 [architecture.md § 5.6](docs/architecture.md#56-威胁模型)。校验使用内置信任根，不联系 Rekor 或在线刷新信任根。

@@ -797,7 +797,7 @@ mod tests {
     ) -> impl FnOnce(Vec<String>, usize) -> Control + 'a {
         move |peers_online, connections| {
             seen.set(connections);
-            Control::AuthOk { device_id: id.into(), server_time_ms: 0, peers_online, quota: None }
+            Control::AuthOk { device_id: id.into(), server_time_ms: 0, peers_online, quota: None, ping: true }
         }
     }
 
@@ -825,7 +825,13 @@ mod tests {
     }
 
     fn auth_ok(id: &str) -> impl FnOnce(Vec<String>) -> Control + '_ {
-        move |peers_online| Control::AuthOk { device_id: id.into(), server_time_ms: 0, peers_online, quota: None }
+        move |peers_online| Control::AuthOk {
+            device_id: id.into(),
+            server_time_ms: 0,
+            peers_online,
+            quota: None,
+            ping: true,
+        }
     }
 
     /// 取出队列里已经入队的控制消息。

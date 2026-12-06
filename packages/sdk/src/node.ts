@@ -433,6 +433,14 @@ export class Node extends Emitter<NodeEvents> {
     return this.call(METHODS.NODE_UPDATE, {})
   }
 
+  /** 立即检查新版本（`node.update_check`）；节点关了更新检查时是 `forbidden`（`data.reason = check_disabled`）。 */
+  async updateCheck(): Promise<NodeUpdateChanged> {
+    const result = await this.call(METHODS.NODE_UPDATE_CHECK, {})
+    if (this.#info)
+      this.#info = { ...this.#info, ...result, update_available: result.update_available }
+    return result
+  }
+
   readonly agents = {
     /** `agent.list`，带 etag 缓存；`refresh` 强制重探。 */
     list: async (options: { refresh?: boolean } = {}): Promise<AgentInfo[]> => {

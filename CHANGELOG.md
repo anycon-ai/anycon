@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [0.5.2] - 2026-12-05
+
+### Added
+
+- Check for updates from the Web UI: node settings > About > Updates has a "Check for updates" button that makes the node look for a new release right away, and shows when it last checked. A paired device can request this through the new `node.update_check` method (advertised by `capabilities.update_check`) only while the node's `update.check` is on, at most once a minute; with checks off the row shows how to turn them on instead. `NodeUpdateStatus` gains `last_check_ms` and `check_disabled`, and `UpdateReason` gains `check_disabled`.
+
+### Changed
+
+- Web: the foreground connection check now pings the hub instead of asking one node for its info, and waits up to 15 seconds for the answer (it was 5). A node that does not answer, such as one still running an older daemon, no longer makes the page drop the hub connection and re-handshake every node. A hub that does not announce `ping` is not probed.
+- Protocol: new hub-level control messages `ping { id }` (device to hub) and `pong { id }` (hub to device, echoes the id), and `auth_ok.ping`, which is `true` when the hub answers `ping`. Clients must only send `ping` when `auth_ok.ping` is `true`; older hubs ignore unknown control messages.
+
+### Fixed
+
+- Web: the "could not fully sync" toast names the node, and error messages that ended with the error text followed by a full stop no longer show doubled punctuation (sign-out, remove node, revoke device and the remove-this-device dialog).
+- Web: an identical toast that is already showing is no longer stacked; the repeat replaces it (and is still announced to screen readers).
+
 ## [0.5.1] - 2026-12-05
 
 ### Changed
@@ -490,6 +506,7 @@ First public release.
 - Every artifact ships its third-party license notices.
 
 [Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.5.0...HEAD
+[0.5.2]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.2
 [0.5.1]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.1
 [0.5.0]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.0
 [0.4.9]: https://github.com/anycon-ai/anycon/releases/tag/v0.4.9

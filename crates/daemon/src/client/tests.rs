@@ -127,7 +127,8 @@ async fn evil_hub(junk_ack: bool) -> (String, tokio::task::JoinHandle<()>) {
                         device_id: me.clone(),
                         server_time_ms: 0,
                         peers_online: vec![],
-                        quota: None
+                        quota: None,
+                        ping: false,
                     }),
                     Control::PairJoin { .. } => {
                         send_ctl!(Control::PairMatched { peer: "host-temp".into(), role: PairRole::Joiner })

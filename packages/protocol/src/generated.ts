@@ -43,6 +43,11 @@ export type Control =
        * 已配对且当前在线的对端。
        */
       peers_online: string[];
+      /**
+       * 这个 hub 会回应 [`Control::Ping`]。旧 hub 没有这个字段（反序列化为 false），
+       * 它会丢弃无法解码的控制消息，所以客户端只在它为 true 时才发 `ping`。
+       */
+      ping?: boolean;
       quota?: Quota | null;
       server_time_ms: number;
       type: "auth_ok";
@@ -163,6 +168,14 @@ export type Control =
   | {
       device_token: string;
       type: "token_rotated";
+    }
+  | {
+      id: number;
+      type: "ping";
+    }
+  | {
+      id: number;
+      type: "pong";
     };
 export type AuthFailReason = "invalid" | "revoked" | "version" | "quota" | "protocol" | "suspended" | "unknown";
 /**
@@ -596,23 +609,26 @@ export type Kind = "handshake" | "data" | "notify" | "control";
  */
 export type OwnerConfirmStatus = "ready" | "unset" | "untrusted";
 export type UpdateReason =
-  | "remote_disabled"
-  | "no_update"
-  | "busy"
-  | "already_rolled_back"
-  | "unsupported_installation"
-  | "check_failed"
-  | "download_failed"
-  | "provenance_failed"
-  | "invalid_archive"
-  | "version_probe_failed"
-  | "install_failed"
-  | "interrupted"
-  | "startup_failed"
-  | "health_timeout"
-  | "snapshot_failed"
-  | "restore_failed"
-  | "unknown";
+  | (
+      | "remote_disabled"
+      | "no_update"
+      | "busy"
+      | "already_rolled_back"
+      | "unsupported_installation"
+      | "check_failed"
+      | "download_failed"
+      | "provenance_failed"
+      | "invalid_archive"
+      | "version_probe_failed"
+      | "install_failed"
+      | "interrupted"
+      | "startup_failed"
+      | "health_timeout"
+      | "snapshot_failed"
+      | "restore_failed"
+      | "unknown"
+    )
+  | "check_disabled";
 export type UpdateManagedBy =
   "installer" | "homebrew" | "cargo" | "dev" | "readonly" | "unmanaged" | "root" | "unsupported" | "unknown";
 export type UpdatePhase =
@@ -2377,6 +2393,10 @@ export interface NodeCapabilities {
    */
   update?: boolean;
   /**
+   * 支持 `node.update_check`（立即检查新版本）。旧 daemon 没有这个字段，读作 false。
+   */
+  update_check?: boolean;
+  /**
    * 有 workspace（文件夹即项目）。SDK 节点可能没有。
    */
   workspace: boolean;
@@ -2400,6 +2420,14 @@ export interface NodeTransportSettings {
 }
 export interface NodeUpdateStatus {
   auto: boolean;
+  /**
+   * 节点现在没在检查新版本（`update.check` 关着等）。旧 daemon 没有这个字段，读作 false。
+   */
+  check_disabled?: boolean;
+  /**
+   * 最近一次成功检查的时间；从没成功过则省略。旧 daemon 没有这个字段。
+   */
+  last_check_ms?: number | null;
   last_rollback?: UpdateRollback | null;
   managed_by: UpdateManagedBy;
   phase: UpdatePhase;
@@ -2673,7 +2701,7 @@ export interface NodeTwinLinkCodeResult {
   expires_ms: number;
 }
 /**
- * 更新状态变化时发送。字段缺省表示对应的 `node.info` 中也没有已知更新。
+ * 更新状态变化时发送，也是 `node.update_check` 的结果。字段缺省表示对应的 `node.info` 中也没有已知更新。
  */
 export interface NodeUpdateChanged {
   update: NodeUpdateStatus;

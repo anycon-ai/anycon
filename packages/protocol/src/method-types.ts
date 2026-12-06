@@ -199,6 +199,7 @@ import type {
 export interface RequestMethods {
   'node.info': { params: Empty; result: NodeInfo }
   'node.update': { params: Empty; result: NodeUpdateStatus }
+  'node.update_check': { params: Empty; result: NodeUpdateChanged }
   'node.devices': { params: Empty; result: NodeDevicesResult }
   'node.revoke_device': { params: NodeRevokeDeviceParams; result: Empty }
   'node.pair_begin': { params: NodePairBeginParams; result: NodePairBeginResult }

@@ -11,12 +11,12 @@ export const PAIR_ACK_TIMEOUT_MS = 30_000
 export const DUPLICATE_PEER_ONLINE_MS = 1_000
 
 // 连接探测（spec/web.md § 6.4）：一条开着但已经死掉的连接（换了网络、进了隧道又出来，浏览器还替它回着 ping）只有主动问一句才发现得了。
-/** 页面一直待在前台时：这么久没有收到任何一帧就向一条就绪的节点发 `node.info` 探一下。收到任何一帧都重新数。 */
+/** 页面一直待在前台时：这么久没有收到任何一帧就向 hub 发一个 `ping` 探一下（hub 的 `auth_ok.ping` 为 true 才探）。收到任何一帧都重新数。 */
 export const IDLE_PROBE_MS = 30_000
-/** 页面刚回到前台时：这么久之内收到过帧就不打扰节点（切出去看一眼又回来的页面不需要探测）。 */
+/** 页面刚回到前台时：这么久之内收到过帧就不打扰 hub（切出去看一眼又回来的页面不需要探测）。 */
 export const VISIBLE_PROBE_IDLE_MS = 20_000
-/** 探测用的 `node.info` 这么久没有回音，就判定这条连接已经死了、强制重连。 */
-export const PROBE_TIMEOUT_MS = 5_000
+/** 探测用的 `ping` 这么久没有等到 hub 的 `pong`（期间也没收到任何帧），就判定这条连接已经死了、强制重连。 */
+export const PROBE_TIMEOUT_MS = 15_000
 
 // device token 轮换（spec/web.md § 6.4，docs/spec/hub.md § 5）
 /** device token 签发超过这么久就请求 hub 轮换。 */

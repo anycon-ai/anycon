@@ -662,7 +662,7 @@ export class FakeDaemon {
         rules: true,
         rule_extract: true,
         twin: true,
-        ...(this.opts.update ? { update: true } : {}),
+        ...(this.opts.update ? { update: true, update_check: true } : {}),
       },
       attachment_limits: {
         max_bytes: this.maxAttachmentBytes,
@@ -678,6 +678,16 @@ export class FakeDaemon {
         this.#notifyAll('node.update_changed', { update })
         return update
       })
+    }
+    if (this.opts.update) {
+      on('node.update_check', () => ({
+        update: { ...this.opts.update, last_check_ms: 1_700_000_000_000 },
+        update_available: {
+          latest: '9.0.0',
+          url: 'https://github.com/anycon-ai/anycon/releases/tag/v9.0.0',
+          checked_at_ms: 1_700_000_000_000,
+        },
+      }))
     }
     on<{ if_none_match?: string | null; refresh?: boolean }, unknown>('agent.list', (p) =>
       p.if_none_match === 'etag-1' && !p.refresh

@@ -152,6 +152,10 @@ pub enum Control {
         peers_online: Vec<DeviceId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         quota: Option<Quota>,
+        /// 这个 hub 会回应 [`Control::Ping`]。旧 hub 没有这个字段（反序列化为 false），
+        /// 它会丢弃无法解码的控制消息，所以客户端只在它为 true 时才发 `ping`。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ping: bool,
     },
     /// H→D，随后 hub 关闭连接。
     AuthFail { reason: AuthFailReason },
@@ -236,6 +240,11 @@ pub enum Control {
     RotateToken {},
     /// H→D：轮换后的新设备 token，只传这一次。客户端要先把它（和签发时间）持久化，再用它重连。
     TokenRotated { device_token: String },
+    /// D→H：连接探测。hub 原样回 [`Control::Pong`]（带同一个 `id`）。浏览器发不了 WebSocket ping，
+    /// Web 客户端用它确认到 hub 的连接还活着；只在 `auth_ok.ping` 为 true 时才发。
+    Ping { id: u64 },
+    /// H→D：[`Control::Ping`] 的回应，`id` 原样回显。
+    Pong { id: u64 },
 }
 
 /// WebSocket close code。

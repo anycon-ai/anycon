@@ -328,6 +328,7 @@ async fn flaky_node_hub(
                                 server_time_ms: 0,
                                 peers_online: vec![node_id.clone()],
                                 quota: None,
+                                ping: false,
                             },
                         )
                         .unwrap(),

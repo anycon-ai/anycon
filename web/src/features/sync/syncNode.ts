@@ -199,7 +199,10 @@ export async function syncNode(nodeId: string): Promise<void> {
     console.warn(`anycon: syncing node ${nodeId.slice(0, 8)} failed`, e)
     const linkDown = e instanceof RpcCallError && (e.kind === 'offline' || e.kind === 'closed' || e.kind === 'undeliverable')
     useNodes.getState().patch(nodeId, { syncing: false, ...(linkDown ? {} : { syncFailed: true }) })
-    if (!linkDown) toast.error(i18n.t('errors.syncFailed', { error: describeError(e, i18n.t.bind(i18n)) }))
+    if (!linkDown) {
+      const node = useNodes.getState().byId[nodeId]?.name || nodeId.slice(0, 8)
+      toast.error(i18n.t('errors.syncFailed', { node, error: describeError(e, i18n.t.bind(i18n)) }))
+    }
   }
 }
 

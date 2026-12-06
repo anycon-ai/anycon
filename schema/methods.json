@@ -18,6 +18,12 @@
     "result": "NodeUpdateStatus"
   },
   {
+    "direction": "request",
+    "name": "node.update_check",
+    "params": null,
+    "result": "NodeUpdateChanged"
+  },
+  {
     "direction": "notification",
     "name": "node.update_changed",
     "params": "NodeUpdateChanged",

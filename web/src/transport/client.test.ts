@@ -826,8 +826,8 @@ describe('AnyconClient — page in the background (spec/web.md § 7)', () => {
 
 describe('AnyconClient — the network comes back (window `online`) and the foreground probe (spec/web.md § 6.4)', () => {
   const TIMERS = ['setTimeout', 'clearTimeout', 'Date'] as const
-  /** 假 daemon 收到的 `node.info` 次数。 */
-  const probes = (hub: FakeHub): number => hub.received.filter((m) => 'method' in m && m.method === 'node.info').length
+  /** 假 hub 收到的 `ping` 次数（探测问的是 hub，不是节点）。 */
+  const probes = (hub: FakeHub): number => hub.pings.length
   /** 一帧无害的流量：任何收到的帧都会重新数探测的 30 秒（用它把计时的起点钉住）。 */
   const frame = async (hub: FakeHub): Promise<void> => {
     hub.socket.deliver(makeEnvelope(DAEMON_ID, CLIENT_ID, 'notify', 999, encode({ category: 'security', session_id: null })))
@@ -895,9 +895,10 @@ describe('AnyconClient — the network comes back (window `online`) and the fore
     t.client.stop()
   })
 
-  it('online while connected probes the node, and a probe that times out forces a reconnect', async () => {
+  it('online while connected pings the hub, and a probe that times out forces a reconnect', async () => {
     vi.useFakeTimers({ toFake: [...TIMERS] })
-    const hub = new FakeHub() // 不回 `node.info`：探测超时
+    const hub = new FakeHub() // 不回 `pong`：探测超时
+    hub.answerPings = false
     const t = setup({ hub })
     await t.client.start('acct1')
     await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
@@ -914,9 +915,10 @@ describe('AnyconClient — the network comes back (window `online`) and the fore
     t.client.stop()
   })
 
-  it('a frame that arrives while the probe is waiting keeps the connection (the reply may just be queued behind a sync burst)', async () => {
+  it('a frame that arrives while the probe is waiting keeps the connection (the pong may just be queued behind a sync burst)', async () => {
     vi.useFakeTimers({ toFake: [...TIMERS] })
-    const hub = new FakeHub() // 不回 `node.info`
+    const hub = new FakeHub() // 不回 `pong`
+    hub.answerPings = false
     const t = setup({ hub })
     await t.client.start('acct1')
     await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
@@ -928,19 +930,13 @@ describe('AnyconClient — the network comes back (window `online`) and the fore
     await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS)
     await probing
     await vi.advanceTimersByTimeAsync(1)
-    expect(FakeSocket.instances).toHaveLength(1) // 没回音也不重连
+    expect(FakeSocket.instances).toHaveLength(1) // 没有 pong 也不重连
     t.client.stop()
   })
 
-  it('a probe that fails with anything other than a timeout does not reconnect', async () => {
+  it('a pong that arrives keeps the connection, and probing resumes after the next idle period', async () => {
     vi.useFakeTimers({ toFake: [...TIMERS] })
-    const hub = new FakeHub({
-      rpc: {
-        'node.info': () => {
-          throw new FakeRpcError('unsupported')
-        },
-      },
-    })
+    const hub = new FakeHub()
     const t = setup({ hub })
     await t.client.start('acct1')
     await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
@@ -949,12 +945,66 @@ describe('AnyconClient — the network comes back (window `online`) and the fore
     await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS + PROBE_TIMEOUT_MS + 10)
     expect(probes(hub)).toBe(1)
     expect(FakeSocket.instances).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS)
+    expect(probes(hub)).toBe(2)
+    expect(FakeSocket.instances).toHaveLength(1)
+    t.client.stop()
+  })
+
+  it('a node that never answers RPCs does not cause any reconnect', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub({ rpc: { 'node.info': () => new Promise(() => {}) } }) // 节点永远不回
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    await frame(hub)
+
+    await t.client.onOnline()
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS * 3 + PROBE_TIMEOUT_MS)
+    expect(probes(hub)).toBeGreaterThanOrEqual(2)
+    expect(FakeSocket.instances).toHaveLength(1)
+    t.client.stop()
+  })
+
+  it('a hub that does not announce `ping` is never pinged and never reconnected', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub()
+    hub.pingSupported = false
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+    await frame(hub)
+
+    await t.client.onOnline()
+    await t.client.onVisible()
+    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS * 4)
+    expect(probes(hub)).toBe(0)
+    expect(FakeSocket.instances).toHaveLength(1)
+    t.client.stop()
+  })
+
+  it('a pending ping is dropped when the socket closes: no reconnect on top of the one already happening', async () => {
+    vi.useFakeTimers({ toFake: [...TIMERS] })
+    const hub = new FakeHub()
+    hub.answerPings = false
+    const t = setup({ hub })
+    await t.client.start('acct1')
+    await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
+
+    const probing = t.client.onOnline()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(probes(hub)).toBe(1)
+    hub.socket.serverClose(1006)
+    await probing
+    await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS * 2)
+    expect(FakeSocket.instances.length).toBeLessThanOrEqual(2)
     t.client.stop()
   })
 
   it('online can fire repeatedly: no second probe while one is in flight', async () => {
     vi.useFakeTimers({ toFake: [...TIMERS] })
     const hub = new FakeHub()
+    hub.answerPings = false
     const t = setup({ hub })
     await t.client.start('acct1')
     await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
@@ -1033,7 +1083,7 @@ describe('AnyconClient — the network comes back (window `online`) and the fore
     t.client.stop()
   })
 
-  it('does not probe when no node link is ready', async () => {
+  it('probes the hub even when no node link is ready', async () => {
     vi.useFakeTimers({ toFake: [...TIMERS] })
     const hub = new FakeHub()
     hub.daemonOnline = false
@@ -1042,14 +1092,15 @@ describe('AnyconClient — the network comes back (window `online`) and the fore
     await vi.waitFor(() => expect(t.nodeStates.at(-1)?.conn).toBe('peer_offline'))
 
     await t.client.onOnline()
-    await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS * 2)
-    expect(probes(hub)).toBe(0)
+    expect(probes(hub)).toBe(1)
     expect(hub.dataFrames).toHaveLength(0)
+    expect(FakeSocket.instances).toHaveLength(1)
     t.client.stop()
   })
 
   it('does not probe while a pairing is in progress', async () => {
-    const hub = new FakeHub() // 不回 `node.info`：探测会超时
+    const hub = new FakeHub() // 不回 `pong`：探测会超时
+    hub.answerPings = false
     hub.pairCodeOk = 'ABCD2345'
     hub.ackMode = 'none' // 配对卡在等 `pair.ack`：之后一直处于配对中
     const t = setup({ hub })
@@ -1067,7 +1118,8 @@ describe('AnyconClient — the network comes back (window `online`) and the fore
 
   it('a probe that times out forces a reconnect, and nothing probes again while the first one is still waiting', async () => {
     vi.useFakeTimers({ toFake: [...TIMERS] })
-    const hub = new FakeHub() // 不回 `node.info`
+    const hub = new FakeHub() // 不回 `pong`
+    hub.answerPings = false
     const t = setup({ hub })
     await t.client.start('acct1')
     await vi.waitFor(() => expect(t.client.isReady(DAEMON_ID)).toBe(true))
@@ -1075,7 +1127,7 @@ describe('AnyconClient — the network comes back (window `online`) and the fore
 
     await vi.advanceTimersByTimeAsync(IDLE_PROBE_MS)
     expect(probes(hub)).toBe(1)
-    // 探测还在等回音的这 5 秒里又触发一次（`online`）：不会再发一条
+    // 探测还在等回音的这 15 秒里又触发一次（`online`）：不会再发一条
     const again = t.client.onOnline()
     await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS)
     await again

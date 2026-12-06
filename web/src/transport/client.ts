@@ -30,7 +30,6 @@ import { decodeNotifyBody } from './notifyBody'
 import { nextPaint } from './paint'
 import { EnvelopeSender } from './sender'
 import { tokenRotationDue } from './tokenRotation'
-import type { RpcCallError } from './rpcClient'
 import { decodeControl, decodeEnvelope, decodeFrame, decodeRpc, encodeControl, encodeEnvelope, isRpcNotification, makeEnvelope, Reassembler, type Envelope } from './wire'
 
 // ---- 对外类型 ----
@@ -255,6 +254,12 @@ export class AnyconClient {
   private probeTimer: ReturnType<typeof setTimeout> | null = null
   /** 探测在途：同一时刻只探一个（`online` 可能连着来，探测定时器也可能刚好到点）。 */
   private probing = false
+  /** 这条连接的 hub 在 `auth_ok` 里声明了会回应 `ping`（新连接清零）；旧 hub 会丢掉它不认识的控制消息，没声明就不探测。 */
+  private hubPing = false
+  /** 探测用的 `ping` id（单调递增）。 */
+  private pingId = 0
+  /** 在途的 `ping`：收到同 id 的 `pong`、或连接关闭时结算。 */
+  private pendingPing: { id: number; settle: (got: boolean) => void } | null = null
   /** 页面在后台满 30 秒、主动断开了 hub 连接（`suspendForBackground`）：不重连，直到回到前台（`onVisible`）或用户操作。 */
   private suspended = false
   /** 出站信封：重发缓冲、`backpressure` 暂停 + 升序重发、`rate_limited` 暂停（见 sender.ts）。 */
@@ -542,6 +547,8 @@ export class AnyconClient {
     this.authTimer = this.stableTimer = null
     this.clearRotateTimer()
     this.clearProbeTimer()
+    this.hubPing = false
+    this.pendingPing?.settle(false)
     this.sender.clear()
     this.onlinePeers.clear()
     for (const l of this.links.values()) l.hubDown()
@@ -674,28 +681,36 @@ export class AnyconClient {
   }
 
   /**
-   * 向一条就绪的节点发 `node.info`，看这条连接是不是还活着：`PROBE_TIMEOUT_MS` 之内没有回音、而且这期间一帧都没收到，才强制重连
-   * （只有超时算连接死了；别的错误——链路自己断了、对端不认这个方法——各有各的处理，不在这里重连）。
+   * 向 hub 发 `ping { id }`，等同 id 的 `pong`，看这条连接是不是还活着（浏览器发不了 WebSocket ping）：
+   * `PROBE_TIMEOUT_MS` 之内没有 `pong`、而且这期间一帧都没收到，才强制重连；收到了别的帧就当它还活着。
+   * 探测的是到 hub 的连接，和任何节点是否就绪、是否响应无关。hub 没有在 `auth_ok` 里声明 `ping`（旧版本）时不探测，返回 false。
    * `idleMs` 是「多久没收到帧才值得探」：探测定时器排好的那一轮传 0（它已经等够了），回到前台时传 `VISIBLE_PROBE_IDLE_MS`。
    * 同一时刻只有一个探测在途；正在配对 / 接入时不探：强制重连会把进行中的握手掐断（和 `suspendForBackground` 同一条理由）。
    */
   private async probe(idleMs: number): Promise<boolean> {
     if (this.probing) return true // 在途的那一个收尾时会自己重新排
-    if (!this.started || this.suspended || this.pairing) return false
-    if (!this.ws || this.hubMachine.phase !== 'hub_authed') return false
+    if (!this.started || this.suspended || this.pairing || this.enrollRun) return false
+    if (!this.ws || this.hubMachine.phase !== 'hub_authed' || !this.hubPing) return false
     if (!this.pageVisible() || (idleMs > 0 && Date.now() - this.lastFrameAt < idleMs)) return false
-    const ready = [...this.links.values()].find((l) => l.ready)
-    if (!ready) return false
-    this.probing = true
+    const id = ++this.pingId
+    const ws = this.ws
     const framesAtSend = this.frameCount
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const answered = new Promise<boolean>((resolve) => {
+      this.pendingPing = { id, settle: resolve }
+      timer = setTimeout(() => resolve(false), PROBE_TIMEOUT_MS)
+    })
+    this.probing = true
     try {
-      await ready.request('node.info', {}, PROBE_TIMEOUT_MS)
-    } catch (e) {
-      // 探测期间还在收帧（它排在重连之后那一串同步请求后面，慢链路上一轮要好几秒）：连接是活的，不重连
-      if ((e as RpcCallError).kind === 'timeout' && this.frameCount === framesAtSend) this.forceReconnect()
+      if (!this.rawSend(makeEnvelope('', '', 'control', ++this.seq, encodeControl({ type: 'ping', id })))) return false
+      const got = await answered
+      // 没有 pong，但等待期间还在收帧：连接是活的，不重连；发 ping 的那条 socket 已经关了 / 被换掉，也不重连新的那条
+      if (!got && this.ws === ws && this.frameCount === framesAtSend) this.forceReconnect()
     } finally {
+      if (timer) clearTimeout(timer)
+      this.pendingPing = null
       this.probing = false
-      if (this.ws) this.armProbe() // 没收到帧、也没重连（比如链路自己断了）时，定时器已经用掉了：重新开始数；已经断开就不排
+      if (this.ws) this.armProbe() // 没收到帧、也没重连时，定时器已经用掉了：重新开始数；已经断开就不排
     }
     return true
   }
@@ -907,8 +922,12 @@ export class AnyconClient {
 
   private onControl(msg: Control): void {
     switch (msg.type) {
+      case 'pong':
+        if (this.pendingPing?.id === msg.id) this.pendingPing.settle(true)
+        return
       case 'auth_ok': {
         mark('hub.auth_ok')
+        this.hubPing = msg.ping === true
         if (this.authTimer) clearTimeout(this.authTimer)
         this.authTimer = null
         this.deviceId = msg.device_id

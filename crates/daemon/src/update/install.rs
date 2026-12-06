@@ -47,6 +47,8 @@ impl State {
             version: self.version.clone(),
             reason: self.reason,
             last_rollback: self.last_rollback.clone(),
+            last_check_ms: None,
+            check_disabled: false,
         }
     }
 }
@@ -110,6 +112,9 @@ pub fn reason_message(reason: UpdateReason) -> &'static str {
         UpdateReason::AlreadyRolledBack => "this version was rolled back; retry it locally with anycon update",
         UpdateReason::UnsupportedInstallation => "this installation cannot update itself",
         UpdateReason::CheckFailed => "could not check anycon.ai for a newer release",
+        UpdateReason::CheckDisabled => {
+            "update checks are turned off on this machine; run `anycon config set update.check true` there to turn them on"
+        }
         UpdateReason::DownloadFailed => "could not download the GitHub release assets",
         UpdateReason::ProvenanceFailed => "could not verify GitHub build provenance; check the system clock and upgrade manually if verification still fails",
         UpdateReason::InvalidArchive => "the release archive has unexpected contents",
@@ -389,8 +394,16 @@ impl Installer {
         })
     }
 
+    /// 安装状态（不含检查器的字段，离线路径也用它）。daemon 里对外发的状态走 [`Installer::status_in`]。
     pub fn status(&self, cfg: &Config) -> NodeUpdateStatus {
         self.state.lock().unwrap().status(cfg, self.managed_by())
+    }
+
+    /// 带上更新检查器的字段（`last_check_ms`、`check_disabled`）的完整状态。
+    pub fn status_in(&self, ctx: &crate::Ctx) -> NodeUpdateStatus {
+        let mut status = self.status(&ctx.config.get());
+        ctx.updates.fill_status(&mut status);
+        status
     }
 
     fn managed_by(&self) -> UpdateManagedBy {
@@ -408,8 +421,7 @@ impl Installer {
 
     pub fn publish(&self, ctx: &crate::Ctx) {
         let mut published = self.published.lock().unwrap();
-        let change =
-            NodeUpdateChanged { update: self.status(&ctx.config.get()), update_available: ctx.updates.available() };
+        let change = NodeUpdateChanged { update: self.status_in(ctx), update_available: ctx.updates.available() };
         if published.as_ref() != Some(&change) {
             *published = Some(change.clone());
             ctx.clients.broadcast(anycon_protocol::methods::NODE_UPDATE_CHANGED, change);
@@ -477,7 +489,7 @@ impl Installer {
         let version_string = version.to_string();
         self.reserve(trigger, &version_string)?;
         self.publish(ctx);
-        let status = self.status(&cfg);
+        let status = self.status_in(ctx);
         #[cfg(all(
             any(target_os = "macos", target_os = "linux"),
             any(target_arch = "x86_64", target_arch = "aarch64")

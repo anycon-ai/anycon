@@ -23,6 +23,17 @@ import { cleanHintText } from '@/lib/hint'
 import { inboxUrl, twinInboxUrl } from './pushText'
 import { handleSecurityEvent } from './securityEvent'
 
+/** 把更新状态（`node.update_changed` 通知，或 `node.update_check` 的结果，形状相同）写进节点缓存的 `node.info`。 */
+export function applyUpdateChanged(nodeId: string, change: Partial<NodeUpdateChanged> | null | undefined): void {
+  const nodes = useNodes.getState()
+  const info = nodes.byId[nodeId]?.info
+  if (info && change?.update && typeof change.update.phase === 'string') {
+    nodes.patch(nodeId, {
+      info: { ...info, update: change.update, update_available: change.update_available },
+    })
+  }
+}
+
 export function handleNotification(nodeId: string, method: string, params: unknown): void {
   switch (method) {
     case 'session.event': {
@@ -137,14 +148,7 @@ export function handleNotification(nodeId: string, method: string, params: unkno
       handleSecurityEvent(nodeId, params)
       return
     case 'node.update_changed': {
-      const change = params as Partial<NodeUpdateChanged> | null
-      const nodes = useNodes.getState()
-      const info = nodes.byId[nodeId]?.info
-      if (info && change?.update && typeof change.update.phase === 'string') {
-        nodes.patch(nodeId, {
-          info: { ...info, update: change.update, update_available: change.update_available },
-        })
-      }
+      applyUpdateChanged(nodeId, params as Partial<NodeUpdateChanged> | null)
       return
     }
     case 'agent.changed': {

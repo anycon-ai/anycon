@@ -7,6 +7,8 @@ pub const PAIR_ACK: &str = "pair.ack";
 // node
 pub const NODE_INFO: &str = "node.info";
 pub const NODE_UPDATE: &str = "node.update";
+/// 立即向 anycon.ai 查一次新版本（ADR-57）；只在节点的 `update.check` 开着时可用，60 秒内最多真正请求一次。
+pub const NODE_UPDATE_CHECK: &str = "node.update_check";
 pub const NODE_UPDATE_CHANGED: &str = "node.update_changed";
 pub const NODE_DEVICES: &str = "node.devices";
 pub const NODE_REVOKE_DEVICE: &str = "node.revoke_device";
@@ -271,6 +273,7 @@ pub const REGISTRY: &[MethodSpec] = &[
     notif(PAIR_ACK, "PairAck"),
     req(NODE_INFO, None, Some("NodeInfo")),
     req(NODE_UPDATE, None, Some("NodeUpdateStatus")),
+    req(NODE_UPDATE_CHECK, None, Some("NodeUpdateChanged")),
     notif(NODE_UPDATE_CHANGED, "NodeUpdateChanged"),
     req(NODE_DEVICES, None, Some("NodeDevicesResult")),
     req(NODE_REVOKE_DEVICE, Some("NodeRevokeDeviceParams"), None),

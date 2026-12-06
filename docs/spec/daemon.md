@@ -1949,7 +1949,7 @@ ExtractRun {
 
 ## 24. 更新检查
 
-决定和取舍见 [ADR-57](../decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)。daemon 大约每天问一次 anycon.ai 有没有新的正式版本，有就提示。缺省关闭自动安装。发布安装脚本装的 daemon 可由机器主人开启自动安装，也能由本机 CLI 或已配对设备触发，见 [ADR-70](../decisions.md#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚)。只有 daemon 定期检查。`anycon update` 可显式检查一次，哪怕 `check = false`。
+决定和取舍见 [ADR-57](../decisions.md#adr-57-daemon-每天向-anyconai-检查一次新版本只提示不下载)。daemon 大约每天问一次 anycon.ai 有没有新的正式版本，有就提示。缺省关闭自动安装。发布安装脚本装的 daemon 可由机器主人开启自动安装，也能由本机 CLI 或已配对设备触发，见 [ADR-70](../decisions.md#adr-70-daemon-更新用-github-来源证明离线校验并在启动失败时回滚)。定期检查由 daemon 做。`anycon update` 可显式检查一次，哪怕 `check = false`。已配对设备可经 `node.update_check` 请求立即检查（§ 24.6）。
 
 ### 24.1 请求
 
@@ -2001,6 +2001,7 @@ macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）的独立 `anycon` 二进制
 
 - 自动安装只在 `auto = true` 且检查已发现更新时尝试。
 - 本机 `anycon update` 检查一次，由用户确认（`-y` 跳过确认）。`--check` 只显示。`--now` 允许带着活跃工作重启。daemon 在线时从本机 socket 触发，离线时 CLI 拿到单实例锁后自己安装，下一次启动由旧版监督。
+- 远程 `node.update_check`（`capabilities.update_check`）：空参数，让 daemon 立即做一次和定期检查完全相同的检查（`check_now`：更新状态文件、`update_available`、广播 `node.update_changed`，对开着 `auto` 的节点也和每日检查一样进入自动安装流程）。规则：`update.check` 关着（含环境变量和开发构建）→ `forbidden`，`data.reason = check_disabled`，不碰网络，远程设备不能越过机器主人的开关；Twin 设备被白名单挡掉；`last_attempt_ms`（定期或手动、成功或失败）在 60 秒内就不再请求，直接返回当前状态；请求失败 → `internal`，`data.reason = check_failed`。结果是 `{ update, update_available? }`，`update.last_check_ms` 是最近一次成功检查的时间，`update.check_disabled` 表示检查关着。这个方法在 `runs_detached` 里，最长等检查器的 10 秒超时，不堵同一客户端后面的请求。只读，不记审计，只有一行带设备 id 的 info 日志
 - 远程 `node.update` 只接受空参数，只装 `node.info.update_available` 指出的正式版。不另发检查。拒绝 `remote = false`、Twin 设备、没有已知新版、不可自更新、已有更新在跑等情况。接受的触发记审计。
 
 `node.info.update` 和 `node.update_changed` 报告安装方式、两个开关、下载、校验、等空闲、安装、回滚中、已回滚、成功和失败及原因。安装和回滚状态在 `update-install.json`，同一节点一次只有一个更新。停止重试的原因见 § 24.8。Twin 设备收不到这些状态或通知。

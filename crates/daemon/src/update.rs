@@ -56,6 +56,8 @@ pub const ENV_SWITCH: &str = "ANYCON_UPDATE_CHECK";
 
 /// 整次请求（DNS、连接、TLS、请求、读完回应体）的超时。
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// 远程触发的检查和上一次检查（任何一次）之间的最小间隔。
+const REMOTE_CHECK_MIN_GAP_MS: u64 = 60_000;
 /// 回应体上限。
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
 /// 两次成功检查之间至少隔多久。
@@ -444,9 +446,30 @@ impl UpdateChecker {
         available_from(&self.state(), RUNNING_VERSION)
     }
 
+    /// 给对外的更新状态补上检查器知道的两项：最近一次成功检查的时间、检查是否关着。
+    pub fn fill_status(&self, status: &mut anycon_protocol::NodeUpdateStatus) {
+        status.last_check_ms = self.state().last_success_ms;
+        status.check_disabled = self.off_reason().is_some();
+    }
+
     /// 做一次检查并更新状态。返回这次得到的版本。
     pub async fn check_now(&self) -> Result<Version, CheckError> {
         let _lock = self.checks.lock().await;
+        self.check_locked().await
+    }
+
+    /// 远程「检查更新」：拿到检查锁之后再看节流，所以并发的请求、或碰上正在进行的定期检查，都只会请求一次。
+    /// 任何一次检查（定期或手动、成功或失败）60 秒内都不再请求。返回 `Ok(true)` = 这次真的请求了。
+    pub(crate) async fn check_now_unless_recent(&self) -> Result<bool, CheckError> {
+        let _lock = self.checks.lock().await;
+        if self.state().last_attempt_ms.is_some_and(|t| now_ms().saturating_sub(t) < REMOTE_CHECK_MIN_GAP_MS) {
+            return Ok(false);
+        }
+        self.check_locked().await.map(|_| true)
+    }
+
+    /// `check_now` 的本体；调用者必须已经持有 `self.checks`。
+    async fn check_locked(&self) -> Result<Version, CheckError> {
         let url = self.url().ok_or(CheckError::BadUrl)?.to_string();
         let r = fetch_latest(&url, self.opts.timeout).await;
         let now = now_ms();

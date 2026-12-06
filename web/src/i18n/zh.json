@@ -2362,6 +2362,10 @@
     "updateReleaseNotes": "发布说明",
     "update": {
       "install": "立即更新",
+      "check": "检查更新",
+      "checking": "正在检查…",
+      "lastChecked": "上次检查：{{time}}",
+      "checkOff": "这个节点关闭了更新检查。要打开，在节点机器上运行：",
       "noKnownRelease": "没有已知的更新版本。",
       "autoOn": "自动更新已开启。要关闭，在节点机器上运行：",
       "autoOff": "自动更新已关闭。要打开，在节点机器上运行：",
@@ -2396,6 +2400,7 @@
         "busy": "已有更新正在进行。",
         "already_rolled_back": "这个版本已回滚。在节点机器上运行 anycon update 可重试。",
         "unsupported_installation": "这种安装方式不支持自更新。",
+        "check_disabled": "这个节点关闭了更新检查。",
         "check_failed": "无法检查新版本。",
         "download_failed": "无法下载 GitHub 发布文件。",
         "provenance_failed": "无法校验发布的来源证明。请检查系统时间，若仍无法校验，请手动升级。",

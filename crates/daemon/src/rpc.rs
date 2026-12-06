@@ -79,7 +79,9 @@ fn update_error(error: crate::update::InstallError) -> RpcError {
         UpdateReason::Busy => ErrorCode::Busy,
         UpdateReason::NoUpdate => ErrorCode::NotFound,
         UpdateReason::UnsupportedInstallation => ErrorCode::Unsupported,
-        UpdateReason::RemoteDisabled | UpdateReason::AlreadyRolledBack => ErrorCode::Forbidden,
+        UpdateReason::RemoteDisabled | UpdateReason::CheckDisabled | UpdateReason::AlreadyRolledBack => {
+            ErrorCode::Forbidden
+        }
         _ => ErrorCode::Internal,
     };
     let mut result = err(code, error.to_string());
@@ -194,6 +196,7 @@ impl Rpc {
                     info.update_available = None;
                     info.update = None;
                     info.capabilities.update = false;
+                    info.capabilities.update_check = false;
                 }
                 ok(info)
             }
@@ -204,6 +207,26 @@ impl Rpc {
                 ok(c.installer
                     .trigger(c, caller, crate::update::Trigger::Remote, c.updates.known_version())
                     .map_err(update_error)?)
+            }
+            methods::NODE_UPDATE_CHECK => {
+                if !p.is_null() && !p.as_object().is_some_and(serde_json::Map::is_empty) {
+                    return Err(err(ErrorCode::Invalid, "node.update_check takes no parameters"));
+                }
+                // 机器的主人关了检查，远程设备不能替他打开：不碰网络
+                if c.updates.off_reason().is_some() {
+                    return Err(update_error(crate::update::install_error(
+                        anycon_protocol::UpdateReason::CheckDisabled,
+                    )));
+                }
+                // 60 秒内（定期或手动）查过就只回当前状态；节流在检查器的锁里判断，并发的请求只会请求一次
+                tracing::info!(device = %caller.device_id, "remote update check requested");
+                c.updates.check_now_unless_recent().await.map_err(|_| {
+                    update_error(crate::update::install_error(anycon_protocol::UpdateReason::CheckFailed))
+                })?;
+                ok(anycon_protocol::NodeUpdateChanged {
+                    update: c.installer.status_in(c),
+                    update_available: c.updates.available(),
+                })
             }
             local_methods::UPDATE_CHECK | local_methods::UPDATE => {
                 if !caller.local {
@@ -1012,6 +1035,7 @@ impl Rpc {
                 judge_backends: true,
                 preview_ports_admin: true,
                 update: true,
+                update_check: true,
             },
             started_at_ms: c.started_at_ms,
             attachment_limits: Some(NodeAttachmentLimits {
@@ -1032,7 +1056,7 @@ impl Rpc {
                 }
             }),
             update_available: c.updates.available(),
-            update: Some(c.installer.status(&c.config.get())),
+            update: Some(c.installer.status_in(c)),
             judge: Some(c.judge.info()),
             twin_accept_links: c.config.get().twin.accept_links,
         }
@@ -1058,6 +1082,8 @@ impl Rpc {
 fn runs_detached(req: &RpcRequest) -> bool {
     match req.method.as_str() {
         methods::AGENT_DIAGNOSE | methods::NODE_DOCTOR => true,
+        // 向 anycon.ai 取版本号最长等检查器的超时：不堵同一客户端后面的请求
+        methods::NODE_UPDATE_CHECK => true,
         // `lsof` / `ps` 子进程（每条最多 3 秒）：不能把同一客户端后面的请求堵住
         methods::PREVIEW_PORTS => true,
         // 原生会话发现要读磁盘或等待查询进程；导入在返回前也要完成发现。

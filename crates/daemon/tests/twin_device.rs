@@ -38,6 +38,7 @@ const ALLOWED: &[(&str, Scope)] = &[
 /// 测试失败：先决定它进不进 `ALLOWED`，进了要写清它只碰什么、加一条归属检查；不进就加到这里。
 const DENIED: &[&str] = &[
     methods::NODE_UPDATE,
+    methods::NODE_UPDATE_CHECK,
     methods::NODE_DEVICES,
     methods::NODE_REVOKE_DEVICE,
     methods::NODE_PAIR_BEGIN,

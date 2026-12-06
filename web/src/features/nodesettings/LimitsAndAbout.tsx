@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import type { NodeInfo, NodeStats, NodeUpdateStatus, UpdateReason } from '@/protocol'
+import type { NodeInfo, NodeStats, NodeUpdateChanged, NodeUpdateStatus, UpdateReason } from '@/protocol'
 import { useRemoveNode } from '@/api/queries'
 import { describeError } from '@/lib/errors'
-import { formatBytes, formatDateTime, formatDuration } from '@/lib/format'
+import { applyUpdateChanged } from '@/features/sync/notifications'
+import { RpcCallError } from '@/transport/rpcClient'
+import { formatBytes, formatDateTime, formatDuration, formatRelative } from '@/lib/format'
 import { warnOnError } from '@/lib/log'
 import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
@@ -79,14 +81,15 @@ function validUpdate(info: NodeInfo | undefined): { latest: string; url: string 
 }
 
 /**
- * 「更新」一行：节点的更新检查（ADR-57）知道有更新的版本时，显示版本号和发布页链接。没有时不显示这一行：
- * `node.info` 不区分「已是最新」和「检查关着」，详情在节点的 `anycon doctor` 里。
+ * 「更新」一行：节点的更新检查（ADR-57）知道有更新的版本时，显示版本号和发布页链接。没有已知新版本时写明这一点；
+ * 旧 daemon 的 `node.info` 不区分「已是最新」和「检查关着」（详情在节点的 `anycon doctor` 里），新 daemon 用 `update.check_disabled` 区分。
  */
 function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeId: string; online: boolean }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const u = validUpdate(info)
   const status = info?.update
   const [pending, setPending] = useState(false)
+  const [checking, setChecking] = useState(false)
   if (!u && !status) return null
   const managed = status?.managed_by === 'installer'
   const busy = status && ['downloading', 'verifying', 'waiting_for_idle', 'installing', 'rolling_back'].includes(status.phase)
@@ -113,6 +116,17 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
       toast.error(describeError(error, t))
     } finally {
       setPending(false)
+    }
+  }
+  const canCheck = !!info?.capabilities.update_check && !status?.check_disabled
+  const check = async () => {
+    setChecking(true)
+    try {
+      applyUpdateChanged(nodeId, await rpc().request<NodeUpdateChanged>(nodeId, 'node.update_check', {}))
+    } catch (error: unknown) {
+      toast.error(error instanceof RpcCallError && error.reason ? reasonText(error.reason as UpdateReason) : describeError(error, t))
+    } finally {
+      setChecking(false)
     }
   }
   return (
@@ -163,6 +177,29 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
             </span>
           ) : null}
           {blocked ? <span className="text-fg-muted">{t('nodeSettings.update.reasons.already_rolled_back')}</span> : null}
+          {status.last_check_ms ? (
+            <span className="text-fg-muted" data-testid="node-update-last-check">
+              {t('nodeSettings.update.lastChecked', { time: formatRelative(status.last_check_ms, i18n.language) })}
+            </span>
+          ) : null}
+          {status.check_disabled ? (
+            <span className="flex flex-col items-end gap-1 text-fg-muted" data-testid="node-update-check-off">
+              {t('nodeSettings.update.checkOff')}
+              <MachineCommand command="anycon config set update.check true" />
+            </span>
+          ) : null}
+          {canCheck ? (
+            <Button
+              variant="outline"
+              size="sm"
+              loading={checking}
+              disabled={!online || checking}
+              onClick={() => void check()}
+              data-testid="node-update-check"
+            >
+              {t(checking ? 'nodeSettings.update.checking' : 'nodeSettings.update.check')}
+            </Button>
+          ) : null}
           <Button
             variant="outline"
             size="sm"

@@ -40,6 +40,7 @@ export const METHODS = {
   // node
   NODE_INFO: 'node.info',
   NODE_UPDATE: 'node.update',
+  NODE_UPDATE_CHECK: 'node.update_check',
   NODE_UPDATE_CHANGED: 'node.update_changed',
   NODE_DEVICES: 'node.devices',
   NODE_REVOKE_DEVICE: 'node.revoke_device',

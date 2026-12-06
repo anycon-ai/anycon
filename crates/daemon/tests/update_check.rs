@@ -28,6 +28,8 @@ async fn fake_site(body: &'static str) -> (String, std::sync::Arc<std::sync::ato
                     Ok(n) => buf.extend_from_slice(&chunk[..n]),
                 }
             }
+            // 回应慢一点，让并发的请求有机会重叠
+            tokio::time::sleep(Duration::from_millis(150)).await;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
@@ -160,6 +162,119 @@ async fn local_check_bypasses_the_switch_without_enabling_remote_install() {
     let err = remote.call::<NodeUpdateStatus>(&td, methods::NODE_UPDATE, json!({})).await.unwrap_err();
     assert_eq!(err.stable_code(), Some(ErrorCode::Unsupported));
     assert_eq!(err.data.unwrap().reason.as_deref(), Some("unsupported_installation"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    td.shutdown().await;
+}
+
+fn remote_web() -> anycon_daemon::clients::Caller {
+    anycon_daemon::clients::Caller {
+        device_id: "paired-web".into(),
+        device_name: "Web".into(),
+        kind: DeviceKind::Web,
+        local: false,
+    }
+}
+
+#[tokio::test]
+async fn a_remote_check_fetches_once_and_reports_the_result() {
+    use std::sync::atomic::Ordering;
+
+    let (url, hits) = fake_site(r#"{"latest":"99.3.0"}"#).await;
+    // 定期检查推迟到测试之后，这里只数手动触发的请求
+    let td = TestDaemon::start_with_update_check(UpdateCheckOptions {
+        first_delay: Some(Duration::from_secs(600)),
+        ..opts(url)
+    })
+    .await;
+    let mut c = td.client_as(remote_web());
+    let info: NodeInfo = c.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
+    assert!(info.capabilities.update_check);
+    let update = info.update.unwrap();
+    assert!(update.last_check_ms.is_none() && !update.check_disabled);
+
+    let r: NodeUpdateChanged = c.call(&td, methods::NODE_UPDATE_CHECK, json!({})).await.unwrap();
+    assert_eq!(r.update_available.as_ref().map(|u| u.latest.as_str()), Some("99.3.0"));
+    assert!(r.update.last_check_ms.is_some());
+    assert!(!r.update.check_disabled);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // 60 秒内再点：不再请求，状态照旧
+    let again: NodeUpdateChanged = c.call(&td, methods::NODE_UPDATE_CHECK, json!({})).await.unwrap();
+    assert_eq!(again, r);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // node.info 里也是同一份
+    let info: NodeInfo = c.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
+    assert_eq!(info.update, Some(r.update));
+    assert_eq!(info.update_available.map(|u| u.latest), Some("99.3.0".to_string()));
+
+    let err = c.call::<NodeUpdateChanged>(&td, methods::NODE_UPDATE_CHECK, json!({"x": 1})).await.unwrap_err();
+    assert_eq!(err.stable_code(), Some(ErrorCode::Invalid));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_remote_check_respects_the_owners_switch() {
+    use std::sync::atomic::Ordering;
+
+    let (url, hits) = fake_site(r#"{"latest":"99.3.0"}"#).await;
+    let td = TestDaemon::start_with_update_check(UpdateCheckOptions {
+        first_delay: Some(Duration::from_secs(600)),
+        ..opts(url)
+    })
+    .await;
+    anycon_daemon::config::set_value(&td.paths, "update.check", "false").unwrap();
+    td.ctx.config.reload().unwrap();
+    let mut c = td.client_as(remote_web());
+    let err = c.call::<NodeUpdateChanged>(&td, methods::NODE_UPDATE_CHECK, json!({})).await.unwrap_err();
+    assert_eq!(err.stable_code(), Some(ErrorCode::Forbidden));
+    assert_eq!(err.data.unwrap().reason.as_deref(), Some("check_disabled"));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let info: NodeInfo = c.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
+    assert!(info.update.unwrap().check_disabled);
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_remote_check_is_an_error_and_still_throttles() {
+    use std::sync::atomic::Ordering;
+
+    let (url, hits) = fake_site("not json").await;
+    let td = TestDaemon::start_with_update_check(UpdateCheckOptions {
+        first_delay: Some(Duration::from_secs(600)),
+        ..opts(url)
+    })
+    .await;
+    let mut c = td.client_as(remote_web());
+    let err = c.call::<NodeUpdateChanged>(&td, methods::NODE_UPDATE_CHECK, json!({})).await.unwrap_err();
+    assert_eq!(err.data.unwrap().reason.as_deref(), Some("check_failed"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    // 失败的尝试也算：60 秒内不再请求，回当前状态（没有成功过 → 没有 last_check_ms）
+    let r: NodeUpdateChanged = c.call(&td, methods::NODE_UPDATE_CHECK, json!({})).await.unwrap();
+    assert!(r.update.last_check_ms.is_none() && r.update_available.is_none());
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_remote_checks_fetch_once() {
+    use std::sync::atomic::Ordering;
+
+    let (url, hits) = fake_site(r#"{"latest":"99.3.0"}"#).await;
+    let td = TestDaemon::start_with_update_check(UpdateCheckOptions {
+        first_delay: Some(Duration::from_secs(600)),
+        ..opts(url)
+    })
+    .await;
+    let mut a = td.client_as(remote_web());
+    let mut b = td.client_as(remote_web());
+    let (ra, rb) = tokio::join!(
+        a.call::<NodeUpdateChanged>(&td, methods::NODE_UPDATE_CHECK, json!({})),
+        b.call::<NodeUpdateChanged>(&td, methods::NODE_UPDATE_CHECK, json!({})),
+    );
+    let (ra, rb) = (ra.unwrap(), rb.unwrap());
+    assert_eq!(ra.update_available.map(|u| u.latest), Some("99.3.0".to_string()));
+    assert_eq!(rb.update_available.map(|u| u.latest), Some("99.3.0".to_string()));
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     td.shutdown().await;
 }

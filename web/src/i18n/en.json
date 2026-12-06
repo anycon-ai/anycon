@@ -2390,6 +2390,10 @@
     "updateReleaseNotes": "Release notes",
     "update": {
       "install": "Update now",
+      "check": "Check for updates",
+      "checking": "Checking…",
+      "lastChecked": "Last checked {{time}}",
+      "checkOff": "Update checks are turned off on this node. To turn them on, run this on the machine:",
       "noKnownRelease": "No newer release is known.",
       "autoOn": "Automatic updates are on. To turn them off, run this on the machine:",
       "autoOff": "Automatic updates are off. To turn them on, run this on the machine:",
@@ -2424,6 +2428,7 @@
         "busy": "An update is already in progress.",
         "already_rolled_back": "This version was rolled back. Retry it with anycon update on the machine.",
         "unsupported_installation": "This installation does not support self-update.",
+        "check_disabled": "Update checks are turned off on this node.",
         "check_failed": "Could not check for a newer release.",
         "download_failed": "Could not download the GitHub release.",
         "provenance_failed": "Could not verify the release provenance. Check the system clock and upgrade manually if verification still fails.",

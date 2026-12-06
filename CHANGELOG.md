@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Check for updates from the Web UI: node settings > About > Updates has a "Check for updates" button that makes the node look for a new release right away, and shows when it last checked. A paired device can request this through the new `node.update_check` method (advertised by `capabilities.update_check`) only while the node's `update.check` is on, at most once a minute; with checks off the row shows how to turn them on instead. `NodeUpdateStatus` gains `last_check_ms` and `check_disabled`, and `UpdateReason` gains `check_disabled`.
+
 ### Changed
 
 - Web: the foreground connection check now pings the hub instead of asking one node for its info, and waits up to 15 seconds for the answer (it was 5). A node that does not answer, such as one still running an older daemon, no longer makes the page drop the hub connection and re-handshake every node. A hub that does not announce `ping` is not probed.

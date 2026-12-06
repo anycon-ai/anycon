@@ -42,6 +42,11 @@ const NOT_CALLED: &[(&str, &str)] = &[
          tests/update_check.rs covers the RPC rejection paths, and NodeInfo exercises the same NodeUpdateStatus schema",
     ),
     (
+        methods::NODE_UPDATE_CHECK,
+        "the fixture has the update check off, so the call is rejected; tests/update_check.rs deserializes its result \
+         as NodeUpdateChanged (`a_remote_check_fetches_once_and_reports_the_result`)",
+    ),
+    (
         methods::NODE_TWIN_LINK_CODE,
         "needs a hub connection (the code is registered with the hub); tests/twin_link.rs validates its result \
          against NodeTwinLinkCodeResult (the test whose name starts with `a_twin_link_code_pairs_a_twin_device`)",

@@ -2,11 +2,13 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { RpcCallError } from '@/transport/rpcClient'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeUpdateAvailable, NodeUpdateStatus } from '@/protocol'
 import { nodeEntry, nodeInfo } from '@/test/factories'
 import { mockRouter } from '@/test/routerMock'
 import { useNodes } from '@/stores/nodes'
+import { useUi } from '@/stores/ui'
 
 const h = vi.hoisted(() => ({ navigate: vi.fn(), request: vi.fn() }))
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), h.navigate, { node: 'nnnnnnnn' }))
@@ -16,10 +18,10 @@ import { AboutTab } from './LimitsAndAbout'
 
 const NODE = 'n'.repeat(32)
 
-function mount(update?: NodeUpdateAvailable, status?: NodeUpdateStatus, online = false, platform = 'linux-x86_64') {
+function mount(update?: NodeUpdateAvailable, status?: NodeUpdateStatus, online = false, platform = 'linux-x86_64', canCheck = false) {
   // 节点离线：不去取 node.stats，只看 node.info 里已有的内容
   useNodes.setState({
-    byId: { [NODE]: nodeEntry({ id: NODE, conn: online ? 'ready' : 'peer_offline', info: nodeInfo({ version: '0.3.1', platform, update_available: update, update: status }) }) },
+    byId: { [NODE]: nodeEntry({ id: NODE, conn: online ? 'ready' : 'peer_offline', info: nodeInfo({ version: '0.3.1', platform, update_available: update, update: status, capabilities: { ...nodeInfo().capabilities, update_check: canCheck } }) }) },
     order: [NODE],
     loaded: true,
   })
@@ -146,5 +148,49 @@ describe('about: update notice', () => {
     expect(screen.getByText('Update status is unknown.')).toBeInTheDocument()
     expect(screen.getByText('Update reason is unknown.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
+  })
+
+  describe('check for updates', () => {
+    it('is not offered by an old daemon', () => {
+      mount(undefined, idle, true)
+      expect(screen.queryByRole('button', { name: 'Check for updates' })).toBeNull()
+      expect(screen.queryByTestId('node-update-last-check')).toBeNull()
+    })
+
+    it('checks now, stores the result and enables the install button', async () => {
+      let resolve: (v: unknown) => void = () => {}
+      h.request.mockImplementation((_n: string, method: string) =>
+        method === 'node.update_check'
+          ? new Promise((r) => (resolve = r))
+          : Promise.resolve({ uptime_ms: 0, db_bytes: 0, disk_free_bytes: 0 }),
+      )
+      mount(undefined, idle, true, 'linux-x86_64', true)
+      expect(screen.getByRole('button', { name: 'Update now' })).toBeDisabled()
+      await userEvent.click(screen.getByRole('button', { name: 'Check for updates' }))
+      expect(h.request).toHaveBeenCalledWith(NODE, 'node.update_check', {})
+      expect(screen.getByRole('button', { name: 'Checking…' })).toBeDisabled()
+      resolve({ update: { ...idle, last_check_ms: Date.now() }, update_available: good })
+      await waitFor(() => expect(screen.getByTestId('node-update')).toHaveTextContent('v0.4.0 is available.'))
+      expect(screen.getByTestId('node-update-last-check')).toHaveTextContent('Last checked')
+      expect(screen.getByRole('button', { name: 'Update now' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Check for updates' })).toBeEnabled()
+    })
+
+    it('shows the daemon reason when the check fails', async () => {
+      h.request.mockRejectedValue(
+        new RpcCallError('rpc', 'x', { code: -32000, message: 'x', data: { code: 'internal', reason: 'check_failed' } }),
+      )
+      mount(undefined, idle, true, 'linux-x86_64', true)
+      await userEvent.click(screen.getByRole('button', { name: 'Check for updates' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Check for updates' })).toBeEnabled())
+      expect(useUi.getState().toasts.map((x) => x.text)).toContain('Could not check for a newer release.')
+    })
+
+    it('gives the command to turn the check on instead of a button when the node has it off', () => {
+      mount(undefined, { ...idle, check_disabled: true }, true, 'linux-x86_64', true)
+      expect(screen.queryByRole('button', { name: 'Check for updates' })).toBeNull()
+      expect(screen.getByTestId('node-update-check-off')).toHaveTextContent('Update checks are turned off on this node.')
+      expect(screen.getByText('anycon config set update.check true')).toBeInTheDocument()
+    })
   })
 })

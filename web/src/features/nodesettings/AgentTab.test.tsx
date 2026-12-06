@@ -4,10 +4,11 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ConfigChange, ConfigItem, NodeSetConfigParams } from '@/protocol'
-import { codexAgent, mockAgent, nodeEntry } from '@/test/factories'
+import { codexAgent, codexNotAuthenticated, mockAgent, nodeEntry } from '@/test/factories'
 import { FakeRpc } from '@/test/fakeRpc'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
+import { usePrefs } from '@/stores/prefs'
 import { AgentTab } from './AgentTab'
 
 const NODE = 'n'.repeat(32)
@@ -30,6 +31,7 @@ beforeEach(() => {
     for (const ch of (p as NodeSetConfigParams).changes as ConfigChange[]) items = items.map((i) => (i.key === ch.key ? { ...i, value: ch.value } : i))
     return { items }
   }
+  usePrefs.setState({ agentCollapsed: [] })
   useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents: [mockAgent(), codexAgent()] }) }, order: [NODE], loaded: true })
 })
 afterEach(() => setRpc(null))
@@ -113,5 +115,86 @@ describe('node settings: agents that are not installed', () => {
     render(<AgentTab nodeId={NODE} />)
     expect(screen.queryByTestId('agent-card')).toBeNull()
     expect(screen.getByTestId('agent-missing')).toBeInTheDocument()
+  })
+
+  it('collapses per agent: the head keeps name, status and driver, the body is hidden, the choice is remembered and restored', async () => {
+    const user = userEvent.setup()
+    const { unmount } = render(<AgentTab nodeId={NODE} />)
+    const mock = card('mock')
+    const toggle = within(mock).getByTestId('agent-toggle')
+    // 默认展开
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(within(mock).getByTestId('agent-defaults-save')).toBeVisible()
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(within(mock).getByTestId('agent-defaults-save')).not.toBeVisible()
+    expect(within(mock).getByTestId('agent-status')).toBeVisible()
+    expect(toggle).toHaveTextContent(mockAgent().label)
+    // 另一张卡不受影响
+    expect(within(card('codex')).getByTestId('agent-defaults-save')).toBeVisible()
+    expect(usePrefs.getState().agentCollapsed).toEqual([`${NODE}:mock`])
+    unmount()
+    render(<AgentTab nodeId={NODE} />)
+    expect(within(card('mock')).getByTestId('agent-toggle')).toHaveAttribute('aria-expanded', 'false')
+    await user.click(within(card('mock')).getByTestId('agent-toggle'))
+    expect(usePrefs.getState().agentCollapsed).toEqual([])
+    expect(within(card('mock')).getByTestId('agent-defaults-save')).toBeVisible()
+  })
+
+  it('keeps an unsaved Agent settings edit through collapse and expand', async () => {
+    const user = userEvent.setup()
+    render(<AgentTab nodeId={NODE} />)
+    const input = await within(card('mock')).findByTestId('limit-agents.mock.start_timeout')
+    await user.clear(input)
+    await user.type(input, '7m')
+    await user.click(within(card('mock')).getByTestId('agent-toggle'))
+    expect(input).not.toBeVisible()
+    await user.click(within(card('mock')).getByTestId('agent-toggle'))
+    expect(within(card('mock')).getByTestId('limit-agents.mock.start_timeout')).toHaveValue('7m')
+    expect(screen.getByTestId('agent-config-mock-save')).toBeEnabled()
+  })
+
+  it('marks unsaved default options in the head only while collapsed', async () => {
+    const user = userEvent.setup()
+    render(<AgentTab nodeId={NODE} />)
+    const c = card('codex')
+    await user.click(within(c).getByTestId('default-codex-mode'))
+    await user.click(await screen.findByTestId('default-codex-mode-auto_review'))
+    expect(within(c).queryByTestId('agent-unsaved')).toBeNull()
+    await user.click(within(c).getByTestId('agent-toggle'))
+    expect(within(c).getByTestId('agent-unsaved')).toHaveTextContent('Unsaved')
+    await user.click(within(c).getByTestId('agent-toggle'))
+    expect(within(c).queryByTestId('agent-unsaved')).toBeNull()
+    expect(within(c).getByTestId('default-codex-mode')).toHaveAttribute('data-value', 'auto_review')
+  })
+
+  it('marks unsaved Agent settings in the head while collapsed', async () => {
+    const user = userEvent.setup()
+    render(<AgentTab nodeId={NODE} />)
+    const c = card('mock')
+    const input = await within(c).findByTestId('limit-agents.mock.start_timeout')
+    await user.clear(input)
+    await user.type(input, '7m')
+    expect(within(c).queryByTestId('agent-unsaved')).toBeNull()
+    await user.click(within(c).getByTestId('agent-toggle'))
+    expect(within(c).getByTestId('agent-unsaved')).toBeVisible()
+  })
+
+  it('points the toggle’s aria-controls at the body', () => {
+    render(<AgentTab nodeId={NODE} />)
+    const c = card('mock')
+    const body = document.getElementById(within(c).getByTestId('agent-toggle').getAttribute('aria-controls')!)
+    expect(body).not.toBeNull()
+    expect(body).toContainElement(within(c).getByTestId('agent-defaults-save'))
+  })
+
+  it('collapses a card that has an issue, too', async () => {
+    const user = userEvent.setup()
+    useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents: [codexNotAuthenticated()] }) }, order: [NODE], loaded: true })
+    render(<AgentTab nodeId={NODE} />)
+    expect(screen.getByTestId('agent-issue')).toBeVisible()
+    await user.click(screen.getByTestId('agent-toggle'))
+    expect(screen.getByTestId('agent-issue')).not.toBeVisible()
+    expect(screen.getByTestId('agent-status')).toBeVisible()
   })
 })

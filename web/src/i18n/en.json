@@ -2079,6 +2079,7 @@
     "defaultsTitle": "Defaults for new sessions",
     "defaultsHint": "Stored on the node and shared by all your devices.",
     "saveDefaults": "Save as node default",
+    "agentUnsaved": "Unsaved",
     "defaultsSaved": "Defaults saved",
     "agentConfigTitle": "Agent settings",
     "agentConfigHint": "Stored on the node; apply to all of this agent's sessions right away.",

@@ -53,7 +53,7 @@ const STALE_REASONS = new Set(['env_override', 'tighten_only', 'not_editable'])
  * `embedded`：嵌在别的卡片里（Agent 卡片的按 agent 设置）——不分段、不套卡片，不显示离线和加载占位；节点没列出任何匹配的项
  * （旧 daemon）就什么都不渲染，标题也不出现。
  */
-export function ConfigItemsForm({ nodeId, include, prefix, embedded, refetchKey }: { nodeId: string; include: (key: string) => boolean; prefix: string; embedded?: EmbeddedHeading; refetchKey?: string }) {
+export function ConfigItemsForm({ nodeId, include, prefix, embedded, refetchKey, onDirtyChange }: { nodeId: string; include: (key: string) => boolean; prefix: string; embedded?: EmbeddedHeading; refetchKey?: string; onDirtyChange?: (dirty: boolean) => void }) {
   const { t } = useTranslation()
   const entry = useNodes((s) => s.byId[nodeId])
   const offline = entry?.conn !== 'ready'
@@ -118,6 +118,9 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded, refetchKey 
     const p = localProblem(i, drafts[i.key]!)
     if (p) problems[i.key] = p
   }
+  // 有没保存的改动时告诉外面（Agent 卡片收起时据此在卡头标出来）
+  const anyDirty = dirty.length > 0
+  useEffect(() => onDirtyChange?.(anyDirty), [anyDirty, onDirtyChange])
   const canSave = !offline && !saving && dirty.length > 0 && Object.keys(problems).length === 0
 
   const touch = (itemKey: string): void => setTouched((cur) => (cur[itemKey] ? cur : { ...cur, [itemKey]: true }))

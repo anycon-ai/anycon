@@ -49,6 +49,8 @@ export interface PrefsState {
   infoCollapsed: string[]
   /** Twin 页上收起的节点卡片（节点 id）；默认都展开。 */
   twinCollapsed: string[]
+  /** 节点设置 → Agent 页上收起的 agent 卡片（`${nodeId}:${agentId}`）；默认都展开。 */
+  agentCollapsed: string[]
   /** 宽屏左栏是否展开（手机上左栏是抽屉，不受影响）。 */
   sidebarOpen: boolean
   /** 宽屏左栏宽度（px），拖动左栏右缘调整。 */
@@ -85,12 +87,13 @@ export interface PrefsState {
   /** key = `${nodeId}:${project}`：这个浏览器在这个项目上次选的工作位置（ADR-34）。 */
   lastWorkspace: Record<string, SessionWorkspaceMode>
   customModels: Record<string, string[]>
-  set: (patch: Partial<Omit<PrefsState, 'set' | 'setLastUsed' | 'setLastWorkspace' | 'addCustomModel' | 'setInfoCollapsed' | 'setTwinCollapsed'>>) => void
+  set: (patch: Partial<Omit<PrefsState, 'set' | 'setLastUsed' | 'setLastWorkspace' | 'addCustomModel' | 'setInfoCollapsed' | 'setTwinCollapsed' | 'setAgentCollapsed'>>) => void
   setLastUsed: (key: string, value: Candidate) => void
   setLastWorkspace: (key: string, mode: SessionWorkspaceMode) => void
   addCustomModel: (key: string, model: string) => void
   setInfoCollapsed: (key: string, collapsed: boolean) => void
   setTwinCollapsed: (nodeId: string, collapsed: boolean) => void
+  setAgentCollapsed: (key: string, collapsed: boolean) => void
 }
 
 /** 这个浏览器在这次页面加载之前有没有存过偏好（有 = 老用户）。读不了 localStorage 时当作新用户：宁可不打扰。 */
@@ -143,6 +146,7 @@ export const usePrefs = create<PrefsState>()(
       infoPanelOpen: true,
       infoCollapsed: [],
       twinCollapsed: [],
+      agentCollapsed: [],
       sidebarOpen: true,
       sidebarWidth: SIDEBAR_DEFAULT,
       sidebarNodes: null,
@@ -177,6 +181,11 @@ export const usePrefs = create<PrefsState>()(
           if (s.twinCollapsed.includes(nodeId) === collapsed) return s
           return { twinCollapsed: collapsed ? [...s.twinCollapsed, nodeId] : s.twinCollapsed.filter((k) => k !== nodeId) }
         }),
+      setAgentCollapsed: (key, collapsed) =>
+        set((s) => {
+          if (s.agentCollapsed.includes(key) === collapsed) return s
+          return { agentCollapsed: collapsed ? [...s.agentCollapsed, key] : s.agentCollapsed.filter((k) => k !== key) }
+        }),
     }),
     {
       name: 'anycon.prefs',
@@ -198,6 +207,7 @@ export const usePrefs = create<PrefsState>()(
         infoPanelOpen: s.infoPanelOpen,
         infoCollapsed: s.infoCollapsed,
         twinCollapsed: s.twinCollapsed,
+        agentCollapsed: s.agentCollapsed,
         sidebarOpen: s.sidebarOpen,
         sidebarWidth: s.sidebarWidth,
         sidebarNodes: s.sidebarNodes,

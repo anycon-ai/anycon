@@ -117,9 +117,14 @@ export interface ActiveOption {
  * 会话 settings 里不是 agent 默认值的选项，按 agent 声明的顺序。类型不对的值、`text` 的空串不算（adapter 当成没设）。
  */
 export function activeOptions(agent: AgentInfo, s: SessionSettings | null | undefined): ActiveOption[] {
+  return activeOptionsOf(agent, s?.options)
+}
+
+/** 同 `activeOptions`，输入是选项取值表（输入框里正在编辑的 `Selection.options` 也能用）；没设置（`undefined`）的算默认值。 */
+export function activeOptionsOf(agent: AgentInfo, options: Record<string, unknown> | null | undefined): ActiveOption[] {
   const out: ActiveOption[] = []
   for (const o of agent.options ?? []) {
-    const v = s?.options?.[o.id]
+    const v = options?.[o.id]
     if ((typeof v !== 'boolean' && typeof v !== 'string') || v === '' || !validOption(o, v) || v === optionDefault(o)) continue
     const text = typeof v === 'string' ? ((o.choices ?? []).find((c) => c.id === v)?.label ?? v) : undefined
     out.push({ id: o.id, label: o.label, value: v, text })

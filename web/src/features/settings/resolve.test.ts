@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mockAgent, codexAgent } from '@/test/factories'
 import {
   activeOptions,
+  activeOptionsOf,
   agentDefaultMode,
   defaultThinking,
   reconcileThinking,
@@ -243,5 +244,14 @@ describe('activeOptions', () => {
     expect(activeOptions(withAdvisor, { options: { advisor: 'opus' } })).toEqual([{ id: 'advisor', label: 'Advisor model', value: 'opus', text: 'Opus' }])
     expect(activeOptions(withAdvisor, { options: { advisor: 'claude-x' } })[0]?.text).toBe('claude-x')
     for (const v of ['off', '', 1, null]) expect(activeOptions(withAdvisor, { options: { advisor: v, verbose: 'yes' } })).toEqual([])
+  })
+})
+
+describe('activeOptionsOf', () => {
+  it('treats unset options and empty text as the default', () => {
+    const codex = codexAgent()
+    expect(activeOptionsOf(codex, undefined)).toEqual([])
+    expect(activeOptionsOf(codex, {})).toEqual([])
+    expect(activeOptionsOf(codex, { fast_mode: true, model_reasoning_summary: '' }).map((o) => o.id)).toEqual(['fast_mode'])
   })
 })

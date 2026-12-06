@@ -135,7 +135,7 @@ main() {
     *":$install_dir:"*) ;;
     *) say "$install_dir is not on your PATH; add it, e.g.: export PATH=\"$install_dir:\$PATH\"" ;;
   esac
-  say "next: anycon init --hub https://<your hub> --workspace ~/anycon"
+  say "next: run \`anycon init\`; it walks you through connecting to a hub, starting the daemon and pairing a browser"
 }
 
 main "$@"

@@ -139,6 +139,7 @@ fn ask(prompt: &str, default: &str) -> String {
 }
 
 pub async fn init(app: &App, a: InitArgs) -> Result<u8> {
+    use crate::init_wizard;
     let interactive = !a.yes && std::io::stdin().is_terminal() && !app.json();
     let already = app.paths.config_toml().exists() || app.paths.node_key().exists();
     if already && a.force && interactive {
@@ -150,17 +151,13 @@ pub async fn init(app: &App, a: InitArgs) -> Result<u8> {
     }
     let mut opts =
         anycon_daemon::setup::InitOptions { hub: a.hub, workspace: a.workspace, name: a.name, force: a.force };
-    if interactive && !already {
-        if opts.hub.is_none() {
-            let h = ask("Hub URL (leave empty to set later)", "");
-            opts.hub = Some(h).filter(|h| !h.is_empty());
-        }
-        if opts.workspace.is_none() {
-            opts.workspace = Some(ask("Workspace directory", "~/anycon"));
-        }
-        if opts.name.is_none() {
-            opts.name = Some(ask("Node name", &device_name()));
-        }
+    // 向导：终端里、能写（没初始化过，或 `--force` 已确认）、且三项里至少有一项没给（docs/spec/cli.md § 3.1）
+    let wizard = interactive && (!already || a.force) && init_wizard::needed(&opts);
+    let ui = crate::enroll::TermUi;
+    if wizard {
+        let defaults =
+            if already { init_wizard::Defaults::from_existing(&app.paths) } else { init_wizard::Defaults::standard() };
+        opts = init_wizard::ask_values(&ui, opts, &defaults, &app.paths.home)?;
     }
     let out = anycon_daemon::setup::init(&app.paths, &opts).await.map_err(|e| match e {
         anycon_daemon::setup::InitError::AlreadyInitialized(_) => CliError::new(EXIT_ERROR, "exists", e.to_string()),
@@ -169,22 +166,29 @@ pub async fn init(app: &App, a: InitArgs) -> Result<u8> {
     })?;
     if app.json() {
         app.out.json_line(&json!({ "config": out.config_path, "workspace": out.workspace_root, "name": out.node_name, "reinitialized": out.reinitialized, "home": app.paths.home }));
-    } else {
-        println!("initialized {}", app.paths.home.display());
-        println!("  config:    {}", out.config_path.display());
-        println!("  workspace: {}", out.workspace_root.display());
-        println!("  node name: {}", out.node_name);
-        if out.reinitialized {
-            println!("  note: every previously paired device must be paired again");
-        }
-        println!();
-        println!("Next: `anycon daemon` (foreground) or `anycon service install`, then `anycon pair`.");
-        println!("Optional: once the daemon is running, `anycon passwd` sets a node password. With it you can unlock this node from a new device when none of your paired devices is at hand.");
-        // 更新检查的说明（ADR-57）：每次 init 都打印，免得用户不知道 daemon 会联系 anycon.ai
-        println!("Updates: the daemon asks anycon.ai once a day whether a newer release exists (it sends its version, OS and architecture; anycon.ai sees your IP address). To turn this off: `anycon config set update.check false` or ANYCON_UPDATE_CHECK=0.");
-        println!("Automatic installation is off by default. Enable it with `anycon config set update.auto true`, or run `anycon update` manually. Installation downloads assets from GitHub. To disallow paired devices from triggering it: `anycon config set update.remote false`.");
+        return Ok(0);
     }
-    Ok(0)
+    println!("initialized {}", app.paths.home.display());
+    println!("  config:    {}", out.config_path.display());
+    println!("  workspace: {}", out.workspace_root.display());
+    println!("  node name: {}", out.node_name);
+    if out.reinitialized {
+        println!("  note: every previously paired device must be paired again");
+    }
+    println!();
+    // 向导自己接着问要不要启动 daemon、配对；拒绝时它再打印这一行
+    if !wizard {
+        println!("{}", init_wizard::NEXT_HINT);
+    }
+    println!("Optional: once the daemon is running, `anycon passwd` sets a node password. With it you can unlock this node from a new device when none of your paired devices is at hand.");
+    // 更新检查的说明（ADR-57）：每次 init 都打印，免得用户不知道 daemon 会联系 anycon.ai
+    println!("Updates: the daemon asks anycon.ai once a day whether a newer release exists (it sends its version, OS and architecture; anycon.ai sees your IP address). To turn this off: `anycon config set update.check false` or ANYCON_UPDATE_CHECK=0.");
+    println!("Automatic installation is off by default. Enable it with `anycon config set update.auto true`, or run `anycon update` manually. Installation downloads assets from GitHub. To disallow paired devices from triggering it: `anycon config set update.remote false`.");
+    if !wizard {
+        return Ok(0);
+    }
+    let _ = std::io::stdout().flush();
+    init_wizard::follow_ups(&ui, &init_wizard::RealEffects { app }, opts.hub.as_deref()).await
 }
 
 pub async fn daemon(app: &App, a: DaemonArgs) -> Result<u8> {

@@ -101,6 +101,25 @@ exec /usr/bin/env -0
     daemon.stop().await;
 }
 
+/// stdin 不是终端时 `init` 不提问（向导只在终端里跑）：粘贴进来的行不会被当成回答，不给 `--hub` 就不配置 hub。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn init_without_a_terminal_asks_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let ws = d.path().join("ws");
+    let r =
+        anycon(&home, &["init", "--workspace", ws.to_str().unwrap()], Some("https://hub.anycon.ai\ny\ny\n"), &[]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(!r.stderr.contains("Step ") && !r.stderr.contains("[Y/n]"), "{}", r.stderr);
+    assert!(
+        r.stdout.contains("Next: `anycon daemon` (foreground) or `anycon service install`, then `anycon pair`."),
+        "{}",
+        r.stdout
+    );
+    let cfg = anycon_daemon::config::Config::load(&anycon_daemon::config::Paths::new(&home)).unwrap();
+    assert_eq!(cfg.hub.url, None);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exit_codes_before_and_after_init() {
     let d = tempfile::tempdir().unwrap();

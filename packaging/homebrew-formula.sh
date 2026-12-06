@@ -64,9 +64,9 @@ $(asset x86_64-unknown-linux-gnu)
 
   def caveats
     <<~EOS
-      anycon is both the daemon and the CLI. On the machine that runs your agents:
-        anycon init --hub https://hub.anycon.ai --workspace ~/anycon
-        anycon service install
+      anycon is both the daemon and the CLI. On the machine that runs your agents, run
+        anycon init
+      It walks you through connecting to a hub, starting the daemon and pairing a browser.
       After \`brew upgrade anycon\`, run \`anycon service restart\`.
     EOS
   end

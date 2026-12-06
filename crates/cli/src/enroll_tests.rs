@@ -4,7 +4,7 @@
 //! 和 `pair.ack`、两边 `pair_confirm` 之后发 `pair_done`（临时连接签发设备 id 和 token）、`enroll_cancel`。
 //! 经真实 hub 的端到端见 `crates/cli/tests/enroll_real_hub.rs` 和 `e2e/tests/enroll.spec.ts`。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,12 +19,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
-use zeroize::Zeroizing;
 
 use crate::cli::ViaArg;
 use crate::enroll::*;
 use crate::error::{CliError, Result, EXIT_DENIED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OFFLINE, EXIT_USAGE};
 use crate::remote::HubState;
+use crate::scripted_ui::{Answer, ScriptedUi};
 use anycon_daemon::hub::HttpResponse;
 
 const PW: &str = "correct horse battery";
@@ -33,67 +33,6 @@ const GOOD_EMAIL_CODE: &str = "246810";
 const SESSION: &str = "anycon_session=sess-abc";
 const DEVICE_TOKEN: &str = "device-token-xyz";
 const T: Duration = Duration::from_secs(20);
-
-// ====================================================================== 脚本化的终端
-
-enum Answer {
-    Text(String),
-    /// 测试在别处才知道答案（比如批准之后才有的码）：阻塞等。
-    Wait(Mutex<std::sync::mpsc::Receiver<String>>),
-    Interrupt,
-}
-
-#[derive(Default)]
-struct ScriptedUi {
-    said: Mutex<Vec<String>>,
-    qr: Mutex<Vec<String>>,
-    /// （提示里应有的子串，答案）：按顺序，第一个子串匹配的取走。
-    answers: Mutex<VecDeque<(&'static str, Answer)>>,
-    asked: Mutex<Vec<String>>,
-    unexpected: Mutex<Vec<String>>,
-}
-
-impl ScriptedUi {
-    fn script(self, key: &'static str, a: Answer) -> Self {
-        self.answers.lock().unwrap().push_back((key, a));
-        self
-    }
-    fn text(self, key: &'static str, t: &str) -> Self {
-        self.script(key, Answer::Text(t.into()))
-    }
-    fn answer(&self, prompt: &str) -> Result<String> {
-        self.asked.lock().unwrap().push(prompt.to_string());
-        let mut a = self.answers.lock().unwrap();
-        let Some(i) = a.iter().position(|(k, _)| prompt.contains(k)) else {
-            self.unexpected.lock().unwrap().push(prompt.to_string());
-            return Err(CliError::general(format!("unexpected prompt {prompt:?}")));
-        };
-        let (_, ans) = a.remove(i).unwrap();
-        drop(a);
-        match ans {
-            Answer::Text(t) => Ok(t),
-            Answer::Wait(rx) => {
-                rx.lock().unwrap().recv_timeout(Duration::from_secs(30)).map_err(|e| CliError::general(e.to_string()))
-            }
-            Answer::Interrupt => Err(CliError::interrupted()),
-        }
-    }
-}
-
-impl Ui for ScriptedUi {
-    fn say(&self, msg: &str) {
-        self.said.lock().unwrap().push(msg.to_string());
-    }
-    fn ask(&self, prompt: &str) -> Result<Zeroizing<String>> {
-        self.answer(prompt).map(Zeroizing::new)
-    }
-    fn ask_secret(&self, prompt: &str) -> Result<Zeroizing<String>> {
-        self.answer(prompt).map(Zeroizing::new)
-    }
-    fn show_qr(&self, payload: &str) {
-        self.qr.lock().unwrap().push(payload.to_string());
-    }
-}
 
 // ====================================================================== 假 hub
 

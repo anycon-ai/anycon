@@ -480,9 +480,12 @@ cargo install --path crates/cli --locked; cargo install --path crates/windows-la
 预构建的二进制覆盖 macOS arm64 / x64、Linux x64 / arm64（glibc 2.35 及以上，Ubuntu 22.04、Debian 12 及更新）和 Windows x64（Windows 10 1809 / Server 2019 及以上；Windows on Arm 用 x64 版）；其它平台（musl、更老的 glibc）从源码构建。安装脚本校验 sha256、装到 `~/.local/bin`，不用 sudo；环境变量加在 `sh` 前面：`… | ANYCON_VERSION=0.1.0 sh` 装指定版本，`ANYCON_INSTALL_DIR` 改安装目录。Windows 的 `install.ps1` 同样校验 sha256，装到 `%LOCALAPPDATA%\Programs\anycon\bin` 并加进用户 PATH，不需要管理员权限，同名的环境变量先在 PowerShell 里设好（`$env:ANYCON_VERSION = '0.1.0'`）。每个 [GitHub Release](https://github.com/anycon-ai/anycon/releases) 附带各平台的压缩包、`SHA256SUMS` 和构建来源证明（`gh attestation verify <文件> --repo anycon-ai/anycon`），压缩包里有 `THIRD-PARTY-LICENSES.txt`。
 
 ```bash
-anycon init --hub https://hub.anycon.ai --workspace ~/anycon   # 公共 hub；自建 hub 填它的 ANYCON_PUBLIC_URL
-anycon service install                   # launchd (macOS) / systemd user (Linux) / 计划任务 (Windows)
-anycon pair
+anycon init
+```
+
+`anycon init` 在终端里逐项问：hub（缺省是公共 hub `https://hub.anycon.ai`；自建 hub 填它的 `ANYCON_PUBLIC_URL`）、workspace 目录、节点名，写好配置后问要不要装成服务并启动（launchd (macOS) / systemd user (Linux) / 计划任务 (Windows)），等 daemon 连上 hub，再问要不要立即配对浏览器（[spec/cli.md § 3.1](spec/cli.md#31-安装与运行)）。脚本里不提问：`anycon init --hub https://hub.anycon.ai --workspace ~/anycon --yes`，再 `anycon service install`、`anycon pair`。之后：
+
+```bash
 anycon passwd                              # 一次：设节点口令。它也用来确认已配对设备放宽节点设置（见下）
 anycon doctor                            # 检查网络、agent CLI 是否安装、权限
 ```

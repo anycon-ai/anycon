@@ -2051,6 +2051,7 @@
     "defaultsTitle": "新会话的默认选项",
     "defaultsHint": "存在节点上，你的所有设备共享。",
     "saveDefaults": "保存为节点默认",
+    "agentUnsaved": "未保存",
     "defaultsSaved": "默认选项已保存",
     "agentConfigTitle": "Agent 设置",
     "agentConfigHint": "存在节点上，对这个 agent 的所有会话立即生效。",

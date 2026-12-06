@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- Node settings > Agent: each agent card can be collapsed (the agent name with the arrow in the card head is the toggle), so a node with several agents no longer makes a very long page. Cards are expanded by default, the choice is remembered per node and agent in this browser, and unsaved changes are kept while a card is collapsed. While collapsed, a card with unsaved changes (new-session defaults or Agent settings) shows an "Unsaved" mark in its head.
 - The composer's "More" popover is more compact: option descriptions are folded behind a small info button and expand in place, the popover scrolls instead of running off the screen, and the trigger shows how many options differ from the agent's default.
 - Node settings > About > Updates is rearranged into a left-aligned status line ("Up to date · v0.5.2", or "v0.5.3 available" with release notes, plus when the node last checked) with the buttons on the right. "Update now" is shown only when an update can be installed from the Web UI, and the automatic-update command is folded behind "How to change".
 

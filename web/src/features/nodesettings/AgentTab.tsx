@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { ChevronRight, RefreshCw, Save } from 'lucide-react'
 import { Collapsible } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
@@ -10,6 +10,7 @@ import { describeError } from '@/lib/errors'
 import { warnOnError } from '@/lib/log'
 import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
+import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Card, Chip, CopyButton, type Tone } from '@/ui/Misc'
@@ -125,38 +126,62 @@ function AgentCard({ nodeId, agent, offline }: { nodeId: string; agent: AgentInf
     }
   }
 
+  const key = `${nodeId}:${agent.id}`
+  const collapsed = usePrefs((s) => s.agentCollapsed.includes(key))
+  const setCollapsed = usePrefs((s) => s.setAgentCollapsed)
+  const bodyId = useId()
+  const [configDirty, setConfigDirty] = useState(false)
+
   return (
-    <Card className="p-4" testId="agent-card">
-      <div data-agent={agent.id} data-status={agent.status}>
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-base font-semibold">{agent.label}</h3>
-          <Chip tone={STATUS_TONE[agent.status]} testId="agent-status">
-            {t(`agent.status.${agent.status}`)}
-          </Chip>
-          {agent.version ? <span className="text-xs text-fg-subtle">v{agent.version}</span> : null}
-          <span className="text-xs text-fg-subtle">· {agent.driver}</span>
+    <Collapsible.Root open={!collapsed} onOpenChange={(open) => setCollapsed(key, !open)}>
+      <Card className="p-4" testId="agent-card">
+        <div data-agent={agent.id} data-status={agent.status}>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="min-w-0 text-base font-semibold">
+              <Collapsible.Trigger className="group flex min-h-9 min-w-0 items-center gap-1.5 rounded-md text-left" aria-controls={bodyId} data-testid="agent-toggle">
+                <ChevronRight className="size-4 shrink-0 text-fg-muted transition-transform group-data-[state=open]:rotate-90" aria-hidden />
+                <span className="truncate">{agent.label}</span>
+              </Collapsible.Trigger>
+            </h3>
+            <Chip tone={STATUS_TONE[agent.status]} testId="agent-status">
+              {t(`agent.status.${agent.status}`)}
+            </Chip>
+            {agent.version ? <span className="text-xs text-fg-subtle">v{agent.version}</span> : null}
+            <span className="text-xs text-fg-subtle">· {agent.driver}</span>
+            {/* 收起时没保存的改动（默认选项、Agent 设置）不能藏起来 */}
+            {collapsed && (dirty || configDirty) ? (
+              <Chip tone="warning" testId="agent-unsaved">
+                {t('nodeSettings.agentUnsaved')}
+              </Chip>
+            ) : null}
+          </div>
+          {/* 收起只是 hidden、不卸载：Radix 的 Collapsible.Content 不带 forceMount 时关着会卸载 children，「Agent 设置」
+              表单里没保存的输入就丢了；带 forceMount 虽然保留 children，却不会设 hidden。所以正文自己用 hidden 藏，
+              触发器的 aria-controls 也自己指过来 */}
+          <div id={bodyId} hidden={collapsed} data-state={collapsed ? 'closed' : 'open'}>
+            {agent.path ? <p className="mt-1 break-all font-mono text-xs text-fg-subtle">{agent.path}</p> : null}
+            {agent.status !== 'ready' && agent.status !== 'disabled' && agent.status !== 'loading' ? (
+              <div className="mt-3">
+                <AgentIssueCard agent={agent} />
+              </div>
+            ) : null}
+            {agent.status === 'ready' ? (
+              <div className="mt-4 space-y-3 border-t border-border pt-4">
+                <div>
+                  <h4 className="text-sm font-medium">{t('nodeSettings.defaultsTitle')}</h4>
+                  <p className="text-xs text-fg-subtle">{t('nodeSettings.defaultsHint')}</p>
+                </div>
+                <SettingsControls agent={agent} value={sel} onChange={setSel} disabled={offline} dangerousForbidden={dangerousForbidden} customKey={key} idPrefix={`default-${agent.id}`} layout="inline" />
+                <Button variant="primary" size="sm" icon={<Save className="size-4" />} loading={busy} disabled={offline || !dirty} onClick={() => void save()} data-testid="agent-defaults-save">
+                  {t('nodeSettings.saveDefaults')}
+                </Button>
+              </div>
+            ) : null}
+            {agent.status === 'ready' || agent.status === 'disabled' ? <AgentConfig nodeId={nodeId} agentId={agent.id} onDirtyChange={setConfigDirty} /> : null}
+          </div>
         </div>
-        {agent.path ? <p className="mt-1 break-all font-mono text-xs text-fg-subtle">{agent.path}</p> : null}
-        {agent.status !== 'ready' && agent.status !== 'disabled' && agent.status !== 'loading' ? (
-          <div className="mt-3">
-            <AgentIssueCard agent={agent} />
-          </div>
-        ) : null}
-        {agent.status === 'ready' ? (
-          <div className="mt-4 space-y-3 border-t border-border pt-4">
-            <div>
-              <h4 className="text-sm font-medium">{t('nodeSettings.defaultsTitle')}</h4>
-              <p className="text-xs text-fg-subtle">{t('nodeSettings.defaultsHint')}</p>
-            </div>
-            <SettingsControls agent={agent} value={sel} onChange={setSel} disabled={offline} dangerousForbidden={dangerousForbidden} customKey={`${nodeId}:${agent.id}`} idPrefix={`default-${agent.id}`} layout="inline" />
-            <Button variant="primary" size="sm" icon={<Save className="size-4" />} loading={busy} disabled={offline || !dirty} onClick={() => void save()} data-testid="agent-defaults-save">
-              {t('nodeSettings.saveDefaults')}
-            </Button>
-          </div>
-        ) : null}
-        {agent.status === 'ready' || agent.status === 'disabled' ? <AgentConfig nodeId={nodeId} agentId={agent.id} /> : null}
-      </div>
-    </Card>
+      </Card>
+    </Collapsible.Root>
   )
 }
 
@@ -178,13 +203,13 @@ function AgentProbe({ nodeId }: { nodeId: string }) {
  * `node.get_config` / `node.set_config`。不是新会话的默认值，对它的所有会话立即生效，所以和上面分开保存。
  * 节点没列出这个 agent 的键（旧 daemon）时整块不显示。
  */
-function AgentConfig({ nodeId, agentId }: { nodeId: string; agentId: string }) {
+function AgentConfig({ nodeId, agentId, onDirtyChange }: { nodeId: string; agentId: string; onDirtyChange: (dirty: boolean) => void }) {
   const { t } = useTranslation()
   const include = useCallback((key: string) => agentKeyOf(key)?.agent === agentId, [agentId])
   const heading = useMemo(() => ({ title: t('nodeSettings.agentConfigTitle'), hint: t('nodeSettings.agentConfigHint') }), [t])
   return (
     <div className="mt-4 border-t border-border pt-4 empty:hidden">
-      <ConfigItemsForm nodeId={nodeId} include={include} prefix={`agent-config-${agentId}`} embedded={heading} />
+      <ConfigItemsForm nodeId={nodeId} include={include} prefix={`agent-config-${agentId}`} embedded={heading} onDirtyChange={onDirtyChange} />
     </div>
   )
 }

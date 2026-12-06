@@ -65,10 +65,12 @@ agent 做到一半停下来，问你能不能运行一条命令，而你在地�
 **2. 接到 hub 上并启动**
 
 ```bash
-anycon init --hub https://hub.anycon.ai --workspace ~/anycon --name mac-mini --yes
-anycon service install    # 立即启动 daemon，以后登录时自启；想在前台跑就用 `anycon daemon`
-anycon pair               # 显示 16 位短码和配对链接（--qr 画二维码）
+anycon init
 ```
+
+它逐项解释并问三个问题，直接回车就用建议的答案：hub（公共 hub）、workspace 目录（`~/anycon`）和这台机器的名字（主机名）。写好配置之后，它会问要不要立即启动 daemon 并在以后登录时自启，等 daemon 连上 hub，然后显示 16 位配对短码。
+
+写脚本时把每一项都给全、跳过提问：`anycon init --hub https://hub.anycon.ai --workspace ~/anycon --name mac-mini --yes`，再 `anycon service install`（立即启动 daemon，以后登录时自启；想在前台跑就用 `anycon daemon`）和 `anycon pair`（显示短码和配对链接；`--qr` 画二维码）。
 
 **3. 浏览器打开 [hub.anycon.ai](https://hub.anycon.ai)**，用邮箱登录，输入短码。完成：`~/anycon/` 下每个文件夹都是一个项目，可以直接开始工作。别的什么都不用装：手机上用浏览器打开同一个地址，用同样的办法配对（或者在已经配对的浏览器上批准它）；要不要添加到主屏幕随你。
 
@@ -84,7 +86,7 @@ docker run -d --name anycon-hub -p 8900:8900 -v anycon-data:/data \
 docker logs anycon-hub    # 首次启动会打印一次管理员 token
 ```
 
-然后第 2 步的 `--hub` 填你的 `ANYCON_PUBLIC_URL`，第 3 步用管理员 token 登录。hub 只提供明文 HTTP，TLS 交给它前面的反向代理。[docs/deploy.md](docs/deploy.md) 有 Caddy / nginx / Traefik / Cloudflare Tunnel 的现成配置、一份 [compose 文件](docker/compose.yml)，以及备份和升级。想让别人自助注册（邮箱验证码或 GitHub / Google 登录，带配额），用 `ANYCON_MODE=multi`（[docs/deploy.md § 9](docs/deploy.md#9-公共-hub-与-multi-模式)）。
+然后第 2 步 `anycon init` 问 hub 时填你的 `ANYCON_PUBLIC_URL`（或者用 `--hub` 传），第 3 步用管理员 token 登录。hub 只提供明文 HTTP，TLS 交给它前面的反向代理。[docs/deploy.md](docs/deploy.md) 有 Caddy / nginx / Traefik / Cloudflare Tunnel 的现成配置、一份 [compose 文件](docker/compose.yml)，以及备份和升级。想让别人自助注册（邮箱验证码或 GitHub / Google 登录，带配额），用 `ANYCON_MODE=multi`（[docs/deploy.md § 9](docs/deploy.md#9-公共-hub-与-multi-模式)）。
 
 <details>
 <summary>支持的平台、镜像标签、从源码构建</summary>

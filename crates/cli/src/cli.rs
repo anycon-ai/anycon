@@ -37,6 +37,10 @@ pub struct Cli {
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// Generate the config and Noise keys, and create the workspace directory
+    ///
+    /// In a terminal, it asks for each value not given as a flag, explaining it and suggesting a default (the public
+    /// hub, ~/anycon, the hostname), then offers to start the daemon as a service and pair a browser. With all of
+    /// --hub, --workspace and --name, with --yes or --json, or without a terminal, it asks nothing
     Init(InitArgs),
     /// Run the daemon in the foreground (leave backgrounding to launchd / systemd / the Windows scheduled task)
     Daemon(DaemonArgs),
@@ -493,7 +497,8 @@ pub struct InitArgs {
     /// Node display name (default: the hostname)
     #[arg(long)]
     pub name: Option<String>,
-    /// Don't ask; use the defaults for everything not given
+    /// Don't ask anything: the workspace defaults to ~/anycon and the node name to the hostname. Without `--hub`, no hub
+    /// is configured (set one later with `anycon config set hub.url <url>`)
     #[arg(long, short = 'y')]
     pub yes: bool,
     /// Initialize again if already initialized (every paired device stops working)

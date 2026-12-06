@@ -72,7 +72,7 @@ try {
         $env:Path = "$env:Path;$installDir"
         Say "added $installDir to your user PATH (open a new terminal for other windows to see it)"
     }
-    Say 'next: anycon init --hub <your hub URL>, then anycon service install'
+    Say 'next: run `anycon init`; it walks you through connecting to a hub, starting the daemon and pairing a browser'
 }
 finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp

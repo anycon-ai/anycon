@@ -65,10 +65,12 @@ The script installs to `~/.local/bin`. If that folder is not on your `PATH`, it 
 **2. Connect it to the hub and start it.**
 
 ```bash
-anycon init --hub https://hub.anycon.ai --workspace ~/anycon --name mac-mini --yes
-anycon service install    # starts the daemon now and at login; `anycon daemon` runs it in the foreground instead
-anycon pair               # prints a 16-character pairing code and a link (--qr draws a QR code)
+anycon init
 ```
+
+It asks three questions and explains each one; press Enter to take the suggested answer: the hub (the public hub), the workspace folder (`~/anycon`) and a name for this machine (its hostname). After writing the configuration it offers to start the daemon now and at every login, waits until the daemon is connected to the hub, and prints a 16-character pairing code.
+
+For scripts, give every value and skip the questions: `anycon init --hub https://hub.anycon.ai --workspace ~/anycon --name mac-mini --yes`, then `anycon service install` (starts the daemon now and at login; `anycon daemon` runs it in the foreground instead) and `anycon pair` (prints the pairing code and a link; `--qr` draws a QR code).
 
 **3. Open [hub.anycon.ai](https://hub.anycon.ai)** in a browser, sign in with your email address, and enter the pairing code. Every folder under `~/anycon/` is now a project you can work in. There is nothing else to install: on your phone, open the same address in its browser and pair it the same way (or approve it from a browser you already paired). Adding it to the home screen is optional.
 
@@ -84,7 +86,7 @@ docker run -d --name anycon-hub -p 8900:8900 -v anycon-data:/data \
 docker logs anycon-hub    # prints a one-time admin token on first start
 ```
 
-Then use your `ANYCON_PUBLIC_URL` as `--hub` in step 2, and sign in with the admin token in step 3. The hub serves plain HTTP, so put a reverse proxy with TLS in front of it. [docs/deploy.md](docs/deploy.md) has configs for Caddy, nginx, Traefik, and Cloudflare Tunnel, a [compose file](docker/compose.yml), backups, and upgrades. To let people sign up on their own (email code or GitHub / Google sign-in, with per-account quotas), run it with `ANYCON_MODE=multi` ([docs/deploy.md § 9](docs/deploy.md#9-公共-hub-与-multi-模式)).
+Then enter your `ANYCON_PUBLIC_URL` at the hub step of `anycon init` in step 2 (or pass it as `--hub`), and sign in with the admin token in step 3. The hub serves plain HTTP, so put a reverse proxy with TLS in front of it. [docs/deploy.md](docs/deploy.md) has configs for Caddy, nginx, Traefik, and Cloudflare Tunnel, a [compose file](docker/compose.yml), backups, and upgrades. To let people sign up on their own (email code or GitHub / Google sign-in, with per-account quotas), run it with `ANYCON_MODE=multi` ([docs/deploy.md § 9](docs/deploy.md#9-公共-hub-与-multi-模式)).
 
 <details>
 <summary>Supported platforms, image tags, and building from source</summary>

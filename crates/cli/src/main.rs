@@ -9,12 +9,15 @@ mod enroll;
 mod enroll_tests;
 mod error;
 mod follow;
+mod init_wizard;
 mod mcp;
 mod output;
 mod passwd;
 mod remote;
 mod render;
 mod rule_cmds;
+#[cfg(test)]
+mod scripted_ui;
 mod service;
 mod todo_cmds;
 mod todo_state_cmds;

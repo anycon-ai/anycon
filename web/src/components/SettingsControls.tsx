@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Popover } from 'radix-ui'
-import { Brain, ChevronDown, Cpu, ShieldAlert, ShieldCheck, ShieldHalf, SlidersHorizontal } from 'lucide-react'
+import { Brain, ChevronDown, Cpu, Info, ShieldAlert, ShieldCheck, ShieldHalf, SlidersHorizontal } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, ConfigOption, ModeInfo } from '@/protocol'
-import { findModel, selectModel, thinkingChoices, type Selection, type SettingsField } from '@/features/settings/resolve'
+import { activeOptionsOf, findModel, selectModel, thinkingChoices, type Selection, type SettingsField } from '@/features/settings/resolve'
 import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
@@ -225,18 +225,20 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
       </div>
     ) : null
 
-  // 其余 agent 特定选项：折叠进「更多」
+  // 其余 agent 特定选项：折叠进「更多」；触发按钮上标出有几项不是 agent 默认值
+  const changedCount = activeOptionsOf(agent, value.options).length
   const moreEl =
     extra.length > 0 ? (
       <Popover.Root>
         <Popover.Trigger asChild>
-          <button type="button" disabled={disabled} title={titleFor('more')} className={trigger('more')} data-testid={`${idPrefix}-more`} data-pending={isPending('more') || undefined}>
+          <button type="button" disabled={disabled} title={titleFor('more')} className={trigger('more')} data-testid={`${idPrefix}-more`} data-pending={isPending('more') || undefined} aria-label={changedCount > 0 ? t('options.moreChanged', { count: changedCount }) : undefined}>
             <SlidersHorizontal className="size-3.5 text-fg-subtle" aria-hidden />
             {t('options.more')}
+            {changedCount > 0 ? <Chip tone="accent">{changedCount}</Chip> : null}
           </button>
         </Popover.Trigger>
         <Popover.Portal>
-          <Popover.Content align="start" sideOffset={6} collisionPadding={8} className="z-50 w-72 space-y-3 rounded-lg border border-border bg-surface p-3 shadow-pop">
+          <Popover.Content align="start" sideOffset={6} collisionPadding={8} className="z-50 max-h-[var(--radix-popover-content-available-height)] w-80 space-y-3 overflow-y-auto rounded-lg border border-border bg-surface p-3 shadow-pop">
             {extra.map((o) => (
               <OptionControl key={o.id} option={o} value={value.options[o.id]} onChange={(v) => onChange({ ...value, options: { ...value.options, [o.id]: v } })} />
             ))}
@@ -330,18 +332,47 @@ function RiskIcon({ risk }: { risk: ModeInfo['risk'] | undefined }) {
 }
 
 function OptionControl({ option, value, onChange }: { option: ConfigOption; value: unknown; onChange: (v: unknown) => void }) {
+  const { t } = useTranslation()
   const id = `opt-${option.id}`
+  const descId = useId()
+  const [open, setOpen] = useState(false)
   const label = option.label
+  const description = option.description
+  // 说明默认收起：ⓘ 按钮就地展开（手机、键盘、读屏都能用），不用悬停提示
+  const infoButton = description ? (
+    <button
+      type="button"
+      className="-my-1 ml-1 inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-subtle hover:text-fg"
+      aria-expanded={open}
+      aria-controls={descId}
+      aria-label={t('options.aboutOption', { label })}
+      onClick={() => setOpen((v) => !v)}
+      data-testid={`option-extra-${option.id}-info`}
+    >
+      <Info className="size-3.5" aria-hidden />
+    </button>
+  ) : null
+  const descEl = description ? (
+    <p id={descId} hidden={!open} className="mt-1 text-xs text-fg-subtle" data-testid={`option-extra-${option.id}-description`}>
+      {description}
+    </p>
+  ) : null
+  const labelEl = (
+    <span className="flex min-w-0 items-center gap-1">
+      <label htmlFor={id} className="text-sm font-medium">
+        {label}
+      </label>
+      {infoButton}
+    </span>
+  )
   if (option.kind === 'bool') {
     return (
-      <div className="flex items-start justify-between gap-3" data-testid={`option-extra-${option.id}`}>
-        <div className="min-w-0">
-          <label htmlFor={id} className="text-sm font-medium">
-            {label}
-          </label>
-          {option.description ? <p className="text-xs text-fg-subtle">{option.description}</p> : null}
+      <div data-testid={`option-extra-${option.id}`}>
+        <div className="flex items-center justify-between gap-3">
+          {labelEl}
+          <Switch id={id} label={label} checked={value === true} onCheckedChange={onChange} describedBy={description ? descId : undefined} />
         </div>
-        <Switch id={id} label={label} checked={value === true} onCheckedChange={onChange} />
+        {descEl}
       </div>
     )
   }
@@ -351,11 +382,10 @@ function OptionControl({ option, value, onChange }: { option: ConfigOption; valu
     const current = typeof value === 'string' ? value : ''
     const stale = option.kind === 'text' && current !== '' && !choices.some((c) => c.id === current)
     return (
-      <div className="space-y-1" data-testid={`option-extra-${option.id}`}>
-        <label htmlFor={id} className="text-sm font-medium">
-          {label}
-        </label>
-        <Select id={id} value={current} onChange={(e) => onChange(e.target.value)}>
+      <div data-testid={`option-extra-${option.id}`}>
+        {labelEl}
+        {descEl}
+        <Select className="mt-1" id={id} value={current} onChange={(e) => onChange(e.target.value)}>
           {stale ? <option value={current}>{current}</option> : null}
           {choices.map((c) => (
             <option key={c.id} value={c.id}>
@@ -363,18 +393,14 @@ function OptionControl({ option, value, onChange }: { option: ConfigOption; valu
             </option>
           ))}
         </Select>
-        {option.description ? <p className="text-xs text-fg-subtle">{option.description}</p> : null}
       </div>
     )
   }
   return (
-    <div className="space-y-1" data-testid={`option-extra-${option.id}`}>
-      <label htmlFor={id} className="text-sm font-medium">
-        {label}
-      </label>
-      <Input id={id} value={typeof value === 'string' ? value : ''} onChange={(e) => onChange(e.target.value)} />
-      {option.description ? <p className="text-xs text-fg-subtle">{option.description}</p> : null}
+    <div data-testid={`option-extra-${option.id}`}>
+      {labelEl}
+      {descEl}
+      <Input className="mt-1" id={id} value={typeof value === 'string' ? value : ''} onChange={(e) => onChange(e.target.value)} />
     </div>
   )
 }
-

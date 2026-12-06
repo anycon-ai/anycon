@@ -201,3 +201,54 @@ describe('SettingsControls', () => {
     })
   })
 })
+
+describe('More popover: compact rows', () => {
+  const options: ConfigOption[] = [
+    { id: 'fast', label: 'Fast mode', kind: 'bool', default: false, description: 'Faster output.' },
+    { id: 'plain', label: 'Plain', kind: 'bool', default: false },
+    { id: 'effort', label: 'Effort', kind: 'text', default: '', description: 'How hard to think.' },
+  ]
+  function Opts({ initial }: { initial?: Record<string, unknown> }) {
+    const agent = mockAgent({ options })
+    const [sel, setSel] = useState<Selection>({ ...resolveDefaults(agent, []), options: initial ?? {} })
+    return <SettingsControls agent={agent} value={sel} onChange={setSel} customKey="n:mock" idPrefix="option" />
+  }
+
+  it('hides descriptions until the info button is pressed, in place and without touching the switch', async () => {
+    const user = userEvent.setup()
+    render(<Opts />)
+    await user.click(screen.getByTestId('option-more'))
+    const info = await screen.findByTestId('option-extra-fast-info')
+    expect(info).toHaveAttribute('aria-expanded', 'false')
+    expect(info).toHaveAccessibleName('About Fast mode')
+    expect(screen.getByTestId('option-extra-fast-description')).not.toBeVisible()
+    expect(screen.getByRole('switch', { name: 'Fast mode' })).toHaveAccessibleDescription('Faster output.')
+    await user.click(info)
+    expect(info).toHaveAttribute('aria-expanded', 'true')
+    expect(info.getAttribute('aria-controls')).toBe(screen.getByTestId('option-extra-fast-description').id)
+    expect(screen.getByTestId('option-extra-fast-description')).toBeVisible()
+    expect(screen.getByRole('switch', { name: 'Fast mode' })).not.toBeChecked()
+    await user.click(info)
+    expect(screen.getByTestId('option-extra-fast-description')).not.toBeVisible()
+    // 文本选项同样
+    await user.click(screen.getByTestId('option-extra-effort-info'))
+    expect(screen.getByTestId('option-extra-effort-description')).toHaveTextContent('How hard to think.')
+  })
+
+  it('has no info button for an option without a description', async () => {
+    const user = userEvent.setup()
+    render(<Opts />)
+    await user.click(screen.getByTestId('option-more'))
+    await screen.findByTestId('option-extra-plain')
+    expect(screen.queryByTestId('option-extra-plain-info')).toBeNull()
+  })
+
+  it('counts the options that differ from the default on the trigger', () => {
+    const { unmount } = render(<Opts />)
+    expect(screen.getByTestId('option-more')).toHaveAccessibleName('More')
+    unmount()
+    render(<Opts initial={{ fast: true, plain: true, effort: '' }} />)
+    expect(screen.getByTestId('option-more')).toHaveAccessibleName('More, 2 changed')
+    expect(screen.getByTestId('option-more')).toHaveTextContent('2')
+  })
+})

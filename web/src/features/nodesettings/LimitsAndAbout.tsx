@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { ChevronRight, CircleArrowUp, CircleCheck, Loader2, TriangleAlert } from 'lucide-react'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import type { NodeInfo, NodeStats, NodeUpdateChanged, NodeUpdateStatus, UpdateReason } from '@/protocol'
@@ -12,6 +13,7 @@ import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
+import { cn } from '@/ui/cn'
 import { Card, CopyButton } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { LogsDialog } from './LogsDialog'
@@ -90,6 +92,8 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
   const status = info?.update
   const [pending, setPending] = useState(false)
   const [checking, setChecking] = useState(false)
+  const [autoOpen, setAutoOpen] = useState(false)
+  const autoId = useId()
   if (!u && !status) return null
   const managed = status?.managed_by === 'installer'
   const busy = status && ['downloading', 'verifying', 'waiting_for_idle', 'installing', 'rolling_back'].includes(status.phase)
@@ -129,89 +133,150 @@ function UpdateRow({ info, nodeId, online }: { info: NodeInfo | undefined; nodeI
       setChecking(false)
     }
   }
+  const installable = !!u && managed && !!status?.remote && !blocked
+  const phase = status?.phase
+  const phaseText = (): string =>
+    t(`nodeSettings.update.phases.${phase}`, { version: status?.version, defaultValue: t('nodeSettings.update.phases.unknown') })
+  // 主状态按优先级：进行中 / 失败的阶段 > 有已知新版 > 已是最新（检查过或刚更新完）> 诚实的「没有已知新版」
+  let main: { icon: ReactNode; text: string; testId?: string }
+  if (phase && phase !== 'idle' && phase !== 'updated') {
+    const icon = busy ? (
+      <Loader2 className="size-4 shrink-0 animate-spin text-fg-subtle" aria-hidden />
+    ) : phase === 'failed' || phase === 'rolled_back' ? (
+      <TriangleAlert className="size-4 shrink-0 text-warning" aria-hidden />
+    ) : null
+    main = { icon, text: phaseText() }
+  } else if (u) {
+    main = { icon: <CircleArrowUp className="size-4 shrink-0 text-accent-text" aria-hidden />, text: t('nodeSettings.update.availableShort', { version: u.latest }), testId: 'node-update' }
+  } else if (status && !info?.update_available && ((!status.check_disabled && status.last_check_ms) || phase === 'updated')) {
+    const version = phase === 'updated' ? status.version : info?.version
+    main = { icon: <CircleCheck className="size-4 shrink-0 text-success" aria-hidden />, text: version ? t('nodeSettings.update.upToDateVersion', { version }) : t('nodeSettings.update.upToDate') }
+  } else {
+    main = { icon: null, text: t('nodeSettings.update.noKnownRelease') }
+  }
+  // 刚检查过 / 几分钟前 / 超过 30 天 formatRelative 退回日期：三种说法各自通顺（中文「现在检查」会被读成祈使句）
+  const checkedText = (ms: number): string => {
+    const age = Math.abs(ms - Date.now())
+    if (age < 45_000) return t('nodeSettings.update.checkedJustNow')
+    if (age >= 30 * 86_400_000) return t('nodeSettings.update.checkedOn', { date: formatRelative(ms, i18n.language) })
+    return t('nodeSettings.update.checkedAgo', { time: formatRelative(ms, i18n.language) })
+  }
+  const meta: ReactNode[] = []
+  if (u) {
+    meta.push(
+      <a key="notes" href={u.url} target="_blank" rel="noopener noreferrer" className="font-medium text-accent-text hover:underline" data-testid="node-update-link">
+        {t('nodeSettings.updateReleaseNotes')}
+      </a>,
+    )
+  }
+  if (status?.last_check_ms) {
+    meta.push(
+      <span key="checked" data-testid="node-update-last-check">
+        {checkedText(status.last_check_ms)}
+      </span>,
+    )
+  }
+  const autoCommand = status ? `anycon config set update.auto ${status.auto ? 'false' : 'true'}` : ''
   return (
-    <AboutRow label={t('nodeSettings.aboutUpdate')}>
-      {u ? (
-        <span data-testid="node-update">
-          {t('nodeSettings.updateAvailable', { version: u.latest })}{' '}
-          <a href={u.url} target="_blank" rel="noopener noreferrer" className="font-medium text-accent-text hover:underline" data-testid="node-update-link">
-            {t('nodeSettings.updateReleaseNotes')}
-          </a>
-        </span>
-      ) : t('nodeSettings.update.noKnownRelease')}
-      {status ? (
-        <span className="mt-1 flex flex-col items-end gap-1">
-          {/* 自动安装只对安装脚本装的节点起作用；开关不能远程改（daemon.md § 24.3），直接给出在机器上要运行的命令 */}
-          {managed ? (
-            <span className="flex flex-col items-end gap-1 text-fg-muted" data-testid="node-update-auto">
-              {t(status.auto ? 'nodeSettings.update.autoOn' : 'nodeSettings.update.autoOff')}
-              <MachineCommand command={`anycon config set update.auto ${status.auto ? 'false' : 'true'}`} />
+    <AboutRow label={t('nodeSettings.aboutUpdate')} wide>
+      <div className="space-y-1.5">
+        <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1" aria-live="polite">
+            <span className="inline-flex items-center gap-1.5 font-medium" data-testid={main.testId}>
+              {main.icon}
+              {main.text}
             </span>
+            {/* 窄屏：附加信息整组换到第二行，行首不留分隔点 */}
+            {meta.length > 0 ? (
+              <span className="inline-flex flex-wrap items-center gap-x-1.5 text-fg-muted max-sm:basis-full">
+                {meta.map((m, i) => (
+                  <span key={i} className="inline-flex items-center gap-1.5">
+                    <span aria-hidden className={cn(i === 0 && 'max-sm:hidden')}>
+                      ·
+                    </span>
+                    {m}
+                  </span>
+                ))}
+              </span>
+            ) : null}
+          </div>
+          {canCheck || installable ? (
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {canCheck ? (
+                <Button variant="outline" size="sm" loading={checking} disabled={!online || checking} onClick={() => void check()} data-testid="node-update-check">
+                  {t(checking ? 'nodeSettings.update.checking' : 'nodeSettings.update.check')}
+                </Button>
+              ) : null}
+              {/* 只在这里装得了的时候才画；暂时不能点（节点离线、进行中、请求中）是禁用，原因在下面各行里 */}
+              {installable ? (
+                <Button variant="primary" size="sm" loading={pending} disabled={!online || busy || pending} onClick={() => void install()} data-testid="node-update-install">
+                  {t('nodeSettings.update.install')}
+                </Button>
+              ) : null}
+            </div>
           ) : null}
-          <span aria-live="polite">
-            {status.phase !== 'idle' ? t(`nodeSettings.update.phases.${status.phase}`, {
-              version: status.version,
-              defaultValue: t('nodeSettings.update.phases.unknown'),
-            }) : null}
-            {status.reason ? <span className="block text-fg-muted">{reasonText(status.reason)}</span> : null}
-            {busy && !online ? <span className="block text-fg-muted">{t('nodeSettings.update.offlineProgress')}</span> : null}
-          </span>
-          {status.last_rollback && status.phase !== 'rolled_back' ? (
-            <span className="text-fg-muted">
-              {t('nodeSettings.update.lastRollback', {
-                version: status.last_rollback.version,
-                reason: reasonText(status.last_rollback.reason),
-              })}
-            </span>
-          ) : null}
-          {!managed ? (
-            <span className="flex flex-col items-end gap-1 text-fg-muted">
-              {t(`nodeSettings.update.managedBy.${status.managed_by}`, { defaultValue: t('nodeSettings.update.managedBy.unknown') })}
-              {command ? <MachineCommand command={command} /> : null}
-            </span>
-          ) : null}
-          {managed && !status.remote ? (
-            <span className="flex flex-col items-end gap-1 text-fg-muted" data-testid="node-update-remote-off">
-              {t('nodeSettings.update.remoteOff')}
-              <MachineCommand command="anycon config set update.remote true" />
-            </span>
-          ) : null}
-          {blocked ? <span className="text-fg-muted">{t('nodeSettings.update.reasons.already_rolled_back')}</span> : null}
-          {status.last_check_ms ? (
-            <span className="text-fg-muted" data-testid="node-update-last-check">
-              {t('nodeSettings.update.lastChecked', { time: formatRelative(status.last_check_ms, i18n.language) })}
-            </span>
-          ) : null}
-          {status.check_disabled ? (
-            <span className="flex flex-col items-end gap-1 text-fg-muted" data-testid="node-update-check-off">
-              {t('nodeSettings.update.checkOff')}
-              <MachineCommand command="anycon config set update.check true" />
-            </span>
-          ) : null}
-          {canCheck ? (
-            <Button
-              variant="outline"
-              size="sm"
-              loading={checking}
-              disabled={!online || checking}
-              onClick={() => void check()}
-              data-testid="node-update-check"
-            >
-              {t(checking ? 'nodeSettings.update.checking' : 'nodeSettings.update.check')}
-            </Button>
-          ) : null}
-          <Button
-            variant="outline"
-            size="sm"
-            loading={pending}
-            disabled={!online || !u || !managed || !status.remote || busy || !!blocked}
-            onClick={() => void install()}
-            data-testid="node-update-install"
-          >
-            {t('nodeSettings.update.install')}
-          </Button>
-        </span>
-      ) : null}
+        </div>
+        {status ? (
+          <div className="space-y-1.5 text-fg-muted">
+            {/* 原因和离线说明也是进度的一部分，同样播报；按钮和命令不在 live 区里 */}
+            <div aria-live="polite" className="space-y-1.5 empty:hidden">
+              {status.reason ? <p>{reasonText(status.reason)}</p> : null}
+              {busy && !online ? <p>{t('nodeSettings.update.offlineProgress')}</p> : null}
+            </div>
+            {status.last_rollback && status.phase !== 'rolled_back' ? (
+              <p className="text-warning">
+                {t('nodeSettings.update.lastRollback', {
+                  version: status.last_rollback.version,
+                  reason: reasonText(status.last_rollback.reason),
+                })}
+              </p>
+            ) : null}
+            {/* 自动安装只对安装脚本装的节点起作用；开关不能远程改（daemon.md § 24.3），折叠着给出在机器上要运行的命令 */}
+            {managed ? (
+              <div data-testid="node-update-auto">
+                <span className="inline-flex flex-wrap items-center gap-x-2">
+                  {t(status.auto ? 'nodeSettings.update.autoOnShort' : 'nodeSettings.update.autoOffShort')}
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-0.5 rounded-sm text-xs text-fg-muted hover:text-fg"
+                    aria-expanded={autoOpen}
+                    aria-controls={autoId}
+                    onClick={() => setAutoOpen((v) => !v)}
+                    data-testid="node-update-auto-toggle"
+                  >
+                    <ChevronRight className={cn('size-3.5 transition-transform', autoOpen && 'rotate-90')} aria-hidden />
+                    {t('nodeSettings.update.autoHow')}
+                  </button>
+                </span>
+                <div id={autoId} hidden={!autoOpen}>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {t('nodeSettings.update.runOnMachine')}
+                    <MachineCommand command={autoCommand} />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                {t(`nodeSettings.update.managedBy.${status.managed_by}`, { defaultValue: t('nodeSettings.update.managedBy.unknown') })}
+                {command ? <MachineCommand command={command} /> : null}
+              </div>
+            )}
+            {managed && !status.remote ? (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="node-update-remote-off">
+                {t('nodeSettings.update.remoteOff')}
+                <MachineCommand command="anycon config set update.remote true" />
+              </div>
+            ) : null}
+            {blocked ? <p>{t('nodeSettings.update.reasons.already_rolled_back')}</p> : null}
+            {status.check_disabled ? (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="node-update-check-off">
+                {t('nodeSettings.update.checkOff')}
+                <MachineCommand command="anycon config set update.check true" />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </AboutRow>
   )
 }
@@ -274,7 +339,17 @@ function MachineCommand({ command }: { command: string }) {
   )
 }
 
-function AboutRow({ label, children }: { label: string; children: React.ReactNode }) {
+/** 关于里的一行：名称在左，值在右对齐；`wide` 的行（更新）值靠左、占满剩下的宽度，里面可以放多行内容和按钮。 */
+function AboutRow({ label, children, wide }: { label: string; children: React.ReactNode; wide?: boolean }) {
+  if (wide) {
+    return (
+      <div className="flex items-start gap-4 px-4 py-3 text-sm">
+        {/* 和值的第一行（min-h-8、居中）对齐 */}
+        <span className="flex min-h-8 shrink-0 items-center text-fg-muted">{label}</span>
+        <div className="min-w-0 flex-1">{children}</div>
+      </div>
+    )
+  }
   return (
     <div className="flex items-center justify-between gap-4 px-4 py-3 text-sm">
       <span className="text-fg-muted">{label}</span>

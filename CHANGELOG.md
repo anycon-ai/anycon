@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Changed
+
+- The composer's "More" popover is more compact: option descriptions are folded behind a small info button and expand in place, the popover scrolls instead of running off the screen, and the trigger shows how many options differ from the agent's default.
+- Node settings > About > Updates is rearranged into a left-aligned status line ("Up to date · v0.5.2", or "v0.5.3 available" with release notes, plus when the node last checked) with the buttons on the right. "Update now" is shown only when an update can be installed from the Web UI, and the automatic-update command is folded behind "How to change".
+
 ## [0.5.2] - 2026-12-05
 
 ### Added
@@ -505,7 +512,7 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
-[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.5.2...HEAD
 [0.5.2]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.2
 [0.5.1]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.1
 [0.5.0]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.0

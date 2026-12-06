@@ -48,11 +48,16 @@ describe('Toaster', () => {
     expect(urgent).toHaveTextContent(/^Could not save\.$/)
   })
 
-  it('the same message twice is announced twice (a new node each time)', () => {
+  it('a repeat is announced again as a new node, but only one copy is shown', () => {
     render(<Toaster />)
     act(() => toast.success('Saved'))
+    const first = screen.getByTestId('toast-live').querySelector('p')
+    expect(first).not.toBeNull()
     act(() => toast.success('Saved'))
-    expect(screen.getByTestId('toast-live').querySelectorAll('p')).toHaveLength(2)
+    const paragraphs = screen.getByTestId('toast-live').querySelectorAll('p')
+    expect(paragraphs).toHaveLength(1)
+    expect(paragraphs[0]).not.toBe(first) // 新节点：读屏软件会把重复的提示再播报一遍
+    expect(useUi.getState().toasts).toHaveLength(1)
   })
 
   it('uses document.ariaNotify when the browser has it, once per toast, instead of the live regions', () => {

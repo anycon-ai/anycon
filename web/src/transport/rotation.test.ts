@@ -22,12 +22,13 @@ async function boot(t: ReturnType<typeof setup>): Promise<void> {
   await vi.advanceTimersByTimeAsync(0)
 }
 
-/** 客户端发出的控制消息类型，按顺序（所有连接）。 */
+/** 客户端发出的控制消息类型，按顺序（所有连接；不含连接探测的 `ping`）。 */
 const sentTypes = () =>
   FakeSocket.instances
     .flatMap((s) => s.sent)
     .filter((e) => e.kind === 'control')
     .map((e) => decodeControl(e.body).type)
+    .filter((type) => type !== 'ping')
 
 describe('rotate_token trigger', () => {
   it('is sent right after auth_ok once the token is 30 days old', async () => {

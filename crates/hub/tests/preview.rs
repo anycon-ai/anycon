@@ -768,7 +768,10 @@ async fn simultaneous_connections_cannot_get_past_the_limit() {
         let mut d = FakeDevice::open_preview(&fx.hub, &label).await.unwrap();
         d.send_preview_auth(Some(&token)).await;
         match d.recv_control().await {
-            Control::AuthOk { .. } => Some(d),
+            Control::AuthOk { ping, .. } => {
+                assert!(!ping, "a preview connection never answers ping, so it must not announce it");
+                Some(d)
+            }
             Control::AuthFail { reason } => {
                 assert_eq!(reason, AuthFailReason::Quota);
                 None

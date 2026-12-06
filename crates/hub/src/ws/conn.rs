@@ -266,12 +266,14 @@ pub async fn run_socket(state: Arc<AppState>, mut socket: WebSocket, ctx: Upgrad
     let mut writer = tokio::spawn(write_loop(sink, out_rx, conn.clone()));
     let mut writer_done = false;
 
-    // 登记并发 AuthOk（持锁期间入队，保证它是第一条）。
+    // 登记并发 AuthOk（持锁期间入队，保证它是第一条）。这一个只给预览连接用：预览连接的控制消息一律忽略，
+    // 所以不声明 `ping`（只有真正的设备连接才会）。
     let auth_ok = |peers_online| Control::AuthOk {
         device_id: device_id.clone(),
         server_time_ms: now_ms(),
         peers_online,
         quota: None,
+        ping: false,
     };
     if let Some(meta) = &conn.preview {
         // 预览连接：账号的预览连接数检查和登记是同一把锁里的一步（并发接入也不会超）。节点在线时它会收到 `preview_peer`，
@@ -295,6 +297,7 @@ pub async fn run_socket(state: Arc<AppState>, mut socket: WebSocket, ctx: Upgrad
             quota: quota_limits
                 .zip(device_counts)
                 .map(|(l, (devices, daemons))| quota::build(&l, devices, daemons, connections)),
+            ping: true,
         };
         let max_connections = quota_limits.map(|l| l.connections as usize);
         let reg = match state.registry.register_counted(&conn, max_connections, auth_ok) {
@@ -1011,6 +1014,8 @@ async fn on_control(state: &Arc<AppState>, conn: &Arc<Conn>, cs: &mut ConnState,
             }
         }
         Control::RotateToken {} => on_rotate_token(state, conn, cs).await,
+        // 连接探测：原样回显 id。队列满时 pong 被丢弃，探测方等不到就会自己重连。
+        Control::Ping { id } => conn.send_control(&Control::Pong { id }),
         // 认证后再发 auth、hub→设备方向的消息：忽略。
         other => tracing::debug!(device = %conn.device_id(), msg = ?control_name(&other), "ignore control message"),
     }

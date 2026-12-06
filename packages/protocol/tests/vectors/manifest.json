@@ -40,6 +40,7 @@
     "value": {
       "device_id": "0123456789abcdef0123456789abcdef",
       "peers_online": [],
+      "ping": true,
       "quota": {
         "connections": 300,
         "connections_max": 70000,
@@ -269,6 +270,22 @@
     "value": {
       "device": "fedcba9876543210fedcba9876543210",
       "type": "peer_online"
+    }
+  },
+  {
+    "name": "control_ping",
+    "type": "control",
+    "value": {
+      "id": 7,
+      "type": "ping"
+    }
+  },
+  {
+    "name": "control_pong",
+    "type": "control",
+    "value": {
+      "id": 7,
+      "type": "pong"
     }
   },
   {

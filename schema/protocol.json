@@ -958,6 +958,10 @@
               },
               "type": "array"
             },
+            "ping": {
+              "description": "这个 hub 会回应 [`Control::Ping`]。旧 hub 没有这个字段（反序列化为 false），\n它会丢弃无法解码的控制消息，所以客户端只在它为 true 时才发 `ping`。",
+              "type": "boolean"
+            },
             "quota": {
               "anyOf": [
                 {
@@ -1506,6 +1510,44 @@
           "required": [
             "type",
             "device_token"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "D→H：连接探测。hub 原样回 [`Control::Pong`]（带同一个 `id`）。浏览器发不了 WebSocket ping，\nWeb 客户端用它确认到 hub 的连接还活着；只在 `auth_ok.ping` 为 true 时才发。",
+          "properties": {
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "ping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "H→D：[`Control::Ping`] 的回应，`id` 原样回显。",
+          "properties": {
+            "id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "pong",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
           ],
           "type": "object"
         }

@@ -90,10 +90,15 @@ export const useUi = create<UiState>()((set, get) => ({
   storageError: false,
   setStorageError: (storageError) => set({ storageError }),
   push: (kind, text, action, durationMs) => {
+    const remaining = durationMs ?? (action ? TOAST_MS.action : kind === 'error' ? TOAST_MS.error : TOAST_MS.plain)
+    // 同样的提示（同类、同文案、都没有动作）已经在显示：先撤掉旧的再用新 id 推新的——不叠第二条，
+    // 而新节点会让读屏软件把重复的提示再播报一遍
+    const same = action ? undefined : get().toasts.find((t) => t.kind === kind && t.text === text && !t.action)
+    if (same) get().dismiss(same.id)
     const id = nextId++
     const kept = get().toasts.slice(-(TOAST_MAX - 1))
     for (const t of get().toasts) if (!kept.includes(t)) clearTimer(t.id)
-    const timer: ToastTimer = { remaining: durationMs ?? (action ? TOAST_MS.action : kind === 'error' ? TOAST_MS.error : TOAST_MS.plain), startedAt: 0, handle: null }
+    const timer: ToastTimer = { remaining, startedAt: 0, handle: null }
     timers.set(id, timer)
     // 暂停期间进来的先不计时，继续时再开始
     if (!toastsPaused) startTimer(id, timer)

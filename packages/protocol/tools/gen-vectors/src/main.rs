@@ -158,6 +158,7 @@ fn main() {
                 server_time_ms: 1_760_000_000_000,
                 peers_online: vec![DEVICE_B.into(), "00112233445566778899aabbccddeeff".into()],
                 quota: None,
+                ping: false,
             },
         ),
         control(
@@ -167,6 +168,7 @@ fn main() {
                 server_time_ms: 42,
                 peers_online: vec![],
                 quota: Some(quota.clone()),
+                ping: true,
             },
         ),
         control("auth_fail", Control::AuthFail { reason: AuthFailReason::Revoked }),
@@ -233,6 +235,8 @@ fn main() {
         control("quota_update", Control::QuotaUpdate { quota }),
         control("rotate_token", Control::RotateToken {}),
         control("token_rotated", Control::TokenRotated { device_token: "tok_new".into() }),
+        control("ping", Control::Ping { id: 7 }),
+        control("pong", Control::Pong { id: 7 }),
         // ----- JSON-RPC：serde_json 紧凑输出，键序 jsonrpc / id / method / params -----
         rpc("request_num_id", RpcMessage::request(1u64, "node.info", json!({}))),
         rpc(

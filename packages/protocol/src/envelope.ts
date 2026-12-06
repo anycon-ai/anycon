@@ -102,7 +102,7 @@ type ControlType = Control['type']
 /** 每个变体的字段声明顺序（不含 `type`），对应 control.rs。 */
 const CONTROL_FIELD_ORDER: Readonly<Record<ControlType, readonly string[]>> = {
   auth: ['device_token', 'protocol_version', 'client', 'preview_token'],
-  auth_ok: ['device_id', 'server_time_ms', 'peers_online', 'quota'],
+  auth_ok: ['device_id', 'server_time_ms', 'peers_online', 'quota', 'ping'],
   auth_fail: ['reason'],
   pair_begin: ['match_id'],
   pair_registered: ['expires_at_ms'],
@@ -129,6 +129,8 @@ const CONTROL_FIELD_ORDER: Readonly<Record<ControlType, readonly string[]>> = {
   quota_update: ['quota'],
   rotate_token: [],
   token_rotated: ['device_token'],
+  ping: ['id'],
+  pong: ['id'],
 }
 
 /** Rust 侧 `#[serde(skip_serializing_if = "Option::is_none")]` 的字段：None 时整键省略，而不是编码为 nil。 */
@@ -192,6 +194,8 @@ function canonicalControl(ctrl: Control): Dict {
   if (isDict(src.quota)) {
     src.quota = orderKeys(src.quota, QUOTA_ORDER, undefined)
   }
+  // Rust 侧 `ping: bool` 为 false 时整键省略（`skip_serializing_if = "Not::not"`）
+  if (ctrl.type === 'auth_ok' && src.ping === false) delete src.ping
   return orderKeys(src, order, CONTROL_SKIP_NONE[ctrl.type], { type: ctrl.type })
 }
 

@@ -192,7 +192,7 @@
     "signOutHint": "这个浏览器里的设备密钥和会话缓存会保留。",
     "signOutRemove": "退出并移除本设备",
     "signOutRemoveHint": "撤销这个浏览器并删除它的密钥和缓存数据。共用电脑上请用这个。",
-    "signOutFailed": "退出登录失败：{{error}}。你仍处于登录状态。",
+    "signOutFailed": "退出登录失败，你仍处于登录状态。原因：{{error}}",
     "signedOutKept": "已退出登录。这个浏览器仍保留设备密钥和会话缓存；共用电脑请用“退出并移除本设备”。",
     "newInProject": "在 {{project}} 中新建会话",
     "pinSidebar": "固定侧栏（Ctrl+B）",
@@ -2416,7 +2416,7 @@
     "removeConfirmTitle": "移除「{{name}}」？",
     "removeConfirmBody": "hub 不再为这台节点转发连接，并删掉它的所有配对；这个浏览器忘记它。那台机器上的项目和会话历史不会被删除。要再用它，在那台机器上运行 `anycon init --force` 后重新配对。",
     "removed": "已移除 {{name}}。",
-    "removeFailed": "没能移除这台节点：{{error}}。没有做任何改动，请重试。",
+    "removeFailed": "没能移除这台节点，没有做任何改动，请重试。原因：{{error}}",
     "longCode": "长码（16 位）",
     "longCodeHint": "经不是你自己运行的 hub 配对时更安全。关掉则换成更好输入的 8 位短码。",
     "tabEnroll": "接入",
@@ -2439,7 +2439,7 @@
     "revokeBody": "该设备会立即失去访问权限，需要重新配对。",
     "revokeNodeBody": "hub 不再为这台节点转发连接，并删掉它的所有配对；这个浏览器忘记它。那台机器上的项目和会话历史不会被删除。要再用它，在那台机器上运行 `anycon init --force` 后重新配对。",
     "revokeSelf": "这是你正在使用的浏览器，吊销后需要重新配对。",
-    "revokeFailed": "没能吊销这台设备：{{error}}。它可能仍然能连接，请重试。",
+    "revokeFailed": "没能吊销这台设备，它可能仍然能连接，请重试。原因：{{error}}",
     "revokedOffline": "{{count}} 个节点当时离线，仍留着这台设备的公钥。hub 不会再路由给它；等它们上线后请在设备列表里移除。"
   },
   "settings": {
@@ -3034,7 +3034,7 @@
       "not_paired": "hub 说这个浏览器已经不再和 {{node}} 配对了。请重新配对。",
       "thisNode": "这个节点"
     },
-    "syncFailed": "和节点同步没有完全成功：{{error}}。当前看到的内容可能不是最新的。"
+    "syncFailed": "没能和节点「{{node}}」完全同步，当前看到的内容可能不是最新的。原因：{{error}}"
   },
   "agentError": {
     "rewind_resume_rejected": "Claude Code 无法从保存的位置续接。回退到更早的消息可以替换这个位置。回到一段全新对话的第一条消息会开启新的 Claude Code 会话。",
@@ -3072,8 +3072,8 @@
     "confirm": "退出并移除",
     "retry": "重试",
     "force": "仍然清除本地数据",
-    "errorHub": "hub 没能撤销这台设备：{{error}}。没有删除任何东西。可以重试，或者仍然清除本地数据（设备会继续登记在 hub 上，直到你在别的浏览器里撤销它）。",
-    "errorLogout": "退出登录失败：{{error}}。没有删除任何东西。",
+    "errorHub": "hub 没能撤销这台设备，没有删除任何东西。可以重试，或者仍然清除本地数据（设备会继续登记在 hub 上，直到你在别的浏览器里撤销它）。原因：{{error}}",
+    "errorLogout": "退出登录失败，没有删除任何东西。原因：{{error}}",
     "reportSkipped": "{{count}} 个节点当时离线，它们还留着这个浏览器的公钥。hub 不会再路由给它；等它们上线后请在设备列表里移除。",
     "continue": "继续",
     "errorNodes": "这些节点没能撤销这个浏览器：{{nodes}}。其他东西都没动，也没有删除任何数据，等它们在线后可以重试。如果仍然清除本地数据，这些节点会一直留着这个浏览器的公钥，直到你在它们的设备列表里移除。"

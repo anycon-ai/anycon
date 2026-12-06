@@ -63,6 +63,37 @@ async fn auth_rules() {
     assert_eq!(silent.expect_close().await, Some(4005));
 }
 
+/// `auth_ok.ping` 告诉客户端这个 hub 会回应 `ping`（永久连接和临时连接都一样）。
+#[tokio::test]
+async fn auth_ok_announces_ping_support() {
+    let hub = TestHub::start().await;
+    let daemon = hub.seed_device(DeviceKind::Daemon, "d").await;
+    let mut perm = FakeDevice::open_with(&hub.ws_url(), &[]).await.unwrap();
+    perm.send_auth(Some(&daemon.token), DeviceKind::Daemon, "d").await;
+    assert!(matches!(perm.recv_control().await, Control::AuthOk { ping: true, .. }));
+    let mut temp = FakeDevice::open_with(&hub.ws_url(), &[]).await.unwrap();
+    temp.send_auth(None, DeviceKind::Web, "w").await;
+    assert!(matches!(temp.recv_control().await, Control::AuthOk { ping: true, .. }));
+}
+
+/// `ping { id }` → `pong { id }`，id 原样回显，永久连接和临时连接都能用。
+#[tokio::test]
+async fn ping_is_answered_with_pong_echoing_the_id() {
+    let hub = TestHub::start().await;
+    let daemon = hub.seed_device(DeviceKind::Daemon, "d").await;
+    let mut perm = FakeDevice::connect(&hub, Some(&daemon.token), DeviceKind::Daemon, "d").await;
+    let mut temp = FakeDevice::connect(&hub, None, DeviceKind::Web, "w").await;
+    for conn in [&mut perm, &mut temp] {
+        for id in [1u64, 7, u64::MAX] {
+            conn.send_control(&Control::Ping { id }).await;
+            match conn.recv_control().await {
+                Control::Pong { id: got } => assert_eq!(got, id),
+                other => panic!("expected pong, got {other:?}"),
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn auth_ok_lists_online_peers_and_peers_get_online_offline_events() {
     let hub = TestHub::start().await;

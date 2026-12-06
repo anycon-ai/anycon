@@ -1670,6 +1670,7 @@ mod tests {
                         server_time_ms: now_ms(),
                         peers_online: vec![],
                         quota: None,
+                        ping: false,
                     };
                     let env = Envelope::control("", 0, &ok).unwrap().encode().unwrap();
                     if ws.send(Message::Binary(env.into())).await.is_err() {

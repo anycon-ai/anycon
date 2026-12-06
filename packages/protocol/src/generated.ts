@@ -43,6 +43,11 @@ export type Control =
        * 已配对且当前在线的对端。
        */
       peers_online: string[];
+      /**
+       * 这个 hub 会回应 [`Control::Ping`]。旧 hub 没有这个字段（反序列化为 false），
+       * 它会丢弃无法解码的控制消息，所以客户端只在它为 true 时才发 `ping`。
+       */
+      ping?: boolean;
       quota?: Quota | null;
       server_time_ms: number;
       type: "auth_ok";
@@ -163,6 +168,14 @@ export type Control =
   | {
       device_token: string;
       type: "token_rotated";
+    }
+  | {
+      id: number;
+      type: "ping";
+    }
+  | {
+      id: number;
+      type: "pong";
     };
 export type AuthFailReason = "invalid" | "revoked" | "version" | "quota" | "protocol" | "suspended" | "unknown";
 /**

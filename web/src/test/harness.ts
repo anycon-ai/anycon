@@ -89,6 +89,12 @@ export class FakeHub {
   authFail: AuthFailReason | null = null
   /** 非 null 时，带了不在集合里的 device token 的 `auth` 得到 `auth_fail { invalid }`（模拟轮换之后过期的旧 token）。 */
   validTokens: Set<string> | null = null
+  /** `auth_ok` 里是否声明 `ping`（false = 模拟旧 hub：既不声明也不回应）。 */
+  pingSupported = true
+  /** 声明了 `ping` 时是否回 `pong`（false = 模拟一条半死的连接：hub 不回音）。 */
+  answerPings = true
+  /** 收到的 `ping` 的 id（按连接不分）。 */
+  pings: number[] = []
   /** 收到的 `rotate_token` 请求数（按连接不分）。 */
   rotateRequests = 0
   /** 每个 `rotate_token` 依次用队首回一条 `token_rotated`；队列空了就不回（像被 hub 的频率限制忽略的请求）。 */
@@ -220,7 +226,13 @@ export class FakeHub {
             device_id: authed ? CLIENT_ID : TEMP_ID,
             server_time_ms: Date.now(),
             peers_online: authed && this.daemonOnline ? [DAEMON_ID] : [],
+            ...(this.pingSupported ? { ping: true } : {}),
           })
+          return
+        }
+        case 'ping': {
+          this.pings.push(msg.id)
+          if (this.pingSupported && this.answerPings) this.reply(sock, { type: 'pong', id: msg.id })
           return
         }
         case 'rotate_token': {

@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { Project } from '@/protocol'
 import { SettingsControls } from '@/components/SettingsControls'
-import { Composer } from '@/components/Composer'
+import { Composer, type ComposerOptionsControl } from '@/components/Composer'
 import { PageHeader } from '@/components/PageHeader'
 import { SessionStatusIcon, sessionTone } from '@/components/StatusDot'
 import { attachmentSupport } from '@/features/attachments/support'
@@ -338,7 +338,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
     : undefined
   const showFork = !!summary && !!entry.info?.capabilities.session_fork
 
-  const options = (layout: 'inline' | 'stacked') =>
+  const options = (layout: 'inline' | 'stacked', ctl: ComposerOptionsControl) =>
     agent && selection ? (
       <div>
         <SettingsControls
@@ -353,6 +353,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           customKey={`${nodeId}:${agent.id}`}
           idPrefix="option"
           layout={layout}
+          onInsertCommand={ctl.insertCommand}
         />
       </div>
     ) : null

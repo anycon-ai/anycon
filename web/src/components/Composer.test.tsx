@@ -1,9 +1,12 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDrafts } from '@/stores/drafts'
 import { usePrefs } from '@/stores/prefs'
-import { Composer } from './Composer'
+import { resolveDefaults } from '@/features/settings/resolve'
+import { mockAgent } from '@/test/factories'
+import { Composer, type ComposerOptionsControl } from './Composer'
+import { SettingsControls } from './SettingsControls'
 
 beforeEach(() => {
   useDrafts.setState({ byKey: {}, loaded: {}, inflight: {} })
@@ -201,5 +204,47 @@ describe('Composer', () => {
   it('renders the options bar inline on wide screens', () => {
     render(<Composer draftKey="s1" onSend={() => {}} options={(layout) => <div data-testid="opts">{layout}</div>} />)
     expect(screen.getByTestId('opts')).toHaveTextContent('inline')
+  })
+})
+
+describe('Composer options control', () => {
+  const opts = (_layout: 'inline' | 'stacked', ctl: ComposerOptionsControl) => (
+    <button type="button" data-testid="ins" onClick={() => ctl.insertCommand('compact', ['compact', 'usage'])}>
+      ins
+    </button>
+  )
+  it('insertCommand writes /name into an empty draft and focuses the input with the caret at the end', async () => {
+    const user = userEvent.setup()
+    render(<Composer draftKey="s1" onSend={vi.fn()} options={opts} />)
+    await user.click(screen.getByTestId('ins'))
+    const input = screen.getByTestId('composer-input') as HTMLTextAreaElement
+    expect(input).toHaveValue('/compact ')
+    await waitFor(() => expect(input).toHaveFocus())
+    expect(input.selectionStart).toBe(input.value.length)
+  })
+  it('insertCommand replaces a leading command in a non-empty draft', async () => {
+    const user = userEvent.setup()
+    render(<Composer draftKey="s1" onSend={vi.fn()} options={opts} />)
+    await user.type(screen.getByTestId('composer-input'), '/usage fix the bug')
+    await user.click(screen.getByTestId('ins'))
+    expect(screen.getByTestId('composer-input')).toHaveValue('/compact fix the bug')
+  })
+  it('picking a command in the real popover leaves the focus in the input, not on the popover trigger', async () => {
+    const user = userEvent.setup()
+    const agent = mockAgent({ commands: [{ name: 'goal' }, { name: 'compact' }] })
+    render(
+      <Composer
+        draftKey="s1"
+        onSend={vi.fn()}
+        options={(layout, ctl) => <SettingsControls agent={agent} value={resolveDefaults(agent, [])} onChange={() => {}} customKey="n:mock" idPrefix="option" layout={layout} onInsertCommand={ctl.insertCommand} />}
+      />,
+    )
+    await user.click(screen.getByTestId('option-commands'))
+    await user.click(await screen.findByTestId('option-command-goal'))
+    // 等弹层关闭时 Radix 的焦点归还（也是延后一个 task）跑完，再看焦点停在哪
+    await new Promise((r) => setTimeout(r, 80))
+    const input = screen.getByTestId('composer-input')
+    expect(input).toHaveValue('/goal ')
+    expect(input).toHaveFocus()
   })
 })

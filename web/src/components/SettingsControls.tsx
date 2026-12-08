@@ -1,8 +1,8 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Popover } from 'radix-ui'
-import { Brain, ChevronDown, Cpu, Info, ShieldAlert, ShieldCheck, ShieldHalf, SlidersHorizontal } from 'lucide-react'
+import { Brain, ChevronDown, Cpu, Info, ShieldAlert, ShieldCheck, ShieldHalf, SlidersHorizontal, SquareSlash } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { AgentInfo, ConfigOption, ModeInfo } from '@/protocol'
+import type { AgentInfo, CommandInfo, ConfigOption, ModeInfo } from '@/protocol'
 import { activeOptionsOf, findModel, selectModel, thinkingChoices, type Selection, type SettingsField } from '@/features/settings/resolve'
 import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
@@ -34,6 +34,11 @@ export interface SettingsControlsProps {
   left?: ReactNode
   /** 调用方自己的控件（新建会话的 agent）：内联时放在右组最前面（模型之前），堆叠时紧跟 `left`。 */
   right?: ReactNode
+  /**
+   * 点了某个斜杠命令：调用方把它放进草稿（`known` 是这个 agent 的全部命令名，草稿开头已有其中之一时换掉它）。
+   * 不给就不显示「斜杠命令」控件（节点设置、派发、信息面板用不到）。不受 `disabled` 影响：离线只拦发送，看说明、改草稿照常。
+   */
+  onInsertCommand?: (name: string, known: readonly string[]) => void
 }
 
 /**
@@ -54,7 +59,7 @@ export function optionTrigger(stacked: boolean, pending = false): string {
  * 模型 / 思考 / 权限模式 / 更多选项。全部由 AgentInfo 驱动，不内置 agent 知识（spec/web.md § 5）。
  * 内联布局：左组 `[left][权限][更多]`，右组 `[right][模型][思考]` 靠右；堆叠布局从上到下排。
  */
-export function SettingsControls({ agent, value, onChange, disabled, disabledReason, pending, dangerousForbidden, customKey, idPrefix, layout = 'inline', left, right }: SettingsControlsProps) {
+export function SettingsControls({ agent, value, onChange, disabled, disabledReason, pending, dangerousForbidden, customKey, idPrefix, layout = 'inline', left, right, onInsertCommand }: SettingsControlsProps) {
   const { t } = useTranslation()
   const [pendingDanger, setPendingDanger] = useState<ModeInfo | null>(null)
   const [customOpen, setCustomOpen] = useState(false)
@@ -247,6 +252,10 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
       </Popover.Root>
     ) : null
 
+  // 斜杠命令：agent 没报命令（Codex、ACP、旧 daemon）或调用方不接就不显示；和「更多」无关，没有额外选项时也在
+  const commands = agent.commands ?? []
+  const commandsEl = onInsertCommand && commands.length > 0 ? <CommandsControl agentLabel={agent.label} commands={commands} stacked={stacked} idPrefix={idPrefix} onInsert={onInsertCommand} /> : null
+
   return (
     <div className={cn('flex', stacked ? 'flex-col items-stretch gap-2' : 'flex-wrap items-center gap-x-1 gap-y-1')} data-testid={`${idPrefix}-controls`}>
       {stacked ? (
@@ -257,6 +266,7 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
           {thinkingEl}
           {modeEl}
           {moreEl}
+          {commandsEl}
         </>
       ) : (
         <>
@@ -264,6 +274,7 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
             {left}
             {modeEl}
             {moreEl}
+            {commandsEl}
           </div>
           <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
             {right}
@@ -321,6 +332,91 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
         </div>
       </Dialog>
     </div>
+  )
+}
+
+/** 命令至少有这么多条（多于 8 条）才显示筛选框。 */
+const COMMAND_FILTER_MIN = 9
+
+/** 命令是否匹配筛选词：名称、参数提示、说明，不分大小写。 */
+function matchesCommand(c: CommandInfo, q: string): boolean {
+  return [c.name, c.argument_hint, c.description].some((x) => x?.toLowerCase().includes(q))
+}
+
+/** 斜杠命令：图标按钮 + 弹层（用法说明、筛选、按名称排序的命令列表）；点命令把它交给调用方并关闭弹层。 */
+function CommandsControl({ agentLabel, commands, stacked, idPrefix, onInsert }: { agentLabel: string; commands: CommandInfo[]; stacked: boolean; idPrefix: string; onInsert: (name: string, known: readonly string[]) => void }) {
+  const { t } = useTranslation()
+  const titleId = useId()
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  // 选了命令之后焦点归输入框（调用方负责）：弹层关闭时 Radix 默认把焦点还给触发按钮，而且晚于调用方的聚焦，要拦掉
+  const picked = useRef(false)
+  const sorted = useMemo(() => [...commands].sort((a, b) => a.name.localeCompare(b.name)), [commands])
+  const known = useMemo(() => commands.map((c) => c.name), [commands])
+  const q = query.trim().toLowerCase()
+  const shown = q ? sorted.filter((c) => matchesCommand(c, q)) : sorted
+  const label = t('options.commands')
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o)
+        if (!o) setQuery('')
+      }}
+    >
+      <Popover.Trigger asChild>
+        <button type="button" className={optionTrigger(stacked)} title={stacked ? undefined : label} aria-label={label} data-testid={`${idPrefix}-commands`}>
+          <SquareSlash className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
+          {stacked ? <span className="flex-1 text-left">{label}</span> : null}
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content align="start" sideOffset={6} collisionPadding={8} className="z-50 max-h-[var(--radix-popover-content-available-height)] w-80 space-y-2 overflow-y-auto rounded-lg border border-border bg-surface p-3 shadow-pop"
+          aria-labelledby={titleId}
+          onCloseAutoFocus={(e) => {
+            if (!picked.current) return
+            picked.current = false
+            e.preventDefault()
+          }}
+          data-testid={`${idPrefix}-commands-popover`}
+        >
+          <h3 id={titleId} className="text-sm font-semibold">{t('options.commandsTitle', { agent: agentLabel })}</h3>
+          <p className="text-xs text-fg-subtle">{t('options.commandsHelp', { agent: agentLabel })}</p>
+          <p className="text-xs text-fg-subtle">{t('options.commandsBusy')}</p>
+          <p className="text-xs text-fg-subtle">{t('options.commandsSource')}</p>
+          {commands.length >= COMMAND_FILTER_MIN ? <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('options.commandsFilter')} aria-label={t('options.commandsFilter')} autoCapitalize="off" spellCheck={false} data-testid={`${idPrefix}-commands-filter`} /> : null}
+          {shown.length === 0 ? (
+            <p className="py-2 text-center text-xs text-fg-subtle" data-testid={`${idPrefix}-commands-empty`}>
+              {t('options.commandsNone')}
+            </p>
+          ) : (
+            <ul className="-mx-1 space-y-0.5">
+              {shown.map((c) => (
+                <li key={c.name}>
+                  <button
+                    type="button"
+                    className="block w-full rounded-md px-2 py-1.5 text-left hover:bg-bg-hover focus-visible:bg-bg-hover"
+                    data-testid={`${idPrefix}-command-${c.name}`}
+                    onClick={() => {
+                      picked.current = true
+                      onInsert(c.name, known)
+                      setOpen(false)
+                      setQuery('')
+                    }}
+                  >
+                    <span className="flex flex-wrap items-baseline gap-x-1.5">
+                      <span className="font-mono text-[0.8125rem] font-medium">/{c.name}</span>
+                      {c.argument_hint ? <span className="font-mono text-xs text-fg-subtle">{c.argument_hint}</span> : null}
+                    </span>
+                    {c.description ? <span className="line-clamp-2 block text-xs text-fg-subtle">{c.description}</span> : null}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }
 

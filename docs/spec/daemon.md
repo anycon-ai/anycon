@@ -2953,7 +2953,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 
 ### 28.9 hub
 
-接受 `DeviceKind::Mirror` 的设备，配对、认证、路由、吊销都和别的设备一样（同 § 27.5）。它占账号的设备和连接配额，不占 daemon 配额。不认识这个种类的旧 hub 以 `protocol` 拒绝认证，`mirror.link` 回 `hub_unsupported`。hub 多看到的元数据是「B 的这台设备和 A 配了对」，以及两者之间每条消息的大小和时间。
+接受 `DeviceKind::Mirror` 的设备，配对、认证、路由、吊销都和别的设备一样（同 § 27.5）。它占账号的设备和连接配额，不占 daemon 配额。流量上限按 daemon 那一档算，不按客户端那一档：这台设备其实是一个 daemon，工具结果（读到的文件、命令输出、图片）都从它发出，客户端那一档（缺省每分钟 10 MiB）读几张图就满了。不认识这个种类的旧 hub 以 `protocol` 拒绝认证，`mirror.link` 回 `hub_unsupported`。hub 多看到的元数据是「B 的这台设备和 A 配了对」，以及两者之间每条消息的大小和时间。
 
 ### 28.10 客户端
 
@@ -2984,11 +2984,15 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 1. **B 上的工作区工具和放行表**（§ 28.6、§ 28.7 的表）。已写。
 2. **B 上的工具门**：把一次工具调用变成「预览、按模式放行或发权限请求、执行、发事件、记审计」（§ 28.7 的检查顺序，§ 28.8 的事件）。已写（`mirror::gate`）。
 3. **镜像 adapter**（§ 28.5，`mirror::adapter` / `mirror::handle`）：实现 `Adapter` / `AgentHandle`，一头接工具门，一头接「源」的抽象（`mirror::source`）。已写；源用进程内的假实现，经会话 RPC 的集成测试在 `crates/daemon/tests/mirror_adapter.rs`。为它给 `agent-api` 加了 `AgentEvent::Disconnected` 和 `PermissionDecision.by_device`，会话层相应多了一个分支。
-4. **协议里的 `mirror.*`**，A 上的运行表、范围、白名单和推送过滤。
+4. **协议和两个节点之间的那一段**，分四块，每块单独能测：
+   1. **协议类型**：`DeviceKind::Mirror`（hub、daemon、CLI、Web 里每一处列举设备种类的地方）；`mirror.*` 的方法、通知和参数类型（§ 28.3、§ 28.6、§ 28.8）；`AgentInfo.host`；`node.info` 的 `mirror_source` / `mirror_target`；安全事件和拒绝原因的新值；重新生成 schema 和 TS 类型。daemon 里这些方法先回「不支持」，Twin 设备的白名单测试里把它们归到「拒绝」。
+   2. **A 这一侧**：`mirror` 设备的方法白名单和推送过滤（做法同 `twin_device`）；`mirror_scopes`、`mirror_runs` 两张表；`mirror.status` / `spawn` / `send` / `respond` / `cancel` / `set_settings` / `shutdown` / `forget` / `attach` / `ack` / `result` 的处理；事件带序号转发、未确认的缓冲和补发；`SpawnRequest` 里的工作区（§ 28.4）和 adapter 的「能被镜像」能力位；`mirror.scope_get` / `scope_set`。先让 mock agent 支持工作区，用它测。
+   3. **B 这一侧**：经 `client::Client` 实现的源（替掉测试用的假实现）；镜像设备的身份和 `mirror_links` 表；`mirror.link` / `links` / `unlink`；连接上线、下线时登记和撤掉镜像 agent 并重新探测；60 秒的等待和背压（见下）。
+   4. **连接的建立**：`node.mirror_link_code` 和只接受 `mirror` 种类的短码；B 上远程建立要主人确认；`[mirror] source` / `target` 两个开关和它们的热加载；安全事件和审计。
+   做完这四块，就能在一个进程里起一个 hub 和两个 daemon，跑通「B 上的会话用 A 上的 mock agent 写出一个文件」。
 5. **A 上的对接层**：工作区 server，三种 agent 各自的拉起方式（§ 28.4）。真实 agent 的测试放在 `ANYCON_REAL_AGENT_TESTS=1` 后面，补上 § 28.4 里「没有验证的」。
-6. 镜像连接的建立、开关、安全事件；hub 接受新的设备种类。
-7. CLI、SDK、Web。
-8. ADR-79「代价 / 限制」末尾列的那组文档。
+6. CLI、SDK、Web。
+7. ADR-79「代价 / 限制」末尾列的那组文档。
 
 第 1 到 3 步不依赖别的机器和别的 agent。Windows 和 Linux 上的验证（§ 28.13）随时可以插进来做。
 

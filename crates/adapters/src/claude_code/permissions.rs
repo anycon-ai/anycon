@@ -818,6 +818,7 @@ mod tests {
                 option_id: Some("deny".into()),
                 message: Some("not now".into()),
                 answers: Some(answers.clone()),
+                ..Default::default()
             },
         )
         .unwrap();

@@ -17,6 +17,8 @@
 //! - `transfer`：`anycon export` / `import`（会话历史和附件的 zip 导出 / 导入，只走本机通道）
 //! - `preview`：dev server 预览（票据、端口探测、Noise 隧道里的 HTTP / WebSocket 转发）
 //! - `update`：更新检查、发布来源证明验证、安装和回滚（ADR-57 / ADR-70）
+//! - `mirror`：镜像节点上的工具审批、执行、结果重发与审计（§ 28.7、§ 28.8）
+//! - `wstools`：工作区工具，镜像 agent 的文件工具和命令工具在会话的工作目录里执行，以及放行规则（§ 28.6、§ 28.7）
 //! - `sys`：平台差异的小工具（只给属主访问、文件身份、规范路径……）
 
 pub mod agents;
@@ -42,6 +44,7 @@ pub mod linkrules;
 pub mod local;
 pub mod logging;
 pub mod logtail;
+pub mod mirror;
 pub mod notify;
 pub mod peers;
 pub mod preview;
@@ -69,6 +72,7 @@ pub mod workfiles;
 pub mod workspace;
 pub mod worktree;
 pub mod wsroots;
+pub mod wstools;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testutil;

@@ -1048,7 +1048,7 @@ impl ClientSink for ChanSink {
 }
 
 /// 夹具用哪套 adapter。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 enum Kit {
     /// 假 adapter（`fake`）。
     Fake,
@@ -1056,14 +1056,16 @@ enum Kit {
     Real,
     /// daemon 默认的集合（三个内置的加上配置里的 ACP agent，随配置热增减）；带的是要等它探测完成的那个 agent。
     Acp(&'static str),
+    Mirror(Arc<crate::mirror::fake::FakeSource>),
 }
 
 impl Kit {
-    fn ready_agent(self) -> &'static str {
+    fn ready_agent(&self) -> &'static str {
         match self {
             Kit::Fake => "fake",
             Kit::Real => "mock",
             Kit::Acp(a) => a,
+            Kit::Mirror(_) => "fake@source",
         }
     }
 }
@@ -1092,6 +1094,23 @@ pub struct TestDaemon {
     update_check: crate::update::UpdateCheckOptions,
 }
 
+// adapter 先于 daemon 构造，启动后绑定到该 daemon 的审计。
+#[derive(Default)]
+struct FixtureMirrorAudit(std::sync::OnceLock<std::sync::Weak<Ctx>>);
+
+impl FixtureMirrorAudit {
+    fn context(&self) -> Arc<Ctx> {
+        self.0.get().and_then(std::sync::Weak::upgrade).expect("live daemon context")
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::mirror::MirrorAudit for FixtureMirrorAudit {
+    async fn record_tool(&self, session: &str, record: crate::mirror::AuditRecord) {
+        self.context().audit.record_tool(session, record).await;
+    }
+}
+
 pub struct TestClient {
     pub handle: Arc<ClientHandle>,
     pub rx: mpsc::UnboundedReceiver<RpcNotification>,
@@ -1106,6 +1125,20 @@ impl TestDaemon {
     /// `overrides` 是 `config set` 风格的键值（值按 TOML 解析）。
     pub async fn start_with(overrides: &[(&str, &str)], socket: bool) -> TestDaemon {
         Self::start_full(overrides, socket, None).await
+    }
+
+    /// 把进程内的源作为普通 adapter 登记，仅修改夹具的临时配置。
+    pub async fn start_mirror(source: Arc<crate::mirror::fake::FakeSource>) -> TestDaemon {
+        Self::start_inner(
+            &[],
+            false,
+            None,
+            Kit::Mirror(source),
+            false,
+            vec![],
+            crate::update::UpdateCheckOptions::off(),
+        )
+        .await
     }
 
     /// 用 `anycon_adapters::all()` 里的真 mock adapter（`agents.mock.enabled = true`）。
@@ -1261,7 +1294,7 @@ impl TestDaemon {
         let fake = FakeAdapter::new("fake");
         let hub = hub_url.is_some();
         let lock = DaemonLock::acquire(&paths).unwrap();
-        let (daemon, ctx) = Self::boot(&paths, &fake, socket, hub, kit, &env_extra, &update_check).await;
+        let (daemon, ctx) = Self::boot(&paths, &fake, socket, hub, &kit, &env_extra, &update_check).await;
         // 等首次探测完成
         let t = Instant::now();
         while ctx.agents.info(ready_agent).is_none_or(|i| i.status != AgentStatus::Ready)
@@ -1292,16 +1325,30 @@ impl TestDaemon {
         fake: &Arc<FakeAdapter>,
         socket: bool,
         hub: bool,
-        kit: Kit,
+        kit: &Kit,
         env_extra: &[(String, String)],
         update_check: &crate::update::UpdateCheckOptions,
     ) -> (Daemon, Arc<Ctx>) {
+        let mirror_audit = Arc::new(FixtureMirrorAudit::default());
         let daemon = Daemon::start(
             paths.clone(),
             DaemonOptions {
                 adapters: match kit {
                     Kit::Acp(_) => None,
                     Kit::Real => Some(anycon_adapters::all()),
+                    Kit::Mirror(source) => {
+                        let limit = crate::config::Config::load(paths).unwrap().max_attachment_bytes();
+                        let adapter = crate::mirror::MirrorAdapter::new(
+                            "source",
+                            "Source",
+                            "fake",
+                            "Fake",
+                            source.clone(),
+                            mirror_audit.clone(),
+                            limit,
+                        );
+                        Some(adapter.into_iter().map(|a| Arc::new(a) as Arc<dyn anycon_agent_api::Adapter>).collect())
+                    }
                     Kit::Fake => Some(vec![fake.clone() as Arc<dyn anycon_agent_api::Adapter>]),
                 },
                 hub,
@@ -1323,6 +1370,10 @@ impl TestDaemon {
         .await
         .unwrap();
         let ctx = daemon.ctx.clone();
+        if matches!(kit, Kit::Mirror(_)) {
+            mirror_audit.0.set(Arc::downgrade(&ctx)).unwrap();
+            assert!(std::ptr::eq(&mirror_audit.context().audit, &ctx.audit));
+        }
         (daemon, ctx)
     }
 
@@ -1342,7 +1393,7 @@ impl TestDaemon {
     /// [`TestDaemon::stop`] 之后用同一个 home 再起。
     pub async fn start_again(&mut self) {
         let (daemon, ctx) =
-            Self::boot(&self.paths, &self.fake, self.socket, self.hub, self.kit, &self.env_extra, &self.update_check)
+            Self::boot(&self.paths, &self.fake, self.socket, self.hub, &self.kit, &self.env_extra, &self.update_check)
                 .await;
         let t = Instant::now();
         while ctx.agents.info(self.ready_agent).is_none_or(|i| i.status != AgentStatus::Ready)

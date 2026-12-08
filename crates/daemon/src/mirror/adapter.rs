@@ -1,0 +1,193 @@
+//! 一个源上的一个 agent 在项目节点的身份、探测和拉起。
+
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+
+use anycon_agent_api::{Adapter, AdapterError, AgentHandle, ProbeContext, Result, ResumeHandle, SpawnRequest};
+use anycon_protocol::{AgentCapabilities, AgentInfo, AgentIssue, AgentStatus, SessionSettings};
+use uuid::Uuid;
+
+use super::{context, handle::MirrorHandle, source::*, MirrorAudit, ToolGate};
+use crate::wstools::{
+    detect_shell,
+    policy::{self, Mode, SessionRules},
+    Workspace,
+};
+
+type SharedRules = Arc<Mutex<SessionRules>>;
+
+/// 一个镜像 agent。源、显示身份、附件上限和审计出口由装配方提供。
+pub struct MirrorAdapter {
+    id: String,
+    label: String,
+    agent: String,
+    source: Arc<dyn MirrorSource>,
+    audit: Arc<dyn MirrorAudit>,
+    max_attachment_bytes: u64,
+    rules: Mutex<VecDeque<(String, SharedRules)>>,
+}
+
+impl MirrorAdapter {
+    /// 根据源上的身份建立 adapter；节点名称使用和其他对端相同的显示规则。
+    pub fn new(
+        node_id: &str,
+        node_name: &str,
+        agent: &str,
+        agent_label: &str,
+        source: Arc<dyn MirrorSource>,
+        audit: Arc<dyn MirrorAudit>,
+        max_attachment_bytes: u64,
+    ) -> Option<Self> {
+        if node_id.is_empty()
+            || node_id.len() > 128
+            || !node_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            tracing::warn!(length = node_id.len(), "invalid mirror node id");
+            return None;
+        }
+        if agent.len() > 32
+            || !agent.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            || !agent.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        {
+            tracing::warn!(length = agent.len(), "invalid mirror agent id");
+            return None;
+        }
+        let agent_label = crate::client::sanitize_label(agent_label, 64, "Agent");
+        // 节点 id 已验证为 ASCII；空的显示名回退到 id 时仍遵守显示上限。
+        let node = crate::client::sanitize_label(node_name, 64, &node_id[..node_id.len().min(64)]);
+        Some(Self {
+            id: format!("{agent}@{node_id}"),
+            label: format!("{agent_label} · {node}"),
+            agent: agent.into(),
+            source,
+            audit,
+            max_attachment_bytes,
+            rules: Mutex::default(),
+        })
+    }
+    pub(super) fn session_rules(&self, session: &str) -> SharedRules {
+        const LIMIT: usize = 1024;
+        let mut recent = self.rules.lock().unwrap();
+        let entry = if let Some(i) = recent.iter().position(|(id, _)| id == session) {
+            recent.remove(i).unwrap()
+        } else {
+            if recent.len() == LIMIT {
+                recent.pop_front();
+            }
+            (session.to_owned(), SharedRules::default())
+        };
+        let rules = entry.1.clone();
+        recent.push_back(entry);
+        rules
+    }
+}
+
+pub(super) fn mode(settings: &SessionSettings) -> Result<Mode> {
+    let id = settings.mode.as_deref().unwrap_or("default");
+    Mode::parse(id)
+        .ok_or_else(|| AdapterError::InvalidSettings { field: "mode".into(), reason: format!("unknown mode {id}") })
+}
+
+impl From<SourceError> for AdapterError {
+    fn from(error: SourceError) -> Self {
+        match error {
+            SourceError::Offline => Self::Exited(error.to_string()),
+            _ => Self::Protocol(error.to_string()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Adapter for MirrorAdapter {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn label(&self) -> &str {
+        &self.label
+    }
+    fn driver(&self) -> &'static str {
+        "mirror"
+    }
+
+    async fn probe(&self, ctx: &ProbeContext) -> AgentInfo {
+        let mut info = AgentInfo {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            driver: self.driver().into(),
+            enabled: true,
+            status: AgentStatus::Error,
+            version: None,
+            path: None,
+            models: vec![],
+            issue: None,
+            allow_custom_model: false,
+            modes: policy::modes(),
+            options: vec![],
+            capabilities: AgentCapabilities {
+                resume: true,
+                interrupt: true,
+                system_prompt: true,
+                env: true,
+                ..Default::default()
+            },
+            probed_at_ms: crate::util::now_ms(),
+        };
+        let issue = match tokio::time::timeout(ctx.deadline, self.source.status()).await {
+            Ok(Ok(agents)) => match agents.into_iter().find(|a| a.id == self.agent) {
+                Some(agent) => {
+                    info.status = agent.status;
+                    info.issue = agent.issue;
+                    info.models = agent.models;
+                    info.version = agent.version;
+                    info.allow_custom_model = agent.allow_custom_model;
+                    return info;
+                }
+                None => ("out_of_scope".into(), "Source does not offer this agent".into()),
+            },
+            Ok(Err(SourceError::Offline)) | Err(_) => ("host_offline".into(), "Mirror source offline".into()),
+            Ok(Err(SourceError::Rejected(Refusal::Paused))) => ("source_paused".into(), "Mirror source paused".into()),
+            Ok(Err(SourceError::Rejected(reason))) => (reason.to_string(), reason.to_string()),
+            Ok(Err(SourceError::Other)) => ("source_error".into(), "Mirror source status failed".into()),
+        };
+        info.issue = Some(AgentIssue { code: issue.0, message: issue.1, hint: None });
+        info
+    }
+
+    fn validate_settings(&self, info: &AgentInfo, settings: &SessionSettings) -> Result<()> {
+        mode(settings)?;
+        anycon_agent_api::default_validate(info, settings)
+    }
+
+    async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
+        if req.fork_from.is_some() {
+            return Err(AdapterError::Unsupported("forking mirror runs".into()));
+        }
+        let mode = mode(&req.settings)?;
+        let shell = detect_shell(&req.env);
+        let kind = shell.as_ref().map(|sh| sh.kind);
+        let ws = Workspace::new(&req.cwd, (*req.env).clone(), shell, self.max_attachment_bytes)?;
+        let run_id =
+            req.resume.as_ref().map(|r| r.agent_session_id.clone()).unwrap_or_else(|| Uuid::new_v4().to_string());
+        let settings = SourceSettings::from(&req.settings);
+        let source = self
+            .source
+            .spawn(SourceSpawn {
+                run_id: run_id.clone(),
+                agent: self.agent.clone(),
+                settings,
+                tools: ws.specs(),
+                context: context::collect(&req, ws.root(), kind).await,
+            })
+            .await
+            .map_err(|e| match e {
+                SourceError::Offline => AdapterError::Disconnected("Mirror source offline.".into()),
+                other => other.into(),
+            })?;
+        let rules = self.session_rules(&req.session_id);
+        let gate = ToolGate::with_rules(ws, mode, rules);
+        let resume = ResumeHandle { agent_session_id: run_id, launch_args: serde_json::Value::Null };
+        Ok(Box::new(MirrorHandle::start(source, gate, req.settings, resume, req.session_id, self.audit.clone())))
+    }
+}

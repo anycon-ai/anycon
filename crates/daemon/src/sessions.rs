@@ -2084,6 +2084,10 @@ impl Sessions {
                 // 拉起期间 turn 已经结束（取消 / 超时 / 删除）：新进程没人要了
                 self.retire(&mut st, driver);
             }
+            Err(Ok(AdapterError::Disconnected(message))) if still_current => {
+                self.notice_disconnected(&mut st, &message).await;
+                self.end_turn(&mut st, TurnDoneReason::Cancelled, None, Some(SessionStatus::Interrupted)).await;
+            }
             Err(Ok(e)) if still_current => {
                 self.fail_turn(&mut st, e).await;
             }
@@ -2183,6 +2187,21 @@ impl Sessions {
         Ok(Driver { tx })
     }
 
+    async fn notice_disconnected(&self, st: &mut St, message: &str) {
+        self.emit(
+            st,
+            Event::Notice {
+                code: "agent_disconnected".into(),
+                level: anycon_protocol::NoticeLevel::Warning,
+                message: message.into(),
+                model_from: None,
+                model_to: None,
+                resets_at_ms: None,
+            },
+        )
+        .await;
+    }
+
     /// turn 因为错误无法继续（拉起失败、send 失败）：收尾为 error。
     async fn fail_turn(self: &Arc<Self>, st: &mut St, e: AdapterError) {
         let code = match &e {
@@ -2249,6 +2268,7 @@ impl Sessions {
         let Some(turn) = st.turn.as_ref() else { return };
         let turn_id = turn.turn_id;
         let by_agent = turn.by_agent;
+        let dispatched = turn.dispatched;
         let fork_boundary = turn.fork_boundary.clone();
         let completed = matches!(reason, TurnDoneReason::Completed | TurnDoneReason::MaxTurns | TurnDoneReason::Budget);
         // 进程直接退出不等于 adapter 已经报告这一轮完成，即使退出码为 0。
@@ -2273,6 +2293,7 @@ impl Sessions {
         self.record_fork_point(st, turn_id, fork_boundary).await;
         let reason_s = match reason {
             TurnDoneReason::Completed => "completed",
+            TurnDoneReason::Cancelled if force_status == Some(SessionStatus::Interrupted) => "interrupted",
             TurnDoneReason::Cancelled => "cancelled",
             TurnDoneReason::Error => "error",
             TurnDoneReason::MaxTurns => "max_turns",
@@ -2313,7 +2334,10 @@ impl Sessions {
             (matches!(reason, TurnDoneReason::MaxTurns | TurnDoneReason::Budget) && st.backlog.is_empty())
                 .then_some(SessionStatus::Ended)
         });
-        if let Some(s) = force_status {
+        // 派发后掉线可以为积压消息续接一次。拉起就离线时保留队列，等下一次 send，避免立即重试。
+        if let Some(s) =
+            force_status.filter(|s| *s != SessionStatus::Interrupted || !dispatched || st.backlog.is_empty())
+        {
             self.set_status(st, s, None).await;
         } else if !st.backlog.is_empty() && st.interjecting == 0 {
             // 积压的消息作为下一个 turn（排在其它排队会话之后）；还有插话没有结果时等它的结果（成功 / 失败的回调会接着开）
@@ -2513,6 +2537,18 @@ impl Sessions {
             AgentEvent::ForkSourceReused { source_id } => {
                 if st.row.pending_fork.as_ref().is_some_and(|r| r.agent_session_id == source_id) {
                     self.on_fork_source_reused(&mut st).await;
+                }
+            }
+            AgentEvent::Disconnected { message } => {
+                self.detach_driver(&mut st).await;
+                self.notice_disconnected(&mut st, &message).await;
+                self.deny_all_inner(&mut st, &message, false).await;
+                if st.turn.is_some() {
+                    self.end_turn(&mut st, TurnDoneReason::Cancelled, None, Some(SessionStatus::Interrupted)).await;
+                } else if st.queued || !st.backlog.is_empty() {
+                    self.persist(&st).await;
+                } else {
+                    self.set_status(&mut st, SessionStatus::Interrupted, None).await;
                 }
             }
             AgentEvent::Exited { code, error } => {
@@ -3097,7 +3133,11 @@ impl Sessions {
             if let Some(d) = &st.driver {
                 let _ = d.tx.send(DriverCmd::Respond {
                     request_id: p.req.request_id,
-                    decision: PermissionDecision { option_id: opt, message: Some(message.to_string()), answers: None },
+                    decision: PermissionDecision {
+                        option_id: opt,
+                        message: Some(message.to_string()),
+                        ..Default::default()
+                    },
                 });
             }
         }
@@ -3186,7 +3226,7 @@ impl Sessions {
                         decision: PermissionDecision {
                             option_id: deny,
                             message: Some(e.message.clone()),
-                            answers: None,
+                            ..Default::default()
                         },
                     });
                 }
@@ -3256,6 +3296,7 @@ impl Sessions {
             let _ = d.tx.send(DriverCmd::Respond {
                 request_id: p.request_id.clone(),
                 decision: PermissionDecision {
+                    by_device: Some(caller.device_id.clone()),
                     option_id: p.option_id.clone(),
                     message: p.message.clone(),
                     answers: p.answers.clone(),
@@ -4332,7 +4373,11 @@ impl Sessions {
         if let Some(d) = &st.driver {
             let _ = d.tx.send(DriverCmd::Respond {
                 request_id: request_id.to_string(),
-                decision: PermissionDecision { option_id: opt, message: Some(message.to_string()), answers: None },
+                decision: PermissionDecision {
+                    option_id: opt,
+                    message: Some(message.to_string()),
+                    ..Default::default()
+                },
             });
         }
         if st.perms.is_empty() && st.row.status == SessionStatus::WaitingPermission {
@@ -4497,7 +4542,7 @@ impl Drop for AgentPidGuard {
 
 /// 独占 `AgentHandle` 的任务。
 ///
-/// `Exited` 和 `ForkSourceReused` 是终态：交给状态机之后 driver 就收尾，不从关闭的通道再合成一次退出。
+/// `Exited`、`Disconnected` 和 `ForkSourceReused` 是终态：交给状态机之后 driver 就收尾，不从关闭的通道再合成一次退出。
 /// `biased`：事件优先于命令，先把 adapter 已经发出的事件（包括 `Exited`）处理完。
 async fn driver_loop(
     sessions: Arc<Sessions>,
@@ -4514,7 +4559,7 @@ async fn driver_loop(
             ev = handle.events().recv() => {
                 match ev {
                     Some(ev) => {
-                        let exited = matches!(ev, AgentEvent::Exited { .. } | AgentEvent::ForkSourceReused { .. });
+                        let exited = matches!(ev, AgentEvent::Exited { .. } | AgentEvent::Disconnected { .. } | AgentEvent::ForkSourceReused { .. });
                         sessions.on_agent_event(&sid, gen, ev).await;
                         if exited {
                             break;

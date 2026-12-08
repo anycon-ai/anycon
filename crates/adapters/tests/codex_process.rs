@@ -521,7 +521,7 @@ async fn user_input_request_becomes_a_question() {
     handle
         .respond_permission(
             &p.request_id,
-            PermissionDecision { option_id: Some("answer".into()), answers: Some(answers), message: None },
+            PermissionDecision { option_id: Some("answer".into()), answers: Some(answers), ..Default::default() },
         )
         .await
         .unwrap();
@@ -567,7 +567,7 @@ async fn mcp_elicitations_round_trip_through_the_handle() {
     handle
         .respond_permission(
             &form.request_id,
-            PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), message: None },
+            PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), ..Default::default() },
         )
         .await
         .unwrap();
@@ -611,7 +611,7 @@ async fn a_form_answer_of_the_wrong_type_declines_it_and_tells_the_user() {
     handle
         .respond_permission(
             &form.request_id,
-            PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), message: None },
+            PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), ..Default::default() },
         )
         .await
         .unwrap();

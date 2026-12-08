@@ -447,7 +447,12 @@ async fn question_deny_option_denies_even_when_answers_are_sent() {
     answers.insert("q1".into(), json!("SQLite"));
     h.respond_permission(
         "req-q-1",
-        PermissionDecision { option_id: Some("deny".into()), message: Some("skip it".into()), answers: Some(answers) },
+        PermissionDecision {
+            option_id: Some("deny".into()),
+            message: Some("skip it".into()),
+            answers: Some(answers),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();

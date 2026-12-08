@@ -51,6 +51,9 @@ zip = { version = "9.2.0", default-features = false, features = ["deflate-flate2
 unicode-general-category = "1.1.0"
 httpdate = "1.0.3"
 percent-encoding = "2.3.2"
+regex = "1.13.2"
+ignore = "0.4.35"
+globset = "0.4.22"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"

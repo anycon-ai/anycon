@@ -363,7 +363,7 @@ async fn real_schema_validates_what_the_adapter_sends() {
             option_id: Some(decision.into()),
             answers: (decision == "answer")
                 .then(|| serde_json::Map::from_iter([("which_db".to_string(), json!("Postgres"))])),
-            message: None,
+            ..Default::default()
         })
         .await;
         handle.shutdown().await.unwrap();
@@ -387,7 +387,7 @@ async fn real_schema_validates_what_the_adapter_sends() {
                     ("age".to_string(), json!("36")),
                     ("subscribe".to_string(), json!("true")),
                 ])),
-                message: None,
+                ..Default::default()
             },
             (false, anycon_protocol::PermissionKind::Tool) => {
                 PermissionDecision { option_id: Some("allow_always".into()), ..Default::default() }

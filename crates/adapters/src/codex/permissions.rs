@@ -1097,7 +1097,7 @@ mod tests {
             ("pick".to_string(), json!(["b"])),
             ("many".to_string(), json!("y")),
         ]);
-        let d = PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), message: None };
+        let d = PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), ..Default::default() };
         assert_eq!(
             build_response(&native, &d, false).unwrap(),
             json!({"action": "accept", "content": {"b": false, "i": 7, "many": ["y"], "n": 2.5, "pick": "b", "t": "42"}})
@@ -1108,7 +1108,7 @@ mod tests {
         assert_eq!(answer_problem(&native, &d, false), None);
         // 小数不是整数
         let answers = serde_json::Map::from_iter([("i".to_string(), json!("1.5"))]);
-        let d = PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), message: None };
+        let d = PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), ..Default::default() };
         assert_eq!(build_response(&native, &d, false).unwrap(), json!({"action": "decline"}));
         assert!(answer_problem(&native, &d, false).unwrap().contains("is not an integer"));
     }

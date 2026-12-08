@@ -225,6 +225,7 @@ pub fn names(evs: &[AgentEvent]) -> Vec<String> {
                 AgentEvent::OpeningPromptRejected { message_id } => format!("OPENING_PROMPT_REJECTED:{message_id}"),
                 AgentEvent::Background { tasks } => format!("BACKGROUND:{tasks}"),
                 AgentEvent::ForkSourceReused { .. } => "FORK_SOURCE_REUSED".into(),
+                AgentEvent::Disconnected { .. } => "DISCONNECTED".into(),
                 AgentEvent::Exited { .. } => "EXITED".into(),
             })
         })

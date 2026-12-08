@@ -141,6 +141,7 @@ fn type_names(evs: &[AgentEvent]) -> Vec<String> {
             AgentEvent::Background { tasks } => format!("BACKGROUND:{tasks}"),
             AgentEvent::Exited { .. } => "EXITED".to_string(),
             AgentEvent::ForkSourceReused { .. } => "FORK_SOURCE_REUSED".to_string(),
+            AgentEvent::Disconnected { .. } => "DISCONNECTED".to_string(),
         })
         .collect()
 }

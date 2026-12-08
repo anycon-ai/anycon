@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Changed
+
+- Web: a to-do's history now lists the newest event first, and new events appear at the top. The "Earlier" button is gone: older events load by themselves when you scroll to the end of the list.
+
 ## [0.5.3] - 2026-12-06
 
 ### Changed

@@ -1,4 +1,4 @@
-// 单项详情里的「经过」和「让 agent 处理」入口（spec/web.md § 4.12）：派发、每轮的结果（消毒）、人改的状态，从旧到新；每一行都能点到会话。
+// 单项详情里的「经过」和「让 agent 处理」入口（spec/web.md § 4.12）：派发、每轮的结果（消毒）、人改的状态，从新到旧；每一行都能点到会话。
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ import { useSessions } from '@/stores/sessions'
 import { handleTodoEvent, useTodoHistory } from '../history'
 import { resetTodosMemory, syncTodos } from '../service'
 import { useTodoView } from '../store'
+import { installIntersectionObserver } from '@/test/intersection'
 import { TodoDetail } from './TodoDetail'
 
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}))
@@ -52,18 +53,20 @@ beforeEach(async () => {
 afterEach(() => {
   setRpc(null)
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('the history (经过) in the detail', () => {
-  it('is loaded when the item has been handed over, oldest first, each dispatch and result linking to its session with its live status', async () => {
+  it('is loaded when the item has been handed over, newest first, each dispatch and result linking to its session with its live status', async () => {
     rpc.handlers['todo.history'] = () => ({ events: [stateEv(4), result(3, 's1', 'All **done**'), dispatched(2, 's1'), dispatched(1, 'gone')], has_more: false })
     await mount({ id: 't1', title: 'Fix it', sessions: ['gone', 's1'] as never, activity: 'review' as never })
     const rows = await screen.findAllByTestId('history-row')
-    expect(rows.map((r) => r.getAttribute('data-kind'))).toEqual(['dispatched', 'dispatched', 'result', 'state'])
-    expect(within(rows[2]!).getByTestId('history-result-text')).toHaveTextContent('All done')
-    expect(within(rows[1]!).getByTestId('history-session-link')).toHaveAttribute('data-status', 'idle')
-    expect(within(rows[0]!).getByTestId('history-session-gone')).toBeInTheDocument()
+    expect(rows.map((r) => r.getAttribute('data-kind'))).toEqual(['state', 'result', 'dispatched', 'dispatched'])
+    expect(within(rows[1]!).getByTestId('history-result-text')).toHaveTextContent('All done')
+    expect(within(rows[2]!).getByTestId('history-session-link')).toHaveAttribute('data-status', 'idle')
+    expect(within(rows[3]!).getByTestId('history-session-gone')).toBeInTheDocument()
     expect(within(screen.getByTestId('history-sessions')).getAllByRole('listitem')).toHaveLength(2)
+    expect(screen.queryByTestId('history-sentinel')).toBeNull()
   })
 
   it('an item that was never handed over shows no history and does not ask the node', async () => {
@@ -91,18 +94,48 @@ describe('the history (经过) in the detail', () => {
     expect(screen.getByText(/Only the beginning of the report was kept/)).toBeInTheDocument()
   })
 
-  it('pages back with “Earlier” using the oldest seq as before_seq, and a todo.event notification appends live', async () => {
-    const user = userEvent.setup()
+  it('pages back by itself when the end of the list comes into view, using the oldest seq as before_seq; a todo.event notification goes on top', async () => {
+    const io = installIntersectionObserver()
     rpc.handlers['todo.history'] = (p) => ((p as { before_seq?: number }).before_seq ? { events: [dispatched(1, 's1')], has_more: false } : { events: [result(2, 's1', 'second')], has_more: true })
     await mount({ id: 't1', sessions: ['s1'] as never })
-    await user.click(await screen.findByTestId('history-more'))
+    expect(await screen.findAllByTestId('history-row')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: /earlier/i })).toBeNull()
+    expect(rpc.calls.filter((c) => c.method === 'todo.history')).toHaveLength(1)
+    act(() => io.intersect(screen.getByTestId('history-sentinel')))
     await waitFor(() => expect(screen.getAllByTestId('history-row')).toHaveLength(2))
     expect(rpc.calls.filter((c) => c.method === 'todo.history').at(-1)!.params).toMatchObject({ id: 't1', before_seq: 2 })
-    expect(screen.queryByTestId('history-more')).toBeNull()
+    expect(screen.getAllByTestId('history-row').map((r) => r.getAttribute('data-kind'))).toEqual(['result', 'dispatched'])
+    // 没有更早的了：哨兵不在，不再请求
+    expect(screen.queryByTestId('history-sentinel')).toBeNull()
     act(() => handleTodoEvent(N, { todo_id: 't1', event: result(3, 's1', 'third, live') }))
     expect(await screen.findByText('third, live')).toBeInTheDocument()
+    expect(within(screen.getAllByTestId('history-row')[0]!).getByText('third, live')).toBeInTheDocument()
     act(() => handleTodoEvent(N, { todo_id: 'other', event: result(9, 's1', 'not mine') }))
     expect(screen.queryByText('not mine')).toBeNull()
+    io.restore()
+  })
+
+  it('a failed page is not retried on its own; “Retry” brings paging back', async () => {
+    const user = userEvent.setup()
+    const io = installIntersectionObserver()
+    let failMore = true
+    rpc.handlers['todo.history'] = (p) => {
+      if (!(p as { before_seq?: number }).before_seq) return { events: [result(2, 's1', 'second')], has_more: true }
+      if (failMore) throw new Error('boom')
+      return { events: [dispatched(1, 's1')], has_more: false }
+    }
+    await mount({ id: 't1', sessions: ['s1'] as never })
+    act(() => io.intersect(screen.getByTestId('history-sentinel')))
+    expect(await screen.findByTestId('history-failed')).toBeInTheDocument()
+    const sent = rpc.calls.filter((c) => c.method === 'todo.history').length
+    act(() => io.intersect(screen.getByTestId('history-sentinel')))
+    expect(rpc.calls.filter((c) => c.method === 'todo.history')).toHaveLength(sent)
+    failMore = false
+    await user.click(screen.getByTestId('history-retry'))
+    await waitFor(() => expect(screen.queryByTestId('history-failed')).toBeNull())
+    act(() => io.intersect(screen.getByTestId('history-sentinel')))
+    await waitFor(() => expect(screen.getAllByTestId('history-row')).toHaveLength(2))
+    io.restore()
   })
 
   it('a failed load is shown with a retry', async () => {

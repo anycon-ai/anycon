@@ -177,6 +177,12 @@
 
 已实现 Web「回退到这里」、`anycon rewind` 和 TypeScript SDK。Claude Code 可回退对话与恢复文件检查点，Codex 支持分页线程的对话回退。被回退的事件仍可查看与搜索。见 [daemon 规格 § 7.8](spec/daemon.md#回退到用户消息之前)。
 
+## 镜像：用别的节点的 agent
+
+已决定，部分实现，见 [ADR-79](decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行) 和 [daemon 规格 § 28](spec/daemon.md#28-镜像)。项目所在的节点没装 agent 时，它上面的会话可以用另一个节点的 agent：模型那一半跑在有 agent 的节点上，读写文件和执行命令换成项目所在节点给的一组工作区工具，由它的 daemon 在会话的工作目录里执行，放行和审批也在那里。要支持 Claude Code、Codex、OpenCode，两边各自可以是 macOS、Windows、Linux。第一步不含计划模式、后台命令和文件回退。
+
+已写：项目所在节点一侧的工作区工具和放行表，还没有接进会话。实现顺序见规格 § 28.12，验证到哪了见 § 28.13。
+
 ## 之后再说
 
 - 可选 P2P 直连（WebRTC/ICE），同一局域网或打洞成功时绕过 hub；dev server 预览的流量最受益（ADR-39 的隧道协议和传输无关）
@@ -191,4 +197,4 @@
 
 ## 明确不做
 
-通用的多 agent 编排框架（`anycon mcp` 只是又一个客户端入口，给调用方和 CLI / SDK 同等的原语，不调度、不在会话之间转发消息，[ADR-49](decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)；daemon 上唯一的调度者是 v0.4 的 Twin，它只处理用户自己的清单，[ADR-54](decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)）、让 agent 批准权限请求、IDE / 终端 / 远程 shell、经 hub 明文反代 dev server（预览走 Noise 隧道，[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）、issue 看板（标签、里程碑、看板视图、和外部 issue 系统同步；个人清单见 v0.4）、E2E 之外的任何加密选项。
+通用的多 agent 编排框架（`anycon mcp` 只是又一个客户端入口，给调用方和 CLI / SDK 同等的原语，不调度、不在会话之间转发消息，[ADR-49](decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)；daemon 上唯一的调度者是 v0.4 的 Twin，它只处理用户自己的清单，[ADR-54](decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)）、让 agent 批准权限请求、IDE / 终端 / 远程 shell（镜像 agent 的工具调用由 daemon 在自己的审批之后执行，不是给已配对设备的 shell，[ADR-79](decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行)）、经 hub 明文反代 dev server（预览走 Noise 隧道，[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）、issue 看板（标签、里程碑、看板视图、和外部 issue 系统同步；个人清单见 v0.4）、E2E 之外的任何加密选项。

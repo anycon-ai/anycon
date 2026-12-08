@@ -448,6 +448,7 @@ Event =
 | `permission_denied` | info | 工具调用被权限规则拒绝（`message` 是原因） | |
 | `auto_review` | warning | 自动审批被拒绝（`message` 是审查理由） | |
 | `hook_failed` | warning | hook 失败或阻止了操作 | |
+| `agent_disconnected` | warning | agent 那一头断开了（镜像 agent 的源节点离线）；会话变成 `interrupted`，下一条消息走续接 | |
 
 新增 `code` 不算协议变更：不认识的客户端按 `level` 显示 `message`。`notice` 单独成一类，没有复用 `recoverable = true` 的 `error`：那一类的语义是「这个 turn 出了问题」，客户端会按错误样式显示、可能带「重试」，而这里的提示（上下文压缩、换模型）没有出问题。
 

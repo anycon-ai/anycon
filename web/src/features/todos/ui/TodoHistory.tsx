@@ -1,5 +1,5 @@
 import { TwinHistoryEvent } from '@/features/twin/TodoParts'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { CircleDot, Database, FileText, Repeat, Send, SkipForward } from 'lucide-react'
@@ -42,8 +42,9 @@ export function SessionRef({ nodeId, sessionId, label }: { nodeId: string; sessi
 }
 
 /**
- * 「经过」（spec/web.md § 4.12）：派发、每一轮的结果、人改的状态，从旧到新；下面是每个关联会话和它现在的状态。
+ * 「经过」（spec/web.md § 4.12）：派发、每一轮的结果、人改的状态，从新到旧（最新的在最上面）；下面是每个关联会话和它现在的状态。
  * 画成一条时间线：每条事件是一张卡片（`HistoryCard`），标题和时间在卡片顶上，链接在底下。
+ * 更早的不放按钮：列表末尾接近视口时自动往回翻一页。
  * `result` 的文字是 agent 写的，按不可信的内容渲染（同一条消毒的 Markdown 管线，从不当 HTML）。只在派发过的项上出现。
  */
 export function TodoHistory({ item }: { item: ViewTodo }) {
@@ -60,7 +61,26 @@ export function TodoHistory({ item }: { item: ViewTodo }) {
   useEffect(() => {
     if ((dispatched || twinSupported || isTemplate) && ready && synced) void loadHistory(item.node_id, item.id)
   }, [dispatched, twinSupported, isTemplate, ready, synced, item.node_id, item.id])
-  const chronological = useMemo(() => entry.events.toReversed(), [entry.events])
+  // 列表末尾的哨兵接近视口就往回翻一页。每读完一页（`loading` 落回 false）重新建一个 observer：
+  // 新 observer 一开始就报一次当前是否相交，所以一页不够填满屏幕时会接着翻，直到哨兵被推出视口或没有更早的。
+  // 失败时不自动重试（不然断网时会一直请求），等「重试」。没有 IntersectionObserver 的环境当作一直可见
+  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null)
+  const canLoadMore = entry.loaded && entry.hasMore && !entry.loading && !entry.failed
+  useEffect(() => {
+    if (!sentinel || !canLoadMore) return
+    if (typeof IntersectionObserver === 'undefined') {
+      void loadMoreHistory(item.node_id, item.id)
+      return
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) void loadMoreHistory(item.node_id, item.id)
+      },
+      { rootMargin: '300px' },
+    )
+    io.observe(sentinel)
+    return () => io.disconnect()
+  }, [sentinel, canLoadMore, item.node_id, item.id])
   // 每个会话是派给哪个 agent 的（`result` 行用）
   const agentOf = useMemo(() => {
     const m = new Map<string, string>()
@@ -173,6 +193,10 @@ export function TodoHistory({ item }: { item: ViewTodo }) {
       <h3 id="todo-history-title" className="text-sm font-semibold">
         {t('todos.history.title')}
       </h3>
+      <ol className={historyListClass} aria-label={t('todos.history.title')}>
+        {entry.events.map(row)}
+      </ol>
+      {entry.loading ? <Spinner className="size-5" /> : null}
       {entry.failed ? (
         <div className="flex flex-wrap items-center gap-2 text-sm text-danger" role="alert" data-testid="history-failed">
           {t('todos.history.failed')}
@@ -181,15 +205,7 @@ export function TodoHistory({ item }: { item: ViewTodo }) {
           </Button>
         </div>
       ) : null}
-      {entry.loading && !entry.loaded ? <Spinner className="size-5" /> : null}
-      {entry.hasMore ? (
-        <Button size="sm" disabled={entry.loading} onClick={() => void loadMoreHistory(item.node_id, item.id)} data-testid="history-more">
-          {t('todos.history.earlier')}
-        </Button>
-      ) : null}
-      <ol className={historyListClass} aria-label={t('todos.history.title')}>
-        {chronological.map(row)}
-      </ol>
+      {entry.hasMore ? <div ref={setSentinel} aria-hidden className="h-px" data-testid="history-sentinel" /> : null}
       <ul className="space-y-1 pt-1 text-sm" aria-label={t('todos.history.sessions')} data-testid="history-sessions">
         {(item.sessions ?? []).map((sid, i) => (
           <li key={sid} className="flex items-center gap-2">

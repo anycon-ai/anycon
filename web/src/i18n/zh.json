@@ -364,7 +364,6 @@
       "state": "你把状态从「{{from}}」改成了「{{to}}」",
       "openSession": "打开会话",
       "sessionGone": "会话已经不存在了。",
-      "earlier": "更早的",
       "failed": "没能读到经过。",
       "sessions": "这一项的会话",
       "sessionN": "会话 {{n}}",

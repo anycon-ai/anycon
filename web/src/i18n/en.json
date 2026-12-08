@@ -367,7 +367,6 @@
       "state": "You changed the state from {{from}} to {{to}}",
       "openSession": "Open the session",
       "sessionGone": "The session no longer exists.",
-      "earlier": "Earlier",
       "failed": "Could not load the history.",
       "sessions": "Sessions of this item",
       "sessionN": "Session {{n}}",

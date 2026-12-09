@@ -560,7 +560,7 @@ hub 管理员可开启（`ANYCON_QUEUE_ENABLED=true`）。开启后：
 
 原因：逐条喂给 agent 会产生 N 个 turn 的 token 开销，而且「先做 X」「算了不做 X」这种序列会被真的执行一遍。合并后 agent 看到的是完整语境，自然处理撤回和重复发送。
 
-`permission.respond`、`session.cancel`、`workspace.*` 等不触发 agent turn 的消息按原顺序逐条处理，不合并。例外：又慢又不依赖顺序的只读 / 自带互斥的方法各自并发，不占同一客户端的串行队列——`agent.list { refresh }`、`agent.diagnose`、`node.doctor`、`session.git_status`、`session.diff`、`session.sync_base`（和 `send` 靠会话的「忙」标记互斥）、`workspace.list`（冷缓存最多等 3 秒）、`workspace.branches`、`workspace.worktrees`（`gh` 最长 20 秒、fetch 最长 120 秒，不能堵住同一客户端的 `permission.respond`）。
+`permission.respond`、`session.cancel`、`workspace.*` 等不触发 agent turn 的消息按原顺序逐条处理，不合并。例外：又慢又不依赖顺序的只读 / 自带互斥的方法各自并发，不占同一客户端的串行队列——`mirror.spawn`、`mirror.shutdown`、`mirror.forget`（同一个运行上的先后由运行自己的锁保证；它们的应答可能晚于同一条连接上之后发的请求的应答）、`agent.list { refresh }`、`agent.diagnose`、`node.doctor`、`session.git_status`、`session.diff`、`session.sync_base`（和 `send` 靠会话的「忙」标记互斥）、`workspace.list`（冷缓存最多等 3 秒）、`workspace.branches`、`workspace.worktrees`（`gh` 最长 20 秒、fetch 最长 120 秒，不能堵住同一客户端的 `permission.respond`）。
 
 `session.import_list` 和 `session.import` 也并发执行，同一连接仍可回复审批或向其它会话发送消息。
 

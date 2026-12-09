@@ -2706,15 +2706,25 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 - **方法白名单**：`node.info`（裁剪同 Twin 设备）、`mirror.status`、`mirror.spawn`、`mirror.send`、`mirror.respond`、`mirror.cancel`、`mirror.set_settings`、`mirror.shutdown`、`mirror.forget`、`mirror.attach`、`mirror.ack`、`mirror.result`。名单之外一律 `forbidden`（`data.reason = "mirror_device"`），`forbidden` 先于 `not_found`。新增的方法缺省不在名单里。
 - **推送**：只推它自己那些运行的 `mirror.event`、`mirror.call`、`mirror.call_cancel`。别的通知不推，也不给它发 `notify`。
 - **范围**：每条连接一份，存在表 `mirror_scopes`，请求方是镜像设备的 id。字段：`paused`、`agents`（缺省空，什么都不给）、`models`（缺省空，表示这个 agent 的全部模型）、`max_runs`、`daily_turns`。由 A 的人用 `mirror.scope_get` / `mirror.scope_set { requester }` 改。
-- **运行表** `mirror_runs`：`run_id`（B 生成的 UUID）、`requester`、`agent`、`agent_session_id`、`created_ms`、`last_used_ms`。一个 `run_id` 只属于创建它的请求方，别人的 → `forbidden`。
+- **运行表** `mirror_runs`：`run_id`（B 生成的 UUID）、`requester`、`agent`、`resume`（adapter 的续接句柄，JSON）、`created_ms`、`last_used_ms`。一个 `run_id` 只属于创建它的请求方，别人的 → `forbidden`。
 - **`mirror.status {}`** → `{ name, enabled, paused, agents, remaining_runs, remaining_turns }`：`agents` 只列能被镜像的（§ 28.4），每项是专门的线上类型 `MirrorAgent`（id、名称、版本、是否可用和原因的稳定码与说明、模型、思考等级、缺省值），从类型上就带不了路径、登录账号和本机的修复命令。
 - **`mirror.spawn { run_id, agent, settings, context, tools }`**：
   - `settings` 只有模型和思考等级；`context` 是 B 给的环境说明、项目说明和系统提示追加（§ 28.5）；`tools` 是工作区工具的名字、说明、参数 schema 和是否只读（§ 28.6）。工具表由 B 给，A 原样交给 agent，所以 B 升级工具不用等 A 升级。
-  - `run_id` 在 `mirror_runs` 里已有 → 续接它记下的 `agent_session_id`；没有 → 新对话，记一行。
+  - `run_id` 在 `mirror_runs` 里已有 → 续接它记下的 `resume`；没有 → 新对话，记一行。
   - 拒绝：`out_of_scope`（agent 或模型不在范围里）、`no_capacity`、`budget`、`paused`、`source_off`、`agent_not_ready`。名额给人留 `sessions.max_concurrent` 里的一个。
 - **`mirror.send { run_id, turn, message_id, text }`**：一条用户消息，接受时算进 `daily_turns`；`turn` 是 B 给这一轮的编号（§ 28.8「轮次的身份」）。`mirror.respond { run_id, request_id, decision }` 答复经事件流来的权限请求；第一步只有 agent 自己的提问会走到这里，工作区工具的放行不经过 A。`mirror.cancel`、`mirror.set_settings`（返回是否要重启进程）同 adapter 的对应操作。
 - **`mirror.shutdown { run_id }`** 关掉进程，运行记录留着供续接。**`mirror.forget { run_id }`** 删掉运行记录和它的空目录。
 - 连接断开超过 10 分钟、又没有 turn 在跑的运行，A 自己关掉进程；之后照常续接。
+- **运行不是 A 上的会话**：不进会话表，不出现在 `session.*` 里，不占会话调度器的名额。名额单独数：每台镜像设备活着的运行数不超过范围的 `max_runs`，所有镜像设备的运行数之和不超过 `sessions.max_concurrent - 1`。
+- **`run_id` 必须是小写带连字符的 UUID**（它是目录名），不是的 `invalid`。它由 B 随机生成，猜不到，所以「别人的运行回 `forbidden`、不存在的回 `not_found`」这个可区分的差别不构成探测手段。
+- **运行在不在跑**：库里有记录、但现在没有活着的进程（A 重启过、被 `mirror.shutdown` 关了、进程自己退了）时，`send` / `respond` / `cancel` / `set_settings` 回 `invalid`，`data.reason = "not_running"`，B 据此重新 `mirror.spawn`。对已有活进程的 `run_id` 再 `mirror.spawn`：先关掉旧进程再拉起（B 那边的句柄换了）；旧进程静默结束，不发任何事件。
+- **一个运行里同时只有一轮 B 的消息**：已有一轮在跑或在排队时再来 `mirror.send` → `invalid`，`data.reason = "busy"`。agent 自己的一轮在跑时来的 `mirror.send` 排在它后面，至多排一条。
+- **参数上限**：`mirror.spawn` 的 `tools` 至多 64 项（说明至多 8 KiB、参数 schema 至多 32 KiB），`context` 的项目说明各至多 40 KiB、系统提示追加至多 64 KiB；`mirror.result` 至多 64 块，单块文字至多 1 MiB，图片的 base64 至多 8 MiB，总共至多 12 MiB（一条消息的上限是 15 MiB）；一个运行里同时等结果的调用至多 64 个。
+- **新建运行的上限**：每台镜像设备存着的运行至多 512 个，新的 `run_id` 会超出时，A 自动忘掉这台设备最久没用过、现在没有活进程的那一个（B 上对应的会话下次发消息时得到的是一个新对话）；每台设备每分钟至多拉起 30 个新的 `run_id`，连同续接在内至多 120 次 `mirror.spawn`，超了 `invalid`，`data.reason = "rate_limited"`。
+- **取消**：`mirror.cancel` 记下请求就应答，这一轮的结束以 `turn_done` 的形式到。等待时间和本机会话一样（10 秒）；到期 agent 还没停下来，A 关掉这个运行的进程，B 收到 `turn_done(cancelled)` 和 `exited`，下一条消息走续接。取消还没生效的这段时间里，对这个运行的 `mirror.respond`、`mirror.set_settings`、`mirror.send` 回 `busy`，再来的 `mirror.cancel` 是空操作。
+- 两个拉起计数把失败的和被拒绝的也算上：B 反复重试一个起不来的 agent，第 31 次起看到的是 `rate_limited`；B 在被暂停期间反复重试，会把自己锁进 `rate_limited` 一个窗口。
+- **审计**（只带 id、数字和枚举）：`mirror.spawn`（请求方、`run_id`、agent、模型、是不是续接）、`mirror.scope_set`（改了哪些字段）。事件、调用和结果不记。
+- **设备被吊销**：它的运行全部关掉，`mirror_scopes`、`mirror_runs` 和每日轮数里它的行删掉。
 
 ### 28.4 A 上：各种 agent 怎么对接
 
@@ -2961,10 +2971,13 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
   - `mirror.call` 和 `mirror.event` 走同一条有序的通道，所以调用之前的文字先到。
 - **幂等**：B 按 `call_id` 记住结果，直到这一轮结束。重复的 `mirror.call` 不重复执行，回同一个结果。`mirror.result` 没送到时，B 在重连后重发，A 按 `call_id` 去重。
 - **回执和补发**：
-  - B 每收到一批事件发一次 `mirror.ack { run_id, seq }`。A 为每个运行留着没被确认的事件，最多 8 MiB，超了丢最旧的并记下丢过。
-  - 重连后，B 对每个活着的运行发 `mirror.attach { run_id, after_seq }`。A 从那之后按序号补发三种通知（`mirror.event`、`mirror.call`、`mirror.call_cancel`），并重发序号在那之前、还没有结果的 `mirror.call`。被撤回的调用算已经结束，不重发。
-  - 补不上（A 重启过，或者缓冲丢过）时 `mirror.attach` 回 `gap`，B 把会话标成 `interrupted`，下一条消息走续接。
-- **断线时正在跑的 turn**：A 等连接 60 秒，等不到就取消这一轮，进程留着。B 这边 60 秒没有恢复就把会话标成 `interrupted`，终止这个会话的进程。
+  - **每次成功的 `mirror.spawn` 开一个新的序号空间**，从 1 开始。B 从发出 `mirror.spawn` 到收到应答之间，丢掉这个运行的通知（那是上一个序号空间里迟到的）。
+  - B 每收到一批通知发一次 `mirror.ack { run_id, seq }`。A 为每个运行留着没被确认的通知（三种都算），最多 8 MiB。**超了这个序号空间就作废**：清空，不再发也不再存，之后的 `mirror.attach` 回 `gap`。这样不管 B 是断了还是连着但收得慢，A 为一个运行占的内存都有上限。
+  - 已经交给连接、还没写到网络上的通知同样有上限（每个运行两倍于上面的额度），超了同样作废这个运行的序号空间。各个运行分开算，一个运行积压不影响别的。
+  - A 把通知发给「绑定的那一条连接」：`mirror.spawn` 和成功的 `mirror.attach` 绑到发起它的连接，那条连接断了就解绑。同一台设备先后的两条连接分得清，通知只到新的那条。
+  - 重连后，B 对每个活着的运行发 `mirror.attach { run_id, after_seq }`。A 从那之后按序号补发三种通知（`mirror.event`、`mirror.call`、`mirror.call_cancel`），并重发序号在那之前、还没有结果的 `mirror.call`。被撤回的调用算已经结束，不重发。重发的调用排在补发的通知之后到（序号比它们小），补发的通知也可能在 `mirror.attach` 的应答之前到，B 两种都要能处理。
+  - 补不上时 `mirror.attach` 回 `gap`：运行没有活着的进程（A 重启过、被关了、进程退了），序号空间作废了，或者 `after_seq` 之后的通知已经被确认掉了。`after_seq` 等于已发出的最大序号不算，那是「没有要补的」。B 收到 `gap` 把会话标成 `interrupted`，下一条消息走续接。
+- **断线时正在跑的 turn**：A 等连接 60 秒，等不到就取消这一轮，进程留着。「没人在收」不只是连接断了：序号空间作废之后（上一条），B 还连着也算，同样的两个计时照走。B 这边 60 秒没有恢复就把会话标成 `interrupted`，终止这个会话的进程。
 - **A 离线或重启**：B 上的会话是 `interrupted`，历史里有一条 `agent_disconnected` 的提示写着原因，不发出错通知。A 回来后，下一条消息用同一个 `run_id` 调 `mirror.spawn`，A 按 `mirror_runs` 续接。会话正在排队等并发名额时掉线，它继续排队，轮到时自己走续接，用户不用再发一次；轮到时 A 还不在线，会话是 `interrupted`，待发的消息留着，等用户下一次发消息时一起出去，daemon 不自己反复重试。
   - adapter 用 `AgentEvent::Disconnected` 告诉会话层「不是出错，可以续接」；别的 adapter 不发它。
 - **续接句柄是 B 自己的**：会话里存的续接信息只有 `run_id`，由 B 的句柄在起来时自己给会话。A 发来的「已启动」、续接句柄更新、回退点一律丢掉。
@@ -2993,6 +3006,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 
 - **B 执行 A 发来的操作**：A 被入侵、A 上的模型被注入，都能在镜像会话里发起任意工具调用。上限是 B 上这个会话的权限模式、B 的已配对设备的审批、文件工具的工作目录边界。命令放行之后没有沙箱。
 - **内容到 A**：B 的文件内容、命令输出、项目说明、用户消息会进入 A 上的 agent 进程，写进 agent 自己在 A 磁盘上的会话记录，并经 A 的登录凭证发给模型提供方。`mirror.forget` 只删 A 的运行记录和空目录；agent 的会话记录放在哪、留多久由 agent 决定。
+- **A 的文字到 B**：A 上 agent 自己的报错、提示和提问原样进 B 的会话历史，里面可能带 A 的本机路径和用户名。不清洗：它们是会话内容，两个节点在同一个账号里。A 的 daemon 自己生成的文字（进程退出的说明、`mirror.status` 里不可用的原因）用固定的话，不带路径。
 - **A 的额度**：B 被入侵时，能在 A 给这条连接的范围里消耗它。A 上的 agent 进程没有能碰 A 的文件和 shell 的工具，这是被镜像的条件（§ 28.4）。对 Claude Code 的依据是一个 CLI 版本上的实测，其中子 agent 的工具表是模型自报的；A 的用户级 `CLAUDE.md` 和自定义子 agent 仍会加载进这个进程。别的 agent 还没有依据。
 - **A 上的本机进程**能冒充对接层给一个正在跑的运行发操作（§ 28.4），到了 B 同样要过 § 28.7。
 - **都经 hub**：每次工具调用一次往返；hub 不可达时同一个局域网里的两个节点也用不了。
@@ -3010,7 +3024,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 3. **镜像 adapter**（§ 28.5，`mirror::adapter` / `mirror::handle`）：实现 `Adapter` / `AgentHandle`，一头接工具门，一头接「源」的抽象（`mirror::source`）。已写；源用进程内的假实现，经会话 RPC 的集成测试在 `crates/daemon/tests/mirror_adapter.rs`。为它给 `agent-api` 加了 `AgentEvent::Disconnected` 和 `PermissionDecision.by_device`，会话层相应多了一个分支。
 4. **协议和两个节点之间的那一段**，分四块，每块单独能测：
    1. **协议类型**：`DeviceKind::Mirror`（hub、daemon、CLI、Web 里每一处列举设备种类的地方）；`mirror.*` 的方法、通知和参数类型（§ 28.3、§ 28.6、§ 28.8）；`AgentInfo.host`；`node.info` 的 `mirror_source` / `mirror_target`；安全事件和拒绝原因的新值；重新生成 schema 和 TS 类型。daemon 里这些方法先回「不支持」，Twin 设备的白名单测试里把它们归到「拒绝」。已写。在第 2 块的白名单做出来之前，`mirror` 种类的设备在 daemon 上握手被拒绝、任何方法都回 `forbidden`（`data.reason = "mirror_device"`）、任何通知都不推。
-   2. **A 这一侧**：`mirror` 设备的方法白名单和推送过滤（做法同 `twin_device`）；`mirror_scopes`、`mirror_runs` 两张表；`mirror.status` / `spawn` / `send` / `respond` / `cancel` / `set_settings` / `shutdown` / `forget` / `attach` / `ack` / `result` 的处理；事件带序号转发、未确认的缓冲和补发；`SpawnRequest` 里的工作区（§ 28.4）和 adapter 的「能被镜像」能力位；`mirror.scope_get` / `scope_set`。先让 mock agent 支持工作区，用它测。
+   2. **A 这一侧**（分两半：前一半是白名单、范围、运行和工具调用，设备不在线时事件直接丢掉；后一半是 `mirror.attach` / `mirror.ack`、未确认的缓冲和补发、断线后的两个计时器）：`mirror` 设备的方法白名单和推送过滤（做法同 `twin_device`）；`mirror_scopes`、`mirror_runs` 两张表；`mirror.status` / `spawn` / `send` / `respond` / `cancel` / `set_settings` / `shutdown` / `forget` / `attach` / `ack` / `result` 的处理；事件带序号转发、未确认的缓冲和补发；`SpawnRequest` 里的工作区（§ 28.4）和 adapter 的「能被镜像」能力位；`mirror.scope_get` / `scope_set`。先让 mock agent 支持工作区，用它测。
    3. **B 这一侧**：经 `client::Client` 实现的源（替掉测试用的假实现）；镜像设备的身份和 `mirror_links` 表；`mirror.link` / `links` / `unlink`；连接上线、下线时登记和撤掉镜像 agent 并重新探测；60 秒的等待和背压（见下）。
    4. **连接的建立**：`node.mirror_link_code` 和只接受 `mirror` 种类的短码；B 上远程建立要主人确认；`[mirror] source` / `target` 两个开关和它们的热加载；安全事件和审计。
    做完这四块，就能在一个进程里起一个 hub 和两个 daemon，跑通「B 上的会话用 A 上的 mock agent 写出一个文件」。
@@ -3036,9 +3050,9 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 
 | 系统 | 状态 |
 |---|---|
-| macOS | 已有的那部分代码的单元测试通过 |
-| Linux | 没有跑过（和 macOS 走同一套 unix 的代码） |
-| Windows | 没有编译和跑过；测试已经写了 |
+| macOS | 单元测试和经会话 RPC 的集成测试通过（本机和 CI） |
+| Linux | 同一批测试在 CI 上通过 |
+| Windows | 同一批测试在 CI 上编译并通过（含 PowerShell 的命令执行、路径和换行的处理）。还没有在一台真的 Windows 节点上跑过一次完整的镜像会话 |
 
 **A 上的对接层**（三种 agent 都走工具替换）：
 

@@ -50,6 +50,60 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn real_adapters_reject_workspace_before_launch() {
+        use anycon_agent_api::{
+            AdapterConfig, AdapterError, SpawnRequest, WorkspaceBinding, WorkspaceCall, WorkspaceCallResult,
+            WorkspaceCaller, WorkspaceContext,
+        };
+        use std::sync::Arc;
+
+        struct NoCaller;
+        #[async_trait::async_trait]
+        impl WorkspaceCaller for NoCaller {
+            async fn call(&self, _: WorkspaceCall) -> WorkspaceCallResult {
+                panic!("rejected workspace must not be called");
+            }
+        }
+        for adapter in super::all_with_acp(["custom"]) {
+            if adapter.id() == "mock" {
+                continue;
+            }
+            // 构造探测结果，测试无需执行真实 CLI，也不会读机器上的安装情况。
+            let info = serde_json::from_value(serde_json::json!({
+                "id": adapter.id(), "label": adapter.label(), "driver": adapter.driver(),
+                "enabled": true, "status": "ready", "probed_at_ms": 0, "capabilities": anycon_protocol::AgentCapabilities::default(),
+            })).unwrap();
+            let result = adapter
+                .spawn(SpawnRequest {
+                    session_id: "test".into(),
+                    cwd: std::path::PathBuf::from("unused"),
+                    settings: Default::default(),
+                    env: Arc::default(),
+                    config: AdapterConfig { enabled: true, ..Default::default() },
+                    resume: None,
+                    fork_from: None,
+                    agent_info: Arc::new(info),
+                    workspace: Some(WorkspaceBinding {
+                        tools: Vec::new(),
+                        context: WorkspaceContext {
+                            environment: "remote".into(),
+                            claude_md: None,
+                            agents_md: None,
+                            system_prompt_append: None,
+                        },
+                        caller: Arc::new(NoCaller),
+                    }),
+                })
+                .await;
+            assert!(
+                matches!(result, Err(AdapterError::Unsupported(message)) if message == "this agent cannot be mirrored"),
+                "{}",
+                adapter.id()
+            );
+        }
+    }
+
     #[test]
     fn acp_agents_are_added_per_name_without_duplicates() {
         let ids: Vec<String> =

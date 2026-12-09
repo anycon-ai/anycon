@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 
 use crate::clients::ClientHandle;
 use crate::daemon::Ctx;
+use crate::mirror::serve as mirror;
 
 type RpcResult<T> = Result<T, RpcError>;
 
@@ -67,6 +68,21 @@ fn err(code: ErrorCode, msg: impl Into<String>) -> RpcError {
 fn params<T: DeserializeOwned>(v: Value) -> RpcResult<T> {
     let v = if v.is_null() { json!({}) } else { v };
     serde_json::from_value(v).map_err(|e| err(ErrorCode::Invalid, format!("invalid params: {e}")))
+}
+
+fn mirror_params<T: DeserializeOwned>(v: Value) -> RpcResult<T> {
+    // serde 的错误可以带入请求里的原文，镜像内容不能进日志或错误应答。
+    serde_json::from_value(v).map_err(|_| err(ErrorCode::Invalid, "invalid mirror parameters"))
+}
+
+fn trim_device_node_info(info: &mut NodeInfo) {
+    info.workspace_root = None;
+    info.workspace_roots.clear();
+    info.judge = None;
+    info.update_available = None;
+    info.update = None;
+    info.capabilities.update = false;
+    info.capabilities.update_check = false;
 }
 
 fn ok<T: Serialize>(v: T) -> RpcResult<Value> {
@@ -107,13 +123,22 @@ impl Rpc {
     /// 处理一个请求，产出对应的响应消息。
     /// 每个请求的处理耗时记一条 debug 日志（只有方法名和毫秒数，分析连接慢时用 `ANYCON_LOG=anycon_daemon=debug` 打开）。
     pub async fn handle_request(&self, client: &Arc<ClientHandle>, req: RpcRequest) -> RpcMessage {
+        self.prepare_response(client, req).await.0
+    }
+
+    async fn prepare_response(
+        &self,
+        client: &Arc<ClientHandle>,
+        req: RpcRequest,
+    ) -> (RpcMessage, Option<tokio::sync::oneshot::Sender<()>>) {
+        let mut spawn_ready = None;
         let id: RpcId = req.id.clone();
         let started = std::time::Instant::now();
         // 分发的 future 很大（每个方法的处理都在里面），放在堆上：调用方（连接任务、测试）的栈不随方法数增长
-        let res = Box::pin(self.dispatch(client, &req.method, req.params)).await;
+        let res = Box::pin(self.dispatch(client, &req.method, req.params, &mut spawn_ready)).await;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         tracing::debug!(method = %req.method, elapsed_ms, ok = res.is_ok(), "rpc handled");
-        match res {
+        let response = match res {
             Ok(v) => RpcMessage::result(id, v),
             Err(e) => {
                 if e.stable_code() == Some(ErrorCode::Internal) {
@@ -121,17 +146,21 @@ impl Rpc {
                 }
                 RpcMessage::error(id, e)
             }
-        }
+        };
+        (response, spawn_ready)
     }
 
-    async fn dispatch(&self, client: &Arc<ClientHandle>, method: &str, p: Value) -> RpcResult<Value> {
+    async fn dispatch(
+        &self,
+        client: &Arc<ClientHandle>,
+        method: &str,
+        p: Value,
+        spawn_ready: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> RpcResult<Value> {
         let c = &self.ctx;
         let caller_owned = client.caller();
         let caller = &caller_owned;
-        // 镜像设备的白名单启用前，拒绝它的所有请求。
-        if caller.is_mirror_device() {
-            return Err(crate::mirror::mirror_device_forbidden());
-        }
+        mirror::authorize(c, caller, method, &p)?;
         // Twin 设备（另一个节点的 Twin）只能调白名单里的方法、只碰它自己的项和会话：在进入任何处理之前集中检查一次，
         // 名单之外和别人的项 / 会话一律 `forbidden`（先于 `not_found`，docs/spec/daemon.md § 27.3）
         if caller.is_twin_device() {
@@ -151,23 +180,29 @@ impl Rpc {
             Some(c.installer.activity.try_read().map_err(|_| err(ErrorCode::Busy, "daemon is installing an update"))?)
         };
         match method {
-            methods::NODE_MIRROR_LINK_CODE
-            | methods::MIRROR_STATUS
-            | methods::MIRROR_SPAWN
-            | methods::MIRROR_SEND
-            | methods::MIRROR_RESPOND
-            | methods::MIRROR_CANCEL
-            | methods::MIRROR_SET_SETTINGS
-            | methods::MIRROR_SHUTDOWN
-            | methods::MIRROR_FORGET
-            | methods::MIRROR_ATTACH
-            | methods::MIRROR_ACK
-            | methods::MIRROR_RESULT
-            | methods::MIRROR_SCOPE_GET
-            | methods::MIRROR_SCOPE_SET
-            | methods::MIRROR_LINK
-            | methods::MIRROR_LINKS
-            | methods::MIRROR_UNLINK => Err(crate::mirror::not_implemented()),
+            methods::MIRROR_STATUS => ok(mirror::scope::status(c, caller).await?),
+            methods::MIRROR_SCOPE_GET => ok(mirror::scope::get(c, caller, mirror_params(p)?).await?),
+            methods::MIRROR_SCOPE_SET => {
+                mirror::scope::check_field_types(&p)?;
+                ok(Box::pin(mirror::scope::set(c, caller, mirror_params(p)?)).await?)
+            }
+            methods::MIRROR_SPAWN => {
+                let (result, ready) = Box::pin(mirror::runs::spawn(c, caller, client, mirror_params(p)?)).await?;
+                *spawn_ready = Some(ready);
+                ok(result)
+            }
+            methods::MIRROR_SEND => ok(mirror::runs::send(c, caller, mirror_params(p)?).await?),
+            methods::MIRROR_RESPOND => ok(mirror::runs::respond(c, caller, mirror_params(p)?).await?),
+            methods::MIRROR_CANCEL => ok(mirror::runs::cancel(c, caller, mirror_params(p)?).await?),
+            methods::MIRROR_SET_SETTINGS => ok(mirror::runs::settings(c, caller, mirror_params(p)?).await?),
+            methods::MIRROR_SHUTDOWN => ok(mirror::runs::shutdown(c, caller, mirror_params(p)?).await?),
+            methods::MIRROR_FORGET => ok(mirror::runs::forget(c, caller, mirror_params(p)?).await?),
+            methods::MIRROR_RESULT => ok(mirror::runs::result(c, caller, mirror_params(p)?)?),
+            methods::MIRROR_ATTACH => ok(mirror::runs::attach(c, caller, client, mirror_params(p)?)?),
+            methods::MIRROR_ACK => ok(mirror::runs::ack(c, caller, mirror_params(p)?)?),
+            methods::NODE_MIRROR_LINK_CODE | methods::MIRROR_LINK | methods::MIRROR_LINKS | methods::MIRROR_UNLINK => {
+                Err(crate::mirror::not_implemented())
+            }
             methods::TWIN_GET => {
                 let p: anycon_protocol::TwinGetParams = params(p)?;
                 ok(Box::pin(crate::twin::get_for(c, p.requester.as_deref())).await?)
@@ -209,15 +244,8 @@ impl Rpc {
             // ---------------- node ----------------
             methods::NODE_INFO => {
                 let mut info = self.node_info();
-                if caller.is_twin_device() {
-                    // Twin 设备只需要节点是谁、能做什么：不给这台机器上的目录路径、判断后端和更新状态
-                    info.workspace_root = None;
-                    info.workspace_roots.clear();
-                    info.judge = None;
-                    info.update_available = None;
-                    info.update = None;
-                    info.capabilities.update = false;
-                    info.capabilities.update_check = false;
+                if caller.is_twin_device() || caller.is_mirror_device() {
+                    trim_device_node_info(&mut info);
                 }
                 ok(info)
             }
@@ -290,7 +318,11 @@ impl Rpc {
                     .resolve(&p.device_id)
                     .ok_or_else(|| err(ErrorCode::NotFound, format!("device {} is not paired", p.device_id)))?;
                 let record = c.peers.record(&id);
-                let hub_notified = c.peers.revoke(&id, Some(caller.device_id.as_str())).await?;
+                let hub_notified = if record.as_ref().is_some_and(|r| r.kind == anycon_protocol::DeviceKind::Mirror) {
+                    Box::pin(mirror::runs::revoke(c, &id, caller)).await?
+                } else {
+                    c.peers.revoke(&id, Some(caller.device_id.as_str())).await?
+                };
                 c.audit.record(caller, "node.revoke_device", Some(&id), json!({ "hub_notified": hub_notified })).await;
                 // 吊销一台 Twin 设备 = 这一条 Twin 连接没了：同样告诉所有已配对设备、记审计（§ 27.2）
                 if let Some(row) = record.filter(|r| r.kind == anycon_protocol::DeviceKind::Twin) {
@@ -1021,7 +1053,7 @@ impl Rpc {
     fn node_info(&self) -> NodeInfo {
         let c = &self.ctx;
         NodeInfo {
-            mirror_source: false,
+            mirror_source: mirror::scope::source_enabled(&c.config.get()),
             mirror_target: false,
             transport: Some(c.config.get().transport.clone()),
             node_id: self.node_id(),
@@ -1033,7 +1065,7 @@ impl Rpc {
             workspace_root: Some(c.workspace.root().to_string_lossy().into_owned()),
             workspace_roots: c.workspace.roots_info(),
             capabilities: NodeCapabilities {
-                mirror_source: false,
+                mirror_source: true,
                 mirror_target: false,
                 workspace: true,
                 fs: true,
@@ -1106,6 +1138,7 @@ impl Rpc {
 /// `permission.respond` 堵在后面）。
 fn runs_detached(req: &RpcRequest) -> bool {
     match req.method.as_str() {
+        methods::MIRROR_SPAWN | methods::MIRROR_SHUTDOWN | methods::MIRROR_FORGET => true,
         methods::AGENT_DIAGNOSE | methods::NODE_DOCTOR => true,
         // 向 anycon.ai 取版本号最长等检查器的超时：不堵同一客户端后面的请求
         methods::NODE_UPDATE_CHECK => true,
@@ -1140,10 +1173,24 @@ pub fn spawn_serial_worker(
     tokio::spawn(async move {
         while let Some(req) = rx.recv().await {
             if runs_detached(&req) {
+                let lifecycle = matches!(
+                    req.method.as_str(),
+                    methods::MIRROR_SPAWN | methods::MIRROR_SHUTDOWN | methods::MIRROR_FORGET
+                );
                 let (rpc, client, out) = (rpc.clone(), client.clone(), out.clone());
-                tokio::spawn(async move { out(rpc.handle_request(&client, req).await) });
+                let mut request = Box::pin(async move {
+                    let (response, spawn_ready) = rpc.prepare_response(&client, req).await;
+                    out(response);
+                    drop(spawn_ready);
+                });
+                // 同一连接的生命周期请求按到达顺序取得或排入各运行的锁，再分离慢操作。
+                if !lifecycle || tokio::task::unconstrained(async { futures::poll!(&mut request) }).await.is_pending() {
+                    tokio::spawn(request);
+                }
             } else {
-                out(rpc.handle_request(&client, req).await);
+                let (response, spawn_ready) = rpc.prepare_response(&client, req).await;
+                out(response);
+                drop(spawn_ready);
             }
         }
     })

@@ -166,6 +166,7 @@ impl Adapter for MirrorAdapter {
     }
 
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
+        anycon_agent_api::reject_workspace(&req)?;
         if req.fork_from.is_some() {
             return Err(AdapterError::Unsupported("forking mirror runs".into()));
         }

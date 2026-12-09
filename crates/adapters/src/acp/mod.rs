@@ -142,6 +142,7 @@ impl Adapter for AcpAdapter {
     }
 
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
+        anycon_agent_api::reject_workspace(&req)?;
         if !req.config.enabled {
             return Err(AdapterError::Spawn(format!("{} is disabled in the config", self.id)));
         }

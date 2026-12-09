@@ -719,6 +719,10 @@ async fn remote_call(td: &TestDaemon, method: &str, params: Value) -> Result<Val
         fn send(&self, n: RpcNotification) {
             let _ = self.0.send(n);
         }
+
+        fn send_mirror(&self, _: RpcNotification, _: anycon_daemon::clients::MirrorBytes) {
+            unreachable!("the transfer fixture is a web client");
+        }
     }
     let caller =
         Caller { device_id: "remote-1".into(), device_name: "Phone".into(), kind: DeviceKind::Web, local: false };

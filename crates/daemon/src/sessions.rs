@@ -84,7 +84,7 @@ fn check_fork_start(st: &St) -> RpcResult<()> {
 }
 
 /// `cancel` 之后 adapter 这么久还没结束 turn → 强制收尾并重启进程。
-const CANCEL_GRACE: Duration = Duration::from_secs(10);
+pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(10);
 /// `release_project` 最多等被取消的 turn 收尾多久。
 const RELEASE_DEADLINE: Duration = Duration::from_secs(20);
 /// 后台任务都结束后，等 agent 自己接着跑一轮等多久；没等到就补发推迟的 `turn_finished`（daemon.md § 14）。
@@ -2154,11 +2154,6 @@ impl Sessions {
             .agents
             .info(agent)
             .ok_or_else(|| AdapterError::NotInstalled(format!("agent {agent} has no probe result")))?;
-        let cfg = self.d.config.get();
-        let ac = cfg.adapter_config(agent).cloned().unwrap_or_default();
-        // ACP agent 是一个进程服务多个会话，没有「这个会话的 id」可放（见 `DaemonEnv::for_session`）
-        let env_session_id = (!adapter.shares_process()).then_some(session_id);
-        let env = self.d.env.for_session(&cfg, agent, env_session_id, &settings.env);
         let (resume, fork_from) = match start {
             AgentStart::Fresh => (None, None),
             AgentStart::Resume(resume) => (Some(resume), None),
@@ -2166,16 +2161,9 @@ impl Sessions {
             AgentStart::Fork(_) => return Err(AdapterError::Unsupported("agent does not support session.fork".into())),
         };
         let forking = fork_from.is_some();
-        let req = SpawnRequest {
-            session_id: session_id.to_string(),
-            cwd,
-            settings,
-            env,
-            config: ac,
-            resume,
-            fork_from,
-            agent_info: info,
-        };
+        let mut req = self.d.agents.spawn_request(adapter.as_ref(), info, session_id, cwd, settings);
+        req.resume = resume;
+        req.fork_from = fork_from;
         let handle = adapter.spawn(req).await?;
         if let Some(pid) = handle.pid() {
             self.agent_pids.lock().unwrap().insert(session_id.to_string(), (gen, pid));

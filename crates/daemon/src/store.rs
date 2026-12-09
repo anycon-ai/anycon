@@ -1249,7 +1249,21 @@ impl Store {
     }
 
     pub async fn delete_peer(&self, device_id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM peers WHERE device_id = ?").bind(device_id).execute(&self.pool).await?;
+        let mut tx = self.pool.begin().await?;
+        let kind: Option<String> = sqlx::query_scalar("DELETE FROM peers WHERE device_id = ? RETURNING kind")
+            .bind(device_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if kind.as_deref() == Some("mirror") {
+            for query in [
+                "DELETE FROM mirror_runs WHERE requester = ?",
+                "DELETE FROM mirror_scopes WHERE requester = ?",
+                "DELETE FROM mirror_turns WHERE requester = ?",
+            ] {
+                sqlx::query(query).bind(device_id).execute(&mut *tx).await?;
+            }
+        }
+        tx.commit().await?;
         Ok(())
     }
 

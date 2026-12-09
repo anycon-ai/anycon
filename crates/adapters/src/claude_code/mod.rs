@@ -124,6 +124,7 @@ impl Adapter for ClaudeCodeAdapter {
     }
 
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
+        anycon_agent_api::reject_workspace(&req)?;
         if !req.config.enabled {
             return Err(AdapterError::Spawn("claude-code is disabled in the config".into()));
         }

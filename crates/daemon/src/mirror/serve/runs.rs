@@ -1,0 +1,827 @@
+//! 镜像运行的登记、容量和进程生命周期。持久记录与普通会话表独立。
+//!
+//! 每次成功的 spawn 都从序号 1 开始。B 从发送 spawn 到收到应答期间丢弃这个运行的通知，
+//! 因为旧进程的通知可能已经进入连接的发送队列。
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
+
+use anycon_agent_api::{ResumeHandle, WorkspaceBinding, WorkspaceContext, WorkspaceTool};
+use anycon_protocol::{
+    AgentStatus, Empty, ErrorCode, MirrorAckParams, MirrorAttachParams, MirrorAttachResult, MirrorCancelParams,
+    MirrorRespondParams, MirrorResultParams, MirrorRunParams, MirrorSendParams, MirrorSetSettingsParams,
+    MirrorSetSettingsResult, MirrorSpawnParams, MirrorSpawnResult, MirrorTurnId, RpcError, SessionSettings,
+};
+use serde_json::json;
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
+use tokio::time::Instant;
+
+use super::calls::{self, Calls};
+use super::driver::{self, Command, Driver, Live, Stop, SHUTDOWN_TIMEOUT};
+use super::wire::{self, Events};
+use super::{
+    canonical_uuid, internal, invalid, invalid_field, mirror_device_forbidden, require_paired, scope, storage_error,
+    Owners,
+};
+use crate::clients::{Caller, ClientHandle};
+use crate::config::Config;
+use crate::daemon::Ctx;
+use crate::store::Store;
+use crate::util::now_ms;
+
+/// 源端的运行容量、补发队列和超时。
+pub struct MirrorLimits {
+    /// 每台设备保留的运行记录数。
+    pub stored_runs: usize,
+    /// 每台设备在限速窗口内可启动的新运行数。
+    pub new_runs_per_minute: usize,
+    /// 每台设备在限速窗口内可发起的拉起次数，包含续接。
+    pub spawns_per_minute: usize,
+    /// 拉起限速的滑动窗口长度。
+    pub spawn_rate_window: Duration,
+    /// 每个序号空间可保留的通知大小（未确认通知和仍待结果的调用）。
+    pub outbox_bytes: usize,
+    /// 断线后等待多久取消当前轮次。
+    pub disconnected_turn: Duration,
+    /// 无人接收时等待多久关闭空闲运行。
+    pub disconnected_idle: Duration,
+    /// 发起取消后等待一轮结束的最长时间。
+    pub cancel_grace: Duration,
+}
+
+impl Default for MirrorLimits {
+    fn default() -> Self {
+        Self {
+            stored_runs: 512,
+            new_runs_per_minute: 30,
+            spawns_per_minute: 120,
+            spawn_rate_window: Duration::from_secs(60),
+            outbox_bytes: 8 * 1024 * 1024,
+            disconnected_turn: Duration::from_secs(60),
+            disconnected_idle: Duration::from_secs(600),
+            cancel_grace: crate::sessions::CANCEL_GRACE,
+        }
+    }
+}
+
+impl MirrorLimits {
+    pub(crate) fn configured(limits: &OnceLock<Self>) -> &Self {
+        static DEFAULTS: std::sync::LazyLock<MirrorLimits> = std::sync::LazyLock::new(MirrorLimits::default);
+        limits.get().unwrap_or(&DEFAULTS)
+    }
+}
+
+impl Ctx {
+    pub(super) fn mirror_limits(&self) -> &MirrorLimits {
+        MirrorLimits::configured(&self.clients.mirror_limits)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Registry(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    runs: HashMap<String, Run>,
+    lifecycle: HashMap<String, Weak<AsyncMutex<()>>>,
+    devices: HashMap<String, Weak<AsyncMutex<()>>>,
+    spawn_rates: HashMap<String, SpawnRate>,
+    revoking: HashSet<String>,
+    closing: bool,
+}
+
+#[derive(Default)]
+struct SpawnRate {
+    requests: VecDeque<Instant>,
+    creations: VecDeque<Instant>,
+}
+
+fn expire(times: &mut VecDeque<Instant>, now: Instant, window: Duration) {
+    while times.front().is_some_and(|time| now.duration_since(*time) >= window) {
+        times.pop_front();
+    }
+}
+
+struct Run {
+    requester: String,
+    starting: bool,
+    new: bool,
+    live: Option<Arc<Live>>,
+}
+
+impl Run {
+    fn occupies_slot(&self) -> bool {
+        self.starting || self.live.as_ref().is_some_and(|live| !live.is_finished())
+    }
+
+    fn running(&self) -> Option<&Arc<Live>> {
+        self.live.as_ref().filter(|live| !self.starting && live.is_running())
+    }
+}
+
+impl State {
+    fn remaining(&self, requester: &str, max_runs: u32, cfg: &Config, replacing: Option<&str>) -> u32 {
+        let (device, total) = self
+            .runs
+            .iter()
+            .filter(|(id, run)| Some(id.as_str()) != replacing && run.occupies_slot())
+            .fold((0u32, 0usize), |(device, total), (_, run)| {
+                (device + u32::from(run.requester == requester), total + 1)
+            });
+        let global = cfg.sessions.max_concurrent.saturating_sub(1).saturating_sub(total);
+        max_runs.saturating_sub(device).min(global.try_into().unwrap_or(u32::MAX))
+    }
+}
+
+impl Registry {
+    pub(super) fn remaining(&self, requester: &str, max_runs: u32, cfg: &Config) -> u32 {
+        self.0.lock().unwrap().remaining(requester, max_runs, cfg, None)
+    }
+
+    fn lifecycle(&self, id: &str) -> Arc<AsyncMutex<()>> {
+        lock_for(&mut self.0.lock().unwrap().lifecycle, id)
+    }
+
+    // 同一设备的入库、存量裁剪和范围写入串行化。等待 adapter 前释放。
+    pub(super) fn device(&self, id: &str) -> Arc<AsyncMutex<()>> {
+        lock_for(&mut self.0.lock().unwrap().devices, id)
+    }
+
+    pub(super) fn check_device(&self, requester: &str) -> Result<(), RpcError> {
+        if self.0.lock().unwrap().revoking.contains(requester) {
+            return Err(mirror_device_forbidden());
+        }
+        Ok(())
+    }
+
+    fn reserve(
+        &self,
+        id: &str,
+        requester: &str,
+        max_runs: u32,
+        cfg: &Config,
+        new: bool,
+    ) -> Result<Reservation<'_>, RpcError> {
+        let mut state = self.0.lock().unwrap();
+        if state.closing {
+            return Err(invalid("source_off"));
+        }
+        if state.remaining(requester, max_runs, cfg, Some(id)) == 0 {
+            return Err(invalid("no_capacity"));
+        }
+        state.runs.retain(|_, run| run.occupies_slot());
+        let run = state.runs.entry(id.into()).or_insert_with(|| Run {
+            requester: requester.into(),
+            starting: false,
+            new: false,
+            live: None,
+        });
+        run.starting = true;
+        run.new = new;
+        Ok(Reservation { registry: self, id: id.into() })
+    }
+
+    fn track_spawn(&self, requester: &str, limits: &MirrorLimits) -> Result<(), RpcError> {
+        let mut state = self.0.lock().unwrap();
+        let now = Instant::now();
+        state.spawn_rates.retain(|_, rate| {
+            expire(&mut rate.requests, now, limits.spawn_rate_window);
+            expire(&mut rate.creations, now, limits.spawn_rate_window);
+            !rate.requests.is_empty() || !rate.creations.is_empty()
+        });
+        let rate = state.spawn_rates.entry(requester.into()).or_default();
+        if rate.requests.len() >= limits.spawns_per_minute {
+            return Err(invalid("rate_limited"));
+        }
+        rate.requests.push_back(now);
+        Ok(())
+    }
+
+    fn check_creation_rate(&self, requester: &str, limits: &MirrorLimits) -> Result<(), RpcError> {
+        let mut state = self.0.lock().unwrap();
+        let rate = state.spawn_rates.entry(requester.into()).or_default();
+        expire(&mut rate.creations, Instant::now(), limits.spawn_rate_window);
+        if rate.creations.len() >= limits.new_runs_per_minute {
+            return Err(invalid("rate_limited"));
+        }
+        Ok(())
+    }
+
+    fn track_creation(&self, requester: &str) {
+        self.0.lock().unwrap().spawn_rates.entry(requester.into()).or_default().creations.push_back(Instant::now());
+    }
+
+    fn live(&self, id: &str) -> Option<Arc<Live>> {
+        self.0.lock().unwrap().runs.get(id).and_then(|run| run.live.clone())
+    }
+
+    fn lookup(&self, owners: &Owners, id: &str, requester: &str) -> Result<RunLookup, RpcError> {
+        let state = self.0.lock().unwrap();
+        let owned = owners.owned(id, requester)?;
+        if state.revoking.contains(requester) {
+            return Err(mirror_device_forbidden());
+        }
+        if let Some(live) = state.runs.get(id).and_then(Run::running) {
+            Ok(RunLookup::Running(live.clone()))
+        } else if owned {
+            Ok(RunLookup::Inactive)
+        } else {
+            Ok(RunLookup::Missing)
+        }
+    }
+
+    pub(super) fn pause_commands(&self, requester: &str) -> Vec<mpsc::Sender<Command>> {
+        self.0
+            .lock()
+            .unwrap()
+            .runs
+            .values()
+            .filter(|run| run.requester == requester)
+            .filter_map(Run::running)
+            .map(|live| live.commands.clone())
+            .collect()
+    }
+}
+
+enum RunLookup {
+    Running(Arc<Live>),
+    Inactive,
+    Missing,
+}
+
+fn lock_for(locks: &mut HashMap<String, Weak<AsyncMutex<()>>>, id: &str) -> Arc<AsyncMutex<()>> {
+    if let Some(lock) = locks.get(id).and_then(Weak::upgrade) {
+        return lock;
+    }
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(AsyncMutex::new(()));
+    locks.insert(id.into(), Arc::downgrade(&lock));
+    lock
+}
+
+struct Reservation<'a> {
+    registry: &'a Registry,
+    id: String,
+}
+
+impl Reservation<'_> {
+    fn publish(&self, owners: &Owners, live: Live) {
+        let mut state = self.registry.0.lock().unwrap();
+        let run = state.runs.get_mut(&self.id).expect("run reserved");
+        owners.insert(self.id.clone(), run.requester.clone());
+        run.live = Some(Arc::new(live));
+        run.starting = false;
+        run.new = false;
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut state = self.registry.0.lock().unwrap();
+        if let Some(run) = state.runs.get_mut(&self.id) {
+            run.starting = false;
+            run.new = false;
+            if !run.occupies_slot() {
+                state.runs.remove(&self.id);
+            }
+        }
+    }
+}
+
+struct Revocation<'a> {
+    registry: &'a Registry,
+    requester: &'a str,
+}
+
+impl Drop for Revocation<'_> {
+    fn drop(&mut self) {
+        self.registry.0.lock().unwrap().revoking.remove(self.requester);
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct RunRecord {
+    requester: String,
+    agent: String,
+    resume: Option<String>,
+}
+
+async fn record(store: &Store, run_id: &str) -> Result<Option<RunRecord>, RpcError> {
+    sqlx::query_as("SELECT requester, agent, resume FROM mirror_runs WHERE run_id = ?")
+        .bind(run_id)
+        .fetch_optional(store.pool())
+        .await
+        .map_err(storage_error)
+}
+
+fn run_path(c: &Ctx, id: &str) -> PathBuf {
+    c.paths.home.join("mirror").join("runs").join(id)
+}
+
+async fn create_dir(path: &Path) -> Result<bool, RpcError> {
+    let mut builder = tokio::fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    match builder.create(path).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if tokio::fs::symlink_metadata(path).await.is_ok_and(|meta| meta.is_dir()) {
+                Ok(false)
+            } else {
+                Err(internal("mirror run path is not a directory"))
+            }
+        }
+        Err(_) => Err(internal("could not create mirror run directory")),
+    }
+}
+
+async fn remove_dir(c: &Ctx, id: &str) {
+    match tokio::fs::remove_dir(run_path(c, id)).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(run_id = %id, "could not remove mirror run directory");
+        }
+        _ => {}
+    }
+}
+
+fn validate_payload(p: &MirrorSpawnParams) -> Result<(), RpcError> {
+    const KIB: usize = 1024;
+    if p.tools.len() > 64 {
+        return Err(invalid_field("tools"));
+    }
+    for tool in &p.tools {
+        if tool.name.len() > 64 {
+            return Err(invalid_field("tools.name"));
+        }
+        if tool.description.len() > 8 * KIB {
+            return Err(invalid_field("tools.description"));
+        }
+        if serde_json::to_vec(&tool.input_schema).map_err(|_| invalid_field("tools.input_schema"))?.len() > 32 * KIB {
+            return Err(invalid_field("tools.input_schema"));
+        }
+    }
+    let ctx = &p.context;
+    for (field, len, cap) in [
+        ("context.environment", ctx.environment.len(), 8 * KIB),
+        ("context.claude_md", ctx.claude_md.as_ref().map_or(0, String::len), 40 * KIB),
+        ("context.agents_md", ctx.agents_md.as_ref().map_or(0, String::len), 40 * KIB),
+        ("context.system_prompt_append", ctx.system_prompt_append.as_ref().map_or(0, String::len), 64 * KIB),
+    ] {
+        if len > cap {
+            return Err(invalid_field(field));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn spawn(
+    c: &Ctx,
+    caller: &Caller,
+    client: &Arc<ClientHandle>,
+    p: MirrorSpawnParams,
+) -> Result<(MirrorSpawnResult, oneshot::Sender<()>), RpcError> {
+    let id = &p.run_id;
+    let requester = &caller.device_id;
+    let registry = &c.mirror_runs;
+    let lifecycle = registry.lifecycle(id);
+    let _lifecycle = lifecycle.lock().await;
+    let device = registry.device(requester);
+    let admission = device.lock().await;
+    let owners = c.clients.mirror_owners();
+    owners.check(id, requester)?;
+    require_paired(c, requester).map_err(|_| mirror_device_forbidden())?;
+    registry.check_device(requester)?;
+    let limits = c.mirror_limits();
+    registry.track_spawn(requester, limits)?;
+    let cfg = c.config.get();
+    if registry.0.lock().unwrap().closing || !scope::source_enabled(&cfg) {
+        return Err(invalid("source_off"));
+    }
+    let scope = scope::read(&c.store, requester).await?;
+    if scope.paused {
+        return Err(invalid("paused"));
+    }
+    let old = record(&c.store, id).await?;
+    if old.as_ref().is_some_and(|row| row.requester != *requester) {
+        return Err(mirror_device_forbidden());
+    }
+    if !scope.agents.contains(&p.agent)
+        || !scope::model_allowed(&scope, p.settings.model.as_deref())
+        || old.as_ref().is_some_and(|row| row.agent != p.agent)
+    {
+        return Err(invalid("out_of_scope"));
+    }
+    let info = c
+        .agents
+        .info(&p.agent)
+        .filter(|info| info.enabled && info.status == AgentStatus::Ready && info.capabilities.mirrorable)
+        .ok_or_else(|| invalid("agent_not_ready"))?;
+    let adapter = c.agents.adapter(&p.agent).ok_or_else(|| invalid("agent_not_ready"))?;
+
+    if registry.0.lock().unwrap().remaining(requester, scope.max_runs, &cfg, Some(id)) == 0 {
+        return Err(invalid("no_capacity"));
+    }
+    if scope::remaining_turns(&c.store, requester, &scope).await? == 0 {
+        return Err(invalid("budget"));
+    }
+    validate_payload(&p)?;
+    if old.is_none() {
+        registry.check_creation_rate(requester, limits)?;
+    }
+    let reservation = registry.reserve(id, requester, scope.max_runs, &cfg, old.is_none())?;
+    if old.is_none() {
+        make_storage_room(c, requester).await?;
+        // 拉起失败也占额度，防止无限重试。同一分钟内反复拉起失败时，从第 31 次起会收到 rate_limited。
+        registry.track_creation(requester);
+    }
+    drop(admission);
+
+    // 所有检查通过后才关旧进程。换代期间旧名额继续占用。
+    if let Some(live) = registry.live(id) {
+        live.stop(Stop::Replace).await;
+    }
+    let resume = match old {
+        Some(_) => record(&c.store, id)
+            .await?
+            .and_then(|row| row.resume)
+            .map(|resume| serde_json::from_str::<ResumeHandle>(&resume))
+            .transpose()
+            .map_err(storage_error)?,
+        None => None,
+    };
+    let resumed = resume.is_some();
+    let settings = c.agents.apply_defaults(
+        &p.agent,
+        &info,
+        SessionSettings { model: p.settings.model, thinking: p.settings.thinking, ..Default::default() },
+    );
+    let model = settings.model.clone();
+
+    let mirror_dir = c.paths.home.join("mirror");
+    create_dir(&mirror_dir).await?;
+    create_dir(&mirror_dir.join("runs")).await?;
+    let cwd = run_path(c, id);
+    let created = create_dir(&cwd).await?;
+    let mut req = c.agents.spawn_request(adapter.as_ref(), info.clone(), id, cwd, settings);
+    req.resume = resume;
+    let calls = Calls::new(id.clone(), client.clone(), limits.outbox_bytes);
+    let wire = Events::new(p.tools.iter().map(|tool| tool.name.clone()).collect());
+    req.workspace = Some(WorkspaceBinding {
+        tools: p
+            .tools
+            .into_iter()
+            .map(|t| WorkspaceTool {
+                name: t.name,
+                description: t.description,
+                input_schema: t.input_schema,
+                read_only: t.read_only,
+            })
+            .collect(),
+        context: WorkspaceContext {
+            environment: p.context.environment,
+            claude_md: p.context.claude_md,
+            agents_md: p.context.agents_md,
+            system_prompt_append: p.context.system_prompt_append,
+        },
+        caller: Arc::new(calls::Caller(Arc::downgrade(&calls))),
+    });
+    let spawned = tokio::time::timeout(SHUTDOWN_TIMEOUT, adapter.spawn(req))
+        .await
+        .map_err(|_| "timeout")
+        .and_then(|result| result.map_err(|error| wire::error_kind(&error)));
+    let mut handle = match spawned {
+        Ok(handle) => handle,
+        Err(kind) => {
+            if created {
+                remove_dir(c, id).await;
+            }
+            return Err(RpcError::new(ErrorCode::Internal, format!("could not start mirror agent ({kind})")));
+        }
+    };
+
+    let admission = device.lock().await;
+    if let Err(e) = save(c, id, requester, &p.agent, handle.resume_handle()).await {
+        drop(admission);
+        calls.close(true);
+        driver::shutdown_handle(handle.as_mut()).await;
+        if created {
+            remove_dir(c, id).await;
+        }
+        return Err(e);
+    }
+    let (live, ready) = Driver::start(c, id.clone(), requester.clone(), calls, info, wire, handle);
+    reservation.publish(owners, live);
+    drop(admission);
+    c.audit
+        .record(
+            caller,
+            "mirror.spawn",
+            Some(id),
+            json!({
+                "requester": requester, "agent": p.agent, "model": model, "resumed": resumed
+            }),
+        )
+        .await;
+    Ok((MirrorSpawnResult { resumed }, ready))
+}
+
+async fn save(c: &Ctx, id: &str, requester: &str, agent: &str, resume: Option<ResumeHandle>) -> Result<(), RpcError> {
+    let ts = now_ms() as i64;
+    let resume = resume.as_ref().map(serde_json::to_string).transpose().map_err(storage_error)?;
+    sqlx::query(
+        "INSERT INTO mirror_runs (run_id, requester, agent, resume, created_ms, last_used_ms)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (run_id) DO UPDATE SET last_used_ms = MAX(mirror_runs.last_used_ms, excluded.last_used_ms),
+         resume = COALESCE(excluded.resume, mirror_runs.resume)",
+    )
+    .bind(id)
+    .bind(requester)
+    .bind(agent)
+    .bind(resume)
+    .bind(ts)
+    .bind(ts)
+    .execute(c.store.pool())
+    .await
+    .map_err(storage_error)?;
+    Ok(())
+}
+
+async fn command<T>(
+    commands: &mpsc::Sender<Command>,
+    make: impl FnOnce(oneshot::Sender<Result<T, RpcError>>) -> Command,
+) -> Result<T, RpcError> {
+    let (tx, rx) = oneshot::channel();
+    commands.send(make(tx)).await.map_err(|_| driver::not_running())?;
+    rx.await.map_err(|_| driver::not_running())?
+}
+
+fn live_commands(c: &Ctx, caller: &Caller, id: &str) -> Result<mpsc::Sender<Command>, RpcError> {
+    match c.mirror_runs.lookup(c.clients.mirror_owners(), id, &caller.device_id)? {
+        RunLookup::Running(live) => Ok(live.commands.clone()),
+        RunLookup::Inactive => Err(driver::not_running()),
+        RunLookup::Missing => Err(not_found()),
+    }
+}
+
+fn not_found() -> RpcError {
+    RpcError::new(ErrorCode::NotFound, "mirror run not found")
+}
+
+pub(super) async fn pause(c: &Ctx, commands: Vec<mpsc::Sender<Command>>) {
+    let _ = futures::future::join_all(
+        commands.iter().map(|tx| tokio::time::timeout(c.mirror_limits().cancel_grace, command(tx, Command::Pause))),
+    )
+    .await;
+}
+
+pub(crate) async fn send(c: &Ctx, caller: &Caller, p: MirrorSendParams) -> Result<Empty, RpcError> {
+    if !matches!(&p.turn, MirrorTurnId::User { generation, sequence } if canonical_uuid(generation) && *sequence > 0) {
+        return Err(invalid_field("turn"));
+    }
+    let commands = live_commands(c, caller, &p.run_id)?;
+    command(&commands, |reply| Command::Send(p, reply)).await?;
+    Ok(Empty {})
+}
+
+pub(crate) async fn cancel(c: &Ctx, caller: &Caller, p: MirrorCancelParams) -> Result<Empty, RpcError> {
+    let commands = live_commands(c, caller, &p.run_id)?;
+    command(&commands, |reply| Command::Cancel(p, reply)).await?;
+    Ok(Empty {})
+}
+
+pub(crate) async fn respond(c: &Ctx, caller: &Caller, p: MirrorRespondParams) -> Result<Empty, RpcError> {
+    let commands = live_commands(c, caller, &p.run_id)?;
+    command(&commands, |reply| Command::Respond(p, reply)).await?;
+    Ok(Empty {})
+}
+
+pub(crate) async fn settings(
+    c: &Ctx,
+    caller: &Caller,
+    p: MirrorSetSettingsParams,
+) -> Result<MirrorSetSettingsResult, RpcError> {
+    let commands = live_commands(c, caller, &p.run_id)?;
+    command(&commands, |reply| Command::Settings(p.settings, reply)).await
+}
+
+pub(crate) fn attach(
+    c: &Ctx,
+    caller: &Caller,
+    client: &Arc<ClientHandle>,
+    p: MirrorAttachParams,
+) -> Result<MirrorAttachResult, RpcError> {
+    let gap = match c.mirror_runs.lookup(c.clients.mirror_owners(), &p.run_id, &caller.device_id)? {
+        RunLookup::Running(live) => !live.calls.attach(client, p.after_seq),
+        RunLookup::Inactive => true,
+        RunLookup::Missing => return Err(not_found()),
+    };
+    Ok(MirrorAttachResult { gap })
+}
+
+pub(crate) fn ack(c: &Ctx, caller: &Caller, p: MirrorAckParams) -> Result<Empty, RpcError> {
+    if let RunLookup::Running(live) = c.mirror_runs.lookup(c.clients.mirror_owners(), &p.run_id, &caller.device_id)? {
+        live.calls.ack(p.seq);
+    }
+    Ok(Empty {})
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn outbox_stats(c: &Ctx, id: &str) -> Option<(bool, usize)> {
+    c.mirror_runs.live(id).map(|live| live.calls.stats())
+}
+
+pub(crate) fn result(c: &Ctx, caller: &Caller, p: MirrorResultParams) -> Result<Empty, RpcError> {
+    let run = c.mirror_runs.lookup(c.clients.mirror_owners(), &p.run_id, &caller.device_id)?;
+    calls::validate(&p)?;
+    if let RunLookup::Running(live) = run {
+        live.calls.result(p);
+    }
+    Ok(Empty {})
+}
+
+pub(crate) async fn shutdown(c: &Ctx, caller: &Caller, p: MirrorRunParams) -> Result<Empty, RpcError> {
+    let lifecycle = c.mirror_runs.lifecycle(&p.run_id);
+    let _lifecycle = lifecycle.lock().await;
+    c.clients.mirror_owners().check(&p.run_id, &caller.device_id)?;
+    c.mirror_runs.check_device(&caller.device_id)?;
+    stop(c, &p.run_id).await;
+    Ok(Empty {})
+}
+
+pub(crate) async fn forget(c: &Ctx, caller: &Caller, p: MirrorRunParams) -> Result<Empty, RpcError> {
+    let id = &p.run_id;
+    let lifecycle = c.mirror_runs.lifecycle(id);
+    let _lifecycle = lifecycle.lock().await;
+    let owners = c.clients.mirror_owners();
+    owners.check(id, &caller.device_id)?;
+    c.mirror_runs.check_device(&caller.device_id)?;
+    if owners.is_owned_by(id, &caller.device_id) {
+        stop(c, id).await;
+        let device = c.mirror_runs.device(&caller.device_id);
+        let _device = device.lock().await;
+        delete_record(c, id).await?;
+    }
+    Ok(Empty {})
+}
+
+async fn delete_record(c: &Ctx, id: &str) -> Result<(), RpcError> {
+    sqlx::query("DELETE FROM mirror_runs WHERE run_id = ?")
+        .bind(id)
+        .execute(c.store.pool())
+        .await
+        .map_err(storage_error)?;
+    {
+        let mut state = c.mirror_runs.0.lock().unwrap();
+        c.clients.mirror_owners().remove(id);
+        // 自动裁剪也可能遇到已退出但尚未从登记表清走的进程。
+        state.runs.remove(id);
+    }
+    remove_dir(c, id).await;
+    Ok(())
+}
+
+async fn make_storage_room(c: &Ctx, requester: &str) -> Result<(), RpcError> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT run_id FROM mirror_runs WHERE requester = ? ORDER BY last_used_ms, created_ms, run_id",
+    )
+    .bind(requester)
+    .fetch_all(c.store.pool())
+    .await
+    .map_err(storage_error)?;
+    let registry = &c.mirror_runs;
+    let reserved = registry.0.lock().unwrap().runs.values().filter(|run| run.requester == requester && run.new).count();
+    let excess = (ids.len() + reserved).saturating_sub(c.mirror_limits().stored_runs);
+    if excess == 0 {
+        return Ok(());
+    }
+    let mut victims = Vec::new();
+    for id in ids {
+        // 只裁剪休眠记录。续接它的请求可能已持有生命周期锁、正在等待设备锁。
+        let Ok(victim) = registry.lifecycle(&id).try_lock_owned() else { continue };
+        if registry.0.lock().unwrap().runs.get(&id).is_some_and(Run::occupies_slot) {
+            continue;
+        }
+        victims.push((id, victim));
+        if victims.len() == excess {
+            break;
+        }
+    }
+    if victims.len() < excess {
+        return Err(invalid("no_capacity"));
+    }
+    for (id, _victim) in victims {
+        delete_record(c, &id).await?;
+    }
+    Ok(())
+}
+
+async fn stop(c: &Ctx, id: &str) {
+    if let Some(live) = c.mirror_runs.live(id) {
+        live.stop(Stop::Shutdown).await;
+        c.mirror_runs.0.lock().unwrap().runs.remove(id);
+    }
+}
+
+async fn stop_all(c: &Ctx, ids: Vec<String>, requester: Option<&str>) {
+    futures::future::join_all(ids.iter().map(|id| async {
+        let lifecycle = c.mirror_runs.lifecycle(id);
+        let _lifecycle = lifecycle.lock().await;
+        let matches = requester.is_none_or(|requester| {
+            c.mirror_runs.0.lock().unwrap().runs.get(id).is_some_and(|run| run.requester == requester)
+        });
+        if matches {
+            stop(c, id).await;
+        }
+    }))
+    .await;
+}
+
+pub(crate) async fn revoke(c: &Ctx, id: &str, caller: &Caller) -> Result<bool, RpcError> {
+    let registry = &c.mirror_runs;
+    let device = registry.device(id);
+    let admission = device.lock().await;
+    require_paired(c, id)?;
+    registry.check_device(id)?;
+    let active = {
+        let mut state = registry.0.lock().unwrap();
+        state.revoking.insert(id.into());
+        state.runs.iter().filter(|(_, run)| run.requester == id).map(|(run, _)| run.clone()).collect()
+    };
+    let _revoking = Revocation { registry, requester: id };
+    drop(admission);
+    stop_all(c, active, Some(id)).await;
+
+    let admission = device.lock().await;
+    let runs: Vec<String> = sqlx::query_scalar("SELECT run_id FROM mirror_runs WHERE requester = ?")
+        .bind(id)
+        .fetch_all(c.store.pool())
+        .await
+        .map_err(storage_error)?;
+    // 与配对记录在一个事务里删除三张表中的数据。
+    let notified = c.peers.revoke(id, Some(&caller.device_id)).await?;
+    c.clients.unregister_device(id);
+    {
+        let mut state = registry.0.lock().unwrap();
+        state.spawn_rates.remove(id);
+        for run in &runs {
+            c.clients.mirror_owners().remove(run);
+        }
+    }
+    // 持有运行锁清目录，避免删掉另一台设备刚以这个 UUID 创建的目录。
+    drop(admission);
+    futures::future::join_all(runs.iter().map(|id| async {
+        let lifecycle = registry.lifecycle(id);
+        let _lifecycle = lifecycle.lock().await;
+        if record(&c.store, id).await.is_ok_and(|row| row.is_none()) {
+            remove_dir(c, id).await;
+        }
+    }))
+    .await;
+    Ok(notified)
+}
+
+pub(crate) async fn shutdown_all(c: &Ctx) {
+    let ids = {
+        let mut state = c.mirror_runs.0.lock().unwrap();
+        state.closing = true;
+        state.runs.keys().cloned().collect()
+    };
+    stop_all(c, ids, None).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_spawn_rate_windows_expire_individual_attempts() {
+        let limits = MirrorLimits {
+            new_runs_per_minute: 1,
+            spawns_per_minute: 2,
+            spawn_rate_window: Duration::from_secs(2),
+            ..Default::default()
+        };
+        let registry = Registry::default();
+        registry.track_spawn("b", &limits).unwrap();
+        registry.check_creation_rate("b", &limits).unwrap();
+        registry.track_creation("b");
+
+        tokio::time::advance(limits.spawn_rate_window / 2).await;
+        registry.track_spawn("b", &limits).unwrap();
+        for result in [registry.track_spawn("b", &limits), registry.check_creation_rate("b", &limits)] {
+            let error = result.unwrap_err();
+            assert_eq!(error.stable_code(), Some(ErrorCode::Invalid));
+            assert_eq!(error.data.unwrap().reason.as_deref(), Some("rate_limited"));
+        }
+
+        tokio::time::advance(limits.spawn_rate_window / 2).await;
+        registry.check_creation_rate("b", &limits).unwrap();
+        registry.track_spawn("b", &limits).unwrap();
+        assert_eq!(
+            registry.track_spawn("b", &limits).unwrap_err().data.unwrap().reason.as_deref(),
+            Some("rate_limited")
+        );
+    }
+}

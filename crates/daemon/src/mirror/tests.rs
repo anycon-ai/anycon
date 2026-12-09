@@ -66,6 +66,7 @@ impl Fixture {
         let ctx = self.probe_ctx();
         let info = self.adapter.probe(&ctx).await;
         SpawnRequest {
+            workspace: None,
             session_id: "session".into(),
             cwd: self.dir.path().to_owned(),
             settings: Default::default(),

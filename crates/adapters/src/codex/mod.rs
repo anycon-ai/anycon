@@ -118,6 +118,7 @@ impl Adapter for CodexAdapter {
     }
 
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
+        anycon_agent_api::reject_workspace(&req)?;
         if !req.config.enabled {
             return Err(AdapterError::Spawn("codex is disabled in the config".into()));
         }

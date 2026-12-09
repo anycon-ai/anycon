@@ -35,6 +35,7 @@ async fn info() -> Arc<AgentInfo> {
 
 fn request(info: Arc<AgentInfo>, settings: SessionSettings, resume: Option<ResumeHandle>) -> SpawnRequest {
     SpawnRequest {
+        workspace: None,
         session_id: "sess_test".into(),
         cwd: PathBuf::from("/tmp/mock-project"),
         settings,

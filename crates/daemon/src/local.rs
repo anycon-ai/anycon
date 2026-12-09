@@ -15,18 +15,22 @@ use anycon_protocol::{RpcMessage, RpcNotification, RpcRequest};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
-use crate::clients::{Caller, ClientSink};
+use crate::clients::{Caller, ClientSink, MirrorBytes};
 use crate::daemon::Ctx;
 use crate::rpc::{parse_error_response, parse_request, Rpc};
 
 /// 单行上限（防止畸形客户端吃内存）。
 const MAX_LINE: usize = 16 * 1024 * 1024;
 
-struct LineSink(mpsc::UnboundedSender<Vec<u8>>);
+struct LineSink(mpsc::UnboundedSender<(Vec<u8>, Option<MirrorBytes>)>);
 
 impl ClientSink for LineSink {
     fn send(&self, n: RpcNotification) {
-        let _ = self.0.send(RpcMessage::Notification(n).encode());
+        let _ = self.0.send((RpcMessage::Notification(n).encode(), None));
+    }
+
+    fn send_mirror(&self, n: RpcNotification, bytes: MirrorBytes) {
+        let _ = self.0.send((RpcMessage::Notification(n).encode(), Some(bytes)));
     }
 }
 
@@ -123,10 +127,10 @@ pub async fn serve(mut listener: Listener, ctx: Arc<Ctx>, rpc: Arc<Rpc>, mut shu
 
 async fn handle_conn<S: AsyncRead + AsyncWrite + Send + 'static>(stream: S, ctx: Arc<Ctx>, rpc: Arc<Rpc>) {
     let (r, mut w) = tokio::io::split(stream);
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (tx, mut rx) = mpsc::unbounded_channel();
     let client = ctx.clients.register(Caller::local_cli(), Box::new(LineSink(tx.clone())));
     let mut writer = tokio::spawn(async move {
-        while let Some(mut line) = rx.recv().await {
+        while let Some((mut line, _mirror_bytes)) = rx.recv().await {
             line.push(b'\n');
             if w.write_all(&line).await.is_err() {
                 return;
@@ -137,7 +141,7 @@ async fn handle_conn<S: AsyncRead + AsyncWrite + Send + 'static>(stream: S, ctx:
     let (req_tx, req_rx) = mpsc::unbounded_channel::<RpcRequest>();
     let out_tx = tx.clone();
     let worker = crate::rpc::spawn_serial_worker(rpc.clone(), client.clone(), req_rx, move |resp| {
-        let _ = out_tx.send(resp.encode());
+        let _ = out_tx.send((resp.encode(), None));
     });
     let mut reader = BufReader::new(r);
     let mut line = Vec::new();
@@ -162,7 +166,7 @@ async fn handle_conn<S: AsyncRead + AsyncWrite + Send + 'static>(stream: S, ctx:
             }
             Ok(None) => {}
             Err(e) => {
-                let _ = tx.send(parse_error_response(e).encode());
+                let _ = tx.send((parse_error_response(e).encode(), None));
             }
         }
     }

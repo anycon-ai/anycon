@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use anycon_agent_api::{reconcile_thinking, Adapter, AdapterConfig, ProbeContext};
+use anycon_agent_api::{reconcile_thinking, Adapter, AdapterConfig, ProbeContext, SpawnRequest};
 use anycon_protocol::{
     methods, AgentDiagnoseResult, AgentInfo, AgentIssue, AgentListParams, AgentListResult, AgentStatus,
     ClearableSetting, DiagnosticField, ErrorCode, ModeRisk, RpcError, SessionSettings,
@@ -262,6 +262,34 @@ impl Agents {
         i.enabled = false;
         i.probed_at_ms = now_ms();
         i
+    }
+
+    /// 构造本地 adapter 的启动请求。普通会话和镜像运行共用配置和环境的来源。
+    pub(crate) fn spawn_request(
+        &self,
+        adapter: &dyn Adapter,
+        info: Arc<AgentInfo>,
+        session_id: &str,
+        cwd: std::path::PathBuf,
+        settings: SessionSettings,
+    ) -> SpawnRequest {
+        let cfg = self.config.get();
+        let agent = &info.id;
+        // ACP agent 的一个进程服务多个会话，没有单个会话的 id 可放进环境。
+        let env_session_id = (!adapter.shares_process()).then_some(session_id);
+        let env = self.env.for_session(&cfg, agent, env_session_id, &settings.env);
+        let config = cfg.adapter_config(agent).cloned().unwrap_or_default();
+        SpawnRequest {
+            session_id: session_id.into(),
+            cwd,
+            settings,
+            env,
+            config,
+            resume: None,
+            fork_from: None,
+            agent_info: info,
+            workspace: None,
+        }
     }
 
     pub fn adapter(&self, id: &str) -> Option<Arc<dyn Adapter>> {

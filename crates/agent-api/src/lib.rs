@@ -83,7 +83,7 @@ impl ResumeHandle {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SpawnRequest {
     pub session_id: String,
     /// 项目目录或 scratch 目录。
@@ -98,6 +98,128 @@ pub struct SpawnRequest {
     pub fork_from: Option<ResumeHandle>,
     /// 探测结果（校验设置、取模型默认值用）。
     pub agent_info: Arc<AgentInfo>,
+    /// 镜像运行的工作区。提供时，adapter 必须把所有文件和命令操作交给
+    /// `workspace.caller`，不得操作本机。无法保证的 adapter 必须在 spawn 时拒绝。
+    pub workspace: Option<WorkspaceBinding>,
+}
+
+impl std::fmt::Debug for SpawnRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnRequest")
+            .field("session_id", &self.session_id)
+            .field("agent", &self.agent_info.id)
+            .field("resuming", &self.resume.is_some())
+            .field("forking", &self.fork_from.is_some())
+            .field("workspace", &self.workspace)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 一次镜像运行的工具、上下文和调用入口。
+#[derive(Clone)]
+pub struct WorkspaceBinding {
+    pub tools: Vec<WorkspaceTool>,
+    pub context: WorkspaceContext,
+    pub caller: Arc<dyn WorkspaceCaller>,
+}
+
+#[derive(Clone)]
+pub struct WorkspaceTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub read_only: bool,
+}
+
+#[derive(Clone)]
+pub struct WorkspaceContext {
+    pub environment: String,
+    pub claude_md: Option<String>,
+    pub agents_md: Option<String>,
+    pub system_prompt_append: Option<String>,
+}
+
+#[async_trait::async_trait]
+pub trait WorkspaceCaller: Send + Sync {
+    /// 调用 B 上的工作区工具。丢弃 future 即撤回调用。连接中断和撤回等失败
+    /// 以 `is_error = true` 的工具结果返回。
+    async fn call(&self, call: WorkspaceCall) -> WorkspaceCallResult;
+}
+
+pub struct WorkspaceCall {
+    pub tool: String,
+    pub input: Value,
+    pub tool_use_id: Option<String>,
+    pub parent_tool_use_id: Option<String>,
+}
+
+pub struct WorkspaceCallResult {
+    pub content: Vec<WorkspaceContent>,
+    pub is_error: bool,
+}
+
+pub enum WorkspaceContent {
+    Text {
+        text: String,
+    },
+    /// `data` 是 base64 文本。
+    Image {
+        mime: String,
+        data: String,
+    },
+}
+
+impl std::fmt::Debug for WorkspaceBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkspaceBinding").field("tool_count", &self.tools.len()).finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for WorkspaceTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkspaceTool").field("read_only", &self.read_only).finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for WorkspaceContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkspaceContext").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for WorkspaceCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkspaceCall")
+            .field("tool_use_id", &self.tool_use_id)
+            .field("parent_tool_use_id", &self.parent_tool_use_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for WorkspaceCallResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkspaceCallResult")
+            .field("content_count", &self.content.len())
+            .field("is_error", &self.is_error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for WorkspaceContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text { text } => f.debug_struct("Text").field("bytes", &text.len()).finish(),
+            Self::Image { data, .. } => f.debug_struct("Image").field("base64_bytes", &data.len()).finish(),
+        }
+    }
+}
+
+/// 不支持镜像的 adapter 在做任何启动工作之前调用。
+pub fn reject_workspace(req: &SpawnRequest) -> Result<()> {
+    if req.workspace.is_some() {
+        return Err(AdapterError::Unsupported("this agent cannot be mirrored".into()));
+    }
+    Ok(())
 }
 
 /// 发现原生会话所需的项目位置和 agent 环境。
@@ -444,6 +566,7 @@ pub trait AgentHandle: Send {
     async fn set_settings(&mut self, settings: &SessionSettings) -> Result<SettingsApply>;
 
     /// 中断当前 turn，不杀进程。幂等。
+    /// 调用方可能在完成前丢弃此 future（例如镜像驱动收到这一轮自行结束的事件时），此后句柄必须仍然可用，取消必须要么完整发出、要么没有发出。
     async fn cancel(&mut self) -> Result<()>;
 
     /// 关闭进程（idle 超时、删除、daemon 退出）。先礼后兵：SIGINT → 5 秒 → SIGKILL。
@@ -848,5 +971,38 @@ mod env_tests {
         // 裸 `*` 不是通配，防止手滑放行一切
         assert!(!env_key_in_allowlist("ANYTHING", &allow));
         assert!(!env_key_in_allowlist("MY_FLAG", &[]));
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_debug_omits_conversation_content() {
+        let secret = "private-workspace-payload";
+        let context = WorkspaceContext {
+            environment: secret.into(),
+            claude_md: Some(secret.into()),
+            agents_md: Some(secret.into()),
+            system_prompt_append: Some(secret.into()),
+        };
+        let tool = WorkspaceTool {
+            name: "Read".into(),
+            description: secret.into(),
+            input_schema: serde_json::json!({"description": secret}),
+            read_only: true,
+        };
+        let call = WorkspaceCall {
+            tool: "Read".into(),
+            input: serde_json::json!({"file_path": secret}),
+            tool_use_id: Some("tool-id".into()),
+            parent_tool_use_id: None,
+        };
+        let result =
+            WorkspaceCallResult { content: vec![WorkspaceContent::Text { text: secret.into() }], is_error: false };
+        let image = WorkspaceContent::Image { mime: "image/png".into(), data: secret.into() };
+        let text = WorkspaceContent::Text { text: secret.into() };
+        assert!(!format!("{context:?} {tool:?} {call:?} {result:?} {image:?} {text:?}").contains(secret));
     }
 }

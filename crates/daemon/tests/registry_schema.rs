@@ -29,19 +29,19 @@ const T: Duration = Duration::from_secs(10);
 /// 没有在这里调用的请求方法，以及为什么。
 const NOT_CALLED: &[(&str, &str)] = &[
     (methods::NODE_MIRROR_LINK_CODE, "mirror RPC not implemented"),
-    (methods::MIRROR_STATUS, "mirror RPC not implemented"),
-    (methods::MIRROR_SPAWN, "mirror RPC not implemented"),
-    (methods::MIRROR_SEND, "mirror RPC not implemented"),
-    (methods::MIRROR_RESPOND, "mirror RPC not implemented"),
-    (methods::MIRROR_CANCEL, "mirror RPC not implemented"),
-    (methods::MIRROR_SET_SETTINGS, "mirror RPC not implemented"),
-    (methods::MIRROR_SHUTDOWN, "mirror RPC not implemented"),
-    (methods::MIRROR_FORGET, "mirror RPC not implemented"),
-    (methods::MIRROR_ATTACH, "mirror RPC not implemented"),
-    (methods::MIRROR_ACK, "mirror RPC not implemented"),
-    (methods::MIRROR_RESULT, "mirror RPC not implemented"),
-    (methods::MIRROR_SCOPE_GET, "mirror RPC not implemented"),
-    (methods::MIRROR_SCOPE_SET, "mirror RPC not implemented"),
+    (methods::MIRROR_STATUS, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SPAWN, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SEND, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_RESPOND, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_CANCEL, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SET_SETTINGS, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SHUTDOWN, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_FORGET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_ATTACH, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_ACK, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_RESULT, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SCOPE_GET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SCOPE_SET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
     (methods::MIRROR_LINK, "mirror RPC not implemented"),
     (methods::MIRROR_LINKS, "mirror RPC not implemented"),
     (methods::MIRROR_UNLINK, "mirror RPC not implemented"),
@@ -778,20 +778,54 @@ async fn walk_twin(w: &mut Walk<'_>) {
 }
 
 #[tokio::test]
-async fn mirror_requests_report_not_implemented() {
-    let td = TestDaemon::start().await;
-    let mut client = td.local_cli_client();
-    let info: Value = client.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
-    for key in ["mirror_source", "mirror_target"] {
-        assert_eq!(info[key], false);
-        assert_eq!(info["capabilities"][key], false);
-    }
-    for spec in REGISTRY.iter().filter(|s| {
-        s.direction == Direction::Request && (s.name.starts_with("mirror.") || s.name == methods::NODE_MIRROR_LINK_CODE)
-    }) {
-        let e = client.call::<Value>(&td, spec.name, json!({})).await.unwrap_err();
-        assert_eq!(e.stable_code(), Some(anycon_protocol::ErrorCode::Unsupported), "{}", spec.name);
-        assert_eq!(e.data.and_then(|d| d.reason).as_deref(), Some("not_implemented"), "{}", spec.name);
+async fn mirror_requests_and_notifications_match_the_schema() {
+    let td = TestDaemon::start_mock(&[], false).await;
+    let mut w = Walk::new(&td);
+    let id = "f39b37c8-2a68-4e36-9cdf-1c548fef099e";
+    let turn = json!({"type":"user","generation":"2b487c04-fcbb-4871-a61a-46d1607af423","sequence":1});
+    let info = w.call(methods::NODE_INFO, json!({})).await;
+    assert_eq!(info["mirror_source"], true);
+    assert_eq!(info["capabilities"]["mirror_source"], true);
+    assert_eq!(info["mirror_target"], false);
+    assert_eq!(info["capabilities"]["mirror_target"], false);
+
+    let b = td.mirror_device_client("mirror-walk", "B").await;
+    w.call(methods::MIRROR_SCOPE_SET, json!({"requester":"mirror-walk","agents":["mock"]})).await;
+    w.call(methods::MIRROR_SCOPE_GET, json!({"requester":"mirror-walk"})).await;
+    let mut human = std::mem::replace(&mut w.c, b);
+    w.call(methods::MIRROR_STATUS, json!({})).await;
+    w.call(
+        methods::MIRROR_SPAWN,
+        json!({
+            "run_id":id,"agent":"mock","settings":{},"context":{"environment":"remote"},"tools":[]
+        }),
+    )
+    .await;
+    let attached = w.call(methods::MIRROR_ATTACH, json!({"run_id":id,"after_seq":0})).await;
+    assert_eq!(attached, json!({"gap":false}));
+    w.call(methods::MIRROR_SET_SETTINGS, json!({"run_id":id,"settings":{}})).await;
+    w.call(methods::MIRROR_RESPOND, json!({"run_id":id,"request_id":"unknown","decision":{}})).await;
+    w.call(methods::MIRROR_RESULT, json!({"run_id":id,"call_id":"unknown","content":[],"is_error":false})).await;
+    w.call(methods::MIRROR_SEND, json!({"run_id":id,"turn":turn,"message_id":"m","text":"ws Read {}"})).await;
+    let call = w.c.wait_notification(T, |n| n.method == methods::MIRROR_CALL).await.unwrap();
+    w.check("MirrorCall", &call.params, methods::MIRROR_CALL);
+    w.call(methods::MIRROR_CANCEL, json!({"run_id":id,"turn":turn})).await;
+    let withdrawn = w.c.wait_notification(T, |n| n.method == methods::MIRROR_CALL_CANCEL).await.unwrap();
+    w.check("MirrorCallCancel", &withdrawn.params, methods::MIRROR_CALL_CANCEL);
+    let event = w.c.wait_notification(T, |n| n.method == methods::MIRROR_EVENT).await.unwrap();
+    w.check("MirrorEventNotice", &event.params, methods::MIRROR_EVENT);
+    w.call(methods::MIRROR_ACK, json!({"run_id":id,"seq":event.params["seq"]})).await;
+
+    w.call(methods::MIRROR_SHUTDOWN, json!({"run_id":id})).await;
+    let attached = w.call(methods::MIRROR_ATTACH, json!({"run_id":id,"after_seq":0})).await;
+    assert_eq!(attached, json!({"gap":true}));
+    w.call(methods::MIRROR_FORGET, json!({"run_id":id})).await;
+
+    for method in [methods::NODE_MIRROR_LINK_CODE, methods::MIRROR_LINK, methods::MIRROR_LINKS, methods::MIRROR_UNLINK]
+    {
+        let e = human.call::<Value>(&td, method, json!({})).await.unwrap_err();
+        assert_eq!(e.stable_code(), Some(anycon_protocol::ErrorCode::Unsupported), "{method}");
+        assert_eq!(e.data.and_then(|d| d.reason).as_deref(), Some("not_implemented"), "{method}");
     }
     td.shutdown().await;
 }

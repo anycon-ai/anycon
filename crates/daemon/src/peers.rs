@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, oneshot, Notify};
 use zeroize::Zeroizing;
 
 use crate::audit::Audit;
-use crate::clients::{Caller, ClientSink, Clients};
+use crate::clients::{Caller, ClientSink, Clients, MirrorBytes};
 use crate::config::{ConfigStore, Paths};
 use crate::enroll::Enroll;
 use crate::hub::{Bounce, HubOutbox};
@@ -69,8 +69,9 @@ const WINDOW_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Default)]
 struct QInner {
-    items: VecDeque<RpcMessage>,
+    items: VecDeque<(RpcMessage, Option<MirrorBytes>)>,
     coalesce: bool,
+    mirror_closed: bool,
 }
 
 /// 每 peer 的有序发送队列。`coalesce` 为真（背压期间）时，相邻的同类 delta 事件合并成一条。
@@ -120,15 +121,31 @@ impl PeerQueue {
     pub fn push(&self, msg: RpcMessage) {
         {
             let mut q = self.inner.lock().unwrap();
-            let merged = q.coalesce && q.items.back_mut().is_some_and(|last| try_merge(last, &msg));
+            let merged = q.coalesce && q.items.back_mut().is_some_and(|(last, _)| try_merge(last, &msg));
             if !merged {
-                q.items.push_back(msg);
+                q.items.push_back((msg, None));
             }
         }
         self.notify.notify_one();
     }
 
-    fn pop(&self) -> Option<RpcMessage> {
+    fn push_mirror(&self, n: RpcNotification, bytes: MirrorBytes) {
+        let mut q = self.inner.lock().unwrap();
+        if q.mirror_closed {
+            return;
+        }
+        q.items.push_back((RpcMessage::Notification(n), Some(bytes)));
+        drop(q);
+        self.notify.notify_one();
+    }
+
+    fn close_mirror(&self) {
+        let mut q = self.inner.lock().unwrap();
+        q.mirror_closed = true;
+        q.items.retain(|(_, bytes)| bytes.is_none());
+    }
+
+    fn pop(&self) -> Option<(RpcMessage, Option<MirrorBytes>)> {
         self.inner.lock().unwrap().items.pop_front()
     }
 
@@ -150,7 +167,7 @@ impl PeerQueue {
             .lock()
             .unwrap()
             .items
-            .retain(|m| !matches!(m, RpcMessage::Notification(n) if n.method == methods::SESSION_EVENT));
+            .retain(|(m, _)| !matches!(m, RpcMessage::Notification(n) if n.method == methods::SESSION_EVENT));
     }
 }
 
@@ -159,6 +176,10 @@ struct QueueSink(Arc<PeerSession>);
 impl ClientSink for QueueSink {
     fn send(&self, n: RpcNotification) {
         self.0.queue.push(RpcMessage::Notification(n));
+    }
+
+    fn send_mirror(&self, n: RpcNotification, bytes: MirrorBytes) {
+        self.0.queue.push_mirror(n, bytes);
     }
 }
 
@@ -204,6 +225,7 @@ impl PeerSession {
 
     fn stop(&self) {
         self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.queue.close_mirror();
         self.req_tx.lock().unwrap().take();
         self.stop.notify_waiters();
         self.stop.notify_one();
@@ -326,7 +348,7 @@ impl PeerSession {
             }
             // 没有被卡住：回到逐条发送（暂停期间合并过的 delta 已经是合并后的样子，照发）
             self.queue.set_coalesce(false);
-            let Some(msg) = self.queue.pop() else {
+            let Some((msg, mirror_bytes)) = self.queue.pop() else {
                 tokio::select! {
                     _ = self.queue.notify.notified() => {}
                     _ = self.stop.notified() => return,
@@ -339,6 +361,7 @@ impl PeerSession {
                 return;
             }
             let group = outbox.new_group();
+            let mirror_bytes = mirror_bytes.map(Arc::new);
             for body in bodies {
                 // 写到一半被退回了：等重发完成再写下一片（分片 seq 必须排在重发的后面）
                 if !self.wait_unblocked(&outbox, &mut blocked_since).await {
@@ -353,7 +376,7 @@ impl PeerSession {
                     return;
                 }
                 batch += body.len();
-                if outbox.send_in_group(&self.device_id, Kind::Data, body, Some(group)).is_none() {
+                if outbox.send_peer_frame(&self.device_id, body, group, mirror_bytes.clone()).is_none() {
                     // hub 没连上：这封丢了，Transport 计数已经前进 -> 对端必须重握手。丢掉整个会话。
                     tracing::debug!(peer = %self.device_id, "hub not connected; dropping peer session");
                     self.stop();
@@ -514,6 +537,8 @@ pub struct Peers {
     audit: Audit,
     config: Arc<ConfigStore>,
     records: Mutex<HashMap<String, PeerRow>>,
+    // 同时吊销不同设备时，peers.json 和数据库的提交仍按顺序进行。
+    revoke_write: tokio::sync::Mutex<()>,
     online: Mutex<HashSet<String>>,
     sessions: Mutex<HashMap<String, Arc<PeerSession>>>,
     pairing: Mutex<Option<PairState>>,
@@ -632,6 +657,7 @@ impl Peers {
             audit,
             config,
             records: Mutex::new(records),
+            revoke_write: Default::default(),
             online: Mutex::new(HashSet::new()),
             sessions: Mutex::new(HashMap::new()),
             pairing: Mutex::new(None),
@@ -811,6 +837,7 @@ impl Peers {
     /// `caller` 就是被吊销的设备自己（web 的「退出并移除本设备」）时，**先回复再断开**：公钥马上删掉、不能再握手，
     /// 但它的会话和 hub 的 `Revoke`（会让 hub 立刻关它的连接）要等响应发出去之后再处理。
     pub async fn revoke(&self, device_id: &str, caller_device: Option<&str>) -> Result<bool, RpcError> {
+        let write = self.revoke_write.lock().await;
         let before = self.records.lock().unwrap().clone();
         if !before.contains_key(device_id) {
             return Err(RpcError::new(ErrorCode::NotFound, format!("device {device_id} is not paired")));
@@ -829,6 +856,7 @@ impl Peers {
             return Err(internal("database", &e));
         }
         self.records.lock().unwrap().remove(device_id);
+        drop(write);
         // 它签发的预览票据一并作废，用这些票据的隧道收到 `GOAWAY { revoked }`（docs/spec/daemon.md § 19.2）
         if let Some(preview) = self.preview.get().and_then(std::sync::Weak::upgrade) {
             preview.on_device_revoked(device_id).await;
@@ -1096,10 +1124,6 @@ impl Peers {
             tracing::debug!(peer = %from, "handshake from an unpaired device; ignored");
             return;
         };
-        if rec.kind == DeviceKind::Mirror {
-            tracing::debug!(peer = %from, reason = "mirror_not_allowed", "mirror handshake refused");
-            return;
-        }
         // `accept_links` 关着：Twin 设备的握手被拒（记录和范围保留，重新打开后照常可用）
         if rec.kind == DeviceKind::Twin && !self.config.get().twin.accept_links {
             tracing::debug!(peer = %from, "handshake from a twin device refused: [twin] accept_links is off");
@@ -1153,6 +1177,20 @@ impl Peers {
         crate::rpc::spawn_serial_worker(rpc.clone(), client, req_rx, move |resp| out_sess.queue.push(resp));
         self.sessions.lock().unwrap().insert(from.to_string(), sess.clone());
         self.online.lock().unwrap().insert(from.to_string());
+        let seen = now_ms();
+        // 吊销可能和握手同时进行。只更新仍存在且密钥未变的记录，不能把已吊销的记录重新插回去。
+        let still_paired = self.records.lock().unwrap().get_mut(from).is_some_and(|row| {
+            if row.pubkey == rec.pubkey && row.kind == rec.kind {
+                row.last_seen_ms = Some(seen);
+                true
+            } else {
+                false
+            }
+        });
+        if !still_paired {
+            self.drop_session(from);
+            return;
+        }
         let Some(start_seq) = self.outbox.send_envelope(from, Kind::Handshake, reply) else {
             self.drop_session(from);
             return;
@@ -1160,9 +1198,6 @@ impl Peers {
         // 记下会话从哪个 seq 开始：之后比它小的 seq 被退回，属于上一次传输
         sess.start_seq.store(start_seq, Ordering::SeqCst);
         tokio::spawn(sess.clone().writer(self.outbox.clone()));
-        let mut row = rec;
-        let seen = now_ms();
-        row.last_seen_ms = Some(seen);
         // 写库放到后台：hub 的帧是逐条处理的，在这里等它会把紧跟握手的第一批请求挡在后面（内存里的记录已经更新）
         let (store, peer) = (self.store.clone(), from.to_string());
         tokio::spawn(async move {
@@ -1170,7 +1205,6 @@ impl Peers {
                 tracing::warn!(peer = %peer, error = %e, "cannot record the last-seen time");
             }
         });
-        self.records.lock().unwrap().insert(from.to_string(), row);
         tracing::info!(peer = %from, "peer session established");
     }
 
@@ -1212,7 +1246,11 @@ impl Peers {
         let msg = match RpcMessage::decode(&plain) {
             Ok(m) => m,
             Err(e) => {
-                tracing::warn!(peer = %from, error = %e, "malformed rpc message");
+                if self.record(from).is_some_and(|r| r.kind == DeviceKind::Mirror) {
+                    tracing::warn!(peer = %from, bytes = plain.len(), "malformed mirror rpc message");
+                } else {
+                    tracing::warn!(peer = %from, error = %e, "malformed rpc message");
+                }
                 return;
             }
         };
@@ -1935,7 +1973,7 @@ mod tests {
             .unwrap()
             .items
             .iter()
-            .map(|m| match m {
+            .map(|(m, _)| match m {
                 RpcMessage::Notification(n) => {
                     (n.params["seq"].as_u64().unwrap(), n.params["event"]["text"].as_str().unwrap_or("").to_string())
                 }
@@ -2151,9 +2189,53 @@ mod tests {
         }
     }
 
-    async fn next_env(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> Envelope {
+    async fn next_env(rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::hub::WireEnvelope>) -> Envelope {
         let bytes = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("envelope").unwrap();
         Envelope::decode(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn mirror_backlog_is_held_until_the_outbound_envelope_is_written_or_discarded() {
+        let (daemon_t, _) = transport_pair();
+        let outbox = HubOutbox::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        outbox.attach(&"d".repeat(32), tx);
+        let session = new_session(daemon_t);
+        let clients = Clients::new();
+        let id = uuid::Uuid::new_v4().to_string();
+        clients.mirror_owners().insert_for_test(id.clone(), session.device_id.clone());
+        let client = clients.register(
+            Caller {
+                device_id: session.device_id.clone(),
+                device_name: "B".into(),
+                kind: DeviceKind::Mirror,
+                local: false,
+            },
+            Box::new(QueueSink(session.clone())),
+        );
+        let RpcMessage::Notification(notice) = RpcMessage::notification(
+            methods::MIRROR_EVENT,
+            serde_json::json!({"run_id": id, "seq": 1, "event": {"type": "title", "title": "a"}}),
+        ) else {
+            unreachable!()
+        };
+        let bytes = serde_json::to_vec(&notice).unwrap().len();
+        let backlog = client.mirror_backlog(&id).unwrap();
+        assert!(client.notify_mirror(&backlog, &[(&notice, bytes)], 1024));
+        let writer = tokio::spawn(session.clone().writer(outbox.clone()));
+        let envelope = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        assert!(session.queue.is_empty());
+        assert_eq!(client.mirror_backlog_bytes(&id), bytes);
+        outbox.wire_done(envelope.len());
+        drop(envelope);
+        assert_eq!(client.mirror_backlog_bytes(&id), 0);
+
+        outbox.on_rate_limited(60_000);
+        assert!(client.notify_mirror(&backlog, &[(&notice, bytes)], 1024));
+        assert_eq!(client.mirror_backlog_bytes(&id), bytes);
+        session.stop();
+        writer.await.unwrap();
+        assert_eq!(client.mirror_backlog_bytes(&id), 0);
     }
 
     fn event_text(plain: &[u8]) -> (u64, String) {
@@ -2397,7 +2479,10 @@ mod tests {
     }
 
     /// 把出站通道里已有的信封取出来（并告诉发送方它们「已经写进 WebSocket」，积压才会下降）。
-    fn drain(outbox: &HubOutbox, rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<Envelope> {
+    fn drain(
+        outbox: &HubOutbox,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::hub::WireEnvelope>,
+    ) -> Vec<Envelope> {
         let mut out = Vec::new();
         while let Ok(b) = rx.try_recv() {
             outbox.wire_done(b.len());

@@ -97,6 +97,7 @@ impl Harness {
 
     pub async fn request(&self, settings: SessionSettings, resume: Option<ResumeHandle>) -> SpawnRequest {
         SpawnRequest {
+            workspace: None,
             session_id: "sess_test".into(),
             cwd: self.project.clone(),
             settings,
@@ -335,6 +336,7 @@ impl CodexHarness {
         // 探测会写一条 argv 日志；清掉，让后面的断言只看会话进程
         let _ = std::fs::remove_file(&self.log);
         SpawnRequest {
+            workspace: None,
             session_id: "sess_test".into(),
             cwd: self.project.clone(),
             settings,
@@ -513,6 +515,7 @@ impl AcpHarness {
 
     pub async fn request(&self, settings: SessionSettings, resume: Option<ResumeHandle>) -> SpawnRequest {
         SpawnRequest {
+            workspace: None,
             session_id: "sess_test".into(),
             cwd: self.project.clone(),
             settings,

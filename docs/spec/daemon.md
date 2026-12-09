@@ -2704,12 +2704,12 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 - **推送**：只推它自己那些运行的 `mirror.event`、`mirror.call`、`mirror.call_cancel`。别的通知不推，也不给它发 `notify`。
 - **范围**：每条连接一份，存在表 `mirror_scopes`，请求方是镜像设备的 id。字段：`paused`、`agents`（缺省空，什么都不给）、`models`（缺省空，表示这个 agent 的全部模型）、`max_runs`、`daily_turns`。由 A 的人用 `mirror.scope_get` / `mirror.scope_set { requester }` 改。
 - **运行表** `mirror_runs`：`run_id`（B 生成的 UUID）、`requester`、`agent`、`agent_session_id`、`created_ms`、`last_used_ms`。一个 `run_id` 只属于创建它的请求方，别人的 → `forbidden`。
-- **`mirror.status {}`** → `{ name, enabled, paused, agents, remaining_runs, remaining_turns }`：`agents` 只列能被镜像的（§ 28.4），每项是 `AgentInfo` 的子集（id、名称、版本、是否可用和原因、模型、思考等级、缺省值），不含路径和登录账号。
+- **`mirror.status {}`** → `{ name, enabled, paused, agents, remaining_runs, remaining_turns }`：`agents` 只列能被镜像的（§ 28.4），每项是专门的线上类型 `MirrorAgent`（id、名称、版本、是否可用和原因的稳定码与说明、模型、思考等级、缺省值），从类型上就带不了路径、登录账号和本机的修复命令。
 - **`mirror.spawn { run_id, agent, settings, context, tools }`**：
   - `settings` 只有模型和思考等级；`context` 是 B 给的环境说明、项目说明和系统提示追加（§ 28.5）；`tools` 是工作区工具的名字、说明、参数 schema 和是否只读（§ 28.6）。工具表由 B 给，A 原样交给 agent，所以 B 升级工具不用等 A 升级。
   - `run_id` 在 `mirror_runs` 里已有 → 续接它记下的 `agent_session_id`；没有 → 新对话，记一行。
   - 拒绝：`out_of_scope`（agent 或模型不在范围里）、`no_capacity`、`budget`、`paused`、`source_off`、`agent_not_ready`。名额给人留 `sessions.max_concurrent` 里的一个。
-- **`mirror.send { run_id, message_id, text }`**：一条用户消息，接受时算进 `daily_turns`。`mirror.respond { run_id, request_id, decision }` 答复经事件流来的权限请求；第一步只有 agent 自己的提问会走到这里，工作区工具的放行不经过 A。`mirror.cancel`、`mirror.set_settings`（返回是否要重启进程）同 adapter 的对应操作。
+- **`mirror.send { run_id, turn, message_id, text }`**：一条用户消息，接受时算进 `daily_turns`；`turn` 是 B 给这一轮的编号（§ 28.8「轮次的身份」）。`mirror.respond { run_id, request_id, decision }` 答复经事件流来的权限请求；第一步只有 agent 自己的提问会走到这里，工作区工具的放行不经过 A。`mirror.cancel`、`mirror.set_settings`（返回是否要重启进程）同 adapter 的对应操作。
 - **`mirror.shutdown { run_id }`** 关掉进程，运行记录留着供续接。**`mirror.forget { run_id }`** 删掉运行记录和它的空目录。
 - 连接断开超过 10 分钟、又没有 turn 在跑的运行，A 自己关掉进程；之后照常续接。
 
@@ -2830,12 +2830,33 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 | 上面那份 `opencode.json`，`opencode debug config` 和 `opencode debug agent build` | 配置被接受，`tools` 里的 `false` 变成了 `permission` 里的 `deny`。`build` 这个 agent 解析出来的工具表里 `bash`、`read`、`glob`、`grep`、`edit`、`write`、`task`、`webfetch`、`todowrite` 都是 `false`，剩下 `question`、`websearch`、`skill`、`invalid` |
 | 同一份配置，`opencode mcp list` | MCP server 连上了 |
 
-**没有验证的**：
+**带模型的实测**（`opencode 1.19.6`，模型 `mini/MiniMax-M4`，2026-12-09，macOS；工作区 server 用一个假的 MCP server 代替，回固定的内容）：
 
-- 带模型跑一轮：模型面前是不是真的没有内置的文件和命令工具，MCP 的工具用不用得起来、要不要审批。没跑成的原因是 OpenCode 的免费模型额度用完了（`Free usage limit reached`），要配一个可用的模型提供方。
-- 配置怎么只给这一次运行（放在空目录里的 `opencode.json` 能用；有没有环境变量的办法没有查）。
-- 用户自己的全局配置、插件、自定义 agent 会不会把内置工具又带回来。
-- 子 agent（`task`）关掉之后，别的 agent 定义还能不能被切换进来（`session/set_mode`）。
+| 做了什么 | 结果 |
+|---|---|
+| `opencode acp`，内置工具全关（上面那组再加 `skill`、`websearch`、`todowrite`、`todoread`），工作区 server 经 ACP 的 `session/new { mcpServers }` 给这一次会话；让它读一个文件、建一个文件、跑一条命令、读当前目录里的一个本机文件、列出自己有哪些工具 | 模型列出的工具恰好是 `workspace_Read` / `Write` / `Edit` / `Glob` / `Grep` / `Shell` 六个。四次操作全部到了 MCP server，本机那个文件没有被读到，本机目录里没有多出文件 |
+| 同上，看审批 | MCP 工具的调用没有发 `session/request_permission`，直接执行。所以 A 上不用替它放行 |
+| 同上，看事件 | 工具调用在 ACP 里报成 `tool_call { title: "workspace_Read", kind: "other", toolCallId }`。MCP 请求里只有 `_meta.progressToken`，**没有 agent 的调用 id**，所以 `mirror.call` 的 `tool_use_id` 给不出来（§ 28.8：对不上就不带）；A 的翻译器按 `title` 的 `workspace_` 前缀丢掉这些事件 |
+| 同上，看 MCP 这一头 | 每个 `tools/call` 返回之后，OpenCode 都会再发一条 `notifications/cancelled`（`AbortError`），指向刚刚已经答复的请求。工作区 server 对「已经答复的请求的取消」必须是空操作 |
+| 不关 `skill` 时 | 模型面前多一个 `skill`，能加载 A 上用户装的 skill（内容来自 A 的磁盘）。所以 `skill` 也要关 |
+| 空目录里不放配置文件，整份配置经环境变量 `OPENCODE_CONFIG_CONTENT` 给 | 生效，`build` 这个 agent 解析出来的工具只剩 `question` 和 `invalid` |
+| 用户的全局配置里写了 `permission: { bash: "allow", edit: "allow" }`，我们只用 `tools: { bash: false, … }` 关 | **关不住**：合并出来 `bash`、`edit` 是 `allow`。全局的 `permission` 压过了我们的 `tools` |
+| 同上，我们改用 `permission: { bash: "deny", edit: "deny", … }` 明写 | 关住了：我们的 `deny` 压过全局的 `allow` |
+| 用户的全局配置里有别的 MCP server 和自定义 agent | 都会被带进来。在我们的配置里按名字写 `mcp.<名字>.enabled = false`、`agent.<名字>.disable = true` 能逐个关掉；`OPENCODE_PURE=1` 不管这件事 |
+| 把配置目录换成空的（`XDG_CONFIG_HOME`），模型提供方从 `opencode debug config` 的输出里抄过来 | 配置是干净的，但模型调用认证失败：`debug config` 输出里的密钥不是可用的原值。所以不能靠「换一个空的配置目录」来隔离，用户的全局配置得留着 |
+
+由此定下的做法（对接层实现时照这个写，并各有一条真实 agent 的测试）：
+
+- 配置经 `OPENCODE_CONFIG_CONTENT` 给，不在运行目录里放文件。工作区 server 经 `session/new { mcpServers }` 给。
+- 关内置工具用 `permission` 里明写的 `deny`，不用 `tools`。要关的：`bash`、`read`、`edit`、`glob`、`grep`、`list`、`webfetch`、`websearch`、`task`、`todowrite`、`todoread`、`skill`、`external_directory`。留下 `question`。
+- 拉起之前先用 `opencode debug config` 读一次合并后的配置，把里面每一个 MCP server 和每一个自定义 agent 按名字关掉；读不出来就不拉起（这个 agent 这一次不能被镜像）。
+- 拉起之前再核对一次：`opencode debug agent build`（同样的环境变量）解析出来的工具里，上面要关的一个都不能是开的；核对不过就不拉起。OpenCode 升级后多出来的内置工具，名字不在我们的清单里，这一步发现不了——所以「能被镜像」只对实测过的版本范围成立（§ 28.4 开头），版本超出范围就不声明。
+
+**还没有验证的**：
+
+- 用户全局配置里的插件（`plugin`）能不能给模型加工具，怎么关（`OPENCODE_DISABLE_DEFAULT_PLUGINS` 只管自带的）。
+- `session/new` 的结果里没有 `modes`，只有 `configOptions`：切换 agent 是不是走它，关掉自定义 agent 之后还剩哪些可选。
+- Linux 和 Windows 上的同一套。
 
 #### 别的 ACP agent：不在这一步的范围里
 
@@ -2859,7 +2880,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 
 ### 28.6 B 上：工作区工具
 
-固定的六个，不分 agent 种类：三种 agent 被镜像时面前都是这一组。工具名、参数和给模型看的说明由 B 定，随 `mirror.spawn` 交给 A（§ 28.3）。每次调用是 A 发通知 `mirror.call { run_id, call_id, tool, input, tool_use_id?, parent_tool_use_id? }`，B 用请求 `mirror.result { run_id, call_id, content, is_error }` 交回结果，A 用 `mirror.call_cancel { run_id, call_id }` 撤回。
+固定的六个，不分 agent 种类：三种 agent 被镜像时面前都是这一组。工具名、参数和给模型看的说明由 B 定，随 `mirror.spawn` 交给 A（§ 28.3）。每次调用是 A 发通知 `mirror.call { run_id, seq, call_id, tool, input, tool_use_id?, parent_tool_use_id? }`，B 用请求 `mirror.result { run_id, call_id, content, is_error }` 交回结果，A 用 `mirror.call_cancel { run_id, seq, call_id }` 撤回（`seq` 见 § 28.8）。
 
 | 工具 | 类别 | 行为 |
 |---|---|---|
@@ -2929,7 +2950,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 
 ### 28.8 事件和可靠性
 
-- **`mirror.event { run_id, seq, event }`**：`event` 是 adapter 事件的线上形式，对应 `AgentEvent` 里用得到的变体（进程起来、会话事件、agent 的提问和撤回、agent 自己开的 turn、后台任务数、标题、进程退出）。`seq` 每个运行从 1 递增。
+- **`mirror.event { run_id, seq, event }`**：`event` 是 adapter 事件的线上形式，对应 `AgentEvent` 里用得到的变体（会话事件、agent 的提问和撤回、agent 自己开的 turn、一轮结束、后台任务数、标题、进程退出、源主动断开）。线上没有「进程起来」「续接句柄更新」「回退点」这几种（见下「续接句柄是 B 自己的」）。`seq` 每个运行从 1 递增，和 `mirror.call`、`mirror.call_cancel` 共用；不认识的事件种类接收方跳过，照常确认序号。
 - **会话历史里的工具调用由 B 生成**：收到 `mirror.call` 时发 `tool_call` 事件（类别按 § 28.6），放行后执行，发 `tool_result` 事件，成功的写和改再发 `file_changed`。A 的翻译器丢掉工作区 server 的工具调用和结果，其余事件同本机会话。
   - 这些事件的 id 由 B 生成（保留的前缀 `anycon_ws_` 加随机 id），不用 A 给的任何值；A 发来的工具事件只要 id 带这个前缀就丢掉。所以 A 没法给 B 执行过的调用补一条假的结果，续接之后也一样。
   - `tool_use_id` 是 MCP 请求里 agent 给的调用 id（Claude Code 是 `_meta["claudecode/toolUseId"]`，§ 28.4），只用来对应，不进事件。`parent_tool_use_id` 是 A 从事件流里对上的，表示这次调用是哪个子 agent 发起的，作为事件的 `parent_id`；对不上就不带。
@@ -2938,7 +2959,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 - **幂等**：B 按 `call_id` 记住结果，直到这一轮结束。重复的 `mirror.call` 不重复执行，回同一个结果。`mirror.result` 没送到时，B 在重连后重发，A 按 `call_id` 去重。
 - **回执和补发**：
   - B 每收到一批事件发一次 `mirror.ack { run_id, seq }`。A 为每个运行留着没被确认的事件，最多 8 MiB，超了丢最旧的并记下丢过。
-  - 重连后，B 对每个活着的运行发 `mirror.attach { run_id, after_seq }`。A 从那之后补发事件，并重发还没有结果的 `mirror.call`。
+  - 重连后，B 对每个活着的运行发 `mirror.attach { run_id, after_seq }`。A 从那之后按序号补发三种通知（`mirror.event`、`mirror.call`、`mirror.call_cancel`），并重发序号在那之前、还没有结果的 `mirror.call`。被撤回的调用算已经结束，不重发。
   - 补不上（A 重启过，或者缓冲丢过）时 `mirror.attach` 回 `gap`，B 把会话标成 `interrupted`，下一条消息走续接。
 - **断线时正在跑的 turn**：A 等连接 60 秒，等不到就取消这一轮，进程留着。B 这边 60 秒没有恢复就把会话标成 `interrupted`，终止这个会话的进程。
 - **A 离线或重启**：B 上的会话是 `interrupted`，历史里有一条 `agent_disconnected` 的提示写着原因，不发出错通知。A 回来后，下一条消息用同一个 `run_id` 调 `mirror.spawn`，A 按 `mirror_runs` 续接。会话正在排队等并发名额时掉线，它继续排队，轮到时自己走续接，用户不用再发一次；轮到时 A 还不在线，会话是 `interrupted`，待发的消息留着，等用户下一次发消息时一起出去，daemon 不自己反复重试。
@@ -2953,7 +2974,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 
 ### 28.9 hub
 
-接受 `DeviceKind::Mirror` 的设备，配对、认证、路由、吊销都和别的设备一样（同 § 27.5）。它占账号的设备和连接配额，不占 daemon 配额。流量上限按 daemon 那一档算，不按客户端那一档：这台设备其实是一个 daemon，工具结果（读到的文件、命令输出、图片）都从它发出，客户端那一档（缺省每分钟 10 MiB）读几张图就满了。不认识这个种类的旧 hub 以 `protocol` 拒绝认证，`mirror.link` 回 `hub_unsupported`。hub 多看到的元数据是「B 的这台设备和 A 配了对」，以及两者之间每条消息的大小和时间。
+接受 `DeviceKind::Mirror` 的设备，配对、认证、路由、吊销都和别的设备一样（同 § 27.5）。它占账号的设备和连接配额，不占 daemon 配额。流量上限按 daemon 那一档算，不按客户端那一档：这台设备其实是一个 daemon，工具结果（读到的文件、命令输出、图片）都从它发出，客户端那一档（缺省每分钟 10 MiB）读几张图就满了。不认识这个种类的旧 hub 以 `protocol` 拒绝认证，`mirror.link` 回 `hub_unsupported`。hub 多看到的元数据是「B 的这台设备和 A 配了对」，以及两者之间每条消息的大小和时间。流量档位按 hub 库里记的设备种类算，不按连接自报的；库里的种类是配对时加入方报给 hub 的（hub 看不到端到端里的种类），所以一台设备在配对时对 hub 自称 `mirror` 能拿到 daemon 那一档，影响只限它所在账号自己的流量上限。
 
 ### 28.10 客户端
 
@@ -2985,7 +3006,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 2. **B 上的工具门**：把一次工具调用变成「预览、按模式放行或发权限请求、执行、发事件、记审计」（§ 28.7 的检查顺序，§ 28.8 的事件）。已写（`mirror::gate`）。
 3. **镜像 adapter**（§ 28.5，`mirror::adapter` / `mirror::handle`）：实现 `Adapter` / `AgentHandle`，一头接工具门，一头接「源」的抽象（`mirror::source`）。已写；源用进程内的假实现，经会话 RPC 的集成测试在 `crates/daemon/tests/mirror_adapter.rs`。为它给 `agent-api` 加了 `AgentEvent::Disconnected` 和 `PermissionDecision.by_device`，会话层相应多了一个分支。
 4. **协议和两个节点之间的那一段**，分四块，每块单独能测：
-   1. **协议类型**：`DeviceKind::Mirror`（hub、daemon、CLI、Web 里每一处列举设备种类的地方）；`mirror.*` 的方法、通知和参数类型（§ 28.3、§ 28.6、§ 28.8）；`AgentInfo.host`；`node.info` 的 `mirror_source` / `mirror_target`；安全事件和拒绝原因的新值；重新生成 schema 和 TS 类型。daemon 里这些方法先回「不支持」，Twin 设备的白名单测试里把它们归到「拒绝」。
+   1. **协议类型**：`DeviceKind::Mirror`（hub、daemon、CLI、Web 里每一处列举设备种类的地方）；`mirror.*` 的方法、通知和参数类型（§ 28.3、§ 28.6、§ 28.8）；`AgentInfo.host`；`node.info` 的 `mirror_source` / `mirror_target`；安全事件和拒绝原因的新值；重新生成 schema 和 TS 类型。daemon 里这些方法先回「不支持」，Twin 设备的白名单测试里把它们归到「拒绝」。已写。在第 2 块的白名单做出来之前，`mirror` 种类的设备在 daemon 上握手被拒绝、任何方法都回 `forbidden`（`data.reason = "mirror_device"`）、任何通知都不推。
    2. **A 这一侧**：`mirror` 设备的方法白名单和推送过滤（做法同 `twin_device`）；`mirror_scopes`、`mirror_runs` 两张表；`mirror.status` / `spawn` / `send` / `respond` / `cancel` / `set_settings` / `shutdown` / `forget` / `attach` / `ack` / `result` 的处理；事件带序号转发、未确认的缓冲和补发；`SpawnRequest` 里的工作区（§ 28.4）和 adapter 的「能被镜像」能力位；`mirror.scope_get` / `scope_set`。先让 mock agent 支持工作区，用它测。
    3. **B 这一侧**：经 `client::Client` 实现的源（替掉测试用的假实现）；镜像设备的身份和 `mirror_links` 表；`mirror.link` / `links` / `unlink`；连接上线、下线时登记和撤掉镜像 agent 并重新探测；60 秒的等待和背压（见下）。
    4. **连接的建立**：`node.mirror_link_code` 和只接受 `mirror` 种类的短码；B 上远程建立要主人确认；`[mirror] source` / `target` 两个开关和它们的热加载；安全事件和审计。
@@ -3022,7 +3043,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 |---|---|---|---|
 | Claude Code | 关键行为实测过（§ 28.4） | 没有 | 没有 |
 | Codex | 实测过：能走通，`apply_patch` 关不掉，靠只读沙箱挡（§ 28.4）。用的是 `codex exec`，`app-server` 下没有测 | 没有 | 没有 |
-| OpenCode | 实测过两件：它不用 ACP 的客户端能力；内置工具能在配置里关掉。带模型的一轮没跑成 | 没有 | 没有 |
+| OpenCode | 带模型实测过（MiniMax-M4）：内置工具关得掉，工作区工具经 MCP 用得起来、不用审批；全局配置的 `permission` 会压过 `tools`，要用 `deny` 明写（§ 28.4）。插件没有测 | 没有 | 没有 |
 
 三种 agent 的对接层都还没有写。
 

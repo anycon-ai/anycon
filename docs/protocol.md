@@ -108,7 +108,7 @@ daemon                      hub                        新客户端
 - 链接形式 `${hub}/pair#code=<短码>`：短码在 URL fragment 里，浏览器不会把它发给 hub。Web 端未登录时的跳转也不能把它放进 query（只能放 fragment 或 `sessionStorage`），否则刷新一次就进了 hub 和反代的访问日志。`${hub}` 是 daemon 配置里的 `hub.url`，不是 hub 自己认为的地址
 - 残余风险：`match_id` 是短码的确定函数，拿到它的 hub 可以**离线**穷举短码，猜中就能派生 PSK、对这次配对做完整的中间人（`pair.ack` 挡不住：它用的就是那把 PSK）。Argon2id 让每次猜测都要 64 MiB 内存和约 0.1 s，8 位短码的全空间约 2^40 次，一张 GPU 量级要数年，但对不信任的 hub 仍不该用 8 位；16 位（2^79）不可行。盐是全局常量，所以理论上可以为 8 位码预计算一张表，代价同上。彻底解决要换 PAKE（[ADR-29](decisions.md#adr-29-短码不经过-hub)）：§ 4.4 的接入码用 CPace，之后由它取代 8 位短码
 - Noise 模式：`Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s`。XX 带内交换静态公钥；psk3 在第三条消息混入 PSK，hub 没有短码就无法完成握手，也就无法做中间人（上一条说的穷举除外）。被动窃听者拿不到临时密钥，不能用握手记录离线验证短码的猜测。注意 PSK 到第 3 条才混入，所以 initiator 写完第 3 条并不代表对端真的持有 PSK，这就是 `pair.ack` 存在的原因
-- 握手载荷：第 2 条（daemon → 新设备）带 JSON `{ "name": <节点名>, "version": <daemon 版本> }`，**这一条不受 PSK 保护**，只能当提示用，认证过的节点名以 `pair.ack` 为准；第 3 条（新设备 → daemon，已受 PSK 保护）带新设备的 `ClientInfo` JSON `{ name, kind, platform, version, origin? }`，daemon 据此记录设备名和种类。`kind` 是 `daemon | web | cli | sdk | twin`（`twin` 是另一个节点的 Twin，[spec/daemon.md § 27](spec/daemon.md#27-twin-连接)；不认识的种类解析成 `unknown`，daemon 按 `web` 记、hub 在认证时拒绝）；**种类要和短码对得上**：`node.pair_begin` 的短码不接受 `twin`，`node.twin_link_code` 的短码只接受 `twin`，不对就作废这次配对、不发 `pair_confirm`（失败原因 `twin_not_allowed`，见 `local.pair_outcome`）第 1 条和 IK 重连的两条载荷为空
+- 握手载荷：第 2 条（daemon → 新设备）带 JSON `{ "name": <节点名>, "version": <daemon 版本> }`，**这一条不受 PSK 保护**，只能当提示用，认证过的节点名以 `pair.ack` 为准；第 3 条（新设备 → daemon，已受 PSK 保护）带新设备的 `ClientInfo` JSON `{ name, kind, platform, version, origin? }`，daemon 据此记录设备名和种类。`kind` 是 `daemon | web | cli | sdk | twin | mirror`（`twin` 是另一个节点的 Twin，[spec/daemon.md § 27](spec/daemon.md#27-twin-连接)；`mirror` 是另一个节点的镜像设备，[spec/daemon.md § 28](spec/daemon.md#28-镜像)；不认识的种类解析成 `unknown`，daemon 按 `web` 记、hub 在认证时拒绝）；**种类要和短码对得上**：`node.pair_begin` 的短码不接受 `twin` 和 `mirror`，`node.twin_link_code` 的短码只接受 `twin`，`node.mirror_link_code` 的短码只接受 `mirror`，不对就作废这次配对、不发 `pair_confirm`（失败原因 `twin_not_allowed` / `mirror_not_allowed`，见 `local.pair_outcome`）第 1 条和 IK 重连的两条载荷为空
 - 握手成功后 daemon 立刻记下对方静态公钥和 `ClientInfo`；**新客户端要等 `pair_done` 之后、经新传输收到 daemon 的 `pair.ack`（`PairAck { node_id, peer_id, name, version, fingerprint }`：daemon 正式 id、hub 告知 daemon 的自己的正式 id、节点名、版本、daemon 静态公钥指纹），校验 `peer_id` 等于自己的正式 id、`node_id` 等于 `pair_done.peer`、`fingerprint` 等于握手得到的静态公钥的指纹之后才落盘**。hub 伪造 `pair_done` 无法伪造 `pair.ack`，因为后者在 PSK 绑定的 Noise 传输里。30 秒内没收到 → 配对失败、不落盘；本地已有同 id 但公钥不同的节点 → 失败并提示，不覆盖
 - 配对也可以从任一已配对客户端发起（它通过加密通道让 daemon 执行 `pair_begin`）
 - **daemon 的首次身份**：daemon 第一次连 hub 时还没有设备 token，以 `kind = daemon` 的临时连接发 `pair_begin`；第一次配对完成时 hub 在 `pair_done` 里同时给 daemon 签发 `device_id` 和 `device_token`，账号归入 joiner 所在账号（浏览器的登录 cookie）。两边都没有账号则 `pair_failed { forbidden }`
@@ -153,7 +153,7 @@ daemon                      hub                        新客户端
 
 - **谁能发起**：N 是本账号的正式设备，或升级请求带本账号登录态的临时连接（Web 是 cookie；CLI 是 `anycon connect` 里临时登录拿到的会话）。没有账号 → `enroll_failed { forbidden }`；`node` 不是本账号未吊销的 daemon → `not_found`；D 不在线 → `offline`
 - **`EnrollHello`**（明文，hub 看得到也改得了）：`{ v: 1, method, nonce, hint }`。`method` 是 `scan`、`code`（带 `approval: bool`：`true` 请求批准，`false` 用已有的接入码）或 `password`；`nonce` 是 16 字节随机数；`hint` 是新设备自报的 `{ name, kind, platform }`，**只用于批准界面的提示**，认证过的 `ClientInfo` 仍以 XXpsk3 第 3 条为准
-- **`EnrollReply`**（明文）：`{ status: wait_approval | ready | rejected, nonce?, reason?, retry_after_ms?, attempts_left?, salt?, cpace? }`。`rejected.reason`：`method_disabled`、`password_not_set`、`backoff`（带 `retry_after_ms`）、`locked`、`no_code`、`busy`（进行中的接入满 3 个，或已有一个口令尝试在进行）、`denied`、`wrong_secret`（码还有次数时带 `attempts_left`）、`expired`、`invalid`（帧格式或顺序不对）、`twin_not_allowed`（发起方自报 `kind = twin`：Twin 设备只能经 `node.twin_link_code` 的短码配对，接入码和节点口令不接受，[spec/daemon.md § 27.2](spec/daemon.md#272-建立和断开)；`hint.kind` 是 `DeviceKind`，新增了 `twin`，不认识的原因读作 `unknown`）
+- **`EnrollReply`**（明文）：`{ status: wait_approval | ready | rejected, nonce?, reason?, retry_after_ms?, attempts_left?, salt?, cpace? }`。`rejected.reason`：`method_disabled`、`password_not_set`、`backoff`（带 `retry_after_ms`）、`locked`、`no_code`、`busy`（进行中的接入满 3 个，或已有一个口令尝试在进行）、`denied`、`wrong_secret`（码还有次数时带 `attempts_left`）、`expired`、`invalid`（帧格式或顺序不对）、`twin_not_allowed`（发起方自报 `kind = twin`：Twin 设备只能经 `node.twin_link_code` 的短码配对，接入码和节点口令不接受，[spec/daemon.md § 27.2](spec/daemon.md#272-建立和断开)；`hint.kind` 是 `DeviceKind`，新增了 `twin`，不认识的原因读作 `unknown`）、`mirror_not_allowed`（发起方自报 `kind = mirror`：镜像设备只能经 `node.mirror_link_code` 的短码配对，[spec/daemon.md § 28.2](spec/daemon.md#282-镜像连接)）
 - **三种方法**：
   - `password`：D 回 `ready`，带节点盐和自己的 CPace 份额。N 用 `Argon2id(口令, 盐, m = 64 MiB, t = 3, p = 1, out = 32)` 作 CPace 的口令输入，回自己的份额。一个接入会话只试一次
   - `code`：`approval = true` 时 D 回 `wait_approval`，给所有在线的已配对设备发 `node.enroll_requested`，并发 `notify { category: enroll_requested }`；某台已配对设备 `node.enroll_approve` 拿到 6 位码后，D 再回 `ready` 带 CPace 份额。`approval = false` 时用 `node.enroll_code` 主动生成的码，没有就 `no_code`。CPace 的口令输入是 6 位码的 ASCII。同一接入会话里可以重发 `EnrollHello` 再试（每次换新 nonce，daemon 总是用最新那条 `hello` 的 nonce，等批准期间重发也一样），每个码合计最多 3 次，**收到 N 的 CPace 份额时才扣**：只发 `hello`、批准本身都不扣。等份额的阶段不计时，收到份额后到第 3 条限 60 秒（超时 D 回 `rejected { expired, attempts_left }`，还有次数时会话不结束）
@@ -378,6 +378,46 @@ daemon                      hub                        新客户端
 `Rule { id, text, project?, status: pending \| active \| disabled \| rejected, sync: node \| group, source { kind: manual \| answer \| extracted \| agent, session_id?, seq?, request_id?, device_id? }, created_ms, updated_ms, last_injected_ms?, last_referenced_ms?, stale? }`（`stale` 缺省 false、线路上省略：生效的规则 60 天没被用到，daemon 标上，不注入、不计字数预算，只有人用 `rule.update { stale: false }` 恢复；[spec/daemon.md § 26.10](spec/daemon.md#2610-规则的过期和以后都这样4c)）。`status`、`source.kind`、`sync` 遇到不认识的值（更新的 daemon）解析成 `unknown`：客户端按「不生效」「不是人写的」显示，不报错；daemon 自己不产生也不接受 `unknown`。`sync` 新建缺省 `node`；`group` 只接受全节点、非待确认的规则，否则 `invalid`（`data.field = "sync"`，`data.reason = "not_syncable"`）。同步由 Web 的持久化最后期望队列完成，daemon 不跨节点通信（[spec/daemon.md § 23.8](spec/daemon.md#238-同组节点之间的同步)）。`text` 按 Unicode 码点算（≤ 600），注入的上限（4096）按 UTF-8 字节算。
 
 `RpcErrorData` 多两个可选字段 `bytes` 和 `cap`（只有 `over_budget` 带）。`todo.dispatch_preview` 的结果多一个 `rules_text`（此刻会注入这一项的项目的会话的规则文字，没有生效的规则时为空串）；`TodoEvent` 的 `dispatched` 多两个可选字段：`rules`（注入的规则 id，没有注入时省略）和 `rules_skipped`（`unsupported`：有规则但所选 agent 收不到）。`AgentInfo.capabilities.system_prompt`（旧 daemon 没有，按 false）。`PROTOCOL_VERSION` 不变。
+
+### 5.10 镜像（[ADR-79](decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行)）
+
+规格见 [spec/daemon.md § 28](spec/daemon.md#28-镜像)。两个节点：A（源节点，有 agent）和 B（镜像节点，有项目）。B 以一台 `mirror` 种类的设备连到 A，会话在 B 上，agent 进程在 A 上，读写文件和跑命令的工具在 B 上执行。`node.info.capabilities.mirror_source` / `mirror_target` 为 true 表示这个 daemon 能当 A / 能当 B（旧 daemon 没有这两个字段，按 false）；`node.info` 另带 `mirror_source` / `mirror_target` 两个开关的当前值。`AgentInfo.host { node_id, name }` 出现时表示这个 agent 是别的节点的（镜像 agent）；`AgentInfo.capabilities.mirrorable` 表示它能被别的节点镜像。
+
+下表的方向：`B→A` 是镜像设备对 A 的请求，`A→B` 是 A 推给镜像设备的通知，`C→D` 是人的客户端对节点的请求。`B→A` 的方法只有 `mirror` 种类的设备能调，且 `mirror` 设备只能调这一组和裁剪过的 `node.info`（名单之外 `forbidden`，`data.reason = "mirror_device"`）；`A→B` 的通知只推给拥有这个运行的那台镜像设备。`mirror.event`、`mirror.call`、`mirror.result` 的内容是会话内容，只在 E2E 通道里走，两边都不写进日志和审计。
+
+| 方法 | 方向 | 说明 |
+|---|---|---|
+| `node.mirror_link_code` | C→D | A 上：`{}` → `{ code, expires_ms }`：开一次只接受 `kind = mirror` 的设备的短码配对（16 位，10 分钟，和 `node.pair_begin`、`node.twin_link_code` 共用「同时只有一个」）。只由人调用；`[mirror] source = false` → `forbidden`（[spec/daemon.md § 28.2](spec/daemon.md#282-镜像连接)） |
+| `mirror.link` | C→D | B 上：`{ code, node_id, confirm? }` → `MirrorLink { node_id, name, fingerprint, paired_ms, online, status? }`。经 hub 调用要带 `confirm`（B 的节点口令），本机 socket 上不用。只由人调用。成功后发 `mirror.changed` |
+| `mirror.links` | C→D | B 上：`{}` → `{ links: [MirrorLink] }`，每条带在不在线和上一次的 `mirror.status` |
+| `mirror.unlink` | C→D | B 上：`{ node_id }` → `{}`：B 忘掉这一条连接；A 上的设备记录要在 A 上吊销 |
+| `mirror.changed` | D→C notification | B 上：`{}`。连接列表或某条连接的状态变了，客户端重读 `mirror.links` |
+| `mirror.scope_get` | C→D | A 上：`{ requester }` → `{ scope: MirrorScope, used_turns }`。`requester` 是镜像设备的设备 id |
+| `mirror.scope_set` | C→D | A 上：`{ requester, paused?, agents?, models?, max_runs?, daily_turns? }` → `MirrorScope { paused, agents, models, max_runs, daily_turns }`。只改给出的字段；`agents` 为空表示什么都不给，`models` 为空表示范围内 agent 的全部模型 |
+| `mirror.status` | B→A | `{}` → `{ name, enabled, paused, agents: [MirrorAgent], remaining_runs, remaining_turns }`：A 对这条连接开放了什么、还剩多少。`agents` 只列范围内能被镜像的；`MirrorAgent { id, label, version?, status, issue?: { code, message }, models, allow_custom_model }` 是专门的类型，带不了可执行文件路径、登录身份和修复命令 |
+| `mirror.spawn` | B→A | `{ run_id, agent, settings: { model?, thinking? }, context: { environment, claude_md?, agents_md?, system_prompt_append? }, tools: [{ name, description, input_schema, read_only }] }` → `{ resumed }`。`run_id` 是 B 生成的 UUID；A 见过它就续接，没见过就开新对话。`context` 和 `tools` 每次由 B 重新给。拒绝的 `data.reason`：`out_of_scope`、`no_capacity`、`budget`、`paused`、`source_off`、`agent_not_ready` |
+| `mirror.send` | B→A | `{ run_id, turn, message_id, text }` → `{}`：一条用户消息，开一轮。`turn` 是 B 分配的 `MirrorTurnId`（见下），A 在这一轮结束时原样带回 |
+| `mirror.respond` | B→A | `{ run_id, request_id, decision: { option_id?, message?, answers? } }` → `{}`：答复 agent 自己的提问。工作区工具的放行不经过 A |
+| `mirror.cancel` | B→A | `{ run_id, turn }` → `{}`：取消这一轮；已经结束的一轮是空操作 |
+| `mirror.set_settings` | B→A | `{ run_id, settings }` → `{ restart_required }` |
+| `mirror.shutdown` | B→A | `{ run_id }` → `{}`：关掉进程，运行记录留着供续接 |
+| `mirror.forget` | B→A | `{ run_id }` → `{}`：删掉运行记录 |
+| `mirror.attach` | B→A | `{ run_id, after_seq }` → `{ gap }`：重连后接回一个运行，A 从 `after_seq` 之后按序号补发三种通知，并重发序号在那之前、还没有结果的 `mirror.call`（被撤回的调用算已经结束，不重发）。`gap = true` 表示补不上，B 把会话标成 `interrupted` |
+| `mirror.ack` | B→A | `{ run_id, seq }` → `{}`：累计确认，`seq` 之前（含）的都收到了 |
+| `mirror.result` | B→A | `{ run_id, call_id, content: [MirrorContent], is_error }` → `{}`：一次工作区工具调用的结果。A 按 `call_id` 去重 |
+| `mirror.event` | A→B notification | `{ run_id, seq, event: MirrorEvent }` |
+| `mirror.call` | A→B notification | `{ run_id, seq, call_id, tool, input, tool_use_id?, parent_tool_use_id? }`：请 B 执行一次工作区工具。`call_id` 在一次运行里唯一，B 按它幂等 |
+| `mirror.call_cancel` | A→B notification | `{ run_id, seq, call_id }`：撤回一次还没有结果的调用 |
+
+`mirror.event`、`mirror.call`、`mirror.call_cancel` 共用一个序号空间：`seq` 每个运行从 1 递增，B 按序处理，所以调用之前的文字先到，撤回也不会在断线时丢掉。
+
+`MirrorTurnId`（`type` 是标签）：`user { generation, sequence }` 是 B 发消息开的一轮，`generation` 是 B 这一次连接随机生成的 UUID，`sequence` 在它里面从 1 递增；`source { marker }` 是 A 上的 agent 自己开的一轮，`marker` 在一次运行里唯一。两种是两个名字空间，互相对不上。
+
+`MirrorEvent`（`type` 是标签）：`session { event }`（§ 6 的会话事件）、`permission { request_id, kind, title, detail, options, expires_in_ms? }`、`permission_withdrawn { request_id }`、`turn_started { marker }`、`turn_done { turn, reason, usage? }`、`background { tasks }`、`title { title }`、`exited { code?, error? }`、`disconnected { message }`。没有「已启动」「续接句柄更新」「回退点」这几种：续接信息只有 B 自己的 `run_id`。不认识的 `type` 读作 `unknown`：接收方跳过它，照常推进和确认这个序号。B 对收到的事件再按允许表过滤（[spec/daemon.md § 28.8](spec/daemon.md#288-事件和可靠性)）。
+
+`MirrorContent`（`type` 是标签）：`text { text }`、`image { mime, data }`（`data` 是 base64）。
+
+设备种类多一个 `mirror`：普通短码、Twin 短码、接入码和节点口令遇到它都拒绝（`reason = mirror_not_allowed`）。安全事件多四种：A 上 `mirror_source_linked` / `mirror_source_unlinked`，B 上 `mirror_target_linked` / `mirror_target_unlinked`。
 
 ## 6. 会话事件
 

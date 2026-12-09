@@ -28,8 +28,8 @@ export function openCaptureFromMessage(text: string, node: string | undefined, s
 
 /**
  * 消息的「⋯」菜单里的「记到清单」。节点不支持清单时不显示。
- * 手机（< 768px）上也不显示：没法悬停，按钮只能一直露着，在 assistant 消息上盖住正文、在用户消息旁边被挤到屏幕外；
- * 手机上从消息记一项用选中文字（`SelectionCapture`）。
+ * 视口窄于 48rem 时也不显示，避免常驻按钮盖住 assistant 正文，或在用户消息旁被挤出屏幕。
+ * 手机上没有从消息记一项的入口，复制文字后用清单的「＋」记。
  */
 export function MessageTodoMenu({ text, seq, className }: { text: string; seq: number; className?: string }) {
   const { t } = useTranslation()

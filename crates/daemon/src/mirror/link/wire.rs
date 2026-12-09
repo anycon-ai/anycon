@@ -1,0 +1,292 @@
+//! 镜像源接口与线上请求、通知之间的转换。诊断只记录稳定的方法名和长度。
+
+use std::time::Duration;
+
+use anycon_agent_api::{AgentEvent, PendingPermission, PermissionDecision, SettingsApply};
+use anycon_protocol::{
+    methods, AgentIssue, MirrorAgent, MirrorCall, MirrorCallCancel, MirrorContent, MirrorContext, MirrorDecision,
+    MirrorEvent, MirrorEventNotice, MirrorResultParams, MirrorSetSettingsResult, MirrorSettings, MirrorSpawnParams,
+    MirrorToolSpec, MirrorTurnId, RpcNotification,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use uuid::Uuid;
+
+use crate::client::{ClientError, ErrorClass};
+use crate::mirror::{source::*, CallResult, ToolCall};
+use crate::wstools::{ToolContent, ToolSpec};
+
+pub(super) fn source_error(error: ClientError) -> SourceError {
+    match error.rpc.as_ref().and_then(|rpc| rpc.data.as_ref()).and_then(|data| data.reason.as_deref()) {
+        Some("out_of_scope") => SourceError::Rejected(Refusal::OutOfScope),
+        Some("no_capacity") => SourceError::Rejected(Refusal::NoCapacity),
+        Some("budget") => SourceError::Rejected(Refusal::Budget),
+        Some("paused") => SourceError::Rejected(Refusal::Paused),
+        Some("source_off") => SourceError::Rejected(Refusal::SourceOff),
+        Some("agent_not_ready") => SourceError::Rejected(Refusal::AgentNotReady),
+        Some("busy") => SourceError::Rejected(Refusal::Busy),
+        Some("rate_limited") => SourceError::Rejected(Refusal::RateLimited),
+        Some("not_running") => SourceError::Offline,
+        _ if matches!(error.class, ErrorClass::Offline | ErrorClass::NotPaired) => SourceError::Offline,
+        _ => SourceError::Other,
+    }
+}
+
+impl From<MirrorAgent> for SourceAgent {
+    fn from(value: MirrorAgent) -> Self {
+        Self {
+            id: value.id,
+            label: value.label,
+            version: value.version,
+            status: value.status,
+            issue: value.issue.map(|issue| AgentIssue { code: issue.code, message: issue.message, hint: None }),
+            models: value.models,
+            allow_custom_model: value.allow_custom_model,
+        }
+    }
+}
+
+impl From<SourceSettings> for MirrorSettings {
+    fn from(value: SourceSettings) -> Self {
+        Self { model: value.model, thinking: value.thinking }
+    }
+}
+
+impl From<SourceContext> for MirrorContext {
+    fn from(value: SourceContext) -> Self {
+        Self {
+            environment: value.environment,
+            claude_md: value.claude_md,
+            agents_md: value.agents_md,
+            system_prompt_append: value.system_prompt_append,
+        }
+    }
+}
+
+impl From<ToolSpec> for MirrorToolSpec {
+    fn from(value: ToolSpec) -> Self {
+        Self {
+            name: value.name.into(),
+            description: value.description,
+            input_schema: value.input_schema,
+            read_only: value.read_only,
+        }
+    }
+}
+
+impl From<SourceSpawn> for MirrorSpawnParams {
+    fn from(value: SourceSpawn) -> Self {
+        Self {
+            run_id: value.run_id,
+            agent: value.agent,
+            settings: value.settings.into(),
+            context: value.context.into(),
+            tools: value.tools.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<TurnId> for MirrorTurnId {
+    fn from(value: TurnId) -> Self {
+        match value {
+            TurnId::User(id) => Self::User { generation: id.generation.to_string(), sequence: id.sequence },
+            TurnId::Source(marker) => Self::Source { marker },
+        }
+    }
+}
+
+impl TryFrom<MirrorTurnId> for TurnId {
+    type Error = usize;
+
+    fn try_from(value: MirrorTurnId) -> Result<Self, usize> {
+        match value {
+            MirrorTurnId::User { generation, sequence } => {
+                let parsed = Uuid::parse_str(&generation).map_err(|_| generation.len())?;
+                if parsed.hyphenated().to_string() != generation {
+                    return Err(generation.len());
+                }
+                Ok(Self::User(UserTurnId { generation: parsed, sequence }))
+            }
+            MirrorTurnId::Source { marker } => Ok(Self::Source(marker)),
+        }
+    }
+}
+
+pub(super) fn decision(value: PermissionDecision) -> MirrorDecision {
+    MirrorDecision { option_id: value.option_id, message: value.message, answers: value.answers }
+}
+
+pub(super) fn settings_applied(value: MirrorSetSettingsResult) -> SettingsApply {
+    SettingsApply { applied_now: !value.restart_required, restart_required: value.restart_required }
+}
+
+pub(super) fn call_result(run_id: &str, result: CallResult) -> MirrorResultParams {
+    MirrorResultParams {
+        run_id: run_id.into(),
+        call_id: result.call_id,
+        content: result
+            .content
+            .into_iter()
+            .map(|part| match part {
+                ToolContent::Text(text) => MirrorContent::Text { text },
+                ToolContent::Image { mime, data } => {
+                    MirrorContent::Image { mime: mime.into(), data: STANDARD.encode(data) }
+                }
+            })
+            .collect(),
+        is_error: result.is_error,
+    }
+}
+
+pub(super) fn notice(note: RpcNotification) -> Option<SourceEvent> {
+    let params = note.params;
+    let event = match note.method.as_str() {
+        methods::MIRROR_EVENT => decoded::<MirrorEventNotice>(params).and_then(|note| event(note.event)),
+        methods::MIRROR_CALL => decoded::<MirrorCall>(params).and_then(|wire| {
+            checked_id(&wire.call_id)?;
+            if wire.tool.len() > 64 {
+                return Err(wire.tool.len());
+            }
+            for id in [&wire.tool_use_id, &wire.parent_tool_use_id].into_iter().flatten() {
+                checked_id(id)?;
+            }
+            Ok(Some(SourceEvent::Call(ToolCall {
+                call_id: wire.call_id,
+                tool: wire.tool,
+                input: wire.input,
+                tool_use_id: wire.tool_use_id,
+                parent_tool_use_id: wire.parent_tool_use_id,
+            })))
+        }),
+        methods::MIRROR_CALL_CANCEL => decoded::<MirrorCallCancel>(params).and_then(|wire| {
+            checked_id(&wire.call_id)?;
+            Ok(Some(SourceEvent::CallCancel(wire.call_id)))
+        }),
+        _ => return None,
+    };
+    match event {
+        Ok(event) => event,
+        Err(length) => {
+            tracing::warn!(method = %note.method, length, "invalid mirror notification");
+            None
+        }
+    }
+}
+
+fn decoded<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, usize> {
+    serde_json::from_value(value).map_err(|_| 0)
+}
+
+fn checked_id(id: &str) -> Result<(), usize> {
+    if id.is_empty() || id.len() > 128 {
+        Err(id.len())
+    } else {
+        Ok(())
+    }
+}
+
+fn event(wire: MirrorEvent) -> Result<Option<SourceEvent>, usize> {
+    Ok(Some(match wire {
+        MirrorEvent::Session { event } => AgentEvent::Event(event).into(),
+        MirrorEvent::Permission { request_id, kind, title, detail, options, expires_in_ms } => {
+            checked_id(&request_id)?;
+            AgentEvent::Permission(PendingPermission {
+                request_id,
+                kind,
+                title,
+                detail,
+                options,
+                expires_in: expires_in_ms.map(Duration::from_millis),
+            })
+            .into()
+        }
+        MirrorEvent::PermissionWithdrawn { request_id } => {
+            checked_id(&request_id)?;
+            AgentEvent::PermissionWithdrawn { request_id }.into()
+        }
+        MirrorEvent::TurnStarted { marker } => SourceEvent::TurnStarted(marker),
+        MirrorEvent::TurnDone { turn, reason, usage } => {
+            SourceEvent::TurnDone { turn: turn.try_into()?, reason, usage }
+        }
+        MirrorEvent::Background { tasks } => AgentEvent::Background { tasks }.into(),
+        MirrorEvent::Title { title } => AgentEvent::Title(title).into(),
+        MirrorEvent::Exited { code: None, error: None } | MirrorEvent::Disconnected { .. } => {
+            AgentEvent::Disconnected { message: "Mirror source disconnected.".into() }.into()
+        }
+        MirrorEvent::Exited { code, error } => {
+            AgentEvent::Exited { code, error: error.map(|_| "Mirror agent exited with an error".into()) }.into()
+        }
+        MirrorEvent::Unknown => return Ok(None),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anycon_protocol::{AgentStatus, MirrorAgentIssue};
+    use serde_json::json;
+
+    #[test]
+    fn mirror_turns_round_trip_in_both_directions() {
+        let user = TurnId::User(UserTurnId { generation: Uuid::new_v4(), sequence: 17 });
+        let source = TurnId::Source(9);
+        for id in [user, source] {
+            let wire = MirrorTurnId::from(id);
+            let json = serde_json::to_value(&wire).unwrap();
+            let decoded = serde_json::from_value::<MirrorTurnId>(json).unwrap();
+            assert_eq!(TurnId::try_from(decoded.clone()), Ok(id));
+            assert_eq!(MirrorTurnId::from(TurnId::try_from(decoded).unwrap()), wire);
+        }
+    }
+
+    #[test]
+    fn mirror_spawn_result_and_status_keep_their_wire_fields() {
+        let spawn = MirrorSpawnParams::from(SourceSpawn {
+            run_id: "r".into(),
+            agent: "mock".into(),
+            settings: SourceSettings { model: Some("custom".into()), thinking: None },
+            context: SourceContext {
+                environment: "workspace".into(),
+                claude_md: Some("guide".into()),
+                agents_md: None,
+                system_prompt_append: Some("more".into()),
+            },
+            tools: vec![ToolSpec {
+                name: "Read",
+                description: "read".into(),
+                input_schema: json!({"type":"object"}),
+                read_only: true,
+                category: anycon_protocol::ToolCategory::FileRead,
+            }],
+        });
+        assert_eq!(serde_json::from_value::<MirrorSpawnParams>(serde_json::to_value(&spawn).unwrap()).unwrap(), spawn);
+        let result = call_result(
+            "r",
+            CallResult {
+                call_id: "c".into(),
+                content: vec![
+                    ToolContent::Text("text".into()),
+                    ToolContent::Image { mime: "image/png", data: vec![1, 2, 3] },
+                ],
+                is_error: true,
+            },
+        );
+        let raw = serde_json::to_value(&result).unwrap();
+        assert_eq!(raw["content"][1]["data"], "AQID");
+        assert_eq!(serde_json::from_value::<MirrorResultParams>(raw).unwrap(), result);
+        let agent = MirrorAgent {
+            id: "mock".into(),
+            label: "Mock".into(),
+            version: Some("1".into()),
+            status: AgentStatus::NotAuthenticated,
+            issue: Some(MirrorAgentIssue { code: "login".into(), message: "Please sign in".into() }),
+            models: vec![],
+            allow_custom_model: true,
+        };
+        let raw = serde_json::to_value(&agent).unwrap();
+        let source: SourceAgent = serde_json::from_value::<MirrorAgent>(raw).unwrap().into();
+        assert_eq!(source.id, agent.id);
+        assert_eq!(source.status, agent.status);
+        assert_eq!(source.issue.unwrap().code, "login");
+        assert!(source.allow_custom_model);
+    }
+}

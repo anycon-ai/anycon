@@ -6,17 +6,18 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anycon_crypto::Keypair;
 use anycon_daemon::client::HubState;
 use anycon_daemon::clients::Caller;
 use anycon_daemon::judge::JudgeReply;
-use anycon_daemon::testutil::{eventually, FakeJudgeBackend, FakeWeb, TestClient, TestDaemon};
-use anycon_hub::Config as HubConfig;
+use anycon_daemon::testutil::{eventually, FakeJudgeBackend, TestClient, TestDaemon};
 use anycon_protocol::*;
 use serde_json::{json, Value};
 
 mod common;
-use common::Schemas;
+use common::{
+    hub::{account, TestHub},
+    Schemas,
+};
 
 const T: Duration = Duration::from_secs(30);
 
@@ -32,49 +33,6 @@ macro_rules! wait_until {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }};
-}
-
-struct TestHub {
-    handle: anycon_hub::Handle,
-    _dir: tempfile::TempDir,
-}
-
-impl TestHub {
-    async fn start() -> TestHub {
-        let dir = tempfile::tempdir().unwrap();
-        let mut c = HubConfig::new("http://127.0.0.1", dir.path()).unwrap();
-        c.listen = "127.0.0.1:0".parse().unwrap();
-        let handle = anycon_hub::run(c).await.expect("hub starts");
-        TestHub { handle, _dir: dir }
-    }
-
-    fn url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.handle.addr.port())
-    }
-
-    async fn admin_cookie(&self) -> String {
-        let token = self.handle.generated_admin_token.clone().unwrap();
-        let res = reqwest::Client::new()
-            .post(format!("{}/auth/token", self.url()))
-            .header("x-anycon", "1")
-            .json(&json!({ "token": token }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(res.status(), 204);
-        res.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string()
-    }
-}
-
-/// 让一台带账号的「浏览器」和节点配好对（hub 要求第一次配对来自有账号的设备，之后别的设备才能加入）。
-async fn account(hub: &TestHub, td: &TestDaemon) {
-    assert!(eventually(T, || async { td.ctx.hub_state.get().connected }).await, "the daemon connects to the hub");
-    let mut local = td.client("setup");
-    let begin: NodePairBeginResult = local.call(td, methods::NODE_PAIR_BEGIN, json!({})).await.unwrap();
-    let mut web =
-        FakeWeb::connect(&hub.url(), None, Some(&hub.admin_cookie().await), "Setup", Keypair::generate()).await;
-    web.pair(&begin.code).await;
-    assert!(eventually(T, || async { td.ctx.identity.device_token().is_some() }).await);
 }
 
 const JUDGE: [(&str, &str); 2] = [
@@ -102,8 +60,8 @@ async fn rig_with(b_name: Option<&str>, a_extra: &[(&str, &str)]) -> Rig {
     let a_overrides: Vec<(&str, &str)> = JUDGE.iter().chain(a_extra).copied().collect();
     let a = TestDaemon::start_full(&a_overrides, true, Some(&hub.url())).await;
     let b = TestDaemon::start_git_hub(&[], &hub.url()).await;
-    account(&hub, &a).await;
-    account(&hub, &b).await;
+    account(&hub, &a, T).await;
+    account(&hub, &b, T).await;
     if let Some(name) = b_name {
         // 配对时假浏览器核对节点名，所以改名在配对之后（热加载）
         anycon_daemon::config::set_value_blocking(&b.paths, "hub.name", &format!("{name:?}")).await.unwrap();

@@ -82,7 +82,7 @@ impl Outbox {
     }
 
     pub(super) fn push(&mut self, notice: Notice, staged: usize) -> Option<Arc<Notice>> {
-        if !self.has_room(notice.bytes, staged) {
+        if self.unacked.len() >= crate::mirror::RUN_NOTICE_CAPACITY || !self.has_room(notice.bytes, staged) {
             self.lose();
             return None;
         }
@@ -163,5 +163,38 @@ impl Outbox {
     #[cfg(any(test, feature = "testing"))]
     pub(super) fn bytes(&self) -> usize {
         self.bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clients::{testing::ChanSink, Caller, Clients};
+    use anycon_protocol::{methods, DeviceKind};
+    use serde_json::json;
+
+    #[test]
+    fn mirror_outbox_bounds_unacked_notice_count_even_below_its_byte_limit() {
+        let clients = Clients::new();
+        clients.mirror_owners().insert("run".into(), "requester".into());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let client = clients.register(
+            Caller { device_id: "requester".into(), device_name: "B".into(), kind: DeviceKind::Mirror, local: false },
+            Box::new(ChanSink(tx)),
+        );
+        let mut outbox = Outbox::new(client, "run", 8 * 1024 * 1024);
+        let push = |outbox: &mut Outbox| {
+            let seq = outbox.next_seq();
+            outbox.push(Notice::encode(seq, methods::MIRROR_EVENT, json!({ "run_id":"run","seq":seq })).unwrap(), 0)
+        };
+        for _ in 0..4096 {
+            assert!(push(&mut outbox).is_some());
+        }
+        outbox.ack(1, |_| false);
+        assert!(push(&mut outbox).is_some());
+        assert!(outbox.bytes() < 1024 * 1024);
+        assert!(push(&mut outbox).is_none());
+        assert!(outbox.lost);
+        assert!(outbox.replay(1).is_none());
     }
 }

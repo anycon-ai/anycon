@@ -9,54 +9,13 @@ use std::time::Duration;
 use anycon_crypto::{derive_pair_secrets, Keypair};
 use anycon_daemon::notify::testing::Recorder;
 use anycon_daemon::testutil::{eventually, FakeWeb, TestClient, TestDaemon};
-use anycon_hub::Config as HubConfig;
 use anycon_protocol::*;
 use serde_json::{json, Value};
 
 mod common;
-use common::Schemas;
+use common::{hub::TestHub, Schemas};
 
 const T: Duration = Duration::from_secs(10);
-
-struct TestHub {
-    handle: anycon_hub::Handle,
-    _dir: tempfile::TempDir,
-    http: reqwest::Client,
-}
-
-impl TestHub {
-    async fn start() -> TestHub {
-        Self::start_with(|_| {}).await
-    }
-
-    async fn start_with(tweak: impl FnOnce(&mut HubConfig)) -> TestHub {
-        let dir = tempfile::tempdir().unwrap();
-        let mut c = HubConfig::new("http://127.0.0.1", dir.path()).unwrap();
-        c.listen = "127.0.0.1:0".parse().unwrap();
-        tweak(&mut c);
-        let handle = anycon_hub::run(c).await.expect("hub starts");
-        TestHub { handle, _dir: dir, http: reqwest::Client::new() }
-    }
-
-    fn url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.handle.addr.port())
-    }
-
-    async fn admin_cookie(&self) -> String {
-        let token = self.handle.generated_admin_token.clone().unwrap();
-        let res = self
-            .http
-            .post(format!("{}/auth/token", self.url()))
-            .header("x-anycon", "1")
-            .json(&json!({ "token": token }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(res.status(), 204);
-        let c = res.headers().get("set-cookie").unwrap().to_str().unwrap().to_string();
-        c.split(';').next().unwrap().to_string()
-    }
-}
 
 struct World {
     hub: TestHub,

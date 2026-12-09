@@ -92,15 +92,15 @@ impl FakeSource {
 
 #[async_trait::async_trait]
 impl MirrorSource for FakeSource {
-    async fn status(&self) -> SourceResult<Vec<SourceAgent>> {
+    async fn status(&self, _refresh: bool) -> SourceResult<Vec<SourceAgent>> {
         if self.offline.load(Ordering::Acquire) {
             return Err(SourceError::Offline);
         }
         Ok(self.agents.lock().unwrap().clone())
     }
     async fn spawn(&self, req: SourceSpawn) -> SourceResult<StartedRun> {
-        self.status().await?;
-        let (tx, events) = mpsc::unbounded_channel();
+        self.status(false).await?;
+        let (tx, events) = mpsc::channel(1024);
         let run = Arc::new(FakeRun {
             offline: self.offline.clone(),
             scripts: self.scripts.clone(),
@@ -111,7 +111,7 @@ impl MirrorSource for FakeSource {
         });
         self.runs.lock().unwrap().push(run.clone());
         self.spawns.lock().unwrap().push(req);
-        Ok(StartedRun { run, events })
+        Ok(StartedRun { run, events: events.into(), disconnected: None })
     }
 }
 
@@ -123,7 +123,7 @@ enum Waiting {
 
 #[derive(Default)]
 struct Script {
-    tx: Option<mpsc::UnboundedSender<SourceEvent>>,
+    tx: Option<mpsc::Sender<SourceEvent>>,
     user_turn: Option<UserTurnId>,
     source_turn: Option<u64>,
     remaining: VecDeque<SourceEvent>,
@@ -153,7 +153,7 @@ impl Script {
                 },
                 _ => None,
             };
-            self.tx.as_ref().ok_or(SourceError::Offline)?.send(event).map_err(|_| SourceError::Offline)?;
+            self.tx.as_ref().ok_or(SourceError::Offline)?.try_send(event).map_err(|_| SourceError::Offline)?;
             if self.waiting.is_some() {
                 break;
             }
@@ -212,7 +212,7 @@ impl FakeRun {
             },
             _ => None,
         };
-        assert!(state.tx.as_ref().unwrap().send(event).is_ok());
+        assert!(state.tx.as_ref().unwrap().try_send(event).is_ok());
         if withdrawn.is_some() || resume_script {
             state.advance(withdrawn).unwrap();
         }
@@ -266,7 +266,7 @@ impl SourceRun for FakeRun {
             .tx
             .as_ref()
             .ok_or(SourceError::Offline)?
-            .send(turn_done(turn_id, TurnDoneReason::Cancelled))
+            .try_send(turn_done(turn_id, TurnDoneReason::Cancelled))
             .map_err(|_| SourceError::Offline)?;
         state.advance(None)
     }

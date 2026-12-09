@@ -1209,12 +1209,17 @@ impl TestDaemon {
 
     /// 用可编排的 fake 和支持工作区调用的 mock 测镜像源端。
     pub async fn start_mirror_serve(overrides: &[(&str, &str)]) -> TestDaemon {
+        Self::start_mirror_serve_hub(overrides, None).await
+    }
+
+    /// 真实 mock 镜像源，可选连接测试 hub。
+    pub async fn start_mirror_serve_hub(overrides: &[(&str, &str)], hub_url: Option<&str>) -> TestDaemon {
         let mut overrides = overrides.to_vec();
         overrides.push(("agents.mock.enabled", "true"));
         Self::start_inner(
             &overrides,
             false,
-            None,
+            hub_url,
             Kit::MirrorServe,
             false,
             vec![],
@@ -1225,6 +1230,22 @@ impl TestDaemon {
 
     pub fn set_mirror_limits(&self, limits: MirrorLimits) {
         assert!(self.ctx.clients.mirror_limits.set(limits).is_ok());
+    }
+
+    pub fn set_mirror_link_grace(&self, grace: Duration) {
+        self.ctx.mirror_links.set_offline_grace(grace);
+    }
+
+    pub fn set_mirror_status_timing(&self, fallback: Duration, probe_age: Duration) {
+        self.ctx.mirror_links.set_status_timing(fallback, probe_age);
+    }
+
+    pub fn mirror_status_reads(&self, device: &str) -> usize {
+        self.ctx.clients.mirror_status.reads(device)
+    }
+
+    pub async fn wait_for_mirror_link_update(&self) {
+        self.ctx.mirror_links.wait_for_update().await;
     }
 
     pub fn mirror_outbox_stats(&self, id: &str) -> Option<(bool, usize)> {

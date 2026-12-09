@@ -44,6 +44,7 @@ struct State {
 
 pub struct Agents {
     adapters: RwLock<Vec<Arc<dyn Adapter>>>,
+    dynamic: RwLock<BTreeMap<String, Vec<Arc<dyn Adapter>>>>,
     acp_factory: Option<AdapterFactory>,
     config: Arc<ConfigStore>,
     env: Arc<DaemonEnv>,
@@ -115,7 +116,12 @@ fn compute_etag(infos: &[AgentInfo]) -> String {
 ///   校验仍以完整的探测结果为准，直接指定会得到 `forbidden`。
 pub fn effective_info(raw: &AgentInfo, cfg: &crate::config::Config) -> AgentInfo {
     let mut i = raw.clone();
-    let Some(ac) = cfg.adapter_config(&i.id) else { return i };
+    let default_config = AdapterConfig::default();
+    let ac = match cfg.adapter_config(&i.id) {
+        Some(ac) => ac,
+        None if i.host.is_some() => &default_config,
+        None => return i,
+    };
     for m in &mut i.modes {
         if ac.dangerous_modes.contains(&m.id) {
             m.risk = ModeRisk::Dangerous;
@@ -187,6 +193,7 @@ impl Agents {
         let locks = adapters.iter().map(|a| (a.id().to_string(), Arc::new(AsyncMutex::new(())))).collect();
         let this = Arc::new(Agents {
             adapters: RwLock::new(adapters),
+            dynamic: RwLock::default(),
             acp_factory,
             config,
             env,
@@ -293,7 +300,44 @@ impl Agents {
     }
 
     pub fn adapter(&self, id: &str) -> Option<Arc<dyn Adapter>> {
-        self.adapters.read().unwrap().iter().find(|a| a.id() == id).cloned()
+        self.adapters
+            .read()
+            .unwrap()
+            .iter()
+            .find(|a| a.id() == id)
+            .cloned()
+            .or_else(|| self.dynamic.read().unwrap().values().flatten().find(|a| a.id() == id).cloned())
+    }
+
+    /// 替换一个来源的 adapter。保留未替换实例的探测结果，撤掉已离开的 agent。
+    pub(crate) fn set_dynamic(self: &Arc<Self>, source: &str, adapters: Vec<Arc<dyn Adapter>>) {
+        let mut groups = self.dynamic.write().unwrap();
+        let previous = groups.remove(source).unwrap_or_default();
+        let mut state = self.state.write().unwrap();
+        let mut changed = false;
+        for old in &previous {
+            if !adapters.iter().any(|adapter| adapter.id() == old.id()) {
+                changed |= state.infos.remove(old.id()).is_some();
+                self.locks.lock().unwrap().remove(old.id());
+            }
+        }
+        let mut probe = Vec::new();
+        for adapter in &adapters {
+            if !previous.iter().any(|old| Arc::ptr_eq(old, adapter)) {
+                probe.push(adapter.id().to_owned());
+            }
+        }
+        if !adapters.is_empty() {
+            groups.insert(source.to_owned(), adapters);
+        }
+        drop(state);
+        drop(groups);
+        if changed {
+            self.announce();
+        }
+        for id in probe {
+            self.reprobe_soon(&id);
+        }
     }
 
     /// 一次性调用使用同一份配置快照和会话环境；没有会话 id，也没有会话级 env。
@@ -336,7 +380,7 @@ impl Agents {
     /// `agent.list`。
     pub async fn handle_list(self: &Arc<Self>, p: AgentListParams) -> AgentListResult {
         if p.refresh {
-            self.refresh_all().await;
+            self.refresh_all_inner(true).await;
         }
         let mut r = self.list();
         if p.if_none_match.as_deref() == Some(r.etag.as_str()) && !p.refresh {
@@ -348,11 +392,15 @@ impl Agents {
 
     /// 对所有参与的 agent 做完整探测并等待完成。
     pub async fn refresh_all(self: &Arc<Self>) {
+        self.refresh_all_inner(false).await;
+    }
+
+    async fn refresh_all_inner(self: &Arc<Self>, refresh_dynamic: bool) {
         let ids = self.participating_ids();
         let mut set = tokio::task::JoinSet::new();
         for id in ids {
             let this = self.clone();
-            set.spawn(async move { this.probe(&id, false).await });
+            set.spawn(async move { this.probe_inner(&id, false, false, refresh_dynamic).await });
         }
         while set.join_next().await.is_some() {}
     }
@@ -360,15 +408,27 @@ impl Agents {
     fn participating_ids(&self) -> Vec<String> {
         let cfg = self.config.get();
         let adapters = self.adapters.read().unwrap();
-        adapters.iter().filter(|a| cfg.adapter_config(a.id()).is_some()).map(|a| a.id().to_string()).collect()
+        let dynamic = self.dynamic.read().unwrap();
+        adapters
+            .iter()
+            .filter(|a| cfg.adapter_config(a.id()).is_some())
+            .chain(dynamic.values().flatten())
+            .map(|a| a.id().to_string())
+            .collect()
     }
 
     /// 探测一个 agent。`cheap = true` 只跑便宜的步骤（除非需要升级为完整探测）。
     pub async fn probe(self: &Arc<Self>, id: &str, cheap: bool) -> Option<Arc<AgentInfo>> {
-        self.probe_inner(id, cheap, false).await
+        self.probe_inner(id, cheap, false, false).await
     }
 
-    async fn probe_inner(self: &Arc<Self>, id: &str, cheap: bool, changed_only: bool) -> Option<Arc<AgentInfo>> {
+    async fn probe_inner(
+        self: &Arc<Self>,
+        id: &str,
+        cheap: bool,
+        changed_only: bool,
+        refresh_dynamic: bool,
+    ) -> Option<Arc<AgentInfo>> {
         let adapter = self.adapter(id)?;
         let lock = self.locks.lock().unwrap().entry(id.to_string()).or_default().clone();
         // 周期性 cheap 探测碰到正在跑的探测就跳过；强制探测排队等
@@ -380,6 +440,32 @@ impl Agents {
         } else {
             lock.lock().await
         };
+        if self.dynamic.read().unwrap().values().flatten().any(|a| Arc::ptr_eq(a, &adapter)) {
+            let cfg = self.config.get();
+            let previous = self.info(id);
+            let config = AdapterConfig { enabled: true, ..Default::default() };
+            // 动态 adapter 在后台探测时读缓存，只有客户端显式刷新才允许请求源节点。
+            let info = self.run_probe(adapter.as_ref(), &cfg, &config, previous.as_deref(), !refresh_dynamic).await;
+            // 请求可能在撤掉或替换 adapter 前已发出。持同一把登记锁提交，旧探测不能把 agent 加回来。
+            let groups = self.dynamic.read().unwrap();
+            if !groups.values().flatten().any(|a| Arc::ptr_eq(a, &adapter)) {
+                return None;
+            }
+            let changed = {
+                let mut state = self.state.write().unwrap();
+                let changed = state.infos.get(id).is_none_or(|old| strip_probed(old) != strip_probed(&info));
+                state.infos.insert(id.to_string(), Arc::new(info));
+                changed
+            };
+            drop(groups);
+            if changed {
+                self.announce();
+            }
+            return self.info(id);
+        }
+        if !self.adapters.read().unwrap().iter().any(|a| Arc::ptr_eq(a, &adapter)) {
+            return None;
+        }
         // 取得该 agent 的探测锁后再读配置、比较并登记指纹；多个热加载可能为同一个变更排队。
         let cfg = self.config.get();
         let fp = probe_fingerprint(&cfg, id);
@@ -492,6 +578,7 @@ impl Agents {
         let list = self.list();
         *self.announced_etag.lock().unwrap() = list.etag.clone();
         self.clients.broadcast(methods::AGENT_CHANGED, list);
+        self.clients.mirror_status.announce(&self.clients, None);
         self.changed.send_replace(());
     }
 
@@ -621,7 +708,7 @@ impl Agents {
             .map(|id| {
                 let this = self.clone();
                 tokio::spawn(async move {
-                    this.probe_inner(&id, false, true).await;
+                    this.probe_inner(&id, false, true, false).await;
                 })
             })
             .collect()
@@ -1062,6 +1149,30 @@ mod tests {
             Agents::new(vec![fake.clone() as Arc<dyn Adapter>], config.clone(), env, store, clients.clone(), paths)
                 .await;
         Fx { _d: d, agents, config, fake, rx }
+    }
+
+    #[tokio::test]
+    async fn agents_dynamic_registration_preserves_local_probe_and_order() {
+        let mut f = fx("[agents.fake]\nenabled = true\n").await;
+        f.agents.probe("fake", false).await;
+        while f.rx.try_recv().is_ok() {}
+        let before = f.agents.list();
+        let local_probes = f.fake.probe_calls.load(Ordering::SeqCst);
+        let mut changed = f.agents.subscribe();
+        let dynamic = FakeAdapter::new("fake@node");
+        f.agents.set_dynamic("mirror:node", vec![dynamic.clone()]);
+        tokio::time::timeout(Duration::from_secs(5), changed.changed()).await.unwrap().unwrap();
+        let with_remote = f.agents.list();
+        assert_ne!(with_remote.etag, before.etag);
+        assert_eq!(with_remote.agents[0], before.agents[0]);
+        assert_eq!(with_remote.agents[1].id, "fake@node");
+        assert_eq!(dynamic.probe_calls.load(Ordering::SeqCst), 1);
+
+        f.agents.set_dynamic("mirror:node", Vec::new());
+        assert!(changed.has_changed().unwrap());
+        assert!(f.agents.adapter("fake@node").is_none());
+        assert_eq!(f.agents.list(), before);
+        assert_eq!(f.fake.probe_calls.load(Ordering::SeqCst), local_probes);
     }
 
     /// 注册表里的 ACP agent 没装、用户也没动过它的配置：不出现在列表里（装了的、或者用户动过配置的照常列出）。

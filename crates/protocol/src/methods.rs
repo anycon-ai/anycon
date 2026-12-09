@@ -64,6 +64,7 @@ pub const MIRROR_ACK: &str = "mirror.ack";
 pub const MIRROR_RESULT: &str = "mirror.result";
 pub const MIRROR_EVENT: &str = "mirror.event";
 pub const MIRROR_CALL: &str = "mirror.call";
+pub const MIRROR_STATUS_CHANGED: &str = "mirror.status_changed";
 pub const MIRROR_CALL_CANCEL: &str = "mirror.call_cancel";
 pub const MIRROR_SCOPE_GET: &str = "mirror.scope_get";
 pub const MIRROR_SCOPE_SET: &str = "mirror.scope_set";
@@ -418,6 +419,7 @@ pub const REGISTRY: &[MethodSpec] = &[
     notif(MIRROR_EVENT, "MirrorEventNotice"),
     notif(MIRROR_CALL, "MirrorCall"),
     notif(MIRROR_CALL_CANCEL, "MirrorCallCancel"),
+    notif(MIRROR_STATUS_CHANGED, "Empty"),
     req(MIRROR_SCOPE_GET, Some("MirrorScopeGetParams"), Some("MirrorScopeGetResult")),
     req(MIRROR_SCOPE_SET, Some("MirrorScopeSetParams"), Some("MirrorScope")),
     req(MIRROR_LINK, Some("MirrorLinkParams"), Some("MirrorLink")),

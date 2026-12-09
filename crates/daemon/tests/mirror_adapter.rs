@@ -134,6 +134,75 @@ async fn project_write(mode: &str, allow: bool) {
 }
 
 #[tokio::test]
+async fn source_loss_withdraws_unanswered_workspace_approval() {
+    disconnect_unanswered_approval(false).await;
+}
+
+#[tokio::test]
+async fn source_disconnect_event_withdraws_unanswered_approval_without_a_result_rpc() {
+    disconnect_unanswered_approval(true).await;
+}
+
+async fn disconnect_unanswered_approval(explicit_event: bool) {
+    let source = FakeSource::new("fake");
+    source.script(vec![SourceEvent::Call(ToolCall {
+        call_id: "unanswered".into(),
+        tool: "Write".into(),
+        input: json!({"file_path":"unanswered-file","content":"blocked"}),
+        tool_use_id: None,
+        parent_tool_use_id: None,
+    })]);
+    let td = TestDaemon::start_mirror(source.clone()).await;
+    let mut c = td.client("owner");
+    let _: Project = c.call(&td, methods::WORKSPACE_CREATE, json!({"name":"project","git_init":false})).await.unwrap();
+    let session: SessionSummary = c
+        .call(
+            &td,
+            methods::SESSION_CREATE,
+            json!({"agent":"fake@source","project":"project","settings":{"mode":"default"}}),
+        )
+        .await
+        .unwrap();
+    let _: Empty = c.call(&td, methods::SESSION_WATCH, json!({"session_id":session.id})).await.unwrap();
+    let _: SessionSendResult = c
+        .call(&td, methods::SESSION_SEND, json!({"session_id":session.id,"message_id":"m","content":"write"}))
+        .await
+        .unwrap();
+    let wait = Duration::from_secs(10);
+    let request =
+        c.wait_notification(wait, |n| n.method == methods::PERMISSION_REQUEST).await.expect("write needs approval");
+    let request: PermissionRequest = serde_json::from_value(request.params).unwrap();
+    assert_eq!(request.session_id, session.id);
+    let run = source.last_run();
+    if explicit_event {
+        run.push(AgentEvent::Disconnected { message: "source disconnected".into() }.into());
+    } else {
+        source.set_offline(true, true);
+    }
+    c.wait_notification(wait, |n| {
+        n.method == methods::PERMISSION_RESOLVED && n.params["request_id"] == request.request_id
+    })
+    .await
+    .expect("source loss withdraws the unanswered approval");
+    wait_history(&td, &mut c, &session.id, |event| {
+        matches!(event, Event::Status { state: SessionStatus::Interrupted, .. })
+    })
+    .await;
+    let permissions: PermissionListResult = c.call(&td, methods::PERMISSION_LIST, json!({})).await.unwrap();
+    assert!(permissions.requests.is_empty());
+    assert!(!td.workspace.join("project/unanswered-file").exists());
+    assert!(!run.received.lock().unwrap().iter().any(|r| matches!(r, Received::Result(_))));
+    assert!(!td
+        .ctx
+        .audit
+        .query(None, None, 100)
+        .await
+        .iter()
+        .any(|row| { row.target.as_deref() == Some(&session.id) && row.action.starts_with("mirror.tool") }));
+    td.shutdown().await;
+}
+
+#[tokio::test]
 async fn next_message_after_source_loss_resumes_the_session_run() {
     source_loss(false).await;
 }

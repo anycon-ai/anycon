@@ -788,6 +788,15 @@
     }
   },
   {
+    "name": "rpc_mirror_status_changed",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.status_changed",
+      "params": {}
+    }
+  },
+  {
     "name": "rpc_node_security_event_twin_linked",
     "type": "rpc",
     "value": {

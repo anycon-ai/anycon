@@ -251,6 +251,41 @@ async fn idle_calls_error_and_interjection_cannot_start_a_turn() {
 }
 
 #[tokio::test]
+async fn starting_a_turn_with_saturated_output_does_not_admit_queued_idle_calls() {
+    let f = Fixture::new();
+    let mut h = f.spawn().await;
+    let run = f.source.last_run();
+    for _ in 0..400 {
+        run.push(text("idle").into());
+    }
+    run.push(SourceEvent::Call(write("idle-call")));
+    f.source.script(vec![SourceEvent::Call(write("active-call")), done(TurnDoneReason::Completed)]);
+    timeout(WAIT, h.send(input())).await.expect("send does not wait for the session event reader").unwrap();
+
+    for _ in 0..400 {
+        assert_eq!(next(&mut h).await, text("idle"));
+    }
+    assert!(matches!(next(&mut h).await, AgentEvent::Event(Event::ToolCall { .. })));
+    let AgentEvent::Permission(request) = next(&mut h).await else { panic!("active call must ask for approval") };
+    assert!(run
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| matches!(r, Received::Result(r) if r.call_id == "idle-call" && r.is_error)));
+    h.respond_permission(&request.request_id, decision("allow")).await.unwrap();
+    assert!(matches!(next(&mut h).await, AgentEvent::Event(Event::ToolResult { is_error: false, .. })));
+    assert!(matches!(next(&mut h).await, AgentEvent::Event(Event::FileChanged { .. })));
+    assert!(matches!(next(&mut h).await, AgentEvent::Event(Event::TurnDone { .. })));
+    assert!(run
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| matches!(r, Received::Result(r) if r.call_id == "active-call" && !r.is_error)));
+}
+
+#[tokio::test]
 async fn disconnect_and_offline_rpc_end_the_stream_and_resume_the_original_run() {
     for close in [true, false] {
         let f = Fixture::new();

@@ -14,6 +14,8 @@ use crate::worktree::err_reason;
 mod calls;
 mod driver;
 mod outbox;
+mod status;
+pub(crate) use status::StatusPushes;
 pub(crate) mod runs;
 pub(crate) mod scope;
 mod wire;
@@ -34,8 +36,13 @@ pub const ALLOWED: &[&str] = &[
     methods::MIRROR_RESULT,
 ];
 
-/// 只推给运行所属镜像设备的通知。
-pub const PUSHED: &[&str] = &[methods::MIRROR_EVENT, methods::MIRROR_CALL, methods::MIRROR_CALL_CANCEL];
+/// 只推给镜像设备的通知。
+pub const PUSHED: &[&str] =
+    &[methods::MIRROR_EVENT, methods::MIRROR_CALL, methods::MIRROR_CALL_CANCEL, methods::MIRROR_STATUS_CHANGED];
+
+pub(crate) fn is_run_notice(method: &str) -> bool {
+    matches!(method, methods::MIRROR_EVENT | methods::MIRROR_CALL | methods::MIRROR_CALL_CANCEL)
+}
 
 pub(crate) fn is_mirror_device(caller: &Caller) -> bool {
     !caller.local && caller.kind == DeviceKind::Mirror
@@ -84,6 +91,7 @@ fn human(caller: &Caller) -> Result<(), RpcError> {
 
 pub(crate) fn pushable(owners: &Owners, caller: &Caller, notice: &RpcNotification) -> bool {
     match (is_mirror_device(caller), PUSHED.contains(&notice.method.as_str())) {
+        (true, true) if notice.method == methods::MIRROR_STATUS_CHANGED => true,
         (true, true) => notice
             .params
             .get("run_id")

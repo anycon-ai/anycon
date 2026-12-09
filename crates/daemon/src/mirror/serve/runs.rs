@@ -36,9 +36,9 @@ pub struct MirrorLimits {
     /// 每台设备保留的运行记录数。
     pub stored_runs: usize,
     /// 每台设备在限速窗口内可启动的新运行数。
-    pub new_runs_per_minute: usize,
+    pub new_runs_per_window: usize,
     /// 每台设备在限速窗口内可发起的拉起次数，包含续接。
-    pub spawns_per_minute: usize,
+    pub spawns_per_window: usize,
     /// 拉起限速的滑动窗口长度。
     pub spawn_rate_window: Duration,
     /// 每个序号空间可保留的通知大小（未确认通知和仍待结果的调用）。
@@ -55,8 +55,8 @@ impl Default for MirrorLimits {
     fn default() -> Self {
         Self {
             stored_runs: 512,
-            new_runs_per_minute: 30,
-            spawns_per_minute: 120,
+            new_runs_per_window: 30,
+            spawns_per_window: 120,
             spawn_rate_window: Duration::from_secs(60),
             outbox_bytes: 8 * 1024 * 1024,
             disconnected_turn: Duration::from_secs(60),
@@ -192,9 +192,10 @@ impl Registry {
             !rate.requests.is_empty() || !rate.creations.is_empty()
         });
         let rate = state.spawn_rates.entry(requester.into()).or_default();
-        if rate.requests.len() >= limits.spawns_per_minute {
+        if rate.requests.len() >= limits.spawns_per_window {
             return Err(invalid("rate_limited"));
         }
+        // 后续因 paused、out_of_scope、budget 或 no_capacity 被拒绝也计数，持续重试会触发一个窗口的限速。
         rate.requests.push_back(now);
         Ok(())
     }
@@ -203,7 +204,7 @@ impl Registry {
         let mut state = self.0.lock().unwrap();
         let rate = state.spawn_rates.entry(requester.into()).or_default();
         expire(&mut rate.creations, Instant::now(), limits.spawn_rate_window);
-        if rate.creations.len() >= limits.new_runs_per_minute {
+        if rate.creations.len() >= limits.new_runs_per_window {
             return Err(invalid("rate_limited"));
         }
         Ok(())
@@ -648,7 +649,7 @@ pub(crate) async fn shutdown(c: &Ctx, caller: &Caller, p: MirrorRunParams) -> Re
     let _lifecycle = lifecycle.lock().await;
     c.clients.mirror_owners().check(&p.run_id, &caller.device_id)?;
     c.mirror_runs.check_device(&caller.device_id)?;
-    stop(c, &p.run_id).await;
+    stop(c, &p.run_id, Stop::Shutdown).await;
     Ok(Empty {})
 }
 
@@ -660,7 +661,7 @@ pub(crate) async fn forget(c: &Ctx, caller: &Caller, p: MirrorRunParams) -> Resu
     owners.check(id, &caller.device_id)?;
     c.mirror_runs.check_device(&caller.device_id)?;
     if owners.is_owned_by(id, &caller.device_id) {
-        stop(c, id).await;
+        stop(c, id, Stop::Shutdown).await;
         let device = c.mirror_runs.device(&caller.device_id);
         let _device = device.lock().await;
         delete_record(c, id).await?;
@@ -719,14 +720,14 @@ async fn make_storage_room(c: &Ctx, requester: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-async fn stop(c: &Ctx, id: &str) {
+async fn stop(c: &Ctx, id: &str, how: Stop) {
     if let Some(live) = c.mirror_runs.live(id) {
-        live.stop(Stop::Shutdown).await;
+        live.stop(how).await;
         c.mirror_runs.0.lock().unwrap().runs.remove(id);
     }
 }
 
-async fn stop_all(c: &Ctx, ids: Vec<String>, requester: Option<&str>) {
+async fn stop_all(c: &Ctx, ids: Vec<String>, requester: Option<&str>, how: Stop) {
     futures::future::join_all(ids.iter().map(|id| async {
         let lifecycle = c.mirror_runs.lifecycle(id);
         let _lifecycle = lifecycle.lock().await;
@@ -734,7 +735,7 @@ async fn stop_all(c: &Ctx, ids: Vec<String>, requester: Option<&str>) {
             c.mirror_runs.0.lock().unwrap().runs.get(id).is_some_and(|run| run.requester == requester)
         });
         if matches {
-            stop(c, id).await;
+            stop(c, id, how).await;
         }
     }))
     .await;
@@ -753,7 +754,8 @@ pub(crate) async fn revoke(c: &Ctx, id: &str, caller: &Caller) -> Result<bool, R
     };
     let _revoking = Revocation { registry, requester: id };
     drop(admission);
-    stop_all(c, active, Some(id)).await;
+    // 由 hub 的关闭码结束 B 上的会话，避免普通退出先到并把这一轮标为失败。
+    stop_all(c, active, Some(id), Stop::Revoke).await;
 
     let admission = device.lock().await;
     let runs: Vec<String> = sqlx::query_scalar("SELECT run_id FROM mirror_runs WHERE requester = ?")
@@ -790,7 +792,7 @@ pub(crate) async fn shutdown_all(c: &Ctx) {
         state.closing = true;
         state.runs.keys().cloned().collect()
     };
-    stop_all(c, ids, None).await;
+    stop_all(c, ids, None, Stop::Shutdown).await;
 }
 
 #[cfg(test)]
@@ -800,8 +802,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn mirror_spawn_rate_windows_expire_individual_attempts() {
         let limits = MirrorLimits {
-            new_runs_per_minute: 1,
-            spawns_per_minute: 2,
+            new_runs_per_window: 1,
+            spawns_per_window: 2,
             spawn_rate_window: Duration::from_secs(2),
             ..Default::default()
         };

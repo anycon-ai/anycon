@@ -48,10 +48,7 @@ impl MirrorAdapter {
             tracing::warn!(length = node_id.len(), "invalid mirror node id");
             return None;
         }
-        if agent.len() > 32
-            || !agent.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            || !agent.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
-        {
+        if !super::valid_agent_id(agent) {
             tracing::warn!(length = agent.len(), "invalid mirror agent id");
             return None;
         }
@@ -139,7 +136,7 @@ impl Adapter for MirrorAdapter {
             },
             probed_at_ms: crate::util::now_ms(),
         };
-        let issue = match tokio::time::timeout(ctx.deadline, self.source.status()).await {
+        let issue = match tokio::time::timeout(ctx.deadline, self.source.status(!ctx.cheap)).await {
             Ok(Ok(agents)) => match agents.into_iter().find(|a| a.id == self.agent) {
                 Some(agent) => {
                     info.status = agent.status;
@@ -151,6 +148,7 @@ impl Adapter for MirrorAdapter {
                 }
                 None => ("out_of_scope".into(), "Source does not offer this agent".into()),
             },
+            Ok(Err(SourceError::Revoked)) => ("host_offline".into(), "Mirror device was revoked".into()),
             Ok(Err(SourceError::Offline)) | Err(_) => ("host_offline".into(), "Mirror source offline".into()),
             Ok(Err(SourceError::Rejected(Refusal::Paused))) => ("source_paused".into(), "Mirror source paused".into()),
             Ok(Err(SourceError::Rejected(reason))) => (reason.to_string(), reason.to_string()),

@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 use anycon_crypto::{Handshake, Role, Transport};
 use anycon_protocol::envelope::frame;
 use anycon_protocol::{
-    methods, ClientInfo, Control, DeviceKind, DropReason, ErrorCode, Kind, NodePairBeginResult, NodeSecurityEvent,
-    NodeTwinLinkCodeResult, NotifyBody, PairAck, PairFailReason, PairRole, PeerDevice, RpcError, RpcMessage,
-    RpcNotification, RpcRequest, SecurityEventKind,
+    methods, ClientInfo, Control, DeviceKind, DropReason, ErrorCode, Kind, NodeMirrorLinkCodeResult,
+    NodePairBeginResult, NodeSecurityEvent, NodeTwinLinkCodeResult, NotifyBody, PairAck, PairFailReason, PairRole,
+    PeerDevice, RpcError, RpcMessage, RpcNotification, RpcRequest, SecurityEventKind,
 };
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -49,10 +49,10 @@ const PAIR_CODE_TIMEOUT: Duration = Duration::from_secs(10);
 const TEMP_CONN_MAX_BEGINS: u32 = 3;
 const TEMP_CONN_MAX_AGE: Duration = Duration::from_secs(9 * 60);
 const FRESH_CONN_TIMEOUT: Duration = Duration::from_secs(15);
-/// `node.twin_link_code` 的短码有效多久（docs/spec/daemon.md § 27.2）。
-const TWIN_CODE_TTL: Duration = Duration::from_secs(10 * 60);
+/// Twin 和镜像的短码有效期（docs/spec/daemon.md § 27.2、§ 28.2）。
+const LINK_CODE_TTL: Duration = Duration::from_secs(10 * 60);
 /// hub 上的登记在到期前这么久就续一次。
-const TWIN_CODE_REFRESH_MARGIN: Duration = Duration::from_secs(20);
+const LINK_CODE_REFRESH_MARGIN: Duration = Duration::from_secs(20);
 const PAIR_STEP_TIMEOUT: Duration = Duration::from_secs(70);
 const STALL_LIMIT: Duration = Duration::from_secs(60);
 /// 写任务每发出这么多字节就让出一小会儿（让 hub 的退回回执先到，大消息不会整条灌出去才发现被退回）。
@@ -423,12 +423,18 @@ enum PairMode {
     Normal,
     /// `node.twin_link_code` 的短码：只接受 `kind = twin`（§ 27.2）。
     TwinLink,
+    /// `node.mirror_link_code` 的短码只接受镜像设备。
+    MirrorLink,
 }
 
 impl PairMode {
     fn refusal(self, kind: DeviceKind, accept_twin_links: bool) -> Option<PairFailureReason> {
+        if self == Self::MirrorLink || kind == DeviceKind::Mirror {
+            return (self != Self::MirrorLink || kind != DeviceKind::Mirror)
+                .then_some(PairFailureReason::MirrorNotAllowed);
+        }
         match kind {
-            DeviceKind::Mirror => Some(PairFailureReason::MirrorNotAllowed),
+            DeviceKind::Mirror => unreachable!(),
             DeviceKind::Twin => {
                 (self != Self::TwinLink || !accept_twin_links).then_some(PairFailureReason::TwinNotAllowed)
             }
@@ -555,6 +561,7 @@ pub struct Peers {
     staged: Mutex<HashSet<String>>,
     /// 配对每一步的看门狗时长（测试里可以缩短）。
     pair_step_timeout: Mutex<Duration>,
+    pair_begin_lock: tokio::sync::Mutex<()>,
     pair_gen: std::sync::atomic::AtomicU64,
     /// 吊销时 hub 没连上：重连后补发 `Revoke`。
     pending_hub_revokes: Mutex<HashSet<String>>,
@@ -666,6 +673,7 @@ impl Peers {
             confirm_owner: Mutex::new(None),
             staged: Mutex::new(HashSet::new()),
             pair_step_timeout: Mutex::new(PAIR_STEP_TIMEOUT),
+            pair_begin_lock: Default::default(),
             pair_gen: std::sync::atomic::AtomicU64::new(0),
             pending_hub_revokes: Mutex::new(HashSet::new()),
             begins_on_conn: Mutex::new((0, 0)),
@@ -915,9 +923,15 @@ impl Peers {
         let _ = self.notifier.set(Arc::downgrade(notifier));
     }
 
-    /// Twin 连接建立 / 吊销（docs/spec/daemon.md § 27.2）：给所有在线的已配对设备发 `node.security_event`（Twin 设备自己收不到，
+    /// Twin 或镜像连接建立 / 吊销（docs/spec/daemon.md § 27.2、§ 28.2）：给所有在线的已配对设备发 `node.security_event`（Twin 设备自己收不到，
     /// 推送过滤会拦下），并发一次 `notify { security }`（60 秒内的多条合并）。审计由调用方记。
-    pub async fn twin_event(&self, kind: SecurityEventKind, device_id: &str, device_name: &str, by: Option<&str>) {
+    pub(crate) fn link_security_event(
+        &self,
+        kind: SecurityEventKind,
+        device_id: &str,
+        device_name: &str,
+        by: Option<&str>,
+    ) {
         let ev = NodeSecurityEvent {
             kind,
             ts_ms: now_ms(),
@@ -1283,16 +1297,23 @@ impl Peers {
             ));
         }
         let (r, _) = self.begin_pairing(caller, true, PairMode::TwinLink).await?;
-        Ok(NodeTwinLinkCodeResult { code: r.code, expires_ms: now_ms() + TWIN_CODE_TTL.as_millis() as u64 })
+        Ok(NodeTwinLinkCodeResult { code: r.code, expires_ms: r.expires_at_ms })
     }
 
-    /// hub 的登记只有 5 分钟（hub 的 `pair_ttl`）：Twin 连接的短码要 10 分钟，所以在登记快到期、还没有加入方的时候用同一个
+    /// 开一次只接受镜像设备的短码配对（§ 28.2）。
+    pub async fn mirror_link_code(self: &Arc<Self>, caller: &Caller) -> Result<NodeMirrorLinkCodeResult, RpcError> {
+        crate::mirror::link::human(caller)?;
+        let (r, _) = self.begin_pairing(caller, true, PairMode::MirrorLink).await?;
+        Ok(NodeMirrorLinkCodeResult { code: r.code, expires_ms: r.expires_at_ms })
+    }
+
+    /// hub 的登记只有 5 分钟（hub 的 `pair_ttl`）：Twin 和镜像连接的短码要 10 分钟，所以在登记快到期、还没有加入方的时候用同一个
     /// `match_id` 再登记一次（hub 的新登记顶掉旧的、重新计时）。配对被顶掉、已经有加入方、或到了 10 分钟就停。
-    fn spawn_twin_code_refresh(&self, gen: u64, match_id: String, registered_ttl: Duration, deadline: Instant) {
+    fn spawn_link_code_refresh(&self, gen: u64, match_id: String, registered_ttl: Duration, deadline: Instant) {
         let Some(me) = self.self_ref() else { return };
         tokio::spawn(async move {
             // 至少隔一秒：hub 的登记时间比续期的提前量还短时，不要连着发
-            let delay = registered_ttl.saturating_sub(TWIN_CODE_REFRESH_MARGIN).max(Duration::from_secs(1));
+            let delay = registered_ttl.saturating_sub(LINK_CODE_REFRESH_MARGIN).max(Duration::from_secs(1));
             loop {
                 let wake = (Instant::now() + delay).min(deadline);
                 tokio::time::sleep_until(wake.into()).await;
@@ -1339,8 +1360,9 @@ impl Peers {
         };
         // PSK 的副本放进 `Zeroizing`（`Phase` 里的也是），用完 / 配对作废时清零；`secrets` 自己 Drop 时清零
         let (psk, match_id) = (Zeroizing::new(secrets.psk), secrets.match_id.clone());
+        let _begin = self.pair_begin_lock.lock().await;
         let mut retried = false;
-        let (expires_at_ms, gen) = loop {
+        let (registered_at_ms, code_expires, gen) = loop {
             let temp = self.identity.device_token().is_none();
             if temp && self.temp_connection_used_up() {
                 self.fresh_connection().await?;
@@ -1350,13 +1372,14 @@ impl Peers {
             // 上一次的配对被这一次顶掉：它的短码作废（等着它的客户端靠 `local.pair_outcome` 知道）；
             // 它还停在确认阶段的话，暂存的 peer 记录不能留着
             self.abort_pairing_as(Some(PairFailureReason::Replaced)).await;
+            let code_expires = (mode != PairMode::Normal).then(|| now_ms() + LINK_CODE_TTL.as_millis() as u64);
             *self.pairing.lock().unwrap() = Some(PairState {
                 mode,
                 phase: Phase::AwaitRegistered { psk: psk.clone(), tx },
                 caller: caller.clone(),
                 updated: Instant::now(),
                 generation: gen,
-                expires_at_ms: None,
+                expires_at_ms: code_expires,
             });
             let epoch = self.outbox.epoch();
             if !self.outbox.send_control(&Control::PairBegin { match_id: match_id.clone() }) {
@@ -1365,7 +1388,7 @@ impl Peers {
             }
             self.note_pair_begin(epoch);
             match tokio::time::timeout(PAIR_CODE_TIMEOUT, rx).await {
-                Ok(Ok(Ok(at))) => break (at, gen),
+                Ok(Ok(Ok(at))) => break (at, code_expires, gen),
                 Ok(Ok(Err(PairFailReason::RateLimited))) if temp && !retried => {
                     retried = true;
                     self.clear_pairing(gen);
@@ -1388,12 +1411,20 @@ impl Peers {
             PairMode::Normal => {
                 self.audit.record(caller, "node.pair_begin", None, serde_json::json!({ "long": long })).await
             }
-            PairMode::TwinLink => {
-                let ttl = Duration::from_millis(expires_at_ms.saturating_sub(now_ms()));
-                self.spawn_twin_code_refresh(gen, match_id, ttl, Instant::now() + TWIN_CODE_TTL);
-                self.audit.record(caller, "node.twin_link_code", None, serde_json::json!({})).await;
+            PairMode::TwinLink | PairMode::MirrorLink => {
+                let now = now_ms();
+                let ttl = Duration::from_millis(registered_at_ms.saturating_sub(now));
+                let remaining = Duration::from_millis(code_expires.unwrap_or(now).saturating_sub(now));
+                self.spawn_link_code_refresh(gen, match_id, ttl, Instant::now() + remaining);
+                let action = if mode == PairMode::TwinLink {
+                    methods::NODE_TWIN_LINK_CODE
+                } else {
+                    methods::NODE_MIRROR_LINK_CODE
+                };
+                self.audit.record(caller, action, None, serde_json::json!({})).await;
             }
         }
+        let expires_at_ms = code_expires.unwrap_or(registered_at_ms);
         let link = format!("{hub_url}/pair#code={code}");
         Ok((NodePairBeginResult { code, expires_at_ms, link }, gen))
     }
@@ -1457,7 +1488,7 @@ impl Peers {
                         {
                             ps.phase = Phase::AwaitMatch { psk };
                             ps.updated = Instant::now();
-                            ps.expires_at_ms = Some(expires_at_ms);
+                            ps.expires_at_ms.get_or_insert(expires_at_ms);
                             let _ = tx.send(Ok(expires_at_ms));
                         }
                     }
@@ -1474,6 +1505,11 @@ impl Peers {
                         Phase::AwaitMatch { psk } | Phase::AwaitRegistered { psk, .. } => psk.clone(),
                         _ => return,
                     };
+                    if ps.expires_at_ms.is_some_and(|expires| expires <= now_ms()) {
+                        let ps = p.take().expect("pairing state present");
+                        self.note_pair_failure(&ps, PairFailureReason::Hub(PairFailReason::Timeout));
+                        return;
+                    }
                     let kp = self.identity.keypair();
                     match Handshake::pairing(Role::Responder, &kp, &psk) {
                         Ok(hs) => {
@@ -1598,9 +1634,13 @@ impl Peers {
         let name = record.as_ref().map(|r| r.name.clone()).unwrap_or_default();
         self.audit.record(&caller, "pair.completed", Some(&peer), serde_json::json!({ "name": name })).await;
         tracing::info!(peer = %peer, name = %name, "pairing completed");
-        if record.is_some_and(|r| r.kind == DeviceKind::Twin) {
+        let kind = record.map(|r| r.kind);
+        if kind == Some(DeviceKind::Twin) {
             self.audit.record(&caller, "twin.linked", Some(&peer), serde_json::json!({ "name": name })).await;
-            self.twin_event(SecurityEventKind::TwinLinked, &peer, &name, Some(&caller.device_id)).await;
+            self.link_security_event(SecurityEventKind::TwinLinked, &peer, &name, Some(&caller.device_id));
+        } else if kind == Some(DeviceKind::Mirror) {
+            self.audit.record(&caller, "mirror.source_linked", Some(&peer), serde_json::json!({})).await;
+            self.link_security_event(SecurityEventKind::MirrorSourceLinked, &peer, &name, Some(&caller.device_id));
         }
     }
 
@@ -2589,6 +2629,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mirror_codes_admit_only_mirror_devices() {
+        for kind in [DeviceKind::Web, DeviceKind::Cli, DeviceKind::Sdk, DeviceKind::Twin, DeviceKind::Daemon] {
+            assert_eq!(PairMode::MirrorLink.refusal(kind, true), Some(PairFailureReason::MirrorNotAllowed));
+        }
+        assert!(PairMode::MirrorLink.refusal(DeviceKind::Mirror, false).is_none());
+    }
+
+    #[tokio::test]
+    async fn mirror_code_expires_locally_even_if_hub_still_matches_it() {
+        let td = crate::testutil::TestDaemon::start().await;
+        let expires = now_ms().saturating_sub(1);
+        let peers = &td.ctx.peers;
+        *peers.pairing.lock().unwrap() = Some(PairState {
+            mode: PairMode::MirrorLink,
+            phase: Phase::AwaitMatch { psk: Zeroizing::new([0; 32]) },
+            caller: Caller::local_cli(),
+            updated: Instant::now(),
+            generation: 1,
+            expires_at_ms: Some(expires),
+        });
+        peers.on_control(Control::PairMatched { peer: "late-joiner".into(), role: PairRole::Host }).await;
+        assert!(peers.pairing.lock().unwrap().is_none());
+        assert_eq!(peers.pair_failure(expires).unwrap().reason.as_str(), "timeout");
+        assert!(peers.list().is_empty());
+        td.shutdown().await;
     }
 
     #[test]

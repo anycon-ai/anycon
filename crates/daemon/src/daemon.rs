@@ -108,6 +108,7 @@ pub struct Ctx {
     /// Twin 连接的 A 这一侧：Twin 设备的身份和长连接（§ 27）。
     pub twin_links: crate::twin_link::TwinLinks,
     pub sessions: Arc<Sessions>,
+    pub(crate) mirror_links: crate::mirror::link::Links,
     pub(crate) mirror_runs: crate::mirror::serve::runs::Registry,
     pub blobs: Arc<Blobs>,
     pub workspace: Arc<Workspace>,
@@ -330,6 +331,7 @@ impl Daemon {
             twin: Default::default(),
             twin_links: Default::default(),
             sessions: sessions.clone(),
+            mirror_links: Default::default(),
             mirror_runs: Default::default(),
             blobs,
             workspace: workspace.clone(),
@@ -351,6 +353,7 @@ impl Daemon {
         });
         sessions.bind_twin(&ctx);
         ctx.twin_links.start(&ctx).await;
+        ctx.mirror_links.start(&ctx).await;
         let rpc = Rpc::new(ctx.clone());
 
         // 周期探测跳过有进行中会话的 agent；Weak 避免 Agents ↔ Sessions 互相持有
@@ -462,6 +465,7 @@ impl Daemon {
         self.ctx.extractor.wait_idle().await;
         self.ctx.preview.shutdown().await;
         tokio::join!(self.ctx.sessions.shutdown_all(), crate::mirror::serve::runs::shutdown_all(&self.ctx));
+        self.ctx.mirror_links.shutdown().await;
         // 摘掉 agent 进程时被扣留的 `result` 交给了队列，工作任务停之前把它们记进「经过」
         crate::todo_dispatch::flush_all_results(&self.ctx.sessions).await;
         for t in &self.tasks {

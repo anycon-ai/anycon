@@ -1,7 +1,7 @@
 //! 长期在线的多节点客户端 [`Client`]：一个设备身份、**一条** hub 连接，同时连多个节点——每个节点各自一个 Noise 传输
 //! （IK，本端是 initiator），各自握手、各自重连。
 //!
-//! - **请求**：[`Client::request`] 发 JSON-RPC 请求并等回应；节点的通知经 [`Client::subscribe`] 以 [`ClientEvent`] 带节点 id 推出来。
+//! - **请求**：[`Client::request`] 发 JSON-RPC 请求并等回应。节点通知优先交给该方法的接收者，其余以 [`ClientEvent`] 广播。
 //! - **节点上下线**：hub 的 `peer_online` / `peer_offline` / `undeliverable` 驱动。节点上线（或重新上线）就重新握手，下线就把该节点
 //!   的传输丢掉、未完成的请求以离线收场；在线状态由 [`Client::node_status`] 暴露。一个节点的通道出了问题（解不开密、被重置、
 //!   被退回的信封已不在保留缓冲里）只重来这一个节点的握手，不影响别的节点。
@@ -16,11 +16,13 @@
 //! 一个节点的收发复用 [`super::channel::NodeChannel`]（分片、重组、发送方流控），和单节点的 [`super::link`] 是同一套。
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anycon_crypto::{Handshake, Role};
-use anycon_protocol::{AuthFailReason, ClientInfo, Control, Envelope, Kind, RpcId, RpcMessage, RpcNotification};
+use anycon_protocol::{
+    AuthFailReason, ClientInfo, Control, DeviceKind, Envelope, Kind, RpcId, RpcMessage, RpcNotification,
+};
 use futures::{SinkExt, StreamExt};
 use rand::Rng;
 use serde::Serialize;
@@ -32,7 +34,8 @@ use super::channel::NodeChannel;
 use super::error::{ClientError, ErrorClass, Result};
 use super::hubws::{close_reason, ConnectFail, HubWs};
 use super::pairing::{
-    derive_secrets, finish_pairing, join_handshake, pair_state, parse_code_arg, rate_limit_wait, ACK_TIMEOUT,
+    derive_secrets, finish_pairing, join_handshake_checked, node_mismatch, pair_state_checked, parse_code_arg,
+    rate_limit_wait, ACK_TIMEOUT,
 };
 use super::state::{write_token_files, HubState, NodeEntry};
 use crate::flow::{RatePause, RETAIN_MAX_AGE};
@@ -98,13 +101,34 @@ pub enum ClientEvent {
     /// 这个节点的通道没了（下线、被重置、握手失败）。
     NodeOffline { node_id: String },
     /// 节点发来的通知。
-    Notification { node_id: String, notification: RpcNotification },
+    Notification { node_id: String, notification: Arc<RpcNotification> },
 }
 
 type Reply = oneshot::Sender<Result<Value>>;
+type OnSuccess = Box<dyn FnOnce(&Value) + Send>;
+type NotificationReceiver = Arc<dyn Fn(&str, RpcNotification) + Send + Sync>;
+
+type NotificationFilter = fn(&RpcNotification) -> bool;
+
+#[derive(Default)]
+struct NotificationRoutes {
+    receivers: Mutex<HashMap<&'static str, NotificationReceiver>>,
+    broadcast_filter: OnceLock<NotificationFilter>,
+}
+
+impl NotificationRoutes {
+    fn dispatch(&self, events: &broadcast::Sender<ClientEvent>, node_id: String, notification: RpcNotification) {
+        let receiver = self.receivers.lock().unwrap().get(notification.method.as_str()).cloned();
+        if let Some(receiver) = receiver {
+            receiver(&node_id, notification);
+        } else if self.broadcast_filter.get().is_none_or(|allow| allow(&notification)) {
+            let _ = events.send(ClientEvent::Notification { node_id, notification: Arc::new(notification) });
+        }
+    }
+}
 
 enum Cmd {
-    Request { node_id: String, method: String, params: Value, reply: Reply },
+    Request { node_id: String, method: String, params: Value, on_success: Option<OnSuccess>, reply: Reply },
     Pair { code: String, expect_node: Option<String>, reply: oneshot::Sender<Result<NodeEntry>> },
     RemoveNode { node_id: String, reply: oneshot::Sender<Result<bool>> },
     Shutdown { done: oneshot::Sender<()> },
@@ -117,12 +141,14 @@ struct SharedInner {
     statuses: HashMap<String, NodeStatus>,
     nodes: Vec<NodeEntry>,
     last_error: Option<String>,
+    revoked: bool,
 }
 
 struct Inner {
     cmd: mpsc::UnboundedSender<Cmd>,
     events: broadcast::Sender<ClientEvent>,
     shared: Arc<Mutex<SharedInner>>,
+    routes: Arc<NotificationRoutes>,
 }
 
 /// 长期在线的多节点客户端。`Clone` 出来的句柄共用同一个后台任务；最后一个句柄丢掉、或者调 [`Client::shutdown`]，
@@ -135,6 +161,15 @@ pub struct Client {
 impl Client {
     /// 以 `state`（设备身份和已配对节点）启动。立刻返回：连 hub、握手都在后台做，没有 token 的新身份不连 hub（等 [`Client::pair`]）。
     pub fn start(state: HubState, opts: ClientOptions) -> Result<Client> {
+        Self::start_with_routes(state, opts, |_| {})
+    }
+
+    /// 在启动接收循环前设置通知分流。
+    pub(crate) fn start_with_routes(
+        state: HubState,
+        opts: ClientOptions,
+        configure: impl FnOnce(&Client),
+    ) -> Result<Client> {
         state.check()?;
         let (cmd, rx) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
@@ -143,10 +178,20 @@ impl Client {
             statuses: state.nodes.iter().map(|n| (n.id.clone(), NodeStatus::Offline)).collect(),
             ..Default::default()
         }));
-        let actor =
-            Actor { state, opts, rx, events: events.clone(), shared: shared.clone(), shutdown_done: Vec::new() };
+        let routes = Arc::new(NotificationRoutes::default());
+        let actor = Actor {
+            state,
+            opts,
+            rx,
+            events: events.clone(),
+            shared: shared.clone(),
+            routes: routes.clone(),
+            shutdown_done: Vec::new(),
+        };
+        let client = Client { inner: Arc::new(Inner { cmd, events, shared, routes }) };
+        configure(&client);
         tokio::spawn(actor.run());
-        Ok(Client { inner: Arc::new(Inner { cmd, events, shared }) })
+        Ok(client)
     }
 
     /// 订阅事件（每个订阅者各收一份，只收订阅之后的）。
@@ -163,9 +208,50 @@ impl Client {
         params: impl Serialize,
         timeout: Duration,
     ) -> Result<Value> {
+        self.request_inner(node_id, method, params, timeout, None).await
+    }
+
+    /// 在读下一帧前提交成功应答关联的状态。回调不得等待。
+    pub(crate) async fn request_on_success(
+        &self,
+        node_id: &str,
+        method: &str,
+        params: impl Serialize,
+        timeout: Duration,
+        on_success: impl FnOnce(&Value) + Send + 'static,
+    ) -> Result<Value> {
+        self.request_inner(node_id, method, params, timeout, Some(Box::new(on_success))).await
+    }
+
+    /// 注册的方法由接收循环直接交给接收者，不进入广播。接收者不得等待。
+    pub(crate) fn route_notifications(
+        &self,
+        methods: &[&'static str],
+        receiver: impl Fn(&str, RpcNotification) + Send + Sync + 'static,
+    ) {
+        let receiver: NotificationReceiver = Arc::new(receiver);
+        let mut routes = self.inner.routes.receivers.lock().unwrap();
+        for &method in methods {
+            routes.insert(method, receiver.clone());
+        }
+    }
+
+    /// 约束未登记方法的广播；节点和 hub 的连接状态不经过此过滤。
+    pub(crate) fn filter_notification_broadcast(&self, allow: fn(&RpcNotification) -> bool) {
+        let _ = self.inner.routes.broadcast_filter.set(allow);
+    }
+
+    async fn request_inner(
+        &self,
+        node_id: &str,
+        method: &str,
+        params: impl Serialize,
+        timeout: Duration,
+        on_success: Option<OnSuccess>,
+    ) -> Result<Value> {
         let params = serde_json::to_value(params)?;
         let (reply, rx) = oneshot::channel();
-        let cmd = Cmd::Request { node_id: node_id.to_string(), method: method.to_string(), params, reply };
+        let cmd = Cmd::Request { node_id: node_id.to_string(), method: method.to_string(), params, on_success, reply };
         self.inner.cmd.send(cmd).map_err(|_| stopped())?;
         match tokio::time::timeout(timeout, rx).await {
             Err(_) => Err(ClientError::new(
@@ -214,12 +300,25 @@ impl Client {
         self.inner.shared.lock().unwrap().last_error.clone()
     }
 
+    pub(crate) fn is_revoked(&self) -> bool {
+        self.inner.shared.lock().unwrap().revoked
+    }
+
     /// 断开 hub 连接、结束后台任务；返回时已经结束。之后所有调用都报离线错误。
     pub async fn shutdown(&self) {
         let (done, rx) = oneshot::channel();
         if self.inner.cmd.send(Cmd::Shutdown { done }).is_ok() {
             let _ = rx.await;
         }
+    }
+}
+
+fn reply_success(reply: Reply, value: Value, on_success: Option<OnSuccess>) {
+    if !reply.is_closed() {
+        if let Some(on_success) = on_success {
+            on_success(&value);
+        }
+        let _ = reply.send(Ok(value));
     }
 }
 
@@ -232,6 +331,7 @@ fn stopped() -> ClientError {
 struct Queued {
     method: String,
     params: Value,
+    on_success: Option<OnSuccess>,
     reply: Reply,
 }
 
@@ -245,7 +345,7 @@ struct Handshaking {
 
 struct Ready {
     chan: NodeChannel,
-    pending: HashMap<u64, Reply>,
+    pending: HashMap<u64, (Reply, Option<OnSuccess>)>,
     next: u64,
 }
 
@@ -277,6 +377,7 @@ struct Actor {
     rx: mpsc::UnboundedReceiver<Cmd>,
     events: broadcast::Sender<ClientEvent>,
     shared: Arc<Mutex<SharedInner>>,
+    routes: Arc<NotificationRoutes>,
     /// 等关停完成的调用方：收尾（断开 hub 连接、清理状态）做完才通知它们。
     shutdown_done: Vec<oneshot::Sender<()>>,
 }
@@ -452,7 +553,15 @@ impl Actor {
     async fn pair_standalone(&mut self, code: &str, expect: Option<&str>) -> Result<NodeEntry> {
         let (mut waited, mut attempt) = (Duration::ZERO, 0u32);
         loop {
-            match pair_state(&mut self.state, self.opts.client.clone(), code, self.opts.ack_timeout).await {
+            match pair_state_checked(
+                &mut self.state,
+                self.opts.client.clone(),
+                code,
+                self.opts.ack_timeout,
+                expect.filter(|_| self.opts.client.kind == DeviceKind::Mirror),
+            )
+            .await
+            {
                 Ok(entry) => return self.after_pair(entry, expect),
                 Err(e) => {
                     let Some(d) = rate_limit_wait(&e, waited, attempt) else { return Err(e) };
@@ -501,14 +610,7 @@ impl Actor {
             self.state.nodes.retain(|n| n.id != entry.id);
             self.state.save()?;
             self.sync_nodes();
-            return Err(ClientError::new(
-                ErrorClass::NotPaired,
-                "node_mismatch",
-                format!(
-                    "the code paired with node {} but node {want} was expected; the pairing was discarded here",
-                    entry.id
-                ),
-            ));
+            return Err(node_mismatch(&entry.id, want));
         }
         self.sync_nodes();
         Ok(entry)
@@ -544,6 +646,7 @@ impl Actor {
             Ok(h) => {
                 let now = Instant::now();
                 self.set_error(None);
+                self.shared.lock().unwrap().revoked = false;
                 self.shared.lock().unwrap().hub_connected = true;
                 self.emit(ClientEvent::HubConnected);
                 let live = Live {
@@ -568,6 +671,7 @@ impl Actor {
                     }
                     ConnectFail::Other(_) => None,
                 };
+                self.shared.lock().unwrap().revoked = matches!(&fail, ConnectFail::Auth(AuthFailReason::Revoked));
                 let e = fail.into_error();
                 tracing::warn!(error = %e.message, "the client cannot connect to the hub");
                 self.set_error(Some(e.message));
@@ -585,6 +689,8 @@ impl Actor {
     /// 在一条认证好的连接上服务到它结束。
     async fn serve(&mut self, mut live: Live, deferred: Vec<Cmd>) -> Outcome {
         let outcome = self.serve_inner(&mut live, deferred).await;
+        self.shared.lock().unwrap().revoked =
+            matches!(&outcome, Outcome::Lost { code: Some(anycon_protocol::close_code::REVOKED), .. });
         // 连接结束：所有节点不可用，未完成的请求以离线收场
         let lost = match &outcome {
             Outcome::Shutdown => "the client was shut down".to_string(),
@@ -728,7 +834,7 @@ impl Actor {
             for s in live.sessions.values_mut() {
                 if let Session::Ready(r) = s {
                     r.chan.flow.expire(now, RETAIN_MAX_AGE);
-                    r.pending.retain(|_, reply| !reply.is_closed());
+                    r.pending.retain(|_, (reply, _)| !reply.is_closed());
                 }
             }
         }
@@ -773,7 +879,7 @@ impl Actor {
     /// 在长连接上处理一条命令。`Ok(true)` = 关停；`Err` = hub 连接坏了。
     async fn cmd_live(&mut self, live: &mut Live, cmd: Cmd) -> std::result::Result<bool, String> {
         match cmd {
-            Cmd::Request { node_id, method, params, reply } => {
+            Cmd::Request { node_id, method, params, on_success, reply } => {
                 if !self.state.nodes.iter().any(|n| n.id == node_id) {
                     let _ = reply.send(Err(not_paired_with(&node_id)));
                     return Ok(false);
@@ -788,9 +894,9 @@ impl Actor {
                             "the node is online but is not answering the handshake; still retrying",
                         )));
                     }
-                    Some(Session::Handshaking(h)) => h.waiting.push(Queued { method, params, reply }),
+                    Some(Session::Handshaking(h)) => h.waiting.push(Queued { method, params, on_success, reply }),
                     Some(Session::Ready(_)) => {
-                        self.send_request(live, &node_id, Queued { method, params, reply }).await?
+                        self.send_request(live, &node_id, Queued { method, params, on_success, reply }).await?
                     }
                 }
             }
@@ -817,7 +923,15 @@ impl Actor {
         let (psk, match_id) = derive_secrets(&code).await?;
         let kp = self.state.keypair().ok_or_else(|| ClientError::not_paired("this device has no key for the hub"))?;
         let used_token = self.state.token.clone();
-        let (mut transport, node_pub) = join_handshake(&mut live.h, &kp, &psk, match_id, &self.opts.client).await?;
+        let (mut transport, node_pub) = join_handshake_checked(
+            &mut live.h,
+            &kp,
+            &psk,
+            match_id,
+            &self.opts.client,
+            expect.filter(|_| self.opts.client.kind == DeviceKind::Mirror),
+        )
+        .await?;
         let entry =
             finish_pairing(&mut self.state, &mut live.h, &mut transport, node_pub, self.opts.ack_timeout).await?;
         let entry = self.after_pair(entry, expect)?;
@@ -980,16 +1094,17 @@ impl Actor {
                     self.shared.lock().unwrap().node_info.insert(id.clone(), info);
                 }
                 if let RpcId::Num(n) = resp.id {
-                    if let Some(tx) = r.pending.remove(&n) {
-                        let _ = tx.send(match resp.error {
-                            Some(e) => Err(ClientError::from_rpc(e)),
-                            None => Ok(resp.result.unwrap_or(Value::Null)),
-                        });
+                    if let Some((reply, on_success)) = r.pending.remove(&n) {
+                        if let Some(e) = resp.error {
+                            let _ = reply.send(Err(ClientError::from_rpc(e)));
+                        } else {
+                            reply_success(reply, resp.result.unwrap_or(Value::Null), on_success);
+                        }
                     }
                 }
             }
             Ok(Some(RpcMessage::Notification(n))) => {
-                self.emit(ClientEvent::Notification { node_id: id, notification: n });
+                self.routes.dispatch(&self.events, id, n);
             }
             Ok(_) => {}
         }
@@ -1096,7 +1211,7 @@ impl Actor {
                 false
             }
             Session::Ready(r) => {
-                for (_, reply) in r.pending {
+                for (_, (reply, _)) in r.pending {
                     let _ = reply.send(Err(err.clone()));
                 }
                 true
@@ -1138,7 +1253,7 @@ impl Actor {
         let msg = RpcMessage::request(id, q.method, q.params);
         match r.chan.encode_request(&msg, &h.device_id, &mut h.seq, rate).await {
             Ok(frames) => {
-                r.pending.insert(id, q.reply);
+                r.pending.insert(id, (q.reply, q.on_success));
                 send_frames(h, frames).await
             }
             Err(e) => {
@@ -1164,4 +1279,83 @@ async fn send_frames(h: &mut HubWs, frames: Vec<Vec<u8>>) -> std::result::Result
         h.ws.send(Message::Binary(b.into())).await.map_err(|e| format!("sending to the hub failed: {e}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! 无 socket 的多节点客户端收发夹具。复用线上驱动的应答回调和通知分流。
+
+    use super::*;
+
+    pub(crate) struct TestTransport {
+        node: String,
+        rx: mpsc::UnboundedReceiver<Cmd>,
+        routes: Arc<NotificationRoutes>,
+        shared: Arc<Mutex<SharedInner>>,
+        events: broadcast::Sender<ClientEvent>,
+    }
+
+    pub(crate) struct TestRequest {
+        pub(crate) method: String,
+        pub(crate) params: Value,
+        reply: Reply,
+        on_success: Option<OnSuccess>,
+    }
+
+    impl TestRequest {
+        pub(crate) fn reply(self, value: Value) {
+            reply_success(self.reply, value, self.on_success);
+        }
+
+        pub(crate) fn reject(self, error: anycon_protocol::RpcError) {
+            let _ = self.reply.send(Err(ClientError::from_rpc(error)));
+        }
+    }
+
+    impl TestTransport {
+        pub(crate) fn connected(node: &str) -> (Client, Self) {
+            let (cmd, rx) = mpsc::unbounded_channel();
+            let (events, _) = broadcast::channel(EVENT_CAPACITY);
+            let shared = Arc::new(Mutex::new(SharedInner {
+                statuses: HashMap::from([(node.to_string(), NodeStatus::Ready)]),
+                hub_connected: true,
+                ..SharedInner::default()
+            }));
+            let routes = Arc::new(NotificationRoutes::default());
+            let client = Client {
+                inner: Arc::new(Inner { cmd, events: events.clone(), shared: shared.clone(), routes: routes.clone() }),
+            };
+            (client, Self { node: node.to_string(), rx, shared, events, routes })
+        }
+
+        pub(crate) async fn next(&mut self) -> TestRequest {
+            let command =
+                tokio::time::timeout(Duration::from_secs(10), self.rx.recv()).await.expect("client request deadline");
+            let Some(Cmd::Request { node_id, method, params, on_success, reply }) = command else {
+                panic!("expected client request");
+            };
+            assert_eq!(node_id, self.node);
+            TestRequest { method, params, reply, on_success }
+        }
+
+        pub(crate) fn online(&self, online: bool) {
+            let status = if online { NodeStatus::Ready } else { NodeStatus::Offline };
+            self.shared.lock().unwrap().statuses.insert(self.node.clone(), status);
+            let event = if online {
+                ClientEvent::NodeReady { node_id: self.node.clone() }
+            } else {
+                ClientEvent::NodeOffline { node_id: self.node.clone() }
+            };
+            let _ = self.events.send(event);
+        }
+
+        pub(crate) fn auth_revoked(&self) {
+            self.shared.lock().unwrap().revoked = true;
+        }
+
+        pub(crate) fn notify(&self, method: &str, params: Value) {
+            let notification = RpcNotification { jsonrpc: "2.0".into(), method: method.into(), params };
+            self.routes.dispatch(&self.events, self.node.clone(), notification);
+        }
+    }
 }

@@ -98,7 +98,7 @@ async fn rejection(td: &TestDaemon, client: &mut TestClient, method: &str, p: Va
 }
 
 async fn next(client: &mut TestClient) -> RpcNotification {
-    client.wait_notification(WAIT, |_| true).await.expect("mirror notice")
+    client.wait_notification(WAIT, |n| n.method != MIRROR_STATUS_CHANGED).await.expect("mirror run notice")
 }
 
 async fn event(client: &mut TestClient, kind: &str) -> Value {
@@ -558,8 +558,14 @@ async fn ownership_resume_forget_and_revoke_survive_the_lifecycle() {
     assert_eq!(rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN_B)).await["resumed"], true);
     assert_eq!(td.fake.spawns.lock().unwrap().last().unwrap().resume.as_ref(), Some(&resume));
     let handle = td.fake.last_handle();
+    rpc(&td, &mut b, MIRROR_SEND, input(RUN, 1, "ws Write {}")).await;
+    assert_eq!(next(&mut b).await.method, MIRROR_CALL);
     std::fs::write(dir.join("keep"), "data").unwrap();
     rpc(&td, &mut human, NODE_REVOKE_DEVICE, json!({"device_id":"b"})).await;
+    assert!(
+        b.drain_now().iter().all(|n| n.method != MIRROR_EVENT),
+        "revocation must not send turn_done or exited ahead of the hub close"
+    );
     tokio::time::timeout(WAIT, handle.closed()).await.unwrap();
     assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 1);
     assert!(td.ctx.clients.by_device("b").is_none());
@@ -790,7 +796,7 @@ async fn stored_run_capacity_never_evicts_a_live_process() {
 
 #[tokio::test]
 async fn new_run_rate_limit_exempts_resume() {
-    let (td, _, mut b) = fake_fixture(MirrorLimits { new_runs_per_minute: 1, ..Default::default() }).await;
+    let (td, _, mut b) = fake_fixture(MirrorLimits { new_runs_per_window: 1, ..Default::default() }).await;
     rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await;
     rejection(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN_B), "rate_limited").await;
     rpc(&td, &mut b, MIRROR_SHUTDOWN, json!({"run_id":RUN})).await;
@@ -802,7 +808,7 @@ async fn new_run_rate_limit_exempts_resume() {
 
 #[tokio::test]
 async fn spawn_rate_limit_counts_new_and_resumed_runs_per_device() {
-    let (td, mut human, mut b) = fake_fixture(MirrorLimits { spawns_per_minute: 3, ..Default::default() }).await;
+    let (td, mut human, mut b) = fake_fixture(MirrorLimits { spawns_per_window: 3, ..Default::default() }).await;
     assert_eq!(rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await["resumed"], false);
     for _ in 0..2 {
         assert_eq!(rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await["resumed"], true);
@@ -1093,7 +1099,7 @@ async fn repeated_attach_is_bounded_across_runs_when_the_connection_is_not_readi
         expect_title(&mut b, RUN, 1, &text).await;
     }
     expect_title(&mut b, RUN_B, 1, &text).await;
-    assert!(b.drain_now().is_empty());
+    assert!(b.drain_now().into_iter().all(|n| n.method == MIRROR_STATUS_CHANGED));
     assert_eq!(b.handle.mirror_backlog_bytes(RUN), 0);
     assert_eq!(b.handle.mirror_backlog_bytes(RUN_B), 0);
     td.shutdown().await;
@@ -1118,7 +1124,7 @@ async fn repeated_attach_is_bounded_for_one_run_when_the_connection_is_not_readi
         assert!(b.handle.mirror_backlog_bytes(RUN) <= 2 * limit + one_notice);
     }
     assert_eq!(td.mirror_outbox_stats(RUN), Some((true, 0)));
-    assert_eq!(b.drain_now().len(), 3);
+    assert_eq!(b.drain_now().into_iter().filter(|n| n.method != MIRROR_STATUS_CHANGED).count(), 3);
     assert_eq!(b.handle.mirror_backlog_bytes(RUN), 0);
     td.shutdown().await;
 }

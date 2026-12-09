@@ -566,7 +566,7 @@ pub trait AgentHandle: Send {
     async fn set_settings(&mut self, settings: &SessionSettings) -> Result<SettingsApply>;
 
     /// 中断当前 turn，不杀进程。幂等。
-    /// 调用方可能在完成前丢弃此 future（例如镜像驱动收到这一轮自行结束的事件时），此后句柄必须仍然可用，取消必须要么完整发出、要么没有发出。
+    /// 镜像驱动在运行仍存活时会继续等待此操作，直到取消宽限期结束。
     async fn cancel(&mut self) -> Result<()>;
 
     /// 关闭进程（idle 超时、删除、daemon 退出）。先礼后兵：SIGINT → 5 秒 → SIGKILL。

@@ -234,6 +234,7 @@ export const METHODS = {
   MIRROR_EVENT: 'mirror.event',
   MIRROR_CALL: 'mirror.call',
   MIRROR_CALL_CANCEL: 'mirror.call_cancel',
+  MIRROR_STATUS_CHANGED: 'mirror.status_changed',
   MIRROR_SCOPE_GET: 'mirror.scope_get',
   MIRROR_SCOPE_SET: 'mirror.scope_set',
   MIRROR_LINK: 'mirror.link',

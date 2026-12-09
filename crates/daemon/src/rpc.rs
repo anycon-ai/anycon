@@ -200,8 +200,18 @@ impl Rpc {
             methods::MIRROR_RESULT => ok(mirror::runs::result(c, caller, mirror_params(p)?)?),
             methods::MIRROR_ATTACH => ok(mirror::runs::attach(c, caller, client, mirror_params(p)?)?),
             methods::MIRROR_ACK => ok(mirror::runs::ack(c, caller, mirror_params(p)?)?),
-            methods::NODE_MIRROR_LINK_CODE | methods::MIRROR_LINK | methods::MIRROR_LINKS | methods::MIRROR_UNLINK => {
-                Err(crate::mirror::not_implemented())
+            methods::NODE_MIRROR_LINK_CODE => ok(c.peers.mirror_link_code(caller).await?),
+            methods::MIRROR_LINK => {
+                crate::mirror::link::local_human(caller)?;
+                ok(Box::pin(c.mirror_links.link(c, caller, mirror_params(p)?)).await?)
+            }
+            methods::MIRROR_LINKS => {
+                crate::mirror::link::human(caller)?;
+                ok(c.mirror_links.links(c).await?)
+            }
+            methods::MIRROR_UNLINK => {
+                crate::mirror::link::human(caller)?;
+                ok(Box::pin(c.mirror_links.unlink(c, caller, mirror_params(p)?)).await?)
             }
             methods::TWIN_GET => {
                 let p: anycon_protocol::TwinGetParams = params(p)?;
@@ -324,17 +334,22 @@ impl Rpc {
                     c.peers.revoke(&id, Some(caller.device_id.as_str())).await?
                 };
                 c.audit.record(caller, "node.revoke_device", Some(&id), json!({ "hub_notified": hub_notified })).await;
-                // 吊销一台 Twin 设备 = 这一条 Twin 连接没了：同样告诉所有已配对设备、记审计（§ 27.2）
-                if let Some(row) = record.filter(|r| r.kind == anycon_protocol::DeviceKind::Twin) {
-                    c.audit.record(caller, "twin.unlinked", Some(&id), json!({ "name": row.name })).await;
-                    c.peers
-                        .twin_event(
-                            anycon_protocol::SecurityEventKind::TwinUnlinked,
-                            &id,
-                            &row.name,
-                            Some(caller.device_id.as_str()),
-                        )
-                        .await;
+                if let Some(row) = record {
+                    use anycon_protocol::{DeviceKind, SecurityEventKind};
+                    let event = match row.kind {
+                        DeviceKind::Twin => {
+                            c.audit.record(caller, "twin.unlinked", Some(&id), json!({ "name": row.name })).await;
+                            Some(SecurityEventKind::TwinUnlinked)
+                        }
+                        DeviceKind::Mirror => {
+                            c.audit.record(caller, "mirror.source_unlinked", Some(&id), json!({})).await;
+                            Some(SecurityEventKind::MirrorSourceUnlinked)
+                        }
+                        _ => None,
+                    };
+                    if let Some(event) = event {
+                        c.peers.link_security_event(event, &id, &row.name, Some(&caller.device_id));
+                    }
                 }
                 ok(Empty {})
             }
@@ -1054,7 +1069,7 @@ impl Rpc {
         let c = &self.ctx;
         NodeInfo {
             mirror_source: mirror::scope::source_enabled(&c.config.get()),
-            mirror_target: false,
+            mirror_target: true,
             transport: Some(c.config.get().transport.clone()),
             node_id: self.node_id(),
             name: c.config.get().node_name(),
@@ -1066,7 +1081,7 @@ impl Rpc {
             workspace_roots: c.workspace.roots_info(),
             capabilities: NodeCapabilities {
                 mirror_source: true,
-                mirror_target: false,
+                mirror_target: true,
                 workspace: true,
                 fs: true,
                 search: true,

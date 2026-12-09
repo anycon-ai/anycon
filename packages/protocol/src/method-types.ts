@@ -382,6 +382,7 @@ export interface NotificationMethods {
   'mirror.event': { params: MirrorEventNotice }
   'mirror.call': { params: MirrorCall }
   'mirror.call_cancel': { params: MirrorCallCancel }
+  'mirror.status_changed': { params: Empty }
   'mirror.changed': { params: Empty }
   'twin.changed': { params: TwinChanged }
   'twin.question': { params: TwinQuestionNotice }

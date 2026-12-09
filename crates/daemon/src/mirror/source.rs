@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anycon_agent_api::{AgentEvent, PermissionDecision, SettingsApply};
 use anycon_protocol::{AgentIssue, AgentStatus, ModelInfo, SessionSettings, TurnDoneReason, Usage};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::{CallResult, ToolCall};
 use crate::wstools::ToolSpec;
@@ -92,6 +92,12 @@ pub enum Refusal {
     /// 源上的 agent 不可用。
     #[error("agent_not_ready")]
     AgentNotReady,
+    /// 同一运行已在处理其他请求。
+    #[error("busy")]
+    Busy,
+    /// 该连接的拉起次数已到上限。
+    #[error("rate_limited")]
+    RateLimited,
 }
 
 /// 源操作错误。不把会话内容放进错误或日志。
@@ -100,6 +106,9 @@ pub enum SourceError {
     /// 运行或连接已经丢失。
     #[error("mirror source offline")]
     Offline,
+    /// hub 拒绝了已被吊销的镜像设备身份。
+    #[error("mirror device revoked")]
+    Revoked,
     /// 源按范围或额度拒绝了请求。
     #[error("{0}")]
     Rejected(Refusal),
@@ -156,19 +165,93 @@ impl From<AgentEvent> for SourceEvent {
     }
 }
 
+/// 每个运行专属的事件接收端。
+pub struct SourceEvents(EventReceiver);
+
+enum EventReceiver {
+    #[cfg(any(test, feature = "testing"))]
+    Local(mpsc::Receiver<SourceEvent>, u64),
+    Network(super::link::RunEvents),
+}
+
+impl SourceEvents {
+    pub(crate) fn network(events: super::link::RunEvents) -> Self {
+        Self(EventReceiver::Network(events))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match &self.0 {
+            #[cfg(any(test, feature = "testing"))]
+            EventReceiver::Local(events, _) => events.len(),
+            EventReceiver::Network(events) => events.len(),
+        }
+    }
+
+    // 已取走和已入队的位置。断流时被丢弃的尾部不会进入下一条流。
+    pub(crate) fn positions(&self) -> (u64, u64) {
+        match &self.0 {
+            #[cfg(any(test, feature = "testing"))]
+            EventReceiver::Local(events, consumed) => (*consumed, *consumed + events.len() as u64),
+            EventReceiver::Network(events) => events.positions(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_closed(&self) -> bool {
+        match &self.0 {
+            EventReceiver::Local(events, _) => events.is_closed(),
+            EventReceiver::Network(events) => events.is_closed(),
+        }
+    }
+
+    pub(crate) fn try_recv(&mut self) -> Result<SourceEvent, mpsc::error::TryRecvError> {
+        match &mut self.0 {
+            #[cfg(any(test, feature = "testing"))]
+            EventReceiver::Local(events, consumed) => {
+                let event = events.try_recv()?;
+                *consumed += 1;
+                Ok(event)
+            }
+            EventReceiver::Network(events) => events.try_recv(),
+        }
+    }
+
+    /// 等待一个事件。事件流断开时返回 `None`。
+    pub async fn recv(&mut self) -> Option<SourceEvent> {
+        match &mut self.0 {
+            #[cfg(any(test, feature = "testing"))]
+            EventReceiver::Local(events, consumed) => {
+                let event = events.recv().await?;
+                *consumed += 1;
+                Some(event)
+            }
+            EventReceiver::Network(events) => events.recv().await,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl From<mpsc::Receiver<SourceEvent>> for SourceEvents {
+    fn from(events: mpsc::Receiver<SourceEvent>) -> Self {
+        Self(EventReceiver::Local(events, 0))
+    }
+}
+
 /// 运行的控制端和专属接收端。
 pub struct StartedRun {
     /// 本次运行的控制接口。
     pub run: Arc<dyn SourceRun>,
     /// 来自源的事件。关闭表示源离线。
-    pub events: mpsc::UnboundedReceiver<SourceEvent>,
+    pub events: SourceEvents,
+    /// 撤掉运行时独立于事件队列通知句柄，避免消费失效的工作区调用。
+    pub disconnected: Option<watch::Receiver<bool>>,
 }
 
 /// 同一个节点提供的 agent 和运行。
 #[async_trait::async_trait]
 pub trait MirrorSource: Send + Sync {
     /// 获取本连接范围内各 agent 的可用性、模型和思考等级。
-    async fn status(&self) -> SourceResult<Vec<SourceAgent>>;
+    async fn status(&self, refresh: bool) -> SourceResult<Vec<SourceAgent>>;
     /// 启动或续接。保持后续事件有序，项目节点自行公布续接句柄。
     async fn spawn(&self, req: SourceSpawn) -> SourceResult<StartedRun>;
 }

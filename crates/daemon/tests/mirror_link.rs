@@ -1,0 +1,873 @@
+//! 真 hub 与两个 daemon 上的镜像连接、工具调用、范围和恢复。
+
+use std::path::Path;
+use std::time::Duration;
+
+use anycon_crypto::{derive_pair_secrets, Keypair};
+use anycon_daemon::client::HubState;
+use anycon_daemon::notify::testing::Recorder;
+use anycon_daemon::testutil::{eventually, FakeWeb, TestClient, TestDaemon};
+use anycon_protocol::*;
+use serde_json::{json, Value};
+
+mod common;
+use common::{
+    hub::{account, HubProxy, TestHub},
+    Schemas,
+};
+
+const WAIT: Duration = Duration::from_secs(30);
+const PUSH_WAIT: Duration = Duration::from_secs(8);
+
+struct World {
+    hub: TestHub,
+    proxy: Option<HubProxy>,
+    a: TestDaemon,
+    b: TestDaemon,
+    a_web: FakeWeb,
+    b_web: FakeWeb,
+    source: TestClient,
+    target: TestClient,
+    node: String,
+}
+
+impl World {
+    async fn start(proxy: bool) -> Self {
+        let hub = TestHub::start().await;
+        let proxy = if proxy { Some(HubProxy::start(&hub).await) } else { None };
+        let b_url = proxy.as_ref().map_or_else(|| hub.url(), HubProxy::url);
+        let a = TestDaemon::start_mirror_serve_hub(&[], Some(&hub.url())).await;
+        let b = TestDaemon::start_full(&[("permissions.allow_dangerous_modes", "true")], false, Some(&b_url)).await;
+        let mut a_web = account(&hub, &a, WAIT).await;
+        let mut b_web = account(&hub, &b, WAIT).await;
+        a_web.ik().await.expect("A setup device establishes its encrypted session");
+        b_web.ik().await.expect("B setup device establishes its encrypted session");
+        let node = a.ctx.identity.device_id().unwrap();
+        let source = a.client("source");
+        let target = b.client("target");
+        Self { hub, proxy, a, b, a_web, b_web, source, target, node }
+    }
+
+    async fn code(&mut self) -> NodeMirrorLinkCodeResult {
+        let raw: Value = self.source.call(&self.a, methods::NODE_MIRROR_LINK_CODE, json!({})).await.unwrap();
+        Schemas::load().check("NodeMirrorLinkCodeResult", &raw, methods::NODE_MIRROR_LINK_CODE);
+        serde_json::from_value(raw).unwrap()
+    }
+
+    async fn link(&mut self) -> MirrorLink {
+        let code = self.code().await;
+        let raw: Value = self
+            .target
+            .call(
+                &self.b,
+                methods::MIRROR_LINK,
+                json!({
+                    "code": code.code, "node_id": self.node, "confirm": "unused secret"
+                }),
+            )
+            .await
+            .unwrap();
+        Schemas::load().check("MirrorLink", &raw, methods::MIRROR_LINK);
+        serde_json::from_value(raw).unwrap()
+    }
+
+    async fn links(&mut self) -> Vec<MirrorLink> {
+        let links: MirrorLinksResult = self.target.call(&self.b, methods::MIRROR_LINKS, json!({})).await.unwrap();
+        links.links
+    }
+
+    fn device(&self) -> String {
+        HubState::load(&self.b.paths.mirror_dir(), &self.hub.url()).device_id.unwrap()
+    }
+
+    fn agent(&self) -> String {
+        format!("mock@{}", self.node)
+    }
+
+    async fn scope(&mut self, settings: Value) {
+        let mut settings = settings;
+        settings["requester"] = json!(self.device());
+        let _: anycon_protocol::MirrorScope =
+            self.source.call(&self.a, methods::MIRROR_SCOPE_SET, settings).await.unwrap();
+    }
+
+    async fn agent_list(&mut self) -> AgentListResult {
+        self.target.call(&self.b, methods::AGENT_LIST, json!({})).await.unwrap()
+    }
+
+    async fn wait_agent(&mut self, issue: Option<&str>, step: &str) -> AgentInfo {
+        let id = self.agent();
+        self.wait_agent_where(step, |agent| {
+            agent.id == id
+                && match issue {
+                    Some(code) => agent.issue.as_ref().is_some_and(|issue| issue.code == code),
+                    None => agent.status == AgentStatus::Ready,
+                }
+        })
+        .await
+    }
+
+    async fn wait_agent_where(&mut self, step: &str, ready: impl Fn(&AgentInfo) -> bool) -> AgentInfo {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let Some(agent) = self.agent_list().await.agents.into_iter().find(&ready) {
+                    return agent;
+                }
+                self.target.wait_notification(WAIT, |note| note.method == methods::AGENT_CHANGED).await.expect(step);
+            }
+        })
+        .await
+        .expect(step)
+    }
+
+    async fn open(&mut self) {
+        self.link().await;
+        self.scope(json!({"agents":["mock"]})).await;
+        self.wait_agent(None, "initial scope exposes the ready mirror agent on B").await;
+    }
+
+    async fn session(&mut self, mode: &str) -> SessionSummary {
+        let path = self.b.workspace.join("project");
+        if !path.exists() {
+            let _: Project = self
+                .target
+                .call(
+                    &self.b,
+                    methods::WORKSPACE_CREATE,
+                    json!({
+                        "name":"project","git_init":false
+                    }),
+                )
+                .await
+                .unwrap();
+        }
+        let s: SessionSummary = self
+            .target
+            .call(
+                &self.b,
+                methods::SESSION_CREATE,
+                json!({
+                    "agent":self.agent(),"project":"project","settings":{"mode":mode}
+                }),
+            )
+            .await
+            .unwrap();
+        let _: Empty = self.target.call(&self.b, methods::SESSION_WATCH, json!({"session_id":s.id})).await.unwrap();
+        s
+    }
+
+    async fn send(&mut self, session: &SessionSummary, id: &str, content: &str) {
+        let _: SessionSendResult = self
+            .target
+            .call(
+                &self.b,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":session.id,"message_id":id,"content":content
+                }),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn permission(&mut self, session: &SessionSummary, step: &str) -> PermissionRequest {
+        let note = self
+            .target
+            .wait_notification(WAIT, |note| {
+                note.method == methods::PERMISSION_REQUEST && note.params["session_id"] == session.id
+            })
+            .await
+            .expect(step);
+        serde_json::from_value(note.params).unwrap()
+    }
+
+    async fn allow(&mut self, request: &PermissionRequest) {
+        let _: Empty = self
+            .target
+            .call(
+                &self.b,
+                methods::PERMISSION_RESPOND,
+                json!({
+                    "request_id":request.request_id,"option_id":"allow"
+                }),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn status(&mut self, session: &SessionSummary, status: SessionStatus, wait: Duration, step: &str) {
+        tokio::time::timeout(wait, async {
+            loop {
+                let current: SessionSummary =
+                    self.target.call(&self.b, methods::SESSION_GET, json!({"session_id":session.id})).await.unwrap();
+                if current.status == status {
+                    return;
+                }
+                self.target
+                    .wait_notification(WAIT, |note| {
+                        note.method == methods::SESSION_CHANGED && note.params["session_id"] == session.id
+                    })
+                    .await
+                    .expect(step);
+            }
+        })
+        .await
+        .expect(step);
+    }
+
+    async fn history(&mut self, session: &SessionSummary) -> Vec<Event> {
+        let history: SessionHistoryResult = self
+            .target
+            .call(
+                &self.b,
+                methods::SESSION_HISTORY,
+                json!({
+                    "session_id":session.id
+                }),
+            )
+            .await
+            .unwrap();
+        history.events.into_iter().map(|event| event.event).collect()
+    }
+
+    async fn online(&mut self, online: bool, step: &str) {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if self.links().await.first().is_some_and(|link| link.online == online) {
+                    return;
+                }
+                self.target.wait_notification(WAIT, |note| note.method == methods::MIRROR_CHANGED).await.expect(step);
+            }
+        })
+        .await
+        .expect(step);
+    }
+
+    async fn revoke(&mut self) {
+        let device = self.device();
+        let _: Empty =
+            self.source.call(&self.a, methods::NODE_REVOKE_DEVICE, json!({"device_id":device})).await.unwrap();
+        tokio::time::timeout(
+            PUSH_WAIT,
+            self.a_web.next_note(|note| {
+                note.method == methods::NODE_SECURITY_EVENT && note.params["kind"] == "mirror_source_unlinked"
+            }),
+        )
+        .await
+        .expect("A broadcasts mirror_source_unlinked after revocation");
+    }
+
+    async fn stop(self) {
+        self.b.shutdown().await;
+        self.a.shutdown().await;
+    }
+}
+
+fn tool_count(history: &[Event], name: &str) -> usize {
+    let calls: Vec<_> = history
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolCall { id, name: tool, .. } if id.starts_with("anycon_ws_") && tool == name => Some(id),
+            _ => None,
+        })
+        .collect();
+    for call in &calls {
+        assert_eq!(
+            history
+                .iter()
+                .filter(|event| matches!(event, Event::ToolResult { id, is_error: false, .. } if id == *call))
+                .count(),
+            1
+        );
+    }
+    calls.len()
+}
+
+fn no_file_below(dir: &Path, name: &str) -> bool {
+    std::fs::read_dir(dir).map_or(true, |mut entries| {
+        entries.all(|entry| {
+            let entry = entry.unwrap();
+            entry.file_name() != name && (!entry.file_type().unwrap().is_dir() || no_file_below(&entry.path(), name))
+        })
+    })
+}
+
+#[tokio::test]
+async fn link_scope_tools_and_unlink() {
+    let mut w = World::start(false).await;
+    let before = w.agent_list().await;
+    let link = w.link().await;
+    assert_eq!(link.node_id, w.node);
+    assert!(!link.fingerprint.is_empty());
+    assert!(link.online && link.status.as_ref().unwrap().agents.is_empty());
+    assert_eq!(w.links().await, [link]);
+    let changed = w
+        .target
+        .wait_notification(WAIT, |note| note.method == methods::MIRROR_CHANGED)
+        .await
+        .expect("B broadcasts mirror.changed after linking");
+    Schemas::load().check("Empty", &changed.params, methods::MIRROR_CHANGED);
+    let id = w.device();
+    assert_eq!(w.a.ctx.peers.record(&id).unwrap().kind, DeviceKind::Mirror);
+    let scope: MirrorScopeGetResult =
+        w.source.call(&w.a, methods::MIRROR_SCOPE_GET, json!({"requester":id})).await.unwrap();
+    assert!(scope.scope.agents.is_empty());
+    for (web, kind, subject) in
+        [(&mut w.a_web, "mirror_source_linked", &id), (&mut w.b_web, "mirror_target_linked", &w.node)]
+    {
+        let event = tokio::time::timeout(
+            PUSH_WAIT,
+            web.next_note(|note| note.method == methods::NODE_SECURITY_EVENT && note.params["kind"] == kind),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("setup device receives {kind} after linking"));
+        assert_eq!(event.params["device_id"], json!(subject));
+    }
+    let a_audit = w.a.ctx.audit.query(None, None, 100).await;
+    assert!(a_audit.iter().any(|a| a.action == methods::NODE_MIRROR_LINK_CODE && a.detail == json!({})));
+    assert!(a_audit.iter().any(|a| a.action == "pair.completed" && a.target.as_deref() == Some(id.as_str())));
+    let b_audit = w.b.ctx.audit.query(None, None, 100).await;
+    assert!(b_audit.iter().any(|a| a.action == methods::MIRROR_LINK
+        && a.target.as_deref() == Some(w.node.as_str())
+        && a.detail == json!({})));
+    assert_eq!(w.agent_list().await, before);
+    w.scope(json!({"agents":["mock"]})).await;
+    let agent = tokio::time::timeout(PUSH_WAIT, w.wait_agent(None, "scope push adds the agent"))
+        .await
+        .expect("scope push adds the agent");
+    assert_eq!(agent.host.unwrap().node_id, w.node);
+    let during = w.agent_list().await;
+    assert_eq!(during.agents.into_iter().filter(|a| a.id != agent.id).collect::<Vec<_>>(), before.agents);
+    assert_ne!(during.etag, before.etag);
+
+    let mut last = None;
+    for (mode, file) in [("bypass", "bypass-file"), ("default", "approved-file")] {
+        let session = w.session(mode).await;
+        w.send(
+            &session,
+            "write",
+            &format!(
+                "ws Write {}\nws Shell {}",
+                json!({"file_path":file,"content":"from mirror"}),
+                json!({"command":"echo mirror-shell"}),
+            ),
+        )
+        .await;
+        if mode == "default" {
+            let request = w.permission(&session, "B requests approval for Write").await;
+            assert!(!w.b.workspace.join("project").join(file).exists());
+            w.allow(&request).await;
+            let request = w.permission(&session, "B requests approval for Shell after Write").await;
+            w.allow(&request).await;
+        }
+        w.status(&session, SessionStatus::Idle, WAIT, "workspace tools complete their turn").await;
+        assert_eq!(std::fs::read_to_string(w.b.workspace.join("project").join(file)).unwrap(), "from mirror");
+        assert!(no_file_below(&w.a.workspace, file));
+        assert!(no_file_below(&w.a.paths.mirror_dir().join("runs"), file));
+        let history = w.history(&session).await;
+        assert_eq!(tool_count(&history, "Write"), 1);
+        assert_eq!(tool_count(&history, "Shell"), 1);
+        assert_eq!(
+            history.iter().filter(|e| matches!(e, Event::TurnDone { reason: TurnDoneReason::Completed, .. })).count(),
+            1
+        );
+        last = Some(session);
+    }
+    let list: SessionListResult = w.source.call(&w.a, methods::SESSION_LIST, json!({})).await.unwrap();
+    assert!(list.sessions.is_empty());
+    w.scope(json!({"paused":true})).await;
+    tokio::time::timeout(PUSH_WAIT, w.wait_agent(Some("source_paused"), "pause push marks the mirror agent paused"))
+        .await
+        .expect("pause push updates the agent");
+    w.scope(json!({"paused":false})).await;
+    tokio::time::timeout(PUSH_WAIT, w.wait_agent(None, "resume push makes the mirror agent ready again"))
+        .await
+        .expect("scope push restores the agent");
+
+    let session = last.unwrap();
+    w.scope(json!({"agents":[]})).await;
+    w.status(&session, SessionStatus::Interrupted, PUSH_WAIT, "scope removal push interrupts the session").await;
+    assert_eq!(w.agent_list().await, before);
+    w.scope(json!({"agents":["mock"]})).await;
+    tokio::time::timeout(PUSH_WAIT, w.wait_agent(None, "restoring the scope registers a ready mirror agent"))
+        .await
+        .expect("scope push restores the agent");
+    w.send(&session, "restored", "hello after restoring the scope").await;
+    w.status(&session, SessionStatus::Idle, WAIT, "the turn completes after restoring the scope").await;
+
+    let _: Empty = w.target.call(&w.b, methods::MIRROR_UNLINK, json!({"node_id":w.node})).await.unwrap();
+    w.status(&session, SessionStatus::Interrupted, WAIT, "unlink interrupts the previously idle session").await;
+    assert_eq!(tool_count(&w.history(&session).await, "Write"), 1);
+    let error = w
+        .target
+        .call::<Value>(
+            &w.b,
+            methods::SESSION_SEND,
+            json!({
+                "session_id":session.id,"message_id":"removed","content":"hello"
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.stable_code(), Some(ErrorCode::AgentUnavailable));
+    assert!(w.links().await.is_empty());
+    assert_eq!(w.agent_list().await, before);
+    assert!(w.a.ctx.peers.record(&id).is_some());
+    let remote_runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mirror_runs WHERE requester = ?")
+        .bind(&id)
+        .fetch_one(w.a.ctx.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(remote_runs, 0, "unlink best-effort forget succeeded while A was online");
+    let event = tokio::time::timeout(
+        PUSH_WAIT,
+        w.b_web.next_note(|note| {
+            note.method == methods::NODE_SECURITY_EVENT && note.params["kind"] == "mirror_target_unlinked"
+        }),
+    )
+    .await
+    .expect("B broadcasts mirror_target_unlinked after unlink");
+    assert_eq!(event.params["device_id"], w.node);
+    // unlink 只从 B 忘掉连接，保存的镜像身份仍可用来识别 A 上被吊销的设备。
+    w.revoke().await;
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn pairing_checks_node_codes_and_human_callers() {
+    let mut w = World::start(false).await;
+    let before = anycon_daemon::util::now_ms();
+    let code = w.code().await;
+    assert_eq!(code.code.len(), 19);
+    assert!((before + 600_000..before + 610_000).contains(&code.expires_ms));
+    let args = json!({"code":code.code,"node_id":w.node});
+    let remote = w.b_web.call_raw(methods::MIRROR_LINK, args.clone()).await.unwrap_err();
+    assert_eq!(remote.stable_code(), Some(ErrorCode::Forbidden));
+    assert_eq!(remote.data.unwrap().reason.as_deref(), Some("local_only"));
+    let mut twin = w.b.twin_device_client("test-twin", "twin").await;
+    let mut mcp = w.b.client("mcp");
+    let _: Value = mcp.call(&w.b, anycon_daemon::local_methods::SET_CLIENT, json!({"client":"mcp"})).await.unwrap();
+    for client in [&mut twin, &mut mcp] {
+        for method in
+            [methods::NODE_MIRROR_LINK_CODE, methods::MIRROR_LINK, methods::MIRROR_LINKS, methods::MIRROR_UNLINK]
+        {
+            let e = client.call::<Value>(&w.b, method, args.clone()).await.unwrap_err();
+            assert_eq!(e.stable_code(), Some(ErrorCode::Forbidden), "{method}");
+        }
+    }
+
+    let error = w
+        .target
+        .call::<Value>(
+            &w.b,
+            methods::MIRROR_LINK,
+            json!({
+                "code":code.code,"node_id":"wrong-node"
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.data.unwrap().reason.as_deref(), Some("node_mismatch"));
+    assert!(w.links().await.is_empty());
+    assert!(HubState::load(&w.b.paths.mirror_dir(), &w.hub.url()).nodes.is_empty());
+    assert!(!w.a.ctx.peers.list().iter().any(|device| device.kind == DeviceKind::Mirror));
+
+    let replaced = w.code().await;
+    let twin_code: NodeTwinLinkCodeResult = w.source.call(&w.a, methods::NODE_TWIN_LINK_CODE, json!({})).await.unwrap();
+    let error = w
+        .target
+        .call::<Value>(
+            &w.b,
+            methods::MIRROR_LINK,
+            json!({
+                "code":replaced.code,"node_id":w.node
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.stable_code(), Some(ErrorCode::NotFound));
+    assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_found"));
+    let error = w
+        .target
+        .call::<Value>(
+            &w.b,
+            methods::MIRROR_LINK,
+            json!({
+                "code":"invalid","node_id":w.node
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.stable_code(), Some(ErrorCode::Invalid));
+
+    let cookie = w.hub.admin_cookie().await;
+    let mut mirror = FakeWeb::connect_kind(
+        &w.hub.url(),
+        None,
+        Some(&cookie),
+        "wrong mirror",
+        Keypair::generate(),
+        None,
+        DeviceKind::Mirror,
+    )
+    .await;
+    tokio::time::timeout(PUSH_WAIT, mirror.pair_handshake(&twin_code.code))
+        .await
+        .expect("mirror joiner submits its kind using the twin code");
+    assert!(
+        anycon_daemon::testutil::eventually(WAIT, || async {
+            w.a.ctx
+                .peers
+                .pair_failure(twin_code.expires_ms)
+                .is_some_and(|failure| failure.reason.as_str() == "mirror_not_allowed")
+        })
+        .await,
+        "A refuses a mirror device joining a twin code",
+    );
+    drop(mirror);
+    let mirrored = w.code().await;
+    let mut wrong =
+        FakeWeb::connect(&w.hub.url(), None, Some(&w.hub.admin_cookie().await), "wrong", Keypair::generate()).await;
+    tokio::time::timeout(PUSH_WAIT, wrong.pair_handshake(&mirrored.code))
+        .await
+        .expect("web joiner submits its kind using the mirror code");
+    let audit = w.a.ctx.audit.query(None, None, 100).await;
+    assert!(
+        anycon_daemon::testutil::eventually(WAIT, || async {
+            w.a.ctx
+                .audit
+                .query(None, None, 100)
+                .await
+                .iter()
+                .any(|entry| entry.action == "pair.refused" && entry.detail["reason"] == "mirror_not_allowed")
+        })
+        .await,
+        "A audits the web device refused by the mirror code. Earlier audit rows: {audit:?}"
+    );
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn tool_result_while_offline_is_replayed_on_attach() {
+    let mut w = World::start(true).await;
+    w.open().await;
+    let s = w.session("default").await;
+    w.send(&s, "write", r#"ws Write {"file_path":"offline-file","content":"offline"}"#).await;
+    let permission = w.permission(&s, "Write is pending before disconnecting the proxy").await;
+    w.proxy.as_ref().unwrap().pause(true);
+    w.online(false, "the proxy disconnect takes the link offline").await;
+    w.wait_agent(Some("host_offline"), "proxy disconnect marks the agent offline before approval").await;
+    w.allow(&permission).await;
+    w.target
+        .wait_notification(WAIT, |note| {
+            note.method == methods::SESSION_EVENT
+                && note.params["session_id"] == s.id
+                && note.params["event"]["type"] == "tool_result"
+        })
+        .await
+        .expect("B recorded the result while offline");
+    w.proxy.as_ref().unwrap().pause(false);
+    w.online(true, "the mirror link reconnects through the restored proxy").await;
+    w.status(&s, SessionStatus::Idle, WAIT, "attach replays the tool result and completes the turn").await;
+    let history = w.history(&s).await;
+    assert_eq!(tool_count(&history, "Write"), 1);
+    assert_eq!(
+        history.iter().filter(|e| matches!(e, Event::TurnDone { reason: TurnDoneReason::Completed, .. })).count(),
+        1
+    );
+    assert_eq!(std::fs::read_to_string(w.b.workspace.join("project/offline-file")).unwrap(), "offline");
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn offline_deadline_interrupts_and_same_run_resumes() {
+    let mut w = World::start(true).await;
+    w.open().await;
+    w.b.set_mirror_link_grace(Duration::from_millis(250));
+    let recorder = std::sync::Arc::new(Recorder::default());
+    w.b.ctx.notifier.set_out(recorder.clone());
+    let s = w.session("default").await;
+    w.send(&s, "waiting", r#"ws Write {"file_path":"wait","content":"wait"}"#).await;
+    w.permission(&s, "Write is pending before starting the ordinary offline deadline").await;
+    let run = w.b.ctx.store.get_session(&s.id).await.unwrap().unwrap().agent_session_id.unwrap();
+    w.proxy.as_ref().unwrap().pause(true);
+    w.status(&s, SessionStatus::Interrupted, WAIT, "the ordinary offline deadline interrupts the waiting Write").await;
+    assert!(w
+        .history(&s)
+        .await
+        .iter()
+        .any(|event| matches!(event, Event::Notice { code, .. } if code == "agent_disconnected")));
+    assert!(!recorder.0.lock().unwrap().iter().any(|note| note.category == NotifyCategory::Error));
+    w.proxy.as_ref().unwrap().pause(false);
+    w.wait_agent(None, "agent is ready after the offline deadline and network recovery").await;
+    w.send(&s, "resumed", "hello again").await;
+    w.status(&s, SessionStatus::Idle, WAIT, "the next message resumes the run after the ordinary deadline").await;
+    assert!(w.a.ctx.audit.query(None, None, 200).await.iter().any(|a| {
+        a.action == methods::MIRROR_SPAWN && a.detail["resumed"] == true && a.target.as_deref() == Some(run.as_str())
+    }));
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn source_restart_preserves_resume_and_revocation_leaves_connection_offline() {
+    let mut w = World::start(false).await;
+    w.b.set_mirror_link_grace(Duration::from_secs(5 * 60));
+    w.open().await;
+    let hub = w.hub.store();
+    let identity = HubState::load(&w.b.paths.mirror_dir(), &w.hub.url());
+    let mirror = hub.get_device(&w.device()).await.unwrap().expect("hub enrolled the mirror device");
+    let source = hub.get_device(&w.node).await.unwrap().expect("hub enrolled source A");
+    assert_eq!(mirror.account_id, source.account_id, "hub can revoke devices from the same account");
+    let s = w.session("default").await;
+    w.send(&s, "first", "hello").await;
+    w.status(&s, SessionStatus::Idle, WAIT, "the first turn completes before stopping A").await;
+    let run = w.b.ctx.store.get_session(&s.id).await.unwrap().unwrap().agent_session_id.unwrap();
+    w.a.stop().await;
+    w.online(false, "stopping A takes the link offline").await;
+    w.a.start_again().await;
+    w.online(true, "the mirror link reconnects to A after restart").await;
+    w.source = w.a.client("source");
+    w.a_web.ik().await.expect("A setup device reconnects after restarting A");
+    w.status(&s, SessionStatus::Interrupted, WAIT, "attach after restarting A interrupts the old handle").await;
+    w.wait_agent(None, "agent is ready after A restarts").await;
+    w.send(&s, "second", "hello again").await;
+    w.status(&s, SessionStatus::Idle, WAIT, "the resumed turn completes after restarting A").await;
+    assert!(w.a.ctx.audit.query(None, None, 200).await.iter().any(|a| {
+        a.action == methods::MIRROR_SPAWN && a.detail["resumed"] == true && a.target.as_deref() == Some(run.as_str())
+    }));
+    w.send(&s, "revoked", r#"ws Write {"file_path":"revoked-file","content":"blocked"}"#).await;
+    let pending = w.permission(&s, "Write is pending before A revokes the mirror device").await;
+    w.revoke().await;
+    // 从明确吊销到会话终态，不经过上面特意调长的普通断线等待。
+    w.status(&s, SessionStatus::Interrupted, PUSH_WAIT, "hub revocation interrupts the active turn").await;
+    w.online(false, "device revocation leaves the link offline").await;
+    let id = w.agent();
+    w.wait_agent_where("B reports the explicit hub revocation on the agent", |agent| {
+        agent.id == id
+            && agent
+                .issue
+                .as_ref()
+                .is_some_and(|issue| issue.code == "host_offline" && issue.message == "Mirror device was revoked")
+    })
+    .await;
+    let token_hash = anycon_hub::util::hash_token(identity.token.as_deref().expect("mirror device has a hub token"));
+    let revoked = hub
+        .find_device_by_token_hash(&token_hash, anycon_hub::util::now_ms())
+        .await
+        .unwrap()
+        .expect("hub still recognizes the revoked token on reconnect");
+    assert!(revoked.revoked_at_ms.is_some());
+    assert!(
+        w.history(&s).await.iter().any(|event| {
+            matches!(event, Event::PermissionResolved { request_id, by_device, .. }
+            if request_id == &pending.request_id && by_device == "daemon")
+        }),
+        "revocation withdraws the unanswered approval"
+    );
+    assert!(!w
+        .b
+        .ctx
+        .audit
+        .query(None, None, 100)
+        .await
+        .iter()
+        .any(|row| { row.target.as_deref() == Some(&s.id) && row.action.starts_with("mirror.tool") }));
+    assert_eq!(w.links().await.len(), 1);
+    assert!(!w.b.workspace.join("project/revoked-file").exists());
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn startup_registers_cached_agents_before_the_connection_can_recover() {
+    let mut w = World::start(true).await;
+    w.open().await;
+    let id = w.device();
+    w.proxy.as_ref().unwrap().pause(true);
+    w.online(false, "the link goes offline before restarting B").await;
+    w.b.restart().await;
+    w.target = w.b.client("target");
+    let links = w.links().await;
+    assert_eq!(links.len(), 1);
+    assert!(!links[0].online);
+    assert_eq!(links[0].status.as_ref().unwrap().agents[0].id, "mock");
+    assert_eq!(w.device(), id);
+    w.wait_agent(Some("host_offline"), "B startup registers the cached agent as offline").await;
+    w.proxy.as_ref().unwrap().pause(false);
+    w.wait_agent(None, "cached agent becomes ready when the network returns").await;
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn mirror_status_reads_are_driven_by_push_and_refresh_without_budget_churn() {
+    let mut w = World::start(false).await;
+    w.b.set_mirror_status_timing(Duration::from_secs(3600), Duration::from_secs(1));
+    w.link().await;
+    w.scope(json!({"agents":["mock"],"daily_turns":10})).await;
+    w.wait_agent(None, "scope push makes the budget-test agent ready").await;
+    w.b.wait_for_mirror_link_update().await;
+    let id = w.device();
+    assert_eq!(w.links().await[0].status.as_ref().unwrap().remaining_turns, 10);
+
+    let mut changes = w.b.client("mirror-observer");
+    let reads = w.a.mirror_status_reads(&id);
+    assert!(reads >= 2, "link and scope each caused a status read");
+    assert!(
+        changes.wait_notification(Duration::from_secs(3), |n| n.method == methods::MIRROR_CHANGED).await.is_none(),
+        "idle connection has no mirror.changed broadcasts"
+    );
+    assert_eq!(w.a.mirror_status_reads(&id), reads, "idle connection made no status requests");
+
+    let _: AgentListResult = w.target.call(&w.b, methods::AGENT_LIST, json!({"refresh":true})).await.unwrap();
+    assert_eq!(w.a.mirror_status_reads(&id), reads + 1, "explicit stale probe fetched status");
+    let before = w.agent_list().await.agents.into_iter().find(|agent| agent.id == w.agent()).unwrap();
+    let session = w.session("bypass").await;
+    w.send(&session, "budget", "hello").await;
+    w.target
+        .wait_notification(WAIT, |n| {
+            n.method == methods::SESSION_EVENT
+                && n.params["session_id"] == session.id
+                && n.params["event"]["type"] == "turn_done"
+        })
+        .await
+        .expect("the mirror turn completed");
+    w.status(&session, SessionStatus::Idle, WAIT, "budget-test turn becomes idle after turn_done").await;
+    assert_eq!(w.a.mirror_status_reads(&id), reads + 1, "spawn and send did not invalidate status");
+
+    // 修改额度会产生一次范围失效通知，并让 B 顺带读到刚消费的轮数。
+    w.scope(json!({"daily_turns":9})).await;
+    assert!(
+        eventually(PUSH_WAIT, || async {
+            let status: Option<String> = sqlx::query_scalar("SELECT status FROM mirror_links WHERE node_id=?")
+                .bind(&w.node)
+                .fetch_one(w.b.ctx.store.pool())
+                .await
+                .unwrap();
+            status.and_then(|s| serde_json::from_str::<MirrorStatus>(&s).ok()).is_some_and(|s| s.remaining_turns == 8)
+        })
+        .await,
+        "B persisted the new budget and the used turn"
+    );
+    w.b.wait_for_mirror_link_update().await;
+    assert_eq!(w.a.mirror_status_reads(&id), reads + 2);
+    assert_eq!(
+        w.agent_list().await.agents.into_iter().find(|agent| agent.id == w.agent()).unwrap().probed_at_ms,
+        before.probed_at_ms,
+        "a budget-only refresh did not reprobe",
+    );
+    // 同一通知出口上的标记给观察者一个确定的边界。
+    w.b.ctx.clients.broadcast(methods::MIRROR_CHANGED, json!({"marker":"after_budget_update"}));
+    let next = changes
+        .wait_notification(PUSH_WAIT, |n| n.method == methods::MIRROR_CHANGED)
+        .await
+        .expect("observer gets the marker after the budget-only refresh");
+    assert_eq!(next.params, json!({"marker":"after_budget_update"}));
+
+    // A 改 agent 元数据只发失效通知，B 应主动重读并发布更新。
+    w.scope(json!({"agents":["mock","fake"]})).await;
+    let fake_id = format!("fake@{}", w.node);
+    let initial = w.a.ctx.agents.info("fake").unwrap().version.clone();
+    let fake = tokio::time::timeout(
+        PUSH_WAIT,
+        w.wait_agent_where("initial source fake agent was registered", |agent| {
+            agent.id == fake_id && agent.status == AgentStatus::Ready
+        }),
+    )
+    .await
+    .expect("initial source fake agent was registered");
+    assert_eq!(fake.version, initial);
+    w.b.wait_for_mirror_link_update().await;
+    assert_ne!(fake.version.as_deref(), Some("99.1"));
+    w.a.fake.set_version("99.1");
+    let _: AgentListResult = w.source.call(&w.a, methods::AGENT_LIST, json!({"refresh":true})).await.unwrap();
+    tokio::time::timeout(
+        PUSH_WAIT,
+        w.wait_agent_where("A agent changes invalidate mirror status", |agent| {
+            agent.id == fake_id && agent.version.as_deref() == Some("99.1")
+        }),
+    )
+    .await
+    .expect("A agent changes invalidate mirror status");
+    w.stop().await;
+}
+
+async fn replaced_code_is_gone(probe: &mut FakeWeb, code: &str, step: &str) {
+    let match_id = derive_pair_secrets(code).unwrap().match_id.clone();
+    probe.send_control(Control::PairJoin { match_id }).await;
+    let result = tokio::time::timeout(
+        PUSH_WAIT,
+        probe.wait_control(|c| matches!(c, Control::PairMatched { .. } | Control::PairFailed { .. })),
+    )
+    .await
+    .expect(step);
+    assert!(matches!(result, Control::PairFailed { reason: PairFailReason::NotFound }), "{step}: {result:?}");
+}
+
+#[tokio::test]
+async fn mirror_short_codes_replace_each_other_and_share_the_pairing_slot() {
+    let mut w = World::start(false).await;
+    let cookie = w.hub.admin_cookie().await;
+    let mut probe = FakeWeb::connect_kind(
+        &w.hub.url(),
+        None,
+        Some(&cookie),
+        "Mirror",
+        Keypair::generate(),
+        None,
+        DeviceKind::Mirror,
+    )
+    .await;
+    let first = w.code().await;
+    let second = w.code().await;
+    assert_ne!(first.code, second.code);
+    replaced_code_is_gone(&mut probe, &first.code, "the second mirror code invalidates the first mirror code").await;
+
+    let ordinary: NodePairBeginResult = w.source.call(&w.a, methods::NODE_PAIR_BEGIN, json!({})).await.unwrap();
+    replaced_code_is_gone(&mut probe, &second.code, "the ordinary code invalidates the second mirror code").await;
+    let mirror = w.code().await;
+    replaced_code_is_gone(&mut probe, &ordinary.code, "a new mirror code invalidates the ordinary code").await;
+
+    let twin: NodeTwinLinkCodeResult = w.source.call(&w.a, methods::NODE_TWIN_LINK_CODE, json!({})).await.unwrap();
+    replaced_code_is_gone(&mut probe, &mirror.code, "the twin code invalidates the mirror code").await;
+    let mirror = w.code().await;
+    replaced_code_is_gone(&mut probe, &twin.code, "the last mirror code invalidates the twin code").await;
+
+    tokio::time::timeout(WAIT, probe.pair(&mirror.code)).await.expect("the last mirror code pairs");
+    assert_eq!(w.a.ctx.peers.record(&probe.device_id).unwrap().kind, DeviceKind::Mirror);
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn mirror_short_code_rejects_non_mirror_joiners() {
+    let mut w = World::start(false).await;
+    let cookie = w.hub.admin_cookie().await;
+    for kind in [DeviceKind::Web, DeviceKind::Twin] {
+        let code = w.code().await;
+        let mut probe = FakeWeb::connect_kind(
+            &w.hub.url(),
+            None,
+            Some(&cookie),
+            "Wrong device kind",
+            Keypair::generate(),
+            None,
+            kind,
+        )
+        .await;
+        tokio::time::timeout(PUSH_WAIT, probe.pair_handshake(&code.code))
+            .await
+            .unwrap_or_else(|_| panic!("{kind:?} joiner submits its kind using the mirror code"));
+        assert!(
+            eventually(PUSH_WAIT, || async {
+                let mut poll = w.a.client("pair outcome");
+                let result: Value = poll
+                    .call(&w.a, anycon_daemon::local_methods::PAIR_OUTCOME, json!({"expires_at_ms":code.expires_ms}))
+                    .await
+                    .unwrap();
+                result["failed"]["reason"] == "mirror_not_allowed"
+            })
+            .await,
+            "{kind:?} was refused"
+        );
+        assert_eq!(w.a.ctx.peers.list().len(), 1, "only the setup device remains");
+    }
+    w.stop().await;
+}

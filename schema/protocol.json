@@ -15136,6 +15136,9 @@
     "mirror_status": {
       "$ref": "#/definitions/MirrorStatus"
     },
+    "mirror_status_changed": {
+      "$ref": "#/definitions/Empty"
+    },
     "mirror_tool_spec": {
       "$ref": "#/definitions/MirrorToolSpec"
     },
@@ -15866,6 +15869,7 @@
     "mirror_event_notice",
     "mirror_call",
     "mirror_call_cancel",
+    "mirror_status_changed",
     "node_mirror_link_code_result",
     "mirror_scope",
     "mirror_scope_get_params",
@@ -16903,6 +16907,12 @@
       "direction": "notification",
       "name": "mirror.call_cancel",
       "params": "MirrorCallCancel",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "mirror.status_changed",
+      "params": "Empty",
       "result": null
     },
     {

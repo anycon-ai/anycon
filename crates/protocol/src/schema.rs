@@ -35,6 +35,7 @@ pub struct ProtocolSchema {
     pub mirror_event_notice: MirrorEventNotice,
     pub mirror_call: MirrorCall,
     pub mirror_call_cancel: MirrorCallCancel,
+    pub mirror_status_changed: Empty,
     pub node_mirror_link_code_result: NodeMirrorLinkCodeResult,
     pub mirror_scope: MirrorScope,
     pub mirror_scope_get_params: MirrorScopeGetParams,

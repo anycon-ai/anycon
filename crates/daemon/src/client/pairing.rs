@@ -45,6 +45,17 @@ pub async fn join_handshake(
     match_id: String,
     client: &ClientInfo,
 ) -> Result<(Transport, [u8; 32])> {
+    join_handshake_checked(h, kp, psk, match_id, client, None).await
+}
+
+pub(super) async fn join_handshake_checked(
+    h: &mut HubWs,
+    kp: &Keypair,
+    psk: &[u8; 32],
+    match_id: String,
+    client: &ClientInfo,
+    expect: Option<&str>,
+) -> Result<(Transport, [u8; 32])> {
     h.send_control(&Control::PairJoin { match_id }).await?;
     let host_temp =
         match h.wait_control(STEP, |c| matches!(c, Control::PairMatched { .. } | Control::PairFailed { .. })).await? {
@@ -57,6 +68,10 @@ pub async fn join_handshake(
             Control::PairFailed { reason } => return Err(pair_failed(reason)),
             _ => unreachable!(),
         };
+    // 镜像源必须已有账号和正式 id。确认前先核对撮合目标，避免在另一个源上留下设备。
+    if let Some(want) = expect.filter(|want| *want != host_temp) {
+        return Err(node_mismatch(&host_temp, want));
+    }
     let mut hs = Handshake::pairing(Role::Initiator, kp, psk).map_err(|e| ClientError::general(e.to_string()))?;
     let m1 = hs.write(&[]).map_err(|e| ClientError::general(e.to_string()))?;
     h.send_env(&host_temp, Kind::Handshake, m1).await?;
@@ -165,6 +180,16 @@ pub async fn pair_state(
     code_arg: &str,
     ack_timeout: Duration,
 ) -> Result<NodeEntry> {
+    pair_state_checked(state, client, code_arg, ack_timeout, None).await
+}
+
+pub(super) async fn pair_state_checked(
+    state: &mut HubState,
+    client: ClientInfo,
+    code_arg: &str,
+    ack_timeout: Duration,
+    expect: Option<&str>,
+) -> Result<NodeEntry> {
     let code = parse_code_arg(code_arg)?;
     // 一次 Argon2id（64 MiB，约 0.1–0.3 s）同时得到 match_id 和 PSK
     let (psk, match_id) = derive_secrets(&code).await?;
@@ -187,7 +212,7 @@ pub async fn pair_state(
         }
         Err(f) => return Err(f.into_error()),
     };
-    let (mut pair_transport, node_pub) = join_handshake(&mut h, &kp, &psk, match_id, &client).await?;
+    let (mut pair_transport, node_pub) = join_handshake_checked(&mut h, &kp, &psk, match_id, &client, expect).await?;
     finish_pairing(state, &mut h, &mut pair_transport, node_pub, ack_timeout).await
 }
 
@@ -261,6 +286,14 @@ pub async fn complete_pairing(
     state.nodes.push(entry.clone());
     state.save()?;
     Ok(entry)
+}
+
+pub(super) fn node_mismatch(actual: &str, wanted: &str) -> ClientError {
+    ClientError::new(
+        ErrorClass::NotPaired,
+        "node_mismatch",
+        format!("the code matched node {actual} but node {wanted} was expected"),
+    )
 }
 
 pub fn pair_failed(reason: PairFailReason) -> ClientError {

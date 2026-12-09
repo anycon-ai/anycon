@@ -744,6 +744,12 @@
     "result": null
   },
   {
+    "direction": "notification",
+    "name": "mirror.status_changed",
+    "params": "Empty",
+    "result": null
+  },
+  {
     "direction": "request",
     "name": "mirror.scope_get",
     "params": "MirrorScopeGetParams",

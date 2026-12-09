@@ -139,6 +139,10 @@ fn mirror_vectors() -> Vec<Vector> {
         ),
     ));
     vectors.push(rpc(
+        "mirror_status_changed",
+        RpcMessage::notification(methods::MIRROR_STATUS_CHANGED, Empty {}),
+    ));
+    vectors.push(rpc(
         "mirror_result_image",
         RpcMessage::request(
             32u64,

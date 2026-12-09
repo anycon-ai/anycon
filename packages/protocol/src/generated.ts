@@ -1215,6 +1215,7 @@ export interface ProtocolSchema {
   mirror_spawn_params: MirrorSpawnParams;
   mirror_spawn_result: MirrorSpawnResult;
   mirror_status: MirrorStatus;
+  mirror_status_changed: Empty;
   mirror_tool_spec: MirrorToolSpec;
   mirror_turn_id: MirrorTurnId;
   mirror_unlink_params: MirrorUnlinkParams;

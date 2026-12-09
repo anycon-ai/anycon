@@ -102,6 +102,10 @@ impl Paths {
     pub fn twin_dir(&self) -> PathBuf {
         self.home.join("twin")
     }
+    /// 作为镜像设备使用别的节点时的身份和配对记录。
+    pub fn mirror_dir(&self) -> PathBuf {
+        self.home.join("mirror")
+    }
     /// CLI 作为客户端设备时的目录：`client/<hub-host>/`。
     pub fn client_dir(&self, hub_host: &str) -> PathBuf {
         let safe: String =

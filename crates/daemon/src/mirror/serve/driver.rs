@@ -38,6 +38,13 @@ pub(super) enum Stop {
     Running,
     Shutdown,
     Replace,
+    Revoke,
+}
+
+impl Stop {
+    fn silent(self) -> bool {
+        matches!(self, Self::Replace | Self::Revoke)
+    }
 }
 
 pub(super) struct Live {
@@ -58,7 +65,7 @@ impl Live {
 
     pub(super) async fn stop(&self, how: Stop) {
         if !self.is_finished() {
-            if how == Stop::Replace {
+            if how.silent() {
                 self.calls.close(true);
             }
             self.stop.send_replace(how);
@@ -79,6 +86,7 @@ pub(super) struct Driver {
     queued: Option<(MirrorSendParams, i64)>,
     idle_since: Instant,
     cancel_deadline: Option<Instant>,
+    pause_pending: bool,
     cancel_grace: Duration,
     disconnected_turn: Duration,
     disconnected_idle: Duration,
@@ -130,6 +138,7 @@ impl Driver {
             queued: None,
             idle_since: Instant::now(),
             cancel_deadline: None,
+            pause_pending: false,
             cancel_grace: c.mirror_limits().cancel_grace,
             disconnected_turn: c.mirror_limits().disconnected_turn,
             disconnected_idle: c.mirror_limits().disconnected_idle,
@@ -162,6 +171,19 @@ impl Driver {
         let exit = loop {
             if *stop.borrow() != Stop::Running {
                 break (None, None);
+            }
+            if std::mem::take(&mut self.pause_pending) {
+                if let Some(exit) = self.drain_events(&mut events).await {
+                    break exit;
+                }
+                if self.cancel_active() {
+                    if let Some(exit) =
+                        self.request_cancel(handle.as_mut(), &mut events, &mut commands, &mut stop, None).await
+                    {
+                        break exit;
+                    }
+                }
+                continue;
             }
             let active = self.active.is_some();
             let grace = self.cancel_deadline;
@@ -223,7 +245,7 @@ impl Driver {
         // 关请求入口后，任何正在等待的工具调用都先撤回，再等待进程收尾。
         commands.close();
         drop(commands);
-        self.calls.close(*stop.borrow() == Stop::Replace);
+        self.calls.close(stop.borrow().silent());
         if timed_out {
             self.end_active(TurnDoneReason::Cancelled, None);
             self.cancel_queued();
@@ -279,7 +301,7 @@ impl Driver {
         mut reply: Option<CancelReply>,
     ) -> Option<Exit> {
         // cancel 借用句柄。事件接收端由驱动单独持有，其余不需要句柄的命令仍照常处理。
-        let deadline = self.cancel_deadline;
+        let deadline = Instant::now() + self.cancel_grace;
         let mut cancellation = handle.cancel();
         let cancel = std::future::poll_fn(|cx| {
             let result = cancellation.as_mut().poll(cx);
@@ -289,7 +311,7 @@ impl Driver {
             result
         });
         tokio::pin!(cancel);
-        while self.cancel_deadline.is_some() {
+        loop {
             tokio::select! {
                 biased;
                 _ = stop.changed() => return Some((None, None)),
@@ -299,7 +321,7 @@ impl Driver {
                     }
                     break;
                 }
-                _ = wait_deadline(deadline) => break,
+                _ = tokio::time::sleep_until(deadline) => break,
                 event = events.recv() => {
                     if let Some(exit) = self.on_event(event).await {
                         return Some(exit);
@@ -327,10 +349,12 @@ impl Driver {
             Command::Send(p, reply) => match self.accept_send().await {
                 Ok(day) => {
                     let _ = reply.send(Ok(()));
-                    if self.active.is_some() {
+                    if let Some(handle) = handle.filter(|_| self.active.is_none()) {
+                        if !self.send(handle, p, day).await {
+                            return Err((None, Some("Mirror agent could not accept a message")));
+                        }
+                    } else {
                         self.queued = Some((p, day));
-                    } else if !self.send(handle.expect("sending an idle turn requires the handle"), p, day).await {
-                        return Err((None, Some("Mirror agent could not accept a message")));
                     }
                 }
                 Err(error) => {
@@ -338,6 +362,10 @@ impl Driver {
                 }
             },
             Command::Cancel(p, reply) => {
+                if handle.is_none() {
+                    let _ = reply.send(Ok(()));
+                    return Ok(None);
+                }
                 if self.active.as_ref() == Some(&p.turn) {
                     if self.cancel_active() {
                         return Ok(Some(reply));
@@ -349,7 +377,9 @@ impl Driver {
             }
             Command::Pause(reply) => {
                 self.cancel_queued();
-                if self.cancel_active() {
+                if handle.is_none() {
+                    self.pause_pending = true;
+                } else if self.cancel_active() {
                     return Ok(Some(reply));
                 }
                 let _ = reply.send(Ok(()));
@@ -412,11 +442,11 @@ impl Driver {
     }
 
     async fn respond(&mut self, handle: Option<&mut dyn AgentHandle>, p: MirrorRespondParams) -> Result<(), RpcError> {
+        let handle = handle.ok_or_else(|| invalid("busy"))?;
         let Some(options) = self.questions.get(&p.request_id) else { return Ok(()) };
         if p.decision.option_id.as_ref().is_some_and(|id| !options.contains(id)) {
             return Err(super::invalid_field("decision.option_id"));
         }
-        let handle = handle.ok_or_else(|| invalid("busy"))?;
         operate(handle.respond_permission(
             &p.request_id,
             PermissionDecision {
@@ -436,6 +466,7 @@ impl Driver {
         handle: Option<&mut dyn AgentHandle>,
         settings: MirrorSettings,
     ) -> Result<MirrorSetSettingsResult, RpcError> {
+        let handle = handle.ok_or_else(|| invalid("busy"))?;
         let scope = scope::read(&self.store, &self.requester).await?;
         if !scope::model_allowed(&scope, settings.model.as_deref()) {
             return Err(invalid("out_of_scope"));
@@ -448,7 +479,6 @@ impl Driver {
             &self.info,
             SessionSettings { model: settings.model, thinking: settings.thinking, ..Default::default() },
         );
-        let handle = handle.expect("setting options on an idle run requires the handle");
         let applied = operate(handle.set_settings(&settings)).await?;
         Ok(MirrorSetSettingsResult { restart_required: applied.restart_required })
     }
@@ -587,7 +617,8 @@ mod tests {
     struct Handle {
         events: mpsc::Receiver<AgentEvent>,
         inputs: mpsc::UnboundedSender<UserInput>,
-        cancel_done: Option<mpsc::Sender<AgentEvent>>,
+        cancel_done: Option<(mpsc::Sender<AgentEvent>, Option<oneshot::Receiver<()>>)>,
+        next_cancel: Option<oneshot::Sender<()>>,
     }
 
     #[async_trait::async_trait]
@@ -610,7 +641,7 @@ mod tests {
         }
 
         async fn cancel(&mut self) -> AdapterResult<()> {
-            if let Some(events) = self.cancel_done.take() {
+            if let Some((events, release)) = self.cancel_done.take() {
                 events
                     .try_send(AgentEvent::Event(Event::TurnDone {
                         turn_id: 99,
@@ -618,7 +649,12 @@ mod tests {
                         usage: None,
                     }))
                     .unwrap();
-                std::future::pending::<()>().await;
+                match release {
+                    Some(release) => release.await.unwrap(),
+                    None => std::future::pending::<()>().await,
+                }
+            } else if let Some(next) = self.next_cancel.take() {
+                let _ = next.send(());
             }
             Ok(())
         }
@@ -720,7 +756,7 @@ mod tests {
                 calls,
                 td.ctx.agents.info("fake").unwrap(),
                 Events::default(),
-                Box::new(Handle { events: rx, inputs, cancel_done: None }),
+                Box::new(Handle { events: rx, inputs, cancel_done: None, next_cancel: None }),
             );
             let _ = ready.send(());
             (live, events, received)
@@ -765,6 +801,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mirror_turn_finishes_before_cancel_returns_and_next_send_waits_for_cancel() {
+        let td = TestDaemon::start().await;
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut b = td.mirror_device_client("b", "B").await;
+        td.ctx.clients.mirror_owners().insert(id.clone(), "b".into());
+        let (events, rx) = mpsc::channel(16);
+        let (inputs, mut received) = mpsc::unbounded_channel();
+        let (release, cancellation) = oneshot::channel();
+        let (live, ready) = Driver::start(
+            &td.ctx,
+            id.clone(),
+            "b".into(),
+            Calls::new(id.clone(), b.handle.clone(), td.ctx.mirror_limits().outbox_bytes),
+            td.ctx.agents.info("fake").unwrap(),
+            Events::default(),
+            Box::new(Handle {
+                events: rx,
+                inputs,
+                cancel_done: Some((events.clone(), Some(cancellation))),
+                next_cancel: None,
+            }),
+        );
+        ready.send(()).unwrap();
+        submit(&live, &id, 1).await.unwrap();
+        assert_eq!(received.recv().await.unwrap().message_id, "1");
+        let (reply, wait) = oneshot::channel();
+        live.commands
+            .send(Command::Cancel(MirrorCancelParams { run_id: id.clone(), turn: turn(1) }, reply))
+            .await
+            .unwrap();
+        wait.await.unwrap().unwrap();
+        assert!(matches!(event(&mut b).await, MirrorEvent::TurnDone { turn: t, .. } if t == turn(1)));
+        submit(&live, &id, 2).await.unwrap();
+        assert!(received.try_recv().is_err());
+        release.send(()).expect("cancellation is still pending");
+        assert_eq!(received.recv().await.unwrap().message_id, "2");
+        events.send(completed()).await.unwrap();
+        assert!(matches!(event(&mut b).await, MirrorEvent::TurnDone { turn: t, .. } if t == turn(2)));
+        live.stop(Stop::Shutdown).await;
+        assert!(matches!(event(&mut b).await, MirrorEvent::Exited { .. }));
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mirror_pause_cancels_the_new_source_turn_after_the_previous_cancel_returns() {
+        let td = TestDaemon::start().await;
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut b = td.mirror_device_client("b", "B").await;
+        let created = now_ms() as i64;
+        sqlx::query("INSERT INTO mirror_runs VALUES (?, 'b', 'fake', NULL, ?, ?)")
+            .bind(&id)
+            .bind(created)
+            .bind(created)
+            .execute(td.ctx.store.pool())
+            .await
+            .unwrap();
+        td.ctx.clients.mirror_owners().insert(id.clone(), "b".into());
+        let (events, rx) = mpsc::channel(16);
+        let (inputs, mut received) = mpsc::unbounded_channel();
+        let (release, cancellation) = oneshot::channel();
+        let (next_cancel, mut cancelled) = oneshot::channel();
+        let (live, ready) = Driver::start(
+            &td.ctx,
+            id.clone(),
+            "b".into(),
+            Calls::new(id.clone(), b.handle.clone(), td.ctx.mirror_limits().outbox_bytes),
+            td.ctx.agents.info("fake").unwrap(),
+            Events::default(),
+            Box::new(Handle {
+                events: rx,
+                inputs,
+                cancel_done: Some((events.clone(), Some(cancellation))),
+                next_cancel: Some(next_cancel),
+            }),
+        );
+        ready.send(()).unwrap();
+        submit(&live, &id, 1).await.unwrap();
+        assert_eq!(received.recv().await.unwrap().message_id, "1");
+        let (reply, wait) = oneshot::channel();
+        live.commands
+            .send(Command::Cancel(MirrorCancelParams { run_id: id.clone(), turn: turn(1) }, reply))
+            .await
+            .unwrap();
+        wait.await.unwrap().unwrap();
+        assert!(matches!(event(&mut b).await, MirrorEvent::TurnDone { turn: t, .. } if t == turn(1)));
+        events.send(AgentEvent::TurnStarted).await.unwrap();
+        let MirrorEvent::TurnStarted { marker } = event(&mut b).await else { panic!("source turn did not start") };
+        submit(&live, &id, 2).await.unwrap();
+        let (reply, wait) = oneshot::channel();
+        live.commands.send(Command::Pause(reply)).await.unwrap();
+        wait.await.unwrap().unwrap();
+        assert!(
+            matches!(event(&mut b).await, MirrorEvent::TurnDone { turn: t, reason: TurnDoneReason::Cancelled, .. } if t == turn(2))
+        );
+        assert!(cancelled.try_recv().is_err());
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), cancelled).await.expect("source turn got another cancel").unwrap();
+        events.send(completed()).await.unwrap();
+        assert!(
+            matches!(event(&mut b).await, MirrorEvent::TurnDone { turn: MirrorTurnId::Source { marker: m }, .. } if m == marker)
+        );
+        assert!(received.try_recv().is_err());
+        live.stop(Stop::Shutdown).await;
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn mirror_turn_done_already_queued_at_cancel_deadline_keeps_the_run_alive() {
         let td = TestDaemon::start().await;
         td.set_mirror_limits(crate::testutil::MirrorLimits { cancel_grace: Duration::ZERO, ..Default::default() });
@@ -780,7 +923,7 @@ mod tests {
             Calls::new(id.clone(), b.handle.clone(), td.ctx.mirror_limits().outbox_bytes),
             td.ctx.agents.info("fake").unwrap(),
             Events::default(),
-            Box::new(Handle { events: rx, inputs, cancel_done: Some(events.clone()) }),
+            Box::new(Handle { events: rx, inputs, cancel_done: Some((events.clone(), None)), next_cancel: None }),
         );
         ready.send(()).unwrap();
         submit(&live, &id, 1).await.unwrap();

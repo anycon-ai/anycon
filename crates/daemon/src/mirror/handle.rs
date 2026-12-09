@@ -3,17 +3,18 @@
 use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use anycon_agent_api::{
     AdapterError, AgentEvent, AgentHandle, PermissionDecision, Result, ResumeHandle, SettingsApply, UserInput,
 };
 use anycon_protocol::{Event, PermissionKind, PermissionOptionKind, SessionSettings, ToolCategory};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 use super::{
     adapter::mode,
+    encoded_size,
     ids::{ToolEventIds, LIMIT, WORKSPACE_EVENT_PREFIX},
     source::*,
     CallResult, GateOutput, MirrorAudit, ToolGate,
@@ -21,6 +22,93 @@ use super::{
 use crate::wstools::{policy::Mode, ToolOutput};
 
 type Reply<T> = oneshot::Sender<SourceResult<T>>;
+
+const OUT_EVENTS: usize = 256;
+const OUT_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Default)]
+struct OutputLoad {
+    events: usize,
+    bytes: usize,
+}
+
+impl OutputLoad {
+    fn full(&self) -> bool {
+        self.events >= OUT_EVENTS || self.bytes >= OUT_BYTES
+    }
+}
+
+#[derive(Default)]
+struct OutputBacklog {
+    load: Mutex<OutputLoad>,
+    ready: Notify,
+}
+
+struct Output {
+    tx: mpsc::UnboundedSender<(AgentEvent, usize)>,
+    backlog: Arc<OutputBacklog>,
+}
+
+impl Output {
+    fn emit(&self, event: AgentEvent) {
+        let bytes = event_bytes(&event);
+        let mut load = self.backlog.load.lock().unwrap();
+        if self.tx.send((event, bytes)).is_ok() {
+            load.events += 1;
+            load.bytes += bytes;
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.backlog.load.lock().unwrap().full()
+    }
+}
+
+fn event_bytes(event: &AgentEvent) -> usize {
+    let payload = match event {
+        AgentEvent::Event(event) => encoded_size(event),
+        AgentEvent::Started { resume }
+        | AgentEvent::ResumeUpdated { resume }
+        | AgentEvent::RewindApplied { resume } => encoded_size(resume),
+        AgentEvent::RewindPoint { message_id, agent_session_id, position } => {
+            encoded_size(&(message_id, agent_session_id, position))
+        }
+        AgentEvent::Permission(p) => encoded_size(&(&p.request_id, &p.title, &p.detail, &p.options)),
+        AgentEvent::PermissionWithdrawn { request_id } => encoded_size(request_id),
+        AgentEvent::Title(title) => encoded_size(title),
+        AgentEvent::Disconnected { message } => encoded_size(message),
+        AgentEvent::OpeningPromptRejected { message_id } | AgentEvent::InterjectionRead { message_id } => {
+            encoded_size(message_id)
+        }
+        AgentEvent::ForkSourceReused { source_id } => encoded_size(source_id),
+        AgentEvent::Exited { error, .. } => encoded_size(error),
+        AgentEvent::TurnStarted | AgentEvent::Background { .. } => Ok(0),
+    };
+    std::mem::size_of::<AgentEvent>() + payload.unwrap_or(OUT_BYTES)
+}
+
+#[derive(Default)]
+struct EarlierEvents {
+    through: u64,
+    source_turn: Option<u64>,
+}
+
+impl EarlierEvents {
+    fn call_allowed(&mut self, events: &SourceEvents, event: &SourceEvent) -> bool {
+        if self.through == 0 || events.positions().0 > self.through {
+            self.through = 0;
+            return true;
+        }
+        match event {
+            SourceEvent::TurnStarted(id) => self.source_turn = Some(*id),
+            SourceEvent::TurnDone { turn: TurnId::Source(id), .. } if self.source_turn == Some(*id) => {
+                self.source_turn = None;
+            }
+            _ => {}
+        }
+        self.source_turn.is_some()
+    }
+}
 
 enum Command {
     Send(String, String, Reply<()>),
@@ -50,15 +138,24 @@ impl MirrorHandle {
         let (commands, incoming) = mpsc::unbounded_channel();
         let (tx, events) = mpsc::channel(64);
         // daemon 等控制响应时不读事件。单独转发，永远不让该通道的背压挡住控制响应或工具收尾。
-        let (out, mut queue) = mpsc::unbounded_channel();
+        let (tx_out, mut queue) = mpsc::unbounded_channel();
+        let backlog = Arc::new(OutputBacklog::default());
+        let out = Output { tx: tx_out, backlog: backlog.clone() };
         tokio::spawn(async move {
-            while let Some(event) = queue.recv().await {
+            while let Some((event, bytes)) = queue.recv().await {
                 if tx.send(event).await.is_err() {
                     break;
                 }
+                let mut load = backlog.load.lock().unwrap();
+                let full = load.full();
+                load.events -= 1;
+                load.bytes -= bytes;
+                if full && !load.full() {
+                    backlog.ready.notify_one();
+                }
             }
         });
-        let _ = out.send(AgentEvent::Started { resume: resume.clone() });
+        out.emit(AgentEvent::Started { resume: resume.clone() });
         let busy = Arc::new(AtomicBool::new(false));
         let driver = Driver {
             run: source.run,
@@ -72,11 +169,12 @@ impl MirrorHandle {
             active: None,
             ids: ToolEventIds::default(),
             source_questions: HashSet::new(),
+            pending_calls: HashSet::new(),
             failure: None,
             session,
             audit,
         };
-        tokio::spawn(driver.drive(source.events, incoming));
+        tokio::spawn(driver.drive(source.events, incoming, source.disconnected));
         Self { commands, events, busy, resume, launch_settings }
     }
 
@@ -136,7 +234,7 @@ struct Driver {
     run: Arc<dyn SourceRun>,
     gate: ToolGate,
     outputs: mpsc::Receiver<GateOutput>,
-    out: mpsc::UnboundedSender<AgentEvent>,
+    out: Output,
     settings: SourceSettings,
     busy: Arc<AtomicBool>,
     cancelling: bool,
@@ -144,6 +242,7 @@ struct Driver {
     active: Option<TurnId>,
     ids: ToolEventIds,
     source_questions: HashSet<String>,
+    pending_calls: HashSet<String>,
     failure: Option<SourceError>,
     session: String,
     audit: Arc<dyn MirrorAudit>,
@@ -151,7 +250,7 @@ struct Driver {
 
 impl Driver {
     fn emit(&self, event: AgentEvent) {
-        let _ = self.out.send(event);
+        self.out.emit(event);
     }
 
     async fn deliver(&mut self, output: GateOutput) {
@@ -159,6 +258,7 @@ impl Driver {
             GateOutput::Event(ev) => self.emit(*ev),
             GateOutput::Audit(record) => self.audit.record_tool(&self.session, record).await,
             GateOutput::Result(result) => {
+                self.pending_calls.remove(&result.call_id);
                 if self.failure.is_none() {
                     // 结果无法交付时不能让源继续等待。关闭运行后由会话续接。
                     self.failure = self.run.result(result).await.err();
@@ -268,7 +368,7 @@ impl Driver {
         false
     }
 
-    async fn source_event(&mut self, event: SourceEvent) -> Option<AgentEvent> {
+    async fn source_event(&mut self, event: SourceEvent, call_in_turn: bool) -> Option<AgentEvent> {
         match event {
             SourceEvent::TurnStarted(id) => {
                 if self.active.is_none() {
@@ -296,13 +396,20 @@ impl Driver {
                 }
             }
             SourceEvent::Call(call) => {
-                if self.active.is_some() && !self.cancelling {
+                if self.pending_calls.contains(&call.call_id) {
+                    return None;
+                }
+                let in_turn = call_in_turn && self.active.is_some() && !self.cancelling;
+                if in_turn && self.pending_calls.len() < OUT_EVENTS {
+                    // 满水位时只有已经接纳的调用还能产生工具事件。
+                    self.pending_calls.insert(call.call_id.clone());
                     self.gate.submit(call);
                 } else {
+                    let reason = if in_turn { "Too many pending workspace calls." } else { "No active turn." };
                     let result = CallResult {
                         call_id: call.call_id,
                         is_error: true,
-                        content: ToolOutput::error("No active turn.").content,
+                        content: ToolOutput::error(reason).content,
                     };
                     self.failure = self.run.result(result).await.err();
                 }
@@ -313,6 +420,10 @@ impl Driver {
                 let dropped = match ev.as_ref() {
                     AgentEvent::TurnStarted => Some("TurnStarted"),
                     AgentEvent::Exited { .. } => return Some(*ev),
+                    AgentEvent::Disconnected { .. } => {
+                        self.failure = Some(SourceError::Offline);
+                        return Some(*ev);
+                    }
                     AgentEvent::Event(e) => self.filter_event(e),
                     AgentEvent::Permission(p) => {
                         let reason = if p.kind != PermissionKind::Question || self.gate.owns_permission(&p.request_id) {
@@ -357,7 +468,6 @@ impl Driver {
                     AgentEvent::ForkSourceReused { .. } => Some("ForkSourceReused"),
                     AgentEvent::InterjectionRead { .. } => Some("InterjectionRead"),
                     AgentEvent::OpeningPromptRejected { .. } => Some("OpeningPromptRejected"),
-                    AgentEvent::Disconnected { .. } => Some("Disconnected"),
                 };
                 if let Some(kind) = dropped {
                     tracing::debug!(kind, "dropped mirror source event");
@@ -422,12 +532,24 @@ impl Driver {
 
     async fn drive(
         mut self,
-        mut events: mpsc::UnboundedReceiver<SourceEvent>,
+        mut events: SourceEvents,
         mut commands: mpsc::UnboundedReceiver<Command>,
+        mut disconnected: Option<watch::Receiver<bool>>,
     ) {
         let mut exit = None;
+        let mut earlier = EarlierEvents::default();
         'drive: while self.failure.is_none() {
+            if disconnected.as_ref().is_some_and(|rx| *rx.borrow()) {
+                self.failure = Some(SourceError::Offline);
+                break;
+            }
             tokio::select! {
+                _ = async { let _ = disconnected.as_mut().unwrap().wait_for(|closed| *closed).await; },
+                    if disconnected.is_some() => {
+                    self.failure = Some(SourceError::Offline);
+                    break;
+                },
+                _ = self.out.backlog.ready.notified(), if self.out.full() => {},
                 Some(out) = self.outputs.recv() => self.deliver(out).await,
                 cmd = commands.recv() => {
                     let Some(cmd) = cmd else {
@@ -438,29 +560,42 @@ impl Driver {
                     // 开轮前已入队的调用属于之前的状态，不能借新消息取得执行资格。
                     if matches!(cmd, Command::Send(..)) {
                         for _ in 0..events.len() {
-                            if let Ok(ev) = events.try_recv() {
-                                exit = self.source_event(ev).await;
-                                if exit.is_some() || self.failure.is_some() { break 'drive; }
+                            if disconnected.as_ref().is_some_and(|rx| *rx.borrow()) {
+                                self.failure = Some(SourceError::Offline);
+                                break 'drive;
                             }
+                            if self.out.full() { break; }
+                            let Ok(ev) = events.try_recv() else { break };
+                            let call_allowed = earlier.call_allowed(&events, &ev);
+                            exit = self.source_event(ev, call_allowed).await;
+                            if exit.is_some() || self.failure.is_some() { break 'drive; }
+                        }
+                        if self.active.is_none() {
+                            // 会话正在等 send 的应答，不能等它排空事件。把尚未读取的旧调用
+                            // 与新一轮隔开，同时让积压中的源自发轮次仍能执行自己的调用。
+                            earlier = EarlierEvents { through: events.positions().1, source_turn: None };
                         }
                     }
                     if self.command(cmd).await { break; }
                 },
-                event = events.recv() => {
+                event = events.recv(), if !self.out.full() => {
                     let Some(event) = event else { self.failure = Some(SourceError::Offline); break; };
-                    exit = self.source_event(event).await;
+                    let call_allowed = earlier.call_allowed(&events, &event);
+                    exit = self.source_event(event, call_allowed).await;
                     if exit.is_some() { break; }
                 }
             }
         }
         self.boundary(true).await;
         self.busy.store(false, Ordering::Release);
-        if matches!(self.failure, Some(SourceError::Offline)) {
-            self.emit(AgentEvent::Disconnected { message: "Mirror source disconnected.".into() });
-        } else {
-            self.emit(
-                exit.unwrap_or(AgentEvent::Exited { code: None, error: self.failure.as_ref().map(|e| e.to_string()) }),
-            );
-        }
+        let terminal = match (exit, self.failure.as_ref()) {
+            (Some(event @ AgentEvent::Disconnected { .. }), _) => event,
+            (_, Some(SourceError::Offline)) => {
+                AgentEvent::Disconnected { message: "Mirror source disconnected.".into() }
+            }
+            (Some(event), _) => event,
+            (None, failure) => AgentEvent::Exited { code: None, error: failure.map(|e| e.to_string()) },
+        };
+        self.emit(terminal);
     }
 }

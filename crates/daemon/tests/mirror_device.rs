@@ -13,6 +13,7 @@ use anycon_protocol::methods::{self, Direction, REGISTRY};
 use anycon_protocol::{DeviceKind, ErrorCode, NodeInfo};
 use serde_json::{json, Value};
 
+// 连接方法已对人开放，镜像设备仍在请求白名单之外。
 const DENIED: &[&str] = &[
     methods::NODE_MIRROR_LINK_CODE,
     methods::MIRROR_SCOPE_GET,
@@ -173,6 +174,15 @@ fn check_classification(direction: Direction, allowed: &[&str], denied: &[&str])
 fn mirror_requests_and_notifications_are_all_classified() {
     check_classification(Direction::Request, ALLOWED, DENIED);
     check_classification(Direction::Notification, PUSHED, NEVER_PUSHED);
+    assert_eq!(
+        PUSHED.iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            methods::MIRROR_EVENT,
+            methods::MIRROR_CALL,
+            methods::MIRROR_CALL_CANCEL,
+            methods::MIRROR_STATUS_CHANGED
+        ]),
+    );
 }
 
 #[tokio::test]
@@ -195,6 +205,9 @@ async fn denied_methods_and_notices_are_filtered() {
         .call::<Value>(&td, methods::MIRROR_SCOPE_SET, json!({"requester":"mirror-b","agents":["fake"]}))
         .await
         .unwrap();
+    let status = b.wait_notification(Duration::from_secs(5), |_| true).await.unwrap();
+    assert_eq!(status.method, methods::MIRROR_STATUS_CHANGED);
+    assert_eq!(status.params, json!({}));
     b.call::<Value>(
         &td,
         methods::MIRROR_SPAWN,
@@ -206,10 +219,17 @@ async fn denied_methods_and_notices_are_filtered() {
     .unwrap();
     let mut web = td.hub_client("phone", "Phone");
     for method in NEVER_PUSHED.iter().chain(PUSHED) {
-        td.ctx.clients.broadcast(method, json!({"run_id":"not-owned"}));
+        if *method == methods::MIRROR_STATUS_CHANGED {
+            td.ctx.clients.broadcast(method, json!({}));
+            let status = b.wait_notification(Duration::from_secs(5), |_| true).await.unwrap();
+            assert_eq!(status.method, methods::MIRROR_STATUS_CHANGED);
+        } else {
+            td.ctx.clients.broadcast(method, json!({"run_id":"not-owned"}));
+        }
     }
     td.fake.last_handle().inject(AgentEvent::Title("broadcast boundary".into())).await;
-    let notice = b.wait_notification(Duration::from_secs(5), |_| true).await.unwrap();
+    let notice =
+        b.wait_notification(Duration::from_secs(5), |n| n.method != methods::MIRROR_STATUS_CHANGED).await.unwrap();
     assert_eq!(notice.method, methods::MIRROR_EVENT);
     assert_eq!(notice.params["event"]["title"], "broadcast boundary");
 

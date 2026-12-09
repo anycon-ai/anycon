@@ -129,14 +129,11 @@ pub(crate) fn check_field_types(p: &Value) -> Result<(), RpcError> {
     Ok(())
 }
 
-fn valid_agent(name: &str) -> bool {
-    name.len() <= 32
-        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
-}
-
 fn validate(p: &MirrorScopeSetParams) -> Result<(), RpcError> {
-    if p.agents.as_ref().is_some_and(|agents| agents.len() > 32 || agents.iter().any(|a| !valid_agent(a))) {
+    if p.agents
+        .as_ref()
+        .is_some_and(|agents| agents.len() > 32 || agents.iter().any(|a| !crate::mirror::valid_agent_id(a)))
+    {
         return Err(invalid_field("agents"));
     }
     if p.models.as_ref().is_some_and(|models| models.len() > 64 || models.iter().any(|m| m.len() > 128)) {
@@ -196,6 +193,9 @@ pub(crate) async fn set(c: &Ctx, caller: &Caller, p: MirrorScopeSetParams) -> Re
     .into_iter()
     .filter_map(|(name, changed)| changed.then_some(name))
     .collect();
+    if !fields.is_empty() {
+        c.clients.mirror_status.announce(&c.clients, Some(&p.requester));
+    }
     let mut details = json!({"fields": fields});
     if scope.max_runs != old.max_runs {
         details["max_runs"] = json!(scope.max_runs);
@@ -232,6 +232,8 @@ fn public_agent(info: AgentInfo, scope: &MirrorScope) -> MirrorAgent {
 }
 
 pub(crate) async fn status(c: &Ctx, caller: &Caller) -> Result<MirrorStatus, RpcError> {
+    #[cfg(any(test, feature = "testing"))]
+    c.clients.mirror_status.record_read(&caller.device_id);
     let scope = read(&c.store, &caller.device_id).await?;
     let cfg = c.config.get();
     let remaining_runs = c.mirror_runs.remaining(&caller.device_id, scope.max_runs, &cfg);

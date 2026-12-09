@@ -27,8 +27,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::client::{
-    client_info, host_of, sanitize_label, Client, ClientError, ClientEvent, ClientOptions, ErrorClass, HubState,
-    NodeStatus,
+    client_info, host_of, sanitize_label, Client, ClientError, ClientEvent, ClientOptions, HubState, NodeStatus,
 };
 use crate::clients::Caller;
 use crate::daemon::Ctx;
@@ -86,43 +85,8 @@ fn failure_of(e: ClientError) -> Failure {
     }
 }
 
-/// `twin.link` 的错误：说得出原因的都带 `data.reason`。
-///
-/// 这里的连接只为 Twin 设备而开，所以 hub 以 `protocol` 拒绝认证就是它不认识 `twin` 设备种类（0.4 之前的 hub）；
-/// 别处的 `protocol` 拒绝不一定是这个原因，不在这里解释。
 fn link_error(e: ClientError) -> RpcError {
-    let reason = e.reason.clone().unwrap_or_else(|| e.code.clone());
-    if reason == crate::client::HUB_PROTOCOL_REASON {
-        return err_reason(
-            ErrorCode::Unsupported,
-            "the hub does not accept twin devices; it may be older than anycon 0.4, so update the hub first",
-            "hub_unsupported",
-        );
-    }
-    // hub 限速了这个地址上的新连接（等过几次仍然不行）。协议没有专门的限速码：`busy`（暂时做不了、稍后再试）
-    // 最接近，和 `node.pair_begin` 对 hub 限速的约定一致；文字里已经带着建议等多久。
-    if e.code == crate::client::RATE_LIMITED_CODE {
-        return err_reason(ErrorCode::Busy, e.message, crate::client::HUB_RATE_LIMITED_REASON);
-    }
-    let (code, hint) = match (e.class, e.code.as_str()) {
-        (ErrorClass::Usage, _) => (ErrorCode::Invalid, ""),
-        (ErrorClass::Offline, _) => (ErrorCode::Unsupported, ""),
-        (_, "node_mismatch") => (ErrorCode::Invalid, ""),
-        (_, "pair_failed") => match reason.as_str() {
-            "not_found" => (
-                ErrorCode::NotFound,
-                " The other node must be on the same hub as this one, and the code must be fresh and from \
-                 `node.twin_link_code`.",
-            ),
-            "timeout" => (
-                ErrorCode::Unsupported,
-                " The other node may have turned off [twin] accept_links, or is not accepting twin links.",
-            ),
-            _ => (ErrorCode::Forbidden, ""),
-        },
-        _ => (ErrorCode::Internal, ""),
-    };
-    err_reason(code, format!("{}{hint}", e.message), &reason)
+    crate::client::link_error(e, DeviceKind::Twin)
 }
 
 fn label(s: &str) -> String {
@@ -654,7 +618,7 @@ async fn events(
                 crate::twin::announce_links(&c).await;
             }
             ClientEvent::Notification { node_id, notification } => {
-                on_notification(&c, &client, &node_id, &notification.method, notification.params, &gate).await;
+                on_notification(&c, &client, &node_id, &notification.method, notification.params.clone(), &gate).await;
             }
         }
     }

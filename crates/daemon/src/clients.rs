@@ -159,7 +159,7 @@ impl ClientHandle {
         if !self.can_notify(n) {
             return;
         }
-        if crate::mirror::serve::PUSHED.contains(&n.method.as_str()) {
+        if crate::mirror::serve::is_run_notice(&n.method) {
             if let Ok(encoded) = serde_json::to_vec(n) {
                 let limit = MirrorLimits::configured(&self.mirror_limits).outbox_bytes;
                 if encoded.len() <= limit {
@@ -296,6 +296,7 @@ pub struct Clients {
     owners: Arc<crate::twin_device::TwinOwners>,
     mirror_owners: Arc<crate::mirror::serve::Owners>,
     pub(crate) mirror_limits: Arc<OnceLock<MirrorLimits>>,
+    pub(crate) mirror_status: crate::mirror::serve::StatusPushes,
 }
 
 impl Clients {
@@ -360,7 +361,7 @@ impl Clients {
         });
     }
 
-    fn snapshot(&self) -> Vec<Arc<ClientHandle>> {
+    pub(crate) fn snapshot(&self) -> Vec<Arc<ClientHandle>> {
         self.map.lock().unwrap().values().cloned().collect()
     }
 

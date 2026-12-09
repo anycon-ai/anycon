@@ -171,6 +171,7 @@ const NEVER_PUSHED: &[&str] = &[
     methods::MIRROR_EVENT,
     methods::MIRROR_CALL,
     methods::MIRROR_CALL_CANCEL,
+    methods::MIRROR_STATUS_CHANGED,
     methods::MIRROR_CHANGED,
     methods::NODE_UPDATE_CHANGED,
     methods::PAIR_ACK,
@@ -752,8 +753,8 @@ async fn node_info_and_agent_list_show_a_twin_device_what_it_needs_and_no_paths(
     let info: NodeInfo = f.a.call(&f.td, methods::NODE_INFO, json!({})).await.unwrap();
     assert_eq!((info.node_id.clone(), info.name.clone()), (full.node_id.clone(), full.name.clone()));
     assert!(info.workspace_root.is_none() && info.workspace_roots.is_empty() && info.judge.is_none());
-    assert!(info.capabilities.mirror_source && !info.capabilities.mirror_target);
-    assert!(info.mirror_source && !info.mirror_target);
+    assert!(info.capabilities.mirror_source && info.capabilities.mirror_target);
+    assert!(info.mirror_source && info.mirror_target);
     assert!(info.update_available.is_none() && info.twin_accept_links && info.capabilities.twin);
     assert!(full.update.is_some() && full.capabilities.update);
     assert!(info.update.is_none() && !info.capabilities.update);
@@ -899,11 +900,17 @@ async fn twin_and_mirror_devices_are_excluded_from_notify_and_mirror_can_be_revo
     f.human.call::<Value>(&f.td, methods::NODE_REVOKE_DEVICE, json!({"device_id":"mirror"})).await.unwrap();
     assert!(!f.td.ctx.peers.list().iter().any(|p| p.device_id == "mirror"));
     assert!(!f.td.ctx.store.list_peers().await.unwrap().iter().any(|p| p.device_id == "mirror"));
-    assert!(f
+    let unlink: Vec<_> = f
         .human
         .drain_now()
-        .iter()
-        .all(|n| { n.method != methods::NODE_SECURITY_EVENT || n.params["kind"] != "mirror_source_unlinked" }));
+        .into_iter()
+        .filter(|n| n.method == methods::NODE_SECURITY_EVENT && n.params["kind"] == "mirror_source_unlinked")
+        .collect();
+    assert_eq!(unlink.len(), 1);
+    assert_eq!(unlink[0].params["device_id"], "mirror");
+    for device in [&mut f.a, &mut f.b] {
+        assert!(device.drain_now().iter().all(|n| n.method != methods::NODE_SECURITY_EVENT));
+    }
     let err =
         f.human.call::<Value>(&f.td, methods::NODE_REVOKE_DEVICE, json!({"device_id":"mirror"})).await.unwrap_err();
     assert_eq!(err.stable_code(), Some(ErrorCode::NotFound));

@@ -383,7 +383,7 @@ daemon                      hub                        新客户端
 
 规格见 [spec/daemon.md § 28](spec/daemon.md#28-镜像)。两个节点：A（源节点，有 agent）和 B（镜像节点，有项目）。B 以一台 `mirror` 种类的设备连到 A，会话在 B 上，agent 进程在 A 上，读写文件和跑命令的工具在 B 上执行。`node.info.capabilities.mirror_source` / `mirror_target` 为 true 表示这个 daemon 能当 A / 能当 B（旧 daemon 没有这两个字段，按 false）；`node.info` 另带 `mirror_source` / `mirror_target` 两个开关的当前值。`AgentInfo.host { node_id, name }` 出现时表示这个 agent 是别的节点的（镜像 agent）；`AgentInfo.capabilities.mirrorable` 表示它能被别的节点镜像。
 
-下表的方向：`B→A` 是镜像设备对 A 的请求，`A→B` 是 A 推给镜像设备的通知，`C→D` 是人的客户端对节点的请求。`B→A` 的方法只有 `mirror` 种类的设备能调，且 `mirror` 设备只能调这一组和裁剪过的 `node.info`（名单之外 `forbidden`，`data.reason = "mirror_device"`）；`A→B` 的通知只推给拥有这个运行的那台镜像设备。`mirror.event`、`mirror.call`、`mirror.result` 的内容是会话内容，只在 E2E 通道里走，两边都不写进日志和审计。
+下表的方向：`B→A` 是镜像设备对 A 的请求，`A→B` 是 A 推给镜像设备的通知，`C→D` 是人的客户端对节点的请求。`B→A` 的方法只有 `mirror` 种类的设备能调，且 `mirror` 设备只能调这一组和裁剪过的 `node.info`（名单之外 `forbidden`，`data.reason = "mirror_device"`）；`A→B` 的通知里带 `run_id` 的三种只推给拥有这个运行的那台镜像设备，`mirror.status_changed` 只推给镜像设备。`mirror.event`、`mirror.call`、`mirror.result` 的内容是会话内容，只在 E2E 通道里走，两边都不写进日志和审计。
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
@@ -408,6 +408,7 @@ daemon                      hub                        新客户端
 | `mirror.event` | A→B notification | `{ run_id, seq, event: MirrorEvent }` |
 | `mirror.call` | A→B notification | `{ run_id, seq, call_id, tool, input, tool_use_id?, parent_tool_use_id? }`：请 B 执行一次工作区工具。`call_id` 在一次运行里唯一，B 按它幂等 |
 | `mirror.call_cancel` | A→B notification | `{ run_id, seq, call_id }`：撤回一次还没有结果的调用 |
+| `mirror.status_changed` | A→B notification | `{}`：B 上次读到的 `mirror.status` 可能过期了（这条连接的范围改了、暂停或恢复了、A 的 agent 列表变了），B 再读一次。不带序号，丢了也没关系：B 另有兜底的刷新。`remaining_runs` / `remaining_turns` 的变化不发 |
 
 `mirror.event`、`mirror.call`、`mirror.call_cancel` 共用一个序号空间：`seq` 每个运行从 1 递增，B 按序处理，所以调用之前的文字先到，撤回也不会在断线时丢掉。
 

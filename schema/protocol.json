@@ -3230,6 +3230,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "errors": {
+          "description": "daemon 读出一份已保存的流程时算的校验错误；请求里带了也忽略。非空表示这个版本的 daemon 没法按现在存的样子运行它\n（例如存它的是更新版本，里面有这个版本不认识的步骤）。空时不出现。",
+          "items": {
+            "$ref": "#/definitions/FlowIssue"
+          },
+          "type": "array"
+        },
         "format": {
           "description": "定义的格式版本，目前只有 [`FLOW_FORMAT`]。",
           "format": "uint32",
@@ -3296,6 +3303,33 @@
       ],
       "type": "object"
     },
+    "FlowChanged": {
+      "description": "`flow.changed` 通知：保存或删除之后发给所有在线客户端。",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "删除时没有。"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "deleted"
+      ],
+      "type": "object"
+    },
     "FlowChanges": {
       "description": "`agent` 步骤的文件改动去留（§ 28.2 `changes`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
@@ -3350,6 +3384,18 @@
           "type": "string"
         }
       ]
+    },
+    "FlowIdParams": {
+      "description": "`flow.get` / `flow.delete` 的参数。",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
     },
     "FlowInput": {
       "description": "`agent` 步骤引用的一个上游输出（§ 28.2 `FlowInput`）。",
@@ -3426,6 +3472,21 @@
           "type": "string"
         }
       ]
+    },
+    "FlowListResult": {
+      "description": "`flow.list` 的结果：内置模板在前，人保存的按 `updated_ms` 从新到旧。",
+      "properties": {
+        "flows": {
+          "items": {
+            "$ref": "#/definitions/FlowSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "flows"
+      ],
+      "type": "object"
     },
     "FlowNode": {
       "description": "流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 28.2）。\n`Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
@@ -3759,6 +3820,26 @@
         }
       ]
     },
+    "FlowPutParams": {
+      "description": "`flow.put` 的参数：按 `flow.id` 新建或整份替换。给了 `if_updated_ms` 时，只在它正是现在的 `updated_ms` 时才写。",
+      "properties": {
+        "flow": {
+          "$ref": "#/definitions/Flow"
+        },
+        "if_updated_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "flow"
+      ],
+      "type": "object"
+    },
     "FlowRef": {
       "description": "某一步的某个输出字段（§ 28.2 `FlowRef`）。",
       "properties": {
@@ -3828,6 +3909,81 @@
       },
       "type": "object"
     },
+    "FlowRoleSummary": {
+      "description": "角色在列表里的摘要：只留显示用的 `label`。",
+      "properties": {
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "FlowSummary": {
+      "description": "`flow.list` 的一项（docs/spec/daemon.md § 28.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。",
+      "properties": {
+        "bounds": {
+          "$ref": "#/definitions/FlowBounds"
+        },
+        "builtin": {
+          "type": "boolean"
+        },
+        "created_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errors": {
+          "description": "daemon 读出一份已保存的流程时算的校验错误；请求里带了也忽略。非空表示这个版本的 daemon 没法按现在存的样子运行它\n（例如存它的是更新版本，里面有这个版本不认识的步骤）。空时不出现。",
+          "items": {
+            "$ref": "#/definitions/FlowIssue"
+          },
+          "type": "array"
+        },
+        "format": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/definitions/FlowRoleSummary"
+          },
+          "type": "object"
+        },
+        "updated_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "校验警告，空时不出现。",
+          "items": {
+            "$ref": "#/definitions/FlowIssue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "format",
+        "builtin",
+        "roles",
+        "created_ms",
+        "updated_ms",
+        "bounds"
+      ],
+      "type": "object"
+    },
     "FlowTest": {
       "description": "条件里的一个比较。",
       "properties": {
@@ -3845,6 +4001,50 @@
         "ref",
         "op",
         "value"
+      ],
+      "type": "object"
+    },
+    "FlowValidateParams": {
+      "description": "`flow.validate` 的参数：只校验，不保存；`flow.id` 可以缺省。",
+      "properties": {
+        "flow": {
+          "$ref": "#/definitions/Flow"
+        }
+      },
+      "required": [
+        "flow"
+      ],
+      "type": "object"
+    },
+    "FlowValidateResult": {
+      "description": "`flow.validate` 的结果；有错误时没有 `bounds`。",
+      "properties": {
+        "bounds": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowBounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "errors": {
+          "items": {
+            "$ref": "#/definitions/FlowIssue"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "$ref": "#/definitions/FlowIssue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "errors",
+        "warnings"
       ],
       "type": "object"
     },
@@ -7678,6 +7878,13 @@
             "string",
             "null"
           ]
+        },
+        "issues": {
+          "description": "被拒的 `flow.put` 的全部校验错误（`data.reason` 只是第一个的 `code`）。",
+          "items": {
+            "$ref": "#/definitions/FlowIssue"
+          },
+          "type": "array"
         },
         "limit": {
           "format": "uint32",
@@ -14370,6 +14577,9 @@
     "flow_bounds": {
       "$ref": "#/definitions/FlowBounds"
     },
+    "flow_changed": {
+      "$ref": "#/definitions/FlowChanged"
+    },
     "flow_changes": {
       "$ref": "#/definitions/FlowChanges"
     },
@@ -14378,6 +14588,9 @@
     },
     "flow_gate_form": {
       "$ref": "#/definitions/FlowGateForm"
+    },
+    "flow_id_params": {
+      "$ref": "#/definitions/FlowIdParams"
     },
     "flow_input": {
       "$ref": "#/definitions/FlowInput"
@@ -14388,6 +14601,9 @@
     "flow_issue_code": {
       "$ref": "#/definitions/FlowIssueCode"
     },
+    "flow_list_result": {
+      "$ref": "#/definitions/FlowListResult"
+    },
     "flow_node": {
       "$ref": "#/definitions/FlowNode"
     },
@@ -14397,14 +14613,29 @@
     "flow_output": {
       "$ref": "#/definitions/FlowOutput"
     },
+    "flow_put_params": {
+      "$ref": "#/definitions/FlowPutParams"
+    },
     "flow_ref": {
       "$ref": "#/definitions/FlowRef"
     },
     "flow_role": {
       "$ref": "#/definitions/FlowRole"
     },
+    "flow_role_summary": {
+      "$ref": "#/definitions/FlowRoleSummary"
+    },
+    "flow_summary": {
+      "$ref": "#/definitions/FlowSummary"
+    },
     "flow_test": {
       "$ref": "#/definitions/FlowTest"
+    },
+    "flow_validate_params": {
+      "$ref": "#/definitions/FlowValidateParams"
+    },
+    "flow_validate_result": {
+      "$ref": "#/definitions/FlowValidateResult"
     },
     "flow_value": {
       "$ref": "#/definitions/FlowValue"
@@ -15339,6 +15570,14 @@
     "flow_value",
     "flow_issue",
     "flow_issue_code",
+    "flow_role_summary",
+    "flow_summary",
+    "flow_list_result",
+    "flow_id_params",
+    "flow_validate_params",
+    "flow_validate_result",
+    "flow_put_params",
+    "flow_changed",
     "todo_state",
     "todo_source_kind",
     "todo_source",
@@ -16078,6 +16317,42 @@
       "direction": "notification",
       "name": "rule.changed",
       "params": "RuleChanged",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "flow.list",
+      "params": null,
+      "result": "FlowListResult"
+    },
+    {
+      "direction": "request",
+      "name": "flow.get",
+      "params": "FlowIdParams",
+      "result": "Flow"
+    },
+    {
+      "direction": "request",
+      "name": "flow.validate",
+      "params": "FlowValidateParams",
+      "result": "FlowValidateResult"
+    },
+    {
+      "direction": "request",
+      "name": "flow.put",
+      "params": "FlowPutParams",
+      "result": "Flow"
+    },
+    {
+      "direction": "request",
+      "name": "flow.delete",
+      "params": "FlowIdParams",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "flow.changed",
+      "params": "FlowChanged",
       "result": null
     },
     {

@@ -540,6 +540,27 @@ async fn walk_rule(w: &mut Walk<'_>) {
     w.call(methods::RULE_DELETE, json!({ "id": id })).await;
 }
 
+/// 流程定义（docs/spec/daemon.md § 28.12）：每个方法的结果和 `flow.changed` 通知按注册表里的类型校验。
+async fn walk_flow(w: &mut Walk<'_>) {
+    let l = w.call(methods::FLOW_LIST, json!({})).await;
+    assert_eq!(l["flows"][0]["id"], "builtin:plan-build-review");
+    w.call(methods::FLOW_GET, json!({ "id": "builtin:plan-build-review" })).await;
+    let id = "7c1e5a3b-9f4c-4e2e-8a64-0f2b5d9e1a90";
+    let mut def = json!({
+        "name": "Minimal", "format": 1, "roles": { "a": { "label": "A" } },
+        "body": [{ "kind": "agent", "id": "a", "role": "a", "prompt": "p" }]
+    });
+    let v = w.call(methods::FLOW_VALIDATE, json!({ "flow": def })).await;
+    assert_eq!(v["bounds"]["max_dispatches"], 1);
+    def["id"] = json!(id);
+    let put = w.call(methods::FLOW_PUT, json!({ "flow": def })).await;
+    w.call(methods::FLOW_GET, json!({ "id": id })).await;
+    def["name"] = json!("Renamed");
+    w.call(methods::FLOW_PUT, json!({ "flow": def, "if_updated_ms": put["updated_ms"] })).await;
+    w.call(methods::FLOW_LIST, json!({})).await;
+    w.call(methods::FLOW_DELETE, json!({ "id": id })).await;
+}
+
 /// 提炼的无决策点返回、运行中返回和有记录的列表都走真实 RPC；后端用离线替身。
 async fn walk_rule_extract(w: &mut Walk<'_>) {
     let session = w.call(methods::SESSION_CREATE, json!({ "agent": "fake" })).await;
@@ -648,6 +669,7 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     Box::pin(walk_todo(&mut w)).await;
     Box::pin(walk_rule(&mut w)).await;
     Box::pin(walk_rule_extract(&mut w)).await;
+    Box::pin(walk_flow(&mut w)).await;
     Box::pin(walk_twin(&mut w)).await;
     Box::pin(walk_worktree(&mut w, &td)).await;
     let psid = Box::pin(walk_permission(&mut w)).await;
@@ -682,6 +704,7 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
         methods::TODO_STATE_CHANGED,
         methods::RULE_CHANGED,
         methods::RULE_EXTRACT_DONE,
+        methods::FLOW_CHANGED,
         methods::TWIN_CHANGED,
         methods::TWIN_QUESTION,
     ] {

@@ -53,6 +53,8 @@ pub struct Store {
     todo_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// 规则的写入（读-改-写、字数和条数检查）串行化（`rules.rs`）。只有规则的写操作取它，不和别的锁嵌套。
     rule_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// 流程定义的写入（上限检查、`if_updated_ms`、整份替换是读了再写，`flows/rpc.rs`）串行化。不和别的锁嵌套。
+    flow_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// 周期项跨次状态的写入（条数上限和淘汰是读了再写，`todo_state.rs`）串行化。不和清单的锁嵌套。
     state_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
@@ -410,6 +412,7 @@ impl Store {
             path: path.to_path_buf(),
             todo_lock: Default::default(),
             rule_lock: Default::default(),
+            flow_lock: Default::default(),
             state_lock: Default::default(),
         })
     }
@@ -438,6 +441,11 @@ impl Store {
     /// 规则写入的锁（见 `rules.rs`）。
     pub fn rule_lock(&self) -> &tokio::sync::Mutex<()> {
         &self.rule_lock
+    }
+
+    /// 流程定义写入的锁（见 `flows/rpc.rs`）。
+    pub fn flow_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.flow_lock
     }
 
     pub async fn close(&self) {

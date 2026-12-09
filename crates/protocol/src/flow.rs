@@ -52,6 +52,10 @@ pub struct Flow {
     /// daemon 算的校验警告，空时不出现。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<FlowIssue>,
+    /// daemon 读出一份已保存的流程时算的校验错误；请求里带了也忽略。非空表示这个版本的 daemon 没法按现在存的样子运行它
+    /// （例如存它的是更新版本，里面有这个版本不认识的步骤）。空时不出现。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<FlowIssue>,
 }
 
 /// 最坏情形的上界（§ 28.3）。
@@ -331,6 +335,95 @@ impl FlowIssueCode {
     }
 }
 
+/// 角色在列表里的摘要：只留显示用的 `label`。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRoleSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// `flow.list` 的一项（docs/spec/daemon.md § 28.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowSummary {
+    pub id: String,
+    pub name: String,
+    pub format: u32,
+    pub builtin: bool,
+    pub roles: BTreeMap<String, FlowRoleSummary>,
+    pub created_ms: TimestampMs,
+    pub updated_ms: TimestampMs,
+    pub bounds: FlowBounds,
+    /// 校验警告，空时不出现。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<FlowIssue>,
+    /// daemon 读出一份已保存的流程时算的校验错误；请求里带了也忽略。非空表示这个版本的 daemon 没法按现在存的样子运行它
+    /// （例如存它的是更新版本，里面有这个版本不认识的步骤）。空时不出现。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<FlowIssue>,
+}
+
+impl From<&Flow> for FlowSummary {
+    fn from(f: &Flow) -> Self {
+        FlowSummary {
+            id: f.id.clone(),
+            name: f.name.clone(),
+            format: f.format,
+            builtin: f.builtin,
+            roles: f.roles.iter().map(|(k, r)| (k.clone(), FlowRoleSummary { label: r.label.clone() })).collect(),
+            created_ms: f.created_ms,
+            updated_ms: f.updated_ms,
+            bounds: f.bounds,
+            warnings: f.warnings.clone(),
+            errors: f.errors.clone(),
+        }
+    }
+}
+
+/// `flow.list` 的结果：内置模板在前，人保存的按 `updated_ms` 从新到旧。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowListResult {
+    pub flows: Vec<FlowSummary>,
+}
+
+/// `flow.get` / `flow.delete` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowIdParams {
+    pub id: String,
+}
+
+/// `flow.validate` 的参数：只校验，不保存；`flow.id` 可以缺省。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowValidateParams {
+    pub flow: Flow,
+}
+
+/// `flow.validate` 的结果；有错误时没有 `bounds`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowValidateResult {
+    pub errors: Vec<FlowIssue>,
+    pub warnings: Vec<FlowIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<FlowBounds>,
+}
+
+/// `flow.put` 的参数：按 `flow.id` 新建或整份替换。给了 `if_updated_ms` 时，只在它正是现在的 `updated_ms` 时才写。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowPutParams {
+    pub flow: Flow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_updated_ms: Option<u64>,
+}
+
+/// `flow.changed` 通知：保存或删除之后发给所有在线客户端。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowChanged {
+    pub id: String,
+    /// 删除时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<FlowSummary>,
+    pub deleted: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +500,7 @@ mod tests {
                 code: FlowIssueCode::UngatedMap,
                 field: Some("over".into()),
             }],
+            errors: vec![],
         }
     }
 
@@ -493,5 +587,40 @@ mod tests {
         assert_eq!(f.id, "");
         assert_eq!(f.bounds, FlowBounds::default());
         assert!(!f.builtin);
+    }
+
+    #[test]
+    fn summary_drops_body_and_keeps_labels() {
+        let mut f = sample();
+        f.roles.insert("x".into(), FlowRole { agent: Some("claude".into()), ..Default::default() });
+        let s = FlowSummary::from(&f);
+        assert_eq!(s.roles["coder"].label.as_deref(), Some("Coder"));
+        assert_eq!(s.roles["x"], FlowRoleSummary::default());
+        assert_eq!((s.id.as_str(), s.bounds, s.warnings.len()), ("f1", f.bounds, 1));
+        let v = serde_json::to_value(&s).unwrap();
+        assert!(v.get("body").is_none());
+        assert_eq!(v["roles"]["x"], json!({}));
+        assert_eq!(serde_json::from_value::<FlowSummary>(v).unwrap(), s);
+    }
+
+    #[test]
+    fn rpc_params_and_results_round_trip() {
+        let f = sample();
+        let put = FlowPutParams { flow: f.clone(), if_updated_ms: Some(5) };
+        assert_eq!(serde_json::from_value::<FlowPutParams>(serde_json::to_value(&put).unwrap()).unwrap(), put);
+        let put = FlowPutParams { flow: f.clone(), if_updated_ms: None };
+        assert!(serde_json::to_value(&put).unwrap().get("if_updated_ms").is_none());
+        let val = FlowValidateResult { errors: vec![], warnings: vec![], bounds: None };
+        assert_eq!(serde_json::to_value(&val).unwrap(), json!({"errors": [], "warnings": []}));
+        let ch = FlowChanged { id: "x".into(), flow: None, deleted: true };
+        assert_eq!(serde_json::to_value(&ch).unwrap(), json!({"id": "x", "deleted": true}));
+        let ch = FlowChanged { id: "f1".into(), flow: Some((&f).into()), deleted: false };
+        assert_eq!(serde_json::from_value::<FlowChanged>(serde_json::to_value(&ch).unwrap()).unwrap(), ch);
+        let list = FlowListResult { flows: vec![(&f).into()] };
+        assert_eq!(serde_json::from_value::<FlowListResult>(serde_json::to_value(&list).unwrap()).unwrap(), list);
+        let id = FlowIdParams { id: "a".into() };
+        assert_eq!(serde_json::to_value(&id).unwrap(), json!({"id": "a"}));
+        let v = FlowValidateParams { flow: f };
+        assert_eq!(serde_json::from_value::<FlowValidateParams>(serde_json::to_value(&v).unwrap()).unwrap(), v);
     }
 }

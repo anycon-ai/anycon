@@ -2663,7 +2663,7 @@ A 的 Twin 能在 B 的清单里记一项并派发它，B 上的 agent 照常在
 
 ## 28. 流程
 
-> **尚未实现。** [ADR-79](../decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行) 的第 1 期：串行的引擎。本节是实现之前写下的规格，方法和类型还没有进 `crates/protocol` 和 [protocol.md](../protocol.md)；实现时以本节为起点，有出入的地方改本节。本文档其余各节描述的仍是现在的行为；本节要改动它们的地方都单独写明了。
+> **部分实现。** [ADR-79](../decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行) 的第 1 期：串行的引擎。**已实现**的是流程的定义：类型、校验和内置模板（§ 28.2–§ 28.4），`flow.list` / `flow.get` / `flow.validate` / `flow.put` / `flow.delete` 和 `flow.changed`（§ 28.12，[protocol.md § 5.10](../protocol.md#510-流程adr-79)），`flows` 表（§ 28.13）。**尚未实现**的是运行：开始、调度、上限、暂停和恢复、通知、CLI 和界面（§ 28.5–§ 28.11、§ 28.14），以及能力位 `capabilities.flow`；这些仍是实现之前写下的规格，实现时以本节为起点，有出入的地方改本节。本文档其余各节描述的仍是现在的行为；本节要改动它们的地方都单独写明了。
 
 ### 28.1 范围
 
@@ -2692,9 +2692,10 @@ Flow {
   roles:      { [name]: FlowRole }   // 1–8 个；name 匹配 [a-z0-9_]{1,32}
   body:       [FlowNode]             // 从上到下顺序执行，至少一个
   created_ms: timestamp
-  updated_ms: timestamp  // 每次保存严格递增，规则同 Todo.updated_ms（§ 21.3）
+  updated_ms: timestamp  // 同一份流程存在期间每次保存严格递增，规则同 Todo.updated_ms（§ 21.3）；删掉之后用同一个 id 再建是新的一份，从当时的时间起算
   bounds:     { max_dispatches: u32, max_parallel: u32 }   // daemon 算的（§ 28.3），请求里带了也忽略；这一期 max_parallel 恒为 1
   warnings?:  [FlowIssue]            // daemon 算的，空时不出现
+  errors?:    [FlowIssue]            // daemon 读出一份存着的流程时算的：按现在的规则它有哪些错误，空时不出现（见下）
 }
 
 FlowRole {
@@ -2732,6 +2733,7 @@ FlowIssue { node?: string, code: string, field?: string }
 - **`retries`**：一次执行出错之后自动重来几次，缺省 0。
 - **用户内容**：`name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走，不进日志、审计和提交信息。
 - **大小**：整份定义序列化之后 ≤ 128 KiB（只算 `name`、`format`、`roles`、`body`，不算 `id`、`builtin`、时间戳、`bounds`、`warnings`）；步骤和构件合计 ≤ 64 个；`loop` / `map` 的嵌套 ≤ 4 层；一个 `agent` 步骤最多 8 个 `inputs`、声明最多 8 个输出字段；角色的 `agent` / `model` / `thinking` / `mode` 各 ≤ 200 字节；一个步骤声明的各个输出，上限加起来 ≤ 128 KiB（`text` 按 `max_bytes`，`list` 按 `max_items × 字段数 × 2 KiB`，枚举和数字各按 64 字节）；人保存的流程最多 100 份（满了 → `invalid`，`data.field = "flows"`，`data.reason = "too_many"`）。
+- **存着的流程不再合格**：保存时校验过的流程，之后可能不再合格（daemon 的校验规则变了）。读出来时 daemon 重新校验，把错误放在 `errors` 里，这时 `bounds.max_dispatches` 是 0（`max_parallel` 仍是 1），这份流程不能用来开始运行，要改过再保存。`errors` 和 `bounds`、`warnings` 一样，请求里带了也忽略。
 - **不认识的取值**：`kind`、`type`、`form`、`op`、`changes` 在 Rust 的协议类型里各有一个 `Unknown` 变体接住（`#[serde(other)]`），客户端显示成「这个版本看不懂的步骤」，解析不能因此失败；daemon 在保存和开始时拒绝含有它们的定义。
 
 ### 28.3 校验、引用和最坏次数
@@ -3129,15 +3131,15 @@ End your final message with one fenced block in exactly this form, with the valu
 
 ### 28.12 RPC
 
-节点支持这一组时 `node.info.capabilities.flow = true`；旧 daemon 没有这个字段，客户端不显示流程的入口。
+节点支持这一组时 `node.info.capabilities.flow = true`；旧 daemon 没有这个字段，客户端不显示流程的入口。这个能力位要等运行也实现了才打开：在那之前，定义的几个方法已经能调，但客户端不显示入口。
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
-| `flow.list` | C→D | `{}` → `{ flows: [FlowSummary] }`：内置模板在前，人保存的按 `updated_ms` 从新到旧。`FlowSummary` 是 `Flow` 去掉 `body`，`roles` 只留各角色的 `label` |
-| `flow.get` | C→D | `{ id }` → `Flow`。不存在 → `not_found` |
+| `flow.list` | C→D | `{}` → `{ flows: [FlowSummary] }`：内置模板在前，人保存的按 `updated_ms` 从新到旧。`FlowSummary` 是 `Flow` 去掉 `body`，`roles` 只留各角色的 `label`。库里读不出来的一行（存着的定义解析不出来）也列出来：只有 `id`、名字和时间是真的，`format` 是 0，`roles` 为空，`bounds` 是 `{ 0, 1 }`，`errors` 里一条 `format`（`field = "definition"`）。这样它看得见、删得掉、能被同一个 `id` 的保存覆盖；`flow.get` 对它回 `internal` |
+| `flow.get` | C→D | `{ id }` → `Flow`。`id` 既不是 `builtin:` 开头也不是小写带连字符的 UUID → `invalid`（`data.field = "id"`）；不存在 → `not_found` |
 | `flow.validate` | C→D | `{ flow }` → `{ errors: [FlowIssue], warnings: [FlowIssue], bounds? }`：只校验，不保存；有错误时没有 `bounds`。`flow.id` 可以缺省 |
-| `flow.put` | C→D | `{ flow, if_updated_ms? }` → `Flow`：按 `flow.id` 新建或整份替换。有校验错误 → `invalid`（`data.field = "flow"`，`data.reason` 是第一个问题的 `code`，`data.issues` 是全部）；第一个问题是 `unsupported` 时错误码也用 `unsupported`。给了 `if_updated_ms` 而它不是现在的值 → `invalid`（`data.reason = "changed"`，同 `todo.delete`）。`builtin:` 的 `id` → `forbidden` |
-| `flow.delete` | C→D | `{ id }` → `{}`。不存在 → `not_found`；内置的 → `forbidden`。已经开始的运行用的是快照，不受影响 |
+| `flow.put` | C→D | `{ flow, if_updated_ms? }` → `Flow`：按 `flow.id` 新建或整份替换。自报 `mcp` 的连接先被拒绝（`forbidden`，不带 `data.reason`），之后才看别的。有校验错误 → `invalid`（`data.field = "flow"`，`data.reason` 是第一个问题的 `code`，`data.issues` 是全部）；第一个问题是 `unsupported` 时错误码也用 `unsupported`。`flow.id` 不是小写带连字符的 UUID → `invalid`（`data.field = "id"`）；`builtin:` 的 `id` → `forbidden`（`data.reason = "builtin"`）。给了 `if_updated_ms`：流程不存在 → `not_found`；它不是现在的值 → `invalid`（`data.field = "if_updated_ms"`，`data.reason = "changed"`，`data.updated_ms` 是现在的值，同 `todo.delete`）。名字和定义都没有变化的保存是空操作：不改 `updated_ms`，不审计，不通知。`name` 去掉首尾空白后存 |
+| `flow.delete` | C→D | `{ id }` → `{}`。内置的 → `forbidden`（`data.reason = "builtin"`）；`id` 不是小写带连字符的 UUID → `invalid`（`data.field = "id"`）；不存在 → `not_found`。已经开始的运行用的是快照，不受影响 |
 | `flow.changed` | D→C notification | `{ id, flow?: FlowSummary, deleted }`：保存、删除之后发给所有在线客户端 |
 | `flow.start` | C→D | § 28.6 |
 | `flow.runs` | C→D | `{ todo_id?, active_only?, limit?, before_ms? }` → `{ runs: [FlowRun], has_more }`：按 `started_ms` 从新到旧，`limit` 缺省 50、上限 200。`active_only` 只给没结束的 |
@@ -3156,15 +3158,17 @@ End your final message with one fenced block in exactly this form, with the valu
 - 其余的只由人调：自报 `mcp` 的本机连接 → `forbidden`。这些方法没有「自报是 agent」的参数；anycon 拉起的 agent 里运行的 CLI 由 CLI 自己拒绝（读 `ANYCON_AGENT`，§ 28.14）。两处都是护栏，不是边界，理由同 § 22.2。
 - Twin 设备（§ 27.3）：这一组方法都不在它的白名单里，通知也不推给它。
 
+错误信息里不带流程的任何文字：参数解析不了时是固定的一句 `invalid params`，`not_found` 不回显 `id`。
+
 并发：`flow.put` 后到的覆盖先到的，要防覆盖就带 `if_updated_ms`。对同一次运行的写方法按到达的顺序进它的调度。
 
 ### 28.13 存储、审计和日志
 
-一个新迁移（编号在实现时取下一个，只前进）：
+`flows` 表在迁移 `0029_flows.sql`；运行用的表和列在实现它们时另加迁移（只前进）：
 
 | 表 / 列 | 内容 |
 |---|---|
-| `flows` | id（主键）、name、definition（JSON：`roles` 和 `body`）、created_ms、updated_ms。只有人保存的；内置模板在代码里 |
+| `flows` | id（主键）、name、definition（JSON：`format`、`roles` 和 `body`）、created_ms、updated_ms。只有人保存的；内置模板在代码里。`bounds`、`warnings`、`errors` 不存，读的时候现算 |
 | `flow_runs` | id（主键）、todo_id、flow_id、flow_name、project、definition（JSON，开始时的快照）、roles（JSON，解析后的）、status、pause（JSON）、limits（JSON）、dispatches、overrides（JSON，见下）、worktree_id、last_seq、started_by（JSON）、started_ms、finished_ms |
 | `flow_execs` | `(run_id, seq)` 主键、node、at（JSON）、attempt、status、session_id、input_sha、output_sha、outputs（JSON）、draft（JSON）、report、report_truncated、error（JSON）、decided_by（JSON）、reprompted（补要过输出没有）、limit_hits（遇到过几次限额）、started_ms、finished_ms |
 | `flow_config` | 最多一行：paused、daily_dispatches、max_sessions |

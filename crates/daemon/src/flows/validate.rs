@@ -2,7 +2,7 @@
 //!
 //! [`check`] 是纯函数：不读时钟、不做 I/O，同一份输入总是得到同样顺序的问题，任何输入都不会 panic
 //! （算术一律饱和）。`flow.validate`、`flow.put` 和 `flow.start` 以后共用它。
-//! 它不看 `id`、`builtin`、`created_ms`、`updated_ms`、`bounds` 和 `warnings`。
+//! 它不看 `id`、`builtin`、`created_ms`、`updated_ms`、`bounds`、`warnings` 和 `errors`。
 //!
 //! 问题的顺序：先是整份定义的检查（格式、名字、角色、大小），再按定义里从上到下（先序）逐个步骤和构件，
 //! 最后是最坏派发次数。
@@ -120,15 +120,15 @@ pub fn check(flow: &Flow) -> FlowCheck {
 }
 
 /// 结构统计。
-struct Stats {
+pub(crate) struct Stats {
     /// 步骤和构件合计（所有种类、所有层级）。
-    nodes: usize,
+    pub(crate) nodes: usize,
     /// `loop` / `map` 嵌套的最大层数。
-    depth: usize,
+    pub(crate) depth: usize,
 }
 
 /// 用显式的栈统计，任意深、任意宽的输入都不会爬调用栈。
-fn stats(body: &[FlowNode]) -> Stats {
+pub(crate) fn stats(body: &[FlowNode]) -> Stats {
     let mut st = Stats { nodes: 0, depth: 0 };
     let mut stack: Vec<(&[FlowNode], usize)> = vec![(body, 0)];
     while let Some((nodes, depth)) = stack.pop() {

@@ -65,6 +65,9 @@ pub struct RpcErrorData {
     /// 文件已完整恢复，但对话回退失败时，记录成功执行的范围。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewind_result: Option<crate::SessionRewindResult>,
+    /// 被拒的 `flow.put` 的全部校验错误（`data.reason` 只是第一个的 `code`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<crate::FlowIssue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -95,6 +98,7 @@ impl RpcError {
                 session_id: None,
                 partial: None,
                 rewind_result: None,
+                issues: Vec::new(),
             })),
         }
     }

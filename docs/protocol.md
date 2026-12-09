@@ -379,6 +379,23 @@ daemon                      hub                        新客户端
 
 `RpcErrorData` 多两个可选字段 `bytes` 和 `cap`（只有 `over_budget` 带）。`todo.dispatch_preview` 的结果多一个 `rules_text`（此刻会注入这一项的项目的会话的规则文字，没有生效的规则时为空串）；`TodoEvent` 的 `dispatched` 多两个可选字段：`rules`（注入的规则 id，没有注入时省略）和 `rules_skipped`（`unsupported`：有规则但所选 agent 收不到）。`AgentInfo.capabilities.system_prompt`（旧 daemon 没有，按 false）。`PROTOCOL_VERSION` 不变。
 
+### 5.10 流程（[ADR-79](decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行)）
+
+流程是由人保存的一份定义，说明一个清单项要经过哪些步骤、由哪个 agent 做、什么条件下重复；规格见 [spec/daemon.md § 28](spec/daemon.md#28-流程)。现在实现的只有定义这一部分：下面这几个方法。按定义开始运行的方法（`flow.start` 等）还没有实现，`node.info.capabilities` 里也还没有 `flow`，客户端不显示流程的入口。流程的 `name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走。
+
+| 方法 | 方向 | 说明 |
+|---|---|---|
+| `flow.list` | C→D | `{}` → `{ flows: [FlowSummary] }`：内置模板在前，人保存的按 `updated_ms` 从新到旧。`FlowSummary` 是 `Flow` 去掉 `body`，`roles` 只留各角色的 `label`。库里读不出来的一行也列出来（存着的定义解析不出来：只有 `id`、名字和时间是真的，`format` 是 0，`roles` 为空，`errors` 里一条 `format`），可以删掉或用同一个 `id` 覆盖 |
+| `flow.get` | C→D | `{ id }` → `Flow`。`id` 既不是 `builtin:` 开头也不是小写带连字符的 UUID → `invalid`；不存在 → `not_found` |
+| `flow.validate` | C→D | `{ flow }` → `{ errors: [FlowIssue], warnings: [FlowIssue], bounds? }`：只校验，不保存；有错误时没有 `bounds`。`flow.id` 可以缺省 |
+| `flow.put` | C→D | `{ flow, if_updated_ms? }` → `Flow`：按 `flow.id`（客户端生成的小写带连字符 UUID）新建或整份替换；只由人调用，自报 `mcp` 的连接 → `forbidden`（最先检查）。有校验错误 → `invalid`（`data.field = "flow"`，`data.reason` 是第一个问题的 `code`，`data.issues` 是全部），第一个问题是 `unsupported` 时错误码也是 `unsupported`。`builtin:` 的 `id` → `forbidden`（`data.reason = "builtin"`）。`if_updated_ms` 对不上 → `invalid`（`data.reason = "changed"`，`data.updated_ms` 是现在的值），给了而流程不存在 → `not_found`。人保存的流程最多 100 份（`invalid`，`data.field = "flows"`，`data.reason = "too_many"`）。没有变化的保存是空操作 |
+| `flow.delete` | C→D | `{ id }` → `{}`；只由人调用。内置的 → `forbidden`（`data.reason = "builtin"`）；`id` 不是小写带连字符的 UUID → `invalid`；不存在 → `not_found` |
+| `flow.changed` | D→C notification | `{ id, flow?: FlowSummary, deleted }`：保存、删除之后发给所有在线客户端；Twin 设备收不到 |
+
+`Flow { id, name, format: 1, builtin, roles: { [name]: FlowRole }, body: [FlowNode], created_ms, updated_ms, bounds: { max_dispatches, max_parallel }, warnings?: [FlowIssue], errors?: [FlowIssue] }`。`bounds`、`warnings` 和 `errors` 由 daemon 算，请求里带了也忽略；`errors` 不为空表示这份存着的流程按现在的规则已经不合格，不能用来开始运行。`FlowNode` 按 `kind` 分：`agent`（步骤：`role`、`prompt`、`inputs?`、`outputs?`、`changes?`、`retries?`）、`gate`（`form: confirm | review`、`of?`、`note?`）、`loop`（`max`、`until`、`body`）、`map`（`over`、`max`、`body`）。`FlowIssue { node?, code, field? }`。字段的含义、取值范围、校验规则和各个问题代码见 [spec/daemon.md § 28.2](spec/daemon.md#282-flow) 和 [§ 28.3](spec/daemon.md#283-校验引用和最坏次数)。
+
+`kind`、输出的 `type`、`form`、`op`、`changes`、`code` 之后会多出新的取值。更新的 daemon 发来的、旧客户端不认识的取值，在线路上是它原来的字符串：客户端要放在缺省分支里处理（显示成「这个版本看不懂的步骤」），不能因此解析失败。daemon 在保存时拒绝它自己不认识的取值。
+
 ## 6. 会话事件
 
 `session.event` 的 payload：

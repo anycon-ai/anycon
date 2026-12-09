@@ -218,6 +218,20 @@ export const METHODS = {
   /** D→C notification，params = RuleExtractDone */
   RULE_EXTRACT_DONE: 'rule.extract_done',
 
+  // flow（流程，docs/spec/daemon.md § 28）
+  /** params = {} → FlowListResult；内置模板在前，人保存的按 `updated_ms` 从新到旧 */
+  FLOW_LIST: 'flow.list',
+  /** params = FlowIdParams → Flow */
+  FLOW_GET: 'flow.get',
+  /** params = FlowValidateParams → FlowValidateResult；只校验，不保存 */
+  FLOW_VALIDATE: 'flow.validate',
+  /** params = FlowPutParams → Flow；按 `flow.id` 新建或整份替换，只由人调 */
+  FLOW_PUT: 'flow.put',
+  /** params = FlowIdParams；只由人调，内置模板不能删 */
+  FLOW_DELETE: 'flow.delete',
+  /** D→C notification，params = FlowChanged */
+  FLOW_CHANGED: 'flow.changed',
+
   // Twin
   TWIN_GET: 'twin.get',
   TWIN_SET: 'twin.set',

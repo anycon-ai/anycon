@@ -637,6 +637,42 @@
   },
   {
     "direction": "request",
+    "name": "flow.list",
+    "params": null,
+    "result": "FlowListResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.get",
+    "params": "FlowIdParams",
+    "result": "Flow"
+  },
+  {
+    "direction": "request",
+    "name": "flow.validate",
+    "params": "FlowValidateParams",
+    "result": "FlowValidateResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.put",
+    "params": "FlowPutParams",
+    "result": "Flow"
+  },
+  {
+    "direction": "request",
+    "name": "flow.delete",
+    "params": "FlowIdParams",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "flow.changed",
+    "params": "FlowChanged",
+    "result": null
+  },
+  {
+    "direction": "request",
     "name": "rule.extract",
     "params": "RuleExtractParams",
     "result": "RuleExtractResult"

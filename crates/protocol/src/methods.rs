@@ -189,6 +189,20 @@ pub const RULE_PREVIEW: &str = "rule.preview";
 /// D→C notification，params = RuleChanged
 pub const RULE_CHANGED: &str = "rule.changed";
 
+// flow（流程，docs/spec/daemon.md § 28）
+/// params = {} → FlowListResult：内置模板在前，人保存的按 `updated_ms` 从新到旧。
+pub const FLOW_LIST: &str = "flow.list";
+/// params = FlowIdParams → Flow。
+pub const FLOW_GET: &str = "flow.get";
+/// params = FlowValidateParams → FlowValidateResult：只校验，不保存。
+pub const FLOW_VALIDATE: &str = "flow.validate";
+/// params = FlowPutParams → Flow：按 `flow.id` 新建或整份替换；只由人调。
+pub const FLOW_PUT: &str = "flow.put";
+/// params = FlowIdParams；只由人调，内置模板不能删。
+pub const FLOW_DELETE: &str = "flow.delete";
+/// D→C notification，params = FlowChanged
+pub const FLOW_CHANGED: &str = "flow.changed";
+
 // Twin（docs/spec/daemon.md § 26）
 pub const TWIN_GET: &str = "twin.get";
 pub const TWIN_SET: &str = "twin.set";
@@ -376,6 +390,12 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(RULE_DELETE, Some("RuleDeleteParams"), None),
     req(RULE_PREVIEW, Some("RulePreviewParams"), Some("RulePreviewResult")),
     notif(RULE_CHANGED, "RuleChanged"),
+    req(FLOW_LIST, None, Some("FlowListResult")),
+    req(FLOW_GET, Some("FlowIdParams"), Some("Flow")),
+    req(FLOW_VALIDATE, Some("FlowValidateParams"), Some("FlowValidateResult")),
+    req(FLOW_PUT, Some("FlowPutParams"), Some("Flow")),
+    req(FLOW_DELETE, Some("FlowIdParams"), None),
+    notif(FLOW_CHANGED, "FlowChanged"),
     req(RULE_EXTRACT, Some("RuleExtractParams"), Some("RuleExtractResult")),
     req(RULE_EXTRACT_RUNS, Some("RuleExtractRunsParams"), Some("RuleExtractRunsResult")),
     notif(RULE_EXTRACT_DONE, "RuleExtractDone"),

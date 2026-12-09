@@ -69,6 +69,12 @@ fn params<T: DeserializeOwned>(v: Value) -> RpcResult<T> {
     serde_json::from_value(v).map_err(|e| err(ErrorCode::Invalid, format!("invalid params: {e}")))
 }
 
+/// 流程方法的参数：解析失败只给固定的消息，不回显任何值（流程里有用户内容）。
+fn flow_params<T: DeserializeOwned>(v: Value) -> RpcResult<T> {
+    let v = if v.is_null() { json!({}) } else { v };
+    serde_json::from_value(v).map_err(|_| err(ErrorCode::Invalid, "invalid params"))
+}
+
 fn ok<T: Serialize>(v: T) -> RpcResult<Value> {
     serde_json::to_value(v).map_err(|e| err(ErrorCode::Internal, e.to_string()))
 }
@@ -815,6 +821,26 @@ impl Rpc {
             methods::RULE_PREVIEW => {
                 let p: RulePreviewParams = params(p)?;
                 ok(crate::rules::preview(c, p).await?)
+            }
+
+            // ---------------- 流程（daemon.md § 28）：流程的 name、title、prompt 等是用户内容，不进日志和审计 ----------------
+            methods::FLOW_LIST => ok(crate::flows::rpc::list(c).await?),
+            methods::FLOW_GET => {
+                let p: anycon_protocol::FlowIdParams = flow_params(p)?;
+                ok(crate::flows::rpc::get(c, p).await?)
+            }
+            methods::FLOW_VALIDATE => {
+                let p: anycon_protocol::FlowValidateParams = flow_params(p)?;
+                ok(crate::flows::rpc::validate(p))
+            }
+            methods::FLOW_PUT => {
+                let p: anycon_protocol::FlowPutParams = flow_params(p)?;
+                ok(crate::flows::rpc::put(c, caller, p).await?)
+            }
+            methods::FLOW_DELETE => {
+                let p: anycon_protocol::FlowIdParams = flow_params(p)?;
+                crate::flows::rpc::delete(c, caller, p).await?;
+                ok(Empty {})
             }
 
             // ---------------- 预览（ADR-39，daemon.md § 19）----------------

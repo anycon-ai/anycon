@@ -1230,18 +1230,26 @@ export interface ProtocolSchema {
   event: Event;
   flow: Flow;
   flow_bounds: FlowBounds;
+  flow_changed: FlowChanged;
   flow_changes: FlowChanges;
   flow_cond: FlowCond;
   flow_gate_form: FlowGateForm;
+  flow_id_params: FlowIdParams;
   flow_input: FlowInput;
   flow_issue: FlowIssue;
   flow_issue_code: FlowIssueCode;
+  flow_list_result: FlowListResult;
   flow_node: FlowNode;
   flow_op: FlowOp;
   flow_output: FlowOutput;
+  flow_put_params: FlowPutParams;
   flow_ref: FlowRef;
   flow_role: FlowRole;
+  flow_role_summary: FlowRoleSummary;
+  flow_summary: FlowSummary;
   flow_test: FlowTest;
+  flow_validate_params: FlowValidateParams;
+  flow_validate_result: FlowValidateResult;
   flow_value: FlowValue;
   fs_list_params: FsListParams;
   fs_list_result: FsListResult;
@@ -2169,6 +2177,11 @@ export interface Flow {
   builtin?: boolean;
   created_ms?: number;
   /**
+   * daemon 读出一份已保存的流程时算的校验错误；请求里带了也忽略。非空表示这个版本的 daemon 没法按现在存的样子运行它
+   * （例如存它的是更新版本，里面有这个版本不认识的步骤）。空时不出现。
+   */
+  errors?: FlowIssue[];
+  /**
    * 定义的格式版本，目前只有 [`FLOW_FORMAT`]。
    */
   format: number;
@@ -2237,6 +2250,17 @@ export interface FlowBounds {
   max_parallel: number;
 }
 /**
+ * 校验出的一个问题（§ 28.3）。`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有）。
+ */
+export interface FlowIssue {
+  code: FlowIssueCode;
+  /**
+   * 出问题的字段，如 `roles.coder.label`、`inputs[0].ref`。
+   */
+  field?: string | null;
+  node?: string | null;
+}
+/**
  * 一个角色（§ 28.2 `FlowRole`）。所有字段都可省。
  */
 export interface FlowRole {
@@ -2264,15 +2288,78 @@ export interface FlowRole {
   thinking?: string | null;
 }
 /**
- * 校验出的一个问题（§ 28.3）。`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有）。
+ * `flow.changed` 通知：保存或删除之后发给所有在线客户端。
  */
-export interface FlowIssue {
-  code: FlowIssueCode;
+export interface FlowChanged {
+  deleted: boolean;
   /**
-   * 出问题的字段，如 `roles.coder.label`、`inputs[0].ref`。
+   * 删除时没有。
    */
-  field?: string | null;
-  node?: string | null;
+  flow?: FlowSummary | null;
+  id: string;
+}
+/**
+ * `flow.list` 的一项（docs/spec/daemon.md § 28.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。
+ */
+export interface FlowSummary {
+  bounds: FlowBounds;
+  builtin: boolean;
+  created_ms: number;
+  /**
+   * daemon 读出一份已保存的流程时算的校验错误；请求里带了也忽略。非空表示这个版本的 daemon 没法按现在存的样子运行它
+   * （例如存它的是更新版本，里面有这个版本不认识的步骤）。空时不出现。
+   */
+  errors?: FlowIssue[];
+  format: number;
+  id: string;
+  name: string;
+  roles: {
+    [k: string]: FlowRoleSummary;
+  };
+  updated_ms: number;
+  /**
+   * 校验警告，空时不出现。
+   */
+  warnings?: FlowIssue[];
+}
+/**
+ * 角色在列表里的摘要：只留显示用的 `label`。
+ */
+export interface FlowRoleSummary {
+  label?: string | null;
+}
+/**
+ * `flow.get` / `flow.delete` 的参数。
+ */
+export interface FlowIdParams {
+  id: string;
+}
+/**
+ * `flow.list` 的结果：内置模板在前，人保存的按 `updated_ms` 从新到旧。
+ */
+export interface FlowListResult {
+  flows: FlowSummary[];
+}
+/**
+ * `flow.put` 的参数：按 `flow.id` 新建或整份替换。给了 `if_updated_ms` 时，只在它正是现在的 `updated_ms` 时才写。
+ */
+export interface FlowPutParams {
+  flow: Flow;
+  if_updated_ms?: number | null;
+}
+/**
+ * `flow.validate` 的参数：只校验，不保存；`flow.id` 可以缺省。
+ */
+export interface FlowValidateParams {
+  flow: Flow;
+}
+/**
+ * `flow.validate` 的结果；有错误时没有 `bounds`。
+ */
+export interface FlowValidateResult {
+  bounds?: FlowBounds | null;
+  errors: FlowIssue[];
+  warnings: FlowIssue[];
 }
 export interface FsListParams {
   /**
@@ -3566,6 +3653,10 @@ export interface RpcErrorData {
    * `invalid_settings` 时的字段名等补充信息。
    */
   field?: string | null;
+  /**
+   * 被拒的 `flow.put` 的全部校验错误（`data.reason` 只是第一个的 `code`）。
+   */
+  issues?: FlowIssue[];
   limit?: number | null;
   /**
    * 文件恢复失败后，工作目录可能已部分恢复。

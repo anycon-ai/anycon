@@ -143,6 +143,7 @@ pub fn plan_build_review() -> Flow {
         updated_ms: 0,
         bounds: FlowBounds::default(),
         warnings: vec![],
+        errors: vec![],
     };
     flow.bounds = validate::check(&flow).bounds.unwrap_or_default();
     flow

@@ -42,6 +42,8 @@ const DENIED: &[&str] = &[
     methods::NODE_DEVICES,
     methods::NODE_REVOKE_DEVICE,
     methods::NODE_PAIR_BEGIN,
+    methods::NODE_DIRECT_OPEN,
+    methods::NODE_DIRECT_CLOSE,
     methods::NODE_STATS,
     methods::NODE_DOCTOR,
     methods::NODE_AUDIT,

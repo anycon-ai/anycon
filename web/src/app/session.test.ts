@@ -31,6 +31,7 @@ describe('wipeLocalData', () => {
     await db.putIdentity({ id: 'self', device_id: 'dev1', device_token: 'tok', static_keypair: { public: new Uint8Array(32), secret: new Uint8Array(32).fill(9) }, device_name: 'x' })
     await db.putNode({ node_id: 'n1', name: 'n', public_key: new Uint8Array(32), paired_at: 1, last_seen: 1 })
     await db.putDraft({ session_id: 's1', text: 'unsent', unsent: [] })
+    await db.putDirect({ node_id: 'n1', port: 18900, enabled_at_ms: 1 })
     localStorage.setItem('anycon.prefs', '{"state":{"theme":"dark"}}')
     sessionStorage.setItem('k', 'v')
     useDrafts.setState({ byKey: { s1: { session_id: 's1', text: 'unsent', unsent: [] } } })
@@ -47,6 +48,7 @@ describe('wipeLocalData', () => {
     expect(await db.getIdentity()).toBeUndefined()
     expect(await db.listNodes()).toEqual([])
     expect(await db.listDrafts()).toEqual([])
+    expect(await db.listDirect()).toEqual([])
   })
 
   it('also deletes the cached to-dos, the not-yet-sent to-do operations and a share that was never taken (plaintext titles must not stay on a removed device)', async () => {

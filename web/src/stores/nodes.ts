@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { AgentInfo, NodeInfo, PeerDevice, Project, TrashEntry, WorkspaceChanged } from '@/protocol'
 import { putNode, type NodeAgentDefaults, type NodeRecord } from '@/db'
 import { storageFailed } from '@/lib/log'
+import type { DirectStatus } from '@/transport/client'
 import type { NodeConnState } from '@/transport/connection'
 
 export interface JobState {
@@ -19,6 +20,9 @@ export interface NodeEntry {
   name: string
   publicKey?: Uint8Array
   conn: NodeConnState
+  direct: boolean
+  directEnabled: boolean
+  directStatus?: DirectStatus
   info?: NodeInfo
   agents: AgentInfo[]
   agentsEtag?: string
@@ -50,7 +54,7 @@ interface NodesState {
   hydrate: (records: NodeRecord[]) => void
   add: (rec: NodeRecord) => void
   remove: (id: string) => void
-  setConn: (id: string, conn: NodeConnState) => void
+  setConn: (id: string, conn: NodeConnState, direct?: boolean, directEnabled?: boolean, directStatus?: DirectStatus) => void
   patch: (id: string, patch: Partial<NodeEntry>) => void
   setInfo: (id: string, info: NodeInfo) => void
   setAgents: (id: string, agents: AgentInfo[], etag: string) => void
@@ -68,6 +72,8 @@ function entryFromRecord(r: NodeRecord): NodeEntry {
     name: r.name,
     publicKey: r.public_key,
     conn: 'hub_disconnected',
+    direct: false,
+    directEnabled: false,
     info: r.info,
     agents: r.agents ?? [],
     agentsEtag: r.agents_etag,
@@ -137,7 +143,16 @@ export const useNodes = create<NodesState>()((set, get) => {
         const { [id]: _gone, ...rest } = s.byId
         return { byId: rest, order: s.order.filter((x) => x !== id) }
       }),
-    setConn: (id, conn) => update(id, (e) => (e.conn === conn ? e : { ...e, conn, ...(conn === 'ready' ? { lastSeen: Date.now() } : {}), ...(conn === 'ready' ? {} : { synced: false, syncing: false, syncFailed: false }) })),
+    setConn: (id, conn, direct = false, directEnabled, directStatus) => update(id, (e) => {
+      const enabled = directEnabled ?? e.directEnabled
+      if (e.conn === conn && e.direct === direct && e.directEnabled === enabled && e.directStatus === directStatus) return e
+      const reconnected = e.conn !== conn || e.direct !== direct
+      return {
+        ...e, conn, direct, directEnabled: enabled, directStatus,
+        ...(reconnected && conn === 'ready' ? { lastSeen: Date.now() } : {}),
+        ...(conn !== 'ready' || e.direct !== direct ? { synced: false, syncing: false, syncFailed: false } : {}),
+      }
+    }),
     patch: (id, patch) => update(id, (e) => ({ ...e, ...patch })),
     setInfo: (id, info) => update(id, (e) => ({ ...e, info, name: info.name || e.name }), true),
     setAgents: (id, agents, etag) => update(id, (e) => ({ ...e, agents, agentsEtag: etag, agentsLoaded: true }), true),

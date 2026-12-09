@@ -494,6 +494,13 @@ impl Default for TwinConfig {
     }
 }
 
+/// 本地直连的常开开关（docs/spec/daemon.md § 28）。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DirectConfig {
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -510,6 +517,7 @@ pub struct Config {
     pub rules: RulesConfig,
     pub judge: JudgeConfig,
     pub twin: TwinConfig,
+    pub direct: DirectConfig,
     pub notify: NotifyConfig,
     pub update: UpdateConfig,
     pub log: LogConfig,
@@ -517,7 +525,10 @@ pub struct Config {
 
 /// `ANYCON_<段>__<键>` 环境变量层。加载配置和判断「哪些键被环境变量覆盖」（[`env_overrides`]）用同一个构造，不会各说各话。
 fn env_provider() -> Env {
-    Env::prefixed("ANYCON_").ignore(&["HOME", "LOG", "MOCK_AGENT", "UPDATE_CHECK"]).split("__")
+    Env::prefixed("ANYCON_")
+        .ignore(&["HOME", "LOG", "MOCK_AGENT", "UPDATE_CHECK"])
+        .split("__")
+        .filter(|key| !key.as_str().split('.').next().is_some_and(|section| section.eq_ignore_ascii_case("direct")))
 }
 
 /// 当前进程环境里有没有 `ANYCON_<段>__<键>` 覆盖 `key`（点分隔、至少两段，如 `sessions.max_concurrent`、
@@ -800,7 +811,14 @@ pub fn hostname() -> String {
 pub struct ConfigStore {
     paths: Paths,
     tx: watch::Sender<Arc<Config>>,
+    direct: watch::Sender<DirectConfigSnapshot>,
     last_stamp: Mutex<Option<(std::time::SystemTime, u64)>>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DirectConfigSnapshot {
+    pub(crate) enabled: bool,
+    pub(crate) revision: u64,
 }
 
 impl ConfigStore {
@@ -810,9 +828,10 @@ impl ConfigStore {
     }
 
     pub fn with_config(paths: Paths, cfg: Config) -> Arc<Self> {
+        let (direct, _) = watch::channel(DirectConfigSnapshot { enabled: cfg.direct.enabled, revision: 0 });
         let (tx, _rx) = watch::channel(Arc::new(cfg));
         let stamp = file_stamp(&paths.config_toml());
-        Arc::new(Self { paths, tx, last_stamp: Mutex::new(stamp) })
+        Arc::new(Self { paths, tx, direct, last_stamp: Mutex::new(stamp) })
     }
 
     pub fn get(&self) -> Arc<Config> {
@@ -823,13 +842,45 @@ impl ConfigStore {
         self.tx.subscribe()
     }
 
+    pub(crate) fn subscribe_direct(&self) -> watch::Receiver<DirectConfigSnapshot> {
+        self.direct.subscribe()
+    }
+
+    pub(crate) fn direct_snapshot(&self) -> DirectConfigSnapshot {
+        *self.direct.borrow()
+    }
+
     pub fn paths(&self) -> &Paths {
         &self.paths
     }
 
     /// 重读文件。内容有变化返回 `Ok(true)`；解析失败保留旧配置并返回错误。
     pub fn reload(&self) -> Result<bool, ConfigError> {
-        let new = Config::load(&self.paths)?;
+        self.reload_file(false).0
+    }
+
+    pub(crate) fn reload_direct(&self) -> (Result<bool, ConfigError>, DirectConfigSnapshot) {
+        self.reload_file(false)
+    }
+
+    fn reload_file(&self, changed_only: bool) -> (Result<bool, ConfigError>, DirectConfigSnapshot) {
+        // 显式重读和轮询可能同时发生。按读取顺序发布，并记下读取前的文件版本，
+        // 这样并发的原子替换不会让旧配置被误当成新版本。
+        let mut last_stamp = self.last_stamp.lock().unwrap();
+        let stamp = file_stamp(&self.paths.config_toml());
+        let previous = self.direct_snapshot();
+        if changed_only && *last_stamp == stamp {
+            return (Ok(false), previous);
+        }
+        let new = Config::load(&self.paths);
+        if changed_only || new.is_ok() {
+            *last_stamp = stamp;
+        }
+        let new = match new {
+            Ok(config) => config,
+            Err(error) => return (Err(error), previous),
+        };
+        let direct = DirectConfigSnapshot { enabled: new.direct.enabled, revision: previous.revision.wrapping_add(1) };
         let changed = self.tx.send_if_modified(|cur| {
             if **cur == new {
                 false
@@ -838,8 +889,9 @@ impl ConfigStore {
                 true
             }
         });
-        *self.last_stamp.lock().unwrap() = file_stamp(&self.paths.config_toml());
-        Ok(changed)
+        // 修复后的文件可能与旧快照相同，直连仍需知道这次重读成功了。
+        self.direct.send_replace(direct);
+        (Ok(changed), direct)
     }
 
     /// 轮询 `config.toml` 的 mtime / 长度，变了就热加载（`config set` 直接写文件）。
@@ -850,17 +902,10 @@ impl ConfigStore {
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
-                let stamp = file_stamp(&this.paths.config_toml());
-                let changed = { *this.last_stamp.lock().unwrap() != stamp };
-                if changed {
-                    match this.reload() {
-                        Ok(true) => tracing::info!("config reloaded"),
-                        Ok(false) => {}
-                        Err(e) => {
-                            tracing::error!(error = %e, "config reload failed; keeping previous config");
-                            *this.last_stamp.lock().unwrap() = stamp;
-                        }
-                    }
+                match this.reload_file(true).0 {
+                    Ok(true) => tracing::info!("config reloaded"),
+                    Ok(false) => {}
+                    Err(e) => tracing::error!(error = %e, "config reload failed; keeping previous config"),
                 }
             }
         })
@@ -995,11 +1040,13 @@ pub fn set_toml_values(paths: &Paths, edits: Vec<(String, toml_edit::Value)>) ->
                 tbl = table_in(tbl, seg)?;
             }
             let last = segs[segs.len() - 1];
-            // 覆盖已有值时保留它的行内注释
-            if let Some(old) = tbl.get(last).and_then(|i| i.as_value()) {
+            // 原地替换已有值，保留键的排版和值的行内注释。
+            if let Some(old) = tbl.get_mut(last).and_then(Item::as_value_mut) {
                 *value.decor_mut() = old.decor().clone();
+                *old = value;
+            } else {
+                tbl.insert(last, Item::Value(value));
             }
-            tbl.insert(last, Item::Value(value));
         }
         Ok(())
     })
@@ -1067,7 +1114,7 @@ pub fn edit_toml(
 /// 默认的 `config.toml` 文本（`anycon init` 用）。
 pub fn default_config_toml(hub_url: Option<&str>, node_name: Option<&str>, workspace_root: &str) -> String {
     let mut s = String::new();
-    s.push_str("# anycon daemon 配置。热加载的键：workspace.link_roots workspace.trash_retention_days workspace.scratch_retention_days hub.group sessions.* permissions.* notify.* transport.* worktree.* enroll.* preview.* rules.* update.* log.level agents.probe_interval agents.<id>.default_* agents.<id>.enabled agents.<id>.start_timeout agents.<id>.dangerous_modes\n\n");
+    s.push_str("# anycon daemon 配置。热加载的键：workspace.link_roots workspace.trash_retention_days workspace.scratch_retention_days hub.group sessions.* permissions.* notify.* transport.* worktree.* enroll.* preview.* rules.* direct.enabled update.* log.level agents.probe_interval agents.<id>.default_* agents.<id>.enabled agents.<id>.start_timeout agents.<id>.dangerous_modes\n\n");
     s.push_str("[hub]\n");
     match hub_url {
         Some(u) => s.push_str(&format!("url = {}\n", toml_str(u))),
@@ -1191,6 +1238,7 @@ pub fn is_hot_key(key: &str) -> bool {
         || key.starts_with("judge.")
         || key == "twin.enabled"
         || key == "twin.accept_links"
+        || key == "direct.enabled"
         || matches!(key, "update.check" | "update.auto" | "update.remote")
         || key == "log.level"
     {

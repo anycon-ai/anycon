@@ -2,7 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import * as db from '@/db'
 import { resetDb } from '@/db'
 import { FakeRpc } from '@/test/fakeRpc'
-import { mockAgent, summary, todoItem } from '@/test/factories'
+import { ev, mockAgent, summary, todoItem } from '@/test/factories'
 import { ruleItem } from '@/test/fakeRulesDaemon'
 import { twinValue } from '@/test/fakeTwinDaemon'
 import { RPC_TIMEOUT_MS } from '@/lib/constants'
@@ -73,6 +73,32 @@ describe('syncNode', () => {
     expect(useSessions.getState().list.s1).toMatchObject({ node_id: NODE, last_seq: 4 })
     expect(Object.keys(useSessions.getState().pending)).toEqual(['r1'])
     expect(rpc.calls.find((c) => c.method === 'session.list')!.params).toMatchObject({ include_archived: true })
+  })
+
+  it('discards an old sync after a transport switch and watches from the cached sequence', async () => {
+    let answerOldInfo!: (value: NodeInfo) => void
+    rpc.handlers['node.info'] = () => new Promise<NodeInfo>((resolve) => { answerOldInfo = resolve })
+    const oldSync = syncNode(NODE)
+    useSessions.getState().openStart(NODE, 's1', [ev({ type: 'turn_start', turn_id: 1, message_id: 'm1' }, { seq: 3 })])
+    useSessions.getState().openPatch('s1', { catchingUp: true })
+
+    rpc.handlers['node.info'] = () => info({ name: 'direct node' })
+    rpc.handlers['session.list'] = () => ({ sessions: [summary({ id: 's1', last_seq: 5 })] })
+    rpc.handlers['session.watch'] = () => ({})
+    rpc.handlers['session.history'] = () => ({ events: [], has_more: false })
+    await syncNode(NODE)
+    expect(rpc.methods()).not.toContain('session.watch')
+
+    answerOldInfo(info({ name: 'old relay info' }))
+    await oldSync
+    expect(useNodes.getState().byId[NODE]).toMatchObject({ name: 'direct node', synced: true })
+
+    useSessions.getState().openPatch('s1', { catchingUp: false })
+    await vi.waitFor(() => expect(rpc.calls).toContainEqual(expect.objectContaining({
+      method: 'session.history',
+      params: expect.objectContaining({ session_id: 's1', after_seq: 3 }),
+    })))
+    expect(rpc.methods()).toContain('session.watch')
   })
 
   it('sends everything after node.info at once instead of waiting for each reply', async () => {

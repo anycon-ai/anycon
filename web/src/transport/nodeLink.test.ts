@@ -41,14 +41,16 @@ function setup(publicKey: Uint8Array = daemonKp.public) {
       return hs
     } },
     keypair: clientKp,
-    canSend: () => canSend,
-    sendData: (_to, body) => { data.push(body); return data.length },
-    discardPending: () => {},
-    handshakeHeld: () => held,
-    sendHandshake: (_to, msg) => {
-      if (sendFails) return null
-      sent.push(msg)
-      return sent.length
+    transport: {
+      canSend: () => canSend,
+      sendData: (_to, body) => { data.push(body); return data.length },
+      discardPending: () => {},
+      handshakeHeld: () => held,
+      sendHandshake: (_to, msg) => {
+        if (sendFails) return null
+        sent.push(msg)
+        return sent.length
+      },
     },
     onChange: () => {},
     onReady: ready,

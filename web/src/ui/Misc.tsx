@@ -31,7 +31,7 @@ export function Chip({ tone = 'neutral', children, className, testId, title, ico
   )
 }
 
-export function Dot({ tone = 'neutral', pulse, className }: { tone?: Tone; pulse?: boolean; className?: string }) {
+export function Dot({ tone = 'neutral', pulse, className, testId }: { tone?: Tone; pulse?: boolean; className?: string; testId?: string }) {
   const color: Record<Tone, string> = {
     neutral: 'bg-fg-subtle',
     accent: 'bg-accent',
@@ -41,7 +41,7 @@ export function Dot({ tone = 'neutral', pulse, className }: { tone?: Tone; pulse
     info: 'bg-info',
   }
   // 强制颜色模式会去掉背景色，圆点画成文字色，至少还看得见（状态靠旁边的文字）
-  return <span aria-hidden className={cn('inline-block size-2 shrink-0 rounded-full forced-colors:bg-[CanvasText]', color[tone], pulse && 'animate-pulse-soft', className)} />
+  return <span aria-hidden data-testid={testId} className={cn('inline-block size-2 shrink-0 rounded-full forced-colors:bg-[CanvasText]', color[tone], pulse && 'animate-pulse-soft', className)} />
 }
 
 /**

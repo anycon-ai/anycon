@@ -7,7 +7,8 @@ import { useNodeFilter } from '@/lib/nodeFilter'
 import { useUi } from '@/stores/ui'
 import { SpaceSwitcher } from './SpaceSwitcher'
 import { ConnectionIcon } from './StatusDot'
-import { Chip } from '@/ui/Misc'
+import { DirectIndicator } from './DirectIndicator'
+import { Chip, Dot } from '@/ui/Misc'
 import { connectionLabel, connectionTone } from './useConnectionLabel'
 
 export interface Crumb {
@@ -18,6 +19,7 @@ export interface Crumb {
   /** `onClick` 按钮的说明（读屏在标题之后读）。 */
   actionLabel?: string
   testId?: string
+  nodeStatus?: boolean
 }
 
 /**
@@ -36,6 +38,7 @@ export function PageHeader({
   meta,
   actions,
   showNodeStatus = true,
+  showDirectStatus = false,
   onBack,
   root,
   spaceSwitcher = false,
@@ -48,6 +51,7 @@ export function PageHeader({
   meta?: ReactNode
   actions?: ReactNode
   showNodeStatus?: boolean
+  showDirectStatus?: boolean
   onBack?: () => void
   root?: boolean
   /** 手机上顶栏带当前空间的切换按钮（只在有分组时）：跨节点汇总的页面（待处理、清单、Twin）用，免得为了换空间去开抽屉。 */
@@ -93,9 +97,17 @@ export function PageHeader({
                   {last && !c.to ? (
                     <CurrentCrumb crumb={c} heading={heading} />
                   ) : c.to ? (
-                    <Link to={c.to.to} params={c.to.params as never} className="truncate text-fg-muted hover:text-fg hover:underline">
-                      {c.label}
-                    </Link>
+                    <>
+                      <Link to={c.to.to} params={c.to.params as never} className="min-w-0 truncate text-fg-muted hover:text-fg hover:underline">
+                        {c.label}
+                      </Link>
+                      {c.nodeStatus && entry?.direct ? (
+                        <>
+                          <Dot tone={connectionTone(entry.conn)} testId="node-status-dot" />
+                          <DirectIndicator node={entry} />
+                        </>
+                      ) : null}
+                    </>
                   ) : (
                     <span className="truncate text-fg-muted">{c.label}</span>
                   )}
@@ -107,7 +119,7 @@ export function PageHeader({
       )}
       {meta}
       {showNodeStatus && entry ? (
-        <Chip tone={connectionTone(entry.conn)} testId="node-status" dataState={entry.conn} title={connectionLabel(entry.conn, t)} icon={<ConnectionIcon conn={entry.conn} />} dotOnMobile className="shrink-0">
+        <Chip tone={connectionTone(entry.conn)} testId="node-status" dataState={entry.conn} title={connectionLabel(entry.conn, t)} icon={<><ConnectionIcon conn={entry.conn} />{showDirectStatus ? <DirectIndicator node={entry} /> : null}</>} dotOnMobile className="shrink-0">
           {connectionLabel(entry.conn, t)}
         </Chip>
       ) : null}

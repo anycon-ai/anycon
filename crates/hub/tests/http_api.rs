@@ -2,7 +2,7 @@
 
 mod common;
 
-use anycon_protocol::DeviceKind;
+use anycon_protocol::{DeviceKind, DIRECT_PORTS};
 use common::*;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -602,35 +602,44 @@ async fn ipv6_clients_are_rate_limited_per_slash_64() {
 // HTML 响应带 CSP / COOP
 // ---------------------------------------------------------------------------
 
-const EXPECTED_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; \
-img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self'; \
-manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+fn expected_web_ui_csp() -> String {
+    let direct_sources = DIRECT_PORTS.map(|port| format!("ws://127.0.0.1:{port}")).collect::<Vec<_>>().join(" ");
+    format!(
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' {direct_sources}; \
+         img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self'; \
+         manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    )
+}
 
 #[tokio::test]
 async fn html_responses_carry_csp_and_coop() {
     let hub = TestHub::start().await;
+    // 用协议的端口范围核对完整 CSP，确保没有通配或额外的连接来源。
+    let expected_csp = expected_web_ui_csp();
     for path in ["/", "/n/abc/s/def", "/pair"] {
         let res = hub.http.get(hub.url(path)).send().await.unwrap();
         assert_eq!(res.status(), 200, "{path}");
         let h = res.headers();
-        assert_eq!(h["content-security-policy"], EXPECTED_CSP, "{path}");
+        assert_eq!(h["content-security-policy"], expected_csp, "{path}");
         assert_eq!(h["cross-origin-opener-policy"], "same-origin", "{path}");
         assert_eq!(h["x-content-type-options"], "nosniff");
         assert_eq!(h["x-frame-options"], "DENY");
         assert_eq!(h["referrer-policy"], "no-referrer");
     }
     // 没有 unsafe-inline / unsafe-eval 的脚本权限，也没有 http(s): 的图片 / 连接来源
-    let csp = EXPECTED_CSP;
-    let script = csp.split(';').find(|d| d.trim().starts_with("script-src")).unwrap();
+    let script = expected_csp.split(';').find(|d| d.trim().starts_with("script-src")).unwrap();
     assert!(!script.contains("unsafe-inline") && !script.contains("'unsafe-eval'") && !script.contains("http"));
-    assert!(csp.split(';').filter(|d| d.contains("img-src") || d.contains("connect-src")).all(|d| !d.contains("http")));
+    assert!(expected_csp
+        .split(';')
+        .filter(|d| d.contains("img-src") || d.contains("connect-src"))
+        .all(|d| !d.contains("http")));
 
     // 条件请求的 304 也带上（浏览器会用它更新缓存里的头）
     let first = hub.http.get(hub.url("/")).send().await.unwrap();
     let etag = first.headers()["etag"].to_str().unwrap().to_string();
     let res = hub.http.get(hub.url("/")).header("if-none-match", etag).send().await.unwrap();
     assert_eq!(res.status(), 304);
-    assert_eq!(res.headers()["content-security-policy"], EXPECTED_CSP);
+    assert_eq!(res.headers()["content-security-policy"], expected_csp);
 
     // JSON 接口不需要（也不带）CSP，但基础安全头照旧
     let res = hub.http.get(hub.url("/api/config")).send().await.unwrap();
@@ -640,16 +649,16 @@ async fn html_responses_carry_csp_and_coop() {
 
 #[tokio::test]
 async fn html_csp_gets_a_frame_src_for_the_preview_domain_only_when_preview_is_configured() {
-    // 没配预览：字符串一个字符都不变（上面的 EXPECTED_CSP），也没有 frame-src
+    // 没配预览：使用基础 CSP，没有 frame-src。
     let plain = TestHub::start().await;
+    let expected_csp = expected_web_ui_csp();
     let res = plain.http.get(plain.url("/")).send().await.unwrap();
-    assert_eq!(res.headers()["content-security-policy"], EXPECTED_CSP);
-    assert!(!EXPECTED_CSP.contains("frame-src"));
+    assert_eq!(res.headers()["content-security-policy"], expected_csp);
 
     // 配了预览：frame-ancestors 前面多一段 `frame-src <scheme>://*.<预览域名>[:端口];`，其余不变
     let hub = TestHub::start_preview().await;
     let with_preview =
-        EXPECTED_CSP.replace("frame-ancestors 'none'", "frame-src http://*.preview.localhost; frame-ancestors 'none'");
+        expected_csp.replace("frame-ancestors 'none'", "frame-src http://*.preview.localhost; frame-ancestors 'none'");
     for path in ["/", "/n/abc/s/def", "/pair"] {
         let res = hub.http.get(hub.url(path)).send().await.unwrap();
         let csp = res.headers()["content-security-policy"].to_str().unwrap();

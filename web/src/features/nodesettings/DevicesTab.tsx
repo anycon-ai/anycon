@@ -21,6 +21,7 @@ import { cn } from '@/ui/cn'
 import { Card, Chip, CopyButton, Dot, Segmented, Skeleton, Spinner, Switch } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { QrCode } from '@/ui/QrCode'
+import { DirectSettings } from './DirectSettings'
 import { TwinLinkScope } from './TwinLinkScope'
 
 type PairBeginRefusal = 'quota' | 'rate_limited' | 'forbidden'
@@ -39,6 +40,7 @@ function pairBeginRefusal(e: unknown): PairBeginRefusal | null {
 
 export function DevicesTab({ nodeId }: { nodeId: string }) {
   const { t, i18n } = useTranslation()
+  const supportsDirect = useNodes((s) => s.byId[nodeId]?.info?.capabilities.direct === true)
   const devices = useNodes((s) => s.byId[nodeId]?.devices)
   const offline = useNodes((s) => s.byId[nodeId]?.conn !== 'ready')
   const self = useHub((s) => s.snapshot.deviceId)
@@ -109,6 +111,7 @@ export function DevicesTab({ nodeId }: { nodeId: string }) {
 
   return (
     <div className="space-y-4">
+      {supportsDirect ? <DirectSettings key={nodeId} nodeId={nodeId} /> : null}
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-fg-muted">{t('nodeSettings.devicesHint')}</p>
         <div className="flex shrink-0 flex-wrap justify-end gap-2">

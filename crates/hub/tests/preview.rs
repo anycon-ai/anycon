@@ -239,7 +239,7 @@ async fn in_single_mode_the_preview_may_share_the_hubs_domain_and_the_hubs_own_h
     );
     let res = get(format!("{label}.example.com"), "/__anycon/enter").await;
     let csp = res.headers()["content-security-policy"].to_str().unwrap();
-    assert!(csp.contains("frame-ancestors https://hub.example.com;"), "{csp}");
+    assert_eq!(csp, PREVIEW_CSP.replace("https://hub.test", "https://hub.example.com"));
     // 预览域名上没有主站的接口
     let res = get(format!("{label}.example.com"), "/api/config").await;
     assert!(res.headers().get("x-frame-options").is_none(), "served by the preview surface, not the main site");

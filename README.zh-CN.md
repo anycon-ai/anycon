@@ -248,7 +248,7 @@ for await (const ev of session.send('跑一下测试，把失败的修了')) {
 </p>
 
 - 会话历史存在**你的机器**（daemon）上，不在 hub。daemon 和每个客户端之间走 **Noise 端到端加密**，hub 看得到的是元数据：哪个设备连哪个设备、什么时候、多少字节，加上设备名、账号标识这类账号层信息。压缩消息的字节数也反映内容的可压缩程度
-- **Web UI 的代码由 hub 下发**。一个恶意或被入侵的 hub 可以下发改过的 JavaScript，读走浏览器里的密钥和明文。所以用 Web UI 就是信任那个 hub 的运营者。隐私敏感的场景请**自建 hub**，或者用 **CLI / SDK**（代码是你自己装的）
+- **Web UI 的代码由 hub 下发**。一个恶意或被入侵的 hub 可以下发改过的 JavaScript，读走浏览器里的密钥和明文。所以用 Web UI 就是信任那个 hub 的运营者。隐私敏感的场景请**自建 hub**，或者用 **CLI / SDK**（代码是你自己装的）。本地直连（缺省关）只改变同一台机器上的浏览器和节点之间流量走哪里，Web UI 的代码仍由 hub 下发
 - **判断后端只有你配了才用**。配了之后，Twin 和规则提炼会把清单项、规则和会话摘录发给它：`api` 后端由 daemon 经 HTTPS 直接发给你配置的模型服务，不经 hub；`agent` 后端由本机的 agent CLI 发给它自己的模型服务
 
 这里只是要点。全文在 [docs/privacy.zh-CN.md](docs/privacy.zh-CN.md)：账号里存了什么、hub 的管理员看得到什么和能做什么、浏览器里存了什么、配对短码、dev server 预览、已配对设备能改哪些节点设置、daemon 检查和安装更新时联系谁，以及 MCP、清单、规则、Twin 和 Twin 连接各自的确切限制。威胁模型见 [docs/architecture.md § 5.6](docs/architecture.md#56-威胁模型) 和 [SECURITY.md](SECURITY.md)。

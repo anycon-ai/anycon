@@ -251,6 +251,16 @@ describe('More popover: compact rows', () => {
     expect(screen.getByTestId('option-more')).toHaveAccessibleName('More, 2 changed')
     expect(screen.getByTestId('option-more')).toHaveTextContent('2')
   })
+
+  it('marks which rows differ from the default, including a default-on switch turned off', async () => {
+    const user = userEvent.setup()
+    const agent = mockAgent({ options: [...options, { id: 'checkpoints', label: 'Checkpoints', kind: 'bool', default: true }] })
+    render(<SettingsControls agent={agent} value={{ ...resolveDefaults(agent, []), options: { fast: false, plain: false, effort: '', checkpoints: false } }} onChange={() => {}} customKey="n:mock" idPrefix="option" />)
+    expect(screen.getByTestId('option-more')).toHaveAccessibleName('More, 1 changed')
+    await user.click(screen.getByTestId('option-more'))
+    expect(await screen.findByTestId('option-extra-checkpoints-changed')).toHaveTextContent('Changed')
+    for (const id of ['fast', 'plain', 'effort']) expect(screen.queryByTestId(`option-extra-${id}-changed`)).toBeNull()
+  })
 })
 
 describe('SettingsControls slash commands', () => {

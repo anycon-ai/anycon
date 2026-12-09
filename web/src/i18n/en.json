@@ -1629,6 +1629,8 @@
     "commandsSource": "The list comes from the agent on the node and may not include commands or skills defined inside a project; you can still type those.",
     "commandsFilter": "Filter commands",
     "commandsNone": "No matching commands",
+    "changed": "Changed",
+    "changedHint": "Not the agent default",
     "aboutOption": "About {{label}}",
     "default": "default",
     "customModel": "Custom model",

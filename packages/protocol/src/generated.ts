@@ -590,6 +590,155 @@ export type ActivityState = "none" | "retrying" | "compacting";
  */
 export type MessageDeliveryState = "uncertain";
 /**
+ * 流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 28.2）。
+ * `Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowNode =
+  | {
+      /**
+       * 这一步的文件改动留下还是丢掉。
+       */
+      changes?: FlowChanges;
+      /**
+       * 匹配 `[a-z0-9_]{1,32}`，一份流程里不重复。
+       */
+      id: string;
+      /**
+       * 要带进消息的上游输出，最多 8 个。
+       */
+      inputs?: FlowInput[];
+      kind: "agent";
+      /**
+       * 这一步要交出的输出字段，最多 8 个。
+       */
+      outputs?: {
+        [k: string]: FlowOutput;
+      };
+      /**
+       * 说明，1–8192 字节，原样放在消息开头。
+       */
+      prompt: string;
+      /**
+       * 出错后自动重来几次，0..=3。
+       */
+      retries?: number;
+      /**
+       * 用的角色名，必须在 `Flow.roles` 里。
+       */
+      role: string;
+      /**
+       * 单行，1–80 个码点；缺省显示 `id`。
+       */
+      title?: string | null;
+    }
+  | {
+      form: FlowGateForm;
+      id: string;
+      kind: "gate";
+      /**
+       * 给放行的人看的说明，≤ 1 KiB。
+       */
+      note?: string | null;
+      /**
+       * `review` 形式：要人审的 `list` 字段；`confirm` 形式不能带。
+       */
+      of?: FlowRef | null;
+      title?: string | null;
+    }
+  | {
+      body: FlowNode[];
+      id: string;
+      kind: "loop";
+      /**
+       * 1..=20。
+       */
+      max: number;
+      title?: string | null;
+      until: FlowCond;
+    }
+  | {
+      body: FlowNode[];
+      id: string;
+      kind: "map";
+      /**
+       * 1..=50，不能小于 `over` 那个 `list` 的 `max_items`。
+       */
+      max: number;
+      /**
+       * 指向一个 `list` 字段。
+       */
+      over: FlowRef;
+      title?: string | null;
+    }
+  | {
+      kind: "unknown";
+    };
+/**
+ * `agent` 步骤的文件改动去留（§ 28.2 `changes`）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowChanges = "keep" | "discard" | "unknown";
+/**
+ * `agent` 步骤的一个输出字段的类型，`type` 是标签（§ 28.2 `FlowOutput`）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowOutput =
+  | {
+      type: "enum";
+      values: string[];
+    }
+  | {
+      type: "number";
+    }
+  | {
+      max_bytes?: number | null;
+      type: "text";
+    }
+  | {
+      fields: string[];
+      max_items: number;
+      type: "list";
+    }
+  | {
+      type: "unknown";
+    };
+/**
+ * `gate` 的形式（§ 28.2）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowGateForm = "confirm" | "review" | "unknown";
+/**
+ * 比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 28.3 `cond`）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowOp = ("eq" | "ne" | "lt" | "le" | "gt" | "ge") | "unknown";
+/**
+ * 比较的右值：文字（枚举的取值）或数字。
+ */
+export type FlowValue = string | number;
+/**
+ * 问题代码（§ 28.3 的两张表）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowIssueCode =
+  | (
+      | "format"
+      | "unsupported"
+      | "size"
+      | "id"
+      | "role"
+      | "field"
+      | "ref"
+      | "cond"
+      | "map_over"
+      | "gate_of"
+      | "empty"
+      | "too_many_dispatches"
+    )
+  | "ungated_map"
+  | "unknown";
+/**
  * `fs.read` 返回内容的方式。
  */
 export type FsReadEncoding = "text" | "base64";
@@ -1079,6 +1228,21 @@ export interface ProtocolSchema {
   enroll_session_status: EnrollSessionStatus;
   error_code: ErrorCode;
   event: Event;
+  flow: Flow;
+  flow_bounds: FlowBounds;
+  flow_changes: FlowChanges;
+  flow_cond: FlowCond;
+  flow_gate_form: FlowGateForm;
+  flow_input: FlowInput;
+  flow_issue: FlowIssue;
+  flow_issue_code: FlowIssueCode;
+  flow_node: FlowNode;
+  flow_op: FlowOp;
+  flow_output: FlowOutput;
+  flow_ref: FlowRef;
+  flow_role: FlowRole;
+  flow_test: FlowTest;
+  flow_value: FlowValue;
   fs_list_params: FsListParams;
   fs_list_result: FsListResult;
   fs_read_encoding: FsReadEncoding;
@@ -1986,6 +2150,129 @@ export interface TaskUsage {
   duration_ms?: number | null;
   tool_calls?: number | null;
   total_tokens?: number | null;
+}
+/**
+ * 一份流程定义（§ 28.2）。
+ */
+export interface Flow {
+  /**
+   * 从上到下顺序执行，至少一个。
+   */
+  body: FlowNode[];
+  /**
+   * daemon 算的（§ 28.3），请求里带了也忽略。
+   */
+  bounds?: FlowBounds;
+  /**
+   * 内置模板，只读（§ 28.4）。
+   */
+  builtin?: boolean;
+  created_ms?: number;
+  /**
+   * 定义的格式版本，目前只有 [`FLOW_FORMAT`]。
+   */
+  format: number;
+  /**
+   * 人保存的：客户端生成的小写带连字符 UUID；内置模板：`builtin:<名字>`。只做校验的请求里可以不带。
+   */
+  id?: string;
+  /**
+   * 单行，1–80 个码点。
+   */
+  name: string;
+  /**
+   * 角色表：1–8 个，name 匹配 `[a-z0-9_]{1,32}`。
+   */
+  roles: {
+    [k: string]: FlowRole;
+  };
+  updated_ms?: number;
+  /**
+   * daemon 算的校验警告，空时不出现。
+   */
+  warnings?: FlowIssue[];
+}
+/**
+ * `agent` 步骤引用的一个上游输出（§ 28.2 `FlowInput`）。
+ */
+export interface FlowInput {
+  /**
+   * 消息里这一段的标题，1–60 个码点；缺省用被引用步骤的 title，再没有用它的 id。
+   */
+  label?: string | null;
+  ref: FlowRef;
+}
+/**
+ * 某一步的某个输出字段（§ 28.2 `FlowRef`）。
+ */
+export interface FlowRef {
+  field: string;
+  step: string;
+}
+/**
+ * `loop.until` 的条件：`all` 里 1–4 个比较全部成立才成立（§ 28.2）。
+ */
+export interface FlowCond {
+  all: FlowTest[];
+}
+/**
+ * 条件里的一个比较。
+ */
+export interface FlowTest {
+  op: FlowOp;
+  ref: FlowRef;
+  value: FlowValue;
+}
+/**
+ * 最坏情形的上界（§ 28.3）。
+ */
+export interface FlowBounds {
+  /**
+   * 最坏派发次数。
+   */
+  max_dispatches: number;
+  /**
+   * 同时执行的上限；没有并行的构件时恒为 1。
+   */
+  max_parallel: number;
+}
+/**
+ * 一个角色（§ 28.2 `FlowRole`）。所有字段都可省。
+ */
+export interface FlowRole {
+  /**
+   * agent id。
+   */
+  agent?: string | null;
+  /**
+   * 另一个角色的 name：没指定 agent 时，尽量选和它不同的。
+   */
+  differ_from?: string | null;
+  /**
+   * 显示用，1–40 个码点。
+   */
+  label?: string | null;
+  /**
+   * 权限模式；不能是危险模式。
+   */
+  mode?: string | null;
+  model?: string | null;
+  /**
+   * 不推送（§ 28.6）。
+   */
+  no_push?: boolean | null;
+  thinking?: string | null;
+}
+/**
+ * 校验出的一个问题（§ 28.3）。`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有）。
+ */
+export interface FlowIssue {
+  code: FlowIssueCode;
+  /**
+   * 出问题的字段，如 `roles.coder.label`、`inputs[0].ref`。
+   */
+  field?: string | null;
+  node?: string | null;
 }
 export interface FsListParams {
   /**

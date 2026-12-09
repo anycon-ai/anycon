@@ -3197,6 +3197,669 @@
       ],
       "type": "string"
     },
+    "Flow": {
+      "description": "一份流程定义（§ 28.2）。",
+      "properties": {
+        "body": {
+          "description": "从上到下顺序执行，至少一个。",
+          "items": {
+            "$ref": "#/definitions/FlowNode"
+          },
+          "type": "array"
+        },
+        "bounds": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FlowBounds"
+            }
+          ],
+          "default": {
+            "max_dispatches": 0,
+            "max_parallel": 0
+          },
+          "description": "daemon 算的（§ 28.3），请求里带了也忽略。"
+        },
+        "builtin": {
+          "default": false,
+          "description": "内置模板，只读（§ 28.4）。",
+          "type": "boolean"
+        },
+        "created_ms": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "format": {
+          "description": "定义的格式版本，目前只有 [`FLOW_FORMAT`]。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "default": "",
+          "description": "人保存的：客户端生成的小写带连字符 UUID；内置模板：`builtin:<名字>`。只做校验的请求里可以不带。",
+          "type": "string"
+        },
+        "name": {
+          "description": "单行，1–80 个码点。",
+          "type": "string"
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/definitions/FlowRole"
+          },
+          "description": "角色表：1–8 个，name 匹配 `[a-z0-9_]{1,32}`。",
+          "type": "object"
+        },
+        "updated_ms": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "daemon 算的校验警告，空时不出现。",
+          "items": {
+            "$ref": "#/definitions/FlowIssue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "format",
+        "roles",
+        "body"
+      ],
+      "type": "object"
+    },
+    "FlowBounds": {
+      "description": "最坏情形的上界（§ 28.3）。",
+      "properties": {
+        "max_dispatches": {
+          "description": "最坏派发次数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_parallel": {
+          "description": "同时执行的上限；没有并行的构件时恒为 1。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_dispatches",
+        "max_parallel"
+      ],
+      "type": "object"
+    },
+    "FlowChanges": {
+      "description": "`agent` 步骤的文件改动去留（§ 28.2 `changes`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "const": "keep",
+          "description": "改动留下并提交（缺省）。",
+          "type": "string"
+        },
+        {
+          "const": "discard",
+          "description": "步骤结束时丢掉对工作区的改动，给只该读不该改的步骤用。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
+    },
+    "FlowCond": {
+      "description": "`loop.until` 的条件：`all` 里 1–4 个比较全部成立才成立（§ 28.2）。",
+      "properties": {
+        "all": {
+          "items": {
+            "$ref": "#/definitions/FlowTest"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "all"
+      ],
+      "type": "object"
+    },
+    "FlowGateForm": {
+      "description": "`gate` 的形式（§ 28.2）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "const": "confirm",
+          "description": "只要人点一下放行。",
+          "type": "string"
+        },
+        {
+          "const": "review",
+          "description": "人审一个 `list`，产出 `approved`。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
+    },
+    "FlowInput": {
+      "description": "`agent` 步骤引用的一个上游输出（§ 28.2 `FlowInput`）。",
+      "properties": {
+        "label": {
+          "description": "消息里这一段的标题，1–60 个码点；缺省用被引用步骤的 title，再没有用它的 id。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ref": {
+          "$ref": "#/definitions/FlowRef"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "type": "object"
+    },
+    "FlowIssue": {
+      "description": "校验出的一个问题（§ 28.3）。`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有）。",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/FlowIssueCode"
+        },
+        "field": {
+          "description": "出问题的字段，如 `roles.coder.label`、`inputs[0].ref`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "FlowIssueCode": {
+      "description": "问题代码（§ 28.3 的两张表）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "enum": [
+            "format",
+            "unsupported",
+            "size",
+            "id",
+            "role",
+            "field",
+            "ref",
+            "cond",
+            "map_over",
+            "gate_of",
+            "empty",
+            "too_many_dispatches"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "ungated_map",
+          "description": "警告：`map.over` 直接指向 `agent` 步骤的输出，中间没有 `review` 形式的 `gate`。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
+    },
+    "FlowNode": {
+      "description": "流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 28.2）。\n`Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "description": "派一个 agent 做一件事。",
+          "properties": {
+            "changes": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/FlowChanges"
+                }
+              ],
+              "description": "这一步的文件改动留下还是丢掉。"
+            },
+            "id": {
+              "description": "匹配 `[a-z0-9_]{1,32}`，一份流程里不重复。",
+              "type": "string"
+            },
+            "inputs": {
+              "description": "要带进消息的上游输出，最多 8 个。",
+              "items": {
+                "$ref": "#/definitions/FlowInput"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            },
+            "outputs": {
+              "additionalProperties": {
+                "$ref": "#/definitions/FlowOutput"
+              },
+              "description": "这一步要交出的输出字段，最多 8 个。",
+              "type": "object"
+            },
+            "prompt": {
+              "description": "说明，1–8192 字节，原样放在消息开头。",
+              "type": "string"
+            },
+            "retries": {
+              "description": "出错后自动重来几次，0..=3。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "role": {
+              "description": "用的角色名，必须在 `Flow.roles` 里。",
+              "type": "string"
+            },
+            "title": {
+              "description": "单行，1–80 个码点；缺省显示 `id`。",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "role",
+            "prompt"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "等人放行。",
+          "properties": {
+            "form": {
+              "$ref": "#/definitions/FlowGateForm"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "gate",
+              "type": "string"
+            },
+            "note": {
+              "description": "给放行的人看的说明，≤ 1 KiB。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "of": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FlowRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`review` 形式：要人审的 `list` 字段；`confirm` 形式不能带。"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "form"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "重复执行体，直到 `until` 成立或到 `max` 轮。",
+          "properties": {
+            "body": {
+              "items": {
+                "$ref": "#/definitions/FlowNode"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "loop",
+              "type": "string"
+            },
+            "max": {
+              "description": "1..=20。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "until": {
+              "$ref": "#/definitions/FlowCond"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "max",
+            "until",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "对一个 `list` 的每一项各执行一遍体。",
+          "properties": {
+            "body": {
+              "items": {
+                "$ref": "#/definitions/FlowNode"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "map",
+              "type": "string"
+            },
+            "max": {
+              "description": "1..=50，不能小于 `over` 那个 `list` 的 `max_items`。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "over": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/FlowRef"
+                }
+              ],
+              "description": "指向一个 `list` 字段。"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "over",
+            "max",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "这个版本不认识的 `kind`；daemon 自己不产生它。",
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FlowOp": {
+      "description": "比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 28.3 `cond`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "enum": [
+            "eq",
+            "ne",
+            "lt",
+            "le",
+            "gt",
+            "ge"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
+    },
+    "FlowOutput": {
+      "description": "`agent` 步骤的一个输出字段的类型，`type` 是标签（§ 28.2 `FlowOutput`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "description": "2–8 个取值，各匹配 `[a-z0-9_]{1,32}`。",
+          "properties": {
+            "type": {
+              "const": "enum",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "有限的数。",
+          "properties": {
+            "type": {
+              "const": "number",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "文字；`max_bytes` 1..=16384，缺省 4096。",
+          "properties": {
+            "max_bytes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "条目是对象的列表：`max_items` 1..=50，`fields` 1–6 个字段名，每个字段是 ≤ 2 KiB 的文字。",
+          "properties": {
+            "fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "max_items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "max_items",
+            "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "properties": {
+            "type": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FlowRef": {
+      "description": "某一步的某个输出字段（§ 28.2 `FlowRef`）。",
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "field"
+      ],
+      "type": "object"
+    },
+    "FlowRole": {
+      "description": "一个角色（§ 28.2 `FlowRole`）。所有字段都可省。",
+      "properties": {
+        "agent": {
+          "description": "agent id。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "differ_from": {
+          "description": "另一个角色的 name：没指定 agent 时，尽量选和它不同的。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "显示用，1–40 个码点。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "description": "权限模式；不能是危险模式。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_push": {
+          "description": "不推送（§ 28.6）。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "thinking": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "FlowTest": {
+      "description": "条件里的一个比较。",
+      "properties": {
+        "op": {
+          "$ref": "#/definitions/FlowOp"
+        },
+        "ref": {
+          "$ref": "#/definitions/FlowRef"
+        },
+        "value": {
+          "$ref": "#/definitions/FlowValue"
+        }
+      },
+      "required": [
+        "ref",
+        "op",
+        "value"
+      ],
+      "type": "object"
+    },
+    "FlowValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        }
+      ],
+      "description": "比较的右值：文字（枚举的取值）或数字。"
+    },
     "FsEntry": {
       "properties": {
         "bytes": {
@@ -13701,6 +14364,51 @@
     "event": {
       "$ref": "#/definitions/Event"
     },
+    "flow": {
+      "$ref": "#/definitions/Flow"
+    },
+    "flow_bounds": {
+      "$ref": "#/definitions/FlowBounds"
+    },
+    "flow_changes": {
+      "$ref": "#/definitions/FlowChanges"
+    },
+    "flow_cond": {
+      "$ref": "#/definitions/FlowCond"
+    },
+    "flow_gate_form": {
+      "$ref": "#/definitions/FlowGateForm"
+    },
+    "flow_input": {
+      "$ref": "#/definitions/FlowInput"
+    },
+    "flow_issue": {
+      "$ref": "#/definitions/FlowIssue"
+    },
+    "flow_issue_code": {
+      "$ref": "#/definitions/FlowIssueCode"
+    },
+    "flow_node": {
+      "$ref": "#/definitions/FlowNode"
+    },
+    "flow_op": {
+      "$ref": "#/definitions/FlowOp"
+    },
+    "flow_output": {
+      "$ref": "#/definitions/FlowOutput"
+    },
+    "flow_ref": {
+      "$ref": "#/definitions/FlowRef"
+    },
+    "flow_role": {
+      "$ref": "#/definitions/FlowRole"
+    },
+    "flow_test": {
+      "$ref": "#/definitions/FlowTest"
+    },
+    "flow_value": {
+      "$ref": "#/definitions/FlowValue"
+    },
     "fs_list_params": {
       "$ref": "#/definitions/FsListParams"
     },
@@ -14616,6 +15324,21 @@
     "session_changed",
     "session_event",
     "event",
+    "flow",
+    "flow_bounds",
+    "flow_role",
+    "flow_node",
+    "flow_changes",
+    "flow_gate_form",
+    "flow_output",
+    "flow_ref",
+    "flow_input",
+    "flow_cond",
+    "flow_test",
+    "flow_op",
+    "flow_value",
+    "flow_issue",
+    "flow_issue_code",
     "todo_state",
     "todo_source_kind",
     "todo_source",

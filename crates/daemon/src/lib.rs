@@ -31,6 +31,7 @@ pub mod enroll;
 pub mod enroll_initiator;
 pub mod env;
 pub mod flow;
+pub mod flows;
 pub mod fsopen;
 pub mod gitops;
 mod https;

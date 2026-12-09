@@ -2731,12 +2731,17 @@ FlowIssue { node?: string, code: string, field?: string }
 - **`changes`**：`keep`（缺省）是这一步的改动留下并提交；`discard` 是这一步结束时丢掉它对工作区的改动，给规划、审查这类只该读不该改的步骤用（§ 28.8）。
 - **`retries`**：一次执行出错之后自动重来几次，缺省 0。
 - **用户内容**：`name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走，不进日志、审计和提交信息。
-- **大小**：整份定义序列化之后 ≤ 128 KiB；步骤和构件合计 ≤ 64 个；`loop` / `map` 的嵌套 ≤ 4 层；一个步骤声明的各个输出，上限加起来 ≤ 128 KiB（`text` 按 `max_bytes`，`list` 按 `max_items × 字段数 × 2 KiB`，枚举和数字各按 64 字节）；人保存的流程最多 100 份（满了 → `invalid`，`data.field = "flows"`，`data.reason = "too_many"`）。
+- **大小**：整份定义序列化之后 ≤ 128 KiB（只算 `name`、`format`、`roles`、`body`，不算 `id`、`builtin`、时间戳、`bounds`、`warnings`）；步骤和构件合计 ≤ 64 个；`loop` / `map` 的嵌套 ≤ 4 层；一个 `agent` 步骤最多 8 个 `inputs`、声明最多 8 个输出字段；角色的 `agent` / `model` / `thinking` / `mode` 各 ≤ 200 字节；一个步骤声明的各个输出，上限加起来 ≤ 128 KiB（`text` 按 `max_bytes`，`list` 按 `max_items × 字段数 × 2 KiB`，枚举和数字各按 64 字节）；人保存的流程最多 100 份（满了 → `invalid`，`data.field = "flows"`，`data.reason = "too_many"`）。
 - **不认识的取值**：`kind`、`type`、`form`、`op`、`changes` 在 Rust 的协议类型里各有一个 `Unknown` 变体接住（`#[serde(other)]`），客户端显示成「这个版本看不懂的步骤」，解析不能因此失败；daemon 在保存和开始时拒绝含有它们的定义。
 
 ### 28.3 校验、引用和最坏次数
 
-校验是一个纯函数，`flow.validate`、`flow.put` 和 `flow.start` 用的是同一个。问题分两种：**错误**（拒绝保存和开始）和**警告**（照常保存，随 `Flow.warnings` 返回，客户端在保存和开始之前显示）。每个问题是一个 `FlowIssue`：`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有），`code` 是下面的代码，`field` 是出问题的字段。
+校验是一个纯函数，`flow.validate`、`flow.put` 和 `flow.start` 用的是同一个。问题分两种：**错误**（拒绝保存和开始）和**警告**（照常保存，随 `Flow.warnings` 返回，客户端在保存和开始之前显示）。每个问题是一个 `FlowIssue`：`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有），`code` 是下面的代码，`field` 是出问题的字段。问题按固定的顺序给出：先是整份定义的（格式、名字、角色、大小），再按定义里从上到下逐个步骤和构件，最后是最坏派发次数；报错时 `data.reason` 取的是第一个。
+
+两条为了让校验本身有界的规则：
+
+- 定义太大时只报整份定义的问题，不再逐个检查：步骤和构件超过 64 个、`loop` / `map` 嵌套超过 16 层、整份定义超过 128 KiB 时到此为止；角色超过 8 个时只报数量，不逐个检查角色。所以逐个检查的工作量总是有上限的，一份很大的定义拖不垮 daemon。
+- `node` 和 `field` 里只出现写法合格的标识符。写法不对的名字（它可以任意长）不回显：`node` 留空，`field` 里用 `?` 代替，比如 `roles.?.label`、`outputs.?`。
 
 | 错误 `code` | 情形 |
 |---|---|
@@ -2746,7 +2751,7 @@ FlowIssue { node?: string, code: string, field?: string }
 | `id` | 步骤或构件的 `id` 写法不对，或者重复 |
 | `role` | 步骤用了没声明的角色；`differ_from` 指向不存在的角色、指向自己，或者几个角色互相指成一圈 |
 | `field` | 某个字段的写法或取值范围不对 |
-| `ref` | 引用不符合下面的规则 |
+| `ref` | 引用不符合下面的规则：指向的步骤或字段不存在，或者按规则看不到它 |
 | `cond` | 条件里的比较和字段的类型对不上：`eq` / `ne` 用于枚举（`value` 要是它的取值之一）和数字，其余四种只用于数字 |
 | `map_over` | `map.over` 指的不是 `list` 字段，或者 `map.max` 小于那个字段的 `max_items` |
 | `gate_of` | `review` 形式的 `gate` 没有 `of`、或者 `of` 指的不是 `list` 字段；`confirm` 形式带了 `of` |

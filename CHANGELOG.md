@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Composer: a slash-commands button next to "More" lists the selected agent's own slash commands that work when typed into anycon (for Claude Code: `/compact`, `/context`, `/goal`, `/usage`, `/code-review`, your skills and more), with each command's argument hint and description and a filter for long lists. Clicking a command puts `/name ` at the start of the draft. The popover explains that a command must start a message sent on its own while the agent is idle, and that model, thinking and permission mode are changed with anycon's own controls. Commands that duplicate those controls (`/model`, `/effort`, `/fast`, `/advisor`, `/config`), `/clear` and terminal-only ones are not listed. Commands and skills defined inside a project are not listed but still work, and newly installed skills appear after the node's next full agent probe. The button is shown only for agents that report a command list; Codex and ACP agents don't report one yet.
+- Protocol: `AgentInfo.commands` (`CommandInfo { name, description?, argument_hint? }`). The Claude Code adapter fills it from the CLI's `initialize` reply during the full probe, and cheap probes reuse the last list. Older daemons don't send it.
+
 ### Changed
 
 - Web: a to-do's history now lists the newest event first, and new events appear at the top. The "Earlier" button is gone: older events load by themselves when you scroll to the end of the list.

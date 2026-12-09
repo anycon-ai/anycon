@@ -750,7 +750,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 
 ### 5.1 数据从哪来
 
-**Web UI 不内置任何 agent 知识。** 一切来自 daemon 的 `agent.list`（`AgentInfo`，结构见 [daemon.md § 5.2](daemon.md#52-agentinfo)），和 UI 相关的三块：
+**Web UI 不内置任何 agent 知识。** 一切来自 daemon 的 `agent.list`（`AgentInfo`，结构见 [daemon.md § 5.2](daemon.md#52-agentinfo)），和 UI 相关的四块（`commands` 的控件见 § 5.2「斜杠命令」）：
 
 ```
 models: [ { id: "claude-opus-5-5", label: "Opus 5.5", description, default: true,
@@ -762,6 +762,7 @@ modes:  [ { id: "default",           label: "Always Ask",        default: true, 
           { id: "plan",              label: "Plan Mode",                        risk: "safe" },
           { id: "bypassPermissions", label: "Bypass",                           risk: "dangerous" } ]
 options: [ { id: "fast_mode", kind: "bool", label: "Fast mode", default: false } ]
+commands: [ { name: "compact", description, argument_hint } ]   // 不带开头的 “/”；agent 不报就没有
 ```
 
 要点：**思考等级挂在模型上**（不同模型支持的等级不同，有的不能关）；**权限模式是 agent 自己的集合**（Claude Code 六种、Codex 四种、ACP agent 自定义），UI 只认 `risk`；其他选项走通用 `ConfigOption`，折叠进「更多选项」。新 agent 多一个模式或选项不需要改 Web UI。
@@ -774,6 +775,7 @@ options: [ { id: "fast_mode", kind: "bool", label: "Fast mode", default: false }
 | 思考 | 下拉 | 显示**当前所选模型**的 `thinking.options`，切换模型时如果原等级不在新模型的列表里，回落到新模型的默认值并提示。等级名不翻译（low / high 是 agent 的词汇）。所选模型 `thinking` 为空时不显示 |
 | 权限 | 下拉 | 显示 `modes[]` 的 `label` 和 `description`。`risk = dangerous` 的项带警示图标，选中时弹确认框说明风险，确认后头部状态 chip 变红并一直显示该模式名；节点禁止危险模式时（`allow_dangerous_modes = false`）daemon 已把这些项从 `agent.list` 的 `modes` 里去掉，所以通常根本不出现；若 `agent.list` 缓存过期、`session.set_settings` 仍被拒（`forbidden` / `invalid_settings { field: "mode" }`），该节点的危险项禁用并说明。`risk = safe`（如 plan）用绿色标识 |
 | 更多 | 弹层 | `agent.options[]`（agent 特定选项，`bool` / `select` / `text`）。弹层宽 20rem，高度不超过屏幕可用空间，超出时在弹层里滚动（底部弹层和信息面板的堆叠布局同样）。每个选项一个紧凑行：名称，有 `description` 时名称后面一个小「ⓘ」按钮，然后是控件；`bool` 是名称和开关同一行，`select` / `text` 是名称一行、控件在下面。说明默认收起，点「ⓘ」就地展开 / 收起（手风琴，不是悬停提示，触屏、键盘、读屏都能用）：按钮 `aria-expanded`、`aria-controls` 指向说明，名称是「关于 {名称}」（`option-extra-<id>-info`，说明 `option-extra-<id>-description`），点它不会切换开关；展开状态只在弹层打开期间保留。触发按钮上，不是 agent 默认值的选项有几项就显示几（小徽章，0 项不显示；`text` 的空串和类型不对的值不算，规则同信息面板「会话」卡片），可访问名称是「更多，N 项已更改」 |
+| 斜杠命令 | 图标按钮 + 弹层 | 只在调用方接了插入回调（输入框的选项行，新建会话和会话页都接）且 `agent.commands` 非空时显示；节点设置、派发对话框、工作位置选择和信息面板不显示。Codex、ACP agent 和旧 daemon 不报命令，也就没有这个按钮。图标按钮（`option-commands`，名称「斜杠命令」）紧跟在「更多」后面，「更多」不存在（agent 没有额外选项）时照样显示；窄屏底部弹层里是带文字的整行按钮。不受离线禁用影响：离线只拦发送，看说明和改草稿照常。新建会话切换 agent 时跟着换。弹层宽 20rem、高度受屏幕可用空间限制（同「更多」），内容依次是：标题「{agent} 的斜杠命令」、用法说明（命令只在消息最开头、单独发送时由 agent 自己执行；模型 / 思考 / 权限模式用 anycon 自己的选项切换，不用命令；在 agent 空闲时发命令——运行中发的消息会排队，排着好几条时 daemon 把它们合并成一条、每条前面加时间戳（[daemon.md § 7](daemon.md#7-会话生命周期)），开头的命令就不会执行；列表来自节点上的 agent，可能不含项目里自定义的命令和技能，它们也可以手动输入——这句不说具体原因，原因随 agent 不同）、命令多于 8 个时才有的筛选框（`option-commands-filter`，匹配名称、参数提示、说明，不分大小写）、按名称排序的列表。每行是一个按钮（`option-command-<name>`）：等宽的 `/name`、浅色的 `argument_hint`、最多两行的 `description`。点击把 `/name ` 放到草稿最前面（草稿开头已经是这个 agent 列出的某个命令时替换它，不叠加，旧命令后面的空格去掉、换行保留；开头是别的 `/…`——`/tmp` 之类的路径、不在列表里的命令——原样留在新命令后面；草稿开头的空白去掉），关闭弹层（窄屏同时关掉选项底部弹层），输入框获得焦点、光标在末尾（弹层关闭时不把焦点还给触发按钮）。弹层的可访问名称是标题。筛选无结果时显示「没有匹配的命令」 |
 
 ### 5.3 什么时候能改
 

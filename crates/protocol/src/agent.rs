@@ -107,6 +107,20 @@ pub struct ConfigOption {
     pub default: Value,
 }
 
+/// agent 自己的斜杠命令：消息以 `/<name>` 开头、单独发一条时，由 agent 自己执行（docs/spec/daemon.md § 5.2）。
+/// 清单取自 agent 自己报的命令表（不是 adapter 内置的）；adapter 去掉和 anycon 自己的控件重复的（换模型、思考等级等）
+/// 和对 anycon 没有意义的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CommandInfo {
+    /// 不带前导 `/`，如 `compact`。
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 参数的写法提示，如 `<condition>`、`[focus]`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentCapabilities {
     /// 进程退出后能否续接。
@@ -169,6 +183,9 @@ pub struct AgentInfo {
     pub modes: Vec<ModeInfo>,
     #[serde(default)]
     pub options: Vec<ConfigOption>,
+    /// 经 anycon 发送也能用的斜杠命令。空 = 没有已知的命令（agent 不支持、列表要开会话才拿得到，或旧 daemon）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<CommandInfo>,
     #[serde(default)]
     pub capabilities: AgentCapabilities,
     pub probed_at_ms: TimestampMs,

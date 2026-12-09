@@ -10,6 +10,7 @@
 thinking 块的 `signature` 换成短占位，`/context` 输出里的技能名换成 `example-skill-N`，技能库的长文本（`# Workflow authoring reference`）换成一句说明，MCP server 名换成 `example-*`。
 `tests/claude_translate.rs::real_recordings_carry_no_local_environment` 兜底：init 里的名字必须是 `example-*`，全文（含拼回去的 delta）不能有 `/Users/`、`/private/`、`/tmp/`、
 其它 `/home/<名字>`、`@`、常见密钥前缀。
+`tests/fixtures/claude/real_initialize.json` 的 `models` 录自 2.1.311；`commands` 是后来从 2.1.333 的回执里原样取的一部分内置命令（覆盖过滤规则用得到的那些），再加两个手写的占位技能 `example-skill-a` / `example-skill-b`——真实回执里的技能名和描述是本机用户的，不入库。
 
 | 模块 | 职责 |
 |---|---|
@@ -348,8 +349,22 @@ MCP server 在工具调用中途可以向用户要输入（`elicitation/create`�
   - 老模型以完整 id 出现（`claude-opus-4-6`、`claude-haiku-4-5-20251001`…），`value` 和 `resolvedModel` 相同；
   - `supportedEffortLevels` 和内置表一致（4.6 没有 `xhigh`）；`supportsThinkingOff` 在 5.5、Fable 5.1 / 5.2、`claude-fable-5` 上是 `false`，在 4.x、`claude-opus-5`、`claude-sonnet-5` 上是 `true`；Haiku 4.5 没有 `supportsEffort`；
   - 任何一行都不带 `[1m]`。
+- `commands[]` 每项 `{ name, description, argumentHint, aliases?, builtin?, hostLineRunsOwn? }`（`argumentHint` 可以是空串，技能的 `description` 可达上千字、多行），2.1.333 上约 75 项：内置命令加用户的技能 / 插件。它和 `-p` 会话里 `system/init.slash_commands` 是同一组，所以是 headless 下 CLI 真正接受的命令：作为 stream-json 用户消息发 `/goal` 在本地执行（`local_command: "goal"`），发不在清单里的 `/btw` 只会回「isn't available in this environment」。
 - 探测进程带 `--strict-mcp-config`、`--no-session-persistence`、`--settings={"disableAllHooks":true}` 时照样约 3.8 秒回执，关 stdin 后约 2 秒退出，`~/.claude/projects/` 下不留会话目录。
 - 冷启动：进程起来到能回应控制请求约 4–5 秒；第一个 turn 的 `duration_ms` 也因此偏大。
+
+## 斜杠命令清单
+
+`probe::run_probe` 把 `initialize` 的 `commands[]` 交给 `commands::from_cli`，结果放进 `AgentInfo.commands`：
+
+- 来源：和模型表是同一次 `initialize`；cheap 探测和 `initialize` 失败时都沿用 `CliModelsMemo` 里上一次的清单，什么都没记过就是空表（没有内置清单兜底）；老版本 CLI 的回执没有 `commands` 也是空表，不影响模型。
+- 不列的：没有名字的、`_` 开头的内部命令、重名的（留第一个）；anycon 自己有控件的（`model` / `effort` / `fast` / `advisor`）和能按键改设置的 `config`——用命令改了，anycon 的选项不知道，进程重启后又被 anycon 的值盖回去；`clear`（daemon 下它会换掉原生会话）；只对终端界面有意义或内部的（`color` / `focus` / `heapdump` / `workflow-launch-exec`）。
+- 描述只取第一行、最多 160 个字符，参数提示最多 80 个字符，超出补 `…`；清单最多 300 条，限制装了很多技能的用户的 `agent.list` 体积。
+- 探测在临时目录里起 `claude`，所以项目级的命令和技能不在清单里。
+- 新装的技能要等下一次完整探测（daemon 重启、`agent.list { refresh: true }`、CLI 升级、`agents.claude-code` 配置变了）才进清单：cheap 探测不起 `claude`。
+- 带图片附件时（`content` 是 `[image…, text]`）开头的命令照样执行：2.1.333 上 `[image, "/goal"]` 回 `local_command: "goal"`。
+- 实测 2.1.333：`/compact`（回执里带 `hostLineRunsOwn: true`）在 `-p` 下照样执行，出 `system/status { compacting }`、`compact_boundary`，`result.local_command = "compact"`；`/goal <条件>` 先回一条 `<synthetic>` 的本地命令输出（「Goal set: …」），再跑一个模型 turn，只有一个 `result`。都是 translator 已经处理的形状。
+- 真实 CLI 的冒烟测试：`tests/real_claude_probe.rs`（`#[ignore]`，要 `ANYCON_REAL_AGENT_TESTS=1`；只发 `initialize`，不花 token）。
 
 ## 2.1.333 的实测（2026-12-01，haiku 5.5，Python 脚本直接驱动 stream-json，不是测试）
 

@@ -1,7 +1,8 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ev, evs, resetSeq } from '@/test/factories'
+import { resetViewport, setViewport } from '@/test/viewport'
 import type { PendingMessage } from '@/stores/drafts'
 import type { Event } from '@/protocol'
 import { useUi } from '@/stores/ui'
@@ -136,6 +137,34 @@ describe('MessageList', () => {
     await user.click(copies[0]!)
     expect(writeText).toHaveBeenLastCalledWith('old answer')
     writeText.mockRestore()
+  })
+
+  describe('assistant reply copy button', () => {
+    afterEach(resetViewport)
+
+    function renderReply() {
+      const view = buildView(evs([
+        { type: 'turn_start', turn_id: 1, message_id: 'm1' },
+        { type: 'text_delta', text: 'Done: **ok**' },
+        { type: 'text_done' },
+        { type: 'turn_done', turn_id: 1, reason: 'completed' },
+      ]))
+      render(<MessageList {...props({ blocks: view.blocks })} />)
+      return within(screen.getByTestId('message-assistant'))
+    }
+
+    it.each(['phone', 'phone-landscape'] as const)('hides Copy Markdown on %s and keeps the whole-turn copy button', (viewport) => {
+      setViewport(viewport, { hover: false })
+      const reply = renderReply()
+      expect(reply.queryByRole('button', { name: 'Copy Markdown' })).toBeNull()
+      expect(screen.getByTestId('turn-copy')).toBeInTheDocument()
+    })
+
+    it('keeps Copy Markdown visible on tablets without hover', () => {
+      setViewport('tablet', { hover: false })
+      const reply = renderReply()
+      expect(reply.getByRole('button', { name: 'Copy Markdown' })).toHaveClass('[@media(hover:none)]:opacity-100')
+    })
   })
 
   it('renders the event stream: user bubble, thinking, markdown reply, tool block with output, usage footer', async () => {

@@ -6,6 +6,7 @@ import { Markdown } from '@/components/Markdown'
 import { copyText } from '@/lib/clipboard'
 import { isRecord } from '@/lib/guards'
 import { compactNumber, formatCost } from '@/lib/format'
+import { useIsPhone } from '@/lib/useMediaQuery'
 import type { TFunction } from 'i18next'
 import type { PendingMessage } from '@/stores/drafts'
 import { usePrefs } from '@/stores/prefs'
@@ -137,6 +138,7 @@ export function PendingBubble({ msg, nodeId, onRetry, onEdit, onDelete }: { msg:
 
 export function AssistantMessage({ block, readOnly }: { block: AssistantBlock; readOnly?: boolean }) {
   const { t } = useTranslation()
+  const isPhone = useIsPhone()
   const [copied, setCopied] = useState(false)
   // agent 写的本地文件路径指节点上的文件（web.md § 4.6「本地文件链接」）
   const local = useSessionLocalFiles()
@@ -144,24 +146,26 @@ export function AssistantMessage({ block, readOnly }: { block: AssistantBlock; r
     <div className="group relative" data-seq={block.seq} data-testid="message-assistant" data-done={block.done}>
       <Markdown text={block.text} streaming={!block.done} local={local} />
       {!readOnly ? <MessageTodoMenu text={block.text} seq={block.seq} className="absolute -top-1 right-9" /> : null}
-      {/* 桌面上悬停或焦点进入这条回复时出现；触屏没有悬停，一直显示（否则是一个看不见、却点得到的按钮）；刚复制完的对勾也一直显示 */}
-      <button
-        type="button"
-        aria-label={t('message.copyMarkdown')}
-        data-copied={copied}
-        className="absolute -top-1 right-0 rounded-md border border-border bg-surface p-1.5 text-fg-subtle opacity-0 shadow-sm transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 focus:opacity-100 data-[copied=true]:opacity-100 [@media(hover:none)]:opacity-100"
-        onClick={() => {
-          copyText(block.text).then(
-            () => {
-              setCopied(true)
-              setTimeout(() => setCopied(false), 1500)
-            },
-            () => toast.error(t('common.copyFailed')),
-          )
-        }}
-      >
-        {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
-      </button>
+      {/* 手机上省去会遮住正文的常驻按钮。宽屏无悬停时一直显示；有悬停时在悬停或聚焦时显示。复制成功的对勾始终可见。 */}
+      {!isPhone ? (
+        <button
+          type="button"
+          aria-label={t('message.copyMarkdown')}
+          data-copied={copied}
+          className="absolute -top-1 right-0 rounded-md border border-border bg-surface p-1.5 text-fg-subtle opacity-0 shadow-sm transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 focus:opacity-100 data-[copied=true]:opacity-100 [@media(hover:none)]:opacity-100"
+          onClick={() => {
+            copyText(block.text).then(
+              () => {
+                setCopied(true)
+                setTimeout(() => setCopied(false), 1500)
+              },
+              () => toast.error(t('common.copyFailed')),
+            )
+          }}
+        >
+          {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+        </button>
+      ) : null}
     </div>
   )
 }

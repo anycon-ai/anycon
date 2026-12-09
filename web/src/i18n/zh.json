@@ -1613,6 +1613,8 @@
     "commandsSource": "列表来自节点上的 agent，可能不含项目里自定义的命令和技能，它们也可以手动输入。",
     "commandsFilter": "筛选命令",
     "commandsNone": "没有匹配的命令",
+    "changed": "已更改",
+    "changedHint": "不是 agent 的默认值",
     "aboutOption": "{{label}} 的说明",
     "default": "默认",
     "customModel": "自定义模型",

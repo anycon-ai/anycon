@@ -231,7 +231,8 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
     ) : null
 
   // 其余 agent 特定选项：折叠进「更多」；触发按钮上标出有几项不是 agent 默认值
-  const changedCount = activeOptionsOf(agent, value.options).length
+  const changedIds = new Set(activeOptionsOf(agent, value.options).map((o) => o.id))
+  const changedCount = changedIds.size
   const moreEl =
     extra.length > 0 ? (
       <Popover.Root>
@@ -245,7 +246,7 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
         <Popover.Portal>
           <Popover.Content align="start" sideOffset={6} collisionPadding={8} className="z-50 max-h-[var(--radix-popover-content-available-height)] w-80 space-y-3 overflow-y-auto rounded-lg border border-border bg-surface p-3 shadow-pop">
             {extra.map((o) => (
-              <OptionControl key={o.id} option={o} value={value.options[o.id]} onChange={(v) => onChange({ ...value, options: { ...value.options, [o.id]: v } })} />
+              <OptionControl key={o.id} option={o} value={value.options[o.id]} changed={changedIds.has(o.id)} onChange={(v) => onChange({ ...value, options: { ...value.options, [o.id]: v } })} />
             ))}
           </Popover.Content>
         </Popover.Portal>
@@ -427,7 +428,7 @@ function RiskIcon({ risk }: { risk: ModeInfo['risk'] | undefined }) {
   return <ShieldHalf className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
 }
 
-function OptionControl({ option, value, onChange }: { option: ConfigOption; value: unknown; onChange: (v: unknown) => void }) {
+function OptionControl({ option, value, changed, onChange }: { option: ConfigOption; value: unknown; changed: boolean; onChange: (v: unknown) => void }) {
   const { t } = useTranslation()
   const id = `opt-${option.id}`
   const descId = useId()
@@ -459,6 +460,12 @@ function OptionControl({ option, value, onChange }: { option: ConfigOption; valu
         {label}
       </label>
       {infoButton}
+      {/* 和「更多」按钮上的计数对应：哪几项不是 agent 默认值（默认开着的开关被关掉，看上去和「没选」一样） */}
+      {changed ? (
+        <Chip tone="accent" title={t('options.changedHint')} testId={`option-extra-${option.id}-changed`}>
+          {t('options.changed')}
+        </Chip>
+      ) : null}
     </span>
   )
   if (option.kind === 'bool') {

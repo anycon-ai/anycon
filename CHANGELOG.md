@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - Web: a to-do's history now lists the newest event first, and new events appear at the top. The "Earlier" button is gone: older events load by themselves when you scroll to the end of the list.
+- The composer's "More" popover now tags each option that differs from the agent's default with "Changed", matching the count on the trigger. A switch that is on by default (such as Claude Code's File checkpoints) looks the same as the others when it is turned off, so the count could not be traced to an option before.
 
 ## [0.5.3] - 2026-12-06
 

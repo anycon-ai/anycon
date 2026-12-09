@@ -25,7 +25,9 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use self::source::{NetworkSource, Peer, OFFLINE_GRACE};
-use self::status::{Refresh, STATUS_FALLBACK, STATUS_PROBE_AGE, STATUS_PUSH_INTERVAL, STATUS_TIMEOUT};
+use self::status::{
+    Refresh, ACTIVE_STATUS_INTERVAL, STATUS_FALLBACK, STATUS_PROBE_AGE, STATUS_PUSH_INTERVAL, STATUS_TIMEOUT,
+};
 use crate::client::{self, client_info, host_of, Client, ClientError, ClientEvent, ClientOptions, HubState};
 use crate::clients::Caller;
 use crate::daemon::Ctx;
@@ -44,12 +46,12 @@ pub(crate) fn human(caller: &Caller) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn local_human(caller: &Caller) -> Result<()> {
-    human(caller)?;
-    if !caller.local {
-        return Err(err_reason(ErrorCode::Forbidden, "mirror.link requires the local socket", "local_only"));
+fn check_target(c: &Ctx) -> Result<()> {
+    if c.config.get().mirror.target {
+        Ok(())
+    } else {
+        Err(err_reason(ErrorCode::Forbidden, "mirror target is disabled", "target_off"))
     }
-    Ok(())
 }
 
 fn pairing_error(error: ClientError) -> RpcError {
@@ -89,8 +91,10 @@ pub(crate) struct Links {
     sources: Mutex<HashMap<String, Arc<Connection>>>,
     ctx: Mutex<Weak<Ctx>>,
     closed: AtomicBool,
+    handshake_timeout: Mutex<Option<Duration>>,
     offline_grace_ms: Arc<AtomicU64>,
     status_fallback_ms: AtomicU64,
+    active_status_interval_ms: AtomicU64,
     status_probe_age_ms: AtomicU64,
     status_push_interval_ms: AtomicU64,
 }
@@ -104,8 +108,10 @@ impl Default for Links {
             sources: Default::default(),
             ctx: Default::default(),
             closed: Default::default(),
+            handshake_timeout: Default::default(),
             offline_grace_ms: Arc::new(AtomicU64::new(OFFLINE_GRACE.as_millis() as u64)),
             status_fallback_ms: AtomicU64::new(STATUS_FALLBACK.as_millis() as u64),
+            active_status_interval_ms: AtomicU64::new(ACTIVE_STATUS_INTERVAL.as_millis() as u64),
             status_probe_age_ms: AtomicU64::new(STATUS_PROBE_AGE.as_millis() as u64),
             status_push_interval_ms: AtomicU64::new(STATUS_PUSH_INTERVAL.as_millis() as u64),
         }
@@ -166,11 +172,10 @@ impl Links {
         }
         state.hub_url = url;
         let name = format!("{}'s mirror", client::sanitize_label(&c.config.get().node_name(), 48, "node"));
+        let mut options = ClientOptions::new(client_info(&name, DeviceKind::Mirror));
+        options.handshake_timeout = self.handshake_timeout.lock().unwrap().unwrap_or(options.handshake_timeout);
         let client =
-            Client::start_with_routes(state, ClientOptions::new(client_info(&name, DeviceKind::Mirror)), |client| {
-                self.routes.install(client)
-            })
-            .map_err(pairing_error)?;
+            Client::start_with_routes(state, options, |client| self.routes.install(client)).map_err(pairing_error)?;
         *running = Some(client.clone());
         Ok(client)
     }
@@ -192,13 +197,22 @@ impl Links {
     }
 
     pub(crate) async fn link(&self, c: &Ctx, caller: &Caller, params: MirrorLinkParams) -> Result<MirrorLink> {
+        check_target(c)?;
         if params.node_id.trim().is_empty() {
             return Err(err_reason(ErrorCode::Invalid, "node_id is required", "node_id"));
         }
+        if !caller.local {
+            c.enroll
+                .confirm_owner_as(caller, params.confirm.as_deref(), "mirror.owner_rejected", "confirm", json!({}))
+                .await?;
+        }
+        let MirrorLinkParams { code, node_id, confirm } = params;
+        drop(confirm);
         let _op = self.ops.lock().await;
+        check_target(c)?;
         let client = self.ensure_client(c)?;
         let mut events = client.subscribe();
-        let entry = match client.pair(&params.code, Some(&params.node_id)).await {
+        let entry = match client.pair(&code, Some(&node_id)).await {
             Ok(entry) => entry,
             Err(error) => {
                 if client.nodes().is_empty() {
@@ -228,7 +242,7 @@ impl Links {
             }
         })
         .await;
-        let peer = Peer { client: client.clone(), node: entry.id.clone(), routes: self.routes.clone() };
+        let peer = Peer::new(client.clone(), entry.id.clone(), self.routes.clone());
         // 读取之前的失效通知已包含在这次读取中，读取期间到达的通知由 monitor 继续处理。
         for _ in 0..events.len() {
             let _ = events.try_recv();
@@ -338,7 +352,7 @@ impl Links {
         client: Option<Client>,
         initial: Option<(broadcast::Receiver<ClientEvent>, Option<Instant>)>,
     ) -> Arc<Connection> {
-        let peer = client.map(|client| Peer { client, node: row.node_id.clone(), routes: self.routes.clone() });
+        let peer = client.map(|client| Peer::new(client, row.node_id.clone(), self.routes.clone()));
         let (events, last_read) = initial.map_or_else(
             || (peer.as_ref().map(|peer| peer.client.subscribe()), None),
             |(events, last)| (Some(events), last),
@@ -365,6 +379,7 @@ impl Links {
                 (
                     Duration::from_millis(self.status_fallback_ms.load(Ordering::Relaxed)),
                     Duration::from_millis(self.status_push_interval_ms.load(Ordering::Relaxed)),
+                    Duration::from_millis(self.active_status_interval_ms.load(Ordering::Relaxed)),
                 ),
             )));
         }
@@ -385,6 +400,11 @@ impl Links {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_offline_grace(&self, grace: Duration) {
         self.offline_grace_ms.store(grace.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn set_handshake_timeout(&self, timeout: Duration) {
+        *self.handshake_timeout.lock().unwrap() = Some(timeout);
     }
 }
 
@@ -434,7 +454,7 @@ impl Connection {
                     .map(|adapter| Registered {
                         name: status.name.clone(),
                         label: agent.label.clone(),
-                        adapter: Arc::new(adapter),
+                        adapter: Arc::new(adapter.with_config(c.config.clone())),
                     })
                 });
                 if let Some(registered) = registered {
@@ -453,13 +473,17 @@ async fn monitor(
     node: String,
     mut events: broadcast::Receiver<ClientEvent>,
     already_read: bool,
-    (fallback, push_interval): (Duration, Duration),
+    (fallback, push_interval, active_interval): (Duration, Duration, Duration),
 ) {
     let Some(source) = connection.upgrade().map(|connection| connection.source.clone()) else { return };
     let mut tick = tokio::time::interval_at(Instant::now() + fallback, fallback);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut active_tick = tokio::time::interval_at(Instant::now() + active_interval, active_interval);
+    active_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let Some(peer) = source.peer.as_ref() else { return };
+    let mut refused = peer.refused.subscribe();
     let mut online = already_read;
-    let mut revoked = false;
+    let mut reason = None;
     let mut initial = !already_read && source.online();
     let mut push_pending = false;
     let mut push_not_before = Instant::now();
@@ -470,6 +494,8 @@ async fn monitor(
         } else {
             tokio::select! {
                 _ = tick.tick() => true,
+                _ = active_tick.tick() => source.has_active_turn(),
+                _ = refused.changed() => false,
                 _ = source.refresh.requested.notified() => true,
                 _ = tokio::time::sleep_until(push_not_before), if push_pending => {
                     push_pending = false;
@@ -479,7 +505,10 @@ async fn monitor(
                     true
                 }
                 notice = events.recv() => match notice {
-                    Ok(ClientEvent::NodeReady { node_id }) if node_id == node => true,
+                    Ok(ClientEvent::NodeReady { node_id }) if node_id == node => {
+                        peer.refused.send_if_modified(std::mem::take);
+                        true
+                    },
                     Ok(ClientEvent::NodeOffline { node_id }) if node_id == node => false,
                     Ok(ClientEvent::HubDisconnected) => false,
                     Ok(ClientEvent::Notification { node_id, notification })
@@ -499,12 +528,11 @@ async fn monitor(
         let (Some(c), Some(connection)) = (ctx.upgrade(), connection.upgrade()) else { return };
         let ready = source.online();
         let reconnected = ready && !online;
-        if online != ready || revoked != source.revoked() {
-            if online != ready {
-                online = ready;
-                changed(&c);
-            }
-            revoked = source.revoked();
+        let current_reason = source.disconnect_reason().map(|reason| reason.to_string());
+        if online != ready || reason != current_reason {
+            online = ready;
+            reason = current_reason;
+            changed(&c);
             connection.reprobe(&c);
         }
         if !ready {
@@ -544,6 +572,400 @@ mod tests {
     use super::*;
     use crate::client::{NodeEntry, TestTransport};
     use crate::testutil::{eventually, TestDaemon};
+
+    use crate::testutil::TestClient;
+    use anycon_protocol::{
+        AgentStatus, MirrorAgent, NodeInfo, PermissionListResult, PermissionRequest, Project, SessionSendResult,
+        SessionStatus, SessionSummary,
+    };
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    async fn connected_target(td: &TestDaemon, interval: Duration) -> (TestTransport, TestClient, SessionSummary) {
+        let (client, peer) = TestTransport::connected("a");
+        let links = &td.ctx.mirror_links;
+        links.active_status_interval_ms.store(interval.as_millis() as u64, Ordering::Relaxed);
+        links.routes.install(&client);
+        let mut row = store::save(
+            &td.ctx.store,
+            &NodeEntry { id: "a".into(), name: "Source".into(), pubkey: String::new(), paired_at_ms: 0 },
+        )
+        .await
+        .unwrap();
+        row.status = Some(MirrorStatus {
+            name: "Source".into(),
+            enabled: true,
+            paused: false,
+            agents: vec![MirrorAgent {
+                id: "mock".into(),
+                label: "Mock".into(),
+                status: AgentStatus::Ready,
+                version: None,
+                issue: None,
+                models: vec![],
+                allow_custom_model: false,
+            }],
+            remaining_runs: 2,
+            remaining_turns: 20,
+        });
+        let notes = client.subscribe();
+        links.add(&td.ctx, &row, Some(client), Some((notes, Some(Instant::now()))));
+        let mut owner = td.local_cli_client();
+        let _: Project =
+            owner.call(td, methods::WORKSPACE_CREATE, json!({"name":"project","git_init":false})).await.unwrap();
+        wait_ready(td, "registered mirror agent is ready before creating a session").await;
+        let session: SessionSummary = owner
+            .call(
+                td,
+                methods::SESSION_CREATE,
+                json!({"agent":"mock@a","project":"project","settings":{"mode":"default"}}),
+            )
+            .await
+            .unwrap();
+        let _: Empty = owner.call(td, methods::SESSION_WATCH, json!({"session_id":session.id})).await.unwrap();
+        (peer, owner, session)
+    }
+
+    async fn wait_ready(td: &TestDaemon, step: &str) {
+        assert!(
+            eventually(WAIT, || async {
+                td.ctx.agents.info("mock@a").is_some_and(|info| info.status == AgentStatus::Ready)
+            })
+            .await,
+            "{step}"
+        );
+    }
+
+    async fn open_turn(
+        td: &TestDaemon,
+        peer: &mut TestTransport,
+        owner: &mut TestClient,
+        session: &SessionSummary,
+        message: &str,
+    ) -> (serde_json::Value, serde_json::Value) {
+        let _: SessionSendResult = owner
+            .call(
+                td,
+                methods::SESSION_SEND,
+                json!({
+                    "session_id":session.id, "message_id":message, "content":"run a turn"
+                }),
+            )
+            .await
+            .unwrap();
+        let spawn = peer.next().await;
+        assert_eq!(spawn.method, methods::MIRROR_SPAWN, "B opens or resumes the source run");
+        let run = spawn.params["run_id"].clone();
+        spawn.reply(json!({"resumed":message == "second"}));
+        let send = peer.next().await;
+        assert_eq!(send.method, methods::MIRROR_SEND, "B sends the turn after the spawn reply");
+        assert_eq!(send.params["run_id"], run);
+        let turn = send.params["turn"].clone();
+        send.reply(json!({}));
+        (run, turn)
+    }
+
+    fn send_write(peer: &TestTransport, run: &serde_json::Value, seq: u64, id: &str) {
+        peer.notify(
+            methods::MIRROR_CALL,
+            json!({
+                "run_id":run,"seq":seq,"call_id":id,"tool":"Write","input":{"file_path":id,"content":"blocked"}
+            }),
+        );
+    }
+
+    async fn waiting_write(owner: &mut TestClient, session: &SessionSummary) -> PermissionRequest {
+        let note = owner
+            .wait_notification(WAIT, |note| {
+                note.method == methods::PERMISSION_REQUEST && note.params["session_id"] == session.id
+            })
+            .await
+            .expect("B requests approval for the source's Write call");
+        serde_json::from_value(note.params).unwrap()
+    }
+
+    async fn assert_interrupted(
+        td: &TestDaemon,
+        owner: &mut TestClient,
+        session: &SessionSummary,
+        p: PermissionRequest,
+        wait: Duration,
+    ) {
+        owner
+            .wait_notification(wait, |note| {
+                note.method == methods::PERMISSION_RESOLVED && note.params["request_id"] == p.request_id
+            })
+            .await
+            .expect("the pending approval is withdrawn");
+        assert!(
+            eventually(wait, || async {
+                td.ctx.sessions.get_summary(&session.id).await.unwrap().status == SessionStatus::Interrupted
+            })
+            .await,
+            "B marks the interrupted turn as interrupted"
+        );
+        let pending: PermissionListResult = owner.call(td, methods::PERMISSION_LIST, json!({})).await.unwrap();
+        assert!(pending.requests.is_empty());
+        assert!(!td.workspace.join("project/first-write").exists());
+        assert!(!td
+            .ctx
+            .audit
+            .query(None, None, 100)
+            .await
+            .iter()
+            .any(|entry| { entry.target.as_deref() == Some(&session.id) && entry.action.starts_with("mirror.tool") }));
+    }
+
+    #[tokio::test]
+    async fn mirror_active_status_interrupts_an_approval_when_a_no_longer_recognizes_b() {
+        let a = TestDaemon::start_mirror_serve(&[]).await;
+        let mut a_owner = a.local_cli_client();
+        let mut b_device = a.mirror_device_client("b", "B").await;
+        let b = TestDaemon::start().await;
+        let interval = Duration::from_secs(1);
+        let (mut peer, mut owner, session) = connected_target(&b, interval).await;
+        assert!(
+            tokio::time::timeout(interval + Duration::from_millis(100), peer.next()).await.is_err(),
+            "there is no active status probe for an idle connection"
+        );
+
+        let (run, _) = open_turn(&b, &mut peer, &mut owner, &session, "first").await;
+        send_write(&peer, &run, 1, "first-write");
+        let permission = waiting_write(&mut owner, &session).await;
+        let next_status = async |peer: &mut TestTransport| loop {
+            let request = peer.next().await;
+            if request.method == methods::MIRROR_STATUS {
+                return request;
+            }
+            assert_eq!(request.method, methods::MIRROR_ACK, "only an ACK can precede the active status probe");
+            request.reply(json!({}));
+        };
+        next_status(&mut peer).await.reject(RpcError::new(ErrorCode::Busy, "try again"));
+        assert_ne!(b.ctx.sessions.get_summary(&session.id).await.unwrap().status, SessionStatus::Interrupted);
+        let _: Empty = a_owner.call(&a, methods::NODE_REVOKE_DEVICE, json!({"device_id":"b"})).await.unwrap();
+        assert!(a.ctx.peers.record("b").is_none());
+        // 不转发吊销通知或 RESET，测试通道继续在线。下一次定时读取交给 A 的 RPC 实现。
+        let request = tokio::time::timeout(interval + Duration::from_millis(200), next_status(&mut peer))
+            .await
+            .expect("B sends the next active probe while still waiting for approval");
+        let error =
+            b_device.call::<MirrorStatus>(&a, methods::MIRROR_STATUS, request.params.clone()).await.unwrap_err();
+        assert_eq!(error.data.as_ref().unwrap().reason.as_deref(), Some("not_paired"));
+        request.reject(error);
+        assert_interrupted(&b, &mut owner, &session, permission, interval).await;
+        assert!(!b.ctx.mirror_links.links(&b.ctx).await.unwrap().links[0].online);
+        assert!(
+            eventually(WAIT, || async {
+                b.ctx
+                    .agents
+                    .info("mock@a")
+                    .and_then(|info| info.issue.clone())
+                    .is_some_and(|issue| issue.message == "mirror source did not accept this device")
+            })
+            .await,
+            "agent list reports the refusal rather than an ordinary loss of transport"
+        );
+        b.shutdown().await;
+        a.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mirror_target_off_refuses_calls_interrupts_and_resumes_on_the_same_connection() {
+        let td = TestDaemon::start().await;
+        let (mut peer, mut owner, session) = connected_target(&td, ACTIVE_STATUS_INTERVAL).await;
+        let (run, _) = open_turn(&td, &mut peer, &mut owner, &session, "first").await;
+        send_write(&peer, &run, 1, "first-write");
+        let permission = waiting_write(&mut owner, &session).await;
+
+        crate::config::set_value(&td.paths, "mirror.target", "false").unwrap();
+        td.ctx.config.reload().unwrap();
+        send_write(&peer, &run, 2, "late-write");
+        let finish = async {
+            let mut rejected = std::collections::BTreeSet::new();
+            loop {
+                let request = peer.next().await;
+                match request.method.as_str() {
+                    methods::MIRROR_ACK => request.reply(json!({})),
+                    methods::MIRROR_RESULT => {
+                        assert_eq!(request.params["is_error"], true, "an unstarted tool call receives an error");
+                        rejected.insert(request.params["call_id"].as_str().unwrap().to_owned());
+                        request.reply(json!({}));
+                    }
+                    methods::MIRROR_SHUTDOWN => {
+                        assert_eq!(request.params["run_id"], run, "B asks A to stop the interrupted run");
+                        request.reply(json!({}));
+                        break;
+                    }
+                    other => panic!("unexpected request while target is off: {other}"),
+                }
+            }
+            assert_eq!(rejected, ["first-write".into(), "late-write".into()].into_iter().collect());
+        };
+        tokio::time::timeout(WAIT, finish)
+            .await
+            .expect("B rejects the tools and requests shutdown on the existing connection");
+        assert_interrupted(&td, &mut owner, &session, permission, WAIT).await;
+        assert!(!td.workspace.join("project/late-write").exists());
+        let info: NodeInfo = owner.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
+        assert!(info.mirror_source && !info.mirror_target && info.capabilities.mirror_target);
+        let listed: anycon_protocol::AgentListResult = owner.call(&td, methods::AGENT_LIST, json!({})).await.unwrap();
+        let agent = listed.agents.iter().find(|agent| agent.id == "mock@a").unwrap();
+        assert_eq!((agent.status, agent.issue.as_ref().unwrap().code.as_str()), (AgentStatus::Disabled, "target_off"));
+        for (method, params) in [
+            (methods::SESSION_CREATE, json!({"agent":"mock@a","project":"project"})),
+            (methods::SESSION_SEND, json!({"session_id":session.id,"message_id":"blocked","content":"blocked"})),
+        ] {
+            let error = owner.call::<serde_json::Value>(&td, method, params).await.unwrap_err();
+            assert_eq!(error.stable_code(), Some(ErrorCode::AgentUnavailable), "{method}");
+        }
+        let error = owner
+            .call::<MirrorLink>(&td, methods::MIRROR_LINK, json!({"code":"unused","node_id":"a"}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden));
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("target_off"));
+        assert!(td.ctx.mirror_links.links(&td.ctx).await.unwrap().links[0].online);
+        let absent = owner.call::<Empty>(&td, methods::MIRROR_UNLINK, json!({"node_id":"unknown"})).await.unwrap_err();
+        assert_eq!(absent.stable_code(), Some(ErrorCode::NotFound), "unlink remains available");
+
+        crate::config::set_value(&td.paths, "mirror.target", "true").unwrap();
+        td.ctx.config.reload().unwrap();
+        wait_ready(&td, "the mirror agent is available after reopening target").await;
+        let (resumed, turn) = open_turn(&td, &mut peer, &mut owner, &session, "second").await;
+        assert_eq!(resumed, run, "B resumes the original run id");
+        peer.notify(
+            methods::MIRROR_EVENT,
+            json!({
+                "run_id":run,"seq":1,"event":{"type":"turn_done","turn":turn,"reason":"completed"}
+            }),
+        );
+        assert!(
+            eventually(WAIT, || async {
+                td.ctx.sessions.get_summary(&session.id).await.unwrap().status == SessionStatus::Idle
+            })
+            .await,
+            "the resumed turn completes"
+        );
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mirror_remote_link_uses_the_shared_owner_backoff_and_audit() {
+        let td = TestDaemon::start().await;
+        let mut remote = td.hub_client("phone", "Phone");
+        let mut local = td.local_cli_client();
+        let password = "trusted test passphrase";
+        let wrong = "wrong test passphrase";
+        let base = json!({"node_id":"a","code":"not logged"});
+        let verify = |error: RpcError, reason: &str| {
+            assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden));
+            assert!(!error.message.contains(wrong));
+            let data = error.data.unwrap();
+            assert_eq!(data.field.as_deref(), Some("confirm"));
+            assert_eq!(data.reason.as_deref(), Some(reason));
+            data
+        };
+        let error = remote.call::<MirrorLink>(&td, methods::MIRROR_LINK, base.clone()).await.unwrap_err();
+        verify(error, "owner_password_unset");
+        let _: Empty = remote.call(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({"password":password})).await.unwrap();
+        let mut confirmed = base.clone();
+        confirmed["confirm"] = json!(password);
+        let error = remote.call::<MirrorLink>(&td, methods::MIRROR_LINK, confirmed.clone()).await.unwrap_err();
+        verify(error, "owner_password_untrusted");
+        let _: Empty = local.call(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({"password":password})).await.unwrap();
+        let error = remote.call::<MirrorLink>(&td, methods::MIRROR_LINK, base.clone()).await.unwrap_err();
+        verify(error, "owner_required");
+        let mut bad = base.clone();
+        bad["confirm"] = json!(wrong);
+        for _ in 0..crate::enroll::OWNER_BACKOFF_FROM {
+            let error = remote.call::<MirrorLink>(&td, methods::MIRROR_LINK, bad.clone()).await.unwrap_err();
+            verify(error, "owner_wrong_password");
+        }
+        let error = remote.call::<MirrorLink>(&td, methods::MIRROR_LINK, confirmed.clone()).await.unwrap_err();
+        assert!(verify(error, "owner_backoff").retry_after_ms.is_some());
+        crate::config::set_value(&td.paths, "mirror.source", "false").unwrap();
+        td.ctx.config.reload().unwrap();
+        let config_error = remote
+            .call::<serde_json::Value>(
+                &td,
+                methods::NODE_SET_CONFIG,
+                json!({
+                    "changes":[{"key":"mirror.source","value":true}],"password":password
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            config_error.data.unwrap().reason.as_deref(),
+            Some("owner_backoff"),
+            "config shares the mirror link backoff"
+        );
+        let password_row = td.ctx.store.enroll_password_get().await.unwrap().unwrap();
+        assert_eq!(password_row.owner_failures, crate::enroll::OWNER_BACKOFF_FROM);
+        let local_error = local.call::<MirrorLink>(&td, methods::MIRROR_LINK, base).await.unwrap_err();
+        assert_eq!(local_error.data.unwrap().reason.as_deref(), Some("no_hub"));
+        assert!(td.ctx.mirror_links.client().is_none());
+        let _: Empty = local.call(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({"password":password})).await.unwrap();
+        let error = remote.call::<MirrorLink>(&td, methods::MIRROR_LINK, confirmed).await.unwrap_err();
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("no_hub"), "correct confirmation reaches pairing");
+        let audit = td.ctx.audit.query(None, None, 100).await;
+        let rejected: Vec<_> = audit.iter().filter(|entry| entry.action == "mirror.owner_rejected").collect();
+        for reason in [
+            "owner_password_unset",
+            "owner_password_untrusted",
+            "owner_required",
+            "owner_wrong_password",
+            "owner_backoff",
+        ] {
+            assert!(rejected.iter().any(|entry| entry.detail["reason"] == reason), "{reason}");
+        }
+        assert!(!serde_json::to_string(&rejected).unwrap().contains("passphrase"));
+        assert!(!serde_json::to_string(&rejected).unwrap().contains("not logged"));
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mirror_remote_link_reaches_the_owner_lock_with_prior_config_failures() {
+        let td = TestDaemon::start().await;
+        let mut remote = td.hub_client("phone", "Phone");
+        let mut local = td.local_cli_client();
+        let password = "local owner passphrase";
+        let wrong = "wrong passphrase";
+        let _: Empty = local.call(&td, methods::NODE_SET_ENROLL_PASSWORD, json!({"password":password})).await.unwrap();
+        crate::config::set_value_blocking(&td.paths, "mirror.source", "false").await.unwrap();
+        td.ctx.config.reload().unwrap();
+        let reason = |error: &RpcError| error.data.as_ref().unwrap().reason.clone().unwrap();
+        for _ in 1..crate::enroll::OWNER_BACKOFF_FROM {
+            let error = remote
+                .call::<serde_json::Value>(
+                    &td,
+                    methods::NODE_SET_CONFIG,
+                    json!({"changes":[{"key":"mirror.source","value":true}],"password":wrong}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(reason(&error), "owner_wrong_password");
+        }
+        let config_failures = td.ctx.store.enroll_password_get().await.unwrap().unwrap().owner_failures;
+        assert_eq!(config_failures, crate::enroll::OWNER_BACKOFF_FROM - 1);
+
+        let args = |confirm| json!({"node_id":"a","code":"unused","confirm":confirm});
+        let error = remote.call::<MirrorLink>(&td, methods::MIRROR_LINK, args(wrong)).await.unwrap_err();
+        assert_eq!(reason(&error), "owner_wrong_password");
+        let error = remote.call::<MirrorLink>(&td, methods::MIRROR_LINK, args(password)).await.unwrap_err();
+        assert_eq!(reason(&error), "owner_backoff");
+        let wait = error.data.unwrap().retry_after_ms.unwrap();
+        assert!((50_000..=60_000).contains(&wait), "{wait}");
+        let row = td.ctx.store.enroll_password_get().await.unwrap().unwrap();
+        assert_eq!(row.owner_failures, crate::enroll::OWNER_BACKOFF_FROM);
+
+        td.ctx.enroll.clock().advance(61_000);
+        let error = remote.call::<MirrorLink>(&td, methods::MIRROR_LINK, args(password)).await.unwrap_err();
+        assert_eq!(reason(&error), "no_hub", "the correct password reaches pairing after the lock expires");
+        let row = td.ctx.store.enroll_password_get().await.unwrap().unwrap();
+        assert_eq!((row.owner_failures, row.owner_next_allowed_at_ms), (0, 0));
+        td.shutdown().await;
+    }
 
     #[tokio::test]
     async fn mirror_status_push_burst_coalesces_and_refreshes_after_an_inflight_read() {

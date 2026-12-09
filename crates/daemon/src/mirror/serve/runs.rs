@@ -90,6 +90,7 @@ struct State {
     spawn_rates: HashMap<String, SpawnRate>,
     revoking: HashSet<String>,
     closing: bool,
+    source_stopping: bool,
 }
 
 #[derive(Default)]
@@ -161,14 +162,15 @@ impl Registry {
         id: &str,
         requester: &str,
         max_runs: u32,
-        cfg: &Config,
+        config: &crate::config::ConfigStore,
         new: bool,
     ) -> Result<Reservation<'_>, RpcError> {
         let mut state = self.0.lock().unwrap();
-        if state.closing {
+        let cfg = config.get();
+        if state.closing || state.source_stopping || !scope::source_enabled(&cfg) {
             return Err(invalid("source_off"));
         }
-        if state.remaining(requester, max_runs, cfg, Some(id)) == 0 {
+        if state.remaining(requester, max_runs, &cfg, Some(id)) == 0 {
             return Err(invalid("no_capacity"));
         }
         state.runs.retain(|_, run| run.occupies_slot());
@@ -397,11 +399,14 @@ pub(crate) async fn spawn(
     require_paired(c, requester).map_err(|_| mirror_device_forbidden())?;
     registry.check_device(requester)?;
     let limits = c.mirror_limits();
-    registry.track_spawn(requester, limits)?;
     let cfg = c.config.get();
-    if registry.0.lock().unwrap().closing || !scope::source_enabled(&cfg) {
-        return Err(invalid("source_off"));
+    {
+        let state = registry.0.lock().unwrap();
+        if state.closing || state.source_stopping || !scope::source_enabled(&cfg) {
+            return Err(invalid("source_off"));
+        }
     }
+    registry.track_spawn(requester, limits)?;
     let scope = scope::read(&c.store, requester).await?;
     if scope.paused {
         return Err(invalid("paused"));
@@ -433,7 +438,7 @@ pub(crate) async fn spawn(
     if old.is_none() {
         registry.check_creation_rate(requester, limits)?;
     }
-    let reservation = registry.reserve(id, requester, scope.max_runs, &cfg, old.is_none())?;
+    let reservation = registry.reserve(id, requester, scope.max_runs, &c.config, old.is_none())?;
     if old.is_none() {
         make_storage_room(c, requester).await?;
         // 拉起失败也占额度，防止无限重试。同一分钟内反复拉起失败时，从第 31 次起会收到 rate_limited。
@@ -580,6 +585,9 @@ pub(super) async fn pause(c: &Ctx, commands: Vec<mpsc::Sender<Command>>) {
 }
 
 pub(crate) async fn send(c: &Ctx, caller: &Caller, p: MirrorSendParams) -> Result<Empty, RpcError> {
+    if c.mirror_runs.0.lock().unwrap().source_stopping || !scope::source_enabled(&c.config.get()) {
+        return Err(invalid("source_off"));
+    }
     if !matches!(&p.turn, MirrorTurnId::User { generation, sequence } if canonical_uuid(generation) && *sequence > 0) {
         return Err(invalid_field("turn"));
     }
@@ -615,6 +623,9 @@ pub(crate) fn attach(
     client: &Arc<ClientHandle>,
     p: MirrorAttachParams,
 ) -> Result<MirrorAttachResult, RpcError> {
+    if c.mirror_runs.0.lock().unwrap().source_stopping || !scope::source_enabled(&c.config.get()) {
+        return Ok(MirrorAttachResult { gap: true });
+    }
     let gap = match c.mirror_runs.lookup(c.clients.mirror_owners(), &p.run_id, &caller.device_id)? {
         RunLookup::Running(live) => !live.calls.attach(client, p.after_seq),
         RunLookup::Inactive => true,
@@ -784,6 +795,31 @@ pub(crate) async fn revoke(c: &Ctx, id: &str, caller: &Caller) -> Result<bool, R
     }))
     .await;
     Ok(notified)
+}
+
+pub(crate) fn spawn_config_watcher(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
+    let mut config = c.config.subscribe();
+    let mut stops = c.config.mirror_source_stops();
+    let c = Arc::downgrade(c);
+    tokio::spawn(async move {
+        while config.changed().await.is_ok() {
+            let Some(c) = c.upgrade() else { return };
+            let current = c.config.mirror_source_stops();
+            if current == stops {
+                continue;
+            }
+            stops = current;
+            let ids = {
+                let mut state = c.mirror_runs.0.lock().unwrap();
+                state.source_stopping = true;
+                state.runs.keys().cloned().collect()
+            };
+            // 先断开传输，让在途通知随旧通道作废；运行随后走吊销用的静默关停。
+            c.peers.disconnect_mirror_devices().await;
+            stop_all(&c, ids, None, Stop::Revoke).await;
+            c.mirror_runs.0.lock().unwrap().source_stopping = false;
+        }
+    })
 }
 
 pub(crate) async fn shutdown_all(c: &Ctx) {

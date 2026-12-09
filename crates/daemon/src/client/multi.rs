@@ -81,9 +81,9 @@ impl ClientOptions {
 /// 一个已配对节点现在的连接状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeStatus {
-    /// 不在线、没连上 hub、或者握手没成功（节点不认这个设备）：请求立刻失败。
+    /// 不在线或没连上 hub：请求立刻失败。
     Offline,
-    /// 在握手：请求先排着，握手完成后发出。
+    /// 在握手：先排队，进入退避重试后新请求立即失败。
     Connecting,
     /// 加密通道已建立。
     Ready,
@@ -98,7 +98,7 @@ pub enum ClientEvent {
     HubDisconnected,
     /// 和这个节点的加密通道建立好了（每次重新握手成功都发一次）。
     NodeReady { node_id: String },
-    /// 这个节点的通道没了（下线、被重置、握手失败）。
+    /// 已建立的节点通道没了（如下线或重置）。
     NodeOffline { node_id: String },
     /// 节点发来的通知。
     Notification { node_id: String, notification: Arc<RpcNotification> },
@@ -129,6 +129,7 @@ impl NotificationRoutes {
 
 enum Cmd {
     Request { node_id: String, method: String, params: Value, on_success: Option<OnSuccess>, reply: Reply },
+    RetryHandshake { node_id: String },
     Pair { code: String, expect_node: Option<String>, reply: oneshot::Sender<Result<NodeEntry>> },
     RemoveNode { node_id: String, reply: oneshot::Sender<Result<bool>> },
     Shutdown { done: oneshot::Sender<()> },
@@ -302,6 +303,11 @@ impl Client {
 
     pub(crate) fn is_revoked(&self) -> bool {
         self.inner.shared.lock().unwrap().revoked
+    }
+
+    /// 检查没有应答的节点通道，仍显示就绪时重新握手。
+    pub(crate) fn retry_handshake(&self, node_id: &str) {
+        let _ = self.inner.cmd.send(Cmd::RetryHandshake { node_id: node_id.to_string() });
     }
 
     /// 断开 hub 连接、结束后台任务；返回时已经结束。之后所有调用都报离线错误。
@@ -517,6 +523,7 @@ impl Actor {
                 };
                 let _ = reply.send(Err(e));
             }
+            Cmd::RetryHandshake { .. } => {}
             Cmd::Pair { code, expect_node, reply } => {
                 let r = self.pair_standalone(&code, expect_node.as_deref()).await;
                 let _ = reply.send(r);
@@ -595,6 +602,7 @@ impl Actor {
                     Some(Cmd::Request { reply, .. }) => {
                         let _ = reply.send(Err(offline_hub()));
                     }
+                    Some(Cmd::RetryHandshake { .. }) => {}
                     Some(Cmd::RemoveNode { node_id, reply }) => {
                         let _ = reply.send(self.remove_node(&node_id));
                     }
@@ -879,6 +887,11 @@ impl Actor {
     /// 在长连接上处理一条命令。`Ok(true)` = 关停；`Err` = hub 连接坏了。
     async fn cmd_live(&mut self, live: &mut Live, cmd: Cmd) -> std::result::Result<bool, String> {
         match cmd {
+            Cmd::RetryHandshake { node_id } => {
+                if matches!(live.sessions.get(&node_id), Some(Session::Ready(_))) {
+                    self.restart_session(live, &node_id, "the node did not answer the status request").await?;
+                }
+            }
             Cmd::Request { node_id, method, params, on_success, reply } => {
                 if !self.state.nodes.iter().any(|n| n.id == node_id) {
                     let _ = reply.send(Err(not_paired_with(&node_id)));
@@ -1160,7 +1173,7 @@ impl Actor {
         Ok(())
     }
 
-    /// 一次握手没成（超时，或回复对不上）。前 [`HANDSHAKE_ATTEMPTS`] 次立刻重来；用完之后排着的请求以错误收场，
+    /// 一次握手没成（超时，或回复对不上）。用完 [`HANDSHAKE_ATTEMPTS`] 次立即尝试后，排着的请求以错误收场，
     /// 但只要节点还在线就一直重试（间隔 1 秒起翻倍、上限 30 秒），不等下一次 `peer_online`——节点可能只是
     /// 暂时没处理握手（忙、还在清理上一条连接的会话），而它不会再发 `peer_online`。
     async fn handshake_failed(
@@ -1171,10 +1184,14 @@ impl Actor {
     ) -> std::result::Result<(), String> {
         let done = h.attempts;
         let waiting = if done >= HANDSHAKE_ATTEMPTS {
-            let e = ClientError::not_paired(
-                "the node is online but did not accept this device; it may have been revoked or may not be \
-                 paired with it any more",
-            );
+            let e = if self.opts.client.kind == DeviceKind::Mirror {
+                ClientError::offline("the node did not answer the handshake; still retrying")
+            } else {
+                ClientError::not_paired(
+                    "the node is online but did not accept this device; it may have been revoked or may not be \
+                     paired with it any more",
+                )
+            };
             for q in h.waiting {
                 let _ = q.reply.send(Err(e.clone()));
             }
@@ -1347,6 +1364,15 @@ pub(crate) mod testing {
                 ClientEvent::NodeOffline { node_id: self.node.clone() }
             };
             let _ = self.events.send(event);
+        }
+
+        pub(crate) async fn expect_rehandshake(&mut self) {
+            let cmd = tokio::time::timeout(Duration::from_secs(1), self.rx.recv())
+                .await
+                .expect("B restarts the stale transport when A does not answer");
+            assert!(matches!(cmd, Some(Cmd::RetryHandshake { node_id }) if node_id == self.node));
+            self.online(false);
+            self.shared.lock().unwrap().statuses.insert(self.node.clone(), NodeStatus::Connecting);
         }
 
         pub(crate) fn auth_revoked(&self) {

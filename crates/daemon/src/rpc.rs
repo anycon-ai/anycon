@@ -6,23 +6,24 @@
 use std::sync::Arc;
 
 use anycon_protocol::{
-    methods, AgentDiagnoseParams, AgentListParams, BlobGetParams, BlobIdParams, BlobPutBeginParams, BlobPutChunkParams,
-    Empty, ErrorCode, FsListParams, FsReadParams, JobCancelParams, JobStarted, NodeAttachmentLimits, NodeAuditParams,
-    NodeAuditResult, NodeCapabilities, NodeDeleteJudgeBackendParams, NodeDevicesResult, NodeEnrollApproveParams,
-    NodeEnrollIdParams, NodeGetConfigParams, NodeInfo, NodeLogsParams, NodePairBeginParams, NodeRevokeDeviceParams,
-    NodeSetAgentDefaultsParams, NodeSetConfigParams, NodeSetEnrollEnabledParams, NodeSetEnrollPasswordParams,
-    NodeSetJudgeBackendParams, NodeStats, NodeWorktreeSettings, PermissionListParams, PermissionRespondParams,
-    PreviewCloseParams, PreviewOpenParams, PreviewPortsParams, PreviewSetPortAllowedParams, RenamedProject, RpcError,
-    RpcId, RpcMessage, RpcRequest, RuleAddParams, RuleDeleteParams, RuleListParams, RulePreviewParams,
-    RuleUpdateParams, SessionArchiveParams, SessionCreateParams, SessionDeleteParams, SessionDiffParams,
-    SessionForkParams, SessionGitStatusParams, SessionHistoryParams, SessionIdParams, SessionImportListParams,
-    SessionImportParams, SessionListParams, SessionMarkReadParams, SessionPromoteParams, SessionRenameParams,
-    SessionSearchParams, SessionSearchResult, SessionSendParams, SessionSetMarksParams, SessionSetSettingsParams,
-    SessionSyncBaseParams, SessionWorkspaceMode, TodoAddParams, TodoDeleteParams, TodoDispatchParams,
-    TodoDispatchPreviewParams, TodoHistoryParams, TodoIdParams, TodoListParams, TodoUpdateParams, TrashEntry,
-    WorkspaceBranchesParams, WorkspaceBrowseParams, WorkspaceCloneParams, WorkspaceCreateParams, WorkspaceLinkParams,
-    WorkspaceNameParams, WorkspaceRemoveWorktreeParams, WorkspaceRenameParams, WorkspaceTrashIdParams,
-    WorkspaceTrashListResult, WorkspaceWorktreesParams, PROTOCOL_VERSION,
+    methods, AgentDiagnoseParams, AgentListParams, AgentStatus, BlobGetParams, BlobIdParams, BlobPutBeginParams,
+    BlobPutChunkParams, Empty, ErrorCode, FsListParams, FsReadParams, JobCancelParams, JobStarted,
+    NodeAttachmentLimits, NodeAuditParams, NodeAuditResult, NodeCapabilities, NodeDeleteJudgeBackendParams,
+    NodeDevicesResult, NodeEnrollApproveParams, NodeEnrollIdParams, NodeGetConfigParams, NodeInfo, NodeLogsParams,
+    NodePairBeginParams, NodeRevokeDeviceParams, NodeSetAgentDefaultsParams, NodeSetConfigParams,
+    NodeSetEnrollEnabledParams, NodeSetEnrollPasswordParams, NodeSetJudgeBackendParams, NodeStats,
+    NodeWorktreeSettings, PermissionListParams, PermissionRespondParams, PreviewCloseParams, PreviewOpenParams,
+    PreviewPortsParams, PreviewSetPortAllowedParams, RenamedProject, RpcError, RpcId, RpcMessage, RpcRequest,
+    RuleAddParams, RuleDeleteParams, RuleListParams, RulePreviewParams, RuleUpdateParams, SessionArchiveParams,
+    SessionCreateParams, SessionDeleteParams, SessionDiffParams, SessionForkParams, SessionGitStatusParams,
+    SessionHistoryParams, SessionIdParams, SessionImportListParams, SessionImportParams, SessionListParams,
+    SessionMarkReadParams, SessionPromoteParams, SessionRenameParams, SessionSearchParams, SessionSearchResult,
+    SessionSendParams, SessionSetMarksParams, SessionSetSettingsParams, SessionSyncBaseParams, SessionWorkspaceMode,
+    TodoAddParams, TodoDeleteParams, TodoDispatchParams, TodoDispatchPreviewParams, TodoHistoryParams, TodoIdParams,
+    TodoListParams, TodoUpdateParams, TrashEntry, WorkspaceBranchesParams, WorkspaceBrowseParams, WorkspaceCloneParams,
+    WorkspaceCreateParams, WorkspaceLinkParams, WorkspaceNameParams, WorkspaceRemoveWorktreeParams,
+    WorkspaceRenameParams, WorkspaceTrashIdParams, WorkspaceTrashListResult, WorkspaceWorktreesParams,
+    PROTOCOL_VERSION,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -202,7 +203,7 @@ impl Rpc {
             methods::MIRROR_ACK => ok(mirror::runs::ack(c, caller, mirror_params(p)?)?),
             methods::NODE_MIRROR_LINK_CODE => ok(c.peers.mirror_link_code(caller).await?),
             methods::MIRROR_LINK => {
-                crate::mirror::link::local_human(caller)?;
+                crate::mirror::link::human(caller)?;
                 ok(Box::pin(c.mirror_links.link(c, caller, mirror_params(p)?)).await?)
             }
             methods::MIRROR_LINKS => {
@@ -687,6 +688,14 @@ impl Rpc {
             }
             methods::SESSION_SEND => {
                 let p: SessionSendParams = params(p)?;
+                if !c.config.get().mirror.target {
+                    let session = c.sessions.get_summary(&p.session_id).await;
+                    if let Ok(session) = session {
+                        if session.agent.contains('@') {
+                            return Err(crate::sessions::unavailable(&AgentStatus::Disabled, &session.agent));
+                        }
+                    }
+                }
                 let len = p.content.chars().count();
                 let sid = p.session_id.clone();
                 let r = c.sessions.send(caller, p).await?;
@@ -1067,9 +1076,10 @@ impl Rpc {
 
     fn node_info(&self) -> NodeInfo {
         let c = &self.ctx;
+        let config = c.config.get();
         NodeInfo {
-            mirror_source: mirror::scope::source_enabled(&c.config.get()),
-            mirror_target: true,
+            mirror_source: mirror::scope::source_enabled(&config),
+            mirror_target: config.mirror.target,
             transport: Some(c.config.get().transport.clone()),
             node_id: self.node_id(),
             name: c.config.get().node_name(),

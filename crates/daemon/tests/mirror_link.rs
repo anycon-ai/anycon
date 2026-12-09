@@ -62,7 +62,7 @@ impl World {
                 &self.b,
                 methods::MIRROR_LINK,
                 json!({
-                    "code": code.code, "node_id": self.node, "confirm": "unused secret"
+                    "code": code.code, "node_id": self.node
                 }),
             )
             .await
@@ -443,11 +443,12 @@ async fn pairing_checks_node_codes_and_human_callers() {
     let args = json!({"code":code.code,"node_id":w.node});
     let remote = w.b_web.call_raw(methods::MIRROR_LINK, args.clone()).await.unwrap_err();
     assert_eq!(remote.stable_code(), Some(ErrorCode::Forbidden));
-    assert_eq!(remote.data.unwrap().reason.as_deref(), Some("local_only"));
+    assert_eq!(remote.data.unwrap().reason.as_deref(), Some("owner_password_unset"));
     let mut twin = w.b.twin_device_client("test-twin", "twin").await;
     let mut mcp = w.b.client("mcp");
     let _: Value = mcp.call(&w.b, anycon_daemon::local_methods::SET_CLIENT, json!({"client":"mcp"})).await.unwrap();
-    for client in [&mut twin, &mut mcp] {
+    let mut mirror_device = w.b.mirror_device_client("test-mirror", "mirror").await;
+    for client in [&mut twin, &mut mcp, &mut mirror_device] {
         for method in
             [methods::NODE_MIRROR_LINK_CODE, methods::MIRROR_LINK, methods::MIRROR_LINKS, methods::MIRROR_UNLINK]
         {
@@ -869,5 +870,146 @@ async fn mirror_short_code_rejects_non_mirror_joiners() {
         );
         assert_eq!(w.a.ctx.peers.list().len(), 1, "only the setup device remains");
     }
+    w.stop().await;
+}
+
+fn reload_switch(td: &TestDaemon, key: &str, value: &str) {
+    anycon_daemon::config::set_value(&td.paths, key, value).unwrap();
+    td.ctx.config.reload().unwrap();
+}
+
+fn assert_link_error(error: RpcError, reason: &str) {
+    assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden));
+    assert_eq!(error.data.unwrap().reason.as_deref(), Some(reason));
+}
+
+async fn mirror_run(w: &World) -> String {
+    sqlx::query_scalar("SELECT run_id FROM mirror_runs")
+        .fetch_one(w.a.ctx.store.pool())
+        .await
+        .expect("A stored the run id")
+}
+
+async fn assert_resumed(w: &World, run: &str) {
+    assert_eq!(mirror_run(w).await, run, "A uses the original run id");
+    assert!(
+        w.a.ctx.audit.query(None, None, 100).await.iter().any(|entry| {
+            entry.action == methods::MIRROR_SPAWN
+                && entry.target.as_deref() == Some(run)
+                && entry.detail["resumed"] == true
+        }),
+        "A resumes the original agent process state"
+    );
+}
+
+#[tokio::test]
+async fn source_switch_disconnects_rejects_handshakes_and_resumes_the_same_run() {
+    let mut w = World::start(false).await;
+    w.b.set_mirror_handshake_timeout(Duration::from_millis(500));
+    w.b.set_mirror_link_grace(Duration::from_secs(4));
+    w.open().await;
+    let session = w.session("default").await;
+    w.send(&session, "before-source-off", r#"ws Write {"file_path":"before","content":"blocked"}"#).await;
+    w.permission(&session, "B is waiting for a write approval before A disables source").await;
+    let run = mirror_run(&w).await;
+    let unused = w.code().await;
+    let device = w.device();
+    let connected = w.a.ctx.peers.online_count();
+
+    reload_switch(&w.a, "mirror.source", "false");
+    let info: NodeInfo = w.source.call(&w.a, methods::NODE_INFO, json!({})).await.unwrap();
+    assert!(!info.mirror_source && info.mirror_target && info.capabilities.mirror_source);
+    let error = w.source.call::<Value>(&w.a, methods::NODE_MIRROR_LINK_CODE, json!({})).await.unwrap_err();
+    assert_link_error(error, "source_off");
+    w.online(false, "A resets the mirror transport when source is disabled").await;
+    assert!(
+        eventually(WAIT, || async {
+            w.a.ctx.peers.online_count() < connected
+                && w.a.ctx.peers.pair_failure(unused.expires_ms).is_some()
+                && w.a.mirror_outbox_stats(&run).is_none()
+        })
+        .await,
+        "A drops the mirror transport, invalidates the unused code, and finishes shutting down the run"
+    );
+    let agent = w.wait_agent(Some("host_offline"), "B marks the agent offline after the transport resets").await;
+    assert_eq!(agent.issue.unwrap().message, "Mirror source offline");
+    w.status(&session, SessionStatus::Interrupted, WAIT, "the ordinary offline deadline interrupts B's active turn")
+        .await;
+    assert!(w.history(&session).await.iter().any(|event| matches!(event, Event::Notice {code, message, ..}
+        if code == "agent_disconnected" && message == "Mirror source disconnected.")));
+    assert_eq!(w.a.ctx.peers.record(&device).unwrap().kind, DeviceKind::Mirror);
+    let scope: MirrorScopeGetResult =
+        w.source.call(&w.a, methods::MIRROR_SCOPE_GET, json!({"requester":device})).await.unwrap();
+    assert_eq!(scope.scope.agents, ["mock"]);
+    assert_eq!(mirror_run(&w).await, run);
+
+    reload_switch(&w.a, "mirror.source", "true");
+    w.online(true, "the same mirror device handshakes successfully after A reopens source").await;
+    w.wait_agent(None, "B rereads status and restores A's agent after reconnecting").await;
+    w.send(&session, "after-source-on", "hello after source reopened").await;
+    w.status(&session, SessionStatus::Idle, WAIT, "the resumed turn completes after A reopens source").await;
+    assert_resumed(&w, &run).await;
+    assert!(!w.b.workspace.join("project/before").exists());
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn target_switch_withdraws_approval_and_resumes_without_reconnecting() {
+    let mut w = World::start(false).await;
+    w.open().await;
+    let session = w.session("default").await;
+    w.send(&session, "before-target-off", r#"ws Write {"file_path":"blocked","content":"blocked"}"#).await;
+    let permission = w.permission(&session, "B receives the write approval before disabling target").await;
+    let run = mirror_run(&w).await;
+
+    reload_switch(&w.b, "mirror.target", "false");
+    let info: NodeInfo = w.target.call(&w.b, methods::NODE_INFO, json!({})).await.unwrap();
+    assert!(info.mirror_source && !info.mirror_target && info.capabilities.mirror_target);
+    w.wait_agent(Some("target_off"), "agent.list reports target_off immediately after reload").await;
+    w.target
+        .wait_notification(WAIT, |note| {
+            note.method == methods::PERMISSION_RESOLVED && note.params["request_id"] == permission.request_id
+        })
+        .await
+        .expect("B withdraws the pending write approval");
+    w.status(&session, SessionStatus::Interrupted, WAIT, "B interrupts the session after withdrawing approval").await;
+    assert!(w.links().await[0].online, "the transport remains available while target is off");
+    assert!(!w.b.workspace.join("project/blocked").exists());
+    let error = w
+        .target
+        .call::<Value>(&w.b, methods::MIRROR_LINK, json!({"code":"unused","node_id":w.node}))
+        .await
+        .unwrap_err();
+    assert_link_error(error, "target_off");
+
+    reload_switch(&w.b, "mirror.target", "true");
+    w.wait_agent(None, "B reprobes the mirror agent after reopening target").await;
+    w.send(&session, "after-target-on", "hello after target reopened").await;
+    w.status(&session, SessionStatus::Idle, WAIT, "the resumed turn completes with target back on").await;
+    assert_resumed(&w, &run).await;
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn hub_link_pairs_only_after_owner_confirmation() {
+    let mut w = World::start(false).await;
+    let code = w.code().await;
+    let args = json!({"code":code.code,"node_id":w.node});
+    let password = "local owner passphrase";
+    let _: Empty = w.target.call(&w.b, methods::NODE_SET_ENROLL_PASSWORD, json!({"password":password})).await.unwrap();
+    let error = w.b_web.call_raw(methods::MIRROR_LINK, args.clone()).await.unwrap_err();
+    assert_link_error(error, "owner_required");
+    assert!(w.links().await.is_empty());
+    assert!(!w.a.ctx.peers.list().iter().any(|peer| peer.kind == DeviceKind::Mirror));
+
+    let mut confirmed = args;
+    confirmed["confirm"] = json!(password);
+    let paired = tokio::time::timeout(WAIT, w.b_web.call_raw(methods::MIRROR_LINK, confirmed))
+        .await
+        .expect("B pairs over the hub after validating its local password")
+        .unwrap();
+    let link: MirrorLink = serde_json::from_value(paired).unwrap();
+    assert_eq!(link.node_id, w.node);
+    assert_eq!(w.a.ctx.peers.record(&w.device()).unwrap().kind, DeviceKind::Mirror);
     w.stop().await;
 }

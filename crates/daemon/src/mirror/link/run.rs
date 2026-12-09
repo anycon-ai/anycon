@@ -236,7 +236,10 @@ impl Run {
         self.inbox.lock().unwrap().received
     }
 
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
+        if *self.stop.borrow() {
+            return false;
+        }
         let activity = self.activity.lock().unwrap();
         activity.user.is_some() || activity.source.is_some()
     }
@@ -247,7 +250,7 @@ impl Run {
         params: impl serde::Serialize,
     ) -> SourceResult<T> {
         if *self.stop.borrow() || !self.peer.online() {
-            return Err(SourceError::Offline);
+            return Err(self.disconnect_reason());
         }
         let mut stop = self.stop.subscribe();
         if *stop.borrow_and_update() {
@@ -321,12 +324,13 @@ impl Run {
         grace: Duration,
     ) {
         let mut offline = (!self.peer.online()).then(Instant::now);
+        let mut refused = self.peer.refused.subscribe();
         let mut attach = None;
         let mut ack: Option<BoxFuture<'static, SourceResult<Empty>>> = None;
         let mut retry: Option<BoxFuture<'static, ()>> = None;
 
         while !*stop.borrow() {
-            if self.peer.client.is_revoked() {
+            if self.peer.disconnect_reason().is_some() {
                 self.refresh.requested.notify_one();
                 break;
             }
@@ -342,6 +346,7 @@ impl Run {
             tokio::select! {
                 biased;
                 _ = stop.changed() => break,
+                _ = refused.changed() => {},
                 _ = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => break,
                 _ = tokio::time::sleep(REVOKED_RECHECK), if offline.is_some() => {}
                 response = async { attach.as_mut().unwrap().await }, if attach.is_some() => {
@@ -418,6 +423,10 @@ impl Drop for Run {
 
 #[async_trait::async_trait]
 impl SourceRun for Run {
+    fn disconnect_reason(&self) -> SourceError {
+        self.peer.disconnect_reason().unwrap_or(SourceError::Offline)
+    }
+
     async fn send(&self, id: UserTurnId, message_id: &str, text: &str) -> SourceResult<()> {
         self.activity.lock().unwrap().user = Some(id);
         let result = self

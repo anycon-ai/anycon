@@ -51,3 +51,21 @@ fn valid_agent_id(name: &str) -> bool {
         && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
+
+/// 运行和工具门使用同一代开关。关掉后立刻重开，旧运行仍然要结束。
+#[derive(Clone)]
+struct Target {
+    config: std::sync::Arc<crate::config::ConfigStore>,
+    epoch: u64,
+}
+
+impl Target {
+    fn enabled(&self) -> bool {
+        self.config.mirror_target_epoch() == Some(self.epoch)
+    }
+
+    async fn disabled(&self) {
+        let mut changes = self.config.subscribe();
+        while self.enabled() && changes.changed().await.is_ok() {}
+    }
+}

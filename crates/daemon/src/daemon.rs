@@ -377,6 +377,7 @@ impl Daemon {
             enroll.spawn_sweeper(),
             enroll.spawn_config_watcher(),
             peers.spawn_config_watcher(),
+            crate::mirror::serve::runs::spawn_config_watcher(&ctx),
         ];
         tasks.extend(preview.spawn_background());
         tasks.push(judge.spawn_cleanup());

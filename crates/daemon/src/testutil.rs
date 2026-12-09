@@ -1236,6 +1236,11 @@ impl TestDaemon {
         self.ctx.mirror_links.set_offline_grace(grace);
     }
 
+    /// 在首次建立镜像连接前设置。
+    pub fn set_mirror_handshake_timeout(&self, timeout: Duration) {
+        self.ctx.mirror_links.set_handshake_timeout(timeout);
+    }
+
     pub fn set_mirror_status_timing(&self, fallback: Duration, probe_age: Duration) {
         self.ctx.mirror_links.set_status_timing(fallback, probe_age);
     }

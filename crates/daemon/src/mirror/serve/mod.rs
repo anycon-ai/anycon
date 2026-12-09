@@ -65,7 +65,8 @@ pub(crate) fn authorize(c: &Ctx, caller: &Caller, method: &str, params: &Value) 
                 .ok_or_else(|| invalid_field("run_id"))?;
             c.clients.mirror_owners().check(run_id, &caller.device_id)?;
         }
-        require_paired(c, &caller.device_id).map_err(|_| mirror_device_forbidden())?;
+        require_paired(c, &caller.device_id)
+            .map_err(|_| err_reason(ErrorCode::Forbidden, "mirror device is not paired", "not_paired"))?;
     } else if method != methods::NODE_INFO && ALLOWED.contains(&method) {
         return Err(err_reason(ErrorCode::Forbidden, "method requires a mirror device", "not_mirror_device"));
     } else if matches!(method, methods::MIRROR_SCOPE_GET | methods::MIRROR_SCOPE_SET) && !caller.is_twin_device() {

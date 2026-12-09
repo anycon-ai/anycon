@@ -19,7 +19,7 @@ use crate::wstools::{
     Preview, ToolOutput, Workspace,
 };
 
-use super::{ids::WORKSPACE_EVENT_PREFIX, AllowedBy, AuditRecord, CallResult, GateOutput, ToolCall};
+use super::{ids::WORKSPACE_EVENT_PREFIX, AllowedBy, AuditRecord, CallResult, GateOutput, Target, ToolCall};
 
 enum Command {
     Submit(ToolCall),
@@ -31,6 +31,7 @@ enum Command {
 /// 同一个句柄的所有克隆共用会话规则、未完成的调用和本轮的结果。
 #[derive(Clone)]
 pub struct ToolGate {
+    pub(super) target: Option<Target>,
     commands: mpsc::UnboundedSender<Command>,
     // 已撤回或已答复的本地请求也在这里，迟到的答复仍归本门处理。
     issued: Arc<Mutex<HashSet<String>>>,
@@ -39,7 +40,7 @@ pub struct ToolGate {
 impl ToolGate {
     /// 创建会话工具门及其有序输出通道。必须在 Tokio 运行时中调用。
     pub fn new(workspace: Workspace, mode: Mode) -> (Self, mpsc::Receiver<GateOutput>) {
-        Self::with_rules(workspace, mode, Arc::default())
+        Self::with_rules(workspace, mode, Arc::default(), None)
     }
 
     /// 同一会话的续接句柄沿用本节点记住的放行规则。
@@ -47,13 +48,14 @@ impl ToolGate {
         workspace: Workspace,
         mode: Mode,
         rules: Arc<Mutex<SessionRules>>,
+        target: Option<Target>,
     ) -> (Self, mpsc::Receiver<GateOutput>) {
         let (commands, rx) = mpsc::unbounded_channel();
         let (tx, output) = mpsc::channel(64);
         let issued = Arc::default();
-        let state = State::new(workspace, mode, Arc::clone(&issued), rules);
+        let state = State::new(workspace, mode, Arc::clone(&issued), rules, target.clone());
         tokio::spawn(state.run(rx, tx));
-        (Self { commands, issued }, output)
+        (Self { target, commands, issued }, output)
     }
 
     /// 提交调用后立即返回，事件和结果从输出通道取得。
@@ -168,7 +170,10 @@ enum Delivery {
     EndTurn(oneshot::Sender<usize>, usize),
 }
 
+pub(super) const TARGET_OFF: &str = "Mirror target is disabled.";
+
 struct State {
+    target: Option<Target>,
     workspace: Workspace,
     mode: Mode,
     issued: Arc<Mutex<HashSet<String>>>,
@@ -186,8 +191,10 @@ impl State {
         mode: Mode,
         issued: Arc<Mutex<HashSet<String>>>,
         rules: Arc<Mutex<SessionRules>>,
+        target: Option<Target>,
     ) -> Self {
         Self {
+            target,
             workspace,
             mode,
             issued,
@@ -253,7 +260,19 @@ impl State {
         self.outgoing.push_back(Delivery::Output(output));
     }
 
+    fn target_off(&self) -> bool {
+        self.target.as_ref().is_some_and(|target| !target.enabled())
+    }
+
     fn submit(&mut self, call: ToolCall) {
+        if self.target_off() {
+            self.emit(GateOutput::Result(CallResult {
+                call_id: call.call_id,
+                is_error: true,
+                content: ToolOutput::error(TARGET_OFF).content,
+            }));
+            return;
+        }
         if let Some(result) = self.results.replay(&call.call_id) {
             self.emit(GateOutput::Result(result));
             return;
@@ -282,6 +301,11 @@ impl State {
 
     fn previewed(&mut self, call: Arc<GateCall>, mode: Mode, preview: Result<Preview, String>) {
         self.emit(call.request.event(&call.event_id, preview.as_ref().ok().map(|p| p.detail.clone())));
+        if self.target_off() {
+            self.active.remove(&call.request.call_id);
+            self.finish(&call, ToolOutput::error(TARGET_OFF), None);
+            return;
+        }
         let preview = match preview {
             Ok(p) => p,
             Err(msg) => {
@@ -325,6 +349,12 @@ impl State {
         };
         let Phase::Waiting { preview, .. } = std::mem::replace(phase, Phase::Executing) else { unreachable!() };
         let call = call.clone();
+        if self.target_off() {
+            self.active.remove(&call.request.call_id);
+            self.emit(GateOutput::from(AgentEvent::PermissionWithdrawn { request_id: id.into() }));
+            self.finish(&call, ToolOutput::error(TARGET_OFF), None);
+            return;
+        }
         match (decision.by_device, decision.option_id.as_deref()) {
             (Some(device), Some("allow" | "allow_session")) => {
                 if decision.option_id.as_deref() == Some("allow_session") {
@@ -349,10 +379,15 @@ impl State {
         let observer = started.clone();
         let workspace = self.workspace.clone();
         let task_call = call.clone();
+        let target = self.target.clone();
         let task = async move {
             workspace
-                .call_with_approval(&task_call.request.tool, &task_call.request.input, approved.as_deref(), || {
-                    observer.store(true, Ordering::Relaxed)
+                .call_with_gate(&task_call.request.tool, &task_call.request.input, approved.as_deref(), || {
+                    if target.as_ref().is_some_and(|target| !target.enabled()) {
+                        return Err(TARGET_OFF.into());
+                    }
+                    observer.store(true, Ordering::Relaxed);
+                    Ok(())
                 })
                 .await
         }
@@ -982,6 +1017,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mirror_tool_gate_refuses_unstarted_calls_from_before_target_was_reopened() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::config::Paths::new(dir.path());
+        let config = crate::config::ConfigStore::load(&paths).unwrap();
+        let target = Target { config: config.clone(), epoch: config.mirror_target_epoch().unwrap() };
+        let workspace = Workspace::new(dir.path(), Default::default(), None, 0).unwrap();
+        let (gate, rx) = ToolGate::with_rules(workspace, Mode::Default, Arc::default(), Some(target));
+        let mut f = Fixture { dir, gate, rx };
+        let pending = write("pending", "pending.txt", "blocked");
+        f.submit(&pending).await;
+        let permission = f.permission().await;
+        for value in ["false", "true"] {
+            crate::config::set_value(&paths, "mirror.target", value).unwrap();
+            config.reload().unwrap();
+        }
+        f.gate.submit(write("new", "new.txt", "blocked"));
+        assert!(f.gate.respond(&permission.request_id, decision("allow_session")));
+        assert_eq!(f.result().await.call_id, "new", "new calls on the old run are refused immediately");
+        assert!(matches!(
+            f.next().await,
+            GateOutput::Event(event) if matches!(event.as_ref(), AgentEvent::PermissionWithdrawn { request_id } if request_id == &permission.request_id)
+        ));
+        assert!(matches!(f.event().await, Event::ToolResult { is_error: true, .. }));
+        let result = f.result().await;
+        assert_eq!((result.call_id.as_str(), result.is_error), ("pending", true));
+        assert!(f.rx.try_recv().is_err(), "neither call requested a decision or emitted an audit after disable");
+        assert!(!f.dir.path().join("pending.txt").exists() && !f.dir.path().join("new.txt").exists());
+    }
+
+    #[tokio::test]
     async fn duplicate_running_command_appends_only_once() {
         let mut f = Fixture::new(Mode::Bypass);
         let script = if cfg!(windows) {
@@ -1196,7 +1261,7 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 fs::write(dir.path().join("file"), "done").unwrap();
                 let ws = Workspace::new(dir.path(), Default::default(), None, 1024).unwrap();
-                let mut state = State::new(ws, Mode::Bypass, Arc::default(), Arc::default());
+                let mut state = State::new(ws, Mode::Bypass, Arc::default(), Arc::default(), None);
                 state.submit(call("ready", "Read", json!({"file_path":"file"})));
                 let (call, mode, preview) = state.previews.next().await.unwrap();
                 state.previewed(call.clone(), mode, preview);
@@ -1211,7 +1276,7 @@ mod tests {
                 state.executions.push(execution);
                 let (commands, incoming) = mpsc::unbounded_channel();
                 let (outputs, rx) = mpsc::channel(8);
-                let gate = ToolGate { commands, issued: state.issued.clone() };
+                let gate = ToolGate { target: None, commands, issued: state.issued.clone() };
                 let mut f = Fixture { dir, gate, rx };
                 let handle = f.gate.clone();
                 let closing = handle.end_turn();

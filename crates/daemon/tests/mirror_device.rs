@@ -8,7 +8,7 @@ use anycon_agent_api::AgentEvent;
 use anycon_crypto::{Handshake, Keypair, Role};
 use anycon_daemon::mirror::serve::{ALLOWED, PUSHED};
 use anycon_daemon::store::PeerRow;
-use anycon_daemon::testutil::{FakeHubLink, TestDaemon};
+use anycon_daemon::testutil::{eventually, FakeHubLink, TestDaemon};
 use anycon_protocol::methods::{self, Direction, REGISTRY};
 use anycon_protocol::{DeviceKind, ErrorCode, NodeInfo};
 use serde_json::{json, Value};
@@ -250,7 +250,7 @@ async fn denied_methods_and_notices_are_filtered() {
 }
 
 #[tokio::test]
-async fn a_paired_mirror_device_can_complete_the_ik_handshake() {
+async fn mirror_source_switch_drops_the_transport_and_controls_the_ik_handshake() {
     let td = TestDaemon::start().await;
     let mut link = FakeHubLink::attach(&td);
     let key = Keypair::generate();
@@ -272,5 +272,33 @@ async fn a_paired_mirror_device_can_complete_the_ik_handshake() {
     hs.read(&replies[0]).unwrap();
     assert!(hs.is_finished());
     assert!(td.ctx.clients.by_device("mirror").unwrap().caller().is_mirror_device());
+
+    anycon_daemon::config::set_value(&td.paths, "mirror.source", "false").unwrap();
+    td.ctx.config.reload().unwrap();
+    assert!(
+        eventually(Duration::from_secs(5), || async {
+            td.ctx.peers.online_count() == 0 && td.ctx.clients.by_device("mirror").is_none()
+        })
+        .await,
+        "turning off source removes the established mirror transport"
+    );
+    assert!(
+        link.take_data("mirror").contains(&anycon_protocol::envelope::frame::reset_body()),
+        "A sends RESET on the old transport"
+    );
+    let mut refused = Handshake::reconnect(Role::Initiator, &key, Some(&td.ctx.identity.public())).unwrap();
+    link.send_raw(&td, "mirror", &refused.write(&[]).unwrap()).await;
+    assert!(link.take_handshakes("mirror").is_empty(), "A does not answer the device's IK while source is off");
+    assert_eq!(td.ctx.peers.record("mirror").unwrap().pubkey, key.public);
+
+    anycon_daemon::config::set_value(&td.paths, "mirror.source", "true").unwrap();
+    td.ctx.config.reload().unwrap();
+    let mut resumed = Handshake::reconnect(Role::Initiator, &key, Some(&td.ctx.identity.public())).unwrap();
+    link.send_raw(&td, "mirror", &resumed.write(&[]).unwrap()).await;
+    let replies = link.take_handshakes("mirror");
+    assert_eq!(replies.len(), 1, "A accepts the same mirror identity after reopening source");
+    resumed.read(&replies[0]).unwrap();
+    assert!(resumed.is_finished());
+    assert_eq!(td.ctx.peers.online_count(), 1);
     td.shutdown().await;
 }

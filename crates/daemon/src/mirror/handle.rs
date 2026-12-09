@@ -11,6 +11,7 @@ use anycon_agent_api::{
 };
 use anycon_protocol::{Event, PermissionKind, PermissionOptionKind, SessionSettings, ToolCategory};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
+use tokio::time::{timeout, timeout_at, Instant};
 
 use super::{
     adapter::mode,
@@ -171,6 +172,7 @@ impl MirrorHandle {
             source_questions: HashSet::new(),
             pending_calls: HashSet::new(),
             failure: None,
+            target_stop_deadline: None,
             session,
             audit,
         };
@@ -244,6 +246,7 @@ struct Driver {
     source_questions: HashSet<String>,
     pending_calls: HashSet<String>,
     failure: Option<SourceError>,
+    target_stop_deadline: Option<Instant>,
     session: String,
     audit: Arc<dyn MirrorAudit>,
 }
@@ -261,7 +264,17 @@ impl Driver {
                 self.pending_calls.remove(&result.call_id);
                 if self.failure.is_none() {
                     // 结果无法交付时不能让源继续等待。关闭运行后由会话续接。
-                    self.failure = self.run.result(result).await.err();
+                    let send = self.run.result(result);
+                    self.failure = if let Some(deadline) = self.target_stop_deadline {
+                        timeout_at(deadline, send).await.ok().and_then(std::result::Result::err)
+                    } else if let Some(target) = &self.gate.target {
+                        tokio::select! {
+                            result = send => result.err(),
+                            _ = target.disabled() => None,
+                        }
+                    } else {
+                        send.await.err()
+                    };
                 }
             }
         }
@@ -297,8 +310,8 @@ impl Driver {
     }
 
     fn reply<T>(&mut self, tx: Reply<T>, result: SourceResult<T>) {
-        if matches!(result, Err(SourceError::Offline)) {
-            self.failure = Some(SourceError::Offline);
+        if matches!(result, Err(SourceError::Offline | SourceError::Refused | SourceError::Revoked)) {
+            self.failure = Some(self.run.disconnect_reason());
         }
         let _ = tx.send(result);
     }
@@ -314,10 +327,18 @@ impl Driver {
                 }
                 self.user_turn.sequence += 1;
                 self.active = Some(TurnId::User(self.user_turn));
-                let r = self.run.send(self.user_turn, &id, &text).await;
+                let send = self.run.send(self.user_turn, &id, &text);
+                let r = if let Some(target) = &self.gate.target {
+                    tokio::select! {
+                        result = send => result,
+                        _ = target.disabled() => Ok(()),
+                    }
+                } else {
+                    send.await
+                };
                 // 掉线由终态事件收尾；另报 send 失败会让会话先进入 error。
-                if matches!(r, Err(SourceError::Offline)) {
-                    self.failure = Some(SourceError::Offline);
+                if matches!(r, Err(SourceError::Offline | SourceError::Refused | SourceError::Revoked)) {
+                    self.failure = Some(self.run.disconnect_reason());
                     self.reply(reply, Ok(()));
                     return false;
                 }
@@ -536,17 +557,28 @@ impl Driver {
         mut commands: mpsc::UnboundedReceiver<Command>,
         mut disconnected: Option<watch::Receiver<bool>>,
     ) {
+        let target = self.gate.target.clone();
+        let disabled = async {
+            if let Some(target) = &target {
+                target.disabled().await;
+            }
+        };
+        tokio::pin!(disabled);
         let mut exit = None;
         let mut earlier = EarlierEvents::default();
         'drive: while self.failure.is_none() {
+            if target.as_ref().is_some_and(|target| !target.enabled()) {
+                break;
+            }
             if disconnected.as_ref().is_some_and(|rx| *rx.borrow()) {
-                self.failure = Some(SourceError::Offline);
+                self.failure = Some(self.run.disconnect_reason());
                 break;
             }
             tokio::select! {
+                _ = &mut disabled, if target.is_some() => break,
                 _ = async { let _ = disconnected.as_mut().unwrap().wait_for(|closed| *closed).await; },
                     if disconnected.is_some() => {
-                    self.failure = Some(SourceError::Offline);
+                    self.failure = Some(self.run.disconnect_reason());
                     break;
                 },
                 _ = self.out.backlog.ready.notified(), if self.out.full() => {},
@@ -561,7 +593,7 @@ impl Driver {
                     if matches!(cmd, Command::Send(..)) {
                         for _ in 0..events.len() {
                             if disconnected.as_ref().is_some_and(|rx| *rx.borrow()) {
-                                self.failure = Some(SourceError::Offline);
+                                self.failure = Some(self.run.disconnect_reason());
                                 break 'drive;
                             }
                             if self.out.full() { break; }
@@ -579,19 +611,46 @@ impl Driver {
                     if self.command(cmd).await { break; }
                 },
                 event = events.recv(), if !self.out.full() => {
-                    let Some(event) = event else { self.failure = Some(SourceError::Offline); break; };
+                    let Some(event) = event else { self.failure = Some(self.run.disconnect_reason()); break; };
                     let call_allowed = earlier.call_allowed(&events, &event);
                     exit = self.source_event(event, call_allowed).await;
                     if exit.is_some() { break; }
                 }
             }
         }
+        const TARGET_CLEANUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+        if target.as_ref().is_some_and(|target| !target.enabled()) {
+            self.target_stop_deadline = Some(Instant::now() + TARGET_CLEANUP_TIMEOUT);
+        }
         self.boundary(true).await;
         self.busy.store(false, Ordering::Release);
+        if let Some(deadline) = self.target_stop_deadline {
+            let _ = timeout_at(deadline, async {
+                for _ in 0..events.len() {
+                    if let Ok(SourceEvent::Call(call)) = events.try_recv() {
+                        let _ = self
+                            .run
+                            .result(CallResult {
+                                call_id: call.call_id,
+                                is_error: true,
+                                content: ToolOutput::error(super::gate::TARGET_OFF).content,
+                            })
+                            .await;
+                    }
+                }
+            })
+            .await;
+            let _ = timeout(TARGET_CLEANUP_TIMEOUT, self.run.shutdown()).await;
+            self.emit(AgentEvent::Disconnected { message: super::gate::TARGET_OFF.into() });
+            return;
+        }
         let terminal = match (exit, self.failure.as_ref()) {
             (Some(event @ AgentEvent::Disconnected { .. }), _) => event,
             (_, Some(SourceError::Offline)) => {
                 AgentEvent::Disconnected { message: "Mirror source disconnected.".into() }
+            }
+            (_, Some(error @ (SourceError::Refused | SourceError::Revoked))) => {
+                AgentEvent::Disconnected { message: error.to_string() }
             }
             (Some(event), _) => event,
             (None, failure) => AgentEvent::Exited { code: None, error: failure.map(|e| e.to_string()) },

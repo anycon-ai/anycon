@@ -10,6 +10,7 @@ use tokio::time::Instant;
 use crate::client::sanitize_label;
 
 pub(super) const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const ACTIVE_STATUS_INTERVAL: Duration = Duration::from_secs(60);
 pub(super) const STATUS_FALLBACK: Duration = Duration::from_secs(5 * 60);
 pub(super) const STATUS_PROBE_AGE: Duration = Duration::from_secs(5);
 pub(super) const STATUS_PUSH_INTERVAL: Duration = Duration::from_secs(1);

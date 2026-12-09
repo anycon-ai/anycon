@@ -116,6 +116,9 @@ fn compute_etag(infos: &[AgentInfo]) -> String {
 ///   校验仍以完整的探测结果为准，直接指定会得到 `forbidden`。
 pub fn effective_info(raw: &AgentInfo, cfg: &crate::config::Config) -> AgentInfo {
     let mut i = raw.clone();
+    if i.driver == "mirror" && !cfg.mirror.target {
+        crate::mirror::MirrorAdapter::mark_target_off(&mut i);
+    }
     let default_config = AdapterConfig::default();
     let ac = match cfg.adapter_config(&i.id) {
         Some(ac) => ac,
@@ -159,7 +162,9 @@ pub fn effective_info(raw: &AgentInfo, cfg: &crate::config::Config) -> AgentInfo
 
 /// 配置里影响探测结果的部分（排除 `default_*` 和只有 daemon 用的 `start_timeout`）。键排序后再比较，不受 HashMap 顺序影响。
 fn probe_fingerprint(cfg: &crate::config::Config, id: &str) -> String {
-    let Some(ac) = cfg.adapter_config(id) else { return "absent".into() };
+    let Some(ac) = cfg.adapter_config(id) else {
+        return if id.contains('@') { cfg.mirror.target.to_string() } else { "absent".into() };
+    };
     let mut v = serde_json::to_value(ac).unwrap_or_default();
     if let Some(o) = v.as_object_mut() {
         o.retain(|k, _| !k.starts_with("default_") && k != "start_timeout");
@@ -319,6 +324,7 @@ impl Agents {
             if !adapters.iter().any(|adapter| adapter.id() == old.id()) {
                 changed |= state.infos.remove(old.id()).is_some();
                 self.locks.lock().unwrap().remove(old.id());
+                self.fingerprints.lock().unwrap().remove(old.id());
             }
         }
         let mut probe = Vec::new();
@@ -349,7 +355,13 @@ impl Agents {
     }
 
     pub fn info(&self, id: &str) -> Option<Arc<AgentInfo>> {
-        self.state.read().unwrap().infos.get(id).cloned()
+        let info = self.state.read().unwrap().infos.get(id).cloned()?;
+        if info.driver == "mirror" && !self.config.get().mirror.target {
+            let mut info = (*info).clone();
+            crate::mirror::MirrorAdapter::mark_target_off(&mut info);
+            return Some(Arc::new(info));
+        }
+        Some(info)
     }
 
     /// 客户端看到的列表：探测结果 + 配置的叠加（见 [`effective_info`]）。
@@ -442,6 +454,15 @@ impl Agents {
         };
         if self.dynamic.read().unwrap().values().flatten().any(|a| Arc::ptr_eq(a, &adapter)) {
             let cfg = self.config.get();
+            if adapter.driver() == "mirror" {
+                let fingerprint = probe_fingerprint(&cfg, id);
+                let mut known = self.fingerprints.lock().unwrap();
+                if changed_only && known.get(id) == Some(&fingerprint) {
+                    drop(known);
+                    return self.info(id);
+                }
+                known.insert(id.to_owned(), fingerprint);
+            }
             let previous = self.info(id);
             let config = AdapterConfig { enabled: true, ..Default::default() };
             // 动态 adapter 在后台探测时读缓存，只有客户端显式刷新才允许请求源节点。
@@ -694,7 +715,8 @@ impl Agents {
         self.announce_if_view_changed();
         let cfg = self.config.get();
         let mut to_probe = Vec::new();
-        let adapters = self.adapters.read().unwrap().clone();
+        let mut adapters = self.adapters.read().unwrap().clone();
+        adapters.extend(self.dynamic.read().unwrap().values().flatten().filter(|a| a.driver() == "mirror").cloned());
         for a in &adapters {
             let id = a.id();
             let fp = probe_fingerprint(&cfg, id);

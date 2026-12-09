@@ -109,6 +109,9 @@ pub enum SourceError {
     /// hub 拒绝了已被吊销的镜像设备身份。
     #[error("mirror device revoked")]
     Revoked,
+    /// 源不再接受此镜像设备。
+    #[error("mirror source did not accept this device")]
+    Refused,
     /// 源按范围或额度拒绝了请求。
     #[error("{0}")]
     Rejected(Refusal),
@@ -262,6 +265,11 @@ pub trait MirrorSource: Send + Sync {
 /// 不同工作区调用的 `call_id` 在整个运行内唯一。工具门自行生成历史事件 id，与源给的 `tool_use_id` 无关。
 #[async_trait::async_trait]
 pub trait SourceRun: Send + Sync {
+    /// 运行已断开时的原因。
+    fn disconnect_reason(&self) -> SourceError {
+        SourceError::Offline
+    }
+
     /// 开始一轮。
     async fn send(&self, turn_id: UserTurnId, message_id: &str, text: &str) -> SourceResult<()>;
     /// 答复源自己的权限请求；迟到或已撤回的答复成功空操作。

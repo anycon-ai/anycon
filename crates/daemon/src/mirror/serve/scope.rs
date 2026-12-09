@@ -20,8 +20,8 @@ fn defaults() -> MirrorScope {
     MirrorScope { paused: false, agents: Vec::new(), models: Vec::new(), max_runs: 2, daily_turns: DEFAULT_DAILY_TURNS }
 }
 
-pub(crate) fn source_enabled(_cfg: &Config) -> bool {
-    true
+pub(crate) fn source_enabled(cfg: &Config) -> bool {
+    cfg.mirror.source
 }
 
 pub(super) fn model_allowed(scope: &MirrorScope, model: Option<&str>) -> bool {
@@ -242,7 +242,7 @@ pub(crate) async fn status(c: &Ctx, caller: &Caller) -> Result<MirrorStatus, Rpc
         .list()
         .agents
         .into_iter()
-        .filter(|a| a.capabilities.mirrorable && scope.agents.contains(&a.id))
+        .filter(|a| cfg.mirror.source && a.capabilities.mirrorable && scope.agents.contains(&a.id))
         .map(|a| public_agent(a, &scope))
         .collect();
     Ok(MirrorStatus {

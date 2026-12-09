@@ -26,6 +26,11 @@ pub(super) fn source_error(error: ClientError) -> SourceError {
         Some("busy") => SourceError::Rejected(Refusal::Busy),
         Some("rate_limited") => SourceError::Rejected(Refusal::RateLimited),
         Some("not_running") => SourceError::Offline,
+        Some("not_paired")
+            if error.rpc.as_ref().and_then(|rpc| rpc.stable_code()) == Some(anycon_protocol::ErrorCode::Forbidden) =>
+        {
+            SourceError::Refused
+        }
         _ if matches!(error.class, ErrorClass::Offline | ErrorClass::NotPaired) => SourceError::Offline,
         _ => SourceError::Other,
     }
@@ -224,6 +229,18 @@ mod tests {
     use super::*;
     use anycon_protocol::{AgentStatus, MirrorAgentIssue};
     use serde_json::json;
+
+    #[test]
+    fn mirror_only_treats_an_authenticated_not_paired_reply_as_device_refusal() {
+        let local = ClientError::not_paired("no authenticated reply");
+        assert!(matches!(source_error(local), SourceError::Offline));
+        let remote = ClientError::from_rpc(crate::worktree::err_reason(
+            anycon_protocol::ErrorCode::Forbidden,
+            "mirror device is not paired",
+            "not_paired",
+        ));
+        assert!(matches!(source_error(remote), SourceError::Refused));
+    }
 
     #[test]
     fn mirror_turns_round_trip_in_both_directions() {

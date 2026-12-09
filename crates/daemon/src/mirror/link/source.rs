@@ -16,8 +16,9 @@ use super::{
     status::{self, Refresh, STATUS_TIMEOUT},
     wire,
 };
-use crate::client::{Client, NodeStatus};
+use crate::client::{Client, ClientError, NodeStatus};
 use crate::mirror::source::*;
+use tokio::sync::watch;
 
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -29,11 +30,46 @@ pub(super) struct Peer {
     pub(super) client: Client,
     pub(super) node: String,
     pub(super) routes: Arc<RunRoutes>,
+    pub(super) refused: Arc<watch::Sender<bool>>,
 }
 
 impl Peer {
+    pub(super) fn new(client: Client, node: String, routes: Arc<RunRoutes>) -> Self {
+        Self { client, node, routes, refused: Arc::new(watch::channel(false).0) }
+    }
+
     pub(super) fn online(&self) -> bool {
-        !self.client.is_revoked() && self.client.node_status(&self.node) == NodeStatus::Ready
+        self.disconnect_reason().is_none() && self.client.node_status(&self.node) == NodeStatus::Ready
+    }
+
+    pub(super) fn disconnect_reason(&self) -> Option<SourceError> {
+        if self.client.is_revoked() {
+            Some(SourceError::Revoked)
+        } else if *self.refused.borrow() {
+            Some(SourceError::Refused)
+        } else {
+            None
+        }
+    }
+
+    fn request_error(&self, method: &'static str, error: ClientError) -> SourceError {
+        // 旧通道还显示在线，但 A 可能已丢掉会话，RESET 也可能没到。
+        // 检查传输能否重建；没有应答按普通断线处理。
+        if method == methods::MIRROR_STATUS && error.rpc.is_none() && error.code == "timeout" {
+            self.client.retry_handshake(&self.node);
+        }
+        // 旧的源在 status 上也用 mirror_device 表示设备未登记。别的方法的同名错误
+        // 还可能是在拒绝具体的运行，不能据此把整个连接标为离线。
+        let unpaired_status = method == methods::MIRROR_STATUS
+            && error.rpc.as_ref().is_some_and(|rpc| {
+                rpc.stable_code() == Some(anycon_protocol::ErrorCode::Forbidden)
+                    && rpc.data.as_ref().and_then(|data| data.reason.as_deref()) == Some("mirror_device")
+            });
+        let reason = if unpaired_status { SourceError::Refused } else { wire::source_error(error) };
+        if matches!(reason, SourceError::Refused) {
+            self.refused.send_if_modified(|old| !std::mem::replace(old, true));
+        }
+        reason
     }
 
     pub(super) async fn request<T: DeserializeOwned>(
@@ -42,7 +78,11 @@ impl Peer {
         params: impl Serialize,
         timeout: Duration,
     ) -> SourceResult<T> {
-        let value = self.client.request(&self.node, method, params, timeout).await.map_err(wire::source_error)?;
+        let value = self
+            .client
+            .request(&self.node, method, params, timeout)
+            .await
+            .map_err(|error| self.request_error(method, error))?;
         serde_json::from_value(value).map_err(|_| SourceError::Other)
     }
 }
@@ -76,8 +116,12 @@ impl NetworkSource {
         self.peer.as_ref().is_some_and(Peer::online)
     }
 
-    pub(super) fn revoked(&self) -> bool {
-        self.peer.as_ref().is_some_and(|peer| peer.client.is_revoked())
+    pub(super) fn disconnect_reason(&self) -> Option<SourceError> {
+        self.peer.as_ref().and_then(Peer::disconnect_reason)
+    }
+
+    pub(super) fn has_active_turn(&self) -> bool {
+        self.state.lock().unwrap().runs.values().filter_map(Weak::upgrade).any(|run| run.active())
     }
 
     pub(super) async fn fetch_status(&self) -> SourceResult<MirrorStatus> {
@@ -140,8 +184,8 @@ impl NetworkSource {
 #[async_trait::async_trait]
 impl MirrorSource for NetworkSource {
     async fn status(&self, refresh: bool) -> SourceResult<Vec<SourceAgent>> {
-        if self.revoked() {
-            return Err(SourceError::Revoked);
+        if let Some(reason) = self.disconnect_reason() {
+            return Err(reason);
         }
         if !self.online() || self.state.lock().unwrap().closed {
             return Err(SourceError::Offline);
@@ -150,7 +194,7 @@ impl MirrorSource for NetworkSource {
             self.refresh.if_stale().await;
         }
         if !self.online() || self.state.lock().unwrap().closed {
-            return Err(if self.revoked() { SourceError::Revoked } else { SourceError::Offline });
+            return Err(self.disconnect_reason().unwrap_or(SourceError::Offline));
         }
         let status = self.status_snapshot().ok_or(SourceError::Other)?;
         if !status.enabled {
@@ -163,7 +207,11 @@ impl MirrorSource for NetworkSource {
     }
 
     async fn spawn(&self, req: SourceSpawn) -> SourceResult<StartedRun> {
-        let peer = self.peer.as_ref().filter(|peer| peer.online()).ok_or(SourceError::Offline)?;
+        let peer = self
+            .peer
+            .as_ref()
+            .filter(|peer| peer.online())
+            .ok_or_else(|| self.disconnect_reason().unwrap_or(SourceError::Offline))?;
         let run = Arc::new(Run::new(peer.clone(), req.run_id.clone(), req.agent.clone(), self.refresh.clone()));
         let mut stop = run.stop_receiver();
         {
@@ -199,7 +247,7 @@ impl MirrorSource for NetworkSource {
         let result = tokio::select! {
             biased;
             _ = stop.changed() => return Err(SourceError::Offline),
-            response = request => response.map_err(wire::source_error),
+            response = request => response.map_err(|error| peer.request_error(methods::MIRROR_SPAWN, error)),
         };
         if result.as_ref().is_err_and(status::refresh_on) {
             self.refresh.requested.notify_one();
@@ -273,7 +321,7 @@ mod tests {
         let routes = Arc::new(RunRoutes::default());
         routes.install(&client);
         let source = NetworkSource::new(
-            Some(Peer { client, node: "a".into(), routes }),
+            Some(Peer::new(client, "a".into(), routes)),
             None,
             Arc::new(AtomicU64::new(1000)),
             Arc::new(Refresh::new(None, super::super::status::STATUS_PROBE_AGE)),
@@ -382,6 +430,43 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(999), started.events.recv()).await.is_err());
         assert!(!started.events.is_closed());
         assert!(started.events.recv().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_unanswered_status_and_handshakes_allow_an_active_turn_to_recover() {
+        let (source, mut peer) = fixture();
+        source.offline_grace_ms.store(OFFLINE_GRACE.as_millis() as u64, Ordering::Relaxed);
+        let mut started = spawn(source.clone(), &mut peer).await;
+        assert!(matches!(started.events.recv().await, Some(SourceEvent::TurnStarted(1))));
+
+        let probe = tokio::spawn({
+            let source = source.clone();
+            async move { source.fetch_status().await }
+        });
+        let unanswered = peer.next().await;
+        assert_eq!(unanswered.method, methods::MIRROR_STATUS);
+        let ack = peer.next().await;
+        assert_eq!(ack.method, methods::MIRROR_ACK);
+        ack.reply(json!({}));
+        assert!(matches!(probe.await.unwrap(), Err(SourceError::Offline)));
+        drop(unanswered);
+        peer.expect_rehandshake().await;
+        assert!(!source.online());
+        assert!(source.disconnect_reason().is_none());
+
+        // 即使前三次握手已超时，活跃的轮次仍可在断线等待内续上。
+        assert!(tokio::time::timeout(Duration::from_secs(20), started.events.recv()).await.is_err());
+        peer.online(true);
+        let attach = peer.next().await;
+        assert_eq!(attach.method, methods::MIRROR_ATTACH);
+        assert_eq!(attach.params["run_id"], "run");
+        assert_eq!(attach.params["after_seq"], 1);
+        attach.reply(json!({"gap":false}));
+        notice(&peer, 2, json!({"type":"turn_done","turn":{"type":"source","marker":1},"reason":"completed"}));
+        let done = tokio::time::timeout(Duration::from_secs(1), started.events.recv())
+            .await
+            .expect("the original turn completes after reconnection");
+        assert!(matches!(done, Some(SourceEvent::TurnDone { turn: TurnId::Source(1), .. })));
     }
 
     #[tokio::test(start_paused = true)]

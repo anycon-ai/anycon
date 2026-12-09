@@ -263,6 +263,8 @@ const SPECS: &[Spec] = &[
     Spec { key: "judge.advisor", rule: Rule::JudgeBackend, edit: Edit::Any },
     Spec { key: "twin.enabled", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
     Spec { key: "twin.accept_links", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
+    Spec { key: "mirror.source", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
+    Spec { key: "mirror.target", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
     Spec { key: "judge.daily_calls", rule: Rule::Int { min: 0, max: 1000 }, edit: Edit::Any },
     Spec { key: "notify.turn_finished", rule: Rule::Enum(&["always", "when_unwatched", "never"]), edit: Edit::Any },
     Spec { key: "notify.session_idle_after", rule: Rule::Duration { min: Duration::ZERO, max: WEEK }, edit: Edit::Any },
@@ -751,6 +753,8 @@ mod tests {
                         | "preview.enabled"
                         | "twin.enabled"
                         | "twin.accept_links"
+                        | "mirror.source"
+                        | "mirror.target"
                 ),
                 "{}",
                 spec.key
@@ -910,6 +914,8 @@ mod tests {
             "preview.enabled",
             "twin.enabled",
             "twin.accept_links",
+            "mirror.source",
+            "mirror.target",
         ] {
             for (old, new, want) in [(true, false, false), (false, true, true)] {
                 cfg.permissions.allow_dangerous_modes = old;
@@ -917,6 +923,7 @@ mod tests {
                 cfg.preview.enabled = old;
                 cfg.twin.enabled = old;
                 cfg.twin.accept_links = old;
+                cfg.mirror = crate::config::MirrorConfig { source: old, target: old };
                 let p = plan(&cfg, &[ch(key, json!(new))], &no_env).unwrap();
                 assert_eq!((p.len(), p[0].old.clone(), p[0].new.clone()), (1, json!(old), json!(new)), "{key}");
                 assert_eq!(p[0].loosens, want, "{key}: {old} -> {new}");

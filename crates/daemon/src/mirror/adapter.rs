@@ -9,7 +9,7 @@ use anycon_agent_api::{Adapter, AdapterError, AgentHandle, ProbeContext, Result,
 use anycon_protocol::{AgentCapabilities, AgentHost, AgentInfo, AgentIssue, AgentStatus, SessionSettings};
 use uuid::Uuid;
 
-use super::{context, handle::MirrorHandle, source::*, MirrorAudit, ToolGate};
+use super::{context, handle::MirrorHandle, source::*, MirrorAudit, Target, ToolGate};
 use crate::wstools::{
     detect_shell,
     policy::{self, Mode, SessionRules},
@@ -27,6 +27,7 @@ pub struct MirrorAdapter {
     source: Arc<dyn MirrorSource>,
     audit: Arc<dyn MirrorAudit>,
     max_attachment_bytes: u64,
+    config: Option<Arc<crate::config::ConfigStore>>,
     rules: Mutex<VecDeque<(String, SharedRules)>>,
 }
 
@@ -63,9 +64,21 @@ impl MirrorAdapter {
             source,
             audit,
             max_attachment_bytes,
+            config: None,
             rules: Mutex::default(),
         })
     }
+    pub(crate) fn with_config(mut self, config: Arc<crate::config::ConfigStore>) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    pub(crate) fn mark_target_off(info: &mut AgentInfo) {
+        info.status = AgentStatus::Disabled;
+        info.issue =
+            Some(AgentIssue { code: "target_off".into(), message: "Mirror target is disabled".into(), hint: None });
+    }
+
     pub(super) fn session_rules(&self, session: &str) -> SharedRules {
         const LIMIT: usize = 1024;
         let mut recent = self.rules.lock().unwrap();
@@ -136,6 +149,10 @@ impl Adapter for MirrorAdapter {
             },
             probed_at_ms: crate::util::now_ms(),
         };
+        if self.config.as_ref().is_some_and(|config| !config.get().mirror.target) {
+            Self::mark_target_off(&mut info);
+            return info;
+        }
         let issue = match tokio::time::timeout(ctx.deadline, self.source.status(!ctx.cheap)).await {
             Ok(Ok(agents)) => match agents.into_iter().find(|a| a.id == self.agent) {
                 Some(agent) => {
@@ -149,6 +166,7 @@ impl Adapter for MirrorAdapter {
                 None => ("out_of_scope".into(), "Source does not offer this agent".into()),
             },
             Ok(Err(SourceError::Revoked)) => ("host_offline".into(), "Mirror device was revoked".into()),
+            Ok(Err(error @ SourceError::Refused)) => ("host_offline".into(), error.to_string()),
             Ok(Err(SourceError::Offline)) | Err(_) => ("host_offline".into(), "Mirror source offline".into()),
             Ok(Err(SourceError::Rejected(Refusal::Paused))) => ("source_paused".into(), "Mirror source paused".into()),
             Ok(Err(SourceError::Rejected(reason))) => (reason.to_string(), reason.to_string()),
@@ -164,6 +182,16 @@ impl Adapter for MirrorAdapter {
     }
 
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
+        let target = self
+            .config
+            .as_ref()
+            .map(|config| {
+                config
+                    .mirror_target_epoch()
+                    .map(|epoch| Target { config: config.clone(), epoch })
+                    .ok_or_else(|| AdapterError::Disconnected("Mirror target is disabled.".into()))
+            })
+            .transpose()?;
         anycon_agent_api::reject_workspace(&req)?;
         if req.fork_from.is_some() {
             return Err(AdapterError::Unsupported("forking mirror runs".into()));
@@ -175,6 +203,10 @@ impl Adapter for MirrorAdapter {
         let run_id =
             req.resume.as_ref().map(|r| r.agent_session_id.clone()).unwrap_or_else(|| Uuid::new_v4().to_string());
         let settings = SourceSettings::from(&req.settings);
+        let context = context::collect(&req, ws.root(), kind).await;
+        if target.as_ref().is_some_and(|target| !target.enabled()) {
+            return Err(AdapterError::Disconnected("Mirror target is disabled.".into()));
+        }
         let source = self
             .source
             .spawn(SourceSpawn {
@@ -182,15 +214,16 @@ impl Adapter for MirrorAdapter {
                 agent: self.agent.clone(),
                 settings,
                 tools: ws.specs(),
-                context: context::collect(&req, ws.root(), kind).await,
+                context,
             })
             .await
             .map_err(|e| match e {
                 SourceError::Offline => AdapterError::Disconnected("Mirror source offline.".into()),
+                SourceError::Refused | SourceError::Revoked => AdapterError::Disconnected(e.to_string()),
                 other => other.into(),
             })?;
         let rules = self.session_rules(&req.session_id);
-        let gate = ToolGate::with_rules(ws, mode, rules);
+        let gate = ToolGate::with_rules(ws, mode, rules, target);
         let resume = ResumeHandle { agent_session_id: run_id, launch_args: serde_json::Value::Null };
         Ok(Box::new(MirrorHandle::start(source, gate, req.settings, resume, req.session_id, self.audit.clone())))
     }

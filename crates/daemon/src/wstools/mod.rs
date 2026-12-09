@@ -381,21 +381,36 @@ impl Workspace {
         approved: Option<&Preview>,
         on_start: impl FnOnce(),
     ) -> Result<ToolOutput, String> {
+        self.call_with_gate(tool, input, approved, || {
+            on_start();
+            Ok(())
+        })
+        .await
+    }
+
+    /// 在拿到文件写入或 Shell 的串行锁以后，允许调用方再次核对执行许可。
+    pub(crate) async fn call_with_gate(
+        &self,
+        tool: &str,
+        input: &Value,
+        approved: Option<&Preview>,
+        on_start: impl FnOnce() -> Result<(), String>,
+    ) -> Result<ToolOutput, String> {
         let inner = self.inner.clone();
         match tool {
             "Read" => {
                 let i: files::ReadInput = parse(tool, input)?;
-                on_start();
+                on_start()?;
                 Ok(blocking(move || files::read(&inner.root, inner.max_image_bytes, &i)).await)
             }
             "Glob" => {
                 let i: search::GlobInput = parse(tool, input)?;
-                on_start();
+                on_start()?;
                 Ok(blocking(move || search::glob(&inner.root, &i)).await)
             }
             "Grep" => {
                 let i: search::GrepInput = parse(tool, input)?;
-                on_start();
+                on_start()?;
                 Ok(blocking(move || search::grep(&inner.root, &i)).await)
             }
             "Write" | "Edit" => {
@@ -405,7 +420,7 @@ impl Workspace {
                 if let Some(expected) = approved {
                     let fingerprints = expected.fingerprints.clone();
                     let path = expected.detail.path.clone();
-                    on_start();
+                    on_start()?;
                     return blocking(move || {
                         let _guard = guard;
                         let plan = mutation
@@ -421,7 +436,7 @@ impl Workspace {
                     })
                     .await;
                 }
-                on_start();
+                on_start()?;
                 Ok(blocking(move || {
                     let _guard = guard;
                     match mutation.plan(&inner.root) {
@@ -434,7 +449,7 @@ impl Workspace {
             "Shell" => {
                 let (sh, i) = self.shell_input(input)?;
                 let _guard = self.mutating.lock().await;
-                on_start();
+                on_start()?;
                 Ok(shell::run(sh, &inner.root, &inner.env, &i).await)
             }
             _ => Err(format!("Unknown tool: {tool}")),

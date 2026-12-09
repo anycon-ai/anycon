@@ -1295,3 +1295,61 @@ async fn mirror_adapter_rejects_being_used_as_another_mirrors_source() {
         if message == "this agent cannot be mirrored"));
     td.shutdown().await;
 }
+
+#[tokio::test]
+async fn source_switch_stops_runs_silently_and_preserves_resume_and_scope() {
+    let (td, mut human, mut b) = fake_fixture(MirrorLimits::default()).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await;
+    let log = td.fake.last_handle();
+    rpc(&td, &mut b, MIRROR_SEND, input(RUN, 1, "hold")).await;
+    assert_eq!(next(&mut b).await.params["seq"], 1, "B receives the start of the held turn");
+    assert_eq!(next(&mut b).await.params["event"]["event"]["text"], "holding", "A has entered the held turn");
+
+    anycon_daemon::config::set_value(&td.paths, "mirror.source", "false").unwrap();
+    td.ctx.config.reload().unwrap();
+    let error = human.call::<Value>(&td, NODE_MIRROR_LINK_CODE, json!({})).await.unwrap_err();
+    assert_error(error, ErrorCode::Forbidden, Some("source_off"));
+    rejection(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN), "source_off").await;
+    rejection(&td, &mut b, MIRROR_SEND, input(RUN, 2, "blocked"), "source_off").await;
+    let status: MirrorStatus = b.call(&td, MIRROR_STATUS, json!({})).await.unwrap();
+    assert!(!status.enabled && status.agents.is_empty(), "a racing status sees the source switch");
+    tokio::time::timeout(WAIT, log.closed()).await.expect("source shutdown closes the mock process");
+    assert_eq!(log.shutdowns.load(Ordering::SeqCst), 1);
+    assert!(b.drain_now().iter().all(|n| n.method != MIRROR_EVENT), "source shutdown sends no turn or exit events");
+
+    let scope: MirrorScopeGetResult = human.call(&td, MIRROR_SCOPE_GET, json!({"requester":"b"})).await.unwrap();
+    assert_eq!(scope.scope.max_runs, 4);
+    grant(&td, &mut human, "b", json!({"daily_turns":15})).await;
+    assert!(td.ctx.peers.record("b").is_some());
+    let resume: Option<String> = sqlx::query_scalar("SELECT resume FROM mirror_runs WHERE run_id = ?")
+        .bind(RUN)
+        .fetch_one(td.ctx.store.pool())
+        .await
+        .unwrap();
+    assert!(resume.is_some());
+    let info: anycon_protocol::NodeInfo = human.call(&td, NODE_INFO, json!({})).await.unwrap();
+    assert!(
+        !info.mirror_source && info.mirror_target && info.capabilities.mirror_source && info.capabilities.mirror_target
+    );
+
+    anycon_daemon::config::set_value(&td.paths, "mirror.source", "true").unwrap();
+    td.ctx.config.reload().unwrap();
+    let mut b = td.mirror_connection("b");
+    let resumed = tokio::time::timeout(WAIT, async {
+        loop {
+            match b.call::<Value>(&td, MIRROR_SPAWN, fake_spawn(RUN)).await {
+                Ok(value) => break value,
+                Err(error) => {
+                    assert_error(error, ErrorCode::Invalid, Some("source_off"));
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        }
+    })
+    .await
+    .expect("once the old process has stopped, B can spawn the same run again");
+    assert_eq!(resumed["resumed"], true);
+    rpc(&td, &mut b, MIRROR_SEND, input(RUN, 2, "resumed")).await;
+    assert_eq!(event(&mut b, "turn_done").await["turn"], turn(2));
+    td.shutdown().await;
+}

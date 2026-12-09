@@ -1,7 +1,7 @@
 //! 流程（docs/spec/daemon.md § 28，ADR-79）。
 //!
-//! 现在这里只有流程的定义类型（§ 28.2、§ 28.3）：`Flow` 和它的角色、步骤、构件、引用、条件，以及校验问题 `FlowIssue`。
-//! 运行记录和 RPC 的 params / result 之后再加。
+//! 定义类型（§ 28.2、§ 28.3）：`Flow` 和它的角色、步骤、构件、引用、条件，以及校验问题 `FlowIssue`；
+//! 运行记录类型（§ 28.5）：`FlowRun`、`FlowExec` 和它们的枚举，现在还没有被任何方法用到。
 //!
 //! 带 `#[serde(other)] Unknown` 的枚举是为了让旧客户端能解析新 daemon 发来的数据（遇到不认识的取值时不失败）；
 //! daemon 在校验时拒绝含有 `Unknown` 的定义（`unsupported`）。
@@ -424,6 +424,266 @@ pub struct FlowChanged {
     pub deleted: bool,
 }
 
+// ---- 运行记录（§ 28.5）。这些类型现在还没有被任何方法用到。 ----
+
+/// `FlowRun.status`（§ 28.5）。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowRunStatus {
+    /// 在往下走，或者在等一个会话结束。
+    Running,
+    /// 停在一个 `gate` 上等人答复。
+    Waiting,
+    /// 停下来了，`pause.reason` 写明原因。
+    Paused,
+    /// 定义走完了。
+    Done,
+    /// 被人取消，或者在 `gate` 上选了停止。
+    Cancelled,
+    /// 这个版本不认识的取值；daemon 自己不产生它。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 运行暂停的原因（§ 28.10）。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowPauseReason {
+    /// 人调了 `flow.run_pause`。
+    User,
+    /// 下一次派发会超过 `limits.max_dispatches`。
+    Limit,
+    /// 过了 `limits.deadline_ms`。
+    Deadline,
+    /// 节点今天的派发次数用完。
+    Budget,
+    /// 一个 `loop` 跑满了允许的轮数，条件还不成立。
+    LoopMax,
+    /// 一个 `loop` 这一轮和上一轮没有进展。
+    NoProgress,
+    /// 一个位置上的执行失败、允许的次数用完。
+    Error,
+    /// 同上，最近那次失败是输出不合格。
+    BadOutput,
+    /// 会话 2 小时没有任何事件。
+    Stuck,
+    /// 人在当前的会话里发了消息或取消了它。
+    TakenOver,
+    /// 限额类的错误。
+    UsageLimit,
+    /// 不能提交、不能存成引用，或者 worktree 不在运行的分支上。
+    GitState,
+    /// 运行的 worktree 建不出来或者复核不过。
+    Worktree,
+    /// 这个版本不认识的取值；daemon 自己不产生它。
+    #[serde(other)]
+    Unknown,
+}
+
+impl FlowPauseReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Limit => "limit",
+            Self::Deadline => "deadline",
+            Self::Budget => "budget",
+            Self::LoopMax => "loop_max",
+            Self::NoProgress => "no_progress",
+            Self::Error => "error",
+            Self::BadOutput => "bad_output",
+            Self::Stuck => "stuck",
+            Self::TakenOver => "taken_over",
+            Self::UsageLimit => "usage_limit",
+            Self::GitState => "git_state",
+            Self::Worktree => "worktree",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// `status = running` 但此刻没在往下走的原因（§ 28.7）；算出来的，不存。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowHold {
+    /// 节点上流程被整体暂停。
+    NodePaused,
+    /// 名额不够。
+    Capacity,
+    /// 这个版本不认识的取值；daemon 自己不产生它。
+    #[serde(other)]
+    Unknown,
+}
+
+/// `FlowRun.pause`：`status = paused` 时有（§ 28.10）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowPause {
+    pub reason: FlowPauseReason,
+    /// 相关的步骤。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// 相关的执行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// 到这个时间自动恢复（限额）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_at_ms: Option<u64>,
+    /// 附加信息，如最近一次的错误码。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// `FlowRun.gate`：`status = waiting` 时有（§ 28.9）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowGateWait {
+    /// 那条 `waiting` 执行的 `seq`。
+    pub seq: u64,
+    pub node: String,
+    pub form: FlowGateForm,
+}
+
+/// 开始时解析好的角色（§ 28.5 `FlowRun.roles`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRunRole {
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    pub mode: String,
+    pub no_push: bool,
+}
+
+/// 运行的上限，只由人在开始和恢复时给（§ 28.10）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowLimits {
+    /// 这次运行总共能派发几次。
+    pub max_dispatches: u32,
+    /// 过了这个时间不再启动新的一步。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+}
+
+/// 一次流程运行（§ 28.5）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRun {
+    /// 小写带连字符的 UUID。
+    pub id: String,
+    pub todo_id: String,
+    /// 开始时用的流程；之后这个流程被改、被删都不影响这次运行。
+    pub flow_id: String,
+    pub flow_name: String,
+    pub project: String,
+    pub status: FlowRunStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<FlowPause>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<FlowGateWait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<FlowHold>,
+    /// 开始时解析好的角色。
+    pub roles: BTreeMap<String, FlowRunRole>,
+    pub limits: FlowLimits,
+    /// 已经派发了几次。
+    pub dispatches: u32,
+    /// 建好之前没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::SessionWorktree>,
+    /// 最新一条 `FlowExec` 的 `seq`。
+    pub last_seq: u64,
+    pub started_by: crate::TodoActor,
+    pub started_ms: TimestampMs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<TimestampMs>,
+}
+
+/// 一次执行外面的一层：一个 `loop` 的轮次或一个 `map` 的条目序号（§ 28.5 `FlowExec.at`）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowAt {
+    /// `loop` 或 `map` 的 id。
+    pub node: String,
+    /// 从 1 起。
+    pub index: u32,
+}
+
+/// `FlowExec.status`（§ 28.5）。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowExecStatus {
+    /// `agent` 步骤从建出来到结束之前。
+    Running,
+    /// `gate` 等人。
+    Waiting,
+    /// 成功，或 `gate` 被放行。
+    Ok,
+    /// 失败，或 `gate` 选了停止。
+    Failed,
+    /// 这个版本不认识的取值；daemon 自己不产生它。
+    #[serde(other)]
+    Unknown,
+}
+
+/// agent 最后一段话的开头（§ 28.5）。agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowReport {
+    /// ≤ 4 KiB。
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// 执行失败的原因（§ 28.5）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowExecError {
+    pub code: String,
+}
+
+/// 一步的一次执行（§ 28.5）。
+///
+/// `at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，
+/// 但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
+/// 这些类型现在还没有被任何方法用到。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowExec {
+    /// 这次运行内从 1 递增。
+    pub seq: u64,
+    /// 步骤的 id。
+    pub node: String,
+    pub at: Vec<FlowAt>,
+    /// 从 1 起；同一个位置每重来一次加 1。
+    pub attempt: u32,
+    pub status: FlowExecStatus,
+    /// 会话建出来之后才有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// 步骤开始时运行分支上的提交。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_sha: Option<String>,
+    /// 步骤结束、提交之后的提交。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_sha: Option<String>,
+    /// 校验过的声明输出；`review` 的 `gate` 是 `{ approved: [...] }`。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(with = "BTreeMap<String, serde_json::Value>")]
+    pub outputs: BTreeMap<String, serde_json::Value>,
+    /// `review` 的 `gate` 等人时：`of` 指的那份列表，供人修改。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<FlowReport>,
+    /// `status = failed` 时。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<FlowExecError>,
+    /// `gate` 被谁答复。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<crate::TodoActor>,
+    pub started_ms: TimestampMs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<TimestampMs>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,5 +882,90 @@ mod tests {
         assert_eq!(serde_json::to_value(&id).unwrap(), json!({"id": "a"}));
         let v = FlowValidateParams { flow: f };
         assert_eq!(serde_json::from_value::<FlowValidateParams>(serde_json::to_value(&v).unwrap()).unwrap(), v);
+    }
+
+    #[test]
+    fn run_and_exec_round_trip() {
+        let actor = crate::TodoActor { kind: crate::TodoSourceKind::Local, id: None, device_id: None };
+        let run = FlowRun {
+            id: "r".into(),
+            todo_id: "t".into(),
+            flow_id: "f".into(),
+            flow_name: "F".into(),
+            project: "/p".into(),
+            status: FlowRunStatus::Paused,
+            pause: Some(FlowPause {
+                reason: FlowPauseReason::LoopMax,
+                node: Some("work".into()),
+                seq: Some(4),
+                resume_at_ms: None,
+                detail: None,
+            }),
+            gate: None,
+            hold: Some(FlowHold::Capacity),
+            roles: BTreeMap::from([(
+                "coder".to_string(),
+                FlowRunRole {
+                    agent: "claude".into(),
+                    model: None,
+                    thinking: None,
+                    mode: "default".into(),
+                    no_push: true,
+                },
+            )]),
+            limits: FlowLimits { max_dispatches: 80, deadline_ms: None },
+            dispatches: 3,
+            worktree: None,
+            last_seq: 4,
+            started_by: actor.clone(),
+            started_ms: 1,
+            finished_ms: None,
+        };
+        let v = serde_json::to_value(&run).unwrap();
+        assert_eq!(v["status"], "paused");
+        assert_eq!(v["pause"]["reason"], "loop_max");
+        assert!(v.get("gate").is_none() && v.get("worktree").is_none());
+        assert_eq!(serde_json::from_value::<FlowRun>(v).unwrap(), run);
+
+        let exec = FlowExec {
+            seq: 2,
+            node: "build".into(),
+            at: vec![FlowAt { node: "each".into(), index: 1 }],
+            attempt: 1,
+            status: FlowExecStatus::Ok,
+            session_id: None,
+            input_sha: Some("a".into()),
+            output_sha: Some("b".into()),
+            outputs: BTreeMap::from([("verdict".to_string(), json!("pass"))]),
+            draft: Some(vec![json!({"title": "x"})]),
+            report: Some(FlowReport { text: "t".into(), truncated: false }),
+            error: Some(FlowExecError { code: "bad_output".into() }),
+            decided_by: Some(actor),
+            started_ms: 1,
+            finished_ms: Some(2),
+        };
+        let v = serde_json::to_value(&exec).unwrap();
+        assert_eq!(v["at"][0], json!({"node": "each", "index": 1}));
+        assert_eq!(serde_json::from_value::<FlowExec>(v).unwrap(), exec);
+
+        let bare = FlowExec {
+            at: vec![],
+            outputs: BTreeMap::new(),
+            draft: None,
+            report: None,
+            error: None,
+            decided_by: None,
+            input_sha: None,
+            output_sha: None,
+            finished_ms: None,
+            status: FlowExecStatus::Running,
+            ..exec
+        };
+        let v = serde_json::to_value(&bare).unwrap();
+        assert_eq!(v["at"], json!([]));
+        assert!(v.get("outputs").is_none() && v.get("draft").is_none());
+        let s: FlowExecStatus = serde_json::from_value(json!("paused_x")).unwrap();
+        assert_eq!(s, FlowExecStatus::Unknown);
+        assert_eq!(FlowPauseReason::BadOutput.as_str(), "bad_output");
     }
 }

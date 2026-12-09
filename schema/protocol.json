@@ -3281,6 +3281,26 @@
       ],
       "type": "object"
     },
+    "FlowAt": {
+      "description": "一次执行外面的一层：一个 `loop` 的轮次或一个 `map` 的条目序号（§ 28.5 `FlowExec.at`）。",
+      "properties": {
+        "index": {
+          "description": "从 1 起。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node": {
+          "description": "`loop` 或 `map` 的 id。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "index"
+      ],
+      "type": "object"
+    },
     "FlowBounds": {
       "description": "最坏情形的上界（§ 28.3）。",
       "properties": {
@@ -3365,6 +3385,170 @@
       ],
       "type": "object"
     },
+    "FlowExec": {
+      "description": "一步的一次执行（§ 28.5）。\n\n`at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，\n但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。\n这些类型现在还没有被任何方法用到。",
+      "properties": {
+        "at": {
+          "items": {
+            "$ref": "#/definitions/FlowAt"
+          },
+          "type": "array"
+        },
+        "attempt": {
+          "description": "从 1 起；同一个位置每重来一次加 1。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decided_by": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TodoActor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`gate` 被谁答复。"
+        },
+        "draft": {
+          "description": "`review` 的 `gate` 等人时：`of` 指的那份列表，供人修改。",
+          "items": {
+            "tsType": "unknown"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowExecError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`status = failed` 时。"
+        },
+        "finished_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "input_sha": {
+          "description": "步骤开始时运行分支上的提交。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "步骤的 id。",
+          "type": "string"
+        },
+        "output_sha": {
+          "description": "步骤结束、提交之后的提交。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputs": {
+          "additionalProperties": {
+            "tsType": "unknown"
+          },
+          "description": "校验过的声明输出；`review` 的 `gate` 是 `{ approved: [...] }`。",
+          "type": "object"
+        },
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "description": "这次运行内从 1 递增。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "description": "会话建出来之后才有。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/definitions/FlowExecStatus"
+        }
+      },
+      "required": [
+        "seq",
+        "node",
+        "at",
+        "attempt",
+        "status",
+        "started_ms"
+      ],
+      "type": "object"
+    },
+    "FlowExecError": {
+      "description": "执行失败的原因（§ 28.5）。",
+      "properties": {
+        "code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "FlowExecStatus": {
+      "description": "`FlowExec.status`（§ 28.5）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "`agent` 步骤从建出来到结束之前。",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "`gate` 等人。",
+          "type": "string"
+        },
+        {
+          "const": "ok",
+          "description": "成功，或 `gate` 被放行。",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "失败，或 `gate` 选了停止。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
+    },
     "FlowGateForm": {
       "description": "`gate` 的形式（§ 28.2）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
@@ -3376,6 +3560,49 @@
         {
           "const": "review",
           "description": "人审一个 `list`，产出 `approved`。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
+    },
+    "FlowGateWait": {
+      "description": "`FlowRun.gate`：`status = waiting` 时有（§ 28.9）。",
+      "properties": {
+        "form": {
+          "$ref": "#/definitions/FlowGateForm"
+        },
+        "node": {
+          "type": "string"
+        },
+        "seq": {
+          "description": "那条 `waiting` 执行的 `seq`。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "node",
+        "form"
+      ],
+      "type": "object"
+    },
+    "FlowHold": {
+      "description": "`status = running` 但此刻没在往下走的原因（§ 28.7）；算出来的，不存。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "const": "node_paused",
+          "description": "节点上流程被整体暂停。",
+          "type": "string"
+        },
+        {
+          "const": "capacity",
+          "description": "名额不够。",
           "type": "string"
         },
         {
@@ -3472,6 +3699,30 @@
           "type": "string"
         }
       ]
+    },
+    "FlowLimits": {
+      "description": "运行的上限，只由人在开始和恢复时给（§ 28.10）。",
+      "properties": {
+        "deadline_ms": {
+          "description": "过了这个时间不再启动新的一步。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_dispatches": {
+          "description": "这次运行总共能派发几次。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_dispatches"
+      ],
+      "type": "object"
     },
     "FlowListResult": {
       "description": "`flow.list` 的结果：内置模板在前，人保存的按 `updated_ms` 从新到旧。",
@@ -3820,6 +4071,125 @@
         }
       ]
     },
+    "FlowPause": {
+      "description": "`FlowRun.pause`：`status = paused` 时有（§ 28.10）。",
+      "properties": {
+        "detail": {
+          "description": "附加信息，如最近一次的错误码。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "相关的步骤。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/definitions/FlowPauseReason"
+        },
+        "resume_at_ms": {
+          "description": "到这个时间自动恢复（限额）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "相关的执行。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "FlowPauseReason": {
+      "description": "运行暂停的原因（§ 28.10）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "人调了 `flow.run_pause`。",
+          "type": "string"
+        },
+        {
+          "const": "limit",
+          "description": "下一次派发会超过 `limits.max_dispatches`。",
+          "type": "string"
+        },
+        {
+          "const": "deadline",
+          "description": "过了 `limits.deadline_ms`。",
+          "type": "string"
+        },
+        {
+          "const": "budget",
+          "description": "节点今天的派发次数用完。",
+          "type": "string"
+        },
+        {
+          "const": "loop_max",
+          "description": "一个 `loop` 跑满了允许的轮数，条件还不成立。",
+          "type": "string"
+        },
+        {
+          "const": "no_progress",
+          "description": "一个 `loop` 这一轮和上一轮没有进展。",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "一个位置上的执行失败、允许的次数用完。",
+          "type": "string"
+        },
+        {
+          "const": "bad_output",
+          "description": "同上，最近那次失败是输出不合格。",
+          "type": "string"
+        },
+        {
+          "const": "stuck",
+          "description": "会话 2 小时没有任何事件。",
+          "type": "string"
+        },
+        {
+          "const": "taken_over",
+          "description": "人在当前的会话里发了消息或取消了它。",
+          "type": "string"
+        },
+        {
+          "const": "usage_limit",
+          "description": "限额类的错误。",
+          "type": "string"
+        },
+        {
+          "const": "git_state",
+          "description": "不能提交、不能存成引用，或者 worktree 不在运行的分支上。",
+          "type": "string"
+        },
+        {
+          "const": "worktree",
+          "description": "运行的 worktree 建不出来或者复核不过。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
+    },
     "FlowPutParams": {
       "description": "`flow.put` 的参数：按 `flow.id` 新建或整份替换。给了 `if_updated_ms` 时，只在它正是现在的 `updated_ms` 时才写。",
       "properties": {
@@ -3853,6 +4223,23 @@
       "required": [
         "step",
         "field"
+      ],
+      "type": "object"
+    },
+    "FlowReport": {
+      "description": "agent 最后一段话的开头（§ 28.5）。agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。",
+      "properties": {
+        "text": {
+          "description": "≤ 4 KiB。",
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text",
+        "truncated"
       ],
       "type": "object"
     },
@@ -3920,6 +4307,192 @@
         }
       },
       "type": "object"
+    },
+    "FlowRun": {
+      "description": "一次流程运行（§ 28.5）。",
+      "properties": {
+        "dispatches": {
+          "description": "已经派发了几次。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "finished_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "flow_id": {
+          "description": "开始时用的流程；之后这个流程被改、被删都不影响这次运行。",
+          "type": "string"
+        },
+        "flow_name": {
+          "type": "string"
+        },
+        "gate": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowGateWait"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hold": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowHold"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "description": "小写带连字符的 UUID。",
+          "type": "string"
+        },
+        "last_seq": {
+          "description": "最新一条 `FlowExec` 的 `seq`。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limits": {
+          "$ref": "#/definitions/FlowLimits"
+        },
+        "pause": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowPause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "type": "string"
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/definitions/FlowRunRole"
+          },
+          "description": "开始时解析好的角色。",
+          "type": "object"
+        },
+        "started_by": {
+          "$ref": "#/definitions/TodoActor"
+        },
+        "started_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/definitions/FlowRunStatus"
+        },
+        "todo_id": {
+          "type": "string"
+        },
+        "worktree": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionWorktree"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "建好之前没有。"
+        }
+      },
+      "required": [
+        "id",
+        "todo_id",
+        "flow_id",
+        "flow_name",
+        "project",
+        "status",
+        "roles",
+        "limits",
+        "dispatches",
+        "last_seq",
+        "started_by",
+        "started_ms"
+      ],
+      "type": "object"
+    },
+    "FlowRunRole": {
+      "description": "开始时解析好的角色（§ 28.5 `FlowRun.roles`）。",
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_push": {
+          "type": "boolean"
+        },
+        "thinking": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "mode",
+        "no_push"
+      ],
+      "type": "object"
+    },
+    "FlowRunStatus": {
+      "description": "`FlowRun.status`（§ 28.5）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "在往下走，或者在等一个会话结束。",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "停在一个 `gate` 上等人答复。",
+          "type": "string"
+        },
+        {
+          "const": "paused",
+          "description": "停下来了，`pause.reason` 写明原因。",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "定义走完了。",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "被人取消，或者在 `gate` 上选了停止。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
     },
     "FlowSummary": {
       "description": "`flow.list` 的一项（docs/spec/daemon.md § 28.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。",
@@ -14574,6 +15147,9 @@
     "flow": {
       "$ref": "#/definitions/Flow"
     },
+    "flow_at": {
+      "$ref": "#/definitions/FlowAt"
+    },
     "flow_bounds": {
       "$ref": "#/definitions/FlowBounds"
     },
@@ -14586,8 +15162,23 @@
     "flow_cond": {
       "$ref": "#/definitions/FlowCond"
     },
+    "flow_exec": {
+      "$ref": "#/definitions/FlowExec"
+    },
+    "flow_exec_error": {
+      "$ref": "#/definitions/FlowExecError"
+    },
+    "flow_exec_status": {
+      "$ref": "#/definitions/FlowExecStatus"
+    },
     "flow_gate_form": {
       "$ref": "#/definitions/FlowGateForm"
+    },
+    "flow_gate_wait": {
+      "$ref": "#/definitions/FlowGateWait"
+    },
+    "flow_hold": {
+      "$ref": "#/definitions/FlowHold"
     },
     "flow_id_params": {
       "$ref": "#/definitions/FlowIdParams"
@@ -14601,6 +15192,9 @@
     "flow_issue_code": {
       "$ref": "#/definitions/FlowIssueCode"
     },
+    "flow_limits": {
+      "$ref": "#/definitions/FlowLimits"
+    },
     "flow_list_result": {
       "$ref": "#/definitions/FlowListResult"
     },
@@ -14613,17 +15207,35 @@
     "flow_output": {
       "$ref": "#/definitions/FlowOutput"
     },
+    "flow_pause": {
+      "$ref": "#/definitions/FlowPause"
+    },
+    "flow_pause_reason": {
+      "$ref": "#/definitions/FlowPauseReason"
+    },
     "flow_put_params": {
       "$ref": "#/definitions/FlowPutParams"
     },
     "flow_ref": {
       "$ref": "#/definitions/FlowRef"
     },
+    "flow_report": {
+      "$ref": "#/definitions/FlowReport"
+    },
     "flow_role": {
       "$ref": "#/definitions/FlowRole"
     },
     "flow_role_summary": {
       "$ref": "#/definitions/FlowRoleSummary"
+    },
+    "flow_run": {
+      "$ref": "#/definitions/FlowRun"
+    },
+    "flow_run_role": {
+      "$ref": "#/definitions/FlowRunRole"
+    },
+    "flow_run_status": {
+      "$ref": "#/definitions/FlowRunStatus"
     },
     "flow_summary": {
       "$ref": "#/definitions/FlowSummary"
@@ -15578,6 +16190,19 @@
     "flow_validate_result",
     "flow_put_params",
     "flow_changed",
+    "flow_run_status",
+    "flow_pause_reason",
+    "flow_hold",
+    "flow_pause",
+    "flow_gate_wait",
+    "flow_run_role",
+    "flow_limits",
+    "flow_run",
+    "flow_at",
+    "flow_exec_status",
+    "flow_report",
+    "flow_exec_error",
+    "flow_exec",
     "todo_state",
     "todo_source_kind",
     "todo_source",

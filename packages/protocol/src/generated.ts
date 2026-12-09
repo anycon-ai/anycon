@@ -739,6 +739,48 @@ export type FlowIssueCode =
   | "ungated_map"
   | "unknown";
 /**
+ * 一项是谁记的。
+ */
+export type TodoSourceKind = "device" | "local" | "agent" | "twin" | "repeat" | "unknown";
+/**
+ * `FlowExec.status`（§ 28.5）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowExecStatus = "running" | "waiting" | "ok" | "failed" | "unknown";
+/**
+ * `status = running` 但此刻没在往下走的原因（§ 28.7）；算出来的，不存。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowHold = "node_paused" | "capacity" | "unknown";
+/**
+ * 运行暂停的原因（§ 28.10）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowPauseReason =
+  | "user"
+  | "limit"
+  | "deadline"
+  | "budget"
+  | "loop_max"
+  | "no_progress"
+  | "error"
+  | "bad_output"
+  | "stuck"
+  | "taken_over"
+  | "usage_limit"
+  | "git_state"
+  | "worktree"
+  | "unknown";
+/**
+ * `FlowRun.status`（§ 28.5）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowRunStatus = "running" | "waiting" | "paused" | "done" | "cancelled" | "unknown";
+/**
+ * anycon 建的 worktree 现在的状态。
+ */
+export type WorktreeState = "creating" | "active" | "kept" | "removed" | "missing" | "failed";
+/**
  * `fs.read` 返回内容的方式。
  */
 export type FsReadEncoding = "text" | "base64";
@@ -896,10 +938,6 @@ export type RulesSkipped = "unsupported" | "unknown";
  */
 export type WorktreeDisposal = "auto" | "keep" | "remove";
 /**
- * anycon 建的 worktree 现在的状态。
- */
-export type WorktreeState = "creating" | "active" | "kept" | "removed" | "missing" | "failed";
-/**
  * 会话在哪里工作。`session.create` 不带时是 `local`（线路上不猜默认值；客户端按节点的
  * `worktree.default` 和用户上次的选择决定要不要带 `worktree`）。
  */
@@ -945,10 +983,6 @@ export type TodoRepeatDays = "daily" | "weekdays" | "weekly" | "unknown";
  * 周期项的重复方式（`TodoRepeat.kind`）。
  */
 export type TodoRepeatKind = "daily" | "weekdays" | "weekly" | "interval" | "unknown";
-/**
- * 一项是谁记的。
- */
-export type TodoSourceKind = "device" | "local" | "agent" | "twin" | "repeat" | "unknown";
 /**
  * 清单项的状态。这一步 daemon 不限制状态之间怎么转。
  */
@@ -1229,23 +1263,36 @@ export interface ProtocolSchema {
   error_code: ErrorCode;
   event: Event;
   flow: Flow;
+  flow_at: FlowAt;
   flow_bounds: FlowBounds;
   flow_changed: FlowChanged;
   flow_changes: FlowChanges;
   flow_cond: FlowCond;
+  flow_exec: FlowExec;
+  flow_exec_error: FlowExecError;
+  flow_exec_status: FlowExecStatus;
   flow_gate_form: FlowGateForm;
+  flow_gate_wait: FlowGateWait;
+  flow_hold: FlowHold;
   flow_id_params: FlowIdParams;
   flow_input: FlowInput;
   flow_issue: FlowIssue;
   flow_issue_code: FlowIssueCode;
+  flow_limits: FlowLimits;
   flow_list_result: FlowListResult;
   flow_node: FlowNode;
   flow_op: FlowOp;
   flow_output: FlowOutput;
+  flow_pause: FlowPause;
+  flow_pause_reason: FlowPauseReason;
   flow_put_params: FlowPutParams;
   flow_ref: FlowRef;
+  flow_report: FlowReport;
   flow_role: FlowRole;
   flow_role_summary: FlowRoleSummary;
+  flow_run: FlowRun;
+  flow_run_role: FlowRunRole;
+  flow_run_status: FlowRunStatus;
   flow_summary: FlowSummary;
   flow_test: FlowTest;
   flow_validate_params: FlowValidateParams;
@@ -2288,6 +2335,19 @@ export interface FlowRole {
   thinking?: string | null;
 }
 /**
+ * 一次执行外面的一层：一个 `loop` 的轮次或一个 `map` 的条目序号（§ 28.5 `FlowExec.at`）。
+ */
+export interface FlowAt {
+  /**
+   * 从 1 起。
+   */
+  index: number;
+  /**
+   * `loop` 或 `map` 的 id。
+   */
+  node: string;
+}
+/**
  * `flow.changed` 通知：保存或删除之后发给所有在线客户端。
  */
 export interface FlowChanged {
@@ -2329,10 +2389,117 @@ export interface FlowRoleSummary {
   label?: string | null;
 }
 /**
+ * 一步的一次执行（§ 28.5）。
+ *
+ * `at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，
+ * 但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
+ * 这些类型现在还没有被任何方法用到。
+ */
+export interface FlowExec {
+  at: FlowAt[];
+  /**
+   * 从 1 起；同一个位置每重来一次加 1。
+   */
+  attempt: number;
+  /**
+   * `gate` 被谁答复。
+   */
+  decided_by?: TodoActor | null;
+  /**
+   * `review` 的 `gate` 等人时：`of` 指的那份列表，供人修改。
+   */
+  draft?: unknown[] | null;
+  /**
+   * `status = failed` 时。
+   */
+  error?: FlowExecError | null;
+  finished_ms?: number | null;
+  /**
+   * 步骤开始时运行分支上的提交。
+   */
+  input_sha?: string | null;
+  /**
+   * 步骤的 id。
+   */
+  node: string;
+  /**
+   * 步骤结束、提交之后的提交。
+   */
+  output_sha?: string | null;
+  /**
+   * 校验过的声明输出；`review` 的 `gate` 是 `{ approved: [...] }`。
+   */
+  outputs?: {
+    [k: string]: unknown;
+  };
+  report?: FlowReport | null;
+  /**
+   * 这次运行内从 1 递增。
+   */
+  seq: number;
+  /**
+   * 会话建出来之后才有。
+   */
+  session_id?: string | null;
+  started_ms: number;
+  status: FlowExecStatus;
+}
+/**
+ * 谁做了这件事（审计里的「发起者」，不含会话内容）。
+ */
+export interface TodoActor {
+  device_id?: string | null;
+  /**
+   * Twin 动作的请求方（local 或设备 id）。
+   */
+  id?: string | null;
+  kind: TodoSourceKind;
+}
+/**
+ * 执行失败的原因（§ 28.5）。
+ */
+export interface FlowExecError {
+  code: string;
+}
+/**
+ * agent 最后一段话的开头（§ 28.5）。agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
+ */
+export interface FlowReport {
+  /**
+   * ≤ 4 KiB。
+   */
+  text: string;
+  truncated: boolean;
+}
+/**
+ * `FlowRun.gate`：`status = waiting` 时有（§ 28.9）。
+ */
+export interface FlowGateWait {
+  form: FlowGateForm;
+  node: string;
+  /**
+   * 那条 `waiting` 执行的 `seq`。
+   */
+  seq: number;
+}
+/**
  * `flow.get` / `flow.delete` 的参数。
  */
 export interface FlowIdParams {
   id: string;
+}
+/**
+ * 运行的上限，只由人在开始和恢复时给（§ 28.10）。
+ */
+export interface FlowLimits {
+  /**
+   * 过了这个时间不再启动新的一步。
+   */
+  deadline_ms?: number | null;
+  /**
+   * 这次运行总共能派发几次。
+   */
+  max_dispatches: number;
 }
 /**
  * `flow.list` 的结果：内置模板在前，人保存的按 `updated_ms` 从新到旧。
@@ -2341,11 +2508,112 @@ export interface FlowListResult {
   flows: FlowSummary[];
 }
 /**
+ * `FlowRun.pause`：`status = paused` 时有（§ 28.10）。
+ */
+export interface FlowPause {
+  /**
+   * 附加信息，如最近一次的错误码。
+   */
+  detail?: string | null;
+  /**
+   * 相关的步骤。
+   */
+  node?: string | null;
+  reason: FlowPauseReason;
+  /**
+   * 到这个时间自动恢复（限额）。
+   */
+  resume_at_ms?: number | null;
+  /**
+   * 相关的执行。
+   */
+  seq?: number | null;
+}
+/**
  * `flow.put` 的参数：按 `flow.id` 新建或整份替换。给了 `if_updated_ms` 时，只在它正是现在的 `updated_ms` 时才写。
  */
 export interface FlowPutParams {
   flow: Flow;
   if_updated_ms?: number | null;
+}
+/**
+ * 一次流程运行（§ 28.5）。
+ */
+export interface FlowRun {
+  /**
+   * 已经派发了几次。
+   */
+  dispatches: number;
+  finished_ms?: number | null;
+  /**
+   * 开始时用的流程；之后这个流程被改、被删都不影响这次运行。
+   */
+  flow_id: string;
+  flow_name: string;
+  gate?: FlowGateWait | null;
+  hold?: FlowHold | null;
+  /**
+   * 小写带连字符的 UUID。
+   */
+  id: string;
+  /**
+   * 最新一条 `FlowExec` 的 `seq`。
+   */
+  last_seq: number;
+  limits: FlowLimits;
+  pause?: FlowPause | null;
+  project: string;
+  /**
+   * 开始时解析好的角色。
+   */
+  roles: {
+    [k: string]: FlowRunRole;
+  };
+  started_by: TodoActor;
+  started_ms: number;
+  status: FlowRunStatus;
+  todo_id: string;
+  /**
+   * 建好之前没有。
+   */
+  worktree?: SessionWorktree | null;
+}
+/**
+ * 开始时解析好的角色（§ 28.5 `FlowRun.roles`）。
+ */
+export interface FlowRunRole {
+  agent: string;
+  mode: string;
+  model?: string | null;
+  no_push: boolean;
+  thinking?: string | null;
+}
+/**
+ * 会话所在的 worktree。
+ */
+export interface SessionWorktree {
+  /**
+   * base 的展示名：分支 / 远端跟踪分支 / 标签写法是短名字（`main`、`origin/main`、`v1.0`），
+   * 其他写法（`HEAD`、`HEAD~1`…）是解析出的提交的前 12 位。daemon 内部按规范化的引用名或完整 SHA 计算。
+   */
+  base: string;
+  /**
+   * 创建时 base 解析到的提交。
+   */
+  base_sha: string;
+  /**
+   * 如 `anycon/fix-login`。
+   */
+  branch: string;
+  /**
+   * `WorktreeInfo.id`。
+   */
+  id: string;
+  /**
+   * 相对项目目录的路径，如 `.anycon/worktrees/fix-login`。
+   */
+  path: string;
+  state: WorktreeState;
 }
 /**
  * `flow.validate` 的参数：只校验，不保存；`flow.id` 可以缺省。
@@ -3990,33 +4258,6 @@ export interface SessionChanged {
    */
   worktree?: SessionWorktree | null;
 }
-/**
- * 会话所在的 worktree。
- */
-export interface SessionWorktree {
-  /**
-   * base 的展示名：分支 / 远端跟踪分支 / 标签写法是短名字（`main`、`origin/main`、`v1.0`），
-   * 其他写法（`HEAD`、`HEAD~1`…）是解析出的提交的前 12 位。daemon 内部按规范化的引用名或完整 SHA 计算。
-   */
-  base: string;
-  /**
-   * 创建时 base 解析到的提交。
-   */
-  base_sha: string;
-  /**
-   * 如 `anycon/fix-login`。
-   */
-  branch: string;
-  /**
-   * `WorktreeInfo.id`。
-   */
-  id: string;
-  /**
-   * 相对项目目录的路径，如 `.anycon/worktrees/fix-login`。
-   */
-  path: string;
-  state: WorktreeState;
-}
 export interface SessionCreateParams {
   agent: string;
   /**
@@ -4645,17 +4886,6 @@ export interface TodoSource {
    * `kind = repeat` 时是复制出这一项的周期项（模板）的 id；模板被删后原样留着。
    */
   todo_id?: string | null;
-}
-/**
- * 谁做了这件事（审计里的「发起者」，不含会话内容）。
- */
-export interface TodoActor {
-  device_id?: string | null;
-  /**
-   * Twin 动作的请求方（local 或设备 id）。
-   */
-  id?: string | null;
-  kind: TodoSourceKind;
 }
 export interface TodoAddParams {
   /**

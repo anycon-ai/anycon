@@ -73,6 +73,8 @@ pub enum EnrollRejectReason {
     /// 发起方自报 `kind = twin`：Twin 设备只能经 `node.twin_link_code` 发出的短码配对，接入码和节点口令不接受
     /// （docs/spec/daemon.md § 27.2）。
     TwinNotAllowed,
+    /// 镜像设备不能使用接入码、扫码批准或节点口令。
+    MirrorNotAllowed,
     /// 这个版本不认识的原因（更新的 daemon）。
     #[serde(other)]
     Unknown,
@@ -299,6 +301,14 @@ pub enum SecurityEventKind {
     TwinLinked,
     /// 一个 Twin 设备被吊销：Twin 连接没了。
     TwinUnlinked,
+    /// 源节点 A 接受了一台镜像设备。
+    MirrorSourceLinked,
+    /// 源节点 A 吊销了一台镜像设备。
+    MirrorSourceUnlinked,
+    /// 项目节点 B 建立了到源节点的连接。
+    MirrorTargetLinked,
+    /// 项目节点 B 忘掉了到源节点的连接。
+    MirrorTargetUnlinked,
     /// 这个版本不认识的种类（更新的 daemon）。
     #[serde(other)]
     Unknown,

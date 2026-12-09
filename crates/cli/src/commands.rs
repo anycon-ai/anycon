@@ -510,6 +510,7 @@ pub(crate) fn pair_failure_error(reason: &str) -> CliError {
             EXIT_ERROR,
             format!("the hub no longer knows this pairing code (it expired or was already used); {retry}"),
         ),
+        "mirror_not_allowed" => (EXIT_DENIED, "this pairing code does not accept a mirror device".into()),
         "twin_not_allowed" => (
             EXIT_DENIED,
             "this device's kind does not fit the code: ordinary pairing codes do not accept a twin device (use \

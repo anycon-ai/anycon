@@ -6,7 +6,7 @@ use std::{
 };
 
 use anycon_agent_api::{Adapter, AdapterError, AgentHandle, ProbeContext, Result, ResumeHandle, SpawnRequest};
-use anycon_protocol::{AgentCapabilities, AgentInfo, AgentIssue, AgentStatus, SessionSettings};
+use anycon_protocol::{AgentCapabilities, AgentHost, AgentInfo, AgentIssue, AgentStatus, SessionSettings};
 use uuid::Uuid;
 
 use super::{context, handle::MirrorHandle, source::*, MirrorAudit, ToolGate};
@@ -22,6 +22,7 @@ type SharedRules = Arc<Mutex<SessionRules>>;
 pub struct MirrorAdapter {
     id: String,
     label: String,
+    host: AgentHost,
     agent: String,
     source: Arc<dyn MirrorSource>,
     audit: Arc<dyn MirrorAudit>,
@@ -60,6 +61,7 @@ impl MirrorAdapter {
         Some(Self {
             id: format!("{agent}@{node_id}"),
             label: format!("{agent_label} · {node}"),
+            host: AgentHost { node_id: node_id.into(), name: node },
             agent: agent.into(),
             source,
             audit,
@@ -113,6 +115,7 @@ impl Adapter for MirrorAdapter {
 
     async fn probe(&self, ctx: &ProbeContext) -> AgentInfo {
         let mut info = AgentInfo {
+            host: Some(self.host.clone()),
             id: self.id.clone(),
             label: self.label.clone(),
             driver: self.driver().into(),

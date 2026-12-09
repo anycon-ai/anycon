@@ -396,10 +396,24 @@ enum Phase {
 /// 这次配对的短码接受什么样的加入方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PairMode {
-    /// `node.pair_begin` 的短码：任何设备种类，**除了** `twin`。
+    /// `node.pair_begin` 的短码：普通设备使用，不接受 Twin 和镜像设备。
     Normal,
     /// `node.twin_link_code` 的短码：只接受 `kind = twin`（§ 27.2）。
     TwinLink,
+}
+
+impl PairMode {
+    fn refusal(self, kind: DeviceKind, accept_twin_links: bool) -> Option<PairFailureReason> {
+        match kind {
+            DeviceKind::Mirror => Some(PairFailureReason::MirrorNotAllowed),
+            DeviceKind::Twin => {
+                (self != Self::TwinLink || !accept_twin_links).then_some(PairFailureReason::TwinNotAllowed)
+            }
+            DeviceKind::Daemon | DeviceKind::Web | DeviceKind::Cli | DeviceKind::Sdk | DeviceKind::Unknown => {
+                (self == Self::TwinLink).then_some(PairFailureReason::TwinNotAllowed)
+            }
+        }
+    }
 }
 
 struct PairState {
@@ -449,6 +463,8 @@ pub enum PairFailureReason {
     /// 加入方的设备种类和这个短码不符：普通短码不接受 `kind = twin`，`node.twin_link_code` 的短码只接受 `kind = twin`
     /// （docs/spec/daemon.md § 27.2）。
     TwinNotAllowed,
+    /// 这个短码不接受镜像设备。
+    MirrorNotAllowed,
 }
 
 impl PairFailureReason {
@@ -463,6 +479,7 @@ impl PairFailureReason {
             PairFailureReason::Hub(PairFailReason::Forbidden) => "forbidden",
             PairFailureReason::Replaced => "replaced",
             PairFailureReason::TwinNotAllowed => "twin_not_allowed",
+            PairFailureReason::MirrorNotAllowed => "mirror_not_allowed",
         }
     }
 }
@@ -696,14 +713,14 @@ impl Peers {
         v
     }
 
-    /// 收 `notify` 的设备：已配对的、不是 Twin 设备的。
+    /// 收 `notify` 的设备：已配对的设备，排除 Twin 和镜像设备。
     pub fn notify_ids(&self) -> Vec<String> {
         let staged = self.staged.lock().unwrap().clone();
         self.records
             .lock()
             .unwrap()
             .values()
-            .filter(|p| p.kind != DeviceKind::Twin && !staged.contains(&p.device_id))
+            .filter(|p| !matches!(p.kind, DeviceKind::Twin | DeviceKind::Mirror) && !staged.contains(&p.device_id))
             .map(|p| p.device_id.clone())
             .collect()
     }
@@ -1079,6 +1096,10 @@ impl Peers {
             tracing::debug!(peer = %from, "handshake from an unpaired device; ignored");
             return;
         };
+        if rec.kind == DeviceKind::Mirror {
+            tracing::debug!(peer = %from, reason = "mirror_not_allowed", "mirror handshake refused");
+            return;
+        }
         // `accept_links` 关着：Twin 设备的握手被拒（记录和范围保留，重新打开后照常可用）
         if rec.kind == DeviceKind::Twin && !self.config.get().twin.accept_links {
             tracing::debug!(peer = %from, "handshake from a twin device refused: [twin] accept_links is off");
@@ -1650,14 +1671,10 @@ impl Peers {
                     self.outbox.send_envelope(from, Kind::Handshake, r);
                 }
                 let (name, kind) = parse_client_info(&payload, from);
-                // 设备种类要和这个短码对得上（`kind` 在第三条握手消息里，受 PSK 保护）：普通短码不接受 `twin`，
+                // 设备种类要和这个短码对得上（`kind` 在第三条握手消息里，受 PSK 保护）：普通短码不接受 Twin 和镜像设备，
                 // `node.twin_link_code` 的短码只接受 `twin`，并且 `[twin] accept_links` 还开着（§ 27.2）。
                 // 不对就作废这次配对、不发 `pair_confirm`：加入方什么都没得到（hub 的撮合随后超时）。
-                let kind_ok = match mode {
-                    PairMode::Normal => kind != DeviceKind::Twin,
-                    PairMode::TwinLink => kind == DeviceKind::Twin && self.config.get().twin.accept_links,
-                };
-                if !kind_ok {
+                if let Some(reason) = mode.refusal(kind, self.config.get().twin.accept_links) {
                     tracing::warn!(
                         peer = %from, ?kind, ?mode,
                         "pairing refused: the device kind does not fit this code"
@@ -1671,13 +1688,13 @@ impl Peers {
                         }
                     };
                     if let Some(state) = state {
-                        self.note_pair_failure(&state, PairFailureReason::TwinNotAllowed);
+                        self.note_pair_failure(&state, reason);
                         self.audit
                             .record(
                                 &state.caller,
                                 "pair.refused",
                                 None,
-                                serde_json::json!({ "reason": "twin_not_allowed", "kind": kind }),
+                                serde_json::json!({ "reason": reason.as_str(), "kind": kind }),
                             )
                             .await;
                     }
@@ -2478,6 +2495,18 @@ mod tests {
     }
 
     #[test]
+    fn normal_and_twin_codes_refuse_mirror_devices() {
+        for mode in [PairMode::Normal, PairMode::TwinLink] {
+            for accept_twin_links in [true, false] {
+                assert_eq!(
+                    mode.refusal(DeviceKind::Mirror, accept_twin_links),
+                    Some(PairFailureReason::MirrorNotAllowed)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_twin_kind_is_kept_and_a_kind_this_version_does_not_know_reads_as_web() {
         let id = "abcdef0123456789";
         assert_eq!(
@@ -2491,8 +2520,16 @@ mod tests {
         );
         assert_eq!(parse_client_info(br#"{"name":"x","kind":"future"}"#, id), ("x".to_string(), DeviceKind::Web));
         assert_eq!(parse_client_info(br#"{"name":"x","kind":"twin"}"#, id), ("x".to_string(), DeviceKind::Twin));
+        assert_eq!(parse_client_info(br#"{"name":"x","kind":"mirror"}"#, id), ("x".to_string(), DeviceKind::Mirror));
         // 存储里的写法来回一致
-        for kind in [DeviceKind::Daemon, DeviceKind::Web, DeviceKind::Cli, DeviceKind::Sdk, DeviceKind::Twin] {
+        for kind in [
+            DeviceKind::Daemon,
+            DeviceKind::Web,
+            DeviceKind::Cli,
+            DeviceKind::Sdk,
+            DeviceKind::Twin,
+            DeviceKind::Mirror,
+        ] {
             assert_eq!(crate::store::parse_kind(crate::store::kind_name(kind)), kind);
         }
     }

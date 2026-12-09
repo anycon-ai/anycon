@@ -314,6 +314,7 @@ pub fn kind_name(k: DeviceKind) -> &'static str {
         DeviceKind::Cli => "cli",
         DeviceKind::Sdk => "sdk",
         DeviceKind::Twin => "twin",
+        DeviceKind::Mirror => "mirror",
         // 配对时 `Unknown` 已经按 `web` 存（`parse_client_info`），不会走到这里；只让匹配完整
         DeviceKind::Unknown => "web",
     }
@@ -325,6 +326,7 @@ pub fn parse_kind(s: &str) -> DeviceKind {
         "web" => DeviceKind::Web,
         "sdk" => DeviceKind::Sdk,
         "twin" => DeviceKind::Twin,
+        "mirror" => DeviceKind::Mirror,
         _ => DeviceKind::Cli,
     }
 }

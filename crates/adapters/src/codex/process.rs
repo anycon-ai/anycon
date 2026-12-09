@@ -510,6 +510,7 @@ mod tests {
 
     fn info() -> AgentInfo {
         AgentInfo {
+            host: None,
             id: "codex".into(),
             label: "Codex".into(),
             driver: "codex-app-server".into(),

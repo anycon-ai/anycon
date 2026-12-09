@@ -500,6 +500,7 @@ mod tests {
 
     fn info() -> AgentInfo {
         AgentInfo {
+            host: None,
             id: "claude-code".into(),
             label: "Claude Code".into(),
             driver: "claude-stream-json".into(),

@@ -8,7 +8,10 @@ use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use anycon_daemon::testutil::{TestClient, TestDaemon};
+use anycon_crypto::{Handshake, Keypair, Role};
+use anycon_daemon::clients::Caller;
+use anycon_daemon::store::PeerRow;
+use anycon_daemon::testutil::{FakeHubLink, TestClient, TestDaemon};
 use anycon_daemon::twin_device::{self, Scope};
 use anycon_protocol::methods::{self, Direction, REGISTRY};
 use anycon_protocol::*;
@@ -37,6 +40,23 @@ const ALLOWED: &[(&str, Scope)] = &[
 /// Twin 设备**不能**调的请求方法（每个都要被 `forbidden`，`data.reason = "twin_device"`）。注册表里新增了请求方法而这里没有，
 /// 测试失败：先决定它进不进 `ALLOWED`，进了要写清它只碰什么、加一条归属检查；不进就加到这里。
 const DENIED: &[&str] = &[
+    methods::NODE_MIRROR_LINK_CODE,
+    methods::MIRROR_STATUS,
+    methods::MIRROR_SPAWN,
+    methods::MIRROR_SEND,
+    methods::MIRROR_RESPOND,
+    methods::MIRROR_CANCEL,
+    methods::MIRROR_SET_SETTINGS,
+    methods::MIRROR_SHUTDOWN,
+    methods::MIRROR_FORGET,
+    methods::MIRROR_ATTACH,
+    methods::MIRROR_ACK,
+    methods::MIRROR_RESULT,
+    methods::MIRROR_SCOPE_GET,
+    methods::MIRROR_SCOPE_SET,
+    methods::MIRROR_LINK,
+    methods::MIRROR_LINKS,
+    methods::MIRROR_UNLINK,
     methods::NODE_UPDATE,
     methods::NODE_UPDATE_CHECK,
     methods::NODE_DEVICES,
@@ -150,6 +170,10 @@ const PUSHED: &[&str] = &[methods::TODO_CHANGED, methods::TODO_EVENT, methods::S
 
 /// **不**推给 Twin 设备的通知。注册表里新增了通知而这里没有，测试失败：默认不推，要推得先改 `twin_device::PUSHED` 和归属判断。
 const NEVER_PUSHED: &[&str] = &[
+    methods::MIRROR_EVENT,
+    methods::MIRROR_CALL,
+    methods::MIRROR_CALL_CANCEL,
+    methods::MIRROR_CHANGED,
     methods::NODE_UPDATE_CHANGED,
     methods::PAIR_ACK,
     methods::NODE_ENROLL_REQUESTED,
@@ -722,6 +746,8 @@ async fn node_info_and_agent_list_show_a_twin_device_what_it_needs_and_no_paths(
     let info: NodeInfo = f.a.call(&f.td, methods::NODE_INFO, json!({})).await.unwrap();
     assert_eq!((info.node_id.clone(), info.name.clone()), (full.node_id.clone(), full.name.clone()));
     assert!(info.workspace_root.is_none() && info.workspace_roots.is_empty() && info.judge.is_none());
+    assert!(!info.capabilities.mirror_source && !info.capabilities.mirror_target);
+    assert!(!info.mirror_source && !info.mirror_target);
     assert!(info.update_available.is_none() && info.twin_accept_links && info.capabilities.twin);
     assert!(full.update.is_some() && full.capabilities.update);
     assert!(info.update.is_none() && !info.capabilities.update);
@@ -842,26 +868,102 @@ async fn no_notification_but_the_four_owned_kinds_reaches_a_twin_device() {
     f.td.shutdown().await;
 }
 
+/// 用已配对镜像设备的身份直接进入 RPC 和通知层。
+fn mirror_client(td: &TestDaemon) -> TestClient {
+    td.client_as(Caller {
+        device_id: "mirror".into(),
+        device_name: "Mirror".into(),
+        kind: DeviceKind::Mirror,
+        local: false,
+    })
+}
+
 #[tokio::test]
-async fn a_twin_device_does_not_get_a_notify_envelope_and_the_others_do() {
-    let f = fixture().await;
-    f.td.ctx
-        .peers
-        .add_test_peer(anycon_daemon::store::PeerRow {
-            device_id: "phone".into(),
-            pubkey: [3; 32],
-            name: "Phone".into(),
-            kind: DeviceKind::Web,
-            paired_at_ms: 1,
-            last_seen_ms: None,
-        })
-        .await;
-    let mut ids = f.td.ctx.peers.notify_ids();
-    ids.sort();
-    assert_eq!(ids, vec!["phone".to_string()]);
+async fn mirror_devices_are_forbidden_from_every_request() {
+    let td = TestDaemon::start().await;
+    let mut mirror = mirror_client(&td);
+    for method in REGISTRY.iter().filter(|m| m.direction == Direction::Request).map(|m| m.name) {
+        let err = mirror.call::<Value>(&td, method, json!({})).await.expect_err(method);
+        assert_eq!(err.stable_code(), Some(ErrorCode::Forbidden), "{method}: {err:?}");
+        assert_eq!(reason(&err).as_deref(), Some("mirror_device"), "{method}: {err:?}");
+    }
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn notifications_do_not_reach_a_mirror_device() {
+    let td = TestDaemon::start().await;
+    let mut mirror = mirror_client(&td);
+    let mut web = td.hub_client("phone", "Phone");
+    td.ctx.clients.broadcast(methods::MIRROR_CHANGED, json!({}));
+    assert!(web.drain_now().iter().any(|n| n.method == methods::MIRROR_CHANGED));
+    assert!(mirror.drain_now().is_empty());
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_paired_mirror_device_cannot_complete_the_ik_handshake() {
+    let td = TestDaemon::start().await;
+    let mut link = FakeHubLink::attach(&td);
+    let key = Keypair::generate();
+    for (id, kind) in [("mirror", DeviceKind::Mirror), ("phone", DeviceKind::Web)] {
+        td.ctx
+            .peers
+            .add_test_peer(PeerRow {
+                device_id: id.into(),
+                pubkey: key.public,
+                name: id.into(),
+                kind,
+                paired_at_ms: 1,
+                last_seen_ms: None,
+            })
+            .await;
+        let mut hs = Handshake::reconnect(Role::Initiator, &key, Some(&td.ctx.identity.public())).unwrap();
+        link.send_raw(&td, id, &hs.write(&[]).unwrap()).await;
+        let replies = link.take_handshakes(id);
+        if kind == DeviceKind::Mirror {
+            assert!(replies.is_empty());
+            assert!(td.ctx.clients.by_device(id).is_none());
+        } else {
+            assert_eq!(replies.len(), 1);
+            hs.read(&replies[0]).unwrap();
+            assert!(hs.is_finished());
+        }
+    }
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn twin_and_mirror_devices_are_excluded_from_notify_and_mirror_can_be_revoked() {
+    let mut f = fixture().await;
+    for (id, kind) in [("phone", DeviceKind::Web), ("mirror", DeviceKind::Mirror)] {
+        f.td.ctx
+            .peers
+            .add_test_peer(PeerRow {
+                device_id: id.into(),
+                pubkey: [3; 32],
+                name: id.into(),
+                kind,
+                paired_at_ms: 1,
+                last_seen_ms: None,
+            })
+            .await;
+    }
+    assert_eq!(f.td.ctx.peers.notify_ids(), vec!["phone"]);
     let mut paired = f.td.ctx.peers.paired_ids();
     paired.sort();
-    assert_eq!(paired, vec!["phone".to_string(), "twin-a".to_string(), "twin-b".to_string()]);
+    assert_eq!(paired, ["mirror", "phone", "twin-a", "twin-b"]);
+    f.human.call::<Value>(&f.td, methods::NODE_REVOKE_DEVICE, json!({"device_id":"mirror"})).await.unwrap();
+    assert!(!f.td.ctx.peers.list().iter().any(|p| p.device_id == "mirror"));
+    assert!(!f.td.ctx.store.list_peers().await.unwrap().iter().any(|p| p.device_id == "mirror"));
+    assert!(f
+        .human
+        .drain_now()
+        .iter()
+        .all(|n| { n.method != methods::NODE_SECURITY_EVENT || n.params["kind"] != "mirror_source_unlinked" }));
+    let err =
+        f.human.call::<Value>(&f.td, methods::NODE_REVOKE_DEVICE, json!({"device_id":"mirror"})).await.unwrap_err();
+    assert_eq!(err.stable_code(), Some(ErrorCode::NotFound));
     f.td.shutdown().await;
 }
 

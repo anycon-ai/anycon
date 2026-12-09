@@ -160,6 +160,7 @@ impl Adapter for MockAdapter {
 
     async fn probe(&self, ctx: &ProbeContext) -> AgentInfo {
         let mut info = AgentInfo {
+            host: None,
             id: ID.into(),
             label: self.label().into(),
             driver: self.driver().into(),
@@ -202,6 +203,7 @@ impl Adapter for MockAdapter {
             import: true,
             // 回显里能看到 `system_prompt_append`（README 的「回显」一节）
             system_prompt: true,
+            mirrorable: false,
             oneshot: true,
         };
         info

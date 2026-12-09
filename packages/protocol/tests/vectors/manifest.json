@@ -468,6 +468,326 @@
     }
   },
   {
+    "name": "rpc_mirror_call",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.call",
+      "params": {
+        "call_id": "c",
+        "input": {
+          "path": "sample.png"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 2,
+        "tool": "Read",
+        "tool_use_id": "u"
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_call_cancel",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.call_cancel",
+      "params": {
+        "call_id": "c",
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 3
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_background",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "tasks": 1,
+          "type": "background"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 9
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_disconnected",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "message": "Source offline",
+          "type": "disconnected"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 12
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_exited",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "code": 0,
+          "type": "exited"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 11
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_permission",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "detail": {},
+          "kind": "question",
+          "options": [],
+          "request_id": "q",
+          "title": "Choose a label",
+          "type": "permission"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 4
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_permission_withdrawn",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "request_id": "q",
+          "type": "permission_withdrawn"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 5
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_session",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "event": {
+            "text": "hello",
+            "type": "text_delta"
+          },
+          "type": "session"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 1
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_title",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "title": "New title",
+          "type": "title"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 10
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_turn_done",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "reason": "completed",
+          "turn": {
+            "marker": 1,
+            "type": "source"
+          },
+          "type": "turn_done",
+          "usage": {
+            "duration_ms": 15
+          }
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 7
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_turn_done_user",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "reason": "cancelled",
+          "turn": {
+            "generation": "2c71d151-c0d6-4298-ae94-a2ee91aaef09",
+            "sequence": 1,
+            "type": "user"
+          },
+          "type": "turn_done"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 8
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_turn_started",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "marker": 1,
+          "type": "turn_started"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 6
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_event_unknown",
+    "type": "rpc",
+    "value": {
+      "jsonrpc": "2.0",
+      "method": "mirror.event",
+      "params": {
+        "event": {
+          "type": "unknown"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "seq": 13
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_result_image",
+    "type": "rpc",
+    "value": {
+      "id": 32,
+      "jsonrpc": "2.0",
+      "method": "mirror.result",
+      "params": {
+        "call_id": "c",
+        "content": [
+          {
+            "text": "sample",
+            "type": "text"
+          },
+          {
+            "data": "iVBORw0KGgo=",
+            "mime": "image/png",
+            "type": "image"
+          }
+        ],
+        "is_error": false,
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c"
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_spawn",
+    "type": "rpc",
+    "value": {
+      "id": 31,
+      "jsonrpc": "2.0",
+      "method": "mirror.spawn",
+      "params": {
+        "agent": "mock",
+        "context": {
+          "claude_md": "project guide",
+          "environment": "linux"
+        },
+        "run_id": "67352a34-b6be-4381-adaf-8238d8b2227c",
+        "settings": {
+          "model": "m"
+        },
+        "tools": [
+          {
+            "description": "Read a file",
+            "input_schema": {
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "name": "Read",
+            "read_only": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "rpc_mirror_status",
+    "type": "rpc",
+    "value": {
+      "id": 33,
+      "jsonrpc": "2.0",
+      "result": {
+        "agents": [
+          {
+            "allow_custom_model": true,
+            "id": "mock",
+            "issue": {
+              "code": "login_required",
+              "message": "Sign in"
+            },
+            "label": "Mock",
+            "models": [
+              {
+                "default": true,
+                "id": "m",
+                "label": "Model"
+              }
+            ],
+            "status": "not_authenticated",
+            "version": "1.0"
+          }
+        ],
+        "enabled": true,
+        "name": "Source",
+        "paused": false,
+        "remaining_runs": 1,
+        "remaining_turns": 2
+      }
+    }
+  },
+  {
     "name": "rpc_node_security_event_twin_linked",
     "type": "rpc",
     "value": {

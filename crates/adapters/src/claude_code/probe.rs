@@ -240,12 +240,14 @@ pub fn capabilities() -> AgentCapabilities {
         import: true,
         // `--append-system-prompt`
         system_prompt: true,
+        mirrorable: false,
         oneshot: false,
     }
 }
 
 fn base_info(ctx: &ProbeContext) -> AgentInfo {
     AgentInfo {
+        host: None,
         id: ID.to_string(),
         label: LABEL.to_string(),
         driver: DRIVER.to_string(),

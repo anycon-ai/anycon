@@ -34,6 +34,8 @@ struct Bench {
     counter: u32,
     /// 下一个 `newcomer` 自报的设备种类（缺省 `cli`）。
     hint_kind: DeviceKind,
+    /// 覆盖最后一条已认证载荷里的种类，缺省与 hint 相同。
+    payload_kind: Option<DeviceKind>,
 }
 
 /// 新设备一侧：临时 id（hub 给的）、接入会话 id、initiator。
@@ -95,6 +97,7 @@ impl Bench {
             all_seen: Vec::new(),
             counter: 0,
             hint_kind: DeviceKind::Cli,
+            payload_kind: None,
         }
     }
 
@@ -173,7 +176,7 @@ impl Bench {
             hint: EnrollHint { kind: self.hint_kind, ..hint(name) },
             client_info: ClientInfo {
                 name: name.into(),
-                kind: self.hint_kind,
+                kind: self.payload_kind.unwrap_or(self.hint_kind),
                 platform: "test".into(),
                 version: "0".into(),
                 origin: None,
@@ -287,24 +290,29 @@ fn caller(id: &str) -> Caller {
 // ====================================================================== Twin 设备不能用接入码和节点口令加入
 
 #[tokio::test]
-async fn an_enrollment_that_claims_to_be_a_twin_device_is_rejected_for_every_method() {
+async fn twin_and_mirror_devices_are_rejected_for_every_enroll_method() {
     let mut b = Bench::new().await;
     b.set_password(PW).await;
     // 一个有效的主动接入码也在：这些都不该让自报 `twin` 的发起方进来
     b.call::<NodeEnrollCodeResult>(methods::NODE_ENROLL_CODE, json!({})).await.unwrap();
-    b.hint_kind = DeviceKind::Twin;
-    for (method, approval) in [
-        (EnrollMethod::Password, false),
-        (EnrollMethod::Scan, false),
-        (EnrollMethod::Code, true),
-        (EnrollMethod::Code, false),
+    for (kind, expected) in [
+        (DeviceKind::Twin, EnrollRejectReason::TwinNotAllowed),
+        (DeviceKind::Mirror, EnrollRejectReason::MirrorNotAllowed),
     ] {
-        let mut n = b.newcomer(method, approval).await;
-        n.init.set_password(PW);
-        let (reason, retry, attempts) = rejected(b.start(&mut n).await);
-        assert_eq!((reason, retry, attempts), (EnrollRejectReason::TwinNotAllowed, None, None), "{method:?}");
-        assert!(b.link.take_controls().iter().all(|c| !matches!(c, Control::PairConfirm { .. })));
-        assert_eq!(b.td.ctx.enroll.live_count(), 0, "{method:?}: the session ended");
+        b.hint_kind = kind;
+        for (method, approval) in [
+            (EnrollMethod::Password, false),
+            (EnrollMethod::Scan, false),
+            (EnrollMethod::Code, true),
+            (EnrollMethod::Code, false),
+        ] {
+            let mut n = b.newcomer(method, approval).await;
+            n.init.set_password(PW);
+            let (reason, retry, attempts) = rejected(b.start(&mut n).await);
+            assert_eq!((reason, retry, attempts), (expected, None, None), "{method:?}");
+            assert!(b.link.take_controls().iter().all(|c| !matches!(c, Control::PairConfirm { .. })));
+            assert_eq!(b.td.ctx.enroll.live_count(), 0, "{method:?}: the session ended");
+        }
     }
     assert!(b.td.ctx.peers.list().is_empty() && b.td.ctx.store.list_peers().await.unwrap().is_empty());
     // 口令的失败计数不受影响（没走到比对口令那一步）
@@ -313,6 +321,26 @@ async fn an_enrollment_that_claims_to_be_a_twin_device_is_rejected_for_every_met
     b.hint_kind = DeviceKind::Cli;
     let (formal, _) = pw_joins(&mut b, PW).await;
     assert_eq!(b.td.ctx.peers.record(&formal).unwrap().kind, DeviceKind::Cli);
+    b.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn enrollment_rejects_twin_and_mirror_in_the_authenticated_payload_after_a_cli_hint() {
+    let mut b = Bench::new().await;
+    b.set_password(PW).await;
+    for (kind, expected) in [
+        (DeviceKind::Twin, EnrollRejectReason::TwinNotAllowed),
+        (DeviceKind::Mirror, EnrollRejectReason::MirrorNotAllowed),
+    ] {
+        b.payload_kind = Some(kind);
+        let mut n = b.newcomer(EnrollMethod::Password, false).await;
+        n.init.set_password(PW);
+        assert_eq!(rejected(b.start(&mut n).await), (expected, None, None));
+        assert!(b.link.take_controls().iter().all(|c| !matches!(c, Control::PairConfirm { .. })));
+        assert!(b.td.ctx.peers.record(&n.peer).is_none());
+        assert!(b.td.ctx.peers.list().is_empty());
+        assert!(b.td.ctx.store.list_peers().await.unwrap().is_empty());
+    }
     b.td.shutdown().await;
 }
 

@@ -27,7 +27,7 @@ use super::sticky::{Cause, Sticky, TooManyReturned};
 struct Identity {
     device_id: String,
     account_id: Option<String>,
-    permanent: bool,
+    device_kind: Option<DeviceKind>,
 }
 
 /// 预览连接的绑定信息（docs/spec/hub.md § 13.4）：认证时从预览令牌里读出来，之后不变。
@@ -87,7 +87,8 @@ pub struct ConnInit {
     pub out: OutQueue,
     pub device_id: String,
     pub account_id: Option<String>,
-    pub permanent: bool,
+    /// 正式设备在库里的种类，临时连接和预览连接为 `None`。
+    pub device_kind: Option<DeviceKind>,
     pub peers: HashSet<String>,
     pub preview: Option<PreviewMeta>,
 }
@@ -105,7 +106,7 @@ impl Conn {
             identity: RwLock::new(Identity {
                 device_id: init.device_id,
                 account_id: init.account_id,
-                permanent: init.permanent,
+                device_kind: init.device_kind,
             }),
             credential: RwLock::new(None),
             peers: RwLock::new(init.peers),
@@ -146,7 +147,12 @@ impl Conn {
 
     /// 是否已有正式设备身份（临时连接为 `false`）。
     pub fn is_permanent(&self) -> bool {
-        self.identity.read().expect("conn identity").permanent
+        self.device_kind().is_some()
+    }
+
+    /// 已认证或刚配对的正式设备在库里的种类，用于流量档位。
+    pub fn device_kind(&self) -> Option<DeviceKind> {
+        self.identity.read().expect("conn identity").device_kind
     }
 
     pub fn has_peer(&self, device: &str) -> bool {
@@ -225,8 +231,8 @@ impl Conn {
         self.kill_code.load(Ordering::SeqCst)
     }
 
-    fn set_identity(&self, device_id: String, account_id: Option<String>) {
-        *self.identity.write().expect("conn identity") = Identity { device_id, account_id, permanent: true };
+    fn set_identity(&self, device_id: String, account_id: Option<String>, kind: DeviceKind) {
+        *self.identity.write().expect("conn identity") = Identity { device_id, account_id, device_kind: Some(kind) };
     }
 }
 
@@ -598,13 +604,19 @@ impl Registry {
     }
 
     /// 临时连接换成正式身份。返回被顶掉的同 id 连接（正常不会有）。
-    pub fn upgrade(&self, conn: &Arc<Conn>, new_id: &str, account_id: Option<String>) -> Option<Arc<Conn>> {
+    pub fn upgrade(
+        &self,
+        conn: &Arc<Conn>,
+        new_id: &str,
+        account_id: Option<String>,
+        kind: DeviceKind,
+    ) -> Option<Arc<Conn>> {
         let mut t = self.table.write().expect("registry");
         let old_id = conn.device_id();
         if t.conns.get(&old_id).is_some_and(|c| c.id == conn.id) {
             t.conns.remove(&old_id);
         }
-        conn.set_identity(new_id.to_string(), account_id.clone());
+        conn.set_identity(new_id.to_string(), account_id.clone(), kind);
         let displaced = t.conns.insert(new_id.to_string(), conn.clone()).filter(|old| old.id != conn.id);
         // 升级后是永久连接，计入账号的连接数（被顶掉的同 id 旧连接是同一台设备，集合里本来就有）。
         if let Some(account) = &account_id {
@@ -766,7 +778,7 @@ mod tests {
             out,
             device_id: id.into(),
             account_id: Some("acc".into()),
-            permanent: true,
+            device_kind: Some(kind),
             peers: HashSet::new(),
             preview: None,
         }));
@@ -783,7 +795,7 @@ mod tests {
             out,
             device_id: id.into(),
             account_id: Some(account.into()),
-            permanent,
+            device_kind: permanent.then_some(DeviceKind::Web),
             peers: HashSet::new(),
             preview: None,
         }));
@@ -810,7 +822,7 @@ mod tests {
             out,
             device_id: id.into(),
             account_id: Some(account.into()),
-            permanent: false,
+            device_kind: None,
             peers: HashSet::from([node.to_string()]),
             preview: Some(PreviewMeta {
                 account_id: account.into(),
@@ -855,7 +867,7 @@ mod tests {
             out,
             device_id: id.into(),
             account_id: Some(account.into()),
-            permanent: true,
+            device_kind: Some(kind),
             peers: HashSet::new(),
             preview: None,
         }))
@@ -1191,7 +1203,8 @@ mod tests {
         assert!(r.conns_of_account("other").is_empty());
 
         // 配对完成：临时连接升级为正式设备，计入账号的连接数；收尾后清掉
-        assert!(r.upgrade(&t, "perm", Some("acc".into())).is_none());
+        assert!(r.upgrade(&t, "perm", Some("acc".into()), DeviceKind::Mirror).is_none());
+        assert_eq!(t.device_kind(), Some(DeviceKind::Mirror));
         assert_eq!(r.permanent_count_of("acc"), 1);
         assert_eq!(r.permanent_conns_of("acc").iter().map(|c| c.device_id()).collect::<Vec<_>>(), ["perm"]);
         assert!(r.unregister("perm", t.id));

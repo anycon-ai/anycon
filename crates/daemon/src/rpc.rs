@@ -128,6 +128,10 @@ impl Rpc {
         let c = &self.ctx;
         let caller_owned = client.caller();
         let caller = &caller_owned;
+        // 镜像设备的白名单启用前，拒绝它的所有请求。
+        if caller.is_mirror_device() {
+            return Err(crate::mirror::mirror_device_forbidden());
+        }
         // Twin 设备（另一个节点的 Twin）只能调白名单里的方法、只碰它自己的项和会话：在进入任何处理之前集中检查一次，
         // 名单之外和别人的项 / 会话一律 `forbidden`（先于 `not_found`，docs/spec/daemon.md § 27.3）
         if caller.is_twin_device() {
@@ -147,6 +151,23 @@ impl Rpc {
             Some(c.installer.activity.try_read().map_err(|_| err(ErrorCode::Busy, "daemon is installing an update"))?)
         };
         match method {
+            methods::NODE_MIRROR_LINK_CODE
+            | methods::MIRROR_STATUS
+            | methods::MIRROR_SPAWN
+            | methods::MIRROR_SEND
+            | methods::MIRROR_RESPOND
+            | methods::MIRROR_CANCEL
+            | methods::MIRROR_SET_SETTINGS
+            | methods::MIRROR_SHUTDOWN
+            | methods::MIRROR_FORGET
+            | methods::MIRROR_ATTACH
+            | methods::MIRROR_ACK
+            | methods::MIRROR_RESULT
+            | methods::MIRROR_SCOPE_GET
+            | methods::MIRROR_SCOPE_SET
+            | methods::MIRROR_LINK
+            | methods::MIRROR_LINKS
+            | methods::MIRROR_UNLINK => Err(crate::mirror::not_implemented()),
             methods::TWIN_GET => {
                 let p: anycon_protocol::TwinGetParams = params(p)?;
                 ok(Box::pin(crate::twin::get_for(c, p.requester.as_deref())).await?)
@@ -1000,6 +1021,8 @@ impl Rpc {
     fn node_info(&self) -> NodeInfo {
         let c = &self.ctx;
         NodeInfo {
+            mirror_source: false,
+            mirror_target: false,
             transport: Some(c.config.get().transport.clone()),
             node_id: self.node_id(),
             name: c.config.get().node_name(),
@@ -1010,6 +1033,8 @@ impl Rpc {
             workspace_root: Some(c.workspace.root().to_string_lossy().into_owned()),
             workspace_roots: c.workspace.roots_info(),
             capabilities: NodeCapabilities {
+                mirror_source: false,
+                mirror_target: false,
                 workspace: true,
                 fs: true,
                 search: true,

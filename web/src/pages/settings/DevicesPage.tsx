@@ -14,7 +14,7 @@ import { Input } from '@/ui/Field'
 import { Card, Chip, Dot, SectionTitle, Skeleton } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 
-const KIND_ICON = { daemon: Server, web: Laptop, cli: Terminal, sdk: Terminal } as const
+const KIND_ICON = { daemon: Server, web: Laptop, cli: Terminal, sdk: Terminal, twin: Terminal, mirror: Terminal, unknown: Terminal } satisfies Record<ApiDevice['kind'], typeof Terminal>
 
 export function DevicesPage() {
   const { t, i18n } = useTranslation()
@@ -53,7 +53,7 @@ export function DevicesPage() {
   }
 
   const row = (d: ApiDevice, indent = false) => {
-    const Icon = KIND_ICON[d.kind]
+    const Icon = KIND_ICON[d.kind] ?? Terminal
     return (
       <Card key={d.id} className={`flex items-center gap-3 p-3 ${indent ? 'ml-6' : ''}`} testId="device-row">
         <Icon className="size-5 shrink-0 text-fg-subtle" aria-hidden />

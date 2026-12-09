@@ -17,7 +17,7 @@ export type ClearableRuleField = "project";
  * `todo.update` 的 `clear` 可以清空的可选字段。
  */
 export type ClearableTodoField = "project" | "due_ms" | "repeat";
-export type DeviceKind = ("daemon" | "web" | "cli" | "sdk") | "twin" | "unknown";
+export type DeviceKind = ("daemon" | "web" | "cli" | "sdk") | "twin" | "mirror" | "unknown";
 /**
  * 一项配置能不能被远程客户端改（ADR-43）。
  */
@@ -259,6 +259,7 @@ export type EnrollRejectReason =
   | "expired"
   | "invalid"
   | "twin_not_allowed"
+  | "mirror_not_allowed"
   | "unknown";
 /**
  * `EnrollReply.status`。
@@ -605,6 +606,92 @@ export type JudgeProblem = "no_key" | "agent_missing" | "agent_unsupported" | "u
  */
 export type Kind = "handshake" | "data" | "notify" | "control";
 /**
+ * 两端在开轮、取消和结束时传递的轮次标识。
+ */
+export type MirrorTurnId =
+  | {
+      /**
+       * B 随机生成的连接代，使用小写带连字符的 UUID 文本。接收方须校验格式。
+       */
+      generation: string;
+      /**
+       * 序号在这一代内从 1 递增。
+       */
+      sequence: number;
+      type: "user";
+    }
+  | {
+      marker: number;
+      type: "source";
+    };
+/**
+ * B → A，给模型的一个工具结果内容块。
+ */
+export type MirrorContent =
+  | {
+      text: string;
+      type: "text";
+    }
+  | {
+      data: string;
+      mime: string;
+      type: "image";
+    };
+/**
+ * A → B，一个源运行对项目节点可见的事件。
+ */
+export type MirrorEvent =
+  | {
+      event: Event;
+      type: "session";
+    }
+  | {
+      detail: PermissionDetail;
+      /**
+       * 可选的答复时限，单位为毫秒。
+       */
+      expires_in_ms?: number | null;
+      kind: PermissionKind;
+      options: PermissionOption[];
+      request_id: string;
+      title: string;
+      type: "permission";
+    }
+  | {
+      request_id: string;
+      type: "permission_withdrawn";
+    }
+  | {
+      marker: number;
+      type: "turn_started";
+    }
+  | {
+      reason: TurnDoneReason;
+      turn: MirrorTurnId;
+      type: "turn_done";
+      usage?: Usage | null;
+    }
+  | {
+      tasks: number;
+      type: "background";
+    }
+  | {
+      title: string;
+      type: "title";
+    }
+  | {
+      code?: number | null;
+      error?: string | null;
+      type: "exited";
+    }
+  | {
+      message: string;
+      type: "disconnected";
+    }
+  | {
+      type: "unknown";
+    };
+/**
  * 主人确认（节点口令）现在能不能用。
  */
 export type OwnerConfirmStatus = "ready" | "unset" | "untrusted";
@@ -661,6 +748,10 @@ export type SecurityEventKind =
   | "settings_changed"
   | "twin_linked"
   | "twin_unlinked"
+  | "mirror_source_linked"
+  | "mirror_source_unlinked"
+  | "mirror_target_linked"
+  | "mirror_target_unlinked"
   | "unknown";
 export type NotifyCategory =
   | ("permission_requested" | "turn_finished" | "error" | "session_idle")
@@ -1043,6 +1134,7 @@ export type ClearableTwinField = "agent" | "model" | "mode" | "unknown";
 export interface ProtocolSchema {
   agent_diagnose_params: AgentDiagnoseParams;
   agent_diagnose_result: AgentDiagnoseResult;
+  agent_host: AgentHost;
   agent_info: AgentInfo;
   agent_list_params: AgentListParams;
   agent_list_result: AgentListResult;
@@ -1093,6 +1185,39 @@ export interface ProtocolSchema {
   judge_info: JudgeInfo;
   kind: Kind;
   link_block: LinkBlock;
+  mirror_ack_params: MirrorAckParams;
+  mirror_agent: MirrorAgent;
+  mirror_agent_issue: MirrorAgentIssue;
+  mirror_attach_params: MirrorAttachParams;
+  mirror_attach_result: MirrorAttachResult;
+  mirror_call: MirrorCall;
+  mirror_call_cancel: MirrorCallCancel;
+  mirror_cancel_params: MirrorCancelParams;
+  mirror_content: MirrorContent;
+  mirror_context: MirrorContext;
+  mirror_decision: MirrorDecision;
+  mirror_event: MirrorEvent;
+  mirror_event_notice: MirrorEventNotice;
+  mirror_link: MirrorLink;
+  mirror_link_params: MirrorLinkParams;
+  mirror_links_result: MirrorLinksResult;
+  mirror_respond_params: MirrorRespondParams;
+  mirror_result_params: MirrorResultParams;
+  mirror_run_params: MirrorRunParams;
+  mirror_scope: MirrorScope;
+  mirror_scope_get_params: MirrorScopeGetParams;
+  mirror_scope_get_result: MirrorScopeGetResult;
+  mirror_scope_set_params: MirrorScopeSetParams;
+  mirror_send_params: MirrorSendParams;
+  mirror_set_settings_params: MirrorSetSettingsParams;
+  mirror_set_settings_result: MirrorSetSettingsResult;
+  mirror_settings: MirrorSettings;
+  mirror_spawn_params: MirrorSpawnParams;
+  mirror_spawn_result: MirrorSpawnResult;
+  mirror_status: MirrorStatus;
+  mirror_tool_spec: MirrorToolSpec;
+  mirror_turn_id: MirrorTurnId;
+  mirror_unlink_params: MirrorUnlinkParams;
   node_audit_params: NodeAuditParams;
   node_audit_result: NodeAuditResult;
   node_config_result: NodeConfigResult;
@@ -1111,6 +1236,7 @@ export interface ProtocolSchema {
   node_log_level: NodeLogLevel;
   node_logs_params: NodeLogsParams;
   node_logs_result: NodeLogsResult;
+  node_mirror_link_code_result: NodeMirrorLinkCodeResult;
   node_pair_begin_params: NodePairBeginParams;
   node_pair_begin_result: NodePairBeginResult;
   node_revoke_device_params: NodeRevokeDeviceParams;
@@ -1342,6 +1468,19 @@ export interface DiagnosticField {
   label: string;
   value: string;
 }
+/**
+ * 项目节点 B 在 agent.list 中标出的镜像源节点。
+ */
+export interface AgentHost {
+  /**
+   * 源节点的显示名。
+   */
+  name: string;
+  /**
+   * 源节点的设备 id。
+   */
+  node_id: string;
+}
 export interface AgentInfo {
   allow_custom_model?: boolean;
   capabilities?: AgentCapabilities;
@@ -1350,6 +1489,10 @@ export interface AgentInfo {
    */
   driver: string;
   enabled: boolean;
+  /**
+   * 镜像 agent 所在的源节点；本机 agent 省略。
+   */
+  host?: AgentHost | null;
   /**
    * adapter id：`claude-code`、`codex`、`antigravity`、`mock`、通用 ACP agent 用自己的名字。
    */
@@ -1387,6 +1530,10 @@ export interface AgentCapabilities {
    */
   interject: boolean;
   interrupt: boolean;
+  /**
+   * 其他节点可以镜像这个 agent。旧节点缺省为 false。
+   */
+  mirrorable?: boolean;
   /**
    * 能做一次性调用：不开会话、没有工具，给 `kind = "agent"` 的判断后端用（docs/spec/daemon.md § 25.1）。
    * 旧 daemon 没有这个字段，按 false。
@@ -2100,6 +2247,535 @@ export interface JudgeBackendInfo {
    */
   timeout_ms?: number | null;
 }
+/**
+ * B → A，累计确认同一运行的事件、调用和撤回。
+ */
+export interface MirrorAckParams {
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+  /**
+   * 已连续收到的最后一个序号。mirror.event、mirror.call、mirror.call_cancel 共用序号，每个运行从 1 递增。
+   */
+  seq: number;
+}
+/**
+ * A → B，源节点公开的一个镜像 agent。
+ */
+export interface MirrorAgent {
+  /**
+   * 是否支持用户直接指定模型。
+   */
+  allow_custom_model: boolean;
+  /**
+   * A 上的 agent 标识。
+   */
+  id: string;
+  /**
+   * 不可用的原因。
+   */
+  issue?: MirrorAgentIssue | null;
+  /**
+   * 显示名称。
+   */
+  label: string;
+  /**
+   * 模型、思考等级及缺省值。
+   */
+  models: ModelInfo[];
+  /**
+   * 当前可用性。
+   */
+  status: AgentStatus;
+  /**
+   * 安装版本。
+   */
+  version?: string | null;
+}
+/**
+ * A → B，镜像 agent 不可用的原因。
+ */
+export interface MirrorAgentIssue {
+  /**
+   * 稳定的原因码。
+   */
+  code: string;
+  /**
+   * 显示给用户的说明。
+   */
+  message: string;
+}
+/**
+ * B → A，重连后订阅同一运行并请求补发。
+ */
+export interface MirrorAttachParams {
+  /**
+   * B 已连续收到的最后一个序号。mirror.event、mirror.call、mirror.call_cancel 共用序号，每个运行从 1 递增。
+   * 0 表示从头补发。
+   */
+  after_seq: number;
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+}
+/**
+ * A → B，告知断线期间的消息能否完整补发。
+ */
+export interface MirrorAttachResult {
+  /**
+   * 为真表示无法补齐，B 需要中断会话。
+   */
+  gap: boolean;
+}
+/**
+ * A → B，mirror.call 通知，请求在项目节点执行工作区工具。
+ */
+export interface MirrorCall {
+  /**
+   * A 分配的调用标识，在本运行内唯一。
+   */
+  call_id: string;
+  /**
+   * 给工具的完整 JSON 参数。
+   */
+  input: unknown;
+  /**
+   * 子代理所属的父调用标识。
+   */
+  parent_tool_use_id?: string | null;
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+  /**
+   * 本运行中 mirror.event、mirror.call、mirror.call_cancel 共用的序号，从 1 递增。
+   */
+  seq: number;
+  /**
+   * 工作区工具名。
+   */
+  tool: string;
+  /**
+   * 模型给出的工具调用标识。
+   */
+  tool_use_id?: string | null;
+}
+/**
+ * A → B，撤回指定工作区调用。
+ */
+export interface MirrorCallCancel {
+  /**
+   * A 分配的调用标识，在本运行内唯一。
+   */
+  call_id: string;
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+  /**
+   * 本运行中 mirror.event、mirror.call、mirror.call_cancel 共用的序号，从 1 递增。
+   */
+  seq: number;
+}
+/**
+ * B → A，取消指定轮次。
+ */
+export interface MirrorCancelParams {
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+  /**
+   * 要操作的轮次及其发起方。
+   */
+  turn: MirrorTurnId;
+}
+/**
+ * B → A，每次启动或续接时从项目重新收集的上下文。
+ */
+export interface MirrorContext {
+  /**
+   * 项目根目录的 AGENTS.md。
+   */
+  agents_md?: string | null;
+  /**
+   * 项目根目录的 CLAUDE.md。
+   */
+  claude_md?: string | null;
+  /**
+   * 工作目录和所在机器的说明。
+   */
+  environment: string;
+  /**
+   * 本会话追加的系统提示。
+   */
+  system_prompt_append?: string | null;
+}
+/**
+ * B → A，对源 agent 提问的答复，与 permission.respond 的答复字段相同。
+ */
+export interface MirrorDecision {
+  /**
+   * 按问题 id 索引的表单答案。
+   */
+  answers?: {
+    [k: string]: unknown;
+  } | null;
+  /**
+   * 附给 agent 的说明。
+   */
+  message?: string | null;
+  /**
+   * 所选选项 id。
+   */
+  option_id?: string | null;
+}
+/**
+ * A → B，mirror.event 通知，与工作区调用和撤回按序交付。
+ */
+export interface MirrorEventNotice {
+  /**
+   * 源发出的事件。
+   */
+  event: MirrorEvent;
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+  /**
+   * 本运行中 mirror.event、mirror.call、mirror.call_cancel 共用的序号，从 1 递增。
+   */
+  seq: number;
+}
+/**
+ * B → 人的客户端，描述项目节点到一个源节点的连接。
+ */
+export interface MirrorLink {
+  /**
+   * 源节点的静态公钥指纹。
+   */
+  fingerprint: string;
+  /**
+   * 源节点显示名。
+   */
+  name: string;
+  /**
+   * 源节点 A 的设备 id。
+   */
+  node_id: string;
+  /**
+   * B 当前是否连着 A。
+   */
+  online: boolean;
+  /**
+   * 配对时的 Unix 毫秒时间。
+   */
+  paired_ms: number;
+  /**
+   * 上一次收到的 mirror.status，尚未取到时省略。
+   */
+  status?: MirrorStatus | null;
+}
+/**
+ * A → B，mirror.status 返回本连接能使用的 agent 和额度。
+ */
+export interface MirrorStatus {
+  /**
+   * 范围内可镜像的 agent。
+   */
+  agents: MirrorAgent[];
+  /**
+   * A 的镜像源总开关。
+   */
+  enabled: boolean;
+  /**
+   * 源节点的显示名。
+   */
+  name: string;
+  /**
+   * 是否暂停这条连接。
+   */
+  paused: boolean;
+  /**
+   * 可再启动的并发运行数。
+   */
+  remaining_runs: number;
+  /**
+   * 本地日内还可开启的用户轮数。
+   */
+  remaining_turns: number;
+}
+/**
+ * 人的客户端 → B，用 A 签发的短码建立镜像连接。
+ */
+export interface MirrorLinkParams {
+  /**
+   * 源节点签发的镜像短码。
+   */
+  code: string;
+  /**
+   * 主人确认用的 B 的节点口令，本机调用可省略。
+   */
+  confirm?: string | null;
+  /**
+   * 源节点 A 的设备 id。
+   */
+  node_id: string;
+}
+/**
+ * B → 人的客户端，返回曾建立且尚未忘掉的连接。
+ */
+export interface MirrorLinksResult {
+  /**
+   * 已配对的源节点列表。
+   */
+  links: MirrorLink[];
+}
+/**
+ * B → A，答复源 agent 的提问。
+ */
+export interface MirrorRespondParams {
+  /**
+   * 用户选择和表单答案。
+   */
+  decision: MirrorDecision;
+  /**
+   * A 分配的提问标识。
+   */
+  request_id: string;
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+}
+/**
+ * B → A，交付一次工作区工具调用的结果。
+ */
+export interface MirrorResultParams {
+  /**
+   * A 分配的调用标识，在本运行内唯一。
+   */
+  call_id: string;
+  /**
+   * 按原顺序返回的文本和图片。
+   */
+  content: MirrorContent[];
+  /**
+   * 工具执行是否失败。
+   */
+  is_error: boolean;
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+}
+/**
+ * B → A，shutdown 停止进程并保留记录，forget 删除运行记录。
+ */
+export interface MirrorRunParams {
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+}
+/**
+ * A → 人的客户端，源节点对单个镜像设备开放的范围。
+ */
+export interface MirrorScope {
+  /**
+   * 允许镜像的 agent id；空列表不开放任何 agent。
+   */
+  agents: string[];
+  /**
+   * 源节点每个本地日接受的用户轮数上限。
+   */
+  daily_turns: number;
+  /**
+   * 同时进行的运行数上限。
+   */
+  max_runs: number;
+  /**
+   * 允许的模型 id；空列表允许范围内 agent 的全部模型。
+   */
+  models: string[];
+  /**
+   * 是否暂停这条连接。
+   */
+  paused: boolean;
+}
+/**
+ * 人的客户端 → A，读取这台设备的范围和用量。
+ */
+export interface MirrorScopeGetParams {
+  /**
+   * 镜像设备 B 的设备 id。
+   */
+  requester: string;
+}
+/**
+ * A → 人的客户端，返回范围和今天的用量。
+ */
+export interface MirrorScopeGetResult {
+  /**
+   * 连接目前的范围。
+   */
+  scope: MirrorScope;
+  /**
+   * 源节点本地日内这台设备已使用的轮数。
+   */
+  used_turns: number;
+}
+/**
+ * 人的客户端 → A，仅修改请求中出现的字段，空列表清除相应名单。
+ */
+export interface MirrorScopeSetParams {
+  /**
+   * 允许镜像的 agent id；空列表不开放任何 agent。
+   */
+  agents?: string[] | null;
+  /**
+   * 源节点每个本地日接受的用户轮数上限。
+   */
+  daily_turns?: number | null;
+  /**
+   * 同时进行的运行数上限。
+   */
+  max_runs?: number | null;
+  /**
+   * 允许的模型 id；空列表允许范围内 agent 的全部模型。
+   */
+  models?: string[] | null;
+  /**
+   * 是否暂停这条连接。
+   */
+  paused?: boolean | null;
+  /**
+   * 镜像设备 B 的设备 id。
+   */
+  requester: string;
+}
+/**
+ * B → A，发送用户消息并开启一个 B 分配的轮次。
+ */
+export interface MirrorSendParams {
+  /**
+   * B 的用户消息标识。
+   */
+  message_id: string;
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+  /**
+   * 用户消息的文字。
+   */
+  text: string;
+  /**
+   * B 分配的 User 轮次标识，结束时原样回传。
+   */
+  turn: MirrorTurnId;
+}
+/**
+ * B → A，修改这个运行的设置。
+ */
+export interface MirrorSetSettingsParams {
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+  /**
+   * 交给源 agent 的模型和思考等级。
+   */
+  settings: MirrorSettings;
+}
+/**
+ * B → A，启动或修改运行时使用的设置。
+ */
+export interface MirrorSettings {
+  /**
+   * 模型 id，省略时使用源的缺省模型。
+   */
+  model?: string | null;
+  /**
+   * 思考等级，省略时使用模型的缺省等级。
+   */
+  thinking?: string | null;
+}
+/**
+ * A → B，mirror.set_settings 的结果。
+ */
+export interface MirrorSetSettingsResult {
+  /**
+   * 新设置是否需要重启进程才能生效。
+   */
+  restart_required: boolean;
+}
+/**
+ * B → A，启动或续接指定运行。
+ */
+export interface MirrorSpawnParams {
+  /**
+   * A 上的 agent 标识。
+   */
+  agent: string;
+  /**
+   * B 当前的项目上下文。
+   */
+  context: MirrorContext;
+  /**
+   * B 生成的运行 UUID，续接时沿用。
+   */
+  run_id: string;
+  /**
+   * 交给源 agent 的模型和思考等级。
+   */
+  settings: MirrorSettings;
+  /**
+   * B 提供的工具表。
+   */
+  tools: MirrorToolSpec[];
+}
+/**
+ * B → A，提供给模型的一个工作区工具。
+ */
+export interface MirrorToolSpec {
+  /**
+   * 模型可见的用法说明。
+   */
+  description: string;
+  /**
+   * 工具参数的 JSON Schema。
+   */
+  input_schema: unknown;
+  /**
+   * 工具名。
+   */
+  name: string;
+  /**
+   * 是否只读。
+   */
+  read_only: boolean;
+}
+/**
+ * A → B，mirror.spawn 的结果。
+ */
+export interface MirrorSpawnResult {
+  /**
+   * 是否续接了已有对话。
+   */
+  resumed: boolean;
+}
+/**
+ * 人的客户端 → B，忘掉到指定源节点的连接。
+ */
+export interface MirrorUnlinkParams {
+  /**
+   * 源节点 A 的设备 id。
+   */
+  node_id: string;
+}
 export interface NodeAuditParams {
   device_id?: string | null;
   limit?: number | null;
@@ -2253,6 +2929,14 @@ export interface NodeInfo {
    * 判断后端的脱敏状态。
    */
   judge?: JudgeInfo | null;
+  /**
+   * 当前已开启作为镜像源提供 agent。
+   */
+  mirror_source?: boolean;
+  /**
+   * 当前已开启使用其他节点的镜像 agent。
+   */
+  mirror_target?: boolean;
   name: string;
   node_id: string;
   platform: string;
@@ -2320,6 +3004,14 @@ export interface NodeCapabilities {
    * 旧 daemon 没有这个字段，读作 false。
    */
   judge_backends?: boolean;
+  /**
+   * 该版本支持作为镜像源提供 agent。
+   */
+  mirror_source?: boolean;
+  /**
+   * 该版本支持使用其他节点的镜像 agent。
+   */
+  mirror_target?: boolean;
   /**
    * 支持 dev server 预览（`preview.*`，ADR-39），且节点配置 `preview.enabled = true`。
    */
@@ -2513,6 +3205,19 @@ export interface NodeLogsResult {
    * 还有更早的行没有返回（行数到了上限，或扫描的日志量到了上限）。
    */
   truncated: boolean;
+}
+/**
+ * A → 人的客户端，开一条只接受镜像设备的短码。
+ */
+export interface NodeMirrorLinkCodeResult {
+  /**
+   * 镜像配对短码。
+   */
+  code: string;
+  /**
+   * 短码过期的 Unix 毫秒时间。
+   */
+  expires_ms: number;
 }
 export interface NodePairBeginParams {
   /**

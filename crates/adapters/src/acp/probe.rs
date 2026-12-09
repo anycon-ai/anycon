@@ -79,6 +79,7 @@ fn capabilities(caps: &AgentCaps, profile: Profile) -> AgentCapabilities {
         rewind_files: false,
         // 通用 ACP 没有系统提示的入口；Antigravity 只在握手明确声明时支持
         system_prompt: profile.supports_append(caps),
+        mirrorable: false,
         oneshot: false,
     }
 }
@@ -103,6 +104,7 @@ pub struct ProbeReport {
 
 fn base_info(ctx: &ProbeContext, id: &str, label: &str) -> AgentInfo {
     AgentInfo {
+        host: None,
         id: id.to_string(),
         label: label.to_string(),
         driver: Profile::for_id(id).driver().to_string(),

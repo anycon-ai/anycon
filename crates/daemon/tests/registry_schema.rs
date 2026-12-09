@@ -28,6 +28,23 @@ const T: Duration = Duration::from_secs(10);
 
 /// 没有在这里调用的请求方法，以及为什么。
 const NOT_CALLED: &[(&str, &str)] = &[
+    (methods::NODE_MIRROR_LINK_CODE, "mirror RPC not implemented"),
+    (methods::MIRROR_STATUS, "mirror RPC not implemented"),
+    (methods::MIRROR_SPAWN, "mirror RPC not implemented"),
+    (methods::MIRROR_SEND, "mirror RPC not implemented"),
+    (methods::MIRROR_RESPOND, "mirror RPC not implemented"),
+    (methods::MIRROR_CANCEL, "mirror RPC not implemented"),
+    (methods::MIRROR_SET_SETTINGS, "mirror RPC not implemented"),
+    (methods::MIRROR_SHUTDOWN, "mirror RPC not implemented"),
+    (methods::MIRROR_FORGET, "mirror RPC not implemented"),
+    (methods::MIRROR_ATTACH, "mirror RPC not implemented"),
+    (methods::MIRROR_ACK, "mirror RPC not implemented"),
+    (methods::MIRROR_RESULT, "mirror RPC not implemented"),
+    (methods::MIRROR_SCOPE_GET, "mirror RPC not implemented"),
+    (methods::MIRROR_SCOPE_SET, "mirror RPC not implemented"),
+    (methods::MIRROR_LINK, "mirror RPC not implemented"),
+    (methods::MIRROR_LINKS, "mirror RPC not implemented"),
+    (methods::MIRROR_UNLINK, "mirror RPC not implemented"),
     (
         methods::NODE_PAIR_BEGIN,
         "needs a hub connection; tests/hub_flow.rs validates its result against NodePairBeginResult (`first_pairing_issues_a_device_token_and_then_ik_rpc_works`)",
@@ -758,4 +775,23 @@ async fn walk_twin(w: &mut Walk<'_>) {
     let status = w.call(methods::TWIN_PEER_STATUS, json!({})).await;
     assert_eq!(status["projects"], json!(["todoproj"]));
     w.c = human;
+}
+
+#[tokio::test]
+async fn mirror_requests_report_not_implemented() {
+    let td = TestDaemon::start().await;
+    let mut client = td.local_cli_client();
+    let info: Value = client.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
+    for key in ["mirror_source", "mirror_target"] {
+        assert_eq!(info[key], false);
+        assert_eq!(info["capabilities"][key], false);
+    }
+    for spec in REGISTRY.iter().filter(|s| {
+        s.direction == Direction::Request && (s.name.starts_with("mirror.") || s.name == methods::NODE_MIRROR_LINK_CODE)
+    }) {
+        let e = client.call::<Value>(&td, spec.name, json!({})).await.unwrap_err();
+        assert_eq!(e.stable_code(), Some(anycon_protocol::ErrorCode::Unsupported), "{}", spec.name);
+        assert_eq!(e.data.and_then(|d| d.reason).as_deref(), Some("not_implemented"), "{}", spec.name);
+    }
+    td.shutdown().await;
 }

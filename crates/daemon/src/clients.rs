@@ -37,6 +37,11 @@ impl Caller {
         crate::twin_device::is_twin_device(self)
     }
 
+    /// 经 hub 来的镜像设备（另一个节点使用的 `DeviceKind::Mirror` 身份）。
+    pub fn is_mirror_device(&self) -> bool {
+        crate::mirror::is_mirror_device(self)
+    }
+
     pub fn is_twin(&self) -> bool {
         self.local && self.kind == DeviceKind::Daemon && self.device_name == "twin"
     }
@@ -126,11 +131,14 @@ impl ClientHandle {
         true
     }
 
-    /// 送一条通知给这个客户端。**所有通知都经这里**（`broadcast`、`to_watchers`、导出的进度），所以对 Twin 设备的推送过滤
-    /// 在这里做一次：不在 [`crate::twin_device::PUSHED`] 里的、或不是它自己的项和会话的，不送。
+    /// 送一条通知给这个客户端。**所有通知都经这里**（`broadcast`、`to_watchers`、导出的进度）。
+    /// 镜像设备暂时收不到通知。Twin 设备只收 [`crate::twin_device::PUSHED`] 里自己的项和会话的通知。
     pub fn notify(&self, n: &RpcNotification) {
         let twin_device = {
             let c = self.caller.read().unwrap_or_else(|e| e.into_inner());
+            if c.is_mirror_device() {
+                return;
+            }
             c.is_twin_device().then(|| c.device_id.clone())
         };
         if let Some(device) = twin_device {

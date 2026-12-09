@@ -7,6 +7,12 @@ use crate::{DeviceId, DeviceKind, TimestampMs};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NodeCapabilities {
+    /// 该版本支持作为镜像源提供 agent。
+    #[serde(default)]
+    pub mirror_source: bool,
+    /// 该版本支持使用其他节点的镜像 agent。
+    #[serde(default)]
+    pub mirror_target: bool,
     /// 有 workspace（文件夹即项目）。SDK 节点可能没有。
     pub workspace: bool,
     pub fs: bool,
@@ -140,6 +146,12 @@ impl NodeTransportSettings {
 /// `node.info` 结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NodeInfo {
+    /// 当前已开启作为镜像源提供 agent。
+    #[serde(default)]
+    pub mirror_source: bool,
+    /// 当前已开启使用其他节点的镜像 agent。
+    #[serde(default)]
+    pub mirror_target: bool,
     /// 当前 RPC 压缩设置；客户端按它决定发送方式，未知时使用默认值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<NodeTransportSettings>,
@@ -628,9 +640,14 @@ mod tests {
 
     #[test]
     fn node_info_transport_is_optional_and_roundtrips() {
-        let base = json!({"node_id":"node", "name":"node", "version":"test", "protocol_version":1,
+        let mut base = json!({"node_id":"node", "name":"node", "version":"test", "protocol_version":1,
             "platform":"test", "capabilities": NodeCapabilities::default(), "started_at_ms":0});
+        let caps = base["capabilities"].as_object_mut().unwrap();
+        caps.remove("mirror_source");
+        caps.remove("mirror_target");
         let mut info: NodeInfo = serde_json::from_value(base).unwrap();
+        assert!(!info.mirror_source && !info.mirror_target);
+        assert!(!info.capabilities.mirror_source && !info.capabilities.mirror_target);
         assert!(info.transport.is_none());
         assert!(serde_json::to_value(&info).unwrap().get("transport").is_none());
         info.transport = Some(NodeTransportSettings::default());

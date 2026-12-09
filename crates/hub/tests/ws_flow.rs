@@ -766,6 +766,45 @@ async fn over_the_envelope_rate_is_handed_back_with_one_rate_limited_notice_per_
     assert_eq!(returned, sent[k..].to_vec(), "everything else was handed back, in order");
 }
 
+#[tokio::test]
+async fn authenticated_byte_budget_uses_the_stored_device_kind() {
+    let hub = TestHub::start_with(|c| {
+        c.limits.client_bytes_per_min = 1024;
+        c.limits.daemon_bytes_per_min = 4096;
+    })
+    .await;
+    let node = hub.seed_device(DeviceKind::Daemon, "node").await;
+    let mut receiver = FakeDevice::connect(&hub, Some(&node.token), DeviceKind::Daemon, "node").await;
+
+    for (stored, reported, daemon_budget) in [
+        (DeviceKind::Web, DeviceKind::Mirror, false),
+        (DeviceKind::Web, DeviceKind::Daemon, false),
+        (DeviceKind::Mirror, DeviceKind::Web, true),
+        (DeviceKind::Daemon, DeviceKind::Cli, true),
+    ] {
+        let dev = hub.seed_device(stored, "sender").await;
+        hub.pair_live(&node, &dev).await;
+        let mut sender = FakeDevice::connect(&hub, Some(&dev.token), reported, "sender").await;
+        assert_eq!(sender.id, dev.id);
+        assert!(matches!(receiver.recv_control().await, Control::PeerOnline { device } if device == dev.id));
+
+        let first = sender.send_env(&node.id, Kind::Data, body_of(900, 1)).await;
+        let second = sender.send_env(&node.id, Kind::Data, body_of(900, 2)).await;
+        assert_eq!(receiver.recv_env().await.seq, first);
+        if daemon_budget {
+            assert_eq!(receiver.recv_env().await.seq, second);
+        } else {
+            assert!(matches!(sender.recv_control().await, Control::RateLimited { .. }), "{stored:?} as {reported:?}");
+            assert!(
+                matches!(sender.recv_control().await, Control::Backpressure { to, seq } if to == node.id && seq == second)
+            );
+            receiver.expect_silence(SHORT).await;
+        }
+        drop(sender);
+        assert!(matches!(receiver.recv_control().await, Control::PeerOffline { device } if device == dev.id));
+    }
+}
+
 /// 超过 `max(2 × ANYCON_MAX_ENVELOPE_BYTES, 64 KiB)` 的帧在 WebSocket 层就被拒绝（`max_message_size`），连接被关闭——
 /// 在上限和这个硬上限之间的帧才会收到 `Dropped { too_large }`。这是有意的策略：正常客户端按 ≤ 200 KiB 分片，永远到不了这里。
 #[tokio::test]
@@ -1311,50 +1350,59 @@ async fn permanent_host_with_tokenless_joiner_and_no_cookie_still_joins_the_host
 
 #[tokio::test]
 async fn a_twin_device_pairs_authenticates_routes_and_is_revoked_like_any_other_device() {
+    check_service_device(DeviceKind::Twin, "twin").await;
+}
+
+#[tokio::test]
+async fn a_mirror_device_pairs_authenticates_routes_and_is_revoked_like_any_other_device() {
+    check_service_device(DeviceKind::Mirror, "mirror").await;
+}
+
+async fn check_service_device(kind: DeviceKind, name: &str) {
     let hub = TestHub::start().await;
     let cookie = hub.login_admin().await;
     let b = hub.seed_device(DeviceKind::Daemon, "b").await;
     let mut node = FakeDevice::connect(&hub, Some(&b.token), DeviceKind::Daemon, "b").await;
 
-    // 没有身份的临时连接以 `twin` 种类走短码配对，归入 host 的账号
+    // 没有身份的临时连接以自报种类走短码配对，归入 host 的账号
     let (_, match_id) = new_code();
     node.pair_begin(&match_id).await;
-    let mut twin = FakeDevice::connect(&hub, None, DeviceKind::Twin, "a-twin").await;
-    twin.send_control(&Control::PairJoin { match_id }).await;
-    expect_matched(&mut node, &mut twin).await;
-    let temp = twin.id.clone();
-    twin.send_control(&Control::PairConfirm { peer: b.id.clone() }).await;
+    let mut peer = FakeDevice::connect(&hub, None, kind, name).await;
+    peer.send_control(&Control::PairJoin { match_id }).await;
+    expect_matched(&mut node, &mut peer).await;
+    let temp = peer.id.clone();
+    peer.send_control(&Control::PairConfirm { peer: b.id.clone() }).await;
     node.send_control(&Control::PairConfirm { peer: temp }).await;
-    let (twin_id, token) = match twin.recv_control().await {
+    let (device_id, token) = match peer.recv_control().await {
         Control::PairDone { device_id: Some(id), device_token: Some(t), .. } => (id, t),
         other => panic!("{other:?}"),
     };
-    let device = hub.handle.store().get_device(&twin_id).await.unwrap().unwrap();
-    assert_eq!((device.kind, device.account_id.as_str()), (DeviceKind::Twin, hub.admin_account_id().as_str()));
-    assert!(hub.handle.store().is_paired(&b.id, &twin_id).await.unwrap());
+    let device = hub.handle.store().get_device(&device_id).await.unwrap().unwrap();
+    assert_eq!((device.kind, device.account_id.as_str()), (kind, hub.admin_account_id().as_str()));
+    assert!(hub.handle.store().is_paired(&b.id, &device_id).await.unwrap());
 
     // 设备列表里显示种类
     let listed: Value = hub.get("/api/devices", &cookie).await.json().await.unwrap();
-    let entry = listed.as_array().unwrap().iter().find(|d| d["id"] == twin_id).unwrap();
-    assert_eq!(entry["kind"], "twin");
+    let entry = listed.as_array().unwrap().iter().find(|d| d["id"] == device_id).unwrap();
+    assert_eq!(entry["kind"], name);
     assert_eq!(entry["paired_with"], json!([b.id]));
-    drop(twin);
+    drop(peer);
 
     // 用 device token 重新认证，和节点互相路由
-    let mut again = FakeDevice::connect(&hub, Some(&token), DeviceKind::Twin, "a-twin").await;
-    assert_eq!((again.id.as_str(), again.peers_online.as_slice()), (twin_id.as_str(), [b.id.clone()].as_slice()));
+    let mut again = FakeDevice::connect(&hub, Some(&token), kind, name).await;
+    assert_eq!((again.id.as_str(), again.peers_online.as_slice()), (device_id.as_str(), [b.id.clone()].as_slice()));
     node.drain_controls(SHORT).await;
     again.send_env(&b.id, Kind::Data, vec![1, 2]).await;
     let got = node.recv_env().await;
-    assert_eq!((got.from, got.body), (twin_id.clone(), vec![1, 2]));
+    assert_eq!((got.from, got.body), (device_id.clone(), vec![1, 2]));
 
     // 吊销：和别的设备一样断开、删配对、置 revoked
-    node.send_control(&Control::Revoke { device: twin_id.clone() }).await;
+    node.send_control(&Control::Revoke { device: device_id.clone() }).await;
     assert_eq!(again.expect_close().await, Some(4004));
-    assert!(hub.handle.store().get_device(&twin_id).await.unwrap().unwrap().revoked_at_ms.is_some());
-    assert!(!hub.handle.store().is_paired(&b.id, &twin_id).await.unwrap());
+    assert!(hub.handle.store().get_device(&device_id).await.unwrap().unwrap().revoked_at_ms.is_some());
+    assert!(!hub.handle.store().is_paired(&b.id, &device_id).await.unwrap());
     let mut late = FakeDevice::open_with(&hub.ws_url(), &[]).await.unwrap();
-    late.send_auth(Some(&token), DeviceKind::Twin, "a-twin").await;
+    late.send_auth(Some(&token), kind, name).await;
     assert!(matches!(late.recv_control().await, Control::AuthFail { reason: AuthFailReason::Revoked }));
 }
 

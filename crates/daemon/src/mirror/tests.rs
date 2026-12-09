@@ -321,7 +321,7 @@ async fn saturated_channels_drain_before_turn_done_and_cancel_returns_without_a_
 #[tokio::test]
 async fn spawn_collects_fresh_bounded_context_and_rejects_invalid_modes_and_forks() {
     let f = Fixture::new();
-    let root = f.dir.path();
+    let root = crate::sys::canonicalize(f.dir.path()).unwrap();
     std::fs::write(root.join("CLAUDE.md"), "界".repeat(20000)).unwrap();
     std::fs::write(root.join("AGENTS.md"), "instructions").unwrap();
     let mut req = f.req().await;
@@ -378,6 +378,8 @@ async fn probe_reports_availability_models_and_local_capabilities() {
     let info = f.adapter.probe(&ctx).await;
     assert_eq!(info.id, "agent@node");
     assert_eq!(info.label, format!("Agent · {}", "源".repeat(64)));
+    assert_eq!(info.host, Some(anycon_protocol::AgentHost { node_id: "node".into(), name: "源".repeat(64) }));
+    assert!(!info.capabilities.mirrorable);
     assert_eq!(info.status, AgentStatus::Ready);
     assert_eq!(info.models, [model]);
     assert_eq!(info.modes, crate::wstools::policy::modes());

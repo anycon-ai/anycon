@@ -1160,11 +1160,11 @@ mod tests {
             // 第一次打开文件是预览，第二次是已取得写锁的执行线程。
             let opened = Arc::new(tokio::sync::Notify::new());
             let signal = opened.clone();
-            let previews = AtomicBool::new(false);
+            let opens = std::sync::atomic::AtomicUsize::new(0);
             let (release, wait) = std::sync::mpsc::channel();
             let wait = Mutex::new(wait);
             let hook = crate::fsopen::add_after_open_hook(Box::new(move |p| {
-                if p == target && previews.swap(true, Ordering::Relaxed) {
+                if p == target && opens.fetch_add(1, Ordering::Relaxed) == 1 {
                     signal.notify_one();
                     wait.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
                 }

@@ -238,6 +238,7 @@ impl Agents {
 
     fn placeholder(&self, a: &dyn Adapter, status: AgentStatus) -> AgentInfo {
         AgentInfo {
+            host: None,
             id: a.id().to_string(),
             label: a.label().to_string(),
             driver: a.driver().to_string(),
@@ -1483,6 +1484,7 @@ mod tests {
     fn a_text_option_with_choices_accepts_any_string_up_to_the_limit() {
         use anycon_protocol::{Choice, ConfigOption, ConfigOptionKind};
         let mut info = AgentInfo {
+            host: None,
             id: "x".into(),
             label: "x".into(),
             driver: "x".into(),
@@ -1518,6 +1520,7 @@ mod tests {
     #[test]
     fn merge_settings_clear_list_resets_named_fields_after_the_merge() {
         let info = AgentInfo {
+            host: None,
             id: "x".into(),
             label: "x".into(),
             driver: "x".into(),

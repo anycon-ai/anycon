@@ -20,3 +20,26 @@ pub use gate::ToolGate;
 
 #[cfg(test)]
 mod tests;
+
+/// 镜像协议已登记，运行和连接处理尚未启用。
+pub(crate) fn not_implemented() -> anycon_protocol::RpcError {
+    crate::worktree::err_reason(
+        anycon_protocol::ErrorCode::Unsupported,
+        "mirror connections are not implemented",
+        "not_implemented",
+    )
+}
+
+/// 以镜像设备身份连接的远端调用方（docs/spec/daemon.md § 28.3）。
+pub(crate) fn is_mirror_device(caller: &crate::clients::Caller) -> bool {
+    !caller.local && caller.kind == anycon_protocol::DeviceKind::Mirror
+}
+
+/// 镜像设备无权调用此方法。
+pub(crate) fn mirror_device_forbidden() -> anycon_protocol::RpcError {
+    crate::worktree::err_reason(
+        anycon_protocol::ErrorCode::Forbidden,
+        "method is not available to mirror devices",
+        "mirror_device",
+    )
+}

@@ -13,7 +13,7 @@ import { toast } from '@/stores/ui'
 import { rpc } from '@/transport/instance'
 import i18n from '@/i18n'
 
-const KINDS: ReadonlySet<string> = new Set<SecurityEventKind>(['device_enrolled', 'password_failures', 'password_locked', 'password_changed', 'settings_changed', 'twin_linked', 'twin_unlinked'])
+const KINDS: ReadonlySet<string> = new Set<SecurityEventKind>(['device_enrolled', 'password_failures', 'password_locked', 'password_changed', 'settings_changed', 'twin_linked', 'twin_unlinked', 'mirror_source_linked', 'mirror_source_unlinked', 'mirror_target_linked', 'mirror_target_unlinked'])
 
 export function parseSecurityEvent(v: unknown): NodeSecurityEvent | null {
   if (typeof v !== 'object' || v === null) return null
@@ -60,7 +60,11 @@ export function securityText(t: TFunction, ev: NodeSecurityEvent, ctx: SecurityT
       return t('security.twinLinked', { node, device: cleanHintText(ev.device_name) || t('security.unknownDevice'), who: who(t, ev.by_device, ctx) })
     case 'twin_unlinked':
       return t('security.twinUnlinked', { node, device: cleanHintText(ev.device_name) || t('security.unknownDevice'), who: who(t, ev.by_device, ctx) })
-    // 更新的 daemon 的事件种类：`parseSecurityEvent` 已经丢掉了它，这里只让匹配完整
+    // 镜像连接暂时沿用通用的安全事件文案。
+    case 'mirror_source_linked':
+    case 'mirror_source_unlinked':
+    case 'mirror_target_linked':
+    case 'mirror_target_unlinked':
     case 'unknown':
       return t('security.unknownEvent', { node })
   }

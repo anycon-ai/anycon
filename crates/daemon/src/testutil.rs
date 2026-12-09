@@ -286,6 +286,7 @@ impl FakeAdapter {
         let status = *self.status.lock().unwrap();
         let resume = self.resume_supported.load(Ordering::SeqCst);
         let mut info = AgentInfo {
+            host: None,
             id: self.id.to_string(),
             label: "Fake Agent".into(),
             driver: self.driver.lock().unwrap().to_string(),
@@ -312,6 +313,7 @@ impl FakeAdapter {
                 fork: self.fork_supported.load(Ordering::SeqCst),
                 import: self.import_supported.load(Ordering::SeqCst),
                 system_prompt: self.system_prompt.load(Ordering::SeqCst),
+                mirrorable: false,
                 oneshot: self.oneshot.load(Ordering::SeqCst),
             },
             probed_at_ms: crate::util::now_ms(),

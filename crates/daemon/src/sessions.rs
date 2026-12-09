@@ -17,7 +17,7 @@
 //! 反过来就是死锁）。`promote` 因此是三步：会话锁里检查并标 `promoting`、释放锁后改名（取 `ns_lock`）、再加锁写回。
 //!
 //! **worktree（ADR-34）沿用同一个三步写法**：`git` 操作（建 / 删 worktree、同步 base、查状态…）一律不在会话锁里跑——会话锁里只
-//! 做检查、标 `wt_busy`（挡住并发的 `send` / 归档 / 同步）、读写 `St.wt`，释放锁后再跑 git，最后重新加锁写回结果并发事件。
+//! 做检查、标 worktree 的忙标记（挡住并发的 `send` / 归档 / 同步）、读写 `St.wt` 里的共享状态，释放锁后再跑 git，最后重新加锁写回结果并发事件。
 //! 因此不会持着会话锁去取 `ns_lock`（`git` 子进程不碰 `ns_lock`；项目解析 `project_path` / `project_loc` 不取 `ns_lock`）。
 //! worktree 相关的实现在子模块 `wt`。
 
@@ -62,6 +62,7 @@ mod read_file;
 mod rewind;
 pub(crate) use rewind::rewind_notice;
 mod wt;
+mod wt_cell;
 
 use wt::archived_error;
 pub(crate) use wt::{COUNT_BYTES_MAX, COUNT_TIME_MAX};
@@ -262,10 +263,12 @@ struct St {
     closing: Option<ClosingFut>,
     /// 每个工具调用的 `tool_output_delta` 转发预算（64 KiB 累计）。
     delta_budgets: HashMap<String, limits::DeltaBudget>,
-    /// 会话的 worktree（`worktrees` 表那一行的内存副本；改它就要写透到库里）。
-    wt: Option<WorktreeRow>,
-    /// 正在跑的 worktree 操作（git 不在会话锁里跑，靠它挡住并发的 `send` / 归档 / 同步）。
-    wt_busy: Option<WtBusy>,
+    /// 会话的 worktree 共享状态（`worktrees` 表那一行的内存副本和正在跑的 worktree 操作）；改行就要写透到库里。
+    /// 经 [`St::wt_row`] / [`St::wt_busy`] / [`St::try_claim_wt`] / [`St::release_wt`] 访问。对象里的锁是叶子锁：
+    /// 不跨 `.await` 持有，持有期间不取任何别的锁（会话锁里取它可以，反过来不行）。
+    wt: Option<Arc<wt_cell::WtCell>>,
+    /// 没有 worktree 的会话上正在跑的操作（`Rewinding`，也可能是 `Archiving`）。有 worktree 的会话，这个标记在 `wt` 里。
+    own_busy: Option<WtBusy>,
     /// 请求创建 worktree 的设备（建好之后记审计 `worktree.create`）。
     wt_caller: Option<Caller>,
     /// 删除会话时拉起流程正在建 / 重建 worktree：建完之后按这个删除请求处置它（`run_create_worktree`）。
@@ -301,7 +304,7 @@ struct TaskTrack {
 
 /// 会话上正在进行的 worktree 操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WtBusy {
+pub(crate) enum WtBusy {
     /// 拉起流程里在建 / 重建 worktree（turn 在跑，`send` 照常入队）。
     Creating,
     /// `session.sync_base`：`send` 返回 `busy`。
@@ -315,6 +318,35 @@ enum WtBusy {
 }
 
 impl St {
+    /// worktree 行的拷贝（没有 worktree 的会话为 `None`）。
+    fn wt_row(&self) -> Option<WorktreeRow> {
+        self.wt.as_ref().map(|c| c.row())
+    }
+
+    /// 正在进行的 worktree 操作：有 worktree 的会话看共享对象，没有的看自己的标记。
+    fn wt_busy(&self) -> Option<WtBusy> {
+        match &self.wt {
+            Some(c) => c.busy(),
+            None => self.own_busy,
+        }
+    }
+
+    /// 占用 worktree 操作标记：没人占着才成功，否则返回占着的那一个。有 worktree 的会话在共享对象上占（一次临界区）。
+    fn try_claim_wt(&mut self, kind: WtBusy) -> Result<(), WtBusy> {
+        match &self.wt {
+            Some(c) => c.try_claim(kind),
+            None => wt_cell::claim(&mut self.own_busy, kind),
+        }
+    }
+
+    /// 释放自己占的标记；标记已经是别的操作（或别的会话占的）就不动。
+    fn release_wt(&mut self, kind: WtBusy) -> bool {
+        match &self.wt {
+            Some(c) => c.release(kind),
+            None => wt_cell::release(&mut self.own_busy, kind),
+        }
+    }
+
     fn new(row: SessionRow) -> St {
         St {
             row,
@@ -348,7 +380,7 @@ impl St {
             closing: None,
             delta_budgets: HashMap::new(),
             wt: None,
-            wt_busy: None,
+            own_busy: None,
             wt_caller: None,
             deleted_with: None,
             tasks: HashMap::new(),
@@ -481,6 +513,8 @@ pub struct Sessions {
     workfiles: WorkFiles,
     /// 从清单派出的会话的状态变化和每轮结果，交给清单的后台任务（`todo_dispatch.rs`）：会话锁里只入队，不碰清单的锁。
     todo_signal: Arc<crate::todo_dispatch::TodoSignal>,
+    /// 按 worktree id 索引的共享状态对象（弱引用）：指向同一个 worktree 行的会话拿到同一个对象。
+    wt_cells: wt_cell::WtCells,
     twin_ctx: std::sync::RwLock<std::sync::Weak<crate::daemon::Ctx>>,
 }
 
@@ -544,6 +578,7 @@ impl Sessions {
             workfiles: WorkFiles::new(),
             twin_ctx: Default::default(),
             todo_signal: Default::default(),
+            wt_cells: Default::default(),
         });
         this.load().await;
         this
@@ -605,7 +640,7 @@ impl Sessions {
                 }
             }
             let mut st = St::new(row);
-            st.wt = wt;
+            st.wt = wt.map(|w| self.wt_cells.get_or_insert(w));
             if self.mark_pending_deliveries_uncertain(&mut st).await {
                 self.persist(&st).await;
             }
@@ -784,7 +819,7 @@ impl Sessions {
             updated_at_ms: st.row.updated_ms,
             last_seq: st.row.last_seq,
             deleted: false,
-            worktree: st.wt.as_ref().map(session_worktree),
+            worktree: st.wt.as_ref().map(|c| c.read(session_worktree)),
         }
     }
 
@@ -1208,7 +1243,7 @@ impl Sessions {
             return Err(error);
         }
         if let Some((wt, _alloc_guard)) = wt_plan {
-            st.wt = Some(wt);
+            st.wt = Some(self.wt_cells.get_or_insert(wt));
             st.wt_caller = Some(caller.clone());
         }
         if st.row.forked_from.is_none() {
@@ -1260,7 +1295,7 @@ impl Sessions {
             usage: st.row.usage.clone(),
             preview: st.row.preview.clone(),
             agent_session_id: st.row.agent_session_id.clone(),
-            worktree: st.wt.as_ref().map(session_worktree),
+            worktree: st.wt.as_ref().map(|c| c.read(session_worktree)),
             todo_id: st.row.todo_id.clone(),
             forked_from: st.row.forked_from.clone(),
             imported_from: st.row.imported_from.clone(),
@@ -1285,7 +1320,7 @@ impl Sessions {
             None => None,
         };
         let mut st = St::new(row);
-        st.wt = wt;
+        st.wt = wt.map(|w| self.wt_cells.get_or_insert(w));
         let payload = self.changed_payload(&st);
         {
             let mut map = self.map.write().unwrap();
@@ -1408,7 +1443,7 @@ impl Sessions {
             return Err(err(ErrorCode::Busy, "the session is being promoted to a project; try again in a moment"));
         }
         st.scratch_copy_idle()?;
-        if matches!(st.wt_busy, Some(WtBusy::Syncing | WtBusy::Archiving | WtBusy::Renaming)) {
+        if matches!(st.wt_busy(), Some(WtBusy::Syncing | WtBusy::Archiving | WtBusy::Renaming)) {
             return Err(err(
                 ErrorCode::Busy,
                 "the session's worktree is being synchronized, archived, restored or its project renamed; try again in a moment",
@@ -1615,7 +1650,7 @@ impl Sessions {
         self.release_pending_results(st);
         st.last_text.reset();
         // worktree 还没建好 / 不见了的会话：拉起流程里先建（重建）它，期间 `starting` 的超时不算
-        let wt_ready = st.wt.as_ref().is_none_or(|w| w.state == WorktreeState::Active);
+        let wt_ready = st.wt.as_ref().is_none_or(|c| c.read(|w| w.state == WorktreeState::Active));
         let fork_boundary = self.fork_boundary(st);
         st.turn = Some(TurnRt {
             turn_id,
@@ -1928,7 +1963,7 @@ impl Sessions {
             Some(d) => d,
             None => self.d.workspace.project_path(project).ok()?,
         };
-        match st.wt.as_ref() {
+        match st.wt_row() {
             None => Some(WorkDir { boundary: dir.clone(), cwd: dir }),
             Some(w) if matches!(w.state, WorktreeState::Active | WorktreeState::Kept) => {
                 Some(WorkDir { cwd: dir.join(&w.rel_path), boundary: dir })
@@ -3385,7 +3420,7 @@ impl Sessions {
     ) -> RpcResult<(SessionSetSettingsResult, bool)> {
         let sess = self.get(&p.session_id)?;
         let mut st = sess.st.lock().await;
-        if st.wt_busy == Some(WtBusy::Rewinding) {
+        if st.wt_busy() == Some(WtBusy::Rewinding) {
             return Err(err(ErrorCode::Busy, "the session is rewinding"));
         }
         if st.turn.is_some() || st.row.status == SessionStatus::Queued {
@@ -3606,15 +3641,15 @@ impl Sessions {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
             }
             st.scratch_copy_idle()?;
-            if matches!(st.wt_busy, Some(WtBusy::Syncing | WtBusy::Archiving | WtBusy::Renaming)) {
+            if matches!(st.wt_busy(), Some(WtBusy::Syncing | WtBusy::Archiving | WtBusy::Renaming)) {
                 return Err(err(ErrorCode::Busy, "the session's worktree is busy; try again in a moment"));
             }
             // 拉起流程正在建 worktree：它建完发现会话没了会自己清理（`run_create_worktree`，按这个删除请求处置），这里不碰
-            let wt = if st.wt_busy == Some(WtBusy::Creating) {
+            let wt = if st.wt_busy() == Some(WtBusy::Creating) {
                 st.deleted_with = Some((caller.clone(), p.clone()));
                 None
             } else {
-                st.wt.clone()
+                st.wt_row()
             };
             st.deleted = true;
             // 未决的权限请求要告诉所有客户端「已处理」，否则它们的审批卡片会一直挂着
@@ -3638,7 +3673,7 @@ impl Sessions {
             st.backlog.clear();
             // 落到工作目录的附件（ADR-44）在哪：项目会话的项目目录（worktree 会话是 worktree 的相对路径）；scratch 目录整个删，
             // worktree 还在创建（会话不可能收过消息）或不是 `active` / `kept` 的不处理
-            let attach_site = st.row.project.clone().and_then(|p| match st.wt.as_ref() {
+            let attach_site = st.row.project.clone().and_then(|p| match st.wt_row() {
                 None => Some((p, None)),
                 Some(w) if matches!(w.state, WorktreeState::Active | WorktreeState::Kept) => {
                     Some((p, Some(w.rel_path.clone())))
@@ -3836,7 +3871,7 @@ impl Sessions {
             rows.push(Row {
                 id: st.row.id.clone(),
                 project: st.row.project.clone(),
-                rel_path: st.wt.as_ref().map(|w| w.rel_path.clone()),
+                rel_path: st.wt.as_ref().map(|c| c.read(|w| w.rel_path.clone())),
             });
         }
         let pids = self.agent_pids.lock().unwrap().clone();
@@ -3894,7 +3929,7 @@ impl Sessions {
                 && (st.turn.is_some()
                     || st.driver.is_some()
                     || st.row.status == SessionStatus::Queued
-                    || st.wt_busy.is_some())
+                    || st.wt_busy().is_some())
             {
                 return true;
             }
@@ -3992,45 +4027,44 @@ impl Sessions {
 
     /// 项目改名之前（`workspace.rename`）：检查项目里没有 turn / 进程 / 排队 / git 操作在跑（和 [`Sessions::project_busy`]
     /// 一样，但检查和标记是一个整体，之后才开始的 turn 进不来），并给项目里有 worktree 的会话标 `WtBusy::Renaming`。
-    /// 返回被标的会话 id；之后必须调 [`Sessions::finish_project_rename`]（改名成功）或 [`Sessions::abort_project_rename`]（失败）。
+    /// 返回被标的 worktree id（同一个 worktree 只标一次）；之后必须调 [`Sessions::finish_project_rename`]（改名成功）或 [`Sessions::abort_project_rename`]（失败）。
     pub async fn begin_project_rename(&self, project: &str) -> RpcResult<Vec<String>> {
-        let mut marked: Vec<Arc<Session>> = Vec::new();
+        // 检查要看每个会话自己的 turn / 进程 / 排队，且检查和标记必须在同一把会话锁里（之后才开始的 turn 进不来），
+        // 所以这里仍然逐会话走；只是标记落在 worktree 的共享对象上（同一个对象只标一次，别的会话看到我们自己标的不算忙）
+        let mut marked: Vec<Arc<wt_cell::WtCell>> = Vec::new();
         for s in self.all() {
-            let mut st = s.st.lock().await;
+            let st = s.st.lock().await;
             if !st.row.project.as_deref().is_some_and(|p| self.d.workspace.same_project_name(p, project)) {
                 continue;
             }
-            if st.turn.is_some()
-                || st.driver.is_some()
-                || st.row.status == SessionStatus::Queued
-                || st.wt_busy.is_some()
-            {
+            let ours = st.wt.as_ref().is_some_and(|c| marked.iter().any(|m| Arc::ptr_eq(m, c)));
+            // 忙标记的检查和占用是共享对象上的一次操作；没有 worktree 的会话只看自己的标记
+            let mut busy = st.turn.is_some() || st.driver.is_some() || st.row.status == SessionStatus::Queued;
+            if !busy && !ours {
+                match st.wt.clone() {
+                    Some(cell) => match cell.try_claim(WtBusy::Renaming) {
+                        Ok(()) => marked.push(cell),
+                        Err(_) => busy = true,
+                    },
+                    None => busy = st.wt_busy().is_some(),
+                }
+            }
+            if busy {
                 drop(st);
                 for m in marked {
-                    let mut ms = m.st.lock().await;
-                    if ms.wt_busy == Some(WtBusy::Renaming) {
-                        ms.wt_busy = None;
-                    }
+                    m.release(WtBusy::Renaming);
                 }
                 return Err(err(ErrorCode::Busy, "the project has running sessions"));
             }
-            if st.wt.is_some() {
-                st.wt_busy = Some(WtBusy::Renaming);
-                drop(st);
-                marked.push(s);
-            }
         }
-        Ok(marked.iter().map(|s| s.id.clone()).collect())
+        Ok(marked.iter().map(|c| c.id().to_string()).collect())
     }
 
     /// [`Sessions::begin_project_rename`] 之后改名没成功：放开标记。
     pub async fn abort_project_rename(&self, ids: &[String]) {
         for id in ids {
-            if let Ok(s) = self.get(id) {
-                let mut st = s.st.lock().await;
-                if st.wt_busy == Some(WtBusy::Renaming) {
-                    st.wt_busy = None;
-                }
+            if let Some(cell) = self.wt_cells.get(id) {
+                cell.release(WtBusy::Renaming);
             }
         }
     }
@@ -4041,7 +4075,7 @@ impl Sessions {
     /// 关联项目的位置不变，因为目录没动）。
     pub async fn finish_project_rename(self: &Arc<Self>, ids: &[String], from: &str, to: &str) {
         let to = self.d.workspace.canonical_project_name(to);
-        // worktree 的登记行（含没有会话的）也跟着改名；会话里的内存副本下面按 id 换成新的
+        // worktree 的登记行（含没有会话的）也跟着改名；会话里的共享对象在下面的会话循环里按 id 换成新的
         let loc = self.d.workspace.project_loc(&to).ok();
         let renamed_rows = self.d.worktrees.rename_project_rows(from, &to, loc.as_deref()).await;
         self.d.worktrees.repair_project(&to).await;
@@ -4052,11 +4086,13 @@ impl Sessions {
                 if let Some(loc) = &loc {
                     st.row.project_loc = Some(loc.clone());
                 }
-                if let Some(row) = st.wt.as_ref().and_then(|w| renamed_rows.iter().find(|r| r.id == w.id)) {
-                    st.wt = Some(row.clone());
-                }
-                if ids.contains(&st.row.id) && st.wt_busy == Some(WtBusy::Renaming) {
-                    st.wt_busy = None;
+                if let Some(cell) = &st.wt {
+                    if let Some(row) = renamed_rows.iter().find(|r| r.id == cell.id()) {
+                        cell.replace(row.clone());
+                    }
+                    if ids.iter().any(|i| i == cell.id()) {
+                        cell.release(WtBusy::Renaming);
+                    }
                 }
                 self.persist(&st).await;
             }
@@ -4070,7 +4106,7 @@ impl Sessions {
     pub async fn adopt_orphans(self: &Arc<Self>, dir: &str, name: &str) -> usize {
         let loc = format!("linked:{dir}");
         let mut n = 0;
-        // 这个目录里的 worktree 行（含没有会话的）也改成新名字，会话里的内存副本下面按 id 换掉
+        // 这个目录里的 worktree 行（含没有会话的）也改成新名字，会话里的共享对象在下面的会话循环里按 id 换掉
         let adopted_rows = self.d.worktrees.adopt_rows(&loc, name).await;
         for s in self.all() {
             let mut st = s.st.lock().await;
@@ -4087,8 +4123,10 @@ impl Sessions {
                 continue;
             }
             st.row.project = Some(name.to_string());
-            if let Some(row) = st.wt.as_ref().and_then(|w| adopted_rows.iter().find(|r| r.id == w.id)) {
-                st.wt = Some(row.clone());
+            if let Some(cell) = &st.wt {
+                if let Some(row) = adopted_rows.iter().find(|r| r.id == cell.id()) {
+                    cell.replace(row.clone());
+                }
             }
             self.persist(&st).await;
             n += 1;

@@ -78,7 +78,17 @@ function eventsOf(res: SessionHistoryResult): SessionEvent[] {
  * watch 和第一次 history 一起发、不等 watch 的响应：daemon 对同一客户端的请求按到达顺序处理（protocol.md § 7.3），
  * watch 仍在 history 之前生效，watch 与历史之间不会漏事件，又省一次往返。
  */
-export async function syncOpenSession(nodeId: string, sessionId: string): Promise<void> {
+export async function syncOpenSession(nodeId: string, sessionId: string, reconnecting = false): Promise<void> {
+  if (reconnecting && useSessions.getState().open[sessionId]?.catchingUp) {
+    // 上一条链路还有拉取在收尾，等它释放后在新链路上重新 watch。
+    await new Promise<void>((resolve) => {
+      const unsubscribe = useSessions.subscribe((state) => {
+        if (state.open[sessionId]?.catchingUp) return
+        unsubscribe()
+        resolve()
+      })
+    })
+  }
   const st = useSessions.getState()
   const o = st.open[sessionId]
   if (!o || o.catchingUp) return

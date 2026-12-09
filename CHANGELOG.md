@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- Local direct connection (ADR-80): a browser on the same machine as a node can talk to the daemon over a loopback port instead of through the hub. Node settings > Devices has a "Local direct connection" button. The daemon listens on the first free port in 127.0.0.1:18900–18909 for a 5-minute trial, and the first successful handshake from a paired device turns it on for good (`[direct] enabled = true`). The browser remembers its choice per node and shows a direct-connection icon next to the node's status while it is in use. When the loopback connection fails the browser falls back to the hub at once and retries in the background (immediately, then after 5, 15 and 45 seconds). Once every paired node is on direct, the browser closes its hub WebSocket. Direct can be turned off for one browser or on the node; `direct.enabled` cannot be turned on through `node.set_config`. The Web UI's code is still served by the hub; see the privacy model.
+- Protocol: `node.direct_open` / `node.direct_close`, `node.info.capabilities.direct`, `node.info.direct { port }`, `node.security_event` kinds `direct_enabled` / `direct_disabled`, and close code `4010 direct_disabled`. The direct WebSocket (`ws://127.0.0.1:<port>/v1/direct`) carries the same envelopes and Noise IK handshake as the hub (protocol § 12).
+
+### Changed
+
+- Hub: the Web UI's Content-Security-Policy `connect-src` also allows `ws://127.0.0.1:18900` to `ws://127.0.0.1:18909`, listed one by one. The preview domain's policy is unchanged.
+- `anycon config set` replaces an existing value in place, keeping the key's formatting and the value's inline comment.
+
 ## [0.5.3] - 2026-12-06
 
 ### Changed

@@ -661,6 +661,8 @@ export type SecurityEventKind =
   | "settings_changed"
   | "twin_linked"
   | "twin_unlinked"
+  | "direct_enabled"
+  | "direct_disabled"
   | "unknown";
 export type NotifyCategory =
   | ("permission_requested" | "turn_finished" | "error" | "session_idle")
@@ -1098,6 +1100,8 @@ export interface ProtocolSchema {
   node_config_result: NodeConfigResult;
   node_delete_judge_backend_params: NodeDeleteJudgeBackendParams;
   node_devices_result: NodeDevicesResult;
+  node_direct_close_params: NodeDirectCloseParams;
+  node_direct_open_result: NodeDirectOpenResult;
   node_doctor_result: NodeDoctorResult;
   node_enroll_approve_params: NodeEnrollApproveParams;
   node_enroll_approve_result: NodeEnrollApproveResult;
@@ -2160,6 +2164,25 @@ export interface PeerDevice {
   online: boolean;
   paired_at_ms: number;
 }
+/**
+ * `node.direct_close` 的参数。
+ */
+export interface NodeDirectCloseParams {
+  /**
+   * 为 true 时只关闭试用窗口；缺省或为 false 时也可关闭常开的监听。
+   */
+  trial_only?: boolean | null;
+}
+/**
+ * `node.direct_open` 的结果。
+ */
+export interface NodeDirectOpenResult {
+  /**
+   * 试用窗口的截止时间；已经常开时不给。
+   */
+  expires_at_ms?: number | null;
+  port: number;
+}
 export interface NodeDoctorResult {
   checks: DoctorCheck[];
 }
@@ -2246,6 +2269,10 @@ export interface NodeInfo {
   attachment_limits?: NodeAttachmentLimits | null;
   capabilities: NodeCapabilities;
   /**
+   * 本地直连常开且在监听时给出；试用窗口和 Twin 设备都不给。
+   */
+  direct?: NodeDirect | null;
+  /**
    * 分组名（`[hub] group`）：名字相同的节点客户端合并显示；是标签，不是访问控制。为空或旧 daemon 时不给。
    */
   group?: string | null;
@@ -2309,6 +2336,10 @@ export interface NodeAttachmentLimits {
 export interface NodeCapabilities {
   audit: boolean;
   blobs: boolean;
+  /**
+   * 支持本地直连（ADR-80）。旧 daemon 没有这个字段，读作 false。
+   */
+  direct?: boolean;
   /**
    * daemon 能把任意类型的文件交给任何会话的 agent（非图片、agent 不原生收的图片落到会话工作目录，ADR-44）。
    * 为 false（旧 daemon）时客户端只能上传图片。
@@ -2404,6 +2435,12 @@ export interface NodeCapabilities {
    * 支持每会话 worktree、`session.git_status` / `diff` / `sync_base`（ADR-34）。daemon 找不到 `git` 时为 false。
    */
   worktree?: boolean;
+}
+/**
+ * `node.info` 中常开的本地直连监听。
+ */
+export interface NodeDirect {
+  port: number;
 }
 /**
  * RPC 传输的发送设置；接收方始终接受压缩和未压缩消息。
@@ -2543,7 +2580,7 @@ export interface NodeRevokeDeviceParams {
  */
 export interface NodeSecurityEvent {
   /**
-   * 触发的已配对设备（改口令、改设置）；本机 CLI 为 `"local"`；接入、失败为空。
+   * 触发的已配对设备（如改口令、启停常开的直连）；本机操作为 `"local"`；接入、失败为空。
    */
   by_device?: string | null;
   /**

@@ -1,5 +1,5 @@
 // `/nodes`（web.md § 4.4.1）：所有配对的节点，不跟左栏的过滤器走，每台都能进节点首页和节点设置；未解锁、已移除的节点另列。
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiDevice } from '@/api/types'
 import type { NodeInfo } from '@/protocol'
@@ -93,4 +93,17 @@ describe('the node list', () => {
     expect(screen.queryByTestId('nodes-paired')).toBeNull()
     expect(screen.getByText('No node paired yet.')).toBeInTheDocument()
   })
+})
+
+it('shows the indicator only on nodes whose active route is direct', () => {
+  useNodes.getState().setConn(A, 'ready', true, true)
+  useNodes.getState().setConn(B, 'ready', false, true)
+  render(<NodesPage />)
+  const [first, second] = screen.getAllByTestId('nodes-row')
+  const online = within(first!).getByTestId('node-status-dot')
+  expect(online).toHaveClass('bg-success')
+  expect(within(first!).getByTestId('direct-indicator').previousElementSibling).toBe(online)
+  expect(within(second!).queryByTestId('direct-indicator')).toBeNull()
+  act(() => useNodes.getState().setConn(A, 'ready', false, true))
+  expect(screen.queryByTestId('direct-indicator')).toBeNull()
 })

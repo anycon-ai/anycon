@@ -17,6 +17,7 @@ export type BannerKind =
 
 export interface BannerInput {
   hubPhase: HubPhase
+  hubIdle?: boolean
   /** 连续失败次数；第一次连接中（0）不算「断开」，别让每次打开页面都闪红条。 */
   hubAttempt?: number
   hubHalt: HubHalt
@@ -40,7 +41,7 @@ export function pickBanner(i: BannerInput): BannerKind | null {
     if (i.hubHalt === 'version') return 'hub_version'
     if (i.hubHalt === 'quota') return 'hub_quota'
     if (i.hubHalt === 'suspended') return 'hub_suspended'
-    if (i.hubPhase !== 'hub_authed' && !(i.hubPhase === 'hub_connecting' && (i.hubAttempt ?? 1) === 0)) return 'hub_reconnecting'
+    if (!i.hubIdle && i.hubPhase !== 'hub_authed' && !(i.hubPhase === 'hub_connecting' && (i.hubAttempt ?? 1) === 0)) return 'hub_reconnecting'
   }
   if (i.nodeConn === 'peer_offline') return 'node_offline'
   if ((i.enrollRequests ?? 0) > 0) return 'enroll_request'

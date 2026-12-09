@@ -128,12 +128,14 @@ async fn csrf(req: Request, next: Next) -> Response {
 ///
 /// - `script-src 'self' 'wasm-unsafe-eval'`：只允许同源脚本，加上 Noise 的 wasm 需要的编译权限；
 ///   **没有** `unsafe-inline`——`index.html` 里不能有内联脚本（主题脚本已外置成文件）；
-/// - `connect-src 'self'`：fetch / WebSocket 只能连 hub 自己，被 prompt 注入的页面没法把数据发去别处；
+/// - `connect-src`：允许访问 hub 同源，以及本地直连所需的 10 个回环 WebSocket 源（ADR-80）；
 /// - `img-src 'self' data: blob:`：没有 `https:`，远程图片（Markdown 里的外泄通道）加载不出来；
 /// - `style-src 'self' 'unsafe-inline'`：样式允许内联（组件库 / 动态样式需要），脚本不行；
 /// - `frame-ancestors 'none'` 替代 `X-Frame-Options`，`base-uri` / `form-action` 收紧到同源。
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
-connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; \
+connect-src 'self' ws://127.0.0.1:18900 ws://127.0.0.1:18901 ws://127.0.0.1:18902 ws://127.0.0.1:18903 \
+ws://127.0.0.1:18904 ws://127.0.0.1:18905 ws://127.0.0.1:18906 ws://127.0.0.1:18907 ws://127.0.0.1:18908 \
+ws://127.0.0.1:18909; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; \
 worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 /// 嵌入的 Web UI 的 CSP。配了预览（`ANYCON_PREVIEW_URL`）时在 `frame-ancestors` 前面加一段
@@ -247,6 +249,31 @@ async fn readyz(State(state): State<Arc<AppState>>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anycon_protocol::DIRECT_PORTS;
+    use axum::{body::Body, response::Html};
+    use hyper::service::Service;
+    use hyper_util::service::TowerToHyperService;
+
+    #[tokio::test]
+    async fn html_csp_connect_src_lists_only_self_and_direct_ports() {
+        let preview = PreviewUrl { scheme: "https", domain: "preview-example.net".into(), port: None };
+        let expected = std::iter::once("connect-src 'self'".to_owned())
+            .chain(DIRECT_PORTS.map(|port| format!("ws://127.0.0.1:{port}")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for preview in [None, Some(&preview)] {
+            let csp = HeaderValue::from_str(&content_security_policy(preview)).unwrap();
+            let router = Router::new()
+                .route("/", get(|| async { Html("<html></html>") }))
+                .layer(middleware::from_fn_with_state(csp, security_headers));
+            let response = TowerToHyperService::new(router).call(Request::new(Body::empty())).await.unwrap();
+            let csp = response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+            assert_eq!(
+                csp.split("; ").filter(|directive| directive.starts_with("connect-src")).collect::<Vec<_>>(),
+                [expected.as_str()]
+            );
+        }
+    }
 
     #[test]
     fn csp_gets_a_frame_src_only_when_preview_is_configured() {

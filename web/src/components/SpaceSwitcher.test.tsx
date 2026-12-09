@@ -79,6 +79,16 @@ describe('the switcher with groups', () => {
     expect(checked).toEqual(['false', 'true', 'true'])
   })
 
+  it('keeps the trigger at space level when the selected space contains one direct node', () => {
+    usePrefs.setState({ sidebarSpace: 'Home' })
+    useNodes.getState().setConn(HOME, 'ready', true, true)
+    wrap(<Sidebar nodeId={HOME} />)
+    const trigger = within(screen.getByTestId('node-switcher'))
+    expect(trigger.getByTestId('space-label')).toHaveTextContent('Home')
+    expect(trigger.queryByTestId('node-status-dot')).toBeNull()
+    expect(trigger.queryByTestId('direct-indicator')).toBeNull()
+  })
+
   it('ticking a node by hand turns the choice into a hand-picked set (the space is no longer selected); “All” clears both', async () => {
     const user = userEvent.setup()
     usePrefs.setState({ sidebarSpace: 'Work' })

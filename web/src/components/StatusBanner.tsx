@@ -55,7 +55,7 @@ export function StatusBanner({ nodeId, nodeConn }: { nodeId: string | null; node
 
   const notificationsPrompt = useNotificationsPrompt()
 
-  const kind = pickBanner({ hubPhase: hub.phase, hubAttempt: hub.attempt, hubHalt: hub.halt, started, nodeConn, unsent, storageError, notificationsPrompt, updateReady, enrollRequests: pending.length })
+  const kind = pickBanner({ hubPhase: hub.phase, hubIdle: hub.idle, hubAttempt: hub.attempt, hubHalt: hub.halt, started, nodeConn, unsent, storageError, notificationsPrompt, updateReady, enrollRequests: pending.length })
   if (!kind) return null
 
   const tone = toneOf[kind]

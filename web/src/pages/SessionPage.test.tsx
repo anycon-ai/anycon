@@ -1,6 +1,6 @@
 // 关联项目的目录在 turn 进行中被换掉时，`permission.respond` 返回 `not_found`（docs/protocol.md § 5.5）：
 // 请求已被 daemon 消耗并按拒绝答复；随后是 permission_resolved（by_device: "daemon"）、error { not_found }、turn_done { error }。
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Event, PermissionRequest } from '@/protocol'
@@ -152,4 +152,22 @@ describe('SessionPage: permission.respond → not_found (the project folder chan
     expect(screen.queryByTestId('permission-settled')).toBeNull()
     expect(await screen.findByTestId('permission-option-allow')).toBeEnabled()
   })
+})
+
+it('shows the direct indicator beside the node name in the session breadcrumb', () => {
+  useNodes.getState().setConn(NODE, 'ready', false, true)
+  render(<SessionPage sessionId={SID} />)
+  const crumb = within(screen.getByRole('navigation', { name: 'Breadcrumb' }))
+  expect(crumb.queryByTestId('direct-indicator')).toBeNull()
+  act(() => useNodes.getState().setConn(NODE, 'ready', true, true))
+  const icon = crumb.getByTestId('direct-indicator')
+  const online = crumb.getByTestId('node-status-dot')
+  const nodeLink = online.previousElementSibling
+  expect(nodeLink).toHaveAttribute('href', '/n/nnnnnnnn')
+  expect(nodeLink).toHaveAccessibleName(useNodes.getState().byId[NODE]!.name)
+  expect(online).toHaveClass('bg-success')
+  expect(icon.previousElementSibling).toBe(online)
+  expect(icon.closest('a')).toBeNull()
+  act(() => useNodes.getState().setConn(NODE, 'ready', false, true))
+  expect(crumb.queryByTestId('direct-indicator')).toBeNull()
 })

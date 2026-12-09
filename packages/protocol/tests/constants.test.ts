@@ -7,6 +7,8 @@ import { describe, it } from 'node:test'
 import {
   CLOSE_CODE,
   CONTROL_TYPES,
+  DIRECT_PATH,
+  DIRECT_PORTS,
   ENVELOPE_KINDS,
   ENVELOPE_VERSION,
   ERROR_CODE_NUMBERS,
@@ -85,6 +87,14 @@ describe('constants.ts 与 crates/protocol 一致', () => {
       Number(/pub const PAIR_CODE_LEN_LONG: usize = (\d+);/.exec(crypto)?.[1]),
       PAIR_CODE_LEN_LONG,
     )
+  })
+
+  it('本地直连的端口范围与路径', () => {
+    const direct = rust('direct.rs')
+    const ports = /pub const DIRECT_PORTS: RangeInclusive<u16> = (\d+)\.\.=(\d+);/.exec(direct)
+    assert.ok(ports, '找不到 DIRECT_PORTS')
+    assert.deepEqual(DIRECT_PORTS, [Number(ports[1]), Number(ports[2])])
+    assert.equal(/pub const DIRECT_PATH: &str = "([^"]+)";/.exec(direct)?.[1], DIRECT_PATH)
   })
 
   it('frame 常量（flags、片大小、重组上限）与 envelope.rs 的 mod frame 一致', () => {

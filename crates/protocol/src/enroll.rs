@@ -299,6 +299,10 @@ pub enum SecurityEventKind {
     TwinLinked,
     /// 一个 Twin 设备被吊销：Twin 连接没了。
     TwinUnlinked,
+    /// 本地直连完成试用并转为常开（docs/spec/daemon.md § 28.4）。
+    DirectEnabled,
+    /// 常开的本地直连被关闭（docs/spec/daemon.md § 28.4）。
+    DirectDisabled,
     /// 这个版本不认识的种类（更新的 daemon）。
     #[serde(other)]
     Unknown,
@@ -309,7 +313,7 @@ pub enum SecurityEventKind {
 pub struct NodeSecurityEvent {
     pub kind: SecurityEventKind,
     pub ts_ms: TimestampMs,
-    /// 触发的已配对设备（改口令、改设置）；本机 CLI 为 `"local"`；接入、失败为空。
+    /// 触发的已配对设备（如改口令、启停常开的直连）；本机操作为 `"local"`；接入、失败为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_device: Option<String>,
     /// `device_enrolled`：新设备（认证过的）名称和 id。

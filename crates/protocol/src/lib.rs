@@ -13,6 +13,7 @@
 pub mod agent;
 pub mod blob;
 pub mod control;
+pub mod direct;
 pub mod enroll;
 pub mod envelope;
 pub mod error;
@@ -32,6 +33,7 @@ pub mod workspace;
 pub use agent::*;
 pub use blob::*;
 pub use control::*;
+pub use direct::*;
 pub use enroll::*;
 pub use envelope::*;
 pub use error::*;

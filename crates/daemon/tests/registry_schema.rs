@@ -628,6 +628,9 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
 
     // ---- node / agent
     w.call(methods::NODE_INFO, json!({})).await;
+    let direct = w.call(methods::NODE_DIRECT_OPEN, json!({})).await;
+    assert!(direct["expires_at_ms"].is_u64());
+    w.call(methods::NODE_DIRECT_CLOSE, json!({ "trial_only": true })).await;
     w.call(methods::NODE_DEVICES, json!({})).await;
     w.call(methods::NODE_STATS, json!({})).await;
     w.call(methods::NODE_DOCTOR, json!({})).await;

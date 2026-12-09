@@ -51,6 +51,7 @@ export function NodeHomePage() {
   return (
     <>
       <PageHeader
+        showDirectStatus
         root
         // 正文里有节点名的 <h1>
         heading={false}

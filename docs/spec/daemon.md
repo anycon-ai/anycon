@@ -3056,7 +3056,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
    2. **A 这一侧**（分两半：前一半是白名单、范围、运行和工具调用，设备不在线时事件直接丢掉；后一半是 `mirror.attach` / `mirror.ack`、未确认的缓冲和补发、断线后的两个计时器）：`mirror` 设备的方法白名单和推送过滤（做法同 `twin_device`）；`mirror_scopes`、`mirror_runs` 两张表；`mirror.status` / `spawn` / `send` / `respond` / `cancel` / `set_settings` / `shutdown` / `forget` / `attach` / `ack` / `result` 的处理；事件带序号转发、未确认的缓冲和补发；`SpawnRequest` 里的工作区（§ 28.4）和 adapter 的「能被镜像」能力位；`mirror.scope_get` / `scope_set`。先让 mock agent 支持工作区，用它测。
    3. **B 这一侧**：经 `client::Client` 实现的源（替掉测试用的假实现）；镜像设备的身份和 `mirror_links` 表；`mirror.link` / `links` / `unlink`；连接上线、下线时登记和撤掉镜像 agent 并重新探测；60 秒的等待和背压（见下）。
    4. **连接的建立**：`node.mirror_link_code` 和只接受 `mirror` 种类的短码；B 上远程建立要主人确认；`[mirror] source` / `target` 两个开关和它们的热加载；安全事件和审计。
-   做完这四块，就能在一个进程里起一个 hub 和两个 daemon，跑通「B 上的会话用 A 上的 mock agent 写出一个文件」。
+   四块都已写完：在一个进程里起一个 hub 和两个 daemon，「B 上的会话用 A 上的 mock agent 写出一个文件」连同审批、断线接回、A 重启后续接、忘掉连接、吊销、两个开关都有测试（`crates/daemon/tests/mirror_link.rs`），在 Linux、macOS、Windows 的 CI 上通过。能被镜像的真实 agent 还一个都没有，那是第 5 步。
 5. **A 上的对接层**：工作区 server，三种 agent 各自的拉起方式（§ 28.4）。真实 agent 的测试放在 `ANYCON_REAL_AGENT_TESTS=1` 后面，补上 § 28.4 里「没有验证的」。
 6. CLI、SDK、Web。
 7. ADR-79「代价 / 限制」末尾列的那组文档。

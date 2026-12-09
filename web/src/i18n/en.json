@@ -2152,6 +2152,7 @@
         "notify": "Notifications",
         "log": "Logging",
         "twin": "Twin",
+        "mirror": "Mirror",
         "judge": "Judgment backends"
       },
       "agentKeys": {
@@ -2308,6 +2309,18 @@
             "label": "Accept other nodes’ twins",
             "hint": "Turn off to disconnect every twin connection from other nodes and refuse new ones. Their records and scopes are kept. Turning it back on requires changing the setting on the machine.",
             "hintOwner": "Turn off to disconnect every twin connection from other nodes and refuse new ones. Their records and scopes are kept. Turning it back on asks for the node password."
+          }
+        },
+        "mirror": {
+          "source": {
+            "label": "Let other nodes mirror this node’s agents",
+            "hint": "Turn off to disconnect every mirror connection from other nodes, stop their runs and refuse new ones. Their records and scopes are kept. Turning it back on requires changing the setting on the machine.",
+            "hintOwner": "Turn off to disconnect every mirror connection from other nodes, stop their runs and refuse new ones. Their records and scopes are kept. Turning it back on asks for the node password."
+          },
+          "target": {
+            "label": "Use other nodes’ agents on this node",
+            "hint": "Turn off to make mirror agents unavailable here, interrupt running mirror sessions and refuse their tool calls. The connections are kept. Turning it back on requires changing the setting on the machine.",
+            "hintOwner": "Turn off to make mirror agents unavailable here, interrupt running mirror sessions and refuse their tool calls. The connections are kept. Turning it back on asks for the node password."
           }
         },
         "judge": {

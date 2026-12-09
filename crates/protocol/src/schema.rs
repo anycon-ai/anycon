@@ -149,6 +149,7 @@ pub struct ProtocolSchema {
     pub session_workspace: SessionWorkspace,
     pub session_workspace_mode: SessionWorkspaceMode,
     pub session_worktree: SessionWorktree,
+    pub session_flow_run: SessionFlowRun,
     pub worktree_disposal: WorktreeDisposal,
     pub session_archive_params: SessionArchiveParams,
     pub session_set_marks_params: SessionSetMarksParams,

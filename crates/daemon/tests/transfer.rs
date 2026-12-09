@@ -1137,6 +1137,7 @@ async fn an_attachment_id_that_is_taken_fails_the_session_and_leaves_the_existin
 
 fn row(id: &str, project: Option<&str>, status: SessionStatus) -> SessionRow {
     SessionRow {
+        flow_run: None,
         id: id.into(),
         project: project.map(Into::into),
         project_loc: project.map(|p| format!("linked:/some/where/{p}")),
@@ -1197,6 +1198,7 @@ fn wt_row(id: &str, session: &str, rel: &str, branch: &str, state: WorktreeState
         identity: Some((7, 99)),
         git_pointer: Some("gitdir: {project}/.git/worktrees/x".into()),
         created_ms: 1_700_000_000_000,
+        run_id: None,
     }
 }
 

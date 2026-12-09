@@ -63,6 +63,8 @@ mod rewind;
 pub(crate) use rewind::rewind_notice;
 mod wt;
 mod wt_cell;
+pub use wt_cell::WtCell;
+pub(crate) use wt_cell::{claim as claim_wt, release as release_wt, WtClaim};
 
 use wt::archived_error;
 pub(crate) use wt::{COUNT_BYTES_MAX, COUNT_TIME_MAX};
@@ -300,6 +302,18 @@ struct TaskTrack {
     timer_armed: bool,
     /// 首次收到的先后，进程退出时按它补快照，输出顺序确定。
     order: u64,
+}
+
+/// 流程运行建的会话要带的东西（[`Sessions::create_for_flow`]）。
+pub struct FlowLink {
+    pub todo_id: String,
+    pub run_id: String,
+    pub seq: u64,
+    pub node: String,
+    /// 会话标题（锁住，不会被自动标题改掉）。
+    pub title: String,
+    /// 运行的 worktree 的共享对象。
+    pub worktree: Arc<WtCell>,
 }
 
 /// 会话上正在进行的 worktree 操作。
@@ -945,7 +959,7 @@ impl Sessions {
             // 分叉不继承源会话的来源：它是用户另开的一支，历史引用在 `forked_from`
             origin_session: None,
         };
-        self.create_session(caller, create, None, None, Some((p.session_id, p.clear, p.at_turn))).await
+        self.create_session(caller, create, None, None, Some((p.session_id, p.clear, p.at_turn)), None).await
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -982,7 +996,60 @@ impl Sessions {
         todo_id: Option<String>,
         rules: Option<crate::rules::Injection>,
     ) -> RpcResult<SessionSummary> {
-        self.create_session(caller, p, todo_id, rules, None).await
+        self.create_session(caller, p, todo_id, rules, None, None).await
+    }
+
+    /// 流程运行建的会话（docs/spec/daemon.md § 28）：不新建 worktree，直接在运行的 worktree 里工作（`link.worktree`），
+    /// 会话行记下它属于哪次运行的哪一步（只在创建时写，之后不变），清单项 id 照 `todo.dispatch` 一样记在 `todo_id` 上。
+    /// 标题由流程给定并锁住，不会被自动标题改掉。`p.workspace` 必须为空（运行的 worktree 由 [`crate::flows::worktree`] 管，
+    /// 这里不规划新的），`p.project` 必须是运行的项目。`rules` 的含义同 [`Sessions::create_for_todo`]。
+    pub async fn create_for_flow(
+        self: &Arc<Self>,
+        caller: &Caller,
+        p: SessionCreateParams,
+        link: FlowLink,
+        rules: Option<crate::rules::Injection>,
+    ) -> RpcResult<SessionSummary> {
+        if p.workspace.is_some() {
+            return Err(err(ErrorCode::Invalid, "a flow session works in the run's worktree; workspace must be empty"));
+        }
+        // 会话必须在运行自己的 worktree 里、在它的项目里
+        let (wt_project, wt_run) = link.worktree.read(|w| (w.project.clone(), w.run_id.clone()));
+        if wt_run.as_deref() != Some(link.run_id.as_str()) {
+            return Err(err(ErrorCode::Invalid, "the worktree does not belong to this run"));
+        }
+        let same_project = p
+            .project
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .is_some_and(|n| self.d.workspace.same_project_name(n, &wt_project));
+        if !same_project {
+            return Err(err(ErrorCode::Invalid, "a flow session must be in the project of the run's worktree"));
+        }
+        // 只接入还在进行的运行、没删掉的 worktree：运行结束、worktree 被删之后，最后一个会话被删时会连记录一起删掉
+        // （`delete_with`），这时再接进来的会话会指着一条没了的记录
+        if link.worktree.read(|w| w.state == WorktreeState::Removed) {
+            return Err(err(ErrorCode::Invalid, "the run's worktree was removed"));
+        }
+        let unfinished = self
+            .d
+            .store
+            .flow_run_base(&link.run_id)
+            .await
+            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+            .is_some_and(|r| {
+                matches!(
+                    r.status,
+                    anycon_protocol::FlowRunStatus::Running
+                        | anycon_protocol::FlowRunStatus::Waiting
+                        | anycon_protocol::FlowRunStatus::Paused
+                )
+            });
+        if !unfinished {
+            return Err(err(ErrorCode::Invalid, "the run has finished"));
+        }
+        let todo_id = link.todo_id.clone();
+        self.create_session(caller, p, Some(todo_id), rules, None, Some(link)).await
     }
 
     async fn create_session(
@@ -992,6 +1059,7 @@ impl Sessions {
         todo_id: Option<String>,
         rules: Option<crate::rules::Injection>,
         fork_source: Option<(String, Vec<ClearableSetting>, Option<u64>)>,
+        flow: Option<FlowLink>,
     ) -> RpcResult<SessionSummary> {
         let agents = &self.d.agents;
         let create_info = if fork_source.is_none() {
@@ -1091,6 +1159,10 @@ impl Sessions {
                 }
             }
         }
+        // 运行的 worktree 的库里那一行还在（被删了就不挂）
+        if let Some(link) = &flow {
+            self.check_wt_row_exists(&link.worktree).await?;
+        }
         let (mut fork, clear) = match fork_source {
             Some((id, clear, at_turn)) => {
                 let fork = self.fork_snapshot(&id, p.workspace.as_ref(), at_turn).await?;
@@ -1166,7 +1238,7 @@ impl Sessions {
                 };
                 let project_dir = self.d.workspace.project_path(name)?;
                 let plan = Box::pin(self.d.worktrees.plan(crate::worktree::PlanInput {
-                    session_id: &id,
+                    owner: crate::worktree::WtOwner::Session(&id),
                     project: name,
                     project_loc: project_loc.clone(),
                     project_dir: &project_dir,
@@ -1201,8 +1273,12 @@ impl Sessions {
             project,
             project_loc,
             agent: p.agent.clone(),
-            title: fork.as_ref().map_or_else(String::new, |f| f.title.clone()),
-            title_locked: fork.is_some(),
+            title: match (&flow, &fork) {
+                (Some(link), _) => link.title.clone(),
+                (None, Some(f)) => f.title.clone(),
+                (None, None) => String::new(),
+            },
+            title_locked: fork.is_some() || flow.is_some(),
             status: SessionStatus::Idle,
             archived: false,
             follow_up: false,
@@ -1216,7 +1292,10 @@ impl Sessions {
             next_turn_id: 1,
             usage: UsageTotals::default(),
             preview: None,
-            worktree_id: wt_plan.as_ref().map(|(w, _)| w.id.clone()),
+            worktree_id: wt_plan
+                .as_ref()
+                .map(|(w, _)| w.id.clone())
+                .or_else(|| flow.as_ref().map(|l| l.worktree.id().to_string())),
             todo_id,
             forked_from: fork.as_ref().map(|f| f.source.clone()),
             imported_from: None,
@@ -1224,6 +1303,11 @@ impl Sessions {
             pending_fork: fork.map(|f| f.resume),
             pending_rewind: None,
             fork_source_reused: false,
+            flow_run: flow.as_ref().map(|l| anycon_protocol::SessionFlowRun {
+                run_id: l.run_id.clone(),
+                seq: l.seq,
+                node: l.node.clone(),
+            }),
         };
         let mut st = St::new(row);
         st.idle_since = Some(Instant::now());
@@ -1245,6 +1329,8 @@ impl Sessions {
         if let Some((wt, _alloc_guard)) = wt_plan {
             st.wt = Some(self.wt_cells.get_or_insert(wt));
             st.wt_caller = Some(caller.clone());
+        } else if let Some(link) = flow {
+            st.wt = Some(link.worktree);
         }
         if st.row.forked_from.is_none() {
             self.emit(&mut st, Event::SettingsChanged { settings }).await;
@@ -1300,7 +1386,26 @@ impl Sessions {
             forked_from: st.row.forked_from.clone(),
             imported_from: st.row.imported_from.clone(),
             origin_session: st.row.origin_session.clone(),
+            flow_run: st.row.flow_run.clone(),
         }
+    }
+
+    /// 这个 worktree 的共享对象（已经有活着的就用它，`row` 丢掉；没有就用 `row` 建）。
+    pub fn wt_cell(&self, row: WorktreeRow) -> Arc<WtCell> {
+        self.wt_cells.get_or_insert(row)
+    }
+
+    /// 挂上共享对象之前核对：库里还有这一行（没有就是它被删了）。不把库里的行拷进共享对象：
+    /// 状态、身份、`.git` 指针和忙标记都是先写内存的，库里的可能更旧；项目名和位置由改名 / 重新关联时按行 id
+    /// 对注册表里活着的对象改（[`Sessions::finish_project_rename`]、[`Sessions::adopt_orphans`]），共享对象始终是新的。
+    async fn check_wt_row_exists(&self, cell: &wt_cell::WtCell) -> RpcResult<()> {
+        self.d
+            .store
+            .get_worktree(cell.id())
+            .await
+            .map_err(|e| err(ErrorCode::Internal, format!("cannot read the worktree record: {e}")))?
+            .ok_or_else(|| err(ErrorCode::NotFound, "the worktree record is gone"))?;
+        Ok(())
     }
 
     /// 导入（`anycon import`，docs/spec/daemon.md § 20）写进库里的会话装进内存：之后 `session.list` / `history` / `search`
@@ -3635,7 +3740,7 @@ impl Sessions {
         let session_id = p.session_id.as_str();
         let sess = self.get(session_id)?;
         let todo_of_deleted = self.todo_of(session_id).await;
-        let (old, was_scratch, wt, attach_site) = {
+        let (old, was_scratch, wt, attach_site, run_wt) = {
             let mut st = sess.st.lock().await;
             if st.deleted {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
@@ -3645,7 +3750,11 @@ impl Sessions {
                 return Err(err(ErrorCode::Busy, "the session's worktree is busy; try again in a moment"));
             }
             // 拉起流程正在建 worktree：它建完发现会话没了会自己清理（`run_create_worktree`，按这个删除请求处置），这里不碰
-            let wt = if st.wt_busy() == Some(WtBusy::Creating) {
+            // 运行的 worktree 属于运行，删会话从不处置它（只在它已经被删掉、又没有别的会话指着的时候清掉那一行，见下面）
+            let run_wt = st.wt.as_ref().filter(|c| c.read(|w| w.run_id.is_some())).map(|c| c.id().to_string());
+            let wt = if st.wt.as_ref().is_some_and(|c| c.read(|w| w.run_id.is_some())) {
+                None
+            } else if st.wt_busy() == Some(WtBusy::Creating) {
                 st.deleted_with = Some((caller.clone(), p.clone()));
                 None
             } else {
@@ -3680,7 +3789,7 @@ impl Sessions {
                 }
                 Some(_) => None,
             });
-            (self.detach(&mut st), st.row.project.is_none(), wt, attach_site)
+            (self.detach(&mut st), st.row.project.is_none(), wt, attach_site, run_wt)
         };
         if let Some(d) = old {
             shutdown_driver(d).await;
@@ -3693,6 +3802,18 @@ impl Sessions {
         }
         let blob_files =
             self.d.store.delete_session(session_id).await.map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+        // 运行的 worktree 已经被删掉（`removed`），这是最后一个指着它的会话：行也删掉
+        if let Some(wid) = run_wt {
+            if let Ok(Some(row)) = self.d.store.get_worktree(&wid).await {
+                if row.state == WorktreeState::Removed && !self.d.store.worktree_referenced(&wid).await.unwrap_or(true)
+                {
+                    warn_err(
+                        "delete the worktree record of a removed run worktree",
+                        self.d.store.delete_worktree(&wid).await,
+                    );
+                }
+            }
+        }
         // 会话的附件（`blobs/<blob_id>.<ext>`）随会话删除
         self.d.blobs.remove_files(&blob_files);
         self.workfiles.forget(&blob_files);
@@ -4075,10 +4196,17 @@ impl Sessions {
     /// 关联项目的位置不变，因为目录没动）。
     pub async fn finish_project_rename(self: &Arc<Self>, ids: &[String], from: &str, to: &str) {
         let to = self.d.workspace.canonical_project_name(to);
-        // worktree 的登记行（含没有会话的）也跟着改名；会话里的共享对象在下面的会话循环里按 id 换成新的
+        // worktree 的登记行（含没有会话的）也跟着改名
         let loc = self.d.workspace.project_loc(&to).ok();
         let renamed_rows = self.d.worktrees.rename_project_rows(from, &to, loc.as_deref()).await;
         self.d.worktrees.repair_project(&to).await;
+        // 内存里活着的每个 worktree 对象（会话持有的，和只有流程的执行器持有的）按行 id 改项目名和位置。只改这两项：它们是唯一
+        // 先写库的字段；状态、目录身份、`.git` 指针都是先改内存再写库，用库里的整行覆盖可能把刚改的状态换回旧的
+        for cell in self.wt_cells.live() {
+            if let Some(row) = renamed_rows.iter().find(|r| r.id == cell.id()) {
+                cell.set_location(&row.project, row.project_loc.clone());
+            }
+        }
         for s in self.all() {
             let mut st = s.st.lock().await;
             if st.row.project.as_deref().is_some_and(|p| self.d.workspace.same_project_name(p, from)) {
@@ -4087,9 +4215,6 @@ impl Sessions {
                     st.row.project_loc = Some(loc.clone());
                 }
                 if let Some(cell) = &st.wt {
-                    if let Some(row) = renamed_rows.iter().find(|r| r.id == cell.id()) {
-                        cell.replace(row.clone());
-                    }
                     if ids.iter().any(|i| i == cell.id()) {
                         cell.release(WtBusy::Renaming);
                     }
@@ -4106,8 +4231,14 @@ impl Sessions {
     pub async fn adopt_orphans(self: &Arc<Self>, dir: &str, name: &str) -> usize {
         let loc = format!("linked:{dir}");
         let mut n = 0;
-        // 这个目录里的 worktree 行（含没有会话的）也改成新名字，会话里的共享对象在下面的会话循环里按 id 换掉
+        // 这个目录里的 worktree 行（含没有会话的）也改成新名字；内存里活着的对象只改项目名和位置（理由同 `finish_project_rename`）
         let adopted_rows = self.d.worktrees.adopt_rows(&loc, name).await;
+        for cell in self.wt_cells.live() {
+            if let Some(row) = adopted_rows.iter().find(|r| r.id == cell.id()) {
+                // 重新关联不改位置（目录没动），只改项目名
+                cell.set_project(&row.project);
+            }
+        }
         for s in self.all() {
             let mut st = s.st.lock().await;
             if st.deleted || st.row.project_loc.as_deref() != Some(loc.as_str()) {
@@ -4123,11 +4254,6 @@ impl Sessions {
                 continue;
             }
             st.row.project = Some(name.to_string());
-            if let Some(cell) = &st.wt {
-                if let Some(row) = adopted_rows.iter().find(|r| r.id == cell.id()) {
-                    cell.replace(row.clone());
-                }
-            }
             self.persist(&st).await;
             n += 1;
         }
@@ -4743,6 +4869,7 @@ mod launch_args_tests {
 
     fn session_row() -> SessionRow {
         SessionRow {
+            flow_run: None,
             id: "s".into(),
             project: None,
             project_loc: None,

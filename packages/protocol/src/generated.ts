@@ -1505,6 +1505,7 @@ export interface ProtocolSchema {
   session_diff_params: SessionDiffParams;
   session_diff_result: SessionDiffResult;
   session_event: SessionEvent;
+  session_flow_run: SessionFlowRun;
   session_fork_check_params: SessionForkCheckParams;
   session_fork_check_result: SessionForkCheckResult;
   session_fork_params: SessionForkParams;
@@ -4695,6 +4696,14 @@ export interface SessionEvent {
   turn_id?: number | null;
 }
 /**
+ * 会话在流程运行里的位置：运行 id、执行序号和节点 id。
+ */
+export interface SessionFlowRun {
+  node: string;
+  run_id: string;
+  seq: number;
+}
+/**
  * `session.fork_check`：分叉现在能不能做。只读，`session.fork` 提交时重新校验。
  */
 export interface SessionForkCheckParams {
@@ -4873,6 +4882,10 @@ export interface SessionSummary {
    */
   background_tasks?: number;
   created_at_ms: number;
+  /**
+   * 会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 28）。只在创建时写，之后不变；只是标识，不含任何内容。
+   */
+  flow_run?: SessionFlowRun | null;
   /**
    * 用户标了「待处理」（docs/spec/web.md § 4.6.1）。纯标注，不影响会话的行为；只能由 `session.set_marks` 改，
    * 改它不动 `updated_at_ms`。
@@ -5919,6 +5932,10 @@ export interface WorktreeInfo {
    */
   path: string;
   project: string;
+  /**
+   * 这个 worktree 属于哪次流程运行（运行自己的 worktree，没有会话归属）；普通 worktree 为空。
+   */
+  run_id?: string | null;
   /**
    * 所属会话；会话删掉之后为空（「没有会话的 worktree」）。
    */

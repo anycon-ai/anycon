@@ -23,7 +23,7 @@ struct WtInner {
 }
 
 /// 一个 worktree 的共享状态。
-pub(crate) struct WtCell {
+pub struct WtCell {
     id: String,
     inner: Mutex<WtInner>,
 }
@@ -39,12 +39,12 @@ impl WtCell {
     }
 
     /// worktree id（创建后不变）。
-    pub(crate) fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         &self.id
     }
 
     /// 当前这一行的拷贝。
-    pub(crate) fn row(&self) -> WorktreeRow {
+    pub fn row(&self) -> WorktreeRow {
         self.lock().row.clone()
     }
 
@@ -53,10 +53,26 @@ impl WtCell {
         f(&self.lock().row)
     }
 
-    /// 整行换掉。
-    pub(crate) fn replace(&self, row: WorktreeRow) {
-        debug_assert_eq!(row.id, self.id);
-        self.lock().row = row;
+    /// 项目改名之后：项目名和位置一起改（先写库、再对到内存里的字段）。返回改完的行（调用方拿它写库）。
+    pub(crate) fn set_location(&self, project: &str, project_loc: Option<String>) -> WorktreeRow {
+        let mut g = self.lock();
+        g.row.project = project.to_string();
+        g.row.project_loc = project_loc;
+        g.row.clone()
+    }
+
+    /// 重新关联项目之后：只改项目名（目录没动，位置不变）。
+    pub(crate) fn set_project(&self, project: &str) -> WorktreeRow {
+        let mut g = self.lock();
+        g.row.project = project.to_string();
+        g.row.clone()
+    }
+
+    /// 位置只是身份信息要重新记（整个根搬了盘）：只改项目位置。
+    pub(crate) fn set_project_loc(&self, project_loc: Option<String>) -> WorktreeRow {
+        let mut g = self.lock();
+        g.row.project_loc = project_loc;
+        g.row.clone()
     }
 
     /// 在同一个临界区里读行、读写忙标记：「看状态再占用」必须是一次操作，否则共享同一个 worktree 的两个会话可以同时占到。
@@ -83,8 +99,41 @@ impl WtCell {
     }
 }
 
+/// 占着一个忙标记的守卫：future 被丢掉（请求被取消）时放开标记，免得它一直占着。
+/// 正常结束时由调用方在改状态的同一个临界区里放开标记，再 [`WtClaim::disarm`]。
+pub(crate) struct WtClaim {
+    cell: Arc<WtCell>,
+    kind: WtBusy,
+    held: bool,
+}
+
+impl WtClaim {
+    /// 占 `kind`；已经有人占着返回占着的那一个。
+    pub(crate) fn try_new(cell: &Arc<WtCell>, kind: WtBusy) -> Result<Self, WtBusy> {
+        cell.try_claim(kind)?;
+        Ok(Self { cell: cell.clone(), kind, held: true })
+    }
+
+    /// 标记已经占上了（在 [`WtCell::with`] 的临界区里占的）：接过来，由守卫负责放。
+    pub(crate) fn adopt(cell: &Arc<WtCell>, kind: WtBusy) -> Self {
+        Self { cell: cell.clone(), kind, held: true }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.held = false;
+    }
+}
+
+impl Drop for WtClaim {
+    fn drop(&mut self) {
+        if self.held {
+            self.cell.release(self.kind);
+        }
+    }
+}
+
 /// 忙标记的占用：`None` 才能占，否则返回现在的占用者。
-pub(super) fn claim(slot: &mut Option<WtBusy>, kind: WtBusy) -> Result<(), WtBusy> {
+pub(crate) fn claim(slot: &mut Option<WtBusy>, kind: WtBusy) -> Result<(), WtBusy> {
     match *slot {
         Some(held) => Err(held),
         None => {
@@ -95,7 +144,7 @@ pub(super) fn claim(slot: &mut Option<WtBusy>, kind: WtBusy) -> Result<(), WtBus
 }
 
 /// 忙标记的释放：只清自己的那一种。
-pub(super) fn release(slot: &mut Option<WtBusy>, kind: WtBusy) -> bool {
+pub(crate) fn release(slot: &mut Option<WtBusy>, kind: WtBusy) -> bool {
     if *slot == Some(kind) {
         *slot = None;
         true
@@ -134,7 +183,6 @@ impl WtCells {
     }
 
     /// 所有活着的状态对象；顺手清掉死条目。
-    #[cfg(test)]
     pub(crate) fn live(&self) -> Vec<Arc<WtCell>> {
         let mut map = self.lock();
         let mut out = Vec::with_capacity(map.len());
@@ -156,6 +204,7 @@ mod tests {
 
     fn row(id: &str, branch: &str) -> WorktreeRow {
         WorktreeRow {
+            run_id: None,
             id: id.into(),
             project_loc: None,
             project: "p".into(),
@@ -211,8 +260,9 @@ mod tests {
         assert_eq!(b.busy(), Some(WtBusy::Syncing));
         assert!(b.release(WtBusy::Syncing));
         assert_eq!(a.busy(), None);
-        b.replace(row("w1", "replaced"));
-        assert_eq!(a.row().branch, "replaced");
+        b.set_location("other", Some("folder:other".into()));
+        assert_eq!(a.row().project, "other");
+        assert_eq!(a.row().state, WorktreeState::Missing, "moving the location leaves the state alone");
     }
 
     #[test]

@@ -964,7 +964,7 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 
 - `workspace.rename`（根目录项目）和 `restore`：对这个项目所有 `active` / `kept` 的 worktree 跑一次 `git worktree repair <paths…>`（worktree 的 `.git` 文件和主仓库里的记录都是绝对路径）。改名期间这些会话标记为 git 忙，repair 完成之后才让会话看到新名字，不留「已改名、还没 repair」的窗口；repair 失败只记 warn，会话的指针核对会给出「运行 `git worktree repair`」的提示
 - `workspace.trash` 整个项目时 worktree 跟着进回收站（它们在项目里）；有没归档的 worktree 会话时和现在一样返回 `busy`
-- `workspace.rename` / `trash` 的「项目忙」判断也看会话的 git 忙标记（同步 base、归档处置、删 worktree 进行中）
+- `workspace.rename` / `trash` 的「项目忙」判断也看 worktree 的 git 忙标记（同步 base、归档处置、删 worktree 进行中）
 - `workspace.branches`：`git for-each-ref --sort=-committerdate --format=%(refname:short) refs/heads refs/remotes`，去掉 `*/HEAD` 和 `<branch_prefix>/` 开头的本地分支，各取前 200 个
 - 关联项目（ADR-33 补充）：上面所有写操作只发生在 `.anycon/worktrees/` 里 anycon 自己建的目录、`info/exclude` 的那一行，以及 git 的 worktree / 分支元数据；另外会话的附件落在 `<工作目录>/.anycon/attachments/<session_id>/`（§ 7.10，ADR-44；worktree 会话落在它自己的 worktree 里，不是项目目录），这个目录同样是 anycon 自己建、自己删的，`info/exclude` 里的 `/.anycon/` 一并覆盖它
 
@@ -995,7 +995,8 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 - 不把主仓库的 `.git` 加进 agent 的可写目录（ADR-34 第 9 条）。Codex `workspace` 模式下 agent 在 worktree 里 `git commit` 会触发它自己的提权审批
 - daemon 跑 git / gh 时（包括 Web 每个 turn 结束后自动刷新的 `git_status` / `diff`）会读仓库自己的配置，里面定义的外部命令会被执行：clean / smudge filter（检出、status、diff）、merge driver（同步）、`core.sshCommand` / `core.askPass` / credential helper / `remote.*.uploadpack`（fetch、`gh`）；fsmonitor、hooks、外部 diff / textconv、合并提交签名已关
 - agent 能改 cwd 里 worktree 的 `.git` 指针文件（「当前目录」模式下是整个 `.git/`）。daemon 在 worktree 里跑 git 或动手前都核对指针（按词法规范化比较：`..` 跟在符号链接后、值两端有空白这类写法，daemon 和 git 的解析可能不同，所以这层核对比逐字比较宽松，是纵深防御），但用户之后在这个目录里自己跑 git 时读到的配置仍可能是 agent 写的——worktree 模式没有扩大这条面，也没有消除它
-- 同一个 worktree 只属于一个会话；「在已有 worktree 里新开会话」不做
+- 同一个 worktree 只属于一个会话；「在已有 worktree 里新开会话」不做。唯一的例外是流程运行的 worktree（§ 28.8）：它属于运行，运行里的会话先后使用它。
+- worktree 的状态（`active` / `missing` …）和 git 忙标记属于 worktree，不属于会话：daemon 内存里每个 worktree 一份，用它的会话共用。只有一个会话的 worktree（上面这条之外的全部）因此和以前一样。忙标记一次只能被一处拿到，只由拿到它的那一处放下，放下和对应的状态写入在同一步完成
 
 ## 11. 存储
 
@@ -2928,9 +2929,14 @@ FlowExec {
 - 记录的 `session_id` 为空、`run_id` 是这次运行；运行里的每个会话的 `worktree_id` 都指向它。
 - 建不出来：清理同 § 10.1，运行暂停（`worktree`）。
 
-复核（§ 10.1「cwd 与复核」）照常在每个 turn 开始之前做，结果和 § 10.1 一样分两种：目录不存在，下一步开始时按分支重建；路径被换成了别的东西（符号链接、另一个目录、`.git` 指针对不上），**不自动重建**，运行暂停（`worktree`），提示同 § 10.1，要人把那个路径移走再恢复。
+复核（§ 10.1「cwd 与复核」）照常在每个 turn 开始之前做。运行的 worktree 只由 daemon 在运行没结束时、下一步开始之前建和重建，会话的 turn 不重建它，运行结束之后也没有谁重建它：目录不在时这一轮按 `worktree_missing` 失败，提示从这个会话分叉出一个新会话，在运行的分支上接着做（分叉会从源分支开一个新的 worktree，§ 7.8）。下一步开始之前 daemon 依次看：
 
-对 § 10.1 的一处改动：现在 worktree 的状态和 git 忙标记是每个会话各记一份。运行的 worktree 先后被多个会话用，所以这两样改成**按 worktree 一份**，运行里的会话共用：一个会话发现目录不在了、daemon 正在提交，别的会话看到的是同一个状态。实现时一起改 § 10.1。
+- 项目的位置还是建这个 worktree 时的那个吗（同 § 10.1 会话的规则：项目文件夹被换成了另一个目录，比如重新克隆、关联到另一份）。不是 → 运行暂停（`worktree`），不在别的仓库里建任何东西：之前各步的提交在原来那个仓库的分支上。
+- 目录不存在：运行的分支还在就按分支重建；分支也不在了 → 运行暂停（`worktree`），不从起点重开一个分支：那样之前各步的提交会悄悄丢掉。
+- 路径被换成了别的东西（符号链接、另一个目录、`.git` 指针对不上）：**不自动重建**，运行暂停（`worktree`），提示同 § 10.1，要人把那个路径移走再恢复。
+- 有别处正在建或重建这个 worktree：等它做完再看，不暂停。
+
+worktree 的状态和 git 忙标记按 worktree 一份（§ 10.1），运行里的会话共用：一个会话发现目录不在了、daemon 正在提交，别的会话看到的是同一个状态。内存里的那份是准的：状态、目录身份、`.git` 指针和忙标记以内存为准，改的时候拿着忙标记或者在同一个临界区里，先改内存再写库（删掉 worktree 时先删目录、写库，再改内存，整个过程拿着忙标记，别处插不进来）。项目名和项目位置是先写库的（项目改名、关联目录换了位置），daemon 改完库之后把它们同步到每个用着这个 worktree 的内存记录上，每处只改自己变了的那一项。会话接入运行的 worktree 时只核对这条记录还在，不从库里重读。
 
 **启动**：
 
@@ -3115,7 +3121,7 @@ End your final message with one fenced block in exactly this form, with the valu
 - 删除这一项：没结束的运行先取消（同上），再把运行和执行记录在同一个事务里一起删。`history_retention` 的清理只删已关闭的项，它们的运行在关闭时已经取消，清理时一起删掉。会话不动，worktree 留着（见下）。今天的派发次数是从执行记录数出来的，删掉的项上的派发也就不算了。
 - Twin 不处理有运行的项：开始运行时 `handler` 改成 `me`，Twin 挂着的问题作废（同 § 26.6）；运行没结束时把这一项交给 Twin（`todo.update { handler: twin }`）→ `invalid`（`data.field = "handler"`，`data.reason = "run_active"`，另带 `data.run_id`）；Twin 收集自己要处理的项时也跳过有没结束的运行的项。
 
-**运行里的会话**：`SessionSummary` 多一个 `flow_run?: { run_id, seq, node }`，创建时写下，不再变；`todo_id` 是那一项。它是普通会话，下面几处不同：
+**运行里的会话**：`SessionSummary` 多一个 `flow_run?: { run_id, seq, node }`，创建时写下，不再变；`todo_id` 是那一项。运行替它发的消息（第一条、补要、续做）在审计和会话事件里记在运行名下（设备 id 是运行的 id，设备名 `flow`），和人发的分得开。它是普通会话，下面几处不同：
 
 - **一个 worktree 里同一时刻只有一个 turn**。运行的 worktree 上已有 turn 在跑、或者 daemon 正在提交时，别的会话要开的 turn 进 `queued`，等它结束。这是 § 7.2 之外的又一个排队条件；agent 自己开的 turn 拦不住，靠执行结束之后收掉进程来避免（§ 28.8）。
 - 运行没结束时，下面这些调用 → `busy`（`data.reason = "flow_run"`）：往不是当前执行的会话里 `session.send`；对运行的任何会话 `session.set_settings`、`session.restart`；归档或删除当前执行的会话（`session.archive`、`session.delete`）。当前执行的会话照常收消息，算人接手（§ 28.8）。运行结束之后，它的会话和普通会话一样（比如让最后一个会话提交、开 PR）。
@@ -3123,7 +3129,7 @@ End your final message with one fenced block in exactly this form, with the valu
 - `session.archive` 和 `session.delete` 的 worktree 处置参数不起作用：worktree 归运行，不随某个会话处置。
 - 不记进这一项的 `result`（§ 22.4）：每一步的结果在执行记录的 `report` 和 `outputs` 里。
 
-**运行的 worktree**：`WorktreeInfo` 多一个 `run_id?`。运行没结束时 `workspace.remove_worktree` → `busy`；结束之后它按「没有会话的 worktree」对待（§ 10.1「worktree 管理」），留在原地，在节点设置里清理。运行记录被删之后同样。
+**运行的 worktree**：`WorktreeInfo` 多一个 `run_id?`。运行没结束时 `workspace.remove_worktree` → `busy`（`data.reason = "flow_run"`）。结束之后它留在原地，在节点设置里清理；运行里的会话仍然指着它（人可能还要接着用最后一个会话），所以删除时这些会话都算它的主人：有会话在跑 turn、在排队、有积压的消息或有 agent 进程 → `busy`；删掉之后记录标成 `removed`，不删记录，最后一个指着它的会话被删掉时一起删。运行记录被删之后同样。
 
 **通知**（§ 14）：
 
@@ -3175,7 +3181,7 @@ End your final message with one fenced block in exactly this form, with the valu
 | `flow_runs` | id（主键）、todo_id、flow_id、flow_name、project、base、base_display、base_sha（开始时校验过的 base，建 worktree 用）、definition（JSON，开始时的快照）、roles（JSON，解析后的）、status、pause（JSON）、limits（JSON）、dispatches、overrides（JSON，见下）、worktree_id、last_seq、started_by（JSON）、started_ms、finished_ms |
 | `flow_execs` | `(run_id, seq)` 主键、kind（`agent` / `gate`：今天的派发次数和在跑的会话只数 `agent` 的）、node、at（JSON）、attempt、status、session_id、input_sha、output_sha、outputs（JSON）、draft（JSON）、report、report_truncated、error（JSON）、decided_by（JSON）、reprompted（补要过输出没有）、limit_hits（遇到过几次限额）、started_ms、finished_ms |
 | `flow_config` | 最多一行：paused、daily_dispatches、max_sessions |
-| `sessions.flow_run_id`、`sessions.flow_seq` | 会话属于哪次运行的哪条执行（可空；创建时写，之后不变；导出 / 导入不带） |
+| `sessions.flow_run_id`、`sessions.flow_seq`、`sessions.flow_node` | 会话属于哪次运行的哪条执行、哪个步骤（可空；创建时写，之后不变；导出 / 导入不带） |
 | `worktrees.run_id` | worktree 属于哪次运行（可空） |
 
 - `reprompted`、`limit_hits`，以及人在恢复时给的东西（`flow_runs.overrides`：每个位置再给的次数；每个 `loop` 位置再给的轮次、是不是选过往下走、有没有进展查到了第几轮），是调度要用的状态，都落库，不放在内存里；它们不在线路上。

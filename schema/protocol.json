@@ -10021,6 +10021,28 @@
       ],
       "type": "object"
     },
+    "SessionFlowRun": {
+      "description": "会话在流程运行里的位置：运行 id、执行序号和节点 id。",
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "node"
+      ],
+      "type": "object"
+    },
     "SessionForkCheckParams": {
       "description": "`session.fork_check`：分叉现在能不能做。只读，`session.fork` 提交时重新校验。",
       "properties": {
@@ -10914,6 +10936,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "flow_run": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionFlowRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 28）。只在创建时写，之后不变；只是标识，不含任何内容。"
         },
         "follow_up": {
           "default": false,
@@ -15526,6 +15559,13 @@
         "project": {
           "type": "string"
         },
+        "run_id": {
+          "description": "这个 worktree 属于哪次流程运行（运行自己的 worktree，没有会话归属）；普通 worktree 为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "session_id": {
           "description": "所属会话；会话删掉之后为空（「没有会话的 worktree」）。",
           "type": [
@@ -16266,6 +16306,9 @@
     "session_event": {
       "$ref": "#/definitions/SessionEvent"
     },
+    "session_flow_run": {
+      "$ref": "#/definitions/SessionFlowRun"
+    },
     "session_fork_check_params": {
       "$ref": "#/definitions/SessionForkCheckParams"
     },
@@ -16733,6 +16776,7 @@
     "session_workspace",
     "session_workspace_mode",
     "session_worktree",
+    "session_flow_run",
     "worktree_disposal",
     "session_archive_params",
     "session_set_marks_params",

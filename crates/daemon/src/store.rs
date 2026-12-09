@@ -95,6 +95,8 @@ pub struct SessionRow {
     pub pending_fork: Option<ResumeHandle>,
     pub pending_rewind: Option<ResumeHandle>,
     pub fork_source_reused: bool,
+    /// 会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 28）。只在创建时写，之后不变；导出不带，导入留空。
+    pub flow_run: Option<anycon_protocol::SessionFlowRun>,
 }
 
 impl SessionRow {
@@ -248,6 +250,8 @@ pub struct WorktreeRow {
     /// 创建 / 重建完成时 worktree 根下 `.git` 指针文件的内容（项目目录的绝对路径换成了 `{project}`）；为空时不核对。
     pub git_pointer: Option<String>,
     pub created_ms: u64,
+    /// 运行自己的 worktree 属于哪次流程运行（`flow_runs.id`）；这种行没有会话归属。只在创建时写，之后不变。
+    pub run_id: Option<String>,
 }
 
 pub fn worktree_state_str(s: WorktreeState) -> &'static str {
@@ -531,7 +535,7 @@ impl Store {
     fn bind_session(s: &SessionRow) -> Result<sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>> {
         Ok(sqlx::query(
             "INSERT INTO sessions (id, project, agent, title, title_locked, status, archived, settings, agent_session_id, launch_args, \
-             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id, forked_from, pending_fork, fork_source_reused, imported_from, origin_session, pending_rewind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+             created_ms, updated_ms, last_seq, next_turn_id, usage, preview, project_loc, worktree_id, follow_up, read_seq, todo_id, forked_from, pending_fork, fork_source_reused, imported_from, origin_session, pending_rewind, flow_run_id, flow_seq, flow_node) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(id) DO UPDATE SET project=excluded.project, project_loc=excluded.project_loc, title=excluded.title, title_locked=excluded.title_locked, \
              status=excluded.status, archived=excluded.archived, settings=excluded.settings, agent_session_id=excluded.agent_session_id, \
              launch_args=excluded.launch_args, updated_ms=excluded.updated_ms, last_seq=excluded.last_seq, \
@@ -564,7 +568,10 @@ impl Store {
         .bind(s.fork_source_reused)
         .bind(s.imported_from.as_ref().map(serde_json::to_string).transpose()?)
         .bind(&s.origin_session)
-        .bind(s.pending_rewind.as_ref().map(serde_json::to_string).transpose()?))
+        .bind(s.pending_rewind.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(s.flow_run.as_ref().map(|f| f.run_id.clone()))
+        .bind(s.flow_run.as_ref().map(|f| f.seq as i64))
+        .bind(s.flow_run.as_ref().map(|f| f.node.clone())))
     }
 
     fn row_to_session(r: &sqlx::sqlite::SqliteRow) -> Result<SessionRow> {
@@ -615,6 +622,14 @@ impl Store {
                 .map(serde_json::from_str)
                 .transpose()?,
             fork_source_reused: r.try_get("fork_source_reused")?,
+            flow_run: match r.try_get::<Option<String>, _>("flow_run_id")? {
+                Some(run_id) => Some(anycon_protocol::SessionFlowRun {
+                    run_id,
+                    seq: r.try_get::<Option<i64>, _>("flow_seq")?.unwrap_or(0) as u64,
+                    node: r.try_get::<Option<String>, _>("flow_node")?.unwrap_or_default(),
+                }),
+                None => None,
+            },
         })
     }
 
@@ -1810,11 +1825,12 @@ impl Store {
             identity: dev.zip(ino).map(|(d, i)| (d as u64, i as u64)),
             git_pointer: r.try_get("git_pointer")?,
             created_ms: r.try_get::<i64, _>("created_ms")? as u64,
+            run_id: r.try_get("run_id")?,
         })
     }
 
-    const WORKTREE_UPSERT: &'static str = "INSERT INTO worktrees (id, project_loc, project, rel_path, branch, base, base_display, base_sha, start_sha, session_id, state, dev, ino, git_pointer, created_ms) \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+    const WORKTREE_UPSERT: &'static str = "INSERT INTO worktrees (id, project_loc, project, rel_path, branch, base, base_display, base_sha, start_sha, session_id, state, dev, ino, git_pointer, created_ms, run_id) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
          ON CONFLICT(id) DO UPDATE SET project_loc=excluded.project_loc, project=excluded.project, rel_path=excluded.rel_path, \
          branch=excluded.branch, base=excluded.base, base_display=excluded.base_display, base_sha=excluded.base_sha, start_sha=excluded.start_sha, session_id=excluded.session_id, \
          state=excluded.state, dev=excluded.dev, ino=excluded.ino, git_pointer=excluded.git_pointer";
@@ -1838,6 +1854,13 @@ impl Store {
             .bind(w.identity.map(|(_, i)| i as i64))
             .bind(&w.git_pointer)
             .bind(w.created_ms as i64)
+            .bind(&w.run_id)
+    }
+
+    /// 在调用方的事务里写一行 worktree。
+    pub(crate) async fn insert_worktree_on(&self, conn: &mut sqlx::SqliteConnection, w: &WorktreeRow) -> Result<()> {
+        Self::bind_worktree(sqlx::query(Self::WORKTREE_UPSERT), w).execute(conn).await?;
+        Ok(())
     }
 
     pub async fn upsert_worktree(&self, w: &WorktreeRow) -> Result<()> {
@@ -1873,6 +1896,15 @@ impl Store {
     pub async fn get_worktree(&self, id: &str) -> Result<Option<WorktreeRow>> {
         let row = sqlx::query("SELECT * FROM worktrees WHERE id = ?").bind(id).fetch_optional(&self.pool).await?;
         row.as_ref().map(Self::row_to_worktree).transpose()
+    }
+
+    /// 有没有会话行指向这个 worktree。
+    pub async fn worktree_referenced(&self, id: &str) -> Result<bool> {
+        Ok(sqlx::query("SELECT 1 FROM sessions WHERE worktree_id = ? LIMIT 1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .is_some())
     }
 
     pub async fn list_worktrees(&self) -> Result<Vec<WorktreeRow>> {
@@ -2298,6 +2330,7 @@ mod tests {
             pending_fork: None,
             pending_rewind: None,
             fork_source_reused: false,
+            flow_run: None,
             created_ms: 1,
             updated_ms: 2,
             last_seq: 0,
@@ -2657,6 +2690,7 @@ mod tests {
 
     fn wt_row(id: &str, session: Option<&str>) -> WorktreeRow {
         WorktreeRow {
+            run_id: None,
             id: id.into(),
             project_loc: Some("folder:proj#1:2".into()),
             project: "proj".into(),

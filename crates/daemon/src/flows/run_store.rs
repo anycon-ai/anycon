@@ -1,6 +1,6 @@
 //! 流程运行的存储（`flow_runs`、`flow_execs`、`flow_config` 表，docs/spec/daemon.md § 28.13）。
 //!
-//! 读出来的 [`FlowRun`]：`worktree` 现在恒为 `None`（还没有 worktree），`hold` 恒为 `None`，`gate` 由最近一条 `waiting`
+//! 读出来的 [`FlowRun`]：`worktree` 按 `worktree_id` 从 `worktrees` 表读（运行还没有 worktree 时为 `None`），`hold` 恒为 `None`，`gate` 由最近一条 `waiting`
 //! 的执行算出来。`definition`（快照）、执行记录的 `outputs` / `draft` / `report` 是用户内容或会话内容：不进日志，不进审计。
 
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ macro_rules! select_runs {
     ($($rest:literal),* $(,)?) => {
         concat!(
             "SELECT id, todo_id, flow_id, flow_name, project, status, pause, roles, limits, dispatches, last_seq, \
-             started_by, started_ms, finished_ms FROM flow_runs ",
+             started_by, started_ms, finished_ms, worktree_id FROM flow_runs ",
             $($rest),*
         )
     };
@@ -198,6 +198,9 @@ impl Store {
     /// 补上从执行记录算出来的 `gate`。`definition` 已经读过的话传进来，没有再读。
     async fn run_with_gate(&self, r: &SqliteRow, definition: Option<&str>) -> Result<FlowRun, StoreError> {
         let mut run = row_to_run(r)?;
+        if let Some(wid) = r.get::<Option<String>, _>("worktree_id") {
+            run.worktree = self.get_worktree(&wid).await?.as_ref().map(crate::worktree::session_worktree);
+        }
         if run.status == FlowRunStatus::Waiting {
             let w = sqlx::query(
                 "SELECT seq, node FROM flow_execs WHERE run_id = ? AND status = 'waiting' ORDER BY seq DESC LIMIT 1",
@@ -460,6 +463,60 @@ pub async fn flow_exec_insert_on(
         .execute(&mut *conn)
         .await?;
     Ok(())
+}
+
+/// 建运行的 worktree 要的东西：运行的项目、开始时解析好的 base，以及它现在的状态和 worktree。
+#[derive(Debug, Clone)]
+pub struct RunBase {
+    pub project: String,
+    pub base: String,
+    pub base_display: String,
+    pub base_sha: String,
+    pub status: FlowRunStatus,
+    pub worktree_id: Option<String>,
+}
+
+impl Store {
+    pub async fn flow_run_base(&self, run_id: &str) -> Result<Option<RunBase>, StoreError> {
+        let r = sqlx::query(
+            "SELECT project, base, base_display, base_sha, status, worktree_id FROM flow_runs WHERE id = ?",
+        )
+        .bind(run_id)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(r.map(|r| RunBase {
+            project: r.get("project"),
+            base: r.get("base"),
+            base_display: r.get("base_display"),
+            base_sha: r.get("base_sha"),
+            status: parse_status(&r.get::<String, _>("status")),
+            worktree_id: r.get("worktree_id"),
+        }))
+    }
+
+    /// 一个事务里写下运行的 worktree 行（`creating`）并把它记到运行上。只在运行还没有 worktree、而且没结束时记：
+    /// 条件不成立（运行已经结束，或者别的调用先记了）时回滚，什么都没写，返回 `false`。
+    pub async fn flow_run_attach_worktree(
+        &self,
+        run_id: &str,
+        wt: &crate::store::WorktreeRow,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool().begin().await?;
+        let done = sqlx::query(
+            "UPDATE flow_runs SET worktree_id = ? WHERE id = ? AND worktree_id IS NULL AND status IN ('running','waiting','paused')",
+        )
+        .bind(&wt.id)
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        self.insert_worktree_on(&mut tx, wt).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
 }
 
 /// 在事务里写一次新运行。

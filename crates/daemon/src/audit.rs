@@ -49,6 +49,8 @@ impl Audit {
     pub async fn record(&self, caller: &Caller, action: &str, target: Option<&str>, mut detail: Value) {
         if caller.is_twin() {
             detail["actor"] = serde_json::json!({"kind":"twin", "id":caller.device_id});
+        } else if caller.is_flow() {
+            detail["actor"] = serde_json::json!({"kind":"flow", "id":caller.device_id});
         }
         let entry = AuditEntry {
             ts_ms: now_ms(),

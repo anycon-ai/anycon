@@ -375,7 +375,8 @@ fn worktree_start(wt: &WorktreeRow) -> &str {
 
 /// 分配分支名和目录名需要的输入。
 pub struct PlanInput<'a> {
-    pub session_id: &'a str,
+    /// 这个 worktree 归谁：会话（会话删了它就成了「没有会话的 worktree」），或者一次流程运行（运行自己的 worktree）。
+    pub owner: WtOwner<'a>,
     /// 对外的项目名（`Workspace::canonical_project_name`）。
     pub project: &'a str,
     pub project_loc: Option<String>,
@@ -387,6 +388,13 @@ pub struct PlanInput<'a> {
     pub prompt: Option<&'a str>,
     /// 指定 slug（`branch` 没给时用它，而不是从 `prompt` 里取）：清单派发用内容无关的名字，标题的字词不进分支名、审计和日志。
     pub slug: Option<String>,
+}
+
+/// worktree 的归属（[`PlanInput::owner`]）。
+#[derive(Debug, Clone, Copy)]
+pub enum WtOwner<'a> {
+    Session(&'a str),
+    Run(&'a str),
 }
 
 /// 源会话的比较基准与分叉时读取的分支提交。
@@ -813,11 +821,18 @@ impl WorktreeMgr {
             base,
             base_sha,
             start_sha,
-            session_id: Some(i.session_id.to_string()),
+            session_id: match i.owner {
+                WtOwner::Session(sid) => Some(sid.to_string()),
+                WtOwner::Run(_) => None,
+            },
             state: WorktreeState::Creating,
             identity: None,
             git_pointer: None,
             created_ms: now_ms(),
+            run_id: match i.owner {
+                WtOwner::Session(_) => None,
+                WtOwner::Run(run) => Some(run.to_string()),
+            },
         };
         Ok((row, guard))
     }
@@ -1396,6 +1411,7 @@ impl WorktreeMgr {
             base: wt.base_display.clone(),
             session_id: wt.session_id.clone(),
             session_title: title,
+            run_id: wt.run_id.clone(),
             state,
             uncommitted,
             ahead,
@@ -1549,6 +1565,7 @@ mod tests {
     #[test]
     fn bases_are_displayed_without_the_ref_prefix_and_legacy_spellings_never_follow_the_worktrees_own_head() {
         let row = |base: &str| WorktreeRow {
+            run_id: None,
             id: "wt".into(),
             project_loc: None,
             project: "p".into(),
@@ -1657,6 +1674,7 @@ mod tests {
         let WtCheck::Ok { identity, dir } = inspect(&project, rel) else { panic!("expected a directory") };
         assert_eq!(dir, project.join(rel));
         let mut wt = WorktreeRow {
+            run_id: None,
             id: "wt_x".into(),
             project_loc: None,
             project: "p".into(),

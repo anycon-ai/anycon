@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use anycon_agent_api::ProbeContext;
 use anycon_protocol::{
-    AgentCapabilities, AgentInfo, AgentIssue, AgentStatus, Choice, ConfigOption, ConfigOptionKind, DiagnosticField,
-    ModeInfo, ModeRisk, ModelInfo,
+    AgentCapabilities, AgentInfo, AgentIssue, AgentStatus, Choice, CommandInfo, ConfigOption, ConfigOptionKind,
+    DiagnosticField, ModeInfo, ModeRisk, ModelInfo,
 };
 use semver::Version;
 use serde_json::{json, Value};
@@ -29,6 +29,7 @@ use crate::common::{
     DEFAULT_MAX_LINE_BYTES,
 };
 
+use super::commands;
 use super::models::{self, CliModel};
 use super::process;
 
@@ -89,12 +90,21 @@ pub struct ProbeReport {
     pub models_note: Option<String>,
 }
 
-/// 上一次 `initialize` 问到的模型表（[`models::from_cli`] 的结果），和当时的二进制路径、版本。cheap 探测只在二者都没变时沿用。
+/// `initialize` 回执里我们用的两样：模型行和斜杠命令行（后者没解析过，由 [`commands::from_cli`] 过滤）。
+#[derive(Debug, Clone, Default)]
+pub struct InitializeReply {
+    pub models: Vec<CliModel>,
+    pub commands: Vec<Value>,
+}
+
+/// 上一次 `initialize` 问到的模型表（[`models::from_cli`] 的结果）和斜杠命令（[`commands::from_cli`] 的结果），
+/// 和当时的二进制路径、版本。cheap 探测只在二者都没变时沿用。
 #[derive(Debug, Clone)]
 pub struct CliModelsMemo {
     pub path: Option<String>,
     pub version: Option<String>,
     pub models: Vec<ModelInfo>,
+    pub commands: Vec<CommandInfo>,
 }
 
 pub type CliModelsMemoCell = Mutex<Option<CliModelsMemo>>;
@@ -255,6 +265,7 @@ fn base_info(ctx: &ProbeContext) -> AgentInfo {
         path: None,
         issue: None,
         models: vec![],
+        commands: vec![],
         allow_custom_model: true,
         modes: vec![],
         options: vec![],
@@ -409,40 +420,49 @@ pub async fn run_probe(ctx: &ProbeContext, probe_all: bool, memo: &CliModelsMemo
     let auth = auth_status(&resolution, &env, &ctx.scratch_dir, auth_budget).await;
 
     // 4. 模型：完整探测问 CLI（`initialize`），cheap 探测沿用上一次问到的；都没有就用内置表
-    let remembered = memo
-        .lock()
-        .expect("models memo lock")
-        .clone()
-        .filter(|m| m.path == info.path && m.version == info.version)
-        .map(|m| m.models);
-    let (cli_models, models_note) = if ctx.cheap {
+    let remembered_memo =
+        memo.lock().expect("models memo lock").clone().filter(|m| m.path == info.path && m.version == info.version);
+    let remembered = remembered_memo.as_ref().map(|m| m.models.clone());
+    let remembered_commands = remembered_memo.map(|m| m.commands).unwrap_or_default();
+    let (cli_models, cli_commands, models_note) = if ctx.cheap {
         let note = if remembered.is_some() {
             "from the last initialize (cheap probe)"
         } else {
             "built-in table (cheap probe)"
         };
-        (remembered, note.to_string())
+        (remembered, remembered_commands, note.to_string())
     } else if budget.remaining().is_zero() {
-        (remembered, "initialize skipped: the probe ran out of time".to_string())
+        (remembered, remembered_commands, "initialize skipped: the probe ran out of time".to_string())
     } else {
         let program = resolution.path().expect("chosen candidate");
         let step = budget.cap(MODELS_TIMEOUT);
-        let listed = query_cli_models(program, &resolution.prefix_args, &env, &ctx.scratch_dir, step)
-            .await
-            .map(|rows| models::from_cli(&rows))
-            .and_then(|m| if m.is_empty() { Err("initialize listed no usable models".to_string()) } else { Ok(m) });
+        let listed =
+            query_cli_models(program, &resolution.prefix_args, &env, &ctx.scratch_dir, step)
+                .await
+                .map(|reply| (models::from_cli(&reply.models), commands::from_cli(&reply.commands)))
+                .and_then(|(m, c)| {
+                    if m.is_empty() {
+                        Err("initialize listed no usable models".to_string())
+                    } else {
+                        Ok((m, c))
+                    }
+                });
         match listed {
-            Ok(m) => {
-                *memo.lock().expect("models memo lock") =
-                    Some(CliModelsMemo { path: info.path.clone(), version: info.version.clone(), models: m.clone() });
+            Ok((m, c)) => {
+                *memo.lock().expect("models memo lock") = Some(CliModelsMemo {
+                    path: info.path.clone(),
+                    version: info.version.clone(),
+                    models: m.clone(),
+                    commands: c.clone(),
+                });
                 let note = format!("{} models from initialize", m.len());
-                (Some(m), note)
+                (Some(m), c, note)
             }
             Err(e) => {
                 tracing::warn!(error = %e, "claude: could not list models via initialize");
                 let fallback =
                     if remembered.is_some() { "kept the last initialize" } else { "using the built-in table" };
-                (remembered, format!("{e}; {fallback}"))
+                (remembered, remembered_commands, format!("{e}; {fallback}"))
             }
         }
     };
@@ -453,6 +473,7 @@ pub async fn run_probe(ctx: &ProbeContext, probe_all: bool, memo: &CliModelsMemo
         user,
         &ctx.config.additional_models,
     );
+    info.commands = cli_commands;
     info.modes = modes();
     info.options = options(&info.models);
     info.capabilities = capabilities();
@@ -481,8 +502,9 @@ pub fn models_query_args() -> Vec<String> {
     a
 }
 
-/// `initialize` 的回执里取 `models[]`。不是我们那个请求的回执给 `None`；单项解析不了的跳过。
-pub fn parse_initialize_response(line: &str) -> Option<Result<Vec<CliModel>, String>> {
+/// `initialize` 的回执里取 `models[]` 和 `commands[]`。不是我们那个请求的回执给 `None`；单项解析不了的模型跳过；
+/// 没有 `commands`（老版本 CLI）或不是数组时给空表，不影响模型这条路。
+pub fn parse_initialize_response(line: &str) -> Option<Result<InitializeReply, String>> {
     let v: Value = serde_json::from_str(line).ok()?;
     if v.get("type").and_then(Value::as_str) != Some("control_response") {
         return None;
@@ -498,17 +520,19 @@ pub fn parse_initialize_response(line: &str) -> Option<Result<Vec<CliModel>, Str
     let Some(rows) = r.pointer("/response/models").and_then(Value::as_array) else {
         return Some(Err("the initialize response has no models list".to_string()));
     };
-    Some(Ok(rows.iter().filter_map(|m| serde_json::from_value(m.clone()).ok()).collect()))
+    let models = rows.iter().filter_map(|m| serde_json::from_value(m.clone()).ok()).collect();
+    let commands = r.pointer("/response/commands").and_then(Value::as_array).cloned().unwrap_or_default();
+    Some(Ok(InitializeReply { models, commands }))
 }
 
-/// 起一个 `claude` 进程，发 `initialize`，取回模型清单，然后关掉进程。整个过程不超过 `timeout`（加上关进程的几秒）。
+/// 起一个 `claude` 进程，发 `initialize`，取回模型清单和斜杠命令，然后关掉进程。整个过程不超过 `timeout`（加上关进程的几秒）。
 pub async fn query_cli_models(
     program: &Path,
     prefix_args: &[String],
     env: &HashMap<String, String>,
     cwd: &Path,
     timeout: Duration,
-) -> Result<Vec<CliModel>, String> {
+) -> Result<InitializeReply, String> {
     let mut args = prefix_args.to_vec();
     args.extend(models_query_args());
     let spec = SpawnSpec {
@@ -661,5 +685,29 @@ mod tests {
         assert_eq!(o.choices[2].label, "OPUS");
         assert_eq!(o.choices[2].description.as_deref(), Some("about opus"));
         assert!(o.choices.iter().any(|c| c.id == o.default.as_str().unwrap()));
+    }
+
+    /// `commands` 不是数组、或者里面有不是对象的项：模型照常，命令表只留能用的项，不报错。
+    #[test]
+    fn a_malformed_commands_field_never_breaks_the_initialize_reply() {
+        let line = |commands: Value| {
+            json!({
+                "type": "control_response",
+                "response": { "subtype": "success", "request_id": MODELS_REQUEST_ID,
+                    "response": { "models": [{ "value": "default", "displayName": "Default" }], "commands": commands } }
+            })
+            .to_string()
+        };
+        for bad in [json!("oops"), json!({ "name": "goal" }), json!(null), json!(7)] {
+            let reply = parse_initialize_response(&line(bad.clone())).unwrap().unwrap();
+            assert_eq!(reply.models.len(), 1, "{bad}");
+            assert!(reply.commands.is_empty(), "{bad}");
+        }
+        let reply = parse_initialize_response(&line(json!(["goal", 3, null, { "name": "goal" }, { "name": 5 }])))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.models.len(), 1);
+        let names: Vec<String> = commands::from_cli(&reply.commands).into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["goal"]);
     }
 }

@@ -227,6 +227,61 @@ async fn cheap_probe_reuses_the_last_initialize_of_the_same_adapter() {
     assert!(!bumped.models.iter().any(|m| m.id == "claude-fable-5-2"));
 }
 
+const RECORDED_COMMANDS: [&str; 7] =
+    ["compact", "context", "goal", "usage", "code-review", "example-skill-a", "example-skill-b"];
+
+fn command_names(info: &anycon_protocol::AgentInfo) -> Vec<&str> {
+    info.commands.iter().map(|c| c.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_full_probe_fills_the_slash_commands_from_initialize() {
+    let s = Setup::with_claude_on_path();
+    let info = s.probe().await;
+    assert_eq!(command_names(&info), RECORDED_COMMANDS);
+    let compact = &info.commands[0];
+    assert_eq!(compact.argument_hint.as_deref(), Some("<optional custom summarization instructions>"));
+}
+
+#[tokio::test]
+async fn a_cheap_probe_keeps_the_slash_commands_of_the_last_initialize() {
+    let s = Setup::with_claude_on_path().with_log();
+    let adapter = ClaudeCodeAdapter::new();
+    let full = adapter.probe(&s.ctx()).await;
+    let mut ctx = s.ctx();
+    ctx.cheap = true;
+    ctx.previous = Some(full.clone());
+    let cheap = adapter.probe(&ctx).await;
+    assert_eq!(cheap.commands, full.commands);
+    assert_eq!(command_names(&cheap), RECORDED_COMMANDS);
+    assert_eq!(s.spawned_argv().len(), 1);
+    // 没有记录时是空表，没有内置清单兜底
+    assert!(ClaudeCodeAdapter::new().probe(&ctx).await.commands.is_empty());
+}
+
+#[tokio::test]
+async fn an_initialize_without_commands_still_gives_the_models() {
+    let s = Setup::with_claude_on_path().var("FAKE_CLAUDE_INIT", "nocommands");
+    let report = probe::run_probe(&s.ctx(), false, &CliModelsMemoCell::default()).await;
+    assert_eq!(report.models_note.as_deref(), Some("17 models from initialize"));
+    assert!(report.info.models.iter().any(|m| m.id == "claude-fable-5-2"));
+    assert!(report.info.commands.is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_initialize_keeps_the_last_slash_commands() {
+    let s = Setup::with_claude_on_path();
+    let memo = CliModelsMemoCell::default();
+    let first = probe::run_probe(&s.ctx(), false, &memo).await;
+    let s = Setup { dir: s.dir, env: s.env, config: s.config }.var("FAKE_CLAUDE_INIT", "error");
+    let second = probe::run_probe(&s.ctx(), false, &memo).await;
+    assert_eq!(second.info.commands, first.info.commands);
+    assert!(!second.info.commands.is_empty());
+    // 什么都没记过：空表
+    let none = probe::run_probe(&s.ctx(), false, &CliModelsMemoCell::default()).await;
+    assert!(none.info.commands.is_empty());
+}
+
 #[tokio::test]
 async fn falls_back_to_the_built_in_table_when_initialize_does_not_work() {
     for (mode, note) in [

@@ -16,6 +16,7 @@ import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui/Menu'
 import { Sheet } from '@/ui/Overlay'
+import { withCommand } from '@/features/session/slashCommand'
 
 /** 输入区的附件（ADR-35）。不传这个 prop，「＋」菜单里就没有「添加文件或照片」，粘贴 / 拖放也不处理。 */
 export interface ComposerAttachmentConfig {
@@ -30,6 +31,11 @@ export interface ComposerAttachmentConfig {
   disabledReason?: string
   /** 测试注入（规整用的编解码、上传的重试间隔）。 */
   test?: Pick<AttachContext, 'codec' | 'upload'>
+}
+
+/** 交给选项栏的操作：目前只有「把斜杠命令放进草稿」（`known` 是 agent 的全部命令名，见 `withCommand`）。 */
+export interface ComposerOptionsControl {
+  insertCommand: (name: string, known: readonly string[]) => void
 }
 
 export interface ComposerProps {
@@ -47,7 +53,7 @@ export interface ComposerProps {
   /** 宽屏输入框上方靠右的一小块（会话页的分支 chip）。窄屏不显示，调用方把它放进 `options('stacked')`。 */
   aside?: ReactNode
   /** 选项栏（SettingsControls）。宽屏是输入框下面的一行，窄屏收进「⚙」底部弹层（堆叠布局）。 */
-  options?: (layout: 'inline' | 'stacked') => ReactNode
+  options?: (layout: 'inline' | 'stacked', ctl: ComposerOptionsControl) => ReactNode
   /** 输入框上方的额外提示（新建会话的「危险模式没被选中」等）。 */
   notice?: ReactNode
   /** 运行中输入内容会排队，显示「将在本轮结束后发送」。 */
@@ -77,6 +83,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
   const touch = useIsTouch()
   const [sheet, setSheet] = useState(false)
   const stopRef = useRef<HTMLButtonElement>(null)
+  const [focusEnd, setFocusEnd] = useState(0)
   const [stopArmed, setStopArmed] = useState(false)
   const items = useDrafts((s) => s.items[draftKey])
   const draftAttachments = useDrafts((s) => s.byKey[draftKey]?.attachments)
@@ -101,6 +108,20 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     if (autoFocus || focusToken) ref.current?.focus()
   }, [autoFocus, focusToken])
 
+  // 插入命令后把焦点给输入框、光标放末尾：等 React 把新值写进 textarea 之后再做；
+  // 延后一个 task，是为了排在窄屏选项弹层关闭时 Radix 把焦点还给原处之后
+  useEffect(() => {
+    if (!focusEnd) return
+    const timer = setTimeout(() => {
+      const el = ref.current
+      if (!el) return
+      el.focus()
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [focusEnd])
+
   // 自动增高：支持 `field-sizing: content` 的浏览器由 CSS 处理（见 textarea 的 class），这里是不支持时的做法
   useLayoutEffect(() => {
     const el = ref.current
@@ -111,6 +132,13 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     el.style.height = `${Math.min(el.scrollHeight, max)}px`
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
   }, [text])
+
+  const insertCommand = (name: string, known: readonly string[]): void => {
+    setText(draftKey, withCommand(text, name, known))
+    setSheet(false)
+    setFocusEnd((n) => n + 1)
+  }
+  const optionsCtl: ComposerOptionsControl = { insertCommand }
 
   const enterSends = enterBehavior === 'send' || (enterBehavior === 'auto' && !touch)
   const list = attach ? (items ?? NO_ITEMS) : NO_ITEMS
@@ -328,10 +356,10 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
             </Button>
           </div>
         </div>
-        {wide && options ? <div className="mt-1.5">{options('inline')}</div> : null}
+        {wide && options ? <div className="mt-1.5">{options('inline', optionsCtl)}</div> : null}
         {!wide && options ? (
           <Sheet open={sheet} onOpenChange={setSheet} title={t('composer.options')} closeLabel={t('common.close')} testId="options-sheet">
-            {options('stacked')}
+            {options('stacked', optionsCtl)}
           </Sheet>
         ) : null}
       </div>

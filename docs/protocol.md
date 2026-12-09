@@ -211,7 +211,7 @@ daemon                      hub                        新客户端
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
-| `agent.list` | C→D | `{ refresh? }` → `[AgentInfo]`：本机每个 agent 的状态、版本、模型（含每个模型的思考等级）、权限模式、其他选项、能力。结构见 [spec/daemon.md § 5.2](spec/daemon.md#52-agentinfo) |
+| `agent.list` | C→D | `{ refresh? }` → `[AgentInfo]`：本机每个 agent 的状态、版本、模型（含每个模型的思考等级）、斜杠命令、权限模式、其他选项、能力。结构见 [spec/daemon.md § 5.2](spec/daemon.md#52-agentinfo) |
 | `agent.diagnose` | C→D | `{ id }` → 命令解析、PATH、版本、认证等诊断信息 |
 | `agent.changed` | D→C notification | 探测结果变化 |
 

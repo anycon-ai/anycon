@@ -164,7 +164,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
         context={contextControls(false)}
         placeholder={project ? t('composer.placeholderProject', { project }) : t('composer.placeholderScratch')}
         attachments={support ? { nodeId, accept: support.images, files: support.files, limits: support.limits, disabledReason: offline ? t('composer.attachOffline') : undefined } : undefined}
-        options={(layout) => {
+        options={(layout, ctl) => {
           const stacked = layout === 'stacked'
           return (
             <SettingsControls
@@ -178,6 +178,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
               customKey={`${nodeId}:${agent.id}`}
               idPrefix="option"
               layout={layout}
+              onInsertCommand={ctl.insertCommand}
               left={stacked ? contextControls(true) : undefined}
               right={agents.length > 1 ? <AgentPicker agents={agents} value={agent.id} onChange={setChosen} stacked={stacked} /> : null}
             />

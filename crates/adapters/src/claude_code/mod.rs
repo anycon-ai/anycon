@@ -11,6 +11,7 @@ mod rewind;
 
 mod native;
 
+pub mod commands;
 pub mod handle;
 pub mod input;
 pub mod models;

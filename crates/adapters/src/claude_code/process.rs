@@ -509,6 +509,7 @@ mod tests {
             path: None,
             issue: None,
             models: assemble(builtin_models(BUILTIN, None), vec![], &[]),
+            commands: Vec::new(),
             allow_custom_model: true,
             modes: probe::modes(),
             options: probe::options(&[]),

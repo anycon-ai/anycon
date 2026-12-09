@@ -112,6 +112,7 @@ fn base_info(ctx: &ProbeContext, id: &str, label: &str) -> AgentInfo {
         path: None,
         issue: None,
         models: vec![],
+        commands: Vec::new(),
         allow_custom_model: false,
         modes: vec![],
         options: vec![],

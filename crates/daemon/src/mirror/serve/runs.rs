@@ -321,6 +321,8 @@ fn run_path(c: &Ctx, id: &str) -> PathBuf {
 }
 
 async fn create_dir(path: &Path) -> Result<bool, RpcError> {
+    // 权限位只在 Unix 上设；Windows 上这个变量不会被改。
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = tokio::fs::DirBuilder::new();
     #[cfg(unix)]
     builder.mode(0o700);

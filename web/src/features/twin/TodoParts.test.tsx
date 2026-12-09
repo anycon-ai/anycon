@@ -64,7 +64,7 @@ describe('Twin in to-dos', () => {
     rpc.handlers['todo.history'] = () => ({ events, has_more: false })
     const item = { ...todoItem({ id: 't1', handler: 'twin' }), node_id: A, unsynced: false }
     render(<TodoHistory item={item} />)
-    const [legacy, capacity, invalid] = await screen.findAllByTestId('history-row')
+    const [invalid, capacity, legacy] = await screen.findAllByTestId('history-row')
     expect(invalid).toHaveAttribute('data-kind', 'twin_decision')
     expect(invalid).toHaveTextContent('Skipped: Invalid decision (reason:missing)')
     expect(invalid!.querySelector('code')).toHaveTextContent('reason:missing')
@@ -181,7 +181,7 @@ describe('Twin in to-dos', () => {
     render(<TodoHistory item={item} />)
     expect(await screen.findByText('You took over')).toBeInTheDocument()
     const onNode = screen.getAllByTestId('taken-over-on').map((e) => e.textContent)
-    expect(onNode).toEqual(['You took over on beta', 'You took over on another node (ffffffff)'])
+    expect(onNode).toEqual(['You took over on another node (ffffffff)', 'You took over on beta'])
   })
   it('shows the four PR events and only links GitHub addresses', async () => {
     const events: TodoEvent[] = [
@@ -248,20 +248,21 @@ describe('Twin in to-dos', () => {
     rpc.handlers['todo.history'] = () => ({ events, has_more: false })
     const item = { ...todoItem({ id: 't1', handler: 'twin' }), node_id: A, unsynced: false }
     render(<TodoHistory item={item} />)
+    // 从新到旧：先是 beta 的结果、别的节点的结果，再是派给别的节点、派给 beta
     const sent = await screen.findAllByTestId('remote-dispatched')
-    expect(sent[0]).toHaveTextContent('Sent to beta')
+    expect(sent[1]).toHaveTextContent('Sent to beta')
     expect(screen.getByRole('link', { name: 'Open the item on beta' })).toHaveAttribute('href', '/todos/bbbbbbbb/rb')
     expect(screen.getAllByRole('link', { name: 'Open the session on beta' })).toHaveLength(2)
     // 没配过对的节点：只有名字（id 前 8 位），没有链接
-    expect(sent[1]).toHaveTextContent('Sent to another node (ffffffff)')
-    expect(sent[1]).toHaveTextContent('This device is not paired with that node.')
-    expect(sent[1]!.querySelector('a')).toBeNull()
+    expect(sent[0]).toHaveTextContent('Sent to another node (ffffffff)')
+    expect(sent[0]).toHaveTextContent('This device is not paired with that node.')
+    expect(sent[0]!.querySelector('a')).toBeNull()
     const results = screen.getAllByTestId('remote-result')
-    expect(results[1]).toHaveTextContent('Result from beta')
-    expect(results[1]).toHaveTextContent('Fixed')
-    expect(results[1]!.querySelector('script')).toBeNull()
-    expect(results[0]).toHaveTextContent('Result from another node (ffffffff)')
-    expect(results[0]!.querySelector('a')).toBeNull()
+    expect(results[0]).toHaveTextContent('Result from beta')
+    expect(results[0]).toHaveTextContent('Fixed')
+    expect(results[0]!.querySelector('script')).toBeNull()
+    expect(results[1]).toHaveTextContent('Result from another node (ffffffff)')
+    expect(results[1]!.querySelector('a')).toBeNull()
   })
   it('shows the Twin reason in acceptance, and emits no handler entry without capability', () => {
     const item = { ...todoItem({ id: 't1' }), node_id: A, unsynced: false }

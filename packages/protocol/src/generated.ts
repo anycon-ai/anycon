@@ -1485,6 +1485,10 @@ export interface AgentInfo {
   allow_custom_model?: boolean;
   capabilities?: AgentCapabilities;
   /**
+   * 经 anycon 发送也能用的斜杠命令。空 = 没有已知的命令（agent 不支持、列表要开会话才拿得到，或旧 daemon）。
+   */
+  commands?: CommandInfo[];
+  /**
    * `claude-stream-json` | `codex-app-server` | `antigravity-acp` | `acp` | `sdk` | `mock`
    */
   driver: string;
@@ -1565,6 +1569,22 @@ export interface AgentCapabilities {
    * `turn_done` 带不带 usage。
    */
   usage: boolean;
+}
+/**
+ * agent 自己的斜杠命令：消息以 `/<name>` 开头、单独发一条时，由 agent 自己执行（docs/spec/daemon.md § 5.2）。
+ * 清单取自 agent 自己报的命令表（不是 adapter 内置的）；adapter 去掉和 anycon 自己的控件重复的（换模型、思考等级等）
+ * 和对 anycon 没有意义的。
+ */
+export interface CommandInfo {
+  /**
+   * 参数的写法提示，如 `<condition>`、`[focus]`。
+   */
+  argument_hint?: string | null;
+  description?: string | null;
+  /**
+   * 不带前导 `/`，如 `compact`。
+   */
+  name: string;
 }
 export interface AgentIssue {
   /**

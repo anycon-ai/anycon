@@ -47,6 +47,7 @@ fn request(tmp: &TempDir, kind: &str, hang: bool) -> NativeSessionListRequest {
             path: None,
             issue: None,
             models: vec![],
+            commands: Vec::new(),
             allow_custom_model: false,
             modes: vec![],
             options: vec![],

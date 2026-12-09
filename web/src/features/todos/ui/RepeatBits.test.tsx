@@ -283,9 +283,9 @@ describe('the history of a template', () => {
     })
     await show({ id: 't', title: 'Weekly', repeat: weekly })
     const rows = await screen.findAllByTestId('history-row')
-    expect(rows.map((r) => r.getAttribute('data-kind'))).toEqual(['repeat_created', 'repeat_skipped'])
-    expect(within(rows[0]!).getByTestId('history-repeat-copy')).toHaveAttribute('href', expect.stringContaining('copy-1'))
-    expect(rows[1]).toHaveTextContent(/still open/)
+    expect(rows.map((r) => r.getAttribute('data-kind'))).toEqual(['repeat_skipped', 'repeat_created'])
+    expect(within(rows[1]!).getByTestId('history-repeat-copy')).toHaveAttribute('href', expect.stringContaining('copy-1'))
+    expect(rows[0]).toHaveTextContent(/still open/)
   })
 })
 

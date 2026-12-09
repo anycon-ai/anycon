@@ -128,6 +128,8 @@ impl Adapter for MirrorAdapter {
             allow_custom_model: false,
             modes: policy::modes(),
             options: vec![],
+            // 源上 agent 的斜杠命令读的是源那台机器上的文件，镜像 agent 不列。
+            commands: Vec::new(),
             capabilities: AgentCapabilities {
                 resume: true,
                 interrupt: true,

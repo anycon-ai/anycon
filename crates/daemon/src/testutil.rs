@@ -296,6 +296,7 @@ impl FakeAdapter {
             path: Some("/usr/local/bin/fake-agent".into()),
             issue: None,
             models: vec![],
+            commands: Vec::new(),
             allow_custom_model: false,
             modes: vec![],
             options: vec![],

@@ -263,6 +263,16 @@ async fn expect_close(ws: &mut WebSocketStream<impl AsyncReadExt + AsyncWriteExt
     .expect("no WebSocket close");
 }
 
+async fn reply_to_close(ws: &mut WebSocketStream<impl AsyncReadExt + AsyncWriteExt + Unpin>) {
+    timeout(WAIT, async {
+        // 客户端收到 Close 时，tungstenite 会排队回应。
+        ws.flush().await.unwrap();
+        assert!(ws.next().await.is_none(), "TCP must close after both Close frames");
+    })
+    .await
+    .expect("close handshake did not finish");
+}
+
 async fn expect_tcp_close(tcp: &mut TcpStream) {
     use std::io::ErrorKind;
     let mut data = [0];
@@ -534,6 +544,7 @@ async fn upgrade_and_ik_refusals_do_not_send_data() {
         let mut ws = connect_ok(port).await;
         send_env(&mut ws, from, to, kind, 1, f.initiator(key).write(&[]).unwrap()).await;
         expect_close(&mut ws, 1008).await;
+        reply_to_close(&mut ws).await;
     }
     let mut ws = connect_ok(port).await;
     let mut bytes = Envelope::new(ALICE, NODE, Kind::Handshake, 1, vec![]).encode().unwrap();
@@ -541,9 +552,12 @@ async fn upgrade_and_ik_refusals_do_not_send_data() {
     bytes[kind..kind + b"handshake".len()].copy_from_slice(b"unhandled");
     ws.send(Message::Binary(bytes.into())).await.unwrap();
     expect_close(&mut ws, 1008).await;
+    reply_to_close(&mut ws).await;
     let mut ws = connect_ok(port).await;
     ws.send(Message::Binary(vec![0; 256 * 1024 + 1].into())).await.unwrap();
     expect_close(&mut ws, 1009).await;
+    reply_to_close(&mut ws).await;
+    drop(ws);
 
     // Twin 仍可经 hub 读节点信息，但不能打开、关闭或得到监听端口。
     let _peer = f.direct(port, ALICE, &alice).await;
@@ -563,6 +577,38 @@ async fn upgrade_and_ik_refusals_do_not_send_data() {
             assert_eq!(response.error.unwrap().stable_code(), Some(ErrorCode::Forbidden));
         }
     }
+    f.shutdown().await;
+}
+
+#[tokio::test]
+async fn refusal_drains_queued_data_and_waits_for_the_clients_close() {
+    let f = Fixture::ephemeral().await;
+    let mut ws = connect_ok(f.open().await.port).await;
+    // 在服务端发 Close 前送两帧。Windows 在 TCP 还有未读数据时关闭 socket
+    // 可能发 RST，客户端会连 Close 码一起丢掉。
+    ws.feed(Message::Binary(vec![0xc1].into())).await.unwrap();
+    ws.send(Message::Binary(vec![0; 16 * 1024].into())).await.unwrap();
+    expect_close(&mut ws, 1008).await;
+
+    // 直接看 TCP，避免驱动 WebSocket 把它排队的 Close 回应发出去。
+    let MaybeTlsStream::Plain(tcp) = ws.get_mut() else { panic!("expected loopback TCP") };
+    let mut byte = [0];
+    let premature = timeout(Duration::from_millis(100), tcp.peek(&mut byte)).await;
+    assert!(premature.is_err(), "TCP ended or sent more frames before the Close reply: {premature:?}");
+    reply_to_close(&mut ws).await;
+    f.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_ping_before_authentication_gets_only_a_close() {
+    let f = Fixture::ephemeral().await;
+    let mut ws = connect_ok(f.open().await.port).await;
+    ws.send(Message::Ping(vec![1].into())).await.unwrap();
+    let message = timeout(WAIT, ws.next()).await.unwrap().unwrap().unwrap();
+    let Message::Close(Some(close)) = message else { panic!("expected only Close, got {message:?}") };
+    assert_eq!(u16::from(close.code), 1008);
+    reply_to_close(&mut ws).await;
+    drop(ws);
     f.shutdown().await;
 }
 
@@ -597,6 +643,7 @@ async fn accept_limits_idle_tcp_connections_and_uses_one_handshake_deadline() {
     })
     .await
     .expect("TCP upgrade and Noise must use the original deadline");
+    reply_to_close(&mut ws).await;
     let mut peer = f.direct(port, ALICE, &alice).await;
     let _: NodeInfo = peer.call(methods::NODE_INFO, json!({})).await;
     f.shutdown().await;
@@ -726,6 +773,8 @@ async fn direct_self_revoke_sends_response_before_close_even_with_slow_audit() {
     assert!(response.error.is_none());
     let _: Empty = serde_json::from_value(response.result.unwrap()).unwrap();
     expect_close(&mut peer.ws, close_code::REVOKED).await;
+    assert!(f.hub_revokes().is_empty());
+    reply_to_close(&mut peer.ws).await;
     assert_eq!(f.hub_revokes(), [ALICE]);
     let rows = f.daemon.ctx.audit.query(None, Some(ALICE), 10).await;
     let revoke = rows.iter().find(|row| row.action == methods::NODE_REVOKE_DEVICE).unwrap();
@@ -761,6 +810,7 @@ async fn stalled_direct_self_revoke_closes_after_thirty_seconds_and_queues_hub_r
     timeout(Duration::from_secs(1), expect_close(&mut peer.ws, close_code::REVOKED))
         .await
         .expect("revoke did not close at its response deadline");
+    reply_to_close(&mut peer.ws).await;
 
     let (tx, rx) = mpsc::unbounded_channel();
     f.daemon.ctx.outbox.attach(NODE, tx);

@@ -15,12 +15,15 @@ use anycon_protocol::{
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
+use tokio::io::{self, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
+use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::http::{self, StatusCode};
+use tokio_tungstenite::tungstenite::protocol::frame::Frame;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{accept_hdr_async_with_config, WebSocketStream};
@@ -124,6 +127,7 @@ struct State {
 pub(crate) struct Direct {
     options: DirectOptions,
     pending: Arc<Semaphore>,
+    connections: watch::Sender<()>,
     state: Mutex<State>,
     port: AtomicU16,
     deadline_changed: Notify,
@@ -135,6 +139,7 @@ impl Direct {
         Self {
             options,
             pending: Arc::new(Semaphore::new(DIRECT_MAX_PENDING_HANDSHAKES)),
+            connections: watch::channel(()).0,
             state: Mutex::new(State::default()),
             port: AtomicU16::new(0),
             deadline_changed: Notify::new(),
@@ -369,7 +374,7 @@ impl Direct {
         generation: u64,
         envelope: &Envelope,
         close: watch::Sender<Option<Closing>>,
-        pending: PendingHandshake,
+        pending: &mut PendingHandshake,
         ws: &mut Ws,
     ) -> Option<Arc<PeerSession>> {
         let mut state = time::timeout_at(pending.deadline, self.state.lock()).await.ok()?;
@@ -390,7 +395,7 @@ impl Direct {
             rpc.ctx().peers.end_direct(&session);
             return None;
         }
-        drop(pending);
+        drop(pending.permit.take());
         if trial {
             let listener = state.listener.as_mut().unwrap();
             listener.trial = None;
@@ -412,6 +417,9 @@ impl Direct {
         state.stopping = true;
         self.stop_listener(&mut state, GOING_AWAY).await;
         peers.close_direct(GOING_AWAY, false, None);
+        drop(state);
+        // 退出进程前给直连发关闭帧和读回应的时间。
+        let _ = time::timeout(CLOSE_TIMEOUT, self.connections.closed()).await;
     }
 }
 
@@ -504,8 +512,13 @@ fn spawn_listener(
                             rejected = rejected.saturating_add(1);
                             continue;
                         };
-                        let pending = PendingHandshake { deadline, _permit: permit };
-                        tokio::spawn(connection(tcp, port, generation, rpc, stop.clone(), pending));
+                        let active = rpc.ctx().direct.connections.subscribe();
+                        let pending = PendingHandshake { deadline, permit: Some(permit) };
+                        let connection = connection(tcp, port, generation, rpc, stop.clone(), pending);
+                        tokio::spawn(async move {
+                            connection.await;
+                            drop(active);
+                        });
                     }
                     Err(error) => {
                         tracing::warn!(%error, "cannot accept local direct connection");
@@ -519,7 +532,8 @@ fn spawn_listener(
 
 struct PendingHandshake {
     deadline: Instant,
-    _permit: OwnedSemaphorePermit,
+    // 握手失败时留到 TCP 关闭，避免排空中的连接绕过并发上限。
+    permit: Option<OwnedSemaphorePermit>,
 }
 
 async fn stop_code(stop: &mut watch::Receiver<Option<u16>>) -> u16 {
@@ -532,7 +546,7 @@ async fn connection(
     generation: u64,
     rpc: Arc<Rpc>,
     mut stop: watch::Receiver<Option<u16>>,
-    pending: PendingHandshake,
+    mut pending: PendingHandshake,
 ) {
     let host = format!("127.0.0.1:{port}");
     let check = |req: &Request, resp: Response| {
@@ -575,8 +589,15 @@ async fn connection(
     };
     let envelope = match first {
         Some(Ok(Message::Binary(bytes))) => Envelope::decode(&bytes).ok(),
-        // tungstenite 已排了 pong，直接断开以免在认证前把它发出去。
-        Some(Ok(Message::Ping(_) | Message::Close(_))) | None => return,
+        Some(Ok(Message::Ping(_))) => {
+            reject_ping(&mut ws).await;
+            return;
+        }
+        Some(Ok(Message::Close(_))) => {
+            close_ws(&mut ws, None).await;
+            return;
+        }
+        None => return,
         Some(Err(WsError::Capacity(_))) => {
             close_ws(&mut ws, Some(TOO_BIG)).await;
             return;
@@ -595,7 +616,7 @@ async fn connection(
         return;
     }
     let (close_tx, close_rx) = watch::channel(None);
-    let established = rpc.ctx().direct.handshake(&rpc, generation, &envelope, close_tx, pending, &mut ws).await;
+    let established = rpc.ctx().direct.handshake(&rpc, generation, &envelope, close_tx, &mut pending, &mut ws).await;
     let Some(session) = established else {
         tracing::debug!(peer = %device, "local direct handshake refused");
         let code = close_rx.borrow().as_ref().map(|close| close.code).or(*stop.borrow()).unwrap_or(POLICY);
@@ -604,11 +625,11 @@ async fn connection(
     };
     tracing::debug!(peer = %device, "local direct session established");
     let peers = &rpc.ctx().peers;
-    let (mut sink, stream) = ws.split();
+    let (mut sink, mut stream) = ws.split();
     let code = tokio::select! {
         biased;
         code = closing_code(close_rx.clone()) => Some(code),
-        code = read(stream, peers, &session, &node) => code,
+        code = read(&mut stream, peers, &session, &node) => code,
         code = write(&mut sink, &session, &node, &close_rx) => code,
     };
     peers.end_direct(&session);
@@ -621,8 +642,9 @@ async fn connection(
         gate.wait().await;
         gate.wait().await;
     }
-    close_ws(&mut sink, code).await;
-    drop(sink);
+    let mut ws = sink.reunite(stream).expect("matching WebSocket halves");
+    close_ws(&mut ws, code).await;
+    drop(ws);
     // hub 的 4004 会断开整台设备，等这条直连关闭后才通知 hub。
     if revoke_after_close() {
         peers.notify_hub_revoke(&session.device_id);
@@ -647,7 +669,7 @@ async fn closing_code(mut close: watch::Receiver<Option<Closing>>) -> u16 {
     closing.code
 }
 
-async fn read(mut ws: SplitStream<Ws>, peers: &Peers, session: &Arc<PeerSession>, node: &str) -> Option<u16> {
+async fn read(ws: &mut SplitStream<Ws>, peers: &Peers, session: &Arc<PeerSession>, node: &str) -> Option<u16> {
     loop {
         match time::timeout(SILENCE_TIMEOUT, ws.next()).await {
             Ok(Some(Ok(Message::Binary(bytes)))) => {
@@ -758,22 +780,57 @@ async fn send_frame(
     }
 }
 
-async fn close_ws(ws: &mut (impl futures::Sink<Message, Error = WsError> + Unpin), code: Option<u16>) {
+fn close_frame(code: u16) -> CloseFrame {
+    let reason = match code {
+        close_code::DIRECT_DISABLED => "direct_disabled",
+        close_code::REVOKED => "revoked",
+        close_code::SUPERSEDED => "superseded",
+        _ => "",
+    };
+    CloseFrame { code: code.into(), reason: reason.into() }
+}
+
+async fn close_ws(ws: &mut Ws, code: Option<u16>) {
     let _ = time::timeout(CLOSE_TIMEOUT, async {
-        if let Some(code) = code {
-            let reason = match code {
-                close_code::DIRECT_DISABLED => "direct_disabled",
-                close_code::REVOKED => "revoked",
-                close_code::SUPERSEDED => "superseded",
-                _ => "",
-            };
-            ws.send(Message::Close(Some(CloseFrame { code: code.into(), reason: reason.into() }))).await
-        } else {
+        let Some(code) = code else {
             // 对端发 close 时，tungstenite 已排好回应。
-            ws.flush().await
+            return ws.flush().await;
+        };
+        match ws.send(Message::Close(Some(close_frame(code)))).await {
+            Ok(()) => {}
+            // 对端可能同时发起关闭，直接刷新已排队的回应。
+            Err(WsError::Protocol(ProtocolError::SendAfterClosing)) => return ws.flush().await,
+            Err(error) => return Err(error),
         }
+        // RFC 6455 § 7.1：等对端的 Close，期间丢弃数据。Windows 关闭仍有未读数据的 TCP
+        // socket 会发 RST，可能连已经发送的 Close 帧也一起丢掉。
+        while let Some(Ok(message)) = ws.next().await {
+            if matches!(message, Message::Close(_)) {
+                return Ok(());
+            }
+        }
+        // 帧过大等错误会终止 WebSocket 解码器。继续排空 TCP，不为违规帧分配缓冲。
+        drain_tcp(ws.get_mut()).await.map_err(WsError::Io)
     })
     .await;
+}
+
+async fn reject_ping(ws: &mut Ws) {
+    // 握手前不能应答 ping。直接写 Close，避免刷新 tungstenite 已排队的 pong。
+    let _ = time::timeout(CLOSE_TIMEOUT, async {
+        let tcp = ws.get_mut();
+        let mut bytes = Vec::new();
+        Frame::close(Some(close_frame(POLICY))).format(&mut bytes)?;
+        tcp.write_all(&bytes).await?;
+        drain_tcp(tcp).await.map_err(WsError::Io)
+    })
+    .await;
+}
+
+async fn drain_tcp(tcp: &mut TcpStream) -> io::Result<()> {
+    tcp.shutdown().await?;
+    io::copy(tcp, &mut io::sink()).await?;
+    Ok(())
 }
 
 #[cfg(test)]

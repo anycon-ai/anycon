@@ -231,6 +231,22 @@ export const METHODS = {
   FLOW_DELETE: 'flow.delete',
   /** D→C notification，params = FlowChanged */
   FLOW_CHANGED: 'flow.changed',
+  /** params = FlowStartParams → FlowStartResult；在一项清单项上开始一次运行，按 `run_id` 幂等，只由人调 */
+  FLOW_START: 'flow.start',
+  /** params = FlowRunsParams → FlowRunsResult */
+  FLOW_RUNS: 'flow.runs',
+  /** params = FlowRunGetParams → FlowRunGetResult；运行、开始时的快照和执行记录 */
+  FLOW_RUN_GET: 'flow.run_get',
+  /** params = FlowRunIdParams → FlowRun；取消一次没结束的运行，只由人调 */
+  FLOW_RUN_CANCEL: 'flow.run_cancel',
+  /** params = {} → FlowConfigGetResult */
+  FLOW_CONFIG_GET: 'flow.config_get',
+  /** params = FlowConfigSetParams → FlowConfigGetResult；只由人调 */
+  FLOW_CONFIG_SET: 'flow.config_set',
+  /** D→C notification，params = FlowRunChanged */
+  FLOW_RUN_CHANGED: 'flow.run_changed',
+  /** D→C notification，params = FlowConfigChanged */
+  FLOW_CONFIG_CHANGED: 'flow.config_changed',
 
   // Twin
   TWIN_GET: 'twin.get',

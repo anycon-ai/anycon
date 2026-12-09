@@ -153,7 +153,7 @@ struct SizeView<'a> {
 }
 
 /// 写进 issue 的用户起的名字：只有合法标识符才原样给出，否则不给（`node`）或换成 `?`（`field` 里）。
-fn name_in_field(name: &str) -> &str {
+pub(crate) fn name_in_field(name: &str) -> &str {
     if is_ident(name) {
         name
     } else {

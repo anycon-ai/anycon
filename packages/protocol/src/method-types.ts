@@ -21,9 +21,21 @@ import type {
   EnrollInfo,
   Flow,
   FlowChanged,
+  FlowConfigChanged,
+  FlowConfigGetResult,
+  FlowConfigSetParams,
   FlowIdParams,
   FlowListResult,
   FlowPutParams,
+  FlowRun,
+  FlowRunChanged,
+  FlowRunGetParams,
+  FlowRunGetResult,
+  FlowRunIdParams,
+  FlowRunsParams,
+  FlowRunsResult,
+  FlowStartParams,
+  FlowStartResult,
   FlowValidateParams,
   FlowValidateResult,
   FsListParams,
@@ -300,6 +312,12 @@ export interface RequestMethods {
   'flow.validate': { params: FlowValidateParams; result: FlowValidateResult }
   'flow.put': { params: FlowPutParams; result: Flow }
   'flow.delete': { params: FlowIdParams; result: Empty }
+  'flow.start': { params: FlowStartParams; result: FlowStartResult }
+  'flow.runs': { params: FlowRunsParams; result: FlowRunsResult }
+  'flow.run_get': { params: FlowRunGetParams; result: FlowRunGetResult }
+  'flow.run_cancel': { params: FlowRunIdParams; result: FlowRun }
+  'flow.config_get': { params: Empty; result: FlowConfigGetResult }
+  'flow.config_set': { params: FlowConfigSetParams; result: FlowConfigGetResult }
   'rule.extract': { params: RuleExtractParams; result: RuleExtractResult }
   'rule.extract_runs': { params: RuleExtractRunsParams; result: RuleExtractRunsResult }
   'twin.get': { params: TwinGetParams; result: TwinGetResult }
@@ -349,6 +367,8 @@ export interface NotificationMethods {
   'todo.state_changed': { params: RepeatStateChanged }
   'rule.changed': { params: RuleChanged }
   'flow.changed': { params: FlowChanged }
+  'flow.run_changed': { params: FlowRunChanged }
+  'flow.config_changed': { params: FlowConfigChanged }
   'rule.extract_done': { params: RuleExtractDone }
   'twin.changed': { params: TwinChanged }
   'twin.question': { params: TwinQuestionNotice }

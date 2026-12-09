@@ -541,7 +541,7 @@ async fn walk_rule(w: &mut Walk<'_>) {
 }
 
 /// 流程定义（docs/spec/daemon.md § 28.12）：每个方法的结果和 `flow.changed` 通知按注册表里的类型校验。
-async fn walk_flow(w: &mut Walk<'_>) {
+async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
     let l = w.call(methods::FLOW_LIST, json!({})).await;
     assert_eq!(l["flows"][0]["id"], "builtin:plan-build-review");
     w.call(methods::FLOW_GET, json!({ "id": "builtin:plan-build-review" })).await;
@@ -559,6 +559,90 @@ async fn walk_flow(w: &mut Walk<'_>) {
     w.call(methods::FLOW_PUT, json!({ "flow": def, "if_updated_ms": put["updated_ms"] })).await;
     w.call(methods::FLOW_LIST, json!({})).await;
     w.call(methods::FLOW_DELETE, json!({ "id": id })).await;
+
+    // 运行：内置模板、真实 git 仓库项目；测试用的 agent 没有声明 `no_push`，每个角色都要明确给 `false`
+    td.new_repo("flowproj");
+    let tid = "1d2c1e5a-3b9f-4c2e-8a64-0f2b5d9e1a55";
+    w.call(methods::TODO_ADD, json!({ "id": tid, "title": "run a flow", "project": "flowproj" })).await;
+    let started = w
+        .call(
+            methods::FLOW_START,
+            json!({
+                "todo_id": tid, "flow_id": "builtin:plan-build-review",
+                "roles": { "planner": { "no_push": false }, "coder": { "no_push": false }, "reviewer": { "no_push": false } }
+            }),
+        )
+        .await;
+    let rid = started["run"]["id"].as_str().unwrap().to_string();
+    assert_eq!(started["run"]["limits"]["max_dispatches"], 74);
+    w.call(methods::FLOW_RUNS, json!({})).await;
+    w.call(methods::FLOW_RUNS, json!({ "todo_id": tid, "active_only": true, "limit": 5 })).await;
+    // 执行记录和 `gate` / `pause` 没有调度可以产生：直接写库，让 `FlowExec`、`FlowRun.gate`、`FlowRun.pause` 也按类型校验
+    use anycon_daemon::flows::run_store::FlowExecKind;
+    let mut agent_exec = anycon_protocol::FlowExec {
+        seq: 1,
+        node: "plan".into(),
+        at: vec![anycon_protocol::FlowAt { node: "each".into(), index: 1 }],
+        attempt: 2,
+        status: anycon_protocol::FlowExecStatus::Failed,
+        session_id: Some("sess_x".into()),
+        input_sha: Some("a".repeat(40)),
+        output_sha: Some("b".repeat(40)),
+        outputs: [("verdict".to_string(), json!("pass")), ("steps".to_string(), json!([{ "title": "t" }]))].into(),
+        draft: None,
+        report: Some(anycon_protocol::FlowReport { text: "done".into(), truncated: true }),
+        error: Some(anycon_protocol::FlowExecError { code: "bad_output".into() }),
+        decided_by: None,
+        started_ms: 5,
+        finished_ms: Some(6),
+    };
+    agent_exec.draft = Some(vec![json!({ "title": "t" })]);
+    td.ctx.store.flow_exec_insert(&rid, FlowExecKind::Agent, &agent_exec).await.unwrap();
+    let gate_exec = anycon_protocol::FlowExec {
+        seq: 2,
+        node: "approve".into(),
+        at: vec![],
+        attempt: 1,
+        status: anycon_protocol::FlowExecStatus::Waiting,
+        session_id: None,
+        input_sha: None,
+        output_sha: None,
+        outputs: Default::default(),
+        draft: Some(vec![json!({ "title": "t", "what": "w", "done_when": "d" })]),
+        report: None,
+        error: None,
+        decided_by: Some(anycon_protocol::TodoActor {
+            kind: anycon_protocol::TodoSourceKind::Local,
+            id: None,
+            device_id: None,
+        }),
+        started_ms: 7,
+        finished_ms: None,
+    };
+    td.ctx.store.flow_exec_insert(&rid, FlowExecKind::Gate, &gate_exec).await.unwrap();
+    sqlx::query("UPDATE flow_runs SET status = 'waiting' WHERE id = ?")
+        .bind(&rid)
+        .execute(td.ctx.store.pool())
+        .await
+        .unwrap();
+    let got = w.call(methods::FLOW_RUN_GET, json!({ "id": rid })).await;
+    assert_eq!(got["run"]["gate"], json!({ "seq": 2, "node": "approve", "form": "review" }));
+    assert_eq!(got["execs"][0]["report"]["truncated"], true);
+    assert_eq!(got["execs"][1]["draft"][0]["title"], "t");
+    sqlx::query("UPDATE flow_runs SET status = 'paused', pause = ? WHERE id = ?")
+        .bind(json!({ "reason": "loop_max", "node": "work", "seq": 1, "resume_at_ms": 123, "detail": "x" }).to_string())
+        .bind(&rid)
+        .execute(td.ctx.store.pool())
+        .await
+        .unwrap();
+    let got = w.call(methods::FLOW_RUN_GET, json!({ "id": rid })).await;
+    assert_eq!(got["run"]["pause"]["reason"], "loop_max");
+    assert_eq!(got["run"]["last_seq"], 2);
+    assert_eq!(got["flow"]["id"], "builtin:plan-build-review");
+    w.call(methods::FLOW_CONFIG_GET, json!({})).await;
+    w.call(methods::FLOW_CONFIG_SET, json!({ "daily_dispatches": 50 })).await;
+    let c = w.call(methods::FLOW_RUN_CANCEL, json!({ "id": rid })).await;
+    assert_eq!(c["status"], "cancelled");
 }
 
 /// 提炼的无决策点返回、运行中返回和有记录的列表都走真实 RPC；后端用离线替身。
@@ -669,7 +753,7 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     Box::pin(walk_todo(&mut w)).await;
     Box::pin(walk_rule(&mut w)).await;
     Box::pin(walk_rule_extract(&mut w)).await;
-    Box::pin(walk_flow(&mut w)).await;
+    Box::pin(walk_flow(&mut w, &td)).await;
     Box::pin(walk_twin(&mut w)).await;
     Box::pin(walk_worktree(&mut w, &td)).await;
     let psid = Box::pin(walk_permission(&mut w)).await;
@@ -705,6 +789,8 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
         methods::RULE_CHANGED,
         methods::RULE_EXTRACT_DONE,
         methods::FLOW_CHANGED,
+        methods::FLOW_RUN_CHANGED,
+        methods::FLOW_CONFIG_CHANGED,
         methods::TWIN_CHANGED,
         methods::TWIN_QUESTION,
     ] {

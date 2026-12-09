@@ -666,14 +666,11 @@ impl WorktreeMgr {
 
     // ------------------------------------------------------------ 创建前：校验并分配名字
 
-    /// `session.create { workspace: worktree }` 的同步校验和名字分配（daemon.md § 10.1「创建」第 1 步）。
-    /// 返回 `state = creating` 的 worktree 行（还没落库）和分配锁的守卫——调用方把行落库之后再放掉守卫，
-    /// 这样并发的创建看得到彼此的名字。
-    pub async fn plan(&self, i: PlanInput<'_>) -> RpcResult<(WorktreeRow, OwnedMutexGuard<()>)> {
+    /// 这台节点有 git，并且项目目录是至少有一个提交的 git 仓库的顶层（`session.create` 和 `flow.start` 共用）。
+    pub(crate) async fn ensure_ready(&self, dir: &Path) -> RpcResult<()> {
         if !self.available() {
             return Err(err(ErrorCode::Unsupported, "git is not available on this node"));
         }
-        let dir = i.project_dir;
         if !worktree_ready_fresh(self.git.env(), dir).await {
             return Err(err_reason(
                 ErrorCode::Invalid,
@@ -681,32 +678,53 @@ impl WorktreeMgr {
                 "not_worktree_ready",
             ));
         }
+        Ok(())
+    }
+
+    /// `base` 的缺省值、校验和规范化（`session.create` 和 `flow.start` 共用）：返回（规范化的 base、给人看的写法、解析出的提交）。
+    pub(crate) async fn resolve_base(&self, dir: &Path, base: Option<&str>) -> RpcResult<(String, String, String)> {
+        let base = match base.filter(|b| !b.is_empty()) {
+            Some(b) => {
+                if !check_ref_text(b) {
+                    return Err(err_reason(ErrorCode::Invalid, "invalid base", "bad_base"));
+                }
+                b.to_string()
+            }
+            None => self
+                .default_base(dir)
+                .await
+                .ok_or_else(|| err_reason(ErrorCode::Invalid, "cannot determine a default base", "bad_base"))?,
+        };
+        let base_sha = self.resolve_commit(dir, &base).await.ok_or_else(|| {
+            err_reason(
+                ErrorCode::Invalid,
+                format!("base {base:?} does not name a commit in this repository"),
+                "bad_base",
+            )
+        })?;
+        // 规范化：分支写法记完整引用名，其他写法（`HEAD`、`HEAD~1`、`@{u}`、标签、SHA）只记提交
+        let base = self.normalize_base(dir, &base, &base_sha).await;
+        let display = display_base(&base);
+        Ok((base, display, base_sha))
+    }
+
+    /// 项目和 `base` 的同步校验：不分配名字、不落库（`flow.start` 用）。
+    pub(crate) async fn check_base(&self, dir: &Path, base: Option<&str>) -> RpcResult<(String, String, String)> {
+        self.ensure_ready(dir).await?;
+        self.resolve_base(dir, base).await
+    }
+
+    /// `session.create { workspace: worktree }` 的同步校验和名字分配（daemon.md § 10.1「创建」第 1 步）。
+    /// 返回 `state = creating` 的 worktree 行（还没落库）和分配锁的守卫——调用方把行落库之后再放掉守卫，
+    /// 这样并发的创建看得到彼此的名字。
+    pub async fn plan(&self, i: PlanInput<'_>) -> RpcResult<(WorktreeRow, OwnedMutexGuard<()>)> {
+        let dir = i.project_dir;
+        self.ensure_ready(dir).await?;
         let cfg = self.config.get();
         let (base, base_display, base_sha, start_sha) = if let Some(fork) = i.inherited {
             (fork.base, fork.base_display, fork.base_sha, Some(fork.start_sha))
         } else {
-            let base = match i.base.filter(|b| !b.is_empty()) {
-                Some(b) => {
-                    if !check_ref_text(b) {
-                        return Err(err_reason(ErrorCode::Invalid, "invalid base", "bad_base"));
-                    }
-                    b.to_string()
-                }
-                None => self
-                    .default_base(dir)
-                    .await
-                    .ok_or_else(|| err_reason(ErrorCode::Invalid, "cannot determine a default base", "bad_base"))?,
-            };
-            let base_sha = self.resolve_commit(dir, &base).await.ok_or_else(|| {
-                err_reason(
-                    ErrorCode::Invalid,
-                    format!("base {base:?} does not name a commit in this repository"),
-                    "bad_base",
-                )
-            })?;
-            // 规范化：分支写法记完整引用名，其他写法（`HEAD`、`HEAD~1`、`@{u}`、标签、SHA）只记提交
-            let base = self.normalize_base(dir, &base, &base_sha).await;
-            let display = display_base(&base);
+            let (base, display, base_sha) = self.resolve_base(dir, i.base).await?;
             (base, display, base_sha, None)
         };
         // 名字：分配锁里做，调用方落库之后才放

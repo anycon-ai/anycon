@@ -2207,13 +2207,14 @@ Twin 是 daemon 里的一个调度者：被事件唤醒，看清单里交给它�
 ### 26.1 范围：它碰哪些项
 
 - **处理人**：`Todo` 多一个字段 `handler: me | twin`，缺省 `me`。客户端里的「交给 Twin」和「我自己做」改的就是它（`todo.update { handler }`）。另外两种变化由 daemon 写：「你接手了」（§ 26.6）和「交回给你」（§ 26.4）。和 `state` 不同，`handler` 不是只由人写。客户端遇到不认识的值按 `me` 显示，Rust 协议类型里用 `Unknown` 变体接住。
-- 一项要**同时满足**下面六条，Twin 才会看它：
+- 一项要**同时满足**下面七条，Twin 才会看它：
   - `handler = twin`；
   - 没关闭（`state` 不是 `done` / `dropped`）；
   - 不是周期项的模板（没有 `repeat`，§ 26.9；模板自己不分拣，它的 `handler = twin` 表示「每一次复制出来的都交给 Twin」）；
   - 不是 `unreviewed`，也就是 agent 记的项要人先收下（ADR-54 第 6 条）；
   - 不是 Twin 设备记的项（`source.kind = twin`，§ 27.3：别的节点的 Twin 经 Twin 连接记在这里的项，这个节点自己的 Twin 不碰；人也不能把它们交给 Twin，`todo.update { handler: twin }` → `invalid`，`data.reason = "twin_source"`）；
   - 在范围内：项有 `project`，就必须在允许的项目里。没有 `project` 的项，Twin 只能从允许的项目里选一个，或者问你。
+  - 这一项上没有没结束的流程运行（[§ 28.11](#2811-清单项会话和通知)）：运行在做这件事，Twin 不插手；有运行时也不能把它交给 Twin。
 - **派发的权限**：自报了 `mcp` 的连接或带 `agent: true` 的写入不能把 `handler` 设成 `twin`，回 `forbidden`。未收下的项设成 `twin` 回 `invalid`（`data.reason = "unreviewed"`）；人可以在同一请求带 `reviewed: true` 收下并交给 Twin。
 
 ### 26.2 配置
@@ -2663,7 +2664,7 @@ A 的 Twin 能在 B 的清单里记一项并派发它，B 上的 agent 照常在
 
 ## 28. 流程
 
-> **部分实现。** [ADR-79](../decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行) 的第 1 期：串行的引擎。**已实现**的是流程的定义：类型、校验和内置模板（§ 28.2–§ 28.4），`flow.list` / `flow.get` / `flow.validate` / `flow.put` / `flow.delete` 和 `flow.changed`（§ 28.12，[protocol.md § 5.10](../protocol.md#510-流程adr-79)），`flows` 表（§ 28.13）。**尚未实现**的是运行：开始、调度、上限、暂停和恢复、通知、CLI 和界面（§ 28.5–§ 28.11、§ 28.14），以及能力位 `capabilities.flow`；这些仍是实现之前写下的规格，实现时以本节为起点，有出入的地方改本节。本文档其余各节描述的仍是现在的行为；本节要改动它们的地方都单独写明了。
+> **部分实现。** [ADR-79](../decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行) 的第 1 期：串行的引擎。**已实现**：流程的定义（类型、校验和内置模板，§ 28.2–§ 28.4；`flow.list` / `get` / `validate` / `put` / `delete`）；运行的记录和开始、查看、取消（§ 28.6，`flow.start`、`flow.runs`、`flow.run_get`、`flow.run_cancel`）、节点设置（`flow.config_get` / `flow.config_set`）、清单项上的 `runs`、「经过」和 `activity`（§ 28.11 的清单项部分）；存储（§ 28.13 里流程、运行和执行记录的三张表）。见 [protocol.md § 5.10](../protocol.md#510-流程adr-79)。**尚未实现**：真正执行步骤，也就是运行的 worktree、开会话、调度、提交、重试、暂停和恢复、`gate` 的答复、通知（§ 28.7–§ 28.11 的其余部分），CLI 和界面（§ 28.14），以及能力位 `capabilities.flow`。在那之前开始的运行停在 `running`，不会往下走，`FlowRun.hold` 也总是没有；这些仍是实现之前写下的规格，实现时以本节为起点，有出入的地方改本节。本文档其余各节描述的仍是现在的行为；本节要改动它们的地方都单独写明了。
 
 ### 28.1 范围
 
@@ -2868,19 +2869,19 @@ FlowExec {
 2. 自报 `mcp` 的本机连接 → `forbidden`（Twin 设备在分发处已经被方法白名单挡住，§ 27.3）。
 3. 这一项不存在 → `not_found`。
 4. `run_id` 已经是一次运行：它属于这一项、`flow_id` 相同 → 原样返回那次运行（幂等，回执丢了的重试）；否则 `invalid`（`data.field = "run_id"`）。
-5. 这一项的状态不允许，都是 `invalid`、`data.field = "todo_id"`，`data.reason` 分别是：已关闭 → `closed`；是周期项的模板 → `repeat_template`；已有一次没结束的运行 → `run_active`（另带 `data.run_id`）；这一项的运行已满 20 次 → `too_many_runs`。
+5. 这一项的状态不允许，都是 `invalid`、`data.field = "todo_id"`，`data.reason` 分别是：别的节点的 Twin 记的项（`source.kind = twin`，§ 27.3）→ `twin_source`（流程的名字和经过不该推给那台 Twin 设备）；已关闭 → `closed`；是周期项的模板 → `repeat_template`；已有一次没结束的运行 → `run_active`（另带 `data.run_id`）；这一项的运行已满 20 次 → `too_many_runs`。
 6. 流程不存在 → `not_found`。按当前版本重新校验有错误 → `invalid`（`data.field = "flow_id"`，`data.reason` 是第一个问题的 `code`）；第一个问题是 `unsupported` 时错误码也用 `unsupported`。
 7. 项目：`project` 缺省用这一项的，两者都没有 → `invalid`（`data.field = "project"`）；项目不存在 → `not_found`；不能开 worktree → `invalid`（`data.reason = "not_worktree_ready"`）。`base` 的缺省值和校验同 `session.create`（§ 10.1，`bad_base`）。
 8. 角色，按名字的字节序逐个解析（规则见下），第一个出错的返回，`data.field` 带 `roles.<name>.` 前缀。
-9. 上限：`limits.max_dispatches` 缺省是 `bounds.max_dispatches`，取值 1–10000；`limits.deadline_ms` 给了就必须在未来。不合 → `invalid`（`data.field = "limits.…"`）。
+9. 上限：`limits.max_dispatches` 缺省是 `bounds.max_dispatches`（只有 `gate` 的流程算出来是 0，这时缺省 1），取值 1–10000；`limits.deadline_ms` 给了就必须在未来。不合 → `invalid`（`data.field = "limits.…"`）。
 10. 节点：流程被整体暂停（§ 28.10）→ `invalid`（`data.field = "flow"`，`data.reason = "paused"`）；今天的派发次数已经用完 → `invalid`（`data.field = "flow"`，`data.reason = "budget"`）。
 
 **角色的解析**，每个角色得到一组确定的 `agent` / `model` / `thinking` / `mode` / `no_push`，存进运行，之后不再变：
 
 - **`agent`**：请求里给的，没有就用流程里写的，再没有就取节点上 ready 的 agent 按 id 排序的第一个（同 § 26.2）。带 `differ_from` 而没指定 agent 的角色，取第一个和那个角色不同的 ready agent，没有就用同一个；被指向的角色先解析。不认识、不可用 → `agent_unavailable`（`data.field = "roles.<name>.agent"`）。
-- **`model`、`thinking`**：校验同 `session.create`（§ 6.1），不合 → `invalid_settings`。
+- **`model`、`thinking`**：请求里给的，没有就用流程里写的；但请求换了 agent（给的 `agent` 和流程里写的不同，或者流程里这个角色没写 `agent` 而请求给了）时，流程里为原来那个 agent 写的 `model`、`thinking`、`mode` 都不用，只看请求里的，没有就按这个 agent 的缺省。校验同 `session.create`（§ 6.1），不合 → `invalid_settings`。
 - **`mode`**：缺省取这个 agent 第一个带 `unattended`、风险不是 `dangerous` 的模式，没有就用 agent 的缺省模式（§ 26.2）。危险模式 → `invalid`（`data.reason = "dangerous"`），不看 `permissions.allow_dangerous_modes`：运行不能用危险模式。
-- **`no_push`**：agent 声明了这个选项（§ 22.5）时缺省 `true`。没声明时必须明确给 `false`，缺省或给了 `true` → `unsupported`（`data.field = "roles.<name>.no_push"`，`data.reason = "no_push"`）。这和 `todo.dispatch` 对没有这个选项的 agent 的要求相同（§ 22.2）。
+- **`no_push`**：只看开始运行的请求，不看流程定义里写的（定义里的值只是给客户端预填的提示）：关掉它、或者确认一个 agent 没有这道护栏，都是每次开始时人的确认，不该随一份保存好的定义带过去。agent 声明了这个选项（§ 22.5）时，请求没给就是 `true`。没声明时请求必须明确给 `false`，没给或给了 `true` → `unsupported`（`data.field = "roles.<name>.no_push"`，`data.reason = "no_push"`）。这和 `todo.dispatch` 对没有这个选项的 agent 的要求相同（§ 22.2）。
 
 成功时，在清单的锁里、同一个事务里：
 
@@ -3108,11 +3109,11 @@ End your final message with one fenced block in exactly this form, with the valu
 **清单项**：
 
 - `Todo` 多一个字段 `runs?: [run_id]`：这一项上开始过的运行，按先后，最多 20 个；旧 daemon 没有，按空读。运行派出的会话**不进** `Todo.sessions`，不占 20 次派发的上限（§ 22.2）。
-- `activity`（§ 22.3）把最近一次运行算进去：`running` 是 `working`（它的会话在等审批时是 `waiting`）；`waiting`、`paused`、`cancelled` 是 `waiting`；`done` 是 `review`。这一项上还有普通派发的会话时，两边按 § 22.3 合并远程项的规则合起来。
+- `activity`（§ 22.3）把最近一次运行算进去：`running` 是 `working`（它的会话在等审批时是 `waiting`）；`waiting`、`paused` 是 `waiting`；`done` 是 `review`；`cancelled` 不算：取消是人做的决定，不用再提醒，只有一次已取消的运行、没有派发过会话的项没有 `activity`。运行按 `started_ms` 排先后，daemon 保证它在所有运行之间严格递增（在清单的锁里取 `max(现在, 已有的最大值 + 1)`），所以「最近一次」和 `flow.runs` 的翻页都没有并列。代价同 `updated_ms`（§ 21.3）：时钟往前跳过一大截之后，之后的运行都停在那个「未来」的值上逐个加 1，显示的开始时间不准，直到真实时间追上它。人改这一项的 `state` 时，只有运行、没有派发过会话的项也记 `state` 事件。这一项上还有普通派发的会话时，两边按 § 22.3 合并远程项的规则合起来。
 - 「经过」多四种事件，都不含会话内容：`flow_started { run_id, flow_id, flow_name, by }`、`flow_waiting { run_id, reason, node? }`（停在 `gate` 上时 `reason = "gate"`，暂停时是暂停的原因；`user` 和带着 `resume_at_ms` 的 `usage_limit` 不记）、`flow_resumed { run_id, by }`、`flow_finished { run_id, outcome: done | cancelled, dispatches }`。`flow_name` 是用户内容，「经过」本来就按内容对待。
-- 关闭这一项（`done` / `dropped`）时有没结束的运行：先取消它（同 `flow.run_cancel`），再关闭。
-- 删除这一项：没结束的运行先取消；运行和执行记录在同一个事务里一起删。会话不动，worktree 留着（见下）。
-- Twin 不处理有运行的项：开始运行时 `handler` 已经改成 `me`（§ 28.6），人再交给 Twin 之前它不看。
+- 关闭这一项（`done` / `dropped`）时有没结束的运行：先取消它（同 `flow.run_cancel`，记审计、发通知），再关闭。Twin 按周期项的 `auto_close` 关闭的路径也做同样的取消，只是兜底：Twin 本来就不处理有没结束的运行的项（见下）。
+- 删除这一项：没结束的运行先取消（同上），再把运行和执行记录在同一个事务里一起删。`history_retention` 的清理只删已关闭的项，它们的运行在关闭时已经取消，清理时一起删掉。会话不动，worktree 留着（见下）。今天的派发次数是从执行记录数出来的，删掉的项上的派发也就不算了。
+- Twin 不处理有运行的项：开始运行时 `handler` 改成 `me`，Twin 挂着的问题作废（同 § 26.6）；运行没结束时把这一项交给 Twin（`todo.update { handler: twin }`）→ `invalid`（`data.field = "handler"`，`data.reason = "run_active"`，另带 `data.run_id`）；Twin 收集自己要处理的项时也跳过有没结束的运行的项。
 
 **运行里的会话**：`SessionSummary` 多一个 `flow_run?: { run_id, seq, node }`，创建时写下，不再变；`todo_id` 是那一项。它是普通会话，下面几处不同：
 
@@ -3166,13 +3167,13 @@ End your final message with one fenced block in exactly this form, with the valu
 
 ### 28.13 存储、审计和日志
 
-`flows` 表在迁移 `0029_flows.sql`；运行用的表和列在实现它们时另加迁移（只前进）：
+`flows` 表在迁移 `0029_flows.sql`，`flow_runs`、`flow_execs`、`flow_config` 在 `0030_flow_runs.sql`；会话和 worktree 上的两列在实现执行时另加迁移（只前进）：
 
 | 表 / 列 | 内容 |
 |---|---|
 | `flows` | id（主键）、name、definition（JSON：`format`、`roles` 和 `body`）、created_ms、updated_ms。只有人保存的；内置模板在代码里。`bounds`、`warnings`、`errors` 不存，读的时候现算 |
-| `flow_runs` | id（主键）、todo_id、flow_id、flow_name、project、definition（JSON，开始时的快照）、roles（JSON，解析后的）、status、pause（JSON）、limits（JSON）、dispatches、overrides（JSON，见下）、worktree_id、last_seq、started_by（JSON）、started_ms、finished_ms |
-| `flow_execs` | `(run_id, seq)` 主键、node、at（JSON）、attempt、status、session_id、input_sha、output_sha、outputs（JSON）、draft（JSON）、report、report_truncated、error（JSON）、decided_by（JSON）、reprompted（补要过输出没有）、limit_hits（遇到过几次限额）、started_ms、finished_ms |
+| `flow_runs` | id（主键）、todo_id、flow_id、flow_name、project、base、base_display、base_sha（开始时校验过的 base，建 worktree 用）、definition（JSON，开始时的快照）、roles（JSON，解析后的）、status、pause（JSON）、limits（JSON）、dispatches、overrides（JSON，见下）、worktree_id、last_seq、started_by（JSON）、started_ms、finished_ms |
+| `flow_execs` | `(run_id, seq)` 主键、kind（`agent` / `gate`：今天的派发次数和在跑的会话只数 `agent` 的）、node、at（JSON）、attempt、status、session_id、input_sha、output_sha、outputs（JSON）、draft（JSON）、report、report_truncated、error（JSON）、decided_by（JSON）、reprompted（补要过输出没有）、limit_hits（遇到过几次限额）、started_ms、finished_ms |
 | `flow_config` | 最多一行：paused、daily_dispatches、max_sessions |
 | `sessions.flow_run_id`、`sessions.flow_seq` | 会话属于哪次运行的哪条执行（可空；创建时写，之后不变；导出 / 导入不带） |
 | `worktrees.run_id` | worktree 属于哪次运行（可空） |

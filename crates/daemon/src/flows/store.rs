@@ -45,6 +45,12 @@ pub fn encode_definition(
     Ok(serde_json::to_string(&StoredDefRef { format, roles, body })?)
 }
 
+/// 解析 `definition` 列（也是运行的快照）：`(format, roles, body)`。
+pub fn decode_definition(json: &str) -> Option<(u32, BTreeMap<String, FlowRole>, Vec<FlowNode>)> {
+    let def: StoredDef = serde_json::from_str(json).ok()?;
+    Some((def.format, def.roles, def.body))
+}
+
 impl FlowRow {
     /// 解析成 `Flow`；`definition` 读不出来时是 `None`。`bounds`、`warnings` 和 `errors` 现算：有错误时 `bounds` 是 `{0, 1}`。
     pub fn parse(&self) -> Option<Flow> {

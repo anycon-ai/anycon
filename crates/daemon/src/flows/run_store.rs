@@ -1,0 +1,535 @@
+//! 流程运行的存储（`flow_runs`、`flow_execs`、`flow_config` 表，docs/spec/daemon.md § 28.13）。
+//!
+//! 读出来的 [`FlowRun`]：`worktree` 现在恒为 `None`（还没有 worktree），`hold` 恒为 `None`，`gate` 由最近一条 `waiting`
+//! 的执行算出来。`definition`（快照）、执行记录的 `outputs` / `draft` / `report` 是用户内容或会话内容：不进日志，不进审计。
+
+use std::collections::HashMap;
+
+use anycon_protocol::{
+    FlowAt, FlowConfig, FlowExec, FlowExecError, FlowExecStatus, FlowGateWait, FlowLimits, FlowNode, FlowPause,
+    FlowReport, FlowRun, FlowRunRole, FlowRunStatus, TodoActor,
+};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use sqlx::sqlite::SqliteRow;
+use sqlx::{Row, SqliteConnection};
+use std::collections::BTreeMap;
+
+use super::store::decode_definition;
+use crate::store::{Store, StoreError};
+
+/// 读运行时的列（不含 `definition`：快照只在要用的时候单独读）。写成宏是因为 sqlx 只接受 `'static` 的 SQL 文字。
+macro_rules! select_runs {
+    ($($rest:literal),* $(,)?) => {
+        concat!(
+            "SELECT id, todo_id, flow_id, flow_name, project, status, pause, roles, limits, dispatches, last_seq, \
+             started_by, started_ms, finished_ms FROM flow_runs ",
+            $($rest),*
+        )
+    };
+}
+
+/// 一个执行是 `agent` 还是 `gate`：今天的派发次数和在跑的会话数只数 `agent`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowExecKind {
+    Agent,
+    Gate,
+}
+
+impl FlowExecKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            FlowExecKind::Agent => "agent",
+            FlowExecKind::Gate => "gate",
+        }
+    }
+}
+
+/// 一个清单项上最多这么多次运行。
+pub const MAX_RUNS_PER_TODO: usize = 20;
+
+/// 一次运行写进库的东西：运行本身，加上不在线路上的那几列。
+#[derive(Debug, Clone)]
+pub struct NewRun {
+    pub run: FlowRun,
+    pub base: String,
+    pub base_display: String,
+    pub base_sha: String,
+    /// 开始时的快照，JSON：`format`、`roles`、`body`。
+    pub definition: String,
+}
+
+/// 运行加它的快照（`flow.run_get`）。
+#[derive(Debug, Clone)]
+pub struct RunDetail {
+    pub run: FlowRun,
+    pub definition: String,
+}
+
+pub fn status_str(s: FlowRunStatus) -> &'static str {
+    match s {
+        FlowRunStatus::Running => "running",
+        FlowRunStatus::Waiting => "waiting",
+        FlowRunStatus::Paused => "paused",
+        FlowRunStatus::Done => "done",
+        FlowRunStatus::Cancelled => "cancelled",
+        FlowRunStatus::Unknown => "unknown",
+    }
+}
+
+fn parse_status(s: &str) -> FlowRunStatus {
+    match s {
+        "running" => FlowRunStatus::Running,
+        "waiting" => FlowRunStatus::Waiting,
+        "paused" => FlowRunStatus::Paused,
+        "done" => FlowRunStatus::Done,
+        "cancelled" => FlowRunStatus::Cancelled,
+        _ => FlowRunStatus::Unknown,
+    }
+}
+
+fn exec_status_str(s: FlowExecStatus) -> &'static str {
+    match s {
+        FlowExecStatus::Running => "running",
+        FlowExecStatus::Waiting => "waiting",
+        FlowExecStatus::Ok => "ok",
+        FlowExecStatus::Failed => "failed",
+        FlowExecStatus::Unknown => "unknown",
+    }
+}
+
+fn parse_exec_status(s: &str) -> FlowExecStatus {
+    match s {
+        "running" => FlowExecStatus::Running,
+        "waiting" => FlowExecStatus::Waiting,
+        "ok" => FlowExecStatus::Ok,
+        "failed" => FlowExecStatus::Failed,
+        _ => FlowExecStatus::Unknown,
+    }
+}
+
+fn json_of<T: Serialize>(v: &T) -> Result<String, StoreError> {
+    Ok(serde_json::to_string(v)?)
+}
+
+fn from_json<T: DeserializeOwned>(s: &str) -> Result<T, StoreError> {
+    Ok(serde_json::from_str(s)?)
+}
+
+fn row_to_run(r: &SqliteRow) -> Result<FlowRun, StoreError> {
+    let roles: BTreeMap<String, FlowRunRole> = from_json(&r.get::<String, _>("roles"))?;
+    let limits: FlowLimits = from_json(&r.get::<String, _>("limits"))?;
+    let started_by: TodoActor = from_json(&r.get::<String, _>("started_by"))?;
+    let pause: Option<FlowPause> = match r.get::<Option<String>, _>("pause") {
+        Some(p) => Some(from_json(&p)?),
+        None => None,
+    };
+    Ok(FlowRun {
+        id: r.get("id"),
+        todo_id: r.get("todo_id"),
+        flow_id: r.get("flow_id"),
+        flow_name: r.get("flow_name"),
+        project: r.get("project"),
+        status: parse_status(&r.get::<String, _>("status")),
+        pause,
+        gate: None,
+        hold: None,
+        roles,
+        limits,
+        dispatches: r.get::<i64, _>("dispatches") as u32,
+        worktree: None,
+        last_seq: r.get::<i64, _>("last_seq") as u64,
+        started_by,
+        started_ms: r.get::<i64, _>("started_ms") as u64,
+        finished_ms: r.get::<Option<i64>, _>("finished_ms").map(|v| v as u64),
+    })
+}
+
+fn row_to_exec(r: &SqliteRow) -> Result<FlowExec, StoreError> {
+    let opt = |col: &str| r.get::<Option<String>, _>(col);
+    Ok(FlowExec {
+        seq: r.get::<i64, _>("seq") as u64,
+        node: r.get("node"),
+        at: from_json::<Vec<FlowAt>>(&r.get::<String, _>("at"))?,
+        attempt: r.get::<i64, _>("attempt") as u32,
+        status: parse_exec_status(&r.get::<String, _>("status")),
+        session_id: opt("session_id"),
+        input_sha: opt("input_sha"),
+        output_sha: opt("output_sha"),
+        outputs: match opt("outputs") {
+            Some(s) => from_json(&s)?,
+            None => BTreeMap::new(),
+        },
+        draft: match opt("draft") {
+            Some(s) => Some(from_json(&s)?),
+            None => None,
+        },
+        report: opt("report").map(|text| FlowReport { text, truncated: r.get::<i64, _>("report_truncated") != 0 }),
+        error: match opt("error") {
+            Some(s) => Some(from_json::<FlowExecError>(&s)?),
+            None => None,
+        },
+        decided_by: match opt("decided_by") {
+            Some(s) => Some(from_json(&s)?),
+            None => None,
+        },
+        started_ms: r.get::<i64, _>("started_ms") as u64,
+        finished_ms: r.get::<Option<i64>, _>("finished_ms").map(|v| v as u64),
+    })
+}
+
+/// 快照里这个 `gate` 步骤的形式。
+fn gate_form(definition: &str, node: &str) -> Option<anycon_protocol::FlowGateForm> {
+    let (_, _, body) = decode_definition(definition)?;
+    let mut stack: Vec<&[FlowNode]> = vec![&body];
+    while let Some(nodes) = stack.pop() {
+        for n in nodes {
+            match n {
+                FlowNode::Gate { id, form, .. } if id == node => return Some(*form),
+                FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => stack.push(body),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+impl Store {
+    /// 补上从执行记录算出来的 `gate`。`definition` 已经读过的话传进来，没有再读。
+    async fn run_with_gate(&self, r: &SqliteRow, definition: Option<&str>) -> Result<FlowRun, StoreError> {
+        let mut run = row_to_run(r)?;
+        if run.status == FlowRunStatus::Waiting {
+            let w = sqlx::query(
+                "SELECT seq, node FROM flow_execs WHERE run_id = ? AND status = 'waiting' ORDER BY seq DESC LIMIT 1",
+            )
+            .bind(&run.id)
+            .fetch_optional(self.pool())
+            .await?;
+            if let Some(w) = w {
+                let node: String = w.get("node");
+                let loaded;
+                let definition = match definition {
+                    Some(d) => d,
+                    None => {
+                        loaded = self.flow_run_definition(&run.id).await?.unwrap_or_default();
+                        &loaded
+                    }
+                };
+                if let Some(form) = gate_form(definition, &node) {
+                    run.gate = Some(FlowGateWait { seq: w.get::<i64, _>("seq") as u64, node, form });
+                }
+            }
+        }
+        Ok(run)
+    }
+
+    /// 运行开始时的快照（JSON）。
+    pub async fn flow_run_definition(&self, id: &str) -> Result<Option<String>, StoreError> {
+        Ok(sqlx::query("SELECT definition FROM flow_runs WHERE id = ?")
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await?
+            .map(|r| r.get(0)))
+    }
+
+    pub async fn flow_run_get(&self, id: &str) -> Result<Option<FlowRun>, StoreError> {
+        let r = sqlx::query(select_runs!("WHERE id = ?")).bind(id).fetch_optional(self.pool()).await?;
+        match r {
+            Some(r) => Ok(Some(self.run_with_gate(&r, None).await?)),
+            None => Ok(None),
+        }
+    }
+
+    pub async fn flow_run_detail(&self, id: &str) -> Result<Option<RunDetail>, StoreError> {
+        let Some(definition) = self.flow_run_definition(id).await? else { return Ok(None) };
+        let r = sqlx::query(select_runs!("WHERE id = ?")).bind(id).fetch_optional(self.pool()).await?;
+        match r {
+            Some(r) => Ok(Some(RunDetail { run: self.run_with_gate(&r, Some(&definition)).await?, definition })),
+            None => Ok(None),
+        }
+    }
+
+    /// 这一项上的运行 id，按 `started_ms`，同一毫秒的按 id。
+    pub async fn flow_run_ids(&self, todo_id: &str) -> Result<Vec<String>, StoreError> {
+        let rows = sqlx::query("SELECT id FROM flow_runs WHERE todo_id = ? ORDER BY started_ms, id")
+            .bind(todo_id)
+            .fetch_all(self.pool())
+            .await?;
+        Ok(rows.into_iter().map(|r| r.get::<String, _>(0)).collect())
+    }
+
+    /// 一页清单项的运行 id（一次查询）：`todo_id → [run_id]`。
+    pub async fn flow_run_ids_of(&self, todo_ids: &[String]) -> Result<HashMap<String, Vec<String>>, StoreError> {
+        if todo_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query(
+            "SELECT todo_id, id FROM flow_runs WHERE todo_id IN (SELECT value FROM json_each(?)) \
+             ORDER BY todo_id, started_ms, id",
+        )
+        .bind(serde_json::to_string(todo_ids)?)
+        .fetch_all(self.pool())
+        .await?;
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+        for r in rows {
+            out.entry(r.get::<String, _>(0)).or_default().push(r.get::<String, _>(1));
+        }
+        Ok(out)
+    }
+
+    /// 这一项上没结束的运行（`running` / `waiting` / `paused`）。
+    pub async fn flow_run_active_for(&self, todo_id: &str) -> Result<Option<FlowRun>, StoreError> {
+        let r = sqlx::query(select_runs!(
+            "WHERE todo_id = ? AND status IN ('running','waiting','paused') ORDER BY started_ms DESC, id DESC LIMIT 1"
+        ))
+        .bind(todo_id)
+        .fetch_optional(self.pool())
+        .await?;
+        match r {
+            Some(r) => Ok(Some(self.run_with_gate(&r, None).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// 这一项最近一次运行的状态（`activity` 用）。
+    pub async fn flow_latest_run_status(&self, todo_id: &str) -> Result<Option<FlowRunStatus>, StoreError> {
+        let r = sqlx::query("SELECT status FROM flow_runs WHERE todo_id = ? ORDER BY started_ms DESC, id DESC LIMIT 1")
+            .bind(todo_id)
+            .fetch_optional(self.pool())
+            .await?;
+        Ok(r.map(|r| parse_status(&r.get::<String, _>(0))))
+    }
+
+    /// 所有运行里最大的 `started_ms`：新运行的开始时间要比它大，所有运行的开始时间因此严格递增。
+    pub async fn flow_run_max_started(&self) -> Result<Option<u64>, StoreError> {
+        let v: Option<i64> = sqlx::query("SELECT MAX(started_ms) FROM flow_runs").fetch_one(self.pool()).await?.get(0);
+        Ok(v.map(|v| v as u64))
+    }
+
+    /// `flow.runs` 的一页：`started_ms` 从新到旧，同一毫秒的按 id 从大到小（和 `Todo.runs` 的顺序正好相反）。最多取 `limit + 1`
+    /// 条，多出的那条用来判断 `has_more`。
+    pub async fn flow_runs_page(
+        &self,
+        todo_id: Option<&str>,
+        active_only: bool,
+        before_ms: Option<u64>,
+        limit: usize,
+    ) -> Result<(Vec<FlowRun>, bool), StoreError> {
+        let rows = sqlx::query(select_runs!(
+            "WHERE (?1 IS NULL OR todo_id = ?1) \
+             AND (?2 = 0 OR status IN ('running','waiting','paused')) \
+             AND (?3 IS NULL OR started_ms < ?3) ORDER BY started_ms DESC, id DESC LIMIT ?4"
+        ))
+        .bind(todo_id)
+        .bind(active_only as i64)
+        .bind(before_ms.map(|v| v as i64))
+        .bind(limit as i64 + 1)
+        .fetch_all(self.pool())
+        .await?;
+        let has_more = rows.len() > limit;
+        let mut runs = Vec::new();
+        for r in rows.iter().take(limit) {
+            runs.push(self.run_with_gate(r, None).await?);
+        }
+        Ok((runs, has_more))
+    }
+
+    /// `seq > after_seq` 的执行，升序；最多 `max_count` 条、序列化后合计最多 `max_bytes` 字节（至少给一条）。
+    pub async fn flow_execs_page(
+        &self,
+        run_id: &str,
+        after_seq: u64,
+        max_count: usize,
+        max_bytes: usize,
+    ) -> Result<(Vec<FlowExec>, bool), StoreError> {
+        let rows = sqlx::query("SELECT * FROM flow_execs WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?")
+            .bind(run_id)
+            .bind(after_seq as i64)
+            .bind(max_count as i64 + 1)
+            .fetch_all(self.pool())
+            .await?;
+        let (mut execs, mut bytes, mut has_more) = (Vec::new(), 0usize, false);
+        for r in &rows {
+            let e = row_to_exec(r)?;
+            let size = serde_json::to_vec(&e).map(|v| v.len()).unwrap_or(0);
+            if execs.len() >= max_count || (!execs.is_empty() && bytes + size > max_bytes) {
+                has_more = true;
+                break;
+            }
+            bytes += size;
+            execs.push(e);
+        }
+        Ok((execs, has_more))
+    }
+
+    pub async fn flow_config_get(&self) -> Result<FlowConfig, StoreError> {
+        let r = sqlx::query("SELECT paused, daily_dispatches, max_sessions FROM flow_config WHERE id = 1")
+            .fetch_optional(self.pool())
+            .await?;
+        Ok(match r {
+            Some(r) => FlowConfig {
+                paused: r.get::<i64, _>(0) != 0,
+                daily_dispatches: r.get::<i64, _>(1) as u32,
+                max_sessions: r.get::<i64, _>(2) as u32,
+            },
+            None => FlowConfig::default(),
+        })
+    }
+
+    pub async fn flow_config_put(&self, c: &FlowConfig) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO flow_config (id, paused, daily_dispatches, max_sessions) VALUES (1, ?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET paused = excluded.paused, daily_dispatches = excluded.daily_dispatches, \
+             max_sessions = excluded.max_sessions",
+        )
+        .bind(c.paused as i64)
+        .bind(c.daily_dispatches as i64)
+        .bind(c.max_sessions as i64)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// `since_ms` 以来开始的 `agent` 执行数（今天的派发次数）。
+    pub async fn flow_dispatches_since(&self, since_ms: u64) -> Result<u32, StoreError> {
+        let n: i64 = sqlx::query("SELECT COUNT(*) FROM flow_execs WHERE kind = 'agent' AND started_ms >= ?")
+            .bind(since_ms as i64)
+            .fetch_one(self.pool())
+            .await?
+            .get(0);
+        Ok(n as u32)
+    }
+
+    /// 现在在跑的 `agent` 执行数（所有运行合计）。
+    pub async fn flow_active_sessions(&self) -> Result<u32, StoreError> {
+        // 条件里重复部分索引 `flow_execs_active` 的谓词：SQLite 只有在查询带着同一个谓词时才用部分索引，
+        // 不然会按 `kind` 扫过所有做过的 agent 执行
+        let n: i64 = sqlx::query(
+            "SELECT COUNT(*) FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' AND kind = 'agent'",
+        )
+            .fetch_one(self.pool())
+            .await?
+            .get(0);
+        Ok(n as u32)
+    }
+
+    /// 写一条执行记录，同一个事务里把 `flow_runs.last_seq` 设成它的 `seq`（测试和之后的调度用）。
+    pub async fn flow_exec_insert(&self, run_id: &str, kind: FlowExecKind, e: &FlowExec) -> Result<(), StoreError> {
+        let mut tx = self.pool().begin().await?;
+        flow_exec_insert_on(&mut tx, run_id, kind, e).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+/// 在事务里写一条执行记录，并维护 `flow_runs.last_seq`。
+pub async fn flow_exec_insert_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    kind: FlowExecKind,
+    e: &FlowExec,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO flow_execs (run_id, seq, node, kind, at, attempt, status, session_id, input_sha, output_sha, outputs, \
+         draft, report, report_truncated, error, decided_by, started_ms, finished_ms) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    )
+    .bind(run_id)
+    .bind(e.seq as i64)
+    .bind(&e.node)
+    .bind(kind.as_str())
+    .bind(json_of(&e.at)?)
+    .bind(e.attempt as i64)
+    .bind(exec_status_str(e.status))
+    .bind(&e.session_id)
+    .bind(&e.input_sha)
+    .bind(&e.output_sha)
+    .bind(if e.outputs.is_empty() { None } else { Some(json_of(&e.outputs)?) })
+    .bind(e.draft.as_ref().map(json_of).transpose()?)
+    .bind(e.report.as_ref().map(|r| r.text.clone()))
+    .bind(e.report.as_ref().is_some_and(|r| r.truncated) as i64)
+    .bind(e.error.as_ref().map(json_of).transpose()?)
+    .bind(e.decided_by.as_ref().map(json_of).transpose()?)
+    .bind(e.started_ms as i64)
+    .bind(e.finished_ms.map(|v| v as i64))
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("UPDATE flow_runs SET last_seq = ? WHERE id = ?")
+        .bind(e.seq as i64)
+        .bind(run_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// 在事务里写一次新运行。
+pub async fn flow_run_insert_on(conn: &mut SqliteConnection, n: &NewRun) -> Result<(), StoreError> {
+    let r = &n.run;
+    sqlx::query(
+        "INSERT INTO flow_runs (id, todo_id, flow_id, flow_name, project, base, base_display, base_sha, definition, roles, \
+         status, pause, limits, dispatches, overrides, worktree_id, last_seq, started_by, started_ms, finished_ms) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'{}',NULL,?,?,?,?)",
+    )
+    .bind(&r.id)
+    .bind(&r.todo_id)
+    .bind(&r.flow_id)
+    .bind(&r.flow_name)
+    .bind(&r.project)
+    .bind(&n.base)
+    .bind(&n.base_display)
+    .bind(&n.base_sha)
+    .bind(&n.definition)
+    .bind(json_of(&r.roles)?)
+    .bind(status_str(r.status))
+    .bind(r.pause.as_ref().map(json_of).transpose()?)
+    .bind(json_of(&r.limits)?)
+    .bind(r.dispatches as i64)
+    .bind(r.last_seq as i64)
+    .bind(json_of(&r.started_by)?)
+    .bind(r.started_ms as i64)
+    .bind(r.finished_ms.map(|v| v as i64))
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// 在事务里取消一次运行：还在 `running` / `waiting` 的执行记为 `failed`（`error.code = "cancelled"`），运行记为 `cancelled`，
+/// 清掉 `pause`。运行已经结束（状态不是 `running` / `waiting` / `paused`）时什么也不改，返回 `None`；否则返回取消时的派发次数。
+pub async fn flow_run_cancel_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    now_ms: u64,
+) -> Result<Option<u32>, StoreError> {
+    let done = sqlx::query(
+        "UPDATE flow_runs SET status = 'cancelled', pause = NULL, finished_ms = ? \
+         WHERE id = ? AND status IN ('running','waiting','paused')",
+    )
+    .bind(now_ms as i64)
+    .bind(run_id)
+    .execute(&mut *conn)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Ok(None);
+    }
+    sqlx::query(
+        "UPDATE flow_execs SET status = 'failed', error = ?, finished_ms = ? WHERE run_id = ? AND status IN ('running','waiting')",
+    )
+    .bind(json_of(&FlowExecError { code: "cancelled".into() })?)
+    .bind(now_ms as i64)
+    .bind(run_id)
+    .execute(&mut *conn)
+    .await?;
+    let n: i64 =
+        sqlx::query("SELECT dispatches FROM flow_runs WHERE id = ?").bind(run_id).fetch_one(&mut *conn).await?.get(0);
+    Ok(Some(n as u32))
+}
+
+/// 在事务里删这一项的运行和它们的执行记录。
+pub async fn flow_runs_delete_for_todo_on(conn: &mut SqliteConnection, todo_id: &str) -> Result<(), StoreError> {
+    sqlx::query("DELETE FROM flow_execs WHERE run_id IN (SELECT id FROM flow_runs WHERE todo_id = ?)")
+        .bind(todo_id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM flow_runs WHERE todo_id = ?").bind(todo_id).execute(&mut *conn).await?;
+    Ok(())
+}

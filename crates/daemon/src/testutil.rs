@@ -167,6 +167,8 @@ pub struct FakeAdapter {
     pub declare_no_push: AtomicBool,
     /// 是否声明无人值守模式；改变后重新探测。
     pub unattended: AtomicBool,
+    /// `plan` 模式是否也声明无人值守（和 `unattended`（`ask` 模式）分开：让缺省模式和第一个无人值守的模式不是同一个）。
+    pub plan_unattended: AtomicBool,
 }
 
 /// 假 adapter 对**插话**（`UserInput.interject = true`）的失败方式。
@@ -250,6 +252,7 @@ impl FakeAdapter {
             driver: Mutex::new("mock"),
             declare_no_push: AtomicBool::new(false),
             unattended: AtomicBool::new(true),
+            plan_unattended: AtomicBool::new(false),
         })
     }
 
@@ -368,7 +371,7 @@ impl FakeAdapter {
                         description: None,
                         default: false,
                         risk: ModeRisk::Safe,
-                        unattended: false,
+                        unattended: self.plan_unattended.load(Ordering::SeqCst),
                     },
                     ModeInfo {
                         id: "yolo".into(),

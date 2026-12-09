@@ -18,13 +18,13 @@ pub const MAX_FLOWS: i64 = 100;
 
 type RpcResult<T> = Result<T, RpcError>;
 
-fn internal(e: StoreError) -> RpcError {
+pub(crate) fn internal(e: StoreError) -> RpcError {
     // 只带数据库错误本身，不带流程内容
     tracing::warn!(error = %e, "flow storage error");
     RpcError::new(ErrorCode::Internal, "flow storage error")
 }
 
-fn invalid(field: &str, reason: &str, message: &str) -> RpcError {
+pub(crate) fn invalid(field: &str, reason: &str, message: &str) -> RpcError {
     let mut e = RpcError::new(ErrorCode::Invalid, message);
     if let Some(d) = e.data.as_mut() {
         d.field = Some(field.to_string());
@@ -33,11 +33,11 @@ fn invalid(field: &str, reason: &str, message: &str) -> RpcError {
     e
 }
 
-fn not_found(_id: &str) -> RpcError {
+pub(crate) fn not_found(_id: &str) -> RpcError {
     RpcError::new(ErrorCode::NotFound, "flow not found")
 }
 
-fn forbidden_agent() -> RpcError {
+pub(crate) fn forbidden_agent() -> RpcError {
     RpcError::new(ErrorCode::Forbidden, "an agent connection cannot save or delete a flow")
 }
 
@@ -47,6 +47,11 @@ fn forbidden_builtin() -> RpcError {
         d.reason = Some("builtin".into());
     }
     e
+}
+
+/// 只由人调的流程方法被自报 `mcp` 的连接调了。
+pub(crate) fn forbidden_human() -> RpcError {
+    RpcError::new(ErrorCode::Forbidden, "an agent connection cannot change flows or flow runs")
 }
 
 fn is_builtin(id: &str) -> bool {

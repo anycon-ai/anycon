@@ -424,7 +424,7 @@ pub struct FlowChanged {
     pub deleted: bool,
 }
 
-// ---- 运行记录（§ 28.5）。这些类型现在还没有被任何方法用到。 ----
+// ---- 运行记录（§ 28.5） ----
 
 /// `FlowRun.status`（§ 28.5）。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
@@ -682,6 +682,150 @@ pub struct FlowExec {
     pub started_ms: TimestampMs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_ms: Option<TimestampMs>,
+}
+
+// ---- 开始、读取、取消和节点设置（§ 28.6、§ 28.10、§ 28.12） ----
+
+/// `flow.start` 的上限（§ 28.10）：都可以省。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowStartLimits {
+    /// 缺省是流程的 `bounds.max_dispatches`，取值 1–10000。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_dispatches: Option<u32>,
+    /// 必须在未来。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+}
+
+/// `flow.start` 的参数（§ 28.6）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowStartParams {
+    pub todo_id: String,
+    /// 一份人保存的流程的 id，或 `builtin:` 开头的内置模板。
+    pub flow_id: String,
+    /// 调用方可以给：按它幂等。缺省由 daemon 生成。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// 缺省用这一项的项目。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// worktree 的基线，缺省和校验同 `session.create`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// 按角色名覆盖流程里写的角色设置。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<String, FlowRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<FlowStartLimits>,
+}
+
+/// `flow.start` 的结果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowStartResult {
+    pub run: FlowRun,
+    pub todo: crate::Todo,
+}
+
+/// `flow.runs` 的参数：按 `started_ms` 从新到旧。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRunsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_id: Option<String>,
+    /// 只给没结束的（`running` / `waiting` / `paused`）。
+    #[serde(default)]
+    pub active_only: bool,
+    /// 缺省 50，上限 200。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// 只给 `started_ms` 早于它的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_ms: Option<u64>,
+}
+
+/// `flow.runs` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRunsResult {
+    pub runs: Vec<FlowRun>,
+    pub has_more: bool,
+}
+
+/// `flow.run_get` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRunGetParams {
+    pub id: String,
+    /// 只给 `seq` 大于它的执行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
+}
+
+/// `flow.run_get` 的结果：`flow` 是开始时的快照（`id`、`name` 取自运行，时间戳为 0），`execs` 按 `seq` 升序，一页最多 200 条、1 MiB。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRunGetResult {
+    pub run: FlowRun,
+    pub flow: Flow,
+    pub execs: Vec<FlowExec>,
+    pub has_more: bool,
+}
+
+/// `flow.run_cancel` 等按运行 id 操作的方法的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRunIdParams {
+    pub id: String,
+}
+
+/// 节点上流程的设置（§ 28.10）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowConfig {
+    /// 整体暂停：不能开始新的运行，所有运行都不启动新的一步。
+    pub paused: bool,
+    /// 每个本地日所有运行合计最多派发几次，1–1000。
+    pub daily_dispatches: u32,
+    /// 所有运行合计同时最多几个会话在跑。
+    pub max_sessions: u32,
+}
+
+impl Default for FlowConfig {
+    fn default() -> Self {
+        FlowConfig { paused: false, daily_dispatches: 100, max_sessions: 2 }
+    }
+}
+
+/// 今天（本地日）已经派发的次数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowToday {
+    pub dispatches: u32,
+}
+
+/// `flow.config_get` / `flow.config_set` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowConfigGetResult {
+    pub config: FlowConfig,
+    pub today: FlowToday,
+    /// 现在有几个运行的会话在跑。
+    pub active_sessions: u32,
+}
+
+/// `flow.config_set` 的参数：只写给了的键。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowConfigSetParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_dispatches: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sessions: Option<u32>,
+}
+
+/// `flow.run_changed` 通知：运行的状态、暂停原因、`gate`、`hold`、`dispatches`、`worktree` 变了。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRunChanged {
+    pub run: FlowRun,
+}
+
+/// `flow.config_changed` 通知。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowConfigChanged {
+    pub config: FlowConfig,
 }
 
 #[cfg(test)]
@@ -967,5 +1111,52 @@ mod tests {
         let s: FlowExecStatus = serde_json::from_value(json!("paused_x")).unwrap();
         assert_eq!(s, FlowExecStatus::Unknown);
         assert_eq!(FlowPauseReason::BadOutput.as_str(), "bad_output");
+    }
+
+    #[test]
+    fn start_and_config_types_round_trip() {
+        let p: FlowStartParams = serde_json::from_value(json!({
+            "todo_id": "t", "flow_id": "builtin:x", "roles": { "a": { "no_push": false } }, "limits": { "max_dispatches": 5 }
+        }))
+        .unwrap();
+        assert_eq!(p.limits, Some(FlowStartLimits { max_dispatches: Some(5), deadline_ms: None }));
+        assert_eq!(p.roles["a"].no_push, Some(false));
+        let min = FlowStartParams {
+            todo_id: "t".into(),
+            flow_id: "f".into(),
+            run_id: None,
+            project: None,
+            base: None,
+            roles: BTreeMap::new(),
+            limits: None,
+        };
+        assert_eq!(serde_json::to_value(&min).unwrap(), json!({ "todo_id": "t", "flow_id": "f" }));
+        let runs: FlowRunsParams = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(runs, FlowRunsParams::default());
+        assert_eq!(
+            serde_json::to_value(FlowConfig::default()).unwrap(),
+            json!({ "paused": false, "daily_dispatches": 100, "max_sessions": 2 })
+        );
+        assert_eq!(serde_json::to_value(FlowConfigSetParams::default()).unwrap(), json!({}));
+        let g = FlowRunGetParams { id: "r".into(), after_seq: Some(3) };
+        assert_eq!(serde_json::from_value::<FlowRunGetParams>(serde_json::to_value(&g).unwrap()).unwrap(), g);
+    }
+
+    #[test]
+    fn flow_events_in_the_todo_history_use_snake_case_kinds() {
+        let ev = crate::TodoEventData::FlowFinished {
+            run_id: "r".into(),
+            outcome: crate::FlowRunOutcome::Cancelled,
+            dispatches: 3,
+        };
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap(),
+            json!({ "kind": "flow_finished", "run_id": "r", "outcome": "cancelled", "dispatches": 3 })
+        );
+        let w: crate::TodoEventData =
+            serde_json::from_value(json!({ "kind": "flow_waiting", "run_id": "r", "reason": "gate" })).unwrap();
+        assert!(matches!(w, crate::TodoEventData::FlowWaiting { node: None, .. }));
+        let o: crate::FlowRunOutcome = serde_json::from_value(json!("choice")).unwrap();
+        assert_eq!(o, crate::FlowRunOutcome::Unknown);
     }
 }

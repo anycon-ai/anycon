@@ -673,6 +673,54 @@
   },
   {
     "direction": "request",
+    "name": "flow.start",
+    "params": "FlowStartParams",
+    "result": "FlowStartResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.runs",
+    "params": "FlowRunsParams",
+    "result": "FlowRunsResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.run_get",
+    "params": "FlowRunGetParams",
+    "result": "FlowRunGetResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.run_cancel",
+    "params": "FlowRunIdParams",
+    "result": "FlowRun"
+  },
+  {
+    "direction": "request",
+    "name": "flow.config_get",
+    "params": null,
+    "result": "FlowConfigGetResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.config_set",
+    "params": "FlowConfigSetParams",
+    "result": "FlowConfigGetResult"
+  },
+  {
+    "direction": "notification",
+    "name": "flow.run_changed",
+    "params": "FlowRunChanged",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "flow.config_changed",
+    "params": "FlowConfigChanged",
+    "result": null
+  },
+  {
+    "direction": "request",
     "name": "rule.extract",
     "params": "RuleExtractParams",
     "result": "RuleExtractResult"

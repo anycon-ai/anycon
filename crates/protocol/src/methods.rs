@@ -202,6 +202,22 @@ pub const FLOW_PUT: &str = "flow.put";
 pub const FLOW_DELETE: &str = "flow.delete";
 /// D→C notification，params = FlowChanged
 pub const FLOW_CHANGED: &str = "flow.changed";
+/// params = FlowStartParams → FlowStartResult：在一项清单项上开始一次运行；按 `run_id` 幂等，只由人调。
+pub const FLOW_START: &str = "flow.start";
+/// params = FlowRunsParams → FlowRunsResult
+pub const FLOW_RUNS: &str = "flow.runs";
+/// params = FlowRunGetParams → FlowRunGetResult：运行、开始时的快照和执行记录。
+pub const FLOW_RUN_GET: &str = "flow.run_get";
+/// params = FlowRunIdParams → FlowRun：取消一次没结束的运行；只由人调。
+pub const FLOW_RUN_CANCEL: &str = "flow.run_cancel";
+/// params = {} → FlowConfigGetResult
+pub const FLOW_CONFIG_GET: &str = "flow.config_get";
+/// params = FlowConfigSetParams → FlowConfigGetResult；只由人调。
+pub const FLOW_CONFIG_SET: &str = "flow.config_set";
+/// D→C notification，params = FlowRunChanged
+pub const FLOW_RUN_CHANGED: &str = "flow.run_changed";
+/// D→C notification，params = FlowConfigChanged
+pub const FLOW_CONFIG_CHANGED: &str = "flow.config_changed";
 
 // Twin（docs/spec/daemon.md § 26）
 pub const TWIN_GET: &str = "twin.get";
@@ -396,6 +412,14 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(FLOW_PUT, Some("FlowPutParams"), Some("Flow")),
     req(FLOW_DELETE, Some("FlowIdParams"), None),
     notif(FLOW_CHANGED, "FlowChanged"),
+    req(FLOW_START, Some("FlowStartParams"), Some("FlowStartResult")),
+    req(FLOW_RUNS, Some("FlowRunsParams"), Some("FlowRunsResult")),
+    req(FLOW_RUN_GET, Some("FlowRunGetParams"), Some("FlowRunGetResult")),
+    req(FLOW_RUN_CANCEL, Some("FlowRunIdParams"), Some("FlowRun")),
+    req(FLOW_CONFIG_GET, None, Some("FlowConfigGetResult")),
+    req(FLOW_CONFIG_SET, Some("FlowConfigSetParams"), Some("FlowConfigGetResult")),
+    notif(FLOW_RUN_CHANGED, "FlowRunChanged"),
+    notif(FLOW_CONFIG_CHANGED, "FlowConfigChanged"),
     req(RULE_EXTRACT, Some("RuleExtractParams"), Some("RuleExtractResult")),
     req(RULE_EXTRACT_RUNS, Some("RuleExtractRunsParams"), Some("RuleExtractRunsResult")),
     notif(RULE_EXTRACT_DONE, "RuleExtractDone"),

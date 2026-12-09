@@ -781,6 +781,31 @@ export type FlowRunStatus = "running" | "waiting" | "paused" | "done" | "cancell
  */
 export type WorktreeState = "creating" | "active" | "kept" | "removed" | "missing" | "failed";
 /**
+ * [`TodoEventData::FlowFinished`] 的结局。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowRunOutcome = "unknown" | "done" | "cancelled";
+/**
+ * 清单项派出的会话现在的情况（算出来的，不存；`Todo.activity`）。
+ */
+export type TodoActivity = "working" | "waiting" | "review" | "unknown";
+/**
+ * 清单项的处理人；旧节点没有这个字段时由人处理。
+ */
+export type TodoHandler = "me" | "twin" | "unknown";
+/**
+ * `kind = interval` 的规则在哪些日子里生效（`TodoRepeat.days`）。
+ */
+export type TodoRepeatDays = "daily" | "weekdays" | "weekly" | "unknown";
+/**
+ * 周期项的重复方式（`TodoRepeat.kind`）。
+ */
+export type TodoRepeatKind = "daily" | "weekdays" | "weekly" | "interval" | "unknown";
+/**
+ * 清单项的状态。这一步 daemon 不限制状态之间怎么转。
+ */
+export type TodoState = "open" | "working" | "waiting" | "review" | "done" | "dropped";
+/**
  * `fs.read` 返回内容的方式。
  */
 export type FsReadEncoding = "text" | "base64";
@@ -968,26 +993,6 @@ export type ClearableSetting =
   ("thinking" | "mode" | "system_prompt_append" | "max_turns" | "max_budget_usd") | "model" | "env";
 export type SyncOutcome = "up_to_date" | "merged" | "conflicts" | "aborted";
 /**
- * 清单项派出的会话现在的情况（算出来的，不存；`Todo.activity`）。
- */
-export type TodoActivity = "working" | "waiting" | "review" | "unknown";
-/**
- * 清单项的处理人；旧节点没有这个字段时由人处理。
- */
-export type TodoHandler = "me" | "twin" | "unknown";
-/**
- * `kind = interval` 的规则在哪些日子里生效（`TodoRepeat.days`）。
- */
-export type TodoRepeatDays = "daily" | "weekdays" | "weekly" | "unknown";
-/**
- * 周期项的重复方式（`TodoRepeat.kind`）。
- */
-export type TodoRepeatKind = "daily" | "weekdays" | "weekly" | "interval" | "unknown";
-/**
- * 清单项的状态。这一步 daemon 不限制状态之间怎么转。
- */
-export type TodoState = "open" | "working" | "waiting" | "review" | "done" | "dropped";
-/**
  * 「经过」里的一条：只追加，没有修改、删除一条的方法；删除这一项时一起删。
  */
 export type TodoEvent = {
@@ -1096,6 +1101,33 @@ export type TodoEvent1 =
        * `todo.state_set` / `state_delete` 的次数。
        */
       writes: number;
+    }
+  | {
+      by: TodoActor;
+      flow_id: string;
+      flow_name: string;
+      kind: "flow_started";
+      run_id: string;
+    }
+  | {
+      kind: "flow_waiting";
+      node?: string | null;
+      reason: string;
+      run_id: string;
+    }
+  | {
+      by: TodoActor;
+      kind: "flow_resumed";
+      run_id: string;
+    }
+  | {
+      /**
+       * 这次运行一共派发了几次。
+       */
+      dispatches: number;
+      kind: "flow_finished";
+      outcome: FlowRunOutcome;
+      run_id: string;
     }
   | {
       kind: "unknown";
@@ -1211,6 +1243,33 @@ export type TodoEventData =
       writes: number;
     }
   | {
+      by: TodoActor;
+      flow_id: string;
+      flow_name: string;
+      kind: "flow_started";
+      run_id: string;
+    }
+  | {
+      kind: "flow_waiting";
+      node?: string | null;
+      reason: string;
+      run_id: string;
+    }
+  | {
+      by: TodoActor;
+      kind: "flow_resumed";
+      run_id: string;
+    }
+  | {
+      /**
+       * 这次运行一共派发了几次。
+       */
+      dispatches: number;
+      kind: "flow_finished";
+      outcome: FlowRunOutcome;
+      run_id: string;
+    }
+  | {
       kind: "unknown";
     };
 export type TwinDecisionOutcome = "executed" | "skipped" | "unknown";
@@ -1268,6 +1327,10 @@ export interface ProtocolSchema {
   flow_changed: FlowChanged;
   flow_changes: FlowChanges;
   flow_cond: FlowCond;
+  flow_config: FlowConfig;
+  flow_config_changed: FlowConfigChanged;
+  flow_config_get_result: FlowConfigGetResult;
+  flow_config_set_params: FlowConfigSetParams;
   flow_exec: FlowExec;
   flow_exec_error: FlowExecError;
   flow_exec_status: FlowExecStatus;
@@ -1291,10 +1354,21 @@ export interface ProtocolSchema {
   flow_role: FlowRole;
   flow_role_summary: FlowRoleSummary;
   flow_run: FlowRun;
+  flow_run_changed: FlowRunChanged;
+  flow_run_get_params: FlowRunGetParams;
+  flow_run_get_result: FlowRunGetResult;
+  flow_run_id_params: FlowRunIdParams;
+  flow_run_outcome: FlowRunOutcome;
   flow_run_role: FlowRunRole;
   flow_run_status: FlowRunStatus;
+  flow_runs_params: FlowRunsParams;
+  flow_runs_result: FlowRunsResult;
+  flow_start_limits: FlowStartLimits;
+  flow_start_params: FlowStartParams;
+  flow_start_result: FlowStartResult;
   flow_summary: FlowSummary;
   flow_test: FlowTest;
+  flow_today: FlowToday;
   flow_validate_params: FlowValidateParams;
   flow_validate_result: FlowValidateResult;
   flow_value: FlowValue;
@@ -2389,6 +2463,54 @@ export interface FlowRoleSummary {
   label?: string | null;
 }
 /**
+ * 节点上流程的设置（§ 28.10）。
+ */
+export interface FlowConfig {
+  /**
+   * 每个本地日所有运行合计最多派发几次，1–1000。
+   */
+  daily_dispatches: number;
+  /**
+   * 所有运行合计同时最多几个会话在跑。
+   */
+  max_sessions: number;
+  /**
+   * 整体暂停：不能开始新的运行，所有运行都不启动新的一步。
+   */
+  paused: boolean;
+}
+/**
+ * `flow.config_changed` 通知。
+ */
+export interface FlowConfigChanged {
+  config: FlowConfig;
+}
+/**
+ * `flow.config_get` / `flow.config_set` 的结果。
+ */
+export interface FlowConfigGetResult {
+  /**
+   * 现在有几个运行的会话在跑。
+   */
+  active_sessions: number;
+  config: FlowConfig;
+  today: FlowToday;
+}
+/**
+ * 今天（本地日）已经派发的次数。
+ */
+export interface FlowToday {
+  dispatches: number;
+}
+/**
+ * `flow.config_set` 的参数：只写给了的键。
+ */
+export interface FlowConfigSetParams {
+  daily_dispatches?: number | null;
+  max_sessions?: number | null;
+  paused?: boolean | null;
+}
+/**
  * 一步的一次执行（§ 28.5）。
  *
  * `at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，
@@ -2614,6 +2736,242 @@ export interface SessionWorktree {
    */
   path: string;
   state: WorktreeState;
+}
+/**
+ * `flow.run_changed` 通知：运行的状态、暂停原因、`gate`、`hold`、`dispatches`、`worktree` 变了。
+ */
+export interface FlowRunChanged {
+  run: FlowRun;
+}
+/**
+ * `flow.run_get` 的参数。
+ */
+export interface FlowRunGetParams {
+  /**
+   * 只给 `seq` 大于它的执行。
+   */
+  after_seq?: number | null;
+  id: string;
+}
+/**
+ * `flow.run_get` 的结果：`flow` 是开始时的快照（`id`、`name` 取自运行，时间戳为 0），`execs` 按 `seq` 升序，一页最多 200 条、1 MiB。
+ */
+export interface FlowRunGetResult {
+  execs: FlowExec[];
+  flow: Flow;
+  has_more: boolean;
+  run: FlowRun;
+}
+/**
+ * `flow.run_cancel` 等按运行 id 操作的方法的参数。
+ */
+export interface FlowRunIdParams {
+  id: string;
+}
+/**
+ * `flow.runs` 的参数：按 `started_ms` 从新到旧。
+ */
+export interface FlowRunsParams {
+  /**
+   * 只给没结束的（`running` / `waiting` / `paused`）。
+   */
+  active_only?: boolean;
+  /**
+   * 只给 `started_ms` 早于它的。
+   */
+  before_ms?: number | null;
+  /**
+   * 缺省 50，上限 200。
+   */
+  limit?: number | null;
+  todo_id?: string | null;
+}
+/**
+ * `flow.runs` 的结果。
+ */
+export interface FlowRunsResult {
+  has_more: boolean;
+  runs: FlowRun[];
+}
+/**
+ * `flow.start` 的上限（§ 28.10）：都可以省。
+ */
+export interface FlowStartLimits {
+  /**
+   * 必须在未来。
+   */
+  deadline_ms?: number | null;
+  /**
+   * 缺省是流程的 `bounds.max_dispatches`，取值 1–10000。
+   */
+  max_dispatches?: number | null;
+}
+/**
+ * `flow.start` 的参数（§ 28.6）。
+ */
+export interface FlowStartParams {
+  /**
+   * worktree 的基线，缺省和校验同 `session.create`。
+   */
+  base?: string | null;
+  /**
+   * 一份人保存的流程的 id，或 `builtin:` 开头的内置模板。
+   */
+  flow_id: string;
+  limits?: FlowStartLimits | null;
+  /**
+   * 缺省用这一项的项目。
+   */
+  project?: string | null;
+  /**
+   * 按角色名覆盖流程里写的角色设置。
+   */
+  roles?: {
+    [k: string]: FlowRole;
+  };
+  /**
+   * 调用方可以给：按它幂等。缺省由 daemon 生成。
+   */
+  run_id?: string | null;
+  todo_id: string;
+}
+/**
+ * `flow.start` 的结果。
+ */
+export interface FlowStartResult {
+  run: FlowRun;
+  todo: Todo;
+}
+export interface Todo {
+  /**
+   * 派出的会话现在的情况，daemon 每次返回这一项时按会话此刻的状态算出来（docs/spec/daemon.md § 22.3）：不存储、不动
+   * `updated_ms`、不进审计。已关闭（`done` / `dropped`）或者没有派发过的项没有这个字段。`state` 只由人设置。
+   */
+  activity?: TodoActivity | null;
+  /**
+   * Markdown，≤ 16 KiB，可以是空串。
+   */
+  body: string;
+  /**
+   * 进入 `done` / `dropped` 的时间；重新打开时清掉。
+   */
+  closed_ms?: number | null;
+  created_ms: number;
+  /**
+   * 想在什么时候之前处理；只用于显示和排序。
+   */
+  due_ms?: number | null;
+  handler?: TodoHandler & string;
+  /**
+   * 客户端生成的 UUID；`todo.add` 按它幂等。
+   */
+  id: string;
+  /**
+   * 项目名；不校验项目存在，项目改名 / 删除后原样保留。
+   */
+  project?: string | null;
+  /**
+   * 这一项派到别的节点的远程项（docs/spec/daemon.md § 27.4），只追加；没有时缺省为空。由 Twin 连接的 A 侧写。
+   */
+  remote?: TodoRemote[];
+  /**
+   * 周期规则。带它的项是模板：不进分拣、不能派发，到点由 daemon 复制出新的一项（`source.kind = repeat`）；只由人设置。
+   */
+  repeat?: TodoRepeat | null;
+  /**
+   * 这一项上开始过的流程运行的 id（`flow.start`，docs/spec/daemon.md § 28.11），按先后，最多 20 个。旧 daemon 没有这个字段，按空读。
+   * 运行派出的会话不进 `sessions`。
+   */
+  runs?: string[];
+  /**
+   * 这一项派出的会话（`todo.dispatch`，docs/spec/daemon.md § 22.3），按派发的先后，最多 20 个。会话被删除后关联留着。
+   */
+  sessions?: string[];
+  source: TodoSource;
+  state: TodoState;
+  /**
+   * 单行，1–200 字符（去掉首尾空白之后）。
+   */
+  title: string;
+  /**
+   * agent 记的、还没有人收下的项。
+   */
+  unreviewed: boolean;
+  updated_ms: number;
+}
+/**
+ * 这一项在另一个节点上对应的项（`Todo.remote`）。
+ */
+export interface TodoRemote {
+  /**
+   * 那个节点的 id。
+   */
+  node_id: string;
+  /**
+   * 那个节点上的项 id。
+   */
+  todo_id: string;
+}
+/**
+ * 周期项的规则：按节点的本地时区，每次到点复制出一项新的（docs/spec/daemon.md § 26.9）。
+ */
+export interface TodoRepeat {
+  /**
+   * `HH:MM`，`00:00`–`23:59`，本地时间。
+   */
+  at: string;
+  /**
+   * Twin 对这个模板复制出来的项执行 `done` 时，daemon 直接把那一项关闭（docs/spec/daemon.md § 26.9）；缺省 false，false 时不出现。
+   * 任何一种规则都能带。
+   */
+  auto_close?: boolean;
+  /**
+   * `kind = interval` 时必填（别的种类不能带）：在哪些日子里生效。
+   */
+  days?: TodoRepeatDays | null;
+  /**
+   * `kind = interval` 时必填（别的种类不能带）：两次之间隔多少分钟，15–720。
+   */
+  every_min?: number | null;
+  /**
+   * 给这个模板一张跨次保留的「键 → 值」小表，由它复制出来的各次会话里的 agent 用 `anycon todo state` 读写
+   * （`todo.state_*`，docs/spec/daemon.md § 26.11）。缺省 false，false 时不出现；只由人设置。关掉不删已有的条目。
+   */
+  keep_state?: boolean;
+  kind: TodoRepeatKind;
+  /**
+   * 下一次复制的时间（节点此刻算出来的，不存；请求里带了也忽略）。模板已关闭时没有。算在 daemon 上，是因为规则按节点的时区。
+   */
+  next_ms?: number | null;
+  /**
+   * `keep_state` 开着时，派发复制出来的项的第一条消息缺省带 daemon 的一段用法说明；这一项为 true 表示不带（用户自己在正文里写）。
+   * 缺省 false，false 时不出现：所以「带说明」是不出现这个字段的那一种，旧客户端没见过它也照常是带说明。只能和 `keep_state` 一起为
+   * true（否则 `invalid`，`data.reason = "state_hint_off"`）；只由人设置。
+   */
+  state_hint_off?: boolean;
+  /**
+   * `kind = interval` 时必填（别的种类不能带）：当天最后一个时间点不晚于它，`HH:MM`，同一天内严格晚于 `at`。
+   */
+  until?: string | null;
+  /**
+   * 1–7，周一 = 1（ISO）；`kind = weekly`、或 `kind = interval` 且 `days = weekly` 时必填，别的情况不能带。
+   */
+  weekday?: number | null;
+}
+export interface TodoSource {
+  /**
+   * 经 hub 来的调用带上发起设备的 id；`kind = twin` 时是那台 Twin 设备（另一个节点的 Twin，docs/spec/daemon.md § 27.3）的设备 id。
+   */
+  device_id?: string | null;
+  kind: TodoSourceKind;
+  /**
+   * 这一项是从哪个会话里来的（只有 `kind = agent` 才可能有；会话之后被删，这个字段原样留着）。
+   */
+  session_id?: string | null;
+  /**
+   * `kind = repeat` 时是复制出这一项的周期项（模板）的 id；模板被删后原样留着。
+   */
+  todo_id?: string | null;
 }
 /**
  * `flow.validate` 的参数：只校验，不保存；`flow.id` 可以缺省。
@@ -3937,6 +4295,10 @@ export interface RpcErrorData {
    */
   rewind_result?: SessionRewindResult | null;
   /**
+   * `reason = "run_active"` 时（`flow.start` 开始运行被拒、`todo.update` 把这一项交给 Twin 被拒），这一项上还没结束的那次运行的 id。
+   */
+  run_id?: string | null;
+  /**
    * `session.import` 接管被拒（`already_imported`）时，当前占用原生会话的会话 id。
    */
   session_id?: string | null;
@@ -4760,132 +5122,6 @@ export interface SessionSyncBaseResult {
 export interface SessionWatchParams {
   rewind_events?: boolean;
   session_id: string;
-}
-export interface Todo {
-  /**
-   * 派出的会话现在的情况，daemon 每次返回这一项时按会话此刻的状态算出来（docs/spec/daemon.md § 22.3）：不存储、不动
-   * `updated_ms`、不进审计。已关闭（`done` / `dropped`）或者没有派发过的项没有这个字段。`state` 只由人设置。
-   */
-  activity?: TodoActivity | null;
-  /**
-   * Markdown，≤ 16 KiB，可以是空串。
-   */
-  body: string;
-  /**
-   * 进入 `done` / `dropped` 的时间；重新打开时清掉。
-   */
-  closed_ms?: number | null;
-  created_ms: number;
-  /**
-   * 想在什么时候之前处理；只用于显示和排序。
-   */
-  due_ms?: number | null;
-  handler?: TodoHandler & string;
-  /**
-   * 客户端生成的 UUID；`todo.add` 按它幂等。
-   */
-  id: string;
-  /**
-   * 项目名；不校验项目存在，项目改名 / 删除后原样保留。
-   */
-  project?: string | null;
-  /**
-   * 这一项派到别的节点的远程项（docs/spec/daemon.md § 27.4），只追加；没有时缺省为空。由 Twin 连接的 A 侧写。
-   */
-  remote?: TodoRemote[];
-  /**
-   * 周期规则。带它的项是模板：不进分拣、不能派发，到点由 daemon 复制出新的一项（`source.kind = repeat`）；只由人设置。
-   */
-  repeat?: TodoRepeat | null;
-  /**
-   * 这一项派出的会话（`todo.dispatch`，docs/spec/daemon.md § 22.3），按派发的先后，最多 20 个。会话被删除后关联留着。
-   */
-  sessions?: string[];
-  source: TodoSource;
-  state: TodoState;
-  /**
-   * 单行，1–200 字符（去掉首尾空白之后）。
-   */
-  title: string;
-  /**
-   * agent 记的、还没有人收下的项。
-   */
-  unreviewed: boolean;
-  updated_ms: number;
-}
-/**
- * 这一项在另一个节点上对应的项（`Todo.remote`）。
- */
-export interface TodoRemote {
-  /**
-   * 那个节点的 id。
-   */
-  node_id: string;
-  /**
-   * 那个节点上的项 id。
-   */
-  todo_id: string;
-}
-/**
- * 周期项的规则：按节点的本地时区，每次到点复制出一项新的（docs/spec/daemon.md § 26.9）。
- */
-export interface TodoRepeat {
-  /**
-   * `HH:MM`，`00:00`–`23:59`，本地时间。
-   */
-  at: string;
-  /**
-   * Twin 对这个模板复制出来的项执行 `done` 时，daemon 直接把那一项关闭（docs/spec/daemon.md § 26.9）；缺省 false，false 时不出现。
-   * 任何一种规则都能带。
-   */
-  auto_close?: boolean;
-  /**
-   * `kind = interval` 时必填（别的种类不能带）：在哪些日子里生效。
-   */
-  days?: TodoRepeatDays | null;
-  /**
-   * `kind = interval` 时必填（别的种类不能带）：两次之间隔多少分钟，15–720。
-   */
-  every_min?: number | null;
-  /**
-   * 给这个模板一张跨次保留的「键 → 值」小表，由它复制出来的各次会话里的 agent 用 `anycon todo state` 读写
-   * （`todo.state_*`，docs/spec/daemon.md § 26.11）。缺省 false，false 时不出现；只由人设置。关掉不删已有的条目。
-   */
-  keep_state?: boolean;
-  kind: TodoRepeatKind;
-  /**
-   * 下一次复制的时间（节点此刻算出来的，不存；请求里带了也忽略）。模板已关闭时没有。算在 daemon 上，是因为规则按节点的时区。
-   */
-  next_ms?: number | null;
-  /**
-   * `keep_state` 开着时，派发复制出来的项的第一条消息缺省带 daemon 的一段用法说明；这一项为 true 表示不带（用户自己在正文里写）。
-   * 缺省 false，false 时不出现：所以「带说明」是不出现这个字段的那一种，旧客户端没见过它也照常是带说明。只能和 `keep_state` 一起为
-   * true（否则 `invalid`，`data.reason = "state_hint_off"`）；只由人设置。
-   */
-  state_hint_off?: boolean;
-  /**
-   * `kind = interval` 时必填（别的种类不能带）：当天最后一个时间点不晚于它，`HH:MM`，同一天内严格晚于 `at`。
-   */
-  until?: string | null;
-  /**
-   * 1–7，周一 = 1（ISO）；`kind = weekly`、或 `kind = interval` 且 `days = weekly` 时必填，别的情况不能带。
-   */
-  weekday?: number | null;
-}
-export interface TodoSource {
-  /**
-   * 经 hub 来的调用带上发起设备的 id；`kind = twin` 时是那台 Twin 设备（另一个节点的 Twin，docs/spec/daemon.md § 27.3）的设备 id。
-   */
-  device_id?: string | null;
-  kind: TodoSourceKind;
-  /**
-   * 这一项是从哪个会话里来的（只有 `kind = agent` 才可能有；会话之后被删，这个字段原样留着）。
-   */
-  session_id?: string | null;
-  /**
-   * `kind = repeat` 时是复制出这一项的周期项（模板）的 id；模板被删后原样留着。
-   */
-  todo_id?: string | null;
 }
 export interface TodoAddParams {
   /**

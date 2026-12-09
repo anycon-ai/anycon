@@ -843,6 +843,28 @@ impl Rpc {
                 ok(Empty {})
             }
 
+            methods::FLOW_START => {
+                let p: anycon_protocol::FlowStartParams = flow_params(p)?;
+                ok(crate::flows::start::start(c, caller, p).await?)
+            }
+            methods::FLOW_RUNS => {
+                let p: anycon_protocol::FlowRunsParams = flow_params(p)?;
+                ok(crate::flows::runs::runs(c, p).await?)
+            }
+            methods::FLOW_RUN_GET => {
+                let p: anycon_protocol::FlowRunGetParams = flow_params(p)?;
+                ok(crate::flows::runs::run_get(c, p).await?)
+            }
+            methods::FLOW_RUN_CANCEL => {
+                let p: anycon_protocol::FlowRunIdParams = flow_params(p)?;
+                ok(crate::flows::runs::run_cancel(c, caller, p).await?)
+            }
+            methods::FLOW_CONFIG_GET => ok(crate::flows::runs::config_get(c).await?),
+            methods::FLOW_CONFIG_SET => {
+                let p: anycon_protocol::FlowConfigSetParams = flow_params(p)?;
+                ok(crate::flows::runs::config_set(c, caller, p).await?)
+            }
+
             // ---------------- 预览（ADR-39，daemon.md § 19）----------------
             methods::PREVIEW_OPEN => {
                 let p: PreviewOpenParams = params(p)?;

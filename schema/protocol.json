@@ -3385,6 +3385,96 @@
       ],
       "type": "object"
     },
+    "FlowConfig": {
+      "description": "节点上流程的设置（§ 28.10）。",
+      "properties": {
+        "daily_dispatches": {
+          "description": "每个本地日所有运行合计最多派发几次，1–1000。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_sessions": {
+          "description": "所有运行合计同时最多几个会话在跑。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "paused": {
+          "description": "整体暂停：不能开始新的运行，所有运行都不启动新的一步。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "paused",
+        "daily_dispatches",
+        "max_sessions"
+      ],
+      "type": "object"
+    },
+    "FlowConfigChanged": {
+      "description": "`flow.config_changed` 通知。",
+      "properties": {
+        "config": {
+          "$ref": "#/definitions/FlowConfig"
+        }
+      },
+      "required": [
+        "config"
+      ],
+      "type": "object"
+    },
+    "FlowConfigGetResult": {
+      "description": "`flow.config_get` / `flow.config_set` 的结果。",
+      "properties": {
+        "active_sessions": {
+          "description": "现在有几个运行的会话在跑。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "config": {
+          "$ref": "#/definitions/FlowConfig"
+        },
+        "today": {
+          "$ref": "#/definitions/FlowToday"
+        }
+      },
+      "required": [
+        "config",
+        "today",
+        "active_sessions"
+      ],
+      "type": "object"
+    },
+    "FlowConfigSetParams": {
+      "description": "`flow.config_set` 的参数：只写给了的键。",
+      "properties": {
+        "daily_dispatches": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_sessions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "paused": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "FlowExec": {
       "description": "一步的一次执行（§ 28.5）。\n\n`at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，\n但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。\n这些类型现在还没有被任何方法用到。",
       "properties": {
@@ -4427,6 +4517,99 @@
       ],
       "type": "object"
     },
+    "FlowRunChanged": {
+      "description": "`flow.run_changed` 通知：运行的状态、暂停原因、`gate`、`hold`、`dispatches`、`worktree` 变了。",
+      "properties": {
+        "run": {
+          "$ref": "#/definitions/FlowRun"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "FlowRunGetParams": {
+      "description": "`flow.run_get` 的参数。",
+      "properties": {
+        "after_seq": {
+          "description": "只给 `seq` 大于它的执行。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "FlowRunGetResult": {
+      "description": "`flow.run_get` 的结果：`flow` 是开始时的快照（`id`、`name` 取自运行，时间戳为 0），`execs` 按 `seq` 升序，一页最多 200 条、1 MiB。",
+      "properties": {
+        "execs": {
+          "items": {
+            "$ref": "#/definitions/FlowExec"
+          },
+          "type": "array"
+        },
+        "flow": {
+          "$ref": "#/definitions/Flow"
+        },
+        "has_more": {
+          "type": "boolean"
+        },
+        "run": {
+          "$ref": "#/definitions/FlowRun"
+        }
+      },
+      "required": [
+        "run",
+        "flow",
+        "execs",
+        "has_more"
+      ],
+      "type": "object"
+    },
+    "FlowRunIdParams": {
+      "description": "`flow.run_cancel` 等按运行 id 操作的方法的参数。",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "FlowRunOutcome": {
+      "description": "[`TodoEventData::FlowFinished`] 的结局。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "enum": [
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "定义走完了。",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "被取消。",
+          "type": "string"
+        }
+      ]
+    },
     "FlowRunRole": {
       "description": "开始时解析好的角色（§ 28.5 `FlowRun.roles`）。",
       "properties": {
@@ -4493,6 +4676,155 @@
           "type": "string"
         }
       ]
+    },
+    "FlowRunsParams": {
+      "description": "`flow.runs` 的参数：按 `started_ms` 从新到旧。",
+      "properties": {
+        "active_only": {
+          "default": false,
+          "description": "只给没结束的（`running` / `waiting` / `paused`）。",
+          "type": "boolean"
+        },
+        "before_ms": {
+          "description": "只给 `started_ms` 早于它的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "缺省 50，上限 200。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "todo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "FlowRunsResult": {
+      "description": "`flow.runs` 的结果。",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/definitions/FlowRun"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "runs",
+        "has_more"
+      ],
+      "type": "object"
+    },
+    "FlowStartLimits": {
+      "description": "`flow.start` 的上限（§ 28.10）：都可以省。",
+      "properties": {
+        "deadline_ms": {
+          "description": "必须在未来。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_dispatches": {
+          "description": "缺省是流程的 `bounds.max_dispatches`，取值 1–10000。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "FlowStartParams": {
+      "description": "`flow.start` 的参数（§ 28.6）。",
+      "properties": {
+        "base": {
+          "description": "worktree 的基线，缺省和校验同 `session.create`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flow_id": {
+          "description": "一份人保存的流程的 id，或 `builtin:` 开头的内置模板。",
+          "type": "string"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowStartLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "description": "缺省用这一项的项目。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/definitions/FlowRole"
+          },
+          "description": "按角色名覆盖流程里写的角色设置。",
+          "type": "object"
+        },
+        "run_id": {
+          "description": "调用方可以给：按它幂等。缺省由 daemon 生成。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "todo_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "todo_id",
+        "flow_id"
+      ],
+      "type": "object"
+    },
+    "FlowStartResult": {
+      "description": "`flow.start` 的结果。",
+      "properties": {
+        "run": {
+          "$ref": "#/definitions/FlowRun"
+        },
+        "todo": {
+          "$ref": "#/definitions/Todo"
+        }
+      },
+      "required": [
+        "run",
+        "todo"
+      ],
+      "type": "object"
     },
     "FlowSummary": {
       "description": "`flow.list` 的一项（docs/spec/daemon.md § 28.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。",
@@ -4574,6 +4906,20 @@
         "ref",
         "op",
         "value"
+      ],
+      "type": "object"
+    },
+    "FlowToday": {
+      "description": "今天（本地日）已经派发的次数。",
+      "properties": {
+        "dispatches": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "dispatches"
       ],
       "type": "object"
     },
@@ -8499,6 +8845,13 @@
           ],
           "description": "文件已完整恢复，但对话回退失败时，记录成功执行的范围。"
         },
+        "run_id": {
+          "description": "`reason = \"run_active\"` 时（`flow.start` 开始运行被拒、`todo.update` 把这一项交给 Twin 被拒），这一项上还没结束的那次运行的 id。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "session_id": {
           "description": "`session.import` 接管被拒（`already_imported`）时，当前占用原生会话的会话 id。",
           "type": [
@@ -11175,6 +11528,13 @@
           ],
           "description": "周期规则。带它的项是模板：不进分拣、不能派发，到点由 daemon 复制出新的一项（`source.kind = repeat`）；只由人设置。"
         },
+        "runs": {
+          "description": "这一项上开始过的流程运行的 id（`flow.start`，docs/spec/daemon.md § 28.11），按先后，最多 20 个。旧 daemon 没有这个字段，按空读。\n运行派出的会话不进 `sessions`。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "sessions": {
           "default": [],
           "description": "这一项派出的会话（`todo.dispatch`，docs/spec/daemon.md § 22.3），按派发的先后，最多 20 个。会话被删除后关联留着。",
@@ -11930,6 +12290,111 @@
           "type": "object"
         },
         {
+          "description": "在这一项上开始了一次流程运行（docs/spec/daemon.md § 28.11）。`flow_name` 是用户内容，「经过」本来就按内容对待。",
+          "properties": {
+            "by": {
+              "$ref": "#/definitions/TodoActor"
+            },
+            "flow_id": {
+              "type": "string"
+            },
+            "flow_name": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "flow_started",
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id",
+            "flow_id",
+            "flow_name",
+            "by"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "运行停下来等人：停在 `gate` 上时 `reason = \"gate\"`，暂停时是暂停的原因。`user` 和带着 `resume_at_ms` 的 `usage_limit` 不记。",
+          "properties": {
+            "kind": {
+              "const": "flow_waiting",
+              "type": "string"
+            },
+            "node": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "暂停的运行被恢复了。",
+          "properties": {
+            "by": {
+              "$ref": "#/definitions/TodoActor"
+            },
+            "kind": {
+              "const": "flow_resumed",
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id",
+            "by"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "运行结束了。",
+          "properties": {
+            "dispatches": {
+              "description": "这次运行一共派发了几次。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "flow_finished",
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/definitions/FlowRunOutcome"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id",
+            "outcome",
+            "dispatches"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "kind": {
               "const": "unknown",
@@ -12356,6 +12821,111 @@
             "turn",
             "reads",
             "writes"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "在这一项上开始了一次流程运行（docs/spec/daemon.md § 28.11）。`flow_name` 是用户内容，「经过」本来就按内容对待。",
+          "properties": {
+            "by": {
+              "$ref": "#/definitions/TodoActor"
+            },
+            "flow_id": {
+              "type": "string"
+            },
+            "flow_name": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "flow_started",
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id",
+            "flow_id",
+            "flow_name",
+            "by"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "运行停下来等人：停在 `gate` 上时 `reason = \"gate\"`，暂停时是暂停的原因。`user` 和带着 `resume_at_ms` 的 `usage_limit` 不记。",
+          "properties": {
+            "kind": {
+              "const": "flow_waiting",
+              "type": "string"
+            },
+            "node": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "暂停的运行被恢复了。",
+          "properties": {
+            "by": {
+              "$ref": "#/definitions/TodoActor"
+            },
+            "kind": {
+              "const": "flow_resumed",
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id",
+            "by"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "运行结束了。",
+          "properties": {
+            "dispatches": {
+              "description": "这次运行一共派发了几次。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "flow_finished",
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/definitions/FlowRunOutcome"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id",
+            "outcome",
+            "dispatches"
           ],
           "type": "object"
         },
@@ -15162,6 +15732,18 @@
     "flow_cond": {
       "$ref": "#/definitions/FlowCond"
     },
+    "flow_config": {
+      "$ref": "#/definitions/FlowConfig"
+    },
+    "flow_config_changed": {
+      "$ref": "#/definitions/FlowConfigChanged"
+    },
+    "flow_config_get_result": {
+      "$ref": "#/definitions/FlowConfigGetResult"
+    },
+    "flow_config_set_params": {
+      "$ref": "#/definitions/FlowConfigSetParams"
+    },
     "flow_exec": {
       "$ref": "#/definitions/FlowExec"
     },
@@ -15231,17 +15813,50 @@
     "flow_run": {
       "$ref": "#/definitions/FlowRun"
     },
+    "flow_run_changed": {
+      "$ref": "#/definitions/FlowRunChanged"
+    },
+    "flow_run_get_params": {
+      "$ref": "#/definitions/FlowRunGetParams"
+    },
+    "flow_run_get_result": {
+      "$ref": "#/definitions/FlowRunGetResult"
+    },
+    "flow_run_id_params": {
+      "$ref": "#/definitions/FlowRunIdParams"
+    },
+    "flow_run_outcome": {
+      "$ref": "#/definitions/FlowRunOutcome"
+    },
     "flow_run_role": {
       "$ref": "#/definitions/FlowRunRole"
     },
     "flow_run_status": {
       "$ref": "#/definitions/FlowRunStatus"
     },
+    "flow_runs_params": {
+      "$ref": "#/definitions/FlowRunsParams"
+    },
+    "flow_runs_result": {
+      "$ref": "#/definitions/FlowRunsResult"
+    },
+    "flow_start_limits": {
+      "$ref": "#/definitions/FlowStartLimits"
+    },
+    "flow_start_params": {
+      "$ref": "#/definitions/FlowStartParams"
+    },
+    "flow_start_result": {
+      "$ref": "#/definitions/FlowStartResult"
+    },
     "flow_summary": {
       "$ref": "#/definitions/FlowSummary"
     },
     "flow_test": {
       "$ref": "#/definitions/FlowTest"
+    },
+    "flow_today": {
+      "$ref": "#/definitions/FlowToday"
     },
     "flow_validate_params": {
       "$ref": "#/definitions/FlowValidateParams"
@@ -16190,6 +16805,21 @@
     "flow_validate_result",
     "flow_put_params",
     "flow_changed",
+    "flow_run_outcome",
+    "flow_start_limits",
+    "flow_start_params",
+    "flow_start_result",
+    "flow_runs_params",
+    "flow_runs_result",
+    "flow_run_get_params",
+    "flow_run_get_result",
+    "flow_run_id_params",
+    "flow_config",
+    "flow_today",
+    "flow_config_get_result",
+    "flow_config_set_params",
+    "flow_run_changed",
+    "flow_config_changed",
     "flow_run_status",
     "flow_pause_reason",
     "flow_hold",
@@ -16978,6 +17608,54 @@
       "direction": "notification",
       "name": "flow.changed",
       "params": "FlowChanged",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "flow.start",
+      "params": "FlowStartParams",
+      "result": "FlowStartResult"
+    },
+    {
+      "direction": "request",
+      "name": "flow.runs",
+      "params": "FlowRunsParams",
+      "result": "FlowRunsResult"
+    },
+    {
+      "direction": "request",
+      "name": "flow.run_get",
+      "params": "FlowRunGetParams",
+      "result": "FlowRunGetResult"
+    },
+    {
+      "direction": "request",
+      "name": "flow.run_cancel",
+      "params": "FlowRunIdParams",
+      "result": "FlowRun"
+    },
+    {
+      "direction": "request",
+      "name": "flow.config_get",
+      "params": null,
+      "result": "FlowConfigGetResult"
+    },
+    {
+      "direction": "request",
+      "name": "flow.config_set",
+      "params": "FlowConfigSetParams",
+      "result": "FlowConfigGetResult"
+    },
+    {
+      "direction": "notification",
+      "name": "flow.run_changed",
+      "params": "FlowRunChanged",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "flow.config_changed",
+      "params": "FlowConfigChanged",
       "result": null
     },
     {

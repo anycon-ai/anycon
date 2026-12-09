@@ -2693,8 +2693,9 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 - **账号**：同 Twin 设备（§ 27.7）。镜像设备第一次配对时归入那个 A 所在的账号，之后它能连接的 A 都要在这个账号里。
 - **谁能做**：两边的方法都只由人调用。`twin` 设备、`mirror` 设备和自报 `mcp` 的连接 → `forbidden`。
 - **开关**（都热加载，远程关掉自由，重新打开要节点口令）：
-  - A 的 `[mirror] source`（缺省 `true`）：关掉时 `node.mirror_link_code` 回 `forbidden`，镜像设备的传输断开，正在跑的运行被关停。设备记录和范围保留。
-  - B 的 `[mirror] target`（缺省 `true`）：关掉时镜像 agent 在 `agent.list` 里不可用，正在跑的镜像会话被打断，工具调用一律拒绝。连接记录保留。
+  - A 的 `[mirror] source`（缺省 `true`）：关掉时 `node.mirror_link_code` 回 `forbidden`（`data.reason = "source_off"`），没用掉的镜像短码作废，镜像设备的握手被拒、已有的传输断开，正在跑的运行静默关停（进程关掉，运行记录留着供续接）。设备记录和范围保留，`mirror.scope_get` / `mirror.scope_set` 照常可用。赶在关掉那一刻到的请求：`mirror.status` 回 `enabled: false` 和空的 agent 列表，`mirror.spawn` / `mirror.send` 回 `source_off`。
+  - B 的 `[mirror] target`（缺省 `true`）：关掉时镜像 agent 在 `agent.list` 里不可用（`target_off`），正在跑的镜像会话被打断，等着的权限请求撤回，还没开始的工具调用一律回错误（不问人、不记审计），已经开始的写做完。`mirror.link` 回 `forbidden`（`target_off`），`mirror.links` / `mirror.unlink` 照常可用。连接记录保留；B 到 A 的连接不断（重新打开后不用重连），这期间 A 推来的状态照常存下，但登记的 agent 都是不可用的。
+  - `node.info` 的 `mirror_source` / `mirror_target` 是两个开关的当前值。
 - **安全事件和审计**：A 上 `mirror_source_linked` / `mirror_source_unlinked`，B 上 `mirror_target_linked` / `mirror_target_unlinked`，各自发给自己的已配对设备。不写短码。
 - **断开**：A 吊销这台设备，这一条连接就没了。B 上 `mirror.unlink { node_id }` 只是 B 忘掉这一条。用过这个 agent 的会话留着历史，agent 变成不可用。
 - **CLI**：A 上 `anycon mirror link-code`、`anycon mirror scope|set-scope --requester <device>`；B 上 `anycon mirror link <code> --peer <A>`、`anycon mirror links`、`anycon mirror unlink <node>`。写操作在 anycon 拉起的 agent 里拒绝执行。
@@ -3003,6 +3004,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
   - 补不上时 `mirror.attach` 回 `gap`：运行没有活着的进程（A 重启过、被关了、进程退了），序号空间作废了，或者 `after_seq` 之后的通知已经被确认掉了。`after_seq` 等于已发出的最大序号不算，那是「没有要补的」。B 收到 `gap` 把会话标成 `interrupted`，下一条消息走续接。
 - **断线时正在跑的 turn**：A 等连接 60 秒，等不到就取消这一轮，进程留着。「没人在收」不只是连接断了：序号空间作废之后（上一条），B 还连着也算，同样的两个计时照走。B 这边 60 秒没有恢复就把会话标成 `interrupted`，终止这个会话的进程。
 - **A 吊销了这台设备**：连接是因为认证被拒而断的，不是「稍等可能恢复」，B 不等那 60 秒，运行立刻报断开。连接留在 `mirror.links` 里，显示离线。A 吊销时对这台设备的运行静默收尾，不给它发「一轮结束」和「进程退出」（否则 B 会把它当成一次普通的进程退出）。B 上有审批在等的话，权限请求撤回，不执行，不记审计。吊销是对这台镜像设备整体的：一个节点只有一台镜像设备，任何一个 A 吊销它，hub 上这台设备就没了，B 到别的 A 的连接也一起断，要重新建立。
+- **A 不应答**（卡住了、hub 丢了帧，或者 A 不认这台设备而 hub 没有关连接）：和连接断了一样，走 60 秒的等待，到期报断开。只有明确的拒绝（A 端到端回的「不是已配对设备」、hub 的吊销）才立刻结束。为了让「只是在等人审批、不向 A 发任何东西」的一轮也能发现 A 不认它了，B 对有一轮在跑的连接每 60 秒读一次 `mirror.status`；空闲的连接不读。
 - **A 离线或重启**：B 上的会话是 `interrupted`，历史里有一条 `agent_disconnected` 的提示写着原因，不发出错通知。A 回来后，下一条消息用同一个 `run_id` 调 `mirror.spawn`，A 按 `mirror_runs` 续接。会话正在排队等并发名额时掉线，它继续排队，轮到时自己走续接，用户不用再发一次；轮到时 A 还不在线，会话是 `interrupted`，待发的消息留着，等用户下一次发消息时一起出去，daemon 不自己反复重试。
   - adapter 用 `AgentEvent::Disconnected` 告诉会话层「不是出错，可以续接」；别的 adapter 不发它。
 - **续接句柄是 B 自己的**：会话里存的续接信息只有 `run_id`，由 B 的句柄在起来时自己给会话。A 发来的「已启动」、续接句柄更新、回退点一律丢掉。

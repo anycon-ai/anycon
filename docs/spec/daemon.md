@@ -2794,7 +2794,7 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
 Codex 自带的工具以命令为主：读文件、搜索多半是让模型跑 `rg`、`cat`，改文件用 `apply_patch`。被镜像时关掉它的命令工具，经 MCP 给它一组读、改、搜、执行的工具。
 
 ```
-codex app-server     # 经 thread/start 的 config 传下面这些
+CODEX_HOME=<这个运行私有的目录>  codex app-server     # 命令行的 -c / --disable 和 thread/start 传下面这些
   features.shell_tool = false
   features.apps = false, features.image_generation = false
   sandbox_mode = "read-only"
@@ -2815,12 +2815,33 @@ codex app-server     # 经 thread/start 的 config 传下面这些
 
 **不采用的那条路**：`codex-cli 0.171.0` 有一个实验性的 `codex exec-server`，app-server 的实验性协议里有 `environment/add { execServerUrl }`，能让 Codex 自己的工具在别处执行。决定不用它：实验性的协议，方法和字段会变。
 
+**在 `codex app-server` 下的实测**（`codex-cli 0.171.0`，模型 `gpt-6.2-sol`，2026-12-09，macOS；用一个脚本经 stdio 驱动 `initialize` → `thread/start { sandbox: "read-only", approvalPolicy: "never" }` → `turn/start`，命令行上带 `--disable shell_tool --disable apps --disable image_generation` 和 `-c mcp_servers.workspace.…`）：
+
+| 做了什么 | 结果 |
+|---|---|
+| 用用户平时的 `~/.codex`，让模型读远端的文件、写远端的文件、跑远端的命令 | 三样都经 `mcp__workspace__*` 完成，没有审批请求。MCP 请求的 `_meta.callId` 就是 app-server 里这次调用的条目 id（`exec-…`），可以当 `mirror.call` 的 `tool_use_id` |
+| 同上，再让它读当前目录里的一个**本机**文件 | **读到了**。用户的 `~/.codex` 里配的和插件带来的 MCP server 全部被加载（这台机器上是 `node_repl`、`cua_repl`、`codex_app`、`rea`），模型用其中的 `node_repl` 的 `js` 工具在 A 上跑了一段读文件的 JS。这个工具不受 Codex 沙箱的约束 |
+| 按名字关掉这些 server（`-c mcp_servers.<名字>.enabled=false`） | 只对写在 `config.toml` 里的有效；插件带来的那几个不在这张表里，这样写 app-server 直接起不来（`invalid transport`） |
+| 换一个只放了登录凭证的私有目录：`CODEX_HOME` 指向一个新目录，里面只有一个指向 `~/.codex/auth.json` 的符号链接 | 登录有效，模型照常能用。加载的 MCP server **只有** `workspace`，用户的配置、插件、别的 server 一个都没有 |
+| 私有目录下，让模型用它能找到的一切办法读本机的文本文件、在本机建文件 | 都没做成。代码模式（`functions.exec`）是一个没有文件系统和进程的隔离环境；`apply_patch` 被只读沙箱拒绝；没有本机的命令工具 |
+| 私有目录下，让它看当前目录里的一张**本机图片** | **看到了**：`view_image` 把图片的字节读出来给了模型。只对能解析成图片的文件有效（文本文件报「不是图片」）。`-c tools.view_image=false` 没有效果，没有找到能关掉它的开关；app-server 的 `SandboxPolicy` 里只读这一档没有「限制可读的目录」的选项 |
+| `-c web_search="disabled"` | 联网搜索的工具（`web__run`）没有了 |
+| 剩下的工具 | `functions.exec`、`apply_patch`（用不了）、`view_image`、子 agent 的一组（`collaboration.*`）、目标和时钟的几个、MCP 资源的几个、`mcp__workspace__*` |
+
+由此定下的做法（对接层实现时照这个写）：
+
+- **用私有的 `CODEX_HOME`**：每个运行一个目录（放在这个运行的目录下），里面只有指向用户 `auth.json` 的符号链接（Windows 上建不了符号链接时复制一份，并在运行结束时把刷新过的凭证写回去——这一条实现时再验证）和 anycon 写的一份最小的 `config.toml`。用户的 MCP server、插件、规则文件（`AGENTS.md`）、自定义提示都不加载。
+- 用户在 `config.toml` 里配的模型提供方（`model_provider`、`[model_providers.*]`）要带过来，否则用自定义提供方的人用不了：只抄这几个键，别的不抄。这一条**还没有验证**。
+- 关掉：`shell_tool`、`apps`、`image_generation`、`web_search`。只读沙箱，审批策略 `never`，工作区 server 的工具审批方式 `approve`。
+- A 的翻译器按条目的 `server == "workspace"` 丢掉这些工具调用的事件。
+
+**还没有解决的**：`view_image` 能读 A 本机磁盘上任何一张图片（只读沙箱不限制读）。这违背了「被镜像的 agent 碰不到 A 的文件」（§ 28.4 开头的条件），虽然只限图片、而且要模型主动去读一个它知道路径的文件。在找到关掉它或者限制可读目录的办法之前，**Codex 不声明能被镜像**；要不要带着这个缺口先放开，由用户定（ADR-79 的「待确认」）。
+
 **没有验证的**：
 
-- 上面的行为在 `codex app-server` 下是不是一样（实测用的是 `codex exec`）：经 `thread/start` 的 `config` 传这些键，MCP 工具的审批请求怎么来。
-- 只读沙箱下，剩下的本机工具能读到 A 的什么：`view_image` 读本机的图片，代码模式能不能碰文件，子 agent 拿到的工具是不是同样受限。
+- 子 agent（`collaboration.spawn_agent`）拿到的工具是不是同样受限。
 - 没有那段说明时，模型会不会去用 `apply_patch`。它每次都失败，但会浪费一轮。
-- Windows 和 Linux 上的只读沙箱。
+- Windows 和 Linux 上的只读沙箱，以及 Windows 上私有 `CODEX_HOME` 里凭证的处理。
 
 **代价**：A 上「碰不到本机的文件」对 Codex 靠的是它自己的沙箱，不是把工具拿掉。模型面前始终有一个用不了的 `apply_patch`。
 
@@ -3065,7 +3086,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 | agent | macOS | Linux | Windows |
 |---|---|---|---|
 | Claude Code | 关键行为实测过（§ 28.4） | 没有 | 没有 |
-| Codex | 实测过：能走通，`apply_patch` 关不掉，靠只读沙箱挡（§ 28.4）。用的是 `codex exec`，`app-server` 下没有测 | 没有 | 没有 |
+| Codex | `app-server` 下实测过：工具替换能走通；要用私有的 `CODEX_HOME`，否则用户的 MCP server 能在本机执行代码；`view_image` 能读本机图片，关不掉，所以暂不声明能被镜像（§ 28.4） | 没有 | 没有 |
 | OpenCode | 带模型实测过（MiniMax-M4）：内置工具关得掉，工作区工具经 MCP 用得起来、不用审批；全局配置的 `permission` 会压过 `tools`，要用 `deny` 明写（§ 28.4）。插件没有测 | 没有 | 没有 |
 
 三种 agent 的对接层都还没有写。

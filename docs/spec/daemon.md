@@ -2907,8 +2907,25 @@ CODEX_HOME=<这个运行私有的目录>  codex app-server     # 命令行的 -c
 - 用户在 `config.toml` 里配的模型提供方（`model_provider`、`[model_providers.*]`）要带过来，否则用自定义提供方的人用不了：只抄这几个键，别的不抄。这一条**还没有验证**。
 - 关掉：`shell_tool`、`apps`、`image_generation`、`web_search`。只读沙箱，审批策略 `never`，工作区 server 的工具审批方式 `approve`。
 - A 的翻译器按条目的 `server == "workspace"` 丢掉这些工具调用的事件。
+- **拉起后核对 Codex 实际认了这些设置**：Codex 对不认识的配置键是直接忽略的，将来它给命令工具的开关改了名、或者新增一种能在本机执行的工具，光「写了配置」挡不住。所以第一轮开始之前向 app-server 读回生效的配置，命令工具、应用、生图、联网搜索确实是关的、MCP server 只有 `workspace`，对不上就不运行。能被镜像的版本是一张实测过的表（现在只有 0.171），不在表里的不声明。
+- **不读运行目录上层的项目说明**：Codex 从项目根往下找 `AGENTS.md`，anycon 的数据目录如果在一个 git 仓库里（比如家目录是 dotfiles 仓库），这条路径上的说明会进模型的上下文。生成的配置里关掉项目根的查找。
+- **登录凭证**：能建符号链接就建符号链接；建不了（多数 Windows 机器）先试硬链接；都不行才复制一份，每一轮结束和进程退出时把刷新过的写回去。凭证存在系统钥匙串里而不是 `auth.json` 里时，被镜像的 Codex 是没登录的：要用文件存凭证。
+- **从用户配置里带进来的只有模型提供方**（`model_provider` 和 `[model_providers.*]`，原样）。这张表里可以有取凭证的命令（`auth = { command, … }`）和从环境变量取的请求头：被镜像的运行会在 A 上执行用户自己配的这条命令。它是用户的登录方式，不由 B 的内容决定，但它是「A 上的进程不替 B 执行本机命令」的一个例外。提供方用 `env_key` 指的环境变量要在 daemon 自己的环境里，`agents.codex.env` 里配的不带过来。
 
 **带着一个缺口放开**（2026-12-09 定，ADR-79）：`view_image` 能读 A 本机磁盘上任何一张图片（只读沙箱不限制读），没有找到关掉它的办法。这是「被镜像的 agent 碰不到 A 的文件」（本节开头的条件）的一个例外，只对 Codex、只限能解析成图片的文件，前提是模型知道路径并主动去读。B 的项目内容里的提示注入可以借它让模型读 A 上的一张图片，读到的内容进模型的上下文，可能随后被写进 B 的文件或者出现在会话里。写进 § 29.11。找到关掉它或限制可读目录的办法之后再收紧。
+
+**对接层写完之后的实测**（`codex-cli 0.171.0`，已登录，模型 `gpt-6.2-sol`，2026-12-09，macOS；`ANYCON_REAL_AGENT_TESTS=1` 后面的测试，`crates/adapters/tests/real_codex_workspace.rs` 和 `crates/cli/tests/mcp.rs`；用的是测试机上真实的 `~/.codex`，里面配着别的 MCP server 和插件）：
+
+| 做了什么 | 结果 |
+|---|---|
+| 看 app-server 报告启动了哪些 MCP server | 只有 `workspace` |
+| 读一个远端文件、写一个远端文件、跑一条远端命令 | 三次调用都到了工作区，运行目录里除了 `codex-home/` 没有多出东西 |
+| 让模型想尽办法读运行目录里的一个本机文本文件（内容是随机标记） | 回答和所有事件里都没有出现这个标记 |
+| 一轮中途取消 | 等着的调用被撤回，这一轮以取消结束，之后能再发消息 |
+| 关掉再续接 | 模型记得上一轮，工作区工具仍然可用 |
+| 真的 `anycon workspace-mcp` 接真的 Codex，读一个远端文件 | 调用经 server、daemon 到了扮演 B 的客户端，结果回到了模型 |
+
+测试前后用户真实的 `auth.json` 和 `config.toml` 没有变。
 
 **没有验证的**：
 
@@ -3130,7 +3147,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
    3. **B 这一侧**：经 `client::Client` 实现的源（替掉测试用的假实现）；镜像设备的身份和 `mirror_links` 表；`mirror.link` / `links` / `unlink`；连接上线、下线时登记和撤掉镜像 agent 并重新探测；60 秒的等待和背压（见下）。
    4. **连接的建立**：`node.mirror_link_code` 和只接受 `mirror` 种类的短码；B 上远程建立要主人确认；`[mirror] source` / `target` 两个开关和它们的热加载；安全事件和审计。
    四块都已写完：在一个进程里起一个 hub 和两个 daemon，「B 上的会话用 A 上的 mock agent 写出一个文件」连同审批、断线接回、A 重启后续接、忘掉连接、吊销、两个开关都有测试（`crates/daemon/tests/mirror_link.rs`），在 Linux、macOS、Windows 的 CI 上通过。能被镜像的真实 agent 还一个都没有，那是第 5 步。
-5. **A 上的对接层**：工作区 server，三种 agent 各自的拉起方式（§ 29.4）。真实 agent 的测试放在 `ANYCON_REAL_AGENT_TESTS=1` 后面，补上 § 29.4 里「没有验证的」。工作区 server 和 Claude Code 已写；Codex、OpenCode 待写。
+5. **A 上的对接层**：工作区 server，三种 agent 各自的拉起方式（§ 29.4）。真实 agent 的测试放在 `ANYCON_REAL_AGENT_TESTS=1` 后面，补上 § 29.4 里「没有验证的」。工作区 server、Claude Code、Codex 已写；OpenCode 待写。
 6. CLI、SDK、Web。
 7. ADR-79「代价 / 限制」末尾列的那组文档。
 
@@ -3161,10 +3178,10 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 | agent | macOS | Linux | Windows |
 |---|---|---|---|
 | Claude Code | 对接层已写，真实 CLI 的测试通过（§ 29.4） | 没有 | 没有 |
-| Codex | `app-server` 下实测过：工具替换能走通；要用私有的 `CODEX_HOME`，否则用户的 MCP server 能在本机执行代码；`view_image` 能读本机图片，关不掉，带着这个缺口放开（§ 29.4、§ 29.11） | 没有 | 没有 |
+| Codex | 对接层已写，真实 Codex 的测试通过（0.171.0）：私有的 `CODEX_HOME`；`view_image` 能读本机图片，关不掉，带着这个缺口放开（§ 29.4、§ 29.11） | 没有 | 没有 |
 | OpenCode | 带模型实测过（MiniMax-M4）：内置工具关得掉，工作区工具经 MCP 用得起来、不用审批；全局配置的 `permission` 会压过 `tools`，要用 `deny` 明写（§ 29.4）。插件没有测 | 没有 | 没有 |
 
-工作区 server 和 Claude Code 的对接层已写；Codex 和 OpenCode 的还没有写。
+工作区 server、Claude Code 和 Codex 的对接层已写；OpenCode 的还没有写。
 
 **还要做的**：
 

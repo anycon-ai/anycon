@@ -233,6 +233,40 @@ async fn mirror_session_writes_on_the_project_node() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoked_mirror_device_prompts_the_user_to_link_again() {
+    let hub = TestHub::start().await;
+    let (source, _socket) = start_source(&hub).await;
+    let target = start_target(&hub).await;
+    let (node, device) = link(&source, &target).await;
+    share_mock(&source, &target, &node, &device).await;
+    let agent = format!("mock@{node}");
+
+    run(&source, &["revoke", &device]).await;
+    wait_for_cli(&target, &["mirror", "links", "--json"], |result| {
+        let row = &result.json()["links"][0];
+        row["online"] == false && row["status"]["agents"][0]["issue"]["code"] == "link_revoked"
+    })
+    .await;
+    wait_for_cli(&target, &["agents", "--json"], |result| {
+        result.json()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == agent && entry["issue"]["code"] == "link_revoked")
+    })
+    .await;
+
+    let message = "The node that has the agent revoked or no longer accepts this node's mirror device. Link again with `anycon mirror link`.";
+    for args in [&["mirror", "links"][..], &["agents"]] {
+        let output = run(&target, args).await.stdout;
+        assert!(output.contains(&agent) && output.contains(message), "{args:?}: {output}");
+        assert!(!output.contains("The node that has the agent is offline."), "{args:?}: {output}");
+    }
+    target.shutdown().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn equal_node_names_require_an_id_or_unique_prefix() {
     let hub = TestHub::start().await;
     let (first, _first_socket) = start_source(&hub).await;

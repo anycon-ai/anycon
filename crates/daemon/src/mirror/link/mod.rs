@@ -248,10 +248,14 @@ impl Links {
         })
         .await;
         let previous = self.sources.lock().unwrap().get(&row.node_id).cloned();
-        let peer = previous
+        // 只有同一个 Client 才能沿用连接：旧 Peer 和监视任务都绑定在原来的 Client 上。
+        let previous_peer = previous
             .as_ref()
-            .and_then(|connection| connection.source.peer.clone())
-            .unwrap_or_else(|| Peer::new(client, entry.id.clone(), self.routes.clone()));
+            .and_then(|connection| connection.source.peer.as_ref())
+            .filter(|peer| peer.client.same_as(&client))
+            .cloned();
+        let reuse_connection = previous_peer.is_some();
+        let peer = previous_peer.unwrap_or_else(|| Peer::new(client, entry.id.clone(), self.routes.clone()));
         // 读取之前的失效通知已包含在这次读取中，读取期间到达的通知由 monitor 继续处理。
         for _ in 0..events.len() {
             let _ = events.try_recv();
@@ -274,7 +278,7 @@ impl Links {
             }
         }
         let connection = match previous {
-            Some(connection) if connection.source.peer.is_some() => {
+            Some(connection) if reuse_connection => {
                 if let Some(status) = row.status.as_ref() {
                     connection.apply_status(c, &row.node_id, status).await;
                 }
@@ -287,7 +291,8 @@ impl Links {
                 self.add(c, &row, Some(peer), Some((events, last_read)))
             }
         };
-        connection.update_link_view(&mut row);
+        // 配对成功表示对端已接受设备，hub 重连前只报告实际在线状态。
+        row.online = connection.source.online();
         row.device_id = mirror_device_id(c);
         c.audit.record(caller, methods::MIRROR_LINK, Some(&row.node_id), json!({})).await;
         c.peers.link_security_event(
@@ -776,7 +781,7 @@ mod tests {
         let a = TestDaemon::start_mirror_serve(&[]).await;
         let mut a_owner = a.local_cli_client();
         let mut b_device = a.mirror_device_client("b", "B").await;
-        let b = TestDaemon::start().await;
+        let b = TestDaemon::start_with(&[("hub.url", r#""http://127.0.0.1:1""#)], false).await;
         let interval = Duration::from_secs(1);
         let (mut peer, mut owner, session) = connected_target(&b, interval).await;
         assert!(
@@ -823,6 +828,41 @@ mod tests {
             .await,
             "agent list reports the refusal rather than an ordinary loss of transport"
         );
+
+        let links = &b.ctx.mirror_links;
+        let previous = links.sources.lock().unwrap()["a"].clone();
+        *links.client.lock().unwrap() = Some(previous.source.peer.as_ref().unwrap().client.clone());
+        peer.online(false);
+        let entry = NodeEntry { id: "a".into(), name: "Source".into(), pubkey: String::new(), paired_at_ms: 1 };
+        let params = json!({"node_id":"a","code":"new code"});
+        let (linked, ()) = tokio::join!(
+            owner.call::<MirrorLink>(&b, methods::MIRROR_LINK, params.clone()),
+            peer.accept_pair(entry.clone()),
+        );
+        let linked = linked.unwrap();
+        assert!(!linked.online);
+        let agent = &linked.status.as_ref().unwrap().agents[0];
+        assert_eq!(agent.status, AgentStatus::Ready);
+        assert!(agent.issue.is_none(), "the pairing response shows the cached status while the hub reconnects");
+        assert!(Arc::ptr_eq(&links.sources.lock().unwrap()["a"], &previous));
+        let listed = links.links(&b.ctx).await.unwrap().links;
+        assert!(!listed[0].online);
+        let issue = listed[0].status.as_ref().unwrap().agents[0].issue.as_ref().unwrap();
+        assert_eq!(issue.code, "link_revoked", "the list still reflects the current transport refusal");
+
+        let (new_client, mut new_peer) = TestTransport::connected("a");
+        *links.client.lock().unwrap() = Some(new_client.clone());
+        let (linked, ()) = tokio::join!(owner.call::<MirrorLink>(&b, methods::MIRROR_LINK, params), async {
+            new_peer.accept_pair(entry).await;
+            let request = new_peer.next().await;
+            assert_eq!(request.method, methods::MIRROR_STATUS);
+            request.reply(json!(linked.status));
+        });
+        assert!(linked.unwrap().online);
+        let current = links.sources.lock().unwrap()["a"].clone();
+        assert!(current.source.peer.as_ref().unwrap().client.same_as(&new_client));
+        assert!(previous.monitor.lock().unwrap().is_none());
+        drop(new_peer);
         b.shutdown().await;
         a.shutdown().await;
     }

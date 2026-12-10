@@ -291,23 +291,8 @@ fn print_agents(linked: &MirrorLink, target_enabled: bool) {
         println!("  Agents: none shared");
     } else {
         println!("  Agents:");
-        let issue = if !target_enabled {
-            Some(TARGET_OFF)
-        } else if !linked.online {
-            Some(HOST_OFFLINE)
-        } else if status.paused {
-            Some(SOURCE_PAUSED)
-        } else {
-            None
-        };
         for agent in &status.agents {
-            let availability = issue.unwrap_or_else(|| {
-                if agent.status == AgentStatus::Ready {
-                    "available"
-                } else {
-                    agent.issue.as_ref().map_or("unavailable", |issue| issue.message.as_str())
-                }
-            });
+            let availability = agent_availability(agent, target_enabled, linked.online, status.paused);
             println!(
                 "    {}@{}  {} ({})",
                 table_cell(&agent.id),
@@ -319,13 +304,33 @@ fn print_agents(linked: &MirrorLink, target_enabled: bool) {
     }
 }
 
+fn agent_availability(agent: &MirrorAgent, target_enabled: bool, online: bool, paused: bool) -> &str {
+    let issue = agent.issue.as_ref();
+    if !target_enabled {
+        TARGET_OFF
+    } else if !online {
+        issue
+            .filter(|issue| issue.code == "link_revoked")
+            .and_then(|issue| issue_message(&issue.code))
+            .unwrap_or(HOST_OFFLINE)
+    } else if paused {
+        SOURCE_PAUSED
+    } else if agent.status == AgentStatus::Ready {
+        "available"
+    } else {
+        issue.map_or("unavailable", |issue| issue_message(&issue.code).unwrap_or(&issue.message))
+    }
+}
+
 const HOST_OFFLINE: &str = "The node that has the agent is offline.";
+const LINK_REVOKED: &str = "The node that has the agent revoked or no longer accepts this node's mirror device. Link again with `anycon mirror link`.";
 const SOURCE_PAUSED: &str = "The node that has the agent paused this connection.";
 const TARGET_OFF: &str = "Mirroring is disabled on the node that has the project.";
 
 pub(crate) fn issue_message(code: &str) -> Option<&'static str> {
     Some(match code {
         "host_offline" => HOST_OFFLINE,
+        "link_revoked" => LINK_REVOKED,
         "source_paused" => SOURCE_PAUSED,
         "target_off" => TARGET_OFF,
         _ => return None,
@@ -337,6 +342,24 @@ mod tests {
     use super::*;
     use crate::cli::{Cli, Command};
     use clap::Parser;
+
+    #[test]
+    fn offline_link_preserves_the_revoked_agent_issue() {
+        let mut agent = MirrorAgent {
+            id: "mock".into(),
+            label: "Mock".into(),
+            status: AgentStatus::Error,
+            version: None,
+            issue: Some(MirrorAgentIssue { code: "link_revoked".into(), message: "Mirror device was revoked".into() }),
+            models: vec![],
+            allow_custom_model: false,
+        };
+        assert_eq!(agent_availability(&agent, true, false, true), LINK_REVOKED);
+        assert_eq!(agent_availability(&agent, true, true, false), LINK_REVOKED);
+        assert_eq!(agent_availability(&agent, false, false, false), TARGET_OFF);
+        agent.issue = None;
+        assert_eq!(agent_availability(&agent, true, false, false), HOST_OFFLINE);
+    }
 
     #[test]
     fn link_code_error_adds_one_period() {

@@ -195,6 +195,10 @@ impl Client {
         Ok(client)
     }
 
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// 订阅事件（每个订阅者各收一份，只收订阅之后的）。
     pub fn subscribe(&self) -> broadcast::Receiver<ClientEvent> {
         self.inner.events.subscribe()
@@ -1353,6 +1357,13 @@ pub(crate) mod testing {
             };
             assert_eq!(node_id, self.node);
             TestRequest { method, params, reply, on_success }
+        }
+
+        pub(crate) async fn accept_pair(&mut self, entry: NodeEntry) {
+            let command = tokio::time::timeout(Duration::from_secs(10), self.rx.recv()).await.expect("pair deadline");
+            let Some(Cmd::Pair { expect_node, reply, .. }) = command else { panic!("expected client pairing") };
+            assert_eq!(expect_node.as_deref(), Some(entry.id.as_str()));
+            reply.send(Ok(entry)).unwrap();
         }
 
         pub(crate) fn online(&self, online: bool) {

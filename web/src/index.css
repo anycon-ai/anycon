@@ -598,9 +598,72 @@ html[data-font='lg'] {
   animation: anycon-cd-flash 700ms ease-out both;
 }
 
+/* 手机会话页的输入框从右下角的「＋」浮动按钮展开、收回（ADR-81）：一个 3.5rem 的圆从框的右下角长成整个框，
+   底色从强调色变成输入框的底色；框里的内容晚一点淡入，「＋」淡出。收回反过来。时长和 Composer 里的兜底定时器对应 */
+@keyframes anycon-composer-grow {
+  from {
+    clip-path: inset(calc(100% - 3.5rem) 0 0 calc(100% - 3.5rem) round 1.75rem);
+    background-color: var(--accent);
+  }
+  to {
+    clip-path: inset(0 round 1rem);
+    background-color: var(--bg);
+  }
+}
+@keyframes anycon-composer-shrink {
+  from {
+    clip-path: inset(0 round 1rem);
+    background-color: var(--bg);
+  }
+  to {
+    clip-path: inset(calc(100% - 3.5rem) 0 0 calc(100% - 3.5rem) round 1.75rem);
+    background-color: var(--accent);
+  }
+}
+@keyframes anycon-composer-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes anycon-composer-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.composer-grow {
+  animation: anycon-composer-grow 220ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+.composer-grow > :not(.composer-morph-plus) {
+  animation: anycon-composer-fade-in 140ms 80ms ease-out both;
+}
+.composer-grow > .composer-morph-plus {
+  animation: anycon-composer-fade-out 100ms ease-out both;
+}
+.composer-shrink {
+  animation: anycon-composer-shrink 200ms cubic-bezier(0.3, 0, 0.8, 0.15) both;
+}
+.composer-shrink > :not(.composer-morph-plus) {
+  animation: anycon-composer-fade-out 100ms ease-in both;
+}
+.composer-shrink > .composer-morph-plus {
+  animation: anycon-composer-fade-in 100ms 100ms ease-out both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-pulse-soft,
   .stream-caret::after {
+    animation: none !important;
+  }
+  .composer-grow,
+  .composer-grow > *,
+  .composer-shrink,
+  .composer-shrink > * {
     animation: none !important;
   }
   /* 转圈不停，放慢到 6 秒一圈：停住的转圈看不出还在忙 */

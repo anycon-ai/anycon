@@ -176,12 +176,14 @@ daemon                      hub                        新客户端
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
-| `node.info` | C→D | 可选的 `transport { compression, compress_min_bytes }` 表示当前 RPC 发送压缩设置（默认 `true` / `1024`，阈值使用时夹到 256–1048576）；版本、能力、workspace 根（`workspace_root` 是主根；`workspace_roots: [{ path, primary, available }]` 列出所有根，主根在最前、额外根按配置顺序，`available = false` 是暂时用不了的根，ADR-45；老 daemon 不给 `workspace_roots`，客户端当作只有主根）、已安装 adapter 列表；`capabilities.worktree` 为 true 时带 `worktree { default_mode, branch_prefix }`（节点配置 `[worktree]`，ADR-34）；`capabilities.blobs` 为 true 时带 `attachment_limits { max_bytes, max_per_message, max_message_bytes }`，`capabilities.file_attachments` 表示能收任意文件（§ 5.6，ADR-44）；`capabilities.todo` 表示支持清单（§ 5.8，旧 daemon 没有这个字段，按 false）；`capabilities.rules` 表示支持决策档案（§ 5.9，同样旧 daemon 按 false）；`capabilities.session_read_file` 表示支持 `session.read_file`（§ 5.4，旧 daemon 按 false）；`capabilities.judge_backends` 表示支持 `node.set_judge_backend` / `node.delete_judge_backend`，并且 `judge.backends[]` 带 `remote_editable`（另有给编辑表单预填的非机密字段：生效的时限 `timeout_ms`、`effort`（设了才有）、`max_output_tokens`（`api` 后端）；摘要里仍然没有地址、密钥和环境变量名）（`true` = 可以远程改 / 删；用环境变量里的密钥或回环 `http` 地址的后端是在机器上定义的，为 `false`；旧 daemon 都按 false，[spec/daemon.md § 25.1](spec/daemon.md#251-配置)）；`capabilities.preview_ports_admin` 表示支持 `preview.set_port_allowed`，`preview.ports` 认 `include_blocked`（旧 daemon 按 false）；`group` 是节点的分组名（`[hub] group`，去掉首尾空白；为空或旧 daemon 时不给，客户端按空处理，[spec/daemon.md § 21.7](spec/daemon.md#217-多个节点)）；`twin_accept_links` 是 `[twin] accept_links`：这个节点现在接受别的节点的 Twin 连接（旧 daemon 没有这个字段，读作 `false`，[spec/daemon.md § 27.2](spec/daemon.md#272-建立和断开)；对 `twin` 种类的设备，`node.info` 不含目录路径、判断后端和更新状态）；`capabilities.update`（旧节点缺省 false）表示支持安装状态和触发方法；`capabilities.update_check`（旧节点缺省 false）表示支持 `node.update_check`。普通设备可读 `update` 的 `managed_by`、`auto`、`remote`、`phase` 和可选的 `version`、`reason`、`last_rollback`，以及 `last_check_ms`（最近一次成功检查的时间，没成功过不给）和 `check_disabled`（节点现在没在检查，false 时不给；旧 daemon 两者都没有）。安装方式、阶段和原因的新取值由旧客户端按 `unknown` 显示；`update_available { latest, url, checked_at_ms }` 只在节点的更新检查知道有更新的正式版本时给（`latest` 是 `X.Y.Z`，`url` 总是 `https://github.com/anycon-ai/anycon/releases/tag/v<latest>`；检查关着、已是最新、旧 daemon 都不给，[spec/daemon.md § 24](spec/daemon.md#24-更新检查)，ADR-57） |
+| `node.info` | C→D | 可选的 `transport { compression, compress_min_bytes }` 表示当前 RPC 发送压缩设置（默认 `true` / `1024`，阈值使用时夹到 256–1048576）；版本、能力、workspace 根（`workspace_root` 是主根；`workspace_roots: [{ path, primary, available }]` 列出所有根，主根在最前、额外根按配置顺序，`available = false` 是暂时用不了的根，ADR-45；老 daemon 不给 `workspace_roots`，客户端当作只有主根）、已安装 adapter 列表；`capabilities.worktree` 为 true 时带 `worktree { default_mode, branch_prefix }`（节点配置 `[worktree]`，ADR-34）；`capabilities.blobs` 为 true 时带 `attachment_limits { max_bytes, max_per_message, max_message_bytes }`，`capabilities.file_attachments` 表示能收任意文件（§ 5.6，ADR-44）；`capabilities.todo` 表示支持清单（§ 5.8，旧 daemon 没有这个字段，按 false）；`capabilities.rules` 表示支持决策档案（§ 5.9，同样旧 daemon 按 false）；`capabilities.session_read_file` 表示支持 `session.read_file`（§ 5.4，旧 daemon 按 false）；`capabilities.judge_backends` 表示支持 `node.set_judge_backend` / `node.delete_judge_backend`，并且 `judge.backends[]` 带 `remote_editable`（另有给编辑表单预填的非机密字段：生效的时限 `timeout_ms`、`effort`（设了才有）、`max_output_tokens`（`api` 后端）；摘要里仍然没有地址、密钥和环境变量名）（`true` = 可以远程改 / 删；用环境变量里的密钥或回环 `http` 地址的后端是在机器上定义的，为 `false`；旧 daemon 都按 false，[spec/daemon.md § 25.1](spec/daemon.md#251-配置)）；`capabilities.preview_ports_admin` 表示支持 `preview.set_port_allowed`，`preview.ports` 认 `include_blocked`（旧 daemon 按 false）；`group` 是节点的分组名（`[hub] group`，去掉首尾空白；为空或旧 daemon 时不给，客户端按空处理，[spec/daemon.md § 21.7](spec/daemon.md#217-多个节点)）；`twin_accept_links` 是 `[twin] accept_links`：这个节点现在接受别的节点的 Twin 连接（旧 daemon 没有这个字段，读作 `false`，[spec/daemon.md § 27.2](spec/daemon.md#272-建立和断开)；对 `twin` 种类的设备，`node.info` 不含目录路径、判断后端和更新状态）；`capabilities.update`（旧节点缺省 false）表示支持安装状态和触发方法；`capabilities.update_check`（旧节点缺省 false）表示支持 `node.update_check`。普通设备可读 `update` 的 `managed_by`、`auto`、`remote`、`phase` 和可选的 `version`、`reason`、`last_rollback`，以及 `last_check_ms`（最近一次成功检查的时间，没成功过不给）和 `check_disabled`（节点现在没在检查，false 时不给；旧 daemon 两者都没有）。安装方式、阶段和原因的新取值由旧客户端按 `unknown` 显示；`update_available { latest, url, checked_at_ms }` 只在节点的更新检查知道有更新的正式版本时给（`latest` 是 `X.Y.Z`，`url` 总是 `https://github.com/anycon-ai/anycon/releases/tag/v<latest>`；检查关着、已是最新、旧 daemon 都不给，[spec/daemon.md § 24](spec/daemon.md#24-更新检查)，ADR-57）；`capabilities.direct`（旧节点缺省 false）表示支持本地直连（§ 12）；`direct { port }` 只在节点开启了直连（`[direct] enabled = true`）且监听着时给，试用窗口里不给；Twin 设备不收 `direct` |
 | `node.update_check` | C→D | `{}` → `NodeUpdateChanged`（`{ update, update_available? }`）。让节点现在就向 anycon.ai 查一次新版本，效果和定期检查相同（更新 `update_available`、广播 `node.update_changed`、自动安装照常）。`capabilities.update_check`（旧 daemon 缺省 false）表示支持。节点关了更新检查（`update.check = false`、`ANYCON_UPDATE_CHECK=0`、开发构建）→ `forbidden`，`data.reason = check_disabled`，远程设备不能打开它；Twin 设备 → `forbidden`。任何检查（定期或手动）60 秒内不再请求，直接返回当前状态。请求失败 → `internal`，`data.reason = check_failed`。不记审计。可能要等到检查器的超时，daemon 不让它堵住同一客户端后面的请求（§ 7.3） |
 | `node.update` | C→D | `{}` → `NodeUpdateStatus`。触发下载 `node.info.update_available` 所列的更高正式版，验证后等空闲安装。不另发版本检查。远程关闭、回滚过的版本或 Twin 设备 → `forbidden`，没有已知新版 → `not_found`，安装方式不支持 → `unsupported`，已有更新或正在回滚 → `busy`。状态 `rolling_back` 表示恢复尚未完成，安装方式 `root` 表示有效 UID 为 0 时自更新不可用。细分原因在 `data.reason`，接受的触发记审计 |
 | `node.update_changed` | D→C | `{ update: NodeUpdateStatus, update_available? }`。检查结果、机器级开关或安装状态发生变化时通知。缺省的 `update_available` 清除旧提示。Twin 设备不接收 |
 | `node.devices` | C→D | 已配对设备列表 |
 | `node.revoke_device` | C→D | 吊销一台设备（daemon 删公钥，并通过 control 通知 hub 删路由） |
+| `node.direct_open` | C→D | `capabilities.direct = true` 时可用；`{}` → `{ port, expires_at_ms? }`。开本地直连的回环监听（§ 12）：已经常开时直接返回当前端口（没有 `expires_at_ms`）；在试用窗口里返回同一个端口和窗口的截止时间（不延长）；否则从 18900 起依次绑定到 18909，绑好之后才返回，开一个 5 分钟的试用窗口。10 个端口都被占用 → `busy`（`data.reason = ports_in_use`）。Twin 设备 → `forbidden`。记审计 `direct.open` |
+| `node.direct_close` | C→D | `capabilities.direct = true` 时可用；`{ trial_only? }` → `{}`。关掉本地直连：停止监听、以 `4010 direct_disabled` 关掉所有直连 WebSocket（那些设备回退到 hub）、`[direct] enabled` 写成 `false`。`trial_only: true` 只在还处于试用窗口时关，已经常开就是空操作（给探测失败的浏览器用，不会关掉别的浏览器正在用的直连）。本来就关着是成功的空操作。Twin 设备 → `forbidden`。真的关了才记审计 `direct.close` |
 | `node.pair_begin` | C→D | `{ long? }` → `{ code, expires_at_ms, link }`：让 daemon 本地生成短码并向 hub 登记 `match_id`；`long` 缺省为 `true`，生成 16 位；`long = false` 生成 8 位（`anycon pair --short`，只适合自建 hub，ADR-29）。`link = ${hub}/pair#code=<code>`。错误：daemon 没连上 hub → `unsupported`；hub 拒绝登记（回 `pair_failed`）→ `busy` 且 `data.reason` 是 `quota`（账号今天的配对名额用完了，`multi`）或 `rate_limited`，`forbidden` 且 `data.reason = "forbidden"`（约定同 `blob.put_begin` 的 `busy` + `quota`）；hub 没有确认登记 → `internal`。登记之后的失败不在这里返回，见 [spec/daemon.md § 15](spec/daemon.md#15-连接与可靠性) 的 `local.pair_outcome` |
 | `pair.ack` | D→C notification | `{ node_id, peer_id, name, version, fingerprint }`：配对握手完成、`pair_done` 之后 daemon 发给新客户端的第一条加密通知，见 §4.1 |
 | `node.enroll_requested` | D→C notification | `{ enroll_id, method, hint, expires_at_ms }`：有设备请求批准接入（§ 4.4 的 `code`，`approval = true`；`scan` 不发），发给所有在线的已配对设备。`hint` 未经认证 |
@@ -193,7 +195,7 @@ daemon                      hub                        新客户端
 | `node.enroll_status` | C→D | → `{ approval, password: { set, state: enabled \| disabled \| locked, failures, retry_after_ms?, set_at_ms?, set_by?, trusted } }`（`set_by` 是设备 id，本机 CLI 设置的是 `"local"`；`trusted` = 口令是在节点本机设的，可以当主人确认，远程设的、没有口令、旧 daemon 都是 `false`，[spec/daemon.md § 15.1](spec/daemon.md#151-账号内接入)） |
 | `node.set_enroll_password` | C→D | `{ password?, current_password? }`：设置 / 修改节点口令，`password` 省略 = 清除。少于 8 个字符 → `invalid`。经 hub 来的设备：节点已经有口令时，改 / 清除要带 `current_password`，没带 → `forbidden`（`data.field = "current_password"`，`data.reason = current_password_required`），错 → `owner_wrong_password`，连续错太多次 → `owner_backoff`（带 `data.retry_after_ms`）；节点还没有口令时可以直接设，设出来的口令 `trusted = false`。本机 socket 上的调用方（`anycon passwd`）不需要 `current_password`，设出来的口令 `trusted = true`，主人确认的失败计数清零；自报 `mcp` 的本机连接按远程处理。主人确认的失败计数和 `node.set_config` 共用（[ADR-75](decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)） |
 | `node.set_enroll_enabled` | C→D | `{ approval?, password? }`：启用 / 停用两类接入（写 `[enroll]` 配置）；口令被锁定后用 `password: true` 重新启用，解除锁定、口令接入的失败计数清零（主人确认的失败计数不清） |
-| `node.security_event` | D→C notification | `{ kind: device_enrolled \| password_failures \| password_locked \| password_changed \| settings_changed \| twin_linked \| twin_unlinked, ts_ms, by_device?, device_id?, device_name?, method?, failures?, password_set? }`（平铺字段，按 `kind` 填其中几个；`twin_linked` / `twin_unlinked` 带 `device_id` / `device_name`（那台 Twin 设备）和 `by_device`；不认识的 `kind` 读作 `unknown`）：同时发 `notify { category: security }`，两者都不发给 `twin` 种类的设备 |
+| `node.security_event` | D→C notification | `{ kind: device_enrolled \| password_failures \| password_locked \| password_changed \| settings_changed \| twin_linked \| twin_unlinked \| direct_enabled \| direct_disabled, ts_ms, by_device?, device_id?, device_name?, method?, failures?, password_set? }`（平铺字段，按 `kind` 填其中几个；`twin_linked` / `twin_unlinked` 带 `device_id` / `device_name`（那台 Twin 设备）和 `by_device`；`direct_enabled` / `direct_disabled` 带 `by_device`（本地直连转为常开 / 被关掉，§ 12）；不认识的 `kind` 读作 `unknown`）：同时发 `notify { category: security }`，两者都不发给 `twin` 种类的设备 |
 | `node.twin_link_code` | C→D | `{}` → `{ code, expires_ms }`：开一次只接受 `kind = twin` 的设备的短码配对（16 位，10 分钟，同一时间只有一个，再要一个作废旧的）。只由人调用：`twin` 设备和自报 `mcp` 的连接 → `forbidden`；`[twin] accept_links = false` → `forbidden`，`data.reason = "accept_links_off"`；没连上 hub → `unsupported`（[spec/daemon.md § 27.2](spec/daemon.md#272-建立和断开)） |
 | `node.stats` | C→D | 运行时长、连接状态、各状态会话数、磁盘占用 |
 | `node.doctor` | C→D | 诊断检查项（同 `anycon doctor --json`） |
@@ -209,7 +211,7 @@ daemon                      hub                        新客户端
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
-| `agent.list` | C→D | `{ refresh? }` → `[AgentInfo]`：本机每个 agent 的状态、版本、模型（含每个模型的思考等级）、权限模式、其他选项、能力。结构见 [spec/daemon.md § 5.2](spec/daemon.md#52-agentinfo) |
+| `agent.list` | C→D | `{ refresh? }` → `[AgentInfo]`：本机每个 agent 的状态、版本、模型（含每个模型的思考等级）、斜杠命令、权限模式、其他选项、能力。结构见 [spec/daemon.md § 5.2](spec/daemon.md#52-agentinfo) |
 | `agent.diagnose` | C→D | `{ id }` → 命令解析、PATH、版本、认证等诊断信息 |
 | `agent.changed` | D→C notification | 探测结果变化 |
 
@@ -668,3 +670,43 @@ crates/protocol (Rust, schemars)
 ### 11.6 hub 看到什么
 
 预览连接什么时候建立、断开，属于哪个账号、哪个节点、哪个 label，信封的大小和时间。看不到端口、目录、路径、请求和响应的任何内容；令牌只存哈希。
+
+## 12. 本地直连
+
+[ADR-80](decisions.md#adr-80-本地直连web-ui-经回环地址直接连本机的-daemon)。浏览器和 daemon 在同一台机器上时，Web 不经 hub、直接连 daemon 在回环上的 WebSocket 监听。daemon 侧的行为见 [spec/daemon.md § 28](spec/daemon.md#28-本地直连)，Web 侧见 [spec/web.md § 15](spec/web.md#15-本地直连)。
+
+### 12.1 连接
+
+- 地址：`ws://127.0.0.1:<port>/v1/direct`，`port` 在 18900–18909 之内（`anycon_protocol::DIRECT_PORTS`），由 `node.direct_open` 或 `node.info.direct.port` 告诉客户端
+- daemon 在 WebSocket 升级之前检查：路径是 `/v1/direct`；`Host` 等于 `127.0.0.1:<监听端口>`；`Origin` 等于 daemon 配置的 `hub.url` 的 origin（scheme + host + 非缺省端口，小写比较）。任何一项不符回 `403`，不升级
+- 没有认证帧，也没有 `control` 消息：连接打开后客户端发的第一封信封必须是 `handshake`
+
+### 12.2 信封
+
+每个 WebSocket 二进制帧是一封和经 hub 相同的外层信封（§ 3，MessagePack）。不同之处：
+
+- 只有 `handshake`、`data`、`notify` 三种 `kind`；收到 `control` 或不认识的 `kind` 时 daemon 以 `1008` 关闭连接
+- `from` 是客户端自称的设备 id，`to` 是节点的设备 id（`to` 不对以 `1008` 关闭）。`from` 不经 hub 认证：daemon 用登记在这个 id 名下的公钥做 IK responder，`from` 是冒充的，握手失败
+- `seq` 照旧单调递增，用于和经 hub 时一样的重组和补事件；直连上没有 `backpressure` / `undeliverable` / `rate_limited`，流控靠 WebSocket 本身
+- 单个帧的上限同 `ANYCON_MAX_ENVELOPE_BYTES` 的默认值；更大的消息照 § 3 分片
+
+### 12.3 握手
+
+- 客户端是 IK initiator（§ 4.2），用节点的静态公钥；daemon 用 `from` 对应的已配对公钥建 responder。`from` 不是已配对设备、公钥对不上、Twin 设备：daemon 以 `1008` 关闭，不回任何数据
+- 握手完成之前 daemon 不发任何帧（不发错误说明）。从 TCP 连接被接受到 Noise 握手完成（包括 HTTP 升级）的连接同时最多 8 条，多出的连接直接关闭 TCP、不升级；从接受连接起 10 秒内没完成握手就关闭（已经升级的以 `1008` 关闭）
+- 握手成功后这条直连就是这台设备在 daemon 上唯一的 Noise 会话：原来经 hub 或另一条直连的会话作废，事件、响应和 `notify` 都改发到直连。之后这台设备经 hub 或另一条直连再次握手成功，旧的直连以 `4001 superseded` 关闭
+
+### 12.4 关闭码
+
+| code | 含义 | 客户端怎么做 |
+|---|---|---|
+| `4001 superseded` | 同一设备有了更新的会话（另一个标签页、经 hub 重新握手） | 不立即抢回；按 web.md § 6.4 的标签页规则处理 |
+| `4004 revoked` | 这台设备在这台节点上被吊销了（`node.revoke_device`；daemon 先发完这次 RPC 的响应再关） | 这台节点不再重连，和经 hub 时节点拒绝握手一样（提示重新配对这台节点）。只涉及这一台节点：和 hub 关闭码 `4004`（hub 吊销了整个设备）不同，不清 device token、不影响别的节点 |
+| `4010 direct_disabled` | 节点关掉了直连（`node.direct_close`，或机器上把 `direct.enabled` 改成 `false`） | 清掉这台节点的直连标记，回退到 hub |
+| 其他 / 连接意外断开 | daemon 重启、睡眠等 | 按 web.md § 15 的回退规则 |
+
+daemon 每 30 秒发一次 WebSocket ping；75 秒收不到客户端的任何帧（含 pong）就关闭连接。
+
+### 12.5 hub 看到什么
+
+直连上的流量不经 hub：hub 看不到这台设备和这台节点之间消息的大小和时间。hub 仍然看得到页面加载、登录、设备列表等 HTTP 请求；浏览器到 hub 的 WebSocket 关着的时候，hub 看到这个浏览器离线。

@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use anycon_protocol::AuditEntry;
 use serde_json::Value;
+#[cfg(any(test, feature = "testing"))]
+use tokio::sync::oneshot;
 
 use crate::clients::Caller;
 use crate::store::Store;
@@ -15,16 +17,38 @@ const FS_READ_DEDUP_MS: u64 = 5 * 60 * 1000;
 /// 去重表超过这么多项就清掉已过期的。
 const FS_READ_DEDUP_PRUNE_AT: usize = 1024;
 
+#[cfg(any(test, feature = "testing"))]
+struct RevokeWriteGate {
+    started: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
 #[derive(Clone)]
 pub struct Audit {
     store: Store,
     /// `(device_id, 方法名 + path)` -> 上次记这种读的时间。
     fs_reads: Arc<Mutex<HashMap<(String, String), u64>>>,
+    #[cfg(any(test, feature = "testing"))]
+    revoke_write: Arc<Mutex<Option<RevokeWriteGate>>>,
 }
 
 impl Audit {
     pub fn new(store: Store) -> Self {
-        Self { store, fs_reads: Arc::new(Mutex::new(HashMap::new())) }
+        Self {
+            store,
+            fs_reads: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(any(test, feature = "testing"))]
+            revoke_write: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// 卡住下一次吊销审计写入，直到测试释放它。
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_revoke_write(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (started, waiting) = oneshot::channel();
+        let (unblock, release) = oneshot::channel();
+        *self.revoke_write.lock().unwrap() = Some(RevokeWriteGate { started, release });
+        (waiting, unblock)
     }
 
     /// `fs.read` / `session.read_file` 的审计（`action` 是方法名）。一个大文件要分很多块读（每块 512 KiB），逐块记会把审计表灌满、盖掉有意义的行；
@@ -59,6 +83,14 @@ impl Audit {
         mut detail: Value,
         ts_ms: u64,
     ) {
+        #[cfg(any(test, feature = "testing"))]
+        if action == anycon_protocol::methods::NODE_REVOKE_DEVICE {
+            let gate = self.revoke_write.lock().unwrap().take();
+            if let Some(gate) = gate {
+                let _ = gate.started.send(());
+                let _ = gate.release.await;
+            }
+        }
         if caller.is_twin() {
             detail["actor"] = serde_json::json!({"kind":"twin", "id":caller.device_id});
         } else if caller.is_flow() {

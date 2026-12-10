@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { resolveDefaults, type Selection, type SettingsField } from '@/features/settings/resolve'
-import type { ConfigOption } from '@/protocol'
+import type { AgentInfo, CommandInfo, ConfigOption } from '@/protocol'
 import { mockAgent } from '@/test/factories'
 import { SettingsControls } from './SettingsControls'
 
@@ -250,5 +250,90 @@ describe('More popover: compact rows', () => {
     render(<Opts initial={{ fast: true, plain: true, effort: '' }} />)
     expect(screen.getByTestId('option-more')).toHaveAccessibleName('More, 2 changed')
     expect(screen.getByTestId('option-more')).toHaveTextContent('2')
+  })
+
+  it('marks which rows differ from the default, including a default-on switch turned off', async () => {
+    const user = userEvent.setup()
+    const agent = mockAgent({ options: [...options, { id: 'checkpoints', label: 'Checkpoints', kind: 'bool', default: true }] })
+    render(<SettingsControls agent={agent} value={{ ...resolveDefaults(agent, []), options: { fast: false, plain: false, effort: '', checkpoints: false } }} onChange={() => {}} customKey="n:mock" idPrefix="option" />)
+    expect(screen.getByTestId('option-more')).toHaveAccessibleName('More, 1 changed')
+    await user.click(screen.getByTestId('option-more'))
+    expect(await screen.findByTestId('option-extra-checkpoints-changed')).toHaveTextContent('Changed')
+    for (const id of ['fast', 'plain', 'effort']) expect(screen.queryByTestId(`option-extra-${id}-changed`)).toBeNull()
+  })
+})
+
+describe('SettingsControls slash commands', () => {
+  const cmds: CommandInfo[] = [
+    { name: 'goal', description: 'Set a goal', argument_hint: '<text>' },
+    { name: 'compact', description: 'Compact the conversation' },
+  ]
+  function renderWith(over: Partial<AgentInfo>, onInsertCommand: ((name: string, known: readonly string[]) => void) | undefined, extra: { disabled?: boolean } = {}) {
+    const agent = mockAgent(over)
+    return render(<SettingsControls agent={agent} value={resolveDefaults(agent, [])} onChange={() => {}} customKey="n:mock" idPrefix="option" onInsertCommand={onInsertCommand} {...extra} />)
+  }
+
+  it('is hidden without commands or without a handler', () => {
+    const { unmount } = renderWith({}, vi.fn())
+    expect(screen.queryByTestId('option-commands')).toBeNull()
+    unmount()
+    const r = renderWith({ commands: [] }, vi.fn())
+    expect(screen.queryByTestId('option-commands')).toBeNull()
+    r.unmount()
+    renderWith({ commands: cmds }, undefined)
+    expect(screen.queryByTestId('option-commands')).toBeNull()
+  })
+
+  it('shows even when the agent has no extra options, and stays usable while disabled', () => {
+    renderWith({ commands: cmds, options: [] }, vi.fn(), { disabled: true })
+    expect(screen.queryByTestId('option-more')).toBeNull()
+    const btn = screen.getByRole('button', { name: 'Slash commands' })
+    expect(btn).toBe(screen.getByTestId('option-commands'))
+    expect(btn).toBeEnabled()
+  })
+
+  it('lists commands sorted by name with hints, and inserts + closes on click', async () => {
+    const user = userEvent.setup()
+    const onInsert = vi.fn()
+    renderWith({ commands: cmds, label: 'Claude' }, onInsert)
+    await user.click(screen.getByTestId('option-commands'))
+    // 弹层的可访问名称是标题
+    expect(await screen.findByRole('dialog', { name: 'Claude slash commands' })).toBeInTheDocument()
+    const rows = screen.getAllByTestId(/^option-command-/)
+    expect(rows.map((r) => r.getAttribute('data-testid'))).toEqual(['option-command-compact', 'option-command-goal'])
+    expect(screen.getByTestId('option-command-goal')).toHaveTextContent('/goal<text>Set a goal')
+    expect(screen.queryByTestId('option-commands-filter')).toBeNull()
+    await user.click(screen.getByTestId('option-command-goal'))
+    // 第二个参数是这个 agent 的全部命令名（草稿开头已有其中之一时替换）
+    expect(onInsert).toHaveBeenCalledWith('goal', ['goal', 'compact'])
+    expect(screen.queryByTestId('option-command-goal')).toBeNull()
+  })
+
+  it('has no filter with exactly 8 commands', async () => {
+    const user = userEvent.setup()
+    renderWith({ commands: Array.from({ length: 8 }, (_, i) => ({ name: `cmd${i}` })) }, vi.fn())
+    await user.click(screen.getByTestId('option-commands'))
+    expect(await screen.findAllByTestId(/^option-command-/)).toHaveLength(8)
+    expect(screen.queryByTestId('option-commands-filter')).toBeNull()
+  })
+
+  it('filters by name, hint and description when there are more than 8 commands', async () => {
+    const user = userEvent.setup()
+    const many: CommandInfo[] = Array.from({ length: 9 }, (_, i) => ({ name: `cmd${i}`, description: i === 4 ? 'Needle in text' : null, argument_hint: i === 6 ? '<hay>' : null }))
+    renderWith({ commands: many }, vi.fn())
+    await user.click(screen.getByTestId('option-commands'))
+    const filter = await screen.findByTestId('option-commands-filter')
+    expect(screen.getAllByTestId(/^option-command-/)).toHaveLength(9)
+    await user.type(filter, 'NEEDLE')
+    expect(screen.getAllByTestId(/^option-command-/).map((r) => r.getAttribute('data-testid'))).toEqual(['option-command-cmd4'])
+    await user.clear(filter)
+    await user.type(filter, 'hay')
+    expect(screen.getAllByTestId(/^option-command-/).map((r) => r.getAttribute('data-testid'))).toEqual(['option-command-cmd6'])
+    await user.clear(filter)
+    await user.type(filter, 'cmd8')
+    expect(screen.getAllByTestId(/^option-command-/)).toHaveLength(1)
+    await user.clear(filter)
+    await user.type(filter, 'zzz')
+    expect(screen.getByText('No matching commands')).toBeInTheDocument()
   })
 })

@@ -388,9 +388,10 @@ describe('state use in the history', () => {
   it('reads and writes are one line, and a turn that wrote nothing gets a quiet note', async () => {
     await showCopy({ keep_state: true })
     const usage = screen.getAllByTestId('history-row').filter((r) => r.dataset.kind === 'state_usage')
-    expect(usage.map((r) => r.textContent)).toEqual([expect.stringContaining('State: 2 reads, 3 writes'), expect.stringContaining('State: 1 reads, 0 writes')])
+    expect(usage.map((r) => r.textContent)).toEqual([expect.stringContaining('State: 1 reads, 0 writes'), expect.stringContaining('State: 2 reads, 3 writes')])
+    // 从新到旧：第 3 轮（写了 0 次）、第 2 轮（没有 state_usage）、第 1 轮（写了 3 次）
     const results = screen.getAllByTestId('history-row').filter((r) => r.dataset.kind === 'result')
-    expect(results.map((r) => within(r).queryByTestId('history-no-state-write') !== null)).toEqual([false, true, true])
+    expect(results.map((r) => within(r).queryByTestId('history-no-state-write') !== null)).toEqual([true, true, false])
   })
 
   it('no note when the template does not keep state, or its switches are not known', async () => {

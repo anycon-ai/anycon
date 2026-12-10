@@ -476,7 +476,6 @@
       "state": "你把状态从「{{from}}」改成了「{{to}}」",
       "openSession": "打开会话",
       "sessionGone": "会话已经不存在了。",
-      "earlier": "更早的",
       "failed": "没能读到经过。",
       "sessions": "这一项的会话",
       "sessionN": "会话 {{n}}",
@@ -1680,6 +1679,7 @@
   },
   "composer": {
     "label": "消息",
+    "open": "写消息",
     "placeholder": "给 agent 发消息…",
     "placeholderProject": "想让 agent 在 {{project}} 里做什么？",
     "placeholderScratch": "描述一个任务，开始临时会话…",
@@ -1744,6 +1744,15 @@
     "mode": "权限模式",
     "more": "更多",
     "moreChanged": "更多，{{count}} 项已更改",
+    "commands": "斜杠命令",
+    "commandsTitle": "{{agent}} 的斜杠命令",
+    "commandsHelp": "在消息最开头输入命令并单独发送，由 {{agent}} 自己执行。模型、思考和权限模式用 anycon 自己的选项切换，不用命令。",
+    "commandsBusy": "请在 agent 空闲时发送命令：运行中发的消息可能和其它排队的消息合并成一条，那时命令不会执行。",
+    "commandsSource": "列表来自节点上的 agent，可能不含项目里自定义的命令和技能，它们也可以手动输入。",
+    "commandsFilter": "筛选命令",
+    "commandsNone": "没有匹配的命令",
+    "changed": "已更改",
+    "changedHint": "不是 agent 的默认值",
     "aboutOption": "{{label}} 的说明",
     "default": "默认",
     "customModel": "自定义模型",
@@ -2160,6 +2169,26 @@
         "format": "请输入大于 0 的整数。"
       }
     }
+  },
+  "direct": {
+    "title": "本地直连",
+    "hint": "这个浏览器和节点在同一台机器上时，可以直接连到节点，不经 hub 转发。",
+    "connecting": "正在连接…",
+    "using": "正在使用本地直连",
+    "fallback": "本地直连暂时连不上，正在经 hub 连接",
+    "enabledOnNode": "节点已开启本地直连",
+    "retry": "重试本地直连",
+    "switched": "已切换到本地直连",
+    "superseded": "这台节点正在别的标签页里使用",
+    "retrying": "正在重试…",
+    "allowLocalNetwork": "如果浏览器询问是否允许访问本地网络，请选允许",
+    "connectFailed": "连不上这台节点的本地端口。本地直连只在浏览器和节点在同一台机器上时可用。Chrome 会先询问是否允许访问本地网络，Safari 不支持。",
+    "portsInUse": "节点上 18900–18909 这些端口都被占用了",
+    "closeTitle": "关闭本地直连？",
+    "closeBrowser": "只在这个浏览器关闭",
+    "closeNode": "在节点上关闭",
+    "disabledByNode": "节点关闭了本地直连",
+    "indicator": "本地直连：这台节点的数据经本机回环传输，不经 hub"
   },
   "nodeSettings": {
     "tabAgent": "Agent",
@@ -3651,6 +3680,8 @@
     "passwordChanged": "{{node}} 的节点口令已被{{who}}修改。",
     "passwordCleared": "{{node}} 的节点口令已被{{who}}清除。",
     "settingsChanged": "{{node}} 的接入设置已被{{who}}修改。",
+    "directEnabled": "{{who}}开启了 {{node}} 的本地直连。",
+    "directDisabled": "{{who}}关闭了 {{node}} 的本地直连。",
     "twinLinked": "另一个节点的 Twin“{{device}}”已被{{who}}连到 {{node}}。",
     "twinUnlinked": "{{node}} 的 Twin 连接“{{device}}”已被{{who}}吊销。",
     "unknownEvent": "{{node}} 报告了一个这个版本不认识的安全事件。"

@@ -69,6 +69,8 @@ export function nodeEntry(over: Partial<NodeEntry> & { id: string }): NodeEntry 
   return {
     name: 'test-node',
     conn: 'ready',
+    direct: false,
+    directEnabled: false,
     agents: [],
     agentsLoaded: true,
     agentDefaults: {},

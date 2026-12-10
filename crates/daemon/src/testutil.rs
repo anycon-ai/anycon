@@ -363,6 +363,7 @@ impl FakeAdapter {
             path: Some("/usr/local/bin/fake-agent".into()),
             issue: None,
             models: vec![],
+            commands: Vec::new(),
             allow_custom_model: false,
             modes: vec![],
             options: vec![],
@@ -1484,6 +1485,8 @@ impl TestDaemon {
                 // 测试不联系 anycon.ai（ADR-57）：缺省关，打开时只指向本机回环地址
                 update_check: update_check.clone(),
                 flow_boot: flow_boot.clone(),
+                // 启用直连的夹具用系统分配的端口，避免和并发测试或本机 daemon 冲突。
+                direct: crate::daemon::DirectOptions { ports: vec![0], ..Default::default() },
                 acp_timings: anycon_adapters::acp::Timings {
                     // agy 后台唤醒的 turn 按静默收尾：生产 30 秒，测试里缩短
                     wake_quiet: Duration::from_secs(1),

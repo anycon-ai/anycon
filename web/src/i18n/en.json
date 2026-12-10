@@ -482,7 +482,6 @@
       "state": "You changed the state from {{from}} to {{to}}",
       "openSession": "Open the session",
       "sessionGone": "The session no longer exists.",
-      "earlier": "Earlier",
       "failed": "Could not load the history.",
       "sessions": "Sessions of this item",
       "sessionN": "Session {{n}}",
@@ -1701,6 +1700,7 @@
   },
   "composer": {
     "label": "Message",
+    "open": "Write a message",
     "placeholder": "Message the agent…",
     "placeholderProject": "What should the agent do in {{project}}?",
     "placeholderScratch": "Describe a task to start a temporary session…",
@@ -1766,6 +1766,15 @@
     "mode": "Permission mode",
     "more": "More",
     "moreChanged": "More, {{count}} changed",
+    "commands": "Slash commands",
+    "commandsTitle": "{{agent}} slash commands",
+    "commandsHelp": "Type a command at the very start of a message and send it on its own; {{agent}} runs it itself. Change model, thinking and permission mode with anycon's own options, not with commands.",
+    "commandsBusy": "Send commands while the agent is idle: a message sent while it is running can be merged with other queued messages, and then the command won't run.",
+    "commandsSource": "The list comes from the agent on the node and may not include commands or skills defined inside a project; you can still type those.",
+    "commandsFilter": "Filter commands",
+    "commandsNone": "No matching commands",
+    "changed": "Changed",
+    "changedHint": "Not the agent default",
     "aboutOption": "About {{label}}",
     "default": "default",
     "customModel": "Custom model",
@@ -2193,6 +2202,26 @@
         "format": "Enter a whole number above 0."
       }
     }
+  },
+  "direct": {
+    "title": "Local direct connection",
+    "hint": "When this browser and the node are on the same machine, they can connect directly without relaying through the hub.",
+    "connecting": "Connecting…",
+    "using": "Using a local direct connection",
+    "fallback": "Local direct connection is temporarily unavailable. Connecting through the hub.",
+    "enabledOnNode": "Local direct connection is enabled on the node.",
+    "retry": "Retry direct connection",
+    "switched": "Switched to a local direct connection.",
+    "superseded": "This node is in use in another tab.",
+    "retrying": "Retrying…",
+    "allowLocalNetwork": "If your browser asks for local network access, choose Allow.",
+    "connectFailed": "Could not connect to this node’s local port. Local direct connections require the browser and node to be on the same machine. Chrome asks for local network access first. Safari does not support this connection.",
+    "portsInUse": "Ports 18900–18909 are all in use on the node.",
+    "closeTitle": "Turn off local direct connection?",
+    "closeBrowser": "Turn off in this browser only",
+    "closeNode": "Turn off on the node",
+    "disabledByNode": "The node turned off local direct connections.",
+    "indicator": "Local direct connection: this node’s data travels over loopback without going through the hub."
   },
   "nodeSettings": {
     "tabAgent": "Agents",
@@ -3714,6 +3743,8 @@
     "passwordChanged": "The node password of {{node}} was changed by {{who}}.",
     "passwordCleared": "The node password of {{node}} was removed by {{who}}.",
     "settingsChanged": "The access settings of {{node}} were changed by {{who}}.",
+    "directEnabled": "{{who}} enabled local direct connections on {{node}}.",
+    "directDisabled": "{{who}} turned off local direct connections on {{node}}.",
     "twinLinked": "Another node’s twin, “{{device}}”, was connected to {{node}} by {{who}}.",
     "twinUnlinked": "The twin connection “{{device}}” of {{node}} was revoked by {{who}}.",
     "unknownEvent": "{{node}} reported a security event that this version does not know."

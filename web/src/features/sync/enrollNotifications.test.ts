@@ -2,7 +2,7 @@
 // node.security_event（→ toast，点「查看」去节点设置的「接入」标签）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
-import { enrollInfo, nodeEntry } from '@/test/factories'
+import { enrollInfo, nodeEntry, nodeInfo } from '@/test/factories'
 import { FakeRpc } from '@/test/fakeRpc'
 import { setRpc } from '@/transport/instance'
 import { setNavigator } from '@/lib/navigate'
@@ -106,6 +106,27 @@ describe('node.security_event', () => {
     handleNotification(NODE, 'node.security_event', event({ kind: 'settings_changed', by_device: SELF }))
     expect(toasts()).toHaveLength(0)
     expect(useEnroll.getState().securityTick[NODE]).toBe(2) // 状态还是要刷新
+  })
+
+  it.each([
+    ['direct_enabled', 'iPhone enabled local direct connections on mac-mini.'],
+    ['direct_disabled', 'iPhone turned off local direct connections on mac-mini.'],
+  ] as const)('refreshes node.info and links to the Devices tab on %s', async (kind, text) => {
+    const info = nodeInfo({ name: 'mac-mini', direct: kind === 'direct_enabled' ? { port: 18900 } : null })
+    rpc.handlers['node.info'] = () => info
+    handleNotification(NODE, 'node.security_event', event({ kind, by_device: 'phone' }))
+    await vi.waitFor(() => expect(useNodes.getState().byId[NODE]?.info).toEqual(info))
+    expect(toasts()[0]?.text).toBe(text)
+    toasts()[0]?.action?.run()
+    expect(navigated).toEqual(['/n/nnnnnnnn/settings?tab=devices'])
+  })
+
+  it.each(['direct_enabled', 'direct_disabled'] as const)('refreshes node.info without a toast for our own %s', async (kind) => {
+    const info = nodeInfo({ direct: kind === 'direct_enabled' ? { port: 18900 } : null })
+    rpc.handlers['node.info'] = () => info
+    handleNotification(NODE, 'node.security_event', event({ kind, by_device: SELF }))
+    await vi.waitFor(() => expect(useNodes.getState().byId[NODE]?.info).toEqual(info))
+    expect(toasts()).toHaveLength(0)
   })
 
   it('ignores malformed payloads', () => {

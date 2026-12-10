@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type AnimationEvent, type ClipboardEvent, type DragEvent, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { ArrowUp, Paperclip, Plus, SlidersHorizontal, Square } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { AttachmentRef, NodeAttachmentLimits } from '@/protocol'
@@ -8,7 +9,7 @@ import { acceptsAttachment } from '@/features/attachments/support'
 import { ComposerAttachments } from '@/features/attachments/ui/ComposerAttachments'
 import { supportsFieldSizing } from '@/lib/fieldSizing'
 import { isImeKey } from '@/lib/ime'
-import { useIsTouch, useIsWide } from '@/lib/useMediaQuery'
+import { useIsTouch, useIsWide, useMediaQuery } from '@/lib/useMediaQuery'
 import { useDrafts, type AttachmentItem } from '@/stores/drafts'
 import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
@@ -16,6 +17,7 @@ import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui/Menu'
 import { Sheet } from '@/ui/Overlay'
+import { withCommand } from '@/features/session/slashCommand'
 
 /** 输入区的附件（ADR-35）。不传这个 prop，「＋」菜单里就没有「添加文件或照片」，粘贴 / 拖放也不处理。 */
 export interface ComposerAttachmentConfig {
@@ -30,6 +32,11 @@ export interface ComposerAttachmentConfig {
   disabledReason?: string
   /** 测试注入（规整用的编解码、上传的重试间隔）。 */
   test?: Pick<AttachContext, 'codec' | 'upload'>
+}
+
+/** 交给选项栏的操作：目前只有「把斜杠命令放进草稿」（`known` 是 agent 的全部命令名，见 `withCommand`）。 */
+export interface ComposerOptionsControl {
+  insertCommand: (name: string, known: readonly string[]) => void
 }
 
 export interface ComposerProps {
@@ -47,7 +54,7 @@ export interface ComposerProps {
   /** 宽屏输入框上方靠右的一小块（会话页的分支 chip）。窄屏不显示，调用方把它放进 `options('stacked')`。 */
   aside?: ReactNode
   /** 选项栏（SettingsControls）。宽屏是输入框下面的一行，窄屏收进「⚙」底部弹层（堆叠布局）。 */
-  options?: (layout: 'inline' | 'stacked') => ReactNode
+  options?: (layout: 'inline' | 'stacked', ctl: ComposerOptionsControl) => ReactNode
   /** 输入框上方的额外提示（新建会话的「危险模式没被选中」等）。 */
   notice?: ReactNode
   /** 运行中输入内容会排队，显示「将在本轮结束后发送」。 */
@@ -57,7 +64,24 @@ export interface ComposerProps {
   /** 改变这个值会把输入框聚焦（比如从「编辑未发送消息」回填后）。 */
   focusToken?: number
   sending?: boolean
+  /**
+   * 手机会话页（ADR-81）：草稿为空时收成右下角的「＋」浮动按钮，点了展开。收起时组件绝对定位在底部，
+   * 不占布局高度，调用方的容器要是 `relative`，消息列表底部要留出按钮的高度（见 `onCollapsedChange`）。
+   */
+  collapsible?: boolean
+  /** 收起 / 展开时回调（收起：只剩浮动按钮，不占布局高度）。 */
+  onCollapsedChange?: (collapsed: boolean) => void
+  /** 输入框上方的一行（会话页的后台任务 chip、「完成后提醒」条）。收起时放在浮动按钮左边。 */
+  above?: ReactNode
 }
+
+/** 可收起的输入框所处的阶段：`opening` / `closing` 是展开 / 收回的动画在播。 */
+type Phase = 'closed' | 'opening' | 'open' | 'closing'
+
+/** 展开 / 收回动画的时长（和 index.css 里 `composer-grow` / `composer-shrink` 一致），再多留一点作 animationend 没来时的兜底。 */
+const MORPH_FALLBACK_MS = 400
+/** 这么久之内有过按下（点、触摸），失焦就不按「键盘收起」处理：点在外面由 pointerdown 处理，点在里面不收。 */
+const POINTER_BLUR_MS = 800
 
 const MAX_ROWS = 10
 const NO_ITEMS: AttachmentItem[] = []
@@ -66,7 +90,7 @@ const NO_ITEMS: AttachmentItem[] = []
  * 输入区：圆角框里是缩略图、「＋」菜单、输入框、停止 / 发送；框上面可以贴一条上下文栏、右侧可以放一小块，框下面一行是选项。
  * 自动增高（最多 10 行）、Enter 规则、草稿持久化、运行中排队、停止。
  */
-export function Composer({ draftKey, onSend, attachments: attach, onStop, running, blockedReason, context, aside, options, notice, queueNotice, placeholder, autoFocus, focusToken, sending }: ComposerProps) {
+export function Composer({ draftKey, onSend, attachments: attach, onStop, running, blockedReason, context, aside, options, notice, queueNotice, placeholder, autoFocus, focusToken, sending, collapsible = false, onCollapsedChange, above }: ComposerProps) {
   const { t } = useTranslation()
   const ref = useRef<HTMLTextAreaElement>(null)
   const text = useDrafts((s) => s.byKey[draftKey]?.text ?? '')
@@ -77,12 +101,19 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
   const touch = useIsTouch()
   const [sheet, setSheet] = useState(false)
   const stopRef = useRef<HTMLButtonElement>(null)
+  const [focusEnd, setFocusEnd] = useState(0)
   const [stopArmed, setStopArmed] = useState(false)
   const items = useDrafts((s) => s.items[draftKey])
   const draftAttachments = useDrafts((s) => s.byKey[draftKey]?.attachments)
   const fileRef = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const dragDepth = useRef(0)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)', false)
+  // 可收起时，草稿为空的会话打开时是收起的；草稿从 IndexedDB 读出来有东西时由下面的 effect 展开
+  const [phase, setPhase] = useState<Phase>(() => (collapsible && !(text.trim() || draftAttachments?.length) ? 'closed' : 'open'))
+  const collapsed = collapsible && phase === 'closed'
 
   useEffect(() => {
     void load(draftKey)
@@ -97,9 +128,33 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     hydrateFromDraft(draftKey, draftAttachments, attach.disabledReason ? undefined : { draftKey, nodeId: attach.nodeId, accepted: attach.accept, files: attach.files, limits: attach.limits, notify, ...attach.test })
   }, [items, draftAttachments, draftKey, attach, notify])
 
+  // 要聚焦（autoFocus、focusToken 变了）时，收起的输入框先展开，等它显示出来再聚焦。
+  // 可收起时不理 autoFocus：进入会话页是收起的，不替用户弹键盘
+  const wantFocus = useRef(false)
   useEffect(() => {
-    if (autoFocus || focusToken) ref.current?.focus()
-  }, [autoFocus, focusToken])
+    if (!(autoFocus && !collapsible) && !focusToken) return
+    wantFocus.current = true
+    if (collapsible) setPhase((p) => (p === 'closed' || p === 'closing' ? 'open' : p))
+  }, [autoFocus, focusToken, collapsible])
+  useEffect(() => {
+    if (!wantFocus.current || collapsed) return
+    wantFocus.current = false
+    ref.current?.focus()
+  })
+
+  // 插入命令后把焦点给输入框、光标放末尾：等 React 把新值写进 textarea 之后再做；
+  // 延后一个 task，是为了排在窄屏选项弹层关闭时 Radix 把焦点还给原处之后
+  useEffect(() => {
+    if (!focusEnd) return
+    const timer = setTimeout(() => {
+      const el = ref.current
+      if (!el) return
+      el.focus()
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [focusEnd])
 
   // 自动增高：支持 `field-sizing: content` 的浏览器由 CSS 处理（见 textarea 的 class），这里是不支持时的做法
   useLayoutEffect(() => {
@@ -111,6 +166,13 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     el.style.height = `${Math.min(el.scrollHeight, max)}px`
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
   }, [text])
+
+  const insertCommand = (name: string, known: readonly string[]): void => {
+    setText(draftKey, withCommand(text, name, known))
+    setSheet(false)
+    setFocusEnd((n) => n + 1)
+  }
+  const optionsCtl: ComposerOptionsControl = { insertCommand }
 
   const enterSends = enterBehavior === 'send' || (enterBehavior === 'auto' && !touch)
   const list = attach ? (items ?? NO_ITEMS) : NO_ITEMS
@@ -124,12 +186,74 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
   const attachBlock = uploading ? t('composer.attachUploading') : failed ? t('composer.attachFailedBlock') : undefined
   const canSend = (text.trim().length > 0 || readyRefs.length > 0) && !blockedReason && !sending && !attachBlock
 
+  // ---- 手机上收成浮动按钮（ADR-81）----
+  const empty = !text.trim() && list.length === 0 && !draftAttachments?.length
+  const collapse = useCallback((): void => setPhase((p) => (p === 'open' || p === 'opening' ? (reducedMotion ? 'closed' : 'closing') : p)), [reducedMotion])
+  // 草稿里有东西就展开，不把写了一半的东西藏起来（读出草稿、回填未发送的消息时）；不聚焦
+  useEffect(() => {
+    if (collapsible && !empty) setPhase((p) => (p === 'closed' || p === 'closing' ? 'open' : p))
+  }, [collapsible, empty])
+  useEffect(() => {
+    onCollapsedChange?.(collapsed)
+  }, [collapsed, onCollapsedChange])
+  // 动画播完进入终态；animationend 没来（元素被藏起来、动画被系统关掉）时由定时器兜底
+  useEffect(() => {
+    if (phase !== 'opening' && phase !== 'closing') return
+    const id = setTimeout(() => setPhase(phase === 'opening' ? 'open' : 'closed'), MORPH_FALLBACK_MS)
+    return () => clearTimeout(id)
+  }, [phase])
+  const onMorphEnd = (e: AnimationEvent<HTMLDivElement>): void => {
+    if (e.target !== e.currentTarget) return
+    setPhase((p) => (p === 'opening' ? 'open' : p === 'closing' ? 'closed' : p))
+  }
+  // 草稿为空、没有菜单或弹层开着时才收
+  const idle = collapsible && (phase === 'open' || phase === 'opening') && empty && !menuOpen && !sheet
+  const idleRef = useRef(idle)
+  useLayoutEffect(() => {
+    idleRef.current = idle
+  })
+  const lastPointer = useRef(0)
+  // 点在输入区外面（消息、顶栏）就收；弹出的菜单、对话框、弹层在 portal 里，不算外面
+  useEffect(() => {
+    if (!collapsible) return
+    const onDown = (e: PointerEvent): void => {
+      lastPointer.current = performance.now()
+      const target = e.target
+      if (!(target instanceof Element) || rootRef.current?.contains(target)) return
+      if (target.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]')) return
+      if (idleRef.current) collapse()
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    return () => document.removeEventListener('pointerdown', onDown, true)
+  }, [collapsible, collapse])
+  // 不是点出来的失焦（iOS 键盘上的「完成」、Tab 出去）：焦点确实离开了输入区才收。
+  // 切到别的应用时 activeElement 不变，不会收
+  const onBlur = (e: FocusEvent<HTMLDivElement>): void => {
+    if (!collapsible) return
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
+    if (performance.now() - lastPointer.current < POINTER_BLUR_MS) return
+    setTimeout(() => {
+      if (rootRef.current?.contains(document.activeElement)) return
+      if (idleRef.current) collapse()
+    }, 0)
+  }
+  // 展开要在这次点击里同步聚焦：iOS Safari 只有这样才弹键盘。flushSync 先把输入框显示出来
+  const expand = (): void => {
+    flushSync(() => setPhase(reducedMotion ? 'open' : 'opening'))
+    ref.current?.focus()
+  }
+
   const submit = (): void => {
     if (!canSend) return
     const value = text.trim()
     setText(draftKey, '')
     if (attach) clearItems(draftKey)
     void onSend(value, readyRefs)
+    // 发出去之后收回按钮、收起键盘，让出屏幕看回复
+    if (collapsible) {
+      ref.current?.blur()
+      setPhase(reducedMotion ? 'closed' : 'closing')
+    }
   }
 
   // ---- 附件：选文件 / 粘贴 / 拖放 ----
@@ -215,10 +339,46 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
       </p>
     ) : null
 
+  const aboveRow = above ? (
+    <div className="chat-column flex flex-wrap items-center gap-x-3 gap-y-1 pt-2" data-testid="composer-above">
+      {above}
+    </div>
+  ) : null
+  const morph = phase === 'opening' ? 'composer-grow' : phase === 'closing' ? 'composer-shrink' : undefined
+
   return (
-    <div className="shrink-0 bg-bg" data-testid="composer">
+    <div
+      ref={rootRef}
+      className={collapsed ? 'pointer-events-none absolute inset-x-0 bottom-0 z-10' : 'shrink-0 bg-bg'}
+      data-testid="composer"
+      data-collapsed={collapsible ? collapsed : undefined}
+      onBlur={onBlur}
+    >
+      {collapsed ? (
+        // 收起：右下角的「＋」，和展开后输入框的右下角在同一个位置；上方那一行放在它左边
+        <div className="chat-column flex items-end justify-end gap-3 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+          {above ? (
+            <div className="pointer-events-auto mr-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-bg/95 px-2 py-1.5 shadow-pop" data-testid="composer-above">
+              {above}
+            </div>
+          ) : null}
+          <button
+            type="button"
+            onClick={expand}
+            aria-label={t('composer.open')}
+            title={t('composer.open')}
+            aria-expanded={false}
+            data-testid="composer-fab"
+            className="pointer-events-auto flex size-14 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg shadow-pop transition-colors hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:bg-accent-hover"
+          >
+            <Plus className="size-6" aria-hidden />
+          </button>
+        </div>
+      ) : (
+        aboveRow
+      )}
       <div
-        className="chat-column relative pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-2"
+        className={cn('chat-column relative pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-2', collapsed && 'hidden')}
         data-testid="composer-dropzone"
         data-dragging={dragging}
         onDragEnter={onDragEnter}
@@ -255,7 +415,13 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
           </div>
         ) : null}
         {/* 聚焦时边框 + 1px 外环合成 2px 的实色强调色描边（对底色 ≥ 3:1） */}
-        <div className="relative rounded-2xl border border-border-strong bg-bg shadow-sm transition-colors focus-within:border-accent focus-within:ring-1 focus-within:ring-accent" data-testid="composer-box">
+        <div className={cn('relative rounded-2xl border border-border-strong bg-bg shadow-sm transition-colors focus-within:border-accent focus-within:ring-1 focus-within:ring-accent', morph)} onAnimationEnd={onMorphEnd} data-testid="composer-box">
+          {morph ? (
+            // 展开时淡出、收回时淡入的「＋」，和浮动按钮里的那个同一个位置
+            <span className="composer-morph-plus pointer-events-none absolute bottom-0 right-0 flex size-14 items-center justify-center text-accent-fg" aria-hidden>
+              <Plus className="size-6" />
+            </span>
+          ) : null}
           {attach && list.length > 0 ? <ComposerAttachments nodeId={attach.nodeId} items={list} unsupported={unsupported} onRemove={(id) => removeItem(draftKey, attach.nodeId, id)} onRetry={(id) => retryItem(draftKey, id)} /> : null}
           <div className="flex items-end gap-1 p-2">
             {!wide && options ? (
@@ -265,7 +431,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
             ) : null}
             {attach ? (
               <>
-                <Menu>
+                <Menu onOpenChange={setMenuOpen}>
                   <MenuTrigger asChild>
                     <Button variant="ghost" size="icon" aria-label={t('composer.add')} title={t('composer.add')} data-testid="composer-plus" className="shrink-0 rounded-full">
                       <Plus className="size-5" />
@@ -328,10 +494,10 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
             </Button>
           </div>
         </div>
-        {wide && options ? <div className="mt-1.5">{options('inline')}</div> : null}
+        {wide && options ? <div className="mt-1.5">{options('inline', optionsCtl)}</div> : null}
         {!wide && options ? (
           <Sheet open={sheet} onOpenChange={setSheet} title={t('composer.options')} closeLabel={t('common.close')} testId="options-sheet">
-            {options('stacked')}
+            {options('stacked', optionsCtl)}
           </Sheet>
         ) : null}
       </div>

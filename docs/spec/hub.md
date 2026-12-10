@@ -38,12 +38,13 @@ hub 的每个功能都要能回答一个问题：**这个功能需要看消息�
 **安全头**：HTML 响应（`index.html` 和 SPA 回退，含 304）带 `Content-Security-Policy`；JSON 和静态资源不带：
 
 ```
-default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self';
+default-src 'self'; script-src 'self' 'wasm-unsafe-eval';
+connect-src 'self' ws://127.0.0.1:18900 ws://127.0.0.1:18901 … ws://127.0.0.1:18909;
 img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:;
 worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
 ```
 
-配了预览（§ 13）时在 `frame-ancestors` 前面多一段 `frame-src <预览 scheme>://*.<预览域名>[:端口];`，Web UI 才能用 iframe 内嵌预览。没有 `unsafe-inline` 的脚本（`index.html` 里不能有内联脚本，主题脚本是外置文件）；`connect-src 'self'` 让页面只能连 hub 自己；`img-src` 里没有 `https:`，所以 Markdown 里的远程图片加载不出来（Web UI 另外把它们默认渲染成「点击加载」的占位）。HTML 响应另带 `Cross-Origin-Opener-Policy: same-origin`；所有响应带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`。CSP 的作用是限制页面能加载什么、能向哪里发请求（挡被注入内容、第三方脚本和外泄通道）；**它挡不住 hub 自己下发的脚本**——Web UI 的代码由 hub 下发，这是 [architecture.md § 5.6](../architecture.md#56-威胁模型) 里单独声明的信任前提。反代不要覆盖或去掉这些头。
+配了预览（§ 13）时在 `frame-ancestors` 前面多一段 `frame-src <预览 scheme>://*.<预览域名>[:端口];`，Web UI 才能用 iframe 内嵌预览。没有 `unsafe-inline` 的脚本（`index.html` 里不能有内联脚本，主题脚本是外置文件）；`connect-src` 让页面只能连 hub 自己，外加本机回环上本地直连的 10 个端口（18900–18909 逐个列出，不用通配；[ADR-80](../decisions.md#adr-80-本地直连web-ui-经回环地址直接连本机的-daemon)，[protocol.md § 12](../protocol.md#12-本地直连)）；`img-src` 里没有 `https:`，所以 Markdown 里的远程图片加载不出来（Web UI 另外把它们默认渲染成「点击加载」的占位）。HTML 响应另带 `Cross-Origin-Opener-Policy: same-origin`；所有响应带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`。CSP 的作用是限制页面能加载什么、能向哪里发请求（挡被注入内容、第三方脚本和外泄通道）；**它挡不住 hub 自己下发的脚本**——Web UI 的代码由 hub 下发，这是 [architecture.md § 5.6](../architecture.md#56-威胁模型) 里单独声明的信任前提。反代不要覆盖或去掉这些头。
 
 ### 2.2 认证 `/auth/*`
 

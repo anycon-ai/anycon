@@ -55,6 +55,8 @@ import type {
   NodeConfigResult,
   NodeDeleteJudgeBackendParams,
   NodeDevicesResult,
+  NodeDirectCloseParams,
+  NodeDirectOpenResult,
   NodeDoctorResult,
   NodeEnrollApproveParams,
   NodeEnrollApproveResult,
@@ -222,6 +224,8 @@ export interface RequestMethods {
   'node.info': { params: Empty; result: NodeInfo }
   'node.update': { params: Empty; result: NodeUpdateStatus }
   'node.update_check': { params: Empty; result: NodeUpdateChanged }
+  'node.direct_open': { params: Empty; result: NodeDirectOpenResult }
+  'node.direct_close': { params: NodeDirectCloseParams; result: Empty }
   'node.devices': { params: Empty; result: NodeDevicesResult }
   'node.revoke_device': { params: NodeRevokeDeviceParams; result: Empty }
   'node.pair_begin': { params: NodePairBeginParams; result: NodePairBeginResult }

@@ -68,7 +68,7 @@ export function startTransport(accountId: string): Promise<void> {
   client.setSink({
     nodeInfo: (id) => useNodes.getState().byId[id]?.info,
     hub: (s) => useHub.getState().setSnapshot(s),
-    node: (s) => useNodes.getState().setConn(s.nodeId, s.conn),
+    node: (s) => useNodes.getState().setConn(s.nodeId, s.conn, s.direct, s.directEnabled, s.directStatus),
     nodesLoaded: (nodes) => {
       useNodes.getState().hydrate(nodes)
       for (const n of nodes) void hydrateNodeSessions(n.node_id)
@@ -80,6 +80,7 @@ export function startTransport(accountId: string): Promise<void> {
     notification: (id, method, params) => handleNotification(id, method, params),
     // 页面在后台时，明文的 notify 信封变成系统通知（页面在前台由 toast / 横幅负责；hub 只给没有在线连接的设备推 Web Push）
     notify: (id, body) => void showSystemNotification(id, body).catch((e: unknown) => console.warn('anycon: could not show a system notification', e)),
+    directDisabled: () => toast.info(i18n.t('direct.disabledByNode')),
     quota: (q) => useHub.getState().setQuota(q ?? null),
     // hub 丢了我们发的东西：「发错了」的信号，每秒最多一条。too_large = 我们没分片（bug）；not_paired = 配对关系不对
     dropped: (reason, nodeId) => {

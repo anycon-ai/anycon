@@ -113,6 +113,9 @@ enabled = true                        # false = 不签发票据、断开全部�
 allow_ports = []                      # 会话之外额外允许预览的本机端口，如 [3000, 8000]；可以远程加 / 删（`preview.set_port_allowed`，不要节点口令，§ 19.3）
 ticket_ttl = "24h"                    # 预览票据的有效期，5m–7d
 
+[direct]                              # 本地直连（ADR-80，§ 28）。热加载
+enabled = false                       # true = 在 127.0.0.1 的 18900–18909 里监听本地直连。由 node.direct_open 的握手成功写成 true，node.direct_close 写成 false；不在 node.set_config 的白名单里，机器上可以 anycon config set
+
 [rules]                               # 决策档案的规则注入（§ 23.5）。整段热加载
 inject_manual_sessions = false        # true = 手动开的会话（session.create）也带上生效的规则；缺省 false，只有清单派发的会话带
 extract_auto = false                  # true = 会话空闲之后自动提炼规则（§ 23.9）；要配了提炼用的判断后端
@@ -241,6 +244,8 @@ AgentInfo {
   } ]
   allow_custom_model: bool             // 允许用户输入列表外的模型 id
 
+  commands: [ { name, description?, argument_hint? } ]   // agent 的斜杠命令：单独放在消息开头发出去时有效；不知道就是空
+
   modes: [ {                           // 权限模式，agent 自己的集合
     id: "acceptEdits", label: "Accept File Edits", description, default: bool,   // id 是 agent 自己的，不翻译
     risk: "safe" | "normal" | "dangerous",
@@ -312,6 +317,7 @@ AgentInfo {
 | 模型列表 | CLI 没有独立的列模型命令，但 stream-json 的 `initialize` 控制请求回的 `models[]` 就是它自己的模型清单（和终端里 `/model` 一致，随账号、组织设置、CLI 版本变；每项 `value / resolvedModel / displayName / description / supportedEffortLevels / supportsThinkingOff / disabled`）。完整探测起一个 `claude` 进程发一次（实测约 4 秒；进程带 `--strict-mcp-config`、`--settings={"disableAllHooks":true}`、`--no-session-persistence`，不拉起用户的 MCP server、不跑 hooks、不写会话记录；不用 `--bare`，它不读 OAuth 登录）；cheap 探测沿用同一二进制、同一版本上一次的清单（[ADR-51](../decisions.md#adr-51-claude-code-的模型表来自-cli-的-initialize内置表只兜底)）。转换：每个模型以**完整 id** 列一次（别名行取 `resolvedModel`，存下来的 `claude-opus-5-5` 之类照样对得上），别名（`opus` 等）排在后面、描述写当前指向；`default` 行不单列，它指向的模型标默认、排第一；`disabled` 的不列。问不到（报错、超时、老 CLI）就沿用本进程上一次问到的，没有就用 adapter 内置的兜底表（完整 id + 别名、`[1m]` 后缀，每项带 `min_cli_version`，按 `claude --version` 过滤）。再把用户 `~/.claude/settings.json` 的 `model` 和环境里 `ANTHROPIC_MODEL` / `ANTHROPIC_DEFAULT_*_MODEL` 的值追加为可选项（Bedrock / Vertex / 代理用户靠这个）；`allow_custom_model = true` 让用户填任意 id | `model/list` → 每项 `id / displayName / description / supportedReasoningEfforts[] / defaultReasoningEffort / isDefault / hidden / upgrade`；再 `config/read` 取用户 `~/.codex/config.toml` 里的 `model` 和 `model_reasoning_effort` 作为默认项（列表里没有这个模型——常见于自定义 `model_provider`——就追加一项，思考等级取列表里各模型共有的等级并上 `model_reasoning_effort`）。**不内置模型 id**（Codex 的模型淘汰很快，官方文档也说用返回值） | 在临时 cwd 下 `session/new`，取 `configOptions` 里 `category = "model"` 的 `options`（可能分组，组名放 `tags`）；没有就不提供模型选择（旧的 `models` 字段和 `session/set_model` 不在 v1 稳定 schema 里，不支持）；`allow_custom_model = false`，ACP 只接受列表里的值 | 节点声明 |
 | 思考等级 | `initialize` 里每个模型的 `supportedEffortLevels`（传给 Claude Code 的 `--effort`，`low / medium / high / xhigh / max` 的子集），`supportsThinkingOff` 时前面加 `off`（关思考用 `MAX_THINKING_TOKENS=0`）：4.6 系列没有 `xhigh`，Opus 5.5 / Sonnet 5.5 / Haiku 5.5 不能关；没有等级的模型（Haiku 4.5）不给思考选项。CLI 不给默认等级：沿用兜底表里同一模型或同系列别名的默认，否则 `medium`。这就是为什么**等级挂在模型上** | `model/list` 的 `supportedReasoningEfforts`，按模型（`low / medium / high / xhigh / max / ultra` 的子集） | `configOptions` 里 `category = "thought_level"`；没有就不提供。ACP 的等级不按模型区分：探测时看到的是默认模型的那一组，所有模型共用 | 节点声明 |
 | 权限模式 | `default`(Always Ask) / `acceptEdits` / `plan` / `auto` / `dontAsk` / `bypassPermissions`；`bypassPermissions` 标 dangerous，`plan` 标 safe | adapter 把 `approvalPolicy × sandbox × approvals_reviewer` 收成四档：`read_only`（safe：`readOnly` + `on-request`）/ `workspace`（normal，默认：`workspaceWrite` + `on-request`，审批送客户端）/ `auto_review`（normal：`approvals_reviewer = auto_review`，Codex 自己的审查子代理放行）/ `full_access`（dangerous：`dangerFullAccess` + `never`） | `session/new` 返回的 `configOptions` 里 `category = "mode"`（优先），没有才用 `modes.availableModes`（v1，已标 deprecated）。ACP 不给风险等级：默认全部 `normal`，`config.agents.acp.<name>.dangerous_modes` 可标 dangerous | 节点声明 |
+| 斜杠命令 | `initialize` 的 `commands[]`（与 `-p` 下 `system/init.slash_commands` 是同一组，即 headless 模式下 CLI 真正接受的命令）；去掉 anycon 自己有控件的（`model` / `effort` / `fast` / `advisor`）和按键改设置的 `config`（用命令改了，anycon 的选项不知道）、会换掉原生会话的 `clear`、只对终端界面有意义或内部的（`color` / `focus` / `heapdump` / `_` 开头 / `workflow-launch-exec`），描述只取第一行，最多 300 条；cheap 探测沿用上一次，所以新装的技能要等下一次完整探测才出现；探测在临时目录里跑，项目里的命令不在其中 | 不提供（app-server 下斜杠命令是 TUI 的功能，作为文字发出去只是普通消息） | 不提供（列表只在会话里由 `available_commands_update` 给出，adapter 不转发；命令仍可作为文字发送） | 节点声明 |
 | 其他选项 | `fast_mode`(bool，仅支持的模型)、`file_checkpoints`(bool，默认开，界面为 File checkpoints，改它要重启进程，§ 7.8)；`block_outside_writes`(bool，默认关：Write / Edit / NotebookEdit 在任何模式下都不写工作目录以外，shell 命令不管；需要 CLI ≥ 2.1.314，ADR-48)；`fast_mode` 和 `block_outside_writes` 合成一个 `--settings` JSON；`advisor_model`(text，带 `choices` = `off` + 模型列表，默认 `off` → `--advisor=<模型>`，ADR-52)；`no_push`(bool，默认关：`permissions.deny` 拒绝 `git push`、`gh pr create`、`gh pr merge` 这几条命令，合进同一个 `--settings`，§ 22.5)；`chrome`(bool，默认关 → `--chrome`：接上节点那台机器上的 Claude in Chrome 扩展，agent 用那个浏览器里已有的登录状态操作网页) | `fast_mode`(bool → `serviceTier`：开 `priority`、明确关 `default`、没指定不传)、`model_reasoning_summary`(select: auto / concise / detailed / none → `turn/start.summary`)。`plan_mode` v0.1 **不提供**：`collaborationMode` 只在 experimental schema 里（要 `experimentalApi`），v0.1 只用稳定接口，所以 Codex 也不会发 `kind = plan` 的权限请求；也**不声明** `no_push`（没有能核实的按会话拒绝命令的办法，§ 22.5） | 其余 `configOptions` 原样透传：`select` 和 `boolean` 两种 `type`，`category = model_config` 或自定义（id 为 `no_push` 的忽略，§ 22.5） | 节点声明 |
 
 ACP 的 `initialize` 里声明的 client 能力：**不声明 `fs` 和 `terminal`**（agent 用它自己的工具读写文件、跑命令，权限走 `session/request_permission`；声明了就等于让 daemon 代 agent 读写文件、跑命令，违背 § 1）；声明 `elicitation`（form / url，§ 9.1）和 `session.configOptions.boolean`（否则 agent 不给布尔选项）；不声明终端登录（`auth.terminal`）、`session.notices`、`session.compaction`（ACP 不产生 notice / activity 事件，§ 8.3）。
@@ -1065,6 +1071,8 @@ SQLite（WAL）。全部表：
 
 主人确认没通过时（§ 3）记一条，都不含口令、也不含新值：`config.owner_rejected`（`detail` 是 `{ keys, reason }`，输错时再有 `failures`）、`judge.owner_rejected`（`detail` 是 `{ name, reason }`，输错时同样再有 `failures`，§ 25.1）、`enroll.password_change_rejected`（远程改 / 清除节点口令没带或带错了当前口令，`detail` 是 `{ reason }`，输错时同样再有 `failures`，§ 15.1）。`judge.backend_set`（`target` 是后端名，`detail` 是 `{ kind, replaced, format?, model?, agent?, owner_confirmed? }`，**不含地址和密钥**）、`judge.backend_deleted`（`detail` 是 `{ kind, cleared }`，`cleared` 是被一并清掉的 `extract` / `triage` / `advisor` 位置）、`preview.port_allowed` / `preview.port_disallowed`（`target` 是端口，`detail` 是 `{ port }`；名单本来就是这样的空操作不记）。
 
+本地直连（§ 28）：`direct.open`（开试用窗口，`detail` 是 `{ port }`；窗口已经开着或已经常开时不记）、`direct.enable`（运行中转为常开：试用窗口里第一次握手成功，设备是握手的那台；热加载读到 `enabled` 从 `false` 变成 `true`，设备是 `local`）、`direct.close`（真的关掉时，`detail` 是 `{ trial }`：`true` = 关的是试用窗口；机器上改 `config.toml` 关掉的不记，和直接改文件的其他键一样）。直连握手成功和断开不进审计，记 debug 日志。
+
 保留和会话历史同样的 `history_retention`。
 
 ## 14. 通知触发
@@ -1147,6 +1155,7 @@ SQLite（WAL）。全部表：
 - dev server 预览（§ 19）：只转发到 `127.0.0.1` / `::1`；默认只允许会话自己起的服务监听的端口，其余端口要显式写进 `preview.allow_ports`（已配对设备可以远程加 / 删，不要口令，§ 19.3）；本机 hub 的端口永远不允许。票据密钥只交给发起的客户端，不写日志、不进审计；吊销设备时作废它签发的票据
 - 远程改配置（§ 3，ADR-43、[ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）：只有一张白名单里的热加载键。往严的方向改自由；往松的方向改（打开开关、加允许的目录 / 环境变量、缩短保留期、重新启用 agent、减少危险模式标记）要带节点口令作为主人确认：口令必须是在机器上设的，输错有独立的持久退避（封顶 24 小时、不永久锁定），口令接入的尝试也计入它；确认失败、成功都进审计，成功的放宽还通知其他已配对设备。仍然只能在机器上改的，主要是 `agents.<id>.command` / `env`、`agents.env`、新增自定义 ACP agent、`hub.url` / `hub.name`、用 `api_key_env` 或回环地址定义的判断后端，另有 `update.*`（对外联系和安装更新，ADR-57、ADR-70）、`workspace.root` / `extra_roots`（启动时才读）、`enroll.*`（有专门的 RPC）（`hub.group` 在名单里，它只是客户端显示用的标签）；被环境变量覆盖的键只读；每次改动进审计（键、旧值、新值、设备）。这是对「丢了手机但不知道口令的人」的一道门，不是沙箱：有 shell 权限的 agent 能直接改 `config.toml`，口令是在 Web UI 里输入的，hub 下发的 Web 代码看得到它（ADR-32）。`anycon config set` / `config edit` 和 `anycon passwd` 的写操作在 anycon 拉起的 agent 里（环境有 `ANYCON_AGENT`）一律拒绝，同样只是护栏
 - 远程管理判断后端和预览端口（§ 25.1、§ 19.3）：只给人用，自报 `mcp` 的连接和 Twin 设备 `forbidden`；`api` 后端要主人确认，没有 `api_key_env`、只收 `https`，密钥只写不读；预览端口加 / 删都不要口令：加进审计并通知其他已配对设备，删只进审计
+- 本地直连（§ 28）：缺省关；只绑 `127.0.0.1`，端口限 18900–18909；升级前检查路径、`Host` 和 `Origin`（必须是 `hub.url` 的 origin），握手之前不发任何数据，未完成握手的连接最多 8 条、10 秒超时；认证是已配对设备的 Noise IK，没有 token。本机的任何进程都能连到这个端口（Unix socket 的文件权限挡不住），所以握手之前的代码要当作面对不可信输入
 - `--add-dir` 之类扩大 agent 文件范围的参数不暴露给客户端
 - worktree（§ 10.1）：目录在项目里面，复核规则同关联项目；不把主仓库 `.git` 加进 agent 的可写目录；`.worktreeinclude` 只复制、不执行，不跟随符号链接；daemon 的 git 关掉 fsmonitor / hooks / 外部 diff / textconv / 合并签名，仓库配置里的 filter / merge driver / sshCommand / askPass / credential helper / uploadpack 仍会被执行（已知限制，§ 10.1「限制」）
 
@@ -2664,6 +2673,53 @@ A 的 Twin 能在 B 的清单里记一项并派发它，B 上的 agent 照常在
 - **新的权限面**：每个方法都要有「`twin` 设备调用被拒绝」的测试（白名单里的除外），每个通知都要有「不推给 `twin` 设备」的测试；新增方法或通知时要决定它进不进名单。
 - **旧版本**：旧 daemon 不认识 `twin` 种类，不能被使用；客户端按 `capabilities.twin` 和 `twin_accept_links` 判断（旧 daemon 的 `node.info` 没有 `twin_accept_links`，读作 `false`）。B 降级到不认识 `twin` 的旧版本不会让 Twin 设备变成普通设备：数据库里有旧版本不认识的迁移，旧 daemon 的 `sqlx::migrate!().run()` 没有 `ignore_missing`，遇到已应用而自己没有的迁移就报 `VersionMissing` 并拒绝启动，所以连接不会在降级时「失效开放」。恢复一份旧的备份只会带回当时的设备记录。
 - **Twin 设备占不满清单**：一台 Twin 设备建的、没关闭的项最多 100 个（同 agent 记的未收下项的上限），满了 `todo.add` 回 `invalid`（`data.field = "todos"`，`data.reason = "too_many_twin"`）；不然被入侵的 A 能把 B 的清单填到 1 000 个的总上限、挤掉人的项。人自己记的项不受影响。B 的人看得到每一项的来源（`source.kind = twin`），可以随时删除、暂停这条连接或吊销这台设备。
+
+## 28. 本地直连
+
+[ADR-80](../decisions.md#adr-80-本地直连web-ui-经回环地址直接连本机的-daemon)。线上格式见 [protocol.md § 12](../protocol.md#12-本地直连)，Web 侧见 [web.md § 15](web.md#15-本地直连)。
+
+### 28.1 状态
+
+监听有三种状态，只在内存里，`[direct] enabled` 是唯一落盘的部分：
+
+| 状态 | 监听 | 怎么进入 |
+|---|---|---|
+| 关 | 无 | 缺省；`node.direct_close`；试用窗口到期；`enabled` 改成 `false` |
+| 试用 | 有，带截止时间（开窗口时刻 + 5 分钟） | 关的状态下收到 `node.direct_open` |
+| 常开 | 有，无截止时间 | 试用窗口里第一次握手成功（写 `enabled = true`）；daemon 启动或热加载时 `enabled = true` |
+
+- **端口**：从 18900 起依次 `bind(127.0.0.1:<port>)`，第一个成功的就是监听端口，到 18909 都失败 → `node.direct_open` 回 `busy`（`data.reason = ports_in_use`）；启动 / 热加载时都失败只记 warn，`node.info` 不给 `direct`，下一次热加载或 `node.direct_open` 再试。端口不落盘：每次进入监听都从 18900 重新试，客户端以 `node.info.direct.port` 为准
+- **试用 → 常开**：试用窗口里任何一台已配对设备从直连完成握手，daemon 取消截止时间、用 `anycon config set` 同一套写入逻辑把 `direct.enabled` 写成 `true`。写入失败（文件被手改坏、磁盘满）时仍然常开到 daemon 退出，记 warn；重启后回到关
+- **试用到期**：截止时间到了还没有握手成功过 → 停止监听，记审计 `direct.close { trial: true }`（设备记为 `daemon`）。没有直连连接需要断（没有握手成功过的连接本来就在 10 秒内被关掉）
+- **关掉**：停止监听，以 `4010 direct_disabled` 关掉所有直连连接；从常开关掉时把 `enabled` 写成 `false`。热加载看到 `enabled` 从 `true` 变成 `false` 时同样关掉所有直连连接；从 `false` 变成 `true` 时直接进入常开
+- **写配置失败**：试用转常开时写不进去，仍然常开到 daemon 退出（上面）；关掉时写不进去，监听照样关掉、连接照样断开，`node.direct_close` 回 `internal`（`data.reason = config_write_failed`）。这时文件里仍是 `true`，daemon 在内存里记下「已经被关掉」：之后的热加载（不论改的是哪个键）都不会把直连重新打开；热加载读到文件里的 `enabled` 已经是 `false` 时清掉这个记号。要重新打开，只能 daemon 重启（按文件里的 `true` 开启），或者再走一遍 `node.direct_open` 的试用流程。这时再调 `node.direct_close` 会重新尝试把 `false` 写进文件（不再发事件）：写成功了就清掉记号，还是写不进去就再回 `config_write_failed`。daemon 内存里记的「文件中的值」以重新读到的配置为准
+- **重新打开一定通知**：运行中任何从关到常开的变化（试用转常开、热加载读到 `false → true`）都发 `direct_enabled` 并记审计；daemon 启动时按文件开启不发（那时没有连着的设备）
+- **常开但没有在监听**（端口都被占用）时关掉：照样写 `false`、记审计、发 `direct_disabled`
+- **只在真的转为常开时通知**：重新试绑端口成功（热加载、`node.direct_open` 触发的重试）不算转为常开，不发 `direct_enabled`
+- `enabled` 被 `ANYCON_*` 环境变量覆盖的情况不提供：这个键没有对应的环境变量
+
+### 28.2 监听
+
+- 只绑 `127.0.0.1`，不绑 `::1` 和通配地址
+- WebSocket 升级前检查路径、`Host`、`Origin`（[protocol.md § 12.1](../protocol.md#121-连接)），不符回 `403`，响应体为空。`hub.url` 热加载变了以后新连接按新的 origin 检查，已有连接不受影响
+- 从 TCP 连接被接受起就开始计数：接受到握手完成之间（包括 HTTP 升级）的连接同时最多 8 条，多出的直接关闭 TCP，不升级、不读请求；从接受连接起只有一个 10 秒的期限，覆盖升级和 Noise 握手，到期没完成就关闭。本机任何进程都能连这个端口，这一条保证它们没法靠大量空连接耗尽 daemon 的文件描述符或任务；单个帧超过上限就关闭（在分配缓冲之前按帧头判断）
+- 握手失败（`from` 不是已配对设备、公钥对不上、Twin 设备、信封格式不对）一律关闭连接，不回任何数据，记 debug 日志（设备 id 的前 8 位，不记信封内容）
+- 每 30 秒发一次 ping；75 秒收不到对端任何帧就关闭
+
+### 28.3 和经 hub 的会话的关系
+
+- **一台设备一条 Noise 会话**（[§ 12](#12-多客户端) 的「每个客户端一条 Noise 会话」不变）：会话记下自己属于哪条通道（hub / 某一条直连连接）。直连握手成功时，这台设备原来的会话（经 hub 的、或另一条直连的）作废，处理方式同经 hub 时同一设备重新握手；原来是直连的，以 `4001 superseded` 关掉那条 WebSocket。反过来，这台设备经 hub 重新握手成功时，旧的直连同样以 `4001` 关掉
+- 会话所在的通道决定所有发往这台设备的东西走哪里：RPC 响应、`session.event`、列表级通知、`permission.request`，以及外层的 `notify` 信封（[protocol.md § 3](../protocol.md#3-外层信封)）。直连期间 daemon 不把这台设备的 `notify` 发给 hub，hub 也就不会给它发 Web Push；直连断开后，这台设备没有会话，`notify` 照旧发给 hub
+- hub 发来的 `peer_offline` / `peer_online`（这台设备到 hub 的连接）不影响它的直连会话：浏览器在直连建立后会关掉到 hub 的 WebSocket（[web.md § 15](web.md#15-本地直连)），daemon 会收到它的 `peer_offline`
+- 直连上没有 hub 的 `backpressure`：发送队列的合并、在途窗口、`seq` 重发这些只属于经 hub 的通道。直连的写任务按 WebSocket 的写入速度发；单个客户端持续 60 秒写不出去时，丢掉排队的 `session.event` 通知，规则同 [§ 12](#12-多客户端) 的慢客户端
+- **吊销**（`node.revoke_device`）：除了经 hub 的处理，还以 `4004 revoked` 关掉这台设备的直连。设备经直连吊销自己时（Web 的「退出并移除本设备」），先把这次 RPC 的响应发完，再关直连、再给 hub 发 `Revoke`（hub 收到后会以 `4004` 关掉这台设备的 hub 连接，浏览器把它当作整台设备被吊销，所以必须在响应之后）；和经 hub 时等响应发出去再处理一样。响应一直发不出来（打包失败、处理出错）时，最多等 30 秒就照样关闭并发 `Revoke`
+- Twin 设备不能用直连：握手时按 Twin 设备拒绝，`node.direct_open` / `node.direct_close` 回 `forbidden`
+
+### 28.4 RPC 和通知
+
+- `node.direct_open` / `node.direct_close`：[protocol.md § 5.1](../protocol.md#51-节点daemon)。都不要主人确认：开的只是一个只认已配对设备、5 分钟后自己关的回环监听；只有从本机回环完成握手（证明那台已配对设备就在这台机器上）才转为常开。`node.direct_close` 是收紧
+- `node.info.capabilities.direct = true`；常开且在监听时 `node.info.direct = { port }`。没有单独的「`node.info` 变了」通知：客户端每次（重新）握手后读 `node.info`，收到下面的 `direct_enabled` / `direct_disabled` 时再读一次。端口只在重新进入监听时变，那时直连连接已经断了，客户端回退时会重新握手、重新读到端口
+- 转为常开时发 `node.security_event { kind: direct_enabled, by_device }`，从常开关掉时发 `{ kind: direct_disabled, by_device }`（机器上改配置关掉的，`by_device` 是 `"local"`），发给所有已配对设备（Twin 设备除外），同时发 `notify { category: security }`。试用窗口的开关不通知
 
 ## 29. 流程
 

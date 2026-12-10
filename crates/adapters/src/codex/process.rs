@@ -522,6 +522,7 @@ mod tests {
                 model("m-big", true, &["low", "medium", "high", "ultra"], "medium"),
                 model("m-small", false, &["low", "medium"], "low"),
             ],
+            commands: Vec::new(),
             allow_custom_model: true,
             modes: probe::modes(),
             options: probe::options(),

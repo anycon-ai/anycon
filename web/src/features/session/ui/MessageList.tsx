@@ -80,6 +80,8 @@ export interface MessageListProps {
   onFocused?: () => void
   /** 正在为 `focusSeq` 往前加载历史：盖一层转圈，别让人以为卡住了。 */
   finding?: boolean
+  /** 底部压着手机上收起的输入框（右下角的「＋」浮动按钮，ADR-81）：内容底部留出它的高度，「↓」浮标挪到它上面。 */
+  bottomInset?: boolean
   /**
    * 冲突那条 `git` 事件上的按钮（ADR-34）。只给最近一次同步的冲突，而且 `merging` 不是 false（合并确实还停在中途，
    * 或者还不知道）时才显示。
@@ -416,7 +418,7 @@ function MessageListView(props: MessageListProps) {
     <div className="relative min-h-0 flex-1">
       <div ref={scrollRef} onScroll={onScroll} className="scroll-thin h-full overflow-y-auto" data-testid="message-list">
         {/* 虚拟化时 relative：行容器的 offsetTop 相对这里量，也就是它在滚动内容里的偏移 */}
-        <div className={cn('chat-column py-4', virtual && 'relative')}>
+        <div className={cn('chat-column py-4', props.bottomInset && 'pb-[calc(6.5rem+env(safe-area-inset-bottom))]', virtual && 'relative')}>
           {props.hasMoreOlder ? (
             <div className="flex justify-center pb-3">
               <Button variant="outline" size="sm" className="rounded-full bg-surface" onClick={props.onLoadOlder} disabled={props.loadingOlder} data-testid="load-older">
@@ -457,7 +459,7 @@ function MessageListView(props: MessageListProps) {
       ) : null}
       {!following && unseen ? (
         // 只有一个圆形向下箭头，文字放进 aria-label / title
-        <Button variant="outline" size="icon" className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-surface shadow-pop" aria-label={t('session.newMessages')} title={t('session.newMessages')} onClick={() => { followingRef.current = true; setFollowing(true); setUnseen(false); scrollToBottom() }} data-testid="new-messages">
+        <Button variant="outline" size="icon" className={cn('absolute left-1/2 -translate-x-1/2 rounded-full bg-surface shadow-pop', props.bottomInset ? 'bottom-[calc(6rem+env(safe-area-inset-bottom))]' : 'bottom-3')} aria-label={t('session.newMessages')} title={t('session.newMessages')} onClick={() => { followingRef.current = true; setFollowing(true); setUnseen(false); scrollToBottom() }} data-testid="new-messages">
           <ArrowDown className="size-4" />
         </Button>
       ) : null}

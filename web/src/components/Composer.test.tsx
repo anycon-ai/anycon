@@ -247,4 +247,86 @@ describe('Composer options control', () => {
     expect(input).toHaveValue('/goal ')
     expect(input).toHaveFocus()
   })
+
+  describe('collapsible (phone, ADR-81)', () => {
+    const fab = () => screen.queryByTestId('composer-fab')
+
+    it('starts as the floating button when the draft is empty and expands with the input focused', async () => {
+      const user = userEvent.setup()
+      render(<Composer draftKey="s1" onSend={vi.fn()} collapsible autoFocus />)
+      expect(screen.getByTestId('composer')).toHaveAttribute('data-collapsed', 'true')
+      // 可收起时不理 autoFocus：进入会话页不弹键盘
+      expect(screen.getByTestId('composer-input')).not.toHaveFocus()
+      await user.click(fab()!)
+      expect(fab()).toBeNull()
+      expect(screen.getByTestId('composer')).toHaveAttribute('data-collapsed', 'false')
+      expect(screen.getByTestId('composer-input')).toHaveFocus()
+    })
+
+    it('collapses after sending', async () => {
+      const onSend = vi.fn()
+      const user = userEvent.setup()
+      render(<Composer draftKey="s1" onSend={onSend} collapsible />)
+      await user.click(fab()!)
+      await user.type(screen.getByTestId('composer-input'), 'hi')
+      await user.click(screen.getByTestId('composer-send'))
+      expect(onSend).toHaveBeenCalledWith('hi', [])
+      expect(screen.getByTestId('composer-input')).not.toHaveFocus()
+      expect(await screen.findByTestId('composer-fab')).toBeInTheDocument()
+    })
+
+    it('collapses on a tap outside only while the draft is empty', async () => {
+      const user = userEvent.setup()
+      render(
+        <>
+          <p data-testid="outside">messages</p>
+          <Composer draftKey="s1" onSend={vi.fn()} collapsible />
+        </>,
+      )
+      await user.click(fab()!)
+      await user.type(screen.getByTestId('composer-input'), 'half written')
+      await user.click(screen.getByTestId('outside'))
+      await new Promise((r) => setTimeout(r, 500))
+      expect(fab()).toBeNull()
+      await user.clear(screen.getByTestId('composer-input'))
+      await user.click(screen.getByTestId('outside'))
+      expect(await screen.findByTestId('composer-fab')).toBeInTheDocument()
+    })
+
+    it('opens without focusing when the draft already has text', () => {
+      useDrafts.getState().setText('s1', 'draft')
+      render(<Composer draftKey="s1" onSend={vi.fn()} collapsible />)
+      expect(fab()).toBeNull()
+      expect(screen.getByTestId('composer-input')).not.toHaveFocus()
+    })
+
+    it('expands and focuses when focusToken changes', async () => {
+      const { rerender } = render(<Composer draftKey="s1" onSend={vi.fn()} collapsible focusToken={0} />)
+      expect(fab()).toBeInTheDocument()
+      rerender(<Composer draftKey="s1" onSend={vi.fn()} collapsible focusToken={1} />)
+      await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveFocus())
+      expect(fab()).toBeNull()
+    })
+
+    it('shows the row above the input next to the floating button', () => {
+      render(<Composer draftKey="s1" onSend={vi.fn()} collapsible above={<span data-testid="chip">2 tasks</span>} />)
+      expect(screen.getByTestId('chip')).toBeInTheDocument()
+      expect(fab()).toBeInTheDocument()
+    })
+
+    it('reports the collapsed state', async () => {
+      const onCollapsedChange = vi.fn()
+      const user = userEvent.setup()
+      render(<Composer draftKey="s1" onSend={vi.fn()} collapsible onCollapsedChange={onCollapsedChange} />)
+      expect(onCollapsedChange).toHaveBeenLastCalledWith(true)
+      await user.click(fab()!)
+      expect(onCollapsedChange).toHaveBeenLastCalledWith(false)
+    })
+
+    it('is never collapsed without the prop', () => {
+      render(<Composer draftKey="s1" onSend={vi.fn()} />)
+      expect(fab()).toBeNull()
+      expect(screen.getByTestId('composer')).not.toHaveAttribute('data-collapsed')
+    })
+  })
 })

@@ -37,7 +37,7 @@ pub(super) async fn list(
     tokio::spawn(async move {
         let deadline = Instant::now() + req.timeout;
         let timings = Timings { handshake: timings.handshake.min(req.timeout), ..timings };
-        let conn = Connection::start(&launch, &label, String::new(), &timings)
+        let conn = Connection::start(&launch, &label, String::new(), &timings, None)
             .await
             .map_err(|_| AdapterError::Protocol("ACP session list could not initialize the agent".into()))?;
         let result = fetch_page(&req, &conn, cursor, deadline).await;

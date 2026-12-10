@@ -39,6 +39,7 @@ import json
 import os
 import queue
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -59,6 +60,41 @@ def log(obj):
 if "--version" in args:
     print(env.get("FAKE_ACP_VERSION_TEXT", "fake-acp 1.0.0"))
     sys.exit(int(env.get("FAKE_ACP_VERSION_EXIT", "0")))
+
+OPENCODE = env.get("FAKE_OPENCODE") == "1"
+if OPENCODE and args[:1] == ["debug"]:
+    config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+    log({"kind": "debug", "args": args, "cwd": os.getcwd(), "config": config})
+    fail = env.get("FAKE_OPENCODE_PREFLIGHT")
+    if args[1] == "config":
+        if fail == "timeout":
+            print("PRIVATE_PREFLIGHT_OUTPUT", file=sys.stderr, flush=True)
+            time.sleep(60)
+        if fail == "invalid":
+            print("PRIVATE_PREFLIGHT_OUTPUT")
+            sys.exit(0)
+        if "mcp" not in config:
+            config["mcp"] = {"first": {"type": "local", "command": ["local"]}, "second": {"type": "remote", "url": "https://test.invalid"}}
+            config["agent"] = {"custom": {"description": "PRIVATE_PREFLIGHT_OUTPUT"}}
+        elif fail == "active_mcp":
+            config["mcp"]["second"]["enabled"] = True
+        elif fail == "active_agent":
+            config["agent"]["custom"]["disable"] = False
+        elif fail == "plugin":
+            config["plugin"] = ["PRIVATE_PREFLIGHT_OUTPUT"]
+        print(json.dumps(config))
+    else:
+        print(json.dumps({"name": "build", "native": True, "tools": {
+            "bash": fail == "bash", "read": False, "edit": False, "write": False,
+            "question": True, "invalid": True
+        }}))
+    sys.exit(0)
+
+if OPENCODE and args == ["acp", "--pure"]:
+    keys = [k for k in env if k.startswith("OPENCODE_") or k in
+            ("HOME", "XDG_CONFIG_HOME", "HTTPS_PROXY", "MINIMAX_API_KEY",
+             "ANYCON_WORKSPACE_SOCKET", "ANYCON_WORKSPACE_TOKEN")]
+    log({"kind": "mirror_env", "env": {k: env[k] for k in keys}})
 
 signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
 log({"kind": "argv", "args": args, "cwd": os.getcwd(), "anycon_env": {k: env.get(k) for k in ("ANYCON_AGENT", "ANYCON_SESSION_ID")}})
@@ -236,6 +272,49 @@ def run_prompt(msg_id, params):
         save(s)
         reply(msg_id, {"stopReason": stop})
 
+    if OPENCODE and text == "mirror-events":
+        for ident, title in (("workspace-id", "workspace_Read"), ("normal-id", "Other tool")):
+            update(sid, {"sessionUpdate": "tool_call", "toolCallId": ident, "title": title,
+                         "kind": "other", "status": "pending", "rawInput": {"file_path": "remote.txt"}})
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": ident, "status": "completed",
+                         "title": "Finished", "rawOutput": {"output": "done"}})
+        for options in ([{"kind": "allow_once", "optionId": "yes", "name": "Allow"},
+                         {"kind": "reject_once", "optionId": "no", "name": "Reject"}], []):
+            ask("session/request_permission", {"sessionId": sid, "options": options,
+                "toolCall": {"title": "question", "toolCallId": "permission", "kind": "other"}})
+        ask("elicitation/create", {"sessionId": sid, "mode": "form", "message": "unverified",
+                                  "requestedSchema": {"type": "object", "properties": {}}})
+        return finish()
+    if OPENCODE and text == "mirror-read":
+        server, = s["mcp"]
+        with subprocess.Popen([server["command"], *server["args"]],
+                              env={**env, **{e["name"]: e["value"] for e in server["env"]}},
+                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as mcp:
+            def send_mcp(method, params, ident=None):
+                msg = {"jsonrpc": "2.0", "method": method, "params": params}
+                if ident is not None:
+                    msg["id"] = ident
+                mcp.stdin.write(json.dumps(msg) + "\n")
+                mcp.stdin.flush()
+                if ident is not None:
+                    response = json.loads(mcp.stdout.readline())
+                    assert response["id"] == ident, response
+                    return response["result"]
+            send_mcp("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                     "clientInfo": {"name": "opencode", "version": "1.19.6"}}, 1)
+            send_mcp("notifications/initialized", {})
+            assert [t["name"] for t in send_mcp("tools/list", {}, 2)["tools"]] == ["Read"]
+            update(sid, {"sessionUpdate": "tool_call", "title": "workspace_Read", "kind": "other",
+                         "toolCallId": "workspace-id", "status": "in_progress", "rawInput": {"file_path": "remote.txt"}})
+            result = send_mcp("tools/call", {"name": "Read", "arguments": {"file_path": "remote.txt"},
+                                             "_meta": {"progressToken": 3}}, 3)
+            assert not result["isError"], result
+            send_mcp("notifications/cancelled", {"requestId": 3, "reason": "AbortError"})
+            send_mcp("ping", {}, 4)
+            mcp.stdin.close()
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "workspace-id", "status": "completed"})
+            chunk("agent_message_chunk", result["content"][0]["text"])
+        return finish()
     if "crash" in text:
         chunk("agent_message_chunk", "about to crash")
         os._exit(3)
@@ -492,7 +571,7 @@ def handle(msg):
         res = {"agentCapabilities": {"loadSession": "load" in FLAGS,
                                      "promptCapabilities": {"image": "image" in FLAGS},
                                      "sessionCapabilities": {}},
-               "authMethods": [], "agentInfo": {"name": "fake-acp", "title": "Fake ACP", "version": "1.2.3"}}
+               "authMethods": [], "agentInfo": {"name": "fake-acp", "title": "Fake ACP", "version": env.get("FAKE_ACP_AGENT_VERSION", "1.19.6" if OPENCODE else "1.2.3")}}
         if mode != "noversion":
             res["protocolVersion"] = 2 if mode == "v2" else 1
         if "resume" in FLAGS:
@@ -507,10 +586,13 @@ def handle(msg):
                 res["authMethods"].append({"id": "term", "name": "Terminal login", "type": "terminal", "args": ["--login"]})
         return reply(mid, res)
     if method == "session/new":
+        if OPENCODE and args == ["acp", "--pure"] and env.get("FAKE_OPENCODE_SESSION_FAIL"):
+            return reply_err(mid, -32603, "fake session startup failed")
         if need_auth():
             return reply_err(mid, -32000, "Authentication required")
         append = p.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append")
         s = new_session(p.get("cwd"), append)
+        s["mcp"] = p.get("mcpServers", [])
         res = {"sessionId": s["id"]}
         res.update(session_state(s))
         return reply(mid, res)
@@ -523,6 +605,7 @@ def handle(msg):
         if saved is None:
             return reply_err(mid, -32002, "Resource not found")
         sessions[sid] = saved
+        saved["mcp"] = p.get("mcpServers", [])
         if method == "session/load":
             for h in saved["history"]:
                 update(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": h["user"]}})

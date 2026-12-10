@@ -109,6 +109,7 @@ struct TurnState {
     cancel_requested: bool,
     text: Option<OpenText>,
     thought: Option<OpenThought>,
+    suppressed_tools: std::collections::HashSet<String>,
     tools: HashMap<String, ToolState>,
     /// 工具调用第一次出现的顺序。
     order: Vec<String>,
@@ -126,6 +127,7 @@ impl TurnState {
             cancel_requested: false,
             text: None,
             thought: None,
+            suppressed_tools: Default::default(),
             tools: HashMap::new(),
             order: Vec::new(),
             context: None,
@@ -137,6 +139,7 @@ impl TurnState {
 pub struct Translator {
     cwd: String,
     profile: Profile,
+    mirrored: Option<super::workspace::Mirror>,
     model: Option<String>,
     turn_counter: u64,
     /// 上一个 turn 结束时的累计费用；`None` = 不知道（续接的会话，第一个 turn 不报费用）。
@@ -278,6 +281,7 @@ impl Translator {
         Self {
             cwd,
             profile: Profile::Generic,
+            mirrored: None,
             model,
             turn_counter: 0,
             cost_baseline: fresh.then_some(0.0),
@@ -288,6 +292,11 @@ impl Translator {
 
     pub(crate) fn with_profile(mut self, profile: Profile) -> Self {
         self.profile = profile;
+        self
+    }
+
+    pub(super) fn with_mirror(mut self, mirror: Option<super::workspace::Mirror>) -> Self {
+        self.mirrored = mirror;
         self
     }
 
@@ -347,7 +356,17 @@ impl Translator {
         match kind {
             "agent_message_chunk" => on_text(turn, cwd, update, &mut out),
             "agent_thought_chunk" => on_thought(turn, cwd, update, &mut out),
-            "tool_call" | "tool_call_update" => on_tool(turn, cwd, update, &mut out),
+            "tool_call" | "tool_call_update" => {
+                if let (Some(mirror), Some(id)) = (self.mirrored, str_of(update, "toolCallId")) {
+                    if mirror.is_workspace_tool(update) {
+                        turn.suppressed_tools.insert(id.to_owned());
+                    }
+                    if turn.suppressed_tools.contains(id) {
+                        return out;
+                    }
+                }
+                on_tool(turn, cwd, update, &mut out);
+            }
             "plan" => {
                 emit_calls(turn, cwd, None, &mut out);
                 close_open(turn, &mut out);

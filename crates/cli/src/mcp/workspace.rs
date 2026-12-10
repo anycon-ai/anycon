@@ -194,6 +194,15 @@ mod tests {
         let result: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(result["result"], json!({"content":[{"type":"text","text":"ok"}],"isError":false}));
 
+        // OpenCode 在收到结果之后再撤回同一个 id。用 ping 确认 server 已经读过通知。
+        write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2,\"reason\":\"AbortError\"}}\n{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n")
+            .await
+            .unwrap();
+        let line = tokio::time::timeout(WAIT, lines.next_line()).await.unwrap().unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"jsonrpc":"2.0","id":4,"result":{}}));
+        assert!(requests.try_recv().is_err(), "a completed call must not be withdrawn");
+
         write.write_all(request(3, json!({"callId":"exec-tool-use"})).as_bytes()).await.unwrap();
         let waiting = tokio::time::timeout(WAIT, requests.recv()).await.unwrap().unwrap();
         assert_eq!(waiting.params["tool_use_id"], "exec-tool-use");

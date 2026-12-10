@@ -61,6 +61,7 @@ impl DaemonEnv {
         agent_env: &HashMap<String, String>,
         session_id: &str,
     ) -> Arc<HashMap<String, String>> {
+        let acp = anycon_adapters::acp::registry_entry(agent).and_then(|entry| entry.mirror);
         let (names, prefixes) = if agent == anycon_adapters::codex::ID {
             (MIRRORED_CODEX_ENV, MIRRORED_CODEX_ENV_PREFIXES)
         } else {
@@ -72,16 +73,16 @@ impl DaemonEnv {
                 let key = env_key_canonical(key);
                 // CODEX_HOME 只交给 adapter 定位用户凭证和提供方配置，子进程得到的是私有目录。
                 let codex_home = agent == anycon_adapters::codex::ID && key == "CODEX_HOME";
-                if codex_home
-                    || MIRRORED_NETWORK_ENV.contains(&key.as_ref())
-                    || names.contains(&key.as_ref())
-                    || prefixes.iter().any(|prefix| key.starts_with(prefix))
-                {
+                let allowed = acp.map_or_else(
+                    || codex_home || names.contains(&key.as_ref()) || prefixes.iter().any(|p| key.starts_with(p)),
+                    |mirror| mirror.allows_config_env(&key),
+                );
+                if allowed || MIRRORED_NETWORK_ENV.contains(&key.as_ref()) {
                     env.insert(key.into_owned(), value.clone());
                 }
             }
         }
-        mark_agent_session(&mut env, Some(session_id));
+        mark_agent_session(&mut env, acp.is_none().then_some(session_id));
         Arc::new(env)
     }
 
@@ -438,6 +439,67 @@ mod tests {
         assert_eq!(mirror[SESSION_ID_ENV], "mirror");
         assert!(!mirror.contains_key("GLOBAL_EXTRA"));
         assert!(!mirror.contains_key("AGENT_EXTRA"));
+    }
+
+    #[test]
+    fn mirror_opencode_accepts_only_network_and_provider_configuration() {
+        let daemon = DaemonEnv {
+            base: Arc::new(HashMap::from([
+                ("HOME".into(), "daemon home".into()),
+                ("XDG_CONFIG_HOME".into(), "global config".into()),
+                ("NODE_OPTIONS".into(), "daemon options".into()),
+            ])),
+            source: EnvSource::Process,
+            shell: None,
+            warning: None,
+        };
+        let mut cfg = Config::default();
+        cfg.agents.env.insert("MINIMAX_API_KEY".into(), "shared key".into());
+        cfg.agents.env.insert("EXTRA".into(), "ignored".into());
+        let allowed = [
+            "HTTP_PROXY",
+            "https_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "NODE_EXTRA_CA_CERTS",
+            "CURL_CA_BUNDLE",
+            "REQUESTS_CA_BUNDLE",
+            "OPENAI_ENDPOINT",
+            "ANTHROPIC_ENDPOINT",
+            "OPENROUTER_ENDPOINT",
+            "AWS_PROFILE",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "AZURE_ENDPOINT",
+            "MINIMAX_API_KEY",
+            "PROVIDER_API_KEY",
+            "PROVIDER_TOKEN",
+            "PROVIDER_BASE_URL",
+        ];
+        let blocked = [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "NODE_OPTIONS",
+            "PATH",
+            "BASH_ENV",
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_CONTENT",
+            "OPENCODE_SOME_TOKEN",
+            "ANYCON_WORKSPACE_TOKEN",
+        ];
+        let agent_env = allowed.into_iter().chain(blocked).map(|k| (k.into(), "agent config".into())).collect();
+        let mirror = daemon.for_mirrored_agent(&cfg, "opencode", &agent_env, "mirror");
+        for key in allowed {
+            assert_eq!(mirror[&*env_key_canonical(key)], "agent config", "{key}");
+        }
+        for key in blocked {
+            assert_ne!(mirror.get(key).map(String::as_str), Some("agent config"), "{key}");
+        }
+        assert_eq!(mirror["HOME"], "daemon home");
+        assert_eq!(mirror["XDG_CONFIG_HOME"], "global config");
+        assert_eq!(mirror["NODE_OPTIONS"], "daemon options");
+        assert!(!mirror.contains_key("EXTRA"));
+        assert!(!mirror.contains_key(SESSION_ID_ENV));
+        assert_eq!(mirror[AGENT_MARKER_ENV], "1");
     }
 
     // 注意：这些测试会改进程环境变量 SHELL，所以放在同一个测试里顺序执行。

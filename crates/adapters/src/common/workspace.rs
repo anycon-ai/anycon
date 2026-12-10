@@ -1,5 +1,9 @@
 //! 镜像 adapter 共用的提示拼接、命令参数限制和能力探测。
 
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
 use anycon_agent_api::{AdapterError, Result, WorkspaceContext};
 
 use super::{version_at_least, Resolution};
@@ -36,13 +40,57 @@ pub(crate) fn prompt(
 }
 
 pub(crate) fn mirrorable(resolution: &Resolution, version: Option<&semver::Version>, min_version: &str) -> bool {
-    resolution.prefix_args.is_empty() && version.is_some_and(|version| version_at_least(version, min_version))
+    mirror_command_supported(&resolution.prefix_args)
+        && version.is_some_and(|version| version_at_least(version, min_version))
+}
+
+pub(crate) fn mirror_command_supported(args: &[String]) -> bool {
+    args.is_empty()
 }
 
 pub(crate) fn prefix_args(mut args: Vec<String>, mirrored: bool, agent: &str) -> Vec<String> {
-    if mirrored && !args.is_empty() {
+    if mirrored && !mirror_command_supported(&args) {
         tracing::warn!(agent, count = args.len(), "ignoring configured agent arguments for mirror run");
         args.clear();
     }
     args
+}
+
+/// 每代进程各用一个文件。退出和拉起失败都通过同一处释放，旧进程收尾时不会删到新一代的提示。
+pub(crate) struct PromptFile(PathBuf);
+
+impl PromptFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn write(cwd: &Path, prompt: &str) -> Result<Self> {
+        let path = std::path::absolute(cwd)
+            .map_err(|e| AdapterError::Spawn(format!("could not resolve mirror prompt directory: {e}")))?
+            .join(format!("prompt-{}.md", uuid::Uuid::new_v4()));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let fail = |e| AdapterError::Spawn(format!("could not write mirror prompt file: {e}"));
+        let mut file = options.open(&path).map_err(fail)?;
+        let prompt_file = Self(path);
+        let result = file.write_all(prompt.as_bytes());
+        drop(file);
+        result.map_err(fail)?;
+        Ok(prompt_file)
+    }
+}
+
+impl Drop for PromptFile {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_file(&self.0) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(%error, "could not remove mirror prompt file");
+            }
+        }
+    }
 }

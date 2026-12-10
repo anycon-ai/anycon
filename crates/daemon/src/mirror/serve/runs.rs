@@ -544,7 +544,9 @@ pub(crate) async fn spawn(
         .ok_or_else(|| invalid("agent_not_ready"))?;
     let adapter = c.agents.adapter(&p.agent).ok_or_else(|| invalid("agent_not_ready"))?;
 
-    let uses_mcp = matches!(p.agent.as_str(), anycon_adapters::claude_code::ID | anycon_adapters::codex::ID);
+    let acp_mirror = anycon_adapters::acp::registry_entry(&p.agent).and_then(|entry| entry.mirror).is_some();
+    let uses_mcp =
+        acp_mirror || matches!(p.agent.as_str(), anycon_adapters::claude_code::ID | anycon_adapters::codex::ID);
     let executable = if uses_mcp {
         crate::sys::anycon_executable()
             .ok_or_else(|| internal("could not find the anycon executable for the workspace server"))?
@@ -642,7 +644,9 @@ pub(crate) async fn spawn(
         },
         caller: Arc::new(calls::Caller(Arc::downgrade(&calls))),
     });
-    let spawned = tokio::time::timeout(SHUTDOWN_TIMEOUT, adapter.spawn(req))
+    // ACP 镜像须给三次预检和初始化、续接及设置请求留出各自的超时预算。
+    let spawn_timeout = if acp_mirror { Duration::from_secs(55) } else { SHUTDOWN_TIMEOUT };
+    let spawned = tokio::time::timeout(spawn_timeout, adapter.spawn(req))
         .await
         .map_err(|_| internal("could not start mirror agent (timeout)"))
         .and_then(|result| result.map_err(|error| mirror_spawn_error(&p.agent, error)));
@@ -691,6 +695,9 @@ fn mirror_spawn_error(agent: &str, error: AdapterError) -> RpcError {
             if agent == anycon_adapters::codex::ID && reason == anycon_adapters::codex::UNSUPPORTED_MIRROR =>
         {
             internal(anycon_adapters::codex::UNSUPPORTED_MIRROR)
+        }
+        AdapterError::Spawn(reason) if reason.starts_with(anycon_adapters::acp::MIRROR_ISOLATION_ERROR) => {
+            internal(anycon_adapters::acp::MIRROR_ISOLATION_ERROR)
         }
         other => {
             RpcError::new(ErrorCode::Internal, format!("could not start mirror agent ({})", wire::error_kind(&other)))

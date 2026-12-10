@@ -68,7 +68,7 @@ struct Shared {
     acks: Mutex<HashMap<String, oneshot::Sender<ControlAck>>>,
     shutting_down: AtomicBool,
     mirrored: bool,
-    prompt: Mutex<Option<workspace::PromptFile>>,
+    prompt: Mutex<Option<crate::common::workspace::PromptFile>>,
     resume: Mutex<ResumeHandle>,
 }
 

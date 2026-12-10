@@ -66,7 +66,9 @@ mod tests {
             }
         }
         for adapter in super::all_with_acp(["custom"]) {
-            if matches!(adapter.id(), "mock" | "claude-code" | "codex") {
+            if matches!(adapter.id(), "mock" | "claude-code" | "codex")
+                || super::acp::registry_entry(adapter.id()).is_some_and(|entry| entry.mirror.is_some())
+            {
                 continue;
             }
             // 构造探测结果，测试无需执行真实 CLI，也不会读机器上的安装情况。

@@ -1,8 +1,8 @@
 //! Claude Code 的镜像工具和启动配置。
 
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use crate::common::workspace::PromptFile;
 
 use anycon_agent_api::{AdapterError, Result, WorkspaceBinding, WorkspaceServer};
 use anycon_protocol::SessionSettings;
@@ -57,44 +57,9 @@ pub(super) fn launch(
         format!("--allowedTools=mcp__{SERVER_NAME}"),
     ];
     opts.append_model_args(&mut args);
-    args.push(format!("--append-system-prompt-file={}", prompt.0.display()));
+    args.push(format!("--append-system-prompt-file={}", prompt.path().display()));
     args.push("--setting-sources=".into());
     args.push(r#"--settings={"disableAllHooks":true}"#.into());
     opts.append_session_args(&mut args);
     Ok((args, prompt))
-}
-
-/// 每代进程各用一个文件。退出和拉起失败都通过同一处释放，旧进程收尾时不会删到新一代的提示。
-pub(super) struct PromptFile(PathBuf);
-
-impl PromptFile {
-    fn write(cwd: &Path, prompt: &str) -> Result<Self> {
-        let path = std::path::absolute(cwd)
-            .map_err(|e| AdapterError::Spawn(format!("could not resolve mirror prompt directory: {e}")))?
-            .join(format!("prompt-{}.md", uuid::Uuid::new_v4()));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let fail = |e| AdapterError::Spawn(format!("could not write mirror prompt file: {e}"));
-        let mut file = options.open(&path).map_err(fail)?;
-        let prompt_file = Self(path);
-        let result = file.write_all(prompt.as_bytes());
-        drop(file);
-        result.map_err(fail)?;
-        Ok(prompt_file)
-    }
-}
-
-impl Drop for PromptFile {
-    fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_file(&self.0) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(%error, "could not remove mirror prompt file");
-            }
-        }
-    }
 }

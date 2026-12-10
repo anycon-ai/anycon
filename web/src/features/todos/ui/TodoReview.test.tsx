@@ -3,9 +3,9 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DiffFile, SessionDiffParams } from '@/protocol'
+import { METHODS, type DiffFile, type SessionDiffParams } from '@/protocol'
 import * as db from '@/db'
-import { diffFile, ev, gitStatus, nodeEntry, patchFor, resetSeq, summary, todoItem, worktree } from '@/test/factories'
+import { builtinFlow, diffFile, ev, flowExec, flowRun, gitStatus, nodeEntry, nodeInfo, patchFor, resetSeq, summary, todoItem, worktree } from '@/test/factories'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
 import { mockRouter } from '@/test/routerMock'
@@ -98,6 +98,27 @@ describe('the conclusion comes first', () => {
     expect(screen.getByTestId('review-changes')).toHaveTextContent('+13')
     expect(screen.getByTestId('review-changes')).toHaveTextContent('−1')
     expect(screen.getByTestId('review-summary')).toContainElement(screen.getByTestId('history-session-link'))
+  })
+
+  it('reviews the last flow session even though Todo.sessions is empty', async () => {
+    useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }))
+    useSessions.getState().upsertSummaries(N, [summary({ id: 'sess_wrap', todo_id: 't1', worktree: worktree() })])
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+      run: flowRun({ status: 'done', finished_ms: 5000 }),
+      flow: builtinFlow(),
+      execs: [
+        flowExec({ status: 'ok', session_id: SID }),
+        flowExec({ seq: 2, node: 'wrap', status: 'ok', session_id: 'sess_wrap', outputs: { verdict: 'achieved', notes: 'All checks passed.' } }),
+      ],
+      has_more: false,
+    })
+    await mount({ id: 't1', sessions: [], runs: ['r1'] })
+    expect(await screen.findByTestId('review-result')).toHaveTextContent('All checks passed.')
+    expect(screen.getByText('Goal achieved')).toBeInTheDocument()
+    expect(await screen.findByTestId('review-changes')).toHaveTextContent('2 files changed')
+    expect(rpc.calls.filter((call) => call.method === 'session.diff')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ params: expect.objectContaining({ session_id: 'sess_wrap', against: 'base' }) }),
+    ]))
   })
 
   it('with no cached events the denials are unknown: it says so and links to the session', async () => {

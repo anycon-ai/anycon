@@ -20,6 +20,7 @@ import { timed } from '@/lib/timing'
 import i18n from '@/i18n'
 import { flushUnsent, syncOpenSession } from '@/features/session/actions'
 import { resumeRuleSync } from '@/features/rules/groupSync'
+import { syncFlowRuns } from '@/features/flows/service'
 import { syncTwin } from '@/features/twin/service'
 import { syncRules } from '@/features/rules/service'
 import { syncTodos } from '@/features/todos/service'
@@ -127,6 +128,7 @@ function syncSteps(nodeId: string, cachedEtag: string | undefined): SyncStep[] {
     { cap: wantsTodo, start: (_caps, gate) => step('todo.sync', () => syncTodos(nodeId, gateFor(gate, wantsTodo))) },
     // Twin（只有支持的节点）：整表读一份状态、运行记录和问题，之后靠通知合并重读
     { cap: wantsTwin, start: (_caps, gate) => step('twin.sync', () => syncTwin(nodeId, gateFor(gate, wantsTwin))) },
+    { afterCheck: true, start: () => step('flow.sync', () => syncFlowRuns(nodeId)) },
     // 同组规则：先重放 `rule_outbox`，再在支持规则的节点读 `rule.list`；队列失败不挡读表，通知不触发跨节点转发。
     // 重放会改 daemon 的状态，所以整步排在版本检查之后
     {

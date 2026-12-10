@@ -1,5 +1,7 @@
 // daemon → 客户端的通知分发（session.event / session.changed / permission.* / agent.changed / workspace.changed / job.*）。
 import type { AgentListResult, JobDone, JobProgress, NodeDevicesResult, NodeEnrollResolved, NodeUpdateChanged, PermissionRequest, PermissionResolved, SessionChanged, SessionEvent, SessionSummary, WorkspaceChanged, WorkspaceListResult } from '@/protocol'
+import { METHODS, type FlowRunChanged, type FlowRunExec } from '@/protocol'
+import { handleFlowRunChanged, handleFlowRunExec } from '@/features/flows/service'
 import { rpc } from '@/transport/instance'
 import { enqueueLive } from '@/features/session/actions'
 import { shortNodeId } from '@/lib/ids'
@@ -115,6 +117,12 @@ export function handleNotification(nodeId: string, method: string, params: unkno
       void syncTwin(nodeId)
       return
     }
+    case METHODS.FLOW_RUN_CHANGED:
+      handleFlowRunChanged(nodeId, params as FlowRunChanged)
+      return
+    case METHODS.FLOW_RUN_EXEC:
+      handleFlowRunExec(nodeId, params as FlowRunExec)
+      return
     case 'todo.changed':
       handleTodoChanged(nodeId, params)
       return

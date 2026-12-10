@@ -1,0 +1,111 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { METHODS } from '@/protocol'
+import { handleNotification } from '@/features/sync/notifications'
+import { resetFlowRuns, syncFlowRuns } from '@/features/flows/service'
+import { useTodos } from '@/features/todos/store'
+import { useNodes } from '@/stores/nodes'
+import { usePrefs } from '@/stores/prefs'
+import { useSessions } from '@/stores/sessions'
+import { useEnroll } from '@/stores/enroll'
+import { setRpc } from '@/transport/instance'
+import { FakeRpc } from '@/test/fakeRpc'
+import { builtinFlow, flowExec, flowRun, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
+import { InboxPage } from '@/pages/InboxPage'
+import { inboxNowCountFromStores } from '../model'
+
+vi.mock('@tanstack/react-router', async (orig) => (await import('@/test/routerMock')).mockRouter(await orig<object>(), vi.fn(), {}, { pathname: '/inbox' }))
+
+const N = 'a'.repeat(32)
+const info = nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } })
+const gate = flowRun({ status: 'waiting', gate: { node: 'approve', seq: 2, form: 'review' } })
+let rpc: FakeRpc
+
+beforeEach(() => {
+  rpc = new FakeRpc()
+  setRpc(rpc)
+  resetFlowRuns()
+  useNodes.setState({ byId: { [N]: nodeEntry({ id: N, info }) }, order: [N], loaded: true })
+  usePrefs.setState({ sidebarNodes: null, sidebarSpace: null })
+  useSessions.setState({ list: {}, pending: {}, open: {} })
+  useEnroll.setState({ items: {}, resolved: {} })
+  useTodos.setState({ nodes: {}, outbox: [] })
+  useTodos.getState().setCache(N, [todoItem({ id: 't1', title: 'Fix the redirect' })])
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [gate], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+    run: gate,
+    flow: builtinFlow(),
+    execs: [flowExec({ seq: 2, node: 'approve', status: 'waiting', draft: [
+      { title: 'Route', what: 'Change the route', done_when: 'Redirects' },
+      { title: 'Logs', what: 'Add log message', done_when: 'Visible' },
+    ] })],
+    has_more: false,
+  })
+})
+
+afterEach(() => setRpc(null))
+
+it('lists gates and only human-actionable pauses, and removes a pause after a live update', async () => {
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({
+    has_more: false,
+    runs: [
+      gate,
+      flowRun({ id: 'deadline', status: 'paused', pause: { reason: 'deadline' } }),
+      flowRun({ id: 'user', status: 'paused', pause: { reason: 'user' } }),
+      flowRun({ id: 'timed', status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: 1000 } }),
+      flowRun({ id: 'limit', status: 'paused', pause: { reason: 'usage_limit' } }),
+      flowRun({ id: 'taken_over', status: 'paused', pause: { reason: 'taken_over' } }),
+      flowRun({ id: 'unknown', status: 'paused', pause: { reason: 'unknown' } }),
+      flowRun({ id: 'hold', hold: 'node_paused' }),
+    ],
+  })
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  expect(rpc.calls[0]?.params).toEqual({ active_only: true })
+  expect(inboxNowCountFromStores()).toBe(3)
+  expect(screen.getAllByTestId('inbox-row').map((row) => row.dataset.inboxRow)).toEqual([
+    `flow:${N}:deadline:pause:deadline:`, `flow:${N}:limit:pause:usage_limit:`, `flow:${N}:r1:gate:2`,
+  ])
+  const user = userEvent.setup()
+  await user.click(within(screen.getAllByTestId('inbox-row')[0]!).getByTestId('inbox-row-main'))
+  expect(await screen.findByRole('link', { name: 'Open flow run' })).toHaveAttribute('href', '/todos/aaaaaaaa/t1')
+  expect(screen.getByRole('button', { name: 'Resume run' })).toBeInTheDocument()
+  act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: flowRun({ id: 'deadline' }) }))
+  expect(inboxNowCountFromStores()).toBe(2)
+
+  act(() => useNodes.getState().setInfo(N, { ...info, capabilities: { ...info.capabilities, flow: false } }))
+  expect(inboxNowCountFromStores()).toBe(0)
+  expect(screen.queryByTestId('inbox-row')).toBeNull()
+})
+
+it('approves a review gate with the edited and pruned draft', async () => {
+  const user = userEvent.setup()
+  rpc.handlers[METHODS.FLOW_GATE_ANSWER] = () => flowRun()
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  expect(screen.getByTestId('inbox-row')).toHaveTextContent('Flow approval')
+  const [title] = await screen.findAllByRole('textbox', { name: 'Title' })
+  await waitFor(() => expect(title).toBeEnabled())
+  await user.clear(title!)
+  await user.type(title!, 'New route')
+  await user.click(screen.getByRole('button', { name: 'Remove item 2' }))
+  await user.click(screen.getByRole('button', { name: 'Approve and continue' }))
+  await waitFor(() => expect(inboxNowCountFromStores()).toBe(0))
+  expect(rpc.calls.find((call) => call.method === METHODS.FLOW_RUN_GET)?.params).toEqual({ id: 'r1', after_seq: 1 })
+  expect(rpc.calls.find((call) => call.method === METHODS.FLOW_GATE_ANSWER)?.params).toEqual({
+    run_id: 'r1', seq: 2, decision: 'approve', approved: [{ title: 'New route', what: 'Change the route', done_when: 'Redirects' }],
+  })
+})
+
+it('stops a gate without submitting the draft', async () => {
+  const user = userEvent.setup()
+  rpc.handlers[METHODS.FLOW_GATE_ANSWER] = () => flowRun({ status: 'cancelled' })
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  const stop = await screen.findByRole('button', { name: 'Stop flow' })
+  await waitFor(() => expect(stop).toBeEnabled())
+  await user.click(stop)
+  await waitFor(() => expect(inboxNowCountFromStores()).toBe(0))
+  expect(rpc.calls.find((call) => call.method === METHODS.FLOW_GATE_ANSWER)?.params).toEqual({ run_id: 'r1', seq: 2, decision: 'stop' })
+})

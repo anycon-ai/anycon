@@ -1,4 +1,4 @@
-import type { AgentInfo, DiffFile, EnrollInfo, Event, NodeInfo, Project, PullRequestInfo, SessionEvent, SessionGitStatus, SessionSummary, SessionWorktree, Todo, WorktreeInfo } from '@/protocol'
+import type { AgentInfo, DiffFile, EnrollInfo, Event, Flow, FlowExec, FlowRun, NodeInfo, Project, PullRequestInfo, SessionEvent, SessionGitStatus, SessionSummary, SessionWorktree, Todo, WorktreeInfo } from '@/protocol'
 import type { NodeEntry } from '@/stores/nodes'
 
 let seq = 0
@@ -251,4 +251,51 @@ export function enrollInfo(over: Partial<EnrollInfo> = {}): EnrollInfo {
 /** 一个清单项（`Todo`）。默认：人记的、没关闭、没有项目。 */
 export function todoItem(over: Partial<Todo> & { id: string }): Todo {
   return { title: `todo ${over.id}`, body: '', state: 'open', source: { kind: 'device', device_id: 'dev' }, unreviewed: false, created_ms: 1_000, updated_ms: 1_000, ...over }
+}
+
+export function builtinFlow(over: Partial<Flow> = {}): Flow {
+  return {
+    id: 'builtin:plan-build-review',
+    name: 'Plan, build, review',
+    format: 1,
+    builtin: true,
+    created_ms: 0,
+    updated_ms: 0,
+    bounds: { max_dispatches: 74, max_parallel: 1 },
+    roles: { planner: {}, coder: {}, reviewer: { differ_from: 'coder' } },
+    body: [
+      { kind: 'agent', id: 'plan', role: 'planner', prompt: 'Plan', outputs: { steps: { type: 'list', max_items: 12, fields: ['title', 'what', 'done_when'] } } },
+      { kind: 'gate', id: 'approve', form: 'review', of: { step: 'plan', field: 'steps' } },
+      { kind: 'map', id: 'each', max: 12, over: { step: 'approve', field: 'approved' }, body: [
+        { kind: 'loop', id: 'work', max: 3, until: { all: [] }, body: [
+          { kind: 'agent', id: 'build', role: 'coder', prompt: 'Build' },
+          { kind: 'agent', id: 'review', role: 'reviewer', prompt: 'Review' },
+        ] },
+      ] },
+      { kind: 'agent', id: 'wrap', role: 'planner', prompt: 'Final review' },
+    ],
+    ...over,
+  }
+}
+
+export function flowRun(over: Partial<FlowRun> = {}): FlowRun {
+  return {
+    id: 'r1',
+    flow_id: 'builtin:plan-build-review',
+    flow_name: 'Plan, build, review',
+    todo_id: 't1',
+    project: 'proj',
+    status: 'running',
+    roles: {},
+    limits: { max_dispatches: 74 },
+    dispatches: 0,
+    last_seq: 0,
+    started_by: { kind: 'local' },
+    started_ms: 1_000,
+    ...over,
+  }
+}
+
+export function flowExec(over: Partial<FlowExec> = {}): FlowExec {
+  return { seq: 1, node: 'plan', status: 'running', attempt: 1, at: [], started_ms: 1_000, ...over }
 }

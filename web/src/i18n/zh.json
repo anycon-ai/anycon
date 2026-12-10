@@ -204,6 +204,116 @@
     "scanApprove": "扫码批准新设备",
     "notificationSettings": "通知设置"
   },
+  "flows": {
+    "choose": "用哪个流程",
+    "single": "单次会话",
+    "runs": "流程运行",
+    "run": "流程运行",
+    "loadingTemplate": "正在读取流程模板…",
+    "templateFailed": "无法读取有效的流程模板。",
+    "worstCase_other": "这个流程最多派发 {{count}} 次。",
+    "maxDispatches": "派发上限",
+    "deadline": "截止时间",
+    "deadlineOptional": "截止时间（可选）",
+    "futureDeadline": "请选择将来的时间。",
+    "maxRange": "请输入 1 到 10000 之间的整数。",
+    "roleAgent": "{{role}}的 agent",
+    "roleModel": "{{role}}的模型",
+    "confirmPush": "我知道 {{agent}} 担任「{{role}}」时可以推送和开 PR。",
+    "worktreeRequired": "请选择能创建 worktree 的项目。",
+    "start": "开始流程",
+    "starting": "正在开始流程…",
+    "started": "流程已开始",
+    "loadingRun": "正在读取流程运行…",
+    "runLoadFailed": "无法读取流程运行。",
+    "runOffline": "连接节点后可读取流程运行。",
+    "dispatches": "已派发 {{used}} / {{limit}} 次",
+    "runDeadline": "截止于 {{time}}",
+    "autoResume": "将于 {{time}} 自动恢复",
+    "pausedByUser": "手动暂停",
+    "unknownStatus": "未知状态",
+    "unknownStep": "不支持的步骤",
+    "outline": "流程大纲",
+    "notStarted": "还没开始",
+    "loopRound": "第 {{number}} 轮",
+    "mapItem": "第 {{number}} 项",
+    "attempt": "第 {{number}} 次尝试",
+    "pause": "暂停运行",
+    "resume": "恢复运行",
+    "cancelRun": "取消运行",
+    "cancelBody": "要取消这次运行吗？已做的改动会留在运行分支上。",
+    "raiseLimit": "请输入大于 {{limit}} 且不超过 10000 的整数。",
+    "clearDeadline": "去掉截止时间",
+    "loopAction": "接下来怎么处理循环",
+    "chooseLoop": "选择一个操作",
+    "again": "再跑一轮",
+    "proceed": "离开循环，继续往下走",
+    "approveGate": "批准并继续",
+    "stopGate": "停止流程",
+    "loadingDraft": "正在读取草稿…",
+    "draftUnavailable": "无法读取草稿。",
+    "emptyDraft": "没有要执行的条目，可以批准并继续。",
+    "draftItem": "第 {{number}} 项",
+    "removeDraftItem": "移除第 {{number}} 项",
+    "removeDraft": "移除此项",
+    "draftTooLong": "每个字段最多 2 KiB。",
+    "openRun": "打开流程运行",
+    "startedSince": "运行于{{time}}开始",
+    "activeRun": "这一项已有流程在运行。",
+    "budgetUsed": "这个节点今天的流程派发次数已用完。",
+    "tooManyRuns": "这一项的流程运行已达 20 次上限。",
+    "stateChanged": "运行状态已变，操作未生效。",
+    "runStatus": {
+      "running": "运行中",
+      "waiting": "等你答复",
+      "paused": "已暂停",
+      "done": "已结束",
+      "cancelled": "已取消",
+      "unknown": "未知状态"
+    },
+    "execStatus": {
+      "running": "运行中",
+      "waiting": "等你答复",
+      "ok": "成功",
+      "failed": "失败",
+      "unknown": "未知状态"
+    },
+    "hold": {
+      "node_paused": "节点上的流程已整体暂停。",
+      "capacity": "正在等可用的会话名额。"
+    },
+    "block": {
+      "loop_other": "循环，最多 {{count}} 轮",
+      "map_other": "最多 {{count}} 项"
+    },
+    "builtin": {
+      "name": "规划、实现、审查",
+      "roles": {
+        "planner": "规划",
+        "coder": "实现",
+        "reviewer": "审查"
+      },
+      "steps": {
+        "plan": "规划",
+        "approve": "批准计划",
+        "each": "逐项执行获批条目",
+        "work": "实现与审查",
+        "build": "实现",
+        "review": "审查",
+        "wrap": "整体审查"
+      },
+      "fields": {
+        "title": "标题",
+        "what": "做什么",
+        "done_when": "怎么算做完"
+      },
+      "verdict": {
+        "achieved": "目标已达成",
+        "remaining": "还有工作未完成"
+      },
+      "gateNote": "确认这些条目后，流程会继续。"
+    }
+  },
   "inbox": {
     "title": "待处理",
     "navCount": "{{count}} 件在等",
@@ -227,6 +337,8 @@
     },
     "list": "等你处理的事",
     "kind": {
+      "flow_gate": "流程待批准",
+      "flow_pause": "流程已暂停",
       "permission": "审批",
       "plan": "计划",
       "question": "提问",

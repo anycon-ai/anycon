@@ -196,7 +196,7 @@ daemon                      hub                        新客户端
 | `node.set_enroll_password` | C→D | `{ password?, current_password? }`：设置 / 修改节点口令，`password` 省略 = 清除。少于 8 个字符 → `invalid`。经 hub 来的设备：节点已经有口令时，改 / 清除要带 `current_password`，没带 → `forbidden`（`data.field = "current_password"`，`data.reason = current_password_required`），错 → `owner_wrong_password`，连续错太多次 → `owner_backoff`（带 `data.retry_after_ms`）；节点还没有口令时可以直接设，设出来的口令 `trusted = false`。本机 socket 上的调用方（`anycon passwd`）不需要 `current_password`，设出来的口令 `trusted = true`，主人确认的失败计数清零；自报 `mcp` 的本机连接按远程处理。主人确认的失败计数和 `node.set_config` 共用（[ADR-75](decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)） |
 | `node.set_enroll_enabled` | C→D | `{ approval?, password? }`：启用 / 停用两类接入（写 `[enroll]` 配置）；口令被锁定后用 `password: true` 重新启用，解除锁定、口令接入的失败计数清零（主人确认的失败计数不清） |
 | `node.security_event` | D→C notification | `{ kind: device_enrolled \| password_failures \| password_locked \| password_changed \| settings_changed \| twin_linked \| twin_unlinked \| direct_enabled \| direct_disabled, ts_ms, by_device?, device_id?, device_name?, method?, failures?, password_set? }`（平铺字段，按 `kind` 填其中几个；`twin_linked` / `twin_unlinked` 带 `device_id` / `device_name`（那台 Twin 设备）和 `by_device`；`direct_enabled` / `direct_disabled` 带 `by_device`（本地直连转为常开 / 被关掉，§ 12）；不认识的 `kind` 读作 `unknown`）：同时发 `notify { category: security }`，两者都不发给 `twin` 种类的设备 |
-| `node.twin_link_code` | C→D | `{}` → `{ code, expires_ms }`：开一次只接受 `kind = twin` 的设备的短码配对（16 位，10 分钟，同一时间只有一个，再要一个作废旧的）。只由人调用：`twin` 设备和自报 `mcp` 的连接 → `forbidden`；`[twin] accept_links = false` → `forbidden`，`data.reason = "accept_links_off"`；没连上 hub → `unsupported`（[spec/daemon.md § 27.2](spec/daemon.md#272-建立和断开)） |
+| `node.twin_link_code` | C→D | `{}` → `{ code, expires_ms }`：开一次只接受 `kind = twin` 的设备的短码配对（16 位，10 分钟，同一时间只有一个，再要一个作废旧的）。只由人调用：`twin` 设备和自报 `mcp` 的连接 → `forbidden`；`[twin] accept_links = false` → `forbidden`，`data.reason = "accept_links_off"`；没连上 hub → `unsupported`；节点在 hub 上还没有固定身份（从没和带账号的设备配过对）→ `invalid`，`data.reason = "not_paired"`（[spec/daemon.md § 27.2](spec/daemon.md#272-建立和断开)） |
 | `node.stats` | C→D | 运行时长、连接状态、各状态会话数、磁盘占用 |
 | `node.doctor` | C→D | 诊断检查项（同 `anycon doctor --json`） |
 | `node.audit` | C→D | 本地审计日志 `{ since?, device?, limit }` |
@@ -389,7 +389,7 @@ daemon                      hub                        新客户端
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
-| `node.mirror_link_code` | C→D | A 上：`{}` → `{ code, expires_ms }`：开一次只接受 `kind = mirror` 的设备的短码配对（16 位，10 分钟，和 `node.pair_begin`、`node.twin_link_code` 共用「同时只有一个」）。只由人调用；`[mirror] source = false` → `forbidden`（[spec/daemon.md § 29.2](spec/daemon.md#292-镜像连接)） |
+| `node.mirror_link_code` | C→D | A 上：`{}` → `{ code, expires_ms }`：开一次只接受 `kind = mirror` 的设备的短码配对（16 位，10 分钟，和 `node.pair_begin`、`node.twin_link_code` 共用「同时只有一个」）。只由人调用；`[mirror] source = false` → `forbidden`；没连上 hub → `unsupported`；节点在 hub 上还没有固定身份 → `invalid`，`data.reason = "not_paired"`（[spec/daemon.md § 29.2](spec/daemon.md#292-镜像连接)） |
 | `mirror.link` | C→D | B 上：`{ code, node_id, confirm? }` → `MirrorLink { node_id, name, fingerprint, paired_ms, online, status?, device_id? }`（`device_id` 是 B 的镜像设备在 A 上登记的设备 id，A 上给这条连接设范围时用它当 `requester`；旧 daemon 不给）。经 hub 调用要带 `confirm`（B 的节点口令），本机 socket 上不用。只由人调用。成功后发 `mirror.changed` |
 | `mirror.links` | C→D | B 上：`{}` → `{ links: [MirrorLink] }`，每条带在不在线和上一次的 `mirror.status` |
 | `mirror.unlink` | C→D | B 上：`{ node_id }` → `{}`：B 忘掉这一条连接；A 上的设备记录要在 A 上吊销 |

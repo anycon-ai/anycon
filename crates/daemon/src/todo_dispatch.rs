@@ -309,15 +309,30 @@ pub async fn compute_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<T
     merged.or(Some(TodoActivity::Waiting))
 }
 
-/// 最近一次流程运行算出的 `activity`（docs/spec/daemon.md § 28.11）：`running` 是 `working`；`waiting`、`paused`
-/// 是 `waiting`；`done` 是 `review`；`cancelled` 不算。
+/// 最近一次流程运行算出的 `activity`（docs/spec/daemon.md § 28.11）：`running` 是 `working`，当前执行的会话在等审批时是
+/// `waiting`；`waiting`、`paused` 是 `waiting`；`done` 是 `review`；`cancelled` 不算。
 async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<TodoActivity> {
     use anycon_protocol::FlowRunStatus;
-    match sessions.store().flow_latest_run_status(&todo.id).await {
-        Ok(Some(FlowRunStatus::Running)) => Some(TodoActivity::Working),
-        Ok(Some(FlowRunStatus::Done)) => Some(TodoActivity::Review),
+    match sessions.store().flow_latest_run(&todo.id).await {
+        Ok(Some((run_id, FlowRunStatus::Running))) => {
+            let session = match sessions.store().flow_current_session(&run_id).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, "cannot read the current session of a flow run");
+                    None
+                }
+            };
+            let waiting = match session {
+                Some(sid) => {
+                    sessions.status_of(&sid).await.is_some_and(|(status, _)| status == SessionStatus::WaitingPermission)
+                }
+                None => false,
+            };
+            Some(if waiting { TodoActivity::Waiting } else { TodoActivity::Working })
+        }
+        Ok(Some((_, FlowRunStatus::Done))) => Some(TodoActivity::Review),
         // 取消是人的决定：不让这一项因此停在「等你」
-        Ok(Some(FlowRunStatus::Cancelled)) | Ok(None) => None,
+        Ok(Some((_, FlowRunStatus::Cancelled))) | Ok(None) => None,
         Ok(Some(_)) => Some(TodoActivity::Waiting),
         Err(e) => {
             tracing::warn!(error = %e, "cannot read the latest flow run of a todo");

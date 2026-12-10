@@ -259,7 +259,7 @@ async fn a_turn_never_rebuilds_a_missing_run_worktree() {
     drop(cell);
     f.td.restart().await;
     f.c = f.td.client("after-restart");
-    f.send(&s.id, "go").await.unwrap();
+    f.fsend(&s.id, "go").await.unwrap();
     f.wait_status(&s.id, SessionStatus::Error).await;
     assert!(!dir.exists(), "the turn did not rebuild it");
     // 失败原因是 worktree_missing，消息告诉用户怎么继续：分叉
@@ -285,7 +285,7 @@ async fn a_flow_sessions_first_turn_starts_in_the_run_worktree_and_creates_nothi
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let dir = f.repo.join(cell.row().rel_path);
     let s = flow_session(&f, &run, &todo, 1, "plan", &cell).await;
-    f.send(&s.id, "work in the run worktree").await.unwrap();
+    f.fsend(&s.id, "work in the run worktree").await.unwrap();
     f.wait_status(&s.id, SessionStatus::Idle).await;
     let spawns = f.td.fake.spawns.lock().unwrap().clone();
     assert_eq!(
@@ -362,6 +362,8 @@ async fn a_rename_reaches_a_run_worktree_no_session_holds() {
     let mut f = Fx::new().await;
     let (run, _) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
+    // 运行没结束时项目不能改名（§ 28.11），结束之后才能
+    let _: FlowRun = f.call(methods::FLOW_RUN_CANCEL, json!({ "id": run })).await.unwrap();
     let _: RenamedProject = f.call(methods::WORKSPACE_RENAME, json!({ "from": "proj", "to": "proj2" })).await.unwrap();
     let row = cell.row();
     assert_eq!(row.project, "proj2");
@@ -387,7 +389,7 @@ async fn remove_worktree_waits_for_the_run_and_marks_a_referenced_row_removed() 
     // 运行结束，但会话有 turn 在跑
     let mut c = f.td.local_cli_client();
     let _: FlowRun = c.call(&f.td, methods::FLOW_RUN_CANCEL, json!({ "id": run })).await.unwrap();
-    f.send(&s.id, "hold on please").await.unwrap();
+    f.fsend(&s.id, "hold on please").await.unwrap();
     f.wait_status(&s.id, SessionStatus::Running).await;
     let e =
         f.call::<Empty>(methods::WORKSPACE_REMOVE_WORKTREE, json!({ "id": row.id, "force": true })).await.unwrap_err();
@@ -490,7 +492,7 @@ async fn a_queued_session_holding_the_run_worktree_keeps_it_from_being_removed()
     // 另一个会话占着唯一的名额；流程会话的消息排队，还没有 turn、没有进程
     let hog = f.create(Some("proj"), Some("hold on please"), None).await.unwrap();
     f.wait_status(&hog.id, SessionStatus::Running).await;
-    f.send(&s.id, "wait for a slot").await.unwrap();
+    f.fsend(&s.id, "wait for a slot").await.unwrap();
     let queued = f.get(&s.id).await;
     assert_eq!(queued.status, SessionStatus::Queued);
     let e =
@@ -683,7 +685,7 @@ async fn a_turn_on_a_run_worktree_that_was_never_built_fails_instead_of_building
     f.td.restart().await;
     f.c = f.td.client("after-restart");
     let cell = f.td.ctx.sessions.wt_cell(row.clone());
-    f.send(&s.id, "go").await.unwrap();
+    f.fsend(&s.id, "go").await.unwrap();
     f.wait_status(&s.id, SessionStatus::Error).await;
     assert_eq!(cell.row().state, WorktreeState::Failed);
     assert!(!f.repo.join(&row.rel_path).exists(), "nothing was created");

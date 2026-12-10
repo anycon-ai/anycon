@@ -66,6 +66,11 @@ pub struct RunDetail {
     pub definition: String,
 }
 
+/// 运行还没结束（`running` / `waiting` / `paused`）。
+pub fn run_unfinished(s: FlowRunStatus) -> bool {
+    matches!(s, FlowRunStatus::Running | FlowRunStatus::Waiting | FlowRunStatus::Paused)
+}
+
 pub fn status_str(s: FlowRunStatus) -> &'static str {
     match s {
         FlowRunStatus::Running => "running",
@@ -294,13 +299,53 @@ impl Store {
         }
     }
 
-    /// 这一项最近一次运行的状态（`activity` 用）。
-    pub async fn flow_latest_run_status(&self, todo_id: &str) -> Result<Option<FlowRunStatus>, StoreError> {
-        let r = sqlx::query("SELECT status FROM flow_runs WHERE todo_id = ? ORDER BY started_ms DESC, id DESC LIMIT 1")
-            .bind(todo_id)
+    /// 运行的状态和当前执行（`status = 'running'` 的那条，至多一条）的 `seq`；运行不存在返回 `None`。
+    /// 会话上的运行护栏（docs/spec/daemon.md § 28.11）在会话锁里只做这一次读。
+    pub async fn flow_session_state(&self, run_id: &str) -> Result<Option<(FlowRunStatus, Option<u64>)>, StoreError> {
+        let r = sqlx::query(
+            "SELECT status, (SELECT seq FROM flow_execs WHERE run_id = flow_runs.id AND status = 'running') \
+             FROM flow_runs WHERE id = ?",
+        )
+        .bind(run_id)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(r.map(|r| (parse_status(&r.get::<String, _>(0)), r.get::<Option<i64>, _>(1).map(|v| v as u64))))
+    }
+
+    /// 运行的状态和结束时间（`finished_ms`，没结束是 `None`）；运行不存在返回 `None`。
+    pub async fn flow_run_end(&self, run_id: &str) -> Result<Option<(FlowRunStatus, Option<u64>)>, StoreError> {
+        let r = sqlx::query("SELECT status, finished_ms FROM flow_runs WHERE id = ?")
+            .bind(run_id)
             .fetch_optional(self.pool())
             .await?;
-        Ok(r.map(|r| parse_status(&r.get::<String, _>(0))))
+        Ok(r.map(|r| (parse_status(&r.get::<String, _>(0)), r.get::<Option<i64>, _>(1).map(|v| v as u64))))
+    }
+
+    /// 这一项最近一次运行的 id 和状态（`activity` 用）。
+    pub async fn flow_latest_run(&self, todo_id: &str) -> Result<Option<(String, FlowRunStatus)>, StoreError> {
+        let r =
+            sqlx::query("SELECT id, status FROM flow_runs WHERE todo_id = ? ORDER BY started_ms DESC, id DESC LIMIT 1")
+                .bind(todo_id)
+                .fetch_optional(self.pool())
+                .await?;
+        Ok(r.map(|r| (r.get::<String, _>(0), parse_status(&r.get::<String, _>(1)))))
+    }
+
+    /// 运行当前执行（`status = 'running'`）用的会话 id。
+    pub async fn flow_current_session(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        let r = sqlx::query("SELECT session_id FROM flow_execs WHERE run_id = ? AND status = 'running'")
+            .bind(run_id)
+            .fetch_optional(self.pool())
+            .await?;
+        Ok(r.and_then(|r| r.get::<Option<String>, _>(0)))
+    }
+
+    /// 没结束的运行（`running` / `waiting` / `paused`）用着的项目名：这些项目不能改名、解除关联或移进回收站。
+    pub async fn flow_active_projects(&self) -> Result<Vec<String>, StoreError> {
+        let rows = sqlx::query("SELECT DISTINCT project FROM flow_runs WHERE status IN ('running','waiting','paused')")
+            .fetch_all(self.pool())
+            .await?;
+        Ok(rows.iter().map(|r| r.get::<String, _>(0)).collect())
     }
 
     /// 所有运行里最大的 `started_ms`：新运行的开始时间要比它大，所有运行的开始时间因此严格递增。

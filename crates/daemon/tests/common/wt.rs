@@ -166,3 +166,18 @@ impl Fx {
         self.wait_status(&s.id, SessionStatus::Idle).await
     }
 }
+
+/// 没有调度器的运行里，会话没有「当前执行」，人发的消息会被运行的护栏拦下：像调度器那样以会话所属的运行的身份发
+/// （`Caller::flow(<运行 id>)`，docs/spec/daemon.md § 28.11）。
+pub trait FlowSend {
+    async fn fsend(&mut self, sid: &str, text: &str) -> Result<SessionSendResult, RpcError>;
+}
+
+impl FlowSend for Fx {
+    async fn fsend(&mut self, sid: &str, text: &str) -> Result<SessionSendResult, RpcError> {
+        let run = self.td.ctx.sessions.get_summary(sid).await?.flow_run.map(|f| f.run_id).unwrap_or_default();
+        let p =
+            SessionSendParams { session_id: sid.into(), message_id: uuid(), content: text.into(), attachments: vec![] };
+        self.td.ctx.sessions.send(&anycon_daemon::clients::Caller::flow(&run), p).await
+    }
+}

@@ -905,6 +905,7 @@ impl Sessions {
             if st.deleted {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
             }
+            self.flow_guard(&st, super::FlowSessionOp::SyncBase, None).await?;
             // 已归档的会话不能同步（所有会话，先 `unarchive`）
             if st.row.archived {
                 return Err(archived_error());
@@ -1594,14 +1595,7 @@ impl Sessions {
             .flow_run_base(&run_id)
             .await
             .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
-            .is_some_and(|r| {
-                matches!(
-                    r.status,
-                    anycon_protocol::FlowRunStatus::Running
-                        | anycon_protocol::FlowRunStatus::Waiting
-                        | anycon_protocol::FlowRunStatus::Paused
-                )
-            });
+            .is_some_and(|r| crate::flows::run_store::run_unfinished(r.status));
         if unfinished {
             return Err(err_reason(
                 ErrorCode::Busy,
@@ -1759,6 +1753,10 @@ impl Sessions {
                     | SessionStatus::WaitingPermission
             );
             if st.deleted || st.row.archived || st.turn.is_some() || busy || st.wt_busy().is_some() {
+                continue;
+            }
+            // 运行里的会话：worktree 归运行，会话也不由 PR 状态归档（§ 28.11）
+            if st.row.flow_run.is_some() {
                 continue;
             }
             if !archive_on && !twin_targets.contains_key(&st.row.id) {

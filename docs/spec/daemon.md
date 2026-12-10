@@ -3125,15 +3125,17 @@ End your final message with one fenced block in exactly this form, with the valu
 
 - **一个 worktree 里同一时刻只有一个 turn**。运行的 worktree 上已有 turn 在跑、或者 daemon 正在提交时，别的会话要开的 turn 进 `queued`，等它结束。这是 § 7.2 之外的又一个排队条件；agent 自己开的 turn 拦不住，靠执行结束之后收掉进程来避免（§ 28.8）。
 - 运行没结束时，下面这些调用 → `busy`（`data.reason = "flow_run"`）：往不是当前执行的会话里 `session.send`；对运行的任何会话 `session.set_settings`、`session.restart`；归档或删除当前执行的会话（`session.archive`、`session.delete`）。当前执行的会话照常收消息，算人接手（§ 28.8）。运行结束之后，它的会话和普通会话一样（比如让最后一个会话提交、开 PR）。
+- 运行没结束时，对运行的会话答复 `mode_change` 或 `plan` 的权限请求，如果会把它切到危险模式（同 § 28.6 和 `flow.start` 的判断）→ `invalid`（`data.reason = "flow_run"`）：请求仍挂着，人可以选别的选项。切到非危险模式照常，那是 agent 自己流程的一部分。
 - `session.sync_base` 和 `session.rewind` 对运行的会话一直是 `invalid`（`data.reason = "flow_run"`）：这个 worktree 的历史是运行按步骤记下的，不能从某一个会话里改写。`session.diff` 和 `session.git_status` 照常，看到的是 worktree 此刻的样子；验收看最后一个会话的 `session.diff`。`session.fork` 照常，分叉出去的会话在它自己的 worktree 里，不属于这次运行。
 - `session.archive` 和 `session.delete` 的 worktree 处置参数不起作用：worktree 归运行，不随某个会话处置。
+- PR 自动归档（`worktree.auto_archive_on_pr_close`）跳过运行的会话：worktree 归运行，会话也不由 PR 的状态决定。
 - 不记进这一项的 `result`（§ 22.4）：每一步的结果在执行记录的 `report` 和 `outputs` 里。
 
-**运行的 worktree**：`WorktreeInfo` 多一个 `run_id?`。运行没结束时 `workspace.remove_worktree` → `busy`（`data.reason = "flow_run"`）。结束之后它留在原地，在节点设置里清理；运行里的会话仍然指着它（人可能还要接着用最后一个会话），所以删除时这些会话都算它的主人：有会话在跑 turn、在排队、有积压的消息或有 agent 进程 → `busy`；删掉之后记录标成 `removed`，不删记录，最后一个指着它的会话被删掉时一起删。运行记录被删之后同样。
+**运行的 worktree**：`WorktreeInfo` 多一个 `run_id?`。运行没结束时 `workspace.remove_worktree` → `busy`（`data.reason = "flow_run"`）。运行没结束时，它用着的项目也不能改名、解除关联或移进回收站（`workspace.rename`、`workspace.unlink`、`workspace.trash`）→ `busy`（`data.reason = "flow_run"`）：worktree 和会话都在项目目录里。结束之后它留在原地，在节点设置里清理；运行里的会话仍然指着它（人可能还要接着用最后一个会话），所以删除时这些会话都算它的主人：有会话在跑 turn、在排队、有积压的消息或有 agent 进程 → `busy`；删掉之后记录标成 `removed`，不删记录，最后一个指着它的会话被删掉时一起删。运行记录被删之后同样。
 
 **通知**（§ 14）：
 
-- 运行里的会话不发 `turn_finished`、`session_idle` 和 `error`：每一步都发会淹没别的通知。`permission_requested` 照常发。
+- 运行没结束时，运行里的会话不发 `turn_finished`、`session_idle` 和 `error`：每一步都发会淹没别的通知。`permission_requested` 照常发；人明确标的 `follow_up` 也照常提醒。运行结束之后，这些会话和普通会话一样发通知；但运行没结束时开始的 idle 不会补发 `session_idle`（否则每一步的会话在运行结束时一起提醒），只有运行结束之后才开始的 idle（人往会话里发了消息之后）照常提醒。
 - 运行进入 `waiting`，或者暂停并且要人处理（`user` 和带着 `resume_at_ms` 的 `usage_limit` 除外），发一次新类别 `flow_waiting`。沿用 `notify` 的外壳，`session_id = "todo_<todo_id>"`（和 `twin_question` 同一个表示法，§ 26.5），`detail` 为空：流程名、步骤和原因都不进明文信封，在线的客户端从 `flow.run_changed` 取。
 - 运行 `done`：对最后一条 `agent` 执行的会话发一次 `turn_finished`，客户端照 § 22.3 的做法显示成「做完了，等你验收」。
 - hub 要认 `flow_waiting` 这个类别词（缺省推送开、邮件关，[hub.md § 6.3](hub.md#63-偏好)），实现时一起改。hub 只识别类别词，不解析任何内容。还没升级的 hub 解不了带这个类别的 `notify`，会把它丢掉：推送发不出去，在线的客户端不受影响。所以 hub 要先于 daemon 升级。

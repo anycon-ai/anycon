@@ -455,6 +455,10 @@ impl Rpc {
             }
             methods::WORKSPACE_UNLINK => {
                 let p: WorkspaceNameParams = params(p)?;
+                // 不是关联项目的 `invalid` 在 `Workspace::unlink` 里，先于运行的占用判断：这里只对关联项目查
+                if c.workspace.is_linked(&p.name) {
+                    c.sessions.check_project_free_of_runs(&p.name).await?;
+                }
                 // 「是不是关联项目」「有没有运行中的会话」「删除登记」在 Workspace 的同一把锁里
                 let sessions = c.sessions.clone();
                 let (name, path) =
@@ -473,6 +477,7 @@ impl Rpc {
                 let p: WorkspaceNameParams = params(p)?;
                 // 关联的目录永远不移动、不删除：先于 busy 检查，给出明确的 invalid
                 c.workspace.ensure_not_linked_for_trash(&p.name)?;
+                c.sessions.check_project_free_of_runs(&p.name).await?;
                 if c.sessions.project_busy(&p.name).await {
                     return Err(err(ErrorCode::Busy, "the project has running sessions"));
                 }

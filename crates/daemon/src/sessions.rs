@@ -360,6 +360,18 @@ pub enum RetireSkip {
     NoResume,
 }
 
+/// 运行里的会话上受限的操作（[`Sessions::flow_guard`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlowSessionOp {
+    Send,
+    SetSettings,
+    Restart,
+    Archive,
+    Delete,
+    SyncBase,
+    Rewind,
+}
+
 /// 会话上正在进行的 worktree 操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WtBusy {
@@ -1117,14 +1129,7 @@ impl Sessions {
             .flow_run_base(&link.run_id)
             .await
             .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
-            .is_some_and(|r| {
-                matches!(
-                    r.status,
-                    anycon_protocol::FlowRunStatus::Running
-                        | anycon_protocol::FlowRunStatus::Waiting
-                        | anycon_protocol::FlowRunStatus::Paused
-                )
-            });
+            .is_some_and(|r| crate::flows::run_store::run_unfinished(r.status));
         if !unfinished {
             return Err(err(ErrorCode::Invalid, "the run has finished"));
         }
@@ -1618,6 +1623,8 @@ impl Sessions {
         if content.is_empty() && attachments.is_empty() {
             return Err(err(ErrorCode::Invalid, "content is empty"));
         }
+        // 运行替自己的会话发的消息（调度）不受限（`flow_guard` 认请求方）；人往运行里别的会话发 → busy（§ 28.11）
+        self.flow_guard(st, FlowSessionOp::Send, Some(caller)).await?;
         check_fork_start(st)?;
         // 已归档的会话不能直接发消息（所有会话，ADR-34 修订）：归档时 worktree 可能已经删掉或保留着未提交的改动，
         // 归档状态下跑 turn 会绕开目录复核。先 `unarchive`
@@ -2080,6 +2087,92 @@ impl Sessions {
             grace
         } else {
             grace.min(idle_timeout)
+        }
+    }
+
+    // ============================================================ 运行里的会话的护栏
+
+    /// 运行没结束时这个会话是否被运行占着：`None` 是普通会话；`Some(false)` 是运行的会话、运行已经结束（或记录已不在）；
+    /// `Some(true)` 是运行没结束。只做一次库读，会话锁里调用。
+    async fn flow_unfinished(&self, st: &St) -> RpcResult<Option<bool>> {
+        let Some(f) = &st.row.flow_run else { return Ok(None) };
+        let state =
+            self.d.store.flow_session_state(&f.run_id).await.map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+        Ok(Some(state.is_some_and(|(status, _)| crate::flows::run_store::run_unfinished(status))))
+    }
+
+    /// 运行里的会话上的限制（docs/spec/daemon.md § 28.11）；只管有 `flow_run_id` 的会话，普通会话直接放行。
+    /// 在会话锁里调用，只读一次库，不取别的锁。
+    ///
+    /// `caller` 是运行自己（`Caller::flow`，`device_id` 等于会话所属运行的 id）时，`Send` 和 `Delete` 不受限：调度器靠它给
+    /// 步骤发消息、在回滚时删掉刚建出来的当前会话。别的运行的 `Caller::flow` 不算。没有请求方的入口（`set_archived`）传 `None`。
+    ///
+    /// 调度器要关上的竞态：`Send` 的判断读的是库里的「当前执行」，读和发消息都在会话 N 的锁里。人的 `send` 恰好在调度器把执行 N
+    /// 写成 `ok` 之前拿到 N 的锁，仍会通过。所以调度器必须在**持有那个会话的锁**时写这条执行 `running` 到终态的变化
+    /// （清单 → 会话的加锁顺序允许这样做）；或者写完之后再查一遍有没有用户消息，有就算 `taken_over`。
+    async fn flow_guard(&self, st: &St, op: FlowSessionOp, caller: Option<&Caller>) -> RpcResult<()> {
+        let Some(f) = &st.row.flow_run else { return Ok(()) };
+        // worktree 的历史是运行按步骤记下的，不能从某一个会话里改写：不论运行结束没有
+        if matches!(op, FlowSessionOp::SyncBase | FlowSessionOp::Rewind) {
+            return Err(crate::worktree::err_reason(
+                ErrorCode::Invalid,
+                "the worktree belongs to a flow run; its history cannot be rewritten from one session",
+                "flow_run",
+            ));
+        }
+        if matches!(op, FlowSessionOp::Send | FlowSessionOp::Delete)
+            && caller.is_some_and(|c| c.is_flow() && c.device_id == f.run_id)
+        {
+            return Ok(());
+        }
+        let state =
+            self.d.store.flow_session_state(&f.run_id).await.map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+        let Some((status, current)) = state else { return Ok(()) };
+        if !crate::flows::run_store::run_unfinished(status) {
+            return Ok(());
+        }
+        let is_current = current == Some(f.seq);
+        let blocked = match op {
+            FlowSessionOp::Send => !is_current,
+            FlowSessionOp::Archive | FlowSessionOp::Delete => is_current,
+            FlowSessionOp::SetSettings | FlowSessionOp::Restart => true,
+            FlowSessionOp::SyncBase | FlowSessionOp::Rewind => false,
+        };
+        if blocked {
+            return Err(crate::worktree::err_reason(
+                ErrorCode::Busy,
+                "the session belongs to a flow run that has not finished",
+                "flow_run",
+            ));
+        }
+        Ok(())
+    }
+
+    /// 通知用：运行没结束的会话不发 `turn_finished`、`error`（§ 28.11）。读不出来按没结束算，记一条警告。
+    async fn flow_silenced(&self, st: &St) -> bool {
+        match self.flow_unfinished(st).await {
+            Ok(u) => u == Some(true),
+            Err(e) => {
+                tracing::warn!(session = %st.row.id, error = %e.message, "cannot read the state of a flow run; keeping its notifications quiet");
+                true
+            }
+        }
+    }
+
+    /// 这段 idle 要不要作废（不发 `session_idle`）：它在运行没结束时开始的，就永远不发——运行结束之后一口气补发每一步的
+    /// 会话会淹没通知。只有运行结束之后才开始的 idle（通常是人往会话里发了消息）照常提醒。`idle_start_ms` 是这段 idle
+    /// 开始的墙钟时间。每段 idle 只读一次库。读不出来按作废算，记一条警告。
+    async fn flow_idle_void(&self, st: &St, idle_start_ms: u64) -> bool {
+        let Some(f) = &st.row.flow_run else { return false };
+        match self.d.store.flow_run_end(&f.run_id).await {
+            Ok(Some((status, finished_ms))) => {
+                crate::flows::run_store::run_unfinished(status) || finished_ms.is_none_or(|m| m > idle_start_ms)
+            }
+            Ok(None) => false,
+            Err(e) => {
+                tracing::warn!(session = %st.row.id, error = %e, "cannot read the end of a flow run; dropping its idle reminder");
+                true
+            }
         }
     }
 
@@ -2679,6 +2772,10 @@ impl Sessions {
     /// 再发一条带 `follow_up_fired` 的 `session.changed`（客户端据此弹前台 toast）。通知被去重挡掉时标记照样清。
     async fn notify_turn_finished(self: &Arc<Self>, st: &mut St) {
         let follow_up = st.row.follow_up;
+        // 运行没结束时，运行里的会话不发 `turn_finished`（每一步都发会淹没别的通知）；人明确标的 `follow_up` 照发（§ 28.11）
+        if !follow_up && self.flow_silenced(st).await {
+            return;
+        }
         self.d.notifier.turn_finished(&st.row.id, follow_up);
         if follow_up {
             st.row.follow_up = false;
@@ -2691,6 +2788,10 @@ impl Sessions {
 
     /// 会话出错：发 `error` 通知。这一轮已经结束，出错有自己的通知，所以顺带清掉 `follow_up`（不带 `follow_up_fired`）。
     async fn notify_error(self: &Arc<Self>, st: &mut St) {
+        // 运行没结束时运行里的会话不发 `error`；人标了 `follow_up` 的会话照发，和普通会话一样顺带清掉标记
+        if !st.row.follow_up && self.flow_silenced(st).await {
+            return;
+        }
         self.d.notifier.error(&st.row.id);
         if st.row.follow_up {
             st.row.follow_up = false;
@@ -2768,7 +2869,8 @@ impl Sessions {
         st.row.usage.turns += 1;
         // 从清单派出的会话：这一轮结束了，把 agent 的最后一段话交给清单（§ 22.4）。时机和 `turn_finished` 一样：
         // 正常结束的一轮在后台任务还在跑时推迟，到推迟的通知发出（或作废）时一起交；取消、出错的立即交
-        if st.row.todo_id.is_some() {
+        // 运行里的会话不记这一项的 `result`：每一步的结果在执行记录里（§ 22.4、§ 28.11）
+        if st.row.todo_id.is_some() && st.row.flow_run.is_none() {
             let (text, truncated) = st.last_text.take();
             st.pending_results.push(crate::todo_dispatch::PendingResult { turn: turn_id, text, truncated });
             // 在结果记进「经过」之前，这一项的 `activity` 算 `working`（§ 22.3）
@@ -3135,7 +3237,7 @@ impl Sessions {
                     st.text_buf_seq = st.row.last_seq + 1;
                 }
                 st.text_buf.push_str(&text);
-                if st.row.todo_id.is_some() {
+                if st.row.todo_id.is_some() && st.row.flow_run.is_none() {
                     st.last_text.push(&text);
                 }
                 let flush = st.text_buf.len() >= FTS_FLUSH_BYTES;
@@ -3703,6 +3805,17 @@ impl Sessions {
                     &info,
                     &SessionSettings { mode: Some(mode.clone()), ..Default::default() },
                 )?;
+                // 运行没结束时，运行的会话不能经由答复切到危险模式（绕过 `set_settings` 的限制和 § 28.6）；请求仍挂着，
+                // 人可以选别的选项
+                if self.d.agents.is_dangerous_mode(&st.row.agent, &info, mode)
+                    && self.flow_unfinished(&st).await?.unwrap_or(false)
+                {
+                    return Err(crate::worktree::err_reason(
+                        ErrorCode::Invalid,
+                        "a flow run that has not finished cannot switch its session to a dangerous mode",
+                        "flow_run",
+                    ));
+                }
                 if st.row.settings.mode.as_deref() != Some(mode.as_str()) {
                     let mut s = st.row.settings.clone();
                     s.mode = Some(mode.clone());
@@ -3873,6 +3986,7 @@ impl Sessions {
     ) -> RpcResult<(SessionSetSettingsResult, bool)> {
         let sess = self.get(&p.session_id)?;
         let mut st = sess.st.lock().await;
+        self.flow_guard(&st, FlowSessionOp::SetSettings, None).await?;
         if st.wt_busy() == Some(WtBusy::Rewinding) {
             return Err(err(ErrorCode::Busy, "the session is rewinding"));
         }
@@ -3935,6 +4049,7 @@ impl Sessions {
         let sess = self.get(session_id)?;
         let closing = {
             let mut st = sess.st.lock().await;
+            self.flow_guard(&st, FlowSessionOp::Restart, None).await?;
             check_fork_start(&st)?;
             st.scratch_copy_idle()?;
             self.deny_all(&mut st, "session restarted").await;
@@ -4048,6 +4163,9 @@ impl Sessions {
     pub async fn set_archived(self: &Arc<Self>, session_id: &str, archived: bool) -> RpcResult<()> {
         let sess = self.get(session_id)?;
         let mut st = sess.st.lock().await;
+        if archived {
+            self.flow_guard(&st, FlowSessionOp::Archive, None).await?;
+        }
         st.scratch_copy_idle()?;
         // spec § 7.1：queued / starting / running / waiting_permission 时不能归档（先停止或答复）：归档状态下不跑 turn
         if archived
@@ -4100,6 +4218,7 @@ impl Sessions {
             if st.deleted {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
             }
+            self.flow_guard(&st, FlowSessionOp::Delete, Some(caller)).await?;
             st.scratch_copy_idle()?;
             if matches!(st.wt_busy(), Some(WtBusy::Syncing | WtBusy::Archiving | WtBusy::Renaming)) {
                 return Err(err(ErrorCode::Busy, "the session's worktree is busy; try again in a moment"));
@@ -4416,7 +4535,28 @@ impl Sessions {
         (c, procs)
     }
 
-    /// 项目上是否有进行中 / 活着进程 / 正在跑 git 操作的会话（改名、回收前的保护）。
+    /// 项目被没结束的流程运行用着时 → `busy`（`data.reason = "flow_run"`）（§ 28.11）：运行的 worktree 和它的会话都在项目里。
+    /// 改名、解除关联和移进回收站各在自己的 invalid 检查之后调一次；库读失败按用着算。
+    pub async fn check_project_free_of_runs(&self, project: &str) -> RpcResult<()> {
+        let used = match self.d.store.flow_active_projects().await {
+            Ok(list) => list.iter().any(|p| self.d.workspace.same_project_name(p, project)),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read the projects of unfinished flow runs");
+                true
+            }
+        };
+        if used {
+            return Err(crate::worktree::err_reason(
+                ErrorCode::Busy,
+                "a flow run that has not finished uses the project",
+                "flow_run",
+            ));
+        }
+        Ok(())
+    }
+
+    /// 项目上是否有进行中 / 活着进程 / 正在跑 git 操作的会话（回收前的保护）。没结束的流程运行用着项目另由
+    /// [`Sessions::check_project_free_of_runs`] 查。
     pub async fn project_busy(&self, project: &str) -> bool {
         for s in self.all() {
             let st = s.st.lock().await;
@@ -4458,7 +4598,8 @@ impl Sessions {
         out
     }
 
-    /// 项目上有没有进行中（queued / starting / running / waiting_permission）的会话（解除关联前的保护）。
+    /// 项目上有没有进行中（queued / starting / running / waiting_permission）的会话（解除关联前的保护）。没结束的流程运行用着项目另由
+    /// [`Sessions::check_project_free_of_runs`] 查。
     pub async fn project_running(&self, project: &str) -> bool {
         for s in self.all() {
             let st = s.st.lock().await;
@@ -4521,10 +4662,11 @@ impl Sessions {
         }
     }
 
-    /// 项目改名之前（`workspace.rename`）：检查项目里没有 turn / 进程 / 排队 / git 操作在跑（和 [`Sessions::project_busy`]
+    /// 项目改名之前（`workspace.rename`）：项目没被没结束的流程运行用着（[`Sessions::check_project_free_of_runs`]），并且检查项目里没有 turn / 进程 / 排队 / git 操作在跑（和 [`Sessions::project_busy`]
     /// 一样，但检查和标记是一个整体，之后才开始的 turn 进不来），并给项目里有 worktree 的会话标 `WtBusy::Renaming`。
     /// 返回被标的 worktree id（同一个 worktree 只标一次）；之后必须调 [`Sessions::finish_project_rename`]（改名成功）或 [`Sessions::abort_project_rename`]（失败）。
     pub async fn begin_project_rename(&self, project: &str) -> RpcResult<Vec<String>> {
+        self.check_project_free_of_runs(project).await?;
         // 检查要看每个会话自己的 turn / 进程 / 排队，且检查和标记必须在同一把会话锁里（之后才开始的 turn 进不来），
         // 所以这里仍然逐会话走；只是标记落在 worktree 的共享对象上（同一个对象只标一次，别的会话看到我们自己标的不算忙）
         let mut marked: Vec<Arc<wt_cell::WtCell>> = Vec::new();
@@ -4812,8 +4954,12 @@ impl Sessions {
                         && !idle_after.is_zero()
                         && since.elapsed() >= idle_after
                     {
+                        // 运行没结束时开始的 idle 永远不发（`flow_idle_void`）；两种情况这段 idle 都只处理一次
                         st.idle_notified = true;
-                        self.d.notifier.session_idle(&st.row.id);
+                        let idle_start_ms = now_ms().saturating_sub(since.elapsed().as_millis() as u64);
+                        if !self.flow_idle_void(&st, idle_start_ms).await {
+                            self.d.notifier.session_idle(&st.row.id);
+                        }
                     }
                 }
             }

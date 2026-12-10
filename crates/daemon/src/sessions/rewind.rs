@@ -137,6 +137,7 @@ impl Sessions {
     pub(crate) async fn rewind_check(&self, p: SessionRewindCheckParams) -> RpcResult<SessionRewindCheckResult> {
         let session = self.get(&p.session_id)?;
         let st = session.st.lock().await;
+        self.flow_guard(&st, super::FlowSessionOp::Rewind, None).await?;
         let target = self.rewind_target(&st, &p.message_id).await?;
         let info = self.d.agents.info(&st.row.agent);
         let adapter = self.d.agents.adapter(&st.row.agent);
@@ -189,6 +190,7 @@ impl Sessions {
             if st.deleted {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
             }
+            self.flow_guard(&st, super::FlowSessionOp::Rewind, None).await?;
             if busy(&st) {
                 return Err(reason_error(ErrorCode::Busy, "busy", "the session is busy"));
             }

@@ -15,6 +15,15 @@ use anycon_protocol::*;
 use common::wt::*;
 use serde_json::{json, Value};
 
+/// 把运行标成已结束：没结束的运行里，会话不能 `restart`（§ 28.11），这些测试要重启会话。
+async fn finish_run(f: &Fx, run: &str) {
+    sqlx::query("UPDATE flow_runs SET status = 'done' WHERE id = ?")
+        .bind(run)
+        .execute(f.td.ctx.store.pool())
+        .await
+        .unwrap();
+}
+
 const BUILTIN: &str = "builtin:plan-build-review";
 
 fn roles_ok() -> Value {
@@ -91,11 +100,11 @@ async fn a_second_session_on_the_run_worktree_queues_until_the_first_turn_ends()
     let mut f = Fx::new().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
     assert_eq!(cell.turn_owner().as_deref(), Some(a.as_str()));
     // B 的消息被收下，但排队：没有 turn、没有进程
-    let r = f.send(b, "hold b").await.unwrap();
+    let r = f.fsend(b, "hold b").await.unwrap();
     assert!(r.queued && r.turn_id.is_none(), "{r:?}");
     f.wait_status(b, SessionStatus::Queued).await;
     assert_eq!(cell.turn_waiters(), [b.as_str()]);
@@ -118,11 +127,11 @@ async fn three_sessions_take_turns_in_arrival_order() {
     let mut f = Fx::new().await;
     let (_run, cell, s) = setup(&f, 3).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
-    f.send(c, "hold c").await.unwrap();
+    f.fsend(c, "hold c").await.unwrap();
     f.wait_status(c, SessionStatus::Queued).await;
     assert_eq!(cell.turn_waiters(), [b.as_str(), c.as_str()]);
     handle(&f, 0).await.release();
@@ -138,7 +147,7 @@ async fn three_sessions_take_turns_in_arrival_order() {
 
 /// 之后一条新消息立刻开始（没有谁还占着所有权）。
 async fn assert_new_send_starts_at_once(f: &mut Fx, cell: &WtCell, sid: &str) {
-    let r = f.send(sid, "quick").await.unwrap();
+    let r = f.fsend(sid, "quick").await.unwrap();
     assert!(r.turn_id.is_some(), "the turn started at once: {r:?}");
     f.wait_status(sid, SessionStatus::Idle).await;
     assert_eq!((cell.turn_owner(), cell.turn_waiters()), (None, vec![]));
@@ -149,11 +158,11 @@ async fn cancelling_a_waiting_session_removes_it_from_the_queue() {
     let mut f = Fx::new().await;
     let (_run, cell, s) = setup(&f, 3).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
-    f.send(c, "hold c").await.unwrap();
+    f.fsend(c, "hold c").await.unwrap();
     f.wait_status(c, SessionStatus::Queued).await;
     f.call::<Empty>(methods::SESSION_CANCEL, json!({ "session_id": b })).await.unwrap();
     f.wait_status(b, SessionStatus::Idle).await;
@@ -173,11 +182,11 @@ async fn deleting_a_waiting_session_removes_it_from_the_queue() {
     let mut f = Fx::new().await;
     let (_run, cell, s) = setup(&f, 3).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
-    f.send(c, "hold c").await.unwrap();
+    f.fsend(c, "hold c").await.unwrap();
     f.wait_status(c, SessionStatus::Queued).await;
     f.call::<Empty>(methods::SESSION_DELETE, json!({ "session_id": b })).await.unwrap();
     assert_eq!(cell.turn_waiters(), [c.as_str()]);
@@ -195,9 +204,9 @@ async fn deleting_the_owner_hands_the_worktree_to_the_waiter() {
     let mut f = Fx::new().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     f.call::<Empty>(methods::SESSION_DELETE, json!({ "session_id": a })).await.unwrap();
     f.wait_status(b, SessionStatus::Running).await;
@@ -211,13 +220,14 @@ async fn deleting_the_owner_hands_the_worktree_to_the_waiter() {
 #[tokio::test]
 async fn cancelling_the_owner_hands_over_and_a_restarted_waiter_leaves_the_queue() {
     let mut f = Fx::new().await;
-    let (_run, cell, s) = setup(&f, 3).await;
+    let (run, cell, s) = setup(&f, 3).await;
+    finish_run(&f, &run).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
-    f.send(c, "hold c").await.unwrap();
+    f.fsend(c, "hold c").await.unwrap();
     f.wait_status(c, SessionStatus::Queued).await;
     f.call::<Empty>(methods::SESSION_RESTART, json!({ "session_id": b })).await.unwrap();
     f.wait_status(b, SessionStatus::Idle).await;
@@ -237,7 +247,7 @@ async fn daemon_git_work_blocks_turns_and_hands_the_worktree_over_when_done() {
     let (a, b) = (&s[0].id, &s[1].id);
     let sessions = f.td.ctx.sessions.clone();
     // 有 turn 在跑：占不到
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
     assert!(!sessions.wt_begin_git(&cell, WtBusy::Committing));
     assert_eq!(cell.busy(), None);
@@ -247,7 +257,7 @@ async fn daemon_git_work_blocks_turns_and_hands_the_worktree_over_when_done() {
     assert!(sessions.wt_begin_git(&cell, WtBusy::Committing));
     assert!(!sessions.wt_begin_git(&cell, WtBusy::Committing));
     // 占着期间 send 被收下、排队
-    let r = f.send(b, "hold b").await.unwrap();
+    let r = f.fsend(b, "hold b").await.unwrap();
     assert!(r.queued && r.turn_id.is_none(), "{r:?}");
     f.wait_status(b, SessionStatus::Queued).await;
     assert_eq!(cell.turn_waiters(), [b.as_str()]);
@@ -273,7 +283,7 @@ async fn a_status_change_of_a_run_session_wakes_its_run_and_leaving_a_slot_state
     let sig = f.td.ctx.sessions.flow_signal().clone();
     sig.drain();
     // 没有运行在等名额：容量信号什么也不做
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
     assert_eq!(sig.drain(), (vec![run.clone()], false));
     sig.raise_held();
@@ -342,12 +352,12 @@ async fn flow_view_a_running_turn_and_a_queued_waiter_are_each_busy_on_their_own
     assert!(sessions.flow_view("no-such-session").await.is_none());
     let v = sessions.flow_view(a).await.unwrap();
     assert_eq!((v.busy, v.turn_running, v.background_tasks, v.archived), (false, false, 0, false));
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
     let v = sessions.flow_view(a).await.unwrap();
     assert_eq!((v.status, v.busy, v.turn_running), (SessionStatus::Running, true, true));
     // B 排在 worktree 后面：没有 turn、没有后台任务、没有插话，忙只是因为它在等所有权
-    f.send(b, "quiet").await.unwrap();
+    f.fsend(b, "quiet").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     let vb = sessions.flow_view(b).await.unwrap();
     assert_eq!((vb.status, vb.busy, vb.turn_running, vb.background_tasks), (SessionStatus::Queued, true, false, 0));
@@ -368,7 +378,7 @@ async fn flow_view_a_session_queued_for_a_global_slot_is_busy() {
     let a = &s[0].id;
     let hog = f.create(Some("proj"), Some("hold hog"), None).await.unwrap();
     f.wait_status(&hog.id, SessionStatus::Running).await;
-    f.send(a, "quiet").await.unwrap();
+    f.fsend(a, "quiet").await.unwrap();
     f.wait_status(a, SessionStatus::Queued).await;
     assert!(
         !(cell.turn_waiters().contains(a) || cell.turn_owner().as_deref() == Some(a.as_str())),
@@ -390,7 +400,7 @@ async fn flow_view_background_tasks_and_the_finish_grace_each_keep_a_session_bus
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     let sessions = f.td.ctx.sessions.clone();
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
     // turn 结束时还有后台任务：turn 结束了，会话仍然忙（这一条只因为后台任务）
     let h = handle(&f, 0).await;
@@ -427,7 +437,7 @@ async fn flow_view_a_session_that_failed_to_start_is_not_busy_even_though_its_me
     let (_run, cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     *f.td.fake.fail_spawn.lock().unwrap() = Some(AdapterErrorKind::Other("boom".into()));
-    f.send(a, "never delivered").await.unwrap();
+    f.fsend(a, "never delivered").await.unwrap();
     f.wait_status(a, SessionStatus::Error).await;
     let v = f.td.ctx.sessions.flow_view(a).await.unwrap();
     assert_eq!((v.status, v.busy, v.turn_running), (SessionStatus::Error, false, false), "{v:?}");
@@ -440,7 +450,7 @@ async fn retire_agent_shuts_the_process_down_and_the_next_send_resumes() {
     let mut f = Fx::new().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
-    f.send(a, "first").await.unwrap();
+    f.fsend(a, "first").await.unwrap();
     f.wait(a, "first turn done", |s| s.status == SessionStatus::Idle && s.usage.turns == 1).await;
     let h = handle(&f, 0).await;
     assert_eq!(h.shutdowns.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -448,7 +458,7 @@ async fn retire_agent_shuts_the_process_down_and_the_next_send_resumes() {
     assert_eq!(h.shutdowns.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(status(&mut f, a).await, SessionStatus::Idle, "retiring is not a state change");
     assert_eq!(f.td.ctx.sessions.retire_agent(a, true).await, RetireOutcome::Skipped(RetireSkip::NoProcess));
-    f.send(a, "second").await.unwrap();
+    f.fsend(a, "second").await.unwrap();
     f.wait(a, "second turn done", |s| s.status == SessionStatus::Idle && s.usage.turns == 2).await;
     let spawns = f.td.fake.spawns.lock().unwrap().clone();
     assert_eq!(spawns.len(), 2);
@@ -467,7 +477,7 @@ async fn retire_agent_leaves_background_tasks_alone_unless_forced() {
     let mut f = Fx::new().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
-    f.send(a, "first").await.unwrap();
+    f.fsend(a, "first").await.unwrap();
     f.wait(a, "first turn done", |s| s.status == SessionStatus::Idle).await;
     let h = handle(&f, 0).await;
     h.inject(AgentEvent::Background { tasks: 2 }).await;
@@ -478,7 +488,7 @@ async fn retire_agent_leaves_background_tasks_alone_unless_forced() {
     assert_eq!(f.td.ctx.sessions.retire_agent(a, true).await, RetireOutcome::Retired);
     assert_eq!(h.shutdowns.load(std::sync::atomic::Ordering::SeqCst), 1, "forced");
     assert_eq!(f.get(a).await.background_tasks, 0, "the tasks died with the process");
-    f.send(a, "again").await.unwrap();
+    f.fsend(a, "again").await.unwrap();
     f.wait(a, "next turn done", |s| s.status == SessionStatus::Idle && s.usage.turns == 2).await;
     assert!(f.td.fake.spawns.lock().unwrap()[1].resume.is_some());
     f.td.shutdown().await;
@@ -491,7 +501,7 @@ async fn retire_agent_keeps_a_process_that_cannot_be_resumed() {
     f.td.ctx.agents.refresh_all().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
-    f.send(a, "first").await.unwrap();
+    f.fsend(a, "first").await.unwrap();
     f.wait(a, "first turn done", |s| s.status == SessionStatus::Idle).await;
     assert_eq!(f.td.ctx.sessions.retire_agent(a, true).await, RetireOutcome::Skipped(RetireSkip::NoResume));
     assert_eq!(handle(&f, 0).await.shutdowns.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -547,9 +557,9 @@ async fn a_send_that_starts_the_new_owners_turn_before_the_handoff_runs_keeps_th
     let (_run, cell, s) = setup(&f, 3).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
     let sessions = f.td.ctx.sessions.clone();
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     sessions.set_handoff_delay(Duration::from_millis(2000));
     let released = Instant::now();
@@ -560,9 +570,9 @@ async fn a_send_that_starts_the_new_owners_turn_before_the_handoff_runs_keeps_th
         assert!(t.elapsed() < T);
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    f.send(b, "more").await.unwrap();
+    f.fsend(b, "more").await.unwrap();
     f.wait_status(b, SessionStatus::Running).await;
-    f.send(c, "hold c").await.unwrap();
+    f.fsend(c, "hold c").await.unwrap();
     f.wait_status(c, SessionStatus::Queued).await;
     // 交接任务醒来：B 已经有 turn，什么都不该改
     tokio::time::sleep_until((released + Duration::from_millis(2600)).into()).await;
@@ -585,11 +595,11 @@ async fn a_stale_handoff_does_not_pull_a_session_out_of_the_queue_it_rejoined() 
     let (_run, cell, s) = setup(&f, 3).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
     let sessions = f.td.ctx.sessions.clone();
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
-    f.send(c, "hold c").await.unwrap();
+    f.fsend(c, "hold c").await.unwrap();
     f.wait_status(c, SessionStatus::Queued).await;
     sessions.set_handoff_delay(Duration::from_millis(3000));
     handle(&f, 0).await.release();
@@ -601,7 +611,7 @@ async fn a_stale_handoff_does_not_pull_a_session_out_of_the_queue_it_rejoined() 
     // B 在交接任务醒来之前被取消（所有权给了 C），然后又发了新消息重新排队
     f.call::<Empty>(methods::SESSION_CANCEL, json!({ "session_id": b })).await.unwrap();
     assert_eq!(cell.turn_owner().as_deref(), Some(c.as_str()));
-    f.send(b, "hold b again").await.unwrap();
+    f.fsend(b, "hold b again").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     assert_eq!(cell.turn_waiters(), [b.as_str()]);
     // C 由取消时起的那个交接任务启动；它比 B 的那个（先发起的）晚醒，所以 C 开始时旧的交接任务已经跑过了
@@ -629,12 +639,13 @@ async fn the_next_owner_waits_for_the_old_process(
     end_a: fn(Arc<anycon_daemon::sessions::Sessions>, String) -> tokio::task::JoinHandle<()>,
 ) {
     let mut f = Fx::new().await;
-    let (_run, cell, s) = setup(&f, 2).await;
+    let (run, cell, s) = setup(&f, 2).await;
+    finish_run(&f, &run).await;
     let (a, b) = (&s[0].id, &s[1].id);
     let sessions = f.td.ctx.sessions.clone();
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     *f.td.fake.shutdown_delay.lock().unwrap() = Duration::from_millis(2000);
     let task = end_a(sessions.clone(), a.clone());
@@ -644,7 +655,7 @@ async fn the_next_owner_waits_for_the_old_process(
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     // 旧进程还在关
-    f.send(b, "and more").await.unwrap();
+    f.fsend(b, "and more").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(shutdowns_done(&f), 0, "A's process is still closing");
@@ -693,9 +704,9 @@ async fn a_dropped_delete_does_not_leave_the_dead_session_owning_the_worktree() 
     let mut f = Fx::new().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     *f.td.fake.shutdown_delay.lock().unwrap() = Duration::from_millis(800);
     let sessions = f.td.ctx.sessions.clone();
@@ -722,7 +733,7 @@ async fn retiring_an_agent_keeps_daemon_git_work_out_until_the_process_is_gone()
     let (run, cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     let sessions = f.td.ctx.sessions.clone();
-    f.send(a, "first").await.unwrap();
+    f.fsend(a, "first").await.unwrap();
     f.wait(a, "first turn", |s| s.status == SessionStatus::Idle && s.usage.turns == 1).await;
     let h = handle(&f, 0).await;
     h.inject(AgentEvent::Background { tasks: 1 }).await;
@@ -752,7 +763,7 @@ async fn retire_agent_skips_a_session_whose_turn_is_running() {
     let mut f = Fx::new().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
     assert_eq!(
         f.td.ctx.sessions.retire_agent(a, true).await,
@@ -775,7 +786,7 @@ async fn an_owner_waiting_for_a_global_slot_keeps_the_worktree_and_starts_when_a
     let sessions = f.td.ctx.sessions.clone();
     // B 在 git 操作期间发消息，排在 worktree 后面；然后别的会话占满唯一的名额
     assert!(sessions.wt_begin_git(&cell, WtBusy::Committing));
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     assert_eq!(cell.turn_waiters(), [b.as_str()]);
     let hog = f.create(Some("proj"), Some("hold hog"), None).await.unwrap();
@@ -787,7 +798,7 @@ async fn an_owner_waiting_for_a_global_slot_keeps_the_worktree_and_starts_when_a
         assert!(t.elapsed() < T);
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    f.send(c, "quiet").await.unwrap();
+    f.fsend(c, "quiet").await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(cell.turn_owner().as_deref(), Some(b.as_str()));
     assert_eq!(status(&mut f, b).await, SessionStatus::Queued);
@@ -812,11 +823,11 @@ async fn an_owner_whose_backlog_is_cleared_while_it_waits_for_a_slot_gives_the_w
     let (_run, cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     let sessions = f.td.ctx.sessions.clone();
-    f.send(a, "first").await.unwrap();
+    f.fsend(a, "first").await.unwrap();
     f.wait(a, "first turn", |s| s.status == SessionStatus::Idle && s.usage.turns == 1).await;
     // A 在 git 操作期间又发了一条：排在 worktree 后面；名额被占满后拿到所有权，在并发队列里等
     assert!(sessions.wt_begin_git(&cell, WtBusy::Committing));
-    f.send(a, "second").await.unwrap();
+    f.fsend(a, "second").await.unwrap();
     f.wait_status(a, SessionStatus::Queued).await;
     let hog = f.create(Some("proj"), Some("hold hog"), None).await.unwrap();
     f.wait_status(&hog.id, SessionStatus::Running).await;
@@ -844,11 +855,11 @@ async fn an_owner_with_a_backlog_goes_behind_the_waiters() {
     let mut f = Fx::new().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    let r = f.send(a, "more from a").await.unwrap();
+    let r = f.fsend(a, "more from a").await.unwrap();
     assert!(r.queued || r.turn_id.is_some());
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     handle(&f, 0).await.release();
     f.wait_status(b, SessionStatus::Running).await;
@@ -870,8 +881,8 @@ async fn an_owner_that_fails_to_spawn_hands_the_worktree_over() {
     let (a, b) = (&s[0].id, &s[1].id);
     f.td.fake.set_spawn_delay(Duration::from_millis(500));
     *f.td.fake.fail_spawn.lock().unwrap() = Some(AdapterErrorKind::Other("boom".into()));
-    f.send(a, "never delivered").await.unwrap();
-    f.send(b, "never delivered either").await.unwrap();
+    f.fsend(a, "never delivered").await.unwrap();
+    f.fsend(b, "never delivered either").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     f.wait_status(a, SessionStatus::Error).await;
     // B 拿到所有权、开了 turn，同样拉不起来
@@ -887,9 +898,9 @@ async fn an_owner_whose_agent_exits_mid_turn_hands_the_worktree_over() {
     let mut f = Fx::new().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     handle(&f, 0).await.inject(AgentEvent::Exited { code: Some(1), error: Some("crashed".into()) }).await;
     f.wait_status(a, SessionStatus::Error).await;
@@ -907,7 +918,7 @@ async fn an_agent_started_turn_takes_a_free_worktree_and_leaves_an_owned_one_alo
     let mut f = Fx::new().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
-    f.send(a, "first").await.unwrap();
+    f.fsend(a, "first").await.unwrap();
     f.wait(a, "first turn", |s| s.status == SessionStatus::Idle && s.usage.turns == 1).await;
     let ha = handle(&f, 0).await;
     // 空着：agent 自己的 turn 记在 A 名下
@@ -923,7 +934,7 @@ async fn an_agent_started_turn_takes_a_free_worktree_and_leaves_an_owned_one_alo
     f.wait_status(a, SessionStatus::Idle).await;
     assert_eq!((cell.turn_owner(), cell.turn_waiters()), (None, vec![]));
     // B 占着：A 自己的 turn 照跑，但不抢所有权，B 的状态不受影响
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Running).await;
     agent_turn(&ha, false).await;
     f.wait_status(a, SessionStatus::Running).await;
@@ -949,9 +960,9 @@ async fn shutting_the_sessions_down_leaves_no_owner_and_no_waiters() {
     let mut f = Fx::new().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "hold b").await.unwrap();
+    f.fsend(b, "hold b").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     f.td.ctx.sessions.shutdown_all().await;
     assert_eq!((cell.turn_owner(), cell.turn_waiters()), (None, vec![]));
@@ -988,11 +999,11 @@ async fn a_handoff_that_passes_the_worktree_on_to_nobody_wakes_the_run() {
     let sessions = f.td.ctx.sessions.clone();
     let sig = sessions.flow_signal().clone();
     // B 先跑完一轮（进程留着），A 占着 worktree，B 再发一条：排队
-    f.send(b, "first").await.unwrap();
+    f.fsend(b, "first").await.unwrap();
     f.wait(b, "first turn", |s| s.status == SessionStatus::Idle && s.usage.turns == 1).await;
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
-    f.send(b, "second").await.unwrap();
+    f.fsend(b, "second").await.unwrap();
     f.wait_status(b, SessionStatus::Queued).await;
     // A 结束，B 拿到所有权，但交接任务要等一会儿才去锁 B
     sessions.set_handoff_delay(Duration::from_millis(1500));
@@ -1034,7 +1045,7 @@ async fn background_task_changes_and_the_finish_grace_fallback_wake_the_run() {
     let (run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     let sig = f.td.ctx.sessions.flow_signal().clone();
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
     let h = handle(&f, 0).await;
     // 后台任务数变化：叫醒
@@ -1065,7 +1076,7 @@ async fn deleting_a_running_run_session_signals_capacity() {
     let (run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     let sig = f.td.ctx.sessions.flow_signal().clone();
-    f.send(a, "hold a").await.unwrap();
+    f.fsend(a, "hold a").await.unwrap();
     f.wait_status(a, SessionStatus::Running).await;
     sig.raise_held();
     sig.drain();

@@ -3937,7 +3937,7 @@
       "hubUnsupported": "hub 还不支持 Twin 连接，请先把 hub 升级到 0.4 或更新的版本。",
       "hubRateLimited": "hub 暂时限制了来自这个地址的新连接，过一会儿再试。",
       "pairBusy": "hub 现在不再开新的配对（今天的次数用完了或被限速），请稍后再试。",
-      "codeNode": "这台节点",
+      "codeNode": "那个节点",
       "codeStep": "要使用的节点没能开出配对。",
       "linkStep": "Twin 没能和那个节点配对。"
     }

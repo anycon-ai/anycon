@@ -21,6 +21,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Hub: the Web UI's Content-Security-Policy `connect-src` also allows `ws://127.0.0.1:18900` to `ws://127.0.0.1:18909`, listed one by one. The preview domain's policy is unchanged.
 - `anycon config set` replaces an existing value in place, keeping the key's formatting and the value's inline comment.
 
+### Fixed
+
+- Twin links: a node that was never paired with a device no longer hands out a Twin link code that can only fail with `node_mismatch`. `node.twin_link_code` answers `invalid` with `data.reason = "not_paired"` (after the existing `accept_links_off` and hub checks), and `anycon twin link-code` and the Web UI say to pair the node first. Mirror link codes follow the same rule.
+
 ## [0.5.3] - 2026-12-06
 
 ### Changed

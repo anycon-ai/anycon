@@ -61,9 +61,9 @@ export function DevicesPage() {
         <Icon className="size-5 shrink-0 text-fg-subtle" aria-hidden />
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-            <span className="truncate">{d.kind === 'mirror' ? t('mirror.deviceName', { name: cleanHintText(d.name) || d.id }) : d.name}</span>
+            <span className="truncate">{d.kind === 'mirror' ? cleanHintText(d.name) || d.id : d.name}</span>
             {d.id === self ? <Chip tone="accent">{t('devices.thisBrowser')}</Chip> : null}
-            {d.kind !== 'mirror' ? <Chip>{d.kind}</Chip> : null}
+            <Chip>{d.kind === 'mirror' ? t('mirror.kind') : d.kind}</Chip>
           </p>
           <p className="flex flex-wrap items-center gap-x-3 text-xs text-fg-subtle">
             <span className="inline-flex items-center gap-1">

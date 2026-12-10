@@ -81,6 +81,16 @@ describe('Mirror devices and scope', () => {
     expect(scopeCalls().map((call) => call.params)).toEqual([{ requester: MIRROR_DEVICE, models: [], daily_turns: 0 }])
   })
 
+  it('sends an empty agents list when every shared agent is unchecked', async () => {
+    daemon.scope.scope = { ...daemon.scope.scope, agents: ['codex'] }
+    const dialog = await openScope()
+    const agent = dialog.getByRole('checkbox', { name: /^Codex/, checked: true })
+    fireEvent.click(agent)
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(scopeCalls().map((call) => call.params)).toEqual([{ requester: MIRROR_DEVICE, agents: [] }])
+  })
+
   it('blocks invalid limits, including an empty daily limit, before sending', async () => {
     const dialog = await openScope()
     const sessions = dialog.getByRole('spinbutton', { name: 'Maximum simultaneous sessions' })
@@ -118,12 +128,22 @@ describe('Mirror devices and scope', () => {
 
   it('labels the device, explains a disabled switch, and warns about interrupted sessions before revoke', async () => {
     useNodes.getState().patch(MIRROR_HOST, { info: mirrorInfo({ mirror_source: false }) })
+    daemon.devices[0]!.name = "laptop's mirror"
     render(<DevicesTab nodeId={MIRROR_HOST} />)
-    expect(await screen.findByText('Project node (Mirror)')).toBeInTheDocument()
+    const name = await screen.findByText("laptop's mirror")
+    expect(within(name.closest('li')!).getByText('Mirror')).toBeInTheDocument()
     expect(screen.getByText(/lets another node use agents/)).toBeInTheDocument()
     expect(screen.getByText('This node has turned off sharing its agents with other nodes.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Revoke' }))
     expect(screen.getByRole('dialog')).toHaveTextContent(/sessions this mirror device is running will be interrupted/)
     expect(rpc.methods()).not.toContain('node.revoke_device')
+  })
+
+  it('omits the sharing-disabled hint when there are no mirror devices', async () => {
+    useNodes.getState().patch(MIRROR_HOST, { info: mirrorInfo({ mirror_source: false }) })
+    daemon.devices = [{ ...daemon.devices[0]!, kind: 'web', name: 'Browser' }]
+    render(<DevicesTab nodeId={MIRROR_HOST} />)
+    await screen.findByText('Browser')
+    expect(screen.queryByText('This node has turned off sharing its agents with other nodes.')).toBeNull()
   })
 })

@@ -175,9 +175,9 @@ it('shows the direct indicator beside the node name in the session breadcrumb', 
 
 describe('mirror session notices', () => {
   it.each([
-    ['Mirror source disconnected.', true],
-    ['Mirror target is disabled.', false],
-  ] as const)('shows disconnected history and the appropriate status for %s', (message, offline) => {
+    ['agent_disconnected', 'The source stopped answering.', 'The agent disconnected.'],
+    ['agent_unavailable', 'Mirror source disconnected.', 'The agent is unavailable. The session can continue when the agent is available again.'],
+  ] as const)('shows history and the appropriate status for %s regardless of message wording', (code, message, notice) => {
     const agent = mirroredAgent()
     useNodes.getState().patch(NODE, { agents: [agent] })
     useSessions.setState({
@@ -186,15 +186,16 @@ describe('mirror session notices', () => {
     })
     useSessions.getState().openStart(NODE, SID, [
       ev({ type: 'notice', level: 'warning', code: 'mirror_local_tool', message: '' }),
-      ev({ type: 'notice', level: 'warning', code: 'agent_disconnected', message }),
+      ...(code === 'agent_unavailable' ? [ev({ type: 'notice', level: 'warning', code: 'agent_disconnected', message: '' })] : []),
+      ev({ type: 'notice', level: 'warning', code, message }),
       ev({ type: 'status', state: 'interrupted' }),
     ])
     useSessions.getState().openPatch(SID, { phase: 'ready', watching: true })
     render(<SessionPage sessionId={SID} />)
     expect(screen.getByText('The agent tried to use a tool outside the workspace. The tool was blocked.')).toBeInTheDocument()
-    expect(screen.getByText('The agent disconnected.')).toBeInTheDocument()
+    expect(screen.getByText(notice)).toBeInTheDocument()
     const status = screen.queryByTestId('mirror-disconnect-status')
-    if (offline) expect(status).toHaveTextContent('The node hosting this agent went offline. Send another message to resume the session.')
+    if (code === 'agent_disconnected') expect(status).toHaveTextContent('The node hosting this agent went offline. Send another message to resume the session.')
     else expect(status).toBeNull()
   })
 })

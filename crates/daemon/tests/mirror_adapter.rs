@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use anycon_agent_api::{AgentEvent, ResumeHandle};
+use anycon_agent_api::{AgentEvent, DisconnectReason, ResumeHandle};
 use anycon_daemon::{
     mirror::{
         fake::{done, FakeSource, Received},
@@ -175,7 +175,10 @@ async fn disconnect_unanswered_approval(explicit_event: bool) {
     assert_eq!(request.session_id, session.id);
     let run = source.last_run();
     if explicit_event {
-        run.push(AgentEvent::Disconnected { message: "source disconnected".into() }.into());
+        run.push(
+            AgentEvent::Disconnected { reason: DisconnectReason::Offline, message: "source disconnected".into() }
+                .into(),
+        );
     } else {
         source.set_offline(true, true);
     }
@@ -281,11 +284,8 @@ async fn source_loss(idle: bool) {
     assert!(!notifications.0.lock().unwrap().iter().any(|n| n.category == NotifyCategory::Error));
     let h: SessionHistoryResult = c.call(&td, methods::SESSION_HISTORY, json!({"session_id":s.id})).await.unwrap();
     assert!(!h.events.iter().any(|e| matches!(e.event, Event::Error { .. })));
-    assert!(h
-        .events
-        .iter()
-        .any(|e| matches!(&e.event, Event::Notice { code, level: NoticeLevel::Warning, message, .. }
-        if code == "agent_disconnected" && message == "Mirror source disconnected.")));
+    assert!(h.events.iter().any(|e| matches!(&e.event, Event::Notice { code, level: NoticeLevel::Warning, .. }
+        if code == "agent_disconnected")));
     assert_eq!(h.events.iter().filter(|e| matches!(e.event, Event::TurnDone { .. })).count(), 1);
     let expected = if idle { TurnDoneReason::Completed } else { TurnDoneReason::Cancelled };
     assert!(h.events.iter().any(|e| matches!(e.event, Event::TurnDone { reason, .. } if reason == expected)));
@@ -398,13 +398,11 @@ async fn queued_resume(stay_offline: bool) {
             .events
             .iter()
             .filter_map(|e| match &e.event {
-                Event::Notice { code, level: NoticeLevel::Warning, message, .. } if code == "agent_disconnected" => {
-                    Some(message.as_str())
-                }
+                Event::Notice { code, level: NoticeLevel::Warning, .. } => Some(code.as_str()),
                 _ => None,
             })
             .collect();
-        assert_eq!(notices, ["Mirror source disconnected.", "Mirror source offline."]);
+        assert_eq!(notices, ["agent_disconnected", "agent_disconnected"]);
         assert!(!history.events.iter().any(|e| matches!(e.event, Event::Error { .. })));
         assert!(history
             .events

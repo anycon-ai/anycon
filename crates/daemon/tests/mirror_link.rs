@@ -668,16 +668,13 @@ async fn source_restart_preserves_resume_and_revocation_leaves_connection_offlin
     w.revoke().await;
     // 从明确吊销到会话终态，不经过上面特意调长的普通断线等待。
     w.status(&s, SessionStatus::Interrupted, PUSH_WAIT, "hub revocation interrupts the active turn").await;
+    assert!(w
+        .history(&s)
+        .await
+        .iter()
+        .any(|event| matches!(event, Event::Notice { code, .. } if code == "agent_unavailable")));
     w.online(false, "device revocation leaves the link offline").await;
-    let id = w.agent();
-    w.wait_agent_where("B reports the explicit hub revocation on the agent", |agent| {
-        agent.id == id
-            && agent
-                .issue
-                .as_ref()
-                .is_some_and(|issue| issue.code == "host_offline" && issue.message == "Mirror device was revoked")
-    })
-    .await;
+    w.wait_agent(Some("host_offline"), "revocation leaves the agent offline").await;
     let token_hash = anycon_hub::util::hash_token(identity.token.as_deref().expect("mirror device has a hub token"));
     let revoked = hub
         .find_device_by_token_hash(&token_hash, anycon_hub::util::now_ms())
@@ -959,12 +956,14 @@ async fn source_switch_disconnects_rejects_handshakes_and_resumes_the_same_run()
         .await,
         "A drops the mirror transport, invalidates the unused code, and finishes shutting down the run"
     );
-    let agent = w.wait_agent(Some("host_offline"), "B marks the agent offline after the transport resets").await;
-    assert_eq!(agent.issue.unwrap().message, "Mirror source offline");
+    w.wait_agent(Some("host_offline"), "B marks the agent offline after the transport resets").await;
     w.status(&session, SessionStatus::Interrupted, WAIT, "the ordinary offline deadline interrupts B's active turn")
         .await;
-    assert!(w.history(&session).await.iter().any(|event| matches!(event, Event::Notice {code, message, ..}
-        if code == "agent_disconnected" && message == "Mirror source disconnected.")));
+    assert!(w
+        .history(&session)
+        .await
+        .iter()
+        .any(|event| matches!(event, Event::Notice { code, .. } if code == "agent_disconnected")));
     assert_eq!(w.a.ctx.peers.record(&device).unwrap().kind, DeviceKind::Mirror);
     let scope: MirrorScopeGetResult =
         w.source.call(&w.a, methods::MIRROR_SCOPE_GET, json!({"requester":device})).await.unwrap();
@@ -1001,6 +1000,11 @@ async fn target_switch_withdraws_approval_and_resumes_without_reconnecting() {
         .await
         .expect("B withdraws the pending write approval");
     w.status(&session, SessionStatus::Interrupted, WAIT, "B interrupts the session after withdrawing approval").await;
+    assert!(w
+        .history(&session)
+        .await
+        .iter()
+        .any(|event| matches!(event, Event::Notice { code, .. } if code == "agent_unavailable")));
     assert!(w.links().await[0].online, "the transport remains available while target is off");
     assert!(!w.b.workspace.join("project/blocked").exists());
     let error = w

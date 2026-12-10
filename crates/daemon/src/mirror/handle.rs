@@ -7,7 +7,8 @@ use std::sync::{
 };
 
 use anycon_agent_api::{
-    AdapterError, AgentEvent, AgentHandle, PermissionDecision, Result, ResumeHandle, SettingsApply, UserInput,
+    AdapterError, AgentEvent, AgentHandle, DisconnectReason, PermissionDecision, Result, ResumeHandle, SettingsApply,
+    UserInput,
 };
 use anycon_protocol::{Event, PermissionKind, PermissionOptionKind, SessionSettings, ToolCategory};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
@@ -77,7 +78,7 @@ fn event_bytes(event: &AgentEvent) -> usize {
         AgentEvent::Permission(p) => encoded_size(&(&p.request_id, &p.title, &p.detail, &p.options)),
         AgentEvent::PermissionWithdrawn { request_id } => encoded_size(request_id),
         AgentEvent::Title(title) => encoded_size(title),
-        AgentEvent::Disconnected { message } => encoded_size(message),
+        AgentEvent::Disconnected { message, .. } => encoded_size(message),
         AgentEvent::OpeningPromptRejected { message_id } | AgentEvent::InterjectionRead { message_id } => {
             encoded_size(message_id)
         }
@@ -442,6 +443,7 @@ impl Driver {
                     AgentEvent::TurnStarted => Some("TurnStarted"),
                     AgentEvent::Exited { .. } => return Some(*ev),
                     AgentEvent::Disconnected { .. } => {
+                        // 断开的运行不再接收工具结果，终态沿用事件给出的原因。
                         self.failure = Some(SourceError::Offline);
                         return Some(*ev);
                     }
@@ -641,16 +643,20 @@ impl Driver {
             })
             .await;
             let _ = timeout(TARGET_CLEANUP_TIMEOUT, self.run.shutdown()).await;
-            self.emit(AgentEvent::Disconnected { message: super::gate::TARGET_OFF.into() });
+            self.emit(AgentEvent::Disconnected {
+                reason: DisconnectReason::Unavailable,
+                message: super::gate::TARGET_OFF.into(),
+            });
             return;
         }
         let terminal = match (exit, self.failure.as_ref()) {
             (Some(event @ AgentEvent::Disconnected { .. }), _) => event,
-            (_, Some(SourceError::Offline)) => {
-                AgentEvent::Disconnected { message: "Mirror source disconnected.".into() }
-            }
+            (_, Some(SourceError::Offline)) => AgentEvent::Disconnected {
+                reason: DisconnectReason::Offline,
+                message: "Mirror source disconnected.".into(),
+            },
             (_, Some(error @ (SourceError::Refused | SourceError::Revoked))) => {
-                AgentEvent::Disconnected { message: error.to_string() }
+                AgentEvent::Disconnected { reason: DisconnectReason::Unavailable, message: error.to_string() }
             }
             (Some(event), _) => event,
             (None, failure) => AgentEvent::Exited { code: None, error: failure.map(|e| e.to_string()) },

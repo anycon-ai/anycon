@@ -370,6 +370,15 @@ pub struct PendingPermission {
     pub expires_in: Option<Duration>,
 }
 
+/// agent 连接中断的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisconnectReason {
+    /// 连接断开或连不上，可以在恢复连接后续接。
+    Offline,
+    /// agent 当前不可用，须重新启用或建立连接。
+    Unavailable,
+}
+
 /// adapter → daemon 的事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentEvent {
@@ -412,9 +421,9 @@ pub enum AgentEvent {
     Background { tasks: u32 },
     /// 分叉进程误用了源会话，可能已向源对话写入消息。终止这个子会话的重试。
     ForkSourceReused { source_id: String },
-    /// 镜像 adapter 的源连接中断。当前句柄已退出，daemon 中断会话并保留续接信息，下一条消息重新拉起。
-    /// 这是可续接的中断，不触发错误通知。message 是给用户看的原因。
-    Disconnected { message: String },
+    /// 当前句柄已退出，daemon 中断会话并保留续接信息，不触发错误通知。
+    /// message 是给用户看的补充说明。
+    Disconnected { reason: DisconnectReason, message: String },
     /// 进程退出。`error` 为空表示正常退出（如 idle 超时后 daemon 主动关的）。
     Exited { code: Option<i32>, error: Option<String> },
 }
@@ -443,9 +452,9 @@ pub enum AdapterError {
     Unsupported(String),
     #[error("Claude Code's projects directory is a symbolic link. Anycon only scans a real directory.")]
     NativeSessionDirectorySymlink,
-    /// 拉起时 agent 所在的一端暂时离线。保留待发消息，之后可以续接。
-    #[error("{0}")]
-    Disconnected(String),
+    /// 拉起时无法连接 agent。保留待发消息和续接信息。
+    #[error("{message}")]
+    Disconnected { reason: DisconnectReason, message: String },
     #[error("spawn failed: {0}")]
     Spawn(String),
     #[error("agent protocol error: {0}")]

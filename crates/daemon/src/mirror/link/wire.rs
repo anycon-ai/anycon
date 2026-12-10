@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use anycon_agent_api::{AgentEvent, PendingPermission, PermissionDecision, SettingsApply};
+use anycon_agent_api::{AgentEvent, DisconnectReason, PendingPermission, PermissionDecision, SettingsApply};
 use anycon_protocol::{
     methods, AgentIssue, MirrorAgent, MirrorCall, MirrorCallCancel, MirrorContent, MirrorContext, MirrorDecision,
     MirrorEvent, MirrorEventNotice, MirrorResultParams, MirrorSetSettingsResult, MirrorSettings, MirrorSpawnParams,
@@ -215,7 +215,11 @@ fn event(wire: MirrorEvent) -> Result<Option<SourceEvent>, usize> {
         MirrorEvent::Background { tasks } => AgentEvent::Background { tasks }.into(),
         MirrorEvent::Title { title } => AgentEvent::Title(title).into(),
         MirrorEvent::Exited { code: None, error: None } | MirrorEvent::Disconnected { .. } => {
-            AgentEvent::Disconnected { message: "Mirror source disconnected.".into() }.into()
+            AgentEvent::Disconnected {
+                reason: DisconnectReason::Offline,
+                message: "Mirror source disconnected.".into(),
+            }
+            .into()
         }
         MirrorEvent::Exited { code, error } => {
             AgentEvent::Exited { code, error: error.map(|_| "Mirror agent exited with an error".into()) }.into()

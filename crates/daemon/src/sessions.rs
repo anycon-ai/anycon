@@ -27,7 +27,8 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use anycon_agent_api::{
-    AdapterError, AgentEvent, AgentHandle, PermissionDecision, ResumeHandle, SettingsApply, SpawnRequest, UserInput,
+    AdapterError, AgentEvent, AgentHandle, DisconnectReason, PermissionDecision, ResumeHandle, SettingsApply,
+    SpawnRequest, UserInput,
 };
 use anycon_protocol::{
     methods, AgentStatus, AttachmentRef, ClearableSetting, ErrorCode, Event, MessageDeliveryState, ModeRisk,
@@ -2084,8 +2085,8 @@ impl Sessions {
                 // 拉起期间 turn 已经结束（取消 / 超时 / 删除）：新进程没人要了
                 self.retire(&mut st, driver);
             }
-            Err(Ok(AdapterError::Disconnected(message))) if still_current => {
-                self.notice_disconnected(&mut st, &message).await;
+            Err(Ok(AdapterError::Disconnected { reason, message })) if still_current => {
+                self.notice_disconnected(&mut st, reason, &message).await;
                 self.end_turn(&mut st, TurnDoneReason::Cancelled, None, Some(SessionStatus::Interrupted)).await;
             }
             Err(Ok(e)) if still_current => {
@@ -2175,11 +2176,15 @@ impl Sessions {
         Ok(Driver { tx })
     }
 
-    async fn notice_disconnected(&self, st: &mut St, message: &str) {
+    async fn notice_disconnected(&self, st: &mut St, reason: DisconnectReason, message: &str) {
+        let code = match reason {
+            DisconnectReason::Offline => "agent_disconnected",
+            DisconnectReason::Unavailable => "agent_unavailable",
+        };
         self.emit(
             st,
             Event::Notice {
-                code: "agent_disconnected".into(),
+                code: code.into(),
                 level: anycon_protocol::NoticeLevel::Warning,
                 message: message.into(),
                 model_from: None,
@@ -2527,9 +2532,9 @@ impl Sessions {
                     self.on_fork_source_reused(&mut st).await;
                 }
             }
-            AgentEvent::Disconnected { message } => {
+            AgentEvent::Disconnected { reason, message } => {
                 self.detach_driver(&mut st).await;
-                self.notice_disconnected(&mut st, &message).await;
+                self.notice_disconnected(&mut st, reason, &message).await;
                 self.deny_all_inner(&mut st, &message, false).await;
                 if st.turn.is_some() {
                     self.end_turn(&mut st, TurnDoneReason::Cancelled, None, Some(SessionStatus::Interrupted)).await;

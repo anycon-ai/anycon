@@ -35,12 +35,27 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function chooseBuilder(): Promise<void> {
+const linkCalls = () => rpc.calls.filter((call) => call.method !== 'mirror.links')
+const codeCall = { method: 'node.mirror_link_code', nodeId: MIRROR_HOST, params: {} }
+const linkCall = (code: string, confirm?: string) => ({
+  method: 'mirror.link', nodeId: MIRROR_PROJECT, params: { code, node_id: MIRROR_HOST, ...(confirm === undefined ? {} : { confirm }) },
+})
+
+async function pickBuilder(): Promise<HTMLElement> {
   renderLinks()
   await screen.findByText(/No mirror connections yet/)
   fireEvent.click(screen.getByRole('button', { name: 'Add' }))
   fireEvent.click(screen.getByRole('radio', { name: 'Builder' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+  return screen.getByRole('button', { name: 'Connect' })
+}
+
+async function chooseBuilder(): Promise<void> {
+  fireEvent.click(await pickBuilder())
+}
+
+function submitPassword(password: string) {
+  fireEvent.change(screen.getByTestId('owner-password'), { target: { value: password } })
+  fireEvent.click(screen.getByTestId('owner-submit'))
 }
 
 describe('Mirror links', () => {
@@ -99,29 +114,85 @@ describe('Mirror links', () => {
     expect(within(dialog).queryByRole('radio', { name: 'Project node' })).toBeNull()
   })
 
-  it('passes the code once, confirms on the project node, and links straight to the new device scope', async () => {
+  it('fetches a fresh secret code on each password attempt and links to the new device scope', async () => {
     const warn = vi.spyOn(console, 'warn')
     const log = vi.spyOn(console, 'log')
     const error = vi.spyOn(console, 'error')
+    const wrongCode = 'MPQR-3197-TXNW-2684'
+    const rightCode = 'YXNM-4628-WQPD-1793'
+    const expectCodePrivate = (code: string) => {
+      expect(document.body.innerHTML).not.toContain(code)
+      expect(JSON.stringify([warn.mock.calls, log.mock.calls, error.mock.calls, localStorage, sessionStorage])).not.toContain(code)
+    }
     daemon.password = 'project-password'
     await chooseBuilder()
     const dialog = await screen.findByTestId('owner-dialog')
     expect(dialog).toHaveTextContent('password for the node with the projects')
-    fireEvent.change(screen.getByTestId('owner-password'), { target: { value: 'wrong' } })
-    fireEvent.click(screen.getByTestId('owner-submit'))
+    expectCodePrivate(MIRROR_CODE)
+    daemon.code = wrongCode
+    submitPassword('wrong')
     expect(await screen.findByText('That is not the node password.')).toBeInTheDocument()
-    fireEvent.change(screen.getByTestId('owner-password'), { target: { value: daemon.password } })
-    fireEvent.click(screen.getByTestId('owner-submit'))
+    expectCodePrivate(wrongCode)
+    daemon.code = rightCode
+    submitPassword(daemon.password)
     expect(await screen.findByText('Connected to Builder.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Set scope' })).toHaveAttribute('href', `/n/aaaaaaaa/settings?tab=devices&mirrorDevice=${MIRROR_DEVICE}`)
-    expect(rpc.calls.filter((call) => call.method !== 'mirror.links')).toEqual([
-      { method: 'node.mirror_link_code', nodeId: MIRROR_HOST, params: {} },
-      { method: 'mirror.link', nodeId: MIRROR_PROJECT, params: { code: MIRROR_CODE, node_id: MIRROR_HOST } },
-      { method: 'mirror.link', nodeId: MIRROR_PROJECT, params: { code: MIRROR_CODE, node_id: MIRROR_HOST, confirm: 'wrong' } },
-      { method: 'mirror.link', nodeId: MIRROR_PROJECT, params: { code: MIRROR_CODE, node_id: MIRROR_HOST, confirm: daemon.password } },
+    expect(linkCalls()).toEqual([
+      codeCall, linkCall(MIRROR_CODE),
+      codeCall, linkCall(wrongCode, 'wrong'),
+      codeCall, linkCall(rightCode, daemon.password),
     ])
-    expect(document.body.innerHTML).not.toContain(MIRROR_CODE)
-    expect(JSON.stringify([warn.mock.calls, log.mock.calls, error.mock.calls, localStorage, sessionStorage])).not.toContain(MIRROR_CODE)
+    for (const code of [MIRROR_CODE, wrongCode, rightCode]) expectCodePrivate(code)
+  })
+
+  it('fetches a fresh code after cancelling owner confirmation and choosing Connect again', async () => {
+    daemon.password = 'project-password'
+    await chooseBuilder()
+    const owner = await screen.findByTestId('owner-dialog')
+    fireEvent.click(within(owner).getByRole('button', { name: 'Cancel' }))
+    daemon.code = 'MPQR-3197-TXNW-2684'
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }))
+    expect(await screen.findByTestId('owner-dialog')).toBeInTheDocument()
+    expect(linkCalls()).toEqual([codeCall, linkCall(MIRROR_CODE), codeCall, linkCall(daemon.code)])
+  })
+
+  it.each(['code', 'link'] as const)('returns to Add with a %s failure from a password retry', async (step) => {
+    daemon.password = 'project-password'
+    await chooseBuilder()
+    await screen.findByTestId('owner-dialog')
+    submitPassword('wrong')
+    await screen.findByText('That is not the node password.')
+    if (step === 'code') daemon.codeError = rpcError('forbidden', undefined, 'source_off')
+    else daemon.linkError = rpcError('unsupported', undefined, 'offline')
+    submitPassword(daemon.password)
+    expect(await screen.findByRole('alert')).toHaveTextContent(step === 'code' ? /turned off sharing its agents/ : /both nodes are connected to the same hub/)
+    expect(screen.queryByTestId('owner-dialog')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeEnabled()
+    expect(linkCalls().slice(4)).toEqual(step === 'code' ? [codeCall] : [codeCall, linkCall(daemon.code, daemon.password)])
+  })
+
+  it('sends a single pair of requests when Connect is clicked twice', async () => {
+    const connect = await pickBuilder()
+    act(() => {
+      fireEvent.click(connect)
+      fireEvent.click(connect)
+    })
+    await screen.findByText('Connected to Builder.')
+    expect(linkCalls()).toEqual([codeCall, linkCall(MIRROR_CODE)])
+  })
+
+  it('explains when mirror.changed makes the selected node unavailable during confirmation', async () => {
+    daemon.password = 'project-password'
+    await chooseBuilder()
+    await screen.findByTestId('owner-dialog')
+    daemon.links = [mirrorLink()]
+    act(() => handleNotification(MIRROR_PROJECT, 'mirror.changed', {}))
+    await screen.findByTestId('mirror-link')
+    submitPassword(daemon.password)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Already connected')
+    expect(screen.queryByTestId('owner-dialog')).toBeNull()
+    expect(screen.getByRole('radio', { name: /Builder.*Already connected/ })).toBeDisabled()
+    expect(linkCalls()).toEqual([codeCall, linkCall(MIRROR_CODE)])
   })
 
   it('explains that sharing must be set on the node with agents if this device is no longer paired with it', async () => {
@@ -138,11 +209,23 @@ describe('Mirror links', () => {
     ['link', 'timeout', 'busy', /did not accept the connection in time/],
     ['link', 'forbidden', 'forbidden', /refused this mirror connection/],
     ['link', 'no_hub', 'unsupported', /no hub configured/],
-    ['link', 'offline', 'unsupported', /offline/i],
+    ['link', 'offline', 'unsupported', /both nodes are connected to the same hub/],
+    ['link', 'peer_gone', 'forbidden', /both nodes are connected to the same hub/],
     ['link', 'hub_changed', 'unsupported', /made on another hub/],
     ['link', 'hub_unsupported', 'unsupported', /does not support Mirror/],
     ['link', 'hub_rate_limited', 'busy', /temporarily limiting new connections/],
+    ['link', 'quota', 'forbidden', /account has reached a limit/],
+    ['link', 'rate_limited', 'forbidden', /not opening another pairing right now/],
+    ['link', 'key_mismatch', 'internal', /key has changed/],
+    ['link', 'pair_failed', 'forbidden', /verify the pairing confirmation/],
+    ['link', 'protocol_mismatch', 'internal', /incompatible protocol versions/],
+    ['link', 'suspended', 'internal', /account has been suspended/],
+    ['link', 'shutting_down', 'unsupported', /project node is shutting down/],
+    ['link', 'not_paired', 'internal', /does not recognize this node’s mirror device/],
+    ['link', 'node_id', 'invalid', /Choose a node/],
     ['link', 'target_off', 'forbidden', /turned off using agents/],
+    ['link', 'unrecognized', 'forbidden', /Could not connect the two nodes/],
+    ['code', 'unrecognized', 'internal', /Could not start pairing on the node with agents/],
     ['code', 'source_off', 'forbidden', /turned off sharing its agents/],
     ['code', 'not_paired', 'invalid', /Pair it with your account/],
     ['code', undefined, 'unsupported', /not connected to a hub/],

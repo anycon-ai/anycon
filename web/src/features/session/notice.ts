@@ -19,13 +19,9 @@ export const NOTICE_TEXT_KEYS = {
   file_rewind_incomplete: 'rewind.partial',
   hook_failed: 'notice.hookFailed',
   agent_disconnected: 'notice.agentDisconnected',
+  agent_unavailable: 'notice.agentUnavailable',
   mirror_local_tool: 'notice.mirrorLocalTool',
 } as const satisfies Record<string, string>
-
-/** 断开通知的 code 也用于关闭镜像或吊销设备。只有 daemon 的离线原因才提示下一条消息会续接。 */
-export function isMirrorOfflineNotice(block: NoticeBlock): boolean {
-  return block.code === 'agent_disconnected' && (block.message === 'Mirror source disconnected.' || block.message === 'Mirror source offline.')
-}
 
 /** 其它几处要用到的 key（按参数是否齐全选的变体）。 */
 export const NOTICE_EXTRA_KEYS = ['notice.modelFallbackTo', 'notice.modelFallbackGeneric', 'notice.rateLimitNoTime', 'notice.commandOutput', 'notice.unknown'] as const

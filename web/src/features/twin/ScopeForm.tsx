@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { NodeConfigResult, TwinGetResult, TwinSetParams } from '@/protocol'
-import { agentDisplayLabel, localizeAgentMode, mirrorAgentProblem } from '@/features/mirror/agent'
+import { agentDisplayLabel, localizeAgentMode } from '@/features/mirror/agent'
 import type { NodeEntry } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 import { Button } from '@/ui/Button'
@@ -89,7 +89,7 @@ export function ScopeForm({ node, value, busy, onSave, formId = `scope-${node.id
               .filter((a) => a.enabled || a.host)
               .map((a) => {
                 return <option key={a.id} value={a.id} disabled={!!a.host}>{a.host
-                  ? t('mirror.optionWithReason', { label: agentDisplayLabel(a), reason: mirrorAgentProblem(t, a) ?? t('mirror.twinUnavailable') })
+                  ? t('mirror.optionWithReason', { label: agentDisplayLabel(a), reason: t('mirror.twinUnavailable') })
                   : a.label}</option>
               })}
           </Select>

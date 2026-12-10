@@ -1478,6 +1478,7 @@
   },
   "notice": {
     "agentDisconnected": "agent 的连接断开了。",
+    "agentUnavailable": "agent 当前不可用。恢复可用后可以继续会话。",
     "mirrorLocalTool": "agent 试图使用不属于工作区的工具，已被拦下。",
     "modelFallback": "模型已从 {{from}} 换成 {{to}}",
     "modelFallbackTo": "模型已换成 {{to}}",
@@ -3539,8 +3540,8 @@
     }
   },
   "security": {
-    "mirrorSourceLinked": "镜像设备 {{device}} 已连接到 {{node}}，可以使用它开放的 agent。",
-    "mirrorSourceUnlinked": "镜像设备 {{device}} 已在 {{node}} 上被吊销。",
+    "mirrorSourceLinked": "镜像设备「{{device}}」已连接到 {{node}}，可以使用它开放的 agent。",
+    "mirrorSourceUnlinked": "镜像设备「{{device}}」已在 {{node}} 上被吊销。",
     "mirrorTargetLinked": "{{node}} 已连接到 {{device}}，可以使用它开放的 agent。",
     "mirrorTargetUnlinked": "{{node}} 已断开和 {{device}} 的镜像连接。",
     "local": "节点本机",
@@ -3817,7 +3818,6 @@
     "disconnectTitle": "断开与 {{name}} 的连接？",
     "disconnectBody": "设备记录还在 {{name}} 上，请在那台节点上吊销这台镜像设备。用过这些 agent 的会话会保留历史，无法再继续。",
     "ownerBody": "输入项目所在节点的口令，确认这条连接。",
-    "deviceName": "{{name}}（镜像）",
     "deviceHint": "别的节点通过这台设备使用这台节点上的 agent。",
     "revokeHint": "这台镜像设备正在跑的会话会被打断。",
     "agentOffline": "agent 所在的节点离线。",
@@ -3841,6 +3841,14 @@
       "hubUnsupported": "hub 还不支持镜像，请先把它升级到支持镜像的版本。",
       "notPaired": "有 agent 的节点未以已配对的设备身份连上 hub。请先将它配对到你的账号，再试一次。",
       "codeNoHub": "有 agent 的节点没有连上 hub。请检查它的 hub 连接，再试一次。",
+      "sameHub": "请确认两台节点都连着同一个 hub，再试一次。",
+      "deviceNotPaired": "hub 不认识这台节点的镜像设备。请检查镜像连接，再尝试连接。",
+      "hubProtocolMismatch": "有项目的节点和 hub 的协议版本不兼容。请更新后再试一次。",
+      "shuttingDown": "有项目的节点正在关闭。请等它重新上线后再试。",
+      "keyMismatch": "有 agent 的节点的密钥已变更。请先断开已有镜像连接，再重新连接。",
+      "pairFailed": "无法验证配对确认。请检查 hub 连接，再试一次。",
+      "pickRequired": "请选择有 agent 的节点。",
+      "candidateUnpaired": "这个浏览器已不再和选中的节点配对。请重新配对，或选择另一台节点。",
       "codeStep": "无法在有 agent 的节点上发起配对。",
       "linkStep": "无法连接这两台节点。"
     },

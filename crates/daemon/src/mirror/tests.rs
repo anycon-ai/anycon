@@ -298,7 +298,7 @@ async fn disconnect_and_offline_rpc_end_the_stream_and_resume_the_original_run()
         if !close {
             assert!(h.cancel().await.is_err());
         }
-        assert!(matches!(next(&mut h).await, AgentEvent::Disconnected { message } if !message.is_empty()));
+        assert!(matches!(next(&mut h).await, AgentEvent::Disconnected { reason: DisconnectReason::Offline, .. }));
         assert!(h.events().recv().await.is_none());
         assert!(!h.is_busy());
         f.source.set_offline(false, false);
@@ -553,7 +553,7 @@ async fn idle_source_disconnect_is_a_single_resumable_terminal_event() {
     let f = Fixture::new();
     let mut h = f.spawn().await;
     f.source.set_offline(true, true);
-    assert!(matches!(next(&mut h).await, AgentEvent::Disconnected { .. }));
+    assert!(matches!(next(&mut h).await, AgentEvent::Disconnected { reason: DisconnectReason::Offline, .. }));
     assert_eq!(h.events().recv().await, None);
 }
 

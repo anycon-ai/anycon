@@ -123,7 +123,7 @@ pub(super) fn error_kind(error: &AdapterError) -> &'static str {
         AdapterError::RewindUnavailable(_) => "rewind_unavailable",
         AdapterError::Unsupported(_) => "unsupported",
         AdapterError::NativeSessionDirectorySymlink => "native_session_directory_symlink",
-        AdapterError::Disconnected(_) => "disconnected",
+        AdapterError::Disconnected { .. } => "disconnected",
         AdapterError::Spawn(_) => "spawn",
         AdapterError::Protocol(_) => "protocol",
         AdapterError::Exited(_) => "exited",

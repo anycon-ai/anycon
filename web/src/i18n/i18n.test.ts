@@ -71,6 +71,12 @@ describe('i18n', () => {
     expect(flat(zh as Json).filter((v) => v.trim() === '')).toEqual([])
   })
 
+  it('registers separate localized notices for an offline and an unavailable agent', () => {
+    expect(NOTICE_TEXT_KEYS.agent_disconnected).toBe('notice.agentDisconnected')
+    expect(NOTICE_TEXT_KEYS.agent_unavailable).toBe('notice.agentUnavailable')
+    for (const { notice } of [en, zh]) expect(notice.agentUnavailable).not.toBe(notice.agentDisconnected)
+  })
+
   // 动态拼出来的 key：用 Record<联合类型, true> 让编译器保证枚举完整
   it('covers every value of the enums used to build dynamic keys', () => {
     const agentStatus: Record<AgentStatus, true> = { ready: true, loading: true, disabled: true, not_installed: true, not_authenticated: true, unsupported_version: true, error: true }

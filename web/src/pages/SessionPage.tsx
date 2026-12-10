@@ -7,7 +7,6 @@ import type { Project } from '@/protocol'
 import { SettingsControls } from '@/components/SettingsControls'
 import { Composer, type ComposerOptionsControl } from '@/components/Composer'
 import { localizeAgentMode } from '@/features/mirror/agent'
-import { isMirrorOfflineNotice } from '@/features/session/notice'
 import { PageHeader } from '@/components/PageHeader'
 import { SessionStatusIcon, sessionTone } from '@/components/StatusDot'
 import { attachmentSupport } from '@/features/attachments/support'
@@ -177,8 +176,10 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   usePageTitle(view?.title || summary?.title)
   const status = (open?.watching ? view?.status ?? summary?.status : summary?.status ?? view?.status) ?? 'idle'
   const running = isRunning(status)
-  const lastDisconnect = status === 'interrupted' ? view?.blocks.findLast((block) => block.type === 'user' || (block.type === 'notice' && block.code === 'agent_disconnected')) : undefined
-  const mirrorOffline = lastDisconnect?.type === 'notice' && isMirrorOfflineNotice(lastDisconnect)
+  const lastDisconnect = status === 'interrupted' ? view?.blocks.findLast((block) =>
+    block.type === 'user' || (block.type === 'notice' && (block.code === 'agent_disconnected' || block.code === 'agent_unavailable')),
+  ) : undefined
+  const mirrorOffline = lastDisconnect?.type === 'notice' && lastDisconnect.code === 'agent_disconnected'
   // 主 turn 结束后 agent 进程里还在跑的后台任务（后台 subagent、后台命令）。旧 daemon 不发这个字段，按 0 处理
   const backgroundTasks = summary?.background_tasks ?? 0
   const offline = entry?.conn !== 'ready'

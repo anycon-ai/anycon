@@ -158,7 +158,7 @@ export function DevicesTab({ nodeId, mirrorDevice, onClearMirrorDevice }: { node
         </div>
       </div>
       {loading && !devices?.length ? <Skeleton className="h-16" /> : null}
-      {mirrorOff ? <p className="text-sm text-fg-muted">
+      {mirrorOff && devices?.some((d) => d.kind === 'mirror') ? <p className="text-sm text-fg-muted">
         {t('mirror.sourceOff')}{' '}
         <Link className="text-accent-text underline" to="/n/$node/settings" params={{ node: nodeParam }} search={{ tab: 'limits' }}>{t('mirror.openLimits')}</Link>
       </p> : null}
@@ -172,9 +172,9 @@ export function DevicesTab({ nodeId, mirrorDevice, onClearMirrorDevice }: { node
               <span className="shrink-0 text-fg-subtle" aria-hidden>{d.kind === 'mirror' ? <Copy className="size-5" /> : d.kind === 'web' ? <Laptop className="size-5" /> : d.kind === 'daemon' ? <Server className="size-5" /> : <Smartphone className="size-5" />}</span>
               <div className="min-w-0 flex-1" data-device={d.device_id}>
                 <p className="flex flex-wrap items-center gap-2 font-medium">
-                  <span className="truncate">{d.kind === 'mirror' ? t('mirror.deviceName', { name: cleanHintText(d.name) || d.device_id }) : d.name}</span>
+                  <span className="truncate">{d.kind === 'mirror' ? cleanHintText(d.name) || d.device_id : d.name}</span>
                   {d.device_id === self ? <Chip tone="accent">{t('devices.thisBrowser')}</Chip> : null}
-                  {d.kind !== 'mirror' ? <Chip>{d.kind === 'twin' ? t('twinScope.kind') : d.kind}</Chip> : null}
+                  <Chip>{d.kind === 'mirror' ? t('mirror.kind') : d.kind === 'twin' ? t('twinScope.kind') : d.kind}</Chip>
                 </p>
                 <p className="flex flex-wrap items-center gap-x-3 text-xs text-fg-subtle">
                   <span className="inline-flex items-center gap-1">

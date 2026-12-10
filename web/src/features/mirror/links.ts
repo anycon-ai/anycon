@@ -22,12 +22,22 @@ export async function unlinkMirror(nodeId: string, peerId: string): Promise<void
   await rpc().request(nodeId, 'mirror.unlink', params)
 }
 
-// 短码只在添加对话框持有的提交函数里，供主人确认重试使用。
-export async function prepareMirrorLink(nodeId: string, peerId: string): Promise<(confirm?: string) => Promise<MirrorLink>> {
-  const { code } = await rpc().request<NodeMirrorLinkCodeResult>(peerId, 'node.mirror_link_code', {})
-  return (confirm) => {
+type MirrorLinkStep = 'code' | 'link'
+type MirrorLinkAttempt = { link: MirrorLink } | { step: MirrorLinkStep; error: unknown }
+
+// 每次提交都取新短码，只在这次调用中把它交给项目节点。
+export async function addMirrorLink(nodeId: string, peerId: string, confirm?: string): Promise<MirrorLinkAttempt> {
+  let code: string
+  try {
+    code = (await rpc().request<NodeMirrorLinkCodeResult>(peerId, 'node.mirror_link_code', {})).code
+  } catch (error) {
+    return { step: 'code', error }
+  }
+  try {
     const params: MirrorLinkParams = { code, node_id: peerId, ...(confirm === undefined ? {} : { confirm }) }
-    return rpc().request<MirrorLink>(nodeId, 'mirror.link', params, 75_000)
+    return { link: await rpc().request<MirrorLink>(nodeId, 'mirror.link', params, 75_000) }
+  } catch (error) {
+    return { step: 'link', error }
   }
 }
 
@@ -45,26 +55,39 @@ export const MIRROR_LINK_ERRORS = {
   timeout: 'mirror.errors.notAccepted',
   forbidden: 'mirror.errors.forbidden',
   no_hub: 'mirror.errors.noHub',
-  offline: 'errors.nodeOffline',
+  offline: 'mirror.errors.sameHub',
+  peer_gone: 'mirror.errors.sameHub',
   hub_changed: 'mirror.errors.hubChanged',
   hub_unsupported: 'mirror.errors.hubUnsupported',
   target_off: 'mirror.targetOff',
   source_off: 'mirror.blocked.sourceOff',
-  not_paired: 'mirror.errors.notPaired',
+  not_paired: 'mirror.errors.deviceNotPaired',
+  quota: 'pair.errors.quota',
+  rate_limited: 'twinLinks.errors.pairBusy',
+  protocol_mismatch: 'mirror.errors.hubProtocolMismatch',
+  suspended: 'errors.api.account_suspended',
+  shutting_down: 'mirror.errors.shuttingDown',
+  node_id: 'mirror.errors.pickRequired',
+  key_mismatch: 'mirror.errors.keyMismatch',
+  pair_failed: 'mirror.errors.pairFailed',
 } as const
 
 function isMirrorLinkReason(reason: string): reason is keyof typeof MIRROR_LINK_ERRORS {
   return Object.hasOwn(MIRROR_LINK_ERRORS, reason)
 }
 
-export function describeMirrorLinkError(error: unknown, t: TFunction, step: 'code' | 'link'): string {
+export function describeMirrorLinkError(error: unknown, t: TFunction, step: MirrorLinkStep): string {
   if (!(error instanceof RpcCallError)) return t(step === 'code' ? 'mirror.errors.codeStep' : 'mirror.errors.linkStep')
+  if (step === 'link' && (error.kind === 'offline' || error.kind === 'undeliverable')) return t('mirror.errors.sameHub')
   if (error.kind === 'rpc') {
+    if (step === 'code') {
+      if (error.reason === 'not_paired') return t('mirror.errors.notPaired')
+      if (error.reason === 'offline' || error.reason === 'peer_gone' || (error.code === 'unsupported' && !error.reason)) return t('mirror.errors.codeNoHub')
+    }
+    if (error.reason && isMirrorLinkReason(error.reason)) return t(MIRROR_LINK_ERRORS[error.reason])
     const shared = linkPairingErrorKey(error)
     if (shared) return t(shared)
-    if (error.reason && isMirrorLinkReason(error.reason)) return t(MIRROR_LINK_ERRORS[error.reason])
-    if (error.code === 'unsupported' && step === 'code' && !error.reason) return t('mirror.errors.codeNoHub')
-    if (error.code === 'forbidden') return t('mirror.errors.forbidden')
+    if (error.code === 'forbidden' && !error.reason) return t('mirror.errors.forbidden')
   }
   const detail = error.kind === 'rpc' ? t(`errors.rpc.${error.code ?? 'internal'}`, { defaultValue: t('errors.rpc.internal') }) : describeError(error, t)
   return `${t(step === 'code' ? 'mirror.errors.codeStep' : 'mirror.errors.linkStep')} ${detail}`

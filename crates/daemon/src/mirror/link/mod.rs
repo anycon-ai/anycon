@@ -731,6 +731,12 @@ mod tests {
         );
         let pending: PermissionListResult = owner.call(td, methods::PERMISSION_LIST, json!({})).await.unwrap();
         assert!(pending.requests.is_empty());
+        let history: anycon_protocol::SessionHistoryResult =
+            owner.call(td, methods::SESSION_HISTORY, json!({"session_id":session.id})).await.unwrap();
+        assert!(history.events.iter().any(|entry| matches!(
+            &entry.event,
+            anycon_protocol::Event::Notice { code, .. } if code == "agent_unavailable"
+        )));
         assert!(!td.workspace.join("project/first-write").exists());
         assert!(!td
             .ctx

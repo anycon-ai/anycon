@@ -12,7 +12,7 @@ import { Button } from '@/ui/Button'
 import { Dot, Spinner } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { mirrorAgentProblem } from './agent'
-import { describeMirrorLinkError, listMirrorLinks, mirrorCandidateBlock, prepareMirrorLink, unlinkMirror, useMirrorLinksTick } from './links'
+import { addMirrorLink, describeMirrorLinkError, listMirrorLinks, mirrorCandidateBlock, unlinkMirror, useMirrorLinksTick } from './links'
 
 export function MirrorLinks({ node }: { node: NodeEntry }) {
   const { t } = useTranslation()
@@ -156,31 +156,39 @@ function AddDialog({ node, links, onClose, onAdded }: { node: NodeEntry; links: 
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<OwnerFailure | null>(null)
   const [error, setError] = useState('')
-  const submitLink = useRef<Awaited<ReturnType<typeof prepareMirrorLink>> | null>(null)
+  const submitting = useRef(false)
   const peer = byId[picked]
-  const available = !!peer && mirrorCandidateBlock(peer, links) === null && node.conn === 'ready' && node.info?.mirror_target === true
+  const blocked = peer ? mirrorCandidateBlock(peer, links) : null
+  const unavailable = blocked ? t(`mirror.blocked.${blocked}`)
+    : !peer ? t(picked ? 'mirror.errors.candidateUnpaired' : 'mirror.errors.pickRequired')
+    : node.conn !== 'ready' ? t('errors.nodeOffline')
+    : node.info?.mirror_target !== true ? t('mirror.targetOff')
+    : null
   const peerIds = order.filter((id) => id !== node.id && byId[id])
 
   const submit = async (password?: string): Promise<OwnerOutcome> => {
-    if (busy || !available) return 'done'
-    let step: 'code' | 'link' = 'code'
+    if (submitting.current) return failure ?? 'done'
+    if (unavailable) {
+      setError(unavailable)
+      return 'done'
+    }
+    submitting.current = true
     setError('')
     setBusy(true)
     try {
-      submitLink.current ??= await prepareMirrorLink(node.id, picked)
-      step = 'link'
-      const link = await submitLink.current(password)
-      submitLink.current = null
-      onAdded(link)
-    } catch (e) {
-      const owner = step === 'link' ? ownerFailure(e) : null
-      if (owner) {
-        setFailure(owner)
-        return owner
+      const attempt = await addMirrorLink(node.id, picked, password)
+      if ('link' in attempt) {
+        onAdded(attempt.link)
+      } else {
+        const owner = attempt.step === 'link' ? ownerFailure(attempt.error) : null
+        if (owner) {
+          setFailure(owner)
+          return owner
+        }
+        setError(describeMirrorLinkError(attempt.error, t, attempt.step))
       }
-      submitLink.current = null
-      setError(describeMirrorLinkError(e, t, step))
     } finally {
+      submitting.current = false
       setBusy(false)
     }
     return 'done'
@@ -198,7 +206,7 @@ function AddDialog({ node, links, onClose, onAdded }: { node: NodeEntry; links: 
               const block = mirrorCandidateBlock(entry, links)
               return (
                 <label key={id} className="flex min-h-11 items-start gap-2 text-sm" data-testid="mirror-candidate">
-                  <input type="radio" name="mirror-peer" className="mt-1 shrink-0" disabled={!!block} checked={picked === id} onChange={() => setPicked(id)} />
+                  <input type="radio" name="mirror-peer" className="mt-1 shrink-0" disabled={!!block} checked={picked === id} onChange={() => { setPicked(id); setError('') }} />
                   <span className="min-w-0">
                     <span className="block truncate">{cleanHintText(entry.name) || id}</span>
                     {block ? <span className="block text-fg-muted">{t(`mirror.blocked.${block}`)}</span> : null}
@@ -207,19 +215,16 @@ function AddDialog({ node, links, onClose, onAdded }: { node: NodeEntry; links: 
               )
             })}
           </fieldset>
-          {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+          {error || (picked && !peer) ? <p role="alert" className="text-sm text-danger">{error || unavailable}</p> : null}
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="outline" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
-            <Button variant="primary" loading={busy} disabled={!available} onClick={() => void submit()}>{t('mirror.connect')}</Button>
+            <Button variant="primary" loading={busy} disabled={!!unavailable} onClick={() => void submit()}>{t('mirror.connect')}</Button>
           </div>
         </div>
       </Dialog>
       <OwnerPasswordDialog
         nodeId={node.id} failure={failure} description={t('mirror.ownerBody')}
-        onClose={() => {
-          submitLink.current = null
-          setFailure(null)
-        }}
+        onClose={() => setFailure(null)}
         onSubmit={submit}
       />
     </>

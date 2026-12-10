@@ -66,6 +66,7 @@ export class FakeMirrorDaemon {
   devices: PeerDevice[] = [mirrorDevice()]
   agents: AgentInfo[] = []
   scope: MirrorScopeGetResult = { scope: { paused: false, agents: [], models: [], max_runs: 1, daily_turns: 20 }, used_turns: 3 }
+  code = MIRROR_CODE
   codeError: Error | null = null
   linkError: Error | null = null
   password: string | null = null
@@ -74,7 +75,7 @@ export class FakeMirrorDaemon {
     rpc.handlers['mirror.links'] = () => ({ links: this.links })
     rpc.handlers['node.mirror_link_code'] = () => {
       if (this.codeError) throw this.codeError
-      return { code: MIRROR_CODE, expires_ms: Date.now() + 600000 }
+      return { code: this.code, expires_ms: Date.now() + 600000 }
     }
     rpc.handlers['mirror.link'] = (raw) => {
       const params = raw as MirrorLinkParams

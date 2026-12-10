@@ -5,7 +5,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use anycon_agent_api::{Adapter, AdapterError, AgentHandle, ProbeContext, Result, ResumeHandle, SpawnRequest};
+use anycon_agent_api::{
+    Adapter, AdapterError, AgentHandle, DisconnectReason, ProbeContext, Result, ResumeHandle, SpawnRequest,
+};
 use anycon_protocol::{AgentCapabilities, AgentHost, AgentInfo, AgentIssue, AgentStatus, SessionSettings};
 use uuid::Uuid;
 
@@ -186,10 +188,12 @@ impl Adapter for MirrorAdapter {
             .config
             .as_ref()
             .map(|config| {
-                config
-                    .mirror_target_epoch()
-                    .map(|epoch| Target { config: config.clone(), epoch })
-                    .ok_or_else(|| AdapterError::Disconnected("Mirror target is disabled.".into()))
+                config.mirror_target_epoch().map(|epoch| Target { config: config.clone(), epoch }).ok_or_else(|| {
+                    AdapterError::Disconnected {
+                        reason: DisconnectReason::Unavailable,
+                        message: super::gate::TARGET_OFF.into(),
+                    }
+                })
             })
             .transpose()?;
         anycon_agent_api::reject_workspace(&req)?;
@@ -205,7 +209,10 @@ impl Adapter for MirrorAdapter {
         let settings = SourceSettings::from(&req.settings);
         let context = context::collect(&req, ws.root(), kind).await;
         if target.as_ref().is_some_and(|target| !target.enabled()) {
-            return Err(AdapterError::Disconnected("Mirror target is disabled.".into()));
+            return Err(AdapterError::Disconnected {
+                reason: DisconnectReason::Unavailable,
+                message: super::gate::TARGET_OFF.into(),
+            });
         }
         let source = self
             .source
@@ -218,8 +225,13 @@ impl Adapter for MirrorAdapter {
             })
             .await
             .map_err(|e| match e {
-                SourceError::Offline => AdapterError::Disconnected("Mirror source offline.".into()),
-                SourceError::Refused | SourceError::Revoked => AdapterError::Disconnected(e.to_string()),
+                SourceError::Offline => AdapterError::Disconnected {
+                    reason: DisconnectReason::Offline,
+                    message: "Mirror source offline.".into(),
+                },
+                SourceError::Refused | SourceError::Revoked => {
+                    AdapterError::Disconnected { reason: DisconnectReason::Unavailable, message: e.to_string() }
+                }
                 other => other.into(),
             })?;
         let rules = self.session_rules(&req.session_id);

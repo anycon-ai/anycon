@@ -147,8 +147,18 @@ struct Driver {
     tx: mpsc::UnboundedSender<DriverCmd>,
 }
 
-/// 一个正在关闭的旧进程；输出是它关闭前报告的 resume 信息。可以被多处等待。
-type ClosingFut = Shared<BoxFuture<'static, Option<ResumeHandle>>>;
+/// 一个旧进程关闭的结果。
+#[derive(Debug, Clone)]
+struct Closed {
+    /// 关闭前报告的 resume 信息（没有、或没等到就是 `None`）。
+    resume: Option<ResumeHandle>,
+    /// 进程确认没了：driver 回复了关闭、或它的通道本来就已经关了，**并且**前面接着等的那个旧进程也确认没了。
+    /// 关闭超时（`SHUTDOWN_TIMEOUT`）算没确认：进程可能还活着。
+    exited: bool,
+}
+
+/// 一个正在关闭的旧进程；可以被多处等待，至多等 `SHUTDOWN_TIMEOUT`（接着前一个旧进程的话是两段）。
+type ClosingFut = Shared<BoxFuture<'static, Closed>>;
 
 /// 批准 `mode_change` / `plan` 之后切到的模式（审计用）。
 #[derive(Debug, Clone)]
@@ -316,9 +326,43 @@ pub struct FlowLink {
     pub worktree: Arc<WtCell>,
 }
 
+/// 流程调度器看一个会话的快照（[`Sessions::flow_view`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowSessionView {
+    pub status: SessionStatus,
+    pub archived: bool,
+    /// 会话还没有闲下来，调度器不能把它当作「这一步做完了」：见 [`Sessions::flow_view`] 里的条件。
+    pub busy: bool,
+    /// 有一个 turn（包括 agent 自己开的）还没结束。
+    pub turn_running: bool,
+    pub background_tasks: u32,
+}
+
+/// [`Sessions::retire_agent`] 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetireOutcome {
+    /// 进程确认没了（resume 信息有就已记下）。
+    Retired,
+    /// 进程已经从会话上摘掉，但等了 `SHUTDOWN_TIMEOUT` 也没确认它退出：它可能还在跑。下一次 `send` 用之前记下的 resume 信息续接。
+    Unconfirmed,
+    /// 什么都没做。
+    Skipped(RetireSkip),
+}
+
+/// [`Sessions::retire_agent`] 没有收进程的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetireSkip {
+    NoSession,
+    NoProcess,
+    TurnRunning,
+    InterjectionInFlight,
+    BackgroundTasks,
+    NoResume,
+}
+
 /// 会话上正在进行的 worktree 操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WtBusy {
+pub enum WtBusy {
     /// 拉起流程里在建 / 重建 worktree（turn 在跑，`send` 照常入队）。
     Creating,
     /// `session.sync_base`：`send` 返回 `busy`。
@@ -329,12 +373,21 @@ pub(crate) enum WtBusy {
     /// 在这个窗口里看到半截状态：`send` 返回 `busy`，周期检查跳过。
     Renaming,
     Rewinding,
+    /// daemon 自己在运行的 worktree 里做 git 操作（提交、重置）：这段时间没有 agent 的 turn 在跑，新的 turn 排队等它做完
+    /// （[`Sessions::wt_begin_git`] / [`Sessions::wt_end_git`]）；`send` 照常收下。
+    Committing,
 }
 
 impl St {
     /// worktree 行的拷贝（没有 worktree 的会话为 `None`）。
     fn wt_row(&self) -> Option<WorktreeRow> {
         self.wt.as_ref().map(|c| c.row())
+    }
+
+    /// 运行的 worktree 的共享对象（`run_id` 有值）；普通会话（没有 worktree，或 worktree 不属于运行）返回 `None`。
+    /// 「一个 worktree 一个 turn」的队列只对它生效，所有新增的分支都用它来判断，普通会话的行为不变。
+    fn run_cell(&self) -> Option<&Arc<wt_cell::WtCell>> {
+        self.wt.as_ref().filter(|c| c.is_run())
     }
 
     /// 正在进行的 worktree 操作：有 worktree 的会话看共享对象，没有的看自己的标记。
@@ -506,6 +559,9 @@ pub struct Sessions {
     native_queries: Arc<tokio::sync::Semaphore>,
     #[cfg(any(test, feature = "testing"))]
     scratch_copy_pause: Mutex<Option<ScratchCopyPause>>,
+    /// 测试里让运行 worktree 的交接任务在锁会话之前多等一会儿（毫秒），好让并发的操作插进来。
+    #[cfg(any(test, feature = "testing"))]
+    handoff_delay_ms: std::sync::atomic::AtomicU64,
     /// 测试里覆盖 `starting` 超时（毫秒）；0 = 不覆盖，按 agent 的配置（`agents.<id>.start_timeout`）。
     start_timeout_override_ms: std::sync::atomic::AtomicU64,
     /// 推迟的 `turn_finished` 兜底补发前等多久（毫秒）；默认 [`FINISH_NOTIFY_GRACE`]，测试里可以缩短。
@@ -527,6 +583,8 @@ pub struct Sessions {
     workfiles: WorkFiles,
     /// 从清单派出的会话的状态变化和每轮结果，交给清单的后台任务（`todo_dispatch.rs`）：会话锁里只入队，不碰清单的锁。
     todo_signal: Arc<crate::todo_dispatch::TodoSignal>,
+    /// 流程运行的会话发给流程调度器的信号：状态变化、后台任务、归档、删除、名额空出来。会话锁里只往这里放，不等调度器。
+    flow_signal: Arc<crate::flows::signal::FlowSignal>,
     /// 按 worktree id 索引的共享状态对象（弱引用）：指向同一个 worktree 行的会话拿到同一个对象。
     wt_cells: wt_cell::WtCells,
     twin_ctx: std::sync::RwLock<std::sync::Weak<crate::daemon::Ctx>>,
@@ -581,6 +639,8 @@ impl Sessions {
             native_queries: Arc::new(tokio::sync::Semaphore::new(native::QUERY_CONCURRENCY)),
             #[cfg(any(test, feature = "testing"))]
             scratch_copy_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            handoff_delay_ms: std::sync::atomic::AtomicU64::new(0),
             start_timeout_override_ms: std::sync::atomic::AtomicU64::new(0),
             finish_notify_grace_ms: std::sync::atomic::AtomicU64::new(FINISH_NOTIFY_GRACE.as_millis() as u64),
             recheck_every: std::sync::atomic::AtomicU32::new(PROJECT_RECHECK_EVERY),
@@ -592,6 +652,7 @@ impl Sessions {
             workfiles: WorkFiles::new(),
             twin_ctx: Default::default(),
             todo_signal: Default::default(),
+            flow_signal: Default::default(),
             wt_cells: Default::default(),
         });
         this.load().await;
@@ -721,6 +782,17 @@ impl Sessions {
 
     pub(crate) fn todo_signal(&self) -> &Arc<crate::todo_dispatch::TodoSignal> {
         &self.todo_signal
+    }
+
+    pub fn flow_signal(&self) -> &Arc<crate::flows::signal::FlowSignal> {
+        &self.flow_signal
+    }
+
+    /// 这个会话属于某次流程运行：通知调度器重新看一眼（不等、不取别的锁）。
+    fn wake_run(&self, st: &St) {
+        if let Some(f) = &st.row.flow_run {
+            self.flow_signal.wake(&f.run_id);
+        }
     }
 
     /// 会话从哪一项派出（删除会话时要通知那一项重新算）。
@@ -886,6 +958,7 @@ impl Sessions {
         }
         let was_idle = st.row.status == SessionStatus::Idle;
         let status_changed = st.row.status != new;
+        let old_status = st.row.status;
         st.row.status = new;
         st.last_position = position;
         // 只有 turn 已经交给 agent 之后积压的消息才算「待发送」；还没 dispatch 的会并入当前 turn
@@ -912,6 +985,13 @@ impl Sessions {
         // （只在状态真的变了时：排队位置变了不算）
         if let (true, Some(todo_id)) = (status_changed, &st.row.todo_id) {
             self.todo_signal.status_changed(todo_id, &st.row.id);
+        }
+        if status_changed {
+            // 流程运行的会话：状态变了就让调度器重新看；任何会话离开占名额的状态，等名额的运行也要醒一下
+            self.wake_run(st);
+            if occupies_slot(old_status) && !occupies_slot(new) {
+                self.flow_signal.capacity_changed();
+            }
         }
     }
 
@@ -1745,6 +1825,16 @@ impl Sessions {
     /// 已持有名额：开 turn。有活着的进程就直接投递；否则（或需要重启时）在后台任务里拉起再投递。
     /// 投递 / 拉起之前先用**当前**配置把设置完整复核一遍（配置可以热改：危险模式、会话 env 开关、模型表都可能变了）。
     async fn begin(self: &Arc<Self>, sess: &Arc<Session>, st: &mut St) {
+        // 运行的 worktree 里同一时刻只有一个 turn（§ 28.11）：拿不到所有权就还回并发名额、排进 worktree 的队，等
+        // 前面的 turn 结束 / daemon 的 git 操作做完时由 `wt_handoff` 启动（普通会话没有这个队列，直接往下走）
+        if let Some(cell) = st.run_cell().cloned() {
+            if !cell.turn_claim(&st.row.id) {
+                self.release_slot(st);
+                st.queued = false;
+                self.set_status(st, SessionStatus::Queued, None).await;
+                return;
+            }
+        }
         let turn_id = st.row.next_turn_id;
         st.row.next_turn_id += 1;
         let first_msg = st.backlog.first().map(|b| b.message_id.clone()).unwrap_or_default();
@@ -1962,12 +2052,13 @@ impl Sessions {
     /// 返回的 future 可以被多处等待，输出是旧进程关闭前报告的 resume 信息。
     fn retire_tracked(&self, st: &mut St, d: Driver) -> ClosingFut {
         let prev = st.closing.take();
-        let fut: BoxFuture<'static, Option<ResumeHandle>> = Box::pin(async move {
+        let fut: BoxFuture<'static, Closed> = Box::pin(async move {
             let earlier = match prev {
                 Some(p) => p.await,
-                None => None,
+                None => Closed { resume: None, exited: true },
             };
-            shutdown_driver(d).await.or(earlier)
+            let this = shutdown_driver(d).await;
+            Closed { resume: this.resume.or(earlier.resume), exited: this.exited && earlier.exited }
         });
         let shared = fut.shared();
         // 没人等也要推进到底
@@ -1979,6 +2070,247 @@ impl Sessions {
     /// [`Sessions::retire_tracked`]，不关心关闭结果。
     fn retire(&self, st: &mut St, d: Driver) {
         drop(self.retire_tracked(st, d));
+    }
+
+    /// 推迟的 `turn_finished` 兜底补发前等多久：不晚于 idle 回收（回收会摘掉进程、清掉推迟的通知）。`sweep` 和 [`Sessions::flow_view`] 用同一个值。
+    fn finish_grace(&self) -> Duration {
+        let grace = Duration::from_millis(self.finish_notify_grace_ms.load(std::sync::atomic::Ordering::Relaxed));
+        let idle_timeout = self.d.config.get().idle_timeout();
+        if idle_timeout.is_zero() {
+            grace
+        } else {
+            grace.min(idle_timeout)
+        }
+    }
+
+    // ============================================================ 流程调度器用的接口
+
+    /// 会话现在的情况；会话不存在或已删除返回 `None`。会话锁只持有一小会儿，不做 I/O。
+    ///
+    /// `busy` 为真，只要下面任何一条成立：
+    /// - 有 turn（包括 agent 自己开的）；
+    /// - 在排队：等并发名额（`queued`），或者等运行 worktree 的 turn 所有权（排在队里，或刚拿到所有权还没开始）；
+    /// - 还在途的插话（`interjecting` / 收尾后待退回的插话）：它们的结果会接着开 turn 或退回消息；
+    /// - agent 进程里还有后台任务；
+    /// - turn 结束时被后台任务推迟的完成通知还没发，而且后台任务降到 0 之后的宽限（[`Sessions::finish_grace`]）还没过：
+    ///   CLI 可能还会自己接着跑一轮，宽限过了才算真的闲下来。
+    ///
+    /// 积压的消息本身**不算**：出错 / 结束的会话会有意留着没送出去的消息（daemon.md § 7.5），算上它调度器就永远等下去；
+    /// 积压的消息真的会被发出时，上面的排队、插话几条已经覆盖了。
+    pub async fn flow_view(&self, sid: &str) -> Option<FlowSessionView> {
+        let sess = self.get(sid).ok()?;
+        let st = sess.st.lock().await;
+        if st.deleted {
+            return None;
+        }
+        let turn_running = st.turn.is_some();
+        let waits_for_worktree = st.run_cell().is_some_and(|c| c.turn_wanted_by(&st.row.id));
+        let in_finish_grace = st.finish_notify_pending
+            && st.background_tasks == 0
+            && st.background_drained_at.is_some_and(|t| t.elapsed() < self.finish_grace());
+        let busy = turn_running
+            || st.queued
+            || waits_for_worktree
+            || st.interjecting > 0
+            || st.interjection_after_turn.is_some()
+            || st.background_tasks > 0
+            || in_finish_grace;
+        Some(FlowSessionView {
+            status: st.row.status,
+            archived: st.row.archived,
+            busy,
+            turn_running,
+            background_tasks: st.background_tasks,
+        })
+    }
+
+    /// 收掉会话的 agent 进程，做法和 `sweep` 里的 idle 回收一样：摘掉 driver、在后台关闭、把关闭前报告的 resume 信息记下来，
+    /// 下一次 `send` 用它续接同一个 agent 会话。返回时进程已经关完（或关闭超时，见 [`RetireOutcome::Unconfirmed`]），结果见 [`RetireOutcome`]。
+    ///
+    /// 跳过的情况（[`RetireSkip`]）：会话不存在 / 没有进程；有 turn 在跑（收进程等于打断它，要停 turn 用 `cancel`）；
+    /// 有插话在途（摘掉 driver 会推进代号，等插话结果的积压消息就再也等不到了）；agent 不能续接（进程是这段对话唯一的一份，
+    /// 收掉就丢了）；有后台任务在跑而 `force` 为假（收进程会连后台任务一起杀掉）。`force` 为真时后台任务照样被杀
+    /// （调度器确定这一步已经做完时用）。共享进程的 agent（ACP 一类）和 idle 回收走同一条路：`shutdown_driver` 自己处理。
+    ///
+    /// 运行的 worktree 上，进程摘掉到确认没了（或超时）这段时间登记一次排空：`wt_begin_git` 拒绝，等着的会话不交接。
+    /// 最坏要等多久：前一个还没关完的进程（最多 [`SHUTDOWN_TIMEOUT`]）加上这个进程的关闭（最多 [`SHUTDOWN_TIMEOUT`]）。
+    /// 调用方不能在持有清单锁（`todo_lock`）或会话锁时 await 它。
+    pub async fn retire_agent(self: &Arc<Self>, sid: &str, force: bool) -> RetireOutcome {
+        let Ok(sess) = self.get(sid) else { return RetireOutcome::Skipped(RetireSkip::NoSession) };
+        let (closing, gen, drain) = {
+            let mut st = sess.st.lock().await;
+            if st.deleted {
+                return RetireOutcome::Skipped(RetireSkip::NoSession);
+            }
+            if st.driver.is_none() {
+                return RetireOutcome::Skipped(RetireSkip::NoProcess);
+            }
+            if st.turn.is_some() {
+                return RetireOutcome::Skipped(RetireSkip::TurnRunning);
+            }
+            if st.interjecting > 0 || st.interjection_after_turn.is_some() {
+                return RetireOutcome::Skipped(RetireSkip::InterjectionInFlight);
+            }
+            if st.background_tasks > 0 && !force {
+                return RetireOutcome::Skipped(RetireSkip::BackgroundTasks);
+            }
+            if !self.d.agents.info(&st.row.agent).is_some_and(|i| i.capabilities.resume) {
+                return RetireOutcome::Skipped(RetireSkip::NoResume);
+            }
+            let had_tasks = st.background_tasks > 0;
+            let Some(d) = self.detach_driver(&mut st).await else {
+                return RetireOutcome::Skipped(RetireSkip::NoProcess);
+            };
+            let closing = self.retire_tracked(&mut st, d);
+            // 运行的 worktree：进程确认没了之前 daemon 不在里面做 git 操作（排空；任务是独立的，这个调用被丢掉也不会漏）
+            let drain = st.run_cell().cloned().map(|cell| {
+                cell.drain_begin();
+                self.spawn_drain(cell, closing.clone())
+            });
+            if had_tasks {
+                // 后台任务随进程没了：客户端看到的数量和调度器都要更新
+                self.notify_changed(&st);
+                self.wake_run(&st);
+            }
+            (closing, st.driver_gen, drain)
+        };
+        let closed = closing.await;
+        // 排空结束（计数已减、调度器已叫醒）之后才返回：调用方接着做 git 操作时不会撞上自己的排空
+        if let Some(h) = drain {
+            let _ = h.await;
+        }
+        // 旧进程关闭前报告的 resume 信息要存下来（下次 send 用它 resume）
+        if let Some(r) = closed.resume {
+            let mut st = sess.st.lock().await;
+            if st.driver_gen == gen && adopt_closing_resume_if_same_session(&mut st, r) {
+                self.persist(&st).await;
+            }
+        }
+        if closed.exited {
+            RetireOutcome::Retired
+        } else {
+            RetireOutcome::Unconfirmed
+        }
+    }
+
+    /// daemon 自己要在运行的 worktree 里做 git 工作（提交、重置）：只有什么都不忙、也没有会话拥有这个 worktree 的 turn 时才占上
+    /// `kind`（一次临界区，返回 `true`）；否则返回 `false`，什么都没改。占着期间新的 turn 排队等（`send` 照常收下，状态是 `queued`）。
+    /// 用完必须调 [`Sessions::wt_end_git`]：`Committing` 只通过它放开，它负责把 worktree 交给排头的会话（别处放开会让等着的会话没人叫醒）。
+    /// 叶子锁，不跨 `.await`。
+    pub fn wt_begin_git(&self, cell: &WtCell, kind: WtBusy) -> bool {
+        cell.begin_git(kind)
+    }
+
+    /// 放开 [`Sessions::wt_begin_git`] 占的标记，叫醒这次运行，并把 worktree 交给排在最前面的会话（在后台任务里启动它的 turn）。
+    pub fn wt_end_git(self: &Arc<Self>, cell: &Arc<WtCell>, kind: WtBusy) {
+        cell.release(kind);
+        self.wake_cell_run(cell);
+        if let Some(next) = cell.turn_advance() {
+            self.spawn_wt_handoff(cell.clone(), next);
+        }
+    }
+
+    /// 叫醒这个 worktree 所属的运行（所有权变了或空出来了，调度器要重新看一眼；不等、不取别的锁）。
+    fn wake_cell_run(&self, cell: &WtCell) {
+        if let Some(run) = cell.read(|r| r.run_id.clone()) {
+            self.flow_signal.wake(&run);
+        }
+    }
+
+    /// 会话不再要运行 worktree 的 turn（turn 结束、取消、重启、删除）：离开队列、放开所有权，所有权交给下一个并启动它。
+    /// 会话的旧 agent 进程还在关闭时（`closing`）改为登记排空：下一个要等旧进程关完才交接，期间也不让别人（包括下一个自己的
+    /// `send`）开 turn，否则新的一步在改文件、旧进程还在写。普通会话没有这个队列，什么也不做。
+    fn wt_release_turn(self: &Arc<Self>, st: &St) {
+        let Some(cell) = st.run_cell() else { return };
+        self.wt_release_cell(cell, &st.row.id, st.closing.clone());
+    }
+
+    /// [`Sessions::wt_release_turn`] 的只用共享对象的一半。登记排空和起排空任务之间没有 `.await`，所以调用方的 future 被丢掉也不会漏。
+    fn wt_release_cell(self: &Arc<Self>, cell: &Arc<WtCell>, sid: &str, closing: Option<ClosingFut>) {
+        // 已经关完的旧进程不用排空
+        match closing.filter(|c| c.peek().is_none()) {
+            Some(c) => {
+                cell.turn_release_draining(sid);
+                self.spawn_drain(cell.clone(), c);
+            }
+            None => {
+                let next = cell.turn_release(sid);
+                self.wake_cell_run(cell);
+                if let Some(next) = next {
+                    self.spawn_wt_handoff(cell.clone(), next);
+                }
+            }
+        }
+    }
+
+    /// 起一个独立的任务等旧进程关完，然后结束一次排空：计数 -1、叫醒运行、把空着的所有权交给排头的会话。
+    /// 调用方先登记排空（`turn_release_draining` / `drain_begin`）。等待至多 `SHUTDOWN_TIMEOUT`（前面还接着一个旧进程就是两段），
+    /// 超时也结束排空（进程没确认退出，但 daemon 不能无限期挡着 worktree）。
+    fn spawn_drain(self: &Arc<Self>, cell: Arc<WtCell>, closing: ClosingFut) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(self.clone().wt_drain_boxed(cell, closing))
+    }
+
+    fn wt_drain_boxed(
+        self: Arc<Self>,
+        cell: Arc<WtCell>,
+        closing: ClosingFut,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let _ = closing.await;
+            let next = cell.drain_done();
+            self.wake_cell_run(&cell);
+            // 交接另起任务：`retire_agent` 等这个任务结束，不该连带等下一个会话的 turn 启动
+            if let Some(next) = next {
+                self.spawn_wt_handoff(cell, next);
+            }
+        })
+    }
+
+    fn spawn_wt_handoff(self: &Arc<Self>, cell: Arc<WtCell>, next: String) {
+        tokio::spawn(self.clone().wt_handoff_boxed(cell, next));
+    }
+
+    /// 显式装箱，切断 begin → end_turn → wt_release_turn → wt_handoff → try_begin → begin 的 auto-trait 递归。
+    fn wt_handoff_boxed(self: Arc<Self>, cell: Arc<WtCell>, next: String) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move { self.wt_handoff(cell, next).await })
+    }
+
+    /// `first` 已经拿到了所有权：启动它的 turn。它不想跑了就把所有权交给下一个，直到有人接手为止。
+    /// 结束时无条件叫醒一次运行：所有权可能刚被放开而没有下一个会话了（交到的会话不想跑），调度器之前因为这个会话拥有
+    /// worktree 而没能做的 git 操作要重试（多叫醒一次无害）。
+    async fn wt_handoff(self: &Arc<Self>, cell: Arc<WtCell>, first: String) {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let ms = self.handoff_delay_ms.load(std::sync::atomic::Ordering::Relaxed);
+            if ms > 0 {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+        }
+        let mut next = Some(first);
+        while let Some(sid) = next.take() {
+            next = self.wt_start_owner(&cell, &sid).await;
+        }
+        self.wake_cell_run(&cell);
+    }
+
+    /// 会话刚被交到运行 worktree 的所有权。判断和放开所有权都在它的会话锁里做，所以不会和并发的 `send` / 取消交错：
+    /// - 它已经不是所有者（交接期间被取消、删除、重启，所有权已经给了别人），或者已经有 turn、已经在等并发名额
+    ///   （并发的 `send` 抢先开了 turn）：什么都不做，既不放开所有权，也不碰等待队列；
+    /// - 还想跑：走正常的开 turn 路径（先拿并发名额，再 `begin`）；开了 turn 或排进并发名额的队就算接手，所有权随它；
+    /// - 否则（已删除、已归档、没有待发的消息、`try_begin` 没开成）：放开所有权，交给下一个并返回它。
+    async fn wt_start_owner(self: &Arc<Self>, cell: &Arc<WtCell>, sid: &str) -> Option<String> {
+        let Ok(sess) = self.get(sid) else { return cell.turn_pass_on(sid) };
+        let mut st = sess.st.lock().await;
+        if cell.turn_owner().as_deref() != Some(sid) || st.turn.is_some() || st.queued {
+            return None;
+        }
+        if !st.deleted && !st.row.archived && !st.backlog.is_empty() {
+            self.try_begin(&sess, &mut st).await;
+            if st.turn.is_some() || st.queued {
+                return None;
+            }
+        }
+        cell.turn_pass_on(sid)
     }
 
     /// 把 backlog 合并后交给 driver。合并按消息顺序收：附件累计超过 20 个或 20 MiB（Claude 一次请求的体积有上限）
@@ -2101,7 +2433,7 @@ impl Sessions {
         // 同一个 agent 会话不允许两个进程同时跑；顺便拿到它关闭前报告的 resume 信息
         let closing = sess.st.lock().await.closing.clone();
         let old_resume = match closing {
-            Some(c) => c.await,
+            Some(c) => c.await.resume,
             None => None,
         };
         // 取拉起参数（持锁很短），拉起过程中不持锁，期间到达的消息进 backlog，最终一起合并
@@ -2448,6 +2780,8 @@ impl Sessions {
         st.turn = None;
         st.delta_budgets.clear();
         self.release_slot(st);
+        // 运行的 worktree：这一轮结束，所有权交给排在最前面的会话（有积压的话自己重新排到队尾，见 `requeue_for_backlog`）
+        self.wt_release_turn(st);
         // 回合数 / 预算用完 = 正常结束（spec § 7.1），不是 idle；但有积压消息时还是接着跑下一个 turn
         let force_status = force_status.or_else(|| {
             (matches!(reason, TurnDoneReason::MaxTurns | TurnDoneReason::Budget) && st.backlog.is_empty())
@@ -2547,6 +2881,8 @@ impl Sessions {
             if st.backlog.is_empty() {
                 st.holds_slot = false;
                 self.sched.lock().unwrap().release();
+                // 等并发名额时消息被清掉了：不再要运行 worktree 的 turn，所有权不能留着
+                self.wt_release_turn(&st);
                 self.set_status(&mut st, SessionStatus::Idle, None).await;
                 continue;
             }
@@ -2669,6 +3005,11 @@ impl Sessions {
         if st.turn.is_some() || st.driver.is_none() || st.row.archived {
             return;
         }
+        // agent 自己开的 turn：daemon 拦不住它（进程是它的），所以不排队、不阻塞——所有权空着就记在它名下，
+        // 被别人占着就照跑。流程的调度器每一步结束后收掉 agent 进程，避免出现这种情况（daemon.md § 28.8）
+        if let Some(c) = st.run_cell() {
+            c.turn_take_if_free(&st.row.id);
+        }
         let turn_id = st.row.next_turn_id;
         st.row.next_turn_id += 1;
         st.saw_exit_error = false;
@@ -2718,6 +3059,7 @@ impl Sessions {
             st.background_drained_at = None;
         }
         self.notify_changed(st);
+        self.wake_run(st);
         // 空闲的会话还有后台任务在跑，对清单项来说就还在 `working`（§ 22.3）：任务数在 0 和非 0 之间变化时重新算
         if let (true, Some(todo_id)) = (crossed_zero, &st.row.todo_id) {
             self.todo_signal.status_changed(todo_id, &st.row.id);
@@ -3490,6 +3832,8 @@ impl Sessions {
                 self.sched.lock().unwrap().remove(&st.row.id);
                 st.queued = false;
                 self.discard_backlog(&mut st).await;
+                // 先放开运行 worktree 的所有权，`set_status` 叫醒调度器时它看到的就是已经空出来的 worktree
+                self.wt_release_turn(&st);
                 self.set_status(&mut st, SessionStatus::Idle, None).await;
             }
             SessionStatus::Starting | SessionStatus::Running | SessionStatus::WaitingPermission => {
@@ -3515,6 +3859,10 @@ impl Sessions {
                     self.notify_changed(&st);
                 }
             }
+        }
+        // 没有 turn 了（排着队、或刚拿到所有权还没开始的）：不再等运行 worktree 的 turn。有 turn 的由 `end_turn` 放
+        if st.turn.is_none() {
+            self.wt_release_turn(&st);
         }
         Ok(())
     }
@@ -3591,22 +3939,28 @@ impl Sessions {
             st.scratch_copy_idle()?;
             self.deny_all(&mut st, "session restarted").await;
             let old = self.detach_driver(&mut st).await;
+            // 关闭记在 `closing` 上：在它关完之前来的 send 会等着，不会同时 resume 出第二个进程。
+            // 先于下面的收尾登记：`end_turn` 放开运行 worktree 的所有权时要拿到它，下一个所有者等旧进程关完才启动
+            let closing = old.map(|d| self.retire_tracked(&mut st, d));
             if st.turn.is_some() {
                 self.discard_backlog(&mut st).await;
                 self.end_turn(&mut st, TurnDoneReason::Cancelled, None, None).await;
-            } else if st.row.status == SessionStatus::Queued {
-                self.sched.lock().unwrap().remove(&st.row.id);
-                st.queued = false;
-                self.set_status(&mut st, SessionStatus::Idle, None).await;
-            } else if matches!(st.row.status, SessionStatus::Error | SessionStatus::Interrupted) {
-                self.set_status(&mut st, SessionStatus::Idle, None).await;
+            } else {
+                // 没有 turn（排着队、或刚拿到所有权还没开始的）：先放开运行 worktree 的所有权，再改状态
+                self.wt_release_turn(&st);
+                if st.row.status == SessionStatus::Queued {
+                    self.sched.lock().unwrap().remove(&st.row.id);
+                    st.queued = false;
+                    self.set_status(&mut st, SessionStatus::Idle, None).await;
+                } else if matches!(st.row.status, SessionStatus::Error | SessionStatus::Interrupted) {
+                    self.set_status(&mut st, SessionStatus::Idle, None).await;
+                }
             }
             st.needs_restart = false;
-            // 关闭记在 `closing` 上：在它关完之前来的 send 会等着，不会同时 resume 出第二个进程
-            old.map(|d| (self.retire_tracked(&mut st, d), st.driver_gen))
+            closing.map(|c| (c, st.driver_gen))
         };
         if let Some((c, gen)) = closing {
-            if let Some(r) = c.await {
+            if let Some(r) = c.await.resume {
                 let mut st = sess.st.lock().await;
                 if st.driver_gen == gen && adopt_closing_resume_if_same_session(&mut st, r) {
                     self.persist(&st).await;
@@ -3715,6 +4069,7 @@ impl Sessions {
             st.row.updated_ms = now_ms();
             self.persist(&st).await;
             self.push_changed(self.changed_payload(&st), true);
+            self.wake_run(&st);
         }
         Ok(())
     }
@@ -3740,7 +4095,7 @@ impl Sessions {
         let session_id = p.session_id.as_str();
         let sess = self.get(session_id)?;
         let todo_of_deleted = self.todo_of(session_id).await;
-        let (old, was_scratch, wt, attach_site, run_wt) = {
+        let (old, closing, was_scratch, wt, attach_site, run_wt) = {
             let mut st = sess.st.lock().await;
             if st.deleted {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
@@ -3780,6 +4135,10 @@ impl Sessions {
             self.release_slot(&mut st);
             st.turn = None;
             st.backlog.clear();
+            if occupies_slot(st.row.status) {
+                self.flow_signal.capacity_changed();
+            }
+            self.wake_run(&st);
             // 落到工作目录的附件（ADR-44）在哪：项目会话的项目目录（worktree 会话是 worktree 的相对路径）；scratch 目录整个删，
             // worktree 还在创建（会话不可能收过消息）或不是 `active` / `kept` 的不处理
             let attach_site = st.row.project.clone().and_then(|p| match st.wt_row() {
@@ -3789,10 +4148,26 @@ impl Sessions {
                 }
                 Some(_) => None,
             });
-            (self.detach(&mut st), st.row.project.is_none(), wt, attach_site, run_wt)
+            // 运行的 worktree：进程用可等待的方式收（接着前面还没关完的），在会话锁里就把所有权按排空交出去——所有权要等进程
+            // 确认没了才交给下一个，免得新的一步在改文件、旧进程还在写；排空任务是独立的，这个调用被丢掉也不会让已删除的会话
+            // 一直占着所有权。下面等同一个关闭完成，才删附件、处置 worktree
+            let run_cell = st.run_cell().cloned();
+            let driver = self.detach(&mut st);
+            let (old, closing) = match (&run_cell, driver) {
+                (Some(_), Some(d)) => (None, Some(self.retire_tracked(&mut st, d))),
+                (Some(_), None) => (None, st.closing.clone()),
+                (None, d) => (d, None),
+            };
+            if let Some(cell) = &run_cell {
+                self.wt_release_cell(cell, session_id, closing.clone());
+            }
+            (old, closing, st.row.project.is_none(), wt, attach_site, run_wt)
         };
         if let Some(d) = old {
             shutdown_driver(d).await;
+        }
+        if let Some(c) = closing {
+            let _ = c.await;
         }
         if let Some((project, rel)) = attach_site {
             self.remove_placed_files(session_id, &project, rel.as_deref()).await;
@@ -4326,11 +4701,7 @@ impl Sessions {
             ms => Some(Duration::from_millis(ms)),
         };
         // 不能晚于 idle 回收：回收会摘掉进程、清掉推迟的通知（同一次扫描里补发在回收之前）
-        let mut finish_grace =
-            Duration::from_millis(self.finish_notify_grace_ms.load(std::sync::atomic::Ordering::Relaxed));
-        if !idle_timeout.is_zero() {
-            finish_grace = finish_grace.min(idle_timeout);
-        }
+        let finish_grace = self.finish_grace();
         let mut to_shutdown: Vec<(Arc<Session>, ClosingFut, u64)> = Vec::new();
         for sess in self.all() {
             let Ok(mut st) = sess.st.try_lock() else { continue };
@@ -4397,6 +4768,8 @@ impl Sessions {
                 st.finish_notify_pending = false;
                 self.release_pending_results(&mut st);
                 self.notify_turn_finished(&mut st).await;
+                // 流程的调度器看的是同一个宽限：到点之后这个会话才算真正闲下来
+                self.wake_run(&st);
             }
             // ended（回合数 / 预算用完）但进程还活着：和 idle 一样按 `idle_timeout` 回收，别让它一直占着进程
             if st.row.status == SessionStatus::Ended
@@ -4449,7 +4822,7 @@ impl Sessions {
             let this = self.clone();
             tokio::spawn(async move {
                 // 旧进程关闭前报告的 resume 信息要存下来（下次 send 用它 resume）
-                if let Some(r) = closing.await {
+                if let Some(r) = closing.await.resume {
                     let mut st = sess.st.lock().await;
                     if st.driver_gen == gen && adopt_closing_resume_if_same_session(&mut st, r) {
                         this.persist(&st).await;
@@ -4578,6 +4951,10 @@ impl Sessions {
             st.backlog.clear();
             st.queued = false;
             self.sched.lock().unwrap().remove(&st.row.id);
+            // 关闭时不能再有 turn 被启动：只抹掉所有权和排队，不交给下一个
+            if let Some(c) = st.run_cell() {
+                c.turn_forget(&st.row.id);
+            }
             if active {
                 self.set_status(&mut st, SessionStatus::Interrupted, None).await;
             } else if marked {
@@ -4600,6 +4977,12 @@ impl Sessions {
         self.pr_round_every.store(n.max(1), std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// 测试用：运行 worktree 的交接任务在锁会话之前先等这么久。
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_handoff_delay(&self, d: Duration) {
+        self.handoff_delay_ms.store(d.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// 测试用：缩短 `starting` 超时（盖过 agent 的配置）。
     #[cfg(any(test, feature = "testing"))]
     pub fn set_start_timeout(&self, d: Duration) {
@@ -4611,6 +4994,14 @@ impl Sessions {
     pub fn set_finish_notify_grace(&self, d: Duration) {
         self.finish_notify_grace_ms.store(d.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// 占着（或排着要占）并发名额的状态：离开它们就可能空出名额。
+fn occupies_slot(s: SessionStatus) -> bool {
+    matches!(
+        s,
+        SessionStatus::Queued | SessionStatus::Starting | SessionStatus::Running | SessionStatus::WaitingPermission
+    )
 }
 
 /// `Event::Task` 快照的状态；不是 task 事件当作 `running`（不会发生）。
@@ -4637,13 +5028,18 @@ pub(crate) fn unavailable(status: &AgentStatus, agent: &str) -> RpcError {
     e
 }
 
-/// 关闭一个 driver，返回它在关闭前报告的 resume 信息。
-async fn shutdown_driver(d: Driver) -> Option<ResumeHandle> {
+/// 关闭一个 driver：它在关闭前报告的 resume 信息，以及进程是否确认没了。通道已经关了（driver 任务不在了）或回复被丢掉
+/// 也算没了；只有等了 `SHUTDOWN_TIMEOUT` 还没回复才算没确认。
+async fn shutdown_driver(d: Driver) -> Closed {
     let (tx, rx) = oneshot::channel();
     if d.tx.send(DriverCmd::Shutdown { reply: tx }).is_err() {
-        return None;
+        return Closed { resume: None, exited: true };
     }
-    tokio::time::timeout(SHUTDOWN_TIMEOUT, rx).await.ok().and_then(|r| r.ok()).flatten()
+    match tokio::time::timeout(SHUTDOWN_TIMEOUT, rx).await {
+        Err(_) => Closed { resume: None, exited: false },
+        Ok(Ok(resume)) => Closed { resume, exited: true },
+        Ok(Err(_)) => Closed { resume: None, exited: true },
+    }
 }
 
 /// driver 任务结束（正常收尾、被关闭、panic）时清掉会话记下的 agent pid。

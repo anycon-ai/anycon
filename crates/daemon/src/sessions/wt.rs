@@ -1210,7 +1210,7 @@ impl Sessions {
             (st.wt_row().expect("checked above"), closing)
         };
         if let Some(c) = closing {
-            if let Some(r) = c.await {
+            if let Some(r) = c.await.resume {
                 let mut st = sess.st.lock().await;
                 super::adopt_closing_resume(&mut st, r);
                 self.persist(&st).await;

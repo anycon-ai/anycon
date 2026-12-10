@@ -2749,8 +2749,8 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 claude -p --output-format=stream-json --input-format=stream-json --verbose --include-partial-messages
        --permission-prompt-tool=stdio --permission-mode=default
        --tools=Task,AskUserQuestion
-       --strict-mcp-config --mcp-config=<工作区 server>
-       --allowedTools=mcp__workspace
+       --strict-mcp-config --mcp-config=<只有工作区 server，名字是 anycon_workspace>
+       --allowedTools=mcp__anycon_workspace
        --model=<m> [--effort=<e>]
        --append-system-prompt=<环境说明 + 项目说明 + 系统提示追加>
        --settings={"disableAllHooks":true}
@@ -2759,7 +2759,8 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
 
 - **内置工具是允许表**：`Task`（子 agent）和 `AskUserQuestion`。读写本机文件、在本机执行代码或发请求的都不在里面（`Bash`、`Read`、`Write`、`Edit`、`NotebookEdit`、`Skill`、`Workflow`、`WebFetch`、`Monitor`、`EnterPlanMode` …）。名单写在 adapter 里，CLI 新增的内置工具缺省不开。
   - `WebSearch` 不留：它在 `default` 模式下每次都发 `can_use_tool`（见实测），而 § 28.7 的模式只管工作区工具。要留就得先定它在各模式下怎么放行。
-- **CLI 对工作区工具不问**：`--allowedTools=mcp__workspace` 预先放行；万一 CLI 仍然发 `can_use_tool`，adapter 对这个 server 的工具一律答允许。
+- **server 的名字是 `anycon_workspace`**：Claude Code 把 `workspace` 当保留的 MCP 配置名，拒绝它（2.1.332 实测，内联 JSON 和配置文件都一样），所以模型面前的工具名是 `mcp__anycon_workspace__Read` 这一组。这个名字只在 Claude Code 这一种对接里用，别的 agent 各自定。
+- **CLI 对工作区工具不问**：`--allowedTools=mcp__anycon_workspace` 预先放行；万一 CLI 仍然发 `can_use_tool`，adapter 对这个 server 的工具一律答允许。
 - **环境**：`MCP_TOOL_TIMEOUT` 设成 24 小时的毫秒数，不让 CLI 在 B 等人审批时先放弃。
 
 **实测**（CLI 2.1.332，2026-12-08，haiku，`-p` 加 stream-json 双向，对一个假的 MCP server，它的工具名和参数照内置的 `Read` / `Write` / `Edit` / `Glob` / `Grep`，另有一个 `Shell`）：

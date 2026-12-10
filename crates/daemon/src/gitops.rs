@@ -42,7 +42,18 @@ pub(crate) const GIT_ENV_STRIP: &[&str] = &[
     "GIT_PAGER",
     "GIT_EDITOR",
     "GIT_SEQUENCE_EDITOR",
+    // 从环境注入的配置（`git -c` 和 `GIT_CONFIG_COUNT` 的载体）：可以打开 hook、filter、外部 diff，绕过上面的安全配置
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
 ];
+
+/// 带编号的环境配置项（`GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`），和 `GIT_CONFIG_COUNT` 一起去掉。
+const GIT_ENV_STRIP_PREFIXES: &[&str] = &["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
+
+/// 这个环境变量能不能原样传给 git（不在 [`GIT_ENV_STRIP`] 里、也不是带编号的环境配置项）。
+pub(crate) fn git_env_kept(key: &str) -> bool {
+    !GIT_ENV_STRIP.contains(&key) && !GIT_ENV_STRIP_PREFIXES.iter().any(|p| key.starts_with(p))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
@@ -168,7 +179,7 @@ async fn run_process(spec: ProcSpec<'_>, env: &HashMap<String, String>) -> Resul
     }
     cmd.args(args)
         .env_clear()
-        .envs(env.iter().filter(|(k, _)| !GIT_ENV_STRIP.contains(&k.as_str())))
+        .envs(env.iter().filter(|(k, _)| git_env_kept(k)))
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", ":")
@@ -643,6 +654,32 @@ pub fn synth_new_file_patch(path: &str, content: &[u8], exec: bool, max_bytes: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_injected_through_the_environment_is_not_passed_to_git() {
+        for k in ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_12", "GIT_DIR"] {
+            assert!(!git_env_kept(k), "{k} must be stripped");
+        }
+        // 指定配置文件的变量不动（测试和用户靠它们隔离全局配置）
+        for k in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM", "PATH", "HOME"] {
+            assert!(git_env_kept(k), "{k} must be kept");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_inherited_git_config_parameter_does_not_reach_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env: HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_PARAMETERS".into(), "'anycon.injected'='yes'".into());
+        env.insert("GIT_CONFIG_COUNT".into(), "1".into());
+        env.insert("GIT_CONFIG_KEY_0".into(), "anycon.counted".into());
+        env.insert("GIT_CONFIG_VALUE_0".into(), "yes".into());
+        let git = Git::new(Arc::new(env));
+        for key in ["anycon.injected", "anycon.counted"] {
+            let out = git.at(dir.path()).args(["config", "--get", key]).run().await.unwrap();
+            assert!(!out.success(), "{key} leaked into git");
+        }
+    }
 
     #[test]
     fn status_v2_counts_files_and_reads_the_branch_header() {

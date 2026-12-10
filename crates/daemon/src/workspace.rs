@@ -1649,7 +1649,7 @@ impl Workspace {
         ])
         .arg(dest)
         .env_clear()
-        .envs(self.env.iter().filter(|(k, _)| !crate::gitops::GIT_ENV_STRIP.contains(&k.as_str())))
+        .envs(self.env.iter().filter(|(k, _)| crate::gitops::git_env_kept(k)))
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", ":")
         .env("GIT_PAGER", "cat")
@@ -2097,7 +2097,7 @@ async fn run_git(
     let mut cmd = Command::new(crate::gitops::command_program("git", env));
     cmd.args(git_invocation(args))
         .env_clear()
-        .envs(env.iter().filter(|(k, _)| !crate::gitops::GIT_ENV_STRIP.contains(&k.as_str())))
+        .envs(env.iter().filter(|(k, _)| crate::gitops::git_env_kept(k)))
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", ":")

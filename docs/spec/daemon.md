@@ -2928,6 +2928,8 @@ CODEX_HOME=<这个运行私有的目录>  codex app-server     # 命令行的 -c
 
 测试前后用户真实的 `auth.json` 和 `config.toml` 没有变。
 
+后来这组测试里有一条时过时不过：模型读了、执行了，却不肯在远端写文件，回答里说「工作区是只读的」。Codex 会告诉模型本机的沙箱是只读的，模型把它当成了远端也不能写。固定说明里加上「只读的是这台机器；另一台机器上的项目可写，工作区的写、改、执行不受这个限制」之后，连跑五遍都写成功了。
+
 **没有验证的**：
 
 - 子 agent（`collaboration.spawn_agent`）拿到的工具是不是同样受限。
@@ -3009,8 +3011,7 @@ opencode acp --pure
 
 **还没有验证的**：
 
-- 运行目录上层的 `AGENTS.md` 会不会被往上找到。
-- Linux 和 Windows 上的同一套。
+- Windows 上的同一套。（运行目录上层的 `AGENTS.md`：真实测试确认不会进模型的上下文，macOS 和 Linux 上都是。）
 
 #### 别的 ACP agent：不在这一步的范围里
 
@@ -3179,7 +3180,7 @@ opencode acp --pure
    3. **B 这一侧**：经 `client::Client` 实现的源（替掉测试用的假实现）；镜像设备的身份和 `mirror_links` 表；`mirror.link` / `links` / `unlink`；连接上线、下线时登记和撤掉镜像 agent 并重新探测；60 秒的等待和背压（见下）。
    4. **连接的建立**：`node.mirror_link_code` 和只接受 `mirror` 种类的短码；B 上远程建立要主人确认；`[mirror] source` / `target` 两个开关和它们的热加载；安全事件和审计。
    四块都已写完：在一个进程里起一个 hub 和两个 daemon，「B 上的会话用 A 上的 mock agent 写出一个文件」连同审批、断线接回、A 重启后续接、忘掉连接、吊销、两个开关都有测试（`crates/daemon/tests/mirror_link.rs`），在 Linux、macOS、Windows 的 CI 上通过。能被镜像的真实 agent 还一个都没有，那是第 5 步。
-5. **A 上的对接层**：工作区 server，三种 agent 各自的拉起方式（§ 29.4）。真实 agent 的测试放在 `ANYCON_REAL_AGENT_TESTS=1` 后面，补上 § 29.4 里「没有验证的」。工作区 server、Claude Code、Codex 已写；OpenCode 待写。
+5. **A 上的对接层**：工作区 server，三种 agent 各自的拉起方式（§ 29.4）。真实 agent 的测试放在 `ANYCON_REAL_AGENT_TESTS=1` 后面，补上 § 29.4 里「没有验证的」。工作区 server 和三种 agent 都已写。
 6. CLI、SDK、Web。
 7. ADR-79「代价 / 限制」末尾列的那组文档。
 
@@ -3211,9 +3212,9 @@ opencode acp --pure
 |---|---|---|---|
 | Claude Code | 对接层已写，真实 CLI 的测试通过（§ 29.4） | 没有 | 没有 |
 | Codex | 对接层已写，真实 Codex 的测试通过（0.171.0）：私有的 `CODEX_HOME`；`view_image` 能读本机图片，关不掉，带着这个缺口放开（§ 29.4、§ 29.11） | 没有 | 没有 |
-| OpenCode | 带模型实测过（MiniMax-M4）：缺省全部拒绝、只放行工作区工具，拉起前预检（§ 29.4）。对接层在写 | 没有 | 没有 |
+| OpenCode | 对接层已写，真实 OpenCode 的测试通过（1.19.6，MiniMax-M4）：缺省全部拒绝、只放行工作区工具，拉起前预检（§ 29.4） | 同一组真实测试通过（Ubuntu 26.04，x86_64，1.19.6，MiniMax-M4） | 没有 |
 
-工作区 server、Claude Code 和 Codex 的对接层已写；OpenCode 的还没有写。
+工作区 server 和三种 agent 的对接层都已写，各自的真实 agent 测试在 macOS 上通过；OpenCode 的在 Linux 上也通过了。Claude Code 和 Codex 在 Linux、三种 agent 在 Windows 上还没有跑过（要在那台机器上登录）。
 
 **还要做的**：
 

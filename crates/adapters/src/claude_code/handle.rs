@@ -37,6 +37,7 @@ use super::input;
 use super::permissions::{self, NativePending};
 use super::process::{self, LaunchOptions};
 use super::translate::{ControlAck, Out, Translator, UserTurn};
+use super::workspace;
 
 /// 各种等待时间。生产用默认值；测试里缩短。
 #[derive(Debug, Clone, Copy)]
@@ -66,6 +67,7 @@ struct Shared {
     pending: Mutex<HashMap<String, NativePending>>,
     acks: Mutex<HashMap<String, oneshot::Sender<ControlAck>>>,
     shutting_down: AtomicBool,
+    mirrored: bool,
     resume: Mutex<ResumeHandle>,
 }
 
@@ -109,7 +111,16 @@ impl ClaudeHandle {
         opts.validate()?;
         let mut args = prefix_args;
         args.extend(process::base_args());
-        args.extend(opts.to_args());
+        let mut env = opts.child_env(&req.env);
+        if let Some(workspace) = &req.workspace {
+            args.extend(workspace::args(workspace, &opts)?);
+            env.extend(workspace.server.env.clone());
+            env.insert(workspace::TIMEOUT_ENV.into(), workspace::TIMEOUT_MS.into());
+            // Claude.ai 连接器有独立的加载路径，只给镜像运行关闭。
+            env.insert("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into());
+        } else {
+            args.extend(opts.to_args());
+        }
         if let Some(r) = &req.resume {
             if r.launch_args[process::REWIND_PENDING] == true {
                 if let Some(id) = r.launch_args[process::FORK_MESSAGE].as_str() {
@@ -130,7 +141,7 @@ impl ClaudeHandle {
             program: program.clone(),
             args,
             cwd: req.cwd.clone(),
-            env: opts.child_env(&req.env),
+            env,
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
         };
         let (child, lines) = JsonlChild::spawn(&spec).map_err(|e| map_spawn_error(&program, e))?;
@@ -153,6 +164,9 @@ impl ClaudeHandle {
         let mut translator =
             Translator::new(req.cwd.to_string_lossy().into_owned(), resume.launch_args.clone(), Some(session_id));
         translator.set_rewind_context(empty, rewinding, opts.file_checkpoints);
+        if let Some(workspace) = &req.workspace {
+            translator.set_workspace(workspace.parents.clone());
+        }
         let (busy, _) = watch::channel(false);
         let shared = Arc::new(Shared {
             translator: Mutex::new(translator),
@@ -160,6 +174,7 @@ impl ClaudeHandle {
             pending: Mutex::new(HashMap::new()),
             acks: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
+            mirrored: req.workspace.is_some(),
             resume: Mutex::new(resume.clone()),
         });
 
@@ -400,7 +415,7 @@ async fn read_loop(
     };
     // stderr 读任务可能还差最后几行。
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let stderr = child.stderr_tail();
+    let stderr = if shared.mirrored { String::new() } else { child.stderr_tail() };
 
     let fin = shared.translator.lock().expect("translator lock").finish();
     if !invalid_fork {
@@ -550,6 +565,8 @@ impl AgentHandle for ClaudeHandle {
     async fn set_settings(&mut self, settings: &SessionSettings) -> Result<SettingsApply> {
         // 1. 目标 = 完整的目标设置（没给的字段 = 清除 / 回默认）。所有校验都在发任何控制请求之前，
         //    非法设置不会留下半截状态。
+        let mirror_settings = self.shared.mirrored.then(|| workspace::settings(settings));
+        let settings = mirror_settings.as_ref().unwrap_or(settings);
         let next = LaunchOptions::resolve_desired(settings, &self.config, &self.info, &self.current)?;
         let mut cur = self.current.clone();
         let mut restart = false;

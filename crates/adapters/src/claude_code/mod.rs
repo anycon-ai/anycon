@@ -10,6 +10,7 @@ mod oneshot;
 mod rewind;
 
 mod native;
+mod workspace;
 
 pub mod commands;
 pub mod handle;
@@ -124,14 +125,15 @@ impl Adapter for ClaudeCodeAdapter {
     }
 
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
-        anycon_agent_api::reject_workspace(&req)?;
         if !req.config.enabled {
             return Err(AdapterError::Spawn("claude-code is disabled in the config".into()));
         }
-        self.validate_settings(&req.agent_info, &req.settings)?;
+        let settings = req.workspace.as_ref().map(|_| workspace::settings(&req.settings));
+        let settings = settings.as_ref().unwrap_or(&req.settings);
+        self.validate_settings(&req.agent_info, settings)?;
         // `req.settings` 是完整目标设置；resume 只从 `req.resume` 取 agent 会话 id，`launch_args` 不参与
         let resume = req.resume.as_ref().filter(|r| r.launch_args[process::REWIND_EMPTY] != true);
-        let opts = process::LaunchOptions::resolve(&req.settings, &req.config, &req.agent_info, resume)?;
+        let opts = process::LaunchOptions::resolve(settings, &req.config, &req.agent_info, resume)?;
         let (program, prefix) = process::resolve_program(&req.config, req.agent_info.path.as_deref(), &req.env)?;
         Ok(Box::new(ClaudeHandle::start(&req, opts, program, prefix, self.timings)?))
     }

@@ -1932,3 +1932,108 @@ async fn structured_restore_ignores_stderr_and_missing_checkpoint_has_no_partial
         }
     }
 }
+
+#[tokio::test]
+async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permissions() {
+    use anycon_agent_api::{
+        WorkspaceBinding, WorkspaceCall, WorkspaceCallResult, WorkspaceCaller, WorkspaceContext, WorkspaceServer,
+    };
+    use std::sync::Arc;
+
+    struct NoCalls;
+    #[async_trait::async_trait]
+    impl WorkspaceCaller for NoCalls {
+        async fn call(&self, _: WorkspaceCall) -> WorkspaceCallResult {
+            panic!("Claude must use MCP")
+        }
+    }
+
+    let fx = Harness::new().script("text_stream.jsonl");
+    let mut req = fx
+        .request(
+            SessionSettings {
+                mode: Some("plan".into()),
+                system_prompt_append: Some("local prompt".into()),
+                options: json!({"chrome":true, "advisor_model":"opus", "fast_mode":true}).as_object().unwrap().clone(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await;
+    let server = WorkspaceServer {
+        command: fake_claude(),
+        args: vec!["workspace-mcp".into()],
+        env: [("ANYCON_TEST_VAR".into(), "workspace environment".into())].into(),
+    };
+    req.workspace = Some(WorkspaceBinding {
+        tools: vec![],
+        context: WorkspaceContext {
+            environment: "Remote environment".into(),
+            claude_md: Some("Claude instructions".into()),
+            agents_md: Some("Fallback instructions".into()),
+            system_prompt_append: Some("Extra instructions".into()),
+        },
+        caller: Arc::new(NoCalls),
+        server: server.clone(),
+        parents: Default::default(),
+    });
+
+    let adapter = ClaudeCodeAdapter::with_timings(fast_timings());
+    let mut handle = adapter.spawn(req.clone()).await.unwrap();
+    let id = handle.resume_handle().unwrap().agent_session_id;
+    assert!(uuid_like(&id));
+    handle.send(input("hello")).await.unwrap();
+    collect_until(&mut handle, is_turn_done).await;
+    let changed = handle
+        .set_settings(&SessionSettings { mode: Some("bypassPermissions".into()), ..Default::default() })
+        .await
+        .unwrap();
+    assert!(!changed.restart_required);
+    assert!(!fx.stdin_messages().iter().any(|m| m["request"]["subtype"] == "set_permission_mode"));
+    req.resume = handle.resume_handle();
+    handle.shutdown().await.unwrap();
+
+    req.workspace.as_mut().unwrap().context.claude_md = None;
+    let mut handle = adapter.spawn(req).await.unwrap();
+    handle.send(input("hello again")).await.unwrap();
+    collect_until(&mut handle, is_turn_done).await;
+    handle.shutdown().await.unwrap();
+    let launches: Vec<_> = fx.log_entries().into_iter().filter(|l| l["kind"] == "argv").collect();
+    assert_eq!(launches.len(), 2);
+    for (index, launch) in launches.iter().enumerate() {
+        let session_flag = if index == 0 { "--session-id" } else { "--resume" };
+        let instructions = if index == 0 { "Claude instructions" } else { "Fallback instructions" };
+        let config = json!({"mcpServers":{"anycon_workspace":{
+            "command":server.command,"args":["workspace-mcp"],"env":{"ANYCON_TEST_VAR":"${ANYCON_TEST_VAR}"}
+        }}});
+        let prompt = format!(
+            "The project is on another machine. Read and write files and run commands only with the mcp__anycon_workspace__* tools. Paths refer to that machine. There are no project files on this machine.\n\nRemote environment\n\n{instructions}\n\nExtra instructions"
+        );
+        assert_eq!(
+            launch["args"],
+            json!([
+                "-p",
+                "--output-format=stream-json",
+                "--input-format=stream-json",
+                "--verbose",
+                "--include-partial-messages",
+                "--permission-prompt-tool=stdio",
+                "--permission-mode=default",
+                "--tools=Task,AskUserQuestion",
+                "--strict-mcp-config",
+                format!("--mcp-config={config}"),
+                "--allowedTools=mcp__anycon_workspace",
+                "--model=claude-opus-5-5",
+                "--effort=medium",
+                format!("--append-system-prompt={prompt}"),
+                "--settings={\"disableAllHooks\":true}",
+                format!("{session_flag}={id}")
+            ])
+        );
+        assert_eq!(launch["env"]["MCP_TOOL_TIMEOUT"], "86400000");
+        assert_eq!(launch["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], "false");
+        assert_eq!(launch["env"]["ANYCON_TEST_VAR"], "workspace environment");
+        assert!(launch["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"].is_null());
+        assert!(same_path(std::path::Path::new(launch["cwd"].as_str().unwrap()), &fx.project));
+    }
+}

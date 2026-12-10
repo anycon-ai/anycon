@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use super::calls::{self, Calls};
 use super::driver::{self, Command, Driver, Live, Stop, SHUTDOWN_TIMEOUT};
 use super::wire::{self, Events};
+use super::workspace::{self, Workspace};
 use super::{
     canonical_uuid, internal, invalid, invalid_field, mirror_device_forbidden, require_paired, scope, storage_error,
     Owners,
@@ -110,6 +111,7 @@ struct Run {
     starting: bool,
     new: bool,
     live: Option<Arc<Live>>,
+    workspace: Option<Arc<Workspace>>,
 }
 
 impl Run {
@@ -179,6 +181,7 @@ impl Registry {
             starting: false,
             new: false,
             live: None,
+            workspace: None,
         });
         run.starting = true;
         run.new = new;
@@ -214,6 +217,23 @@ impl Registry {
 
     fn track_creation(&self, requester: &str) {
         self.0.lock().unwrap().spawn_rates.entry(requester.into()).or_default().creations.push_back(Instant::now());
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn workspace_token_for_test(&self, id: &str) -> Option<String> {
+        self.0.lock().unwrap().runs.get(id)?.workspace.as_ref().map(|ws| ws.token_for_test())
+    }
+
+    pub(crate) fn workspace(&self, token: &str) -> Result<Arc<Workspace>, RpcError> {
+        let state = self.0.lock().unwrap();
+        if !state.closing && !state.source_stopping {
+            for run in state.runs.values().filter(|run| !state.revoking.contains(&run.requester)) {
+                if let Some(workspace) = run.workspace.as_ref().filter(|workspace| workspace.matches(token)) {
+                    return Ok(workspace.clone());
+                }
+            }
+        }
+        Err(workspace::bad_token())
     }
 
     fn live(&self, id: &str) -> Option<Arc<Live>> {
@@ -270,6 +290,10 @@ struct Reservation<'a> {
 }
 
 impl Reservation<'_> {
+    fn register_workspace(&self, workspace: Arc<Workspace>) {
+        self.registry.0.lock().unwrap().runs.get_mut(&self.id).expect("run reserved").workspace = Some(workspace);
+    }
+
     fn publish(&self, owners: &Owners, live: Live) {
         let mut state = self.registry.0.lock().unwrap();
         let run = state.runs.get_mut(&self.id).expect("run reserved");
@@ -476,7 +500,14 @@ pub(crate) async fn spawn(
     req.resume = resume;
     let calls = Calls::new(id.clone(), client.clone(), limits.outbox_bytes);
     let wire = Events::new(p.tools.iter().map(|tool| tool.name.clone()).collect());
+    let workspace = Arc::new(Workspace::new(p.tools.clone(), &calls));
+    let socket = c.paths.sock();
+    let socket = if socket.is_absolute() { socket } else { std::path::absolute(socket).map_err(storage_error)? };
+    let server = workspace.server(&socket, &req.env);
+    reservation.register_workspace(workspace);
     req.workspace = Some(WorkspaceBinding {
+        server,
+        parents: calls.parents.clone(),
         tools: p
             .tools
             .into_iter()

@@ -158,6 +158,7 @@ pub struct Finish {
 
 pub struct Translator {
     cwd: String,
+    workspace: Option<anycon_agent_api::WorkspaceParents>,
     launch_args: Value,
     started_session_id: Option<String>,
     fork_message: Option<String>,
@@ -510,6 +511,7 @@ impl Translator {
         let rewind_boundary = launch_args[super::process::FORK_MESSAGE].clone();
         Self {
             cwd: cwd.into(),
+            workspace: None,
             launch_args,
             started_session_id,
             fork_message: None,
@@ -1356,6 +1358,24 @@ impl Translator {
 
     // ---------- stream_event ----------
 
+    pub(super) fn set_workspace(&mut self, parents: anycon_agent_api::WorkspaceParents) {
+        self.workspace = Some(parents);
+    }
+
+    fn suppress_workspace_tool(&mut self, block: &Value, parent: Option<&str>) -> bool {
+        let Some(parents) = &self.workspace else { return false };
+        if !block["name"].as_str().is_some_and(|name| name.starts_with(super::workspace::TOOL_PREFIX)) {
+            return false;
+        }
+        if let Some(id) = block["id"].as_str().filter(|id| !id.is_empty()) {
+            if let Some(parent) = parent {
+                parents.report(id, parent);
+            }
+            self.suppressed.insert(id.into());
+        }
+        true
+    }
+
     fn on_stream_event(&mut self, v: &Value, out: &mut Vec<Out>) {
         let top = v.get("parent_tool_use_id").map(Value::is_null).unwrap_or(true);
         let ev = &v["event"];
@@ -1374,7 +1394,10 @@ impl Translator {
                 let kind = match ev["content_block"]["type"].as_str() {
                     Some("text") => BlockKind::Text,
                     Some("thinking") => BlockKind::Thinking,
-                    Some("tool_use") => BlockKind::ToolUse,
+                    Some("tool_use") => {
+                        self.suppress_workspace_tool(&ev["content_block"], v["parent_tool_use_id"].as_str());
+                        BlockKind::ToolUse
+                    }
                     _ => BlockKind::Other,
                 };
                 self.blocks.insert(index, Block { kind, started: Instant::now(), emitted: false, top_level: top });
@@ -1510,6 +1533,9 @@ impl Translator {
         if id.is_empty() || !self.seen_tool_use.insert(id.clone()) {
             return;
         }
+        if self.suppress_workspace_tool(block, parent_id.as_deref()) {
+            return;
+        }
         let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
         match name.as_str() {
             "TodoWrite" => {
@@ -1604,6 +1630,9 @@ impl Translator {
             }
             let id = block["tool_use_id"].as_str().unwrap_or("").to_string();
             if self.suppressed.remove(&id) {
+                if let Some(parents) = &self.workspace {
+                    parents.take(&id);
+                }
                 continue;
             }
             let is_error = block["is_error"].as_bool().unwrap_or(false);
@@ -1828,6 +1857,16 @@ impl Translator {
         let req = &v["request"];
         match req.get("subtype").and_then(Value::as_str) {
             Some("can_use_tool") => {
+                let tool = req["tool_name"].as_str().unwrap_or_default();
+                if self.workspace.is_some() && tool != "AskUserQuestion" {
+                    let reply = if tool.starts_with(super::workspace::TOOL_PREFIX) {
+                        json!({ "behavior": "allow", "updatedInput": req.get("input").cloned().unwrap_or_else(|| json!({})) })
+                    } else {
+                        json!({ "behavior": "deny", "message": "Tool is unavailable in a mirrored workspace" })
+                    };
+                    out.push(Out::Reply(permissions::control_response(request_id, reply)));
+                    return;
+                }
                 let (pending, native) = permissions::from_can_use_tool(request_id, req, &self.cwd);
                 out.push(Out::Permission { pending, native });
             }
@@ -1873,6 +1912,76 @@ impl Translator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirrored_workspace_tools_are_suppressed_including_subagents() {
+        let mut t = Translator::new("/w", json!({}), None);
+        let parents = anycon_agent_api::WorkspaceParents::default();
+        t.set_workspace(parents.clone());
+        let call = |id, name| json!({"type":"tool_use","id":id,"name":name,"input":{}});
+        let result = |id| json!({"type":"tool_result","tool_use_id":id,"content":"result"});
+        let events = t.feed(&json!({"type":"assistant","message":{"content":[
+            call("read","mcp__anycon_workspace__Read"),call("agent","Agent")
+        ]}}));
+        assert!(
+            matches!(events.as_slice(), [Out::Event(AgentEvent::Event(Event::ToolCall { id, .. }))] if id == "agent")
+        );
+        let events = t.feed(&json!({"type":"stream_event","parent_tool_use_id":"agent","event":{
+            "type":"content_block_start","index":0,"content_block":call("write","mcp__anycon_workspace__Write")
+        }}));
+        assert!(events.is_empty());
+        assert_eq!(parents.take("write").as_deref(), Some("agent"));
+        assert!(t
+            .feed(&json!({"type":"assistant","parent_tool_use_id":"agent","message":{"content":[
+                call("write","mcp__anycon_workspace__Write")
+            ]}}))
+            .is_empty());
+        assert_eq!(parents.take("write").as_deref(), Some("agent"));
+        assert!(t
+            .feed(&json!({"type":"user","parent_tool_use_id":"agent","message":{"content":[result("write")]}}))
+            .is_empty());
+        let events = t.feed(&json!({"type":"user","message":{"content":[result("read"),result("agent")]}}));
+        assert!(
+            matches!(events.as_slice(), [Out::Event(AgentEvent::Event(Event::ToolResult { id, .. }))] if id == "agent")
+        );
+
+        let mut local = Translator::new("/w", json!({}), None);
+        let events =
+            local.feed(&json!({"type":"assistant","message":{"content":[call("read","mcp__anycon_workspace__Read")]}}));
+        assert!(
+            matches!(events.as_slice(), [Out::Event(AgentEvent::Event(Event::ToolCall { id, .. }))] if id == "read")
+        );
+    }
+
+    #[test]
+    fn mirrored_permissions_allow_workspace_report_questions_and_deny_other_tools() {
+        let mut t = Translator::new("/w", json!({}), None);
+        t.set_workspace(Default::default());
+        let request = |tool, input| {
+            json!({
+                "type":"control_request","request_id":"request",
+                "request":{"subtype":"can_use_tool","tool_name":tool,"tool_use_id":"id","input":input}
+            })
+        };
+        let input = json!({"file_path":"remote.txt"});
+        let allowed = t.feed(&request("mcp__anycon_workspace__Read", input.clone()));
+        assert!(matches!(allowed.as_slice(), [Out::Reply(reply)] if
+            reply["response"]["response"] == json!({"behavior":"allow","updatedInput":input})));
+        let denied = t.feed(&request("Bash", json!({"command":"pwd"})));
+        assert!(
+            matches!(denied.as_slice(), [Out::Reply(reply)] if reply["response"]["response"]["behavior"] == "deny")
+        );
+        let question = t.feed(&request(
+            "AskUserQuestion",
+            json!({"questions":[
+                {"question":"Which option?","header":"Option","multiSelect":false,
+                     "options":[{"label":"A","description":"First"},{"label":"B","description":"Second"}]}
+            ]}),
+        ));
+        assert!(
+            matches!(question.as_slice(), [Out::Permission { pending, .. }] if pending.kind == anycon_protocol::PermissionKind::Question)
+        );
+    }
 
     #[test]
     fn rewind_keeps_the_last_assistant_boundary_across_error_and_cancel() {

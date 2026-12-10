@@ -39,6 +39,8 @@ pub const DRIVER: &str = "claude-stream-json";
 pub const DEFAULT_COMMAND: &str = "claude";
 /// 低于它的 CLI 没有我们依赖的 stream-json 控制协议。
 pub const MIN_CLI_VERSION: &str = "2.1.0";
+/// 最早实测过镜像工具替换的版本。
+pub const MIN_MIRROR_VERSION: &str = "2.1.332";
 pub const INSTALL_HINT: &str = "npm install -g @anthropic-ai/claude-code";
 pub const UPGRADE_HINT: &str = "claude update";
 pub const LOGIN_HINT: &str = "run `claude` on the machine to log in";
@@ -479,6 +481,7 @@ pub async fn run_probe(ctx: &ProbeContext, probe_all: bool, memo: &CliModelsMemo
     info.modes = modes();
     info.options = options(&info.models);
     info.capabilities = capabilities();
+    info.capabilities.mirrorable = version.as_ref().is_some_and(|v| version_at_least(v, MIN_MIRROR_VERSION));
     info.capabilities.oneshot = version.as_ref().is_some_and(|v| version_at_least(v, super::oneshot::MIN_VERSION));
 
     if auth == AuthState::LoggedOut {

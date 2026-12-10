@@ -21,8 +21,12 @@ struct Mcp {
 
 impl Mcp {
     async fn start(home: &Path, args: &[&str], env: &[(&str, &str)]) -> Mcp {
+        Self::start_command(home, "mcp", args, env).await
+    }
+
+    async fn start_command(home: &Path, command: &str, args: &[&str], env: &[(&str, &str)]) -> Mcp {
         let mut c = base_command(home);
-        c.arg("mcp").args(args).envs(env.iter().copied());
+        c.arg(command).args(args).envs(env.iter().copied());
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().expect("spawn anycon mcp");
         let stdin = child.stdin.take();
@@ -614,4 +618,178 @@ async fn sessions_in_a_dangerous_mode_cannot_be_driven_without_the_flag() {
     assert!(err && v.as_str().unwrap().contains("ghost"), "{v}");
     assert_eq!(m.close().await, 0);
     n.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_mcp_forwards_claude_calls_and_withdraws_on_cancel_and_disconnect() {
+    use anycon_daemon::mirror::serve::workspace::{COMMAND, SOCKET_ENV, TOKEN_ENV};
+    use anycon_daemon::testutil::{TestClient, TestDaemon};
+    use anycon_protocol::{methods::*, ErrorCode, MirrorStatus, RpcNotification};
+
+    const WAIT: Duration = Duration::from_secs(10);
+    async fn rpc(td: &TestDaemon, client: &mut TestClient, method: &str, params: Value) -> Value {
+        tokio::time::timeout(WAIT, client.call(td, method, params)).await.unwrap().unwrap()
+    }
+    async fn next(client: &mut TestClient, method: &str) -> RpcNotification {
+        client.wait_notification(WAIT, |n| n.method == method).await.expect(method)
+    }
+
+    let fixture = tempfile::tempdir().unwrap();
+    let script = fixture.path().join("turn.jsonl");
+    std::fs::write(&script, concat!(
+        r#"{"type":"system","subtype":"init","session_id":"11111111-2222-3333-4444-555555555555"}"#, "\n",
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"subagent","name":"Agent","input":{}}]}}"#, "\n",
+        r#"{"type":"assistant","parent_tool_use_id":"subagent","message":{"content":[{"type":"tool_use","id":"workspace-read","name":"mcp__anycon_workspace__Read","input":{"file_path":"remote.txt"}}]}}"#, "\n",
+        "__WORKSPACE_CALL__\n",
+        r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#, "\n"
+    )).unwrap();
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/fake-claude").canonicalize().unwrap();
+    let path = std::env::join_paths(
+        [Path::new(BIN).parent().unwrap().to_path_buf()]
+            .into_iter()
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+    )
+    .unwrap();
+    let mut td = TestDaemon::start_mock(
+        &[
+            ("agents.claude-code.enabled", "true"),
+            ("agents.claude-code.command", &json!(format!("'{}'", fake.display())).to_string()),
+            ("agents.claude-code.env.PATH", &json!(path.to_str().unwrap()).to_string()),
+            ("agents.claude-code.env.FAKE_CLAUDE_VERSION_TEXT", r#""2.1.332 (Claude Code)""#),
+            ("agents.claude-code.env.FAKE_CLAUDE_SCRIPT", &json!(script.to_str().unwrap()).to_string()),
+        ],
+        true,
+    )
+    .await;
+    let mut b = td.mirror_device_client("workspace-b", "B").await;
+    let mut local = td.local_cli_client();
+    rpc(&td, &mut local, MIRROR_SCOPE_SET, json!({"requester":"workspace-b","agents":["claude-code"]})).await;
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let status: MirrorStatus = b.call(&td, MIRROR_STATUS, json!({})).await.unwrap();
+            if status.agents.iter().any(|a| a.status == anycon_protocol::AgentStatus::Ready) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("fake Claude is ready");
+
+    let run = uuid::Uuid::new_v4().to_string();
+    let spawn = json!({
+        "run_id":run, "agent":"claude-code", "settings":{}, "context":{"environment":"remote"},
+        "tools":[{"name":"Read","description":"remote read","input_schema":{"type":"object"},"read_only":true}]
+    });
+    assert_eq!(rpc(&td, &mut b, MIRROR_SPAWN, spawn).await, json!({"resumed":false}));
+    let token = td.mirror_workspace_token(&run);
+    assert_eq!(token.len(), 64);
+    assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+
+    let help = anycon(&td.paths.home, &["--help"], None, &[]).await;
+    assert_eq!(help.code, 0);
+    assert!(!help.stdout.contains(COMMAND));
+
+    let turn = json!({"type":"user","generation":uuid::Uuid::new_v4().to_string(),"sequence":1});
+    rpc(&td, &mut b, MIRROR_SEND, json!({"run_id":run,"turn":turn,"message_id":"user-message","text":"read"})).await;
+    let event = next(&mut b, MIRROR_EVENT).await;
+    assert_eq!(event.params["event"]["event"]["name"], "Agent");
+    let call = next(&mut b, MIRROR_CALL).await;
+    assert_eq!(call.params["tool_use_id"], "workspace-read");
+    assert_eq!(call.params["parent_tool_use_id"], "subagent");
+    assert_eq!(call.params["input"], json!({"file_path":"remote.txt"}));
+    rpc(&td, &mut b, MIRROR_RESULT, json!({
+        "run_id":run,"call_id":call.params["call_id"],"content":[{"type":"text","text":"remote data"}],"is_error":false
+    })).await;
+    let mut text = String::new();
+    loop {
+        let event = next(&mut b, MIRROR_EVENT).await.params["event"].clone();
+        if event["type"] == "turn_done" {
+            assert_eq!(event["reason"], "completed");
+            assert_eq!(event["turn"], turn);
+            break;
+        }
+        let event = &event["event"];
+        assert!(!matches!(event["type"].as_str(), Some("tool_call" | "tool_result")));
+        if let Some(delta) = event["text"].as_str() {
+            text.push_str(delta);
+        }
+    }
+    assert_eq!(text, "remote data");
+
+    let socket = td.paths.sock();
+    let mut server = Mcp::start_command(
+        &td.paths.home,
+        COMMAND,
+        &[],
+        &[(SOCKET_ENV, socket.to_str().unwrap()), (TOKEN_ENV, &token)],
+    )
+    .await;
+    let tools = server.request("tools/list", json!({})).await;
+    assert_eq!(
+        tools["result"]["tools"],
+        json!([{
+            "name":"Read","description":"remote read","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}
+        }])
+    );
+    assert_eq!(server.request("resources/list", json!({})).await["error"]["code"], -32601);
+
+    let args = json!({"name":"Read","arguments":{"file_path":"another.txt"}});
+    let request = server.send_request("tools/call", args.clone()).await;
+    let call = next(&mut b, MIRROR_CALL).await;
+    rpc(
+        &td,
+        &mut b,
+        MIRROR_RESULT,
+        json!({
+            "run_id":run,"call_id":call.params["call_id"],
+            "content":[{"type":"image","mime":"image/png","data":"aW1hZ2U="}],"is_error":false
+        }),
+    )
+    .await;
+    let response = server.response(request).await;
+    assert_eq!(
+        response["result"],
+        json!({"content":[{"type":"image","mimeType":"image/png","data":"aW1hZ2U="}],"isError":false})
+    );
+
+    let request = server.send_request("tools/call", args.clone()).await;
+    let call = next(&mut b, MIRROR_CALL).await;
+    server.notify("notifications/cancelled", json!({"requestId":request})).await;
+    let cancelled = next(&mut b, MIRROR_CALL_CANCEL).await;
+    assert_eq!(cancelled.params["call_id"], call.params["call_id"]);
+    assert_eq!(server.request("ping", json!({})).await["result"], json!({}));
+
+    server.send_request("tools/call", args).await;
+    let call = next(&mut b, MIRROR_CALL).await;
+    tokio::time::timeout(WAIT, server.child.kill()).await.unwrap().unwrap();
+    assert_eq!(next(&mut b, MIRROR_CALL_CANCEL).await.params["call_id"], call.params["call_id"]);
+
+    let mut invalid = Mcp::start_command(
+        &td.paths.home,
+        COMMAND,
+        &[],
+        &[(SOCKET_ENV, socket.to_str().unwrap()), (TOKEN_ENV, "wrong")],
+    )
+    .await;
+    assert_eq!(invalid.request("tools/list", json!({})).await["error"]["code"], -32603);
+    assert_eq!(invalid.close().await, 0);
+
+    for candidate in ["wrong", &token] {
+        if candidate == token {
+            rpc(&td, &mut b, MIRROR_SHUTDOWN, json!({"run_id":run})).await;
+        }
+        for (method, mut params) in [
+            (MIRROR_TOOL_LIST, json!({})),
+            (MIRROR_TOOL_CALL, json!({"id":"1","tool":"Read","input":{}})),
+            (MIRROR_TOOL_CANCEL, json!({"id":"1"})),
+        ] {
+            params["token"] = json!(candidate);
+            let error = local.call::<Value>(&td, method, params).await.unwrap_err();
+            assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden));
+            assert_eq!(error.data.unwrap().reason.as_deref(), Some("bad_token"));
+        }
+    }
+    td.stop().await;
 }

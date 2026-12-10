@@ -82,6 +82,7 @@ async fn run(cli: Cli) -> Result<u8> {
         Command::Twin(c) => twin_cmds::twin(&app, c).await,
         Command::Rule(c) => rule_cmds::rule(&app, c).await,
         Command::Mcp(a) => mcp::run(&app, a).await,
+        Command::WorkspaceMcp => mcp::workspace::run().await,
         Command::Audit(a) => commands::audit(&app, a).await,
         Command::Config(c) => commands::config(&app, c).await,
         Command::Logs(a) => commands::logs(&app, a).await,

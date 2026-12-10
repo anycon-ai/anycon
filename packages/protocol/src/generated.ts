@@ -1216,6 +1216,11 @@ export interface ProtocolSchema {
   mirror_spawn_result: MirrorSpawnResult;
   mirror_status: MirrorStatus;
   mirror_status_changed: Empty;
+  mirror_tool_call_params: MirrorToolCallParams;
+  mirror_tool_call_result: MirrorToolCallResult;
+  mirror_tool_cancel_params: MirrorToolCancelParams;
+  mirror_tool_list_params: MirrorToolListParams;
+  mirror_tool_list_result: MirrorToolListResult;
   mirror_tool_spec: MirrorToolSpec;
   mirror_turn_id: MirrorTurnId;
   mirror_unlink_params: MirrorUnlinkParams;
@@ -2787,6 +2792,36 @@ export interface MirrorSpawnResult {
    * 是否续接了已有对话。
    */
   resumed: boolean;
+}
+/**
+ * 工作区 server → A，执行一次工具调用。
+ */
+export interface MirrorToolCallParams {
+  id: string;
+  input: unknown;
+  token: string;
+  tool: string;
+  tool_use_id?: string | null;
+}
+export interface MirrorToolCallResult {
+  content: MirrorContent[];
+  is_error: boolean;
+}
+/**
+ * 工作区 server → A，撤回仍在等待结果的调用。
+ */
+export interface MirrorToolCancelParams {
+  id: string;
+  token: string;
+}
+/**
+ * 工作区 server → A，读取该运行的工具表。
+ */
+export interface MirrorToolListParams {
+  token: string;
+}
+export interface MirrorToolListResult {
+  tools: MirrorToolSpec[];
 }
 /**
  * 人的客户端 → B，忘掉到指定源节点的连接。

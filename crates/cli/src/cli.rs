@@ -135,6 +135,8 @@ pub enum Command {
     /// Run an MCP server on stdio so other agents can look at and drive this node's sessions through MCP tools
     /// (use `anycon mcp` as the server command in an MCP client's config)
     Mcp(McpArgs),
+    #[command(hide = true)]
+    WorkspaceMcp,
     /// Show the local audit log
     Audit(AuditArgs),
     /// Read and write config.toml

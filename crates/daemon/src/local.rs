@@ -143,9 +143,11 @@ async fn handle_conn<S: AsyncRead + AsyncWrite + Send + 'static>(stream: S, ctx:
     let worker = crate::rpc::spawn_serial_worker(rpc.clone(), client.clone(), req_rx, move |resp| {
         let _ = out_tx.send((resp.encode(), None));
     });
+    let mut calls = tokio::task::JoinSet::new();
     let mut reader = BufReader::new(r);
     let mut line = Vec::new();
     loop {
+        while calls.try_join_next().is_some() {}
         line.clear();
         // 最多读 MAX_LINE + 1 字节：超长的行不用读完整行就能发现
         match (&mut reader).take(MAX_LINE as u64 + 1).read_until(b'\n', &mut line).await {
@@ -161,6 +163,18 @@ async fn handle_conn<S: AsyncRead + AsyncWrite + Send + 'static>(stream: S, ctx:
             continue;
         }
         match parse_request(trimmed) {
+            Ok(Some(req)) if req.method == anycon_protocol::methods::MIRROR_TOOL_CALL => {
+                let (rpc, client, tx) = (rpc.clone(), client.clone(), tx.clone());
+                let mut call = Box::pin(async move {
+                    let response = rpc.handle_request(&client, req).await;
+                    let _ = tx.send((response.encode(), None));
+                });
+                // 先登记调用，再读下一条请求。取消可以和等待工具结果并行，
+                // 连接结束时丢掉这些 future，普通请求仍照常收尾。
+                if tokio::task::unconstrained(async { futures::poll!(&mut call) }).await.is_pending() {
+                    calls.spawn(call);
+                }
+            }
             Ok(Some(req)) => {
                 let _ = req_tx.send(req);
             }
@@ -171,6 +185,7 @@ async fn handle_conn<S: AsyncRead + AsyncWrite + Send + 'static>(stream: S, ctx:
         }
     }
     // 对端关了写端（EOF）也要把已经收到的请求答完再收尾
+    calls.shutdown().await;
     ctx.clients.unregister(client.conn_id);
     drop(req_tx);
     drop(client);
@@ -336,5 +351,82 @@ mod pipe {
             let _c2 = connect(&name).await.unwrap();
             srv.await.unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TestDaemon;
+    use anycon_protocol::{methods::*, ErrorCode};
+    use serde_json::{json, Value};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn mirror_workspace_calls_follow_the_local_connection_lifetime() {
+        const WAIT: Duration = Duration::from_secs(5);
+        let mut td = TestDaemon::start_mirror_serve(&[]).await;
+        let mut b = td.mirror_device_client("workspace-mcp", "B").await;
+        td.local_cli_client()
+            .call::<Value>(&td, MIRROR_SCOPE_SET, json!({"requester":"workspace-mcp","agents":["fake"]}))
+            .await
+            .unwrap();
+        let run = uuid::Uuid::new_v4().to_string();
+        b.call::<Value>(
+            &td,
+            MIRROR_SPAWN,
+            json!({
+                "run_id":run,"agent":"fake","settings":{},"context":{"environment":"remote"},
+                "tools":[{"name":"Read","description":"read remote","input_schema":{"type":"object"},"read_only":true}]
+            }),
+        )
+        .await
+        .unwrap();
+        let token = td.mirror_workspace_token(&run);
+
+        let (client, server) = tokio::io::duplex(8192);
+        let handler = tokio::spawn(handle_conn(server, td.ctx.clone(), td.rpc()));
+        let (r, mut w) = tokio::io::split(client);
+        let mut r = BufReader::new(r).lines();
+        let line = |rpc_id: u64, method: &str, params: Value| {
+            let mut encoded = RpcMessage::request(rpc_id, method.to_string(), params).encode();
+            encoded.push(b'\n');
+            encoded
+        };
+
+        w.write_all(&line(1, MIRROR_TOOL_CALL, json!({"token":token,"id":"call","tool":"Read","input":{}})))
+            .await
+            .unwrap();
+        let call = b.wait_notification(WAIT, |n| n.method == MIRROR_CALL).await.unwrap();
+        w.write_all(&line(2, MIRROR_TOOL_CANCEL, json!({"token":token,"id":"call"}))).await.unwrap();
+        let cancel = b.wait_notification(WAIT, |n| n.method == MIRROR_CALL_CANCEL).await.unwrap();
+        assert_eq!(cancel.params["call_id"], call.params["call_id"]);
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let value: Value = serde_json::from_str(&r.next_line().await.unwrap().unwrap()).unwrap();
+                if value["id"] == 2 {
+                    assert_eq!(value["result"], json!({}));
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        w.write_all(&line(3, MIRROR_TOOL_CALL, json!({"token":token,"id":"disconnect","tool":"Read","input":{}})))
+            .await
+            .unwrap();
+        let call = b.wait_notification(WAIT, |n| n.method == MIRROR_CALL).await.unwrap();
+        drop(w);
+        drop(r);
+        let cancel = b.wait_notification(WAIT, |n| n.method == MIRROR_CALL_CANCEL).await.unwrap();
+        assert_eq!(cancel.params["call_id"], call.params["call_id"]);
+        tokio::time::timeout(WAIT, handler).await.unwrap().unwrap();
+        b.call::<Value>(&td, MIRROR_SHUTDOWN, json!({"run_id":run})).await.unwrap();
+
+        let err = td.local_cli_client().call::<Value>(&td, MIRROR_TOOL_LIST, json!({"token":token})).await.unwrap_err();
+        assert_eq!(err.stable_code(), Some(ErrorCode::Forbidden));
+        assert_eq!(err.data.unwrap().reason.as_deref(), Some("bad_token"));
+        td.stop().await;
     }
 }

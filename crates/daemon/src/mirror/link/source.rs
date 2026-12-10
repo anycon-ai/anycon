@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex, Weak,
 };
 use std::time::Duration;
@@ -53,10 +53,8 @@ impl Peer {
     }
 
     fn request_error(&self, method: &'static str, error: ClientError) -> SourceError {
-        // 旧通道还显示在线，但 A 可能已丢掉会话，RESET 也可能没到。
-        // 检查传输能否重建；没有应答按普通断线处理。
         if method == methods::MIRROR_STATUS && error.rpc.is_none() && error.code == "timeout" {
-            self.client.retry_handshake(&self.node);
+            tracing::debug!(node_id = %self.node, "mirror status read timed out");
         }
         // 旧的源在 status 上也用 mirror_device 表示设备未登记。别的方法的同名错误
         // 还可能是在拒绝具体的运行，不能据此把整个连接标为离线。
@@ -100,6 +98,7 @@ pub(super) struct NetworkSource {
     state: Mutex<State>,
     offline_grace_ms: Arc<AtomicU64>,
     pub(super) refresh: Arc<Refresh>,
+    liveness_read: AtomicBool,
 }
 
 impl NetworkSource {
@@ -109,11 +108,21 @@ impl NetworkSource {
         offline_grace_ms: Arc<AtomicU64>,
         refresh: Arc<Refresh>,
     ) -> Self {
-        Self { peer, state: Mutex::new(State { status, ..State::default() }), offline_grace_ms, refresh }
+        Self {
+            peer,
+            state: Mutex::new(State { status, ..State::default() }),
+            offline_grace_ms,
+            refresh,
+            liveness_read: AtomicBool::new(false),
+        }
     }
 
     pub(super) fn online(&self) -> bool {
-        self.peer.as_ref().is_some_and(Peer::online)
+        let online = self.peer.as_ref().is_some_and(Peer::online);
+        if !online {
+            self.liveness_read.store(false, Ordering::Relaxed);
+        }
+        online
     }
 
     pub(super) fn disconnect_reason(&self) -> Option<SourceError> {
@@ -121,12 +130,23 @@ impl NetworkSource {
     }
 
     pub(super) fn has_active_turn(&self) -> bool {
-        self.state.lock().unwrap().runs.values().filter_map(Weak::upgrade).any(|run| run.active())
+        let active = self.state.lock().unwrap().runs.values().filter_map(Weak::upgrade).any(|run| run.active());
+        // 状态 watcher 只在存活检查的 tick 上调用这里，随后在同一个任务里读状态。
+        self.liveness_read.store(active, Ordering::Relaxed);
+        active
     }
 
     pub(super) async fn fetch_status(&self) -> SourceResult<MirrorStatus> {
         let peer = self.peer.as_ref().ok_or(SourceError::Offline)?;
-        peer.request(methods::MIRROR_STATUS, Empty {}, STATUS_TIMEOUT).await
+        let liveness = self.liveness_read.swap(false, Ordering::Relaxed);
+        let result = peer.client.request(&peer.node, methods::MIRROR_STATUS, Empty {}, STATUS_TIMEOUT).await;
+        let value = result.map_err(|error| {
+            if liveness && error.rpc.is_none() && error.code == "timeout" {
+                peer.client.retry_handshake(&peer.node);
+            }
+            peer.request_error(methods::MIRROR_STATUS, error)
+        })?;
+        serde_json::from_value(value).map_err(|_| SourceError::Other)
     }
 
     pub(super) fn update_status(&self, status: MirrorStatus) -> Option<Vec<String>> {
@@ -432,6 +452,46 @@ mod tests {
         assert!(started.events.recv().await.is_none());
     }
 
+    #[tokio::test]
+    async fn mirror_push_refresh_timeout_leaves_the_inflight_send_connected() {
+        use super::super::store;
+        use crate::client::NodeEntry;
+        use crate::testutil::TestDaemon;
+        use tokio::time::Instant;
+
+        let td = TestDaemon::start().await;
+        let (client, mut peer) = TestTransport::connected("a");
+        let row = store::save(
+            &td.ctx.store,
+            &NodeEntry { id: "a".into(), name: "Source".into(), pubkey: String::new(), paired_at_ms: 0 },
+        )
+        .await
+        .unwrap();
+        let links = &td.ctx.mirror_links;
+        links.routes.install(&client);
+        let notes = client.subscribe();
+        let connection = links.add(&td.ctx, &row, Some(client), Some((notes, Some(Instant::now()))));
+        let source = connection.source.clone();
+        let started = spawn(source.clone(), &mut peer).await;
+        let send = tokio::spawn(async move {
+            started.run.send(UserTurnId { generation: uuid::Uuid::nil(), sequence: 1 }, "message", "text").await
+        });
+        let in_flight = peer.next().await;
+        assert_eq!(in_flight.method, methods::MIRROR_SEND);
+
+        tokio::time::pause();
+        peer.notify(methods::MIRROR_STATUS_CHANGED, serde_json::json!({}));
+        let unanswered = peer.next().await;
+        assert_eq!(unanswered.method, methods::MIRROR_STATUS);
+        tokio::time::sleep(STATUS_TIMEOUT + Duration::from_millis(100)).await;
+        drop(unanswered);
+        assert!(source.online());
+        in_flight.reply(json!({}));
+        send.await.unwrap().unwrap();
+        tokio::time::resume();
+        td.shutdown().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn mirror_unanswered_status_and_handshakes_allow_an_active_turn_to_recover() {
         let (source, mut peer) = fixture();
@@ -439,6 +499,7 @@ mod tests {
         let mut started = spawn(source.clone(), &mut peer).await;
         assert!(matches!(started.events.recv().await, Some(SourceEvent::TurnStarted(1))));
 
+        assert!(source.has_active_turn());
         let probe = tokio::spawn({
             let source = source.clone();
             async move { source.fetch_status().await }

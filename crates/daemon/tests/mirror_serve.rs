@@ -1281,6 +1281,8 @@ async fn mirror_adapter_rejects_being_used_as_another_mirrors_source() {
         fork_from: None,
         agent_info: td.ctx.agents.info(agent).unwrap(),
         workspace: Some(WorkspaceBinding {
+            server: Default::default(),
+            parents: Default::default(),
             tools: Vec::new(),
             context: WorkspaceContext {
                 environment: String::new(),

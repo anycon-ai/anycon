@@ -198,6 +198,21 @@ impl Rpc {
             methods::MIRROR_SET_SETTINGS => ok(mirror::runs::settings(c, caller, mirror_params(p)?).await?),
             methods::MIRROR_SHUTDOWN => ok(mirror::runs::shutdown(c, caller, mirror_params(p)?).await?),
             methods::MIRROR_FORGET => ok(mirror::runs::forget(c, caller, mirror_params(p)?).await?),
+            methods::MIRROR_TOOL_LIST => {
+                let p: anycon_protocol::MirrorToolListParams = mirror_params(p)?;
+                let workspace = c.mirror_runs.workspace(&p.token)?;
+                ok(anycon_protocol::MirrorToolListResult { tools: workspace.tools.clone() })
+            }
+            methods::MIRROR_TOOL_CALL => {
+                let p: anycon_protocol::MirrorToolCallParams = mirror_params(p)?;
+                let workspace = c.mirror_runs.workspace(&p.token)?;
+                ok(workspace.call(p).await?)
+            }
+            methods::MIRROR_TOOL_CANCEL => {
+                let p: anycon_protocol::MirrorToolCancelParams = mirror_params(p)?;
+                let workspace = c.mirror_runs.workspace(&p.token)?;
+                ok(workspace.cancel(&p.id))
+            }
             methods::MIRROR_RESULT => ok(mirror::runs::result(c, caller, mirror_params(p)?)?),
             methods::MIRROR_ATTACH => ok(mirror::runs::attach(c, caller, client, mirror_params(p)?)?),
             methods::MIRROR_ACK => ok(mirror::runs::ack(c, caller, mirror_params(p)?)?),

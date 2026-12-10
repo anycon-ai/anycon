@@ -6,7 +6,7 @@ use crate::*;
 
 /// 仅用于导出 schema，不在线上传输。字段名即 TS / Python 的类型名。
 #[allow(dead_code)]
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ProtocolSchema {
     // 镜像连接
     pub agent_host: AgentHost,
@@ -31,6 +31,11 @@ pub struct ProtocolSchema {
     pub mirror_ack_params: MirrorAckParams,
     pub mirror_content: MirrorContent,
     pub mirror_result_params: MirrorResultParams,
+    pub mirror_tool_list_params: MirrorToolListParams,
+    pub mirror_tool_list_result: MirrorToolListResult,
+    pub mirror_tool_call_params: MirrorToolCallParams,
+    pub mirror_tool_call_result: MirrorToolCallResult,
+    pub mirror_tool_cancel_params: MirrorToolCancelParams,
     pub mirror_event: MirrorEvent,
     pub mirror_event_notice: MirrorEventNotice,
     pub mirror_call: MirrorCall,

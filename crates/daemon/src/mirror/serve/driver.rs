@@ -65,9 +65,7 @@ impl Live {
 
     pub(super) async fn stop(&self, how: Stop) {
         if !self.is_finished() {
-            if how.silent() {
-                self.calls.close(true);
-            }
+            self.calls.close(how.silent());
             self.stop.send_replace(how);
             let _ = self.finished.clone().changed().await;
         }

@@ -19,6 +19,7 @@ pub(crate) use status::StatusPushes;
 pub(crate) mod runs;
 pub(crate) mod scope;
 mod wire;
+pub mod workspace;
 
 /// 镜像设备能调用的全部方法。
 pub const ALLOWED: &[&str] = &[
@@ -53,6 +54,13 @@ pub(crate) fn mirror_device_forbidden() -> RpcError {
 }
 
 pub(crate) fn authorize(c: &Ctx, caller: &Caller, method: &str, params: &Value) -> Result<(), RpcError> {
+    if !caller.local && workspace::METHODS.contains(&method) {
+        return Err(match caller.kind {
+            DeviceKind::Mirror => mirror_device_forbidden(),
+            DeviceKind::Twin => crate::twin_device::twin_device_forbidden(),
+            _ => RpcError::new(ErrorCode::Forbidden, "workspace tools require a local socket"),
+        });
+    }
     if is_mirror_device(caller) {
         if !ALLOWED.contains(&method) {
             return Err(mirror_device_forbidden());

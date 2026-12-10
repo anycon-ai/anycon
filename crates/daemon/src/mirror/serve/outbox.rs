@@ -34,6 +34,11 @@ impl Notice {
         self.notification.params["seq"] = seq.into();
     }
 
+    pub(super) fn add_parent(&mut self, parent: String) {
+        self.notification.params["parent_tool_use_id"] = parent.into();
+        self.bytes = serde_json::to_vec(&self.notification).expect("mirror notice is JSON").len();
+    }
+
     pub(super) fn delivery(&self) -> (&RpcNotification, usize) {
         (&self.notification, self.bytes)
     }

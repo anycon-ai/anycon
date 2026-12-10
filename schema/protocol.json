@@ -4936,6 +4936,96 @@
       ],
       "type": "object"
     },
+    "MirrorToolCallParams": {
+      "description": "工作区 server → A，执行一次工具调用。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "input": {
+          "tsType": "unknown"
+        },
+        "token": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "tool_use_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "token",
+        "id",
+        "tool",
+        "input"
+      ],
+      "type": "object"
+    },
+    "MirrorToolCallResult": {
+      "properties": {
+        "content": {
+          "items": {
+            "$ref": "#/definitions/MirrorContent"
+          },
+          "type": "array"
+        },
+        "is_error": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "content",
+        "is_error"
+      ],
+      "type": "object"
+    },
+    "MirrorToolCancelParams": {
+      "description": "工作区 server → A，撤回仍在等待结果的调用。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token",
+        "id"
+      ],
+      "type": "object"
+    },
+    "MirrorToolListParams": {
+      "description": "工作区 server → A，读取该运行的工具表。",
+      "properties": {
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "type": "object"
+    },
+    "MirrorToolListResult": {
+      "properties": {
+        "tools": {
+          "items": {
+            "$ref": "#/definitions/MirrorToolSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tools"
+      ],
+      "type": "object"
+    },
     "MirrorToolSpec": {
       "description": "B → A，提供给模型的一个工作区工具。",
       "properties": {
@@ -15139,6 +15229,21 @@
     "mirror_status_changed": {
       "$ref": "#/definitions/Empty"
     },
+    "mirror_tool_call_params": {
+      "$ref": "#/definitions/MirrorToolCallParams"
+    },
+    "mirror_tool_call_result": {
+      "$ref": "#/definitions/MirrorToolCallResult"
+    },
+    "mirror_tool_cancel_params": {
+      "$ref": "#/definitions/MirrorToolCancelParams"
+    },
+    "mirror_tool_list_params": {
+      "$ref": "#/definitions/MirrorToolListParams"
+    },
+    "mirror_tool_list_result": {
+      "$ref": "#/definitions/MirrorToolListResult"
+    },
     "mirror_tool_spec": {
       "$ref": "#/definitions/MirrorToolSpec"
     },
@@ -15865,6 +15970,11 @@
     "mirror_ack_params",
     "mirror_content",
     "mirror_result_params",
+    "mirror_tool_list_params",
+    "mirror_tool_list_result",
+    "mirror_tool_call_params",
+    "mirror_tool_call_result",
+    "mirror_tool_cancel_params",
     "mirror_event",
     "mirror_event_notice",
     "mirror_call",
@@ -16889,6 +16999,24 @@
       "direction": "request",
       "name": "mirror.result",
       "params": "MirrorResultParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "mirror.tool_list",
+      "params": "MirrorToolListParams",
+      "result": "MirrorToolListResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.tool_call",
+      "params": "MirrorToolCallParams",
+      "result": "MirrorToolCallResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.tool_cancel",
+      "params": "MirrorToolCancelParams",
       "result": null
     },
     {

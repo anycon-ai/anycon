@@ -121,6 +121,30 @@ pub struct WorkspaceBinding {
     pub tools: Vec<WorkspaceTool>,
     pub context: WorkspaceContext,
     pub caller: Arc<dyn WorkspaceCaller>,
+    pub server: WorkspaceServer,
+    pub parents: WorkspaceParents,
+}
+
+/// 工作区 MCP server 的 stdio 启动配置。
+#[derive(Clone, Default)]
+pub struct WorkspaceServer {
+    pub command: std::path::PathBuf,
+    pub args: Vec<String>,
+    pub env: std::collections::HashMap<String, String>,
+}
+
+/// 在 adapter 的事件流和 MCP 调用之间对应子 agent 的工具调用。
+#[derive(Clone, Default)]
+pub struct WorkspaceParents(Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>);
+
+impl WorkspaceParents {
+    pub fn report(&self, id: &str, parent: &str) {
+        self.0.lock().unwrap().insert(id.into(), parent.into());
+    }
+
+    pub fn take(&self, id: &str) -> Option<String> {
+        self.0.lock().unwrap().remove(id)
+    }
 }
 
 #[derive(Clone)]

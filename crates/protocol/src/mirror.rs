@@ -95,6 +95,41 @@ pub struct MirrorToolSpec {
     pub read_only: bool,
 }
 
+/// 工作区 server → A，读取该运行的工具表。
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorToolListParams {
+    pub token: String,
+}
+
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorToolListResult {
+    pub tools: Vec<MirrorToolSpec>,
+}
+
+/// 工作区 server → A，执行一次工具调用。
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorToolCallParams {
+    pub token: String,
+    pub id: String,
+    pub tool: String,
+    pub input: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorToolCallResult {
+    pub content: Vec<MirrorContent>,
+    pub is_error: bool,
+}
+
+/// 工作区 server → A，撤回仍在等待结果的调用。
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorToolCancelParams {
+    pub token: String,
+    pub id: String,
+}
+
 /// B → A，启动或续接指定运行。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MirrorSpawnParams {

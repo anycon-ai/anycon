@@ -39,6 +39,9 @@ const NOT_CALLED: &[(&str, &str)] = &[
     (methods::MIRROR_FORGET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
     (methods::MIRROR_ATTACH, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
     (methods::MIRROR_ACK, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_TOOL_LIST, "validated on a local caller in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_TOOL_CALL, "validated on a local caller in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_TOOL_CANCEL, "validated on a local caller in mirror_requests_and_notifications_match_the_schema"),
     (methods::MIRROR_RESULT, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
     (methods::MIRROR_SCOPE_GET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
     (methods::MIRROR_SCOPE_SET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
@@ -802,7 +805,8 @@ async fn mirror_requests_and_notifications_match_the_schema() {
     w.call(
         methods::MIRROR_SPAWN,
         json!({
-            "run_id":id,"agent":"mock","settings":{},"context":{"environment":"remote"},"tools":[]
+            "run_id":id,"agent":"mock","settings":{},"context":{"environment":"remote"},
+            "tools":[{"name":"Read","description":"read remotely","read_only":true,"input_schema":{"type":"object"}}]
         }),
     )
     .await;
@@ -811,6 +815,19 @@ async fn mirror_requests_and_notifications_match_the_schema() {
     w.call(methods::MIRROR_SET_SETTINGS, json!({"run_id":id,"settings":{}})).await;
     w.call(methods::MIRROR_RESPOND, json!({"run_id":id,"request_id":"unknown","decision":{}})).await;
     w.call(methods::MIRROR_RESULT, json!({"run_id":id,"call_id":"unknown","content":[],"is_error":false})).await;
+    let token = td.mirror_workspace_token(id);
+    let mut local = Walk::new(&td);
+    local.call(methods::MIRROR_TOOL_LIST, json!({"token":token})).await;
+    local.call(methods::MIRROR_TOOL_CANCEL, json!({"token":token,"id":"unknown"})).await;
+    let tool = local.call(methods::MIRROR_TOOL_CALL, json!({"token":token,"id":"1","tool":"Read","input":{}}));
+    let reply =
+        async {
+            let call = w.c.wait_notification(T, |n| n.method == methods::MIRROR_CALL).await.unwrap();
+            w.call(methods::MIRROR_RESULT, json!({
+            "run_id":id,"call_id":call.params["call_id"],"content":[{"type":"text","text":"ok"}],"is_error":false
+        })).await;
+        };
+    tokio::time::timeout(T, async { tokio::join!(tool, reply) }).await.unwrap();
     w.call(methods::MIRROR_SEND, json!({"run_id":id,"turn":turn,"message_id":"m","text":"ws Read {}"})).await;
     let call = w.c.wait_notification(T, |n| n.method == methods::MIRROR_CALL).await.unwrap();
     w.check("MirrorCall", &call.params, methods::MIRROR_CALL);

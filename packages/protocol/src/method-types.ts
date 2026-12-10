@@ -51,6 +51,11 @@ import type {
   MirrorSpawnParams,
   MirrorSpawnResult,
   MirrorStatus,
+  MirrorToolCallParams,
+  MirrorToolCallResult,
+  MirrorToolCancelParams,
+  MirrorToolListParams,
+  MirrorToolListResult,
   MirrorUnlinkParams,
   NodeAuditParams,
   NodeAuditResult,
@@ -327,6 +332,9 @@ export interface RequestMethods {
   'mirror.attach': { params: MirrorAttachParams; result: MirrorAttachResult }
   'mirror.ack': { params: MirrorAckParams; result: Empty }
   'mirror.result': { params: MirrorResultParams; result: Empty }
+  'mirror.tool_list': { params: MirrorToolListParams; result: MirrorToolListResult }
+  'mirror.tool_call': { params: MirrorToolCallParams; result: MirrorToolCallResult }
+  'mirror.tool_cancel': { params: MirrorToolCancelParams; result: Empty }
   'mirror.scope_get': { params: MirrorScopeGetParams; result: MirrorScopeGetResult }
   'mirror.scope_set': { params: MirrorScopeSetParams; result: MirrorScope }
   'mirror.link': { params: MirrorLinkParams; result: MirrorLink }

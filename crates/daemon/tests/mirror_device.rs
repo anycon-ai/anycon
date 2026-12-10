@@ -18,6 +18,9 @@ const DENIED: &[&str] = &[
     methods::NODE_MIRROR_LINK_CODE,
     methods::MIRROR_SCOPE_GET,
     methods::MIRROR_SCOPE_SET,
+    methods::MIRROR_TOOL_LIST,
+    methods::MIRROR_TOOL_CALL,
+    methods::MIRROR_TOOL_CANCEL,
     methods::MIRROR_LINK,
     methods::MIRROR_LINKS,
     methods::MIRROR_UNLINK,
@@ -193,6 +196,11 @@ async fn denied_methods_and_notices_are_filtered() {
         let err = b.call::<Value>(&td, method, json!({})).await.expect_err(method);
         assert_eq!(err.stable_code(), Some(ErrorCode::Forbidden), "{method}: {err:?}");
         assert_eq!(err.data.unwrap().reason.as_deref(), Some("mirror_device"), "{method}");
+    }
+    let mut human = td.hub_client("remote-human", "Remote human");
+    for method in [methods::MIRROR_TOOL_LIST, methods::MIRROR_TOOL_CALL, methods::MIRROR_TOOL_CANCEL] {
+        let error = human.call::<Value>(&td, method, json!({})).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden), "{method}");
     }
     let mut twin = td.twin_device_client("twin", "Twin").await;
     let twin_info: NodeInfo = twin.call(&td, methods::NODE_INFO, json!({})).await.unwrap();

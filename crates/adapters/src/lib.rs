@@ -51,7 +51,7 @@ where
 #[cfg(test)]
 mod tests {
     #[tokio::test]
-    async fn real_adapters_reject_workspace_before_launch() {
+    async fn unsupported_adapters_reject_workspace_before_launch() {
         use anycon_agent_api::{
             AdapterConfig, AdapterError, SpawnRequest, WorkspaceBinding, WorkspaceCall, WorkspaceCallResult,
             WorkspaceCaller, WorkspaceContext,
@@ -66,7 +66,7 @@ mod tests {
             }
         }
         for adapter in super::all_with_acp(["custom"]) {
-            if adapter.id() == "mock" {
+            if matches!(adapter.id(), "mock" | "claude-code") {
                 continue;
             }
             // 构造探测结果，测试无需执行真实 CLI，也不会读机器上的安装情况。
@@ -85,6 +85,8 @@ mod tests {
                     fork_from: None,
                     agent_info: Arc::new(info),
                     workspace: Some(WorkspaceBinding {
+                        server: Default::default(),
+                        parents: Default::default(),
                         tools: Vec::new(),
                         context: WorkspaceContext {
                             environment: "remote".into(),

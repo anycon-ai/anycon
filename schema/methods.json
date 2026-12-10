@@ -726,6 +726,24 @@
     "result": null
   },
   {
+    "direction": "request",
+    "name": "mirror.tool_list",
+    "params": "MirrorToolListParams",
+    "result": "MirrorToolListResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.tool_call",
+    "params": "MirrorToolCallParams",
+    "result": "MirrorToolCallResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.tool_cancel",
+    "params": "MirrorToolCancelParams",
+    "result": null
+  },
+  {
     "direction": "notification",
     "name": "mirror.event",
     "params": "MirrorEventNotice",

@@ -22,6 +22,7 @@ Environment (all optional)
   FAKE_CLAUDE_INIT          how `initialize` is answered: models (default: the recorded `models[]` in
                             fixtures/claude/real_initialize.json) | error | nomodels | nocommands (no `commands` key, like an old CLI) | hang | exit
   FAKE_CLAUDE_INIT_FILE     answer `initialize` with the models and commands of this recorded control_response instead
+A fixture line `__WORKSPACE_CALL__` calls the workspace MCP server and echoes its result.
 A fixture line `__HOLD__` keeps the turn open until the client interrupts it.
 A fixture line `__NOWAIT__` makes the next `control_request` line go out without waiting for its answer (the real CLI
 does this when it later withdraws the request with `control_cancel_request`, e.g. an MCP tool timing out).
@@ -90,7 +91,7 @@ else:
     signal.signal(signal.SIGINT, lambda *_: os._exit(130))
 
 log({"kind": "argv", "args": args, "cwd": os.getcwd(), "pid": os.getpid(),
-     "env": {k: env.get(k) for k in ("MAX_THINKING_TOKENS", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANYCON_TEST_VAR", "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING") if k in env}})
+     "env": {k: env.get(k) for k in ("MAX_THINKING_TOKENS", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANYCON_TEST_VAR", "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "MCP_TOOL_TIMEOUT", "ENABLE_CLAUDEAI_MCP_SERVERS") if k in env}})
 
 if flag_value("--rewind-files"):
     assert sys.stdin.read() == ""
@@ -297,6 +298,32 @@ def wait_for_control_response(timeout=15.0):
         process(item)
 
 
+def workspace_call():
+    import subprocess
+    server = json.loads(flag_value("--mcp-config"))["mcpServers"]["anycon_workspace"]
+    child_env = {**env, **{key: os.path.expandvars(value) for key, value in server.get("env", {}).items()}}
+    with subprocess.Popen([server["command"], *server["args"]], env=child_env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        def request(id, method, params):
+            child.stdin.write(json.dumps({"jsonrpc": "2.0", "id": id, "method": method, "params": params}) + "\n")
+            child.stdin.flush()
+            response = json.loads(child.stdout.readline())
+            assert response["id"] == id
+            return response["result"]
+
+        request(1, "initialize", {"protocolVersion": "2025-06-18"})
+        assert "Read" in [tool["name"] for tool in request(2, "tools/list", {})["tools"]]
+        result = request(3, "tools/call", {
+            "name": "Read", "arguments": {"file_path": "remote.txt"},
+            "_meta": {"claudecode/toolUseId": "workspace-read"},
+        })
+    assert not result["isError"]
+    emit(json.dumps({"type": "user", "parent_tool_use_id": "subagent", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "workspace-read", "content": result["content"]}
+    ]}}))
+    emit(json.dumps({"type": "assistant", "message": {"content": result["content"]}}))
+
+
 def replay(lines):
     state["abort"] = False
     no_wait = False
@@ -312,6 +339,9 @@ def replay(lines):
             while time.time() < end:
                 poll()
                 time.sleep(0.01)
+            continue
+        if line == "__WORKSPACE_CALL__":
+            workspace_call()
             continue
         if line == "__NOWAIT__":
             no_wait = True

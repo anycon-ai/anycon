@@ -1245,6 +1245,10 @@ impl TestDaemon {
         self.ctx.mirror_links.set_status_timing(fallback, probe_age);
     }
 
+    pub fn mirror_workspace_token(&self, id: &str) -> String {
+        self.ctx.mirror_runs.workspace_token_for_test(id).expect("mirror workspace")
+    }
+
     pub fn mirror_status_reads(&self, device: &str) -> usize {
         self.ctx.clients.mirror_status.reads(device)
     }

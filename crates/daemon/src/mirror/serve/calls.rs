@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use anycon_agent_api::{WorkspaceCall, WorkspaceCallResult, WorkspaceCaller, WorkspaceContent};
+use anycon_agent_api::{WorkspaceCall, WorkspaceCallResult, WorkspaceCaller, WorkspaceContent, WorkspaceParents};
 use anycon_protocol::{
     methods, MirrorCall, MirrorCallCancel, MirrorContent, MirrorEvent, MirrorEventNotice, MirrorResultParams, RpcError,
 };
@@ -16,7 +16,7 @@ use super::invalid_field;
 use super::outbox::{Binding, Notice, Outbox};
 use crate::clients::ClientHandle;
 
-const MAX_PENDING: usize = 64;
+pub(super) const MAX_PENDING: usize = 64;
 
 struct Pending {
     published: bool,
@@ -38,6 +38,7 @@ struct State {
 pub(super) struct Calls {
     run_id: String,
     state: Mutex<State>,
+    pub(super) parents: WorkspaceParents,
     pub(super) ready: Notify,
     pub(super) binding_changed: Notify,
 }
@@ -59,6 +60,7 @@ impl Calls {
                 queued: VecDeque::new(),
                 queued_bytes: 0,
             }),
+            parents: WorkspaceParents::default(),
             ready: Notify::new(),
             binding_changed: Notify::new(),
         })
@@ -110,6 +112,13 @@ impl Calls {
         let Some((call_id, mut notice)) = state.queued.pop_front() else { return };
         state.queued_bytes -= notice.bytes;
         notice.sequence_call(state.outbox.next_seq());
+        if notice.notification.params.get("parent_tool_use_id").is_none() {
+            if let Some(parent) =
+                notice.notification.params["tool_use_id"].as_str().and_then(|id| self.parents.take(id))
+            {
+                notice.add_parent(parent);
+            }
+        }
         let notice = self.push_notice(&mut state, notice);
         let pending = state.pending.get_mut(&call_id).expect("pending call is locked");
         pending.published = notice.is_some();
@@ -225,6 +234,10 @@ impl Calls {
                 state.queued_bytes -= notice.bytes;
             }
         }
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.state.lock().unwrap().closed
     }
 
     pub(super) fn close(&self, silent: bool) {

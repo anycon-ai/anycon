@@ -62,6 +62,9 @@ pub const MIRROR_FORGET: &str = "mirror.forget";
 pub const MIRROR_ATTACH: &str = "mirror.attach";
 pub const MIRROR_ACK: &str = "mirror.ack";
 pub const MIRROR_RESULT: &str = "mirror.result";
+pub const MIRROR_TOOL_LIST: &str = "mirror.tool_list";
+pub const MIRROR_TOOL_CALL: &str = "mirror.tool_call";
+pub const MIRROR_TOOL_CANCEL: &str = "mirror.tool_cancel";
 pub const MIRROR_EVENT: &str = "mirror.event";
 pub const MIRROR_CALL: &str = "mirror.call";
 pub const MIRROR_STATUS_CHANGED: &str = "mirror.status_changed";
@@ -416,6 +419,9 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(MIRROR_ATTACH, Some("MirrorAttachParams"), Some("MirrorAttachResult")),
     req(MIRROR_ACK, Some("MirrorAckParams"), None),
     req(MIRROR_RESULT, Some("MirrorResultParams"), None),
+    req(MIRROR_TOOL_LIST, Some("MirrorToolListParams"), Some("MirrorToolListResult")),
+    req(MIRROR_TOOL_CALL, Some("MirrorToolCallParams"), Some("MirrorToolCallResult")),
+    req(MIRROR_TOOL_CANCEL, Some("MirrorToolCancelParams"), None),
     notif(MIRROR_EVENT, "MirrorEventNotice"),
     notif(MIRROR_CALL, "MirrorCall"),
     notif(MIRROR_CALL_CANCEL, "MirrorCallCancel"),

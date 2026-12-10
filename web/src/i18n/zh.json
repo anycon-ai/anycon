@@ -1542,6 +1542,7 @@
   },
   "composer": {
     "label": "消息",
+    "open": "写消息",
     "placeholder": "给 agent 发消息…",
     "placeholderProject": "想让 agent 在 {{project}} 里做什么？",
     "placeholderScratch": "描述一个任务，开始临时会话…",

@@ -51,7 +51,7 @@ import { SessionFilesProvider, useSessionFiles } from '@/features/session/ui/Loc
 import { ToolFilesContext, type ToolFiles } from '@/features/session/ui/toolFilesContext'
 import { describeError, describeMarkError } from '@/lib/errors'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
-import { useMediaQuery } from '@/lib/useMediaQuery'
+import { useIsPhone, useMediaQuery } from '@/lib/useMediaQuery'
 import { usePageTitle } from '@/lib/pageTitle'
 import { pendingMessages, useDrafts } from '@/stores/drafts'
 import { useGitEntry } from '@/stores/git'
@@ -90,6 +90,9 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const xl = useMediaQuery('(min-width: 75rem)', true)
   // 手机（< sm）：顶栏只留标题、会话状态点和「⋯」，视图切换、完成后提醒、信息面板都收进「⋯」
   const phone = !useMediaQuery('(min-width: 40rem)', true)
+  // 手机（spec/web.md § 4.6 的定义）：输入框平时收成右下角的「＋」（ADR-81）
+  const phoneComposer = useIsPhone()
+  const [composerCollapsed, setComposerCollapsed] = useState(false)
   const panelOpen = usePrefs((s) => s.infoPanelOpen)
   const setPrefs = usePrefs((s) => s.set)
   const rightDrawer = useUi((s) => s.rightDrawerOpen)
@@ -312,6 +315,21 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const showChanges = mainView === 'changes'
   const showPreview = mainView === 'preview' && previewTemplateOk !== null
   const showFollowUp = followUp && !showChanges && !showPreview && !archived
+  // 底部有没有输入框：「改动」「预览」视图和已归档的会话没有
+  const composerShown = !showChanges && !showPreview && !archived
+  // 输入框上面那一行：后台任务 chip（低调的一个 chip，有 workflow、后台子 agent / 命令在干活，点开列出；
+  // 会话已经 idle 时，结束后 agent 会自己再跑一轮）和「完成后提醒」条
+  const aboveComposer =
+    backgroundCount > 0 || showFollowUp ? (
+      <>
+        {backgroundCount > 0 ? (
+          <div className="flex min-w-0 items-center" data-testid="background-tasks" data-count={backgroundCount}>
+            <BackgroundTasksChip tasks={liveTasks} count={backgroundCount} idle={!running} />
+          </div>
+        ) : null}
+        {showFollowUp ? <FollowUpBar running={isActiveStatus(status) || backgroundTasks > 0} busy={followUpBusy} disabled={offline} onClear={() => changeFollowUp(false)} /> : null}
+      </>
+    ) : null
   const openChanges = (): void => setMainChoice({ sessionId, view: 'changes' })
   const syncBlock = view ? latestSyncBlock(view.blocks) : null
   const eventConflictFiles = syncBlock?.action === 'sync_conflicts' ? syncBlock.files : undefined
@@ -556,7 +574,8 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
       {summary?.forked_from ? <ForkOrigin key={`${nodeId}:${summary.forked_from.session_id}`} nodeId={nodeId} nodeParam={nodeParam} source={summary.forked_from} offline={offline} /> : null}
       {summary?.origin_session ? <CreatedByOrigin nodeId={nodeId} nodeParam={nodeParam} originId={summary.origin_session} /> : null}
       <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
+        {/* relative：手机上收起的输入框（浮动按钮）绝对定位在这一栏的底部 */}
+        <div className="relative flex min-w-0 flex-1 flex-col">
           {showChanges ? (
             <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-3 md:p-4" data-testid="changes-view">
               <ChangesTab key={sessionId} nodeId={nodeId} sessionId={sessionId} worktree={worktree} running={running} offline={offline} archived={archived} eventConflictFiles={eventConflictFiles} workDir={workDirFiles} dirTemplate={dirTemplate} />
@@ -632,6 +651,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
               focusSeq={focusSeq}
               onFocused={() => setFocusSeq(null)}
               finding={finding}
+              bottomInset={composerShown && phoneComposer && composerCollapsed}
               git={
                 worktree
                   ? {
@@ -663,17 +683,8 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
             />
           ) : null}
 
-          {backgroundCount > 0 || showFollowUp ? (
-            <div className="chat-column flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 pt-2">
-              {backgroundCount > 0 ? (
-                // 低调的一个 chip：有后台任务（workflow、后台子 agent / 命令）在干活，点开列出。会话已经 idle 时，结束后 agent 会自己再跑一轮
-                <div className="flex min-w-0 items-center" data-testid="background-tasks" data-count={backgroundCount}>
-                  <BackgroundTasksChip tasks={liveTasks} count={backgroundCount} idle={!running} />
-                </div>
-              ) : null}
-              {showFollowUp ? <FollowUpBar running={isActiveStatus(status) || backgroundTasks > 0} busy={followUpBusy} disabled={offline} onClear={() => changeFollowUp(false)} /> : null}
-            </div>
-          ) : null}
+          {/* 有输入框时这一行交给输入框放（手机上收起时它在浮动按钮左边） */}
+          {composerShown || !aboveComposer ? null : <div className="chat-column flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 pt-2">{aboveComposer}</div>}
 
           <div className="sr-only" aria-live="polite" role="status">
             {announce}
@@ -702,7 +713,11 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
             />
           ) : (
             <Composer
+              key={sessionId}
               draftKey={sessionId}
+              collapsible={phoneComposer}
+              onCollapsedChange={setComposerCollapsed}
+              above={aboveComposer}
               running={running}
               queueNotice={!agent?.capabilities?.interject}
               blockedReason={blockedReason}

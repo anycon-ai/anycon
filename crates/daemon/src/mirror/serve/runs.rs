@@ -392,8 +392,8 @@ async fn create_dir(path: &Path) -> Result<bool, RpcError> {
     }
 }
 
-/// 清掉上一次进程未能释放的提示文件。调用方持有运行的生命周期锁。
-async fn clear_run_prompts(c: &Ctx, id: &str) -> io::Result<Option<PathBuf>> {
+/// 运行目录的每一级都必须是实际目录。调用方持有运行的生命周期锁。
+async fn find_run_dir(c: &Ctx, id: &str) -> io::Result<Option<PathBuf>> {
     let mirror = c.paths.mirror_dir();
     let path = run_path(c, id);
     for dir in [&mirror, &mirror.join("runs"), &path] {
@@ -404,7 +404,12 @@ async fn clear_run_prompts(c: &Ctx, id: &str) -> io::Result<Option<PathBuf>> {
             Err(e) => return Err(e),
         }
     }
-    let mut entries = tokio::fs::read_dir(&path).await?;
+    Ok(Some(path))
+}
+
+/// 清掉上一次进程未能释放的提示文件。
+async fn clear_run_prompts(path: &Path) -> io::Result<()> {
+    let mut entries = tokio::fs::read_dir(path).await?;
     while let Some(entry) = entries.next_entry().await? {
         let name = entry.file_name();
         let name = name.as_encoded_bytes();
@@ -418,20 +423,47 @@ async fn clear_run_prompts(c: &Ctx, id: &str) -> io::Result<Option<PathBuf>> {
             }
         }
     }
-    Ok(Some(path))
+    Ok(())
 }
 
 async fn remove_dir(c: &Ctx, id: &str) {
-    let result = match clear_run_prompts(c, id).await {
-        Ok(Some(path)) => tokio::fs::remove_dir(path).await,
-        Ok(None) => return,
-        Err(e) => Err(e),
-    };
+    let result = async {
+        let Some(path) = find_run_dir(c, id).await? else { return Ok(()) };
+        remove_codex_home(&path).await?;
+        clear_run_prompts(&path).await?;
+        tokio::fs::remove_dir(path).await
+    }
+    .await;
     if let Err(e) = result {
         if e.kind() != io::ErrorKind::NotFound {
             tracing::warn!(run_id = %id, "could not remove mirror run directory");
         }
     }
+}
+
+async fn remove_codex_home(run: &Path) -> io::Result<()> {
+    let path = run.join(anycon_adapters::codex::MIRROR_HOME_DIR);
+    let meta = match tokio::fs::symlink_metadata(&path).await {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // remove_dir_all 不跟符号链接，包括目录里的 auth.json。
+    if meta.is_dir() {
+        return tokio::fs::remove_dir_all(path).await;
+    }
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTypeExt;
+            if kind.is_symlink_dir() {
+                return tokio::fs::remove_dir(path).await;
+            }
+        }
+        return tokio::fs::remove_file(path).await;
+    }
+    Ok(())
 }
 
 fn validate_payload(p: &MirrorSpawnParams) -> Result<(), RpcError> {
@@ -511,8 +543,8 @@ pub(crate) async fn spawn(
         .ok_or_else(|| invalid("agent_not_ready"))?;
     let adapter = c.agents.adapter(&p.agent).ok_or_else(|| invalid("agent_not_ready"))?;
 
-    let claude = p.agent == anycon_adapters::claude_code::ID;
-    let executable = if claude {
+    let uses_mcp = matches!(p.agent.as_str(), anycon_adapters::claude_code::ID | anycon_adapters::codex::ID);
+    let executable = if uses_mcp {
         crate::sys::anycon_executable()
             .ok_or_else(|| internal("could not find the anycon executable for the workspace server"))?
     } else {
@@ -565,15 +597,16 @@ pub(crate) async fn spawn(
     let cwd = run_path(c, id);
     let created = create_dir(&cwd).await?;
     if !created {
-        clear_run_prompts(c, id)
+        let path = find_run_dir(c, id)
             .await
-            .map_err(|_| internal("could not remove stale mirror prompt files"))?
+            .map_err(|_| internal("could not open mirror run directory"))?
             .ok_or_else(|| internal("mirror run path is not a directory"))?;
+        clear_run_prompts(&path).await.map_err(|_| internal("could not remove stale mirror prompt files"))?;
     }
     let mut req = c.agents.spawn_request(adapter.as_ref(), info.clone(), id, cwd, settings);
     req.resume = resume;
-    if claude {
-        req.env = c.env.for_mirrored_claude(&cfg, &req.config.env, id);
+    if uses_mcp {
+        req.env = c.env.for_mirrored_agent(&cfg, &p.agent, &req.config.env, id);
     }
     let calls = Calls::new(id.clone(), client.clone(), limits.outbox_bytes);
     let wire = Events::new(p.tools.iter().map(|tool| tool.name.clone()).collect());
@@ -770,8 +803,16 @@ pub(crate) async fn shutdown(c: &Ctx, caller: &Caller, p: MirrorRunParams) -> Re
     let owned = owners.owned(&p.run_id, &caller.device_id)?;
     c.mirror_runs.check_device(&caller.device_id)?;
     stop(c, &p.run_id, Stop::Shutdown).await;
-    if owned && clear_run_prompts(c, &p.run_id).await.is_err() {
-        tracing::warn!(run_id = %p.run_id, "could not remove stale mirror prompt files");
+    if owned {
+        let cleanup = async {
+            if let Some(path) = find_run_dir(c, &p.run_id).await? {
+                clear_run_prompts(&path).await?;
+            }
+            Ok::<(), io::Error>(())
+        };
+        if cleanup.await.is_err() {
+            tracing::warn!(run_id = %p.run_id, "could not remove stale mirror prompt files");
+        }
     }
     Ok(Empty {})
 }
@@ -952,6 +993,20 @@ pub(crate) async fn shutdown_all(c: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mirror_cleanup_unlinks_a_symlinked_codex_home_without_following_it() {
+        let run = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let auth = user.path().join("auth.json");
+        std::fs::write(&auth, "user credentials").unwrap();
+        let link = run.path().join(anycon_adapters::codex::MIRROR_HOME_DIR);
+        std::os::unix::fs::symlink(user.path(), &link).unwrap();
+        remove_codex_home(run.path()).await.unwrap();
+        assert!(std::fs::symlink_metadata(link).is_err());
+        assert_eq!(std::fs::read_to_string(auth).unwrap(), "user credentials");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn mirror_spawn_rate_windows_expire_individual_attempts() {

@@ -53,19 +53,29 @@ impl DaemonEnv {
         self.base.get("PATH").cloned().unwrap_or_default()
     }
 
-    /// 镜像 Claude 只从配置接收联网和登录所需的变量。daemon 的基础环境和会话标记沿用普通拉起规则。
-    pub(crate) fn for_mirrored_claude(
+    /// 镜像 adapter 只从配置接收各自允许的变量。daemon 的基础环境和会话标记沿用普通拉起规则。
+    pub(crate) fn for_mirrored_agent(
         &self,
         cfg: &Config,
+        agent: &str,
         agent_env: &HashMap<String, String>,
         session_id: &str,
     ) -> Arc<HashMap<String, String>> {
+        let (names, prefixes) = if agent == anycon_adapters::codex::ID {
+            (MIRRORED_CODEX_ENV, MIRRORED_CODEX_ENV_PREFIXES)
+        } else {
+            (MIRRORED_CLAUDE_ENV, MIRRORED_CLAUDE_ENV_PREFIXES)
+        };
         let mut env = (*self.base).clone();
         for vars in [&cfg.agents.env, agent_env] {
             for (key, value) in vars {
                 let key = env_key_canonical(key);
-                if MIRRORED_CLAUDE_ENV.contains(&key.as_ref())
-                    || MIRRORED_CLAUDE_ENV_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
+                // CODEX_HOME 只交给 adapter 定位用户凭证和提供方配置，子进程得到的是私有目录。
+                let codex_home = agent == anycon_adapters::codex::ID && key == "CODEX_HOME";
+                if codex_home
+                    || MIRRORED_NETWORK_ENV.contains(&key.as_ref())
+                    || names.contains(&key.as_ref())
+                    || prefixes.iter().any(|prefix| key.starts_with(prefix))
                 {
                     env.insert(key.into_owned(), value.clone());
                 }
@@ -128,7 +138,7 @@ impl DaemonEnv {
 }
 
 // 代理和 CA 用于联网，提供方变量用于选择端点、区域和凭据，配置目录用于沿用已登录的账号。
-const MIRRORED_CLAUDE_ENV: &[&str] = &[
+const MIRRORED_NETWORK_ENV: &[&str] = &[
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -139,6 +149,8 @@ const MIRRORED_CLAUDE_ENV: &[&str] = &[
     "all_proxy",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
+];
+const MIRRORED_CLAUDE_ENV: &[&str] = &[
     "NODE_EXTRA_CA_CERTS",
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
@@ -147,6 +159,8 @@ const MIRRORED_CLAUDE_ENV: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
 ];
 const MIRRORED_CLAUDE_ENV_PREFIXES: &[&str] = &["ANTHROPIC_", "AWS_", "GOOGLE_"];
+const MIRRORED_CODEX_ENV: &[&str] = &["CODEX_API_KEY", "CODEX_CA_CERTIFICATE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"];
+const MIRRORED_CODEX_ENV_PREFIXES: &[&str] = &["OPENAI_", "AZURE_OPENAI_"];
 
 fn mark_agent_session(env: &mut HashMap<String, String>, session_id: Option<&str>) {
     // 在配置和会话变量之后设置，避免两者冒充 daemon 标记。
@@ -411,7 +425,7 @@ mod tests {
             agent.env.insert(key.into(), "agent config".into());
         }
         let normal = daemon.for_session(&cfg, "claude-code", Some("session"), &BTreeMap::new());
-        let mirror = daemon.for_mirrored_claude(&cfg, &cfg.agents.agent["claude-code"].env, "mirror");
+        let mirror = daemon.for_mirrored_agent(&cfg, "claude-code", &cfg.agents.agent["claude-code"].env, "mirror");
         assert_eq!(normal["PATH"], "agent config");
         assert_eq!(normal["GLOBAL_EXTRA"], "shared extra");
         assert_eq!(mirror["PATH"], "daemon tools");

@@ -635,6 +635,17 @@ pub fn build_response(
     }
 }
 
+/// 镜像的工作区调用由 B 审批；app-server 发起的请求没有可以转给 B 的审批入口。
+pub(super) fn decline_mirrored(method: &str) -> Result<Value, RpcError> {
+    Ok(match method {
+        M_COMMAND_APPROVAL | M_FILE_APPROVAL => json!({ "decision": "decline" }),
+        M_PERMISSIONS_APPROVAL => json!({ "permissions": {}, "scope": "turn" }),
+        M_USER_INPUT => json!({ "answers": {} }),
+        M_ELICITATION => json!({ "action": "decline" }),
+        other => return unsupported(other).result,
+    })
+}
+
 /// 不支持的服务端请求怎么答。
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnsupportedReply {

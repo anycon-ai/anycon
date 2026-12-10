@@ -191,6 +191,7 @@ pub struct Sent {
 /// 一个 `codex app-server` 会话启动时用的设置（也是 `ResumeHandle.launch_args` 的主要内容）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaunchOptions {
+    pub(super) mirrored: bool,
     pub model: Option<String>,
     /// `effort` 的取值（`low` … `ultra`，以所选模型为准）。
     pub thinking: Option<String>,
@@ -247,6 +248,7 @@ impl LaunchOptions {
         current: &LaunchOptions,
     ) -> Result<Self> {
         let mut o = Self::build(settings, config, info)?;
+        o.mirrored = current.mirrored;
         o.resume_id = current.resume_id.clone();
         o.resume_instructions = current.resume_instructions.clone();
         o.validate()?;
@@ -297,6 +299,7 @@ impl LaunchOptions {
         }
 
         Ok(Self {
+            mirrored: false,
             model,
             thinking,
             mode,
@@ -336,6 +339,9 @@ impl LaunchOptions {
     }
 
     pub fn spec(&self) -> ModeSpec {
+        if self.mirrored {
+            return ModeSpec { approval_policy: "never", sandbox: Sandbox::ReadOnly, reviewer: "user" };
+        }
         // `validate` 保证了模式合法
         mode_spec(&self.mode).unwrap_or_else(|| mode_spec(MODE_WORKSPACE).expect("workspace mode"))
     }

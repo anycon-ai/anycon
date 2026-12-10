@@ -1,6 +1,8 @@
-"""Opt-in real Claude test fixture. Record init frames and bridge MCP to the test WorkspaceCaller."""
+"""Opt-in agent fixtures for recording startup frames and bridging MCP to the test WorkspaceCaller."""
 import json
 import os
+import pathlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -8,7 +10,26 @@ import threading
 
 mode, *args = sys.argv[1:]
 
-if mode == "claude":
+def require_linked_codex_auth(home):
+    auth = home / "auth.json"
+    if auth.exists() and not auth.is_symlink():
+        sys.exit("Real Codex workspace tests require linked credentials.")
+
+
+if mode == "codex-daemon":
+    home = pathlib.Path(os.environ["CODEX_HOME"])
+    if home.resolve() != (pathlib.Path.cwd() / "codex-home").resolve():
+        sys.exit(subprocess.call([sys.executable, os.environ["ANYCON_TEST_FAKE_CODEX"], *args]))
+    require_linked_codex_auth(home)
+    codex = shutil.which("codex")
+    if not codex:
+        sys.exit("Codex is required.")
+    sys.exit(subprocess.call([codex, *args]))
+
+
+if mode in ("claude", "codex"):
+    if mode == "codex":
+        require_linked_codex_auth(pathlib.Path(os.environ["CODEX_HOME"]))
     with subprocess.Popen(args, stdin=sys.stdin, stdout=subprocess.PIPE) as cli:
         for line in cli.stdout:
             try:
@@ -18,6 +39,9 @@ if mode == "claude":
             if msg.get("type") == "system" and msg.get("subtype") == "init":
                 with open(os.environ["ANYCON_TEST_CLAUDE_INIT"], "a", encoding="utf-8") as log:
                     log.write(json.dumps({key: msg.get(key) for key in ("tools", "mcp_servers")}) + "\n")
+            if mode == "codex" and msg.get("method") == "mcpServer/startupStatus/updated":
+                with open(os.environ["ANYCON_TEST_CODEX_MCP_STATUS"], "a", encoding="utf-8") as log:
+                    log.write(json.dumps(msg["params"]) + "\n")
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
         sys.exit(cli.wait())

@@ -9,7 +9,7 @@ Modes
 The app-server answers `initialize`, `model/list`, `config/read`, `thread/start`, `thread/resume`, `turn/start`,
 `turn/steer`, `turn/interrupt` and `thread/inject_items` the way a real 0.157.1 server does (the shapes come from
 recordings, see tests/fixtures/codex). `turn/start` replays the next "turn" of a fixture: the lines up to and including
-the next `turn/completed` notification of the main thread (one for a `FIXTURE_CHILD*` thread, a sub-agent, does not end it). A line `{"_hold": true}` keeps the turn open until the client interrupts it. A server request line with `"_nowait": true` is sent without waiting for the answer (Codex resolving a request on its own, followed by a `serverRequest/resolved` line). A line with an `id` and a `method` is a server request: the fake sends it with a
+the next `turn/completed` notification of the main thread (one for a `FIXTURE_CHILD*` thread, a sub-agent, does not end it). A line `{"_workspace_read": true}` calls the configured workspace MCP. A line `{"_hold": true}` keeps the turn open until the client interrupts it. A server request line with `"_nowait": true` is sent without waiting for the answer (Codex resolving a request on its own, followed by a `serverRequest/resolved` line). A line with an `id` and a `method` is a server request: the fake sends it with a
 fresh id and waits for the client's answer before going on. `FIXTURE_THREAD` / `FIXTURE_TURN[_n]` in the fixture are
 replaced by the real thread / turn id.
 
@@ -101,7 +101,7 @@ else:
     signal.signal(signal.SIGINT, lambda *_: os._exit(0))
 
 log({"kind": "argv", "args": args, "cwd": os.getcwd(), "pid": os.getpid(),
-     "env": {k: env.get(k) for k in ("CODEX_HOME", "ANYCON_TEST_VAR", "HOME") if k in env}})
+     "env": {k: env.get(k) for k in ("CODEX_HOME", "ANYCON_TEST_VAR", "HOME", "HTTPS_PROXY", "SSL_CERT_FILE", "OPENAI_API_KEY", "AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_TEST_EXTRA") if k in env}})
 
 if env.get("FAKE_CODEX_INIT") == "fail":
     sys.stderr.write("fatal: cannot open the state database\n")
@@ -358,6 +358,48 @@ def finish_interrupted(thread_id, turn_id):
     emit({"method": "turn/completed", "params": {"threadId": thread_id, "turn": {"id": turn_id, "items": [], "itemsView": "notLoaded", "status": "interrupted", "error": None, "startedAt": 1791790000, "completedAt": 1791790001, "durationMs": 25}}, "emittedAtMs": now_ms()})
 
 
+def workspace_read(thread_id, turn_id):
+    import subprocess
+    import tomllib
+
+    with open(os.path.join(env["CODEX_HOME"], "config.toml"), "rb") as config:
+        server = tomllib.load(config)["mcp_servers"]["workspace"]
+    params = {"threadId": thread_id, "turnId": turn_id}
+    item = {"type": "mcpToolCall", "id": "exec-workspace-read", "server": "workspace",
+            "tool": "Read", "arguments": {"file_path": "remote.txt"}, "status": "inProgress"}
+    emit({"method": "item/started", "params": {**params, "item": item}})
+    mcp = subprocess.Popen([server["command"], *server["args"]], env={**env, **server["env"]},
+                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        def send(method, params, request_id=None):
+            msg = {"jsonrpc": "2.0", "method": method, "params": params}
+            if request_id is not None:
+                msg["id"] = request_id
+            mcp.stdin.write(json.dumps(msg) + "\n")
+            mcp.stdin.flush()
+            if request_id is not None:
+                reply = json.loads(mcp.stdout.readline())
+                assert reply["id"] == request_id, reply
+                return reply["result"]
+
+        send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                            "clientInfo": {"name": "fake-codex", "version": "1"}}, 1)
+        send("notifications/initialized", {})
+        tools = send("tools/list", {}, 2)
+        assert any(tool["name"] == "Read" for tool in tools["tools"]), tools
+        result = send("tools/call", {"name": "Read", "arguments": item["arguments"],
+                                    "_meta": {"callId": item["id"]}}, 3)
+        assert not result["isError"], result
+        emit({"method": "item/completed", "params": {
+            **params, "item": {**item, "status": "completed", "result": result}}})
+        emit({"method": "item/completed", "params": {
+            **params, "item": {"type": "agentMessage", "id": "answer",
+                               "text": result["content"][0]["text"]}}})
+    finally:
+        mcp.kill()
+        mcp.communicate(timeout=5)
+
+
 def run_turn(thread_id, turn_id):
     state["abort"] = False
     if state["chunk_index"] < len(turn_chunks):
@@ -377,6 +419,9 @@ def run_turn(thread_id, turn_id):
         text = line.replace("FIXTURE_THREAD", thread_id)
         text = re.sub(r"FIXTURE_TURN(_\d+)?", turn_id, text)
         obj = json.loads(text)
+        if obj.get("_workspace_read"):
+            workspace_read(thread_id, turn_id)
+            continue
         if obj.get("_hold"):
             # keep the turn open until the client interrupts it
             end = time.time() + 60

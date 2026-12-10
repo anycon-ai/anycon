@@ -55,6 +55,7 @@ pub const DRIVER: &str = "codex-app-server";
 pub const DEFAULT_COMMAND: &str = "codex";
 /// 本机验证过的版本。更老的 app-server 协议不保证有我们依赖的方法 / 字段。
 pub const MIN_CLI_VERSION: &str = "0.157.0";
+pub const MIN_MIRROR_VERSION: &str = "0.171.0";
 pub const INSTALL_HINT: &str = "npm i -g @openai/codex";
 pub const UPGRADE_HINT: &str = "npm i -g @openai/codex@latest";
 pub const LOGIN_HINT: &str = "codex login";
@@ -589,6 +590,8 @@ pub async fn run_probe(ctx: &ProbeContext, probe_all: bool, memo: &AuthMemoCell)
     report.info.modes = modes();
     report.info.options = options();
     report.info.capabilities = capabilities();
+    report.info.capabilities.mirrorable =
+        crate::common::workspace::mirrorable(&resolution, version.as_ref(), MIN_MIRROR_VERSION);
     report.info.capabilities.oneshot =
         version.as_ref().is_some_and(|v| version_at_least(v, super::oneshot::MIN_VERSION));
     let program = resolution.path().expect("chosen candidate").to_path_buf();

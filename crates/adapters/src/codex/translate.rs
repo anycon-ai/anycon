@@ -152,6 +152,7 @@ impl Child {
 }
 
 pub struct Translator {
+    workspace_parents: Option<anycon_agent_api::WorkspaceParents>,
     cwd: String,
     turn_counter: u64,
     busy: bool,
@@ -377,6 +378,7 @@ impl Translator {
 
     pub fn new(cwd: impl Into<String>, model: Option<String>) -> Self {
         Self {
+            workspace_parents: None,
             cwd: cwd.into(),
             turn_counter: 0,
             busy: false,
@@ -401,6 +403,29 @@ impl Translator {
             context_window: None,
             context_tokens: None,
             bg_reported: 0,
+        }
+    }
+
+    pub(super) fn set_workspace(&mut self, parents: anycon_agent_api::WorkspaceParents) {
+        self.workspace_parents = Some(parents);
+    }
+
+    // apply_patch 的尝试留在历史里；FileEdit 类别留给 B 执行的工作区操作。
+    fn tool_parts(&self, item: &ThreadItem) -> Option<ToolCallParts> {
+        let mut parts = tools::describe_item(item, &self.cwd)?;
+        if self.workspace_parents.is_some() && matches!(item, ThreadItem::FileChange { .. }) {
+            parts.category = ToolCategory::Other;
+        }
+        Some(parts)
+    }
+
+    fn workspace_item(&self, id: &str, thread_id: Option<&str>, completed: bool) {
+        if let Some(parents) = &self.workspace_parents {
+            if completed {
+                parents.take(id);
+            } else if let Some(parent) = self.parent_of(thread_id) {
+                parents.report(id, &parent);
+            }
         }
     }
 
@@ -1091,6 +1116,11 @@ impl Translator {
                 self.on_tool_item(&item, completed, thread_id, out);
                 self.on_collab_states(&item, out);
             }
+            ThreadItem::McpToolCall { id, server, .. }
+                if self.workspace_parents.is_some() && server == super::workspace::SERVER =>
+            {
+                self.workspace_item(id, thread_id, completed);
+            }
             tool => self.on_tool_item(tool, completed, thread_id, out),
         }
     }
@@ -1131,7 +1161,7 @@ impl Translator {
             return;
         }
         if !self.tools.contains_key(&id) {
-            let Some(parts) = tools::describe_item(item, &self.cwd) else { return };
+            let Some(parts) = self.tool_parts(item) else { return };
             push(
                 out,
                 Event::ToolCall {
@@ -1671,13 +1701,24 @@ impl Translator {
                     json!({ "type": kind, "id": id, "command": s("command").unwrap_or_default(), "cwd": s("cwd") })
                 }
                 "mcpToolCall" => {
-                    json!({ "type": kind, "id": id, "server": s("server").unwrap_or_default(), "tool": s("tool").unwrap_or_default() })
+                    let server = if self.workspace_parents.is_some() {
+                        rpc::object_string_at(prefix, &["params", "item"], "server")
+                    } else {
+                        s("server")
+                    };
+                    if self.workspace_parents.is_some()
+                        && matches!(server.as_deref(), None | Some(super::workspace::SERVER))
+                    {
+                        let thread_id = rpc::object_string_at(prefix, &["params"], "threadId");
+                        self.workspace_item(id, thread_id.as_deref(), completed);
+                        return;
+                    }
+                    json!({ "type": kind, "id": id, "server": server.unwrap_or_default(), "tool": s("tool").unwrap_or_default() })
                 }
                 "webSearch" => json!({ "type": kind, "id": id, "query": s("query").unwrap_or_default() }),
                 _ => json!({ "type": kind, "id": id }),
             };
-            let Some(mut parts) =
-                serde_json::from_value::<ThreadItem>(item).ok().and_then(|i| tools::describe_item(&i, &self.cwd))
+            let Some(mut parts) = serde_json::from_value::<ThreadItem>(item).ok().and_then(|i| self.tool_parts(&i))
             else {
                 tracing::warn!(kind, len, "codex: dropped an oversize item of a kind we do not show");
                 return;
@@ -2739,6 +2780,44 @@ mod tests {
             Event::ToolCall { name, .. } => assert_eq!(name, "mcp__shots__screenshot"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn mirrored_workspace_calls_belong_to_the_tool_gate_even_for_child_threads() {
+        let mut t = with_sub_agent();
+        let parents = anycon_agent_api::WorkspaceParents::default();
+        t.set_workspace(parents.clone());
+        let mcp = |id: &str, server: &str, thread: &str| {
+            json!({
+                "threadId":thread,"turnId":"t1",
+                "item":{"type":"mcpToolCall","id":id,"server":server,"tool":"Read","arguments":{},"status":"completed"},
+            })
+        };
+        let workspace = mcp("exec-child", "workspace", "kid");
+        assert!(feed(&mut t, "item/started", workspace.clone()).is_empty());
+        assert_eq!(parents.take("exec-child").as_deref(), Some("call_1"));
+        assert!(feed(
+            &mut t,
+            "item/mcpToolCall/progress",
+            json!({"threadId":"kid","itemId":"exec-child","message":"hello"})
+        )
+        .is_empty());
+        assert!(feed(&mut t, "item/completed", workspace).is_empty());
+        let unmatched = mcp("exec-unmatched", "workspace", "unidentified-child");
+        assert!(feed(&mut t, "item/started", unmatched).is_empty());
+        assert_eq!(parents.take("exec-unmatched"), None);
+        let long = r#"{"params":{"threadId":"kid","item":{"type":"mcpToolCall","id":"exec-long","server":"workspace","result":"AAAA"#;
+        assert!(t.feed_oversize("item/completed", long, 20_000_000, 10_000_000).is_empty());
+        let other = mcp("exec-other", "other", "th");
+        assert_eq!(names(&feed(&mut t, "item/started", other.clone())), ["tool_call"]);
+        assert_eq!(names(&feed(&mut t, "item/completed", other)), ["tool_result"]);
+
+        let failed_patch = json!({"item":{"type":"fileChange","id":"patch","changes":[],"status":"failed"}});
+        let events = events(&feed(&mut t, "item/completed", failed_patch));
+        assert!(matches!(
+            &events[..],
+            [Event::ToolCall { category: ToolCategory::Other, .. }, Event::ToolResult { is_error: true, .. }]
+        ));
     }
 
     #[test]

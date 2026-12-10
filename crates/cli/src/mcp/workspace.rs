@@ -66,7 +66,10 @@ impl Workspace {
             id: request.id,
             tool: request.name,
             input: request.arguments,
-            tool_use_id: request.meta["claudecode/toolUseId"].as_str().map(str::to_owned),
+            tool_use_id: request.meta["claudecode/toolUseId"]
+                .as_str()
+                .or_else(|| request.meta["callId"].as_str())
+                .map(str::to_owned),
         };
         let wire = serde_json::to_value(&params).ok()?;
         let reply = self.conn.send_request(methods::MIRROR_TOOL_CALL, wire).ok()?;
@@ -169,14 +172,14 @@ mod tests {
             }])
         );
 
-        let request = |id| {
+        let request = |id, meta| {
             let line = json!({
                 "jsonrpc":"2.0","id":id,"method":"tools/call",
-                "params":{"name":"Read","arguments":{"file_path":"remote.txt"},"_meta":{"claudecode/toolUseId":"tool-use"}}
+                "params":{"name":"Read","arguments":{"file_path":"remote.txt"},"_meta":meta}
             });
             format!("{line}\n")
         };
-        write.write_all(request(2).as_bytes()).await.unwrap();
+        write.write_all(request(2, json!({"claudecode/toolUseId":"tool-use"})).as_bytes()).await.unwrap();
         let call = tokio::time::timeout(WAIT, requests.recv()).await.unwrap().unwrap();
         assert_eq!(call.method, methods::MIRROR_TOOL_CALL);
         assert_eq!(
@@ -191,8 +194,9 @@ mod tests {
         let result: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(result["result"], json!({"content":[{"type":"text","text":"ok"}],"isError":false}));
 
-        write.write_all(request(3).as_bytes()).await.unwrap();
+        write.write_all(request(3, json!({"callId":"exec-tool-use"})).as_bytes()).await.unwrap();
         let waiting = tokio::time::timeout(WAIT, requests.recv()).await.unwrap().unwrap();
+        assert_eq!(waiting.params["tool_use_id"], "exec-tool-use");
         write
             .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":3}}\n")
             .await

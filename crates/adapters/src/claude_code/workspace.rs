@@ -41,26 +41,13 @@ pub(super) fn launch(
     // 由 Claude 展开 MCP 配置中的环境变量，令牌留在进程环境里。
     let config = json!({ "mcpServers": { (SERVER_NAME): { "command": command, "args": args, "env": config_env } } });
     let context = &workspace.context;
-    let instructions = format!(
-        "The project is on another machine. Read and write files and run commands only with the {TOOL_PREFIX}* tools. \
-         Paths refer to that machine: use paths relative to the project's working directory there, or absolute paths \
-         on that machine. The working directory of this local process is an empty scratch directory that has nothing \
-         to do with the project; never use it in a path. There are no project files on this machine."
-    );
-    let prompt = [
-        Some(instructions.as_str()),
-        Some(context.environment.as_str()),
+    let prompt = crate::common::workspace::prompt(
+        context,
+        TOOL_PREFIX,
         context.claude_md.as_deref().or(context.agents_md.as_deref()),
-        context.system_prompt_append.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join("\n\n");
-    if prompt.contains('\0') {
-        return Err(AdapterError::Spawn("workspace context contains a NUL byte".into()));
-    }
+        "an empty scratch directory",
+        None,
+    )?;
     let prompt = PromptFile::write(cwd, &prompt)?;
     let mut args = vec![
         "--permission-mode=default".into(),

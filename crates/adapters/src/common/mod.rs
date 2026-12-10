@@ -12,6 +12,7 @@ pub mod probe_util;
 pub mod proctree;
 pub mod run;
 pub mod version;
+pub(crate) mod workspace;
 
 pub use bin::{resolve_binary, Candidate, CandidateProbe, CommandOrigin, Resolution, ResolveOptions};
 pub use child::{

@@ -1676,3 +1676,209 @@ async fn rewind_reopens_the_same_paginated_thread_and_reverts_before_the_turn() 
     assert!(messages[..revert].iter().any(|m| m["method"] == "thread/resume" && m["params"]["threadId"] == sid));
     assert_eq!(messages.iter().filter(|m| m["method"] == "thread/start").count(), 1);
 }
+
+struct NoWorkspaceCaller;
+
+#[async_trait::async_trait]
+impl anycon_agent_api::WorkspaceCaller for NoWorkspaceCaller {
+    async fn call(&self, _: anycon_agent_api::WorkspaceCall) -> anycon_agent_api::WorkspaceCallResult {
+        panic!("fake app-server does not use an in-process workspace caller")
+    }
+}
+
+async fn mirror_request(h: &CodexHarness) -> anycon_agent_api::SpawnRequest {
+    use anycon_agent_api::{WorkspaceBinding, WorkspaceContext, WorkspaceServer};
+
+    let mut req = h.request(mode("full_access"), None).await;
+    req.workspace = Some(WorkspaceBinding {
+        context: WorkspaceContext {
+            environment: "Remote POSIX shell".into(),
+            agents_md: Some("Instructions from AGENTS.md".into()),
+            claude_md: Some("Instructions from CLAUDE.md".into()),
+            system_prompt_append: Some("User instructions from B".into()),
+        },
+        server: WorkspaceServer {
+            command: h.dir.path().join("anycon cli"),
+            args: vec!["workspace-mcp".into(), "quotes \" and \\".into()],
+            env: [("TOKEN".to_string(), "not-logged".to_string()), ("DOT.KEY".to_string(), "a\nb".to_string())].into(),
+        },
+        caller: std::sync::Arc::new(NoWorkspaceCaller),
+        parents: Default::default(),
+        tools: vec![],
+    });
+    req
+}
+
+#[tokio::test]
+async fn mirrored_launch_owns_config_and_preserves_its_private_home_on_resume() {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use toml_edit::{DocumentMut, Item};
+
+    let mut h = CodexHarness::new().script("two_turns.jsonl").var("ANYCON_TEST_VAR", "daemon-base");
+    let user = h.dir.path().join("user-home");
+    fs::create_dir(&user).unwrap();
+    h = h.var("CODEX_HOME", user.to_str().unwrap());
+    fs::write(user.join("auth.json"), "fake credentials").unwrap();
+    let user_config = r#"
+model_provider = "custom"
+model = "ignored-model"
+developer_instructions = "ignored instructions"
+web_search = "enabled"
+
+[features]
+shell_tool = true
+apps = true
+image_generation = true
+
+[mcp_servers.unrelated]
+command = "unrelated-mcp"
+
+[plugins."unrelated@local"]
+enabled = true
+
+[model_providers.custom]
+name = "Custom Provider"
+env_key = "OPENAI_CUSTOM_KEY"
+base_url = "https://example.invalid"
+auth = { command = "/example/credential-helper", args = ["--refresh"], file = "/example/profile" }
+"#;
+    fs::write(user.join("config.toml"), user_config).unwrap();
+
+    let mut req = mirror_request(&h).await;
+    req.config.command = Some(format!("{} --profile ignored", shell_words::quote(fake_codex().to_str().unwrap())));
+    req.settings.system_prompt_append = Some("Local session prompt".into());
+    req.settings.options.insert("fast_mode".into(), json!(true));
+    let adapter = CodexAdapter::with_timings(h.timings);
+    let mut handle = adapter.spawn(req.clone()).await.unwrap();
+    let home = h.project.join(anycon_adapters::codex::MIRROR_HOME_DIR);
+    assert_eq!(fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::read_link(home.join("auth.json")).unwrap(), user.join("auth.json"));
+    assert_eq!(fs::read_to_string(home.join("auth.json")).unwrap(), "fake credentials");
+
+    let read_config = || fs::read_to_string(home.join("config.toml")).unwrap().parse::<DocumentMut>().unwrap();
+    let doc = read_config();
+    let keys = |item: &Item| item.as_table().unwrap().iter().map(|(key, _)| key.to_string()).collect::<BTreeSet<_>>();
+    let expected_keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(
+        keys(doc.as_item()),
+        expected_keys(&["web_search", "features", "mcp_servers", "model_provider", "model_providers"])
+    );
+    assert_eq!(doc["web_search"].as_str(), Some("disabled"));
+    assert_eq!(keys(&doc["features"]), expected_keys(&["shell_tool", "apps", "image_generation"]));
+    assert!(doc["features"].as_table().unwrap().iter().all(|(_, v)| v.as_bool() == Some(false)));
+    assert_eq!(keys(&doc["mcp_servers"]), expected_keys(&["workspace"]));
+    let mcp = &doc["mcp_servers"]["workspace"];
+    assert_eq!(keys(mcp), expected_keys(&["command", "args", "env", "default_tools_approval_mode"]));
+    let server = &req.workspace.as_ref().unwrap().server;
+    assert_eq!(mcp["command"].as_str(), server.command.to_str());
+    assert_eq!(mcp["args"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), server.args);
+    assert_eq!(keys(&mcp["env"]), expected_keys(&["TOKEN", "DOT.KEY"]));
+    for (key, value) in &server.env {
+        assert_eq!(mcp["env"][key].as_str(), Some(value.as_str()));
+    }
+    assert_eq!(mcp["default_tools_approval_mode"].as_str(), Some("approve"));
+    assert_eq!(doc["model_provider"].as_str(), Some("custom"));
+    let provider = &user_config.parse::<DocumentMut>().unwrap()["model_providers"]["custom"];
+    assert_eq!(doc["model_providers"]["custom"].to_string(), provider.to_string());
+
+    let argv = h.argv_entry();
+    assert_eq!(argv["args"], json!(["app-server"]));
+    assert_eq!(argv["env"]["CODEX_HOME"], home.to_str().unwrap());
+    assert_eq!(argv["env"]["ANYCON_TEST_VAR"], "daemon-base");
+    let start = &h.requests("thread/start")[0]["params"];
+    assert_eq!(start["sandbox"], "read-only");
+    assert_eq!(start["approvalPolicy"], "never");
+    assert!(same_path(std::path::Path::new(start["cwd"].as_str().unwrap()), &h.project));
+    assert!(start.get("serviceTier").is_none());
+    let prompt = start["developerInstructions"].as_str().unwrap();
+    assert!(prompt.contains("mcp__workspace__*") && prompt.contains("Do not use apply_patch"));
+    assert!(prompt.ends_with("Remote POSIX shell\n\nInstructions from AGENTS.md\n\nUser instructions from B"));
+    assert!(!prompt.contains("CLAUDE.md") && !prompt.contains("Local session prompt"));
+    started(&mut handle).await;
+
+    let changed = settings(|s| {
+        s.model = Some("gpt-6-sol".into());
+        s.thinking = Some("low".into());
+        s.mode = Some("full_access".into());
+        s.system_prompt_append = Some("Ignored after launch".into());
+        s.options.insert("fast_mode".into(), json!(true));
+        s.env.insert("IGNORED".into(), "session environment".into());
+    });
+    assert_eq!(
+        handle.set_settings(&changed).await.unwrap(),
+        SettingsApply { applied_now: true, restart_required: false }
+    );
+    run_turn(&mut handle, "hello").await;
+    let turn = &h.requests("turn/start")[0]["params"];
+    assert_eq!(turn["model"], "gpt-6-sol");
+    assert_eq!(turn["effort"], "low");
+    assert_eq!(turn["approvalPolicy"], "never");
+    assert!(turn.get("sandboxPolicy").is_none() && turn.get("serviceTier").is_none());
+    assert!(h.requests("thread/inject_items").is_empty());
+
+    handle.shutdown().await.unwrap();
+    req.resume = handle.resume_handle();
+    fs::write(home.join("config.toml"), "stale content").unwrap();
+    fs::write(home.join("rollout-file"), "Codex's own state").unwrap();
+    fs::write(user.join("config.toml"), user_config.replace("Custom Provider", "Updated Provider")).unwrap();
+    let context = &mut req.workspace.as_mut().unwrap().context;
+    context.environment = "New remote shell".into();
+    context.agents_md = None;
+
+    let mut resumed = adapter.spawn(req).await.unwrap();
+    let resume = &h.requests("thread/resume")[0]["params"];
+    assert_eq!(resume["threadId"], "thr-0001");
+    assert_eq!(resume["sandbox"], "read-only");
+    assert_eq!(resume["approvalPolicy"], "never");
+    assert_eq!(resume["cwd"], start["cwd"]);
+    let injected = &h.requests("thread/inject_items")[0]["params"]["items"][0]["content"][0]["text"];
+    assert!(injected.as_str().unwrap().contains("New remote shell\n\nInstructions from CLAUDE.md"));
+    assert_eq!(read_config()["model_providers"]["custom"]["name"].as_str(), Some("Updated Provider"));
+    assert_eq!(fs::read_to_string(home.join("rollout-file")).unwrap(), "Codex's own state");
+    for launch in h.log_entries().iter().filter(|entry| entry["kind"] == "argv") {
+        assert_eq!(launch["env"]["CODEX_HOME"], home.to_str().unwrap());
+    }
+    resumed.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn mirrored_server_requests_are_declined_without_permission_events() {
+    let h = CodexHarness::new();
+    let script = h.dir.path().join("mirror-requests.jsonl");
+    let methods = [
+        ("item/commandExecution/requestApproval", json!({"decision":"decline"})),
+        ("item/fileChange/requestApproval", json!({"decision":"decline"})),
+        ("item/permissions/requestApproval", json!({"permissions":{},"scope":"turn"})),
+        ("item/tool/requestUserInput", json!({"answers":{}})),
+        ("mcpServer/elicitation/request", json!({"action":"decline"})),
+        ("execCommandApproval", json!({"decision":"abort"})),
+        ("applyPatchApproval", json!({"decision":"abort"})),
+        ("futureApproval", Value::Null),
+    ];
+    let mut frames: Vec<_> = methods.iter().map(|(method, _)| json!({"id":0,"method":method,"params":{}})).collect();
+    frames[1]["params"]["summary"] = json!("x".repeat(anycon_adapters::common::DEFAULT_MAX_LINE_BYTES));
+    frames.push(json!({"method":"turn/completed","params":{
+        "threadId":"FIXTURE_THREAD","turn":{"id":"FIXTURE_TURN","status":"completed","items":[]}
+    }}));
+    std::fs::write(&script, frames.iter().map(|frame| format!("{frame}\n")).collect::<String>()).unwrap();
+    let h = h.var("FAKE_CODEX_SCRIPT", script.to_str().unwrap());
+    let mut handle = CodexAdapter::with_timings(h.timings).spawn(mirror_request(&h).await).await.unwrap();
+    started(&mut handle).await;
+    let evs = run_turn(&mut handle, "start").await;
+    assert_eq!(turn_done(&evs).1, TurnDoneReason::Completed);
+    assert!(!evs
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Permission(_) | AgentEvent::PermissionWithdrawn { .. })));
+    let answers = h.answers();
+    assert_eq!(answers.len(), methods.len());
+    for (answer, (method, expected)) in answers.iter().zip(methods) {
+        if expected.is_null() {
+            assert_eq!(answer["error"]["code"], -32601, "{method}");
+        } else {
+            assert_eq!(answer["result"], expected, "{method}");
+        }
+    }
+    handle.shutdown().await.unwrap();
+}

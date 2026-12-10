@@ -110,14 +110,7 @@ impl ClaudeHandle {
         }
         // 拼 argv 之前再验一次：不管 `opts` 怎么来的，进 argv 的值都过了检查（`--advisor` 的值除外，它原样传，见 process.rs 模块文档）
         opts.validate()?;
-        let mut args = if req.workspace.is_some() {
-            if !prefix_args.is_empty() {
-                tracing::warn!(count = prefix_args.len(), "ignoring configured Claude Code arguments for mirror run");
-            }
-            Vec::new()
-        } else {
-            prefix_args
-        };
+        let mut args = crate::common::workspace::prefix_args(prefix_args, req.workspace.is_some(), "claude-code");
         args.extend(process::base_args());
         let mut env = opts.child_env(&req.env);
         let prompt = if let Some(workspace) = &req.workspace {

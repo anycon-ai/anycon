@@ -620,10 +620,8 @@ async fn sessions_in_a_dangerous_mode_cannot_be_driven_without_the_flag() {
     n.stop().await;
 }
 
-#[cfg(unix)]
 const WORKSPACE_WAIT: Duration = Duration::from_secs(15);
 
-#[cfg(unix)]
 async fn workspace_rpc(
     td: &anycon_daemon::testutil::TestDaemon,
     client: &mut anycon_daemon::testutil::TestClient,
@@ -960,5 +958,277 @@ async fn real_claude_reads_a_remote_file_through_the_anycon_workspace_server() {
     })
     .await
     .expect("logged-in Claude and anycon workspace MCP should complete the remote read");
+    td.stop().await;
+}
+
+fn fake_codex_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/fake-codex").canonicalize().unwrap()
+}
+
+async fn start_workspace_codex(
+    command: &Path,
+    user_home: &Path,
+    socket: bool,
+    mut env: Vec<(String, String)>,
+) -> (anycon_daemon::testutil::TestDaemon, anycon_daemon::testutil::TestClient, anycon_daemon::testutil::TestClient) {
+    use anycon_daemon::testutil::TestDaemon;
+    use anycon_protocol::{methods::*, AgentStatus, MirrorStatus};
+
+    anycon_daemon::sys::set_anycon_executable_for_tests(env!("CARGO_BIN_EXE_anycon").into());
+    env.push(("FAKE_CODEX_VERSION_TEXT".into(), "codex-cli 0.171.0".into()));
+    let fake = command == fake_codex_path();
+    let mut overrides = vec![("agents.codex.enabled", "true")];
+    if fake {
+        overrides.extend([
+            ("agents.codex.env.HTTPS_PROXY", "\"http://unused.invalid\""),
+            ("agents.codex.env.SSL_CERT_FILE", "\"/unused/cert.pem\""),
+            ("agents.codex.env.OPENAI_API_KEY", "\"fake-openai\""),
+            ("agents.codex.env.AZURE_OPENAI_API_KEY", "\"fake-azure\""),
+            ("agents.codex.env.CODEX_API_KEY", "\"fake-codex\""),
+        ]);
+    }
+    let mut command_quoted = String::from("'");
+    command_quoted.push_str(&command.to_str().unwrap().replace('\'', "'\\''"));
+    command_quoted.push('\'');
+    let command = json!(command_quoted).to_string();
+    let home = json!(user_home).to_string();
+    overrides.extend([
+        ("agents.codex.command", command.as_str()),
+        ("agents.codex.env.CODEX_HOME", home.as_str()),
+        ("agents.codex.env.CODEX_TEST_EXTRA", "\"ignored-config-env\""),
+    ]);
+    let td = TestDaemon::start_mock_with_env(&overrides, socket, env).await;
+    let mut b = td.mirror_device_client("codex-workspace-b", "B").await;
+    let mut local = td.local_cli_client();
+    workspace_rpc(&td, &mut local, MIRROR_SCOPE_SET, json!({"requester":"codex-workspace-b","agents":["codex"]})).await;
+    tokio::time::timeout(WORKSPACE_WAIT, async {
+        loop {
+            let status: MirrorStatus = b.call(&td, MIRROR_STATUS, json!({})).await.unwrap();
+            if status.agents.iter().any(|agent| agent.id == "codex" && agent.status == AgentStatus::Ready) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Codex is ready");
+    (td, b, local)
+}
+
+fn codex_workspace_spawn(run: &str) -> Value {
+    json!({
+        "run_id":run, "agent":"codex", "settings":{"model":"gpt-6.2-sol","thinking":"low"},
+        "context":{"environment":"Tools operate on a remote POSIX workspace."},
+        "tools":[{"name":"Read","description":"Read a remote file","read_only":true,
+            "input_schema":{"type":"object","required":["file_path"],"properties":{"file_path":{"type":"string"}}}}]
+    })
+}
+
+async fn codex_workspace_read(
+    td: &anycon_daemon::testutil::TestDaemon,
+    remote: &mut anycon_daemon::testutil::TestClient,
+    wait: Duration,
+) -> String {
+    use anycon_protocol::methods::*;
+
+    let id = uuid::Uuid::new_v4().to_string();
+    assert_eq!(workspace_rpc(td, remote, MIRROR_SPAWN, codex_workspace_spawn(&id)).await, json!({"resumed":false}));
+    let turn = json!({"type":"user","generation":uuid::Uuid::new_v4().to_string(),"sequence":1});
+    workspace_rpc(
+        td,
+        remote,
+        MIRROR_SEND,
+        json!({
+            "run_id":id, "turn":turn, "message_id":"remote-read",
+            "text":"Call the workspace Read tool once on remote.txt. Reply with the exact file contents."
+        }),
+    )
+    .await;
+    let call = remote.wait_notification(wait, |notice| notice.method == MIRROR_CALL).await.expect("workspace MCP call");
+    assert_eq!(call.params["run_id"], id);
+    assert_eq!(call.params["tool"], "Read");
+    assert_eq!(call.params["input"], json!({"file_path":"remote.txt"}));
+    assert!(call.params.get("parent_tool_use_id").is_none());
+    let tool_use_id = call.params["tool_use_id"].as_str().expect("Codex _meta.callId").to_owned();
+    let contents = format!("remote-{}", uuid::Uuid::new_v4());
+    workspace_rpc(
+        td,
+        remote,
+        MIRROR_RESULT,
+        json!({
+            "run_id":id, "call_id":call.params["call_id"], "content":[{"type":"text","text":contents}],"is_error":false
+        }),
+    )
+    .await;
+    let answer = tokio::time::timeout(wait, async {
+        let mut answer = String::new();
+        loop {
+            let notice = remote
+                .wait_notification(wait, |notice| matches!(notice.method.as_str(), MIRROR_CALL | MIRROR_EVENT))
+                .await
+                .expect("Codex turn notification");
+            assert_eq!(notice.method, MIRROR_EVENT, "only one workspace call expected");
+            let event = &notice.params["event"];
+            assert_ne!(event["type"], "permission", "{event}");
+            let session = &event["event"];
+            assert_ne!(session["id"], tool_use_id, "workspace events are generated by B");
+            if event["type"] == "turn_done" {
+                assert_eq!(event["reason"], "completed");
+                assert_eq!(event["turn"], turn);
+                return answer;
+            }
+            if session["type"] == "text_delta" {
+                answer.push_str(session["text"].as_str().unwrap());
+            }
+        }
+    })
+    .await
+    .expect("Codex turn completed");
+    assert!(answer.contains(&contents), "{answer}");
+    workspace_rpc(td, remote, MIRROR_FORGET, json!({"run_id":id})).await;
+    tool_use_id
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fake_codex_reads_through_the_anycon_workspace_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("turn.jsonl");
+    std::fs::write(&script, concat!(
+        "{\"_workspace_read\":true}\n",
+        "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"FIXTURE_THREAD\",\"turn\":{\"id\":\"FIXTURE_TURN\",\"items\":[],\"status\":\"completed\"}}}\n"
+    )).unwrap();
+    let (mut td, mut remote, _) = start_workspace_codex(
+        &fake_codex_path(),
+        dir.path(),
+        true,
+        vec![("FAKE_CODEX_SCRIPT".into(), script.to_str().unwrap().into())],
+    )
+    .await;
+    assert_eq!(codex_workspace_read(&td, &mut remote, WORKSPACE_WAIT).await, "exec-workspace-read");
+    td.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_workspace_home_survives_shutdown_and_is_removed_on_forget_eviction_and_revocation() {
+    use anycon_daemon::testutil::MirrorLimits;
+    use anycon_protocol::methods::*;
+
+    let user = tempfile::tempdir().unwrap();
+    let auth = user.path().join("auth.json");
+    std::fs::write(&auth, "fake user credentials").unwrap();
+    let log = user.path().join("codex.jsonl");
+    let (mut td, mut b, mut local) = start_workspace_codex(
+        &fake_codex_path(),
+        user.path(),
+        false,
+        vec![("FAKE_CODEX_LOG".into(), log.to_str().unwrap().into()), ("ANYCON_TEST_VAR".into(), "daemon".into())],
+    )
+    .await;
+    td.set_mirror_limits(MirrorLimits { stored_runs: 1, ..Default::default() });
+    let id = uuid::Uuid::new_v4().to_string();
+    let next = uuid::Uuid::new_v4().to_string();
+    let run = |id: &str| td.paths.mirror_dir().join("runs").join(id);
+    let assert_cleaned = |id: &str| {
+        assert!(!run(id).exists());
+        assert_eq!(std::fs::read_to_string(&auth).unwrap(), "fake user credentials");
+    };
+
+    workspace_rpc(&td, &mut b, MIRROR_SPAWN, codex_workspace_spawn(&id)).await;
+    let home = run(&id).join("codex-home");
+    assert_eq!(std::fs::read_link(home.join("auth.json")).unwrap(), auth);
+    // 嵌套的符号链接随私有目录一起移除，链接的目标应保留。
+    let outside = user.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("keep"), "outside").unwrap();
+    std::os::unix::fs::symlink(&outside, home.join("its-own-symlink")).unwrap();
+    let env = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["env"]["CODEX_HOME"] == home.to_str().unwrap())
+        .expect("mirror app-server environment");
+    assert_eq!(env["env"]["ANYCON_TEST_VAR"], "daemon");
+    assert_eq!(env["env"]["HTTPS_PROXY"], "http://unused.invalid");
+    assert_eq!(env["env"]["SSL_CERT_FILE"], "/unused/cert.pem");
+    assert_eq!(env["env"]["OPENAI_API_KEY"], "fake-openai");
+    assert_eq!(env["env"]["AZURE_OPENAI_API_KEY"], "fake-azure");
+    assert_eq!(env["env"]["CODEX_API_KEY"], "fake-codex");
+    assert!(env["env"].get("CODEX_TEST_EXTRA").is_none());
+    workspace_rpc(&td, &mut b, MIRROR_SHUTDOWN, json!({"run_id":id})).await;
+    assert!(home.is_dir() && home.join("auth.json").exists());
+    workspace_rpc(&td, &mut b, MIRROR_FORGET, json!({"run_id":id})).await;
+    assert_cleaned(&id);
+    assert!(outside.join("keep").is_file());
+
+    workspace_rpc(&td, &mut b, MIRROR_SPAWN, codex_workspace_spawn(&id)).await;
+    workspace_rpc(&td, &mut b, MIRROR_SHUTDOWN, json!({"run_id":id})).await;
+    assert!(home.is_dir());
+    workspace_rpc(&td, &mut b, MIRROR_SPAWN, codex_workspace_spawn(&next)).await;
+    assert_cleaned(&id);
+    assert!(run(&next).join("codex-home").is_dir());
+    workspace_rpc(&td, &mut local, NODE_REVOKE_DEVICE, json!({"device_id":"codex-workspace-b"})).await;
+    assert_cleaned(&next);
+    td.stop().await;
+}
+
+#[tokio::test]
+async fn real_codex_reads_a_remote_file_through_the_anycon_workspace_server() {
+    if std::env::var("ANYCON_REAL_AGENT_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("check-auth.json");
+    let link = dir.path().join("check-symlink");
+    std::fs::write(&target, "{}").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).expect("real Codex workspace tests require symlinks");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&target, &link).expect("real Codex workspace tests require symlink privileges");
+
+    // 探测走假进程。真实 Codex 只在 adapter 已切换到镜像目录时启动。
+    #[cfg(unix)]
+    let wrapper = {
+        use std::os::unix::fs::PermissionsExt;
+        let wrapper = dir.path().join("isolated-codex");
+        std::fs::write(
+            &wrapper,
+            concat!(
+                "#!/bin/sh\n",
+                "case \"$CODEX_HOME\" in\n",
+                "  */mirror/runs/*/codex-home)\n",
+                "    auth=$CODEX_HOME/auth.json\n",
+                "    if [ -e \"$auth\" ] && [ ! -L \"$auth\" ]; then exit 1; fi\n",
+                "    exec codex \"$@\" ;;\n",
+                "  *) exec \"$ANYCON_TEST_FAKE_CODEX\" \"$@\" ;;\n",
+                "esac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        wrapper
+    };
+    #[cfg(windows)]
+    let wrapper = {
+        let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/real-workspace-driver.py");
+        let wrapper = dir.path().join("isolated-codex.cmd");
+        std::fs::write(&wrapper, format!("@echo off\r\npython \"{}\" codex-daemon %*\r\n", driver.display())).unwrap();
+        wrapper
+    };
+    let user_home = std::env::var_os("CODEX_HOME")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::home_dir().expect("home directory").join(".codex"));
+    let (mut td, mut remote, _) = start_workspace_codex(
+        &wrapper,
+        &user_home,
+        true,
+        vec![("ANYCON_TEST_FAKE_CODEX".into(), fake_codex_path().to_str().unwrap().into())],
+    )
+    .await;
+    let id = codex_workspace_read(&td, &mut remote, Duration::from_secs(120)).await;
+    assert!(id.starts_with("exec-"), "{id}");
     td.stop().await;
 }

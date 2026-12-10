@@ -483,7 +483,7 @@ pub async fn run_probe(ctx: &ProbeContext, probe_all: bool, memo: &CliModelsMemo
     info.capabilities = capabilities();
     // 镜像运行只启动可执行文件，配置中的命令前缀参数不会传给它。
     info.capabilities.mirrorable =
-        resolution.prefix_args.is_empty() && version.as_ref().is_some_and(|v| version_at_least(v, MIN_MIRROR_VERSION));
+        crate::common::workspace::mirrorable(&resolution, version.as_ref(), MIN_MIRROR_VERSION);
     info.capabilities.oneshot = version.as_ref().is_some_and(|v| version_at_least(v, super::oneshot::MIN_VERSION));
 
     if auth == AuthState::LoggedOut {

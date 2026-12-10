@@ -256,7 +256,7 @@ async fn revoked_mirror_device_prompts_the_user_to_link_again() {
     })
     .await;
 
-    let message = "The node that has the agent revoked or no longer accepts this node's mirror device. Link again with `anycon mirror link`.";
+    let message = "The node that has the agent revoked or no longer accepts this node's mirror device. Link again: run `anycon mirror link-code` on that node, then `anycon mirror link` here.";
     for args in [&["mirror", "links"][..], &["agents"]] {
         let output = run(&target, args).await.stdout;
         assert!(output.contains(&agent) && output.contains(message), "{args:?}: {output}");

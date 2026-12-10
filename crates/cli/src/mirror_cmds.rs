@@ -323,7 +323,7 @@ fn agent_availability(agent: &MirrorAgent, target_enabled: bool, online: bool, p
 }
 
 const HOST_OFFLINE: &str = "The node that has the agent is offline.";
-const LINK_REVOKED: &str = "The node that has the agent revoked or no longer accepts this node's mirror device. Link again with `anycon mirror link`.";
+const LINK_REVOKED: &str = "The node that has the agent revoked or no longer accepts this node's mirror device. Link again: run `anycon mirror link-code` on that node, then `anycon mirror link` here.";
 const SOURCE_PAUSED: &str = "The node that has the agent paused this connection.";
 const TARGET_OFF: &str = "Mirroring is disabled on the node that has the project.";
 

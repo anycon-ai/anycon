@@ -80,13 +80,21 @@ async fn link_code(app: &App, conn: &Conn) -> Result<()> {
 }
 
 fn link_code_error(mut error: CliError) -> CliError {
-    if error.reason.as_deref() == Some("source_off") {
-        error.message = "Sharing agents is disabled here. Run `anycon config set mirror.source true` on the node that has the agent.".into();
-    } else if error.code == "unsupported" {
-        return CliError::offline(format!(
-            "{}. Connect the node that has the agent to the same hub as the node that has the project, then try again.",
-            error.message.trim_end().trim_end_matches('.')
-        ));
+    match error.reason.as_deref() {
+        Some("source_off") => {
+            error.message = "Sharing agents is disabled here. Run `anycon config set mirror.source true` on the node that has the agent.".into();
+        }
+        Some("not_paired") => error.message.push_str(
+            ". Run `anycon pair` on this node and enter the pairing code in a browser or on your phone while signed in \
+             to your account. Then run `anycon mirror link-code` again.",
+        ),
+        _ if error.code == "unsupported" => {
+            return CliError::offline(format!(
+                "{}. Connect the node that has the agent to the same hub as the node that has the project, then try again.",
+                error.message.trim_end().trim_end_matches('.')
+            ));
+        }
+        _ => {}
     }
     error
 }
@@ -337,6 +345,25 @@ mod tests {
             assert_eq!(error.exit, 3);
             assert!(error.message.starts_with("Hub unavailable. Connect"), "{}", error.message);
         }
+    }
+
+    #[test]
+    fn link_code_error_explains_how_to_pair() {
+        let rpc = anycon_daemon::worktree::err_reason(
+            ErrorCode::Invalid,
+            "this node has not been paired with any device",
+            "not_paired",
+        );
+        let error = link_code_error(rpc.into());
+        assert_eq!(error.exit, crate::error::EXIT_USAGE);
+        assert_eq!(error.code, "invalid");
+        assert_eq!(error.reason.as_deref(), Some("not_paired"));
+        assert_eq!(
+            error.message,
+            "this node has not been paired with any device (not_paired). Run `anycon pair` on this node and enter the \
+             pairing code in a browser or on your phone while signed in to your account. Then run `anycon mirror \
+             link-code` again."
+        );
     }
 
     #[test]

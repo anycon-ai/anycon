@@ -435,6 +435,32 @@ async fn link_scope_tools_and_unlink() {
 }
 
 #[tokio::test]
+async fn mirror_pairing_requires_an_identity_only_on_the_source_node() {
+    let hub = TestHub::start().await;
+    let a = TestDaemon::start_full(&[], false, Some(&hub.url())).await;
+    let b = TestDaemon::start_full(&[], false, Some(&hub.url())).await;
+    assert!(eventually(WAIT, || async { a.ctx.hub_state.get().connected }).await);
+    assert!(a.ctx.identity.device_token().is_none());
+    let mut source = a.local_cli_client();
+    let error = source.call::<Value>(&a, methods::NODE_MIRROR_LINK_CODE, json!({})).await.unwrap_err();
+    assert_eq!(error.stable_code(), Some(ErrorCode::Invalid));
+    assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_paired"));
+
+    let _setup = account(&hub, &a, WAIT).await;
+    let node = a.ctx.identity.device_id().unwrap();
+    let code: NodeMirrorLinkCodeResult = source.call(&a, methods::NODE_MIRROR_LINK_CODE, json!({})).await.unwrap();
+    assert!(eventually(WAIT, || async { b.ctx.hub_state.get().connected }).await);
+    assert!(b.ctx.identity.device_token().is_none());
+    let link: MirrorLink =
+        b.local_cli_client().call(&b, methods::MIRROR_LINK, json!({"code":code.code,"node_id":node})).await.unwrap();
+    assert_eq!(link.node_id, node);
+    assert!(link.device_id.is_some());
+    assert!(b.ctx.identity.device_token().is_none());
+    b.shutdown().await;
+    a.shutdown().await;
+}
+
+#[tokio::test]
 async fn pairing_checks_node_codes_and_human_callers() {
     let mut w = World::start(false).await;
     let before = anycon_daemon::util::now_ms();

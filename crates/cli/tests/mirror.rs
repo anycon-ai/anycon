@@ -456,8 +456,27 @@ async fn todo_run_resolves_mirror_agents_and_validates_their_modes() {
 }
 
 #[tokio::test]
+async fn mirror_link_code_tells_an_unpaired_node_how_to_pair() {
+    let td = TestDaemon::start_with(&[], true).await;
+    let result = anycon(&td.paths.home, &["mirror", "link-code"], None, &[]).await;
+    assert_eq!(result.code, 2, "{}", result.stderr);
+    assert!(result.stdout.is_empty(), "{}", result.stdout);
+    for text in [
+        "not_paired",
+        "`anycon pair`",
+        "in a browser or on your phone",
+        "to your account",
+        "`anycon mirror link-code` again",
+    ] {
+        assert!(result.stderr.contains(text), "{}", result.stderr);
+    }
+    td.shutdown().await;
+}
+
+#[tokio::test]
 async fn disabled_switches_and_hub_errors_explain_how_to_connect() {
     let td = TestDaemon::start_with(&[], true).await;
+    td.ctx.identity.set_device(Some("node"), Some("device-token")).unwrap();
     let code = anycon(&td.paths.home, &["mirror", "link-code"], None, &[]).await;
     assert_eq!(code.code, 3, "{}", code.stderr);
     assert!(code.stderr.contains("same hub"), "{}", code.stderr);

@@ -1550,6 +1550,13 @@ impl Peers {
     pub async fn mirror_link_code(self: &Arc<Self>, caller: &Caller) -> Result<NodeMirrorLinkCodeResult, RpcError> {
         crate::mirror::link::human(caller)?;
         self.check_mirror_source()?;
+        if self.identity.device_token().is_none() {
+            return Err(crate::worktree::err_reason(
+                ErrorCode::Invalid,
+                "this node has not been paired with any device",
+                "not_paired",
+            ));
+        }
         let (r, _) = self.begin_pairing(caller, true, PairMode::MirrorLink).await?;
         Ok(NodeMirrorLinkCodeResult { code: r.code, expires_ms: r.expires_at_ms })
     }
@@ -2527,6 +2534,32 @@ mod tests {
     async fn next_env(rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::hub::WireEnvelope>) -> Envelope {
         let bytes = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("envelope").unwrap();
         Envelope::decode(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn mirror_link_code_requires_a_paired_node() {
+        let td = crate::testutil::TestDaemon::start_with(&[("hub.url", "\"http://127.0.0.1\"")], false).await;
+        let peers = &td.ctx.peers;
+        let caller = Caller::local_cli();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        peers.outbox.attach("temporary-id", tx.clone());
+
+        let error = peers.mirror_link_code(&caller).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Invalid));
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_paired"));
+        assert!(peers.pairing.lock().unwrap().is_none());
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+        let id = "d".repeat(32);
+        td.ctx.identity.set_device(Some(&id), Some("device-token")).unwrap();
+        peers.outbox.attach(&id, tx);
+        let register = async {
+            assert!(matches!(next_env(&mut rx).await.control_body().unwrap(), Control::PairBegin { .. }));
+            peers.on_control(Control::PairRegistered { expires_at_ms: now_ms() + 300_000 }).await;
+        };
+        let (result, ()) = tokio::join!(peers.mirror_link_code(&caller), register);
+        assert_eq!(result.unwrap().code.len(), 19);
+        td.shutdown().await;
     }
 
     #[tokio::test]

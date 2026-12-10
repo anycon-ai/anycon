@@ -848,7 +848,7 @@ async fn mirror_requests_and_notifications_match_the_schema() {
 
     w.c = human;
     for (method, params, code, reason) in [
-        (methods::NODE_MIRROR_LINK_CODE, json!({}), anycon_protocol::ErrorCode::Unsupported, None),
+        (methods::NODE_MIRROR_LINK_CODE, json!({}), anycon_protocol::ErrorCode::Invalid, Some("not_paired")),
         (
             methods::MIRROR_LINK,
             json!({"code":"A","node_id":"n"}),

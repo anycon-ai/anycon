@@ -2970,17 +2970,37 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 | 用户的全局配置里有别的 MCP server 和自定义 agent | 都会被带进来。在我们的配置里按名字写 `mcp.<名字>.enabled = false`、`agent.<名字>.disable = true` 能逐个关掉；`OPENCODE_PURE=1` 不管这件事 |
 | 把配置目录换成空的（`XDG_CONFIG_HOME`），模型提供方从 `opencode debug config` 的输出里抄过来 | 配置是干净的，但模型调用认证失败：`debug config` 输出里的密钥不是可用的原值。所以不能靠「换一个空的配置目录」来隔离，用户的全局配置得留着 |
 
-由此定下的做法（对接层实现时照这个写，并各有一条真实 agent 的测试）：
+**后来补测的几条**（`opencode 1.19.6`，2026-12-09 / 10，macOS）：
 
-- 配置经 `OPENCODE_CONFIG_CONTENT` 给，不在运行目录里放文件。工作区 server 经 `session/new { mcpServers }` 给。
-- 关内置工具用 `permission` 里明写的 `deny`，不用 `tools`。要关的：`bash`、`read`、`edit`、`glob`、`grep`、`list`、`webfetch`、`websearch`、`task`、`todowrite`、`todoread`、`skill`、`external_directory`。留下 `question`。
-- 拉起之前先用 `opencode debug config` 读一次合并后的配置，把里面每一个 MCP server 和每一个自定义 agent 按名字关掉；读不出来就不拉起（这个 agent 这一次不能被镜像）。
-- 拉起之前再核对一次：`opencode debug agent build`（同样的环境变量）解析出来的工具里，上面要关的一个都不能是开的；核对不过就不拉起。OpenCode 升级后多出来的内置工具，名字不在我们的清单里，这一步发现不了——所以「能被镜像」只对实测过的版本范围成立（§ 29.4 开头），版本超出范围就不声明。
+| 做了什么 | 结果 |
+|---|---|
+| 我们的配置里写 `"plugin": []`，全局配置里有插件 | 合并出来插件列表是空的（数组整个替换）。另有 `--pure` 参数：不加载外部插件 |
+| 我们的配置里写 `"instructions": ["<文件>"]`，问模型文件里的一句话 | 模型答得出来。这个数组是合并的：全局配置里的 `instructions` 文件仍然会加载，关不掉 |
+| `"permission": { "*": "deny", "workspace_*": "allow" }`，看 `opencode debug agent build` 的工具表 | 一个开着的都没有，两种不同提供方的模型下都一样 |
+| 同上，经 ACP 带工作区 server、带模型跑一轮 | 模型面前恰好是六个 `workspace_*` 工具；读、写、执行都到了工作区；没有权限请求；本机文件没被读到 |
+| 全局配置里另写了 `permission: { bash: "allow" }`，我们只写通配 | 压住了（我们新增的键排在后面，后面的规则压过前面的）。但全局里既有 `"*": "allow"` 又有 `"bash": "allow"` 时，通配的值被我们改了、`bash` 却排在它后面——所以点名的 `deny` 也要留着 |
+
+**读源码查到的**（1.19.6）：
+
+- 它的提问工具（`question`）发的是内部事件，ACP 那一层不转发。所以 **OpenCode 被镜像时不能向用户提问**：这个工具关掉，说明里告诉模型需要澄清时直接在回复里问。
+- `--pure` 挡不住配置目录下 `tool/`、`tools/` 里的 `.js` / `.ts`：它们会被当成自定义工具导入。有这类文件就不拉起。
+- 以 `/` 开头的消息在 ACP 里会被当成命令去找命令模板（模板里可以有 `!命令`、`@文件`）。B 发来的消息以 `/` 开头时，A 在前面垫一段文字，让它不被当成命令。普通消息里的 `@路径`、`!命令` 不会被展开。
+
+由此定下的做法：
+
+- **进程**：`opencode acp --pure`。配置经 `OPENCODE_CONFIG_CONTENT` 给，不在运行目录里放配置文件。继承来的 `OPENCODE_*` 环境变量全部去掉，再设我们自己的（关掉项目配置、Claude Code 兼容的几项、外部 skill、缺省插件、自动更新）。用户的全局配置目录留着：模型提供方和它的密钥在那里，抄不出来。
+- **权限是缺省全部拒绝**：`"*": "deny"`、`"workspace_*": "allow"`，再把已知的内置工具逐个点名 `deny`（第二道）。`"plugin": []`。全局配置里的每一个 MCP server 和每一个自定义 agent 按名字关掉。
+- **工作区 server 经 ACP 的 `session/new` / `session/load` 给**，令牌只在它的环境里，不进 OpenCode 自己的环境。不声明 `fs` / `terminal` 客户端能力。
+- **给模型的说明**写进运行目录里的一个文件，经 `instructions` 给，运行结束时删掉。
+- **预检**：每次拉起（包括续接、换模型）之前，带着和正式拉起同样的环境跑 `opencode debug config` 和 `opencode debug agent build`：内置工具表里一个开着的都不能有，没有启用的 MCP server，没有没关掉的自定义 agent，插件是空的，配置目录下没有自定义工具的文件。任何一步失败、超时、输出认不出来 → 不拉起。预检的输出不进日志。
+- **OpenCode 自己的权限请求一律拒绝**，不上报。模式和 agent 的切换不提供。
+- **只对内置注册表里的 `opencode` 这一项**，版本在实测过的表里（现在只有 1.19）、配置的命令不带额外参数时，才声明能被镜像。
+
+**残留**（写进 § 29.11）：用户全局配置里的 `instructions` 文件和全局的 `AGENTS.md` 仍然会进被镜像的模型的上下文，内容可能被复述给 B；预检和真正拉起之间用户改了全局配置，发现不了；用户给模型提供方配的凭证（包括会执行本机命令的那种，比如 AWS 的 `credential_process`）照常起作用。
 
 **还没有验证的**：
 
-- 用户全局配置里的插件（`plugin`）能不能给模型加工具，怎么关（`OPENCODE_DISABLE_DEFAULT_PLUGINS` 只管自带的）。
-- `session/new` 的结果里没有 `modes`，只有 `configOptions`：切换 agent 是不是走它，关掉自定义 agent 之后还剩哪些可选。
+- 运行目录上层的 `AGENTS.md` 会不会被往上找到。
 - Linux 和 Windows 上的同一套。
 
 #### 别的 ACP agent：不在这一步的范围里
@@ -3126,6 +3146,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 - **A 的文字到 B**：A 上 agent 自己的报错、提示和提问原样进 B 的会话历史，里面可能带 A 的本机路径和用户名。不清洗：它们是会话内容，两个节点在同一个账号里。A 的 daemon 自己生成的文字（进程退出的说明、`mirror.status` 里不可用的原因）用固定的话，不带路径。
 - **A 的额度**：B 被入侵时，能在 A 给这条连接的范围里消耗它。A 上的 agent 进程没有能碰 A 的文件和 shell 的工具，这是被镜像的条件（§ 29.4）。对 Claude Code 的依据是一个 CLI 版本上的实测，其中子 agent 的工具表是模型自报的；A 的用户级 `CLAUDE.md` 和自定义子 agent 仍会加载进这个进程。别的 agent 还没有依据。
 - **A 上的本机进程**能冒充对接层给一个正在跑的运行发操作（§ 29.4），到了 B 同样要过 § 29.7。
+- **OpenCode 被镜像时不能向用户提问**，它全局配置里的说明文件和 `AGENTS.md` 会进模型的上下文（§ 29.4）。
 - **A 的用户级说明可能被复述给 B**：被镜像的 Claude Code 进程不加载 A 的用户级设置、插件和 hooks，但 `~/.claude/CLAUDE.md` 有没有被挡住没有测到（§ 29.4）。它不能给模型加工具，风险只在内容被复述。
 - **都经 hub**：每次工具调用一次往返；hub 不可达时同一个局域网里的两个节点也用不了。
 - **一个 A 吊销镜像设备，B 到所有 A 的连接都断**（§ 29.8）：设备身份是每个节点一个，不是每条连接一个。
@@ -3181,7 +3202,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 |---|---|---|---|
 | Claude Code | 对接层已写，真实 CLI 的测试通过（§ 29.4） | 没有 | 没有 |
 | Codex | 对接层已写，真实 Codex 的测试通过（0.171.0）：私有的 `CODEX_HOME`；`view_image` 能读本机图片，关不掉，带着这个缺口放开（§ 29.4、§ 29.11） | 没有 | 没有 |
-| OpenCode | 带模型实测过（MiniMax-M4）：内置工具关得掉，工作区工具经 MCP 用得起来、不用审批；全局配置的 `permission` 会压过 `tools`，要用 `deny` 明写（§ 29.4）。插件没有测 | 没有 | 没有 |
+| OpenCode | 带模型实测过（MiniMax-M4）：缺省全部拒绝、只放行工作区工具，拉起前预检（§ 29.4）。对接层在写 | 没有 | 没有 |
 
 工作区 server、Claude Code 和 Codex 的对接层已写；OpenCode 的还没有写。
 

@@ -1,4 +1,4 @@
-//! `anycon flow`：定义、运行、gate 与节点设置（docs/spec/cli.md § 3.11，docs/spec/daemon.md § 28.12）。
+//! `anycon flow`：定义、运行、gate 与节点设置（docs/spec/cli.md § 3.11，docs/spec/daemon.md § 29.12）。
 
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -46,7 +46,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const runId = item.runs?.at(-1)
   const flow = useFlowRun(nodeId, runId)
   const supportsFlow = useNodes((s) => s.byId[nodeId]?.info?.capabilities.flow === true)
-  // 流程派发不记在 Todo.sessions；验收通过最后一条 agent 执行打开同一个运行 worktree（daemon.md § 28.11）。
+  // 流程派发不记在 Todo.sessions；验收通过最后一条 agent 执行打开同一个运行 worktree（daemon.md § 29.11）。
   const run = flow.run
   const completedRun = run?.status === 'done' && (run.finished_ms ?? run.started_ms) >= (ordinaryResult?.ts_ms ?? 0) ? run : undefined
   const finalExec = completedRun ? flow.detail?.execs.findLast((exec) => exec.session_id) : undefined

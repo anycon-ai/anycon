@@ -187,7 +187,7 @@ pub struct FakeRequest {
     pub nth: usize,
 }
 
-/// 假 agent 对一条消息的一轮回复（流程的测试用：docs/spec/daemon.md § 28.8 收尾表里的每一行都能摆出来）。按字段的顺序发生：
+/// 假 agent 对一条消息的一轮回复（流程的测试用：docs/spec/daemon.md § 29.8 收尾表里的每一行都能摆出来）。按字段的顺序发生：
 /// 先等 `delay`，写 `files`，发 `text`，报告 `background_tasks`，发 `error`，最后 `TurnDone(end)`。
 #[derive(Debug, Clone)]
 pub struct FakeReply {

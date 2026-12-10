@@ -1,4 +1,4 @@
-//! 收尾时看一条 `agent` 执行的会话（docs/spec/daemon.md § 28.8「一轮什么时候算结束」「收尾」「取输出」「卡住」）：
+//! 收尾时看一条 `agent` 执行的会话（docs/spec/daemon.md § 29.8「一轮什么时候算结束」「收尾」「取输出」「卡住」）：
 //! 从会话此刻的样子和库里的 turn、事件判断这条执行到了哪一步（[`classify`]，纯函数），取输出和报告（[`collect`]），
 //! 以及卡住的判断（[`stuck`]，纯函数）。
 //!
@@ -17,13 +17,13 @@ use crate::store::{Store, StoreError, TurnError, TurnRow};
 
 /// 取输出时最多往前看几轮（含 agent 自己开的轮次）。
 pub const TURNS_SCANNED: u32 = 32;
-/// 每一轮只看最后一个文字块的末尾这么多字节（§ 28.8：文字块超过 1 MiB 只看末尾 1 MiB）。
+/// 每一轮只看最后一个文字块的末尾这么多字节（§ 29.8：文字块超过 1 MiB 只看末尾 1 MiB）。
 pub const TEXT_TAIL_BYTES: usize = output::SCAN_MAX_BYTES;
 /// 读文字末尾时比 [`TEXT_TAIL_BYTES`] 多读的字节数（够一个码点，让截断点一定落在 `output` 的扫描窗口之外）。
 const TAIL_MARGIN: usize = 4;
 /// [`observe`] 找最近结束的一轮时看几轮：同一时刻最多一轮开着，多看几轮只是留余量。
 const RECENT_TURNS: u32 = 8;
-/// 限额类的错误码（§ 28.8「限额」）：不算这一步失败，运行暂停 `usage_limit`。
+/// 限额类的错误码（§ 29.8「限额」）：不算这一步失败，运行暂停 `usage_limit`。
 pub const LIMIT_CODES: [&str; 3] = ["usage_limit", "rate_limited", "overloaded"];
 
 /// 执行的会话此刻的样子（收尾表的第一列）。
@@ -55,7 +55,7 @@ pub enum Outcome {
     Completed,
 }
 
-/// 收尾表（§ 28.8「收尾」）。纯函数。按下面的顺序，第一条成立的给出结论：
+/// 收尾表（§ 29.8「收尾」）。纯函数。按下面的顺序，第一条成立的给出结论：
 ///
 /// 1. `Seen::NotCreated` → `NeedSession`。
 /// 2. `Seen::Gone`，或者会话已归档 → `Failed("session_gone")`。
@@ -108,7 +108,7 @@ pub fn classify(seen: &Seen, last_turn: Option<&TurnRow>, last_error: Option<&Tu
     }
 }
 
-/// 卡住（§ 28.8「卡住」）：会话处在 `starting` / `running`，或者没有 turn 在跑而后台任务还在跑（这一轮已经 `turn_done`），
+/// 卡住（§ 29.8「卡住」）：会话处在 `starting` / `running`，或者没有 turn 在跑而后台任务还在跑（这一轮已经 `turn_done`），
 /// 并且从 `quiet_since_ms` 起已经过了 `after_ms`。`waiting_permission` 不算（在等人，`permission_requested` 照常推送）。纯函数。
 ///
 /// `quiet_since_ms` 由执行器算：会话最后一个事件的时间（`Store::last_event_ts`）和这个进程里卡住计时的起点（daemon 启动之后执行器
@@ -176,7 +176,7 @@ pub struct Collected {
     pub report: Report,
 }
 
-/// 取输出和报告（§ 28.8「取输出」和 `report` 的规则）。只读库，不取锁。
+/// 取输出和报告（§ 29.8「取输出」和 `report` 的规则）。只读库，不取锁。
 ///
 /// 看的轮次：这个会话最近 [`TURNS_SCANNED`] 轮里已经结束的（`ended_ms` 有值），从新到旧；每一轮只看最后一个文字块的末尾
 /// [`TEXT_TAIL_BYTES`] 字节（[`Store::turn_text_tail`]）。

@@ -2531,7 +2531,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 
 ## ADR-79 流程：块结构的多 agent 编排，由人保存、daemon 确定性执行
 
-**状态：第 1 期的 daemon 已实现。** 分四期落地（第 14 条）。当前行为见 [spec/daemon.md § 28](spec/daemon.md#28-流程)。第 1 期的 CLI、SDK 和 Web UI 入口以及后续各期留待实现。
+**状态：第 1 期已实现。** 分四期落地（第 14 条）。当前行为见 [spec/daemon.md § 29](spec/daemon.md#29-流程)，客户端入口见 [spec/cli.md](spec/cli.md)、[spec/sdk.md](spec/sdk.md) 和 [spec/web.md § 16](spec/web.md#16-流程)。第 2–4 期留待实现。
 
 **背景**：Twin（[ADR-54](#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)）已经能让同一项反复派发：最多 20 次，每次带上之前各次的结果，由分拣决定接着派还是结束（[spec/daemon.md § 26.4](spec/daemon.md#264-一次唤醒分拣然后执行)）。但「一个 agent 规划，另一个实现，第三个审查，没通过就再改，直到验证通过」这样的事它做不了，缺四样：
 

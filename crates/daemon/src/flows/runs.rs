@@ -1,5 +1,5 @@
 //! 运行的读取和取消，以及节点上流程的设置（`flow.runs`、`flow.run_get`、`flow.run_cancel`、`flow.config_get`、
-//! `flow.config_set`，docs/spec/daemon.md § 28.10、§ 28.12）。
+//! `flow.config_set`，docs/spec/daemon.md § 29.10、§ 29.12）。
 //!
 //! 读的方法任何调用者都能调；取消和改设置只由人调。取消要写清单项的「经过」，所以在清单的锁里做。
 //! 执行记录里的 `outputs` / `draft` / `report` 是会话内容：不进日志，不进审计。
@@ -153,7 +153,7 @@ pub(crate) fn retire_detached(c: &Ctx, sessions: Vec<(String, String)>) {
     }
 }
 
-/// 这一项上没结束的运行（有的话）先取消：关闭这一项之前用（§ 28.11）。调用方持清单锁。
+/// 这一项上没结束的运行（有的话）先取消：关闭这一项之前用（§ 29.11）。调用方持清单锁。
 pub(crate) async fn cancel_active_locked(c: &Ctx, caller: &Caller, todo_id: &str) -> RpcResult<()> {
     if let Some(run) = c.store.flow_run_active_for(todo_id).await.map_err(internal)? {
         match cancel_locked(c, caller, &run, false).await {

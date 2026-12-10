@@ -1,8 +1,8 @@
-//! 流程（docs/spec/daemon.md § 28，ADR-79）。
+//! 流程（docs/spec/daemon.md § 29，ADR-79）。
 //!
-//! 定义类型（§ 28.2、§ 28.3）：`Flow` 和它的角色、步骤、构件、引用、条件，以及校验问题 `FlowIssue`；
-//! 运行记录类型（§ 28.5）：`FlowRun`、`FlowExec` 和它们的枚举；`flow.run_get` 等读取方法和 `flow.run_changed` /
-//! `flow.run_exec` 两个通知用它们（§ 28.12）。
+//! 定义类型（§ 29.2、§ 29.3）：`Flow` 和它的角色、步骤、构件、引用、条件，以及校验问题 `FlowIssue`；
+//! 运行记录类型（§ 29.5）：`FlowRun`、`FlowExec` 和它们的枚举；`flow.run_get` 等读取方法和 `flow.run_changed` /
+//! `flow.run_exec` 两个通知用它们（§ 29.12）。
 //!
 //! 带 `#[serde(other)] Unknown` 的枚举是为了让旧客户端能解析新 daemon 发来的数据（遇到不认识的取值时不失败）；
 //! daemon 在校验时拒绝含有 `Unknown` 的定义（`unsupported`）。
@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::TimestampMs;
 
-/// 定义的格式版本（§ 28.2 `Flow.format`）。
+/// 定义的格式版本（§ 29.2 `Flow.format`）。
 pub const FLOW_FORMAT: u32 = 1;
-/// 内置模板的 `id` 前缀（§ 28.4）。
+/// 内置模板的 `id` 前缀（§ 29.4）。
 pub const FLOW_BUILTIN_PREFIX: &str = "builtin:";
 
 fn is_keep(c: &FlowChanges) -> bool {
@@ -26,7 +26,7 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// 一份流程定义（§ 28.2）。
+/// 一份流程定义（§ 29.2）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Flow {
     /// 人保存的：客户端生成的小写带连字符 UUID；内置模板：`builtin:<名字>`。只做校验的请求里可以不带。
@@ -36,7 +36,7 @@ pub struct Flow {
     pub name: String,
     /// 定义的格式版本，目前只有 [`FLOW_FORMAT`]。
     pub format: u32,
-    /// 内置模板，只读（§ 28.4）。
+    /// 内置模板，只读（§ 29.4）。
     #[serde(default)]
     pub builtin: bool,
     /// 角色表：1–8 个，name 匹配 `[a-z0-9_]{1,32}`。
@@ -47,7 +47,7 @@ pub struct Flow {
     pub created_ms: TimestampMs,
     #[serde(default)]
     pub updated_ms: TimestampMs,
-    /// daemon 算的（§ 28.3），请求里带了也忽略。
+    /// daemon 算的（§ 29.3），请求里带了也忽略。
     #[serde(default)]
     pub bounds: FlowBounds,
     /// daemon 算的校验警告，空时不出现。
@@ -59,7 +59,7 @@ pub struct Flow {
     pub errors: Vec<FlowIssue>,
 }
 
-/// 最坏情形的上界（§ 28.3）。
+/// 最坏情形的上界（§ 29.3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowBounds {
     /// 最坏派发次数。
@@ -68,7 +68,7 @@ pub struct FlowBounds {
     pub max_parallel: u32,
 }
 
-/// 一个角色（§ 28.2 `FlowRole`）。所有字段都可省。
+/// 一个角色（§ 29.2 `FlowRole`）。所有字段都可省。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowRole {
     /// 显示用，1–40 个码点。
@@ -84,7 +84,7 @@ pub struct FlowRole {
     /// 权限模式；不能是危险模式。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-    /// 不推送（§ 28.6）。
+    /// 不推送（§ 29.6）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_push: Option<bool>,
     /// 另一个角色的 name：没指定 agent 时，尽量选和它不同的。
@@ -92,7 +92,7 @@ pub struct FlowRole {
     pub differ_from: Option<String>,
 }
 
-/// 流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 28.2）。
+/// 流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 29.2）。
 /// `Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -174,7 +174,7 @@ impl FlowNode {
     }
 }
 
-/// `agent` 步骤的文件改动去留（§ 28.2 `changes`）。
+/// `agent` 步骤的文件改动去留（§ 29.2 `changes`）。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -189,7 +189,7 @@ pub enum FlowChanges {
     Unknown,
 }
 
-/// `gate` 的形式（§ 28.2）。
+/// `gate` 的形式（§ 29.2）。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -203,7 +203,7 @@ pub enum FlowGateForm {
     Unknown,
 }
 
-/// `agent` 步骤的一个输出字段的类型，`type` 是标签（§ 28.2 `FlowOutput`）。
+/// `agent` 步骤的一个输出字段的类型，`type` 是标签（§ 29.2 `FlowOutput`）。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -224,14 +224,14 @@ pub enum FlowOutput {
     Unknown,
 }
 
-/// 某一步的某个输出字段（§ 28.2 `FlowRef`）。
+/// 某一步的某个输出字段（§ 29.2 `FlowRef`）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowRef {
     pub step: String,
     pub field: String,
 }
 
-/// `agent` 步骤引用的一个上游输出（§ 28.2 `FlowInput`）。
+/// `agent` 步骤引用的一个上游输出（§ 29.2 `FlowInput`）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowInput {
     #[serde(rename = "ref")]
@@ -241,7 +241,7 @@ pub struct FlowInput {
     pub label: Option<String>,
 }
 
-/// `loop.until` 的条件：`all` 里 1–4 个比较全部成立才成立（§ 28.2）。
+/// `loop.until` 的条件：`all` 里 1–4 个比较全部成立才成立（§ 29.2）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowCond {
     pub all: Vec<FlowTest>,
@@ -256,7 +256,7 @@ pub struct FlowTest {
     pub value: FlowValue,
 }
 
-/// 比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 28.3 `cond`）。
+/// 比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 29.3 `cond`）。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -280,7 +280,7 @@ pub enum FlowValue {
     Number(f64),
 }
 
-/// 校验出的一个问题（§ 28.3）。`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有）。
+/// 校验出的一个问题（§ 29.3）。`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowIssue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -291,7 +291,7 @@ pub struct FlowIssue {
     pub field: Option<String>,
 }
 
-/// 问题代码（§ 28.3 的两张表）。
+/// 问题代码（§ 29.3 的两张表）。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -343,7 +343,7 @@ pub struct FlowRoleSummary {
     pub label: Option<String>,
 }
 
-/// `flow.list` 的一项（docs/spec/daemon.md § 28.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。
+/// `flow.list` 的一项（docs/spec/daemon.md § 29.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowSummary {
     pub id: String,
@@ -425,9 +425,9 @@ pub struct FlowChanged {
     pub deleted: bool,
 }
 
-// ---- 运行记录（§ 28.5） ----
+// ---- 运行记录（§ 29.5） ----
 
-/// `FlowRun.status`（§ 28.5）。
+/// `FlowRun.status`（§ 29.5）。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -447,7 +447,7 @@ pub enum FlowRunStatus {
     Unknown,
 }
 
-/// 运行暂停的原因（§ 28.10）。
+/// 运行暂停的原因（§ 29.10）。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -504,7 +504,7 @@ impl FlowPauseReason {
     }
 }
 
-/// `status = running` 但此刻没在往下走的原因（§ 28.7）；算出来的，不存。
+/// `status = running` 但此刻没在往下走的原因（§ 29.7）；算出来的，不存。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -518,7 +518,7 @@ pub enum FlowHold {
     Unknown,
 }
 
-/// `FlowRun.pause`：`status = paused` 时有（§ 28.10）。
+/// `FlowRun.pause`：`status = paused` 时有（§ 29.10）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowPause {
     pub reason: FlowPauseReason,
@@ -536,7 +536,7 @@ pub struct FlowPause {
     pub detail: Option<String>,
 }
 
-/// `FlowRun.gate`：`status = waiting` 时有（§ 28.9）。
+/// `FlowRun.gate`：`status = waiting` 时有（§ 29.9）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowGateWait {
     /// 那条 `waiting` 执行的 `seq`。
@@ -545,7 +545,7 @@ pub struct FlowGateWait {
     pub form: FlowGateForm,
 }
 
-/// 开始时解析好的角色（§ 28.5 `FlowRun.roles`）。
+/// 开始时解析好的角色（§ 29.5 `FlowRun.roles`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowRunRole {
     pub agent: String,
@@ -557,7 +557,7 @@ pub struct FlowRunRole {
     pub no_push: bool,
 }
 
-/// 运行的上限，只由人在开始和恢复时给（§ 28.10）。
+/// 运行的上限，只由人在开始和恢复时给（§ 29.10）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowLimits {
     /// 这次运行总共能派发几次。
@@ -567,7 +567,7 @@ pub struct FlowLimits {
     pub deadline_ms: Option<u64>,
 }
 
-/// 一次流程运行（§ 28.5）。
+/// 一次流程运行（§ 29.5）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowRun {
     /// 小写带连字符的 UUID。
@@ -600,7 +600,7 @@ pub struct FlowRun {
     pub finished_ms: Option<TimestampMs>,
 }
 
-/// 一次执行外面的一层：一个 `loop` 的轮次或一个 `map` 的条目序号（§ 28.5 `FlowExec.at`）。
+/// 一次执行外面的一层：一个 `loop` 的轮次或一个 `map` 的条目序号（§ 29.5 `FlowExec.at`）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowAt {
     /// `loop` 或 `map` 的 id。
@@ -609,7 +609,7 @@ pub struct FlowAt {
     pub index: u32,
 }
 
-/// `FlowExec.status`（§ 28.5）。
+/// `FlowExec.status`（§ 29.5）。
 /// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -627,7 +627,7 @@ pub enum FlowExecStatus {
     Unknown,
 }
 
-/// agent 最后一段话的开头（§ 28.5）。agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
+/// agent 最后一段话的开头（§ 29.5）。agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowReport {
     /// ≤ 4 KiB。
@@ -635,13 +635,13 @@ pub struct FlowReport {
     pub truncated: bool,
 }
 
-/// 执行失败的原因（§ 28.5）。
+/// 执行失败的原因（§ 29.5）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowExecError {
     pub code: String,
 }
 
-/// 一步的一次执行（§ 28.5）。
+/// 一步的一次执行（§ 29.5）。
 ///
 /// `at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，
 /// 但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
@@ -684,9 +684,9 @@ pub struct FlowExec {
     pub finished_ms: Option<TimestampMs>,
 }
 
-// ---- 开始、读取、取消和节点设置（§ 28.6、§ 28.10、§ 28.12） ----
+// ---- 开始、读取、取消和节点设置（§ 29.6、§ 29.10、§ 29.12） ----
 
-/// 开始和恢复运行时给出的上限（§ 28.10）：恢复时省略的字段保持原值。
+/// 开始和恢复运行时给出的上限（§ 29.10）：恢复时省略的字段保持原值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowStartLimits {
     /// 开始时缺省是流程的 `bounds.max_dispatches`，取值 1–10000。
@@ -697,7 +697,7 @@ pub struct FlowStartLimits {
     pub deadline_ms: Option<u64>,
 }
 
-/// `flow.start` 的参数（§ 28.6）。
+/// `flow.start` 的参数（§ 29.6）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowStartParams {
     pub todo_id: String,
@@ -773,14 +773,14 @@ pub struct FlowRunIdParams {
     pub id: String,
 }
 
-/// 恢复时可以清掉的上限（§ 28.10）。
+/// 恢复时可以清掉的上限（§ 29.10）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowClearLimit {
     DeadlineMs,
 }
 
-/// 人在循环暂停时的选择（§ 28.10）。
+/// 人在循环暂停时的选择（§ 29.10）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowLoopDecision {
@@ -788,7 +788,7 @@ pub enum FlowLoopDecision {
     Proceed,
 }
 
-/// 恢复一次暂停的运行（§ 28.10）。
+/// 恢复一次暂停的运行（§ 29.10）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowRunResumeParams {
     pub id: String,
@@ -800,7 +800,7 @@ pub struct FlowRunResumeParams {
     pub loop_decision: Option<FlowLoopDecision>,
 }
 
-/// 人对 gate 的决定（§ 28.9）。
+/// 人对 gate 的决定（§ 29.9）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowGateDecision {
@@ -808,7 +808,7 @@ pub enum FlowGateDecision {
     Stop,
 }
 
-/// 答复正在等人的 gate（§ 28.9）。
+/// 答复正在等人的 gate（§ 29.9）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowGateAnswerParams {
     pub run_id: String,
@@ -818,7 +818,7 @@ pub struct FlowGateAnswerParams {
     pub approved: Option<Vec<serde_json::Value>>,
 }
 
-/// 节点上流程的设置（§ 28.10）。
+/// 节点上流程的设置（§ 29.10）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowConfig {
     /// 整体暂停：不能开始新的运行，所有运行都不启动新的一步。
@@ -873,7 +873,7 @@ pub struct FlowConfigChanged {
     pub config: FlowConfig,
 }
 
-/// `flow.run_exec` 通知（§ 28.12）：一次运行多了一条执行，或者一条执行变了（开了会话、结束了、`gate` 被答复）。
+/// `flow.run_exec` 通知（§ 29.12）：一次运行多了一条执行，或者一条执行变了（开了会话、结束了、`gate` 被答复）。
 /// `exec` 是这条执行此刻的全部内容，客户端按 `(run_id, exec.seq)` 整条替换。和 `flow.run_changed` 一样发给所有在线客户端，
 /// Twin 设备收不到。`exec` 的 `outputs`、`report`、`draft` 是 agent 写的内容，客户端按不可信内容渲染。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

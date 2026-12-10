@@ -1,5 +1,5 @@
 //! 运行 worktree 上的「一个 turn」队列、daemon 自己的 git 操作占用、调度器信号、`flow_view` 和 `retire_agent`
-//! （docs/spec/daemon.md § 28.8、§ 28.11）。普通会话（没有 worktree、或 worktree 不属于运行）不受影响。真实 `git`，不联网。
+//! （docs/spec/daemon.md § 29.8、§ 29.11）。普通会话（没有 worktree、或 worktree 不属于运行）不受影响。真实 `git`，不联网。
 
 mod common;
 
@@ -15,7 +15,7 @@ use anycon_protocol::*;
 use common::wt::*;
 use serde_json::{json, Value};
 
-/// 把运行标成已结束：没结束的运行里，会话不能 `restart`（§ 28.11），这些测试要重启会话。
+/// 把运行标成已结束：没结束的运行里，会话不能 `restart`（§ 29.11），这些测试要重启会话。
 async fn finish_run(f: &Fx, run: &str) {
     sqlx::query("UPDATE flow_runs SET status = 'done' WHERE id = ?")
         .bind(run)

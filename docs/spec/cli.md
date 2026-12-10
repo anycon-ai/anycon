@@ -314,7 +314,7 @@ Twin 的范围、运行记录和问题（[daemon.md § 26](daemon.md#26-twin)）
 
 ### 3.11 `anycon flow`
 
-在一个清单项上运行流程（[daemon.md § 28](daemon.md#28-流程)）。走通用的 `--local` / `--hub` / `--node` 连接。所选节点须公布 `node.info.capabilities.flow = true`，否则报 `unsupported`（退出码 1）。流程和运行使用完整 id（保存的定义、运行用 UUID，内置定义用 `builtin:…`），清单项也接受 `anycon todo` 的唯一前缀。
+在一个清单项上运行流程（[daemon.md § 29](daemon.md#29-流程)）。走通用的 `--local` / `--hub` / `--node` 连接。所选节点须公布 `node.info.capabilities.flow = true`，否则报 `unsupported`（退出码 1）。流程和运行使用完整 id（保存的定义、运行用 UUID，内置定义用 `builtin:…`），清单项也接受 `anycon todo` 的唯一前缀。
 
 | 命令 | 说明 |
 |---|---|
@@ -328,7 +328,7 @@ Twin 的范围、运行记录和问题（[daemon.md § 26](daemon.md#26-twin)）
 | `anycon flow runs [--todo <id>]` | `flow.runs`：按开始时间从新到旧列最近 50 次运行，可以按清单项过滤 |
 | `anycon flow status <run>` | `flow.run_get`：显示运行的定义快照大纲和每个步骤的状态，包括重试、循环轮次和列表条目序号。显示暂停原因、正在等的 gate 和 review 草稿或节点上的等待原因，以及已派发次数和上限。执行记录从第一页翻到首次读取时的 `last_seq` |
 | `anycon flow pause <run>` / `anycon flow cancel <run>` | `flow.run_pause` / `flow.run_cancel`：暂停后已在跑的 turn 继续；取消结束这次运行 |
-| `anycon flow resume <run> [--again \| --proceed] [--max-dispatches <n>] [--deadline <time> \| --no-deadline]` | `flow.run_resume`：继续调度，未给的上限保持原值。`--again` 再给暂停的循环一轮，`--proceed` 离开该循环继续。各暂停原因所需的参数见 [daemon.md § 28.10](daemon.md#2810-上限暂停和恢复) |
+| `anycon flow resume <run> [--again \| --proceed] [--max-dispatches <n>] [--deadline <time> \| --no-deadline]` | `flow.run_resume`：继续调度，未给的上限保持原值。`--again` 再给暂停的循环一轮，`--proceed` 离开该循环继续。各暂停原因所需的参数见 [daemon.md § 29.10](daemon.md#2910-上限暂停和恢复) |
 | `anycon flow approve <run> [--file <json>]` / `anycon flow stop <run>` | 用 `flow.run_get` 读正在等待的 gate 序号，再调 `flow.gate_answer`。`approve` 放行，`stop` 结束运行。review gate 可用 `--file` 提交符合列表声明的 JSON 数组（可以为空），不给文件时原样放行 `draft`。confirm gate 用不带文件的 `approve` |
 | `anycon flow config [--pause \| --unpause] [--daily-dispatches <n>] [--max-sessions <n>]` | 不带设置选项读 `flow.config_get`，带则调 `flow.config_set`，只写给出的字段。显示节点暂停开关、今天的派发用量和当前运行会话的用量。`--pause` 暂停新运行和新步骤，已在跑的 turn 继续 |
 
@@ -336,7 +336,7 @@ Twin 的范围、运行记录和问题（[daemon.md § 26](daemon.md#26-twin)）
 
 所有子命令支持 `--json`，打印单行 RPC 结果。比如 `ls` 为 `{ flows }`，`run` 为 `{ run, todo }`，`runs` 为 `{ runs, has_more }`，`status` 为 `{ run, flow, execs, has_more }`（取完本次查看的执行记录，`has_more` 为 `false`），运行控制和 gate 答复为 `FlowRun`，`rm` 为 `{}`。RPC 错误按 § 4 写到 stderr，带节点给出的字段、原因及校验问题。
 
-anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`、`status` 以及不带设置选项的 `config`。其余命令在连接前按 `ANYCON_AGENT` 拒绝，退出码 5。这是客户端护栏，权限边界见 [daemon.md § 28.12](daemon.md#2812-rpc)。
+anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`、`status` 以及不带设置选项的 `config`。其余命令在连接前按 `ANYCON_AGENT` 拒绝，退出码 5。这是客户端护栏，权限边界见 [daemon.md § 29.12](daemon.md#2912-rpc)。
 
 ## 4. 输出约定
 

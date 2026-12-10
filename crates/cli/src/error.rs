@@ -58,7 +58,7 @@ impl CliError {
         Self::new(EXIT_INTERRUPTED, "interrupted", "interrupted")
     }
 
-    /// 流程错误保留 daemon 的说明、字段和细分原因，校验失败时列出所有问题（docs/spec/daemon.md § 28.12）。
+    /// 流程错误保留 daemon 的说明、字段和细分原因，校验失败时列出所有问题（docs/spec/daemon.md § 29.12）。
     pub fn from_flow_rpc(rpc: RpcError) -> Self {
         use crate::{output::visible, render::flow_issues};
 

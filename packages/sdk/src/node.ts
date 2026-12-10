@@ -865,7 +865,7 @@ export class Node extends Emitter<NodeEvents> {
     peerStatus: (): Promise<TwinPeerStatus> => this.call('twin.peer_status', {}),
   }
 
-  /** 流程（docs/spec/daemon.md § 28.12）。客户端通过 `node.info().capabilities.flow` 决定是否显示入口。 */
+  /** 流程（docs/spec/daemon.md § 29.12）。客户端通过 `node.info().capabilities.flow` 决定是否显示入口。 */
   readonly flows = {
     list: () => this.call(METHODS.FLOW_LIST, {}),
     get: (id: string) => this.call(METHODS.FLOW_GET, { id }),

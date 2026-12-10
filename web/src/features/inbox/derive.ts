@@ -191,7 +191,7 @@ export function deriveInbox(i: InboxInputs): InboxModel {
   }
   for (const nodeId of picked) {
     for (const run of Object.values(i.flowRuns?.[nodeId] ?? {})) {
-      // 与 flow_waiting 推送使用同一条件（docs/spec/daemon.md § 28.11，flows/notice.rs 的 needs_push）。
+      // 与 flow_waiting 推送使用同一条件（docs/spec/daemon.md § 29.11，flows/notice.rs 的 needs_push）。
       const pause = run.pause
       const base = { section: 'now' as const, nodeId, run, sinceMs: run.started_ms, expiresAtMs: null }
       if (run.status === 'waiting' && run.gate) {

@@ -828,7 +828,7 @@ impl Rpc {
                 ok(crate::rules::preview(c, p).await?)
             }
 
-            // ---------------- 流程（daemon.md § 28）：流程的 name、title、prompt 等是用户内容，不进日志和审计 ----------------
+            // ---------------- 流程（daemon.md § 29）：流程的 name、title、prompt 等是用户内容，不进日志和审计 ----------------
             methods::FLOW_LIST => ok(crate::flows::rpc::list(c).await?),
             methods::FLOW_GET => {
                 let p: anycon_protocol::FlowIdParams = flow_params(p)?;

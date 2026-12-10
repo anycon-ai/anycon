@@ -1,4 +1,4 @@
-//! `agent` 步骤的消息（docs/spec/daemon.md § 28.8「消息」）：daemon 发给 agent 的第一条消息、补要输出的消息和续做的消息。
+//! `agent` 步骤的消息（docs/spec/daemon.md § 29.8「消息」）：daemon 发给 agent 的第一条消息、补要输出的消息和续做的消息。
 //! 纯函数；上游步骤的输出是 agent 写的，按数据放进消息，每一行加 `> ` 前缀。
 
 use std::collections::BTreeMap;
@@ -10,7 +10,7 @@ use crate::todo_dispatch::normalize_newlines;
 
 use super::output::{OutputProblem, LIST_FIELD_MAX_BYTES, TEXT_DEFAULT_MAX_BYTES};
 
-/// 限额暂停之后恢复时在同一个会话里发的固定消息（§ 28.8「限额」）。
+/// 限额暂停之后恢复时在同一个会话里发的固定消息（§ 29.8「限额」）。
 pub const CONTINUE_MESSAGE: &str = "Continue the task from where you stopped.";
 
 /// 一个上游输出放进消息的上限：渲染出的值文字（加前缀之前）；超出的部分截掉。
@@ -201,7 +201,7 @@ fn output_text(outputs: &BTreeMap<String, FlowOutput>) -> String {
     lines.join("\n")
 }
 
-/// 一步的消息，按段给出（§ 28.8「消息」）。上游输出是 agent 写的，按数据处理：每一行都加 `> ` 前缀，
+/// 一步的消息，按段给出（§ 29.8「消息」）。上游输出是 agent 写的，按数据处理：每一行都加 `> ` 前缀，
 /// 里面的 `---`、围栏或 `End of input` 都出不了引用。
 pub fn compose_segments(input: &ComposeInput) -> Vec<Segment> {
     let mut out = vec![seg(SegmentKind::Prompt, input.prompt.trim_end().to_string())];

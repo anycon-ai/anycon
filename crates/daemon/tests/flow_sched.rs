@@ -1,4 +1,4 @@
-//! 流程调度器的外壳（docs/spec/daemon.md § 28.7、§ 28.8）：运行存储的有条件写、调度器的唤醒/合并/定时/`hold`/重启恢复/关停，
+//! 流程调度器的外壳（docs/spec/daemon.md § 29.7、§ 29.8）：运行存储的有条件写、调度器的唤醒/合并/定时/`hold`/重启恢复/关停，
 //! 取消时的 turn，以及假 adapter 的编排器。pass 换成会记录调用的假的（`Flows::set_pass`），所以这里不测 pass 自己做什么。
 
 mod common;

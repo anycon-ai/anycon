@@ -111,7 +111,7 @@ pub struct SessionSummary {
     /// 原生会话导入的来源；不代表当前的续接句柄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<SessionImportSource>,
-    /// 会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 28）。只在创建时写，之后不变；只是标识，不含任何内容。
+    /// 会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 29）。只在创建时写，之后不变；只是标识，不含任何内容。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_run: Option<SessionFlowRun>,
 }

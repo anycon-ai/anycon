@@ -1,4 +1,4 @@
-//! 流程运行（docs/spec/daemon.md § 28.6、§ 28.10、§ 28.11、§ 28.12）：`flow.start` 的校验顺序和成功路径、`flow.runs`、
+//! 流程运行（docs/spec/daemon.md § 29.6、§ 29.10、§ 29.11、§ 29.12）：`flow.start` 的校验顺序和成功路径、`flow.runs`、
 //! `flow.run_get`、运行的控制权限、`flow.config_*`，以及清单项上的 `runs`、`activity`、关闭和删除。测试关闭调度，直接写执行记录。
 
 use anycon_daemon::flows::run_store::{flow_run_insert_on, FlowExecKind, NewRun};

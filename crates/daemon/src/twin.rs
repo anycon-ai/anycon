@@ -125,7 +125,7 @@ fn plannable(c: &Ctx, s: &TwinScope) -> bool {
     c.config.get().twin.enabled && ready(c, s) && !*c.shutdown_tx.borrow()
 }
 /// 在 Twin 的范围里：交给 Twin、没关闭、已收下、不是周期项、不是 Twin 设备来的、项目在范围里，并且没有没结束的流程运行
-/// （有运行的项 Twin 不碰，docs/spec/daemon.md § 28.11）。
+/// （有运行的项 Twin 不碰，docs/spec/daemon.md § 29.11）。
 async fn in_scope(c: &Ctx, s: &TwinScope, t: &Todo) -> bool {
     in_scope_basic(c, s, t) && !has_active_run(c, t).await
 }
@@ -1506,7 +1506,7 @@ async fn validate_remote(c: &Ctx, s: &TwinScope, t: &Todo, p: &Candidate, node: 
 }
 
 /// 给人留的那个名额是不是已经到了：节点上在跑、在排队、在等审批的会话合计已经有 `sessions.max_concurrent − 1` 个
-/// （`Sessions::counts`）。Twin 的名额判断（[`capacity_skip`]）和流程启动前的名额检查（docs/spec/daemon.md § 28.7 第 2 条）共用它。
+/// （`Sessions::counts`）。Twin 的名额判断（[`capacity_skip`]）和流程启动前的名额检查（docs/spec/daemon.md § 29.7 第 2 条）共用它。
 /// 计数来自 `Sessions::counts`，它依次等每个会话的锁：不能在持有会话锁时调用，最好也不要在清单锁下调用。
 pub async fn human_reserve_reached(c: &Ctx) -> bool {
     let for_humans = c.config.get().sessions.max_concurrent.saturating_sub(1);

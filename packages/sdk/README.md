@@ -220,7 +220,7 @@ const status = await used.twin.get({ requester: deviceId })
 
 ## Flows (ADR-79)
 
-`node.flows` wraps the flow RPCs for saved definitions, runs, gates, and node settings. Show flow controls only when `(await node.info()).capabilities.flow === true`. An older node returns an `unsupported` RPC error. [Daemon flow RPCs](../../docs/spec/daemon.md#2812-rpc)
+`node.flows` wraps the flow RPCs for saved definitions, runs, gates, and node settings. Show flow controls only when `(await node.info()).capabilities.flow === true`. An older node returns an `unsupported` RPC error. [Daemon flow RPCs](../../docs/spec/daemon.md#2912-rpc)
 
 ```ts
 if ((await node.info()).capabilities.flow === true) {

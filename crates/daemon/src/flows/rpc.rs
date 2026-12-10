@@ -1,4 +1,4 @@
-//! `flow.*` 的处理（docs/spec/daemon.md § 28.12）：`list`、`get`、`validate` 任何调用者都能调（包括自报 `mcp` 的），
+//! `flow.*` 的处理（docs/spec/daemon.md § 29.12）：`list`、`get`、`validate` 任何调用者都能调（包括自报 `mcp` 的），
 //! `put`、`delete` 只由人调。写操作在 [`Store::flow_lock`](crate::store::Store::flow_lock) 里串行：
 //! 「`if_updated_ms`」「100 份的上限」「相同就不写」都是读了再写。
 //!

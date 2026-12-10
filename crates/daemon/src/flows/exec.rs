@@ -1,4 +1,4 @@
-//! 一次运行的一次调度（docs/spec/daemon.md § 28.7「每个事件之后做两件事」、§ 28.8、§ 28.9 进入 `gate`、§ 28.10 暂停）：
+//! 一次运行的一次调度（docs/spec/daemon.md § 29.7「每个事件之后做两件事」、§ 29.8、§ 29.9 进入 `gate`、§ 29.10 暂停）：
 //! [`pass`] 从库里读出运行、快照和执行记录，先把 `running` 的 `agent` 执行收尾（[`settle`]），再在运行是 `running` 且没有没结束的
 //! 执行时按 `engine::plan` 往下走（[`start_step`] / [`enter_gate`] / [`pause_run`] / [`finish_run`]），返回下一次什么时候再来（[`Next`]）。
 //!
@@ -59,7 +59,7 @@ use crate::store::StoreError;
 use crate::todo_dispatch::{broadcast_event, event_append_on, OPTION_NO_PUSH};
 
 /// 一次运行在这个进程里、两次 pass 之间要记住的东西。只在内存里：daemon 重启之后从 [`RunCache::new`] 重新开始
-/// （§ 28.8「卡住」：计时只在内存里，重启后重新起算）。调度器在 pass 之间替它保管，pass 拿到的是独占的 `&mut`。
+/// （§ 29.8「卡住」：计时只在内存里，重启后重新起算）。调度器在 pass 之间替它保管，pass 拿到的是独占的 `&mut`。
 /// 实现时可以加字段（比如进程退出没确认的次数、worktree 忙的退避）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunCache {
@@ -86,7 +86,7 @@ pub enum Next {
     /// 等下一个事件。`at_ms`（judge 时钟）给了就在那个时刻再做一次 pass（限额的自动恢复时间、卡住检查、稍后再试）；
     /// `None` 只等信号（会话状态变了、worktree 空出来了、人做了什么）。调度器另有 30 秒的兜底，只对 `hold` 有值的运行。
     ///
-    /// `hold` 是运行此刻 `running` 却没往下走的原因（§ 28.7 启动前检查的第 1、2 条，`FlowRun.hold`）。调度器记下它：`flow.run_get`、
+    /// `hold` 是运行此刻 `running` 却没往下走的原因（§ 29.7 启动前检查的第 1、2 条，`FlowRun.hold`）。调度器记下它：`flow.run_get`、
     /// `flow.runs` 读的时候填进 `FlowRun.hold`；它变了就发一次 `flow.run_changed`；`Capacity` 的运行在 `FlowSignal::capacity_changed`
     /// 之后被叫醒（调度器负责 `raise_held` / `lower_held`）。运行不是 `running` 时必须是 `None`。
     Idle { at_ms: Option<u64>, hold: Option<FlowHold> },
@@ -127,7 +127,7 @@ fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
-/// 一次调度（§ 28.7）。调度器在没有别的 pass 在跑这次运行时调用它；pass 内部的错误（读写库失败、会话那边的意外）自己处理：
+/// 一次调度（§ 29.7）。调度器在没有别的 pass 在跑这次运行时调用它；pass 内部的错误（读写库失败、会话那边的意外）自己处理：
 /// 记一条只带 `run_id`、`seq` 和错误码的警告，返回 `Idle { at_ms: Some(现在 + FlowTimings::retry_ms) }`，不 panic。
 ///
 /// 按顺序：
@@ -236,7 +236,7 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
     retry(c)
 }
 
-/// 带 `resume_at_ms` 的限额暂停，重启后从库里重设定时（§ 28.8）。
+/// 带 `resume_at_ms` 的限额暂停，重启后从库里重设定时（§ 29.8）。
 fn resume_timer(run: &FlowRun) -> Option<u64> {
     if run.status != FlowRunStatus::Paused {
         return None;
@@ -358,7 +358,7 @@ impl From<RetireOutcome> for Retired {
             RetireOutcome::Skipped(
                 RetireSkip::TurnRunning | RetireSkip::InterjectionInFlight | RetireSkip::FlowChanged,
             ) => Retired::Later,
-            // 没有会话、没有进程、收不了（agent 不能续接，§ 28.15）、后台任务（`force` 下不会出现）：没有什么要等的
+            // 没有会话、没有进程、收不了（agent 不能续接，§ 29.15）、后台任务（`force` 下不会出现）：没有什么要等的
             RetireOutcome::Skipped(_) => Retired::Gone,
         }
     }
@@ -418,12 +418,12 @@ impl Drop for GitGuard {
     }
 }
 
-/// 人正在接手或尚未确认进程退出时暂停收尾（docs/spec/daemon.md § 28.7）。
+/// 人正在接手或尚未确认进程退出时暂停收尾（docs/spec/daemon.md § 29.7）。
 pub(crate) fn closeout_suspended(pause: &FlowPause) -> bool {
     pause.reason == FlowPauseReason::TakenOver || pause.detail.as_deref() == Some(AGENT_EXIT_UNCONFIRMED)
 }
 
-/// 收尾一条 `running` 的 `agent` 执行（§ 28.8「收尾」）。`collect::observe` + `collect::classify` 得出 [`Outcome`]，然后：
+/// 收尾一条 `running` 的 `agent` 执行（§ 29.8「收尾」）。`collect::observe` + `collect::classify` 得出 [`Outcome`]，然后：
 ///
 /// - `NeedSession`：运行不是 `running` 就等。先按 `exec_message_id` 找已经建出来的会话（不重新组装：内容变了 `message_id` 就对不上），
 ///   找不到就在清单锁里组装消息、`create_for_flow`；建不出来 → 执行失败，`error.code` 是那个错误码。
@@ -438,7 +438,7 @@ pub(crate) fn closeout_suspended(pause: &FlowPause) -> bool {
 ///   执行失败 `bad_output`。合格：先收进程（`Unconfirmed` 不提交），占 `Committing`，`keep` 提交、`discard` 存引用再恢复，
 ///   在占着 `Committing` 时写执行 `ok`，最后放开。
 ///
-/// 运行不是 `running` 时只做不发消息、不开会话的部分（§ 28.7）。运行因为 `taken_over` 暂停着、或者因为进程退出没确认
+/// 运行不是 `running` 时只做不发消息、不开会话的部分（§ 29.7）。运行因为 `taken_over` 暂停着、或者因为进程退出没确认
 /// （`stuck` + [`AGENT_EXIT_UNCONFIRMED`]）暂停着时什么都不做：前者人在用这个会话，后者可能还有进程在写，收尾留到人恢复。
 pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCache) -> Settled {
     let t = c.flows.timings();
@@ -522,7 +522,7 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
                 return Settled::Wait { at_ms: None };
             }
             if closeout.cancelled_at == Some(turn) {
-                // 复核工作目录，缺失的 worktree 按运行分支重建，路径身份不符仍暂停（§ 28.10）。
+                // 复核工作目录，缺失的 worktree 按运行分支重建，路径身份不符仍暂停（§ 29.10）。
                 match ensure_run_worktree(c, &run.id).await {
                     Ok(_) => return fail_exec(c, l, row, sid, "taken_over".into(), expect_turn).await,
                     Err(p) if p.kind == WtProblemKind::Broken => {
@@ -706,7 +706,7 @@ async fn complete_exec(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, sid: &str, expec
             return Settled::Wait { at_ms: at_retry };
         }
     };
-    // 取消或关停发生在这当中就不提交、不重置（取消时改动留在 worktree 里，§ 28.10；退役由取消的那条路径做）
+    // 取消或关停发生在这当中就不提交、不重置（取消时改动留在 worktree 里，§ 29.10；退役由取消的那条路径做）
     if *c.shutdown_tx.borrow() {
         return Settled::Wait { at_ms: None };
     }
@@ -831,7 +831,7 @@ async fn reask(
     Reasked::Done(Settled::Changed)
 }
 
-/// 限额恢复后在同一个会话续做（§ 28.8）。消息 id 按这次限额的次数固定，重启后可以用同一个 id 重发。
+/// 限额恢复后在同一个会话续做（§ 29.8）。消息 id 按这次限额的次数固定，重启后可以用同一个 id 重发。
 async fn continue_step(c: &Ctx, run: &FlowRun, row: &ExecRow, sid: &str, expect_turn: Option<u64>) -> Reasked {
     let retry = Reasked::Done(Settled::Wait { at_ms: Some(now(c) + c.flows.timings().retry_ms) });
     let _w = c.store.todo_lock().lock().await;
@@ -1022,7 +1022,7 @@ async fn announce_run(c: &Ctx, run_id: &str, no_hold: bool) {
 pub enum Started {
     /// 建了执行（也可能紧接着开了会话或者失败了）：重新 [`load`]。
     Started,
-    /// 没启动，等着（§ 28.7 启动前检查第 1、2 条）。
+    /// 没启动，等着（§ 29.7 启动前检查第 1、2 条）。
     Held(FlowHold),
     /// 运行暂停了（上限、截止时间、今天的次数、worktree、git 状态）：重新 [`load`]。
     Paused,
@@ -1034,7 +1034,7 @@ pub enum Started {
     Crashed,
 }
 
-/// 启动一次 `agent` 执行（§ 28.7 启动前检查、§ 28.8「启动」「失败和重来」）。`retry_of` 是被重来的那条失败执行的 `seq`。
+/// 启动一次 `agent` 执行（§ 29.7 启动前检查、§ 29.8「启动」「失败和重来」）。`retry_of` 是被重来的那条失败执行的 `seq`。
 ///
 /// 1. 检查，按顺序：节点暂停 → `Held(NodePaused)`；名额（`flow_active_sessions` ≥ `min(max_sessions, max_concurrent − 1)`，或者
 ///    `twin::human_reserve_reached`）→ `Held(Capacity)`；agent 在 `Loading`（daemon 刚启动）→ `Retry`；这次派发会超过
@@ -1567,7 +1567,7 @@ async fn last_seq_on(conn: &mut Conn, run_id: &str) -> Result<u64, StoreError> {
     Ok(n as u64)
 }
 
-/// 进入 `gate`（§ 28.9）：清单锁里一个事务：`flow_run_set_status_on(running → waiting)`，写成功才插一条 `waiting` 的 `gate` 执行
+/// 进入 `gate`（§ 29.9）：清单锁里一个事务：`flow_run_set_status_on(running → waiting)`，写成功才插一条 `waiting` 的 `gate` 执行
 /// （`kind = Gate`，`review` 形式带 `draft`）和「经过」的 `flow_waiting`（`notice::waiting_event(run, &Wait::Gate { node })`）；
 /// 提交之后 `flow.run_exec`、`flow.run_changed`、`todo.event`，`notice::announce`，名额变化。返回写成功没有。
 pub async fn enter_gate(
@@ -1647,11 +1647,11 @@ fn is_unconfirmed(p: &FlowPause) -> bool {
     p.reason == FlowPauseReason::Stuck && p.detail.as_deref() == Some(AGENT_EXIT_UNCONFIRMED)
 }
 
-/// 暂停（§ 28.10）：清单锁里一个事务：`flow_run_set_status_on(running → paused, pause)`，写成功才写 `notice::waiting_event`；
+/// 暂停（§ 29.10）：清单锁里一个事务：`flow_run_set_status_on(running → paused, pause)`，写成功才写 `notice::waiting_event`；
 /// `limit_hit_seq` 有值时同一个事务里 `flow_exec_bump_limit_hits_on`。提交之后 `flow.run_changed`、`todo.event`、
 /// `notice::announce`，审计 `flow.pause`（`{ reason }`，操作者是运行自己），名额变化。已经暂停着的运行不换原因（写不成功，返回 `false`）。
 /// 例外是进程退出没确认（`stuck` + [`AGENT_EXIT_UNCONFIRMED`]）：运行已经暂停着时，`user`、`taken_over` 的原因不换、只把 `pause.detail`
-/// 记成它（没有事件和推送）；别的原因换成 `stuck`（同 § 28.8「人接手」换掉限额暂停）。之后的收尾（[`settle`] 开头）看到它就什么都不做。恢复这种暂停（人看过进程之后）的一方必须让收尾越过
+/// 记成它（没有事件和推送）；别的原因换成 `stuck`（同 § 29.8「人接手」换掉限额暂停）。之后的收尾（[`settle`] 开头）看到它就什么都不做。恢复这种暂停（人看过进程之后）的一方必须让收尾越过
 /// `Sessions::retire_agent` 的 `Unconfirmed`（它对已经摘掉的进程也回 `Unconfirmed`），否则收尾永远提交不了。
 /// `pause.resume_at_ms` 只在真的会定时恢复时给（`engine::limit_resume_at` 有值）。`detail` 可能带 git 的输出：不进日志、不进审计。
 pub async fn pause_run(c: &Arc<Ctx>, run: &FlowRun, pause: FlowPause, limit_hit_seq: Option<u64>) -> bool {
@@ -1727,7 +1727,7 @@ async fn cancel_run(c: &Arc<Ctx>, run: &FlowRun) -> bool {
     super::runs::cancel_locked(c, &Caller::flow(&run.id), &cur, true).await.is_ok()
 }
 
-/// 定义走完了（§ 28.11）：清单锁里一个事务：`flow_run_set_status_on(running → done, finished_ms)` 和「经过」的
+/// 定义走完了（§ 29.11）：清单锁里一个事务：`flow_run_set_status_on(running → done, finished_ms)` 和「经过」的
 /// `flow_finished { done, dispatches }`；提交之后 `flow.run_changed`、`todo.event`、`todo.changed`（`activity` 变成 `review`），
 /// 审计 `flow.finish`，对最后一条 `agent` 执行的会话发一次 `turn_finished`，名额变化。返回写成功没有。
 pub async fn finish_run(c: &Arc<Ctx>, l: &Loaded) -> bool {

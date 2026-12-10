@@ -1,4 +1,4 @@
-//! 流程定义的校验（docs/spec/daemon.md § 28.3）。
+//! 流程定义的校验（docs/spec/daemon.md § 29.3）。
 //!
 //! [`check`] 是纯函数：不读时钟、不做 I/O，同一份输入总是得到同样顺序的问题，任何输入都不会 panic
 //! （算术一律饱和）。`flow.validate`、`flow.put` 和 `flow.start` 以后共用它。
@@ -562,7 +562,7 @@ fn has_agent(nodes: &[FlowNode]) -> bool {
     })
 }
 
-/// `until` 里一个比较和字段类型是否对得上（§ 28.3 `cond`）。
+/// `until` 里一个比较和字段类型是否对得上（§ 29.3 `cond`）。
 fn test_ok(ty: Ty<'_>, op: FlowOp, value: &FlowValue) -> bool {
     match (ty, value) {
         (Ty::Enum(values), FlowValue::Text(s)) => matches!(op, FlowOp::Eq | FlowOp::Ne) && values.contains(s),

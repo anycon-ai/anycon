@@ -1,4 +1,4 @@
-//! 流程定义（`flow.*`，docs/spec/daemon.md § 28.12、§ 28.13）端到端：内置模板、保存 / 读取 / 列出 / 删除、
+//! 流程定义（`flow.*`，docs/spec/daemon.md § 29.12、§ 29.13）端到端：内置模板、保存 / 读取 / 列出 / 删除、
 //! 相同内容的空操作、校验失败的形状、`if_updated_ms`、100 份的上限、`flow.changed`、审计里没有用户内容、谁能写。
 
 use std::time::Duration;

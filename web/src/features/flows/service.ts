@@ -1,4 +1,4 @@
-// 流程的在线数据（docs/spec/daemon.md § 28.12）。待处理只缓存未结束的运行，执行记录按打开的界面读取。
+// 流程的在线数据（docs/spec/daemon.md § 29.12）。待处理只缓存未结束的运行，执行记录按打开的界面读取。
 import { create } from 'zustand'
 import { METHODS, type FlowExec, type FlowGateAnswerParams, type FlowRun, type FlowRunChanged, type FlowRunExec, type FlowRunGetResult, type FlowRunResumeParams, type FlowRunsResult, type FlowStartParams, type FlowStartResult } from '@/protocol'
 import { useNodes } from '@/stores/nodes'

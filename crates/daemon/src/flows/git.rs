@@ -1,4 +1,4 @@
-//! 运行在自己的 worktree 里做的 git 操作（docs/spec/daemon.md § 28.8「提交」「存成引用」「失败和重来」，§ 28.10 `git_state`）。
+//! 运行在自己的 worktree 里做的 git 操作（docs/spec/daemon.md § 29.8「提交」「存成引用」「失败和重来」，§ 29.10 `git_state`）。
 //!
 //! 纯 git：不取锁、不读写库、不碰会话，也不知道执行和运行的状态。调用方（执行器，[`super::exec`]）负责：
 //! - 不在清单锁（`todo_lock`）或任何会话锁里调用：下面的命令最长要跑 60 秒；
@@ -15,7 +15,7 @@
 //! 空目录用 `tempfile::tempdir()` 现建现删，不用 `/tmp` 下固定的路径（别的本机用户能往那里放 hook）。
 //!
 //! 错误只有两类（[`RunGitErrorKind`]）：`Worktree` → 运行暂停 `worktree`；`State` → 运行暂停 `git_state`。
-//! [`RunGitError::detail`] 可能带 git 的 stderr 尾部（用户内容，§ 28.13）：只进 `pause.detail`，不进日志、不进审计；
+//! [`RunGitError::detail`] 可能带 git 的 stderr 尾部（用户内容，§ 29.13）：只进 `pause.detail`，不进日志、不进审计；
 //! 日志只记 `kind`。所以 [`RunGitError`] 的 `Display` 只有种类，不含 `detail`。
 
 use std::path::{Path, PathBuf};
@@ -28,14 +28,14 @@ use crate::store::WorktreeRow;
 use crate::workspace::{LocCheck, Workspace};
 use crate::worktree::{is_hex_oid, verify_full, WtCheck};
 
-/// `add -A` 和 `commit` 各自的超时（§ 28.8「提交」）。
+/// `add -A` 和 `commit` 各自的超时（§ 29.8「提交」）。
 pub const COMMIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// 其余命令（`rev-parse`、`status`、`write-tree`、`commit-tree`、`update-ref`、`reset`、`clean`、`for-each-ref`）的超时。
 /// `reset --hard` / `clean -fd` 在大仓库里也可能慢，和提交用同一个上限。
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(60);
-/// `pause.detail` 里 git 输出的上限（§ 28.8：stderr 的末尾，≤ 2 KiB）。
+/// `pause.detail` 里 git 输出的上限（§ 29.8：stderr 的末尾，≤ 2 KiB）。
 pub const DETAIL_MAX_BYTES: usize = 2048;
-/// 存下来的引用在这下面：`refs/anycon/flows/<运行 id>/<seq>`（§ 28.8「存成引用」）。
+/// 存下来的引用在这下面：`refs/anycon/flows/<运行 id>/<seq>`（§ 29.8「存成引用」）。
 pub const REFS_PREFIX: &str = "refs/anycon/flows";
 /// [`save_ref`] 做出的提交用的固定身份：不依赖仓库有没有配 `user.email`，也不冒用用户的名字。
 pub const SAVE_IDENTITY_NAME: &str = "anycon";
@@ -151,7 +151,7 @@ pub async fn head(git: &Git, d: &RunDir) -> Result<String, RunGitError> {
     Ok(out.text())
 }
 
-/// 动工作区之前先看状态（§ 28.8「提交」第 1 步）：HEAD 是 `refs/heads/<branch>` 这个符号引用（不是游离的 HEAD、不是别的分支），
+/// 动工作区之前先看状态（§ 29.8「提交」第 1 步）：HEAD 是 `refs/heads/<branch>` 这个符号引用（不是游离的 HEAD、不是别的分支），
 /// 并且没有停在中途的合并、rebase（`rebase-merge` / `rebase-apply`）、cherry-pick、revert（看 `git rev-parse --git-path` 给出的
 /// `MERGE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD` 和两个 rebase 目录在不在），索引里也没有没解决的冲突条目（`ls-files -u`：
 /// `stash pop` 冲突不留 `MERGE_HEAD`，提交下去就是把冲突标记提交了）。不满足 → `State`，`detail` 是固定的英文说明。只读。
@@ -219,7 +219,7 @@ async fn status_dirty(git: &Git, d: &RunDir, ignore_submodules: &str) -> Result<
     Ok(!out.stdout.is_empty())
 }
 
-/// `changes = keep` 的提交（§ 28.8「提交」第 2 步）：先 [`check_state`]；有改动就 `add -A` 再
+/// `changes = keep` 的提交（§ 29.8「提交」第 2 步）：先 [`check_state`]；有改动就 `add -A` 再
 /// `commit --no-verify --no-gpg-sign`，提交信息第一行 `anycon: <node> #<seq>`，空一行，正文一行 `Run: <运行 id>`（不含标题、流程名）；
 /// 作者和提交者用仓库自己的配置（没配 `user.email` 时提交失败 → `State`，`detail` 是 stderr 尾部）。`add` 和 `commit` 各自
 /// [`COMMIT_TIMEOUT`]，超时 → `State`。没有改动、或者 `add -A` 之后暂存区和 HEAD 没有差别（比如暂存过又改回去的文件）就不提交，
@@ -250,7 +250,7 @@ pub async fn commit_all(git: &Git, d: &RunDir, node: &str, seq: u64) -> Result<C
     Ok(Committed { sha: head(git, d).await?, created: true })
 }
 
-/// 存成引用（§ 28.8「存成引用」）：把此刻的状态记在 [`run_ref`]`(run, seq)` 上，不动分支、不动工作区、不动真正的暂存区。
+/// 存成引用（§ 29.8「存成引用」）：把此刻的状态记在 [`run_ref`]`(run, seq)` 上，不动分支、不动工作区、不动真正的暂存区。
 ///
 /// - 工作区有改动：用一个临时的 `GIT_INDEX_FILE`（`tempfile` 建在系统临时目录里，用完删掉）。临时索引从真正的索引**拷贝**
 ///   （`rev-parse --git-path index`；没有索引文件时用 `read-tree HEAD`）：拷贝带着文件的 stat 信息，`add -A` 只重新读真正变了的文件，
@@ -342,7 +342,7 @@ pub async fn reset_to(git: &Git, d: &RunDir, sha: &str) -> Result<(), RunGitErro
     Ok(())
 }
 
-/// 丢弃一条执行的改动（§ 28.8「提交」第 3 步 `changes = discard`，以及「失败和重来」里重来之前的恢复）：
+/// 丢弃一条执行的改动（§ 29.8「提交」第 3 步 `changes = discard`，以及「失败和重来」里重来之前的恢复）：
 /// [`check_state`] → 工作区有改动、或者 HEAD 不是 `input_sha` 时 [`save_ref`]`(seq)` → [`reset_to`]`(input_sha)` → 再看一次
 /// 工作区，还有改动（没被跟踪的嵌套仓库、`reset` 碰不到的子模块工作区）→ `State`，不让下一步在残留上开始。这两处检查都用
 /// `--ignore-submodules=none`（子模块里的改动也算，和 [`is_dirty`] 不同），所以只有子模块里有改动时 `discard` 也停下，由人去清理。
@@ -365,7 +365,7 @@ pub async fn discard(git: &Git, d: &RunDir, seq: u64, input_sha: &str) -> Result
     Ok(saved)
 }
 
-/// 删掉一次运行存下的所有引用（`refs/anycon/flows/<运行 id>/` 下的全部，§ 28.8「存成引用」）：`for-each-ref` 列出来，
+/// 删掉一次运行存下的所有引用（`refs/anycon/flows/<运行 id>/` 下的全部，§ 29.8「存成引用」）：`for-each-ref` 列出来，
 /// 逐条 `update-ref -d`（[`Git`] 不接 stdin，不用 `--stdin`）。在项目目录（主仓库）里跑：worktree 目录这时可能已经删掉了。
 /// 返回删掉了几条。
 ///

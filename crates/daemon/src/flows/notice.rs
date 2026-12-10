@@ -1,4 +1,4 @@
-//! 运行停下来等人时的「经过」事件和通知（docs/spec/daemon.md § 28.11）。
+//! 运行停下来等人时的「经过」事件和通知（docs/spec/daemon.md § 29.11）。
 //!
 //! 入参是调度器要写的这次等待本身（[`Wait`]），不是 `FlowRun`：`FlowRun.gate` 是读取时才算出来的（`run_store` 的 `run_with_gate`），
 //! 调度器在事务里手里没有它，靠它判断会漏掉 gate 的等待。
@@ -47,7 +47,7 @@ pub fn needs_push(wait: &Wait) -> bool {
     is_recorded(wait) && !matches!(wait, Wait::Pause(p) if p.reason == FlowPauseReason::TakenOver)
 }
 
-/// 要记进「经过」的 `flow_waiting` 事件（§ 28.11）；不记时 `None`。
+/// 要记进「经过」的 `flow_waiting` 事件（§ 29.11）；不记时 `None`。
 /// `reason` 是 gate 时为 `"gate"`，暂停时是原因的线路名（`FlowPauseReason::as_str`，穷尽匹配，新增的原因编译时就会提醒）。
 /// 调度器在状态写的同一个事务里把它写进「经过」，见模块说明。
 pub fn waiting_event(run_id: &str, wait: &Wait) -> Option<TodoEventData> {

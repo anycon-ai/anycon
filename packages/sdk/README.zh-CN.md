@@ -189,7 +189,7 @@ const status = await used.twin.get({ requester: deviceId })
 
 ## 流程（ADR-79）
 
-`node.flows` 封装流程定义、运行、gate 和节点设置的 RPC。客户端只在 `(await node.info()).capabilities.flow === true` 时显示流程入口。旧节点返回 `unsupported`。见 [daemon.md § 28.12](../../docs/spec/daemon.md#2812-rpc)。
+`node.flows` 封装流程定义、运行、gate 和节点设置的 RPC。客户端只在 `(await node.info()).capabilities.flow === true` 时显示流程入口。旧节点返回 `unsupported`。见 [daemon.md § 29.12](../../docs/spec/daemon.md#2912-rpc)。
 
 ```ts
 if ((await node.info()).capabilities.flow === true) {

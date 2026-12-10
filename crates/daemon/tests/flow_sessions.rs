@@ -1,4 +1,4 @@
-//! 流程运行自己的 worktree 和挂在它上面的会话（docs/spec/daemon.md § 28.7）：名字、落库、幂等、重启、失败清理、
+//! 流程运行自己的 worktree 和挂在它上面的会话（docs/spec/daemon.md § 29.7）：名字、落库、幂等、重启、失败清理、
 //! 被换掉的目录、已经结束的运行，以及 `create_for_flow` 建出来的会话共用同一个 worktree。真实 `git`，不联网。
 
 mod common;
@@ -362,7 +362,7 @@ async fn a_rename_reaches_a_run_worktree_no_session_holds() {
     let mut f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
-    // 运行没结束时项目不能改名（§ 28.11），结束之后才能
+    // 运行没结束时项目不能改名（§ 29.11），结束之后才能
     let _: FlowRun = f.call(methods::FLOW_RUN_CANCEL, json!({ "id": run })).await.unwrap();
     let _: RenamedProject = f.call(methods::WORKSPACE_RENAME, json!({ "from": "proj", "to": "proj2" })).await.unwrap();
     let row = cell.row();

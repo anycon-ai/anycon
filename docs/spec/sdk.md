@@ -178,7 +178,7 @@ await node.discardAttachment(ref)                                         // 传
 
 ### 3.4 TS 流程客户端
 
-`Node.flows` 封装 [daemon.md § 28.12](daemon.md#2812-rpc) 的 RPC。客户端在 `(await node.info()).capabilities.flow === true` 时显示入口。旧节点答 `unsupported`，SDK 透传 RPC 结果和错误。
+`Node.flows` 封装 [daemon.md § 29.12](daemon.md#2912-rpc) 的 RPC。客户端在 `(await node.info()).capabilities.flow === true` 时显示入口。旧节点答 `unsupported`，SDK 透传 RPC 结果和错误。
 
 | 操作 | 方法 |
 |---|---|

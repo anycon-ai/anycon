@@ -1,4 +1,4 @@
-//! 运行的 worktree 上的 git 辅助（docs/spec/daemon.md § 28.8、§ 28.10）：真实的 `ensure_run_worktree`、真实 `git`，不联网。
+//! 运行的 worktree 上的 git 辅助（docs/spec/daemon.md § 29.8、§ 29.10）：真实的 `ensure_run_worktree`、真实 `git`，不联网。
 //! 逐条命令的行为在 `flows/git.rs` 的单元测试里；这里测和 worktree 记录、目录复核、移除相关的部分。
 
 mod common;

@@ -590,7 +590,7 @@ export type ActivityState = "none" | "retrying" | "compacting";
  */
 export type MessageDeliveryState = "uncertain";
 /**
- * 流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 28.2）。
+ * 流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 29.2）。
  * `Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
@@ -675,12 +675,12 @@ export type FlowNode =
       kind: "unknown";
     };
 /**
- * `agent` 步骤的文件改动去留（§ 28.2 `changes`）。
+ * `agent` 步骤的文件改动去留（§ 29.2 `changes`）。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowChanges = "keep" | "discard" | "unknown";
 /**
- * `agent` 步骤的一个输出字段的类型，`type` 是标签（§ 28.2 `FlowOutput`）。
+ * `agent` 步骤的一个输出字段的类型，`type` 是标签（§ 29.2 `FlowOutput`）。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowOutput =
@@ -704,12 +704,12 @@ export type FlowOutput =
       type: "unknown";
     };
 /**
- * `gate` 的形式（§ 28.2）。
+ * `gate` 的形式（§ 29.2）。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowGateForm = "confirm" | "review" | "unknown";
 /**
- * 比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 28.3 `cond`）。
+ * 比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 29.3 `cond`）。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowOp = ("eq" | "ne" | "lt" | "le" | "gt" | "ge") | "unknown";
@@ -718,7 +718,7 @@ export type FlowOp = ("eq" | "ne" | "lt" | "le" | "gt" | "ge") | "unknown";
  */
 export type FlowValue = string | number;
 /**
- * 问题代码（§ 28.3 的两张表）。
+ * 问题代码（§ 29.3 的两张表）。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowIssueCode =
@@ -743,21 +743,21 @@ export type FlowIssueCode =
  */
 export type TodoSourceKind = "device" | "local" | "agent" | "twin" | "repeat" | "unknown";
 /**
- * `FlowExec.status`（§ 28.5）。
+ * `FlowExec.status`（§ 29.5）。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowExecStatus = "running" | "waiting" | "ok" | "failed" | "unknown";
 /**
- * 人对 gate 的决定（§ 28.9）。
+ * 人对 gate 的决定（§ 29.9）。
  */
 export type FlowGateDecision = "approve" | "stop";
 /**
- * `status = running` 但此刻没在往下走的原因（§ 28.7）；算出来的，不存。
+ * `status = running` 但此刻没在往下走的原因（§ 29.7）；算出来的，不存。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowHold = "node_paused" | "capacity" | "unknown";
 /**
- * 运行暂停的原因（§ 28.10）。
+ * 运行暂停的原因（§ 29.10）。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowPauseReason =
@@ -776,7 +776,7 @@ export type FlowPauseReason =
   | "worktree"
   | "unknown";
 /**
- * `FlowRun.status`（§ 28.5）。
+ * `FlowRun.status`（§ 29.5）。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowRunStatus = "running" | "waiting" | "paused" | "done" | "cancelled" | "unknown";
@@ -790,11 +790,11 @@ export type WorktreeState = "creating" | "active" | "kept" | "removed" | "missin
  */
 export type FlowRunOutcome = "unknown" | "done" | "cancelled";
 /**
- * 恢复时可以清掉的上限（§ 28.10）。
+ * 恢复时可以清掉的上限（§ 29.10）。
  */
 export type FlowClearLimit = "deadline_ms";
 /**
- * 人在循环暂停时的选择（§ 28.10）。
+ * 人在循环暂停时的选择（§ 29.10）。
  */
 export type FlowLoopDecision = "again" | "proceed";
 /**
@@ -2298,7 +2298,7 @@ export interface TaskUsage {
   total_tokens?: number | null;
 }
 /**
- * 一份流程定义（§ 28.2）。
+ * 一份流程定义（§ 29.2）。
  */
 export interface Flow {
   /**
@@ -2306,11 +2306,11 @@ export interface Flow {
    */
   body: FlowNode[];
   /**
-   * daemon 算的（§ 28.3），请求里带了也忽略。
+   * daemon 算的（§ 29.3），请求里带了也忽略。
    */
   bounds?: FlowBounds;
   /**
-   * 内置模板，只读（§ 28.4）。
+   * 内置模板，只读（§ 29.4）。
    */
   builtin?: boolean;
   created_ms?: number;
@@ -2344,7 +2344,7 @@ export interface Flow {
   warnings?: FlowIssue[];
 }
 /**
- * `agent` 步骤引用的一个上游输出（§ 28.2 `FlowInput`）。
+ * `agent` 步骤引用的一个上游输出（§ 29.2 `FlowInput`）。
  */
 export interface FlowInput {
   /**
@@ -2354,14 +2354,14 @@ export interface FlowInput {
   ref: FlowRef;
 }
 /**
- * 某一步的某个输出字段（§ 28.2 `FlowRef`）。
+ * 某一步的某个输出字段（§ 29.2 `FlowRef`）。
  */
 export interface FlowRef {
   field: string;
   step: string;
 }
 /**
- * `loop.until` 的条件：`all` 里 1–4 个比较全部成立才成立（§ 28.2）。
+ * `loop.until` 的条件：`all` 里 1–4 个比较全部成立才成立（§ 29.2）。
  */
 export interface FlowCond {
   all: FlowTest[];
@@ -2375,7 +2375,7 @@ export interface FlowTest {
   value: FlowValue;
 }
 /**
- * 最坏情形的上界（§ 28.3）。
+ * 最坏情形的上界（§ 29.3）。
  */
 export interface FlowBounds {
   /**
@@ -2388,7 +2388,7 @@ export interface FlowBounds {
   max_parallel: number;
 }
 /**
- * 校验出的一个问题（§ 28.3）。`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有）。
+ * 校验出的一个问题（§ 29.3）。`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有）。
  */
 export interface FlowIssue {
   code: FlowIssueCode;
@@ -2399,7 +2399,7 @@ export interface FlowIssue {
   node?: string | null;
 }
 /**
- * 一个角色（§ 28.2 `FlowRole`）。所有字段都可省。
+ * 一个角色（§ 29.2 `FlowRole`）。所有字段都可省。
  */
 export interface FlowRole {
   /**
@@ -2420,13 +2420,13 @@ export interface FlowRole {
   mode?: string | null;
   model?: string | null;
   /**
-   * 不推送（§ 28.6）。
+   * 不推送（§ 29.6）。
    */
   no_push?: boolean | null;
   thinking?: string | null;
 }
 /**
- * 一次执行外面的一层：一个 `loop` 的轮次或一个 `map` 的条目序号（§ 28.5 `FlowExec.at`）。
+ * 一次执行外面的一层：一个 `loop` 的轮次或一个 `map` 的条目序号（§ 29.5 `FlowExec.at`）。
  */
 export interface FlowAt {
   /**
@@ -2450,7 +2450,7 @@ export interface FlowChanged {
   id: string;
 }
 /**
- * `flow.list` 的一项（docs/spec/daemon.md § 28.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。
+ * `flow.list` 的一项（docs/spec/daemon.md § 29.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。
  */
 export interface FlowSummary {
   bounds: FlowBounds;
@@ -2480,7 +2480,7 @@ export interface FlowRoleSummary {
   label?: string | null;
 }
 /**
- * 节点上流程的设置（§ 28.10）。
+ * 节点上流程的设置（§ 29.10）。
  */
 export interface FlowConfig {
   /**
@@ -2528,7 +2528,7 @@ export interface FlowConfigSetParams {
   paused?: boolean | null;
 }
 /**
- * 一步的一次执行（§ 28.5）。
+ * 一步的一次执行（§ 29.5）。
  *
  * `at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，
  * 但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
@@ -2594,13 +2594,13 @@ export interface TodoActor {
   kind: TodoSourceKind;
 }
 /**
- * 执行失败的原因（§ 28.5）。
+ * 执行失败的原因（§ 29.5）。
  */
 export interface FlowExecError {
   code: string;
 }
 /**
- * agent 最后一段话的开头（§ 28.5）。agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
+ * agent 最后一段话的开头（§ 29.5）。agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
  */
 export interface FlowReport {
   /**
@@ -2610,7 +2610,7 @@ export interface FlowReport {
   truncated: boolean;
 }
 /**
- * 答复正在等人的 gate（§ 28.9）。
+ * 答复正在等人的 gate（§ 29.9）。
  */
 export interface FlowGateAnswerParams {
   approved?: unknown[] | null;
@@ -2619,7 +2619,7 @@ export interface FlowGateAnswerParams {
   seq: number;
 }
 /**
- * `FlowRun.gate`：`status = waiting` 时有（§ 28.9）。
+ * `FlowRun.gate`：`status = waiting` 时有（§ 29.9）。
  */
 export interface FlowGateWait {
   form: FlowGateForm;
@@ -2636,7 +2636,7 @@ export interface FlowIdParams {
   id: string;
 }
 /**
- * 运行的上限，只由人在开始和恢复时给（§ 28.10）。
+ * 运行的上限，只由人在开始和恢复时给（§ 29.10）。
  */
 export interface FlowLimits {
   /**
@@ -2655,7 +2655,7 @@ export interface FlowListResult {
   flows: FlowSummary[];
 }
 /**
- * `FlowRun.pause`：`status = paused` 时有（§ 28.10）。
+ * `FlowRun.pause`：`status = paused` 时有（§ 29.10）。
  */
 export interface FlowPause {
   /**
@@ -2684,7 +2684,7 @@ export interface FlowPutParams {
   if_updated_ms?: number | null;
 }
 /**
- * 一次流程运行（§ 28.5）。
+ * 一次流程运行（§ 29.5）。
  */
 export interface FlowRun {
   /**
@@ -2726,7 +2726,7 @@ export interface FlowRun {
   worktree?: SessionWorktree | null;
 }
 /**
- * 开始时解析好的角色（§ 28.5 `FlowRun.roles`）。
+ * 开始时解析好的角色（§ 29.5 `FlowRun.roles`）。
  */
 export interface FlowRunRole {
   agent: string;
@@ -2769,7 +2769,7 @@ export interface FlowRunChanged {
   run: FlowRun;
 }
 /**
- * `flow.run_exec` 通知（§ 28.12）：一次运行多了一条执行，或者一条执行变了（开了会话、结束了、`gate` 被答复）。
+ * `flow.run_exec` 通知（§ 29.12）：一次运行多了一条执行，或者一条执行变了（开了会话、结束了、`gate` 被答复）。
  * `exec` 是这条执行此刻的全部内容，客户端按 `(run_id, exec.seq)` 整条替换。和 `flow.run_changed` 一样发给所有在线客户端，
  * Twin 设备收不到。`exec` 的 `outputs`、`report`、`draft` 是 agent 写的内容，客户端按不可信内容渲染。
  */
@@ -2803,7 +2803,7 @@ export interface FlowRunIdParams {
   id: string;
 }
 /**
- * 恢复一次暂停的运行（§ 28.10）。
+ * 恢复一次暂停的运行（§ 29.10）。
  */
 export interface FlowRunResumeParams {
   clear?: FlowClearLimit[];
@@ -2812,7 +2812,7 @@ export interface FlowRunResumeParams {
   loop?: FlowLoopDecision | null;
 }
 /**
- * 开始和恢复运行时给出的上限（§ 28.10）：恢复时省略的字段保持原值。
+ * 开始和恢复运行时给出的上限（§ 29.10）：恢复时省略的字段保持原值。
  */
 export interface FlowStartLimits {
   /**
@@ -2850,7 +2850,7 @@ export interface FlowRunsResult {
   runs: FlowRun[];
 }
 /**
- * `flow.start` 的参数（§ 28.6）。
+ * `flow.start` 的参数（§ 29.6）。
  */
 export interface FlowStartParams {
   /**
@@ -2922,7 +2922,7 @@ export interface Todo {
    */
   repeat?: TodoRepeat | null;
   /**
-   * 这一项上开始过的流程运行的 id（`flow.start`，docs/spec/daemon.md § 28.11），按先后，最多 20 个。旧 daemon 没有这个字段，按空读。
+   * 这一项上开始过的流程运行的 id（`flow.start`，docs/spec/daemon.md § 29.11），按先后，最多 20 个。旧 daemon 没有这个字段，按空读。
    * 运行派出的会话不进 `sessions`。
    */
   runs?: string[];
@@ -3358,7 +3358,7 @@ export interface NodeCapabilities {
    */
   file_attachments?: boolean;
   /**
-   * 支持流程的定义、运行和人的控制（docs/spec/daemon.md § 28）。旧 daemon 没有这个字段，读作 false。
+   * 支持流程的定义、运行和人的控制（docs/spec/daemon.md § 29）。旧 daemon 没有这个字段，读作 false。
    */
   flow?: boolean;
   fs: boolean;
@@ -4929,7 +4929,7 @@ export interface SessionSummary {
   background_tasks?: number;
   created_at_ms: number;
   /**
-   * 会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 28）。只在创建时写，之后不变；只是标识，不含任何内容。
+   * 会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 29）。只在创建时写，之后不变；只是标识，不含任何内容。
    */
   flow_run?: SessionFlowRun | null;
   /**

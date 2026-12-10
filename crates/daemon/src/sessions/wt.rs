@@ -105,7 +105,7 @@ impl MissingWhy {
 
 fn worktree_missing_error(wt: &WorktreeRow, why: &MissingWhy) -> RpcError {
     match why {
-        // 运行的 worktree 不由会话重建（docs/spec/daemon.md § 28.8）：别让人「再发一次消息」
+        // 运行的 worktree 不由会话重建（docs/spec/daemon.md § 29.8）：别让人「再发一次消息」
         MissingWhy::Gone if wt.run_id.is_some() => err_reason(
             ErrorCode::NotFound,
             "the directory of this flow run's worktree no longer exists, and a flow run's worktree is never recreated \
@@ -1761,7 +1761,7 @@ impl Sessions {
             if st.deleted || st.row.archived || st.turn.is_some() || busy || st.wt_busy().is_some() {
                 continue;
             }
-            // 运行里的会话：worktree 归运行，会话也不由 PR 状态归档（§ 28.11）
+            // 运行里的会话：worktree 归运行，会话也不由 PR 状态归档（§ 29.11）
             if st.row.flow_run.is_some() {
                 continue;
             }

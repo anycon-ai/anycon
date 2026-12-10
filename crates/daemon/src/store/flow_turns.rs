@@ -1,4 +1,4 @@
-//! 流程收尾读会话的 turn 和事件（docs/spec/daemon.md § 28.8「收尾」「取输出」）：一个会话最近的几轮、一轮里最后一个文字块的末尾、
+//! 流程收尾读会话的 turn 和事件（docs/spec/daemon.md § 29.8「收尾」「取输出」）：一个会话最近的几轮、一轮里最后一个文字块的末尾、
 //! 一轮里最后一个 `error` 事件。只读；读出来的文字是会话内容：不进日志、不进审计。
 
 use anycon_protocol::TurnDoneReason;
@@ -58,7 +58,7 @@ fn tail_at_boundary(s: &str, max: usize) -> &str {
 }
 
 impl Store {
-    /// 最近一轮由消息开启的 turn 以及其开启者；agent 自开的轮次不改变进程的归属（docs/spec/daemon.md § 28.10）。
+    /// 最近一轮由消息开启的 turn 以及其开启者；agent 自开的轮次不改变进程的归属（docs/spec/daemon.md § 29.10）。
     /// 内层为 `None` 表示找到了 turn 但没有找到消息，不能据此认定进程属于运行。
     pub async fn latest_turn_opener(&self, session_id: &str) -> Result<Option<Option<String>>> {
         let opener = sqlx::query_scalar(

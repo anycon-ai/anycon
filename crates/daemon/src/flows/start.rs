@@ -1,6 +1,6 @@
-//! 开始一次流程运行（`flow.start`，docs/spec/daemon.md § 28.6）。
+//! 开始一次流程运行（`flow.start`，docs/spec/daemon.md § 29.6）。
 //!
-//! 校验按 § 28.6 编号的顺序，第一个不过的返回；通过之后在清单的锁里、同一个事务里写运行、清单项的修改和「经过」。
+//! 校验按 § 29.6 编号的顺序，第一个不过的返回；通过之后在清单的锁里、同一个事务里写运行、清单项的修改和「经过」。
 //! 这一步只记下运行：不建 worktree、不开会话、不调度，运行停在 `running`，之后的调度再接手。
 //! 流程的名字、标题和提示是用户内容：不进日志，不进审计，也不放进错误消息。
 
@@ -283,7 +283,7 @@ async fn load_flow(c: &Ctx, id: &str) -> RpcResult<Flow> {
     row.parse().ok_or_else(|| RpcError::new(ErrorCode::Internal, "the stored flow cannot be read"))
 }
 
-/// 解析每个角色（§ 28.6「角色的解析」）：按名字的字节序，`differ_from` 指向的角色先解析。
+/// 解析每个角色（§ 29.6「角色的解析」）：按名字的字节序，`differ_from` 指向的角色先解析。
 pub(crate) fn resolve_roles(
     c: &Ctx,
     flow: &Flow,
@@ -429,7 +429,7 @@ fn resolve_one(
     Ok(())
 }
 
-/// 没指定 agent 的角色选哪个（§ 28.6）：`other` 是 `differ_from` 指向的角色已经解析出的 agent。有它就取第一个和它不同的 ready agent，
+/// 没指定 agent 的角色选哪个（§ 29.6）：`other` 是 `differ_from` 指向的角色已经解析出的 agent。有它就取第一个和它不同的 ready agent，
 /// 没有不同的就用同一个；没有 `differ_from` 就取第一个 ready 的。`ready` 已按 id 排序。
 pub(crate) fn pick_agent(ready: &[String], other: Option<&str>) -> Option<String> {
     match other {

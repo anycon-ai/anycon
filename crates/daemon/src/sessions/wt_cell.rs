@@ -4,7 +4,7 @@
 //! 目录丢了，所有会话的摘要都是 `missing`；一个会话在同步 base，别的会话的 `send` 也被挡住。
 //! 普通会话各有各的 worktree 行，每个行只有一个会话持有它，行为和「每个会话自己一份」完全一样。
 //!
-//! 运行的 worktree 还有「一个 turn」的队列（`turn_owner` / `waiters`，docs/spec/daemon.md § 28.11）：同一时刻只有一个会话拥有
+//! 运行的 worktree 还有「一个 turn」的队列（`turn_owner` / `waiters`，docs/spec/daemon.md § 29.11）：同一时刻只有一个会话拥有
 //! worktree 的 turn，别的排队。所有者不再要它时，如果它的 agent 进程还在关闭，worktree 先进入**排空**状态
 //! （`draining` 计数）：排空期间不交给下一个会话、也不让 daemon 自己做 git 操作，等进程确认关完（[`WtCell::drain_done`]）才交接，
 //! 免得新的一步在改文件、旧进程还在写。
@@ -25,7 +25,7 @@ const PRUNE_THRESHOLD: usize = 64;
 struct WtInner {
     row: WorktreeRow,
     busy: Option<WtBusy>,
-    /// 现在拥有这个 worktree 的「一个 turn」的会话（只有运行的 worktree 用，daemon.md § 28.11）：从拿到所有权到 turn 结束。
+    /// 现在拥有这个 worktree 的「一个 turn」的会话（只有运行的 worktree 用，daemon.md § 29.11）：从拿到所有权到 turn 结束。
     turn_owner: Option<String>,
     /// 等着这个 worktree 的会话，先到先得。只在内存里：重启之后是空的，会话走各自的恢复路径。
     waiters: VecDeque<String>,

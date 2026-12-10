@@ -1,4 +1,4 @@
-//! 流程执行器（docs/spec/daemon.md § 28.7–§ 28.11）：真调度器、真 `git`、假 agent 的编排器（`FakeAdapter::set_responder`）。
+//! 流程执行器（docs/spec/daemon.md § 29.7–§ 29.11）：真调度器、真 `git`、假 agent 的编排器（`FakeAdapter::set_responder`）。
 //! 步骤用 `flow.put` 存的小流程，或者 `builtin:plan-build-review`；不联网。
 
 mod common;
@@ -808,7 +808,7 @@ async fn cancelling_mid_step_retires_the_process_and_commits_nothing() {
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
     r.wait_turn_open(&sid).await;
-    // 取消的时候工作区里有没提交的改动：不提交、不存引用、也不清掉（§ 28.10：已经做的改动留在分支的 worktree 里）
+    // 取消的时候工作区里有没提交的改动：不提交、不存引用、也不清掉（§ 29.10：已经做的改动留在分支的 worktree 里）
     let (dir0, _) = r.wt(&run).await;
     std::fs::write(dir0.join("dirty.txt"), "uncommitted").unwrap();
     let mut c = r.td().local_cli_client();

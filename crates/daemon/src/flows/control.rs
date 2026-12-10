@@ -1,4 +1,4 @@
-//! 人暂停、恢复、答复 gate 和接手会话，以及限额到点恢复（docs/spec/daemon.md § 28.8–§ 28.12）。
+//! 人暂停、恢复、答复 gate 和接手会话，以及限额到点恢复（docs/spec/daemon.md § 29.8–§ 29.12）。
 //! 清单锁排定运行写入的顺序；「经过」与状态一起写，提交之后才通知。
 
 use anycon_protocol::*;
@@ -41,7 +41,7 @@ fn publish(c: &Ctx, run: &FlowRun, event: Option<TodoEvent>) {
     c.sessions.flow_signal().capacity_changed();
 }
 
-/// 人暂停正在进行的运行；会话里的 turn 照常跑完（§ 28.10）。
+/// 人暂停正在进行的运行；会话里的 turn 照常跑完（§ 29.10）。
 pub async fn run_pause(c: &Ctx, caller: &Caller, p: FlowRunIdParams) -> Result<FlowRun> {
     human(caller)?;
     check_run_id(&p.id)?;
@@ -64,7 +64,7 @@ pub async fn run_pause(c: &Ctx, caller: &Caller, p: FlowRunIdParams) -> Result<F
     stopped.ok_or_else(|| invalid("id", "not_running", "the flow run is not running"))
 }
 
-/// 人恢复暂停的运行（§ 28.10）。
+/// 人恢复暂停的运行（§ 29.10）。
 pub async fn run_resume(c: &Ctx, caller: &Caller, p: FlowRunResumeParams) -> Result<FlowRun> {
     human(caller)?;
     check_run_id(&p.id)?;
@@ -75,7 +75,7 @@ pub async fn run_resume(c: &Ctx, caller: &Caller, p: FlowRunResumeParams) -> Res
         .ok_or_else(|| invalid("id", "not_paused", "the flow run is not paused"))
 }
 
-/// 调度器的定时和人的写在同一把锁里排队。只恢复这次定时对应的限额暂停（§ 28.8）。
+/// 调度器的定时和人的写在同一把锁里排队。只恢复这次定时对应的限额暂停（§ 29.8）。
 pub(super) async fn resume_due(c: &Ctx, seen: &FlowRun) -> Result<bool> {
     let _lock = c.store.todo_lock().lock().await;
     let Some(run) = c.store.flow_run_get(&seen.id).await.map_err(internal)? else { return Ok(false) };
@@ -93,7 +93,7 @@ pub(super) async fn resume_due(c: &Ctx, seen: &FlowRun) -> Result<bool> {
     Ok(resume_locked(c, run, None).await?.is_some())
 }
 
-/// 调用方持清单锁。定时恢复没有人作操作者，所以不记 `flow_resumed`（§ 28.11）。
+/// 调用方持清单锁。定时恢复没有人作操作者，所以不记 `flow_resumed`（§ 29.11）。
 async fn resume_locked(
     c: &Ctx,
     mut run: FlowRun,
@@ -237,7 +237,7 @@ fn not_waiting() -> RpcError {
     invalid("seq", "not_waiting", "the flow run is not waiting on that gate")
 }
 
-/// 放行 gate，或者停止运行（§ 28.9）。答复与执行、运行和「经过」一起提交。
+/// 放行 gate，或者停止运行（§ 29.9）。答复与执行、运行和「经过」一起提交。
 pub async fn gate_answer(c: &Ctx, caller: &Caller, p: FlowGateAnswerParams) -> Result<FlowRun> {
     human(caller)?;
     crate::todos::check_id(&p.run_id)
@@ -321,7 +321,7 @@ fn valid_approved(items: &[Value], declaration: Option<&FlowOutput>) -> bool {
         })
 }
 
-/// 人成功发送消息后接手当前执行（§ 28.8）。会话锁已经放开。调度器自己的 send 可能持着清单锁，必须先返回。
+/// 人成功发送消息后接手当前执行（§ 29.8）。会话锁已经放开。调度器自己的 send 可能持着清单锁，必须先返回。
 pub async fn taken_over(c: &Ctx, caller: &Caller, sid: &str) -> Result<()> {
     if caller.is_flow() || caller.is_twin() || caller.is_twin_device() {
         return Ok(());

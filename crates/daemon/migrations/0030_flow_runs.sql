@@ -1,4 +1,4 @@
--- 流程运行（docs/spec/daemon.md § 28.13）。`definition`、`flow_execs.outputs / draft / report` 是用户内容或会话内容，
+-- 流程运行（docs/spec/daemon.md § 29.13）。`definition`、`flow_execs.outputs / draft / report` 是用户内容或会话内容，
 -- 不进日志，不进审计。运行和它的执行记录跟着清单项：删这一项时一起删。
 CREATE TABLE flow_runs (
     id            TEXT PRIMARY KEY,

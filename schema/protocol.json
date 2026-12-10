@@ -3198,7 +3198,7 @@
       "type": "string"
     },
     "Flow": {
-      "description": "一份流程定义（§ 28.2）。",
+      "description": "一份流程定义（§ 29.2）。",
       "properties": {
         "body": {
           "description": "从上到下顺序执行，至少一个。",
@@ -3217,11 +3217,11 @@
             "max_dispatches": 0,
             "max_parallel": 0
           },
-          "description": "daemon 算的（§ 28.3），请求里带了也忽略。"
+          "description": "daemon 算的（§ 29.3），请求里带了也忽略。"
         },
         "builtin": {
           "default": false,
-          "description": "内置模板，只读（§ 28.4）。",
+          "description": "内置模板，只读（§ 29.4）。",
           "type": "boolean"
         },
         "created_ms": {
@@ -3282,7 +3282,7 @@
       "type": "object"
     },
     "FlowAt": {
-      "description": "一次执行外面的一层：一个 `loop` 的轮次或一个 `map` 的条目序号（§ 28.5 `FlowExec.at`）。",
+      "description": "一次执行外面的一层：一个 `loop` 的轮次或一个 `map` 的条目序号（§ 29.5 `FlowExec.at`）。",
       "properties": {
         "index": {
           "description": "从 1 起。",
@@ -3302,7 +3302,7 @@
       "type": "object"
     },
     "FlowBounds": {
-      "description": "最坏情形的上界（§ 28.3）。",
+      "description": "最坏情形的上界（§ 29.3）。",
       "properties": {
         "max_dispatches": {
           "description": "最坏派发次数。",
@@ -3351,7 +3351,7 @@
       "type": "object"
     },
     "FlowChanges": {
-      "description": "`agent` 步骤的文件改动去留（§ 28.2 `changes`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`agent` 步骤的文件改动去留（§ 29.2 `changes`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "const": "keep",
@@ -3371,14 +3371,14 @@
       ]
     },
     "FlowClearLimit": {
-      "description": "恢复时可以清掉的上限（§ 28.10）。",
+      "description": "恢复时可以清掉的上限（§ 29.10）。",
       "enum": [
         "deadline_ms"
       ],
       "type": "string"
     },
     "FlowCond": {
-      "description": "`loop.until` 的条件：`all` 里 1–4 个比较全部成立才成立（§ 28.2）。",
+      "description": "`loop.until` 的条件：`all` 里 1–4 个比较全部成立才成立（§ 29.2）。",
       "properties": {
         "all": {
           "items": {
@@ -3393,7 +3393,7 @@
       "type": "object"
     },
     "FlowConfig": {
-      "description": "节点上流程的设置（§ 28.10）。",
+      "description": "节点上流程的设置（§ 29.10）。",
       "properties": {
         "daily_dispatches": {
           "description": "每个本地日所有运行合计最多派发几次，1–1000。",
@@ -3483,7 +3483,7 @@
       "type": "object"
     },
     "FlowExec": {
-      "description": "一步的一次执行（§ 28.5）。\n\n`at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，\n但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。",
+      "description": "一步的一次执行（§ 29.5）。\n\n`at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，\n但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。",
       "properties": {
         "at": {
           "items": {
@@ -3605,7 +3605,7 @@
       "type": "object"
     },
     "FlowExecError": {
-      "description": "执行失败的原因（§ 28.5）。",
+      "description": "执行失败的原因（§ 29.5）。",
       "properties": {
         "code": {
           "type": "string"
@@ -3617,7 +3617,7 @@
       "type": "object"
     },
     "FlowExecStatus": {
-      "description": "`FlowExec.status`（§ 28.5）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`FlowExec.status`（§ 29.5）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "const": "running",
@@ -3647,7 +3647,7 @@
       ]
     },
     "FlowGateAnswerParams": {
-      "description": "答复正在等人的 gate（§ 28.9）。",
+      "description": "答复正在等人的 gate（§ 29.9）。",
       "properties": {
         "approved": {
           "items": {
@@ -3678,7 +3678,7 @@
       "type": "object"
     },
     "FlowGateDecision": {
-      "description": "人对 gate 的决定（§ 28.9）。",
+      "description": "人对 gate 的决定（§ 29.9）。",
       "enum": [
         "approve",
         "stop"
@@ -3686,7 +3686,7 @@
       "type": "string"
     },
     "FlowGateForm": {
-      "description": "`gate` 的形式（§ 28.2）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`gate` 的形式（§ 29.2）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "const": "confirm",
@@ -3706,7 +3706,7 @@
       ]
     },
     "FlowGateWait": {
-      "description": "`FlowRun.gate`：`status = waiting` 时有（§ 28.9）。",
+      "description": "`FlowRun.gate`：`status = waiting` 时有（§ 29.9）。",
       "properties": {
         "form": {
           "$ref": "#/definitions/FlowGateForm"
@@ -3729,7 +3729,7 @@
       "type": "object"
     },
     "FlowHold": {
-      "description": "`status = running` 但此刻没在往下走的原因（§ 28.7）；算出来的，不存。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`status = running` 但此刻没在往下走的原因（§ 29.7）；算出来的，不存。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "const": "node_paused",
@@ -3761,7 +3761,7 @@
       "type": "object"
     },
     "FlowInput": {
-      "description": "`agent` 步骤引用的一个上游输出（§ 28.2 `FlowInput`）。",
+      "description": "`agent` 步骤引用的一个上游输出（§ 29.2 `FlowInput`）。",
       "properties": {
         "label": {
           "description": "消息里这一段的标题，1–60 个码点；缺省用被引用步骤的 title，再没有用它的 id。",
@@ -3780,7 +3780,7 @@
       "type": "object"
     },
     "FlowIssue": {
-      "description": "校验出的一个问题（§ 28.3）。`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有）。",
+      "description": "校验出的一个问题（§ 29.3）。`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有）。",
       "properties": {
         "code": {
           "$ref": "#/definitions/FlowIssueCode"
@@ -3805,7 +3805,7 @@
       "type": "object"
     },
     "FlowIssueCode": {
-      "description": "问题代码（§ 28.3 的两张表）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "问题代码（§ 29.3 的两张表）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "enum": [
@@ -3837,7 +3837,7 @@
       ]
     },
     "FlowLimits": {
-      "description": "运行的上限，只由人在开始和恢复时给（§ 28.10）。",
+      "description": "运行的上限，只由人在开始和恢复时给（§ 29.10）。",
       "properties": {
         "deadline_ms": {
           "description": "过了这个时间不再启动新的一步。",
@@ -3876,7 +3876,7 @@
       "type": "object"
     },
     "FlowLoopDecision": {
-      "description": "人在循环暂停时的选择（§ 28.10）。",
+      "description": "人在循环暂停时的选择（§ 29.10）。",
       "enum": [
         "again",
         "proceed"
@@ -3884,7 +3884,7 @@
       "type": "string"
     },
     "FlowNode": {
-      "description": "流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 28.2）。\n`Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 29.2）。\n`Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "description": "派一个 agent 做一件事。",
@@ -4097,7 +4097,7 @@
       ]
     },
     "FlowOp": {
-      "description": "比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 28.3 `cond`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 29.3 `cond`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "enum": [
@@ -4118,7 +4118,7 @@
       ]
     },
     "FlowOutput": {
-      "description": "`agent` 步骤的一个输出字段的类型，`type` 是标签（§ 28.2 `FlowOutput`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`agent` 步骤的一个输出字段的类型，`type` 是标签（§ 29.2 `FlowOutput`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "description": "2–8 个取值，各匹配 `[a-z0-9_]{1,32}`。",
@@ -4216,7 +4216,7 @@
       ]
     },
     "FlowPause": {
-      "description": "`FlowRun.pause`：`status = paused` 时有（§ 28.10）。",
+      "description": "`FlowRun.pause`：`status = paused` 时有（§ 29.10）。",
       "properties": {
         "detail": {
           "description": "附加信息，如最近一次的错误码。",
@@ -4260,7 +4260,7 @@
       "type": "object"
     },
     "FlowPauseReason": {
-      "description": "运行暂停的原因（§ 28.10）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "运行暂停的原因（§ 29.10）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "const": "user",
@@ -4355,7 +4355,7 @@
       "type": "object"
     },
     "FlowRef": {
-      "description": "某一步的某个输出字段（§ 28.2 `FlowRef`）。",
+      "description": "某一步的某个输出字段（§ 29.2 `FlowRef`）。",
       "properties": {
         "field": {
           "type": "string"
@@ -4371,7 +4371,7 @@
       "type": "object"
     },
     "FlowReport": {
-      "description": "agent 最后一段话的开头（§ 28.5）。agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。",
+      "description": "agent 最后一段话的开头（§ 29.5）。agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。",
       "properties": {
         "text": {
           "description": "≤ 4 KiB。",
@@ -4388,7 +4388,7 @@
       "type": "object"
     },
     "FlowRole": {
-      "description": "一个角色（§ 28.2 `FlowRole`）。所有字段都可省。",
+      "description": "一个角色（§ 29.2 `FlowRole`）。所有字段都可省。",
       "properties": {
         "agent": {
           "description": "agent id。",
@@ -4425,7 +4425,7 @@
           ]
         },
         "no_push": {
-          "description": "不推送（§ 28.6）。",
+          "description": "不推送（§ 29.6）。",
           "type": [
             "boolean",
             "null"
@@ -4453,7 +4453,7 @@
       "type": "object"
     },
     "FlowRun": {
-      "description": "一次流程运行（§ 28.5）。",
+      "description": "一次流程运行（§ 29.5）。",
       "properties": {
         "dispatches": {
           "description": "已经派发了几次。",
@@ -4584,7 +4584,7 @@
       "type": "object"
     },
     "FlowRunExec": {
-      "description": "`flow.run_exec` 通知（§ 28.12）：一次运行多了一条执行，或者一条执行变了（开了会话、结束了、`gate` 被答复）。\n`exec` 是这条执行此刻的全部内容，客户端按 `(run_id, exec.seq)` 整条替换。和 `flow.run_changed` 一样发给所有在线客户端，\nTwin 设备收不到。`exec` 的 `outputs`、`report`、`draft` 是 agent 写的内容，客户端按不可信内容渲染。",
+      "description": "`flow.run_exec` 通知（§ 29.12）：一次运行多了一条执行，或者一条执行变了（开了会话、结束了、`gate` 被答复）。\n`exec` 是这条执行此刻的全部内容，客户端按 `(run_id, exec.seq)` 整条替换。和 `flow.run_changed` 一样发给所有在线客户端，\nTwin 设备收不到。`exec` 的 `outputs`、`report`、`draft` 是 agent 写的内容，客户端按不可信内容渲染。",
       "properties": {
         "exec": {
           "$ref": "#/definitions/FlowExec"
@@ -4681,7 +4681,7 @@
       ]
     },
     "FlowRunResumeParams": {
-      "description": "恢复一次暂停的运行（§ 28.10）。",
+      "description": "恢复一次暂停的运行（§ 29.10）。",
       "properties": {
         "clear": {
           "items": {
@@ -4719,7 +4719,7 @@
       "type": "object"
     },
     "FlowRunRole": {
-      "description": "开始时解析好的角色（§ 28.5 `FlowRun.roles`）。",
+      "description": "开始时解析好的角色（§ 29.5 `FlowRun.roles`）。",
       "properties": {
         "agent": {
           "type": "string"
@@ -4751,7 +4751,7 @@
       "type": "object"
     },
     "FlowRunStatus": {
-      "description": "`FlowRun.status`（§ 28.5）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`FlowRun.status`（§ 29.5）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "const": "running",
@@ -4840,7 +4840,7 @@
       "type": "object"
     },
     "FlowStartLimits": {
-      "description": "开始和恢复运行时给出的上限（§ 28.10）：恢复时省略的字段保持原值。",
+      "description": "开始和恢复运行时给出的上限（§ 29.10）：恢复时省略的字段保持原值。",
       "properties": {
         "deadline_ms": {
           "description": "必须在未来。",
@@ -4864,7 +4864,7 @@
       "type": "object"
     },
     "FlowStartParams": {
-      "description": "`flow.start` 的参数（§ 28.6）。",
+      "description": "`flow.start` 的参数（§ 29.6）。",
       "properties": {
         "base": {
           "description": "worktree 的基线，缺省和校验同 `session.create`。",
@@ -4935,7 +4935,7 @@
       "type": "object"
     },
     "FlowSummary": {
-      "description": "`flow.list` 的一项（docs/spec/daemon.md § 28.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。",
+      "description": "`flow.list` 的一项（docs/spec/daemon.md § 29.12）：`Flow` 去掉 `body`，`roles` 只留各角色的 `label`。",
       "properties": {
         "bounds": {
           "$ref": "#/definitions/FlowBounds"
@@ -5903,7 +5903,7 @@
         },
         "flow": {
           "default": false,
-          "description": "支持流程的定义、运行和人的控制（docs/spec/daemon.md § 28）。旧 daemon 没有这个字段，读作 false。",
+          "description": "支持流程的定义、运行和人的控制（docs/spec/daemon.md § 29）。旧 daemon 没有这个字段，读作 false。",
           "type": "boolean"
         },
         "fs": {
@@ -11064,7 +11064,7 @@
               "type": "null"
             }
           ],
-          "description": "会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 28）。只在创建时写，之后不变；只是标识，不含任何内容。"
+          "description": "会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 29）。只在创建时写，之后不变；只是标识，不含任何内容。"
         },
         "follow_up": {
           "default": false,
@@ -11680,7 +11680,7 @@
           "description": "周期规则。带它的项是模板：不进分拣、不能派发，到点由 daemon 复制出新的一项（`source.kind = repeat`）；只由人设置。"
         },
         "runs": {
-          "description": "这一项上开始过的流程运行的 id（`flow.start`，docs/spec/daemon.md § 28.11），按先后，最多 20 个。旧 daemon 没有这个字段，按空读。\n运行派出的会话不进 `sessions`。",
+          "description": "这一项上开始过的流程运行的 id（`flow.start`，docs/spec/daemon.md § 29.11），按先后，最多 20 个。旧 daemon 没有这个字段，按空读。\n运行派出的会话不进 `sessions`。",
           "items": {
             "type": "string"
           },
@@ -12441,7 +12441,7 @@
           "type": "object"
         },
         {
-          "description": "在这一项上开始了一次流程运行（docs/spec/daemon.md § 28.11）。`flow_name` 是用户内容，「经过」本来就按内容对待。",
+          "description": "在这一项上开始了一次流程运行（docs/spec/daemon.md § 29.11）。`flow_name` 是用户内容，「经过」本来就按内容对待。",
           "properties": {
             "by": {
               "$ref": "#/definitions/TodoActor"
@@ -12976,7 +12976,7 @@
           "type": "object"
         },
         {
-          "description": "在这一项上开始了一次流程运行（docs/spec/daemon.md § 28.11）。`flow_name` 是用户内容，「经过」本来就按内容对待。",
+          "description": "在这一项上开始了一次流程运行（docs/spec/daemon.md § 29.11）。`flow_name` 是用户内容，「经过」本来就按内容对待。",
           "properties": {
             "by": {
               "$ref": "#/definitions/TodoActor"

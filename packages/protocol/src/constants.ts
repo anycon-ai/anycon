@@ -218,7 +218,7 @@ export const METHODS = {
   /** D→C notification，params = RuleExtractDone */
   RULE_EXTRACT_DONE: 'rule.extract_done',
 
-  // flow（流程，docs/spec/daemon.md § 28）
+  // flow（流程，docs/spec/daemon.md § 29）
   /** params = {} → FlowListResult；内置模板在前，人保存的按 `updated_ms` 从新到旧 */
   FLOW_LIST: 'flow.list',
   /** params = FlowIdParams → Flow */

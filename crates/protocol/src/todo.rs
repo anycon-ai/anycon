@@ -228,7 +228,7 @@ pub struct Todo {
     /// 这一项派到别的节点的远程项（docs/spec/daemon.md § 27.4），只追加；没有时缺省为空。由 Twin 连接的 A 侧写。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote: Vec<TodoRemote>,
-    /// 这一项上开始过的流程运行的 id（`flow.start`，docs/spec/daemon.md § 28.11），按先后，最多 20 个。旧 daemon 没有这个字段，按空读。
+    /// 这一项上开始过的流程运行的 id（`flow.start`，docs/spec/daemon.md § 29.11），按先后，最多 20 个。旧 daemon 没有这个字段，按空读。
     /// 运行派出的会话不进 `sessions`。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<String>,
@@ -615,7 +615,7 @@ pub enum TodoEventData {
         /// `todo.state_set` / `state_delete` 的次数。
         writes: u32,
     },
-    /// 在这一项上开始了一次流程运行（docs/spec/daemon.md § 28.11）。`flow_name` 是用户内容，「经过」本来就按内容对待。
+    /// 在这一项上开始了一次流程运行（docs/spec/daemon.md § 29.11）。`flow_name` 是用户内容，「经过」本来就按内容对待。
     FlowStarted {
         run_id: String,
         flow_id: String,

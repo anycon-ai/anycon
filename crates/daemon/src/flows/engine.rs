@@ -1,4 +1,4 @@
-//! 流程运行的调度核心（docs/spec/daemon.md § 28.3「运行时取到哪一次」、§ 28.7、§ 28.8「失败和重来」、§ 28.10）：
+//! 流程运行的调度核心（docs/spec/daemon.md § 29.3「运行时取到哪一次」、§ 29.7、§ 29.8「失败和重来」、§ 29.10）：
 //! 给定一份校验过的定义、这次运行已有的执行记录和人在恢复时给的东西，算出下一步做什么。纯函数，不读库、不碰会话和 git。
 
 use std::collections::{BTreeMap, HashMap};
@@ -7,7 +7,7 @@ use anycon_protocol::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// 嵌套深度的硬上限。校验过的定义最多 4 层（§ 28.2），校验本身对 16 层以上的定义只报 `size`；
+/// 嵌套深度的硬上限。校验过的定义最多 4 层（§ 29.2），校验本身对 16 层以上的定义只报 `size`；
 /// 这里再留一倍余量，保证没校验过的输入也不会让递归失控。
 const MAX_NEST: usize = 32;
 /// 定义里的 `max` 实际最多算到多少轮。校验保证 `max` ≤ 20，这个上限只是防止没校验过的输入给出一个巨大的 `max`。
@@ -18,17 +18,17 @@ const LIMIT_HORIZON_MS: u64 = 24 * 3600 * 1000;
 
 // ---- 人在恢复时给的东西 ----
 
-/// 人在恢复时给的东西（§ 28.10「人在恢复时给的东西都落库」）。daemon 内部以 JSON 存库，不在线路上；
+/// 人在恢复时给的东西（§ 29.10「人在恢复时给的东西都落库」）。daemon 内部以 JSON 存库，不在线路上；
 /// 每个字段都有缺省，所以旧版本存的 JSON 也能读。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Overrides {
-    /// key：`agent` 步骤位置的 [`pos_key`]；值：恢复时再给的次数（§ 28.10 `error` / `bad_output`）。
+    /// key：`agent` 步骤位置的 [`pos_key`]；值：恢复时再给的次数（§ 29.10 `error` / `bad_output`）。
     #[serde(default)]
     pub extra_attempts: BTreeMap<String, u32>,
     /// key：`loop` 位置的 [`pos_key`]。
     #[serde(default)]
     pub loops: BTreeMap<String, LoopOverride>,
-    /// 恢复后的收尾只针对当时的执行和轮次（§ 28.8、§ 28.10）。
+    /// 恢复后的收尾只针对当时的执行和轮次（§ 29.8、§ 29.10）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closeout: Option<ResumeCloseout>,
 }
@@ -119,7 +119,7 @@ impl<'a> Index<'a> {
     }
 }
 
-// ---- 引用的解析（§ 28.3「运行时取到哪一次」） ----
+// ---- 引用的解析（§ 29.3「运行时取到哪一次」） ----
 
 fn ok_output<'a>(execs: &'a [FlowExec], node: &str, at: &[FlowAt], field: &str) -> Option<&'a Value> {
     execs
@@ -166,7 +166,7 @@ fn resolve_in<'a>(
     ok_output(execs, &r.step, &pos, &r.field)
 }
 
-/// 一个引用在运行时取到的值（§ 28.3「运行时取到哪一次」）：被引用步骤在确定位置上成功的那次执行的 `outputs[field]`。
+/// 一个引用在运行时取到的值（§ 29.3「运行时取到哪一次」）：被引用步骤在确定位置上成功的那次执行的 `outputs[field]`。
 /// 往前引用取和 `from_at` 在共有各层上相同的位置；引用上一轮取所在 `loop` 的上一轮，第 1 轮取不到。
 /// `map.over` 和 `gate.of` 用 `from_node` = 那个构件 / 步骤自己、`from_at` = 它自己的位置。取不到返回 `None`。
 pub fn resolve<'a>(
@@ -201,7 +201,7 @@ pub struct ResolvedInput<'a> {
     pub value: &'a Value,
 }
 
-/// 一个 `agent` 步骤在某个位置上能取到值的输入，按声明的顺序。取不到的不出现（§ 28.3）。
+/// 一个 `agent` 步骤在某个位置上能取到值的输入，按声明的顺序。取不到的不出现（§ 29.3）。
 pub fn inputs_for<'a>(flow: &'a Flow, execs: &'a [FlowExec], node: &str, at: &[FlowAt]) -> Vec<ResolvedInput<'a>> {
     let idx = Index::new(&flow.body);
     let Some(Info { node: FlowNode::Agent { inputs, .. }, .. }) = idx.nodes.get(node) else {
@@ -463,7 +463,7 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// 按定义、已有的执行记录和人给的东西算出下一步（§ 28.7「往下走」）。
+/// 按定义、已有的执行记录和人给的东西算出下一步（§ 29.7「往下走」）。
 ///
 /// 纯函数：不读库、不取时间、不碰会话和 git；同样的输入总是同样的结果。
 /// 假定 `flow` 通过了 [`super::validate::check`]（没有错误）；没通过的输入不会 panic，
@@ -478,7 +478,7 @@ pub fn plan(flow: &Flow, execs: &[FlowExec], ov: &Overrides) -> Plan {
     w.walk(&flow.body, &[], 0).unwrap_or(Plan::Done)
 }
 
-/// 找到使调度暂停的循环位置和轮次（§ 28.10）。循环体含有 agent 步骤，所以结束的轮次在执行记录中有对应位置。
+/// 找到使调度暂停的循环位置和轮次（§ 29.10）。循环体含有 agent 步骤，所以结束的轮次在执行记录中有对应位置。
 pub fn paused_loop(flow: &Flow, execs: &[FlowExec], ov: &Overrides, reason: FlowPauseReason) -> Option<(String, u32)> {
     let Plan::Pause { reason: found, node: Some(node), at, .. } = plan(flow, execs, ov) else { return None };
     if found != reason || !matches!(reason, FlowPauseReason::LoopMax | FlowPauseReason::NoProgress) {
@@ -492,7 +492,7 @@ pub fn paused_loop(flow: &Flow, execs: &[FlowExec], ov: &Overrides, reason: Flow
     Some((pos_key(&node, &at), round))
 }
 
-/// 快照里 review gate 引用的列表声明（§ 28.9）。
+/// 快照里 review gate 引用的列表声明（§ 29.9）。
 pub fn gate_output_type<'a>(flow: &'a Flow, node: &str) -> Option<&'a FlowOutput> {
     let index = Index::new(&flow.body);
     let FlowNode::Gate { of: Some(of), .. } = index.nodes.get(node)?.node else { return None };
@@ -501,7 +501,7 @@ pub fn gate_output_type<'a>(flow: &'a Flow, node: &str) -> Option<&'a FlowOutput
 
 // ---- 两个小工具 ----
 
-/// § 28.8「限额」：什么时候自动恢复，`None` 表示要人处理。`hits` 是同一次执行里这是第几次遇到（从 1 起，0 按 1 算）。
+/// § 29.8「限额」：什么时候自动恢复，`None` 表示要人处理。`hits` 是同一次执行里这是第几次遇到（从 1 起，0 按 1 算）。
 ///
 /// - `usage_limit` 带重置时间：不超过 24 小时就在那之后一分钟恢复，更远的不自动恢复。
 /// - `rate_limited`、`overloaded`、不带时间的 `usage_limit`：第 1、2、3 次分别等 5、15、60 分钟，第 4 次起不自动恢复。
@@ -523,7 +523,7 @@ pub fn limit_resume_at(code: &str, resets_at_ms: Option<u64>, now_ms: u64, hits:
     }
 }
 
-/// § 28.8 启动第 3 步：一条执行的第一条消息的 `message_id`，由运行 id 和执行的 `seq` 定出来：
+/// § 29.8 启动第 3 步：一条执行的第一条消息的 `message_id`，由运行 id 和执行的 `seq` 定出来：
 /// 重启后重发同一条消息得到同一个 id，会话那边按它去重。SHA-256 的前 16 字节按 UUID 写法（同 `twin_link` 的 `remote_id`）。
 pub fn exec_message_id(run_id: &str, seq: u64) -> String {
     derived_message_id(&format!("anycon-flow-exec:{run_id}:{seq}"))
@@ -538,14 +538,14 @@ fn derived_message_id(seed: &str) -> String {
     uuid::Builder::from_random_bytes(bytes).into_uuid().hyphenated().to_string()
 }
 
-/// § 28.8「取输出」：补要输出那条消息的 `message_id`，同 [`exec_message_id`] 的做法，只是摘要的前缀不同
+/// § 29.8「取输出」：补要输出那条消息的 `message_id`，同 [`exec_message_id`] 的做法，只是摘要的前缀不同
 /// （`anycon-flow-reask:<运行 id>:<seq>`），和第一条消息、续做的消息永远不会撞上。每条执行只补要一次，所以不带次数。
 /// 重新发出（daemon 重启、补要的标记写了而消息没送出去）得到同一个 id，会话那边按它去重。
 pub fn reask_message_id(run_id: &str, seq: u64) -> String {
     derived_message_id(&format!("anycon-flow-reask:{run_id}:{seq}"))
 }
 
-/// § 28.8「限额」：同一条执行第 `hit` 次（从 1 起，和 `flow_execs.limit_hits` 写进库之后的值相同）遇到限额、恢复时
+/// § 29.8「限额」：同一条执行第 `hit` 次（从 1 起，和 `flow_execs.limit_hits` 写进库之后的值相同）遇到限额、恢复时
 /// 发的续做消息的 `message_id`（`anycon-flow-continue:<运行 id>:<seq>:<hit>`）。每次恢复各是一条新消息，所以带次数；
 /// 同一次恢复重新发出得到同一个 id。
 pub fn continue_message_id(run_id: &str, seq: u64, hit: u32) -> String {

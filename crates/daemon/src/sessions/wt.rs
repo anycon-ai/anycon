@@ -1713,6 +1713,12 @@ impl Sessions {
                 "worktree_remove_failed",
             ));
         }
+        // 运行存下的引用（`refs/anycon/flows/<运行 id>/`）随运行的 worktree 一起清掉；尽力而为，不让移除失败
+        if let (Some(run_id), Some(dir)) = (&row.run_id, &project_dir) {
+            if let Err(e) = crate::flows::git::delete_run_refs(self.d.worktrees.git(), dir, run_id).await {
+                tracing::warn!(run = %run_id, kind = ?e.kind, "could not delete the refs saved by a flow run");
+            }
+        }
         // 会话已经删了的连行一起删；会话还在（已归档）的置 removed
         if session_alive {
             let mut updated = row.clone();

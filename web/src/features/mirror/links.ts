@@ -78,11 +78,12 @@ function isMirrorLinkReason(reason: string): reason is keyof typeof MIRROR_LINK_
 
 export function describeMirrorLinkError(error: unknown, t: TFunction, step: MirrorLinkStep): string {
   if (!(error instanceof RpcCallError)) return t(step === 'code' ? 'mirror.errors.codeStep' : 'mirror.errors.linkStep')
-  if (step === 'link' && (error.kind === 'offline' || error.kind === 'undeliverable')) return t('mirror.errors.sameHub')
+  if (step === 'link' && (error.kind === 'offline' || error.kind === 'undeliverable')) return describeError(error, t)
   if (error.kind === 'rpc') {
     if (step === 'code') {
       if (error.reason === 'not_paired') return t('mirror.errors.notPaired')
       if (error.reason === 'offline' || error.reason === 'peer_gone' || (error.code === 'unsupported' && !error.reason)) return t('mirror.errors.codeNoHub')
+      if (error.reason === 'timeout' || error.reason === 'not_found') return `${t('mirror.errors.codeStep')} ${describeError(error, t)}`
     }
     if (error.reason && isMirrorLinkReason(error.reason)) return t(MIRROR_LINK_ERRORS[error.reason])
     const shared = linkPairingErrorKey(error)

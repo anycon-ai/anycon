@@ -3878,6 +3878,7 @@
     "deviceHint": "This device lets another node use agents from this node.",
     "revokeHint": "Any sessions this mirror device is running will be interrupted.",
     "agentOffline": "The node hosting this agent is offline.",
+    "linkRevoked": "The node hosting this agent revoked or no longer accepts this node’s mirror connection. Set up the connection again.",
     "agentPaused": "The node hosting this agent paused the connection.",
     "location": "The agent for this session runs on {{name}}. Files and commands are handled on this node.",
     "sessionOffline": "The node hosting this agent went offline. Send another message to resume the session.",

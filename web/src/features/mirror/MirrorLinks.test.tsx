@@ -9,6 +9,7 @@ import { FakeMirrorDaemon, MIRROR_CODE, MIRROR_DEVICE, MIRROR_HOST, MIRROR_PROJE
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
+import { RpcCallError } from '@/transport/rpcClient'
 import { MirrorLinks } from './MirrorLinks'
 
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn()))
@@ -91,6 +92,16 @@ describe('Mirror links', () => {
     expect(await screen.findByText(/turned off using agents/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
     expect(screen.getByRole('link', { name: 'Open Limits to turn it on' })).toHaveAttribute('href', '/n/bbbbbbbb/settings?tab=limits')
+  })
+
+  it('explains that a revoked link must be set up again even when it is offline', async () => {
+    daemon.links = [mirrorLink({ online: false, status: mirrorStatus({ agents: [
+      { id: 'mock', label: 'Open agent', allow_custom_model: false, models: [], status: 'error', issue: { code: 'link_revoked', message: 'Mirror device was revoked' } },
+    ] }) })]
+    renderLinks()
+    const link = await screen.findByTestId('mirror-link')
+    expect(link).toHaveTextContent('The node hosting this agent revoked or no longer accepts this node’s mirror connection. Set up the connection again.')
+    expect(link).not.toHaveTextContent('The node hosting this agent is offline.')
   })
 
   it('lists eligible nodes and gives a reason for every disabled candidate', async () => {
@@ -226,6 +237,8 @@ describe('Mirror links', () => {
     ['link', 'target_off', 'forbidden', /turned off using agents/],
     ['link', 'unrecognized', 'forbidden', /Could not connect the two nodes/],
     ['code', 'unrecognized', 'internal', /Could not start pairing on the node with agents/],
+    ['code', 'timeout', 'internal', /^Could not start pairing on the node with agents\. Something went wrong on the node\.$/],
+    ['code', 'not_found', 'internal', /^Could not start pairing on the node with agents\. Something went wrong on the node\.$/],
     ['code', 'source_off', 'forbidden', /turned off sharing its agents/],
     ['code', 'not_paired', 'invalid', /Pair it with your account/],
     ['code', undefined, 'unsupported', /not connected to a hub/],
@@ -234,6 +247,13 @@ describe('Mirror links', () => {
     await chooseBuilder()
     expect(await screen.findByRole('alert')).toHaveTextContent(message)
     expect(rpc.methods().includes('mirror.link')).toBe(step === 'link')
+  })
+
+  it.each(['offline', 'undeliverable'] as const)('describes browser transport failure %s as node offline', async (kind) => {
+    daemon.linkError = new RpcCallError(kind, 'Transport failure')
+    await chooseBuilder()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^The node is offline\. Nothing was sent\.$/)
+    expect(linkCalls()).toEqual([codeCall, linkCall(MIRROR_CODE)])
   })
 
   it.each([

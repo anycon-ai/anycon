@@ -113,6 +113,17 @@ impl From<SourceError> for AdapterError {
     }
 }
 
+pub(super) fn source_status_issue(error: SourceError) -> (String, String) {
+    match error {
+        SourceError::Revoked => ("link_revoked".into(), "Mirror device was revoked".into()),
+        SourceError::Refused => ("link_revoked".into(), error.to_string()),
+        SourceError::Offline => ("host_offline".into(), "Mirror source offline".into()),
+        SourceError::Rejected(Refusal::Paused) => ("source_paused".into(), "Mirror source paused".into()),
+        SourceError::Rejected(reason) => (reason.to_string(), reason.to_string()),
+        SourceError::Other => ("source_error".into(), "Mirror source status failed".into()),
+    }
+}
+
 #[async_trait::async_trait]
 impl Adapter for MirrorAdapter {
     fn id(&self) -> &str {
@@ -167,12 +178,8 @@ impl Adapter for MirrorAdapter {
                 }
                 None => ("out_of_scope".into(), "Source does not offer this agent".into()),
             },
-            Ok(Err(SourceError::Revoked)) => ("host_offline".into(), "Mirror device was revoked".into()),
-            Ok(Err(error @ SourceError::Refused)) => ("host_offline".into(), error.to_string()),
-            Ok(Err(SourceError::Offline)) | Err(_) => ("host_offline".into(), "Mirror source offline".into()),
-            Ok(Err(SourceError::Rejected(Refusal::Paused))) => ("source_paused".into(), "Mirror source paused".into()),
-            Ok(Err(SourceError::Rejected(reason))) => (reason.to_string(), reason.to_string()),
-            Ok(Err(SourceError::Other)) => ("source_error".into(), "Mirror source status failed".into()),
+            Ok(Err(error)) => source_status_issue(error),
+            Err(_) => source_status_issue(SourceError::Offline),
         };
         info.issue = Some(AgentIssue { code: issue.0, message: issue.1, hint: None });
         info

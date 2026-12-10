@@ -674,7 +674,7 @@ async fn source_restart_preserves_resume_and_revocation_leaves_connection_offlin
         .iter()
         .any(|event| matches!(event, Event::Notice { code, .. } if code == "agent_unavailable")));
     w.online(false, "device revocation leaves the link offline").await;
-    w.wait_agent(Some("host_offline"), "revocation leaves the agent offline").await;
+    w.wait_agent(Some("link_revoked"), "revocation marks the agent's link as revoked").await;
     let token_hash = anycon_hub::util::hash_token(identity.token.as_deref().expect("mirror device has a hub token"));
     let revoked = hub
         .find_device_by_token_hash(&token_hash, anycon_hub::util::now_ms())
@@ -956,7 +956,7 @@ async fn source_switch_disconnects_rejects_handshakes_and_resumes_the_same_run()
         .await,
         "A drops the mirror transport, invalidates the unused code, and finishes shutting down the run"
     );
-    w.wait_agent(Some("host_offline"), "B marks the agent offline after the transport resets").await;
+    w.wait_agent(Some("host_offline"), "B reports host_offline after the transport resets").await;
     w.status(&session, SessionStatus::Interrupted, WAIT, "the ordinary offline deadline interrupts B's active turn")
         .await;
     assert!(w

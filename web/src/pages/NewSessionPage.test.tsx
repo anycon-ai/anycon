@@ -94,6 +94,7 @@ describe('mirror agent in a new session', () => {
     const agent = mirroredAgent({ label: 'Codex · <Builder>', host: { node_id: 'builder', name: '<Builder>' } })
     const blocked = [
       ['host_offline', 'The node hosting this agent is offline.'],
+      ['link_revoked', 'The node hosting this agent revoked or no longer accepts this node’s mirror connection. Set up the connection again.'],
       ['source_paused', 'The node hosting this agent paused the connection.'],
       ['target_off', 'This node has turned off using agents from other nodes.'],
       ['agent_not_ready', 'Sign in on the other node'],

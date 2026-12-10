@@ -5,6 +5,7 @@ import { readyAgents, type NodeEntry } from '@/stores/nodes'
 
 export const MIRROR_AGENT_ISSUES = {
   host_offline: 'mirror.agentOffline',
+  link_revoked: 'mirror.linkRevoked',
   source_paused: 'mirror.agentPaused',
   target_off: 'mirror.targetOff',
 } as const

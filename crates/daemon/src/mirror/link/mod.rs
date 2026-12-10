@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use anycon_agent_api::Adapter;
 use anycon_protocol::{
-    methods, DeviceKind, Empty, ErrorCode, MirrorLink, MirrorLinkParams, MirrorLinksResult, MirrorStatus,
-    MirrorUnlinkParams, RpcError, SecurityEventKind,
+    methods, AgentStatus, DeviceKind, Empty, ErrorCode, MirrorAgentIssue, MirrorLink, MirrorLinkParams,
+    MirrorLinksResult, MirrorStatus, MirrorUnlinkParams, RpcError, SecurityEventKind,
 };
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -31,7 +31,7 @@ use self::status::{
 use crate::client::{self, client_info, host_of, Client, ClientError, ClientEvent, ClientOptions, HubState};
 use crate::clients::Caller;
 use crate::daemon::Ctx;
-use crate::mirror::MirrorAdapter;
+use crate::mirror::{adapter::source_status_issue, MirrorAdapter};
 use crate::worktree::err_reason;
 
 type Result<T> = std::result::Result<T, RpcError>;
@@ -149,7 +149,8 @@ impl Links {
             }
         };
         for row in rows {
-            self.add(c, &row, client.clone(), None);
+            let peer = client.clone().map(|client| Peer::new(client, row.node_id.clone(), self.routes.clone()));
+            self.add(c, &row, peer, None);
         }
     }
 
@@ -246,14 +247,19 @@ impl Links {
             }
         })
         .await;
-        let peer = Peer::new(client.clone(), entry.id.clone(), self.routes.clone());
+        let previous = self.sources.lock().unwrap().get(&row.node_id).cloned();
+        let peer = previous
+            .as_ref()
+            .and_then(|connection| connection.source.peer.clone())
+            .unwrap_or_else(|| Peer::new(client, entry.id.clone(), self.routes.clone()));
         // 读取之前的失效通知已包含在这次读取中，读取期间到达的通知由 monitor 继续处理。
         for _ in 0..events.len() {
             let _ = events.try_recv();
         }
-        let last_read = peer.online().then(Instant::now);
+        let last_read = (peer.client.node_status(&entry.id) == client::NodeStatus::Ready).then(Instant::now);
         if last_read.is_some() {
             if let Ok(status) = peer.request(methods::MIRROR_STATUS, Empty {}, STATUS_TIMEOUT).await {
+                peer.refused.send_if_modified(std::mem::take);
                 if let Some(status) = status::clean(status, &row.name) {
                     match store::update(&c.store, &row.node_id, &status).await {
                         Ok(()) => {
@@ -267,7 +273,6 @@ impl Links {
                 }
             }
         }
-        let previous = self.sources.lock().unwrap().get(&row.node_id).cloned();
         let connection = match previous {
             Some(connection) if connection.source.peer.is_some() => {
                 if let Some(status) = row.status.as_ref() {
@@ -279,10 +284,10 @@ impl Links {
                 if let Some(previous) = previous {
                     previous.close();
                 }
-                self.add(c, &row, Some(client), Some((events, last_read)))
+                self.add(c, &row, Some(peer), Some((events, last_read)))
             }
         };
-        row.online = connection.source.online();
+        connection.update_link_view(&mut row);
         row.device_id = mirror_device_id(c);
         c.audit.record(caller, methods::MIRROR_LINK, Some(&row.node_id), json!({})).await;
         c.peers.link_security_event(
@@ -300,7 +305,9 @@ impl Links {
         let device_id = mirror_device_id(c);
         let sources = self.sources.lock().unwrap();
         for row in &mut links {
-            row.online = sources.get(&row.node_id).is_some_and(|connection| connection.source.online());
+            if let Some(connection) = sources.get(&row.node_id) {
+                connection.update_link_view(row);
+            }
             row.device_id.clone_from(&device_id);
         }
         Ok(MirrorLinksResult { links })
@@ -356,10 +363,9 @@ impl Links {
         &self,
         c: &Ctx,
         row: &MirrorLink,
-        client: Option<Client>,
+        peer: Option<Peer>,
         initial: Option<(broadcast::Receiver<ClientEvent>, Option<Instant>)>,
     ) -> Arc<Connection> {
-        let peer = client.map(|client| Peer::new(client, row.node_id.clone(), self.routes.clone()));
         let (events, last_read) = initial.map_or_else(
             || (peer.as_ref().map(|peer| peer.client.subscribe()), None),
             |(events, last)| (Some(events), last),
@@ -420,6 +426,22 @@ fn group(node: &str) -> String {
 }
 
 impl Connection {
+    fn update_link_view(&self, row: &mut MirrorLink) {
+        row.online = self.source.online();
+        if let Some(error) = self.source.disconnect_reason() {
+            row.online = false;
+            if let Some(status) = &mut row.status {
+                // 连接错误只加到当前视图，保留源报告的快照以便恢复连接。
+                let (code, message) = source_status_issue(error);
+                let issue = MirrorAgentIssue { code, message };
+                for agent in &mut status.agents {
+                    agent.status = AgentStatus::Error;
+                    agent.issue = Some(issue.clone());
+                }
+            }
+        }
+    }
+
     fn close(&self) -> Vec<String> {
         if let Some(task) = self.monitor.lock().unwrap().take() {
             task.abort();
@@ -634,7 +656,9 @@ mod tests {
             remaining_turns: 20,
         });
         let notes = client.subscribe();
-        links.add(&td.ctx, &row, Some(client), Some((notes, Some(Instant::now()))));
+        let peer_client = Peer::new(client, row.node_id.clone(), links.routes.clone());
+        store::update(&td.ctx.store, &row.node_id, row.status.as_ref().unwrap()).await.unwrap();
+        links.add(&td.ctx, &row, Some(peer_client), Some((notes, Some(Instant::now()))));
         let mut owner = td.local_cli_client();
         let _: Project =
             owner.call(td, methods::WORKSPACE_CREATE, json!({"name":"project","git_init":false})).await.unwrap();
@@ -784,14 +808,17 @@ mod tests {
         assert_eq!(error.data.as_ref().unwrap().reason.as_deref(), Some("not_paired"));
         request.reject(error);
         assert_interrupted(&b, &mut owner, &session, permission, interval).await;
-        assert!(!b.ctx.mirror_links.links(&b.ctx).await.unwrap().links[0].online);
+        let links = b.ctx.mirror_links.links(&b.ctx).await.unwrap().links;
+        assert!(!links[0].online);
+        let agent = &links[0].status.as_ref().unwrap().agents[0];
+        assert_eq!(agent.issue.as_ref().unwrap().code, "link_revoked");
         assert!(
             eventually(WAIT, || async {
                 b.ctx
                     .agents
                     .info("mock@a")
                     .and_then(|info| info.issue.clone())
-                    .is_some_and(|issue| issue.message == "mirror source did not accept this device")
+                    .is_some_and(|issue| issue.code == "link_revoked")
             })
             .await,
             "agent list reports the refusal rather than an ordinary loss of transport"
@@ -1013,7 +1040,8 @@ mod tests {
         .await
         .unwrap();
         let notes = client.subscribe();
-        let connection = links.add(&td.ctx, &row, Some(client), Some((notes, Some(Instant::now()))));
+        let peer_client = Peer::new(client, row.node_id.clone(), links.routes.clone());
+        let connection = links.add(&td.ctx, &row, Some(peer_client), Some((notes, Some(Instant::now()))));
         let status = |paused, remaining_turns| {
             json!({
                 "name":"Source", "enabled":true, "paused":paused, "agents":[], "remaining_runs":1,

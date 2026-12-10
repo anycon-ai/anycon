@@ -3821,6 +3821,7 @@
     "deviceHint": "别的节点通过这台设备使用这台节点上的 agent。",
     "revokeHint": "这台镜像设备正在跑的会话会被打断。",
     "agentOffline": "agent 所在的节点离线。",
+    "linkRevoked": "agent 所在的节点已吊销或不再接受这台节点的镜像连接。请重新建立连接。",
     "agentPaused": "agent 所在的节点暂停了这条连接。",
     "location": "这个会话的 agent 在 {{name}} 上运行，文件和命令在这台节点上执行。",
     "sessionOffline": "agent 所在的节点离线了，发下一条消息会续接会话。",

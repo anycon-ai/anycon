@@ -455,7 +455,8 @@ mod tests {
         let links = &td.ctx.mirror_links;
         links.routes.install(&client);
         let notes = client.subscribe();
-        let connection = links.add(&td.ctx, &row, Some(client), Some((notes, Some(Instant::now()))));
+        let peer_client = Peer::new(client, row.node_id.clone(), links.routes.clone());
+        let connection = links.add(&td.ctx, &row, Some(peer_client), Some((notes, Some(Instant::now()))));
         let source = connection.source.clone();
         let started = spawn(source.clone(), &mut peer).await;
         let send = tokio::spawn(async move {

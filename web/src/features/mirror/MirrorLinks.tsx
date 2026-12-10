@@ -112,7 +112,8 @@ function LinkRow({ link, offline, enabled, onRemove }: { link: MirrorLink; offli
       ) : (
         <ul aria-label={t('mirror.sharedAgents')} className="space-y-1 text-sm">
           {status.agents.map((agent) => {
-            const problem = mirrorAgentProblem(t, agent, unavailable) ?? (!status.enabled ? t('mirror.blocked.sourceOff') : undefined)
+            const override = unavailable === 'host_offline' && agent.issue?.code === 'link_revoked' ? undefined : unavailable
+            const problem = mirrorAgentProblem(t, agent, override) ?? (!status.enabled ? t('mirror.blocked.sourceOff') : undefined)
             return (
               <li key={agent.id} className="flex flex-wrap items-baseline gap-x-2">
                 <span className="min-w-0 truncate font-medium">{cleanHintText(agent.label) || agent.id}</span>

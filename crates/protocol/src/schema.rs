@@ -97,6 +97,8 @@ pub struct ProtocolSchema {
     pub node_info: NodeInfo,
     pub node_update_status: NodeUpdateStatus,
     pub node_update_changed: NodeUpdateChanged,
+    pub node_direct_open_result: NodeDirectOpenResult,
+    pub node_direct_close_params: NodeDirectCloseParams,
     pub workspace_root_info: WorkspaceRootInfo,
     pub node_devices_result: NodeDevicesResult,
     pub node_revoke_device_params: NodeRevokeDeviceParams,

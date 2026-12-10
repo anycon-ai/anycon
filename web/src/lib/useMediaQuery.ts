@@ -22,6 +22,18 @@ export function useIsWide(): boolean {
   return useMediaQuery('(min-width: 48rem)', true)
 }
 
+/**
+ * 手机没有悬停，并且宽度小于 48rem 或高度小于 30rem。
+ * 宽度条件覆盖竖屏手机和窄屏触屏。高度条件覆盖横过来后宽度达到 48rem 的手机。
+ * `useIsWide()` 只按宽度切换布局。这里也考虑悬停能力，所以窄的桌面窗口仍会保留会话按钮。
+ */
+export function useIsPhone(): boolean {
+  const wide = useIsWide()
+  const tall = useMediaQuery('(min-height: 30rem)', true)
+  const noHover = useMediaQuery('(hover: none)', false)
+  return noHover && (!wide || !tall)
+}
+
 /** 粗指针（手机 / 平板触屏）：Enter 默认换行。 */
 export function useIsTouch(): boolean {
   return useMediaQuery('(pointer: coarse)', false)

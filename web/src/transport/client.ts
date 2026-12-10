@@ -1,8 +1,8 @@
-// 传输层的总管：hub WebSocket、认证、重连、配对、每个节点的 Noise 会话。
+// 传输层的总管：hub WebSocket、认证、配对，以及每个节点的直连和 Noise 会话。
 // 对 UI 层只暴露 `ClientSink`（状态变化回调）和 `request(nodeId, method, params)`。
 import { OpenError } from '@anycon/protocol'
-import type { AuthFailReason, ClientInfo, Control, DropReason, EnrollMethod, NodeInfo, NotifyBody, PairAck, PairFailReason } from '@/protocol'
-import { APP_VERSION, CLOSE_CODE, IDLE_PROBE_MS, METHODS, PAIR_ACK_TIMEOUT_MS, PAIR_STEP_TIMEOUT_MS, PROBE_TIMEOUT_MS, PROTOCOL_VERSION, ROTATE_QUICK_SENDS, ROTATE_RECHECK_MS, ROTATE_RETRY_MS, VISIBLE_PROBE_IDLE_MS } from '@/lib/constants'
+import type { AuthFailReason, ClientInfo, Control, DropReason, EnrollMethod, NodeDirectCloseParams, NodeDirectOpenResult, NodeInfo, NotifyBody, PairAck, PairFailReason } from '@/protocol'
+import { APP_VERSION, CLOSE_CODE, IDLE_PROBE_MS, METHODS, PAIR_ACK_TIMEOUT_MS, PAIR_STEP_TIMEOUT_MS, PROBE_TIMEOUT_MS, PROTOCOL_VERSION, ROTATE_QUICK_SENDS, ROTATE_RECHECK_MS, ROTATE_RETRY_MS, TOKEN_MAX_AGE_MS, VISIBLE_PROBE_IDLE_MS } from '@/lib/constants'
 import { bytesEqual } from '@/lib/bytes'
 import { isValidPairCode } from '@/lib/code'
 import { isRecord } from '@/lib/guards'
@@ -21,13 +21,15 @@ import {
   type NodeConnState,
 } from './connection'
 import type { FullCrypto, Handshake, Keypair, Transport } from './crypto'
+import { DirectChannel, isDirectPort } from './directChannel'
 import { EnrollError, EnrollRun, runInitiator, type EnrollHooks, type EnrollParams } from './enroll'
 import { inlineKdf, type Kdf } from './kdf'
 import type { PairDoneEvent, PairEvent } from './events'
 import { Mailbox, MailboxClosed, MailboxTimeout } from './mailbox'
-import { NodeLink } from './nodeLink'
+import { NodeLink, type LinkTransport } from './nodeLink'
 import { decodeNotifyBody } from './notifyBody'
 import { nextPaint } from './paint'
+import { RpcCallError } from './rpcClient'
 import { EnvelopeSender } from './sender'
 import { tokenRotationDue } from './tokenRotation'
 import { decodeControl, decodeEnvelope, decodeFrame, decodeRpc, encodeControl, encodeEnvelope, isRpcNotification, makeEnvelope, Reassembler, type Envelope } from './wire'
@@ -53,6 +55,11 @@ export interface ClientStorage {
   loadNodes(): Promise<db.NodeRecord[]>
   saveNode(rec: db.NodeRecord): Promise<void>
   deleteNode(nodeId: string): Promise<void>
+  loadDirect(): Promise<db.DirectRecord[]>
+  loadDirectMarker(nodeId: string): Promise<db.DirectRecord | undefined>
+  saveDirect(rec: db.DirectRecord): Promise<void>
+  updateDirectPort(nodeId: string, port: number): Promise<db.DirectRecord | undefined>
+  deleteDirect(nodeId: string): Promise<void>
   wipe(): Promise<void>
 }
 
@@ -63,11 +70,18 @@ export const idbStorage: ClientStorage = {
   loadNodes: db.listNodes,
   saveNode: db.putNode,
   deleteNode: db.deleteNode,
+  loadDirect: db.listDirect,
+  loadDirectMarker: db.getDirect,
+  saveDirect: db.putDirect,
+  updateDirectPort: db.updateDirectPort,
+  deleteDirect: db.deleteDirect,
   wipe: db.wipeAll,
 }
 
 export interface HubSnapshot {
   phase: HubPhase
+  /** 当前没有节点需要 hub。 */
+  idle?: boolean
   halt: HubHalt
   attempt: number
   retryInMs: number | null
@@ -77,9 +91,14 @@ export interface HubSnapshot {
   deviceName: string
 }
 
+export type DirectStatus = 'connecting' | 'retrying' | 'superseded'
+
 export interface NodeSnapshot {
   nodeId: string
   conn: NodeConnState
+  direct: boolean
+  directEnabled: boolean
+  directStatus?: DirectStatus
 }
 
 export type PairStage = 'connecting' | 'deriving' | 'matching' | 'handshaking' | 'confirming' | 'verifying' | 'done'
@@ -182,6 +201,7 @@ export interface ClientSink {
   notification(nodeId: string, method: string, params: unknown): void
   /** 已配对节点发来的明文 `notify` 信封（类别 + 会话 id，没有正文）。 */
   notify?(nodeId: string, body: NotifyBody): void
+  directDisabled?(): void
   /** 启动时从存储读出了已配对节点：在任何连接事件之前先让 UI 层建好节点条目。 */
   nodesLoaded?(nodes: db.NodeRecord[]): void
   /** 配对成功登记了新节点（在它的连接事件之前同步调用）。 */
@@ -211,6 +231,48 @@ export interface ClientDeps {
 }
 
 const WS_OPEN = 1
+const DIRECT_RETRY_MS = [5_000, 15_000, 45_000]
+const DIRECT_ROTATION_WINDOW_MS = 15_000
+
+interface DirectSession {
+  channel: DirectChannel
+  link: NodeLink
+  active: boolean
+  settle: (ok: boolean) => void
+}
+
+interface DirectRound {
+  /** 直连刚断开，等本轮第一次尝试失败后才需要 hub。 */
+  recovering: boolean
+  pending?: { timer: ReturnType<typeof setTimeout>; index: number }
+}
+
+interface DirectAttempt {
+  wake?: () => void
+}
+
+interface DirectRoute {
+  marker?: db.DirectRecord
+  cachedPort?: number
+  session?: DirectSession
+  round?: DirectRound
+  /** 从等待中继 IK 到直连尝试结束，保留这台节点的下一个握手位置。 */
+  attempt?: DirectAttempt
+  relayPending?: boolean
+  revoked?: boolean
+  /** 首次尝试还没结束，暂时不发 hub 握手。 */
+  starting: boolean
+  superseded: boolean
+  changing?: 'enable' | 'browser' | 'node'
+  disabledByNode: number
+}
+
+export class DirectConnectError extends Error {
+  constructor() {
+    super('local direct connection failed')
+    this.name = 'DirectConnectError'
+  }
+}
 
 const noopSink: ClientSink = { hub() {}, node() {}, nodeReady() {}, notification() {} }
 
@@ -238,7 +300,12 @@ export class AnyconClient {
   private pairPeer: string | null = null
   /** `pair_done` 里的对端正式 id：配对完成后到 `pair.ack` 到达之前，来自它的 `data` 信封进配对邮箱而不是节点链路。 */
   private pairDonePeer: string | null = null
+  /** 每台节点的 hub 链路，直连就绪时搁置。 */
   private readonly links = new Map<string, NodeLink>()
+  private readonly direct = new Map<string, DirectRoute>()
+  private parkedRotationTimer: ReturnType<typeof setTimeout> | undefined
+  private rotationWindow: ReturnType<typeof setTimeout> | undefined
+  private nextParkedRotationAt = 0
   /** hub 报告的在线对端（含还没登记成节点的，比如刚配完对、PeerOnline 比登记早到）。 */
   private readonly onlinePeers = new Set<string>()
   private pairMailbox: Mailbox<PairEvent> | null = null
@@ -277,9 +344,9 @@ export class AnyconClient {
         }
       },
       // 被退回的信封已经不在缓冲里 / 对端长期收不下：这条传输的 nonce 序列断了，丢掉重新握手
-      resetPeer: (to, reason) => this.links.get(to)?.resetTransport(reason),
+      resetPeer: (to, reason) => this.relayLink(to)?.resetTransport(reason),
       // 握手信封被退回、延后到点：同一条握手消息再发一次（不重置、不新起握手）
-      retryHandshake: (to) => this.links.get(to)?.resendHandshake(),
+      retryHandshake: (to) => this.relayLink(to)?.resendHandshake(),
       rng: () => (this.deps.rng ?? Math.random)(),
     })
   }
@@ -291,7 +358,7 @@ export class AnyconClient {
   // ---- 生命周期 ----
 
   /**
-   * 载入本机身份和已配对节点，连上 hub。`accountId` 与上次不同则先清空本地库（换账号登录）。
+   * 载入本机身份和已配对节点，按节点启动直连或中继。`accountId` 与上次不同则先清空本地库（换账号登录）。
    */
   async start(accountId: string): Promise<{ nodes: db.NodeRecord[] }> {
     if (this.started) return { nodes: this.loadedNodes }
@@ -316,13 +383,18 @@ export class AnyconClient {
     this.identity = id
     this.keypair = { public: id.static_keypair.public, secret: id.static_keypair.secret }
     this.deviceId = id.device_id ?? null
-    const nodes = await this.deps.storage.loadNodes()
+    const [nodes, direct] = await Promise.all([this.deps.storage.loadNodes(), this.deps.storage.loadDirect()])
     mark('transport.storage_loaded')
     this.loadedNodes = nodes
     this.sink.nodesLoaded?.(nodes)
-    for (const n of nodes) this.attachNode(n)
-    this.publishHub()
-    this.connect()
+    const markers = new Map(direct.map((d) => [d.node_id, d]))
+    for (const n of nodes) this.attachNode(n, markers.get(n.node_id))
+    for (const n of nodes) {
+      const route = this.direct.get(n.node_id)
+      if (!route?.starting || !route.marker) continue
+      this.startDirectRound(n.node_id)
+    }
+    this.updateHubDemand()
     return { nodes }
   }
 
@@ -334,6 +406,10 @@ export class AnyconClient {
     if (this.stableTimer) clearTimeout(this.stableTimer)
     this.reconnectTimer = this.authTimer = this.stableTimer = null
     this.clearRotateTimer()
+    this.clearParkedRotationTimer()
+    clearTimeout(this.rotationWindow)
+    this.rotationWindow = undefined
+    this.nextParkedRotationAt = 0
     this.clearProbeTimer()
     const ws = this.ws
     this.ws = null
@@ -345,12 +421,16 @@ export class AnyconClient {
         /* ignore */
       }
     }
+    for (const route of this.direct.values()) this.stopDirect(route)
+    this.direct.clear()
     for (const l of this.links.values()) l.dispose()
     this.links.clear()
     this.sender.clear()
     this.hubMachine = initialHub
     this.crypto = null
     this.identity = null
+    this.deviceId = null
+    this.onlinePeers.clear()
     this.keypair = null
     this.loadedNodes = []
   }
@@ -358,7 +438,8 @@ export class AnyconClient {
   get snapshot(): HubSnapshot {
     return {
       phase: this.hubMachine.phase,
-      halt: this.hubMachine.halt,
+      idle: !this.needsHub(),
+      halt: this.hubMachine.halt ?? (this.hasDisplacedNode() ? 'superseded' : null),
       attempt: this.hubMachine.attempt,
       retryInMs: this.hubMachine.retryInMs,
       deviceId: this.deviceId,
@@ -376,42 +457,91 @@ export class AnyconClient {
   }
 
   private publishNode(nodeId: string): void {
-    const link = this.links.get(nodeId)
-    if (!link) return
-    this.sink.node({ nodeId, conn: nodeConnState(this.hubMachine.phase, link.machine) })
+    if (!this.links.has(nodeId)) return
+    const route = this.direct.get(nodeId)
+    const active = route?.session?.active ?? false
+    let directStatus: DirectStatus | undefined
+    if (route?.superseded) directStatus = 'superseded'
+    else if (route?.starting) directStatus = 'connecting'
+    else if (route?.attempt && !active) directStatus = 'retrying'
+    this.sink.node({ nodeId, conn: this.nodeConn(nodeId), direct: active, directEnabled: !!this.directMarker(nodeId), directStatus })
   }
 
   // ---- 节点管理 ----
 
-  private attachNode(rec: db.NodeRecord): NodeLink {
-    const existing = this.links.get(rec.node_id)
-    if (existing) {
-      existing.rekey(rec.public_key)
-      return existing
-    }
-    const link = new NodeLink(rec.node_id, rec.public_key, {
+  private nodeLink(rec: Pick<db.NodeRecord, 'node_id' | 'public_key'>, transport: LinkTransport, onChange: () => void, onReady: () => void): NodeLink {
+    return new NodeLink(rec.node_id, rec.public_key, {
       nodeInfo: (id) => this.sink.nodeInfo?.(id),
       crypto: this.crypto!,
       keypair: this.keypair!,
-      canSend: () => this.canLinkSend(rec.node_id),
+      transport,
+      onChange,
+      onReady: () => {
+        mark(`node.ready ${shortId(rec.node_id)}`)
+        onReady()
+      },
+      onNotification: (id, method, params) => this.sink.notification(id, method, params),
+    })
+  }
+
+  private attachNode(rec: db.NodeRecord, marker?: db.DirectRecord): NodeLink {
+    const nodeId = rec.node_id
+    const existing = this.links.get(nodeId)
+    if (existing) {
+      const route = this.direct.get(nodeId)
+      if (route) {
+        this.stopDirect(route)
+        route.superseded = false
+        route.revoked = false
+        route.relayPending = false
+      }
+      existing.rekey(rec.public_key)
+      if (!existing.machine.peerOnline && this.onlinePeers.has(nodeId) && this.canLinkSend(nodeId)) existing.peerOnline()
+      this.publishNode(nodeId)
+      return existing
+    }
+    const cachedPort = rec.info?.direct?.port
+    const route: DirectRoute = {
+      marker,
+      cachedPort: isDirectPort(cachedPort) ? cachedPort : undefined,
+      starting: !!this.deviceId && !!this.identity?.device_token && !!marker && !marker.disabled,
+      superseded: false,
+      disabledByNode: 0,
+    }
+    const link = this.nodeLink(rec, {
+      canSend: () => this.canLinkSend(nodeId),
+      canHandshake: () => !route.attempt,
       sendData: (to, bytes) => this.sendEnvelope(to, 'data', bytes),
       sendHandshake: (to, bytes) => this.sendEnvelope(to, 'handshake', bytes),
-      // 传输作废（重置 / 重新握手 / 对端下线）：旧传输上排队的和被退回的信封都不能再发
       discardPending: (id) => this.sender.discardPeer(id),
       handshakeHeld: (id) => this.sender.isHandshakeHeld(id),
-      onChange: (id) => this.publishNode(id),
-      onReady: (id) => {
-        mark(`node.ready ${shortId(id)}`)
-        this.sender.handshakeDone(id)
-        this.publishNode(id)
-        this.sink.nodeReady(id)
-      },
-      onNotification: (id, m, p) => this.sink.notification(id, m, p),
+    }, () => {
+      if (link.machine.noise !== 'handshaking') route.attempt?.wake?.()
+      this.publishNode(nodeId)
+    }, () => {
+      this.sender.handshakeDone(nodeId)
+      this.publishNode(nodeId)
+      this.sink.nodeReady(nodeId)
     })
-    this.links.set(rec.node_id, link)
-    this.publishNode(rec.node_id)
-    if (this.onlinePeers.has(rec.node_id) && this.canLinkSend(rec.node_id)) link.peerOnline()
+    this.links.set(nodeId, link)
+    this.direct.set(nodeId, route)
+    this.publishNode(nodeId)
+    if (this.onlinePeers.has(nodeId) && this.canLinkSend(nodeId)) {
+      link.peerOnline()
+    }
     return link
+  }
+
+  private relayLink(nodeId: string): NodeLink | undefined {
+    const route = this.direct.get(nodeId)
+    if (route?.starting || route?.superseded || route?.revoked || route?.session?.active) return undefined
+    return this.links.get(nodeId)
+  }
+
+  private activeLink(nodeId: string): NodeLink | undefined {
+    const route = this.direct.get(nodeId)
+    if (route?.session?.active) return route.session.link
+    return this.relayLink(nodeId)
   }
 
   /**
@@ -421,7 +551,7 @@ export class AnyconClient {
    *   旧链路的 IK 混进来会让这次配对解密失败、被作废。`pair_done` 之后 daemon 就在等 IK 了，不受这条限制。
    */
   private canLinkSend(nodeId: string): boolean {
-    if (!this.canSend() || !this.identity?.device_token) return false
+    if (!this.canSend() || !this.identity?.device_token || !this.relayLink(nodeId)) return false
     return !(this.pairing && this.pairDonePeer === null && this.pairPeer === nodeId)
   }
 
@@ -430,33 +560,463 @@ export class AnyconClient {
   }
 
   nodeConn(nodeId: string): NodeConnState {
+    const route = this.direct.get(nodeId)
+    if (route?.session?.active) return 'ready'
+    if (route?.revoked) return 'noise_failed'
+    if (route?.starting || route?.round?.recovering) return 'noise_handshaking'
+    if (route?.superseded) return 'peer_offline'
     const link = this.links.get(nodeId)
     return link ? nodeConnState(this.hubMachine.phase, link.machine) : this.hubMachine.phase
   }
 
   isReady(nodeId: string): boolean {
-    return this.links.get(nodeId)?.ready ?? false
+    return this.activeLink(nodeId)?.ready ?? false
   }
 
   /** 把节点登记进来（配对完成后）。 */
   async addNode(rec: db.NodeRecord): Promise<void> {
     await this.deps.storage.saveNode(rec)
     this.attachNode(rec)
+    this.updateHubDemand()
   }
 
   async removeNode(nodeId: string): Promise<void> {
+    const route = this.direct.get(nodeId)
+    if (route) this.stopDirect(route)
+    this.direct.delete(nodeId)
     this.links.get(nodeId)?.dispose()
     this.links.delete(nodeId)
+    this.updateHubDemand()
     await this.deps.storage.deleteNode(nodeId)
   }
 
-  request<R = unknown>(nodeId: string, method: string, params: unknown = {}, timeoutMs?: number): Promise<R> {
-    const link = this.links.get(nodeId)
-    if (!link) return Promise.reject(new Error(`unknown node ${nodeId}`))
-    return link.request<R>(method, params, timeoutMs)
+  async request<R = unknown>(nodeId: string, method: string, params: unknown = {}, timeoutMs?: number): Promise<R> {
+    const link = this.activeLink(nodeId)
+    if (!link) {
+      if (!this.links.has(nodeId)) throw new Error(`unknown node ${nodeId}`)
+      throw new RpcCallError('offline', `${method}: node link not ready`)
+    }
+    const result = await link.request<R>(method, params, timeoutMs)
+    if (method === 'node.info' && this.activeLink(nodeId) === link) this.reconcileDirectInfo(nodeId, result as NodeInfo)
+    return result
+  }
+
+  // ---- 本地直连 ----
+
+  private directMarker(nodeId: string): db.DirectRecord | undefined {
+    const marker = this.direct.get(nodeId)?.marker
+    return marker?.disabled ? undefined : marker
+  }
+
+  async enableDirect(nodeId: string): Promise<void> {
+    const route = this.direct.get(nodeId)
+    if (!route || route.changing || route.session || this.directMarker(nodeId)) throw new DirectConnectError()
+    route.changing = 'enable'
+    try {
+      const { port, expires_at_ms } = await this.request<NodeDirectOpenResult>(nodeId, METHODS.NODE_DIRECT_OPEN)
+      if (this.direct.get(nodeId) !== route) throw new DirectConnectError()
+      if (!await this.attemptDirect(nodeId, route, { port })) {
+        if (expires_at_ms != null && this.direct.get(nodeId) === route) {
+          const params: NodeDirectCloseParams = { trial_only: true }
+          await this.request(nodeId, METHODS.NODE_DIRECT_CLOSE, params).catch((e: unknown) => {
+            console.warn('anycon: could not close the local direct trial', e)
+          })
+        }
+        throw new DirectConnectError()
+      }
+      const current = this.direct.get(nodeId)
+      const session = current?.session
+      if (current !== route || !session?.active) throw new DirectConnectError()
+      const previous = route.marker
+      const marker = { node_id: nodeId, port, enabled_at_ms: Date.now() }
+      route.marker = marker
+      route.cachedPort = undefined
+      try {
+        await this.deps.storage.saveDirect(marker)
+      } catch (e) {
+        if (route.marker === marker && this.direct.get(nodeId) === route) {
+          route.marker = previous
+          this.fallBackToHub(nodeId, route)
+        }
+        throw e
+      }
+      if (this.direct.get(nodeId)?.session !== session) throw new DirectConnectError()
+      this.publishNode(nodeId)
+    } finally {
+      route.changing = undefined
+    }
+  }
+
+  async disableDirect(nodeId: string, scope: 'browser' | 'node'): Promise<void> {
+    const route = this.direct.get(nodeId)
+    if (!route || route.changing) return
+    route.changing = scope
+    const hadRetry = !!route.round
+    if (hadRetry) this.stopDirect(route)
+    try {
+      if (scope === 'browser') {
+        const previous = route.marker
+        if (!previous) return
+        const marker = { ...previous, disabled: true }
+        route.marker = marker
+        try {
+          await this.deps.storage.saveDirect(marker)
+        } catch (e) {
+          if (route.marker === marker) route.marker = previous
+          throw e
+        }
+      } else {
+        const disabledByNode = route.disabledByNode
+        try {
+          await this.request(nodeId, METHODS.NODE_DIRECT_CLOSE)
+        } catch (e) {
+          // daemon 可以先用 4010 关 socket，再回 RPC。
+          if (route.disabledByNode === disabledByNode) throw e
+        }
+        if (this.direct.get(nodeId) !== route) return
+        route.marker = undefined
+        await this.deps.storage.deleteDirect(nodeId).finally(() => {
+          if (this.direct.get(nodeId) === route) this.fallBackToHub(nodeId, route)
+        })
+        return
+      }
+      if (this.direct.get(nodeId) === route) this.fallBackToHub(nodeId, route)
+    } finally {
+      route.changing = undefined
+      if (hadRetry && this.direct.get(nodeId) === route && !this.startDirectRound(nodeId)) {
+        this.updateHubDemand()
+        this.resumeRelay(nodeId, route)
+        this.publishNode(nodeId)
+      }
+    }
+  }
+
+  private reconcileDirectInfo(nodeId: string, info: NodeInfo): void {
+    const route = this.direct.get(nodeId)
+    if (!route?.marker || route.changing || !this.identity?.device_token) return
+    if (isDirectPort(info.direct?.port)) route.cachedPort = undefined
+    if (!info.direct && !route.session?.active) {
+      route.marker = undefined
+      this.fallBackToHub(nodeId, route)
+      void this.deps.storage.deleteDirect(nodeId).catch(this.logDirectStorageError)
+    } else if (isDirectPort(info.direct?.port) && info.direct.port !== route.marker.port) {
+      const previous = route.marker
+      void this.deps.storage.updateDirectPort(nodeId, info.direct.port).then((marker) => {
+        if (this.direct.get(nodeId) !== route || route.changing || route.marker !== previous) return
+        route.marker = marker
+        if (!this.startDirectRound(nodeId)) this.publishNode(nodeId)
+      }).catch(this.logDirectStorageError)
+    }
+  }
+
+  private logDirectStorageError(e: unknown): void {
+    console.warn('anycon: could not access the local direct setting', e)
+  }
+
+  private directHalted(): boolean {
+    const halt = this.hubMachine.halt
+    return halt === 'revoked' || halt === 'invalid_token' || halt === 'suspended'
+  }
+
+  /** 用户点重试时，把这一轮的下一次尝试提前。没有进行中的一轮时才开始新一轮。 */
+  retryDirect(nodeId: string): boolean {
+    const route = this.direct.get(nodeId)
+    const round = route?.round
+    if (route && round?.pending) {
+      void this.runDirectRound(nodeId, route, round, round.pending.index)
+      return true
+    }
+    return this.startDirectRound(nodeId)
+  }
+
+  /** 立即试一次，失败后分别等 5、15、45 秒。自动触发保留进行中的一轮。 */
+  private startDirectRound(nodeId: string, recovering = false): boolean {
+    const route = this.direct.get(nodeId)
+    if (!route || route.round || route.attempt || route.session || route.superseded || route.revoked || route.changing ||
+      !this.deviceId || !this.identity?.device_token || this.directHalted() || !this.directMarker(nodeId)) return false
+    const round: DirectRound = { recovering }
+    route.round = round
+    void this.runDirectRound(nodeId, route, round, 0)
+    return true
+  }
+
+  private async runDirectRound(nodeId: string, route: DirectRoute, round: DirectRound, index: number): Promise<void> {
+    clearTimeout(round.pending?.timer)
+    round.pending = undefined
+    const connected = await this.attemptDirect(nodeId, route)
+    if (route.round !== round) return
+    const delay = DIRECT_RETRY_MS[index]
+    if (!connected && delay !== undefined && this.directMarker(nodeId) && !this.directHalted()) {
+      const timer = setTimeout(() => void this.runDirectRound(nodeId, route, round, index + 1), delay)
+      round.pending = { timer, index: index + 1 }
+    } else {
+      route.round = undefined
+    }
+  }
+
+  private async attemptDirect(nodeId: string, route: DirectRoute, trial?: { port: number }): Promise<boolean> {
+    const relay = this.links.get(nodeId)
+    if (!relay || !this.deviceId || !this.identity?.device_token || this.directHalted() || route.attempt || route.session) return false
+    const attempt: DirectAttempt = {}
+    route.attempt = attempt
+    this.publishNode(nodeId)
+    try {
+      // 等中继当前的 IK 完成，期间仍允许它收回复或重发同一条握手信封。
+      if (relay.machine.noise === 'handshaking') {
+        await new Promise<void>((resolve) => { attempt.wake = resolve })
+      }
+      if (route.attempt !== attempt) return false
+      if (trial) return await this.openDirect(nodeId, route, trial.port, true)
+
+      const previous = route.marker
+      const marker = await this.deps.storage.loadDirectMarker(nodeId)
+      if (route.attempt !== attempt) return false
+      route.marker = marker
+      // 启动时优先用缓存的 node.info；其他标签页改过端口时，采用新读到的标记。
+      const cachedPort = route.starting && marker?.port === previous?.port ? route.cachedPort : undefined
+      route.cachedPort = undefined
+      if (!marker || marker.disabled) return false
+      return await this.openDirect(nodeId, route, cachedPort ?? marker.port, false)
+    } catch (e) {
+      this.logDirectStorageError(e)
+      route.cachedPort = undefined
+      return false
+    } finally {
+      if (route.attempt === attempt) {
+        route.attempt = undefined
+        route.starting = false
+        if (route.round) route.round.recovering = false
+        this.updateHubDemand()
+        this.resumeRelay(nodeId, route)
+        this.publishNode(nodeId)
+      }
+    }
+  }
+
+  private relayPeerOnline(nodeId: string): void {
+    const route = this.direct.get(nodeId)
+    if (route?.attempt) {
+      route.relayPending = true
+      return
+    }
+    if (route) route.relayPending = false
+    this.relayLink(nodeId)?.peerOnline()
+  }
+
+  private resumeRelay(nodeId: string, route: DirectRoute): void {
+    const relay = this.relayLink(nodeId)
+    if (!relay || route.attempt || !this.onlinePeers.has(nodeId) || !this.canLinkSend(nodeId)) return
+    if (route.relayPending || !relay.machine.peerOnline) {
+      route.relayPending = false
+      relay.peerOnline()
+    } else if (relay.machine.noise === 'none') {
+      relay.startHandshake()
+    }
+  }
+
+  private openDirect(nodeId: string, route: DirectRoute, port: number, manual: boolean): Promise<boolean> {
+    const relay = this.links.get(nodeId)
+    const deviceId = this.deviceId
+    if (!deviceId || !this.identity?.device_token || !relay || route.session) return Promise.resolve(false)
+    return new Promise((settle) => {
+      const channel = new DirectChannel(deviceId, nodeId, port, {
+        wsFactory: this.deps.wsFactory,
+        nextSeq: () => ++this.seq,
+        open: () => link.peerOnline(),
+        frame: (env) => {
+          if (env.kind === 'handshake') link.onHandshake(env.body)
+          else if (session.active && env.kind === 'data') link.onData(env.body)
+          else if (session.active && env.kind === 'notify') this.onNotify(env)
+        },
+        closed: (code) => this.onDirectClosed(nodeId, route, session, code),
+      })
+      const link = this.nodeLink({ node_id: nodeId, public_key: relay.publicKey }, channel, () => {
+        if (link.machine.noise === 'failed') channel.reset()
+      }, () => {
+        channel.handshakeDone()
+        session.active = true
+        route.starting = false
+        route.relayPending = false
+        relay.switchAway()
+        settle(true)
+        this.updateHubDemand()
+        this.publishNode(nodeId)
+        this.sink.nodeReady(nodeId)
+      })
+      const session: DirectSession = { channel, link, active: false, settle }
+      route.session = session
+      channel.connect(manual)
+    })
+  }
+
+  private closeDirectSession(route: DirectRoute): void {
+    const session = route.session
+    if (!session) return
+    route.session = undefined
+    session.channel.close()
+    session.link.switchAway()
+    session.settle(false)
+  }
+
+  private stopDirect(route: DirectRoute): void {
+    clearTimeout(route.round?.pending?.timer)
+    route.round = undefined
+    const attempt = route.attempt
+    route.attempt = undefined
+    attempt?.wake?.()
+    route.starting = false
+    this.closeDirectSession(route)
+  }
+
+  private fallBackToHub(nodeId: string, route: DirectRoute): void {
+    this.stopDirect(route)
+    this.updateHubDemand()
+    this.resumeRelay(nodeId, route)
+    this.publishNode(nodeId)
+  }
+
+  private onDirectClosed(nodeId: string, route: DirectRoute, session: DirectSession, code: number): void {
+    if (route.session !== session) return
+    if (code === CLOSE_CODE.SUPERSEDED || code === CLOSE_CODE.REVOKED) {
+      route.superseded = code === CLOSE_CODE.SUPERSEDED
+      route.revoked = code === CLOSE_CODE.REVOKED
+      route.relayPending = false
+      this.stopDirect(route)
+      this.links.get(nodeId)?.switchAway()
+      if (route.revoked) {
+        route.marker = undefined
+        void this.deps.storage.deleteDirect(nodeId).catch(this.logDirectStorageError)
+        this.publishHub()
+      } else {
+        this.updateHubDemand()
+      }
+      this.publishNode(nodeId)
+      return
+    }
+    if (code === CLOSE_CODE.DIRECT_DISABLED) {
+      route.disabledByNode++
+      route.marker = undefined
+      this.fallBackToHub(nodeId, route)
+      void this.deps.storage.deleteDirect(nodeId).catch(this.logDirectStorageError)
+      if (route.changing !== 'node') this.sink.directDisabled?.()
+      return
+    }
+    if (!session.active) {
+      this.closeDirectSession(route)
+      return
+    }
+    this.stopDirect(route)
+    if (!this.startDirectRound(nodeId, true)) this.fallBackToHub(nodeId, route)
+  }
+
+  private haltDirect(): void {
+    for (const route of this.direct.values()) {
+      this.stopDirect(route)
+      route.superseded = false
+      route.relayPending = false
+    }
+  }
+
+  private reclaimDirect(): void {
+    for (const [nodeId, route] of this.direct) {
+      if (!route.superseded) continue
+      route.superseded = false
+      route.starting = true
+      if (!this.startDirectRound(nodeId)) {
+        route.starting = false
+        this.resumeRelay(nodeId, route)
+        this.publishNode(nodeId)
+      }
+    }
+  }
+
+  private hasDisplacedNode(): boolean {
+    return [...this.direct.values()].some((route) => route.superseded)
   }
 
   // ---- hub 连接 ----
+
+  private needsHub(): boolean {
+    if (this.pairing || this.direct.size === 0) return true
+    return [...this.direct.values()].some((route) => !route.starting && !route.round?.recovering && !route.superseded && !route.revoked && !route.session?.active)
+  }
+
+  private updateHubDemand(): void {
+    if (!this.started) return
+    if (this.needsHub()) {
+      this.clearParkedRotationTimer()
+      if (!this.reconnectTimer && !this.hubMachine.halt) this.connect()
+    } else if (!this.rotationWindow) {
+      if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+      if (this.ws && this.rotateSends > 0 && this.canSend()) {
+        // 已送出的轮换可能让旧 token 失效，给回执留出同样的时间。
+        this.startRotationWindow()
+      } else {
+        if (this.closeHubSocket('local direct connections')) this.onClosed(1000, true)
+        this.armParkedRotation()
+      }
+    }
+    this.publishHub()
+  }
+
+  private closeHubSocket(reason: string): boolean {
+    const ws = this.ws
+    if (!ws) return false
+    this.ws = null
+    ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
+    try {
+      ws.close(1000, reason)
+    } catch {
+      // 浏览器可能已关闭了这条连接。
+    }
+    return true
+  }
+
+  private clearParkedRotationTimer(): void {
+    clearTimeout(this.parkedRotationTimer)
+    this.parkedRotationTimer = undefined
+  }
+
+  private allNodesDirect(): boolean {
+    const paired = [...this.direct.values()].filter((route) => !route.revoked)
+    return paired.length > 0 && paired.every((route) => route.session?.active)
+  }
+
+  private armParkedRotation(): void {
+    const identity = this.identity
+    if (!this.started || !identity?.device_token || this.hubMachine.halt || this.parkedRotationTimer || this.rotationWindow) return
+    if (!this.allNodesDirect()) return
+    const now = Date.now()
+    const wait = tokenRotationDue(identity.device_token_issued_at_ms, now) ? 0 : identity.device_token_issued_at_ms! + TOKEN_MAX_AGE_MS - now
+    this.parkedRotationTimer = setTimeout(() => {
+      this.parkedRotationTimer = undefined
+      void this.rotateWhileParked()
+    }, Math.min(Math.max(wait, this.nextParkedRotationAt - now), ROTATE_RECHECK_MS))
+  }
+
+  private async rotateWhileParked(): Promise<void> {
+    await this.adoptStoredToken(false)
+    if (!this.started || !this.allNodesDirect() || this.needsHub() || this.ws || this.rotationWindow || this.hubMachine.halt) return
+    if (!this.identity?.device_token || !tokenRotationDue(this.identity.device_token_issued_at_ms, Date.now())) {
+      this.armParkedRotation()
+      return
+    }
+    this.startRotationWindow()
+    this.connect()
+  }
+
+  private startRotationWindow(): void {
+    this.nextParkedRotationAt = Date.now() + ROTATE_RECHECK_MS
+    this.rotationWindow = setTimeout(() => this.finishParkedRotation(), DIRECT_ROTATION_WINDOW_MS)
+  }
+
+  private finishParkedRotation(): void {
+    clearTimeout(this.rotationWindow)
+    this.rotationWindow = undefined
+    if (!this.needsHub()) this.rotateSends = 0
+    this.updateHubDemand()
+  }
 
   private canSend(): boolean {
     return this.hubMachine.phase === 'hub_authed' && this.ws?.readyState === WS_OPEN
@@ -469,8 +1029,8 @@ export class AnyconClient {
   }
 
   private connect(): void {
-    if (!this.started || !this.identity || this.suspended) return
-    if (this.ws) return
+    if (!this.started || !this.identity || (this.suspended && !this.rotationWindow)) return
+    if (this.ws || (!this.needsHub() && !this.rotationWindow)) return
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     this.reconnectTimer = null
     this.dispatchHub({ type: 'connect' })
@@ -541,7 +1101,7 @@ export class AnyconClient {
     }
   }
 
-  private onClosed(code: number): void {
+  private onClosed(code: number, parked = false): void {
     if (this.authTimer) clearTimeout(this.authTimer)
     if (this.stableTimer) clearTimeout(this.stableTimer)
     this.authTimer = this.stableTimer = null
@@ -554,14 +1114,15 @@ export class AnyconClient {
     for (const l of this.links.values()) l.hubDown()
     this.pairMailbox?.close()
     // 只有吊销（4004）作废 token；账号被停用（4006）不清，恢复之后凭原来的 token 重连（hub.md § 2.7）
+    if (code === CLOSE_CODE.REVOKED || code === CLOSE_CODE.SUSPENDED) this.haltDirect()
     if (code === CLOSE_CODE.REVOKED) void this.forgetToken(null)
     // 主动断开（页面在后台）不是失败：不计退避，也不安排重连
-    this.dispatchHub(this.suspended ? { type: 'suspend' } : { type: 'closed', code })
+    this.dispatchHub(parked || (this.suspended && code !== CLOSE_CODE.REVOKED && code !== CLOSE_CODE.SUSPENDED) ? { type: 'suspend' } : { type: 'closed', code })
     this.scheduleReconnect()
   }
 
   private scheduleReconnect(): void {
-    if (!this.started || this.suspended) return
+    if (!this.started || this.suspended || !this.needsHub()) return
     const delay = this.hubMachine.retryInMs
     if (delay === null) return
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
@@ -573,10 +1134,15 @@ export class AnyconClient {
 
   /** 用户在「被别的标签页顶掉」横幅上点了「在此使用」，或者页面回到前台。 */
   takeOver(): void {
-    if (!this.started || this.ws) return
+    if (!this.started) return
     this.suspended = false
-    this.hubMachine = { ...this.hubMachine, halt: null, attempt: 0, retryInMs: 0 }
-    this.connect()
+    if (!this.ws) {
+      if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+      this.hubMachine = { ...this.hubMachine, halt: null, attempt: 0, retryInMs: 0 }
+    }
+    if (this.hasDisplacedNode()) this.reclaimDirect()
+    this.updateHubDemand()
   }
 
   /**
@@ -589,7 +1155,8 @@ export class AnyconClient {
    */
   suspendForBackground(): boolean {
     if (!this.started) return true
-    if (this.pairing || [...this.links.values()].some((l) => l.rpc.pendingCount > 0)) return false
+    if (this.pairing || this.rotationWindow || [...this.direct.values()].some((route) => route.changing)) return false
+    if ([...this.links.values()].some((l) => l.rpc.pendingCount > 0)) return false
     this.suspended = true
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     this.reconnectTimer = null
@@ -614,14 +1181,17 @@ export class AnyconClient {
   async onVisible(): Promise<void> {
     if (!this.started) return
     this.suspended = false
+    if (this.hasDisplacedNode()) this.reclaimDirect()
+    if (!this.ws) this.dispatchHub({ type: 'visible' })
+    for (const nodeId of this.direct.keys()) this.startDirectRound(nodeId)
     if (!this.ws) {
-      this.dispatchHub({ type: 'visible' })
       if (this.hubMachine.retryInMs === 0) {
         if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
         this.connect()
       }
       return
     }
+    this.publishHub()
     this.armProbe() // 回到前台：重新开始数 30 秒
     await this.probe(VISIBLE_PROBE_IDLE_MS)
   }
@@ -672,7 +1242,7 @@ export class AnyconClient {
   /** 没有定时器在数的时候排一个（收到帧、回到前台时调用）：一帧一帧地重排太浪费，收到帧只更新 `lastFrameAt`。 */
   private armProbe(): void {
     if (this.probeTimer) return
-    if (!this.started || this.suspended || !this.pageVisible()) return
+    if (!this.started || this.suspended || !this.needsHub() || !this.pageVisible()) return
     this.scheduleProbe(IDLE_PROBE_MS)
   }
 
@@ -689,7 +1259,7 @@ export class AnyconClient {
    */
   private async probe(idleMs: number): Promise<boolean> {
     if (this.probing) return true // 在途的那一个收尾时会自己重新排
-    if (!this.started || this.suspended || this.pairing || this.enrollRun) return false
+    if (!this.started || this.suspended || !this.needsHub() || this.pairing || this.enrollRun) return false
     if (!this.ws || this.hubMachine.phase !== 'hub_authed' || !this.hubPing) return false
     if (!this.pageVisible() || (idleMs > 0 && Date.now() - this.lastFrameAt < idleMs)) return false
     const id = ++this.pingId
@@ -838,6 +1408,7 @@ export class AnyconClient {
       .catch((e: unknown) =>
         console.warn('anycon: could not persist the rotated device token; the previous token stops working within a minute, so reloading this page may require pairing again', e),
       )
+    if (this.rotationWindow) this.finishParkedRotation()
   }
 
   /** 后台落盘身份。失败要看得见：丢了 token 轮换意味着下次启动认证失败。 */
@@ -869,7 +1440,7 @@ export class AnyconClient {
     if (!entry) return
     this.sender.forget(seq)
     if (entry.dead) return // 那条传输早就作废重握手了，别连累现在这条
-    const link = this.links.get(entry.to)
+    const link = this.relayLink(entry.to)
     link?.undeliverable(seq)
     link?.resetTransport(`hub dropped an envelope (${reason})`)
   }
@@ -899,7 +1470,7 @@ export class AnyconClient {
           this.pairMailbox.push({ t: 'handshake', body: env.body })
           return
         }
-        this.links.get(env.from)?.onHandshake(env.body)
+        this.relayLink(env.from)?.onHandshake(env.body)
         return
       }
       case 'data':
@@ -907,17 +1478,18 @@ export class AnyconClient {
           this.pairMailbox.push({ t: 'data', from: env.from, body: env.body })
           return
         }
-        this.links.get(env.from)?.onData(env.body)
+        this.relayLink(env.from)?.onData(env.body)
         return
-      case 'notify': {
-        // 明文的 notify 信封（ADR-37）：hub 据此给离线的设备推 Web Push；连着 hub 的设备收到它，页面在后台时用来弹系统通知。
-        // 只认已配对节点发来的（hub 只转发配对设备之间的信封，但 hub 本身不是可信方），读不懂的丢掉
-        if (!this.links.has(env.from)) return
-        const body = decodeNotifyBody(env.body)
-        if (body) this.sink.notify?.(env.from, body)
+      case 'notify':
+        if (this.relayLink(env.from)) this.onNotify(env)
         return
-      }
     }
+  }
+
+  /** 明文通知只含类别和会话 id，前后台显示规则由页面处理。 */
+  private onNotify(env: Envelope): void {
+    const body = decodeNotifyBody(env.body)
+    if (body) this.sink.notify?.(env.from, body)
   }
 
   private onControl(msg: Control): void {
@@ -930,6 +1502,7 @@ export class AnyconClient {
         this.hubPing = msg.ping === true
         if (this.authTimer) clearTimeout(this.authTimer)
         this.authTimer = null
+        const hadDeviceId = this.deviceId !== null
         this.deviceId = msg.device_id
         if (this.identity?.device_token && this.identity.device_id !== msg.device_id) {
           this.identity = { ...this.identity, device_id: msg.device_id }
@@ -944,9 +1517,15 @@ export class AnyconClient {
         const online = new Set(msg.peers_online)
         this.onlinePeers.clear()
         for (const id of online) this.onlinePeers.add(id)
-        for (const link of this.links.values()) {
-          if (online.has(link.nodeId)) link.peerOnline()
-          else link.peerOffline()
+        for (const id of this.links.keys()) {
+          // 旧身份缺设备 id 时，要等 auth_ok 补齐才能构造直连信封。
+          const route = !hadDeviceId ? this.direct.get(id) : undefined
+          if (route && this.directMarker(id)) {
+            route.starting = true
+            if (!this.startDirectRound(id)) route.starting = false
+          }
+          if (online.has(id)) this.relayPeerOnline(id)
+          else this.relayLink(id)?.peerOffline()
         }
         return
       }
@@ -955,14 +1534,15 @@ export class AnyconClient {
         return
       case 'peer_online':
         this.onlinePeers.add(msg.device)
-        this.links.get(msg.device)?.peerOnline()
+        this.startDirectRound(msg.device)
+        this.relayPeerOnline(msg.device)
         return
       case 'peer_offline':
         this.onlinePeers.delete(msg.device)
-        this.links.get(msg.device)?.peerOffline()
+        this.relayLink(msg.device)?.peerOffline()
         return
       case 'undeliverable':
-        this.links.get(msg.to)?.undeliverable(msg.seq)
+        this.relayLink(msg.to)?.undeliverable(msg.seq)
         this.sender.onUndeliverable(msg.seq)
         return
       case 'backpressure':
@@ -1011,6 +1591,7 @@ export class AnyconClient {
       void this.recoverFromInvalidToken(rejected)
       return
     }
+    if (reason === 'revoked' || reason === 'suspended') this.haltDirect()
     // 设备被吊销，它的所有 token 都作废，不分哪一份。`suspended`（账号被停用）不清：恢复之后照常能连
     if (reason === 'revoked') void this.forgetToken(null)
     this.dispatchHub({ type: 'auth_fail', reason })
@@ -1051,6 +1632,7 @@ export class AnyconClient {
       this.connect()
       return
     }
+    this.haltDirect()
     await this.forgetToken(rejected)
     this.dispatchHub({ type: 'auth_fail', reason: 'invalid' })
     this.scheduleReconnect()
@@ -1098,6 +1680,7 @@ export class AnyconClient {
         await this.setDeviceName(deviceName)
         if (this.ws) this.forceReconnect()
       }
+      this.connect()
       await this.waitAuthed(15_000)
 
       // 一次 Argon2id 同时得到 match_id 和 PSK。退回主线程算的时候会卡住页面，所以先让 UI 画出这一步
@@ -1176,6 +1759,7 @@ export class AnyconClient {
       this.pairDonePeer = null
       mb?.close()
       if (mb && this.pairMailbox === mb) this.pairMailbox = null
+      this.updateHubDemand()
     }
   }
 
@@ -1237,7 +1821,7 @@ export class AnyconClient {
     this.pairMailbox = null
     // hub 会紧接着发 PeerOnline（每次 PeerOnline 都意味着重新握手）；旧版本 hub 不发的话，1.5 秒后自己发起 IK 握手。
     setTimeout(() => {
-      const l = this.links.get(nodeId)
+      const l = this.relayLink(nodeId)
       // 这 1.5 秒里设备可能已被吊销、正以临时连接重新配对：那时发 IK 会混进配对握手
       if (l && !l.machine.peerOnline && this.canLinkSend(nodeId)) l.peerOnline()
     }, 1500)
@@ -1326,6 +1910,7 @@ export class AnyconClient {
         await this.setDeviceName(req.deviceName)
         if (this.ws) this.forceReconnect()
       }
+      this.connect()
       await this.waitAuthed(15_000, () => run.isCancelled)
       if (run.isCancelled) throw new EnrollError('cancelled')
 
@@ -1377,6 +1962,7 @@ export class AnyconClient {
       mb?.close()
       if (mb && this.pairMailbox === mb) this.pairMailbox = null
       if (this.enrollRun === run) this.enrollRun = null
+      this.updateHubDemand()
     }
   }
 

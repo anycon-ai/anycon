@@ -31,6 +31,18 @@
   },
   {
     "direction": "request",
+    "name": "node.direct_open",
+    "params": null,
+    "result": "NodeDirectOpenResult"
+  },
+  {
+    "direction": "request",
+    "name": "node.direct_close",
+    "params": "NodeDirectCloseParams",
+    "result": null
+  },
+  {
+    "direction": "request",
     "name": "node.devices",
     "params": null,
     "result": "NodeDevicesResult"

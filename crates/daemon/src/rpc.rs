@@ -1,4 +1,4 @@
-//! RPC 调度器：本机 Unix socket 和经 hub 的 Noise 对端共用同一个（ADR-27，docs/spec/daemon.md § 12）。
+//! RPC 调度器：本机 socket 以及经 hub 或回环直连的 Noise 对端共用（docs/spec/daemon.md § 12、§ 28）。
 //!
 //! 每个调用带 [`Caller`](crate::clients::Caller)（device_id / 名称 / 类型 / 是否本机），用于审计。方法名见 `anycon_protocol::methods`；
 //! 另有仅本机可用的 `local.*` 方法（CLI 管理用），不属于客户端协议。
@@ -9,9 +9,9 @@ use anycon_protocol::{
     methods, AgentDiagnoseParams, AgentListParams, AgentStatus, BlobGetParams, BlobIdParams, BlobPutBeginParams,
     BlobPutChunkParams, Empty, ErrorCode, FsListParams, FsReadParams, JobCancelParams, JobStarted,
     NodeAttachmentLimits, NodeAuditParams, NodeAuditResult, NodeCapabilities, NodeDeleteJudgeBackendParams,
-    NodeDevicesResult, NodeEnrollApproveParams, NodeEnrollIdParams, NodeGetConfigParams, NodeInfo, NodeLogsParams,
-    NodePairBeginParams, NodeRevokeDeviceParams, NodeSetAgentDefaultsParams, NodeSetConfigParams,
-    NodeSetEnrollEnabledParams, NodeSetEnrollPasswordParams, NodeSetJudgeBackendParams, NodeStats,
+    NodeDevicesResult, NodeDirectCloseParams, NodeEnrollApproveParams, NodeEnrollIdParams, NodeGetConfigParams,
+    NodeInfo, NodeLogsParams, NodePairBeginParams, NodeRevokeDeviceParams, NodeSetAgentDefaultsParams,
+    NodeSetConfigParams, NodeSetEnrollEnabledParams, NodeSetEnrollPasswordParams, NodeSetJudgeBackendParams, NodeStats,
     NodeWorktreeSettings, PermissionListParams, PermissionRespondParams, PreviewCloseParams, PreviewOpenParams,
     PreviewPortsParams, PreviewSetPortAllowedParams, RenamedProject, RpcError, RpcId, RpcMessage, RpcRequest,
     RuleAddParams, RuleDeleteParams, RuleListParams, RulePreviewParams, RuleUpdateParams, SessionArchiveParams,
@@ -136,7 +136,7 @@ impl Rpc {
         let id: RpcId = req.id.clone();
         let started = std::time::Instant::now();
         // 分发的 future 很大（每个方法的处理都在里面），放在堆上：调用方（连接任务、测试）的栈不随方法数增长
-        let res = Box::pin(self.dispatch(client, &req.method, req.params, &mut spawn_ready)).await;
+        let res = Box::pin(self.dispatch(client, &id, &req.method, req.params, &mut spawn_ready)).await;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         tracing::debug!(method = %req.method, elapsed_ms, ok = res.is_ok(), "rpc handled");
         let response = match res {
@@ -154,6 +154,7 @@ impl Rpc {
     async fn dispatch(
         &self,
         client: &Arc<ClientHandle>,
+        id: &RpcId,
         method: &str,
         p: Value,
         spawn_ready: &mut Option<tokio::sync::oneshot::Sender<()>>,
@@ -272,8 +273,21 @@ impl Rpc {
                 let mut info = self.node_info();
                 if caller.is_twin_device() || caller.is_mirror_device() {
                     trim_device_node_info(&mut info);
+                } else {
+                    info.direct = c.direct.info();
                 }
                 ok(info)
+            }
+            methods::NODE_DIRECT_OPEN => {
+                if !p.is_null() && !p.as_object().is_some_and(serde_json::Map::is_empty) {
+                    return Err(err(ErrorCode::Invalid, "node.direct_open takes no parameters"));
+                }
+                ok(c.direct.open(self, caller).await?)
+            }
+            methods::NODE_DIRECT_CLOSE => {
+                let p: NodeDirectCloseParams = params(p)?;
+                c.direct.close(self, caller, p.trial_only == Some(true), (client.conn_id, id)).await?;
+                ok(Empty {})
             }
             methods::NODE_UPDATE => {
                 if !p.is_null() && !p.as_object().is_some_and(serde_json::Map::is_empty) {
@@ -339,32 +353,36 @@ impl Rpc {
             methods::NODE_DEVICES => ok(NodeDevicesResult { devices: c.peers.list() }),
             methods::NODE_REVOKE_DEVICE => {
                 let p: NodeRevokeDeviceParams = params(p)?;
-                let id = c
+                let device_id = c
                     .peers
                     .resolve(&p.device_id)
                     .ok_or_else(|| err(ErrorCode::NotFound, format!("device {} is not paired", p.device_id)))?;
-                let record = c.peers.record(&id);
+                let record = c.peers.record(&device_id);
                 let hub_notified = if record.as_ref().is_some_and(|r| r.kind == anycon_protocol::DeviceKind::Mirror) {
-                    Box::pin(mirror::runs::revoke(c, &id, caller)).await?
+                    Box::pin(mirror::runs::revoke(c, &device_id, caller, client.conn_id, id)).await?
                 } else {
-                    c.peers.revoke(&id, Some(caller.device_id.as_str())).await?
+                    c.peers.revoke(&device_id, caller, client.conn_id, id).await?
                 };
-                c.audit.record(caller, "node.revoke_device", Some(&id), json!({ "hub_notified": hub_notified })).await;
+                c.audit
+                    .record(caller, "node.revoke_device", Some(&device_id), json!({ "hub_notified": hub_notified }))
+                    .await;
                 if let Some(row) = record {
                     use anycon_protocol::{DeviceKind, SecurityEventKind};
                     let event = match row.kind {
                         DeviceKind::Twin => {
-                            c.audit.record(caller, "twin.unlinked", Some(&id), json!({ "name": row.name })).await;
+                            c.audit
+                                .record(caller, "twin.unlinked", Some(&device_id), json!({ "name": row.name }))
+                                .await;
                             Some(SecurityEventKind::TwinUnlinked)
                         }
                         DeviceKind::Mirror => {
-                            c.audit.record(caller, "mirror.source_unlinked", Some(&id), json!({})).await;
+                            c.audit.record(caller, "mirror.source_unlinked", Some(&device_id), json!({})).await;
                             Some(SecurityEventKind::MirrorSourceUnlinked)
                         }
                         _ => None,
                     };
                     if let Some(event) = event {
-                        c.peers.link_security_event(event, &id, &row.name, Some(&caller.device_id));
+                        c.peers.link_security_event(event, &device_id, &row.name, Some(&caller.device_id));
                     }
                 }
                 ok(Empty {})
@@ -1066,6 +1084,7 @@ impl Rpc {
             }
             local_methods::CONFIG_RELOAD => {
                 let changed = c.config.reload().map_err(|e| err(ErrorCode::Invalid, e.to_string()))?;
+                c.direct.apply_config(self, true).await;
                 // 重读之后 daemon 对 `workspace.link_roots` 的判定：被忽略的项和目录不存在的项，各带原因。
                 // 这是本机 CLI 专用的本地方法，不经过 hub，可以带完整的原因（包括符号链接的真实路径）
                 Ok(json!({ "changed": changed, "link_roots_unusable": c.workspace.link_roots_report() }))
@@ -1133,6 +1152,7 @@ impl Rpc {
                 preview_ports_admin: true,
                 update: true,
                 update_check: true,
+                direct: true,
             },
             started_at_ms: c.started_at_ms,
             attachment_limits: Some(NodeAttachmentLimits {
@@ -1156,6 +1176,7 @@ impl Rpc {
             update: Some(c.installer.status_in(c)),
             judge: Some(c.judge.info()),
             twin_accept_links: c.config.get().twin.accept_links,
+            direct: None,
         }
     }
 

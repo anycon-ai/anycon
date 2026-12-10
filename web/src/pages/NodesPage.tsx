@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { ChevronRight, Lock, Plus, ServerOff, Settings } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useDevices } from '@/api/queries'
+import { DirectIndicator } from '@/components/DirectIndicator'
 import { PageHeader } from '@/components/PageHeader'
 import { connectionLabel, connectionTone } from '@/components/useConnectionLabel'
 import { accountNodes, lockedNodes, removedNodes, unlockParam } from '@/features/unlock/nodes'
@@ -76,7 +77,8 @@ export function NodesPage() {
                 return (
                   <li key={id} className="flex items-center" data-testid="nodes-row" data-node={id}>
                     <Link to="/n/$node" params={{ node: param }} className={rowLink} data-testid="nodes-home">
-                      <Dot tone={connectionTone(n.conn)} />
+                      <Dot tone={connectionTone(n.conn)} testId="node-status-dot" />
+                      <DirectIndicator node={n} />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-baseline gap-2">
                           <span className="truncate text-sm font-medium">{name}</span>

@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
+import { CLOSE_CODE, METHODS } from '@/protocol'
+import { revokeDeviceOnNode } from '@/features/devices/revoke'
+import { setRpc } from '@/transport/instance'
+import { PORT, SECOND_NODE, setupDirect } from '@/test/directHarness'
+import { CLIENT_ID, DAEMON_ID, FakeHub } from '@/test/harness'
 import { removeThisDevice, RemoveDeviceError, type RemoveDeviceDeps } from './removeDevice'
 
 function deps(over: Partial<RemoveDeviceDeps> = {}) {
@@ -22,6 +27,47 @@ describe('removeThisDevice (sign out and remove this device)', () => {
     const r = await removeThisDevice(d)
     expect(calls).toEqual(['node:n1:dev1', 'node:n2:dev1', 'node:n3:dev1', 'hub:dev1', 'logout', 'wipe'])
     expect(r).toEqual({ revokedOnNodes: ['n1', 'n2', 'n3'], skippedNodes: [] })
+  })
+
+  it('revokes both direct nodes in order when each daemon responds before closing with 4004', async () => {
+    const daemonCalls: string[] = []
+    // 响应帧先入队，随后才送 close 事件。
+    const closeAfterReply = (nodeId: string, index: number, params: unknown) => {
+      expect(params).toEqual({ device_id: CLIENT_ID })
+      daemonCalls.push(nodeId)
+      queueMicrotask(() => queueMicrotask(() => env.directSockets[index]!.serverClose(CLOSE_CODE.REVOKED)))
+      return {}
+    }
+    const env = setupDirect({
+      marked: true,
+      secondNode: true,
+      hub: new FakeHub({ rpc: { 'node.info': () => ({ direct: { port: PORT } }), [METHODS.NODE_REVOKE_DEVICE]: (params) => closeAfterReply(DAEMON_ID, 0, params) } }),
+      secondHub: new FakeHub({ rpc: { [METHODS.NODE_REVOKE_DEVICE]: (params) => closeAfterReply(SECOND_NODE, 1, params) } }),
+    })
+    setRpc(env.client)
+    try {
+      await env.client.start('acct1')
+      await vi.waitFor(() => expect(env.ready).toEqual([DAEMON_ID, SECOND_NODE]))
+      const { d, calls } = deps({
+        deviceId: env.client.snapshot.deviceId,
+        nodeIds: env.client.knownNodeIds(),
+        isReady: (nodeId) => env.client.isReady(nodeId),
+        revokeOnNode: async (nodeId, deviceId) => {
+          if (nodeId === SECOND_NODE) expect(env.client.nodeConn(DAEMON_ID)).toBe('noise_failed')
+          await revokeDeviceOnNode(nodeId, deviceId)
+        },
+      })
+      const result = await removeThisDevice(d)
+      expect(result).toEqual({ revokedOnNodes: [DAEMON_ID, SECOND_NODE], skippedNodes: [] })
+      expect(daemonCalls).toEqual([DAEMON_ID, SECOND_NODE])
+      expect(calls).toEqual([`hub:${CLIENT_ID}`, 'logout', 'wipe'])
+      expect(env.client.snapshot).toMatchObject({ paired: true, deviceId: CLIENT_ID, halt: null })
+      expect(env.storage.direct.size).toBe(0)
+      expect(env.hubSockets).toHaveLength(0)
+    } finally {
+      setRpc(null)
+      env.client.stop()
+    }
   })
 
   it('an offline node stops everything before the hub is touched and nothing is deleted (so it can be retried)', async () => {

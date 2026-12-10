@@ -621,18 +621,68 @@ async fn sessions_in_a_dangerous_mode_cannot_be_driven_without_the_flag() {
 }
 
 #[cfg(unix)]
+const WORKSPACE_WAIT: Duration = Duration::from_secs(15);
+
+#[cfg(unix)]
+async fn workspace_rpc(
+    td: &anycon_daemon::testutil::TestDaemon,
+    client: &mut anycon_daemon::testutil::TestClient,
+    method: &str,
+    params: Value,
+) -> Value {
+    tokio::time::timeout(WORKSPACE_WAIT, client.call(td, method, params)).await.unwrap().unwrap()
+}
+
+#[cfg(unix)]
+async fn start_workspace_fake_claude(
+    script: &Path,
+    socket: bool,
+) -> (anycon_daemon::testutil::TestDaemon, anycon_daemon::testutil::TestClient, anycon_daemon::testutil::TestClient) {
+    use anycon_daemon::testutil::TestDaemon;
+    use anycon_protocol::{methods::*, AgentStatus, MirrorStatus};
+
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/fake-claude").canonicalize().unwrap();
+    let decoy = script.with_file_name("wrong-turn.jsonl");
+    std::fs::write(&decoy, "").unwrap();
+    let td = TestDaemon::start_mock_with_env(
+        &[
+            ("agents.claude-code.enabled", "true"),
+            ("agents.claude-code.command", &json!(format!("'{}'", fake.display())).to_string()),
+            ("agents.claude-code.env.FAKE_CLAUDE_SCRIPT", &json!(decoy.to_str().unwrap()).to_string()),
+        ],
+        socket,
+        vec![
+            ("FAKE_CLAUDE_VERSION_TEXT".into(), "2.1.332 (Claude Code)".into()),
+            ("FAKE_CLAUDE_SCRIPT".into(), script.to_str().unwrap().into()),
+        ],
+    )
+    .await;
+    let mut b = td.mirror_device_client("workspace-b", "B").await;
+    let mut local = td.local_cli_client();
+    workspace_rpc(&td, &mut local, MIRROR_SCOPE_SET, json!({"requester":"workspace-b","agents":["claude-code"]})).await;
+    tokio::time::timeout(WORKSPACE_WAIT, async {
+        loop {
+            let status: MirrorStatus = b.call(&td, MIRROR_STATUS, json!({})).await.unwrap();
+            if status.agents.iter().any(|a| a.status == AgentStatus::Ready) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("fake Claude is ready");
+    (td, b, local)
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn workspace_mcp_forwards_claude_calls_and_withdraws_on_cancel_and_disconnect() {
     use anycon_daemon::mirror::serve::workspace::{COMMAND, SOCKET_ENV, TOKEN_ENV};
-    use anycon_daemon::testutil::{TestClient, TestDaemon};
-    use anycon_protocol::{methods::*, ErrorCode, MirrorStatus, RpcNotification};
+    use anycon_daemon::testutil::TestClient;
+    use anycon_protocol::{methods::*, ErrorCode, RpcNotification};
 
-    const WAIT: Duration = Duration::from_secs(10);
-    async fn rpc(td: &TestDaemon, client: &mut TestClient, method: &str, params: Value) -> Value {
-        tokio::time::timeout(WAIT, client.call(td, method, params)).await.unwrap().unwrap()
-    }
     async fn next(client: &mut TestClient, method: &str) -> RpcNotification {
-        client.wait_notification(WAIT, |n| n.method == method).await.expect(method)
+        client.wait_notification(WORKSPACE_WAIT, |n| n.method == method).await.expect(method)
     }
 
     let fixture = tempfile::tempdir().unwrap();
@@ -644,45 +694,14 @@ async fn workspace_mcp_forwards_claude_calls_and_withdraws_on_cancel_and_disconn
         "__WORKSPACE_CALL__\n",
         r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#, "\n"
     )).unwrap();
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/fake-claude").canonicalize().unwrap();
-    let path = std::env::join_paths(
-        [Path::new(BIN).parent().unwrap().to_path_buf()]
-            .into_iter()
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
-    )
-    .unwrap();
-    let mut td = TestDaemon::start_mock(
-        &[
-            ("agents.claude-code.enabled", "true"),
-            ("agents.claude-code.command", &json!(format!("'{}'", fake.display())).to_string()),
-            ("agents.claude-code.env.PATH", &json!(path.to_str().unwrap()).to_string()),
-            ("agents.claude-code.env.FAKE_CLAUDE_VERSION_TEXT", r#""2.1.332 (Claude Code)""#),
-            ("agents.claude-code.env.FAKE_CLAUDE_SCRIPT", &json!(script.to_str().unwrap()).to_string()),
-        ],
-        true,
-    )
-    .await;
-    let mut b = td.mirror_device_client("workspace-b", "B").await;
-    let mut local = td.local_cli_client();
-    rpc(&td, &mut local, MIRROR_SCOPE_SET, json!({"requester":"workspace-b","agents":["claude-code"]})).await;
-    tokio::time::timeout(WAIT, async {
-        loop {
-            let status: MirrorStatus = b.call(&td, MIRROR_STATUS, json!({})).await.unwrap();
-            if status.agents.iter().any(|a| a.status == anycon_protocol::AgentStatus::Ready) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("fake Claude is ready");
+    let (mut td, mut b, mut local) = start_workspace_fake_claude(&script, true).await;
 
     let run = uuid::Uuid::new_v4().to_string();
     let spawn = json!({
         "run_id":run, "agent":"claude-code", "settings":{}, "context":{"environment":"remote"},
         "tools":[{"name":"Read","description":"remote read","input_schema":{"type":"object"},"read_only":true}]
     });
-    assert_eq!(rpc(&td, &mut b, MIRROR_SPAWN, spawn).await, json!({"resumed":false}));
+    assert_eq!(workspace_rpc(&td, &mut b, MIRROR_SPAWN, spawn).await, json!({"resumed":false}));
     let token = td.mirror_workspace_token(&run);
     assert_eq!(token.len(), 64);
     assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -692,14 +711,20 @@ async fn workspace_mcp_forwards_claude_calls_and_withdraws_on_cancel_and_disconn
     assert!(!help.stdout.contains(COMMAND));
 
     let turn = json!({"type":"user","generation":uuid::Uuid::new_v4().to_string(),"sequence":1});
-    rpc(&td, &mut b, MIRROR_SEND, json!({"run_id":run,"turn":turn,"message_id":"user-message","text":"read"})).await;
+    workspace_rpc(
+        &td,
+        &mut b,
+        MIRROR_SEND,
+        json!({"run_id":run,"turn":turn,"message_id":"user-message","text":"read"}),
+    )
+    .await;
     let event = next(&mut b, MIRROR_EVENT).await;
     assert_eq!(event.params["event"]["event"]["name"], "Agent");
     let call = next(&mut b, MIRROR_CALL).await;
     assert_eq!(call.params["tool_use_id"], "workspace-read");
     assert_eq!(call.params["parent_tool_use_id"], "subagent");
     assert_eq!(call.params["input"], json!({"file_path":"remote.txt"}));
-    rpc(&td, &mut b, MIRROR_RESULT, json!({
+    workspace_rpc(&td, &mut b, MIRROR_RESULT, json!({
         "run_id":run,"call_id":call.params["call_id"],"content":[{"type":"text","text":"remote data"}],"is_error":false
     })).await;
     let mut text = String::new();
@@ -738,7 +763,7 @@ async fn workspace_mcp_forwards_claude_calls_and_withdraws_on_cancel_and_disconn
     let args = json!({"name":"Read","arguments":{"file_path":"another.txt"}});
     let request = server.send_request("tools/call", args.clone()).await;
     let call = next(&mut b, MIRROR_CALL).await;
-    rpc(
+    workspace_rpc(
         &td,
         &mut b,
         MIRROR_RESULT,
@@ -763,7 +788,7 @@ async fn workspace_mcp_forwards_claude_calls_and_withdraws_on_cancel_and_disconn
 
     server.send_request("tools/call", args).await;
     let call = next(&mut b, MIRROR_CALL).await;
-    tokio::time::timeout(WAIT, server.child.kill()).await.unwrap().unwrap();
+    tokio::time::timeout(WORKSPACE_WAIT, server.child.kill()).await.unwrap().unwrap();
     assert_eq!(next(&mut b, MIRROR_CALL_CANCEL).await.params["call_id"], call.params["call_id"]);
 
     let mut invalid = Mcp::start_command(
@@ -778,7 +803,7 @@ async fn workspace_mcp_forwards_claude_calls_and_withdraws_on_cancel_and_disconn
 
     for candidate in ["wrong", &token] {
         if candidate == token {
-            rpc(&td, &mut b, MIRROR_SHUTDOWN, json!({"run_id":run})).await;
+            workspace_rpc(&td, &mut b, MIRROR_SHUTDOWN, json!({"run_id":run})).await;
         }
         for (method, mut params) in [
             (MIRROR_TOOL_LIST, json!({})),
@@ -791,5 +816,147 @@ async fn workspace_mcp_forwards_claude_calls_and_withdraws_on_cancel_and_disconn
             assert_eq!(error.data.unwrap().reason.as_deref(), Some("bad_token"));
         }
     }
+    td.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_run_removes_prompt_files_and_retires_tokens() {
+    use anycon_protocol::methods::*;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let script = fixture.path().join("turn.jsonl");
+    std::fs::write(&script, "").unwrap();
+    let (mut td, mut b, mut local) = start_workspace_fake_claude(&script, false).await;
+    let run = uuid::Uuid::new_v4().to_string();
+    let spawn = json!({
+        "run_id":run, "agent":"claude-code", "settings":{}, "context":{"environment":"remote"}, "tools":[]
+    });
+    workspace_rpc(&td, &mut b, MIRROR_SPAWN, spawn.clone()).await;
+    let run_dir = td.paths.mirror_dir().join("runs").join(&run);
+    let only_prompt = || {
+        let entries: Vec<_> = std::fs::read_dir(&run_dir).unwrap().map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].extension().unwrap(), "md");
+        entries[0].clone()
+    };
+    let first_prompt = only_prompt();
+    workspace_rpc(&td, &mut b, MIRROR_SHUTDOWN, json!({"run_id":run})).await;
+    assert!(!first_prompt.exists());
+    assert!(std::fs::read_dir(&run_dir).unwrap().next().is_none());
+
+    workspace_rpc(&td, &mut b, MIRROR_SPAWN, spawn.clone()).await;
+    let before_replace = only_prompt();
+    let before_replace_token = td.mirror_workspace_token(&run);
+    let mut replacement = spawn.clone();
+    replacement["context"]["environment"] = json!("replacement instructions");
+    workspace_rpc(&td, &mut b, MIRROR_SPAWN, replacement).await;
+    let after_replace = only_prompt();
+    assert!(!before_replace.exists());
+    assert!(std::fs::read_to_string(&after_replace).unwrap().contains("replacement instructions"));
+    assert_ne!(before_replace_token, td.mirror_workspace_token(&run));
+    let error = local.call::<Value>(&td, MIRROR_TOOL_LIST, json!({"token":before_replace_token})).await.unwrap_err();
+    assert_eq!(error.data.unwrap().reason.as_deref(), Some("bad_token"));
+    workspace_rpc(&td, &mut b, MIRROR_FORGET, json!({"run_id":run})).await;
+    assert!(!run_dir.exists());
+
+    workspace_rpc(&td, &mut b, MIRROR_SPAWN, spawn).await;
+    let revoke_token = td.mirror_workspace_token(&run);
+    assert!(only_prompt().exists());
+    workspace_rpc(&td, &mut local, NODE_REVOKE_DEVICE, json!({"device_id":"workspace-b"})).await;
+    assert!(!run_dir.exists());
+    let error = local.call::<Value>(&td, MIRROR_TOOL_LIST, json!({"token":revoke_token})).await.unwrap_err();
+    assert_eq!(error.data.unwrap().reason.as_deref(), Some("bad_token"));
+    td.stop().await;
+}
+
+#[tokio::test]
+async fn real_claude_reads_a_remote_file_through_the_anycon_workspace_server() {
+    use anycon_daemon::testutil::TestDaemon;
+    use anycon_protocol::{methods::*, AgentStatus, MirrorStatus};
+
+    if std::env::var("ANYCON_REAL_AGENT_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    if !Path::new(BIN).is_file() {
+        eprintln!("Skipping real workspace MCP test: CARGO_BIN_EXE_anycon is missing");
+        return;
+    }
+
+    // 这里使用已登录的 CLI。测试用 B 通过镜像 RPC 回应真实 workspace-mcp 进程。
+    const WAIT: Duration = Duration::from_secs(120);
+    let mut td = TestDaemon::start_mock(&[("agents.claude-code.enabled", "true")], true).await;
+    let mut source_owner = td.local_cli_client();
+    let mut remote = td.mirror_device_client("real-workspace-b", "B").await;
+    tokio::time::timeout(WAIT, async {
+        source_owner
+            .call::<Value>(&td, MIRROR_SCOPE_SET, json!({"requester":"real-workspace-b","agents":["claude-code"]}))
+            .await
+            .unwrap();
+        loop {
+            let status: MirrorStatus = remote.call(&td, MIRROR_STATUS, json!({})).await.unwrap();
+            if status.agents.iter().any(|agent| agent.id == "claude-code" && agent.status == AgentStatus::Ready) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        remote.call::<Value>(&td, MIRROR_SPAWN, json!({
+            "run_id": id, "agent": "claude-code", "settings": {"model":"haiku"},
+            "context": {"environment":"Use the remote Read tool for files."},
+            "tools": [{"name":"Read", "description":"Read a remote file", "read_only":true,
+                "input_schema":{"type":"object","required":["file_path"],"properties":{"file_path":{"type":"string"}}}}]
+        })).await.unwrap();
+        remote
+            .call::<Value>(
+                &td,
+                MIRROR_SEND,
+                json!({
+                    "run_id": id,
+                    "turn": {"type":"user","generation":uuid::Uuid::new_v4().to_string(),"sequence":1},
+                    "message_id": "read",
+                    "text": "Call the workspace Read tool once on remote.txt and repeat its exact contents."
+                }),
+            )
+            .await
+            .unwrap();
+
+        let notice =
+            remote.wait_notification(WAIT, |notice| notice.method == MIRROR_CALL).await.expect("real MCP tool call");
+        assert_eq!(notice.params["tool"], "Read");
+        assert_eq!(notice.params["input"], json!({"file_path":"remote.txt"}));
+        let contents = format!("remote-{}", uuid::Uuid::new_v4());
+        remote
+            .call::<Value>(
+                &td,
+                MIRROR_RESULT,
+                json!({
+                    "run_id":id, "call_id":notice.params["call_id"],
+                    "content":[{"type":"text","text":contents}], "is_error":false
+                }),
+            )
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        loop {
+            let notice = remote
+                .wait_notification(WAIT, |notice| matches!(notice.method.as_str(), MIRROR_CALL | MIRROR_EVENT))
+                .await
+                .expect("Claude turn event");
+            assert_eq!(notice.method, MIRROR_EVENT, "Claude repeated the remote read");
+            let event = &notice.params["event"];
+            if event["type"] == "turn_done" {
+                assert_eq!(event["reason"], "completed");
+                break;
+            }
+            if let Some(text) = event["event"]["text"].as_str() {
+                answer.push_str(text);
+            }
+        }
+        assert!(answer.contains(&contents));
+        remote.call::<Value>(&td, MIRROR_FORGET, json!({"run_id":id})).await.unwrap();
+    })
+    .await
+    .expect("logged-in Claude and anycon workspace MCP should complete the remote read");
     td.stop().await;
 }

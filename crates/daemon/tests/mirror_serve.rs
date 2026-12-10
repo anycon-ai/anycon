@@ -453,6 +453,60 @@ async fn cancellation_pause_and_questions_use_the_active_turn() {
 }
 
 #[tokio::test]
+async fn stale_prompt_files_are_removed_on_resume_shutdown_forget_and_revoke() {
+    let td = start("3").await;
+    let mut human = td.local_cli_client();
+    let mut b = td.mirror_device_client("b", "B").await;
+    grant(&td, &mut human, "b", json!({"agents":["mock"]})).await;
+    let spawn = || spawn_params(RUN);
+    let run = || json!({"run_id":RUN});
+    let dir = td.paths.mirror_dir().join("runs").join(RUN);
+    let stale = dir.join("prompt-crash.md");
+
+    rpc(&td, &mut b, MIRROR_SPAWN, spawn()).await;
+    rpc(&td, &mut b, MIRROR_SHUTDOWN, run()).await;
+    std::fs::write(&stale, "project instructions").unwrap();
+    let keep = dir.join("prompt-keep.txt");
+    std::fs::write(&keep, "keep").unwrap();
+    let subdir = dir.join("prompt-subdir.md");
+    std::fs::create_dir(&subdir).unwrap();
+    let nested = subdir.join("prompt-nested.md");
+    std::fs::write(&nested, "keep").unwrap();
+    #[cfg(unix)]
+    let link = {
+        let path = dir.join("prompt-link.md");
+        std::os::unix::fs::symlink(&keep, &path).unwrap();
+        path
+    };
+    assert_eq!(rpc(&td, &mut b, MIRROR_SPAWN, spawn()).await["resumed"], true);
+    assert!(!stale.exists());
+    assert!(keep.is_file() && nested.is_file());
+    #[cfg(unix)]
+    {
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        std::fs::remove_file(link).unwrap();
+    }
+    std::fs::remove_file(keep).unwrap();
+    std::fs::remove_file(nested).unwrap();
+    std::fs::remove_dir(subdir).unwrap();
+
+    rpc(&td, &mut b, MIRROR_SHUTDOWN, run()).await;
+    std::fs::write(&stale, "project instructions").unwrap();
+    rpc(&td, &mut b, MIRROR_SHUTDOWN, run()).await;
+    assert!(!stale.exists());
+    std::fs::write(&stale, "project instructions").unwrap();
+    rpc(&td, &mut b, MIRROR_FORGET, run()).await;
+    assert!(!dir.exists());
+
+    rpc(&td, &mut b, MIRROR_SPAWN, spawn()).await;
+    rpc(&td, &mut b, MIRROR_SHUTDOWN, run()).await;
+    std::fs::write(&stale, "project instructions").unwrap();
+    rpc(&td, &mut human, NODE_REVOKE_DEVICE, json!({"device_id":"b"})).await;
+    assert!(!dir.exists());
+    td.shutdown().await;
+}
+
+#[tokio::test]
 async fn ownership_resume_forget_and_revoke_survive_the_lifecycle() {
     let mut td = TestDaemon::start_mirror_serve(&[("sessions.max_concurrent", "3")]).await;
     let mut human = td.local_cli_client();

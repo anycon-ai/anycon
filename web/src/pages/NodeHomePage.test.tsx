@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project } from '@/protocol'
@@ -106,4 +106,15 @@ describe('NodeHomePage: project cards', () => {
     // 仍然能点进去（项目页里有「从列表移除」）
     expect(card('gone')).toHaveAttribute('href', '/n/nnnnnnnn/p/gone')
   })
+})
+
+it('shows direct immediately after the online status in the node header', () => {
+  mount([])
+  const status = within(screen.getByTestId('node-status'))
+  expect(status.queryByTestId('direct-indicator')).toBeNull()
+  act(() => useNodes.getState().setConn(NODE, 'ready', true, true))
+  const indicator = status.getByTestId('direct-indicator')
+  expect(indicator.previousElementSibling?.tagName.toLowerCase()).toBe('svg')
+  act(() => useNodes.getState().setConn(NODE, 'noise_handshaking', false, true))
+  expect(status.queryByTestId('direct-indicator')).toBeNull()
 })

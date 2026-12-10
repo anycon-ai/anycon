@@ -504,10 +504,16 @@ async fn disabled_by_config() {
 #[tokio::test]
 async fn config_command_override_with_args() {
     let dir = tempfile::tempdir().unwrap();
-    let mut s = Setup::bare(dir);
+    let mut s = Setup::bare(dir).var("FAKE_CLAUDE_VERSION_TEXT", "2.1.332");
+    s.config.command = Some(fake_claude().display().to_string());
+    let mut capabilities = s.probe().await.capabilities;
+    assert!(capabilities.mirrorable);
+    capabilities.mirrorable = false;
+
     s.config.command = Some(format!("{} --profile work", fake_claude().display()));
     let report = probe::run_probe(&s.ctx(), false, &CliModelsMemoCell::default()).await;
     assert_eq!(report.info.status, AgentStatus::Ready, "{:?}", report.info.issue);
+    assert_eq!(report.info.capabilities, capabilities);
     assert_eq!(report.info.path.as_deref(), Some(fake_claude().to_str().unwrap()));
     assert_eq!(report.resolution.unwrap().prefix_args, vec!["--profile", "work"]);
 

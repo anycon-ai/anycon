@@ -5336,6 +5336,11 @@
         "blobs": {
           "type": "boolean"
         },
+        "direct": {
+          "default": false,
+          "description": "支持本地直连（ADR-80）。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
         "file_attachments": {
           "default": false,
           "description": "daemon 能把任意类型的文件交给任何会话的 agent（非图片、agent 不原生收的图片落到会话工作目录，ADR-44）。\n为 false（旧 daemon）时客户端只能上传图片。",
@@ -5523,6 +5528,58 @@
       ],
       "type": "object"
     },
+    "NodeDirect": {
+      "description": "`node.info` 中常开的本地直连监听。",
+      "properties": {
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
+    "NodeDirectCloseParams": {
+      "description": "`node.direct_close` 的参数。",
+      "properties": {
+        "trial_only": {
+          "description": "为 true 时只关闭试用窗口；缺省或为 false 时也可关闭常开的监听。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NodeDirectOpenResult": {
+      "description": "`node.direct_open` 的结果。",
+      "properties": {
+        "expires_at_ms": {
+          "description": "试用窗口的截止时间；已经常开时不给。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
     "NodeDoctorResult": {
       "properties": {
         "checks": {
@@ -5687,6 +5744,17 @@
         },
         "capabilities": {
           "$ref": "#/definitions/NodeCapabilities"
+        },
+        "direct": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NodeDirect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "本地直连常开且在监听时给出；试用窗口和 Twin 设备都不给。"
         },
         "group": {
           "description": "分组名（`[hub] group`）：名字相同的节点客户端合并显示；是标签，不是访问控制。为空或旧 daemon 时不给。",
@@ -5940,7 +6008,7 @@
       "description": "D→C notification `node.security_event`（同时发 `notify { category: security }`）。",
       "properties": {
         "by_device": {
-          "description": "触发的已配对设备（改口令、改设置）；本机 CLI 为 `\"local\"`；接入、失败为空。",
+          "description": "触发的已配对设备（如改口令、启停常开的直连）；本机操作为 `\"local\"`；接入、失败为空。",
           "type": [
             "string",
             "null"
@@ -9285,6 +9353,16 @@
         {
           "const": "mirror_target_unlinked",
           "description": "项目节点 B 忘掉了到源节点的连接。",
+          "type": "string"
+        },
+        {
+          "const": "direct_enabled",
+          "description": "本地直连完成试用并转为常开（docs/spec/daemon.md § 28.4）。",
+          "type": "string"
+        },
+        {
+          "const": "direct_disabled",
+          "description": "常开的本地直连被关闭（docs/spec/daemon.md § 28.4）。",
           "type": "string"
         },
         {
@@ -15268,6 +15346,12 @@
     "node_devices_result": {
       "$ref": "#/definitions/NodeDevicesResult"
     },
+    "node_direct_close_params": {
+      "$ref": "#/definitions/NodeDirectCloseParams"
+    },
+    "node_direct_open_result": {
+      "$ref": "#/definitions/NodeDirectOpenResult"
+    },
     "node_doctor_result": {
       "$ref": "#/definitions/NodeDoctorResult"
     },
@@ -16031,6 +16115,8 @@
     "node_info",
     "node_update_status",
     "node_update_changed",
+    "node_direct_open_result",
+    "node_direct_close_params",
     "workspace_root_info",
     "node_devices_result",
     "node_revoke_device_params",
@@ -16303,6 +16389,18 @@
       "direction": "notification",
       "name": "node.update_changed",
       "params": "NodeUpdateChanged",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "node.direct_open",
+      "params": null,
+      "result": "NodeDirectOpenResult"
+    },
+    {
+      "direction": "request",
+      "name": "node.direct_close",
+      "params": "NodeDirectCloseParams",
       "result": null
     },
     {

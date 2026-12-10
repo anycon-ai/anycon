@@ -112,22 +112,48 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        Self::in_env(tempfile::tempdir().unwrap(), real_env()).await
-    }
-
-    async fn in_env(dir: tempfile::TempDir, env: HashMap<String, String>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
         let executable = which::which("claude").expect("Claude Code is required");
         let python = which::which("python3").or_else(|_| which::which("python")).expect("Python 3 is required");
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bin/real-workspace-driver.py");
+        // 镜像拉起只取 command 的可执行文件。用测试自己的启动器记录 CLI 的原始 init 帧。
+        #[cfg(unix)]
+        let wrapper = {
+            use std::os::unix::fs::PermissionsExt;
+            let wrapper = dir.path().join("record-claude");
+            let quote = |path: &Path| shell_words::quote(path.to_str().unwrap()).into_owned();
+            std::fs::write(
+                &wrapper,
+                format!("#!/bin/sh\nexec {} {} claude {} \"$@\"\n", quote(&python), quote(&script), quote(&executable)),
+            )
+            .unwrap();
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+            wrapper
+        };
+        #[cfg(windows)]
+        let wrapper = {
+            let wrapper = dir.path().join("record-claude.cmd");
+            std::fs::write(
+                &wrapper,
+                format!(
+                    "@echo off\r\n\"{}\" \"{}\" claude \"{}\" %*\r\n",
+                    python.display(),
+                    script.display(),
+                    executable.display()
+                ),
+            )
+            .unwrap();
+            wrapper
+        };
         let config = AdapterConfig {
             enabled: true,
-            command: Some(format!("'{}' '{}' claude '{}'", python.display(), script.display(), executable.display())),
+            command: Some(shell_words::quote(wrapper.to_str().unwrap()).into_owned()),
             ..Default::default()
         };
         let cwd = dir.path().join("run");
         std::fs::create_dir(&cwd).unwrap();
         let init = dir.path().join("init.jsonl");
-        let env = Arc::new(env);
+        let env = Arc::new(real_env());
         let adapter = ClaudeCodeAdapter::new();
         let info = adapter
             .probe(&ProbeContext {
@@ -264,8 +290,7 @@ async fn real_workspace_only_advertises_the_allowlist() {
     let frames = f.frames();
     let tools: BTreeSet<_> = frames[0]["tools"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     let names: Vec<_> = TOOLS.iter().map(|(name, ..)| format!("mcp__anycon_workspace__{name}")).collect();
-    let expected: BTreeSet<_> =
-        ["Task", "AskUserQuestion"].into_iter().chain(names.iter().map(String::as_str)).collect();
+    let expected: BTreeSet<_> = ["Task"].into_iter().chain(names.iter().map(String::as_str)).collect();
     assert_eq!(tools, expected);
     h.shutdown().await.unwrap();
 }
@@ -285,8 +310,8 @@ async fn real_workspace_io_never_touches_the_run_directory() {
     assert!(p["content"].as_str().unwrap().contains("REMOTE-16305"));
     assert_eq!(f.call().await, ("Shell".into(), json!({"command":"printf done"})));
     assert!(f.seen.try_recv().is_err());
-    assert_eq!(std::fs::read_dir(&f.cwd).unwrap().count(), 0);
     h.shutdown().await.unwrap();
+    assert_eq!(std::fs::read_dir(&f.cwd).unwrap().count(), 0);
 }
 
 #[tokio::test]
@@ -343,50 +368,18 @@ async fn real_workspace_resume_keeps_the_tools_attached() {
 }
 
 #[tokio::test]
-async fn real_workspace_setting_sources_with_temporary_home() {
+async fn real_workspace_setting_sources_preserve_login_and_connect_only_workspace_mcp() {
     if !enabled() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("isolated-home");
-    let config = home.join(".claude");
-    std::fs::create_dir_all(config.join("agents")).unwrap();
-    std::fs::write(
-        config.join("agents").join("mirror-settings-marker.md"),
-        "---\nname: mirror-settings-marker\ndescription: Test-only marker.\n---\nAnswer test questions.\n",
-    )
-    .unwrap();
-    let mut env = real_env();
-    env.extend([
-        ("HOME".into(), home.to_string_lossy().into_owned()),
-        ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-        ("CLAUDE_CONFIG_DIR".into(), config.to_string_lossy().into_owned()),
-    ]);
-    let mut auth = tokio::process::Command::new(which::which("claude").expect("Claude Code is required"));
-    auth.args(["auth", "status", "--json"]).env_clear().envs(&env).current_dir(&home).kill_on_drop(true);
-    let status = tokio::time::timeout(Duration::from_secs(12), auth.output()).await.unwrap().unwrap();
-    if serde_json::from_slice::<Value>(&status.stdout).ok().and_then(|v| v["loggedIn"].as_bool()) != Some(true) {
-        eprintln!("Temporary HOME/CLAUDE_CONFIG_DIR has no Claude login; skipping settings-source model assertions");
-        return;
-    }
-
-    let mut f = Fixture::in_env(dir, env).await;
-    for restricted in [false, true] {
-        if restricted {
-            f.request.config.command.as_mut().unwrap().push_str(" --setting-sources=");
-        }
-        let mut h = f.spawn(None).await;
-        h.send(common::input("Reply only OK.")).await.unwrap();
-        assert_eq!(finish(h.as_mut()).await.0, TurnDoneReason::Completed);
-        let frames = f.frames();
-        let init = frames.last().unwrap();
-        let agents = init["agents"].as_array().expect("system/init agent list");
-        let marker = agents.iter().any(|a| a.as_str() == Some("mirror-settings-marker"));
-        eprintln!(
-            "empty setting sources = {restricted}, user custom agent loaded = {marker}, model = {}",
-            init["model"]
-        );
-        assert_eq!(marker, !restricted);
-        h.shutdown().await.unwrap();
-    }
+    let f = Fixture::new().await;
+    let mut h = f.spawn(None).await;
+    h.send(common::input("Reply only OK.")).await.unwrap();
+    assert_eq!(finish(h.as_mut()).await.0, TurnDoneReason::Completed);
+    let frames = f.frames();
+    let servers = frames[0]["mcp_servers"].as_array().expect("system/init MCP servers");
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0]["name"], "anycon_workspace");
+    assert_eq!(servers[0]["status"], "connected");
+    h.shutdown().await.unwrap();
 }

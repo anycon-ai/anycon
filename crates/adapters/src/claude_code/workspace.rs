@@ -1,9 +1,15 @@
 //! Claude Code 的镜像工具和启动配置。
 
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
 use anycon_agent_api::{AdapterError, Result, WorkspaceBinding, WorkspaceServer};
 use anycon_protocol::SessionSettings;
 use serde_json::json;
 
+// 2.1.332 用 Task 选择子 agent，system/init 也显示 Task；实际 tool_use 发的是 Agent。
+// 2.1.332 在镜像参数下不显示 AskUserQuestion，但有默认工具表或 plan 模式的运行会显示它。
 const BUILTIN_TOOLS: &str = "Task,AskUserQuestion";
 // Claude Code 2.1.332 把 workspace 列为保留名，会忽略同名的 --mcp-config 项。
 const SERVER_NAME: &str = "anycon_workspace";
@@ -22,7 +28,11 @@ pub(super) fn settings(settings: &SessionSettings) -> SessionSettings {
     settings
 }
 
-pub(super) fn args(workspace: &WorkspaceBinding, opts: &super::process::LaunchOptions) -> Result<Vec<String>> {
+pub(super) fn launch(
+    workspace: &WorkspaceBinding,
+    opts: &super::process::LaunchOptions,
+    cwd: &Path,
+) -> Result<(Vec<String>, PromptFile)> {
     let WorkspaceServer { command, args, env } = &workspace.server;
     if !command.is_absolute() {
         return Err(AdapterError::Spawn("anycon workspace server executable was not found".into()));
@@ -49,6 +59,7 @@ pub(super) fn args(workspace: &WorkspaceBinding, opts: &super::process::LaunchOp
     if prompt.contains('\0') {
         return Err(AdapterError::Spawn("workspace context contains a NUL byte".into()));
     }
+    let prompt = PromptFile::write(cwd, &prompt)?;
     let mut args = vec![
         "--permission-mode=default".into(),
         format!("--tools={BUILTIN_TOOLS}"),
@@ -57,8 +68,44 @@ pub(super) fn args(workspace: &WorkspaceBinding, opts: &super::process::LaunchOp
         format!("--allowedTools=mcp__{SERVER_NAME}"),
     ];
     opts.append_model_args(&mut args);
-    args.push(format!("--append-system-prompt={prompt}"));
+    args.push(format!("--append-system-prompt-file={}", prompt.0.display()));
+    args.push("--setting-sources=".into());
     args.push(r#"--settings={"disableAllHooks":true}"#.into());
     opts.append_session_args(&mut args);
-    Ok(args)
+    Ok((args, prompt))
+}
+
+/// 每代进程各用一个文件。退出和拉起失败都通过同一处释放，旧进程收尾时不会删到新一代的提示。
+pub(super) struct PromptFile(PathBuf);
+
+impl PromptFile {
+    fn write(cwd: &Path, prompt: &str) -> Result<Self> {
+        let path = std::path::absolute(cwd)
+            .map_err(|e| AdapterError::Spawn(format!("could not resolve mirror prompt directory: {e}")))?
+            .join(format!("prompt-{}.md", uuid::Uuid::new_v4()));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let fail = |e| AdapterError::Spawn(format!("could not write mirror prompt file: {e}"));
+        let mut file = options.open(&path).map_err(fail)?;
+        let prompt_file = Self(path);
+        let result = file.write_all(prompt.as_bytes());
+        drop(file);
+        result.map_err(fail)?;
+        Ok(prompt_file)
+    }
+}
+
+impl Drop for PromptFile {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_file(&self.0) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(%error, "could not remove mirror prompt file");
+            }
+        }
+    }
 }

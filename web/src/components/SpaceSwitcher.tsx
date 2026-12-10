@@ -13,6 +13,7 @@ import { useNodes } from '@/stores/nodes'
 import { cn } from '@/ui/cn'
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui/Menu'
 import { Dot } from '@/ui/Misc'
+import { DirectIndicator } from './DirectIndicator'
 import { connectionTone } from './useConnectionLabel'
 
 /**
@@ -72,7 +73,8 @@ export function SpaceSwitcher({ nodeId, onNavigate, variant = 'sidebar' }: { nod
             <span className="min-w-0 flex-1 truncate font-medium" data-testid="space-label">
               {label}
             </span>
-            {only && !currentSpace ? <Dot tone={connectionTone(only.conn)} /> : null}
+            {only && !currentSpace ? <Dot tone={connectionTone(only.conn)} testId="node-status-dot" /> : null}
+            {only && !currentSpace ? <DirectIndicator node={only} /> : null}
             {dot}
             <ChevronDown className="size-4 shrink-0 text-fg-subtle" />
           </button>

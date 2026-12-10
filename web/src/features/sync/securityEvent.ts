@@ -1,8 +1,9 @@
-// `node.security_event`（ADR-36）：新设备经接入加入、节点口令连续输错、口令接入被锁定、口令 / 接入设置被改动。
-// 在前台时的呈现是 toast（点「查看」去节点设置的「接入」标签）；不在前台时是 Web Push（`notify { category: security }`，
-// 文案见 `./pushText.ts`）。自己做的改动不弹（只刷新状态）。
+// `node.security_event`：接入、口令、Twin 和镜像连接、本地直连的安全提醒。
+// toast 的「查看」按事件打开节点设置的「接入」或「设备」标签。后台系统通知的文案见 `./pushText.ts`。
 import type { TFunction } from 'i18next'
 import type { EnrollMethod, NodeDevicesResult, NodeSecurityEvent, SecurityEventKind } from '@/protocol'
+import { refreshNodeInfo } from '@/features/spaces/manage'
+import { warnOnError } from '@/lib/log'
 import { cleanHintText } from '@/lib/hint'
 import { shortNodeId } from '@/lib/ids'
 import { navigateTo } from '@/lib/navigate'
@@ -13,7 +14,12 @@ import { toast } from '@/stores/ui'
 import { rpc } from '@/transport/instance'
 import i18n from '@/i18n'
 
-const KINDS: ReadonlySet<string> = new Set<SecurityEventKind>(['device_enrolled', 'password_failures', 'password_locked', 'password_changed', 'settings_changed', 'twin_linked', 'twin_unlinked', 'mirror_source_linked', 'mirror_source_unlinked', 'mirror_target_linked', 'mirror_target_unlinked'])
+const KINDS: ReadonlySet<string> = new Set<SecurityEventKind>([
+  'device_enrolled', 'password_failures', 'password_locked', 'password_changed', 'settings_changed',
+  'twin_linked', 'twin_unlinked',
+  'mirror_source_linked', 'mirror_source_unlinked', 'mirror_target_linked', 'mirror_target_unlinked',
+  'direct_enabled', 'direct_disabled',
+])
 
 export function parseSecurityEvent(v: unknown): NodeSecurityEvent | null {
   if (typeof v !== 'object' || v === null) return null
@@ -60,6 +66,10 @@ export function securityText(t: TFunction, ev: NodeSecurityEvent, ctx: SecurityT
       return t('security.twinLinked', { node, device: cleanHintText(ev.device_name) || t('security.unknownDevice'), who: who(t, ev.by_device, ctx) })
     case 'twin_unlinked':
       return t('security.twinUnlinked', { node, device: cleanHintText(ev.device_name) || t('security.unknownDevice'), who: who(t, ev.by_device, ctx) })
+    case 'direct_enabled':
+      return t('security.directEnabled', { node, who: who(t, ev.by_device, ctx) })
+    case 'direct_disabled':
+      return t('security.directDisabled', { node, who: who(t, ev.by_device, ctx) })
     // 镜像连接暂时沿用通用的安全事件文案。
     case 'mirror_source_linked':
     case 'mirror_source_unlinked':
@@ -86,12 +96,14 @@ export function handleSecurityEvent(nodeId: string, params: unknown): void {
       .request<NodeDevicesResult>(nodeId, 'node.devices', {})
       .then((r) => useNodes.getState().setDevices(nodeId, r.devices))
       .catch((e: unknown) => console.warn('anycon: could not refresh the device list after a new device enrolled', e))
+  const direct = ev.kind === 'direct_enabled' || ev.kind === 'direct_disabled'
+  if (direct) refreshNodeInfo(nodeId).catch(warnOnError('refresh node.info after local direct changed'))
   // 自己改的不用再提醒自己
-  if ((ev.kind === 'password_changed' || ev.kind === 'settings_changed' || ev.kind === 'twin_linked' || ev.kind === 'twin_unlinked') && ev.by_device && ev.by_device === self) return
+  if ((direct || ev.kind === 'password_changed' || ev.kind === 'settings_changed' || ev.kind === 'twin_linked' || ev.kind === 'twin_unlinked') && ev.by_device && ev.by_device === self) return
   const text = securityText(i18n.t.bind(i18n), ev, {
     node: entry?.name ?? '',
     deviceName: (id) => entry?.devices.find((d) => d.device_id === id)?.name,
   })
   const order = nodes.order
-  toast.info(text, { label: i18n.t('security.review'), run: () => navigateTo(`/n/${shortNodeId(nodeId, order)}/settings?tab=enroll`) })
+  toast.info(text, { label: i18n.t('security.review'), run: () => navigateTo(`/n/${shortNodeId(nodeId, order)}/settings?tab=${direct ? 'devices' : 'enroll'}`) })
 }

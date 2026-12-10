@@ -2032,6 +2032,26 @@
       }
     }
   },
+  "direct": {
+    "title": "本地直连",
+    "hint": "这个浏览器和节点在同一台机器上时，可以直接连到节点，不经 hub 转发。",
+    "connecting": "正在连接…",
+    "using": "正在使用本地直连",
+    "fallback": "本地直连暂时连不上，正在经 hub 连接",
+    "enabledOnNode": "节点已开启本地直连",
+    "retry": "重试本地直连",
+    "switched": "已切换到本地直连",
+    "superseded": "这台节点正在别的标签页里使用",
+    "retrying": "正在重试…",
+    "allowLocalNetwork": "如果浏览器询问是否允许访问本地网络，请选允许",
+    "connectFailed": "连不上这台节点的本地端口。本地直连只在浏览器和节点在同一台机器上时可用。Chrome 会先询问是否允许访问本地网络，Safari 不支持。",
+    "portsInUse": "节点上 18900–18909 这些端口都被占用了",
+    "closeTitle": "关闭本地直连？",
+    "closeBrowser": "只在这个浏览器关闭",
+    "closeNode": "在节点上关闭",
+    "disabledByNode": "节点关闭了本地直连",
+    "indicator": "本地直连：这台节点的数据经本机回环传输，不经 hub"
+  },
   "nodeSettings": {
     "tabAgent": "Agent",
     "tabDevices": "设备",
@@ -3533,6 +3553,8 @@
     "passwordChanged": "{{node}} 的节点口令已被{{who}}修改。",
     "passwordCleared": "{{node}} 的节点口令已被{{who}}清除。",
     "settingsChanged": "{{node}} 的接入设置已被{{who}}修改。",
+    "directEnabled": "{{who}}开启了 {{node}} 的本地直连。",
+    "directDisabled": "{{who}}关闭了 {{node}} 的本地直连。",
     "twinLinked": "另一个节点的 Twin“{{device}}”已被{{who}}连到 {{node}}。",
     "twinUnlinked": "{{node}} 的 Twin 连接“{{device}}”已被{{who}}吊销。",
     "unknownEvent": "{{node}} 报告了一个这个版本不认识的安全事件。"

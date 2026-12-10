@@ -2059,6 +2059,26 @@
       }
     }
   },
+  "direct": {
+    "title": "Local direct connection",
+    "hint": "When this browser and the node are on the same machine, they can connect directly without relaying through the hub.",
+    "connecting": "Connecting…",
+    "using": "Using a local direct connection",
+    "fallback": "Local direct connection is temporarily unavailable. Connecting through the hub.",
+    "enabledOnNode": "Local direct connection is enabled on the node.",
+    "retry": "Retry direct connection",
+    "switched": "Switched to a local direct connection.",
+    "superseded": "This node is in use in another tab.",
+    "retrying": "Retrying…",
+    "allowLocalNetwork": "If your browser asks for local network access, choose Allow.",
+    "connectFailed": "Could not connect to this node’s local port. Local direct connections require the browser and node to be on the same machine. Chrome asks for local network access first. Safari does not support this connection.",
+    "portsInUse": "Ports 18900–18909 are all in use on the node.",
+    "closeTitle": "Turn off local direct connection?",
+    "closeBrowser": "Turn off in this browser only",
+    "closeNode": "Turn off on the node",
+    "disabledByNode": "The node turned off local direct connections.",
+    "indicator": "Local direct connection: this node’s data travels over loopback without going through the hub."
+  },
   "nodeSettings": {
     "tabAgent": "Agents",
     "tabDevices": "Devices",
@@ -3590,6 +3610,8 @@
     "passwordChanged": "The node password of {{node}} was changed by {{who}}.",
     "passwordCleared": "The node password of {{node}} was removed by {{who}}.",
     "settingsChanged": "The access settings of {{node}} were changed by {{who}}.",
+    "directEnabled": "{{who}} enabled local direct connections on {{node}}.",
+    "directDisabled": "{{who}} turned off local direct connections on {{node}}.",
     "twinLinked": "Another node’s twin, “{{device}}”, was connected to {{node}} by {{who}}.",
     "twinUnlinked": "The twin connection “{{device}}” of {{node}} was revoked by {{who}}.",
     "unknownEvent": "{{node}} reported a security event that this version does not know."

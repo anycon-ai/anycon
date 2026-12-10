@@ -1920,12 +1920,12 @@ mod tests {
         t.set_workspace(parents.clone());
         let call = |id, name| json!({"type":"tool_use","id":id,"name":name,"input":{}});
         let result = |id| json!({"type":"tool_result","tool_use_id":id,"content":"result"});
+        // 2.1.332 的 tool_use 用 Agent，system/init 则显示 Task。
         let events = t.feed(&json!({"type":"assistant","message":{"content":[
             call("read","mcp__anycon_workspace__Read"),call("agent","Agent")
         ]}}));
-        assert!(
-            matches!(events.as_slice(), [Out::Event(AgentEvent::Event(Event::ToolCall { id, .. }))] if id == "agent")
-        );
+        assert!(matches!(events.as_slice(), [Out::Event(AgentEvent::Event(Event::ToolCall { id, name, .. }))]
+                if id == "agent" && name == "Agent"));
         let events = t.feed(&json!({"type":"stream_event","parent_tool_use_id":"agent","event":{
             "type":"content_block_start","index":0,"content_block":call("write","mcp__anycon_workspace__Write")
         }}));

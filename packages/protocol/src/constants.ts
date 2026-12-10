@@ -1,12 +1,17 @@
 /**
  * 常量。全部镜像 `crates/protocol`，`constants.test.ts` 会解析 Rust 源码做漂移检查：
- * 改了 Rust 侧的方法名 / 版本号 / close code / 错误码数值，这里不同步测试就会红。
+ * Rust 侧的常量变更时需要同步更新这里。
  */
 
 /** 内层 JSON-RPC 协议版本。相邻 minor 兼容，0.x 阶段可 break。 */
 export const PROTOCOL_VERSION = 1
 /** 外层信封版本。极少改动。 */
 export const ENVELOPE_VERSION = 1
+
+/** 本地直连的端口范围 `[起始端口, 结束端口]`，包含两端。 */
+export const DIRECT_PORTS = [18900, 18909] as const
+/** 本地直连 WebSocket 的请求路径。 */
+export const DIRECT_PATH = '/v1/direct'
 
 /** 短码字母表：大写字母数字去掉 0 O 1 I L。 */
 export const PAIR_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
@@ -15,7 +20,7 @@ export const PAIR_CODE_LEN = 8
 /** 长短码长度：16 位（约 79 bit），`anycon pair` 的**默认**长度，链接 / 二维码 / `--json` 都是它。与 `crates/crypto` 的 `PAIR_CODE_LEN_LONG` 一致。 */
 export const PAIR_CODE_LEN_LONG = 16
 
-/** WebSocket close code（hub → 设备）。 */
+/** WebSocket close code。 */
 export const CLOSE_CODE = {
   /** 同一设备的新连接顶掉了这条。不要自动重连，否则两条连接会互相踢。 */
   SUPERSEDED: 4001,
@@ -29,6 +34,8 @@ export const CLOSE_CODE = {
   AUTH_TIMEOUT: 4005,
   /** 账号被 hub 的运营者停用（docs/spec/hub.md § 2.7）。不清凭据，停止自动重连或长退避；恢复后凭原来的 token 重连。 */
   SUSPENDED: 4006,
+  /** 节点关闭了本地直连，清掉直连标记并回退到 hub（ADR-80）。 */
+  DIRECT_DISABLED: 4010,
 } as const
 
 /** 内层方法名。`域.动作`。键名与 `crates/protocol/src/methods.rs` 的常量名一致。 */
@@ -42,6 +49,8 @@ export const METHODS = {
   NODE_UPDATE: 'node.update',
   NODE_UPDATE_CHECK: 'node.update_check',
   NODE_UPDATE_CHANGED: 'node.update_changed',
+  NODE_DIRECT_OPEN: 'node.direct_open',
+  NODE_DIRECT_CLOSE: 'node.direct_close',
   NODE_DEVICES: 'node.devices',
   NODE_REVOKE_DEVICE: 'node.revoke_device',
   NODE_PAIR_BEGIN: 'node.pair_begin',

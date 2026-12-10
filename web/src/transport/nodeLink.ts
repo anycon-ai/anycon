@@ -10,23 +10,26 @@ import type { Crypto, Handshake, Keypair, Transport } from './crypto'
 import { RpcClient } from './rpcClient'
 import { decodeFrame, encodeFrames, Reassembler } from './wire'
 
+export interface LinkTransport {
+  /** 加密会推进 nonce，所以必须先确认通道可写。 */
+  canSend(): boolean
+  /** 中继通道可写时，仍可能要等直连尝试结束才能发起新的 IK。 */
+  canHandshake?(): boolean
+  /** 返回信封 seq，发不出去返回 null。 */
+  sendData(to: string, body: Uint8Array): number | null
+  sendHandshake(to: string, message: Uint8Array): number | null
+  discardPending(nodeId: string): void
+  handshakeHeld(nodeId: string): boolean
+  /** 直连失步时需要新 WebSocket 才能重新握手。 */
+  reset?(): void
+}
+
 export interface LinkContext {
+  transport: LinkTransport
   /** 缓存或最新的 node.info；链路层不依赖节点 store。 */
   nodeInfo?(nodeId: string): NodeInfo | undefined
   crypto: Crypto
   keypair: Keypair
-  /** hub 当前能不能发（已认证、ws 开着）。加密会推进 nonce，所以必须先问再加密。 */
-  canSend(): boolean
-  /** 发一个 `data` 信封（body 已经带好框架头）。返回信封 seq，发不出去返回 null。 */
-  sendData(to: string, body: Uint8Array): number | null
-  sendHandshake(to: string, message: Uint8Array): number | null
-  /** 这个节点的传输作废了：丢掉它名下排队没发的、被 hub 退回等重发的信封（密文属于旧传输，发过去只会让对端再次失步）。 */
-  discardPending(nodeId: string): void
-  /**
-   * 这个节点的握手信封眼下是不是被发送方扣着：被 hub 退回（限速 / 缓冲满）后延后重发中，或在 outbox 里等 `rate_limited` 过去。
-   * 它根本没送到对端，所以握手超时计时不该走——否则限速几十秒就会被误判成「daemon 不认识我们的公钥」（`noise_failed`）。
-   */
-  handshakeHeld(nodeId: string): boolean
   onChange(nodeId: string): void
   onReady(nodeId: string): void
   onNotification(nodeId: string, method: string, params: unknown): void
@@ -72,13 +75,13 @@ export class NodeLink {
   }
 
   private sendPlain(plain: Uint8Array, method: string): number[] | null {
-    if (!this.transport || !this.ctx.canSend()) return null
+    if (!this.transport || !this.ctx.transport.canSend()) return null
     const compressMin = rpcCompressMin(plain.length, method, (this.latestInfo ?? this.ctx.nodeInfo?.(this.nodeId))?.transport)
     const bodies = encodeFrames(this.transport.seal(plain, compressMin), this.msgId)
     this.msgId = (this.msgId + 1) >>> 0
     const seqs: number[] = []
     for (const body of bodies) {
-      const seq = this.ctx.sendData(this.nodeId, body)
+      const seq = this.ctx.transport.sendData(this.nodeId, body)
       if (seq === null) {
         // canSend() 刚刚还是 true，走到这里说明连接在中途断了：已加密的部分不可能再补发，传输只能作废。
         this.resetTransport('send failed mid-message')
@@ -99,7 +102,7 @@ export class NodeLink {
     this.hsMessage = null
     this.transport?.free()
     this.transport = null
-    this.ctx.discardPending(this.nodeId)
+    this.ctx.transport.discardPending(this.nodeId)
   }
 
   // ---- 来自 hub / 客户端的事件 ----
@@ -122,7 +125,7 @@ export class NodeLink {
   peerOnline(): void {
     if (this.hs && this.machine.noise === 'handshaking') {
       // 握手被 hub 退回、还没送到过谁：它最终会发给现在在线的这个连接，不用等有结果后再重来
-      const held = this.ctx.handshakeHeld(this.nodeId)
+      const held = this.ctx.transport.handshakeHeld(this.nodeId)
       if (!held && Date.now() - this.hsStartedAt >= DUPLICATE_PEER_ONLINE_MS) this.restartAfterHandshake = true
       return
     }
@@ -136,6 +139,12 @@ export class NodeLink {
     this.machine = nodeReduce(this.machine, { type: 'peer_online' })
     this.ctx.onChange(this.nodeId)
     this.startHandshake()
+  }
+
+  switchAway(): void {
+    this.teardownNoise()
+    this.rpc.rejectAll('closed', 'node transport switched', 'peer_reconnected')
+    this.dispatch({ type: 'peer_offline' })
   }
 
   peerOffline(): void {
@@ -156,7 +165,7 @@ export class NodeLink {
 
   startHandshake(): void {
     if (!this.machine.peerOnline || this.machine.noise === 'handshaking' || this.machine.noise === 'ready') return
-    if (!this.ctx.canSend()) return
+    if (!this.ctx.transport.canSend() || this.ctx.transport.canHandshake?.() === false) return
     this.teardownNoise()
     let msg: Uint8Array
     try {
@@ -180,9 +189,10 @@ export class NodeLink {
     this.hsStartedAt = Date.now()
     if (this.hsTimer) clearTimeout(this.hsTimer)
     this.hsTimer = setTimeout(() => this.onHandshakeTimeout(), HANDSHAKE_TIMEOUT_MS)
-    if (this.ctx.sendHandshake(this.nodeId, msg) === null) {
+    if (this.ctx.transport.sendHandshake(this.nodeId, msg) === null) {
       this.teardownNoise()
       this.dispatch({ type: 'reset' })
+      this.ctx.transport.reset?.()
     }
   }
 
@@ -193,14 +203,14 @@ export class NodeLink {
    */
   resendHandshake(): void {
     const msg = this.hsMessage
-    if (!msg || !this.hs || this.machine.noise !== 'handshaking' || !this.ctx.canSend()) return
+    if (!msg || !this.hs || this.machine.noise !== 'handshaking' || !this.ctx.transport.canSend()) return
     this.sendHandshakeMessage(msg)
   }
 
   private onHandshakeTimeout(): void {
     this.hsTimer = null
     if (this.restartAfterHandshake) return this.restartHandshake()
-    if (this.ctx.handshakeHeld(this.nodeId)) {
+    if (this.ctx.transport.handshakeHeld(this.nodeId)) {
       // 握手被扣着（限速），根本没送出去：不算对端没回，接着等
       this.hsTimer = setTimeout(() => this.onHandshakeTimeout(), HANDSHAKE_TIMEOUT_MS)
       return
@@ -216,7 +226,7 @@ export class NodeLink {
     try {
       hs.read(body)
       if (!hs.isFinished() && hs.isMyTurn()) {
-        if (this.ctx.sendHandshake(this.nodeId, hs.write()) === null) throw new Error('hub unavailable')
+        if (this.ctx.transport.sendHandshake(this.nodeId, hs.write()) === null) throw new Error('transport unavailable')
       }
       if (!hs.isFinished()) return
       const remote = hs.remotePublic()
@@ -274,7 +284,8 @@ export class NodeLink {
     this.teardownNoise()
     this.rpc.rejectAll('closed', 'noise session reset', 'noise_reset')
     this.dispatch({ type: 'reset' })
-    this.startHandshake()
+    if (this.ctx.transport.reset) this.ctx.transport.reset()
+    else this.startHandshake()
   }
 
   /** 发起请求。链路未就绪时立即以 `offline` 失败（调用方据此标记「未发送」）。 */

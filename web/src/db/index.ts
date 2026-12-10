@@ -40,6 +40,13 @@ export interface NodeRecord {
   last_seen: number
 }
 
+export interface DirectRecord {
+  node_id: string
+  port: number
+  enabled_at_ms: number
+  disabled?: boolean
+}
+
 export interface NodeAgentDefaults {
   model?: string | null
   thinking?: string | null
@@ -120,6 +127,7 @@ interface AnyconDB extends DBSchema {
   rule_outbox: { key: number; value: RuleSyncRecord; indexes: { by_node: string; by_rule: [string, string] } }
   keys: { key: string; value: IdentityRecord }
   nodes: { key: string; value: NodeRecord }
+  direct: { key: string; value: DirectRecord }
   sessions: { key: string; value: SessionRecord; indexes: { by_node: string } }
   events: { key: [string, number]; value: EventRecord }
   drafts: { key: string; value: DraftRecord }
@@ -130,8 +138,8 @@ interface AnyconDB extends DBSchema {
 }
 
 export const DB_NAME = 'anycon'
-/** 3：同组规则期望状态（`rule_outbox`）；4：会话历史缓存的打开时间（`event_meta`）。升级只新增仓，不动已有的。 */
-export const DB_VERSION = 4
+/** 5：按节点保存本地直连标记（`direct`）。 */
+export const DB_VERSION = 5
 
 let dbPromise: Promise<IDBPDatabase<AnyconDB>> | null = null
 
@@ -188,6 +196,7 @@ export function getDb(): Promise<IDBPDatabase<AnyconDB>> {
         outbox.createIndex('by_node', 'node_id')
       }
       if (oldVersion < 4) db.createObjectStore('event_meta', { keyPath: 'session_id' })
+      if (oldVersion < 5) db.createObjectStore('direct', { keyPath: 'node_id' })
     },
     terminated() {
       dbPromise = null
@@ -222,7 +231,7 @@ export async function resetDb(): Promise<void> {
 /** 清空全部本地数据（换账号登录时）。 */
 export async function wipeAll(): Promise<void> {
   const db = await getDb()
-  const tx = db.transaction(['keys', 'nodes', 'sessions', 'events', 'event_meta', 'drafts', 'blobs', 'todos', 'todo_meta', 'todo_outbox', 'rule_outbox'], 'readwrite')
+  const tx = db.transaction(['keys', 'nodes', 'direct', 'sessions', 'events', 'event_meta', 'drafts', 'blobs', 'todos', 'todo_meta', 'todo_outbox', 'rule_outbox'], 'readwrite')
   await Promise.all([
     tx.objectStore('event_meta').clear(),
     tx.objectStore('todos').clear(),
@@ -231,6 +240,7 @@ export async function wipeAll(): Promise<void> {
     tx.objectStore('rule_outbox').clear(),
     tx.objectStore('keys').clear(),
     tx.objectStore('nodes').clear(),
+    tx.objectStore('direct').clear(),
     tx.objectStore('sessions').clear(),
     tx.objectStore('events').clear(),
     tx.objectStore('drafts').clear(),
@@ -310,8 +320,9 @@ export async function putNode(rec: NodeRecord): Promise<void> {
 export async function deleteNode(nodeId: string): Promise<void> {
   const db = await getDb()
   const sessions = await db.getAllFromIndex('sessions', 'by_node', nodeId)
-  const tx = db.transaction(['nodes', 'sessions', 'events', 'event_meta', 'drafts', 'todos', 'todo_meta', 'todo_outbox', 'rule_outbox'], 'readwrite')
+  const tx = db.transaction(['nodes', 'direct', 'sessions', 'events', 'event_meta', 'drafts', 'todos', 'todo_meta', 'todo_outbox', 'rule_outbox'], 'readwrite')
   await tx.objectStore('nodes').delete(nodeId)
+  await tx.objectStore('direct').delete(nodeId)
   for (const k of await tx.objectStore('rule_outbox').index('by_node').getAllKeys(nodeId)) await tx.objectStore('rule_outbox').delete(k)
   // 这台节点的清单缓存和还没同步的改动一起删（节点被忘记 / 取消配对之后它们没有地方可发了）
   await tx.objectStore('todo_meta').delete(nodeId)
@@ -324,6 +335,37 @@ export async function deleteNode(nodeId: string): Promise<void> {
     await tx.objectStore('drafts').delete(s.session_id)
   }
   await tx.done
+}
+
+// ---- direct ----
+
+export async function listDirect(): Promise<DirectRecord[]> {
+  return (await getDb()).getAll('direct')
+}
+
+export async function getDirect(nodeId: string): Promise<DirectRecord | undefined> {
+  return (await getDb()).get('direct', nodeId)
+}
+
+export async function putDirect(rec: DirectRecord): Promise<void> {
+  await (await getDb()).put('direct', rec)
+}
+
+/** 更新节点报告的端口，同时保留其他标签页写入的浏览器偏好。 */
+export async function updateDirectPort(nodeId: string, port: number): Promise<DirectRecord | undefined> {
+  const db = await getDb()
+  const tx = db.transaction('direct', 'readwrite')
+  const marker = await tx.store.get(nodeId)
+  if (marker && marker.port !== port) {
+    marker.port = port
+    await tx.store.put(marker)
+  }
+  await tx.done
+  return marker
+}
+
+export async function deleteDirect(nodeId: string): Promise<void> {
+  await (await getDb()).delete('direct', nodeId)
 }
 
 // ---- sessions ----

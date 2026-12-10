@@ -1,7 +1,7 @@
 //! 本机工作区 MCP server 的运行护栏和待撤回调用。
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 
 use anycon_agent_api::{WorkspaceCall, WorkspaceCaller, WorkspaceContent, WorkspaceServer};
@@ -40,18 +40,17 @@ impl Workspace {
         Self { token: hex::encode(bytes), tools, calls: Arc::downgrade(calls), pending: Mutex::default() }
     }
 
-    #[cfg(any(test, feature = "testing"))]
-    pub(super) fn token_for_test(&self) -> String {
-        self.token.clone()
+    pub(super) fn token(&self) -> &str {
+        &self.token
     }
 
-    pub(super) fn matches(&self, token: &str) -> bool {
-        self.token == token && self.calls.upgrade().is_some_and(|calls| !calls.is_closed())
+    pub(super) fn is_active(&self) -> bool {
+        self.calls.upgrade().is_some_and(|calls| !calls.is_closed())
     }
 
-    pub(super) fn server(&self, socket: &Path, env: &HashMap<String, String>) -> WorkspaceServer {
+    pub(super) fn server(&self, socket: &Path, command: std::path::PathBuf) -> WorkspaceServer {
         WorkspaceServer {
-            command: executable(env).unwrap_or_default(),
+            command,
             args: vec![COMMAND.into()],
             env: HashMap::from([
                 (SOCKET_ENV.into(), socket.to_string_lossy().into_owned()),
@@ -119,14 +118,4 @@ impl Drop for Pending<'_> {
     fn drop(&mut self) {
         self.workspace.pending.lock().unwrap().remove(&self.id);
     }
-}
-
-fn executable(env: &HashMap<String, String>) -> Option<PathBuf> {
-    let current = std::env::current_exe().ok()?;
-    let filename = if cfg!(windows) { "anycon.exe" } else { "anycon" };
-    if current.file_name() == Some(filename.as_ref()) {
-        return Some(current);
-    }
-    // daemon 作为库运行时，在 agent 的 PATH 中找安装版 CLI。
-    anycon_adapters::common::bin::which_all("anycon", env.get("PATH")?, &std::env::temp_dir()).into_iter().next()
 }

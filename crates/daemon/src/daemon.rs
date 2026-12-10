@@ -11,6 +11,7 @@ use crate::audit::Audit;
 use crate::blobs::Blobs;
 use crate::clients::Clients;
 use crate::config::{ConfigError, ConfigStore, Paths};
+use crate::direct::Direct;
 use crate::enroll::{Enroll, EnrollDeps};
 use crate::env::DaemonEnv;
 use crate::hub::{HubLink, HubOutbox, HubState};
@@ -25,6 +26,8 @@ use crate::update::{UpdateCheckOptions, UpdateChecker};
 use crate::util::now_ms;
 use crate::workspace::{WatchGuard, Workspace};
 use crate::worktree::WorktreeMgr;
+
+pub use crate::direct::DirectOptions;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
@@ -76,6 +79,8 @@ pub struct DaemonOptions {
     /// ACP adapter 的等待时间（`adapters` 为 `None` 时用于 Antigravity 和配置里的 ACP agent）。测试里调短，
     /// 比如 agy 后台唤醒的静默窗口。
     pub acp_timings: anycon_adapters::acp::Timings,
+    /// 本地直连的监听参数。测试可以改用回环的动态端口。
+    pub direct: DirectOptions,
 }
 
 impl Default for DaemonOptions {
@@ -90,6 +95,7 @@ impl Default for DaemonOptions {
             hub_silence_timeout: crate::hub::HUB_SILENCE_TIMEOUT,
             update_check: UpdateCheckOptions::default(),
             acp_timings: anycon_adapters::acp::Timings::default(),
+            direct: DirectOptions::default(),
         }
     }
 }
@@ -116,6 +122,7 @@ pub struct Ctx {
     pub notifier: Arc<Notifier>,
     pub audit: Audit,
     pub peers: Arc<Peers>,
+    pub(crate) direct: Direct,
     /// dev server 预览（ADR-39）：票据、端口探测、隧道。
     pub preview: Arc<Preview>,
     /// 账号内接入引擎（ADR-36）；`peers.enroll` 是同一个。
@@ -339,6 +346,7 @@ impl Daemon {
             notifier,
             audit,
             peers: peers.clone(),
+            direct: Direct::new(opts.direct),
             preview: preview.clone(),
             enroll: enroll.clone(),
             hub_state: hub_state.clone(),
@@ -425,10 +433,10 @@ impl Daemon {
                 s.cleanup().await;
             }));
         }
-        let mut socket_path = None;
-        if opts.socket {
-            let listener = crate::local::bind(&paths.sock())?;
-            socket_path = Some(paths.sock());
+        let socket_path = opts.socket.then(|| paths.sock());
+        let socket = socket_path.as_deref().map(crate::local::bind).transpose()?;
+        tasks.push(ctx.direct.start(&rpc).await);
+        if let Some(listener) = socket {
             let (c, r, sd) = (ctx.clone(), rpc.clone(), shutdown_rx.clone());
             tasks.push(tokio::spawn(async move { crate::local::serve(listener, c, r, sd).await }));
         }
@@ -460,6 +468,7 @@ impl Daemon {
     pub async fn shutdown(mut self) {
         tracing::info!("daemon shutting down");
         let _ = self.ctx.shutdown_tx.send(true);
+        self.ctx.direct.shutdown(&self.ctx.peers).await;
         self.ctx.twin.wait_idle().await;
         self.ctx.twin_links.shutdown().await;
         self.ctx.judge.wait_idle().await;

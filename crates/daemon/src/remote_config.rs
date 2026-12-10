@@ -660,6 +660,21 @@ mod tests {
     }
 
     #[test]
+    fn remote_config_lists_and_edits_mirror_but_direct_uses_its_own_rpc() {
+        let cfg = Config::default();
+        let visible = items(&cfg, &no_env);
+        for key in ["mirror.source", "mirror.target"] {
+            assert!(visible.iter().any(|item| item.key == key));
+            assert!(plan(&cfg, &[ch(key, json!(false))], &no_env).is_ok());
+        }
+        assert!(visible.iter().all(|item| item.key != "direct.enabled"));
+        let (code, field, reason) = err_of(plan(&cfg, &[ch("direct.enabled", json!(true))], &no_env));
+        assert_eq!(code, ErrorCode::Forbidden);
+        assert_eq!(field.as_deref(), Some("direct.enabled"));
+        assert_eq!(reason.as_deref(), Some("not_editable"));
+    }
+
+    #[test]
     fn judge_options_are_sorted_and_backend_details_are_never_editable() {
         let cfg: Config = serde_json::from_value(json!({"judge":{"backends":{
             "z":{"kind":"agent","agent":"fake"},

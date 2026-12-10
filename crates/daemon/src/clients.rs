@@ -20,7 +20,7 @@ pub struct Caller {
     pub device_id: String,
     pub device_name: String,
     pub kind: DeviceKind,
-    /// 经本机 Unix socket 进来的。
+    /// 本机 socket（Windows 命名管道）或 daemon 内部调用为 true；Noise 对端为 false。
     pub local: bool,
 }
 
@@ -41,7 +41,7 @@ impl Caller {
         crate::twin_device::is_twin_device(self)
     }
 
-    /// 经 hub 来的镜像设备（另一个节点使用的 `DeviceKind::Mirror` 身份）。
+    /// 镜像设备（另一个节点使用的 `DeviceKind::Mirror` 身份），经 hub 或直连。
     pub fn is_mirror_device(&self) -> bool {
         crate::mirror::serve::is_mirror_device(self)
     }
@@ -336,7 +336,7 @@ impl Clients {
         }
     }
 
-    /// 经 hub 的对端（非本机）按设备 id 取。
+    /// 按设备 id 取当前 Noise 对端。
     pub fn by_device(&self, device_id: &str) -> Option<Arc<ClientHandle>> {
         self.map
             .lock()

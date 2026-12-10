@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 // 连接方法已对人开放，镜像设备仍在请求白名单之外。
 const DENIED: &[&str] = &[
     methods::NODE_MIRROR_LINK_CODE,
+    methods::NODE_DIRECT_OPEN,
+    methods::NODE_DIRECT_CLOSE,
     methods::MIRROR_SCOPE_GET,
     methods::MIRROR_SCOPE_SET,
     methods::MIRROR_TOOL_LIST,

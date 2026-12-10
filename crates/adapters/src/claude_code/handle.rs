@@ -68,6 +68,7 @@ struct Shared {
     acks: Mutex<HashMap<String, oneshot::Sender<ControlAck>>>,
     shutting_down: AtomicBool,
     mirrored: bool,
+    prompt: Mutex<Option<workspace::PromptFile>>,
     resume: Mutex<ResumeHandle>,
 }
 
@@ -109,18 +110,28 @@ impl ClaudeHandle {
         }
         // 拼 argv 之前再验一次：不管 `opts` 怎么来的，进 argv 的值都过了检查（`--advisor` 的值除外，它原样传，见 process.rs 模块文档）
         opts.validate()?;
-        let mut args = prefix_args;
+        let mut args = if req.workspace.is_some() {
+            if !prefix_args.is_empty() {
+                tracing::warn!(count = prefix_args.len(), "ignoring configured Claude Code arguments for mirror run");
+            }
+            Vec::new()
+        } else {
+            prefix_args
+        };
         args.extend(process::base_args());
         let mut env = opts.child_env(&req.env);
-        if let Some(workspace) = &req.workspace {
-            args.extend(workspace::args(workspace, &opts)?);
+        let prompt = if let Some(workspace) = &req.workspace {
+            let (workspace_args, prompt) = workspace::launch(workspace, &opts, &req.cwd)?;
+            args.extend(workspace_args);
             env.extend(workspace.server.env.clone());
             env.insert(workspace::TIMEOUT_ENV.into(), workspace::TIMEOUT_MS.into());
             // Claude.ai 连接器有独立的加载路径，只给镜像运行关闭。
             env.insert("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into());
+            Some(prompt)
         } else {
             args.extend(opts.to_args());
-        }
+            None
+        };
         if let Some(r) = &req.resume {
             if r.launch_args[process::REWIND_PENDING] == true {
                 if let Some(id) = r.launch_args[process::FORK_MESSAGE].as_str() {
@@ -175,6 +186,7 @@ impl ClaudeHandle {
             acks: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
             mirrored: req.workspace.is_some(),
+            prompt: Mutex::new(prompt),
             resume: Mutex::new(resume.clone()),
         });
 
@@ -413,6 +425,7 @@ async fn read_loop(
             child.wait_exit_forever().await
         }
     };
+    drop(shared.prompt.lock().expect("mirror prompt lock").take());
     // stderr 读任务可能还差最后几行。
     tokio::time::sleep(Duration::from_millis(50)).await;
     let stderr = if shared.mirrored { String::new() } else { child.stderr_tail() };
@@ -689,6 +702,7 @@ impl AgentHandle for ClaudeHandle {
         if let Some(r) = self.reader.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
         }
+        drop(self.shared.prompt.lock().expect("mirror prompt lock").take());
         Ok(())
     }
 
@@ -707,5 +721,6 @@ impl Drop for ClaudeHandle {
         // 没走 shutdown 就被丢弃：别留孤儿进程。
         self.child.close_stdin();
         self.child.kill();
+        drop(self.shared.prompt.lock().expect("mirror prompt lock").take());
     }
 }

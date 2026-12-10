@@ -259,6 +259,8 @@ pub mod close_code {
     /// 账号被停用（docs/spec/hub.md § 2.7）：认证时先收到 `auth_fail { suspended }`，已经在线的连接在停用那一刻直接收到它。
     /// 不清凭据，长退避或停止自动重连。
     pub const SUSPENDED: u16 = 4006;
+    /// 节点关闭了本地直连。客户端清掉这台节点的直连标记并回退到 hub（ADR-80）。
+    pub const DIRECT_DISABLED: u16 = 4010;
 }
 
 #[cfg(test)]

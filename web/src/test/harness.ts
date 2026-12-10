@@ -4,7 +4,7 @@ import { AnyconClient, type ClientStorage, type HubSnapshot, type NodeSnapshot, 
 import type { FullCrypto, Handshake, Keypair, Transport } from '@/transport/crypto'
 import { FakeEnrollDaemon } from './enrollDaemon'
 import { decodeControl, decodeEnvelope, decodeFrame, decodeRpc, encodeControl, encodeEnrollFrame, encodeEnvelope, encodeFrames, encodeRpc, makeEnvelope, makeNotification, Reassembler, resetBody, type Envelope, type RpcMessage } from '@/transport/wire'
-import type { IdentityRecord, NodeRecord } from '@/db'
+import type { DirectRecord, IdentityRecord, NodeRecord } from '@/db'
 import { createFakeCrypto } from './fakeCrypto'
 
 export const DAEMON_ID = 'd'.repeat(32)
@@ -24,10 +24,12 @@ export class FakeSocket implements WebSocketLike {
 
   constructor(
     readonly url: string,
-    private readonly hub: FakeHub,
+    private readonly hub: Pick<FakeHub, 'fromClient'>,
+    autoOpen = true,
   ) {
     FakeSocket.instances.push(this)
-    queueMicrotask(() => {
+    if (autoOpen) queueMicrotask(() => {
+      if (this.readyState !== 0) return
       this.readyState = 1
       this.onopen?.({})
     })
@@ -62,6 +64,7 @@ export class FakeRpcError extends Error {
   constructor(
     readonly code: ErrorCode,
     readonly field?: string,
+    readonly reason?: string,
   ) {
     super(code)
   }
@@ -522,7 +525,7 @@ export class FakeHub {
       this.daemonSend(sock, {
         jsonrpc: '2.0',
         id: msg.id,
-        error: { code: -32001, message: e.code, data: { code: e.code, field: e.field } },
+        error: { code: -32001, message: e.code, data: { code: e.code, field: e.field, reason: e.reason } },
       })
     }
   }
@@ -544,15 +547,17 @@ export class FakeHub {
   }
 }
 
-export function memoryStorage(initial: { identity?: IdentityRecord; nodes?: NodeRecord[] } = {}): ClientStorage & {
+export function memoryStorage(initial: { identity?: IdentityRecord; nodes?: NodeRecord[]; direct?: DirectRecord[] } = {}): ClientStorage & {
   identity?: IdentityRecord
   nodes: Map<string, NodeRecord>
+  direct: Map<string, DirectRecord>
   wiped: number
   saved: IdentityRecord[]
 } {
   const s = {
     identity: initial.identity,
     nodes: new Map((initial.nodes ?? []).map((n) => [n.node_id, n])),
+    direct: new Map((initial.direct ?? []).map((d) => [d.node_id, d])),
     wiped: 0,
     async loadIdentity() {
       return s.identity
@@ -577,10 +582,31 @@ export function memoryStorage(initial: { identity?: IdentityRecord; nodes?: Node
     },
     async deleteNode(id: string) {
       s.nodes.delete(id)
+      s.direct.delete(id)
+    },
+    async loadDirect() {
+      return [...s.direct.values()]
+    },
+    async loadDirectMarker(nodeId: string) {
+      return s.direct.get(nodeId)
+    },
+    async saveDirect(rec: DirectRecord) {
+      s.direct.set(rec.node_id, rec)
+    },
+    async updateDirectPort(nodeId: string, port: number) {
+      const previous = s.direct.get(nodeId)
+      if (!previous) return undefined
+      const marker = { ...previous, port }
+      s.direct.set(nodeId, marker)
+      return marker
+    },
+    async deleteDirect(id: string) {
+      s.direct.delete(id)
     },
     async wipe() {
       s.identity = undefined
       s.nodes.clear()
+      s.direct.clear()
       s.wiped += 1
     },
   }
@@ -588,7 +614,14 @@ export function memoryStorage(initial: { identity?: IdentityRecord; nodes?: Node
 }
 
 /** 一个接好假 hub / 假存储的 AnyconClient，记录它推给 UI 层的全部状态。 */
-export function setupClient(opts: { paired?: boolean; hub?: FakeHub; knowsNode?: boolean; tokenIssuedAtMs?: number | null; visible?: () => boolean } = {}) {
+export function setupClient(opts: {
+  paired?: boolean
+  hub?: FakeHub
+  knowsNode?: boolean
+  tokenIssuedAtMs?: number | null
+  visible?: () => boolean
+  wsFactory?: (url: string) => WebSocketLike
+} = {}) {
   FakeSocket.instances = []
   const hub = opts.hub ?? new FakeHub({ rpc: { 'node.info': () => ({ name: 'n' }) } })
   const kp = hub.crypto.generateKeypair()
@@ -611,7 +644,7 @@ export function setupClient(opts: { paired?: boolean; hub?: FakeHub; knowsNode?:
   const storage = memoryStorage({ identity, nodes })
   const client = new AnyconClient({
     crypto: async () => hub.crypto,
-    wsFactory: hub.factory,
+    wsFactory: opts.wsFactory ?? hub.factory,
     wsUrl: () => 'ws://localhost/v1/ws',
     storage,
     origin: () => 'http://localhost',

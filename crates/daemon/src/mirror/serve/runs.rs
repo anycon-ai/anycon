@@ -4,6 +4,7 @@
 //! 因为旧进程的通知可能已经进入连接的发送队列。
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
@@ -86,6 +87,7 @@ pub(crate) struct Registry(Mutex<State>);
 #[derive(Default)]
 struct State {
     runs: HashMap<String, Run>,
+    workspace_tokens: HashMap<String, String>,
     lifecycle: HashMap<String, Weak<AsyncMutex<()>>>,
     devices: HashMap<String, Weak<AsyncMutex<()>>>,
     spawn_rates: HashMap<String, SpawnRate>,
@@ -125,6 +127,12 @@ impl Run {
 }
 
 impl State {
+    fn remove_run(&mut self, id: &str) {
+        if let Some(workspace) = self.runs.remove(id).and_then(|run| run.workspace) {
+            self.workspace_tokens.remove(workspace.token());
+        }
+    }
+
     fn remaining(&self, requester: &str, max_runs: u32, cfg: &Config, replacing: Option<&str>) -> u32 {
         let (device, total) = self
             .runs
@@ -139,6 +147,11 @@ impl State {
 }
 
 impl Registry {
+    #[cfg(test)]
+    pub(crate) fn outbox_connection(&self, id: &str) -> Option<u64> {
+        self.live(id)?.calls.connection().ok().map(|client| client.conn_id)
+    }
+
     pub(super) fn remaining(&self, requester: &str, max_runs: u32, cfg: &Config) -> u32 {
         self.0.lock().unwrap().remaining(requester, max_runs, cfg, None)
     }
@@ -175,7 +188,14 @@ impl Registry {
         if state.remaining(requester, max_runs, &cfg, Some(id)) == 0 {
             return Err(invalid("no_capacity"));
         }
-        state.runs.retain(|_, run| run.occupies_slot());
+        let State { runs, workspace_tokens, .. } = &mut *state;
+        runs.retain(|_, run| {
+            let keep = run.occupies_slot();
+            if let Some(workspace) = run.workspace.as_ref().filter(|_| !keep) {
+                workspace_tokens.remove(workspace.token());
+            }
+            keep
+        });
         let run = state.runs.entry(id.into()).or_insert_with(|| Run {
             requester: requester.into(),
             starting: false,
@@ -221,19 +241,19 @@ impl Registry {
 
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn workspace_token_for_test(&self, id: &str) -> Option<String> {
-        self.0.lock().unwrap().runs.get(id)?.workspace.as_ref().map(|ws| ws.token_for_test())
+        self.0.lock().unwrap().runs.get(id)?.workspace.as_ref().map(|ws| ws.token().to_string())
     }
 
     pub(crate) fn workspace(&self, token: &str) -> Result<Arc<Workspace>, RpcError> {
         let state = self.0.lock().unwrap();
-        if !state.closing && !state.source_stopping {
-            for run in state.runs.values().filter(|run| !state.revoking.contains(&run.requester)) {
-                if let Some(workspace) = run.workspace.as_ref().filter(|workspace| workspace.matches(token)) {
-                    return Ok(workspace.clone());
-                }
-            }
-        }
-        Err(workspace::bad_token())
+        let workspace = state
+            .workspace_tokens
+            .get(token)
+            .and_then(|id| state.runs.get(id))
+            .filter(|run| !state.closing && !state.source_stopping && !state.revoking.contains(&run.requester))
+            .and_then(|run| run.workspace.as_ref())
+            .filter(|workspace| workspace.is_active());
+        workspace.cloned().ok_or_else(workspace::bad_token)
     }
 
     fn live(&self, id: &str) -> Option<Arc<Live>> {
@@ -291,7 +311,13 @@ struct Reservation<'a> {
 
 impl Reservation<'_> {
     fn register_workspace(&self, workspace: Arc<Workspace>) {
-        self.registry.0.lock().unwrap().runs.get_mut(&self.id).expect("run reserved").workspace = Some(workspace);
+        let token = workspace.token().to_string();
+        let mut state = self.registry.0.lock().unwrap();
+        let run = state.runs.get_mut(&self.id).expect("run reserved");
+        if let Some(old) = run.workspace.replace(workspace) {
+            state.workspace_tokens.remove(old.token());
+        }
+        state.workspace_tokens.insert(token, self.id.clone());
     }
 
     fn publish(&self, owners: &Owners, live: Live) {
@@ -311,7 +337,7 @@ impl Drop for Reservation<'_> {
             run.starting = false;
             run.new = false;
             if !run.occupies_slot() {
-                state.runs.remove(&self.id);
+                state.remove_run(&self.id);
             }
         }
     }
@@ -344,7 +370,7 @@ async fn record(store: &Store, run_id: &str) -> Result<Option<RunRecord>, RpcErr
 }
 
 fn run_path(c: &Ctx, id: &str) -> PathBuf {
-    c.paths.home.join("mirror").join("runs").join(id)
+    c.paths.mirror_dir().join("runs").join(id)
 }
 
 async fn create_dir(path: &Path) -> Result<bool, RpcError> {
@@ -366,12 +392,45 @@ async fn create_dir(path: &Path) -> Result<bool, RpcError> {
     }
 }
 
+/// 清掉上一次进程未能释放的提示文件。调用方持有运行的生命周期锁。
+async fn clear_run_prompts(c: &Ctx, id: &str) -> io::Result<Option<PathBuf>> {
+    let mirror = c.paths.mirror_dir();
+    let path = run_path(c, id);
+    for dir in [&mirror, &mirror.join("runs"), &path] {
+        match tokio::fs::symlink_metadata(dir).await {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    let mut entries = tokio::fs::read_dir(&path).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        let name = name.as_encoded_bytes();
+        if !name.starts_with(b"prompt-") || !name.ends_with(b".md") || !entry.file_type().await?.is_file() {
+            continue;
+        }
+        if let Err(e) = tokio::fs::remove_file(entry.path()).await {
+            // 正常退出的进程也可能刚刚释放了这个文件。
+            if e.kind() != io::ErrorKind::NotFound {
+                return Err(e);
+            }
+        }
+    }
+    Ok(Some(path))
+}
+
 async fn remove_dir(c: &Ctx, id: &str) {
-    match tokio::fs::remove_dir(run_path(c, id)).await {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+    let result = match clear_run_prompts(c, id).await {
+        Ok(Some(path)) => tokio::fs::remove_dir(path).await,
+        Ok(None) => return,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        if e.kind() != io::ErrorKind::NotFound {
             tracing::warn!(run_id = %id, "could not remove mirror run directory");
         }
-        _ => {}
     }
 }
 
@@ -452,6 +511,15 @@ pub(crate) async fn spawn(
         .ok_or_else(|| invalid("agent_not_ready"))?;
     let adapter = c.agents.adapter(&p.agent).ok_or_else(|| invalid("agent_not_ready"))?;
 
+    let claude = p.agent == anycon_adapters::claude_code::ID;
+    let executable = if claude {
+        crate::sys::anycon_executable()
+            .ok_or_else(|| internal("could not find the anycon executable for the workspace server"))?
+    } else {
+        // 使用 WorkspaceCaller 的 adapter 不启动本机 MCP 进程。
+        PathBuf::new()
+    };
+
     if registry.0.lock().unwrap().remaining(requester, scope.max_runs, &cfg, Some(id)) == 0 {
         return Err(invalid("no_capacity"));
     }
@@ -491,19 +559,28 @@ pub(crate) async fn spawn(
     );
     let model = settings.model.clone();
 
-    let mirror_dir = c.paths.home.join("mirror");
+    let mirror_dir = c.paths.mirror_dir();
     create_dir(&mirror_dir).await?;
     create_dir(&mirror_dir.join("runs")).await?;
     let cwd = run_path(c, id);
     let created = create_dir(&cwd).await?;
+    if !created {
+        clear_run_prompts(c, id)
+            .await
+            .map_err(|_| internal("could not remove stale mirror prompt files"))?
+            .ok_or_else(|| internal("mirror run path is not a directory"))?;
+    }
     let mut req = c.agents.spawn_request(adapter.as_ref(), info.clone(), id, cwd, settings);
     req.resume = resume;
+    if claude {
+        req.env = c.env.for_mirrored_claude(&cfg, &req.config.env, id);
+    }
     let calls = Calls::new(id.clone(), client.clone(), limits.outbox_bytes);
     let wire = Events::new(p.tools.iter().map(|tool| tool.name.clone()).collect());
     let workspace = Arc::new(Workspace::new(p.tools.clone(), &calls));
     let socket = c.paths.sock();
     let socket = if socket.is_absolute() { socket } else { std::path::absolute(socket).map_err(storage_error)? };
-    let server = workspace.server(&socket, &req.env);
+    let server = workspace.server(&socket, executable);
     reservation.register_workspace(workspace);
     req.workspace = Some(WorkspaceBinding {
         server,
@@ -689,9 +766,13 @@ pub(crate) fn result(c: &Ctx, caller: &Caller, p: MirrorResultParams) -> Result<
 pub(crate) async fn shutdown(c: &Ctx, caller: &Caller, p: MirrorRunParams) -> Result<Empty, RpcError> {
     let lifecycle = c.mirror_runs.lifecycle(&p.run_id);
     let _lifecycle = lifecycle.lock().await;
-    c.clients.mirror_owners().check(&p.run_id, &caller.device_id)?;
+    let owners = c.clients.mirror_owners();
+    let owned = owners.owned(&p.run_id, &caller.device_id)?;
     c.mirror_runs.check_device(&caller.device_id)?;
     stop(c, &p.run_id, Stop::Shutdown).await;
+    if owned && clear_run_prompts(c, &p.run_id).await.is_err() {
+        tracing::warn!(run_id = %p.run_id, "could not remove stale mirror prompt files");
+    }
     Ok(Empty {})
 }
 
@@ -721,7 +802,7 @@ async fn delete_record(c: &Ctx, id: &str) -> Result<(), RpcError> {
         let mut state = c.mirror_runs.0.lock().unwrap();
         c.clients.mirror_owners().remove(id);
         // 自动裁剪也可能遇到已退出但尚未从登记表清走的进程。
-        state.runs.remove(id);
+        state.remove_run(id);
     }
     remove_dir(c, id).await;
     Ok(())
@@ -765,7 +846,7 @@ async fn make_storage_room(c: &Ctx, requester: &str) -> Result<(), RpcError> {
 async fn stop(c: &Ctx, id: &str, how: Stop) {
     if let Some(live) = c.mirror_runs.live(id) {
         live.stop(how).await;
-        c.mirror_runs.0.lock().unwrap().runs.remove(id);
+        c.mirror_runs.0.lock().unwrap().remove_run(id);
     }
 }
 
@@ -783,7 +864,13 @@ async fn stop_all(c: &Ctx, ids: Vec<String>, requester: Option<&str>, how: Stop)
     .await;
 }
 
-pub(crate) async fn revoke(c: &Ctx, id: &str, caller: &Caller) -> Result<bool, RpcError> {
+pub(crate) async fn revoke(
+    c: &Ctx,
+    id: &str,
+    caller: &Caller,
+    conn_id: u64,
+    req: &anycon_protocol::RpcId,
+) -> Result<bool, RpcError> {
     let registry = &c.mirror_runs;
     let device = registry.device(id);
     let admission = device.lock().await;
@@ -806,7 +893,7 @@ pub(crate) async fn revoke(c: &Ctx, id: &str, caller: &Caller) -> Result<bool, R
         .await
         .map_err(storage_error)?;
     // 与配对记录在一个事务里删除三张表中的数据。
-    let notified = c.peers.revoke(id, Some(&caller.device_id)).await?;
+    let notified = c.peers.revoke(id, caller, conn_id, req).await?;
     c.clients.unregister_device(id);
     {
         let mut state = registry.0.lock().unwrap();

@@ -87,6 +87,9 @@ pub struct NodeCapabilities {
     /// 支持 `node.update_check`（立即检查新版本）。旧 daemon 没有这个字段，读作 false。
     #[serde(default)]
     pub update_check: bool,
+    /// 支持本地直连（ADR-80）。旧 daemon 没有这个字段，读作 false。
+    #[serde(default)]
+    pub direct: bool,
 }
 
 /// 节点的 worktree 配置（`config.toml` 的 `[worktree]`），客户端据此决定新建会话的初始选择和分支名预览。
@@ -190,6 +193,32 @@ pub struct NodeInfo {
     /// `[twin] accept_links`：这个节点现在接受别的节点的 Twin 连接（docs/spec/daemon.md § 27.2）。旧 daemon 没有这个字段，读作 `false`。
     #[serde(default)]
     pub twin_accept_links: bool,
+    /// 本地直连常开且在监听时给出；试用窗口和 Twin 设备都不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<NodeDirect>,
+}
+
+/// `node.info` 中常开的本地直连监听。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NodeDirect {
+    pub port: u16,
+}
+
+/// `node.direct_open` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NodeDirectOpenResult {
+    pub port: u16,
+    /// 试用窗口的截止时间；已经常开时不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<TimestampMs>,
+}
+
+/// `node.direct_close` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NodeDirectCloseParams {
+    /// 为 true 时只关闭试用窗口；缺省或为 false 时也可关闭常开的监听。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_only: Option<bool>,
 }
 
 /// 有更新的版本（`node.info.update_available`）。daemon 只在 `latest` 是严格的 `X.Y.Z` 且比自己的版本新时给出；
@@ -653,6 +682,24 @@ mod tests {
         info.transport = Some(NodeTransportSettings::default());
         let encoded = serde_json::to_value(&info).unwrap();
         assert_eq!(encoded["transport"], json!({"compression":true,"compress_min_bytes":1024}));
+        assert_eq!(serde_json::from_value::<NodeInfo>(encoded).unwrap(), info);
+    }
+
+    #[test]
+    fn node_info_direct_is_optional_and_roundtrips() {
+        let base = json!({"node_id":"node", "name":"node", "version":"test", "protocol_version":1,
+            "platform":"test", "capabilities":{"workspace":true,"fs":true,"search":true,"blobs":true,"audit":true},
+            "started_at_ms":0});
+        let mut info: NodeInfo = serde_json::from_value(base).unwrap();
+        assert!(!info.capabilities.direct);
+        assert_eq!(info.direct, None);
+        assert!(serde_json::to_value(&info).unwrap().get("direct").is_none());
+
+        let port = *crate::DIRECT_PORTS.start();
+        info.capabilities.direct = true;
+        info.direct = Some(NodeDirect { port });
+        let encoded = serde_json::to_value(&info).unwrap();
+        assert_eq!(encoded["direct"], json!({ "port": port }));
         assert_eq!(serde_json::from_value::<NodeInfo>(encoded).unwrap(), info);
     }
 }

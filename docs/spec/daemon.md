@@ -112,6 +112,9 @@ enabled = true                        # false = 不签发票据、断开全部�
 allow_ports = []                      # 会话之外额外允许预览的本机端口，如 [3000, 8000]；可以远程加 / 删（`preview.set_port_allowed`，不要节点口令，§ 19.3）
 ticket_ttl = "24h"                    # 预览票据的有效期，5m–7d
 
+[direct]                              # 本地直连（ADR-80，§ 28）。热加载
+enabled = false                       # true = 在 127.0.0.1 的 18900–18909 里监听本地直连。由 node.direct_open 的握手成功写成 true，node.direct_close 写成 false；不在 node.set_config 的白名单里，机器上可以 anycon config set
+
 [rules]                               # 决策档案的规则注入（§ 23.5）。整段热加载
 inject_manual_sessions = false        # true = 手动开的会话（session.create）也带上生效的规则；缺省 false，只有清单派发的会话带
 extract_auto = false                  # true = 会话空闲之后自动提炼规则（§ 23.9）；要配了提炼用的判断后端
@@ -1067,6 +1070,8 @@ SQLite（WAL）。全部表：
 
 主人确认没通过时（§ 3）记一条，都不含口令、也不含新值：`config.owner_rejected`（`detail` 是 `{ keys, reason }`，输错时再有 `failures`）、`judge.owner_rejected`（`detail` 是 `{ name, reason }`，输错时同样再有 `failures`，§ 25.1）、`enroll.password_change_rejected`（远程改 / 清除节点口令没带或带错了当前口令，`detail` 是 `{ reason }`，输错时同样再有 `failures`，§ 15.1）。`judge.backend_set`（`target` 是后端名，`detail` 是 `{ kind, replaced, format?, model?, agent?, owner_confirmed? }`，**不含地址和密钥**）、`judge.backend_deleted`（`detail` 是 `{ kind, cleared }`，`cleared` 是被一并清掉的 `extract` / `triage` / `advisor` 位置）、`preview.port_allowed` / `preview.port_disallowed`（`target` 是端口，`detail` 是 `{ port }`；名单本来就是这样的空操作不记）。
 
+本地直连（§ 28）：`direct.open`（开试用窗口，`detail` 是 `{ port }`；窗口已经开着或已经常开时不记）、`direct.enable`（运行中转为常开：试用窗口里第一次握手成功，设备是握手的那台；热加载读到 `enabled` 从 `false` 变成 `true`，设备是 `local`）、`direct.close`（真的关掉时，`detail` 是 `{ trial }`：`true` = 关的是试用窗口；机器上改 `config.toml` 关掉的不记，和直接改文件的其他键一样）。直连握手成功和断开不进审计，记 debug 日志。
+
 保留和会话历史同样的 `history_retention`。
 
 ## 14. 通知触发
@@ -1148,6 +1153,7 @@ SQLite（WAL）。全部表：
 - dev server 预览（§ 19）：只转发到 `127.0.0.1` / `::1`；默认只允许会话自己起的服务监听的端口，其余端口要显式写进 `preview.allow_ports`（已配对设备可以远程加 / 删，不要口令，§ 19.3）；本机 hub 的端口永远不允许。票据密钥只交给发起的客户端，不写日志、不进审计；吊销设备时作废它签发的票据
 - 远程改配置（§ 3，ADR-43、[ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）：只有一张白名单里的热加载键。往严的方向改自由；往松的方向改（打开开关、加允许的目录 / 环境变量、缩短保留期、重新启用 agent、减少危险模式标记）要带节点口令作为主人确认：口令必须是在机器上设的，输错有独立的持久退避（封顶 24 小时、不永久锁定），口令接入的尝试也计入它；确认失败、成功都进审计，成功的放宽还通知其他已配对设备。仍然只能在机器上改的，主要是 `agents.<id>.command` / `env`、`agents.env`、新增自定义 ACP agent、`hub.url` / `hub.name`、用 `api_key_env` 或回环地址定义的判断后端，另有 `update.*`（对外联系和安装更新，ADR-57、ADR-70）、`workspace.root` / `extra_roots`（启动时才读）、`enroll.*`（有专门的 RPC）（`hub.group` 在名单里，它只是客户端显示用的标签）；被环境变量覆盖的键只读；每次改动进审计（键、旧值、新值、设备）。这是对「丢了手机但不知道口令的人」的一道门，不是沙箱：有 shell 权限的 agent 能直接改 `config.toml`，口令是在 Web UI 里输入的，hub 下发的 Web 代码看得到它（ADR-32）。`anycon config set` / `config edit` 和 `anycon passwd` 的写操作在 anycon 拉起的 agent 里（环境有 `ANYCON_AGENT`）一律拒绝，同样只是护栏
 - 远程管理判断后端和预览端口（§ 25.1、§ 19.3）：只给人用，自报 `mcp` 的连接和 Twin 设备 `forbidden`；`api` 后端要主人确认，没有 `api_key_env`、只收 `https`，密钥只写不读；预览端口加 / 删都不要口令：加进审计并通知其他已配对设备，删只进审计
+- 本地直连（§ 28）：缺省关；只绑 `127.0.0.1`，端口限 18900–18909；升级前检查路径、`Host` 和 `Origin`（必须是 `hub.url` 的 origin），握手之前不发任何数据，未完成握手的连接最多 8 条、10 秒超时；认证是已配对设备的 Noise IK，没有 token。本机的任何进程都能连到这个端口（Unix socket 的文件权限挡不住），所以握手之前的代码要当作面对不可信输入
 - `--add-dir` 之类扩大 agent 文件范围的参数不暴露给客户端
 - worktree（§ 10.1）：目录在项目里面，复核规则同关联项目；不把主仓库 `.git` 加进 agent 的可写目录；`.worktreeinclude` 只复制、不执行，不跟随符号链接；daemon 的 git 关掉 fsmonitor / hooks / 外部 diff / textconv / 合并签名，仓库配置里的 filter / merge driver / sshCommand / askPass / credential helper / uploadpack 仍会被执行（已知限制，§ 10.1「限制」）
 
@@ -2665,6 +2671,53 @@ A 的 Twin 能在 B 的清单里记一项并派发它，B 上的 agent 照常在
 - **旧版本**：旧 daemon 不认识 `twin` 种类，不能被使用；客户端按 `capabilities.twin` 和 `twin_accept_links` 判断（旧 daemon 的 `node.info` 没有 `twin_accept_links`，读作 `false`）。B 降级到不认识 `twin` 的旧版本不会让 Twin 设备变成普通设备：数据库里有旧版本不认识的迁移，旧 daemon 的 `sqlx::migrate!().run()` 没有 `ignore_missing`，遇到已应用而自己没有的迁移就报 `VersionMissing` 并拒绝启动，所以连接不会在降级时「失效开放」。恢复一份旧的备份只会带回当时的设备记录。
 - **Twin 设备占不满清单**：一台 Twin 设备建的、没关闭的项最多 100 个（同 agent 记的未收下项的上限），满了 `todo.add` 回 `invalid`（`data.field = "todos"`，`data.reason = "too_many_twin"`）；不然被入侵的 A 能把 B 的清单填到 1 000 个的总上限、挤掉人的项。人自己记的项不受影响。B 的人看得到每一项的来源（`source.kind = twin`），可以随时删除、暂停这条连接或吊销这台设备。
 
+## 28. 本地直连
+
+[ADR-80](../decisions.md#adr-80-本地直连web-ui-经回环地址直接连本机的-daemon)。线上格式见 [protocol.md § 12](../protocol.md#12-本地直连)，Web 侧见 [web.md § 15](web.md#15-本地直连)。
+
+### 28.1 状态
+
+监听有三种状态，只在内存里，`[direct] enabled` 是唯一落盘的部分：
+
+| 状态 | 监听 | 怎么进入 |
+|---|---|---|
+| 关 | 无 | 缺省；`node.direct_close`；试用窗口到期；`enabled` 改成 `false` |
+| 试用 | 有，带截止时间（开窗口时刻 + 5 分钟） | 关的状态下收到 `node.direct_open` |
+| 常开 | 有，无截止时间 | 试用窗口里第一次握手成功（写 `enabled = true`）；daemon 启动或热加载时 `enabled = true` |
+
+- **端口**：从 18900 起依次 `bind(127.0.0.1:<port>)`，第一个成功的就是监听端口，到 18909 都失败 → `node.direct_open` 回 `busy`（`data.reason = ports_in_use`）；启动 / 热加载时都失败只记 warn，`node.info` 不给 `direct`，下一次热加载或 `node.direct_open` 再试。端口不落盘：每次进入监听都从 18900 重新试，客户端以 `node.info.direct.port` 为准
+- **试用 → 常开**：试用窗口里任何一台已配对设备从直连完成握手，daemon 取消截止时间、用 `anycon config set` 同一套写入逻辑把 `direct.enabled` 写成 `true`。写入失败（文件被手改坏、磁盘满）时仍然常开到 daemon 退出，记 warn；重启后回到关
+- **试用到期**：截止时间到了还没有握手成功过 → 停止监听，记审计 `direct.close { trial: true }`（设备记为 `daemon`）。没有直连连接需要断（没有握手成功过的连接本来就在 10 秒内被关掉）
+- **关掉**：停止监听，以 `4010 direct_disabled` 关掉所有直连连接；从常开关掉时把 `enabled` 写成 `false`。热加载看到 `enabled` 从 `true` 变成 `false` 时同样关掉所有直连连接；从 `false` 变成 `true` 时直接进入常开
+- **写配置失败**：试用转常开时写不进去，仍然常开到 daemon 退出（上面）；关掉时写不进去，监听照样关掉、连接照样断开，`node.direct_close` 回 `internal`（`data.reason = config_write_failed`）。这时文件里仍是 `true`，daemon 在内存里记下「已经被关掉」：之后的热加载（不论改的是哪个键）都不会把直连重新打开；热加载读到文件里的 `enabled` 已经是 `false` 时清掉这个记号。要重新打开，只能 daemon 重启（按文件里的 `true` 开启），或者再走一遍 `node.direct_open` 的试用流程。这时再调 `node.direct_close` 会重新尝试把 `false` 写进文件（不再发事件）：写成功了就清掉记号，还是写不进去就再回 `config_write_failed`。daemon 内存里记的「文件中的值」以重新读到的配置为准
+- **重新打开一定通知**：运行中任何从关到常开的变化（试用转常开、热加载读到 `false → true`）都发 `direct_enabled` 并记审计；daemon 启动时按文件开启不发（那时没有连着的设备）
+- **常开但没有在监听**（端口都被占用）时关掉：照样写 `false`、记审计、发 `direct_disabled`
+- **只在真的转为常开时通知**：重新试绑端口成功（热加载、`node.direct_open` 触发的重试）不算转为常开，不发 `direct_enabled`
+- `enabled` 被 `ANYCON_*` 环境变量覆盖的情况不提供：这个键没有对应的环境变量
+
+### 28.2 监听
+
+- 只绑 `127.0.0.1`，不绑 `::1` 和通配地址
+- WebSocket 升级前检查路径、`Host`、`Origin`（[protocol.md § 12.1](../protocol.md#121-连接)），不符回 `403`，响应体为空。`hub.url` 热加载变了以后新连接按新的 origin 检查，已有连接不受影响
+- 从 TCP 连接被接受起就开始计数：接受到握手完成之间（包括 HTTP 升级）的连接同时最多 8 条，多出的直接关闭 TCP，不升级、不读请求；从接受连接起只有一个 10 秒的期限，覆盖升级和 Noise 握手，到期没完成就关闭。本机任何进程都能连这个端口，这一条保证它们没法靠大量空连接耗尽 daemon 的文件描述符或任务；单个帧超过上限就关闭（在分配缓冲之前按帧头判断）
+- 握手失败（`from` 不是已配对设备、公钥对不上、Twin 设备、信封格式不对）一律关闭连接，不回任何数据，记 debug 日志（设备 id 的前 8 位，不记信封内容）
+- 每 30 秒发一次 ping；75 秒收不到对端任何帧就关闭
+
+### 28.3 和经 hub 的会话的关系
+
+- **一台设备一条 Noise 会话**（[§ 12](#12-多客户端) 的「每个客户端一条 Noise 会话」不变）：会话记下自己属于哪条通道（hub / 某一条直连连接）。直连握手成功时，这台设备原来的会话（经 hub 的、或另一条直连的）作废，处理方式同经 hub 时同一设备重新握手；原来是直连的，以 `4001 superseded` 关掉那条 WebSocket。反过来，这台设备经 hub 重新握手成功时，旧的直连同样以 `4001` 关掉
+- 会话所在的通道决定所有发往这台设备的东西走哪里：RPC 响应、`session.event`、列表级通知、`permission.request`，以及外层的 `notify` 信封（[protocol.md § 3](../protocol.md#3-外层信封)）。直连期间 daemon 不把这台设备的 `notify` 发给 hub，hub 也就不会给它发 Web Push；直连断开后，这台设备没有会话，`notify` 照旧发给 hub
+- hub 发来的 `peer_offline` / `peer_online`（这台设备到 hub 的连接）不影响它的直连会话：浏览器在直连建立后会关掉到 hub 的 WebSocket（[web.md § 15](web.md#15-本地直连)），daemon 会收到它的 `peer_offline`
+- 直连上没有 hub 的 `backpressure`：发送队列的合并、在途窗口、`seq` 重发这些只属于经 hub 的通道。直连的写任务按 WebSocket 的写入速度发；单个客户端持续 60 秒写不出去时，丢掉排队的 `session.event` 通知，规则同 [§ 12](#12-多客户端) 的慢客户端
+- **吊销**（`node.revoke_device`）：除了经 hub 的处理，还以 `4004 revoked` 关掉这台设备的直连。设备经直连吊销自己时（Web 的「退出并移除本设备」），先把这次 RPC 的响应发完，再关直连、再给 hub 发 `Revoke`（hub 收到后会以 `4004` 关掉这台设备的 hub 连接，浏览器把它当作整台设备被吊销，所以必须在响应之后）；和经 hub 时等响应发出去再处理一样。响应一直发不出来（打包失败、处理出错）时，最多等 30 秒就照样关闭并发 `Revoke`
+- Twin 设备不能用直连：握手时按 Twin 设备拒绝，`node.direct_open` / `node.direct_close` 回 `forbidden`
+
+### 28.4 RPC 和通知
+
+- `node.direct_open` / `node.direct_close`：[protocol.md § 5.1](../protocol.md#51-节点daemon)。都不要主人确认：开的只是一个只认已配对设备、5 分钟后自己关的回环监听；只有从本机回环完成握手（证明那台已配对设备就在这台机器上）才转为常开。`node.direct_close` 是收紧
+- `node.info.capabilities.direct = true`；常开且在监听时 `node.info.direct = { port }`。没有单独的「`node.info` 变了」通知：客户端每次（重新）握手后读 `node.info`，收到下面的 `direct_enabled` / `direct_disabled` 时再读一次。端口只在重新进入监听时变，那时直连连接已经断了，客户端回退时会重新握手、重新读到端口
+- 转为常开时发 `node.security_event { kind: direct_enabled, by_device }`，从常开关掉时发 `{ kind: direct_disabled, by_device }`（机器上改配置关掉的，`by_device` 是 `"local"`），发给所有已配对设备（Twin 设备除外），同时发 `notify { category: security }`。试用窗口的开关不通知
+
 ## 29. 镜像
 
 > **已决定，部分实现。** [ADR-79](../decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行) 的规格。功能在界面和文档里叫「镜像」；协议、配置、CLI 和数据库里的名字是 `mirror`。下面用 A 指有 agent 的节点（源节点），B 指有项目的节点（镜像节点）。
@@ -2684,6 +2737,7 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 
 ### 29.2 镜像连接
 
+- **和本地直连（§ 28）的关系**：经直连进来的调用方是已配对设备，不算本机 socket，所以经直连调 `mirror.link` 同样要主人确认，工作区 server 的三个本机方法经直连调不了。镜像设备的白名单和推送过滤与它走哪条传输无关；`node.direct_open` / `node.direct_close` 不在镜像设备的白名单里。一台设备的新会话顶掉旧会话时（§ 28），旧连接上运行的绑定一并解掉。
 - **镜像设备**：`DeviceKind::Mirror`，一个节点一个，密钥在 B 的数据目录 `mirror/` 下，格式和规则同 Twin 设备（§ 27.1），实现复用 `client::Client`。只连 B 自己的 `hub.url`，A 必须在同一个 hub 上。
 - **建立**：
   1. 对 A 发 `node.mirror_link_code {}` → `{ code, expires_ms }`：只接受 `kind = mirror` 的 16 位短码，10 分钟有效，和 `node.pair_begin`、`node.twin_link_code` 共用「同时只有一个配对」。
@@ -2733,7 +2787,7 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 
 - **在代码里的样子**：`SpawnRequest` 多一个可选的字段，带着这次运行的工作区（工具表，和「调一次工具」的入口）。带了，adapter 就必须让 agent 的文件和命令操作全部走它，不碰本机；没带，和现在一样在本机跑。
   - A 的 daemon 给的实现是「经连接转给 B」。测试里可以直接给 B 上的本机实现（`wstools::Workspace`），所以对接层能在单机上测。
-- **工作区 server**：三种 agent 都经 MCP 拿到这组工具。server 是 `anycon` 的一个隐藏子命令，stdio MCP，协议实现复用 `crates/cli/src/mcp`。它连 A 的本机 socket，带这次运行的一次性令牌（环境变量里），`tools/list` 回 B 给的工具表，每个 `tools/call` 经 A 的 daemon 变成 `mirror.call`，等到 `mirror.result` 才返回。令牌只是护栏：本机 socket 的权限是本机用户的（ADR-27），A 上同一个用户的进程读得到别的进程的环境。
+- **工作区 server**：三种 agent 都经 MCP 拿到这组工具。server 是 `anycon` 的一个隐藏子命令（`anycon workspace-mcp`），stdio MCP，协议实现复用 `crates/cli/src/mcp`。它连 A 的本机 socket，带这次运行的一次性令牌（环境变量里），`tools/list` 回 B 给的工具表，每个 `tools/call` 经 A 的 daemon 变成 `mirror.call`，等到 `mirror.result` 才返回。令牌只是护栏：本机 socket 的权限是本机用户的（ADR-27），A 上同一个用户的进程读得到别的进程的环境。
 - **能不能被镜像由 adapter 声明**（`AgentInfo` 的一个能力位）。条件是它能保证这个 agent 的文件和命令操作**全部**改道，而且对某个最低版本实测过。保证不了的不能被镜像，`mirror.status` 里不列。
 - **三种 agent 都走同一种接法**：关掉内置的文件和命令工具，经 MCP 挂上工作区 server。另外两种现成的做法没有用上：ACP 的 `fs` / `terminal` 客户端能力，OpenCode 实测不用它们；Codex 的 `exec-server`，决定不用（ADR-79「否掉」）。
 
@@ -2752,8 +2806,8 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
        --strict-mcp-config --mcp-config=<只有工作区 server，名字是 anycon_workspace>
        --allowedTools=mcp__anycon_workspace
        --model=<m> [--effort=<e>]
-       --append-system-prompt=<环境说明 + 项目说明 + 系统提示追加>
-       --settings={"disableAllHooks":true}
+       --append-system-prompt-file=<运行目录里的文件：固定说明 + 环境说明 + 项目说明 + 系统提示追加>
+       --settings={"disableAllHooks":true} --setting-sources=
        (--resume=<mirror_runs 里的 id> | --session-id=<新 uuid>)
 ```
 
@@ -2761,7 +2815,12 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
   - `WebSearch` 不留：它在 `default` 模式下每次都发 `can_use_tool`（见实测），而 § 29.7 的模式只管工作区工具。要留就得先定它在各模式下怎么放行。
 - **server 的名字是 `anycon_workspace`**：Claude Code 把 `workspace` 当保留的 MCP 配置名，拒绝它（2.1.332 实测，内联 JSON 和配置文件都一样），所以模型面前的工具名是 `mcp__anycon_workspace__Read` 这一组。这个名字只在 Claude Code 这一种对接里用，别的 agent 各自定。
 - **CLI 对工作区工具不问**：`--allowedTools=mcp__anycon_workspace` 预先放行；万一 CLI 仍然发 `can_use_tool`，adapter 对这个 server 的工具一律答允许。
-- **环境**：`MCP_TOOL_TIMEOUT` 设成 24 小时的毫秒数，不让 CLI 在 B 等人审批时先放弃。
+- **系统提示写进文件**，不放在命令行参数里：它可以有一百多 KiB，Windows 整条命令行的上限是 32767 个字符。文件在这个运行的目录里（Unix 上 0600），运行结束时删掉。
+- **用户级的设置不加载**：`--setting-sources=`（空）。实测登录仍然有效，用户装的插件和用户级的 skill 不再出现。`--safe-mode` 不能用：它把 `--mcp-config` 给的 server 也关掉。
+- **A 上给这个 agent 配的额外参数和环境变量不带进来**：`agents.claude-code.command` 只取可执行文件本身，它后面的参数丢掉（否则 `--mcp-config`、`--add-dir`、`--plugin-dir` 之类会把 A 自己的 MCP server 和目录带进一个由 B 的内容驱动的进程）；`agents.claude-code.env` 只放行代理、证书和模型提供方选择这一类。daemon 自己的环境（A 上用户登录 shell 的环境，去掉会话标记）照普通会话的规则带给它，所以 A 的 shell 环境里的东西被镜像的进程读得到；`command` 带了参数的写法（`node /…/cli.js`、`bunx …`）因此在镜像里起不来。
+- **权限模式固定是 `default`**，`set_settings` 只改模型和思考等级。CLI 发来的权限请求：工作区 server 的工具直接允许、不上报；`AskUserQuestion` 作为提问上报；别的一律拒绝、不上报。
+- **环境**：`MCP_TOOL_TIMEOUT` 设成 24 小时的毫秒数，不让 CLI 在 B 等人审批时先放弃；`ENABLE_CLAUDEAI_MCP_SERVERS=false` 关掉 claude.ai 的连接器；工作区 server 的 socket 位置和令牌经 `ANYCON_WORKSPACE_SOCKET` / `ANYCON_WORKSPACE_TOKEN` 给它。
+- **能被镜像的最低版本是 2.1.332**（实测过的版本）；探测不出版本或者更低的，不声明能被镜像。
 
 **实测**（CLI 2.1.332，2026-12-08，haiku，`-p` 加 stream-json 双向，对一个假的 MCP server，它的工具名和参数照内置的 `Read` / `Write` / `Edit` / `Glob` / `Grep`，另有一个 `Shell`）：
 
@@ -2788,8 +2847,8 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
 - MCP server 中途断开时 CLI 的行为。
 - `--resume` 配同一个 `--mcp-config` 续接。
 - A 是 Windows 时的同一组行为。
-- A 上用户级设置的影响：现在只关了 hooks。`~/.claude/` 下的用户级 `CLAUDE.md`、自定义子 agent、权限规则仍会加载进被镜像的进程，要不要用 `--setting-sources` 隔离还没定。
-- 被镜像的最低 CLI 版本。
+- 加了 `--setting-sources=` 之后，`~/.claude/CLAUDE.md` 这份用户级的说明还会不会加载进被镜像的进程：实测的机器上没有这个文件，没有测到。它如果会加载，B 的项目内容里的提示注入可以让模型把它复述出来（§ 29.11）。
+- `-p` 加 stream-json 时 `system/init` 的工具表里只有 `Task` 和六个工作区工具，没有 `AskUserQuestion`：它在什么条件下才出现。
 
 #### Codex：工具替换，本机的 `apply_patch` 靠只读沙箱挡住
 
@@ -3037,6 +3096,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 - **A 的文字到 B**：A 上 agent 自己的报错、提示和提问原样进 B 的会话历史，里面可能带 A 的本机路径和用户名。不清洗：它们是会话内容，两个节点在同一个账号里。A 的 daemon 自己生成的文字（进程退出的说明、`mirror.status` 里不可用的原因）用固定的话，不带路径。
 - **A 的额度**：B 被入侵时，能在 A 给这条连接的范围里消耗它。A 上的 agent 进程没有能碰 A 的文件和 shell 的工具，这是被镜像的条件（§ 29.4）。对 Claude Code 的依据是一个 CLI 版本上的实测，其中子 agent 的工具表是模型自报的；A 的用户级 `CLAUDE.md` 和自定义子 agent 仍会加载进这个进程。别的 agent 还没有依据。
 - **A 上的本机进程**能冒充对接层给一个正在跑的运行发操作（§ 29.4），到了 B 同样要过 § 29.7。
+- **A 的用户级说明可能被复述给 B**：被镜像的 Claude Code 进程不加载 A 的用户级设置、插件和 hooks，但 `~/.claude/CLAUDE.md` 有没有被挡住没有测到（§ 29.4）。它不能给模型加工具，风险只在内容被复述。
 - **都经 hub**：每次工具调用一次往返；hub 不可达时同一个局域网里的两个节点也用不了。
 - **一个 A 吊销镜像设备，B 到所有 A 的连接都断**（§ 29.8）：设备身份是每个节点一个，不是每条连接一个。
 - **谎报节点 id 的 hub 能在 A 上留下一条没用的设备记录**：B 在确认配对之前核对 hub 报的对方节点 id，对不上就不确认，两边都不留记录；配对之后还有一次端到端的核对，只有这一次没过（需要 hub 在前一步说谎）时，A 上已经有了一条 `mirror` 设备记录而 B 丢掉了自己这一侧。这条记录的范围是空的，什么都用不了，要在 A 上吊销。和 Twin 连接一样（§ 27）。

@@ -82,6 +82,26 @@ describe('selection', () => {
     expect(screen.queryByTestId('selection-add-todo')).toBeNull()
   })
 
+  it.each([
+    { device: 'a phone', viewport: 'phone', hover: false, showsButton: false },
+    { device: 'a landscape phone', viewport: 'phone-landscape', hover: false, showsButton: false },
+    { device: 'a narrow desktop window', viewport: 'phone', hover: true, showsButton: true },
+    { device: 'a short desktop window', viewport: 'phone-landscape', hover: true, showsButton: true },
+    { device: 'a tablet without hover', viewport: 'tablet', hover: false, showsButton: true },
+  ] as const)('sets selection button visibility on $device', ({ viewport, hover, showsButton }) => {
+    setViewport(viewport, { hover })
+    render(
+      <>
+        <SelectionCapture />
+        <div data-testid="message-list">
+          <p data-seq="12">check the migration order</p>
+        </div>
+      </>,
+    )
+    selectIn(screen.getByText('check the migration order'))
+    expect(screen.queryByTestId('selection-add-todo') !== null).toBe(showsButton)
+  })
+
   it('a selection outside the message list shows nothing', () => {
     render(
       <>
@@ -96,7 +116,7 @@ describe('selection', () => {
 })
 
 describe('selection button placement (nits)', () => {
-  it('scrolling or resizing hides the floating button (it was positioned on the selection and would drift); it sits below the selection, not under the system callout', () => {
+  it('places the floating button below the selection and hides it on scroll', () => {
     render(
       <>
         <SelectionCapture />
@@ -121,14 +141,14 @@ describe('selection button placement (nits)', () => {
 })
 
 describe('message menu on touch devices (nits)', () => {
-  it('is not hidden behind a hover: it is shown whenever the device cannot hover', () => {
-    setViewport('tablet')
+  it('stays visible on tablets without hover', () => {
+    setViewport('tablet', { hover: false })
     render(<MessageTodoMenu text="x" seq={1} />)
     expect(screen.getByTestId('message-menu').className).toMatch(/\[@media\(hover:none\)\]:opacity-100/)
   })
 
-  it('is not on phones, where it would sit on top of the message; selecting text still offers the entry', () => {
-    setViewport('phone')
+  it('hides the menu on phones', () => {
+    setViewport('phone', { hover: false })
     render(<MessageTodoMenu text="x" seq={1} />)
     expect(screen.queryByTestId('message-menu')).toBeNull()
   })

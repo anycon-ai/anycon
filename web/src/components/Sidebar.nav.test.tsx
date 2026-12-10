@@ -1,6 +1,6 @@
 // 桌面左栏的导航（spec/web.md § 3.1）：「待处理」带「现在」的个数，在节点过滤器下面、会话树上面；节点菜单里有「节点首页」和「管理节点」。
 import type { ReactNode } from 'react'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -146,4 +146,24 @@ describe('to-do entries need a node that supports to-dos', () => {
     expect(screen.getByTestId('sidebar-todos')).toBeInTheDocument()
     expect(screen.getByTestId('sidebar-capture')).toBeInTheDocument()
   })
+})
+
+it('shows direct only beside the status of a single filtered node', () => {
+  useNodes.getState().setConn(NODE, 'ready', false, true)
+  wrap(<Sidebar nodeId={NODE} />)
+  const trigger = within(screen.getByTestId('node-switcher'))
+  expect(trigger.queryByTestId('direct-indicator')).toBeNull()
+  act(() => useNodes.getState().setConn(NODE, 'ready', true, true))
+  const indicator = trigger.getByTestId('direct-indicator')
+  expect(indicator).toHaveAccessibleName('Local direct connection')
+  expect(indicator).toHaveAttribute('title', expect.stringContaining('loopback'))
+  const online = trigger.getByTestId('node-status-dot')
+  expect(online).toHaveClass('bg-success')
+  expect(indicator.previousElementSibling).toBe(online)
+  const second = 'b'.repeat(32)
+  act(() => {
+    useNodes.setState((s) => ({ byId: { ...s.byId, [second]: nodeEntry({ id: second }) }, order: [...s.order, second] }))
+    usePrefs.setState({ sidebarNodes: null })
+  })
+  expect(trigger.queryByTestId('direct-indicator')).toBeNull()
 })

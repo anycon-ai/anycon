@@ -17,7 +17,7 @@ if mode == "claude":
                 msg = {}
             if msg.get("type") == "system" and msg.get("subtype") == "init":
                 with open(os.environ["ANYCON_TEST_CLAUDE_INIT"], "a", encoding="utf-8") as log:
-                    log.write(json.dumps({key: msg.get(key) for key in ("tools", "agents", "model")}) + "\n")
+                    log.write(json.dumps({key: msg.get(key) for key in ("tools", "mcp_servers")}) + "\n")
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
         sys.exit(cli.wait())

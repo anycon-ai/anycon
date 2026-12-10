@@ -1960,6 +1960,12 @@ async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permission
             None,
         )
         .await;
+    req.config
+        .command
+        .as_mut()
+        .unwrap()
+        .push_str(" --mcp-config=/private/owner.json --add-dir=/private --dangerously-skip-permissions");
+    let project_instructions = "项目说明𐐷\n".repeat(6_000);
     let server = WorkspaceServer {
         command: fake_claude(),
         args: vec!["workspace-mcp".into()],
@@ -1969,7 +1975,7 @@ async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permission
         tools: vec![],
         context: WorkspaceContext {
             environment: "Remote environment".into(),
-            claude_md: Some("Claude instructions".into()),
+            claude_md: Some(project_instructions.clone()),
             agents_md: Some("Fallback instructions".into()),
             system_prompt_append: Some("Extra instructions".into()),
         },
@@ -1991,24 +1997,26 @@ async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permission
     assert!(!changed.restart_required);
     assert!(!fx.stdin_messages().iter().any(|m| m["request"]["subtype"] == "set_permission_mode"));
     req.resume = handle.resume_handle();
+    let prompt_before_resume = assert_prompt(&fx, &project_instructions);
     handle.shutdown().await.unwrap();
+    assert!(!prompt_before_resume.exists());
 
     req.workspace.as_mut().unwrap().context.claude_md = None;
-    let mut handle = adapter.spawn(req).await.unwrap();
+    let mut handle = adapter.spawn(req.clone()).await.unwrap();
     handle.send(input("hello again")).await.unwrap();
     collect_until(&mut handle, is_turn_done).await;
+    let prompt_after_resume = assert_prompt(&fx, "Fallback instructions");
     handle.shutdown().await.unwrap();
+    assert!(!prompt_after_resume.exists());
+    assert_eq!(std::fs::read_dir(&fx.project).unwrap().count(), 0);
     let launches: Vec<_> = fx.log_entries().into_iter().filter(|l| l["kind"] == "argv").collect();
     assert_eq!(launches.len(), 2);
     for (index, launch) in launches.iter().enumerate() {
         let session_flag = if index == 0 { "--session-id" } else { "--resume" };
-        let instructions = if index == 0 { "Claude instructions" } else { "Fallback instructions" };
+        let path = if index == 0 { &prompt_before_resume } else { &prompt_after_resume };
         let config = json!({"mcpServers":{"anycon_workspace":{
             "command":server.command,"args":["workspace-mcp"],"env":{"ANYCON_TEST_VAR":"${ANYCON_TEST_VAR}"}
         }}});
-        let prompt = format!(
-            "The project is on another machine. Read and write files and run commands only with the mcp__anycon_workspace__* tools. Paths refer to that machine. There are no project files on this machine.\n\nRemote environment\n\n{instructions}\n\nExtra instructions"
-        );
         assert_eq!(
             launch["args"],
             json!([
@@ -2025,7 +2033,8 @@ async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permission
                 "--allowedTools=mcp__anycon_workspace",
                 "--model=claude-opus-5-5",
                 "--effort=medium",
-                format!("--append-system-prompt={prompt}"),
+                format!("--append-system-prompt-file={}", path.display()),
+                "--setting-sources=",
                 "--settings={\"disableAllHooks\":true}",
                 format!("{session_flag}={id}")
             ])
@@ -2036,4 +2045,38 @@ async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permission
         assert!(launch["env"]["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"].is_null());
         assert!(same_path(std::path::Path::new(launch["cwd"].as_str().unwrap()), &fx.project));
     }
+
+    req.resume = None;
+    Arc::make_mut(&mut req.env).insert("FAKE_CLAUDE_CRASH_AFTER".into(), "1".into());
+    let mut handle = adapter.spawn(req).await.unwrap();
+    handle.send(input("crash")).await.unwrap();
+    collect_until(&mut handle, |event| matches!(event, AgentEvent::Exited { .. })).await;
+    assert!(std::fs::read_dir(&fx.project).unwrap().next().is_none());
+}
+
+fn assert_prompt(fx: &Harness, instructions: &str) -> std::path::PathBuf {
+    let launch = fx.log_entries().into_iter().rfind(|entry| entry["kind"] == "argv").unwrap();
+    let argv: Vec<_> = launch["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap()).collect();
+    assert!(argv.iter().all(|arg| !arg.starts_with("--append-system-prompt=")));
+    #[cfg(windows)]
+    {
+        // 包括程序路径、分隔符及 JSON / 路径引号转义的保守上界，兼顾 cmd.exe 的 8191 字符限制。
+        let units =
+            fake_claude().as_os_str().len() + argv.iter().map(|arg| arg.encode_utf16().count() * 2 + 3).sum::<usize>();
+        assert!(units < 8191, "mirrored command line is too long: {units}");
+    }
+    let path = std::path::PathBuf::from(
+        argv.iter().find_map(|arg| arg.strip_prefix("--append-system-prompt-file=")).expect("prompt file argument"),
+    );
+    assert!(same_path(path.parent().unwrap(), &fx.project));
+    let prompt = format!(
+        "The project is on another machine. Read and write files and run commands only with the mcp__anycon_workspace__* tools. Paths refer to that machine. There are no project files on this machine.\n\nRemote environment\n\n{instructions}\n\nExtra instructions"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), prompt);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    path
 }

@@ -488,37 +488,37 @@ async fn monitor(
     let mut push_pending = false;
     let mut push_not_before = Instant::now();
     loop {
-        let read = if initial {
+        let (read, liveness) = if initial {
             initial = false;
-            true
+            (true, false)
         } else {
             tokio::select! {
-                _ = tick.tick() => true,
-                _ = active_tick.tick() => source.has_active_turn(),
-                _ = refused.changed() => false,
-                _ = source.refresh.requested.notified() => true,
+                _ = tick.tick() => (true, false),
+                _ = active_tick.tick() => (source.has_active_turn(), true),
+                _ = refused.changed() => (false, false),
+                _ = source.refresh.requested.notified() => (true, false),
                 _ = tokio::time::sleep_until(push_not_before), if push_pending => {
                     push_pending = false;
                     push_not_before = Instant::now() + push_interval;
                     // 只合并此刻已经排队的通知。开始读取后到的推送留给下一次读取。
                     events = events.resubscribe();
-                    true
+                    (true, false)
                 }
                 notice = events.recv() => match notice {
                     Ok(ClientEvent::NodeReady { node_id }) if node_id == node => {
                         peer.refused.send_if_modified(std::mem::take);
-                        true
+                        (true, false)
                     },
-                    Ok(ClientEvent::NodeOffline { node_id }) if node_id == node => false,
-                    Ok(ClientEvent::HubDisconnected) => false,
+                    Ok(ClientEvent::NodeOffline { node_id }) if node_id == node => (false, false),
+                    Ok(ClientEvent::HubDisconnected) => (false, false),
                     Ok(ClientEvent::Notification { node_id, notification })
                         if node_id == node && notification.method == methods::MIRROR_STATUS_CHANGED => {
                             push_pending = true;
-                            false
+                            (false, false)
                         },
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         push_pending = true;
-                        false
+                        (false, false)
                     },
                     Err(broadcast::error::RecvError::Closed) => return,
                     _ => continue,
@@ -541,14 +541,14 @@ async fn monitor(
         }
         if read || reconnected {
             source.refresh.begin();
-            refresh_status(&c, &connection, &node).await;
+            refresh_status(&c, &connection, &node, read && liveness).await;
             source.refresh.complete();
         }
     }
 }
 
-async fn refresh_status(c: &Ctx, connection: &Arc<Connection>, node: &str) {
-    let Ok(status) = connection.source.fetch_status().await else { return };
+async fn refresh_status(c: &Ctx, connection: &Arc<Connection>, node: &str, liveness: bool) {
+    let Ok(status) = connection.source.fetch_status(liveness).await else { return };
     let _op = c.mirror_links.ops.lock().await;
     if !c.mirror_links.sources.lock().unwrap().get(node).is_some_and(|current| Arc::ptr_eq(current, connection)) {
         return;

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
     Arc, Mutex, Weak,
 };
 use std::time::Duration;
@@ -98,7 +98,6 @@ pub(super) struct NetworkSource {
     state: Mutex<State>,
     offline_grace_ms: Arc<AtomicU64>,
     pub(super) refresh: Arc<Refresh>,
-    liveness_read: AtomicBool,
 }
 
 impl NetworkSource {
@@ -108,21 +107,11 @@ impl NetworkSource {
         offline_grace_ms: Arc<AtomicU64>,
         refresh: Arc<Refresh>,
     ) -> Self {
-        Self {
-            peer,
-            state: Mutex::new(State { status, ..State::default() }),
-            offline_grace_ms,
-            refresh,
-            liveness_read: AtomicBool::new(false),
-        }
+        Self { peer, state: Mutex::new(State { status, ..State::default() }), offline_grace_ms, refresh }
     }
 
     pub(super) fn online(&self) -> bool {
-        let online = self.peer.as_ref().is_some_and(Peer::online);
-        if !online {
-            self.liveness_read.store(false, Ordering::Relaxed);
-        }
-        online
+        self.peer.as_ref().is_some_and(Peer::online)
     }
 
     pub(super) fn disconnect_reason(&self) -> Option<SourceError> {
@@ -130,15 +119,11 @@ impl NetworkSource {
     }
 
     pub(super) fn has_active_turn(&self) -> bool {
-        let active = self.state.lock().unwrap().runs.values().filter_map(Weak::upgrade).any(|run| run.active());
-        // 状态 watcher 只在存活检查的 tick 上调用这里，随后在同一个任务里读状态。
-        self.liveness_read.store(active, Ordering::Relaxed);
-        active
+        self.state.lock().unwrap().runs.values().filter_map(Weak::upgrade).any(|run| run.active())
     }
 
-    pub(super) async fn fetch_status(&self) -> SourceResult<MirrorStatus> {
+    pub(super) async fn fetch_status(&self, liveness: bool) -> SourceResult<MirrorStatus> {
         let peer = self.peer.as_ref().ok_or(SourceError::Offline)?;
-        let liveness = self.liveness_read.swap(false, Ordering::Relaxed);
         let result = peer.client.request(&peer.node, methods::MIRROR_STATUS, Empty {}, STATUS_TIMEOUT).await;
         let value = result.map_err(|error| {
             if liveness && error.rpc.is_none() && error.code == "timeout" {
@@ -479,6 +464,7 @@ mod tests {
         let in_flight = peer.next().await;
         assert_eq!(in_flight.method, methods::MIRROR_SEND);
 
+        assert!(source.has_active_turn());
         tokio::time::pause();
         peer.notify(methods::MIRROR_STATUS_CHANGED, serde_json::json!({}));
         let unanswered = peer.next().await;
@@ -502,7 +488,7 @@ mod tests {
         assert!(source.has_active_turn());
         let probe = tokio::spawn({
             let source = source.clone();
-            async move { source.fetch_status().await }
+            async move { source.fetch_status(true).await }
         });
         let unanswered = peer.next().await;
         assert_eq!(unanswered.method, methods::MIRROR_STATUS);

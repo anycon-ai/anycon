@@ -286,7 +286,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   if (gone || (!summary && entry.synced && open?.phase !== 'loading' && !open?.events.length))
     return (
       <>
-        <PageHeader crumbs={[{ label: entry.name, to: { to: '/n/$node', params: { node: nodeParam } } }]} />
+        <PageHeader crumbs={[{ label: entry.name, nodeStatus: true, to: { to: '/n/$node', params: { node: nodeParam } } }]} />
         <div className="flex flex-1 items-center justify-center" data-testid="session-gone">
           <EmptyState title={t('session.goneTitle')} action={<Button variant="primary" onClick={() => void navigate({ to: '/n/$node', params: { node: nodeParam } })}>{t('session.goneBack')}</Button>}>
             {t('session.goneBody')}
@@ -465,7 +465,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
         // 手机上节点状态不单独显示：节点不在线时会话状态点本身就是「离线」
         showNodeStatus={!phone}
         crumbs={[
-          { label: entry.name, to: { to: '/n/$node', params: { node: nodeParam } } },
+          { label: entry.name, nodeStatus: true, to: { to: '/n/$node', params: { node: nodeParam } } },
           ...(project ? [{ label: project, to: { to: '/n/$node/p/$project', params: { node: nodeParam, project } } }] : []),
           { label: title, onClick: () => setRenameOpen(true), actionLabel: t('info.rename'), testId: 'session-title' },
         ]}

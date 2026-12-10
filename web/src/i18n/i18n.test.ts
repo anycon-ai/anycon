@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { EXPLAINED_ERROR_CODES } from '@/features/session/errors'
+import { parseSecurityEvent } from '@/features/sync/securityEvent'
 import type { AgentStatus, DiffFileStatus, EnrollMethod, ErrorCode, EnrollResult, GitAction, LinkBlock, NodeLogLevel, NotifyCategory, PullRequestState, SecurityEventKind, SessionStatus, SyncOutcome, TurnDoneReason, WorktreeState } from '@/protocol'
 import type { PushErrorCode } from '@/features/push/actions'
 import { NOTICE_EXTRA_KEYS, NOTICE_TEXT_KEYS } from '@/features/session/notice'
@@ -116,7 +117,25 @@ describe('i18n', () => {
     const sessionPushKeys = ['permissionRequested', 'turnFinished', 'error', 'sessionIdle', 'followUp']
     // 账号内接入（ADR-36）：失败原因、安全事件、审计动作、状态，全是拼 key 用的枚举
     const enrollMethod: Record<EnrollMethod, true> = { scan: true, code: true, password: true }
-    const securityKeys: Record<SecurityEventKind, string> = { device_enrolled: 'deviceEnrolled', password_failures: 'passwordFailures', password_locked: 'passwordLocked', password_changed: 'passwordChanged', settings_changed: 'settingsChanged', twin_linked: 'twinLinked', twin_unlinked: 'twinUnlinked', mirror_source_linked: 'unknownEvent', mirror_source_unlinked: 'unknownEvent', mirror_target_linked: 'unknownEvent', mirror_target_unlinked: 'unknownEvent', unknown: 'unknownEvent' }
+    const securityKeys: Record<SecurityEventKind, string> = {
+      device_enrolled: 'deviceEnrolled',
+      password_failures: 'passwordFailures',
+      password_locked: 'passwordLocked',
+      password_changed: 'passwordChanged',
+      settings_changed: 'settingsChanged',
+      twin_linked: 'twinLinked',
+      twin_unlinked: 'twinUnlinked',
+      direct_enabled: 'directEnabled',
+      direct_disabled: 'directDisabled',
+      mirror_source_linked: 'unknownEvent',
+      mirror_source_unlinked: 'unknownEvent',
+      mirror_target_linked: 'unknownEvent',
+      mirror_target_unlinked: 'unknownEvent',
+      unknown: 'unknownEvent',
+    }
+    for (const kind of Object.keys(securityKeys).filter((kind) => kind !== 'unknown')) {
+      expect(parseSecurityEvent({ kind, ts_ms: 1 })?.kind).toBe(kind)
+    }
     const enrollResult: Record<EnrollResult, true> = { approved: true, denied: true, completed: true, failed: true, expired: true }
     const passwordState: Record<'unset' | 'enabled' | 'disabled' | 'locked', true> = { unset: true, enabled: true, disabled: true, locked: true }
     const unlockEntries = ['scan', 'approve', 'code', 'password']

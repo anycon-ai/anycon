@@ -105,7 +105,7 @@ function syncSteps(nodeId: string, cachedEtag: string | undefined): SyncStep[] {
           if (list) await applySessionList(nodeId, list.sessions)
           // 当前打开的会话：立刻追历史 + watch。要等会话列表比对完：追历史靠它给的 last_seq 判断缓存是否作废 / 落后太多
           for (const o of Object.values(useSessions.getState().open)) {
-            if (o.nodeId === nodeId) void syncOpenSession(nodeId, o.sessionId)
+            if (o.nodeId === nodeId) void syncOpenSession(nodeId, o.sessionId, true)
           }
         }),
     },
@@ -148,14 +148,20 @@ function syncSteps(nodeId: string, cachedEtag: string | undefined): SyncStep[] {
   ]
 }
 
+const syncing = new Map<string, symbol>()
+
 export async function syncNode(nodeId: string): Promise<void> {
   const nodes = useNodes.getState()
   if (!nodes.byId[nodeId]) return
+  // 通道切换会立刻开始下一轮。上一轮迟到的结果不能覆盖新一轮的状态。
+  const sync = Symbol()
+  syncing.set(nodeId, sync)
+  const current = () => syncing.get(nodeId) === sync
   nodes.patch(nodeId, { syncing: true, syncFailed: false })
   // 闸门：新的 node.info 检查完之前，其余请求的结果一律不落地；这一轮作废（版本不兼容 / node.info 失败）时谁也不放行
   let settle!: (info: NodeInfo | null) => void
   const checked = new Promise<NodeInfo | null>((resolve) => (settle = resolve))
-  const gated: Gate = (cap) => checked.then((i) => i !== null && (!cap || cap(i.capabilities)))
+  const gated: Gate = (cap) => checked.then((i) => current() && i !== null && (!cap || cap(i.capabilities)))
   try {
     const stored = useNodes.getState().byId[nodeId]?.info
     // 缓存里的 node.info 自己就版本不兼容：当作没有缓存，等新的 node.info 检查完再发其余请求
@@ -172,6 +178,10 @@ export async function syncNode(nodeId: string): Promise<void> {
     let info: NodeInfo
     try {
       info = await infoP
+      if (!current()) {
+        settle(null)
+        return
+      }
     } catch (e) {
       settle(null)
       throw e
@@ -188,13 +198,15 @@ export async function syncNode(nodeId: string): Promise<void> {
     // 会改 daemon 状态的步骤和缓存里没有的能力：现在补发（node.info 已经检查过，不用再等闸门）
     const late = steps
       .filter((s) => (cached ? !!s.afterCheck || (!!s.cap && !s.cap(cached.capabilities)) : true) && (!s.cap || s.cap(info.capabilities)))
-      .map((s) => s.start(info.capabilities, undefined))
+      .map((s) => s.start(info.capabilities, gated))
     // 链路断了任何一步都会抛出（见 step），Promise.all 随之失败；其余各步自己吞掉错误、只影响自己那一块
     await Promise.all([...early, ...late])
+    if (!current()) return
     await flushUnsent(nodeId)
-    useNodes.getState().patch(nodeId, { synced: true, syncing: false, syncFailed: false })
+    if (current()) useNodes.getState().patch(nodeId, { synced: true, syncing: false, syncFailed: false })
   } catch (e) {
     settle(null)
+    if (!current()) return
     // 链路断了是常态（会再同步一次）；其它错误让用户知道数据可能不是最新的
     console.warn(`anycon: syncing node ${nodeId.slice(0, 8)} failed`, e)
     const linkDown = e instanceof RpcCallError && (e.kind === 'offline' || e.kind === 'closed' || e.kind === 'undeliverable')
@@ -203,6 +215,8 @@ export async function syncNode(nodeId: string): Promise<void> {
       const node = useNodes.getState().byId[nodeId]?.name || nodeId.slice(0, 8)
       toast.error(i18n.t('errors.syncFailed', { node, error: describeError(e, i18n.t.bind(i18n)) }))
     }
+  } finally {
+    if (current()) syncing.delete(nodeId)
   }
 }
 

@@ -321,14 +321,20 @@ fn approved_mutations_finish_on_the_worker_without_another_async_poll() {
                 let preview = ws.preview(tool, &input).await.unwrap();
                 let call = ws.call_with_approval(tool, &input, Some(&preview), || {});
                 tokio::pin!(call);
-                assert!(futures::poll!(&mut call).is_pending());
+                // 只 poll 这一次。阻塞线程偶尔在这一次 poll 里就跑完了（Windows 的 CI 上出现过），
+                // 那样调用已经有结果，同样满足这里要查的事：不用再 poll，写入也会完成。
+                let first = futures::poll!(&mut call);
                 // 同一阻塞线程已跑完核对；故意不再 poll 调用，检查写入也已完成。
                 tokio::task::spawn_blocking(|| {}).await.unwrap();
                 assert_eq!(
                     std::fs::read_to_string(dir.path().join("file")).unwrap(),
                     if tool == "Write" { "written" } else { "edited" }
                 );
-                assert!(!call.await.unwrap().is_error);
+                let result = match first {
+                    std::task::Poll::Ready(result) => result,
+                    std::task::Poll::Pending => call.await,
+                };
+                assert!(!result.unwrap().is_error);
             }
         },
     );

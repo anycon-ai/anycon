@@ -1542,18 +1542,24 @@ impl Peers {
                 "accept_links_off",
             ));
         }
+        self.check_link_code_identity()?;
         let (r, _) = self.begin_pairing(caller, true, PairMode::TwinLink).await?;
         Ok(NodeTwinLinkCodeResult { code: r.code, expires_ms: r.expires_at_ms })
     }
 
     /// 开一次只接受镜像设备的短码配对（§ 29.2）。
-    ///
-    /// 先查 hub 的配置和连接，再查固定身份：没有设备令牌的节点在 hub 上只有临时身份，对方配对之后核对节点 id 必然对不上。
-    /// daemon 存着令牌时总是用它认证（hub.rs 的连接流程），第一次配对拿到令牌时同一条连接直接换成正式身份
-    /// （`on_pair_done`），所以「连着 hub 且存着令牌」就是「当前这条连接有固定身份」。
     pub async fn mirror_link_code(self: &Arc<Self>, caller: &Caller) -> Result<NodeMirrorLinkCodeResult, RpcError> {
         crate::mirror::link::human(caller)?;
         self.check_mirror_source()?;
+        self.check_link_code_identity()?;
+        let (r, _) = self.begin_pairing(caller, true, PairMode::MirrorLink).await?;
+        Ok(NodeMirrorLinkCodeResult { code: r.code, expires_ms: r.expires_at_ms })
+    }
+
+    /// 先查 hub 的配置和连接，再查固定身份：没有设备令牌的节点在 hub 上只有临时身份，对方配对之后核对节点 id 必然对不上。
+    /// daemon 存着令牌时总是用它认证（hub.rs 的连接流程），第一次配对拿到令牌时同一条连接直接换成正式身份
+    /// （`on_pair_done`），所以「连着 hub 且存着令牌」就是「当前这条连接有固定身份」。
+    fn check_link_code_identity(&self) -> Result<(), RpcError> {
         self.pairing_hub_url()?;
         if self.identity.device_token().is_none() {
             return Err(crate::worktree::err_reason(
@@ -1562,8 +1568,7 @@ impl Peers {
                 "not_paired",
             ));
         }
-        let (r, _) = self.begin_pairing(caller, true, PairMode::MirrorLink).await?;
-        Ok(NodeMirrorLinkCodeResult { code: r.code, expires_ms: r.expires_at_ms })
+        Ok(())
     }
 
     fn check_mirror_source(&self) -> Result<(), RpcError> {
@@ -2542,6 +2547,35 @@ mod tests {
     async fn next_env(rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::hub::WireEnvelope>) -> Envelope {
         let bytes = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("envelope").unwrap();
         Envelope::decode(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn twin_link_code_requires_a_paired_node() {
+        let td = crate::testutil::TestDaemon::start_with(&[("hub.url", "\"http://127.0.0.1\"")], false).await;
+        let peers = &td.ctx.peers;
+        let caller = Caller::local_cli();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let error = peers.twin_link_code(&caller).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Unsupported));
+        peers.outbox.attach("temporary-id", tx.clone());
+
+        let error = peers.twin_link_code(&caller).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Invalid));
+        assert_eq!(error.message, "this node has not been paired with any device");
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_paired"));
+        assert!(peers.pairing.lock().unwrap().is_none());
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+        let id = "d".repeat(32);
+        td.ctx.identity.set_device(Some(&id), Some("device-token")).unwrap();
+        peers.outbox.attach(&id, tx);
+        let register = async {
+            assert!(matches!(next_env(&mut rx).await.control_body().unwrap(), Control::PairBegin { .. }));
+            peers.on_control(Control::PairRegistered { expires_at_ms: now_ms() + 300_000 }).await;
+        };
+        let (result, ()) = tokio::join!(peers.twin_link_code(&caller), register);
+        assert_eq!(result.unwrap().code.len(), 19);
+        td.shutdown().await;
     }
 
     #[tokio::test]

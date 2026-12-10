@@ -47,6 +47,14 @@ pub(crate) fn by_id_or_name<'a, T>(
     }
 }
 
+pub(crate) fn link_code_pairing_hint(mut error: CliError, group: &str) -> CliError {
+    error.message.push_str(&format!(
+        ". Run `anycon pair` on this node and enter the pairing code in a browser or on your phone while signed in \
+         to your account. Then run `anycon {group} link-code` again."
+    ));
+    error
+}
+
 pub(crate) fn link_error(mut error: CliError, kind: DeviceKind) -> CliError {
     // daemon 给两类配对共用的英文说明。Twin 保留原样，镜像补充如何操作。
     if kind == DeviceKind::Mirror {

@@ -81,7 +81,7 @@ export function describeMirrorLinkError(error: unknown, t: TFunction, step: Mirr
   if (step === 'link' && (error.kind === 'offline' || error.kind === 'undeliverable')) return describeError(error, t)
   if (error.kind === 'rpc') {
     if (step === 'code') {
-      if (error.reason === 'not_paired') return t('mirror.errors.notPaired')
+      if (error.reason === 'not_paired') return t('errors.linkCodeNotPaired', { node: t('mirror.errors.codeNode') })
       if (error.reason === 'offline' || error.reason === 'peer_gone' || (error.code === 'unsupported' && !error.reason)) return t('mirror.errors.codeNoHub')
       if (error.reason === 'timeout' || error.reason === 'not_found') return `${t('mirror.errors.codeStep')} ${describeError(error, t)}`
     }

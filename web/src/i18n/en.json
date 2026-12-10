@@ -3082,6 +3082,7 @@
   },
   "errors": {
     "nodeOffline": "The node is offline. Nothing was sent.",
+    "linkCodeNotPaired": "{{node}} is not connected to the hub as a paired device. Pair it with your account and try again.",
     "timeout": "The node did not answer in time.",
     "connectionLost": "The connection was lost.",
     "daemonTooOld": "This node's daemon is too old. Update it to use this.",
@@ -3897,7 +3898,7 @@
       "noHub": "This node has no hub configured. Connect both nodes to the same hub to use Mirror.",
       "hubChanged": "These mirror connections were made on another hub. Disconnect them before connecting on this hub.",
       "hubUnsupported": "The hub does not support Mirror yet. Update it to a version that supports Mirror.",
-      "notPaired": "The node with agents is not connected to the hub as a paired device. Pair it with your account and try again.",
+      "codeNode": "The node with agents",
       "codeNoHub": "The node with agents is not connected to a hub. Check its hub connection and try again.",
       "sameHub": "Check that both nodes are connected to the same hub, then try again.",
       "deviceNotPaired": "The hub does not recognize this node’s mirror device. Check its mirror connections and try linking again.",
@@ -3993,6 +3994,7 @@
       "hubUnsupported": "The hub does not support twin connections yet. Update the hub to 0.4 or newer first.",
       "hubRateLimited": "The hub is temporarily limiting new connections from this address. Wait a moment and try again.",
       "pairBusy": "The hub is not opening another pairing right now (daily limit or rate limit). Try again later.",
+      "codeNode": "That node",
       "codeStep": "The node to use could not open a pairing.",
       "linkStep": "Twin could not pair with that node."
     }

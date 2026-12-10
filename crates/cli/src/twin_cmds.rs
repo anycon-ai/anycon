@@ -7,7 +7,7 @@ use crate::cli::{TwinCmd, TwinSetArgs};
 use crate::commands::App;
 use crate::conn::Conn;
 use crate::error::{CliError, Result};
-use crate::node_links::{by_id_or_name, devices, link_error, write_allowed};
+use crate::node_links::{by_id_or_name, devices, link_code_pairing_hint, link_error, write_allowed};
 use crate::output::{sanitize_label, visible};
 
 /// `--requester`：一台 Twin 设备的设备 id、唯一的 id 前缀或名称 → 完整的设备 id。只在种类是 `twin` 的设备里找。
@@ -63,6 +63,7 @@ pub async fn twin(app: &App, cmd: TwinCmd) -> Result<u8> {
         TwinCmd::LinkCode => {
             let r: NodeTwinLinkCodeResult = match conn.call(methods::NODE_TWIN_LINK_CODE, json!({})).await {
                 Ok(r) => r,
+                Err(e) if e.reason.as_deref() == Some("not_paired") => return Err(link_code_pairing_hint(e, "twin")),
                 // `unsupported`：节点没连上 hub，短码没处登记
                 Err(e) if e.code == "unsupported" => return Err(CliError::offline(e.message)),
                 Err(e) => return Err(e),

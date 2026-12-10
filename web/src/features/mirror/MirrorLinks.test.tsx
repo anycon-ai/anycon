@@ -240,7 +240,7 @@ describe('Mirror links', () => {
     ['code', 'timeout', 'internal', /^Could not start pairing on the node with agents\. Something went wrong on the node\.$/],
     ['code', 'not_found', 'internal', /^Could not start pairing on the node with agents\. Something went wrong on the node\.$/],
     ['code', 'source_off', 'forbidden', /turned off sharing its agents/],
-    ['code', 'not_paired', 'invalid', /Pair it with your account/],
+    ['code', 'not_paired', 'invalid', /^The node with agents is not connected to the hub as a paired device\. Pair it with your account and try again\.$/],
     ['code', undefined, 'unsupported', /not connected to a hub/],
   ] as const satisfies ReadonlyArray<readonly ['link' | 'code', string | undefined, ErrorCode, RegExp]>)('explains %s %s', async (step, reason, code, message) => {
     daemon[step === 'code' ? 'codeError' : 'linkError'] = rpcError(code, undefined, reason)

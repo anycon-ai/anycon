@@ -76,6 +76,7 @@ export function describeLinkError(e: unknown, t: TFunction): string {
   if (!(e instanceof TwinLinkError)) return describeError(e, t)
   const cause = e.cause
   if (cause instanceof RpcCallError && cause.kind === 'rpc') {
+    if (e.step === 'code' && cause.reason === 'not_paired') return t('errors.linkCodeNotPaired', { node: t('twinLinks.errors.codeNode') })
     const shared = linkPairingErrorKey(cause)
     if (shared) return t(shared)
     const key = cause.reason && Object.hasOwn(REASONS, cause.reason) ? REASONS[cause.reason] : undefined

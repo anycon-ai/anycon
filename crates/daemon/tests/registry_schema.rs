@@ -67,7 +67,8 @@ const NOT_CALLED: &[(&str, &str)] = &[
     ),
     (
         methods::NODE_TWIN_LINK_CODE,
-        "needs a hub connection (the code is registered with the hub); tests/twin_link.rs validates its result \
+        "the fixture has no hub connection, so the call returns unsupported before checking for a paired identity; \
+         tests/twin_link.rs validates its result \
          against NodeTwinLinkCodeResult (the test whose name starts with `a_twin_link_code_pairs_a_twin_device`)",
     ),
     (

@@ -9,7 +9,7 @@ use crate::cli::{MirrorCmd, MirrorSetScopeArgs};
 use crate::commands::App;
 use crate::conn::Conn;
 use crate::error::{CliError, Result};
-use crate::node_links::{by_id_or_name, devices, link_error, write_allowed};
+use crate::node_links::{by_id_or_name, devices, link_code_pairing_hint, link_error, write_allowed};
 use crate::output::{sanitize_label, table, table_cell};
 
 pub async fn mirror(app: &App, cmd: MirrorCmd) -> Result<u8> {
@@ -84,10 +84,7 @@ fn link_code_error(mut error: CliError) -> CliError {
         Some("source_off") => {
             error.message = "Sharing agents is disabled here. Run `anycon config set mirror.source true` on the node that has the agent.".into();
         }
-        Some("not_paired") => error.message.push_str(
-            ". Run `anycon pair` on this node and enter the pairing code in a browser or on your phone while signed in \
-             to your account. Then run `anycon mirror link-code` again.",
-        ),
+        Some("not_paired") => return link_code_pairing_hint(error, "mirror"),
         _ if error.code == "unsupported" => {
             return CliError::offline(format!(
                 "{}. Connect the node that has the agent to the same hub as the node that has the project, then try again.",

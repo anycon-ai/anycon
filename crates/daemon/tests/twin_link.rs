@@ -196,8 +196,9 @@ async fn ordinary_code_refuses(kind: DeviceKind, reason: &str) {
 #[tokio::test]
 async fn a_twin_link_code_only_accepts_a_twin_device() {
     let mut w = world().await;
+    let phone = w.pair_web("Phone").await;
     let code = w.link_code().await;
-    let mut web = FakeWeb::connect(&w.hub.url(), None, Some(&w.cookie), "Phone", Keypair::generate()).await;
+    let mut web = FakeWeb::connect(&w.hub.url(), None, Some(&w.cookie), "Other device", Keypair::generate()).await;
     let _ = web.pair_handshake(&code.code).await;
     let refused = eventually(T, || {
         let mut local = w.td.client("poll");
@@ -209,7 +210,9 @@ async fn a_twin_link_code_only_accepts_a_twin_device() {
     })
     .await;
     assert!(refused);
-    assert!(w.td.ctx.peers.list().is_empty());
+    let devices = w.td.ctx.peers.list();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device_id, phone.device_id);
     w.td.shutdown().await;
 }
 

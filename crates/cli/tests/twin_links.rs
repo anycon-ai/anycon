@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use anycon_daemon::testutil::TestDaemon;
+use anycon_daemon::testutil::{eventually, TestDaemon};
 use anycon_protocol::*;
 use common::{hub::TestHub, *};
 use serde_json::json;
@@ -17,6 +17,26 @@ async fn node(hub: &TestHub) -> TestDaemon {
     let td = TestDaemon::start_full(&[], true, Some(&hub.url())).await;
     hub.account(&td, T).await;
     td
+}
+
+#[tokio::test]
+async fn twin_link_code_tells_an_unpaired_node_how_to_pair() {
+    let hub = TestHub::start().await;
+    let td = TestDaemon::start_full(&[], true, Some(&hub.url())).await;
+    assert!(eventually(T, || async { td.ctx.hub_state.get().connected }).await);
+    let result = anycon(&td.paths.home, &["twin", "link-code"], None, &[]).await;
+    assert_eq!(result.code, 2, "{}", result.stderr);
+    assert!(result.stdout.is_empty(), "{}", result.stdout);
+    for text in [
+        "not_paired",
+        "`anycon pair`",
+        "in a browser or on your phone",
+        "to your account",
+        "`anycon twin link-code` again",
+    ] {
+        assert!(result.stderr.contains(text), "{}", result.stderr);
+    }
+    td.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

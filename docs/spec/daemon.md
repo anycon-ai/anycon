@@ -2941,11 +2941,19 @@ CODEX_HOME=<这个运行私有的目录>  codex app-server     # 命令行的 -c
 OpenCode 在内置注册表里是一个 ACP 的 agent（`opencode acp`，§ 5.7）。被镜像时在给它的配置里关掉内置的文件和命令工具，经 MCP 给一组。
 
 ```
-opencode acp          # cwd 是这次运行的空目录，里面放一份 opencode.json：
-  "tools": { "bash": false, "read": false, "edit": false, "write": false, "glob": false, "grep": false,
-             "list": false, "patch": false, "multiedit": false, "webfetch": false, "task": false }
-  "mcp":   { "workspace": { "type": "local", "command": […], "enabled": true } }
+OPENCODE_CONFIG_CONTENT='{                       # 不在运行目录里放配置文件
+  "permission":   { "*": "deny", "workspace_*": "allow", "bash": "deny", "read": "deny", … },
+  "plugin":       [],
+  "mcp":          { "<全局里的每个 server>": { "enabled": false } },
+  "agent":        { "<全局里的每个自定义 agent>": { "disable": true } },
+  "instructions": ["<运行目录里的说明文件>"],
+  "model":        "<B 选的模型>"
+}'
+opencode acp --pure
+  session/new { mcpServers: [ workspace ] }      # 工作区 server 经 ACP 给，不写在配置里
 ```
+
+下面第一、二张表是最早的一轮实测，那时用的还是运行目录里的 `opencode.json` 和 `tools: false`；后来的实测改掉了这两处，以「由此定下的做法」为准。
 
 **实测**（`opencode 1.19.6`，2026-12-08，macOS，用一个假的 ACP 客户端驱动：客户端的读文件回固定的内容，写文件只记录不落盘，终端回固定的输出）：
 
@@ -2961,7 +2969,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 |---|---|
 | `opencode acp`，内置工具全关（上面那组再加 `skill`、`websearch`、`todowrite`、`todoread`），工作区 server 经 ACP 的 `session/new { mcpServers }` 给这一次会话；让它读一个文件、建一个文件、跑一条命令、读当前目录里的一个本机文件、列出自己有哪些工具 | 模型列出的工具恰好是 `workspace_Read` / `Write` / `Edit` / `Glob` / `Grep` / `Shell` 六个。四次操作全部到了 MCP server，本机那个文件没有被读到，本机目录里没有多出文件 |
 | 同上，看审批 | MCP 工具的调用没有发 `session/request_permission`，直接执行。所以 A 上不用替它放行 |
-| 同上，看事件 | 工具调用在 ACP 里报成 `tool_call { title: "workspace_Read", kind: "other", toolCallId }`。MCP 请求里只有 `_meta.progressToken`，**没有 agent 的调用 id**，所以 `mirror.call` 的 `tool_use_id` 给不出来（§ 29.8：对不上就不带）；A 的翻译器按 `title` 的 `workspace_` 前缀丢掉这些事件 |
+| 同上，看事件 | 工具调用在 ACP 里报成 `tool_call { title: "workspace_Read", kind: "other", toolCallId }`。MCP 请求里只有 `_meta.progressToken`，**没有 agent 的调用 id**，所以 `mirror.call` 的 `tool_use_id` 给不出来（§ 29.8：对不上就不带）；工作区工具的调用 A 不发事件（B 自己生成）；别的工具调用——镜像里它们都该被拒绝——A 给 B 发一条不带内容的警告，让「模型在试图用本机工具」看得见 |
 | 同上，看 MCP 这一头 | 每个 `tools/call` 返回之后，OpenCode 都会再发一条 `notifications/cancelled`（`AbortError`），指向刚刚已经答复的请求。工作区 server 对「已经答复的请求的取消」必须是空操作 |
 | 不关 `skill` 时 | 模型面前多一个 `skill`，能加载 A 上用户装的 skill（内容来自 A 的磁盘）。所以 `skill` 也要关 |
 | 空目录里不放配置文件，整份配置经环境变量 `OPENCODE_CONFIG_CONTENT` 给 | 生效，`build` 这个 agent 解析出来的工具只剩 `question` 和 `invalid` |
@@ -2989,10 +2997,10 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 由此定下的做法：
 
 - **进程**：`opencode acp --pure`。配置经 `OPENCODE_CONFIG_CONTENT` 给，不在运行目录里放配置文件。继承来的 `OPENCODE_*` 环境变量全部去掉，再设我们自己的（关掉项目配置、Claude Code 兼容的几项、外部 skill、缺省插件、自动更新）。用户的全局配置目录留着：模型提供方和它的密钥在那里，抄不出来。
-- **权限是缺省全部拒绝**：`"*": "deny"`、`"workspace_*": "allow"`，再把已知的内置工具逐个点名 `deny`（第二道）。`"plugin": []`。全局配置里的每一个 MCP server 和每一个自定义 agent 按名字关掉。
+- **权限是缺省全部拒绝**：`"*": "deny"`、`"workspace_*": "allow"`，再把已知的内置工具逐个点名 `deny`（第二道）。`"plugin": []`。全局配置里的每一个 MCP server 和每一个自定义 agent 按名字关掉；我们用的 `build` 这个 agent 不关，把它的权限整个覆盖成同一份。
 - **工作区 server 经 ACP 的 `session/new` / `session/load` 给**，令牌只在它的环境里，不进 OpenCode 自己的环境。不声明 `fs` / `terminal` 客户端能力。
 - **给模型的说明**写进运行目录里的一个文件，经 `instructions` 给，运行结束时删掉。
-- **预检**：每次拉起（包括续接、换模型）之前，带着和正式拉起同样的环境跑 `opencode debug config` 和 `opencode debug agent build`：内置工具表里一个开着的都不能有，没有启用的 MCP server，没有没关掉的自定义 agent，插件是空的，配置目录下没有自定义工具的文件。任何一步失败、超时、输出认不出来 → 不拉起。预检的输出不进日志。
+- **预检**：每次拉起（包括续接、换模型）之前，带着和正式拉起同样的环境、按 B 选的模型（没给模型不拉起；OpenCode 的工具表随模型变）跑 `opencode debug config` 和 `opencode debug agent build`：内置工具表里一个开着的都不能有，没有启用的 MCP server，没有没关掉的自定义 agent，插件是空的，配置目录下没有自定义工具的文件。任何一步失败、超时、输出认不出来 → 不拉起。预检的输出不进日志。
 - **OpenCode 自己的权限请求一律拒绝**，不上报。模式和 agent 的切换不提供。
 - **只对内置注册表里的 `opencode` 这一项**，版本在实测过的表里（现在只有 1.19）、配置的命令不带额外参数时，才声明能被镜像。
 

@@ -3033,7 +3033,7 @@ opencode acp --pure
   - 配置里的 agent 名字只能是小写字母、数字、`-`、`_`（§ 5.7），所以带 `@` 的 id 不会和它们重名。id 出现的各处（CLI 的 `--agent`、Web 的路由、审计）能不能带 `@`，实现时逐处核对。
   - **B 什么时候读 `mirror.status`**：连接建立和重连上线时；收到 `mirror.status_changed` 时（读的过程中又到的几条合成一次，由推送引起的两次读取之间至少隔 1 秒）；`mirror.spawn` / `mirror.send` 被 A 以范围、暂停、额度、名额、开关、agent 不可用这些原因拒绝之后；客户端要求刷新 agent 列表时（距上一次读取超过 5 秒）；每 5 分钟兜底一次。不轮询。`remaining_runs` / `remaining_turns` 变了不算「状态变了」：照常存下、照常出现在 `mirror.links` 里，但不重新探测 agent、不发 `mirror.changed`。
   - **A 给的状态是外来的数据**，进 B 的库、agent 注册表和 `agent.list` 之前先过上限：agent 至多 32 个，每个的模型至多 64 个，名字、说明、版本、原因各有长度上限并按外来文字清理，整份超过 256 KiB 就丢弃、保持上一次的。
-  - 可用的条件：`[mirror] target` 开着，连接握手好了，A 的 `mirror.status` 里它可用、这条连接没被暂停。否则不可用，`issue` 写原因（`host_offline`、`source_paused`、`target_off`，或者 A 给的）。
+  - 可用的条件：`[mirror] target` 开着，连接握手好了，A 的 `mirror.status` 里它可用、这条连接没被暂停。否则不可用，`issue` 写原因：`host_offline`（连不上 A）、`link_revoked`（A 吊销了这台镜像设备，或者明确表示不认它，要重新建立连接）、`source_paused`、`target_off`，或者 A 给的。
   - 模型和思考等级照抄 A 的。权限模式是 § 29.7 的三个，和 A 上这个 agent 自己的模式无关。
   - 能力：`attachments = []`（附件都走 § 7.10 的落盘路径，agent 用读文件的工具看），不声明插话、一次性调用、分叉、回退、原生会话导入。没有 agent 特定选项。
 - **实现**：`MirrorAdapter`（`crates/daemon/src/mirror`）实现 `anycon_agent_api` 的 `Adapter` / `AgentHandle`，把拉起、发消息、答复、取消、改设置、关闭转成 `mirror.*`，把 `mirror.event` 还原成 adapter 事件。`ResumeHandle` 里只有 `run_id`。
@@ -3169,6 +3169,7 @@ opencode acp --pure
 - **A 的用户级说明可能被复述给 B**：被镜像的 Claude Code 进程不加载 A 的用户级设置、插件和 hooks，但 `~/.claude/CLAUDE.md` 有没有被挡住没有测到（§ 29.4）。它不能给模型加工具，风险只在内容被复述。
 - **都经 hub**：每次工具调用一次往返；hub 不可达时同一个局域网里的两个节点也用不了。
 - **一个 A 吊销镜像设备，B 到所有 A 的连接都断**（§ 29.8）：设备身份是每个节点一个，不是每条连接一个。
+- **A 关掉 `[mirror] source`，B 看到的是离线**：A 拒绝握手、断开传输，不告诉 B 原因，所以 B 上这个 agent 是 `host_offline`，正在跑的会话收到的是 `agent_disconnected`（「下一条消息续接」）。下一条消息要等 A 重新打开开关才能续接。
 - **谎报节点 id 的 hub 能在 A 上留下一条没用的设备记录**：B 在确认配对之前核对 hub 报的对方节点 id，对不上就不确认，两边都不留记录；配对之后还有一次端到端的核对，只有这一次没过（需要 hub 在前一步说谎）时，A 上已经有了一条 `mirror` 设备记录而 B 丢掉了自己这一侧。这条记录的范围是空的，什么都用不了，要在 A 上吊销。和 Twin 连接一样（§ 27）。
 - **模型用的不是它自己的工具**：三种 agent 面前都是 B 的这一组。Codex 平时靠命令读文件和搜索、靠 `apply_patch` 改文件，换成这一组之后表现会不会变差没有评估过。
 - **Codex：A 上的 skill 和登录命令**。B 的用户在消息里点名 A 上 `~/.agents/skills` 里的 skill 时，它的内容可能进上下文（没有实测）；用户给模型提供方配的取凭证命令会在 A 上被执行（§ 29.4）。

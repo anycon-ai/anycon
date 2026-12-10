@@ -2739,6 +2739,7 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 
 - **和本地直连（§ 28）的关系**：经直连进来的调用方是已配对设备，不算本机 socket，所以经直连调 `mirror.link` 同样要主人确认，工作区 server 的三个本机方法经直连调不了。镜像设备的白名单和推送过滤与它走哪条传输无关；`node.direct_open` / `node.direct_close` 不在镜像设备的白名单里。一台设备的新会话顶掉旧会话时（§ 28），旧连接上运行的绑定一并解掉。
 - **镜像设备**：`DeviceKind::Mirror`，一个节点一个，密钥在 B 的数据目录 `mirror/` 下，格式和规则同 Twin 设备（§ 27.1），实现复用 `client::Client`。只连 B 自己的 `hub.url`，A 必须在同一个 hub 上。
+- **前提**：A 在 hub 上有固定的身份，也就是至少和一台带账号的设备配过对（§ 4）。没有的话 `node.mirror_link_code` 回 `invalid`，`data.reason = "not_paired"`。
 - **建立**：
   1. 对 A 发 `node.mirror_link_code {}` → `{ code, expires_ms }`：只接受 `kind = mirror` 的 16 位短码，10 分钟有效，和 `node.pair_begin`、`node.twin_link_code` 共用「同时只有一个配对」。
   2. 对 B 发 `mirror.link { code, node_id, confirm? }`：B 作为加入方配对，完成后核对 `node_id`。经 hub 调用要带主人确认（节点口令，§ 3 的同一套退避和审计）；本机 socket 上不用。B 没有在机器上设过口令时，主人确认做不了（ADR-75：只有在机器上设的口令才算），只能在 B 的本机 CLI 上建立。
@@ -3221,9 +3222,24 @@ opencode acp --pure
 
 工作区 server 和三种 agent 的对接层都已写，各自的真实 agent 测试在 macOS 上通过；OpenCode 的在 Linux 上也通过了。Claude Code 和 Codex 在 Linux、三种 agent 在 Windows 上还没有跑过（要在那台机器上登录）。
 
+**用发布形态的程序跑过的一次完整流程**（2026-12-10，Ubuntu 26.04，x86_64；一个真的 `anycon-hub` 进程、两个真的 `anycon daemon` 进程，都在同一台机器上，各有自己的数据目录；A 上的 agent 是真的 OpenCode 1.19.6，模型 MiniMax-M4；全部经 `anycon` 的命令行操作）：
+
+| 做了什么 | 结果 |
+|---|---|
+| A 上 `anycon mirror link-code`，B 上照打印的命令 `anycon mirror link` | 连上了，B 打印出要在 A 上跑的 `set-scope` 命令（带着 B 的镜像设备 id） |
+| A 上 `anycon mirror set-scope --requester … --agent opencode` | 几秒内 B 的 `anycon mirror links` 和 `anycon agents` 里出现 `opencode@<A 的节点 id>`，带着 A 的模型表 |
+| B 上 `anycon new --project demo --agent opencode@linux-agents --mode bypass`，让它读一个文件、建一个文件、跑一条命令 | 三件事都在 B 的项目目录里做的：文件出现在 B 的磁盘上，命令输出的是 B 的目录；A 上没有会话，运行目录里只有说明文件 |
+| 同上，`--mode default` | 写文件在 B 上等审批（`anycon pending`），批准之前文件不存在，A 上没有待审批；`anycon approve` 之后文件写出；随后模型自己要跑的一条命令再次等审批，`anycon deny` 之后这一轮结束 |
+| 两边的审计 | B 上每次工具调用一条 `mirror.tool`（按模式放行的和人批准的分得清）；A 上有 `mirror.source_linked`、`mirror.scope_set`、每次拉起一条 `mirror.spawn`；`anycon mirror scope` 里今天用掉的轮数是对的 |
+| B 上 `anycon mirror unlink`，然后 A 上 `anycon revoke` | B 上镜像 agent 消失；A 上设备记录留到吊销为止，吊销之后运行目录清空 |
+
+这次跑出来的两件事：
+
+- **A 必须先有固定的节点身份**：一台从没和任何设备配过对的节点，在 hub 上只有每次重连都会变的临时身份，镜像连接建不起来。真实使用里节点都是配过对的（至少配过自己的浏览器或手机）；只用命令行、两台全新的机器是不够的，因为 hub 要求配对双方至少有一方属于某个账号，而命令行客户端登录账号只有邮箱验证码一条路。
+- 这种节点上 `anycon mirror link-code` 原来会照样给出短码，并打印一个对不上的节点 id；改成直接报错，提示先把这台节点配对到一台设备上。
+
 **还要做的**：
 
-1. OpenCode 带模型跑一轮工具替换（要一个可用的模型提供方）。
-2. Codex 在 `app-server` 下重做一遍工具替换的实测。
-3. B 上的执行器在 Windows 和 Linux 上跑一遍测试。
-4. 三种 agent 在 Windows 和 Linux 上当源节点时，上面这些行为是不是一样。
+1. 两台机器之间的同一套流程（agent 在一台机器上，项目在另一台上）：上面这一次两个节点在同一台机器上，经的是同一个 hub，但没有跨机器。
+2. Claude Code 和 Codex 在 Linux 上当源节点；三种 agent 在 Windows 上当源节点。都要在那台机器上登录 agent。
+3. 在一台真的 Windows 节点上当项目节点跑一次完整的镜像会话（执行器的测试在 Windows 的 CI 上是过的）。

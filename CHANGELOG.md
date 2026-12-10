@@ -19,6 +19,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Hub: the Web UI's Content-Security-Policy `connect-src` also allows `ws://127.0.0.1:18900` to `ws://127.0.0.1:18909`, listed one by one. The preview domain's policy is unchanged.
 - `anycon config set` replaces an existing value in place, keeping the key's formatting and the value's inline comment.
 
+### Fixed
+
+- Web: deleting a session no longer pulls you back to the project page if you moved on before the delete finished. Deleting can take a few seconds when it also removes the worktree or branch, and the page used to switch to the project page when it was done, even if you were already working in another session. It now goes back to the project page only if you are still on the deleted session.
+
 ## [0.5.3] - 2026-12-06
 
 ### Changed

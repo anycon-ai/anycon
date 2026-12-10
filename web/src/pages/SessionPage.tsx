@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from '@tanstack/react-router'
+import { useNavigate, useRouter } from '@tanstack/react-router'
 import { CloudOff, FileDiff, Flag, GitFork, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
@@ -82,6 +82,7 @@ const NO_PROJECTS: Project[] = []
 export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sessionId: string; focusSeq?: number; /** URL 的 `?view=changes`：直接打开「改动」视图。 */ openView?: 'changes' }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const router = useRouter()
   const { nodeId, entry } = useCurrentNode()
   const nodeParam = useNodeParam(nodeId)
   const { summary, open } = useSessionData(sessionId)
@@ -395,7 +396,13 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
       onRename={() => setRenameOpen(true)}
       onArchive={(opts) => void archiveSession(nodeId, sessionId, !archived, opts).catch((e: unknown) => toast.error(archived ? describeUnarchiveError(e, t) : describeArchiveError(e, t)))}
       onDelete={(opts) => {
-        deleteSession(nodeId, sessionId, opts).then(goBack).catch((e: unknown) => toast.error(describeGitError(e, t)))
+        // daemon 删完（可能还要删 worktree）才返回，这期间用户可能已经去了别的会话或页面：只有还停在这个会话页时才回项目页
+        const from = router.state.location.pathname
+        deleteSession(nodeId, sessionId, opts)
+          .then(() => {
+            if (router.state.location.pathname === from) goBack()
+          })
+          .catch((e: unknown) => toast.error(describeGitError(e, t)))
       }}
       onExport={() => downloadText(`${title.replace(/[^\w.-]+/g, '_').slice(0, 60) || 'session'}.md`, exportMarkdown(title, view?.blocks ?? [], (name, kind) => (kind === 'image' ? t('export.image', { name }) : t('export.file', { name }))))}
       onRestart={() => void restartSession(nodeId, sessionId).catch((e: unknown) => toast.error(describeError(e, t)))}

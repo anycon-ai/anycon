@@ -15,7 +15,9 @@ import { useSessions } from '@/stores/sessions'
 import { useUi } from '@/stores/ui'
 
 const navigate = vi.hoisted(() => vi.fn())
-vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, { node: 'nnnnnnnn', session: 'sess_a' }))
+// 当前位置：测试里改 pathname 就是用户走到了别的页面
+const location = vi.hoisted(() => ({ pathname: '/n/nnnnnnnn/s/sess_a', search: {} }))
+vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, { node: 'nnnnnnnn', session: 'sess_a' }, { location }))
 // 预览入口读 hub 的 /api/config（react-query）；这个测试没有 QueryClientProvider，也不涉及预览：当作 hub 没配预览
 vi.mock('@/features/preview/availability', async (orig) => ({ ...(await orig<object>()), usePreviewTemplate: () => null }))
 // 不真的去 daemon 拉会话：事件直接放进 store
@@ -65,6 +67,7 @@ const paramsOf = (method: string) => rpc.calls.filter((c) => c.method === method
 beforeEach(() => {
   resetSeq()
   navigate.mockReset()
+  location.pathname = '/n/nnnnnnnn/s/sess_a'
   rpc = new FakeRpc()
   setRpc(rpc)
   useUi.setState({ toasts: [] })
@@ -543,6 +546,33 @@ describe('SessionPage: archive and delete', () => {
     await user.click(screen.getByTestId('session-delete-confirm'))
     await waitFor(() => expect(deleteCall()).toEqual({ session_id: SID, worktree: 'remove', delete_branch: true }))
     await waitFor(() => expect(navigate).toHaveBeenCalled())
+  })
+
+  it('after deleting, goes back to the project page while the user is still on this session', async () => {
+    seed({ projects: [project({ name: 'app' })] })
+    const user = userEvent.setup()
+    render(<SessionPage sessionId={SID} />)
+    await user.click(await screen.findByTestId('session-delete'))
+    await user.click(await screen.findByTestId('session-delete-confirm'))
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/n/$node/p/$project', params: { node: 'nnnnnnnn', project: 'app' } }))
+  })
+
+  it('a slow delete does not pull the user back once they have moved on to another session', async () => {
+    seed({ summary: { worktree: worktree() } })
+    let finish: () => void = () => {}
+    rpc.handlers['session.delete'] = () => new Promise<object>((resolve) => (finish = () => resolve({})))
+    const user = userEvent.setup()
+    render(<SessionPage sessionId={SID} />)
+    await user.click(await screen.findByTestId('session-delete'))
+    await user.click(await screen.findByTestId('session-delete-confirm'))
+    await waitFor(() => expect(deleteCall()).toBeDefined())
+    location.pathname = '/n/nnnnnnnn/s/sess_b'
+    await act(async () => {
+      finish()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(useSessions.getState().list[SID]).toBeUndefined())
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it('warns “N commits would be lost” next to the branch checkbox when the branch has commits of its own or unpushed ones', async () => {

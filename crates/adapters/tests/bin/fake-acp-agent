@@ -36,6 +36,7 @@ Environment (all optional)
   FAKE_ACP_WAKE_GAP_MS     agy `agy-wake-steps`: silence between the two steps of the wakeup (default 0)
 """
 import json
+from fnmatch import fnmatchcase
 import os
 import queue
 import signal
@@ -66,7 +67,10 @@ if OPENCODE and args[:1] == ["debug"]:
     config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
     log({"kind": "debug", "args": args, "cwd": os.getcwd(), "config": config})
     fail = env.get("FAKE_OPENCODE_PREFLIGHT")
+    # 同名键就地覆盖，全局配置中的键保留先后顺序。最后匹配的规则生效。
+    permission = {"*": "allow", "bash": "allow"} | config["permission"]
     if args[1] == "config":
+        config["permission"] = permission
         if fail == "timeout":
             print("PRIVATE_PREFLIGHT_OUTPUT", file=sys.stderr, flush=True)
             time.sleep(60)
@@ -82,16 +86,35 @@ if OPENCODE and args[:1] == ["debug"]:
             config["agent"]["custom"]["disable"] = False
         elif fail == "plugin":
             config["plugin"] = ["PRIVATE_PREFLIGHT_OUTPUT"]
+        elif fail == "allow_default":
+            config["permission"]["*"] = "allow"
+        elif fail == "wrong_model":
+            config["model"] = "other"
         print(json.dumps(config))
     else:
-        print(json.dumps({"name": "build", "native": True, "tools": {
-            "bash": fail == "bash", "read": False, "edit": False, "write": False,
-            "question": True, "invalid": True
-        }}))
+        names = {"bash": "bash", "read": "read", "edit": "edit", "write": "edit",
+                 "question": "question", "invalid": "invalid"}
+        if env.get("FAKE_OPENCODE_NEW_BUILTIN"):
+            names["new_builtin"] = "new_builtin"
+        if config.get("model") == "smart" and env.get("FAKE_OPENCODE_SLOW_MODEL"):
+            time.sleep(3.2)
+        if config.get("model") == env.get("FAKE_OPENCODE_UNSAFE_MODEL") and config.get("model"):
+            names["codesearch"] = "codesearch"
+            permission["codesearch"] = "allow"
+        tools = {name: next((action for key, action in reversed(permission.items())
+                             if fnmatchcase(perm, key)), "allow") != "deny"
+                 for name, perm in names.items()}
+        if fail in ("bash", "question", "invalid_tool"):
+            tools["invalid" if fail == "invalid_tool" else fail] = True
+        elif fail == "empty_tools":
+            tools = {}
+        elif fail == "malformed_tools":
+            tools["bash"] = "false"
+        print(json.dumps({"name": "build", "native": True, "tools": tools}))
     sys.exit(0)
 
 if OPENCODE and args == ["acp", "--pure"]:
-    keys = [k for k in env if k.startswith("OPENCODE_") or k in
+    keys = [k for k in env if k.upper().startswith("OPENCODE_") or k in
             ("HOME", "XDG_CONFIG_HOME", "HTTPS_PROXY", "MINIMAX_API_KEY",
              "ANYCON_WORKSPACE_SOCKET", "ANYCON_WORKSPACE_TOKEN")]
     log({"kind": "mirror_env", "env": {k: env[k] for k in keys}})
@@ -273,11 +296,11 @@ def run_prompt(msg_id, params):
         reply(msg_id, {"stopReason": stop})
 
     if OPENCODE and text == "mirror-events":
-        for ident, title in (("workspace-id", "workspace_Read"), ("normal-id", "Other tool")):
-            update(sid, {"sessionUpdate": "tool_call", "toolCallId": ident, "title": title,
+        for ident, title in (("workspace-id", "workspace_Read"), ("late-title-id", None), ("normal-id", "Other tool")):
+            update(sid, {"sessionUpdate": "tool_call", "toolCallId": ident, **({"title": title} if title else {}),
                          "kind": "other", "status": "pending", "rawInput": {"file_path": "remote.txt"}})
             update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": ident, "status": "completed",
-                         "title": "Finished", "rawOutput": {"output": "done"}})
+                         "title": "workspace_Read" if not title else "Finished", "rawOutput": {"output": "done"}})
         for options in ([{"kind": "allow_once", "optionId": "yes", "name": "Allow"},
                          {"kind": "reject_once", "optionId": "no", "name": "Reject"}], []):
             ask("session/request_permission", {"sessionId": sid, "options": options,

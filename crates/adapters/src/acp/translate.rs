@@ -109,7 +109,6 @@ struct TurnState {
     cancel_requested: bool,
     text: Option<OpenText>,
     thought: Option<OpenThought>,
-    suppressed_tools: std::collections::HashSet<String>,
     tools: HashMap<String, ToolState>,
     /// 工具调用第一次出现的顺序。
     order: Vec<String>,
@@ -127,7 +126,6 @@ impl TurnState {
             cancel_requested: false,
             text: None,
             thought: None,
-            suppressed_tools: Default::default(),
             tools: HashMap::new(),
             order: Vec::new(),
             context: None,
@@ -357,15 +355,10 @@ impl Translator {
             "agent_message_chunk" => on_text(turn, cwd, update, &mut out),
             "agent_thought_chunk" => on_thought(turn, cwd, update, &mut out),
             "tool_call" | "tool_call_update" => {
-                if let (Some(mirror), Some(id)) = (self.mirrored, str_of(update, "toolCallId")) {
-                    if mirror.is_workspace_tool(update) {
-                        turn.suppressed_tools.insert(id.to_owned());
-                    }
-                    if turn.suppressed_tools.contains(id) {
-                        return out;
-                    }
+                // 镜像的工作区工具由 B 生成事件，内置工具已禁用。
+                if self.mirrored.is_none() {
+                    on_tool(turn, cwd, update, &mut out);
                 }
-                on_tool(turn, cwd, update, &mut out);
             }
             "plan" => {
                 emit_calls(turn, cwd, None, &mut out);

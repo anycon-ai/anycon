@@ -1261,6 +1261,22 @@ impl TestDaemon {
         crate::mirror::serve::runs::outbox_stats(&self.ctx, id)
     }
 
+    /// 用 daemon 的实际镜像环境核对 OpenCode 配置，只返回预检结论。
+    pub async fn opencode_preflight(
+        &self,
+        run_id: &str,
+        cwd: &Path,
+        model: &str,
+        instructions: &Path,
+    ) -> anycon_agent_api::Result<anycon_adapters::acp::PreflightReport> {
+        let agent = "opencode";
+        let info = self.ctx.agents.info(agent).expect("probed OpenCode");
+        let cfg = self.ctx.config.get();
+        let env = self.ctx.env.for_mirrored_agent(&cfg, agent, &cfg.adapter_config(agent).unwrap().env, run_id);
+        let path = info.path.as_deref().map(Path::new).expect("OpenCode executable");
+        anycon_adapters::acp::Mirror::OpenCode.preflight(path, cwd, &env, Some(model), instructions).await
+    }
+
     /// 用 `anycon_adapters::all()` 里的真 mock adapter（`agents.mock.enabled = true`）。
     pub async fn start_mock(overrides: &[(&str, &str)], socket: bool) -> TestDaemon {
         Self::start_mock_with_env(overrides, socket, vec![]).await
@@ -1278,13 +1294,23 @@ impl TestDaemon {
     /// 带 ACP agent 的 daemon：adapter 集合是 daemon 默认的（内置 agent 加上配置里的通用 ACP agent），注册表里的 ACP agent 全部关掉
     /// （不碰机器上真装着的），要测的 agent 用 `overrides` 配（`agents.acp.<name>.command` …）。`ready_agent`：等它探测完成。
     pub async fn start_acp(overrides: &[(&str, &str)], ready_agent: &'static str) -> TestDaemon {
+        Self::start_acp_with_env(overrides, ready_agent, false, vec![]).await
+    }
+
+    /// 使用默认 ACP 注册表，并按用例指定本机 socket 和进程环境。
+    pub async fn start_acp_with_env(
+        overrides: &[(&str, &str)],
+        ready_agent: &'static str,
+        socket: bool,
+        env: Vec<(String, String)>,
+    ) -> TestDaemon {
         Self::start_inner(
             overrides,
-            false,
+            socket,
             None,
             Kit::Acp(ready_agent),
             false,
-            vec![],
+            env,
             crate::update::UpdateCheckOptions::off(),
         )
         .await

@@ -257,6 +257,7 @@ pub struct Connection {
     pub(crate) profile: Profile,
     pub(crate) mirrored: Option<Mirror>,
     fingerprint: String,
+    pub(super) mirror_launch: Option<LaunchSpec>,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     state: Arc<ConnState>,
     /// 挂着的句柄数（含正在 `open_session` 的）。
@@ -378,6 +379,7 @@ impl Connection {
             profile: spec.profile,
             mirrored: spec.mirrored,
             fingerprint,
+            mirror_launch: spec.mirrored.map(|_| spec.clone()),
             sessions,
             state,
             attached: AtomicUsize::new(0),

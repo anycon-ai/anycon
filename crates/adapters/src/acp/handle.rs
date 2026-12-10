@@ -363,6 +363,16 @@ impl AgentHandle for AcpHandle {
         if self.conn.is_dead() {
             return Err(AdapterError::Exited("the ACP agent is not running".into()));
         }
+        if let (Some(mirror), Some(launch), Some(model)) =
+            (self.conn.mirrored, &self.conn.mirror_launch, settings.model.as_deref())
+        {
+            if self.requested.model.as_deref() != Some(model) {
+                mirror.preflight_model(launch, model).await.map_err(|error| AdapterError::InvalidSettings {
+                    field: "model".into(),
+                    reason: error.to_string(),
+                })?;
+            }
+        }
         let problems =
             apply_settings(&self.conn.rpc, &self.session, settings, Some(&self.requested), self.timings.request).await;
         if let Some(p) = problems.into_iter().next() {

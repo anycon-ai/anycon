@@ -40,7 +40,7 @@ pub use probe::DRIVER;
 use profile::Profile;
 pub use profile::ANTIGRAVITY_ID;
 pub use registry::{registry_entry, registry_ids, validate_name, RegistryEntry, REGISTRY, RESERVED_NAMES};
-pub use workspace::{Mirror, ISOLATION_ERROR as MIRROR_ISOLATION_ERROR};
+pub use workspace::{Mirror, PreflightReport, ISOLATION_ERROR as MIRROR_ISOLATION_ERROR};
 
 /// 一个 ACP agent。
 pub struct AcpAdapter {
@@ -187,7 +187,7 @@ impl Adapter for AcpAdapter {
                 return Err(e);
             }
         };
-        let handle =
+        let mut handle =
             handle::AcpHandle::new(pool, connection.clone(), session.clone(), req.settings.clone(), self.timings);
         // 新会话 / 续接的会话都先把当前设置应用上（和 agent 现在的值一样的不发请求）；应用不上的不让会话失败，
         // 作为可恢复的 `error` 告诉用户，会话照常用 agent 当前的值
@@ -195,6 +195,11 @@ impl Adapter for AcpAdapter {
         let problems =
             handle::apply_settings(&connection.rpc, &session, &req.settings, None, self.timings.request).await;
         for p in problems {
+            if mirrored.is_some() && p.field == "model" {
+                // 镜像预检核对的是指定模型，不能退回未经这次核对的模型。
+                let _ = handle.shutdown().await;
+                return Err(AdapterError::Spawn(MIRROR_ISOLATION_ERROR.into()));
+            }
             session.emit_event(anycon_protocol::Event::Error {
                 code: "agent_setting_failed".to_string(),
                 message: format!("{} could not be applied ({}); the agent keeps its own value", p.field, p.reason),

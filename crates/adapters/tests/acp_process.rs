@@ -1063,6 +1063,7 @@ fn fake_opencode() -> AcpHarness {
 #[tokio::test]
 async fn opencode_mirror_launches_in_the_run_directory_and_loads_with_only_workspace_mcp() {
     let h = fake_opencode()
+        .var("FAKE_OPENCODE_NEW_BUILTIN", "1")
         .var("OPENCODE_CONFIG_DIR", "ignored")
         .var("OPENCODE_DISABLE_PROJECT_CONFIG", "0")
         .var("OPENCODE_CONFIG_CONTENT", "{}")
@@ -1106,17 +1107,20 @@ async fn opencode_mirror_launches_in_the_run_directory_and_loads_with_only_works
     let text = std::fs::read_to_string(&prompt).unwrap();
     assert!(text.starts_with("The project is on another machine."));
     assert!(text.contains("workspace_*"));
+    assert!(text.contains("If you need clarification, ask in your reply."));
     assert!(text.ends_with("Remote environment\n\nProject instructions\n\nSystem prompt append"));
     assert!(!text.contains("Fallback instructions"));
     assert_eq!(
         config,
         json!({
             "permission": {
+                "*":"deny", "workspace_*":"allow",
                 "bash":"deny", "read":"deny", "edit":"deny", "glob":"deny", "grep":"deny", "list":"deny",
                 "webfetch":"deny", "websearch":"deny", "task":"deny", "todowrite":"deny", "todoread":"deny",
-                "skill":"deny", "external_directory":"deny"
+                "skill":"deny", "external_directory":"deny", "question":"deny", "codesearch":"deny",
+                "invalid":"deny", "lsp":"deny", "plan_enter":"deny", "plan_exit":"deny", "execute":"deny"
             },
-            "default_agent":"build", "plugin":[], "instructions":[prompt],
+            "default_agent":"build", "plugin":[], "instructions":[prompt], "model":"smart",
             "mcp":{"first":{"enabled":false},"second":{"enabled":false}},
             "agent":{"custom":{"disable":true}}
         }),
@@ -1172,7 +1176,7 @@ async fn opencode_mirror_launches_in_the_run_directory_and_loads_with_only_works
 }
 
 #[tokio::test]
-async fn opencode_mirror_rejects_permissions_and_suppresses_workspace_events_only() {
+async fn opencode_mirror_rejects_permissions_and_suppresses_all_acp_tool_events() {
     let h = fake_opencode();
     let mut handle = h.adapter.spawn(opencode_request(&h).await).await.unwrap();
     started(&mut handle).await;
@@ -1186,7 +1190,7 @@ async fn opencode_mirror_rejects_permissions_and_suppresses_workspace_events_onl
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(ids, ["normal-id", "normal-id"]);
+    assert!(ids.is_empty(), "{ids:?}");
     let answers =
         h.stdin_messages().into_iter().filter_map(|entry| entry["msg"].get("result").cloned()).collect::<Vec<_>>();
     assert_eq!(
@@ -1248,7 +1252,20 @@ async fn opencode_mirror_failed_preflights_do_not_launch_or_expose_the_configura
 
     let logs = std::sync::Arc::new(Mutex::new(String::new()));
     let _guard = tracing::subscriber::set_default(Capture(logs.clone()));
-    for failure in ["bash", "invalid", "timeout", "active_mcp", "active_agent", "plugin"] {
+    for failure in [
+        "bash",
+        "question",
+        "invalid_tool",
+        "empty_tools",
+        "malformed_tools",
+        "allow_default",
+        "wrong_model",
+        "invalid",
+        "timeout",
+        "active_mcp",
+        "active_agent",
+        "plugin",
+    ] {
         let h = fake_opencode().var("FAKE_OPENCODE_PREFLIGHT", failure);
         let req = opencode_request(&h).await;
         let result =
@@ -1260,6 +1277,43 @@ async fn opencode_mirror_failed_preflights_do_not_launch_or_expose_the_configura
         assert_eq!(std::fs::read_dir(&h.project).unwrap().count(), 0);
     }
     assert!(!logs.lock().unwrap().contains("PRIVATE_PREFLIGHT_OUTPUT"));
+}
+
+#[tokio::test]
+async fn opencode_mirror_preflights_the_model_requested_by_b() {
+    let h = fake_opencode().var("FAKE_OPENCODE_UNSAFE_MODEL", "smart");
+    let Err(error) = h.adapter.spawn(opencode_request(&h).await).await else {
+        panic!("spawn accepted an enabled tool on the requested model");
+    };
+    assert!(error.to_string().contains("debug agent build"));
+    assert!(h.launches().is_empty());
+    assert!(h.log_entries().iter().any(|e| e["args"][1] == "agent" && e["config"]["model"] == "smart"));
+    assert_eq!(std::fs::read_dir(&h.project).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn opencode_mirror_preflights_model_changes_before_sending_them_to_acp() {
+    let h = fake_opencode().var("FAKE_OPENCODE_UNSAFE_MODEL", "fast");
+    let mut handle = h.adapter.spawn(opencode_request(&h).await).await.unwrap();
+    let resume = started(&mut handle).await;
+    let before = h.requests("session/set_config_option");
+    let error = handle.set_settings(&settings(|s| s.model = Some("fast".into()))).await.unwrap_err();
+    assert!(error.to_string().contains("debug agent build"));
+    assert_eq!(h.requests("session/set_config_option"), before);
+    assert_eq!(handle.resume_handle().unwrap(), resume);
+    run_turn(&mut handle, "still using the original model").await;
+    handle.shutdown().await.unwrap();
+
+    let h = fake_opencode();
+    let mut handle = h.adapter.spawn(opencode_request(&h).await).await.unwrap();
+    started(&mut handle).await;
+    handle.set_settings(&settings(|s| s.model = Some("fast".into()))).await.unwrap();
+    assert_eq!(handle.resume_handle().unwrap().launch_args["model"], "fast");
+    let entries = h.log_entries();
+    let check = entries.iter().position(|e| e["args"][1] == "agent" && e["config"]["model"] == "fast").unwrap();
+    let change = entries.iter().position(|e| e["msg"]["params"]["value"] == "fast").unwrap();
+    assert!(check < change);
+    handle.shutdown().await.unwrap();
 }
 
 #[tokio::test]

@@ -97,7 +97,11 @@ pub(super) fn not_running() -> RpcError {
 }
 
 async fn operate<T>(op: impl Future<Output = AdapterResult<T>>) -> Result<T, RpcError> {
-    match tokio::time::timeout(OP_TIMEOUT, op).await {
+    operate_with_timeout(OP_TIMEOUT, op).await
+}
+
+async fn operate_with_timeout<T>(timeout: Duration, op: impl Future<Output = AdapterResult<T>>) -> Result<T, RpcError> {
+    match tokio::time::timeout(timeout, op).await {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(e)) => Err(anycon_protocol::RpcError::new(
             anycon_protocol::ErrorCode::Internal,
@@ -477,7 +481,11 @@ impl Driver {
             &self.info,
             SessionSettings { model: settings.model, thinking: settings.thinking, ..Default::default() },
         );
-        let applied = operate(handle.set_settings(&settings)).await?;
+        let preflight = anycon_adapters::acp::registry_entry(&self.info.id)
+            .and_then(|entry| entry.mirror)
+            .filter(|_| settings.model.is_some())
+            .map_or(Duration::ZERO, anycon_adapters::acp::Mirror::model_preflight_timeout);
+        let applied = operate_with_timeout(OP_TIMEOUT + preflight, handle.set_settings(&settings)).await?;
         Ok(MirrorSetSettingsResult { restart_required: applied.restart_required })
     }
 

@@ -175,6 +175,7 @@ const NEVER_PUSHED: &[&str] = &[
     methods::FLOW_CHANGED,
     methods::FLOW_RUN_CHANGED,
     methods::FLOW_CONFIG_CHANGED,
+    methods::FLOW_RUN_EXEC,
     methods::TODO_STATE_CHANGED,
     methods::TWIN_CHANGED,
     methods::TWIN_QUESTION,

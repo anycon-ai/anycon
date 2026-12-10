@@ -720,6 +720,12 @@
     "result": null
   },
   {
+    "direction": "notification",
+    "name": "flow.run_exec",
+    "params": "FlowRunExec",
+    "result": null
+  },
+  {
     "direction": "request",
     "name": "rule.extract",
     "params": "RuleExtractParams",

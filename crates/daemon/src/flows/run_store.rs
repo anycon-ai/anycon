@@ -2,6 +2,10 @@
 //!
 //! 读出来的 [`FlowRun`]：`worktree` 按 `worktree_id` 从 `worktrees` 表读（运行还没有 worktree 时为 `None`），`hold` 恒为 `None`，`gate` 由最近一条 `waiting`
 //! 的执行算出来。`definition`（快照）、执行记录的 `outputs` / `draft` / `report` 是用户内容或会话内容：不进日志，不进审计。
+//!
+//! 调度器用的有条件写（文件末尾「调度器的读和有条件写」一节）：都是 `*_on(conn, …)` 的形式，调用方在清单锁里开一个事务，
+//! 把它们和「经过」事件、执行记录的插入放在同一个事务里；条件不成立时什么都不改、返回 `false`，调用方据此回滚或放弃，
+//! 只有写成功的一方做之后的广播、审计和通知（docs/spec/daemon.md § 28.11「至多一次」）。
 
 use std::collections::HashMap;
 
@@ -634,4 +638,142 @@ pub async fn flow_runs_delete_for_todo_on(conn: &mut SqliteConnection, todo_id: 
         .await?;
     sqlx::query("DELETE FROM flow_runs WHERE todo_id = ?").bind(todo_id).execute(&mut *conn).await?;
     Ok(())
+}
+
+// ---------------------------------------------------------------- 调度器的读和有条件写
+
+/// 一条执行连同不在线路上的几列（§ 28.13：`kind`、`reprompted`、`limit_hits` 是调度要用的状态，不在线路上）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecRow {
+    pub exec: FlowExec,
+    pub kind: FlowExecKind,
+    /// 这条执行补要过输出（§ 28.8「取输出」：每次执行只补要一次）。
+    pub reprompted: bool,
+    /// 这条执行遇到过几次限额（§ 28.8「限额」）。
+    pub limit_hits: u32,
+}
+
+/// 一条执行结束时写的东西（[`flow_exec_finish_on`]）。`outputs` / `report` 是会话内容：不进日志。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecFinish {
+    /// `Ok` 或 `Failed`；别的取值是调用方的 bug，[`flow_exec_finish_on`] 什么都不写、返回 `false`。
+    pub status: FlowExecStatus,
+    pub output_sha: Option<String>,
+    /// 空表写 `NULL`（同 [`flow_exec_insert_on`]）。
+    pub outputs: BTreeMap<String, serde_json::Value>,
+    pub report: Option<FlowReport>,
+    /// `status = Failed` 时的 `error.code`。
+    pub error_code: Option<String>,
+    pub finished_ms: u64,
+}
+
+impl Store {
+    /// 一次运行的全部执行，按 `seq` 升序，连同不在线路上的列。调度每次 pass 读一次（`engine::plan` 要全部执行）。
+    pub async fn flow_execs_all(&self, run_id: &str) -> Result<Vec<ExecRow>, StoreError> {
+        let _ = run_id;
+        todo!("writer C")
+    }
+
+    /// 一条执行（发 `flow.run_exec` 之前重读）；不存在为 `None`。
+    pub async fn flow_exec_get(&self, run_id: &str, seq: u64) -> Result<Option<FlowExec>, StoreError> {
+        let _ = (run_id, seq);
+        todo!("writer C")
+    }
+
+    /// 运行上记着的、人在恢复时给的东西（`flow_runs.overrides`）；运行不存在为 `None`。存着的 JSON 解析不出来是 `StoreError::Json`。
+    pub async fn flow_run_overrides(&self, run_id: &str) -> Result<Option<super::engine::Overrides>, StoreError> {
+        let _ = run_id;
+        todo!("writer C")
+    }
+
+    /// 没结束的运行（`running` / `waiting` / `paused`）的 id，按 `started_ms`：daemon 启动时每个做一次调度（§ 28.8「daemon 重启」）。
+    pub async fn flow_runs_unfinished(&self) -> Result<Vec<String>, StoreError> {
+        todo!("writer C")
+    }
+
+    /// 一次运行存下的输出和报告合计多少字节（`SUM(length(outputs)) + SUM(length(report))`）：给每次运行存下的输出设上限时用。
+    pub async fn flow_run_stored_bytes(&self, run_id: &str) -> Result<u64, StoreError> {
+        let _ = run_id;
+        todo!("writer C")
+    }
+}
+
+/// 一条 `running` 的执行结束：`status`、`output_sha`、`outputs`、`report`、`report_truncated`、`error`、`finished_ms` 一起写，
+/// 条件 `WHERE run_id = ? AND seq = ? AND status = 'running'`。条件不成立（已经结束了、运行被取消时被记成了 `failed`）→ `false`，什么都没改。
+///
+/// 调用方：持清单锁，在 `Sessions::flow_locked(会话)` 里（人的 `send` 和这次写排成先后，见 sessions.rs `flow_guard` 的说明），
+/// 和运行状态的写、「经过」事件在同一个事务里。不看运行的状态：`paused` / `waiting` 的运行也照常把执行收尾（§ 28.7）。
+pub async fn flow_exec_finish_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    seq: u64,
+    fin: &ExecFinish,
+) -> Result<bool, StoreError> {
+    let _ = (conn, run_id, seq, fin);
+    todo!("writer C")
+}
+
+/// 运行从 `from` 变成 `to`，同时写 `pause`（`None` 写 `NULL`）和 `finished_ms`（`None` 写 `NULL`），条件 `WHERE id = ? AND status = from`。
+/// 条件不成立（别的写先到了：被取消、被人暂停）→ `false`，什么都没改。
+///
+/// 用法：暂停 `running → paused`（带 `pause`；`resume_at_ms` 只在真的会定时恢复时给）；进 `gate` `running → waiting`；
+/// 走完 `running → done`（带 `finished_ms`）。调用方持清单锁，写成功之后在同一个事务里写「经过」
+/// （`notice::waiting_event`、`flow_finished`），提交之后才广播和推送。`from == to` 是调用方的 bug，返回 `false`。
+pub async fn flow_run_set_status_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    from: FlowRunStatus,
+    to: FlowRunStatus,
+    pause: Option<&FlowPause>,
+    finished_ms: Option<u64>,
+) -> Result<bool, StoreError> {
+    let _ = (conn, run_id, from, to, pause, finished_ms);
+    todo!("writer C")
+}
+
+/// 给一条 `running` 的执行记上会话 id：`WHERE run_id = ? AND seq = ? AND status = 'running' AND session_id IS NULL`。
+/// 已经记过（同一个 id 也算）或执行已经结束 → `false`。调用方持清单锁；`false` 而会话是刚建出来的，调用方用 `Caller::flow(run_id)` 把它删掉。
+pub async fn flow_exec_set_session_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    seq: u64,
+    session_id: &str,
+) -> Result<bool, StoreError> {
+    let _ = (conn, run_id, seq, session_id);
+    todo!("writer C")
+}
+
+/// 派发一次之前的有条件检查加计数：`UPDATE flow_runs SET dispatches = dispatches + 1 WHERE id = ? AND status = 'running' AND last_seq = ?`。
+/// 条件不成立（运行不在 `running`，或者别的写插进了一条执行）→ `false`，调用方回滚、不插执行。
+/// 成功之后在同一个事务里 [`flow_exec_insert_on`] 插新的执行（它把 `last_seq` 设成新的 `seq`）。
+pub async fn flow_run_bump_dispatches_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    expect_last_seq: u64,
+) -> Result<bool, StoreError> {
+    let _ = (conn, run_id, expect_last_seq);
+    todo!("writer C")
+}
+
+/// 记下这条执行补要过输出：`SET reprompted = 1 WHERE run_id = ? AND seq = ? AND status = 'running' AND reprompted = 0`。
+/// 已经记过或执行已经结束 → `false`（调用方不再发补要的消息）。
+pub async fn flow_exec_set_reprompted_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    seq: u64,
+) -> Result<bool, StoreError> {
+    let _ = (conn, run_id, seq);
+    todo!("writer C")
+}
+
+/// 这条执行又遇到一次限额：`SET limit_hits = limit_hits + 1 WHERE run_id = ? AND seq = ? AND status = 'running'`。执行已经结束 → `false`。
+/// 只在同一个事务里 `running → paused (usage_limit)` 写成功之后调用，所以同一次限额不会被数两次（运行已经暂停着时状态写失败，
+/// 整个事务回滚）。
+pub async fn flow_exec_bump_limit_hits_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    seq: u64,
+) -> Result<bool, StoreError> {
+    let _ = (conn, run_id, seq);
+    todo!("writer C")
 }

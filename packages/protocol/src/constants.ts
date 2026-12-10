@@ -247,6 +247,8 @@ export const METHODS = {
   FLOW_RUN_CHANGED: 'flow.run_changed',
   /** D→C notification，params = FlowConfigChanged */
   FLOW_CONFIG_CHANGED: 'flow.config_changed',
+  /** D→C notification，params = FlowRunExec；一次运行多了一条执行，或者一条执行变了 */
+  FLOW_RUN_EXEC: 'flow.run_exec',
 
   // Twin
   TWIN_GET: 'twin.get',

@@ -239,6 +239,7 @@ pub struct ProtocolSchema {
     pub flow_config_set_params: FlowConfigSetParams,
     pub flow_run_changed: FlowRunChanged,
     pub flow_config_changed: FlowConfigChanged,
+    pub flow_run_exec: FlowRunExec,
     pub flow_run_status: FlowRunStatus,
     pub flow_pause_reason: FlowPauseReason,
     pub flow_hold: FlowHold,

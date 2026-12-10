@@ -495,6 +495,22 @@ pub fn exec_message_id(run_id: &str, seq: u64) -> String {
     uuid::Builder::from_random_bytes(bytes).into_uuid().hyphenated().to_string()
 }
 
+/// § 28.8「取输出」：补要输出那条消息的 `message_id`，同 [`exec_message_id`] 的做法，只是摘要的前缀不同
+/// （`anycon-flow-reask:<运行 id>:<seq>`），和第一条消息、续做的消息永远不会撞上。每条执行只补要一次，所以不带次数。
+/// 重新发出（daemon 重启、补要的标记写了而消息没送出去）得到同一个 id，会话那边按它去重。
+pub fn reask_message_id(run_id: &str, seq: u64) -> String {
+    let _ = (run_id, seq);
+    todo!("writer B")
+}
+
+/// § 28.8「限额」：同一条执行第 `hit` 次（从 1 起，和 `flow_execs.limit_hits` 写进库之后的值相同）遇到限额、恢复时
+/// 发的续做消息的 `message_id`（`anycon-flow-continue:<运行 id>:<seq>:<hit>`）。每次恢复各是一条新消息，所以带次数；
+/// 同一次恢复重新发出得到同一个 id。
+pub fn continue_message_id(run_id: &str, seq: u64, hit: u32) -> String {
+    let _ = (run_id, seq, hit);
+    todo!("writer B")
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::builtin;

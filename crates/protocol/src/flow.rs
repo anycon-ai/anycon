@@ -1,7 +1,8 @@
 //! 流程（docs/spec/daemon.md § 28，ADR-79）。
 //!
 //! 定义类型（§ 28.2、§ 28.3）：`Flow` 和它的角色、步骤、构件、引用、条件，以及校验问题 `FlowIssue`；
-//! 运行记录类型（§ 28.5）：`FlowRun`、`FlowExec` 和它们的枚举，现在还没有被任何方法用到。
+//! 运行记录类型（§ 28.5）：`FlowRun`、`FlowExec` 和它们的枚举；`flow.run_get` 等读取方法和 `flow.run_changed` /
+//! `flow.run_exec` 两个通知用它们（§ 28.12）。
 //!
 //! 带 `#[serde(other)] Unknown` 的枚举是为了让旧客户端能解析新 daemon 发来的数据（遇到不认识的取值时不失败）；
 //! daemon 在校验时拒绝含有 `Unknown` 的定义（`unsupported`）。
@@ -644,7 +645,6 @@ pub struct FlowExecError {
 ///
 /// `at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，
 /// 但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
-/// 这些类型现在还没有被任何方法用到。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowExec {
     /// 这次运行内从 1 递增。
@@ -826,6 +826,15 @@ pub struct FlowRunChanged {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowConfigChanged {
     pub config: FlowConfig,
+}
+
+/// `flow.run_exec` 通知（§ 28.12）：一次运行多了一条执行，或者一条执行变了（开了会话、结束了、`gate` 被答复）。
+/// `exec` 是这条执行此刻的全部内容，客户端按 `(run_id, exec.seq)` 整条替换。和 `flow.run_changed` 一样发给所有在线客户端，
+/// Twin 设备收不到。`exec` 的 `outputs`、`report`、`draft` 是 agent 写的内容，客户端按不可信内容渲染。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRunExec {
+    pub run_id: String,
+    pub exec: FlowExec,
 }
 
 #[cfg(test)]
@@ -1111,6 +1120,14 @@ mod tests {
         let s: FlowExecStatus = serde_json::from_value(json!("paused_x")).unwrap();
         assert_eq!(s, FlowExecStatus::Unknown);
         assert_eq!(FlowPauseReason::BadOutput.as_str(), "bad_output");
+
+        let note = FlowRunExec { run_id: "r".into(), exec: bare };
+        let v = serde_json::to_value(&note).unwrap();
+        assert_eq!(
+            (v["run_id"].clone(), v["exec"]["seq"].clone(), v["exec"]["status"].clone()),
+            (json!("r"), json!(2), json!("running"))
+        );
+        assert_eq!(serde_json::from_value::<FlowRunExec>(v).unwrap(), note);
     }
 
     #[test]

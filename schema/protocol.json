@@ -3476,7 +3476,7 @@
       "type": "object"
     },
     "FlowExec": {
-      "description": "一步的一次执行（§ 28.5）。\n\n`at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，\n但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。\n这些类型现在还没有被任何方法用到。",
+      "description": "一步的一次执行（§ 28.5）。\n\n`at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，\n但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。",
       "properties": {
         "at": {
           "items": {
@@ -4526,6 +4526,22 @@
       },
       "required": [
         "run"
+      ],
+      "type": "object"
+    },
+    "FlowRunExec": {
+      "description": "`flow.run_exec` 通知（§ 28.12）：一次运行多了一条执行，或者一条执行变了（开了会话、结束了、`gate` 被答复）。\n`exec` 是这条执行此刻的全部内容，客户端按 `(run_id, exec.seq)` 整条替换。和 `flow.run_changed` 一样发给所有在线客户端，\nTwin 设备收不到。`exec` 的 `outputs`、`report`、`draft` 是 agent 写的内容，客户端按不可信内容渲染。",
+      "properties": {
+        "exec": {
+          "$ref": "#/definitions/FlowExec"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "exec"
       ],
       "type": "object"
     },
@@ -15861,6 +15877,9 @@
     "flow_run_changed": {
       "$ref": "#/definitions/FlowRunChanged"
     },
+    "flow_run_exec": {
+      "$ref": "#/definitions/FlowRunExec"
+    },
     "flow_run_get_params": {
       "$ref": "#/definitions/FlowRunGetParams"
     },
@@ -16869,6 +16888,7 @@
     "flow_config_set_params",
     "flow_run_changed",
     "flow_config_changed",
+    "flow_run_exec",
     "flow_run_status",
     "flow_pause_reason",
     "flow_hold",
@@ -17705,6 +17725,12 @@
       "direction": "notification",
       "name": "flow.config_changed",
       "params": "FlowConfigChanged",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "flow.run_exec",
+      "params": "FlowRunExec",
       "result": null
     },
     {

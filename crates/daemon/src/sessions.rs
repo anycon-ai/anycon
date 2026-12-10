@@ -2196,6 +2196,11 @@ impl Sessions {
         if st.deleted {
             return None;
         }
+        Some(self.flow_view_of(&st))
+    }
+
+    /// [`Sessions::flow_view`] 的计算部分：调用方已经拿着会话锁。
+    fn flow_view_of(&self, st: &St) -> FlowSessionView {
         let turn_running = st.turn.is_some();
         let waits_for_worktree = st.run_cell().is_some_and(|c| c.turn_wanted_by(&st.row.id));
         let in_finish_grace = st.finish_notify_pending
@@ -2208,13 +2213,36 @@ impl Sessions {
             || st.interjection_after_turn.is_some()
             || st.background_tasks > 0
             || in_finish_grace;
-        Some(FlowSessionView {
+        FlowSessionView {
             status: st.row.status,
             archived: st.row.archived,
             busy,
             turn_running,
             background_tasks: st.background_tasks,
-        })
+        }
+    }
+
+    /// 拿着这个会话的锁做一件事（流程调度器把一条执行 `running → ok / failed` 的写放在这里，docs/spec/daemon.md § 28.8「收尾」）：
+    /// 先在锁里算出会话此刻的样子（同 [`Sessions::flow_view`]；会话不存在或已删除为 `None`），交给 `f`，等 `f` 返回的 future 做完才放锁。
+    ///
+    /// 为什么要锁：[`Sessions::flow_guard`] 的 `Send` 在同一把锁里读库里的「当前执行」。调度器在锁里先看 `busy`（人的消息已经开了 turn
+    /// 或在排队就不写），再写执行的结束，人的 `send` 就只能排在它前面（调度器看到 `busy`，这次不收尾）或者后面（护栏看到执行已经不是
+    /// 当前的，返回 `busy`），不会有一条人的消息被算进下一步的提交里。
+    ///
+    /// 约定：调用方要么什么锁都不持，要么持着清单锁（清单锁 → 会话锁）；`f` 里不能再取这个会话的锁（会死锁）、不能等清单锁、
+    /// 不能做 git 或文件系统的事、不能 await 会话那边的操作（`send`、`retire_agent` 等）——只做数据库事务。
+    /// 会话不存在时不取锁，直接 `f(None)`。
+    pub async fn flow_locked<T, F, Fut>(&self, sid: &str, f: F) -> T
+    where
+        F: FnOnce(Option<FlowSessionView>) -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        let Ok(sess) = self.get(sid) else { return f(None).await };
+        let st = sess.st.lock().await;
+        let view = (!st.deleted).then(|| self.flow_view_of(&st));
+        let out = f(view).await;
+        drop(st);
+        out
     }
 
     /// 收掉会话的 agent 进程，做法和 `sweep` 里的 idle 回收一样：摘掉 driver、在后台关闭、把关闭前报告的 resume 信息记下来，

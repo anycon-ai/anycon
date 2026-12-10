@@ -445,6 +445,48 @@ async fn flow_view_a_session_that_failed_to_start_is_not_busy_even_though_its_me
     f.td.shutdown().await;
 }
 
+/// `flow_locked` 在会话锁里给出和 `flow_view` 一样的样子，`f` 做完之前别人拿不到这把锁（人的 `send` 也一样）；
+/// 会话不存在或已删除时直接 `f(None)`。
+#[tokio::test]
+async fn flow_locked_hands_over_the_view_and_holds_the_session_lock_until_the_write_is_done() {
+    let mut f = Fx::new().await;
+    let (_run, _cell, s) = setup(&f, 1).await;
+    let a = s[0].id.clone();
+    let sessions = f.td.ctx.sessions.clone();
+    assert_eq!(sessions.flow_locked("no-such-session", |v| async move { v }).await, None);
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let held = {
+        let (sessions, a) = (sessions.clone(), a.clone());
+        tokio::spawn(async move {
+            sessions
+                .flow_locked(&a, |v| async move {
+                    let _ = entered_tx.send(v);
+                    let _ = release_rx.await;
+                    7
+                })
+                .await
+        })
+    };
+    let v = entered_rx.await.unwrap().expect("the session exists");
+    assert_eq!((v.busy, v.turn_running, v.archived), (false, false, false));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), sessions.flow_view(&a)).await.is_err(),
+        "the session lock is held while the write runs"
+    );
+    release_tx.send(()).unwrap();
+    assert_eq!(held.await.unwrap(), 7);
+    // 有 turn 在跑：锁里看到的是忙
+    f.fsend(&a, "hold a").await.unwrap();
+    f.wait_status(&a, SessionStatus::Running).await;
+    assert!(sessions.flow_locked(&a, |v| async move { v.unwrap().busy }).await);
+    handle(&f, 0).await.release();
+    f.wait_status(&a, SessionStatus::Idle).await;
+    f.call::<Empty>(methods::SESSION_DELETE, json!({ "session_id": a })).await.unwrap();
+    assert_eq!(sessions.flow_locked(&a, |v| async move { v }).await, None);
+    f.td.shutdown().await;
+}
+
 #[tokio::test]
 async fn retire_agent_shuts_the_process_down_and_the_next_send_resumes() {
     let mut f = Fx::new().await;

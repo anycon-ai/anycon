@@ -1356,6 +1356,7 @@ export interface ProtocolSchema {
   flow_role_summary: FlowRoleSummary;
   flow_run: FlowRun;
   flow_run_changed: FlowRunChanged;
+  flow_run_exec: FlowRunExec;
   flow_run_get_params: FlowRunGetParams;
   flow_run_get_result: FlowRunGetResult;
   flow_run_id_params: FlowRunIdParams;
@@ -2517,7 +2518,6 @@ export interface FlowConfigSetParams {
  *
  * `at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，
  * 但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
- * 这些类型现在还没有被任何方法用到。
  */
 export interface FlowExec {
   at: FlowAt[];
@@ -2744,6 +2744,15 @@ export interface SessionWorktree {
  */
 export interface FlowRunChanged {
   run: FlowRun;
+}
+/**
+ * `flow.run_exec` 通知（§ 28.12）：一次运行多了一条执行，或者一条执行变了（开了会话、结束了、`gate` 被答复）。
+ * `exec` 是这条执行此刻的全部内容，客户端按 `(run_id, exec.seq)` 整条替换。和 `flow.run_changed` 一样发给所有在线客户端，
+ * Twin 设备收不到。`exec` 的 `outputs`、`report`、`draft` 是 agent 写的内容，客户端按不可信内容渲染。
+ */
+export interface FlowRunExec {
+  exec: FlowExec;
+  run_id: string;
 }
 /**
  * `flow.run_get` 的参数。

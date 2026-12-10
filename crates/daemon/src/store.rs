@@ -2,8 +2,10 @@
 //!
 //! 只用运行时查询（不用 `query!` 宏），编译不依赖数据库。所有时间是 Unix 毫秒。
 
+mod flow_turns;
 mod judge;
 mod twin;
+pub use flow_turns::{TurnError, TurnRow};
 pub(crate) use twin::sum_usage;
 pub(crate) use twin::DONE_HAND_BACK_PREFIX;
 pub(crate) mod twin_link;

@@ -21,7 +21,9 @@
 //! | `bigtext` | 回显之外再发一个 150 KB 的 `text_delta` |
 //! | `modechange yolo` | `modechange` 的目标模式是 `yolo`（默认是 `plan`） |
 //!
-//! 关键词之外，测试可以用 [`HandleLog::inject`] 直接往事件通道里塞事件（比如后台任务数、agent 自己开的 turn）。
+//! 关键词之外，测试可以用 [`HandleLog::inject`] 直接往事件通道里塞事件（比如后台任务数、agent 自己开的 turn），
+//! 或者用 [`FakeAdapter::set_responder`] 按消息内容编排一轮的回复（[`FakeReply`]：文字、写进工作目录的文件、结束原因、错误、后台任务数）；
+//! 编排器返回 `None` 的消息仍按上面的关键词处理。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -169,7 +171,63 @@ pub struct FakeAdapter {
     pub unattended: AtomicBool,
     /// `plan` 模式是否也声明无人值守（和 `unattended`（`ask` 模式）分开：让缺省模式和第一个无人值守的模式不是同一个）。
     pub plan_unattended: AtomicBool,
+    /// 按消息编排回复（[`FakeAdapter::set_responder`]）；`None` = 只按关键词。拉起 handle 时取一份，之后改它只影响新拉起的 handle。
+    responder: Mutex<Option<Responder>>,
 }
+
+/// 编排器看到的一条消息（[`FakeAdapter::set_responder`]）。
+#[derive(Debug, Clone)]
+pub struct FakeRequest {
+    pub session_id: String,
+    /// 会话的工作目录（`SpawnRequest.cwd`：运行的会话是运行的 worktree）。
+    pub cwd: PathBuf,
+    pub message_id: String,
+    pub content: String,
+    /// 这是这个 handle 收到的第几条消息（从 1 起，插话也算）。
+    pub nth: usize,
+}
+
+/// 假 agent 对一条消息的一轮回复（流程的测试用：docs/spec/daemon.md § 28.8 收尾表里的每一行都能摆出来）。按字段的顺序发生：
+/// 先等 `delay`，写 `files`，发 `text`，报告 `background_tasks`，发 `error`，最后 `TurnDone(end)`。
+#[derive(Debug, Clone)]
+pub struct FakeReply {
+    /// 一个文字块（`TextDelta` + `TextDone`）；空串不发。
+    pub text: String,
+    /// 回复之前写进工作目录的文件：相对 `FakeRequest.cwd` 的路径（可以带子目录，自动建）→ 内容。
+    pub files: Vec<(String, Vec<u8>)>,
+    /// 这一轮怎么结束。
+    pub end: TurnDoneReason,
+    /// `TurnDone` 之前发的 `error` 事件：`(code, resets_at_ms)`，`recoverable = true`。
+    pub error: Option<(String, Option<u64>)>,
+    /// `TurnDone` 之前报告的后台任务数（`AgentEvent::Background`）；0 不报。之后由测试用 [`HandleLog::inject`] 降到 0、
+    /// 或者注入 agent 自己开的一轮（`AgentEvent::TurnStarted` 加事件）。
+    pub background_tasks: u32,
+    /// 回复之前先等多久（可被 `cancel` 打断：打断时不写文件、不发文字，以 `TurnDone(cancelled)` 结束）。
+    pub delay: Duration,
+}
+
+impl Default for FakeReply {
+    fn default() -> Self {
+        FakeReply {
+            text: String::new(),
+            files: Vec::new(),
+            end: TurnDoneReason::Completed,
+            error: None,
+            background_tasks: 0,
+            delay: Duration::ZERO,
+        }
+    }
+}
+
+impl FakeReply {
+    /// 只回一段文字、正常结束。
+    pub fn text(t: impl Into<String>) -> Self {
+        FakeReply { text: t.into(), ..Default::default() }
+    }
+}
+
+/// 编排器：看一条消息，返回这一轮怎么回复；`None` 按关键词处理（见模块说明的表）。
+pub type Responder = Arc<dyn Fn(&FakeRequest) -> Option<FakeReply> + Send + Sync>;
 
 /// 假 adapter 对**插话**（`UserInput.interject = true`）的失败方式。
 #[derive(Debug, Clone)]
@@ -253,7 +311,15 @@ impl FakeAdapter {
             declare_no_push: AtomicBool::new(false),
             unattended: AtomicBool::new(true),
             plan_unattended: AtomicBool::new(false),
+            responder: Mutex::new(None),
         })
+    }
+
+    /// 换上（`None` 去掉）消息编排器。之后拉起的 handle 用它：`send` 先问它，它给了 [`FakeReply`] 就照着回，给 `None` 按关键词。
+    ///
+    /// 现在只存下来，还没有 handle 用它。
+    pub fn set_responder(&self, r: Option<Responder>) {
+        *self.responder.lock().unwrap() = r;
     }
 
     /// 之后拉起的 handle 报告这个 pid（测试里常用 `std::process::id()`：测试进程自己开的监听 socket 就算「会话起的」）。

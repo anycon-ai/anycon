@@ -398,6 +398,7 @@ daemon                      hub                        新客户端
 | `flow.config_get` | C→D | `{}` → `{ config: { paused, daily_dispatches, max_sessions }, today: { dispatches }, active_sessions }` |
 | `flow.config_set` | C→D | `{ paused?, daily_dispatches?, max_sessions? }` → 同 `flow.config_get`；只由人调用 |
 | `flow.run_changed` | D→C notification | `{ run: FlowRun }`：运行开始、状态变了、被取消 |
+| `flow.run_exec` | D→C notification | `{ run_id, exec: FlowExec }`：多了一条执行，或者一条执行变了（开了会话、结束了）；客户端按 `(run_id, exec.seq)` 整条替换。执行步骤实现之前不会发 |
 | `flow.config_changed` | D→C notification | `{ config }` |
 
 `Flow { id, name, format: 1, builtin, roles: { [name]: FlowRole }, body: [FlowNode], created_ms, updated_ms, bounds: { max_dispatches, max_parallel }, warnings?: [FlowIssue], errors?: [FlowIssue] }`。`bounds`、`warnings` 和 `errors` 由 daemon 算，请求里带了也忽略；`errors` 不为空表示这份存着的流程按现在的规则已经不合格，不能用来开始运行。`FlowNode` 按 `kind` 分：`agent`（步骤：`role`、`prompt`、`inputs?`、`outputs?`、`changes?`、`retries?`）、`gate`（`form: confirm | review`、`of?`、`note?`）、`loop`（`max`、`until`、`body`）、`map`（`over`、`max`、`body`）。`FlowIssue { node?, code, field? }`。字段的含义、取值范围、校验规则和各个问题代码见 [spec/daemon.md § 28.2](spec/daemon.md#282-flow) 和 [§ 28.3](spec/daemon.md#283-校验引用和最坏次数)。

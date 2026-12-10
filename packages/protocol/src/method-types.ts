@@ -29,6 +29,7 @@ import type {
   FlowPutParams,
   FlowRun,
   FlowRunChanged,
+  FlowRunExec,
   FlowRunGetParams,
   FlowRunGetResult,
   FlowRunIdParams,
@@ -369,6 +370,7 @@ export interface NotificationMethods {
   'flow.changed': { params: FlowChanged }
   'flow.run_changed': { params: FlowRunChanged }
   'flow.config_changed': { params: FlowConfigChanged }
+  'flow.run_exec': { params: FlowRunExec }
   'rule.extract_done': { params: RuleExtractDone }
   'twin.changed': { params: TwinChanged }
   'twin.question': { params: TwinQuestionNotice }

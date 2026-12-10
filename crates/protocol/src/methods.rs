@@ -218,6 +218,8 @@ pub const FLOW_CONFIG_SET: &str = "flow.config_set";
 pub const FLOW_RUN_CHANGED: &str = "flow.run_changed";
 /// D→C notification，params = FlowConfigChanged
 pub const FLOW_CONFIG_CHANGED: &str = "flow.config_changed";
+/// D→C notification，params = FlowRunExec：一次运行多了一条执行，或者一条执行变了。
+pub const FLOW_RUN_EXEC: &str = "flow.run_exec";
 
 // Twin（docs/spec/daemon.md § 26）
 pub const TWIN_GET: &str = "twin.get";
@@ -420,6 +422,7 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(FLOW_CONFIG_SET, Some("FlowConfigSetParams"), Some("FlowConfigGetResult")),
     notif(FLOW_RUN_CHANGED, "FlowRunChanged"),
     notif(FLOW_CONFIG_CHANGED, "FlowConfigChanged"),
+    notif(FLOW_RUN_EXEC, "FlowRunExec"),
     req(RULE_EXTRACT, Some("RuleExtractParams"), Some("RuleExtractResult")),
     req(RULE_EXTRACT_RUNS, Some("RuleExtractRunsParams"), Some("RuleExtractRunsResult")),
     notif(RULE_EXTRACT_DONE, "RuleExtractDone"),

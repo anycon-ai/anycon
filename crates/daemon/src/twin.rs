@@ -1505,6 +1505,14 @@ async fn validate_remote(c: &Ctx, s: &TwinScope, t: &Todo, p: &Candidate, node: 
         .map(ActionSkip::Reason))
 }
 
+/// 给人留的那个名额是不是已经到了：节点上在跑、在排队、在等审批的会话合计已经有 `sessions.max_concurrent − 1` 个
+/// （`Sessions::counts`）。Twin 的名额判断（[`capacity_skip`]）和流程启动前的名额检查（docs/spec/daemon.md § 28.7 第 2 条）共用它。
+/// 只读内存里的计数，不取清单锁。
+pub async fn human_reserve_reached(c: &Ctx) -> bool {
+    let _ = c;
+    todo!("writer C")
+}
+
 /// 每日次数和名额（§ 26.2）：本机 Twin 和 Twin 设备（§ 27.3）共用。`dispatches` 是这个请求方这个本地日已经派发的次数，
 /// `working` 是它现在处理中的会话（项）数，`item_working` 是这一项自己已经有会话在处理中。
 /// 名额：不超过它自己的 `max_sessions`，并且总给人留 `sessions.max_concurrent` 里的一个。

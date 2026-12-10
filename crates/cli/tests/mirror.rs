@@ -49,7 +49,6 @@ async fn start_source(hub: &TestHub) -> (TestDaemon, watch::Sender<bool>) {
     let stop = start_socket(&source);
     let mut web = hub.account_with_name(&source, WAIT, SOURCE).await;
     web.ik().await.unwrap();
-    assert!(eventually(WAIT, || async { source.ctx.hub_state.get().authenticated_with_token }).await);
     (source, stop)
 }
 

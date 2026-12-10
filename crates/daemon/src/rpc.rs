@@ -217,9 +217,7 @@ impl Rpc {
             methods::MIRROR_RESULT => ok(mirror::runs::result(c, caller, mirror_params(p)?)?),
             methods::MIRROR_ATTACH => ok(mirror::runs::attach(c, caller, client, mirror_params(p)?)?),
             methods::MIRROR_ACK => ok(mirror::runs::ack(c, caller, mirror_params(p)?)?),
-            methods::NODE_MIRROR_LINK_CODE => {
-                ok(c.peers.mirror_link_code(caller, c.hub_state.get().authenticated_with_token).await?)
-            }
+            methods::NODE_MIRROR_LINK_CODE => ok(c.peers.mirror_link_code(caller).await?),
             methods::MIRROR_LINK => {
                 crate::mirror::link::human(caller)?;
                 ok(Box::pin(c.mirror_links.link(c, caller, mirror_params(p)?)).await?)

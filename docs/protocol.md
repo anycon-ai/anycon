@@ -494,7 +494,8 @@ Event =
 | `permission_denied` | info | 工具调用被权限规则拒绝（`message` 是原因） | |
 | `auto_review` | warning | 自动审批被拒绝（`message` 是审查理由） | |
 | `hook_failed` | warning | hook 失败或阻止了操作 | |
-| `agent_disconnected` | warning | agent 那一头断开了（镜像 agent 的源节点离线）；会话变成 `interrupted`，下一条消息走续接 | |
+| `agent_disconnected` | warning | agent 所在的节点离线了（镜像：连接断开或连不上）；会话变成 `interrupted`，下一条消息走续接 | |
+| `agent_unavailable` | warning | agent 现在用不了，不是暂时离线（镜像：这台节点关掉了使用别的节点的 agent，或者 agent 所在的节点吊销 / 拒绝了这台节点的镜像设备）；会话变成 `interrupted`，要等 agent 重新可用（重新打开开关、重新建立连接） | |
 
 新增 `code` 不算协议变更：不认识的客户端按 `level` 显示 `message`。`notice` 单独成一类，没有复用 `recoverable = true` 的 `error`：那一类的语义是「这个 turn 出了问题」，客户端会按错误样式显示、可能带「重试」，而这里的提示（上下文压缩、换模型）没有出问题。
 

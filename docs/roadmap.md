@@ -179,9 +179,9 @@
 
 ## 镜像：用别的节点的 agent
 
-已实现，Web 的入口还在做，见 [ADR-79](decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行) 和 [daemon 规格 § 29](spec/daemon.md#29-镜像)。项目所在的节点没装 agent 时，它上面的会话可以用另一个节点的 agent：模型那一半跑在有 agent 的节点上，读写文件和执行命令换成项目所在节点给的一组工作区工具，由它的 daemon 在会话的工作目录里执行，放行和审批也在那里。要支持 Claude Code、Codex、OpenCode，两边各自可以是 macOS、Windows、Linux。第一步不含计划模式、后台命令和文件回退。
+已实现，见 [ADR-79](decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行) 和 [daemon 规格 § 29](spec/daemon.md#29-镜像)。项目所在的节点没装 agent 时，它上面的会话可以用另一个节点的 agent：模型那一半跑在有 agent 的节点上，读写文件和执行命令换成项目所在节点给的一组工作区工具，由它的 daemon 在会话的工作目录里执行，放行和审批也在那里。要支持 Claude Code、Codex、OpenCode，两边各自可以是 macOS、Windows、Linux。第一步不含计划模式、后台命令和文件回退。
 
-已写：两个节点之间的协议、两侧的 daemon、三种 agent 的对接层（Claude Code 2.1.332 起、Codex 0.171、OpenCode 1.19）和 `anycon mirror` 这组命令。还没有：Web 的入口；Claude Code 和 Codex 在 Linux 上、三种 agent 在 Windows 上当有 agent 的一侧的实测；两台机器之间的完整流程。实现顺序见规格 § 29.12，验证到哪了见 § 29.13，代价和威胁模型见 § 29.11 和 [architecture.md § 5.6](architecture.md#56-威胁模型)。
+已写：两个节点之间的协议、两侧的 daemon、三种 agent 的对接层（Claude Code 2.1.332 起、Codex 0.171、OpenCode 1.19）、`anycon mirror` 这组命令和 Web 的入口。还没有：Claude Code 和 Codex 在 Linux 上、三种 agent 在 Windows 上当有 agent 的一侧的实测；两台机器之间的完整流程。实现顺序见规格 § 29.12，验证到哪了见 § 29.13，代价和威胁模型见 § 29.11 和 [architecture.md § 5.6](architecture.md#56-威胁模型)。
 
 ## 之后再说
 

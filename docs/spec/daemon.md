@@ -782,7 +782,8 @@ daemon 在**写库和发送之前**限制单个事件的体积，存储和发送
 | `permission_denied` | info | Claude Code `system/permission_denied`（`message` 形如 `Bash: <decision_reason>`，没有 `decision_reason` 时用它的 `message`） |
 | `auto_review` | warning | Codex `item/autoApprovalReview/completed` 的 `review.status` 是 `denied` 或 `timedOut` 时（`message` 是被审查的动作加 `review.rationale`；超时没有理由就写「审查超时，动作没有放行」；放行的不发） |
 | `hook_failed` | warning | Claude Code `system/hook_response` 的 `outcome = error`（`cancelled` 不算）；CLI 默认只让少数 hook 事件进输出流（`--include-hook-events` 打开全部，adapter 不加），所以多数会话里看不到；Codex `hook/completed` 的 `run.status` 是 `failed` 或 `blocked`（`message` 是 `statusMessage`，没有就用 hook 输出里的 error / stop / warning / feedback 文字） |
-| `agent_disconnected` | warning | adapter 发 `AgentEvent::Disconnected`（现在只有镜像 agent 在源节点离线时发，§ 29.8）。`message` 是 adapter 给的说明，不含会话内容 |
+| `agent_disconnected` | warning | adapter 发 `AgentEvent::Disconnected`，原因是 agent 所在的节点离线（现在只有镜像 agent 发，§ 29.8）；下一条消息走续接。`message` 是 adapter 给的说明，不含会话内容 |
+| `agent_unavailable` | warning | adapter 发 `AgentEvent::Disconnected`，原因是 agent 现在用不了、不是暂时离线（镜像：`[mirror] target` 关着，或源节点吊销 / 拒绝了镜像设备，§ 29.2、§ 29.8）；要等 agent 重新可用。`message` 同上 |
 
 **`error` 的限额类 code**（取值、含义和兼容性见 [protocol.md § 6](../protocol.md#6-会话事件)）：限额不是 `notice`，turn 是以错误收尾的，所以仍是 `error` 事件，adapter 按上游信号选码，daemon 原样透传（包括 `resets_at_ms`、`limit_scope`），**没有按码特殊处理**：不因为限额自动重试或排队，`recoverable` 都是 `true`，所以不触发 § 14 的 `error` 推送；turn 以 `turn_done { reason: error }` 收尾，会话回到 `idle`（用户在这一轮里又发了消息的话，`end_turn` 会立刻开下一个 turn，和别的 `error` 收尾一样），等到恢复时间或改完设置之后可以接着发消息。
 
@@ -2722,9 +2723,9 @@ A 的 Twin 能在 B 的清单里记一项并派发它，B 上的 agent 照常在
 
 ## 29. 镜像
 
-> **已决定，已实现，Web 的入口还在做。** [ADR-79](../decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行) 的规格。功能在界面和文档里叫「镜像」；协议、配置、CLI 和数据库里的名字是 `mirror`。下面用 A 指有 agent 的节点（源节点），B 指有项目的节点（镜像节点）。
+> **已决定，已实现。** [ADR-79](../decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行) 的规格。功能在界面和文档里叫「镜像」；协议、配置、CLI 和数据库里的名字是 `mirror`。下面用 A 指有 agent 的节点（源节点），B 指有项目的节点（镜像节点）。
 >
-> - **已实现**：两个节点之间的协议、A 和 B 两侧的 daemon、三种 agent 在 A 上的对接层、`anycon mirror` 这组命令。Web 的入口（§ 29.10）还没有。方法名、字段和表名以 `crates/protocol` 为准。
+> - **已实现**：两个节点之间的协议、A 和 B 两侧的 daemon、三种 agent 在 A 上的对接层、`anycon mirror` 这组命令和 Web 的入口（§ 29.10）。方法名、字段和表名以 `crates/protocol` 为准。
 > - 实现到哪了见 § 29.12，在哪些系统和 agent 上验证过见 § 29.13。§ 29.4 里标「实测」的是已经验证的事实，标「没有验证」的不是。威胁模型的全文在 [architecture.md § 5.6](../architecture.md#56-威胁模型)。
 
 B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命令工具换成 B 给的一组**工作区工具**（§ 29.6），由 B 的 daemon 在会话的工作目录里执行。B 的 daemon 为此持有一个**镜像设备**身份，作为 A 的一台已配对设备，经 hub、经 E2E 通道连接 A。
@@ -3134,7 +3135,7 @@ opencode acp --pure
 - **A 吊销了这台设备**：连接是因为认证被拒而断的，不是「稍等可能恢复」，B 不等那 60 秒，运行立刻报断开。连接留在 `mirror.links` 里，显示离线。A 吊销时对这台设备的运行静默收尾，不给它发「一轮结束」和「进程退出」（否则 B 会把它当成一次普通的进程退出）。B 上有审批在等的话，权限请求撤回，不执行，不记审计。吊销是对这台镜像设备整体的：一个节点只有一台镜像设备，任何一个 A 吊销它，hub 上这台设备就没了，B 到别的 A 的连接也一起断，要重新建立。
 - **A 不应答**（卡住了、hub 丢了帧，或者 A 不认这台设备而 hub 没有关连接）：和连接断了一样，走 60 秒的等待，到期报断开。只有明确的拒绝（A 端到端回的「不是已配对设备」、hub 的吊销）才立刻结束。为了让「只是在等人审批、不向 A 发任何东西」的一轮也能发现 A 不认它了，B 对有一轮在跑的连接每 60 秒读一次 `mirror.status`；空闲的连接不读。所以 A 不认 B 了而 hub 没有关连接时，B 结束这一轮最长要这么久：收到了 A 断开旧通道时发的重置帧，60 秒；没收到，约 125 秒（下一次存活检查最多等 60 秒，它的应答超时 5 秒，然后才开始 60 秒的等待）。
 - **A 离线或重启**：B 上的会话是 `interrupted`，历史里有一条 `agent_disconnected` 的提示写着原因，不发出错通知。A 回来后，下一条消息用同一个 `run_id` 调 `mirror.spawn`，A 按 `mirror_runs` 续接。会话正在排队等并发名额时掉线，它继续排队，轮到时自己走续接，用户不用再发一次；轮到时 A 还不在线，会话是 `interrupted`，待发的消息留着，等用户下一次发消息时一起出去，daemon 不自己反复重试。
-  - adapter 用 `AgentEvent::Disconnected` 告诉会话层「不是出错，可以续接」；别的 adapter 不发它。
+  - adapter 用 `AgentEvent::Disconnected` 告诉会话层「不是出错」，并说明是哪一种：离线（提示 `agent_disconnected`，下一条消息续接）或不可用（`agent_unavailable`：B 关了 `[mirror] target`、A 吊销或拒绝了这台镜像设备，要等重新可用）。客户端按提示的 `code` 判断能不能续接，不看 `message` 的原文。别的 adapter 不发它。
 - **续接句柄是 B 自己的**：会话里存的续接信息只有 `run_id`，由 B 的句柄在起来时自己给会话。A 发来的「已启动」、续接句柄更新、回退点一律丢掉。
 - **A 发来的事件按允许表过滤**：文字和思考、agent 自己的提问、标题、后台任务数、和工作区无关的工具事件（子 agent 等）放行。读、写、搜、命令这四类的工具事件和 `file_changed` 只能由 B 的工具门生成，A 发来的丢掉；A 的事件也不能用工具门已经用过的调用 id。A 发来的不是提问的权限请求（计划、模式切换）B 立刻替它拒绝。
 - **轮次的身份**：
@@ -3149,10 +3150,10 @@ opencode acp --pure
 
 ### 29.10 客户端
 
-- **Web**：
-  - B 的节点设置里多一块「镜像别的节点的 agent」：列出连接；「添加」列出这台设备配过对、能当源节点、`[mirror] source` 开着的别的节点，依次调 A 的 `node.mirror_link_code` 和 B 的 `mirror.link`，要输入 B 的节点口令；「断开」调 `mirror.unlink`，并说明要在 A 上吊销设备。
-  - A 的节点设置「设备」里，镜像设备显示成「<B>（镜像）」，旁边有「范围」。
-  - 新建会话选 agent 时，镜像 agent 带源节点的名字；不可用时置灰并写原因。权限卡片不变。
+- **Web**（[web.md § 16](web.md#16-镜像)）：
+  - B 的节点设置有「镜像」标签：列出连接；「添加」列出这台设备配过对、能当源节点、`[mirror] source` 开着的别的节点，依次调 A 的 `node.mirror_link_code` 和 B 的 `mirror.link`，经 hub 时要输入 B 的节点口令；「断开」调 `mirror.unlink`，并说明要在 A 上吊销设备。
+  - A 的节点设置「设备」里，镜像设备带「镜像」标记，旁边有「范围」。
+  - 新建会话和手动派发选 agent 时，镜像 agent 带源节点的名字；不可用时置灰并写原因。权限卡片不变。
   - 所有文案 en / zh。
 - **CLI**：§ 29.2 的命令；`anycon new --agent claude-code@<A>`。
 - **SDK**：类型由 `just gen` 生成，`AgentInfo` 多 `host`。
@@ -3189,7 +3190,7 @@ opencode acp --pure
    4. **连接的建立**：`node.mirror_link_code` 和只接受 `mirror` 种类的短码；B 上远程建立要主人确认；`[mirror] source` / `target` 两个开关和它们的热加载；安全事件和审计。
    四块都已写完：在一个进程里起一个 hub 和两个 daemon，「B 上的会话用 A 上的 mock agent 写出一个文件」连同审批、断线接回、A 重启后续接、忘掉连接、吊销、两个开关都有测试（`crates/daemon/tests/mirror_link.rs`），在 Linux、macOS、Windows 的 CI 上通过。能被镜像的真实 agent 还一个都没有，那是第 5 步。
 5. **A 上的对接层**：工作区 server，三种 agent 各自的拉起方式（§ 29.4）。真实 agent 的测试放在 `ANYCON_REAL_AGENT_TESTS=1` 后面，补上 § 29.4 里「没有验证的」。工作区 server 和三种 agent 都已写。
-6. CLI、SDK、Web。CLI（§ 29.2）和 SDK 的类型已写；Web 的入口还在做。
+6. CLI、SDK、Web。都已写：CLI 见 § 29.2，Web 见 [web.md § 16](web.md#16-镜像)，SDK 的类型由生成得到。
 7. ADR-79「代价 / 限制」末尾列的那组文档。已写：`architecture.md` § 2.2、§ 4、§ 5.6，`privacy.md` / `privacy.zh-CN.md`，两份 README 的隐私要点，`SECURITY.md`。
 
 第 1 到 3 步不依赖别的机器和别的 agent。Windows 和 Linux 上的验证（§ 29.13）随时可以插进来做。

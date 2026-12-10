@@ -2739,7 +2739,7 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 
 - **和本地直连（§ 28）的关系**：经直连进来的调用方是已配对设备，不算本机 socket，所以经直连调 `mirror.link` 同样要主人确认，工作区 server 的三个本机方法经直连调不了。镜像设备的白名单和推送过滤与它走哪条传输无关；`node.direct_open` / `node.direct_close` 不在镜像设备的白名单里。一台设备的新会话顶掉旧会话时（§ 28），旧连接上运行的绑定一并解掉。
 - **镜像设备**：`DeviceKind::Mirror`，一个节点一个，密钥在 B 的数据目录 `mirror/` 下，格式和规则同 Twin 设备（§ 27.1），实现复用 `client::Client`。只连 B 自己的 `hub.url`，A 必须在同一个 hub 上。
-- **前提**：A 在 hub 上有固定的身份，也就是至少和一台带账号的设备配过对（§ 4）。没有的话 `node.mirror_link_code` 回 `invalid`，`data.reason = "not_paired"`。
+- **前提**：A 在 hub 上有固定的身份，也就是至少和一台带账号的设备配过对（§ 4）。没有的话 `node.mirror_link_code` 回 `invalid`，`data.reason = "not_paired"`。B 自己不需要：它是用单独的镜像设备身份加入的，这台镜像设备第一次配对时归入 A 所在的账号（B 节点自己的身份可以一直不属于任何账号，以后配进哪个账号都不影响这台镜像设备）。
 - **建立**：
   1. 对 A 发 `node.mirror_link_code {}` → `{ code, expires_ms }`：只接受 `kind = mirror` 的 16 位短码，10 分钟有效，和 `node.pair_begin`、`node.twin_link_code` 共用「同时只有一个配对」。
   2. 对 B 发 `mirror.link { code, node_id, confirm? }`：B 作为加入方配对，完成后核对 `node_id`。经 hub 调用要带主人确认（节点口令，§ 3 的同一套退避和审计）；本机 socket 上不用。B 没有在机器上设过口令时，主人确认做不了（ADR-75：只有在机器上设的口令才算），只能在 B 的本机 CLI 上建立。

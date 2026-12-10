@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use anycon_agent_api::{ResumeHandle, WorkspaceBinding, WorkspaceContext, WorkspaceTool};
+use anycon_agent_api::{AdapterError, ResumeHandle, WorkspaceBinding, WorkspaceContext, WorkspaceTool};
 use anycon_protocol::{
     AgentStatus, Empty, ErrorCode, MirrorAckParams, MirrorAttachParams, MirrorAttachResult, MirrorCancelParams,
     MirrorRespondParams, MirrorResultParams, MirrorRunParams, MirrorSendParams, MirrorSetSettingsParams,
@@ -448,8 +448,9 @@ async fn remove_codex_home(run: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    // remove_dir_all 不跟符号链接，包括目录里的 auth.json。
+    // remove_dir_all 不跟符号链接。凭证的硬链接也只删私有目录里的名字。
     if meta.is_dir() {
+        anycon_adapters::codex::flush_mirror_auth(run).await?;
         return tokio::fs::remove_dir_all(path).await;
     }
     let kind = meta.file_type();
@@ -559,6 +560,15 @@ pub(crate) async fn spawn(
         return Err(invalid("budget"));
     }
     validate_payload(&p)?;
+    let requested = SessionSettings { model: p.settings.model, thinking: p.settings.thinking, ..Default::default() };
+    let codex_settings = if p.agent == anycon_adapters::codex::ID {
+        let settings = c.agents.apply_defaults(&p.agent, &info, requested.clone());
+        anycon_adapters::codex::validate_mirror_settings(&info, &settings)
+            .map_err(|error| mirror_spawn_error(&p.agent, error))?;
+        Some(settings)
+    } else {
+        None
+    };
     if old.is_none() {
         registry.check_creation_rate(requester, limits)?;
     }
@@ -584,11 +594,7 @@ pub(crate) async fn spawn(
         None => None,
     };
     let resumed = resume.is_some();
-    let settings = c.agents.apply_defaults(
-        &p.agent,
-        &info,
-        SessionSettings { model: p.settings.model, thinking: p.settings.thinking, ..Default::default() },
-    );
+    let settings = codex_settings.unwrap_or_else(|| c.agents.apply_defaults(&p.agent, &info, requested));
     let model = settings.model.clone();
 
     let mirror_dir = c.paths.mirror_dir();
@@ -638,15 +644,15 @@ pub(crate) async fn spawn(
     });
     let spawned = tokio::time::timeout(SHUTDOWN_TIMEOUT, adapter.spawn(req))
         .await
-        .map_err(|_| "timeout")
-        .and_then(|result| result.map_err(|error| wire::error_kind(&error)));
+        .map_err(|_| internal("could not start mirror agent (timeout)"))
+        .and_then(|result| result.map_err(|error| mirror_spawn_error(&p.agent, error)));
     let mut handle = match spawned {
         Ok(handle) => handle,
-        Err(kind) => {
+        Err(error) => {
             if created {
                 remove_dir(c, id).await;
             }
-            return Err(RpcError::new(ErrorCode::Internal, format!("could not start mirror agent ({kind})")));
+            return Err(error);
         }
     };
 
@@ -674,6 +680,22 @@ pub(crate) async fn spawn(
         )
         .await;
     Ok((MirrorSpawnResult { resumed }, ready))
+}
+
+fn mirror_spawn_error(agent: &str, error: AdapterError) -> RpcError {
+    match error {
+        AdapterError::InvalidSettings { field, reason } if agent == anycon_adapters::codex::ID => {
+            RpcError::invalid_settings(field, reason)
+        }
+        AdapterError::UnsupportedVersion(reason)
+            if agent == anycon_adapters::codex::ID && reason == anycon_adapters::codex::UNSUPPORTED_MIRROR =>
+        {
+            internal(anycon_adapters::codex::UNSUPPORTED_MIRROR)
+        }
+        other => {
+            RpcError::new(ErrorCode::Internal, format!("could not start mirror agent ({})", wire::error_kind(&other)))
+        }
+    }
 }
 
 async fn save(c: &Ctx, id: &str, requester: &str, agent: &str, resume: Option<ResumeHandle>) -> Result<(), RpcError> {
@@ -993,6 +1015,21 @@ pub(crate) async fn shutdown_all(c: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mirror_cleanup_removes_the_private_hard_link_and_keeps_user_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let home = run.join(anycon_adapters::codex::MIRROR_HOME_DIR);
+        let source = dir.path().join("auth.json");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(&source, "user credentials").unwrap();
+        std::fs::hard_link(&source, home.join("auth.json")).unwrap();
+
+        remove_codex_home(&run).await.unwrap();
+        assert!(!home.exists());
+        assert_eq!(std::fs::read_to_string(source).unwrap(), "user credentials");
+    }
 
     #[cfg(unix)]
     #[tokio::test]

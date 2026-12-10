@@ -723,7 +723,9 @@ async fn mirror_capability_requires_a_known_supported_version_and_no_command_arg
     for (version, suffix, mirrorable) in [
         ("codex-cli 0.170.9", "", false),
         ("codex-cli 0.171.0", "", true),
-        ("codex-cli 0.172.0", "", true),
+        ("codex-cli 0.171.1", "", true),
+        ("codex-cli 0.172.0", "", false),
+        ("codex-cli 1.171.0", "", false),
         ("codex-cli 0.171.0", " --profile custom", false),
         ("codex-cli unknown", "", false),
     ] {

@@ -1017,7 +1017,7 @@ async fn start_workspace_codex(
 
 fn codex_workspace_spawn(run: &str) -> Value {
     json!({
-        "run_id":run, "agent":"codex", "settings":{"model":"gpt-6.2-sol","thinking":"low"},
+        "run_id":run, "agent":"codex", "settings":{"model":"gpt-6-sol","thinking":"low"},
         "context":{"environment":"Tools operate on a remote POSIX workspace."},
         "tools":[{"name":"Read","description":"Read a remote file","read_only":true,
             "input_schema":{"type":"object","required":["file_path"],"properties":{"file_path":{"type":"string"}}}}]
@@ -1047,7 +1047,10 @@ async fn codex_workspace_read(
     let call = remote.wait_notification(wait, |notice| notice.method == MIRROR_CALL).await.expect("workspace MCP call");
     assert_eq!(call.params["run_id"], id);
     assert_eq!(call.params["tool"], "Read");
-    assert_eq!(call.params["input"], json!({"file_path":"remote.txt"}));
+    // 这里查的是调用有没有原样经 server、daemon 到 B。真实的模型有时把参数名写成 `path`
+    //（实测 gpt-6-sol 出现过）；参数对不对由 B 的工具门校验，不在这条测试里。
+    let input = &call.params["input"];
+    assert!(input == &json!({"file_path":"remote.txt"}) || input == &json!({"path":"remote.txt"}), "{input}");
     assert!(call.params.get("parent_tool_use_id").is_none());
     let tool_use_id = call.params["tool_use_id"].as_str().expect("Codex _meta.callId").to_owned();
     let contents = format!("remote-{}", uuid::Uuid::new_v4());
@@ -1106,6 +1109,30 @@ async fn fake_codex_reads_through_the_anycon_workspace_server() {
     )
     .await;
     assert_eq!(codex_workspace_read(&td, &mut remote, WORKSPACE_WAIT).await, "exec-workspace-read");
+    td.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mirror_codex_spawn_reports_invalid_model_and_thinking_settings() {
+    use anycon_protocol::{methods::MIRROR_SPAWN, ErrorCode};
+
+    let user = tempfile::tempdir().unwrap();
+    let (mut td, mut b, _) = start_workspace_codex(&fake_codex_path(), user.path(), false, vec![]).await;
+    let id = uuid::Uuid::new_v4().to_string();
+    for (settings, field, reason) in [
+        (json!({"model":"unknown-model"}), "model", "unknown model unknown-model"),
+        (json!({"model":"gpt-6-sol","thinking":"unsupported"}), "thinking", "unsupported not supported by gpt-6-sol"),
+    ] {
+        let mut params = codex_workspace_spawn(&id);
+        params["settings"] = settings;
+        let error = b.call::<Value>(&td, MIRROR_SPAWN, params).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::InvalidSettings));
+        let data = error.data.unwrap();
+        assert_eq!(data.field.as_deref(), Some(field));
+        assert_eq!(data.reason.as_deref(), Some(reason));
+        assert!(!td.paths.mirror_dir().join("runs").join(&id).exists());
+    }
     td.stop().await;
 }
 

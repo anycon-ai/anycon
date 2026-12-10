@@ -1,28 +1,160 @@
 //! Codex 镜像运行的私有 CODEX_HOME、登录凭证和工作区配置。
 
+use std::collections::HashMap;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
-use anycon_agent_api::{env_home, AdapterError, Result, SpawnRequest, WorkspaceBinding, WorkspaceServer};
-use anycon_protocol::SessionSettings;
+use anycon_agent_api::{
+    default_validate, env_home, env_key_canonical, AdapterConfig, AdapterError, Result, SpawnRequest, WorkspaceBinding,
+    WorkspaceServer,
+};
+use anycon_protocol::{AgentInfo, SessionSettings};
+use serde_json::{json, Value};
 use toml_edit::{value, Array, DocumentMut, Item, Table};
+
+use super::rpc::{Incoming, RpcClient};
+use crate::common::{version_at_least, JsonlChild};
 
 pub const HOME_DIR: &str = "codex-home";
 pub(super) const HOME_ENV: &str = "CODEX_HOME";
 pub(super) const SERVER: &str = "workspace";
+pub const UNSUPPORTED_MIRROR: &str = "This version of Codex cannot be mirrored";
 const AUTH: &str = "auth.json";
 const CONFIG: &str = "config.toml";
-static AUTH_WRITE_LOCK: Mutex<()> = Mutex::new(());
+const FEATURES: &[(&str, bool)] = &[
+    ("shell_tool", false),
+    ("apps", false),
+    ("image_generation", false),
+    ("plugins", false),
+    ("skill_search", false),
+    ("skill_catalog_deltas", false),
+];
+const PATH_OVERRIDES: &[&str] = &[
+    "CODEX_SQLITE_HOME",
+    "CODEX_ROLLOUT_TRACE_ROOT",
+    "CODEX_PLUGIN_METRICS_OUTPUT",
+    "CODEX_TUI_SESSION_LOG_PATH",
+    "CODEX_MANAGED_PACKAGE_ROOT",
+    "CODEX_APP_SERVER_TEST_USER_CONFIG_FILE",
+];
+// 按私有 auth.json 找到这次拉起的进程和副本。检查、替换和注销在同一把锁内完成。
+static AUTH_COPIES: LazyLock<Mutex<HashMap<PathBuf, RunningAuthCopy>>> = LazyLock::new(Default::default);
 
-pub(super) fn settings(settings: &SessionSettings) -> SessionSettings {
-    SessionSettings {
-        model: settings.model.clone(),
+pub(super) fn settings(
+    settings: &SessionSettings,
+    config: &AdapterConfig,
+    info: &AgentInfo,
+) -> Result<SessionSettings> {
+    let mut selected = SessionSettings {
+        model: settings.model.clone().or_else(|| {
+            config
+                .default_model
+                .clone()
+                .or_else(|| info.models.iter().find(|model| model.default).map(|m| m.id.clone()))
+        }),
         thinking: settings.thinking.clone(),
-        mode: Some(super::process::MODE_READ_ONLY.into()),
         ..Default::default()
+    };
+    validate_mirror_settings(info, &selected)?;
+    selected.mode = Some(super::process::MODE_READ_ONLY.into());
+    Ok(selected)
+}
+
+/// 按探测到的模型表校验镜像端送来的模型和思考等级。
+pub fn validate_mirror_settings(info: &AgentInfo, settings: &SessionSettings) -> Result<()> {
+    let mut catalog = info.clone();
+    catalog.allow_custom_model = false;
+    let model_settings =
+        SessionSettings { model: settings.model.clone(), thinking: settings.thinking.clone(), ..Default::default() };
+    default_validate(&catalog, &model_settings)?;
+    if model_settings.model.is_none() && model_settings.thinking.is_some() {
+        return Err(AdapterError::InvalidSettings {
+            field: "thinking".into(),
+            reason: "no model in the probed catalog to validate thinking against".into(),
+        });
     }
+    Ok(())
+}
+
+pub(super) fn launch_env(env: &mut HashMap<String, String>, home: &Path, server: &WorkspaceServer) {
+    env.extend(server.env.clone());
+    env.retain(|key, _| {
+        let key = env_key_canonical(key);
+        key != HOME_ENV && !PATH_OVERRIDES.contains(&key.as_ref())
+    });
+    env.insert(HOME_ENV.into(), home.to_string_lossy().into_owned());
+}
+
+fn unsupported() -> AdapterError {
+    AdapterError::UnsupportedVersion(UNSUPPORTED_MIRROR.into())
+}
+
+pub(super) fn verify_version(initialized: &Value) -> Result<()> {
+    // 探测结果可能缓存了更新前的版本。0.171 的 userAgent 以「客户端名/Codex 版本」开头。
+    let version = initialized["userAgent"]
+        .as_str()
+        .and_then(|agent| agent.split_ascii_whitespace().next())
+        .and_then(|prefix| prefix.rsplit_once('/'))
+        .and_then(|(_, version)| semver::Version::parse(version).ok())
+        .ok_or_else(unsupported)?;
+    if !super::probe::tested_mirror_release(&version) || !version_at_least(&version, super::probe::MIN_MIRROR_VERSION) {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+pub(super) async fn verify_config(
+    rpc: &RpcClient,
+    cwd: &Path,
+    server: &WorkspaceServer,
+    timeout: Duration,
+) -> Result<()> {
+    let response = rpc
+        .request("config/read", json!({"cwd": cwd, "includeLayers": false}), timeout)
+        .await
+        .map_err(|_| unsupported())?;
+    let config = &response["config"];
+    let servers = config["mcp_servers"].as_object().ok_or_else(unsupported)?;
+    let workspace = servers.get(SERVER).ok_or_else(unsupported)?;
+    if config["web_search"] != "disabled"
+        || config["project_root_markers"] != json!([])
+        || config["project_doc_max_bytes"] != 0
+        || config["skills"]["include_instructions"] != false
+        || config["skills"]["bundled"]["enabled"] != false
+        || servers.len() != 1
+        || workspace["enabled"] != true
+        || workspace["command"] != server.command.to_string_lossy().as_ref()
+        || workspace["args"] != json!(server.args)
+        || workspace["env_vars"] != json!(env_var_names(server))
+        || !workspace["env"].is_null()
+        || workspace["default_tools_approval_mode"] != "approve"
+        || FEATURES.iter().any(|(name, enabled)| config["features"][name] != *enabled)
+    {
+        return Err(unsupported());
+    }
+    // config/read 也会回显未被识别的特性键。再核对 Codex 注册表中真正识别的开关及其状态。
+    let response =
+        rpc.request("experimentalFeature/list", json!({"limit": 200}), timeout).await.map_err(|_| unsupported())?;
+    let features = response["data"].as_array().ok_or_else(unsupported)?;
+    if FEATURES.iter().any(|(name, enabled)| {
+        !features.iter().any(|feature| {
+            feature["name"] == *name
+                && feature["enabled"] == *enabled
+                && matches!(feature["stage"].as_str(), Some("stable" | "underDevelopment" | "experimental" | "beta"))
+        })
+    }) {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+fn env_var_names(server: &WorkspaceServer) -> Vec<&str> {
+    let mut names: Vec<_> = server.env.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    names
 }
 
 pub(super) fn prompt(workspace: &WorkspaceBinding) -> Result<String> {
@@ -36,7 +168,7 @@ pub(super) fn prompt(workspace: &WorkspaceBinding) -> Result<String> {
     )
 }
 
-pub(super) fn prepare(req: &SpawnRequest, workspace: &WorkspaceBinding) -> Result<(PathBuf, Option<AuthCopy>)> {
+pub(super) async fn prepare(req: &SpawnRequest, workspace: &WorkspaceBinding) -> Result<(PathBuf, Option<AuthCopy>)> {
     if !workspace.server.command.is_absolute() {
         return Err(AdapterError::Spawn("anycon workspace server executable was not found".into()));
     }
@@ -44,17 +176,24 @@ pub(super) fn prepare(req: &SpawnRequest, workspace: &WorkspaceBinding) -> Resul
         req.env.get(HOME_ENV).filter(|path| !path.is_empty()).map(PathBuf::from).or_else(|| {
             env_home(&req.env).map(PathBuf::from).or_else(std::env::home_dir).map(|home| home.join(".codex"))
         });
-    prepare_home(&req.cwd, user_home.as_deref(), &workspace.server, link_auth)
-        .map_err(|e| AdapterError::Spawn(format!("could not prepare private Codex home: {e}")))
+    let error = |e| AdapterError::Spawn(format!("could not prepare private Codex home: {e}"));
+    let home = mirror_home(&req.cwd).map_err(error)?;
+    prepare_home(&home, user_home.as_deref(), &workspace.server, symlink_auth, hard_link_auth).await.map_err(error)
 }
 
-fn prepare_home(
-    cwd: &Path,
+fn mirror_home(cwd: &Path) -> io::Result<PathBuf> {
+    Ok(std::path::absolute(cwd)?.join(HOME_DIR))
+}
+
+async fn prepare_home(
+    home: &Path,
     user_home: Option<&Path>,
     server: &WorkspaceServer,
-    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    symlink: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    hard_link: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<(PathBuf, Option<AuthCopy>)> {
-    let home = std::path::absolute(cwd)?.join(HOME_DIR);
+    let private = home.join(AUTH);
+    flush_auth(&private).await?;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = DirBuilder::new();
     #[cfg(unix)]
@@ -62,10 +201,10 @@ fn prepare_home(
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    match builder.create(&home) {
+    match builder.create(home) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            if !fs::symlink_metadata(&home)?.is_dir() {
+            if !fs::symlink_metadata(home)?.is_dir() {
                 return Err(e);
             }
         }
@@ -73,24 +212,31 @@ fn prepare_home(
     }
 
     let config = config(user_home, server);
-    write_private(&home.join(CONFIG), config.to_string().as_bytes(), false)?;
+    write_private(&home.join(CONFIG), config.to_string().as_bytes(), None)?;
     let user_auth = user_home.map(|dir| std::path::absolute(dir.join(AUTH))).transpose()?;
-    let auth = prepare_auth(home.join(AUTH), user_auth, link)?;
-    Ok((home, auth))
+    let auth = prepare_auth(private, user_auth, symlink, hard_link)?;
+    Ok((home.to_owned(), auth))
 }
 
 fn config(user_home: Option<&Path>, server: &WorkspaceServer) -> DocumentMut {
     let mut config = DocumentMut::new();
     config["web_search"] = value("disabled");
-    let features = ["shell_tool", "apps", "image_generation"].into_iter().map(|key| (key, value(false))).collect();
+    config["project_root_markers"] = value(Array::new());
+    config["project_doc_max_bytes"] = value(0);
+    let features = FEATURES.iter().map(|&(key, enabled)| (key, value(enabled))).collect();
     config["features"] = Item::Table(features);
+
+    // app-server 注册了宿主 skill provider，0.171 仍会扫描本机 skill。关闭发给模型的自动指令和自带 skill。
+    config["skills"] = Item::Table(Table::new());
+    config["skills"]["include_instructions"] = value(false);
+    config["skills"]["bundled"] = Item::Table(Table::new());
+    config["skills"]["bundled"]["enabled"] = value(false);
 
     let mut mcp = Table::new();
     mcp["command"] = value(server.command.to_string_lossy().into_owned());
     mcp["args"] = value(server.args.iter().map(String::as_str).collect::<Array>());
     mcp["default_tools_approval_mode"] = value("approve");
-    let env = server.env.iter().map(|(key, val)| (key.as_str(), value(val.as_str()))).collect();
-    mcp["env"] = Item::Table(env);
+    mcp["env_vars"] = value(env_var_names(server).into_iter().collect::<Array>());
     let mut servers = Table::new();
     servers.set_implicit(true);
     servers[SERVER] = Item::Table(mcp);
@@ -116,19 +262,25 @@ fn config(user_home: Option<&Path>, server: &WorkspaceServer) -> DocumentMut {
 }
 
 #[cfg(unix)]
-fn link_auth(source: &Path, dest: &Path) -> io::Result<()> {
+fn symlink_auth(source: &Path, dest: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(source, dest)
 }
 
 #[cfg(windows)]
-fn link_auth(source: &Path, dest: &Path) -> io::Result<()> {
+fn symlink_auth(source: &Path, dest: &Path) -> io::Result<()> {
     std::os::windows::fs::symlink_file(source, dest)
+}
+
+fn hard_link_auth(source: &Path, dest: &Path) -> io::Result<()> {
+    // 用户的 auth.json 也可能是符号链接。硬链接要指向它的目标文件。
+    fs::hard_link(dunce::canonicalize(source)?, dest)
 }
 
 fn prepare_auth(
     private: PathBuf,
     source: Option<PathBuf>,
-    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    symlink: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    hard_link: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<Option<AuthCopy>> {
     match fs::remove_file(&private) {
         Ok(()) => {}
@@ -141,53 +293,105 @@ fn prepare_auth(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     }
-    if link(&source, &private).is_ok() {
+    if symlink(&source, &private).is_ok() || hard_link(&source, &private).is_ok() {
         return Ok(None);
     }
     let original = fs::read(&source)?;
-    write_private(&private, &original, false)?;
+    write_private(&private, &original, None)?;
     Ok(Some(AuthCopy { source, private, original }))
 }
 
-/// 创建失败就用副本。仅进程退出后检查刷新；多个运行共用一个登录时，保留其间已经改过的原文件。
+/// 两种链接都建不了时用副本。original 随成功写回推进，外部登录更改过的文件则保留。
 pub(super) struct AuthCopy {
     source: PathBuf,
     private: PathBuf,
     original: Vec<u8>,
 }
 
-impl AuthCopy {
-    pub(super) fn write_back(self) {
-        if let Err(error) = self.refresh() {
-            tracing::warn!(kind = ?error.kind(), "could not write back refreshed Codex credentials");
-        }
-    }
+struct RunningAuthCopy {
+    child: Arc<JsonlChild>,
+    copy: AuthCopy,
+}
 
-    fn refresh(&self) -> io::Result<()> {
+impl AuthCopy {
+    fn refresh(&mut self) -> io::Result<()> {
         let updated = match fs::read(&self.private) {
             Ok(bytes) if bytes != self.original => bytes,
             Ok(_) => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
         };
-        // 同一 daemon 的多个镜像可能共用凭证；把检查和替换串起来，保留先刷新的凭证。
-        let _guard = AUTH_WRITE_LOCK.lock().expect("Codex auth write lock");
         // 解析用户自己的链接，原子替换实际文件，保留链接本身。
         let target = match dunce::canonicalize(&self.source) {
             Ok(path) => path,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
         };
+        // 其他登录改过原件时无需创建临时文件。rename 前再检查一次。
         match fs::read(&target) {
-            Ok(bytes) if bytes == self.original => write_private(&target, &updated, true),
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
+            Ok(bytes) if bytes == self.original => {
+                if write_private(&target, &updated, Some(&self.original))? {
+                    self.original = updated;
+                }
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn register_auth(copy: AuthCopy, child: Arc<JsonlChild>) -> PathBuf {
+    let private = copy.private.clone();
+    AUTH_COPIES.lock().expect("Codex auth copies lock").insert(private.clone(), RunningAuthCopy { child, copy });
+    private
+}
+
+async fn write_back(private: &Path, child: &Arc<JsonlChild>, finished: bool) -> io::Result<()> {
+    let (private, child) = (private.to_owned(), child.clone());
+    tokio::task::spawn_blocking(move || {
+        let mut copies = AUTH_COPIES.lock().expect("Codex auth copies lock");
+        if let Some(running) = copies.get_mut(&private) {
+            // 已注销的旧读任务不能读到同一路径下下次拉起的凭证。
+            if Arc::ptr_eq(&running.child, &child) {
+                running.copy.refresh()?;
+                if finished {
+                    copies.remove(&private);
+                }
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
+pub(super) async fn write_back_on_event(private: &Path, child: &Arc<JsonlChild>, incoming: Option<&Incoming>) {
+    let finished = incoming.is_none();
+    if finished || matches!(incoming, Some(Incoming::Notification { method, .. }) if method == "turn/completed") {
+        if let Err(error) = write_back(private, child, finished).await {
+            tracing::warn!(kind = ?error.kind(), "could not write back refreshed Codex credentials");
         }
     }
 }
 
-fn write_private(path: &Path, bytes: &[u8], only_if_present: bool) -> io::Result<()> {
+/// 先等已请求退出的进程停下，再检查凭证副本。替换或清理目录的调用者要等这一步返回。
+pub async fn flush_mirror_auth(run: &Path) -> io::Result<()> {
+    flush_auth(&mirror_home(run)?.join(AUTH)).await
+}
+
+async fn flush_auth(private: &Path) -> io::Result<()> {
+    let child = AUTH_COPIES.lock().expect("Codex auth copies lock").get(private).map(|running| running.child.clone());
+    if let Some(child) = child {
+        if child.wait_exit(Duration::from_secs(5)).await.is_none() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "Codex is still using its credentials"));
+        }
+        write_back(private, &child, true).await?;
+    }
+    Ok(())
+}
+
+fn write_private(path: &Path, bytes: &[u8], expected: Option<&[u8]>) -> io::Result<bool> {
     let temp = path.with_file_name(format!(".anycon-{}.tmp", uuid::Uuid::new_v4()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -200,12 +404,17 @@ fn write_private(path: &Path, bytes: &[u8], only_if_present: bool) -> io::Result
     let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     let result = result.and_then(|()| {
-        if only_if_present && !path.try_exists()? {
-            return Ok(());
+        if let Some(expected) = expected {
+            match fs::read(path) {
+                Ok(current) if current == expected => {}
+                Ok(_) => return Ok(false),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e),
+            }
         }
-        fs::rename(&temp, path)
+        fs::rename(&temp, path).map(|()| true)
     });
-    if result.is_err() || only_if_present {
+    if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&temp);
     }
     result
@@ -215,8 +424,35 @@ fn write_private(path: &Path, bytes: &[u8], only_if_present: bool) -> io::Result
 mod tests {
     use super::*;
 
-    fn no_symlink(_: &Path, _: &Path) -> io::Result<()> {
+    fn no_link(_: &Path, _: &Path) -> io::Result<()> {
         Err(io::ErrorKind::PermissionDenied.into())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uses_a_symlink_without_trying_a_hard_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("user-auth.json");
+        let private = dir.path().join(AUTH);
+        fs::write(&source, b"original credentials").unwrap();
+        let copy = prepare_auth(private.clone(), Some(source.clone()), symlink_auth, |_, _| {
+            panic!("a successful symlink should be used");
+        })
+        .unwrap();
+        assert!(copy.is_none());
+        assert_eq!(fs::read_link(private).unwrap(), source);
+    }
+
+    #[test]
+    fn uses_a_hard_link_when_symlinks_are_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("user-auth.json");
+        let private = dir.path().join(AUTH);
+        fs::write(&source, b"original credentials").unwrap();
+        assert!(prepare_auth(private.clone(), Some(source.clone()), no_link, hard_link_auth).unwrap().is_none());
+        assert!(fs::symlink_metadata(&private).unwrap().is_file());
+        fs::write(private, b"refreshed credentials").unwrap();
+        assert_eq!(fs::read(source).unwrap(), b"refreshed credentials");
     }
 
     #[test]
@@ -224,23 +460,20 @@ mod tests {
         let user = tempfile::tempdir().unwrap();
         let run = tempfile::tempdir().unwrap();
         let source = user.path().join(AUTH);
+        let private = run.path().join(AUTH);
         fs::write(&source, b"original credentials").unwrap();
-        let prepare = || {
-            let (home, copy) =
-                prepare_home(run.path(), Some(user.path()), &WorkspaceServer::default(), no_symlink).unwrap();
-            (home.join(AUTH), copy.unwrap())
-        };
+        let prepare = || prepare_auth(private.clone(), Some(source.clone()), no_link, no_link).unwrap().unwrap();
 
-        let (private, copy) = prepare();
+        let mut copy = prepare();
         assert!(fs::symlink_metadata(&private).unwrap().is_file());
         assert_eq!(fs::read(&private).unwrap(), b"original credentials");
         copy.refresh().unwrap();
         assert_eq!(fs::read(&source).unwrap(), b"original credentials");
 
-        let (private, copy) = prepare();
+        let mut copy = prepare();
         // 持有旧文件的读句柄可以区分原地改写和 rename。Windows 的 Rust 文件句柄默认允许删除共享。
         let mut old_file = fs::File::open(&source).unwrap();
-        fs::write(private, b"refreshed credentials").unwrap();
+        fs::write(&private, b"refreshed credentials").unwrap();
         copy.refresh().unwrap();
         let mut previous = String::new();
         io::Read::read_to_string(&mut old_file, &mut previous).unwrap();
@@ -249,20 +482,101 @@ mod tests {
         drop(old_file);
         assert_eq!(fs::read_dir(user.path()).unwrap().count(), 1);
 
-        let (private, copy) = prepare();
+        let mut copy = prepare();
         fs::write(&source, b"new login").unwrap();
         fs::write(&private, b"stale refresh").unwrap();
         copy.refresh().unwrap();
         assert_eq!(fs::read(&source).unwrap(), b"new login");
 
-        let (private, copy) = prepare();
+        let mut copy = prepare();
         fs::remove_file(&source).unwrap();
         fs::write(&private, b"late refresh").unwrap();
         copy.refresh().unwrap();
         assert!(!source.exists());
-        let (_, copy) = prepare_home(run.path(), Some(user.path()), &WorkspaceServer::default(), no_symlink).unwrap();
+        let copy = prepare_auth(private.clone(), Some(source), no_link, no_link).unwrap();
         assert!(copy.is_none());
         assert!(!private.exists());
+    }
+
+    #[cfg(unix)]
+    async fn active_copy(run: &Path, user: &Path) -> (PathBuf, Arc<JsonlChild>) {
+        let (home, copy) =
+            prepare_home(&mirror_home(run).unwrap(), Some(user), &WorkspaceServer::default(), no_link, no_link)
+                .await
+                .unwrap();
+        let (child, _) = JsonlChild::spawn_events(&crate::common::SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "read line".into()],
+            cwd: home,
+            env: Default::default(),
+            max_line_bytes: 1024,
+        })
+        .unwrap();
+        let child = Arc::new(child);
+        (register_auth(copy.unwrap(), child.clone()), child)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_completed_turn_writes_back_the_copy_while_codex_is_running() {
+        let run = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let source = user.path().join(AUTH);
+        fs::write(&source, b"original").unwrap();
+        let (private, child) = active_copy(run.path(), user.path()).await;
+        let started = super::super::rpc::classify(r#"{"method":"turn/started"}"#).unwrap();
+        let completed = super::super::rpc::classify(r#"{"method":"turn/completed"}"#).unwrap();
+        let mut previous = "original";
+        for current in ["first refresh", "second refresh"] {
+            fs::write(&private, current).unwrap();
+            write_back_on_event(&private, &child, Some(&started)).await;
+            assert_eq!(fs::read_to_string(&source).unwrap(), previous);
+            write_back_on_event(&private, &child, Some(&completed)).await;
+            assert_eq!(fs::read_to_string(&source).unwrap(), current);
+            assert!(!child.has_exited());
+            previous = current;
+        }
+        fs::write(&private, b"exit refresh").unwrap();
+        child.close_stdin();
+        assert!(child.wait_exit(Duration::from_secs(5)).await.is_some());
+        write_back_on_event(&private, &child, None).await;
+        assert_eq!(fs::read(&source).unwrap(), b"exit refresh");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_writes_back_after_a_kill_without_waiting_for_the_reader() {
+        let run = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let source = user.path().join(AUTH);
+        fs::write(&source, b"original").unwrap();
+        let (private, child) = active_copy(run.path(), user.path()).await;
+        fs::write(&private, b"refreshed before startup timed out").unwrap();
+        child.kill();
+        flush_mirror_auth(run.path()).await.unwrap();
+        fs::remove_dir_all(private.parent().unwrap()).unwrap();
+        assert_eq!(fs::read(source).unwrap(), b"refreshed before startup timed out");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn relaunch_writes_back_before_replacing_the_previous_copy() {
+        let run = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let source = user.path().join(AUTH);
+        fs::write(&source, b"original").unwrap();
+        let (private, old_child) = active_copy(run.path(), user.path()).await;
+        fs::write(&private, b"refreshed before relaunch").unwrap();
+        old_child.kill();
+        let (_, child) = active_copy(run.path(), user.path()).await;
+        assert_eq!(fs::read(&source).unwrap(), b"refreshed before relaunch");
+        assert_eq!(fs::read(&private).unwrap(), b"refreshed before relaunch");
+        fs::write(&private, b"only the new process should write this back").unwrap();
+        write_back_on_event(&private, &old_child, None).await;
+        assert_eq!(fs::read(&source).unwrap(), b"refreshed before relaunch");
+        child.kill();
+        flush_mirror_auth(run.path()).await.unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"only the new process should write this back");
     }
 
     #[test]

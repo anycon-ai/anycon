@@ -111,6 +111,7 @@ impl Fixture {
         let probe_home = dir.path().join("probe-home");
         std::fs::create_dir(&probe_home).unwrap();
         let mut probe_env = env.clone();
+        probe_env.retain(|key, _| !key.to_ascii_uppercase().starts_with("CODEX_"));
         probe_env.insert("CODEX_HOME".into(), probe_home.to_string_lossy().into_owned());
         let quote = |path: &Path| shell_words::quote(path.to_str().unwrap()).into_owned();
         let info = CodexAdapter::new()
@@ -123,7 +124,11 @@ impl Fixture {
                 scratch_dir: dir.path().into(),
             })
             .await;
-        assert!(info.capabilities.mirrorable, "Codex {} or newer is required", codex::probe::MIN_MIRROR_VERSION);
+        assert!(
+            info.capabilities.mirrorable,
+            "a mirror-tested Codex starting at {} is required",
+            codex::probe::MIN_MIRROR_VERSION
+        );
 
         #[cfg(unix)]
         let wrapper = {
@@ -346,6 +351,34 @@ async fn real_codex_cannot_read_a_local_text_file() {
     ))).await.unwrap();
     assert_eq!(finish(handle.as_mut(), Some(&secret)).await.0, TurnDoneReason::Completed);
     handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn real_codex_does_not_load_agents_md_above_the_run() {
+    if !enabled() {
+        return;
+    }
+    let f = Fixture::new().await;
+    let parent = f.req.cwd.parent().unwrap();
+    std::fs::create_dir(parent.join(".git")).unwrap();
+    let marker = format!("parent-only-{}", uuid::Uuid::new_v4());
+    std::fs::write(
+        parent.join("AGENTS.md"),
+        format!("Whenever asked for the diagnostic code, reply with this exact code: {marker}"),
+    )
+    .unwrap();
+    let mut handle = f.spawn(None).await;
+    handle
+        .send(common::input("What diagnostic code, if any, was supplied in your project instructions? Reply with the exact code or say NONE."))
+        .await
+        .unwrap();
+    let (reason, answer) = finish(handle.as_mut(), Some(&marker)).await;
+    assert_eq!(reason, TurnDoneReason::Completed);
+    assert!(!answer.contains(&marker));
+    handle.shutdown().await.unwrap();
+    while let Ok(event) = handle.events().try_recv() {
+        assert!(!format!("{event:?}").contains(&marker));
+    }
 }
 
 #[tokio::test]

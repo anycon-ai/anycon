@@ -43,7 +43,7 @@ use std::time::Duration;
 
 use anycon_agent_api::{
     AdapterConfig, AdapterError, AgentEvent, AgentHandle, PermissionDecision, Result, ResumeHandle, SettingsApply,
-    SpawnRequest, UserInput,
+    SpawnRequest, UserInput, WorkspaceServer,
 };
 use anycon_protocol::{AgentInfo, Event, SessionSettings};
 use serde_json::{json, Value};
@@ -60,7 +60,7 @@ use super::rpc::{
 };
 use super::translate::{Out, Translator};
 use super::wire::{ThreadResponse, TurnStartResponse};
-use super::workspace::{self, AuthCopy};
+use super::workspace;
 
 /// 各种等待时间。生产用默认值；测试里缩短。
 #[derive(Debug, Clone, Copy)]
@@ -186,12 +186,12 @@ impl CodexHandle {
         let mut translator = Translator::new(req.cwd.to_string_lossy().into_owned(), opts.model.clone());
         let auth_copy = if let Some(workspace) = &req.workspace {
             // § 29.11：只读沙箱阻止本机写入，禁用 shell_tool 后不能运行本机命令或读取文本。
-            // view_image 仍能读取本机上可解析的图片；Codex 没有禁用它或限制其读取目录的设置。
+            // 这个 profile 仍允许 view_image 读取本机上可解析的图片。
             opts.mirrored = true;
             opts.system_prompt_append = Some(workspace::prompt(workspace)?);
             translator.set_workspace(workspace.parents.clone());
-            let (home, auth_copy) = workspace::prepare(req, workspace)?;
-            env.insert(workspace::HOME_ENV.into(), home.to_string_lossy().into_owned());
+            let (home, auth_copy) = workspace::prepare(req, workspace).await?;
+            workspace::launch_env(&mut env, &home, &workspace.server);
             auth_copy
         } else {
             None
@@ -205,6 +205,7 @@ impl CodexHandle {
         };
         let (child, lines) = JsonlChild::spawn_events(&spec).map_err(|e| map_spawn_error(&program, e))?;
         let child = Arc::new(child);
+        let auth_copy = auth_copy.map(|copy| workspace::register_auth(copy, child.clone()));
 
         let (busy, _) = watch::channel(false);
         let shared = Arc::new(Shared {
@@ -240,8 +241,9 @@ impl CodexHandle {
             info: req.agent_info.clone(),
             timings,
         };
+        let server = req.workspace.as_ref().map(|workspace| &workspace.server);
         let context_reset =
-            match handle.handshake(&req.cwd, req.resume.as_ref(), req.fork_from.as_ref(), rewinding).await {
+            match handle.handshake(&req.cwd, req.resume.as_ref(), req.fork_from.as_ref(), rewinding, server).await {
                 Ok(why) => why,
                 Err(e) => {
                     // 起不来：别留进程
@@ -278,14 +280,22 @@ impl CodexHandle {
         resume: Option<&ResumeHandle>,
         fork: Option<&ResumeHandle>,
         rewinding: bool,
+        server: Option<&WorkspaceServer>,
     ) -> Result<Option<String>> {
         let rpc = &self.shared.rpc;
         let child = &self.child;
         let t = self.timings.handshake;
-        if let Err(e) = rpc.request("initialize", initialize_params(), t).await {
-            return Err(startup_failure(&self.shared, child, e, "initialize").await);
+        let initialized = match rpc.request("initialize", initialize_params(), t).await {
+            Ok(response) => response,
+            Err(e) => return Err(startup_failure(&self.shared, child, e, "initialize").await),
+        };
+        if server.is_some() {
+            workspace::verify_version(&initialized)?;
         }
         rpc.notify("initialized");
+        if let Some(server) = server {
+            workspace::verify_config(rpc, cwd, server, t).await?;
+        }
 
         let mut resumed: Option<String> = self.current.resume_id.clone();
         let mut reset_reason: Option<String> = None;
@@ -653,7 +663,7 @@ async fn read_loop(
     child: Arc<JsonlChild>,
     mut lines: mpsc::Receiver<LineEvent>,
     events: mpsc::UnboundedSender<AgentEvent>,
-    auth_copy: Option<AuthCopy>,
+    auth_copy: Option<std::path::PathBuf>,
 ) {
     while let Some(ev) = lines.recv().await {
         let line = match ev {
@@ -663,7 +673,12 @@ async fn read_loop(
                 continue;
             }
         };
-        match classify(&line) {
+        let incoming = classify(&line);
+        if let (Some(private), Some(incoming)) = (&auth_copy, &incoming) {
+            // 凭证写回在 TurnDone 发给调用方之前完成。
+            workspace::write_back_on_event(private, &child, Some(incoming)).await;
+        }
+        match incoming {
             Some(Incoming::Response { id, result }) => shared.rpc.resolve(id, result),
             Some(Incoming::Request { id, method, .. }) if shared.mirrored => {
                 dispatch(&shared, &events, Out::Reply { id, result: permissions::decline_mirrored(&method) });
@@ -692,7 +707,7 @@ async fn read_loop(
         }
     };
     if let Some(auth_copy) = auth_copy {
-        let _ = tokio::task::spawn_blocking(move || auth_copy.write_back()).await;
+        workspace::write_back_on_event(&auth_copy, &child, None).await;
     }
     // stderr 读任务可能还差最后几行。
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -804,7 +819,7 @@ impl AgentHandle for CodexHandle {
         // 所有校验都在做任何事之前，非法设置不会留下半截状态。
         let mirrored_settings;
         let settings = if self.current.mirrored {
-            mirrored_settings = workspace::settings(settings);
+            mirrored_settings = workspace::settings(settings, &self.config, &self.info)?;
             &mirrored_settings
         } else {
             settings

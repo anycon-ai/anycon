@@ -1690,6 +1690,7 @@ async fn mirror_request(h: &CodexHarness) -> anycon_agent_api::SpawnRequest {
     use anycon_agent_api::{WorkspaceBinding, WorkspaceContext, WorkspaceServer};
 
     let mut req = h.request(mode("full_access"), None).await;
+    std::sync::Arc::make_mut(&mut req.env).insert("FAKE_CODEX_VERSION_TEXT".into(), "codex-cli 0.171.0".into());
     req.workspace = Some(WorkspaceBinding {
         context: WorkspaceContext {
             environment: "Remote POSIX shell".into(),
@@ -1700,7 +1701,11 @@ async fn mirror_request(h: &CodexHarness) -> anycon_agent_api::SpawnRequest {
         server: WorkspaceServer {
             command: h.dir.path().join("anycon cli"),
             args: vec!["workspace-mcp".into(), "quotes \" and \\".into()],
-            env: [("TOKEN".to_string(), "not-logged".to_string()), ("DOT.KEY".to_string(), "a\nb".to_string())].into(),
+            env: [
+                ("ANYCON_WORKSPACE_TOKEN".into(), "test-secret-token".into()),
+                ("ANYCON_WORKSPACE_SOCKET".into(), "test-socket".into()),
+            ]
+            .into(),
         },
         caller: std::sync::Arc::new(NoWorkspaceCaller),
         parents: Default::default(),
@@ -1716,7 +1721,21 @@ async fn mirrored_launch_owns_config_and_preserves_its_private_home_on_resume() 
     use std::os::unix::fs::PermissionsExt;
     use toml_edit::{DocumentMut, Item};
 
-    let mut h = CodexHarness::new().script("two_turns.jsonl").var("ANYCON_TEST_VAR", "daemon-base");
+    let path_overrides = [
+        "CODEX_SQLITE_HOME",
+        "CODEX_ROLLOUT_TRACE_ROOT",
+        "CODEX_PLUGIN_METRICS_OUTPUT",
+        "CODEX_TUI_SESSION_LOG_PATH",
+        "CODEX_MANAGED_PACKAGE_ROOT",
+        "CODEX_APP_SERVER_TEST_USER_CONFIG_FILE",
+    ];
+    let mut h = CodexHarness::new()
+        .script("two_turns.jsonl")
+        .var("ANYCON_TEST_VAR", "daemon-base")
+        .var("FAKE_CODEX_LOG_WORKSPACE_ENV", "1");
+    for key in path_overrides {
+        h = h.var(key, "/outside-private-home");
+    }
     let user = h.dir.path().join("user-home");
     fs::create_dir(&user).unwrap();
     h = h.var("CODEX_HOME", user.to_str().unwrap());
@@ -1763,21 +1782,41 @@ auth = { command = "/example/credential-helper", args = ["--refresh"], file = "/
     let expected_keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<BTreeSet<_>>();
     assert_eq!(
         keys(doc.as_item()),
-        expected_keys(&["web_search", "features", "mcp_servers", "model_provider", "model_providers"])
+        expected_keys(&[
+            "web_search",
+            "project_root_markers",
+            "project_doc_max_bytes",
+            "features",
+            "skills",
+            "mcp_servers",
+            "model_provider",
+            "model_providers",
+        ])
     );
     assert_eq!(doc["web_search"].as_str(), Some("disabled"));
-    assert_eq!(keys(&doc["features"]), expected_keys(&["shell_tool", "apps", "image_generation"]));
-    assert!(doc["features"].as_table().unwrap().iter().all(|(_, v)| v.as_bool() == Some(false)));
+    assert!(doc["project_root_markers"].as_array().unwrap().is_empty());
+    assert_eq!(doc["project_doc_max_bytes"].as_integer(), Some(0));
+    assert_eq!(
+        keys(&doc["features"]),
+        expected_keys(&["shell_tool", "apps", "image_generation", "plugins", "skill_search", "skill_catalog_deltas",])
+    );
+    for key in ["shell_tool", "apps", "image_generation", "plugins", "skill_search", "skill_catalog_deltas"] {
+        assert_eq!(doc["features"][key].as_bool(), Some(false));
+    }
+    assert_eq!(doc["skills"]["include_instructions"].as_bool(), Some(false));
+    assert_eq!(doc["skills"]["bundled"]["enabled"].as_bool(), Some(false));
     assert_eq!(keys(&doc["mcp_servers"]), expected_keys(&["workspace"]));
     let mcp = &doc["mcp_servers"]["workspace"];
-    assert_eq!(keys(mcp), expected_keys(&["command", "args", "env", "default_tools_approval_mode"]));
+    assert_eq!(keys(mcp), expected_keys(&["command", "args", "env_vars", "default_tools_approval_mode"]));
     let server = &req.workspace.as_ref().unwrap().server;
     assert_eq!(mcp["command"].as_str(), server.command.to_str());
     assert_eq!(mcp["args"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), server.args);
-    assert_eq!(keys(&mcp["env"]), expected_keys(&["TOKEN", "DOT.KEY"]));
-    for (key, value) in &server.env {
-        assert_eq!(mcp["env"][key].as_str(), Some(value.as_str()));
-    }
+    assert_eq!(
+        mcp["env_vars"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<BTreeSet<_>>(),
+        server.env.keys().cloned().collect()
+    );
+    assert!(!doc.to_string().contains("test-secret-token"));
+    assert!(!doc.to_string().contains("test-socket"));
     assert_eq!(mcp["default_tools_approval_mode"].as_str(), Some("approve"));
     assert_eq!(doc["model_provider"].as_str(), Some("custom"));
     let provider = &user_config.parse::<DocumentMut>().unwrap()["model_providers"]["custom"];
@@ -1787,6 +1826,12 @@ auth = { command = "/example/credential-helper", args = ["--refresh"], file = "/
     assert_eq!(argv["args"], json!(["app-server"]));
     assert_eq!(argv["env"]["CODEX_HOME"], home.to_str().unwrap());
     assert_eq!(argv["env"]["ANYCON_TEST_VAR"], "daemon-base");
+    for key in path_overrides {
+        assert!(argv["env"].get(key).is_none(), "{key}");
+    }
+    for (key, value) in &server.env {
+        assert_eq!(argv["env"][key], *value);
+    }
     let start = &h.requests("thread/start")[0]["params"];
     assert_eq!(start["sandbox"], "read-only");
     assert_eq!(start["approvalPolicy"], "never");
@@ -1841,6 +1886,52 @@ auth = { command = "/example/credential-helper", args = ["--refresh"], file = "/
         assert_eq!(launch["env"]["CODEX_HOME"], home.to_str().unwrap());
     }
     resumed.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn mirror_rejects_unrecognized_or_unsafe_effective_config_before_starting_a_thread() {
+    for mismatch in
+        ["shell", "extra_mcp", "unsupported", "shape", "project_root", "project_docs", "skills", "unknown_feature"]
+    {
+        let h = CodexHarness::new().var("FAKE_CODEX_MIRROR_CONFIG", mismatch);
+        let req = mirror_request(&h).await;
+        let error = CodexAdapter::with_timings(h.timings).spawn(req).await.err().expect(mismatch);
+        assert!(
+            matches!(error, AdapterError::UnsupportedVersion(ref reason) if reason.contains("cannot be mirrored")),
+            "{error}"
+        );
+        assert!(h.requests("thread/start").is_empty(), "{mismatch}");
+        assert_eq!(h.requests("config/read").len(), 1, "{mismatch}");
+        assert!(!pid_alive(h.argv_entry()["pid"].as_u64().unwrap()), "{mismatch}");
+    }
+}
+
+#[tokio::test]
+async fn mirror_rejects_an_app_server_upgraded_since_probe() {
+    let h = CodexHarness::new()
+        .var("FAKE_CODEX_VERSION_TEXT", "codex-cli 0.171.0")
+        .var("FAKE_CODEX_APP_SERVER_VERSION", "0.172.0");
+    let req = mirror_request(&h).await;
+    assert!(req.agent_info.capabilities.mirrorable);
+    let error = CodexAdapter::with_timings(h.timings).spawn(req).await.err().expect("unlisted running version");
+    assert!(matches!(error, AdapterError::UnsupportedVersion(_)));
+    assert!(h.requests("thread/start").is_empty());
+}
+
+#[tokio::test]
+async fn mirrored_spawn_checks_the_requested_model_and_thinking_against_the_probed_catalog() {
+    let h = CodexHarness::new();
+    let adapter = CodexAdapter::with_timings(h.timings);
+    for (model, thinking, field, reason) in [
+        ("unknown-model", "low", "model", "unknown model unknown-model"),
+        ("gpt-6-sol", "unsupported", "thinking", "unsupported not supported by gpt-6-sol"),
+    ] {
+        let mut req = mirror_request(&h).await;
+        req.settings.model = Some(model.into());
+        req.settings.thinking = Some(thinking.into());
+        let error = adapter.spawn(req).await.err().expect(field);
+        assert!(matches!(error, AdapterError::InvalidSettings { field: f, reason: r } if f == field && r == reason));
+    }
 }
 
 #[tokio::test]

@@ -5,53 +5,17 @@ mod common;
 
 use std::time::Duration;
 
-use anycon_crypto::Keypair;
-use anycon_daemon::testutil::{eventually, FakeWeb, TestDaemon};
+use anycon_daemon::testutil::TestDaemon;
 use anycon_protocol::*;
-use common::*;
+use common::{hub::TestHub, *};
 use serde_json::json;
 
 const T: Duration = Duration::from_secs(30);
 
-struct TestHub {
-    handle: anycon_hub::Handle,
-    _dir: tempfile::TempDir,
-}
-
-impl TestHub {
-    async fn start() -> TestHub {
-        let dir = tempfile::tempdir().unwrap();
-        let mut c = anycon_hub::Config::new("http://127.0.0.1", dir.path()).unwrap();
-        c.listen = "127.0.0.1:0".parse().unwrap();
-        let handle = anycon_hub::run(c).await.expect("hub starts");
-        TestHub { handle, _dir: dir }
-    }
-    fn url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.handle.addr.port())
-    }
-    async fn admin_cookie(&self) -> String {
-        let res = reqwest::Client::new()
-            .post(format!("{}/auth/token", self.url()))
-            .header("x-anycon", "1")
-            .json(&json!({ "token": self.handle.generated_admin_token.clone().unwrap() }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(res.status(), 204);
-        res.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string()
-    }
-}
-
 /// 起一个连着 hub、账号已经建好的 daemon。
 async fn node(hub: &TestHub) -> TestDaemon {
     let td = TestDaemon::start_full(&[], true, Some(&hub.url())).await;
-    assert!(eventually(T, || async { td.ctx.hub_state.get().connected }).await);
-    let mut local = td.client("setup");
-    let begin: NodePairBeginResult = local.call(&td, methods::NODE_PAIR_BEGIN, json!({})).await.unwrap();
-    let mut web =
-        FakeWeb::connect(&hub.url(), None, Some(&hub.admin_cookie().await), "Setup", Keypair::generate()).await;
-    web.pair(&begin.code).await;
-    assert!(eventually(T, || async { td.ctx.identity.device_token().is_some() }).await);
+    hub.account(&td, T).await;
     td
 }
 

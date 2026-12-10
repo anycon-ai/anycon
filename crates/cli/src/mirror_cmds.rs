@@ -1,0 +1,338 @@
+//! 镜像连接的建立、查看、忘记，以及镜像设备的范围管理。
+
+use std::collections::HashSet;
+
+use anycon_protocol::*;
+use serde_json::json;
+
+use crate::cli::{MirrorCmd, MirrorSetScopeArgs};
+use crate::commands::App;
+use crate::conn::Conn;
+use crate::error::{CliError, Result};
+use crate::node_links::{by_id_or_name, devices, link_error, write_allowed};
+use crate::output::{sanitize_label, table, table_cell};
+
+pub async fn mirror(app: &App, cmd: MirrorCmd) -> Result<u8> {
+    if matches!(cmd, MirrorCmd::LinkCode | MirrorCmd::SetScope(_) | MirrorCmd::Link { .. } | MirrorCmd::Unlink { .. }) {
+        write_allowed("mirror")?;
+    }
+    let conn = app.conn().await?;
+    match cmd {
+        MirrorCmd::LinkCode => link_code(app, &conn).await?,
+        MirrorCmd::Scope { requester } => {
+            let requester = requester_id(&conn, requester.as_deref()).await?;
+            let result = get_scope(&conn, &requester).await?;
+            if app.json() {
+                app.out.json_line(&result);
+            } else {
+                print_scope(&requester, &result.scope);
+                println!("Turns used today: {}", result.used_turns);
+            }
+        }
+        MirrorCmd::SetScope(args) => {
+            let requester = requester_id(&conn, Some(&args.requester)).await?;
+            let params = scope_params(args, requester.clone());
+            let scope: MirrorScope = conn.call(methods::MIRROR_SCOPE_SET, params).await?;
+            if app.json() {
+                app.out.json_line(&scope);
+            } else {
+                print_scope(&requester, &scope);
+            }
+        }
+        MirrorCmd::Devices => print_devices(app, &conn).await?,
+        MirrorCmd::Link { code, peer } => link(app, &conn, code, peer).await?,
+        MirrorCmd::Links => print_links(app, &conn).await?,
+        MirrorCmd::Unlink { target } => {
+            let result = links(&conn).await?;
+            let linked = by_id_or_name(&result.links, &target, |l| &l.node_id, |l| &l.name).map_err(|matches| {
+                selection_error(&target, &matches, |l| &l.node_id, "linked node", "anycon mirror links")
+            })?;
+            let _: Empty =
+                conn.call(methods::MIRROR_UNLINK, MirrorUnlinkParams { node_id: linked.node_id.clone() }).await?;
+            if app.json() {
+                app.out.json_line(&json!({ "unlinked": linked.node_id }));
+            } else {
+                println!(
+                    "Unlinked {} ({}). The mirror device stays paired on the node that has the agent. Run \
+                     `anycon mirror devices` there to find its ID, then `anycon revoke <device ID>` to remove it.",
+                    sanitize_label(&linked.name, 64, "node"),
+                    table_cell(&linked.node_id)
+                );
+            }
+        }
+    }
+    Ok(0)
+}
+
+async fn link_code(app: &App, conn: &Conn) -> Result<()> {
+    let result: NodeMirrorLinkCodeResult =
+        conn.call(methods::NODE_MIRROR_LINK_CODE, Empty {}).await.map_err(|mut e| {
+            if e.reason.as_deref() == Some("source_off") {
+                e.message = "Sharing agents is disabled here. Run `anycon config set mirror.source true` on the node that has the agent.".into();
+            } else if e.code == "unsupported" {
+                return CliError::offline(format!(
+                    "{}. Connect the node that has the agent to the same hub as the node that has the project, then try again.",
+                    e.message
+                ));
+            }
+            e
+        })?;
+    if app.json() {
+        app.out.json_line(&result);
+    } else {
+        let info: NodeInfo = conn.call(methods::NODE_INFO, Empty {}).await?;
+        println!("Mirror link code: {}", app.out.bold(&result.code));
+        println!("Valid until {} UTC (10 minutes).", anycon_daemon::util::fmt_utc(result.expires_ms));
+        println!("Run this command on the node that has the project.");
+        println!("  anycon mirror link {} --peer {}", result.code, info.node_id);
+    }
+    Ok(())
+}
+
+async fn requester_id(conn: &Conn, key: Option<&str>) -> Result<String> {
+    let devices = devices(conn, DeviceKind::Mirror).await?;
+    let device = match key {
+        Some(key) => by_id_or_name(&devices, key, |d| &d.device_id, |d| &d.name).map_err(|matches| {
+            selection_error(key, &matches, |d| &d.device_id, "mirror device", "anycon mirror devices")
+        })?,
+        None => match devices.as_slice() {
+            [device] => device,
+            [] => return Err(CliError::usage("No mirror devices are paired. Run `anycon mirror link-code` to start.")),
+            _ => {
+                return Err(CliError::usage(
+                    "Several mirror devices are paired. Choose one with --requester. See `anycon mirror devices`.",
+                ));
+            }
+        },
+    };
+    Ok(device.device_id.clone())
+}
+
+fn selection_error<T>(key: &str, matches: &[&T], id: impl Fn(&T) -> &str, kind: &str, list: &str) -> CliError {
+    let key = sanitize_label(key, 100, "");
+    if matches.is_empty() {
+        CliError::usage(format!("No {kind} matches {key:?}. See `{list}`."))
+    } else {
+        let ids = matches.iter().map(|item| table_cell(id(item))).collect::<Vec<_>>().join(", ");
+        CliError::usage(format!("More than one {kind} matches {key:?}. Use a full ID ({ids}). See `{list}`."))
+    }
+}
+
+async fn get_scope(conn: &Conn, requester: &str) -> Result<MirrorScopeGetResult> {
+    conn.call(methods::MIRROR_SCOPE_GET, MirrorScopeGetParams { requester: requester.into() }).await
+}
+
+fn scope_params(args: MirrorSetScopeArgs, requester: String) -> MirrorScopeSetParams {
+    MirrorScopeSetParams {
+        requester,
+        agents: (args.no_agents || !args.agent.is_empty()).then_some(args.agent),
+        models: (args.all_models || !args.model.is_empty()).then_some(args.model),
+        max_runs: args.max_runs,
+        daily_turns: args.daily_turns,
+        paused: (args.pause || args.resume).then_some(args.pause),
+    }
+}
+
+fn print_scope(requester: &str, scope: &MirrorScope) {
+    let list = |values: &[String], empty: &str| {
+        if values.is_empty() {
+            empty.to_owned()
+        } else {
+            values.iter().map(|value| table_cell(value)).collect::<Vec<_>>().join(", ")
+        }
+    };
+    println!("Mirror device {}", table_cell(requester));
+    println!("Paused: {}", yes_no(scope.paused));
+    println!("Agents: {}", list(&scope.agents, "none"));
+    println!("Models: {}", list(&scope.models, "all models of shared agents"));
+    println!("Concurrent run limit: {}", scope.max_runs);
+    println!("Daily turn limit: {}", scope.daily_turns);
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+async fn print_devices(app: &App, conn: &Conn) -> Result<()> {
+    let devices = devices(conn, DeviceKind::Mirror).await?;
+    let mut views = Vec::with_capacity(devices.len());
+    for device in devices {
+        let scope = match get_scope(conn, &device.device_id).await {
+            Ok(result) => result.scope,
+            // 设备可能在列表返回之后被吊销。
+            Err(e) if e.code == "not_found" => continue,
+            Err(e) => return Err(e),
+        };
+        let agent_count = scope.agents.iter().collect::<HashSet<_>>().len();
+        views.push((device, scope.paused, agent_count));
+    }
+    if app.json() {
+        let devices: Vec<_> = views
+            .iter()
+            .map(|(device, paused, agent_count)| {
+                json!({
+                    "device_id": device.device_id,
+                    "name": device.name,
+                    "online": device.online,
+                    "paused": paused,
+                    "agent_count": agent_count,
+                })
+            })
+            .collect();
+        app.out.json_line(&json!({ "devices": devices }));
+    } else if views.is_empty() {
+        println!("No mirror devices yet. Run `anycon mirror link-code` to start a connection.");
+    } else {
+        let mut rows = vec![vec!["ID".into(), "NAME".into(), "ONLINE".into(), "PAUSED".into(), "AGENTS".into()]];
+        rows.extend(views.into_iter().map(|(device, paused, agent_count)| {
+            vec![
+                device.device_id,
+                device.name,
+                yes_no(device.online).into(),
+                yes_no(paused).into(),
+                agent_count.to_string(),
+            ]
+        }));
+        print!("{}", table(&rows));
+    }
+    Ok(())
+}
+
+async fn link(app: &App, conn: &Conn, code: String, peer: String) -> Result<()> {
+    if !conn.local {
+        let mut error = CliError::denied("forbidden", "");
+        error.reason = Some("local_only".into());
+        return Err(link_error(error, DeviceKind::Mirror));
+    }
+    let linked: MirrorLink = conn
+        .call_slow(methods::MIRROR_LINK, MirrorLinkParams { code, node_id: peer, confirm: None })
+        .await
+        .map_err(|error| link_error(error, DeviceKind::Mirror))?;
+    if app.json() {
+        app.out.json_line(&linked);
+    } else {
+        println!(
+            "Linked {}. Fingerprint: {}",
+            sanitize_label(&linked.name, 64, "node"),
+            table_cell(&linked.fingerprint)
+        );
+        print_agents(&linked, true);
+        if linked.status.as_ref().is_some_and(|status| status.enabled && status.agents.is_empty()) {
+            println!(
+                "On the node that has the agent, run `anycon mirror devices` to find this device's ID, then run \
+                 `anycon mirror set-scope --requester <device ID> --agent <id>` to share an agent."
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn links(conn: &Conn) -> Result<MirrorLinksResult> {
+    conn.call(methods::MIRROR_LINKS, Empty {}).await
+}
+
+async fn print_links(app: &App, conn: &Conn) -> Result<()> {
+    let result = links(conn).await?;
+    if app.json() {
+        app.out.json_line(&result);
+    } else if result.links.is_empty() {
+        println!("No linked nodes. Run `anycon mirror link-code` on the node that has the agent to start.");
+    } else {
+        let info: NodeInfo = conn.call(methods::NODE_INFO, Empty {}).await?;
+        for linked in &result.links {
+            println!(
+                "{} ({})  {}",
+                sanitize_label(&linked.name, 64, "node"),
+                table_cell(&linked.node_id),
+                if linked.online { "online" } else { "offline" }
+            );
+            print_agents(linked, info.mirror_target);
+        }
+    }
+    Ok(())
+}
+
+fn print_agents(linked: &MirrorLink, target_enabled: bool) {
+    let Some(status) = &linked.status else {
+        println!("  Agent sharing status unavailable. Check again with `anycon mirror links`.");
+        return;
+    };
+    println!("  Paused by the node that has the agent: {}", yes_no(status.paused));
+    if !status.enabled {
+        println!("  Agent sharing is disabled on that node.");
+    } else if status.agents.is_empty() {
+        println!("  Agents: none shared");
+    } else {
+        println!("  Agents:");
+        let issue = if !target_enabled {
+            Some(TARGET_OFF)
+        } else if !linked.online {
+            Some(HOST_OFFLINE)
+        } else if status.paused {
+            Some(SOURCE_PAUSED)
+        } else {
+            None
+        };
+        for agent in &status.agents {
+            let availability = issue.unwrap_or_else(|| {
+                if agent.status == AgentStatus::Ready {
+                    "available"
+                } else {
+                    agent.issue.as_ref().map_or("unavailable", |issue| issue.message.as_str())
+                }
+            });
+            println!(
+                "    {}@{}  {} ({})",
+                table_cell(&agent.id),
+                table_cell(&linked.node_id),
+                sanitize_label(&agent.label, 100, "agent"),
+                table_cell(availability),
+            );
+        }
+    }
+}
+
+const HOST_OFFLINE: &str = "The node that has the agent is offline.";
+const SOURCE_PAUSED: &str = "The node that has the agent paused this connection.";
+const TARGET_OFF: &str = "Mirroring is disabled on the node that has the project.";
+
+pub(crate) fn issue_message(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "host_offline" => HOST_OFFLINE,
+        "source_paused" => SOURCE_PAUSED,
+        "target_off" => TARGET_OFF,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn set_scope_serializes_only_fields_the_user_changes() {
+        let params = |flags: &[&str]| {
+            let mut args = vec!["anycon", "mirror", "set-scope", "--requester", "device"];
+            args.extend_from_slice(flags);
+            let Command::Mirror(MirrorCmd::SetScope(args)) = Cli::try_parse_from(args).unwrap().command else {
+                unreachable!();
+            };
+            serde_json::to_value(scope_params(args, "device".into())).unwrap()
+        };
+        assert_eq!(params(&[]), json!({"requester":"device"}));
+        assert_eq!(
+            params(&["--agent", "mock", "--agent", "fake", "--daily-turns", "0", "--pause"]),
+            json!({"requester":"device","agents":["mock","fake"],"daily_turns":0,"paused":true})
+        );
+        assert_eq!(
+            params(&["--no-agents", "--all-models", "--resume"]),
+            json!({"requester":"device","agents":[],"models":[],"paused":false})
+        );
+    }
+}

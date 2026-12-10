@@ -11,7 +11,7 @@ use crate::cli::*;
 use crate::conn::{connect_local, Conn};
 use crate::error::{CliError, Result, EXIT_DENIED, EXIT_ERROR, EXIT_OFFLINE};
 use crate::follow::{follow, FollowEnd, FollowOpts};
-use crate::output::{ago, short_id, table, visible, Out};
+use crate::output::{ago, short_id, table, table_cell, visible, Out};
 use crate::remote::{self, HubState, NodeEntry};
 
 #[derive(Clone)]
@@ -747,18 +747,26 @@ pub async fn agents(app: &App, a: AgentsArgs) -> Result<u8> {
     for ag in &r.agents {
         let status = format!("{:?}", ag.status).to_lowercase();
         let colored = if ag.status == AgentStatus::Ready { app.out.green(&status) } else { app.out.yellow(&status) };
+        let label = if ag.host.is_some() { table_cell(&ag.label) } else { ag.label.clone() };
         println!(
             "{} ({}) — {}{}",
             app.out.bold(&ag.id),
-            ag.label,
+            label,
             colored,
             ag.version.as_ref().map(|v| format!(" · {v}")).unwrap_or_default()
         );
+        if let Some(host) = &ag.host {
+            println!("  source: {} ({})", table_cell(&host.name), table_cell(&host.node_id));
+        }
         if let Some(p) = &ag.path {
             println!("  path:   {p}");
         }
         if let Some(i) = &ag.issue {
-            println!("  issue:  {}: {}", i.code, i.message);
+            if let Some(message) = ag.host.as_ref().and_then(|_| crate::mirror_cmds::issue_message(&i.code)) {
+                println!("  issue:  {message}");
+            } else {
+                println!("  issue:  {}: {}", i.code, i.message);
+            }
             if let Some(h) = &i.hint {
                 println!("  hint:   {h}");
             }
@@ -1116,15 +1124,19 @@ pub(crate) async fn pick_agent(conn: &Conn, wanted: Option<String>) -> Result<St
         return Ok(a);
     }
     let r: AgentListResult = conn.call(methods::AGENT_LIST, json!({})).await?;
-    let ready: Vec<&AgentInfo> = r.agents.iter().filter(|a| a.status == AgentStatus::Ready).collect();
+    Ok(pick_ready_agent(&r.agents)?.id.clone())
+}
+
+fn pick_ready_agent(agents: &[AgentInfo]) -> Result<&AgentInfo> {
+    let ready: Vec<_> = agents.iter().filter(|a| a.status == AgentStatus::Ready).collect();
     match ready.len() {
-        1 => Ok(ready[0].id.clone()),
+        1 => Ok(ready[0]),
         0 => Err(CliError::new(
             EXIT_ERROR,
             "agent_unavailable",
             format!(
                 "no agent is ready ({}); see `anycon agents` and `anycon doctor`",
-                r.agents
+                agents
                     .iter()
                     .map(|a| format!("{}: {:?}", a.id, a.status).to_lowercase())
                     .collect::<Vec<_>>()
@@ -1136,6 +1148,64 @@ pub(crate) async fn pick_agent(conn: &Conn, wanted: Option<String>) -> Result<St
             ready.iter().map(|a| a.id.as_str()).collect::<Vec<_>>().join(", ")
         ))),
     }
+}
+
+fn resolve_mirror_agent<'a>(agents: &'a [AgentInfo], wanted: &str, agent: &str, node: &str) -> Result<&'a AgentInfo> {
+    if let Some(exact) = agents.iter().find(|info| info.id == wanted) {
+        return Ok(exact);
+    }
+    let matches: Vec<_> = agents
+        .iter()
+        .filter_map(|info| {
+            let host = info.host.as_ref()?;
+            (info.id.split_once('@')?.0 == agent).then_some((info, host))
+        })
+        .collect();
+    crate::node_links::by_id_or_name(&matches, node, |(_, host)| &host.node_id, |(_, host)| &host.name)
+        .map(|(info, _)| *info)
+        .map_err(|candidates| {
+            if candidates.is_empty() {
+                CliError::usage(format!("No mirrored agent matches {:?}. See `anycon agents`.", table_cell(wanted)))
+            } else {
+                let ids = candidates.iter().map(|(info, _)| table_cell(&info.id)).collect::<Vec<_>>().join(", ");
+                CliError::usage(format!(
+                    "More than one mirrored agent matches {:?}. Choose --agent from: {ids}.",
+                    table_cell(wanted)
+                ))
+            }
+        })
+}
+
+async fn pick_new_agent(conn: &Conn, wanted: Option<&str>, mode: Option<&str>) -> Result<String> {
+    let mirror = match wanted {
+        Some(id) => {
+            let Some((agent, node)) = id.split_once('@') else {
+                // 本机 agent 的显式 ID 和设置仍由 daemon 校验。
+                return Ok(id.to_owned());
+            };
+            Some((id, agent, node))
+        }
+        None => None,
+    };
+    let r: AgentListResult = conn.call(methods::AGENT_LIST, json!({})).await?;
+    let info = match mirror {
+        Some((id, agent, node)) => resolve_mirror_agent(&r.agents, id, agent, node)?,
+        None => pick_ready_agent(&r.agents)?,
+    };
+    if let Some(mode) = mode.filter(|mode| info.host.is_some() && !info.modes.iter().any(|m| m.id == *mode)) {
+        let modes = info.modes.iter().map(|m| table_cell(&m.id)).collect::<Vec<_>>().join(", ");
+        return Err(RpcError::invalid_settings(
+            "mode",
+            format!(
+                "Permission mode {:?} is unavailable for {}. See `anycon agents` for available modes ({}).",
+                table_cell(mode),
+                table_cell(&info.id),
+                modes,
+            ),
+        )
+        .into());
+    }
+    Ok(info.id.clone())
 }
 
 fn end_code(end: &FollowEnd) -> u8 {
@@ -1156,7 +1226,7 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
     let mut conn = app.conn().await?;
     // 工作位置（ADR-34）：--worktree / --here / --base / --branch；都不给就按节点的 worktree.default
     let choice = crate::worktree_cmds::choose_workspace(&conn, &a).await?;
-    let agent = pick_agent(&conn, a.agent).await?;
+    let agent = pick_new_agent(&conn, a.agent.as_deref(), a.mode.as_deref()).await?;
     let settings = SessionSettings {
         model: a.model,
         thinking: a.thinking,

@@ -15,7 +15,6 @@ use crate::clients::Caller;
 use crate::daemon::Ctx;
 use crate::judge::service::local_day_start;
 use crate::todo_dispatch::{broadcast_event, compute_activity, event_append_on};
-use crate::util::now_ms;
 
 type RpcResult<T> = Result<T, RpcError>;
 
@@ -103,6 +102,58 @@ pub async fn run_cancel(c: &Ctx, caller: &Caller, p: FlowRunIdParams) -> RpcResu
     cancel_locked(c, caller, &run, true).await
 }
 
+/// 这一项上的运行里还在跑（`running`）的执行的会话（有会话的），和它们所属的运行 id。删除这一项之前读：运行和执行记录随之删掉，
+/// 之后没有执行器会退役它们。
+pub(crate) async fn running_sessions_of_todo(c: &Ctx, todo_id: &str) -> Vec<(String, String)> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT e.session_id, e.run_id FROM flow_execs e JOIN flow_runs r ON r.id = e.run_id \
+         WHERE r.todo_id = ? AND e.status = 'running' AND e.session_id IS NOT NULL",
+    )
+    .bind(todo_id)
+    .fetch_all(c.store.pool())
+    .await;
+    rows.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "cannot list the sessions of a todo's flow runs");
+        Vec::new()
+    })
+}
+
+/// 运行结束之后，会话里的 agent 进程还是运行的吗：往回找最近一个有开启者（`opened_by`）的轮次，开启者是这次运行、或者一个都没有，才是。
+/// agent 自己开的轮次（后台任务结束之后）没有开启者，不改变进程是谁的：它是接着前面那一轮的进程在跑；最近的开启者是别人
+/// （人在取消之前或之后发的消息）就不是运行的了，不动。不比时间：运行取消之后不会再替这个会话发消息，所以开启者是运行的轮次
+/// 一定在取消之前（取消用的是 judge 时钟，轮次的时间是墙钟，两者在测试里可以不一致）。
+pub(crate) async fn run_owns_session_process(
+    store: &crate::store::Store,
+    session_id: &str,
+    run_id: &str,
+) -> Result<bool, crate::store::StoreError> {
+    let turns = store.session_turns_desc(session_id, 16).await?;
+    Ok(turns.iter().find_map(|t| t.opened_by.as_deref()).is_none_or(|opener| opener == run_id))
+}
+
+/// 在后台退役这些会话（会话, 运行）的进程（删除这一项之后：没有运行了，没有执行器会做这件事）。取消的 turn 收尾要一会儿，所以重试几次，
+/// 每次之前都按 [`run_owns_session_process`] 再看一眼（人可能在这当中接手了）；不 await，不在清单锁里等进程。
+pub(crate) fn retire_detached(c: &Ctx, sessions: Vec<(String, String)>) {
+    use crate::sessions::{RetireOutcome, RetireSkip};
+    for (sid, run_id) in sessions {
+        let sessions = c.sessions.clone();
+        tokio::spawn(async move {
+            for _ in 0..40 {
+                match run_owns_session_process(sessions.store(), &sid, &run_id).await {
+                    Ok(true) => {}
+                    _ => break,
+                }
+                match sessions.retire_agent(&sid, true).await {
+                    RetireOutcome::Skipped(RetireSkip::TurnRunning | RetireSkip::InterjectionInFlight) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    }
+                    _ => break,
+                }
+            }
+        });
+    }
+}
+
 /// 这一项上没结束的运行（有的话）先取消：关闭这一项之前用（§ 28.11）。调用方持清单锁。
 pub(crate) async fn cancel_active_locked(c: &Ctx, caller: &Caller, todo_id: &str) -> RpcResult<()> {
     if let Some(run) = c.store.flow_run_active_for(todo_id).await.map_err(internal)? {
@@ -118,9 +169,9 @@ pub(crate) async fn cancel_active_locked(c: &Ctx, caller: &Caller, todo_id: &str
 
 /// 取消一次没结束的运行：没结束的执行记为 `failed`（`error.code = "cancelled"`），运行 `cancelled`，「经过」记 `flow_finished`，
 /// 在同一个事务里。调用方持清单锁。`notify_todo`：这一项的 `activity` 变了就发 `todo.changed`（关闭这一项时由关闭自己发）。
-async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notify_todo: bool) -> RpcResult<FlowRun> {
+pub(crate) async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notify_todo: bool) -> RpcResult<FlowRun> {
     let before = if notify_todo { activity_of(c, &run.todo_id).await } else { None };
-    let now = now_ms();
+    let now = c.judge.clock().now();
     let committed: Result<Option<(TodoEvent, Option<String>)>, crate::store::StoreError> = async {
         let mut tx = c.store.pool().begin().await?;
         // 在跑的那条执行的会话：提交之后取消它的 turn（取消之后执行记录就是 `failed`，之后读不到了）
@@ -158,6 +209,8 @@ async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notify_todo: boo
             }
         }
     }
+    // 取消让在跑的会话数变少（名额从库里数，会话状态的变化管不到这个写）
+    c.sessions.flow_signal().capacity_changed();
     c.sessions.flow_signal().wake(&run.id);
     c.audit.record(caller, "flow.cancel", Some(&run.id), json!({})).await;
     let cancelled = c.store.flow_run_get(&run.id).await.map_err(internal)?.ok_or_else(run_not_found)?;

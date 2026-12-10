@@ -40,7 +40,7 @@ async fn finish_run(f: &Fx, run: &str) {
 
 #[tokio::test]
 async fn open_accepts_a_real_run_worktree() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let run = start_run(&f).await;
     let row = ensure_run_worktree(&f.td.ctx, &run).await.unwrap().row();
     let d = open(&f.td.ctx.workspace, &row).unwrap();
@@ -53,7 +53,7 @@ async fn open_accepts_a_real_run_worktree() {
 
 #[tokio::test]
 async fn open_rejects_a_row_that_is_not_a_run_worktree() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let run = start_run(&f).await;
     let mut row = ensure_run_worktree(&f.td.ctx, &run).await.unwrap().row();
     row.run_id = None;
@@ -66,7 +66,7 @@ async fn open_rejects_a_row_that_is_not_a_run_worktree() {
 #[cfg(unix)]
 #[tokio::test]
 async fn open_rejects_a_missing_replaced_or_repointed_directory() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let run = start_run(&f).await;
     let row = ensure_run_worktree(&f.td.ctx, &run).await.unwrap().row();
     // 运行结束了：之后接上调度器，它也不会在这个测试中途去重建 worktree（`open` 不看运行的状态）
@@ -101,7 +101,7 @@ async fn open_rejects_a_missing_replaced_or_repointed_directory() {
 
 #[tokio::test]
 async fn removing_a_finished_runs_worktree_deletes_its_saved_refs_only() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let run = start_run(&f).await;
     let row = ensure_run_worktree(&f.td.ctx, &run).await.unwrap().row();
     let head = f.td.git(&f.repo, &["rev-parse", "HEAD"]);

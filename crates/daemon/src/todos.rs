@@ -943,10 +943,13 @@ pub async fn delete(c: &Ctx, caller: &Caller, p: TodoDeleteParams) -> RpcResult<
     if c.store.todo_get(id).await.map_err(internal)?.is_none() {
         return Err(not_found(id));
     }
+    let run_sessions = crate::flows::runs::running_sessions_of_todo(c, id).await;
     crate::flows::runs::cancel_active_locked(c, caller, id).await?;
     if !c.store.todo_delete(id).await.map_err(internal)? {
         return Err(not_found(id));
     }
+    // 运行随这一项删掉了，没有执行器会收它在跑的那一步的进程
+    crate::flows::runs::retire_detached(c, run_sessions);
     crate::twin::void_questions(c, id).await?;
     c.audit.record(caller, "todo.delete", Some(id), json!({})).await;
     c.sessions.todo_signal().forget(id);

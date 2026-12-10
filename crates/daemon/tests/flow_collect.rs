@@ -150,7 +150,7 @@ fn block(verdict: &str) -> String {
 
 #[tokio::test]
 async fn no_session_id_means_not_created() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let o = observe(&f.td.ctx.sessions, None).await.unwrap();
     assert_eq!(o.seen, Seen::NotCreated);
     assert_eq!(classify(&o.seen, o.last_turn.as_ref(), o.last_error.as_ref()), Outcome::NeedSession);
@@ -160,7 +160,7 @@ async fn no_session_id_means_not_created() {
 
 #[tokio::test]
 async fn a_session_that_never_ran_is_cancelled() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     assert_eq!(now_outcome(&f, &s[0].id).await, Outcome::Cancelled);
     f.td.shutdown().await;
@@ -168,7 +168,7 @@ async fn a_session_that_never_ran_is_cancelled() {
 
 #[tokio::test]
 async fn a_completed_turn_is_completed() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, "hello").await.unwrap();
@@ -182,7 +182,7 @@ async fn a_completed_turn_is_completed() {
 
 #[tokio::test]
 async fn turn_limit_and_agent_errors_fail_the_step() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (_run, _cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     f.fsend(a, "maxturns please").await.unwrap();
@@ -196,7 +196,7 @@ async fn turn_limit_and_agent_errors_fail_the_step() {
 
 #[tokio::test]
 async fn a_cancelled_turn_is_cancelled() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, "hold a").await.unwrap();
@@ -209,7 +209,7 @@ async fn a_cancelled_turn_is_cancelled() {
 
 #[tokio::test]
 async fn a_running_turn_waits() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, "hold a").await.unwrap();
@@ -223,7 +223,7 @@ async fn a_running_turn_waits() {
 
 #[tokio::test]
 async fn background_tasks_keep_the_step_waiting_until_the_grace_is_over() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     f.td.ctx.sessions.set_finish_notify_grace(Duration::from_secs(3));
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
@@ -245,7 +245,7 @@ async fn background_tasks_keep_the_step_waiting_until_the_grace_is_over() {
 
 #[tokio::test]
 async fn a_deleted_session_is_gone() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, "hello").await.unwrap();
@@ -260,7 +260,7 @@ async fn a_deleted_session_is_gone() {
 
 #[tokio::test]
 async fn a_usage_limit_error_is_a_limit() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, "hello").await.unwrap();
@@ -287,7 +287,7 @@ async fn a_usage_limit_error_is_a_limit() {
 
 #[tokio::test]
 async fn collect_reads_the_output_block_of_the_last_turn() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, &format!("all good\n{}", block("pass"))).await.unwrap();
@@ -307,7 +307,7 @@ async fn collect_reads_the_output_block_of_the_last_turn() {
 
 #[tokio::test]
 async fn collect_finds_the_block_in_an_older_turn_past_an_agent_started_one() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, &format!("summary line\n{}", block("fail"))).await.unwrap();
@@ -327,7 +327,7 @@ async fn collect_finds_the_block_in_an_older_turn_past_an_agent_started_one() {
 
 #[tokio::test]
 async fn collect_without_a_block_is_missing() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, "no block here").await.unwrap();
@@ -340,7 +340,7 @@ async fn collect_without_a_block_is_missing() {
 
 #[tokio::test]
 async fn collect_for_an_empty_session_is_empty() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (run, _cell, s) = setup(&f, 1).await;
     let c = collect(&f.td.ctx.store, &s[0].id, &run, &BTreeMap::new()).await.unwrap();
     assert_eq!((c.outputs, c.report.text.as_str()), (Ok(BTreeMap::new()), ""));

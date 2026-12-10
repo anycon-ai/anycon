@@ -71,7 +71,7 @@ impl Rig {
     }
 
     async fn with(overrides: &[(&str, &str)]) -> Rig {
-        let f = Fx::with(overrides).await;
+        let f = Fx::quiet_with(overrides).await;
         let mut c = f.td.local_cli_client();
         let todo: Todo = c
             .call(

@@ -2245,10 +2245,29 @@ impl Sessions {
         out
     }
 
+    /// 删掉一个真正空的会话（流程认领崩溃留下的半成品会话用）：没有 turn、没有积压的消息、没有 agent 进程、库里没有任何用户消息
+    /// 才删，返回 `true`；有内容返回 `false`，什么都不动。检查和标记删除在同一次会话锁里（[`Sessions::delete_checked`]），
+    /// 人在这期间发的消息要么让检查看到内容，要么在删除之后被拒。它从没有过进程，所以删除不用等关闭。会话已经不在了也返回 `true`。
+    pub async fn delete_if_empty(self: &Arc<Self>, caller: &Caller, session_id: &str) -> RpcResult<bool> {
+        let p = anycon_protocol::SessionDeleteParams {
+            session_id: session_id.to_string(),
+            worktree: anycon_protocol::WorktreeDisposal::Auto,
+            delete_branch: false,
+        };
+        match self.delete_checked(caller, p, true).await {
+            Err(e) if e.stable_code() == Some(ErrorCode::NotFound) => Ok(true),
+            r => r,
+        }
+    }
+
     /// 收掉会话的 agent 进程，做法和 `sweep` 里的 idle 回收一样：摘掉 driver、在后台关闭、把关闭前报告的 resume 信息记下来，
     /// 下一次 `send` 用它续接同一个 agent 会话。返回时进程已经关完（或关闭超时，见 [`RetireOutcome::Unconfirmed`]），结果见 [`RetireOutcome`]。
     ///
-    /// 跳过的情况（[`RetireSkip`]）：会话不存在 / 没有进程；有 turn 在跑（收进程等于打断它，要停 turn 用 `cancel`）；
+    /// 没有 driver 但有关闭记录（`closing`，不论还在关还是已经关完）：等它（有上限）并按它的 `exited` 回答 `Retired` / `Unconfirmed`，
+    /// 不回 `Skipped(NoProcess)`。关闭超时的那一次说过「可能还活着」，之后再问不能变成「没有进程」。
+    /// 流程恢复一个因 `agent_exit_unconfirmed` 暂停的运行时（人看过进程之后），收尾必须越过这个回答继续，不能再被它拦住。
+    ///
+    /// 跳过的情况（[`RetireSkip`]）：会话不存在 / 没有进程也没有关闭记录；有 turn 在跑（收进程等于打断它，要停 turn 用 `cancel`）；
     /// 有插话在途（摘掉 driver 会推进代号，等插话结果的积压消息就再也等不到了）；agent 不能续接（进程是这段对话唯一的一份，
     /// 收掉就丢了）；有后台任务在跑而 `force` 为假（收进程会连后台任务一起杀掉）。`force` 为真时后台任务照样被杀
     /// （调度器确定这一步已经做完时用）。共享进程的 agent（ACP 一类）和 idle 回收走同一条路：`shutdown_driver` 自己处理。
@@ -2264,7 +2283,13 @@ impl Sessions {
                 return RetireOutcome::Skipped(RetireSkip::NoSession);
             }
             if st.driver.is_none() {
-                return RetireOutcome::Skipped(RetireSkip::NoProcess);
+                // 进程已经被别处摘掉（空闲回收、取消后的宽限、更早的一次 `retire_agent`），关闭还在做、或者做完了但没确认：
+                // 照实回答，不能说「没有进程」让调用方当作可以放心动工作区
+                let Some(closing) = st.closing.clone() else {
+                    return RetireOutcome::Skipped(RetireSkip::NoProcess);
+                };
+                drop(st);
+                return if closing.await.exited { RetireOutcome::Retired } else { RetireOutcome::Unconfirmed };
             }
             if st.turn.is_some() {
                 return RetireOutcome::Skipped(RetireSkip::TurnRunning);
@@ -4238,6 +4263,17 @@ impl Sessions {
         caller: &Caller,
         p: anycon_protocol::SessionDeleteParams,
     ) -> RpcResult<()> {
+        self.delete_checked(caller, p, false).await.map(|_| ())
+    }
+
+    /// [`Sessions::delete_with`] 的本体。`only_if_empty` 为真时，在同一次会话锁里先看会话是不是真正空的（没有 turn、没有积压的消息、
+    /// 没有 agent 进程、库里没有任何用户消息），不空就什么都不动、返回 `false`：检查和标记删除在一个临界区里，人的 `send` 插不进来。
+    async fn delete_checked(
+        self: &Arc<Self>,
+        caller: &Caller,
+        p: anycon_protocol::SessionDeleteParams,
+        only_if_empty: bool,
+    ) -> RpcResult<bool> {
         let session_id = p.session_id.as_str();
         let sess = self.get(session_id)?;
         let todo_of_deleted = self.todo_of(session_id).await;
@@ -4247,6 +4283,17 @@ impl Sessions {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
             }
             self.flow_guard(&st, FlowSessionOp::Delete, Some(caller)).await?;
+            if only_if_empty {
+                let messages: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE session_id = ? AND kind = 'user_message'")
+                        .bind(session_id)
+                        .fetch_one(self.d.store.pool())
+                        .await
+                        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+                if st.turn.is_some() || !st.backlog.is_empty() || st.driver.is_some() || messages > 0 {
+                    return Ok(false);
+                }
+            }
             st.scratch_copy_idle()?;
             if matches!(st.wt_busy(), Some(WtBusy::Syncing | WtBusy::Archiving | WtBusy::Renaming)) {
                 return Err(err(ErrorCode::Busy, "the session's worktree is busy; try again in a moment"));
@@ -4368,7 +4415,7 @@ impl Sessions {
                 worktree: None,
             },
         );
-        Ok(())
+        Ok(true)
     }
 
     /// 删掉会话落到工作目录的附件：`<项目目录>[/<worktree>]/.anycon/attachments/<session_id>/`，只删这一个目录；从项目目录起逐级

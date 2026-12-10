@@ -124,7 +124,9 @@ fn exec(seq: u64, node: &str, status: FlowExecStatus, started_ms: u64) -> FlowEx
 }
 
 async fn setup() -> (TestDaemon, TestClient) {
-    let td = TestDaemon::start_git(&[]).await;
+    let mut td = TestDaemon::start_git(&[]).await;
+    // 这里的测试自己写执行记录和会话：不让调度器的真 pass 接手
+    td.set_flow_boot(anycon_daemon::flows::sched::FlowBoot { no_passes: true, pass: None });
     td.new_repo("proj");
     let c = td.local_cli_client();
     (td, c)

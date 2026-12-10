@@ -553,6 +553,7 @@ async fn announce_hold(c: &Arc<Ctx>, run_id: &str) {
             c.flows.fill_hold(&mut run);
             #[cfg(any(test, feature = "testing"))]
             let gate = c.flows.hooks.announce_gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+            #[cfg(any(test, feature = "testing"))]
             if let Some(gate) = gate {
                 gate.entered.notify_one();
                 gate.release.notified().await;
@@ -604,6 +605,9 @@ pub struct FlowHooks {
     pub no_passes: std::sync::atomic::AtomicBool,
     /// 一次性的门：下一次 `announce_hold` 读完运行之后停在这里，直到 [`AnnounceGate::release`]（取走即失效）。
     pub announce_gate: Mutex<Option<Arc<AnnounceGate>>>,
+    /// 执行器里按名字停住的位置（`exec::gate_point`）：`before_dispatch_lock`（启动前检查之后、取清单锁之前）、
+    /// `before_finish`（提交之后、写执行 `ok` 之前）。一次性：停过就取走。
+    pub gates: Mutex<std::collections::HashMap<String, Arc<AnnounceGate>>>,
     /// 结束了的 pass 数（测试等调度器做完一轮）。
     pub passes: std::sync::atomic::AtomicU64,
 }

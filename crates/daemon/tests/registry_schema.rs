@@ -728,6 +728,8 @@ async fn walk_preview(w: &mut Walk<'_>, td: &TestDaemon, psid: &str) {
 async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     // 带 git 夹具：worktree / git 的请求（ADR-34）也要走一遍
     let td = TestDaemon::start_git(&[]).await;
+    // 遍历自己往库里写流程的执行记录：不让调度器的真 pass 接手那次运行
+    td.ctx.flows.hooks.no_passes.store(true, std::sync::atomic::Ordering::SeqCst);
     std::fs::write(td.workspace.join("hello.txt"), "hello").unwrap();
     let mut w = Walk::new(&td);
 

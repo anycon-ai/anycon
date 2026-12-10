@@ -381,7 +381,7 @@ daemon                      hub                        新客户端
 
 ### 5.10 流程（[ADR-79](decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行)）
 
-流程是由人保存的一份定义，说明一个清单项要经过哪些步骤、由哪个 agent 做、什么条件下重复；规格见 [spec/daemon.md § 28](spec/daemon.md#28-流程)。现在实现的是定义和运行的记录：下面这些方法。真正执行步骤（开会话、调度、暂停和恢复、`gate` 的答复）还没有实现，开始的运行会停在 `running`；`node.info.capabilities` 里也还没有 `flow`，客户端不显示流程的入口。流程的 `name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走。
+流程是由人保存的一份定义，说明一个清单项要经过哪些步骤、由哪个 agent 做、什么条件下重复；规格见 [spec/daemon.md § 28](spec/daemon.md#28-流程)。现在实现的是定义、运行的记录和执行（开会话、调度、提交、重试、限额、卡住、进入 `gate`、暂停）：下面这些方法。人的控制（`flow.run_pause`、`flow.run_resume`、`flow.gate_answer`）还没有实现，进了 `gate` 或暂停的运行停在那里；`node.info.capabilities` 里也还没有 `flow`，客户端不显示流程的入口。流程的 `name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走。
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
@@ -398,7 +398,7 @@ daemon                      hub                        新客户端
 | `flow.config_get` | C→D | `{}` → `{ config: { paused, daily_dispatches, max_sessions }, today: { dispatches }, active_sessions }` |
 | `flow.config_set` | C→D | `{ paused?, daily_dispatches?, max_sessions? }` → 同 `flow.config_get`；只由人调用 |
 | `flow.run_changed` | D→C notification | `{ run: FlowRun }`：运行开始、状态变了、被取消 |
-| `flow.run_exec` | D→C notification | `{ run_id, exec: FlowExec }`：多了一条执行，或者一条执行变了（开了会话、结束了）；客户端按 `(run_id, exec.seq)` 整条替换。执行步骤实现之前不会发 |
+| `flow.run_exec` | D→C notification | `{ run_id, exec: FlowExec }`：多了一条执行，或者一条执行变了（开了会话、结束了）；客户端按 `(run_id, exec.seq)` 整条替换。Twin 设备收不到（`outputs`、`report`、`draft` 是 agent 写的内容） |
 | `flow.config_changed` | D→C notification | `{ config }` |
 
 `Flow { id, name, format: 1, builtin, roles: { [name]: FlowRole }, body: [FlowNode], created_ms, updated_ms, bounds: { max_dispatches, max_parallel }, warnings?: [FlowIssue], errors?: [FlowIssue] }`。`bounds`、`warnings` 和 `errors` 由 daemon 算，请求里带了也忽略；`errors` 不为空表示这份存着的流程按现在的规则已经不合格，不能用来开始运行。`FlowNode` 按 `kind` 分：`agent`（步骤：`role`、`prompt`、`inputs?`、`outputs?`、`changes?`、`retries?`）、`gate`（`form: confirm | review`、`of?`、`note?`）、`loop`（`max`、`until`、`body`）、`map`（`over`、`max`、`body`）。`FlowIssue { node?, code, field? }`。字段的含义、取值范围、校验规则和各个问题代码见 [spec/daemon.md § 28.2](spec/daemon.md#282-flow) 和 [§ 28.3](spec/daemon.md#283-校验引用和最坏次数)。

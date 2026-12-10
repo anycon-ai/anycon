@@ -81,7 +81,7 @@ async fn flow_session(f: &Fx, run: &str, todo: &str, seq: u64, node: &str, cell:
 
 #[tokio::test]
 async fn the_run_worktree_has_a_flow_branch_a_run_row_no_session_and_is_listed() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, _todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let row = cell.row();
@@ -117,7 +117,7 @@ async fn the_run_worktree_has_a_flow_branch_a_run_row_no_session_and_is_listed()
 
 #[tokio::test]
 async fn a_second_run_whose_id_starts_the_same_gets_a_suffixed_branch() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let a = "abcdef01-0000-4000-8000-000000000001";
     let b = "abcdef01-0000-4000-8000-000000000002";
     let (a, _) = start_run(&f, Some(a)).await;
@@ -133,7 +133,7 @@ async fn a_second_run_whose_id_starts_the_same_gets_a_suffixed_branch() {
 
 #[tokio::test]
 async fn ensuring_twice_gives_the_same_object_one_row_and_one_directory() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     let a = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let b = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
@@ -147,7 +147,7 @@ async fn ensuring_twice_gives_the_same_object_one_row_and_one_directory() {
 
 #[tokio::test]
 async fn a_creation_cut_short_by_a_restart_is_redone_by_the_next_ensure() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     f.td.ctx.worktrees.hooks.delay_after_add_ms.store(5000, Ordering::SeqCst);
     let ctx = f.td.ctx.clone();
@@ -183,7 +183,7 @@ async fn a_creation_cut_short_by_a_restart_is_redone_by_the_next_ensure() {
 
 #[tokio::test]
 async fn a_failed_creation_is_cleaned_up_and_the_next_ensure_retries_the_same_row() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     f.td.ctx.worktrees.hooks.fail_after_add.store(true, Ordering::SeqCst);
     let problem = ensure_run_worktree(&f.td.ctx, &run).await.map(|_| ()).unwrap_err();
@@ -204,7 +204,7 @@ async fn a_failed_creation_is_cleaned_up_and_the_next_ensure_retries_the_same_ro
 #[cfg(unix)]
 #[tokio::test]
 async fn a_replaced_directory_is_a_problem_and_nothing_outside_is_touched() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let dir = f.repo.join(cell.row().rel_path);
@@ -223,7 +223,7 @@ async fn a_replaced_directory_is_a_problem_and_nothing_outside_is_touched() {
 
 #[tokio::test]
 async fn a_directory_that_is_gone_is_rebuilt_with_its_commits_and_not_when_the_branch_is_gone_too() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let row = cell.row();
@@ -247,7 +247,7 @@ async fn a_directory_that_is_gone_is_rebuilt_with_its_commits_and_not_when_the_b
 
 #[tokio::test]
 async fn a_turn_never_rebuilds_a_missing_run_worktree() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let s = flow_session(&f, &run, &todo, 1, "plan", &cell).await;
@@ -280,7 +280,7 @@ async fn a_turn_never_rebuilds_a_missing_run_worktree() {
 
 #[tokio::test]
 async fn a_flow_sessions_first_turn_starts_in_the_run_worktree_and_creates_nothing() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let dir = f.repo.join(cell.row().rel_path);
@@ -299,7 +299,7 @@ async fn a_flow_sessions_first_turn_starts_in_the_run_worktree_and_creates_nothi
 
 #[tokio::test]
 async fn the_link_of_create_for_flow_is_validated() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     f.td.new_repo("other");
     let (run, todo) = start_run(&f, None).await;
     let (run2, todo2) = start_run(&f, None).await;
@@ -340,7 +340,7 @@ async fn the_link_of_create_for_flow_is_validated() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_project_replaced_by_another_directory_is_a_problem_and_the_other_repo_is_untouched() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     let first = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     assert_eq!(first.row().state, WorktreeState::Active);
@@ -359,7 +359,7 @@ async fn a_project_replaced_by_another_directory_is_a_problem_and_the_other_repo
 
 #[tokio::test]
 async fn a_rename_reaches_a_run_worktree_no_session_holds() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     // 运行没结束时项目不能改名（§ 28.11），结束之后才能
@@ -375,7 +375,7 @@ async fn a_rename_reaches_a_run_worktree_no_session_holds() {
 
 #[tokio::test]
 async fn remove_worktree_waits_for_the_run_and_marks_a_referenced_row_removed() {
-    let mut f = Fx::with(&[("sessions.idle_timeout", "\"1s\"")]).await;
+    let mut f = Fx::quiet_with(&[("sessions.idle_timeout", "\"1s\"")]).await;
     let (run, todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let row = cell.row();
@@ -418,7 +418,7 @@ async fn remove_worktree_waits_for_the_run_and_marks_a_referenced_row_removed() 
 
 #[tokio::test]
 async fn remove_worktree_deletes_the_row_of_a_finished_run_no_session_points_at() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let row = cell.row();
@@ -432,7 +432,7 @@ async fn remove_worktree_deletes_the_row_of_a_finished_run_no_session_points_at(
 
 #[tokio::test]
 async fn a_finished_run_gets_no_worktree_and_a_rolled_back_attach_writes_nothing() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     let mut c = f.td.local_cli_client();
     let _: FlowRun = c.call(&f.td, methods::FLOW_RUN_CANCEL, json!({ "id": run })).await.unwrap();
@@ -482,7 +482,7 @@ async fn a_finished_run_gets_no_worktree_and_a_rolled_back_attach_writes_nothing
 
 #[tokio::test]
 async fn a_queued_session_holding_the_run_worktree_keeps_it_from_being_removed() {
-    let mut f = Fx::with(&[("sessions.max_concurrent", "1")]).await;
+    let mut f = Fx::quiet_with(&[("sessions.max_concurrent", "1")]).await;
     let (run, todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let row = cell.row();
@@ -509,7 +509,7 @@ async fn a_queued_session_holding_the_run_worktree_keeps_it_from_being_removed()
 
 #[tokio::test]
 async fn deleting_the_last_session_of_a_removed_run_worktree_deletes_its_row() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let row = cell.row();
@@ -529,7 +529,7 @@ async fn deleting_the_last_session_of_a_removed_run_worktree_deletes_its_row() {
 
 #[tokio::test]
 async fn a_run_that_finished_after_its_worktree_was_made_is_not_rebuilt() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let dir = f.repo.join(cell.row().rel_path);
@@ -544,7 +544,7 @@ async fn a_run_that_finished_after_its_worktree_was_made_is_not_rebuilt() {
 
 #[tokio::test]
 async fn two_concurrent_ensures_make_one_row_and_one_directory() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (run, _) = start_run(&f, None).await;
     // 和执行器一样：`Busy` 只是别的调用占着，稍后再试；别的错误才算失败
     async fn ensure_retrying(f: &Fx, run: &str) -> Arc<WtCell> {
@@ -567,7 +567,7 @@ async fn two_concurrent_ensures_make_one_row_and_one_directory() {
 
 #[tokio::test]
 async fn flow_sessions_share_the_run_worktree_and_carry_the_run_after_a_restart() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let a = flow_session(&f, &run, &todo, 1, "plan", &cell).await;
@@ -611,7 +611,7 @@ async fn row_path(f: &Fx, wid: &str) -> String {
 
 #[tokio::test]
 async fn attaching_a_session_only_checks_the_row_exists_and_never_reverts_the_state() {
-    let f = Fx::new().await;
+    let f = Fx::quiet().await;
     let (run, todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     // 库里的行比内存旧（状态还没写进去）：挂上会话不会把库里的行拷进共享对象
@@ -640,7 +640,7 @@ async fn attaching_a_session_only_checks_the_row_exists_and_never_reverts_the_st
 
 #[tokio::test]
 async fn archiving_or_deleting_a_run_session_never_touches_the_run_worktree() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let row = cell.row();
@@ -672,7 +672,7 @@ async fn archiving_or_deleting_a_run_session_never_touches_the_run_worktree() {
 
 #[tokio::test]
 async fn a_turn_on_a_run_worktree_that_was_never_built_fails_instead_of_building_it() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let (run, todo) = start_run(&f, None).await;
     let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
     let s = flow_session(&f, &run, &todo, 1, "plan", &cell).await;
@@ -694,7 +694,7 @@ async fn a_turn_on_a_run_worktree_that_was_never_built_fails_instead_of_building
 
 #[tokio::test]
 async fn an_ordinary_worktree_session_has_no_flow_run_and_its_worktree_no_run_id() {
-    let mut f = Fx::new().await;
+    let mut f = Fx::quiet().await;
     let s = f.ready("ordinary").await;
     assert!(s.flow_run.is_none());
     let list: WorkspaceWorktreesResult = f.call(methods::WORKSPACE_WORKTREES, json!({})).await.unwrap();

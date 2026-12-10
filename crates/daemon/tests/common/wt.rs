@@ -45,6 +45,18 @@ impl Fx {
         Fx { td, c, repo }
     }
 
+    /// 同 [`Fx::new`]，调度器不起 pass：测试自己搭会话和执行记录，不要和真的调度撞车。
+    pub async fn quiet() -> Fx {
+        Self::quiet_with(&[]).await
+    }
+
+    /// 同 [`Fx::with`]，调度器不起 pass（见 [`Fx::quiet`]）。
+    pub async fn quiet_with(overrides: &[(&str, &str)]) -> Fx {
+        let mut f = Self::with(overrides).await;
+        f.td.set_flow_boot(anycon_daemon::flows::sched::FlowBoot { no_passes: true, pass: None });
+        f
+    }
+
     /// 已经启动好的 daemon（比如 `TestDaemon::start_mock_git`）和它的仓库项目。
     pub fn from_daemon(td: TestDaemon, repo: PathBuf) -> Fx {
         let c = td.client("a");

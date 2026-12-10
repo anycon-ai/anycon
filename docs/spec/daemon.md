@@ -2666,7 +2666,7 @@ A 的 Twin 能在 B 的清单里记一项并派发它，B 上的 agent 照常在
 
 ## 28. 流程
 
-> **部分实现。** [ADR-79](../decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行) 的第 1 期：串行的引擎。**已实现**：流程的定义（类型、校验和内置模板，§ 28.2–§ 28.4；`flow.list` / `get` / `validate` / `put` / `delete`）；运行的记录和开始、查看、取消（§ 28.6，`flow.start`、`flow.runs`、`flow.run_get`、`flow.run_cancel`）、节点设置（`flow.config_get` / `flow.config_set`）、清单项上的 `runs`、「经过」和 `activity`（§ 28.11 的清单项部分）；存储（§ 28.13 里流程、运行和执行记录的三张表）。见 [protocol.md § 5.10](../protocol.md#510-流程adr-79)。**尚未实现**：真正执行步骤，也就是运行的 worktree、开会话、调度、提交、重试、暂停和恢复、`gate` 的答复、通知（§ 28.7–§ 28.11 的其余部分），CLI 和界面（§ 28.14），以及能力位 `capabilities.flow`。在那之前开始的运行停在 `running`，不会往下走，`FlowRun.hold` 也总是没有；这些仍是实现之前写下的规格，实现时以本节为起点，有出入的地方改本节。本文档其余各节描述的仍是现在的行为；本节要改动它们的地方都单独写明了。
+> **部分实现。** [ADR-79](../decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行) 的第 1 期：串行的引擎。**已实现**：流程的定义（类型、校验和内置模板，§ 28.2–§ 28.4；`flow.list` / `get` / `validate` / `put` / `delete`）；运行的记录和开始、查看、取消（§ 28.6，`flow.start`、`flow.runs`、`flow.run_get`、`flow.run_cancel`）、节点设置（`flow.config_get` / `flow.config_set`）、清单项上的 `runs`、「经过」和 `activity`（§ 28.11 的清单项部分）；存储（§ 28.13 里流程、运行和执行记录的三张表）。见 [protocol.md § 5.10](../protocol.md#510-流程adr-79)。**执行**：运行的 worktree、开会话、调度、收尾、提交、重试、限额、卡住、`gate` 的进入、结束，以及 `flow_waiting` 的记录和推送（§ 28.7–§ 28.11）已经实现，调度的外壳和执行器在 daemon 里跑，`FlowRun.hold` 有值。**尚未实现**：人的控制（`flow.run_pause`、`flow.run_resume`、`flow.gate_answer`，限额暂停到点的自动恢复和恢复时发的续做消息，人在会话里发消息时的 `taken_over` 暂停、人接手把带 `resume_at_ms` 的限额暂停换成 `taken_over`；人取消 turn 引起的 `taken_over` 暂停已经实现），CLI 和界面（§ 28.14），以及能力位 `capabilities.flow`。这些仍是实现之前写下的规格，实现时以本节为起点，有出入的地方改本节。本文档其余各节描述的仍是现在的行为；本节要改动它们的地方都单独写明了。
 
 ### 28.1 范围
 
@@ -2891,7 +2891,7 @@ FlowExec {
 - 这一项的 `runs` 多一个；`handler` 是 `twin` 的改成 `me`，「经过」记一条 `handler { from: twin, to: me, by }`（人开始运行就是接手，同 § 26.6）；`project` 和这一项的不同就写回，`unreviewed` 清掉（同 § 22.2）；
 - 「经过」记 `flow_started`（§ 28.11），审计 `flow.start`，发 `todo.changed`、`todo.event`、`flow.run_changed`。
 
-之后异步建 worktree（§ 28.8），建好了调度第一步。**全部或全无**：校验不过、运行写不进库，都不改这一项、不记「经过」。建 worktree 这类异步的失败表现为运行暂停（`worktree`）。
+worktree 不在这里建：调度第一次要启动 `agent` 步骤时才建（§ 28.8），在节点暂停、名额这些启动前检查（§ 28.7）之后。**全部或全无**：校验不过、运行写不进库，都不改这一项、不记「经过」。建 worktree 这类异步的失败表现为运行暂停（`worktree`）。
 
 ### 28.7 调度
 
@@ -2911,6 +2911,8 @@ FlowExec {
 `until` 里的每个比较取被引用步骤在这一轮的输出（§ 28.3）。
 
 运行不是 `running` 时（`waiting`、`paused`）：收尾里不需要发消息、不需要开会话的部分照常做（取输出、提交、把执行记为 `ok` 或 `failed`），其余的都不做：不补要输出、不发续做的消息、不重来、不启动下一步。这些等运行回到 `running` 再做。
+
+例外：运行因为 `taken_over` 暂停着时，收尾什么都不做。人在用这个会话；这时把执行记为 `ok`，它就不再是当前执行，人的下一条消息会被拒绝（§ 28.11）。收尾留到人恢复运行，按 § 28.8「人接手」处理。运行因为进程退出没确认（§ 28.10）暂停着时同样等恢复。
 
 启动一步之前依次检查，不满足就不启动：
 
@@ -3010,7 +3012,7 @@ End your final message with one fenced block in exactly this form, with the valu
 - 从这次执行最后结束的一轮往前看，取第一个含有完整输出块的那一轮；在那一轮最后一个文字块里（文字块超过 1 MiB 只看末尾 1 MiB），找最后一个完整的、info 串是 `anycon-output` 的围栏块，把里面的内容按一个 JSON 对象解析。找的时候从前往后扫一遍，像 CommonMark 一样记着是不是在块里：块里的内容再像开头也不算新的块，没有闭合的开头之后不再有块。这样扫的工作量和文字长度成正比，agent 写不出让它变慢的回复。往前看是因为后台任务结束之后 agent 自己开的那一轮常常只有一句话，输出块在它前面那一轮里。完整的示例块在真正的块前面，改变不了结果（取的是最后一个）；没有闭合的开头会把它后面的内容都当成自己的内容（同 CommonMark），这时真正的块被吞进去，按 `json` 不合格补要一次。输出块本身超过 1 MiB 时在这里面找不到完整的块，按不合格处理；声明的输出上限是 128 KiB，JSON 转义之后也到不了这么大。
 - 校验：声明的字段都要有；枚举必须是声明的取值之一；数字必须是有限的数；列表不超过 `max_items`、每条是对象；文字和列表条目里的字段超长时在码点边界截断、保留开头。没声明的键忽略。
 - 不合格，并且这次执行还没补要过：在同一个会话里再发一条固定的消息，只说哪里不对（`missing`、`json`，或者出问题的字段名）并重复格式要求，执行上记下已经补要过，等这一轮结束再收尾。每次执行只补要这一次，这一轮不计派发。
-- 补要过仍然不合格：这次执行失败，`error.code = "bad_output"`。不猜，也不用部分结果。
+- 补要过仍然不合格：这次执行失败，`error.code = "bad_output"`。不猜，也不用部分结果。补要的消息收下了、却没有哪一轮是它开的而会话也不忙（积压里的消息在 daemon 关停时不保留，补要从没送到过），记成 `interrupted`（不占次数）重来，不算补要过仍不合格。补要的消息发不出去而且不会因为等一等就好（`unsupported`、`agent_unavailable`、`not_found` 等），这次执行以那个错误码失败，和开会话失败一样。
 
 `report` 是一段文字块去掉输出块、去掉首尾空白之后的开头，最多 4 KiB。取哪一轮：取了输出的，就是输出所在的那一轮；没有声明输出的，只看 daemon 发消息开的那几轮（第一条消息、补要输出、续做），取其中最近一个去掉输出块之后还有文字的。agent 自己开的轮次（§ 7.5）不算。原因同上：后台任务结束之后 agent 自己开的那一轮常常只说一句「任务结束了」，不能让它顶掉真正的总结。
 
@@ -3027,7 +3029,7 @@ End your final message with one fenced block in exactly this form, with the valu
 
 **失败和重来**。调度走到一个位置、发现它最近的一条执行是 `failed` 时，先算这个位置还能不能再做一次。刚失败的、暂停期间失败的、人恢复之后的，都走这里：
 
-- 已经用掉的次数：这个位置上的执行数，不算因为 `taken_over` 失败的，也不算第一条因为 `interrupted` 失败的（daemon 重启打断的那一次不怪这一步）。
+- 已经用掉的次数：这个位置上的执行数，不算因为 `taken_over` 失败的，也不算第一条因为 `interrupted` 失败的（daemon 重启打断的那一次不怪这一步），也不算 `error.code` 是 `worktree_missing`、`worktree_failed` 的（运行的 worktree 不见了或建不出来，不是这一步做错了）。会话把 worktree 不见了的 turn 记成 `not_found`（`worktree_missing` 只在 turn 的 `data.reason` 里）：收尾时 `error.code` 是 `not_found` 而运行的 worktree 复核不过，执行器把这次执行的 `error.code` 记成 `worktree_missing`。
 - 允许的次数：`1 + retries`，加上人在恢复时再给的次数（§ 28.10）。
 - 用掉的少于允许的：**重来**。先看状态、存成引用，把分支和工作区恢复到那条失败执行的 `input_sha`，在同一个位置建一条新的执行（`attempt` 加一），开新会话，计一次派发。新的一次从和上一次相同的代码开始，上一次留下的改动不会混进来。
 - 否则运行暂停：最近的失败是 `bad_output` 时原因是 `bad_output`，其余是 `error`，`pause.detail` 是那个错误码。
@@ -3081,7 +3083,13 @@ End your final message with one fenced block in exactly this form, with the valu
 | `daily_dispatches` | 100 | 每个本地日所有运行合计最多派发几次，1–1000；和 Twin 的 `daily_dispatches` 分开算 |
 | `max_sessions` | 2 | 所有运行合计同时最多几个会话在跑，不能超过 `sessions.max_concurrent − 1` |
 
-**暂停**。运行暂停时记下原因（`pause.reason`）、相关的步骤和执行（`pause.node`、`pause.seq`）。已经暂停的运行又遇到别的原因时，记着的原因不换：先到的那个本来就要人处理。只有一个例外：人接手会换掉带着 `resume_at_ms` 的限额暂停（§ 28.8）。暂停期间能做什么见 § 28.7。
+**暂停**。运行暂停时记下原因（`pause.reason`）、相关的步骤和执行（`pause.node`、`pause.seq`）。已经暂停的运行又遇到别的原因时，记着的原因不换：先到的那个本来就要人处理。有两个例外：人接手会换掉带着 `resume_at_ms` 的限额暂停（§ 28.8）；进程退出没确认（下面）会换掉别的暂停，或者在 `user`、`taken_over` 上只补一条 `detail`。暂停期间能做什么见 § 28.7。
+
+**进程退出没确认**：提交之前要先收掉 agent 进程（§ 28.8「执行结束之后收掉进程」）。等了 `SHUTDOWN_TIMEOUT`（8 秒；摘掉的进程前面还有一个没关完的旧进程时是两段，最坏 16 秒）还没确认它退出时，那个进程可能还在往 worktree 里写：daemon 不提交，运行暂停（`stuck`，`pause.detail = "agent_exit_unconfirmed"`），执行仍是 `running`。执行失败（`failed`）之前收进程遇到这种情况也一样：不记失败，暂停，等人。这一种暂停在运行已经暂停着时：原因是 `user` 或 `taken_over` 的不换原因，只把 `pause.detail` 记成 `agent_exit_unconfirmed`（没有「经过」事件，也不推送，同通知的规则）；别的原因换成 `stuck`（同「人接手」换掉限额暂停）。不然那个进程的结论没有地方记，之后一次收尾就会提交。收尾看 `pause.detail`，不看原因，所以重启之后也一样。暂停期间收尾什么都不做（§ 28.7），重启之后也一样；人看过之后恢复，收尾才继续。
+
+**输出的体积**：一次运行里存下的执行的 `outputs` 和 `report` 合计最多 64 MiB。每次派发之前检查，到了上限就暂停（`error`，`pause.detail = "too_large"`），不再派发；恢复也要人先处理（比如取消这次运行，在这一项上重新开始）。
+
+**名额**：「运行的会话里在跑的个数」从库里数：`running` 的运行里 `running` 的 `agent` 执行（`waiting`、`paused` 的运行不占名额）。让这个数变少的写——执行结束、进入 `gate`、暂停、运行结束或取消——提交之后，调度叫醒等名额的运行（`hold = capacity`）；它们不靠 30 秒的兜底定时才发现名额空出来了。
 
 **恢复**。`flow.run_resume { id, limits?, clear?, loop? }` 把 `paused` 的运行放回 `running`，然后做一次调度：先把当前那条执行收尾（人取消过它的 turn 的，见 § 28.8「人接手」），再往下走。这当中可能立刻再次暂停，原因是新的。到点的自动恢复（限额）做的是同一件事，只是不由人发起。`clear: ["deadline_ms"]` 去掉截止时间（同 § 6.4 的做法）。有些原因要求恢复时带上参数，没带 → `invalid`（`data.field` 是缺的那个参数）：
 
@@ -3095,7 +3103,7 @@ End your final message with one fenced block in exactly this form, with the valu
 | `no_progress` | 下面的检查 | 必须带 `loop`：`again` 是照常进下一轮，这一轮不再查有没有进展；`proceed` 同上 |
 | `error` | 一个位置上的执行失败、允许的次数用完（§ 28.8「失败和重来」）；`pause.detail` 是最近那次的错误码 | 给这个位置再加一次，这一步重来，计一次派发 |
 | `bad_output` | 同上，最近那次失败是输出不合格 | 同 `error` |
-| `stuck` | 会话 2 小时没有任何事件 | turn 还在跑：接着等。这一轮已经 `turn_done`、只剩后台任务没结束：不再等它们，按这一轮的收尾处理，之后收掉进程，后台任务随之结束 |
+| `stuck` | 会话 2 小时没有任何事件；或者收掉进程时等了 `SHUTDOWN_TIMEOUT`（最坏两段共 16 秒）还没确认它退出（`pause.detail = "agent_exit_unconfirmed"`） | turn 还在跑：接着等。这一轮已经 `turn_done`、只剩后台任务没结束：不再等它们，按这一轮的收尾处理，之后收掉进程，后台任务随之结束。进程没确认退出的：人去看过之后恢复，按这一轮的收尾处理 |
 | `taken_over` | 人在当前的会话里发了消息或取消了它 | 按会话此刻的情况收尾（§ 28.8「人接手」） |
 | `usage_limit` | 限额类的错误 | 在同一个会话里发续做的消息；有 `resume_at_ms` 时到点自动恢复 |
 | `git_state` | 不能提交、不能存成引用，或者 worktree 不在运行的分支上（§ 28.8） | 重新做那一步 |
@@ -3107,7 +3115,7 @@ End your final message with one fenced block in exactly this form, with the valu
 
 **`flow.run_pause { id }`**：只对 `running` 的运行（别的状态 → `invalid`，`data.reason = "not_running"`）。正在跑的那一轮不取消。
 
-**`flow.run_cancel { id }`**：对任何没结束的运行。当前会话有 turn 在跑就取消它（同 `session.cancel`），没结束的执行记为 `failed`（`error.code = "cancelled"`），运行 `cancelled`。已经做的改动留在分支上。取消不能恢复，要接着做就在这一项上再开始一次运行。
+**`flow.run_cancel { id }`**：对任何没结束的运行。当前会话有 turn 在跑就取消它（同 `session.cancel`），没结束的执行记为 `failed`（`error.code = "cancelled"`），运行 `cancelled`。已经做的改动留在分支上。取消不能恢复，要接着做就在这一项上再开始一次运行。取消之后调度只收运行自己的 agent 进程：往回找会话里最近一个有开启者的轮次，开启者是这次运行（或者一个都没有）才收；agent 自己开的轮次没有开启者，不改变进程是谁的。人在取消之前接手开的轮次、取消之后发消息开的轮次，以及它的后台任务都不动：取消时那个 turn 已经被取消，空闲的进程留给空闲回收（运行结束之后会话和普通会话一样）。删除这一项时在跑的那一步的进程也在后台收掉。
 
 **没有进展**：一个 `loop` 的一轮结束、条件不成立、这不是第 1 轮、人也没有在这一轮上选过 `again` 时，比较这一轮和上一轮：运行分支上的提交相同，并且 `until` 里引用到的每个字段的值都相同。两样都满足就暂停（`no_progress`）。不调用模型。只比 `until` 用到的字段：别的字段是模型写的文字，每一轮都不会一字不差。
 

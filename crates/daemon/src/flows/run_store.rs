@@ -795,6 +795,56 @@ pub async fn flow_run_set_status_on(
     Ok(done.rows_affected() == 1)
 }
 
+/// 暂停着的运行换一个原因（`WHERE id = ? AND status = 'paused'`，新旧原因不同时才写）：人接手换掉限额暂停、进程退出没确认换掉别的暂停。
+/// 条件不成立（不在 `paused`、本来就是这个值）→ `false`。调用方持清单锁，和「经过」事件在同一个事务里。
+pub async fn flow_run_replace_pause_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    pause: &FlowPause,
+) -> Result<bool, StoreError> {
+    let new = json_of(pause)?;
+    let done = sqlx::query(
+        "UPDATE flow_runs SET pause = ? WHERE id = ? AND status = 'paused' AND (pause IS NULL OR pause != ?)",
+    )
+    .bind(&new)
+    .bind(run_id)
+    .bind(&new)
+    .execute(&mut *conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// 暂停着的运行此刻的 `pause`（不在 `paused` 或没有为 `None`）。调用方持清单锁。
+pub async fn flow_run_pause_on(conn: &mut SqliteConnection, run_id: &str) -> Result<Option<FlowPause>, StoreError> {
+    let r = sqlx::query("SELECT pause FROM flow_runs WHERE id = ? AND status = 'paused'")
+        .bind(run_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    match r.and_then(|r| r.get::<Option<String>, _>(0)) {
+        Some(j) => Ok(Some(from_json(&j)?)),
+        None => Ok(None),
+    }
+}
+
+/// 暂停着的运行只改 `pause.detail`、原因不动（`user`、`taken_over` 遇到进程退出没确认时）。已经是这个值或不在 `paused` → `false`。
+pub async fn flow_run_set_pause_detail_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    detail: &str,
+) -> Result<bool, StoreError> {
+    let Some(mut pause) = flow_run_pause_on(conn, run_id).await? else { return Ok(false) };
+    if pause.detail.as_deref() == Some(detail) {
+        return Ok(false);
+    }
+    pause.detail = Some(detail.to_string());
+    let done = sqlx::query("UPDATE flow_runs SET pause = ? WHERE id = ? AND status = 'paused'")
+        .bind(json_of(&pause)?)
+        .bind(run_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// 给一条 `running` 的执行记上会话 id：`WHERE run_id = ? AND seq = ? AND status = 'running' AND session_id IS NULL`。
 /// 已经记过（同一个 id 也算）或执行已经结束 → `false`。调用方持清单锁；`false` 而会话是刚建出来的，调用方用 `Caller::flow(run_id)` 把它删掉。
 pub async fn flow_exec_set_session_on(

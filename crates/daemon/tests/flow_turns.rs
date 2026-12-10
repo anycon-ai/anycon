@@ -510,7 +510,8 @@ async fn retire_agent_shuts_the_process_down_and_the_next_send_resumes() {
     assert_eq!(f.td.ctx.sessions.retire_agent(a, false).await, RetireOutcome::Retired);
     assert_eq!(h.shutdowns.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(status(&mut f, a).await, SessionStatus::Idle, "retiring is not a state change");
-    assert_eq!(f.td.ctx.sessions.retire_agent(a, true).await, RetireOutcome::Skipped(RetireSkip::NoProcess));
+    // 进程已经摘掉了：再问回答那次关闭的结果（确认退出了），不说「没有进程」
+    assert_eq!(f.td.ctx.sessions.retire_agent(a, true).await, RetireOutcome::Retired);
     f.fsend(a, "second").await.unwrap();
     f.wait(a, "second turn done", |s| s.status == SessionStatus::Idle && s.usage.turns == 2).await;
     let spawns = f.td.fake.spawns.lock().unwrap().clone();

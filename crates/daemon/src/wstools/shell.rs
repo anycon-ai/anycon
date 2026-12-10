@@ -1,4 +1,4 @@
-//! `Shell`：在会话的工作目录里执行一条命令（docs/spec/daemon.md § 28.6）。
+//! `Shell`：在会话的工作目录里执行一条命令（docs/spec/daemon.md § 29.6）。
 //!
 //! - **用哪个 shell**（[`detect_shell`]）：Windows 上先找 `pwsh`（PowerShell 7），没有用 `powershell`（Windows PowerShell 5.1）；
 //!   别的系统先找 `bash`，没有用 `sh`。工具说明里写着实际用的是哪个。

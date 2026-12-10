@@ -14,7 +14,7 @@ pub enum DeviceKind {
     /// 另一个节点的 Twin（docs/spec/daemon.md § 27.1）：一个节点一个身份，只能经 `node.twin_link_code` 发出的短码配对，
     /// 被使用的节点按设备种类限制它能调的方法和收到的通知（§ 27.3）。
     Twin,
-    /// 项目节点 B 连接源节点 A 时使用的镜像设备身份（docs/spec/daemon.md § 28）。
+    /// 项目节点 B 连接源节点 A 时使用的镜像设备身份（docs/spec/daemon.md § 29）。
     Mirror,
     /// 这个版本不认识的种类（更新的客户端）。hub 在认证时拒绝它（`protocol`），daemon 配对时把它当作 `web` 存（同以前解析失败时的做法）。
     #[serde(other)]

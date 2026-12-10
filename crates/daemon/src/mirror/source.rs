@@ -71,7 +71,7 @@ pub struct SourceSpawn {
     pub tools: Vec<ToolSpec>,
 }
 
-/// § 28.3 的拒绝原因。
+/// § 29.3 的拒绝原因。
 #[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Refusal {
     /// agent 或模型不在范围内。

@@ -1,4 +1,4 @@
-//! `Glob`（按名字找文件）和 `Grep`（搜内容）（docs/spec/daemon.md § 28.6）。daemon 自己实现，不依赖机器上装了 `rg`。
+//! `Glob`（按名字找文件）和 `Grep`（搜内容）（docs/spec/daemon.md § 29.6）。daemon 自己实现，不依赖机器上装了 `rg`。
 //!
 //! 两个工具都从工作目录里的一个目录往下走，**不跟随符号链接**（链接本身不算文件，也不进链接指向的目录），所以走不出
 //! 工作目录；都不进 `.git`。`Grep` 另外遵守 `.gitignore`、`.git/info/exclude` 和 `.ignore`，跳过二进制文件；`Glob` 不看

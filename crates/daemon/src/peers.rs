@@ -49,7 +49,7 @@ const PAIR_CODE_TIMEOUT: Duration = Duration::from_secs(10);
 const TEMP_CONN_MAX_BEGINS: u32 = 3;
 const TEMP_CONN_MAX_AGE: Duration = Duration::from_secs(9 * 60);
 const FRESH_CONN_TIMEOUT: Duration = Duration::from_secs(15);
-/// Twin 和镜像的短码有效期（docs/spec/daemon.md § 27.2、§ 28.2）。
+/// Twin 和镜像的短码有效期（docs/spec/daemon.md § 27.2、§ 29.2）。
 const LINK_CODE_TTL: Duration = Duration::from_secs(10 * 60);
 /// hub 上的登记在到期前这么久就续一次。
 const LINK_CODE_REFRESH_MARGIN: Duration = Duration::from_secs(20);
@@ -939,7 +939,7 @@ impl Peers {
         let _ = self.notifier.set(Arc::downgrade(notifier));
     }
 
-    /// Twin 或镜像连接建立 / 吊销（docs/spec/daemon.md § 27.2、§ 28.2）：给所有在线的已配对设备发 `node.security_event`（Twin 设备自己收不到，
+    /// Twin 或镜像连接建立 / 吊销（docs/spec/daemon.md § 27.2、§ 29.2）：给所有在线的已配对设备发 `node.security_event`（Twin 设备自己收不到，
     /// 推送过滤会拦下），并发一次 `notify { security }`（60 秒内的多条合并）。审计由调用方记。
     pub(crate) fn link_security_event(
         &self,
@@ -1360,7 +1360,7 @@ impl Peers {
         Ok(NodeTwinLinkCodeResult { code: r.code, expires_ms: r.expires_at_ms })
     }
 
-    /// 开一次只接受镜像设备的短码配对（§ 28.2）。
+    /// 开一次只接受镜像设备的短码配对（§ 29.2）。
     pub async fn mirror_link_code(self: &Arc<Self>, caller: &Caller) -> Result<NodeMirrorLinkCodeResult, RpcError> {
         crate::mirror::link::human(caller)?;
         self.check_mirror_source()?;

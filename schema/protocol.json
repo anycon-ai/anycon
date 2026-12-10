@@ -1639,7 +1639,7 @@
         },
         {
           "const": "mirror",
-          "description": "项目节点 B 连接源节点 A 时使用的镜像设备身份（docs/spec/daemon.md § 28）。",
+          "description": "项目节点 B 连接源节点 A 时使用的镜像设备身份（docs/spec/daemon.md § 29）。",
           "type": "string"
         },
         {

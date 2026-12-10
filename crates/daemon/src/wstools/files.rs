@@ -1,4 +1,4 @@
-//! `Read`、`Write`、`Edit`（docs/spec/daemon.md § 28.6）。
+//! `Read`、`Write`、`Edit`（docs/spec/daemon.md § 29.6）。
 //!
 //! **读**：路径先解析成工作目录里的规范路径（[`super::paths::existing`]），再经 `fsopen::open_file_in` 打开——从工作目录起
 //! 逐级不跟随符号链接，所以解析之后才被换成链接的那一级读不到外面。

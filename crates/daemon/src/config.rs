@@ -498,7 +498,7 @@ impl Default for TwinConfig {
     }
 }
 
-/// 镜像的两个独立开关（§ 28.2）。热加载；远程重新打开要主人确认。
+/// 镜像的两个独立开关（§ 29.2）。热加载；远程重新打开要主人确认。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MirrorConfig {

@@ -1,5 +1,5 @@
 //! 工作区工具：镜像 agent 的文件工具和命令工具，由项目所在的节点在会话的工作目录里执行
-//! （docs/spec/daemon.md § 28.6，[ADR-79](../../../../docs/decisions.md)）。
+//! （docs/spec/daemon.md § 29.6，[ADR-79](../../../../docs/decisions.md)）。
 //!
 //! agent 进程在别的节点上，它那边的内置文件工具和命令工具是关着的；模型调的是这里的六个工具，名字和参数照
 //! Claude Code 的内置工具：

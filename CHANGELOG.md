@@ -6,8 +6,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- Daemon flow runs ([ADR-79](docs/spec/daemon.md#28-流程)): save a definition or start from the built-in plan, build and review template. Agent steps run in a shared worktree with checkpoint commits and can pass declared outputs to later steps. Through RPC, you can pause, resume, cancel, approve or stop gates, or take over by sending a message to the current session. Timed usage limits resume in the same session. Nodes advertise `capabilities.flow`. Flow entry points for the CLI, SDK and Web UI will follow. **Upgrade the hub before the nodes** for `flow_waiting` pushes. Online clients still receive run changes through an older hub.
+- Daemon flow runs ([ADR-79](docs/spec/daemon.md#28-流程)): save a definition or start from the built-in plan, build and review template. Agent steps run in a shared worktree with checkpoint commits and can pass declared outputs to later steps. Through RPC, you can pause, resume, cancel, approve or stop gates, or take over by sending a message to the current session. Timed usage limits resume in the same session. Nodes advertise `capabilities.flow`. Flow entry points for the CLI and Web UI will follow. **Upgrade the hub before the nodes** for `flow_waiting` pushes. Online clients still receive run changes through an older hub.
 - A new notification category, "A flow is waiting for you", for flow runs that need a person (a gate waiting for an answer, or a run paused for a reason that needs attention). The hub and the Web UI now know it: push is on by default and it is never emailed. Its row in the notification settings is shown once a paired node supports flows. The push adds only the category and an opaque item id (`todo_<id>`) to what the hub sees, so the flow name, step and reason are not in it. The item history in the Web UI now also draws the flow events (started, waiting, resumed, finished).
+
+- TypeScript SDK clients can use `node.flows` to manage definitions, runs, gates, and settings, and subscribe to definition, run, and execution updates. Clients can show flow controls based on `node.info().capabilities.flow`.
+
+### Fixed
+
+- Daemon Git writes disable hooks on disk and configuration-defined hooks found during preflight. If the hook list cannot be read completely, the daemon stops the write.
 
 ## [0.5.3] - 2026-12-06
 

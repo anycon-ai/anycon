@@ -218,6 +218,28 @@ const status = await used.twin.get({ requester: deviceId })
 
 `twin.peerStatus()` is what a twin device itself calls on B (name, open projects, what is left); other callers get `forbidden`. A refused link carries `data.reason`: `accept_links_off`, `different_hub`, `code_expired` or `node_mismatch`. A node reports `node.info.twin_accept_links`; clients should only offer a node as a target when it has `capabilities.twin` and that is `true`. To-do history may contain `remote_dispatched` and `remote_result`, and decisions `node` and the skip reasons `remote_unavailable` / `remote_refused`; treat unknown values as unknown.
 
+## Flows (ADR-79)
+
+`node.flows` wraps the flow RPCs for saved definitions, runs, gates, and node settings. Show flow controls only when `(await node.info()).capabilities.flow === true`. An older node returns an `unsupported` RPC error. [Daemon flow RPCs](../../docs/spec/daemon.md#2812-rpc)
+
+```ts
+if ((await node.info()).capabilities.flow === true) {
+  node.on('flow_changed', ({ id, deleted }) => console.log(id, deleted))
+  node.on('flow_run_changed', ({ run }) => console.log(run.id, run.status))
+  node.on('flow_run_exec', ({ run_id, exec }) => console.log(run_id, exec.seq))
+
+  const { flows } = await node.flows.list()
+  const template = flows[0]
+  if (template) {
+    const { run } = await node.flows.start({ flow_id: template.id, todo_id: todo.id })
+    const { execs } = await node.flows.runGet({ id: run.id })
+    console.log(execs.length)
+  }
+}
+```
+
+Use `get(id)`, `validate(params)`, `put(params)`, and `delete(id)` to manage definitions. Use `runs(params?)` to list runs, `runPause(id)`, `runResume(params)`, and `runCancel(id)` to control them, and `gateAnswer(params)` to answer a gate. `configGet()` and `configSet(params)` read and update the node's flow settings. Parameters and results keep their protocol shape. Page through runs with `before_ms` and execution records with `after_seq`. Each `flow_run_exec` event replaces the record at `(run_id, exec.seq)`.
+
 ## Rules (ADR-54)
 
 Each node keeps a list of your rules, short instructions such as "write the failing test first". The active ones are written into the system prompt of the sessions a to-do is dispatched to (see [docs/spec/daemon.md § 23](../../docs/spec/daemon.md#23-决策档案)). Rules never change permissions. `node.rules` is a thin wrapper over `rule.*`; a node reports support in `(await node.info()).capabilities.rules`, and an older node answers with `RpcError('unsupported')`. The SDK does no offline caching or replay.

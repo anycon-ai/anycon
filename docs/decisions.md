@@ -503,7 +503,7 @@ ADR-1 拆成两层来看：
 - daemon 自己 push、调 forge API 建 PR：凭证、PR 文本、多 forge 都要 daemon 管
 - 终端面板：和 Claude 桌面版体验差得最明显的一处，但它是安全边界（见上）
 
-**已知限制**：daemon 运行 git / gh 时（包括 Web 在 turn 结束后自动刷新的状态和改动，不只是用户明确操作时）会读仓库自己的配置，仓库配置里定义的外部命令——clean / smudge filter、merge driver、`core.sshCommand` / `core.askPass` / credential helper、`remote.*.uploadpack`——会被执行（`core.fsmonitor`、hooks、外部 diff / textconv、合并提交的签名已关）。和 `workspace.list` 的 clean filter 限制同类。另外，worktree 模式没有扩大、但也没有消除「agent 改仓库元数据」这条面：agent 能改的 cwd 里有 worktree 的 `.git` 指针文件（「当前目录」模式下是整个 `.git/`），改了它可以让用户之后在这个目录里跑的 git 读到 agent 写的配置；daemon 在 worktree 里跑 git 或动手前都按语义核对 `.git` 指针仍指向它自己的管理目录（变了按 `missing` 处理，提示 `git worktree repair`），但这是纵深防御，不是隔离（见 SECURITY.md「不是沙箱」）。
+**已知限制**：daemon 运行 git / gh 时（包括 Web 在 turn 结束后自动刷新的状态和改动，不只是用户明确操作时）会读仓库自己的配置，仓库配置里定义的外部命令——clean / smudge filter、merge driver、`core.sshCommand` / `core.askPass` / credential helper、`remote.*.uploadpack`——会被执行（`core.fsmonitor`、目录里的 hook、外部 diff / textconv、合并提交的签名已关。写操作先列出并禁用当前配置里的 hook，读不到完整列表则不执行，见 [spec/daemon.md § 10.1](spec/daemon.md#101-每会话-worktree)）。和 `workspace.list` 的 clean filter 限制同类。另外，worktree 模式没有扩大、但也没有消除「agent 改仓库元数据」这条面：agent 能改的 cwd 里有 worktree 的 `.git` 指针文件（「当前目录」模式下是整个 `.git/`），改了它可以让用户之后在这个目录里跑的 git 读到 agent 写的配置；daemon 在 worktree 里跑 git 或动手前都按语义核对 `.git` 指针仍指向它自己的管理目录（变了按 `missing` 处理，提示 `git worktree repair`），但这是纵深防御，不是隔离（见 SECURITY.md「不是沙箱」）。
 
 **部分修订**：ADR-1（「不做 diff、PR、worktree 编排」改为本条的范围）、ADR-33（关联目录里 anycon 自己的 worktree 例外，见第 10 条）。
 

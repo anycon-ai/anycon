@@ -11,6 +11,7 @@
 //! `-c core.hooksPath=<这次调用新建的空目录>`、`-c gc.auto=0`、`-c maintenance.auto=false`：
 //! [`crate::gitops::Git`] 已经给每条命令加了 `core.hooksPath=/dev/null`，这里再给一个在所有平台上都可靠的空目录
 //! （`--no-verify` 挡不住 `post-commit`、`reference-transaction` 这类 hook），也不让 `commit` 在后台留下 `git gc`。
+//! 配置里定义的 hook 由 `gitops` 在写操作前列出并关闭（docs/spec/daemon.md § 10.1）。
 //! 空目录用 `tempfile::tempdir()` 现建现删，不用 `/tmp` 下固定的路径（别的本机用户能往那里放 hook）。
 //!
 //! 错误只有两类（[`RunGitErrorKind`]）：`Worktree` → 运行暂停 `worktree`；`State` → 运行暂停 `git_state`。
@@ -401,7 +402,11 @@ fn state(detail: &str) -> RunGitError {
 }
 
 fn map_git_error(e: GitError) -> RunGitError {
-    state(if e.is_timeout() { "git timed out" } else { "git could not be run" })
+    state(match e {
+        GitError::Timeout { .. } => "git timed out",
+        GitError::ConfiguredHooks => "the configured git hooks could not be listed",
+        GitError::Spawn { .. } => "git could not be run",
+    })
 }
 
 /// 一次调用在哪里跑，以及要从 git 输出里抹掉哪些目录。
@@ -498,29 +503,7 @@ fn copy_index(src: &Path, dst: &Path) -> std::io::Result<()> {
     to.set_modified(modified)
 }
 
-/// 配置里定义的 hook 的名字（`hook.<名字>.command`）。`core.hooksPath` 和 `--no-verify` 管不到它们。
-async fn configured_hooks(git: &Git, sc: Sc<'_>) -> Result<Vec<String>, RunGitError> {
-    let out = run(git, sc, &["config", "--name-only", "--get-regexp", r"^hook\..*\.command$"], &[]).await?;
-    match out.code {
-        Some(0) => {}
-        Some(1) => return Ok(Vec::new()),
-        _ => ensure_success(git, &out, sc).await?,
-    }
-    // 名字必须原样带回去：不是 UTF-8、或者输出被截断，就没法可靠地关掉它们，宁可不提交
-    let text = match std::str::from_utf8(&out.stdout) {
-        Ok(t) if !out.truncated => t.trim(),
-        _ => return Err(state("the configured git hooks could not be listed")),
-    };
-    let mut names: Vec<String> =
-        text.lines().filter_map(|l| l.strip_prefix("hook.")?.strip_suffix(".command")).map(str::to_string).collect();
-    names.sort();
-    names.dedup();
-    Ok(names)
-}
-
-/// 会改东西的命令：前面加 `-c core.hooksPath=<新建的空目录>` 等（见模块说明），并且把配置里的 hook 逐个关掉
-/// （`hook.<名字>.enabled=false`，经 `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` 传：名字里带 `=` 也不会解析错）。
-/// 退出码非 0 → `State`。
+/// 会改东西的命令带空的 hook 目录并关掉自动维护（见模块说明）。退出码非 0 → `State`。
 async fn mutate(
     git: &Git,
     sc: Sc<'_>,
@@ -530,20 +513,11 @@ async fn mutate(
 ) -> Result<GitOut, RunGitError> {
     let hooks = tempfile::tempdir().map_err(|_| state("could not create a temporary directory"))?;
     let hooks_cfg = format!("core.hooksPath={}", hooks.path().to_string_lossy());
-    let names = configured_hooks(git, sc).await?;
     let mut cmd = git
         .at(sc.dir)
         .args(["-c", hooks_cfg.as_str(), "-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(args)
-        .timeout(timeout)
-        // 守护进程环境里带来的 `-c` 式配置不进来（`GIT_CONFIG_COUNT` 下面总是重新设）
-        .env("GIT_CONFIG_PARAMETERS", "")
-        .env("GIT_CONFIG_COUNT", &names.len().to_string());
-    for (i, n) in names.iter().enumerate() {
-        cmd = cmd
-            .env(&format!("GIT_CONFIG_KEY_{i}"), &format!("hook.{n}.enabled"))
-            .env(&format!("GIT_CONFIG_VALUE_{i}"), "false");
-    }
+        .timeout(timeout);
     for (k, v) in env {
         cmd = cmd.env(k, v);
     }

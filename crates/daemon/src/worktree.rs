@@ -937,7 +937,9 @@ impl WorktreeMgr {
         if branch_existed && !reuse_branch {
             return Err(format!("branch {} already exists", wt.branch));
         }
-        let mut args: Vec<&str> = vec!["worktree", "add"];
+        // 新 worktree 的分支和 gitdir 可以选中另一份 includeIf 配置（docs/spec/daemon.md § 10.1）。
+        // 先登记，再从新 worktree 中检查配置并写入文件。
+        let mut args: Vec<&str> = vec!["worktree", "add", "--no-checkout"];
         if reuse_branch {
             args.extend([abs_str.as_str(), wt.branch.as_str()]);
         } else {
@@ -952,6 +954,27 @@ impl WorktreeMgr {
         match added {
             Err(e) => return fail(format!("git worktree add: {e}")).await,
             Ok(o) if !o.success() => return fail(format!("git worktree add failed: {}", o.failure_text(1500))).await,
+            Ok(_) => {}
+        }
+        if !matches!(inspect(project_dir, &wt.rel_path), WtCheck::Ok { .. }) {
+            return fail("the worktree directory is not usable after registration".into()).await;
+        }
+        let Some(git_pointer) = read_git_pointer(project_dir, &abs) else {
+            return fail("the .git file inside the new worktree is missing or unreadable".into()).await;
+        };
+        let reset = self
+            .git
+            .at(&abs)
+            .env("GIT_WORK_TREE", &abs_str)
+            .args(["reset", "--hard", "--no-recurse-submodules"])
+            .timeout(ADD_TIMEOUT)
+            .run()
+            .await;
+        match reset {
+            Err(e) => return fail(format!("git could not check out the new worktree: {e}")).await,
+            Ok(o) if !o.success() => {
+                return fail(format!("git could not check out the new worktree: {}", o.failure_text(1500))).await;
+            }
             Ok(_) => {}
         }
         #[cfg(any(test, feature = "testing"))]
@@ -971,13 +994,15 @@ impl WorktreeMgr {
             WtCheck::Replaced(why) => return fail(format!("the worktree directory is not usable: {why}")).await,
             WtCheck::PointerChanged => return fail("the worktree directory is not usable".into()).await,
         };
+        if pointer_matches(&git_pointer, project_dir, &abs) != Some(true) {
+            return fail("the .git file inside the new worktree changed during checkout".into()).await;
+        }
         // 重建也复制 `.worktreeinclude`（被忽略的 `.env` 之类不算未提交，`auto` 归档会把干净的 worktree 连它们一起删掉）
         let cfg = self.config.get();
         let (copied, note) = self
             .copy_includes(project_dir, &abs, cfg.worktree.include_max_files, cfg.worktree_include_max_bytes())
             .await;
-        let git_pointer = read_git_pointer(project_dir, &abs);
-        Ok(Created { identity, git_pointer, copied, note })
+        Ok(Created { identity, git_pointer: Some(git_pointer), copied, note })
     }
 
     /// 复制 `.worktreeinclude` 列出的未跟踪文件（`git ls-files -z --others --ignored --exclude-from=<文件>`，在项目目录跑）。

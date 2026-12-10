@@ -187,6 +187,28 @@ const status = await used.twin.get({ requester: deviceId })
 
 `twin.peerStatus()` 由 Twin 设备自己在 B 上调用（名称、开放的项目、剩余名额），别的调用方得到 `forbidden`。建立失败时 `data.reason` 是 `accept_links_off`、`different_hub`、`code_expired` 或 `node_mismatch`。节点用 `node.info.twin_accept_links` 报告是否接受；客户端只在节点有 `capabilities.twin` 并且它为 `true` 时把它列为可用的目标。清单的「经过」里可能出现 `remote_dispatched` 和 `remote_result`，分拣的决定带 `node` 和新的跳过原因 `remote_unavailable` / `remote_refused`；不认识的值按未知处理。
 
+## 流程（ADR-79）
+
+`node.flows` 封装流程定义、运行、gate 和节点设置的 RPC。客户端只在 `(await node.info()).capabilities.flow === true` 时显示流程入口。旧节点返回 `unsupported`。见 [daemon.md § 28.12](../../docs/spec/daemon.md#2812-rpc)。
+
+```ts
+if ((await node.info()).capabilities.flow === true) {
+  node.on('flow_changed', ({ id, deleted }) => console.log(id, deleted))
+  node.on('flow_run_changed', ({ run }) => console.log(run.id, run.status))
+  node.on('flow_run_exec', ({ run_id, exec }) => console.log(run_id, exec.seq))
+
+  const { flows } = await node.flows.list()
+  const template = flows[0]
+  if (template) {
+    const { run } = await node.flows.start({ flow_id: template.id, todo_id: todo.id })
+    const { execs } = await node.flows.runGet({ id: run.id })
+    console.log(execs.length)
+  }
+}
+```
+
+用 `get(id)`、`validate(params)`、`put(params)` 和 `delete(id)` 管理定义。用 `runs(params?)` 列出运行，用 `runPause(id)`、`runResume(params)`、`runCancel(id)` 控制运行，用 `gateAnswer(params)` 答复 gate。用 `configGet()` 和 `configSet(params)` 读写节点的流程设置。参数和结果保留协议字段。用 `before_ms` 翻运行列表，用 `after_seq` 翻执行记录。`flow_run_exec` 按 `(run_id, exec.seq)` 整条替换执行记录。
+
 ## 规则（ADR-54）
 
 每个节点有一份你的规则，一两句话的做法，比如「先写失败的测试再改实现」。生效的规则会写进清单派发出去的会话的系统提示（见 [docs/spec/daemon.md § 23](../../docs/spec/daemon.md#23-决策档案)）。规则不改任何权限。`node.rules` 是 `rule.*` 的薄封装；节点是否支持看 `(await node.info()).capabilities.rules`，旧节点回 `RpcError('unsupported')`。SDK 不做离线缓存，也不重放。

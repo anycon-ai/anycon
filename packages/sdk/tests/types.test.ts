@@ -51,6 +51,7 @@ import type {
   UploadImageOptions,
   LinkBlock as SdkLinkBlock,
   Node,
+  NodeEvents,
   Session,
   SessionWorktree as SdkSessionWorktree,
   WorktreeDisposal as SdkWorktreeDisposal,
@@ -118,6 +119,31 @@ export type SdkParams = [
   >,
   Expect<Equal<CreateSessionParams['workspace'], SessionWorkspace | undefined>>,
   Expect<Equal<CreateSessionParams['prompt'], string | undefined>>,
+]
+
+// 流程的返回值和事件体沿用协议的生成类型（docs/spec/sdk.md § 3.4）。
+export type FlowSdkTypes = [
+  Expect<Equal<Resolved<Node['flows']['list']>, RequestMethods['flow.list']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['get']>, RequestMethods['flow.get']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['validate']>, RequestMethods['flow.validate']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['put']>, RequestMethods['flow.put']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['delete']>, RequestMethods['flow.delete']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['start']>, RequestMethods['flow.start']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['runs']>, RequestMethods['flow.runs']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['runGet']>, RequestMethods['flow.run_get']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['runPause']>, RequestMethods['flow.run_pause']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['runResume']>, RequestMethods['flow.run_resume']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['runCancel']>, RequestMethods['flow.run_cancel']['result']>>,
+  Expect<
+    Equal<Resolved<Node['flows']['gateAnswer']>, RequestMethods['flow.gate_answer']['result']>
+  >,
+  Expect<Equal<Resolved<Node['flows']['configGet']>, RequestMethods['flow.config_get']['result']>>,
+  Expect<Equal<Resolved<Node['flows']['configSet']>, RequestMethods['flow.config_set']['result']>>,
+  Expect<Equal<NodeEvents['flow_changed'], [NotificationMethods['flow.changed']['params']]>>,
+  Expect<
+    Equal<NodeEvents['flow_run_changed'], [NotificationMethods['flow.run_changed']['params']]>
+  >,
+  Expect<Equal<NodeEvents['flow_run_exec'], [NotificationMethods['flow.run_exec']['params']]>>,
 ]
 
 // 关联目录的「不能关联的原因」：LinkBlock 是五个字面量的联合；`blocked` 在条目和浏览结果上都是可选的

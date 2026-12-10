@@ -7,6 +7,7 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -566,6 +567,116 @@ async fn repository_hooks_are_not_executed_by_the_daemons_git() {
     let s2 = f.ready("hooks again").await;
     assert!(f.dir_of(&s2).join("README.md").is_file());
     assert!(!marker.exists(), "no repository hook may run when the daemon merges or creates a worktree");
+    f.td.shutdown().await;
+}
+
+fn configured_hook_marker(f: &Fx, event: &str) -> PathBuf {
+    let marker = f.td.dir.path().join("CONFIG-HOOK-RAN");
+    // PATH 只有测试用的 git 和 gh。用 shell 内建重定向，名字带 `=` 以验证配置键按原样禁用。
+    let path = marker.to_str().unwrap().replace('\'', "'\\''");
+    f.td.git(&f.repo, &["config", "hook.anycon=test.command", &format!(": > '{path}'")]);
+    f.td.git(&f.repo, &["config", "hook.anycon=test.event", event]);
+    marker
+}
+
+fn clear_hook_marker(marker: &Path, event: &str) -> bool {
+    match std::fs::remove_file(marker) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipped: this git does not run config-based {event} hooks");
+            false
+        }
+        Err(e) => panic!("failed to clear the hook marker: {e}"),
+    }
+}
+
+#[tokio::test]
+async fn worktree_creation_disables_configured_post_checkout_hook() {
+    let mut f = Fx::new().await;
+    let marker = configured_hook_marker(&f, "post-checkout");
+    let control = f.td.dir.path().join("control");
+    f.td.git(&f.repo, &["worktree", "add", "--detach", control.to_str().unwrap(), "HEAD"]);
+    if clear_hook_marker(&marker, "post-checkout") {
+        let s = f.ready("no checkout hook").await;
+        assert!(f.dir_of(&s).join("README.md").is_file());
+        assert!(!marker.exists(), "the configured post-checkout hook ran");
+    }
+    f.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn worktree_checkout_disables_hooks_configured_for_the_new_branch() {
+    let mut f = Fx::new().await;
+    let marker = f.td.dir.path().join("INDEX-HOOK-RAN");
+    let config = f.td.dir.path().join("conditional.gitconfig");
+    let path = marker.to_str().unwrap().replace('\'', "'\\''");
+    f.td.git(&f.repo, &["config", "--file", config.to_str().unwrap(), "hook.test.command", &format!(": > '{path}'")]);
+    f.td.git(&f.repo, &["config", "--file", config.to_str().unwrap(), "hook.test.event", "post-index-change"]);
+    f.td.git(&f.repo, &["config", "includeIf.onbranch:anycon/**.path", config.to_str().unwrap()]);
+    let control = f.td.dir.path().join("control");
+    f.td.git(&f.repo, &["worktree", "add", "-b", "anycon/control", control.to_str().unwrap(), "HEAD"]);
+    if clear_hook_marker(&marker, "post-index-change") {
+        let s = f.ready("no index hook").await;
+        assert!(f.dir_of(&s).join("README.md").is_file());
+        assert!(!marker.exists(), "the branch-specific post-index-change hook ran");
+    }
+    f.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn sync_base_disables_configured_post_merge_hook() {
+    let mut f = Fx::new().await;
+    let s = f.ready("no merge hook").await;
+    let dir = f.dir_of(&s);
+    f.td.commit_file(&f.repo, "base.txt", "base", "base advanced");
+    f.td.commit_file(&dir, "branch.txt", "branch", "branch advanced");
+    let control = f.td.dir.path().join("control");
+    let tip = f.td.git(&dir, &["rev-parse", "HEAD"]);
+    f.td.git(&f.repo, &["worktree", "add", "-b", "control", control.to_str().unwrap(), &tip]);
+    let marker = configured_hook_marker(&f, "post-merge");
+    f.td.git(&control, &["merge", "--no-edit", "main"]);
+    if clear_hook_marker(&marker, "post-merge") {
+        let r = sync(&mut f, &s.id, false).await.unwrap();
+        assert_eq!(r.outcome, SyncOutcome::Merged);
+        assert!(dir.join("base.txt").is_file());
+        assert!(!marker.exists(), "the configured post-merge hook ran");
+    }
+    f.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn branch_deletion_disables_configured_reference_transaction_hook() {
+    let mut f = Fx::new().await;
+    let s = f.ready("no reference hook").await;
+    let branch = &s.worktree.as_ref().unwrap().branch;
+    f.td.git(&f.repo, &["branch", "control"]);
+    let marker = configured_hook_marker(&f, "reference-transaction");
+    f.td.git(&f.repo, &["branch", "-D", "control"]);
+    if clear_hook_marker(&marker, "reference-transaction") {
+        f.call::<Empty>(
+            methods::SESSION_DELETE,
+            json!({ "session_id": s.id, "worktree": "remove", "delete_branch": true }),
+        )
+        .await
+        .unwrap();
+        let full_ref = format!("refs/heads/{branch}");
+        let remaining = f.td.git(&f.repo, &["for-each-ref", "--format=%(refname)", &full_ref]);
+        assert!(remaining.is_empty(), "the worktree branch was not deleted");
+        assert!(!marker.exists(), "the configured reference-transaction hook ran");
+    }
+    f.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn worktree_creation_stops_if_configured_hooks_cannot_be_listed() {
+    let mut f = Fx::new().await;
+    f.td.fail_git(&["*config*--get-regexp*"]);
+    let s = f.create_wt("listing hooks failed").await;
+    f.wait_wt_state(&s.id, WorktreeState::Failed).await;
+    let worktree = s.worktree.unwrap();
+    assert!(!f.repo.join(worktree.path).exists());
+    let full_ref = format!("refs/heads/{}", worktree.branch);
+    assert!(f.td.git(&f.repo, &["for-each-ref", "--format=%(refname)", &full_ref]).is_empty());
     f.td.shutdown().await;
 }
 

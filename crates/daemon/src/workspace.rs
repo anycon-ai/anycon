@@ -40,6 +40,7 @@ use tokio::sync::{oneshot, watch};
 use crate::clients::Clients;
 use crate::config::ConfigStore;
 use crate::fsopen::OpenError;
+use crate::gitops;
 use crate::linkrules::{
     check_path_text, deny_table_with, expand_with_home, fold_path, lexical_clean, name_key, nfc, permission_message,
     tcc_table, LinkCtx, LinkRoots, LinkedProblem, PathAliases,
@@ -1342,7 +1343,7 @@ impl Workspace {
             self.claim_dir(&p, name)?;
         }
         if git_init {
-            match run_git(&self.env, &["init", "-q"], Some(&p), Duration::from_secs(15)).await {
+            match run_git(&self.env, &["init", "-q"], &p, Duration::from_secs(15)).await {
                 Ok(o) if o.status.success() => {}
                 Ok(o) => {
                     let _ = std::fs::remove_dir_all(&p);
@@ -1636,27 +1637,35 @@ impl Workspace {
         dest: &Path,
         mut cancel: oneshot::Receiver<()>,
     ) -> Result<(), String> {
-        let mut cmd = Command::new(crate::gitops::command_program("git", &self.env));
-        cmd.args([
-            "-c",
-            "protocol.ext.allow=never",
-            "-c",
-            "protocol.file.allow=never",
-            "clone",
-            "--progress",
-            "--",
-            url,
-        ])
-        .arg(dest)
-        .env_clear()
-        .envs(self.env.iter().filter(|(k, _)| crate::gitops::git_env_kept(k)))
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", ":")
-        .env("GIT_PAGER", "cat")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        let mut cmd = Command::new(gitops::command_program("git", &self.env));
+        cmd.args(GIT_SAFE_CONFIG)
+            .args([
+                "-c",
+                "protocol.ext.allow=never",
+                "-c",
+                "protocol.file.allow=never",
+                "clone",
+                "--progress",
+                "--",
+                url,
+            ])
+            .arg(dest)
+            .current_dir(dest)
+            .env_clear()
+            .envs(self.env.iter().filter(|(k, _)| gitops::git_env_kept(k)))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", ":")
+            .env("GIT_PAGER", "cat")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        tokio::select! {
+            _ = &mut cancel => return Err("cancelled".into()),
+            result = gitops::disable_configured_hooks(&mut cmd, &self.env, dest, GIT_HARD_TIMEOUT) => {
+                result.map_err(|e| e.to_string())?;
+            }
+        }
         let mut child = cmd.spawn().map_err(|e| format!("failed to run git: {e}"))?;
         let mut stderr = child.stderr.take().ok_or("no stderr")?;
         let mut buf = [0u8; 4096];
@@ -2078,7 +2087,7 @@ fn parse_progress_line(line: &str) -> Option<(String, Option<f32>)> {
     None
 }
 
-/// daemon 自己跑的每一条 `git` 都带的 `-c`：不执行仓库自己配置的 `core.fsmonitor`，也不跑它的 hook。
+/// daemon 自己跑的每一条 `git` 都带的 `-c`：关闭 `core.fsmonitor` 和目录里的 hook（daemon.md § 10）。
 /// 关联功能让 `~` 下任何目录（比如解压出来的仓库）都能被选成项目，`workspace.list` 会在里面跑 `git status`。
 /// clean filter 没法通配关闭，是已知限制（daemon.md § 10）。
 pub const GIT_SAFE_CONFIG: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
@@ -2091,21 +2100,22 @@ pub fn git_invocation(args: &[&str]) -> Vec<String> {
 async fn run_git(
     env: &HashMap<String, String>,
     args: &[&str],
-    cwd: Option<&Path>,
+    cwd: &Path,
     timeout: Duration,
 ) -> std::io::Result<std::process::Output> {
-    let mut cmd = Command::new(crate::gitops::command_program("git", env));
+    let mut cmd = Command::new(gitops::command_program("git", env));
     cmd.args(git_invocation(args))
         .env_clear()
-        .envs(env.iter().filter(|(k, _)| crate::gitops::git_env_kept(k)))
+        .envs(env.iter().filter(|(k, _)| gitops::git_env_kept(k)))
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", ":")
         .env("GIT_PAGER", "cat")
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .kill_on_drop(true);
-    if let Some(c) = cwd {
-        cmd.current_dir(c);
+    if gitops::git_needs_hook_guard(args) {
+        gitops::disable_configured_hooks(&mut cmd, env, cwd, timeout).await.map_err(std::io::Error::other)?;
     }
     let child = cmd.output();
     match tokio::time::timeout(timeout, child).await {
@@ -2118,8 +2128,8 @@ async fn run_git(
 /// 子目录——并且 `git rev-parse --verify HEAD` 成功（至少有一个提交）。每次现算，不走缓存（建 worktree 前的同步校验用它）。
 pub async fn worktree_ready_fresh(env: &HashMap<String, String>, path: &Path) -> bool {
     let (top, head) = tokio::join!(
-        run_git(env, &["rev-parse", "--show-toplevel"], Some(path), GIT_HARD_TIMEOUT),
-        run_git(env, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], Some(path), GIT_HARD_TIMEOUT),
+        run_git(env, &["rev-parse", "--show-toplevel"], path, GIT_HARD_TIMEOUT),
+        run_git(env, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], path, GIT_HARD_TIMEOUT),
     );
     let head_ok = matches!(&head, Ok(o) if o.status.success());
     let Ok(top) = top else { return false };
@@ -2138,9 +2148,9 @@ async fn git_meta_fresh(env: &HashMap<String, String>, path: &Path) -> Option<Gi
         return None;
     }
     let (branch, status, remote, worktree_ready) = tokio::join!(
-        run_git(env, &["symbolic-ref", "--short", "-q", "HEAD"], Some(path), GIT_HARD_TIMEOUT),
-        run_git(env, &["status", "--porcelain"], Some(path), GIT_HARD_TIMEOUT),
-        run_git(env, &["config", "--get", "remote.origin.url"], Some(path), GIT_HARD_TIMEOUT),
+        run_git(env, &["symbolic-ref", "--short", "-q", "HEAD"], path, GIT_HARD_TIMEOUT),
+        run_git(env, &["status", "--porcelain"], path, GIT_HARD_TIMEOUT),
+        run_git(env, &["config", "--get", "remote.origin.url"], path, GIT_HARD_TIMEOUT),
         worktree_ready_fresh(env, path),
     );
     let branch = match branch {
@@ -2149,7 +2159,7 @@ async fn git_meta_fresh(env: &HashMap<String, String>, path: &Path) -> Option<Gi
         }
         _ => {
             // 游离 HEAD：给短 hash
-            match run_git(env, &["rev-parse", "--short", "HEAD"], Some(path), GIT_HARD_TIMEOUT).await {
+            match run_git(env, &["rev-parse", "--short", "HEAD"], path, GIT_HARD_TIMEOUT).await {
                 Ok(o) if o.status.success() => {
                     Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
                 }

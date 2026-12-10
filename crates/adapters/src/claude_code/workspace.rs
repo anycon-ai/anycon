@@ -43,7 +43,9 @@ pub(super) fn launch(
     let context = &workspace.context;
     let instructions = format!(
         "The project is on another machine. Read and write files and run commands only with the {TOOL_PREFIX}* tools. \
-         Paths refer to that machine. There are no project files on this machine."
+         Paths refer to that machine: use paths relative to the project's working directory there, or absolute paths \
+         on that machine. The working directory of this local process is an empty scratch directory that has nothing \
+         to do with the project; never use it in a path. There are no project files on this machine."
     );
     let prompt = [
         Some(instructions.as_str()),

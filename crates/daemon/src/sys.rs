@@ -12,8 +12,22 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(test, feature = "testing"))]
+static TEST_CLI: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 测试用：直接指定 CLI 的位置。Cargo 放测试二进制的目录布局随版本变（新版本不在 `deps/` 下），
+/// 集成测试把编译期拿到的 `CARGO_BIN_EXE_anycon` 交进来，不靠目录猜。
+#[cfg(any(test, feature = "testing"))]
+pub fn set_anycon_executable_for_tests(path: PathBuf) {
+    let _ = TEST_CLI.set(path);
+}
+
 /// 找本进程对应的 CLI。测试二进制在同一个 Cargo 构建目录下的 deps 中。
 pub(crate) fn anycon_executable() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "testing"))]
+    if let Some(path) = TEST_CLI.get() {
+        return Some(path.clone());
+    }
     anycon_alongside(&std::env::current_exe().ok()?)
 }
 

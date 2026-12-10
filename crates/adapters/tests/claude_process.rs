@@ -2070,7 +2070,7 @@ fn assert_prompt(fx: &Harness, instructions: &str) -> std::path::PathBuf {
     );
     assert!(same_path(path.parent().unwrap(), &fx.project));
     let prompt = format!(
-        "The project is on another machine. Read and write files and run commands only with the mcp__anycon_workspace__* tools. Paths refer to that machine. There are no project files on this machine.\n\nRemote environment\n\n{instructions}\n\nExtra instructions"
+        "The project is on another machine. Read and write files and run commands only with the mcp__anycon_workspace__* tools. Paths refer to that machine: use paths relative to the project's working directory there, or absolute paths on that machine. The working directory of this local process is an empty scratch directory that has nothing to do with the project; never use it in a path. There are no project files on this machine.\n\nRemote environment\n\n{instructions}\n\nExtra instructions"
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), prompt);
     #[cfg(unix)]

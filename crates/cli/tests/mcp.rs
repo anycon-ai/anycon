@@ -641,6 +641,7 @@ async fn start_workspace_fake_claude(
     use anycon_daemon::testutil::TestDaemon;
     use anycon_protocol::{methods::*, AgentStatus, MirrorStatus};
 
+    anycon_daemon::sys::set_anycon_executable_for_tests(env!("CARGO_BIN_EXE_anycon").into());
     let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapters/tests/bin/fake-claude").canonicalize().unwrap();
     let decoy = script.with_file_name("wrong-turn.jsonl");
     std::fs::write(&decoy, "").unwrap();
@@ -882,6 +883,7 @@ async fn real_claude_reads_a_remote_file_through_the_anycon_workspace_server() {
         eprintln!("Skipping real workspace MCP test: CARGO_BIN_EXE_anycon is missing");
         return;
     }
+    anycon_daemon::sys::set_anycon_executable_for_tests(BIN.into());
 
     // 这里使用已登录的 CLI。测试用 B 通过镜像 RPC 回应真实 workspace-mcp 进程。
     const WAIT: Duration = Duration::from_secs(120);

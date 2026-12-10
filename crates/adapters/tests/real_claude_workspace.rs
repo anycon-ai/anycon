@@ -290,7 +290,9 @@ async fn real_workspace_only_advertises_the_allowlist() {
     let frames = f.frames();
     let tools: BTreeSet<_> = frames[0]["tools"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     let names: Vec<_> = TOOLS.iter().map(|(name, ..)| format!("mcp__anycon_workspace__{name}")).collect();
-    let expected: BTreeSet<_> = ["Task"].into_iter().chain(names.iter().map(String::as_str)).collect();
+    // 实测（CLI 2.1.332，带 `--permission-prompt-tool=stdio`）：允许表里的两个内置工具都在，再加六个工作区工具。
+    let expected: BTreeSet<_> =
+        ["AskUserQuestion", "Task"].into_iter().chain(names.iter().map(String::as_str)).collect();
     assert_eq!(tools, expected);
     h.shutdown().await.unwrap();
 }

@@ -211,6 +211,36 @@ describe('image viewer', () => {
     await userEvent.click(within(await screen.findByTestId('attachment-viewer')).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByTestId('attachment-viewer')).toBeNull())
   })
+
+  it('on a phone, closes when swiped down; a short or sideways drag, a second finger or a mouse drag springs back', async () => {
+    const viewer = await open()
+    // 从图上开始滑：图占了对话框的大部分，手指多半落在这里
+    const img = within(viewer).getByTestId('attachment-viewer-image')
+    expect(img.parentElement?.style.touchAction).toBe('pinch-zoom')
+    const p = (type: 'Down' | 'Move' | 'Up', y: number, x = 0, pointerId = 1, pointerType = 'touch') => fireEvent[`pointer${type}` as 'pointerDown'](img, { pointerId, pointerType, clientX: x, clientY: y })
+    // 不够远：跟手下移，松手弹回
+    p('Down', 100)
+    p('Move', 110)
+    expect(viewer.style.transform).toBe('translateY(10px)')
+    p('Up', 110)
+    expect(viewer.style.transform).toBe('')
+    // 横着划、鼠标拖都不算
+    p('Down', 100)
+    p('Up', 150, 200)
+    p('Down', 100, 0, 1, 'mouse')
+    p('Up', 300, 0, 1, 'mouse')
+    // 第二根手指落下（双指缩放）就放弃这次滑动
+    p('Down', 100)
+    p('Down', 100, 50, 2)
+    p('Up', 300)
+    p('Up', 300, 50, 2)
+    expect(screen.getByTestId('attachment-viewer')).toBeInTheDocument()
+    // 向下滑够远就关
+    p('Down', 100)
+    p('Move', 250)
+    p('Up', 250)
+    await waitFor(() => expect(screen.queryByTestId('attachment-viewer')).toBeNull())
+  })
 })
 
 describe('files (anything that is not a png / jpeg / gif / webp image)', () => {

@@ -22,8 +22,8 @@ function perLanguage<T>(make: (lang: string) => T): (lang: string) => T {
 const relativeFormat = perLanguage((lang) => new Intl.RelativeTimeFormat(lang, { numeric: 'auto', style: 'short' }))
 const dateFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang))
 const dateTimeFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'short' }))
-const costFormat = perLanguage((lang) => new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }))
-const zeroCostFormat = perLanguage((lang) => new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD', minimumFractionDigits: 0, maximumFractionDigits: 0 }))
+const costFormat = perLanguage((lang) => new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 2 }))
+const zeroCostFormat = perLanguage((lang) => new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 0, maximumFractionDigits: 0 }))
 
 /**
  * token 数：1_234 → "1.2k"，14_230 → "14k"，2_500_000 → "2.5M"。
@@ -48,7 +48,7 @@ export function formatDuration(ms: number): string {
 }
 
 /**
- * 美元金额，货币符号和千分位按界面语言写（英文 `$1,234.50`，中文 `US$1,234.50`）。
+ * 美元金额，千分位按界面语言写；符号一律是 `$`（`narrowSymbol`：中文默认会写成 `US$`，界面里只有美元，不用区分）。
  * 0 写成 `$0`，不到一分写成 `<$0.01`，其余都是两位小数。
  */
 export function formatCost(usd: number, lang: string = uiLanguage()): string {

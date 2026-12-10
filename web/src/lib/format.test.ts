@@ -25,10 +25,11 @@ describe('formatCost', () => {
     expect(formatCost(1234.5, 'en')).toBe('$1,234.50')
   })
 
-  it('Chinese: says the dollars are US dollars', () => {
-    expect(formatCost(0, 'zh')).toBe('US$0')
-    expect(formatCost(0.004, 'zh')).toBe('<US$0.01')
-    expect(formatCost(0.42, 'zh')).toBe('US$0.42')
+  it('Chinese: a plain $ too, not the locale default US$', () => {
+    expect(formatCost(0, 'zh')).toBe('$0')
+    expect(formatCost(0.004, 'zh')).toBe('<$0.01')
+    expect(formatCost(0.42, 'zh')).toBe('$0.42')
+    expect(formatCost(863.72, 'zh')).toBe('$863.72')
   })
 
   it('without a language it follows the UI language', () => {

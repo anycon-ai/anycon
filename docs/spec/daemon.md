@@ -2752,7 +2752,12 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
   - `node.info` 的 `mirror_source` / `mirror_target` 是两个开关的当前值。
 - **安全事件和审计**：A 上 `mirror_source_linked` / `mirror_source_unlinked`，B 上 `mirror_target_linked` / `mirror_target_unlinked`，各自发给自己的已配对设备。不写短码。
 - **断开**：A 吊销这台设备，这一条连接就没了。B 上 `mirror.unlink { node_id }` 只是 B 忘掉这一条。用过这个 agent 的会话留着历史，agent 变成不可用。
-- **CLI**：A 上 `anycon mirror link-code`、`anycon mirror scope|set-scope --requester <device>`；B 上 `anycon mirror link <code> --peer <A>`、`anycon mirror links`、`anycon mirror unlink <node>`。写操作在 anycon 拉起的 agent 里拒绝执行。
+- **CLI**：
+  - A 上：`anycon mirror link-code`（打印短码和要在 B 上跑的那条命令）、`anycon mirror devices`（列出镜像设备）、`anycon mirror scope [--requester <device>]`、`anycon mirror set-scope --requester <device> [--agent <id>]… [--no-agents] [--model <id>]… [--all-models] [--max-runs <n>] [--daily-turns <n>] [--pause | --resume]`（只改给出的字段；新连上的设备什么都不开放，要用 `--agent` 放行）。
+  - B 上：`anycon mirror link <code> --peer <A 的节点 id>`（成功后列出 A 开放的 agent；A 还没开放时打印要在 A 上跑的 `set-scope` 命令）、`anycon mirror links`、`anycon mirror unlink <node>`。
+  - 设备和节点可以写完整的 id、完全相等的名字、或者唯一的 id 前缀，按这个先后；对不上或者不唯一就报错并列出候选。别的节点给的名字、模型 id 等打印前去掉控制字符。
+  - `anycon new --agent <agent>@<节点 id、名字或前缀>`、`anycon todo run --agent …` 同样解析；镜像 agent 的权限模式按它自己报的三个校验。
+  - 都支持 `--json`。写操作在 anycon 拉起的 agent 里拒绝执行。
 
 ### 29.3 A 上：镜像设备能做什么
 

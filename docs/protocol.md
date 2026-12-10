@@ -390,7 +390,7 @@ daemon                      hub                        新客户端
 | 方法 | 方向 | 说明 |
 |---|---|---|
 | `node.mirror_link_code` | C→D | A 上：`{}` → `{ code, expires_ms }`：开一次只接受 `kind = mirror` 的设备的短码配对（16 位，10 分钟，和 `node.pair_begin`、`node.twin_link_code` 共用「同时只有一个」）。只由人调用；`[mirror] source = false` → `forbidden`（[spec/daemon.md § 29.2](spec/daemon.md#292-镜像连接)） |
-| `mirror.link` | C→D | B 上：`{ code, node_id, confirm? }` → `MirrorLink { node_id, name, fingerprint, paired_ms, online, status? }`。经 hub 调用要带 `confirm`（B 的节点口令），本机 socket 上不用。只由人调用。成功后发 `mirror.changed` |
+| `mirror.link` | C→D | B 上：`{ code, node_id, confirm? }` → `MirrorLink { node_id, name, fingerprint, paired_ms, online, status?, device_id? }`（`device_id` 是 B 的镜像设备在 A 上登记的设备 id，A 上给这条连接设范围时用它当 `requester`；旧 daemon 不给）。经 hub 调用要带 `confirm`（B 的节点口令），本机 socket 上不用。只由人调用。成功后发 `mirror.changed` |
 | `mirror.links` | C→D | B 上：`{}` → `{ links: [MirrorLink] }`，每条带在不在线和上一次的 `mirror.status` |
 | `mirror.unlink` | C→D | B 上：`{ node_id }` → `{}`：B 忘掉这一条连接；A 上的设备记录要在 A 上吊销 |
 | `mirror.changed` | D→C notification | B 上：`{}`。连接列表或某条连接的状态变了，客户端重读 `mirror.links` |

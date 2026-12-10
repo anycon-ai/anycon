@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- A new notification category, "A flow is waiting for you", for flow runs that need a person (a gate waiting for an answer, or a run paused for a reason that needs attention). The hub and the Web UI now know it: push is on by default and it is never emailed. Its row in the notification settings is shown once a paired node supports flows. The push adds only the category and an opaque item id (`todo_<id>`) to what the hub sees, so the flow name, step and reason are not in it. The item history in the Web UI now also draws the flow events (started, waiting, resumed, finished). Nodes do not send this category yet, because flow runs do not execute in this release. When they do, upgrade the hub before the nodes: an older hub cannot push this category, although online clients still see it.
+
 ## [0.5.3] - 2026-12-06
 
 ### Changed

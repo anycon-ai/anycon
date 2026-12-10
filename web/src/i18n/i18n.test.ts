@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { FLOW_REASONS } from '@/features/todos/flowReasons'
 import { EXPLAINED_ERROR_CODES } from '@/features/session/errors'
 import type { AgentStatus, DiffFileStatus, EnrollMethod, ErrorCode, EnrollResult, GitAction, LinkBlock, NodeLogLevel, NotifyCategory, PullRequestState, SecurityEventKind, SessionStatus, SyncOutcome, TurnDoneReason, WorktreeState } from '@/protocol'
 import type { PushErrorCode } from '@/features/push/actions'
@@ -178,6 +179,8 @@ describe('i18n', () => {
       ...Object.keys(pushUnsupported).map((k) => `notifications.push.unsupported.${k}`),
       ...Object.keys(pushErrors).map((k) => `notifications.push.errors.${k}`),
       ...Object.keys(notifyCategories).map((k) => `notifications.categories.label.${k}`),
+      // 「经过」里流程暂停原因的文案（`flowReasons.ts` 的 Record 保证枚举齐全）
+      ...Object.keys(FLOW_REASONS).map((k) => `todos.history.flow.reason.${k}`),
       ...Object.keys(pushStatus).map((k) => `notifications.push.status.${k}`),
       ...sessionPushKeys.map((k) => `push.${k}`),
       // `error` 事件里有本地化说明的 code（features/session/errors.ts）

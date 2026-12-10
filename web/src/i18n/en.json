@@ -375,7 +375,35 @@
       "openCopy": "Open the copy",
       "repeatCreatedManual": "Run by hand once",
       "closedByRepeat": "Closed automatically after the twin finished, as the repeating item is set to",
-      "repeatSkipped": "Repeat: skipped {{time}}, the previous copy is still open"
+      "repeatSkipped": "Repeat: skipped {{time}}, the previous copy is still open",
+      "flow": {
+        "started": "Flow “{{name}}” started",
+        "waitingGate": "The flow stopped at an approval step",
+        "waiting": "The flow stopped: {{reason}}",
+        "waitingUnknown": "The flow stopped (reason: {{reason}})",
+        "atNode": "Step: {{node}}",
+        "resumed": "The flow was resumed",
+        "finishedDone_one": "The flow finished after {{count}} dispatch",
+        "finishedDone_other": "The flow finished after {{count}} dispatches",
+        "finishedCancelled_one": "The flow was cancelled after {{count}} dispatch",
+        "finishedOther_one": "The flow ended after {{count}} dispatch",
+        "finishedOther_other": "The flow ended after {{count}} dispatches",
+        "finishedCancelled_other": "The flow was cancelled after {{count}} dispatches",
+        "reason": {
+          "limit": "the dispatch limit was reached",
+          "deadline": "the deadline passed",
+          "budget": "the node’s daily dispatch limit for flows was reached (change it in the node’s flow settings, or wait until tomorrow)",
+          "loop_max": "a loop ran out of rounds",
+          "no_progress": "a loop made no progress",
+          "error": "a step failed too many times",
+          "bad_output": "a step kept producing unusable output",
+          "stuck": "a session had no activity for 2 hours",
+          "taken_over": "someone took over the session",
+          "usage_limit": "the agent hit its usage limit",
+          "git_state": "the git state is not usable",
+          "worktree": "the worktree could not be prepared"
+        }
+      }
     },
     "reviewPage": {
       "page": "Review",

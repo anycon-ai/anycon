@@ -456,6 +456,18 @@
     }
   },
   {
+    "name": "envelope_notify_flow_waiting",
+    "type": "envelope",
+    "value": {
+      "body_hex": "83a863617465676f7279ac666c6f775f77616974696e67aa73657373696f6e5f6964d929746f646f5f30313930613162322d633364342d376535662d386139622d306331643265336634613562a664657461696cc0",
+      "from": "0123456789abcdef0123456789abcdef",
+      "kind": "notify",
+      "seq": 1,
+      "to": "fedcba9876543210fedcba9876543210",
+      "v": 1
+    }
+  },
+  {
     "name": "envelope_notify_twin_question",
     "type": "envelope",
     "value": {

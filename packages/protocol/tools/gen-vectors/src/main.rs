@@ -663,6 +663,14 @@ fn main() {
         rmp_serde::to_vec_named(&NotifyBody { category: NotifyCategory::TwinQuestion, session_id: None, detail: None })
             .unwrap();
     v.push(envelope("notify_twin_question", DEVICE_A, DEVICE_B, Kind::Notify, 1, body));
+    // 落点是 `todo_<todo_id>`，没有 detail：流程名、步骤和原因不进明文信封。
+    let body = rmp_serde::to_vec_named(&NotifyBody {
+        category: NotifyCategory::FlowWaiting,
+        session_id: Some("todo_0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".into()),
+        detail: None,
+    })
+    .unwrap();
+    v.push(envelope("notify_flow_waiting", DEVICE_A, DEVICE_B, Kind::Notify, 1, body));
     v.sort_by(|a, b| a.name.cmp(&b.name));
 
     // 清掉旧的 .hex，避免 Control 变体改名后留下过期文件（只动 .hex 和 manifest / frames）。

@@ -5,6 +5,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetDb } from '@/db'
 import { useHub } from '@/stores/hub'
+import { useNodes } from '@/stores/nodes'
+import { nodeEntry } from '@/test/factories'
 import { useUi } from '@/stores/ui'
 import { errorBody, installFakeApi, type ApiHandler } from '@/test/fakeApi'
 import { installFakePush, uninstallFakePush, VAPID_KEY, type FakePush } from '@/test/fakePush'
@@ -98,6 +100,7 @@ beforeEach(async () => {
   push = installFakePush()
   setDevice('dev1')
   useUi.setState({ toasts: [] })
+  useNodes.setState({ byId: {}, order: [] })
 })
 afterEach(async () => {
   uninstallFakePush()
@@ -289,14 +292,48 @@ describe('push on this browser — test push', () => {
 })
 
 describe('what to notify — categories', () => {
-  it('lists every category in order with their current push / email switches', async () => {
+  it('lists every category in order with their current push / email switches (the flow row only once a node supports flows)', async () => {
     mount()
     const rows = await screen.findAllByTestId(/^notify-row-/)
-    expect(rows.map((r) => r.getAttribute('data-testid'))).toEqual(['permission_requested', 'error', 'enroll_requested', 'security', 'follow_up', 'twin_question', 'flow_waiting', 'turn_finished', 'session_idle'].map((c) => `notify-row-${c}`))
+    expect(rows.map((r) => r.getAttribute('data-testid'))).toEqual(['permission_requested', 'error', 'enroll_requested', 'security', 'follow_up', 'twin_question', 'turn_finished', 'session_idle'].map((c) => `notify-row-${c}`))
     expect(screen.getByTestId('notify-push-permission_requested')).toBeChecked()
     expect(screen.getByTestId('notify-push-session_idle')).not.toBeChecked()
     expect(screen.getByTestId('notify-email-error')).toBeChecked()
     expect(screen.getByTestId('notify-email-turn_finished')).not.toBeChecked()
+  })
+
+  const setNodes = (caps: Record<string, boolean>[]) => {
+    const ids = caps.map((_, i) => String(i).repeat(32))
+    useNodes.setState({ byId: Object.fromEntries(ids.map((id, i) => [id, nodeEntry({ id, info: { capabilities: caps[i] } as never })])), order: ids, loaded: true })
+  }
+
+  it('the flow row is hidden while no paired node advertises capabilities.flow', async () => {
+    setNodes([{ twin: true }, { flow: false }])
+    mount()
+    await screen.findAllByTestId(/^notify-row-/)
+    expect(screen.queryByTestId('notify-row-flow_waiting')).toBeNull()
+  })
+
+  it('the flow row shows, in its place after twin_question, once one paired node advertises capabilities.flow', async () => {
+    setNodes([{ twin: true }, { flow: true }])
+    mount()
+    const rows = await screen.findAllByTestId(/^notify-row-/)
+    const ids = rows.map((r) => r.getAttribute('data-testid'))
+    expect(ids).toContain('notify-row-flow_waiting')
+    expect(ids.indexOf('notify-row-flow_waiting')).toBe(ids.indexOf('notify-row-twin_question') + 1)
+    expect(screen.getByTestId('notify-push-flow_waiting')).toBeChecked()
+    expect(screen.getByTestId('notify-email-flow_waiting')).toBeDisabled()
+  })
+
+  it('a hidden flow row keeps its value: another switch’s PUT still carries it unchanged', async () => {
+    const user = userEvent.setup()
+    hub.prefs = hub.prefs.map((p) => (p.category === 'flow_waiting' ? { ...p, push: false } : p))
+    const api = mount()
+    await user.click(await screen.findByTestId('notify-push-session_idle'))
+    await waitFor(() => expect(api.callsTo('PUT /api/me/notifications')).toHaveLength(1))
+    const sent = (api.callsTo('PUT /api/me/notifications')[0]!.body as { categories: PrefRow[] }).categories
+    expect(sent.find((c) => c.category === 'flow_waiting')).toEqual({ category: 'flow_waiting', push: false, email: false })
+    expect(screen.queryByTestId('notify-row-flow_waiting')).toBeNull()
   })
 
   it('flipping a switch PUTs the whole list with that one change', async () => {

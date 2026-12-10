@@ -7,11 +7,30 @@ import type { ApiNotificationPref } from '@/api/types'
 import { describeError } from '@/lib/errors'
 import { toast } from '@/stores/ui'
 import { Card, Skeleton, Switch } from '@/ui/Misc'
+import { useNodes } from '@/stores/nodes'
 import { forgetSystemNotifyPrefs } from './prefsCache'
 import type { NotifyCategory } from '@/protocol'
 
-/** 界面上的顺序：要人马上处理的在前。 */
-export const CATEGORY_ORDER: readonly NotifyCategory[] = ['permission_requested', 'error', 'enroll_requested', 'security', 'follow_up', 'twin_question', 'flow_waiting', 'turn_finished', 'session_idle']
+/** 界面上的顺序：要人马上处理的在前。用 `Record<NotifyCategory, …>` 写，新增类别漏了这里 `tsc` 就不过。 */
+const CATEGORY_RANK: Record<NotifyCategory, number> = {
+  permission_requested: 0,
+  error: 1,
+  enroll_requested: 2,
+  security: 3,
+  follow_up: 4,
+  twin_question: 5,
+  flow_waiting: 6,
+  turn_finished: 7,
+  session_idle: 8,
+}
+export const CATEGORY_ORDER: readonly NotifyCategory[] = (Object.keys(CATEGORY_RANK) as NotifyCategory[]).sort((a, b) => CATEGORY_RANK[a] - CATEGORY_RANK[b])
+/**
+ * 只有节点支持时才显示的类别：没有支持的节点就不会有这类通知，一行开关只会让人困惑。
+ * 只是不画：它的值照样在 `withAllCategories` 的完整列表里，保存时原样带回 hub。
+ */
+const GATED: Partial<Record<NotifyCategory, 'flow'>> = { flow_waiting: 'flow' }
+/** 节点的 `capabilities.flow`：协议类型里还没有这一位（要等流程真正能运行时才加），所以按未知值收窄着读。 */
+const advertisesFlow = (caps: object | undefined): boolean => caps !== undefined && 'flow' in caps && caps.flow === true
 /** 能发邮件的四个类别（ADR-37）；其余类别只有推送。 */
 export const EMAIL_CATEGORIES: ReadonlySet<NotifyCategory> = new Set<NotifyCategory>(['permission_requested', 'error', 'enroll_requested', 'security'])
 
@@ -26,6 +45,8 @@ export function CategoriesCard() {
   const config = useConfig()
   const me = useMe()
   const save = useSaveNotificationPrefs(forgetSystemNotifyPrefs)
+  // 已配对的节点里至少有一台支持流程
+  const flowSupported = useNodes((s) => s.order.some((id) => advertisesFlow(s.byId[id]?.info?.capabilities)))
 
   if (prefs.isLoading) return <Skeleton className="h-64" />
   if (!prefs.data) {
@@ -37,6 +58,8 @@ export function CategoriesCard() {
   }
 
   const rows = withAllCategories(prefs.data.categories)
+  // 保存用完整的 `rows`；这里只决定画哪些行
+  const shown = rows.filter((r) => GATED[r.category] !== 'flow' || flowSupported)
   const emailAvailable = prefs.data.email_available
   // 邮件那一列不能用的原因：hub 没配 SMTP（登录方式里没有 email），还是账号没绑邮箱
   const smtp = config.data?.login_methods.includes('email') ?? false
@@ -73,7 +96,7 @@ export function CategoriesCard() {
           <span className="w-10 text-center">{t('notifications.categories.push')}</span>
           <span className="w-10 text-center">{t('notifications.categories.email')}</span>
         </div>
-        {rows.map((r) => {
+        {shown.map((r) => {
           const label = t(`notifications.categories.label.${r.category}`)
           const emailCapable = EMAIL_CATEGORIES.has(r.category)
           return (

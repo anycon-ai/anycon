@@ -372,7 +372,32 @@
       "openCopy": "打开这一项",
       "repeatCreatedManual": "手动执行了一次",
       "closedByRepeat": "按周期项的设置，Twin 做完后自动关闭",
-      "repeatSkipped": "周期：{{time}} 没有复制，上一次的还没关闭"
+      "repeatSkipped": "周期：{{time}} 没有复制，上一次的还没关闭",
+      "flow": {
+        "started": "开始了流程“{{name}}”",
+        "waitingGate": "流程停在了审批步骤",
+        "waiting": "流程停下来了：{{reason}}",
+        "waitingUnknown": "流程停下来了（原因：{{reason}}）",
+        "atNode": "步骤：{{node}}",
+        "resumed": "流程已恢复",
+        "finishedDone_other": "流程完成，共派发 {{count}} 次",
+        "finishedOther_other": "流程结束了，共派发 {{count}} 次",
+        "finishedCancelled_other": "流程被取消，共派发 {{count}} 次",
+        "reason": {
+          "limit": "派发次数到了上限",
+          "deadline": "过了截止时间",
+          "budget": "节点今天给流程的派发次数用完了（在节点的流程设置里调高上限，或明天再继续）",
+          "loop_max": "循环跑满了轮数",
+          "no_progress": "循环没有进展",
+          "error": "某一步失败的次数太多",
+          "bad_output": "某一步一直给不出合格的输出",
+          "stuck": "会话 2 小时没有任何动静",
+          "taken_over": "有人接手了会话",
+          "usage_limit": "agent 用完了额度",
+          "git_state": "git 的状态不能继续",
+          "worktree": "worktree 没能准备好"
+        }
+      }
     },
     "reviewPage": {
       "page": "验收",

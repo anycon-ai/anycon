@@ -1076,10 +1076,10 @@ SQLite（WAL）。全部表：
 | `error` | `error` 事件且 `recoverable = false`，或会话进入 `error` |
 | `enroll_requested` | 一个请求批准的接入（§ 15.1，`code` 且 `approval = true`）到达，立即；每个请求一次。`scan` 不发（用户就在扫码）；批准之后同一会话里的重试也不再发 |
 | `security` | 新设备经接入加入；节点口令连续失败满 3 次；口令接入被锁定；口令被设置 / 修改 / 清除；`[enroll]` 被修改 |
-| `flow_waiting` | 流程运行进入 `waiting`，或暂停并且要人处理（§ 28.11）。`session_id = "todo_<todo_id>"`，没有 `detail` |
+| `flow_waiting` | 流程运行进入 `waiting`，或暂停并且要人处理（`user`、带 `resume_at_ms` 的 `usage_limit`、`taken_over` 除外，§ 28.11），不受 60 秒去重限制。`session_id = "todo_<todo_id>"`，没有 `detail` |
 | `session_idle` | 会话 `idle` 超过 `session_idle_after` 且期间没有任何客户端 watch 过（提醒「结果还没看」）；后台任务在跑时不算 idle，任务都结束时重新计时。daemon 重启不触发（重启后不给已经 idle 的会话重新计时）；已归档的会话不提醒；一直在 watch 的客户端也算「看过」（idle 开始时和每次扫描都检查当前有没有 watcher）|
 
-`task`、`notice`、`activity` 事件本身不触发任何通知。同一会话同一 category 60 秒内只发一次；`security` 没有会话，按节点算，60 秒内的多条合并成一次（详情经 `node.security_event` 逐条发给在线客户端）；`enroll_requested` 不合并。
+`task`、`notice`、`activity` 事件本身不触发任何通知。同一会话同一 category 60 秒内只发一次（`flow_waiting` 不在此列，见 § 28.11）；`security` 没有会话，按节点算，60 秒内的多条合并成一次（详情经 `node.security_event` 逐条发给在线客户端）；`enroll_requested` 不合并。
 
 ## 15. 连接与可靠性
 
@@ -3117,7 +3117,7 @@ End your final message with one fenced block in exactly this form, with the valu
 
 - `Todo` 多一个字段 `runs?: [run_id]`：这一项上开始过的运行，按先后，最多 20 个；旧 daemon 没有，按空读。运行派出的会话**不进** `Todo.sessions`，不占 20 次派发的上限（§ 22.2）。
 - `activity`（§ 22.3）把最近一次运行算进去：`running` 是 `working`（它的会话在等审批时是 `waiting`）；`waiting`、`paused` 是 `waiting`；`done` 是 `review`；`cancelled` 不算：取消是人做的决定，不用再提醒，只有一次已取消的运行、没有派发过会话的项没有 `activity`。运行按 `started_ms` 排先后，daemon 保证它在所有运行之间严格递增（在清单的锁里取 `max(现在, 已有的最大值 + 1)`），所以「最近一次」和 `flow.runs` 的翻页都没有并列。代价同 `updated_ms`（§ 21.3）：时钟往前跳过一大截之后，之后的运行都停在那个「未来」的值上逐个加 1，显示的开始时间不准，直到真实时间追上它。人改这一项的 `state` 时，只有运行、没有派发过会话的项也记 `state` 事件。这一项上还有普通派发的会话时，两边按 § 22.3 合并远程项的规则合起来。
-- 「经过」多四种事件，都不含会话内容：`flow_started { run_id, flow_id, flow_name, by }`、`flow_waiting { run_id, reason, node? }`（停在 `gate` 上时 `reason = "gate"`，暂停时是暂停的原因；`user` 和带着 `resume_at_ms` 的 `usage_limit` 不记）、`flow_resumed { run_id, by }`、`flow_finished { run_id, outcome: done | cancelled, dispatches }`。`flow_name` 是用户内容，「经过」本来就按内容对待。
+- 「经过」多四种事件，都不含会话内容：`flow_started { run_id, flow_id, flow_name, by }`、`flow_waiting { run_id, reason, node? }`（停在 `gate` 上时 `reason = "gate"`，暂停时是暂停的原因；`user`、带着 `resume_at_ms` 的 `usage_limit` 和这个版本不认识的取值（daemon 自己不产生）不记；`taken_over` 记，但不推送，见「通知」）、`flow_resumed { run_id, by }`、`flow_finished { run_id, outcome: done | cancelled, dispatches }`。`flow_name` 是用户内容，「经过」本来就按内容对待。
 - 关闭这一项（`done` / `dropped`）时有没结束的运行：先取消它（同 `flow.run_cancel`，记审计、发通知），再关闭。Twin 按周期项的 `auto_close` 关闭的路径也做同样的取消，只是兜底：Twin 本来就不处理有没结束的运行的项（见下）。
 - 删除这一项：没结束的运行先取消（同上），再把运行和执行记录在同一个事务里一起删。`history_retention` 的清理只删已关闭的项，它们的运行在关闭时已经取消，清理时一起删掉。会话不动，worktree 留着（见下）。今天的派发次数是从执行记录数出来的，删掉的项上的派发也就不算了。
 - Twin 不处理有运行的项：开始运行时 `handler` 改成 `me`，Twin 挂着的问题作废（同 § 26.6）；运行没结束时把这一项交给 Twin（`todo.update { handler: twin }`）→ `invalid`（`data.field = "handler"`，`data.reason = "run_active"`，另带 `data.run_id`）；Twin 收集自己要处理的项时也跳过有没结束的运行的项。
@@ -3137,7 +3137,7 @@ End your final message with one fenced block in exactly this form, with the valu
 **通知**（§ 14）：
 
 - 运行没结束时，运行里的会话不发 `turn_finished`、`session_idle` 和 `error`：每一步都发会淹没别的通知。`permission_requested` 照常发；人明确标的 `follow_up` 也照常提醒。运行结束之后，这些会话和普通会话一样发通知；但运行没结束时开始的 idle 不会补发 `session_idle`（否则每一步的会话在运行结束时一起提醒），只有运行结束之后才开始的 idle（人往会话里发了消息之后）照常提醒。
-- 运行进入 `waiting`，或者暂停并且要人处理（`user` 和带着 `resume_at_ms` 的 `usage_limit` 除外），发一次新类别 `flow_waiting`。沿用 `notify` 的外壳，`session_id = "todo_<todo_id>"`（和 `twin_question` 同一个表示法，§ 26.5），`detail` 为空：流程名、步骤和原因都不进明文信封，在线的客户端从 `flow.run_changed` 取。
+- 运行进入 `waiting`，或者暂停并且要人处理，发新类别 `flow_waiting`。「记不记」和「推不推」是两条规则，都按原因定：记进「经过」的是 `gate` 和除 `user`、带着 `resume_at_ms` 的 `usage_limit` 以外的暂停原因；推送是同一集合去掉 `taken_over`——是人造成的暂停，接手的人就在现场，记下来但不打扰他。所以 § 28.8 里带着 `resume_at_ms` 的限额暂停被换成 `taken_over` 时，也是记而不推。每次进入等人的状态推一次，不受 § 14 的 60 秒去重限制（每次新的等待都跟在人的动作之后，吞掉第二次会藏住运行又停下来了）。**至多一次**：状态写是有条件的，只有写成功的一方在同一个事务里写「经过」、提交之后再宣布，所以不会重复；但提交和宣布之间崩溃、或者还没连上 hub 时，这一次推送就丢了，没有谁补发（在线的客户端从 `flow.run_changed` 取）。设备上同一项的通知由 Web 按 `todo:<节点>:<项>` 合并。沿用 `notify` 的外壳，`session_id = "todo_<todo_id>"`（和 `twin_question` 同一个表示法，§ 26.5），`detail` 为空：流程名、步骤和原因都不进明文信封。
 - 运行 `done`：对最后一条 `agent` 执行的会话发一次 `turn_finished`，客户端照 § 22.3 的做法显示成「做完了，等你验收」。
 - hub 要认 `flow_waiting` 这个类别词（缺省推送开、邮件关，[hub.md § 6.3](hub.md#63-偏好)），实现时一起改。hub 只识别类别词，不解析任何内容。还没升级的 hub 解不了带这个类别的 `notify`，会把它丢掉：推送发不出去，在线的客户端不受影响。所以 hub 要先于 daemon 升级。
 

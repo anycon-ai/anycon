@@ -2820,7 +2820,19 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
 - **A 上给这个 agent 配的额外参数和环境变量不带进来**：`agents.claude-code.command` 只取可执行文件本身，它后面的参数丢掉（否则 `--mcp-config`、`--add-dir`、`--plugin-dir` 之类会把 A 自己的 MCP server 和目录带进一个由 B 的内容驱动的进程）；`agents.claude-code.env` 只放行代理、证书和模型提供方选择这一类。daemon 自己的环境（A 上用户登录 shell 的环境，去掉会话标记）照普通会话的规则带给它，所以 A 的 shell 环境里的东西被镜像的进程读得到；`command` 带了参数的写法（`node /…/cli.js`、`bunx …`）因此在镜像里起不来。
 - **权限模式固定是 `default`**，`set_settings` 只改模型和思考等级。CLI 发来的权限请求：工作区 server 的工具直接允许、不上报；`AskUserQuestion` 作为提问上报；别的一律拒绝、不上报。
 - **环境**：`MCP_TOOL_TIMEOUT` 设成 24 小时的毫秒数，不让 CLI 在 B 等人审批时先放弃；`ENABLE_CLAUDEAI_MCP_SERVERS=false` 关掉 claude.ai 的连接器；工作区 server 的 socket 位置和令牌经 `ANYCON_WORKSPACE_SOCKET` / `ANYCON_WORKSPACE_TOKEN` 给它。
-- **能被镜像的最低版本是 2.1.332**（实测过的版本）；探测不出版本或者更低的，不声明能被镜像。
+- **能被镜像的最低版本是 2.1.332**（实测过的版本）；探测不出版本或者更低的，不声明能被镜像。配置的命令带参数时也不声明（见上一条）。
+
+**对接层写完之后的实测**（CLI 2.1.332，已登录，haiku，2026-12-09，macOS；`ANYCON_REAL_AGENT_TESTS=1` 后面的测试，`crates/adapters/tests/real_claude_workspace.rs` 和 `crates/cli/tests/mcp.rs`）：
+
+| 做了什么 | 结果 |
+|---|---|
+| 按上面的参数拉起，读 `system/init` 的工具表 | 恰好是 `AskUserQuestion`、`Task` 和六个 `mcp__anycon_workspace__*`。（不带 `--permission-prompt-tool=stdio` 的 `-p` 里没有 `AskUserQuestion`。）`mcp_servers` 里只有 `anycon_workspace`，状态是已连接 |
+| 读一个远端文件、写一个远端文件、跑一条远端命令 | 三次调用都到了工作区，本机的运行目录里没有多出文件 |
+| 工具 90 秒才返回 | CLI 没有超时，结果被模型用上了 |
+| 一轮中途取消 | 等着的调用被撤回，这一轮以取消结束，之后能再发消息 |
+| 关掉再用同一个会话 id 续接 | 工作区工具仍然可用 |
+| `--setting-sources=` | 登录有效，能完成一轮 |
+| 真的 `anycon workspace-mcp` 接真的 CLI，让它读 `remote.txt` | 调用经 server、daemon 到了扮演 B 的客户端，结果回到了模型。**第一次失败过**：模型把本机运行目录拼在了文件名前面（Claude Code 自己的系统提示里写着本机的工作目录）。固定说明里加上「路径相对于那台机器上的项目目录；本机的工作目录和项目无关，不要用在路径里」之后，连跑三遍都给的是 `remote.txt` |
 
 **实测**（CLI 2.1.332，2026-12-08，haiku，`-p` 加 stream-json 双向，对一个假的 MCP server，它的工具名和参数照内置的 `Read` / `Write` / `Edit` / `Glob` / `Grep`，另有一个 `Shell`）：
 
@@ -2848,7 +2860,7 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
 - `--resume` 配同一个 `--mcp-config` 续接。
 - A 是 Windows 时的同一组行为。
 - 加了 `--setting-sources=` 之后，`~/.claude/CLAUDE.md` 这份用户级的说明还会不会加载进被镜像的进程：实测的机器上没有这个文件，没有测到。它如果会加载，B 的项目内容里的提示注入可以让模型把它复述出来（§ 29.11）。
-- `-p` 加 stream-json 时 `system/init` 的工具表里只有 `Task` 和六个工作区工具，没有 `AskUserQuestion`：它在什么条件下才出现。
+- A 是 Windows 或 Linux 时的同一组行为。
 
 #### Codex：工具替换，本机的 `apply_patch` 靠只读沙箱挡住
 
@@ -3118,7 +3130,7 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
    3. **B 这一侧**：经 `client::Client` 实现的源（替掉测试用的假实现）；镜像设备的身份和 `mirror_links` 表；`mirror.link` / `links` / `unlink`；连接上线、下线时登记和撤掉镜像 agent 并重新探测；60 秒的等待和背压（见下）。
    4. **连接的建立**：`node.mirror_link_code` 和只接受 `mirror` 种类的短码；B 上远程建立要主人确认；`[mirror] source` / `target` 两个开关和它们的热加载；安全事件和审计。
    四块都已写完：在一个进程里起一个 hub 和两个 daemon，「B 上的会话用 A 上的 mock agent 写出一个文件」连同审批、断线接回、A 重启后续接、忘掉连接、吊销、两个开关都有测试（`crates/daemon/tests/mirror_link.rs`），在 Linux、macOS、Windows 的 CI 上通过。能被镜像的真实 agent 还一个都没有，那是第 5 步。
-5. **A 上的对接层**：工作区 server，三种 agent 各自的拉起方式（§ 29.4）。真实 agent 的测试放在 `ANYCON_REAL_AGENT_TESTS=1` 后面，补上 § 29.4 里「没有验证的」。
+5. **A 上的对接层**：工作区 server，三种 agent 各自的拉起方式（§ 29.4）。真实 agent 的测试放在 `ANYCON_REAL_AGENT_TESTS=1` 后面，补上 § 29.4 里「没有验证的」。工作区 server 和 Claude Code 已写；Codex、OpenCode 待写。
 6. CLI、SDK、Web。
 7. ADR-79「代价 / 限制」末尾列的那组文档。
 
@@ -3148,11 +3160,11 @@ opencode acp          # cwd 是这次运行的空目录，里面放一份 openco
 
 | agent | macOS | Linux | Windows |
 |---|---|---|---|
-| Claude Code | 关键行为实测过（§ 29.4） | 没有 | 没有 |
+| Claude Code | 对接层已写，真实 CLI 的测试通过（§ 29.4） | 没有 | 没有 |
 | Codex | `app-server` 下实测过：工具替换能走通；要用私有的 `CODEX_HOME`，否则用户的 MCP server 能在本机执行代码；`view_image` 能读本机图片，关不掉，带着这个缺口放开（§ 29.4、§ 29.11） | 没有 | 没有 |
 | OpenCode | 带模型实测过（MiniMax-M4）：内置工具关得掉，工作区工具经 MCP 用得起来、不用审批；全局配置的 `permission` 会压过 `tools`，要用 `deny` 明写（§ 29.4）。插件没有测 | 没有 | 没有 |
 
-三种 agent 的对接层都还没有写。
+工作区 server 和 Claude Code 的对接层已写；Codex 和 OpenCode 的还没有写。
 
 **还要做的**：
 

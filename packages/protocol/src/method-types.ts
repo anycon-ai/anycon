@@ -24,6 +24,7 @@ import type {
   FlowConfigChanged,
   FlowConfigGetResult,
   FlowConfigSetParams,
+  FlowGateAnswerParams,
   FlowIdParams,
   FlowListResult,
   FlowPutParams,
@@ -33,6 +34,7 @@ import type {
   FlowRunGetParams,
   FlowRunGetResult,
   FlowRunIdParams,
+  FlowRunResumeParams,
   FlowRunsParams,
   FlowRunsResult,
   FlowStartParams,
@@ -316,6 +318,9 @@ export interface RequestMethods {
   'flow.start': { params: FlowStartParams; result: FlowStartResult }
   'flow.runs': { params: FlowRunsParams; result: FlowRunsResult }
   'flow.run_get': { params: FlowRunGetParams; result: FlowRunGetResult }
+  'flow.run_pause': { params: FlowRunIdParams; result: FlowRun }
+  'flow.run_resume': { params: FlowRunResumeParams; result: FlowRun }
+  'flow.gate_answer': { params: FlowGateAnswerParams; result: FlowRun }
   'flow.run_cancel': { params: FlowRunIdParams; result: FlowRun }
   'flow.config_get': { params: Empty; result: FlowConfigGetResult }
   'flow.config_set': { params: FlowConfigSetParams; result: FlowConfigGetResult }

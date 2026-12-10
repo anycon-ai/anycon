@@ -748,6 +748,10 @@ export type TodoSourceKind = "device" | "local" | "agent" | "twin" | "repeat" | 
  */
 export type FlowExecStatus = "running" | "waiting" | "ok" | "failed" | "unknown";
 /**
+ * 人对 gate 的决定（§ 28.9）。
+ */
+export type FlowGateDecision = "approve" | "stop";
+/**
  * `status = running` 但此刻没在往下走的原因（§ 28.7）；算出来的，不存。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
@@ -785,6 +789,14 @@ export type WorktreeState = "creating" | "active" | "kept" | "removed" | "missin
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowRunOutcome = "unknown" | "done" | "cancelled";
+/**
+ * 恢复时可以清掉的上限（§ 28.10）。
+ */
+export type FlowClearLimit = "deadline_ms";
+/**
+ * 人在循环暂停时的选择（§ 28.10）。
+ */
+export type FlowLoopDecision = "again" | "proceed";
 /**
  * 清单项派出的会话现在的情况（算出来的，不存；`Todo.activity`）。
  */
@@ -1335,6 +1347,7 @@ export interface ProtocolSchema {
   flow_exec: FlowExec;
   flow_exec_error: FlowExecError;
   flow_exec_status: FlowExecStatus;
+  flow_gate_answer_params: FlowGateAnswerParams;
   flow_gate_form: FlowGateForm;
   flow_gate_wait: FlowGateWait;
   flow_hold: FlowHold;
@@ -1361,6 +1374,7 @@ export interface ProtocolSchema {
   flow_run_get_result: FlowRunGetResult;
   flow_run_id_params: FlowRunIdParams;
   flow_run_outcome: FlowRunOutcome;
+  flow_run_resume_params: FlowRunResumeParams;
   flow_run_role: FlowRunRole;
   flow_run_status: FlowRunStatus;
   flow_runs_params: FlowRunsParams;
@@ -2596,6 +2610,15 @@ export interface FlowReport {
   truncated: boolean;
 }
 /**
+ * 答复正在等人的 gate（§ 28.9）。
+ */
+export interface FlowGateAnswerParams {
+  approved?: unknown[] | null;
+  decision: FlowGateDecision;
+  run_id: string;
+  seq: number;
+}
+/**
  * `FlowRun.gate`：`status = waiting` 时有（§ 28.9）。
  */
 export interface FlowGateWait {
@@ -2780,6 +2803,28 @@ export interface FlowRunIdParams {
   id: string;
 }
 /**
+ * 恢复一次暂停的运行（§ 28.10）。
+ */
+export interface FlowRunResumeParams {
+  clear?: FlowClearLimit[];
+  id: string;
+  limits?: FlowStartLimits | null;
+  loop?: FlowLoopDecision | null;
+}
+/**
+ * 开始和恢复运行时给出的上限（§ 28.10）：恢复时省略的字段保持原值。
+ */
+export interface FlowStartLimits {
+  /**
+   * 必须在未来。
+   */
+  deadline_ms?: number | null;
+  /**
+   * 开始时缺省是流程的 `bounds.max_dispatches`，取值 1–10000。
+   */
+  max_dispatches?: number | null;
+}
+/**
  * `flow.runs` 的参数：按 `started_ms` 从新到旧。
  */
 export interface FlowRunsParams {
@@ -2803,19 +2848,6 @@ export interface FlowRunsParams {
 export interface FlowRunsResult {
   has_more: boolean;
   runs: FlowRun[];
-}
-/**
- * `flow.start` 的上限（§ 28.10）：都可以省。
- */
-export interface FlowStartLimits {
-  /**
-   * 必须在未来。
-   */
-  deadline_ms?: number | null;
-  /**
-   * 缺省是流程的 `bounds.max_dispatches`，取值 1–10000。
-   */
-  max_dispatches?: number | null;
 }
 /**
  * `flow.start` 的参数（§ 28.6）。
@@ -3325,6 +3357,10 @@ export interface NodeCapabilities {
    * 为 false（旧 daemon）时客户端只能上传图片。
    */
   file_attachments?: boolean;
+  /**
+   * 支持流程的定义、运行和人的控制（docs/spec/daemon.md § 28）。旧 daemon 没有这个字段，读作 false。
+   */
+  flow?: boolean;
   fs: boolean;
   /**
    * 支持 `node.set_judge_backend` / `node.delete_judge_backend`，`node.info.judge.backends[]` 带 `remote_editable`。

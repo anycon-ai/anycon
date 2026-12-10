@@ -795,6 +795,50 @@ pub async fn flow_run_set_status_on(
     Ok(done.rows_affected() == 1)
 }
 
+/// 恢复暂停的运行，同时保存上限和收尾指令（§ 28.10）。调用方持清单锁。
+pub async fn flow_run_resume_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    limits: &FlowLimits,
+    overrides: &super::engine::Overrides,
+) -> Result<bool, StoreError> {
+    let done = sqlx::query(
+        "UPDATE flow_runs SET status = 'running', pause = NULL, limits = ?, overrides = ? WHERE id = ? AND status = 'paused'",
+    )
+    .bind(json_of(limits)?)
+    .bind(json_of(overrides)?)
+    .bind(run_id)
+    .execute(conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// 回答正在等的 gate（§ 28.9），和运行状态、经过一起写。返回是否写成功。
+pub async fn flow_gate_answer_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    seq: u64,
+    by: &TodoActor,
+    approved: Option<&[serde_json::Value]>,
+    stop: bool,
+    now: u64,
+) -> Result<bool, StoreError> {
+    let done = sqlx::query(
+        "UPDATE flow_execs SET status = ?, outputs = ?, draft = NULL, error = ?, decided_by = ?, finished_ms = ? \
+         WHERE run_id = ? AND seq = ? AND kind = 'gate' AND status = 'waiting'",
+    )
+    .bind(if stop { "failed" } else { "ok" })
+    .bind(approved.map(|items| json_of(&serde_json::json!({ "approved": items }))).transpose()?)
+    .bind(stop.then(|| json_of(&FlowExecError { code: "stopped".into() })).transpose()?)
+    .bind(json_of(by)?)
+    .bind(now as i64)
+    .bind(run_id)
+    .bind(seq as i64)
+    .execute(conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// 暂停着的运行换一个原因（`WHERE id = ? AND status = 'paused'`，新旧原因不同时才写）：人接手换掉限额暂停、进程退出没确认换掉别的暂停。
 /// 条件不成立（不在 `paused`、本来就是这个值）→ `false`。调用方持清单锁，和「经过」事件在同一个事务里。
 pub async fn flow_run_replace_pause_on(

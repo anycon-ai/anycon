@@ -381,7 +381,7 @@ daemon                      hub                        新客户端
 
 ### 5.10 流程（[ADR-79](decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行)）
 
-流程是由人保存的一份定义，说明一个清单项要经过哪些步骤、由哪个 agent 做、什么条件下重复；规格见 [spec/daemon.md § 28](spec/daemon.md#28-流程)。现在实现的是定义、运行的记录和执行（开会话、调度、提交、重试、限额、卡住、进入 `gate`、暂停）：下面这些方法。人的控制（`flow.run_pause`、`flow.run_resume`、`flow.gate_answer`）还没有实现，进了 `gate` 或暂停的运行停在那里；`node.info.capabilities` 里也还没有 `flow`，客户端不显示流程的入口。流程的 `name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走。
+流程是由人保存的一份定义，说明一个清单项要经过哪些步骤、由哪个 agent 做、什么条件下重复；规格见 [spec/daemon.md § 28](spec/daemon.md#28-流程)。支持定义、运行和人的控制的节点公布 `node.info.capabilities.flow = true`；缺省读作 false。流程的 `name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走。
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
@@ -394,6 +394,9 @@ daemon                      hub                        新客户端
 | `flow.start` | C→D | `{ todo_id, flow_id, run_id?, project?, base?, roles?, limits? }` → `{ run: FlowRun, todo: Todo }`：在一个清单项上开始一次运行；只由人调用。检查的顺序和每一种拒绝见 [spec/daemon.md § 28.6](spec/daemon.md#286-开始运行)（清单项的状态不允许时是 `invalid`，`data.field = "todo_id"`，`data.reason` 是 `twin_source` / `closed` / `repeat_template` / `run_active`（另带 `data.run_id`）/ `too_many_runs`）。`run_id` 按它幂等 |
 | `flow.runs` | C→D | `{ todo_id?, active_only?, limit?, before_ms? }` → `{ runs: [FlowRun], has_more }`：按 `started_ms` 从新到旧，`limit` 缺省 50、上限 200 |
 | `flow.run_get` | C→D | `{ id, after_seq? }` → `{ run: FlowRun, flow: Flow, execs: [FlowExec], has_more }`：`flow` 是开始时的快照，之后改流程不影响它 |
+| `flow.run_pause` | C→D | `{ id }` → `FlowRun`；只由人调用。运行须是 `running`（否则 `invalid`，`data.reason = "not_running"`）。已经在跑的 turn 继续 |
+| `flow.run_resume` | C→D | `{ id, limits?, clear?, loop? }` → 写入的 `FlowRun`；只由人调用。运行须是 `paused`（否则 `invalid`，`data.reason = "not_paused"`）。`limits` 接受 `max_dispatches?` 和 `deadline_ms?`，`clear` 接受 `["deadline_ms"]`，`loop` 是 `again` 或 `proceed`。各原因所需的参数见 [spec/daemon.md § 28.10](spec/daemon.md#2810-上限暂停和恢复) |
+| `flow.gate_answer` | C→D | `{ run_id, seq, decision: approve \| stop, approved? }` → `FlowRun`；只由人调用。只有放行 `review` 时须提供符合列表声明的 `approved`。重复答复或对错序号答复返回 `invalid`（`data.reason = "not_waiting"`）。见 [spec/daemon.md § 28.9](spec/daemon.md#289-gate-步骤) |
 | `flow.run_cancel` | C→D | `{ id }` → `FlowRun`；只由人调用。已经结束的 → `invalid`（`data.reason = "finished"`） |
 | `flow.config_get` | C→D | `{}` → `{ config: { paused, daily_dispatches, max_sessions }, today: { dispatches }, active_sessions }` |
 | `flow.config_set` | C→D | `{ paused?, daily_dispatches?, max_sessions? }` → 同 `flow.config_get`；只由人调用 |

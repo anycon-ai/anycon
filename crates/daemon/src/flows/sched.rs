@@ -79,6 +79,7 @@ struct Exec {
     again: bool,
     /// pass 之间的缓存；pass 在跑时它在 pass 手里。
     cache: Option<RunCache>,
+    stuck_reset_ms: Option<u64>,
     /// 下一次定时（judge 时钟的毫秒）。
     timer_ms: Option<u64>,
     /// 最近一次 pass 返回的 `hold`。
@@ -142,6 +143,17 @@ impl Flows {
             st.execs.iter().filter(|(_, e)| e.hold.is_some_and(&keep)).map(|(id, _)| id.clone()).collect();
         ids.sort();
         ids
+    }
+
+    /// 恢复卡住的运行时重设计时；正在跑的 pass 也能在下次卡住检查前看到它（§ 28.10）。
+    pub(super) fn reset_stuck_clock(&self, run_id: &str, now_ms: u64) {
+        if let Some(exec) = self.state().execs.get_mut(run_id) {
+            exec.stuck_reset_ms = Some(now_ms);
+        }
+    }
+
+    pub(super) fn take_stuck_reset(&self, run_id: &str) -> Option<u64> {
+        self.state().execs.get_mut(run_id).and_then(|e| e.stuck_reset_ms.take())
     }
 
     /// 时间参数：生产里是常量；测试构建里 [`FlowHooks`] 的非 0 值优先。
@@ -390,6 +402,7 @@ fn start_pass(c: &Arc<Ctx>, run_id: &str) {
             running: false,
             again: false,
             cache: None,
+            stuck_reset_ms: None,
             timer_ms: None,
             hold: None,
             panics: 0,

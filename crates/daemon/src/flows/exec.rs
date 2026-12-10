@@ -5,7 +5,7 @@
 //! 只有 [`pass`]、[`RunCache`]、[`Next`] 是和调度器（[`super::sched`]）之间的约定。
 //!
 //! **同一次运行同一时刻只有一个 pass**（调度器保证），所以 pass 可以先在锁外读、算、跑 git，再进锁写；进锁之后用有条件的写
-//! （`run_store` 的 `*_on`）挡住这当中人做的事（取消、关闭、删除这一项；以后还有人的暂停、恢复和对 `gate` 的答复）。
+//! （`run_store` 的 `*_on`）挡住这当中人做的事（取消、关闭、删除这一项、暂停、恢复和答复 `gate`）。
 //!
 //! 锁和顺序：
 //! - 清单锁 → worktree 名字分配锁 → 会话锁 → 叶子锁。pass 自己不持任何锁进入下一步：每个写函数自己取清单锁，写完就放。
@@ -40,6 +40,7 @@ use sqlx::Row;
 
 use super::collect::{self, Outcome, Seen};
 use super::compose::{self, ComposeInput, InputContext, ItemContext};
+use super::control;
 use super::engine::{self, Overrides, Plan};
 use super::git;
 use super::notice::{self, Wait};
@@ -137,7 +138,7 @@ fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 /// 4. 运行是 `running` 且没有没结束的执行 → `engine::plan`：`Start` → [`start_step`]；`Gate` → [`enter_gate`]；`Pause` → [`pause_run`]；
 ///    `Done` → [`finish_run`]；`Cancel` → 和 `flow.run_cancel` 一样取消（操作者是运行自己）；`Busy` → 等。
 /// 5. 运行是 `waiting` / `paused`：收尾里不需要发消息、不需要开会话的部分已经在第 3 步做了；带 `resume_at_ms` 的限额暂停返回
-///    `at_ms = resume_at_ms`（还在未来时）。
+///    `at_ms = resume_at_ms`；到点后用人的恢复所用的事务恢复，并重新读库。
 pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
     let retry = |c: &Ctx| Next::Idle { at_ms: Some(now(c) + c.flows.timings().retry_ms), hold: None };
     for _ in 0..MAX_ROUNDS {
@@ -174,7 +175,17 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
             FlowRunStatus::Cancelled => return retire_cancelled(c, &l).await,
             _ => {}
         }
-        let timer = resume_timer(c, &l.run);
+        let timer = resume_timer(&l.run);
+        if timer.is_some_and(|at| at <= now(c)) {
+            match control::resume_due(c, &l.run).await {
+                Ok(true) => continue,
+                Ok(false) => return retry(c),
+                Err(e) => {
+                    tracing::warn!(run = %run_id, code = ?e.stable_code(), "cannot resume a timed flow pause");
+                    return retry(c);
+                }
+            }
+        }
         // 收尾
         if let Some(row) =
             l.execs.iter().find(|e| e.kind == FlowExecKind::Agent && e.exec.status == FlowExecStatus::Running)
@@ -225,13 +236,12 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
     retry(c)
 }
 
-/// 带 `resume_at_ms` 的限额暂停：还在未来才返回它（到点的自动恢复由人的控制那一侧做；过了点还返回会让调度器空转）。
-fn resume_timer(c: &Ctx, run: &FlowRun) -> Option<u64> {
+/// 带 `resume_at_ms` 的限额暂停，重启后从库里重设定时（§ 28.8）。
+fn resume_timer(run: &FlowRun) -> Option<u64> {
     if run.status != FlowRunStatus::Paused {
         return None;
     }
-    let at = run.pause.as_ref().filter(|p| p.reason == FlowPauseReason::UsageLimit)?.resume_at_ms?;
-    (at > now(c)).then_some(at)
+    run.pause.as_ref().filter(|p| p.reason == FlowPauseReason::UsageLimit)?.resume_at_ms
 }
 
 /// 一次 pass 读到的运行。
@@ -340,13 +350,17 @@ enum Retired {
     Later,
 }
 
-async fn retire(c: &Ctx, sid: &str) -> Retired {
-    match c.sessions.retire_agent(sid, true).await {
-        RetireOutcome::Retired => Retired::Gone,
-        RetireOutcome::Unconfirmed => Retired::Unconfirmed,
-        RetireOutcome::Skipped(RetireSkip::TurnRunning | RetireSkip::InterjectionInFlight) => Retired::Later,
-        // 没有会话、没有进程、收不了（agent 不能续接，§ 28.15）、后台任务（`force` 下不会出现）：没有什么要等的
-        RetireOutcome::Skipped(_) => Retired::Gone,
+impl From<RetireOutcome> for Retired {
+    fn from(outcome: RetireOutcome) -> Self {
+        match outcome {
+            RetireOutcome::Retired => Retired::Gone,
+            RetireOutcome::Unconfirmed => Retired::Unconfirmed,
+            RetireOutcome::Skipped(
+                RetireSkip::TurnRunning | RetireSkip::InterjectionInFlight | RetireSkip::FlowChanged,
+            ) => Retired::Later,
+            // 没有会话、没有进程、收不了（agent 不能续接，§ 28.15）、后台任务（`force` 下不会出现）：没有什么要等的
+            RetireOutcome::Skipped(_) => Retired::Gone,
+        }
     }
 }
 
@@ -404,6 +418,11 @@ impl Drop for GitGuard {
     }
 }
 
+/// 人正在接手或尚未确认进程退出时暂停收尾（docs/spec/daemon.md § 28.7）。
+pub(crate) fn closeout_suspended(pause: &FlowPause) -> bool {
+    pause.reason == FlowPauseReason::TakenOver || pause.detail.as_deref() == Some(AGENT_EXIT_UNCONFIRMED)
+}
+
 /// 收尾一条 `running` 的 `agent` 执行（§ 28.8「收尾」）。`collect::observe` + `collect::classify` 得出 [`Outcome`]，然后：
 ///
 /// - `NeedSession`：运行不是 `running` 就等。先按 `exec_message_id` 找已经建出来的会话（不重新组装：内容变了 `message_id` 就对不上），
@@ -427,13 +446,11 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
     let run = &l.run;
     let seq = row.exec.seq;
     let running = run.status == FlowRunStatus::Running;
-    if let (FlowRunStatus::Paused, Some(p)) = (run.status, &run.pause) {
-        if p.reason == FlowPauseReason::TakenOver || p.detail.as_deref() == Some(AGENT_EXIT_UNCONFIRMED) {
-            return Settled::Wait { at_ms: None };
-        }
+    if run.status == FlowRunStatus::Paused && run.pause.as_ref().is_some_and(closeout_suspended) {
+        return Settled::Wait { at_ms: None };
     }
     let sid = row.exec.session_id.as_deref();
-    let obs = match collect::observe(&c.sessions, sid).await {
+    let mut obs = match collect::observe(&c.sessions, sid).await {
         Ok(o) => o,
         Err(e) => {
             tracing::warn!(run = %run.id, seq, error = %e, "cannot read a flow step's session");
@@ -441,6 +458,14 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
         }
     };
     let expect_turn = obs.last_turn.as_ref().map(|t| t.turn_id);
+    let closeout = l.overrides.closeout.filter(|r| r.seq == seq).unwrap_or_default();
+    let turn = expect_turn.unwrap_or(0);
+    let skip_background = closeout.skip_background_at == Some(turn);
+    if let Seen::Live(ref mut view) = obs.seen {
+        if skip_background {
+            view.busy = view.busy_without_background;
+        }
+    }
     match collect::classify(&obs.seen, obs.last_turn.as_ref(), obs.last_error.as_ref()) {
         Outcome::NeedSession => {
             if !running {
@@ -458,6 +483,9 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
         Outcome::Wait => {
             let (Seen::Live(view), true) = (&obs.seen, running) else { return Settled::Wait { at_ms: None } };
             let n = now(c);
+            if let Some(reset_at) = c.flows.take_stuck_reset(&run.id) {
+                *cache = RunCache::new(reset_at);
+            }
             let due = cache.stuck_checked_ms.is_none_or(|last| n.saturating_sub(last) >= t.stuck_check_ms);
             if !due {
                 let next = cache.stuck_checked_ms.map(|last| last + t.stuck_check_ms);
@@ -475,6 +503,15 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
             if !running {
                 return Settled::Wait { at_ms: None };
             }
+            if let Some(sid) = sid.filter(|_| closeout.continue_at == Some(turn)) {
+                if agent_loading(c, l, &row.exec.node) {
+                    return Settled::Wait { at_ms: at_retry };
+                }
+                return match continue_step(c, run, row, sid, expect_turn).await {
+                    Reasked::Done(s) => s,
+                    Reasked::Fatal(code) => fail_exec(c, l, row, Some(sid), code, expect_turn).await,
+                };
+            }
             let resume_at_ms = engine::limit_resume_at(&code, resets_at_ms, now(c), row.limit_hits + 1);
             let mut pause = pause_of(FlowPauseReason::UsageLimit, row, None);
             pause.resume_at_ms = resume_at_ms;
@@ -483,6 +520,17 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
         Outcome::Cancelled => {
             if !running {
                 return Settled::Wait { at_ms: None };
+            }
+            if closeout.cancelled_at == Some(turn) {
+                // 复核工作目录，缺失的 worktree 按运行分支重建，路径身份不符仍暂停（§ 28.10）。
+                match ensure_run_worktree(c, &run.id).await {
+                    Ok(_) => return fail_exec(c, l, row, sid, "taken_over".into(), expect_turn).await,
+                    Err(p) if p.kind == WtProblemKind::Broken => {
+                        let pause = pause_of(FlowPauseReason::Worktree, row, Some(p.detail));
+                        return pause_settled(c, run, pause, None).await;
+                    }
+                    Err(_) => return Settled::Wait { at_ms: at_retry },
+                }
             }
             let broken = match run_cell(c, &run.id).await {
                 Ok(Some(cell)) => git::open(&c.workspace, &cell.row()).err(),
@@ -517,7 +565,7 @@ async fn fail_exec(
     let t = c.flows.timings();
     let run = &l.run;
     if let Some(sid) = sid {
-        match retire(c, sid).await {
+        match c.sessions.retire_agent_for_flow(sid, &run.id, expect_turn).await.into() {
             Retired::Gone => {}
             Retired::Later => return Settled::Wait { at_ms: Some(now(c) + t.retry_ms) },
             Retired::Unconfirmed => return unconfirmed(c, run, row).await,
@@ -546,7 +594,7 @@ async fn fail_exec(
         error_code: Some(code),
         finished_ms: now(c),
     };
-    match finish_exec(c, run, row.exec.seq, sid, expect_turn, fin).await {
+    match finish_exec(c, l, row.exec.seq, sid, expect_turn, fin).await {
         Finish::Won | Finish::Lost => Settled::Changed,
         Finish::Busy => Settled::Wait { at_ms: Some(now(c) + t.retry_ms) },
     }
@@ -630,12 +678,24 @@ async fn complete_exec(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, sid: &str, expec
         }
     };
     // 先收进程再动工作区：之后还有进程在写，提交就不干净
-    match retire(c, sid).await {
+    match c.sessions.retire_agent_for_flow(sid, &run.id, expect_turn).await.into() {
         Retired::Gone => {}
         Retired::Later => return Settled::Wait { at_ms: at_retry },
         Retired::Unconfirmed => return unconfirmed(c, run, row).await,
     }
-    let cell = match run_cell(c, &run.id).await {
+    let cell = if running && l.overrides.closeout.is_some_and(|r| r.seq == seq && r.recheck_worktree) {
+        match ensure_run_worktree(c, &run.id).await {
+            Ok(cell) => Some(cell),
+            Err(p) if p.kind == WtProblemKind::Broken => {
+                let pause = pause_of(FlowPauseReason::Worktree, row, Some(p.detail));
+                return pause_settled(c, run, pause, None).await;
+            }
+            Err(_) => return Settled::Wait { at_ms: at_retry },
+        }
+    } else {
+        None
+    };
+    let cell = match if let Some(cell) = cell { Ok(Some(cell)) } else { run_cell(c, &run.id).await } {
         Ok(Some(cell)) => cell,
         Ok(None) => {
             let pause = pause_of(FlowPauseReason::Worktree, row, Some("the worktree record is gone".into()));
@@ -646,7 +706,7 @@ async fn complete_exec(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, sid: &str, expec
             return Settled::Wait { at_ms: at_retry };
         }
     };
-    // 到这里为止都没动过工作区：取消或关停发生在这当中就不再跑 git（取消时改动留在 worktree 里，§ 28.10；退役由取消的那条路径做）
+    // 取消或关停发生在这当中就不提交、不重置（取消时改动留在 worktree 里，§ 28.10；退役由取消的那条路径做）
     if *c.shutdown_tx.borrow() {
         return Settled::Wait { at_ms: None };
     }
@@ -657,6 +717,11 @@ async fn complete_exec(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, sid: &str, expec
     }
     // 别处占着：等叫醒（占的一方放开时会叫醒这次运行），不暂停；留一个定时兜底
     let Some(guard) = GitGuard::begin(c, &cell) else { return Settled::Wait { at_ms: at_retry } };
+    let skip_background = skips_background(l, seq, expect_turn);
+    match c.sessions.flow_locked(sid, |view| check_closeout_turn(c, sid, view, expect_turn, skip_background)).await {
+        Ok(true) => {}
+        _ => return Settled::Wait { at_ms: at_retry },
+    }
     let git = c.worktrees.git();
     let sha: Result<String, git::RunGitError> = async {
         let d = git::open(&c.workspace, &cell.row())?;
@@ -697,7 +762,7 @@ async fn complete_exec(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, sid: &str, expec
     };
     // 占着 `Committing` 写 `ok`：否则交接过来的 turn 可能在提交和这次写之间开始
     gate_point(c, "before_finish").await;
-    let res = finish_exec(c, run, seq, Some(sid), expect_turn, fin).await;
+    let res = finish_exec(c, l, seq, Some(sid), expect_turn, fin).await;
     drop(guard);
     match res {
         Finish::Won | Finish::Lost => Settled::Changed,
@@ -766,6 +831,48 @@ async fn reask(
     Reasked::Done(Settled::Changed)
 }
 
+/// 限额恢复后在同一个会话续做（§ 28.8）。消息 id 按这次限额的次数固定，重启后可以用同一个 id 重发。
+async fn continue_step(c: &Ctx, run: &FlowRun, row: &ExecRow, sid: &str, expect_turn: Option<u64>) -> Reasked {
+    let retry = Reasked::Done(Settled::Wait { at_ms: Some(now(c) + c.flows.timings().retry_ms) });
+    let _w = c.store.todo_lock().lock().await;
+    match c.store.flow_run_get(&run.id).await {
+        Ok(Some(cur)) if cur.status == FlowRunStatus::Running => {}
+        Ok(_) => return Reasked::Done(Settled::Changed),
+        Err(_) => return retry,
+    }
+    // 人接手、随后又恢复可能已经清掉旧的续做指令。
+    match c.store.flow_run_overrides(&run.id).await {
+        Ok(Some(ov))
+            if ov
+                .closeout
+                .is_some_and(|r| r.seq == row.exec.seq && r.continue_at == Some(expect_turn.unwrap_or(0))) => {}
+        Ok(_) => return Reasked::Done(Settled::Changed),
+        Err(_) => return retry,
+    }
+    match c.sessions.flow_locked(sid, |view| check_closeout_turn(c, sid, view, expect_turn, false)).await {
+        Ok(true) => {}
+        _ => return retry,
+    }
+    let message_id = engine::continue_message_id(&run.id, row.exec.seq, row.limit_hits);
+    match c.store.find_user_message(sid, &message_id).await {
+        // 这个旧的限额仍是最近结束的一轮，但续做已经收下且会话不忙：关停时积压没有保留。
+        Ok(Some(_)) => return Reasked::Fatal("interrupted".into()),
+        Ok(None) => {}
+        Err(_) => return retry,
+    }
+    let params = SessionSendParams {
+        session_id: sid.into(),
+        message_id,
+        content: "Continue the task from where you stopped.".into(),
+        attachments: vec![],
+    };
+    match c.sessions.send(&Caller::flow(&run.id), params).await {
+        Ok(_) => Reasked::Done(Settled::Changed),
+        Err(e) if matches!(e.stable_code(), Some(ErrorCode::Busy | ErrorCode::Internal) | None) => retry,
+        Err(e) => Reasked::Fatal(code_str(&e)),
+    }
+}
+
 /// 运行已经取消：只退役取消那一刻在跑的那条执行的会话进程，绝不提交、不存引用、不启动。
 async fn retire_cancelled(c: &Arc<Ctx>, l: &Loaded) -> Next {
     let sid = l
@@ -785,7 +892,7 @@ async fn retire_cancelled(c: &Arc<Ctx>, l: &Loaded) -> Next {
             return Next::Idle { at_ms: Some(now(c) + c.flows.timings().retry_ms), hold: None };
         }
     }
-    match retire(c, &sid).await {
+    match c.sessions.retire_agent(&sid, true).await.into() {
         // 取消的 turn 还没收完：之后会话的状态变化会叫醒这次运行，再来一次
         Retired::Later => Next::Idle { at_ms: Some(now(c) + c.flows.timings().retry_ms), hold: None },
         Retired::Unconfirmed => {
@@ -812,15 +919,21 @@ pub enum Finish {
 /// 一条执行 `running → ok / failed`（[`flow_exec_finish_on`]）：清单锁 → `Sessions::flow_locked(session_id)` → 锁里看到会话 `busy`、
 /// 或者会话最新的一轮已经不是 pass 看到的那一轮（`expect_turn`；一整轮可以在 `observe` 和这把锁之间开始又结束）就不写 → 事务 → 提交 →
 /// `flow.run_exec`、名额变化。`session_id` 为 `None`（还没开会话就失败了）时不取会话锁。
-pub async fn finish_exec(
+async fn finish_exec(
     c: &Arc<Ctx>,
-    run: &FlowRun,
+    l: &Loaded,
     seq: u64,
     session_id: Option<&str>,
     expect_turn: Option<u64>,
     fin: ExecFinish,
 ) -> Finish {
     let _w = c.store.todo_lock().lock().await;
+    let run = &l.run;
+    match c.store.flow_run_get(&run.id).await {
+        Ok(Some(r)) if r.pause.as_ref().is_some_and(closeout_suspended) => return Finish::Busy,
+        Ok(_) => {}
+        Err(_) => return Finish::Busy,
+    }
     let fin = &fin;
     let write = async move {
         let mut tx = c.store.pool().begin().await?;
@@ -831,21 +944,11 @@ pub async fn finish_exec(
     let res = match session_id {
         None => write.await,
         Some(sid) => {
+            let skip_background = skips_background(l, seq, expect_turn);
             c.sessions
                 .flow_locked(sid, |view| async move {
-                    if let Some(v) = view {
-                        if v.busy {
-                            return Ok(Finish::Busy);
-                        }
-                        // `observe` 报告的是最近**结束**的一轮：同样比结束的；还开着的一轮在这里说明刚开始，这次不写
-                        let turns = c.store.session_turns_desc(sid, 8).await?;
-                        if turns.first().is_some_and(|t| t.ended_ms.is_none()) {
-                            return Ok(Finish::Busy);
-                        }
-                        let newest = turns.iter().find(|t| t.ended_ms.is_some()).map(|t| t.turn_id);
-                        if newest != expect_turn {
-                            return Ok(Finish::Busy);
-                        }
+                    if !check_closeout_turn(c, sid, view, expect_turn, skip_background).await? {
+                        return Ok(Finish::Busy);
                     }
                     write.await
                 })
@@ -866,8 +969,30 @@ pub async fn finish_exec(
     }
 }
 
+fn skips_background(l: &Loaded, seq: u64, expect_turn: Option<u64>) -> bool {
+    l.overrides.closeout.is_some_and(|r| r.seq == seq && r.skip_background_at == Some(expect_turn.unwrap_or(0)))
+}
+
+async fn check_closeout_turn(
+    c: &Ctx,
+    sid: &str,
+    view: Option<crate::sessions::FlowSessionView>,
+    expect_turn: Option<u64>,
+    skip_background: bool,
+) -> Result<bool, StoreError> {
+    let Some(view) = view else { return Ok(true) };
+    if if skip_background { view.busy_without_background } else { view.busy } {
+        return Ok(false);
+    }
+    let turns = c.store.session_turns_desc(sid, 1).await?;
+    Ok(match turns.first() {
+        Some(t) => t.ended_ms.is_some() && Some(t.turn_id) == expect_turn,
+        None => expect_turn.is_none(),
+    })
+}
+
 /// 把一条执行此刻的样子发给客户端（`flow.run_exec`）。
-async fn announce_exec(c: &Ctx, run_id: &str, seq: u64) {
+pub(super) async fn announce_exec(c: &Ctx, run_id: &str, seq: u64) {
     match c.store.flow_exec_get(run_id, seq).await {
         Ok(Some(exec)) => c.clients.broadcast(methods::FLOW_RUN_EXEC, FlowRunExec { run_id: run_id.to_string(), exec }),
         Ok(None) => {}
@@ -1585,7 +1710,7 @@ pub async fn pause_run(c: &Arc<Ctx>, run: &FlowRun, pause: FlowPause, limit_hit_
     }
     notice::announce(&c.notifier, &run.todo_id, &wait);
     c.audit
-        .record(&Caller::flow(&run.id), "flow.pause", Some(&run.id), json!({ "reason": pause.reason.as_str() }))
+        .record_at(&Caller::flow(&run.id), "flow.pause", Some(&run.id), json!({ "reason": pause.reason.as_str() }), n)
         .await;
     c.sessions.todo_signal().mark_dirty(&run.todo_id);
     c.sessions.flow_signal().capacity_changed();

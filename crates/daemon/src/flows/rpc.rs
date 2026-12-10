@@ -18,7 +18,8 @@ pub const MAX_FLOWS: i64 = 100;
 
 type RpcResult<T> = Result<T, RpcError>;
 
-pub(crate) fn internal(e: StoreError) -> RpcError {
+pub(crate) fn internal(e: impl Into<StoreError>) -> RpcError {
+    let e = e.into();
     // 只带数据库错误本身，不带流程内容
     tracing::warn!(error = %e, "flow storage error");
     RpcError::new(ErrorCode::Internal, "flow storage error")

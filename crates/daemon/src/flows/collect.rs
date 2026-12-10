@@ -240,7 +240,15 @@ mod tests {
     use super::*;
 
     fn view(status: SessionStatus) -> FlowSessionView {
-        FlowSessionView { status, archived: false, busy: false, turn_running: false, background_tasks: 0 }
+        FlowSessionView {
+            status,
+            archived: false,
+            busy: false,
+            busy_without_background: false,
+            takeover_pending: false,
+            turn_running: false,
+            background_tasks: 0,
+        }
     }
 
     fn live(status: SessionStatus) -> Seen {

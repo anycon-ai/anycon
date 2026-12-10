@@ -686,10 +686,10 @@ pub struct FlowExec {
 
 // ---- 开始、读取、取消和节点设置（§ 28.6、§ 28.10、§ 28.12） ----
 
-/// `flow.start` 的上限（§ 28.10）：都可以省。
+/// 开始和恢复运行时给出的上限（§ 28.10）：恢复时省略的字段保持原值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowStartLimits {
-    /// 缺省是流程的 `bounds.max_dispatches`，取值 1–10000。
+    /// 开始时缺省是流程的 `bounds.max_dispatches`，取值 1–10000。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_dispatches: Option<u32>,
     /// 必须在未来。
@@ -771,6 +771,51 @@ pub struct FlowRunGetResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowRunIdParams {
     pub id: String,
+}
+
+/// 恢复时可以清掉的上限（§ 28.10）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowClearLimit {
+    DeadlineMs,
+}
+
+/// 人在循环暂停时的选择（§ 28.10）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowLoopDecision {
+    Again,
+    Proceed,
+}
+
+/// 恢复一次暂停的运行（§ 28.10）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRunResumeParams {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<FlowStartLimits>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clear: Vec<FlowClearLimit>,
+    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
+    pub loop_decision: Option<FlowLoopDecision>,
+}
+
+/// 人对 gate 的决定（§ 28.9）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowGateDecision {
+    Approve,
+    Stop,
+}
+
+/// 答复正在等人的 gate（§ 28.9）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowGateAnswerParams {
+    pub run_id: String,
+    pub seq: u64,
+    pub decision: FlowGateDecision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<Vec<serde_json::Value>>,
 }
 
 /// 节点上流程的设置（§ 28.10）。

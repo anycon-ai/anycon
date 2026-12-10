@@ -3370,6 +3370,13 @@
         }
       ]
     },
+    "FlowClearLimit": {
+      "description": "恢复时可以清掉的上限（§ 28.10）。",
+      "enum": [
+        "deadline_ms"
+      ],
+      "type": "string"
+    },
     "FlowCond": {
       "description": "`loop.until` 的条件：`all` 里 1–4 个比较全部成立才成立（§ 28.2）。",
       "properties": {
@@ -3639,6 +3646,45 @@
         }
       ]
     },
+    "FlowGateAnswerParams": {
+      "description": "答复正在等人的 gate（§ 28.9）。",
+      "properties": {
+        "approved": {
+          "items": {
+            "tsType": "unknown"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "decision": {
+          "$ref": "#/definitions/FlowGateDecision"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "FlowGateDecision": {
+      "description": "人对 gate 的决定（§ 28.9）。",
+      "enum": [
+        "approve",
+        "stop"
+      ],
+      "type": "string"
+    },
     "FlowGateForm": {
       "description": "`gate` 的形式（§ 28.2）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
@@ -3828,6 +3874,14 @@
         "flows"
       ],
       "type": "object"
+    },
+    "FlowLoopDecision": {
+      "description": "人在循环暂停时的选择（§ 28.10）。",
+      "enum": [
+        "again",
+        "proceed"
+      ],
+      "type": "string"
     },
     "FlowNode": {
       "description": "流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 28.2）。\n`Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
@@ -4626,6 +4680,44 @@
         }
       ]
     },
+    "FlowRunResumeParams": {
+      "description": "恢复一次暂停的运行（§ 28.10）。",
+      "properties": {
+        "clear": {
+          "items": {
+            "$ref": "#/definitions/FlowClearLimit"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowStartLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "loop": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowLoopDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "FlowRunRole": {
       "description": "开始时解析好的角色（§ 28.5 `FlowRun.roles`）。",
       "properties": {
@@ -4748,7 +4840,7 @@
       "type": "object"
     },
     "FlowStartLimits": {
-      "description": "`flow.start` 的上限（§ 28.10）：都可以省。",
+      "description": "开始和恢复运行时给出的上限（§ 28.10）：恢复时省略的字段保持原值。",
       "properties": {
         "deadline_ms": {
           "description": "必须在未来。",
@@ -4760,7 +4852,7 @@
           ]
         },
         "max_dispatches": {
-          "description": "缺省是流程的 `bounds.max_dispatches`，取值 1–10000。",
+          "description": "开始时缺省是流程的 `bounds.max_dispatches`，取值 1–10000。",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -5807,6 +5899,11 @@
         "file_attachments": {
           "default": false,
           "description": "daemon 能把任意类型的文件交给任何会话的 agent（非图片、agent 不原生收的图片落到会话工作目录，ADR-44）。\n为 false（旧 daemon）时客户端只能上传图片。",
+          "type": "boolean"
+        },
+        "flow": {
+          "default": false,
+          "description": "支持流程的定义、运行和人的控制（docs/spec/daemon.md § 28）。旧 daemon 没有这个字段，读作 false。",
           "type": "boolean"
         },
         "fs": {
@@ -15814,6 +15911,9 @@
     "flow_exec_status": {
       "$ref": "#/definitions/FlowExecStatus"
     },
+    "flow_gate_answer_params": {
+      "$ref": "#/definitions/FlowGateAnswerParams"
+    },
     "flow_gate_form": {
       "$ref": "#/definitions/FlowGateForm"
     },
@@ -15891,6 +15991,9 @@
     },
     "flow_run_outcome": {
       "$ref": "#/definitions/FlowRunOutcome"
+    },
+    "flow_run_resume_params": {
+      "$ref": "#/definitions/FlowRunResumeParams"
     },
     "flow_run_role": {
       "$ref": "#/definitions/FlowRunRole"
@@ -16882,6 +16985,8 @@
     "flow_run_get_params",
     "flow_run_get_result",
     "flow_run_id_params",
+    "flow_run_resume_params",
+    "flow_gate_answer_params",
     "flow_config",
     "flow_today",
     "flow_config_get_result",
@@ -17696,6 +17801,24 @@
       "name": "flow.run_get",
       "params": "FlowRunGetParams",
       "result": "FlowRunGetResult"
+    },
+    {
+      "direction": "request",
+      "name": "flow.run_pause",
+      "params": "FlowRunIdParams",
+      "result": "FlowRun"
+    },
+    {
+      "direction": "request",
+      "name": "flow.run_resume",
+      "params": "FlowRunResumeParams",
+      "result": "FlowRun"
+    },
+    {
+      "direction": "request",
+      "name": "flow.gate_answer",
+      "params": "FlowGateAnswerParams",
+      "result": "FlowRun"
     },
     {
       "direction": "request",

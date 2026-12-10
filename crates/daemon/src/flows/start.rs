@@ -22,7 +22,7 @@ use crate::util::now_ms;
 type RpcResult<T> = Result<T, RpcError>;
 
 /// `limits.max_dispatches` 的取值范围。
-const MAX_DISPATCHES_RANGE: std::ops::RangeInclusive<u32> = 1..=10000;
+pub(super) const MAX_DISPATCHES_RANGE: std::ops::RangeInclusive<u32> = 1..=10000;
 
 fn todo_not_found() -> RpcError {
     RpcError::new(ErrorCode::NotFound, "todo not found")

@@ -575,6 +575,10 @@ async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
         .await;
     let rid = started["run"]["id"].as_str().unwrap().to_string();
     assert_eq!(started["run"]["limits"]["max_dispatches"], 74);
+    let paused = w.call(methods::FLOW_RUN_PAUSE, json!({ "id": rid })).await;
+    assert_eq!(paused["pause"]["reason"], "user");
+    let resumed = w.call(methods::FLOW_RUN_RESUME, json!({ "id": rid, "clear": ["deadline_ms"] })).await;
+    assert_eq!(resumed["status"], "running");
     w.call(methods::FLOW_RUNS, json!({})).await;
     w.call(methods::FLOW_RUNS, json!({ "todo_id": tid, "active_only": true, "limit": 5 })).await;
     // 执行记录和 `gate` / `pause` 没有调度可以产生：直接写库，让 `FlowExec`、`FlowRun.gate`、`FlowRun.pause` 也按类型校验
@@ -629,6 +633,10 @@ async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
     assert_eq!(got["run"]["gate"], json!({ "seq": 2, "node": "approve", "form": "review" }));
     assert_eq!(got["execs"][0]["report"]["truncated"], true);
     assert_eq!(got["execs"][1]["draft"][0]["title"], "t");
+    let approved = w.call(methods::FLOW_GATE_ANSWER, json!({
+        "run_id": rid, "seq": 2, "decision": "approve", "approved": [{ "title": "t", "what": "w", "done_when": "d" }]
+    })).await;
+    assert_eq!(approved["status"], "running");
     sqlx::query("UPDATE flow_runs SET status = 'paused', pause = ? WHERE id = ?")
         .bind(json!({ "reason": "loop_max", "node": "work", "seq": 1, "resume_at_ms": 123, "detail": "x" }).to_string())
         .bind(&rid)

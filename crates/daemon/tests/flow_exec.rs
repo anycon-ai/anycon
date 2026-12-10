@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anycon_daemon::clients::Caller;
-use anycon_daemon::flows::engine::{exec_message_id, reask_message_id};
+use anycon_daemon::flows::engine::{continue_message_id, exec_message_id, reask_message_id};
 use anycon_daemon::flows::exec::{self, Next, RunCache};
 use anycon_daemon::flows::run_store::{ExecRow, FlowExecKind};
 use anycon_daemon::flows::sched::{FlowBoot, PassFn, PassFuture};
@@ -283,6 +283,17 @@ impl Rig {
         assert!(ok, "fewer than {n} pushes of {cat:?}");
     }
 
+    async fn resume(&self, run: &str, mut options: Value) -> Result<FlowRun, RpcError> {
+        options["id"] = json!(run);
+        self.td().local_cli_client().call(self.td(), methods::FLOW_RUN_RESUME, options).await
+    }
+
+    async fn timed_git(&self, dir: &std::path::Path, args: &[&str]) -> String {
+        let out = self.td().ctx.worktrees.git().at(dir).args(args).secs(10).run().await.unwrap();
+        assert!(out.success(), "git {args:?} failed: {}", out.err_tail(1000));
+        out.text().trim().to_owned()
+    }
+
     async fn finish(self) {
         self.f.td.shutdown().await;
     }
@@ -512,10 +523,12 @@ async fn a_failed_step_is_retried_from_the_failed_input_sha_and_leftovers_are_sa
 #[tokio::test]
 async fn attempts_used_up_pause_the_run_with_the_error_code_recorded_and_pushed() {
     let mut r = Rig::new().await;
-    install(r.td(), |_, _, _| FakeReply {
-        error: Some(("boom".into(), None)),
-        end: TurnDoneReason::Error,
-        ..Default::default()
+    install(r.td(), |_, n, _| {
+        if n == 1 {
+            FakeReply { error: Some(("boom".into(), None)), end: TurnDoneReason::Error, ..Default::default() }
+        } else {
+            reply("recovered", vec![])
+        }
     });
     let flow = r.put(vec![agent("a", json!({}))]).await;
     let (run, todo) = r.start(&flow).await;
@@ -535,6 +548,12 @@ async fn attempts_used_up_pause_the_run_with_the_error_code_recorded_and_pushed(
     r.wake_and_wait(&run).await;
     assert_eq!(r.pushes(NotifyCategory::FlowWaiting).len(), 1);
     assert_eq!(r.td().ctx.store.flow_active_sessions().await.unwrap(), 0, "a paused run holds no capacity");
+    assert_eq!(
+        r.resume(&run, json!({ "limits": { "max_dispatches": 2 } })).await.unwrap().status,
+        FlowRunStatus::Running
+    );
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 2);
+    assert_eq!(r.execs(&run).await[1].exec.attempt, 2);
     r.finish().await;
 }
 
@@ -566,7 +585,13 @@ async fn bad_output_is_re_asked_once_with_the_re_ask_message_id_and_then_accepte
 #[tokio::test]
 async fn bad_output_after_the_re_ask_fails_the_step_and_pauses_with_bad_output() {
     let mut r = Rig::new().await;
-    install(r.td(), |_, _, _| reply("no block here", vec![]));
+    install(r.td(), |step, n, _| {
+        if step == "a" && n == 2 {
+            reply(&with_block("ok", json!({ "verdict": "pass" })), vec![])
+        } else {
+            reply("no block here", vec![])
+        }
+    });
     let flow = r.put(vec![agent("a", json!({ "outputs": verdict() }))]).await;
     let (run, _) = r.start(&flow).await;
     let paused = r.wait_pause(&run, FlowPauseReason::BadOutput).await;
@@ -575,6 +600,8 @@ async fn bad_output_after_the_re_ask_fails_the_step_and_pauses_with_bad_output()
     assert_eq!(execs.len(), 1);
     assert_eq!((execs[0].exec.status, execs[0].reprompted), (FlowExecStatus::Failed, true));
     assert_eq!(execs[0].exec.error.as_ref().map(|e| e.code.as_str()), Some("bad_output"));
+    r.resume(&run, json!({ "limits": { "max_dispatches": 2 } })).await.unwrap();
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 2);
     r.finish().await;
 }
 
@@ -611,8 +638,8 @@ async fn a_deleted_session_fails_the_step_with_session_gone() {
 #[tokio::test]
 async fn a_human_cancel_pauses_taken_over_which_is_recorded_but_not_pushed() {
     let mut r = Rig::new().await;
-    install(r.td(), |_, _, _| FakeReply { delay: Duration::from_secs(20), ..Default::default() });
-    let flow = r.put(vec![agent("a", json!({}))]).await;
+    install_opt(r.td(), |_, n, _| (n > 1).then(|| reply("retry", vec![])));
+    let flow = r.put(vec![agent("a", json!({ "prompt": "STEP:a hold" }))]).await;
     let (run, todo) = r.start(&flow).await;
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
@@ -630,6 +657,9 @@ async fn a_human_cancel_pauses_taken_over_which_is_recorded_but_not_pushed() {
     r.wake_and_wait(&run).await;
     assert_eq!(r.r_status(&run).await, FlowRunStatus::Paused);
     assert_eq!(r.execs(&run).await[0].exec.status, FlowExecStatus::Running);
+    r.resume(&run, json!({ "limits": { "max_dispatches": 2 } })).await.unwrap();
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 2);
+    assert_eq!(r.execs(&run).await[0].exec.error.as_ref().unwrap().code, "taken_over");
     r.finish().await;
 }
 
@@ -657,6 +687,11 @@ async fn a_cancel_that_finds_the_worktree_replaced_pauses_worktree_not_taken_ove
     let _: Value = c.call(r.td(), methods::SESSION_CANCEL, json!({ "session_id": sid })).await.unwrap();
     let paused = r.wait_pause(&run, FlowPauseReason::Worktree).await;
     assert!(paused.pause.as_ref().and_then(|p| p.detail.as_deref()).is_some_and(|d| !d.contains('/')));
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::rename(&moved, &dir).unwrap();
+    let resumed = r.resume(&run, json!({ "limits": { "max_dispatches": 2 } })).await.unwrap();
+    assert_eq!(resumed.status, FlowRunStatus::Running);
+    r.wait_run(&run, "reopened step after restoring the worktree", |_, e| e.len() == 2).await;
     r.finish().await;
 }
 
@@ -750,7 +785,11 @@ async fn an_unconfirmed_process_exit_never_commits_and_pauses_stuck() {
     }
     assert_eq!(r.git(&dir, &["rev-parse", &branch]), execs[0].exec.input_sha.clone().unwrap());
     assert_eq!(r.execs(&run).await[0].exec.status, FlowExecStatus::Running);
-    r.td().fake.handle(0).release();
+    assert_eq!(r.resume(&run, json!({})).await.unwrap().status, FlowRunStatus::Running);
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 1);
+    let input = execs[0].exec.input_sha.as_deref().unwrap();
+    let range = format!("{input}..{branch}");
+    assert_eq!(r.timed_git(&dir, &["log", "--format=%s", &range]).await, "anycon: a #1");
     r.finish().await;
 }
 
@@ -841,6 +880,10 @@ async fn a_human_send_racing_the_ok_write_is_caught_and_lands_in_that_step_not_t
         .await
         .unwrap();
     gate.release.notify_one();
+    r.wait_pause(&run, FlowPauseReason::TakenOver).await;
+    r.f.wait(&sid, "human turn finished", |s| s.usage.turns >= 2).await;
+    assert_eq!(r.execs(&run).await[0].exec.status, FlowExecStatus::Running);
+    assert_eq!(r.resume(&run, json!({})).await.unwrap().status, FlowRunStatus::Running);
     let done = r.wait_status(&run, FlowRunStatus::Done).await;
     assert_eq!(done.dispatches, 2);
     let execs = r.execs(&run).await;
@@ -1003,6 +1046,17 @@ async fn dispatch_limit_deadline_and_budget_each_pause_before_the_next_step() {
     let (run2, _) = r.start(&flow).await;
     let paused = r.wait_pause(&run2, FlowPauseReason::Budget).await;
     assert_eq!(paused.dispatches, 1, "the budget (2) was used up by the first run's dispatch and this run's first");
+    let exhausted = r.resume(&run2, json!({})).await.unwrap_err();
+    assert_eq!(exhausted.data.unwrap().reason.as_deref(), Some("budget"));
+    let missing = r.resume(&run, json!({})).await.unwrap_err();
+    assert_eq!(missing.data.unwrap().field.as_deref(), Some("limits.max_dispatches"));
+    let _: FlowConfigGetResult =
+        c.call(r.td(), methods::FLOW_CONFIG_SET, json!({ "daily_dispatches": 5 })).await.unwrap();
+    r.resume(&run2, json!({})).await.unwrap();
+    assert_eq!(r.wait_status(&run2, FlowRunStatus::Done).await.dispatches, 2);
+    let resumed = r.resume(&run, json!({ "limits": { "max_dispatches": 2 } })).await.unwrap();
+    assert_eq!(resumed.limits.max_dispatches, 2);
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 2);
     r.finish().await;
 }
 
@@ -1022,6 +1076,11 @@ async fn a_deadline_that_passes_during_a_step_pauses_before_the_next_one() {
     let paused = r.wait_run(&run, "paused", |r, _| r.status == FlowRunStatus::Paused).await;
     assert_eq!(paused.pause.as_ref().map(|p| p.reason), Some(FlowPauseReason::Deadline));
     assert_eq!((paused.dispatches, paused.pause.and_then(|p| p.node)), (1, Some("b".to_string())));
+    let err = r.resume(&run, json!({})).await.unwrap_err();
+    assert_eq!(err.data.unwrap().field.as_deref(), Some("limits.deadline_ms"));
+    let resumed = r.resume(&run, json!({ "clear": ["deadline_ms"] })).await.unwrap();
+    assert!(resumed.limits.deadline_ms.is_none());
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 2);
     r.finish().await;
 }
 
@@ -1118,6 +1177,11 @@ async fn a_detached_head_pauses_git_state_and_commits_nothing() {
     let (dir, _) = r.wt(&run).await;
     assert_eq!(r.git(&dir, &["log", "-1", "--format=%s"]), "initial", "no commit was made");
     assert_eq!(waiting_events(&r.history(&todo).await), vec![("git_state".to_string(), Some("a".to_string()))]);
+    let (_, branch) = r.wt(&run).await;
+    r.timed_git(&dir, &["checkout", &branch]).await;
+    r.resume(&run, json!({})).await.unwrap();
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 1);
+    assert_eq!(r.timed_git(&dir, &["log", "-1", "--format=%s"]).await, "anycon: a #1");
     r.finish().await;
 }
 
@@ -1245,6 +1309,13 @@ async fn a_cancelled_run_leaves_the_processes_a_person_starts_afterwards_alone()
     })
     .await;
     assert!(started, "the person's turn started a background task");
+    let store = &r.td().ctx.store;
+    let newest = store.session_turns_desc(&sid, 1).await.unwrap()[0].turn_id;
+    let now = r.td().ctx.judge.clock().now();
+    for turn in newest + 1..=newest + 20 {
+        store.turn_start(&sid, turn, "", now).await.unwrap();
+        store.turn_end(&sid, turn, now, "completed", None).await.unwrap();
+    }
     for _ in 0..3 {
         r.wake_and_wait(&run).await;
     }
@@ -1437,20 +1508,32 @@ async fn a_half_created_session_that_already_has_a_message_is_adopted_not_delete
         .td()
         .ctx
         .sessions
-        .create_for_flow(
-            &Caller::flow(&run),
-            create_params(Some("a person's words"), Some("human-msg".into())),
-            link(&run, &todo, &cell),
-            None,
+        .create_for_flow(&Caller::flow(&run), create_params(None, None), link(&run, &todo, &cell), None)
+        .await
+        .unwrap();
+    let _: SessionSendResult = r
+        .td()
+        .local_cli_client()
+        .call(
+            r.td(),
+            methods::SESSION_SEND,
+            json!({
+                "session_id": made.id, "message_id": "human-msg", "content": "a person's words",
+            }),
         )
         .await
         .unwrap();
-    r.f.wait_status(&made.id, SessionStatus::Idle).await;
+    r.wait_pause(&run, FlowPauseReason::TakenOver).await;
+    r.f.wait(&made.id, "the human turn finished", |s| s.usage.turns >= 1).await;
     r.f.td.restart().await;
-    r.wait_run(&run, "the session was adopted", |_, e| e[0].exec.session_id.is_some()).await;
+    r.wake_and_wait(&run).await;
+    assert_eq!(r.run(&run).await.pause.unwrap().reason, FlowPauseReason::TakenOver);
+    assert_eq!(r.execs(&run).await[0].exec.status, FlowExecStatus::Running);
     assert_eq!(r.execs(&run).await[0].exec.session_id.as_deref(), Some(made.id.as_str()));
     assert!(r.td().ctx.store.find_user_message(&made.id, "human-msg").await.unwrap().is_some(), "the message survived");
     assert_eq!(session_count(&r).await, 1);
+    r.resume(&run, json!({})).await.unwrap();
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 1);
     r.f.td.shutdown().await;
 }
 
@@ -1516,5 +1599,371 @@ async fn the_daily_budget_is_checked_again_under_the_lock_without_deadlocking_it
         .await
         .expect("the todo lock is free");
     drop(_free);
+    r.finish().await;
+}
+
+// ---------------------------------------------------------------- 人的控制和限额续做
+
+#[tokio::test]
+async fn a_person_can_pause_without_stopping_the_turn_and_resume_from_the_written_state() {
+    let mut r = Rig::new().await;
+    install_opt(r.td(), |step, _, _| (step != "a").then(|| reply("done", vec![])));
+    let flow = r.put(vec![agent("a", json!({ "prompt": "STEP:a hold" })), agent("b", json!({}))]).await;
+    let (run, todo) = r.start(&flow).await;
+    r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
+    let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
+    r.wait_turn_open(&sid).await;
+    let mut client = r.td().local_cli_client();
+    let info: NodeInfo = client.call(r.td(), methods::NODE_INFO, json!({})).await.unwrap();
+    assert!(info.capabilities.flow);
+    let paused: FlowRun = client.call(r.td(), methods::FLOW_RUN_PAUSE, json!({ "id": run })).await.unwrap();
+    assert_eq!(paused.pause.unwrap().reason, FlowPauseReason::User);
+    let error = client.call::<FlowRun>(r.td(), methods::FLOW_RUN_PAUSE, json!({ "id": run })).await.unwrap_err();
+    assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_running"));
+    r.wait_turn_open(&sid).await;
+    r.td().fake.handle(0).release();
+    r.wait_run(&run, "the first step closed out while paused", |r, e| {
+        r.status == FlowRunStatus::Paused && e.len() == 1 && e[0].exec.status == FlowExecStatus::Ok
+    })
+    .await;
+    assert!(waiting_events(&r.history(&todo).await).is_empty());
+    assert!(r.pushes(NotifyCategory::FlowWaiting).is_empty());
+    let unexpected = r.resume(&run, json!({ "loop": "again" })).await.unwrap_err();
+    assert_eq!(unexpected.data.unwrap().field.as_deref(), Some("loop"));
+
+    let resumed = r.resume(&run, json!({})).await.unwrap();
+    assert_eq!((resumed.status, resumed.dispatches, resumed.last_seq), (FlowRunStatus::Running, 1, 1));
+    r.wait_status(&run, FlowRunStatus::Done).await;
+    assert!(r.history(&todo).await.iter().any(|event| {
+        matches!(&event.data, TodoEventData::FlowResumed { by, .. } if by.kind == TodoSourceKind::Local)
+    }));
+    assert_eq!(r.audit("flow.resume").await.len(), 1);
+    r.finish().await;
+}
+
+#[tokio::test]
+async fn gate_approval_freezes_the_review_and_stop_finishes_the_run() {
+    let mut r = Rig::new().await;
+    install(r.td(), |step, _, _| match step {
+        "plan" => reply(&with_block("draft", json!({ "items": [{ "name": "first" }] })), vec![]),
+        "last" => reply("done", vec![]),
+        _ => panic!("unexpected dispatch"),
+    });
+    let flow = r
+        .put(vec![
+            agent("plan", json!({ "outputs": { "items": { "type": "list", "max_items": 1, "fields": ["name"] } }})),
+            json!({ "kind": "gate", "id": "review", "form": "review", "of": { "step": "plan", "field": "items" } }),
+            json!({ "kind": "gate", "id": "confirm", "form": "confirm" }),
+            agent("last", json!({})),
+        ])
+        .await;
+    let (run, todo) = r.start(&flow).await;
+    r.wait_status(&run, FlowRunStatus::Waiting).await;
+    let mut client = r.td().local_cli_client();
+    for bad in [json!([{"name": "x", "extra": "y"}]), json!([{"name": "é".repeat(1025)}])] {
+        let err = client
+            .call::<FlowRun>(
+                r.td(),
+                methods::FLOW_GATE_ANSWER,
+                json!({
+                    "run_id": run, "seq": 2, "decision": "approve", "approved": bad,
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.data.unwrap().field.as_deref(), Some("approved"));
+    }
+    let edited = json!([{ "name": "edited" }]);
+    let approved: FlowRun = client
+        .call(
+            r.td(),
+            methods::FLOW_GATE_ANSWER,
+            json!({
+                "run_id": run, "seq": 2, "decision": "approve", "approved": edited,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!((approved.status, approved.last_seq), (FlowRunStatus::Running, 2));
+    let review = &r.execs(&run).await[1].exec;
+    assert_eq!(review.outputs["approved"], edited);
+    assert!(review.draft.is_none());
+    assert_eq!(review.decided_by.as_ref().unwrap().kind, TodoSourceKind::Local);
+    let err = client
+        .call::<FlowRun>(
+            r.td(),
+            methods::FLOW_GATE_ANSWER,
+            json!({
+                "run_id": run, "seq": 2, "decision": "stop",
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap().reason.as_deref(), Some("not_waiting"));
+
+    r.wait_run(&run, "confirmation gate", |run, _| run.gate.as_ref().is_some_and(|g| g.seq == 3)).await;
+    let stopped: FlowRun = client
+        .call(
+            r.td(),
+            methods::FLOW_GATE_ANSWER,
+            json!({
+                "run_id": run, "seq": 3, "decision": "stop",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stopped.status, FlowRunStatus::Cancelled);
+    let execs = r.execs(&run).await;
+    assert_eq!(execs[2].exec.error.as_ref().unwrap().code, "stopped");
+    assert!(execs[2].exec.finished_ms.is_some());
+    assert_eq!(execs.len(), 3);
+    let events = r.history(&todo).await;
+    assert_eq!(events.iter().filter(|e| matches!(e.data, TodoEventData::FlowResumed { .. })).count(), 1);
+    assert!(matches!(
+        events.first().unwrap().data,
+        TodoEventData::FlowFinished { outcome: FlowRunOutcome::Cancelled, .. }
+    ));
+    let audit = r.audit("flow.gate").await;
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0].detail, json!({ "seq": 2, "node": "review", "decision": "approve", "items": 1 }));
+    assert_eq!(audit[1].detail["decision"], "stop");
+    r.finish().await;
+}
+
+#[tokio::test]
+async fn loop_again_advances_past_the_paused_round_for_both_loop_reasons() {
+    let mut r = Rig::new().await;
+    for (max, reason) in [(2, FlowPauseReason::LoopMax), (4, FlowPauseReason::NoProgress)] {
+        install(r.td(), |_, n, _| {
+            reply(
+                &with_block(
+                    "verdict",
+                    json!({
+                        "verdict": if n == 3 { "pass" } else { "changes" }
+                    }),
+                ),
+                vec![],
+            )
+        });
+        let flow = r
+            .put(vec![json!({
+                "kind": "loop", "id": "cycle", "max": max,
+                "until": { "all": [{ "ref": { "step": "work", "field": "verdict" }, "op": "eq", "value": "pass" }] },
+                "body": [agent("work", json!({ "outputs": verdict() }))]
+            })])
+            .await;
+        let (run, _) = r.start_with(&flow, json!({ "limits": { "max_dispatches": 6 } })).await;
+        assert_eq!(r.wait_pause(&run, reason).await.dispatches, 2);
+        let err = r.resume(&run, json!({})).await.unwrap_err();
+        assert_eq!(err.data.unwrap().field.as_deref(), Some("loop"));
+        assert_eq!(r.resume(&run, json!({ "loop": "again" })).await.unwrap().status, FlowRunStatus::Running);
+        assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 3);
+        let overrides = r.td().ctx.store.flow_run_overrides(&run).await.unwrap().unwrap();
+        assert_eq!(overrides.loops["cycle"].progress_ok_through_round, 2);
+        assert_eq!(overrides.loops["cycle"].extra_rounds, u32::from(max == 2));
+
+        install(r.td(), |_, _, _| reply(&with_block("verdict", json!({ "verdict": "changes" })), vec![]));
+        let (proceed, _) = r.start(&flow).await;
+        assert_eq!(r.wait_pause(&proceed, reason).await.dispatches, 2);
+        r.resume(&proceed, json!({ "loop": "proceed" })).await.unwrap();
+        assert_eq!(r.wait_status(&proceed, FlowRunStatus::Done).await.dispatches, 2);
+        let overrides = r.td().ctx.store.flow_run_overrides(&proceed).await.unwrap().unwrap();
+        assert_eq!(overrides.loops["cycle"].proceed_at_round, Some(2));
+    }
+    r.finish().await;
+}
+
+fn limit_reply(reset_at_ms: u64) -> FakeReply {
+    FakeReply {
+        error: Some(("usage_limit".into(), Some(reset_at_ms))),
+        end: TurnDoneReason::Error,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_timed_resume_reuses_the_session_and_has_no_human_resume_event() {
+    let mut r = Rig::new().await;
+    let reset = r.td().ctx.judge.clock().now() + 3_600_000;
+    let counts = install(r.td(), move |step, n, _| match (step, n) {
+        ("a", 1) => limit_reply(reset),
+        ("continue", 1) => limit_reply(reset + 1_800_000),
+        ("continue", 2) => reply("finished both limits", vec![]),
+        _ => panic!("unexpected step {step} #{n}"),
+    });
+    let flow = r.put(vec![agent("a", json!({}))]).await;
+    let (run, todo) = r.start(&flow).await;
+    let at = r.wait_pause(&run, FlowPauseReason::UsageLimit).await.pause.unwrap().resume_at_ms.unwrap();
+    let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
+    assert_eq!(r.execs(&run).await[0].limit_hits, 1);
+    r.td().ctx.judge.clock().set(at);
+    // 直接等定时；不手动叫醒运行。
+    let second = r
+        .wait_run(&run, "a second timed pause", |run, execs| {
+            run.pause.as_ref().is_some_and(|p| p.reason == FlowPauseReason::UsageLimit) && execs[0].limit_hits == 2
+        })
+        .await;
+    r.td().ctx.judge.clock().set(second.pause.unwrap().resume_at_ms.unwrap());
+    let done = r.wait_status(&run, FlowRunStatus::Done).await;
+    assert_eq!(done.dispatches, 1);
+    assert_eq!(r.execs(&run).await[0].exec.session_id.as_deref(), Some(sid.as_str()));
+    for hit in 1..=2 {
+        let mid = continue_message_id(&run, 1, hit);
+        let turn = r.td().ctx.store.turn_of_message(&sid, &mid).await.unwrap();
+        assert_eq!(turn, Some(u64::from(hit) + 1));
+    }
+    assert_eq!(counts.lock().unwrap()["continue"], 2);
+    assert!(!r.history(&todo).await.iter().any(|e| matches!(e.data, TodoEventData::FlowResumed { .. })));
+    assert_eq!(r.audit("flow.resume").await.len(), 2);
+    assert!(r.pushes(NotifyCategory::FlowWaiting).is_empty());
+    r.finish().await;
+}
+
+#[tokio::test]
+async fn a_person_can_resume_an_untimed_usage_limit_without_dispatching_again() {
+    let mut r = Rig::new().await;
+    let reset = r.td().ctx.judge.clock().now() + 30 * 3_600_000;
+    install(r.td(), move |step, _, _| if step == "a" { limit_reply(reset) } else { reply("done", vec![]) });
+    let flow = r.put(vec![agent("a", json!({}))]).await;
+    let (run, todo) = r.start(&flow).await;
+    let paused = r.wait_pause(&run, FlowPauseReason::UsageLimit).await;
+    assert_eq!(paused.pause.unwrap().resume_at_ms, None);
+    let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
+    assert_eq!(r.resume(&run, json!({})).await.unwrap().status, FlowRunStatus::Running);
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 1);
+    let turns = r.td().ctx.store.session_turns_desc(&sid, 2).await.unwrap();
+    assert_eq!(turns[0].message_id, continue_message_id(&run, 1, 1));
+    assert_eq!(turns[0].opened_by.as_deref(), Some(run.as_str()));
+    assert!(r.history(&todo).await.iter().any(|e| matches!(e.data, TodoEventData::FlowResumed { .. })));
+    r.finish().await;
+}
+
+#[tokio::test]
+async fn a_human_send_replaces_a_timed_limit_and_cancels_the_timer() {
+    let mut r = Rig::new().await;
+    let reset = r.td().ctx.judge.clock().now() + 3_600_000;
+    let counts =
+        install(r.td(), move |step, _, _| if step == "a" { limit_reply(reset) } else { reply("finished", vec![]) });
+    let flow = r.put(vec![agent("a", json!({}))]).await;
+    let (run, todo) = r.start(&flow).await;
+    let at = r.wait_pause(&run, FlowPauseReason::UsageLimit).await.pause.unwrap().resume_at_ms.unwrap();
+    let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
+    let _: SessionSendResult = r
+        .td()
+        .local_cli_client()
+        .call(
+            r.td(),
+            methods::SESSION_SEND,
+            json!({
+                "session_id": sid, "message_id": "human-send", "content": "I will finish this",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.wait_pause(&run, FlowPauseReason::TakenOver).await.pause.unwrap().resume_at_ms, None);
+    r.f.wait(&sid, "human turn completed", |s| s.usage.turns >= 2).await;
+    r.td().ctx.judge.clock().set(at);
+    r.wake_and_wait(&run).await;
+    assert_eq!(r.run(&run).await.pause.unwrap().reason, FlowPauseReason::TakenOver);
+    assert_eq!(r.execs(&run).await[0].exec.status, FlowExecStatus::Running);
+    assert_eq!(waiting_events(&r.history(&todo).await), vec![("taken_over".to_string(), Some("a".into()))]);
+    assert!(r.pushes(NotifyCategory::FlowWaiting).is_empty());
+    r.resume(&run, json!({})).await.unwrap();
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 1);
+    assert_eq!(counts.lock().unwrap().get("continue"), None);
+    r.finish().await;
+}
+
+#[tokio::test]
+async fn a_stuck_resume_restarts_the_clock_and_leaves_the_active_turn_running() {
+    let mut r = Rig::new().await;
+    let ctx = r.td().ctx.clone();
+    let clock = ctx.judge.clock();
+    let now = clock.now();
+    clock.set(now);
+    r.td().ctx.flows.hooks.stuck_after_ms.store(60_000, Ordering::SeqCst);
+    r.td().ctx.flows.hooks.stuck_check_ms.store(5_000, Ordering::SeqCst);
+    install_opt(r.td(), |_, _, _| None);
+    let flow = r.put(vec![agent("a", json!({ "prompt": "STEP:a hold" }))]).await;
+    let (run, _) = r.start(&flow).await;
+    r.wait_run(&run, "a session", |_, execs| execs.first().is_some_and(|e| e.exec.session_id.is_some())).await;
+    let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
+    r.wait_turn_open(&sid).await;
+    clock.set(now + 70_000);
+    r.wait_pause(&run, FlowPauseReason::Stuck).await;
+    assert_eq!(r.resume(&run, json!({})).await.unwrap().status, FlowRunStatus::Running);
+    clock.set(now + 76_000);
+    r.wake_and_wait(&run).await;
+    assert_eq!(r.run(&run).await.status, FlowRunStatus::Running);
+    r.wait_turn_open(&sid).await;
+    clock.set(now + 136_000);
+    r.wait_pause(&run, FlowPauseReason::Stuck).await;
+    assert_eq!(r.execs(&run).await[0].exec.session_id.as_deref(), Some(sid.as_str()));
+    r.td().fake.handle(0).release();
+    r.finish().await;
+}
+
+#[tokio::test]
+async fn an_internal_send_into_the_current_session_does_not_take_the_todo_lock_or_pause() {
+    let mut r = Rig::new().await;
+    r.td().ctx.flows.hooks.stop_after_exec_insert.store(true, Ordering::SeqCst);
+    install(r.td(), |_, _, _| reply("finished", vec![]));
+    let flow = r.put(vec![agent("a", json!({}))]).await;
+    let (run, todo) = r.start(&flow).await;
+    r.wait_run(&run, "current exec", |_, e| e.len() == 1).await;
+    let cell = anycon_daemon::flows::worktree::ensure_run_worktree(&r.td().ctx, &run).await.unwrap();
+    let caller = Caller::flow(&run);
+    let made = r
+        .td()
+        .ctx
+        .sessions
+        .create_for_flow(&caller, create_params(None, None), link(&run, &todo, &cell), None)
+        .await
+        .unwrap();
+    let guard = r.td().ctx.store.todo_lock().lock().await;
+    tokio::time::timeout(
+        T,
+        r.td().ctx.sessions.send(
+            &caller,
+            SessionSendParams {
+                session_id: made.id.clone(),
+                message_id: "flow-send".into(),
+                content: "the flow".into(),
+                attachments: vec![],
+            },
+        ),
+    )
+    .await
+    .expect("the internal caller must return while the todo lock is held")
+    .unwrap();
+    drop(guard);
+    assert_eq!(r.run(&run).await.status, FlowRunStatus::Running);
+    assert!(waiting_events(&r.history(&todo).await).is_empty());
+    r.finish().await;
+}
+
+#[tokio::test]
+async fn resuming_a_stuck_step_can_close_out_after_turn_done_with_background_tasks() {
+    let mut r = Rig::new().await;
+    let now = r.td().ctx.judge.clock().now();
+    r.td().ctx.judge.clock().set(now);
+    r.td().ctx.flows.hooks.stuck_after_ms.store(60_000, Ordering::SeqCst);
+    r.td().ctx.flows.hooks.stuck_check_ms.store(5_000, Ordering::SeqCst);
+    install(r.td(), |_, _, _| FakeReply { text: "done".into(), background_tasks: 1, ..Default::default() });
+    let flow = r.put(vec![agent("a", json!({}))]).await;
+    let (run, _) = r.start(&flow).await;
+    r.wait_run(&run, "a session", |_, execs| execs.first().is_some_and(|e| e.exec.session_id.is_some())).await;
+    let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
+    assert!(
+        eventually(T, || async {
+            r.td().ctx.sessions.flow_view(&sid).await.is_some_and(|v| !v.turn_running && v.background_tasks == 1)
+        })
+        .await
+    );
+    r.td().ctx.judge.clock().set(now + 70_000);
+    r.wait_pause(&run, FlowPauseReason::Stuck).await;
+    r.resume(&run, json!({})).await.unwrap();
+    assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 1);
+    assert_eq!(r.td().fake.handle(0).shutdowns.load(Ordering::SeqCst), 1);
     r.finish().await;
 }

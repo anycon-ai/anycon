@@ -691,6 +691,24 @@
   },
   {
     "direction": "request",
+    "name": "flow.run_pause",
+    "params": "FlowRunIdParams",
+    "result": "FlowRun"
+  },
+  {
+    "direction": "request",
+    "name": "flow.run_resume",
+    "params": "FlowRunResumeParams",
+    "result": "FlowRun"
+  },
+  {
+    "direction": "request",
+    "name": "flow.gate_answer",
+    "params": "FlowGateAnswerParams",
+    "result": "FlowRun"
+  },
+  {
+    "direction": "request",
     "name": "flow.run_cancel",
     "params": "FlowRunIdParams",
     "result": "FlowRun"

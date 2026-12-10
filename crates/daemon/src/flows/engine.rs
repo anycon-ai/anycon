@@ -28,6 +28,20 @@ pub struct Overrides {
     /// key：`loop` 位置的 [`pos_key`]。
     #[serde(default)]
     pub loops: BTreeMap<String, LoopOverride>,
+    /// 恢复后的收尾只针对当时的执行和轮次（§ 28.8、§ 28.10）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closeout: Option<ResumeCloseout>,
+}
+
+/// 当前执行恢复时要重做的收尾。轮次 0 表示还没有结束过一轮。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeCloseout {
+    pub seq: u64,
+    pub cancelled_at: Option<u64>,
+    pub skip_background_at: Option<u64>,
+    pub continue_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recheck_worktree: bool,
 }
 
 /// 人对一个 `loop`（按它的位置）给的东西。
@@ -462,6 +476,27 @@ pub fn plan(flow: &Flow, execs: &[FlowExec], ov: &Overrides) -> Plan {
     }
     let w = Walker { execs, ov, idx: Index::new(&flow.body) };
     w.walk(&flow.body, &[], 0).unwrap_or(Plan::Done)
+}
+
+/// 找到使调度暂停的循环位置和轮次（§ 28.10）。循环体含有 agent 步骤，所以结束的轮次在执行记录中有对应位置。
+pub fn paused_loop(flow: &Flow, execs: &[FlowExec], ov: &Overrides, reason: FlowPauseReason) -> Option<(String, u32)> {
+    let Plan::Pause { reason: found, node: Some(node), at, .. } = plan(flow, execs, ov) else { return None };
+    if found != reason || !matches!(reason, FlowPauseReason::LoopMax | FlowPauseReason::NoProgress) {
+        return None;
+    }
+    let round = execs
+        .iter()
+        .filter(|e| e.at.starts_with(&at))
+        .filter_map(|e| e.at.get(at.len()).filter(|a| a.node == node).map(|a| a.index))
+        .max()?;
+    Some((pos_key(&node, &at), round))
+}
+
+/// 快照里 review gate 引用的列表声明（§ 28.9）。
+pub fn gate_output_type<'a>(flow: &'a Flow, node: &str) -> Option<&'a FlowOutput> {
+    let index = Index::new(&flow.body);
+    let FlowNode::Gate { of: Some(of), .. } = index.nodes.get(node)?.node else { return None };
+    output_type(flow, of)
 }
 
 // ---- 两个小工具 ----
@@ -968,6 +1003,9 @@ mod tests {
         let mut h3 = h2.clone();
         round(&mut h3, 1, 3, "changes", "c1");
         assert_eq!(plan(&flow, &h3, &ov), pause(FlowPauseReason::LoopMax, "work", &[("each", 1)], None));
+        assert_eq!(paused_loop(&flow, &h3, &ov, FlowPauseReason::LoopMax), Some((key.clone(), 3)));
+        assert_eq!(paused_loop(&flow, &h2, &Overrides::default(), FlowPauseReason::NoProgress), Some((key.clone(), 2)));
+        assert_eq!(paused_loop(&flow, &h3, &ov, FlowPauseReason::NoProgress), None);
         // 只加轮次、不记下这一轮选过 again：第 3 轮没有进展，马上又停在 no_progress，第 4 轮开不起来。
         // 恢复的代码要两样都写，这一条把它钉住。
         let only_rounds = LoopOverride { extra_rounds: 1, progress_ok_through_round: 2, ..Default::default() };

@@ -58,6 +58,21 @@ fn tail_at_boundary(s: &str, max: usize) -> &str {
 }
 
 impl Store {
+    /// 最近一轮由消息开启的 turn 以及其开启者；agent 自开的轮次不改变进程的归属（docs/spec/daemon.md § 28.10）。
+    /// 内层为 `None` 表示找到了 turn 但没有找到消息，不能据此认定进程属于运行。
+    pub async fn latest_turn_opener(&self, session_id: &str) -> Result<Option<Option<String>>> {
+        let opener = sqlx::query_scalar(
+            "SELECT json_extract(e.event, '$.by_device') FROM (SELECT message_id FROM turns \
+             WHERE session_id = ?1 AND message_id != '' ORDER BY turn_id DESC LIMIT 1) t \
+             LEFT JOIN events e ON e.session_id = ?1 AND e.kind = 'user_message' AND e.ref_id = t.message_id \
+             ORDER BY e.seq LIMIT 1",
+        )
+        .bind(session_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(opener)
+    }
+
     /// 会话最近的 `limit` 轮，按 `turn_id` 从新到旧（含还没结束的那一轮）。`opened_by` 在同一次查询里取（`LEFT JOIN events`，
     /// `json_extract(event, '$.by_device')`），不逐轮再查。会话不存在时为空。
     pub async fn session_turns_desc(&self, session_id: &str, limit: u32) -> Result<Vec<TurnRow>> {
@@ -222,6 +237,23 @@ mod tests {
 
         assert_eq!(s.session_turns_desc("s", 2).await.unwrap().len(), 2);
         assert!(s.session_turns_desc("nobody", 5).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn latest_message_opener_skips_any_number_of_agent_turns() {
+        let (_d, s) = store().await;
+        assert_eq!(s.latest_turn_opener("s").await.unwrap(), None);
+        for (i, (id, by)) in [("m1", "run"), ("m2", "human")].into_iter().enumerate() {
+            let turn = i as u64 + 1;
+            add(&s, "s", turn, Some(turn), user(id, by)).await;
+            s.turn_start("s", turn, id, turn).await.unwrap();
+        }
+        for turn in 3..=25 {
+            s.turn_start("s", turn, "", turn).await.unwrap();
+        }
+        assert_eq!(s.latest_turn_opener("s").await.unwrap(), Some(Some("human".into())));
+        s.turn_start("s", 26, "missing", 26).await.unwrap();
+        assert_eq!(s.latest_turn_opener("s").await.unwrap(), Some(None));
     }
 
     #[tokio::test]

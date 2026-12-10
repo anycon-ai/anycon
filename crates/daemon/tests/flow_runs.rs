@@ -1,6 +1,5 @@
 //! 流程运行（docs/spec/daemon.md § 28.6、§ 28.10、§ 28.11、§ 28.12）：`flow.start` 的校验顺序和成功路径、`flow.runs`、
-//! `flow.run_get`、`flow.run_cancel`、`flow.config_*`，以及清单项上的 `runs`、`activity`、关闭和删除。这一步没有调度：
-//! 开始的运行停在 `running`，执行记录由测试直接写库。
+//! `flow.run_get`、运行的控制权限、`flow.config_*`，以及清单项上的 `runs`、`activity`、关闭和删除。测试关闭调度，直接写执行记录。
 
 use anycon_daemon::flows::run_store::{flow_run_insert_on, FlowExecKind, NewRun};
 use anycon_daemon::testutil::{TestClient, TestDaemon};
@@ -413,8 +412,15 @@ async fn an_agent_connection_cannot_start_cancel_or_configure_but_can_read() {
         .unwrap_err();
     assert_eq!(data(&e).code, ErrorCode::Forbidden);
     let r = start(&td, &mut c, &item.id).await;
-    let e = mcp.call::<FlowRun>(&td, methods::FLOW_RUN_CANCEL, json!({ "id": r.run.id })).await.unwrap_err();
-    assert_eq!(data(&e).code, ErrorCode::Forbidden);
+    for (method, params) in [
+        (methods::FLOW_RUN_CANCEL, json!({ "id": r.run.id })),
+        (methods::FLOW_RUN_PAUSE, json!({ "id": r.run.id })),
+        (methods::FLOW_RUN_RESUME, json!({ "id": r.run.id })),
+        (methods::FLOW_GATE_ANSWER, json!({ "run_id": r.run.id, "seq": 1, "decision": "stop" })),
+    ] {
+        let e = mcp.call::<FlowRun>(&td, method, params).await.unwrap_err();
+        assert_eq!(data(&e).code, ErrorCode::Forbidden, "{method}");
+    }
     let e =
         mcp.call::<FlowConfigGetResult>(&td, methods::FLOW_CONFIG_SET, json!({ "paused": true })).await.unwrap_err();
     assert_eq!(data(&e).code, ErrorCode::Forbidden);

@@ -25,11 +25,11 @@ const RUNS_MAX: u32 = 200;
 const EXECS_MAX: usize = 200;
 const EXECS_MAX_BYTES: usize = 1024 * 1024;
 
-fn run_not_found() -> RpcError {
+pub(super) fn run_not_found() -> RpcError {
     RpcError::new(ErrorCode::NotFound, "flow run not found")
 }
 
-fn check_run_id(id: &str) -> RpcResult<()> {
+pub(super) fn check_run_id(id: &str) -> RpcResult<()> {
     crate::todos::check_id(id).map_err(|_| invalid("id", "format", "id must be a lowercase hyphenated UUID"))
 }
 
@@ -127,8 +127,7 @@ pub(crate) async fn run_owns_session_process(
     session_id: &str,
     run_id: &str,
 ) -> Result<bool, crate::store::StoreError> {
-    let turns = store.session_turns_desc(session_id, 16).await?;
-    Ok(turns.iter().find_map(|t| t.opened_by.as_deref()).is_none_or(|opener| opener == run_id))
+    Ok(store.latest_turn_opener(session_id).await?.is_none_or(|opener| opener.as_deref() == Some(run_id)))
 }
 
 /// 在后台退役这些会话（会话, 运行）的进程（删除这一项之后：没有运行了，没有执行器会做这件事）。取消的 turn 收尾要一会儿，所以重试几次，

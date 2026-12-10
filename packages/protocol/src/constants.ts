@@ -238,6 +238,9 @@ export const METHODS = {
   /** params = FlowRunGetParams → FlowRunGetResult；运行、开始时的快照和执行记录 */
   FLOW_RUN_GET: 'flow.run_get',
   /** params = FlowRunIdParams → FlowRun；取消一次没结束的运行，只由人调 */
+  FLOW_RUN_PAUSE: 'flow.run_pause',
+  FLOW_RUN_RESUME: 'flow.run_resume',
+  FLOW_GATE_ANSWER: 'flow.gate_answer',
   FLOW_RUN_CANCEL: 'flow.run_cancel',
   /** params = {} → FlowConfigGetResult */
   FLOW_CONFIG_GET: 'flow.config_get',

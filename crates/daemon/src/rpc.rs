@@ -860,6 +860,18 @@ impl Rpc {
                 let p: anycon_protocol::FlowRunGetParams = flow_params(p)?;
                 ok(crate::flows::runs::run_get(c, p).await?)
             }
+            methods::FLOW_RUN_PAUSE => {
+                let p: anycon_protocol::FlowRunIdParams = flow_params(p)?;
+                ok(crate::flows::control::run_pause(c, caller, p).await?)
+            }
+            methods::FLOW_RUN_RESUME => {
+                let p: anycon_protocol::FlowRunResumeParams = flow_params(p)?;
+                ok(crate::flows::control::run_resume(c, caller, p).await?)
+            }
+            methods::FLOW_GATE_ANSWER => {
+                let p: anycon_protocol::FlowGateAnswerParams = flow_params(p)?;
+                ok(crate::flows::control::gate_answer(c, caller, p).await?)
+            }
             methods::FLOW_RUN_CANCEL => {
                 let p: anycon_protocol::FlowRunIdParams = flow_params(p)?;
                 ok(crate::flows::runs::run_cancel(c, caller, p).await?)
@@ -1073,6 +1085,7 @@ impl Rpc {
                 preview: c.preview.enabled(),
                 preview_dir: c.preview.enabled(),
                 todo: true,
+                flow: true,
                 session_fork: true,
                 session_fork_at_turn: true,
                 session_rewind: true,

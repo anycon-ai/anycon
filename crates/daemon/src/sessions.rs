@@ -69,6 +69,20 @@ pub(crate) use wt_cell::{claim as claim_wt, release as release_wt, WtClaim};
 use wt::archived_error;
 pub(crate) use wt::{COUNT_BYTES_MAX, COUNT_TIME_MAX};
 
+/// 会话锁放开后，清单上的接手还没落库（docs/spec/daemon.md § 28.8）。
+struct PendingFlowTakeover<'a> {
+    pending: Arc<std::sync::atomic::AtomicUsize>,
+    signal: &'a crate::flows::signal::FlowSignal,
+    run_id: String,
+}
+
+impl Drop for PendingFlowTakeover<'_> {
+    fn drop(&mut self) {
+        self.pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.signal.wake(&self.run_id);
+    }
+}
+
 type RpcResult<T> = Result<T, RpcError>;
 
 fn err(code: ErrorCode, msg: impl Into<String>) -> RpcError {
@@ -273,6 +287,9 @@ struct St {
     saw_exit_error: bool,
     /// 正在关闭的旧进程；下一次拉起前要等它关完。
     closing: Option<ClosingFut>,
+    /// 收尾因哪一次关闭被拦下；人恢复只确认这次关闭。
+    flow_exit_unconfirmed: Option<ClosingFut>,
+    pending_flow_takeover: Arc<std::sync::atomic::AtomicUsize>,
     /// 每个工具调用的 `tool_output_delta` 转发预算（64 KiB 累计）。
     delta_budgets: HashMap<String, limits::DeltaBudget>,
     /// 会话的 worktree 共享状态（`worktrees` 表那一行的内存副本和正在跑的 worktree 操作）；改行就要写透到库里。
@@ -333,6 +350,9 @@ pub struct FlowSessionView {
     pub archived: bool,
     /// 会话还没有闲下来，调度器不能把它当作「这一步做完了」：见 [`Sessions::flow_view`] 里的条件。
     pub busy: bool,
+    /// 除后台任务及其宽限之外，是否还有事情没做完（§ 28.10 卡住后恢复）。
+    pub busy_without_background: bool,
+    pub takeover_pending: bool,
     /// 有一个 turn（包括 agent 自己开的）还没结束。
     pub turn_running: bool,
     pub background_tasks: u32,
@@ -358,6 +378,7 @@ pub enum RetireSkip {
     InterjectionInFlight,
     BackgroundTasks,
     NoResume,
+    FlowChanged,
 }
 
 /// 运行里的会话上受限的操作（[`Sessions::flow_guard`]）。
@@ -457,6 +478,8 @@ impl St {
             pre_plan_mode: None,
             saw_exit_error: false,
             closing: None,
+            flow_exit_unconfirmed: None,
+            pending_flow_takeover: Default::default(),
             delta_budgets: HashMap::new(),
             wt: None,
             own_busy: None,
@@ -1567,13 +1590,29 @@ impl Sessions {
         }
         let sid = p.session_id.clone();
         let result = self.send_locked(&sess, &mut st, caller, p.message_id, p.content, p.attachments).await;
+        let accepted = result.as_ref().is_ok_and(|r| !r.duplicate);
+        let takeover = st
+            .row
+            .flow_run
+            .as_ref()
+            .filter(|_| accepted && !caller.is_flow() && !caller.is_twin() && !caller.is_twin_device())
+            .map(|link| {
+                st.pending_flow_takeover.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                PendingFlowTakeover {
+                    pending: st.pending_flow_takeover.clone(),
+                    signal: &self.flow_signal,
+                    run_id: link.run_id.clone(),
+                }
+            });
         drop(st);
-        if result.as_ref().is_ok_and(|r| !r.duplicate) {
+        if accepted {
             let c = self.twin_ctx.read().unwrap().upgrade();
             if let Some(c) = c {
+                crate::flows::control::taken_over(&c, caller, &sid).await?;
                 crate::twin::taken_over(&c, caller, &sid).await?;
             }
         }
+        drop(takeover);
         result
     }
 
@@ -1622,6 +1661,9 @@ impl Sessions {
         }
         if content.is_empty() && attachments.is_empty() {
             return Err(err(ErrorCode::Invalid, "content is empty"));
+        }
+        if caller.is_flow() && st.pending_flow_takeover.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            return Err(err(ErrorCode::Busy, "a human message is taking over this flow session"));
         }
         // 运行替自己的会话发的消息（调度）不受限（`flow_guard` 认请求方）；人往运行里别的会话发 → busy（§ 28.11）
         self.flow_guard(st, FlowSessionOp::Send, Some(caller)).await?;
@@ -2184,6 +2226,7 @@ impl Sessions {
     /// - 有 turn（包括 agent 自己开的）；
     /// - 在排队：等并发名额（`queued`），或者等运行 worktree 的 turn 所有权（排在队里，或刚拿到所有权还没开始）；
     /// - 还在途的插话（`interjecting` / 收尾后待退回的插话）：它们的结果会接着开 turn 或退回消息；
+    /// - 人的消息已收下，接手的状态还在等清单锁；
     /// - agent 进程里还有后台任务；
     /// - turn 结束时被后台任务推迟的完成通知还没发，而且后台任务降到 0 之后的宽限（[`Sessions::finish_grace`]）还没过：
     ///   CLI 可能还会自己接着跑一轮，宽限过了才算真的闲下来。
@@ -2206,17 +2249,19 @@ impl Sessions {
         let in_finish_grace = st.finish_notify_pending
             && st.background_tasks == 0
             && st.background_drained_at.is_some_and(|t| t.elapsed() < self.finish_grace());
-        let busy = turn_running
+        let takeover_pending = st.pending_flow_takeover.load(std::sync::atomic::Ordering::SeqCst) != 0;
+        let busy_without_background = takeover_pending
+            || turn_running
             || st.queued
             || waits_for_worktree
             || st.interjecting > 0
-            || st.interjection_after_turn.is_some()
-            || st.background_tasks > 0
-            || in_finish_grace;
+            || st.interjection_after_turn.is_some();
         FlowSessionView {
             status: st.row.status,
             archived: st.row.archived,
-            busy,
+            busy: busy_without_background || st.background_tasks > 0 || in_finish_grace,
+            busy_without_background,
+            takeover_pending,
             turn_running,
             background_tasks: st.background_tasks,
         }
@@ -2265,7 +2310,8 @@ impl Sessions {
     ///
     /// 没有 driver 但有关闭记录（`closing`，不论还在关还是已经关完）：等它（有上限）并按它的 `exited` 回答 `Retired` / `Unconfirmed`，
     /// 不回 `Skipped(NoProcess)`。关闭超时的那一次说过「可能还活着」，之后再问不能变成「没有进程」。
-    /// 流程恢复一个因 `agent_exit_unconfirmed` 暂停的运行时（人看过进程之后），收尾必须越过这个回答继续，不能再被它拦住。
+    /// 流程收尾另记下拦住它的关闭句柄。人确认进程后恢复（docs/spec/daemon.md § 28.10），恢复的事务提交时清掉
+    /// 同一个旧句柄，后续收尾可以继续。其间新启动的进程和后续的关闭照常复核。
     ///
     /// 跳过的情况（[`RetireSkip`]）：会话不存在 / 没有进程也没有关闭记录；有 turn 在跑（收进程等于打断它，要停 turn 用 `cancel`）；
     /// 有插话在途（摘掉 driver 会推进代号，等插话结果的积压消息就再也等不到了）；agent 不能续接（进程是这段对话唯一的一份，
@@ -2276,11 +2322,65 @@ impl Sessions {
     /// 最坏要等多久：前一个还没关完的进程（最多 [`SHUTDOWN_TIMEOUT`]）加上这个进程的关闭（最多 [`SHUTDOWN_TIMEOUT`]）。
     /// 调用方不能在持有清单锁（`todo_lock`）或会话锁时 await 它。
     pub async fn retire_agent(self: &Arc<Self>, sid: &str, force: bool) -> RetireOutcome {
+        self.retire_agent_inner(sid, force, None).await
+    }
+
+    /// 流程收尾用的回收，保留未确认退出的句柄，供人的恢复操作确认。
+    pub(crate) async fn retire_agent_for_flow(
+        self: &Arc<Self>,
+        sid: &str,
+        run_id: &str,
+        turn: Option<u64>,
+    ) -> RetireOutcome {
+        self.retire_agent_inner(sid, true, Some((run_id, turn))).await
+    }
+
+    /// 清单锁 → 会话锁 → 恢复事务。提交后，在同一把会话锁里消除已经由人确认的旧关闭记录。
+    pub(crate) async fn with_flow_exit_confirmation<T, E>(
+        &self,
+        sid: &str,
+        resume: impl std::future::Future<Output = Result<Option<T>, E>>,
+    ) -> Result<Option<T>, E> {
+        let Ok(sess) = self.get(sid) else { return resume.await };
+        let mut st = sess.st.lock().await;
+        let result = resume.await;
+        if matches!(result, Ok(Some(_))) {
+            if let Some(old) = st.flow_exit_unconfirmed.take() {
+                if st.closing.as_ref().is_some_and(|closing| closing.ptr_eq(&old)) {
+                    st.closing = None;
+                }
+            }
+        }
+        result
+    }
+
+    async fn retire_agent_inner(
+        self: &Arc<Self>,
+        sid: &str,
+        force: bool,
+        flow_closeout: Option<(&str, Option<u64>)>,
+    ) -> RetireOutcome {
         let Ok(sess) = self.get(sid) else { return RetireOutcome::Skipped(RetireSkip::NoSession) };
         let (closing, gen, drain) = {
             let mut st = sess.st.lock().await;
             if st.deleted {
                 return RetireOutcome::Skipped(RetireSkip::NoSession);
+            }
+            if let Some((run_id, turn)) = flow_closeout {
+                // 收尾观察之后，可能已经收下人的消息或结束了另一轮。和 send 用同一把锁复核（§ 28.8）。
+                if self.flow_view_of(&st).busy_without_background {
+                    return RetireOutcome::Skipped(RetireSkip::FlowChanged);
+                }
+                let current = self.d.store.flow_run_get(run_id).await;
+                if !matches!(current, Ok(Some(r)) if crate::flows::run_store::run_unfinished(r.status)
+                    && !r.pause.as_ref().is_some_and(crate::flows::exec::closeout_suspended))
+                {
+                    return RetireOutcome::Skipped(RetireSkip::FlowChanged);
+                }
+                let newest = self.d.store.session_turns_desc(sid, 1).await;
+                if !matches!(newest, Ok(turns) if turns.first().map(|t| t.turn_id) == turn) {
+                    return RetireOutcome::Skipped(RetireSkip::FlowChanged);
+                }
             }
             if st.driver.is_none() {
                 // 进程已经被别处摘掉（空闲回收、取消后的宽限、更早的一次 `retire_agent`），关闭还在做、或者做完了但没确认：
@@ -2289,7 +2389,13 @@ impl Sessions {
                     return RetireOutcome::Skipped(RetireSkip::NoProcess);
                 };
                 drop(st);
-                return if closing.await.exited { RetireOutcome::Retired } else { RetireOutcome::Unconfirmed };
+                if closing.clone().await.exited {
+                    return RetireOutcome::Retired;
+                }
+                if flow_closeout.is_some() {
+                    sess.st.lock().await.flow_exit_unconfirmed = Some(closing);
+                }
+                return RetireOutcome::Unconfirmed;
             }
             if st.turn.is_some() {
                 return RetireOutcome::Skipped(RetireSkip::TurnRunning);
@@ -2320,7 +2426,7 @@ impl Sessions {
             }
             (closing, st.driver_gen, drain)
         };
-        let closed = closing.await;
+        let closed = closing.clone().await;
         // 排空结束（计数已减、调度器已叫醒）之后才返回：调用方接着做 git 操作时不会撞上自己的排空
         if let Some(h) = drain {
             let _ = h.await;
@@ -2335,6 +2441,9 @@ impl Sessions {
         if closed.exited {
             RetireOutcome::Retired
         } else {
+            if flow_closeout.is_some() {
+                sess.st.lock().await.flow_exit_unconfirmed = Some(closing);
+            }
             RetireOutcome::Unconfirmed
         }
     }

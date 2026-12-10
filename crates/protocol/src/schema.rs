@@ -233,6 +233,8 @@ pub struct ProtocolSchema {
     pub flow_run_get_params: FlowRunGetParams,
     pub flow_run_get_result: FlowRunGetResult,
     pub flow_run_id_params: FlowRunIdParams,
+    pub flow_run_resume_params: FlowRunResumeParams,
+    pub flow_gate_answer_params: FlowGateAnswerParams,
     pub flow_config: FlowConfig,
     pub flow_today: FlowToday,
     pub flow_config_get_result: FlowConfigGetResult,

@@ -29,8 +29,6 @@ export const CATEGORY_ORDER: readonly NotifyCategory[] = (Object.keys(CATEGORY_R
  * 只是不画：它的值照样在 `withAllCategories` 的完整列表里，保存时原样带回 hub。
  */
 const GATED: Partial<Record<NotifyCategory, 'flow'>> = { flow_waiting: 'flow' }
-/** 节点的 `capabilities.flow`：协议类型里还没有这一位（要等流程真正能运行时才加），所以按未知值收窄着读。 */
-const advertisesFlow = (caps: object | undefined): boolean => caps !== undefined && 'flow' in caps && caps.flow === true
 /** 能发邮件的四个类别（ADR-37）；其余类别只有推送。 */
 export const EMAIL_CATEGORIES: ReadonlySet<NotifyCategory> = new Set<NotifyCategory>(['permission_requested', 'error', 'enroll_requested', 'security'])
 
@@ -46,7 +44,7 @@ export function CategoriesCard() {
   const me = useMe()
   const save = useSaveNotificationPrefs(forgetSystemNotifyPrefs)
   // 已配对的节点里至少有一台支持流程
-  const flowSupported = useNodes((s) => s.order.some((id) => advertisesFlow(s.byId[id]?.info?.capabilities)))
+  const flowSupported = useNodes((s) => s.order.some((id) => s.byId[id]?.info?.capabilities?.flow === true))
 
   if (prefs.isLoading) return <Skeleton className="h-64" />
   if (!prefs.data) {

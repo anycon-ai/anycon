@@ -331,6 +331,7 @@ async fn overrides_unfinished_runs_and_stored_bytes_are_read_back() {
     let o = Overrides {
         extra_attempts: [("0.1".to_string(), 2)].into(),
         loops: [("0".to_string(), LoopOverride::default())].into(),
+        ..Default::default()
     };
     sqlx::query("UPDATE flow_runs SET overrides = ? WHERE id = ?")
         .bind(serde_json::to_string(&o).unwrap())

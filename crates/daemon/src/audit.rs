@@ -46,14 +46,26 @@ impl Audit {
         self.record(caller, action, Some(path), serde_json::json!({ "bytes": bytes })).await;
     }
 
-    pub async fn record(&self, caller: &Caller, action: &str, target: Option<&str>, mut detail: Value) {
+    pub async fn record(&self, caller: &Caller, action: &str, target: Option<&str>, detail: Value) {
+        self.record_at(caller, action, target, detail, now_ms()).await;
+    }
+
+    /// 让审计和事务使用同一个时钟（docs/spec/daemon.md § 28.13）。
+    pub(crate) async fn record_at(
+        &self,
+        caller: &Caller,
+        action: &str,
+        target: Option<&str>,
+        mut detail: Value,
+        ts_ms: u64,
+    ) {
         if caller.is_twin() {
             detail["actor"] = serde_json::json!({"kind":"twin", "id":caller.device_id});
         } else if caller.is_flow() {
             detail["actor"] = serde_json::json!({"kind":"flow", "id":caller.device_id});
         }
         let entry = AuditEntry {
-            ts_ms: now_ms(),
+            ts_ms,
             device_id: caller.device_id.clone(),
             device_name: caller.device_name.clone(),
             action: action.to_string(),

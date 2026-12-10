@@ -597,7 +597,8 @@ async fn a_running_run_whose_current_session_waits_for_permission_is_waiting() {
     let mut r = Rig::new().await;
     let cur = r.cur.clone();
     assert_eq!(activity_of(&mut r).await, Some(TodoActivity::Working));
-    r.send(&cur, "permission please").await.unwrap();
+    // 以运行自己的身份发：人往当前执行的会话里发消息算接手，运行会暂停（§ 28.8），清单项就是 `waiting` 了，测不到这一条
+    r.f.fsend(&cur, "permission please").await.unwrap();
     r.f.wait_status(&cur, SessionStatus::WaitingPermission).await;
     assert_eq!(activity_of(&mut r).await, Some(TodoActivity::Waiting));
     // 别的状态的当前会话：回到 working

@@ -14,7 +14,7 @@ use crate::common::{parse_command, run_capture};
 use super::conn::LaunchSpec;
 
 const SERVER: &str = "workspace";
-const TOOL_PREFIX: &str = "workspace_";
+pub(super) const TOOL_PREFIX: &str = "workspace_";
 // 每加一个主、次版本组合都要重跑真实 OpenCode 测试。
 const TESTED_VERSIONS: &[(u64, u64)] = &[(1, 19)];
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -58,6 +58,7 @@ const PROVIDER_PREFIXES: &[&str] = &["OPENAI_", "ANTHROPIC_", "OPENROUTER_", "AW
 
 const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 pub const ISOLATION_ERROR: &str = "OpenCode's configuration cannot guarantee isolation for a mirrored workspace";
+pub const MODEL_REQUIRED: &str = "OpenCode mirroring requires an explicit model";
 
 /// ACP 注册表条目可以选择的镜像对接层。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +118,7 @@ impl Mirror {
                 let mut config: Value = serde_json::from_str(&env[CONFIG_ENV]).expect("generated OpenCode config");
                 config["model"] = json!(model);
                 env.insert(CONFIG_ENV.into(), config.to_string());
-                verify_opencode(&launch.program, cwd, &env, Some(model)).await?;
+                verify_opencode(&launch.program, cwd, &env, model).await?;
                 Ok(())
             }
         }
@@ -141,7 +142,7 @@ impl Mirror {
     ) -> Result<PreflightReport> {
         match self {
             Self::OpenCode => {
-                let (_, report) = preflight_opencode(program, cwd, env, model, instructions).await?;
+                let (_, report) = preflight_opencode(program, cwd, env, require_model(model)?, instructions).await?;
                 Ok(report)
             }
         }
@@ -218,6 +219,7 @@ fn reject_local_tool_modules(env: &HashMap<String, String>, cwd: &Path) -> Resul
 }
 
 async fn prepare_opencode(req: &SpawnRequest, launch: &mut LaunchSpec) -> Result<PromptFile> {
+    let model = require_model(req.settings.model.as_deref())?;
     let binding = req.workspace.as_ref().expect("workspace launch");
     if !binding.server.command.is_absolute() {
         return Err(AdapterError::Spawn("anycon workspace server executable was not found".into()));
@@ -231,9 +233,7 @@ async fn prepare_opencode(req: &SpawnRequest, launch: &mut LaunchSpec) -> Result
         Some("If you need clarification, ask in your reply."),
     )?;
     let prompt = PromptFile::write(&req.cwd, &prompt)?;
-    let (env, _) =
-        preflight_opencode(&launch.program, &req.cwd, &launch.env, req.settings.model.as_deref(), prompt.path())
-            .await?;
+    let (env, _) = preflight_opencode(&launch.program, &req.cwd, &launch.env, model, prompt.path()).await?;
     // 预检与正式拉起之间如果全局配置被改动，这里无法发现。
     launch.args = vec!["acp".into(), "--pure".into()];
     launch.env = std::sync::Arc::new(env);
@@ -247,11 +247,17 @@ fn inherited_env_allowed(key: &str) -> bool {
     !key.starts_with("OPENCODE_") && !key.starts_with("ANYCON_WORKSPACE_")
 }
 
+fn require_model(model: Option<&str>) -> Result<&str> {
+    model
+        .filter(|model| !model.trim().is_empty())
+        .ok_or_else(|| AdapterError::InvalidSettings { field: "model".into(), reason: MODEL_REQUIRED.into() })
+}
+
 async fn preflight_opencode(
     program: &Path,
     cwd: &Path,
     base_env: &HashMap<String, String>,
-    model: Option<&str>,
+    model: &str,
     instructions: &Path,
 ) -> Result<(HashMap<String, String>, PreflightReport)> {
     let mut env = base_env.clone();
@@ -266,10 +272,8 @@ async fn preflight_opencode(
     // 固定使用预检的 build，避免全局默认 agent 选中另一张工具表。
     let mut config = json!({
         "permission": permission, "plugin": [], "instructions": [instructions], "default_agent": "build",
+        "model": model,
     });
-    if let Some(model) = model {
-        config["model"] = json!(model);
-    }
     env.insert(CONFIG_ENV.into(), config.to_string());
 
     let existing = debug_json(program, cwd, &env, &["debug", "config"]).await?;
@@ -278,6 +282,23 @@ async fn preflight_opencode(
             config[key] = Value::Object(entries.keys().map(|name| (name.clone(), disabled.clone())).collect());
         }
     }
+    // 1.19.6 深合并配置对象，同名键覆盖时保留原来的顺序。config.ts 在合并后转换顶层 tools，
+    // ConfigAgentV1 在载入每份配置时转换 agent.tools。两处都把 write/patch 映射到 edit，
+    // 并让同层显式 permission 覆盖转换出的同名权限。agent.ts 按内置、顶层、agent 的顺序
+    // 追加权限规则，匹配时以最后一条为准。
+    let existing_build = &existing["agent"]["build"];
+    let mut build = json!({ "disable": false, "permission": config["permission"] });
+    if let Some(tools) = config_entries(existing_build, "tools")? {
+        // 空对象不能清除深合并保留的旧键，逐一按镜像的工作区范围覆盖旧开关。
+        build["tools"] =
+            Value::Object(tools.keys().map(|name| (name.clone(), json!(name.starts_with(TOOL_PREFIX)))).collect());
+    }
+    if existing_build.get("model").is_some() {
+        // 省略字段会保留全局模型。1.19.6 将空字符串当作未指定，
+        // debug agent build 因此使用顶层由 B 提供的模型枚举工具。
+        build["model"] = json!("");
+    }
+    config["agent"]["build"] = build;
     env.insert(CONFIG_ENV.into(), config.to_string());
 
     let report = verify_opencode(program, cwd, &env, model).await?;
@@ -288,12 +309,12 @@ async fn verify_opencode(
     program: &Path,
     cwd: &Path,
     env: &HashMap<String, String>,
-    model: Option<&str>,
+    model: &str,
 ) -> Result<PreflightReport> {
     let build = debug_json(program, cwd, env, &["debug", "agent", "build"]).await?;
     let tools = build["tools"].as_object().ok_or_else(|| isolation_failure("debug agent build"))?;
     let no_enabled_builtin_tools = !tools.is_empty() && tools.values().all(|enabled| enabled.as_bool() == Some(false));
-    if !no_enabled_builtin_tools {
+    if !no_enabled_builtin_tools || !build["model"].is_null() {
         return Err(isolation_failure("debug agent build"));
     }
     let effective = debug_json(program, cwd, env, &["debug", "config"]).await?;
@@ -302,14 +323,15 @@ async fn verify_opencode(
         no_enabled_mcp_servers: config_entries(&effective, "mcp")?
             .is_none_or(|entries| entries.values().all(|server| server["enabled"] == false)),
         no_enabled_custom_agents: config_entries(&effective, "agent")?
-            .is_none_or(|entries| entries.values().all(|agent| agent["disable"] == true)),
+            .is_none_or(|entries| entries.iter().all(|(name, agent)| name == "build" || agent["disable"] == true)),
         no_plugins: effective["plugin"].as_array().is_some_and(Vec::is_empty),
     };
     if !report.no_plugins
         || !report.no_enabled_mcp_servers
         || !report.no_enabled_custom_agents
         || effective["default_agent"] != "build"
-        || model.is_some_and(|model| effective["model"] != model)
+        || effective["agent"]["build"]["disable"] != false
+        || effective["model"] != model
         || effective["permission"]["*"] != "deny"
         || effective["permission"]["workspace_*"] != "allow"
         || DENIED.iter().any(|key| effective["permission"][*key] != "deny")

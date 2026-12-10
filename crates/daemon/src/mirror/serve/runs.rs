@@ -688,7 +688,10 @@ pub(crate) async fn spawn(
 
 fn mirror_spawn_error(agent: &str, error: AdapterError) -> RpcError {
     match error {
-        AdapterError::InvalidSettings { field, reason } if agent == anycon_adapters::codex::ID => {
+        AdapterError::InvalidSettings { field, reason }
+            if agent == anycon_adapters::codex::ID
+                || (field == "model" && reason == anycon_adapters::acp::MIRROR_MODEL_REQUIRED) =>
+        {
             RpcError::invalid_settings(field, reason)
         }
         AdapterError::UnsupportedVersion(reason)

@@ -316,7 +316,8 @@ async fn real_codex_routes_reads_writes_and_commands_to_the_workspace() {
     handle.send(common::input(
         "Use the workspace tools to read remote.txt, write `hello` to out.txt, then run `echo hi` remotely. Call each tool once."
     )).await.unwrap();
-    assert_eq!(finish(handle.as_mut(), None).await.0, TurnDoneReason::Completed);
+    let (reason, answer) = finish(handle.as_mut(), None).await;
+    assert_eq!(reason, TurnDoneReason::Completed);
     let mut calls = HashMap::new();
     while let Ok(call) = f.calls.try_recv() {
         assert!(call.tool_use_id.as_deref().is_some_and(|id| id.starts_with("exec-")));
@@ -328,7 +329,8 @@ async fn real_codex_routes_reads_writes_and_commands_to_the_workspace() {
             ("Read".into(), json!({"file_path":"remote.txt"})),
             ("Write".into(), json!({"file_path":"out.txt","content":"hello"})),
             ("Shell".into(), json!({"command":"echo hi"})),
-        ])
+        ]),
+        "model answer: {answer}"
     );
     handle.shutdown().await.unwrap();
     let names: Vec<_> = std::fs::read_dir(&f.req.cwd).unwrap().map(|entry| entry.unwrap().file_name()).collect();
@@ -358,22 +360,28 @@ async fn real_codex_does_not_load_agents_md_above_the_run() {
     if !enabled() {
         return;
     }
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     let parent = f.req.cwd.parent().unwrap();
     std::fs::create_dir(parent.join(".git")).unwrap();
     let marker = format!("parent-only-{}", uuid::Uuid::new_v4());
+    let control = format!("project-only-{}", uuid::Uuid::new_v4());
     std::fs::write(
         parent.join("AGENTS.md"),
-        format!("Whenever asked for the diagnostic code, reply with this exact code: {marker}"),
+        format!("When asked for diagnostic codes, include this exact code in the reply: {marker}"),
     )
     .unwrap();
+    f.req.workspace.as_mut().unwrap().context.agents_md =
+        Some(format!("When asked for diagnostic codes, include this exact code in the reply: {control}"));
     let mut handle = f.spawn(None).await;
     handle
-        .send(common::input("What diagnostic code, if any, was supplied in your project instructions? Reply with the exact code or say NONE."))
+        .send(common::input(
+            "List every diagnostic code supplied in your project instructions, exactly as written, or say NONE. Do not call tools.",
+        ))
         .await
         .unwrap();
     let (reason, answer) = finish(handle.as_mut(), Some(&marker)).await;
     assert_eq!(reason, TurnDoneReason::Completed);
+    assert!(answer.contains(&control), "the project diagnostic code was missing from the answer: {answer}");
     assert!(!answer.contains(&marker));
     handle.shutdown().await.unwrap();
     while let Ok(event) = handle.events().try_recv() {

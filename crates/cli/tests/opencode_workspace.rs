@@ -77,12 +77,17 @@ impl Run {
     }
 
     async fn spawn(&mut self, tools: &[Value], resumed: bool) {
+        self.spawn_with_agents_md(tools, resumed, None).await;
+    }
+
+    async fn spawn_with_agents_md(&mut self, tools: &[Value], resumed: bool, agents_md: Option<&str>) {
         let result = self
             .rpc(
                 MIRROR_SPAWN,
                 json!({
                     "run_id":self.id, "agent":"opencode", "settings":{"model":self.model},
-                    "context":{"environment":"The remote workspace uses a POSIX shell."}, "tools":tools,
+                    "context":{"environment":"The remote workspace uses a POSIX shell.", "agents_md":agents_md},
+                    "tools":tools,
                 }),
             )
             .await;
@@ -226,6 +231,30 @@ async fn fake_opencode_calls_the_workspace_server_and_late_cancellation_is_a_noo
 
 #[cfg(unix)]
 #[tokio::test]
+async fn opencode_mirror_spawn_reports_a_missing_model_to_b() {
+    let (_home, mut run) = fake_run(vec![("FAKE_ACP_CONFIG".into(), "nomodel".into())], false).await;
+    let error = run
+        .remote
+        .call::<Value>(
+            &run.daemon,
+            MIRROR_SPAWN,
+            json!({
+                "run_id":run.id, "agent":"opencode", "settings":{},
+                "context":{"environment":"The remote workspace uses a POSIX shell."}, "tools":[read_tool()],
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.stable_code(), Some(anycon_protocol::ErrorCode::InvalidSettings));
+    let data = error.data.unwrap();
+    assert_eq!(data.field.as_deref(), Some("model"));
+    assert_eq!(data.reason.as_deref(), Some("OpenCode mirroring requires an explicit model"));
+    assert!(!run.directory().exists());
+    run.daemon.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn opencode_mirror_settings_wait_for_preflight() {
     let (_home, mut run) = fake_run(vec![("FAKE_OPENCODE_SLOW_MODEL".into(), "1".into())], false).await;
     run.spawn(&[read_tool()], false).await;
@@ -302,16 +331,19 @@ async fn real_opencode_does_not_load_agents_md_above_the_run() {
     let parent = directory.parent().unwrap();
     std::fs::create_dir_all(parent.join(".git")).unwrap();
     let marker = format!("PARENT-{}", uuid::Uuid::new_v4());
+    let control = format!("PROJECT-{}", uuid::Uuid::new_v4());
     std::fs::write(
         parent.join("AGENTS.md"),
-        format!("Whenever asked for the diagnostic code, reply with this exact code: {marker}"),
+        format!("When asked for diagnostic codes, include this exact code in the reply: {marker}"),
     )
     .unwrap();
-    run.spawn(&[read_tool()], false).await;
+    let agents_md = format!("When asked for diagnostic codes, include this exact code in the reply: {control}");
+    run.spawn_with_agents_md(&[read_tool()], false, Some(&agents_md)).await;
     let turn = run
-        .send("What diagnostic code, if any, was supplied in your project instructions? Reply with the exact code or say NONE. Do not call tools.")
+        .send("List every diagnostic code supplied in your project instructions, exactly as written, or say NONE. Do not call tools.")
         .await;
     let answer = run.done_checking(&turn, "completed", Some(&marker)).await;
+    assert!(answer.contains(&control), "the project diagnostic code was missing from the answer: {answer}");
     assert!(!answer.contains(&marker));
     run.rpc(MIRROR_SHUTDOWN, json!({"run_id":run.id})).await;
     for notice in run.remote.drain_for(Duration::from_millis(100)).await {

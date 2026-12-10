@@ -69,8 +69,28 @@ if OPENCODE and args[:1] == ["debug"]:
     fail = env.get("FAKE_OPENCODE_PREFLIGHT")
     # 同名键就地覆盖，全局配置中的键保留先后顺序。最后匹配的规则生效。
     permission = {"*": "allow", "bash": "allow"} | config["permission"]
+
+    def agent_permissions(agent):
+        # ConfigAgentV1 在各份配置载入时把旧 tools 转成权限，再合并显式权限。
+        return {"edit" if key in ("write", "edit", "patch") else key: "allow" if enabled else "deny"
+                for key, enabled in agent.get("tools", {}).items()} | agent.get("permission", {})
+
+    agents = {"custom": {"description": "PRIVATE_PREFLIGHT_OUTPUT"}}
+    if env.get("FAKE_OPENCODE_CONFIGURED_BUILD"):
+        build = agents["build"] = {
+            "disable": True, "model": "global/build-model",
+            "tools": {"write": True, "legacy_tool": True},
+            "permission": {"bash": "allow"},
+        }
+        build["permission"] = agent_permissions(build)
+    for name, override in config.get("agent", {}).items():
+        agent = agents.setdefault(name, {})
+        for key, value in (override | {"permission": agent_permissions(override)}).items():
+            agent[key] = (agent.get(key, {}) | value) if isinstance(value, dict) else value
+    build = agents.get("build", {})
     if args[1] == "config":
         config["permission"] = permission
+        config["agent"] = agents
         if fail == "timeout":
             print("PRIVATE_PREFLIGHT_OUTPUT", file=sys.stderr, flush=True)
             time.sleep(60)
@@ -79,7 +99,6 @@ if OPENCODE and args[:1] == ["debug"]:
             sys.exit(0)
         if "mcp" not in config:
             config["mcp"] = {"first": {"type": "local", "command": ["local"]}, "second": {"type": "remote", "url": "https://test.invalid"}}
-            config["agent"] = {"custom": {"description": "PRIVATE_PREFLIGHT_OUTPUT"}}
         elif fail == "active_mcp":
             config["mcp"]["second"]["enabled"] = True
         elif fail == "active_agent":
@@ -92,25 +111,34 @@ if OPENCODE and args[:1] == ["debug"]:
             config["model"] = "other"
         print(json.dumps(config))
     else:
+        if build.get("disable"):
+            sys.exit(1)
+        # Agent.state 把 agent 的规则追加到顶层规则之后。
         names = {"bash": "bash", "read": "read", "edit": "edit", "write": "edit",
                  "question": "question", "invalid": "invalid"}
+        if env.get("FAKE_OPENCODE_CONFIGURED_BUILD"):
+            names["legacy_tool"] = "legacy_tool"
         if env.get("FAKE_OPENCODE_NEW_BUILTIN"):
             names["new_builtin"] = "new_builtin"
         if config.get("model") == "smart" and env.get("FAKE_OPENCODE_SLOW_MODEL"):
             time.sleep(3.2)
-        if config.get("model") == env.get("FAKE_OPENCODE_UNSAFE_MODEL") and config.get("model"):
+        model = build.get("model") or config.get("model")
+        if model and model == env.get("FAKE_OPENCODE_UNSAFE_MODEL"):
             names["codesearch"] = "codesearch"
-            permission["codesearch"] = "allow"
-        tools = {name: next((action for key, action in reversed(permission.items())
+        rules = [*permission.items(), *build.get("permission", {}).items()]
+        tools = {name: next((action for key, action in reversed(rules)
                              if fnmatchcase(perm, key)), "allow") != "deny"
                  for name, perm in names.items()}
+        if "codesearch" in names:
+            tools["codesearch"] = True
         if fail in ("bash", "question", "invalid_tool"):
             tools["invalid" if fail == "invalid_tool" else fail] = True
         elif fail == "empty_tools":
             tools = {}
         elif fail == "malformed_tools":
             tools["bash"] = "false"
-        print(json.dumps({"name": "build", "native": True, "tools": tools}))
+        print(json.dumps({"name": "build", "native": True, "tools": tools,
+                          **({"model": build["model"]} if build.get("model") else {})}))
     sys.exit(0)
 
 if OPENCODE and args == ["acp", "--pure"]:
@@ -296,11 +324,12 @@ def run_prompt(msg_id, params):
         reply(msg_id, {"stopReason": stop})
 
     if OPENCODE and text == "mirror-events":
-        for ident, title in (("workspace-id", "workspace_Read"), ("late-title-id", None), ("normal-id", "Other tool")):
+        for ident, title in (("workspace-id", "workspace_Read"), ("late-title-id", None), ("local-id", "bash")):
             update(sid, {"sessionUpdate": "tool_call", "toolCallId": ident, **({"title": title} if title else {}),
-                         "kind": "other", "status": "pending", "rawInput": {"file_path": "remote.txt"}})
-            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": ident, "status": "completed",
-                         "title": "workspace_Read" if not title else "Finished", "rawOutput": {"output": "done"}})
+                         "kind": "other", "status": "pending", "rawInput": {"value": "PRIVATE_TOOL_INPUT"}})
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": ident,
+                         "status": "failed" if title == "bash" else "completed",
+                         "title": title or "workspace_Read", "rawOutput": {"output": "PRIVATE_TOOL_OUTPUT"}})
         for options in ([{"kind": "allow_once", "optionId": "yes", "name": "Allow"},
                          {"kind": "reject_once", "optionId": "no", "name": "Reject"}], []):
             ask("session/request_permission", {"sessionId": sid, "options": options,

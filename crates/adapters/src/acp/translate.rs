@@ -21,12 +21,12 @@
 //! 不翻译：`user_message_chunk`（用户消息由 daemon 生成）、`available_commands_update`、`notice` / `compaction_*`（我们没有声明这些能力，
 //! agent 不该发）。`current_mode_update` / `config_option_update` 改的是会话的选项状态，由 `conn` 处理，不进事件流。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use anycon_agent_api::{AgentEvent, PendingPermission};
 use anycon_protocol::{
-    Event, FileChangeKind, PlanEntry, PlanStatus, ToolCategory, ToolResultDetail, TurnDoneReason, Usage,
+    Event, FileChangeKind, NoticeLevel, PlanEntry, PlanStatus, ToolCategory, ToolResultDetail, TurnDoneReason, Usage,
 };
 use serde_json::{json, Value};
 
@@ -34,6 +34,7 @@ use super::permissions::{self, NativePending};
 use super::profile::{Profile, ANTIGRAVITY_LOGIN};
 use super::rpc::{RpcError, AUTH_REQUIRED, REQUEST_CANCELLED};
 use super::tools::{self, ToolView};
+use super::workspace::TOOL_PREFIX;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
@@ -103,6 +104,64 @@ impl ToolState {
     }
 }
 
+const MAX_UNTITLED_MIRROR_CALLS: usize = 256;
+
+#[derive(Default)]
+struct MirrorTools {
+    pending: VecDeque<String>,
+    // 保留本会话已判定的 id，忽略迟到更新，包括从暂存队列淘汰的调用。
+    classified: HashSet<String>,
+}
+
+impl MirrorTools {
+    fn update(&mut self, update: &Value, out: &mut Vec<Out>) {
+        let Some(id) = str_of(update, "toolCallId").filter(|id| !id.is_empty()) else { return };
+        if self.classified.contains(id) {
+            return;
+        }
+        let title = str_of(update, "title").filter(|title| !title.is_empty());
+        let pending = self.pending.iter().position(|call| call == id);
+        let terminal = matches!(str_of(update, "status"), Some("completed" | "failed"));
+        if title.is_some() || terminal {
+            if let Some(index) = pending {
+                self.pending.remove(index);
+            }
+            self.classified.insert(id.to_owned());
+            // OpenCode 1.19.6 用 workspace_ 前缀报告 ACP 调用标题，B 为这些工具生成事件。
+            if !title.is_some_and(|title| title.starts_with(TOOL_PREFIX)) {
+                mirror_tool_notice(id.len(), out);
+            }
+        } else if pending.is_none() {
+            if self.pending.len() == MAX_UNTITLED_MIRROR_CALLS {
+                let oldest = self.pending.pop_front().expect("full pending mirror tool queue");
+                mirror_tool_notice(oldest.len(), out);
+                self.classified.insert(oldest);
+            }
+            self.pending.push_back(id.to_owned());
+        }
+    }
+
+    fn finish(&mut self, out: &mut Vec<Out>) {
+        for id in self.pending.drain(..) {
+            mirror_tool_notice(id.len(), out);
+            self.classified.insert(id);
+        }
+    }
+}
+
+fn mirror_tool_notice(id_len: usize, out: &mut Vec<Out>) {
+    const MESSAGE: &str = "The source agent attempted a tool that is not a workspace tool.";
+    tracing::warn!(tool_call_id_len = id_len, "{MESSAGE}");
+    out.push(ev(Event::Notice {
+        code: "mirror_local_tool".into(),
+        level: NoticeLevel::Warning,
+        message: MESSAGE.into(),
+        model_from: None,
+        model_to: None,
+        resets_at_ms: None,
+    }));
+}
+
 struct TurnState {
     started: Instant,
     profile: Profile,
@@ -137,7 +196,7 @@ impl TurnState {
 pub struct Translator {
     cwd: String,
     profile: Profile,
-    mirrored: Option<super::workspace::Mirror>,
+    mirror_tools: Option<MirrorTools>,
     model: Option<String>,
     turn_counter: u64,
     /// 上一个 turn 结束时的累计费用；`None` = 不知道（续接的会话，第一个 turn 不报费用）。
@@ -279,7 +338,7 @@ impl Translator {
         Self {
             cwd,
             profile: Profile::Generic,
-            mirrored: None,
+            mirror_tools: None,
             model,
             turn_counter: 0,
             cost_baseline: fresh.then_some(0.0),
@@ -294,7 +353,7 @@ impl Translator {
     }
 
     pub(super) fn with_mirror(mut self, mirror: Option<super::workspace::Mirror>) -> Self {
-        self.mirrored = mirror;
+        self.mirror_tools = mirror.map(|_| MirrorTools::default());
         self
     }
 
@@ -323,6 +382,9 @@ impl Translator {
     /// `session/prompt` 没发出去：这个 turn 没有开始。
     pub fn abort_turn(&mut self) {
         self.turn = None;
+        if let Some(tools) = self.mirror_tools.as_mut() {
+            tools.pending.clear();
+        }
     }
 
     /// 我们发出了 `session/cancel`（或要关闭会话）：此后 turn 按 cancelled 算，新来的权限请求直接按取消答复。
@@ -355,8 +417,9 @@ impl Translator {
             "agent_message_chunk" => on_text(turn, cwd, update, &mut out),
             "agent_thought_chunk" => on_thought(turn, cwd, update, &mut out),
             "tool_call" | "tool_call_update" => {
-                // 镜像的工作区工具由 B 生成事件，内置工具已禁用。
-                if self.mirrored.is_none() {
+                if let Some(tools) = self.mirror_tools.as_mut() {
+                    tools.update(update, &mut out);
+                } else {
                     on_tool(turn, cwd, update, &mut out);
                 }
             }
@@ -529,6 +592,9 @@ impl Translator {
         for id in unfinished {
             finish_tool(&mut turn, &cwd, &id, Some((errored, fallback)), &mut out);
         }
+        if let Some(tools) = self.mirror_tools.as_mut() {
+            tools.finish(&mut out);
+        }
         if let Some((code, message)) = error {
             out.push(ev(Event::Error {
                 code: code.to_string(),
@@ -580,6 +646,9 @@ impl Translator {
             turn.order.iter().filter(|id| turn.tools.get(*id).is_some_and(|t| !t.finished)).cloned().collect();
         for id in unfinished {
             finish_tool(&mut turn, &cwd, &id, Some((true, "Interrupted")), &mut out);
+        }
+        if let Some(tools) = self.mirror_tools.as_mut() {
+            tools.finish(&mut out);
         }
         Finish { out, died_mid_turn: !turn.cancel_requested, cancelled: turn.cancel_requested }
     }
@@ -727,6 +796,70 @@ mod tests {
             Event::TurnDone { reason, usage, .. } => (*reason, usage.clone().expect("usage")),
             other => panic!("expected turn_done, got {other:?}"),
         }
+    }
+
+    fn mirrored() -> Translator {
+        tr().with_mirror(Some(super::super::workspace::Mirror::OpenCode))
+    }
+
+    #[test]
+    fn mirror_waits_for_late_titles_and_ignores_workspace_updates() {
+        let mut t = mirrored();
+        for id in ["workspace", "local"] {
+            assert!(t.on_update(&json!({"sessionUpdate":"tool_call","toolCallId":id})).is_empty());
+        }
+        assert!(t
+            .on_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"workspace","title":"workspace_Read"}))
+            .is_empty());
+        assert_eq!(
+            names(&t.on_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"local","title":"bash"}))),
+            ["notice"]
+        );
+        assert!(feed(
+            &mut t,
+            &[
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"workspace","title":"Finished","status":"completed"}),
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"local","title":"bash","status":"failed"}),
+            ]
+        )
+        .is_empty());
+        assert_eq!(names(&t.finish_turn(PromptOutcome::StopReason("end_turn".into()))), ["turn_done"]);
+    }
+
+    #[test]
+    fn mirror_warns_once_for_titleless_calls_at_completion_or_turn_end() {
+        let mut t = mirrored();
+        let failed = json!({"sessionUpdate":"tool_call_update","toolCallId":"failed","status":"failed"});
+        assert!(t.on_update(&json!({"sessionUpdate":"tool_call","toolCallId":"failed"})).is_empty());
+        assert_eq!(names(&t.on_update(&failed)), ["notice"]);
+        assert!(t.on_update(&failed).is_empty());
+        assert!(t.on_update(&json!({"sessionUpdate":"tool_call","toolCallId":"unfinished"})).is_empty());
+        assert_eq!(names(&t.finish_turn(PromptOutcome::StopReason("end_turn".into()))), ["notice", "turn_done"]);
+        t.begin_turn();
+        assert!(t
+            .on_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"unfinished","status":"failed"}))
+            .is_empty());
+
+        let mut t = mirrored();
+        assert!(t.on_update(&json!({"sessionUpdate":"tool_call","toolCallId":"unfinished"})).is_empty());
+        assert_eq!(names(&t.finish_process().out), ["notice"]);
+    }
+
+    #[test]
+    fn mirror_warns_once_when_evicting_the_oldest_untitled_call() {
+        let mut t = mirrored();
+        for id in 0..256 {
+            assert!(t.on_update(&json!({"sessionUpdate":"tool_call","toolCallId":id.to_string()})).is_empty());
+        }
+        assert!(t.on_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"0"})).is_empty());
+        assert_eq!(names(&t.on_update(&json!({"sessionUpdate":"tool_call","toolCallId":"overflow"}))), ["notice"]);
+        assert!(t
+            .on_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"0","title":"bash","status":"failed"}))
+            .is_empty());
+        assert_eq!(
+            names(&t.on_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"1","title":"bash"}))),
+            ["notice"]
+        );
     }
 
     #[test]

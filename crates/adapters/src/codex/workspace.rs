@@ -164,7 +164,12 @@ pub(super) fn prompt(workspace: &WorkspaceBinding) -> Result<String> {
         "mcp__workspace__",
         context.agents_md.as_deref().or(context.claude_md.as_deref()),
         "a scratch directory",
-        Some("Do not use apply_patch. It writes to the local machine and will be rejected. Use the workspace Edit or Write tool to change files."),
+        Some(
+            "The local sandbox is read-only on purpose. That restriction applies to this machine only: the project on \
+             the other machine is writable, and the workspace Write, Edit and Shell tools are not limited by it. Do not \
+             use apply_patch. It writes to the local machine and will be rejected. Use the workspace Edit or Write \
+             tool to change files.",
+        ),
     )
 }
 

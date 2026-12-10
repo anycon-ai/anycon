@@ -1110,19 +1110,20 @@ async fn opencode_mirror_launches_in_the_run_directory_and_loads_with_only_works
     assert!(text.contains("If you need clarification, ask in your reply."));
     assert!(text.ends_with("Remote environment\n\nProject instructions\n\nSystem prompt append"));
     assert!(!text.contains("Fallback instructions"));
-    assert_eq!(
-        config,
-        json!({
-            "permission": {
+    let permission = json!({
                 "*":"deny", "workspace_*":"allow",
                 "bash":"deny", "read":"deny", "edit":"deny", "glob":"deny", "grep":"deny", "list":"deny",
                 "webfetch":"deny", "websearch":"deny", "task":"deny", "todowrite":"deny", "todoread":"deny",
                 "skill":"deny", "external_directory":"deny", "question":"deny", "codesearch":"deny",
                 "invalid":"deny", "lsp":"deny", "plan_enter":"deny", "plan_exit":"deny", "execute":"deny"
-            },
+    });
+    assert_eq!(
+        config,
+        json!({
+            "permission":permission,
             "default_agent":"build", "plugin":[], "instructions":[prompt], "model":"smart",
             "mcp":{"first":{"enabled":false},"second":{"enabled":false}},
-            "agent":{"custom":{"disable":true}}
+            "agent":{"build":{"disable":false,"permission":permission},"custom":{"disable":true}}
         }),
     );
     let debug = log.iter().filter(|entry| entry["kind"] == "debug").collect::<Vec<_>>();
@@ -1176,21 +1177,28 @@ async fn opencode_mirror_launches_in_the_run_directory_and_loads_with_only_works
 }
 
 #[tokio::test]
-async fn opencode_mirror_rejects_permissions_and_suppresses_all_acp_tool_events() {
+async fn opencode_mirror_rejects_permissions_and_warns_without_local_tool_content() {
     let h = fake_opencode();
     let mut handle = h.adapter.spawn(opencode_request(&h).await).await.unwrap();
     started(&mut handle).await;
     let events = run_turn(&mut handle, "mirror-events").await;
     assert_eq!(turn_done(&events).0, TurnDoneReason::Completed);
     assert!(!events.iter().any(|event| matches!(event, AgentEvent::Permission(_))));
-    let ids = events
+    let event_json = events
         .iter()
         .filter_map(|event| match event {
-            AgentEvent::Event(Event::ToolCall { id, .. } | Event::ToolResult { id, .. }) => Some(id.as_str()),
+            AgentEvent::Event(event) => Some(serde_json::to_value(event).unwrap()),
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert!(ids.is_empty(), "{ids:?}");
+    assert_eq!(names(&events), ["notice", "turn_done"]);
+    assert_eq!(
+        event_json[0],
+        json!({
+            "type":"notice", "code":"mirror_local_tool", "level":"warning",
+            "message":"The source agent attempted a tool that is not a workspace tool."
+        })
+    );
     let answers =
         h.stdin_messages().into_iter().filter_map(|entry| entry["msg"].get("result").cloned()).collect::<Vec<_>>();
     assert_eq!(
@@ -1289,6 +1297,51 @@ async fn opencode_mirror_preflights_the_model_requested_by_b() {
     assert!(h.launches().is_empty());
     assert!(h.log_entries().iter().any(|e| e["args"][1] == "agent" && e["config"]["model"] == "smart"));
     assert_eq!(std::fs::read_dir(&h.project).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn opencode_mirror_requires_a_model_before_preflight() {
+    let h = fake_opencode();
+    let mut req = opencode_request(&h).await;
+    req.settings.model = None;
+    let Err(AdapterError::InvalidSettings { field, reason }) = h.adapter.spawn(req).await else {
+        panic!("spawn did not report a missing model");
+    };
+    assert_eq!(field, "model");
+    assert_eq!(reason, "OpenCode mirroring requires an explicit model");
+    assert!(h.launches().is_empty());
+    assert!(h.log_entries().iter().all(|entry| entry["kind"] != "debug"));
+    assert_eq!(std::fs::read_dir(&h.project).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn opencode_mirror_overrides_a_configured_build_agent() {
+    let h = fake_opencode().var("FAKE_OPENCODE_CONFIGURED_BUILD", "1");
+    let mut handle = h.adapter.spawn(opencode_request(&h).await).await.unwrap();
+    started(&mut handle).await;
+    let log = h.log_entries();
+    let config: Value = serde_json::from_str(
+        log.iter().find(|entry| entry["kind"] == "mirror_env").unwrap()["env"]["OPENCODE_CONFIG_CONTENT"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(config["agent"]["build"]["disable"], false);
+    assert_eq!(config["agent"]["build"]["permission"], config["permission"]);
+    assert_eq!(config["agent"]["build"]["tools"], json!({"write":false,"legacy_tool":false}));
+    assert_eq!(config["agent"]["build"]["model"], "");
+    assert_eq!(config["agent"]["custom"]["disable"], true);
+    assert_eq!(config["model"], "smart");
+    handle.shutdown().await.unwrap();
+
+    for (key, value) in [("FAKE_OPENCODE_PREFLIGHT", "bash"), ("FAKE_OPENCODE_UNSAFE_MODEL", "smart")] {
+        let h = fake_opencode().var("FAKE_OPENCODE_CONFIGURED_BUILD", "1").var(key, value);
+        let Err(error) = h.adapter.spawn(opencode_request(&h).await).await else {
+            panic!("spawn accepted enabled tools with {key}={value}");
+        };
+        assert!(error.to_string().contains("debug agent build"));
+        assert!(h.launches().is_empty());
+    }
 }
 
 #[tokio::test]

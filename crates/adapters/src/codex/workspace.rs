@@ -15,7 +15,7 @@ use anycon_protocol::{AgentInfo, SessionSettings};
 use serde_json::{json, Value};
 use toml_edit::{value, Array, DocumentMut, Item, Table};
 
-use super::rpc::{Incoming, RpcClient};
+use super::rpc::{Incoming, RpcClient, RpcFailure};
 use crate::common::{version_at_least, JsonlChild};
 
 pub const HOME_DIR: &str = "codex-home";
@@ -98,9 +98,27 @@ pub(super) fn verify_version(initialized: &Value) -> Result<()> {
         .as_str()
         .and_then(|agent| agent.split_ascii_whitespace().next())
         .and_then(|prefix| prefix.rsplit_once('/'))
-        .and_then(|(_, version)| semver::Version::parse(version).ok())
-        .ok_or_else(unsupported)?;
+        .and_then(|(_, version)| semver::Version::parse(version).ok());
+    let Some(version) = version else {
+        tracing::warn!(
+            agent = super::ID,
+            check = "version",
+            reason = "missing_or_invalid",
+            "mirror verification failed"
+        );
+        return Err(unsupported());
+    };
     if !super::probe::tested_mirror_release(&version) || !version_at_least(&version, super::probe::MIN_MIRROR_VERSION) {
+        tracing::warn!(
+            agent = super::ID,
+            check = "version",
+            reason = "unsupported",
+            major = version.major,
+            minor = version.minor,
+            patch = version.patch,
+            prerelease = !version.pre.is_empty(),
+            "mirror verification failed"
+        );
         return Err(unsupported());
     }
     Ok(())
@@ -112,41 +130,112 @@ pub(super) async fn verify_config(
     server: &WorkspaceServer,
     timeout: Duration,
 ) -> Result<()> {
+    const CONFIG_READ: &str = "config/read";
+    const FEATURE_LIST: &str = "experimentalFeature/list";
     let response = rpc
-        .request("config/read", json!({"cwd": cwd, "includeLayers": false}), timeout)
+        .request(CONFIG_READ, json!({"cwd": cwd, "includeLayers": false}), timeout)
         .await
-        .map_err(|_| unsupported())?;
-    let config = &response["config"];
-    let servers = config["mcp_servers"].as_object().ok_or_else(unsupported)?;
-    let workspace = servers.get(SERVER).ok_or_else(unsupported)?;
-    if config["web_search"] != "disabled"
-        || config["project_root_markers"] != json!([])
-        || config["project_doc_max_bytes"] != 0
-        || config["skills"]["include_instructions"] != false
-        || config["skills"]["bundled"]["enabled"] != false
-        || servers.len() != 1
-        || workspace["enabled"] != true
-        || workspace["command"] != server.command.to_string_lossy().as_ref()
-        || workspace["args"] != json!(server.args)
-        || workspace["env_vars"] != json!(env_var_names(server))
-        || !workspace["env"].is_null()
-        || workspace["default_tools_approval_mode"] != "approve"
-        || FEATURES.iter().any(|(name, enabled)| config["features"][name] != *enabled)
-    {
-        return Err(unsupported());
-    }
+        .map_err(|error| request_failed(CONFIG_READ, error))?;
+    verify_config_values(&response["config"], server).map_err(|mismatch| mismatch.warn(CONFIG_READ))?;
     // config/read 也会回显未被识别的特性键。再核对 Codex 注册表中真正识别的开关及其状态。
-    let response =
-        rpc.request("experimentalFeature/list", json!({"limit": 200}), timeout).await.map_err(|_| unsupported())?;
-    let features = response["data"].as_array().ok_or_else(unsupported)?;
-    if FEATURES.iter().any(|(name, enabled)| {
-        !features.iter().any(|feature| {
-            feature["name"] == *name
-                && feature["enabled"] == *enabled
-                && matches!(feature["stage"].as_str(), Some("stable" | "underDevelopment" | "experimental" | "beta"))
-        })
-    }) {
-        return Err(unsupported());
+    let response = rpc
+        .request(FEATURE_LIST, json!({"limit": 200}), timeout)
+        .await
+        .map_err(|error| request_failed(FEATURE_LIST, error))?;
+    verify_feature_list(&response["data"]).map_err(|mismatch| mismatch.warn(FEATURE_LIST))
+}
+
+fn request_failed(request: &'static str, error: RpcFailure) -> AdapterError {
+    let reason = match error {
+        RpcFailure::Timeout => "timeout",
+        RpcFailure::Closed => "closed",
+        RpcFailure::Rpc(_) => "rpc_error",
+    };
+    tracing::warn!(agent = super::ID, request, check = "request", reason, "mirror verification failed");
+    unsupported()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Mismatch {
+    Field(&'static str),
+    McpCount(usize),
+    Feature { name: &'static str, actual: Option<bool>, reason: &'static str },
+}
+
+impl Mismatch {
+    fn warn(self, request: &'static str) -> AdapterError {
+        // 配置对象可能包含凭据。只记固定字段、计数和已知开关的布尔值。
+        match self {
+            Self::Field(check) => {
+                tracing::warn!(agent = super::ID, request, check, "mirror verification failed");
+            }
+            Self::McpCount(actual) => {
+                tracing::warn!(
+                    agent = super::ID,
+                    request,
+                    check = "mcp_servers.count",
+                    actual,
+                    expected = 1,
+                    "mirror verification failed"
+                );
+            }
+            Self::Feature { name, actual, reason } => {
+                tracing::warn!(agent = super::ID, request, check = "features", feature = name, actual = ?actual, reason,
+                    "mirror verification failed");
+            }
+        }
+        unsupported()
+    }
+}
+
+fn verify_config_values(config: &Value, server: &WorkspaceServer) -> std::result::Result<(), Mismatch> {
+    let servers = config["mcp_servers"].as_object().ok_or(Mismatch::Field("mcp_servers"))?;
+    if servers.len() != 1 {
+        return Err(Mismatch::McpCount(servers.len()));
+    }
+    let workspace = servers.get(SERVER).ok_or(Mismatch::Field("mcp_servers.workspace"))?;
+    for (check, matches) in [
+        ("web_search", config["web_search"] == "disabled"),
+        ("project_root_markers", config["project_root_markers"] == json!([])),
+        ("project_doc_max_bytes", config["project_doc_max_bytes"] == 0),
+        ("skills.include_instructions", config["skills"]["include_instructions"] == false),
+        ("skills.bundled.enabled", config["skills"]["bundled"]["enabled"] == false),
+        ("mcp_servers.workspace.enabled", workspace["enabled"] == true),
+        ("mcp_servers.workspace.command", workspace["command"] == server.command.to_string_lossy().as_ref()),
+        ("mcp_servers.workspace.args", workspace["args"] == json!(server.args)),
+        ("mcp_servers.workspace.env_vars", workspace["env_vars"] == json!(env_var_names(server))),
+        ("mcp_servers.workspace.env", workspace["env"].is_null()),
+        ("mcp_servers.workspace.default_tools_approval_mode", workspace["default_tools_approval_mode"] == "approve"),
+    ] {
+        if !matches {
+            return Err(Mismatch::Field(check));
+        }
+    }
+    for &(name, enabled) in FEATURES {
+        let actual = config["features"][name].as_bool();
+        if actual != Some(enabled) {
+            return Err(Mismatch::Feature { name, actual, reason: "enabled" });
+        }
+    }
+    Ok(())
+}
+
+fn verify_feature_list(data: &Value) -> std::result::Result<(), Mismatch> {
+    let features = data.as_array().ok_or(Mismatch::Field("data"))?;
+    for &(name, enabled) in FEATURES {
+        let mut named = features.iter().filter(|feature| feature["name"] == name);
+        let Some(first) = named.next() else {
+            return Err(Mismatch::Feature { name, actual: None, reason: "missing" });
+        };
+        let mut matching = std::iter::once(first).chain(named).filter(|feature| feature["enabled"] == enabled);
+        let Some(first_match) = matching.next() else {
+            return Err(Mismatch::Feature { name, actual: first["enabled"].as_bool(), reason: "enabled" });
+        };
+        if !std::iter::once(first_match).chain(matching).any(|feature| {
+            matches!(feature["stage"].as_str(), Some("stable" | "underDevelopment" | "experimental" | "beta"))
+        }) {
+            return Err(Mismatch::Feature { name, actual: Some(enabled), reason: "stage" });
+        }
     }
     Ok(())
 }
@@ -428,6 +517,58 @@ fn write_private(path: &Path, bytes: &[u8], expected: Option<&[u8]>) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirror_config_reports_the_field_that_did_not_match() {
+        let server = WorkspaceServer {
+            command: PathBuf::from("anycon"),
+            args: vec!["workspace-mcp".into()],
+            ..Default::default()
+        };
+        let config = json!({
+            "web_search": "disabled", "project_root_markers": [], "project_doc_max_bytes": 0,
+            "skills": {"include_instructions": false, "bundled": {"enabled": false}},
+            "mcp_servers": {"workspace": {"enabled": true, "command": "anycon", "args": ["workspace-mcp"],
+                "env_vars": [], "default_tools_approval_mode": "approve"}},
+            "features": FEATURES.iter().map(|&(name, enabled)| (name.to_owned(), json!(enabled))).collect::<serde_json::Map<_, _>>(),
+        });
+        assert_eq!(verify_config_values(&config, &server), Ok(()));
+
+        let mut effective = config.clone();
+        effective["web_search"] = json!("live");
+        assert_eq!(verify_config_values(&effective, &server), Err(Mismatch::Field("web_search")));
+
+        let mut effective = config.clone();
+        effective["mcp_servers"]["workspace"]["args"] = json!([]);
+        assert_eq!(verify_config_values(&effective, &server), Err(Mismatch::Field("mcp_servers.workspace.args")));
+
+        let mut effective = config;
+        effective["mcp_servers"]["other"] = json!({});
+        assert_eq!(verify_config_values(&effective, &server), Err(Mismatch::McpCount(2)));
+    }
+
+    #[test]
+    fn mirror_feature_list_reports_the_known_name_and_actual_state() {
+        let features = FEATURES
+            .iter()
+            .map(|&(name, enabled)| json!({"name": name, "enabled": enabled, "stage": "stable"}))
+            .collect::<Vec<_>>();
+        assert_eq!(verify_feature_list(&json!(features)), Ok(()));
+
+        let mut list = features.clone();
+        list[0]["enabled"] = json!(true);
+        assert_eq!(
+            verify_feature_list(&json!(list)),
+            Err(Mismatch::Feature { name: "shell_tool", actual: Some(true), reason: "enabled" })
+        );
+
+        let mut list = features;
+        list[0]["stage"] = json!("removed");
+        assert_eq!(
+            verify_feature_list(&json!(list)),
+            Err(Mismatch::Feature { name: "shell_tool", actual: Some(false), reason: "stage" })
+        );
+    }
 
     fn no_link(_: &Path, _: &Path) -> io::Result<()> {
         Err(io::ErrorKind::PermissionDenied.into())

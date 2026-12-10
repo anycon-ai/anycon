@@ -170,7 +170,8 @@ impl Adapter for AcpAdapter {
         }
         let (pool, prompt) = if let Some(mirror) = mirrored {
             let version = req.agent_info.version.as_deref().and_then(crate::common::parse_semver);
-            if !mirror.supports(req.config.command.as_deref(), version.as_ref()) {
+            if let Some(check) = mirror.unsupported_check(req.config.command.as_deref(), version.as_ref()) {
+                tracing::warn!(agent = %self.id, check, "mirror launch check failed");
                 return Err(AdapterError::Unsupported("this ACP command or version does not support mirroring".into()));
             }
             // 单个运行独占进程，配置、cwd 和工作区 MCP 都不能与普通 ACP 会话共用。

@@ -21,6 +21,7 @@ use tokio::time::Instant;
 
 use super::calls::{self, Calls};
 use super::driver::{self, Command, Driver, Live, Stop, SHUTDOWN_TIMEOUT};
+use super::failures::{History, Stage, Warnings};
 use super::wire::{self, Events};
 use super::workspace::{self, Workspace};
 use super::{
@@ -87,6 +88,7 @@ pub(crate) struct Registry(Mutex<State>);
 #[derive(Default)]
 struct State {
     runs: HashMap<String, Run>,
+    failures: History,
     workspace_tokens: HashMap<String, String>,
     lifecycle: HashMap<String, Weak<AsyncMutex<()>>>,
     devices: HashMap<String, Weak<AsyncMutex<()>>>,
@@ -147,6 +149,19 @@ impl State {
 }
 
 impl Registry {
+    pub(super) fn warnings_for_run(&self, id: &str, requester: &str, agent: &str) -> Arc<Warnings> {
+        self.0.lock().unwrap().failures.for_started_run(id, requester, agent)
+    }
+
+    fn warn_spawn_failure(&self, id: &str, requester: &str, agent: &str, stored: bool, kind: &'static str) {
+        let warnings = if stored {
+            self.warnings_for_run(id, requester, agent)
+        } else {
+            self.0.lock().unwrap().failures.for_spawn_failure(id, requester, agent)
+        };
+        warnings.warn(id, agent, Stage::Spawn, kind, None);
+    }
+
     #[cfg(test)]
     pub(crate) fn outbox_connection(&self, id: &str) -> Option<u64> {
         self.live(id)?.calls.connection().ok().map(|client| client.conn_id)
@@ -528,6 +543,7 @@ pub(crate) async fn spawn(
         return Err(invalid("paused"));
     }
     let old = record(&c.store, id).await?;
+    let stored = old.is_some();
     if old.as_ref().is_some_and(|row| row.requester != *requester) {
         return Err(mirror_device_forbidden());
     }
@@ -565,8 +581,10 @@ pub(crate) async fn spawn(
     let requested = SessionSettings { model: p.settings.model, thinking: p.settings.thinking, ..Default::default() };
     let codex_settings = if p.agent == anycon_adapters::codex::ID {
         let settings = c.agents.apply_defaults(&p.agent, &info, requested.clone());
-        anycon_adapters::codex::validate_mirror_settings(&info, &settings)
-            .map_err(|error| mirror_spawn_error(&p.agent, error))?;
+        anycon_adapters::codex::validate_mirror_settings(&info, &settings).map_err(|error| {
+            registry.warn_spawn_failure(id, requester, &p.agent, stored, wire::error_kind(&error));
+            mirror_spawn_error(&p.agent, error)
+        })?;
         Some(settings)
     } else {
         None
@@ -646,10 +664,17 @@ pub(crate) async fn spawn(
     });
     // ACP 镜像须给三次预检和初始化、续接及设置请求留出各自的超时预算。
     let spawn_timeout = if acp_mirror { Duration::from_secs(55) } else { SHUTDOWN_TIMEOUT };
-    let spawned = tokio::time::timeout(spawn_timeout, adapter.spawn(req))
-        .await
-        .map_err(|_| internal("could not start mirror agent (timeout)"))
-        .and_then(|result| result.map_err(|error| mirror_spawn_error(&p.agent, error)));
+    let spawned = match tokio::time::timeout(spawn_timeout, adapter.spawn(req)).await {
+        Ok(Ok(handle)) => Ok(handle),
+        Ok(Err(error)) => {
+            registry.warn_spawn_failure(id, requester, &p.agent, stored, wire::error_kind(&error));
+            Err(mirror_spawn_error(&p.agent, error))
+        }
+        Err(_) => {
+            registry.warn_spawn_failure(id, requester, &p.agent, stored, "timeout");
+            Err(internal("could not start mirror agent (timeout)"))
+        }
+    };
     let mut handle = match spawned {
         Ok(handle) => handle,
         Err(error) => {
@@ -874,6 +899,7 @@ async fn delete_record(c: &Ctx, id: &str) -> Result<(), RpcError> {
     {
         let mut state = c.mirror_runs.0.lock().unwrap();
         c.clients.mirror_owners().remove(id);
+        state.failures.forget(id);
         // 自动裁剪也可能遇到已退出但尚未从登记表清走的进程。
         state.remove_run(id);
     }
@@ -973,6 +999,7 @@ pub(crate) async fn revoke(
         state.spawn_rates.remove(id);
         for run in &runs {
             c.clients.mirror_owners().remove(run);
+            state.failures.forget(run);
         }
     }
     // 持有运行锁清目录，避免删掉另一台设备刚以这个 UUID 创建的目录。

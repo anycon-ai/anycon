@@ -809,6 +809,45 @@ async fn two_devices_compete_for_the_last_slot_and_failed_spawn_returns_it() {
 }
 
 #[tokio::test]
+async fn failed_spawn_warns_once_with_kind_and_without_adapter_text() {
+    #[derive(Clone, Default)]
+    struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    let logs = LogBuf::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let private = "PRIVATE_SPAWN_DETAIL";
+    for _ in 0..2 {
+        *td.fake.fail_spawn.lock().unwrap() = Some(AdapterErrorKind::Other(private.into()));
+        let error = b.call::<Value>(&td, MIRROR_SPAWN, fake_spawn(RUN)).await.unwrap_err();
+        assert_error(error, ErrorCode::Internal, None);
+    }
+
+    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(!output.contains(private));
+    let warnings = output.lines().filter(|line| line.contains("mirror agent failed")).collect::<Vec<_>>();
+    let [warning] = warnings.as_slice() else { panic!("expected one mirror warning: {output}") };
+    for field in ["WARN", &format!("run_id=\"{RUN}\""), "agent=\"fake\"", "stage=\"spawn\"", "kind=\"spawn\""] {
+        assert!(warning.contains(field), "missing {field} in {warning}");
+    }
+    td.shutdown().await;
+}
+
+#[tokio::test]
 async fn new_run_evicts_oldest_inactive_record_and_releases_ownership() {
     let (td, mut human, mut b) = fake_fixture(MirrorLimits { stored_runs: 3, ..Default::default() }).await;
     for (id, last_used) in [(RUN, 1), (RUN_B, 2), (RUN_C, 3)] {

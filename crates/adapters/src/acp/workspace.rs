@@ -92,12 +92,24 @@ impl Mirror {
     }
 
     pub(super) fn supports(self, command_override: Option<&str>, version: Option<&semver::Version>) -> bool {
+        self.unsupported_check(command_override, version).is_none()
+    }
+
+    pub(super) fn unsupported_check(
+        self,
+        command_override: Option<&str>,
+        version: Option<&semver::Version>,
+    ) -> Option<&'static str> {
         let no_args = command_override.map(str::trim).filter(|command| !command.is_empty()).is_none_or(|command| {
             parse_command(command).is_ok_and(|spec| workspace::mirror_command_supported(&spec.args))
         });
         match self {
             Self::OpenCode => {
-                no_args && version.is_some_and(|version| TESTED_VERSIONS.contains(&(version.major, version.minor)))
+                if !no_args {
+                    return Some("command_override");
+                }
+                (!version.is_some_and(|version| TESTED_VERSIONS.contains(&(version.major, version.minor))))
+                    .then_some("version")
             }
         }
     }
@@ -160,7 +172,8 @@ pub(super) fn mcp_servers(server: &WorkspaceServer) -> Value {
     json!([{ "name": SERVER, "command": server.command, "args": server.args, "env": env }])
 }
 
-fn isolation_failure(step: &str) -> AdapterError {
+fn isolation_failure(step: &'static str, check: &'static str) -> AdapterError {
+    tracing::warn!(agent = "opencode", step, check, "mirror preflight failed");
     AdapterError::Spawn(format!("{ISOLATION_ERROR} ({step})"))
 }
 
@@ -170,18 +183,42 @@ async fn debug_json(program: &Path, cwd: &Path, env: &HashMap<String, String>, a
     let out = run_capture(program, &args, env, cwd, PREFLIGHT_TIMEOUT).await;
     // 配置输出可能含凭据或本机路径，失败时也不引用 stdout / stderr。
     let step = if args[1] == "agent" { "debug agent build" } else { "debug config" };
-    if !out.success() || out.truncated {
-        return Err(isolation_failure(step));
+    let reason = if out.timed_out {
+        Some("timeout")
+    } else if out.spawn_error.is_some() {
+        Some("spawn")
+    } else if out.wait_error.is_some() {
+        Some("wait")
+    } else if !out.success() {
+        Some("exited")
+    } else if out.truncated {
+        Some("truncated")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        tracing::warn!(
+            agent = "opencode",
+            step,
+            check = "command",
+            reason,
+            exit_code = out.code,
+            "mirror preflight failed"
+        );
+        return Err(AdapterError::Spawn(format!("{ISOLATION_ERROR} ({step})")));
     }
-    let result: Value = serde_json::from_str(&out.stdout).map_err(|_| isolation_failure(step))?;
+    let result: Value = serde_json::from_str(&out.stdout).map_err(|_| isolation_failure(step, "invalid_json"))?;
     if !result.is_object() {
-        return Err(isolation_failure(step));
+        return Err(isolation_failure(step, "response_object"));
     }
     Ok(result)
 }
 
-fn config_entries<'a>(value: &'a Value, key: &str) -> Result<Option<&'a Map<String, Value>>> {
-    value.get(key).map(|entry| entry.as_object().ok_or_else(|| isolation_failure("debug config"))).transpose()
+fn config_entries<'a>(
+    value: &'a Value,
+    key: &'static str,
+) -> std::result::Result<Option<&'a Map<String, Value>>, &'static str> {
+    value.get(key).map(|entry| entry.as_object().ok_or(key)).transpose()
 }
 
 fn reject_local_tool_modules(env: &HashMap<String, String>, cwd: &Path) -> Result<()> {
@@ -192,7 +229,7 @@ fn reject_local_tool_modules(env: &HashMap<String, String>, cwd: &Path) -> Resul
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .or_else(std::env::home_dir)
-        .ok_or_else(|| isolation_failure("global tools"))?;
+        .ok_or_else(|| isolation_failure("global tools", "home_directory"))?;
     let global = env
         .get("XDG_CONFIG_HOME")
         .filter(|path| !path.is_empty())
@@ -205,12 +242,12 @@ fn reject_local_tool_modules(env: &HashMap<String, String>, cwd: &Path) -> Resul
             let entries = match std::fs::read_dir(path) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(isolation_failure("global tools")),
+                Err(_) => return Err(isolation_failure("global tools", "read_directory")),
             };
             for entry in entries {
-                let entry = entry.map_err(|_| isolation_failure("global tools"))?;
+                let entry = entry.map_err(|_| isolation_failure("global tools", "read_entry"))?;
                 if matches!(entry.path().extension().and_then(|ext| ext.to_str()), Some("js" | "ts")) {
-                    return Err(isolation_failure("global tools"));
+                    return Err(isolation_failure("global tools", "local_tool_module"));
                 }
             }
         }
@@ -222,6 +259,7 @@ async fn prepare_opencode(req: &SpawnRequest, launch: &mut LaunchSpec) -> Result
     let model = require_model(req.settings.model.as_deref())?;
     let binding = req.workspace.as_ref().expect("workspace launch");
     if !binding.server.command.is_absolute() {
+        tracing::warn!(agent = "opencode", check = "workspace.command", "mirror launch check failed");
         return Err(AdapterError::Spawn("anycon workspace server executable was not found".into()));
     }
     let context = &binding.context;
@@ -231,8 +269,10 @@ async fn prepare_opencode(req: &SpawnRequest, launch: &mut LaunchSpec) -> Result
         context.agents_md.as_deref().or(context.claude_md.as_deref()),
         "an empty scratch directory",
         Some("If you need clarification, ask in your reply."),
-    )?;
-    let prompt = PromptFile::write(&req.cwd, &prompt)?;
+    )
+    .inspect_err(|_| tracing::warn!(agent = "opencode", check = "workspace.context", "mirror launch check failed"))?;
+    let prompt = PromptFile::write(&req.cwd, &prompt)
+        .inspect_err(|_| tracing::warn!(agent = "opencode", check = "prompt_file", "mirror launch check failed"))?;
     let (env, _) = preflight_opencode(&launch.program, &req.cwd, &launch.env, model, prompt.path()).await?;
     // 预检与正式拉起之间如果全局配置被改动，这里无法发现。
     launch.args = vec!["acp".into(), "--pure".into()];
@@ -248,9 +288,10 @@ fn inherited_env_allowed(key: &str) -> bool {
 }
 
 fn require_model(model: Option<&str>) -> Result<&str> {
-    model
-        .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| AdapterError::InvalidSettings { field: "model".into(), reason: MODEL_REQUIRED.into() })
+    model.filter(|model| !model.trim().is_empty()).ok_or_else(|| {
+        tracing::warn!(agent = "opencode", check = "model", reason = "missing", "mirror launch check failed");
+        AdapterError::InvalidSettings { field: "model".into(), reason: MODEL_REQUIRED.into() }
+    })
 }
 
 async fn preflight_opencode(
@@ -278,7 +319,9 @@ async fn preflight_opencode(
 
     let existing = debug_json(program, cwd, &env, &["debug", "config"]).await?;
     for (key, disabled) in [("mcp", json!({"enabled": false})), ("agent", json!({"disable": true}))] {
-        if let Some(entries) = config_entries(&existing, key)? {
+        if let Some(entries) =
+            config_entries(&existing, key).map_err(|check| isolation_failure("debug config", check))?
+        {
             config[key] = Value::Object(entries.keys().map(|name| (name.clone(), disabled.clone())).collect());
         }
     }
@@ -288,7 +331,9 @@ async fn preflight_opencode(
     // 追加权限规则，匹配时以最后一条为准。
     let existing_build = &existing["agent"]["build"];
     let mut build = json!({ "disable": false, "permission": config["permission"] });
-    if let Some(tools) = config_entries(existing_build, "tools")? {
+    if let Some(tools) =
+        config_entries(existing_build, "tools").map_err(|_| isolation_failure("debug config", "agent.build.tools"))?
+    {
         // 空对象不能清除深合并保留的旧键，逐一按镜像的工作区范围覆盖旧开关。
         build["tools"] =
             Value::Object(tools.keys().map(|name| (name.clone(), json!(name.starts_with(TOOL_PREFIX)))).collect());
@@ -312,31 +357,47 @@ async fn verify_opencode(
     model: &str,
 ) -> Result<PreflightReport> {
     let build = debug_json(program, cwd, env, &["debug", "agent", "build"]).await?;
-    let tools = build["tools"].as_object().ok_or_else(|| isolation_failure("debug agent build"))?;
-    let no_enabled_builtin_tools = !tools.is_empty() && tools.values().all(|enabled| enabled.as_bool() == Some(false));
-    if !no_enabled_builtin_tools || !build["model"].is_null() {
-        return Err(isolation_failure("debug agent build"));
-    }
+    verify_build(&build).map_err(|check| isolation_failure("debug agent build", check))?;
     let effective = debug_json(program, cwd, env, &["debug", "config"]).await?;
+    verify_effective_config(&effective, model).map_err(|check| isolation_failure("debug config", check))
+}
+
+fn verify_build(build: &Value) -> std::result::Result<(), &'static str> {
+    let tools = build["tools"].as_object().ok_or("tools")?;
+    if tools.is_empty() || !tools.values().all(|enabled| enabled.as_bool() == Some(false)) {
+        return Err("tools");
+    }
+    if !build["model"].is_null() {
+        return Err("model");
+    }
+    Ok(())
+}
+
+fn verify_effective_config(effective: &Value, model: &str) -> std::result::Result<PreflightReport, &'static str> {
     let report = PreflightReport {
-        no_enabled_builtin_tools,
-        no_enabled_mcp_servers: config_entries(&effective, "mcp")?
+        no_enabled_builtin_tools: true,
+        no_enabled_mcp_servers: config_entries(effective, "mcp")?
             .is_none_or(|entries| entries.values().all(|server| server["enabled"] == false)),
-        no_enabled_custom_agents: config_entries(&effective, "agent")?
+        no_enabled_custom_agents: config_entries(effective, "agent")?
             .is_none_or(|entries| entries.iter().all(|(name, agent)| name == "build" || agent["disable"] == true)),
         no_plugins: effective["plugin"].as_array().is_some_and(Vec::is_empty),
     };
-    if !report.no_plugins
-        || !report.no_enabled_mcp_servers
-        || !report.no_enabled_custom_agents
-        || effective["default_agent"] != "build"
-        || effective["agent"]["build"]["disable"] != false
-        || effective["model"] != model
-        || effective["permission"]["*"] != "deny"
-        || effective["permission"]["workspace_*"] != "allow"
-        || DENIED.iter().any(|key| effective["permission"][*key] != "deny")
-    {
-        return Err(isolation_failure("debug config"));
+    for (check, matches) in [
+        ("plugin", report.no_plugins),
+        ("mcp", report.no_enabled_mcp_servers),
+        ("agent", report.no_enabled_custom_agents),
+        ("default_agent", effective["default_agent"] == "build"),
+        ("agent.build.disable", effective["agent"]["build"]["disable"] == false),
+        ("model", effective["model"] == model),
+        ("permission.*", effective["permission"]["*"] == "deny"),
+        ("permission.workspace_*", effective["permission"]["workspace_*"] == "allow"),
+    ] {
+        if !matches {
+            return Err(check);
+        }
+    }
+    if let Some(&key) = DENIED.iter().find(|&&key| effective["permission"][key] != "deny") {
+        return Err(key);
     }
     Ok(report)
 }
@@ -357,10 +418,33 @@ pub(super) fn reject_request(method: &str, params: &Value) -> Value {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
-    use super::inherited_env_allowed;
+    use super::*;
 
+    #[test]
+    fn opencode_mirror_preflight_reports_unsafe_build_fields() {
+        assert_eq!(verify_build(&json!({"tools": {"bash": true}})), Err("tools"));
+        assert_eq!(verify_build(&json!({"tools": {"bash": false}, "model": "override"})), Err("model"));
+        assert_eq!(verify_build(&json!({"tools": {"bash": false}})), Ok(()));
+    }
+
+    #[test]
+    fn opencode_mirror_preflight_reports_unsafe_config_fields() {
+        let mut permission = DENIED.iter().map(|key| (key.to_string(), json!("deny"))).collect::<Map<_, _>>();
+        permission.insert("*".into(), json!("deny"));
+        permission.insert("workspace_*".into(), json!("allow"));
+        let mut effective = json!({"plugin": [], "mcp": {}, "agent": {"build": {"disable": false}},
+            "default_agent": "build", "model": "test/model", "permission": permission});
+        assert!(verify_effective_config(&effective, "test/model").is_ok());
+        assert_eq!(verify_effective_config(&effective, "test/other"), Err("model"));
+        effective["permission"]["bash"] = json!("allow");
+        assert_eq!(verify_effective_config(&effective, "test/model"), Err("bash"));
+        effective["mcp"] = json!({"user-server": {"enabled": true}});
+        assert_eq!(verify_effective_config(&effective, "test/model"), Err("mcp"));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn inherited_opencode_variables_are_removed_regardless_of_case() {
         assert!(!inherited_env_allowed("OpEnCoDe_Config_Content"));

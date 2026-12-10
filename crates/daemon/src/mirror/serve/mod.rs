@@ -13,6 +13,7 @@ use crate::worktree::err_reason;
 
 mod calls;
 mod driver;
+mod failures;
 mod outbox;
 mod status;
 pub(crate) use status::StatusPushes;

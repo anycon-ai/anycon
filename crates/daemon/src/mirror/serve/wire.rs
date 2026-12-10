@@ -115,18 +115,24 @@ impl Events {
 }
 
 pub(super) fn error_kind(error: &AdapterError) -> &'static str {
+    // 线上错误和本机 warn 共用稳定码。即使某个调用点只传固定文字，也不在这里展开载荷。
     match error {
+        // 安装提示可能含命令路径；认证提示可能来自 agent 或包含账号信息。
         AdapterError::NotInstalled(_) => "not_installed",
         AdapterError::NotAuthenticated(_) => "not_authenticated",
+        // 版本说明和能力说明是自由文本；设置的字段和值也可能来自请求或 agent。
         AdapterError::UnsupportedVersion(_) => "unsupported_version",
         AdapterError::InvalidSettings { .. } => "invalid_settings",
+        // 回退原因是静态码；此处只需区分变体。符号链接与轮次结束变体不带载荷。
         AdapterError::RewindUnavailable(_) => "rewind_unavailable",
         AdapterError::Unsupported(_) => "unsupported",
         AdapterError::NativeSessionDirectorySymlink => "native_session_directory_symlink",
+        // 断开、拉起、协议和退出的说明可能引用 agent 的回复或 stderr。
         AdapterError::Disconnected { .. } => "disconnected",
         AdapterError::Spawn(_) => "spawn",
         AdapterError::Protocol(_) => "protocol",
         AdapterError::Exited(_) => "exited",
+        // AgentConfig 的载荷是 agent 原话。IO 和 Other 的错误链可能含路径和任意上下文。
         AdapterError::AgentConfig(_) => "agent_config",
         AdapterError::TurnEnded => "turn_ended",
         AdapterError::Io(_) => "io",

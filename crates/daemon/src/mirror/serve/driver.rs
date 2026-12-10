@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::calls::Calls;
+use super::failures::{Stage, Warnings};
 use super::wire::{error_kind, Events, Output};
 use super::{internal, invalid, scope, storage_error};
 use crate::agents::Agents;
@@ -79,6 +80,7 @@ pub(super) struct Driver {
     store: Store,
     agents: Arc<Agents>,
     info: Arc<AgentInfo>,
+    warnings: Arc<Warnings>,
     wire: Events,
     active: Option<MirrorTurnId>,
     queued: Option<(MirrorSendParams, i64)>,
@@ -128,6 +130,7 @@ impl Driver {
         wire: Events,
         handle: Box<dyn AgentHandle>,
     ) -> (Live, oneshot::Sender<()>) {
+        let warnings = c.mirror_runs.warnings_for_run(&run_id, &requester, &info.id);
         let driver = Self {
             run_id,
             requester,
@@ -135,6 +138,7 @@ impl Driver {
             store: c.store.clone(),
             agents: c.agents.clone(),
             info,
+            warnings,
             wire,
             active: None,
             queued: None,
@@ -258,10 +262,11 @@ impl Driver {
         shutdown_handle(handle.as_mut()).await;
         let mut latest = None;
         for _ in 0..handle.events().len() {
-            if let Ok(AgentEvent::Started { resume } | AgentEvent::ResumeUpdated { resume }) =
-                handle.events().try_recv()
-            {
-                latest = Some(resume);
+            if let Ok(event) = handle.events().try_recv() {
+                self.warn_exit(&event);
+                if let AgentEvent::Started { resume } | AgentEvent::ResumeUpdated { resume } = event {
+                    latest = Some(resume);
+                }
             }
         }
         if let Some(resume) = latest {
@@ -424,7 +429,14 @@ impl Driver {
             interject: false,
         };
         // 发送超时也可能已经在进程里开轮。句柄失败时收尾，防止把迟到的事件算到下一轮。
-        if operate(handle.send(message)).await.is_ok() {
+        let kind = match tokio::time::timeout(OP_TIMEOUT, handle.send(message)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error_kind(&error)),
+            Err(_) => Some("timeout"),
+        };
+        if let Some(kind) = kind {
+            self.warnings.warn(&self.run_id, &self.info.id, Stage::Send, kind, None);
+        } else {
             // 使用时间供休眠运行的逐出顺序使用。
             if sqlx::query("UPDATE mirror_runs SET last_used_ms = MAX(last_used_ms, ?) WHERE run_id = ?")
                 .bind(now_ms() as i64)
@@ -490,7 +502,11 @@ impl Driver {
     }
 
     async fn on_event(&mut self, event: Option<AgentEvent>) -> Option<Exit> {
-        let Some(event) = event else { return Some((None, Some("Mirror agent event channel closed"))) };
+        let Some(event) = event else {
+            self.warnings.warn(&self.run_id, &self.info.id, Stage::Exit, "event_channel_closed", None);
+            return Some((None, Some("Mirror agent event channel closed")));
+        };
+        self.warn_exit(&event);
         match self.wire.translate(event) {
             Output::Notice(notice) => {
                 match notice.as_ref() {
@@ -517,6 +533,19 @@ impl Driver {
             Output::Start | Output::Ignore => {}
         }
         None
+    }
+
+    fn warn_exit(&self, event: &AgentEvent) {
+        match event {
+            AgentEvent::Exited { code, error: Some(_) } => {
+                // 退出详情有时拼入 stderr；只记错误的存在和独立的退出码。
+                self.warnings.warn(&self.run_id, &self.info.id, Stage::Exit, "exited", *code);
+            }
+            AgentEvent::Disconnected { .. } => {
+                self.warnings.warn(&self.run_id, &self.info.id, Stage::Exit, "disconnected", None);
+            }
+            _ => {}
+        }
     }
 
     async fn next_marker(&self) -> Result<u64, RpcError> {

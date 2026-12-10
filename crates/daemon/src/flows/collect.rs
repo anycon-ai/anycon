@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use anycon_protocol::FlowOutput;
+use anycon_protocol::{FlowOutput, SessionStatus, TurnDoneReason};
 use serde_json::Value;
 
 use super::output::{self, OutputProblem, Report};
@@ -19,6 +19,10 @@ use crate::store::{Store, StoreError, TurnError, TurnRow};
 pub const TURNS_SCANNED: u32 = 32;
 /// 每一轮只看最后一个文字块的末尾这么多字节（§ 28.8：文字块超过 1 MiB 只看末尾 1 MiB）。
 pub const TEXT_TAIL_BYTES: usize = output::SCAN_MAX_BYTES;
+/// 读文字末尾时比 [`TEXT_TAIL_BYTES`] 多读的字节数（够一个码点，让截断点一定落在 `output` 的扫描窗口之外）。
+const TAIL_MARGIN: usize = 4;
+/// [`observe`] 找最近结束的一轮时看几轮：同一时刻最多一轮开着，多看几轮只是留余量。
+const RECENT_TURNS: u32 = 8;
 /// 限额类的错误码（§ 28.8「限额」）：不算这一步失败，运行暂停 `usage_limit`。
 pub const LIMIT_CODES: [&str; 3] = ["usage_limit", "rate_limited", "overloaded"];
 
@@ -69,8 +73,39 @@ pub enum Outcome {
 /// `last_turn` 是会话最近**结束**的一轮（`ended_ms` 有值），不是最近开始的一轮；agent 自己开的轮次也算。
 /// `last_error` 是那一轮里最后一个 `error` 事件。
 pub fn classify(seen: &Seen, last_turn: Option<&TurnRow>, last_error: Option<&TurnError>) -> Outcome {
-    let _ = (seen, last_turn, last_error);
-    todo!("writer B")
+    let view = match seen {
+        Seen::NotCreated => return Outcome::NeedSession,
+        Seen::Gone => return Outcome::Failed("session_gone".into()),
+        Seen::Live(v) => v,
+    };
+    if view.archived {
+        return Outcome::Failed("session_gone".into());
+    }
+    if view.busy {
+        return Outcome::Wait;
+    }
+    if view.status == SessionStatus::Interrupted {
+        return Outcome::Failed("interrupted".into());
+    }
+    let error_code = || last_error.map_or_else(|| "error".to_string(), |e| e.code.clone());
+    let Some(turn) = last_turn else {
+        return if view.status == SessionStatus::Error { Outcome::Failed("error".into()) } else { Outcome::Cancelled };
+    };
+    if turn.reason == Some(TurnDoneReason::Error) {
+        if let Some(e) = last_error.filter(|e| is_limit_code(&e.code)) {
+            return Outcome::Limit { code: e.code.clone(), resets_at_ms: e.resets_at_ms };
+        }
+    }
+    if view.status == SessionStatus::Error {
+        return Outcome::Failed(error_code());
+    }
+    match turn.reason {
+        Some(TurnDoneReason::Completed) => Outcome::Completed,
+        Some(TurnDoneReason::MaxTurns | TurnDoneReason::Budget) => Outcome::Failed("turn_limit".into()),
+        Some(TurnDoneReason::Error) => Outcome::Failed(error_code()),
+        Some(TurnDoneReason::Cancelled) => Outcome::Cancelled,
+        None => Outcome::Failed("error".into()),
+    }
 }
 
 /// 卡住（§ 28.8「卡住」）：会话处在 `starting` / `running`，或者没有 turn 在跑而后台任务还在跑（这一轮已经 `turn_done`），
@@ -79,8 +114,12 @@ pub fn classify(seen: &Seen, last_turn: Option<&TurnRow>, last_error: Option<&Tu
 /// `quiet_since_ms` 由执行器算：会话最后一个事件的时间（`Store::last_event_ts`）和这个进程里卡住计时的起点（daemon 启动之后执行器
 /// 第一次看到这次运行、人恢复运行时重设，只在内存里）取较大的一个。时间都是 judge 时钟的毫秒。
 pub fn stuck(view: &FlowSessionView, quiet_since_ms: u64, now_ms: u64, after_ms: u64) -> bool {
-    let _ = (view, quiet_since_ms, now_ms, after_ms);
-    todo!("writer B")
+    let active = match view.status {
+        SessionStatus::Starting | SessionStatus::Running => true,
+        SessionStatus::WaitingPermission => false,
+        _ => !view.turn_running && view.background_tasks > 0,
+    };
+    active && now_ms.saturating_sub(quiet_since_ms) >= after_ms
 }
 
 /// 是不是限额类的错误码（[`LIMIT_CODES`]）。
@@ -107,15 +146,32 @@ pub struct Observed {
 /// 先看会话、后读库，两者之间可能又开了一轮：那时最近**结束**的一轮还是旧的，[`classify`] 可能给出过时的 `Completed`。
 /// 执行器写结论之前要在 `Sessions::flow_locked` 里再看一次 `busy`，这里不负责。
 pub async fn observe(sessions: &Sessions, session_id: Option<&str>) -> Result<Observed, StoreError> {
-    let _ = (sessions, session_id);
-    todo!("writer B")
+    let Some(sid) = session_id else {
+        return Ok(Observed { seen: Seen::NotCreated, last_turn: None, last_error: None, last_event_ms: None });
+    };
+    let seen = sessions.flow_view(sid).await.map_or(Seen::Gone, Seen::Live);
+    let store = sessions.store();
+    let last_turn = store.session_turns_desc(sid, RECENT_TURNS).await?.into_iter().find(|t| t.ended_ms.is_some());
+    // 错误码只在这一轮以 `error` 结束、或者会话本身是 `error` 时有用（[`classify`] 第 6、7、8 条）。
+    let session_error = matches!(seen, Seen::Live(v) if v.status == SessionStatus::Error);
+    let last_error = match &last_turn {
+        Some(t) if session_error || t.reason == Some(TurnDoneReason::Error) => {
+            store.turn_last_error(sid, t.turn_id).await?
+        }
+        _ => None,
+    };
+    let last_event_ms = store.last_event_ts(sid).await?;
+    Ok(Observed { seen, last_turn, last_error, last_event_ms })
 }
+
+/// 声明的输出取到的值，或者不合格的原因。
+type Outputs = Result<BTreeMap<String, Value>, OutputProblem>;
 
 /// [`collect`] 的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collected {
     /// 声明的输出：取到并校验过的字段值（没声明输出时是空表）；不合格时是原因（补要的消息只说它）。
-    pub outputs: Result<BTreeMap<String, Value>, OutputProblem>,
+    pub outputs: Outputs,
     /// 这一步的报告（`FlowExec.report`）。
     pub report: Report,
 }
@@ -138,6 +194,256 @@ pub async fn collect(
     run_id: &str,
     decl: &BTreeMap<String, FlowOutput>,
 ) -> Result<Collected, StoreError> {
-    let _ = (store, session_id, run_id, decl);
-    todo!("writer B")
+    let turns = store.session_turns_desc(session_id, TURNS_SCANNED).await?;
+    // 声明了输出时：找到的第一个完整块；之后只为补齐「运行发消息开的轮次」的报告继续往旧的读。
+    let mut found: Option<(Outputs, Report)> = None;
+    let mut fallback: Option<Report> = None;
+    for turn in turns.iter().filter(|t| t.ended_ms.is_some()) {
+        let run_opened = turn.opened_by.as_deref() == Some(run_id);
+        let want_block = !decl.is_empty() && found.is_none();
+        if !want_block && (fallback.is_some() || !run_opened) {
+            continue;
+        }
+        // 多读几个字节：这样 `output::find_block` 自己按「最后 1 MiB、起点在行中间的半行不算」处理，
+        // 结果和对整段文字调用一样；刚好只读 1 MiB 的话，窗口起点是 0，截断处的半行会被当成整行。
+        let text = store.turn_text_tail(session_id, turn.turn_id, TEXT_TAIL_BYTES + TAIL_MARGIN).await?;
+        if want_block {
+            if let Some(block) = output::find_block(&text) {
+                let outputs = output::parse_outputs(block, decl);
+                found = Some((outputs, output::report(&[&text], Some(0))));
+            }
+        }
+        if run_opened && fallback.is_none() {
+            let r = output::report(&[&text], None);
+            if !r.text.is_empty() {
+                fallback = Some(r);
+            }
+        }
+        if found.as_ref().is_some_and(|(o, _)| o.is_ok()) {
+            break;
+        }
+        if (decl.is_empty() || found.is_some()) && fallback.is_some() {
+            break;
+        }
+    }
+    let empty = || Report { text: String::new(), truncated: false };
+    Ok(match found {
+        Some((Ok(outputs), report)) => Collected { outputs: Ok(outputs), report },
+        Some((Err(problem), _)) => Collected { outputs: Err(problem), report: fallback.unwrap_or_else(empty) },
+        None if decl.is_empty() => Collected { outputs: Ok(BTreeMap::new()), report: fallback.unwrap_or_else(empty) },
+        None => Collected { outputs: Err(OutputProblem::Missing), report: fallback.unwrap_or_else(empty) },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(status: SessionStatus) -> FlowSessionView {
+        FlowSessionView { status, archived: false, busy: false, turn_running: false, background_tasks: 0 }
+    }
+
+    fn live(status: SessionStatus) -> Seen {
+        Seen::Live(view(status))
+    }
+
+    fn turn(reason: Option<TurnDoneReason>) -> TurnRow {
+        TurnRow {
+            turn_id: 1,
+            message_id: "m".into(),
+            opened_by: Some("run".into()),
+            started_ms: 1,
+            ended_ms: Some(2),
+            reason,
+        }
+    }
+
+    fn err(code: &str, resets: Option<u64>) -> TurnError {
+        TurnError { code: code.into(), resets_at_ms: resets }
+    }
+
+    fn failed(code: &str) -> Outcome {
+        Outcome::Failed(code.into())
+    }
+
+    #[test]
+    fn not_created_and_gone() {
+        assert_eq!(classify(&Seen::NotCreated, None, None), Outcome::NeedSession);
+        assert_eq!(classify(&Seen::Gone, None, None), failed("session_gone"));
+        let mut v = view(SessionStatus::Idle);
+        v.archived = true;
+        let t = turn(Some(TurnDoneReason::Completed));
+        assert_eq!(classify(&Seen::Live(v), Some(&t), None), failed("session_gone"));
+    }
+
+    #[test]
+    fn busy_comes_before_interrupted_and_turns() {
+        let mut v = view(SessionStatus::Interrupted);
+        v.busy = true;
+        let t = turn(Some(TurnDoneReason::Completed));
+        assert_eq!(classify(&Seen::Live(v), Some(&t), None), Outcome::Wait);
+        assert_eq!(classify(&Seen::Live(v), None, None), Outcome::Wait);
+        v.busy = false;
+        assert_eq!(classify(&Seen::Live(v), Some(&t), None), failed("interrupted"));
+        assert_eq!(classify(&Seen::Live(v), None, None), failed("interrupted"));
+    }
+
+    #[test]
+    fn no_finished_turn() {
+        assert_eq!(classify(&live(SessionStatus::Idle), None, None), Outcome::Cancelled);
+        assert_eq!(classify(&live(SessionStatus::Ended), None, None), Outcome::Cancelled);
+        assert_eq!(classify(&live(SessionStatus::Error), None, None), failed("error"));
+    }
+
+    #[test]
+    fn limit_beats_session_error() {
+        let t = turn(Some(TurnDoneReason::Error));
+        for code in LIMIT_CODES {
+            let e = err(code, Some(99));
+            let want = Outcome::Limit { code: code.into(), resets_at_ms: Some(99) };
+            assert_eq!(classify(&live(SessionStatus::Idle), Some(&t), Some(&e)), want);
+            assert_eq!(classify(&live(SessionStatus::Error), Some(&t), Some(&e)), want);
+        }
+        // 限额码但这一轮不是 error 结束：不算限额。
+        let t = turn(Some(TurnDoneReason::Completed));
+        let e = err("usage_limit", None);
+        assert_eq!(classify(&live(SessionStatus::Idle), Some(&t), Some(&e)), Outcome::Completed);
+    }
+
+    #[test]
+    fn session_error_uses_the_last_error_code() {
+        let t = turn(Some(TurnDoneReason::Completed));
+        assert_eq!(classify(&live(SessionStatus::Error), Some(&t), None), failed("error"));
+        let e = err("agent_crashed", None);
+        assert_eq!(classify(&live(SessionStatus::Error), Some(&t), Some(&e)), failed("agent_crashed"));
+    }
+
+    #[test]
+    fn by_turn_reason() {
+        let idle = live(SessionStatus::Idle);
+        let c = |r| classify(&idle, Some(&turn(r)), None);
+        assert_eq!(c(Some(TurnDoneReason::Completed)), Outcome::Completed);
+        assert_eq!(c(Some(TurnDoneReason::MaxTurns)), failed("turn_limit"));
+        assert_eq!(c(Some(TurnDoneReason::Budget)), failed("turn_limit"));
+        assert_eq!(c(Some(TurnDoneReason::Cancelled)), Outcome::Cancelled);
+        assert_eq!(c(Some(TurnDoneReason::Error)), failed("error"));
+        assert_eq!(c(None), failed("error"));
+        let e = err("fake_error", None);
+        let t = turn(Some(TurnDoneReason::Error));
+        assert_eq!(classify(&idle, Some(&t), Some(&e)), failed("fake_error"));
+    }
+
+    #[test]
+    fn limit_code_set() {
+        assert!(is_limit_code("usage_limit") && is_limit_code("rate_limited") && is_limit_code("overloaded"));
+        assert!(!is_limit_code("error"));
+    }
+
+    #[test]
+    fn stuck_by_status() {
+        let after = 1000;
+        for status in [SessionStatus::Starting, SessionStatus::Running] {
+            let v = view(status);
+            assert!(!stuck(&v, 5000, 5999, after), "just under the boundary");
+            assert!(stuck(&v, 5000, 6000, after), "exactly at the boundary");
+            assert!(stuck(&v, 5000, 9000, after));
+            // 时钟倒退不会下溢。
+            assert!(!stuck(&v, 9000, 5000, after));
+        }
+        let mut perm = view(SessionStatus::WaitingPermission);
+        perm.turn_running = true;
+        assert!(!stuck(&perm, 0, 1_000_000, after));
+        perm.background_tasks = 2;
+        assert!(!stuck(&perm, 0, 1_000_000, after));
+        for status in [SessionStatus::Idle, SessionStatus::Queued, SessionStatus::Ended, SessionStatus::Error] {
+            assert!(!stuck(&view(status), 0, 1_000_000, after), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn stuck_background_tasks_after_turn_done() {
+        let mut v = view(SessionStatus::Idle);
+        v.background_tasks = 1;
+        assert!(!stuck(&v, 100, 1099, 1000));
+        assert!(stuck(&v, 100, 1100, 1000));
+        // 有 turn 在跑、状态却是 idle 不会出现；真在跑时由状态判断。
+        v.turn_running = true;
+        assert!(!stuck(&v, 0, 1_000_000, 1000));
+    }
+
+    async fn seed_turn(store: &Store, turn: u64, by: Option<&str>, text: &str, seq: &mut u64) {
+        use anycon_protocol::{Event, SessionEvent};
+        let mid = by.map_or(String::new(), |_| format!("m{turn}"));
+        let mut put = |turn_id: Option<u64>, event: Event| {
+            *seq += 1;
+            SessionEvent { session_id: "s".into(), seq: *seq, ts_ms: *seq, turn_id, event }
+        };
+        if let Some(by) = by {
+            let ev = Event::UserMessage {
+                message_id: mid.clone(),
+                content: "x".into(),
+                by_device: by.into(),
+                attachments: vec![],
+            };
+            store.append_event(&put(None, ev)).await.unwrap();
+        }
+        store.turn_start("s", turn, &mid, turn * 10).await.unwrap();
+        store.append_event(&put(Some(turn), Event::TextDelta { text: text.into() })).await.unwrap();
+        store.append_event(&put(Some(turn), Event::TextDone {})).await.unwrap();
+        store.turn_end("s", turn, turn * 10 + 5, "completed", None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn report_without_outputs_only_comes_from_run_opened_turns() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(&d.path().join("daemon.db")).await.unwrap();
+        let mut seq = 0;
+        seed_turn(&store, 1, Some("run-1"), "the real summary", &mut seq).await;
+        seed_turn(&store, 2, Some("human"), "a human asked", &mut seq).await;
+        seed_turn(&store, 3, None, "task finished", &mut seq).await;
+        let c = collect(&store, "s", "run-1", &BTreeMap::new()).await.unwrap();
+        assert_eq!(c.outputs, Ok(BTreeMap::new()));
+        assert_eq!(c.report.text, "the real summary");
+        // 别的运行的轮次不算。
+        let c = collect(&store, "s", "run-2", &BTreeMap::new()).await.unwrap();
+        assert_eq!(c.report.text, "");
+    }
+
+    #[tokio::test]
+    async fn only_the_last_turns_are_scanned() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(&d.path().join("daemon.db")).await.unwrap();
+        let mut seq = 0;
+        let block = "```anycon-output\n{\"n\": 1}\n```";
+        seed_turn(&store, 1, Some("run-1"), block, &mut seq).await;
+        for t in 2..=(u64::from(TURNS_SCANNED) + 1) {
+            seed_turn(&store, t, None, "chatter", &mut seq).await;
+        }
+        let decl = BTreeMap::from([("n".to_string(), FlowOutput::Number)]);
+        let c = collect(&store, "s", "run-1", &decl).await.unwrap();
+        assert_eq!(c.outputs, Err(OutputProblem::Missing), "turn 1 is the 33rd newest");
+        seed_turn(&store, 99, Some("run-1"), block, &mut seq).await;
+        let c = collect(&store, "s", "run-1", &decl).await.unwrap();
+        assert_eq!(c.outputs, Ok(BTreeMap::from([("n".to_string(), serde_json::json!(1))])));
+    }
+
+    /// 最后一个块比 1 MiB 长，最后 1 MiB 的起点落在 6 个反引号的围栏行中间：和对整段文字调用 `extract` 的结果一样（`Missing`）。
+    /// 只读恰好 1 MiB 的话，剩下的 3 个反引号会被当成一行完整的开始围栏。
+    #[tokio::test]
+    async fn a_cut_inside_a_fence_line_gives_the_same_answer_as_extract() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(&d.path().join("daemon.db")).await.unwrap();
+        let decl = BTreeMap::from([("n".to_string(), FlowOutput::Number)]);
+        let (open, close) = ("```anycon-output\n", "\n```\n");
+        let filler = "y".repeat(TEXT_TAIL_BYTES - open.len() - close.len());
+        let tail = format!("{open}{filler}{close}");
+        assert_eq!(tail.len(), TEXT_TAIL_BYTES);
+        let full = format!("intro\n```{tail}");
+        let want = output::extract(&[&full], &decl).map(|(_, o)| o);
+        assert_eq!(want, Err(OutputProblem::Missing));
+        let mut seq = 0;
+        seed_turn(&store, 1, Some("run-1"), &full, &mut seq).await;
+        let c = collect(&store, "s", "run-1", &decl).await.unwrap();
+        assert_eq!(c.outputs, want);
+    }
 }

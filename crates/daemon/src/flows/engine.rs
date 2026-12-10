@@ -354,9 +354,12 @@ impl<'a> Walker<'a> {
         fn code_of(e: &FlowExec) -> Option<&str> {
             e.error.as_ref().map(|x| x.code.as_str())
         }
+        // 人接手、daemon 重启打断、运行 worktree 不可用（不是这一步自己的错）的执行不占重试次数。
         let taken_over = here.iter().filter(|e| code_of(e) == Some("taken_over")).count();
         let interrupted = here.iter().any(|e| code_of(e) == Some("interrupted"));
-        let used = here.len() - taken_over - usize::from(interrupted);
+        let no_worktree =
+            here.iter().filter(|e| matches!(code_of(e), Some("worktree_missing" | "worktree_failed"))).count();
+        let used = here.len() - taken_over - usize::from(interrupted) - no_worktree;
         let extra = self.ov.extra_attempts.get(&pos_key(id, at)).copied().unwrap_or(0);
         let allowed = 1usize.saturating_add(retries as usize).saturating_add(extra as usize);
         if used < allowed {
@@ -488,8 +491,13 @@ pub fn limit_resume_at(code: &str, resets_at_ms: Option<u64>, now_ms: u64, hits:
 /// § 28.8 启动第 3 步：一条执行的第一条消息的 `message_id`，由运行 id 和执行的 `seq` 定出来：
 /// 重启后重发同一条消息得到同一个 id，会话那边按它去重。SHA-256 的前 16 字节按 UUID 写法（同 `twin_link` 的 `remote_id`）。
 pub fn exec_message_id(run_id: &str, seq: u64) -> String {
+    derived_message_id(&format!("anycon-flow-exec:{run_id}:{seq}"))
+}
+
+/// 摘要前缀不同的几种消息 id 共用的做法：SHA-256 的前 16 字节按 UUID 写法。
+fn derived_message_id(seed: &str) -> String {
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(format!("anycon-flow-exec:{run_id}:{seq}"));
+    let digest = Sha256::digest(seed);
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     uuid::Builder::from_random_bytes(bytes).into_uuid().hyphenated().to_string()
@@ -499,16 +507,14 @@ pub fn exec_message_id(run_id: &str, seq: u64) -> String {
 /// （`anycon-flow-reask:<运行 id>:<seq>`），和第一条消息、续做的消息永远不会撞上。每条执行只补要一次，所以不带次数。
 /// 重新发出（daemon 重启、补要的标记写了而消息没送出去）得到同一个 id，会话那边按它去重。
 pub fn reask_message_id(run_id: &str, seq: u64) -> String {
-    let _ = (run_id, seq);
-    todo!("writer B")
+    derived_message_id(&format!("anycon-flow-reask:{run_id}:{seq}"))
 }
 
 /// § 28.8「限额」：同一条执行第 `hit` 次（从 1 起，和 `flow_execs.limit_hits` 写进库之后的值相同）遇到限额、恢复时
 /// 发的续做消息的 `message_id`（`anycon-flow-continue:<运行 id>:<seq>:<hit>`）。每次恢复各是一条新消息，所以带次数；
 /// 同一次恢复重新发出得到同一个 id。
 pub fn continue_message_id(run_id: &str, seq: u64, hit: u32) -> String {
-    let _ = (run_id, seq, hit);
-    todo!("writer B")
+    derived_message_id(&format!("anycon-flow-continue:{run_id}:{seq}:{hit}"))
 }
 
 #[cfg(test)]
@@ -798,6 +804,56 @@ mod tests {
         let mut h = h;
         h.push(failed(3, "plan", &[], "e"));
         assert_eq!(plan(&flow, &h, &none), pause(FlowPauseReason::Error, "plan", &[], Some("e")));
+    }
+
+    #[test]
+    fn missing_worktree_failures_do_not_use_attempts() {
+        let mut flow = builtin::plan_build_review();
+        if let FlowNode::Agent { retries, .. } = &mut flow.body[0] {
+            *retries = 1;
+        }
+        let none = Overrides::default();
+        for code in ["worktree_missing", "worktree_failed"] {
+            let h = vec![failed(1, "plan", &[], code), failed(2, "plan", &[], code), failed(3, "plan", &[], "boom")];
+            assert_eq!(
+                plan(&flow, &h, &none),
+                Plan::Start { node: "plan".into(), at: vec![], attempt: 4, retry_of: Some(3) },
+                "{code}"
+            );
+            let mut h = h;
+            h.push(failed(4, "plan", &[], "boom"));
+            assert_eq!(plan(&flow, &h, &none), pause(FlowPauseReason::Error, "plan", &[], Some("boom")), "{code}");
+        }
+    }
+
+    /// 这些 id 写进库、按它去重：算法变了，已有的运行重启后就对不上自己的消息。
+    #[test]
+    fn message_ids_are_pinned() {
+        assert_eq!(exec_message_id("run-1", 3), "8d3ec595-4475-4d31-9a7e-f6e54509b539");
+        assert_eq!(reask_message_id("run-1", 3), "48c393e3-4f51-462d-a7b0-95a1e0c0d54c");
+        assert_eq!(continue_message_id("run-1", 3, 2), "d71792b6-a184-4714-b889-9f6a50abfe00");
+    }
+
+    #[test]
+    fn derived_message_ids_are_distinct_uuids() {
+        let ids = [
+            exec_message_id("run-1", 3),
+            reask_message_id("run-1", 3),
+            continue_message_id("run-1", 3, 1),
+            continue_message_id("run-1", 3, 2),
+            reask_message_id("run-1", 4),
+            continue_message_id("run-1", 4, 1),
+            continue_message_id("run-2", 3, 1),
+        ];
+        for (i, a) in ids.iter().enumerate() {
+            assert!(uuid::Uuid::parse_str(a).is_ok(), "{a}");
+            assert_eq!(a.len(), 36);
+            for b in &ids[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert_eq!(reask_message_id("run-1", 3), ids[1]);
+        assert_eq!(continue_message_id("run-1", 3, 2), ids[3]);
     }
 
     #[test]

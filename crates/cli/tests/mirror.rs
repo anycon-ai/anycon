@@ -49,6 +49,7 @@ async fn start_source(hub: &TestHub) -> (TestDaemon, watch::Sender<bool>) {
     let stop = start_socket(&source);
     let mut web = hub.account_with_name(&source, WAIT, SOURCE).await;
     web.ik().await.unwrap();
+    assert!(eventually(WAIT, || async { source.ctx.hub_state.get().authenticated_with_token }).await);
     (source, stop)
 }
 
@@ -457,7 +458,9 @@ async fn todo_run_resolves_mirror_agents_and_validates_their_modes() {
 
 #[tokio::test]
 async fn mirror_link_code_tells_an_unpaired_node_how_to_pair() {
-    let td = TestDaemon::start_with(&[], true).await;
+    let hub = TestHub::start().await;
+    let td = TestDaemon::start_full(&[], true, Some(&hub.url())).await;
+    assert!(eventually(WAIT, || async { td.ctx.hub_state.get().connected }).await);
     let result = anycon(&td.paths.home, &["mirror", "link-code"], None, &[]).await;
     assert_eq!(result.code, 2, "{}", result.stderr);
     assert!(result.stdout.is_empty(), "{}", result.stdout);
@@ -476,7 +479,6 @@ async fn mirror_link_code_tells_an_unpaired_node_how_to_pair() {
 #[tokio::test]
 async fn disabled_switches_and_hub_errors_explain_how_to_connect() {
     let td = TestDaemon::start_with(&[], true).await;
-    td.ctx.identity.set_device(Some("node"), Some("device-token")).unwrap();
     let code = anycon(&td.paths.home, &["mirror", "link-code"], None, &[]).await;
     assert_eq!(code.code, 3, "{}", code.stderr);
     assert!(code.stderr.contains("same hub"), "{}", code.stderr);

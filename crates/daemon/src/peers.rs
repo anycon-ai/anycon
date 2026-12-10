@@ -1547,13 +1547,18 @@ impl Peers {
     }
 
     /// 开一次只接受镜像设备的短码配对（§ 29.2）。
-    pub async fn mirror_link_code(self: &Arc<Self>, caller: &Caller) -> Result<NodeMirrorLinkCodeResult, RpcError> {
+    pub async fn mirror_link_code(
+        self: &Arc<Self>,
+        caller: &Caller,
+        authenticated_with_token: bool,
+    ) -> Result<NodeMirrorLinkCodeResult, RpcError> {
         crate::mirror::link::human(caller)?;
         self.check_mirror_source()?;
-        if self.identity.device_token().is_none() {
+        self.pairing_hub_url()?;
+        if !authenticated_with_token {
             return Err(crate::worktree::err_reason(
                 ErrorCode::Invalid,
-                "this node has not been paired with any device",
+                "the current hub connection is not authenticated with a device token",
                 "not_paired",
             ));
         }
@@ -1593,24 +1598,27 @@ impl Peers {
         });
     }
 
-    async fn begin_pairing(
-        self: &Arc<Self>,
-        caller: &Caller,
-        long: bool,
-        mode: PairMode,
-    ) -> Result<(NodePairBeginResult, u64), RpcError> {
+    fn pairing_hub_url(&self) -> Result<String, RpcError> {
         if !self.outbox.connected() {
             return Err(RpcError::new(ErrorCode::Unsupported, "not connected to the hub; check `anycon doctor`"));
         }
-        let hub_url = self
-            .config
+        self.config
             .get()
             .hub
             .url
             .clone()
             .map(|u| u.trim().trim_end_matches('/').to_string())
             .filter(|u| !u.is_empty())
-            .ok_or_else(|| RpcError::new(ErrorCode::Unsupported, "hub.url is not configured"))?;
+            .ok_or_else(|| RpcError::new(ErrorCode::Unsupported, "hub.url is not configured"))
+    }
+
+    async fn begin_pairing(
+        self: &Arc<Self>,
+        caller: &Caller,
+        long: bool,
+        mode: PairMode,
+    ) -> Result<(NodePairBeginResult, u64), RpcError> {
+        let hub_url = self.pairing_hub_url()?;
         let code = if long { anycon_crypto::generate_pair_code_long() } else { anycon_crypto::generate_pair_code() };
         // Argon2id（64 MiB、约 0.1–0.3 s）是 CPU 密集的同步计算：放进 blocking 线程，别堵住运行时。一次出 match_id 和 PSK
         let secrets = {
@@ -2542,9 +2550,11 @@ mod tests {
         let peers = &td.ctx.peers;
         let caller = Caller::local_cli();
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let error = peers.mirror_link_code(&caller, false).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Unsupported));
         peers.outbox.attach("temporary-id", tx.clone());
 
-        let error = peers.mirror_link_code(&caller).await.unwrap_err();
+        let error = peers.mirror_link_code(&caller, false).await.unwrap_err();
         assert_eq!(error.stable_code(), Some(ErrorCode::Invalid));
         assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_paired"));
         assert!(peers.pairing.lock().unwrap().is_none());
@@ -2552,12 +2562,14 @@ mod tests {
 
         let id = "d".repeat(32);
         td.ctx.identity.set_device(Some(&id), Some("device-token")).unwrap();
+        let error = peers.mirror_link_code(&caller, false).await.unwrap_err();
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_paired"));
         peers.outbox.attach(&id, tx);
         let register = async {
             assert!(matches!(next_env(&mut rx).await.control_body().unwrap(), Control::PairBegin { .. }));
             peers.on_control(Control::PairRegistered { expires_at_ms: now_ms() + 300_000 }).await;
         };
-        let (result, ()) = tokio::join!(peers.mirror_link_code(&caller), register);
+        let (result, ()) = tokio::join!(peers.mirror_link_code(&caller, true), register);
         assert_eq!(result.unwrap().code.len(), 19);
         td.shutdown().await;
     }

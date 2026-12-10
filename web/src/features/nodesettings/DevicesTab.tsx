@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Laptop, Plus, RefreshCw, ScanLine, Server, Smartphone, Trash2 } from 'lucide-react'
+import { Copy, Laptop, Plus, RefreshCw, ScanLine, Server, Smartphone, Trash2 } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import type { NodeDevicesResult, NodeEnrollCodeResult, NodePairBeginParams, NodePairBeginResult, PeerDevice } from '@/protocol'
 import { groupCode } from '@/features/approve/actions'
@@ -9,6 +10,8 @@ import { revokeDevice } from '@/features/devices/revoke'
 import { localExpiry } from '@/lib/expiry'
 import { formatRelative } from '@/lib/format'
 import { describeError } from '@/lib/errors'
+import { cleanHintText } from '@/lib/hint'
+import { useNodeParam } from '@/lib/nav'
 import { useNow } from '@/lib/useNow'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
@@ -22,6 +25,7 @@ import { Card, Chip, CopyButton, Dot, Segmented, Skeleton, Spinner, Switch } fro
 import { Dialog } from '@/ui/Overlay'
 import { QrCode } from '@/ui/QrCode'
 import { DirectSettings } from './DirectSettings'
+import { MirrorScope } from './MirrorScope'
 import { TwinLinkScope } from './TwinLinkScope'
 
 type PairBeginRefusal = 'quota' | 'rate_limited' | 'forbidden'
@@ -38,16 +42,28 @@ function pairBeginRefusal(e: unknown): PairBeginRefusal | null {
   return null
 }
 
-export function DevicesTab({ nodeId }: { nodeId: string }) {
+export function DevicesTab({ nodeId, mirrorDevice, onClearMirrorDevice }: { nodeId: string; mirrorDevice?: string; onClearMirrorDevice?: () => void }) {
   const { t, i18n } = useTranslation()
+  const nodeParam = useNodeParam(nodeId)
+  const mirrorOff = useNodes((s) => {
+    const info = s.byId[nodeId]?.info
+    return info?.capabilities.mirror_source === true && info.mirror_source === false
+  })
   const supportsDirect = useNodes((s) => s.byId[nodeId]?.info?.capabilities.direct === true)
   const devices = useNodes((s) => s.byId[nodeId]?.devices)
   const offline = useNodes((s) => s.byId[nodeId]?.conn !== 'ready')
   const self = useHub((s) => s.snapshot.deviceId)
   const [loading, setLoading] = useState(false)
+  const [loaded, setLoaded] = useState(false)
   const [revoke, setRevoke] = useState<PeerDevice | null>(null)
-  // Twin 设备的「范围」对话框
+  // 设备的「范围」对话框
   const [scope, setScope] = useState<PeerDevice | null>(null)
+  const linkedMirror = mirrorDevice ? devices?.find((d) => d.kind === 'mirror' && d.device_id === mirrorDevice) : undefined
+  const mirrorScope = linkedMirror ?? (scope?.kind === 'mirror' ? scope : null)
+  const closeMirrorScope = () => {
+    setScope(null)
+    if (mirrorDevice) onClearMirrorDevice?.()
+  }
   const [pairing, setPairing] = useState<NodePairBeginResult | null>(null)
   // hub 拒绝了这次登记（见 `pairBeginRefusal`）：对话框留着，里面写原因
   const [refusal, setRefusal] = useState<PairBeginRefusal | null>(null)
@@ -66,6 +82,7 @@ export function DevicesTab({ nodeId }: { nodeId: string }) {
     try {
       const res = await rpc().request<NodeDevicesResult>(nodeId, 'node.devices', {})
       useNodes.getState().setDevices(nodeId, res.devices)
+      setLoaded(true)
     } catch (e) {
       console.warn('anycon: could not load the node device list; showing the cached one', e)
     } finally {
@@ -141,25 +158,41 @@ export function DevicesTab({ nodeId }: { nodeId: string }) {
         </div>
       </div>
       {loading && !devices?.length ? <Skeleton className="h-16" /> : null}
+      {mirrorOff ? <p className="text-sm text-fg-muted">
+        {t('mirror.sourceOff')}{' '}
+        <Link className="text-accent-text underline" to="/n/$node/settings" params={{ node: nodeParam }} search={{ tab: 'limits' }}>{t('mirror.openLimits')}</Link>
+      </p> : null}
+      {mirrorDevice && !linkedMirror && (loaded || offline) ? (
+        <p role="status" className="text-sm text-fg-muted">{t(offline ? 'errors.nodeOffline' : 'mirror.scope.deviceMissing')}</p>
+      ) : null}
       <ul className="space-y-2" data-testid="device-list">
         {(devices ?? []).map((d) => (
           <li key={d.device_id}>
-            <Card className="flex items-center gap-3 p-3">
-              <span className="text-fg-subtle">{d.kind === 'web' ? <Laptop className="size-5" /> : d.kind === 'daemon' ? <Server className="size-5" /> : <Smartphone className="size-5" />}</span>
+            <Card className={cn('flex items-center gap-3 p-3', d.kind === 'mirror' && 'flex-wrap')}>
+              <span className="shrink-0 text-fg-subtle" aria-hidden>{d.kind === 'mirror' ? <Copy className="size-5" /> : d.kind === 'web' ? <Laptop className="size-5" /> : d.kind === 'daemon' ? <Server className="size-5" /> : <Smartphone className="size-5" />}</span>
               <div className="min-w-0 flex-1" data-device={d.device_id}>
                 <p className="flex flex-wrap items-center gap-2 font-medium">
-                  <span className="truncate">{d.name}</span>
+                  <span className="truncate">{d.kind === 'mirror' ? t('mirror.deviceName', { name: cleanHintText(d.name) || d.device_id }) : d.name}</span>
                   {d.device_id === self ? <Chip tone="accent">{t('devices.thisBrowser')}</Chip> : null}
-                  <Chip>{d.kind === 'twin' ? t('twinScope.kind') : d.kind}</Chip>
+                  {d.kind !== 'mirror' ? <Chip>{d.kind === 'twin' ? t('twinScope.kind') : d.kind}</Chip> : null}
                 </p>
                 <p className="flex flex-wrap items-center gap-x-3 text-xs text-fg-subtle">
                   <span className="inline-flex items-center gap-1">
                     <Dot tone={d.online ? 'success' : 'neutral'} />
                     {d.online ? t('devices.online') : d.last_seen_ms ? t('devices.lastSeen', { when: formatRelative(d.last_seen_ms, i18n.language) }) : t('devices.offline')}
                   </span>
-                  <span className="font-mono">{d.fingerprint}</span>
+                  <span className={cn('font-mono', d.kind === 'mirror' && 'break-all')}>{d.fingerprint}</span>
                 </p>
+                {d.kind === 'mirror' ? <p className="text-xs text-fg-muted">{t('mirror.deviceHint')}</p> : null}
               </div>
+              {d.kind === 'mirror' ? (
+                <Button variant="outline" size="sm" disabled={offline} onClick={() => {
+                  if (mirrorDevice && mirrorDevice !== d.device_id) onClearMirrorDevice?.()
+                  setScope(d)
+                }} data-testid="device-mirror-scope">
+                  {t('twinScope.button')}
+                </Button>
+              ) : null}
               {d.kind === 'twin' ? (
                 <Button variant="outline" size="sm" disabled={offline} onClick={() => setScope(d)} data-testid="device-twin-scope">
                   {t('twinScope.button')}
@@ -232,9 +265,10 @@ export function DevicesTab({ nodeId }: { nodeId: string }) {
         </div>
       </Dialog>
 
-      <TwinLinkScope nodeId={nodeId} device={scope} onClose={() => setScope(null)} />
+      <TwinLinkScope nodeId={nodeId} device={scope?.kind === 'twin' ? scope : null} onClose={() => setScope(null)} />
+      {mirrorScope ? <MirrorScope key={mirrorScope.device_id} nodeId={nodeId} device={mirrorScope} online={!offline} onClose={closeMirrorScope} /> : null}
 
-      <Dialog open={!!revoke} onOpenChange={(o) => !o && setRevoke(null)} title={t('devices.revokeTitle', { name: revoke?.name ?? '' })} description={t('devices.revokeBody')} closeLabel={t('common.close')}>
+      <Dialog open={!!revoke} className={revoke?.kind === 'mirror' ? '[overflow-wrap:anywhere]' : undefined} onOpenChange={(o) => !o && setRevoke(null)} title={t('devices.revokeTitle', { name: revoke?.name ?? '' })} description={revoke?.kind === 'mirror' ? `${t('devices.revokeBody')} ${t('mirror.revokeHint')}` : t('devices.revokeBody')} closeLabel={t('common.close')}>
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={() => setRevoke(null)}>
             {t('common.cancel')}

@@ -1492,6 +1492,8 @@
     "cached": "cached"
   },
   "notice": {
+    "agentDisconnected": "The agent disconnected.",
+    "mirrorLocalTool": "The agent tried to use a tool outside the workspace. The tool was blocked.",
     "modelFallback": "Model switched from {{from}} to {{to}}",
     "modelFallbackTo": "Model switched to {{to}}",
     "modelFallbackGeneric": "The model was switched",
@@ -2334,8 +2336,8 @@
         "mirror": {
           "source": {
             "label": "Let other nodes mirror this node’s agents",
-            "hint": "Turn off to disconnect every mirror connection from other nodes, stop their runs and refuse new ones. Their records and scopes are kept. Turning it back on requires changing the setting on the machine.",
-            "hintOwner": "Turn off to disconnect every mirror connection from other nodes, stop their runs and refuse new ones. Their records and scopes are kept. Turning it back on asks for the node password."
+            "hint": "Turn off to disconnect every mirror connection from other nodes, interrupt their active sessions and refuse new connections. Their records and scopes are kept. Turning it back on requires changing the setting on the machine.",
+            "hintOwner": "Turn off to disconnect every mirror connection from other nodes, interrupt their active sessions and refuse new connections. Their records and scopes are kept. Turning it back on asks for the node password."
           },
           "target": {
             "label": "Use other nodes’ agents on this node",
@@ -3594,6 +3596,10 @@
     }
   },
   "security": {
+    "mirrorSourceLinked": "A mirror device named {{device}} connected to {{node}} to use its agents.",
+    "mirrorSourceUnlinked": "The mirror device {{device}} was revoked on {{node}}.",
+    "mirrorTargetLinked": "{{node}} connected to {{device}} to use its agents.",
+    "mirrorTargetUnlinked": "{{node}} disconnected from the agents on {{device}}.",
     "local": "the node’s own machine",
     "someone": "someone",
     "thisNode": "this node",
@@ -3839,8 +3845,95 @@
       "key_changed": "This node’s key has changed. Forget it here first, then unlock again.",
       "invalid_code": "An access code has 6 digits.",
       "invalid": "The node did not accept that request.",
+      "mirror_not_allowed": "Mirror devices can only connect through a mirror connection. Access codes and node passwords cannot enroll them.",
       "twin_not_allowed": "A twin device cannot join with an access code or a password.",
       "unknown": "The node rejected the request."
+    }
+  },
+  "mirror": {
+    "kind": "Mirror",
+    "title": "Use agents from other nodes",
+    "add": "Add",
+    "none": "No mirror connections yet. Add a node to use its agents in projects on this node.",
+    "loadFailed": "Could not load mirror connections.",
+    "targetOff": "This node has turned off using agents from other nodes.",
+    "sourceOff": "This node has turned off sharing its agents with other nodes.",
+    "openLimits": "Open Limits to turn it on",
+    "unknownStatus": "The sharing status is unavailable.",
+    "noAgents": "This node has not shared any agents yet.",
+    "sharedAgents": "Shared agents",
+    "addTitle": "Add a mirror connection",
+    "addBody": "Choose a paired node to use its agents in projects on this node.",
+    "pick": "Node with agents",
+    "connect": "Connect",
+    "connected": "Connected to {{name}}.",
+    "openScope": "Set scope",
+    "openDevices": "Open Devices to set the scope",
+    "scopeThere": "Open Devices on {{name}} and set the scope for this mirror device.",
+    "disconnect": "Disconnect",
+    "disconnectTitle": "Disconnect from {{name}}?",
+    "disconnectBody": "The device record remains on {{name}}. Revoke the mirror device there. Sessions that used these agents keep their history and cannot be continued.",
+    "ownerBody": "Enter the password for the node with the projects to confirm this connection.",
+    "deviceName": "{{name}} (Mirror)",
+    "deviceHint": "This device lets another node use agents from this node.",
+    "revokeHint": "Any sessions this mirror device is running will be interrupted.",
+    "agentOffline": "The node hosting this agent is offline.",
+    "agentPaused": "The node hosting this agent paused the connection.",
+    "location": "The agent for this session runs on {{name}}. Files and commands are handled on this node.",
+    "sessionOffline": "The node hosting this agent went offline. Send another message to resume the session.",
+    "pickAgent": "Choose an agent",
+    "twinUnavailable": "Mirror agents are unavailable for automatic dispatch by Twin.",
+    "optionWithReason": "{{label}} (Mirror) — {{reason}}",
+    "blocked": {
+      "linked": "Already connected.",
+      "offline": "This node is offline.",
+      "unsupported": "Update this node to a version that can share agents.",
+      "sourceOff": "This node has turned off sharing its agents. Turn it on in its node settings under Limits."
+    },
+    "errors": {
+      "notAccepted": "The other node did not accept the connection in time. Check that it still allows sharing its agents and try again.",
+      "forbidden": "The hub or node refused this mirror connection.",
+      "noHub": "This node has no hub configured. Connect both nodes to the same hub to use Mirror.",
+      "hubChanged": "These mirror connections were made on another hub. Disconnect them before connecting on this hub.",
+      "hubUnsupported": "The hub does not support Mirror yet. Update it to a version that supports Mirror.",
+      "notPaired": "The node with agents is not connected to the hub as a paired device. Pair it with your account and try again.",
+      "codeNoHub": "The node with agents is not connected to a hub. Check its hub connection and try again.",
+      "codeStep": "Could not start pairing on the node with agents.",
+      "linkStep": "Could not connect the two nodes."
+    },
+    "scope": {
+      "title": "Mirror scope for {{name}}",
+      "description": "Choose what this device can use from this node and set its limits.",
+      "pause": "Pause this connection",
+      "empty": "No agents are shared. A new mirror device starts with access to no agents.",
+      "ineligible": "This version or configuration of the agent does not support mirroring.",
+      "agentMissing": "This agent is no longer listed on this node.",
+      "codex": "When mirrored, Codex can read image files on this machine.",
+      "allModels": "All models from the selected agents",
+      "sessions": "Maximum simultaneous sessions",
+      "messages": "Maximum messages per day",
+      "used_one": "{{count}} message used today",
+      "used_other": "{{count}} messages used today",
+      "agentsLimit": "Choose at most 32 agents.",
+      "modelsLimit": "Choose at most 64 models. Model IDs can be at most 128 bytes long.",
+      "pickModels": "Choose at least one model or allow all models.",
+      "sessionsLimit": "Enter a whole number from 1 to 16.",
+      "messagesLimit": "Enter a whole number from 0 to 100,000.",
+      "deviceMissing": "This mirror device could not be found on this node."
+    },
+    "modes": {
+      "default": {
+        "label": "Ask for permission",
+        "description": "Ask each time before changing files or running a command."
+      },
+      "acceptEdits": {
+        "label": "Accept edits automatically",
+        "description": "Allow file changes and ask before running commands."
+      },
+      "bypass": {
+        "label": "Allow everything",
+        "description": "Allow file changes and commands without asking."
+      }
     }
   },
   "twinLinks": {

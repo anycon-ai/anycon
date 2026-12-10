@@ -407,8 +407,13 @@ export function ToolView({ block }: { block: ToolBlock }) {
       return <FileReadView block={block} output={output} failed={failed} />
     case 'search': {
       const n = block.result?.detail?.match_count
+      const path = block.detail?.path
       return (
-        <ToolFrame block={block} summary={n != null ? t('tool.searchResults', { query: toolQuery(block) ?? block.title, count: n }) : t('tool.search', { query: toolQuery(block) ?? block.title })}>
+        <ToolFrame
+          block={block}
+          summary={n != null ? t('tool.searchResults', { query: toolQuery(block) ?? block.title, count: n }) : t('tool.search', { query: toolQuery(block) ?? block.title })}
+          meta={path ? <span className="min-w-0 truncate text-xs" title={path}>{path}</span> : undefined}
+        >
           {output ? <Terminal text={output} error={failed} /> : undefined}
         </ToolFrame>
       )

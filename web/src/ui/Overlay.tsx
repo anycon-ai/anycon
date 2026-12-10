@@ -36,7 +36,7 @@ function keepOpenWhileComposing(e: KeyboardEvent): void {
 }
 
 /** 居中对话框。 */
-export function Dialog({ open, onOpenChange, title, description, children, hideTitle, closeLabel = 'Close', testId, size = 'md', placement = 'center' }: Common) {
+export function Dialog({ open, onOpenChange, title, description, children, hideTitle, closeLabel = 'Close', testId, size = 'md', placement = 'center', className }: Common & { className?: string }) {
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
@@ -49,6 +49,7 @@ export function Dialog({ open, onOpenChange, title, description, children, hideT
             'fixed left-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 overflow-y-auto rounded-lg border border-border bg-surface p-5 shadow-pop focus:outline-none',
             placement === 'top' ? 'top-[max(1rem,8dvh)] max-h-[calc(100dvh-6rem)]' : 'top-1/2 max-h-[85dvh] -translate-y-1/2',
             size === 'lg' ? 'max-w-xl' : 'max-w-md',
+            className,
           )}
         >
           {hideTitle ? (

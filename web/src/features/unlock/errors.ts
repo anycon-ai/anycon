@@ -62,12 +62,11 @@ export function unlockErrorKey(err: EnrollError, entry: UnlockEntry): string {
   }
   // 码过期 / 次数用完（daemon 回 `expired`）：对码的两个入口，说的是码而不是请求
   if (err.code === 'expired' && (entry === 'code' || entry === 'approve')) return 'unlock.errors.codeExpired'
-  if (err.code === 'mirror_not_allowed') return 'unlock.errors.denied'
   return `unlock.errors.${err.code}`
 }
 
 /** 界面会用到的全部 i18n key（`i18n.test.ts` 据此保证两种语言都有）。 */
 export function unlockErrorKeys(): string[] {
-  const direct = (Object.keys(UNLOCK_ERROR_CODES) as EnrollErrorCode[]).filter((c) => c !== 'wrong_secret' && c !== 'mirror_not_allowed').map((c) => `unlock.errors.${c}`)
+  const direct = (Object.keys(UNLOCK_ERROR_CODES) as EnrollErrorCode[]).filter((c) => c !== 'wrong_secret').map((c) => `unlock.errors.${c}`)
   return [...direct, 'unlock.errors.wrongCode', 'unlock.errors.codeExhausted', 'unlock.errors.codeExpired', 'unlock.errors.wrongPassword', 'unlock.errors.wrongScan', 'unlock.errors.backoff', 'unlock.errors.backoffOver']
 }

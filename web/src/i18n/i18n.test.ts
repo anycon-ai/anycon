@@ -6,6 +6,8 @@ import { EXPLAINED_ERROR_CODES } from '@/features/session/errors'
 import { parseSecurityEvent } from '@/features/sync/securityEvent'
 import type { AgentStatus, DiffFileStatus, EnrollMethod, ErrorCode, EnrollResult, GitAction, LinkBlock, NodeLogLevel, NotifyCategory, PullRequestState, SecurityEventKind, SessionStatus, SyncOutcome, TurnDoneReason, WorktreeState } from '@/protocol'
 import type { PushErrorCode } from '@/features/push/actions'
+import { MIRROR_AGENT_ISSUES, MIRROR_MODES } from '@/features/mirror/agent'
+import { MIRROR_LINK_ERRORS, type MirrorCandidateBlock } from '@/features/mirror/links'
 import { NOTICE_EXTRA_KEYS, NOTICE_TEXT_KEYS } from '@/features/session/notice'
 import type { SubagentActivity } from '@/features/session/subagents'
 import type { AgentDisplayState, TaskDisplayStatus } from '@/features/session/tasks'
@@ -127,10 +129,10 @@ describe('i18n', () => {
       twin_unlinked: 'twinUnlinked',
       direct_enabled: 'directEnabled',
       direct_disabled: 'directDisabled',
-      mirror_source_linked: 'unknownEvent',
-      mirror_source_unlinked: 'unknownEvent',
-      mirror_target_linked: 'unknownEvent',
-      mirror_target_unlinked: 'unknownEvent',
+      mirror_source_linked: 'mirrorSourceLinked',
+      mirror_source_unlinked: 'mirrorSourceUnlinked',
+      mirror_target_linked: 'mirrorTargetLinked',
+      mirror_target_unlinked: 'mirrorTargetUnlinked',
       unknown: 'unknownEvent',
     }
     for (const kind of Object.keys(securityKeys).filter((kind) => kind !== 'unknown')) {
@@ -162,7 +164,12 @@ describe('i18n', () => {
       login_ok: true, login_fail: true, accounts_created: true, ws_auth_fail: true, rate_limited: true, quota_rejected: true, envelopes_forwarded: true, envelopes_undelivered: true,
       emails_sent: true, emails_failed: true, pushes_sent: true, pushes_failed: true,
     }
+    const mirrorBlocks: Record<MirrorCandidateBlock, true> = { linked: true, offline: true, unsupported: true, sourceOff: true }
     const want: string[] = [
+      ...Object.keys(mirrorBlocks).map((k) => `mirror.blocked.${k}`),
+      ...Object.values(MIRROR_AGENT_ISSUES),
+      ...Object.values(MIRROR_MODES).flat(),
+      ...Object.values(MIRROR_LINK_ERRORS),
       ...limitKeys.map((k) => `nodeSettings.limits.keys.${k}.label`),
       ...new Set(limitKeys.map((k) => `nodeSettings.limits.sections.${k.split('.')[0]}`)),
       ...Object.entries(limitEnums).flatMap(([k, vs]) => vs.map((v) => `nodeSettings.limits.options.${k}.${v}`)),

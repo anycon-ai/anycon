@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enrollInfo, nodeEntry } from '@/test/factories'
 import { PREVIEW_TEMPLATE, previewNodeInfo } from '@/test/preview'
+import { MIRROR_DEVICE, mirrorInfo } from '@/test/fakeMirrorDaemon'
 import { FakeRpc } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
@@ -133,5 +134,25 @@ describe('?tab=', () => {
     expect(validate({ tab: 'enroll', review: '1' })).toEqual({ tab: 'enroll', review: true })
     expect(validate({ tab: 'bogus' })).toEqual({ tab: undefined, review: undefined })
     expect(validate({})).toEqual({ tab: undefined, review: undefined })
+  })
+})
+
+describe('the Mirror tab', () => {
+  it('shows connections only when this node can use agents from other nodes', async () => {
+    const old = render(<NodeSettingsPage tab="mirror" />)
+    expect(screen.queryByTestId('tab-mirror')).toBeNull()
+    expect(screen.getByTestId('tab-agent')).toHaveAttribute('aria-selected', 'true')
+    old.unmount()
+    useNodes.getState().patch(NODE, { info: mirrorInfo() })
+    rpc.handlers['mirror.links'] = () => ({ links: [] })
+    render(<NodeSettingsPage tab="mirror" />)
+    expect(screen.getByTestId('tab-mirror')).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText(/No mirror connections yet/)).toBeInTheDocument()
+  })
+
+  it('reads the mirror device id only on the Devices tab', () => {
+    const validate = Route.options.validateSearch as (s: Record<string, unknown>) => { tab?: string; mirrorDevice?: string }
+    expect(validate({ tab: 'devices', mirrorDevice: MIRROR_DEVICE })).toMatchObject({ tab: 'devices', mirrorDevice: MIRROR_DEVICE })
+    expect(validate({ tab: 'mirror', mirrorDevice: MIRROR_DEVICE }).mirrorDevice).toBeUndefined()
   })
 })

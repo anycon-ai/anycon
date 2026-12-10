@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { gitProject, mockAgent, nodeEntry, nodeInfo, project, summary, todoItem } from '@/test/factories'
+import { mirroredAgent } from '@/test/fakeMirrorDaemon'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { linkError } from '@/test/fakeTodoDaemon'
 import { setRpc } from '@/transport/instance'
@@ -442,4 +443,22 @@ describe('closing and reopening, and the message id', () => {
     view.rerender(<DispatchDialog item={it1} open onOpenChange={vi.fn()} />)
     expect(screen.queryByTestId('dispatch-pending-note')).toBeNull()
   })
+})
+
+it('offers mirror choices for dispatch and switches to the mirror modes when selected', async () => {
+  const user = userEvent.setup()
+  const mirror = mirroredAgent()
+  setup([claude(), mirror, mirroredAgent({ id: 'offline', status: 'error', issue: { code: 'host_offline', message: 'offline' } })])
+  render(<DispatchDialog item={item({ project: 'plain' })} open onOpenChange={vi.fn()} />)
+  await user.click(screen.getByTestId('dispatch-agent'))
+  expect(screen.getByTestId('dispatch-agent-offline')).toHaveAttribute('aria-disabled', 'true')
+  await user.click(screen.getByTestId(`dispatch-agent-${mirror.id}`))
+  expect(screen.getByTestId('mirror-agent-location')).toHaveTextContent('runs on Builder')
+  await user.click(screen.getByTestId('dispatch-mode'))
+  expect(screen.getByTestId('dispatch-mode-accept_edits')).toHaveTextContent('Accept edits automatically')
+  expect(screen.queryByTestId('dispatch-mode-yolo')).toBeNull()
+  await user.click(screen.getByTestId('dispatch-mode-accept_edits'))
+  await user.click(screen.getByTestId('dispatch-no-push'))
+  await user.click(screen.getByTestId('dispatch-send'))
+  await waitFor(() => expect(dispatchCalls()[0]).toMatchObject({ agent: mirror.id, no_push: false, settings: { mode: 'accept_edits' } }))
 })

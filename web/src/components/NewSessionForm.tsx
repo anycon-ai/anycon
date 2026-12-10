@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { Bot, ChevronDown, FolderGit2, FolderPlus, MessageSquare } from 'lucide-react'
+import { ChevronDown, FolderGit2, FolderPlus, MessageSquare } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { AgentInfo, Project, SessionWorkspace, SessionWorkspaceMode } from '@/protocol'
+import type { Project, SessionWorkspace, SessionWorkspaceMode } from '@/protocol'
 import { acceptsAttachment, attachmentSupport } from '@/features/attachments/support'
 import { restoreAttachments } from '@/features/attachments/composerUploads'
 import { describeAttachmentFailure, describeAttachNotice } from '@/features/attachments/errors'
 import { attachmentFailure, createSession, needsReupload } from '@/features/session/actions'
+import { mirrorAgentProblem, sessionAgentChoices } from '@/features/mirror/agent'
 import { useGitPending } from '@/features/workspace/gitProbe'
 import { branchNameProblem } from '@/features/worktree/branch'
 import { describeCreateError } from '@/features/worktree/errors'
@@ -22,6 +23,7 @@ import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { cn } from '@/ui/cn'
 import { Menu, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/ui/Menu'
+import { AgentPicker, MirrorAgentLocation } from './AgentPicker'
 import { Composer } from './Composer'
 import { NoAgentsNotice } from './AgentIssueCards'
 import { optionTrigger, SettingsControls } from './SettingsControls'
@@ -40,8 +42,9 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
   const lastUsed = usePrefs((s) => s.lastUsed)
   const setLastUsed = usePrefs((s) => s.setLastUsed)
   const agents = readyAgents(entry)
+  const choices = sessionAgentChoices(entry)
   const [chosen, setChosen] = useState<string | undefined>(agentId)
-  const agent = agents.find((a) => a.id === chosen) ?? agents.find((a) => a.id === agentId) ?? agents[0]
+  const agent = choices.find((a) => a.id === chosen) ?? choices.find((a) => a.id === agentId) ?? agents[0]
   const offline = entry?.conn !== 'ready'
 
   // 优先级（spec § 5.4）：本浏览器上次用的 → 节点默认 → agent 自己的默认
@@ -93,16 +96,18 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
   const pendingMimes = pendingItems ? pendingItems.flatMap((i) => (i.state === 'ready' && i.ref ? [i.ref.mime] : [])) : (draftRefs ?? []).map((r) => r.mime)
   const someUnsupported = !!support && pendingMimes.some((m) => !acceptsAttachment(support, m))
 
-  if (entry && entry.agentsLoaded && agents.length === 0) return <NoAgentsNotice agents={entry.agents} />
+  if (entry && entry.agentsLoaded && !agent) return <NoAgentsNotice agents={entry.agents} />
   if (!agent || !selection) return null
 
   const blockedReason = offline
     ? t('composer.offlineNew')
-    : gitPending
-      ? t('workspace.readingBlocked')
-      : branchProblem
-        ? t(branchProblem === 'reserved' ? 'workspace.branchReserved' : 'workspace.branchInvalid')
-        : undefined
+    : agent.host && (agent.status !== 'ready' || !agent.enabled)
+      ? mirrorAgentProblem(t, agent) ?? t('agent.status.disabled')
+      : gitPending
+        ? t('workspace.readingBlocked')
+        : branchProblem
+          ? t(branchProblem === 'reserved' ? 'workspace.branchReserved' : 'workspace.branchInvalid')
+          : undefined
 
   const workspaceProps: WorkspacePickerProps = {
     mode: workspaceMode,
@@ -135,6 +140,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
     ) : undefined
   const notice = (
     <>
+      <MirrorAgentLocation agent={agent} />
       {resolved?.skippedDangerousMode && !(agent.modes ?? []).some((m) => m.id === selection.mode && m.risk === 'dangerous') ? (
         <p className="mb-1 px-1 text-xs text-warning" data-testid="dangerous-default-hint">
           {t('options.dangerousDefaultSkipped', { mode: resolved.skippedDangerousMode.label })}
@@ -180,7 +186,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
               layout={layout}
               onInsertCommand={ctl.insertCommand}
               left={stacked ? contextControls(true) : undefined}
-              right={agents.length > 1 ? <AgentPicker agents={agents} value={agent.id} onChange={setChosen} stacked={stacked} /> : null}
+              right={choices.length > 1 || !!agent.host ? <AgentPicker agents={choices} value={agent.id} onChange={setChosen} stacked={stacked} testId="new-session-agent" /> : null}
             />
           )
         }}
@@ -272,35 +278,6 @@ function ProjectPicker({
               </MenuItem>
             </>
           ) : null}
-        </MenuContent>
-      </Menu>
-    </div>
-  )
-}
-
-/** 节点上可用的 agent（只有一个时不显示）。 */
-function AgentPicker({ agents, value, onChange, stacked }: { agents: readonly AgentInfo[]; value: string; onChange: (id: string) => void; stacked: boolean }) {
-  const { t } = useTranslation()
-  const current = agents.find((a) => a.id === value)
-  return (
-    <div className={cn(stacked && 'space-y-1')}>
-      {stacked ? <PickerLabel>{t('options.agent')}</PickerLabel> : null}
-      <Menu>
-        <MenuTrigger asChild>
-          <button type="button" className={optionTrigger(stacked)} aria-label={`${t('options.agent')}: ${current?.label ?? value}`} data-testid="new-session-agent" data-value={value}>
-            <Bot className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
-            <span className="truncate">{current?.label ?? value}</span>
-            <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
-          </button>
-        </MenuTrigger>
-        <MenuContent className="w-56" align={stacked ? 'start' : 'end'}>
-          <MenuRadioGroup value={value} onValueChange={onChange}>
-            {agents.map((a) => (
-              <MenuRadioItem key={a.id} value={a.id} testId={`new-session-agent-${a.id}`}>
-                {a.label}
-              </MenuRadioItem>
-            ))}
-          </MenuRadioGroup>
         </MenuContent>
       </Menu>
     </div>

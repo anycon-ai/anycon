@@ -1,7 +1,8 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockAgent, nodeEntry, project } from '@/test/factories'
+import { mirroredAgent, mirrorInfo } from '@/test/fakeMirrorDaemon'
 import { mockRouter } from '@/test/routerMock'
 import { useNewProject } from '@/stores/newProject'
 import { useNodes } from '@/stores/nodes'
@@ -84,5 +85,48 @@ describe('NewSessionPage', () => {
     render(<NewSessionPage project="gone" />)
     expect(screen.getByTestId('project-missing-notice')).toBeInTheDocument()
     expect(screen.queryByTestId('new-session-form')).toBeNull()
+  })
+})
+
+describe('mirror agent in a new session', () => {
+  it('shows the advertised label once, disables unavailable mirror choices, and uses the reported modes', async () => {
+    const user = userEvent.setup()
+    const agent = mirroredAgent({ label: 'Codex · <Builder>', host: { node_id: 'builder', name: '<Builder>' } })
+    const blocked = [
+      ['host_offline', 'The node hosting this agent is offline.'],
+      ['source_paused', 'The node hosting this agent paused the connection.'],
+      ['target_off', 'This node has turned off using agents from other nodes.'],
+      ['agent_not_ready', 'Sign in on the other node'],
+    ] as const
+    useNodes.getState().patch(NODE, {
+      info: mirrorInfo({ capabilities: { ...mirrorInfo().capabilities, blobs: true, file_attachments: true } }),
+      agents: [
+        mockAgent(), agent,
+        ...blocked.map(([code]) => mirroredAgent({ id: code, label: `Codex · ${code}`, status: 'error', issue: { code, message: 'Sign in on the other node' } })),
+      ],
+    })
+    render(<NewSessionPage />)
+    await user.click(screen.getByTestId('new-session-agent'))
+    for (const [code, text] of blocked) {
+      const option = screen.getByTestId(`new-session-agent-${code}`)
+      expect(option).toHaveAttribute('aria-disabled', 'true')
+      expect(option).toHaveTextContent(text)
+    }
+    const option = screen.getByTestId(`new-session-agent-${agent.id}`)
+    expect(option).toHaveTextContent('Codex · <Builder>')
+    expect(within(option).getByText('Mirror')).toBeInTheDocument()
+    expect(option.querySelector('builder')).toBeNull()
+    await user.click(option)
+    expect(screen.getByTestId('new-session-agent')).toHaveAttribute('data-value', agent.id)
+    expect(screen.getByTestId('mirror-agent-location')).toHaveTextContent('The agent for this session runs on <Builder>. Files and commands are handled on this node.')
+    const mode = screen.getByTestId('option-mode')
+    expect(mode).toHaveAttribute('data-value', 'default')
+    await user.click(mode)
+    expect(screen.getByTestId('option-mode-default')).toHaveTextContent('Ask each time before changing files or running a command.')
+    expect(screen.getByTestId('option-mode-accept_edits')).toHaveTextContent('Accept edits automatically')
+    expect(screen.getByTestId('option-mode-bypass')).toHaveTextContent('Allow everything')
+    expect(screen.queryByTestId('option-mode-yolo')).toBeNull()
+    await user.click(screen.getByTestId('option-mode-accept_edits'))
+    expect(mode).toHaveAttribute('data-value', 'accept_edits')
   })
 })

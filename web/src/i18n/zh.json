@@ -1477,6 +1477,8 @@
     "cached": "缓存"
   },
   "notice": {
+    "agentDisconnected": "agent 的连接断开了。",
+    "mirrorLocalTool": "agent 试图使用不属于工作区的工具，已被拦下。",
     "modelFallback": "模型已从 {{from}} 换成 {{to}}",
     "modelFallbackTo": "模型已换成 {{to}}",
     "modelFallbackGeneric": "模型已被更换",
@@ -2306,8 +2308,8 @@
         "mirror": {
           "source": {
             "label": "让别的节点镜像这个节点的 agent",
-            "hint": "关闭后断开所有别的节点的镜像连接、关停它们正在跑的运行，并拒绝新的连接；它们的记录和范围保留。重新打开须在节点机器上修改。",
-            "hintOwner": "关闭后断开所有别的节点的镜像连接、关停它们正在跑的运行，并拒绝新的连接；它们的记录和范围保留。重新打开要节点口令。"
+            "hint": "关闭后断开所有别的节点的镜像连接、打断它们正在使用的会话，并拒绝新的连接；它们的记录和范围保留。重新打开须在节点机器上修改。",
+            "hintOwner": "关闭后断开所有别的节点的镜像连接、打断它们正在使用的会话，并拒绝新的连接；它们的记录和范围保留。重新打开要节点口令。"
           },
           "target": {
             "label": "在这个节点上使用别的节点的 agent",
@@ -3537,6 +3539,10 @@
     }
   },
   "security": {
+    "mirrorSourceLinked": "镜像设备 {{device}} 已连接到 {{node}}，可以使用它开放的 agent。",
+    "mirrorSourceUnlinked": "镜像设备 {{device}} 已在 {{node}} 上被吊销。",
+    "mirrorTargetLinked": "{{node}} 已连接到 {{device}}，可以使用它开放的 agent。",
+    "mirrorTargetUnlinked": "{{node}} 已断开和 {{device}} 的镜像连接。",
     "local": "节点本机",
     "someone": "某人",
     "thisNode": "这台节点",
@@ -3782,8 +3788,95 @@
       "key_changed": "这台节点的密钥变了。先在这里忘记它，再重新解锁。",
       "invalid_code": "接入码是 6 位数字。",
       "invalid": "节点没有接受这个请求。",
+      "mirror_not_allowed": "镜像设备只能通过建立镜像连接加入，不能用接入码或节点口令接入。",
       "twin_not_allowed": "Twin 设备不能用接入码或口令接入。",
       "unknown": "节点拒绝了这个请求。"
+    }
+  },
+  "mirror": {
+    "kind": "镜像",
+    "title": "用别的节点的 agent",
+    "add": "添加",
+    "none": "还没有镜像连接。添加节点后，就可以在这台节点的项目里使用它的 agent。",
+    "loadFailed": "无法读取镜像连接。",
+    "targetOff": "这台节点已关闭使用别的节点的 agent。",
+    "sourceOff": "这台节点已关闭向别的节点开放 agent。",
+    "openLimits": "前往「限制」打开",
+    "unknownStatus": "暂时无法读取开放状态。",
+    "noAgents": "这台节点还没有开放任何 agent。",
+    "sharedAgents": "开放的 agent",
+    "addTitle": "添加镜像连接",
+    "addBody": "选择配过对的节点，在这台节点的项目里使用它的 agent。",
+    "pick": "有 agent 的节点",
+    "connect": "连接",
+    "connected": "已连接到 {{name}}。",
+    "openScope": "去设置范围",
+    "openDevices": "前往「设备」设置范围",
+    "scopeThere": "请在 {{name}} 的「设备」页设置这台镜像设备的范围。",
+    "disconnect": "断开",
+    "disconnectTitle": "断开与 {{name}} 的连接？",
+    "disconnectBody": "设备记录还在 {{name}} 上，请在那台节点上吊销这台镜像设备。用过这些 agent 的会话会保留历史，无法再继续。",
+    "ownerBody": "输入项目所在节点的口令，确认这条连接。",
+    "deviceName": "{{name}}（镜像）",
+    "deviceHint": "别的节点通过这台设备使用这台节点上的 agent。",
+    "revokeHint": "这台镜像设备正在跑的会话会被打断。",
+    "agentOffline": "agent 所在的节点离线。",
+    "agentPaused": "agent 所在的节点暂停了这条连接。",
+    "location": "这个会话的 agent 在 {{name}} 上运行，文件和命令在这台节点上执行。",
+    "sessionOffline": "agent 所在的节点离线了，发下一条消息会续接会话。",
+    "pickAgent": "选择 agent",
+    "twinUnavailable": "Twin 自动派发时无法使用镜像 agent。",
+    "optionWithReason": "{{label}}（镜像） · {{reason}}",
+    "blocked": {
+      "linked": "已经连接。",
+      "offline": "这台节点离线了。",
+      "unsupported": "请把这台节点升级到支持开放 agent 的版本。",
+      "sourceOff": "这台节点已关闭向别的节点开放 agent。请在那台节点的「限制」里打开。"
+    },
+    "errors": {
+      "notAccepted": "对方节点没有及时接受这次连接。请确认它仍允许开放 agent，再试一次。",
+      "forbidden": "hub 或节点拒绝了这条镜像连接。",
+      "noHub": "这台节点没有配置 hub。使用镜像需要两台节点连到同一个 hub。",
+      "hubChanged": "已有的镜像连接是在另一个 hub 上建的。请先断开，再在这个 hub 上连接。",
+      "hubUnsupported": "hub 还不支持镜像，请先把它升级到支持镜像的版本。",
+      "notPaired": "有 agent 的节点未以已配对的设备身份连上 hub。请先将它配对到你的账号，再试一次。",
+      "codeNoHub": "有 agent 的节点没有连上 hub。请检查它的 hub 连接，再试一次。",
+      "codeStep": "无法在有 agent 的节点上发起配对。",
+      "linkStep": "无法连接这两台节点。"
+    },
+    "scope": {
+      "title": "{{name}} 的镜像范围",
+      "description": "选择这台设备可以使用哪些 agent 和模型，并设置使用上限。",
+      "pause": "暂停这条连接",
+      "empty": "现在没有开放任何 agent。新连上的镜像设备默认无法使用任何 agent。",
+      "ineligible": "这个版本或这种配置的 agent 不能被镜像。",
+      "agentMissing": "这台节点的列表中已没有这个 agent。",
+      "codex": "Codex 被镜像时能读取这台机器上的图片文件。",
+      "allModels": "所选 agent 的全部模型",
+      "sessions": "同时运行的会话数上限",
+      "messages": "每天的消息数上限",
+      "used_one": "今天已用 {{count}} 条消息",
+      "used_other": "今天已用 {{count}} 条消息",
+      "agentsLimit": "最多选择 32 个 agent。",
+      "modelsLimit": "最多选择 64 个模型，模型 ID 最长 128 字节。",
+      "pickModels": "请至少选择一个模型，或开放全部模型。",
+      "sessionsLimit": "请输入 1 到 16 之间的整数。",
+      "messagesLimit": "请输入 0 到 100,000 之间的整数。",
+      "deviceMissing": "这台节点上找不到对应的镜像设备。"
+    },
+    "modes": {
+      "default": {
+        "label": "每次询问",
+        "description": "每次修改文件或运行命令之前都询问。"
+      },
+      "acceptEdits": {
+        "label": "自动接受编辑",
+        "description": "允许修改文件，运行命令前询问。"
+      },
+      "bypass": {
+        "label": "全部放行",
+        "description": "修改文件和运行命令都直接放行。"
+      }
     }
   },
   "twinLinks": {

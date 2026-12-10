@@ -8,6 +8,7 @@ mod enroll;
 #[cfg(test)]
 mod enroll_tests;
 mod error;
+mod flow_cmds;
 mod follow;
 mod init_wizard;
 mod mcp;
@@ -80,6 +81,7 @@ async fn run(cli: Cli) -> Result<u8> {
         Command::Import(a) => transfer_cmds::import(&app, a).await,
         Command::Todo(c) => todo_cmds::todo(&app, c).await,
         Command::Twin(c) => twin_cmds::twin(&app, c).await,
+        Command::Flow(c) => flow_cmds::flow(&app, c).await,
         Command::Rule(c) => rule_cmds::rule(&app, c).await,
         Command::Mcp(a) => mcp::run(&app, a).await,
         Command::Audit(a) => commands::audit(&app, a).await,

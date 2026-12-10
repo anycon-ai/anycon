@@ -3221,12 +3221,7 @@ End your final message with one fenced block in exactly this form, with the valu
 
 ### 28.14 客户端入口
 
-- **CLI**（细节在实现时写进 cli.md）：
-  - 定义：`anycon flow ls`、`anycon flow show <id>`、`anycon flow export <id>`（打印 JSON）、`anycon flow validate <file>`、`anycon flow save <file>`（文件是一份 `Flow` 的 JSON，没有 `id` 就生成一个）、`anycon flow rm <id>`。
-  - 运行：`anycon flow run <todo> [--flow <id>] [--role <name>=<agent>[:<model>]]… [--mode <name>=<mode>]… [--allow-push <name>]… [--project <name>] [--base <ref>] [--max-dispatches <n>] [--deadline <time>]`（`--flow` 缺省是内置模板；`--allow-push <name>` 给这个角色传 `no_push: false`）、`anycon flow runs [--todo <id>]`、`anycon flow status <run>`、`anycon flow pause | cancel <run>`、`anycon flow resume <run> [--again | --proceed] [--max-dispatches <n>] [--deadline <time> | --no-deadline]`。
-  - `gate`：`anycon flow approve <run> [--file <json>]`（`review` 形式时文件是放行的列表，不给就原样放行 `draft`）、`anycon flow stop <run>`。
-  - 节点：`anycon flow config [--pause | --unpause] [--daily-dispatches <n>] [--max-sessions <n>]`。
-  - 都支持 `--json`。在 anycon 拉起的 agent 里（环境里有 `ANYCON_AGENT`）：只读的命令照常，其余拒绝执行并说明原因。这是护栏，不是边界。
+- **CLI**：见 [cli.md § 3.11 `anycon flow`](cli.md#311-anycon-flow)。
 - **`anycon mcp`**：不加工具（ADR-49）。
 - **SDK**：`@anycon/sdk` 的节点对象上有 `flows.*` 的薄封装和三种通知的事件，类型来自生成的协议类型。Python SDK 不动。
 - **Web**（界面规格在实现时写进 web.md，原则见 ADR-79 第 13 条）：派发对话框里选「用哪个流程」，这一期只列内置模板，可以选各角色的 agent 和模型、改上限，并写明最多派发几次；没声明 `no_push` 的 agent 要明确勾选确认；清单项的详情里显示运行的大纲和每一步的状态；`gate` 和要人处理的暂停出现在「待处理」里；验收沿用现有的验收页。这一期 Web 上不能编辑流程。

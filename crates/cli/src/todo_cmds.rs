@@ -54,9 +54,13 @@ fn refuse_inside_agent(what: &str) -> Result<()> {
 
 /// `--due`：`YYYY-MM-DD`（当天 00:00 UTC），或 RFC 3339 时刻（`2026-12-01T09:00:00Z`、`2026-12-01T17:00+08:00`，秒可省，不带小数秒）。
 pub fn parse_due(s: &str) -> Result<u64> {
+    parse_time(s, "--due")
+}
+
+pub(crate) fn parse_time(s: &str, flag: &str) -> Result<u64> {
     let bad = || {
         CliError::usage(format!(
-            "--due: cannot read {s:?}; use a date like 2026-12-01 (midnight UTC) or an RFC 3339 time like \
+            "{flag}: cannot read {s:?}; use a date like 2026-12-01 (midnight UTC) or an RFC 3339 time like \
              2026-12-01T09:00:00Z or 2026-12-01T17:00+08:00"
         ))
     };

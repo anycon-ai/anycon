@@ -57,6 +57,34 @@ impl CliError {
     pub fn interrupted() -> Self {
         Self::new(EXIT_INTERRUPTED, "interrupted", "interrupted")
     }
+
+    /// 流程错误保留 daemon 的说明、字段和细分原因，校验失败时列出所有问题（docs/spec/daemon.md § 28.12）。
+    pub fn from_flow_rpc(rpc: RpcError) -> Self {
+        use crate::{output::visible, render::flow_issues};
+
+        let mut message = visible(&rpc.message);
+        if let Some(data) = &rpc.data {
+            let detail: Vec<_> = [data.field.as_deref(), data.reason.as_deref()].into_iter().flatten().collect();
+            if !detail.is_empty() {
+                message.push_str(&format!(" ({})", visible(&detail.join(": "))));
+            }
+            if data.reason.as_deref() == Some("no_push") {
+                if let Some(role) = data
+                    .field
+                    .as_deref()
+                    .and_then(|field| field.strip_prefix("roles."))
+                    .and_then(|field| field.strip_suffix(".no_push"))
+                {
+                    message.push_str(&format!(". To allow pushes, use --allow-push {}", visible(role)));
+                }
+            }
+            if !data.issues.is_empty() {
+                message.push('\n');
+                message.push_str(flow_issues("error", &data.issues).trim_end());
+            }
+        }
+        Self { message, ..rpc.into() }
+    }
 }
 
 impl std::fmt::Display for CliError {

@@ -60,7 +60,11 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         if let Some(existing) = c.store.flow_run_get(&run_id).await.map_err(internal)? {
             if existing.todo_id == old.id && existing.flow_id == p.flow_id {
                 let mut todo = old;
+                let mut existing = existing;
+                c.flows.fill_hold(&mut existing);
                 todo.activity = compute_activity(&c.sessions, &todo).await;
+                // 第一次的回执丢了：那次的唤醒也可能还没被调度器取走，再叫一次（多叫无害）
+                c.sessions.flow_signal().wake(&existing.id);
                 return Ok(FlowStartResult { run: existing, todo });
             }
             return Err(invalid("run_id", "used", "run_id was already used by a different run"));
@@ -265,6 +269,7 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         broadcast_event(&c.clients, &new.id, ev);
     }
     c.clients.broadcast(methods::FLOW_RUN_CHANGED, FlowRunChanged { run: run.clone() });
+    c.sessions.flow_signal().wake(&run.id);
     Ok(FlowStartResult { run, todo: new })
 }
 

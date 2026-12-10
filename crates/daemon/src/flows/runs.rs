@@ -36,7 +36,7 @@ fn check_run_id(id: &str) -> RpcResult<()> {
 
 /// 今天（本地日）已经派发的次数。
 pub(crate) async fn today_dispatches(c: &Ctx) -> RpcResult<u32> {
-    let now = now_ms();
+    let now = c.judge.clock().now();
     let since = local_day_start(now).unwrap_or_else(|| now.saturating_sub(24 * 3600 * 1000));
     c.store.flow_dispatches_since(since).await.map_err(internal)
 }
@@ -48,8 +48,9 @@ pub async fn runs(c: &Ctx, p: FlowRunsParams) -> RpcResult<FlowRunsResult> {
             .map_err(|_| invalid("todo_id", "format", "todo_id must be a lowercase hyphenated UUID"))?;
     }
     let limit = p.limit.unwrap_or(RUNS_DEFAULT).clamp(1, RUNS_MAX) as usize;
-    let (runs, has_more) =
+    let (mut runs, has_more) =
         c.store.flow_runs_page(p.todo_id.as_deref(), p.active_only, p.before_ms, limit).await.map_err(internal)?;
+    runs.iter_mut().for_each(|r| c.flows.fill_hold(r));
     Ok(FlowRunsResult { runs, has_more })
 }
 
@@ -59,7 +60,8 @@ pub async fn run_get(c: &Ctx, p: FlowRunGetParams) -> RpcResult<FlowRunGetResult
     let detail = c.store.flow_run_detail(&p.id).await.map_err(internal)?.ok_or_else(run_not_found)?;
     let (format, roles, body) = decode_definition(&detail.definition)
         .ok_or_else(|| RpcError::new(ErrorCode::Internal, "the stored flow snapshot cannot be read"))?;
-    let run = detail.run;
+    let mut run = detail.run;
+    c.flows.fill_hold(&mut run);
     let mut flow = Flow {
         id: run.flow_id.clone(),
         name: run.flow_name.clone(),
@@ -119,8 +121,16 @@ pub(crate) async fn cancel_active_locked(c: &Ctx, caller: &Caller, todo_id: &str
 async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notify_todo: bool) -> RpcResult<FlowRun> {
     let before = if notify_todo { activity_of(c, &run.todo_id).await } else { None };
     let now = now_ms();
-    let committed: Result<Option<TodoEvent>, crate::store::StoreError> = async {
+    let committed: Result<Option<(TodoEvent, Option<String>)>, crate::store::StoreError> = async {
         let mut tx = c.store.pool().begin().await?;
+        // 在跑的那条执行的会话：提交之后取消它的 turn（取消之后执行记录就是 `failed`，之后读不到了）
+        let session: Option<String> = sqlx::query(
+            "SELECT session_id FROM flow_execs WHERE run_id = ? AND status = 'running' AND session_id IS NOT NULL",
+        )
+        .bind(&run.id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|r| sqlx::Row::get(&r, 0));
         let Some(dispatches) = flow_run_cancel_on(&mut tx, &run.id, now).await? else { return Ok(None) };
         let ev = event_append_on(
             &mut tx,
@@ -130,13 +140,25 @@ async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notify_todo: boo
         )
         .await?;
         tx.commit().await?;
-        Ok(Some(ev))
+        Ok(Some((ev, session)))
     }
     .await;
     // 取消的那一刻运行已经结束了（别的取消先到）：什么也没改
-    let Some(ev) = committed.map_err(internal)? else {
+    let Some((ev, session)) = committed.map_err(internal)? else {
         return Err(invalid("id", "finished", "the flow run has already finished"));
     };
+    // 仍在清单锁里：让在跑的 turn 停下（会话被删了不算错），再叫醒这次运行。约定：运行已经是 `cancelled`，
+    // 调度器的 pass 对它只做一件事：退役取消那一刻在跑的那条执行的会话进程（`retire_agent`），绝不提交、不存引用、不开新的步骤。
+    // 这个唤醒不依赖会话自己的状态变化信号（会话已被删、或 turn 早已结束时后者不会来）。
+    if let Some(sid) = session {
+        if let Err(e) = c.sessions.cancel(&sid).await {
+            let code = e.data.as_ref().map(|d| d.code);
+            if code != Some(ErrorCode::NotFound) {
+                tracing::warn!(run = %run.id, code = ?code, "cannot cancel the turn of a cancelled flow run");
+            }
+        }
+    }
+    c.sessions.flow_signal().wake(&run.id);
     c.audit.record(caller, "flow.cancel", Some(&run.id), json!({})).await;
     let cancelled = c.store.flow_run_get(&run.id).await.map_err(internal)?.ok_or_else(run_not_found)?;
     c.clients.broadcast(methods::FLOW_RUN_CHANGED, FlowRunChanged { run: cancelled.clone() });
@@ -208,6 +230,8 @@ pub async fn config_set(c: &Ctx, caller: &Caller, p: FlowConfigSetParams) -> Rpc
         c.store.flow_config_put(&new).await.map_err(internal)?;
         c.audit.record(caller, "flow.config", None, json!({ "old": was, "new": now })).await;
         c.clients.broadcast(methods::FLOW_CONFIG_CHANGED, FlowConfigChanged { config: new });
+        // 暂停开关和名额上限都会改变「等」的运行能不能往下走
+        c.flows.wake_held();
     }
     drop(_w);
     config_get(c).await

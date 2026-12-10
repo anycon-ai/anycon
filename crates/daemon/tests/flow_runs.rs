@@ -731,6 +731,16 @@ async fn today_and_active_counts_come_from_the_executions() {
         .unwrap();
     let got: FlowConfigGetResult = c.call(&td, methods::FLOW_CONFIG_GET, json!({})).await.unwrap();
     assert_eq!((got.today.dispatches, got.active_sessions), (2, 1));
+    // 暂停着的运行里还没收尾的 running 执行不占名额（它的会话不在跑）
+    let other = add_todo(&td, &mut c, Some("proj")).await;
+    let paused = insert_run(&td, &other.id, &id(), FlowRunStatus::Paused, 11).await;
+    td.ctx
+        .store
+        .flow_exec_insert(&paused.id, FlowExecKind::Agent, &exec(1, "build", FlowExecStatus::Running, now))
+        .await
+        .unwrap();
+    let got: FlowConfigGetResult = c.call(&td, methods::FLOW_CONFIG_GET, json!({})).await.unwrap();
+    assert_eq!((got.today.dispatches, got.active_sessions), (3, 1));
     td.shutdown().await;
 }
 

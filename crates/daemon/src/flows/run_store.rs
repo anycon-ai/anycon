@@ -452,12 +452,13 @@ impl Store {
         Ok(n as u32)
     }
 
-    /// 现在在跑的 `agent` 执行数（所有运行合计）。
+    /// 现在在跑的 `agent` 执行数（所有运行合计）：只数 `running` 状态的运行里 `running` 的执行，暂停或在等人的运行占着的会话不算（§ 28.7「容量」）。
     pub async fn flow_active_sessions(&self) -> Result<u32, StoreError> {
         // 条件里重复部分索引 `flow_execs_active` 的谓词：SQLite 只有在查询带着同一个谓词时才用部分索引，
         // 不然会按 `kind` 扫过所有做过的 agent 执行
         let n: i64 = sqlx::query(
-            "SELECT COUNT(*) FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' AND kind = 'agent'",
+            "SELECT COUNT(*) FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' AND kind = 'agent' \
+             AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
         )
             .fetch_one(self.pool())
             .await?
@@ -670,31 +671,62 @@ pub struct ExecFinish {
 impl Store {
     /// 一次运行的全部执行，按 `seq` 升序，连同不在线路上的列。调度每次 pass 读一次（`engine::plan` 要全部执行）。
     pub async fn flow_execs_all(&self, run_id: &str) -> Result<Vec<ExecRow>, StoreError> {
-        let _ = run_id;
-        todo!("writer C")
+        let rows = sqlx::query("SELECT * FROM flow_execs WHERE run_id = ? ORDER BY seq")
+            .bind(run_id)
+            .fetch_all(self.pool())
+            .await?;
+        rows.iter()
+            .map(|r| {
+                let kind = if r.get::<String, _>("kind") == "gate" { FlowExecKind::Gate } else { FlowExecKind::Agent };
+                Ok(ExecRow {
+                    exec: row_to_exec(r)?,
+                    kind,
+                    reprompted: r.get::<i64, _>("reprompted") != 0,
+                    limit_hits: r.get::<i64, _>("limit_hits") as u32,
+                })
+            })
+            .collect()
     }
 
     /// 一条执行（发 `flow.run_exec` 之前重读）；不存在为 `None`。
     pub async fn flow_exec_get(&self, run_id: &str, seq: u64) -> Result<Option<FlowExec>, StoreError> {
-        let _ = (run_id, seq);
-        todo!("writer C")
+        let r = sqlx::query("SELECT * FROM flow_execs WHERE run_id = ? AND seq = ?")
+            .bind(run_id)
+            .bind(seq as i64)
+            .fetch_optional(self.pool())
+            .await?;
+        r.as_ref().map(row_to_exec).transpose()
     }
 
     /// 运行上记着的、人在恢复时给的东西（`flow_runs.overrides`）；运行不存在为 `None`。存着的 JSON 解析不出来是 `StoreError::Json`。
     pub async fn flow_run_overrides(&self, run_id: &str) -> Result<Option<super::engine::Overrides>, StoreError> {
-        let _ = run_id;
-        todo!("writer C")
+        let r = sqlx::query("SELECT overrides FROM flow_runs WHERE id = ?")
+            .bind(run_id)
+            .fetch_optional(self.pool())
+            .await?;
+        r.map(|r| from_json(&r.get::<String, _>(0))).transpose()
     }
 
     /// 没结束的运行（`running` / `waiting` / `paused`）的 id，按 `started_ms`：daemon 启动时每个做一次调度（§ 28.8「daemon 重启」）。
     pub async fn flow_runs_unfinished(&self) -> Result<Vec<String>, StoreError> {
-        todo!("writer C")
+        let rows = sqlx::query(
+            "SELECT id FROM flow_runs WHERE status IN ('running','waiting','paused') ORDER BY started_ms, id",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
     /// 一次运行存下的输出和报告合计多少字节（`SUM(length(outputs)) + SUM(length(report))`）：给每次运行存下的输出设上限时用。
     pub async fn flow_run_stored_bytes(&self, run_id: &str) -> Result<u64, StoreError> {
-        let _ = run_id;
-        todo!("writer C")
+        let n: i64 = sqlx::query(
+            "SELECT COALESCE(SUM(length(CAST(outputs AS BLOB))), 0) + COALESCE(SUM(length(CAST(report AS BLOB))), 0) FROM flow_execs WHERE run_id = ?",
+        )
+        .bind(run_id)
+        .fetch_one(self.pool())
+        .await?
+        .get(0);
+        Ok(n as u64)
     }
 }
 
@@ -709,8 +741,29 @@ pub async fn flow_exec_finish_on(
     seq: u64,
     fin: &ExecFinish,
 ) -> Result<bool, StoreError> {
-    let _ = (conn, run_id, seq, fin);
-    todo!("writer C")
+    let error = match (fin.status, &fin.error_code) {
+        (FlowExecStatus::Ok, _) => None,
+        (FlowExecStatus::Failed, code) => {
+            Some(json_of(&FlowExecError { code: code.clone().unwrap_or_else(|| "error".into()) })?)
+        }
+        _ => return Ok(false),
+    };
+    let done = sqlx::query(
+        "UPDATE flow_execs SET status = ?, output_sha = ?, outputs = ?, report = ?, report_truncated = ?, error = ?, \
+         finished_ms = ? WHERE run_id = ? AND seq = ? AND status = 'running'",
+    )
+    .bind(exec_status_str(fin.status))
+    .bind(&fin.output_sha)
+    .bind(if fin.outputs.is_empty() { None } else { Some(json_of(&fin.outputs)?) })
+    .bind(fin.report.as_ref().map(|r| r.text.clone()))
+    .bind(fin.report.as_ref().is_some_and(|r| r.truncated) as i64)
+    .bind(error)
+    .bind(fin.finished_ms as i64)
+    .bind(run_id)
+    .bind(seq as i64)
+    .execute(&mut *conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// 运行从 `from` 变成 `to`，同时写 `pause`（`None` 写 `NULL`）和 `finished_ms`（`None` 写 `NULL`），条件 `WHERE id = ? AND status = from`。
@@ -727,8 +780,19 @@ pub async fn flow_run_set_status_on(
     pause: Option<&FlowPause>,
     finished_ms: Option<u64>,
 ) -> Result<bool, StoreError> {
-    let _ = (conn, run_id, from, to, pause, finished_ms);
-    todo!("writer C")
+    if from == to {
+        return Ok(false);
+    }
+    let pause = pause.map(json_of).transpose()?;
+    let done = sqlx::query("UPDATE flow_runs SET status = ?, pause = ?, finished_ms = ? WHERE id = ? AND status = ?")
+        .bind(status_str(to))
+        .bind(pause)
+        .bind(finished_ms.map(|v| v as i64))
+        .bind(run_id)
+        .bind(status_str(from))
+        .execute(&mut *conn)
+        .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// 给一条 `running` 的执行记上会话 id：`WHERE run_id = ? AND seq = ? AND status = 'running' AND session_id IS NULL`。
@@ -739,8 +803,15 @@ pub async fn flow_exec_set_session_on(
     seq: u64,
     session_id: &str,
 ) -> Result<bool, StoreError> {
-    let _ = (conn, run_id, seq, session_id);
-    todo!("writer C")
+    let done = sqlx::query(
+        "UPDATE flow_execs SET session_id = ? WHERE run_id = ? AND seq = ? AND status = 'running' AND session_id IS NULL",
+    )
+    .bind(session_id)
+    .bind(run_id)
+    .bind(seq as i64)
+    .execute(&mut *conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// 派发一次之前的有条件检查加计数：`UPDATE flow_runs SET dispatches = dispatches + 1 WHERE id = ? AND status = 'running' AND last_seq = ?`。
@@ -751,8 +822,14 @@ pub async fn flow_run_bump_dispatches_on(
     run_id: &str,
     expect_last_seq: u64,
 ) -> Result<bool, StoreError> {
-    let _ = (conn, run_id, expect_last_seq);
-    todo!("writer C")
+    let done = sqlx::query(
+        "UPDATE flow_runs SET dispatches = dispatches + 1 WHERE id = ? AND status = 'running' AND last_seq = ?",
+    )
+    .bind(run_id)
+    .bind(expect_last_seq as i64)
+    .execute(&mut *conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// 记下这条执行补要过输出：`SET reprompted = 1 WHERE run_id = ? AND seq = ? AND status = 'running' AND reprompted = 0`。
@@ -762,8 +839,14 @@ pub async fn flow_exec_set_reprompted_on(
     run_id: &str,
     seq: u64,
 ) -> Result<bool, StoreError> {
-    let _ = (conn, run_id, seq);
-    todo!("writer C")
+    let done = sqlx::query(
+        "UPDATE flow_execs SET reprompted = 1 WHERE run_id = ? AND seq = ? AND status = 'running' AND reprompted = 0",
+    )
+    .bind(run_id)
+    .bind(seq as i64)
+    .execute(&mut *conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// 这条执行又遇到一次限额：`SET limit_hits = limit_hits + 1 WHERE run_id = ? AND seq = ? AND status = 'running'`。执行已经结束 → `false`。
@@ -774,6 +857,12 @@ pub async fn flow_exec_bump_limit_hits_on(
     run_id: &str,
     seq: u64,
 ) -> Result<bool, StoreError> {
-    let _ = (conn, run_id, seq);
-    todo!("writer C")
+    let done = sqlx::query(
+        "UPDATE flow_execs SET limit_hits = limit_hits + 1 WHERE run_id = ? AND seq = ? AND status = 'running'",
+    )
+    .bind(run_id)
+    .bind(seq as i64)
+    .execute(&mut *conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
 }

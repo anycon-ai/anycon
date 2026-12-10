@@ -26,6 +26,17 @@ async fn finish_run(f: &Fx, run: &str) {
 
 const BUILTIN: &str = "builtin:plan-build-review";
 
+/// 这里的测试自己读调度信号（`FlowSignal::drain`）：不让调度器取走它们，也不起 pass。
+async fn fx() -> Fx {
+    fx_with(&[]).await
+}
+
+async fn fx_with(overrides: &[(&str, &str)]) -> Fx {
+    let f = Fx::with(overrides).await;
+    f.td.ctx.flows.hooks.no_passes.store(true, std::sync::atomic::Ordering::SeqCst);
+    f
+}
+
 fn roles_ok() -> Value {
     json!({ "planner": { "no_push": false }, "coder": { "no_push": false }, "reviewer": { "no_push": false } })
 }
@@ -97,7 +108,7 @@ async fn status(f: &mut Fx, sid: &str) -> SessionStatus {
 
 #[tokio::test]
 async fn a_second_session_on_the_run_worktree_queues_until_the_first_turn_ends() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     f.fsend(a, "hold a").await.unwrap();
@@ -124,7 +135,7 @@ async fn a_second_session_on_the_run_worktree_queues_until_the_first_turn_ends()
 
 #[tokio::test]
 async fn three_sessions_take_turns_in_arrival_order() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 3).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
     f.fsend(a, "hold a").await.unwrap();
@@ -155,7 +166,7 @@ async fn assert_new_send_starts_at_once(f: &mut Fx, cell: &WtCell, sid: &str) {
 
 #[tokio::test]
 async fn cancelling_a_waiting_session_removes_it_from_the_queue() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 3).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
     f.fsend(a, "hold a").await.unwrap();
@@ -179,7 +190,7 @@ async fn cancelling_a_waiting_session_removes_it_from_the_queue() {
 
 #[tokio::test]
 async fn deleting_a_waiting_session_removes_it_from_the_queue() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 3).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
     f.fsend(a, "hold a").await.unwrap();
@@ -201,7 +212,7 @@ async fn deleting_a_waiting_session_removes_it_from_the_queue() {
 
 #[tokio::test]
 async fn deleting_the_owner_hands_the_worktree_to_the_waiter() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     f.fsend(a, "hold a").await.unwrap();
@@ -219,7 +230,7 @@ async fn deleting_the_owner_hands_the_worktree_to_the_waiter() {
 
 #[tokio::test]
 async fn cancelling_the_owner_hands_over_and_a_restarted_waiter_leaves_the_queue() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (run, cell, s) = setup(&f, 3).await;
     finish_run(&f, &run).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
@@ -242,7 +253,7 @@ async fn cancelling_the_owner_hands_over_and_a_restarted_waiter_leaves_the_queue
 
 #[tokio::test]
 async fn daemon_git_work_blocks_turns_and_hands_the_worktree_over_when_done() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     let sessions = f.td.ctx.sessions.clone();
@@ -277,7 +288,7 @@ async fn daemon_git_work_blocks_turns_and_hands_the_worktree_over_when_done() {
 
 #[tokio::test]
 async fn a_status_change_of_a_run_session_wakes_its_run_and_leaving_a_slot_state_signals_capacity() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     let sig = f.td.ctx.sessions.flow_signal().clone();
@@ -304,7 +315,7 @@ async fn a_status_change_of_a_run_session_wakes_its_run_and_leaving_a_slot_state
 
 #[tokio::test]
 async fn an_ordinary_session_never_wakes_a_run() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let sig = f.td.ctx.sessions.flow_signal().clone();
     sig.raise_held();
     sig.drain();
@@ -345,7 +356,7 @@ async fn agent_turn(h: &HandleLog, finish: bool) {
 
 #[tokio::test]
 async fn flow_view_a_running_turn_and_a_queued_waiter_are_each_busy_on_their_own() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, _cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     let sessions = f.td.ctx.sessions.clone();
@@ -373,7 +384,7 @@ async fn flow_view_a_running_turn_and_a_queued_waiter_are_each_busy_on_their_own
 
 #[tokio::test]
 async fn flow_view_a_session_queued_for_a_global_slot_is_busy() {
-    let mut f = Fx::with(&[("sessions.max_concurrent", "1")]).await;
+    let mut f = fx_with(&[("sessions.max_concurrent", "1")]).await;
     let (_run, cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     let hog = f.create(Some("proj"), Some("hold hog"), None).await.unwrap();
@@ -394,7 +405,7 @@ async fn flow_view_a_session_queued_for_a_global_slot_is_busy() {
 
 #[tokio::test]
 async fn flow_view_background_tasks_and_the_finish_grace_each_keep_a_session_busy() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let grace = Duration::from_secs(2);
     f.td.ctx.sessions.set_finish_notify_grace(grace);
     let (_run, _cell, s) = setup(&f, 1).await;
@@ -433,7 +444,7 @@ async fn flow_view_background_tasks_and_the_finish_grace_each_keep_a_session_bus
 
 #[tokio::test]
 async fn flow_view_a_session_that_failed_to_start_is_not_busy_even_though_its_message_was_kept() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     *f.td.fake.fail_spawn.lock().unwrap() = Some(AdapterErrorKind::Other("boom".into()));
@@ -449,7 +460,7 @@ async fn flow_view_a_session_that_failed_to_start_is_not_busy_even_though_its_me
 /// 会话不存在或已删除时直接 `f(None)`。
 #[tokio::test]
 async fn flow_locked_hands_over_the_view_and_holds_the_session_lock_until_the_write_is_done() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = s[0].id.clone();
     let sessions = f.td.ctx.sessions.clone();
@@ -489,7 +500,7 @@ async fn flow_locked_hands_over_the_view_and_holds_the_session_lock_until_the_wr
 
 #[tokio::test]
 async fn retire_agent_shuts_the_process_down_and_the_next_send_resumes() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, "first").await.unwrap();
@@ -516,7 +527,7 @@ async fn retire_agent_shuts_the_process_down_and_the_next_send_resumes() {
 
 #[tokio::test]
 async fn retire_agent_leaves_background_tasks_alone_unless_forced() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, "first").await.unwrap();
@@ -538,7 +549,7 @@ async fn retire_agent_leaves_background_tasks_alone_unless_forced() {
 
 #[tokio::test]
 async fn retire_agent_keeps_a_process_that_cannot_be_resumed() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     f.td.fake.resume_supported.store(false, std::sync::atomic::Ordering::SeqCst);
     f.td.ctx.agents.refresh_all().await;
     let (_run, _cell, s) = setup(&f, 1).await;
@@ -552,7 +563,7 @@ async fn retire_agent_keeps_a_process_that_cannot_be_resumed() {
 
 #[tokio::test]
 async fn ordinary_sessions_in_worktrees_and_in_the_project_dir_all_run_at_once() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     // 两个普通 worktree 会话各有自己的 worktree：同时 running
     let a = f.create_wt("hold a").await;
     let b = f.create_wt("hold b").await;
@@ -578,7 +589,7 @@ async fn ordinary_sessions_in_worktrees_and_in_the_project_dir_all_run_at_once()
 #[tokio::test]
 async fn an_ordinary_worktree_cell_never_has_a_turn_owner() {
     // 普通 worktree 的共享对象不参与 turn 队列：turn 在跑时它也没有所有者
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let a = f.create_wt("hold a").await;
     f.wait_status(&a.id, SessionStatus::Running).await;
     let cell =
@@ -595,7 +606,7 @@ async fn an_ordinary_worktree_cell_never_has_a_turn_owner() {
 
 #[tokio::test]
 async fn a_send_that_starts_the_new_owners_turn_before_the_handoff_runs_keeps_the_worktree_held() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 3).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
     let sessions = f.td.ctx.sessions.clone();
@@ -633,7 +644,7 @@ async fn a_send_that_starts_the_new_owners_turn_before_the_handoff_runs_keeps_th
 
 #[tokio::test]
 async fn a_stale_handoff_does_not_pull_a_session_out_of_the_queue_it_rejoined() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 3).await;
     let (a, b, c) = (&s[0].id, &s[1].id, &s[2].id);
     let sessions = f.td.ctx.sessions.clone();
@@ -680,7 +691,7 @@ fn shutdowns_done(f: &Fx) -> usize {
 async fn the_next_owner_waits_for_the_old_process(
     end_a: fn(Arc<anycon_daemon::sessions::Sessions>, String) -> tokio::task::JoinHandle<()>,
 ) {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (run, cell, s) = setup(&f, 2).await;
     finish_run(&f, &run).await;
     let (a, b) = (&s[0].id, &s[1].id);
@@ -743,7 +754,7 @@ async fn deleting_the_owner_keeps_the_next_owner_out_until_the_old_process_is_go
 
 #[tokio::test]
 async fn a_dropped_delete_does_not_leave_the_dead_session_owning_the_worktree() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     f.fsend(a, "hold a").await.unwrap();
@@ -771,7 +782,7 @@ async fn a_dropped_delete_does_not_leave_the_dead_session_owning_the_worktree() 
 
 #[tokio::test]
 async fn retiring_an_agent_keeps_daemon_git_work_out_until_the_process_is_gone() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (run, cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     let sessions = f.td.ctx.sessions.clone();
@@ -802,7 +813,7 @@ async fn retiring_an_agent_keeps_daemon_git_work_out_until_the_process_is_gone()
 
 #[tokio::test]
 async fn retire_agent_skips_a_session_whose_turn_is_running() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     f.fsend(a, "hold a").await.unwrap();
@@ -822,7 +833,7 @@ async fn retire_agent_skips_a_session_whose_turn_is_running() {
 
 #[tokio::test]
 async fn an_owner_waiting_for_a_global_slot_keeps_the_worktree_and_starts_when_a_slot_frees() {
-    let mut f = Fx::with(&[("sessions.max_concurrent", "1")]).await;
+    let mut f = fx_with(&[("sessions.max_concurrent", "1")]).await;
     let (_run, cell, s) = setup(&f, 3).await;
     let (b, c) = (&s[1].id, &s[2].id);
     let sessions = f.td.ctx.sessions.clone();
@@ -859,7 +870,7 @@ async fn an_owner_waiting_for_a_global_slot_keeps_the_worktree_and_starts_when_a
 
 #[tokio::test]
 async fn an_owner_whose_backlog_is_cleared_while_it_waits_for_a_slot_gives_the_worktree_back() {
-    let mut f = Fx::with(&[("sessions.max_concurrent", "1")]).await;
+    let mut f = fx_with(&[("sessions.max_concurrent", "1")]).await;
     f.td.fake.resume_supported.store(false, std::sync::atomic::Ordering::SeqCst);
     f.td.ctx.agents.refresh_all().await;
     let (_run, cell, s) = setup(&f, 1).await;
@@ -894,7 +905,7 @@ async fn an_owner_whose_backlog_is_cleared_while_it_waits_for_a_slot_gives_the_w
 
 #[tokio::test]
 async fn an_owner_with_a_backlog_goes_behind_the_waiters() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     f.fsend(a, "hold a").await.unwrap();
@@ -918,7 +929,7 @@ async fn an_owner_with_a_backlog_goes_behind_the_waiters() {
 
 #[tokio::test]
 async fn an_owner_that_fails_to_spawn_hands_the_worktree_over() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     f.td.fake.set_spawn_delay(Duration::from_millis(500));
@@ -937,7 +948,7 @@ async fn an_owner_that_fails_to_spawn_hands_the_worktree_over() {
 
 #[tokio::test]
 async fn an_owner_whose_agent_exits_mid_turn_hands_the_worktree_over() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     f.fsend(a, "hold a").await.unwrap();
@@ -957,7 +968,7 @@ async fn an_owner_whose_agent_exits_mid_turn_hands_the_worktree_over() {
 
 #[tokio::test]
 async fn an_agent_started_turn_takes_a_free_worktree_and_leaves_an_owned_one_alone() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     f.fsend(a, "first").await.unwrap();
@@ -999,7 +1010,7 @@ async fn an_agent_started_turn_takes_a_free_worktree_and_leaves_an_owned_one_alo
 
 #[tokio::test]
 async fn shutting_the_sessions_down_leaves_no_owner_and_no_waiters() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (_run, cell, s) = setup(&f, 2).await;
     let (a, b) = (&s[0].id, &s[1].id);
     f.fsend(a, "hold a").await.unwrap();
@@ -1017,7 +1028,7 @@ async fn shutting_the_sessions_down_leaves_no_owner_and_no_waiters() {
 
 #[tokio::test]
 async fn ending_daemon_git_work_wakes_the_run_without_any_status_change() {
-    let f = Fx::new().await;
+    let f = fx().await;
     let (run, cell, s) = setup(&f, 1).await;
     let _ = &s;
     let sessions = f.td.ctx.sessions.clone();
@@ -1033,7 +1044,7 @@ async fn ending_daemon_git_work_wakes_the_run_without_any_status_change() {
 
 #[tokio::test]
 async fn a_handoff_that_passes_the_worktree_on_to_nobody_wakes_the_run() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     f.td.fake.resume_supported.store(false, std::sync::atomic::Ordering::SeqCst);
     f.td.ctx.agents.refresh_all().await;
     let (run, cell, s) = setup(&f, 2).await;
@@ -1082,7 +1093,7 @@ async fn a_handoff_that_passes_the_worktree_on_to_nobody_wakes_the_run() {
 
 #[tokio::test]
 async fn background_task_changes_and_the_finish_grace_fallback_wake_the_run() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     f.td.ctx.sessions.set_finish_notify_grace(Duration::from_millis(300));
     let (run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
@@ -1114,7 +1125,7 @@ async fn background_task_changes_and_the_finish_grace_fallback_wake_the_run() {
 
 #[tokio::test]
 async fn deleting_a_running_run_session_signals_capacity() {
-    let mut f = Fx::new().await;
+    let mut f = fx().await;
     let (run, _cell, s) = setup(&f, 1).await;
     let a = &s[0].id;
     let sig = f.td.ctx.sessions.flow_signal().clone();

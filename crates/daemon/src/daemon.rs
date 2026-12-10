@@ -76,6 +76,9 @@ pub struct DaemonOptions {
     /// ACP adapter 的等待时间（`adapters` 为 `None` 时用于 Antigravity 和配置里的 ACP agent）。测试里调短，
     /// 比如 agy 后台唤醒的静默窗口。
     pub acp_timings: anycon_adapters::acp::Timings,
+    /// 测试：调度器启动之前就生效的开关（重启恢复在 `spawn` 里立刻开始）。
+    #[cfg(any(test, feature = "testing"))]
+    pub flow_boot: crate::flows::sched::FlowBoot,
 }
 
 impl Default for DaemonOptions {
@@ -90,6 +93,8 @@ impl Default for DaemonOptions {
             hub_silence_timeout: crate::hub::HUB_SILENCE_TIMEOUT,
             update_check: UpdateCheckOptions::default(),
             acp_timings: anycon_adapters::acp::Timings::default(),
+            #[cfg(any(test, feature = "testing"))]
+            flow_boot: Default::default(),
         }
     }
 }
@@ -107,6 +112,8 @@ pub struct Ctx {
     pub twin: crate::twin::Twin,
     /// Twin 连接的 A 这一侧：Twin 设备的身份和长连接（§ 27）。
     pub twin_links: crate::twin_link::TwinLinks,
+    /// 流程运行的调度器的共享状态（docs/spec/daemon.md § 28.7）。
+    pub flows: crate::flows::sched::Flows,
     pub sessions: Arc<Sessions>,
     pub blobs: Arc<Blobs>,
     pub workspace: Arc<Workspace>,
@@ -327,6 +334,7 @@ impl Daemon {
             extractor: Default::default(),
             twin: Default::default(),
             twin_links: Default::default(),
+            flows: Default::default(),
             sessions: sessions.clone(),
             blobs,
             workspace: workspace.clone(),
@@ -346,6 +354,8 @@ impl Daemon {
             started: Instant::now(),
             shutdown_tx,
         });
+        #[cfg(any(test, feature = "testing"))]
+        ctx.flows.apply_boot(&opts.flow_boot);
         sessions.bind_twin(&ctx);
         ctx.twin_links.start(&ctx).await;
         let rpc = Rpc::new(ctx.clone());
@@ -378,6 +388,7 @@ impl Daemon {
         tasks.push(crate::rules::spawn_stale_sweeper(&ctx));
         tasks.push(crate::twin::spawn(&ctx));
         tasks.push(crate::todo_repeat::spawn(&ctx));
+        tasks.push(crate::flows::sched::spawn(&ctx));
         // 更新检查：第一次在几分钟之后，之后大约每天一次；关着时不发请求（ADR-57）
         if let Some(off) = updates.off_reason() {
             tracing::debug!(reason = off.describe(), "update check is off");
@@ -454,6 +465,8 @@ impl Daemon {
         tracing::info!("daemon shutting down");
         let _ = self.ctx.shutdown_tx.send(true);
         self.ctx.twin.wait_idle().await;
+        // pass 可能还在收进程、跑 git：最多等 90 秒，之后不管它们继续关停（后果见 `WAIT_IDLE_MAX`）
+        self.ctx.flows.wait_idle().await;
         self.ctx.twin_links.shutdown().await;
         self.ctx.judge.wait_idle().await;
         self.ctx.extractor.wait_idle().await;

@@ -5,7 +5,7 @@
 //! 漏一次或多一次通知都不影响对错——调度器不信任信号里的内容，只把它当「该醒了」。
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use tokio::sync::Notify;
@@ -24,6 +24,11 @@ pub struct FlowSignal {
     inner: Mutex<Inner>,
     /// 正在等并发名额的运行数；为 0 时 [`FlowSignal::capacity_changed`] 什么也不做，免得每个会话的每次状态变化都去唤醒调度器。
     held: AtomicUsize,
+    /// 名额变化的次数（不管有没有运行在等）。只算会话状态变化（离开 queued / starting / running / waiting_permission）和别处显式
+    /// 调用 [`FlowSignal::capacity_changed`] 的地方：名额不是被会话占着、而是被别的东西（比如运行状态变化）改变时，
+    /// 要由那处自己调用。调度器在 pass 开始前读它，pass 返回「等名额」之后再读一次，
+    /// 变过就说明名额是在 pass 看到「满」之后、`raise_held` 之前空出来的，那次 `capacity_changed` 看到 `held == 0` 什么也没做。
+    capacity_epoch: AtomicU64,
     notify: Notify,
 }
 
@@ -40,6 +45,8 @@ impl FlowSignal {
 
     /// 有会话离开了 queued / starting / running / waiting_permission，名额可能空出来了。没有运行在等名额时什么也不做。
     pub fn capacity_changed(&self) {
+        // 先记次数再看 `held`：和 `raise_held` 之后读次数的一方总有一个看得到对方
+        self.capacity_epoch.fetch_add(1, Ordering::SeqCst);
         if self.held.load(Ordering::SeqCst) == 0 {
             return;
         }
@@ -61,6 +68,11 @@ impl FlowSignal {
                 Err(now) => n = now,
             }
         }
+    }
+
+    /// [`FlowSignal::capacity_changed`] 被调用的次数。
+    pub fn capacity_epoch(&self) -> u64 {
+        self.capacity_epoch.load(Ordering::SeqCst)
     }
 
     /// 正在等名额的运行数。

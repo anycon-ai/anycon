@@ -1507,10 +1507,11 @@ async fn validate_remote(c: &Ctx, s: &TwinScope, t: &Todo, p: &Candidate, node: 
 
 /// 给人留的那个名额是不是已经到了：节点上在跑、在排队、在等审批的会话合计已经有 `sessions.max_concurrent − 1` 个
 /// （`Sessions::counts`）。Twin 的名额判断（[`capacity_skip`]）和流程启动前的名额检查（docs/spec/daemon.md § 28.7 第 2 条）共用它。
-/// 只读内存里的计数，不取清单锁。
+/// 计数来自 `Sessions::counts`，它依次等每个会话的锁：不能在持有会话锁时调用，最好也不要在清单锁下调用。
 pub async fn human_reserve_reached(c: &Ctx) -> bool {
-    let _ = c;
-    todo!("writer C")
+    let for_humans = c.config.get().sessions.max_concurrent.saturating_sub(1);
+    let (counts, _) = c.sessions.counts().await;
+    (counts.running + counts.queued + counts.waiting_permission) as usize >= for_humans
 }
 
 /// 每日次数和名额（§ 26.2）：本机 Twin 和 Twin 设备（§ 27.3）共用。`dispatches` 是这个请求方这个本地日已经派发的次数，
@@ -1528,9 +1529,7 @@ pub(crate) async fn capacity_skip(
     }
     let for_humans = c.config.get().sessions.max_concurrent.saturating_sub(1);
     let max = (s.max_sessions as usize).min(for_humans);
-    let (counts, _) = c.sessions.counts().await;
-    let active = (counts.running + counts.queued + counts.waiting_permission) as usize;
-    (working >= max || active >= for_humans || item_working).then_some(TwinSkipReason::NoCapacity)
+    (working >= max || human_reserve_reached(c).await || item_working).then_some(TwinSkipReason::NoCapacity)
 }
 
 /// `TwinSkipReason` 对外的名字（`invalid` 错误的 `data.reason`）。

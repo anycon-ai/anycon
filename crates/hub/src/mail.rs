@@ -563,7 +563,7 @@ pub fn notification_mail(
             ),
             format!("节点「{node}」报告了一个安全事件（有新设备接入、口令连续输错或被锁定，或设置被修改）。"),
         ),
-        TurnFinished | SessionIdle | FollowUp | TwinQuestion => return None,
+        TurnFinished | SessionIdle | FollowUp | TwinQuestion | FlowWaiting => return None,
     };
     let subject = format!("[Anycon] {en_subject} / {zh_subject}");
     let body = format!(
@@ -723,6 +723,7 @@ mod tests {
             NotifyCategory::SessionIdle,
             NotifyCategory::FollowUp,
             NotifyCategory::TwinQuestion,
+            NotifyCategory::FlowWaiting,
         ] {
             assert!(notification_mail(cat, "n", "l").is_none() && !is_email_category(cat));
         }

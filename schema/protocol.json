@@ -6874,6 +6874,11 @@
           "type": "string"
         },
         {
+          "const": "flow_waiting",
+          "description": "流程运行进入等待，或暂停后需要人处理。和 `TwinQuestion` 一样是清单项级通知，`session_id` 为 `todo_<id>`，没有 `detail`。",
+          "type": "string"
+        },
+        {
           "const": "enroll_requested",
           "description": "有设备请求批准接入（ADR-36）。没有 `session_id`。",
           "type": "string"

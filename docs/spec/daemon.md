@@ -1076,6 +1076,7 @@ SQLite（WAL）。全部表：
 | `error` | `error` 事件且 `recoverable = false`，或会话进入 `error` |
 | `enroll_requested` | 一个请求批准的接入（§ 15.1，`code` 且 `approval = true`）到达，立即；每个请求一次。`scan` 不发（用户就在扫码）；批准之后同一会话里的重试也不再发 |
 | `security` | 新设备经接入加入；节点口令连续失败满 3 次；口令接入被锁定；口令被设置 / 修改 / 清除；`[enroll]` 被修改 |
+| `flow_waiting` | 流程运行进入 `waiting`，或暂停并且要人处理（§ 28.11）。`session_id = "todo_<todo_id>"`，没有 `detail` |
 | `session_idle` | 会话 `idle` 超过 `session_idle_after` 且期间没有任何客户端 watch 过（提醒「结果还没看」）；后台任务在跑时不算 idle，任务都结束时重新计时。daemon 重启不触发（重启后不给已经 idle 的会话重新计时）；已归档的会话不提醒；一直在 watch 的客户端也算「看过」（idle 开始时和每次扫描都检查当前有没有 watcher）|
 
 `task`、`notice`、`activity` 事件本身不触发任何通知。同一会话同一 category 60 秒内只发一次；`security` 没有会话，按节点算，60 秒内的多条合并成一次（详情经 `node.security_event` 逐条发给在线客户端）；`enroll_requested` 不合并。

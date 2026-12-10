@@ -882,6 +882,7 @@ export type NotifyCategory =
   | ("permission_requested" | "turn_finished" | "error" | "session_idle")
   | "follow_up"
   | "twin_question"
+  | "flow_waiting"
   | "enroll_requested"
   | "security";
 /**

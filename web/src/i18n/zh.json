@@ -3423,6 +3423,7 @@
     "test": "Anycon 测试推送",
     "testBody": "这个浏览器可以收到推送通知。",
     "twinQuestion": "Twin 有个问题：{{title}}",
+    "flowWaiting": "流程在等你处理",
     "aTodo": "一项清单"
   },
   "notifications": {
@@ -3479,7 +3480,8 @@
         "turn_finished": "一轮对话完成了",
         "session_idle": "会话空闲了",
         "follow_up": "标了「完成后提醒」的会话完成了",
-        "twin_question": "Twin 有一个问题要问你"
+        "twin_question": "Twin 有一个问题要问你",
+        "flow_waiting": "有流程在等你处理"
       },
       "emailNoSmtp": "这个 hub 没有配置发邮件。",
       "emailNoAddress": "在账号设置里绑定邮箱，才能收到邮件提醒。",

@@ -179,6 +179,7 @@ async fn ttl_and_urgency_follow_the_category() {
         (NotifyCategory::TurnFinished, "3600", "normal", Some("s2")),
         (NotifyCategory::FollowUp, "3600", "normal", Some("s4")),
         (NotifyCategory::TwinQuestion, "3600", "normal", None),
+        (NotifyCategory::FlowWaiting, "3600", "normal", None),
         (NotifyCategory::Error, "3600", "normal", Some("s3")),
         (NotifyCategory::Security, "3600", "normal", None),
     ] {
@@ -831,6 +832,7 @@ async fn preferences_default_to_the_spec_and_list_all_categories() {
             { "category": "session_idle", "push": false, "email": false },
             { "category": "follow_up", "push": true, "email": false },
             { "category": "twin_question", "push": true, "email": false },
+            { "category": "flow_waiting", "push": true, "email": false },
             { "category": "enroll_requested", "push": true, "email": true },
             { "category": "security", "push": true, "email": true },
         ])
@@ -867,7 +869,7 @@ async fn put_updates_only_the_listed_categories_and_returns_the_full_result() {
     assert_eq!(res.status(), 200);
     let body: Value = res.json().await.unwrap();
     let cats = body["categories"].as_array().unwrap();
-    assert_eq!(cats.len(), 8);
+    assert_eq!(cats.len(), 9);
     let pref = |c: &str| cats.iter().find(|p| p["category"] == c).unwrap().clone();
     assert_eq!(pref("turn_finished"), json!({ "category": "turn_finished", "push": false, "email": false }));
     assert_eq!(pref("session_idle"), json!({ "category": "session_idle", "push": true, "email": false }));
@@ -1185,6 +1187,7 @@ async fn no_email_without_a_bound_address_and_no_email_for_chatty_categories() {
                 anycon_hub::store::NotificationPref { category: NotifyCategory::SessionIdle, push: true, email: true },
                 anycon_hub::store::NotificationPref { category: NotifyCategory::FollowUp, push: true, email: true },
                 anycon_hub::store::NotificationPref { category: NotifyCategory::TwinQuestion, push: true, email: true },
+                anycon_hub::store::NotificationPref { category: NotifyCategory::FlowWaiting, push: true, email: true },
             ],
         )
         .await
@@ -1193,6 +1196,7 @@ async fn no_email_without_a_bound_address_and_no_email_for_chatty_categories() {
     rig.notify_offline(&web, NotifyCategory::SessionIdle, Some("s1")).await;
     rig.notify_offline(&web, NotifyCategory::FollowUp, Some("s1")).await;
     rig.notify_offline(&web, NotifyCategory::TwinQuestion, None).await;
+    rig.notify_offline(&web, NotifyCategory::FlowWaiting, None).await;
     assert!(rig.mailer.sent().is_empty());
 }
 

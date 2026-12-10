@@ -118,6 +118,11 @@ impl Notifier {
         self.fire(category, &format!("todo_{todo_id}"));
     }
 
+    /// 流程运行在等人处理：落点同 `twin_question`（`todo_<todo_id>`），`detail` 为空，流程名、步骤和原因不进明文信封。
+    pub fn flow_waiting(&self, todo_id: &str) {
+        self.todo(NotifyCategory::FlowWaiting, todo_id);
+    }
+
     pub fn forget(&self, session_id: &str) {
         self.last.lock().unwrap().retain(|(sid, _), _| sid != session_id);
     }
@@ -174,6 +179,21 @@ mod tests {
             ]
         );
         assert!(got[..3].iter().all(|b| b.session_id.is_none() && b.detail.is_none()));
+    }
+
+    #[test]
+    fn flow_waiting_uses_the_todo_landing_without_detail() {
+        let d = tempfile::tempdir().unwrap();
+        let config = ConfigStore::with_config(Paths::new(d.path()), Config::default());
+        let n = Notifier::new(config, Clients::new());
+        let rec = Arc::new(Recorder::default());
+        n.set_out(rec.clone());
+        n.flow_waiting("t1");
+        let got = rec.0.lock().unwrap().clone();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].category, NotifyCategory::FlowWaiting);
+        assert_eq!(got[0].session_id.as_deref(), Some("todo_t1"));
+        assert!(got[0].detail.is_none());
     }
 
     #[test]

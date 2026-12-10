@@ -49,7 +49,7 @@ Envelope {
 | `notify` | `{ category: enum, session_id? }` 明文 + 可选密文详情 | 转发 + 按 category 触发 Web Push（收件设备离线时，[ADR-37](decisions.md#adr-37-web-push邮箱验证码登录和邮件通知)；daemon 只发 `category` + `session_id`，`detail` 为空——Transport 是有状态计数器，带外的密文详情会打乱数据流，要等有单独的封装密钥再做） |
 | `control` | hub ↔ 设备的控制消息（见 §8） | hub 自己处理，不转发 |
 
-`notify.category` 是外层**唯一一个有语义的明文字段**（另有一个不透明的 `session_id`），枚举值：`permission_requested` / `turn_finished` / `error` / `session_idle` / `follow_up`（标了「完成后提醒」的会话完成了，标记同时被 daemon 清掉），以及账号内接入的 `enroll_requested` / `security`（[ADR-36](decisions.md#adr-36-账号内接入账号负责路由daemon-负责开门)，这两类没有 `session_id`）。（离线、溢出等由 hub 自己发出的是 `control` 消息，见 §8。）
+`notify.category` 是外层**唯一一个有语义的明文字段**（另有一个不透明的 `session_id`），枚举值：`permission_requested` / `turn_finished` / `error` / `session_idle` / `follow_up`（标了「完成后提醒」的会话完成了，标记同时被 daemon 清掉），`twin_question`（Twin 提了问题）和 `flow_waiting`（流程运行在等人处理；两者都是清单项级通知，`session_id` 为 `todo_<todo_id>`，没有 `detail`），以及账号内接入的 `enroll_requested` / `security`（[ADR-36](decisions.md#adr-36-账号内接入账号负责路由daemon-负责开门)，这两类没有 `session_id`）。（离线、溢出等由 hub 自己发出的是 `control` 消息，见 §8。）
 
 ### 3.1 消息大小
 

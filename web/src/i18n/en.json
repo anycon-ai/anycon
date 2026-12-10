@@ -3480,6 +3480,7 @@
     "test": "Anycon test push",
     "testBody": "Push notifications work on this browser.",
     "twinQuestion": "Twin has a question: {{title}}",
+    "flowWaiting": "A flow is waiting for you",
     "aTodo": "a to-do"
   },
   "notifications": {
@@ -3536,7 +3537,8 @@
         "turn_finished": "A turn finished",
         "session_idle": "A session went idle",
         "follow_up": "A session you asked to be notified about finished",
-        "twin_question": "Your twin has a question"
+        "twin_question": "Your twin has a question",
+        "flow_waiting": "A flow is waiting for you"
       },
       "emailNoSmtp": "This hub is not set up to send email.",
       "emailNoAddress": "Link an email address in Account settings to get alerts by email.",

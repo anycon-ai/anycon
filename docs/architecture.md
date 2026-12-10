@@ -430,12 +430,12 @@ trait AgentHandle {
 
 hub 看不到会话内容，但要能推「agent 在等你审批」。做法：
 
-- daemon 发 `notify` 信封，**外层只带一个类别枚举**：`permission_requested` / `turn_finished` / `error` / `session_idle`，以及账号内接入的 `enroll_requested` / `security`（这两类不带会话 id，§ 5.2.1）
+- daemon 发 `notify` 信封，**外层只带一个类别枚举**：`permission_requested` / `turn_finished` / `error` / `session_idle` / `follow_up` / `twin_question` / `flow_waiting`（后两类是清单项级通知，`session_id` 为 `todo_<todo_id>`，没有 `detail`），以及账号内接入的 `enroll_requested` / `security`（这两类不带会话 id，§ 5.2.1）
 - 详情在内层密文里
 - hub 把类别转成 Web Push；配置了 SMTP 时也可发邮件（后续：Telegram）
 - 用户点开后客户端解密看详情
 
-泄露面是一个类别词，加一个不透明的随机会话 id。
+hub 只看到这个类别词和不透明的会话 id。
 
 ## 9. 离线行为
 

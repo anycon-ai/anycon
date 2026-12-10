@@ -698,7 +698,7 @@ async fn run(app: &App, a: TodoRunArgs) -> Result<u8> {
         }
         return Ok(0);
     }
-    let agent = crate::commands::pick_agent(&conn, a.agent).await?;
+    let agent = crate::commands::pick_agent(&conn, a.agent.as_deref(), a.mode.as_deref()).await?;
     let allow_push = a.allow_push;
     let params = TodoDispatchParams {
         id,

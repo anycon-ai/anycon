@@ -4454,6 +4454,13 @@
     "MirrorLink": {
       "description": "B → 人的客户端，描述项目节点到一个源节点的连接。",
       "properties": {
+        "device_id": {
+          "description": "项目节点 B 在 A 上登记的镜像设备 id。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "fingerprint": {
           "description": "源节点的静态公钥指纹。",
           "type": "string"

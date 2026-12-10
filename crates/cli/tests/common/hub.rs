@@ -38,12 +38,16 @@ impl TestHub {
     }
 
     pub async fn account(&self, td: &TestDaemon, wait: Duration) -> FakeWeb {
+        self.account_with_name(td, wait, "test-node").await
+    }
+
+    pub async fn account_with_name(&self, td: &TestDaemon, wait: Duration, name: &str) -> FakeWeb {
         assert!(eventually(wait, || async { td.ctx.hub_state.get().connected }).await);
         let mut local = td.client("setup");
         let begin: NodePairBeginResult = local.call(td, methods::NODE_PAIR_BEGIN, json!({})).await.unwrap();
         let mut web =
             FakeWeb::connect(&self.url(), None, Some(&self.admin_cookie().await), "Setup", Keypair::generate()).await;
-        web.pair(&begin.code).await;
+        web.pair_named(&begin.code, name).await;
         assert!(eventually(wait, || async { td.ctx.identity.device_token().is_some() }).await);
         web
     }

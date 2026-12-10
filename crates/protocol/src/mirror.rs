@@ -466,6 +466,9 @@ impl std::fmt::Debug for MirrorLinkParams {
 pub struct MirrorLink {
     /// 源节点 A 的设备 id。
     pub node_id: DeviceId,
+    /// 项目节点 B 在 A 上登记的镜像设备 id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<DeviceId>,
     /// 源节点显示名。
     pub name: String,
     /// 源节点的静态公钥指纹。
@@ -503,6 +506,16 @@ mod tests {
     fn wire<T: DeserializeOwned + Serialize>(value: Value) {
         let decoded: T = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+    }
+
+    #[test]
+    fn mirror_link_device_id_is_optional() {
+        let mut link = json!({
+            "node_id":"source","name":"Source","fingerprint":"abc","paired_ms":1,"online":false
+        });
+        wire::<MirrorLink>(link.clone());
+        link["device_id"] = json!("project-mirror");
+        wire::<MirrorLink>(link);
     }
 
     #[test]

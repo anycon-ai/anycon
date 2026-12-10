@@ -745,30 +745,37 @@ pub async fn agents(app: &App, a: AgentsArgs) -> Result<u8> {
         println!("no agents on this node; run `anycon doctor` to see why");
     }
     for ag in &r.agents {
+        // 对端字段不能带终端指令，包括 table_cell 为本机颜色保留的 SGR。
+        let field = |value: &str| {
+            if ag.host.is_some() {
+                visible(value).replace('\n', "\\n")
+            } else {
+                value.to_owned()
+            }
+        };
         let status = format!("{:?}", ag.status).to_lowercase();
         let colored = if ag.status == AgentStatus::Ready { app.out.green(&status) } else { app.out.yellow(&status) };
-        let label = if ag.host.is_some() { table_cell(&ag.label) } else { ag.label.clone() };
         println!(
             "{} ({}) — {}{}",
-            app.out.bold(&ag.id),
-            label,
+            app.out.bold(&field(&ag.id)),
+            field(&ag.label),
             colored,
-            ag.version.as_ref().map(|v| format!(" · {v}")).unwrap_or_default()
+            ag.version.as_ref().map(|v| format!(" · {}", field(v))).unwrap_or_default()
         );
         if let Some(host) = &ag.host {
-            println!("  source: {} ({})", table_cell(&host.name), table_cell(&host.node_id));
+            println!("  source: {} ({})", field(&host.name), field(&host.node_id));
         }
         if let Some(p) = &ag.path {
-            println!("  path:   {p}");
+            println!("  path:   {}", field(p));
         }
         if let Some(i) = &ag.issue {
             if let Some(message) = ag.host.as_ref().and_then(|_| crate::mirror_cmds::issue_message(&i.code)) {
                 println!("  issue:  {message}");
             } else {
-                println!("  issue:  {}: {}", i.code, i.message);
+                println!("  issue:  {}: {}", field(&i.code), field(&i.message));
             }
             if let Some(h) = &i.hint {
-                println!("  hint:   {h}");
+                println!("  hint:   {}", field(h));
             }
         }
         if !ag.models.is_empty() {
@@ -780,12 +787,12 @@ pub async fn agents(app: &App, a: AgentsArgs) -> Result<u8> {
                     .map(|t| {
                         format!(
                             "  thinking: {}{}",
-                            t.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>().join("/"),
-                            t.default.as_ref().map(|d| format!(" (default {d})")).unwrap_or_default()
+                            t.options.iter().map(|o| field(&o.id)).collect::<Vec<_>>().join("/"),
+                            t.default.as_ref().map(|d| format!(" (default {})", field(d))).unwrap_or_default()
                         )
                     })
                     .unwrap_or_default();
-                println!("    {}{}{}", m.id, if m.default { " *" } else { "" }, thinking);
+                println!("    {}{}{}", field(&m.id), if m.default { " *" } else { "" }, thinking);
             }
         }
         if !ag.modes.is_empty() {
@@ -795,7 +802,7 @@ pub async fn agents(app: &App, a: AgentsArgs) -> Result<u8> {
                     .iter()
                     .map(|m| format!(
                         "{}{}{}",
-                        m.id,
+                        field(&m.id),
                         if m.default { "*" } else { "" },
                         if m.risk == ModeRisk::Dangerous { " (dangerous)" } else { "" }
                     ))
@@ -808,7 +815,7 @@ pub async fn agents(app: &App, a: AgentsArgs) -> Result<u8> {
                 "  options: {}",
                 ag.options
                     .iter()
-                    .map(|o| format!("{} ({:?})", o.id, o.kind).to_lowercase())
+                    .map(|o| format!("{} ({:?})", field(&o.id), o.kind).to_lowercase())
                     .collect::<Vec<_>>()
                     .join(", ")
             );
@@ -1119,14 +1126,6 @@ fn parse_options(items: &[String]) -> Result<serde_json::Map<String, Value>> {
     Ok(m)
 }
 
-pub(crate) async fn pick_agent(conn: &Conn, wanted: Option<String>) -> Result<String> {
-    if let Some(a) = wanted {
-        return Ok(a);
-    }
-    let r: AgentListResult = conn.call(methods::AGENT_LIST, json!({})).await?;
-    Ok(pick_ready_agent(&r.agents)?.id.clone())
-}
-
 fn pick_ready_agent(agents: &[AgentInfo]) -> Result<&AgentInfo> {
     let ready: Vec<_> = agents.iter().filter(|a| a.status == AgentStatus::Ready).collect();
     match ready.len() {
@@ -1176,7 +1175,7 @@ fn resolve_mirror_agent<'a>(agents: &'a [AgentInfo], wanted: &str, agent: &str, 
         })
 }
 
-async fn pick_new_agent(conn: &Conn, wanted: Option<&str>, mode: Option<&str>) -> Result<String> {
+pub(crate) async fn pick_agent(conn: &Conn, wanted: Option<&str>, mode: Option<&str>) -> Result<String> {
     let mirror = match wanted {
         Some(id) => {
             let Some((agent, node)) = id.split_once('@') else {
@@ -1226,7 +1225,7 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
     let mut conn = app.conn().await?;
     // 工作位置（ADR-34）：--worktree / --here / --base / --branch；都不给就按节点的 worktree.default
     let choice = crate::worktree_cmds::choose_workspace(&conn, &a).await?;
-    let agent = pick_new_agent(&conn, a.agent.as_deref(), a.mode.as_deref()).await?;
+    let agent = pick_agent(&conn, a.agent.as_deref(), a.mode.as_deref()).await?;
     let settings = SessionSettings {
         model: a.model,
         thinking: a.thinking,

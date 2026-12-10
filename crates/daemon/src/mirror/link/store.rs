@@ -14,6 +14,7 @@ pub(super) fn label(name: &str, fallback: &str) -> String {
 fn entry_view(entry: &NodeEntry) -> MirrorLink {
     MirrorLink {
         node_id: entry.id.clone(),
+        device_id: None,
         name: label(&entry.name, ""),
         fingerprint: hex::decode(&entry.pubkey)
             .ok()
@@ -42,6 +43,7 @@ fn read_row(row: sqlx::sqlite::SqliteRow) -> MirrorLink {
         .and_then(|status| super::status::clean(status, &name));
     MirrorLink {
         node_id: row.get("node_id"),
+        device_id: None,
         name: label(&name, ""),
         fingerprint: row.get("fingerprint"),
         paired_ms: row.get::<i64, _>("paired_ms") as u64,

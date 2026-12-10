@@ -63,6 +63,10 @@ fn storage_error(_: crate::store::StoreError) -> RpcError {
     RpcError::new(ErrorCode::Internal, "mirror link storage error")
 }
 
+fn mirror_device_id(c: &Ctx) -> Option<String> {
+    HubState::load(&c.paths.mirror_dir(), &hub_url(c).unwrap_or_default()).device_id
+}
+
 fn hub_url(c: &Ctx) -> Option<String> {
     c.config.get().hub.url.clone().filter(|url| !url.trim().is_empty())
 }
@@ -279,6 +283,7 @@ impl Links {
             }
         };
         row.online = connection.source.online();
+        row.device_id = mirror_device_id(c);
         c.audit.record(caller, methods::MIRROR_LINK, Some(&row.node_id), json!({})).await;
         c.peers.link_security_event(
             SecurityEventKind::MirrorTargetLinked,
@@ -292,9 +297,11 @@ impl Links {
 
     pub(crate) async fn links(&self, c: &Ctx) -> Result<MirrorLinksResult> {
         let mut links = store::rows(&c.store).await.map_err(storage_error)?;
+        let device_id = mirror_device_id(c);
         let sources = self.sources.lock().unwrap();
         for row in &mut links {
             row.online = sources.get(&row.node_id).is_some_and(|connection| connection.source.online());
+            row.device_id.clone_from(&device_id);
         }
         Ok(MirrorLinksResult { links })
     }
@@ -580,6 +587,24 @@ mod tests {
     };
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn mirror_links_reports_the_project_device_while_offline() {
+        let td = TestDaemon::start().await;
+        let mut state = HubState::load(&td.paths.mirror_dir(), "");
+        state.device_id = Some("project-mirror".into());
+        let source = NodeEntry { id: "source".into(), name: "Source".into(), pubkey: String::new(), paired_at_ms: 0 };
+        state.nodes.push(source.clone());
+        state.save().unwrap();
+        store::save(&td.ctx.store, &source).await.unwrap();
+
+        let links: MirrorLinksResult = td.local_cli_client().call(&td, methods::MIRROR_LINKS, json!({})).await.unwrap();
+        let [link] = links.links.as_slice() else { panic!("expected one offline link") };
+        assert_eq!(link.node_id, source.id);
+        assert_eq!(link.device_id.as_deref(), Some("project-mirror"));
+        assert!(!link.online);
+        td.shutdown().await;
+    }
 
     async fn connected_target(td: &TestDaemon, interval: Duration) -> (TestTransport, TestClient, SessionSummary) {
         let (client, peer) = TestTransport::connected("a");

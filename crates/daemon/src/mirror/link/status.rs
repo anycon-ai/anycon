@@ -7,7 +7,7 @@ use anycon_protocol::MirrorStatus;
 use tokio::sync::{watch, Notify};
 use tokio::time::Instant;
 
-use crate::client::sanitize_label;
+use crate::client::{is_invisible_format, sanitize_label};
 
 pub(super) const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const ACTIVE_STATUS_INTERVAL: Duration = Duration::from_secs(60);
@@ -92,6 +92,7 @@ pub(super) fn clean(mut status: MirrorStatus, fallback: &str) -> Option<MirrorSt
             issue.code = issue.code.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(64).collect();
             issue.message = sanitize_label(&issue.message, 256, "");
         }
+        agent.models.retain(|model| printable_id(&model.id));
         agent.models.truncate(64);
         for model in &mut agent.models {
             model.id.truncate(model.id.floor_char_boundary(128));
@@ -102,9 +103,11 @@ pub(super) fn clean(mut status: MirrorStatus, fallback: &str) -> Option<MirrorSt
                 *tag = sanitize_label(tag, 64, "");
             }
             if let Some(thinking) = &mut model.thinking {
+                thinking.default = thinking.default.take().filter(|id| printable_id(id));
                 if let Some(default) = &mut thinking.default {
                     truncate_chars(default, 64);
                 }
+                thinking.options.retain(|option| printable_id(&option.id));
                 thinking.options.truncate(16);
                 for option in &mut thinking.options {
                     truncate_chars(&mut option.id, 64);
@@ -120,6 +123,12 @@ pub(super) fn clean(mut status: MirrorStatus, fallback: &str) -> Option<MirrorSt
         return None;
     }
     Some(status)
+}
+
+fn printable_id(id: &str) -> bool {
+    use unicode_general_category::{get_general_category, GeneralCategory};
+    id.chars()
+        .all(|c| !c.is_control() && !is_invisible_format(c) && get_general_category(c) != GeneralCategory::Unassigned)
 }
 
 fn clean_text(text: &mut Option<String>, limit: usize) {
@@ -218,6 +227,30 @@ mod tests {
         assert_eq!(option.id, "级".repeat(64));
         assert_eq!(option.label, "高".repeat(64));
         assert_eq!(option.description.as_deref(), Some("description"));
+    }
+
+    #[test]
+    fn mirror_status_discards_nonprintable_identifiers() {
+        for bad in ["\x1b[31mred\x1b[0m", "line\nbreak", "zero\u{200b}width", "\u{2028}", "\u{0378}"] {
+            let mut first = agent("mock");
+            let mut good = ModelInfo { id: "模型".into(), ..model() };
+            good.thinking = Some(ThinkingOptions {
+                default: Some(bad.into()),
+                options: vec![
+                    Choice { id: bad.into(), label: "Bad".into(), description: None },
+                    Choice { id: "高".into(), label: "High".into(), description: None },
+                ],
+            });
+            first.models = vec![ModelInfo { id: bad.into(), ..model() }, good];
+            let cleaned = clean(status(vec![first]), "Source").unwrap();
+            let [model] = cleaned.agents[0].models.as_slice() else {
+                panic!("expected only the printable model for {bad:?}");
+            };
+            assert_eq!(model.id, "模型");
+            let thinking = model.thinking.as_ref().unwrap();
+            assert_eq!(thinking.default, None);
+            assert_eq!(thinking.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["高"]);
+        }
     }
 
     #[test]

@@ -66,27 +66,29 @@ pub async fn mirror(app: &App, cmd: MirrorCmd) -> Result<u8> {
 
 async fn link_code(app: &App, conn: &Conn) -> Result<()> {
     let result: NodeMirrorLinkCodeResult =
-        conn.call(methods::NODE_MIRROR_LINK_CODE, Empty {}).await.map_err(|mut e| {
-            if e.reason.as_deref() == Some("source_off") {
-                e.message = "Sharing agents is disabled here. Run `anycon config set mirror.source true` on the node that has the agent.".into();
-            } else if e.code == "unsupported" {
-                return CliError::offline(format!(
-                    "{}. Connect the node that has the agent to the same hub as the node that has the project, then try again.",
-                    e.message
-                ));
-            }
-            e
-        })?;
+        conn.call(methods::NODE_MIRROR_LINK_CODE, Empty {}).await.map_err(link_code_error)?;
+    let info: NodeInfo = conn.call(methods::NODE_INFO, Empty {}).await?;
     if app.json() {
-        app.out.json_line(&result);
+        app.out.json_line(&json!({ "code": result.code, "expires_ms": result.expires_ms, "node_id": info.node_id }));
     } else {
-        let info: NodeInfo = conn.call(methods::NODE_INFO, Empty {}).await?;
         println!("Mirror link code: {}", app.out.bold(&result.code));
         println!("Valid until {} UTC (10 minutes).", anycon_daemon::util::fmt_utc(result.expires_ms));
         println!("Run this command on the node that has the project.");
         println!("  anycon mirror link {} --peer {}", result.code, info.node_id);
     }
     Ok(())
+}
+
+fn link_code_error(mut error: CliError) -> CliError {
+    if error.reason.as_deref() == Some("source_off") {
+        error.message = "Sharing agents is disabled here. Run `anycon config set mirror.source true` on the node that has the agent.".into();
+    } else if error.code == "unsupported" {
+        return CliError::offline(format!(
+            "{}. Connect the node that has the agent to the same hub as the node that has the project, then try again.",
+            error.message.trim_end().trim_end_matches('.')
+        ));
+    }
+    error
 }
 
 async fn requester_id(conn: &Conn, key: Option<&str>) -> Result<String> {
@@ -222,13 +224,23 @@ async fn link(app: &App, conn: &Conn, code: String, peer: String) -> Result<()> 
         );
         print_agents(&linked, true);
         if linked.status.as_ref().is_some_and(|status| status.enabled && status.agents.is_empty()) {
-            println!(
-                "On the node that has the agent, run `anycon mirror devices` to find this device's ID, then run \
-                 `anycon mirror set-scope --requester <device ID> --agent <id>` to share an agent."
-            );
+            println!("{}", share_agent_hint(linked.device_id.as_deref()));
         }
     }
     Ok(())
+}
+
+fn share_agent_hint(device_id: Option<&str>) -> String {
+    match device_id {
+        Some(id) => format!(
+            "To share an agent, run this command on the node that has the agent.\n  \
+             anycon mirror set-scope --requester {} --agent <id>",
+            table_cell(id)
+        ),
+        None => "On the node that has the agent, run `anycon mirror devices` to find this device's ID, then run \
+                 `anycon mirror set-scope --requester <device ID> --agent <id>` to share an agent."
+            .into(),
+    }
 }
 
 async fn links(conn: &Conn) -> Result<MirrorLinksResult> {
@@ -250,6 +262,9 @@ async fn print_links(app: &App, conn: &Conn) -> Result<()> {
                 table_cell(&linked.node_id),
                 if linked.online { "online" } else { "offline" }
             );
+            if let Some(id) = &linked.device_id {
+                println!("  Mirror device ID: {}", table_cell(id));
+            }
             print_agents(linked, info.mirror_target);
         }
     }
@@ -314,6 +329,27 @@ mod tests {
     use super::*;
     use crate::cli::{Cli, Command};
     use clap::Parser;
+
+    #[test]
+    fn link_code_error_adds_one_period() {
+        for message in ["Hub unavailable", "Hub unavailable."] {
+            let error = link_code_error(CliError::new(1, "unsupported", message));
+            assert_eq!(error.exit, 3);
+            assert!(error.message.starts_with("Hub unavailable. Connect"), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn link_prints_a_scope_command_with_the_registered_device_id() {
+        let hint = share_agent_hint(Some("project-mirror"));
+        assert!(hint.contains("on the node that has the agent"));
+        assert!(hint
+            .lines()
+            .any(|line| line.trim() == "anycon mirror set-scope --requester project-mirror --agent <id>"));
+        let fallback = share_agent_hint(None);
+        assert!(fallback.contains("`anycon mirror devices`"));
+        assert!(fallback.contains("anycon mirror set-scope --requester <device ID> --agent <id>"));
+    }
 
     #[test]
     fn set_scope_serializes_only_fields_the_user_changes() {

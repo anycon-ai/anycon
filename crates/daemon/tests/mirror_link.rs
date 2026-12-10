@@ -298,6 +298,7 @@ async fn link_scope_tools_and_unlink() {
     let before = w.agent_list().await;
     let link = w.link().await;
     assert_eq!(link.node_id, w.node);
+    assert_eq!(link.device_id.as_ref(), Some(&w.device()));
     assert!(!link.fingerprint.is_empty());
     assert!(link.online && link.status.as_ref().unwrap().agents.is_empty());
     assert_eq!(w.links().await, [link]);
@@ -690,6 +691,7 @@ async fn startup_registers_cached_agents_before_the_connection_can_recover() {
     let links = w.links().await;
     assert_eq!(links.len(), 1);
     assert!(!links[0].online);
+    assert_eq!(links[0].device_id.as_ref(), Some(&id));
     assert_eq!(links[0].status.as_ref().unwrap().agents[0].id, "mock");
     assert_eq!(w.device(), id);
     w.wait_agent(Some("host_offline"), "B startup registers the cached agent as offline").await;

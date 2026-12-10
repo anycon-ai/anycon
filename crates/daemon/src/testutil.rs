@@ -2310,13 +2310,22 @@ impl FakeWeb {
     /// 和真正的 joiner 一样：算 `match_id` 发给 hub（短码本身不出本机）、XXpsk3 握手、`PairDone` 之后等 daemon 经配对传输发来的
     /// `pair.ack` 并校验（`peer_id` 是自己的正式 id、`node_id` 是 `PairDone.peer`、指纹是握手得到的公钥的指纹），通过才算配对成功。
     pub async fn pair(&mut self, code: &str) -> (String, [u8; 32]) {
-        let (host_temp, host_pub, mut pair_transport) = self.pair_handshake(code).await;
-        self.pair_finish(host_temp, host_pub, &mut pair_transport).await
+        self.pair_named(code, "test-node").await
+    }
+
+    /// 与 `pair` 相同，校验测试指定的节点名。
+    pub async fn pair_named(&mut self, code: &str, name: &str) -> (String, [u8; 32]) {
+        let (host_temp, host_pub, mut pair_transport) = self.pair_handshake_named(code, name).await;
+        self.pair_finish_named(host_temp, host_pub, &mut pair_transport, name).await
     }
 
     /// joiner 配对的前半段：`PairJoin`、XXpsk3 握手（含第 3 条里的 `ClientInfo`），**不发 `PairConfirm`**。
     /// 返回 (daemon 的临时 id, daemon 静态公钥, 配对用的传输)——测「确认阶段 hub 断线 / 看门狗」用。
     pub async fn pair_handshake(&mut self, code: &str) -> (String, [u8; 32], Transport) {
+        self.pair_handshake_named(code, "test-node").await
+    }
+
+    async fn pair_handshake_named(&mut self, code: &str, name: &str) -> (String, [u8; 32], Transport) {
         // 一次 Argon2id 同时得到 match_id 和 PSK（和真正的 joiner 一样）
         let secrets = derive_pair_secrets(code).unwrap();
         self.send_control(Control::PairJoin { match_id: secrets.match_id.clone() }).await;
@@ -2339,7 +2348,7 @@ impl FakeWeb {
         };
         let node_info: Value =
             serde_json::from_slice(&hs.read(&m2).unwrap()).expect("message 2 carries the node info JSON");
-        assert_eq!(node_info["name"], json!("test-node"));
+        assert_eq!(node_info["name"], json!(name));
         assert_eq!(node_info["version"], json!(env!("CARGO_PKG_VERSION")));
         // 第三条的 payload 带上本设备信息（daemon 据此记名字和类型）
         let info = ClientInfo {
@@ -2363,6 +2372,16 @@ impl FakeWeb {
         host_temp: String,
         host_pub: [u8; 32],
         pair_transport: &mut Transport,
+    ) -> (String, [u8; 32]) {
+        self.pair_finish_named(host_temp, host_pub, pair_transport, "test-node").await
+    }
+
+    async fn pair_finish_named(
+        &mut self,
+        host_temp: String,
+        host_pub: [u8; 32],
+        pair_transport: &mut Transport,
+        name: &str,
     ) -> (String, [u8; 32]) {
         self.send_control(Control::PairConfirm { peer: host_temp.clone() }).await;
         let (peer, device_id, device_token) =
@@ -2399,7 +2418,7 @@ impl FakeWeb {
         assert_eq!(ack.peer_id, self.device_id, "ack names this joiner's permanent id");
         assert_eq!(ack.node_id, peer, "ack names the node's permanent id");
         assert_eq!(ack.fingerprint, fingerprint(&host_pub), "ack carries the fingerprint of the handshake key");
-        assert_eq!(ack.name, "test-node");
+        assert_eq!(ack.name, name);
         assert_eq!(ack.version, env!("CARGO_PKG_VERSION"));
         if let Some(t) = device_token {
             self.token = Some(t);

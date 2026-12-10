@@ -133,6 +133,8 @@ pub enum Command {
     #[command(subcommand)]
     Twin(TwinCmd),
     /// Connect nodes so a project on one node can use agents on another
+    ///
+    /// A mirror device is the record the node that has the agent keeps for the node that has the project.
     #[command(subcommand)]
     Mirror(MirrorCmd),
     /// Run an MCP server on stdio so other agents can look at and drive this node's sessions through MCP tools
@@ -350,11 +352,14 @@ pub struct RuleLsArgs {
 pub struct TodoRunArgs {
     /// To-do id (a prefix is enough)
     pub id: String,
-    /// Agent id (as listed by `anycon agents`); defaults to the only ready agent
+    /// Agent ID from `anycon agents` (defaults to the only ready agent)
+    ///
+    /// For a mirrored agent, use <agent>@<node ID>, <agent>@<unique node name>, or <agent>@<unique node ID prefix>.
     #[arg(long)]
     pub agent: Option<String>,
     #[arg(long)]
     pub model: Option<String>,
+    /// Permission mode from the selected agent's list in `anycon agents` (defaults to that agent's default mode)
     #[arg(long)]
     pub mode: Option<String>,
     /// Project name; defaults to the item's project. When it differs from the item's, the item is moved to it
@@ -1414,10 +1419,10 @@ pub struct MirrorSetScopeArgs {
     /// Allow all models of the shared agents
     #[arg(long)]
     pub all_models: bool,
-    /// Limit how many runs can happen at once
+    /// Maximum number of sessions this device can run at the same time
     #[arg(long, value_name = "N")]
     pub max_runs: Option<u32>,
-    /// Limit how many turns this device can start per day
+    /// Maximum number of messages this device can send per day
     #[arg(long, value_name = "N")]
     pub daily_turns: Option<u32>,
     /// Pause this mirror device's access

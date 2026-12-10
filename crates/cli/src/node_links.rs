@@ -25,7 +25,7 @@ pub(crate) async fn devices(conn: &Conn, kind: DeviceKind) -> Result<Vec<PeerDev
     Ok(result.devices.into_iter().filter(|d| d.kind == kind).collect())
 }
 
-// 完整 ID 优先，其次是唯一的 ID 前缀，最后是唯一的名字。失败时返回候选，空列表表示无匹配。
+// 完整 ID 优先，其次是完全相等的名字，最后是 ID 前缀。失败时返回候选，空列表表示无匹配。
 pub(crate) fn by_id_or_name<'a, T>(
     items: &'a [T],
     key: &str,
@@ -35,15 +35,15 @@ pub(crate) fn by_id_or_name<'a, T>(
     if let Some(item) = items.iter().find(|item| id(item) == key) {
         return Ok(item);
     }
-    let prefixes: Vec<_> = items.iter().filter(|item| !key.is_empty() && id(item).starts_with(key)).collect();
-    if let [item] = prefixes.as_slice() {
-        return Ok(item);
-    }
     let names: Vec<_> = items.iter().filter(|item| name(item) == key).collect();
-    match names.as_slice() {
+    let matches = if names.is_empty() {
+        items.iter().filter(|item| !key.is_empty() && id(item).starts_with(key)).collect()
+    } else {
+        names
+    };
+    match matches.as_slice() {
         [item] => Ok(item),
-        [] => Err(prefixes),
-        _ => Err(names),
+        _ => Err(matches),
     }
 }
 
@@ -90,14 +90,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_full_ids_then_unique_prefixes_and_names() {
-        let items = [("node-123", "shared name"), ("node-234", "shared name"), ("laptop-1", "laptop")];
+    fn resolves_full_ids_then_exact_names_then_prefixes() {
+        let items = [("node-123", "laptop"), ("node-234", "laptop"), ("laptop-1", "node-1"), ("other", "node-123")];
         let pick = |key| by_id_or_name(&items, key, |item| item.0, |item| item.1);
         assert_eq!(pick("node-123"), Ok(&items[0]));
         assert_eq!(pick("node-2"), Ok(&items[1]));
-        assert_eq!(pick("laptop"), Ok(&items[2]));
+        assert_eq!(pick("node-1"), Ok(&items[2]));
         assert_eq!(pick("node-"), Err(vec![&items[0], &items[1]]));
-        assert_eq!(pick("shared name"), Err(vec![&items[0], &items[1]]));
+        assert_eq!(pick("laptop"), Err(vec![&items[0], &items[1]]));
         assert_eq!(pick(""), Err(vec![]));
         assert_eq!(pick("missing"), Err(vec![]));
     }

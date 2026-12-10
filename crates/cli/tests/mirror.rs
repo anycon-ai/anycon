@@ -12,13 +12,16 @@ use anycon_daemon::{
     },
     testutil::{eventually, TestDaemon},
 };
-use anycon_protocol::{methods, AgentListResult, AgentStatus, MirrorLinksResult, TurnDoneReason};
+use anycon_protocol::{
+    methods, AgentListResult, AgentStatus, Choice, MirrorLinksResult, ModelInfo, ThinkingOptions, TurnDoneReason,
+};
 use common::{hub::TestHub, *};
 use serde_json::json;
 use tokio::sync::watch;
 
 const WAIT: Duration = Duration::from_secs(30);
 const SOURCE: &str = "build-host";
+const TARGET: &str = "project-host";
 const CODE: &str = "AAAA-BBBB-CCCC-DDDD";
 
 async fn run(td: &TestDaemon, args: &[&str]) -> Run {
@@ -27,10 +30,24 @@ async fn run(td: &TestDaemon, args: &[&str]) -> Run {
     result
 }
 
+async fn wait_for_cli(td: &TestDaemon, args: &[&str], ready: impl Fn(&Run) -> bool) -> Run {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let result = run(td, args).await;
+            if ready(&result) {
+                return result;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{args:?} did not report the expected state"))
+}
+
 async fn start_source(hub: &TestHub) -> (TestDaemon, watch::Sender<bool>) {
-    let source = TestDaemon::start_mirror_serve_hub(&[("hub.name", "\"build-host\"")], Some(&hub.url())).await;
+    let source = TestDaemon::start_mirror_serve_hub(&[("hub.name", &format!("{SOURCE:?}"))], Some(&hub.url())).await;
     let stop = start_socket(&source);
-    let mut web = hub.account(&source, WAIT).await;
+    let mut web = hub.account_with_name(&source, WAIT, SOURCE).await;
     web.ik().await.unwrap();
     (source, stop)
 }
@@ -44,35 +61,57 @@ fn start_socket(td: &TestDaemon) -> watch::Sender<bool> {
 }
 
 async fn start_target(hub: &TestHub) -> TestDaemon {
-    let target = TestDaemon::start_full(&[("hub.name", "\"project-host\"")], true, Some(&hub.url())).await;
-    let mut web = hub.account(&target, WAIT).await;
+    let target = TestDaemon::start_full(&[("hub.name", &format!("{TARGET:?}"))], true, Some(&hub.url())).await;
+    // 首次状态读取超时后，测试的等待时间内还要能等到兜底读取。
+    target.set_mirror_status_timing(Duration::from_secs(1), Duration::from_secs(5));
+    let mut web = hub.account_with_name(&target, WAIT, TARGET).await;
     web.ik().await.unwrap();
     target
 }
 
-async fn link(source: &TestDaemon, target: &TestDaemon) -> String {
+async fn link(source: &TestDaemon, target: &TestDaemon) -> (String, String) {
     let node = source.ctx.identity.device_id().unwrap();
     let code = run(source, &["mirror", "link-code"]).await;
     let text = code.stdout.lines().find_map(|line| line.strip_prefix("Mirror link code: ")).unwrap();
     assert!(code.stdout.contains("Valid until "));
     assert!(code.stdout.contains(&format!("anycon mirror link {text} --peer {node}")));
     let linked = run(target, &["mirror", "link", text, "--peer", &node]).await;
-    assert!(linked.stdout.contains("Linked build-host. Fingerprint: "), "{}", linked.stdout);
-    assert!(linked.stdout.contains("Agents: none shared"), "{}", linked.stdout);
-    assert!(linked.stdout.contains("`anycon mirror devices`"), "{}", linked.stdout);
-    assert!(linked.stdout.contains("anycon mirror set-scope --requester"), "{}", linked.stdout);
-    node
+    assert!(linked.stdout.contains(&format!("Linked {SOURCE}. Fingerprint: ")), "{}", linked.stdout);
+    let links = wait_for_cli(target, &["mirror", "links", "--json"], |result| {
+        result.json()["links"].as_array().unwrap().iter().any(|row| row["node_id"] == node && row["status"].is_object())
+    })
+    .await
+    .json();
+    let row = links["links"].as_array().unwrap().iter().find(|row| row["node_id"] == node).unwrap();
+    assert_eq!(row["status"]["enabled"], true);
+    assert_eq!(row["status"]["agents"], json!([]));
+    let device = row["device_id"].as_str().unwrap();
+    if linked.stdout.contains("Agent sharing status unavailable") {
+        let links = run(target, &["mirror", "links"]).await;
+        assert!(links.stdout.contains("Agents: none shared"), "{}", links.stdout);
+    } else {
+        assert!(linked.stdout.contains("Agents: none shared"), "{}", linked.stdout);
+        assert!(linked.stdout.contains("on the node that has the agent"), "{}", linked.stdout);
+        assert!(
+            linked.stdout.contains(&format!("anycon mirror set-scope --requester {device} --agent <id>")),
+            "{}",
+            linked.stdout
+        );
+    }
+    (node, device.to_owned())
 }
 
-async fn share_mock(source: &TestDaemon, target: &TestDaemon, node: &str) -> String {
-    let devices = run(source, &["mirror", "devices", "--json"]).await.json();
-    let device = devices["devices"][0]["device_id"].as_str().unwrap();
+async fn share_mock(source: &TestDaemon, target: &TestDaemon, node: &str, device: &str) {
+    let devices =
+        wait_for_cli(source, &["mirror", "devices", "--json"], |result| result.json()["devices"][0]["online"] == true)
+            .await
+            .json();
     assert_eq!(devices["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(devices["devices"][0]["device_id"], device);
     assert_eq!(devices["devices"][0]["agent_count"], 0);
     assert_eq!(devices["devices"][0]["paused"], false);
-    assert_eq!(devices["devices"][0]["online"], true);
     let text = run(source, &["mirror", "devices"]).await;
-    assert!(text.stdout.contains(device) && text.stdout.contains("project-host's mirror"), "{}", text.stdout);
+    assert!(text.stdout.contains(device) && text.stdout.contains(&format!("{TARGET}'s mirror")), "{}", text.stdout);
     let scope = run(source, &["mirror", "set-scope", "--requester", device, "--agent", "mock"]).await;
     assert!(scope.stdout.contains("Agents: mock"));
     let agent = format!("mock@{node}");
@@ -85,7 +124,6 @@ async fn share_mock(source: &TestDaemon, target: &TestDaemon, node: &str) -> Str
         .await,
         "the project node registers the shared agent"
     );
-    device.to_owned()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -99,6 +137,7 @@ async fn mirror_session_writes_on_the_project_node() {
     // 节点 ID 不匹配时，项目节点不应保留连接。
     let code = run(&source, &["mirror", "link-code", "--json"]).await.json();
     assert!(code["expires_ms"].as_u64().is_some());
+    assert_eq!(code["node_id"], id);
     let wrong = anycon(
         &target.paths.home,
         &["mirror", "link", code["code"].as_str().unwrap(), "--peer", "wrong-node"],
@@ -111,16 +150,18 @@ async fn mirror_session_writes_on_the_project_node() {
     let empty = run(&target, &["mirror", "links"]).await;
     assert!(empty.stdout.contains("No linked nodes"));
 
-    let node = link(&source, &target).await;
+    let (node, device) = link(&source, &target).await;
     assert_eq!(node, id);
-    let device = share_mock(&source, &target, &node).await;
+    share_mock(&source, &target, &node, &device).await;
     let agent = format!("mock@{node}");
     let links = run(&target, &["mirror", "links"]).await;
     assert!(links.stdout.contains(SOURCE) && links.stdout.contains("online"), "{}", links.stdout);
     assert!(links.stdout.contains(&agent) && links.stdout.contains("(available)"), "{}", links.stdout);
+    assert!(links.stdout.contains(&format!("Mirror device ID: {device}")), "{}", links.stdout);
     let links: MirrorLinksResult =
         serde_json::from_value(run(&target, &["mirror", "links", "--json"]).await.json()).unwrap();
     assert_eq!(links.links[0].node_id, node);
+    assert_eq!(links.links[0].device_id.as_deref(), Some(device.as_str()));
     assert!(!links.links[0].status.as_ref().unwrap().paused);
     let agents = run(&target, &["agents"]).await;
     assert!(agents.stdout.contains(&agent) && agents.stdout.contains(&format!("· {SOURCE}")), "{}", agents.stdout);
@@ -178,7 +219,10 @@ async fn mirror_session_writes_on_the_project_node() {
         .await
     );
     assert!(run(&target, &["agents"]).await.stdout.contains("The node that has the agent paused this connection."));
-    assert!(run(&target, &["mirror", "links"]).await.stdout.contains("Paused by the node that has the agent: yes"));
+    wait_for_cli(&target, &["mirror", "links"], |result| {
+        result.stdout.contains("Paused by the node that has the agent: yes")
+    })
+    .await;
 
     let unlinked = run(&target, &["mirror", "unlink", &node[..8]]).await;
     assert!(unlinked.stdout.contains("anycon revoke"), "{}", unlinked.stdout);
@@ -194,10 +238,11 @@ async fn equal_node_names_require_an_id_or_unique_prefix() {
     let (first, _first_socket) = start_source(&hub).await;
     let (second, _second_socket) = start_source(&hub).await;
     let target = start_target(&hub).await;
-    let one = link(&first, &target).await;
-    share_mock(&first, &target, &one).await;
-    let two = link(&second, &target).await;
-    share_mock(&second, &target, &two).await;
+    let (one, device) = link(&first, &target).await;
+    share_mock(&first, &target, &one, &device).await;
+    let (two, same_device) = link(&second, &target).await;
+    assert_eq!(same_device, device);
+    share_mock(&second, &target, &two, &device).await;
 
     for args in [&["mirror", "unlink", SOURCE][..], &["new", "--agent", "mock@build-host", "hello"]] {
         let error = anycon(&target.paths.home, args, None, &[]).await;
@@ -304,6 +349,13 @@ async fn scope_updates_only_selected_fields_and_resolves_requesters() {
             assert!(error.stderr.contains("mirror-123") && error.stderr.contains("mirror-234"), "{}", error.stderr);
         }
     }
+    // 第二台设备的名字恰好是第一台的 ID 前缀。
+    let _named = td.mirror_device_client("named-device", "mirror-1").await;
+    run(&td, &["mirror", "set-scope", "--requester", "mirror-1", "--agent", "mock"]).await;
+    let named = run(&td, &["mirror", "scope", "--requester", "named-device", "--json"]).await.json();
+    assert_eq!(named["scope"]["agents"], json!(["mock"]));
+    let prefixed = run(&td, &["mirror", "scope", "--requester", "mirror-123", "--json"]).await.json();
+    assert_eq!(prefixed["scope"]["agents"], json!([]));
     let read = anycon(&td.paths.home, &["mirror", "links", "--json"], None, &env).await;
     assert_eq!(read.code, 0, "{}", read.stderr);
     assert_eq!(read.json()["links"], json!([]));
@@ -346,6 +398,64 @@ async fn new_resolves_mirror_agents_and_uses_their_modes_over_the_local_socket()
 }
 
 #[tokio::test]
+async fn agents_escapes_mirrored_model_and_thinking_identifiers() {
+    let source = FakeSource::new("fake");
+    source.agents.lock().unwrap()[0].models = vec![ModelInfo {
+        id: "\x1b[31mmodel\x1b[0m".into(),
+        label: "Model".into(),
+        description: None,
+        default: true,
+        thinking: Some(ThinkingOptions {
+            default: Some("high\r".into()),
+            options: vec![Choice { id: "high\n\x07".into(), label: "High".into(), description: None }],
+        }),
+        tags: vec![],
+    }];
+    let td = TestDaemon::start_mirror(source).await;
+    let _socket = start_socket(&td);
+    let agents = run(&td, &["agents"]).await;
+    assert!(
+        agents
+            .stdout
+            .lines()
+            .any(|line| line.contains(r"\x1b[31mmodel\x1b[0m *  thinking: high\n\x07 (default high\r)")),
+        "{}",
+        agents.stdout
+    );
+    assert!(!agents.stdout.chars().any(|c| c.is_control() && c != '\n'));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn todo_run_resolves_mirror_agents_and_validates_their_modes() {
+    let source = FakeSource::new("fake");
+    source.script(vec![done(TurnDoneReason::Completed)]);
+    let td = TestDaemon::start_mirror(source).await;
+    let _socket = start_socket(&td);
+    std::fs::create_dir_all(td.workspace.join("project")).unwrap();
+    let todo = run(&td, &["todo", "add", "Use the mirrored agent", "--project", "project", "--json"]).await.json();
+    let id = todo["id"].as_str().unwrap();
+    let invalid = anycon(
+        &td.paths.home,
+        &["todo", "run", id, "--agent", "fake@Source", "--allow-push", "--local", "--mode", "unknown"],
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(invalid.code, 2, "{}", invalid.stderr);
+    assert!(invalid.stderr.contains("default, accept_edits, bypass"), "{}", invalid.stderr);
+    let result = run(
+        &td,
+        &["todo", "run", id, "--agent", "fake@sou", "--allow-push", "--local", "--mode", "accept_edits", "--json"],
+    )
+    .await
+    .json();
+    assert_eq!(result["session"]["agent"], "fake@source");
+    assert_eq!(result["session"]["settings"]["mode"], "accept_edits");
+    td.shutdown().await;
+}
+
+#[tokio::test]
 async fn disabled_switches_and_hub_errors_explain_how_to_connect() {
     let td = TestDaemon::start_with(&[], true).await;
     let code = anycon(&td.paths.home, &["mirror", "link-code"], None, &[]).await;
@@ -379,12 +489,17 @@ async fn cli_help_conflicts_and_agent_guard_work_without_a_daemon() {
     let home = tempfile::tempdir().unwrap();
     let help = anycon(home.path(), &["mirror", "--help"], None, &[]).await;
     assert_eq!(help.code, 0, "{}", help.stderr);
+    assert!(help.stdout.contains("A mirror device is the record the node that has the agent keeps"), "{}", help.stdout);
     for name in ["link-code", "scope", "set-scope", "devices", "link", "links", "unlink"] {
         assert!(help.stdout.lines().any(|line| line.trim_start().starts_with(&format!("{name} "))), "{}", help.stdout);
     }
     let help = anycon(home.path(), &["mirror", "set-scope", "--help"], None, &[]).await;
     assert!(help.stdout.contains("A new mirror device starts with no agents shared. Use --agent"), "{}", help.stdout);
+    assert!(help.stdout.contains("Maximum number of sessions this device can run at the same time"), "{}", help.stdout);
+    assert!(help.stdout.contains("Maximum number of messages this device can send per day"), "{}", help.stdout);
     let help = anycon(home.path(), &["new", "--help"], None, &[]).await;
+    assert!(help.stdout.contains("<agent>@<unique node name>") && help.stdout.contains("Permission mode"));
+    let help = anycon(home.path(), &["todo", "run", "--help"], None, &[]).await;
     assert!(help.stdout.contains("<agent>@<unique node name>") && help.stdout.contains("Permission mode"));
     let completions = anycon(home.path(), &["completions", "zsh"], None, &[]).await;
     assert_eq!(completions.code, 0, "{}", completions.stderr);

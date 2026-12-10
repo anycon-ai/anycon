@@ -2484,6 +2484,10 @@ export interface MirrorEventNotice {
  */
 export interface MirrorLink {
   /**
+   * 项目节点 B 在 A 上登记的镜像设备 id。
+   */
+  device_id?: string | null;
+  /**
    * 源节点的静态公钥指纹。
    */
   fingerprint: string;

@@ -102,6 +102,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 
 - 会话页占满屏幕，头部只留菜单、标题、状态 chip、「ⓘ」
 - 输入区固定底部，`100dvh` + `env(safe-area-inset-bottom)`，键盘弹起时输入框跟随（iOS 本来如此；Android Chrome 靠 viewport 的 `interactive-widget=resizes-content` 让布局视口随键盘缩小）
+- 会话页「聊天」视图的输入框平时收成右下角 56px 的圆形「＋」浮动按钮，点了在原地展开成输入框，发送之后、或草稿为空时点到外面就收回去（[ADR-81](../decisions.md#adr-81-手机会话页的输入框平时收成右下角的浮动按钮)，细节见 § 4.6「输入区」）。新建会话页和其他页面的输入框不收
 - 左右的安全区（`env(safe-area-inset-left / right)`，横屏 iPhone 的刘海和圆角）由外壳整体让出来，页面和左栏都不会伸到刘海下面
 - 选项（模型 / 思考 / 权限；新建会话还有项目、工作位置、agent）收进输入框里左侧一个「⚙」按钮，点开底部弹层
 - 待审批请求在会话页里以底部横幅出现，不遮消息；在节点首页等页面上同样有一条横幅，「查看」直达那个会话。「待处理」页里每条请求在行内展开（[§ 4.11](#411-待处理-inbox)）
@@ -350,6 +351,14 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 - 已归档的会话：输入区（连同选项栏）换成一条「已归档 · 取消归档后才能发送消息」+「取消归档」按钮（`session-archived-bar` / `session-unarchive`），点了调 `session.unarchive`，成功后输入框回来；取消归档失败（`git_failed`）时说明「没能恢复会话的 worktree，会话仍是归档状态」。`send` 被 `invalid` / `archived` 拒绝时（别的设备刚归档），失败气泡和 toast 显示同一句说明，本地立刻把会话标成已归档，消息留着不丢；已归档会话的错误块不给「重试这一轮」
 - 附件（ADR-35、ADR-44，见下面「附件」）：「＋」菜单选文件、粘贴、拖进输入区。节点 `capabilities.blobs` 为真，并且节点带 `capabilities.file_attachments`（任何 agent 都行，agent 不原生收的附件由 daemon 落到会话的工作目录）或者 agent 点名了至少一种图片，才显示；旧 daemon（没有 `file_attachments`）上保持只收图片
 - 选项行（输入框下面）：左边权限模式和「更多」（其余 agent 特定选项），右边模型和思考等级，都是下拉（§ 5）；窄屏收进「⚙」底部弹层
+- **手机上平时收起**（[ADR-81](../decisions.md#adr-81-手机会话页的输入框平时收成右下角的浮动按钮)，「手机」的定义同上面「复制 Markdown」那一条）：
+  - 收起时是右下角的圆形浮动按钮（`composer-fab`，56px，强调色底、白色「＋」，带阴影，就在展开后输入框的右下角：离右边 16px、离底边 24px 加安全区；可访问名称「写消息」，`aria-expanded`）。收起的输入区不占布局高度，消息列表底部多留出按钮的高度
+  - 点了在原地展开：圆形从右下角放大成整宽的输入框（位置、尺寸、圆角一起过渡，约 200ms ease-out），「＋」淡出、输入框内容淡入；`prefers-reduced-motion` 时直接切换。textarea 在这次点击的同步调用里聚焦（iOS 只有这样才弹键盘）：输入框收起时仍挂在 DOM 里（`display: none`），点击时先同步提交展开（`flushSync`）再聚焦，不等动画
+  - 发送之后收回按钮并收起键盘。草稿为空、没有附件、「＋」菜单和「⚙」弹层都没开时，点到输入区外面（菜单、对话框、弹层里不算），或者不是点出来的失焦（iOS 键盘的「完成」、Tab 出去；切到别的应用不算），也收回。收回是展开动画的反向；有草稿就一直展开
+  - 进入会话页：草稿为空就收起；有草稿就展开，但不自动聚焦。设 `focusToken` 的入口（回退时把原消息填回输入框等）展开并聚焦
+  - 运行中也只有「＋」：要停止先展开，用输入框里的「停止」
+  - 后台任务 chip、「完成后提醒」条收起时照样显示，浮在按钮左边（带底色和阴影）；「↓」浮标挪到按钮那一行上面；审批横幅不变
+  - 已归档（「已归档」条）、「改动」视图、新建会话页不受影响
 
 #### 附件（ADR-35、ADR-44）
 
@@ -360,7 +369,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 - **上传**：选中就开始传（`blob.put_begin` → 每块 512 KiB 的 `blob.put_chunk` → `blob.put_end`；同一节点同时只有 1 张在上传、2 块在途，其余排队（规整可以提前做最多 2 张）——同一设备到 daemon 是一条有序的传输，这样「允许」「停止」最多排在约 1.4 MB 后面；daemon 每台设备同时也只收 8 个进行中的上传），输入框里一排附件（`composer-attachment`，`data-state` = `uploading` / `ready` / `error`，`data-kind` = `image` / `file`）：图片是 64 px 缩略图，点开看大图（和消息里的图同一个对话框）；文件是带图标、名字和大小的文件条，点了没有动作。上传中显示进度，失败的可以点重试（超过节点的 `sessions.max_attachment_bytes` 时显示「文件超过了这个节点允许的大小」），每个右上角有移除（移除时 `blob.discard`）。一条消息最多 10 个。有附件在上传时发送按钮禁用；上传完了，只有附件没有文字也能发
 - **发送**：`session.send` / `session.create` 带 `attachments`；「未发送」的消息连同附件引用一起留在本地，重发照常（daemon 已回收的附件会得到 `not_found` / `blob`，「编辑」时从本地缓存重传）。新建会话失败后重发沿用第一次的 `message_id`（超时但其实建好了时 daemon 返回那个会话）。草稿里的附件引用随草稿持久化，刷新后用 `blob.get { max_bytes: 1 }` 探一下，已被回收的从缓存重传（缓存没有就提示并去掉）。节点带 `file_attachments` 时换 agent 不影响已添加的附件（agent 不原生收的由 daemon 落到工作目录）；旧 daemon 上换到不收某些附件的 agent 时，那些附件留在输入区、变暗（`data-unsupported`），发送时不带；新建表单里会提示（全都不收 / 有一部分不收各一句）。agent 不原生收的附件，daemon 在开 turn 时复制到会话工作目录的 `.anycon/attachments/<会话 id>/` 并把路径写进发给 agent 的文字，消息流里仍是用户发的原文；复制失败这一轮以 `attachment_failed` 错误结束（消息仍在历史里，处理好原因后重发），见 [daemon.md § 7.10](daemon.md#710-附件adr-35adr-44)
 - **文件的显示和下载**：四种图片之外的附件（包括 `image/svg+xml`、`text/html`）**永远不内联显示**：消息里是文件条（按钮，无障碍名「下载 <名字>」），滚动时不拉，点了才按「缓存 → `blob.get` 分段拉 → 写缓存」取到内容，用 `application/octet-stream` 的 `Blob` 加 `<a download>` 保存（文件名是记录的名字去掉不安全的字符），下载中显示转圈，失败显示「下载失败，点击重试」。`useBlobUrl` 对非图片的 mime 一律不建 `blob:` URL——附件里的 HTML / SVG 没有机会在 Web UI 的源里渲染或执行
-- **显示**：自己刚传的图直接用本地数据（同时写进 IndexedDB 的 `blobs` 缓存，键是 `blob_id`）；历史里的图先查缓存，没有再懒加载（`blob.get` 分段拉、同一节点同时最多 2 张），拉完写缓存，用 `blob:` URL 显示（CSP 已允许 `img-src blob:`）。点开是一个对话框看大图，带文件名、尺寸和下载
+- **显示**：自己刚传的图直接用本地数据（同时写进 IndexedDB 的 `blobs` 缓存，键是 `blob_id`）；历史里的图先查缓存，没有再懒加载（`blob.get` 分段拉、同一节点同时最多 2 张），拉完写缓存，用 `blob:` URL 显示（CSP 已允许 `img-src blob:`）。点开是一个对话框看大图，带文件名、尺寸和下载；关闭用右上角的按钮、Esc，手机上也可以向下滑（跟手往下移、遮罩变淡；滑够 96 px 或快速一甩就关，不够就弹回去；双指缩放和页面已放大时不算滑动）
 - 导出 Markdown 时图片写成 `[图片：<文件名>]`（en：`[image: <name>]`），其它附件写成 `[文件：<文件名>]`（en：`[file: <name>]`）
 
 #### 分支 chip（ADR-34）

@@ -1560,6 +1560,7 @@
   },
   "composer": {
     "label": "Message",
+    "open": "Write a message",
     "placeholder": "Message the agent…",
     "placeholderProject": "What should the agent do in {{project}}?",
     "placeholderScratch": "Describe a task to start a temporary session…",

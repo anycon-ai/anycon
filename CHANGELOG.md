@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- Web on phones (ADR-81): in a session's chat view the composer folds into a round "+" button in the bottom-right corner while the draft is empty, so more of the conversation fits on screen. Tapping it grows the button into the full composer and opens the keyboard. The composer folds back after you send, or when you tap outside it with nothing typed. A draft with text or attachments keeps it open. To stop a running turn, open the composer first. The background-task chip and the follow-up bar stay visible next to the button.
 - Web: a to-do's history now lists the newest event first, and new events appear at the top. The "Earlier" button is gone: older events load by themselves when you scroll to the end of the list.
 - Web on phones (no hover, and narrower than 768px or shorter than 480px, so landscape phones count too): the per-reply "Copy Markdown" button and the "Add to to-dos" button that appeared after selecting text are no longer shown. The copy button sat on top of the reply's first line, and the selection button could be covered by the system's Copy / Look Up menu. The copy button at the end of each finished turn and the system menu still cover copying; to add a quote to the to-dos on a phone, copy it and use the to-dos "+" button. Touch screens 768px and wider (most tablets) and narrow desktop windows keep both buttons; small tablets narrower than 768px, such as an iPad mini in portrait or an iPad in split view, are treated as phones.
 - The composer's "More" popover now tags each option that differs from the agent's default with "Changed", matching the count on the trigger. A switch that is on by default (such as Claude Code's File checkpoints) looks the same as the others when it is turned off, so the count could not be traced to an option before.
@@ -24,6 +25,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - Twin links: a node that was never paired with a device no longer hands out a Twin link code that can only fail with `node_mismatch`. `node.twin_link_code` answers `invalid` with `data.reason = "not_paired"` (after the existing `accept_links_off` and hub checks), and `anycon twin link-code` and the Web UI say to pair the node first. Mirror link codes follow the same rule.
+- Web: deleting a session no longer pulls you back to the project page if you moved on before the delete finished. Deleting can take a few seconds when it also removes the worktree or branch, and the page used to switch to the project page when it was done, even if you were already working in another session. It now goes back to the project page only if you are still on the deleted session.
 
 ## [0.5.3] - 2026-12-06
 

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
-import { AlertTriangle, Bot, Check, ChevronRight, CircleDashed, Clock, Copy, GitFork, Image as ImageIcon, ListChecks, Loader2, Pencil, RefreshCw, RotateCw, Trash2, Undo2 } from 'lucide-react'
+import { AlertTriangle, Bot, Check, ChevronRight, CircleDashed, Clock, Copy, Image as ImageIcon, ListChecks, Loader2, Pencil, RefreshCw, RotateCw, Trash2, Undo2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ToolResultDetail } from '@/protocol'
 import { Markdown } from '@/components/Markdown'
@@ -22,6 +22,7 @@ import { MessageAttachments } from '@/features/attachments/ui/MessageAttachments
 import type { AssistantBlock, ErrorBlock, GitSystemBlock, PlanBlock, SystemBlock, ThinkingBlock, ToolBlock, TurnDoneBlock, UserBlock } from '../reducer'
 import { countCalls, subagentState, type ToolTree } from '../subagents'
 import { diffStats, splitLines, syntheticDiff, toolCommand, toolDescription, toolFileChanges, toolLabel, toolOutputText, toolPath, toolQuery, toolUrl } from '../text'
+import { ForkIcon } from './ForkIcon'
 import { useSessionLocalFiles } from './localFilesContext'
 import { ToolImage } from './ToolImage'
 import { useToolFiles } from './toolFilesContext'
@@ -629,7 +630,7 @@ export function TurnUsage({ block, copyText, finish, fork }: { block: TurnDoneBl
         // 复制和分叉挨在一起：都是对这一轮做的事
         <span className="-ml-1.5 flex shrink-0 items-center">
           {copyText ? <CopyButton text={copyText} label={t('message.copyTurn')} iconOnly className="p-1.5" testId="turn-copy" /> : null}
-          {fork ? <IconAction action={fork} label={t('fork.fromHere')} icon={<GitFork className="size-3.5" aria-hidden />} testId="turn-fork" /> : null}
+          {fork ? <IconAction action={fork} label={t('fork.fromHere')} icon={<ForkIcon className="size-3.5" />} testId="turn-fork" /> : null}
         </span>
       ) : null}
       {check ? <FinishCheck animate={finish === 'animate'} /> : null}

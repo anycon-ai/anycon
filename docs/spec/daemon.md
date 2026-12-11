@@ -3261,7 +3261,22 @@ opencode acp --pure
 - **有 agent 的节点不记失败的原因**：被镜像的 agent 拉起或运行失败时，发给项目节点的是固定的说明（不带路径，这是对的），但本机日志里也没有任何记录，事后查不出原因。已改：有 agent 的节点在本机日志里记一条 `warn`（运行 id、agent、阶段、错误的种类、退出码；不记错误原文、agent 的输出和会话内容），同一次进程里同一种失败只记一次，拉起失败一小时内只记一次；anycon 自己关掉的进程不算失败。三种 agent 拉起前的检查不通过时，同样记下是哪一项。
 - 权限卡片上的按钮文字（「Allow」「Allow Edit for this session」「Deny」）在中文界面里是英文：它们来自 adapter 给的选项名，本机的 Claude Code 会话也一样，不是镜像特有的。
 
+**Windows 当项目节点**（2026-12-10，`d66bf9df` 加上下面那处修复）：hub 和有 agent 的节点在 macOS 上；项目节点是 Windows 11（build 26300，AMD64），只有 Windows PowerShell 5.1（没有 pwsh）、.NET 10 SDK，项目是 `dotnet new console` 生成的，`Program.cs` 是 CRLF 加 UTF-8 BOM。两台机器在同一个局域网里，项目节点经局域网连 Mac 上的 hub。
+
+| 做了什么 | 结果 |
+|---|---|
+| Mac 上 `link-code`，Windows 上 `anycon mirror link`，Mac 上 `set-scope --agent claude-code --agent codex` | Windows 上出现两个镜像 agent，都可用 |
+| Windows 上 `anycon new --agent claude-code@mac-agents --mode bypass`：改 `Program.cs`，`dotnet build`、`dotnet run`，再跑一条 PowerShell 命令 | 都在 Windows 上执行：shell 是 Windows PowerShell 5.1，`dotnet` 的中文输出完整（控制台编码设成了 UTF-8），程序打印的是 Windows 的机器名和系统；`Write` 整个重写之后 BOM 和 CRLF 都保留（4 个 CRLF，没有单独的 LF） |
+| Web：在 Windows 的项目上开会话（每次询问），要求用 `Edit` 加一行，批准卡片 | 卡片上是 Windows 的路径和改动；批准后 `Edit` 执行，文件仍是 BOM 加 CRLF（5 个 CRLF，没有单独的 LF）；`dotnet run` 输出 Windows 那台机器的 20 个逻辑处理器；审计里每次执行带批准的设备 |
+| 不用工具的会话，让模型复述环境说明 | 系统一行是 `Microsoft Windows [版本 10.0.26300.10248]`，shell 是 Windows PowerShell 5.1；模型把 Mac 上 CLI 自己的环境说明当成本机的、不用于项目 |
+
+这次跑出来的：
+
+- **每次在 Windows 项目节点上拉起镜像会话，项目的工作目录里都多出一个空的 `.exe` 目录，环境说明里也没有 Windows 的版本**。原因是版本探测执行的是 `%SystemRoot%\System32/cmd.exe /d /c ver`：cmd.exe 在自己的整条命令行里找开关，路径里的 `/cmd.exe` 被读成 `/c`，接着执行了 `md.exe" /d /c ver`。已修：路径按段拼，不带 `/`；加了只在 Windows 上跑的测试，在这台机器上跑过。
+- **有 agent 的节点按名额、额度、范围拒绝时，项目节点给用户的是 `agent protocol error: no_capacity` 这样的内部码**。实际碰到的情形：缺省的同时运行上限是 2，空闲的会话也占着名额，开第三个会话就被拒。要改成人话并说明怎么办。
+- 这台机器 PowerShell 的执行策略是 Restricted：npm 装的 `.ps1` 垫片（`npm.ps1`、`claude.ps1`）跑不了。工作区的 `Shell` 用 `-Command`，不受影响；模型在 `Shell` 里跑 `npm …` 时会碰到，要改用 `npm.cmd`。
+- 这台机器上装的 agent 版本（Claude Code 2.1.316、Codex 0.173、OpenCode 1.1.53）都不在能被镜像的版本里，所以它当有 agent 的一侧没有测。
+
 **还要做的**：
 
-1. 在一台真的 Windows 节点上当项目节点跑一次完整的镜像会话（执行器的测试在 Windows 的 CI 上是过的）。
-2. Claude Code 和 Codex 在 Linux 上、三种 agent 在 Windows 上当有 agent 的一侧。主要的用法是 agent 在一台机器上（比如 Mac），项目和工具链在另一台没装 agent 的机器上，所以这一项排在后面。
+1. Claude Code 和 Codex 在 Linux 上、三种 agent 在 Windows 上当有 agent 的一侧（Windows 上要先把 agent 升到能被镜像的版本）。主要的用法是 agent 在一台机器上（比如 Mac），项目和工具链在另一台没装 agent 的机器上，所以这一项排在后面。

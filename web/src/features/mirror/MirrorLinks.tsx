@@ -9,10 +9,10 @@ import { cleanHintText } from '@/lib/hint'
 import { useNodeParam } from '@/lib/nav'
 import { useNodes, type NodeEntry } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
-import { Dot, Spinner } from '@/ui/Misc'
+import { Dot, Spinner, Switch } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { mirrorAgentProblem } from './agent'
-import { addMirrorLink, describeMirrorLinkError, listMirrorLinks, mirrorCandidateBlock, unlinkMirror, useMirrorLinksTick } from './links'
+import { addMirrorLink, describeMirrorLinkError, describeMirrorTrustError, listMirrorLinks, mirrorCandidateBlock, setMirrorTrust, unlinkMirror, useMirrorLinksTick } from './links'
 
 export function MirrorLinks({ node }: { node: NodeEntry }) {
   const { t } = useTranslation()
@@ -63,7 +63,7 @@ export function MirrorLinks({ node }: { node: NodeEntry }) {
       {links?.length === 0 ? <p className="text-sm text-fg-muted">{t('mirror.none')}</p> : null}
       {added ? <LinkAdded link={links?.find((link) => link.node_id === added.node_id) ?? added} /> : null}
       <ul className="space-y-2">
-        {(links ?? []).map((link) => <LinkRow key={link.node_id} link={link} offline={!online} enabled={enabled} onRemove={() => setRemoving(link)} />)}
+        {(links ?? []).map((link) => <LinkRow key={link.node_id} nodeId={node.id} link={link} offline={!online} enabled={enabled} onRemove={() => setRemoving(link)} onTrustChanged={(changed) => { setLinks((current) => current?.map((item) => item.node_id === changed.node_id ? changed : item) ?? null); refresh() }} onTrustFailed={refresh} />)}
       </ul>
       {adding ? (
         <AddDialog
@@ -91,7 +91,7 @@ export function MirrorLinks({ node }: { node: NodeEntry }) {
   )
 }
 
-function LinkRow({ link, offline, enabled, onRemove }: { link: MirrorLink; offline: boolean; enabled: boolean; onRemove: () => void }) {
+function LinkRow({ nodeId, link, offline, enabled, onRemove, onTrustChanged, onTrustFailed }: { nodeId: string; link: MirrorLink; offline: boolean; enabled: boolean; onRemove: () => void; onTrustChanged: (link: MirrorLink) => void; onTrustFailed: () => void }) {
   const { t } = useTranslation()
   const status = link.status
   const online = !offline && link.online
@@ -123,7 +123,69 @@ function LinkRow({ link, offline, enabled, onRemove }: { link: MirrorLink; offli
           })}
         </ul>
       )}
+      <TrustControl nodeId={nodeId} link={link} offline={offline} enabled={enabled} onChanged={onTrustChanged} onFailed={onTrustFailed} />
     </li>
+  )
+}
+
+/** 「信任这个节点的审查器」：打开走主人确认（节点口令），关掉直接生效。 */
+function TrustControl({ nodeId, link, offline, enabled, onChanged, onFailed }: { nodeId: string; link: MirrorLink; offline: boolean; enabled: boolean; onChanged: (link: MirrorLink) => void; onFailed: () => void }) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [failure, setFailure] = useState<OwnerFailure | null>(null)
+  const submitting = useRef(false)
+  const name = cleanHintText(link.name) || link.node_id
+  const trusted = link.trust_reviewer === true
+  // 离线时什么都不能改；`[mirror] target` 关着只挡打开，关掉照常
+  const reason = offline ? t('mirror.trust.offline') : !trusted && !enabled ? t('mirror.targetOff') : null
+  const noReviewer = !!link.status && !link.status.agents.some((agent) => agent.reviewer === true)
+  const baseId = `mirror-trust-${link.node_id}`
+  const label = t('mirror.trust.label', { name })
+
+  const apply = async (next: boolean, password?: string): Promise<OwnerOutcome> => {
+    if (submitting.current) return failure ?? 'done'
+    submitting.current = true
+    setError('')
+    setBusy(true)
+    try {
+      onChanged(await setMirrorTrust(nodeId, link.node_id, next, password))
+    } catch (e) {
+      const owner = next ? ownerFailure(e) : null
+      if (owner) {
+        setFailure(owner)
+        return owner
+      }
+      setError(describeMirrorTrustError(e, t))
+      // 关掉在节点上先生效、后写库，出错时信任可能已经关了；连接也可能已不在：重读一次列表
+      onFailed()
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+    return 'done'
+  }
+
+  return (
+    <div className="space-y-1 border-t border-border pt-2" data-testid="mirror-trust">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm font-medium [overflow-wrap:anywhere]">{label}</span>
+        <Switch
+          id={baseId} testId="mirror-trust-switch" label={label} checked={trusted} disabled={busy || !!reason}
+          describedBy={reason ? `${baseId}-explain ${baseId}-disabled` : `${baseId}-explain`} onCheckedChange={(next) => void apply(next)}
+        />
+      </div>
+      <p id={`${baseId}-explain`} className="text-sm text-fg-muted [overflow-wrap:anywhere]">{t('mirror.trust.explain', { name })}</p>
+      {reason ? <p id={`${baseId}-disabled`} className="text-sm text-fg-muted" data-testid="mirror-trust-disabled">{reason}</p> : null}
+      {noReviewer ? <p className="text-sm text-fg-muted" data-testid="mirror-trust-no-reviewer">{t('mirror.trust.noReviewer', { name })}</p> : null}
+      {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+      <OwnerPasswordDialog
+        nodeId={nodeId} failure={failure} description={t('mirror.trust.ownerBody', { name })}
+        machineHint={t('mirror.trust.onTheMachine', { node: link.node_id })}
+        onClose={() => setFailure(null)}
+        onSubmit={(password) => apply(true, password)}
+      />
+    </div>
   )
 }
 

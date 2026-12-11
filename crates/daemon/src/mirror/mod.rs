@@ -17,6 +17,7 @@ pub mod serve;
 pub mod source;
 
 pub use adapter::MirrorAdapter;
+pub(crate) use adapter::TrustFlag;
 pub use audit::MirrorAudit;
 pub use convert::{AllowedBy, AuditRecord, CallResult, GateOutput, ToolCall};
 pub use gate::ToolGate;
@@ -50,6 +51,22 @@ fn valid_agent_id(name: &str) -> bool {
     name.len() <= 32
         && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+/// 工具门判断「审查器放行过」时现读的开关：这条连接的 `trust_reviewer` 和源最近的状态里这个 agent 的 `reviewer`。
+/// 调用方在每次判断时调用，不缓存。
+#[derive(Clone)]
+pub(crate) struct Reviewer(std::sync::Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl Reviewer {
+    pub(crate) fn new(live: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(live))
+    }
+
+    /// 两个开关此刻都成立。
+    pub(crate) fn live(&self) -> bool {
+        (self.0)()
+    }
 }
 
 /// 运行和工具门使用同一代开关。关掉后立刻重开，旧运行仍然要结束。

@@ -181,6 +181,18 @@ impl NetworkSource {
 
 #[async_trait::async_trait]
 impl MirrorSource for NetworkSource {
+    fn reviewer(&self, agent: &str) -> bool {
+        if !self.online() {
+            return false;
+        }
+        let state = self.state.lock().unwrap();
+        !state.closed
+            && state
+                .status
+                .as_ref()
+                .is_some_and(|s| s.enabled && !s.paused && s.agents.iter().any(|a| a.id == agent && a.reviewer))
+    }
+
     async fn status(&self, refresh: bool) -> SourceResult<Vec<SourceAgent>> {
         if let Some(reason) = self.disconnect_reason() {
             return Err(reason);

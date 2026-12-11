@@ -52,7 +52,11 @@ pub struct FakeSource {
     pub spawns: Mutex<Vec<SourceSpawn>>,
     runs: Mutex<Vec<Arc<FakeRun>>>,
     offline: Arc<AtomicBool>,
+    refuse_review: Arc<AtomicBool>,
+    refuse_status: AtomicBool,
     scripts: Arc<Mutex<VecDeque<Vec<SourceEvent>>>>,
+    /// 这个源所在连接的信任开关；夹具里的 adapter 现读它。
+    pub trust: Arc<AtomicBool>,
 }
 
 impl FakeSource {
@@ -67,6 +71,7 @@ impl FakeSource {
                 issue: None,
                 models: Vec::new(),
                 allow_custom_model: true,
+                reviewer: false,
             }]),
             ..Self::default()
         })
@@ -78,6 +83,28 @@ impl FakeSource {
     /// 最近一次运行。
     pub fn last_run(&self) -> Arc<FakeRun> {
         self.runs.lock().unwrap().last().unwrap().clone()
+    }
+    /// 打开或关掉连接的信任开关。不重新探测：要列表马上变，另调 `agents.probe`。
+    pub fn set_trust(&self, on: bool) {
+        self.trust.store(on, Ordering::Release);
+    }
+    /// 改 agent 的 `reviewer`，相当于源在状态里换了声明。
+    pub fn set_reviewer(&self, agent: &str, on: bool) {
+        for a in self.agents.lock().unwrap().iter_mut().filter(|a| a.id == agent) {
+            a.reviewer = on;
+        }
+    }
+    /// 之后 `review = true` 的拉起和改设置都被拒绝，原因是 `no_reviewer`。
+    pub fn refuse_review(&self, on: bool) {
+        self.refuse_review.store(on, Ordering::Release);
+    }
+    /// 之后读状态被明确拒绝（对端不再接受这个设备），和离线不同。
+    pub fn refuse_status(&self, on: bool) {
+        self.refuse_status.store(on, Ordering::Release);
+    }
+    /// 每次拉起请求里的 `review`，按顺序。
+    pub fn spawn_reviews(&self) -> Vec<bool> {
+        self.spawns.lock().unwrap().iter().map(|s| s.settings.review).collect()
     }
     /// 所有 RPC 开始返回离线错误；可另选同时断开已有推送通道。
     pub fn set_offline(&self, offline: bool, close_channels: bool) {
@@ -96,13 +123,24 @@ impl MirrorSource for FakeSource {
         if self.offline.load(Ordering::Acquire) {
             return Err(SourceError::Offline);
         }
+        if self.refuse_status.load(Ordering::Acquire) {
+            return Err(SourceError::Refused);
+        }
         Ok(self.agents.lock().unwrap().clone())
+    }
+    fn reviewer(&self, agent: &str) -> bool {
+        !self.offline.load(Ordering::Acquire) && self.agents.lock().unwrap().iter().any(|a| a.id == agent && a.reviewer)
     }
     async fn spawn(&self, req: SourceSpawn) -> SourceResult<StartedRun> {
         self.status(false).await?;
+        if req.settings.review && self.refuse_review.load(Ordering::Acquire) {
+            return Err(SourceError::Rejected(Refusal::NoReviewer));
+        }
         let (tx, events) = mpsc::channel(1024);
         let run = Arc::new(FakeRun {
             offline: self.offline.clone(),
+            refuse_review: self.refuse_review.clone(),
+            settings_refusal: Mutex::new(None),
             scripts: self.scripts.clone(),
             state: Mutex::new(Script { tx: Some(tx), ..Default::default() }),
             received: Mutex::default(),
@@ -165,6 +203,7 @@ impl Script {
 /// 一次假的运行，以及测试观察端。
 pub struct FakeRun {
     offline: Arc<AtomicBool>,
+    refuse_review: Arc<AtomicBool>,
     scripts: Arc<Mutex<VecDeque<Vec<SourceEvent>>>>,
     state: Mutex<Script>,
     /// 推迟取消的确认，由测试显式推送结束。
@@ -173,6 +212,8 @@ pub struct FakeRun {
     pub received: Mutex<Vec<Received>>,
     /// 改设置时指定的答复。
     pub settings_apply: Mutex<SettingsApply>,
+    /// 设了就让改设置被这个原因拒绝（比如 `Busy`）；请求仍记在 `received` 里。
+    pub settings_refusal: Mutex<Option<Refusal>>,
 }
 
 impl FakeRun {
@@ -271,7 +312,14 @@ impl SourceRun for FakeRun {
         state.advance(None)
     }
     async fn set_settings(&self, settings: SourceSettings) -> SourceResult<SettingsApply> {
+        let refused = settings.review && self.refuse_review.load(Ordering::Acquire);
         self.record(Received::Settings(settings))?;
+        if refused {
+            return Err(SourceError::Rejected(Refusal::NoReviewer));
+        }
+        if let Some(refusal) = self.settings_refusal.lock().unwrap().clone() {
+            return Err(SourceError::Rejected(refusal));
+        }
         Ok(*self.settings_apply.lock().unwrap())
     }
     async fn shutdown(&self) -> SourceResult<()> {

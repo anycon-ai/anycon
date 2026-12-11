@@ -159,6 +159,8 @@ pub struct Finish {
 pub struct Translator {
     cwd: String,
     workspace: Option<anycon_agent_api::WorkspaceParents>,
+    /// 镜像运行按审查模式拉起时的共享审查状态。
+    review: Option<anycon_agent_api::WorkspaceReview>,
     launch_args: Value,
     started_session_id: Option<String>,
     fork_message: Option<String>,
@@ -398,6 +400,9 @@ fn notice_event(code: &str, level: NoticeLevel, message: impl Into<String>) -> E
     }
 }
 
+/// 审查器理由写进提示时的字节上限。
+const REVIEW_REASON_MAX: usize = 500;
+
 /// 现在的 Unix 毫秒。
 fn system_now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -512,6 +517,7 @@ impl Translator {
         Self {
             cwd: cwd.into(),
             workspace: None,
+            review: None,
             launch_args,
             started_session_id,
             fork_message: None,
@@ -839,6 +845,14 @@ impl Translator {
         if let Some(m) = v.get("model").and_then(Value::as_str) {
             self.model = Some(m.to_string());
         }
+        // 账号或模型不支持 auto 时 CLI 退回手动模式，此时审查器不存在：撤销确认，调用都按未审查处理。
+        if let Some(review) = &self.review {
+            if v.get("permissionMode").and_then(Value::as_str) == Some("auto") {
+                review.confirm();
+            } else {
+                review.revoke();
+            }
+        }
         // CLI 第一次为这个会话 id 发 `init`：对话从此存在，记下来让 daemon 落库（之后 `--resume` 才有东西可接）
         // 只在真的发出 `Started` 时才翻：没带 `session_id` 的 init 不发 `Started`，翻了 daemon 的库里就永远是 false
         let first_init = self.launch_args.get(MARKER) == Some(&Value::Bool(false));
@@ -1125,6 +1139,12 @@ impl Translator {
 
     /// `system/status`：`compacting` = 正在压缩上下文，`null` = 回到普通状态（`requesting` 是每次请求开始时发的，与压缩无关）。
     fn on_status(&mut self, v: &Value, out: &mut Vec<Out>) {
+        // 审查的运行里，运行中切出 auto 模式后分类器不再把关：撤销确认。确认只来自 init 帧，这里不会恢复。
+        if let (Some(review), Some(mode)) = (&self.review, v.get("permissionMode")) {
+            if mode.as_str() != Some("auto") {
+                review.revoke();
+            }
+        }
         match v.get("status") {
             Some(Value::String(s)) if s == "compacting" => {
                 if !self.compacting && self.activity(out, ActivityState::Compacting) {
@@ -1311,6 +1331,20 @@ impl Translator {
 
     /// `system/permission_denied`：没有权限提示就被拒绝的工具调用（auto 模式分类器、dontAsk 模式、deny 规则）。
     fn on_permission_denied(&mut self, v: &Value, out: &mut Vec<Out>) {
+        if self.review.is_some() && v["decision_reason_type"].as_str() == Some("classifier") {
+            if let Some(name) = non_empty(v, "tool_name").and_then(|t| t.strip_prefix(super::workspace::TOOL_PREFIX)) {
+                // 被拦下的调用不会到工作区，所以只有这一条提示。
+                // 工具名恰好等于 server 前缀时去掉前缀会剩空串，这时用完整工具名。
+                let name = if name.is_empty() { super::workspace::TOOL_PREFIX } else { name };
+                let mut message = format!("The reviewer blocked {name}");
+                if let Some(reason) = non_empty(v, "decision_reason") {
+                    message.push_str(": ");
+                    message.push_str(&crate::common::truncate_bytes(reason, REVIEW_REASON_MAX));
+                }
+                Self::push(out, notice_event("auto_review", NoticeLevel::Warning, message));
+                return;
+            }
+        }
         let reason = non_empty(v, "decision_reason").or(non_empty(v, "message")).unwrap_or("denied");
         let message = match non_empty(v, "tool_name") {
             Some(tool) => format!("{tool}: {reason}"),
@@ -1360,6 +1394,11 @@ impl Translator {
 
     pub(super) fn set_workspace(&mut self, parents: anycon_agent_api::WorkspaceParents) {
         self.workspace = Some(parents);
+    }
+
+    /// 镜像运行按审查模式拉起：`system/init.permissionMode` 为 `auto` 才确认，询问和拦截都经它汇报。
+    pub(super) fn set_review(&mut self, review: anycon_agent_api::WorkspaceReview) {
+        self.review = Some(review);
     }
 
     fn suppress_workspace_tool(&mut self, block: &Value, parent: Option<&str>) -> bool {
@@ -1860,7 +1899,19 @@ impl Translator {
                 let tool = req["tool_name"].as_str().unwrap_or_default();
                 if self.workspace.is_some() && tool != "AskUserQuestion" {
                     let reply = if tool.starts_with(super::workspace::TOOL_PREFIX) {
-                        json!({ "behavior": "allow", "updatedInput": req.get("input").cloned().unwrap_or_else(|| json!({})) })
+                        match (&self.review, non_empty(req, "tool_use_id")) {
+                            // 先登记再回允许：CLI 收到允许之后才发 MCP 调用，daemon 在那时判断是否 reviewed。
+                            (Some(review), Some(id)) => {
+                                review.asked(id);
+                                json!({ "behavior": "allow", "updatedInput": req.get("input").cloned().unwrap_or_else(|| json!({})) })
+                            }
+                            (Some(_), None) => {
+                                json!({ "behavior": "deny", "message": "The call could not be marked as asked, so it was not run" })
+                            }
+                            (None, _) => {
+                                json!({ "behavior": "allow", "updatedInput": req.get("input").cloned().unwrap_or_else(|| json!({})) })
+                            }
+                        }
                     } else {
                         json!({ "behavior": "deny", "message": "Tool is unavailable in a mirrored workspace" })
                     };
@@ -1981,6 +2032,186 @@ mod tests {
         assert!(
             matches!(question.as_slice(), [Out::Permission { pending, .. }] if pending.kind == anycon_protocol::PermissionKind::Question)
         );
+    }
+
+    const INIT_AUTO: &str =
+        r#"{"type":"system","subtype":"init","session_id":"sid","model":"m","permissionMode":"auto"}"#;
+    const CAN_USE_SHELL: &str = r#"{"type":"control_request","request_id":"3a0cfdb9-bc4f-4f1c-88cc-b099b4562a9a","request":{"subtype":"can_use_tool","tool_name":"mcp__anycon_workspace__Shell","mcp_server":{"name":"anycon_workspace","source":"dynamic"},"display_name":"Shell","input":{"command":"cargo test","description":"Run Rust cargo test suite"},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"mcp__anycon_workspace__Shell"}],"behavior":"allow","destination":"localSettings"}],"decision_reason":"3 consecutive actions were blocked. Please review the transcript before continuing.\n\nLatest blocked action: The server-side auto mode classifier judged this action dangerous (it gave no explanation)","decision_reason_type":"classifier","tool_use_id":"toolu_01M56Hy2CF1w3eMexAZ3p52w"}}"#;
+    const DENIED_SHELL: &str = r#"{"type":"system","subtype":"permission_denied","tool_name":"mcp__anycon_workspace__Shell","tool_use_id":"toolu_01ALzo9DiifNmtMX45HPm8fH","decision_reason_type":"classifier","decision_reason":"The server-side auto mode classifier judged this action dangerous (it gave no explanation)","message":"Permission for this action was denied by the Claude Code auto mode classifier. Reason: long text for the model","uuid":"u","session_id":"sid"}"#;
+
+    fn frame(raw: &str) -> Value {
+        serde_json::from_str(raw).unwrap()
+    }
+
+    /// 镜像翻译器；`review` 为真时按审查模式拉起。
+    fn mirrored(review: bool) -> (Translator, anycon_agent_api::WorkspaceReview) {
+        let mut t = Translator::new("/w", json!({}), None);
+        t.set_workspace(Default::default());
+        let state = anycon_agent_api::WorkspaceReview::default();
+        if review {
+            t.set_review(state.clone());
+        }
+        (t, state)
+    }
+
+    fn notices(outs: &[Out]) -> Vec<(String, NoticeLevel, String)> {
+        outs.iter()
+            .filter_map(|out| match out {
+                Out::Event(AgentEvent::Event(Event::Notice { code, level, message, .. })) => {
+                    Some((code.clone(), *level, message.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reviewed_run_confirms_only_when_init_reports_auto_mode() {
+        let (mut t, review) = mirrored(true);
+        t.feed(&frame(&INIT_AUTO.replace("auto", "default")));
+        assert!(!review.take_reviewed(Some("toolu_a")));
+        t.feed(&frame(INIT_AUTO));
+        assert!(review.take_reviewed(Some("toolu_a")));
+        // 之后的 init 不再是 auto：撤销
+        t.feed(&frame(&INIT_AUTO.replace("auto", "default")));
+        assert!(!review.take_reviewed(Some("toolu_a")));
+        t.feed(&frame(INIT_AUTO));
+        assert!(review.take_reviewed(Some("toolu_a")));
+        // 非审查的运行不碰审查状态
+        let (mut t, review) = mirrored(false);
+        t.feed(&frame(INIT_AUTO));
+        assert!(!review.take_reviewed(Some("toolu_a")));
+    }
+
+    #[test]
+    fn reviewed_run_marks_asked_workspace_calls_before_allowing() {
+        let (mut t, review) = mirrored(true);
+        t.feed(&frame(INIT_AUTO));
+        let outs = t.feed(&frame(CAN_USE_SHELL));
+        assert!(matches!(outs.as_slice(), [Out::Reply(reply)] if
+            reply["response"]["request_id"] == "3a0cfdb9-bc4f-4f1c-88cc-b099b4562a9a"
+                && reply["response"]["response"]["behavior"] == "allow"
+                && reply["response"]["response"]["updatedInput"]["command"] == "cargo test"));
+        // 问过的 id 终身都报 false，读几次都一样；没问过的 id 仍然是 reviewed。
+        assert!(!review.take_reviewed(Some("toolu_01M56Hy2CF1w3eMexAZ3p52w")));
+        assert!(!review.take_reviewed(Some("toolu_01M56Hy2CF1w3eMexAZ3p52w")));
+        assert!(review.take_reviewed(Some("toolu_never_asked")));
+    }
+
+    #[test]
+    fn reviewed_run_denies_workspace_requests_without_a_tool_use_id() {
+        let (mut t, review) = mirrored(true);
+        t.feed(&frame(INIT_AUTO));
+        let mut request = frame(CAN_USE_SHELL);
+        request["request"].as_object_mut().unwrap().remove("tool_use_id");
+        let outs = t.feed(&request);
+        assert!(matches!(outs.as_slice(), [Out::Reply(reply)] if
+            reply["response"]["response"]["behavior"] == "deny"
+                && reply["response"]["response"]["message"] == "The call could not be marked as asked, so it was not run"));
+        assert!(review.take_reviewed(Some("other")));
+    }
+
+    #[test]
+    fn reviewed_run_denies_workspace_requests_with_an_empty_tool_use_id() {
+        let (mut t, review) = mirrored(true);
+        t.feed(&frame(INIT_AUTO));
+        let mut request = frame(CAN_USE_SHELL);
+        request["request"]["tool_use_id"] = json!("");
+        let outs = t.feed(&request);
+        assert!(matches!(outs.as_slice(), [Out::Reply(reply)] if
+            reply["response"]["response"]["behavior"] == "deny"
+                && reply["response"]["response"]["message"] == "The call could not be marked as asked, so it was not run"));
+        assert!(review.take_reviewed(Some("other")));
+    }
+
+    #[test]
+    fn reviewed_run_revokes_when_a_status_frame_leaves_auto_mode() {
+        let status = |extra: Value| {
+            let mut v = json!({"type":"system","subtype":"status","status":null,"session_id":"sid"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
+        for mode in [json!("default"), json!("acceptEdits"), json!(""), json!(null), json!(1)] {
+            let (mut t, review) = mirrored(true);
+            t.feed(&frame(INIT_AUTO));
+            t.feed(&status(json!({"permissionMode": mode})));
+            assert!(!review.take_reviewed(Some("x")), "mode {mode}");
+        }
+        // auto 和没带字段的帧不改变确认，也不会补上确认。
+        let (mut t, review) = mirrored(true);
+        t.feed(&frame(INIT_AUTO));
+        t.feed(&status(json!({"permissionMode": "auto"})));
+        t.feed(&status(json!({})));
+        assert!(review.take_reviewed(Some("x")));
+        let (mut t, review) = mirrored(true);
+        t.feed(&status(json!({"permissionMode": "auto"})));
+        assert!(!review.take_reviewed(Some("x")));
+    }
+
+    #[test]
+    fn unreviewed_mirrored_run_allows_without_marking() {
+        let (mut t, review) = mirrored(false);
+        let outs = t.feed(&frame(CAN_USE_SHELL));
+        assert!(matches!(outs.as_slice(), [Out::Reply(reply)] if reply["response"]["response"]["behavior"] == "allow"));
+        assert!(!review.take_reviewed(Some("toolu_01M56Hy2CF1w3eMexAZ3p52w")));
+        let mut request = frame(CAN_USE_SHELL);
+        request["request"].as_object_mut().unwrap().remove("tool_use_id");
+        let outs = t.feed(&request);
+        assert!(matches!(outs.as_slice(), [Out::Reply(reply)] if reply["response"]["response"]["behavior"] == "allow"));
+    }
+
+    #[test]
+    fn classifier_denial_of_a_workspace_tool_becomes_one_auto_review_notice() {
+        let (mut t, _) = mirrored(true);
+        let outs = t.feed(&frame(DENIED_SHELL));
+        assert_eq!(
+            notices(&outs),
+            vec![(
+                "auto_review".to_string(),
+                NoticeLevel::Warning,
+                "The reviewer blocked Shell: The server-side auto mode classifier judged this action dangerous (it gave no explanation)"
+                    .to_string()
+            )]
+        );
+        assert_eq!(outs.len(), 1);
+
+        let mut denied = frame(DENIED_SHELL);
+        denied["decision_reason"] = json!("");
+        assert_eq!(notices(&t.feed(&denied))[0].2, "The reviewer blocked Shell");
+        denied.as_object_mut().unwrap().remove("decision_reason");
+        assert_eq!(notices(&t.feed(&denied))[0].2, "The reviewer blocked Shell");
+
+        let mut long = frame(DENIED_SHELL);
+        long["decision_reason"] = json!(format!("{}{}", "a".repeat(499), "é"));
+        let message = notices(&t.feed(&long))[0].2.clone();
+        assert_eq!(message, format!("The reviewer blocked Shell: {}…", "a".repeat(499)));
+
+        // 工具名恰好是 server 前缀：用完整工具名，不出现 `blocked : `。
+        let mut bare = frame(DENIED_SHELL);
+        bare["tool_name"] = json!("mcp__anycon_workspace__");
+        assert!(notices(&t.feed(&bare))[0].2.starts_with("The reviewer blocked mcp__anycon_workspace__: "));
+    }
+
+    #[test]
+    fn other_permission_denials_keep_the_generic_notice() {
+        let expected = vec![(
+            "permission_denied".to_string(),
+            NoticeLevel::Info,
+            "mcp__anycon_workspace__Shell: The server-side auto mode classifier judged this action dangerous (it gave no explanation)".to_string(),
+        )];
+        // 非镜像会话、没按审查拉起的镜像运行：和以前一样
+        let mut plain = Translator::new("/w", json!({}), None);
+        assert_eq!(notices(&plain.feed(&frame(DENIED_SHELL))), expected);
+        let (mut unreviewed, _) = mirrored(false);
+        assert_eq!(notices(&unreviewed.feed(&frame(DENIED_SHELL))), expected);
+        // 审查的运行里不是分类器拦的，或者不是工作区的工具
+        let (mut t, _) = mirrored(true);
+        let mut rule = frame(DENIED_SHELL);
+        rule["decision_reason_type"] = json!("rule");
+        assert_eq!(notices(&t.feed(&rule))[0].0, "permission_denied");
+        let mut other = frame(DENIED_SHELL);
+        other["tool_name"] = json!("Bash");
+        assert_eq!(notices(&t.feed(&other))[0].0, "permission_denied");
     }
 
     #[test]

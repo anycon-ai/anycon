@@ -59,6 +59,7 @@ import type {
   MirrorEventNotice,
   MirrorLink,
   MirrorLinkParams,
+  MirrorLinkSetParams,
   MirrorLinksResult,
   MirrorRespondParams,
   MirrorResultParams,
@@ -378,6 +379,7 @@ export interface RequestMethods {
   'mirror.scope_get': { params: MirrorScopeGetParams; result: MirrorScopeGetResult }
   'mirror.scope_set': { params: MirrorScopeSetParams; result: MirrorScope }
   'mirror.link': { params: MirrorLinkParams; result: MirrorLink }
+  'mirror.link_set': { params: MirrorLinkSetParams; result: MirrorLink }
   'mirror.links': { params: Empty; result: MirrorLinksResult }
   'mirror.unlink': { params: MirrorUnlinkParams; result: Empty }
   'twin.get': { params: TwinGetParams; result: TwinGetResult }

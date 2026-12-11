@@ -789,6 +789,13 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     Box::pin(walk_flow(&mut w, &td)).await;
     Box::pin(walk_twin(&mut w)).await;
     assert_eq!(w.call(methods::MIRROR_LINKS, json!({})).await, json!({"links":[]}));
+    // 没有配对也能登记一条离线连接，`mirror.link_set` 的结果就能按 `MirrorLink` 校验
+    td.seed_mirror_link("source", "Source").await;
+    let on = w.call(methods::MIRROR_LINK_SET, json!({"node_id":"source","trust_reviewer":true})).await;
+    assert_eq!((on["node_id"].as_str(), on["trust_reviewer"].as_bool()), (Some("source"), Some(true)));
+    assert_eq!(w.call(methods::MIRROR_LINKS, json!({})).await["links"][0]["trust_reviewer"], json!(true));
+    let off = w.call(methods::MIRROR_LINK_SET, json!({"node_id":"source","trust_reviewer":false})).await;
+    assert!(off.get("trust_reviewer").is_none(), "false is omitted on the wire");
     Box::pin(walk_worktree(&mut w, &td)).await;
     let psid = Box::pin(walk_permission(&mut w)).await;
     Box::pin(walk_preview(&mut w, &td, &psid)).await;
@@ -1009,6 +1016,12 @@ async fn mirror_requests_and_notifications_match_the_schema() {
             Some("no_hub"),
         ),
         (methods::MIRROR_UNLINK, json!({"node_id":"n"}), anycon_protocol::ErrorCode::NotFound, None),
+        (
+            methods::MIRROR_LINK_SET,
+            json!({"node_id":"n","trust_reviewer":false}),
+            anycon_protocol::ErrorCode::NotFound,
+            None,
+        ),
     ] {
         let error = w.c.call::<Value>(&td, method, params).await.unwrap_err();
         assert_eq!(error.stable_code(), Some(code), "{method}");

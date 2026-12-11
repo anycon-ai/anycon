@@ -980,6 +980,8 @@ export type SecurityEventKind =
   | "mirror_source_unlinked"
   | "mirror_target_linked"
   | "mirror_target_unlinked"
+  | "mirror_target_trust_on"
+  | "mirror_target_trust_off"
   | "direct_enabled"
   | "direct_disabled"
   | "unknown";
@@ -1511,6 +1513,7 @@ export interface ProtocolSchema {
   mirror_event_notice: MirrorEventNotice;
   mirror_link: MirrorLink;
   mirror_link_params: MirrorLinkParams;
+  mirror_link_set_params: MirrorLinkSetParams;
   mirror_links_result: MirrorLinksResult;
   mirror_respond_params: MirrorRespondParams;
   mirror_result_params: MirrorResultParams;
@@ -1854,6 +1857,10 @@ export interface AgentCapabilities {
    */
   interject: boolean;
   interrupt: boolean;
+  /**
+   * 被镜像时这个 agent 有能用的审查器（auto 模式的前提）。旧节点缺省为 false。
+   */
+  mirror_reviewer?: boolean;
   /**
    * 其他节点可以镜像这个 agent。旧节点缺省为 false。
    */
@@ -3358,6 +3365,10 @@ export interface MirrorAgent {
    */
   models: ModelInfo[];
   /**
+   * A 上这个 agent 被镜像时带有可用的审查器，B 可以为它选择 Auto 模式。缺省 false。
+   */
+  reviewer?: boolean;
+  /**
    * 当前可用性。
    */
   status: AgentStatus;
@@ -3418,6 +3429,10 @@ export interface MirrorCall {
    * 子代理所属的父调用标识。
    */
   parent_tool_use_id?: string | null;
+  /**
+   * A 报的：这次调用被审查器放行过。缺省 false。
+   */
+  reviewed?: boolean;
   /**
    * B 生成的运行 UUID，续接时沿用。
    */
@@ -3554,6 +3569,10 @@ export interface MirrorLink {
    * 上一次收到的 mirror.status，尚未取到时省略。
    */
   status?: MirrorStatus | null;
+  /**
+   * B 的主人是否信任这条连接上 A 的审查器。缺省 false。
+   */
+  trust_reviewer?: boolean;
 }
 /**
  * A → B，mirror.status 返回本连接能使用的 agent 和额度。
@@ -3600,6 +3619,23 @@ export interface MirrorLinkParams {
    * 源节点 A 的设备 id。
    */
   node_id: string;
+}
+/**
+ * 人的客户端 → B，打开或关掉对这条连接上审查器的信任。
+ */
+export interface MirrorLinkSetParams {
+  /**
+   * 打开信任时主人确认用的 B 的节点口令，本机调用可省略。
+   */
+  confirm?: string | null;
+  /**
+   * 源节点 A 的设备 id。
+   */
+  node_id: string;
+  /**
+   * 是否信任这条连接上 A 的审查器。
+   */
+  trust_reviewer: boolean;
 }
 /**
  * B → 人的客户端，返回曾建立且尚未忘掉的连接。
@@ -3776,6 +3812,10 @@ export interface MirrorSettings {
    */
   model?: string | null;
   /**
+   * B 要这个运行用 A 上 agent 自己的审查器（会话的模式是 auto）。缺省 false。
+   */
+  review?: boolean;
+  /**
    * 思考等级，省略时使用模型的缺省等级。
    */
   thinking?: string | null;
@@ -3834,6 +3874,10 @@ export interface MirrorToolSpec {
    * 是否只读。
    */
   read_only: boolean;
+  /**
+   * 这个工具的调用在审查的运行里要先过审查器。缺省 false。
+   */
+  review?: boolean;
 }
 /**
  * A → B，mirror.spawn 的结果。

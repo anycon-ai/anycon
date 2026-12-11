@@ -493,6 +493,11 @@ impl SourceRun for Run {
             MirrorSetSettingsParams { run_id: self.id.clone(), settings: settings.into() },
         )
         .await
+        .inspect_err(|error| {
+            if super::status::refresh_on(error) {
+                self.refresh.requested.notify_one();
+            }
+        })
         .map(wire::settings_applied)
     }
 

@@ -26,20 +26,28 @@ pub struct SourceAgent {
     pub models: Vec<ModelInfo>,
     /// 支持用户直接指定模型。
     pub allow_custom_model: bool,
+    /// 源声明这个 agent 有能用的审查器（docs/spec/daemon.md § 29.14）。
+    pub reviewer: bool,
 }
 
-/// 源需要的设置。权限模式属于项目所在节点。
+/// 源需要的设置。权限模式属于项目所在节点，源只知道这个运行要不要用审查器。
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct SourceSettings {
     /// 模型标识。
     pub model: Option<String>,
     /// 思考等级。
     pub thinking: Option<String>,
+    /// 会话的模式是 `auto`：要源上的审查器审查要审的工具。
+    pub review: bool,
 }
 
 impl From<&SessionSettings> for SourceSettings {
     fn from(settings: &SessionSettings) -> Self {
-        Self { model: settings.model.clone(), thinking: settings.thinking.clone() }
+        Self {
+            model: settings.model.clone(),
+            thinking: settings.thinking.clone(),
+            review: settings.mode.as_deref() == Some(crate::wstools::policy::Mode::Auto.id()),
+        }
     }
 }
 
@@ -101,6 +109,9 @@ pub enum Refusal {
     /// 运行属于另一台镜像设备。
     #[error("mirror_device")]
     RunOwnedByAnotherDevice,
+    /// 源上这个 agent 现在没有审查器，拒绝了 `review = true` 的请求。
+    #[error("no_reviewer")]
+    NoReviewer,
     /// 对端返回了本节点不认识的拒绝码。
     #[error("{0}")]
     Unknown(String),
@@ -263,6 +274,10 @@ pub trait MirrorSource: Send + Sync {
     async fn status(&self, refresh: bool) -> SourceResult<Vec<SourceAgent>>;
     /// 启动或续接。保持后续事件有序，项目节点自行公布续接句柄。
     async fn spawn(&self, req: SourceSpawn) -> SourceResult<StartedRun>;
+    /// 源最近一次的状态是否说这个 agent 有审查器。调用时现读，不等网络；离线、暂停、没有状态一律为假。
+    fn reviewer(&self, _agent: &str) -> bool {
+        false
+    }
 }
 
 /// 一次运行的 RPC。控制响应独立于推送消费；这些方法只等源接收操作。

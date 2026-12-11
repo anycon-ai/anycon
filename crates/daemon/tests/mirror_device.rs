@@ -24,6 +24,7 @@ const DENIED: &[&str] = &[
     methods::MIRROR_TOOL_CALL,
     methods::MIRROR_TOOL_CANCEL,
     methods::MIRROR_LINK,
+    methods::MIRROR_LINK_SET,
     methods::MIRROR_LINKS,
     methods::MIRROR_UNLINK,
     methods::NODE_UPDATE,

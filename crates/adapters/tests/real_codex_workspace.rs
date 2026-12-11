@@ -172,6 +172,7 @@ impl Fixture {
                 name: name.into(),
                 description: description.into(),
                 read_only,
+                review: false,
                 input_schema: json!({"type":"object","properties":properties,"required":args}),
             }
         })
@@ -223,6 +224,7 @@ impl Fixture {
             resume: None,
             fork_from: None,
             workspace: Some(WorkspaceBinding {
+                review: None,
                 tools,
                 context: WorkspaceContext {
                     environment: "The remote workspace uses a POSIX shell.".into(),

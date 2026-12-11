@@ -22,6 +22,12 @@ use super::{
     CallResult, GateOutput, MirrorAudit, ToolGate,
 };
 use crate::wstools::{policy::Mode, ToolOutput};
+use anycon_adapters::claude_code::probe::OPTION_NO_PUSH;
+
+/// 会话的 `no_push` 选项（缺省关）。
+fn no_push(settings: &SessionSettings) -> bool {
+    settings.options.get(OPTION_NO_PUSH).and_then(|v| v.as_bool()).unwrap_or(false)
+}
 
 type Reply<T> = oneshot::Sender<SourceResult<T>>;
 
@@ -115,7 +121,7 @@ impl EarlierEvents {
 enum Command {
     Send(String, String, Reply<()>),
     Respond(String, PermissionDecision, Reply<()>),
-    Settings(Mode, SourceSettings, Reply<SettingsApply>),
+    Settings(Mode, bool, SourceSettings, Reply<SettingsApply>),
     Cancel(Reply<()>),
     Shutdown(Reply<()>),
 }
@@ -170,6 +176,9 @@ impl MirrorHandle {
                 }
             }
         });
+        // 这个运行是不是按审查拉起的由 B 自己记：工具门不靠 A 报的 `reviewed` 判断这一点
+        gate.set_run_review(matches!(mode(&launch_settings), Ok(Mode::Auto)));
+        gate.set_no_push(no_push(&launch_settings));
         let busy = Arc::new(AtomicBool::new(false));
         let driver = Driver {
             run: source.run,
@@ -228,8 +237,12 @@ impl AgentHandle for MirrorHandle {
     }
     async fn set_settings(&mut self, settings: &SessionSettings) -> Result<SettingsApply> {
         let mode = mode(settings)?;
-        let applied =
-            self.request(|reply| Command::Settings(mode, settings.into(), reply), Err(SourceError::Offline)).await?;
+        let applied = self
+            .request(
+                |reply| Command::Settings(mode, no_push(settings), settings.into(), reply),
+                Err(SourceError::Offline),
+            )
+            .await?;
         if self.launch_settings.env != settings.env
             || self.launch_settings.system_prompt_append != settings.system_prompt_append
         {
@@ -370,14 +383,21 @@ impl Driver {
                 };
                 self.reply(reply, r);
             }
-            Command::Settings(mode, settings, reply) => {
+            Command::Settings(mode, no_push, settings, reply) => {
+                // 模式是 B 自己的决定，A 不知道它：先让工具门按新模式判断，不等 A 的应答，A 拒绝或离线也一样
+                self.gate.set_mode(mode);
+                // `no_push` 同样只在 B 上起作用，立即生效，A 看不到它（`SourceSettings` 里没有它）
+                self.gate.set_no_push(no_push);
                 let r = if settings == self.settings {
                     Ok(SettingsApply { applied_now: true, restart_required: false })
                 } else {
                     self.run.set_settings(settings.clone()).await
                 };
-                if r.is_ok() {
-                    self.gate.set_mode(mode);
+                // A 没让重启，新的 `review` 已经在运行的进程上生效；要重启的，进程还是原来的样子，到重新拉起才变
+                if let Ok(applied) = &r {
+                    if !applied.restart_required {
+                        self.gate.set_run_review(settings.review);
+                    }
                     self.settings = settings;
                 }
                 self.reply(reply, r);

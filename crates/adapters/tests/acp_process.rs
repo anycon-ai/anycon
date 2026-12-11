@@ -1032,6 +1032,7 @@ async fn opencode_request(h: &AcpHarness) -> anycon_agent_api::SpawnRequest {
         )
         .await;
     req.workspace = Some(WorkspaceBinding {
+        review: None,
         caller: std::sync::Arc::new(UnusedWorkspace),
         context: WorkspaceContext {
             environment: "Remote environment".into(),

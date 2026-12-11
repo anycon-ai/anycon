@@ -183,6 +183,8 @@
 
 已写：两个节点之间的协议、两侧的 daemon、三种 agent 的对接层（Claude Code 2.1.332 起、Codex 0.171、OpenCode 1.19）、`anycon mirror` 这组命令和 Web 的入口。还没有：Claude Code 和 Codex 在 Linux 上、三种 agent 在 Windows 上当有 agent 的一侧的实测；两台机器之间的完整流程。实现顺序见规格 § 29.12，验证到哪了见 § 29.13，代价和威胁模型见 § 29.11 和 [architecture.md § 5.6](architecture.md#56-威胁模型)。
 
+已实现（[ADR-83](decisions.md#adr-83-镜像的-auto-模式项目节点按连接信任源节点上-agent-自己的审查器)，规格 § 29.14、§ 29.15）：镜像会话的 `auto` 模式，命令由有 agent 的节点上 agent 自己的审查器放行，人不用逐条批；它是项目节点按连接打开的信任，缺省关，现在只有 Claude Code 2.1.333 起有。以及由项目节点的工具门挡住的「不 push、不开 PR」。两台机器之间带真实 agent 的完整流程还没有跑过。
+
 ## 流程
 
 第 1 期已实现（daemon、CLI 的 `anycon flow`、TypeScript SDK 的 `node.flows` 和 Web 的入口），第 2–4 期计划中。设计见 [ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)，第 1 期的规格见 [daemon 规格 § 30](spec/daemon.md#30-流程)：由人保存的、块结构的流程，让几个 agent 在一个清单项上接力（比如一个规划、一个实现、一个审查，没通过就再改），daemon 确定性地执行，结束后进待验收。分四期，每期单独发布：

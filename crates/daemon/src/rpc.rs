@@ -228,6 +228,10 @@ impl Rpc {
                 crate::mirror::link::human(caller)?;
                 ok(Box::pin(c.mirror_links.link(c, caller, mirror_params(p)?)).await?)
             }
+            methods::MIRROR_LINK_SET => {
+                crate::mirror::link::human(caller)?;
+                ok(Box::pin(c.mirror_links.link_set(c, caller, mirror_params(p)?)).await?)
+            }
             methods::MIRROR_LINKS => {
                 crate::mirror::link::human(caller)?;
                 ok(c.mirror_links.links(c).await?)

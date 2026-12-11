@@ -1,12 +1,15 @@
 //! 运行的有序推送和工作区调用。撤回可以从 future 的 drop 同步执行。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use anycon_agent_api::{WorkspaceCall, WorkspaceCallResult, WorkspaceCaller, WorkspaceContent, WorkspaceParents};
+use anycon_agent_api::{
+    WorkspaceCall, WorkspaceCallResult, WorkspaceCaller, WorkspaceContent, WorkspaceParents, WorkspaceReview,
+};
 use anycon_protocol::{
-    methods, MirrorCall, MirrorCallCancel, MirrorContent, MirrorEvent, MirrorEventNotice, MirrorResultParams, RpcError,
+    methods, MirrorCall, MirrorCallCancel, MirrorContent, MirrorEvent, MirrorEventNotice, MirrorResultParams,
+    MirrorToolSpec, RpcError,
 };
 use serde::Serialize;
 use tokio::sync::{oneshot, Notify};
@@ -39,6 +42,10 @@ pub(super) struct Calls {
     run_id: String,
     state: Mutex<State>,
     pub(super) parents: WorkspaceParents,
+    /// `Some` 当且仅当这个运行按 `review` 拉起；和 `WorkspaceBinding.review` 是同一个句柄。
+    review: Option<WorkspaceReview>,
+    /// 工具表里 `review` 为真的工具名。
+    review_tools: HashSet<String>,
     pub(super) ready: Notify,
     pub(super) binding_changed: Notify,
 }
@@ -48,7 +55,19 @@ fn failed(text: &str) -> WorkspaceCallResult {
 }
 
 impl Calls {
+    #[cfg(test)]
     pub(super) fn new(run_id: String, client: Arc<ClientHandle>, limit: usize) -> Arc<Self> {
+        Self::reviewed(run_id, client, limit, None, &[])
+    }
+
+    /// `review` 是 `Some` 时这个运行按审查拉起，调用的 `reviewed` 由它和工具表决定。
+    pub(super) fn reviewed(
+        run_id: String,
+        client: Arc<ClientHandle>,
+        limit: usize,
+        review: Option<WorkspaceReview>,
+        tools: &[MirrorToolSpec],
+    ) -> Arc<Self> {
         let outbox = Outbox::new(client, &run_id, limit);
         Arc::new(Self {
             run_id,
@@ -61,9 +80,23 @@ impl Calls {
                 queued_bytes: 0,
             }),
             parents: WorkspaceParents::default(),
+            review,
+            review_tools: tools.iter().filter(|tool| tool.review).map(|tool| tool.name.clone()).collect(),
             ready: Notify::new(),
             binding_changed: Notify::new(),
         })
+    }
+
+    /// 这个运行是否按审查拉起。
+    pub(super) fn is_reviewed(&self) -> bool {
+        self.review.is_some()
+    }
+
+    /// 一次调用创建时判断一次 `reviewed`，值写进通知，重发用的是同一份通知。
+    /// 三个条件缺一个都是 `false`：运行按审查拉起、工具要审、审查状态放行。
+    /// 不要审的工具不查审查状态。
+    fn take_reviewed(&self, tool: &str, tool_use_id: Option<&str>) -> bool {
+        self.review.as_ref().is_some_and(|review| self.review_tools.contains(tool) && review.take_reviewed(tool_use_id))
     }
 
     /// 序号分配、缓冲和交给发送队列都持同一把锁。
@@ -301,6 +334,7 @@ impl WorkspaceCaller for Caller {
             if state.outbox.lost {
                 drop(call);
             } else {
+                let reviewed = calls.take_reviewed(&call.tool, call.tool_use_id.as_deref());
                 let notice = Notice::encode(
                     1,
                     methods::MIRROR_CALL,
@@ -312,6 +346,7 @@ impl WorkspaceCaller for Caller {
                         input: call.input,
                         tool_use_id: call.tool_use_id,
                         parent_tool_use_id: call.parent_tool_use_id,
+                        reviewed,
                     },
                 )
                 .expect("mirror call is JSON");
@@ -397,5 +432,56 @@ mod tests {
         for call in waiting {
             assert!(call.await.is_error);
         }
+    }
+
+    fn shell(review: bool) -> MirrorToolSpec {
+        serde_json::from_value(json!({
+            "name": if review { "Shell" } else { "Read" }, "description": "d",
+            "input_schema": {}, "read_only": false, "review": review
+        }))
+        .unwrap()
+    }
+
+    fn call(tool: &str, id: Option<&str>) -> WorkspaceCall {
+        WorkspaceCall { tool: tool.into(), input: json!({}), tool_use_id: id.map(Into::into), parent_tool_use_id: None }
+    }
+
+    #[tokio::test]
+    async fn reviewed_is_decided_once_and_a_resent_call_keeps_it() {
+        let clients = Clients::new();
+        let (tx, mut notices) = mpsc::unbounded_channel();
+        let caller_info =
+            ClientCaller { device_id: "b".into(), device_name: "B".into(), kind: DeviceKind::Mirror, local: false };
+        let client = clients.register(caller_info.clone(), Box::new(ChanSink(tx)));
+        let id = uuid::Uuid::new_v4().to_string();
+        clients.mirror_owners().insert(id.clone(), "b".into());
+        let review = WorkspaceReview::default();
+        review.confirm();
+        let calls = Calls::reviewed(id, client.clone(), 1 << 20, Some(review.clone()), &[shell(true), shell(false)]);
+        let caller = Caller(Arc::downgrade(&calls));
+        let mut waiting = vec![
+            Box::pin(caller.call(call("Shell", Some("a")))),
+            Box::pin(caller.call(call("Shell", None))),
+            Box::pin(caller.call(call("Read", Some("a")))),
+        ];
+        for call in &mut waiting {
+            assert!(futures::poll!(call.as_mut()).is_pending());
+            calls.publish();
+        }
+        let reviewed: Vec<_> = (0..3).map(|_| notices.try_recv().unwrap().params.get("reviewed").cloned()).collect();
+        assert_eq!(reviewed, [Some(json!(true)), None, None]);
+
+        // 状态之后变了：id a 被报为 asked，确认也没了。重发的通知仍然是原来的值。
+        review.asked("a");
+        review.revoke();
+        assert!(calls.attach(&client, 0));
+        let mut replayed = Vec::new();
+        while let Ok(notice) = notices.try_recv() {
+            replayed.push(notice.params.get("reviewed").cloned());
+        }
+        assert_eq!(replayed, [Some(json!(true)), None, None]);
+        // 重发不重新判断：此刻的审查状态已经是未审查
+        assert!(!review.take_reviewed(Some("a")));
+        calls.end_turn();
     }
 }

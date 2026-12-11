@@ -3284,6 +3284,7 @@
     "syncFailed": "Could not fully sync with “{{node}}”. What you see may be out of date. Reason: {{error}}"
   },
   "agentError": {
+    "mirror_auto_unavailable": "Auto mode is not available for this agent right now: trust in its node's reviewer was turned off, or that node no longer offers a reviewer. Choose another permission mode and send again.",
     "rewind_resume_rejected": "Claude Code could not resume at the saved position. Rewind to an earlier message to replace that position. Rewinding to the first message of a new conversation starts a fresh Claude Code session.",
     "agent_reconnecting": "Connection to the model dropped — reconnecting…",
     "unsupported_request": "The agent asked for something anycon does not support yet, so the request was declined.",
@@ -3751,6 +3752,8 @@
     "mirrorSourceUnlinked": "The mirror device “{{device}}” was revoked on {{node}}.",
     "mirrorTargetLinked": "{{node}} connected to {{device}} to use its agents.",
     "mirrorTargetUnlinked": "{{node}} disconnected from the agents on {{device}}.",
+    "mirrorTargetTrustOn": "{{who}} turned on trust in the reviewer on {{device}} for {{node}}. In Auto mode, agents from {{device}} can run commands their reviewer allows without your approval.",
+    "mirrorTargetTrustOff": "{{who}} turned off trust in the reviewer on {{device}} for {{node}}.",
     "local": "the node’s own machine",
     "someone": "someone",
     "thisNode": "this node",
@@ -4089,9 +4092,25 @@
         "label": "Accept edits automatically",
         "description": "Allow file changes and ask before running commands."
       },
+      "auto": {
+        "label": "Auto",
+        "description": "The reviewer on {{name}} approves routine commands; file edits run without asking."
+      },
       "bypass": {
         "label": "Allow everything",
         "description": "Allow file changes and commands without asking."
+      }
+    },
+    "trust": {
+      "label": "Trust the reviewer on {{name}}",
+      "offline": "This node is offline. Trust can be changed once it is back.",
+      "explain": "When on, agents from {{name}} can run commands on this node without your approval in Auto mode, when their reviewer allows them. The review happens on {{name}}; this node cannot verify it.",
+      "noReviewer": "No agent on {{name}} offers a reviewer yet (Claude Code 2.1.333 or later is needed). Auto mode will not appear until one does.",
+      "ownerBody": "Enter the password for this node to confirm trusting the reviewer on {{name}}.",
+      "onTheMachine": "Trust can only be turned on from this node's own command line. Run `anycon mirror trust {{node}}` in a terminal on this node.",
+      "errors": {
+        "gone": "This connection no longer exists. Reload the list.",
+        "failed": "Could not change trust in the reviewer. Try again."
       }
     }
   },

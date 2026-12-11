@@ -74,6 +74,7 @@ pub const MIRROR_CALL_CANCEL: &str = "mirror.call_cancel";
 pub const MIRROR_SCOPE_GET: &str = "mirror.scope_get";
 pub const MIRROR_SCOPE_SET: &str = "mirror.scope_set";
 pub const MIRROR_LINK: &str = "mirror.link";
+pub const MIRROR_LINK_SET: &str = "mirror.link_set";
 pub const MIRROR_LINKS: &str = "mirror.links";
 pub const MIRROR_UNLINK: &str = "mirror.unlink";
 /// B → 客户端，连接列表有变化，请重新读取 mirror.links。参数为空对象。
@@ -489,6 +490,7 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(MIRROR_SCOPE_GET, Some("MirrorScopeGetParams"), Some("MirrorScopeGetResult")),
     req(MIRROR_SCOPE_SET, Some("MirrorScopeSetParams"), Some("MirrorScope")),
     req(MIRROR_LINK, Some("MirrorLinkParams"), Some("MirrorLink")),
+    req(MIRROR_LINK_SET, Some("MirrorLinkSetParams"), Some("MirrorLink")),
     req(MIRROR_LINKS, None, Some("MirrorLinksResult")),
     req(MIRROR_UNLINK, Some("MirrorUnlinkParams"), None),
     notif(MIRROR_CHANGED, "Empty"),

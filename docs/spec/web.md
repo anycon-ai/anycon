@@ -1422,6 +1422,12 @@ Twin 通知沿用现有 `notify` 外壳：`category = twin_question`，`session_
   - 失败按 `data.reason` 说人话：和 Twin 连接共用的配对错误（§ 14.8）之外，`timeout`（对方没有及时接受）、`no_hub`、`hub_changed`、`hub_unsupported`、`target_off`、`source_off`、`not_paired`（对方节点还没有固定身份，先把它配对到账号）、对方没连上 hub；连接那一步的 `offline` / `peer_gone` 说请确认两台节点都连着同一个 hub；但如果是这个浏览器连不上这台节点（传输层的离线、送不到），照通用的「节点离线」说。取短码那一步不会有对方接受与否的问题：那一步的 `timeout` / `not_found` 说成取短码失败加通用说明。认不出的原因写明是哪一步失败（取短码 / 连接）。候选节点在提交途中变得不可选（比如已经连上了）时给出不可选的原因，不无声关掉。
   - **成功之后**：写「已连接到 <节点名>」。对方还没开放任何 agent 时给下一步：这个浏览器也配了对方，就链接到对方节点设置的「设备」并直接打开这台镜像设备的范围（`?tab=devices&mirrorDevice=<设备 id>`，`MirrorLink.device_id` 缺省时只链接到「设备」）；没配，就说明要在那台节点的「设备」里设置。
 - **断开**：先确认；确认框说明设备记录还在对方节点上，要在那边吊销；用过这些 agent 的会话留着历史、不能再继续。调 `mirror.unlink`。
+- **信任对方的审查器**（[daemon.md § 29.14](daemon.md#2914-auto-模式)）：每条连接一个开关，名字是「信任 <节点名> 上的审查器」（带上对方的名字：这一页上「这台节点」指的是有项目的节点，开关的无障碍名字也靠它区分各条连接），读 `MirrorLink.trust_reviewer`，改调 `mirror.link_set { node_id, trust_reviewer, confirm? }`。
+  - 旁边一句说明，开和关时都在：打开之后，这个节点上的 agent 在「自动」模式的会话里，可以不经你批准在这台节点上执行它的审查器放行的命令；审查在对方节点上做，这台节点核实不了。
+  - 打开走主人确认的对话框（同「添加」）：经 hub 要这台节点的口令，口令错了可以重输；这台节点没在机器上设过口令时写明只能在它的本机命令行上打开（`anycon mirror trust`）。关掉直接生效，不用确认。
+  - 不能改的情形置灰并写原因，原因和开关关联起来（读屏读得到）：这台节点离线（等它在线才能改）；`[mirror] target` 关着（只挡打开，关掉照常）。
+  - 对方开放的 agent 里没有一个带审查器（`MirrorAgent.reviewer`）时，开关下面写明：对方节点上还没有 agent 提供审查器（Claude Code 要 2.1.333 或更新），打开了也不会多出「自动」模式。
+  - 失败按 `data.reason` 说人话：`target_off`、主人确认的那几种（同「添加」）；别的写通用的失败说明。成功之后重读 `mirror.links`；失败之后也重读一次（主人确认没过的除外）：关掉时节点先让它生效再落库，落库失败返回的是错误，开关其实已经关了。
 
 ### 16.2 有 agent 的节点：节点设置「设备」
 
@@ -1433,15 +1439,18 @@ Twin 通知沿用现有 `notify` 外壳：`category = twin_question`，`session_
 
 ### 16.3 选 agent 的地方
 
-- **新建会话、清单的手动派发**：镜像 agent（`AgentInfo.host` 不为空）显示它的 `label`（「<agent 名称> · <节点名>」，不再拼一遍）并带「镜像」标记；不可用的也列出，置灰并写原因。选中之后权限模式用这个 agent 自己报的三个（`default` / `accept_edits` / `bypass`），名字和说明是 Web 自己的文案（每次询问 / 自动接受编辑 / 全部放行）；表单里有一句：这个会话的 agent 在 <节点名> 上运行，文件和命令在这台节点上执行。附件、分叉、回退照旧按 `capabilities` 判断。
+- **新建会话、清单的手动派发**：镜像 agent（`AgentInfo.host` 不为空）显示它的 `label`（「<agent 名称> · <节点名>」，不再拼一遍）并带「镜像」标记；不可用的也列出，置灰并写原因。选中之后权限模式用这个 agent 自己报的那几个（`default` / `accept_edits` / `bypass`，连接上打开了对审查器的信任、对方的 agent 又带审查器时多一个 `auto`），名字和说明是 Web 自己的文案（每次询问 / 自动接受编辑 / 全部放行；`auto` 是「自动」：<节点名> 上的审查器放行常规命令，改文件不再询问）；表单里有一句：这个会话的 agent 在 <节点名> 上运行，文件和命令在这台节点上执行。附件、分叉、回退照旧按 `capabilities` 判断。
 - **从终端导入、Twin 的范围**：镜像 agent 置灰（Twin 一律写明自动派发不能用镜像 agent，不管它此刻是否可用，daemon.md § 29.7）。**判断后端**按一次性调用的能力筛选，镜像 agent 不出现。
 
 ### 16.4 会话页和通知
 
 - 历史里的 `agent_disconnected` 和 `agent_unavailable` 各有文案（[protocol.md § 6](../protocol.md)）。只按 `code` 判断，不比对 `message` 的原文：`agent_disconnected` 让状态条写「agent 所在的节点离线了，发下一条消息会续接会话」；`agent_unavailable` 不写续接。
 - `mirror_local_tool`：「agent 试图使用不属于工作区的工具，已被拦下」。
-- 工作区工具的六种调用用本机会话的同一套工具卡片和权限卡片。
+- `auto_review`（审查器拦下了一次调用）照通用的警告提示显示，文字是节点给的那一句。
+- 「自动」模式的会话在信任被关掉、或者对方不再提供审查器之后，下一轮会收到 `error`，`code = invalid_settings`。事件不带是哪个字段，所以按会话自己的情况判断：agent 是镜像 agent、会话在节点上的模式是 `auto`（不算还排着没发出去的改动）、而这个 agent 现在的模式里没有 `auto`。只对历史里最后一条错误这样做，更早的 `invalid_settings` 可能是别的原因，照原样显示。这时会话页不显示原文，写明：这个 agent 现在不能用「自动」模式（对审查器的信任被关掉了，或者 agent 所在的节点不再提供审查器），换一个权限模式再发。
+- 工作区工具的七种调用用本机会话的同一套工具卡片和权限卡片。
 - 安全事件 `mirror_source_linked` / `mirror_source_unlinked` / `mirror_target_linked` / `mirror_target_unlinked` 各有文案；接入被拒的 `mirror_not_allowed` 说明镜像设备只能经镜像连接加入。
+- 安全事件 `mirror_target_trust_on` / `mirror_target_trust_off`：写明是谁改的（`by_device`）、哪台节点、对哪个节点的审查器。打开的那一条说的是「自动」模式下那边的 agent 可以不经你批准执行它的审查器放行的命令，不写成「可以不经询问执行命令」。自己这台设备做的不弹提示；点开去这台节点设置的「镜像」。
 
 ## 17. 流程
 

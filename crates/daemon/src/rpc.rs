@@ -71,6 +71,12 @@ fn params<T: DeserializeOwned>(v: Value) -> RpcResult<T> {
     serde_json::from_value(v).map_err(|e| err(ErrorCode::Invalid, format!("invalid params: {e}")))
 }
 
+/// 流程方法的参数：解析失败只给固定的消息，不回显任何值（流程里有用户内容）。
+fn flow_params<T: DeserializeOwned>(v: Value) -> RpcResult<T> {
+    let v = if v.is_null() { json!({}) } else { v };
+    serde_json::from_value(v).map_err(|_| err(ErrorCode::Invalid, "invalid params"))
+}
+
 fn mirror_params<T: DeserializeOwned>(v: Value) -> RpcResult<T> {
     // serde 的错误可以带入请求里的原文，镜像内容不能进日志或错误应答。
     serde_json::from_value(v).map_err(|_| err(ErrorCode::Invalid, "invalid mirror parameters"))
@@ -551,6 +557,10 @@ impl Rpc {
             }
             methods::WORKSPACE_UNLINK => {
                 let p: WorkspaceNameParams = params(p)?;
+                // 不是关联项目的 `invalid` 在 `Workspace::unlink` 里，先于运行的占用判断：这里只对关联项目查
+                if c.workspace.is_linked(&p.name) {
+                    c.sessions.check_project_free_of_runs(&p.name).await?;
+                }
                 // 「是不是关联项目」「有没有运行中的会话」「删除登记」在 Workspace 的同一把锁里
                 let sessions = c.sessions.clone();
                 let (name, path) =
@@ -569,6 +579,7 @@ impl Rpc {
                 let p: WorkspaceNameParams = params(p)?;
                 // 关联的目录永远不移动、不删除：先于 busy 检查，给出明确的 invalid
                 c.workspace.ensure_not_linked_for_trash(&p.name)?;
+                c.sessions.check_project_free_of_runs(&p.name).await?;
                 if c.sessions.project_busy(&p.name).await {
                     return Err(err(ErrorCode::Busy, "the project has running sessions"));
                 }
@@ -927,6 +938,60 @@ impl Rpc {
                 ok(crate::rules::preview(c, p).await?)
             }
 
+            // ---------------- 流程（daemon.md § 30）：流程的 name、title、prompt 等是用户内容，不进日志和审计 ----------------
+            methods::FLOW_LIST => ok(crate::flows::rpc::list(c).await?),
+            methods::FLOW_GET => {
+                let p: anycon_protocol::FlowIdParams = flow_params(p)?;
+                ok(crate::flows::rpc::get(c, p).await?)
+            }
+            methods::FLOW_VALIDATE => {
+                let p: anycon_protocol::FlowValidateParams = flow_params(p)?;
+                ok(crate::flows::rpc::validate(p))
+            }
+            methods::FLOW_PUT => {
+                let p: anycon_protocol::FlowPutParams = flow_params(p)?;
+                ok(crate::flows::rpc::put(c, caller, p).await?)
+            }
+            methods::FLOW_DELETE => {
+                let p: anycon_protocol::FlowIdParams = flow_params(p)?;
+                crate::flows::rpc::delete(c, caller, p).await?;
+                ok(Empty {})
+            }
+
+            methods::FLOW_START => {
+                let p: anycon_protocol::FlowStartParams = flow_params(p)?;
+                ok(crate::flows::start::start(c, caller, p).await?)
+            }
+            methods::FLOW_RUNS => {
+                let p: anycon_protocol::FlowRunsParams = flow_params(p)?;
+                ok(crate::flows::runs::runs(c, p).await?)
+            }
+            methods::FLOW_RUN_GET => {
+                let p: anycon_protocol::FlowRunGetParams = flow_params(p)?;
+                ok(crate::flows::runs::run_get(c, p).await?)
+            }
+            methods::FLOW_RUN_PAUSE => {
+                let p: anycon_protocol::FlowRunIdParams = flow_params(p)?;
+                ok(crate::flows::control::run_pause(c, caller, p).await?)
+            }
+            methods::FLOW_RUN_RESUME => {
+                let p: anycon_protocol::FlowRunResumeParams = flow_params(p)?;
+                ok(crate::flows::control::run_resume(c, caller, p).await?)
+            }
+            methods::FLOW_GATE_ANSWER => {
+                let p: anycon_protocol::FlowGateAnswerParams = flow_params(p)?;
+                ok(crate::flows::control::gate_answer(c, caller, p).await?)
+            }
+            methods::FLOW_RUN_CANCEL => {
+                let p: anycon_protocol::FlowRunIdParams = flow_params(p)?;
+                ok(crate::flows::runs::run_cancel(c, caller, p).await?)
+            }
+            methods::FLOW_CONFIG_GET => ok(crate::flows::runs::config_get(c).await?),
+            methods::FLOW_CONFIG_SET => {
+                let p: anycon_protocol::FlowConfigSetParams = flow_params(p)?;
+                ok(crate::flows::runs::config_set(c, caller, p).await?)
+            }
+
             // ---------------- 预览（ADR-39，daemon.md § 19）----------------
             methods::PREVIEW_OPEN => {
                 let p: PreviewOpenParams = params(p)?;
@@ -1137,6 +1202,7 @@ impl Rpc {
                 preview: c.preview.enabled(),
                 preview_dir: c.preview.enabled(),
                 todo: true,
+                flow: true,
                 session_fork: true,
                 session_fork_at_turn: true,
                 session_rewind: true,
@@ -1209,7 +1275,7 @@ fn runs_detached(req: &RpcRequest) -> bool {
         // 原生会话发现要读磁盘或等待查询进程；导入在返回前也要完成发现。
         methods::SESSION_IMPORT_LIST | methods::SESSION_IMPORT | methods::SESSION_REWIND => true,
         // git / gh 的调用可能很慢（`gh pr view` 20 秒、fetch 120 秒）：不能把同一客户端的 `permission.respond` 堵在后面。
-        // 它们不依赖和别的请求的先后（`sync_base` 靠会话上的 `wt_busy` 标记和 `send` 互斥）
+        // 它们不依赖和别的请求的先后（`sync_base` 靠 worktree 上的忙标记和 `send` 互斥）
         methods::SESSION_GIT_STATUS
         | methods::SESSION_DIFF
         | methods::SESSION_SYNC_BASE

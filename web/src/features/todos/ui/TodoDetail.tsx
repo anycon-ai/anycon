@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Bot, Pencil } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { TodoFlowRuns } from '@/features/flows/TodoFlowRuns'
 import { Markdown } from '@/components/Markdown'
 import { formatDateTime } from '@/lib/format'
 import { shortNodeId } from '@/lib/ids'
@@ -485,6 +486,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
         </div>
       ))}
 
+      <TodoFlowRuns item={item} />
       <TodoHistory item={item} />
 
       <DispatchDialog item={item} open={dispatching} onOpenChange={setDispatching} />

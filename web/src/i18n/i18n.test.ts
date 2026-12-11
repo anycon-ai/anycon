@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { FLOW_REASONS } from '@/features/todos/flowReasons'
 import { EXPLAINED_ERROR_CODES } from '@/features/session/errors'
 import { parseSecurityEvent } from '@/features/sync/securityEvent'
 import type { AgentStatus, DiffFileStatus, EnrollMethod, ErrorCode, EnrollResult, GitAction, LinkBlock, NodeLogLevel, NotifyCategory, PullRequestState, SecurityEventKind, SessionStatus, SyncOutcome, TurnDoneReason, WorktreeState } from '@/protocol'
@@ -120,7 +121,7 @@ describe('i18n', () => {
     // Web Push / 邮箱通知（ADR-37）：浏览器不能推送的原因、推送动作的错误、通知类别、推送卡片的状态、推送文案
     const pushUnsupported: Record<UnsupportedReason, true> = { insecure: true, no_service_worker: true, no_push: true, ios_install: true }
     const pushErrors: Record<PushErrorCode, true> = { dismissed: true, denied: true, no_registration: true, subscribe_failed: true, unsubscribe_failed: true }
-    const notifyCategories: Record<NotifyCategory, true> = { permission_requested: true, turn_finished: true, error: true, session_idle: true, follow_up: true, twin_question: true, enroll_requested: true, security: true }
+    const notifyCategories: Record<NotifyCategory, true> = { permission_requested: true, turn_finished: true, error: true, session_idle: true, follow_up: true, twin_question: true, flow_waiting: true, enroll_requested: true, security: true }
     const pushStatus: Record<PushStatus, true> = { loading: true, unsupported: true, unavailable: true, denied: true, off: true, on: true }
     const sessionPushKeys = ['permissionRequested', 'turnFinished', 'error', 'sessionIdle', 'followUp']
     // 账号内接入（ADR-36）：失败原因、安全事件、审计动作、状态，全是拼 key 用的枚举
@@ -210,6 +211,8 @@ describe('i18n', () => {
       ...Object.keys(pushUnsupported).map((k) => `notifications.push.unsupported.${k}`),
       ...Object.keys(pushErrors).map((k) => `notifications.push.errors.${k}`),
       ...Object.keys(notifyCategories).map((k) => `notifications.categories.label.${k}`),
+      // 「经过」里流程暂停原因的文案（`flowReasons.ts` 的 Record 保证枚举齐全）
+      ...Object.keys(FLOW_REASONS).map((k) => `todos.history.flow.reason.${k}`),
       ...Object.keys(pushStatus).map((k) => `notifications.push.status.${k}`),
       ...sessionPushKeys.map((k) => `push.${k}`),
       // `error` 事件里有本地化说明的 code（features/session/errors.ts）

@@ -2,7 +2,7 @@ import { TwinHistoryEvent } from '@/features/twin/TodoParts'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { CircleDot, Database, FileText, Repeat, Send, SkipForward } from 'lucide-react'
+import { CheckCircle2, CircleDot, Database, FileText, Hand, Play, Repeat, RotateCw, Send, SkipForward, XCircle } from 'lucide-react'
 import { Markdown } from '@/components/Markdown'
 import { SessionDot } from '@/components/StatusDot'
 import { formatDateTime } from '@/lib/format'
@@ -15,6 +15,7 @@ import { Spinner } from '@/ui/Misc'
 import type { TodoEvent } from '@/protocol'
 import { useHistoryEntry, loadHistory, loadMoreHistory } from '../history'
 import { wasDispatched } from '../activity'
+import { isKnownFlowReason } from '../flowReasons'
 import { repeatTemplateOf } from '../repeat'
 import { useTodos } from '../store'
 import type { ViewTodo } from '../types'
@@ -53,7 +54,8 @@ export function TodoHistory({ item }: { item: ViewTodo }) {
   const entry = useHistoryEntry(item.node_id, item.id)
   const ready = useNodes((s) => s.byId[item.node_id]?.conn === 'ready')
   const synced = useNodes((s) => s.byId[item.node_id]?.synced === true)
-  const dispatched = wasDispatched(item)
+  // 开始过流程运行的项也有「经过」（`flow_*` 事件），哪怕还没派出会话
+  const dispatched = wasDispatched(item) || (item.runs?.length ?? 0) > 0
   // 周期项（模板）的「经过」里有每次复制和跳过
   const isTemplate = !!item.repeat
   const twinSupported = useNodes((s) => s.byId[item.node_id]?.info?.capabilities.twin === true)
@@ -180,6 +182,46 @@ export function TodoHistory({ item }: { item: ViewTodo }) {
         return (
           <li key={e.seq} data-testid="history-row" data-kind="repeat_skipped">
             <HistoryCard icon={SkipForward} tone="warning" time={when(e.ts_ms)} title={t('todos.history.repeatSkipped', { time: when(e.at_ms) })} />
+          </li>
+        )
+      case 'flow_started':
+        // `flow_name` 是用户写的内容：只当文字放进 React 节点，不经过 HTML
+        return (
+          <li key={e.seq} data-testid="history-row" data-kind="flow_started">
+            <HistoryCard icon={Play} tone="accent" time={when(e.ts_ms)} title={t('todos.history.flow.started', { name: cleanHintText(e.flow_name, 200) })} />
+          </li>
+        )
+      case 'flow_waiting': {
+        const node = e.node ? cleanHintText(e.node, 200) : ''
+        const title =
+          e.reason === 'gate'
+            ? t('todos.history.flow.waitingGate')
+            : isKnownFlowReason(e.reason)
+              ? t('todos.history.flow.waiting', { reason: t(`todos.history.flow.reason.${e.reason}`) })
+              : t('todos.history.flow.waitingUnknown', { reason: cleanHintText(e.reason) })
+        return (
+          <li key={e.seq} data-testid="history-row" data-kind="flow_waiting" data-reason={e.reason}>
+            <HistoryCard icon={Hand} tone="warning" time={when(e.ts_ms)} title={title}>
+              {node ? <p className="text-fg-muted">{t('todos.history.flow.atNode', { node })}</p> : null}
+            </HistoryCard>
+          </li>
+        )
+      }
+      case 'flow_resumed':
+        return (
+          <li key={e.seq} data-testid="history-row" data-kind="flow_resumed">
+            <HistoryCard icon={RotateCw} time={when(e.ts_ms)} title={t('todos.history.flow.resumed')} />
+          </li>
+        )
+      case 'flow_finished':
+        return (
+          <li key={e.seq} data-testid="history-row" data-kind="flow_finished" data-outcome={e.outcome}>
+            <HistoryCard
+              icon={e.outcome === 'done' ? CheckCircle2 : XCircle}
+              tone={e.outcome === 'done' ? 'success' : 'neutral'}
+              time={when(e.ts_ms)}
+              title={t(e.outcome === 'done' ? 'todos.history.flow.finishedDone' : e.outcome === 'cancelled' ? 'todos.history.flow.finishedCancelled' : 'todos.history.flow.finishedOther', { count: e.dispatches })}
+            />
           </li>
         )
       default:

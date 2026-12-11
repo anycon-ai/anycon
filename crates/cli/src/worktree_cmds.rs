@@ -652,6 +652,7 @@ mod tests {
             base: "main".into(),
             session_id: None,
             session_title: None,
+            run_id: None,
             state: WorktreeState::Kept,
             uncommitted: 2,
             ahead: 1,

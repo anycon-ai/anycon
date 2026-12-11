@@ -9,6 +9,17 @@ import {
   type AttachmentRef,
   type AgentListResult,
   type ClearableSetting,
+  type FlowChanged,
+  type FlowConfigSetParams,
+  type FlowGateAnswerParams,
+  type FlowPutParams,
+  type FlowRunChanged,
+  type FlowRunExec,
+  type FlowRunGetParams,
+  type FlowRunResumeParams,
+  type FlowRunsParams,
+  type FlowStartParams,
+  type FlowValidateParams,
   type JobDone,
   type JobProgress,
   type NodeInfo,
@@ -157,6 +168,10 @@ export interface NodeEvents {
   // Twin 状态和问题变化，包含别的设备的回答和作废。
   twin_changed: [TwinChanged]
   twin_question: [TwinQuestionNotice]
+  flow_changed: [FlowChanged]
+  flow_run_changed: [FlowRunChanged]
+  /** 一次执行的完整记录（docs/protocol.md § 5.11），按 `(run_id, exec.seq)` 替换。 */
+  flow_run_exec: [FlowRunExec]
 }
 
 export interface NodeOptions {
@@ -319,6 +334,15 @@ export class Node extends Emitter<NodeEvents> {
     )
     rpc.onNotification<TwinQuestionNotice>(METHODS.TWIN_QUESTION, (notice) =>
       this.emit('twin_question', notice),
+    )
+    rpc.onNotification<FlowChanged>(METHODS.FLOW_CHANGED, (change) =>
+      this.emit('flow_changed', change),
+    )
+    rpc.onNotification<FlowRunChanged>(METHODS.FLOW_RUN_CHANGED, (change) =>
+      this.emit('flow_run_changed', change),
+    )
+    rpc.onNotification<FlowRunExec>(METHODS.FLOW_RUN_EXEC, (notice) =>
+      this.emit('flow_run_exec', notice),
     )
     rpc.onNotification<JobProgress>(METHODS.JOB_PROGRESS, (p) => {
       const rec = this.#job(p.job_id)
@@ -839,6 +863,24 @@ export class Node extends Emitter<NodeEvents> {
       await this.call('twin.unlink', params)
     },
     peerStatus: (): Promise<TwinPeerStatus> => this.call('twin.peer_status', {}),
+  }
+
+  /** 流程（docs/spec/daemon.md § 30.12）。客户端通过 `node.info().capabilities.flow` 决定是否显示入口。 */
+  readonly flows = {
+    list: () => this.call(METHODS.FLOW_LIST, {}),
+    get: (id: string) => this.call(METHODS.FLOW_GET, { id }),
+    validate: (params: FlowValidateParams) => this.call(METHODS.FLOW_VALIDATE, params),
+    put: (params: FlowPutParams) => this.call(METHODS.FLOW_PUT, params),
+    delete: (id: string) => this.call(METHODS.FLOW_DELETE, { id }),
+    start: (params: FlowStartParams) => this.call(METHODS.FLOW_START, params),
+    runs: (params: FlowRunsParams = {}) => this.call(METHODS.FLOW_RUNS, params),
+    runGet: (params: FlowRunGetParams) => this.call(METHODS.FLOW_RUN_GET, params),
+    runCancel: (id: string) => this.call(METHODS.FLOW_RUN_CANCEL, { id }),
+    runPause: (id: string) => this.call(METHODS.FLOW_RUN_PAUSE, { id }),
+    runResume: (params: FlowRunResumeParams) => this.call(METHODS.FLOW_RUN_RESUME, params),
+    gateAnswer: (params: FlowGateAnswerParams) => this.call(METHODS.FLOW_GATE_ANSWER, params),
+    configGet: () => this.call(METHODS.FLOW_CONFIG_GET, {}),
+    configSet: (params: FlowConfigSetParams) => this.call(METHODS.FLOW_CONFIG_SET, params),
   }
 
   /** `node.twin_link_code`：在被使用的节点上开一次只接受 Twin 设备的短码配对（10 分钟）；短码是秘密，只交给 `twin.link`。 */

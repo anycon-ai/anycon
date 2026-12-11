@@ -6,7 +6,7 @@
 //! - `workspace.worktrees` / `remove_worktree`；
 //! - PR 合并 / 关闭后自动归档。
 //!
-//! **锁**：本模块所有 git / 磁盘操作都在会话锁之外跑（见上级模块的「锁顺序」）。会话锁里只检查、标 `wt_busy`、读写 `St.wt`
+//! **锁**：本模块所有 git / 磁盘操作都在会话锁之外跑（见上级模块的「锁顺序」）。会话锁里只检查、标 worktree 的忙标记、读写 `St.wt` 里的共享状态
 //! 和发事件；持锁时不调会取 `ns_lock` 的 `Workspace` 方法。`project_path` / `project_loc` 是同步的，不取 `ns_lock`。
 
 use std::path::{Path, PathBuf};
@@ -105,6 +105,13 @@ impl MissingWhy {
 
 fn worktree_missing_error(wt: &WorktreeRow, why: &MissingWhy) -> RpcError {
     match why {
+        // 运行的 worktree 不由会话重建（docs/spec/daemon.md § 30.8）：别让人「再发一次消息」
+        MissingWhy::Gone if wt.run_id.is_some() => err_reason(
+            ErrorCode::NotFound,
+            "the directory of this flow run's worktree no longer exists, and a flow run's worktree is never recreated \
+             from a session; fork this session to continue on the run's branch in a new worktree",
+            "worktree_missing",
+        ),
         MissingWhy::Gone => err_reason(
             ErrorCode::NotFound,
             format!(
@@ -174,25 +181,79 @@ impl Sessions {
                 return Err(());
             }
             // 上一个 turn（已经取消了）留下的创建还没跑完：等它，不能同时对同一个路径跑两个 `git worktree add`
-            if st.wt_busy == Some(WtBusy::Creating) {
+            if st.wt_busy() == Some(WtBusy::Creating) {
                 drop(st);
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 continue;
             }
-            let Some(wt) = st.wt.clone() else { return Err(()) };
+            let Some(cell) = st.wt.clone() else { return Err(()) };
+            // 目录是否还在要读盘，不放进叶子锁里；只有 `missing` 的才需要看，结果只算一次
+            let check = cell.read(|w| w.state == WorktreeState::Missing).then(|| verify(project_dir, &cell.row()));
+            let gone = matches!(check, Some(WtCheck::Gone));
+            // 运行的 worktree 由流程调度建（`flows::worktree`），会话的 turn 不替它建：还没建好就让 turn 失败
+            let unbuilt_run_wt =
+                cell.read(|w| w.run_id.is_some() && matches!(w.state, WorktreeState::Creating | WorktreeState::Failed));
+            if unbuilt_run_wt {
+                let m = "the flow run's worktree has not been created yet".to_string();
+                self.fail_turn_with(&mut st, "worktree_failed", m, false).await;
+                return Err(());
+            }
+            // 运行的 worktree 正在被删（`workspace.remove_worktree`）：不在它里面开 turn
+            if cell.read(|w| w.run_id.is_some()) && cell.busy() == Some(WtBusy::Archiving) {
+                let m = "the flow run's worktree is being removed".to_string();
+                self.fail_turn_with(&mut st, "worktree_failed", m, true).await;
+                return Err(());
+            }
+            // 运行的 worktree 目录没了：会话的 turn 不替它重建（重建只经 `flows::worktree`，它还核对分支在不在），
+            // 照 `missing` 让 turn 失败
+            if gone && cell.read(|w| w.run_id.is_some()) {
+                let e = worktree_missing_error(&cell.row(), &MissingWhy::Gone);
+                self.fail_turn_with(&mut st, &stable_code_str(&e), e.message.clone(), true).await;
+                return Err(());
+            }
+            // 要建 / 重建的状态：读状态和占 `Creating` 在同一个临界区里，共享同一个 worktree 的两个会话只有一个占得到；
+            // 占不到（别的操作刚占了）就回去再等
+            let claimed = cell.with(|row, busy| {
+                let wants_create = match row.state {
+                    WorktreeState::Creating | WorktreeState::Failed => true,
+                    WorktreeState::Missing => gone,
+                    _ => false,
+                };
+                if wants_create {
+                    super::wt_cell::claim(busy, WtBusy::Creating).map(|()| (row.clone(), true))
+                } else {
+                    Ok((row.clone(), false))
+                }
+            });
+            let (wt, created) = match claimed {
+                Ok(c) => c,
+                Err(_) => {
+                    drop(st);
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    continue;
+                }
+            };
+            if created {
+                let rebuild = wt.state == WorktreeState::Missing;
+                break Plan::Create(wt, rebuild);
+            }
             break match wt.state {
                 WorktreeState::Active | WorktreeState::Kept => Plan::Verify(wt),
+                // `Creating` / `Failed` 一定在上面占到了；`missing` 的结果是上面读盘得到的。
+                // 读盘之后状态被别的会话改了：等一下回去重来
                 WorktreeState::Creating | WorktreeState::Failed => {
-                    st.wt_busy = Some(WtBusy::Creating);
-                    Plan::Create(wt, false)
+                    drop(st);
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    continue;
                 }
-                WorktreeState::Missing => match verify(project_dir, &wt) {
-                    WtCheck::Ok { .. } => Plan::Verify(wt),
-                    WtCheck::Gone => {
-                        st.wt_busy = Some(WtBusy::Creating);
-                        Plan::Create(wt, true)
+                WorktreeState::Missing => match check {
+                    Some(WtCheck::Ok { .. }) => Plan::Verify(wt),
+                    Some(WtCheck::Gone) | None => {
+                        drop(st);
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        continue;
                     }
-                    other => {
+                    Some(other) => {
                         let why = MissingWhy::of(other).unwrap_or(MissingWhy::Gone);
                         let e = worktree_missing_error(&wt, &why);
                         self.fail_turn_with(&mut st, &stable_code_str(&e), e.message.clone(), true).await;
@@ -200,11 +261,13 @@ impl Sessions {
                     }
                 },
                 WorktreeState::Removed => {
-                    let e = err_reason(
-                        ErrorCode::Invalid,
-                        "this session's worktree was removed when it was archived; unarchive the session to restore it",
-                        "worktree_not_active",
-                    );
+                    // 运行的 worktree 不会被取消归档恢复：它是在运行结束之后被人删掉的
+                    let msg = if wt.run_id.is_some() {
+                        "this flow run's worktree was removed"
+                    } else {
+                        "this session's worktree was removed when it was archived; unarchive the session to restore it"
+                    };
+                    let e = err_reason(ErrorCode::Invalid, msg, "worktree_not_active");
                     self.fail_turn_with(&mut st, &stable_code_str(&e), e.message.clone(), true).await;
                     return Err(());
                 }
@@ -212,32 +275,36 @@ impl Sessions {
         };
         match plan {
             Plan::Create(wt, rebuild) => self.run_create_worktree(sess, turn_id, gen, project_dir, wt, rebuild).await,
-            Plan::Verify(wt) => match verify_full(project_dir, &wt) {
-                WtCheck::Ok { dir, identity } => {
-                    let mut st = sess.st.lock().await;
-                    // 目录自己回来了（`missing` → `active`），归档时保留下来的（`kept`）复核通过要拉起了，或者本来就是 active：
-                    // 拉起之后它就是正在工作的 worktree，之后每个时机都按 `active` 复核
-                    if st.wt.as_ref().is_some_and(|w| matches!(w.state, WorktreeState::Missing | WorktreeState::Kept)) {
-                        self.set_worktree_state(&mut st, WorktreeState::Active, Some(identity)).await;
-                        self.push_changed(self.changed_payload(&st), true);
-                    }
-                    if turn_is_current(&st, turn_id, gen) {
-                        if let Some(t) = st.turn.as_mut() {
-                            t.preparing = false;
+            Plan::Verify(wt) => {
+                match verify_full(project_dir, &wt) {
+                    WtCheck::Ok { dir, identity } => {
+                        let mut st = sess.st.lock().await;
+                        // 目录自己回来了（`missing` → `active`），归档时保留下来的（`kept`）复核通过要拉起了，或者本来就是 active：
+                        // 拉起之后它就是正在工作的 worktree，之后每个时机都按 `active` 复核
+                        if st.wt.as_ref().is_some_and(|c| {
+                            c.read(|w| matches!(w.state, WorktreeState::Missing | WorktreeState::Kept))
+                        }) {
+                            self.set_worktree_state(&mut st, WorktreeState::Active, Some(identity), None).await;
+                            self.push_changed(self.changed_payload(&st), true);
                         }
+                        if turn_is_current(&st, turn_id, gen) {
+                            if let Some(t) = st.turn.as_mut() {
+                                t.preparing = false;
+                            }
+                        }
+                        Ok(dir)
                     }
-                    Ok(dir)
-                }
-                other => {
-                    let mut st = sess.st.lock().await;
-                    let why = MissingWhy::of(other).unwrap_or(MissingWhy::Gone);
-                    let e = self.mark_worktree_missing(&mut st, why).await;
-                    if turn_is_current(&st, turn_id, gen) {
-                        self.fail_turn_with(&mut st, &stable_code_str(&e), e.message.clone(), true).await;
+                    other => {
+                        let mut st = sess.st.lock().await;
+                        let why = MissingWhy::of(other).unwrap_or(MissingWhy::Gone);
+                        let e = self.mark_worktree_missing(&mut st, why).await;
+                        if turn_is_current(&st, turn_id, gen) {
+                            self.fail_turn_with(&mut st, &stable_code_str(&e), e.message.clone(), true).await;
+                        }
+                        Err(())
                     }
-                    Err(())
                 }
-            },
+            }
         }
     }
 
@@ -255,12 +322,17 @@ impl Sessions {
         let mut audit = None;
         let out = {
             let mut st = sess.st.lock().await;
-            st.wt_busy = None;
             let current = turn_is_current(&st, turn_id, gen);
             match res {
                 Ok(created) => {
+                    if st.deleted && wt.run_id.is_some() {
+                        // 运行的 worktree 不属于这个会话：会话没了，worktree 照常记成建好 / 重建好，不处置
+                        self.set_worktree_created(&mut st, &created, Some(WtBusy::Creating)).await;
+                        return Err(());
+                    }
                     if st.deleted {
                         let deleted_with = st.deleted_with.take();
+                        st.release_wt(WtBusy::Creating);
                         drop(st);
                         let mut gone = wt.clone();
                         gone.identity = Some(created.identity);
@@ -290,8 +362,8 @@ impl Sessions {
                     }
                     let dir = project_dir.join(&wt.rel_path);
                     let caller = st.wt_caller.take();
-                    self.set_worktree_created(&mut st, &created).await;
-                    let row = st.wt.clone().unwrap_or(wt.clone());
+                    self.set_worktree_created(&mut st, &created, Some(WtBusy::Creating)).await;
+                    let row = st.wt_row().unwrap_or(wt.clone());
                     let ev = if rebuild {
                         restored_event(&row, &created)
                     } else {
@@ -330,7 +402,12 @@ impl Sessions {
                     }
                 }
                 Err(msg) => {
+                    if st.deleted && wt.run_id.is_some() {
+                        st.release_wt(WtBusy::Creating);
+                        return Err(());
+                    }
                     if st.deleted {
+                        st.release_wt(WtBusy::Creating);
                         drop(st);
                         warn_err(
                             "delete the worktree record of a deleted session",
@@ -340,12 +417,13 @@ impl Sessions {
                     }
                     if rebuild {
                         // 重建失败：目录还是不在，状态保持 missing，下一次发消息再试
+                        st.release_wt(WtBusy::Creating);
                         if current {
                             let m = format!("could not recreate the worktree from branch {}: {msg}", wt.branch);
                             self.fail_turn_with(&mut st, "worktree_failed", m, true).await;
                         }
                     } else {
-                        self.set_worktree_state(&mut st, WorktreeState::Failed, None).await;
+                        self.set_worktree_state(&mut st, WorktreeState::Failed, None, Some(WtBusy::Creating)).await;
                         let mut ev = git_event(&wt, GitAction::WorktreeFailed);
                         if let Event::Git { note, .. } = &mut ev {
                             *note = Some(msg.clone());
@@ -373,29 +451,69 @@ impl Sessions {
     }
 
     /// 改会话 worktree 的状态（和身份）并写透到库里。调用方持有会话锁。
-    async fn set_worktree_state(&self, st: &mut St, state: WorktreeState, identity: Option<(u64, u64)>) {
-        let Some(wt) = st.wt.as_mut() else { return };
-        wt.state = state;
-        if identity.is_some() {
-            wt.identity = identity;
-        }
-        warn_err("save the worktree record", self.d.store.upsert_worktree(wt).await);
+    /// `release`：同一个临界区里顺便放开自己占的忙标记——先放标记再写状态，别的会话就能在状态还是旧值时占到它。
+    async fn set_worktree_state(
+        &self,
+        st: &mut St,
+        state: WorktreeState,
+        identity: Option<(u64, u64)>,
+        release: Option<WtBusy>,
+    ) {
+        let Some(cell) = st.wt.as_ref() else {
+            if let Some(kind) = release {
+                st.release_wt(kind);
+            }
+            return;
+        };
+        let wt = cell.with(|wt, busy| {
+            wt.state = state;
+            if identity.is_some() {
+                wt.identity = identity;
+            }
+            if let Some(kind) = release {
+                super::wt_cell::release(busy, kind);
+            }
+            wt.clone()
+        });
+        warn_err("save the worktree record", self.d.store.upsert_worktree(&wt).await);
     }
 
     /// worktree 刚建好 / 重建好：`active`，记下目录的身份和 `.git` 指针文件的内容。调用方持有会话锁。
-    async fn set_worktree_created(&self, st: &mut St, created: &Created) {
-        let Some(wt) = st.wt.as_mut() else { return };
-        wt.state = WorktreeState::Active;
-        wt.identity = Some(created.identity);
-        wt.git_pointer = created.git_pointer.clone();
-        warn_err("save the worktree record", self.d.store.upsert_worktree(wt).await);
+    /// 状态和忙标记 `release` 的放开是同一个临界区（见 [`Sessions::set_worktree_state`]）。
+    async fn set_worktree_created(&self, st: &mut St, created: &Created, release: Option<WtBusy>) {
+        let Some(cell) = st.wt.as_ref() else {
+            if let Some(kind) = release {
+                st.release_wt(kind);
+            }
+            return;
+        };
+        let wt = cell.with(|wt, busy| {
+            wt.state = WorktreeState::Active;
+            wt.identity = Some(created.identity);
+            wt.git_pointer = created.git_pointer.clone();
+            if let Some(kind) = release {
+                super::wt_cell::release(busy, kind);
+            }
+            wt.clone()
+        });
+        warn_err("save the worktree record", self.d.store.upsert_worktree(&wt).await);
     }
 
     /// 目录不见了 / 被换掉：`state = missing`，发 `git { worktree_missing }`，推 `session.changed`。返回给 turn 用的 `not_found` 错误。
     pub(super) async fn mark_worktree_missing(self: &std::sync::Arc<Self>, st: &mut St, why: MissingWhy) -> RpcError {
-        let Some(wt) = st.wt.clone() else { return err(ErrorCode::NotFound, "this session has no worktree") };
-        if wt.state != WorktreeState::Missing {
-            self.set_worktree_state(st, WorktreeState::Missing, None).await;
+        let Some(cell) = st.wt.clone() else { return err(ErrorCode::NotFound, "this session has no worktree") };
+        // 「还不是 missing」的判断和改状态是同一个临界区：共享同一个 worktree 的几个会话同时发现时，只有一个翻转并发事件
+        let flipped = cell.with(|row, _| {
+            let before = row.clone();
+            if row.state == WorktreeState::Missing {
+                return (before, None);
+            }
+            row.state = WorktreeState::Missing;
+            (before, Some(row.clone()))
+        });
+        let (wt, saved) = flipped;
+        if let Some(saved) = saved {
+            warn_err("save the worktree record", self.d.store.upsert_worktree(&saved).await);
             let mut ev = git_event(&wt, GitAction::WorktreeMissing);
             if let Event::Git { note, .. } = &mut ev {
                 *note = Some(why.note());
@@ -411,28 +529,28 @@ impl Sessions {
     /// 那个，`.git` 指针文件也没变（`kept` 但没归档的会话——`archive { remove }` 删失败留下的——也在 turn 里工作）。
     /// 不满足就标 `missing`，返回 `not_found`（`data.reason = "worktree_missing"`）。其它状态不复核。
     pub(super) async fn check_worktree(self: &std::sync::Arc<Self>, st: &mut St) -> Option<RpcError> {
-        let wt = st.wt.as_ref()?;
+        let wt = st.wt_row()?;
         if !matches!(wt.state, WorktreeState::Active | WorktreeState::Kept) {
             return None;
         }
         let dir = self.d.workspace.project_path(st.row.project.as_deref()?).ok()?;
-        let why = MissingWhy::of(verify_full(&dir, wt))?;
+        let why = MissingWhy::of(verify_full(&dir, &wt))?;
         Some(self.mark_worktree_missing(st, why).await)
     }
 
     /// 进程起来之后（`finish_begin`）核对：worktree 目录这一刻还是创建时的那个吗。
     pub(super) fn worktree_changed_since(&self, st: &St, project_dir: &Path) -> Option<MissingWhy> {
-        let w = st.wt.as_ref().filter(|w| matches!(w.state, WorktreeState::Active | WorktreeState::Kept))?;
-        MissingWhy::of(verify_full(project_dir, w))
+        let w = st.wt_row().filter(|w| matches!(w.state, WorktreeState::Active | WorktreeState::Kept))?;
+        MissingWhy::of(verify_full(project_dir, &w))
     }
 
     /// 周期检查里对一个 worktree 会话做的事。有 turn 或 agent 进程的会话都要查，**不看是否归档**（归档的会话本来不会有，
     /// 但哪怕有也不能漏）；已归档又没有 turn、没有进程的不查（`kept` 的目录没人在用，用户可以随便挪）。
     pub(super) async fn recheck_worktree_periodic(self: &std::sync::Arc<Self>, st: &mut St) {
-        if st.wt_busy.is_some() || (st.row.archived && st.turn.is_none() && st.driver.is_none()) {
+        if st.wt_busy().is_some() || (st.row.archived && st.turn.is_none() && st.driver.is_none()) {
             return;
         }
-        let Some(state) = st.wt.as_ref().map(|w| w.state) else { return };
+        let Some(state) = st.wt.as_ref().map(|c| c.read(|w| w.state)) else { return };
         match state {
             WorktreeState::Active | WorktreeState::Kept => {
                 if let Some(e) = self.check_worktree(st).await {
@@ -447,10 +565,10 @@ impl Sessions {
             }
             WorktreeState::Missing => {
                 // 目录自己回来了（复核通过）：恢复
-                let (Some(project), Some(wt)) = (st.row.project.clone(), st.wt.clone()) else { return };
+                let (Some(project), Some(wt)) = (st.row.project.clone(), st.wt_row()) else { return };
                 let Ok(dir) = self.d.workspace.project_path(&project) else { return };
                 if let WtCheck::Ok { identity, .. } = verify_full(&dir, &wt) {
-                    self.set_worktree_state(st, WorktreeState::Active, Some(identity)).await;
+                    self.set_worktree_state(st, WorktreeState::Active, Some(identity), None).await;
                     self.persist(st).await;
                     self.push_changed(self.changed_payload(st), true);
                 }
@@ -471,7 +589,7 @@ impl Sessions {
             return Ok(GitTarget { cwd: self.d.workspace.scratch_path(&st.row.id), wt: None, scratch: true });
         };
         let (project_dir, _) = self.resolve_session_cwd(project, st.row.project_loc.as_deref())?;
-        let Some(wt) = st.wt.clone() else {
+        let Some(wt) = st.wt_row() else {
             return Ok(GitTarget { cwd: project_dir, wt: None, scratch: false });
         };
         match wt.state {
@@ -787,11 +905,12 @@ impl Sessions {
             if st.deleted {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
             }
+            self.flow_guard(&st, super::FlowSessionOp::SyncBase, None).await?;
             // 已归档的会话不能同步（所有会话，先 `unarchive`）
             if st.row.archived {
                 return Err(archived_error());
             }
-            let Some(wt) = st.wt.clone() else {
+            let Some(wt) = st.wt_row() else {
                 return Err(err_reason(
                     ErrorCode::Invalid,
                     "only sessions in their own worktree can sync a base",
@@ -820,7 +939,7 @@ impl Sessions {
                     | SessionStatus::Running
                     | SessionStatus::WaitingPermission
             );
-            if st.turn.is_some() || running || st.wt_busy.is_some() || st.promoting {
+            if st.turn.is_some() || running || st.wt_busy().is_some() || st.promoting {
                 return Err(err(ErrorCode::Busy, "a turn is in progress or the worktree is busy"));
             }
             let project = st.row.project.clone().ok_or_else(|| err(ErrorCode::Invalid, "no project"))?;
@@ -829,12 +948,14 @@ impl Sessions {
                 WtCheck::Ok { dir, .. } => dir,
                 other => return Err(worktree_missing_error(&wt, &MissingWhy::of(other).unwrap_or(MissingWhy::Gone))),
             };
-            st.wt_busy = Some(WtBusy::Syncing);
+            if st.try_claim_wt(WtBusy::Syncing).is_err() {
+                return Err(err(ErrorCode::Busy, "a turn is in progress or the worktree is busy"));
+            }
             (wt, cwd)
         };
         let result = self.run_sync(&wt, &cwd, p.abort).await;
         let mut st = sess.st.lock().await;
-        st.wt_busy = None;
+        st.release_wt(WtBusy::Syncing);
         let res = result?;
         let (action, count, files) = match res.outcome {
             SyncOutcome::UpToDate => (GitAction::SyncUpToDate, None, vec![]),
@@ -1027,7 +1148,10 @@ impl Sessions {
 
     /// 会话的 worktree 是否要在归档时处置（还有目录可处置的状态）。`failed` 的记录失败当时已经清理过，归档只是把会话归档。
     fn archive_touches_worktree(st: &St) -> bool {
-        st.wt.as_ref().is_some_and(|w| !matches!(w.state, WorktreeState::Removed | WorktreeState::Failed))
+        // 运行的 worktree 属于运行，不跟会话走：归档会话从不处置它
+        st.wt.as_ref().is_some_and(|c| {
+            c.read(|w| w.run_id.is_none() && !matches!(w.state, WorktreeState::Removed | WorktreeState::Failed))
+        })
     }
 
     /// `session.archive { session_id, worktree? }`：先检查状态（queued / starting / running / **waiting_permission** 时 `busy`，
@@ -1073,10 +1197,9 @@ impl Sessions {
                 drop(st);
                 return self.set_archived(&p.session_id, true).await;
             }
-            if st.wt_busy.is_some() {
+            if st.try_claim_wt(WtBusy::Archiving).is_err() {
                 return Err(err(ErrorCode::Busy, "the session's worktree is busy; try again in a moment"));
             }
-            st.wt_busy = Some(WtBusy::Archiving);
             // 先收进程：等审批的 turn 一并收尾（进程没了，请求不可能再被答复）
             self.deny_all(&mut st, "session archived").await;
             let old = self.detach_driver(&mut st).await;
@@ -1085,10 +1208,10 @@ impl Sessions {
                 self.end_turn(&mut st, anycon_protocol::TurnDoneReason::Cancelled, None, None).await;
             }
             let closing = old.map(|d| self.retire_tracked(&mut st, d));
-            (st.wt.clone().expect("checked above"), closing)
+            (st.wt_row().expect("checked above"), closing)
         };
         if let Some(c) = closing {
-            if let Some(r) = c.await {
+            if let Some(r) = c.await.resume {
                 let mut st = sess.st.lock().await;
                 super::adopt_closing_resume(&mut st, r);
                 self.persist(&st).await;
@@ -1097,19 +1220,19 @@ impl Sessions {
         let opts = DisposeOpts { disposal: p.worktree, delete_branch: false, force_remove: true };
         let outcome = self.dispose_with_project(&wt, opts).await;
         let mut st = sess.st.lock().await;
-        st.wt_busy = None;
         if st.deleted {
+            st.release_wt(WtBusy::Archiving);
             return Ok(());
         }
         // 想删而没删成（`remove` 时 git 报错）：会话不归档，worktree 留着，把原因报给客户端
         if let (Some(e), WorktreeDisposal::Remove) = (&outcome.error, p.worktree) {
             let msg = format!("could not remove the worktree: {e}");
-            self.apply_disposal(&mut st, &wt, &outcome, true).await;
+            self.apply_disposal(&mut st, &wt, &outcome, true, Some(WtBusy::Archiving)).await;
             self.persist(&st).await;
             self.push_changed(self.changed_payload(&st), true);
             return Err(err_reason(ErrorCode::Internal, msg, "worktree_remove_failed"));
         }
-        self.apply_disposal(&mut st, &wt, &outcome, true).await;
+        self.apply_disposal(&mut st, &wt, &outcome, true, Some(WtBusy::Archiving)).await;
         st.row.archived = true;
         st.row.updated_ms = now_ms();
         self.persist(&st).await;
@@ -1143,9 +1266,16 @@ impl Sessions {
     }
 
     /// 处置结果写回会话：状态、库、`git` 事件。调用方持有会话锁。
-    async fn apply_disposal(&self, st: &mut St, wt: &WorktreeRow, out: &DisposeOutcome, announce: bool) {
+    async fn apply_disposal(
+        &self,
+        st: &mut St,
+        wt: &WorktreeRow,
+        out: &DisposeOutcome,
+        announce: bool,
+        release: Option<WtBusy>,
+    ) {
         let state = out.state;
-        self.set_worktree_state(st, state, None).await;
+        self.set_worktree_state(st, state, None, release).await;
         // 只改了库（磁盘和分支一概没碰）：没有什么可宣布的
         if !announce || out.record_only {
             return;
@@ -1213,27 +1343,42 @@ impl Sessions {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
             }
             let needs = st.row.archived
-                && st.wt.as_ref().is_some_and(|w| {
-                    matches!(w.state, WorktreeState::Kept | WorktreeState::Removed | WorktreeState::Missing)
+                && st.wt.as_ref().is_some_and(|c| {
+                    c.read(|w| {
+                        w.run_id.is_none()
+                            && matches!(w.state, WorktreeState::Kept | WorktreeState::Removed | WorktreeState::Missing)
+                    })
                 });
             if !needs {
                 drop(st);
                 return self.set_archived(session_id, false).await;
             }
-            if st.wt_busy.is_some() {
+            if st.try_claim_wt(WtBusy::Archiving).is_err() {
                 return Err(err(ErrorCode::Busy, "the session's worktree is busy; try again in a moment"));
             }
-            st.wt_busy = Some(WtBusy::Archiving);
-            st.wt.clone().expect("checked above")
+            st.wt_row().expect("checked above")
         };
         let result = self.restore_worktree(&wt).await;
         let mut st = sess.st.lock().await;
-        st.wt_busy = None;
-        let (row, rebuilt) = result?;
-        if st.deleted {
-            return Ok(());
+        let (row, rebuilt) = match result {
+            Ok(r) if !st.deleted => r,
+            other => {
+                st.release_wt(WtBusy::Archiving);
+                other?;
+                return Ok(());
+            }
+        };
+        // 换行和放开标记是同一个临界区：不留「标记已放开、行还是旧的」的窗口
+        match &st.wt {
+            Some(cell) => cell.with(|r, busy| {
+                debug_assert_eq!(row.id, r.id);
+                *r = row.clone();
+                super::wt_cell::release(busy, WtBusy::Archiving);
+            }),
+            None => {
+                st.release_wt(WtBusy::Archiving);
+            }
         }
-        st.wt = Some(row.clone());
         warn_err("save the worktree record", self.d.store.upsert_worktree(&row).await);
         if let Some(created) = &rebuilt {
             self.emit(&mut st, restored_event(&row, created)).await;
@@ -1326,7 +1471,10 @@ impl Sessions {
             let st = s.st.lock().await;
             if !st.deleted
                 && !st.row.archived
-                && st.wt.as_ref().is_some_and(|w| !matches!(w.state, WorktreeState::Removed | WorktreeState::Failed))
+                && st
+                    .wt
+                    .as_ref()
+                    .is_some_and(|c| c.read(|w| !matches!(w.state, WorktreeState::Removed | WorktreeState::Failed)))
                 && st.row.project.as_deref().is_some_and(|p| self.d.workspace.same_project_name(p, project))
             {
                 return true;
@@ -1383,9 +1531,14 @@ impl Sessions {
             .await
             .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
             .ok_or_else(|| err(ErrorCode::NotFound, format!("worktree {} not found", p.id)))?;
+        if row.run_id.is_some() {
+            return self.remove_run_worktree(caller, row, p).await;
+        }
         // 所属会话存在且没归档 → busy；有 turn 或 agent 进程的（哪怕已归档）同样 busy，不能把正在工作的 agent 的 cwd 删掉；
         // 已归档的标忙，删的过程中不能被取消归档
         let owner = row.session_id.as_deref().and_then(|sid| self.get(sid).ok());
+        // 只放自己拿到的：所属会话已删除时没有拿标记，放了会清掉共用这个 worktree 的别的会话的标记
+        let mut claimed = false;
         if let Some(sess) = &owner {
             let mut st = sess.st.lock().await;
             if !st.deleted {
@@ -1395,25 +1548,106 @@ impl Sessions {
                 if !st.row.archived {
                     return Err(err(ErrorCode::Busy, "the worktree belongs to a session that is not archived"));
                 }
-                if st.wt_busy.is_some() {
+                if st.try_claim_wt(WtBusy::Archiving).is_err() {
                     return Err(err(ErrorCode::Busy, "the session's worktree is busy; try again in a moment"));
                 }
-                st.wt_busy = Some(WtBusy::Archiving);
+                claimed = true;
             }
         }
         let result = self.remove_worktree_inner(&row, &p).await;
         if let Some(sess) = &owner {
             let mut st = sess.st.lock().await;
-            if st.wt_busy == Some(WtBusy::Archiving) {
-                st.wt_busy = None;
+            if result.is_ok() && !st.deleted && st.wt.as_ref().is_some_and(|w| w.id() == row.id) {
+                self.set_worktree_state(&mut st, WorktreeState::Removed, None, claimed.then_some(WtBusy::Archiving))
+                    .await;
+                self.persist(&st).await;
+                self.push_changed(self.changed_payload(&st), true);
+            } else if claimed {
+                st.release_wt(WtBusy::Archiving);
             }
-            if let Ok(out) = &result {
-                if !st.deleted && st.wt.as_ref().is_some_and(|w| w.id == row.id) {
-                    self.set_worktree_state(&mut st, WorktreeState::Removed, None).await;
-                    self.persist(&st).await;
+        }
+        let out = result?;
+        self.d
+            .audit
+            .record(
+                caller,
+                "worktree.remove",
+                Some(&row.id),
+                json!({ "branch": row.branch, "force": p.force, "branch_deleted": out.branch_deleted }),
+            )
+            .await;
+        Ok(())
+    }
+
+    /// 运行自己的 worktree（`run_id` 不为空）：运行没结束 → `busy`（`reason = "flow_run"`）。运行结束之后，所有还活着的、
+    /// 指向它的会话都算「所属会话」：有 turn 或 agent 进程的 `busy`；先占 `Archiving`（这期间 `send` 返回 `busy`）再检查，
+    /// 成功后共享对象和库里的行都置 `removed`；没有任何会话行指向它才删行。
+    async fn remove_run_worktree(
+        self: &std::sync::Arc<Self>,
+        caller: &Caller,
+        row: WorktreeRow,
+        p: WorkspaceRemoveWorktreeParams,
+    ) -> RpcResult<()> {
+        let run_id = row.run_id.clone().unwrap_or_default();
+        let unfinished = self
+            .d
+            .store
+            .flow_run_base(&run_id)
+            .await
+            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+            .is_some_and(|r| crate::flows::run_store::run_unfinished(r.status));
+        if unfinished {
+            return Err(err_reason(
+                ErrorCode::Busy,
+                "the flow run that owns this worktree has not finished",
+                "flow_run",
+            ));
+        }
+        let cell = self.wt_cells.get(&row.id);
+        // 请求被取消（future 被丢掉）时守卫放开标记
+        let mut claim = match &cell {
+            Some(c) => Some(
+                super::WtClaim::try_new(c, WtBusy::Archiving)
+                    .map_err(|_| err(ErrorCode::Busy, "the session's worktree is busy; try again in a moment"))?,
+            ),
+            None => None,
+        };
+        // 活着的、指向它的会话：有 turn 或进程在工作就不能删它的 cwd
+        let mut holders = Vec::new();
+        for sess in self.all() {
+            let st = sess.st.lock().await;
+            if !st.deleted && st.wt.as_ref().is_some_and(|c| c.id() == row.id) {
+                // 正在工作、或者马上要开始工作（排队等名额、有积压的消息、插话在途、在升级）的都算
+                if st.turn.is_some()
+                    || st.driver.is_some()
+                    || st.queued
+                    || st.row.status == SessionStatus::Queued
+                    || !st.backlog.is_empty()
+                    || st.interjecting > 0
+                    || st.promoting
+                {
+                    return Err(err(ErrorCode::Busy, "the session has a turn or an agent process running"));
+                }
+                holders.push(sess.clone());
+            }
+        }
+        let result = self.remove_worktree_inner(&row, &p).await;
+        // 失败时守卫在函数返回时放开标记
+        if result.is_ok() {
+            {
+                if let Some(c) = &cell {
+                    c.with(|r, busy| {
+                        r.state = WorktreeState::Removed;
+                        super::wt_cell::release(busy, WtBusy::Archiving);
+                    });
+                }
+                if let Some(claim) = claim.as_mut() {
+                    claim.disarm();
+                }
+                for sess in &holders {
+                    let st = sess.st.lock().await;
                     self.push_changed(self.changed_payload(&st), true);
                 }
-                let _ = out;
             }
         }
         let out = result?;
@@ -1434,7 +1668,12 @@ impl Sessions {
         row: &WorktreeRow,
         p: &WorkspaceRemoveWorktreeParams,
     ) -> RpcResult<DisposeOutcome> {
-        let session_alive = row.session_id.as_deref().is_some_and(|sid| self.get(sid).is_ok());
+        // 运行的 worktree 没有所属会话，但会话行还指向它时只置 `removed`，不删行
+        let session_alive = if row.run_id.is_some() {
+            self.d.store.worktree_referenced(&row.id).await.unwrap_or(true)
+        } else {
+            row.session_id.as_deref().is_some_and(|sid| self.get(sid).is_ok())
+        };
         let project_dir = self.d.workspace.project_path(&row.project).ok();
         let out = match &project_dir {
             Some(dir) => {
@@ -1473,6 +1712,12 @@ impl Sessions {
                 format!("could not remove the worktree: {e}"),
                 "worktree_remove_failed",
             ));
+        }
+        // 运行存下的引用（`refs/anycon/flows/<运行 id>/`）随运行的 worktree 一起清掉；尽力而为，不让移除失败
+        if let (Some(run_id), Some(dir)) = (&row.run_id, &project_dir) {
+            if let Err(e) = crate::flows::git::delete_run_refs(self.d.worktrees.git(), dir, run_id).await {
+                tracing::warn!(run = %run_id, kind = ?e.kind, "could not delete the refs saved by a flow run");
+            }
         }
         // 会话已经删了的连行一起删；会话还在（已归档）的置 removed
         if session_alive {
@@ -1513,19 +1758,23 @@ impl Sessions {
                     | SessionStatus::Running
                     | SessionStatus::WaitingPermission
             );
-            if st.deleted || st.row.archived || st.turn.is_some() || busy || st.wt_busy.is_some() {
+            if st.deleted || st.row.archived || st.turn.is_some() || busy || st.wt_busy().is_some() {
+                continue;
+            }
+            // 运行里的会话：worktree 归运行，会话也不由 PR 状态归档（§ 30.11）
+            if st.row.flow_run.is_some() {
                 continue;
             }
             if !archive_on && !twin_targets.contains_key(&st.row.id) {
                 continue;
             }
             let (Some(wt), Some(project)) =
-                (st.wt.as_ref().filter(|w| w.state == WorktreeState::Active), st.row.project.as_deref())
+                (st.wt_row().filter(|w| w.state == WorktreeState::Active), st.row.project.as_deref())
             else {
                 continue;
             };
             let Ok(project_dir) = self.d.workspace.project_path(project) else { continue };
-            if let WtCheck::Ok { dir, .. } = verify_full(&project_dir, wt) {
+            if let WtCheck::Ok { dir, .. } = verify_full(&project_dir, &wt) {
                 let last = self.pr_checked.lock().unwrap().get(&st.row.id).copied();
                 cands.push((last, st.row.id.clone(), dir, wt.branch.clone()));
             }

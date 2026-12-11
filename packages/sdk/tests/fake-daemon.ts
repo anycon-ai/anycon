@@ -68,9 +68,13 @@ import {
   type Handshake,
   type Keypair,
   type NodeUpdateStatus,
+  type NotificationMethodName,
+  type NotificationMethods,
   type PairAck,
   type PairSecrets,
   type PermissionRequest,
+  type RequestMethodName,
+  type RequestMethods,
   type SessionArchiveParams,
   type SessionCreateParams,
   type SessionForkParams,
@@ -201,6 +205,9 @@ export interface FakeDaemonOptions {
   /** `node.info` 报的协议版本，默认当前版本。 */
   protocolVersion?: number
   update?: NodeUpdateStatus
+  flowResults?: {
+    [M in Extract<RequestMethodName, `flow.${string}`>]: RequestMethods[M]['result']
+  }
   /** 启动时已认识的对端（模拟 daemon 重启后读 peers.json）。 */
   peers?: Peer[]
   /**
@@ -617,6 +624,13 @@ export class FakeDaemon {
     for (const id of this.#rpc.keys()) this.#notify(id, method, params)
   }
 
+  broadcast<M extends NotificationMethodName>(
+    method: M,
+    params: NotificationMethods[M]['params'],
+  ): void {
+    this.#notifyAll(method, params)
+  }
+
   // ---------- RPC ----------
 
   #makeRpc(peerId: string): RpcPeer {
@@ -662,6 +676,7 @@ export class FakeDaemon {
         rules: true,
         rule_extract: true,
         twin: true,
+        ...(this.opts.flowResults ? { flow: true } : {}),
         ...(this.opts.update ? { update: true, update_check: true } : {}),
       },
       attachment_limits: {
@@ -672,6 +687,9 @@ export class FakeDaemon {
       started_at_ms: 1,
       ...(this.opts.update ? { update: this.opts.update } : {}),
     }))
+    if (this.opts.flowResults) {
+      for (const [method, result] of Object.entries(this.opts.flowResults)) on(method, () => result)
+    }
     if (this.opts.update) {
       on('node.update', () => {
         const update = { ...this.opts.update, phase: 'waiting_for_idle', version: '9.0.0' }

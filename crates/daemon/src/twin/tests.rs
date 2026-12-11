@@ -1284,6 +1284,7 @@ async fn template_with_copy(td: &TestDaemon, auto_close: bool) -> (Todo, Todo) {
         activity: None,
         repeat: None,
         remote: vec![],
+        runs: vec![],
     };
     td.ctx.store.todo_insert(&copy).await.unwrap();
     (template, copy)
@@ -2199,5 +2200,59 @@ async fn changed_path_state_equals_get_state() {
     td.ctx.store.save_twin_scope(LOCAL, &scope).await.unwrap();
     assert_eq!(changed(&td.ctx, None).await.unwrap(), TwinState::Running);
     assert_eq!(get(&td.ctx).await.unwrap().state, TwinState::Running);
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_item_with_an_active_flow_run_is_not_in_the_twins_scope() {
+    use crate::flows::run_store::{flow_run_insert_on, NewRun};
+    let (td, _fake) = fixture(false).await;
+    let t = todo(&td, "has a run").await;
+    let scope = td.ctx.store.twin_scope(LOCAL).await.unwrap();
+    let fresh = td.ctx.store.todo_get(&t.id).await.unwrap().unwrap();
+    assert!(in_scope(&td.ctx, &scope, &fresh).await);
+    // 直接写库造出「处理人是 Twin、运行没结束」：Twin 不碰它
+    let flow = crate::flows::builtin::plan_build_review();
+    let run = FlowRun {
+        id: uuid::Uuid::new_v4().to_string(),
+        todo_id: t.id.clone(),
+        flow_id: flow.id.clone(),
+        flow_name: flow.name.clone(),
+        project: "p".into(),
+        status: FlowRunStatus::Running,
+        pause: None,
+        gate: None,
+        hold: None,
+        roles: Default::default(),
+        limits: FlowLimits { max_dispatches: 74, deadline_ms: None },
+        dispatches: 0,
+        worktree: None,
+        last_seq: 0,
+        started_by: TodoActor { kind: TodoSourceKind::Local, id: None, device_id: None },
+        started_ms: 1,
+        finished_ms: None,
+    };
+    let new = NewRun {
+        run: run.clone(),
+        base: "refs/heads/main".into(),
+        base_display: "main".into(),
+        base_sha: "0".repeat(40),
+        definition: crate::flows::store::encode_definition(flow.format, &flow.roles, &flow.body).unwrap(),
+    };
+    let mut conn = td.ctx.store.pool().acquire().await.unwrap();
+    flow_run_insert_on(&mut conn, &new).await.unwrap();
+    drop(conn);
+    let fresh = td.ctx.store.todo_get(&t.id).await.unwrap().unwrap();
+    assert_eq!(fresh.handler, TodoHandler::Twin);
+    assert!(!in_scope(&td.ctx, &scope, &fresh).await);
+    assert!(items(&td.ctx, &scope).await.unwrap().iter().all(|x| x.id != t.id));
+    assert!(check_dispatch_locked(&td.ctx, &fresh).await.is_err());
+    // 运行结束之后又在范围里
+    sqlx::query("UPDATE flow_runs SET status = 'done' WHERE id = ?")
+        .bind(&run.id)
+        .execute(td.ctx.store.pool())
+        .await
+        .unwrap();
+    assert!(in_scope(&td.ctx, &scope, &fresh).await);
     td.shutdown().await;
 }

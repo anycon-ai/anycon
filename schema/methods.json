@@ -649,6 +649,114 @@
   },
   {
     "direction": "request",
+    "name": "flow.list",
+    "params": null,
+    "result": "FlowListResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.get",
+    "params": "FlowIdParams",
+    "result": "Flow"
+  },
+  {
+    "direction": "request",
+    "name": "flow.validate",
+    "params": "FlowValidateParams",
+    "result": "FlowValidateResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.put",
+    "params": "FlowPutParams",
+    "result": "Flow"
+  },
+  {
+    "direction": "request",
+    "name": "flow.delete",
+    "params": "FlowIdParams",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "flow.changed",
+    "params": "FlowChanged",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "flow.start",
+    "params": "FlowStartParams",
+    "result": "FlowStartResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.runs",
+    "params": "FlowRunsParams",
+    "result": "FlowRunsResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.run_get",
+    "params": "FlowRunGetParams",
+    "result": "FlowRunGetResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.run_pause",
+    "params": "FlowRunIdParams",
+    "result": "FlowRun"
+  },
+  {
+    "direction": "request",
+    "name": "flow.run_resume",
+    "params": "FlowRunResumeParams",
+    "result": "FlowRun"
+  },
+  {
+    "direction": "request",
+    "name": "flow.gate_answer",
+    "params": "FlowGateAnswerParams",
+    "result": "FlowRun"
+  },
+  {
+    "direction": "request",
+    "name": "flow.run_cancel",
+    "params": "FlowRunIdParams",
+    "result": "FlowRun"
+  },
+  {
+    "direction": "request",
+    "name": "flow.config_get",
+    "params": null,
+    "result": "FlowConfigGetResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.config_set",
+    "params": "FlowConfigSetParams",
+    "result": "FlowConfigGetResult"
+  },
+  {
+    "direction": "notification",
+    "name": "flow.run_changed",
+    "params": "FlowRunChanged",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "flow.config_changed",
+    "params": "FlowConfigChanged",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "flow.run_exec",
+    "params": "FlowRunExec",
+    "result": null
+  },
+  {
+    "direction": "request",
     "name": "rule.extract",
     "params": "RuleExtractParams",
     "result": "RuleExtractResult"

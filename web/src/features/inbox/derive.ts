@@ -3,12 +3,13 @@
 //
 // 加新的段（待验收、稍后）或新的条目类型时：在 `InboxSectionId` / `InboxItem` 里加一项，在 `deriveInbox` 里往对应的段里放，
 // 页面按 `SECTIONS` 的顺序逐段渲染，不需要改页面的骨架。
-import type { TwinQuestion } from '@/protocol'
+import type { FlowRun, TwinQuestion } from '@/protocol'
 import type { PermissionKind } from '@/protocol'
 import { isWorking } from '@/features/session/group'
 import { isFollowUp } from '@/features/session/marks'
 import { pendingApprovals, type EnrollItem, type EnrollResolution } from '@/stores/enroll'
 import type { PendingPermission, SessionItem } from '@/stores/sessions'
+import { isKnownFlowReason } from '@/features/todos/flowReasons'
 import { activityOf, isReview } from '@/features/todos/activity'
 import { isPendingRule, type ViewRule } from '@/features/rules/store'
 import { isClosed, type ViewTodo } from '@/features/todos/types'
@@ -20,7 +21,7 @@ export const ERROR_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 export const SECTIONS = ['now', 'review', 'later'] as const
 export type InboxSectionId = (typeof SECTIONS)[number]
 
-export type InboxItemKind = 'twin_question' | 'permission' | 'plan' | 'question' | 'enroll' | 'error' | 'waiting' | 'review' | 'later' | 'rule'
+export type InboxItemKind = 'flow_gate' | 'flow_pause' | 'twin_question' | 'permission' | 'plan' | 'question' | 'enroll' | 'error' | 'waiting' | 'review' | 'later' | 'rule'
 
 interface ItemBase {
   /** 稳定的 key：列表、选中、焦点都靠它。 */
@@ -77,9 +78,15 @@ export interface RuleInboxItem extends ItemBase {
 
 export interface TwinInboxItem extends ItemBase { kind: 'twin_question'; question: TwinQuestion }
 
-export type InboxItem = TwinInboxItem | RequestItem | EnrollInboxItem | SessionInboxItem | ReviewInboxItem | LaterInboxItem | RuleInboxItem
+export interface FlowInboxItem extends ItemBase {
+  kind: 'flow_gate' | 'flow_pause'
+  run: FlowRun
+}
+
+export type InboxItem = FlowInboxItem | TwinInboxItem | RequestItem | EnrollInboxItem | SessionInboxItem | ReviewInboxItem | LaterInboxItem | RuleInboxItem
 
 export interface InboxInputs {
+  flowRuns?: Readonly<Record<string, Record<string, FlowRun>>>
   twinQuestions?: readonly (TwinQuestion & { node_id: string })[]
   sessions: Readonly<Record<string, SessionItem>>
   pending: Readonly<Record<string, PendingPermission>>
@@ -174,13 +181,25 @@ export function deriveInbox(i: InboxInputs): InboxModel {
       continue
     }
     // 「完成后提醒」（`follow_up`）不进这一页：它只管提醒一次，结果靠未读红点；这里只放需要决策的事
-    if (isRecentError(s, i.now)) {
+    if (isRecentError(s, i.now) && !(s.flow_run && i.flowRuns?.[s.node_id]?.[s.flow_run.run_id])) {
       now.push({ key: `session:${s.id}`, section: 'now', kind: 'error', nodeId: s.node_id, sessionId: s.id, session: s, sinceMs: s.updated_at_ms, expiresAtMs: null })
     }
   }
 
   for (const q of i.twinQuestions ?? []) {
     if (picked.has(q.node_id) && q.status === 'open') now.push({ key: `twin:${q.node_id}:${q.id}`, section: 'now', kind: 'twin_question', nodeId: q.node_id, question: q, sinceMs: q.created_ms, expiresAtMs: null })
+  }
+  for (const nodeId of picked) {
+    for (const run of Object.values(i.flowRuns?.[nodeId] ?? {})) {
+      // 与 flow_waiting 推送使用同一条件（docs/spec/daemon.md § 30.11，flows/notice.rs 的 needs_push）。
+      const pause = run.pause
+      const base = { section: 'now' as const, nodeId, run, sinceMs: run.started_ms, expiresAtMs: null }
+      if (run.status === 'waiting' && run.gate) {
+        now.push({ ...base, key: `flow:${nodeId}:${run.id}:gate:${run.gate.seq}`, kind: 'flow_gate' })
+      } else if (run.status === 'paused' && pause && isKnownFlowReason(pause.reason) && pause.reason !== 'taken_over' && !(pause.reason === 'usage_limit' && pause.resume_at_ms != null)) {
+        now.push({ ...base, key: `flow:${nodeId}:${run.id}:pause:${pause.reason}:${pause.seq ?? ''}`, kind: 'flow_pause' })
+      }
+    }
   }
   now.sort(compareNow)
   inProgress.sort((a, b) => b.updated_at_ms - a.updated_at_ms)

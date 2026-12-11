@@ -312,6 +312,32 @@ Twin 的范围、运行记录和问题（[daemon.md § 26](daemon.md#26-twin)）
 
 在 anycon 拉起的 agent 环境中，`status`、`runs`、`questions`、`links` 可读，其余子命令（含 `link-code`、`link`、`unlink`），以及 `todo add --twin`、`todo assign`，在连接之前拒绝执行，退出码 5。输出给终端的模型文字会显示控制字符，不执行终端转义；JSON 保留原始文字。
 
+### 3.11 `anycon flow`
+
+在一个清单项上运行流程（[daemon.md § 30](daemon.md#30-流程)）。走通用的 `--local` / `--hub` / `--node` 连接。所选节点须公布 `node.info.capabilities.flow = true`，否则报 `unsupported`（退出码 1）。流程和运行使用完整 id（保存的定义、运行用 UUID，内置定义用 `builtin:…`），清单项也接受 `anycon todo` 的唯一前缀。
+
+| 命令 | 说明 |
+|---|---|
+| `anycon flow ls` | `flow.list`：先列内置模板，再列保存的流程，显示 id、名称、派发次数上界和无效的定义 |
+| `anycon flow show <id>` | `flow.get`：显示定义的角色、步骤大纲、最坏派发次数和校验问题 |
+| `anycon flow export <id>` | `flow.get`：打印一份完整的 `Flow` JSON，缺省带缩进，`--json` 时为单行 |
+| `anycon flow validate <file>` | `flow.validate`：读取 `Flow` JSON 文件并显示错误、警告或计算出的上界。定义有错误时退出码为 2，`--json` 仍打印 `{ errors, warnings, bounds? }` |
+| `anycon flow save <file>` | `flow.put`：按文件里的 `id` 新建或整份替换。缺少 `id` 时生成 UUID；另存内置模板时，从导出的 JSON 中删去 `id` 或给一个新 UUID |
+| `anycon flow rm <id>` | `flow.delete`：删除保存的定义。已开始的运行继续使用开始时的快照 |
+| `anycon flow run <todo> [--flow <id>] [--role <name>=<agent>[:<model>]]… [--mode <name>=<mode>]… [--allow-push <name>]… [--project <name>] [--base <ref>] [--max-dispatches <n>] [--deadline <time>]` | `flow.start`：开始运行并打印回执。缺省流程为 `builtin:plan-build-review`，项目缺省用清单项的项目。角色选项可重复，按角色合并，同一角色同一选项取最后一次。`--allow-push <name>` 给该角色传 `no_push: false` |
+| `anycon flow runs [--todo <id>]` | `flow.runs`：按开始时间从新到旧列最近 50 次运行，可以按清单项过滤 |
+| `anycon flow status <run>` | `flow.run_get`：显示运行的定义快照大纲和每个步骤的状态，包括重试、循环轮次和列表条目序号。显示暂停原因、正在等的 gate 和 review 草稿或节点上的等待原因，以及已派发次数和上限。执行记录从第一页翻到首次读取时的 `last_seq` |
+| `anycon flow pause <run>` / `anycon flow cancel <run>` | `flow.run_pause` / `flow.run_cancel`：暂停后已在跑的 turn 继续；取消结束这次运行 |
+| `anycon flow resume <run> [--again \| --proceed] [--max-dispatches <n>] [--deadline <time> \| --no-deadline]` | `flow.run_resume`：继续调度，未给的上限保持原值。`--again` 再给暂停的循环一轮，`--proceed` 离开该循环继续。各暂停原因所需的参数见 [daemon.md § 30.10](daemon.md#3010-上限暂停和恢复) |
+| `anycon flow approve <run> [--file <json>]` / `anycon flow stop <run>` | 用 `flow.run_get` 读正在等待的 gate 序号，再调 `flow.gate_answer`。`approve` 放行，`stop` 结束运行。review gate 可用 `--file` 提交符合列表声明的 JSON 数组（可以为空），不给文件时原样放行 `draft`。confirm gate 用不带文件的 `approve` |
+| `anycon flow config [--pause \| --unpause] [--daily-dispatches <n>] [--max-sessions <n>]` | 不带设置选项读 `flow.config_get`，带则调 `flow.config_set`，只写给出的字段。显示节点暂停开关、今天的派发用量和当前运行会话的用量。`--pause` 暂停新运行和新步骤，已在跑的 turn 继续 |
+
+`--deadline` 同 `todo --due` 的时间格式：`YYYY-MM-DD`（当天 00:00 UTC），或 RFC 3339 时刻（如 `2027-12-01T09:00:00Z`、`2027-12-01T17:00+08:00`，秒可省，不带小数秒）。新设置的截止时间须在未来。
+
+所有子命令支持 `--json`，打印单行 RPC 结果。比如 `ls` 为 `{ flows }`，`run` 为 `{ run, todo }`，`runs` 为 `{ runs, has_more }`，`status` 为 `{ run, flow, execs, has_more }`（取完本次查看的执行记录，`has_more` 为 `false`），运行控制和 gate 答复为 `FlowRun`，`rm` 为 `{}`。RPC 错误按 § 4 写到 stderr，带节点给出的字段、原因及校验问题。
+
+anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`、`status` 以及不带设置选项的 `config`。其余命令在连接前按 `ANYCON_AGENT` 拒绝，退出码 5。这是客户端护栏，权限边界见 [daemon.md § 30.12](daemon.md#3012-rpc)。
+
 ## 4. 输出约定
 
 - 默认人类可读；`--json` 输出机器可读。流式命令（`attach`、`new`、`clone`）的 `--json` 是 NDJSON，每行一个事件，和 `session.event` 同结构

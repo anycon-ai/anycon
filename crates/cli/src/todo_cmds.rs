@@ -54,9 +54,13 @@ fn refuse_inside_agent(what: &str) -> Result<()> {
 
 /// `--due`：`YYYY-MM-DD`（当天 00:00 UTC），或 RFC 3339 时刻（`2026-12-01T09:00:00Z`、`2026-12-01T17:00+08:00`，秒可省，不带小数秒）。
 pub fn parse_due(s: &str) -> Result<u64> {
+    parse_time(s, "--due")
+}
+
+pub(crate) fn parse_time(s: &str, flag: &str) -> Result<u64> {
     let bad = || {
         CliError::usage(format!(
-            "--due: cannot read {s:?}; use a date like 2026-12-01 (midnight UTC) or an RFC 3339 time like \
+            "{flag}: cannot read {s:?}; use a date like 2026-12-01 (midnight UTC) or an RFC 3339 time like \
              2026-12-01T09:00:00Z or 2026-12-01T17:00+08:00"
         ))
     };
@@ -804,6 +808,34 @@ fn describe_event(e: &TodoEvent) -> (String, Vec<String>) {
             ("handed back to you".into(), visible(reason).lines().map(str::to_string).collect())
         }
         TodoEventData::TakenOver { by: who, .. } => (format!("taken over by {}", by(who)), vec![]),
+        TodoEventData::FlowStarted { run_id, flow_name, by: who, .. } => (
+            format!("flow run {} started ({}) by {}", short(run_id), sanitize_label(flow_name, 80, "?"), by(who)),
+            vec![],
+        ),
+        TodoEventData::FlowWaiting { run_id, reason, node } => (
+            format!(
+                "flow run {} is waiting: {}{}",
+                short(run_id),
+                sanitize_label(reason, 40, "?"),
+                node.as_deref().map(|n| format!(" (step {})", sanitize_label(n, 40, "?"))).unwrap_or_default()
+            ),
+            vec![],
+        ),
+        TodoEventData::FlowResumed { run_id, by: who } => {
+            (format!("flow run {} resumed by {}", short(run_id), by(who)), vec![])
+        }
+        TodoEventData::FlowFinished { run_id, outcome, dispatches } => (
+            format!(
+                "flow run {} {} after {dispatches} dispatches",
+                short(run_id),
+                match outcome {
+                    FlowRunOutcome::Done => "finished",
+                    FlowRunOutcome::Cancelled => "was cancelled",
+                    FlowRunOutcome::Unknown => "ended",
+                }
+            ),
+            vec![],
+        ),
         TodoEventData::TwinDecision { reason, skip_reason, skip_detail, .. } => {
             let title = match skip_reason {
                 Some(skip) => {

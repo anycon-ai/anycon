@@ -142,6 +142,20 @@ const DENIED: &[&str] = &[
     methods::SESSION_UNWATCH,
     methods::SESSION_CANCEL,
     methods::SESSION_DIFF,
+    methods::FLOW_LIST,
+    methods::FLOW_GET,
+    methods::FLOW_VALIDATE,
+    methods::FLOW_PUT,
+    methods::FLOW_DELETE,
+    methods::FLOW_START,
+    methods::FLOW_RUNS,
+    methods::FLOW_RUN_GET,
+    methods::FLOW_RUN_CANCEL,
+    methods::FLOW_RUN_PAUSE,
+    methods::FLOW_RUN_RESUME,
+    methods::FLOW_GATE_ANSWER,
+    methods::FLOW_CONFIG_GET,
+    methods::FLOW_CONFIG_SET,
 ];
 
 const NEVER_PUSHED: &[&str] = &[
@@ -166,6 +180,10 @@ const NEVER_PUSHED: &[&str] = &[
     methods::TODO_EVENT,
     methods::SESSION_CHANGED,
     methods::SESSION_EVENT,
+    methods::FLOW_CHANGED,
+    methods::FLOW_RUN_CHANGED,
+    methods::FLOW_RUN_EXEC,
+    methods::FLOW_CONFIG_CHANGED,
 ];
 
 fn check_classification(direction: Direction, allowed: &[&str], denied: &[&str]) {

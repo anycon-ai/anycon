@@ -170,6 +170,10 @@ fn kind_of(e: &TodoEvent) -> &'static str {
         TodoEventData::RemoteDispatched { .. } => "remote_dispatched",
         TodoEventData::RemoteResult { .. } => "remote_result",
         TodoEventData::StateUsage { .. } => "state_usage",
+        TodoEventData::FlowStarted { .. } => "flow_started",
+        TodoEventData::FlowWaiting { .. } => "flow_waiting",
+        TodoEventData::FlowResumed { .. } => "flow_resumed",
+        TodoEventData::FlowFinished { .. } => "flow_finished",
         TodoEventData::Unknown => "unknown",
     }
 }

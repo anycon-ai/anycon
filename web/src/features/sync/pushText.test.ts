@@ -57,6 +57,15 @@ describe('push texts for the session categories and the test push', () => {
     expect(new Set(titles.map((p) => p.url))).toEqual(new Set(['/n/nnnnnnnn/s/sess_abc123']))
   })
 
+  it('flow_waiting has fixed text and opens the todo detail', () => {
+    const p = pushText(en, { category: 'flow_waiting', node, session: { id: 'todo_t1' } })
+    expect(p.title).toBe('A flow is waiting for you')
+    expect(p.url).toBe('/todos/nnnnnnnn/t1')
+    expect(p.tag).toBe(`todo:${node.id}:t1`)
+    expect(pushText(zh, { category: 'flow_waiting', node, session: { id: 'todo_t1' } }).title).toBe('流程在等你处理')
+    expect(pushText(en, { category: 'flow_waiting', node }).url).toBe('/n/nnnnnnnn')
+  })
+
   it('falls back to "a session" / "a node" when the cache has no names (and cleans hostile ones)', () => {
     const p = pushText(en, { category: 'permission_requested', node: { id: 'x'.repeat(32) }, session: { id: 'sess_1' } })
     expect(p.title).toBe('A session is waiting for your approval')

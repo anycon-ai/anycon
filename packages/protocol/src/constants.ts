@@ -227,6 +227,41 @@ export const METHODS = {
   /** D→C notification，params = RuleExtractDone */
   RULE_EXTRACT_DONE: 'rule.extract_done',
 
+  // flow（流程，docs/spec/daemon.md § 30）
+  /** params = {} → FlowListResult；内置模板在前，人保存的按 `updated_ms` 从新到旧 */
+  FLOW_LIST: 'flow.list',
+  /** params = FlowIdParams → Flow */
+  FLOW_GET: 'flow.get',
+  /** params = FlowValidateParams → FlowValidateResult；只校验，不保存 */
+  FLOW_VALIDATE: 'flow.validate',
+  /** params = FlowPutParams → Flow；按 `flow.id` 新建或整份替换，只由人调 */
+  FLOW_PUT: 'flow.put',
+  /** params = FlowIdParams；只由人调，内置模板不能删 */
+  FLOW_DELETE: 'flow.delete',
+  /** D→C notification，params = FlowChanged */
+  FLOW_CHANGED: 'flow.changed',
+  /** params = FlowStartParams → FlowStartResult；在一项清单项上开始一次运行，按 `run_id` 幂等，只由人调 */
+  FLOW_START: 'flow.start',
+  /** params = FlowRunsParams → FlowRunsResult */
+  FLOW_RUNS: 'flow.runs',
+  /** params = FlowRunGetParams → FlowRunGetResult；运行、开始时的快照和执行记录 */
+  FLOW_RUN_GET: 'flow.run_get',
+  /** params = FlowRunIdParams → FlowRun；取消一次没结束的运行，只由人调 */
+  FLOW_RUN_PAUSE: 'flow.run_pause',
+  FLOW_RUN_RESUME: 'flow.run_resume',
+  FLOW_GATE_ANSWER: 'flow.gate_answer',
+  FLOW_RUN_CANCEL: 'flow.run_cancel',
+  /** params = {} → FlowConfigGetResult */
+  FLOW_CONFIG_GET: 'flow.config_get',
+  /** params = FlowConfigSetParams → FlowConfigGetResult；只由人调 */
+  FLOW_CONFIG_SET: 'flow.config_set',
+  /** D→C notification，params = FlowRunChanged */
+  FLOW_RUN_CHANGED: 'flow.run_changed',
+  /** D→C notification，params = FlowConfigChanged */
+  FLOW_CONFIG_CHANGED: 'flow.config_changed',
+  /** D→C notification，params = FlowRunExec；一次运行多了一条执行，或者一条执行变了 */
+  FLOW_RUN_EXEC: 'flow.run_exec',
+
   // Twin
   NODE_MIRROR_LINK_CODE: 'node.mirror_link_code',
   MIRROR_STATUS: 'mirror.status',

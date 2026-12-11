@@ -153,6 +153,60 @@ describe('the history (经过) in the detail', () => {
   })
 })
 
+describe('the flow events in the history', () => {
+  const flow = (seq: number, kind: string, extra: object) => ({ seq, ts_ms: seq * 1000, kind, run_id: 'r1', ...extra }) as never
+
+  it('draws the four kinds, newest first, on an item that only has runs (no session yet)', async () => {
+    rpc.handlers['todo.history'] = () => ({
+      events: [flow(4, 'flow_finished', { outcome: 'done', dispatches: 1 }), flow(3, 'flow_resumed', {}), flow(2, 'flow_waiting', { reason: 'gate', node: 'approve' }), flow(1, 'flow_started', { flow_id: 'f', flow_name: 'Ship it', by })],
+      has_more: false,
+    })
+    await mount({ id: 't1', runs: ['r1'] as never })
+    const rows = await screen.findAllByTestId('history-row')
+    expect(rows.map((r) => r.getAttribute('data-kind'))).toEqual(['flow_finished', 'flow_resumed', 'flow_waiting', 'flow_started'])
+    expect(rows[0]).toHaveTextContent('The flow finished after 1 dispatch')
+    expect(rows[1]).toHaveTextContent('The flow was resumed')
+    expect(rows[2]).toHaveTextContent('The flow stopped at an approval step')
+    expect(rows[2]).toHaveTextContent('Step: approve')
+    expect(rows[3]).toHaveTextContent('Flow “Ship it” started')
+  })
+
+  it('the budget reason points at the node setting, not at a step', async () => {
+    rpc.handlers['todo.history'] = () => ({ events: [flow(1, 'flow_waiting', { reason: 'budget' })], has_more: false })
+    await mount({ id: 't1', runs: ['r1'] as never })
+    expect(await screen.findByTestId('history-row')).toHaveTextContent(/daily dispatch limit.*wait until tomorrow/)
+  })
+
+  it('a pause reason has a readable label; one this version does not know is shown as sent, in a generic sentence', async () => {
+    rpc.handlers['todo.history'] = () => ({ events: [flow(2, 'flow_waiting', { reason: 'from_the_future' }), flow(1, 'flow_waiting', { reason: 'loop_max', node: 'work' })], has_more: false })
+    await mount({ id: 't1', runs: ['r1'] as never })
+    const rows = await screen.findAllByTestId('history-row')
+    expect(rows[0]).toHaveTextContent('The flow stopped (reason: from_the_future)')
+    expect(rows[0]).not.toHaveTextContent('Step:')
+    expect(rows[1]).toHaveTextContent('The flow stopped: a loop ran out of rounds')
+    expect(rows[1]).toHaveTextContent('Step: work')
+  })
+
+  it('a cancelled run says so with the plural dispatch count; an outcome this version does not know is drawn generically', async () => {
+    rpc.handlers['todo.history'] = () => ({ events: [flow(3, 'flow_finished', { outcome: 'paused-forever', dispatches: 1 }), flow(2, 'flow_finished', { outcome: 'cancelled', dispatches: 3 }), flow(1, 'flow_started', { flow_id: 'f', flow_name: 'F', by: { kind: 'agent' } })], has_more: false })
+    await mount({ id: 't1', runs: ['r1'] as never })
+    await screen.findAllByTestId('history-row')
+    expect(screen.getAllByTestId('history-row')).toHaveLength(3)
+    const finished = screen.getAllByTestId('history-row').filter((r) => r.getAttribute('data-kind') === 'flow_finished')
+    expect(finished[0]).toHaveTextContent('The flow ended after 1 dispatch')
+    expect(finished[1]).toHaveTextContent('The flow was cancelled after 3 dispatches')
+  })
+
+  it('the flow name is user content: shown as text, never as HTML', async () => {
+    const name = '<img src=x onerror="alert(1)"><b>bold</b>'
+    rpc.handlers['todo.history'] = () => ({ events: [flow(1, 'flow_started', { flow_id: 'f', flow_name: name, by })], has_more: false })
+    await mount({ id: 't1', runs: ['r1'] as never })
+    const row = await screen.findByTestId('history-row')
+    expect(row).toHaveTextContent(name)
+    expect(row.querySelector('img, b')).toBeNull()
+  })
+})
+
 describe('the entry points in the detail', () => {
   it('“Let an agent handle it” opens the dialog for an open item; a closed one has none; offline disables it with the reason', async () => {
     const user = userEvent.setup()

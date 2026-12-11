@@ -45,6 +45,18 @@ impl Fx {
         Fx { td, c, repo }
     }
 
+    /// 同 [`Fx::new`]，调度器不起 pass：测试自己搭会话和执行记录，不要和真的调度撞车。
+    pub async fn quiet() -> Fx {
+        Self::quiet_with(&[]).await
+    }
+
+    /// 同 [`Fx::with`]，调度器不起 pass（见 [`Fx::quiet`]）。
+    pub async fn quiet_with(overrides: &[(&str, &str)]) -> Fx {
+        let mut f = Self::with(overrides).await;
+        f.td.set_flow_boot(anycon_daemon::flows::sched::FlowBoot { no_passes: true, pass: None });
+        f
+    }
+
     /// 已经启动好的 daemon（比如 `TestDaemon::start_mock_git`）和它的仓库项目。
     pub fn from_daemon(td: TestDaemon, repo: PathBuf) -> Fx {
         let c = td.client("a");
@@ -164,5 +176,20 @@ impl Fx {
         let s = self.create_wt(prompt).await;
         self.wait_wt_state(&s.id, WorktreeState::Active).await;
         self.wait_status(&s.id, SessionStatus::Idle).await
+    }
+}
+
+/// 没有调度器的运行里，会话没有「当前执行」，人发的消息会被运行的护栏拦下：像调度器那样以会话所属的运行的身份发
+/// （`Caller::flow(<运行 id>)`，docs/spec/daemon.md § 30.11）。
+pub trait FlowSend {
+    async fn fsend(&mut self, sid: &str, text: &str) -> Result<SessionSendResult, RpcError>;
+}
+
+impl FlowSend for Fx {
+    async fn fsend(&mut self, sid: &str, text: &str) -> Result<SessionSendResult, RpcError> {
+        let run = self.td.ctx.sessions.get_summary(sid).await?.flow_run.map(|f| f.run_id).unwrap_or_default();
+        let p =
+            SessionSendParams { session_id: sid.into(), message_id: uuid(), content: text.into(), attachments: vec![] };
+        self.td.ctx.sessions.send(&anycon_daemon::clients::Caller::flow(&run), p).await
     }
 }

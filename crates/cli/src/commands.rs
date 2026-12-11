@@ -2449,6 +2449,8 @@ mod tests {
                 session_id: None,
                 partial: None,
                 rewind_result: None,
+                issues: Vec::new(),
+                run_id: None,
             }));
             CliError::from(e)
         };

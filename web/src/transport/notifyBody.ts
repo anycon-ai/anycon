@@ -3,7 +3,9 @@
 import { decode } from '@msgpack/msgpack'
 import type { NotifyBody, NotifyCategory } from '@/protocol'
 
-const CATEGORIES: ReadonlySet<string> = new Set<NotifyCategory>(['permission_requested', 'turn_finished', 'error', 'session_idle', 'follow_up', 'twin_question', 'enroll_requested', 'security'])
+// Record 让新增类别时 tsc 在这里报缺项
+const KNOWN: Record<NotifyCategory, true> = { permission_requested: true, turn_finished: true, error: true, session_idle: true, follow_up: true, twin_question: true, flow_waiting: true, enroll_requested: true, security: true }
+const CATEGORIES: ReadonlySet<string> = new Set(Object.keys(KNOWN))
 
 /** 读不懂（不是 msgpack、不是 map、类别未知）返回 null——来自网络的数据，逐字段收窄。 */
 export function decodeNotifyBody(bytes: Uint8Array): NotifyBody | null {

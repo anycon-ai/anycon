@@ -132,6 +132,9 @@ pub enum Command {
     /// Configure the twin, inspect its decisions and answer its questions
     #[command(subcommand)]
     Twin(TwinCmd),
+    /// Manage flow definitions, runs, and gates on a node
+    #[command(subcommand)]
+    Flow(FlowCmd),
     /// Connect nodes so a project on one node can use agents on another
     ///
     /// A mirror device is the record the node that has the agent keeps for the node that has the project.
@@ -161,6 +164,145 @@ pub enum Command {
     Nodes,
     /// Forget this machine's pairing with a node
     Disconnect { node: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FlowCmd {
+    /// List built-in and saved flows
+    Ls,
+    /// Show a flow's roles, steps, and dispatch bounds
+    Show { id: String },
+    /// Print a flow definition as JSON
+    Export { id: String },
+    /// Validate a flow JSON file
+    Validate { file: std::path::PathBuf },
+    /// Save a flow JSON file, generating an ID if missing
+    Save { file: std::path::PathBuf },
+    /// Remove a saved flow
+    Rm { id: String },
+    /// Start a flow run on a to-do
+    Run(FlowRunArgs),
+    /// List recent flow runs
+    Runs {
+        /// Filter by to-do ID or unique prefix
+        #[arg(long, value_name = "ID")]
+        todo: Option<String>,
+    },
+    /// Show a run's flow outline, step states, and limits
+    Status { run: String },
+    /// Pause a running flow before it starts another step
+    Pause { run: String },
+    /// Cancel an unfinished flow run
+    Cancel { run: String },
+    /// Resume a paused flow run
+    Resume(FlowResumeArgs),
+    /// Approve the run's waiting gate
+    Approve {
+        run: String,
+        /// JSON list to approve at a review gate (defaults to the gate's draft)
+        #[arg(long, value_name = "JSON")]
+        file: Option<std::path::PathBuf>,
+    },
+    /// Stop the run at its waiting gate
+    Stop { run: String },
+    /// Read or change node-wide flow settings
+    Config(FlowConfigArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct FlowRunArgs {
+    /// To-do ID or unique prefix
+    pub todo: String,
+    /// Flow definition ID
+    #[arg(long, value_name = "ID", default_value = anycon_daemon::flows::builtin::PLAN_BUILD_REVIEW_ID)]
+    pub flow: String,
+    /// Override a role's agent and optionally its model (repeatable)
+    #[arg(long, value_name = "NAME=AGENT[:MODEL]", value_parser = parse_flow_role)]
+    pub role: Vec<(String, String, Option<String>)>,
+    /// Override a role's permission mode (repeatable)
+    #[arg(long, value_name = "NAME=MODE", value_parser = parse_flow_mode)]
+    pub mode: Vec<(String, String)>,
+    /// Allow a role to push (repeatable)
+    #[arg(long, value_name = "NAME", value_parser = parse_flow_role_name)]
+    pub allow_push: Vec<String>,
+    /// Project for the run (defaults to the to-do's project)
+    #[arg(long, value_name = "NAME")]
+    pub project: Option<String>,
+    /// Git ref to use as the worktree base
+    #[arg(long, value_name = "REF")]
+    pub base: Option<String>,
+    #[command(flatten)]
+    pub limits: FlowLimitArgs,
+}
+
+#[derive(Args, Debug)]
+pub struct FlowLimitArgs {
+    /// Maximum number of agent dispatches for the run
+    #[arg(long, value_name = "N")]
+    pub max_dispatches: Option<u32>,
+    /// Deadline for starting new steps (a UTC date or RFC 3339 time)
+    #[arg(long, value_name = "TIME", value_parser = parse_flow_deadline)]
+    pub deadline: Option<u64>,
+}
+
+#[derive(Args, Debug)]
+pub struct FlowResumeArgs {
+    pub run: String,
+    /// Give a paused loop one more iteration
+    #[arg(long, conflicts_with = "proceed")]
+    pub again: bool,
+    /// Exit a paused loop and continue after it
+    #[arg(long)]
+    pub proceed: bool,
+    #[command(flatten)]
+    pub limits: FlowLimitArgs,
+    /// Clear the run's deadline
+    #[arg(long, conflicts_with = "deadline")]
+    pub no_deadline: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct FlowConfigArgs {
+    /// Pause new runs and new steps across the node
+    #[arg(long, conflicts_with = "unpause")]
+    pub pause: bool,
+    /// Allow new runs and steps again
+    #[arg(long)]
+    pub unpause: bool,
+    /// Maximum dispatches per local day
+    #[arg(long, value_name = "N")]
+    pub daily_dispatches: Option<u32>,
+    /// Maximum simultaneous flow sessions
+    #[arg(long, value_name = "N")]
+    pub max_sessions: Option<u32>,
+}
+
+fn parse_flow_role_name(name: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.len() > 32
+        || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err("role names must have 1–32 lowercase letters, digits, or underscores".into());
+    }
+    Ok(name.into())
+}
+
+fn parse_flow_mode(value: &str) -> Result<(String, String), String> {
+    let (name, mode) = value.split_once('=').filter(|(_, mode)| !mode.trim().is_empty()).ok_or("expected NAME=MODE")?;
+    Ok((parse_flow_role_name(name)?, mode.into()))
+}
+
+fn parse_flow_role(value: &str) -> Result<(String, String, Option<String>), String> {
+    let (name, target) = value.split_once('=').ok_or("expected NAME=AGENT[:MODEL]")?;
+    let (agent, model) = target.split_once(':').map_or((target, None), |(agent, model)| (agent, Some(model)));
+    if agent.trim().is_empty() || model.is_some_and(|model| model.trim().is_empty()) {
+        return Err("expected NAME=AGENT[:MODEL]".into());
+    }
+    Ok((parse_flow_role_name(name)?, agent.into(), model.map(str::to_string)))
+}
+
+fn parse_flow_deadline(time: &str) -> Result<u64, String> {
+    crate::todo_cmds::parse_time(time, "--deadline").map_err(|err| err.message)
 }
 
 #[derive(Subcommand, Debug)]
@@ -1090,6 +1232,65 @@ mod tests {
         let mut v = vec!["anycon"];
         v.extend(args);
         Cli::try_parse_from(v)
+    }
+
+    #[test]
+    fn flow_run_parses_role_overrides_and_global_json() {
+        let cli = parse(&[
+            "flow",
+            "run",
+            "todo",
+            "--role",
+            "a=agent:model",
+            "--role",
+            "b=other",
+            "--mode",
+            "a=auto",
+            "--allow-push",
+            "a",
+            "--allow-push",
+            "b",
+            "--json",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        let Command::Flow(FlowCmd::Run(args)) = cli.command else { panic!("expected flow run") };
+        assert_eq!(args.flow, "builtin:plan-build-review");
+        assert_eq!(args.role, [("a".into(), "agent".into(), Some("model".into())), ("b".into(), "other".into(), None)]);
+        assert_eq!(args.mode, [("a".into(), "auto".into())]);
+        assert_eq!(args.allow_push, ["a", "b"]);
+        for (flag, value) in
+            [("--role", "a"), ("--role", "a=:model"), ("--role", "a=agent:"), ("--mode", "a="), ("--allow-push", "a=b")]
+        {
+            assert!(parse(&["flow", "run", "todo", flag, value]).is_err(), "{flag} {value}");
+        }
+        assert_eq!(parse_flow_role("a=agent:provider:model").unwrap().2.as_deref(), Some("provider:model"));
+    }
+
+    #[test]
+    fn flow_deadline_accepts_the_same_dates_and_times_as_due() {
+        for time in ["2027-12-01", "2027-12-01T09:30Z", "2027-12-01T17:00:00+08:00", "2027-12-01T17:00-05:30"] {
+            let cli = parse(&["flow", "run", "todo", "--deadline", time]).unwrap();
+            let Command::Flow(FlowCmd::Run(args)) = cli.command else { panic!("expected flow run") };
+            assert_eq!(args.limits.deadline.unwrap(), crate::todo_cmds::parse_due(time).unwrap());
+        }
+        let err = parse(&["flow", "resume", "run", "--deadline", "tomorrow"]).unwrap_err().to_string();
+        assert!(err.contains("--deadline") && !err.contains("--due"), "{err}");
+    }
+
+    #[test]
+    fn flow_resume_and_config_reject_conflicting_flags() {
+        for flags in [&["--again", "--proceed"][..], &["--no-deadline", "--deadline", "2027-12-01"][..]] {
+            let mut args = vec!["flow", "resume", "run"];
+            args.extend_from_slice(flags);
+            assert_eq!(parse(&args).unwrap_err().kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+        let cli = parse(&["flow", "resume", "run", "--again", "--no-deadline", "--max-dispatches", "42"]).unwrap();
+        let Command::Flow(FlowCmd::Resume(args)) = cli.command else { panic!("expected flow resume") };
+        assert!(args.again && args.no_deadline);
+        assert_eq!(args.limits.max_dispatches, Some(42));
+        let err = parse(&["flow", "config", "--pause", "--unpause"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     #[test]

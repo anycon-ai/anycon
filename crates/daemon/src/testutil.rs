@@ -21,7 +21,9 @@
 //! | `bigtext` | 回显之外再发一个 150 KB 的 `text_delta` |
 //! | `modechange yolo` | `modechange` 的目标模式是 `yolo`（默认是 `plan`） |
 //!
-//! 关键词之外，测试可以用 [`HandleLog::inject`] 直接往事件通道里塞事件（比如后台任务数、agent 自己开的 turn）。
+//! 关键词之外，测试可以用 [`HandleLog::inject`] 直接往事件通道里塞事件（比如后台任务数、agent 自己开的 turn），
+//! 或者用 [`FakeAdapter::set_responder`] 按消息内容编排一轮的回复（[`FakeReply`]：文字、写进工作目录的文件、结束原因、错误、后台任务数）；
+//! 编排器返回 `None` 的消息仍按上面的关键词处理；它给了回复的消息不看关键词，也不发 `ThinkingDelta`。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -192,7 +194,65 @@ pub struct FakeAdapter {
     pub declare_no_push: AtomicBool,
     /// 是否声明无人值守模式；改变后重新探测。
     pub unattended: AtomicBool,
+    /// `plan` 模式是否也声明无人值守（和 `unattended`（`ask` 模式）分开：让缺省模式和第一个无人值守的模式不是同一个）。
+    pub plan_unattended: AtomicBool,
+    /// 按消息编排回复（[`FakeAdapter::set_responder`]）；`None` = 只按关键词。拉起 handle 时取一份，之后改它只影响新拉起的 handle。
+    responder: Mutex<Option<Responder>>,
 }
+
+/// 编排器看到的一条消息（[`FakeAdapter::set_responder`]）。
+#[derive(Debug, Clone)]
+pub struct FakeRequest {
+    pub session_id: String,
+    /// 会话的工作目录（`SpawnRequest.cwd`：运行的会话是运行的 worktree）。
+    pub cwd: PathBuf,
+    pub message_id: String,
+    pub content: String,
+    /// 这是这个 handle 收到的第几条消息（从 1 起，插话也算）。
+    pub nth: usize,
+}
+
+/// 假 agent 对一条消息的一轮回复（流程的测试用：docs/spec/daemon.md § 30.8 收尾表里的每一行都能摆出来）。按字段的顺序发生：
+/// 先等 `delay`，写 `files`，发 `text`，报告 `background_tasks`，发 `error`，最后 `TurnDone(end)`。
+#[derive(Debug, Clone)]
+pub struct FakeReply {
+    /// 一个文字块（`TextDelta` + `TextDone`）；空串不发。
+    pub text: String,
+    /// 回复之前写进工作目录的文件：相对 `FakeRequest.cwd` 的路径（可以带子目录，自动建）→ 内容。
+    pub files: Vec<(String, Vec<u8>)>,
+    /// 这一轮怎么结束。
+    pub end: TurnDoneReason,
+    /// `TurnDone` 之前发的 `error` 事件：`(code, resets_at_ms)`，`recoverable = true`。
+    pub error: Option<(String, Option<u64>)>,
+    /// `TurnDone` 之前报告的后台任务数（`AgentEvent::Background`）；0 不报。之后由测试用 [`HandleLog::inject`] 降到 0、
+    /// 或者注入 agent 自己开的一轮（`AgentEvent::TurnStarted` 加事件）。
+    pub background_tasks: u32,
+    /// 回复之前先等多久（可被 `cancel` 打断：打断时不写文件、不发文字，以 `TurnDone(cancelled)` 结束）。
+    pub delay: Duration,
+}
+
+impl Default for FakeReply {
+    fn default() -> Self {
+        FakeReply {
+            text: String::new(),
+            files: Vec::new(),
+            end: TurnDoneReason::Completed,
+            error: None,
+            background_tasks: 0,
+            delay: Duration::ZERO,
+        }
+    }
+}
+
+impl FakeReply {
+    /// 只回一段文字、正常结束。
+    pub fn text(t: impl Into<String>) -> Self {
+        FakeReply { text: t.into(), ..Default::default() }
+    }
+}
+
+/// 编排器：看一条消息，返回这一轮怎么回复；`None` 按关键词处理（见模块说明的表）。
+pub type Responder = Arc<dyn Fn(&FakeRequest) -> Option<FakeReply> + Send + Sync>;
 
 /// 假 adapter 对**插话**（`UserInput.interject = true`）的失败方式。
 #[derive(Debug, Clone)]
@@ -277,7 +337,15 @@ impl FakeAdapter {
             driver: Mutex::new("mock"),
             declare_no_push: AtomicBool::new(false),
             unattended: AtomicBool::new(true),
+            plan_unattended: AtomicBool::new(false),
+            responder: Mutex::new(None),
         })
+    }
+
+    /// 换上（`None` 去掉）消息编排器。之后拉起的 handle 用它：`send` 先问它，它给了 [`FakeReply`] 就照着回，给 `None` 按关键词。
+    ///
+    pub fn set_responder(&self, r: Option<Responder>) {
+        *self.responder.lock().unwrap() = r;
     }
 
     /// 之后拉起的 handle 报告这个 pid（测试里常用 `std::process::id()`：测试进程自己开的监听 socket 就算「会话起的」）。
@@ -405,7 +473,7 @@ impl FakeAdapter {
                         description: None,
                         default: false,
                         risk: ModeRisk::Safe,
-                        unattended: false,
+                        unattended: self.plan_unattended.load(Ordering::SeqCst),
                     },
                     ModeInfo {
                         id: "yolo".into(),
@@ -624,6 +692,10 @@ impl Adapter for FakeAdapter {
             order: self.order.clone(),
             shutdown_delay: self.shutdown_delay.clone(),
             pid: *self.pid.lock().unwrap(),
+            responder: self.responder.lock().unwrap().clone(),
+            cwd: req.cwd.clone(),
+            session_id: req.session_id.clone(),
+            sent: 0,
         }))
     }
 }
@@ -650,6 +722,13 @@ pub struct FakeHandle {
     order: Arc<Mutex<Vec<String>>>,
     shutdown_delay: Arc<Mutex<Duration>>,
     pid: Option<u32>,
+    /// 拉起时取的编排器（[`FakeAdapter::set_responder`]）。
+    responder: Option<Responder>,
+    /// 会话的工作目录（`FakeRequest.cwd`、`FakeReply.files` 的根）。
+    cwd: PathBuf,
+    session_id: String,
+    /// 这个 handle 收到过几条消息（插话也算）。
+    sent: usize,
 }
 
 fn usage() -> Usage {
@@ -663,6 +742,74 @@ fn usage() -> Usage {
         model: Some("fake-large".into()),
         ..Default::default()
     }
+}
+
+/// 照 [`FakeReply`] 演一轮：和关键词路径一样，非错误结束时补 `ResumeUpdated` / `RewindPoint`，最后 `busy = false` 再 `TurnDone`。
+#[allow(clippy::too_many_arguments)]
+async fn run_reply(
+    reply: FakeReply,
+    input: UserInput,
+    cwd: PathBuf,
+    tx: mpsc::Sender<AgentEvent>,
+    log: Arc<HandleLog>,
+    busy: Arc<AtomicBool>,
+    agent_session_id: String,
+    boundary_args: Option<serde_json::Value>,
+    start: usize,
+) {
+    let ev = |e: Event| AgentEvent::Event(e);
+    let mut reason = reply.end;
+    let cancelled = !reply.delay.is_zero() && {
+        tokio::select! {
+            _ = tokio::time::sleep(reply.delay) => false,
+            _ = log.wait_cancel(start) => true,
+        }
+    };
+    if cancelled {
+        reason = TurnDoneReason::Cancelled;
+    } else {
+        for (rel, bytes) in &reply.files {
+            let path = cwd.join(rel);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            std::fs::write(&path, bytes).expect("the fake reply writes its files under the session cwd");
+        }
+        if !reply.text.is_empty() {
+            let _ = tx.send(ev(Event::TextDelta { text: reply.text.clone() })).await;
+            let _ = tx.send(ev(Event::TextDone {})).await;
+        }
+        if reply.background_tasks > 0 {
+            let _ = tx.send(AgentEvent::Background { tasks: reply.background_tasks }).await;
+        }
+        if let Some((code, resets_at_ms)) = &reply.error {
+            let _ = tx
+                .send(ev(Event::Error {
+                    code: code.clone(),
+                    message: "fake error".into(),
+                    recoverable: true,
+                    resets_at_ms: *resets_at_ms,
+                    limit_scope: None,
+                }))
+                .await;
+        }
+    }
+    if let Some(mut launch_args) = boundary_args.filter(|_| reason != TurnDoneReason::Error && !input.interject) {
+        launch_args["fake_fork"] = json!(input.message_id);
+        let resume = ResumeHandle { agent_session_id: agent_session_id.clone(), launch_args };
+        let _ = tx.send(AgentEvent::ResumeUpdated { resume }).await;
+    }
+    if reason != TurnDoneReason::Error && !input.interject {
+        let _ = tx
+            .send(AgentEvent::RewindPoint {
+                agent_session_id,
+                message_id: input.message_id,
+                position: json!({ "fail_files": false, "no_files": false, "fail_conversation": false }),
+            })
+            .await;
+    }
+    busy.store(false, Ordering::SeqCst);
+    let _ = tx.send(ev(Event::TurnDone { turn_id: 0, reason, usage: Some(usage()) })).await;
 }
 
 fn allow_deny_options() -> Vec<PermissionOption> {
@@ -762,15 +909,33 @@ impl AgentHandle for FakeHandle {
         }
         let agent_session_id = self.resume.agent_session_id.clone();
         let boundary_args = self.fork_boundaries.then(|| self.resume.launch_args.clone());
+        self.sent += 1;
+        let reply = self.responder.as_ref().and_then(|r| {
+            r(&FakeRequest {
+                session_id: self.session_id.clone(),
+                cwd: self.cwd.clone(),
+                message_id: input.message_id.clone(),
+                content: input.content.clone(),
+                nth: self.sent,
+            })
+        });
+        if let Some(reply) = reply {
+            let cwd = self.cwd.clone();
+            let (log, busy) = (self.log.clone(), self.busy.clone());
+            let start = log.cancel_gen.load(Ordering::SeqCst);
+            tokio::spawn(run_reply(reply, input, cwd, tx, log, busy, agent_session_id, boundary_args, start));
+            return Ok(());
+        }
         let (log, pending, busy, counter) =
             (self.log.clone(), self.pending.clone(), self.busy.clone(), self.perm_counter.clone());
+        // 在 spawn 之前取：任务还没跑起来时到的 cancel 也算数
+        let start = log.cancel_gen.load(Ordering::SeqCst);
         tokio::spawn(async move {
             let text = input.content.clone();
             let turn_end = |reason: TurnDoneReason| {
                 AgentEvent::Event(Event::TurnDone { turn_id: 0, reason, usage: Some(usage()) })
             };
             let ev = |e: Event| AgentEvent::Event(e);
-            let start = log.cancel_gen.load(Ordering::SeqCst);
             let _ = tx.send(ev(Event::ThinkingDelta { text: "hmm".into() })).await;
             if text.contains("crash") {
                 busy.store(false, Ordering::SeqCst);
@@ -1161,6 +1326,8 @@ pub struct TestDaemon {
     env_extra: Vec<(String, String)>,
     /// 更新检查（ADR-57）：缺省关；[`TestDaemon::start_with_update_check`] 指向本机回环地址上的假服务器。
     update_check: crate::update::UpdateCheckOptions,
+    /// 调度器的测试开关：每次（重新）启动都在 `spawn` 之前套上，所以重启恢复的 pass 也走它（[`TestDaemon::set_flow_boot`]）。
+    flow_boot: crate::flows::sched::FlowBoot,
 }
 
 // adapter 先于 daemon 构造，启动后绑定到该 daemon 的审计。
@@ -1452,7 +1619,8 @@ impl TestDaemon {
         fake.mirrorable.store(matches!(kit, Kit::MirrorServe), Ordering::SeqCst);
         let hub = hub_url.is_some();
         let lock = DaemonLock::acquire(&paths).unwrap();
-        let (daemon, ctx) = Self::boot(&paths, &fake, socket, hub, &kit, &env_extra, &update_check).await;
+        let flow_boot = crate::flows::sched::FlowBoot::default();
+        let (daemon, ctx) = Self::boot(&paths, &fake, socket, hub, &kit, &env_extra, &update_check, &flow_boot).await;
         // 等首次探测完成
         let t = Instant::now();
         while !kit.agents_ready(&ctx) && t.elapsed() < Duration::from_secs(5) {
@@ -1472,9 +1640,11 @@ impl TestDaemon {
             kit,
             env_extra,
             update_check,
+            flow_boot,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn boot(
         paths: &Paths,
         fake: &Arc<FakeAdapter>,
@@ -1483,6 +1653,7 @@ impl TestDaemon {
         kit: &Kit,
         env_extra: &[(String, String)],
         update_check: &crate::update::UpdateCheckOptions,
+        flow_boot: &crate::flows::sched::FlowBoot,
     ) -> (Daemon, Arc<Ctx>) {
         let mirror_audit = Arc::new(FixtureMirrorAudit::default());
         let daemon = Daemon::start(
@@ -1515,6 +1686,7 @@ impl TestDaemon {
                 env_extra: env_extra.to_vec(),
                 // 测试不联系 anycon.ai（ADR-57）：缺省关，打开时只指向本机回环地址
                 update_check: update_check.clone(),
+                flow_boot: flow_boot.clone(),
                 // 启用直连的夹具用系统分配的端口，避免和并发测试或本机 daemon 冲突。
                 direct: crate::daemon::DirectOptions { ports: vec![0], ..Default::default() },
                 acp_timings: anycon_adapters::acp::Timings {
@@ -1535,6 +1707,14 @@ impl TestDaemon {
         (daemon, ctx)
     }
 
+    /// 调度器的测试开关（不跑 pass、换上假 pass）：马上套在现在的 daemon 上，并且保留到之后每次 [`TestDaemon::restart`] /
+    /// [`TestDaemon::start_again`]，在调度器 `spawn`（重启恢复）之前生效。真 pass 接上之后，要挡住调度的测试在 `flow.start`
+    /// 之前调它。
+    pub fn set_flow_boot(&mut self, boot: crate::flows::sched::FlowBoot) {
+        self.ctx.flows.apply_boot(&boot);
+        self.flow_boot = boot;
+    }
+
     /// 停掉再用同一个 home 重新启动（测试重启恢复）。
     pub async fn restart(&mut self) {
         self.stop().await;
@@ -1550,9 +1730,17 @@ impl TestDaemon {
 
     /// [`TestDaemon::stop`] 之后用同一个 home 再起。
     pub async fn start_again(&mut self) {
-        let (daemon, ctx) =
-            Self::boot(&self.paths, &self.fake, self.socket, self.hub, &self.kit, &self.env_extra, &self.update_check)
-                .await;
+        let (daemon, ctx) = Self::boot(
+            &self.paths,
+            &self.fake,
+            self.socket,
+            self.hub,
+            &self.kit,
+            &self.env_extra,
+            &self.update_check,
+            &self.flow_boot,
+        )
+        .await;
         let t = Instant::now();
         while !self.kit.agents_ready(&ctx) && t.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(20)).await;

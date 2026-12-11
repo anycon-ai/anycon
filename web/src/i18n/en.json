@@ -207,6 +207,119 @@
     "scanApprove": "Scan to approve a new device",
     "notificationSettings": "Notification settings"
   },
+  "flows": {
+    "choose": "Which flow to use",
+    "single": "Single session",
+    "runs": "Flow runs",
+    "run": "Flow run",
+    "loadingTemplate": "Loading flow template…",
+    "templateFailed": "Could not load a valid flow template.",
+    "worstCase_one": "This flow can dispatch up to {{count}} session.",
+    "worstCase_other": "This flow can dispatch up to {{count}} sessions.",
+    "maxDispatches": "Dispatch limit",
+    "deadline": "Deadline",
+    "deadlineOptional": "Deadline (optional)",
+    "futureDeadline": "Choose a deadline in the future.",
+    "maxRange": "Enter a whole number from 1 to 10,000.",
+    "roleAgent": "{{role}} agent",
+    "roleModel": "{{role}} model",
+    "confirmPush": "I understand that {{agent}} can push and open pull requests as {{role}}.",
+    "worktreeRequired": "Choose a project that can create a worktree.",
+    "start": "Start flow",
+    "starting": "Starting flow…",
+    "started": "Flow started",
+    "loadingRun": "Loading flow run…",
+    "runLoadFailed": "Could not load the flow run.",
+    "runOffline": "Connect to the node to load the flow run.",
+    "dispatches": "{{used}} of {{limit}} dispatches used",
+    "runDeadline": "Deadline {{time}}",
+    "autoResume": "Resumes automatically at {{time}}",
+    "pausedByUser": "Paused by a person",
+    "unknownStatus": "Unknown status",
+    "unknownStep": "Unsupported step",
+    "outline": "Flow outline",
+    "notStarted": "Not started",
+    "loopRound": "Round {{number}}",
+    "mapItem": "Item {{number}}",
+    "attempt": "Attempt {{number}}",
+    "pause": "Pause run",
+    "resume": "Resume run",
+    "cancelRun": "Cancel run",
+    "cancelBody": "Cancel this run? Any changes already made stay on its branch.",
+    "raiseLimit": "Enter a whole number above {{limit}} and at most 10,000.",
+    "clearDeadline": "Remove the deadline",
+    "loopAction": "How to continue the loop",
+    "chooseLoop": "Choose an action",
+    "again": "Run one more round",
+    "proceed": "Leave the loop and continue",
+    "approveGate": "Approve and continue",
+    "stopGate": "Stop flow",
+    "loadingDraft": "Loading the draft…",
+    "draftUnavailable": "The draft could not be loaded.",
+    "emptyDraft": "No items to run. You can still approve and continue.",
+    "draftItem": "Item {{number}}",
+    "removeDraftItem": "Remove item {{number}}",
+    "removeDraft": "Remove item",
+    "draftTooLong": "Each field must be at most 2 KiB.",
+    "openRun": "Open flow run",
+    "startedSince": "Run started {{time}}",
+    "activeRun": "This to-do already has a flow in progress.",
+    "budgetUsed": "The node has used its daily flow dispatch budget.",
+    "tooManyRuns": "This to-do has reached its limit of 20 flow runs.",
+    "stateChanged": "The run changed before this action was applied.",
+    "runStatus": {
+      "running": "Running",
+      "waiting": "Waiting for an answer",
+      "paused": "Paused",
+      "done": "Finished",
+      "cancelled": "Cancelled",
+      "unknown": "Unknown status"
+    },
+    "execStatus": {
+      "running": "Running",
+      "waiting": "Waiting",
+      "ok": "Succeeded",
+      "failed": "Failed",
+      "unknown": "Unknown status"
+    },
+    "hold": {
+      "node_paused": "Flows are paused on this node.",
+      "capacity": "Waiting for a session slot."
+    },
+    "block": {
+      "loop_one": "Loop, up to {{count}} round",
+      "loop_other": "Loop, up to {{count}} rounds",
+      "map_one": "Up to {{count}} item",
+      "map_other": "Up to {{count}} items"
+    },
+    "builtin": {
+      "name": "Plan, build, review",
+      "roles": {
+        "planner": "Planner",
+        "coder": "Builder",
+        "reviewer": "Reviewer"
+      },
+      "steps": {
+        "plan": "Plan",
+        "approve": "Approve the plan",
+        "each": "For each approved item",
+        "work": "Build and review",
+        "build": "Build",
+        "review": "Review",
+        "wrap": "Final review"
+      },
+      "fields": {
+        "title": "Title",
+        "what": "What to do",
+        "done_when": "Done when"
+      },
+      "verdict": {
+        "achieved": "Goal achieved",
+        "remaining": "Work remains"
+      },
+      "gateNote": "Review the proposed items before the flow continues."
+    }
+  },
   "inbox": {
     "title": "Inbox",
     "navCount": "{{count}} waiting",
@@ -230,6 +343,8 @@
     },
     "list": "Things waiting for you",
     "kind": {
+      "flow_gate": "Flow approval",
+      "flow_pause": "Flow paused",
       "permission": "Approval",
       "plan": "Plan",
       "question": "Question",
@@ -374,7 +489,35 @@
       "openCopy": "Open the copy",
       "repeatCreatedManual": "Run by hand once",
       "closedByRepeat": "Closed automatically after the twin finished, as the repeating item is set to",
-      "repeatSkipped": "Repeat: skipped {{time}}, the previous copy is still open"
+      "repeatSkipped": "Repeat: skipped {{time}}, the previous copy is still open",
+      "flow": {
+        "started": "Flow “{{name}}” started",
+        "waitingGate": "The flow stopped at an approval step",
+        "waiting": "The flow stopped: {{reason}}",
+        "waitingUnknown": "The flow stopped (reason: {{reason}})",
+        "atNode": "Step: {{node}}",
+        "resumed": "The flow was resumed",
+        "finishedDone_one": "The flow finished after {{count}} dispatch",
+        "finishedDone_other": "The flow finished after {{count}} dispatches",
+        "finishedCancelled_one": "The flow was cancelled after {{count}} dispatch",
+        "finishedOther_one": "The flow ended after {{count}} dispatch",
+        "finishedOther_other": "The flow ended after {{count}} dispatches",
+        "finishedCancelled_other": "The flow was cancelled after {{count}} dispatches",
+        "reason": {
+          "limit": "the dispatch limit was reached",
+          "deadline": "the deadline passed",
+          "budget": "the node’s daily dispatch limit for flows was reached (change it in the node’s flow settings, or wait until tomorrow)",
+          "loop_max": "a loop ran out of rounds",
+          "no_progress": "a loop made no progress",
+          "error": "a step failed too many times",
+          "bad_output": "a step kept producing unusable output",
+          "stuck": "a session had no activity for 2 hours",
+          "taken_over": "someone took over the session",
+          "usage_limit": "the agent hit its usage limit",
+          "git_state": "the git state is not usable",
+          "worktree": "the worktree could not be prepared"
+        }
+      }
     },
     "reviewPage": {
       "page": "Review",
@@ -3529,6 +3672,7 @@
     "test": "Anycon test push",
     "testBody": "Push notifications work on this browser.",
     "twinQuestion": "Twin has a question: {{title}}",
+    "flowWaiting": "A flow is waiting for you",
     "aTodo": "a to-do"
   },
   "notifications": {
@@ -3585,7 +3729,8 @@
         "turn_finished": "A turn finished",
         "session_idle": "A session went idle",
         "follow_up": "A session you asked to be notified about finished",
-        "twin_question": "Your twin has a question"
+        "twin_question": "Your twin has a question",
+        "flow_waiting": "A flow is waiting for you"
       },
       "emailNoSmtp": "This hub is not set up to send email.",
       "emailNoAddress": "Link an email address in Account settings to get alerts by email.",

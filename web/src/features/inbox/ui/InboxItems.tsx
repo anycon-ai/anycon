@@ -1,3 +1,4 @@
+import { FlowInboxDetail } from './FlowInboxDetail'
 // 「待处理」页里一个条目的两种样子：列表里的一行（`InboxRow`）和展开后的详情（`InboxDetail`）。
 // 权限请求、计划、提问在详情里用的是会话页同一个 `PermissionCard`，按钮只在详情里：行上没有任何不看内容就能答复的入口。
 import { TwinQuestionForm } from '@/features/twin/Question'
@@ -40,6 +41,8 @@ export interface InboxActions {
 }
 
 const KIND_ICON: Record<InboxItemKind, typeof AlertTriangle> = {
+  flow_gate: ClipboardCheck,
+  flow_pause: Hourglass,
   twin_question: HelpCircle,
   permission: ShieldQuestion,
   plan: ClipboardList,
@@ -54,6 +57,8 @@ const KIND_ICON: Record<InboxItemKind, typeof AlertTriangle> = {
 
 /** 不靠颜色分辨：每种都有文字标签。 */
 const KIND_TONE: Record<InboxItemKind, 'warning' | 'info' | 'danger' | 'success'> = {
+  flow_gate: 'warning',
+  flow_pause: 'warning',
   twin_question: 'warning',
   permission: 'warning',
   plan: 'warning',
@@ -145,6 +150,8 @@ function RowActions({ item, actions, online, sessionId, nodeParam, selected, onS
     case 'question':
     case 'rule':
     case 'twin_question':
+    case 'flow_gate':
+    case 'flow_pause':
       // 请求、计划、提问和待确认的规则：行上没有任何动作，答复 / 确认只在显示着全文的详情里
       return null
     case 'enroll':
@@ -198,7 +205,7 @@ export function InboxDetail({ item, armed, outside }: { item: InboxItem; /** 答
     case 'rule':
       return <RuleDetail key={item.key} item={item} armed={armed} outside={outside} />
     default:
-      return <PlainDetail item={item} outside={outside} />
+      return <PlainDetail item={item} outside={outside} armed={armed} />
   }
 }
 
@@ -266,7 +273,7 @@ function RequestDetail({ item, armed, outside }: { item: RequestItem; armed: boo
   )
 }
 
-function PlainDetail({ item, outside }: { item: Exclude<InboxItem, RequestItem | RuleInboxItem>; outside?: { onShow: () => void } }) {
+function PlainDetail({ item, outside, armed }: { item: Exclude<InboxItem, RequestItem | RuleInboxItem>; armed: boolean; outside?: { onShow: () => void } }) {
   const { t } = useTranslation()
   const info = useItemInfo(item)
   return (
@@ -274,6 +281,7 @@ function PlainDetail({ item, outside }: { item: Exclude<InboxItem, RequestItem |
       <OutsideNote outside={outside} item={item} />
       <h3 className="text-base font-semibold [overflow-wrap:anywhere]">{info.title}</h3>
       <DetailHeader item={item} />
+      {(item.kind === 'flow_gate' || item.kind === 'flow_pause') ? <FlowInboxDetail key={item.key} item={item} nodeParam={info.nodeParam} online={info.online} armed={armed} /> : null}
       {item.kind === 'error' ? <p className="text-sm text-fg-muted">{t('inbox.errorBody')}</p> : null}
       {item.kind === 'waiting' ? <p className="text-sm text-fg-muted">{t('inbox.waitingBody')}</p> : null}
       {item.kind === 'enroll' ? <EnrollSummary item={item.enroll} nodeName={info.nodeName} /> : null}

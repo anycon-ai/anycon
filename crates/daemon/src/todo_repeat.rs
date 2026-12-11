@@ -360,6 +360,7 @@ async fn insert_copy(
         updated_ms: now,
         closed_ms: None,
         sessions: Vec::new(),
+        runs: Vec::new(),
         activity: None,
         repeat: None,
         remote: vec![],

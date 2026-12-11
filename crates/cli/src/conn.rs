@@ -76,6 +76,7 @@ impl Conn {
                 format!("no answer to {method} within {} s; is the node busy or unreachable?", timeout.as_secs()),
             )),
             Ok(Ok(Ok(v))) => Ok(v),
+            Ok(Ok(Err(e))) if method.starts_with("flow.") => Err(CliError::from_flow_rpc(e)),
             Ok(Ok(Err(e))) => Err(e.into()),
             Ok(Err(_)) => Err(self.lost()),
         }

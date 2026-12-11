@@ -176,6 +176,18 @@ await node.discardAttachment(ref)                                         // 传
 
 **周期项的跨次状态**（[daemon.md § 26.11](daemon.md#2611-周期项的跨次状态)，`capabilities.todo_repeat_state`）：`node.todos` 上的薄封装，参数和结果直接是协议类型。`repeatPreview(TodoRepeatPreviewParams)` → `TodoRepeatPreviewResult`（模板编辑表单的分段预览和可复制的说明）；`stateGet(id, key)`、`stateSet(id, key, value = '')`、`stateDelete(id, key)`、`stateList(RepeatStateListParams)`（一页，翻页由调用方用 `after` 做）、`stateUnseen(id, keys)`、`stateClear(id)`，`id` 是模板或它复制出来的项。SDK 是给人用的客户端：这些封装不带 `agent` / `origin_session`（需要时用 `stateList` 的参数对象或直接发 RPC）。事件 `todo_state_changed` 透传 `todo.state_changed`（`{ id, count }`，不带键和值）。不缓存；旧节点回 `unsupported`。
 
+### 3.4 TS 流程客户端
+
+`Node.flows` 封装 [daemon.md § 30.12](daemon.md#3012-rpc) 的 RPC。客户端在 `(await node.info()).capabilities.flow === true` 时显示入口。旧节点答 `unsupported`，SDK 透传 RPC 结果和错误。
+
+| 操作 | 方法 |
+|---|---|
+| 定义 | `list()`、`get(id)`、`validate(params)`、`put(params)`、`delete(id)` |
+| 运行 | `start(params)`、`runs(params = {})`、`runGet(params)`、`runCancel(id)`、`runPause(id)`、`runResume(params)`、`gateAnswer(params)` |
+| 节点设置 | `configGet()`、`configSet(params)` |
+
+参数对象和结果保留协议字段，类型来自生成的协议类型。用 `before_ms` 翻运行列表，用 `after_seq` 翻一次运行的执行记录。`flow_changed`、`flow_run_changed`、`flow_run_exec` 分别透传 `flow.changed`、`flow.run_changed`、`flow.run_exec` 的完整通知体。客户端按 `(run_id, exec.seq)` 整条替换执行记录。
+
 ### 节点更新
 
 `await node.info()` 的 `capabilities.update` 表示节点有 `update` 状态。订阅 `node.on('update_changed', listener)` 接收状态和已知版本变化。`await node.update()` 请求安装已发现的正式新版，返回已接收的状态。机器本地的远程开关、安装方式、回滚记录和空闲条件均由 daemon 执行。SDK 只建立到节点的通道，资产下载由 daemon 完成。见 [daemon.md § 24](daemon.md#24-更新检查)。

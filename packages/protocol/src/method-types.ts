@@ -19,6 +19,28 @@ import type {
   BlobPutChunkParams,
   Empty,
   EnrollInfo,
+  Flow,
+  FlowChanged,
+  FlowConfigChanged,
+  FlowConfigGetResult,
+  FlowConfigSetParams,
+  FlowGateAnswerParams,
+  FlowIdParams,
+  FlowListResult,
+  FlowPutParams,
+  FlowRun,
+  FlowRunChanged,
+  FlowRunExec,
+  FlowRunGetParams,
+  FlowRunGetResult,
+  FlowRunIdParams,
+  FlowRunResumeParams,
+  FlowRunsParams,
+  FlowRunsResult,
+  FlowStartParams,
+  FlowStartResult,
+  FlowValidateParams,
+  FlowValidateResult,
   FsListParams,
   FsListResult,
   FsReadParams,
@@ -322,6 +344,20 @@ export interface RequestMethods {
   'rule.update': { params: RuleUpdateParams; result: Rule }
   'rule.delete': { params: RuleDeleteParams; result: Empty }
   'rule.preview': { params: RulePreviewParams; result: RulePreviewResult }
+  'flow.list': { params: Empty; result: FlowListResult }
+  'flow.get': { params: FlowIdParams; result: Flow }
+  'flow.validate': { params: FlowValidateParams; result: FlowValidateResult }
+  'flow.put': { params: FlowPutParams; result: Flow }
+  'flow.delete': { params: FlowIdParams; result: Empty }
+  'flow.start': { params: FlowStartParams; result: FlowStartResult }
+  'flow.runs': { params: FlowRunsParams; result: FlowRunsResult }
+  'flow.run_get': { params: FlowRunGetParams; result: FlowRunGetResult }
+  'flow.run_pause': { params: FlowRunIdParams; result: FlowRun }
+  'flow.run_resume': { params: FlowRunResumeParams; result: FlowRun }
+  'flow.gate_answer': { params: FlowGateAnswerParams; result: FlowRun }
+  'flow.run_cancel': { params: FlowRunIdParams; result: FlowRun }
+  'flow.config_get': { params: Empty; result: FlowConfigGetResult }
+  'flow.config_set': { params: FlowConfigSetParams; result: FlowConfigGetResult }
   'rule.extract': { params: RuleExtractParams; result: RuleExtractResult }
   'rule.extract_runs': { params: RuleExtractRunsParams; result: RuleExtractRunsResult }
   'node.mirror_link_code': { params: Empty; result: NodeMirrorLinkCodeResult }
@@ -390,6 +426,10 @@ export interface NotificationMethods {
   'todo.event': { params: TodoEventNotice }
   'todo.state_changed': { params: RepeatStateChanged }
   'rule.changed': { params: RuleChanged }
+  'flow.changed': { params: FlowChanged }
+  'flow.run_changed': { params: FlowRunChanged }
+  'flow.config_changed': { params: FlowConfigChanged }
+  'flow.run_exec': { params: FlowRunExec }
   'rule.extract_done': { params: RuleExtractDone }
   'mirror.event': { params: MirrorEventNotice }
   'mirror.call': { params: MirrorCall }

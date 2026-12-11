@@ -600,6 +600,7 @@ fn apply(
         pending_fork: None,
         pending_rewind: None,
         fork_source_reused: false,
+        flow_run: None,
         launch_args: serde_json::Value::Null,
         created_ms: file.created_ms,
         updated_ms: file.updated_ms,
@@ -1065,6 +1066,7 @@ fn worktree_row(w: &WorktreeFile, project: &str, session_id: &str) -> WorktreeRo
         identity: None,
         git_pointer: None,
         created_ms: w.created_ms,
+        run_id: None,
     }
 }
 

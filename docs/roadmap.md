@@ -183,6 +183,15 @@
 
 已写：两个节点之间的协议、两侧的 daemon、三种 agent 的对接层（Claude Code 2.1.332 起、Codex 0.171、OpenCode 1.19）、`anycon mirror` 这组命令和 Web 的入口。还没有：Claude Code 和 Codex 在 Linux 上、三种 agent 在 Windows 上当有 agent 的一侧的实测；两台机器之间的完整流程。实现顺序见规格 § 29.12，验证到哪了见 § 29.13，代价和威胁模型见 § 29.11 和 [architecture.md § 5.6](architecture.md#56-威胁模型)。
 
+## 流程
+
+第 1 期已实现（daemon、CLI 的 `anycon flow`、TypeScript SDK 的 `node.flows` 和 Web 的入口），第 2–4 期计划中。设计见 [ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)，第 1 期的规格见 [daemon 规格 § 30](spec/daemon.md#30-流程)：由人保存的、块结构的流程，让几个 agent 在一个清单项上接力（比如一个规划、一个实现、一个审查，没通过就再改），daemon 确定性地执行，结束后进待验收。分四期，每期单独发布：
+
+1. **串行的引擎**（已实现）：运行的存储和调度、`agent` 和 `gate` 两种步骤、顺序、有上限的循环、串行的逐项执行、步骤声明的输出、角色、归运行所有的 worktree 和每步的提交、上限和最坏派发次数、缺省模板「规划、实现、审查」、只读的大纲和运行视图。单节点；Web 上先只能用内置模板，自己写的流程经 CLI / SDK 保存
+2. **路由和编辑**：分支、`judge`（判断后端从给定的值里选）、`check`（命令只在机器上定义，流程里按名字引用）、`gate` 的提问形式、用一句话起草、大纲编辑器
+3. **并行**：并行的块、并行的逐项执行、合并和冲突
+4. **跨节点**：步骤可以指定在别的节点上执行，代码作为 git 对象经 E2E 通道传；另立 ADR 修订 [ADR-56](decisions.md#adr-56-twin-可以使用别的节点daemon-作为受限设备配对范围由被使用的节点定)
+
 ## 之后再说
 
 - 可选 P2P 直连（WebRTC/ICE），同一局域网或打洞成功时绕过 hub（同一台机器上的浏览器已经可以用本地直连，ADR-80）；dev server 预览的流量最受益（ADR-39 的隧道协议和传输无关）
@@ -197,4 +206,4 @@
 
 ## 明确不做
 
-通用的多 agent 编排框架（`anycon mcp` 只是又一个客户端入口，给调用方和 CLI / SDK 同等的原语，不调度、不在会话之间转发消息，[ADR-49](decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)；daemon 上唯一的调度者是 v0.4 的 Twin，它只处理用户自己的清单，[ADR-54](decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)）、让 agent 批准权限请求、IDE / 终端 / 远程 shell（镜像 agent 的工具调用由 daemon 在自己的审批之后执行，不是给已配对设备的 shell，[ADR-79](decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行)）、经 hub 明文反代 dev server（预览走 Noise 隧道，[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）、issue 看板（标签、里程碑、看板视图、和外部 issue 系统同步；个人清单见 v0.4）、E2E 之外的任何加密选项。
+自由连线的图式编排、编排用的表达式语言、由 agent 充当协调者的多 agent 编排、agent 之间直接传消息（`anycon mcp` 只是又一个客户端入口，给调用方和 CLI / SDK 同等的原语，不调度、不在会话之间转发消息，[ADR-49](decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)；daemon 上的调度者只有 v0.4 的 Twin 和流程：Twin 只处理用户自己的清单，[ADR-54](decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)；流程是块结构的，由人保存，daemon 确定性地执行，[ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)）、让 agent 批准权限请求、IDE / 终端 / 远程 shell（镜像 agent 的工具调用由 daemon 在自己的审批之后执行，不是给已配对设备的 shell，[ADR-79](decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行)）、经 hub 明文反代 dev server（预览走 Noise 隧道，[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）、issue 看板（标签、里程碑、看板视图、和外部 issue 系统同步；个人清单见 v0.4）、E2E 之外的任何加密选项。

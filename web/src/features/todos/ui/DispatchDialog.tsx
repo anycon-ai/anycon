@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle } from 'lucide-react'
 import type { AgentInfo, PromptSegment, SessionWorkspace } from '@/protocol'
@@ -6,6 +6,8 @@ import { AgentPicker, MirrorAgentLocation } from '@/components/AgentPicker'
 import { mirrorAgentProblem, sessionAgentChoices } from '@/features/mirror/agent'
 import { SettingsControls } from '@/components/SettingsControls'
 import { resolveDefaultsDetailed, selectionKey, toSessionSettings, type DefaultsResolution, type Selection } from '@/features/settings/resolve'
+import { FlowStartForm } from '@/features/flows/FlowStartForm'
+import { BUILTIN_FLOW } from '@/features/flows/labels'
 import { cleanHintText } from '@/lib/hint'
 import { shortNodeId, uuid } from '@/lib/ids'
 import { navigateTo } from '@/lib/navigate'
@@ -45,6 +47,13 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   const [agentId, setAgentId] = useState<string | undefined>(undefined)
   const agent: AgentInfo | undefined = choices.find((a) => a.id === agentId) ?? agents[0]
   const offline = entry?.conn !== 'ready'
+  const flowSupported = entry?.info?.capabilities.flow === true && item.source?.kind !== 'twin'
+  const [flowId, setFlowId] = useState('')
+  const useFlow = flowSupported && flowId === BUILTIN_FLOW
+
+  useEffect(() => {
+    if (!open) setFlowId('')
+  }, [open])
 
   // 控件里不出现「不 push」这一格：它是下面单独的勾选框
   const controlAgent = useMemo<AgentInfo | undefined>(() => (agent ? { ...agent, options: (agent.options ?? []).filter((o) => o.id !== 'no_push') } : undefined), [agent])
@@ -79,7 +88,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   const historyLen = useTodoHistory((s) => s.byKey[historyKey(nodeId, item.id)]?.events.length ?? 0)
   const previewSeq = useRef(0)
   useEffect(() => {
-    if (!open || !previewOpen || offline) return
+    if (!open || useFlow || !previewOpen || offline) return
     const seq = ++previewSeq.current
     setPreview((p) => ({ ...p, loading: true, error: null }))
     previewDispatch(nodeId, item.id, noPush).then(
@@ -88,7 +97,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     )
     // 这一项的内容（标题、正文、派发次数、activity）和已知的「经过」条数任何一个变了，第一条消息可能就变了
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, previewOpen, offline, nodeId, item.id, item.title, item.body, item.updated_ms, item.sessions?.length, item.activity, noPush, historyLen])
+  }, [open, useFlow, previewOpen, offline, nodeId, item.id, item.title, item.body, item.updated_ms, item.sessions?.length, item.activity, noPush, historyLen])
 
   // ---- 会注入的规则（`todo.dispatch_preview` 的 `rules_text`）：项目定了就取，换了项目重新取；纯文字显示 ----
   const rulesSupported = entry?.info?.capabilities.rules === true
@@ -99,7 +108,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   // 规则在这期间变了（`rule.changed`、本机改的）也要重新取：对话框开着时规则页之外的改动同样算
   const ruleItems = useRules((s) => s.nodes[nodeId]?.items)
   useEffect(() => {
-    if (!open || !rulesSupported || offline || project === '') {
+    if (!open || useFlow || !rulesSupported || offline || project === '') {
       setRules({ text: null, error: null, loading: false, project: '' })
       return
     }
@@ -111,7 +120,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     )
     // 项目换了、这一项变了、规则变了
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, rulesSupported, offline, nodeId, item.id, item.project, project, ruleItems])
+  }, [open, useFlow, rulesSupported, offline, nodeId, item.id, item.project, project, ruleItems])
   // 会注入的规则还没取到：先别发（发出去的和对话框里写的不一定是同一份）。取失败了不挡：失败原因就写在那一块里
   const rulesWaiting = rulesSupported && receivesRules && !offline && project !== '' && open && rules.error === null && (rules.text === null || rules.project !== project)
   const block: DispatchBlock | null = baseBlock ?? (rulesWaiting ? 'rulesLoading' : null)
@@ -189,7 +198,25 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   const blockText = block === 'mirrorUnavailable' && agent ? mirrorAgentProblem(t, agent) ?? t('agent.status.disabled') : block === 'offline' ? t('dispatch.blocked.offline') : block === 'noAgent' ? t('dispatch.blocked.noAgent') : block === 'noProject' ? t('dispatch.blocked.noProject') : block === 'gitPending' ? t('dispatch.blocked.gitPending') : block === 'noPushUnsupported' ? t('dispatch.blocked.noPush', { agent: cleanHintText(agent?.label) || agent?.id || '' }) : block === 'rulesLoading' ? t('dispatch.blocked.rulesLoading') : null
   const unreviewed = item.unreviewed && !isHumanSource(item.source)
 
-  return (
+  const projectField = (
+    <>
+      <label className="block space-y-1 font-medium">
+        {t('todos.project')}
+        <Select value={project} disabled={busy} onChange={(e) => setProject(e.target.value)} data-testid="dispatch-project">
+          <option value="">{item.project ? '—' : t('dispatch.pickProject')}</option>
+          {item.project && !projects.some((p) => p.name === item.project) ? <option value={item.project}>{cleanOneLine(item.project)}</option> : null}
+          {projects.map((p) => (
+            <option key={p.name} value={p.name}>
+              {p.name}
+            </option>
+          ))}
+        </Select>
+      </label>
+      {!item.project && project !== '' ? <p className="text-xs text-fg-muted">{t('dispatch.projectWrittenBack')}</p> : null}
+    </>
+  )
+
+  const dialog = (content: ReactNode) => (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)} title={t('dispatch.title')} description={cleanOneLine(item.title, 80)} closeLabel={t('common.close')} testId="dispatch-dialog" size="lg">
       <div className="space-y-3 text-sm">
         {unreviewed ? (
@@ -198,6 +225,32 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
           </p>
         ) : null}
 
+        {flowSupported ? (
+          <label className="block space-y-1 font-medium">
+            {t('flows.choose')}
+            <Select value={flowId} disabled={busy} onChange={(event) => setFlowId(event.target.value)}>
+              <option value="">{t('flows.single')}</option>
+              <option value={BUILTIN_FLOW}>{t('flows.builtin.name')}</option>
+            </Select>
+          </label>
+        ) : null}
+
+        {content}
+      </div>
+    </Dialog>
+  )
+
+  if (useFlow) {
+    return dialog(
+      <>
+        {projectField}
+        <FlowStartForm item={item} project={project} worktreeReady={worktreeReady && !gitPending && projectMeta?.missing !== true} busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} />
+      </>,
+    )
+  }
+
+  return dialog(
+    <>
         {pendingNote ? (
           <p className="rounded-md border border-warning/40 bg-warning-subtle p-2" role="status" data-testid="dispatch-pending-note">
             {t('dispatch.pendingAttempt')}
@@ -224,19 +277,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
           </div>
         ) : null}
 
-        <label className="block space-y-1 font-medium">
-          {t('todos.project')}
-          <Select value={project} onChange={(e) => setProject(e.target.value)} data-testid="dispatch-project">
-            <option value="">{item.project ? '—' : t('dispatch.pickProject')}</option>
-            {item.project && !projects.some((p) => p.name === item.project) ? <option value={item.project}>{cleanOneLine(item.project)}</option> : null}
-            {projects.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.name}
-              </option>
-            ))}
-          </Select>
-        </label>
-        {!item.project && project !== '' ? <p className="text-xs text-fg-muted">{t('dispatch.projectWrittenBack')}</p> : null}
+        {projectField}
 
         {project !== '' && !gitPending ? (
           <fieldset className="space-y-1" data-testid="dispatch-workspace">
@@ -365,7 +406,6 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
             {busy ? t('dispatch.sending') : t('dispatch.send')}
           </Button>
         </div>
-      </div>
-    </Dialog>
+    </>,
   )
 }

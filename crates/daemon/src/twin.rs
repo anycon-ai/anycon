@@ -124,7 +124,21 @@ fn enabled(c: &Ctx, s: &TwinScope) -> bool {
 fn plannable(c: &Ctx, s: &TwinScope) -> bool {
     c.config.get().twin.enabled && ready(c, s) && !*c.shutdown_tx.borrow()
 }
-fn in_scope(c: &Ctx, s: &TwinScope, t: &Todo) -> bool {
+/// 在 Twin 的范围里：交给 Twin、没关闭、已收下、不是周期项、不是 Twin 设备来的、项目在范围里，并且没有没结束的流程运行
+/// （有运行的项 Twin 不碰，docs/spec/daemon.md § 30.11）。
+async fn in_scope(c: &Ctx, s: &TwinScope, t: &Todo) -> bool {
+    in_scope_basic(c, s, t) && !has_active_run(c, t).await
+}
+
+/// 这一项上有没有没结束的流程运行。读失败按「有」处理：宁可这一轮不碰它。
+async fn has_active_run(c: &Ctx, t: &Todo) -> bool {
+    if t.runs.is_empty() {
+        return false;
+    }
+    c.store.flow_run_active_for(&t.id).await.map_or(true, |r| r.is_some())
+}
+
+fn in_scope_basic(c: &Ctx, s: &TwinScope, t: &Todo) -> bool {
     t.handler == TodoHandler::Twin
         // 来源是 Twin 设备的项，这个节点自己的 Twin 不碰（docs/spec/daemon.md § 27.3）
         && t.source.kind != TodoSourceKind::Twin
@@ -134,8 +148,12 @@ fn in_scope(c: &Ctx, s: &TwinScope, t: &Todo) -> bool {
         && t.project.as_ref().is_none_or(|p| s.projects.iter().any(|a| c.workspace.same_project_name(a, p)))
 }
 async fn items(c: &Ctx, s: &TwinScope) -> Result<Vec<Todo>> {
-    let mut todos = c.store.twin_todos().await.map_err(internal)?;
-    todos.retain(|t| in_scope(c, s, t));
+    let mut todos = Vec::new();
+    for t in c.store.twin_todos().await.map_err(internal)? {
+        if in_scope(c, s, &t).await {
+            todos.push(t);
+        }
+    }
     crate::todo_dispatch::fill_activity(&c.sessions, &mut todos).await;
     Ok(todos)
 }
@@ -1169,7 +1187,7 @@ impl Triage<'_> {
         for pending in &self.pending {
             let d = &self.run.decisions[pending.original];
             if let Some(todo) = c.store.todo_get(&d.todo_id).await.map_err(|_| CallError::Internal)? {
-                if in_scope(c, &scope, &todo) {
+                if in_scope(c, &scope, &todo).await {
                     todos.push(todo);
                 }
             }
@@ -1283,11 +1301,15 @@ impl Triage<'_> {
                 let valid = self.run.items.contains(&id) && (!seen.contains(&id) || advised);
                 let fresh = c.store.todo_get(&id).await.map_err(|_| CallError::Internal)?;
                 let scope = c.store.twin_scope(LOCAL).await.map_err(|_| CallError::Internal)?;
-                let Some(todo) = fresh.filter(|t| {
-                    valid
-                        && in_scope(c, &scope, t)
-                        && if self.run.dry_run { plannable(c, &scope) } else { enabled(c, &scope) }
-                }) else {
+                let usable = match &fresh {
+                    Some(t) => {
+                        valid
+                            && in_scope(c, &scope, t).await
+                            && if self.run.dry_run { plannable(c, &scope) } else { enabled(c, &scope) }
+                    }
+                    None => false,
+                };
+                let Some(todo) = fresh.filter(|_| usable) else {
                     d.skip_reason = Some(TwinSkipReason::OutOfScope);
                     self.record(d, publish).await?;
                     break;
@@ -1483,6 +1505,15 @@ async fn validate_remote(c: &Ctx, s: &TwinScope, t: &Todo, p: &Candidate, node: 
         .map(ActionSkip::Reason))
 }
 
+/// 给人留的那个名额是不是已经到了：节点上在跑、在排队、在等审批的会话合计已经有 `sessions.max_concurrent − 1` 个
+/// （`Sessions::counts`）。Twin 的名额判断（[`capacity_skip`]）和流程启动前的名额检查（docs/spec/daemon.md § 30.7 第 2 条）共用它。
+/// 计数来自 `Sessions::counts`，它依次等每个会话的锁：不能在持有会话锁时调用，最好也不要在清单锁下调用。
+pub async fn human_reserve_reached(c: &Ctx) -> bool {
+    let for_humans = c.config.get().sessions.max_concurrent.saturating_sub(1);
+    let (counts, _) = c.sessions.counts().await;
+    (counts.running + counts.queued + counts.waiting_permission) as usize >= for_humans
+}
+
 /// 每日次数和名额（§ 26.2）：本机 Twin 和 Twin 设备（§ 27.3）共用。`dispatches` 是这个请求方这个本地日已经派发的次数，
 /// `working` 是它现在处理中的会话（项）数，`item_working` 是这一项自己已经有会话在处理中。
 /// 名额：不超过它自己的 `max_sessions`，并且总给人留 `sessions.max_concurrent` 里的一个。
@@ -1498,9 +1529,7 @@ pub(crate) async fn capacity_skip(
     }
     let for_humans = c.config.get().sessions.max_concurrent.saturating_sub(1);
     let max = (s.max_sessions as usize).min(for_humans);
-    let (counts, _) = c.sessions.counts().await;
-    let active = (counts.running + counts.queued + counts.waiting_permission) as usize;
-    (working >= max || active >= for_humans || item_working).then_some(TwinSkipReason::NoCapacity)
+    (working >= max || human_reserve_reached(c).await || item_working).then_some(TwinSkipReason::NoCapacity)
 }
 
 /// `TwinSkipReason` 对外的名字（`invalid` 错误的 `data.reason`）。
@@ -1516,7 +1545,7 @@ pub(crate) fn skip_reason_str(r: TwinSkipReason) -> &'static str {
 /// 调用方已持清单锁，在派发事务内再次检查归属、范围和最新名额。
 pub(crate) async fn check_dispatch_locked(c: &Ctx, t: &Todo) -> Result<()> {
     let scope = c.store.twin_scope(LOCAL).await.map_err(internal)?;
-    if !enabled(c, &scope) || !in_scope(c, &scope, t) {
+    if !enabled(c, &scope) || !in_scope(c, &scope, t).await {
         return Err(invalid("id", "out_of_scope"));
     }
     Ok(())
@@ -1827,6 +1856,8 @@ async fn release(c: &Ctx, caller: &Caller, id: &str, run: &str, reason: &str, do
     let old_state = t.state;
     let auto_closed_by = if done { auto_close_template(c, &t).await? } else { None };
     if auto_closed_by.is_some() {
+        // 关闭一项之前，它没结束的流程运行先取消（和 `todo.update` 关闭同一个函数）
+        crate::flows::runs::cancel_active_locked(c, caller, id).await?;
         t.state = TodoState::Done;
         t.closed_ms = Some(now);
     }

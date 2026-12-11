@@ -1,0 +1,1399 @@
+//! 流程运行的调度核心（docs/spec/daemon.md § 30.3「运行时取到哪一次」、§ 30.7、§ 30.8「失败和重来」、§ 30.10）：
+//! 给定一份校验过的定义、这次运行已有的执行记录和人在恢复时给的东西，算出下一步做什么。纯函数，不读库、不碰会话和 git。
+
+use std::collections::{BTreeMap, HashMap};
+
+use anycon_protocol::*;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// 嵌套深度的硬上限。校验过的定义最多 4 层（§ 30.2），校验本身对 16 层以上的定义只报 `size`；
+/// 这里再留一倍余量，保证没校验过的输入也不会让递归失控。
+const MAX_NEST: usize = 32;
+/// 定义里的 `max` 实际最多算到多少轮。校验保证 `max` ≤ 20，这个上限只是防止没校验过的输入给出一个巨大的 `max`。
+/// 人在恢复时再给的轮次不受它限制：那些轮次受运行的派发上限约束。
+pub(crate) const MAX_ROUNDS: u32 = 1000;
+/// 限额恢复时间超过这么远就不自动恢复（24 小时）。
+const LIMIT_HORIZON_MS: u64 = 24 * 3600 * 1000;
+
+// ---- 人在恢复时给的东西 ----
+
+/// 人在恢复时给的东西（§ 30.10「人在恢复时给的东西都落库」）。daemon 内部以 JSON 存库，不在线路上；
+/// 每个字段都有缺省，所以旧版本存的 JSON 也能读。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overrides {
+    /// key：`agent` 步骤位置的 [`pos_key`]；值：恢复时再给的次数（§ 30.10 `error` / `bad_output`）。
+    #[serde(default)]
+    pub extra_attempts: BTreeMap<String, u32>,
+    /// key：`loop` 位置的 [`pos_key`]。
+    #[serde(default)]
+    pub loops: BTreeMap<String, LoopOverride>,
+    /// 恢复后的收尾只针对当时的执行和轮次（§ 30.8、§ 30.10）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closeout: Option<ResumeCloseout>,
+}
+
+/// 当前执行恢复时要重做的收尾。轮次 0 表示还没有结束过一轮。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeCloseout {
+    pub seq: u64,
+    pub cancelled_at: Option<u64>,
+    pub skip_background_at: Option<u64>,
+    pub continue_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recheck_worktree: bool,
+}
+
+/// 人对一个 `loop`（按它的位置）给的东西。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopOverride {
+    /// `loop_max` 上选 `again`：再给几轮。
+    #[serde(default)]
+    pub extra_rounds: u32,
+    /// `proceed`：第 r 轮结束、条件不成立时也离开这个 `loop`。存的是轮次而不是布尔：
+    /// 调度每次都从第 1 轮重新走一遍，布尔会让第 1 轮就离开。
+    #[serde(default)]
+    pub proceed_at_round: Option<u32>,
+    /// 任何一次 `again`（不论是在 `loop_max` 还是在 `no_progress` 上选的）：给它那一轮记在这里，
+    /// 这个轮次以内（含）不再查有没有进展。
+    #[serde(default)]
+    pub progress_ok_through_round: u32,
+}
+
+/// 一个位置的键：外面每一层写成 `<节点>#<序号>/`，再接节点自己的 id，如 `each#2/work#1/build`。
+/// `loop` 自己的键用它自己的 id 和它自己的 `at`（不含它自己的轮次）。
+pub fn pos_key(node: &str, at: &[FlowAt]) -> String {
+    let mut s = String::new();
+    for a in at {
+        s.push_str(&a.node);
+        s.push('#');
+        s.push_str(&a.index.to_string());
+        s.push('/');
+    }
+    s.push_str(node);
+    s
+}
+
+// ---- 定义的索引 ----
+
+struct Info<'a> {
+    /// 先序编号：定义里从上到下的顺序。
+    pre: usize,
+    /// 直接外层的 `loop` / `map`。
+    parent: Option<&'a str>,
+    /// 外面所有 `loop` / `map` 的 id，从外到内。
+    chain: Vec<&'a str>,
+    node: &'a FlowNode,
+}
+
+struct Index<'a> {
+    nodes: HashMap<&'a str, Info<'a>>,
+}
+
+impl<'a> Index<'a> {
+    /// 用显式的栈走一遍定义，不递归。重复的 id 以先出现的为准。
+    fn new(body: &'a [FlowNode]) -> Self {
+        let mut nodes = HashMap::new();
+        let mut counter = 0usize;
+        let mut stack: Vec<(&'a FlowNode, Vec<&'a str>)> = body.iter().rev().map(|n| (n, Vec::new())).collect();
+        while let Some((node, chain)) = stack.pop() {
+            let Some(id) = node.id() else { continue };
+            let pre = counter;
+            counter += 1;
+            let children = match node {
+                FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => Some(body),
+                _ => None,
+            };
+            if let Some(body) = children {
+                let mut inner = chain.clone();
+                inner.push(id);
+                stack.extend(body.iter().rev().map(|n| (n, inner.clone())));
+            }
+            nodes.entry(id).or_insert(Info { pre, parent: chain.last().copied(), chain, node });
+        }
+        Index { nodes }
+    }
+
+    fn is_agent(&self, id: &str) -> bool {
+        matches!(self.nodes.get(id).map(|i| i.node), Some(FlowNode::Agent { .. }))
+    }
+}
+
+// ---- 引用的解析（§ 30.3「运行时取到哪一次」） ----
+
+fn ok_output<'a>(execs: &'a [FlowExec], node: &str, at: &[FlowAt], field: &str) -> Option<&'a Value> {
+    execs
+        .iter()
+        .filter(|e| e.status == FlowExecStatus::Ok && e.node == node && e.at == at)
+        .max_by_key(|e| e.seq)
+        .and_then(|e| e.outputs.get(field))
+}
+
+fn resolve_in<'a>(
+    idx: &Index<'_>,
+    execs: &'a [FlowExec],
+    r: &FlowRef,
+    from_node: &str,
+    from_at: &[FlowAt],
+) -> Option<&'a Value> {
+    let target = idx.nodes.get(r.step.as_str())?;
+    let from = idx.nodes.get(from_node)?;
+    if target.pre < from.pre {
+        // 往前引用：外面各层上位置相同。
+        let k = target.chain.len();
+        let prefix = from_at.get(..k)?;
+        if prefix.iter().zip(&target.chain).any(|(a, c)| a.node != *c) {
+            return None;
+        }
+        return ok_output(execs, &r.step, prefix, &r.field);
+    }
+    if target.pre == from.pre {
+        return None;
+    }
+    // 引用上一轮：两者直接在同一个 loop 的体里。
+    let parent = target.parent?;
+    if from.parent != Some(parent) || !matches!(idx.nodes.get(parent)?.node, FlowNode::Loop { .. }) {
+        return None;
+    }
+    let k = target.chain.len();
+    let prefix = from_at.get(..k)?;
+    let last = prefix.last()?;
+    if last.node != parent || last.index < 2 || prefix.iter().zip(&target.chain).any(|(a, c)| a.node != *c) {
+        return None;
+    }
+    let mut pos = prefix.to_vec();
+    pos.last_mut()?.index -= 1;
+    ok_output(execs, &r.step, &pos, &r.field)
+}
+
+/// 一个引用在运行时取到的值（§ 30.3「运行时取到哪一次」）：被引用步骤在确定位置上成功的那次执行的 `outputs[field]`。
+/// 往前引用取和 `from_at` 在共有各层上相同的位置；引用上一轮取所在 `loop` 的上一轮，第 1 轮取不到。
+/// `map.over` 和 `gate.of` 用 `from_node` = 那个构件 / 步骤自己、`from_at` = 它自己的位置。取不到返回 `None`。
+pub fn resolve<'a>(
+    flow: &Flow,
+    execs: &'a [FlowExec],
+    r: &FlowRef,
+    from_node: &str,
+    from_at: &[FlowAt],
+) -> Option<&'a Value> {
+    resolve_in(&Index::new(&flow.body), execs, r, from_node, from_at)
+}
+
+/// 一个引用背后声明的类型：`agent` 的输出；`review` 形式 `gate` 的 `approved` 是它的 `of` 指向的类型（迭代地顺着 `gate` 链找）。
+pub fn output_type<'a>(flow: &'a Flow, r: &FlowRef) -> Option<&'a FlowOutput> {
+    let idx = Index::new(&flow.body);
+    let mut cur = r;
+    for _ in 0..=idx.nodes.len() {
+        match idx.nodes.get(cur.step.as_str())?.node {
+            FlowNode::Agent { outputs, .. } => return outputs.get(&cur.field),
+            FlowNode::Gate { form: FlowGateForm::Review, of: Some(of), .. } if cur.field == "approved" => cur = of,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// 一个能取到值的 `agent` 输入。
+pub struct ResolvedInput<'a> {
+    /// 消息里这一段的标题：输入的 `label`，再是被引用步骤的 `title`，再是它的 id。
+    pub label: String,
+    pub output: &'a FlowOutput,
+    pub value: &'a Value,
+}
+
+/// 一个 `agent` 步骤在某个位置上能取到值的输入，按声明的顺序。取不到的不出现（§ 30.3）。
+pub fn inputs_for<'a>(flow: &'a Flow, execs: &'a [FlowExec], node: &str, at: &[FlowAt]) -> Vec<ResolvedInput<'a>> {
+    let idx = Index::new(&flow.body);
+    let Some(Info { node: FlowNode::Agent { inputs, .. }, .. }) = idx.nodes.get(node) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for input in inputs {
+        let r = &input.reference;
+        let Some(value) = resolve_in(&idx, execs, r, node, at) else { continue };
+        let Some(output) = output_type(flow, r) else { continue };
+        let label = input.label.clone().unwrap_or_else(|| match idx.nodes.get(r.step.as_str()).map(|i| i.node) {
+            Some(FlowNode::Agent { title: Some(t), .. }) | Some(FlowNode::Gate { title: Some(t), .. }) => t.clone(),
+            _ => r.step.clone(),
+        });
+        out.push(ResolvedInput { label, output, value });
+    }
+    out
+}
+
+/// `map` 当前的条目。
+pub struct CurrentItem<'a> {
+    pub index: u32,
+    /// `min(列表长度, map.max)`。
+    pub count: u32,
+    /// 列表声明的字段名。
+    pub fields: &'a [String],
+    pub value: &'a Value,
+}
+
+/// `at` 里最内层的 `map` 在 `at` 中的下标。
+fn innermost_map(idx: &Index<'_>, at: &[FlowAt]) -> Option<usize> {
+    at.iter().rposition(|a| matches!(idx.nodes.get(a.node.as_str()).map(|i| i.node), Some(FlowNode::Map { .. })))
+}
+
+fn map_items<'a>(idx: &Index<'_>, execs: &'a [FlowExec], map: &str, at: &[FlowAt]) -> (&'a [Value], u32) {
+    let Some(FlowNode::Map { over, max, .. }) = idx.nodes.get(map).map(|i| i.node) else { return (&[], 0) };
+    let items: &[Value] = resolve_in(idx, execs, over, map, at).and_then(Value::as_array).map_or(&[], |v| v.as_slice());
+    let count = u32::try_from(items.len()).unwrap_or(u32::MAX).min(*max);
+    (items, count)
+}
+
+/// `at` 里最内层 `map` 的当前条目：序号、总数、列表声明的字段和条目对象。没有 `map` 或条目取不到时 `None`。
+pub fn current_item<'a>(flow: &'a Flow, execs: &'a [FlowExec], at: &[FlowAt]) -> Option<CurrentItem<'a>> {
+    let idx = Index::new(&flow.body);
+    let j = innermost_map(&idx, at)?;
+    let elem = &at[j];
+    let (items, count) = map_items(&idx, execs, &elem.node, &at[..j]);
+    let value = items.get(usize::try_from(elem.index.checked_sub(1)?).ok()?)?;
+    let FlowNode::Map { over, .. } = idx.nodes.get(elem.node.as_str())?.node else { return None };
+    let fields: &'a [String] = match output_type(flow, over) {
+        Some(FlowOutput::List { fields, .. }) => fields,
+        _ => &[],
+    };
+    Some(CurrentItem { index: elem.index, count, fields, value })
+}
+
+/// 当前条目开始时运行分支上的提交：`at` 里到最内层 `map`（含它的条目序号）为止的前缀下、`seq` 最小的 `agent` 执行的 `input_sha`。
+/// `at` 里没有 `map`、或者这个条目还没有执行过，返回 `None`。
+pub fn item_start_sha(flow: &Flow, execs: &[FlowExec], at: &[FlowAt]) -> Option<String> {
+    let idx = Index::new(&flow.body);
+    let j = innermost_map(&idx, at)?;
+    let prefix = &at[..=j];
+    execs
+        .iter()
+        .filter(|e| e.at.starts_with(prefix) && idx.is_agent(&e.node))
+        .min_by_key(|e| e.seq)
+        .and_then(|e| e.input_sha.clone())
+}
+
+// ---- 调度 ----
+
+/// 下一步做什么。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Plan {
+    /// 有 `running`、`waiting` 或 `unknown` 的执行：调用方先把它处理完。
+    Busy,
+    /// 启动一次 `agent` 步骤的执行。`retry_of` 是被重来的那条失败执行的 `seq`。
+    Start { node: String, at: Vec<FlowAt>, attempt: u32, retry_of: Option<u64> },
+    /// 建一条 `waiting` 的 `gate` 执行；`draft` 是 `review` 形式要人审的列表。
+    Gate { node: String, at: Vec<FlowAt>, form: FlowGateForm, draft: Option<Vec<Value>> },
+    /// 暂停；`node` / `at` 是出问题的步骤或 `loop` 的位置，`node` 为 `None` 表示不是哪个具体步骤的问题（不认识的步骤、嵌套过深）。
+    Pause { reason: FlowPauseReason, node: Option<String>, at: Vec<FlowAt>, detail: Option<String> },
+    /// 一个 `gate` 被答复了 `stop`（它的执行是 `failed`）：取消运行。
+    Cancel,
+    /// 定义走完了。
+    Done,
+}
+
+struct Walker<'a> {
+    execs: &'a [FlowExec],
+    ov: &'a Overrides,
+    idx: Index<'a>,
+}
+
+fn at_plus(at: &[FlowAt], node: &str, index: u32) -> Vec<FlowAt> {
+    let mut v = at.to_vec();
+    v.push(FlowAt { node: node.to_string(), index });
+    v
+}
+
+fn test_holds(t: &FlowTest, v: Option<&Value>) -> bool {
+    let Some(v) = v else { return false };
+    match (&t.value, v) {
+        (FlowValue::Text(want), Value::String(got)) => match t.op {
+            FlowOp::Eq => want == got,
+            FlowOp::Ne => want != got,
+            _ => false,
+        },
+        (FlowValue::Number(want), Value::Number(got)) => {
+            let Some(got) = got.as_f64() else { return false };
+            match t.op {
+                FlowOp::Eq => got == *want,
+                FlowOp::Ne => got != *want,
+                FlowOp::Lt => got < *want,
+                FlowOp::Le => got <= *want,
+                FlowOp::Gt => got > *want,
+                FlowOp::Ge => got >= *want,
+                FlowOp::Unknown => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+impl<'a> Walker<'a> {
+    fn at_pos(&self, node: &str, at: &[FlowAt]) -> Vec<&'a FlowExec> {
+        self.execs.iter().filter(|e| e.node == node && e.at == at).collect()
+    }
+
+    fn pause(reason: FlowPauseReason, node: Option<&str>, at: &[FlowAt], detail: Option<&str>) -> Plan {
+        Plan::Pause { reason, node: node.map(str::to_string), at: at.to_vec(), detail: detail.map(str::to_string) }
+    }
+
+    /// 顺序地走一个块。第一个还没做完的步骤给出动作；整块都做完了返回 `None`。
+    fn walk(&self, body: &'a [FlowNode], at: &[FlowAt], depth: usize) -> Option<Plan> {
+        if depth > MAX_NEST {
+            return Some(Self::pause(FlowPauseReason::Error, None, at, Some("nesting")));
+        }
+        body.iter().find_map(|node| self.step(node, at, depth))
+    }
+
+    fn step(&self, node: &'a FlowNode, at: &[FlowAt], depth: usize) -> Option<Plan> {
+        match node {
+            FlowNode::Agent { id, retries, .. } => self.agent(id, *retries, at),
+            FlowNode::Gate { id, form, of, .. } => self.gate(id, *form, of.as_ref(), at),
+            FlowNode::Map { id, max, body, .. } => {
+                let (_, count) = map_items(&self.idx, self.execs, id, at);
+                debug_assert!(count <= *max);
+                (1..=count).find_map(|i| self.walk(body, &at_plus(at, id, i), depth + 1))
+            }
+            FlowNode::Loop { id, max, until, body, .. } => self.loop_(id, *max, until, body, at, depth),
+            FlowNode::Unknown => Some(Self::pause(FlowPauseReason::Error, None, at, Some("unsupported"))),
+        }
+    }
+
+    fn agent(&self, id: &'a str, retries: u32, at: &[FlowAt]) -> Option<Plan> {
+        let here = self.at_pos(id, at);
+        if here.iter().any(|e| e.status == FlowExecStatus::Ok) {
+            return None;
+        }
+        let Some(latest) = here.iter().max_by_key(|e| e.seq) else {
+            return Some(Plan::Start { node: id.to_string(), at: at.to_vec(), attempt: 1, retry_of: None });
+        };
+        fn code_of(e: &FlowExec) -> Option<&str> {
+            e.error.as_ref().map(|x| x.code.as_str())
+        }
+        // 人接手、daemon 重启打断、运行 worktree 不可用（不是这一步自己的错）的执行不占重试次数。
+        let taken_over = here.iter().filter(|e| code_of(e) == Some("taken_over")).count();
+        let interrupted = here.iter().any(|e| code_of(e) == Some("interrupted"));
+        let no_worktree =
+            here.iter().filter(|e| matches!(code_of(e), Some("worktree_missing" | "worktree_failed"))).count();
+        let used = here.len() - taken_over - usize::from(interrupted) - no_worktree;
+        let extra = self.ov.extra_attempts.get(&pos_key(id, at)).copied().unwrap_or(0);
+        let allowed = 1usize.saturating_add(retries as usize).saturating_add(extra as usize);
+        if used < allowed {
+            let attempt = u32::try_from(here.len() + 1).unwrap_or(u32::MAX);
+            return Some(Plan::Start { node: id.to_string(), at: at.to_vec(), attempt, retry_of: Some(latest.seq) });
+        }
+        let code = code_of(latest);
+        let reason = if code == Some("bad_output") { FlowPauseReason::BadOutput } else { FlowPauseReason::Error };
+        Some(Self::pause(reason, Some(id), at, Some(code.unwrap_or("unknown"))))
+    }
+
+    fn gate(&self, id: &'a str, form: FlowGateForm, of: Option<&FlowRef>, at: &[FlowAt]) -> Option<Plan> {
+        match self.at_pos(id, at).into_iter().max_by_key(|e| e.seq).map(|e| e.status) {
+            Some(FlowExecStatus::Ok) => return None,
+            Some(FlowExecStatus::Failed) => return Some(Plan::Cancel),
+            _ => {}
+        }
+        let draft = match form {
+            FlowGateForm::Review => Some(
+                of.and_then(|r| resolve_in(&self.idx, self.execs, r, id, at))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            FlowGateForm::Confirm => None,
+            FlowGateForm::Unknown => {
+                return Some(Self::pause(FlowPauseReason::Error, Some(id), at, Some("unsupported")))
+            }
+        };
+        Some(Plan::Gate { node: id.to_string(), at: at.to_vec(), form, draft })
+    }
+
+    /// `until` 在第 `r` 轮是否成立：每个比较取被引用步骤在这一轮的输出。
+    fn until_holds(&self, until: &FlowCond, round_at: &[FlowAt]) -> bool {
+        until.all.iter().all(|t| test_holds(t, ok_output(self.execs, &t.reference.step, round_at, &t.reference.field)))
+    }
+
+    /// 一轮的结束提交：这一轮里（任何深度）`seq` 最大的成功的 `agent` 执行的 `output_sha`。
+    fn end_commit(&self, round_at: &[FlowAt]) -> Option<&'a str> {
+        self.execs
+            .iter()
+            .filter(|e| e.status == FlowExecStatus::Ok && e.at.starts_with(round_at) && self.idx.is_agent(&e.node))
+            .max_by_key(|e| e.seq)
+            .and_then(|e| e.output_sha.as_deref())
+    }
+
+    /// 第 `r`（≥ 2）轮相对上一轮没有进展：两轮都有结束提交且相同，并且 `until` 里每个比较的值也相同（都取不到算相同）。
+    fn no_progress(&self, until: &FlowCond, loop_at: &[FlowAt], id: &str, r: u32) -> bool {
+        let (prev, cur) = (at_plus(loop_at, id, r - 1), at_plus(loop_at, id, r));
+        let (Some(a), Some(b)) = (self.end_commit(&prev), self.end_commit(&cur)) else { return false };
+        a == b
+            && until.all.iter().all(|t| {
+                let f = |at: &[FlowAt]| ok_output(self.execs, &t.reference.step, at, &t.reference.field);
+                f(&prev) == f(&cur)
+            })
+    }
+
+    fn loop_(
+        &self,
+        id: &'a str,
+        max: u32,
+        until: &FlowCond,
+        body: &'a [FlowNode],
+        at: &[FlowAt],
+        depth: usize,
+    ) -> Option<Plan> {
+        let ov = self.ov.loops.get(&pos_key(id, at)).cloned().unwrap_or_default();
+        // 人给的轮次加在封顶之后：它们受派发上限约束；遍历在第一个没做完的轮次停下，所以循环次数仍有界。
+        let allowed = max.min(MAX_ROUNDS).saturating_add(ov.extra_rounds);
+        let mut r = 1u32;
+        loop {
+            let round_at = at_plus(at, id, r);
+            if let Some(plan) = self.walk(body, &round_at, depth + 1) {
+                return Some(plan);
+            }
+            if self.until_holds(until, &round_at) || ov.proceed_at_round == Some(r) {
+                return None;
+            }
+            if r >= allowed {
+                return Some(Self::pause(FlowPauseReason::LoopMax, Some(id), at, None));
+            }
+            if r >= 2 && r > ov.progress_ok_through_round && self.no_progress(until, at, id, r) {
+                return Some(Self::pause(FlowPauseReason::NoProgress, Some(id), at, None));
+            }
+            r += 1;
+        }
+    }
+}
+
+/// 按定义、已有的执行记录和人给的东西算出下一步（§ 30.7「往下走」）。
+///
+/// 纯函数：不读库、不取时间、不碰会话和 git；同样的输入总是同样的结果。
+/// 假定 `flow` 通过了 [`super::validate::check`]（没有错误）；没通过的输入不会 panic，
+/// 遇到不认识的步骤、过深的嵌套时给出 `Pause { reason: Error }`，`loop` 的轮数有硬上限。
+/// 每次调用都从头走一遍定义，所以结果只取决于库里的东西，daemon 重启之后接着算得到一样的结果。
+pub fn plan(flow: &Flow, execs: &[FlowExec], ov: &Overrides) -> Plan {
+    let busy = |s| matches!(s, FlowExecStatus::Running | FlowExecStatus::Waiting | FlowExecStatus::Unknown);
+    if execs.iter().any(|e| busy(e.status)) {
+        return Plan::Busy;
+    }
+    let w = Walker { execs, ov, idx: Index::new(&flow.body) };
+    w.walk(&flow.body, &[], 0).unwrap_or(Plan::Done)
+}
+
+/// 找到使调度暂停的循环位置和轮次（§ 30.10）。循环体含有 agent 步骤，所以结束的轮次在执行记录中有对应位置。
+pub fn paused_loop(flow: &Flow, execs: &[FlowExec], ov: &Overrides, reason: FlowPauseReason) -> Option<(String, u32)> {
+    let Plan::Pause { reason: found, node: Some(node), at, .. } = plan(flow, execs, ov) else { return None };
+    if found != reason || !matches!(reason, FlowPauseReason::LoopMax | FlowPauseReason::NoProgress) {
+        return None;
+    }
+    let round = execs
+        .iter()
+        .filter(|e| e.at.starts_with(&at))
+        .filter_map(|e| e.at.get(at.len()).filter(|a| a.node == node).map(|a| a.index))
+        .max()?;
+    Some((pos_key(&node, &at), round))
+}
+
+/// 快照里 review gate 引用的列表声明（§ 30.9）。
+pub fn gate_output_type<'a>(flow: &'a Flow, node: &str) -> Option<&'a FlowOutput> {
+    let index = Index::new(&flow.body);
+    let FlowNode::Gate { of: Some(of), .. } = index.nodes.get(node)?.node else { return None };
+    output_type(flow, of)
+}
+
+// ---- 两个小工具 ----
+
+/// § 30.8「限额」：什么时候自动恢复，`None` 表示要人处理。`hits` 是同一次执行里这是第几次遇到（从 1 起，0 按 1 算）。
+///
+/// - `usage_limit` 带重置时间：不超过 24 小时就在那之后一分钟恢复，更远的不自动恢复。
+/// - `rate_limited`、`overloaded`、不带时间的 `usage_limit`：第 1、2、3 次分别等 5、15、60 分钟，第 4 次起不自动恢复。
+pub fn limit_resume_at(code: &str, resets_at_ms: Option<u64>, now_ms: u64, hits: u32) -> Option<u64> {
+    match (code, resets_at_ms) {
+        ("usage_limit", Some(t)) => {
+            (t <= now_ms.saturating_add(LIMIT_HORIZON_MS)).then(|| t.max(now_ms).saturating_add(60_000))
+        }
+        ("usage_limit" | "rate_limited" | "overloaded", _) => {
+            let minutes = match hits {
+                0 | 1 => 5,
+                2 => 15,
+                3 => 60,
+                _ => return None,
+            };
+            Some(now_ms.saturating_add(minutes * 60_000))
+        }
+        _ => None,
+    }
+}
+
+/// § 30.8 启动第 3 步：一条执行的第一条消息的 `message_id`，由运行 id 和执行的 `seq` 定出来：
+/// 重启后重发同一条消息得到同一个 id，会话那边按它去重。SHA-256 的前 16 字节按 UUID 写法（同 `twin_link` 的 `remote_id`）。
+pub fn exec_message_id(run_id: &str, seq: u64) -> String {
+    derived_message_id(&format!("anycon-flow-exec:{run_id}:{seq}"))
+}
+
+/// 摘要前缀不同的几种消息 id 共用的做法：SHA-256 的前 16 字节按 UUID 写法。
+fn derived_message_id(seed: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(seed);
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_random_bytes(bytes).into_uuid().hyphenated().to_string()
+}
+
+/// § 30.8「取输出」：补要输出那条消息的 `message_id`，同 [`exec_message_id`] 的做法，只是摘要的前缀不同
+/// （`anycon-flow-reask:<运行 id>:<seq>`），和第一条消息、续做的消息永远不会撞上。每条执行只补要一次，所以不带次数。
+/// 重新发出（daemon 重启、补要的标记写了而消息没送出去）得到同一个 id，会话那边按它去重。
+pub fn reask_message_id(run_id: &str, seq: u64) -> String {
+    derived_message_id(&format!("anycon-flow-reask:{run_id}:{seq}"))
+}
+
+/// § 30.8「限额」：同一条执行第 `hit` 次（从 1 起，和 `flow_execs.limit_hits` 写进库之后的值相同）遇到限额、恢复时
+/// 发的续做消息的 `message_id`（`anycon-flow-continue:<运行 id>:<seq>:<hit>`）。每次恢复各是一条新消息，所以带次数；
+/// 同一次恢复重新发出得到同一个 id。
+pub fn continue_message_id(run_id: &str, seq: u64, hit: u32) -> String {
+    derived_message_id(&format!("anycon-flow-continue:{run_id}:{seq}:{hit}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::builtin;
+    use super::*;
+    use serde_json::json;
+
+    fn at(p: &[(&str, u32)]) -> Vec<FlowAt> {
+        p.iter().map(|(n, i)| FlowAt { node: n.to_string(), index: *i }).collect()
+    }
+
+    fn exec(seq: u64, node: &str, p: &[(&str, u32)], status: FlowExecStatus) -> FlowExec {
+        FlowExec {
+            seq,
+            node: node.into(),
+            at: at(p),
+            attempt: 1,
+            status,
+            session_id: None,
+            input_sha: None,
+            output_sha: None,
+            outputs: BTreeMap::new(),
+            draft: None,
+            report: None,
+            error: None,
+            decided_by: None,
+            started_ms: 0,
+            finished_ms: None,
+        }
+    }
+
+    fn ok(seq: u64, node: &str, p: &[(&str, u32)], outputs: &[(&str, Value)]) -> FlowExec {
+        let mut e = exec(seq, node, p, FlowExecStatus::Ok);
+        e.outputs = outputs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        e
+    }
+
+    fn failed(seq: u64, node: &str, p: &[(&str, u32)], code: &str) -> FlowExec {
+        let mut e = exec(seq, node, p, FlowExecStatus::Failed);
+        e.error = Some(FlowExecError { code: code.into() });
+        e
+    }
+
+    fn shas(mut e: FlowExec, input: &str, output: &str) -> FlowExec {
+        e.input_sha = Some(input.into());
+        e.output_sha = Some(output.into());
+        e
+    }
+
+    fn start(node: &str, p: &[(&str, u32)]) -> Plan {
+        Plan::Start { node: node.into(), at: at(p), attempt: 1, retry_of: None }
+    }
+
+    fn pause(reason: FlowPauseReason, node: &str, p: &[(&str, u32)], detail: Option<&str>) -> Plan {
+        Plan::Pause { reason, node: Some(node.into()), at: at(p), detail: detail.map(str::to_string) }
+    }
+
+    fn steps() -> Value {
+        json!([
+            {"title": "one", "what": "do one", "done_when": "1"},
+            {"title": "two", "what": "do two", "done_when": "2"},
+        ])
+    }
+
+    fn verdict(v: &str) -> [(&'static str, Value); 2] {
+        [("verdict", json!(v)), ("notes", json!(format!("notes {v}")))]
+    }
+
+    /// 计划做完并放行了两项之后的历史（seq 1、2）。
+    fn approved() -> Vec<FlowExec> {
+        vec![ok(1, "plan", &[], &[("steps", steps())]), ok(2, "approve", &[], &[("approved", steps())])]
+    }
+
+    /// 在 item 条目的第 round 轮追加 build 和 review。
+    fn round(h: &mut Vec<FlowExec>, item: u32, round: u32, verdict_v: &str, sha: &str) {
+        let p = [("each", item), ("work", round)];
+        let seq = h.len() as u64 + 1;
+        h.push(shas(ok(seq, "build", &p, &[]), "in", sha));
+        h.push(shas(ok(seq + 1, "review", &p, &verdict(verdict_v)), sha, sha));
+    }
+
+    fn run(h: &[FlowExec]) -> Plan {
+        plan(&builtin::plan_build_review(), h, &Overrides::default())
+    }
+
+    #[test]
+    fn template_end_to_end() {
+        let flow = builtin::plan_build_review();
+        assert_eq!(run(&[]), start("plan", &[]));
+        let mut h = vec![ok(1, "plan", &[], &[("steps", steps())])];
+        assert_eq!(
+            run(&h),
+            Plan::Gate {
+                node: "approve".into(),
+                at: vec![],
+                form: FlowGateForm::Review,
+                draft: Some(steps().as_array().unwrap().clone())
+            }
+        );
+        h.push(ok(2, "approve", &[], &[("approved", steps())]));
+        assert_eq!(run(&h), start("build", &[("each", 1), ("work", 1)]));
+        let p1 = [("each", 1), ("work", 1)];
+        h.push(ok(3, "build", &p1, &[]));
+        assert_eq!(run(&h), start("review", &p1));
+        h.push(ok(4, "review", &p1, &verdict("changes")));
+        let p2 = [("each", 1), ("work", 2)];
+        assert_eq!(run(&h), start("build", &p2));
+        // 第 2 轮的 build 取得到第 1 轮 review 的 notes，第 1 轮取不到。
+        let got = inputs_for(&flow, &h, "build", &at(&p2));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].label, "Review notes from the previous round");
+        assert_eq!(got[0].value, &json!("notes changes"));
+        assert!(matches!(got[0].output, FlowOutput::Text { .. }));
+        assert!(inputs_for(&flow, &h, "build", &at(&p1)).is_empty());
+        h.push(ok(5, "build", &p2, &[]));
+        h.push(ok(6, "review", &p2, &verdict("pass")));
+        assert_eq!(run(&h), start("build", &[("each", 2), ("work", 1)]));
+        h.push(ok(7, "build", &[("each", 2), ("work", 1)], &[]));
+        h.push(ok(8, "review", &[("each", 2), ("work", 1)], &verdict("pass")));
+        assert_eq!(run(&h), start("wrap", &[]));
+        h.push(ok(9, "wrap", &[], &verdict("achieved")));
+        assert_eq!(run(&h), Plan::Done);
+    }
+
+    #[test]
+    fn empty_approved_skips_map() {
+        let h = vec![ok(1, "plan", &[], &[("steps", steps())]), ok(2, "approve", &[], &[("approved", json!([]))])];
+        assert_eq!(run(&h), start("wrap", &[]));
+        // approved 不是数组或取不到：同样当作空。
+        let h = vec![ok(1, "plan", &[], &[("steps", steps())]), ok(2, "approve", &[], &[("approved", json!("x"))])];
+        assert_eq!(run(&h), start("wrap", &[]));
+        let h = vec![ok(1, "plan", &[], &[]), ok(2, "approve", &[], &[])];
+        assert_eq!(run(&h), start("wrap", &[]));
+    }
+
+    #[test]
+    fn map_is_capped_by_max() {
+        let many: Vec<Value> = (0..20).map(|i| json!({"title": i})).collect();
+        let mut h = vec![ok(1, "plan", &[], &[]), ok(2, "approve", &[], &[("approved", Value::Array(many))])];
+        for item in 1..=12u32 {
+            let p = [("each", item), ("work", 1)];
+            assert_eq!(run(&h), start("build", &p));
+            let n = h.len() as u64;
+            h.push(ok(n + 1, "build", &p, &[]));
+            h.push(ok(n + 2, "review", &p, &verdict("pass")));
+        }
+        assert_eq!(run(&h), start("wrap", &[]));
+    }
+
+    fn three_rounds() -> Vec<FlowExec> {
+        let mut h = approved();
+        for r in 1..=3 {
+            round(&mut h, 1, r, "changes", &format!("c{r}"));
+        }
+        h
+    }
+
+    #[test]
+    fn loop_max_and_overrides() {
+        let flow = builtin::plan_build_review();
+        let h = three_rounds();
+        assert_eq!(run(&h), pause(FlowPauseReason::LoopMax, "work", &[("each", 1)], None));
+        let key = pos_key("work", &at(&[("each", 1)]));
+        assert_eq!(key, "each#1/work");
+
+        let mut ov = Overrides::default();
+        ov.loops.insert(key.clone(), LoopOverride { extra_rounds: 1, ..Default::default() });
+        assert_eq!(plan(&flow, &h, &ov), start("build", &[("each", 1), ("work", 4)]));
+
+        let mut ov = Overrides::default();
+        ov.loops.insert(key.clone(), LoopOverride { proceed_at_round: Some(3), ..Default::default() });
+        assert_eq!(plan(&flow, &h, &ov), start("build", &[("each", 2), ("work", 1)]));
+
+        // proceed 只对第 3 轮生效：停在第 2 轮时第 1、2 轮不会因它离开。
+        let mut h2 = approved();
+        for r in 1..=2 {
+            round(&mut h2, 1, r, "changes", &format!("c{r}"));
+        }
+        assert_eq!(plan(&flow, &h2, &ov), start("build", &[("each", 1), ("work", 3)]));
+        // 另一条的 loop 不受影响。
+        let mut other = Overrides::default();
+        other
+            .loops
+            .insert(pos_key("work", &at(&[("each", 2)])), LoopOverride { extra_rounds: 5, ..Default::default() });
+        assert_eq!(plan(&flow, &h, &other), pause(FlowPauseReason::LoopMax, "work", &[("each", 1)], None));
+    }
+
+    #[test]
+    fn no_progress_detection() {
+        let flow = builtin::plan_build_review();
+        // 两轮同一个提交、同样的 verdict。
+        let mut h = approved();
+        round(&mut h, 1, 1, "changes", "same");
+        round(&mut h, 1, 2, "changes", "same");
+        assert_eq!(run(&h), pause(FlowPauseReason::NoProgress, "work", &[("each", 1)], None));
+        // 人选了 again：到第 2 轮不再查。
+        let mut ov = Overrides::default();
+        ov.loops.insert("each#1/work".into(), LoopOverride { progress_ok_through_round: 2, ..Default::default() });
+        assert_eq!(plan(&flow, &h, &ov), start("build", &[("each", 1), ("work", 3)]));
+        // 提交不同。
+        let mut h = approved();
+        round(&mut h, 1, 1, "changes", "a");
+        round(&mut h, 1, 2, "changes", "b");
+        assert_eq!(run(&h), start("build", &[("each", 1), ("work", 3)]));
+        // 提交相同但 verdict 的值不同（第 1 轮没有取到）。
+        let mut h = approved();
+        round(&mut h, 1, 1, "changes", "same");
+        h[3].outputs.remove("verdict");
+        round(&mut h, 1, 2, "changes", "same");
+        assert_eq!(run(&h), start("build", &[("each", 1), ("work", 3)]));
+        // 一轮没有结束提交算有进展。
+        let mut h = approved();
+        round(&mut h, 1, 1, "changes", "same");
+        round(&mut h, 1, 2, "changes", "same");
+        h[4].output_sha = None;
+        h[5].output_sha = None;
+        assert_eq!(run(&h), start("build", &[("each", 1), ("work", 3)]));
+    }
+
+    #[test]
+    fn failures_and_retries() {
+        let flow = builtin::plan_build_review();
+        let plan_fail = |h: &[FlowExec], ov: &Overrides| plan(&flow, h, ov);
+        let none = Overrides::default();
+        assert_eq!(
+            plan_fail(&[failed(1, "plan", &[], "boom")], &none),
+            pause(FlowPauseReason::Error, "plan", &[], Some("boom"))
+        );
+        assert_eq!(
+            plan_fail(&[failed(1, "plan", &[], "bad_output")], &none),
+            pause(FlowPauseReason::BadOutput, "plan", &[], Some("bad_output"))
+        );
+        let mut f = failed(1, "plan", &[], "x");
+        f.error = None;
+        assert_eq!(plan_fail(&[f], &none), pause(FlowPauseReason::Error, "plan", &[], Some("unknown")));
+
+        let mut ov = Overrides::default();
+        ov.extra_attempts.insert("plan".into(), 1);
+        assert_eq!(
+            plan_fail(&[failed(1, "plan", &[], "boom")], &ov),
+            Plan::Start { node: "plan".into(), at: vec![], attempt: 2, retry_of: Some(1) }
+        );
+        // 再失败一次：次数又用完。
+        assert_eq!(
+            plan_fail(&[failed(1, "plan", &[], "boom"), failed(2, "plan", &[], "boom")], &ov),
+            pause(FlowPauseReason::Error, "plan", &[], Some("boom"))
+        );
+        // 接手的不算。
+        assert_eq!(
+            plan_fail(&[failed(1, "plan", &[], "taken_over")], &none),
+            Plan::Start { node: "plan".into(), at: vec![], attempt: 2, retry_of: Some(1) }
+        );
+        // 第一次 interrupted 不算，第二次算。
+        assert_eq!(
+            plan_fail(&[failed(1, "plan", &[], "interrupted")], &none),
+            Plan::Start { node: "plan".into(), at: vec![], attempt: 2, retry_of: Some(1) }
+        );
+        assert_eq!(
+            plan_fail(&[failed(1, "plan", &[], "interrupted"), failed(2, "plan", &[], "interrupted")], &none),
+            pause(FlowPauseReason::Error, "plan", &[], Some("interrupted"))
+        );
+        // 失败之后成功了：往下走。
+        assert_eq!(
+            plan_fail(&[failed(1, "plan", &[], "boom"), ok(2, "plan", &[], &[("steps", steps())])], &none),
+            Plan::Gate {
+                node: "approve".into(),
+                at: vec![],
+                form: FlowGateForm::Review,
+                draft: Some(steps().as_array().unwrap().clone())
+            }
+        );
+    }
+
+    #[test]
+    fn retries_in_definition_count() {
+        let mut flow = builtin::plan_build_review();
+        if let FlowNode::Agent { retries, .. } = &mut flow.body[0] {
+            *retries = 2;
+        }
+        let none = Overrides::default();
+        let h = vec![failed(1, "plan", &[], "e"), failed(2, "plan", &[], "e")];
+        assert_eq!(
+            plan(&flow, &h, &none),
+            Plan::Start { node: "plan".into(), at: vec![], attempt: 3, retry_of: Some(2) }
+        );
+        let mut h = h;
+        h.push(failed(3, "plan", &[], "e"));
+        assert_eq!(plan(&flow, &h, &none), pause(FlowPauseReason::Error, "plan", &[], Some("e")));
+    }
+
+    #[test]
+    fn missing_worktree_failures_do_not_use_attempts() {
+        let mut flow = builtin::plan_build_review();
+        if let FlowNode::Agent { retries, .. } = &mut flow.body[0] {
+            *retries = 1;
+        }
+        let none = Overrides::default();
+        for code in ["worktree_missing", "worktree_failed"] {
+            let h = vec![failed(1, "plan", &[], code), failed(2, "plan", &[], code), failed(3, "plan", &[], "boom")];
+            assert_eq!(
+                plan(&flow, &h, &none),
+                Plan::Start { node: "plan".into(), at: vec![], attempt: 4, retry_of: Some(3) },
+                "{code}"
+            );
+            let mut h = h;
+            h.push(failed(4, "plan", &[], "boom"));
+            assert_eq!(plan(&flow, &h, &none), pause(FlowPauseReason::Error, "plan", &[], Some("boom")), "{code}");
+        }
+    }
+
+    /// 这些 id 写进库、按它去重：算法变了，已有的运行重启后就对不上自己的消息。
+    #[test]
+    fn message_ids_are_pinned() {
+        assert_eq!(exec_message_id("run-1", 3), "8d3ec595-4475-4d31-9a7e-f6e54509b539");
+        assert_eq!(reask_message_id("run-1", 3), "48c393e3-4f51-462d-a7b0-95a1e0c0d54c");
+        assert_eq!(continue_message_id("run-1", 3, 2), "d71792b6-a184-4714-b889-9f6a50abfe00");
+    }
+
+    #[test]
+    fn derived_message_ids_are_distinct_uuids() {
+        let ids = [
+            exec_message_id("run-1", 3),
+            reask_message_id("run-1", 3),
+            continue_message_id("run-1", 3, 1),
+            continue_message_id("run-1", 3, 2),
+            reask_message_id("run-1", 4),
+            continue_message_id("run-1", 4, 1),
+            continue_message_id("run-2", 3, 1),
+        ];
+        for (i, a) in ids.iter().enumerate() {
+            assert!(uuid::Uuid::parse_str(a).is_ok(), "{a}");
+            assert_eq!(a.len(), 36);
+            for b in &ids[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert_eq!(reask_message_id("run-1", 3), ids[1]);
+        assert_eq!(continue_message_id("run-1", 3, 2), ids[3]);
+    }
+
+    #[test]
+    fn gate_stop_and_busy() {
+        let mut h = vec![ok(1, "plan", &[], &[("steps", steps())]), failed(2, "approve", &[], "stopped")];
+        assert_eq!(run(&h), Plan::Cancel);
+        for status in [FlowExecStatus::Running, FlowExecStatus::Waiting, FlowExecStatus::Unknown] {
+            let hh = vec![exec(1, "plan", &[], status)];
+            assert_eq!(run(&hh), Plan::Busy);
+        }
+        h[1] = exec(2, "approve", &[], FlowExecStatus::Waiting);
+        assert_eq!(run(&h), Plan::Busy);
+    }
+
+    #[test]
+    fn confirm_gate_has_no_draft() {
+        let mut flow = builtin::plan_build_review();
+        flow.body[1] =
+            FlowNode::Gate { id: "approve".into(), title: None, form: FlowGateForm::Confirm, of: None, note: None };
+        let h = vec![ok(1, "plan", &[], &[])];
+        assert_eq!(
+            plan(&flow, &h, &Overrides::default()),
+            Plan::Gate { node: "approve".into(), at: vec![], form: FlowGateForm::Confirm, draft: None }
+        );
+    }
+
+    fn with_body(body: Vec<FlowNode>) -> Flow {
+        Flow { body, ..builtin::plan_build_review() }
+    }
+
+    fn never() -> FlowCond {
+        FlowCond {
+            all: vec![FlowTest { reference: r("a", "v"), op: FlowOp::Eq, value: FlowValue::Text("never".into()) }],
+        }
+    }
+
+    fn lp(id: &str, max: u32, body: Vec<FlowNode>) -> FlowNode {
+        FlowNode::Loop { id: id.into(), title: None, max, until: never(), body }
+    }
+
+    fn mp(id: &str, over: FlowRef, body: Vec<FlowNode>) -> FlowNode {
+        FlowNode::Map { id: id.into(), title: None, over, max: 5, body }
+    }
+
+    fn list_out(fields: &[&str]) -> FlowOutput {
+        FlowOutput::List { max_items: 5, fields: fields.iter().map(|s| s.to_string()).collect() }
+    }
+
+    #[test]
+    fn invalid_input_does_not_panic() {
+        let none = Overrides::default();
+        let flow = with_body(vec![FlowNode::Unknown]);
+        assert_eq!(
+            plan(&flow, &[], &none),
+            Plan::Pause { reason: FlowPauseReason::Error, node: None, at: vec![], detail: Some("unsupported".into()) }
+        );
+        let flow = with_body(vec![]);
+        assert_eq!(plan(&flow, &[], &none), Plan::Done);
+    }
+
+    #[test]
+    fn nesting_guard() {
+        // 40 层 loop，每层的体是下一层，最里层是一个 agent 步骤；until 都不成立。
+        let mut node = agent_node("a", vec![]);
+        for i in (0..40).rev() {
+            node = lp(&format!("l{i}"), 2, vec![node]);
+        }
+        let flow = with_body(vec![node]);
+        let got = plan(&flow, &[], &Overrides::default());
+        let l: Vec<(String, u32)> = (0..=32).map(|i| (format!("l{i}"), 1)).collect();
+        let want_at: Vec<FlowAt> = l.iter().map(|(n, i)| FlowAt { node: n.clone(), index: *i }).collect();
+        assert_eq!(
+            got,
+            Plan::Pause { reason: FlowPauseReason::Error, node: None, at: want_at, detail: Some("nesting".into()) }
+        );
+    }
+
+    #[test]
+    fn round_cap_bounds_definition_max_but_not_human_rounds() {
+        let flow = with_body(vec![lp("l", u32::MAX, vec![agent_node("a", vec![])])]);
+        let cap = MAX_ROUNDS;
+        let execs: Vec<FlowExec> = (1..=cap)
+            .map(|k| shas(ok(u64::from(k), "a", &[("l", k)], &[]), &format!("i{k}"), &format!("o{k}")))
+            .collect();
+        let none = Overrides::default();
+        assert_eq!(
+            plan(&flow, &execs, &none),
+            Plan::Pause { reason: FlowPauseReason::LoopMax, node: Some("l".into()), at: vec![], detail: None }
+        );
+        // 人给的轮次不受封顶限制。
+        let mut ov = Overrides::default();
+        ov.loops.insert("l".into(), LoopOverride { extra_rounds: 1, ..Default::default() });
+        assert_eq!(plan(&flow, &execs, &ov), start("a", &[("l", cap + 1)]));
+    }
+
+    #[test]
+    fn again_after_loop_max_also_skips_progress_check() {
+        let flow = builtin::plan_build_review();
+        // 第 1、2 轮结束在同一个提交上：第 2 轮没有进展。
+        let mut h2 = approved();
+        round(&mut h2, 1, 1, "changes", "c1");
+        round(&mut h2, 1, 2, "changes", "c1");
+        assert_eq!(
+            plan(&flow, &h2, &Overrides::default()),
+            pause(FlowPauseReason::NoProgress, "work", &[("each", 1)], None)
+        );
+        let mut ov = Overrides::default();
+        let key = "each#1/work".to_string();
+        ov.loops.insert(key.clone(), LoopOverride { progress_ok_through_round: 2, ..Default::default() });
+        assert_eq!(plan(&flow, &h2, &ov), start("build", &[("each", 1), ("work", 3)]));
+        // 第 3 轮同样没有进展，但这时 r = max：先是 loop_max。
+        let mut h3 = h2.clone();
+        round(&mut h3, 1, 3, "changes", "c1");
+        assert_eq!(plan(&flow, &h3, &ov), pause(FlowPauseReason::LoopMax, "work", &[("each", 1)], None));
+        assert_eq!(paused_loop(&flow, &h3, &ov, FlowPauseReason::LoopMax), Some((key.clone(), 3)));
+        assert_eq!(paused_loop(&flow, &h2, &Overrides::default(), FlowPauseReason::NoProgress), Some((key.clone(), 2)));
+        assert_eq!(paused_loop(&flow, &h3, &ov, FlowPauseReason::NoProgress), None);
+        // 只加轮次、不记下这一轮选过 again：第 3 轮没有进展，马上又停在 no_progress，第 4 轮开不起来。
+        // 恢复的代码要两样都写，这一条把它钉住。
+        let only_rounds = LoopOverride { extra_rounds: 1, progress_ok_through_round: 2, ..Default::default() };
+        let mut ov_only = Overrides::default();
+        ov_only.loops.insert(key.clone(), only_rounds);
+        assert_eq!(plan(&flow, &h3, &ov_only), pause(FlowPauseReason::NoProgress, "work", &[("each", 1)], None));
+        ov.loops.insert(key, LoopOverride { extra_rounds: 1, progress_ok_through_round: 3, ..Default::default() });
+        assert_eq!(plan(&flow, &h3, &ov), start("build", &[("each", 1), ("work", 4)]));
+    }
+
+    #[test]
+    fn gate_inside_loop_needs_one_exec_per_round() {
+        let gate = FlowNode::Gate { id: "g".into(), title: None, form: FlowGateForm::Confirm, of: None, note: None };
+        let flow = with_body(vec![lp("l", 3, vec![gate])]);
+        let none = Overrides::default();
+        let want =
+            |round| Plan::Gate { node: "g".into(), at: at(&[("l", round)]), form: FlowGateForm::Confirm, draft: None };
+        assert_eq!(plan(&flow, &[], &none), want(1));
+        let h = vec![ok(1, "g", &[("l", 1)], &[])];
+        assert_eq!(plan(&flow, &h, &none), want(2));
+        let h = vec![ok(1, "g", &[("l", 1)], &[]), failed(2, "g", &[("l", 2)], "stopped")];
+        assert_eq!(plan(&flow, &h, &none), Plan::Cancel);
+    }
+
+    #[test]
+    fn map_inside_loop_resolves_per_round() {
+        let flow = with_body(vec![lp(
+            "l",
+            3,
+            vec![
+                agent_node("src", vec![("items", list_out(&["t"]))]),
+                mp("m", r("src", "items"), vec![agent_node("w", vec![])]),
+            ],
+        )]);
+        let none = Overrides::default();
+        let mut h = vec![
+            ok(1, "src", &[("l", 1)], &[("items", json!([{"t": "a"}]))]),
+            ok(2, "w", &[("l", 1), ("m", 1)], &[]),
+            ok(3, "src", &[("l", 2)], &[("items", json!([{"t": "a"}, {"t": "b"}]))]),
+        ];
+        assert_eq!(plan(&flow, &h, &none), start("w", &[("l", 2), ("m", 1)]));
+        h.push(ok(4, "w", &[("l", 2), ("m", 1)], &[]));
+        assert_eq!(plan(&flow, &h, &none), start("w", &[("l", 2), ("m", 2)]));
+        h.push(ok(5, "w", &[("l", 2), ("m", 2)], &[]));
+        assert_eq!(plan(&flow, &h, &none), start("src", &[("l", 3)]));
+        let item = current_item(&flow, &h, &at(&[("l", 2), ("m", 2)])).unwrap();
+        assert_eq!((item.index, item.count, item.value), (2, 2, &json!({"t": "b"})));
+    }
+
+    #[test]
+    fn loop_inside_map_overrides_are_per_item() {
+        let flow = with_body(vec![
+            agent_node("lead", vec![("items", list_out(&["t"]))]),
+            mp("m", r("lead", "items"), vec![lp("l", 2, vec![agent_node("a", vec![])])]),
+        ]);
+        let mut h = vec![ok(1, "lead", &[], &[("items", json!([{"t": 1}, {"t": 2}]))])];
+        let mut seq = 1;
+        for item in 1..=2 {
+            for rnd in 1..=2 {
+                seq += 1;
+                h.push(ok(seq, "a", &[("m", item), ("l", rnd)], &[]));
+            }
+        }
+        let maxed = |item| pause(FlowPauseReason::LoopMax, "l", &[("m", item)], None);
+        assert_eq!(plan(&flow, &h[..3], &Overrides::default()), maxed(1));
+        let mut ov = Overrides::default();
+        ov.loops.insert("m#1/l".into(), LoopOverride { extra_rounds: 1, ..Default::default() });
+        assert_eq!(plan(&flow, &h[..3], &ov), start("a", &[("m", 1), ("l", 3)]));
+        // 条目 1 的额外轮次不带到条目 2。
+        assert_eq!(plan(&flow, &h, &ov), start("a", &[("m", 1), ("l", 3)]));
+        let mut h1 = h.clone();
+        h1.insert(3, ok(9, "a", &[("m", 1), ("l", 3)], &[]));
+        // 条目 1 用完了额外的一轮，仍是条目 1 停下；条目 2 的 loop 没有额外轮次。
+        assert_eq!(plan(&flow, &h1, &ov), maxed(1));
+        ov.loops
+            .insert("m#1/l".into(), LoopOverride { extra_rounds: 1, proceed_at_round: Some(3), ..Default::default() });
+        assert_eq!(plan(&flow, &h1, &ov), maxed(2));
+        let mut ov = Overrides::default();
+        ov.loops.insert("m#1/l".into(), LoopOverride { proceed_at_round: Some(2), ..Default::default() });
+        assert_eq!(plan(&flow, &h, &ov), maxed(2));
+        assert_eq!(plan(&flow, &h[..3], &ov), start("a", &[("m", 2), ("l", 1)]));
+    }
+
+    #[test]
+    fn mixed_failures_at_one_position() {
+        let none = Overrides::default();
+        let flow = builtin::plan_build_review();
+        let h = vec![
+            failed(1, "plan", &[], "interrupted"),
+            failed(2, "plan", &[], "taken_over"),
+            failed(3, "plan", &[], "boom"),
+        ];
+        assert_eq!(plan(&flow, &h, &none), pause(FlowPauseReason::Error, "plan", &[], Some("boom")));
+        assert_eq!(
+            plan(&flow, &h[..2], &none),
+            Plan::Start { node: "plan".into(), at: vec![], attempt: 3, retry_of: Some(2) }
+        );
+    }
+
+    #[test]
+    fn previous_round_reference_from_nested_block_is_none() {
+        let flow = with_body(vec![
+            agent_node("lead", vec![("items", list_out(&["t"]))]),
+            lp(
+                "l",
+                3,
+                vec![
+                    mp("m", r("lead", "items"), vec![agent_node("c", vec![])]),
+                    agent_node("d", vec![("y", FlowOutput::Number)]),
+                ],
+            ),
+        ]);
+        let h = vec![ok(1, "d", &[("l", 1)], &[("y", json!(1))])];
+        assert_eq!(resolve(&flow, &h, &r("d", "y"), "c", &at(&[("l", 2), ("m", 1)])), None);
+        assert_eq!(resolve(&flow, &h, &r("d", "y"), "c", &at(&[("l", 2)])), None);
+        assert_eq!(resolve(&flow, &h, &r("d", "y"), "c", &[]), None);
+        // 同一个体里的直接子步骤仍然可以。
+        assert_eq!(resolve(&flow, &h, &r("d", "y"), "m", &at(&[("l", 2)])), Some(&json!(1)));
+    }
+
+    #[test]
+    fn nested_maps_innermost_wins() {
+        let flow = with_body(vec![
+            agent_node("lead", vec![("items", list_out(&["t"]))]),
+            mp(
+                "outer",
+                r("lead", "items"),
+                vec![
+                    agent_node("mid", vec![("sub", list_out(&["u", "v"]))]),
+                    mp("inner", r("mid", "sub"), vec![agent_node("w", vec![])]),
+                ],
+            ),
+        ]);
+        let with_input = |seq, node: &str, p: &[(&str, u32)], sha: &str| {
+            let mut e = ok(seq, node, p, &[]);
+            e.input_sha = Some(sha.into());
+            e
+        };
+        let mut mid = with_input(4, "mid", &[("outer", 2)], "m");
+        mid.outputs.insert("sub".into(), json!([{"u": "x"}, {"u": "y"}, {"u": "z"}]));
+        let h = vec![
+            ok(1, "lead", &[], &[("items", json!([{"t": 1}, {"t": 2}]))]),
+            with_input(5, "w", &[("outer", 2), ("inner", 1)], "w1"),
+            with_input(6, "w", &[("outer", 2), ("inner", 1)], "w1b"),
+            with_input(7, "w", &[("outer", 2), ("inner", 2)], "w2"),
+            mid,
+        ];
+        let a = at(&[("outer", 2), ("inner", 3)]);
+        let item = current_item(&flow, &h, &a).unwrap();
+        assert_eq!((item.index, item.count), (3, 3));
+        assert_eq!(item.fields, ["u", "v"]);
+        assert_eq!(item.value, &json!({"u": "z"}));
+        let outer = current_item(&flow, &h, &at(&[("outer", 2)])).unwrap();
+        assert_eq!((outer.index, outer.count, outer.fields), (2, 2, &["t".to_string()][..]));
+        assert_eq!(item_start_sha(&flow, &h, &at(&[("outer", 2), ("inner", 1)])), Some("w1".into()));
+        assert_eq!(item_start_sha(&flow, &h, &at(&[("outer", 2), ("inner", 2)])), Some("w2".into()));
+        assert_eq!(item_start_sha(&flow, &h, &at(&[("outer", 2), ("inner", 3)])), None);
+        assert_eq!(item_start_sha(&flow, &h, &at(&[("outer", 2)])), Some("m".into()));
+    }
+
+    fn agent_node(id: &str, outputs: Vec<(&str, FlowOutput)>) -> FlowNode {
+        FlowNode::Agent {
+            id: id.into(),
+            title: None,
+            role: "r".into(),
+            prompt: "p".into(),
+            inputs: vec![],
+            outputs: outputs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            changes: FlowChanges::Keep,
+            retries: 0,
+        }
+    }
+
+    fn r(step: &str, field: &str) -> FlowRef {
+        FlowRef { step: step.into(), field: field.into() }
+    }
+
+    /// `lead` 后面是 `m { l { a, b } }`。
+    fn nested() -> Flow {
+        let mut flow = builtin::plan_build_review();
+        flow.body = vec![
+            agent_node("lead", vec![("n", FlowOutput::Number)]),
+            FlowNode::Map {
+                id: "m".into(),
+                title: None,
+                over: r("lead", "items"),
+                max: 3,
+                body: vec![FlowNode::Loop {
+                    id: "l".into(),
+                    title: None,
+                    max: 3,
+                    until: FlowCond { all: vec![] },
+                    body: vec![agent_node("a", vec![("x", FlowOutput::Number)]), agent_node("b", vec![])],
+                }],
+            },
+        ];
+        flow
+    }
+
+    #[test]
+    fn resolve_backward_and_previous_round() {
+        let flow = nested();
+        let execs = vec![
+            ok(1, "lead", &[], &[("n", json!(7))]),
+            ok(2, "a", &[("m", 2), ("l", 3)], &[("x", json!(1))]),
+            ok(3, "a", &[("m", 2), ("l", 3)], &[("x", json!(2))]),
+            ok(4, "a", &[("m", 1), ("l", 3)], &[("x", json!(9))]),
+            ok(5, "b", &[("m", 2), ("l", 2)], &[("y", json!("prev"))]),
+        ];
+        let from = at(&[("m", 2), ("l", 3)]);
+        // 两层里往前引用：取最高 seq 的成功执行。
+        assert_eq!(resolve(&flow, &execs, &r("a", "x"), "b", &from), Some(&json!(2)));
+        // 外面的步骤：位置是空的。
+        assert_eq!(resolve(&flow, &execs, &r("lead", "n"), "b", &from), Some(&json!(7)));
+        // 条目序号对不上。
+        let other = at(&[("m", 3), ("l", 3)]);
+        assert_eq!(resolve(&flow, &execs, &r("a", "x"), "b", &other), None);
+        // 节点 id 对不上。
+        let wrong = at(&[("zz", 2), ("l", 3)]);
+        assert_eq!(resolve(&flow, &execs, &r("a", "x"), "b", &wrong), None);
+        // at 太短。
+        assert_eq!(resolve(&flow, &execs, &r("a", "x"), "b", &at(&[("m", 2)])), None);
+        // 上一轮：a 引用后面的 b，取 l-1。
+        assert_eq!(resolve(&flow, &execs, &r("b", "y"), "a", &from), Some(&json!("prev")));
+        // 第 1 轮取不到。
+        assert_eq!(resolve(&flow, &execs, &r("b", "y"), "a", &at(&[("m", 2), ("l", 1)])), None);
+        // 自己、不存在的步骤、不是同一个 loop 的体里。
+        assert_eq!(resolve(&flow, &execs, &r("a", "x"), "a", &from), None);
+        assert_eq!(resolve(&flow, &execs, &r("nope", "x"), "a", &from), None);
+        assert_eq!(resolve(&flow, &execs, &r("a", "x"), "nope", &from), None);
+        assert_eq!(resolve(&flow, &execs, &r("l", "x"), "lead", &[]), None);
+        // 失败的执行不算。
+        let execs = vec![failed(1, "lead", &[], "e")];
+        assert_eq!(resolve(&flow, &execs, &r("lead", "n"), "m", &[]), None);
+    }
+
+    #[test]
+    fn output_type_follows_gate_chain() {
+        let mut flow = builtin::plan_build_review();
+        flow.body = vec![
+            agent_node("p", vec![("items", FlowOutput::List { max_items: 3, fields: vec!["t".into()] })]),
+            FlowNode::Gate {
+                id: "g1".into(),
+                title: None,
+                form: FlowGateForm::Review,
+                of: Some(r("p", "items")),
+                note: None,
+            },
+            FlowNode::Gate {
+                id: "g2".into(),
+                title: None,
+                form: FlowGateForm::Review,
+                of: Some(r("g1", "approved")),
+                note: None,
+            },
+        ];
+        let list = FlowOutput::List { max_items: 3, fields: vec!["t".into()] };
+        assert_eq!(output_type(&flow, &r("g2", "approved")), Some(&list));
+        assert_eq!(output_type(&flow, &r("g1", "approved")), Some(&list));
+        assert_eq!(output_type(&flow, &r("p", "items")), Some(&list));
+        assert_eq!(output_type(&flow, &r("g1", "other")), None);
+        assert_eq!(output_type(&flow, &r("p", "nope")), None);
+        // 成环的 gate 链不会死循环。
+        flow.body[1] = FlowNode::Gate {
+            id: "g1".into(),
+            title: None,
+            form: FlowGateForm::Review,
+            of: Some(r("g2", "approved")),
+            note: None,
+        };
+        assert_eq!(output_type(&flow, &r("g2", "approved")), None);
+        let t = builtin::plan_build_review();
+        assert!(matches!(output_type(&t, &r("review", "verdict")), Some(FlowOutput::Enum { .. })));
+        assert!(matches!(output_type(&t, &r("approve", "approved")), Some(FlowOutput::List { max_items: 12, .. })));
+    }
+
+    #[test]
+    fn current_item_and_start_sha_on_template() {
+        let flow = builtin::plan_build_review();
+        let mut h = approved();
+        h.push(shas(ok(3, "build", &[("each", 1), ("work", 1)], &[]), "s0", "s1"));
+        h.push(shas(ok(4, "review", &[("each", 1), ("work", 1)], &verdict("changes")), "s1", "s1"));
+        h.push(shas(ok(5, "build", &[("each", 1), ("work", 2)], &[]), "s1", "s2"));
+        let a = at(&[("each", 2), ("work", 1)]);
+        let item = current_item(&flow, &h, &a).unwrap();
+        assert_eq!((item.index, item.count), (2, 2));
+        assert_eq!(item.fields, ["title", "what", "done_when"]);
+        assert_eq!(item.value["title"], "two");
+        assert!(current_item(&flow, &h, &at(&[("each", 3), ("work", 1)])).is_none());
+        assert!(current_item(&flow, &h, &at(&[("each", 0), ("work", 1)])).is_none());
+        assert!(current_item(&flow, &h, &[]).is_none());
+        // 条目 1 从 s0 开始，哪一轮都一样。
+        assert_eq!(item_start_sha(&flow, &h, &at(&[("each", 1), ("work", 2)])), Some("s0".into()));
+        assert_eq!(item_start_sha(&flow, &h, &at(&[("each", 1), ("work", 1)])), Some("s0".into()));
+        // 条目 2 还没有执行，没有 map 的位置也没有。
+        assert_eq!(item_start_sha(&flow, &h, &a), None);
+        assert_eq!(item_start_sha(&flow, &h, &[]), None);
+        // count 被 map.max 截断。
+        let many: Vec<Value> = (0..20).map(|i| json!({"title": i})).collect();
+        let h = vec![ok(1, "approve", &[], &[("approved", Value::Array(many))])];
+        assert_eq!(current_item(&flow, &h, &at(&[("each", 1)])).unwrap().count, 12);
+    }
+
+    #[test]
+    fn until_comparisons() {
+        let t = |op, value| FlowTest { reference: r("s", "f"), op, value };
+        let text = |s: &str| FlowValue::Text(s.into());
+        let cases: Vec<(FlowTest, Option<Value>, bool)> = vec![
+            (t(FlowOp::Eq, text("pass")), Some(json!("pass")), true),
+            (t(FlowOp::Eq, text("pass")), Some(json!("changes")), false),
+            (t(FlowOp::Ne, text("pass")), Some(json!("changes")), true),
+            (t(FlowOp::Ne, text("pass")), Some(json!("pass")), false),
+            (t(FlowOp::Ne, text("pass")), None, false),
+            (t(FlowOp::Eq, text("pass")), None, false),
+            (t(FlowOp::Lt, text("pass")), Some(json!("a")), false),
+            (t(FlowOp::Eq, text("1")), Some(json!(1)), false),
+            (t(FlowOp::Eq, FlowValue::Number(1.0)), Some(json!("1")), false),
+            (t(FlowOp::Eq, FlowValue::Number(1.0)), Some(json!(1)), true),
+            (t(FlowOp::Ne, FlowValue::Number(1.0)), Some(json!(2)), true),
+            (t(FlowOp::Lt, FlowValue::Number(3.0)), Some(json!(2.5)), true),
+            (t(FlowOp::Le, FlowValue::Number(3.0)), Some(json!(3)), true),
+            (t(FlowOp::Gt, FlowValue::Number(3.0)), Some(json!(3)), false),
+            (t(FlowOp::Ge, FlowValue::Number(3.0)), Some(json!(3)), true),
+            (t(FlowOp::Unknown, FlowValue::Number(3.0)), Some(json!(3)), false),
+        ];
+        for (test, v, want) in cases {
+            assert_eq!(test_holds(&test, v.as_ref()), want, "{test:?} {v:?}");
+        }
+    }
+
+    #[test]
+    fn limit_resume_table() {
+        let now = 1_000_000_000u64;
+        let h24 = 24 * 3600 * 1000;
+        let min = 60_000;
+        let cases: Vec<(&str, Option<u64>, u32, Option<u64>)> = vec![
+            ("usage_limit", Some(now + 10 * min), 1, Some(now + 11 * min)),
+            ("usage_limit", Some(now + h24), 1, Some(now + h24 + min)),
+            ("usage_limit", Some(now + h24 + 1), 1, None),
+            ("usage_limit", Some(now - 5), 1, Some(now + min)),
+            ("usage_limit", None, 1, Some(now + 5 * min)),
+            ("usage_limit", None, 4, None),
+            ("rate_limited", None, 1, Some(now + 5 * min)),
+            ("rate_limited", Some(now + min), 2, Some(now + 15 * min)),
+            ("overloaded", None, 3, Some(now + 60 * min)),
+            ("overloaded", None, 4, None),
+            ("overloaded", None, 100, None),
+            ("other", None, 1, None),
+            ("other", Some(now), 1, None),
+        ];
+        for (code, t, hits, want) in cases {
+            assert_eq!(limit_resume_at(code, t, now, hits), want, "{code} {t:?} {hits}");
+        }
+        assert_eq!(limit_resume_at("usage_limit", Some(u64::MAX), u64::MAX, 1), Some(u64::MAX));
+    }
+
+    #[test]
+    fn message_id_is_stable_uuid() {
+        let a = exec_message_id("run-1", 3);
+        assert_eq!(a, exec_message_id("run-1", 3));
+        assert_ne!(a, exec_message_id("run-1", 4));
+        assert_ne!(a, exec_message_id("run-2", 3));
+        assert_eq!(a.len(), 36);
+        assert!(uuid::Uuid::parse_str(&a).is_ok());
+        assert_eq!(a, a.to_lowercase());
+        assert_eq!(a.matches('-').count(), 4);
+    }
+
+    #[test]
+    fn pos_key_examples() {
+        assert_eq!(pos_key("plan", &[]), "plan");
+        assert_eq!(pos_key("build", &at(&[("each", 2), ("work", 1)])), "each#2/work#1/build");
+        assert_eq!(pos_key("work", &at(&[("each", 2)])), "each#2/work");
+    }
+
+    #[test]
+    fn overrides_json() {
+        let empty: Overrides = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, Overrides::default());
+        let lo: LoopOverride = serde_json::from_str("{\"extra_rounds\": 2}").unwrap();
+        assert_eq!(lo, LoopOverride { extra_rounds: 2, ..Default::default() });
+        let mut ov = Overrides::default();
+        ov.extra_attempts.insert("plan".into(), 1);
+        ov.loops.insert(
+            "each#1/work".into(),
+            LoopOverride { extra_rounds: 1, proceed_at_round: Some(3), progress_ok_through_round: 2 },
+        );
+        let back: Overrides = serde_json::from_str(&serde_json::to_string(&ov).unwrap()).unwrap();
+        assert_eq!(back, ov);
+    }
+}

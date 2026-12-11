@@ -1,0 +1,103 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { METHODS, type FlowRunGetResult } from '@/protocol'
+import { handleNotification } from '@/features/sync/notifications'
+import { useTodos } from '@/features/todos/store'
+import { TodoDetailPane } from '@/features/todos/ui/TodoDetailPane'
+import { useNodes } from '@/stores/nodes'
+import { setRpc } from '@/transport/instance'
+import { FakeRpc } from '@/test/fakeRpc'
+import { builtinFlow, flowExec, flowRun, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
+import { resetFlowRuns } from './service'
+
+vi.mock('@tanstack/react-router', async (orig) => (await import('@/test/routerMock')).mockRouter(await orig<object>(), vi.fn(), {}))
+
+const N = 'a'.repeat(32)
+const flow = builtinFlow()
+let rpc: FakeRpc
+
+beforeEach(() => {
+  rpc = new FakeRpc()
+  setRpc(rpc)
+  resetFlowRuns()
+  useNodes.setState({ byId: { [N]: nodeEntry({ id: N, info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }) }) }, order: [N], loaded: true })
+  useTodos.setState({ nodes: {}, outbox: [] })
+  useTodos.getState().setCache(N, [todoItem({ id: 't1', runs: ['r1'] })])
+  rpc.handlers[METHODS.TODO_HISTORY] = () => ({ events: [], has_more: false })
+})
+
+afterEach(() => setRpc(null))
+
+it('shows the run on the to-do detail, pages the snapshot, and replaces exec and run records live', async () => {
+  const run = flowRun({ dispatches: 2, last_seq: 3, hold: 'capacity' })
+  const at = [{ node: 'each', index: 2 }, { node: 'work', index: 3 }]
+  const build = flowExec({ seq: 3, node: 'build', attempt: 2, at, session_id: 'sess_build' })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = (params) => (params as { after_seq?: number }).after_seq === 2
+    ? { run, flow, execs: [build], has_more: false }
+    : { run, flow, execs: [flowExec({ status: 'ok' }), flowExec({ seq: 2, node: 'approve', status: 'waiting' })], has_more: true }
+  render(<TodoDetailPane node="aaaaaaaa" todo="t1" />)
+  const outline = await screen.findByRole('list', { name: 'Flow outline' })
+  expect(outline).toHaveTextContent('Plan')
+  expect(outline).toHaveTextContent('Succeeded')
+  expect(outline).toHaveTextContent('Waiting')
+  const loop = within(outline).getByText('Build and review').closest('li')
+  expect(loop).toContainElement(within(outline).getByText('Build'))
+  expect(loop).toHaveTextContent('Item 2')
+  expect(loop).toHaveTextContent('Round 3')
+  expect(loop).toHaveTextContent('Attempt 2')
+  expect(within(outline).getByRole('link', { name: /open session/i })).toHaveAttribute('href', '/n/aaaaaaaa/s/sess_build')
+  expect(screen.getByText('2 of 74 dispatches used')).toBeInTheDocument()
+  expect(screen.getByText('Waiting for a session slot.')).toBeInTheDocument()
+  expect(rpc.calls.filter((call) => call.method === METHODS.FLOW_RUN_GET).map((call) => call.params)).toEqual([{ id: 'r1' }, { id: 'r1', after_seq: 2 }])
+
+  act(() => {
+    handleNotification(N, METHODS.FLOW_RUN_EXEC, { run_id: run.id, exec: { ...build, status: 'failed' } })
+    handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, status: 'paused', hold: null, pause: { reason: 'limit' }, dispatches: 3 } })
+  })
+  expect(within(outline).getByText('Failed')).toBeInTheDocument()
+  expect(within(outline).queryByText('Running')).toBeNull()
+  expect(within(outline).getAllByText('Attempt 2')).toHaveLength(1)
+  expect(screen.getByText('3 of 74 dispatches used')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Resume run' })).toBeEnabled()
+  expect(screen.queryByText('Waiting for a session slot.')).toBeNull()
+})
+
+it('keeps notifications that arrive while the run snapshot is in flight', async () => {
+  const run = flowRun({ last_seq: 1, dispatches: 1 })
+  let finish: (page: FlowRunGetResult) => void = () => {}
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => new Promise<FlowRunGetResult>((resolve) => { finish = resolve })
+  render(<TodoDetailPane node={N} todo="t1" />)
+  await waitFor(() => expect(rpc.methods()).toContain(METHODS.FLOW_RUN_GET))
+  await act(async () => {
+    handleNotification(N, METHODS.FLOW_RUN_EXEC, { run_id: run.id, exec: flowExec({ status: 'ok' }) })
+    handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, status: 'done' } })
+    finish({ run, flow, execs: [flowExec()], has_more: false })
+  })
+  expect(screen.getByText('Finished')).toBeInTheDocument()
+  expect(within(screen.getByRole('list', { name: 'Flow outline' })).getByText('Succeeded')).toBeInTheDocument()
+})
+
+it('pauses and cancels using the run id', async () => {
+  const user = userEvent.setup()
+  const run = flowRun()
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow, execs: [], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_PAUSE] = () => ({ ...run, status: 'paused', pause: { reason: 'user' } })
+  rpc.handlers[METHODS.FLOW_RUN_CANCEL] = () => ({ ...run, status: 'cancelled' })
+  render(<TodoDetailPane node={N} todo="t1" />)
+  await user.click(await screen.findByRole('button', { name: 'Pause run' }))
+  expect(await screen.findByText('Paused by a person')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Cancel run' }))
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel run' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByText('Cancelled')).toBeInTheDocument()
+  expect(rpc.calls.find((call) => call.method === METHODS.FLOW_RUN_PAUSE)?.params).toEqual({ id: run.id })
+  expect(rpc.calls.find((call) => call.method === METHODS.FLOW_RUN_CANCEL)?.params).toEqual({ id: run.id })
+})
+
+it('hides the run on a node that no longer advertises flows', () => {
+  useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: false } }))
+  render(<TodoDetailPane node={N} todo="t1" />)
+  expect(screen.queryByTestId('flow-run')).toBeNull()
+  expect(rpc.methods()).not.toContain(METHODS.FLOW_RUN_GET)
+})

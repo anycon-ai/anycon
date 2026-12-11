@@ -2,7 +2,9 @@
 // 类别必须是已知的，id 只认各自的字符集（不会拼出别的路径、query 或别的 origin）。
 import type { PushCategory } from '@/features/sync/pushText'
 
-const CATEGORIES: ReadonlySet<string> = new Set<PushCategory>(['permission_requested', 'turn_finished', 'error', 'session_idle', 'follow_up', 'twin_question', 'enroll_requested', 'security', 'test'])
+// Record 让新增类别时 tsc 在这里报缺项，不会悄悄落进通用文案
+const KNOWN: Record<PushCategory, true> = { permission_requested: true, turn_finished: true, error: true, session_idle: true, follow_up: true, twin_question: true, flow_waiting: true, enroll_requested: true, security: true, test: true }
+const CATEGORIES: ReadonlySet<string> = new Set(Object.keys(KNOWN))
 
 export interface PushPayload {
   category: PushCategory

@@ -375,7 +375,8 @@ fn worktree_start(wt: &WorktreeRow) -> &str {
 
 /// 分配分支名和目录名需要的输入。
 pub struct PlanInput<'a> {
-    pub session_id: &'a str,
+    /// 这个 worktree 归谁：会话（会话删了它就成了「没有会话的 worktree」），或者一次流程运行（运行自己的 worktree）。
+    pub owner: WtOwner<'a>,
     /// 对外的项目名（`Workspace::canonical_project_name`）。
     pub project: &'a str,
     pub project_loc: Option<String>,
@@ -387,6 +388,13 @@ pub struct PlanInput<'a> {
     pub prompt: Option<&'a str>,
     /// 指定 slug（`branch` 没给时用它，而不是从 `prompt` 里取）：清单派发用内容无关的名字，标题的字词不进分支名、审计和日志。
     pub slug: Option<String>,
+}
+
+/// worktree 的归属（[`PlanInput::owner`]）。
+#[derive(Debug, Clone, Copy)]
+pub enum WtOwner<'a> {
+    Session(&'a str),
+    Run(&'a str),
 }
 
 /// 源会话的比较基准与分叉时读取的分支提交。
@@ -666,14 +674,11 @@ impl WorktreeMgr {
 
     // ------------------------------------------------------------ 创建前：校验并分配名字
 
-    /// `session.create { workspace: worktree }` 的同步校验和名字分配（daemon.md § 10.1「创建」第 1 步）。
-    /// 返回 `state = creating` 的 worktree 行（还没落库）和分配锁的守卫——调用方把行落库之后再放掉守卫，
-    /// 这样并发的创建看得到彼此的名字。
-    pub async fn plan(&self, i: PlanInput<'_>) -> RpcResult<(WorktreeRow, OwnedMutexGuard<()>)> {
+    /// 这台节点有 git，并且项目目录是至少有一个提交的 git 仓库的顶层（`session.create` 和 `flow.start` 共用）。
+    pub(crate) async fn ensure_ready(&self, dir: &Path) -> RpcResult<()> {
         if !self.available() {
             return Err(err(ErrorCode::Unsupported, "git is not available on this node"));
         }
-        let dir = i.project_dir;
         if !worktree_ready_fresh(self.git.env(), dir).await {
             return Err(err_reason(
                 ErrorCode::Invalid,
@@ -681,32 +686,53 @@ impl WorktreeMgr {
                 "not_worktree_ready",
             ));
         }
+        Ok(())
+    }
+
+    /// `base` 的缺省值、校验和规范化（`session.create` 和 `flow.start` 共用）：返回（规范化的 base、给人看的写法、解析出的提交）。
+    pub(crate) async fn resolve_base(&self, dir: &Path, base: Option<&str>) -> RpcResult<(String, String, String)> {
+        let base = match base.filter(|b| !b.is_empty()) {
+            Some(b) => {
+                if !check_ref_text(b) {
+                    return Err(err_reason(ErrorCode::Invalid, "invalid base", "bad_base"));
+                }
+                b.to_string()
+            }
+            None => self
+                .default_base(dir)
+                .await
+                .ok_or_else(|| err_reason(ErrorCode::Invalid, "cannot determine a default base", "bad_base"))?,
+        };
+        let base_sha = self.resolve_commit(dir, &base).await.ok_or_else(|| {
+            err_reason(
+                ErrorCode::Invalid,
+                format!("base {base:?} does not name a commit in this repository"),
+                "bad_base",
+            )
+        })?;
+        // 规范化：分支写法记完整引用名，其他写法（`HEAD`、`HEAD~1`、`@{u}`、标签、SHA）只记提交
+        let base = self.normalize_base(dir, &base, &base_sha).await;
+        let display = display_base(&base);
+        Ok((base, display, base_sha))
+    }
+
+    /// 项目和 `base` 的同步校验：不分配名字、不落库（`flow.start` 用）。
+    pub(crate) async fn check_base(&self, dir: &Path, base: Option<&str>) -> RpcResult<(String, String, String)> {
+        self.ensure_ready(dir).await?;
+        self.resolve_base(dir, base).await
+    }
+
+    /// `session.create { workspace: worktree }` 的同步校验和名字分配（daemon.md § 10.1「创建」第 1 步）。
+    /// 返回 `state = creating` 的 worktree 行（还没落库）和分配锁的守卫——调用方把行落库之后再放掉守卫，
+    /// 这样并发的创建看得到彼此的名字。
+    pub async fn plan(&self, i: PlanInput<'_>) -> RpcResult<(WorktreeRow, OwnedMutexGuard<()>)> {
+        let dir = i.project_dir;
+        self.ensure_ready(dir).await?;
         let cfg = self.config.get();
         let (base, base_display, base_sha, start_sha) = if let Some(fork) = i.inherited {
             (fork.base, fork.base_display, fork.base_sha, Some(fork.start_sha))
         } else {
-            let base = match i.base.filter(|b| !b.is_empty()) {
-                Some(b) => {
-                    if !check_ref_text(b) {
-                        return Err(err_reason(ErrorCode::Invalid, "invalid base", "bad_base"));
-                    }
-                    b.to_string()
-                }
-                None => self
-                    .default_base(dir)
-                    .await
-                    .ok_or_else(|| err_reason(ErrorCode::Invalid, "cannot determine a default base", "bad_base"))?,
-            };
-            let base_sha = self.resolve_commit(dir, &base).await.ok_or_else(|| {
-                err_reason(
-                    ErrorCode::Invalid,
-                    format!("base {base:?} does not name a commit in this repository"),
-                    "bad_base",
-                )
-            })?;
-            // 规范化：分支写法记完整引用名，其他写法（`HEAD`、`HEAD~1`、`@{u}`、标签、SHA）只记提交
-            let base = self.normalize_base(dir, &base, &base_sha).await;
-            let display = display_base(&base);
+            let (base, display, base_sha) = self.resolve_base(dir, i.base).await?;
             (base, display, base_sha, None)
         };
         // 名字：分配锁里做，调用方落库之后才放
@@ -795,11 +821,18 @@ impl WorktreeMgr {
             base,
             base_sha,
             start_sha,
-            session_id: Some(i.session_id.to_string()),
+            session_id: match i.owner {
+                WtOwner::Session(sid) => Some(sid.to_string()),
+                WtOwner::Run(_) => None,
+            },
             state: WorktreeState::Creating,
             identity: None,
             git_pointer: None,
             created_ms: now_ms(),
+            run_id: match i.owner {
+                WtOwner::Session(_) => None,
+                WtOwner::Run(run) => Some(run.to_string()),
+            },
         };
         Ok((row, guard))
     }
@@ -904,7 +937,9 @@ impl WorktreeMgr {
         if branch_existed && !reuse_branch {
             return Err(format!("branch {} already exists", wt.branch));
         }
-        let mut args: Vec<&str> = vec!["worktree", "add"];
+        // 新 worktree 的分支和 gitdir 可以选中另一份 includeIf 配置（docs/spec/daemon.md § 10.1）。
+        // 先登记，再从新 worktree 中检查配置并写入文件。
+        let mut args: Vec<&str> = vec!["worktree", "add", "--no-checkout"];
         if reuse_branch {
             args.extend([abs_str.as_str(), wt.branch.as_str()]);
         } else {
@@ -919,6 +954,27 @@ impl WorktreeMgr {
         match added {
             Err(e) => return fail(format!("git worktree add: {e}")).await,
             Ok(o) if !o.success() => return fail(format!("git worktree add failed: {}", o.failure_text(1500))).await,
+            Ok(_) => {}
+        }
+        if !matches!(inspect(project_dir, &wt.rel_path), WtCheck::Ok { .. }) {
+            return fail("the worktree directory is not usable after registration".into()).await;
+        }
+        let Some(git_pointer) = read_git_pointer(project_dir, &abs) else {
+            return fail("the .git file inside the new worktree is missing or unreadable".into()).await;
+        };
+        let reset = self
+            .git
+            .at(&abs)
+            .env("GIT_WORK_TREE", &abs_str)
+            .args(["reset", "--hard", "--no-recurse-submodules"])
+            .timeout(ADD_TIMEOUT)
+            .run()
+            .await;
+        match reset {
+            Err(e) => return fail(format!("git could not check out the new worktree: {e}")).await,
+            Ok(o) if !o.success() => {
+                return fail(format!("git could not check out the new worktree: {}", o.failure_text(1500))).await;
+            }
             Ok(_) => {}
         }
         #[cfg(any(test, feature = "testing"))]
@@ -938,13 +994,15 @@ impl WorktreeMgr {
             WtCheck::Replaced(why) => return fail(format!("the worktree directory is not usable: {why}")).await,
             WtCheck::PointerChanged => return fail("the worktree directory is not usable".into()).await,
         };
+        if pointer_matches(&git_pointer, project_dir, &abs) != Some(true) {
+            return fail("the .git file inside the new worktree changed during checkout".into()).await;
+        }
         // 重建也复制 `.worktreeinclude`（被忽略的 `.env` 之类不算未提交，`auto` 归档会把干净的 worktree 连它们一起删掉）
         let cfg = self.config.get();
         let (copied, note) = self
             .copy_includes(project_dir, &abs, cfg.worktree.include_max_files, cfg.worktree_include_max_bytes())
             .await;
-        let git_pointer = read_git_pointer(project_dir, &abs);
-        Ok(Created { identity, git_pointer, copied, note })
+        Ok(Created { identity, git_pointer: Some(git_pointer), copied, note })
     }
 
     /// 复制 `.worktreeinclude` 列出的未跟踪文件（`git ls-files -z --others --ignored --exclude-from=<文件>`，在项目目录跑）。
@@ -1378,6 +1436,7 @@ impl WorktreeMgr {
             base: wt.base_display.clone(),
             session_id: wt.session_id.clone(),
             session_title: title,
+            run_id: wt.run_id.clone(),
             state,
             uncommitted,
             ahead,
@@ -1531,6 +1590,7 @@ mod tests {
     #[test]
     fn bases_are_displayed_without_the_ref_prefix_and_legacy_spellings_never_follow_the_worktrees_own_head() {
         let row = |base: &str| WorktreeRow {
+            run_id: None,
             id: "wt".into(),
             project_loc: None,
             project: "p".into(),
@@ -1639,6 +1699,7 @@ mod tests {
         let WtCheck::Ok { identity, dir } = inspect(&project, rel) else { panic!("expected a directory") };
         assert_eq!(dir, project.join(rel));
         let mut wt = WorktreeRow {
+            run_id: None,
             id: "wt_x".into(),
             project_loc: None,
             project: "p".into(),

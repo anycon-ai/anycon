@@ -1,3 +1,5 @@
+import { BUILTIN_FLOW } from '@/features/flows/labels'
+import { useFlowRun } from '@/features/flows/useFlowRun'
 import { TwinReviewReason } from '@/features/twin/TodoParts'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
@@ -38,9 +40,29 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const { t, i18n } = useTranslation()
   const nodeId = item.node_id
   const order = useNodes((s) => s.order)
-  const { session, resolving } = useLinkedSession(nodeId, item.sessions)
+  const regular = useLinkedSession(nodeId, item.sessions)
   const history = useHistoryEntry(nodeId, item.id)
-  const result = latestResult(history.events)
+  const ordinaryResult = latestResult(history.events)
+  const runId = item.runs?.at(-1)
+  const flow = useFlowRun(nodeId, runId)
+  const supportsFlow = useNodes((s) => s.byId[nodeId]?.info?.capabilities.flow === true)
+  // 流程派发不记在 Todo.sessions；验收通过最后一条 agent 执行打开同一个运行 worktree（daemon.md § 30.11）。
+  const run = flow.run
+  const completedRun = run?.status === 'done' && (run.finished_ms ?? run.started_ms) >= (ordinaryResult?.ts_ms ?? 0) ? run : undefined
+  const finalExec = completedRun ? flow.detail?.execs.findLast((exec) => exec.session_id) : undefined
+  const linkedFlow = useLinkedSession(nodeId, finalExec?.session_id ? [finalExec.session_id] : undefined)
+  const flowPending = supportsFlow && !!runId && !flow.detail
+  const loadingFlow = flowPending && online && !flow.error
+  const { session, resolving: sessionResolving } = completedRun ? linkedFlow : flowPending ? { session: undefined, resolving: false } : regular
+  const flowNotes = finalExec?.outputs?.notes
+  const verdict = finalExec?.outputs?.verdict
+  const verdictText = completedRun?.flow_id === BUILTIN_FLOW && (verdict === 'achieved' || verdict === 'remaining') ? t(`flows.builtin.verdict.${verdict}`) : undefined
+  const result = completedRun && flow.detail ? {
+    ts_ms: finalExec?.finished_ms ?? completedRun.finished_ms ?? completedRun.started_ms,
+    text: typeof flowNotes === 'string' ? flowNotes : finalExec?.report?.text,
+    truncated: typeof flowNotes !== 'string' && finalExec?.report?.truncated,
+  } : flowPending ? undefined : ordinaryResult
+  const resolving = loadingFlow || sessionResolving
   const activity = activityOf(item)
   const closed = item.state === 'done' || item.state === 'dropped'
 
@@ -205,9 +227,16 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
             <h3 id="review-conclusion" className="text-sm font-semibold">
               {t('todos.reviewPage.conclusion')}
             </h3>
+            {flow.error ? (
+              <p className="flex flex-wrap items-center gap-2 text-sm text-danger" role="alert">
+                {t('flows.runLoadFailed')}
+                <Button size="sm" disabled={!online} onClick={flow.retry}>{t('todos.retry')}</Button>
+              </p>
+            ) : null}
             {result ? (
               <div className="space-y-1">
                 <p className="text-xs text-fg-subtle">{formatDateTime(result.ts_ms, i18n.language)}</p>
+                {verdictText ? <p className="text-sm font-medium">{verdictText}</p> : null}
                 {result.text ? (
                   <div className="rounded-md border border-border p-3" data-testid="review-result">
                     <Markdown text={result.text} />
@@ -217,7 +246,9 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
                 )}
                 {result.truncated ? <p className="text-xs text-fg-subtle">{t('todos.history.truncated')}</p> : null}
               </div>
-            ) : history.loading || !history.loaded ? (
+            ) : flowPending && !online ? (
+              <p className="text-sm text-fg-muted">{t('flows.runOffline')}</p>
+            ) : loadingFlow || (!flowPending && (history.loading || !history.loaded)) ? (
               <Spinner className="size-5" />
             ) : (
               <p className="text-sm text-fg-muted" data-testid="review-no-result">{t('todos.reviewPage.noResult')}</p>

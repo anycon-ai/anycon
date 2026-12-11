@@ -145,7 +145,7 @@ impl MirrorHandle {
         if context_reset {
             tx.try_send(AgentEvent::Event(Event::Error {
                 code: "agent_context_reset".into(),
-                message: "The previous conversation started under an earlier connection to the agent's node and could not be resumed. This is a new conversation.".into(),
+                message: "The previous conversation started under an earlier connection to the agent's node and could not be resumed, so this is a new conversation: the agent can no longer see what was said before.".into(),
                 recoverable: true,
                 resets_at_ms: None,
                 limit_scope: None,

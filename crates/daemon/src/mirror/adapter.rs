@@ -141,7 +141,7 @@ fn refusal_message(reason: Refusal) -> String {
             "The node that has the agent is limiting how often this node can make requests. Wait a minute and try again."
         }
         Refusal::RunOwnedByAnotherDevice => {
-            "The node that has the agent denied access to this conversation because it belongs to another mirror device."
+            "The node that has the agent denied access to this conversation because it belongs to another mirror device. Start a new session with this agent."
         }
         Refusal::Unknown(code) => {
             return format!("The node that has the agent refused the request ({code}). Check its settings or try again later.");

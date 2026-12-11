@@ -67,6 +67,8 @@ pub struct HandleLog {
     pub cancel_delay: Mutex<Duration>,
     cancel_pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     pub fail_send: AtomicBool,
+    /// 在 `shutdown` 期间用此事件代替正常退出。
+    pub shutdown_event: Mutex<Option<AgentEvent>>,
     closed: Notify,
     turn_finished: Notify,
     release: Notify,
@@ -1062,7 +1064,8 @@ impl AgentHandle for FakeHandle {
         }
         let taken = self.tx.lock().unwrap().take();
         if let Some(tx) = taken {
-            let _ = tx.send(AgentEvent::Exited { code: Some(0), error: None }).await;
+            let event = self.log.shutdown_event.lock().unwrap().take();
+            let _ = tx.send(event.unwrap_or(AgentEvent::Exited { code: Some(0), error: None })).await;
         }
         Ok(())
     }

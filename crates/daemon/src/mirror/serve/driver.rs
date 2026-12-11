@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::calls::Calls;
-use super::failures::{Stage, Warnings};
+use super::failures::{DriverWarnings, Stage};
 use super::wire::{error_kind, Events, Output};
 use super::{internal, invalid, scope, storage_error};
 use crate::agents::Agents;
@@ -80,7 +80,7 @@ pub(super) struct Driver {
     store: Store,
     agents: Arc<Agents>,
     info: Arc<AgentInfo>,
-    warnings: Arc<Warnings>,
+    warnings: DriverWarnings,
     wire: Events,
     active: Option<MirrorTurnId>,
     queued: Option<(MirrorSendParams, i64)>,
@@ -130,7 +130,6 @@ impl Driver {
         wire: Events,
         handle: Box<dyn AgentHandle>,
     ) -> (Live, oneshot::Sender<()>) {
-        let warnings = c.mirror_runs.warnings_for_run(&run_id, &requester, &info.id);
         let driver = Self {
             run_id,
             requester,
@@ -138,7 +137,7 @@ impl Driver {
             store: c.store.clone(),
             agents: c.agents.clone(),
             info,
-            warnings,
+            warnings: DriverWarnings::default(),
             wire,
             active: None,
             queued: None,
@@ -260,13 +259,13 @@ impl Driver {
             self.save_resume(&resume).await;
         }
         shutdown_handle(handle.as_mut()).await;
+        // 这里是驱动主动关停后的收尾，只保存续接信息。运行中收到的退出由 on_event 记录。
         let mut latest = None;
         for _ in 0..handle.events().len() {
-            if let Ok(event) = handle.events().try_recv() {
-                self.warn_exit(&event);
-                if let AgentEvent::Started { resume } | AgentEvent::ResumeUpdated { resume } = event {
-                    latest = Some(resume);
-                }
+            if let Ok(AgentEvent::Started { resume } | AgentEvent::ResumeUpdated { resume }) =
+                handle.events().try_recv()
+            {
+                latest = Some(resume);
             }
         }
         if let Some(resume) = latest {
@@ -535,7 +534,7 @@ impl Driver {
         None
     }
 
-    fn warn_exit(&self, event: &AgentEvent) {
+    fn warn_exit(&mut self, event: &AgentEvent) {
         match event {
             AgentEvent::Exited { code, error: Some(_) } => {
                 // 退出详情有时拼入 stderr；只记错误的存在和独立的退出码。

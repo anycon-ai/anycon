@@ -21,7 +21,7 @@ use tokio::time::Instant;
 
 use super::calls::{self, Calls};
 use super::driver::{self, Command, Driver, Live, Stop, SHUTDOWN_TIMEOUT};
-use super::failures::{History, Stage, Warnings};
+use super::failures::{self, History, Stage};
 use super::wire::{self, Events};
 use super::workspace::{self, Workspace};
 use super::{
@@ -149,17 +149,11 @@ impl State {
 }
 
 impl Registry {
-    pub(super) fn warnings_for_run(&self, id: &str, requester: &str, agent: &str) -> Arc<Warnings> {
-        self.0.lock().unwrap().failures.for_started_run(id, requester, agent)
-    }
-
     fn warn_spawn_failure(&self, id: &str, requester: &str, agent: &str, stored: bool, kind: &'static str) {
-        let warnings = if stored {
-            self.warnings_for_run(id, requester, agent)
-        } else {
-            self.0.lock().unwrap().failures.for_spawn_failure(id, requester, agent)
-        };
-        warnings.warn(id, agent, Stage::Spawn, kind, None);
+        let should_warn = self.0.lock().unwrap().failures.record_spawn_failure(id, requester, agent, stored, kind);
+        if should_warn {
+            failures::warn(id, agent, Stage::Spawn, kind, None);
+        }
     }
 
     #[cfg(test)]
@@ -335,12 +329,16 @@ impl Reservation<'_> {
         state.workspace_tokens.insert(token, self.id.clone());
     }
 
-    fn publish(&self, owners: &Owners, live: Live) {
+    fn publish(&self, owners: &Owners, agent: &str, live: Live) {
         let mut state = self.registry.0.lock().unwrap();
-        let run = state.runs.get_mut(&self.id).expect("run reserved");
+        let State { runs, failures, .. } = &mut *state;
+        let run = runs.get_mut(&self.id).expect("run reserved");
         owners.insert(self.id.clone(), run.requester.clone());
         run.live = Some(Arc::new(live));
         run.starting = false;
+        if run.new {
+            failures.promote_pending(&self.id, &run.requester, agent);
+        }
         run.new = false;
     }
 }
@@ -696,7 +694,7 @@ pub(crate) async fn spawn(
         return Err(e);
     }
     let (live, ready) = Driver::start(c, id.clone(), requester.clone(), calls, info, wire, handle);
-    reservation.publish(owners, live);
+    reservation.publish(owners, &p.agent, live);
     drop(admission);
     c.audit
         .record(
@@ -886,6 +884,8 @@ pub(crate) async fn forget(c: &Ctx, caller: &Caller, p: MirrorRunParams) -> Resu
         let device = c.mirror_runs.device(&caller.device_id);
         let _device = device.lock().await;
         delete_record(c, id).await?;
+    } else {
+        c.mirror_runs.0.lock().unwrap().failures.forget_pending(id, &caller.device_id);
     }
     Ok(Empty {})
 }
@@ -997,6 +997,7 @@ pub(crate) async fn revoke(
     {
         let mut state = registry.0.lock().unwrap();
         state.spawn_rates.remove(id);
+        state.failures.revoke(id);
         for run in &runs {
             c.clients.mirror_owners().remove(run);
             state.failures.forget(run);

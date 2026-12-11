@@ -1,9 +1,10 @@
 //! 通过 RPC 手工扮演项目节点 B，用 mock 验证源节点的运行。
 
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anycon_agent_api::{AgentEvent, ResumeHandle};
+use anycon_agent_api::{AgentEvent, DisconnectReason, ResumeHandle};
 use anycon_daemon::clients::{ClientSink, MirrorBytes};
 use anycon_daemon::mirror::serve::ALLOWED;
 use anycon_daemon::testutil::{assert_mode, AdapterErrorKind, HandleLog, MirrorLimits, TestClient, TestDaemon};
@@ -808,42 +809,159 @@ async fn two_devices_compete_for_the_last_slot_and_failed_spawn_returns_it() {
     td.shutdown().await;
 }
 
+#[derive(Clone, Default)]
+struct LogBuf(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuf {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogBuf {
+    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        let logs = Self::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+        (logs, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn output(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
+    fn assert_warnings(&self, run_id: &str, stage: &str, kind: &str, count: usize) {
+        let output = self.output();
+        let run_id = format!("run_id=\"{run_id}\"");
+        let warnings = output
+            .lines()
+            .filter(|line| line.contains("mirror agent failed") && line.contains(&run_id))
+            .collect::<Vec<_>>();
+        assert_eq!(warnings.len(), count, "{output}");
+        for warning in warnings {
+            for field in ["WARN", "agent=\"fake\"", &format!("stage=\"{stage}\""), &format!("kind=\"{kind}\"")] {
+                assert!(warning.contains(field), "missing {field} in {warning}");
+            }
+        }
+    }
+}
+
+const PRIVATE_SPAWN_DETAIL: &str = "PRIVATE_SPAWN_DETAIL";
+
+async fn fail_spawn(td: &TestDaemon, b: &mut TestClient, run_id: &str) {
+    *td.fake.fail_spawn.lock().unwrap() = Some(AdapterErrorKind::Other(PRIVATE_SPAWN_DETAIL.into()));
+    let result = b.call::<Value>(td, MIRROR_SPAWN, fake_spawn(run_id)).await;
+    *td.fake.fail_spawn.lock().unwrap() = None;
+    assert_error(result.unwrap_err(), ErrorCode::Internal, None);
+}
+
 #[tokio::test]
 async fn failed_spawn_warns_once_with_kind_and_without_adapter_text() {
-    #[derive(Clone, Default)]
-    struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogBuf {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
-    let logs = LogBuf::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (logs, _guard) = LogBuf::capture();
 
-    let private = "PRIVATE_SPAWN_DETAIL";
-    for _ in 0..2 {
-        *td.fake.fail_spawn.lock().unwrap() = Some(AdapterErrorKind::Other(private.into()));
-        let error = b.call::<Value>(&td, MIRROR_SPAWN, fake_spawn(RUN)).await.unwrap_err();
-        assert_error(error, ErrorCode::Internal, None);
-    }
+    fail_spawn(&td, &mut b, RUN).await;
+    fail_spawn(&td, &mut b, RUN).await;
+    logs.assert_warnings(RUN, "spawn", "spawn", 1);
 
-    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(!output.contains(private));
-    let warnings = output.lines().filter(|line| line.contains("mirror agent failed")).collect::<Vec<_>>();
-    let [warning] = warnings.as_slice() else { panic!("expected one mirror warning: {output}") };
-    for field in ["WARN", &format!("run_id=\"{RUN}\""), "agent=\"fake\"", "stage=\"spawn\"", "kind=\"spawn\""] {
-        assert!(warning.contains(field), "missing {field} in {warning}");
+    rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await;
+    rpc(&td, &mut b, MIRROR_SHUTDOWN, json!({"run_id":RUN})).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(59 * 60)).await;
+    tokio::time::resume();
+    fail_spawn(&td, &mut b, RUN).await;
+    logs.assert_warnings(RUN, "spawn", "spawn", 1);
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    fail_spawn(&td, &mut b, RUN).await;
+    logs.assert_warnings(RUN, "spawn", "spawn", 2);
+    assert!(!logs.output().contains(PRIVATE_SPAWN_DETAIL));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn forget_clears_pending_and_stored_spawn_warnings() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    let (logs, _guard) = LogBuf::capture();
+
+    fail_spawn(&td, &mut b, RUN).await;
+    rpc(&td, &mut b, MIRROR_FORGET, json!({"run_id":RUN})).await;
+    fail_spawn(&td, &mut b, RUN).await;
+    logs.assert_warnings(RUN, "spawn", "spawn", 2);
+
+    rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await;
+    fail_spawn(&td, &mut b, RUN).await;
+    logs.assert_warnings(RUN, "spawn", "spawn", 2);
+    rpc(&td, &mut b, MIRROR_FORGET, json!({"run_id":RUN})).await;
+    fail_spawn(&td, &mut b, RUN).await;
+    logs.assert_warnings(RUN, "spawn", "spawn", 3);
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn revoke_clears_pending_and_stored_spawn_warnings() {
+    let (td, mut human, mut b) = fake_fixture(MirrorLimits::default()).await;
+    let (logs, _guard) = LogBuf::capture();
+
+    rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await;
+    for run_id in [RUN, RUN_B] {
+        fail_spawn(&td, &mut b, run_id).await;
+        logs.assert_warnings(run_id, "spawn", "spawn", 1);
     }
+    rpc(&td, &mut human, NODE_REVOKE_DEVICE, json!({"device_id":"b"})).await;
+
+    let mut b = td.mirror_device_client("b", "B").await;
+    grant(&td, &mut human, "b", json!({"agents":["fake"]})).await;
+    for run_id in [RUN, RUN_B] {
+        fail_spawn(&td, &mut b, run_id).await;
+        logs.assert_warnings(run_id, "spawn", "spawn", 2);
+    }
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_exit_warns_for_each_process_without_adapter_text() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    let (logs, _guard) = LogBuf::capture();
+    let private = "STDERR 带一段私密文字";
+
+    for resumed in [false, true] {
+        assert_eq!(rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await["resumed"], resumed);
+        td.fake.last_handle().inject(AgentEvent::Exited { code: Some(7), error: Some(private.into()) }).await;
+        assert_eq!(event(&mut b, "exited").await["code"], 7);
+        logs.assert_warnings(RUN, "exit", "exited", if resumed { 2 } else { 1 });
+    }
+    let output = logs.output();
+    assert_eq!(output.matches("exit_code=7").count(), 2, "{output}");
+    assert!(!output.contains(private), "{output}");
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_does_not_warn_about_adapter_exit_events() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    let (logs, _guard) = LogBuf::capture();
+
+    for shutdown_event in [
+        AgentEvent::Exited { code: Some(7), error: Some("PRIVATE_SHUTDOWN_EXIT".into()) },
+        AgentEvent::Disconnected { reason: DisconnectReason::Offline, message: "PRIVATE_SHUTDOWN_DISCONNECT".into() },
+    ] {
+        rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await;
+        let handle = td.fake.last_handle();
+        *handle.shutdown_event.lock().unwrap() = Some(shutdown_event);
+        rpc(&td, &mut b, MIRROR_SHUTDOWN, json!({"run_id":RUN})).await;
+        event(&mut b, "exited").await;
+        assert_eq!(handle.shutdowns.load(Ordering::SeqCst), 1);
+    }
+    let output = logs.output();
+    assert!(!output.contains("mirror agent failed"), "{output}");
     td.shutdown().await;
 }
 
@@ -971,6 +1089,7 @@ async fn cancel_grace_expiry_finishes_accepted_turn_once_and_retires_handle() {
 #[tokio::test]
 async fn rejected_adapter_input_refunds_the_accepted_turn() {
     let (td, mut human, mut b) = fake_fixture(MirrorLimits::default()).await;
+    let (logs, _guard) = LogBuf::capture();
     grant(&td, &mut human, "b", json!({"daily_turns":1})).await;
     rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await;
     td.fake.last_handle().fail_send.store(true, Ordering::SeqCst);
@@ -979,6 +1098,9 @@ async fn rejected_adapter_input_refunds_the_accepted_turn() {
     assert_eq!(done.params["event"]["turn"], turn(1));
     assert_eq!(done.params["event"]["reason"], "error");
     assert_eq!(next(&mut b).await.params["event"]["type"], "exited");
+    logs.assert_warnings(RUN, "send", "exited", 1);
+    let output = logs.output();
+    assert!(!output.contains("closed"), "{output}");
     assert_eq!(rpc(&td, &mut human, MIRROR_SCOPE_GET, json!({"requester":"b"})).await["used_turns"], 0);
     rpc(&td, &mut b, MIRROR_SPAWN, fake_spawn(RUN)).await;
     rpc(&td, &mut b, MIRROR_SEND, input(RUN, 2, "next")).await;

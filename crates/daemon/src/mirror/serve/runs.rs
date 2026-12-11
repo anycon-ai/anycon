@@ -25,8 +25,8 @@ use super::failures::{self, History, Stage};
 use super::wire::{self, Events};
 use super::workspace::{self, Workspace};
 use super::{
-    canonical_uuid, internal, invalid, invalid_field, mirror_device_forbidden, require_paired, scope, storage_error,
-    Owners,
+    canonical_uuid, internal, invalid, invalid_field, mirror_device_forbidden, mirror_device_not_paired,
+    require_paired, scope, storage_error, Owners,
 };
 use crate::clients::{Caller, ClientHandle};
 use crate::config::Config;
@@ -176,7 +176,7 @@ impl Registry {
 
     pub(super) fn check_device(&self, requester: &str) -> Result<(), RpcError> {
         if self.0.lock().unwrap().revoking.contains(requester) {
-            return Err(mirror_device_forbidden());
+            return Err(mirror_device_not_paired());
         }
         Ok(())
     }
@@ -273,7 +273,7 @@ impl Registry {
         let state = self.0.lock().unwrap();
         let owned = owners.owned(id, requester)?;
         if state.revoking.contains(requester) {
-            return Err(mirror_device_forbidden());
+            return Err(mirror_device_not_paired());
         }
         if let Some(live) = state.runs.get(id).and_then(Run::running) {
             Ok(RunLookup::Running(live.clone()))
@@ -525,7 +525,7 @@ pub(crate) async fn spawn(
     let admission = device.lock().await;
     let owners = c.clients.mirror_owners();
     owners.check(id, requester)?;
-    require_paired(c, requester).map_err(|_| mirror_device_forbidden())?;
+    require_paired(c, requester).map_err(|_| mirror_device_not_paired())?;
     registry.check_device(requester)?;
     let limits = c.mirror_limits();
     let cfg = c.config.get();
@@ -1053,6 +1053,33 @@ pub(crate) async fn shutdown_all(c: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mirror_spawn_reports_not_paired_if_device_is_revoked_after_dispatch() {
+        use anycon_protocol::methods;
+
+        let td = crate::testutil::TestDaemon::start_mirror_serve(&[]).await;
+        let mut owner = td.local_cli_client();
+        let mut device = td.mirror_device_client("b", "B").await;
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let lifecycle = td.ctx.mirror_runs.lifecycle(&run_id);
+        let guard = lifecycle.lock().await;
+        let mut spawn = Box::pin(device.call::<MirrorSpawnResult>(
+            &td,
+            methods::MIRROR_SPAWN,
+            json!({"run_id":run_id,"agent":"mock","settings":{},"context":{"environment":"test"},"tools":[]}),
+        ));
+        // 让请求通过分发的配对检查，停在运行的生命周期锁上。
+        assert!(futures::poll!(&mut spawn).is_pending());
+        let _: Empty = owner.call(&td, methods::NODE_REVOKE_DEVICE, json!({"device_id":"b"})).await.unwrap();
+        assert!(td.ctx.peers.record("b").is_none());
+        drop(guard);
+
+        let error = spawn.await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden));
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_paired"));
+        td.shutdown().await;
+    }
 
     #[tokio::test]
     async fn mirror_cleanup_removes_the_private_hard_link_and_keeps_user_credentials() {

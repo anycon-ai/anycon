@@ -54,6 +54,10 @@ pub(crate) fn mirror_device_forbidden() -> RpcError {
     err_reason(ErrorCode::Forbidden, "method or run is not available to this mirror device", "mirror_device")
 }
 
+fn mirror_device_not_paired() -> RpcError {
+    err_reason(ErrorCode::Forbidden, "mirror device is not paired", "not_paired")
+}
+
 pub(crate) fn authorize(c: &Ctx, caller: &Caller, method: &str, params: &Value) -> Result<(), RpcError> {
     if !caller.local && workspace::METHODS.contains(&method) {
         return Err(match caller.kind {
@@ -74,8 +78,7 @@ pub(crate) fn authorize(c: &Ctx, caller: &Caller, method: &str, params: &Value) 
                 .ok_or_else(|| invalid_field("run_id"))?;
             c.clients.mirror_owners().check(run_id, &caller.device_id)?;
         }
-        require_paired(c, &caller.device_id)
-            .map_err(|_| err_reason(ErrorCode::Forbidden, "mirror device is not paired", "not_paired"))?;
+        require_paired(c, &caller.device_id).map_err(|_| mirror_device_not_paired())?;
     } else if method != methods::NODE_INFO && ALLOWED.contains(&method) {
         return Err(err_reason(ErrorCode::Forbidden, "method requires a mirror device", "not_mirror_device"));
     } else if matches!(method, methods::MIRROR_SCOPE_GET | methods::MIRROR_SCOPE_SET) && !caller.is_twin_device() {

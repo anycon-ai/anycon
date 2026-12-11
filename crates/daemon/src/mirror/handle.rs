@@ -134,11 +134,24 @@ impl MirrorHandle {
         (gate, outputs): (ToolGate, mpsc::Receiver<GateOutput>),
         launch_settings: SessionSettings,
         resume: ResumeHandle,
+        context_reset: bool,
         session: String,
         audit: Arc<dyn MirrorAudit>,
     ) -> Self {
         let (commands, incoming) = mpsc::unbounded_channel();
         let (tx, events) = mpsc::channel(64);
+        // 先把启动事件放进会话通道，确保第一次 send 即使失败，会话也已经收到新句柄。
+        tx.try_send(AgentEvent::Started { resume: resume.clone() }).expect("mirror startup event fits in the queue");
+        if context_reset {
+            tx.try_send(AgentEvent::Event(Event::Error {
+                code: "agent_context_reset".into(),
+                message: "The previous conversation started under an earlier connection to the agent's node and could not be resumed. This is a new conversation.".into(),
+                recoverable: true,
+                resets_at_ms: None,
+                limit_scope: None,
+            }))
+            .expect("mirror context reset fits in the queue");
+        }
         // daemon 等控制响应时不读事件。单独转发，永远不让该通道的背压挡住控制响应或工具收尾。
         let (tx_out, mut queue) = mpsc::unbounded_channel();
         let backlog = Arc::new(OutputBacklog::default());
@@ -157,7 +170,6 @@ impl MirrorHandle {
                 }
             }
         });
-        out.emit(AgentEvent::Started { resume: resume.clone() });
         let busy = Arc::new(AtomicBool::new(false));
         let driver = Driver {
             run: source.run,

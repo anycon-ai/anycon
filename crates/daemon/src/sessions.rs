@@ -74,7 +74,6 @@ fn err(code: ErrorCode, msg: impl Into<String>) -> RpcError {
 }
 
 const FORK_SOURCE_REUSED: &str = "fork_source_reused";
-const AGENT_REQUEST_REJECTED: &str = "agent_request_rejected";
 const FORK_SOURCE_REUSED_MESSAGE: &str =
     "The agent used the source conversation and may have added the first message to it. Create a new fork from the source to try again.";
 
@@ -2203,7 +2202,7 @@ impl Sessions {
             AdapterError::NotAuthenticated(_) => "auth_failed",
             AdapterError::UnsupportedVersion(_) => "unsupported_version",
             AdapterError::InvalidSettings { .. } => "invalid_settings",
-            AdapterError::RequestRejected(_) => AGENT_REQUEST_REJECTED,
+            AdapterError::RequestRejected(_) => "agent_request_rejected",
             AdapterError::Exited(_) => "agent_exited",
             AdapterError::AgentConfig(_) => "agent_config",
             _ => "agent_error",
@@ -2234,10 +2233,6 @@ impl Sessions {
     /// 会话出错：发 `error` 通知。这一轮已经结束，出错有自己的通知，所以顺带清掉 `follow_up`（不带 `follow_up_fired`）。
     async fn notify_error(self: &Arc<Self>, st: &mut St) {
         self.d.notifier.error(&st.row.id);
-        self.clear_follow_up_after_error(st).await;
-    }
-
-    async fn clear_follow_up_after_error(self: &Arc<Self>, st: &mut St) {
         if st.row.follow_up {
             st.row.follow_up = false;
             self.persist(st).await;
@@ -2253,11 +2248,7 @@ impl Sessions {
             self.retire(st, d);
         }
         self.end_turn(st, TurnDoneReason::Error, None, Some(SessionStatus::Error)).await;
-        if code == AGENT_REQUEST_REJECTED {
-            self.clear_follow_up_after_error(st).await;
-        } else {
-            self.notify_error(st).await;
-        }
+        self.notify_error(st).await;
     }
 
     /// 收尾当前 turn：发 `TurnDone`、记 turn 表和用量、释放名额，然后进入 idle / 下一个 turn / 指定状态。

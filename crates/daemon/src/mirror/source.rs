@@ -98,6 +98,9 @@ pub enum Refusal {
     /// 该连接的拉起次数已到上限。
     #[error("rate_limited")]
     RateLimited,
+    /// 运行属于另一台镜像设备。
+    #[error("mirror_device")]
+    RunOwnedByAnotherDevice,
     /// 对端返回了本节点不认识的拒绝码。
     #[error("{0}")]
     Unknown(String),

@@ -612,6 +612,7 @@ mod tests {
         AgentStatus, MirrorAgent, NodeInfo, PermissionListResult, PermissionRequest, Project, SessionSendResult,
         SessionStatus, SessionSummary,
     };
+    use uuid::Uuid;
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -776,51 +777,173 @@ mod tests {
             .any(|entry| { entry.target.as_deref() == Some(&session.id) && entry.action.starts_with("mirror.tool") }));
     }
 
-    #[tokio::test]
-    async fn mirror_spawn_and_send_device_refusals_interrupt_the_session_and_mark_the_link_revoked() {
-        for method in [methods::MIRROR_SPAWN, methods::MIRROR_SEND] {
-            let td = TestDaemon::start().await;
-            let (mut peer, mut owner, session) = connected_target(&td, ACTIVE_STATUS_INTERVAL).await;
-            let _: SessionSendResult = owner
-                .call(&td, methods::SESSION_SEND, json!({"session_id":session.id,"message_id":"first","content":"hi"}))
-                .await
-                .unwrap();
-            let spawn = peer.next().await;
-            assert_eq!(spawn.method, methods::MIRROR_SPAWN);
-            let refused = if method == methods::MIRROR_SEND {
-                spawn.reply(json!({"resumed":false}));
-                peer.next().await
-            } else {
-                spawn
-            };
-            assert_eq!(refused.method, method);
-            refused.reject(err_reason(ErrorCode::Forbidden, "mirror device is forbidden", "mirror_device"));
+    async fn send_message(td: &TestDaemon, owner: &mut TestClient, session: &SessionSummary, message: &str) {
+        let _: SessionSendResult = owner
+            .call(td, methods::SESSION_SEND, json!({"session_id":session.id,"message_id":message,"content":"hi"}))
+            .await
+            .unwrap();
+    }
 
-            owner
-                .wait_notification(WAIT, |note| {
-                    note.method == methods::SESSION_EVENT
-                        && note.params["session_id"] == session.id
-                        && note.params["event"]["type"] == "notice"
-                        && note.params["event"]["code"] == "agent_unavailable"
-                })
-                .await
-                .expect("the session reports the agent as unavailable");
-            assert_eq!(td.ctx.sessions.get_summary(&session.id).await.unwrap().status, SessionStatus::Interrupted);
-            assert!(!td.ctx.mirror_links.links(&td.ctx).await.unwrap().links[0].online);
-            assert!(
-                eventually(WAIT, || async {
-                    td.ctx
-                        .agents
-                        .info("mock@a")
-                        .and_then(|info| info.issue.clone())
-                        .is_some_and(|issue| issue.code == "link_revoked")
-                })
-                .await,
-                "{method} refusal marks the agent link as revoked"
-            );
-            drop(peer);
-            td.shutdown().await;
+    async fn session_event(
+        owner: &mut TestClient,
+        session: &SessionSummary,
+        kind: &str,
+        code: &str,
+    ) -> serde_json::Value {
+        let note = owner
+            .wait_notification(WAIT, |note| {
+                note.method == methods::SESSION_EVENT
+                    && note.params["session_id"] == session.id
+                    && note.params["event"]["type"] == kind
+                    && note.params["event"]["code"] == code
+            })
+            .await
+            .unwrap_or_else(|| panic!("the session reports {code}"));
+        note.params["event"].clone()
+    }
+
+    async fn interrupted_run(
+        td: &TestDaemon,
+        peer: &mut TestTransport,
+        owner: &mut TestClient,
+        session: &SessionSummary,
+    ) -> serde_json::Value {
+        send_message(td, owner, session, "first").await;
+        let spawn = peer.next().await;
+        assert_eq!(spawn.method, methods::MIRROR_SPAWN);
+        let run = spawn.params["run_id"].clone();
+        spawn.reply(json!({"resumed":false}));
+        let send = peer.next().await;
+        assert_eq!(send.method, methods::MIRROR_SEND);
+        assert_eq!(send.params["run_id"], run);
+        send.reject(err_reason(ErrorCode::Forbidden, "run is owned by another device", "mirror_device"));
+        session_event(owner, session, "notice", "agent_disconnected").await;
+        assert_eq!(td.ctx.sessions.get_summary(&session.id).await.unwrap().status, SessionStatus::Interrupted);
+        assert!(td.ctx.mirror_links.links(&td.ctx).await.unwrap().links[0].online);
+        run
+    }
+
+    #[tokio::test]
+    async fn mirror_run_owned_by_another_device_starts_and_saves_a_new_conversation() {
+        let td = TestDaemon::start().await;
+        let (mut peer, mut owner, session) = connected_target(&td, ACTIVE_STATUS_INTERVAL).await;
+        let old_run = interrupted_run(&td, &mut peer, &mut owner, &session).await;
+
+        send_message(&td, &mut owner, &session, "second").await;
+        let spawn = peer.next().await;
+        assert_eq!(spawn.method, methods::MIRROR_SPAWN);
+        assert_eq!(spawn.params["run_id"], old_run);
+        spawn.reject(err_reason(ErrorCode::Forbidden, "run is owned by another device", "mirror_device"));
+        let spawn = peer.next().await;
+        assert_eq!(spawn.method, methods::MIRROR_SPAWN);
+        let new_run = spawn.params["run_id"].clone();
+        assert_ne!(new_run, old_run);
+        assert_eq!(Uuid::parse_str(new_run.as_str().unwrap()).unwrap().get_version_num(), 4);
+        spawn.reply(json!({"resumed":false}));
+
+        let send = peer.next().await;
+        assert_eq!(send.method, methods::MIRROR_SEND);
+        assert_eq!(send.params["run_id"], new_run);
+        assert_eq!(send.params["message_id"], "second");
+        assert_eq!(send.params["text"], "hi");
+        let error = session_event(&mut owner, &session, "error", "agent_context_reset").await;
+        assert_eq!(error["recoverable"], true);
+        let row = td.ctx.store.get_session(&session.id).await.unwrap().unwrap();
+        assert_eq!(row.agent_session_id.as_deref(), new_run.as_str());
+        assert!(row.launch_args.is_null());
+        assert!(td.ctx.mirror_links.links(&td.ctx).await.unwrap().links[0].online);
+        let agent = td.ctx.agents.info("mock@a").unwrap();
+        assert_eq!(agent.status, AgentStatus::Ready);
+        assert!(agent.issue.is_none());
+        send.reply(json!({}));
+
+        peer.notify(methods::MIRROR_EVENT, json!({"run_id":new_run,"seq":1,"event":{"type":"exited"}}));
+        session_event(&mut owner, &session, "notice", "agent_disconnected").await;
+        send_message(&td, &mut owner, &session, "third").await;
+        let mut spawn = peer.next().await;
+        while spawn.method == methods::MIRROR_ACK {
+            spawn.reply(json!({}));
+            spawn = peer.next().await;
         }
+        assert_eq!(spawn.method, methods::MIRROR_SPAWN);
+        assert_eq!(spawn.params["run_id"], new_run);
+        spawn.reply(json!({"resumed":true}));
+        let send = peer.next().await;
+        assert_eq!(send.method, methods::MIRROR_SEND);
+        assert_eq!(send.params["message_id"], "third");
+        send.reply(json!({}));
+        drop(peer);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mirror_spawn_does_not_replace_the_run_id_twice() {
+        let td = TestDaemon::start().await;
+        let (mut peer, mut owner, session) = connected_target(&td, ACTIVE_STATUS_INTERVAL).await;
+        let old_run = interrupted_run(&td, &mut peer, &mut owner, &session).await;
+
+        send_message(&td, &mut owner, &session, "second").await;
+        let spawn = peer.next().await;
+        assert_eq!(spawn.method, methods::MIRROR_SPAWN);
+        assert_eq!(spawn.params["run_id"], old_run);
+        spawn.reject(err_reason(ErrorCode::Forbidden, "run is owned by another device", "mirror_device"));
+        let spawn = peer.next().await;
+        assert_eq!(spawn.method, methods::MIRROR_SPAWN);
+        assert_ne!(spawn.params["run_id"], old_run);
+        spawn.reject(err_reason(ErrorCode::Forbidden, "run is owned by another device", "mirror_device"));
+        let error = session_event(&mut owner, &session, "error", "agent_request_rejected").await;
+        assert_eq!(error["recoverable"], true);
+        let row = td.ctx.store.get_session(&session.id).await.unwrap().unwrap();
+        assert_eq!(row.agent_session_id.as_deref(), old_run.as_str());
+        assert!(td.ctx.mirror_links.links(&td.ctx).await.unwrap().links[0].online);
+        drop(peer);
+        td.shutdown().await;
+    }
+
+    async fn assert_link_revoked(td: &TestDaemon) {
+        assert!(!td.ctx.mirror_links.links(&td.ctx).await.unwrap().links[0].online);
+        assert!(
+            eventually(WAIT, || async {
+                td.ctx
+                    .agents
+                    .info("mock@a")
+                    .and_then(|info| info.issue.clone())
+                    .is_some_and(|issue| issue.code == "link_revoked")
+            })
+            .await,
+            "the agent link is marked as revoked"
+        );
+    }
+
+    #[tokio::test]
+    async fn mirror_spawn_not_paired_interrupts_the_session_and_marks_the_link_revoked() {
+        let td = TestDaemon::start().await;
+        let (mut peer, mut owner, session) = connected_target(&td, ACTIVE_STATUS_INTERVAL).await;
+        send_message(&td, &mut owner, &session, "first").await;
+        let spawn = peer.next().await;
+        assert_eq!(spawn.method, methods::MIRROR_SPAWN);
+        spawn.reject(err_reason(ErrorCode::Forbidden, "mirror device is not paired", "not_paired"));
+        session_event(&mut owner, &session, "notice", "agent_unavailable").await;
+        assert_eq!(td.ctx.sessions.get_summary(&session.id).await.unwrap().status, SessionStatus::Interrupted);
+        assert_link_revoked(&td).await;
+        drop(peer);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mirror_status_mirror_device_marks_the_link_revoked() {
+        let td = TestDaemon::start().await;
+        let (mut peer, _owner, _session) = connected_target(&td, ACTIVE_STATUS_INTERVAL).await;
+        peer.notify(methods::MIRROR_STATUS_CHANGED, json!({}));
+        let status = peer.next().await;
+        assert_eq!(status.method, methods::MIRROR_STATUS);
+        status.reject(err_reason(ErrorCode::Forbidden, "mirror device is forbidden", "mirror_device"));
+        assert!(
+            eventually(WAIT, || async { !td.ctx.mirror_links.links(&td.ctx).await.unwrap().links[0].online }).await
+        );
+        assert_link_revoked(&td).await;
+        drop(peer);
+        td.shutdown().await;
     }
 
     #[tokio::test]
@@ -880,12 +1003,16 @@ mod tests {
             let message = error["message"].as_str().unwrap();
             assert!(message.contains(problem) && message.contains(action), "{message}");
             assert_eq!(td.ctx.sessions.get_summary(&session.id).await.unwrap().status, SessionStatus::Error);
-            assert!(notifications
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|n| n.category != anycon_protocol::NotifyCategory::Error));
+            assert!(
+                eventually(WAIT, || async {
+                    notifications.0.lock().unwrap().iter().any(|n| {
+                        n.category == anycon_protocol::NotifyCategory::Error
+                            && n.session_id.as_deref() == Some(session.id.as_str())
+                    })
+                })
+                .await,
+                "the rejected request sends an error push for the session"
+            );
 
             let mut observer = td.local_cli_client();
             tokio::time::timeout(WAIT, async {

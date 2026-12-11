@@ -29,12 +29,14 @@ pub(super) fn source_error(method: &str, error: ClientError) -> SourceError {
         Some("rate_limited") => SourceError::Rejected(Refusal::RateLimited),
         Some("not_running") => SourceError::Offline,
         Some("not_paired") if code == Some(ErrorCode::Forbidden) => SourceError::Refused,
-        Some("mirror_device")
-            if code == Some(ErrorCode::Forbidden)
-                && matches!(method, methods::MIRROR_STATUS | methods::MIRROR_SPAWN | methods::MIRROR_SEND) =>
-        {
-            SourceError::Refused
-        }
+        // 旧的源在 status 上用 mirror_device 表示设备未登记。其他方法是在拒绝访问具体运行，
+        // 不能据此把整条连接标为被拒。
+        Some("mirror_device") if code == Some(ErrorCode::Forbidden) => match method {
+            methods::MIRROR_STATUS => SourceError::Refused,
+            methods::MIRROR_SPAWN => SourceError::Rejected(Refusal::RunOwnedByAnotherDevice),
+            methods::MIRROR_SEND => SourceError::Offline,
+            _ => SourceError::Other,
+        },
         Some(reason)
             if matches!(method, methods::MIRROR_SPAWN | methods::MIRROR_SEND)
                 && matches!(

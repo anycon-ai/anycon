@@ -120,7 +120,7 @@ fn refusal_message(reason: Refusal) -> String {
             "The node that has the agent hasn't shared this agent or model with this node. Choose a shared option or ask its owner to update the scope."
         }
         Refusal::NoCapacity => {
-            "The node that has the agent has no free session slot for this node (its limit for this node or its total for all nodes is reached, or it cannot make room for another stored run). Choose “Restart agent” in another idle session that uses an agent from that node, or raise the applicable limit there (Settings › Devices › Scope or `anycon mirror set-scope --max-runs` for this node, `sessions.max_concurrent` for the total)."
+            "The node that has the agent has no free session slot, or it cannot make room for another saved conversation. Choose “Restart agent” in another idle session that uses an agent from that node, or raise the applicable limit there. To raise the limit for this node, use Settings › Devices › Scope or `anycon mirror set-scope --max-runs`. To raise the total limit, increase `sessions.max_concurrent`."
         }
         Refusal::Budget => {
             "This node has used today's message allowance on the node that has the agent. Try again tomorrow when it resets or raise the allowance there."
@@ -139,6 +139,9 @@ fn refusal_message(reason: Refusal) -> String {
         }
         Refusal::RateLimited => {
             "The node that has the agent is limiting how often this node can make requests. Wait a minute and try again."
+        }
+        Refusal::RunOwnedByAnotherDevice => {
+            "The node that has the agent denied access to this conversation because it belongs to another mirror device."
         }
         Refusal::Unknown(code) => {
             return format!("The node that has the agent refused the request ({code}). Check its settings or try again later.");
@@ -245,39 +248,56 @@ impl Adapter for MirrorAdapter {
         let shell = detect_shell(&req.env);
         let kind = shell.as_ref().map(|sh| sh.kind);
         let ws = Workspace::new(&req.cwd, (*req.env).clone(), shell, self.max_attachment_bytes)?;
-        let run_id =
-            req.resume.as_ref().map(|r| r.agent_session_id.clone()).unwrap_or_else(|| Uuid::new_v4().to_string());
-        let settings = SourceSettings::from(&req.settings);
-        let context = context::collect(&req, ws.root(), kind).await;
-        if target.as_ref().is_some_and(|target| !target.enabled()) {
-            return Err(AdapterError::Disconnected {
-                reason: DisconnectReason::Unavailable,
-                message: super::gate::TARGET_OFF.into(),
-            });
-        }
-        let source = self
-            .source
-            .spawn(SourceSpawn {
-                run_id: run_id.clone(),
-                agent: self.agent.clone(),
-                settings,
-                tools: ws.specs(),
-                context,
-            })
-            .await
-            .map_err(|e| match e {
-                SourceError::Offline => AdapterError::Disconnected {
-                    reason: DisconnectReason::Offline,
-                    message: "Mirror source offline.".into(),
-                },
-                SourceError::Refused | SourceError::Revoked => {
-                    AdapterError::Disconnected { reason: DisconnectReason::Unavailable, message: e.to_string() }
+        let mut spawn = SourceSpawn {
+            run_id: req
+                .resume
+                .as_ref()
+                .map(|r| r.agent_session_id.clone())
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            agent: self.agent.clone(),
+            settings: SourceSettings::from(&req.settings),
+            tools: ws.specs(),
+            context: context::collect(&req, ws.root(), kind).await,
+        };
+        let mut context_reset = false;
+        let source = loop {
+            if target.as_ref().is_some_and(|target| !target.enabled()) {
+                return Err(AdapterError::Disconnected {
+                    reason: DisconnectReason::Unavailable,
+                    message: super::gate::TARGET_OFF.into(),
+                });
+            }
+            match self.source.spawn(spawn.clone()).await {
+                Err(SourceError::Rejected(Refusal::RunOwnedByAnotherDevice))
+                    if req.resume.is_some() && !context_reset =>
+                {
+                    spawn.run_id = Uuid::new_v4().to_string();
+                    context_reset = true;
                 }
-                other => other.into(),
-            })?;
+                result => break result,
+            }
+        }
+        .map_err(|e| match e {
+            SourceError::Offline => AdapterError::Disconnected {
+                reason: DisconnectReason::Offline,
+                message: "Mirror source offline.".into(),
+            },
+            SourceError::Refused | SourceError::Revoked => {
+                AdapterError::Disconnected { reason: DisconnectReason::Unavailable, message: e.to_string() }
+            }
+            other => other.into(),
+        })?;
         let rules = self.session_rules(&req.session_id);
         let gate = ToolGate::with_rules(ws, mode, rules, target);
-        let resume = ResumeHandle { agent_session_id: run_id, launch_args: serde_json::Value::Null };
-        Ok(Box::new(MirrorHandle::start(source, gate, req.settings, resume, req.session_id, self.audit.clone())))
+        let resume = ResumeHandle { agent_session_id: spawn.run_id, launch_args: serde_json::Value::Null };
+        Ok(Box::new(MirrorHandle::start(
+            source,
+            gate,
+            req.settings,
+            resume,
+            context_reset,
+            req.session_id,
+            self.audit.clone(),
+        )))
     }
 }

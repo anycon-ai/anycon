@@ -156,19 +156,19 @@ describe('the history (经过) in the detail', () => {
 describe('the flow events in the history', () => {
   const flow = (seq: number, kind: string, extra: object) => ({ seq, ts_ms: seq * 1000, kind, run_id: 'r1', ...extra }) as never
 
-  it('draws the four kinds, oldest first, on an item that only has runs (no session yet)', async () => {
+  it('draws the four kinds, newest first, on an item that only has runs (no session yet)', async () => {
     rpc.handlers['todo.history'] = () => ({
       events: [flow(4, 'flow_finished', { outcome: 'done', dispatches: 1 }), flow(3, 'flow_resumed', {}), flow(2, 'flow_waiting', { reason: 'gate', node: 'approve' }), flow(1, 'flow_started', { flow_id: 'f', flow_name: 'Ship it', by })],
       has_more: false,
     })
     await mount({ id: 't1', runs: ['r1'] as never })
     const rows = await screen.findAllByTestId('history-row')
-    expect(rows.map((r) => r.getAttribute('data-kind'))).toEqual(['flow_started', 'flow_waiting', 'flow_resumed', 'flow_finished'])
-    expect(rows[0]).toHaveTextContent('Flow “Ship it” started')
-    expect(rows[1]).toHaveTextContent('The flow stopped at an approval step')
-    expect(rows[1]).toHaveTextContent('Step: approve')
-    expect(rows[2]).toHaveTextContent('The flow was resumed')
-    expect(rows[3]).toHaveTextContent('The flow finished after 1 dispatch')
+    expect(rows.map((r) => r.getAttribute('data-kind'))).toEqual(['flow_finished', 'flow_resumed', 'flow_waiting', 'flow_started'])
+    expect(rows[0]).toHaveTextContent('The flow finished after 1 dispatch')
+    expect(rows[1]).toHaveTextContent('The flow was resumed')
+    expect(rows[2]).toHaveTextContent('The flow stopped at an approval step')
+    expect(rows[2]).toHaveTextContent('Step: approve')
+    expect(rows[3]).toHaveTextContent('Flow “Ship it” started')
   })
 
   it('the budget reason points at the node setting, not at a step', async () => {
@@ -181,10 +181,10 @@ describe('the flow events in the history', () => {
     rpc.handlers['todo.history'] = () => ({ events: [flow(2, 'flow_waiting', { reason: 'from_the_future' }), flow(1, 'flow_waiting', { reason: 'loop_max', node: 'work' })], has_more: false })
     await mount({ id: 't1', runs: ['r1'] as never })
     const rows = await screen.findAllByTestId('history-row')
-    expect(rows[0]).toHaveTextContent('The flow stopped: a loop ran out of rounds')
-    expect(rows[0]).toHaveTextContent('Step: work')
-    expect(rows[1]).toHaveTextContent('The flow stopped (reason: from_the_future)')
-    expect(rows[1]).not.toHaveTextContent('Step:')
+    expect(rows[0]).toHaveTextContent('The flow stopped (reason: from_the_future)')
+    expect(rows[0]).not.toHaveTextContent('Step:')
+    expect(rows[1]).toHaveTextContent('The flow stopped: a loop ran out of rounds')
+    expect(rows[1]).toHaveTextContent('Step: work')
   })
 
   it('a cancelled run says so with the plural dispatch count; an outcome this version does not know is drawn generically', async () => {
@@ -193,9 +193,9 @@ describe('the flow events in the history', () => {
     await screen.findAllByTestId('history-row')
     expect(screen.getAllByTestId('history-row')).toHaveLength(3)
     const finished = screen.getAllByTestId('history-row').filter((r) => r.getAttribute('data-kind') === 'flow_finished')
-    expect(finished[0]).toHaveTextContent('The flow was cancelled after 3 dispatches')
-    expect(finished[1]).toHaveTextContent('The flow ended after 1 dispatch')
-      })
+    expect(finished[0]).toHaveTextContent('The flow ended after 1 dispatch')
+    expect(finished[1]).toHaveTextContent('The flow was cancelled after 3 dispatches')
+  })
 
   it('the flow name is user content: shown as text, never as HTML', async () => {
     const name = '<img src=x onerror="alert(1)"><b>bold</b>'

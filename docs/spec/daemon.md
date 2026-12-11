@@ -3041,7 +3041,7 @@ opencode acp --pure
 - **实现**：`MirrorAdapter`（`crates/daemon/src/mirror`）实现 `anycon_agent_api` 的 `Adapter` / `AgentHandle`，把拉起、发消息、答复、取消、改设置、关闭转成 `mirror.*`，把 `mirror.event` 还原成 adapter 事件。`ResumeHandle` 里只有 `run_id`。
   - **工作区工具的放行、问人、执行、发事件都在这个句柄里完成**（§ 29.7、§ 29.8）：要问人时它发 adapter 的权限请求事件，答复经 `respond_permission` 回到它手里；它生成的 `tool_call` / `tool_result` / `file_changed` 作为普通的会话事件发出。会话代码不知道操作在哪里执行，不用改。会话的权限模式经拉起请求和 `set_settings` 到它手里。
 - **B 给 A 的上下文**（都是 B 上的内容，会到 A）：
-  - 环境说明：系统名和版本、shell 的种类、会话的工作目录、是不是 git 仓库和当前分支。
+  - 环境说明：系统名和版本、机器的 CPU 架构（取自节点启动时读好的 `node.info.os`，拉起时不另跑命令；没有就省略这一项）、shell 的种类、会话的工作目录、是不是 git 仓库和当前分支。
   - 项目说明：工作目录根的 `CLAUDE.md` 和 `AGENTS.md`，各最多 32 KiB，超了截断并注明。每次拉起时重新读。A 的对接层取它那种 agent 认的那一份。
   - 系统提示追加：会话设置里的 `system_prompt_append`，含注入的规则（§ 23.5）。
 - 会话的权限模式只在 B 上起作用，不传给 A。

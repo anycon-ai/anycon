@@ -3034,6 +3034,7 @@ opencode acp --pure
   - `id = "<agent>@<A 的节点 id>"`，`label` 是「<agent 名称> · <A 的节点名>」，`host: { node_id, name }` 是 `AgentInfo` 新增的可选字段。A 的节点名是外来的文字，按 § 27.4 的规则清理和截断。
   - 配置里的 agent 名字只能是小写字母、数字、`-`、`_`（§ 5.7），所以带 `@` 的 id 不会和它们重名。id 出现的各处（CLI 的 `--agent`、Web 的路由、审计）能不能带 `@`，实现时逐处核对。
   - **B 什么时候读 `mirror.status`**：连接建立和重连上线时；收到 `mirror.status_changed` 时（读的过程中又到的几条合成一次，由推送引起的两次读取之间至少隔 1 秒）；`mirror.spawn` / `mirror.send` 被 A 以范围、暂停、额度、名额、开关、agent 不可用这些原因拒绝之后；客户端要求刷新 agent 列表时（距上一次读取超过 5 秒）；每 5 分钟兜底一次。不轮询。`remaining_runs` / `remaining_turns` 变了不算「状态变了」：照常存下、照常出现在 `mirror.links` 里，但不重新探测 agent、不发 `mirror.changed`。
+  - **A 拒绝拉起或发消息时**（范围、同时运行数、每日额度、暂停、开关、agent 不可用、忙、限速），会话的 `error` 事件是 `code = agent_request_rejected`、`recoverable = true`，`message` 是一句说明发生了什么、怎么办的英文（比如名额满了：在另一个空闲的会话里「重启 agent」腾出名额，或者到有 agent 的节点上调高上限）；不认识的拒绝原因带上原因码。不是协议错误，会话可以继续用。之后照下一条重读状态。
   - **A 给的状态是外来的数据**，进 B 的库、agent 注册表和 `agent.list` 之前先过上限：agent 至多 32 个，每个的模型至多 64 个，名字、说明、版本、原因各有长度上限并按外来文字清理，整份超过 256 KiB 就丢弃、保持上一次的。
   - 可用的条件：`[mirror] target` 开着，连接握手好了，A 的 `mirror.status` 里它可用、这条连接没被暂停。否则不可用，`issue` 写原因：`host_offline`（连不上 A）、`link_revoked`（A 吊销了这台镜像设备，或者明确表示不认它，要重新建立连接）、`source_paused`、`target_off`，或者 A 给的。
   - 模型和思考等级照抄 A 的。权限模式是 § 29.7 的三个，和 A 上这个 agent 自己的模式无关。

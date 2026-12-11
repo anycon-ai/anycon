@@ -381,9 +381,9 @@ daemon                      hub                        新客户端
 
 `RpcErrorData` 多两个可选字段 `bytes` 和 `cap`（只有 `over_budget` 带）。`todo.dispatch_preview` 的结果多一个 `rules_text`（此刻会注入这一项的项目的会话的规则文字，没有生效的规则时为空串）；`TodoEvent` 的 `dispatched` 多两个可选字段：`rules`（注入的规则 id，没有注入时省略）和 `rules_skipped`（`unsupported`：有规则但所选 agent 收不到）。`AgentInfo.capabilities.system_prompt`（旧 daemon 没有，按 false）。`PROTOCOL_VERSION` 不变。
 
-### 5.10 流程（[ADR-79](decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行)）
+### 5.11 流程（[ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)）
 
-流程是由人保存的一份定义，说明一个清单项要经过哪些步骤、由哪个 agent 做、什么条件下重复；规格见 [spec/daemon.md § 29](spec/daemon.md#29-流程)。支持定义、运行和人的控制的节点公布 `node.info.capabilities.flow = true`；缺省读作 false。流程的 `name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走。
+流程是由人保存的一份定义，说明一个清单项要经过哪些步骤、由哪个 agent 做、什么条件下重复；规格见 [spec/daemon.md § 30](spec/daemon.md#30-流程)。支持定义、运行和人的控制的节点公布 `node.info.capabilities.flow = true`；缺省读作 false。流程的 `name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走。
 
 | 方法 | 方向 | 说明 |
 |---|---|---|
@@ -393,12 +393,12 @@ daemon                      hub                        新客户端
 | `flow.put` | C→D | `{ flow, if_updated_ms? }` → `Flow`：按 `flow.id`（客户端生成的小写带连字符 UUID）新建或整份替换；只由人调用，自报 `mcp` 的连接 → `forbidden`（最先检查）。有校验错误 → `invalid`（`data.field = "flow"`，`data.reason` 是第一个问题的 `code`，`data.issues` 是全部），第一个问题是 `unsupported` 时错误码也是 `unsupported`。`builtin:` 的 `id` → `forbidden`（`data.reason = "builtin"`）。`if_updated_ms` 对不上 → `invalid`（`data.reason = "changed"`，`data.updated_ms` 是现在的值），给了而流程不存在 → `not_found`。人保存的流程最多 100 份（`invalid`，`data.field = "flows"`，`data.reason = "too_many"`）。没有变化的保存是空操作 |
 | `flow.delete` | C→D | `{ id }` → `{}`；只由人调用。内置的 → `forbidden`（`data.reason = "builtin"`）；`id` 不是小写带连字符的 UUID → `invalid`；不存在 → `not_found` |
 | `flow.changed` | D→C notification | `{ id, flow?: FlowSummary, deleted }`：保存、删除之后发给所有在线客户端；Twin 设备收不到 |
-| `flow.start` | C→D | `{ todo_id, flow_id, run_id?, project?, base?, roles?, limits? }` → `{ run: FlowRun, todo: Todo }`：在一个清单项上开始一次运行；只由人调用。检查的顺序和每一种拒绝见 [spec/daemon.md § 29.6](spec/daemon.md#296-开始运行)（清单项的状态不允许时是 `invalid`，`data.field = "todo_id"`，`data.reason` 是 `twin_source` / `closed` / `repeat_template` / `run_active`（另带 `data.run_id`）/ `too_many_runs`）。`run_id` 按它幂等 |
+| `flow.start` | C→D | `{ todo_id, flow_id, run_id?, project?, base?, roles?, limits? }` → `{ run: FlowRun, todo: Todo }`：在一个清单项上开始一次运行；只由人调用。检查的顺序和每一种拒绝见 [spec/daemon.md § 30.6](spec/daemon.md#306-开始运行)（清单项的状态不允许时是 `invalid`，`data.field = "todo_id"`，`data.reason` 是 `twin_source` / `closed` / `repeat_template` / `run_active`（另带 `data.run_id`）/ `too_many_runs`）。`run_id` 按它幂等 |
 | `flow.runs` | C→D | `{ todo_id?, active_only?, limit?, before_ms? }` → `{ runs: [FlowRun], has_more }`：按 `started_ms` 从新到旧，`limit` 缺省 50、上限 200 |
 | `flow.run_get` | C→D | `{ id, after_seq? }` → `{ run: FlowRun, flow: Flow, execs: [FlowExec], has_more }`：`flow` 是开始时的快照，之后改流程不影响它 |
 | `flow.run_pause` | C→D | `{ id }` → `FlowRun`；只由人调用。运行须是 `running`（否则 `invalid`，`data.reason = "not_running"`）。已经在跑的 turn 继续 |
-| `flow.run_resume` | C→D | `{ id, limits?, clear?, loop? }` → 写入的 `FlowRun`；只由人调用。运行须是 `paused`（否则 `invalid`，`data.reason = "not_paused"`）。`limits` 接受 `max_dispatches?` 和 `deadline_ms?`，`clear` 接受 `["deadline_ms"]`，`loop` 是 `again` 或 `proceed`。各原因所需的参数见 [spec/daemon.md § 29.10](spec/daemon.md#2910-上限暂停和恢复) |
-| `flow.gate_answer` | C→D | `{ run_id, seq, decision: approve \| stop, approved? }` → `FlowRun`；只由人调用。只有放行 `review` 时须提供符合列表声明的 `approved`。重复答复或对错序号答复返回 `invalid`（`data.reason = "not_waiting"`）。见 [spec/daemon.md § 29.9](spec/daemon.md#299-gate-步骤) |
+| `flow.run_resume` | C→D | `{ id, limits?, clear?, loop? }` → 写入的 `FlowRun`；只由人调用。运行须是 `paused`（否则 `invalid`，`data.reason = "not_paused"`）。`limits` 接受 `max_dispatches?` 和 `deadline_ms?`，`clear` 接受 `["deadline_ms"]`，`loop` 是 `again` 或 `proceed`。各原因所需的参数见 [spec/daemon.md § 30.10](spec/daemon.md#3010-上限暂停和恢复) |
+| `flow.gate_answer` | C→D | `{ run_id, seq, decision: approve \| stop, approved? }` → `FlowRun`；只由人调用。只有放行 `review` 时须提供符合列表声明的 `approved`。重复答复或对错序号答复返回 `invalid`（`data.reason = "not_waiting"`）。见 [spec/daemon.md § 30.9](spec/daemon.md#309-gate-步骤) |
 | `flow.run_cancel` | C→D | `{ id }` → `FlowRun`；只由人调用。已经结束的 → `invalid`（`data.reason = "finished"`） |
 | `flow.config_get` | C→D | `{}` → `{ config: { paused, daily_dispatches, max_sessions }, today: { dispatches }, active_sessions }` |
 | `flow.config_set` | C→D | `{ paused?, daily_dispatches?, max_sessions? }` → 同 `flow.config_get`；只由人调用 |
@@ -406,9 +406,9 @@ daemon                      hub                        新客户端
 | `flow.run_exec` | D→C notification | `{ run_id, exec: FlowExec }`：多了一条执行，或者一条执行变了（开了会话、结束了）；客户端按 `(run_id, exec.seq)` 整条替换。Twin 设备收不到（`outputs`、`report`、`draft` 是 agent 写的内容） |
 | `flow.config_changed` | D→C notification | `{ config }` |
 
-`Flow { id, name, format: 1, builtin, roles: { [name]: FlowRole }, body: [FlowNode], created_ms, updated_ms, bounds: { max_dispatches, max_parallel }, warnings?: [FlowIssue], errors?: [FlowIssue] }`。`bounds`、`warnings` 和 `errors` 由 daemon 算，请求里带了也忽略；`errors` 不为空表示这份存着的流程按现在的规则已经不合格，不能用来开始运行。`FlowNode` 按 `kind` 分：`agent`（步骤：`role`、`prompt`、`inputs?`、`outputs?`、`changes?`、`retries?`）、`gate`（`form: confirm | review`、`of?`、`note?`）、`loop`（`max`、`until`、`body`）、`map`（`over`、`max`、`body`）。`FlowIssue { node?, code, field? }`。字段的含义、取值范围、校验规则和各个问题代码见 [spec/daemon.md § 29.2](spec/daemon.md#292-flow) 和 [§ 29.3](spec/daemon.md#293-校验引用和最坏次数)。
+`Flow { id, name, format: 1, builtin, roles: { [name]: FlowRole }, body: [FlowNode], created_ms, updated_ms, bounds: { max_dispatches, max_parallel }, warnings?: [FlowIssue], errors?: [FlowIssue] }`。`bounds`、`warnings` 和 `errors` 由 daemon 算，请求里带了也忽略；`errors` 不为空表示这份存着的流程按现在的规则已经不合格，不能用来开始运行。`FlowNode` 按 `kind` 分：`agent`（步骤：`role`、`prompt`、`inputs?`、`outputs?`、`changes?`、`retries?`）、`gate`（`form: confirm | review`、`of?`、`note?`）、`loop`（`max`、`until`、`body`）、`map`（`over`、`max`、`body`）。`FlowIssue { node?, code, field? }`。字段的含义、取值范围、校验规则和各个问题代码见 [spec/daemon.md § 30.2](spec/daemon.md#302-flow) 和 [§ 30.3](spec/daemon.md#303-校验引用和最坏次数)。
 
-`FlowRun` 和 `FlowExec`（一次运行和其中的一次执行）的字段见 [spec/daemon.md § 29.5](spec/daemon.md#295-flowrun-和-flowexec)。`FlowExec` 的 `outputs`、`report`、`draft` 是 agent 写的，按会话内容对待。`Todo` 多一个 `runs`（这一项上开始过的运行），「经过」多四种事件 `flow_started` / `flow_waiting` / `flow_resumed` / `flow_finished`，都不含会话内容；客户端遇到不认识的事件种类照常忽略。一项有没结束的运行时，不能把它交给 Twin（`todo.update { handler: twin }` → `invalid`，`data.reason = "run_active"`）；关闭或删除这一项会先取消它的运行。
+`FlowRun` 和 `FlowExec`（一次运行和其中的一次执行）的字段见 [spec/daemon.md § 30.5](spec/daemon.md#305-flowrun-和-flowexec)。`FlowExec` 的 `outputs`、`report`、`draft` 是 agent 写的，按会话内容对待。`Todo` 多一个 `runs`（这一项上开始过的运行），「经过」多四种事件 `flow_started` / `flow_waiting` / `flow_resumed` / `flow_finished`，都不含会话内容；客户端遇到不认识的事件种类照常忽略。一项有没结束的运行时，不能把它交给 Twin（`todo.update { handler: twin }` → `invalid`，`data.reason = "run_active"`）；关闭或删除这一项会先取消它的运行。
 
 `kind`、输出的 `type`、`form`、`op`、`changes`、`code` 之后会多出新的取值。更新的 daemon 发来的、旧客户端不认识的取值，在线路上是它原来的字符串：客户端要放在缺省分支里处理（显示成「这个版本看不懂的步骤」），不能因此解析失败。daemon 在保存时拒绝它自己不认识的取值。
 

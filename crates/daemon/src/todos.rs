@@ -451,7 +451,7 @@ impl Store {
             sqlx::query("DELETE FROM todo_sessions WHERE todo_id = ?").bind(id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM todo_remotes WHERE todo_id = ?").bind(id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM todo_events WHERE todo_id = ?").bind(id).execute(&mut *tx).await?;
-            // 运行和它的执行记录跟着这一项（§ 29.11）；会话不动
+            // 运行和它的执行记录跟着这一项（§ 30.11）；会话不动
             crate::flows::run_store::flow_runs_delete_for_todo_on(&mut tx, id).await?;
             // 周期项的跨次状态属于模板（§ 26.11）：模板删了一起删；不是模板的项这里删不到任何行
             sqlx::query("DELETE FROM todo_state WHERE template_id = ?").bind(id).execute(&mut *tx).await?;
@@ -748,7 +748,7 @@ pub async fn update(c: &Ctx, caller: &Caller, p: TodoUpdateParams) -> RpcResult<
             "a todo added by another node's twin cannot be handed to this node's twin".into(),
         ));
     }
-    // 有没结束的流程运行的项不能交给 Twin：它不碰这样的项，运行结束之前也不该有人以为它在处理（docs/spec/daemon.md § 29.11）
+    // 有没结束的流程运行的项不能交给 Twin：它不碰这样的项，运行结束之前也不该有人以为它在处理（docs/spec/daemon.md § 30.11）
     if p.handler == Some(TodoHandler::Twin) {
         if let Some(active) = c.store.flow_run_active_for(&old.id).await.map_err(internal)? {
             let mut e = invalid(
@@ -847,7 +847,7 @@ pub async fn update(c: &Ctx, caller: &Caller, p: TodoUpdateParams) -> RpcResult<
         _ => {}
     }
     new.updated_ms = next_updated_ms(now, old.updated_ms);
-    // 关闭一项时它还有没结束的流程运行：先取消，再关闭（docs/spec/daemon.md § 29.11）
+    // 关闭一项时它还有没结束的流程运行：先取消，再关闭（docs/spec/daemon.md § 30.11）
     if !old.state.is_closed() && new.state.is_closed() {
         crate::flows::runs::cancel_active_locked(c, caller, &old.id).await?;
     }
@@ -939,7 +939,7 @@ pub async fn delete(c: &Ctx, caller: &Caller, p: TodoDeleteParams) -> RpcResult<
             return Err(e);
         }
     }
-    // 没结束的流程运行先取消（审计、通知都有），再连同执行记录一起删（docs/spec/daemon.md § 29.11）
+    // 没结束的流程运行先取消（审计、通知都有），再连同执行记录一起删（docs/spec/daemon.md § 30.11）
     if c.store.todo_get(id).await.map_err(internal)?.is_none() {
         return Err(not_found(id));
     }

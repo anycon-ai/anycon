@@ -540,7 +540,7 @@ async fn walk_rule(w: &mut Walk<'_>) {
     w.call(methods::RULE_DELETE, json!({ "id": id })).await;
 }
 
-/// 流程定义（docs/spec/daemon.md § 29.12）：每个方法的结果和 `flow.changed` 通知按注册表里的类型校验。
+/// 流程定义（docs/spec/daemon.md § 30.12）：每个方法的结果和 `flow.changed` 通知按注册表里的类型校验。
 async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
     let l = w.call(methods::FLOW_LIST, json!({})).await;
     assert_eq!(l["flows"][0]["id"], "builtin:plan-build-review");

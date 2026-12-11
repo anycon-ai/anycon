@@ -1,10 +1,10 @@
-//! 运行自己的 worktree（docs/spec/daemon.md § 29.7）：一次运行只有一个，运行里所有 agent 步骤的会话共用它。
+//! 运行自己的 worktree（docs/spec/daemon.md § 30.7）：一次运行只有一个，运行里所有 agent 步骤的会话共用它。
 //!
 //! [`ensure_run_worktree`] 把它带到「`active`、目录和创建时一样」的状态并返回共享对象（[`WtCell`]）：
 //! 还没有就规划名字、落库并记到运行上；`creating` / `failed` 建出来；目录没了就按分支重建（分支也没了不重建）；
 //! 目录被换掉、`.git` 指针变了、项目换成了另一个目录，都报 [`WtProblem`]。运行已经结束（不是 `running` / `waiting` /
 //! `paused`）什么都不建、不重建。同一时刻只有一个调用在建（靠 worktree 上的忙标记 `Creating`），建的过程不持任何会话锁；
-//! 这里不取清单的锁——运行记录里只写一条带条件的 `UPDATE`（锁顺序见 daemon.md § 29）。
+//! 这里不取清单的锁——运行记录里只写一条带条件的 `UPDATE`（锁顺序见 daemon.md § 30）。
 //! 创建、重建和核对都复用 [`crate::worktree`] 里普通会话用的那几个函数。
 //!
 //! 错误分三类（[`WtProblemKind`]）：`Busy` 是别的操作暂时占着，调用方等一等再试，不该暂停运行；`Broken` 要人处理，

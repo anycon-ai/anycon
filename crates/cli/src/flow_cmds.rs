@@ -1,4 +1,4 @@
-//! `anycon flow`：定义、运行、gate 与节点设置（docs/spec/cli.md § 3.11，docs/spec/daemon.md § 29.12）。
+//! `anycon flow`：定义、运行、gate 与节点设置（docs/spec/cli.md § 3.11，docs/spec/daemon.md § 30.12）。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -160,7 +160,7 @@ fn print_response(app: &App, value: &Value, human: impl FnOnce() -> String) {
     }
 }
 
-/// JSON 输出直接使用线路上的形状，保留新节点发来的字段和枚举值（docs/protocol.md § 5.10）。
+/// JSON 输出直接使用线路上的形状，保留新节点发来的字段和枚举值（docs/protocol.md § 5.11）。
 async fn display<T: DeserializeOwned>(
     app: &App,
     conn: &Conn,

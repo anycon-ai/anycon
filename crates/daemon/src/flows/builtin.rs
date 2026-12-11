@@ -1,4 +1,4 @@
-//! 内置流程模板（docs/spec/daemon.md § 29.4）。
+//! 内置流程模板（docs/spec/daemon.md § 30.4）。
 //!
 //! 模板随 daemon 发布，`builtin = true`，`id` 以 [`FLOW_BUILTIN_PREFIX`] 开头；`prompt` 是英文的固定文字，
 //! 随 daemon 的版本走。`bounds` 由 [`super::validate::check`] 算出。

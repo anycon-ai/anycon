@@ -1,4 +1,4 @@
-//! 从 agent 的回复里取声明的输出（docs/spec/daemon.md § 29.8「取输出」）：找最后一个完整的 `anycon-output` 围栏块，
+//! 从 agent 的回复里取声明的输出（docs/spec/daemon.md § 30.8「取输出」）：找最后一个完整的 `anycon-output` 围栏块，
 //! 按步骤声明的字段校验，另取这一步的报告。纯函数；回复是 agent 写的，按不可信的数据处理。
 
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ pub const TEXT_DEFAULT_MAX_BYTES: usize = 4096;
 
 const INFO: &str = "anycon-output";
 
-/// 输出不合格的原因；补要的消息只说这个（§ 29.8）。
+/// 输出不合格的原因；补要的消息只说这个（§ 30.8）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputProblem {
     /// 没有完整的输出块。
@@ -201,7 +201,7 @@ fn without_block(text: &str) -> String {
 /// 这一步的报告，取开头 [`REPORT_MAX_BYTES`] 字节。`from` 是 [`extract`] 取到输出的那一轮（在范围内时）：
 /// 报告取自它。否则取最新的、去掉块之后不为空的一轮；都没有就是空报告。
 ///
-/// 调用方传什么（docs/spec/daemon.md § 29.8）：有 `from` 时传和 [`extract`] 同一份全部轮次；没有声明输出时只传 daemon
+/// 调用方传什么（docs/spec/daemon.md § 30.8）：有 `from` 时传和 [`extract`] 同一份全部轮次；没有声明输出时只传 daemon
 /// 发消息开的轮次（第一条消息、补要、续做），不传 agent 自己开的轮次：后台任务结束后 agent 多开的那一轮常常只说一句
 /// 「任务完成了」，不能让它顶掉真正的总结。
 pub fn report(turns_newest_first: &[&str], from: Option<usize>) -> Report {

@@ -69,7 +69,7 @@ pub(crate) use wt_cell::{claim as claim_wt, release as release_wt, WtClaim};
 use wt::archived_error;
 pub(crate) use wt::{COUNT_BYTES_MAX, COUNT_TIME_MAX};
 
-/// 会话锁放开后，清单上的接手还没落库（docs/spec/daemon.md § 29.8）。
+/// 会话锁放开后，清单上的接手还没落库（docs/spec/daemon.md § 30.8）。
 struct PendingFlowTakeover<'a> {
     pending: Arc<std::sync::atomic::AtomicUsize>,
     signal: &'a crate::flows::signal::FlowSignal,
@@ -350,7 +350,7 @@ pub struct FlowSessionView {
     pub archived: bool,
     /// 会话还没有闲下来，调度器不能把它当作「这一步做完了」：见 [`Sessions::flow_view`] 里的条件。
     pub busy: bool,
-    /// 除后台任务及其宽限之外，是否还有事情没做完（§ 29.10 卡住后恢复）。
+    /// 除后台任务及其宽限之外，是否还有事情没做完（§ 30.10 卡住后恢复）。
     pub busy_without_background: bool,
     pub takeover_pending: bool,
     /// 有一个 turn（包括 agent 自己开的）还没结束。
@@ -1114,7 +1114,7 @@ impl Sessions {
         self.create_session(caller, p, todo_id, rules, None, None).await
     }
 
-    /// 流程运行建的会话（docs/spec/daemon.md § 29）：不新建 worktree，直接在运行的 worktree 里工作（`link.worktree`），
+    /// 流程运行建的会话（docs/spec/daemon.md § 30）：不新建 worktree，直接在运行的 worktree 里工作（`link.worktree`），
     /// 会话行记下它属于哪次运行的哪一步（只在创建时写，之后不变），清单项 id 照 `todo.dispatch` 一样记在 `todo_id` 上。
     /// 标题由流程给定并锁住，不会被自动标题改掉。`p.workspace` 必须为空（运行的 worktree 由 [`crate::flows::worktree`] 管，
     /// 这里不规划新的），`p.project` 必须是运行的项目。`rules` 的含义同 [`Sessions::create_for_todo`]。
@@ -1665,7 +1665,7 @@ impl Sessions {
         if caller.is_flow() && st.pending_flow_takeover.load(std::sync::atomic::Ordering::SeqCst) != 0 {
             return Err(err(ErrorCode::Busy, "a human message is taking over this flow session"));
         }
-        // 运行替自己的会话发的消息（调度）不受限（`flow_guard` 认请求方）；人往运行里别的会话发 → busy（§ 29.11）
+        // 运行替自己的会话发的消息（调度）不受限（`flow_guard` 认请求方）；人往运行里别的会话发 → busy（§ 30.11）
         self.flow_guard(st, FlowSessionOp::Send, Some(caller)).await?;
         check_fork_start(st)?;
         // 已归档的会话不能直接发消息（所有会话，ADR-34 修订）：归档时 worktree 可能已经删掉或保留着未提交的改动，
@@ -1874,7 +1874,7 @@ impl Sessions {
     /// 已持有名额：开 turn。有活着的进程就直接投递；否则（或需要重启时）在后台任务里拉起再投递。
     /// 投递 / 拉起之前先用**当前**配置把设置完整复核一遍（配置可以热改：危险模式、会话 env 开关、模型表都可能变了）。
     async fn begin(self: &Arc<Self>, sess: &Arc<Session>, st: &mut St) {
-        // 运行的 worktree 里同一时刻只有一个 turn（§ 29.11）：拿不到所有权就还回并发名额、排进 worktree 的队，等
+        // 运行的 worktree 里同一时刻只有一个 turn（§ 30.11）：拿不到所有权就还回并发名额、排进 worktree 的队，等
         // 前面的 turn 结束 / daemon 的 git 操作做完时由 `wt_handoff` 启动（普通会话没有这个队列，直接往下走）
         if let Some(cell) = st.run_cell().cloned() {
             if !cell.turn_claim(&st.row.id) {
@@ -2143,7 +2143,7 @@ impl Sessions {
         Ok(Some(state.is_some_and(|(status, _)| crate::flows::run_store::run_unfinished(status))))
     }
 
-    /// 运行里的会话上的限制（docs/spec/daemon.md § 29.11）；只管有 `flow_run_id` 的会话，普通会话直接放行。
+    /// 运行里的会话上的限制（docs/spec/daemon.md § 30.11）；只管有 `flow_run_id` 的会话，普通会话直接放行。
     /// 在会话锁里调用，只读一次库，不取别的锁。
     ///
     /// `caller` 是运行自己（`Caller::flow`，`device_id` 等于会话所属运行的 id）时，`Send` 和 `Delete` 不受限：调度器靠它给
@@ -2190,7 +2190,7 @@ impl Sessions {
         Ok(())
     }
 
-    /// 通知用：运行没结束的会话不发 `turn_finished`、`error`（§ 29.11）。读不出来按没结束算，记一条警告。
+    /// 通知用：运行没结束的会话不发 `turn_finished`、`error`（§ 30.11）。读不出来按没结束算，记一条警告。
     async fn flow_silenced(&self, st: &St) -> bool {
         match self.flow_unfinished(st).await {
             Ok(u) => u == Some(true),
@@ -2267,7 +2267,7 @@ impl Sessions {
         }
     }
 
-    /// 拿着这个会话的锁做一件事（流程调度器把一条执行 `running → ok / failed` 的写放在这里，docs/spec/daemon.md § 29.8「收尾」）：
+    /// 拿着这个会话的锁做一件事（流程调度器把一条执行 `running → ok / failed` 的写放在这里，docs/spec/daemon.md § 30.8「收尾」）：
     /// 先在锁里算出会话此刻的样子（同 [`Sessions::flow_view`]；会话不存在或已删除为 `None`），交给 `f`，等 `f` 返回的 future 做完才放锁。
     ///
     /// 为什么要锁：[`Sessions::flow_guard`] 的 `Send` 在同一把锁里读库里的「当前执行」。调度器在锁里先看 `busy`（人的消息已经开了 turn
@@ -2310,7 +2310,7 @@ impl Sessions {
     ///
     /// 没有 driver 但有关闭记录（`closing`，不论还在关还是已经关完）：等它（有上限）并按它的 `exited` 回答 `Retired` / `Unconfirmed`，
     /// 不回 `Skipped(NoProcess)`。关闭超时的那一次说过「可能还活着」，之后再问不能变成「没有进程」。
-    /// 流程收尾另记下拦住它的关闭句柄。人确认进程后恢复（docs/spec/daemon.md § 29.10），恢复的事务提交时清掉
+    /// 流程收尾另记下拦住它的关闭句柄。人确认进程后恢复（docs/spec/daemon.md § 30.10），恢复的事务提交时清掉
     /// 同一个旧句柄，后续收尾可以继续。其间新启动的进程和后续的关闭照常复核。
     ///
     /// 跳过的情况（[`RetireSkip`]）：会话不存在 / 没有进程也没有关闭记录；有 turn 在跑（收进程等于打断它，要停 turn 用 `cancel`）；
@@ -2367,7 +2367,7 @@ impl Sessions {
                 return RetireOutcome::Skipped(RetireSkip::NoSession);
             }
             if let Some((run_id, turn)) = flow_closeout {
-                // 收尾观察之后，可能已经收下人的消息或结束了另一轮。和 send 用同一把锁复核（§ 29.8）。
+                // 收尾观察之后，可能已经收下人的消息或结束了另一轮。和 send 用同一把锁复核（§ 30.8）。
                 if self.flow_view_of(&st).busy_without_background {
                     return RetireOutcome::Skipped(RetireSkip::FlowChanged);
                 }
@@ -2934,7 +2934,7 @@ impl Sessions {
     /// 再发一条带 `follow_up_fired` 的 `session.changed`（客户端据此弹前台 toast）。通知被去重挡掉时标记照样清。
     async fn notify_turn_finished(self: &Arc<Self>, st: &mut St) {
         let follow_up = st.row.follow_up;
-        // 运行没结束时，运行里的会话不发 `turn_finished`（每一步都发会淹没别的通知）；人明确标的 `follow_up` 照发（§ 29.11）
+        // 运行没结束时，运行里的会话不发 `turn_finished`（每一步都发会淹没别的通知）；人明确标的 `follow_up` 照发（§ 30.11）
         if !follow_up && self.flow_silenced(st).await {
             return;
         }
@@ -3031,7 +3031,7 @@ impl Sessions {
         st.row.usage.turns += 1;
         // 从清单派出的会话：这一轮结束了，把 agent 的最后一段话交给清单（§ 22.4）。时机和 `turn_finished` 一样：
         // 正常结束的一轮在后台任务还在跑时推迟，到推迟的通知发出（或作废）时一起交；取消、出错的立即交
-        // 运行里的会话不记这一项的 `result`：每一步的结果在执行记录里（§ 22.4、§ 29.11）
+        // 运行里的会话不记这一项的 `result`：每一步的结果在执行记录里（§ 22.4、§ 30.11）
         if st.row.todo_id.is_some() && st.row.flow_run.is_none() {
             let (text, truncated) = st.last_text.take();
             st.pending_results.push(crate::todo_dispatch::PendingResult { turn: turn_id, text, truncated });
@@ -3270,7 +3270,7 @@ impl Sessions {
             return;
         }
         // agent 自己开的 turn：daemon 拦不住它（进程是它的），所以不排队、不阻塞——所有权空着就记在它名下，
-        // 被别人占着就照跑。流程的调度器每一步结束后收掉 agent 进程，避免出现这种情况（daemon.md § 29.8）
+        // 被别人占着就照跑。流程的调度器每一步结束后收掉 agent 进程，避免出现这种情况（daemon.md § 30.8）
         if let Some(c) = st.run_cell() {
             c.turn_take_if_free(&st.row.id);
         }
@@ -3967,7 +3967,7 @@ impl Sessions {
                     &info,
                     &SessionSettings { mode: Some(mode.clone()), ..Default::default() },
                 )?;
-                // 运行没结束时，运行的会话不能经由答复切到危险模式（绕过 `set_settings` 的限制和 § 29.6）；请求仍挂着，
+                // 运行没结束时，运行的会话不能经由答复切到危险模式（绕过 `set_settings` 的限制和 § 30.6）；请求仍挂着，
                 // 人可以选别的选项
                 if self.d.agents.is_dangerous_mode(&st.row.agent, &info, mode)
                     && self.flow_unfinished(&st).await?.unwrap_or(false)
@@ -4719,7 +4719,7 @@ impl Sessions {
         (c, procs)
     }
 
-    /// 项目被没结束的流程运行用着时 → `busy`（`data.reason = "flow_run"`）（§ 29.11）：运行的 worktree 和它的会话都在项目里。
+    /// 项目被没结束的流程运行用着时 → `busy`（`data.reason = "flow_run"`）（§ 30.11）：运行的 worktree 和它的会话都在项目里。
     /// 改名、解除关联和移进回收站各在自己的 invalid 检查之后调一次；库读失败按用着算。
     pub async fn check_project_free_of_runs(&self, project: &str) -> RpcResult<()> {
         let used = match self.d.store.flow_active_projects().await {

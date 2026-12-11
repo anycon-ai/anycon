@@ -191,7 +191,7 @@ pub const RULE_PREVIEW: &str = "rule.preview";
 /// D→C notification，params = RuleChanged
 pub const RULE_CHANGED: &str = "rule.changed";
 
-// flow（流程，docs/spec/daemon.md § 29）
+// flow（流程，docs/spec/daemon.md § 30）
 /// params = {} → FlowListResult：内置模板在前，人保存的按 `updated_ms` 从新到旧。
 pub const FLOW_LIST: &str = "flow.list";
 /// params = FlowIdParams → Flow。

@@ -74,7 +74,7 @@ impl Audit {
         self.record_at(caller, action, target, detail, now_ms()).await;
     }
 
-    /// 让审计和事务使用同一个时钟（docs/spec/daemon.md § 29.13）。
+    /// 让审计和事务使用同一个时钟（docs/spec/daemon.md § 30.13）。
     pub(crate) async fn record_at(
         &self,
         caller: &Caller,

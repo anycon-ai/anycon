@@ -1,4 +1,4 @@
-//! 流程运行的调度器（docs/spec/daemon.md § 29.7「每次运行一个串行的调度」、§ 29.8「daemon 重启」「卡住」）：
+//! 流程运行的调度器（docs/spec/daemon.md § 30.7「每次运行一个串行的调度」、§ 30.8「daemon 重启」「卡住」）：
 //! 一个后台任务（[`spawn`]）收会话那边的信号（[`super::signal::FlowSignal`]）、到点的定时和兜底，给每次运行起 pass
 //! （[`super::exec::pass`]），保证**同一次运行同一时刻最多一个 pass**；pass 在跑时又来了信号，等它结束之后再做一次（合并成一次）。
 //!
@@ -28,7 +28,7 @@ use tokio::sync::Notify;
 use super::exec::{self, Next, RunCache};
 use crate::daemon::Ctx;
 
-/// 卡住的时限（§ 29.8「卡住」：2 小时没有任何事件）。
+/// 卡住的时限（§ 30.8「卡住」：2 小时没有任何事件）。
 pub const STUCK_AFTER_MS: u64 = 2 * 3600 * 1000;
 /// 卡住检查的间隔（每 5 分钟）。
 pub const STUCK_CHECK_MS: u64 = 5 * 60 * 1000;
@@ -118,7 +118,7 @@ impl Flows {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 这次运行此刻为什么 `running` 却没往下走（`FlowRun.hold`，§ 29.7）：最近一次 pass 返回的 `hold`；没有执行器、或者 pass 没说时为 `None`。
+    /// 这次运行此刻为什么 `running` 却没往下走（`FlowRun.hold`，§ 30.7）：最近一次 pass 返回的 `hold`；没有执行器、或者 pass 没说时为 `None`。
     /// 叶子锁，不等 pass。
     pub fn hold_of(&self, run_id: &str) -> Option<FlowHold> {
         self.state().execs.get(run_id).and_then(|e| e.hold)
@@ -145,7 +145,7 @@ impl Flows {
         ids
     }
 
-    /// 恢复卡住的运行时重设计时；正在跑的 pass 也能在下次卡住检查前看到它（§ 29.10）。
+    /// 恢复卡住的运行时重设计时；正在跑的 pass 也能在下次卡住检查前看到它（§ 30.10）。
     pub(super) fn reset_stuck_clock(&self, run_id: &str, now_ms: u64) {
         if let Some(exec) = self.state().execs.get_mut(run_id) {
             exec.stuck_reset_ms = Some(now_ms);
@@ -250,7 +250,7 @@ impl Flows {
 
 /// 启动调度器（`Daemon::start` 里调一次）：
 ///
-/// 1. 启动时的恢复（§ 29.8「daemon 重启」，列表读失败就每 `retry_ms` 重试；恢复用信号 `wake`）：`Store::flow_runs_unfinished()` 列出的每次运行——`running`、`waiting`、`paused`
+/// 1. 启动时的恢复（§ 30.8「daemon 重启」，列表读失败就每 `retry_ms` 重试；恢复用信号 `wake`）：`Store::flow_runs_unfinished()` 列出的每次运行——`running`、`waiting`、`paused`
 ///    都算——各做一次 pass（收尾和定时在 pass 里重新算出来）。
 /// 2. 之后循环，`select!`：`c.sessions.flow_signal().notified()`、`shutdown_tx` 变了、最早的定时到了、[`HELD_BACKSTOP_MS`]（只在有
 ///    `hold` 的运行时）。每次醒来 `drain()`：列出的运行各起一次 pass；`capacity` 为真时 `hold = Capacity` 的运行都起；兜底到了时所有

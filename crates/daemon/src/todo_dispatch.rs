@@ -309,7 +309,7 @@ pub async fn compute_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<T
     merged.or(Some(TodoActivity::Waiting))
 }
 
-/// 最近一次流程运行算出的 `activity`（docs/spec/daemon.md § 29.11）：`running` 是 `working`，当前执行的会话在等审批时是
+/// 最近一次流程运行算出的 `activity`（docs/spec/daemon.md § 30.11）：`running` 是 `working`，当前执行的会话在等审批时是
 /// `waiting`；`waiting`、`paused` 是 `waiting`；`done` 是 `review`；`cancelled` 不算。
 async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<TodoActivity> {
     use anycon_protocol::FlowRunStatus;

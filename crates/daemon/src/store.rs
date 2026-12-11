@@ -97,7 +97,7 @@ pub struct SessionRow {
     pub pending_fork: Option<ResumeHandle>,
     pub pending_rewind: Option<ResumeHandle>,
     pub fork_source_reused: bool,
-    /// 会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 29）。只在创建时写，之后不变；导出不带，导入留空。
+    /// 会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 30）。只在创建时写，之后不变；导出不带，导入留空。
     pub flow_run: Option<anycon_protocol::SessionFlowRun>,
 }
 

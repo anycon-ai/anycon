@@ -31,7 +31,7 @@ impl Caller {
         Self { device_id: requester.into(), device_name: "twin".into(), kind: DeviceKind::Daemon, local: true }
     }
 
-    /// 流程运行（docs/spec/daemon.md § 29）内部操作的请求方身份：`device_id` 是运行 id，不用于客户端自报。
+    /// 流程运行（docs/spec/daemon.md § 30）内部操作的请求方身份：`device_id` 是运行 id，不用于客户端自报。
     pub fn flow(run_id: &str) -> Self {
         Self { device_id: run_id.into(), device_name: "flow".into(), kind: DeviceKind::Daemon, local: true }
     }

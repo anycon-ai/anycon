@@ -170,7 +170,7 @@ export interface NodeEvents {
   twin_question: [TwinQuestionNotice]
   flow_changed: [FlowChanged]
   flow_run_changed: [FlowRunChanged]
-  /** 一次执行的完整记录（docs/protocol.md § 5.10），按 `(run_id, exec.seq)` 替换。 */
+  /** 一次执行的完整记录（docs/protocol.md § 5.11），按 `(run_id, exec.seq)` 替换。 */
   flow_run_exec: [FlowRunExec]
 }
 
@@ -865,7 +865,7 @@ export class Node extends Emitter<NodeEvents> {
     peerStatus: (): Promise<TwinPeerStatus> => this.call('twin.peer_status', {}),
   }
 
-  /** 流程（docs/spec/daemon.md § 29.12）。客户端通过 `node.info().capabilities.flow` 决定是否显示入口。 */
+  /** 流程（docs/spec/daemon.md § 30.12）。客户端通过 `node.info().capabilities.flow` 决定是否显示入口。 */
   readonly flows = {
     list: () => this.call(METHODS.FLOW_LIST, {}),
     get: (id: string) => this.call(METHODS.FLOW_GET, { id }),

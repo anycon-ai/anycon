@@ -1,4 +1,4 @@
-//! 流程收尾读会话（docs/spec/daemon.md § 29.8「收尾」「取输出」）：`observe` + `classify` 对真实会话的结论，`collect` 取输出和报告。
+//! 流程收尾读会话（docs/spec/daemon.md § 30.8「收尾」「取输出」）：`observe` + `classify` 对真实会话的结论，`collect` 取输出和报告。
 //! 真实 `git`，不联网。
 
 mod common;

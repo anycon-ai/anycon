@@ -218,9 +218,9 @@ const status = await used.twin.get({ requester: deviceId })
 
 `twin.peerStatus()` is what a twin device itself calls on B (name, open projects, what is left); other callers get `forbidden`. A refused link carries `data.reason`: `accept_links_off`, `different_hub`, `code_expired` or `node_mismatch`. A node reports `node.info.twin_accept_links`; clients should only offer a node as a target when it has `capabilities.twin` and that is `true`. To-do history may contain `remote_dispatched` and `remote_result`, and decisions `node` and the skip reasons `remote_unavailable` / `remote_refused`; treat unknown values as unknown.
 
-## Flows (ADR-79)
+## Flows (ADR-82)
 
-`node.flows` wraps the flow RPCs for saved definitions, runs, gates, and node settings. Show flow controls only when `(await node.info()).capabilities.flow === true`. An older node returns an `unsupported` RPC error. [Daemon flow RPCs](../../docs/spec/daemon.md#2912-rpc)
+`node.flows` wraps the flow RPCs for saved definitions, runs, gates, and node settings. Show flow controls only when `(await node.info()).capabilities.flow === true`. An older node returns an `unsupported` RPC error. [Daemon flow RPCs](../../docs/spec/daemon.md#3012-rpc)
 
 ```ts
 if ((await node.info()).capabilities.flow === true) {

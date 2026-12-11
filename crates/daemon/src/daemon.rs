@@ -118,7 +118,7 @@ pub struct Ctx {
     pub twin: crate::twin::Twin,
     /// Twin 连接的 A 这一侧：Twin 设备的身份和长连接（§ 27）。
     pub twin_links: crate::twin_link::TwinLinks,
-    /// 流程运行的调度器的共享状态（docs/spec/daemon.md § 29.7）。
+    /// 流程运行的调度器的共享状态（docs/spec/daemon.md § 30.7）。
     pub flows: crate::flows::sched::Flows,
     pub sessions: Arc<Sessions>,
     pub blobs: Arc<Blobs>,

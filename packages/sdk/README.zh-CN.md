@@ -187,9 +187,9 @@ const status = await used.twin.get({ requester: deviceId })
 
 `twin.peerStatus()` 由 Twin 设备自己在 B 上调用（名称、开放的项目、剩余名额），别的调用方得到 `forbidden`。建立失败时 `data.reason` 是 `accept_links_off`、`different_hub`、`code_expired` 或 `node_mismatch`。节点用 `node.info.twin_accept_links` 报告是否接受；客户端只在节点有 `capabilities.twin` 并且它为 `true` 时把它列为可用的目标。清单的「经过」里可能出现 `remote_dispatched` 和 `remote_result`，分拣的决定带 `node` 和新的跳过原因 `remote_unavailable` / `remote_refused`；不认识的值按未知处理。
 
-## 流程（ADR-79）
+## 流程（ADR-82）
 
-`node.flows` 封装流程定义、运行、gate 和节点设置的 RPC。客户端只在 `(await node.info()).capabilities.flow === true` 时显示流程入口。旧节点返回 `unsupported`。见 [daemon.md § 29.12](../../docs/spec/daemon.md#2912-rpc)。
+`node.flows` 封装流程定义、运行、gate 和节点设置的 RPC。客户端只在 `(await node.info()).capabilities.flow === true` 时显示流程入口。旧节点返回 `unsupported`。见 [daemon.md § 30.12](../../docs/spec/daemon.md#3012-rpc)。
 
 ```ts
 if ((await node.info()).capabilities.flow === true) {

@@ -1,4 +1,4 @@
-//! 流程定义的存储（`flows` 表，docs/spec/daemon.md § 29.13）：只有人保存的；内置模板在代码里。
+//! 流程定义的存储（`flows` 表，docs/spec/daemon.md § 30.13）：只有人保存的；内置模板在代码里。
 //!
 //! 一行里的 `definition` 是 JSON（`format`、`roles`、`body`），`name` 和 `definition` 是用户内容，不进日志和审计。
 //! 读出来的 [`Flow`] 里 `builtin = false`，`bounds` 和 `warnings` 由 [`validate::check`] 在读的时候算，不存库。

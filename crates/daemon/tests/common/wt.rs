@@ -180,7 +180,7 @@ impl Fx {
 }
 
 /// 没有调度器的运行里，会话没有「当前执行」，人发的消息会被运行的护栏拦下：像调度器那样以会话所属的运行的身份发
-/// （`Caller::flow(<运行 id>)`，docs/spec/daemon.md § 29.11）。
+/// （`Caller::flow(<运行 id>)`，docs/spec/daemon.md § 30.11）。
 pub trait FlowSend {
     async fn fsend(&mut self, sid: &str, text: &str) -> Result<SessionSendResult, RpcError>;
 }

@@ -1,4 +1,4 @@
--- 流程运行的执行（docs/spec/daemon.md § 29）：会话属于运行的哪一步，运行有自己的 worktree。
+-- 流程运行的执行（docs/spec/daemon.md § 30）：会话属于运行的哪一步，运行有自己的 worktree。
 -- 会话上的三列只在插入时写，之后不改；导出不带，导入留空。三列都是标识，不含内容。
 ALTER TABLE sessions ADD COLUMN flow_run_id TEXT;
 ALTER TABLE sessions ADD COLUMN flow_seq INTEGER;

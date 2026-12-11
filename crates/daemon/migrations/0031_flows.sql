@@ -1,4 +1,4 @@
--- 流程定义（docs/spec/daemon.md § 29.13）：只有人保存的；内置模板在代码里。
+-- 流程定义（docs/spec/daemon.md § 30.13）：只有人保存的；内置模板在代码里。
 -- `name` 和 `definition` 是用户内容，不进日志，不进审计。`definition` 是 JSON：`format`、`roles`、`body`。
 CREATE TABLE flows (
     id          TEXT PRIMARY KEY,

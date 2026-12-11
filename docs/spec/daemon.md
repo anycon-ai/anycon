@@ -11,7 +11,7 @@ daemon 做的事，一句话各一条：
 - 对 hub 保持一条出站连接，对本机 CLI 开一个 Unix socket（Windows：命名管道，ADR-42）
 - 探测本机装了哪些 agent、能用什么模型和选项，告诉客户端
 - 按客户端的要求拉起 agent 进程，把它的事件翻译成协议事件，把用户输入和权限答复送回去
-- 按人保存的定义执行流程，在运行的 worktree 里派发 agent 步骤、做检查点提交，并在 gate 等人答复（§ 29）
+- 按人保存的定义执行流程，在运行的 worktree 里派发 agent 步骤、做检查点提交，并在 gate 等人答复（§ 30）
 - 把会话历史、附件、审计存在本机 SQLite
 - 验证账号内接入（扫码批准、接入码、节点口令），自己限制在线猜测
 - 管 workspace：文件夹即项目
@@ -1002,7 +1002,7 @@ v0.1 用 stream-json 的 `control_request { subtype: can_use_tool }` / `control_
 - 不把主仓库的 `.git` 加进 agent 的可写目录（ADR-34 第 9 条）。Codex `workspace` 模式下 agent 在 worktree 里 `git commit` 会触发它自己的提权审批
 - daemon 跑 git / gh 时（包括 Web 每个 turn 结束后自动刷新的 `git_status` / `diff`）会读仓库自己的配置，里面定义的外部命令会被执行：clean / smudge filter（检出、status、diff）、merge driver（同步）、`core.sshCommand` / `core.askPass` / credential helper / `remote.*.uploadpack`（fetch、`gh`）；fsmonitor、hooks、外部 diff / textconv、合并提交签名已关
 - agent 能改 cwd 里 worktree 的 `.git` 指针文件（「当前目录」模式下是整个 `.git/`）。daemon 在 worktree 里跑 git 或动手前都核对指针（按词法规范化比较：`..` 跟在符号链接后、值两端有空白这类写法，daemon 和 git 的解析可能不同，所以这层核对比逐字比较宽松，是纵深防御），但用户之后在这个目录里自己跑 git 时读到的配置仍可能是 agent 写的——worktree 模式没有扩大这条面，也没有消除它
-- 同一个 worktree 只属于一个会话；「在已有 worktree 里新开会话」不做。唯一的例外是流程运行的 worktree（§ 29.8）：它属于运行，运行里的会话先后使用它。
+- 同一个 worktree 只属于一个会话；「在已有 worktree 里新开会话」不做。唯一的例外是流程运行的 worktree（§ 30.8）：它属于运行，运行里的会话先后使用它。
 - worktree 的状态（`active` / `missing` …）和 git 忙标记属于 worktree，不属于会话：daemon 内存里每个 worktree 一份，用它的会话共用。只有一个会话的 worktree（上面这条之外的全部）因此和以前一样。忙标记一次只能被一处拿到，只由拿到它的那一处放下，放下和对应的状态写入在同一步完成
 
 ## 11. 存储
@@ -1085,10 +1085,10 @@ SQLite（WAL）。全部表：
 | `error` | `error` 事件且 `recoverable = false`，或会话进入 `error` |
 | `enroll_requested` | 一个请求批准的接入（§ 15.1，`code` 且 `approval = true`）到达，立即；每个请求一次。`scan` 不发（用户就在扫码）；批准之后同一会话里的重试也不再发 |
 | `security` | 新设备经接入加入；节点口令连续失败满 3 次；口令接入被锁定；口令被设置 / 修改 / 清除；`[enroll]` 被修改 |
-| `flow_waiting` | 流程运行进入 `waiting`，或暂停并且要人处理（`user`、带 `resume_at_ms` 的 `usage_limit`、`taken_over` 除外，§ 29.11），不受 60 秒去重限制。`session_id = "todo_<todo_id>"`，没有 `detail` |
+| `flow_waiting` | 流程运行进入 `waiting`，或暂停并且要人处理（`user`、带 `resume_at_ms` 的 `usage_limit`、`taken_over` 除外，§ 30.11），不受 60 秒去重限制。`session_id = "todo_<todo_id>"`，没有 `detail` |
 | `session_idle` | 会话 `idle` 超过 `session_idle_after` 且期间没有任何客户端 watch 过（提醒「结果还没看」）；后台任务在跑时不算 idle，任务都结束时重新计时。daemon 重启不触发（重启后不给已经 idle 的会话重新计时）；已归档的会话不提醒；一直在 watch 的客户端也算「看过」（idle 开始时和每次扫描都检查当前有没有 watcher）|
 
-`task`、`notice`、`activity` 事件本身不触发任何通知。同一会话同一 category 60 秒内只发一次（`flow_waiting` 不在此列，见 § 29.11）；`security` 没有会话，按节点算，60 秒内的多条合并成一次（详情经 `node.security_event` 逐条发给在线客户端）；`enroll_requested` 不合并。
+`task`、`notice`、`activity` 事件本身不触发任何通知。同一会话同一 category 60 秒内只发一次（`flow_waiting` 不在此列，见 § 30.11）；`security` 没有会话，按节点算，60 秒内的多条合并成一次（详情经 `node.security_event` 逐条发给在线客户端）；`enroll_requested` 不合并。
 
 ## 15. 连接与可靠性
 
@@ -2226,7 +2226,7 @@ Twin 是 daemon 里的一个调度者：被事件唤醒，看清单里交给它�
   - 不是 `unreviewed`，也就是 agent 记的项要人先收下（ADR-54 第 6 条）；
   - 不是 Twin 设备记的项（`source.kind = twin`，§ 27.3：别的节点的 Twin 经 Twin 连接记在这里的项，这个节点自己的 Twin 不碰；人也不能把它们交给 Twin，`todo.update { handler: twin }` → `invalid`，`data.reason = "twin_source"`）；
   - 在范围内：项有 `project`，就必须在允许的项目里。没有 `project` 的项，Twin 只能从允许的项目里选一个，或者问你。
-  - 这一项上没有没结束的流程运行（[§ 29.11](#2911-清单项会话和通知)）：运行在做这件事，Twin 不插手；有运行时也不能把它交给 Twin。
+  - 这一项上没有没结束的流程运行（[§ 30.11](#3011-清单项会话和通知)）：运行在做这件事，Twin 不插手；有运行时也不能把它交给 Twin。
 - **派发的权限**：自报了 `mcp` 的连接或带 `agent: true` 的写入不能把 `handler` 设成 `twin`，回 `forbidden`。未收下的项设成 `twin` 回 `invalid`（`data.reason = "unreviewed"`）；人可以在同一请求带 `reviewed: true` 收下并交给 Twin。
 
 ### 26.2 配置
@@ -2721,39 +2721,39 @@ A 的 Twin 能在 B 的清单里记一项并派发它，B 上的 agent 照常在
 - `node.info.capabilities.direct = true`；常开且在监听时 `node.info.direct = { port }`。没有单独的「`node.info` 变了」通知：客户端每次（重新）握手后读 `node.info`，收到下面的 `direct_enabled` / `direct_disabled` 时再读一次。端口只在重新进入监听时变，那时直连连接已经断了，客户端回退时会重新握手、重新读到端口
 - 转为常开时发 `node.security_event { kind: direct_enabled, by_device }`，从常开关掉时发 `{ kind: direct_disabled, by_device }`（机器上改配置关掉的，`by_device` 是 `"local"`），发给所有已配对设备（Twin 设备除外），同时发 `notify { category: security }`。试用窗口的开关不通知
 
-## 29. 流程
+## 30. 流程
 
-> **第 1 期已实现。** [ADR-79](../decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行) 第 1 期的串行引擎支持定义、内置模板、运行、人的暂停和恢复、gate 答复、人接手、限额到点恢复，以及清单项的经过和通知（§ 29.2–§ 29.13）。节点公布 `capabilities.flow = true`。CLI、SDK 和 Web UI 的入口见 § 29.14。
+> **第 1 期已实现。** [ADR-82](../decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行) 第 1 期的串行引擎支持定义、内置模板、运行、人的暂停和恢复、gate 答复、人接手、限额到点恢复，以及清单项的经过和通知（§ 30.2–§ 30.13）。节点公布 `capabilities.flow = true`。CLI、SDK 和 Web UI 的入口见 § 30.14。
 
-### 29.1 范围
+### 30.1 范围
 
 流程是一份由人保存的定义，说明一个清单项要经过哪些步骤、每一步由哪个 agent 做、什么条件下重复。运行是它在一个清单项上的一次执行：daemon 按定义一步一步开会话，代码在同一个 worktree 里累积，走完之后这一项进待验收。
 
 这一期做：
 
-- 定义的存储和校验（§ 29.2、§ 29.3），内置模板「规划、实现、审查」（§ 29.4）；
+- 定义的存储和校验（§ 30.2、§ 30.3），内置模板「规划、实现、审查」（§ 30.4）；
 - 三种构件：顺序、`loop`、串行的 `map`；两种步骤：`agent`、`gate`；
-- 运行：开始、调度、上限、暂停和恢复（§ 29.5–§ 29.10）；
-- 归运行所有的 worktree 和每一步的检查点提交（§ 29.8）；
+- 运行：开始、调度、上限、暂停和恢复（§ 30.5–§ 30.10）；
+- 归运行所有的 worktree 和每一步的检查点提交（§ 30.8）；
 - RPC、CLI 和 TS SDK；Web 上只读的大纲和运行视图、用内置模板开始运行（界面规格在实现时写进 web.md）。
 
 不做，留给后面几期：`choice`、`parallel`、并行的 `map`、`judge` 和 `check` 步骤、`gate` 的提问形式、用一句话起草、Web 上的编辑器、Twin 和周期项使用流程、跨节点。定义里出现这一期不认识的构件、步骤种类或取值，保存和开始时都拒绝（`unsupported`），不跳过。
 
-hub 的改动只有一处：多认一个通知类别词 `flow_waiting`（§ 29.11）。
+hub 的改动只有一处：多认一个通知类别词 `flow_waiting`（§ 30.11）。
 
-### 29.2 `Flow`
+### 30.2 `Flow`
 
 ```
 Flow {
   id:         string     // 人保存的：客户端生成的小写带连字符 UUID；内置模板：`builtin:<名字>`
   name:       string     // 单行，1–80 个 Unicode 码点，字符规则同 Todo.title（§ 21.2）
   format:     1          // 定义的格式版本
-  builtin:    bool       // 内置模板，只读（§ 29.4）
+  builtin:    bool       // 内置模板，只读（§ 30.4）
   roles:      { [name]: FlowRole }   // 1–8 个；name 匹配 [a-z0-9_]{1,32}
   body:       [FlowNode]             // 从上到下顺序执行，至少一个
   created_ms: timestamp
   updated_ms: timestamp  // 同一份流程存在期间每次保存严格递增，规则同 Todo.updated_ms（§ 21.3）；删掉之后用同一个 id 再建是新的一份，从当时的时间起算
-  bounds:     { max_dispatches: u32, max_parallel: u32 }   // daemon 算的（§ 29.3），请求里带了也忽略；这一期 max_parallel 恒为 1
+  bounds:     { max_dispatches: u32, max_parallel: u32 }   // daemon 算的（§ 30.3），请求里带了也忽略；这一期 max_parallel 恒为 1
   warnings?:  [FlowIssue]            // daemon 算的，空时不出现
   errors?:    [FlowIssue]            // daemon 读出一份存着的流程时算的：按现在的规则它有哪些错误，空时不出现（见下）
 }
@@ -2764,7 +2764,7 @@ FlowRole {
   model?:       string
   thinking?:    string
   mode?:        string   // 不能是危险模式
-  no_push?:     bool     // § 29.6
+  no_push?:     bool     // § 30.6
   differ_from?: string   // 另一个角色的 name：没指定 agent 时，尽量选和它不同的
 }
 
@@ -2789,14 +2789,14 @@ FlowIssue { node?: string, code: string, field?: string }
 
 - **标识符**：`FlowNode.id`（步骤和构件的 id）匹配 `[a-z0-9_]{1,32}`，一份流程里不重复；角色的 `name` 同样的写法。它们是流程的作者起的标识符，不是内容：会出现在运行记录、审计和 daemon 做的提交信息里，不要往里写不想让别人看到的字词。本节里单说「节点」指的是 daemon 所在的这台节点；流程定义里的元素叫步骤（`agent`、`gate`）和构件（`loop`、`map`）。给人看的名字写在 `title`（单行，1–80 个码点，缺省显示 `id`）和 `label` 里。
 - **`prompt`**：`agent` 步骤的说明，1–8192 字节，人写的，原样放在消息的开头。里面没有占位符，daemon 不做任何替换。`gate` 的 `note`（≤ 1 KiB）是给放行的人看的说明。
-- **`changes`**：`keep`（缺省）是这一步的改动留下并提交；`discard` 是这一步结束时丢掉它对工作区的改动，给规划、审查这类只该读不该改的步骤用（§ 29.8）。
+- **`changes`**：`keep`（缺省）是这一步的改动留下并提交；`discard` 是这一步结束时丢掉它对工作区的改动，给规划、审查这类只该读不该改的步骤用（§ 30.8）。
 - **`retries`**：一次执行出错之后自动重来几次，缺省 0。
 - **用户内容**：`name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走，不进日志、审计和提交信息。
 - **大小**：整份定义序列化之后 ≤ 128 KiB（只算 `name`、`format`、`roles`、`body`，不算 `id`、`builtin`、时间戳、`bounds`、`warnings`）；步骤和构件合计 ≤ 64 个；`loop` / `map` 的嵌套 ≤ 4 层；一个 `agent` 步骤最多 8 个 `inputs`、声明最多 8 个输出字段；角色的 `agent` / `model` / `thinking` / `mode` 各 ≤ 200 字节；一个步骤声明的各个输出，上限加起来 ≤ 128 KiB（`text` 按 `max_bytes`，`list` 按 `max_items × 字段数 × 2 KiB`，枚举和数字各按 64 字节）；人保存的流程最多 100 份（满了 → `invalid`，`data.field = "flows"`，`data.reason = "too_many"`）。
 - **存着的流程不再合格**：保存时校验过的流程，之后可能不再合格（daemon 的校验规则变了）。读出来时 daemon 重新校验，把错误放在 `errors` 里，这时 `bounds.max_dispatches` 是 0（`max_parallel` 仍是 1），这份流程不能用来开始运行，要改过再保存。`errors` 和 `bounds`、`warnings` 一样，请求里带了也忽略。
 - **不认识的取值**：`kind`、`type`、`form`、`op`、`changes` 在 Rust 的协议类型里各有一个 `Unknown` 变体接住（`#[serde(other)]`），客户端显示成「这个版本看不懂的步骤」，解析不能因此失败；daemon 在保存和开始时拒绝含有它们的定义。
 
-### 29.3 校验、引用和最坏次数
+### 30.3 校验、引用和最坏次数
 
 校验是一个纯函数，`flow.validate`、`flow.put` 和 `flow.start` 用的是同一个。问题分两种：**错误**（拒绝保存和开始）和**警告**（照常保存，随 `Flow.warnings` 返回，客户端在保存和开始之前显示）。每个问题是一个 `FlowIssue`：`node` 是出问题的步骤或构件的 `id`（整份定义的问题没有），`code` 是下面的代码，`field` 是出问题的字段。问题按固定的顺序给出：先是整份定义的（格式、名字、角色、大小），再按定义里从上到下逐个步骤和构件，最后是最坏派发次数；报错时 `data.reason` 取的是第一个。
 
@@ -2809,7 +2809,7 @@ FlowIssue { node?: string, code: string, field?: string }
 |---|---|
 | `format` | `format` 不是 1 |
 | `unsupported` | 这一期不认识的 `kind`、`type`、`form`、`op`、`changes` |
-| `size` | 超过 § 29.2 的任何一个大小或数量上限 |
+| `size` | 超过 § 30.2 的任何一个大小或数量上限 |
 | `id` | 步骤或构件的 `id` 写法不对，或者重复 |
 | `role` | 步骤用了没声明的角色；`differ_from` 指向不存在的角色、指向自己，或者几个角色互相指成一圈 |
 | `field` | 某个字段的写法或取值范围不对 |
@@ -2822,7 +2822,7 @@ FlowIssue { node?: string, code: string, field?: string }
 
 | 警告 `code` | 情形 |
 |---|---|
-| `ungated_map` | `map.over` 直接指向 `agent` 步骤的输出，中间没有 `review` 形式的 `gate`：模型写的条目不经人看就成为任务（ADR-79 第 5 条） |
+| `ungated_map` | `map.over` 直接指向 `agent` 步骤的输出，中间没有 `review` 形式的 `gate`：模型写的条目不经人看就成为任务（ADR-82 第 5 条） |
 
 **能引用什么**：
 
@@ -2840,11 +2840,11 @@ FlowIssue { node?: string, code: string, field?: string }
 
 所以换到下一个条目、外层的循环进了下一轮之后，取不到上一个条目、上一轮里的输出。
 
-**最坏派发次数**（`bounds.max_dispatches`）：`agent` 步骤算 `1 + retries`，`gate` 算 0，顺序块是各步之和，`loop` 和 `map` 是 `max` 乘以体内之和。恢复之后的重来、daemon 重启造成的重来、在 `loop_max` 上再给的轮次不在这个数里，它们受运行自己的上限约束（§ 29.10）。
+**最坏派发次数**（`bounds.max_dispatches`）：`agent` 步骤算 `1 + retries`，`gate` 算 0，顺序块是各步之和，`loop` 和 `map` 是 `max` 乘以体内之和。恢复之后的重来、daemon 重启造成的重来、在 `loop_max` 上再给的轮次不在这个数里，它们受运行自己的上限约束（§ 30.10）。
 
-### 29.4 内置模板
+### 30.4 内置模板
 
-内置模板随 daemon 发布，`builtin = true`，`id` 以 `builtin:` 开头。`flow.put` 和 `flow.delete` 对这样的 `id` 回 `forbidden`（`data.reason = "builtin"`）。要改就另存一份：读出来、换一个 `id` 再 `flow.put`。模板里的 `prompt` 是英文的固定文字，随 daemon 的版本走；已经开始的运行用的是开始时的快照（§ 29.5）。
+内置模板随 daemon 发布，`builtin = true`，`id` 以 `builtin:` 开头。`flow.put` 和 `flow.delete` 对这样的 `id` 回 `forbidden`（`data.reason = "builtin"`）。要改就另存一份：读出来、换一个 `id` 再 `flow.put`。模板里的 `prompt` 是英文的固定文字，随 daemon 的版本走；已经开始的运行用的是开始时的快照（§ 30.5）。
 
 这一期只有一个，`builtin:plan-build-review`（界面上叫「规划、实现、审查」），最坏派发 74 次：
 
@@ -2856,12 +2856,12 @@ FlowIssue { node?: string, code: string, field?: string }
 | `each` | `map`，`over = approve.approved`，`max = 12` |
 | └ `work` | `loop`，`max = 3`，`until`：`review.verdict eq pass` |
 | 　└ `build` | `agent`，`coder`，`inputs`：`review.notes`（上一轮的意见）。只做当前这一条，做完自己验证 |
-| 　└ `review` | `agent`，`reviewer`，`changes = discard`。对照当前这一条的 `done_when`，看这一条开始以来的改动（消息里给了这一条开始时的提交，§ 29.8）。输出 `verdict`：`enum [pass, changes]`；`notes`：`text` |
+| 　└ `review` | `agent`，`reviewer`，`changes = discard`。对照当前这一条的 `done_when`，看这一条开始以来的改动（消息里给了这一条开始时的提交，§ 30.8）。输出 `verdict`：`enum [pass, changes]`；`notes`：`text` |
 | `wrap` | `agent`，`planner`，`changes = discard`。对照目标看整体。输出 `verdict`：`enum [achieved, remaining]`；`notes`：`text` |
 
 `wrap` 的结论不影响流程的走向：流程到这里结束，结论和说明留在运行记录里，供验收的人看。
 
-### 29.5 `FlowRun` 和 `FlowExec`
+### 30.5 `FlowRun` 和 `FlowExec`
 
 ```
 FlowRun {
@@ -2871,9 +2871,9 @@ FlowRun {
   flow_name:  string
   project:    string
   status:     running | waiting | paused | done | cancelled
-  pause?:     { reason, node?, seq?, resume_at_ms?, detail? }   // status = paused 时有（§ 29.10）
-  gate?:      { seq, node, form }                                // status = waiting 时有（§ 29.9）
-  hold?:      node_paused | capacity                             // 算出来的，不存：status = running 但此刻没在往下走的原因（§ 29.7）
+  pause?:     { reason, node?, seq?, resume_at_ms?, detail? }   // status = paused 时有（§ 30.10）
+  gate?:      { seq, node, form }                                // status = waiting 时有（§ 30.9）
+  hold?:      node_paused | capacity                             // 算出来的，不存：status = running 但此刻没在往下走的原因（§ 30.7）
   roles:      { [name]: { agent, model?, thinking?, mode, no_push } }   // 开始时解析好的
   limits:     { max_dispatches: u32, deadline_ms?: timestamp }
   dispatches: u32        // 已经派发了几次
@@ -2908,9 +2908,9 @@ FlowExec {
 
 | 值 | 含义 |
 |---|---|
-| `running` | 在往下走，或者在等一个会话结束。它的会话在等审批时运行仍是 `running`：那是会话的状态，客户端从会话上看到，清单项的 `activity` 这时是 `waiting`（§ 29.11） |
+| `running` | 在往下走，或者在等一个会话结束。它的会话在等审批时运行仍是 `running`：那是会话的状态，客户端从会话上看到，清单项的 `activity` 这时是 `waiting`（§ 30.11） |
 | `waiting` | 停在一个 `gate` 上等人答复 |
-| `paused` | 停下来了，`pause.reason` 写明原因，都能恢复（§ 29.10） |
+| `paused` | 停下来了，`pause.reason` 写明原因，都能恢复（§ 30.10） |
 | `done` | 定义走完了 |
 | `cancelled` | 被人取消，或者在 `gate` 上选了停止 |
 
@@ -2918,7 +2918,7 @@ FlowExec {
 - **`report.text` 和 `outputs`** 是 agent 写的，按会话内容对待：不进日志、不进审计，客户端按不可信内容渲染。
 - 不认识的 `status`、`pause.reason`、`hold` 解析时落到 `unknown`，客户端按「看不懂的状态」显示，不能因此失败。
 
-### 29.6 开始运行
+### 30.6 开始运行
 
 `flow.start { todo_id, flow_id, run_id?, project?, base?, roles?: { [name]: FlowRole }, limits? }` → `{ run: FlowRun, todo: Todo }`。只由人调用。
 
@@ -2933,7 +2933,7 @@ FlowExec {
 7. 项目：`project` 缺省用这一项的，两者都没有 → `invalid`（`data.field = "project"`）；项目不存在 → `not_found`；不能开 worktree → `invalid`（`data.reason = "not_worktree_ready"`）。`base` 的缺省值和校验同 `session.create`（§ 10.1，`bad_base`）。
 8. 角色，按名字的字节序逐个解析（规则见下），第一个出错的返回，`data.field` 带 `roles.<name>.` 前缀。
 9. 上限：`limits.max_dispatches` 缺省是 `bounds.max_dispatches`（只有 `gate` 的流程算出来是 0，这时缺省 1），取值 1–10000；`limits.deadline_ms` 给了就必须在未来。不合 → `invalid`（`data.field = "limits.…"`）。
-10. 节点：流程被整体暂停（§ 29.10）→ `invalid`（`data.field = "flow"`，`data.reason = "paused"`）；今天的派发次数已经用完 → `invalid`（`data.field = "flow"`，`data.reason = "budget"`）。
+10. 节点：流程被整体暂停（§ 30.10）→ `invalid`（`data.field = "flow"`，`data.reason = "paused"`）；今天的派发次数已经用完 → `invalid`（`data.field = "flow"`，`data.reason = "budget"`）。
 
 **角色的解析**，每个角色得到一组确定的 `agent` / `model` / `thinking` / `mode` / `no_push`，存进运行，之后不再变：
 
@@ -2946,40 +2946,40 @@ FlowExec {
 
 - 建运行，`status = running`；
 - 这一项的 `runs` 多一个；`handler` 是 `twin` 的改成 `me`，「经过」记一条 `handler { from: twin, to: me, by }`（人开始运行就是接手，同 § 26.6）；`project` 和这一项的不同就写回，`unreviewed` 清掉（同 § 22.2）；
-- 「经过」记 `flow_started`（§ 29.11），审计 `flow.start`，发 `todo.changed`、`todo.event`、`flow.run_changed`。
+- 「经过」记 `flow_started`（§ 30.11），审计 `flow.start`，发 `todo.changed`、`todo.event`、`flow.run_changed`。
 
-worktree 不在这里建：调度第一次要启动 `agent` 步骤时才建（§ 29.8），在节点暂停、名额这些启动前检查（§ 29.7）之后。**全部或全无**：校验不过、运行写不进库，都不改这一项、不记「经过」。建 worktree 这类异步的失败表现为运行暂停（`worktree`）。
+worktree 不在这里建：调度第一次要启动 `agent` 步骤时才建（§ 30.8），在节点暂停、名额这些启动前检查（§ 30.7）之后。**全部或全无**：校验不过、运行写不进库，都不改这一项、不记「经过」。建 worktree 这类异步的失败表现为运行暂停（`worktree`）。
 
-### 29.7 调度
+### 30.7 调度
 
-每次运行一个串行的调度：同一次运行同一时刻只处理一个事件。事件有：worktree 建好了、一条 `agent` 执行的会话到了一轮的结束（§ 29.8）、`gate` 被答复（§ 29.9）、恢复、定时（截止时间、限额的恢复时间、卡住检查）、daemon 启动。
+每次运行一个串行的调度：同一次运行同一时刻只处理一个事件。事件有：worktree 建好了、一条 `agent` 执行的会话到了一轮的结束（§ 30.8）、`gate` 被答复（§ 30.9）、恢复、定时（截止时间、限额的恢复时间、卡住检查）、daemon 启动。
 
 每个事件之后做两件事，都只看库里的东西（快照、执行记录、会话和它的事件），所以 daemon 重启之后接着做的结果一样：
 
-1. **收尾**：有一条 `running` 的 `agent` 执行，就按 § 29.8 判断它是不是结束了、结果是什么。
+1. **收尾**：有一条 `running` 的 `agent` 执行，就按 § 30.8 判断它是不是结束了、结果是什么。
 2. **往下走**：没有 `running` / `waiting` 的执行时，按快照和执行记录算出下一步：
-   - **顺序块**：当前位置上第一个还没有成功执行的步骤或构件。它在这个位置上最近的一条执行是 `failed` 时，先按 § 29.8「失败和重来」决定是重来还是暂停。
-   - **`agent`**：启动一次执行（§ 29.8）。
-   - **`gate`**：建一条 `waiting` 的执行，运行进入 `waiting`（§ 29.9）。
-   - **`loop`**：从第 1 轮、体的第一步开始。体的最后一步成功之后算 `until`，按下面的顺序：成立，离开这个 `loop`；人在恢复时对它选过往下走（§ 29.10），也离开；轮次已经到了允许的轮数，暂停（`loop_max`）；没有进展（§ 29.10），暂停（`no_progress`）；否则进下一轮。允许的轮数是 `max` 加上恢复时再给的轮次。
+   - **顺序块**：当前位置上第一个还没有成功执行的步骤或构件。它在这个位置上最近的一条执行是 `failed` 时，先按 § 30.8「失败和重来」决定是重来还是暂停。
+   - **`agent`**：启动一次执行（§ 30.8）。
+   - **`gate`**：建一条 `waiting` 的执行，运行进入 `waiting`（§ 30.9）。
+   - **`loop`**：从第 1 轮、体的第一步开始。体的最后一步成功之后算 `until`，按下面的顺序：成立，离开这个 `loop`；人在恢复时对它选过往下走（§ 30.10），也离开；轮次已经到了允许的轮数，暂停（`loop_max`）；没有进展（§ 30.10），暂停（`no_progress`）；否则进下一轮。允许的轮数是 `max` 加上恢复时再给的轮次。
    - **`map`**：进入时取 `over` 的列表，只取这一次，之后不变；条目按顺序从 1 编号，逐条执行体。列表是空的就直接往下走。
-   - **定义走完**：运行 `done`（§ 29.11）。
+   - **定义走完**：运行 `done`（§ 30.11）。
 
-`until` 里的每个比较取被引用步骤在这一轮的输出（§ 29.3）。
+`until` 里的每个比较取被引用步骤在这一轮的输出（§ 30.3）。
 
 运行不是 `running` 时（`waiting`、`paused`）：收尾里不需要发消息、不需要开会话的部分照常做（取输出、提交、把执行记为 `ok` 或 `failed`），其余的都不做：不补要输出、不发续做的消息、不重来、不启动下一步。这些等运行回到 `running` 再做。
 
-例外：运行因为 `taken_over` 暂停着时，收尾什么都不做。人在用这个会话；这时把执行记为 `ok`，它就不再是当前执行，人的下一条消息会被拒绝（§ 29.11）。收尾留到人恢复运行，按 § 29.8「人接手」处理。运行因为进程退出没确认（§ 29.10）暂停着时同样等恢复。
+例外：运行因为 `taken_over` 暂停着时，收尾什么都不做。人在用这个会话；这时把执行记为 `ok`，它就不再是当前执行，人的下一条消息会被拒绝（§ 30.11）。收尾留到人恢复运行，按 § 30.8「人接手」处理。运行因为进程退出没确认（§ 30.10）暂停着时同样等恢复。
 
 启动一步之前依次检查，不满足就不启动：
 
 1. 节点上流程被整体暂停：等着，`FlowRun.hold = node_paused`。
-2. 名额不够：等着，`FlowRun.hold = capacity`。两种情况都算：运行的会话里已经有 `max_sessions` 个在跑（§ 29.10）；节点上在跑、在排队、在等审批的会话合计已经有 `sessions.max_concurrent − 1` 个（给人留一个名额，和 Twin 的名额判断相同）。
+2. 名额不够：等着，`FlowRun.hold = capacity`。两种情况都算：运行的会话里已经有 `max_sessions` 个在跑（§ 30.10）；节点上在跑、在排队、在等审批的会话合计已经有 `sessions.max_concurrent − 1` 个（给人留一个名额，和 Twin 的名额判断相同）。
 3. 这次派发会超过 `limits.max_dispatches`、过了 `limits.deadline_ms`、节点今天的派发次数用完：暂停（`limit` / `deadline` / `budget`）。
 
 `hold` 的两种等待在条件满足之后自己接着走，不用人恢复；等待不算出错，不计入循环的轮数。通过了检查才启动。`sessions.max_concurrent`（§ 7.2）照常起作用：会话进 `queued`，轮到它再开始。
 
-### 29.8 `agent` 步骤
+### 30.8 `agent` 步骤
 
 一次执行是一个新会话，不续接之前任何一次执行的会话。它可能有几轮：第一轮，补要输出的一轮，限额恢复之后续做的一轮，后台任务结束之后 agent 自己开的一轮。
 
@@ -3001,7 +3001,7 @@ worktree 的状态和 git 忙标记按 worktree 一份（§ 10.1），运行里�
 **启动**：
 
 1. 建执行记录：`status = running`，`input_sha` 是运行分支此刻的提交。`dispatches` 加一，审计 `flow.dispatch`。
-2. 开会话，走 `session.create` 同一条路径：agent、模型、思考、模式取这个角色解析好的；角色的 `no_push` 写进 `settings.options.no_push`（agent 声明了这个选项才写）；生效的规则按派发的做法注入（§ 23.5）；工作目录是运行的 worktree，不新建；会话记下 `todo_id` 和它是哪次运行的哪一条执行（§ 29.11）；标题是「<流程名> · <步骤的 title，没有就用 id>」。
+2. 开会话，走 `session.create` 同一条路径：agent、模型、思考、模式取这个角色解析好的；角色的 `no_push` 写进 `settings.options.no_push`（agent 声明了这个选项才写）；生效的规则按派发的做法注入（§ 23.5）；工作目录是运行的 worktree，不新建；会话记下 `todo_id` 和它是哪次运行的哪一条执行（§ 30.11）；标题是「<流程名> · <步骤的 title，没有就用 id>」。
 3. 第一条消息由 daemon 组装（见下）。它的 `message_id` 由运行 id 和这条执行的 `seq` 算出来（SHA-256，取前 16 字节写成 UUID），所以同一次启动被重新发出（daemon 重启、回执丢了）不会多开一个会话。
 4. 会话建不出来（设置不合法、agent 已经不可用、项目不在了……）：这次执行失败，`error.code` 是那个错误码。
 
@@ -3052,7 +3052,7 @@ End your final message with one fenced block in exactly this form, with the valu
 |---|---|
 | 还没有会话（建了执行、还没来得及开会话） | 按「启动」的第 2 步开会话 |
 | 有 turn 在排队、在跑、在等审批，或者这一轮还没算结束 | 等着，什么都不做 |
-| 会话不在了（被删除），或者已归档 | 这次执行失败，`error.code = "session_gone"`。运行没结束时归档、删除当前执行的会话会被拒绝（§ 29.11），这一行是兜底 |
+| 会话不在了（被删除），或者已归档 | 这次执行失败，`error.code = "session_gone"`。运行没结束时归档、删除当前执行的会话会被拒绝（§ 30.11），这一行是兜底 |
 | 会话是 `interrupted`（daemon 重启时它的 turn 在跑） | 这次执行失败，`error.code = "interrupted"` |
 | 会话进入 `error`（进程拉不起来之类） | 这次执行失败，`error.code` 是会话的错误码 |
 | 最近结束的一轮是 `completed` | 取输出，再提交（见下） |
@@ -3082,12 +3082,12 @@ End your final message with one fenced block in exactly this form, with the valu
 
 **存成引用**：把此刻的状态记在 `refs/anycon/flows/<运行 id>/<seq>` 上（有没提交的改动时先做成一个不在分支上的提交）。存不成就不恢复工作区，运行暂停（`git_state`）：宁可停下，不丢改动。这些引用在运行的 worktree 被移除时一起删。
 
-**收尾时收掉进程**：确定一条执行的结果之后，daemon 先收掉这个会话的 agent 进程，再做 git 操作、记下 `ok` 或 `failed`（同空闲回收，会话仍然可以续接；ACP agent 是让这个会话脱离共享的进程，§ 7.3）。原因是 daemon 拦不住 agent 自己开的 turn（§ 7.5）：进程留着，它之后自己再跑一轮，就会在下一步执行的同时改同一个 worktree。不支持续接的 agent 脱离不了，保持原样，见 § 29.15。
+**收尾时收掉进程**：确定一条执行的结果之后，daemon 先收掉这个会话的 agent 进程，再做 git 操作、记下 `ok` 或 `failed`（同空闲回收，会话仍然可以续接；ACP agent 是让这个会话脱离共享的进程，§ 7.3）。原因是 daemon 拦不住 agent 自己开的 turn（§ 7.5）：进程留着，它之后自己再跑一轮，就会在下一步执行的同时改同一个 worktree。不支持续接的 agent 脱离不了，保持原样，见 § 30.15。
 
 **失败和重来**。调度走到一个位置、发现它最近的一条执行是 `failed` 时，先算这个位置还能不能再做一次。刚失败的、暂停期间失败的、人恢复之后的，都走这里：
 
 - 已经用掉的次数：这个位置上的执行数，不算因为 `taken_over` 失败的，也不算第一条因为 `interrupted` 失败的（daemon 重启打断的那一次不怪这一步），也不算 `error.code` 是 `worktree_missing`、`worktree_failed` 的（运行的 worktree 不见了或建不出来，不是这一步做错了）。会话把 worktree 不见了的 turn 记成 `not_found`（`worktree_missing` 只在 turn 的 `data.reason` 里）：收尾时 `error.code` 是 `not_found` 而运行的 worktree 复核不过，执行器把这次执行的 `error.code` 记成 `worktree_missing`。
-- 允许的次数：`1 + retries`，加上人在恢复时再给的次数（§ 29.10）。
+- 允许的次数：`1 + retries`，加上人在恢复时再给的次数（§ 30.10）。
 - 用掉的少于允许的：**重来**。先看状态、存成引用，把分支和工作区恢复到那条失败执行的 `input_sha`，在同一个位置建一条新的执行（`attempt` 加一），开新会话，计一次派发。新的一次从和上一次相同的代码开始，上一次留下的改动不会混进来。
 - 否则运行暂停：最近的失败是 `bad_output` 时原因是 `bad_output`，其余是 `error`，`pause.detail` 是那个错误码。
 
@@ -3100,11 +3100,11 @@ End your final message with one fenced block in exactly this form, with the valu
 
 **卡住**：会话处在 `starting` / `running`，或者这一轮已经 `turn_done`、后台任务还在跑，而 2 小时没有任何事件，运行暂停（`stuck`）。会话不取消，由人决定。每 5 分钟检查一次；计时只在内存里，daemon 重启后重新起算（同 § 27.4 的理由）。
 
-**daemon 重启**：启动时对每个没结束的运行做一次调度（§ 29.7），照上面的收尾表处理。几种情况：
+**daemon 重启**：启动时对每个没结束的运行做一次调度（§ 30.7），照上面的收尾表处理。几种情况：
 
 - 重启时 turn 正在跑的会话是 `interrupted`，那条执行按收尾表记为失败，再按「失败和重来」处理：每个位置上第一次这样的失败不算次数，自动重来，计一次派发。
 - 运行还没有 worktree、也没有执行（重启时正在建）：清掉残局（同 § 10.1）再建一次。
-- `waiting`、`paused` 的运行按 § 29.7 继续允许的收尾；限额的定时按 `resume_at_ms` 重新设，到期了就恢复。
+- `waiting`、`paused` 的运行按 § 30.7 继续允许的收尾；限额的定时按 `resume_at_ms` 重新设，到期了就恢复。
 
 **人接手**：人在当前这条执行的会话里发了消息，或者取消了它的 turn（任何已配对设备或本机；运行自己发的不算）：
 
@@ -3114,9 +3114,9 @@ End your final message with one fenced block in exactly this form, with the valu
 
 人恢复运行时（不论当时记着的是哪个原因），先看这条执行的会话：收尾结论是取消（最近结束的一轮被取消，或一直没有哪一轮结束也没有消息在途），这次执行记为失败（`error.code = "taken_over"`），之后照「失败和重来」把这一步从头再做，这次失败不算次数。其余情况按收尾表处理。也就是说，人和这个会话接着聊、让它正常做完了，运行就用它的结果；人把它停掉了，运行就把这一步重做，停掉之前的改动存在引用里。
 
-### 29.9 `gate` 步骤
+### 30.9 `gate` 步骤
 
-到了一个 `gate`，调度建一条 `waiting` 的执行，运行进入 `waiting`，`FlowRun.gate` 指向它，发通知（§ 29.11）。`review` 形式的把 `of` 指的那份列表放进执行的 `draft`。
+到了一个 `gate`，调度建一条 `waiting` 的执行，运行进入 `waiting`，`FlowRun.gate` 指向它，发通知（§ 30.11）。`review` 形式的把 `of` 指的那份列表放进执行的 `draft`。
 
 `flow.gate_answer { run_id, seq, decision: approve | stop, approved? }` → `FlowRun`。只由人调用（自报 `mcp` 的连接 → `forbidden`）。
 
@@ -3124,11 +3124,11 @@ End your final message with one fenced block in exactly this form, with the valu
 - `decision = stop`：这条执行记为 `failed`（`error.code = "stopped"`），运行 `cancelled`。
 - `decision = approve`，`confirm` 形式：这条执行 `ok`，运行回到 `running`，往下走。带了 `approved` → `invalid`。
 - `decision = approve`，`review` 形式：必须带 `approved`，一份和 `of` 那个字段同样声明的列表。人可以改文字、删条目、加条目、调顺序；条数不超过 `max_items`，每条只有声明的字段，每个字段 ≤ 2 KiB，不合 → `invalid`（`data.field = "approved"`）。空列表可以，后面的 `map` 就不执行。它存进执行的 `outputs.approved`，这次运行里不再变。
-- 执行记下 `decided_by`，清掉等待中的 `draft`，并记审计 `flow.gate`（见 § 29.13）。放行记一条 `flow_resumed { run_id, by }`，停止记一条 `flow_finished { run_id, outcome: cancelled, dispatches }`。
+- 执行记下 `decided_by`，清掉等待中的 `draft`，并记审计 `flow.gate`（见 § 30.13）。放行记一条 `flow_resumed { run_id, by }`，停止记一条 `flow_finished { run_id, outcome: cancelled, dispatches }`。
 
 没答复的 `gate` 一直等着，不超时。运行被取消时这条执行记为 `failed`（`error.code = "cancelled"`）。
 
-### 29.10 上限、暂停和恢复
+### 30.10 上限、暂停和恢复
 
 **运行的上限**（`FlowRun.limits`，只由人在开始和恢复时给）：`max_dispatches` 是这次运行总共能派发几次，`deadline_ms` 是过了这个时间不再启动新的一步。流程的定义和 agent 都改不了它们。
 
@@ -3140,15 +3140,15 @@ End your final message with one fenced block in exactly this form, with the valu
 | `daily_dispatches` | 100 | 每个本地日所有运行合计最多派发几次，1–1000；和 Twin 的 `daily_dispatches` 分开算 |
 | `max_sessions` | 2 | 所有运行合计同时最多几个会话在跑，不能超过 `sessions.max_concurrent − 1` |
 
-**暂停**。运行暂停时记下原因（`pause.reason`）、相关的步骤和执行（`pause.node`、`pause.seq`）。已经暂停的运行又遇到别的原因时，记着的原因不换：先到的那个本来就要人处理。有两个例外：人接手会换掉带着 `resume_at_ms` 的限额暂停（§ 29.8）；进程退出没确认（下面）会换掉别的暂停，或者在 `user`、`taken_over` 上只补一条 `detail`。暂停期间能做什么见 § 29.7。
+**暂停**。运行暂停时记下原因（`pause.reason`）、相关的步骤和执行（`pause.node`、`pause.seq`）。已经暂停的运行又遇到别的原因时，记着的原因不换：先到的那个本来就要人处理。有两个例外：人接手会换掉带着 `resume_at_ms` 的限额暂停（§ 30.8）；进程退出没确认（下面）会换掉别的暂停，或者在 `user`、`taken_over` 上只补一条 `detail`。暂停期间能做什么见 § 30.7。
 
-**进程退出没确认**：提交之前要先收掉 agent 进程（§ 29.8「收尾时收掉进程」）。等了 `SHUTDOWN_TIMEOUT`（8 秒；摘掉的进程前面还有一个没关完的旧进程时是两段，最坏 16 秒）还没确认它退出时，那个进程可能还在往 worktree 里写：daemon 不提交，运行暂停（`stuck`，`pause.detail = "agent_exit_unconfirmed"`），执行仍是 `running`。执行失败（`failed`）之前收进程遇到这种情况也一样：不记失败，暂停，等人。这一种暂停在运行已经暂停着时：原因是 `user` 或 `taken_over` 的不换原因，只把 `pause.detail` 记成 `agent_exit_unconfirmed`（没有「经过」事件，也不推送，同通知的规则）；别的原因换成 `stuck`（同「人接手」换掉限额暂停）。不然那个进程的结论没有地方记，之后一次收尾就会提交。收尾看 `pause.detail`，不看原因，所以重启之后也一样。暂停期间收尾什么都不做（§ 29.7），重启之后也一样；人确认旧进程已退出之后恢复，daemon 清掉这次收尾所等的旧关闭记录，收尾才继续。恢复时只确认那次关闭，其间启动的新进程仍要正常收掉。
+**进程退出没确认**：提交之前要先收掉 agent 进程（§ 30.8「收尾时收掉进程」）。等了 `SHUTDOWN_TIMEOUT`（8 秒；摘掉的进程前面还有一个没关完的旧进程时是两段，最坏 16 秒）还没确认它退出时，那个进程可能还在往 worktree 里写：daemon 不提交，运行暂停（`stuck`，`pause.detail = "agent_exit_unconfirmed"`），执行仍是 `running`。执行失败（`failed`）之前收进程遇到这种情况也一样：不记失败，暂停，等人。这一种暂停在运行已经暂停着时：原因是 `user` 或 `taken_over` 的不换原因，只把 `pause.detail` 记成 `agent_exit_unconfirmed`（没有「经过」事件，也不推送，同通知的规则）；别的原因换成 `stuck`（同「人接手」换掉限额暂停）。不然那个进程的结论没有地方记，之后一次收尾就会提交。收尾看 `pause.detail`，不看原因，所以重启之后也一样。暂停期间收尾什么都不做（§ 30.7），重启之后也一样；人确认旧进程已退出之后恢复，daemon 清掉这次收尾所等的旧关闭记录，收尾才继续。恢复时只确认那次关闭，其间启动的新进程仍要正常收掉。
 
 **输出的体积**：一次运行里存下的执行的 `outputs` 和 `report` 合计最多 64 MiB。每次派发之前检查，到了上限就暂停（`error`，`pause.detail = "too_large"`），不再派发；恢复也要人先处理（比如取消这次运行，在这一项上重新开始）。
 
 **名额**：「运行的会话里在跑的个数」从库里数：`running` 的运行里 `running` 的 `agent` 执行（`waiting`、`paused` 的运行不占名额）。让这个数变少的写——执行结束、进入 `gate`、暂停、运行结束或取消——提交之后，调度叫醒等名额的运行（`hold = capacity`）；它们不靠 30 秒的兜底定时才发现名额空出来了。
 
-**恢复**。`flow.run_resume { id, limits?, clear?, loop? }` 把 `paused` 的运行放回 `running`，然后做一次调度：先把当前那条执行收尾（人取消过它的 turn 的，见 § 29.8「人接手」），再往下走。这当中可能立刻再次暂停，原因是新的。RPC 返回这次写入的运行，后续变化由 `flow.run_changed` 发出。到点的自动恢复（限额）做的是同一件事，由 daemon 发起。`limits` 缺省的字段保持原值，给出的派发上限须在 1–10000。先合并 `limits` 再应用 `clear: ["deadline_ms"]`，去掉截止时间（同 § 6.4 的做法）。只有 `loop_max` 和 `no_progress` 接受 `loop`。有些原因要求恢复时带上参数，没带 → `invalid`（`data.field` 是缺的那个参数）：
+**恢复**。`flow.run_resume { id, limits?, clear?, loop? }` 把 `paused` 的运行放回 `running`，然后做一次调度：先把当前那条执行收尾（人取消过它的 turn 的，见 § 30.8「人接手」），再往下走。这当中可能立刻再次暂停，原因是新的。RPC 返回这次写入的运行，后续变化由 `flow.run_changed` 发出。到点的自动恢复（限额）做的是同一件事，由 daemon 发起。`limits` 缺省的字段保持原值，给出的派发上限须在 1–10000。先合并 `limits` 再应用 `clear: ["deadline_ms"]`，去掉截止时间（同 § 6.4 的做法）。只有 `loop_max` 和 `no_progress` 接受 `loop`。有些原因要求恢复时带上参数，没带 → `invalid`（`data.field` 是缺的那个参数）：
 
 | `reason` | 什么时候 | 恢复时 |
 |---|---|---|
@@ -3158,12 +3158,12 @@ End your final message with one fenced block in exactly this form, with the valu
 | `budget` | 节点今天的派发次数用完 | 次数还是用完的 → `invalid`（`data.reason = "budget"`）；第二天、或者调高之后才能恢复 |
 | `loop_max` | 一个 `loop` 跑满了允许的轮数，条件还不成立 | 必须带 `loop`：`again` 是给这个 `loop` 再加一轮，同时这一轮不再查有没有进展；`proceed` 是往下走，当作条件成立、离开这个 `loop` |
 | `no_progress` | 下面的检查 | 必须带 `loop`：`again` 是照常进下一轮，这一轮不再查有没有进展；`proceed` 同上 |
-| `error` | 一个位置上的执行失败、允许的次数用完（§ 29.8「失败和重来」）；`pause.detail` 是最近那次的错误码 | 给这个位置再加一次，这一步重来，计一次派发 |
+| `error` | 一个位置上的执行失败、允许的次数用完（§ 30.8「失败和重来」）；`pause.detail` 是最近那次的错误码 | 给这个位置再加一次，这一步重来，计一次派发 |
 | `bad_output` | 同上，最近那次失败是输出不合格 | 同 `error` |
 | `stuck` | 会话 2 小时没有任何事件；或者收掉进程时等了 `SHUTDOWN_TIMEOUT`（最坏两段共 16 秒）还没确认它退出（`pause.detail = "agent_exit_unconfirmed"`） | turn 还在跑：从恢复时重新起算 2 小时，接着等。这一轮已经 `turn_done`、只剩后台任务没结束：不再等它们，按这一轮的收尾处理，之后收掉进程，后台任务随之结束。进程没确认退出的：人去看过之后恢复，按这一轮的收尾处理 |
-| `taken_over` | 人在当前的会话里发了消息或取消了它 | 按会话此刻的情况收尾（§ 29.8「人接手」） |
+| `taken_over` | 人在当前的会话里发了消息或取消了它 | 按会话此刻的情况收尾（§ 30.8「人接手」） |
 | `usage_limit` | 限额类的错误 | 在同一个会话里发续做的消息；有 `resume_at_ms` 时到点自动恢复 |
-| `git_state` | 不能提交、不能存成引用，或者 worktree 不在运行的分支上（§ 29.8） | 重新做那一步 |
+| `git_state` | 不能提交、不能存成引用，或者 worktree 不在运行的分支上（§ 30.8） | 重新做那一步 |
 | `worktree` | 运行的 worktree 建不出来或者复核不过 | 目录不存在就重建；路径被换掉的，再复核一次，不过就再次暂停 |
 
 允许的轮数是 `max`（daemon 另有一个 1000 轮的硬上限，只限定义里的 `max`，不限人再给的轮次：那些受派发次数的上限约束）加上人再给的轮次。
@@ -3176,7 +3176,7 @@ End your final message with one fenced block in exactly this form, with the valu
 
 **没有进展**：一个 `loop` 的一轮结束、条件不成立、这不是第 1 轮、人也没有在这一轮上选过 `again` 时，比较这一轮和上一轮：运行分支上的提交相同，并且 `until` 里引用到的每个字段的值都相同。两样都满足就暂停（`no_progress`）。不调用模型。只比 `until` 用到的字段：别的字段是模型写的文字，每一轮都不会一字不差。
 
-### 29.11 清单项、会话和通知
+### 30.11 清单项、会话和通知
 
 **清单项**：
 
@@ -3189,9 +3189,9 @@ End your final message with one fenced block in exactly this form, with the valu
 
 **运行里的会话**：`SessionSummary` 多一个 `flow_run?: { run_id, seq, node }`，创建时写下，不再变；`todo_id` 是那一项。运行替它发的消息（第一条、补要、续做）在审计和会话事件里记在运行名下（设备 id 是运行的 id，设备名 `flow`），和人发的分得开。它是普通会话，下面几处不同：
 
-- **一个 worktree 里同一时刻只有一个 turn**。运行的 worktree 上已有 turn 在跑、或者 daemon 正在提交时，别的会话要开的 turn 进 `queued`，等它结束。这是 § 7.2 之外的又一个排队条件；agent 自己开的 turn 拦不住，靠执行结束之后收掉进程来避免（§ 29.8）。
-- 运行没结束时，下面这些调用 → `busy`（`data.reason = "flow_run"`）：往不是当前执行的会话里 `session.send`；对运行的任何会话 `session.set_settings`、`session.restart`；归档或删除当前执行的会话（`session.archive`、`session.delete`）。当前执行的会话照常收消息，算人接手（§ 29.8）。运行结束之后，它的会话和普通会话一样（比如让最后一个会话提交、开 PR）。
-- 运行没结束时，对运行的会话答复 `mode_change` 或 `plan` 的权限请求，如果会把它切到危险模式（同 § 29.6 和 `flow.start` 的判断）→ `invalid`（`data.reason = "flow_run"`）：请求仍挂着，人可以选别的选项。切到非危险模式照常，那是 agent 自己流程的一部分。
+- **一个 worktree 里同一时刻只有一个 turn**。运行的 worktree 上已有 turn 在跑、或者 daemon 正在提交时，别的会话要开的 turn 进 `queued`，等它结束。这是 § 7.2 之外的又一个排队条件；agent 自己开的 turn 拦不住，靠执行结束之后收掉进程来避免（§ 30.8）。
+- 运行没结束时，下面这些调用 → `busy`（`data.reason = "flow_run"`）：往不是当前执行的会话里 `session.send`；对运行的任何会话 `session.set_settings`、`session.restart`；归档或删除当前执行的会话（`session.archive`、`session.delete`）。当前执行的会话照常收消息，算人接手（§ 30.8）。运行结束之后，它的会话和普通会话一样（比如让最后一个会话提交、开 PR）。
+- 运行没结束时，对运行的会话答复 `mode_change` 或 `plan` 的权限请求，如果会把它切到危险模式（同 § 30.6 和 `flow.start` 的判断）→ `invalid`（`data.reason = "flow_run"`）：请求仍挂着，人可以选别的选项。切到非危险模式照常，那是 agent 自己流程的一部分。
 - `session.sync_base` 和 `session.rewind` 对运行的会话一直是 `invalid`（`data.reason = "flow_run"`）：这个 worktree 的历史是运行按步骤记下的，不能从某一个会话里改写。`session.diff` 和 `session.git_status` 照常，看到的是 worktree 此刻的样子；验收看最后一个会话的 `session.diff`。`session.fork` 照常，分叉出去的会话在它自己的 worktree 里，不属于这次运行。
 - `session.archive` 和 `session.delete` 的 worktree 处置参数不起作用：worktree 归运行，不随某个会话处置。
 - PR 自动归档（`worktree.auto_archive_on_pr_close`）跳过运行的会话：worktree 归运行，会话也不由 PR 的状态决定。
@@ -3202,11 +3202,11 @@ End your final message with one fenced block in exactly this form, with the valu
 **通知**（§ 14）：
 
 - 运行没结束时，运行里的会话不发 `turn_finished`、`session_idle` 和 `error`：每一步都发会淹没别的通知。`permission_requested` 照常发；人明确标的 `follow_up` 也照常提醒。运行结束之后，这些会话和普通会话一样发通知；但运行没结束时开始的 idle 不会补发 `session_idle`（否则每一步的会话在运行结束时一起提醒），只有运行结束之后才开始的 idle（人往会话里发了消息之后）照常提醒。
-- 运行进入 `waiting`，或者暂停并且要人处理，发新类别 `flow_waiting`。「记不记」和「推不推」是两条规则，都按原因定：记进「经过」的是 `gate` 和除 `user`、带着 `resume_at_ms` 的 `usage_limit` 以外的暂停原因；推送是同一集合去掉 `taken_over`——是人造成的暂停，接手的人就在现场，记下来但不打扰他。所以 § 29.8 里带着 `resume_at_ms` 的限额暂停被换成 `taken_over` 时，也是记而不推。每次进入等人的状态推一次，不受 § 14 的 60 秒去重限制（每次新的等待都跟在人的动作之后，吞掉第二次会藏住运行又停下来了）。**至多一次**：状态写是有条件的，只有写成功的一方在同一个事务里写「经过」、提交之后再宣布，所以不会重复；但提交和宣布之间崩溃、或者还没连上 hub 时，这一次推送就丢了，没有谁补发（在线的客户端从 `flow.run_changed` 取）。设备上同一项的通知由 Web 按 `todo:<节点>:<项>` 合并。沿用 `notify` 的外壳，`session_id = "todo_<todo_id>"`（和 `twin_question` 同一个表示法，§ 26.5），`detail` 为空：流程名、步骤和原因都不进明文信封。
+- 运行进入 `waiting`，或者暂停并且要人处理，发新类别 `flow_waiting`。「记不记」和「推不推」是两条规则，都按原因定：记进「经过」的是 `gate` 和除 `user`、带着 `resume_at_ms` 的 `usage_limit` 以外的暂停原因；推送是同一集合去掉 `taken_over`——是人造成的暂停，接手的人就在现场，记下来但不打扰他。所以 § 30.8 里带着 `resume_at_ms` 的限额暂停被换成 `taken_over` 时，也是记而不推。每次进入等人的状态推一次，不受 § 14 的 60 秒去重限制（每次新的等待都跟在人的动作之后，吞掉第二次会藏住运行又停下来了）。**至多一次**：状态写是有条件的，只有写成功的一方在同一个事务里写「经过」、提交之后再宣布，所以不会重复；但提交和宣布之间崩溃、或者还没连上 hub 时，这一次推送就丢了，没有谁补发（在线的客户端从 `flow.run_changed` 取）。设备上同一项的通知由 Web 按 `todo:<节点>:<项>` 合并。沿用 `notify` 的外壳，`session_id = "todo_<todo_id>"`（和 `twin_question` 同一个表示法，§ 26.5），`detail` 为空：流程名、步骤和原因都不进明文信封。
 - 运行 `done`：对最后一条 `agent` 执行的会话发一次 `turn_finished`，客户端照 § 22.3 的做法显示成「做完了，等你验收」。
 - hub 要认 `flow_waiting` 这个类别词（缺省推送开、邮件关，[hub.md § 6.3](hub.md#63-偏好)），实现时一起改。hub 只识别类别词，不解析任何内容。还没升级的 hub 解不了带这个类别的 `notify`，会把它丢掉：推送发不出去，在线的客户端不受影响。所以 hub 要先于 daemon 升级。
 
-### 29.12 RPC
+### 30.12 RPC
 
 节点支持这一组时 `node.info.capabilities.flow = true`；旧 daemon 没有这个字段，客户端不显示流程的入口。支持流程的 daemon 公布此能力位。
 
@@ -3218,13 +3218,13 @@ End your final message with one fenced block in exactly this form, with the valu
 | `flow.put` | C→D | `{ flow, if_updated_ms? }` → `Flow`：按 `flow.id` 新建或整份替换。自报 `mcp` 的连接先被拒绝（`forbidden`，不带 `data.reason`），之后才看别的。有校验错误 → `invalid`（`data.field = "flow"`，`data.reason` 是第一个问题的 `code`，`data.issues` 是全部）；第一个问题是 `unsupported` 时错误码也用 `unsupported`。`flow.id` 不是小写带连字符的 UUID → `invalid`（`data.field = "id"`）；`builtin:` 的 `id` → `forbidden`（`data.reason = "builtin"`）。给了 `if_updated_ms`：流程不存在 → `not_found`；它不是现在的值 → `invalid`（`data.field = "if_updated_ms"`，`data.reason = "changed"`，`data.updated_ms` 是现在的值，同 `todo.delete`）。名字和定义都没有变化的保存是空操作：不改 `updated_ms`，不审计，不通知。`name` 去掉首尾空白后存 |
 | `flow.delete` | C→D | `{ id }` → `{}`。内置的 → `forbidden`（`data.reason = "builtin"`）；`id` 不是小写带连字符的 UUID → `invalid`（`data.field = "id"`）；不存在 → `not_found`。已经开始的运行用的是快照，不受影响 |
 | `flow.changed` | D→C notification | `{ id, flow?: FlowSummary, deleted }`：保存、删除之后发给所有在线客户端 |
-| `flow.start` | C→D | § 29.6 |
+| `flow.start` | C→D | § 30.6 |
 | `flow.runs` | C→D | `{ todo_id?, active_only?, limit?, before_ms? }` → `{ runs: [FlowRun], has_more }`：按 `started_ms` 从新到旧，`limit` 缺省 50、上限 200。`active_only` 只给没结束的 |
 | `flow.run_get` | C→D | `{ id, after_seq? }` → `{ run: FlowRun, flow: Flow, execs: [FlowExec], has_more }`：`flow` 是这次运行的快照；`execs` 按 `seq` 升序，只给 `seq > after_seq` 的，一页最多 200 条、1 MiB |
-| `flow.run_pause` · `flow.run_resume` · `flow.run_cancel` | C→D | § 29.10，都返回 `FlowRun`。运行不存在 → `not_found`；状态不对 → `invalid`（`data.reason` 是 `not_running` / `not_paused` / `finished`） |
-| `flow.gate_answer` | C→D | § 29.9 |
+| `flow.run_pause` · `flow.run_resume` · `flow.run_cancel` | C→D | § 30.10，都返回 `FlowRun`。运行不存在 → `not_found`；状态不对 → `invalid`（`data.reason` 是 `not_running` / `not_paused` / `finished`） |
+| `flow.gate_answer` | C→D | § 30.9 |
 | `flow.config_get` | C→D | `{}` → `{ config: { paused, daily_dispatches, max_sessions }, today: { dispatches }, active_sessions }` |
-| `flow.config_set` | C→D | `{ paused?, daily_dispatches?, max_sessions? }` → 同 `flow.config_get`。取值范围见 § 29.10，不合 → `invalid` |
+| `flow.config_set` | C→D | `{ paused?, daily_dispatches?, max_sessions? }` → 同 `flow.config_get`。取值范围见 § 30.10，不合 → `invalid` |
 | `flow.run_changed` | D→C notification | `{ run: FlowRun }`：运行的状态、暂停原因、`gate`、`hold`、`dispatches`、`worktree` 变了 |
 | `flow.run_exec` | D→C notification | `{ run_id, exec: FlowExec }`：多了一条执行，或者一条执行变了 |
 | `flow.config_changed` | D→C notification | `{ config }` |
@@ -3232,16 +3232,16 @@ End your final message with one fenced block in exactly this form, with the valu
 **谁能调**：
 
 - 读的方法（`flow.list`、`flow.get`、`flow.validate`、`flow.runs`、`flow.run_get`、`flow.config_get`）任何已配对设备和本机连接都能调，包括自报 `mcp` 的。
-- 其余的只由人调：自报 `mcp` 的本机连接 → `forbidden`。这些方法没有「自报是 agent」的参数；anycon 拉起的 agent 里运行的 CLI 由 CLI 自己拒绝（读 `ANYCON_AGENT`，§ 29.14）。两处都是护栏，不是边界，理由同 § 22.2。
+- 其余的只由人调：自报 `mcp` 的本机连接 → `forbidden`。这些方法没有「自报是 agent」的参数；anycon 拉起的 agent 里运行的 CLI 由 CLI 自己拒绝（读 `ANYCON_AGENT`，§ 30.14）。两处都是护栏，不是边界，理由同 § 22.2。
 - Twin 设备（§ 27.3）：这一组方法都不在它的白名单里，通知也不推给它。
 
 错误信息里不带流程的任何文字：参数解析不了时是固定的一句 `invalid params`，`not_found` 不回显 `id`。
 
 并发：`flow.put` 后到的覆盖先到的，要防覆盖就带 `if_updated_ms`。对同一次运行的写方法按到达的顺序进它的调度。
 
-### 29.13 存储、审计和日志
+### 30.13 存储、审计和日志
 
-`flows` 表在迁移 `0029_flows.sql`，`flow_runs`、`flow_execs`、`flow_config` 在 `0030_flow_runs.sql`；会话和 worktree 上的两列在实现执行时另加迁移（只前进）：
+`flows` 表在迁移 `0031_flows.sql`，`flow_runs`、`flow_execs`、`flow_config` 在 `0032_flow_runs.sql`；会话和 worktree 上的两列在实现执行时另加迁移（只前进）：
 
 | 表 / 列 | 内容 |
 |---|---|
@@ -3275,26 +3275,26 @@ End your final message with one fenced block in exactly this form, with the valu
 
 日志只带 `run_id`、`seq` 和错误码。
 
-### 29.14 客户端入口
+### 30.14 客户端入口
 
 - **CLI**：见 [cli.md § 3.11 `anycon flow`](cli.md#311-anycon-flow)。
 - **`anycon mcp`**：不加工具（ADR-49）。
 - **SDK**：`@anycon/sdk` 的节点对象上有 `flows.*` 的薄封装和三种通知的事件，类型来自生成的协议类型。Python SDK 不动。
-- **Web**（界面规格在实现时写进 web.md，原则见 ADR-79 第 13 条）：派发对话框里选「用哪个流程」，这一期只列内置模板，可以选各角色的 agent 和模型、改上限，并写明最多派发几次；没声明 `no_push` 的 agent 要明确勾选确认；清单项的详情里显示运行的大纲和每一步的状态；`gate` 和要人处理的暂停出现在「待处理」里；验收沿用现有的验收页。这一期 Web 上不能编辑流程。
+- **Web**（界面规格在实现时写进 web.md，原则见 ADR-82 第 13 条）：派发对话框里选「用哪个流程」，这一期只列内置模板，可以选各角色的 agent 和模型、改上限，并写明最多派发几次；没声明 `no_push` 的 agent 要明确勾选确认；清单项的详情里显示运行的大纲和每一步的状态；`gate` 和要人处理的暂停出现在「待处理」里；验收沿用现有的验收页。这一期 Web 上不能编辑流程。
 
-### 29.15 代价 / 限制
+### 30.15 代价 / 限制
 
 - **这一期的把关只有另一个 agent 的判断**：没有 `check`，「通过」来自审查步骤声明的输出。它比实现者自己说做完了可靠，但仍然是模型的判断。
 - **声明的输出靠 agent 照做**：格式要求是提示，不是保证。补要一次之后仍然不对，步骤就停下来等人。
 - **`changes = discard` 只管工作区**：它保证审查、规划这类步骤留不下代码改动，管不了这一步在工作区之外做的事（联网、写别处的文件），那些仍由 agent 自己的权限机制管。
 - **daemon 会在运行的分支上提交**：agent 留在工作区里、没被忽略的文件都会进提交；daemon 运行 git 时仓库配置里的 clean filter 等外部命令照样会被执行（ADR-34「已知限制」）；提交用的是仓库配置的身份，没配就提交不了、运行暂停。提交信息里有步骤的 `id`（`FlowNode.id`，流程的作者起的）和运行的 id，分支被 push 之后别人看得到。被 `.gitignore` 忽略的文件不在提交里，重来时它们还在。
-- **不支持续接的 agent 收不掉进程**（§ 29.8）：这样的 agent 在自己的步骤结束之后再开一轮，daemon 拦不住，它会和后面的步骤同时改同一个 worktree。每一步开始时记下的 `input_sha` 仍然是准的，但那一步的改动里会混进它的。
+- **不支持续接的 agent 收不掉进程**（§ 30.8）：这样的 agent 在自己的步骤结束之后再开一轮，daemon 拦不住，它会和后面的步骤同时改同一个 worktree。每一步开始时记下的 `input_sha` 仍然是准的，但那一步的改动里会混进它的。
 - **每次执行都是新会话**：循环里的下一轮要重新读代码和上一轮的意见，多花 token。
-- **上游的输出进下游的消息**：一个被注入的会话写下的输出会进后面步骤的输入里，`map` 的条目更是直接成为任务。`> ` 前缀、声明的输出和 `gate` 让它更难，不是隔离（ADR-79「代价」）。
+- **上游的输出进下游的消息**：一个被注入的会话写下的输出会进后面步骤的输入里，`map` 的条目更是直接成为任务。`> ` 前缀、声明的输出和 `gate` 让它更难，不是隔离（ADR-82「代价」）。
 - **没有进展的判断是启发式的**：只认「提交没变、`until` 用到的值没变」。
 - **预算用完要人恢复**：节点的每日次数用完之后运行停在 `budget`，第二天不会自己接着跑。
 - **`stuck` 的计时在内存里**：daemon 每隔不到 2 小时就重启一次的话数不满，那次运行在界面上一直是进行中，人看得到。
 - **运行结束之后的 worktree 要手动清理**，这一期没有按运行归档的方法。
 - **一个 worktree 一次一个 turn** 是新的排队条件：运行结束之后同时往它的两个会话发消息，后一个要等前一个结束。
-- **推送依赖 hub 的版本**：hub 没升级时 `flow_waiting` 发不出推送（§ 29.11）。
-- **威胁模型**：daemon 会按人开始的流程自己发起一连串会话、把声明的上游输出放进下游提示，并在运行分支上提交。信任边界见 [architecture.md § 5.6](../architecture.md#56-威胁模型) 和 ADR-79「代价」。
+- **推送依赖 hub 的版本**：hub 没升级时 `flow_waiting` 发不出推送（§ 30.11）。
+- **威胁模型**：daemon 会按人开始的流程自己发起一连串会话、把声明的上游输出放进下游提示，并在运行分支上提交。信任边界见 [architecture.md § 5.6](../architecture.md#56-威胁模型) 和 ADR-82「代价」。

@@ -179,7 +179,7 @@
 
 ## 流程
 
-第 1 期已实现（daemon、CLI 的 `anycon flow`、TypeScript SDK 的 `node.flows` 和 Web 的入口），第 2–4 期计划中。设计见 [ADR-79](decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行)，第 1 期的规格见 [daemon 规格 § 29](spec/daemon.md#29-流程)：由人保存的、块结构的流程，让几个 agent 在一个清单项上接力（比如一个规划、一个实现、一个审查，没通过就再改），daemon 确定性地执行，结束后进待验收。分四期，每期单独发布：
+第 1 期已实现（daemon、CLI 的 `anycon flow`、TypeScript SDK 的 `node.flows` 和 Web 的入口），第 2–4 期计划中。设计见 [ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)，第 1 期的规格见 [daemon 规格 § 30](spec/daemon.md#30-流程)：由人保存的、块结构的流程，让几个 agent 在一个清单项上接力（比如一个规划、一个实现、一个审查，没通过就再改），daemon 确定性地执行，结束后进待验收。分四期，每期单独发布：
 
 1. **串行的引擎**（已实现）：运行的存储和调度、`agent` 和 `gate` 两种步骤、顺序、有上限的循环、串行的逐项执行、步骤声明的输出、角色、归运行所有的 worktree 和每步的提交、上限和最坏派发次数、缺省模板「规划、实现、审查」、只读的大纲和运行视图。单节点；Web 上先只能用内置模板，自己写的流程经 CLI / SDK 保存
 2. **路由和编辑**：分支、`judge`（判断后端从给定的值里选）、`check`（命令只在机器上定义，流程里按名字引用）、`gate` 的提问形式、用一句话起草、大纲编辑器
@@ -200,4 +200,4 @@
 
 ## 明确不做
 
-自由连线的图式编排、编排用的表达式语言、由 agent 充当协调者的多 agent 编排、agent 之间直接传消息（`anycon mcp` 只是又一个客户端入口，给调用方和 CLI / SDK 同等的原语，不调度、不在会话之间转发消息，[ADR-49](decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)；daemon 上的调度者只有 v0.4 的 Twin 和流程：Twin 只处理用户自己的清单，[ADR-54](decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)；流程是块结构的，由人保存，daemon 确定性地执行，[ADR-79](decisions.md#adr-79-流程块结构的多-agent-编排由人保存daemon-确定性执行)）、让 agent 批准权限请求、IDE / 终端 / 远程 shell、经 hub 明文反代 dev server（预览走 Noise 隧道，[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）、issue 看板（标签、里程碑、看板视图、和外部 issue 系统同步；个人清单见 v0.4）、E2E 之外的任何加密选项。
+自由连线的图式编排、编排用的表达式语言、由 agent 充当协调者的多 agent 编排、agent 之间直接传消息（`anycon mcp` 只是又一个客户端入口，给调用方和 CLI / SDK 同等的原语，不调度、不在会话之间转发消息，[ADR-49](decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)；daemon 上的调度者只有 v0.4 的 Twin 和流程：Twin 只处理用户自己的清单，[ADR-54](decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)；流程是块结构的，由人保存，daemon 确定性地执行，[ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)）、让 agent 批准权限请求、IDE / 终端 / 远程 shell、经 hub 明文反代 dev server（预览走 Noise 隧道，[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）、issue 看板（标签、里程碑、看板视图、和外部 issue 系统同步；个人清单见 v0.4）、E2E 之外的任何加密选项。

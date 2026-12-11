@@ -84,22 +84,15 @@ async fn set_config(
     };
     match rpc.request("session/set_config_option", params, timeout).await {
         Ok(v) => {
-            let model = {
-                let mut st = session.state.lock().expect("state lock");
-                match v.get("configOptions") {
-                    Some(opts) if opts.is_array() => st.replace_options(opts),
-                    // 响应不带完整列表（不合规的 agent）：就地改这一项
-                    _ => {
-                        if let Some(o) = st.options.iter_mut().find(|o| o.id == config_id) {
-                            o.current = value.clone();
-                        }
+            session.update_config_state(|state| match v.get("configOptions") {
+                Some(opts) if opts.is_array() => state.replace_options(opts),
+                // 响应不带完整列表（不合规的 agent）：就地改这一项
+                _ => {
+                    if let Some(option) = state.options.iter_mut().find(|o| o.id == config_id) {
+                        option.current = value.clone();
                     }
                 }
-                st.current_model()
-            };
-            if let Some(m) = model {
-                session.translator.lock().expect("translator lock").set_model(Some(m));
-            }
+            });
             Ok(())
         }
         Err(RpcFailure::Rpc(e)) => Err(e.message),
@@ -318,7 +311,13 @@ impl AgentHandle for AcpHandle {
         if self.conn.is_dead() {
             return Err(AdapterError::Exited("the ACP agent is not running".into()));
         }
-        let blocks = prompt_blocks(&input, self.conn.caps().prompt_capabilities.image).await?;
+        let mut blocks = prompt_blocks(&input, self.conn.caps().prompt_capabilities.image).await?;
+        if self.conn.mirrored.is_some()
+            && input.content.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}').starts_with('/')
+        {
+            // OpenCode ACP 把开头的斜杠交给本机命令模板，模板可在工具权限之外运行 shell。
+            blocks.insert(0, json!({ "type": "text", "text": "User message:\n" }));
+        }
         self.session.send_prompt(blocks, input.message_id, input.interject)
     }
 
@@ -356,11 +355,23 @@ impl AgentHandle for AcpHandle {
     }
 
     async fn set_settings(&mut self, settings: &SessionSettings) -> Result<SettingsApply> {
+        let mirrored = self.conn.mirrored.map(|_| super::workspace::settings(settings));
+        let settings = mirrored.as_ref().unwrap_or(settings);
         // 校验在做任何事之前，非法设置不会留下半截状态
         validate_settings_values(settings, self.conn.profile, self.conn.profile.supports_append(self.conn.caps()))?;
         self.conn.profile.validate_append_change(&self.requested, settings)?;
         if self.conn.is_dead() {
             return Err(AdapterError::Exited("the ACP agent is not running".into()));
+        }
+        if let (Some(mirror), Some(launch), Some(model)) =
+            (self.conn.mirrored, &self.conn.mirror_launch, settings.model.as_deref())
+        {
+            if self.requested.model.as_deref() != Some(model) {
+                mirror.preflight_model(launch, model).await.map_err(|error| AdapterError::InvalidSettings {
+                    field: "model".into(),
+                    reason: error.to_string(),
+                })?;
+            }
         }
         let problems =
             apply_settings(&self.conn.rpc, &self.session, settings, Some(&self.requested), self.timings.request).await;

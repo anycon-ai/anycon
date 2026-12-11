@@ -10,6 +10,7 @@ import { PromoteDialog } from '@/components/PromoteDialog'
 import { SessionListItem } from '@/components/SessionListItem'
 import { readyAgents } from '@/stores/nodes'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
+import { nodeSystemLabel } from '@/lib/nodeSystem'
 import { usePageTitle } from '@/lib/pageTitle'
 import { usePrefs } from '@/stores/prefs'
 import { useSessions } from '@/stores/sessions'
@@ -68,7 +69,7 @@ export function NodeHomePage() {
             <h1 className="text-xl font-semibold">{entry.name}</h1>
             {entry.info ? (
               <span className="text-sm text-fg-subtle">
-                {entry.info.platform} · v{entry.info.version}
+                {nodeSystemLabel(entry.info)} · v{entry.info.version}
               </span>
             ) : null}
             {entry.info?.workspace_root ? <span className="truncate font-mono text-xs text-fg-subtle">{entry.info.workspace_root}</span> : null}

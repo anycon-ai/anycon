@@ -1,20 +1,22 @@
 import { useMemo, useState } from 'react'
-import { Laptop, Server, Terminal } from 'lucide-react'
+import { Copy, Laptop, Server, Terminal } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ApiDevice } from '@/api/types'
 import { useDevices, useRenameDevice, useRevokeDevice } from '@/api/queries'
 import { forgetNode } from '@/features/devices/removeNode'
+import { cleanHintText } from '@/lib/hint'
 import { describeError } from '@/lib/errors'
 import { formatRelative } from '@/lib/format'
 import { useHub } from '@/stores/hub'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
+import { cn } from '@/ui/cn'
 import { Button } from '@/ui/Button'
 import { Input } from '@/ui/Field'
 import { Card, Chip, Dot, SectionTitle, Skeleton } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 
-const KIND_ICON = { daemon: Server, web: Laptop, cli: Terminal, sdk: Terminal } as const
+const KIND_ICON = { daemon: Server, web: Laptop, cli: Terminal, sdk: Terminal, twin: Terminal, mirror: Copy, unknown: Terminal } satisfies Record<ApiDevice['kind'], typeof Terminal>
 
 export function DevicesPage() {
   const { t, i18n } = useTranslation()
@@ -53,15 +55,15 @@ export function DevicesPage() {
   }
 
   const row = (d: ApiDevice, indent = false) => {
-    const Icon = KIND_ICON[d.kind]
+    const Icon = KIND_ICON[d.kind] ?? Terminal
     return (
-      <Card key={d.id} className={`flex items-center gap-3 p-3 ${indent ? 'ml-6' : ''}`} testId="device-row">
+      <Card key={d.id} className={cn('flex items-center gap-3 p-3', indent && 'ml-6', d.kind === 'mirror' && 'flex-wrap')} testId="device-row">
         <Icon className="size-5 shrink-0 text-fg-subtle" aria-hidden />
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-            <span className="truncate">{d.name}</span>
+            <span className="truncate">{d.kind === 'mirror' ? cleanHintText(d.name) || d.id : d.name}</span>
             {d.id === self ? <Chip tone="accent">{t('devices.thisBrowser')}</Chip> : null}
-            <Chip>{d.kind}</Chip>
+            <Chip>{d.kind === 'mirror' ? t('mirror.kind') : d.kind}</Chip>
           </p>
           <p className="flex flex-wrap items-center gap-x-3 text-xs text-fg-subtle">
             <span className="inline-flex items-center gap-1">
@@ -101,7 +103,7 @@ export function DevicesPage() {
         </section>
       ) : null}
 
-      <Dialog open={!!target} onOpenChange={(o) => !o && setTarget(null)} title={t('devices.revokeTitle', { name: target?.name ?? '' })} description={target?.id === self ? t('devices.revokeSelf') : target?.kind === 'daemon' ? t('devices.revokeNodeBody') : t('devices.revokeBody')} closeLabel={t('common.close')}>
+      <Dialog open={!!target} className={target?.kind === 'mirror' ? '[overflow-wrap:anywhere]' : undefined} onOpenChange={(o) => !o && setTarget(null)} title={t('devices.revokeTitle', { name: target?.name ?? '' })} description={target?.id === self ? t('devices.revokeSelf') : target?.kind === 'daemon' ? t('devices.revokeNodeBody') : target?.kind === 'mirror' ? `${t('devices.revokeBody')} ${t('mirror.revokeHint')}` : t('devices.revokeBody')} closeLabel={t('common.close')}>
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={() => setTarget(null)}>
             {t('common.cancel')}

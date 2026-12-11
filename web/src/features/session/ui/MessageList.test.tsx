@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ev, evs, resetSeq } from '@/test/factories'
 import { resetViewport, setViewport } from '@/test/viewport'
 import type { PendingMessage } from '@/stores/drafts'
-import type { Event } from '@/protocol'
+import type { Event, ToolResultDetail } from '@/protocol'
 import { useUi } from '@/stores/ui'
 import { applyEvents, buildView } from '../reducer'
 import { MessageList, retryableErrorKey, VIRTUALIZE_THRESHOLD, type MessageListProps } from './MessageList'
@@ -815,5 +815,44 @@ describe('rewind to a message', () => {
     await user.click(icon)
     expect(onRewind).not.toHaveBeenCalled()
     expect(useUi.getState().toasts.map((x) => x.text)).toEqual(['Wait until the session is idle.'])
+  })
+})
+
+describe('workspace tool events', () => {
+  it('renders read, write, edit, find, search and shell events through the usual cards', async () => {
+    const calls: Array<Extract<Event, { type: 'tool_call' }>> = [
+      { type: 'tool_call', id: 'read', name: 'Read', title: 'Read input.txt', category: 'file_read', input: { file_path: 'input.txt' }, detail: { path: 'input.txt' } },
+      { type: 'tool_call', id: 'write', name: 'Write', title: 'Write new.txt', category: 'file_edit', input: { file_path: 'new.txt', content: 'Written text' }, detail: { path: 'new.txt', edit_kind: 'write' } },
+      { type: 'tool_call', id: 'edit', name: 'Edit', title: 'Edit old.txt', category: 'file_edit', input: { file_path: 'old.txt', old_string: 'Before edit', new_string: 'After edit' }, detail: { path: 'old.txt', edit_kind: 'edit' } },
+      { type: 'tool_call', id: 'glob', name: 'Glob', title: 'Find *.txt', category: 'search', input: { pattern: '*.txt' }, detail: { query: '*.txt', path: 'docs' } },
+      { type: 'tool_call', id: 'grep', name: 'Grep', title: 'Search for TODO', category: 'search', input: { pattern: 'TODO' }, detail: { query: 'TODO', path: 'src' } },
+      { type: 'tool_call', id: 'shell', name: 'Shell', title: 'Run pwd', category: 'shell', input: { command: 'pwd' }, detail: { command: 'pwd' } },
+    ]
+    const outputs = ['Read text', 'File written', 'File edited', 'docs/guide.txt', 'src/app.ts:TODO', '/workspace']
+    const results: Partial<Record<string, ToolResultDetail>> = {
+      write: { unified_diff: '--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+Written text\n' },
+      edit: { unified_diff: '--- a/old.txt\n+++ b/old.txt\n@@ -1 +1 @@\n-Before edit\n+After edit\n' },
+      glob: { match_count: 1 },
+      grep: { match_count: 1 },
+      shell: { exit_code: 0 },
+    }
+    const events = calls.flatMap((call, index): Event[] => [
+      call,
+      { type: 'tool_result', id: call.id, output: outputs[index], detail: results[call.id], is_error: false },
+    ])
+    render(<MessageList {...props({ blocks: buildView(evs(events)).blocks })} />)
+    const cards = screen.getAllByTestId('tool-block')
+    expect(cards.map((card) => card.dataset.category)).toEqual(['file_read', 'file_edit', 'file_edit', 'search', 'search', 'shell'])
+    const labels = ['input.txt', 'new.txt', 'old.txt', '*.txt', 'TODO', '$ pwd']
+    for (const [index, card] of cards.entries()) {
+      expect(card).toHaveTextContent(labels[index]!)
+      await userEvent.click(within(card).getByRole('button', { expanded: false }))
+    }
+    expect(await within(cards[1]!).findByTestId('diff-file')).toHaveTextContent('Written text')
+    expect(await within(cards[2]!).findByTestId('diff-file')).toHaveTextContent('After edit')
+    expect(cards[3]).toHaveTextContent('docs')
+    expect(cards[4]).toHaveTextContent('src')
+    expect(within(cards[5]!).getByTestId('tool-command')).toHaveTextContent('$ pwd')
+    for (const index of [0, 3, 4, 5]) expect(within(cards[index]!).getByTestId('tool-output')).toHaveTextContent(outputs[index]!)
   })
 })

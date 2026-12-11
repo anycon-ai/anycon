@@ -1,4 +1,4 @@
-// `node.security_event`：接入、口令、Twin 连接和本地直连的安全提醒。
+// `node.security_event`：接入、口令、Twin 和镜像连接、本地直连的安全提醒。
 // toast 的「查看」按事件打开节点设置的「接入」或「设备」标签。后台系统通知的文案见 `./pushText.ts`。
 import type { TFunction } from 'i18next'
 import type { EnrollMethod, NodeDevicesResult, NodeSecurityEvent, SecurityEventKind } from '@/protocol'
@@ -14,7 +14,12 @@ import { toast } from '@/stores/ui'
 import { rpc } from '@/transport/instance'
 import i18n from '@/i18n'
 
-const KINDS: ReadonlySet<string> = new Set<SecurityEventKind>(['device_enrolled', 'password_failures', 'password_locked', 'password_changed', 'settings_changed', 'twin_linked', 'twin_unlinked', 'direct_enabled', 'direct_disabled'])
+const KINDS: ReadonlySet<string> = new Set<SecurityEventKind>([
+  'device_enrolled', 'password_failures', 'password_locked', 'password_changed', 'settings_changed',
+  'twin_linked', 'twin_unlinked',
+  'mirror_source_linked', 'mirror_source_unlinked', 'mirror_target_linked', 'mirror_target_unlinked',
+  'direct_enabled', 'direct_disabled',
+])
 
 export function parseSecurityEvent(v: unknown): NodeSecurityEvent | null {
   if (typeof v !== 'object' || v === null) return null
@@ -42,10 +47,11 @@ const METHODS: Record<EnrollMethod, string> = { scan: 'security.method.scan', co
 /** 事件 → 给人看的一句话。 */
 export function securityText(t: TFunction, ev: NodeSecurityEvent, ctx: SecurityTextContext): string {
   const node = cleanHintText(ctx.node) || t('security.thisNode')
+  const device = cleanHintText(ev.device_name) || t('security.unknownDevice')
   switch (ev.kind) {
     case 'device_enrolled':
       return t('security.deviceEnrolled', {
-        device: cleanHintText(ev.device_name) || t('security.unknownDevice'),
+        device,
         node,
         via: ev.method ? ` (${t(METHODS[ev.method])})` : '',
       })
@@ -58,14 +64,21 @@ export function securityText(t: TFunction, ev: NodeSecurityEvent, ctx: SecurityT
     case 'settings_changed':
       return t('security.settingsChanged', { node, who: who(t, ev.by_device, ctx) })
     case 'twin_linked':
-      return t('security.twinLinked', { node, device: cleanHintText(ev.device_name) || t('security.unknownDevice'), who: who(t, ev.by_device, ctx) })
+      return t('security.twinLinked', { node, device, who: who(t, ev.by_device, ctx) })
     case 'twin_unlinked':
-      return t('security.twinUnlinked', { node, device: cleanHintText(ev.device_name) || t('security.unknownDevice'), who: who(t, ev.by_device, ctx) })
+      return t('security.twinUnlinked', { node, device, who: who(t, ev.by_device, ctx) })
     case 'direct_enabled':
       return t('security.directEnabled', { node, who: who(t, ev.by_device, ctx) })
     case 'direct_disabled':
       return t('security.directDisabled', { node, who: who(t, ev.by_device, ctx) })
-    // 未识别的事件由 parseSecurityEvent 过滤。
+    case 'mirror_source_linked':
+      return t('security.mirrorSourceLinked', { node, device })
+    case 'mirror_source_unlinked':
+      return t('security.mirrorSourceUnlinked', { node, device })
+    case 'mirror_target_linked':
+      return t('security.mirrorTargetLinked', { node, device })
+    case 'mirror_target_unlinked':
+      return t('security.mirrorTargetUnlinked', { node, device })
     case 'unknown':
       return t('security.unknownEvent', { node })
   }
@@ -81,20 +94,26 @@ export function handleSecurityEvent(nodeId: string, params: unknown): void {
   const nodes = useNodes.getState()
   const entry = nodes.byId[nodeId]
   const self = useHub.getState().snapshot.deviceId
+  const mirrorSource = ev.kind === 'mirror_source_linked' || ev.kind === 'mirror_source_unlinked'
+  const mirrorTarget = ev.kind === 'mirror_target_linked' || ev.kind === 'mirror_target_unlinked'
   // 新设备加入后，设备列表要补一次
-  if (ev.kind === 'device_enrolled' || ev.kind === 'twin_linked' || ev.kind === 'twin_unlinked')
+  if (ev.kind === 'device_enrolled' || ev.kind === 'twin_linked' || ev.kind === 'twin_unlinked' || mirrorSource)
     rpc()
       .request<NodeDevicesResult>(nodeId, 'node.devices', {})
       .then((r) => useNodes.getState().setDevices(nodeId, r.devices))
       .catch((e: unknown) => console.warn('anycon: could not refresh the device list after a new device enrolled', e))
   const direct = ev.kind === 'direct_enabled' || ev.kind === 'direct_disabled'
   if (direct) refreshNodeInfo(nodeId).catch(warnOnError('refresh node.info after local direct changed'))
+  if (ev.kind === 'settings_changed' && (entry?.info?.capabilities.mirror_source || entry?.info?.capabilities.mirror_target)) {
+    refreshNodeInfo(nodeId).catch(warnOnError('refresh node.info after changing node settings'))
+  }
   // 自己改的不用再提醒自己
-  if ((direct || ev.kind === 'password_changed' || ev.kind === 'settings_changed' || ev.kind === 'twin_linked' || ev.kind === 'twin_unlinked') && ev.by_device && ev.by_device === self) return
+  if ((direct || mirrorSource || mirrorTarget || ev.kind === 'password_changed' || ev.kind === 'settings_changed' || ev.kind === 'twin_linked' || ev.kind === 'twin_unlinked') && ev.by_device && ev.by_device === self) return
   const text = securityText(i18n.t.bind(i18n), ev, {
     node: entry?.name ?? '',
     deviceName: (id) => entry?.devices.find((d) => d.device_id === id)?.name,
   })
   const order = nodes.order
-  toast.info(text, { label: i18n.t('security.review'), run: () => navigateTo(`/n/${shortNodeId(nodeId, order)}/settings?tab=${direct ? 'devices' : 'enroll'}`) })
+  const tab = mirrorTarget ? 'mirror' : direct || mirrorSource ? 'devices' : 'enroll'
+  toast.info(text, { label: i18n.t('security.review'), run: () => navigateTo(`/n/${shortNodeId(nodeId, order)}/settings?tab=${tab}`) })
 }

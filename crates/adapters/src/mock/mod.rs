@@ -160,6 +160,7 @@ impl Adapter for MockAdapter {
 
     async fn probe(&self, ctx: &ProbeContext) -> AgentInfo {
         let mut info = AgentInfo {
+            host: None,
             id: ID.into(),
             label: self.label().into(),
             driver: self.driver().into(),
@@ -173,7 +174,7 @@ impl Adapter for MockAdapter {
             allow_custom_model: false,
             modes: vec![],
             options: vec![],
-            capabilities: AgentCapabilities::default(),
+            capabilities: AgentCapabilities { mirrorable: true, ..Default::default() },
             probed_at_ms: now_ms(),
         };
         if !ctx.config.enabled {
@@ -203,6 +204,7 @@ impl Adapter for MockAdapter {
             import: true,
             // 回显里能看到 `system_prompt_append`（README 的「回显」一节）
             system_prompt: true,
+            mirrorable: true,
             oneshot: true,
         };
         info
@@ -292,9 +294,10 @@ impl Adapter for MockAdapter {
             return Err(AdapterError::Spawn(format!("mock agent is disabled: {ENABLE_HINT}")));
         }
         self.validate_settings(&req.agent_info, &req.settings)?;
-        let cwd = dunce::canonicalize(&req.cwd).unwrap_or_else(|_| req.cwd.clone());
+        let local_cwd =
+            req.workspace.is_none().then(|| dunce::canonicalize(&req.cwd).unwrap_or_else(|_| req.cwd.clone()));
         let handle = session::MockHandle::start(req)?;
-        if let Some(resume) = handle.resume_handle() {
+        if let (Some(cwd), Some(resume)) = (local_cwd, handle.resume_handle()) {
             let id = resume.agent_session_id;
             self.sessions.lock().unwrap().entry(cwd).or_default().entry(id.clone()).or_insert_with(|| NativeSession {
                 agent_session_id: id,
@@ -374,7 +377,7 @@ mod tests {
         assert_eq!(info.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), vec!["verbose", "no_push"]);
         assert_eq!(info.options[0].kind, ConfigOptionKind::Bool);
         let c = &info.capabilities;
-        assert!(c.resume && c.interrupt && c.thinking_stream && c.usage);
+        assert!(c.resume && c.interrupt && c.thinking_stream && c.usage && c.mirrorable);
         assert!(!c.interject);
         assert_eq!(c.attachments, vec!["image/png", "image/jpeg", "image/gif", "image/webp"]);
     }

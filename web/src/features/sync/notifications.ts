@@ -23,6 +23,7 @@ import { bumpTwinLinks, supportsTwin, useTwin } from '@/features/twin/store'
 import { useTodos } from '@/features/todos/store'
 import { cleanHintText } from '@/lib/hint'
 import { inboxUrl, twinInboxUrl } from './pushText'
+import { bumpMirrorLinks } from '@/features/mirror/links'
 import { handleSecurityEvent } from './securityEvent'
 
 /** 把更新状态（`node.update_changed` 通知，或 `node.update_check` 的结果，形状相同）写进节点缓存的 `node.info`。 */
@@ -93,6 +94,9 @@ export function handleNotification(nodeId: string, method: string, params: unkno
       }
       return
     }
+    case 'mirror.changed':
+      bumpMirrorLinks(nodeId)
+      return
     case 'twin.changed': {
       if (!supportsTwin(nodeId)) return
       const change = params as TwinChanged

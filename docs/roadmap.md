@@ -177,6 +177,12 @@
 
 已实现 Web「回退到这里」、`anycon rewind` 和 TypeScript SDK。Claude Code 可回退对话与恢复文件检查点，Codex 支持分页线程的对话回退。被回退的事件仍可查看与搜索。见 [daemon 规格 § 7.8](spec/daemon.md#回退到用户消息之前)。
 
+## 镜像：用别的节点的 agent
+
+已实现，见 [ADR-79](decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行) 和 [daemon 规格 § 29](spec/daemon.md#29-镜像)。项目所在的节点没装 agent 时，它上面的会话可以用另一个节点的 agent：模型那一半跑在有 agent 的节点上，读写文件和执行命令换成项目所在节点给的一组工作区工具，由它的 daemon 在会话的工作目录里执行，放行和审批也在那里。要支持 Claude Code、Codex、OpenCode，两边各自可以是 macOS、Windows、Linux。第一步不含计划模式、后台命令和文件回退。
+
+已写：两个节点之间的协议、两侧的 daemon、三种 agent 的对接层（Claude Code 2.1.332 起、Codex 0.171、OpenCode 1.19）、`anycon mirror` 这组命令和 Web 的入口。还没有：Claude Code 和 Codex 在 Linux 上、三种 agent 在 Windows 上当有 agent 的一侧的实测；两台机器之间的完整流程。实现顺序见规格 § 29.12，验证到哪了见 § 29.13，代价和威胁模型见 § 29.11 和 [architecture.md § 5.6](architecture.md#56-威胁模型)。
+
 ## 流程
 
 第 1 期已实现（daemon、CLI 的 `anycon flow`、TypeScript SDK 的 `node.flows` 和 Web 的入口），第 2–4 期计划中。设计见 [ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)，第 1 期的规格见 [daemon 规格 § 30](spec/daemon.md#30-流程)：由人保存的、块结构的流程，让几个 agent 在一个清单项上接力（比如一个规划、一个实现、一个审查，没通过就再改），daemon 确定性地执行，结束后进待验收。分四期，每期单独发布：
@@ -200,4 +206,4 @@
 
 ## 明确不做
 
-自由连线的图式编排、编排用的表达式语言、由 agent 充当协调者的多 agent 编排、agent 之间直接传消息（`anycon mcp` 只是又一个客户端入口，给调用方和 CLI / SDK 同等的原语，不调度、不在会话之间转发消息，[ADR-49](decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)；daemon 上的调度者只有 v0.4 的 Twin 和流程：Twin 只处理用户自己的清单，[ADR-54](decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)；流程是块结构的，由人保存，daemon 确定性地执行，[ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)）、让 agent 批准权限请求、IDE / 终端 / 远程 shell、经 hub 明文反代 dev server（预览走 Noise 隧道，[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）、issue 看板（标签、里程碑、看板视图、和外部 issue 系统同步；个人清单见 v0.4）、E2E 之外的任何加密选项。
+自由连线的图式编排、编排用的表达式语言、由 agent 充当协调者的多 agent 编排、agent 之间直接传消息（`anycon mcp` 只是又一个客户端入口，给调用方和 CLI / SDK 同等的原语，不调度、不在会话之间转发消息，[ADR-49](decisions.md#adr-49-anycon-mcpstdio-mcp-server-是又一个客户端入口不暴露审批不做编排)；daemon 上的调度者只有 v0.4 的 Twin 和流程：Twin 只处理用户自己的清单，[ADR-54](decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)；流程是块结构的，由人保存，daemon 确定性地执行，[ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)）、让 agent 批准权限请求、IDE / 终端 / 远程 shell（镜像 agent 的工具调用由 daemon 在自己的审批之后执行，不是给已配对设备的 shell，[ADR-79](decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行)）、经 hub 明文反代 dev server（预览走 Noise 隧道，[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）、issue 看板（标签、里程碑、看板视图、和外部 issue 系统同步；个人清单见 v0.4）、E2E 之外的任何加密选项。

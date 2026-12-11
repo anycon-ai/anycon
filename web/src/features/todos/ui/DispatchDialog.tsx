@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle } from 'lucide-react'
 import type { AgentInfo, PromptSegment, SessionWorkspace } from '@/protocol'
+import { AgentPicker, MirrorAgentLocation } from '@/components/AgentPicker'
+import { mirrorAgentProblem, sessionAgentChoices } from '@/features/mirror/agent'
 import { SettingsControls } from '@/components/SettingsControls'
 import { resolveDefaultsDetailed, selectionKey, toSessionSettings, type DefaultsResolution, type Selection } from '@/features/settings/resolve'
 import { FlowStartForm } from '@/features/flows/FlowStartForm'
@@ -25,7 +27,7 @@ import { cleanOneLine } from '../validate'
 import { PromptSegments } from './StateBits'
 
 /** 缺了哪个条件就不能派发：给按钮旁边的说明用。 */
-export type DispatchBlock = 'offline' | 'noAgent' | 'noProject' | 'gitPending' | 'noPushUnsupported' | 'rulesLoading'
+export type DispatchBlock = 'offline' | 'noAgent' | 'mirrorUnavailable' | 'noProject' | 'gitPending' | 'noPushUnsupported' | 'rulesLoading'
 
 /**
  * 「让 agent 处理」（spec/web.md § 4.12，docs/spec/daemon.md § 22.6）：agent / 模型 / 权限模式（和新建会话页同一套控件和缺省值）、
@@ -40,8 +42,10 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   const lastUsed = usePrefs((s) => s.lastUsed)
   const setLastUsed = usePrefs((s) => s.setLastUsed)
   const agents = readyAgents(entry)
+  const choices = sessionAgentChoices(entry)
+  const hasMirror = choices.some((candidate) => candidate.host)
   const [agentId, setAgentId] = useState<string | undefined>(undefined)
-  const agent: AgentInfo | undefined = agents.find((a) => a.id === agentId) ?? agents[0]
+  const agent: AgentInfo | undefined = choices.find((a) => a.id === agentId) ?? agents[0]
   const offline = entry?.conn !== 'ready'
   const flowSupported = entry?.info?.capabilities.flow === true && item.source?.kind !== 'twin'
   const [flowId, setFlowId] = useState('')
@@ -76,7 +80,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   const declared = declaresNoPush(agent)
   const [noPush, setNoPush] = useState(true)
   // 派发有没有带「不 push」：勾着但 agent 做不到时不能发（要先取消勾选，agent 就可以 push 和开 PR）
-  const baseBlock: DispatchBlock | null = offline ? 'offline' : agents.length === 0 ? 'noAgent' : project === '' ? 'noProject' : gitPending ? 'gitPending' : noPush && !declared ? 'noPushUnsupported' : null
+  const baseBlock: DispatchBlock | null = offline ? 'offline' : agent?.host && (agent.status !== 'ready' || !agent.enabled) ? 'mirrorUnavailable' : agents.length === 0 ? 'noAgent' : project === '' ? 'noProject' : gitPending ? 'gitPending' : noPush && !declared ? 'noPushUnsupported' : null
 
   // ---- 完整的第一条消息（`todo.dispatch_preview`）：展开时取，这一项变了 / 勾选变了 / 有新结果记进来就重新取 ----
   const [previewOpen, setPreviewOpen] = useState(false)
@@ -191,7 +195,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     }
   }
 
-  const blockText = block === 'offline' ? t('dispatch.blocked.offline') : block === 'noAgent' ? t('dispatch.blocked.noAgent') : block === 'noProject' ? t('dispatch.blocked.noProject') : block === 'gitPending' ? t('dispatch.blocked.gitPending') : block === 'noPushUnsupported' ? t('dispatch.blocked.noPush', { agent: cleanHintText(agent?.label) || agent?.id || '' }) : block === 'rulesLoading' ? t('dispatch.blocked.rulesLoading') : null
+  const blockText = block === 'mirrorUnavailable' && agent ? mirrorAgentProblem(t, agent) ?? t('agent.status.disabled') : block === 'offline' ? t('dispatch.blocked.offline') : block === 'noAgent' ? t('dispatch.blocked.noAgent') : block === 'noProject' ? t('dispatch.blocked.noProject') : block === 'gitPending' ? t('dispatch.blocked.gitPending') : block === 'noPushUnsupported' ? t('dispatch.blocked.noPush', { agent: cleanHintText(agent?.label) || agent?.id || '' }) : block === 'rulesLoading' ? t('dispatch.blocked.rulesLoading') : null
   const unreviewed = item.unreviewed && !isHumanSource(item.source)
 
   const projectField = (
@@ -253,7 +257,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
           </p>
         ) : null}
 
-        {agents.length > 1 ? (
+        {hasMirror ? <AgentPicker agents={choices} value={agent?.id ?? ''} onChange={setAgentId} stacked testId="dispatch-agent" disabled={busy} /> : agents.length > 1 ? (
           <label className="block space-y-1 font-medium">
             {t('options.agent')}
             <Select value={agent?.id ?? ''} onChange={(e) => setAgentId(e.target.value)} data-testid="dispatch-agent">
@@ -266,6 +270,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
           </label>
         ) : null}
 
+        {agent ? <MirrorAgentLocation agent={agent} /> : null}
         {controlAgent && selection ? (
           <div data-testid="dispatch-settings">
             <SettingsControls agent={controlAgent} value={selection} onChange={setSelection} dangerousForbidden={entry?.dangerousForbidden} customKey={`${nodeId}:${controlAgent.id}`} idPrefix="dispatch" layout="stacked" />

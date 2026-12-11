@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anycon_agent_api::{
     AdapterError, AgentEvent, AgentHandle, PendingPermission, PermissionDecision, Result, ResumeHandle, SettingsApply,
-    SpawnRequest, UserInput,
+    SpawnRequest, UserInput, WorkspaceBinding, WorkspaceCall, WorkspaceContent,
 };
 use anycon_protocol::{
     ActivityState, AttachmentRef, EditKind, Event, FileChangeKind, ModelInfo, NoticeLevel, PermissionDetail,
@@ -174,6 +174,7 @@ impl Effective {
 struct Shared {
     session_id: String,
     cwd: PathBuf,
+    workspace: Option<WorkspaceBinding>,
     effective: Mutex<Effective>,
     busy: AtomicBool,
     closed: AtomicBool,
@@ -215,6 +216,7 @@ impl MockHandle {
         let shared = Arc::new(Shared {
             session_id: req.session_id,
             cwd: req.cwd,
+            workspace: req.workspace,
             effective: Mutex::new(effective),
             busy: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -244,6 +246,9 @@ impl AgentHandle for MockHandle {
         };
         if input.attachments.len() != input.attachment_paths.len() {
             return Err(AdapterError::Protocol("attachments and attachment_paths differ in length".into()));
+        }
+        if self.shared.workspace.is_some() && !input.attachments.is_empty() {
+            return Err(AdapterError::Unsupported("mirrored input does not support attachments".into()));
         }
         if input.interject || self.shared.busy.swap(true, Ordering::SeqCst) {
             return Err(AdapterError::Unsupported("the mock agent does not accept input during a turn".into()));
@@ -319,6 +324,17 @@ impl AgentHandle for MockHandle {
     }
 }
 
+impl Drop for MockHandle {
+    fn drop(&mut self) {
+        if self.shared.workspace.is_some() {
+            self.token.cancel();
+            if let Some(turn) = self.turn.take() {
+                turn.abort();
+            }
+        }
+    }
+}
+
 // ---------- turn 脚本 ----------
 
 enum Stop {
@@ -363,6 +379,34 @@ impl Turn {
             self.emit(Event::TextDelta { text: c }).await?;
         }
         self.emit(Event::TextDone {}).await
+    }
+
+    async fn workspace_call(&mut self, tool: &str, input: Value) -> std::result::Result<(), Stop> {
+        self.pause().await?;
+        let workspace = self.shared.workspace.as_ref().expect("mirrored turn");
+        let id = uuid::Uuid::new_v4();
+        let call = WorkspaceCall {
+            tool: tool.into(),
+            input,
+            tool_use_id: Some(format!("mock_tu_{id}")),
+            parent_tool_use_id: None,
+        };
+        let result = tokio::select! {
+            biased;
+            _ = self.token.cancelled() => return Err(Stop::Cancelled),
+            result = workspace.caller.call(call) => result,
+        };
+        let prefix = if result.is_error { "error:" } else { "ok:" };
+        let text = result
+            .content
+            .into_iter()
+            .filter_map(|item| match item {
+                WorkspaceContent::Text { text } => Some(text),
+                WorkspaceContent::Image { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.text(vec![format!("{prefix} {text}")]).await
     }
 
     /// 发权限请求并等答复；取消时返回 `Stop`。
@@ -426,11 +470,14 @@ async fn run_turn(
 ) {
     let prompt = input.content;
     let eff = shared.effective.lock().expect("effective lock").clone();
-    let file = file_checkpoint(&shared.cwd).ok();
-    let lower = prompt.to_lowercase();
-    let mut turn =
-        Turn { shared: shared.clone(), tx: tx.clone(), token, turn_id, slow: lower.contains("slow"), out_chars: 0 };
-    let reason = match script(&mut turn, &eff, &prompt, &lower, &files).await {
+    let file = shared.workspace.is_none().then(|| file_checkpoint(&shared.cwd).ok()).flatten();
+    let mut turn = Turn { shared: shared.clone(), tx: tx.clone(), token, turn_id, slow: false, out_chars: 0 };
+    let result = if shared.workspace.is_some() {
+        workspace_script(&mut turn, &eff, &prompt).await
+    } else {
+        script(&mut turn, &eff, &prompt, &prompt.to_lowercase(), &files).await
+    };
+    let reason = match result {
         Ok(r) => r,
         Err(Stop::Cancelled) => TurnDoneReason::Cancelled,
     };
@@ -464,6 +511,36 @@ async fn run_turn(
     let _ = tx.send(AgentEvent::Event(Event::TurnDone { turn_id, reason, usage: Some(usage) })).await;
 }
 
+/// 按消息里的顺序交替运行普通脚本和显式工作区调用。JSON 参数不参与普通关键词匹配。
+async fn workspace_script(t: &mut Turn, eff: &Effective, prompt: &str) -> std::result::Result<TurnDoneReason, Stop> {
+    let mut plain = String::new();
+    let mut reason = TurnDoneReason::Completed;
+    for line in prompt.split_inclusive('\n') {
+        let call = line.trim().strip_prefix("ws ").and_then(|rest| {
+            let (tool, input) = rest.split_once(' ')?;
+            let input = serde_json::from_str(input).ok()?;
+            Some((tool, input))
+        });
+        if let Some((tool, input)) = call {
+            if !plain.is_empty() {
+                if script(t, eff, &plain, &plain.to_lowercase(), &[]).await? == TurnDoneReason::Error {
+                    reason = TurnDoneReason::Error;
+                }
+                plain.clear();
+            }
+            t.workspace_call(tool, input).await?;
+        } else {
+            plain.push_str(line);
+        }
+    }
+    if (!plain.is_empty() || prompt.is_empty())
+        && script(t, eff, &plain, &plain.to_lowercase(), &[]).await? == TurnDoneReason::Error
+    {
+        reason = TurnDoneReason::Error;
+    }
+    Ok(reason)
+}
+
 async fn script(
     t: &mut Turn,
     eff: &Effective,
@@ -471,6 +548,7 @@ async fn script(
     lower: &str,
     files: &[(AttachmentRef, PathBuf)],
 ) -> std::result::Result<TurnDoneReason, Stop> {
+    t.slow = lower.contains("slow");
     if eff.thinking.is_some() {
         t.emit(Event::ThinkingDelta { text: "Considering the request. ".into() }).await?;
         t.emit(Event::ThinkingDelta { text: "Planning the answer. ".into() }).await?;
@@ -507,19 +585,32 @@ async fn script(
     }
 
     let wants_permission = lower.contains("permission") || (eff.mode == MODE_ASK && lower.contains("run"));
-    if wants_permission {
+    if t.shared.workspace.is_some() {
+        if wants_permission || (eff.mode == MODE_YOLO && lower.contains("run")) {
+            t.workspace_call("Shell", json!({"command": "echo hi"})).await?;
+        }
+    } else if wants_permission {
         tool_branch(t).await?;
     } else if eff.mode == MODE_YOLO && lower.contains("run") {
         run_tool(t).await?;
     }
 
     if lower.contains("big") {
-        big_output(t).await?;
+        if t.shared.workspace.is_some() {
+            t.workspace_call("Shell", json!({"command": "cat big.log"})).await?;
+        } else {
+            big_output(t).await?;
+        }
     }
 
     // 不受 mode 影响、自己不发权限请求（要先走审批就同时带 `permission`，那条请求只管 Bash，答复不影响这里）
     if lower.contains("write") {
-        write_file(t).await?;
+        if t.shared.workspace.is_some() {
+            let content = format!("{}\n", write_line(t.turn_id));
+            t.workspace_call("Write", json!({"file_path": WRITE_FILE_NAME, "content": content})).await?;
+        } else {
+            write_file(t).await?;
+        }
     }
 
     if lower.contains("tasks") {

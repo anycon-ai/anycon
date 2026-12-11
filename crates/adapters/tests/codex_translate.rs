@@ -1469,7 +1469,11 @@ fn elicitations(name: &str) -> Vec<(i64, Vec<Out>)> {
 }
 
 fn decide(option: Option<&str>, answers: Value) -> PermissionDecision {
-    PermissionDecision { option_id: option.map(str::to_string), answers: answers.as_object().cloned(), message: None }
+    PermissionDecision {
+        option_id: option.map(str::to_string),
+        answers: answers.as_object().cloned(),
+        ..Default::default()
+    }
 }
 
 fn the_permission(outs: &[Out]) -> (PendingPermission, NativePending) {

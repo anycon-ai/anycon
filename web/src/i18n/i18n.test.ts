@@ -4,8 +4,11 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { FLOW_REASONS } from '@/features/todos/flowReasons'
 import { EXPLAINED_ERROR_CODES } from '@/features/session/errors'
+import { parseSecurityEvent } from '@/features/sync/securityEvent'
 import type { AgentStatus, DiffFileStatus, EnrollMethod, ErrorCode, EnrollResult, GitAction, LinkBlock, NodeLogLevel, NotifyCategory, PullRequestState, SecurityEventKind, SessionStatus, SyncOutcome, TurnDoneReason, WorktreeState } from '@/protocol'
 import type { PushErrorCode } from '@/features/push/actions'
+import { MIRROR_AGENT_ISSUES, MIRROR_MODES } from '@/features/mirror/agent'
+import { MIRROR_LINK_ERRORS, type MirrorCandidateBlock } from '@/features/mirror/links'
 import { NOTICE_EXTRA_KEYS, NOTICE_TEXT_KEYS } from '@/features/session/notice'
 import type { SubagentActivity } from '@/features/session/subagents'
 import type { AgentDisplayState, TaskDisplayStatus } from '@/features/session/tasks'
@@ -69,6 +72,12 @@ describe('i18n', () => {
     expect(flat(zh as Json).filter((v) => v.trim() === '')).toEqual([])
   })
 
+  it('registers separate localized notices for an offline and an unavailable agent', () => {
+    expect(NOTICE_TEXT_KEYS.agent_disconnected).toBe('notice.agentDisconnected')
+    expect(NOTICE_TEXT_KEYS.agent_unavailable).toBe('notice.agentUnavailable')
+    for (const { notice } of [en, zh]) expect(notice.agentUnavailable).not.toBe(notice.agentDisconnected)
+  })
+
   // 动态拼出来的 key：用 Record<联合类型, true> 让编译器保证枚举完整
   it('covers every value of the enums used to build dynamic keys', () => {
     const agentStatus: Record<AgentStatus, true> = { ready: true, loading: true, disabled: true, not_installed: true, not_authenticated: true, unsupported_version: true, error: true }
@@ -127,7 +136,14 @@ describe('i18n', () => {
       twin_unlinked: 'twinUnlinked',
       direct_enabled: 'directEnabled',
       direct_disabled: 'directDisabled',
+      mirror_source_linked: 'mirrorSourceLinked',
+      mirror_source_unlinked: 'mirrorSourceUnlinked',
+      mirror_target_linked: 'mirrorTargetLinked',
+      mirror_target_unlinked: 'mirrorTargetUnlinked',
       unknown: 'unknownEvent',
+    }
+    for (const kind of Object.keys(securityKeys).filter((kind) => kind !== 'unknown')) {
+      expect(parseSecurityEvent({ kind, ts_ms: 1 })?.kind).toBe(kind)
     }
     const enrollResult: Record<EnrollResult, true> = { approved: true, denied: true, completed: true, failed: true, expired: true }
     const passwordState: Record<'unset' | 'enabled' | 'disabled' | 'locked', true> = { unset: true, enabled: true, disabled: true, locked: true }
@@ -155,7 +171,12 @@ describe('i18n', () => {
       login_ok: true, login_fail: true, accounts_created: true, ws_auth_fail: true, rate_limited: true, quota_rejected: true, envelopes_forwarded: true, envelopes_undelivered: true,
       emails_sent: true, emails_failed: true, pushes_sent: true, pushes_failed: true,
     }
+    const mirrorBlocks: Record<MirrorCandidateBlock, true> = { linked: true, offline: true, unsupported: true, sourceOff: true }
     const want: string[] = [
+      ...Object.keys(mirrorBlocks).map((k) => `mirror.blocked.${k}`),
+      ...Object.values(MIRROR_AGENT_ISSUES),
+      ...Object.values(MIRROR_MODES).flat(),
+      ...Object.values(MIRROR_LINK_ERRORS),
       ...limitKeys.map((k) => `nodeSettings.limits.keys.${k}.label`),
       ...new Set(limitKeys.map((k) => `nodeSettings.limits.sections.${k.split('.')[0]}`)),
       ...Object.entries(limitEnums).flatMap(([k, vs]) => vs.map((v) => `nodeSettings.limits.options.${k}.${v}`)),

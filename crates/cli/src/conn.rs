@@ -68,9 +68,7 @@ impl Conn {
 
     /// 发请求并等响应，最多等 `timeout`。
     pub async fn call_timeout(&self, method: &str, params: impl Serialize, timeout: Duration) -> Result<Value> {
-        let (reply, rx) = oneshot::channel();
-        let params = serde_json::to_value(params)?;
-        self.tx.send(Req { method: method.to_string(), params, reply }).map_err(|_| self.lost())?;
+        let rx = self.send_request(method, serde_json::to_value(params)?)?;
         match tokio::time::timeout(timeout, rx).await {
             Err(_) => Err(CliError::new(
                 EXIT_OFFLINE,
@@ -82,6 +80,21 @@ impl Conn {
             Ok(Ok(Err(e))) => Err(e.into()),
             Ok(Err(_)) => Err(self.lost()),
         }
+    }
+
+    pub(crate) async fn call_unbounded(&self, method: &str, params: impl Serialize) -> Result<Value> {
+        let rx = self.send_request(method, serde_json::to_value(params)?)?;
+        rx.await.map_err(|_| self.lost())?.map_err(Into::into)
+    }
+
+    pub(crate) fn send_request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<oneshot::Receiver<std::result::Result<Value, RpcError>>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Req { method: method.to_string(), params, reply }).map_err(|_| self.lost())?;
+        Ok(rx)
     }
 
     pub async fn call_raw(&self, method: &str, params: impl Serialize) -> Result<Value> {
@@ -152,12 +165,20 @@ pub async fn connect_local(home: &Path) -> Result<Conn> {
             )));
         }
     };
+    Ok(local_connection(stream))
+}
+
+pub(crate) async fn connect_socket(path: &Path) -> std::io::Result<Conn> {
+    Ok(local_connection(anycon_daemon::local::connect(path).await?))
+}
+
+fn local_connection(stream: ClientStream) -> Conn {
     let (r, mut w) = tokio::io::split(stream);
     let (req_tx, mut req_rx) = mpsc::unbounded_channel::<Req>();
     let (note_tx, note_rx) = mpsc::unbounded_channel::<RpcNotification>();
     let (line_tx, mut line_rx) = mpsc::unbounded_channel::<Option<RpcMessage>>();
     let closed: ClosedReason = Arc::new(Mutex::new(None));
-    tokio::spawn(read_task(r, line_tx));
+    let read = tokio::spawn(read_task(r, line_tx));
     let closed_w = closed.clone();
     tokio::spawn(async move {
         let mut pending: HashMap<u64, oneshot::Sender<std::result::Result<Value, RpcError>>> = HashMap::new();
@@ -192,9 +213,10 @@ pub async fn connect_local(home: &Path) -> Result<Conn> {
         };
         // 连接结束：未完成的请求以「连接丢失」收场（reply 被 drop，调用方得到带原因的 offline 错误）
         *closed_w.lock().unwrap() = Some(format!("the connection to the daemon was lost ({reason})"));
+        read.abort();
         drop(pending);
     });
-    Ok(Conn::from_parts(req_tx, note_rx, true, None, closed))
+    Conn::from_parts(req_tx, note_rx, true, None, closed)
 }
 
 #[cfg(test)]

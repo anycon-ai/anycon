@@ -1,10 +1,11 @@
 //! 一个 ACP agent 的进程和上面的会话（docs/spec/daemon.md § 7.3）。
 //!
-//! **一个 agent 一个进程，服务它的所有会话**：[`Pool`] 管这个进程，每个 daemon 会话经 [`Connection::open_session`]
+//! **普通会话一个 agent 一个进程**：[`Pool`] 管这个进程，每个 daemon 会话经 [`Connection::open_session`]
 //! 拿到一个 [`Session`]，`AcpHandle` 是它的一个视图。进程按「挂着的句柄数」计数：最后一个句柄 `shutdown` 时才关进程
 //! （关 stdin → 等 → SIGINT → 宽限期 → SIGKILL，整个进程组），所以 daemon 的 `idle_timeout` 回收一个会话只是让它脱离，
 //! 其它会话照常跑；该 agent 的会话都回收完了，进程才退出。agent 声明了 `session/resume` 或 `session/load` 时 daemon 才会回收
 //! （`capabilities.resume`）；两者都没有的 agent，daemon 不回收会话，进程就一直活到会话被删除 / 归档。
+//! 镜像运行各自使用独立的进程和运行目录。
 //!
 //! 一个 reader 任务读 stdout，按行分类：响应交给 [`Rpc`]；`session/update` 按 `sessionId` 交给会话（选项状态更新、
 //! 重放期间吞掉、翻译成事件）；agent 发来的请求（权限、elicitation）交给会话，**不认识的一律答 `-32601`**（我们没有声明
@@ -31,6 +32,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::codex::rpc::{classify_oversize, OversizeKind};
+use crate::common::workspace::PromptFile;
 use crate::common::{ExitInfo, JsonlChild, LineEvent, ShutdownTimings, SpawnSpec, DEFAULT_MAX_LINE_BYTES};
 
 use super::options::ConfigState;
@@ -39,6 +41,7 @@ use super::profile::{Profile, ANTIGRAVITY_LOGIN};
 use super::rpc::{classify, Incoming, Rpc, RpcError, RpcFailure, AUTH_REQUIRED, METHOD_NOT_FOUND, RESOURCE_NOT_FOUND};
 use super::translate::{Out, PromptOutcome, Translator};
 use super::wire::{AgentCaps, InitializeResult};
+use super::workspace::{self, Mirror};
 
 /// 各种等待时间。生产用默认值；测试里缩短。
 #[derive(Debug, Clone, Copy)]
@@ -80,6 +83,8 @@ pub struct LaunchSpec {
     pub args: Vec<String>,
     /// 子进程的完整环境（daemon 环境 + `agents.env` + `agents.<id>.env`）。ACP 的进程按 agent 共享，所以没有会话级的环境。
     pub env: Arc<HashMap<String, String>>,
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) mirrored: Option<Mirror>,
 }
 
 impl LaunchSpec {
@@ -167,11 +172,12 @@ impl Pool {
 
     /// 拿到能服务 `spec` 的进程（没有就起一个），并把调用方算作一个挂着的句柄。**出错 / 不再需要时必须 [`Pool::release`]。**
     /// 当前进程已经死了，或者启动方式变了（命令 / 环境改了）：另起一个；旧的在它的句柄都走完后退出。
-    pub async fn acquire(
+    pub(super) async fn acquire(
         &self,
         spec: &LaunchSpec,
         label: &str,
         timings: &Timings,
+        prompt: Option<PromptFile>,
     ) -> Result<Arc<Connection>, AdapterError> {
         let _start = self.start_lock.lock().await;
         let fingerprint = spec.fingerprint();
@@ -182,7 +188,7 @@ impl Pool {
                 return Ok(c.clone());
             }
         }
-        let conn = Connection::start(spec, label, fingerprint, timings).await?;
+        let conn = Connection::start(spec, label, fingerprint, timings, prompt).await?;
         let mut cur = self.current.lock().expect("pool lock");
         conn.attached.fetch_add(1, Ordering::SeqCst);
         *cur = Some(conn.clone());
@@ -217,6 +223,7 @@ impl Pool {
             conn.state.shutting_down.store(true, Ordering::SeqCst);
             conn.child.close_stdin();
             conn.child.kill();
+            conn.state.clear_prompt();
         }
     }
 }
@@ -232,6 +239,13 @@ pub struct ConnState {
     shutting_down: AtomicBool,
     /// 读任务发现的、必须结束这个进程的协议错误（比如待答复的请求超长）。
     fatal: Mutex<Option<String>>,
+    prompt: Mutex<Option<PromptFile>>,
+}
+
+impl ConnState {
+    fn clear_prompt(&self) {
+        self.prompt.lock().expect("prompt lock").take();
+    }
 }
 
 pub struct Connection {
@@ -241,7 +255,9 @@ pub struct Connection {
     pub init: InitializeResult,
     pub label: String,
     pub(crate) profile: Profile,
+    pub(crate) mirrored: Option<Mirror>,
     fingerprint: String,
+    pub(super) mirror_launch: Option<LaunchSpec>,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     state: Arc<ConnState>,
     /// 挂着的句柄数（含正在 `open_session` 的）。
@@ -259,29 +275,54 @@ pub enum Opened {
     ContextReset(String),
 }
 
+// initialize 等待被取消时读任务仍持有 child，主动结束这代镜像进程。
+struct MirrorStartup<'a>(Option<&'a JsonlChild>);
+
+impl Drop for MirrorStartup<'_> {
+    fn drop(&mut self) {
+        if let Some(child) = self.0 {
+            child.kill();
+        }
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.mirrored.is_some() {
+            if !self.is_dead() {
+                self.child.kill();
+            }
+            self.state.clear_prompt();
+        }
+    }
+}
+
 impl Connection {
-    /// 拉起进程并 `initialize`。进程的 cwd 是中性目录（会话的目录在 `session/new` 里给，规格要求 agent 按它而不是进程 cwd）。
-    pub async fn start(
+    /// 拉起进程并 `initialize`。普通会话的进程用中性目录，镜像进程用该运行的目录。
+    pub(super) async fn start(
         spec: &LaunchSpec,
         label: &str,
         fingerprint: String,
         timings: &Timings,
+        prompt: Option<PromptFile>,
     ) -> Result<Arc<Self>, AdapterError> {
         let sp = SpawnSpec {
             program: spec.program.clone(),
             args: spec.args.clone(),
-            cwd: crate::common::neutral_cwd(),
+            cwd: spec.cwd.clone().unwrap_or_else(crate::common::neutral_cwd),
             env: (*spec.env).clone(),
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
         };
         let (child, lines) = JsonlChild::spawn_events(&sp).map_err(|e| map_spawn_error(&spec.program, e))?;
         let child = Arc::new(child);
+        let mut startup = MirrorStartup(spec.mirrored.map(|_| child.as_ref()));
         let rpc = Arc::new(Rpc::new(child.clone()));
         let sessions: Arc<Mutex<HashMap<String, Arc<Session>>>> = Arc::new(Mutex::new(HashMap::new()));
         let state = Arc::new(ConnState {
             dead: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             fatal: Mutex::new(None),
+            prompt: Mutex::new(None),
         });
         let reader = tokio::spawn(read_loop(
             label.to_string(),
@@ -289,9 +330,17 @@ impl Connection {
             rpc.clone(),
             sessions.clone(),
             state.clone(),
+            spec.mirrored,
             lines,
         ));
-        let init = match rpc.request("initialize", initialize_params(), timings.handshake).await {
+        let mut params = initialize_params();
+        if spec.mirrored.is_some() {
+            let capabilities = params["clientCapabilities"].as_object_mut().expect("client capabilities");
+            for key in ["fs", "terminal", "elicitation"] {
+                capabilities.remove(key);
+            }
+        }
+        let init = match rpc.request("initialize", params, timings.handshake).await {
             Ok(v) => InitializeResult::from_value(&v),
             Err(RpcFailure::Rpc(e)) if e.code == AUTH_REQUIRED && spec.profile == Profile::Antigravity => {
                 child.close_stdin();
@@ -316,13 +365,21 @@ impl Connection {
             }
             None => tracing::warn!(agent = label, "acp: the initialize response has no protocolVersion, assuming 1"),
         }
+        *state.prompt.lock().expect("prompt lock") = prompt;
+        if state.dead.load(Ordering::SeqCst) {
+            state.clear_prompt();
+        }
+        startup.0 = None;
+        drop(startup);
         Ok(Arc::new(Connection {
             child,
             rpc,
             init,
             label: label.to_string(),
             profile: spec.profile,
+            mirrored: spec.mirrored,
             fingerprint,
+            mirror_launch: spec.mirrored.map(|_| spec.clone()),
             sessions,
             state,
             attached: AtomicUsize::new(0),
@@ -372,6 +429,8 @@ impl Connection {
     ) -> Result<(Arc<Session>, Opened), AdapterError> {
         let cwd = req.cwd.to_string_lossy().into_owned();
         let model = req.settings.model.clone();
+        let mcp_servers = req.workspace.as_ref().map_or_else(|| json!([]), |w| workspace::mcp_servers(&w.server));
+        let new_session = |id: &str, fresh| Session::new(id, &cwd, model.clone(), fresh, self, timings.wake_quiet);
         let mut reset: Option<String> = None;
         if let Some(r) = &req.resume {
             let sid = r.agent_session_id.clone();
@@ -384,13 +443,12 @@ impl Connection {
                 return Ok((existing, Opened::Resumed));
             }
             let caps = self.caps();
-            let params = json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] });
-            let result = if caps.can_resume() {
+            let params = json!({ "sessionId": sid, "cwd": cwd, "mcpServers": mcp_servers });
+            let result = if caps.can_resume() && (self.mirrored.is_none() || !caps.load_session) {
                 Some(self.rpc.request("session/resume", params, timings.session).await)
             } else if caps.load_session {
                 // 重放期间的更新一律吞掉：先登记，响应回来才放行
-                let s =
-                    Session::new(&sid, &cwd, model.clone(), false, self.rpc.clone(), self.profile, timings.wake_quiet);
+                let s = new_session(&sid, false);
                 s.replaying.store(true, Ordering::SeqCst);
                 self.sessions.lock().expect("sessions lock").insert(sid.clone(), s.clone());
                 let r = self.rpc.request("session/load", params, timings.session).await;
@@ -409,7 +467,7 @@ impl Connection {
             };
             match result {
                 Some(Ok(v)) => {
-                    let s = Session::new(&sid, &cwd, model, false, self.rpc.clone(), self.profile, timings.wake_quiet);
+                    let s = new_session(&sid, false);
                     s.set_state(ConfigState::from_response(&v));
                     self.sessions.lock().expect("sessions lock").insert(sid, s.clone());
                     return Ok((s, Opened::Resumed));
@@ -427,7 +485,7 @@ impl Connection {
                 }
             }
         }
-        let mut params = json!({ "cwd": cwd, "mcpServers": [] });
+        let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers });
         if let Some(append) = req.settings.system_prompt_append.as_deref() {
             if !self.profile.supports_append(self.caps()) {
                 return Err(AdapterError::InvalidSettings {
@@ -449,7 +507,7 @@ impl Connection {
         let Some(sid) = v.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string) else {
             return Err(AdapterError::Protocol("session/new: the response has no sessionId".into()));
         };
-        let s = Session::new(&sid, &cwd, model, true, self.rpc.clone(), self.profile, timings.wake_quiet);
+        let s = new_session(&sid, true);
         s.set_state(ConfigState::from_response(&v));
         self.sessions.lock().expect("sessions lock").insert(sid, s.clone());
         Ok((s, reset.map(Opened::ContextReset).unwrap_or(Opened::New)))
@@ -485,6 +543,7 @@ impl Connection {
         if let Some(r) = reader {
             let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
         }
+        self.state.clear_prompt();
     }
 
     /// 探测用：不登记会话地发一个请求。
@@ -579,6 +638,7 @@ pub struct Session {
     rpc: Arc<Rpc>,
     pub translator: Mutex<Translator>,
     profile: Profile,
+    mirrored: Option<Mirror>,
     flow: Mutex<Flow>,
     pub state: Mutex<ConfigState>,
     events: Mutex<Option<mpsc::UnboundedSender<AgentEvent>>>,
@@ -598,17 +658,19 @@ impl Session {
         cwd: &str,
         model: Option<String>,
         fresh: bool,
-        rpc: Arc<Rpc>,
-        profile: Profile,
+        conn: &Connection,
         wake_quiet: Duration,
     ) -> Arc<Self> {
         let (busy, _) = watch::channel(false);
         Arc::new(Session {
             id: id.to_string(),
             cwd: cwd.to_string(),
-            rpc,
-            translator: Mutex::new(Translator::new(cwd.to_string(), model, fresh).with_profile(profile)),
-            profile,
+            rpc: conn.rpc.clone(),
+            translator: Mutex::new(
+                Translator::new(cwd.to_string(), model, fresh).with_profile(conn.profile).with_mirror(conn.mirrored),
+            ),
+            profile: conn.profile,
+            mirrored: conn.mirrored,
             flow: Mutex::new(Flow::default()),
             state: Mutex::new(ConfigState::default()),
             events: Mutex::new(None),
@@ -621,10 +683,20 @@ impl Session {
     }
 
     fn set_state(&self, state: ConfigState) {
-        let model = state.current_model();
-        *self.state.lock().expect("state lock") = state;
-        if let Some(m) = model {
-            self.translator.lock().expect("translator lock").set_model(Some(m));
+        self.update_config_state(|current| *current = state);
+    }
+
+    pub(super) fn update_config_state(&self, update: impl FnOnce(&mut ConfigState)) {
+        let model = {
+            let mut state = self.state.lock().expect("state lock");
+            update(&mut state);
+            if self.mirrored.is_some() {
+                state.keep_model_and_thinking();
+            }
+            state.current_model()
+        };
+        if let Some(model) = model {
+            self.translator.lock().expect("translator lock").set_model(Some(model));
         }
     }
 
@@ -702,17 +774,10 @@ impl Session {
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("config_option_update") => {
                 if let Some(opts) = update.get("configOptions") {
-                    let model = {
-                        let mut st = self.state.lock().expect("state lock");
-                        st.replace_options(opts);
-                        st.current_model()
-                    };
-                    if let Some(m) = model {
-                        self.translator.lock().expect("translator lock").set_model(Some(m));
-                    }
+                    self.update_config_state(|state| state.replace_options(opts));
                 }
             }
-            Some("current_mode_update") => {
+            Some("current_mode_update") if self.mirrored.is_none() => {
                 if let Some(id) = update.get("currentModeId").and_then(Value::as_str) {
                     self.state.lock().expect("state lock").set_current_mode(id);
                 }
@@ -737,6 +802,10 @@ impl Session {
     }
 
     fn on_request(self: &Arc<Self>, id: Value, method: &str, params: &Value) {
+        if self.mirrored.is_some() {
+            self.rpc.reply(&id, workspace::reject_request(method, params));
+            return;
+        }
         if self.replaying.load(Ordering::SeqCst) {
             let result = if method == permissions::M_ELICITATION {
                 json!({ "action": "cancel" })
@@ -1062,13 +1131,22 @@ fn on_notification(sessions: &Mutex<HashMap<String, Arc<Session>>>, method: &str
     }
 }
 
-fn on_request(rpc: &Rpc, sessions: &Mutex<HashMap<String, Arc<Session>>>, id: Value, method: &str, params: &Value) {
+fn on_request(
+    rpc: &Rpc,
+    sessions: &Mutex<HashMap<String, Arc<Session>>>,
+    mirrored: Option<Mirror>,
+    id: Value,
+    method: &str,
+    params: &Value,
+) {
     match method {
         permissions::M_REQUEST_PERMISSION | permissions::M_ELICITATION => match session_of(sessions, params) {
             Some(s) => s.on_request(id, method, params),
             None => {
                 // 不认识的会话 / 请求级的 elicitation（不属于任何会话）：没人能答复
-                let result = if method == permissions::M_ELICITATION {
+                let result = if mirrored.is_some() {
+                    workspace::reject_request(method, params)
+                } else if method == permissions::M_ELICITATION {
                     json!({ "action": "decline" })
                 } else {
                     json!({ "outcome": { "outcome": "cancelled" } })
@@ -1090,6 +1168,7 @@ async fn read_loop(
     rpc: Arc<Rpc>,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     state: Arc<ConnState>,
+    mirrored: Option<Mirror>,
     mut lines: mpsc::Receiver<LineEvent>,
 ) {
     while let Some(ev) = lines.recv().await {
@@ -1123,7 +1202,9 @@ async fn read_loop(
         match classify(&line) {
             Some(Incoming::Response { id, result }) => rpc.resolve(id, result),
             Some(Incoming::Notification { method, params }) => on_notification(&sessions, &method, &params),
-            Some(Incoming::Request { id, method, params }) => on_request(&rpc, &sessions, id, &method, &params),
+            Some(Incoming::Request { id, method, params }) => {
+                on_request(&rpc, &sessions, mirrored, id, &method, &params)
+            }
             None => {
                 if !line.trim().is_empty() {
                     tracing::debug!(len = line.len(), "acp: ignoring a non-JSON line on stdout");
@@ -1134,6 +1215,7 @@ async fn read_loop(
 
     // stdout 关闭：等进程真正退出；等待请求的人立刻得到 Closed。
     state.dead.store(true, Ordering::SeqCst);
+    state.clear_prompt();
     rpc.close();
     let exit = match child.wait_exit(Duration::from_secs(5)).await {
         Some(i) => i,

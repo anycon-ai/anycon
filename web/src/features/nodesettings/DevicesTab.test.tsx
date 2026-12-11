@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
+import { mirroredAgent } from '@/test/fakeMirrorDaemon'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
 import { useEnroll } from '@/stores/enroll'
@@ -238,6 +239,12 @@ describe('DevicesTab — twin devices', () => {
     await screen.findByText('alpha’s twin')
     expect(screen.getAllByTestId('device-twin-scope')).toHaveLength(1)
     expect(screen.getByText('twin')).toBeInTheDocument()
+  })
+  it('explains why Twin cannot use a mirror agent even when the agent is offline', async () => {
+    useNodes.getState().patch(NODE, { agents: [mirroredAgent({ status: 'disabled', issue: { code: 'host_offline', message: 'Source offline' } })] })
+    render(<DevicesTab nodeId={NODE} />)
+    await userEvent.click(await screen.findByTestId('device-twin-scope'))
+    expect(await screen.findByRole('option', { name: /Codex · Builder.*Mirror agents are unavailable for automatic dispatch by Twin/ })).toBeDisabled()
   })
   it('opens the scope of that connection with nothing opened by default, and saves it with the device id as requester', async () => {
     const user = userEvent.setup()

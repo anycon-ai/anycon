@@ -263,6 +263,8 @@ const SPECS: &[Spec] = &[
     Spec { key: "judge.advisor", rule: Rule::JudgeBackend, edit: Edit::Any },
     Spec { key: "twin.enabled", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
     Spec { key: "twin.accept_links", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
+    Spec { key: "mirror.source", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
+    Spec { key: "mirror.target", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
     Spec { key: "judge.daily_calls", rule: Rule::Int { min: 0, max: 1000 }, edit: Edit::Any },
     Spec { key: "notify.turn_finished", rule: Rule::Enum(&["always", "when_unwatched", "never"]), edit: Edit::Any },
     Spec { key: "notify.session_idle_after", rule: Rule::Duration { min: Duration::ZERO, max: WEEK }, edit: Edit::Any },
@@ -658,6 +660,21 @@ mod tests {
     }
 
     #[test]
+    fn remote_config_lists_and_edits_mirror_but_direct_uses_its_own_rpc() {
+        let cfg = Config::default();
+        let visible = items(&cfg, &no_env);
+        for key in ["mirror.source", "mirror.target"] {
+            assert!(visible.iter().any(|item| item.key == key));
+            assert!(plan(&cfg, &[ch(key, json!(false))], &no_env).is_ok());
+        }
+        assert!(visible.iter().all(|item| item.key != "direct.enabled"));
+        let (code, field, reason) = err_of(plan(&cfg, &[ch("direct.enabled", json!(true))], &no_env));
+        assert_eq!(code, ErrorCode::Forbidden);
+        assert_eq!(field.as_deref(), Some("direct.enabled"));
+        assert_eq!(reason.as_deref(), Some("not_editable"));
+    }
+
+    #[test]
     fn judge_options_are_sorted_and_backend_details_are_never_editable() {
         let cfg: Config = serde_json::from_value(json!({"judge":{"backends":{
             "z":{"kind":"agent","agent":"fake"},
@@ -751,6 +768,8 @@ mod tests {
                         | "preview.enabled"
                         | "twin.enabled"
                         | "twin.accept_links"
+                        | "mirror.source"
+                        | "mirror.target"
                 ),
                 "{}",
                 spec.key
@@ -910,6 +929,8 @@ mod tests {
             "preview.enabled",
             "twin.enabled",
             "twin.accept_links",
+            "mirror.source",
+            "mirror.target",
         ] {
             for (old, new, want) in [(true, false, false), (false, true, true)] {
                 cfg.permissions.allow_dangerous_modes = old;
@@ -917,6 +938,7 @@ mod tests {
                 cfg.preview.enabled = old;
                 cfg.twin.enabled = old;
                 cfg.twin.accept_links = old;
+                cfg.mirror = crate::config::MirrorConfig { source: old, target: old };
                 let p = plan(&cfg, &[ch(key, json!(new))], &no_env).unwrap();
                 assert_eq!((p.len(), p[0].old.clone(), p[0].new.clone()), (1, json!(old), json!(new)), "{key}");
                 assert_eq!(p[0].loosens, want, "{key}: {old} -> {new}");

@@ -62,7 +62,7 @@ pub enum Command {
     RenameDevice { device: String, name: String },
     /// Run diagnostic checks one by one
     Doctor,
-    /// Local agents: status, version, models, permission modes
+    /// List local and mirrored agents with their status, models, and permission modes
     Agents(AgentsArgs),
     /// Projects (folders in the workspace)
     Projects(ProjectsArgs),
@@ -135,9 +135,16 @@ pub enum Command {
     /// Manage flow definitions, runs, and gates on a node
     #[command(subcommand)]
     Flow(FlowCmd),
+    /// Connect nodes so a project on one node can use agents on another
+    ///
+    /// A mirror device is the record the node that has the agent keeps for the node that has the project.
+    #[command(subcommand)]
+    Mirror(MirrorCmd),
     /// Run an MCP server on stdio so other agents can look at and drive this node's sessions through MCP tools
     /// (use `anycon mcp` as the server command in an MCP client's config)
     Mcp(McpArgs),
+    #[command(hide = true)]
+    WorkspaceMcp,
     /// Show the local audit log
     Audit(AuditArgs),
     /// Read and write config.toml
@@ -487,11 +494,14 @@ pub struct RuleLsArgs {
 pub struct TodoRunArgs {
     /// To-do id (a prefix is enough)
     pub id: String,
-    /// Agent id (as listed by `anycon agents`); defaults to the only ready agent
+    /// Agent ID from `anycon agents` (defaults to the only ready agent)
+    ///
+    /// For a mirrored agent, use <agent>@<node ID>, <agent>@<unique node name>, or <agent>@<unique node ID prefix>.
     #[arg(long)]
     pub agent: Option<String>,
     #[arg(long)]
     pub model: Option<String>,
+    /// Permission mode from the selected agent's list in `anycon agents` (defaults to that agent's default mode)
     #[arg(long)]
     pub mode: Option<String>,
     /// Project name; defaults to the item's project. When it differs from the item's, the item is moved to it
@@ -832,13 +842,16 @@ pub struct NewArgs {
     /// Project name; omit it for a scratch session
     #[arg(long)]
     pub project: Option<String>,
-    /// Agent id (as listed by `anycon agents`); defaults to the only ready agent
+    /// Agent ID from `anycon agents` (defaults to the only ready agent)
+    ///
+    /// For a mirrored agent, use <agent>@<node ID>, <agent>@<unique node name>, or <agent>@<unique node ID prefix>.
     #[arg(long)]
     pub agent: Option<String>,
     #[arg(long)]
     pub model: Option<String>,
     #[arg(long)]
     pub thinking: Option<String>,
+    /// Permission mode from the selected agent's list in `anycon agents` (defaults to that agent's default mode)
     #[arg(long)]
     pub mode: Option<String>,
     /// Agent-specific option as key=value (the value is parsed as JSON, or taken as a string if that fails)
@@ -1552,6 +1565,73 @@ pub enum TwinCmd {
         #[arg(value_name = "NODE")]
         target: String,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MirrorCmd {
+    /// Create a one-time code on the node that has the agent (valid for 10 minutes)
+    LinkCode,
+    /// Show what the node that has the agent shares with a mirror device, including today's usage
+    Scope {
+        /// Mirror device ID, unique ID prefix, or unique name. Optional when there is just one mirror device.
+        #[arg(long, value_name = "DEVICE")]
+        requester: Option<String>,
+    },
+    /// Change what the node that has the agent shares with a mirror device
+    ///
+    /// A new mirror device starts with no agents shared. Use --agent to grant access. Fields you omit stay unchanged.
+    SetScope(MirrorSetScopeArgs),
+    /// List mirror devices and their access on the node that has the agent
+    Devices,
+    /// Use a one-time code to connect from the node that has the project
+    ///
+    /// Run this command in a terminal on the node that has the project.
+    Link {
+        /// One-time code printed by `anycon mirror link-code` on the node that has the agent
+        code: String,
+        /// Full ID of the node that has the agent
+        #[arg(long, value_name = "NODE_ID")]
+        peer: String,
+    },
+    /// List connections and mirrored agent IDs on the node that has the project
+    Links,
+    /// Forget a connection on the node that has the project
+    Unlink {
+        /// Linked node ID, unique ID prefix, or unique name
+        #[arg(value_name = "NODE")]
+        target: String,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct MirrorSetScopeArgs {
+    /// Mirror device ID, unique ID prefix, or unique name (see `anycon mirror devices`)
+    #[arg(long, value_name = "DEVICE")]
+    pub requester: String,
+    /// Replace the shared agent list with these agent IDs (repeatable)
+    #[arg(long, value_name = "ID", conflicts_with = "no_agents")]
+    pub agent: Vec<String>,
+    /// Clear the shared agent list
+    #[arg(long)]
+    pub no_agents: bool,
+    /// Replace the allowed model list with these model IDs (repeatable)
+    #[arg(long, value_name = "ID", conflicts_with = "all_models")]
+    pub model: Vec<String>,
+    /// Allow all models of the shared agents
+    #[arg(long)]
+    pub all_models: bool,
+    /// Maximum number of sessions this device can run at the same time
+    #[arg(long, value_name = "N")]
+    pub max_runs: Option<u32>,
+    /// Maximum number of messages this device can send per day
+    #[arg(long, value_name = "N")]
+    pub daily_turns: Option<u32>,
+    /// Pause this mirror device's access
+    #[arg(long, conflicts_with = "resume")]
+    pub pause: bool,
+    /// Resume this mirror device's access
+    #[arg(long)]
+    pub resume: bool,
 }
 
 #[derive(Args, Debug)]

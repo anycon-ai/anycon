@@ -9,7 +9,7 @@ Modes
 The app-server answers `initialize`, `model/list`, `config/read`, `thread/start`, `thread/resume`, `turn/start`,
 `turn/steer`, `turn/interrupt` and `thread/inject_items` the way a real 0.157.1 server does (the shapes come from
 recordings, see tests/fixtures/codex). `turn/start` replays the next "turn" of a fixture: the lines up to and including
-the next `turn/completed` notification of the main thread (one for a `FIXTURE_CHILD*` thread, a sub-agent, does not end it). A line `{"_hold": true}` keeps the turn open until the client interrupts it. A server request line with `"_nowait": true` is sent without waiting for the answer (Codex resolving a request on its own, followed by a `serverRequest/resolved` line). A line with an `id` and a `method` is a server request: the fake sends it with a
+the next `turn/completed` notification of the main thread (one for a `FIXTURE_CHILD*` thread, a sub-agent, does not end it). A line `{"_workspace_read": true}` calls the configured workspace MCP. A line `{"_hold": true}` keeps the turn open until the client interrupts it. A server request line with `"_nowait": true` is sent without waiting for the answer (Codex resolving a request on its own, followed by a `serverRequest/resolved` line). A line with an `id` and a `method` is a server request: the fake sends it with a
 fresh id and waits for the client's answer before going on. `FIXTURE_THREAD` / `FIXTURE_TURN[_n]` in the fixture are
 replaced by the real thread / turn id.
 
@@ -100,8 +100,14 @@ if stubborn:
 else:
     signal.signal(signal.SIGINT, lambda *_: os._exit(0))
 
+logged_env = ("CODEX_HOME", "ANYCON_TEST_VAR", "HOME", "HTTPS_PROXY", "SSL_CERT_FILE", "OPENAI_API_KEY",
+              "AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_TEST_EXTRA", "CODEX_SQLITE_HOME", "CODEX_ROLLOUT_TRACE_ROOT",
+              "CODEX_PLUGIN_METRICS_OUTPUT", "CODEX_TUI_SESSION_LOG_PATH", "CODEX_MANAGED_PACKAGE_ROOT",
+              "CODEX_APP_SERVER_TEST_USER_CONFIG_FILE")
+if env.get("FAKE_CODEX_LOG_WORKSPACE_ENV") == "1":
+    logged_env += ("ANYCON_WORKSPACE_TOKEN", "ANYCON_WORKSPACE_SOCKET")
 log({"kind": "argv", "args": args, "cwd": os.getcwd(), "pid": os.getpid(),
-     "env": {k: env.get(k) for k in ("CODEX_HOME", "ANYCON_TEST_VAR", "HOME") if k in env}})
+     "env": {k: env[k] for k in logged_env if k in env}})
 
 if env.get("FAKE_CODEX_INIT") == "fail":
     sys.stderr.write("fatal: cannot open the state database\n")
@@ -202,7 +208,11 @@ def handle_request(msg):
     if method == "initialize":
         if env.get("FAKE_CODEX_INIT") == "hang":
             return
-        ok(rid, fixture("initialize_response.json"))
+        init = fixture("initialize_response.json")
+        version = env.get("FAKE_CODEX_APP_SERVER_VERSION") or env.get("FAKE_CODEX_VERSION_TEXT", "").removeprefix("codex-cli ")
+        if version:
+            init["userAgent"] = init["userAgent"].replace("anycon/0.157.1", f"anycon/{version}")
+        ok(rid, init)
     elif method == "model/list":
         mode = env.get("FAKE_CODEX_MODEL_LIST")
         if mode == "hang":
@@ -222,7 +232,39 @@ def handle_request(msg):
     elif method == "config/read":
         if env.get("FAKE_CODEX_CONFIG_ERROR") == "1":
             return err(rid, "config unavailable", -32603)
+        if params.get("cwd"):
+            import tomllib
+
+            mismatch = env.get("FAKE_CODEX_MIRROR_CONFIG")
+            if mismatch == "unsupported":
+                return err(rid, "method not found", -32601)
+            if mismatch == "shape":
+                return ok(rid, {"config": []})
+            with open(os.path.join(env["CODEX_HOME"], "config.toml"), "rb") as config:
+                settings = tomllib.load(config)
+            settings["mcp_servers"]["workspace"]["enabled"] = True
+            if mismatch == "shell":
+                settings["features"]["shell_tool"] = True
+            elif mismatch == "extra_mcp":
+                settings["mcp_servers"]["other"] = {"command": "other", "enabled": True}
+            elif mismatch == "project_root":
+                settings["project_root_markers"] = [".git"]
+            elif mismatch == "project_docs":
+                settings["project_doc_max_bytes"] = 32768
+            elif mismatch == "skills":
+                settings["skills"]["include_instructions"] = True
+            return ok(rid, {"config": settings, "origins": {}})
         ok(rid, fixture(env.get("FAKE_CODEX_CONFIG", "config_read_empty.json")))
+    elif method == "experimentalFeature/list":
+        features = {"shell_tool": False, "apps": False, "image_generation": False, "plugins": False,
+                    "skill_search": False, "skill_catalog_deltas": False}
+        if env.get("FAKE_CODEX_MIRROR_CONFIG") == "unknown_feature":
+            del features["shell_tool"]
+        ok(rid, {"data": [
+            {"name": name, "enabled": enabled,
+             "stage": "underDevelopment" if name == "skill_catalog_deltas" else "stable"}
+            for name, enabled in features.items()
+        ], "nextCursor": None})
     elif method == "account/read":
         mode = env.get("FAKE_CODEX_ACCOUNT") or {"in": "chatgpt", "apikey": "apikey", "out": "out"}.get(env.get("FAKE_CODEX_AUTH", "in"), "chatgpt")
         if mode == "hang":
@@ -358,6 +400,49 @@ def finish_interrupted(thread_id, turn_id):
     emit({"method": "turn/completed", "params": {"threadId": thread_id, "turn": {"id": turn_id, "items": [], "itemsView": "notLoaded", "status": "interrupted", "error": None, "startedAt": 1791790000, "completedAt": 1791790001, "durationMs": 25}}, "emittedAtMs": now_ms()})
 
 
+def workspace_read(thread_id, turn_id):
+    import subprocess
+    import tomllib
+
+    with open(os.path.join(env["CODEX_HOME"], "config.toml"), "rb") as config:
+        server = tomllib.load(config)["mcp_servers"]["workspace"]
+    params = {"threadId": thread_id, "turnId": turn_id}
+    item = {"type": "mcpToolCall", "id": "exec-workspace-read", "server": "workspace",
+            "tool": "Read", "arguments": {"file_path": "remote.txt"}, "status": "inProgress"}
+    emit({"method": "item/started", "params": {**params, "item": item}})
+    mcp_env = {key: env[key] for key in server["env_vars"]}
+    mcp = subprocess.Popen([server["command"], *server["args"]], env={**mcp_env, "PATH": env["PATH"]},
+                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        def send(method, params, request_id=None):
+            msg = {"jsonrpc": "2.0", "method": method, "params": params}
+            if request_id is not None:
+                msg["id"] = request_id
+            mcp.stdin.write(json.dumps(msg) + "\n")
+            mcp.stdin.flush()
+            if request_id is not None:
+                reply = json.loads(mcp.stdout.readline())
+                assert reply["id"] == request_id, reply
+                return reply["result"]
+
+        send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                            "clientInfo": {"name": "fake-codex", "version": "1"}}, 1)
+        send("notifications/initialized", {})
+        tools = send("tools/list", {}, 2)
+        assert any(tool["name"] == "Read" for tool in tools["tools"]), tools
+        result = send("tools/call", {"name": "Read", "arguments": item["arguments"],
+                                    "_meta": {"callId": item["id"]}}, 3)
+        assert not result["isError"], result
+        emit({"method": "item/completed", "params": {
+            **params, "item": {**item, "status": "completed", "result": result}}})
+        emit({"method": "item/completed", "params": {
+            **params, "item": {"type": "agentMessage", "id": "answer",
+                               "text": result["content"][0]["text"]}}})
+    finally:
+        mcp.kill()
+        mcp.communicate(timeout=5)
+
+
 def run_turn(thread_id, turn_id):
     state["abort"] = False
     if state["chunk_index"] < len(turn_chunks):
@@ -377,6 +462,9 @@ def run_turn(thread_id, turn_id):
         text = line.replace("FIXTURE_THREAD", thread_id)
         text = re.sub(r"FIXTURE_TURN(_\d+)?", turn_id, text)
         obj = json.loads(text)
+        if obj.get("_workspace_read"):
+            workspace_read(thread_id, turn_id)
+            continue
         if obj.get("_hold"):
             # keep the turn open until the client interrupts it
             end = time.time() + 60

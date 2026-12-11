@@ -405,6 +405,52 @@ pub fn unlink_file_at(dir: &File, name: &OsStr) -> io::Result<()> {
     unlinkat(dir, name, 0)
 }
 
+/// 目录 fd 里的一个名字现在是什么（[`entry_kind_at`]，不跟随符号链接）。
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    Missing,
+    /// 普通文件，`mode` 是权限位（含 setuid 等高位）。
+    File {
+        mode: u32,
+    },
+    Dir,
+    Symlink,
+    /// FIFO、设备、socket。
+    Other,
+}
+
+/// `name`（在目录 fd `dir` 里）是什么，不跟随符号链接。
+#[cfg(unix)]
+// `mode_t` 在 macOS 上是 u16、Linux 上是 u32：转换在其中一个平台上是多余的
+#[allow(clippy::unnecessary_cast)]
+pub fn entry_kind_at(dir: &File, name: &OsStr) -> io::Result<EntryKind> {
+    let mode = match mode_at(dir, name) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(EntryKind::Missing),
+        Err(e) => return Err(e),
+    };
+    Ok(match mode & libc::S_IFMT {
+        libc::S_IFREG => EntryKind::File { mode: (mode & 0o7777) as u32 },
+        libc::S_IFDIR => EntryKind::Dir,
+        libc::S_IFLNK => EntryKind::Symlink,
+        _ => EntryKind::Other,
+    })
+}
+
+/// 在目录 fd `dir` 里把 `from` 改名成 `to`（`renameat`）。`to` 已经存在就被原子地换掉；它是符号链接时换掉的是链接本身，
+/// 不会写到链接指向的地方。两个名字都相对同一个 fd，路径上的任何一级之后被换成什么都不影响结果。
+#[cfg(unix)]
+pub fn rename_at(dir: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    let nul = |_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in name");
+    let (from, to) = (CString::new(from.as_bytes()).map_err(nul)?, CString::new(to.as_bytes()).map_err(nul)?);
+    // SAFETY: 两个名字都是以 NUL 结尾的有效 C 字符串；`dir` 持有的 fd 在调用期间有效。
+    if unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// 删掉 `parent` 里名为 `name` 的目录和它里面的一切，全程相对 fd（`openat(O_NOFOLLOW)` / `unlinkat`），不按路径、不跟随符号链接：
 /// 里面的符号链接只删链接本身。`name` 不存在返回 `Ok(false)`；它是符号链接或不是目录 → 错误，什么都不删。
 /// 目录嵌套超过 [`REMOVE_MAX_DEPTH`] 层也报错（agent 能在里面造任意深的树）。

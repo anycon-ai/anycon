@@ -14,6 +14,8 @@ pub enum DeviceKind {
     /// 另一个节点的 Twin（docs/spec/daemon.md § 27.1）：一个节点一个身份，只能经 `node.twin_link_code` 发出的短码配对，
     /// 被使用的节点按设备种类限制它能调的方法和收到的通知（§ 27.3）。
     Twin,
+    /// 项目节点 B 连接源节点 A 时使用的镜像设备身份（docs/spec/daemon.md § 29）。
+    Mirror,
     /// 这个版本不认识的种类（更新的客户端）。hub 在认证时拒绝它（`protocol`），daemon 配对时把它当作 `web` 存（同以前解析失败时的做法）。
     #[serde(other)]
     Unknown,
@@ -279,10 +281,12 @@ mod tests {
     }
 
     #[test]
-    fn twin_is_a_device_kind_and_a_newer_kind_reads_as_unknown() {
-        let v = serde_json::to_value(DeviceKind::Twin).unwrap();
-        assert_eq!(v, serde_json::json!("twin"));
-        assert_eq!(serde_json::from_value::<DeviceKind>(v).unwrap(), DeviceKind::Twin);
+    fn mirror_and_twin_are_device_kinds_and_a_newer_kind_reads_as_unknown() {
+        for (kind, name) in [(DeviceKind::Twin, "twin"), (DeviceKind::Mirror, "mirror")] {
+            let v = serde_json::to_value(kind).unwrap();
+            assert_eq!(v, name);
+            assert_eq!(serde_json::from_value::<DeviceKind>(v).unwrap(), kind);
+        }
         assert_eq!(serde_json::from_value::<DeviceKind>(serde_json::json!("future")).unwrap(), DeviceKind::Unknown);
         // 内层 JSON 和 msgpack 两条线路上都一样
         let info = ClientInfo {

@@ -717,3 +717,22 @@ async fn oneshot_requires_a_verified_version() {
         assert_eq!(info.capabilities.oneshot, supported, "{version}");
     }
 }
+
+#[tokio::test]
+async fn mirror_capability_requires_a_known_supported_version_and_no_command_arguments() {
+    for (version, suffix, mirrorable) in [
+        ("codex-cli 0.170.9", "", false),
+        ("codex-cli 0.171.0", "", true),
+        ("codex-cli 0.171.1", "", true),
+        ("codex-cli 0.172.0", "", false),
+        ("codex-cli 1.171.0", "", false),
+        ("codex-cli 0.171.0", " --profile custom", false),
+        ("codex-cli unknown", "", false),
+    ] {
+        let mut h = CodexHarness::new().var("FAKE_CODEX_VERSION_TEXT", version);
+        h.config.command = Some(format!("{}{}", shell_words::quote(fake_codex().to_str().unwrap()), suffix));
+        let info = probe_with(&h).await;
+        assert_eq!(info.status, AgentStatus::Ready, "{version} {suffix}: {:?}", info.issue);
+        assert_eq!(info.capabilities.mirrorable, mirrorable, "{version} {suffix}");
+    }
+}

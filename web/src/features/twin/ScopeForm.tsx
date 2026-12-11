@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { NodeConfigResult, TwinGetResult, TwinSetParams } from '@/protocol'
+import { agentDisplayLabel, localizeAgentMode } from '@/features/mirror/agent'
 import type { NodeEntry } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 import { Button } from '@/ui/Button'
@@ -42,7 +43,7 @@ export function ScopeForm({ node, value, busy, onSave, formId = `scope-${node.id
     }
   }, [node.id, ready, retry])
   const selected = node.agents.find((a) => a.id === agent)
-  const modes = (selected?.modes ?? []).filter((m) => m.risk !== 'dangerous')
+  const modes = selected ? (selected.modes ?? []).filter((m) => m.risk !== 'dangerous').map((m) => localizeAgentMode(t, selected, m)) : []
   const unattended = modes.find((m) => m.unattended)
   const valid = Number.isInteger(max) && max >= 1 && cap !== null && max <= cap && Number.isInteger(daily) && daily >= 0 && (!mode || modes.some((m) => m.id === mode))
   return (
@@ -85,12 +86,12 @@ export function ScopeForm({ node, value, busy, onSave, formId = `scope-${node.id
           >
             <option value="">{t('twin.default')}</option>
             {node.agents
-              .filter((a) => a.enabled)
-              .map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.label}
-                </option>
-              ))}
+              .filter((a) => a.enabled || a.host)
+              .map((a) => {
+                return <option key={a.id} value={a.id} disabled={!!a.host}>{a.host
+                  ? t('mirror.optionWithReason', { label: agentDisplayLabel(a), reason: t('mirror.twinUnavailable') })
+                  : a.label}</option>
+              })}
           </Select>
         </label>
         {!selected ? <p className="text-xs text-fg-muted">{t('twin.chooseAgent')}</p> : null}

@@ -194,6 +194,15 @@ pub fn clean_text(s: &str, max_chars: usize) -> String {
     t.trim().chars().take(max_chars).collect::<String>().trim().to_string()
 }
 
+/// 普通接入既检查 hello 的提示，也检查最终要落盘的已认证设备种类。
+fn rejected_device_kind(kind: DeviceKind) -> Option<EnrollRejectReason> {
+    match kind {
+        DeviceKind::Twin => Some(EnrollRejectReason::TwinNotAllowed),
+        DeviceKind::Mirror => Some(EnrollRejectReason::MirrorNotAllowed),
+        DeviceKind::Daemon | DeviceKind::Web | DeviceKind::Cli | DeviceKind::Sdk | DeviceKind::Unknown => None,
+    }
+}
+
 fn clean_hint(h: &EnrollHint) -> EnrollHint {
     let name = clean_text(&h.name, HINT_MAX_CHARS);
     let platform = clean_text(&h.platform, HINT_MAX_CHARS);
@@ -879,9 +888,8 @@ impl Enroll {
             Pre::Resend(peer) => return self.send_frame(&peer, &wait_approval_frame()),
             Pre::Go => {}
         }
-        // Twin 设备只能经 `node.twin_link_code` 的短码配对（docs/spec/daemon.md § 27.2）：接入码和节点口令一律不接受
-        if hint.kind == anycon_protocol::DeviceKind::Twin {
-            return self.reject(id, EnrollRejectReason::TwinNotAllowed, None, None, true).await;
+        if let Some(reason) = rejected_device_kind(hint.kind) {
+            return self.reject(id, reason, None, None, true).await;
         }
         let n_nonce = n_nonce.expect("checked above");
         let (first, caller) = {
@@ -1441,6 +1449,9 @@ impl Enroll {
             }
         };
         let (name, dev_kind) = crate::peers::parse_client_info(&payload, &peer);
+        if let Some(reason) = rejected_device_kind(dev_kind) {
+            return self.reject(id, reason, None, None, true).await;
+        }
         let name = clean_text(&name, 100);
         let name = if name.is_empty() { format!("device-{}", peer.chars().take(8).collect::<String>()) } else { name };
         let row = PeerRow {

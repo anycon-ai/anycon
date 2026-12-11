@@ -9,6 +9,8 @@
 
 use anycon_agent_api::AdapterConfig;
 
+use super::workspace::Mirror;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegistryEntry {
     /// `agent.list` 里的 id，也是 `[agents.acp.<id>]` 的键。
@@ -18,6 +20,8 @@ pub struct RegistryEntry {
     pub command: &'static str,
     /// 没装时给用户的提示。
     pub install_hint: &'static str,
+    /// 此条目支持的工作区接法。
+    pub mirror: Option<Mirror>,
 }
 
 pub const REGISTRY: &[RegistryEntry] = &[
@@ -26,44 +30,51 @@ pub const REGISTRY: &[RegistryEntry] = &[
         label: "OpenCode",
         command: "opencode acp",
         install_hint: "install from https://opencode.ai",
+        mirror: Some(Mirror::OpenCode),
     },
     RegistryEntry {
         id: "gemini",
         label: "Gemini CLI",
         command: "gemini --acp",
         install_hint: "npm i -g @google/gemini-cli",
+        mirror: None,
     },
     RegistryEntry {
         id: "goose",
         label: "Goose",
         command: "goose acp",
         install_hint: "install from https://block.github.io/goose/",
+        mirror: None,
     },
     RegistryEntry {
         id: "kimi",
         label: "Kimi Code",
         command: "kimi acp",
         install_hint: "install from https://moonshotai.github.io/kimi-cli/",
+        mirror: None,
     },
     RegistryEntry {
         id: "qwen",
         label: "Qwen Code",
         command: "qwen --acp",
         install_hint: "npm i -g @qwen-code/qwen-code",
+        mirror: None,
     },
     RegistryEntry {
         id: "cursor",
         label: "Cursor",
         command: "cursor-agent acp",
         install_hint: "install from https://cursor.com/docs/cli/acp",
+        mirror: None,
     },
     RegistryEntry {
         id: "copilot",
         label: "GitHub Copilot",
         command: "copilot --acp",
         install_hint: "npm i -g @github/copilot",
+        mirror: None,
     },
-    RegistryEntry { id: "pi", label: "Pi", command: "pi-acp", install_hint: "npm i -g pi-acp" },
+    RegistryEntry { id: "pi", label: "Pi", command: "pi-acp", install_hint: "npm i -g pi-acp", mirror: None },
 ];
 
 /// 注册表里的 agent。

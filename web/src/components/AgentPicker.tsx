@@ -1,0 +1,69 @@
+import { Bot, ChevronDown, Copy } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import type { AgentInfo } from '@/protocol'
+import { agentDisplayLabel, mirrorAgentProblem } from '@/features/mirror/agent'
+import { cleanHintText } from '@/lib/hint'
+import { cn } from '@/ui/cn'
+import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@/ui/Menu'
+import { optionTrigger } from './SettingsControls'
+
+export function AgentLabel({ agent }: { agent: AgentInfo }) {
+  const { t } = useTranslation()
+  if (!agent.host) return <span className="min-w-0 truncate">{agent.label}</span>
+  const label = agentDisplayLabel(agent)
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <span className="min-w-0 truncate" title={label}>{label}</span>
+      <span title={t('mirror.kind')} className="shrink-0 text-accent-text">
+        <Copy className="size-3" aria-hidden />
+        <span className="sr-only">{t('mirror.kind')}</span>
+      </span>
+    </span>
+  )
+}
+
+export function MirrorAgentLocation({ agent }: { agent: AgentInfo }) {
+  const { t } = useTranslation()
+  if (!agent.host) return null
+  return <p className="mb-1 text-xs text-fg-muted [overflow-wrap:anywhere]" data-testid="mirror-agent-location">{t('mirror.location', { name: cleanHintText(agent.host.name) || agent.host.node_id })}</p>
+}
+
+export function AgentPicker({ agents, value, onChange, stacked, testId, disabled }: {
+  agents: readonly AgentInfo[]
+  value: string
+  onChange: (id: string) => void
+  stacked: boolean
+  testId: string
+  disabled?: boolean
+}) {
+  const { t } = useTranslation()
+  const current = agents.find((a) => a.id === value)
+  return (
+    <div className={cn('min-w-0', stacked && 'space-y-1')}>
+      {stacked ? <p className="text-xs font-medium text-fg-subtle">{t('options.agent')}</p> : null}
+      <Menu>
+        <MenuTrigger asChild>
+          <button type="button" className={optionTrigger(stacked)} disabled={disabled} aria-label={`${t('options.agent')}: ${current ? agentDisplayLabel(current) : t('mirror.pickAgent')}${current?.host ? `, ${t('mirror.kind')}` : ''}`} data-testid={testId} data-value={value}>
+            <Bot className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
+            {current ? <AgentLabel agent={current} /> : <span className="truncate">{t('mirror.pickAgent')}</span>}
+            <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
+          </button>
+        </MenuTrigger>
+        <MenuContent className="w-56" align={stacked ? 'start' : 'end'}>
+          <MenuRadioGroup value={value} onValueChange={onChange}>
+            {agents.map((agent) => {
+              const blocked = agent.status !== 'ready' || !agent.enabled
+              const reason = blocked && agent.host ? mirrorAgentProblem(t, agent) ?? t('agent.status.disabled') : null
+              return (
+                <MenuRadioItem key={agent.id} value={agent.id} disabled={blocked} testId={`${testId}-${agent.id}`}>
+                  <AgentLabel agent={agent} />
+                  {reason ? <span className="block text-xs text-fg-muted [overflow-wrap:anywhere]">{reason}</span> : null}
+                </MenuRadioItem>
+              )
+            })}
+          </MenuRadioGroup>
+        </MenuContent>
+      </Menu>
+    </div>
+  )
+}

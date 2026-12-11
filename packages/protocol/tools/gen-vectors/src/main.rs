@@ -50,6 +50,146 @@ fn rpc(name: &str, m: RpcMessage) -> Vector {
     Vector { name: format!("rpc_{name}"), kind: "rpc", bytes, value }
 }
 
+/// 一个运行的源事件、调用和撤回共用序号，结果通过独立请求交还。
+fn mirror_vectors() -> Vec<Vector> {
+    let run = "67352a34-b6be-4381-adaf-8238d8b2227c";
+    let spawn = MirrorSpawnParams {
+        run_id: run.into(),
+        agent: "mock".into(),
+        settings: MirrorSettings { model: Some("m".into()), thinking: None },
+        context: MirrorContext {
+            environment: "linux".into(),
+            claude_md: Some("project guide".into()),
+            agents_md: None,
+            system_prompt_append: None,
+        },
+        tools: vec![MirrorToolSpec {
+            name: "Read".into(),
+            description: "Read a file".into(),
+            input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+            read_only: true,
+        }],
+    };
+    let mut vectors = vec![rpc("mirror_spawn", RpcMessage::request(31u64, methods::MIRROR_SPAWN, spawn))];
+    let events = [
+        ("session", MirrorEvent::Session { event: Event::TextDelta { text: "hello".into() } }),
+        (
+            "permission",
+            MirrorEvent::Permission {
+                request_id: "q".into(),
+                kind: PermissionKind::Question,
+                title: "Choose a label".into(),
+                detail: PermissionDetail::default(),
+                options: vec![],
+                expires_in_ms: None,
+            },
+        ),
+        ("permission_withdrawn", MirrorEvent::PermissionWithdrawn { request_id: "q".into() }),
+        ("turn_started", MirrorEvent::TurnStarted { marker: 1 }),
+        (
+            "turn_done",
+            MirrorEvent::TurnDone {
+                turn: MirrorTurnId::Source { marker: 1 },
+                reason: TurnDoneReason::Completed,
+                usage: Some(Usage { duration_ms: 15, ..Default::default() }),
+            },
+        ),
+        (
+            "turn_done_user",
+            MirrorEvent::TurnDone {
+                turn: MirrorTurnId::User { generation: "2c71d151-c0d6-4298-ae94-a2ee91aaef09".into(), sequence: 1 },
+                reason: TurnDoneReason::Cancelled,
+                usage: None,
+            },
+        ),
+        ("background", MirrorEvent::Background { tasks: 1 }),
+        ("title", MirrorEvent::Title { title: "New title".into() }),
+        ("exited", MirrorEvent::Exited { code: Some(0), error: None }),
+        ("disconnected", MirrorEvent::Disconnected { message: "Source offline".into() }),
+        ("unknown", MirrorEvent::Unknown),
+    ];
+    for (i, (name, event)) in events.into_iter().enumerate() {
+        // seq 2 和 3 是第一条文字之后的工作区调用和撤回。
+        let seq = if i == 0 { 1 } else { i as u64 + 3 };
+        vectors.push(rpc(
+            &format!("mirror_event_{name}"),
+            RpcMessage::notification(methods::MIRROR_EVENT, MirrorEventNotice { run_id: run.into(), seq, event }),
+        ));
+    }
+    vectors.push(rpc(
+        "mirror_call",
+        RpcMessage::notification(
+            methods::MIRROR_CALL,
+            MirrorCall {
+                run_id: run.into(),
+                seq: 2,
+                call_id: "c".into(),
+                tool: "Read".into(),
+                input: json!({"path":"sample.png"}),
+                tool_use_id: Some("u".into()),
+                parent_tool_use_id: None,
+            },
+        ),
+    ));
+    vectors.push(rpc(
+        "mirror_call_cancel",
+        RpcMessage::notification(
+            methods::MIRROR_CALL_CANCEL,
+            MirrorCallCancel { run_id: run.into(), seq: 3, call_id: "c".into() },
+        ),
+    ));
+    vectors.push(rpc(
+        "mirror_status_changed",
+        RpcMessage::notification(methods::MIRROR_STATUS_CHANGED, Empty {}),
+    ));
+    vectors.push(rpc(
+        "mirror_result_image",
+        RpcMessage::request(
+            32u64,
+            methods::MIRROR_RESULT,
+            MirrorResultParams {
+                run_id: run.into(),
+                call_id: "c".into(),
+                content: vec![
+                    MirrorContent::Text { text: "sample".into() },
+                    MirrorContent::Image { mime: "image/png".into(), data: "iVBORw0KGgo=".into() },
+                ],
+                is_error: false,
+            },
+        ),
+    ));
+    vectors.push(rpc(
+        "mirror_status",
+        RpcMessage::result(
+            RpcId::Num(33),
+            MirrorStatus {
+                name: "Source".into(),
+                enabled: true,
+                paused: false,
+                agents: vec![MirrorAgent {
+                    id: "mock".into(),
+                    label: "Mock".into(),
+                    version: Some("1.0".into()),
+                    status: AgentStatus::NotAuthenticated,
+                    issue: Some(MirrorAgentIssue { code: "login_required".into(), message: "Sign in".into() }),
+                    models: vec![ModelInfo {
+                        id: "m".into(),
+                        label: "Model".into(),
+                        description: None,
+                        default: true,
+                        thinking: None,
+                        tags: vec![],
+                    }],
+                    allow_custom_model: true,
+                }],
+                remaining_runs: 1,
+                remaining_turns: 2,
+            },
+        ),
+    ));
+    vectors
+}
+
 fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i % 251) as u8).collect()
 }
@@ -671,6 +811,7 @@ fn main() {
     })
     .unwrap();
     v.push(envelope("notify_flow_waiting", DEVICE_A, DEVICE_B, Kind::Notify, 1, body));
+    v.extend(mirror_vectors());
     v.sort_by(|a, b| a.name.cmp(&b.name));
 
     // 清掉旧的 .hex，避免 Control 变体改名后留下过期文件（只动 .hex 和 manifest / frames）。

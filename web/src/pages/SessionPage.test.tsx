@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Event, PermissionRequest } from '@/protocol'
 import { handleNotification } from '@/features/sync/notifications'
 import { ev, mockAgent, nodeEntry, resetSeq, summary } from '@/test/factories'
+import { mirroredAgent } from '@/test/fakeMirrorDaemon'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
@@ -170,4 +171,31 @@ it('shows the direct indicator beside the node name in the session breadcrumb', 
   expect(icon.closest('a')).toBeNull()
   act(() => useNodes.getState().setConn(NODE, 'ready', false, true))
   expect(crumb.queryByTestId('direct-indicator')).toBeNull()
+})
+
+describe('mirror session notices', () => {
+  it.each([
+    ['agent_disconnected', 'The source stopped answering.', 'The agent disconnected.'],
+    ['agent_unavailable', 'Mirror source disconnected.', 'The agent is unavailable. The session can continue when the agent is available again.'],
+  ] as const)('shows history and the appropriate status for %s regardless of message wording', (code, message, notice) => {
+    const agent = mirroredAgent()
+    useNodes.getState().patch(NODE, { agents: [agent] })
+    useSessions.setState({
+      list: { [SID]: { ...summary({ id: SID, agent: agent.id, status: 'interrupted' }), node_id: NODE, cached_seq: 0 } },
+      pending: {}, open: {},
+    })
+    useSessions.getState().openStart(NODE, SID, [
+      ev({ type: 'notice', level: 'warning', code: 'mirror_local_tool', message: '' }),
+      ...(code === 'agent_unavailable' ? [ev({ type: 'notice', level: 'warning', code: 'agent_disconnected', message: '' })] : []),
+      ev({ type: 'notice', level: 'warning', code, message }),
+      ev({ type: 'status', state: 'interrupted' }),
+    ])
+    useSessions.getState().openPatch(SID, { phase: 'ready', watching: true })
+    render(<SessionPage sessionId={SID} />)
+    expect(screen.getByText('The agent tried to use a tool outside the workspace. The tool was blocked.')).toBeInTheDocument()
+    expect(screen.getByText(notice)).toBeInTheDocument()
+    const status = screen.queryByTestId('mirror-disconnect-status')
+    if (code === 'agent_disconnected') expect(status).toHaveTextContent('The node hosting this agent went offline. Send another message to resume the session.')
+    else expect(status).toBeNull()
+  })
 })

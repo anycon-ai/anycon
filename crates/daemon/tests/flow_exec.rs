@@ -254,13 +254,12 @@ impl Rig {
 
     /// 到目前为止收到的 `flow.run_exec`。
     fn exec_notes(&mut self) -> Vec<FlowRunExec> {
-        let mut out = Vec::new();
-        while let Ok(n) = self.watcher.rx.try_recv() {
-            if n.method == methods::FLOW_RUN_EXEC {
-                out.push(serde_json::from_value(n.params.clone()).expect("a FlowRunExec"));
-            }
-        }
-        out
+        self.watcher
+            .drain_now()
+            .into_iter()
+            .filter(|n| n.method == methods::FLOW_RUN_EXEC)
+            .map(|n| serde_json::from_value(n.params).expect("a FlowRunExec"))
+            .collect()
     }
 
     /// 叫醒运行，等到调度器把它的 pass 都做完（不靠固定的睡眠）。

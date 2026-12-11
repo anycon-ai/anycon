@@ -306,7 +306,7 @@ mod tests {
             out,
             device_id: device.into(),
             account_id: Some("acc".into()),
-            permanent,
+            device_kind: permanent.then_some(kind),
             peers: HashSet::new(),
             preview: None,
         });

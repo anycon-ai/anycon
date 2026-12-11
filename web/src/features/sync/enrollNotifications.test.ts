@@ -164,6 +164,17 @@ describe('securityText', () => {
     expect(securityText(t, ev({ kind: 'twin_unlinked', device_name: 'alpha’s twin', by_device: 'local' }), ctx)).toBe('The twin connection “alpha’s twin” of mac-mini was revoked by the node’s own machine.')
   })
 
+  it.each([
+    ['mirror_source_linked', "laptop's mirror", "The mirror device “laptop's mirror” connected to mac-mini to use its agents.", "镜像设备「laptop's mirror」已连接到 mac-mini，可以使用它开放的 agent。"],
+    ['mirror_source_unlinked', "laptop's mirror", "The mirror device “laptop's mirror” was revoked on mac-mini.", "镜像设备「laptop's mirror」已在 mac-mini 上被吊销。"],
+    ['mirror_target_linked', 'Builder', 'mac-mini connected to Builder to use its agents.', 'mac-mini 已连接到 Builder，可以使用它开放的 agent。'],
+    ['mirror_target_unlinked', 'Builder', 'mac-mini disconnected from the agents on Builder.', 'mac-mini 已断开和 Builder 的镜像连接。'],
+  ] as const)('describes %s in English and Chinese', (kind, device_name, en, zh) => {
+    const event = ev({ kind, device_name })
+    expect(securityText(t, event, ctx)).toBe(en)
+    expect(securityText(i18n.getFixedT('zh'), event, ctx)).toBe(zh)
+  })
+
   it('the Chinese texts exist for every kind too', () => {
     const zh = i18n.getFixedT('zh')
     for (const kind of ['device_enrolled', 'password_failures', 'password_locked', 'password_changed', 'settings_changed'] as const) {

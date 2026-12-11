@@ -51,6 +51,34 @@ pub const NODE_TWIN_LINK_CODE: &str = "node.twin_link_code";
 /// D→C notification，params = NodeSecurityEvent
 pub const NODE_SECURITY_EVENT: &str = "node.security_event";
 
+// 镜像连接
+pub const NODE_MIRROR_LINK_CODE: &str = "node.mirror_link_code";
+pub const MIRROR_STATUS: &str = "mirror.status";
+pub const MIRROR_SPAWN: &str = "mirror.spawn";
+pub const MIRROR_SEND: &str = "mirror.send";
+pub const MIRROR_RESPOND: &str = "mirror.respond";
+pub const MIRROR_CANCEL: &str = "mirror.cancel";
+pub const MIRROR_SET_SETTINGS: &str = "mirror.set_settings";
+pub const MIRROR_SHUTDOWN: &str = "mirror.shutdown";
+pub const MIRROR_FORGET: &str = "mirror.forget";
+pub const MIRROR_ATTACH: &str = "mirror.attach";
+pub const MIRROR_ACK: &str = "mirror.ack";
+pub const MIRROR_RESULT: &str = "mirror.result";
+pub const MIRROR_TOOL_LIST: &str = "mirror.tool_list";
+pub const MIRROR_TOOL_CALL: &str = "mirror.tool_call";
+pub const MIRROR_TOOL_CANCEL: &str = "mirror.tool_cancel";
+pub const MIRROR_EVENT: &str = "mirror.event";
+pub const MIRROR_CALL: &str = "mirror.call";
+pub const MIRROR_STATUS_CHANGED: &str = "mirror.status_changed";
+pub const MIRROR_CALL_CANCEL: &str = "mirror.call_cancel";
+pub const MIRROR_SCOPE_GET: &str = "mirror.scope_get";
+pub const MIRROR_SCOPE_SET: &str = "mirror.scope_set";
+pub const MIRROR_LINK: &str = "mirror.link";
+pub const MIRROR_LINKS: &str = "mirror.links";
+pub const MIRROR_UNLINK: &str = "mirror.unlink";
+/// B → 客户端，连接列表有变化，请重新读取 mirror.links。参数为空对象。
+pub const MIRROR_CHANGED: &str = "mirror.changed";
+
 // agent
 pub const AGENT_LIST: &str = "agent.list";
 pub const AGENT_DIAGNOSE: &str = "agent.diagnose";
@@ -439,6 +467,31 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(RULE_EXTRACT, Some("RuleExtractParams"), Some("RuleExtractResult")),
     req(RULE_EXTRACT_RUNS, Some("RuleExtractRunsParams"), Some("RuleExtractRunsResult")),
     notif(RULE_EXTRACT_DONE, "RuleExtractDone"),
+    req(NODE_MIRROR_LINK_CODE, None, Some("NodeMirrorLinkCodeResult")),
+    req(MIRROR_STATUS, None, Some("MirrorStatus")),
+    req(MIRROR_SPAWN, Some("MirrorSpawnParams"), Some("MirrorSpawnResult")),
+    req(MIRROR_SEND, Some("MirrorSendParams"), None),
+    req(MIRROR_RESPOND, Some("MirrorRespondParams"), None),
+    req(MIRROR_CANCEL, Some("MirrorCancelParams"), None),
+    req(MIRROR_SET_SETTINGS, Some("MirrorSetSettingsParams"), Some("MirrorSetSettingsResult")),
+    req(MIRROR_SHUTDOWN, Some("MirrorRunParams"), None),
+    req(MIRROR_FORGET, Some("MirrorRunParams"), None),
+    req(MIRROR_ATTACH, Some("MirrorAttachParams"), Some("MirrorAttachResult")),
+    req(MIRROR_ACK, Some("MirrorAckParams"), None),
+    req(MIRROR_RESULT, Some("MirrorResultParams"), None),
+    req(MIRROR_TOOL_LIST, Some("MirrorToolListParams"), Some("MirrorToolListResult")),
+    req(MIRROR_TOOL_CALL, Some("MirrorToolCallParams"), Some("MirrorToolCallResult")),
+    req(MIRROR_TOOL_CANCEL, Some("MirrorToolCancelParams"), None),
+    notif(MIRROR_EVENT, "MirrorEventNotice"),
+    notif(MIRROR_CALL, "MirrorCall"),
+    notif(MIRROR_CALL_CANCEL, "MirrorCallCancel"),
+    notif(MIRROR_STATUS_CHANGED, "Empty"),
+    req(MIRROR_SCOPE_GET, Some("MirrorScopeGetParams"), Some("MirrorScopeGetResult")),
+    req(MIRROR_SCOPE_SET, Some("MirrorScopeSetParams"), Some("MirrorScope")),
+    req(MIRROR_LINK, Some("MirrorLinkParams"), Some("MirrorLink")),
+    req(MIRROR_LINKS, None, Some("MirrorLinksResult")),
+    req(MIRROR_UNLINK, Some("MirrorUnlinkParams"), None),
+    notif(MIRROR_CHANGED, "Empty"),
     req(TWIN_GET, Some("TwinGetParams"), Some("TwinGetResult")),
     req(TWIN_SET, Some("TwinSetParams"), Some("TwinGetResult")),
     req(TWIN_WAKE, None, None),

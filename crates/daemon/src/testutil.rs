@@ -44,6 +44,8 @@ use tokio::sync::{mpsc, oneshot, Notify};
 
 pub mod preview;
 
+pub use crate::mirror::serve::runs::MirrorLimits;
+
 /// 一次 spawn 的记录。
 #[derive(Debug, Clone)]
 pub struct SpawnRecord {
@@ -65,6 +67,12 @@ pub struct HandleLog {
     pub settings: Mutex<Vec<SessionSettings>>,
     /// 收到 cancel 之后多久才真正结束 `hold` 的 turn（测「取消已发出、turn 还没收尾」的窗口）。
     pub cancel_delay: Mutex<Duration>,
+    cancel_pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    pub fail_send: AtomicBool,
+    /// 在 `shutdown` 期间用此事件代替正常退出。
+    pub shutdown_event: Mutex<Option<AgentEvent>>,
+    closed: Notify,
+    turn_finished: Notify,
     release: Notify,
     cancel_gen: AtomicUsize,
     cancel_notify: Notify,
@@ -73,6 +81,13 @@ pub struct HandleLog {
 }
 
 impl HandleLog {
+    pub fn pause_next_cancel(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait_entered) = oneshot::channel();
+        let (release, wait_release) = oneshot::channel();
+        *self.cancel_pause.lock().unwrap() = Some((entered, wait_release));
+        (wait_entered, release)
+    }
+
     /// 让一个 `hold` 状态的 turn 正常结束。
     pub fn release(&self) {
         self.release.notify_one();
@@ -93,6 +108,14 @@ impl HandleLog {
             n.await;
         }
     }
+    pub async fn closed(&self) {
+        self.closed.notified().await;
+    }
+
+    pub async fn turn_finished(&self) {
+        self.turn_finished.notified().await;
+    }
+
     pub fn input_texts(&self) -> Vec<String> {
         self.inputs.lock().unwrap().iter().map(|i| i.content.clone()).collect()
     }
@@ -115,6 +138,8 @@ pub struct FakeAdapter {
     version: Mutex<String>,
     probe_delay: Mutex<Duration>,
     pub spawn_delay: Mutex<Duration>,
+    spawn_pause: Mutex<Option<NativeListPause>>,
+    mirrorable: AtomicBool,
     pub fail_spawn: Mutex<Option<AdapterErrorKind>>,
     pub spawns: Mutex<Vec<SpawnRecord>>,
     pub handles: Mutex<Vec<Arc<HandleLog>>>,
@@ -272,6 +297,8 @@ impl FakeAdapter {
             version: Mutex::new("1.0.0".into()),
             probe_delay: Mutex::new(Duration::ZERO),
             spawn_delay: Mutex::new(Duration::ZERO),
+            spawn_pause: Mutex::new(None),
+            mirrorable: AtomicBool::new(false),
             fail_spawn: Mutex::new(None),
             spawns: Mutex::new(Vec::new()),
             handles: Mutex::new(Vec::new()),
@@ -335,6 +362,13 @@ impl FakeAdapter {
     pub fn set_spawn_delay(&self, d: Duration) {
         *self.spawn_delay.lock().unwrap() = d;
     }
+    pub fn pause_next_spawn(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait_entered) = oneshot::channel();
+        let (release, wait_release) = oneshot::channel();
+        *self.spawn_pause.lock().unwrap() = Some((entered, wait_release));
+        (wait_entered, release)
+    }
+
     pub fn spawn_count(&self) -> usize {
         self.spawns.lock().unwrap().len()
     }
@@ -354,6 +388,7 @@ impl FakeAdapter {
         let status = *self.status.lock().unwrap();
         let resume = self.resume_supported.load(Ordering::SeqCst);
         let mut info = AgentInfo {
+            host: None,
             id: self.id.to_string(),
             label: "Fake Agent".into(),
             driver: self.driver.lock().unwrap().to_string(),
@@ -381,6 +416,7 @@ impl FakeAdapter {
                 fork: self.fork_supported.load(Ordering::SeqCst),
                 import: self.import_supported.load(Ordering::SeqCst),
                 system_prompt: self.system_prompt.load(Ordering::SeqCst),
+                mirrorable: self.mirrorable.load(Ordering::SeqCst),
                 oneshot: self.oneshot.load(Ordering::SeqCst),
             },
             probed_at_ms: crate::util::now_ms(),
@@ -587,6 +623,11 @@ impl Adapter for FakeAdapter {
     }
 
     async fn spawn(&self, req: SpawnRequest) -> anycon_agent_api::Result<Box<dyn AgentHandle>> {
+        let pause = self.spawn_pause.lock().unwrap().take();
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
         let delay = *self.spawn_delay.lock().unwrap();
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
@@ -805,6 +846,9 @@ impl AgentHandle for FakeHandle {
     }
 
     async fn send(&mut self, input: UserInput) -> anycon_agent_api::Result<()> {
+        if self.log.fail_send.load(Ordering::SeqCst) {
+            return Err(AdapterError::Exited("closed".into()));
+        }
         // 真实 adapter 在送出的那一刻才读附件文件（ADR-35）：读不了就是这条消息的失败，不是 daemon 要重试的事
         if self.read_attachments {
             for p in &input.attachment_paths {
@@ -1135,6 +1179,7 @@ impl AgentHandle for FakeHandle {
             }
             busy.store(false, Ordering::SeqCst);
             let _ = tx.send(turn_end(reason)).await;
+            log.turn_finished.notify_one();
             if text.contains("exit") {
                 let _ = tx.send(AgentEvent::Exited { code: Some(0), error: None }).await;
                 if text.contains("closechannel") {
@@ -1164,6 +1209,11 @@ impl AgentHandle for FakeHandle {
 
     async fn cancel(&mut self) -> anycon_agent_api::Result<()> {
         self.log.cancels.fetch_add(1, Ordering::SeqCst);
+        let pause = self.log.cancel_pause.lock().unwrap().take();
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
         self.log.fire_cancel();
         Ok(())
     }
@@ -1179,7 +1229,8 @@ impl AgentHandle for FakeHandle {
         }
         let taken = self.tx.lock().unwrap().take();
         if let Some(tx) = taken {
-            let _ = tx.send(AgentEvent::Exited { code: Some(0), error: None }).await;
+            let event = self.log.shutdown_event.lock().unwrap().take();
+            let _ = tx.send(event.unwrap_or(AgentEvent::Exited { code: Some(0), error: None })).await;
         }
         Ok(())
     }
@@ -1190,6 +1241,12 @@ impl AgentHandle for FakeHandle {
 
     fn is_busy(&self) -> bool {
         self.busy.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for FakeHandle {
+    fn drop(&mut self) {
+        self.log.closed.notify_one();
     }
 }
 
@@ -1205,16 +1262,22 @@ use crate::clients::{Caller, ClientHandle, ClientSink};
 use crate::config::Paths;
 use crate::daemon::{Ctx, Daemon, DaemonLock, DaemonOptions};
 
-struct ChanSink(mpsc::UnboundedSender<RpcNotification>);
+type QueuedNotice = (RpcNotification, Option<crate::clients::MirrorBytes>);
+
+struct ChanSink(mpsc::UnboundedSender<QueuedNotice>);
 
 impl ClientSink for ChanSink {
     fn send(&self, n: RpcNotification) {
-        let _ = self.0.send(n);
+        let _ = self.0.send((n, None));
+    }
+
+    fn send_mirror(&self, n: RpcNotification, bytes: crate::clients::MirrorBytes) {
+        let _ = self.0.send((n, Some(bytes)));
     }
 }
 
 /// 夹具用哪套 adapter。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 enum Kit {
     /// 假 adapter（`fake`）。
     Fake,
@@ -1222,15 +1285,23 @@ enum Kit {
     Real,
     /// daemon 默认的集合（三个内置的加上配置里的 ACP agent，随配置热增减）；带的是要等它探测完成的那个 agent。
     Acp(&'static str),
+    Mirror(Arc<crate::mirror::fake::FakeSource>),
+    MirrorServe,
 }
 
 impl Kit {
-    fn ready_agent(self) -> &'static str {
+    fn ready_agent(&self) -> &'static str {
         match self {
-            Kit::Fake => "fake",
+            Kit::Fake | Kit::MirrorServe => "fake",
             Kit::Real => "mock",
             Kit::Acp(a) => a,
+            Kit::Mirror(_) => "fake@source",
         }
+    }
+
+    fn agents_ready(&self, ctx: &Ctx) -> bool {
+        let ready = |agent| ctx.agents.info(agent).is_some_and(|info| info.status == AgentStatus::Ready);
+        ready(self.ready_agent()) && (!matches!(self, Kit::MirrorServe) || ready("mock"))
     }
 }
 
@@ -1251,7 +1322,6 @@ pub struct TestDaemon {
     socket: bool,
     hub: bool,
     kit: Kit,
-    ready_agent: &'static str,
     /// 叠加到 daemon 环境上的变量（git 夹具：`GIT_CONFIG_GLOBAL` 等）。
     env_extra: Vec<(String, String)>,
     /// 更新检查（ADR-57）：缺省关；[`TestDaemon::start_with_update_check`] 指向本机回环地址上的假服务器。
@@ -1260,9 +1330,26 @@ pub struct TestDaemon {
     flow_boot: crate::flows::sched::FlowBoot,
 }
 
+// adapter 先于 daemon 构造，启动后绑定到该 daemon 的审计。
+#[derive(Default)]
+struct FixtureMirrorAudit(std::sync::OnceLock<std::sync::Weak<Ctx>>);
+
+impl FixtureMirrorAudit {
+    fn context(&self) -> Arc<Ctx> {
+        self.0.get().and_then(std::sync::Weak::upgrade).expect("live daemon context")
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::mirror::MirrorAudit for FixtureMirrorAudit {
+    async fn record_tool(&self, session: &str, record: crate::mirror::AuditRecord) {
+        self.context().audit.record_tool(session, record).await;
+    }
+}
+
 pub struct TestClient {
     pub handle: Arc<ClientHandle>,
-    pub rx: mpsc::UnboundedReceiver<RpcNotification>,
+    rx: mpsc::UnboundedReceiver<QueuedNotice>,
     next_id: u64,
 }
 
@@ -1276,22 +1363,124 @@ impl TestDaemon {
         Self::start_full(overrides, socket, None).await
     }
 
+    /// 把进程内的源作为普通 adapter 登记，仅修改夹具的临时配置。
+    pub async fn start_mirror(source: Arc<crate::mirror::fake::FakeSource>) -> TestDaemon {
+        Self::start_inner(
+            &[],
+            false,
+            None,
+            Kit::Mirror(source),
+            false,
+            vec![],
+            crate::update::UpdateCheckOptions::off(),
+        )
+        .await
+    }
+
+    /// 用可编排的 fake 和支持工作区调用的 mock 测镜像源端。
+    pub async fn start_mirror_serve(overrides: &[(&str, &str)]) -> TestDaemon {
+        Self::start_mirror_serve_hub(overrides, None).await
+    }
+
+    /// 真实 mock 镜像源，可选连接测试 hub。
+    pub async fn start_mirror_serve_hub(overrides: &[(&str, &str)], hub_url: Option<&str>) -> TestDaemon {
+        let mut overrides = overrides.to_vec();
+        overrides.push(("agents.mock.enabled", "true"));
+        Self::start_inner(
+            &overrides,
+            false,
+            hub_url,
+            Kit::MirrorServe,
+            false,
+            vec![],
+            crate::update::UpdateCheckOptions::off(),
+        )
+        .await
+    }
+
+    pub fn set_mirror_limits(&self, limits: MirrorLimits) {
+        assert!(self.ctx.clients.mirror_limits.set(limits).is_ok());
+    }
+
+    pub fn set_mirror_link_grace(&self, grace: Duration) {
+        self.ctx.mirror_links.set_offline_grace(grace);
+    }
+
+    /// 在首次建立镜像连接前设置。
+    pub fn set_mirror_handshake_timeout(&self, timeout: Duration) {
+        self.ctx.mirror_links.set_handshake_timeout(timeout);
+    }
+
+    pub fn set_mirror_status_timing(&self, fallback: Duration, probe_age: Duration) {
+        self.ctx.mirror_links.set_status_timing(fallback, probe_age);
+    }
+
+    pub fn mirror_workspace_token(&self, id: &str) -> String {
+        self.ctx.mirror_runs.workspace_token_for_test(id).expect("mirror workspace")
+    }
+
+    pub fn mirror_status_reads(&self, device: &str) -> usize {
+        self.ctx.clients.mirror_status.reads(device)
+    }
+
+    pub async fn wait_for_mirror_link_update(&self) {
+        self.ctx.mirror_links.wait_for_update().await;
+    }
+
+    pub fn mirror_outbox_stats(&self, id: &str) -> Option<(bool, usize)> {
+        crate::mirror::serve::runs::outbox_stats(&self.ctx, id)
+    }
+
+    /// 用 daemon 的实际镜像环境核对 OpenCode 配置，只返回预检结论。
+    pub async fn opencode_preflight(
+        &self,
+        run_id: &str,
+        cwd: &Path,
+        model: &str,
+        instructions: &Path,
+    ) -> anycon_agent_api::Result<anycon_adapters::acp::PreflightReport> {
+        let agent = "opencode";
+        let info = self.ctx.agents.info(agent).expect("probed OpenCode");
+        let cfg = self.ctx.config.get();
+        let env = self.ctx.env.for_mirrored_agent(&cfg, agent, &cfg.adapter_config(agent).unwrap().env, run_id);
+        let path = info.path.as_deref().map(Path::new).expect("OpenCode executable");
+        anycon_adapters::acp::Mirror::OpenCode.preflight(path, cwd, &env, Some(model), instructions).await
+    }
+
     /// 用 `anycon_adapters::all()` 里的真 mock adapter（`agents.mock.enabled = true`）。
     pub async fn start_mock(overrides: &[(&str, &str)], socket: bool) -> TestDaemon {
-        Self::start_inner(overrides, socket, None, Kit::Real, false, vec![], crate::update::UpdateCheckOptions::off())
+        Self::start_mock_with_env(overrides, socket, vec![]).await
+    }
+
+    pub async fn start_mock_with_env(
+        overrides: &[(&str, &str)],
+        socket: bool,
+        env: Vec<(String, String)>,
+    ) -> TestDaemon {
+        Self::start_inner(overrides, socket, None, Kit::Real, false, env, crate::update::UpdateCheckOptions::off())
             .await
     }
 
     /// 带 ACP agent 的 daemon：adapter 集合是 daemon 默认的（内置 agent 加上配置里的通用 ACP agent），注册表里的 ACP agent 全部关掉
     /// （不碰机器上真装着的），要测的 agent 用 `overrides` 配（`agents.acp.<name>.command` …）。`ready_agent`：等它探测完成。
     pub async fn start_acp(overrides: &[(&str, &str)], ready_agent: &'static str) -> TestDaemon {
+        Self::start_acp_with_env(overrides, ready_agent, false, vec![]).await
+    }
+
+    /// 使用默认 ACP 注册表，并按用例指定本机 socket 和进程环境。
+    pub async fn start_acp_with_env(
+        overrides: &[(&str, &str)],
+        ready_agent: &'static str,
+        socket: bool,
+        env: Vec<(String, String)>,
+    ) -> TestDaemon {
         Self::start_inner(
             overrides,
-            false,
+            socket,
             None,
             Kit::Acp(ready_agent),
             false,
-            vec![],
+            env,
             crate::update::UpdateCheckOptions::off(),
         )
         .await
@@ -1427,15 +1616,14 @@ impl TestDaemon {
             crate::config::set_value(&paths, k, v).unwrap();
         }
         let fake = FakeAdapter::new("fake");
+        fake.mirrorable.store(matches!(kit, Kit::MirrorServe), Ordering::SeqCst);
         let hub = hub_url.is_some();
         let lock = DaemonLock::acquire(&paths).unwrap();
         let flow_boot = crate::flows::sched::FlowBoot::default();
-        let (daemon, ctx) = Self::boot(&paths, &fake, socket, hub, kit, &env_extra, &update_check, &flow_boot).await;
+        let (daemon, ctx) = Self::boot(&paths, &fake, socket, hub, &kit, &env_extra, &update_check, &flow_boot).await;
         // 等首次探测完成
         let t = Instant::now();
-        while ctx.agents.info(ready_agent).is_none_or(|i| i.status != AgentStatus::Ready)
-            && t.elapsed() < Duration::from_secs(5)
-        {
+        while !kit.agents_ready(&ctx) && t.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let workspace = ctx.workspace.root().to_path_buf();
@@ -1450,7 +1638,6 @@ impl TestDaemon {
             socket,
             hub,
             kit,
-            ready_agent,
             env_extra,
             update_check,
             flow_boot,
@@ -1463,18 +1650,33 @@ impl TestDaemon {
         fake: &Arc<FakeAdapter>,
         socket: bool,
         hub: bool,
-        kit: Kit,
+        kit: &Kit,
         env_extra: &[(String, String)],
         update_check: &crate::update::UpdateCheckOptions,
         flow_boot: &crate::flows::sched::FlowBoot,
     ) -> (Daemon, Arc<Ctx>) {
+        let mirror_audit = Arc::new(FixtureMirrorAudit::default());
         let daemon = Daemon::start(
             paths.clone(),
             DaemonOptions {
                 adapters: match kit {
                     Kit::Acp(_) => None,
                     Kit::Real => Some(anycon_adapters::all()),
+                    Kit::Mirror(source) => {
+                        let limit = crate::config::Config::load(paths).unwrap().max_attachment_bytes();
+                        let adapter = crate::mirror::MirrorAdapter::new(
+                            "source",
+                            "Source",
+                            "fake",
+                            "Fake",
+                            source.clone(),
+                            mirror_audit.clone(),
+                            limit,
+                        );
+                        Some(adapter.into_iter().map(|a| Arc::new(a) as Arc<dyn anycon_agent_api::Adapter>).collect())
+                    }
                     Kit::Fake => Some(vec![fake.clone() as Arc<dyn anycon_agent_api::Adapter>]),
+                    Kit::MirrorServe => Some(vec![fake.clone(), Arc::new(anycon_adapters::mock::MockAdapter::new())]),
                 },
                 hub,
                 socket,
@@ -1498,6 +1700,10 @@ impl TestDaemon {
         .await
         .unwrap();
         let ctx = daemon.ctx.clone();
+        if matches!(kit, Kit::Mirror(_)) {
+            mirror_audit.0.set(Arc::downgrade(&ctx)).unwrap();
+            assert!(std::ptr::eq(&mirror_audit.context().audit, &ctx.audit));
+        }
         (daemon, ctx)
     }
 
@@ -1529,16 +1735,14 @@ impl TestDaemon {
             &self.fake,
             self.socket,
             self.hub,
-            self.kit,
+            &self.kit,
             &self.env_extra,
             &self.update_check,
             &self.flow_boot,
         )
         .await;
         let t = Instant::now();
-        while ctx.agents.info(self.ready_agent).is_none_or(|i| i.status != AgentStatus::Ready)
-            && t.elapsed() < Duration::from_secs(5)
-        {
+        while !self.kit.agents_ready(&ctx) && t.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         self.daemon = Some(daemon);
@@ -1604,6 +1808,34 @@ impl TestDaemon {
             kind: anycon_protocol::DeviceKind::Twin,
             local: false,
         })
+    }
+
+    /// 登记一台镜像设备并注册测试连接。公钥是假的，不能握手。
+    pub async fn mirror_device_client(&self, device_id: &str, name: &str) -> TestClient {
+        self.ctx
+            .peers
+            .add_test_peer(crate::store::PeerRow {
+                device_id: device_id.into(),
+                pubkey: [7; 32],
+                name: name.into(),
+                kind: anycon_protocol::DeviceKind::Mirror,
+                paired_at_ms: crate::util::now_ms(),
+                last_seen_ms: None,
+            })
+            .await;
+        self.client_as(Caller {
+            device_id: device_id.into(),
+            device_name: name.into(),
+            kind: anycon_protocol::DeviceKind::Mirror,
+            local: false,
+        })
+    }
+
+    /// 给已经配对的镜像设备注册另一条连接。
+    pub fn mirror_connection(&self, device_id: &str) -> TestClient {
+        let peer = self.ctx.peers.record(device_id).expect("device is paired");
+        assert_eq!(peer.kind, anycon_protocol::DeviceKind::Mirror);
+        self.client_as(Caller { device_id: peer.device_id, device_name: peer.name, kind: peer.kind, local: false })
     }
 
     pub fn rpc(&self) -> Arc<crate::rpc::Rpc> {
@@ -1839,6 +2071,10 @@ fn write_fake_gh(bin: &Path) {
 }
 
 impl TestClient {
+    pub fn disconnect(self, td: &TestDaemon) {
+        td.ctx.clients.unregister(self.handle.conn_id);
+    }
+
     /// 直接走 RPC 调度器。
     pub async fn call<T: DeserializeOwned>(
         &mut self,
@@ -1872,7 +2108,7 @@ impl TestClient {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             match tokio::time::timeout_at(deadline, self.rx.recv()).await {
-                Ok(Some(n)) if pred(&n) => return Some(n),
+                Ok(Some((n, _))) if pred(&n) => return Some(n),
                 Ok(Some(_)) => continue,
                 _ => return None,
             }
@@ -1883,7 +2119,7 @@ impl TestClient {
     pub async fn drain_for(&mut self, timeout: Duration) -> Vec<RpcNotification> {
         let mut out = Vec::new();
         let deadline = tokio::time::Instant::now() + timeout;
-        while let Ok(Some(n)) = tokio::time::timeout_at(deadline, self.rx.recv()).await {
+        while let Ok(Some((n, _))) = tokio::time::timeout_at(deadline, self.rx.recv()).await {
             out.push(n);
         }
         out
@@ -1892,7 +2128,7 @@ impl TestClient {
     /// 非阻塞取走已有通知。
     pub fn drain_now(&mut self) -> Vec<RpcNotification> {
         let mut out = Vec::new();
-        while let Ok(n) = self.rx.try_recv() {
+        while let Ok((n, _)) = self.rx.try_recv() {
             out.push(n);
         }
         out
@@ -2021,7 +2257,7 @@ pub struct SimHub {
 impl SimHub {
     pub fn spawn(
         outbox: Arc<crate::hub::HubOutbox>,
-        mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
+        mut rx: mpsc::UnboundedReceiver<crate::hub::WireEnvelope>,
         to: &str,
         cap: usize,
         read_per_tick: usize,
@@ -2041,7 +2277,7 @@ impl SimHub {
                         continue;
                     }
                     let seq = env.seq;
-                    let offered = target.lock().unwrap().offer(seq, bytes);
+                    let offered = target.lock().unwrap().offer(seq, bytes.bytes);
                     if offered == Offer::Bounced {
                         outbox.on_backpressure(&to, seq);
                     }
@@ -2265,13 +2501,22 @@ impl FakeWeb {
     /// 和真正的 joiner 一样：算 `match_id` 发给 hub（短码本身不出本机）、XXpsk3 握手、`PairDone` 之后等 daemon 经配对传输发来的
     /// `pair.ack` 并校验（`peer_id` 是自己的正式 id、`node_id` 是 `PairDone.peer`、指纹是握手得到的公钥的指纹），通过才算配对成功。
     pub async fn pair(&mut self, code: &str) -> (String, [u8; 32]) {
-        let (host_temp, host_pub, mut pair_transport) = self.pair_handshake(code).await;
-        self.pair_finish(host_temp, host_pub, &mut pair_transport).await
+        self.pair_named(code, "test-node").await
+    }
+
+    /// 与 `pair` 相同，校验测试指定的节点名。
+    pub async fn pair_named(&mut self, code: &str, name: &str) -> (String, [u8; 32]) {
+        let (host_temp, host_pub, mut pair_transport) = self.pair_handshake_named(code, name).await;
+        self.pair_finish_named(host_temp, host_pub, &mut pair_transport, name).await
     }
 
     /// joiner 配对的前半段：`PairJoin`、XXpsk3 握手（含第 3 条里的 `ClientInfo`），**不发 `PairConfirm`**。
     /// 返回 (daemon 的临时 id, daemon 静态公钥, 配对用的传输)——测「确认阶段 hub 断线 / 看门狗」用。
     pub async fn pair_handshake(&mut self, code: &str) -> (String, [u8; 32], Transport) {
+        self.pair_handshake_named(code, "test-node").await
+    }
+
+    async fn pair_handshake_named(&mut self, code: &str, name: &str) -> (String, [u8; 32], Transport) {
         // 一次 Argon2id 同时得到 match_id 和 PSK（和真正的 joiner 一样）
         let secrets = derive_pair_secrets(code).unwrap();
         self.send_control(Control::PairJoin { match_id: secrets.match_id.clone() }).await;
@@ -2294,7 +2539,7 @@ impl FakeWeb {
         };
         let node_info: Value =
             serde_json::from_slice(&hs.read(&m2).unwrap()).expect("message 2 carries the node info JSON");
-        assert_eq!(node_info["name"], json!("test-node"));
+        assert_eq!(node_info["name"], json!(name));
         assert_eq!(node_info["version"], json!(env!("CARGO_PKG_VERSION")));
         // 第三条的 payload 带上本设备信息（daemon 据此记名字和类型）
         let info = ClientInfo {
@@ -2318,6 +2563,16 @@ impl FakeWeb {
         host_temp: String,
         host_pub: [u8; 32],
         pair_transport: &mut Transport,
+    ) -> (String, [u8; 32]) {
+        self.pair_finish_named(host_temp, host_pub, pair_transport, "test-node").await
+    }
+
+    async fn pair_finish_named(
+        &mut self,
+        host_temp: String,
+        host_pub: [u8; 32],
+        pair_transport: &mut Transport,
+        name: &str,
     ) -> (String, [u8; 32]) {
         self.send_control(Control::PairConfirm { peer: host_temp.clone() }).await;
         let (peer, device_id, device_token) =
@@ -2354,7 +2609,7 @@ impl FakeWeb {
         assert_eq!(ack.peer_id, self.device_id, "ack names this joiner's permanent id");
         assert_eq!(ack.node_id, peer, "ack names the node's permanent id");
         assert_eq!(ack.fingerprint, fingerprint(&host_pub), "ack carries the fingerprint of the handshake key");
-        assert_eq!(ack.name, "test-node");
+        assert_eq!(ack.name, name);
         assert_eq!(ack.version, env!("CARGO_PKG_VERSION"));
         if let Some(t) = device_token {
             self.token = Some(t);
@@ -2487,7 +2742,7 @@ pub enum LinkOut {
 pub struct FakeHubLink {
     /// daemon 的正式 device id（`enroll_channel_id` 绑定它）。
     pub node_id: String,
-    rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    rx: mpsc::UnboundedReceiver<crate::hub::WireEnvelope>,
     log: VecDeque<LinkOut>,
 }
 

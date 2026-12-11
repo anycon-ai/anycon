@@ -37,6 +37,7 @@ fn request(tmp: &TempDir, kind: &str, hang: bool) -> NativeSessionListRequest {
         config: AdapterConfig { command: Some(command), enabled: true, ..Default::default() },
         env,
         agent_info: Arc::new(AgentInfo {
+            host: None,
             id: kind.into(),
             label: kind.into(),
             driver: kind.into(),

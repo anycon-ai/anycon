@@ -244,6 +244,7 @@ impl Sessions {
             self.recheck_settings(&st)?;
             let cwd = self.rewind_directory(&st)?;
             let req = SpawnRequest {
+                workspace: None,
                 session_id: p.session_id.clone(),
                 cwd,
                 settings: st.row.settings.clone(),

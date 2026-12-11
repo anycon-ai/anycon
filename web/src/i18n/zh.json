@@ -1614,6 +1614,9 @@
     "cached": "缓存"
   },
   "notice": {
+    "agentDisconnected": "agent 的连接断开了。",
+    "agentUnavailable": "agent 当前不可用。恢复可用后可以继续会话。",
+    "mirrorLocalTool": "agent 试图使用不属于工作区的工具，已被拦下。",
     "modelFallback": "模型已从 {{from}} 换成 {{to}}",
     "modelFallbackTo": "模型已换成 {{to}}",
     "modelFallbackGeneric": "模型已被更换",
@@ -2282,6 +2285,7 @@
         "notify": "通知",
         "log": "日志",
         "twin": "Twin",
+        "mirror": "镜像",
         "judge": "判断后端"
       },
       "agentKeys": {
@@ -2440,6 +2444,18 @@
             "hintOwner": "关闭后断开所有别的节点的 Twin 连接，并拒绝新的连接；它们的记录和范围保留。重新打开要节点口令。"
           }
         },
+        "mirror": {
+          "source": {
+            "label": "让别的节点镜像这个节点的 agent",
+            "hint": "关闭后断开所有别的节点的镜像连接、打断它们正在使用的会话，并拒绝新的连接；它们的记录和范围保留。重新打开须在节点机器上修改。",
+            "hintOwner": "关闭后断开所有别的节点的镜像连接、打断它们正在使用的会话，并拒绝新的连接；它们的记录和范围保留。重新打开要节点口令。"
+          },
+          "target": {
+            "label": "在这个节点上使用别的节点的 agent",
+            "hint": "关闭后镜像 agent 在这里不可用，正在跑的镜像会话被打断，它们的工具调用一律拒绝；已建立的连接保留。重新打开须在节点机器上修改。",
+            "hintOwner": "关闭后镜像 agent 在这里不可用，正在跑的镜像会话被打断，它们的工具调用一律拒绝；已建立的连接保留。重新打开要节点口令。"
+          }
+        },
         "judge": {
           "extract": {
             "label": "提炼用的判断后端",
@@ -2521,6 +2537,8 @@
     "aboutVersion": "daemon 版本",
     "aboutProtocol": "协议版本",
     "aboutPlatform": "平台",
+    "aboutSystem": "操作系统",
+    "aboutDaemonArch": "daemon 运行的是 {{arch}} 架构的版本。",
     "aboutNodeId": "节点 id",
     "aboutStarted": "启动时间",
     "aboutUptime": "运行时长",
@@ -3162,6 +3180,7 @@
   },
   "errors": {
     "nodeOffline": "节点离线，没有发出去。",
+    "linkCodeNotPaired": "{{node}}未以已配对的设备身份连上 hub。请先将它配对到你的账号，再试一次。",
     "timeout": "节点没有及时响应。",
     "connectionLost": "连接断开了。",
     "daemonTooOld": "这个节点的 daemon 太旧，更新之后才能用。",
@@ -3220,6 +3239,7 @@
     "rewind_resume_rejected": "Claude Code 无法从保存的位置续接。回退到更早的消息可以替换这个位置。回到一段全新对话的第一条消息会开启新的 Claude Code 会话。",
     "agent_reconnecting": "与模型的连接中断，正在重连…",
     "unsupported_request": "agent 提出了 anycon 暂不支持的请求，已自动拒绝。",
+    "agent_request_rejected": "有 agent 的节点没有接受这次请求。原因和处理办法见上方的英文说明。",
     "context_window_exceeded": "对话已超出模型的上下文窗口。请新开一个会话，或发送更短的内容。",
     "sandbox_error": "沙箱拦截或执行失败了一条命令。请检查会话的权限模式，可能需要放宽。",
     "policy_violation": "提供方的使用政策拦下了这次请求。请换个说法或调整任务。",
@@ -3664,6 +3684,10 @@
     }
   },
   "security": {
+    "mirrorSourceLinked": "镜像设备「{{device}}」已连接到 {{node}}，可以使用它开放的 agent。",
+    "mirrorSourceUnlinked": "镜像设备「{{device}}」已在 {{node}} 上被吊销。",
+    "mirrorTargetLinked": "{{node}} 已连接到 {{device}}，可以使用它开放的 agent。",
+    "mirrorTargetUnlinked": "{{node}} 已断开和 {{device}} 的镜像连接。",
     "local": "节点本机",
     "someone": "某人",
     "thisNode": "这台节点",
@@ -3909,8 +3933,103 @@
       "key_changed": "这台节点的密钥变了。先在这里忘记它，再重新解锁。",
       "invalid_code": "接入码是 6 位数字。",
       "invalid": "节点没有接受这个请求。",
+      "mirror_not_allowed": "镜像设备只能通过建立镜像连接加入，不能用接入码或节点口令接入。",
       "twin_not_allowed": "Twin 设备不能用接入码或口令接入。",
       "unknown": "节点拒绝了这个请求。"
+    }
+  },
+  "mirror": {
+    "kind": "镜像",
+    "title": "用别的节点的 agent",
+    "add": "添加",
+    "none": "还没有镜像连接。添加节点后，就可以在这台节点的项目里使用它的 agent。",
+    "loadFailed": "无法读取镜像连接。",
+    "targetOff": "这台节点已关闭使用别的节点的 agent。",
+    "sourceOff": "这台节点已关闭向别的节点开放 agent。",
+    "openLimits": "前往「限制」打开",
+    "unknownStatus": "暂时无法读取开放状态。",
+    "noAgents": "这台节点还没有开放任何 agent。",
+    "sharedAgents": "开放的 agent",
+    "addTitle": "添加镜像连接",
+    "addBody": "选择配过对的节点，在这台节点的项目里使用它的 agent。",
+    "pick": "有 agent 的节点",
+    "connect": "连接",
+    "connected": "已连接到 {{name}}。",
+    "openScope": "去设置范围",
+    "openDevices": "前往「设备」设置范围",
+    "scopeThere": "请在 {{name}} 的「设备」页设置这台镜像设备的范围。",
+    "disconnect": "断开",
+    "disconnectTitle": "断开与 {{name}} 的连接？",
+    "disconnectBody": "设备记录还在 {{name}} 上，请在那台节点上吊销这台镜像设备。用过这些 agent 的会话会保留历史，无法再继续。",
+    "ownerBody": "输入项目所在节点的口令，确认这条连接。",
+    "deviceHint": "别的节点通过这台设备使用这台节点上的 agent。",
+    "revokeHint": "这台镜像设备正在跑的会话会被打断。",
+    "agentOffline": "agent 所在的节点离线。",
+    "linkRevoked": "agent 所在的节点已吊销或不再接受这台节点的镜像连接。请重新建立连接。",
+    "agentPaused": "agent 所在的节点暂停了这条连接。",
+    "location": "这个会话的 agent 在 {{name}} 上运行，文件和命令在这台节点上执行。",
+    "sessionOffline": "agent 所在的节点离线了，发下一条消息会续接会话。",
+    "pickAgent": "选择 agent",
+    "twinUnavailable": "Twin 自动派发时无法使用镜像 agent。",
+    "optionWithReason": "{{label}}（镜像） · {{reason}}",
+    "blocked": {
+      "linked": "已经连接。",
+      "offline": "这台节点离线了。",
+      "unsupported": "请把这台节点升级到支持开放 agent 的版本。",
+      "sourceOff": "这台节点已关闭向别的节点开放 agent。请在那台节点的「限制」里打开。"
+    },
+    "errors": {
+      "notAccepted": "对方节点没有及时接受这次连接。请确认它仍允许开放 agent，再试一次。",
+      "forbidden": "hub 或节点拒绝了这条镜像连接。",
+      "noHub": "这台节点没有配置 hub。使用镜像需要两台节点连到同一个 hub。",
+      "hubChanged": "已有的镜像连接是在另一个 hub 上建的。请先断开，再在这个 hub 上连接。",
+      "hubUnsupported": "hub 还不支持镜像，请先把它升级到支持镜像的版本。",
+      "codeNode": "有 agent 的节点",
+      "codeNoHub": "有 agent 的节点没有连上 hub。请检查它的 hub 连接，再试一次。",
+      "sameHub": "请确认两台节点都连着同一个 hub，再试一次。",
+      "deviceNotPaired": "hub 不认识这台节点的镜像设备。请检查镜像连接，再尝试连接。",
+      "hubProtocolMismatch": "有项目的节点和 hub 的协议版本不兼容。请更新后再试一次。",
+      "shuttingDown": "有项目的节点正在关闭。请等它重新上线后再试。",
+      "keyMismatch": "有 agent 的节点的密钥已变更。请先断开已有镜像连接，再重新连接。",
+      "pairFailed": "无法验证配对确认。请检查 hub 连接，再试一次。",
+      "pickRequired": "请选择有 agent 的节点。",
+      "candidateUnpaired": "这个浏览器已不再和选中的节点配对。请重新配对，或选择另一台节点。",
+      "codeStep": "无法在有 agent 的节点上发起配对。",
+      "linkStep": "无法连接这两台节点。"
+    },
+    "scope": {
+      "title": "{{name}} 的镜像范围",
+      "description": "选择这台设备可以使用哪些 agent 和模型，并设置使用上限。",
+      "pause": "暂停这条连接",
+      "empty": "现在没有开放任何 agent。新连上的镜像设备默认无法使用任何 agent。",
+      "ineligible": "这个版本或这种配置的 agent 不能被镜像。",
+      "agentMissing": "这台节点的列表中已没有这个 agent。",
+      "codex": "Codex 被镜像时能读取这台机器上的图片文件。",
+      "allModels": "所选 agent 的全部模型",
+      "sessions": "同时运行的会话数上限",
+      "messages": "每天的消息数上限",
+      "used_one": "今天已用 {{count}} 条消息",
+      "used_other": "今天已用 {{count}} 条消息",
+      "agentsLimit": "最多选择 32 个 agent。",
+      "modelsLimit": "最多选择 64 个模型，模型 ID 最长 128 字节。",
+      "pickModels": "请至少选择一个模型，或开放全部模型。",
+      "sessionsLimit": "请输入 1 到 16 之间的整数。",
+      "messagesLimit": "请输入 0 到 100,000 之间的整数。",
+      "deviceMissing": "这台节点上找不到对应的镜像设备。"
+    },
+    "modes": {
+      "default": {
+        "label": "每次询问",
+        "description": "每次修改文件或运行命令之前都询问。"
+      },
+      "acceptEdits": {
+        "label": "自动接受编辑",
+        "description": "允许修改文件，运行命令前询问。"
+      },
+      "bypass": {
+        "label": "全部放行",
+        "description": "修改文件和运行命令都直接放行。"
+      }
     }
   },
   "twinLinks": {
@@ -3961,6 +4080,7 @@
       "hubUnsupported": "hub 还不支持 Twin 连接，请先把 hub 升级到 0.4 或更新的版本。",
       "hubRateLimited": "hub 暂时限制了来自这个地址的新连接，过一会儿再试。",
       "pairBusy": "hub 现在不再开新的配对（今天的次数用完了或被限速），请稍后再试。",
+      "codeNode": "那个节点",
       "codeStep": "要使用的节点没能开出配对。",
       "linkStep": "Twin 没能和那个节点配对。"
     }

@@ -1,5 +1,5 @@
 // hub HTTP 响应的形状（docs/spec/hub.md § 2）。hub 的 HTTP 不在 crates/protocol 里，所以这里手写。
-import type { NotifyCategory } from '@/protocol'
+import type { DeviceKind, NotifyCategory } from '@/protocol'
 
 /** hub 的运行模式：`single`（自托管，邀请制）或 `multi`（公共 hub，开放注册、有配额）。 */
 export type HubMode = 'single' | 'multi'
@@ -94,7 +94,7 @@ export interface ApiAdminAccountFull extends ApiAdminAccount {
 export interface ApiAdminDevice {
   id: string
   name: string
-  /** `daemon` / `web` / `cli` / `sdk` / `twin`；更新的 hub 可能多出别的值，原样显示。 */
+  /** `daemon` / `web` / `cli` / `sdk` / `twin` / `mirror`；更新的 hub 可能多出别的值，原样显示。 */
   kind: string
   platform: string
   origin?: string | null
@@ -157,7 +157,7 @@ export interface ApiToken {
 export interface ApiDevice {
   id: string
   name: string
-  kind: 'daemon' | 'web' | 'cli' | 'sdk'
+  kind: DeviceKind
   platform: string
   origin?: string | null
   created_at_ms: number

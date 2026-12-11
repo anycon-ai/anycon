@@ -9,54 +9,13 @@ use std::time::Duration;
 use anycon_crypto::{derive_pair_secrets, Keypair};
 use anycon_daemon::notify::testing::Recorder;
 use anycon_daemon::testutil::{eventually, FakeWeb, TestClient, TestDaemon};
-use anycon_hub::Config as HubConfig;
 use anycon_protocol::*;
 use serde_json::{json, Value};
 
 mod common;
-use common::Schemas;
+use common::{hub::TestHub, Schemas};
 
 const T: Duration = Duration::from_secs(10);
-
-struct TestHub {
-    handle: anycon_hub::Handle,
-    _dir: tempfile::TempDir,
-    http: reqwest::Client,
-}
-
-impl TestHub {
-    async fn start() -> TestHub {
-        Self::start_with(|_| {}).await
-    }
-
-    async fn start_with(tweak: impl FnOnce(&mut HubConfig)) -> TestHub {
-        let dir = tempfile::tempdir().unwrap();
-        let mut c = HubConfig::new("http://127.0.0.1", dir.path()).unwrap();
-        c.listen = "127.0.0.1:0".parse().unwrap();
-        tweak(&mut c);
-        let handle = anycon_hub::run(c).await.expect("hub starts");
-        TestHub { handle, _dir: dir, http: reqwest::Client::new() }
-    }
-
-    fn url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.handle.addr.port())
-    }
-
-    async fn admin_cookie(&self) -> String {
-        let token = self.handle.generated_admin_token.clone().unwrap();
-        let res = self
-            .http
-            .post(format!("{}/auth/token", self.url()))
-            .header("x-anycon", "1")
-            .json(&json!({ "token": token }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(res.status(), 204);
-        let c = res.headers().get("set-cookie").unwrap().to_str().unwrap().to_string();
-        c.split(';').next().unwrap().to_string()
-    }
-}
 
 struct World {
     hub: TestHub,
@@ -194,20 +153,21 @@ async fn a_twin_link_code_pairs_a_twin_device_whose_kind_is_stored_and_who_is_an
 
 #[tokio::test]
 async fn an_ordinary_pairing_code_does_not_accept_a_twin_device() {
+    ordinary_code_refuses(DeviceKind::Twin, "twin_not_allowed").await;
+}
+
+#[tokio::test]
+async fn an_ordinary_pairing_code_does_not_accept_a_mirror_device() {
+    ordinary_code_refuses(DeviceKind::Mirror, "mirror_not_allowed").await;
+}
+
+async fn ordinary_code_refuses(kind: DeviceKind, reason: &str) {
     let mut w = world().await;
     let begin: NodePairBeginResult = w.local.call(&w.td, methods::NODE_PAIR_BEGIN, json!({})).await.unwrap();
-    let mut twin = FakeWeb::connect_kind(
-        &w.hub.url(),
-        None,
-        Some(&w.cookie),
-        "A's twin",
-        Keypair::generate(),
-        None,
-        DeviceKind::Twin,
-    )
-    .await;
-    // 握手走到第三条（带着 `ClientInfo.kind = twin`）：daemon 作废这次配对、不发 `pair_confirm`
-    let _ = twin.pair_handshake(&begin.code).await;
+    let mut peer =
+        FakeWeb::connect_kind(&w.hub.url(), None, Some(&w.cookie), "remote", Keypair::generate(), None, kind).await;
+    // 握手走到第三条（带着 `ClientInfo.kind`）：daemon 作废这次配对、不发 `pair_confirm`
+    let _ = peer.pair_handshake(&begin.code).await;
     let reported = eventually(T, || {
         let begin = begin.clone();
         let mut local = w.td.client("poll");
@@ -217,15 +177,15 @@ async fn an_ordinary_pairing_code_does_not_accept_a_twin_device() {
                 .call(td, anycon_daemon::local_methods::PAIR_OUTCOME, json!({ "expires_at_ms": begin.expires_at_ms }))
                 .await
                 .unwrap();
-            got["failed"]["reason"] == "twin_not_allowed"
+            got["failed"]["reason"] == reason
         }
     })
     .await;
-    assert!(reported, "local.pair_outcome says twin_not_allowed");
+    assert!(reported, "local.pair_outcome reports {reason}");
     assert!(w.td.ctx.peers.list().is_empty(), "no device was recorded");
     assert!(w.td.ctx.store.list_peers().await.unwrap().is_empty());
     let audit = w.audit().await;
-    assert!(audit.iter().any(|e| e.action == "pair.refused" && e.detail["reason"] == "twin_not_allowed"), "{audit:?}");
+    assert!(audit.iter().any(|e| e.action == "pair.refused" && e.detail["reason"] == reason), "{audit:?}");
     // 状态机没卡住：普通设备照常配对
     let mut web = w.pair_web("Phone").await;
     let devices: NodeDevicesResult = web.call(methods::NODE_DEVICES, json!({})).await.unwrap();
@@ -236,8 +196,9 @@ async fn an_ordinary_pairing_code_does_not_accept_a_twin_device() {
 #[tokio::test]
 async fn a_twin_link_code_only_accepts_a_twin_device() {
     let mut w = world().await;
+    let phone = w.pair_web("Phone").await;
     let code = w.link_code().await;
-    let mut web = FakeWeb::connect(&w.hub.url(), None, Some(&w.cookie), "Phone", Keypair::generate()).await;
+    let mut web = FakeWeb::connect(&w.hub.url(), None, Some(&w.cookie), "Other device", Keypair::generate()).await;
     let _ = web.pair_handshake(&code.code).await;
     let refused = eventually(T, || {
         let mut local = w.td.client("poll");
@@ -249,7 +210,9 @@ async fn a_twin_link_code_only_accepts_a_twin_device() {
     })
     .await;
     assert!(refused);
-    assert!(w.td.ctx.peers.list().is_empty());
+    let devices = w.td.ctx.peers.list();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device_id, phone.device_id);
     w.td.shutdown().await;
 }
 

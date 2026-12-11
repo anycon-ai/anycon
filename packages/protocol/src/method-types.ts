@@ -50,6 +50,35 @@ import type {
   JobProgress,
   JobStarted,
   JudgeInfo,
+  MirrorAckParams,
+  MirrorAttachParams,
+  MirrorAttachResult,
+  MirrorCall,
+  MirrorCallCancel,
+  MirrorCancelParams,
+  MirrorEventNotice,
+  MirrorLink,
+  MirrorLinkParams,
+  MirrorLinksResult,
+  MirrorRespondParams,
+  MirrorResultParams,
+  MirrorRunParams,
+  MirrorScope,
+  MirrorScopeGetParams,
+  MirrorScopeGetResult,
+  MirrorScopeSetParams,
+  MirrorSendParams,
+  MirrorSetSettingsParams,
+  MirrorSetSettingsResult,
+  MirrorSpawnParams,
+  MirrorSpawnResult,
+  MirrorStatus,
+  MirrorToolCallParams,
+  MirrorToolCallResult,
+  MirrorToolCancelParams,
+  MirrorToolListParams,
+  MirrorToolListResult,
+  MirrorUnlinkParams,
   NodeAuditParams,
   NodeAuditResult,
   NodeConfigResult,
@@ -69,6 +98,7 @@ import type {
   NodeInfo,
   NodeLogsParams,
   NodeLogsResult,
+  NodeMirrorLinkCodeResult,
   NodePairBeginParams,
   NodePairBeginResult,
   NodeRevokeDeviceParams,
@@ -330,6 +360,26 @@ export interface RequestMethods {
   'flow.config_set': { params: FlowConfigSetParams; result: FlowConfigGetResult }
   'rule.extract': { params: RuleExtractParams; result: RuleExtractResult }
   'rule.extract_runs': { params: RuleExtractRunsParams; result: RuleExtractRunsResult }
+  'node.mirror_link_code': { params: Empty; result: NodeMirrorLinkCodeResult }
+  'mirror.status': { params: Empty; result: MirrorStatus }
+  'mirror.spawn': { params: MirrorSpawnParams; result: MirrorSpawnResult }
+  'mirror.send': { params: MirrorSendParams; result: Empty }
+  'mirror.respond': { params: MirrorRespondParams; result: Empty }
+  'mirror.cancel': { params: MirrorCancelParams; result: Empty }
+  'mirror.set_settings': { params: MirrorSetSettingsParams; result: MirrorSetSettingsResult }
+  'mirror.shutdown': { params: MirrorRunParams; result: Empty }
+  'mirror.forget': { params: MirrorRunParams; result: Empty }
+  'mirror.attach': { params: MirrorAttachParams; result: MirrorAttachResult }
+  'mirror.ack': { params: MirrorAckParams; result: Empty }
+  'mirror.result': { params: MirrorResultParams; result: Empty }
+  'mirror.tool_list': { params: MirrorToolListParams; result: MirrorToolListResult }
+  'mirror.tool_call': { params: MirrorToolCallParams; result: MirrorToolCallResult }
+  'mirror.tool_cancel': { params: MirrorToolCancelParams; result: Empty }
+  'mirror.scope_get': { params: MirrorScopeGetParams; result: MirrorScopeGetResult }
+  'mirror.scope_set': { params: MirrorScopeSetParams; result: MirrorScope }
+  'mirror.link': { params: MirrorLinkParams; result: MirrorLink }
+  'mirror.links': { params: Empty; result: MirrorLinksResult }
+  'mirror.unlink': { params: MirrorUnlinkParams; result: Empty }
   'twin.get': { params: TwinGetParams; result: TwinGetResult }
   'twin.set': { params: TwinSetParams; result: TwinGetResult }
   'twin.wake': { params: Empty; result: Empty }
@@ -381,6 +431,11 @@ export interface NotificationMethods {
   'flow.config_changed': { params: FlowConfigChanged }
   'flow.run_exec': { params: FlowRunExec }
   'rule.extract_done': { params: RuleExtractDone }
+  'mirror.event': { params: MirrorEventNotice }
+  'mirror.call': { params: MirrorCall }
+  'mirror.call_cancel': { params: MirrorCallCancel }
+  'mirror.status_changed': { params: Empty }
+  'mirror.changed': { params: Empty }
   'twin.changed': { params: TwinChanged }
   'twin.question': { params: TwinQuestionNotice }
   'permission.request': { params: PermissionRequest }

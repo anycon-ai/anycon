@@ -145,8 +145,8 @@ export function ConfigItemsForm({ nodeId, include, prefix, embedded, refetchKey,
       setOwnerPrompt(null)
       setTouched({})
       toast.success(t('nodeSettings.limits.saved'))
-      // 分组、名字、判断后端和 Twin 开关变了没有通知：刷新 node.info，让空间切换、提炼入口和「不接受 Twin 连接」的提示跟着变
-      if (changes.some((c) => c.key === 'hub.group' || c.key === 'hub.name' || c.key.startsWith('judge.') || c.key.startsWith('twin.'))) refreshNodeInfo(nodeId).catch(warnOnError('refresh node.info after changing node settings'))
+      // 刷新 node.info，让空间、判断后端以及 Twin 和镜像的开关提示跟着设置更新。
+      if (changes.some((c) => c.key === 'hub.group' || c.key === 'hub.name' || c.key.startsWith('judge.') || c.key.startsWith('twin.') || c.key.startsWith('mirror.'))) refreshNodeInfo(nodeId).catch(warnOnError('refresh node.info after changing node settings'))
       // agent 开 / 关之后，Agent 标签里的列表也要跟着变
       if (changes.some((c) => c.key.endsWith('.enabled') && agentKeyOf(c.key))) refreshAgents(nodeId).catch(warnOnError('refresh the agent list after enabling or disabling an agent'))
       return 'done'

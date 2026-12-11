@@ -11,7 +11,7 @@ use crate::cli::*;
 use crate::conn::{connect_local, Conn};
 use crate::error::{CliError, Result, EXIT_DENIED, EXIT_ERROR, EXIT_OFFLINE};
 use crate::follow::{follow, FollowEnd, FollowOpts};
-use crate::output::{ago, short_id, table, visible, Out};
+use crate::output::{ago, short_id, table, table_cell, visible, Out};
 use crate::remote::{self, HubState, NodeEntry};
 
 #[derive(Clone)]
@@ -510,6 +510,7 @@ pub(crate) fn pair_failure_error(reason: &str) -> CliError {
             EXIT_ERROR,
             format!("the hub no longer knows this pairing code (it expired or was already used); {retry}"),
         ),
+        "mirror_not_allowed" => (EXIT_DENIED, "this pairing code does not accept a mirror device".into()),
         "twin_not_allowed" => (
             EXIT_DENIED,
             "this device's kind does not fit the code: ordinary pairing codes do not accept a twin device (use \
@@ -630,21 +631,47 @@ pub async fn rename_device(app: &App, device: String, name: String) -> Result<u8
 
 // ============================================================ doctor / stats / version
 
+fn system_description(os: Option<&NodeOs>, platform: &str) -> String {
+    let Some(os) = os else {
+        return visible(platform).replace('\n', "\\n");
+    };
+    let mut description = anycon_daemon::node_os::display(os);
+    if let Some(arch) = &os.daemon_arch {
+        description.push_str(&format!(" (daemon build: {arch})"));
+    }
+    visible(&description).replace('\n', "\\n")
+}
+
+fn with_system(mut output: Value, os: Option<&NodeOs>) -> Value {
+    if let Some(os) = os {
+        output["os"] = json!(os);
+    }
+    output
+}
+
 pub async fn doctor(app: &App) -> Result<u8> {
-    let (checks, conn) = match app.local_conn().await {
+    let (checks, conn, os, platform) = match app.local_conn().await {
         Ok(c) => {
             let r: NodeDoctorResult = c.call_slow(methods::NODE_DOCTOR, json!({})).await?;
-            (r.checks, Some(c))
+            let info: Option<NodeInfo> = c.call(methods::NODE_INFO, json!({})).await.ok();
+            let (os, platform) =
+                info.map(|i| (i.os, i.platform)).unwrap_or_else(|| (None, anycon_daemon::hub::platform()));
+            (r.checks, Some(c), os, platform)
         }
         Err(_) => {
             let cfg = Config::load(&app.paths).unwrap_or_default();
-            (anycon_daemon::doctor::run(&app.paths, &cfg, None).await, None)
+            let (checks, os) = tokio::join!(
+                anycon_daemon::doctor::run(&app.paths, &cfg, None),
+                tokio::task::spawn_blocking(anycon_daemon::node_os::get_or_probe)
+            );
+            (checks, None, os.ok().cloned(), anycon_daemon::hub::platform())
         }
     };
     let failed = checks.iter().filter(|c| !c.ok).count();
     if app.json() {
-        app.out.json_line(&json!({ "ok": failed == 0, "checks": checks }));
+        app.out.json_line(&with_system(json!({ "ok": failed == 0, "checks": checks }), os.as_ref()));
     } else {
+        println!("OS: {}", system_description(os.as_ref(), &platform));
         for c in &checks {
             let mark = if c.ok {
                 app.out.green("ok  ")
@@ -679,11 +706,18 @@ pub async fn doctor(app: &App) -> Result<u8> {
 pub async fn stats(app: &App) -> Result<u8> {
     let conn = app.conn().await?;
     let s: NodeStats = conn.call(methods::NODE_STATS, json!({})).await?;
+    let info: Option<NodeInfo> = conn.call(methods::NODE_INFO, json!({})).await.ok();
     let status: Option<Value> =
         if conn.local { conn.call_raw(anycon_daemon::local_methods::STATUS, json!({})).await.ok() } else { None };
     if app.json() {
-        app.out.json_line(&json!({ "stats": s, "status": status }));
+        app.out.json_line(&with_system(
+            json!({ "stats": s, "status": status }),
+            info.as_ref().and_then(|i| i.os.as_ref()),
+        ));
         return Ok(0);
+    }
+    if let Some(info) = info {
+        println!("OS:               {}", system_description(info.os.as_ref(), &info.platform));
     }
     let up = s.uptime_ms / 1000;
     println!("uptime:           {}h {}m {}s", up / 3600, (up % 3600) / 60, up % 60);
@@ -713,15 +747,19 @@ pub async fn stats(app: &App) -> Result<u8> {
 }
 
 pub fn version(app: &App) -> Result<u8> {
-    let v = json!({ "version": env!("CARGO_PKG_VERSION"), "protocol_version": PROTOCOL_VERSION, "envelope_version": ENVELOPE_VERSION, "platform": anycon_daemon::hub::platform() });
+    let platform = anycon_daemon::hub::platform();
+    let os = Some(anycon_daemon::node_os::get_or_probe());
     if app.json() {
-        app.out.json_line(&v);
+        app.out.json_line(&with_system(
+            json!({ "version": env!("CARGO_PKG_VERSION"), "protocol_version": PROTOCOL_VERSION, "envelope_version": ENVELOPE_VERSION, "platform": platform }),
+            os,
+        ));
     } else {
         println!(
             "anycon {} (protocol {}, {})",
             env!("CARGO_PKG_VERSION"),
             PROTOCOL_VERSION,
-            anycon_daemon::hub::platform()
+            system_description(os, &platform)
         );
     }
     Ok(0)
@@ -744,22 +782,37 @@ pub async fn agents(app: &App, a: AgentsArgs) -> Result<u8> {
         println!("no agents on this node; run `anycon doctor` to see why");
     }
     for ag in &r.agents {
+        // 对端字段不能带终端指令，包括 table_cell 为本机颜色保留的 SGR。
+        let field = |value: &str| {
+            if ag.host.is_some() {
+                visible(value).replace('\n', "\\n")
+            } else {
+                value.to_owned()
+            }
+        };
         let status = format!("{:?}", ag.status).to_lowercase();
         let colored = if ag.status == AgentStatus::Ready { app.out.green(&status) } else { app.out.yellow(&status) };
         println!(
             "{} ({}) — {}{}",
-            app.out.bold(&ag.id),
-            ag.label,
+            app.out.bold(&field(&ag.id)),
+            field(&ag.label),
             colored,
-            ag.version.as_ref().map(|v| format!(" · {v}")).unwrap_or_default()
+            ag.version.as_ref().map(|v| format!(" · {}", field(v))).unwrap_or_default()
         );
+        if let Some(host) = &ag.host {
+            println!("  source: {} ({})", field(&host.name), field(&host.node_id));
+        }
         if let Some(p) = &ag.path {
-            println!("  path:   {p}");
+            println!("  path:   {}", field(p));
         }
         if let Some(i) = &ag.issue {
-            println!("  issue:  {}: {}", i.code, i.message);
+            if let Some(message) = ag.host.as_ref().and_then(|_| crate::mirror_cmds::issue_message(&i.code)) {
+                println!("  issue:  {message}");
+            } else {
+                println!("  issue:  {}: {}", field(&i.code), field(&i.message));
+            }
             if let Some(h) = &i.hint {
-                println!("  hint:   {h}");
+                println!("  hint:   {}", field(h));
             }
         }
         if !ag.models.is_empty() {
@@ -771,12 +824,12 @@ pub async fn agents(app: &App, a: AgentsArgs) -> Result<u8> {
                     .map(|t| {
                         format!(
                             "  thinking: {}{}",
-                            t.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>().join("/"),
-                            t.default.as_ref().map(|d| format!(" (default {d})")).unwrap_or_default()
+                            t.options.iter().map(|o| field(&o.id)).collect::<Vec<_>>().join("/"),
+                            t.default.as_ref().map(|d| format!(" (default {})", field(d))).unwrap_or_default()
                         )
                     })
                     .unwrap_or_default();
-                println!("    {}{}{}", m.id, if m.default { " *" } else { "" }, thinking);
+                println!("    {}{}{}", field(&m.id), if m.default { " *" } else { "" }, thinking);
             }
         }
         if !ag.modes.is_empty() {
@@ -786,7 +839,7 @@ pub async fn agents(app: &App, a: AgentsArgs) -> Result<u8> {
                     .iter()
                     .map(|m| format!(
                         "{}{}{}",
-                        m.id,
+                        field(&m.id),
                         if m.default { "*" } else { "" },
                         if m.risk == ModeRisk::Dangerous { " (dangerous)" } else { "" }
                     ))
@@ -799,7 +852,7 @@ pub async fn agents(app: &App, a: AgentsArgs) -> Result<u8> {
                 "  options: {}",
                 ag.options
                     .iter()
-                    .map(|o| format!("{} ({:?})", o.id, o.kind).to_lowercase())
+                    .map(|o| format!("{} ({:?})", field(&o.id), o.kind).to_lowercase())
                     .collect::<Vec<_>>()
                     .join(", ")
             );
@@ -1110,20 +1163,16 @@ fn parse_options(items: &[String]) -> Result<serde_json::Map<String, Value>> {
     Ok(m)
 }
 
-pub(crate) async fn pick_agent(conn: &Conn, wanted: Option<String>) -> Result<String> {
-    if let Some(a) = wanted {
-        return Ok(a);
-    }
-    let r: AgentListResult = conn.call(methods::AGENT_LIST, json!({})).await?;
-    let ready: Vec<&AgentInfo> = r.agents.iter().filter(|a| a.status == AgentStatus::Ready).collect();
+fn pick_ready_agent(agents: &[AgentInfo]) -> Result<&AgentInfo> {
+    let ready: Vec<_> = agents.iter().filter(|a| a.status == AgentStatus::Ready).collect();
     match ready.len() {
-        1 => Ok(ready[0].id.clone()),
+        1 => Ok(ready[0]),
         0 => Err(CliError::new(
             EXIT_ERROR,
             "agent_unavailable",
             format!(
                 "no agent is ready ({}); see `anycon agents` and `anycon doctor`",
-                r.agents
+                agents
                     .iter()
                     .map(|a| format!("{}: {:?}", a.id, a.status).to_lowercase())
                     .collect::<Vec<_>>()
@@ -1135,6 +1184,64 @@ pub(crate) async fn pick_agent(conn: &Conn, wanted: Option<String>) -> Result<St
             ready.iter().map(|a| a.id.as_str()).collect::<Vec<_>>().join(", ")
         ))),
     }
+}
+
+fn resolve_mirror_agent<'a>(agents: &'a [AgentInfo], wanted: &str, agent: &str, node: &str) -> Result<&'a AgentInfo> {
+    if let Some(exact) = agents.iter().find(|info| info.id == wanted) {
+        return Ok(exact);
+    }
+    let matches: Vec<_> = agents
+        .iter()
+        .filter_map(|info| {
+            let host = info.host.as_ref()?;
+            (info.id.split_once('@')?.0 == agent).then_some((info, host))
+        })
+        .collect();
+    crate::node_links::by_id_or_name(&matches, node, |(_, host)| &host.node_id, |(_, host)| &host.name)
+        .map(|(info, _)| *info)
+        .map_err(|candidates| {
+            if candidates.is_empty() {
+                CliError::usage(format!("No mirrored agent matches {:?}. See `anycon agents`.", table_cell(wanted)))
+            } else {
+                let ids = candidates.iter().map(|(info, _)| table_cell(&info.id)).collect::<Vec<_>>().join(", ");
+                CliError::usage(format!(
+                    "More than one mirrored agent matches {:?}. Choose --agent from: {ids}.",
+                    table_cell(wanted)
+                ))
+            }
+        })
+}
+
+pub(crate) async fn pick_agent(conn: &Conn, wanted: Option<&str>, mode: Option<&str>) -> Result<String> {
+    let mirror = match wanted {
+        Some(id) => {
+            let Some((agent, node)) = id.split_once('@') else {
+                // 本机 agent 的显式 ID 和设置仍由 daemon 校验。
+                return Ok(id.to_owned());
+            };
+            Some((id, agent, node))
+        }
+        None => None,
+    };
+    let r: AgentListResult = conn.call(methods::AGENT_LIST, json!({})).await?;
+    let info = match mirror {
+        Some((id, agent, node)) => resolve_mirror_agent(&r.agents, id, agent, node)?,
+        None => pick_ready_agent(&r.agents)?,
+    };
+    if let Some(mode) = mode.filter(|mode| info.host.is_some() && !info.modes.iter().any(|m| m.id == *mode)) {
+        let modes = info.modes.iter().map(|m| table_cell(&m.id)).collect::<Vec<_>>().join(", ");
+        return Err(RpcError::invalid_settings(
+            "mode",
+            format!(
+                "Permission mode {:?} is unavailable for {}. See `anycon agents` for available modes ({}).",
+                table_cell(mode),
+                table_cell(&info.id),
+                modes,
+            ),
+        )
+        .into());
+    }
+    Ok(info.id.clone())
 }
 
 fn end_code(end: &FollowEnd) -> u8 {
@@ -1155,7 +1262,7 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
     let mut conn = app.conn().await?;
     // 工作位置（ADR-34）：--worktree / --here / --base / --branch；都不给就按节点的 worktree.default
     let choice = crate::worktree_cmds::choose_workspace(&conn, &a).await?;
-    let agent = pick_agent(&conn, a.agent).await?;
+    let agent = pick_agent(&conn, a.agent.as_deref(), a.mode.as_deref()).await?;
     let settings = SessionSettings {
         model: a.model,
         thinking: a.thinking,
@@ -2239,6 +2346,29 @@ pub fn completions(shell: clap_complete::Shell) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_system_output_has_the_machine_architecture_and_keeps_platform_fallback() {
+        let os = NodeOs {
+            name: "Windows 11 Pro".into(),
+            version: Some("11 (26300)".into()),
+            arch: "aarch64".into(),
+            daemon_arch: Some("x86_64".into()),
+        };
+        let platform = "windows-x86_64";
+        assert_eq!(
+            system_description(Some(&os), platform),
+            "Windows 11 Pro 11 (26300), aarch64 (daemon build: x86_64)"
+        );
+        assert_eq!(system_description(None, platform), platform);
+        let original = json!({ "platform": platform });
+        assert_eq!(
+            with_system(original.clone(), Some(&os)),
+            json!({ "platform": platform, "os": { "name": "Windows 11 Pro", "version": "11 (26300)",
+                "arch": "aarch64", "daemon_arch": "x86_64" } }),
+        );
+        assert_eq!(with_system(original.clone(), None), original);
+    }
 
     #[test]
     fn a_pairing_failure_reported_by_the_daemon_maps_to_an_exit_code_a_code_and_a_message() {

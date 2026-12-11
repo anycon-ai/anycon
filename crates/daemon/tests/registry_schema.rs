@@ -28,6 +28,25 @@ const T: Duration = Duration::from_secs(10);
 
 /// 没有在这里调用的请求方法，以及为什么。
 const NOT_CALLED: &[(&str, &str)] = &[
+    (methods::NODE_MIRROR_LINK_CODE, "the network result is covered by tests/mirror_link.rs"),
+    (methods::MIRROR_STATUS, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SPAWN, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SEND, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_RESPOND, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_CANCEL, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SET_SETTINGS, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SHUTDOWN, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_FORGET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_ATTACH, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_ACK, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_TOOL_LIST, "validated on a local caller in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_TOOL_CALL, "validated on a local caller in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_TOOL_CANCEL, "validated on a local caller in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_RESULT, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SCOPE_GET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_SCOPE_SET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_LINK, "the network result is covered by tests/mirror_link.rs"),
+    (methods::MIRROR_UNLINK, "the network result is covered by tests/mirror_link.rs"),
     (
         methods::NODE_PAIR_BEGIN,
         "needs a hub connection; tests/hub_flow.rs validates its result against NodePairBeginResult (`first_pairing_issues_a_device_token_and_then_ik_rpc_works`)",
@@ -48,7 +67,8 @@ const NOT_CALLED: &[(&str, &str)] = &[
     ),
     (
         methods::NODE_TWIN_LINK_CODE,
-        "needs a hub connection (the code is registered with the hub); tests/twin_link.rs validates its result \
+        "the fixture has no hub connection, so the call returns unsupported before checking for a paired identity; \
+         tests/twin_link.rs validates its result \
          against NodeTwinLinkCodeResult (the test whose name starts with `a_twin_link_code_pairs_a_twin_device`)",
     ),
     (
@@ -768,6 +788,7 @@ async fn every_request_in_the_registry_answers_with_its_declared_result_type() {
     Box::pin(walk_rule_extract(&mut w)).await;
     Box::pin(walk_flow(&mut w, &td)).await;
     Box::pin(walk_twin(&mut w)).await;
+    assert_eq!(w.call(methods::MIRROR_LINKS, json!({})).await, json!({"links":[]}));
     Box::pin(walk_worktree(&mut w, &td)).await;
     let psid = Box::pin(walk_permission(&mut w)).await;
     Box::pin(walk_preview(&mut w, &td, &psid)).await;
@@ -826,11 +847,44 @@ async fn the_validator_rejects_a_response_that_drifted_from_its_type() {
     let mut wrong_type = info.clone();
     wrong_type["protocol_version"] = json!("1");
     assert!(!w.validator("NodeInfo", "x").is_valid(&wrong_type), "a field of the wrong type");
+    let mut with_os = info.clone();
+    with_os["os"] =
+        json!({ "name": "Windows 11 Pro", "version": "11 (26300)", "arch": "aarch64", "daemon_arch": "x86_64" });
+    assert!(w.validator("NodeInfo", "x").is_valid(&with_os));
+    with_os["os"]["arch"] = json!(64);
+    assert!(!w.validator("NodeInfo", "x").is_valid(&with_os), "machine architecture must be a string");
     // 嵌套的 `$ref`（capabilities）也解析得到
     let mut nested = info;
     nested["capabilities"] = json!({ "unexpected": 1 });
     assert!(!w.validator("NodeInfo", "x").is_valid(&nested), "a nested type through $ref");
     assert!(!w.validator("Empty", "x").is_valid(&Value::Null), "null is not an Empty result");
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn node_info_includes_the_same_os_for_twin_and_mirror_devices() {
+    let td = TestDaemon::start().await;
+    let mut w = Walk::new(&td);
+    let full = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let info = w.call(methods::NODE_INFO, json!({})).await;
+            if info.get("os").is_some() {
+                break info;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("startup OS probe");
+    for mut device in [td.twin_device_client("twin", "Twin").await, td.mirror_device_client("mirror", "Mirror").await] {
+        let info: Value = device.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
+        w.check("NodeInfo", &info, methods::NODE_INFO);
+        assert_eq!(info["os"], full["os"]);
+        assert_eq!(info["platform"], full["platform"]);
+        for key in ["workspace_root", "workspace_roots", "judge", "update", "update_available", "direct"] {
+            assert!(info.get(key).is_none(), "{key}");
+        }
+    }
     td.shutdown().await;
 }
 
@@ -880,4 +934,85 @@ async fn walk_twin(w: &mut Walk<'_>) {
     let status = w.call(methods::TWIN_PEER_STATUS, json!({})).await;
     assert_eq!(status["projects"], json!(["todoproj"]));
     w.c = human;
+}
+
+#[tokio::test]
+async fn mirror_requests_and_notifications_match_the_schema() {
+    let td = TestDaemon::start_mock(&[], false).await;
+    let mut w = Walk::new(&td);
+    let id = "f39b37c8-2a68-4e36-9cdf-1c548fef099e";
+    let turn = json!({"type":"user","generation":"2b487c04-fcbb-4871-a61a-46d1607af423","sequence":1});
+    let info = w.call(methods::NODE_INFO, json!({})).await;
+    assert_eq!(info["mirror_source"], true);
+    assert_eq!(info["capabilities"]["mirror_source"], true);
+    assert_eq!(info["mirror_target"], true);
+    assert_eq!(info["capabilities"]["mirror_target"], true);
+
+    let b = td.mirror_device_client("mirror-walk", "B").await;
+    w.call(methods::MIRROR_SCOPE_SET, json!({"requester":"mirror-walk","agents":["mock"]})).await;
+    w.call(methods::MIRROR_SCOPE_GET, json!({"requester":"mirror-walk"})).await;
+    let human = std::mem::replace(&mut w.c, b);
+    let status = w.c.wait_notification(T, |n| n.method == methods::MIRROR_STATUS_CHANGED).await.unwrap();
+    let spec = REGISTRY.iter().find(|spec| spec.name == methods::MIRROR_STATUS_CHANGED).unwrap();
+    assert_eq!((spec.direction, spec.params, spec.result), (Direction::Notification, Some("Empty"), None));
+    w.check(spec.params.unwrap(), &status.params, methods::MIRROR_STATUS_CHANGED);
+    assert_eq!(status.params, json!({}));
+    w.call(methods::MIRROR_STATUS, json!({})).await;
+    w.call(
+        methods::MIRROR_SPAWN,
+        json!({
+            "run_id":id,"agent":"mock","settings":{},"context":{"environment":"remote"},
+            "tools":[{"name":"Read","description":"read remotely","read_only":true,"input_schema":{"type":"object"}}]
+        }),
+    )
+    .await;
+    let attached = w.call(methods::MIRROR_ATTACH, json!({"run_id":id,"after_seq":0})).await;
+    assert_eq!(attached, json!({"gap":false}));
+    w.call(methods::MIRROR_SET_SETTINGS, json!({"run_id":id,"settings":{}})).await;
+    w.call(methods::MIRROR_RESPOND, json!({"run_id":id,"request_id":"unknown","decision":{}})).await;
+    w.call(methods::MIRROR_RESULT, json!({"run_id":id,"call_id":"unknown","content":[],"is_error":false})).await;
+    let token = td.mirror_workspace_token(id);
+    let mut local = Walk::new(&td);
+    local.call(methods::MIRROR_TOOL_LIST, json!({"token":token})).await;
+    local.call(methods::MIRROR_TOOL_CANCEL, json!({"token":token,"id":"unknown"})).await;
+    let tool = local.call(methods::MIRROR_TOOL_CALL, json!({"token":token,"id":"1","tool":"Read","input":{}}));
+    let reply =
+        async {
+            let call = w.c.wait_notification(T, |n| n.method == methods::MIRROR_CALL).await.unwrap();
+            w.call(methods::MIRROR_RESULT, json!({
+            "run_id":id,"call_id":call.params["call_id"],"content":[{"type":"text","text":"ok"}],"is_error":false
+        })).await;
+        };
+    tokio::time::timeout(T, async { tokio::join!(tool, reply) }).await.unwrap();
+    w.call(methods::MIRROR_SEND, json!({"run_id":id,"turn":turn,"message_id":"m","text":"ws Read {}"})).await;
+    let call = w.c.wait_notification(T, |n| n.method == methods::MIRROR_CALL).await.unwrap();
+    w.check("MirrorCall", &call.params, methods::MIRROR_CALL);
+    w.call(methods::MIRROR_CANCEL, json!({"run_id":id,"turn":turn})).await;
+    let withdrawn = w.c.wait_notification(T, |n| n.method == methods::MIRROR_CALL_CANCEL).await.unwrap();
+    w.check("MirrorCallCancel", &withdrawn.params, methods::MIRROR_CALL_CANCEL);
+    let event = w.c.wait_notification(T, |n| n.method == methods::MIRROR_EVENT).await.unwrap();
+    w.check("MirrorEventNotice", &event.params, methods::MIRROR_EVENT);
+    w.call(methods::MIRROR_ACK, json!({"run_id":id,"seq":event.params["seq"]})).await;
+
+    w.call(methods::MIRROR_SHUTDOWN, json!({"run_id":id})).await;
+    let attached = w.call(methods::MIRROR_ATTACH, json!({"run_id":id,"after_seq":0})).await;
+    assert_eq!(attached, json!({"gap":true}));
+    w.call(methods::MIRROR_FORGET, json!({"run_id":id})).await;
+
+    w.c = human;
+    for (method, params, code, reason) in [
+        (methods::NODE_MIRROR_LINK_CODE, json!({}), anycon_protocol::ErrorCode::Unsupported, None),
+        (
+            methods::MIRROR_LINK,
+            json!({"code":"A","node_id":"n"}),
+            anycon_protocol::ErrorCode::Unsupported,
+            Some("no_hub"),
+        ),
+        (methods::MIRROR_UNLINK, json!({"node_id":"n"}), anycon_protocol::ErrorCode::NotFound, None),
+    ] {
+        let error = w.c.call::<Value>(&td, method, params).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(code), "{method}");
+        assert_eq!(error.data.and_then(|d| d.reason).as_deref(), reason, "{method}");
+    }
+    td.shutdown().await;
 }

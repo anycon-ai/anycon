@@ -20,9 +20,12 @@ mod multi;
 mod pairing;
 mod state;
 
+pub(crate) use error::link_error;
 pub use error::{ClientError, ErrorClass, Result, HUB_RATE_LIMITED_REASON, RATE_LIMITED_CODE};
 pub use hubws::{ConnectFail, HubWs, HUB_PROTOCOL_REASON, STEP, SUSPENDED_MESSAGE};
 pub use link::{check_protocol, online_nodes, open, ClosedReason, NodeLink, Req};
+#[cfg(test)]
+pub(crate) use multi::testing::TestTransport;
 pub use multi::{Client, ClientEvent, ClientOptions, NodeStatus};
 pub use pairing::{
     complete_pairing, finish_pairing, join_handshake, pair, pair_failed, pair_state, parse_code_arg, verify_pair_ack,

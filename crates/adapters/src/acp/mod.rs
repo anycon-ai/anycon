@@ -23,6 +23,7 @@ pub mod rpc;
 pub mod tools;
 pub mod translate;
 pub mod wire;
+mod workspace;
 
 use std::sync::Arc;
 
@@ -39,6 +40,9 @@ pub use probe::DRIVER;
 use profile::Profile;
 pub use profile::ANTIGRAVITY_ID;
 pub use registry::{registry_entry, registry_ids, validate_name, RegistryEntry, REGISTRY, RESERVED_NAMES};
+pub use workspace::{
+    Mirror, PreflightReport, ISOLATION_ERROR as MIRROR_ISOLATION_ERROR, MODEL_REQUIRED as MIRROR_MODEL_REQUIRED,
+};
 
 /// 一个 ACP agent。
 pub struct AcpAdapter {
@@ -46,6 +50,7 @@ pub struct AcpAdapter {
     label: String,
     profile: Profile,
     pool: Arc<conn::Pool>,
+    mirror: Option<Mirror>,
     timings: Timings,
     memo: probe::ProbeMemo,
 }
@@ -64,6 +69,7 @@ impl AcpAdapter {
             id: id.to_string(),
             label,
             profile,
+            mirror: registry_entry(id).and_then(|entry| entry.mirror),
             pool: Arc::new(conn::Pool::new()),
             timings,
             memo: probe::ProbeMemo::default(),
@@ -92,7 +98,7 @@ impl AcpAdapter {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("fix {config_path}.command"));
         let (program, args) = resolve_program(&with_command, info.path.as_deref(), env, &self.id, &hint)?;
-        Ok(conn::LaunchSpec { program, args, env: env.clone(), profile: self.profile })
+        Ok(conn::LaunchSpec { program, args, env: env.clone(), profile: self.profile, mirrored: None, cwd: None })
     }
 }
 
@@ -142,38 +148,61 @@ impl Adapter for AcpAdapter {
     }
 
     async fn spawn(&self, req: SpawnRequest) -> Result<Box<dyn AgentHandle>> {
+        let mirrored = if req.workspace.is_some() {
+            if self.mirror.is_none() {
+                anycon_agent_api::reject_workspace(&req)?;
+            }
+            self.mirror
+        } else {
+            None
+        };
         if !req.config.enabled {
             return Err(AdapterError::Spawn(format!("{} is disabled in the config", self.id)));
         }
+        let mut req = req;
+        if mirrored.is_some() {
+            req.settings = workspace::settings(&req.settings);
+        }
         self.validate_settings(&req.agent_info, &req.settings)?;
-        let launch = self.launch(&req.config, &req.env, &req.agent_info)?;
+        let mut launch = self.launch(&req.config, &req.env, &req.agent_info)?;
         if !req.cwd.is_dir() {
             return Err(AdapterError::Spawn(format!("working directory does not exist: {}", req.cwd.display())));
         }
+        let (pool, prompt) = if let Some(mirror) = mirrored {
+            let version = req.agent_info.version.as_deref().and_then(crate::common::parse_semver);
+            if let Some(check) = mirror.unsupported_check(req.config.command.as_deref(), version.as_ref()) {
+                tracing::warn!(agent = %self.id, check, "mirror launch check failed");
+                return Err(AdapterError::Unsupported("this ACP command or version does not support mirroring".into()));
+            }
+            // 单个运行独占进程，配置、cwd 和工作区 MCP 都不能与普通 ACP 会话共用。
+            (Arc::new(conn::Pool::new()), Some(mirror.prepare(&req, &mut launch).await?))
+        } else {
+            (self.pool.clone(), None)
+        };
 
         // 错误消息里用探测到的名字（自己加的 agent 的名字来自它的 `agentInfo`）
         let label = if req.agent_info.label.is_empty() { self.label.clone() } else { req.agent_info.label.clone() };
-        let connection = self.pool.acquire(&launch, &label, &self.timings).await?;
+        let connection = pool.acquire(&launch, &label, &self.timings, prompt).await?;
         let (session, opened) = match connection.open_session(&req, &self.timings).await {
             Ok(x) => x,
             Err(e) => {
-                self.pool.release(connection, &self.timings).await;
+                pool.release(connection, &self.timings).await;
                 return Err(e);
             }
         };
-        let handle = handle::AcpHandle::new(
-            self.pool.clone(),
-            connection.clone(),
-            session.clone(),
-            req.settings.clone(),
-            self.timings,
-        );
+        let mut handle =
+            handle::AcpHandle::new(pool, connection.clone(), session.clone(), req.settings.clone(), self.timings);
         // 新会话 / 续接的会话都先把当前设置应用上（和 agent 现在的值一样的不发请求）；应用不上的不让会话失败，
         // 作为可恢复的 `error` 告诉用户，会话照常用 agent 当前的值
         handle.announce_started();
         let problems =
             handle::apply_settings(&connection.rpc, &session, &req.settings, None, self.timings.request).await;
         for p in problems {
+            if mirrored.is_some() && p.field == "model" {
+                // 镜像预检核对的是指定模型，不能退回未经这次核对的模型。
+                let _ = handle.shutdown().await;
+                return Err(AdapterError::Spawn(MIRROR_ISOLATION_ERROR.into()));
+            }
             session.emit_event(anycon_protocol::Event::Error {
                 code: "agent_setting_failed".to_string(),
                 message: format!("{} could not be applied ({}); the agent keeps its own value", p.field, p.reason),

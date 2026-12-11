@@ -78,7 +78,7 @@ fn a_node_error_is_a_refusal_with_a_cleaned_reason_and_anything_else_is_unavaila
     let rpc = err_reason(ErrorCode::Forbidden, "no", "out_of_scope\n; DROP");
     assert_eq!(failure_of(ClientError::from_rpc(rpc)), Failure::Refused("out_of_scope".into()));
     assert_eq!(failure_of(ClientError::offline("gone")), Failure::Unavailable("offline".into()));
-    let timeout = ClientError::new(ErrorClass::Offline, "timeout", "slow");
+    let timeout = ClientError::new(crate::client::ErrorClass::Offline, "timeout", "slow");
     assert_eq!(failure_of(timeout), Failure::Unavailable("timeout".into()));
 }
 

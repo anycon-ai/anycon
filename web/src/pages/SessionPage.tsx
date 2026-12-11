@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
-import { CloudOff, FileDiff, Flag, GitFork, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
+import { CloudOff, FileDiff, Flag, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { Project } from '@/protocol'
@@ -30,6 +30,7 @@ import { ApprovalBanner } from '@/components/ApprovalBanner'
 import { SelectionCapture } from '@/features/todos/ui/SelectionCapture'
 import { ArchivedBar } from '@/features/session/ui/ArchivedBar'
 import { CreatedByOrigin } from '@/features/session/ui/CreatedByOrigin'
+import { ForkIcon } from '@/features/session/ui/ForkIcon'
 import { FollowUpBar, FollowUpChip, FollowUpToggle } from '@/features/session/ui/FollowUp'
 import { useInjectedRules } from '@/features/rules/useInjectedRules'
 import { ExtractMenu } from '@/features/rules/ui/ExtractMenu'
@@ -549,7 +550,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
                     </MenuItem>
                   </>
                 ) : null}
-                {showFork ? <MenuItem icon={<GitFork className="size-4 shrink-0" aria-hidden />} disabled={!!forkReason} hint={forkReason} onSelect={() => setForkFrom({})} testId="menu-session-fork">
+                {showFork ? <MenuItem icon={<ForkIcon className="size-4 shrink-0" />} disabled={!!forkReason} hint={forkReason} onSelect={() => setForkFrom({})} testId="menu-session-fork">
                   {t('fork.action')}
                 </MenuItem> : null}
               </> : null}

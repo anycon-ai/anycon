@@ -2,7 +2,7 @@ import { Bot } from 'lucide-react'
 import { Fragment, useMemo, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bell, ChevronDown, ChevronRight, CornerDownRight, Flag, LifeBuoy, ListChecks, FolderGit2, FolderPlus, Inbox, LogOut, Pin, PinOff, Plus, ScanLine, ScrollText, Search, Settings, Shield, Trash2, User } from 'lucide-react'
+import { Bell, ChevronDown, ChevronRight, CornerDownRight, Flag, LifeBuoy, ListChecks, FolderGit2, FolderPlus, Inbox, LogOut, Plus, ScanLine, ScrollText, Search, Settings, Shield, Trash2, User } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useMe } from '@/api/queries'
 import { describeError } from '@/lib/errors'
@@ -90,8 +90,19 @@ function PinButton({ pinned, onToggle, className }: { pinned: boolean; onToggle:
   const label = pinned ? t('sidebar.unpinSidebar') : t('sidebar.pinSidebar')
   return (
     <button type="button" aria-label={label} title={label} aria-pressed={pinned} className={cn('grid shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover hover:text-fg', press, coarse44, className)} onClick={onToggle} data-testid="sidebar-pin">
-      {pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
+      <SidebarPinIcon pinned={pinned} />
     </button>
+  )
+}
+
+/** 左栏图标：轮廓与 lucide 的 PanelLeft 一致；钉住时左栏涂实，没钉住时只画分隔线。 */
+function SidebarPinIcon({ pinned }: { pinned: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="size-4" aria-hidden>
+      {pinned ? <path d="M9 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4z" fill="currentColor" /> : null}
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="M9 3v18" />
+    </svg>
   )
 }
 

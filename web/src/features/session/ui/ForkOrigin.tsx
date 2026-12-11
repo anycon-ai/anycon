@@ -1,7 +1,7 @@
 // 分叉历史保持在源会话；只按分叉水位读取，展示时无需 watch 或标为已读。
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { GitFork } from 'lucide-react'
+import { ForkIcon } from './ForkIcon'
 import { Collapsible } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import type { SessionEvent, SessionForkSource, SessionHistoryResult, SessionSummary } from '@/protocol'
@@ -41,7 +41,7 @@ export function ForkOrigin({ nodeId, nodeParam, source, offline }: { nodeId: str
   return (
     <Collapsible.Root className="shrink-0 border-b border-border" open={open && !deleted} onOpenChange={setOpen}>
       <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs text-fg-muted" data-testid="fork-origin">
-        <GitFork className="size-3.5 shrink-0" aria-hidden />
+        <ForkIcon className="size-3.5 shrink-0" />
         {deleted ? (
           <span>{t('fork.sourceDeleted')}</span>
         ) : (

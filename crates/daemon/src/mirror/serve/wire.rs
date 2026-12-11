@@ -130,6 +130,7 @@ pub(super) fn error_kind(error: &AdapterError) -> &'static str {
         // 断开、拉起、协议和退出的说明可能引用 agent 的回复或 stderr。
         AdapterError::Disconnected { .. } => "disconnected",
         AdapterError::Spawn(_) => "spawn",
+        AdapterError::RequestRejected(_) => "request_rejected",
         AdapterError::Protocol(_) => "protocol",
         AdapterError::Exited(_) => "exited",
         // AgentConfig 的载荷是 agent 原话。IO 和 Other 的错误链可能含路径和任意上下文。

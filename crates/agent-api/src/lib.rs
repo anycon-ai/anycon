@@ -457,6 +457,9 @@ pub enum AdapterError {
     Disconnected { reason: DisconnectReason, message: String },
     #[error("spawn failed: {0}")]
     Spawn(String),
+    /// 请求被拒绝，用户处理原因后可以重试。携带直接给用户看的说明。
+    #[error("{0}")]
+    RequestRejected(String),
     #[error("agent protocol error: {0}")]
     Protocol(String),
     #[error("agent exited: {0}")]

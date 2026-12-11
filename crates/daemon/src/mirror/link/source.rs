@@ -63,7 +63,7 @@ impl Peer {
                 rpc.stable_code() == Some(anycon_protocol::ErrorCode::Forbidden)
                     && rpc.data.as_ref().and_then(|data| data.reason.as_deref()) == Some("mirror_device")
             });
-        let reason = if unpaired_status { SourceError::Refused } else { wire::source_error(error) };
+        let reason = if unpaired_status { SourceError::Refused } else { wire::source_error(method, error) };
         if matches!(reason, SourceError::Refused) {
             self.refused.send_if_modified(|old| !std::mem::replace(old, true));
         }

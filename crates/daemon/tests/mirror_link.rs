@@ -170,6 +170,21 @@ impl World {
             .unwrap();
     }
 
+    async fn send_completed(&mut self, session: &SessionSummary, id: &str) {
+        self.send(session, id, "hello").await;
+        let note = self
+            .target
+            .wait_notification(WAIT, |n| {
+                n.method == methods::SESSION_EVENT
+                    && n.params["session_id"] == session.id
+                    && n.params["event"]["type"] == "turn_done"
+            })
+            .await
+            .expect("the message completed");
+        assert_eq!(note.params["event"]["reason"], "completed");
+        self.status(session, SessionStatus::Idle, WAIT, "the completed session is idle").await;
+    }
+
     async fn permission(&mut self, session: &SessionSummary, step: &str) -> PermissionRequest {
         let note = self
             .target
@@ -720,6 +735,86 @@ async fn startup_registers_cached_agents_before_the_connection_can_recover() {
     w.wait_agent(Some("host_offline"), "B startup registers the cached agent as offline").await;
     w.proxy.as_ref().unwrap().pause(false);
     w.wait_agent(None, "cached agent becomes ready when the network returns").await;
+    w.stop().await;
+}
+
+async fn assert_refusal(w: &mut World, session: &SessionSummary, problem: &str, action: &str) {
+    let note = w
+        .target
+        .wait_notification(WAIT, |n| {
+            n.method == methods::SESSION_EVENT
+                && n.params["session_id"] == session.id
+                && n.params["event"]["type"] == "error"
+        })
+        .await
+        .expect("the refusal is reported as a session error");
+    let event = serde_json::from_value::<SessionEvent>(note.params).unwrap();
+    let Event::Error { code, message, recoverable, .. } = event.event else { panic!("expected a session error") };
+    assert_eq!(code, "agent_request_rejected");
+    assert!(message.contains(problem) && message.contains(action), "{message}");
+    assert!(recoverable);
+    w.target
+        .wait_notification(WAIT, |n| {
+            n.method == methods::SESSION_EVENT
+                && n.params["session_id"] == session.id
+                && n.params["event"]["type"] == "turn_done"
+                && n.params["event"]["reason"] == "error"
+        })
+        .await
+        .expect("the rejected message ended before retrying");
+}
+
+async fn assert_refusal_status_read(w: &mut World, reads: usize, remaining: impl Fn(&MirrorStatus) -> u32) {
+    // mirror.links 只读缓存。额度和名额的变化没有状态推送。
+    tokio::time::timeout(PUSH_WAIT, async {
+        loop {
+            if w.links().await[0].status.as_ref().is_some_and(|status| remaining(status) == 0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the refusal refreshes the cached status");
+    assert_eq!(w.a.mirror_status_reads(&w.device()), reads + 1);
+}
+
+#[tokio::test]
+async fn capacity_refusal_explains_how_to_free_a_slot_and_refreshes_status() {
+    let mut w = World::start(false).await;
+    w.b.set_mirror_status_timing(Duration::from_secs(3600), Duration::from_secs(3600));
+    w.open().await;
+    let first = w.session("default").await;
+    w.send_completed(&first, "first").await;
+    let second = w.session("default").await;
+    w.send_completed(&second, "second").await;
+    let third = w.session("default").await;
+    assert_eq!(w.links().await[0].status.as_ref().unwrap().remaining_runs, 2);
+    let reads = w.a.mirror_status_reads(&w.device());
+    w.send(&third, "third", "hello").await;
+    assert_refusal(&mut w, &third, "concurrent session limit", "Restart agent").await;
+    assert_refusal_status_read(&mut w, reads, |status| status.remaining_runs).await;
+
+    let _: Empty = w.target.call(&w.b, methods::SESSION_RESTART, json!({"session_id":first.id})).await.unwrap();
+    w.send_completed(&third, "retry").await;
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn budget_refusal_on_send_explains_the_daily_allowance_and_refreshes_status() {
+    let mut w = World::start(false).await;
+    w.b.set_mirror_status_timing(Duration::from_secs(3600), Duration::from_secs(3600));
+    w.link().await;
+    w.scope(json!({"agents":["mock"],"daily_turns":1})).await;
+    w.wait_agent(None, "the agent is available with one message per day").await;
+    let session = w.session("default").await;
+    w.send_completed(&session, "first").await;
+
+    assert_eq!(w.links().await[0].status.as_ref().unwrap().remaining_turns, 1);
+    let reads = w.a.mirror_status_reads(&w.device());
+    w.send(&session, "second", "hello again").await;
+    assert_refusal(&mut w, &session, "today's message allowance", "try again tomorrow").await;
+    assert_refusal_status_read(&mut w, reads, |status| status.remaining_turns).await;
     w.stop().await;
 }
 

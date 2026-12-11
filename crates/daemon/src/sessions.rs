@@ -2202,6 +2202,7 @@ impl Sessions {
             AdapterError::NotAuthenticated(_) => "auth_failed",
             AdapterError::UnsupportedVersion(_) => "unsupported_version",
             AdapterError::InvalidSettings { .. } => "invalid_settings",
+            AdapterError::RequestRejected(_) => "agent_request_rejected",
             AdapterError::Exited(_) => "agent_exited",
             AdapterError::AgentConfig(_) => "agent_config",
             _ => "agent_error",

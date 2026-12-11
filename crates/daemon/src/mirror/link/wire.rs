@@ -4,19 +4,21 @@ use std::time::Duration;
 
 use anycon_agent_api::{AgentEvent, DisconnectReason, PendingPermission, PermissionDecision, SettingsApply};
 use anycon_protocol::{
-    methods, AgentIssue, MirrorAgent, MirrorCall, MirrorCallCancel, MirrorContent, MirrorContext, MirrorDecision,
-    MirrorEvent, MirrorEventNotice, MirrorResultParams, MirrorSetSettingsResult, MirrorSettings, MirrorSpawnParams,
-    MirrorToolSpec, MirrorTurnId, RpcNotification,
+    methods, AgentIssue, ErrorCode, MirrorAgent, MirrorCall, MirrorCallCancel, MirrorContent, MirrorContext,
+    MirrorDecision, MirrorEvent, MirrorEventNotice, MirrorResultParams, MirrorSetSettingsResult, MirrorSettings,
+    MirrorSpawnParams, MirrorToolSpec, MirrorTurnId, RpcNotification,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use uuid::Uuid;
 
-use crate::client::{ClientError, ErrorClass};
+use crate::client::{sanitize_label, ClientError, ErrorClass};
 use crate::mirror::{source::*, CallResult, ToolCall};
 use crate::wstools::{ToolContent, ToolSpec};
 
-pub(super) fn source_error(error: ClientError) -> SourceError {
-    match error.rpc.as_ref().and_then(|rpc| rpc.data.as_ref()).and_then(|data| data.reason.as_deref()) {
+pub(super) fn source_error(method: &str, error: ClientError) -> SourceError {
+    let data = error.rpc.as_ref().and_then(|rpc| rpc.data.as_deref());
+    let code = data.map(|data| data.code);
+    match data.and_then(|data| data.reason.as_deref()) {
         Some("out_of_scope") => SourceError::Rejected(Refusal::OutOfScope),
         Some("no_capacity") => SourceError::Rejected(Refusal::NoCapacity),
         Some("budget") => SourceError::Rejected(Refusal::Budget),
@@ -26,10 +28,21 @@ pub(super) fn source_error(error: ClientError) -> SourceError {
         Some("busy") => SourceError::Rejected(Refusal::Busy),
         Some("rate_limited") => SourceError::Rejected(Refusal::RateLimited),
         Some("not_running") => SourceError::Offline,
-        Some("not_paired")
-            if error.rpc.as_ref().and_then(|rpc| rpc.stable_code()) == Some(anycon_protocol::ErrorCode::Forbidden) =>
+        Some("not_paired") if code == Some(ErrorCode::Forbidden) => SourceError::Refused,
+        Some(reason)
+            if matches!(method, methods::MIRROR_SPAWN | methods::MIRROR_SEND)
+                && matches!(
+                    code,
+                    Some(
+                        ErrorCode::Invalid
+                            | ErrorCode::Forbidden
+                            | ErrorCode::Busy
+                            | ErrorCode::NodeBusy
+                            | ErrorCode::AgentUnavailable
+                    )
+                ) =>
         {
-            SourceError::Refused
+            SourceError::Rejected(Refusal::Unknown(sanitize_label(reason, 64, "unknown")))
         }
         _ if matches!(error.class, ErrorClass::Offline | ErrorClass::NotPaired) => SourceError::Offline,
         _ => SourceError::Other,
@@ -237,13 +250,61 @@ mod tests {
     #[test]
     fn mirror_only_treats_an_authenticated_not_paired_reply_as_device_refusal() {
         let local = ClientError::not_paired("no authenticated reply");
-        assert!(matches!(source_error(local), SourceError::Offline));
+        assert!(matches!(source_error(methods::MIRROR_STATUS, local), SourceError::Offline));
         let remote = ClientError::from_rpc(crate::worktree::err_reason(
-            anycon_protocol::ErrorCode::Forbidden,
+            ErrorCode::Forbidden,
             "mirror device is not paired",
             "not_paired",
         ));
-        assert!(matches!(source_error(remote), SourceError::Refused));
+        assert!(matches!(source_error(methods::MIRROR_STATUS, remote), SourceError::Refused));
+    }
+
+    #[test]
+    fn mirror_refusals_map_to_actionable_adapter_errors() {
+        use anycon_agent_api::AdapterError;
+
+        let cases = [
+            ("out_of_scope", Refusal::OutOfScope, "shared this agent or model", "update the scope"),
+            ("no_capacity", Refusal::NoCapacity, "concurrent session limit", "Restart agent"),
+            ("budget", Refusal::Budget, "today's message allowance", "try again tomorrow"),
+            ("paused", Refusal::Paused, "paused this node's access", "resume access"),
+            ("source_off", Refusal::SourceOff, "Agent sharing is turned off", "turn it back on"),
+            ("agent_not_ready", Refusal::AgentNotReady, "agent isn't ready", "check the agent's status"),
+            ("busy", Refusal::Busy, "earlier request", "wait for it to finish"),
+            ("rate_limited", Refusal::RateLimited, "limiting how often", "wait a minute"),
+            (
+                "future\u{202e}_limit",
+                Refusal::Unknown("future_limit".into()),
+                "refused the request (future_limit)",
+                "try again later",
+            ),
+        ];
+        for method in [methods::MIRROR_SPAWN, methods::MIRROR_SEND] {
+            for (code, refusal, problem, action) in &cases {
+                let rpc = crate::worktree::err_reason(ErrorCode::Invalid, "mirror request rejected", code);
+                let error = source_error(method, ClientError::from_rpc(rpc));
+                assert!(matches!(&error, SourceError::Rejected(actual) if actual == refusal), "{error:?}");
+                let error = AdapterError::from(error);
+                assert!(matches!(&error, AdapterError::RequestRejected(_)), "{error:?}");
+                let message = error.to_string();
+                assert!(message.contains(problem) && message.contains(action), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn mirror_request_rejection_fallback_requires_a_refusal_reply() {
+        let invalid_settings = anycon_protocol::RpcError::invalid_settings("model", "model setting is invalid");
+        assert!(matches!(
+            source_error(methods::MIRROR_SPAWN, ClientError::from_rpc(invalid_settings)),
+            SourceError::Other
+        ));
+        assert!(matches!(
+            source_error(methods::MIRROR_SEND, ClientError::general("malformed response")),
+            SourceError::Other
+        ));
+        let inactive = crate::worktree::err_reason(ErrorCode::Invalid, "mirror request rejected", "not_running");
+        assert!(matches!(source_error(methods::MIRROR_SEND, ClientError::from_rpc(inactive)), SourceError::Offline));
     }
 
     #[test]

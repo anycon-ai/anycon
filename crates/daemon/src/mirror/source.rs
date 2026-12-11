@@ -72,7 +72,7 @@ pub struct SourceSpawn {
 }
 
 /// § 29.3 的拒绝原因。
-#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Refusal {
     /// agent 或模型不在范围内。
     #[error("out_of_scope")]
@@ -98,6 +98,9 @@ pub enum Refusal {
     /// 该连接的拉起次数已到上限。
     #[error("rate_limited")]
     RateLimited,
+    /// 对端返回了本节点不认识的拒绝码。
+    #[error("{0}")]
+    Unknown(String),
 }
 
 /// 源操作错误。不把会话内容放进错误或日志。
@@ -112,7 +115,7 @@ pub enum SourceError {
     /// 源不再接受此镜像设备。
     #[error("mirror source did not accept this device")]
     Refused,
-    /// 源按范围或额度拒绝了请求。
+    /// 源拒绝了操作请求。
     #[error("{0}")]
     Rejected(Refusal),
     /// 其他源端错误。

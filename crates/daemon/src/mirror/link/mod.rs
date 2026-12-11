@@ -777,6 +777,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mirror_spawn_and_send_refusals_reread_status_and_update_agent_list() {
+        for (method, reason, problem, action) in [
+            (methods::MIRROR_SPAWN, "no_capacity", "concurrent session limit", "Restart agent"),
+            (methods::MIRROR_SEND, "budget", "today's message allowance", "try again tomorrow"),
+        ] {
+            let td = TestDaemon::start().await;
+            let (mut peer, mut owner, session) = connected_target(&td, ACTIVE_STATUS_INTERVAL).await;
+            let _: SessionSendResult = owner
+                .call(&td, methods::SESSION_SEND, json!({"session_id":session.id,"message_id":"first","content":"hi"}))
+                .await
+                .unwrap();
+            let spawn = peer.next().await;
+            assert_eq!(spawn.method, methods::MIRROR_SPAWN);
+            let refused = if method == methods::MIRROR_SEND {
+                spawn.reply(json!({"resumed":false}));
+                peer.next().await
+            } else {
+                spawn
+            };
+            assert_eq!(refused.method, method);
+            refused.reject(crate::worktree::err_reason(ErrorCode::Invalid, "mirror request rejected", reason));
+
+            // 只回复拒绝触发的查询，不发送状态变更推送。
+            tokio::time::timeout(WAIT, async {
+                loop {
+                    let request = peer.next().await;
+                    if request.method == methods::MIRROR_STATUS {
+                        let mut status =
+                            td.ctx.mirror_links.links(&td.ctx).await.unwrap().links.remove(0).status.unwrap();
+                        status.agents[0].version = Some("2.0".into());
+                        request.reply(json!(status));
+                        break;
+                    }
+                    assert_eq!(request.method, methods::MIRROR_SHUTDOWN);
+                    request.reply(json!({}));
+                }
+            })
+            .await
+            .expect("the refusal triggers mirror.status");
+
+            let note = owner
+                .wait_notification(WAIT, |note| {
+                    note.method == methods::SESSION_EVENT
+                        && note.params["session_id"] == session.id
+                        && note.params["event"]["type"] == "error"
+                })
+                .await
+                .expect("the project session reports the refusal");
+            let error = &note.params["event"];
+            assert_eq!(error["code"], "agent_request_rejected");
+            assert_eq!(error["recoverable"], true);
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains(problem) && message.contains(action), "{message}");
+
+            let mut observer = td.local_cli_client();
+            tokio::time::timeout(WAIT, async {
+                // agent.list 只读缓存，版本必须来自拒绝触发的那次查询。
+                loop {
+                    let agents: anycon_protocol::AgentListResult =
+                        observer.call(&td, methods::AGENT_LIST, json!({})).await.unwrap();
+                    if agents.agents.iter().any(|agent| agent.id == "mock@a" && agent.version.as_deref() == Some("2.0"))
+                    {
+                        break;
+                    }
+                    observer.wait_notification(WAIT, |note| note.method == methods::AGENT_CHANGED).await.unwrap();
+                }
+            })
+            .await
+            .expect("agent.list includes the refreshed metadata");
+            drop(peer);
+            td.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
     async fn mirror_active_status_interrupts_an_approval_when_a_no_longer_recognizes_b() {
         let a = TestDaemon::start_mirror_serve(&[]).await;
         let mut a_owner = a.local_cli_client();

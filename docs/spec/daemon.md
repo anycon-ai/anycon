@@ -3503,7 +3503,7 @@ FlowExec {
 
 **角色的解析**，每个角色得到一组确定的 `agent` / `model` / `thinking` / `mode` / `no_push`，存进运行，之后不再变：
 
-- **`agent`**：请求里给的，没有就用流程里写的，再没有就取节点上 ready 的 agent 按 id 排序的第一个（同 § 26.2）。带 `differ_from` 而没指定 agent 的角色，取第一个和那个角色不同的 ready agent，没有就用同一个；被指向的角色先解析。不认识、不可用 → `agent_unavailable`（`data.field = "roles.<name>.agent"`）。
+- **`agent`**：请求里给的，没有就用流程里写的，再没有就取节点上 ready 的 agent 按 id 排序的第一个（同 § 26.2）。带 `differ_from` 而没指定 agent 的角色，取第一个和那个角色不同的 ready agent，没有就用同一个；被指向的角色先解析。不认识、不可用 → `agent_unavailable`（`data.field = "roles.<name>.agent"`）。镜像 agent（`AgentInfo.host` 有值，§ 29）不能担任角色：缺省的选择跳过它们，请求里指定了 → `invalid`（`data.reason = "mirrored"`）。它的进程在别的节点上，收尾要的「先收掉进程、确认它退出了再提交」（§ 30.8）在这里确认不了。
 - **`model`、`thinking`**：请求里给的，没有就用流程里写的；但请求换了 agent（给的 `agent` 和流程里写的不同，或者流程里这个角色没写 `agent` 而请求给了）时，流程里为原来那个 agent 写的 `model`、`thinking`、`mode` 都不用，只看请求里的，没有就按这个 agent 的缺省。校验同 `session.create`（§ 6.1），不合 → `invalid_settings`。
 - **`mode`**：缺省取这个 agent 第一个带 `unattended`、风险不是 `dangerous` 的模式，没有就用 agent 的缺省模式（§ 26.2）。危险模式 → `invalid`（`data.reason = "dangerous"`），不看 `permissions.allow_dangerous_modes`：运行不能用危险模式。
 - **`no_push`**：只看开始运行的请求，不看流程定义里写的（定义里的值只是给客户端预填的提示）：关掉它、或者确认一个 agent 没有这道护栏，都是每次开始时人的确认，不该随一份保存好的定义带过去。agent 声明了这个选项（§ 22.5）时，请求没给就是 `true`。没声明时请求必须明确给 `false`，没给或给了 `true` → `unsupported`（`data.field = "roles.<name>.no_push"`，`data.reason = "no_push"`）。这和 `todo.dispatch` 对没有这个选项的 agent 的要求相同（§ 22.2）。

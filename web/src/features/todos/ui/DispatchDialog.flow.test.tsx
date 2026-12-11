@@ -101,3 +101,13 @@ it('requires the confirmation again after switching the agent', async () => {
   act(() => useNodes.getState().patch(N, { conn: 'peer_offline' }))
   expect(screen.getByRole('button', { name: 'Start flow' })).toBeDisabled()
 })
+
+it('does not offer a mirrored agent for a role', async () => {
+  const entry = useNodes.getState().byId[N]!
+  useNodes.setState({ byId: { [N]: { ...entry, agents: [...entry.agents, mockAgent({ id: 'gamma@m1', label: 'Gamma · Mac', host: { node_id: 'm1', name: 'Mac' } })] } } })
+  render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
+  fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'builtin:plan-build-review' } })
+  const reviewer = await screen.findByRole('combobox', { name: 'Reviewer agent' })
+  const options = Array.from(reviewer.querySelectorAll('option')).map((o) => o.getAttribute('value'))
+  expect(options).toEqual(['alpha', 'beta'])
+})

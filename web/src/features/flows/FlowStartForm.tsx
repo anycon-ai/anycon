@@ -45,7 +45,8 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
   const { t } = useTranslation()
   const entry = useNodes((s) => s.byId[item.node_id])
   const online = entry?.conn === 'ready' && !entry.versionMismatch
-  const agents = readyAgents(entry).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  // 镜像 agent 不能担任流程的角色：它的进程在别的节点上，收尾要先确认进程退出再提交（daemon.md § 30.6）
+  const agents = readyAgents(entry).filter((agent) => !agent.host).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   const [flow, setFlow] = useState<Flow>()
   const [loadingError, setLoadingError] = useState(false)
   const [retry, setRetry] = useState(0)

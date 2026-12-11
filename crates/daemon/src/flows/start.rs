@@ -306,8 +306,14 @@ pub(crate) fn resolve_roles(
 
 /// ready 的 agent，按 id 排序。
 fn ready_agents(c: &Ctx) -> Vec<String> {
-    let mut ids: Vec<String> =
-        c.agents.list().agents.iter().filter(|a| a.status == AgentStatus::Ready).map(|a| a.id.clone()).collect();
+    let mut ids: Vec<String> = c
+        .agents
+        .list()
+        .agents
+        .iter()
+        .filter(|a| a.status == AgentStatus::Ready && usable_for_flow(a))
+        .map(|a| a.id.clone())
+        .collect();
     ids.sort();
     ids
 }
@@ -361,6 +367,9 @@ fn resolve_one(
         .agents
         .info(&agent)
         .ok_or_else(|| with_field(RpcError::new(ErrorCode::AgentUnavailable, "unknown agent"), field("agent")))?;
+    if !usable_for_flow(&info) {
+        return Err(invalid(&field("agent"), "mirrored", "a flow run cannot use a mirrored agent"));
+    }
     if info.status != AgentStatus::Ready {
         return Err(with_field(crate::sessions::unavailable(&info.status, &agent), field("agent")));
     }
@@ -431,6 +440,12 @@ fn resolve_one(
 
 /// 没指定 agent 的角色选哪个（§ 30.6）：`other` 是 `differ_from` 指向的角色已经解析出的 agent。有它就取第一个和它不同的 ready agent，
 /// 没有不同的就用同一个；没有 `differ_from` 就取第一个 ready 的。`ready` 已按 id 排序。
+/// 能担任流程角色的 agent：本机的。镜像 agent（`host` 有值）的进程在别的节点上，收尾要的「先收掉进程、确认它退出了再提交」
+/// 在这里确认不了（docs/spec/daemon.md § 30.6）。
+fn usable_for_flow(info: &AgentInfo) -> bool {
+    info.host.is_none()
+}
+
 pub(crate) fn pick_agent(ready: &[String], other: Option<&str>) -> Option<String> {
     match other {
         Some(o) => ready.iter().find(|a| a.as_str() != o).or_else(|| ready.iter().find(|a| a.as_str() == o)).cloned(),
@@ -440,7 +455,7 @@ pub(crate) fn pick_agent(ready: &[String], other: Option<&str>) -> Option<String
 
 #[cfg(test)]
 mod tests {
-    use super::pick_agent;
+    use super::{pick_agent, usable_for_flow};
 
     fn ready(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| s.to_string()).collect()
@@ -457,5 +472,18 @@ mod tests {
         assert_eq!(pick_agent(&ready(&["b", "c"]), Some("a")).as_deref(), Some("b"));
         assert_eq!(pick_agent(&[], Some("a")), None);
         assert_eq!(pick_agent(&[], None), None);
+    }
+
+    #[test]
+    fn a_mirrored_agent_cannot_take_a_role() {
+        let agent = |host: serde_json::Value| -> anycon_protocol::AgentInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": "claude-code", "label": "Claude Code", "driver": "claude-code", "enabled": true,
+                "status": "ready", "probed_at_ms": 0, "host": host,
+            }))
+            .unwrap()
+        };
+        assert!(usable_for_flow(&agent(serde_json::Value::Null)));
+        assert!(!usable_for_flow(&agent(serde_json::json!({ "node_id": "n1", "name": "Mac" }))));
     }
 }

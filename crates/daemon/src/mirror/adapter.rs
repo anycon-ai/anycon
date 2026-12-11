@@ -117,31 +117,31 @@ impl From<SourceError> for AdapterError {
 fn refusal_message(reason: Refusal) -> String {
     let message = match reason {
         Refusal::OutOfScope => {
-            "The node that has the agent hasn't shared this agent or model with this node, so choose a shared option or ask its owner to update the scope."
+            "The node that has the agent hasn't shared this agent or model with this node. Choose a shared option or ask its owner to update the scope."
         }
         Refusal::NoCapacity => {
-            "The node that has the agent has reached its concurrent session limit for this node, so choose “Restart agent” in another idle session using this agent to free a slot or raise the limit on the agent's node in Settings › Devices › Scope (`anycon mirror set-scope --max-runs`)."
+            "The node that has the agent has no free session slot for this node (its limit for this node or its total for all nodes is reached, or it cannot make room for another stored run). Choose “Restart agent” in another idle session that uses an agent from that node, or raise the applicable limit there (Settings › Devices › Scope or `anycon mirror set-scope --max-runs` for this node, `sessions.max_concurrent` for the total)."
         }
         Refusal::Budget => {
-            "This node has used today's message allowance on the node that has the agent, so try again tomorrow when it resets or raise the allowance there."
+            "This node has used today's message allowance on the node that has the agent. Try again tomorrow when it resets or raise the allowance there."
         }
         Refusal::Paused => {
-            "The node that has the agent has paused this node's access, so ask its owner to resume access and try again."
+            "The node that has the agent has paused this node's access. Ask its owner to resume access and try again."
         }
         Refusal::SourceOff => {
-            "Agent sharing is turned off on the node that has the agent, so ask its owner to turn it back on and try again."
+            "Agent sharing is turned off on the node that has the agent. Ask its owner to turn it back on and try again."
         }
         Refusal::AgentNotReady => {
-            "The agent isn't ready on the node that has it, so check the agent's status there and try again when it's ready."
+            "The agent isn't ready on the node that has it. Check the agent's status there and try again when it's ready."
         }
         Refusal::Busy => {
-            "The agent is still handling an earlier request in this session, so wait for it to finish before sending another message."
+            "The agent is still handling an earlier request in this session. Wait for it to finish before sending another message."
         }
         Refusal::RateLimited => {
-            "The node that has the agent is limiting how often this node can make requests, so wait a minute and try again."
+            "The node that has the agent is limiting how often this node can make requests. Wait a minute and try again."
         }
         Refusal::Unknown(code) => {
-            return format!("The node that has the agent refused the request ({code}), so check its settings or try again later.");
+            return format!("The node that has the agent refused the request ({code}). Check its settings or try again later.");
         }
     };
     message.into()

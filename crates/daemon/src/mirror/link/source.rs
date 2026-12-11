@@ -56,14 +56,7 @@ impl Peer {
         if method == methods::MIRROR_STATUS && error.rpc.is_none() && error.code == "timeout" {
             tracing::debug!(node_id = %self.node, "mirror status read timed out");
         }
-        // 旧的源在 status 上也用 mirror_device 表示设备未登记。别的方法的同名错误
-        // 还可能是在拒绝具体的运行，不能据此把整个连接标为离线。
-        let unpaired_status = method == methods::MIRROR_STATUS
-            && error.rpc.as_ref().is_some_and(|rpc| {
-                rpc.stable_code() == Some(anycon_protocol::ErrorCode::Forbidden)
-                    && rpc.data.as_ref().and_then(|data| data.reason.as_deref()) == Some("mirror_device")
-            });
-        let reason = if unpaired_status { SourceError::Refused } else { wire::source_error(method, error) };
+        let reason = wire::source_error(method, error);
         if matches!(reason, SourceError::Refused) {
             self.refused.send_if_modified(|old| !std::mem::replace(old, true));
         }

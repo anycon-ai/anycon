@@ -3100,6 +3100,7 @@
     "rewind_resume_rejected": "Claude Code 无法从保存的位置续接。回退到更早的消息可以替换这个位置。回到一段全新对话的第一条消息会开启新的 Claude Code 会话。",
     "agent_reconnecting": "与模型的连接中断，正在重连…",
     "unsupported_request": "agent 提出了 anycon 暂不支持的请求，已自动拒绝。",
+    "agent_request_rejected": "有 agent 的节点没有接受这次请求。原因和处理办法见上方的英文说明。",
     "context_window_exceeded": "对话已超出模型的上下文窗口。请新开一个会话，或发送更短的内容。",
     "sandbox_error": "沙箱拦截或执行失败了一条命令。请检查会话的权限模式，可能需要放宽。",
     "policy_violation": "提供方的使用政策拦下了这次请求。请换个说法或调整任务。",

@@ -3142,6 +3142,7 @@
     "rewind_resume_rejected": "Claude Code could not resume at the saved position. Rewind to an earlier message to replace that position. Rewinding to the first message of a new conversation starts a fresh Claude Code session.",
     "agent_reconnecting": "Connection to the model dropped — reconnecting…",
     "unsupported_request": "The agent asked for something anycon does not support yet, so the request was declined.",
+    "agent_request_rejected": "The node hosting the agent declined this request. See the message above for the reason and what to do next.",
     "context_window_exceeded": "The conversation no longer fits in the model’s context window. Start a new session, or send something shorter.",
     "sandbox_error": "The sandbox stopped or failed a command. Check the session’s permission mode; a less restrictive one may be needed.",
     "policy_violation": "The provider’s usage policy stopped this request. Rephrase it or change the task.",

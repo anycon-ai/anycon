@@ -29,6 +29,12 @@ pub(super) fn source_error(method: &str, error: ClientError) -> SourceError {
         Some("rate_limited") => SourceError::Rejected(Refusal::RateLimited),
         Some("not_running") => SourceError::Offline,
         Some("not_paired") if code == Some(ErrorCode::Forbidden) => SourceError::Refused,
+        Some("mirror_device")
+            if code == Some(ErrorCode::Forbidden)
+                && matches!(method, methods::MIRROR_STATUS | methods::MIRROR_SPAWN | methods::MIRROR_SEND) =>
+        {
+            SourceError::Refused
+        }
         Some(reason)
             if matches!(method, methods::MIRROR_SPAWN | methods::MIRROR_SEND)
                 && matches!(
@@ -265,13 +271,13 @@ mod tests {
 
         let cases = [
             ("out_of_scope", Refusal::OutOfScope, "shared this agent or model", "update the scope"),
-            ("no_capacity", Refusal::NoCapacity, "concurrent session limit", "Restart agent"),
-            ("budget", Refusal::Budget, "today's message allowance", "try again tomorrow"),
+            ("no_capacity", Refusal::NoCapacity, "no free session slot", "Restart agent"),
+            ("budget", Refusal::Budget, "today's message allowance", "Try again tomorrow"),
             ("paused", Refusal::Paused, "paused this node's access", "resume access"),
             ("source_off", Refusal::SourceOff, "Agent sharing is turned off", "turn it back on"),
-            ("agent_not_ready", Refusal::AgentNotReady, "agent isn't ready", "check the agent's status"),
-            ("busy", Refusal::Busy, "earlier request", "wait for it to finish"),
-            ("rate_limited", Refusal::RateLimited, "limiting how often", "wait a minute"),
+            ("agent_not_ready", Refusal::AgentNotReady, "agent isn't ready", "Check the agent's status"),
+            ("busy", Refusal::Busy, "earlier request", "Wait for it to finish"),
+            ("rate_limited", Refusal::RateLimited, "limiting how often", "Wait a minute"),
             (
                 "future\u{202e}_limit",
                 Refusal::Unknown("future_limit".into()),

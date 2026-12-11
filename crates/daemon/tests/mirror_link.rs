@@ -792,7 +792,7 @@ async fn capacity_refusal_explains_how_to_free_a_slot_and_refreshes_status() {
     assert_eq!(w.links().await[0].status.as_ref().unwrap().remaining_runs, 2);
     let reads = w.a.mirror_status_reads(&w.device());
     w.send(&third, "third", "hello").await;
-    assert_refusal(&mut w, &third, "concurrent session limit", "Restart agent").await;
+    assert_refusal(&mut w, &third, "no free session slot", "Restart agent").await;
     assert_refusal_status_read(&mut w, reads, |status| status.remaining_runs).await;
 
     let _: Empty = w.target.call(&w.b, methods::SESSION_RESTART, json!({"session_id":first.id})).await.unwrap();
@@ -813,7 +813,7 @@ async fn budget_refusal_on_send_explains_the_daily_allowance_and_refreshes_statu
     assert_eq!(w.links().await[0].status.as_ref().unwrap().remaining_turns, 1);
     let reads = w.a.mirror_status_reads(&w.device());
     w.send(&session, "second", "hello again").await;
-    assert_refusal(&mut w, &session, "today's message allowance", "try again tomorrow").await;
+    assert_refusal(&mut w, &session, "today's message allowance", "Try again tomorrow").await;
     assert_refusal_status_read(&mut w, reads, |status| status.remaining_turns).await;
     w.stop().await;
 }

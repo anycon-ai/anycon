@@ -521,7 +521,7 @@ async fn user_input_request_becomes_a_question() {
     handle
         .respond_permission(
             &p.request_id,
-            PermissionDecision { option_id: Some("answer".into()), answers: Some(answers), message: None },
+            PermissionDecision { option_id: Some("answer".into()), answers: Some(answers), ..Default::default() },
         )
         .await
         .unwrap();
@@ -567,7 +567,7 @@ async fn mcp_elicitations_round_trip_through_the_handle() {
     handle
         .respond_permission(
             &form.request_id,
-            PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), message: None },
+            PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), ..Default::default() },
         )
         .await
         .unwrap();
@@ -611,7 +611,7 @@ async fn a_form_answer_of_the_wrong_type_declines_it_and_tells_the_user() {
     handle
         .respond_permission(
             &form.request_id,
-            PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), message: None },
+            PermissionDecision { option_id: Some("accept".into()), answers: Some(answers), ..Default::default() },
         )
         .await
         .unwrap();
@@ -1675,4 +1675,301 @@ async fn rewind_reopens_the_same_paginated_thread_and_reverts_before_the_turn() 
     assert_eq!(messages[revert]["params"], json!({"threadId":sid,"beforeTurnId":point["turn"]}));
     assert!(messages[..revert].iter().any(|m| m["method"] == "thread/resume" && m["params"]["threadId"] == sid));
     assert_eq!(messages.iter().filter(|m| m["method"] == "thread/start").count(), 1);
+}
+
+struct NoWorkspaceCaller;
+
+#[async_trait::async_trait]
+impl anycon_agent_api::WorkspaceCaller for NoWorkspaceCaller {
+    async fn call(&self, _: anycon_agent_api::WorkspaceCall) -> anycon_agent_api::WorkspaceCallResult {
+        panic!("fake app-server does not use an in-process workspace caller")
+    }
+}
+
+async fn mirror_request(h: &CodexHarness) -> anycon_agent_api::SpawnRequest {
+    use anycon_agent_api::{WorkspaceBinding, WorkspaceContext, WorkspaceServer};
+
+    let mut req = h.request(mode("full_access"), None).await;
+    std::sync::Arc::make_mut(&mut req.env).insert("FAKE_CODEX_VERSION_TEXT".into(), "codex-cli 0.171.0".into());
+    req.workspace = Some(WorkspaceBinding {
+        context: WorkspaceContext {
+            environment: "Remote POSIX shell".into(),
+            agents_md: Some("Instructions from AGENTS.md".into()),
+            claude_md: Some("Instructions from CLAUDE.md".into()),
+            system_prompt_append: Some("User instructions from B".into()),
+        },
+        server: WorkspaceServer {
+            command: h.dir.path().join("anycon cli"),
+            args: vec!["workspace-mcp".into(), "quotes \" and \\".into()],
+            env: [
+                ("ANYCON_WORKSPACE_TOKEN".into(), "test-secret-token".into()),
+                ("ANYCON_WORKSPACE_SOCKET".into(), "test-socket".into()),
+            ]
+            .into(),
+        },
+        caller: std::sync::Arc::new(NoWorkspaceCaller),
+        parents: Default::default(),
+        tools: vec![],
+    });
+    req
+}
+
+#[tokio::test]
+async fn mirrored_launch_owns_config_and_preserves_its_private_home_on_resume() {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use toml_edit::{DocumentMut, Item};
+
+    let path_overrides = [
+        "CODEX_SQLITE_HOME",
+        "CODEX_ROLLOUT_TRACE_ROOT",
+        "CODEX_PLUGIN_METRICS_OUTPUT",
+        "CODEX_TUI_SESSION_LOG_PATH",
+        "CODEX_MANAGED_PACKAGE_ROOT",
+        "CODEX_APP_SERVER_TEST_USER_CONFIG_FILE",
+    ];
+    let mut h = CodexHarness::new()
+        .script("two_turns.jsonl")
+        .var("ANYCON_TEST_VAR", "daemon-base")
+        .var("FAKE_CODEX_LOG_WORKSPACE_ENV", "1");
+    for key in path_overrides {
+        h = h.var(key, "/outside-private-home");
+    }
+    let user = h.dir.path().join("user-home");
+    fs::create_dir(&user).unwrap();
+    h = h.var("CODEX_HOME", user.to_str().unwrap());
+    fs::write(user.join("auth.json"), "fake credentials").unwrap();
+    let user_config = r#"
+model_provider = "custom"
+model = "ignored-model"
+developer_instructions = "ignored instructions"
+web_search = "enabled"
+
+[features]
+shell_tool = true
+apps = true
+image_generation = true
+
+[mcp_servers.unrelated]
+command = "unrelated-mcp"
+
+[plugins."unrelated@local"]
+enabled = true
+
+[model_providers.custom]
+name = "Custom Provider"
+env_key = "OPENAI_CUSTOM_KEY"
+base_url = "https://example.invalid"
+auth = { command = "/example/credential-helper", args = ["--refresh"], file = "/example/profile" }
+"#;
+    fs::write(user.join("config.toml"), user_config).unwrap();
+
+    let mut req = mirror_request(&h).await;
+    req.config.command = Some(format!("{} --profile ignored", shell_words::quote(fake_codex().to_str().unwrap())));
+    req.settings.system_prompt_append = Some("Local session prompt".into());
+    req.settings.options.insert("fast_mode".into(), json!(true));
+    let adapter = CodexAdapter::with_timings(h.timings);
+    let mut handle = adapter.spawn(req.clone()).await.unwrap();
+    let home = h.project.join(anycon_adapters::codex::MIRROR_HOME_DIR);
+    assert_eq!(fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::read_link(home.join("auth.json")).unwrap(), user.join("auth.json"));
+    assert_eq!(fs::read_to_string(home.join("auth.json")).unwrap(), "fake credentials");
+
+    let read_config = || fs::read_to_string(home.join("config.toml")).unwrap().parse::<DocumentMut>().unwrap();
+    let doc = read_config();
+    let keys = |item: &Item| item.as_table().unwrap().iter().map(|(key, _)| key.to_string()).collect::<BTreeSet<_>>();
+    let expected_keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(
+        keys(doc.as_item()),
+        expected_keys(&[
+            "web_search",
+            "project_root_markers",
+            "project_doc_max_bytes",
+            "features",
+            "skills",
+            "mcp_servers",
+            "model_provider",
+            "model_providers",
+        ])
+    );
+    assert_eq!(doc["web_search"].as_str(), Some("disabled"));
+    assert!(doc["project_root_markers"].as_array().unwrap().is_empty());
+    assert_eq!(doc["project_doc_max_bytes"].as_integer(), Some(0));
+    assert_eq!(
+        keys(&doc["features"]),
+        expected_keys(&["shell_tool", "apps", "image_generation", "plugins", "skill_search", "skill_catalog_deltas",])
+    );
+    for key in ["shell_tool", "apps", "image_generation", "plugins", "skill_search", "skill_catalog_deltas"] {
+        assert_eq!(doc["features"][key].as_bool(), Some(false));
+    }
+    assert_eq!(doc["skills"]["include_instructions"].as_bool(), Some(false));
+    assert_eq!(doc["skills"]["bundled"]["enabled"].as_bool(), Some(false));
+    assert_eq!(keys(&doc["mcp_servers"]), expected_keys(&["workspace"]));
+    let mcp = &doc["mcp_servers"]["workspace"];
+    assert_eq!(keys(mcp), expected_keys(&["command", "args", "env_vars", "default_tools_approval_mode"]));
+    let server = &req.workspace.as_ref().unwrap().server;
+    assert_eq!(mcp["command"].as_str(), server.command.to_str());
+    assert_eq!(mcp["args"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), server.args);
+    assert_eq!(
+        mcp["env_vars"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<BTreeSet<_>>(),
+        server.env.keys().cloned().collect()
+    );
+    assert!(!doc.to_string().contains("test-secret-token"));
+    assert!(!doc.to_string().contains("test-socket"));
+    assert_eq!(mcp["default_tools_approval_mode"].as_str(), Some("approve"));
+    assert_eq!(doc["model_provider"].as_str(), Some("custom"));
+    let provider = &user_config.parse::<DocumentMut>().unwrap()["model_providers"]["custom"];
+    assert_eq!(doc["model_providers"]["custom"].to_string(), provider.to_string());
+
+    let argv = h.argv_entry();
+    assert_eq!(argv["args"], json!(["app-server"]));
+    assert_eq!(argv["env"]["CODEX_HOME"], home.to_str().unwrap());
+    assert_eq!(argv["env"]["ANYCON_TEST_VAR"], "daemon-base");
+    for key in path_overrides {
+        assert!(argv["env"].get(key).is_none(), "{key}");
+    }
+    for (key, value) in &server.env {
+        assert_eq!(argv["env"][key], *value);
+    }
+    let start = &h.requests("thread/start")[0]["params"];
+    assert_eq!(start["sandbox"], "read-only");
+    assert_eq!(start["approvalPolicy"], "never");
+    assert!(same_path(std::path::Path::new(start["cwd"].as_str().unwrap()), &h.project));
+    assert!(start.get("serviceTier").is_none());
+    let prompt = start["developerInstructions"].as_str().unwrap();
+    assert!(prompt.contains("mcp__workspace__*") && prompt.contains("Do not use apply_patch"));
+    assert!(prompt.ends_with("Remote POSIX shell\n\nInstructions from AGENTS.md\n\nUser instructions from B"));
+    assert!(!prompt.contains("CLAUDE.md") && !prompt.contains("Local session prompt"));
+    started(&mut handle).await;
+
+    let changed = settings(|s| {
+        s.model = Some("gpt-6-sol".into());
+        s.thinking = Some("low".into());
+        s.mode = Some("full_access".into());
+        s.system_prompt_append = Some("Ignored after launch".into());
+        s.options.insert("fast_mode".into(), json!(true));
+        s.env.insert("IGNORED".into(), "session environment".into());
+    });
+    assert_eq!(
+        handle.set_settings(&changed).await.unwrap(),
+        SettingsApply { applied_now: true, restart_required: false }
+    );
+    run_turn(&mut handle, "hello").await;
+    let turn = &h.requests("turn/start")[0]["params"];
+    assert_eq!(turn["model"], "gpt-6-sol");
+    assert_eq!(turn["effort"], "low");
+    assert_eq!(turn["approvalPolicy"], "never");
+    assert!(turn.get("sandboxPolicy").is_none() && turn.get("serviceTier").is_none());
+    assert!(h.requests("thread/inject_items").is_empty());
+
+    handle.shutdown().await.unwrap();
+    req.resume = handle.resume_handle();
+    fs::write(home.join("config.toml"), "stale content").unwrap();
+    fs::write(home.join("rollout-file"), "Codex's own state").unwrap();
+    fs::write(user.join("config.toml"), user_config.replace("Custom Provider", "Updated Provider")).unwrap();
+    let context = &mut req.workspace.as_mut().unwrap().context;
+    context.environment = "New remote shell".into();
+    context.agents_md = None;
+
+    let mut resumed = adapter.spawn(req).await.unwrap();
+    let resume = &h.requests("thread/resume")[0]["params"];
+    assert_eq!(resume["threadId"], "thr-0001");
+    assert_eq!(resume["sandbox"], "read-only");
+    assert_eq!(resume["approvalPolicy"], "never");
+    assert_eq!(resume["cwd"], start["cwd"]);
+    let injected = &h.requests("thread/inject_items")[0]["params"]["items"][0]["content"][0]["text"];
+    assert!(injected.as_str().unwrap().contains("New remote shell\n\nInstructions from CLAUDE.md"));
+    assert_eq!(read_config()["model_providers"]["custom"]["name"].as_str(), Some("Updated Provider"));
+    assert_eq!(fs::read_to_string(home.join("rollout-file")).unwrap(), "Codex's own state");
+    for launch in h.log_entries().iter().filter(|entry| entry["kind"] == "argv") {
+        assert_eq!(launch["env"]["CODEX_HOME"], home.to_str().unwrap());
+    }
+    resumed.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn mirror_rejects_unrecognized_or_unsafe_effective_config_before_starting_a_thread() {
+    for mismatch in
+        ["shell", "extra_mcp", "unsupported", "shape", "project_root", "project_docs", "skills", "unknown_feature"]
+    {
+        let h = CodexHarness::new().var("FAKE_CODEX_MIRROR_CONFIG", mismatch);
+        let req = mirror_request(&h).await;
+        let error = CodexAdapter::with_timings(h.timings).spawn(req).await.err().expect(mismatch);
+        assert!(
+            matches!(error, AdapterError::UnsupportedVersion(ref reason) if reason.contains("cannot be mirrored")),
+            "{error}"
+        );
+        assert!(h.requests("thread/start").is_empty(), "{mismatch}");
+        assert_eq!(h.requests("config/read").len(), 1, "{mismatch}");
+        assert!(!pid_alive(h.argv_entry()["pid"].as_u64().unwrap()), "{mismatch}");
+    }
+}
+
+#[tokio::test]
+async fn mirror_rejects_an_app_server_upgraded_since_probe() {
+    let h = CodexHarness::new()
+        .var("FAKE_CODEX_VERSION_TEXT", "codex-cli 0.171.0")
+        .var("FAKE_CODEX_APP_SERVER_VERSION", "0.172.0");
+    let req = mirror_request(&h).await;
+    assert!(req.agent_info.capabilities.mirrorable);
+    let error = CodexAdapter::with_timings(h.timings).spawn(req).await.err().expect("unlisted running version");
+    assert!(matches!(error, AdapterError::UnsupportedVersion(_)));
+    assert!(h.requests("thread/start").is_empty());
+}
+
+#[tokio::test]
+async fn mirrored_spawn_checks_the_requested_model_and_thinking_against_the_probed_catalog() {
+    let h = CodexHarness::new();
+    let adapter = CodexAdapter::with_timings(h.timings);
+    for (model, thinking, field, reason) in [
+        ("unknown-model", "low", "model", "unknown model unknown-model"),
+        ("gpt-6-sol", "unsupported", "thinking", "unsupported not supported by gpt-6-sol"),
+    ] {
+        let mut req = mirror_request(&h).await;
+        req.settings.model = Some(model.into());
+        req.settings.thinking = Some(thinking.into());
+        let error = adapter.spawn(req).await.err().expect(field);
+        assert!(matches!(error, AdapterError::InvalidSettings { field: f, reason: r } if f == field && r == reason));
+    }
+}
+
+#[tokio::test]
+async fn mirrored_server_requests_are_declined_without_permission_events() {
+    let h = CodexHarness::new();
+    let script = h.dir.path().join("mirror-requests.jsonl");
+    let methods = [
+        ("item/commandExecution/requestApproval", json!({"decision":"decline"})),
+        ("item/fileChange/requestApproval", json!({"decision":"decline"})),
+        ("item/permissions/requestApproval", json!({"permissions":{},"scope":"turn"})),
+        ("item/tool/requestUserInput", json!({"answers":{}})),
+        ("mcpServer/elicitation/request", json!({"action":"decline"})),
+        ("execCommandApproval", json!({"decision":"abort"})),
+        ("applyPatchApproval", json!({"decision":"abort"})),
+        ("futureApproval", Value::Null),
+    ];
+    let mut frames: Vec<_> = methods.iter().map(|(method, _)| json!({"id":0,"method":method,"params":{}})).collect();
+    frames[1]["params"]["summary"] = json!("x".repeat(anycon_adapters::common::DEFAULT_MAX_LINE_BYTES));
+    frames.push(json!({"method":"turn/completed","params":{
+        "threadId":"FIXTURE_THREAD","turn":{"id":"FIXTURE_TURN","status":"completed","items":[]}
+    }}));
+    std::fs::write(&script, frames.iter().map(|frame| format!("{frame}\n")).collect::<String>()).unwrap();
+    let h = h.var("FAKE_CODEX_SCRIPT", script.to_str().unwrap());
+    let mut handle = CodexAdapter::with_timings(h.timings).spawn(mirror_request(&h).await).await.unwrap();
+    started(&mut handle).await;
+    let evs = run_turn(&mut handle, "start").await;
+    assert_eq!(turn_done(&evs).1, TurnDoneReason::Completed);
+    assert!(!evs
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Permission(_) | AgentEvent::PermissionWithdrawn { .. })));
+    let answers = h.answers();
+    assert_eq!(answers.len(), methods.len());
+    for (answer, (method, expected)) in answers.iter().zip(methods) {
+        if expected.is_null() {
+            assert_eq!(answer["error"]["code"], -32601, "{method}");
+        } else {
+            assert_eq!(answer["result"], expected, "{method}");
+        }
+    }
+    handle.shutdown().await.unwrap();
 }

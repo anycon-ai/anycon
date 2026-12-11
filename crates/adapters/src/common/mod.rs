@@ -12,6 +12,7 @@ pub mod probe_util;
 pub mod proctree;
 pub mod run;
 pub mod version;
+pub(crate) mod workspace;
 
 pub use bin::{resolve_binary, Candidate, CandidateProbe, CommandOrigin, Resolution, ResolveOptions};
 pub use child::{
@@ -20,7 +21,7 @@ pub use child::{
 pub use command::{parse_command, CommandParseError, CommandSpec};
 pub use probe_util::{effective_env, field, shell_type_a, version_timeout, Budget, VERSION_TIMEOUT_ENV};
 pub(crate) use run::run_capture_with_input;
-pub use run::{run_capture, RunOutput, MAX_CAPTURE_BYTES};
+pub use run::{run_capture, run_merged, MergedOutput, MergedSpec, RunOutput, MAX_CAPTURE_BYTES};
 pub use version::{parse_semver, version_at_least};
 
 use std::path::PathBuf;

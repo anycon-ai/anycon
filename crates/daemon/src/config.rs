@@ -102,6 +102,10 @@ impl Paths {
     pub fn twin_dir(&self) -> PathBuf {
         self.home.join("twin")
     }
+    /// 作为镜像设备使用别的节点时的身份和配对记录。
+    pub fn mirror_dir(&self) -> PathBuf {
+        self.home.join("mirror")
+    }
     /// CLI 作为客户端设备时的目录：`client/<hub-host>/`。
     pub fn client_dir(&self, hub_host: &str) -> PathBuf {
         let safe: String =
@@ -494,6 +498,22 @@ impl Default for TwinConfig {
     }
 }
 
+/// 镜像的两个独立开关（§ 29.2）。热加载；远程重新打开要主人确认。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MirrorConfig {
+    /// 接受镜像设备并运行本机 agent。关闭时断开设备、静默关停运行，保留记录和范围。
+    pub source: bool,
+    /// 使用其他节点的 agent。关闭时打断镜像会话、拒绝工作区调用。
+    pub target: bool,
+}
+
+impl Default for MirrorConfig {
+    fn default() -> Self {
+        Self { source: true, target: true }
+    }
+}
+
 /// 本地直连的常开开关（docs/spec/daemon.md § 28）。
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -517,6 +537,7 @@ pub struct Config {
     pub rules: RulesConfig,
     pub judge: JudgeConfig,
     pub twin: TwinConfig,
+    pub mirror: MirrorConfig,
     pub direct: DirectConfig,
     pub notify: NotifyConfig,
     pub update: UpdateConfig,
@@ -813,6 +834,8 @@ pub struct ConfigStore {
     tx: watch::Sender<Arc<Config>>,
     direct: watch::Sender<DirectConfigSnapshot>,
     last_stamp: Mutex<Option<(std::time::SystemTime, u64)>>,
+    mirror_source_stops: std::sync::atomic::AtomicU64,
+    mirror_target_stops: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -831,7 +854,14 @@ impl ConfigStore {
         let (direct, _) = watch::channel(DirectConfigSnapshot { enabled: cfg.direct.enabled, revision: 0 });
         let (tx, _rx) = watch::channel(Arc::new(cfg));
         let stamp = file_stamp(&paths.config_toml());
-        Arc::new(Self { paths, tx, direct, last_stamp: Mutex::new(stamp) })
+        Arc::new(Self {
+            paths,
+            tx,
+            direct,
+            last_stamp: Mutex::new(stamp),
+            mirror_source_stops: Default::default(),
+            mirror_target_stops: Default::default(),
+        })
     }
 
     pub fn get(&self) -> Arc<Config> {
@@ -840,6 +870,15 @@ impl ConfigStore {
 
     pub fn subscribe(&self) -> watch::Receiver<Arc<Config>> {
         self.tx.subscribe()
+    }
+
+    pub(crate) fn mirror_source_stops(&self) -> u64 {
+        self.mirror_source_stops.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn mirror_target_epoch(&self) -> Option<u64> {
+        let current = self.tx.borrow();
+        current.mirror.target.then(|| self.mirror_target_stops.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     pub(crate) fn subscribe_direct(&self) -> watch::Receiver<DirectConfigSnapshot> {
@@ -885,6 +924,14 @@ impl ConfigStore {
             if **cur == new {
                 false
             } else {
+                for (old, new, stops) in [
+                    (cur.mirror.source, new.mirror.source, &self.mirror_source_stops),
+                    (cur.mirror.target, new.mirror.target, &self.mirror_target_stops),
+                ] {
+                    if old && !new {
+                        stops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
                 *cur = Arc::new(new);
                 true
             }
@@ -1114,7 +1161,7 @@ pub fn edit_toml(
 /// 默认的 `config.toml` 文本（`anycon init` 用）。
 pub fn default_config_toml(hub_url: Option<&str>, node_name: Option<&str>, workspace_root: &str) -> String {
     let mut s = String::new();
-    s.push_str("# anycon daemon 配置。热加载的键：workspace.link_roots workspace.trash_retention_days workspace.scratch_retention_days hub.group sessions.* permissions.* notify.* transport.* worktree.* enroll.* preview.* rules.* direct.enabled update.* log.level agents.probe_interval agents.<id>.default_* agents.<id>.enabled agents.<id>.start_timeout agents.<id>.dangerous_modes\n\n");
+    s.push_str("# anycon daemon 配置。热加载的键：workspace.link_roots workspace.trash_retention_days workspace.scratch_retention_days hub.group sessions.* permissions.* notify.* transport.* worktree.* enroll.* preview.* rules.* mirror.source mirror.target direct.enabled update.* log.level agents.probe_interval agents.<id>.default_* agents.<id>.enabled agents.<id>.start_timeout agents.<id>.dangerous_modes\n\n");
     s.push_str("[hub]\n");
     match hub_url {
         Some(u) => s.push_str(&format!("url = {}\n", toml_str(u))),
@@ -1174,6 +1221,9 @@ pub fn default_config_toml(hub_url: Option<&str>, node_name: Option<&str>, works
     s.push_str("\n[rules]\n");
     s.push_str("# 决策档案的规则（热加载）。清单派发的会话总是带上生效的规则；inject_manual_sessions = true 时手动开的会话也带\n");
     s.push_str("inject_manual_sessions = false\n");
+    s.push_str("\n[mirror]\n# 两个开关独立，热加载；远程重新打开要节点口令\n");
+    s.push_str("# 允许其他节点使用本机 agent\nsource = true\n");
+    s.push_str("# 允许本机使用其他节点的 agent\ntarget = true\n");
     s.push_str("\n[notify]\nturn_finished = \"when_unwatched\"\nsession_idle_after = \"30m\"\n");
     s.push_str("\n[update]\n");
     s.push_str("# 每天一次向 https://anycon.ai/releases.json 询问有没有新版本，有就在 anycon doctor 和 Web UI 的「关于」里提示；\n");
@@ -1238,6 +1288,7 @@ pub fn is_hot_key(key: &str) -> bool {
         || key.starts_with("judge.")
         || key == "twin.enabled"
         || key == "twin.accept_links"
+        || matches!(key, "mirror.source" | "mirror.target")
         || key == "direct.enabled"
         || matches!(key, "update.check" | "update.auto" | "update.remote")
         || key == "log.level"
@@ -1322,6 +1373,66 @@ mod tests {
         assert_eq!(cfg.sessions.max_concurrent, 6);
         assert_eq!(cfg.idle_timeout(), Duration::from_secs(1200));
         assert!(cfg.request_timeout().is_none());
+    }
+
+    #[test]
+    fn mirror_example_omits_direct_and_the_switches_reload_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let example = default_config_toml(None, None, "~/anycon");
+        assert!(example.contains("[mirror]"));
+        assert!(!example.contains("[direct]"));
+        let header = example.lines().next().unwrap();
+        for key in ["mirror.source", "mirror.target", "direct.enabled"] {
+            assert!(is_hot_key(key), "{key}");
+            assert!(header.contains(key), "{key}");
+        }
+        write(dir.path(), &example);
+        let config = ConfigStore::load(&paths).unwrap();
+        assert!(config.get().mirror.source && config.get().mirror.target);
+        assert!(!config.direct_snapshot().enabled);
+        let with_direct = format!("{example}\n[direct]\n  enabled  =  true # 保留注释\n");
+        write(dir.path(), &with_direct);
+        assert!(config.reload().unwrap());
+        assert!(config.direct_snapshot().enabled);
+        set_value(&paths, "direct.enabled", "false").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(paths.config_toml()).unwrap(),
+            with_direct.replace("=  true #", "=  false #")
+        );
+        assert!(config.reload().unwrap());
+        assert!(!config.direct_snapshot().enabled);
+        assert_eq!(config.mirror_source_stops(), 0);
+        set_value(&paths, "mirror.source", "false").unwrap();
+        assert!(config.reload().unwrap());
+        assert!(!config.direct_snapshot().enabled);
+        assert_eq!(config.get().mirror, MirrorConfig { source: false, target: true });
+        assert_eq!(config.mirror_source_stops(), 1);
+    }
+
+    #[test]
+    fn mirror_switches_are_independent_and_in_the_example() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let example = default_config_toml(None, None, "~/anycon");
+        assert!(example.contains("[mirror]"));
+        write(dir.path(), &example);
+        let config = ConfigStore::load(&paths).unwrap();
+        assert_eq!(config.get().mirror, MirrorConfig { source: true, target: true });
+        for key in ["mirror.source", "mirror.target"] {
+            assert!(is_hot_key(key));
+        }
+        set_value(&paths, "mirror.source", "false").unwrap();
+        assert!(config.reload().unwrap());
+        assert_eq!(config.get().mirror, MirrorConfig { source: false, target: true });
+        assert_eq!(config.mirror_source_stops(), 1);
+        assert_eq!(config.mirror_target_epoch(), Some(0));
+        set_value(&paths, "mirror.target", "false").unwrap();
+        assert!(config.reload().unwrap());
+        assert_eq!(config.mirror_target_epoch(), None);
+        set_value(&paths, "mirror.target", "true").unwrap();
+        assert!(config.reload().unwrap());
+        assert_eq!(config.mirror_target_epoch(), Some(1));
     }
 
     #[test]

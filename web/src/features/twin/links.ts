@@ -51,15 +51,24 @@ export async function removeTwinLink(usingNode: string, usedNode: string): Promi
 /** 守卫：节点还不认识 `twin.links`（旧 daemon）时 `unsupported`，界面据此不显示这一块。 */
 export const isUnsupported = (e: unknown): boolean => e instanceof RpcCallError && e.kind === 'rpc' && e.code === 'unsupported'
 
+const PAIRING_REASONS: Readonly<Record<string, string>> = {
+  not_found: 'twinLinks.errors.notFound',
+  node_mismatch: 'twinLinks.errors.nodeMismatch',
+  hub_rate_limited: 'twinLinks.errors.hubRateLimited',
+}
+
+/** Twin 和镜像配对共用的 hub 拒绝原因。 */
+export function linkPairingErrorKey(e: RpcCallError): string | undefined {
+  if (e.code === 'busy' && (e.reason === 'quota' || e.reason === 'rate_limited')) return 'twinLinks.errors.pairBusy'
+  return e.reason && Object.hasOwn(PAIRING_REASONS, e.reason) ? PAIRING_REASONS[e.reason] : undefined
+}
+
 const REASONS: Record<string, string> = {
   accept_links_off: 'acceptLinksOff',
-  not_found: 'notFound',
   timeout: 'notAccepted',
   hub_changed: 'hubChanged',
   no_hub: 'noHub',
-  node_mismatch: 'nodeMismatch',
   hub_unsupported: 'hubUnsupported',
-  hub_rate_limited: 'hubRateLimited',
 }
 
 /** 把添加失败按 `data.reason` 翻成人话；不认识的原因落到按错误码的通用说明。 */
@@ -67,9 +76,11 @@ export function describeLinkError(e: unknown, t: TFunction): string {
   if (!(e instanceof TwinLinkError)) return describeError(e, t)
   const cause = e.cause
   if (cause instanceof RpcCallError && cause.kind === 'rpc') {
-    const key = cause.reason ? REASONS[cause.reason] : undefined
+    if (e.step === 'code' && cause.reason === 'not_paired') return t('errors.linkCodeNotPaired', { node: t('twinLinks.errors.codeNode') })
+    const shared = linkPairingErrorKey(cause)
+    if (shared) return t(shared)
+    const key = cause.reason && Object.hasOwn(REASONS, cause.reason) ? REASONS[cause.reason] : undefined
     if (key) return t(`twinLinks.errors.${key}`)
-    if (cause.code === 'busy' && (cause.reason === 'quota' || cause.reason === 'rate_limited')) return t('twinLinks.errors.pairBusy')
   }
   return `${t(e.step === 'code' ? 'twinLinks.errors.codeStep' : 'twinLinks.errors.linkStep')} ${describeError(cause, t)}`
 }

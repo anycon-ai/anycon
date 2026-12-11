@@ -2,7 +2,9 @@
 //!
 //! 文字是写给终端用户看的（英文，提示里会点名 `anycon connect` 之类的命令）：CLI 直接打印它们。
 
+use crate::worktree::err_reason;
 use anycon_protocol::RpcError;
+use anycon_protocol::{DeviceKind, ErrorCode};
 
 /// 错误的大类。CLI 把它们映射成退出码（一般 = 1、参数 = 2、离线 = 3、未配对 = 4）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,3 +110,41 @@ impl From<serde_json::Error> for ClientError {
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
+
+/// 节点连接配对的错误：说得出原因的都带 `data.reason`。
+///
+/// 只有专用设备的配对才把 hub 的协议拒绝解释为设备种类不受支持。
+pub(crate) fn link_error(e: ClientError, kind: DeviceKind) -> RpcError {
+    let (unsupported, code_method, timeout_hint) = if kind == DeviceKind::Twin {
+        (
+            "the hub does not accept twin devices; it may be older than anycon 0.4, so update the hub first",
+            "node.twin_link_code",
+            " The other node may have turned off [twin] accept_links, or is not accepting twin links.",
+        )
+    } else {
+        ("the hub does not accept mirror devices; update the hub first", "node.mirror_link_code", "")
+    };
+    let reason = e.reason.clone().unwrap_or_else(|| e.code.clone());
+    if reason == crate::client::HUB_PROTOCOL_REASON {
+        return err_reason(ErrorCode::Unsupported, unsupported, "hub_unsupported");
+    }
+    // hub 限速了这个地址上的新连接（等过几次仍然不行）。协议没有专门的限速码：`busy`（暂时做不了、稍后再试）
+    // 最接近，和 `node.pair_begin` 对 hub 限速的约定一致；文字里已经带着建议等多久。
+    if e.code == crate::client::RATE_LIMITED_CODE {
+        return err_reason(ErrorCode::Busy, e.message, crate::client::HUB_RATE_LIMITED_REASON);
+    }
+    let (code, hint) = match (e.class, e.code.as_str()) {
+        (ErrorClass::Usage, _) => (ErrorCode::Invalid, String::new()),
+        (ErrorClass::Offline, _) => (ErrorCode::Unsupported, String::new()),
+        (_, "node_mismatch") => (ErrorCode::Invalid, String::new()),
+        (_, "pair_failed") => match reason.as_str() {
+            "not_found" => (ErrorCode::NotFound, format!(
+                " The other node must be on the same hub as this one, and the code must be fresh and from `{code_method}`."
+            )),
+            "timeout" => (ErrorCode::Unsupported, timeout_hint.into()),
+            _ => (ErrorCode::Forbidden, String::new()),
+        },
+        _ => (ErrorCode::Internal, String::new()),
+    };
+    err_reason(code, format!("{}{hint}", e.message), &reason)
+}

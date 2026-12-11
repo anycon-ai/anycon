@@ -363,7 +363,7 @@ async fn real_schema_validates_what_the_adapter_sends() {
             option_id: Some(decision.into()),
             answers: (decision == "answer")
                 .then(|| serde_json::Map::from_iter([("which_db".to_string(), json!("Postgres"))])),
-            message: None,
+            ..Default::default()
         })
         .await;
         handle.shutdown().await.unwrap();
@@ -387,7 +387,7 @@ async fn real_schema_validates_what_the_adapter_sends() {
                     ("age".to_string(), json!("36")),
                     ("subscribe".to_string(), json!("true")),
                 ])),
-                message: None,
+                ..Default::default()
             },
             (false, anycon_protocol::PermissionKind::Tool) => {
                 PermissionDecision { option_id: Some("allow_always".into()), ..Default::default() }
@@ -454,6 +454,7 @@ async fn real_app_server_handshake() {
     // 拉起、thread/start、改指令（thread/inject_items）、关闭
     let spawn = |settings: SessionSettings, resume: Option<ResumeHandle>| {
         let req = SpawnRequest {
+            workspace: None,
             session_id: "sess_real".into(),
             cwd: project.path().canonicalize().unwrap(),
             settings,
@@ -661,6 +662,7 @@ impl StubHome {
         resume: Option<anycon_agent_api::ResumeHandle>,
     ) -> anycon_agent_api::Result<Box<dyn AgentHandle>> {
         let req = SpawnRequest {
+            workspace: None,
             session_id: "sess_stub".into(),
             cwd: self.project.path().canonicalize().unwrap(),
             settings,
@@ -1081,6 +1083,7 @@ async fn real_logged_in_turn() {
         ..Default::default()
     };
     let req = SpawnRequest {
+        workspace: None,
         session_id: "sess_real".into(),
         cwd,
         settings,
@@ -1147,6 +1150,7 @@ async fn real_fork_pins_the_turn_and_updates_instructions_in_a_different_directo
 
     let cwd = tempfile::tempdir().unwrap();
     let req = SpawnRequest {
+        workspace: None,
         session_id: "sess_forked".into(),
         cwd: cwd.path().canonicalize().unwrap(),
         settings: SessionSettings { system_prompt_append: Some("child instructions marker".into()), ..settings },
@@ -1187,6 +1191,7 @@ async fn real_fork_can_resume_and_fork_again_before_its_first_turn() {
     let point = source.resume_handle().unwrap();
     assert!(point.launch_args["fork_turn_id"].is_string());
     let request = |fork_from| SpawnRequest {
+        workspace: None,
         session_id: "sess_fork".into(),
         cwd: stub.project.path().canonicalize().unwrap(),
         settings: SessionSettings::default(),

@@ -690,6 +690,7 @@ pub fn kind_to_str(kind: DeviceKind) -> &'static str {
         DeviceKind::Cli => "cli",
         DeviceKind::Sdk => "sdk",
         DeviceKind::Twin => "twin",
+        DeviceKind::Mirror => "mirror",
         // 认证时就拒绝了不认识的种类，不会走到存储；这里只让匹配完整
         DeviceKind::Unknown => "unknown",
     }
@@ -702,6 +703,7 @@ pub fn kind_from_str(s: &str) -> StoreResult<DeviceKind> {
         "cli" => DeviceKind::Cli,
         "sdk" => DeviceKind::Sdk,
         "twin" => DeviceKind::Twin,
+        "mirror" => DeviceKind::Mirror,
         other => return Err(StoreError::Corrupt(format!("unknown device kind {other:?}"))),
     })
 }

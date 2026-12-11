@@ -7,36 +7,18 @@ use crate::cli::{TwinCmd, TwinSetArgs};
 use crate::commands::App;
 use crate::conn::Conn;
 use crate::error::{CliError, Result};
+use crate::node_links::{by_id_or_name, devices, link_code_pairing_hint, link_error, write_allowed};
 use crate::output::{sanitize_label, visible};
-
-fn write_allowed() -> Result<()> {
-    if crate::mcp::started_inside_a_session() {
-        return Err(CliError::denied(
-            "forbidden",
-            "twin write commands (`anycon twin ...`) are not available inside an anycon agent session (ANYCON_AGENT is set); \
-             run them from your own terminal",
-        ));
-    }
-    Ok(())
-}
 
 /// `--requester`：一台 Twin 设备的设备 id、唯一的 id 前缀或名称 → 完整的设备 id。只在种类是 `twin` 的设备里找。
 async fn requester_id(conn: &Conn, key: &str) -> Result<String> {
-    let devices: NodeDevicesResult = conn.call(methods::NODE_DEVICES, json!({})).await?;
-    let twins: Vec<&PeerDevice> = devices.devices.iter().filter(|d| d.kind == DeviceKind::Twin).collect();
-    let pick = |matches: Vec<&&PeerDevice>| (matches.len() == 1).then(|| matches[0].device_id.clone());
-    twins
-        .iter()
-        .find(|d| d.device_id == key)
-        .map(|d| d.device_id.clone())
-        .or_else(|| pick(twins.iter().filter(|d| !key.is_empty() && d.device_id.starts_with(key)).collect()))
-        .or_else(|| pick(twins.iter().filter(|d| d.name == key).collect()))
-        .ok_or_else(|| {
-            CliError::usage(format!(
-                "no twin device matches {}; `anycon devices` lists this node's paired devices",
-                sanitize_label(key, 100, "")
-            ))
-        })
+    let twins = devices(conn, DeviceKind::Twin).await?;
+    by_id_or_name(&twins, key, |d| &d.device_id, |d| &d.name).map(|d| d.device_id.clone()).map_err(|_| {
+        CliError::usage(format!(
+            "no twin device matches {}; `anycon devices` lists this node's paired devices",
+            sanitize_label(key, 100, "")
+        ))
+    })
 }
 
 fn set_params(a: TwinSetArgs, requester: Option<String>) -> TwinSetParams {
@@ -65,7 +47,7 @@ fn set_params(a: TwinSetArgs, requester: Option<String>) -> TwinSetParams {
 
 pub async fn twin(app: &App, cmd: TwinCmd) -> Result<u8> {
     if !matches!(cmd, TwinCmd::Status(_) | TwinCmd::Runs | TwinCmd::Questions | TwinCmd::Links) {
-        write_allowed()?;
+        write_allowed("twin")?;
     }
     let conn = app.conn().await?;
     match cmd {
@@ -81,6 +63,7 @@ pub async fn twin(app: &App, cmd: TwinCmd) -> Result<u8> {
         TwinCmd::LinkCode => {
             let r: NodeTwinLinkCodeResult = match conn.call(methods::NODE_TWIN_LINK_CODE, json!({})).await {
                 Ok(r) => r,
+                Err(e) if e.reason.as_deref() == Some("not_paired") => return Err(link_code_pairing_hint(e, "twin")),
                 // `unsupported`：节点没连上 hub，短码没处登记
                 Err(e) if e.code == "unsupported" => return Err(CliError::offline(e.message)),
                 Err(e) => return Err(e),
@@ -97,14 +80,10 @@ pub async fn twin(app: &App, cmd: TwinCmd) -> Result<u8> {
             }
         }
         TwinCmd::Link { code, peer } => {
-            let r: TwinLink = match conn.call_slow(methods::TWIN_LINK, TwinLinkParams { code, node_id: peer }).await {
-                Ok(r) => r,
-                // 这个节点没有配置 hub、或者连不上 hub：短码没处用
-                Err(e) if matches!(e.reason.as_deref(), Some("no_hub" | "offline")) => {
-                    return Err(CliError::offline(e.message))
-                }
-                Err(e) => return Err(e),
-            };
+            let r: TwinLink = conn
+                .call_slow(methods::TWIN_LINK, TwinLinkParams { code, node_id: peer })
+                .await
+                .map_err(|e| link_error(e, DeviceKind::Twin))?;
             if app.json() {
                 app.out.json_line(&r);
             } else {
@@ -222,11 +201,7 @@ fn short_id(id: &str) -> String {
 
 /// `<node>`：连接的节点 id、唯一的 id 前缀或名称（名称不唯一就报错，让用户改用 id）。
 fn pick_link<'a>(links: &'a [TwinLink], key: &str) -> Result<&'a TwinLink> {
-    let by = |f: &dyn Fn(&TwinLink) -> bool| -> Vec<&'a TwinLink> { links.iter().filter(|l| f(l)).collect() };
-    let exact = by(&|l| l.node_id == key);
-    let prefix = by(&|l| !key.is_empty() && l.node_id.starts_with(key));
-    let name = by(&|l| l.name == key);
-    [exact, prefix, name].into_iter().find(|m| m.len() == 1).map(|m| m[0]).ok_or_else(|| {
+    by_id_or_name(links, key, |l| &l.node_id, |l| &l.name).map_err(|_| {
         CliError::usage(format!(
             "no linked node matches {}; `anycon twin links` lists the nodes this twin uses",
             sanitize_label(key, 100, "")

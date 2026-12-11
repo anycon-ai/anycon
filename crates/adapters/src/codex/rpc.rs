@@ -205,7 +205,7 @@ pub enum OversizeKind {
 pub fn classify_oversize(prefix: &str) -> OversizeKind {
     let keys = object_keys(prefix, &[]);
     let has = |k: &str| keys.iter().any(|(key, _)| key == k);
-    let method = keys.iter().find(|(k, _)| k == "method").and_then(|(_, v)| v.clone());
+    let method = string_key(&keys, "method");
     match method {
         Some(method) if has("id") => OversizeKind::Request { method },
         Some(method) => OversizeKind::Notification { method },
@@ -217,8 +217,20 @@ pub fn classify_oversize(prefix: &str) -> OversizeKind {
 /// `item/started` / `item/completed` 的 `params.item` 里的 `type` 和 `id`（`item` 的键顺序是 `type`、`id`、…，大字段在后面）。
 pub fn oversize_item(prefix: &str) -> Option<(String, String)> {
     let keys = object_keys(prefix, &["params", "item"]);
-    let get = |k: &str| keys.iter().find(|(key, _)| key == k).and_then(|(_, v)| v.clone());
-    Some((get("type")?, get("id")?))
+    Some((string_key(&keys, "type")?, string_key(&keys, "id")?))
+}
+
+pub(super) fn object_string_at(prefix: &str, path: &[&str], key: &str) -> Option<String> {
+    string_key(&object_keys(prefix, path), key)
+}
+
+/// 镜像可直接拒绝请求，只需解析前缀中在 params 之前的顶层 id。
+pub(super) fn oversize_request_id(prefix: &str) -> Option<Value> {
+    object_keys(prefix, &[]).into_iter().find(|(key, _)| key == "id").and_then(|(_, value)| value)
+}
+
+fn string_key(keys: &[(String, Option<Value>)], key: &str) -> Option<String> {
+    keys.iter().find(|(name, _)| name == key).and_then(|(_, value)| value.as_ref()?.as_str()).map(str::to_owned)
 }
 
 /// 前缀里按 `keys` 依次出现的第一个 `"<key>": "<字符串>"` 的值：先找 `keys[0]`，再从那之后找 `keys[1]`…，最后一个键后面必须是字符串
@@ -341,8 +353,8 @@ impl Scanner<'_> {
         }
     }
 
-    /// 扫描 `{…}`，按 `path` 下降到目标对象，收集目标对象各个键（和字符串值）。
-    fn keys(&mut self, path: &[&str], out: &mut Vec<(String, Option<String>)>) -> Scan<()> {
+    /// 扫描 `{…}`，按 `path` 下降到目标对象，收集键、字符串值和数字 id。
+    fn keys(&mut self, path: &[&str], out: &mut Vec<(String, Option<Value>)>) -> Scan<()> {
         if !self.eat(b'{')? {
             return Err(());
         }
@@ -362,11 +374,18 @@ impl Scanner<'_> {
                 None => {
                     let value = if self.peek()? == b'"' {
                         let v = self.string();
-                        out.push((key, v.as_ref().ok().cloned()));
+                        out.push((key, v.as_ref().ok().cloned().map(Value::String)));
                         v.map(|_| ())
                     } else {
-                        out.push((key, None));
-                        self.skip_value()
+                        let start = self.i;
+                        let skipped = self.skip_value();
+                        let id = if key == "id" && skipped.is_ok() {
+                            serde_json::from_slice::<Value>(&self.s[start..self.i]).ok().filter(Value::is_number)
+                        } else {
+                            None
+                        };
+                        out.push((key, id));
+                        skipped
                     };
                     value?;
                 }
@@ -385,8 +404,8 @@ impl Scanner<'_> {
     }
 }
 
-/// 前缀里 `path` 所指对象的键（和字符串值）。前缀被截断时返回截断之前读到的。
-fn object_keys(prefix: &str, path: &[&str]) -> Vec<(String, Option<String>)> {
+/// 前缀里 `path` 所指对象的键、字符串值和数字 id。前缀被截断时返回已经读到的键值。
+fn object_keys(prefix: &str, path: &[&str]) -> Vec<(String, Option<Value>)> {
     let mut out = Vec::new();
     let mut sc = Scanner { s: prefix.as_bytes(), i: 0 };
     let _ = sc.keys(path, &mut out);

@@ -53,6 +53,39 @@ impl DaemonEnv {
         self.base.get("PATH").cloned().unwrap_or_default()
     }
 
+    /// 镜像 adapter 只从配置接收各自允许的变量。daemon 的基础环境和会话标记沿用普通拉起规则。
+    pub(crate) fn for_mirrored_agent(
+        &self,
+        cfg: &Config,
+        agent: &str,
+        agent_env: &HashMap<String, String>,
+        session_id: &str,
+    ) -> Arc<HashMap<String, String>> {
+        let acp = anycon_adapters::acp::registry_entry(agent).and_then(|entry| entry.mirror);
+        let (names, prefixes) = if agent == anycon_adapters::codex::ID {
+            (MIRRORED_CODEX_ENV, MIRRORED_CODEX_ENV_PREFIXES)
+        } else {
+            (MIRRORED_CLAUDE_ENV, MIRRORED_CLAUDE_ENV_PREFIXES)
+        };
+        let mut env = (*self.base).clone();
+        for vars in [&cfg.agents.env, agent_env] {
+            for (key, value) in vars {
+                let key = env_key_canonical(key);
+                // CODEX_HOME 只交给 adapter 定位用户凭证和提供方配置，子进程得到的是私有目录。
+                let codex_home = agent == anycon_adapters::codex::ID && key == "CODEX_HOME";
+                let allowed = acp.map_or_else(
+                    || codex_home || names.contains(&key.as_ref()) || prefixes.iter().any(|p| key.starts_with(p)),
+                    |mirror| mirror.allows_config_env(&key),
+                );
+                if allowed || MIRRORED_NETWORK_ENV.contains(&key.as_ref()) {
+                    env.insert(key.into_owned(), value.clone());
+                }
+            }
+        }
+        mark_agent_session(&mut env, acp.is_none().then_some(session_id));
+        Arc::new(env)
+    }
+
     /// 叠加 `agents.env` 与 `agents.<id>.env` 后的环境（探测与拉起 agent 用）。
     pub fn for_agent(&self, cfg: &Config, agent_id: &str) -> Arc<HashMap<String, String>> {
         let mut m: HashMap<String, String> = (*self.base).clone();
@@ -100,18 +133,46 @@ impl DaemonEnv {
                 m.insert(env_key_canonical(k).into_owned(), v.clone());
             }
         }
-        // 最后一步：不管 daemon 自己的环境、运维配置还是会话 env 里有什么，拉起的 agent 进程都带这个标记（ADR-49）
-        m.insert(env_key_canonical(AGENT_MARKER_ENV).into_owned(), AGENT_MARKER_VALUE.to_string());
-        match session_id {
-            Some(id) => {
-                m.insert(env_key_canonical(SESSION_ID_ENV).into_owned(), id.to_string());
-            }
-            // 没有「这个会话的 id」：运维配置里写的别的值也不能冒充它
-            None => {
-                m.remove(&*env_key_canonical(SESSION_ID_ENV));
-            }
-        }
+        mark_agent_session(&mut m, session_id);
         Arc::new(m)
+    }
+}
+
+// 代理和 CA 用于联网，提供方变量用于选择端点、区域和凭据，配置目录用于沿用已登录的账号。
+const MIRRORED_NETWORK_ENV: &[&str] = &[
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+const MIRRORED_CLAUDE_ENV: &[&str] = &[
+    "NODE_EXTRA_CA_CERTS",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLOUD_ML_REGION",
+    "CLAUDE_CONFIG_DIR",
+];
+const MIRRORED_CLAUDE_ENV_PREFIXES: &[&str] = &["ANTHROPIC_", "AWS_", "GOOGLE_"];
+const MIRRORED_CODEX_ENV: &[&str] = &["CODEX_API_KEY", "CODEX_CA_CERTIFICATE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"];
+const MIRRORED_CODEX_ENV_PREFIXES: &[&str] = &["OPENAI_", "AZURE_OPENAI_"];
+
+fn mark_agent_session(env: &mut HashMap<String, String>, session_id: Option<&str>) {
+    // 在配置和会话变量之后设置，避免两者冒充 daemon 标记。
+    env.insert(env_key_canonical(AGENT_MARKER_ENV).into_owned(), AGENT_MARKER_VALUE.to_string());
+    match session_id {
+        Some(id) => {
+            env.insert(env_key_canonical(SESSION_ID_ENV).into_owned(), id.to_string());
+        }
+        None => {
+            env.remove(&*env_key_canonical(SESSION_ID_ENV));
+        }
     }
 }
 
@@ -328,6 +389,117 @@ mod tests {
         assert_eq!(m.get("PATH").unwrap(), "/a:/b");
         assert!(!m.contains_key("weird key"));
         assert_eq!(m.len(), 4);
+    }
+
+    #[test]
+    fn mirror_claude_filters_config_without_overwriting_daemon_environment() {
+        let daemon = DaemonEnv {
+            base: Arc::new(HashMap::from([
+                ("PATH".into(), "daemon tools".into()),
+                ("NODE_OPTIONS".into(), "daemon options".into()),
+            ])),
+            source: EnvSource::Process,
+            shell: None,
+            warning: None,
+        };
+        let mut cfg = Config::default();
+        cfg.agents.env.insert("HTTPS_PROXY".into(), "shared proxy".into());
+        cfg.agents.env.insert("GLOBAL_EXTRA".into(), "shared extra".into());
+        let agent = cfg.agents.agent.get_mut("claude-code").unwrap();
+        for key in [
+            "HTTPS_PROXY",
+            "http_proxy",
+            "SSL_CERT_FILE",
+            "NODE_EXTRA_CA_CERTS",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+            "AWS_PROFILE",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "CLOUD_ML_REGION",
+            "CLAUDE_CONFIG_DIR",
+            "PATH",
+            "NODE_OPTIONS",
+            "AGENT_EXTRA",
+        ] {
+            agent.env.insert(key.into(), "agent config".into());
+        }
+        let normal = daemon.for_session(&cfg, "claude-code", Some("session"), &BTreeMap::new());
+        let mirror = daemon.for_mirrored_agent(&cfg, "claude-code", &cfg.agents.agent["claude-code"].env, "mirror");
+        assert_eq!(normal["PATH"], "agent config");
+        assert_eq!(normal["GLOBAL_EXTRA"], "shared extra");
+        assert_eq!(mirror["PATH"], "daemon tools");
+        assert_eq!(mirror["NODE_OPTIONS"], "daemon options");
+        assert_eq!(mirror["HTTPS_PROXY"], "agent config");
+        assert_eq!(mirror[&*env_key_canonical("http_proxy")], "agent config");
+        assert_eq!(mirror["AWS_PROFILE"], "agent config");
+        assert_eq!(mirror["GOOGLE_APPLICATION_CREDENTIALS"], "agent config");
+        assert_eq!(mirror["CLAUDE_CONFIG_DIR"], "agent config");
+        assert_eq!(mirror[SESSION_ID_ENV], "mirror");
+        assert!(!mirror.contains_key("GLOBAL_EXTRA"));
+        assert!(!mirror.contains_key("AGENT_EXTRA"));
+    }
+
+    #[test]
+    fn mirror_opencode_accepts_only_network_and_provider_configuration() {
+        let daemon = DaemonEnv {
+            base: Arc::new(HashMap::from([
+                ("HOME".into(), "daemon home".into()),
+                ("XDG_CONFIG_HOME".into(), "global config".into()),
+                ("NODE_OPTIONS".into(), "daemon options".into()),
+            ])),
+            source: EnvSource::Process,
+            shell: None,
+            warning: None,
+        };
+        let mut cfg = Config::default();
+        cfg.agents.env.insert("MINIMAX_API_KEY".into(), "shared key".into());
+        cfg.agents.env.insert("EXTRA".into(), "ignored".into());
+        let allowed = [
+            "HTTP_PROXY",
+            "https_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "NODE_EXTRA_CA_CERTS",
+            "CURL_CA_BUNDLE",
+            "REQUESTS_CA_BUNDLE",
+            "OPENAI_ENDPOINT",
+            "ANTHROPIC_ENDPOINT",
+            "OPENROUTER_ENDPOINT",
+            "AWS_PROFILE",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "AZURE_ENDPOINT",
+            "MINIMAX_API_KEY",
+            "PROVIDER_API_KEY",
+            "PROVIDER_TOKEN",
+            "PROVIDER_BASE_URL",
+        ];
+        let blocked = [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "NODE_OPTIONS",
+            "PATH",
+            "BASH_ENV",
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_CONTENT",
+            "OPENCODE_SOME_TOKEN",
+            "ANYCON_WORKSPACE_TOKEN",
+        ];
+        let agent_env = allowed.into_iter().chain(blocked).map(|k| (k.into(), "agent config".into())).collect();
+        let mirror = daemon.for_mirrored_agent(&cfg, "opencode", &agent_env, "mirror");
+        for key in allowed {
+            assert_eq!(mirror[&*env_key_canonical(key)], "agent config", "{key}");
+        }
+        for key in blocked {
+            assert_ne!(mirror.get(key).map(String::as_str), Some("agent config"), "{key}");
+        }
+        assert_eq!(mirror["HOME"], "daemon home");
+        assert_eq!(mirror["XDG_CONFIG_HOME"], "global config");
+        assert_eq!(mirror["NODE_OPTIONS"], "daemon options");
+        assert!(!mirror.contains_key("EXTRA"));
+        assert!(!mirror.contains_key(SESSION_ID_ENV));
+        assert_eq!(mirror[AGENT_MARKER_ENV], "1");
     }
 
     // 注意：这些测试会改进程环境变量 SHELL，所以放在同一个测试里顺序执行。

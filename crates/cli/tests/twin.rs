@@ -159,6 +159,10 @@ async fn requester_picks_a_twin_device_and_link_code_needs_a_hub() {
         assert_eq!(r.code, 0, "{key}: {}", r.stderr);
         assert_eq!(r.json()["scope"]["projects"], json!(["p"]), "{key}");
     }
+    let _named = td.twin_device_client("other-twin", "twin-dev").await;
+    let named = anycon(&td.paths.home, &["twin", "status", "--requester", "twin-dev", "--json"], None, &[]).await;
+    assert_eq!(named.code, 0, "{}", named.stderr);
+    assert_eq!(named.json()["scope"]["projects"], json!([]));
     // 本机 Twin 的范围没动
     let own = anycon(&td.paths.home, &["twin", "status", "--json"], None, &[]).await;
     assert_eq!(own.json()["scope"]["projects"], json!([]));

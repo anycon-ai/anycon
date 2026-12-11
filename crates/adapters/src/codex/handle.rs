@@ -43,7 +43,7 @@ use std::time::Duration;
 
 use anycon_agent_api::{
     AdapterConfig, AdapterError, AgentEvent, AgentHandle, PermissionDecision, Result, ResumeHandle, SettingsApply,
-    SpawnRequest, UserInput,
+    SpawnRequest, UserInput, WorkspaceServer,
 };
 use anycon_protocol::{AgentInfo, Event, SessionSettings};
 use serde_json::{json, Value};
@@ -55,9 +55,12 @@ use crate::common::{JsonlChild, LineEvent, ShutdownTimings, SpawnSpec, DEFAULT_M
 use super::permissions::{self, NativePending};
 use super::probe::initialize_params;
 use super::process::{self, LaunchOptions, Sent};
-use super::rpc::{classify, classify_oversize, Incoming, OversizeKind, RpcClient, RpcError, RpcFailure};
+use super::rpc::{
+    classify, classify_oversize, oversize_request_id, Incoming, OversizeKind, RpcClient, RpcError, RpcFailure,
+};
 use super::translate::{Out, Translator};
 use super::wire::{ThreadResponse, TurnStartResponse};
+use super::workspace;
 
 /// 各种等待时间。生产用默认值；测试里缩短。
 #[derive(Debug, Clone, Copy)]
@@ -89,6 +92,7 @@ struct Shared {
     /// anycon 的 request_id → 原生上下文。
     pending: Mutex<HashMap<String, NativePending>>,
     shutting_down: AtomicBool,
+    mirrored: bool,
     resume: Mutex<ResumeHandle>,
     /// 读任务发现的、必须结束这个进程的协议错误（比如待答复的请求超长）。
     fatal: Mutex<Option<String>>,
@@ -165,7 +169,7 @@ fn is_no_rollout(e: &RpcFailure) -> bool {
 impl CodexHandle {
     pub(crate) async fn start(
         req: &SpawnRequest,
-        opts: LaunchOptions,
+        mut opts: LaunchOptions,
         program: std::path::PathBuf,
         prefix_args: Vec<String>,
         timings: Timings,
@@ -175,25 +179,42 @@ impl CodexHandle {
             return Err(AdapterError::Spawn(format!("working directory does not exist: {}", req.cwd.display())));
         }
         opts.validate()?;
-        let mut args = prefix_args;
+        let mirrored = req.workspace.is_some();
+        let mut args = crate::common::workspace::prefix_args(prefix_args, mirrored, "codex");
         args.extend(process::app_server_args());
+        let mut env = (*req.env).clone();
+        let mut translator = Translator::new(req.cwd.to_string_lossy().into_owned(), opts.model.clone());
+        let auth_copy = if let Some(workspace) = &req.workspace {
+            // § 29.11：只读沙箱阻止本机写入，禁用 shell_tool 后不能运行本机命令或读取文本。
+            // 这个 profile 仍允许 view_image 读取本机上可解析的图片。
+            opts.mirrored = true;
+            opts.system_prompt_append = Some(workspace::prompt(workspace)?);
+            translator.set_workspace(workspace.parents.clone());
+            let (home, auth_copy) = workspace::prepare(req, workspace).await?;
+            workspace::launch_env(&mut env, &home, &workspace.server);
+            auth_copy
+        } else {
+            None
+        };
         let spec = SpawnSpec {
             program: program.clone(),
             args,
             cwd: req.cwd.clone(),
-            env: (*req.env).clone(),
+            env,
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
         };
         let (child, lines) = JsonlChild::spawn_events(&spec).map_err(|e| map_spawn_error(&program, e))?;
         let child = Arc::new(child);
+        let auth_copy = auth_copy.map(|copy| workspace::register_auth(copy, child.clone()));
 
         let (busy, _) = watch::channel(false);
         let shared = Arc::new(Shared {
-            translator: Mutex::new(Translator::new(req.cwd.to_string_lossy().into_owned(), opts.model.clone())),
+            translator: Mutex::new(translator),
             rpc: RpcClient::new(child.clone()),
             busy,
             pending: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
+            mirrored,
             resume: Mutex::new(ResumeHandle { agent_session_id: String::new(), launch_args: Value::Null }),
             fatal: Mutex::new(None),
             rewind_input: Mutex::new(None),
@@ -204,7 +225,7 @@ impl CodexHandle {
         let (queue, queued) = mpsc::unbounded_channel();
         let events_tx = queue.downgrade();
         tokio::spawn(forward_events(queued, tx));
-        let reader = tokio::spawn(read_loop(shared.clone(), child.clone(), lines, queue.clone()));
+        let reader = tokio::spawn(read_loop(shared.clone(), child.clone(), lines, queue.clone(), auth_copy));
 
         let mut handle = Self {
             child,
@@ -220,13 +241,17 @@ impl CodexHandle {
             info: req.agent_info.clone(),
             timings,
         };
+        let server = req.workspace.as_ref().map(|workspace| &workspace.server);
         let context_reset =
-            match handle.handshake(&req.cwd, req.resume.as_ref(), req.fork_from.as_ref(), rewinding).await {
+            match handle.handshake(&req.cwd, req.resume.as_ref(), req.fork_from.as_ref(), rewinding, server).await {
                 Ok(why) => why,
                 Err(e) => {
                     // 起不来：别留进程
                     handle.child.close_stdin();
                     handle.child.kill();
+                    if mirrored {
+                        let _ = handle.shutdown().await;
+                    }
                     return Err(e);
                 }
             };
@@ -255,14 +280,22 @@ impl CodexHandle {
         resume: Option<&ResumeHandle>,
         fork: Option<&ResumeHandle>,
         rewinding: bool,
+        server: Option<&WorkspaceServer>,
     ) -> Result<Option<String>> {
         let rpc = &self.shared.rpc;
         let child = &self.child;
         let t = self.timings.handshake;
-        if let Err(e) = rpc.request("initialize", initialize_params(), t).await {
-            return Err(startup_failure(&self.shared, child, e, "initialize").await);
+        let initialized = match rpc.request("initialize", initialize_params(), t).await {
+            Ok(response) => response,
+            Err(e) => return Err(startup_failure(&self.shared, child, e, "initialize").await),
+        };
+        if server.is_some() {
+            workspace::verify_version(&initialized)?;
         }
         rpc.notify("initialized");
+        if let Some(server) = server {
+            workspace::verify_config(rpc, cwd, server, t).await?;
+        }
 
         let mut resumed: Option<String> = self.current.resume_id.clone();
         let mut reset_reason: Option<String> = None;
@@ -327,7 +360,8 @@ impl CodexHandle {
             self.instructions_applied =
                 resume.and_then(|r| r.launch_args["instructions_applied"].as_str()).map(str::to_owned);
         } else if resumed.is_some() {
-            if let Some(known) = self.current.resume_instructions.clone() {
+            let known = self.current.resume_instructions.clone().or_else(|| self.current.mirrored.then_some(None));
+            if let Some(known) = known {
                 if known != desired {
                     if let Err(e) = self.inject_instructions(&desired).await {
                         tracing::warn!(error = %e, "codex: could not tell the resumed thread about the new instructions");
@@ -590,7 +624,7 @@ fn dispatch(shared: &Shared, events: &mpsc::UnboundedSender<AgentEvent>, out: Ou
     }
 }
 
-/// 超长的行：通知丢弃（补一个「内容没显示」的收尾），待答复的请求 / 请求的响应 / 认不出来的才是协议错误（杀进程）。
+/// 超长的行：通知补收尾；镜像请求可用前缀里的 id 拒绝。其余不能处理的请求 / 响应是协议错误。
 fn on_oversize(
     shared: &Shared,
     child: &JsonlChild,
@@ -608,6 +642,12 @@ fn on_oversize(
             return;
         }
         OversizeKind::Request { method } => {
+            if shared.mirrored {
+                if let Some(id) = oversize_request_id(prefix) {
+                    dispatch(shared, events, Out::Reply { id, result: permissions::decline_mirrored(&method) });
+                    return;
+                }
+            }
             format!("a server request ({method}) was {len} bytes, over the {limit}-byte limit and cannot be answered")
         }
         OversizeKind::Response => format!("a response was {len} bytes, over the {limit}-byte limit"),
@@ -623,6 +663,7 @@ async fn read_loop(
     child: Arc<JsonlChild>,
     mut lines: mpsc::Receiver<LineEvent>,
     events: mpsc::UnboundedSender<AgentEvent>,
+    auth_copy: Option<std::path::PathBuf>,
 ) {
     while let Some(ev) = lines.recv().await {
         let line = match ev {
@@ -632,8 +673,16 @@ async fn read_loop(
                 continue;
             }
         };
-        match classify(&line) {
+        let incoming = classify(&line);
+        if let (Some(private), Some(incoming)) = (&auth_copy, &incoming) {
+            // 凭证写回在 TurnDone 发给调用方之前完成。
+            workspace::write_back_on_event(private, &child, Some(incoming)).await;
+        }
+        match incoming {
             Some(Incoming::Response { id, result }) => shared.rpc.resolve(id, result),
+            Some(Incoming::Request { id, method, .. }) if shared.mirrored => {
+                dispatch(&shared, &events, Out::Reply { id, result: permissions::decline_mirrored(&method) });
+            }
             Some(other) => {
                 let outs = shared.translator.lock().expect("translator lock").feed_incoming(other);
                 for out in outs {
@@ -657,6 +706,9 @@ async fn read_loop(
             child.wait_exit_forever().await
         }
     };
+    if let Some(auth_copy) = auth_copy {
+        workspace::write_back_on_event(&auth_copy, &child, None).await;
+    }
     // stderr 读任务可能还差最后几行。
     tokio::time::sleep(Duration::from_millis(50)).await;
     let stderr = child.stderr_tail();
@@ -765,12 +817,22 @@ impl AgentHandle for CodexHandle {
 
     async fn set_settings(&mut self, settings: &SessionSettings) -> Result<SettingsApply> {
         // 所有校验都在做任何事之前，非法设置不会留下半截状态。
-        let next = LaunchOptions::resolve_desired(settings, &self.config, &self.info, &self.current)?;
+        let mirrored_settings;
+        let settings = if self.current.mirrored {
+            mirrored_settings = workspace::settings(settings, &self.config, &self.info)?;
+            &mirrored_settings
+        } else {
+            settings
+        };
+        let mut next = LaunchOptions::resolve_desired(settings, &self.config, &self.info, &self.current)?;
+        if next.mirrored {
+            next.system_prompt_append = self.current.system_prompt_append.clone();
+        }
         let restart = next.env != self.current.env;
 
         // 指令只能在 thread 创建时给：变了就追加一条 developer 消息。失败 = 整个调用失败（daemon 会标记重启，
         // 重启时 `launch_args.instructions_applied` 还是旧值，续接时会再试一次）。
-        if next.system_prompt_append != self.instructions_applied {
+        if !next.mirrored && next.system_prompt_append != self.instructions_applied {
             self.inject_instructions(&next.system_prompt_append).await?;
             self.instructions_applied = next.system_prompt_append.clone();
         }

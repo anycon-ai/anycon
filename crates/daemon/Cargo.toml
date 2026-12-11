@@ -27,7 +27,7 @@ base64.workspace = true
 tracing-subscriber.workspace = true
 figment = { version = "0.10.19", features = ["toml", "env"] }
 notify = "9.0.0"
-toml_edit = "0.25.17"
+toml_edit.workspace = true
 shell-words = "1.1.1"
 tracing-appender = "0.2.5"
 sha2 = "0.11.0"
@@ -51,6 +51,10 @@ zip = { version = "9.2.0", default-features = false, features = ["deflate-flate2
 unicode-general-category = "1.1.0"
 httpdate = "1.0.3"
 percent-encoding = "2.3.2"
+regex = "1.13.2"
+ignore = "0.4.35"
+globset = "0.4.22"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"

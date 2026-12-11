@@ -114,6 +114,8 @@ pub struct Ctx {
     /// Twin 连接的 A 这一侧：Twin 设备的身份和长连接（§ 27）。
     pub twin_links: crate::twin_link::TwinLinks,
     pub sessions: Arc<Sessions>,
+    pub(crate) mirror_links: crate::mirror::link::Links,
+    pub(crate) mirror_runs: crate::mirror::serve::runs::Registry,
     pub blobs: Arc<Blobs>,
     pub workspace: Arc<Workspace>,
     pub worktrees: Arc<WorktreeMgr>,
@@ -180,6 +182,7 @@ impl Daemon {
         std::fs::create_dir_all(&paths.home)?;
         crate::util::warn_err("restrict the home directory to its owner", crate::sys::restrict_to_owner(&paths.home));
         let lock = if opts.lock { Some(DaemonLock::acquire(&paths)?) } else { None };
+        tokio::task::spawn_blocking(crate::node_os::get_or_probe);
         #[cfg(all(
             any(target_os = "macos", target_os = "linux"),
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -218,6 +221,7 @@ impl Daemon {
         let clients = Clients::new();
         // Twin 设备建的项和派出的会话（推送过滤要同步判断，所以内存里留一份索引）
         clients.owners().load(&store).await;
+        clients.mirror_owners().load(&store).await.map_err(StoreError::from)?;
         let audit = Audit::new(store.clone());
         let notifier = Notifier::new(config.clone(), clients.clone());
         let workspace =
@@ -335,6 +339,8 @@ impl Daemon {
             twin: Default::default(),
             twin_links: Default::default(),
             sessions: sessions.clone(),
+            mirror_links: Default::default(),
+            mirror_runs: Default::default(),
             blobs,
             workspace: workspace.clone(),
             worktrees,
@@ -356,6 +362,7 @@ impl Daemon {
         });
         sessions.bind_twin(&ctx);
         ctx.twin_links.start(&ctx).await;
+        ctx.mirror_links.start(&ctx).await;
         let rpc = Rpc::new(ctx.clone());
 
         // 周期探测跳过有进行中会话的 agent；Weak 避免 Agents ↔ Sessions 互相持有
@@ -379,6 +386,7 @@ impl Daemon {
             enroll.spawn_sweeper(),
             enroll.spawn_config_watcher(),
             peers.spawn_config_watcher(),
+            crate::mirror::serve::runs::spawn_config_watcher(&ctx),
         ];
         tasks.extend(preview.spawn_background());
         tasks.push(judge.spawn_cleanup());
@@ -467,7 +475,8 @@ impl Daemon {
         self.ctx.judge.wait_idle().await;
         self.ctx.extractor.wait_idle().await;
         self.ctx.preview.shutdown().await;
-        self.ctx.sessions.shutdown_all().await;
+        tokio::join!(self.ctx.sessions.shutdown_all(), crate::mirror::serve::runs::shutdown_all(&self.ctx));
+        self.ctx.mirror_links.shutdown().await;
         // 摘掉 agent 进程时被扣留的 `result` 交给了队列，工作任务停之前把它们记进「经过」
         crate::todo_dispatch::flush_all_results(&self.ctx.sessions).await;
         for t in &self.tasks {

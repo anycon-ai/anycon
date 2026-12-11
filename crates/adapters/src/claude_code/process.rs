@@ -392,12 +392,7 @@ impl LaunchOptions {
             a.push(format!("{k}={v}"));
         }
         let mut a: Vec<String> = Vec::new();
-        if let Some(m) = &self.model {
-            kv(&mut a, "--model", m);
-        }
-        if let Some(t) = self.thinking.as_ref().filter(|t| t.as_str() != THINKING_OFF) {
-            kv(&mut a, "--effort", t);
-        }
+        self.append_model_args(&mut a);
         if let Some(m) = &self.advisor_model {
             kv(&mut a, "--advisor", m);
         }
@@ -438,12 +433,25 @@ impl LaunchOptions {
         if !extra.is_empty() {
             kv(&mut a, "--settings", &Value::Object(extra).to_string());
         }
-        if let Some(id) = &self.resume_id {
-            kv(&mut a, "--resume", id);
-        } else if let Some(id) = &self.session_id {
-            kv(&mut a, "--session-id", id);
-        }
+        self.append_session_args(&mut a);
         a
+    }
+
+    pub(super) fn append_model_args(&self, args: &mut Vec<String>) {
+        if let Some(model) = &self.model {
+            args.push(format!("--model={model}"));
+        }
+        if let Some(thinking) = self.thinking.as_ref().filter(|t| t.as_str() != THINKING_OFF) {
+            args.push(format!("--effort={thinking}"));
+        }
+    }
+
+    pub(super) fn append_session_args(&self, args: &mut Vec<String>) {
+        if let Some(id) = &self.resume_id {
+            args.push(format!("--resume={id}"));
+        } else if let Some(id) = &self.session_id {
+            args.push(format!("--session-id={id}"));
+        }
     }
 
     /// 写进 `ResumeHandle.launch_args`。
@@ -500,6 +508,7 @@ mod tests {
 
     fn info() -> AgentInfo {
         AgentInfo {
+            host: None,
             id: "claude-code".into(),
             label: "Claude Code".into(),
             driver: "claude-stream-json".into(),

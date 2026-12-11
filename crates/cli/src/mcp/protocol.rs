@@ -86,7 +86,7 @@ impl ToolOutput {
         ToolOutput { blocks: vec![text.into()], is_error: true }
     }
 
-    fn to_json(&self) -> Value {
+    pub(super) fn to_json(&self) -> Value {
         json!({
             "content": self.blocks.iter().map(|t| json!({ "type": "text", "text": t })).collect::<Vec<_>>(),
             "isError": self.is_error,
@@ -96,7 +96,24 @@ impl ToolOutput {
 
 /// 协议层要的工具提供方。
 pub trait ToolHost: Send + Sync + 'static {
-    fn tools(&self) -> Vec<ToolDef>;
+    fn server_name(&self) -> &'static str {
+        "anycon"
+    }
+
+    fn tools(&self) -> Vec<ToolDef> {
+        vec![]
+    }
+
+    /// 有些工具表需要经 daemon 读取。静态表仍同步应答。
+    fn dynamic_tools(
+        self: Arc<Self>,
+    ) -> Option<impl Future<Output = Result<Vec<Value>, &'static str>> + Send + 'static> {
+        None::<std::future::Ready<_>>
+    }
+
+    fn drain_on_eof(&self) -> bool {
+        true
+    }
 
     /// 给客户端的使用说明（`initialize` 结果里的 `instructions`）。
     fn instructions(&self) -> Option<String> {
@@ -104,11 +121,20 @@ pub trait ToolHost: Send + Sync + 'static {
     }
 
     /// 执行一个工具。工具不存在返回 `None`（协议层回 `-32602`）；参数不对、执行失败都用 [`ToolOutput::error`]。
-    fn call(&self, name: &str, arguments: Value) -> impl Future<Output = Option<ToolOutput>> + Send;
+    fn call(&self, _name: &str, _arguments: Value) -> impl Future<Output = Option<ToolOutput>> + Send {
+        std::future::ready(None)
+    }
+
+    fn call_request(&self, request: ToolRequest) -> impl Future<Output = Option<Value>> + Send {
+        async move { self.call(&request.name, request.arguments).await.map(|out| out.to_json()) }
+    }
 }
 
-pub fn server_name() -> &'static str {
-    "anycon"
+pub struct ToolRequest {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+    pub meta: Value,
 }
 
 fn response(id: &Value, result: Value) -> String {
@@ -133,7 +159,7 @@ fn initialize_result<H: ToolHost>(host: &H, params: &Value) -> Result<Value, (i6
         "protocolVersion": negotiate_version(requested),
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": {
-            "name": server_name(),
+            "name": host.server_name(),
             "title": "anycon",
             "version": env!("CARGO_PKG_VERSION"),
         },
@@ -238,9 +264,10 @@ where
     }
 
     // 输入关了：给进行中的调用一点时间写出响应，然后收尾
-    let drain = async { while calls.join_next().await.is_some() {} };
-    if tokio::time::timeout(EOF_GRACE, drain).await.is_err() {
-        calls.abort_all();
+    if !host.drain_on_eof()
+        || tokio::time::timeout(EOF_GRACE, async { while calls.join_next().await.is_some() {} }).await.is_err()
+    {
+        calls.shutdown().await;
     }
     drop(out);
     let _ = writer_task.await;
@@ -331,8 +358,19 @@ fn on_request<H: ToolHost>(
             let _ = out.send(reply(Ok(json!({}))));
         }
         "tools/list" => {
-            let tools: Vec<Value> = host.tools().iter().map(ToolDef::to_json).collect();
-            let _ = out.send(reply(Ok(json!({ "tools": tools }))));
+            if let Some(list) = host.clone().dynamic_tools() {
+                let out = out.clone();
+                calls.spawn(async move {
+                    let line = match list.await {
+                        Ok(tools) => response(&id, json!({ "tools": tools })),
+                        Err(message) => error_response(&id, INTERNAL_ERROR, message),
+                    };
+                    let _ = out.send(line);
+                });
+            } else {
+                let tools: Vec<Value> = host.tools().iter().map(ToolDef::to_json).collect();
+                let _ = out.send(reply(Ok(json!({ "tools": tools }))));
+            }
         }
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str).map(str::to_string) else {
@@ -350,18 +388,21 @@ fn on_request<H: ToolHost>(
             let key = id_key(&id);
             let (host, out, table) = (host.clone(), out.clone(), in_flight.clone());
             let key2 = key.clone();
+            let request = ToolRequest {
+                id: key.clone(),
+                name: name.clone(),
+                arguments,
+                meta: params.get("_meta").cloned().unwrap_or_default(),
+            };
             // 表一直锁到登记完：调用在登记之前就结束的话，它清理表项要等这把锁，不会留下永远删不掉的残项
             let mut registry = in_flight.lock().unwrap_or_else(|e| e.into_inner());
             let handle = calls.spawn(async move {
                 // 工具跑在内层任务里：它 panic 了，调用方也能收到一个错误响应，而不是永远等下去
-                let mut inner = AbortOnDrop(tokio::spawn({
-                    let name = name.clone();
-                    async move { host.call(&name, arguments).await }
-                }));
+                let mut inner = AbortOnDrop(tokio::spawn(async move { host.call_request(request).await }));
                 let joined = (&mut inner.0).await;
                 table.lock().unwrap_or_else(|e| e.into_inner()).remove(&key2);
                 let line = match joined {
-                    Ok(Some(o)) => response(&id, o.to_json()),
+                    Ok(Some(o)) => response(&id, o),
                     Ok(None) => error_response(&id, INVALID_PARAMS, &format!("unknown tool: {name}")),
                     Err(_) => error_response(&id, INTERNAL_ERROR, "the tool failed unexpectedly"),
                 };

@@ -85,6 +85,8 @@ async fn get_config_lists_exactly_the_whitelist_with_the_effective_values() {
             "judge.advisor",
             "twin.enabled",
             "twin.accept_links",
+            "mirror.source",
+            "mirror.target",
             "judge.daily_calls",
             "notify.turn_finished",
             "notify.session_idle_after",
@@ -1273,5 +1275,32 @@ async fn twin_switch_only_tightens_and_advisor_selects_configured_backends() {
     let _: NodeConfigResult =
         c.call(&td, methods::NODE_SET_CONFIG, changes(&[("judge.advisor", json!(""))])).await.unwrap();
     assert!(td.ctx.config.get().judge.advisor.is_empty());
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn mirror_switches_require_owner_confirmation_to_reopen() {
+    let td = TestDaemon::start().await;
+    let mut phone = td.hub_client("dev-phone", "Phone");
+    td.ctx.enroll.set_password(&local_caller(), Some(OWNER_PW.into())).await.unwrap();
+    for key in ["mirror.source", "mirror.target"] {
+        let closed: NodeConfigResult =
+            phone.call(&td, methods::NODE_SET_CONFIG, changes(&[(key, json!(false))])).await.unwrap();
+        assert_eq!(item(&closed, key).value, json!(false));
+        assert_eq!(item(&closed, key).editable, ConfigEditable::TightenOnly);
+        let error =
+            phone.call::<Value>(&td, methods::NODE_SET_CONFIG, changes(&[(key, json!(true))])).await.unwrap_err();
+        assert_eq!(code(&error), (ErrorCode::Forbidden, Some(key.into()), Some("owner_required".into())));
+        let reopened: NodeConfigResult =
+            phone.call(&td, methods::NODE_SET_CONFIG, with_password(&[(key, json!(true))], OWNER_PW)).await.unwrap();
+        assert_eq!(item(&reopened, key).value, json!(true));
+    }
+    let entries = audit(&td).await;
+    for key in ["mirror.source", "mirror.target"] {
+        assert!(entries.iter().any(|entry| {
+            entry.target.as_deref() == Some(key)
+                && entry.detail == json!({"old":false,"new":true,"owner_confirmed":true})
+        }));
+    }
     td.shutdown().await;
 }

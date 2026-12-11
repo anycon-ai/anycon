@@ -41,6 +41,7 @@ uuid        = { version = "1", features = ["v4"] }
 hex         = "0.4"
 base64      = "0.22"
 rand        = "0.8"
+toml_edit   = "0.25.17"
 # Windows 专用代码（Job Object、命名管道的 ACL、控制台等）；各 crate 在 `[target.'cfg(windows)'.dependencies]` 里按需开 feature。
 windows-sys = "0.101"
 

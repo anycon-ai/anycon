@@ -52,6 +52,11 @@
         "interrupt": {
           "type": "boolean"
         },
+        "mirrorable": {
+          "default": false,
+          "description": "其他节点可以镜像这个 agent。旧节点缺省为 false。",
+          "type": "boolean"
+        },
         "oneshot": {
           "default": false,
           "description": "能做一次性调用：不开会话、没有工具，给 `kind = \"agent\"` 的判断后端用（docs/spec/daemon.md § 25.1）。\n旧 daemon 没有这个字段，按 false。",
@@ -134,6 +139,24 @@
       ],
       "type": "object"
     },
+    "AgentHost": {
+      "description": "项目节点 B 在 agent.list 中标出的镜像源节点。",
+      "properties": {
+        "name": {
+          "description": "源节点的显示名。",
+          "type": "string"
+        },
+        "node_id": {
+          "description": "源节点的设备 id。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "name"
+      ],
+      "type": "object"
+    },
     "AgentInfo": {
       "properties": {
         "allow_custom_model": {
@@ -153,6 +176,7 @@
             "import": false,
             "interject": false,
             "interrupt": false,
+            "mirrorable": false,
             "oneshot": false,
             "resume": false,
             "rewind": false,
@@ -176,6 +200,17 @@
         },
         "enabled": {
           "type": "boolean"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AgentHost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "镜像 agent 所在的源节点；本机 agent 省略。"
         },
         "id": {
           "description": "adapter id：`claude-code`、`codex`、`antigravity`、`mock`、通用 ACP agent 用自己的名字。",
@@ -1603,6 +1638,11 @@
           "type": "string"
         },
         {
+          "const": "mirror",
+          "description": "项目节点 B 连接源节点 A 时使用的镜像设备身份（docs/spec/daemon.md § 29）。",
+          "type": "string"
+        },
+        {
           "const": "unknown",
           "description": "这个版本不认识的种类（更新的客户端）。hub 在认证时拒绝它（`protocol`），daemon 配对时把它当作 `web` 存（同以前解析失败时的做法）。",
           "type": "string"
@@ -2174,6 +2214,11 @@
         {
           "const": "twin_not_allowed",
           "description": "发起方自报 `kind = twin`：Twin 设备只能经 `node.twin_link_code` 发出的短码配对，接入码和节点口令不接受\n（docs/spec/daemon.md § 27.2）。",
+          "type": "string"
+        },
+        {
+          "const": "mirror_not_allowed",
+          "description": "镜像设备不能使用接入码、扫码批准或节点口令。",
           "type": "string"
         },
         {
@@ -3819,6 +3864,1265 @@
         }
       ]
     },
+    "MirrorAckParams": {
+      "description": "B → A，累计确认同一运行的事件、调用和撤回。",
+      "properties": {
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        },
+        "seq": {
+          "description": "已连续收到的最后一个序号。mirror.event、mirror.call、mirror.call_cancel 共用序号，每个运行从 1 递增。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "MirrorAgent": {
+      "description": "A → B，源节点公开的一个镜像 agent。",
+      "properties": {
+        "allow_custom_model": {
+          "description": "是否支持用户直接指定模型。",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "A 上的 agent 标识。",
+          "type": "string"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MirrorAgentIssue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "不可用的原因。"
+        },
+        "label": {
+          "description": "显示名称。",
+          "type": "string"
+        },
+        "models": {
+          "description": "模型、思考等级及缺省值。",
+          "items": {
+            "$ref": "#/definitions/ModelInfo"
+          },
+          "type": "array"
+        },
+        "status": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/AgentStatus"
+            }
+          ],
+          "description": "当前可用性。"
+        },
+        "version": {
+          "description": "安装版本。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "status",
+        "models",
+        "allow_custom_model"
+      ],
+      "type": "object"
+    },
+    "MirrorAgentIssue": {
+      "description": "A → B，镜像 agent 不可用的原因。",
+      "properties": {
+        "code": {
+          "description": "稳定的原因码。",
+          "type": "string"
+        },
+        "message": {
+          "description": "显示给用户的说明。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "MirrorAttachParams": {
+      "description": "B → A，重连后订阅同一运行并请求补发。",
+      "properties": {
+        "after_seq": {
+          "description": "B 已连续收到的最后一个序号。mirror.event、mirror.call、mirror.call_cancel 共用序号，每个运行从 1 递增。\n0 表示从头补发。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "after_seq"
+      ],
+      "type": "object"
+    },
+    "MirrorAttachResult": {
+      "description": "A → B，告知断线期间的消息能否完整补发。",
+      "properties": {
+        "gap": {
+          "description": "为真表示无法补齐，B 需要中断会话。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "gap"
+      ],
+      "type": "object"
+    },
+    "MirrorCall": {
+      "description": "A → B，mirror.call 通知，请求在项目节点执行工作区工具。",
+      "properties": {
+        "call_id": {
+          "description": "A 分配的调用标识，在本运行内唯一。",
+          "type": "string"
+        },
+        "input": {
+          "description": "给工具的完整 JSON 参数。",
+          "tsType": "unknown"
+        },
+        "parent_tool_use_id": {
+          "description": "子代理所属的父调用标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        },
+        "seq": {
+          "description": "本运行中 mirror.event、mirror.call、mirror.call_cancel 共用的序号，从 1 递增。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool": {
+          "description": "工作区工具名。",
+          "type": "string"
+        },
+        "tool_use_id": {
+          "description": "模型给出的工具调用标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "call_id",
+        "tool",
+        "input"
+      ],
+      "type": "object"
+    },
+    "MirrorCallCancel": {
+      "description": "A → B，撤回指定工作区调用。",
+      "properties": {
+        "call_id": {
+          "description": "A 分配的调用标识，在本运行内唯一。",
+          "type": "string"
+        },
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        },
+        "seq": {
+          "description": "本运行中 mirror.event、mirror.call、mirror.call_cancel 共用的序号，从 1 递增。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "call_id"
+      ],
+      "type": "object"
+    },
+    "MirrorCancelParams": {
+      "description": "B → A，取消指定轮次。",
+      "properties": {
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        },
+        "turn": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/MirrorTurnId"
+            }
+          ],
+          "description": "要操作的轮次及其发起方。"
+        }
+      },
+      "required": [
+        "run_id",
+        "turn"
+      ],
+      "type": "object"
+    },
+    "MirrorContent": {
+      "description": "B → A，给模型的一个工具结果内容块。",
+      "oneOf": [
+        {
+          "description": "工具返回的原始文本。",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "图片的 MIME 类型和按 base64 编码的原始字节。",
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "mime": {
+              "type": "string"
+            },
+            "type": {
+              "const": "image",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "mime",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MirrorContext": {
+      "description": "B → A，每次启动或续接时从项目重新收集的上下文。",
+      "properties": {
+        "agents_md": {
+          "description": "项目根目录的 AGENTS.md。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claude_md": {
+          "description": "项目根目录的 CLAUDE.md。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "environment": {
+          "description": "工作目录和所在机器的说明。",
+          "type": "string"
+        },
+        "system_prompt_append": {
+          "description": "本会话追加的系统提示。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "environment"
+      ],
+      "type": "object"
+    },
+    "MirrorDecision": {
+      "description": "B → A，对源 agent 提问的答复，与 permission.respond 的答复字段相同。",
+      "properties": {
+        "answers": {
+          "additionalProperties": {
+            "tsType": "unknown"
+          },
+          "description": "按问题 id 索引的表单答案。",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "附给 agent 的说明。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "option_id": {
+          "description": "所选选项 id。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MirrorEvent": {
+      "description": "A → B，一个源运行对项目节点可见的事件。",
+      "oneOf": [
+        {
+          "description": "普通会话事件；轮次边界通过带标记的 TurnStarted / TurnDone 发送。",
+          "properties": {
+            "event": {
+              "$ref": "#/definitions/Event"
+            },
+            "type": {
+              "const": "session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "源 agent 提问，带请求标识、提问类型、标题、详情和选项。",
+          "properties": {
+            "detail": {
+              "$ref": "#/definitions/PermissionDetail"
+            },
+            "expires_in_ms": {
+              "description": "可选的答复时限，单位为毫秒。",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/definitions/PermissionKind"
+            },
+            "options": {
+              "items": {
+                "$ref": "#/definitions/PermissionOption"
+              },
+              "type": "array"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "type": {
+              "const": "permission",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "kind",
+            "title",
+            "detail",
+            "options"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "源撤回先前发出的提问。",
+          "properties": {
+            "request_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "permission_withdrawn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A 自发开轮，marker 是源在本运行内分配的标记。",
+          "properties": {
+            "marker": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "turn_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "marker"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "任一方发起的轮次结束，附发起方的编号、结束原因及可选的本轮用量。",
+          "properties": {
+            "reason": {
+              "$ref": "#/definitions/TurnDoneReason"
+            },
+            "turn": {
+              "$ref": "#/definitions/MirrorTurnId"
+            },
+            "type": {
+              "const": "turn_done",
+              "type": "string"
+            },
+            "usage": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/Usage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "turn",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "源进程仍在执行的后台任务数。",
+          "properties": {
+            "tasks": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "background",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tasks"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "源建议的会话标题。",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "type": {
+              "const": "title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "源进程退出，可带进程退出码和出错说明。",
+          "properties": {
+            "code": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "exited",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "源主动断开，并给出用户可见的原因。",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "const": "disconnected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "接收方跳过不认识的事件，但照常推进和确认这个序号。",
+          "properties": {
+            "type": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MirrorEventNotice": {
+      "description": "A → B，mirror.event 通知，与工作区调用和撤回按序交付。",
+      "properties": {
+        "event": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/MirrorEvent"
+            }
+          ],
+          "description": "源发出的事件。"
+        },
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        },
+        "seq": {
+          "description": "本运行中 mirror.event、mirror.call、mirror.call_cancel 共用的序号，从 1 递增。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run_id",
+        "seq",
+        "event"
+      ],
+      "type": "object"
+    },
+    "MirrorLink": {
+      "description": "B → 人的客户端，描述项目节点到一个源节点的连接。",
+      "properties": {
+        "device_id": {
+          "description": "项目节点 B 在 A 上登记的镜像设备 id。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fingerprint": {
+          "description": "源节点的静态公钥指纹。",
+          "type": "string"
+        },
+        "name": {
+          "description": "源节点显示名。",
+          "type": "string"
+        },
+        "node_id": {
+          "description": "源节点 A 的设备 id。",
+          "type": "string"
+        },
+        "online": {
+          "description": "B 当前是否连着 A。",
+          "type": "boolean"
+        },
+        "paired_ms": {
+          "description": "配对时的 Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MirrorStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "上一次收到的 mirror.status，尚未取到时省略。"
+        }
+      },
+      "required": [
+        "node_id",
+        "name",
+        "fingerprint",
+        "paired_ms",
+        "online"
+      ],
+      "type": "object"
+    },
+    "MirrorLinkParams": {
+      "description": "人的客户端 → B，用 A 签发的短码建立镜像连接。",
+      "properties": {
+        "code": {
+          "description": "源节点签发的镜像短码。",
+          "type": "string"
+        },
+        "confirm": {
+          "description": "主人确认用的 B 的节点口令，本机调用可省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node_id": {
+          "description": "源节点 A 的设备 id。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "node_id"
+      ],
+      "type": "object"
+    },
+    "MirrorLinksResult": {
+      "description": "B → 人的客户端，返回曾建立且尚未忘掉的连接。",
+      "properties": {
+        "links": {
+          "description": "已配对的源节点列表。",
+          "items": {
+            "$ref": "#/definitions/MirrorLink"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "links"
+      ],
+      "type": "object"
+    },
+    "MirrorRespondParams": {
+      "description": "B → A，答复源 agent 的提问。",
+      "properties": {
+        "decision": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/MirrorDecision"
+            }
+          ],
+          "description": "用户选择和表单答案。"
+        },
+        "request_id": {
+          "description": "A 分配的提问标识。",
+          "type": "string"
+        },
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "request_id",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "MirrorResultParams": {
+      "description": "B → A，交付一次工作区工具调用的结果。",
+      "properties": {
+        "call_id": {
+          "description": "A 分配的调用标识，在本运行内唯一。",
+          "type": "string"
+        },
+        "content": {
+          "description": "按原顺序返回的文本和图片。",
+          "items": {
+            "$ref": "#/definitions/MirrorContent"
+          },
+          "type": "array"
+        },
+        "is_error": {
+          "description": "工具执行是否失败。",
+          "type": "boolean"
+        },
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "call_id",
+        "content",
+        "is_error"
+      ],
+      "type": "object"
+    },
+    "MirrorRunParams": {
+      "description": "B → A，shutdown 停止进程并保留记录，forget 删除运行记录。",
+      "properties": {
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ],
+      "type": "object"
+    },
+    "MirrorScope": {
+      "description": "A → 人的客户端，源节点对单个镜像设备开放的范围。",
+      "properties": {
+        "agents": {
+          "description": "允许镜像的 agent id；空列表不开放任何 agent。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "daily_turns": {
+          "description": "源节点每个本地日接受的用户轮数上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_runs": {
+          "description": "同时进行的运行数上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "models": {
+          "description": "允许的模型 id；空列表允许范围内 agent 的全部模型。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "paused": {
+          "description": "是否暂停这条连接。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "paused",
+        "agents",
+        "models",
+        "max_runs",
+        "daily_turns"
+      ],
+      "type": "object"
+    },
+    "MirrorScopeGetParams": {
+      "description": "人的客户端 → A，读取这台设备的范围和用量。",
+      "properties": {
+        "requester": {
+          "description": "镜像设备 B 的设备 id。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requester"
+      ],
+      "type": "object"
+    },
+    "MirrorScopeGetResult": {
+      "description": "A → 人的客户端，返回范围和今天的用量。",
+      "properties": {
+        "scope": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/MirrorScope"
+            }
+          ],
+          "description": "连接目前的范围。"
+        },
+        "used_turns": {
+          "description": "源节点本地日内这台设备已使用的轮数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "scope",
+        "used_turns"
+      ],
+      "type": "object"
+    },
+    "MirrorScopeSetParams": {
+      "description": "人的客户端 → A，仅修改请求中出现的字段，空列表清除相应名单。",
+      "properties": {
+        "agents": {
+          "description": "允许镜像的 agent id；空列表不开放任何 agent。",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "daily_turns": {
+          "description": "源节点每个本地日接受的用户轮数上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_runs": {
+          "description": "同时进行的运行数上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "models": {
+          "description": "允许的模型 id；空列表允许范围内 agent 的全部模型。",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "paused": {
+          "description": "是否暂停这条连接。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "requester": {
+          "description": "镜像设备 B 的设备 id。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requester"
+      ],
+      "type": "object"
+    },
+    "MirrorSendParams": {
+      "description": "B → A，发送用户消息并开启一个 B 分配的轮次。",
+      "properties": {
+        "message_id": {
+          "description": "B 的用户消息标识。",
+          "type": "string"
+        },
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        },
+        "text": {
+          "description": "用户消息的文字。",
+          "type": "string"
+        },
+        "turn": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/MirrorTurnId"
+            }
+          ],
+          "description": "B 分配的 User 轮次标识，结束时原样回传。"
+        }
+      },
+      "required": [
+        "run_id",
+        "turn",
+        "message_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "MirrorSetSettingsParams": {
+      "description": "B → A，修改这个运行的设置。",
+      "properties": {
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        },
+        "settings": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/MirrorSettings"
+            }
+          ],
+          "description": "交给源 agent 的模型和思考等级。"
+        }
+      },
+      "required": [
+        "run_id",
+        "settings"
+      ],
+      "type": "object"
+    },
+    "MirrorSetSettingsResult": {
+      "description": "A → B，mirror.set_settings 的结果。",
+      "properties": {
+        "restart_required": {
+          "description": "新设置是否需要重启进程才能生效。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "restart_required"
+      ],
+      "type": "object"
+    },
+    "MirrorSettings": {
+      "description": "B → A，启动或修改运行时使用的设置。",
+      "properties": {
+        "model": {
+          "description": "模型 id，省略时使用源的缺省模型。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thinking": {
+          "description": "思考等级，省略时使用模型的缺省等级。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MirrorSpawnParams": {
+      "description": "B → A，启动或续接指定运行。",
+      "properties": {
+        "agent": {
+          "description": "A 上的 agent 标识。",
+          "type": "string"
+        },
+        "context": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/MirrorContext"
+            }
+          ],
+          "description": "B 当前的项目上下文。"
+        },
+        "run_id": {
+          "description": "B 生成的运行 UUID，续接时沿用。",
+          "type": "string"
+        },
+        "settings": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/MirrorSettings"
+            }
+          ],
+          "description": "交给源 agent 的模型和思考等级。"
+        },
+        "tools": {
+          "description": "B 提供的工具表。",
+          "items": {
+            "$ref": "#/definitions/MirrorToolSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "run_id",
+        "agent",
+        "settings",
+        "context",
+        "tools"
+      ],
+      "type": "object"
+    },
+    "MirrorSpawnResult": {
+      "description": "A → B，mirror.spawn 的结果。",
+      "properties": {
+        "resumed": {
+          "description": "是否续接了已有对话。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "resumed"
+      ],
+      "type": "object"
+    },
+    "MirrorStatus": {
+      "description": "A → B，mirror.status 返回本连接能使用的 agent 和额度。",
+      "properties": {
+        "agents": {
+          "description": "范围内可镜像的 agent。",
+          "items": {
+            "$ref": "#/definitions/MirrorAgent"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "A 的镜像源总开关。",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "源节点的显示名。",
+          "type": "string"
+        },
+        "paused": {
+          "description": "是否暂停这条连接。",
+          "type": "boolean"
+        },
+        "remaining_runs": {
+          "description": "可再启动的并发运行数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remaining_turns": {
+          "description": "本地日内还可开启的用户轮数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "enabled",
+        "paused",
+        "agents",
+        "remaining_runs",
+        "remaining_turns"
+      ],
+      "type": "object"
+    },
+    "MirrorToolCallParams": {
+      "description": "工作区 server → A，执行一次工具调用。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "input": {
+          "tsType": "unknown"
+        },
+        "token": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "tool_use_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "token",
+        "id",
+        "tool",
+        "input"
+      ],
+      "type": "object"
+    },
+    "MirrorToolCallResult": {
+      "properties": {
+        "content": {
+          "items": {
+            "$ref": "#/definitions/MirrorContent"
+          },
+          "type": "array"
+        },
+        "is_error": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "content",
+        "is_error"
+      ],
+      "type": "object"
+    },
+    "MirrorToolCancelParams": {
+      "description": "工作区 server → A，撤回仍在等待结果的调用。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token",
+        "id"
+      ],
+      "type": "object"
+    },
+    "MirrorToolListParams": {
+      "description": "工作区 server → A，读取该运行的工具表。",
+      "properties": {
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "type": "object"
+    },
+    "MirrorToolListResult": {
+      "properties": {
+        "tools": {
+          "items": {
+            "$ref": "#/definitions/MirrorToolSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tools"
+      ],
+      "type": "object"
+    },
+    "MirrorToolSpec": {
+      "description": "B → A，提供给模型的一个工作区工具。",
+      "properties": {
+        "description": {
+          "description": "模型可见的用法说明。",
+          "type": "string"
+        },
+        "input_schema": {
+          "description": "工具参数的 JSON Schema。",
+          "tsType": "unknown"
+        },
+        "name": {
+          "description": "工具名。",
+          "type": "string"
+        },
+        "read_only": {
+          "description": "是否只读。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "input_schema",
+        "read_only"
+      ],
+      "type": "object"
+    },
+    "MirrorTurnId": {
+      "description": "两端在开轮、取消和结束时传递的轮次标识。",
+      "oneOf": [
+        {
+          "description": "B 开轮。",
+          "properties": {
+            "generation": {
+              "description": "B 随机生成的连接代，使用小写带连字符的 UUID 文本。接收方须校验格式。",
+              "type": "string"
+            },
+            "sequence": {
+              "description": "序号在这一代内从 1 递增。",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "user",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "generation",
+            "sequence"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A 自发开轮：标记在本运行内唯一，跨重连仍有效。",
+          "properties": {
+            "marker": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "source",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "marker"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MirrorUnlinkParams": {
+      "description": "人的客户端 → B，忘掉到指定源节点的连接。",
+      "properties": {
+        "node_id": {
+          "description": "源节点 A 的设备 id。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id"
+      ],
+      "type": "object"
+    },
     "ModeInfo": {
       "description": "权限模式。id 是 agent 自己的（Claude Code 的 `acceptEdits`、Codex 的 `workspace`…），不翻译不归一。",
       "properties": {
@@ -4055,6 +5359,16 @@
         "judge_backends": {
           "default": false,
           "description": "支持 `node.set_judge_backend` / `node.delete_judge_backend`，`node.info.judge.backends[]` 带 `remote_editable`。\n旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
+        "mirror_source": {
+          "default": false,
+          "description": "该版本支持作为镜像源提供 agent。",
+          "type": "boolean"
+        },
+        "mirror_target": {
+          "default": false,
+          "description": "该版本支持使用其他节点的镜像 agent。",
           "type": "boolean"
         },
         "preview": {
@@ -4467,13 +5781,35 @@
           ],
           "description": "判断后端的脱敏状态。"
         },
+        "mirror_source": {
+          "default": false,
+          "description": "当前已开启作为镜像源提供 agent。",
+          "type": "boolean"
+        },
+        "mirror_target": {
+          "default": false,
+          "description": "当前已开启使用其他节点的镜像 agent。",
+          "type": "boolean"
+        },
         "name": {
           "type": "string"
         },
         "node_id": {
           "type": "string"
         },
+        "os": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NodeOs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "daemon 启动时读取的机器操作系统和架构；尚未读到或旧 daemon 时不给。"
+        },
         "platform": {
+          "description": "daemon 编译时的操作系统和架构，例如 `windows-x86_64`。",
           "type": "string"
         },
         "protocol_version": {
@@ -4619,6 +5955,58 @@
       "required": [
         "lines",
         "truncated"
+      ],
+      "type": "object"
+    },
+    "NodeMirrorLinkCodeResult": {
+      "description": "A → 人的客户端，开一条只接受镜像设备的短码。",
+      "properties": {
+        "code": {
+          "description": "镜像配对短码。",
+          "type": "string"
+        },
+        "expires_ms": {
+          "description": "短码过期的 Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "expires_ms"
+      ],
+      "type": "object"
+    },
+    "NodeOs": {
+      "description": "机器的操作系统和 CPU 架构，仅随端到端的 `node.info` 返回。",
+      "properties": {
+        "arch": {
+          "description": "机器本身的 CPU 架构，采用 Rust 的写法，例如 `x86_64` 或 `aarch64`。",
+          "type": "string"
+        },
+        "daemon_arch": {
+          "description": "daemon 程序的架构，只在与机器架构不同时给出。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "给人看的系统名，例如 `Windows 11 Pro`、`macOS 27.2` 或 `Ubuntu 26.04`。",
+          "type": "string"
+        },
+        "version": {
+          "description": "系统版本号，例如 `11 (26300)`；读不到时不给。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "arch"
       ],
       "type": "object"
     },
@@ -7996,6 +9384,26 @@
         {
           "const": "twin_unlinked",
           "description": "一个 Twin 设备被吊销：Twin 连接没了。",
+          "type": "string"
+        },
+        {
+          "const": "mirror_source_linked",
+          "description": "源节点 A 接受了一台镜像设备。",
+          "type": "string"
+        },
+        {
+          "const": "mirror_source_unlinked",
+          "description": "源节点 A 吊销了一台镜像设备。",
+          "type": "string"
+        },
+        {
+          "const": "mirror_target_linked",
+          "description": "项目节点 B 建立了到源节点的连接。",
+          "type": "string"
+        },
+        {
+          "const": "mirror_target_unlinked",
+          "description": "项目节点 B 忘掉了到源节点的连接。",
           "type": "string"
         },
         {
@@ -13704,6 +15112,9 @@
     "agent_diagnose_result": {
       "$ref": "#/definitions/AgentDiagnoseResult"
     },
+    "agent_host": {
+      "$ref": "#/definitions/AgentHost"
+    },
     "agent_info": {
       "$ref": "#/definitions/AgentInfo"
     },
@@ -13854,6 +15265,123 @@
     "link_block": {
       "$ref": "#/definitions/LinkBlock"
     },
+    "mirror_ack_params": {
+      "$ref": "#/definitions/MirrorAckParams"
+    },
+    "mirror_agent": {
+      "$ref": "#/definitions/MirrorAgent"
+    },
+    "mirror_agent_issue": {
+      "$ref": "#/definitions/MirrorAgentIssue"
+    },
+    "mirror_attach_params": {
+      "$ref": "#/definitions/MirrorAttachParams"
+    },
+    "mirror_attach_result": {
+      "$ref": "#/definitions/MirrorAttachResult"
+    },
+    "mirror_call": {
+      "$ref": "#/definitions/MirrorCall"
+    },
+    "mirror_call_cancel": {
+      "$ref": "#/definitions/MirrorCallCancel"
+    },
+    "mirror_cancel_params": {
+      "$ref": "#/definitions/MirrorCancelParams"
+    },
+    "mirror_content": {
+      "$ref": "#/definitions/MirrorContent"
+    },
+    "mirror_context": {
+      "$ref": "#/definitions/MirrorContext"
+    },
+    "mirror_decision": {
+      "$ref": "#/definitions/MirrorDecision"
+    },
+    "mirror_event": {
+      "$ref": "#/definitions/MirrorEvent"
+    },
+    "mirror_event_notice": {
+      "$ref": "#/definitions/MirrorEventNotice"
+    },
+    "mirror_link": {
+      "$ref": "#/definitions/MirrorLink"
+    },
+    "mirror_link_params": {
+      "$ref": "#/definitions/MirrorLinkParams"
+    },
+    "mirror_links_result": {
+      "$ref": "#/definitions/MirrorLinksResult"
+    },
+    "mirror_respond_params": {
+      "$ref": "#/definitions/MirrorRespondParams"
+    },
+    "mirror_result_params": {
+      "$ref": "#/definitions/MirrorResultParams"
+    },
+    "mirror_run_params": {
+      "$ref": "#/definitions/MirrorRunParams"
+    },
+    "mirror_scope": {
+      "$ref": "#/definitions/MirrorScope"
+    },
+    "mirror_scope_get_params": {
+      "$ref": "#/definitions/MirrorScopeGetParams"
+    },
+    "mirror_scope_get_result": {
+      "$ref": "#/definitions/MirrorScopeGetResult"
+    },
+    "mirror_scope_set_params": {
+      "$ref": "#/definitions/MirrorScopeSetParams"
+    },
+    "mirror_send_params": {
+      "$ref": "#/definitions/MirrorSendParams"
+    },
+    "mirror_set_settings_params": {
+      "$ref": "#/definitions/MirrorSetSettingsParams"
+    },
+    "mirror_set_settings_result": {
+      "$ref": "#/definitions/MirrorSetSettingsResult"
+    },
+    "mirror_settings": {
+      "$ref": "#/definitions/MirrorSettings"
+    },
+    "mirror_spawn_params": {
+      "$ref": "#/definitions/MirrorSpawnParams"
+    },
+    "mirror_spawn_result": {
+      "$ref": "#/definitions/MirrorSpawnResult"
+    },
+    "mirror_status": {
+      "$ref": "#/definitions/MirrorStatus"
+    },
+    "mirror_status_changed": {
+      "$ref": "#/definitions/Empty"
+    },
+    "mirror_tool_call_params": {
+      "$ref": "#/definitions/MirrorToolCallParams"
+    },
+    "mirror_tool_call_result": {
+      "$ref": "#/definitions/MirrorToolCallResult"
+    },
+    "mirror_tool_cancel_params": {
+      "$ref": "#/definitions/MirrorToolCancelParams"
+    },
+    "mirror_tool_list_params": {
+      "$ref": "#/definitions/MirrorToolListParams"
+    },
+    "mirror_tool_list_result": {
+      "$ref": "#/definitions/MirrorToolListResult"
+    },
+    "mirror_tool_spec": {
+      "$ref": "#/definitions/MirrorToolSpec"
+    },
+    "mirror_turn_id": {
+      "$ref": "#/definitions/MirrorTurnId"
+    },
+    "mirror_unlink_params": {
+      "$ref": "#/definitions/MirrorUnlinkParams"
+    },
     "node_audit_params": {
       "$ref": "#/definitions/NodeAuditParams"
     },
@@ -13913,6 +15441,9 @@
     },
     "node_logs_result": {
       "$ref": "#/definitions/NodeLogsResult"
+    },
+    "node_mirror_link_code_result": {
+      "$ref": "#/definitions/NodeMirrorLinkCodeResult"
     },
     "node_pair_begin_params": {
       "$ref": "#/definitions/NodePairBeginParams"
@@ -14552,6 +16083,47 @@
     }
   },
   "required": [
+    "agent_host",
+    "mirror_status",
+    "mirror_agent",
+    "mirror_agent_issue",
+    "mirror_settings",
+    "mirror_context",
+    "mirror_tool_spec",
+    "mirror_spawn_params",
+    "mirror_spawn_result",
+    "mirror_turn_id",
+    "mirror_send_params",
+    "mirror_decision",
+    "mirror_respond_params",
+    "mirror_cancel_params",
+    "mirror_set_settings_params",
+    "mirror_set_settings_result",
+    "mirror_run_params",
+    "mirror_attach_params",
+    "mirror_attach_result",
+    "mirror_ack_params",
+    "mirror_content",
+    "mirror_result_params",
+    "mirror_tool_list_params",
+    "mirror_tool_list_result",
+    "mirror_tool_call_params",
+    "mirror_tool_call_result",
+    "mirror_tool_cancel_params",
+    "mirror_event",
+    "mirror_event_notice",
+    "mirror_call",
+    "mirror_call_cancel",
+    "mirror_status_changed",
+    "node_mirror_link_code_result",
+    "mirror_scope",
+    "mirror_scope_get_params",
+    "mirror_scope_get_result",
+    "mirror_scope_set_params",
+    "mirror_link_params",
+    "mirror_link",
+    "mirror_links_result",
+    "mirror_unlink_params",
     "twin_scope",
     "twin_state",
     "twin_today",
@@ -15504,6 +17076,156 @@
       "direction": "notification",
       "name": "rule.extract_done",
       "params": "RuleExtractDone",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "node.mirror_link_code",
+      "params": null,
+      "result": "NodeMirrorLinkCodeResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.status",
+      "params": null,
+      "result": "MirrorStatus"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.spawn",
+      "params": "MirrorSpawnParams",
+      "result": "MirrorSpawnResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.send",
+      "params": "MirrorSendParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "mirror.respond",
+      "params": "MirrorRespondParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "mirror.cancel",
+      "params": "MirrorCancelParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "mirror.set_settings",
+      "params": "MirrorSetSettingsParams",
+      "result": "MirrorSetSettingsResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.shutdown",
+      "params": "MirrorRunParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "mirror.forget",
+      "params": "MirrorRunParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "mirror.attach",
+      "params": "MirrorAttachParams",
+      "result": "MirrorAttachResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.ack",
+      "params": "MirrorAckParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "mirror.result",
+      "params": "MirrorResultParams",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "mirror.tool_list",
+      "params": "MirrorToolListParams",
+      "result": "MirrorToolListResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.tool_call",
+      "params": "MirrorToolCallParams",
+      "result": "MirrorToolCallResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.tool_cancel",
+      "params": "MirrorToolCancelParams",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "mirror.event",
+      "params": "MirrorEventNotice",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "mirror.call",
+      "params": "MirrorCall",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "mirror.call_cancel",
+      "params": "MirrorCallCancel",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "mirror.status_changed",
+      "params": "Empty",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "mirror.scope_get",
+      "params": "MirrorScopeGetParams",
+      "result": "MirrorScopeGetResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.scope_set",
+      "params": "MirrorScopeSetParams",
+      "result": "MirrorScope"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.link",
+      "params": "MirrorLinkParams",
+      "result": "MirrorLink"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.links",
+      "params": null,
+      "result": "MirrorLinksResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.unlink",
+      "params": "MirrorUnlinkParams",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "mirror.changed",
+      "params": "Empty",
       "result": null
     },
     {

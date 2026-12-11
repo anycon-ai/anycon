@@ -12,6 +12,68 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(test, feature = "testing"))]
+static TEST_CLI: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 测试用：直接指定 CLI 的位置。Cargo 放测试二进制的目录布局随版本变（新版本不在 `deps/` 下），
+/// 集成测试把编译期拿到的 `CARGO_BIN_EXE_anycon` 交进来，不靠目录猜。
+#[cfg(any(test, feature = "testing"))]
+pub fn set_anycon_executable_for_tests(path: PathBuf) {
+    let _ = TEST_CLI.set(path);
+}
+
+/// 找本进程对应的 CLI。测试二进制在同一个 Cargo 构建目录下的 deps 中。
+pub(crate) fn anycon_executable() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "testing"))]
+    if let Some(path) = TEST_CLI.get() {
+        return Some(path.clone());
+    }
+    anycon_alongside(&std::env::current_exe().ok()?)
+}
+
+fn anycon_alongside(current: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "anycon.exe" } else { "anycon" };
+    let dir = current.parent()?;
+    let dir = if cfg!(any(test, feature = "testing")) && dir.file_name() == Some("deps".as_ref()) {
+        dir.parent()?
+    } else {
+        dir
+    };
+    let candidate = dir.join(name);
+    let metadata = candidate.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some(simplified(&candidate).to_path_buf())
+}
+
+#[cfg(test)]
+#[test]
+fn workspace_server_uses_the_cli_from_its_own_build_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let tests = root.path().join("deps");
+    std::fs::create_dir(&tests).unwrap();
+    let test_process = tests.join("suite-hash");
+    assert!(anycon_alongside(&test_process).is_none());
+    let binary = root.path().join(if cfg!(windows) { "anycon.exe" } else { "anycon" });
+    std::fs::write(&binary, []).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(anycon_alongside(&test_process).is_none());
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(anycon_alongside(&test_process), Some(binary.clone()));
+    assert_eq!(anycon_alongside(&binary), Some(binary));
+}
+
 /// 规范路径（解析符号链接、`.`、`..`）。Windows 上尽量不带 `\\?\` 前缀。
 pub fn canonicalize(p: impl AsRef<Path>) -> io::Result<PathBuf> {
     dunce::canonicalize(p)

@@ -51,6 +51,7 @@ async fn spawn_real(
     resume: Option<ResumeHandle>,
 ) -> Box<dyn AgentHandle> {
     let req = SpawnRequest {
+        workspace: None,
         session_id: "sess_real".into(),
         cwd: cwd.to_path_buf(),
         settings,

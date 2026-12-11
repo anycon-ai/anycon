@@ -1,6 +1,8 @@
 //! 测试公共：运行 `anycon` 二进制、起一个 daemon 子进程。
 #![allow(dead_code)]
 
+pub mod hub;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;

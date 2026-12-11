@@ -123,6 +123,9 @@ pub struct CommandInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentCapabilities {
+    /// 其他节点可以镜像这个 agent。旧节点缺省为 false。
+    #[serde(default)]
+    pub mirrorable: bool,
     /// 进程退出后能否续接。
     pub resume: bool,
     pub interrupt: bool,
@@ -160,8 +163,20 @@ pub struct AgentCapabilities {
     pub oneshot: bool,
 }
 
+/// 项目节点 B 在 agent.list 中标出的镜像源节点。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHost {
+    /// 源节点的设备 id。
+    pub node_id: crate::DeviceId,
+    /// 源节点的显示名。
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentInfo {
+    /// 镜像 agent 所在的源节点；本机 agent 省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<AgentHost>,
     /// adapter id：`claude-code`、`codex`、`antigravity`、`mock`、通用 ACP agent 用自己的名字。
     pub id: String,
     pub label: String,

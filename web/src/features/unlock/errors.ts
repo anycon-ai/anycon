@@ -31,6 +31,7 @@ export const UNLOCK_ERROR_CODES: Record<EnrollErrorCode, true> = {
   expired: true,
   invalid: true,
   twin_not_allowed: true,
+  mirror_not_allowed: true,
   unknown: true,
 }
 

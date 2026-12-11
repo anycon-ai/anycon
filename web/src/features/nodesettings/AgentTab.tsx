@@ -3,6 +3,7 @@ import { ChevronRight, RefreshCw, Save } from 'lucide-react'
 import { Collapsible } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, AgentListResult } from '@/protocol'
+import { AgentLabel } from '@/components/AgentPicker'
 import { AgentIssueCard } from '@/components/AgentIssueCards'
 import { SettingsControls } from '@/components/SettingsControls'
 import { resolveDefaults, type Selection } from '@/features/settings/resolve'
@@ -140,14 +141,14 @@ function AgentCard({ nodeId, agent, offline }: { nodeId: string; agent: AgentInf
             <h3 className="min-w-0 text-base font-semibold">
               <Collapsible.Trigger className="group flex min-h-9 min-w-0 items-center gap-1.5 rounded-md text-left" aria-controls={bodyId} data-testid="agent-toggle">
                 <ChevronRight className="size-4 shrink-0 text-fg-muted transition-transform group-data-[state=open]:rotate-90" aria-hidden />
-                <span className="truncate">{agent.label}</span>
+                <AgentLabel agent={agent} />
               </Collapsible.Trigger>
             </h3>
             <Chip tone={STATUS_TONE[agent.status]} testId="agent-status">
               {t(`agent.status.${agent.status}`)}
             </Chip>
             {agent.version ? <span className="text-xs text-fg-subtle">v{agent.version}</span> : null}
-            <span className="text-xs text-fg-subtle">· {agent.driver}</span>
+            {!agent.host ? <span className="text-xs text-fg-subtle">· {agent.driver}</span> : null}
             {/* 收起时没保存的改动（默认选项、Agent 设置）不能藏起来 */}
             {collapsed && (dirty || configDirty) ? (
               <Chip tone="warning" testId="agent-unsaved">
@@ -160,7 +161,7 @@ function AgentCard({ nodeId, agent, offline }: { nodeId: string; agent: AgentInf
               触发器的 aria-controls 也自己指过来 */}
           <div id={bodyId} hidden={collapsed} data-state={collapsed ? 'closed' : 'open'}>
             {agent.path ? <p className="mt-1 break-all font-mono text-xs text-fg-subtle">{agent.path}</p> : null}
-            {agent.status !== 'ready' && agent.status !== 'disabled' && agent.status !== 'loading' ? (
+            {agent.status !== 'ready' && (agent.status !== 'disabled' || agent.host) && agent.status !== 'loading' ? (
               <div className="mt-3">
                 <AgentIssueCard agent={agent} />
               </div>
@@ -177,7 +178,7 @@ function AgentCard({ nodeId, agent, offline }: { nodeId: string; agent: AgentInf
                 </Button>
               </div>
             ) : null}
-            {agent.status === 'ready' || agent.status === 'disabled' ? <AgentConfig nodeId={nodeId} agentId={agent.id} onDirtyChange={setConfigDirty} /> : null}
+            {!agent.host && (agent.status === 'ready' || agent.status === 'disabled') ? <AgentConfig nodeId={nodeId} agentId={agent.id} onDirtyChange={setConfigDirty} /> : null}
           </div>
         </div>
       </Card>

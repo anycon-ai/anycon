@@ -10,6 +10,7 @@ import {
   encodeControl,
   encodeEnvelope,
   encodeRpc,
+  type MirrorEventNotice,
 } from '../src/index.js'
 import { fromHex, loadVectors, sortKeysDeep, toHex } from './helpers.js'
 
@@ -22,6 +23,19 @@ describe('Rust 生成的 msgpack / JSON-RPC 向量', () => {
       vectors.filter((v) => v.type === 'control').map((v) => (v.value as { type: string }).type),
     )
     for (const t of CONTROL_TYPES) assert.ok(covered.has(t), `缺少 control 向量: ${t}`)
+  })
+
+  it('mirror.event 的两种 turn_done 轮次编号都有向量', () => {
+    for (const [name, turnType] of [
+      ['rpc_mirror_event_turn_done', 'source'],
+      ['rpc_mirror_event_turn_done_user', 'user'],
+    ]) {
+      const vector = vectors.find((v) => v.name === name)
+      assert.ok(vector, `缺少向量 ${name}`)
+      const event = (vector.value.params as MirrorEventNotice).event
+      assert.ok(event.type === 'turn_done')
+      assert.equal(event.turn.type, turnType)
+    }
   })
 
   for (const vec of vectors.filter((v) => v.type === 'envelope')) {

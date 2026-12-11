@@ -255,7 +255,7 @@ pub async fn run_socket(state: Arc<AppState>, mut socket: WebSocket, ctx: Upgrad
         out,
         device_id: device_id.clone(),
         account_id,
-        permanent,
+        device_kind: authed.device.as_ref().map(|d| d.kind),
         peers,
         preview,
     }));
@@ -619,10 +619,9 @@ impl ReceiptGate {
     }
 }
 
-/// 这条连接适用哪个入站字节预算：已经有 device token 的 daemon 用 daemon 预算，其余（web / cli / sdk，
-/// 以及还没有身份的临时连接，哪怕它自称 daemon）都按客户端算。
+/// 库里登记的 daemon 和镜像设备使用 daemon 字节预算。临时连接统一使用客户端预算。
 fn byte_budget(conn: &Conn, limits: &Limits) -> u64 {
-    if conn.is_permanent() && conn.client.kind == DeviceKind::Daemon {
+    if matches!(conn.device_kind(), Some(DeviceKind::Daemon | DeviceKind::Mirror)) {
         limits.daemon_bytes_per_min
     } else {
         limits.client_bytes_per_min
@@ -1319,7 +1318,7 @@ mod tests {
 
     const MIB: u64 = 1024 * 1024;
 
-    fn test_conn(kind: DeviceKind, permanent: bool) -> Conn {
+    fn test_conn(kind: DeviceKind, device_kind: Option<DeviceKind>) -> Conn {
         let (out, _rx) = OutQueue::new(1024);
         let client = ClientInfo { name: "t".into(), kind, platform: "test".into(), version: "0".into(), origin: None };
         Conn::new(ConnInit {
@@ -1329,22 +1328,24 @@ mod tests {
             out,
             device_id: "d".into(),
             account_id: None,
-            permanent,
+            device_kind,
             peers: HashSet::new(),
             preview: None,
         })
     }
 
     #[test]
-    fn byte_budget_depends_on_the_connection_kind_and_temporary_connections_count_as_clients() {
+    fn byte_budget_depends_on_the_stored_kind_and_temporary_connections_count_as_clients() {
         let limits = Limits { client_bytes_per_min: 10, daemon_bytes_per_min: 100, ..Limits::default() };
-        assert_eq!(byte_budget(&test_conn(DeviceKind::Daemon, true), &limits), 100);
-        for kind in [DeviceKind::Web, DeviceKind::Cli, DeviceKind::Sdk] {
-            assert_eq!(byte_budget(&test_conn(kind, true), &limits), 10, "{kind:?}");
+        for kind in [DeviceKind::Daemon, DeviceKind::Mirror] {
+            assert_eq!(byte_budget(&test_conn(DeviceKind::Web, Some(kind)), &limits), 100, "{kind:?}");
+            assert_eq!(byte_budget(&test_conn(kind, Some(DeviceKind::Web)), &limits), 10, "{kind:?}");
+            assert_eq!(byte_budget(&test_conn(kind, None), &limits), 10, "{kind:?}");
         }
-        // 还没有身份的临时连接：哪怕自称 daemon 也按客户端算
-        assert_eq!(byte_budget(&test_conn(DeviceKind::Daemon, false), &limits), 10);
-        assert_eq!(byte_budget(&test_conn(DeviceKind::Web, false), &limits), 10);
+        for kind in [DeviceKind::Web, DeviceKind::Cli, DeviceKind::Sdk, DeviceKind::Twin] {
+            assert_eq!(byte_budget(&test_conn(kind, Some(kind)), &limits), 10, "{kind:?}");
+        }
+        assert_eq!(byte_budget(&test_conn(DeviceKind::Web, None), &limits), 10);
         let d = Limits::default();
         assert_eq!((d.client_bytes_per_min, d.daemon_bytes_per_min), (10 * MIB, 100 * MIB));
     }

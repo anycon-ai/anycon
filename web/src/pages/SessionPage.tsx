@@ -6,6 +6,7 @@ import type { TFunction } from 'i18next'
 import type { Project } from '@/protocol'
 import { SettingsControls } from '@/components/SettingsControls'
 import { Composer, type ComposerOptionsControl } from '@/components/Composer'
+import { localizeAgentMode } from '@/features/mirror/agent'
 import { PageHeader } from '@/components/PageHeader'
 import { SessionStatusIcon, sessionTone } from '@/components/StatusDot'
 import { attachmentSupport } from '@/features/attachments/support'
@@ -180,6 +181,10 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   usePageTitle(view?.title || summary?.title)
   const status = (open?.watching ? view?.status ?? summary?.status : summary?.status ?? view?.status) ?? 'idle'
   const running = isRunning(status)
+  const lastDisconnect = status === 'interrupted' ? view?.blocks.findLast((block) =>
+    block.type === 'user' || (block.type === 'notice' && (block.code === 'agent_disconnected' || block.code === 'agent_unavailable')),
+  ) : undefined
+  const mirrorOffline = lastDisconnect?.type === 'notice' && lastDisconnect.code === 'agent_disconnected'
   // 主 turn 结束后 agent 进程里还在跑的后台任务（后台 subagent、后台命令）。旧 daemon 不发这个字段，按 0 处理
   const backgroundTasks = summary?.background_tasks ?? 0
   const offline = entry?.conn !== 'ready'
@@ -236,7 +241,10 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const backgroundCount = backgroundTaskCount(liveTasks.length, backgroundTasks)
 
   const modelLabel = useCallback((id: string) => agent?.models?.find((m) => m.id === id)?.label ?? id, [agent])
-  const modeLabel = useCallback((id: string) => agent?.modes?.find((m) => m.id === id)?.label ?? id, [agent])
+  const modeLabel = useCallback((id: string) => {
+    const mode = agent?.modes?.find((m) => m.id === id)
+    return agent && mode ? localizeAgentMode(t, agent, mode).label : id
+  }, [agent, t])
   const isDangerousMode = useCallback((id: string) => agent?.modes?.find((m) => m.id === id)?.risk === 'dangerous', [agent])
 
   // recoverable 错误的「重试」：把这个会话最后一条用户消息再发一次（daemon 会 resume 并重新跑这一轮）
@@ -503,7 +511,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
             {summary?.todo_id ? <TodoOriginLink nodeId={nodeId} todoId={summary.todo_id} className="inline-flex min-w-0 max-w-40 shrink items-center gap-1 rounded-full bg-bg-muted px-2 py-0.5 text-xs font-medium text-fg-muted hover:text-fg max-sm:hidden" /> : null}
             {dangerousMode ? (
               <Chip tone="danger" testId="mode-chip-dangerous" icon={<ShieldAlert className="size-3" aria-hidden />} className="shrink-0 max-sm:hidden">
-                {dangerousMode.label}
+                {modeLabel(dangerousMode.id)}
               </Chip>
             ) : null}
             {offline ? (
@@ -566,6 +574,11 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           </>
         }
       />
+      {!offline && mirrorOffline ? (
+        <p role="status" className="border-b border-border bg-bg-muted px-4 py-2 text-sm text-fg-muted" data-testid="mirror-disconnect-status">
+          {t('mirror.sessionOffline')}
+        </p>
+      ) : null}
       {summary?.imported_from ? (
         <div className="border-b border-border bg-bg-muted px-4 py-2 text-sm text-fg-muted" data-testid="native-import-origin">
           <span className="font-medium">{t(summary.imported_from.copy ? 'nativeImport.copyOrigin' : 'nativeImport.takeoverOrigin')}</span>

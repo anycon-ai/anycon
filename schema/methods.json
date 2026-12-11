@@ -667,6 +667,156 @@
   },
   {
     "direction": "request",
+    "name": "node.mirror_link_code",
+    "params": null,
+    "result": "NodeMirrorLinkCodeResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.status",
+    "params": null,
+    "result": "MirrorStatus"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.spawn",
+    "params": "MirrorSpawnParams",
+    "result": "MirrorSpawnResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.send",
+    "params": "MirrorSendParams",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "mirror.respond",
+    "params": "MirrorRespondParams",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "mirror.cancel",
+    "params": "MirrorCancelParams",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "mirror.set_settings",
+    "params": "MirrorSetSettingsParams",
+    "result": "MirrorSetSettingsResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.shutdown",
+    "params": "MirrorRunParams",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "mirror.forget",
+    "params": "MirrorRunParams",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "mirror.attach",
+    "params": "MirrorAttachParams",
+    "result": "MirrorAttachResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.ack",
+    "params": "MirrorAckParams",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "mirror.result",
+    "params": "MirrorResultParams",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "mirror.tool_list",
+    "params": "MirrorToolListParams",
+    "result": "MirrorToolListResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.tool_call",
+    "params": "MirrorToolCallParams",
+    "result": "MirrorToolCallResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.tool_cancel",
+    "params": "MirrorToolCancelParams",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "mirror.event",
+    "params": "MirrorEventNotice",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "mirror.call",
+    "params": "MirrorCall",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "mirror.call_cancel",
+    "params": "MirrorCallCancel",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "mirror.status_changed",
+    "params": "Empty",
+    "result": null
+  },
+  {
+    "direction": "request",
+    "name": "mirror.scope_get",
+    "params": "MirrorScopeGetParams",
+    "result": "MirrorScopeGetResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.scope_set",
+    "params": "MirrorScopeSetParams",
+    "result": "MirrorScope"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.link",
+    "params": "MirrorLinkParams",
+    "result": "MirrorLink"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.links",
+    "params": null,
+    "result": "MirrorLinksResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.unlink",
+    "params": "MirrorUnlinkParams",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "mirror.changed",
+    "params": "Empty",
+    "result": null
+  },
+  {
+    "direction": "request",
     "name": "twin.get",
     "params": "TwinGetParams",
     "result": "TwinGetResult"

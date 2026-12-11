@@ -18,6 +18,9 @@ export const NOTICE_TEXT_KEYS = {
   auto_review: 'notice.autoReview',
   file_rewind_incomplete: 'rewind.partial',
   hook_failed: 'notice.hookFailed',
+  agent_disconnected: 'notice.agentDisconnected',
+  agent_unavailable: 'notice.agentUnavailable',
+  mirror_local_tool: 'notice.mirrorLocalTool',
 } as const satisfies Record<string, string>
 
 /** 其它几处要用到的 key（按参数是否齐全选的变体）。 */

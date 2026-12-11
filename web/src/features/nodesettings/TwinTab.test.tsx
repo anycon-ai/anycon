@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigChange, ConfigItem, NodeInfo, NodeSetConfigParams, PeerDevice, TwinSetParams } from '@/protocol'
 import { mockAgent, nodeEntry, project } from '@/test/factories'
+import { mirroredAgent } from '@/test/fakeMirrorDaemon'
 import { FakeRpc } from '@/test/fakeRpc'
 import { FakeTwinDaemon, twinRun, twinValue } from '@/test/fakeTwinDaemon'
 import { mockRouter } from '@/test/routerMock'
@@ -76,6 +77,14 @@ describe('Settings page: the Twin tab', () => {
     expect(await screen.findByTestId('twin-tab')).toBeInTheDocument()
     const order = screen.getAllByRole('tab').map((t) => t.textContent)
     expect(order.indexOf('Twin')).toBe(order.indexOf('Limits') + 1)
+  })
+
+  it('shows mirror agents as unavailable for automatic dispatch', async () => {
+    setNode({ agents: [mockAgent(), mirroredAgent()] })
+    render(<TwinTab nodeId={NODE} />)
+    const mirror = await screen.findByRole('option', { name: /Codex · Builder.*Mirror agents are unavailable for automatic dispatch/ })
+    expect(mirror).toBeDisabled()
+    expect(screen.getByRole('option', { name: /^Mock$/ })).toBeEnabled()
   })
 
   it('falls back to the first tab for ?tab=twin on a node without Twin', async () => {

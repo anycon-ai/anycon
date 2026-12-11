@@ -9,6 +9,7 @@ use anycon_crypto::{Handshake, Keypair, Role, Transport};
 use anycon_daemon::clients::{testing::ChanSink, Caller};
 use anycon_daemon::config::{self, Config, Paths};
 use anycon_daemon::daemon::DirectOptions;
+use anycon_daemon::hub::WireEnvelope;
 use anycon_daemon::identity::Identity;
 use anycon_daemon::setup::{self, InitOptions};
 use anycon_daemon::store::PeerRow;
@@ -39,7 +40,7 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 struct Fixture {
     daemon: Daemon,
     paths: Paths,
-    hub: mpsc::UnboundedReceiver<Vec<u8>>,
+    hub: mpsc::UnboundedReceiver<WireEnvelope>,
     _dir: tempfile::TempDir,
 }
 
@@ -1083,6 +1084,21 @@ async fn established_connection_pings_and_closes_after_silence() {
     tokio::time::advance(Duration::from_secs(46)).await;
     tokio::time::resume();
     assert!(eventually(WAIT, || async { f.daemon.ctx.peers.online_count() == 0 }).await);
-    expect_close(&mut peer.ws, 1001).await;
+    // daemon 启动后的广播（Twin 调度器第一次读完状态发的 `twin.changed`）可能排在第一个 ping 之后才到，
+    // 和上面等 ping 时一样跳过数据帧；这条测试只看静默之后的关闭帧。
+    timeout(WAIT, async {
+        loop {
+            match peer.ws.next().await.expect("no close frame").unwrap() {
+                Message::Close(Some(close)) => {
+                    assert_eq!(u16::from(close.code), 1001);
+                    return;
+                }
+                Message::Ping(_) | Message::Pong(_) | Message::Binary(_) => {}
+                msg => panic!("expected close 1001, got {msg:?}"),
+            }
+        }
+    })
+    .await
+    .expect("no WebSocket close");
     f.shutdown().await;
 }

@@ -99,6 +99,7 @@ async fn real_opencode_turn() {
         return;
     }
     let req = SpawnRequest {
+        workspace: None,
         session_id: "sess_real".into(),
         cwd: project.path().to_path_buf(),
         settings: SessionSettings::default(),
@@ -166,6 +167,7 @@ async fn real_antigravity_turn() {
     assert_eq!(info.status, AgentStatus::Ready, "{:?}", info.issue);
     let mut h = adapter
         .spawn(SpawnRequest {
+            workspace: None,
             session_id: "sess_real_antigravity".into(),
             cwd: project.path().canonicalize().unwrap(),
             settings: SessionSettings {

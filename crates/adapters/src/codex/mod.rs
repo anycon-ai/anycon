@@ -9,6 +9,7 @@
 
 mod native;
 mod oneshot;
+mod workspace;
 
 pub mod handle;
 pub mod models;
@@ -27,6 +28,7 @@ use crate::diagnose::{fields_to_text, Diagnosable};
 
 pub use handle::{CodexHandle, Timings};
 pub use probe::{DRIVER, ID, LABEL};
+pub use workspace::{flush_mirror_auth, validate_mirror_settings, HOME_DIR as MIRROR_HOME_DIR, UNSUPPORTED_MIRROR};
 
 #[derive(Debug, Clone, Default)]
 pub struct CodexAdapter {
@@ -121,9 +123,14 @@ impl Adapter for CodexAdapter {
         if !req.config.enabled {
             return Err(AdapterError::Spawn("codex is disabled in the config".into()));
         }
-        self.validate_settings(&req.agent_info, &req.settings)?;
+        let settings = if req.workspace.is_some() {
+            workspace::settings(&req.settings, &req.config, &req.agent_info)?
+        } else {
+            self.validate_settings(&req.agent_info, &req.settings)?;
+            req.settings.clone()
+        };
         // `req.settings` 是完整目标设置；resume 只从 `req.resume` 取 thread id 和 `instructions_applied`
-        let opts = process::LaunchOptions::resolve(&req.settings, &req.config, &req.agent_info, req.resume.as_ref())?;
+        let opts = process::LaunchOptions::resolve(&settings, &req.config, &req.agent_info, req.resume.as_ref())?;
         let (program, prefix) = process::resolve_program(&req.config, req.agent_info.path.as_deref(), &req.env)?;
         Ok(Box::new(CodexHandle::start(&req, opts, program, prefix, self.timings, false).await?))
     }

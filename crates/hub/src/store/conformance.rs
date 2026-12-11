@@ -486,16 +486,21 @@ pub(crate) async fn every_device_kind_round_trips_through_the_store(db: &TestDb)
     let s = &db.store;
     let now = now_ms();
     let acc = s.create_account("admin", true, now).await.unwrap();
-    for (i, kind) in [DeviceKind::Daemon, DeviceKind::Web, DeviceKind::Cli, DeviceKind::Sdk, DeviceKind::Twin]
-        .into_iter()
-        .enumerate()
+    for (i, kind) in
+        [DeviceKind::Daemon, DeviceKind::Web, DeviceKind::Cli, DeviceKind::Sdk, DeviceKind::Twin, DeviceKind::Mirror]
+            .into_iter()
+            .enumerate()
     {
         let mut d = new_device(&acc.id, &format!("kind-{i}"), &format!("tok-{i}"));
         d.kind = kind;
         s.create_device(d, now).await.unwrap();
         assert_eq!(s.get_device(&format!("kind-{i}")).await.unwrap().unwrap().kind, kind);
     }
-    assert_eq!(s.list_devices(&acc.id).await.unwrap().iter().filter(|d| d.kind == DeviceKind::Twin).count(), 1);
+    let listed = s.list_devices(&acc.id).await.unwrap();
+    for kind in [DeviceKind::Twin, DeviceKind::Mirror] {
+        assert_eq!(listed.iter().filter(|d| d.kind == kind).count(), 1);
+    }
+    assert_eq!(s.count_devices(&acc.id).await.unwrap(), (6, 1));
 }
 
 pub(crate) async fn seeing_a_device_records_the_time_and_ip_prefix_and_leaves_revoked_devices_alone(db: &TestDb) {
@@ -1186,6 +1191,8 @@ pub(crate) async fn the_daemon_limit_is_separate_and_reported_when_it_is_the_one
             .await
     );
     assert!(created(&**s, vec![device(&a.id, "d2", DeviceKind::Daemon)], limits).await);
+    // daemon 名额已满，镜像设备仍可占一个普通设备名额。
+    assert!(created(&**s, vec![device(&a.id, "mirror", DeviceKind::Mirror)], limits).await);
     match s.create_devices_within_limits(vec![device(&a.id, "d3", DeviceKind::Daemon)], limits, now_ms()).await.unwrap()
     {
         CreateDevicesOutcome::Exceeded(DeviceLimit::Daemons) => {}

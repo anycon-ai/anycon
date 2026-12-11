@@ -4,6 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, NativeSession, SessionImportListResult } from '@/protocol'
 import type { TFunction } from 'i18next'
+import { agentDisplayLabel, mirrorAgentProblem } from '@/features/mirror/agent'
 import { describeErrorIn } from '@/lib/errors'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { RpcCallError } from '@/transport/rpcClient'
@@ -28,10 +29,10 @@ export function NativeImportDialog({ nodeId, nodeParam, project, agents, offline
   const { t } = useTranslation()
   const [agentId, setAgentId] = useState('')
   const [saving, setSaving] = useState(false)
-  const agent = agents.find((a) => a.id === agentId)
+  const agent = agents.find((a) => a.id === agentId && !a.host)
     ?? agents.find((a) => a.status === 'ready' && a.capabilities?.import)
-    ?? agents.find((a) => a.status === 'ready')
-    ?? agents[0]
+    ?? agents.find((a) => a.status === 'ready' && !a.host)
+    ?? agents.find((a) => !a.host)
   return (
     <Dialog
       open
@@ -48,7 +49,9 @@ export function NativeImportDialog({ nodeId, nodeParam, project, agents, offline
               <label className="block space-y-1 text-sm">
                 <span>{t('nativeImport.agent')}</span>
                 <Select className="w-full" value={agent.id} disabled={saving} onChange={(e) => setAgentId(e.target.value)}>
-                  {agents.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+                  {agents.map((a) => <option key={a.id} value={a.id} disabled={!!a.host}>{a.host
+                    ? t('mirror.optionWithReason', { label: agentDisplayLabel(a), reason: mirrorAgentProblem(t, a) ?? t('nativeImport.errors.unsupported') })
+                    : a.label}</option>)}
                 </Select>
               </label>
             ) : null}

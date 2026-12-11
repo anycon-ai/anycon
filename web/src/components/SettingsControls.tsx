@@ -2,6 +2,7 @@ import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Popover } from 'radix-ui'
 import { Brain, ChevronDown, Cpu, Info, ShieldAlert, ShieldCheck, ShieldHalf, SlidersHorizontal, SquareSlash } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { localizeAgentMode } from '@/features/mirror/agent'
 import type { AgentInfo, CommandInfo, ConfigOption, ModeInfo } from '@/protocol'
 import { activeOptionsOf, findModel, selectModel, thinkingChoices, type Selection, type SettingsField } from '@/features/settings/resolve'
 import { usePrefs } from '@/stores/prefs'
@@ -68,7 +69,7 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
   const addCustom = usePrefs((s) => s.addCustomModel)
 
   const models = agent.models ?? []
-  const modes = agent.modes ?? []
+  const modes = (agent.modes ?? []).map((mode) => localizeAgentMode(t, agent, mode))
   const model = findModel(agent, value.model)
   const choices = thinkingChoices(agent, value.model)
   const thinking = choices.find((c) => c.id === value.thinking)

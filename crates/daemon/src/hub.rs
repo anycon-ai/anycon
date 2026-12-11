@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::agents::Agents;
+use crate::clients::MirrorBytes;
 use crate::config::ConfigStore;
 use crate::flow::{RatePause, Retained, SendFlow};
 use crate::identity::Identity;
@@ -360,11 +361,12 @@ const RESEND_GAP: Duration = Duration::from_millis(10);
 struct Slot {
     flow: SendFlow,
     task: bool,
+    mirror_deferred: HashMap<u64, Arc<MirrorBytes>>,
 }
 
 impl Slot {
     fn new(guard: Duration) -> Slot {
-        Slot { flow: SendFlow::with_guard(guard), task: false }
+        Slot { flow: SendFlow::with_guard(guard), task: false, mirror_deferred: HashMap::new() }
     }
 }
 
@@ -381,7 +383,7 @@ pub enum Bounce {
 struct OutboxInner {
     seq: u64,
     device_id: Option<String>,
-    tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    tx: Option<mpsc::UnboundedSender<WireEnvelope>>,
     /// 每次 `attach`（新的 hub 连接）加一。
     epoch: u64,
     attached_at: Option<Instant>,
@@ -410,6 +412,21 @@ pub struct HubOutbox {
     me: Weak<HubOutbox>,
 }
 
+/// 一封交给 WebSocket 写任务的信封及其镜像字节额度（如果有）。
+#[derive(Debug)]
+pub struct WireEnvelope {
+    pub(crate) bytes: Vec<u8>,
+    mirror_bytes: Option<Arc<MirrorBytes>>,
+}
+
+impl std::ops::Deref for WireEnvelope {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 impl HubOutbox {
     pub fn new() -> Arc<Self> {
         Arc::new_cyclic(|me| HubOutbox {
@@ -432,10 +449,15 @@ impl HubOutbox {
     }
 
     /// 把一帧交给出站通道，并记入积压。
-    fn push_tx(&self, tx: &mpsc::UnboundedSender<Vec<u8>>, bytes: Vec<u8>) -> bool {
+    fn push_tx(
+        &self,
+        tx: &mpsc::UnboundedSender<WireEnvelope>,
+        bytes: Vec<u8>,
+        mirror_bytes: Option<Arc<MirrorBytes>>,
+    ) -> bool {
         let n = bytes.len();
         self.backlog.fetch_add(n, Ordering::SeqCst);
-        let ok = tx.send(bytes).is_ok();
+        let ok = tx.send(WireEnvelope { bytes, mirror_bytes }).is_ok();
         if !ok {
             self.wire_done(n);
         }
@@ -460,7 +482,7 @@ impl HubOutbox {
         }
     }
 
-    pub fn attach(&self, device_id: &str, tx: mpsc::UnboundedSender<Vec<u8>>) {
+    pub fn attach(&self, device_id: &str, tx: mpsc::UnboundedSender<WireEnvelope>) {
         let mut i = self.inner.lock().unwrap();
         i.device_id = Some(device_id.to_string());
         i.tx = Some(tx);
@@ -510,7 +532,7 @@ impl HubOutbox {
         i.seq += 1;
         // control 帧的 from / to 都填空串（hub 不看）
         match Envelope::control("", i.seq, c).and_then(|e| e.encode()) {
-            Ok(bytes) => self.push_tx(&tx, bytes),
+            Ok(bytes) => self.push_tx(&tx, bytes, None),
             Err(_) => false,
         }
     }
@@ -531,17 +553,35 @@ impl HubOutbox {
 
     /// 同 [`send_envelope`](Self::send_envelope)，但属于 [`new_group`](Self::new_group) 开的那一组。
     pub fn send_in_group(&self, to: &str, kind: Kind, body: Vec<u8>, group: Option<u64>) -> Option<u64> {
-        self.send_inner(to, kind, body, group, false)
+        self.send_inner(to, kind, body, group, false, None)
+    }
+
+    pub(crate) fn send_peer_frame(
+        &self,
+        to: &str,
+        body: Vec<u8>,
+        group: u64,
+        mirror_bytes: Option<Arc<MirrorBytes>>,
+    ) -> Option<u64> {
+        self.send_inner(to, Kind::Data, body, Some(group), false, mirror_bytes)
     }
 
     /// 发一封预览隧道的 `data` 信封（protocol.md § 11.5）。和 [`send_envelope`](Self::send_envelope) 一样保留原文、受暂停和
     /// 重发约束，区别是这个对端的保留按**端到端回执**释放（[`release_through`](Self::release_through)），
     /// 不按时间和字节数逐出：在途量由调用方的回执窗口（8 MiB）约束。
     pub fn send_acked(&self, to: &str, body: Vec<u8>) -> Option<u64> {
-        self.send_inner(to, Kind::Data, body, None, true)
+        self.send_inner(to, Kind::Data, body, None, true, None)
     }
 
-    fn send_inner(&self, to: &str, kind: Kind, body: Vec<u8>, group: Option<u64>, ack_released: bool) -> Option<u64> {
+    fn send_inner(
+        &self,
+        to: &str,
+        kind: Kind,
+        body: Vec<u8>,
+        group: Option<u64>,
+        ack_released: bool,
+        mirror_bytes: Option<Arc<MirrorBytes>>,
+    ) -> Option<u64> {
         let mut i = self.inner.lock().unwrap();
         let tx = i.tx.clone()?;
         i.seq += 1;
@@ -563,9 +603,12 @@ impl HubOutbox {
         let bytes = if blocked { None } else { Some(Envelope::new(from, to, kind, seq, body.clone()).encode().ok()?) };
         slot.flow.retain(Retained { seq, kind, body, group });
         match bytes {
-            Some(b) => self.push_tx(&tx, b).then_some(seq),
+            Some(b) => self.push_tx(&tx, b, mirror_bytes).then_some(seq),
             None => {
                 slot.flow.defer(seq);
+                if let Some(bytes) = mirror_bytes {
+                    slot.mirror_deferred.insert(seq, bytes);
+                }
                 self.ensure_task(&mut i, to);
                 Some(seq)
             }
@@ -660,6 +703,7 @@ impl HubOutbox {
     pub fn release_through(&self, to: &str, seq: u64) {
         if let Some(slot) = self.inner.lock().unwrap().flows.get_mut(to) {
             slot.flow.release_through(seq);
+            slot.mirror_deferred.retain(|pending, _| *pending > seq);
         }
     }
 
@@ -703,7 +747,7 @@ impl HubOutbox {
         let from = i.device_id.clone().unwrap_or_default();
         for seq in pending {
             if let Ok(b) = Envelope::new(from.clone(), to, Kind::Data, seq, frame::reset_body()).encode() {
-                self.push_tx(&tx, b);
+                self.push_tx(&tx, b, None);
             }
         }
     }
@@ -742,10 +786,11 @@ impl HubOutbox {
                     Some(t) if t > now => Some(t - now),
                     Some(_) => {
                         for (seq, item) in slot.flow.take_batch(now, RESEND_BATCH_BYTES) {
+                            let mirror_bytes = slot.mirror_deferred.remove(&seq);
                             // 保留缓冲里没有（不该发生）就顶替成 RESET，别让 hub 一直等
                             let (kind, body) = item.unwrap_or_else(|| (Kind::Data, frame::reset_body()));
                             if let Ok(b) = Envelope::new(from.clone(), &to, kind, seq, body).encode() {
-                                self.push_tx(&tx, b);
+                                self.push_tx(&tx, b, mirror_bytes);
                             }
                         }
                         if slot.flow.outstanding().is_empty() {
@@ -1094,7 +1139,7 @@ impl HubLink {
             }
         };
         tracing::info!(device_id = %device_id, token = token.is_some(), "connected to hub");
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WireEnvelope>();
         self.outbox.attach(&device_id, out_tx);
         let reconnect = self.peers.reconnect.clone();
         let mut last_rx = Instant::now();
@@ -1121,19 +1166,24 @@ impl HubLink {
                     }
                 }
                 out = out_rx.recv() => {
-                    let Some(bytes) = out else { return Outcome::Closed { code: None, authed: true } };
+                    let Some(WireEnvelope { bytes, mirror_bytes }) = out else {
+                        return Outcome::Closed { code: None, authed: true };
+                    };
                     let n = bytes.len();
                     if let Err(e) = ws.send(Message::Binary(bytes.into())).await {
                         return Outcome::Error { msg: e.to_string(), authed: true };
                     }
                     self.outbox.wire_done(n);
+                    drop(mirror_bytes);
                     // 批量发：把队列里已有的一并写出去再 flush
-                    while let Ok(more) = out_rx.try_recv() {
+                    let mut flushing = Vec::new();
+                    while let Ok(WireEnvelope { bytes: more, mirror_bytes }) = out_rx.try_recv() {
                         let n = more.len();
                         if let Err(e) = ws.feed(Message::Binary(more.into())).await {
                             return Outcome::Error { msg: e.to_string(), authed: true };
                         }
                         self.outbox.wire_done(n);
+                        flushing.extend(mirror_bytes);
                     }
                     if let Err(e) = ws.flush().await {
                         return Outcome::Error { msg: e.to_string(), authed: true };
@@ -1319,14 +1369,14 @@ mod tests {
         assert!(ob.send_envelope("peer", Kind::Data, vec![]).is_none());
     }
 
-    fn attached() -> (Arc<HubOutbox>, mpsc::UnboundedReceiver<Vec<u8>>) {
+    fn attached() -> (Arc<HubOutbox>, mpsc::UnboundedReceiver<WireEnvelope>) {
         let ob = HubOutbox::new();
         let (tx, rx) = mpsc::unbounded_channel();
         ob.attach(&"d".repeat(32), tx);
         (ob, rx)
     }
 
-    async fn next(rx: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Envelope {
+    async fn next(rx: &mut mpsc::UnboundedReceiver<WireEnvelope>) -> Envelope {
         let b = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.expect("an envelope").unwrap();
         Envelope::decode(&b).unwrap()
     }
@@ -1508,13 +1558,13 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing leaves while paused");
         let resent = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
         assert!(t.elapsed() >= Duration::from_millis(90), "default pause is 100-300 ms: {:?}", t.elapsed());
-        assert_eq!(resent, original, "the same envelope goes out again, byte for byte");
+        assert_eq!(resent.bytes, original.bytes, "the same envelope goes out again, byte for byte");
         assert_eq!(next(&mut rx).await.seq, d);
         assert!(!ob.is_blocked("p"));
         // 再被退回也照样重发（不会变成 RESET）
         ob.on_backpressure("p", h);
         let again = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
-        assert_eq!(again, original);
+        assert_eq!(again.bytes, original.bytes);
         assert_eq!(ob.lost_count(), 0);
     }
 

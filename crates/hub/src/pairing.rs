@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anycon_protocol::{Control, EnrollFailReason, PairFailReason, PairRole};
+use anycon_protocol::{Control, DeviceKind, EnrollFailReason, PairFailReason, PairRole};
 use blake2::{Blake2s256, Digest};
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -398,10 +398,11 @@ pub async fn finalize(state: &Arc<AppState>, host: Arc<Conn>, joiner: Arc<Conn>,
     }
 }
 
-/// 新建设备的结果：正式 id 和明文 token（只在这里出现一次）。
+/// 新建设备的结果：正式 id、写入库的种类和明文 token（只在这里出现一次）。
 struct Issued {
     id: String,
     token: String,
+    kind: DeviceKind,
 }
 
 /// 给一条临时连接准备设备记录（还没写库）：随机 id 和 token，名字等取自连接自报的 `ClientInfo`。
@@ -418,7 +419,7 @@ fn prepare_device(conn: &Arc<Conn>, account: &str) -> (Issued, NewDevice) {
         origin: c.origin.as_deref().map(|o| clip(o, 200)),
         token_hash: hash_token(&token),
     };
-    (Issued { id, token }, dev)
+    (Issued { id, token, kind: dev.kind }, dev)
 }
 
 /// 把这次收尾要新建的设备写库。
@@ -566,7 +567,7 @@ async fn try_finalize(
         if let Some(i) = issued {
             // 凭据先于身份：升级完成的瞬间这条连接就是永久连接，可能马上收到 `rotate_token`，它认的是配对时签发的这个 token
             conn.set_credential(hash_token(&i.token));
-            if let Some(old) = state.registry.upgrade(conn, &i.id, Some(account.clone())) {
+            if let Some(old) = state.registry.upgrade(conn, &i.id, Some(account.clone()), i.kind) {
                 old.close(anycon_protocol::close_code::SUPERSEDED, "superseded");
             }
         }
@@ -606,7 +607,7 @@ mod tests {
     use super::*;
     use crate::ws::outq::OutQueue;
     use crate::ws::registry::ConnInit;
-    use anycon_protocol::{ClientInfo, DeviceKind};
+    use anycon_protocol::ClientInfo;
     use std::collections::HashSet;
 
     fn conn(id: u64, device: &str, permanent: bool) -> (Arc<Conn>, crate::ws::outq::OutRx) {
@@ -624,7 +625,7 @@ mod tests {
             out,
             device_id: device.into(),
             account_id: permanent.then(|| "acc".to_string()),
-            permanent,
+            device_kind: permanent.then_some(DeviceKind::Cli),
             peers: HashSet::new(),
             preview: None,
         });

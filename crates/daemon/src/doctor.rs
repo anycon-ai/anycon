@@ -549,6 +549,7 @@ async fn offline_probe(paths: &Paths, cfg: &Config, env: &crate::env::DaemonEnv)
         let Some(ac) = cfg.adapter_config(a.id()) else { continue };
         if !ac.enabled {
             out.push(anycon_protocol::AgentInfo {
+                host: None,
                 id: a.id().into(),
                 label: a.label().into(),
                 driver: a.driver().into(),
@@ -580,6 +581,7 @@ async fn offline_probe(paths: &Paths, cfg: &Config, env: &crate::env::DaemonEnv)
             Ok(i) if i.driver == "acp" && i.status == AgentStatus::NotInstalled && cfg.is_implicit_acp(&i.id) => {}
             Ok(i) => out.push(i),
             Err(_) => out.push(anycon_protocol::AgentInfo {
+                host: None,
                 id: a.id().into(),
                 label: a.label().into(),
                 driver: a.driver().into(),

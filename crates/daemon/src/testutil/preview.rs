@@ -92,7 +92,7 @@ impl LocalPreviewHub {
     /// 把 daemon（`TestDaemon::start*`，不连真 hub）的出站通道接到这个假 hub 上。
     pub fn attach(td: &TestDaemon) -> Arc<LocalPreviewHub> {
         let node_id = "node".to_string() + &"0".repeat(28);
-        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (tx, mut rx) = mpsc::unbounded_channel();
         td.ctx.outbox.attach(&node_id, tx);
         td.ctx.identity.set_device(Some(&node_id), Some("test-device-token")).unwrap();
         let link = Arc::new(HubLink {

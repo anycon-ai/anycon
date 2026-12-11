@@ -44,7 +44,7 @@ const RESPONSE_CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_REJECTION_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const POLICY: u16 = 1008;
 const TOO_BIG: u16 = 1009;
-const GOING_AWAY: u16 = 1001;
+pub(crate) const GOING_AWAY: u16 = 1001;
 
 type Ws = WebSocketStream<TcpStream>;
 
@@ -710,7 +710,7 @@ async fn write(
             item = session.queue.next() => item,
         };
         match item {
-            PeerMessage::Rpc(msg) => {
+            PeerMessage::Rpc(msg, _mirror_bytes) => {
                 let after = match &msg {
                     RpcMessage::Response(response) => closing
                         .borrow()
@@ -871,9 +871,9 @@ mod tests {
         assert!(futures::poll!(&mut send).is_pending());
         assert_eq!(queue.len(), 2);
         assert!(
-            matches!(queue.next().await, PeerMessage::Rpc(RpcMessage::Notification(n)) if n.method == methods::SESSION_CHANGED)
+            matches!(queue.next().await, PeerMessage::Rpc(RpcMessage::Notification(n), _) if n.method == methods::SESSION_CHANGED)
         );
-        assert!(matches!(queue.next().await, PeerMessage::Rpc(RpcMessage::Response(r)) if r.id == RpcId::Num(1)));
+        assert!(matches!(queue.next().await, PeerMessage::Rpc(RpcMessage::Response(r), _) if r.id == RpcId::Num(1)));
         release.send(()).unwrap();
         send.await.unwrap();
     }

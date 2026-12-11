@@ -154,6 +154,12 @@ fn parse_option(v: &Value) -> Option<LiveOption> {
 }
 
 impl ConfigState {
+    pub(super) fn keep_model_and_thinking(&mut self) {
+        self.options.retain(|option| matches!(option.category.as_deref(), Some(CATEGORY_MODEL | CATEGORY_THOUGHT)));
+        self.modes.clear();
+        self.current_mode = None;
+    }
+
     /// 从 `session/new` / `session/load` / `session/resume` 的响应取。
     pub fn from_response(result: &Value) -> Self {
         let mut s = ConfigState::default();

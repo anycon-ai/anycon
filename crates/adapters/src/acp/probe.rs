@@ -79,6 +79,7 @@ fn capabilities(caps: &AgentCaps, profile: Profile) -> AgentCapabilities {
         rewind_files: false,
         // 通用 ACP 没有系统提示的入口；Antigravity 只在握手明确声明时支持
         system_prompt: profile.supports_append(caps),
+        mirrorable: false,
         oneshot: false,
     }
 }
@@ -103,6 +104,7 @@ pub struct ProbeReport {
 
 fn base_info(ctx: &ProbeContext, id: &str, label: &str) -> AgentInfo {
     AgentInfo {
+        host: None,
         id: id.to_string(),
         label: label.to_string(),
         driver: Profile::for_id(id).driver().to_string(),
@@ -304,6 +306,12 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
         );
         return report;
     };
+    let mirror = registry_entry(id).and_then(|entry| entry.mirror);
+    let mirrorable = |version: Option<&str>| {
+        mirror.is_some_and(|mirror| {
+            mirror.supports(ctx.config.command.as_deref(), version.and_then(parse_semver).as_ref())
+        })
+    };
     report.info.path = Some(path.to_string_lossy().into_owned());
     report.info.version = parse_semver(&version_line).map(|v| v.to_string());
     report.version_output = Some(version_line.clone()).filter(|v| !v.is_empty());
@@ -316,6 +324,7 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
                 let mut info = prev.clone();
                 info.probed_at_ms = now_ms();
                 info.enabled = true;
+                info.capabilities.mirrorable = mirrorable(info.version.as_deref());
                 report.info = info;
                 report
                     .notes
@@ -329,7 +338,14 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
     }
 
     // 3. 完整探测：拉起 agent，`initialize` + `session/new`
-    let launch = LaunchSpec { program: path.clone(), args: spec.args.clone(), env: Arc::new(env.clone()), profile };
+    let launch = LaunchSpec {
+        program: path.clone(),
+        args: spec.args.clone(),
+        env: Arc::new(env.clone()),
+        profile,
+        mirrored: None,
+        cwd: None,
+    };
     let handshake = budget.cap(HANDSHAKE_CAP);
     if handshake.is_zero() {
         fail(
@@ -349,7 +365,8 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
         shutdown: ShutdownTimings { after_stdin_close: Duration::from_millis(300), grace: Duration::from_secs(2) },
         ..Timings::default()
     };
-    let conn = match super::conn::Connection::start(&launch, &display, launch.fingerprint(), &probe_timings).await {
+    let conn = match super::conn::Connection::start(&launch, &display, launch.fingerprint(), &probe_timings, None).await
+    {
         Ok(c) => c,
         Err(AdapterError::NotAuthenticated(m)) if profile == Profile::Antigravity => {
             fail(
@@ -456,6 +473,7 @@ pub async fn run_probe(ctx: &ProbeContext, id: &str, label: &str, probe_all: boo
         }
     }
     report.info.capabilities = capabilities(&caps, profile);
+    report.info.capabilities.mirrorable = mirrorable(report.info.version.as_deref());
     if report.info.status == AgentStatus::Ready {
         report.info.models = options::models(&state);
         report.info.modes = options::modes(&state);

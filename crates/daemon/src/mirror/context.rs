@@ -34,6 +34,14 @@ fn system_root(env: &std::collections::HashMap<String, String>) -> Option<&Path>
     env.iter().find(|(k, _)| k.eq_ignore_ascii_case("SystemRoot")).map(|(_, root)| Path::new(root))
 }
 
+/// `%SystemRoot%\System32\cmd.exe`，各段用 `join` 拼，路径里不能有 `/`：cmd.exe 在自己的整条命令行里找 `/c`，
+/// `System32/cmd.exe` 里的 `/cmd.exe` 会被当成 `/c` 开关，接着把 `md.exe" /d /c ver` 当成命令执行，在工作目录里建出一个
+/// `.exe` 目录，版本也读不到（在 Windows 11 上实测）。
+#[cfg(windows)]
+fn cmd_exe(root: &Path) -> std::path::PathBuf {
+    root.join("System32").join("cmd.exe")
+}
+
 async fn os_version(req: &SpawnRequest) -> Option<String> {
     #[cfg(target_os = "macos")]
     let (program, args) = ("/usr/bin/sw_vers", vec!["-productVersion".into()]);
@@ -42,7 +50,7 @@ async fn os_version(req: &SpawnRequest) -> Option<String> {
     #[cfg(windows)]
     let (program, args) = {
         let root = system_root(&req.env)?;
-        (root.join("System32/cmd.exe"), vec!["/d".into(), "/c".into(), "ver".into()])
+        (cmd_exe(root), vec!["/d".into(), "/c".into(), "ver".into()])
     };
     let out =
         anycon_adapters::common::run_capture(Path::new(&program), &args, &req.env, &req.cwd, Duration::from_secs(1))
@@ -95,6 +103,23 @@ pub(super) async fn collect(req: &SpawnRequest, root: &Path, shell: Option<Shell
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 版本探测不能在工作目录里留下东西，并且确实读到了版本（路径里带 `/` 时 cmd.exe 会建出 `.exe` 目录、读不到版本）。
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_version_probe_reads_the_version_and_leaves_the_directory_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let env: std::collections::HashMap<String, String> =
+            std::env::vars().map(|(k, v)| (k.to_uppercase(), v)).collect();
+        let program = cmd_exe(system_root(&env).unwrap());
+        assert!(!program.to_string_lossy().contains('/'), "{}", program.display());
+        let args: Vec<String> = vec!["/d".into(), "/c".into(), "ver".into()];
+        let out =
+            anycon_adapters::common::run_capture(&program, &args, &env, dir.path(), Duration::from_secs(10)).await;
+        assert!(out.success() && out.stdout.contains("Windows"), "{out:?}");
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
 
     #[test]
     fn system_root_accepts_mixed_case_environment_keys() {

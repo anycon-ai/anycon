@@ -3653,7 +3653,7 @@ FlowExec {
 
 **角色的解析**，每个角色得到一组确定的 `agent` / `model` / `thinking` / `mode` / `no_push`，存进运行，之后不再变：
 
-- **`agent`**：请求里给的，没有就用流程里写的，再没有就取节点上 ready 的 agent 按 id 排序的第一个（同 § 26.2）。带 `differ_from` 而没指定 agent 的角色，取第一个和那个角色不同的 ready agent，没有就用同一个；被指向的角色先解析。不认识、不可用 → `agent_unavailable`（`data.field = "roles.<name>.agent"`）。镜像 agent（`AgentInfo.host` 有值，§ 29）不能担任角色：缺省的选择跳过它们，请求里指定了 → `invalid`（`data.reason = "mirrored"`）。它的进程在别的节点上，收尾要的「先收掉进程、确认它退出了再提交」（§ 30.8）在这里确认不了。
+- **`agent`**：请求里给的，没有就用流程里写的，再没有就取节点上 ready 的 agent 按 id 排序的第一个（同 § 26.2）。带 `differ_from` 而没指定 agent 的角色，取第一个和那个角色不同的 ready agent，没有就用同一个；被指向的角色先解析。不认识、不可用 → `agent_unavailable`（`data.field = "roles.<name>.agent"`）。镜像 agent（`AgentInfo.host` 有值，§ 29）不能担任角色：缺省的选择跳过它们，请求里指定了 → `invalid`（`data.reason = "mirrored"`）。它的进程在别的节点上，收尾要的「先收掉进程、确认它退出了再提交」（§ 30.8）在这里确认不了。这条限制按 § 30.16 去掉（已决定，未实现）。
 - **`model`、`thinking`**：请求里给的，没有就用流程里写的；但请求换了 agent（给的 `agent` 和流程里写的不同，或者流程里这个角色没写 `agent` 而请求给了）时，流程里为原来那个 agent 写的 `model`、`thinking`、`mode` 都不用，只看请求里的，没有就按这个 agent 的缺省。校验同 `session.create`（§ 6.1），不合 → `invalid_settings`。
 - **`mode`**：缺省取这个 agent 第一个带 `unattended`、风险不是 `dangerous` 的模式，没有就用 agent 的缺省模式（§ 26.2）。危险模式 → `invalid`（`data.reason = "dangerous"`），不看 `permissions.allow_dangerous_modes`：运行不能用危险模式。
 - **`no_push`**：只看开始运行的请求，不看流程定义里写的（定义里的值只是给客户端预填的提示）：关掉它、或者确认一个 agent 没有这道护栏，都是每次开始时人的确认，不该随一份保存好的定义带过去。agent 声明了这个选项（§ 22.5）时，请求没给就是 `true`。没声明时请求必须明确给 `false`，没给或给了 `true` → `unsupported`（`data.field = "roles.<name>.no_push"`，`data.reason = "no_push"`）。这和 `todo.dispatch` 对没有这个选项的 agent 的要求相同（§ 22.2）。
@@ -4014,3 +4014,91 @@ End your final message with one fenced block in exactly this form, with the valu
 - **一个 worktree 一次一个 turn** 是新的排队条件：运行结束之后同时往它的两个会话发消息，后一个要等前一个结束。
 - **推送依赖 hub 的版本**：hub 没升级时 `flow_waiting` 发不出推送（§ 30.11）。
 - **威胁模型**：daemon 会按人开始的流程自己发起一连串会话、把声明的上游输出放进下游提示，并在运行分支上提交。信任边界见 [architecture.md § 5.6](../architecture.md#56-威胁模型) 和 ADR-82「代价」。
+### 30.16 镜像 agent 担任角色
+
+> **已决定，未实现。** [ADR-84](../decisions.md#adr-84-流程的角色可以用镜像-agent) 的规格。实现之前，§ 30.6 的「镜像 agent 不能担任角色」照旧。下面用 A 指有 agent 的节点，B 指运行流程的节点（§ 29）。
+
+**角色的解析**（改 § 30.6）
+
+- 镜像 agent（`AgentInfo.host` 有值）可以担任角色。`invalid` / `mirrored` 这个拒绝去掉。
+- **没指定 agent 的角色怎么选**：
+  - 没有 `differ_from`：本机 ready 的 agent 按 id 排序的第一个；本机一个都没有，取镜像 agent 里 ready 的第一个。
+  - 有 `differ_from`：依次找，找到就用：本机的、底下不是同一种 agent 的；镜像的、底下不是同一种的；和被指向的角色 id 不同的（本机的优先）；同一个。「底下是哪种 agent」对本机 agent 是它的 id，对镜像 agent 是 `@` 前面那一段。
+- **`mode`** 规则不变：缺省取第一个带 `unattended`、不是危险模式的模式，没有就用 agent 的缺省模式。镜像 agent 上前者只有 `auto`（§ 29.14），它只在连接打开了信任、A 上的 agent 带审查器时才在列表里。
+- **`no_push`** 规则不变：镜像 agent 声明了这个选项（§ 29.15），请求没给就是 `true`。
+- 解析好的角色存进运行，之后不变。运行当中信任被关掉、`auto` 从列表里消失：这个角色的下一步开不起来（会话的 `error`，`code = invalid_settings`），按「失败和重来」处理，次数用完运行暂停（`error`，`pause.detail = "invalid_settings"`）。人重新打开信任再恢复，或者取消。
+
+**收尾时收掉进程**（改 § 30.8、§ 29.8）
+
+- 对镜像 agent，「确认进程退出了」的意思是 B 上这个会话的工具门已经关上并排空：排队的调用撤掉，正在跑的命令终止，已经开始的写做完（§ 29.6「并发和取消」）。这之后 A 上的进程就算还在，也改不了 worktree。
+- 镜像句柄的关停因此分两段：先排空工具门、应答，再通知 A（`mirror.shutdown`）。通知最多等 3 秒，等不到、A 不在线，都不影响「已经关完」。排空工具门本身超过了 `SHUTDOWN_TIMEOUT`（一条命令终止不了、文件系统卡住），照旧算没确认，运行暂停（`stuck`，`agent_exit_unconfirmed`）。
+- **补发关停**：通知没被 A 确认的运行，B 记着它的 `run_id`，下一次读这条连接的 `mirror.status` 时补发，确认了或者这个会话又被用起来了就不再发。每条连接最多记 256 个，满了丢最早的。A 那边，连接断开超过 10 分钟的空闲运行本来就会自己收掉（§ 29.3）。
+
+**agent 不可用**（改 § 30.7、§ 30.8、§ 30.10）
+
+当前这一步的角色是镜像 agent，出了下面这些情况时，不算这一步失败：
+
+| 情况 | 会话那边的样子 | `pause.detail` |
+|---|---|---|
+| 要开始这一步，这个 agent 不是 ready（A 离线、连接被拒、`[mirror] target` 关着……） | 还没有会话 | `not_ready` |
+| 一轮当中 A 掉线超过了等待时间，或者发消息时 A 不在 | 会话 `interrupted`，这一轮带着提示 `agent_disconnected` 或 `agent_unavailable` 结束 | `offline` |
+| A 拒绝拉起或者拒绝这条消息（范围、名额、每日轮数、暂停、限速、agent 没准备好、没有审查器） | 会话的 `error`，`code = agent_request_rejected` | `refused` |
+| 往已有的会话里发补要输出、续做的消息时，这个 agent 不是 ready | 发送被拒，`agent_unavailable` | `not_ready` |
+
+- **怎么认**：会话是 `interrupted` 时，看结束的那一轮里有没有 `agent_disconnected` / `agent_unavailable` 这两种提示。有，是 A 不在；没有，是 daemon 自己重启打断的，照旧按 `interrupted` 失败处理。
+- **处理**：运行暂停，`pause.reason = agent_unavailable`（新的取值），`pause.node` / `pause.seq` 指这一步。已经有执行的，它保持 `running`：不重置 worktree，不开新会话，不占 `retries`，不计派发，不算循环的一轮。还没有执行的（`not_ready`），不建执行。不收进程：会话已经没有进程了。
+- **自己恢复**：
+  - `not_ready`、`offline`：不设恢复时间。这个 agent 重新变成 ready 时，daemon 恢复运行（agent 列表变了就看一遍等着它的运行）。
+  - `refused`：`pause.resume_at_ms` 按限额那套间隔（§ 30.8「限额」）：这一条执行第 1 次是 5 分钟后，第 2 次 15 分钟，第 3 次 60 分钟。这个 agent 的状态变了（A 改了范围、解除了暂停）也立刻恢复一次。
+  - 同一条执行自己恢复过 10 次之后不再自己恢复，等人（和限额共用 `limit_hits` 这个计数）。
+  - 人可以随时 `flow.run_resume`。
+- **恢复时发什么**：这一步的任务再发一遍。消息是固定的两句加上这一步原来的整条消息（§ 30.8「消息」）：
+
+  ````
+  The connection to the agent was interrupted. If you have already started on the task below, continue from where you stopped; otherwise start it now.
+
+  <这一步的第一条消息，原样>
+  ````
+
+  它的 `message_id` 由运行 id、执行的 `seq` 和这是第几次恢复算出来，所以同一次恢复被重新发出不会发两遍。会话里还积压着上一次没发出去的消息时，两条一起到 agent 那里，任务出现两遍，不另外处理。补要输出的那一轮被打断的，恢复之后照常收尾：输出不合格再补要一次。
+- **还没有执行时**（`not_ready`）：恢复就是重新走启动前检查，agent 还不是 ready 就再次暂停。
+- **通知和「经过」**（改 § 30.11）：没有恢复时间的（`not_ready`、`offline`，以及自己恢复的次数用完之后）记「经过」并推送一次；带着 `resume_at_ms` 的不记不推，同带恢复时间的限额暂停。
+- **卡住**的 2 小时检查不变：等审批的会话不在检查范围里，镜像角色等人批命令不会被算成卡住。
+
+**额度**
+
+- daemon 不按 A 的剩余额度拦 `flow.start`。它存着的 `mirror.status` 是上一次读的，`remaining_runs` / `remaining_turns` 变了也不触发重读（§ 29.5）。
+- A 的名额或者每日轮数不够时，表现为上面的 `refused`。
+- `flow.start` 的校验里，角色解析到镜像 agent 而这个 agent 此刻不是 ready → `agent_unavailable`，同本机 agent。
+
+**协议**
+
+- `FlowPauseReason` 多一个取值 `agent_unavailable`。不认识它的客户端按「看不懂的状态」显示（§ 30.5）。
+- 没有新方法。
+
+**客户端**
+
+- **Web**（实现时写进 [web.md § 17](web.md#17-流程)）：
+  - 开始运行的表单里，角色的 agent 列出镜像 agent，带「镜像」标记和节点名（同 § 16.3），不可用的置灰并写原因。
+  - 选了镜像 agent 的角色下面写明：这一步在 <节点名> 上的 agent 那里跑，内容会到那个节点。它用的模式不是 `auto` 时再写一句：这个角色改文件和跑命令每一次都要你批准；并给出去节点设置「镜像」打开信任的链接。
+  - 有角色用了镜像 agent 时，在「最多派发 N 次」旁边写上那条连接今天还剩的轮数（读 `mirror.links`），不够时提示可能会在半路停下等额度，不拦。
+  - 清单项详情和「待处理」里，`agent_unavailable` 的暂停按 `pause.detail` 说人话：在等 <节点名> 上线；<节点名> 拒绝了，几点自动再试；可以就地恢复。
+- **CLI**（实现时写进 [cli.md § 3.11](cli.md#311-anycon-flow)）：`anycon flow start --role <名字>=<agent>@<节点>[:<模型>]` 里的节点可以写 id、完全相等的名字或者唯一的 id 前缀，解析同 `anycon new --agent`。`anycon flow status` 显示新的暂停原因。
+- **SDK**：类型由生成得到。
+
+**测试**
+
+- 角色解析：本机优先；本机没有时选镜像的；`differ_from` 的四级顺序；镜像 agent 的 `auto` 和 `no_push` 缺省值。
+- 收尾：A 不应答 `mirror.shutdown` 时照样提交，运行不暂停；工具门里有一条终止不了的命令时暂停（`agent_exit_unconfirmed`）；没被确认的关停在下一次读状态时补发。
+- 四种 agent 不可用的情况各一个：执行保持 `running`、不计派发、worktree 没被重置；`not_ready` / `offline` 在 agent 回来后自己恢复；`refused` 按间隔自己恢复；恢复时发的是带任务的那条消息，同一次恢复不发两遍；第 10 次之后不再自己恢复。
+- daemon 重启打断的镜像会话（没有那两种提示）仍然按 `interrupted` 失败处理。
+- 信任在运行当中被关掉：下一步失败，运行暂停（`error` / `invalid_settings`）。
+- Twin 和周期项仍然不选镜像 agent。
+
+**实现顺序**
+
+1. 镜像句柄的关停先后和补发关停（`crates/daemon/src/mirror`）。
+2. 流程引擎：角色解析、agent 不可用的识别、暂停和恢复（`crates/daemon/src/flows`，`crates/protocol` 的一个枚举值）。
+3. CLI 和 Web。
+4. 威胁模型的文档（ADR-84「代价」列的那几处）和 CHANGELOG。
+

@@ -5797,7 +5797,19 @@
         "node_id": {
           "type": "string"
         },
+        "os": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NodeOs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "daemon 启动时读取的机器操作系统和架构；尚未读到或旧 daemon 时不给。"
+        },
         "platform": {
+          "description": "daemon 编译时的操作系统和架构，例如 `windows-x86_64`。",
           "type": "string"
         },
         "protocol_version": {
@@ -5963,6 +5975,38 @@
       "required": [
         "code",
         "expires_ms"
+      ],
+      "type": "object"
+    },
+    "NodeOs": {
+      "description": "机器的操作系统和 CPU 架构，仅随端到端的 `node.info` 返回。",
+      "properties": {
+        "arch": {
+          "description": "机器本身的 CPU 架构，采用 Rust 的写法，例如 `x86_64` 或 `aarch64`。",
+          "type": "string"
+        },
+        "daemon_arch": {
+          "description": "daemon 程序的架构，只在与机器架构不同时给出。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "给人看的系统名，例如 `Windows 11 Pro`、`macOS 27.2` 或 `Ubuntu 26.04`。",
+          "type": "string"
+        },
+        "version": {
+          "description": "系统版本号，例如 `11 (26300)`；读不到时不给。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "arch"
       ],
       "type": "object"
     },

@@ -10,6 +10,7 @@ import { accountNodes, lockedNodes, removedNodes, unlockParam } from '@/features
 import { cleanHintText } from '@/lib/hint'
 import { shortNodeId } from '@/lib/ids'
 import { useNodeFilter } from '@/lib/nodeFilter'
+import { nodeSystemLabel } from '@/lib/nodeSystem'
 import { spaceLabelOf } from '@/lib/spaces'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
@@ -70,7 +71,7 @@ export function NodesPage() {
                 const workspace = n.info?.capabilities.workspace !== false
                 const details = [
                   connectionLabel(n.conn, t),
-                  n.info ? `${cleanHintText(n.info.platform)} · v${n.info.version}` : null,
+                  n.info ? `${nodeSystemLabel(n.info)} · v${n.info.version}` : null,
                   workspace && n.projectsLoaded ? t('nodeList.projects', { count: n.projects.length }) : null,
                   t('nodeList.sessions', { count: sessionCount[id] ?? 0 }),
                 ].filter(Boolean)

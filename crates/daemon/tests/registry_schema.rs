@@ -728,11 +728,44 @@ async fn the_validator_rejects_a_response_that_drifted_from_its_type() {
     let mut wrong_type = info.clone();
     wrong_type["protocol_version"] = json!("1");
     assert!(!w.validator("NodeInfo", "x").is_valid(&wrong_type), "a field of the wrong type");
+    let mut with_os = info.clone();
+    with_os["os"] =
+        json!({ "name": "Windows 11 Pro", "version": "11 (26300)", "arch": "aarch64", "daemon_arch": "x86_64" });
+    assert!(w.validator("NodeInfo", "x").is_valid(&with_os));
+    with_os["os"]["arch"] = json!(64);
+    assert!(!w.validator("NodeInfo", "x").is_valid(&with_os), "machine architecture must be a string");
     // 嵌套的 `$ref`（capabilities）也解析得到
     let mut nested = info;
     nested["capabilities"] = json!({ "unexpected": 1 });
     assert!(!w.validator("NodeInfo", "x").is_valid(&nested), "a nested type through $ref");
     assert!(!w.validator("Empty", "x").is_valid(&Value::Null), "null is not an Empty result");
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn node_info_includes_the_same_os_for_twin_and_mirror_devices() {
+    let td = TestDaemon::start().await;
+    let mut w = Walk::new(&td);
+    let full = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let info = w.call(methods::NODE_INFO, json!({})).await;
+            if info.get("os").is_some() {
+                break info;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("startup OS probe");
+    for mut device in [td.twin_device_client("twin", "Twin").await, td.mirror_device_client("mirror", "Mirror").await] {
+        let info: Value = device.call(&td, methods::NODE_INFO, json!({})).await.unwrap();
+        w.check("NodeInfo", &info, methods::NODE_INFO);
+        assert_eq!(info["os"], full["os"]);
+        assert_eq!(info["platform"], full["platform"]);
+        for key in ["workspace_root", "workspace_roots", "judge", "update", "update_available", "direct"] {
+            assert!(info.get(key).is_none(), "{key}");
+        }
+    }
     td.shutdown().await;
 }
 

@@ -46,6 +46,7 @@ pub mod local;
 pub mod logging;
 pub mod logtail;
 pub mod mirror;
+pub mod node_os;
 pub mod notify;
 pub mod peers;
 pub mod preview;

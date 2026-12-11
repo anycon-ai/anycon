@@ -1,8 +1,9 @@
 // 节点设置的标签由 URL 的 `?tab=` 决定：安全提醒 / 接入请求的推送点进来直达「接入」（ADR-36）。
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enrollInfo, nodeEntry } from '@/test/factories'
+import { enrollInfo, nodeEntry, nodeInfo } from '@/test/factories'
 import { PREVIEW_TEMPLATE, previewNodeInfo } from '@/test/preview'
 import { MIRROR_DEVICE, mirrorInfo } from '@/test/fakeMirrorDaemon'
 import { FakeRpc } from '@/test/fakeRpc'
@@ -36,6 +37,38 @@ beforeEach(() => {
   useEnroll.setState({ items: {}, resolved: {}, dialog: null, scannerOpen: false, securityTick: {} })
 })
 afterEach(() => setRpc(null))
+
+describe('the About tab', () => {
+  function mountAbout() {
+    return render(
+      <QueryClientProvider client={new QueryClient()}>
+        <NodeSettingsPage tab="about" />
+      </QueryClientProvider>,
+    )
+  }
+
+  it('shows machine OS details and the daemon architecture when it differs', () => {
+    useNodes.getState().patch(NODE, {
+      conn: 'peer_offline',
+      info: nodeInfo({
+        platform: 'windows-x86_64',
+        os: { name: 'Windows 11 Pro', version: '11 (26300)', arch: 'aarch64', daemon_arch: 'x86_64' },
+      }),
+    })
+    mountAbout()
+    const about = screen.getByTestId('node-about')
+    expect(about).toHaveTextContent('Windows 11 Pro · 11 (26300) · aarch64')
+    expect(about).toHaveTextContent('The daemon uses the x86_64 build.')
+    expect(about).not.toHaveTextContent('windows-x86_64')
+  })
+
+  it('shows the platform for an older node', () => {
+    useNodes.getState().patch(NODE, { conn: 'peer_offline', info: nodeInfo({ platform: 'linux-x86_64' }) })
+    mountAbout()
+    expect(screen.getByTestId('node-about')).toHaveTextContent('linux-x86_64')
+    expect(screen.queryByText(/The daemon uses/)).toBeNull()
+  })
+})
 
 describe('the Preview tab', () => {
   const tabs = (): Array<string | null> => screen.getAllByRole('tab').map((t) => t.getAttribute('data-testid'))

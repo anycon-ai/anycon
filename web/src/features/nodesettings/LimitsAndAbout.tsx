@@ -8,6 +8,7 @@ import { describeError } from '@/lib/errors'
 import { applyUpdateChanged } from '@/features/sync/notifications'
 import { RpcCallError } from '@/transport/rpcClient'
 import { formatBytes, formatDateTime, formatDuration, formatRelative } from '@/lib/format'
+import { cleanHintText } from '@/lib/hint'
 import { warnOnError } from '@/lib/log'
 import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
@@ -36,13 +37,24 @@ export function AboutTab({ nodeId }: { nodeId: string }) {
   }, [nodeId, entry?.conn])
   if (!entry) return null
   const info = entry.info
+  const os = info?.os
+  const osVersion = os?.version && !os.name.endsWith(` ${os.version}`) ? os.version : undefined
   return (
     <div className="space-y-6">
       <Card className="divide-y divide-border" testId="node-about">
         <AboutRow label={t('nodeSettings.aboutName')}>{entry.name}</AboutRow>
         <AboutRow label={t('nodeSettings.aboutVersion')}>{info ? `v${info.version}` : '—'}</AboutRow>
         <AboutRow label={t('nodeSettings.aboutProtocol')}>{info?.protocol_version ?? '—'}</AboutRow>
-        <AboutRow label={t('nodeSettings.aboutPlatform')}>{info?.platform ?? '—'}</AboutRow>
+        <AboutRow label={t(os ? 'nodeSettings.aboutSystem' : 'nodeSettings.aboutPlatform')}>
+          {os ? (
+            <>
+              {[os.name, osVersion, os.arch].map((part) => cleanHintText(part)).filter(Boolean).join(' · ')}
+              {os.daemon_arch ? (
+                <div className="text-xs text-fg-subtle">{t('nodeSettings.aboutDaemonArch', { arch: cleanHintText(os.daemon_arch) })}</div>
+              ) : null}
+            </>
+          ) : (info?.platform ?? '—')}
+        </AboutRow>
         <AboutRow label={t('nodeSettings.aboutNodeId')}>
           <span className="break-all font-mono text-xs">{entry.id}</span>
         </AboutRow>

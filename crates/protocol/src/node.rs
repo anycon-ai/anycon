@@ -165,7 +165,11 @@ pub struct NodeInfo {
     pub group: Option<String>,
     pub version: String,
     pub protocol_version: u32,
+    /// daemon 编译时的操作系统和架构，例如 `windows-x86_64`。
     pub platform: String,
+    /// daemon 启动时读取的机器操作系统和架构；尚未读到或旧 daemon 时不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<NodeOs>,
     /// 主根。多个根时看 `workspace_roots`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
@@ -196,6 +200,21 @@ pub struct NodeInfo {
     /// 本地直连常开且在监听时给出；试用窗口和 Twin 设备都不给。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct: Option<NodeDirect>,
+}
+
+/// 机器的操作系统和 CPU 架构，仅随端到端的 `node.info` 返回。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NodeOs {
+    /// 给人看的系统名，例如 `Windows 11 Pro`、`macOS 27.2` 或 `Ubuntu 26.04`。
+    pub name: String,
+    /// 系统版本号，例如 `11 (26300)`；读不到时不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// 机器本身的 CPU 架构，采用 Rust 的写法，例如 `x86_64` 或 `aarch64`。
+    pub arch: String,
+    /// daemon 程序的架构，只在与机器架构不同时给出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_arch: Option<String>,
 }
 
 /// `node.info` 中常开的本地直连监听。
@@ -683,6 +702,25 @@ mod tests {
         let encoded = serde_json::to_value(&info).unwrap();
         assert_eq!(encoded["transport"], json!({"compression":true,"compress_min_bytes":1024}));
         assert_eq!(serde_json::from_value::<NodeInfo>(encoded).unwrap(), info);
+    }
+
+    #[test]
+    fn node_info_os_is_optional_and_roundtrips() {
+        let base = json!({"node_id":"node", "name":"node", "version":"test", "protocol_version":1,
+            "platform":"windows-x86_64", "capabilities": NodeCapabilities::default(), "started_at_ms":0});
+        let mut info: NodeInfo = serde_json::from_value(base).unwrap();
+        assert!(info.os.is_none());
+        assert!(serde_json::to_value(&info).unwrap().get("os").is_none());
+
+        for os in [
+            json!({ "name": "Windows 11 Pro", "version": "11 (26300)", "arch": "aarch64", "daemon_arch": "x86_64" }),
+            json!({ "name": "Windows", "arch": "x86_64" }),
+        ] {
+            info.os = Some(serde_json::from_value(os.clone()).unwrap());
+            let encoded = serde_json::to_value(&info).unwrap();
+            assert_eq!(encoded["os"], os);
+            assert_eq!(serde_json::from_value::<NodeInfo>(encoded).unwrap(), info);
+        }
     }
 
     #[test]

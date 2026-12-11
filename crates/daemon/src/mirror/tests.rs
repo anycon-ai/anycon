@@ -357,6 +357,8 @@ async fn saturated_channels_drain_before_turn_done_and_cancel_returns_without_a_
 #[tokio::test]
 async fn spawn_collects_fresh_bounded_context_and_rejects_invalid_modes_and_forks() {
     let f = Fixture::new();
+    let os = tokio::task::spawn_blocking(crate::node_os::get_or_probe).await.unwrap();
+    let os_line = format!("OS: {}", crate::node_os::display(os));
     let root = crate::sys::canonicalize(f.dir.path()).unwrap();
     std::fs::write(root.join("CLAUDE.md"), "界".repeat(20000)).unwrap();
     std::fs::write(root.join("AGENTS.md"), "instructions").unwrap();
@@ -378,10 +380,8 @@ async fn spawn_collects_fresh_bounded_context_and_rejects_invalid_modes_and_fork
         assert!(claude.starts_with("界界") && claude.ends_with("[truncated]") && claude.len() <= 32768);
         assert_eq!(s.context.agents_md.as_deref(), Some("instructions"));
         assert_eq!(s.context.system_prompt_append.as_deref(), Some("system"));
-        assert!(
-            s.context.environment.contains(root.to_str().unwrap())
-                && s.context.environment.contains(std::env::consts::OS)
-        );
+        assert!(s.context.environment.contains(root.to_str().unwrap()));
+        assert!(s.context.environment.lines().any(|line| line == os_line));
         assert!(s.tools.iter().any(|t| t.name == "Write" && !t.read_only));
     }
     #[cfg(unix)]

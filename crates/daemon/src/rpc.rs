@@ -1121,6 +1121,7 @@ impl Rpc {
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: PROTOCOL_VERSION,
             platform: crate::hub::platform(),
+            os: crate::node_os::cached().cloned(),
             workspace_root: Some(c.workspace.root().to_string_lossy().into_owned()),
             workspace_roots: c.workspace.roots_info(),
             capabilities: NodeCapabilities {

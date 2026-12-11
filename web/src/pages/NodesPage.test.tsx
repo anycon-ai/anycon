@@ -53,11 +53,12 @@ describe('the node list', () => {
     expect(settings).toHaveAccessibleName('Settings for muhaha')
   })
 
-  it('shows the connection state, platform and version, and how many projects and sessions each node has', () => {
+  it('shows connection state, OS and daemon version, and falls back to platform for older nodes', () => {
+    useNodes.getState().patch(A, { info: info({ os: { name: 'macOS 27.2', arch: 'aarch64' } }) })
     useSessions.setState({ list: { s1: row(A, { id: 's1' }), s2: row(A, { id: 's2', archived: true }) } })
     render(<NodesPage />)
     const [m4, muhaha] = screen.getAllByTestId('nodes-row')
-    expect(m4).toHaveTextContent('Online · macos-aarch64 · v0.4.9 · 2 projects · 1 session')
+    expect(m4).toHaveTextContent('Online · macOS 27.2, aarch64 · v0.4.9 · 2 projects · 1 session')
     // 没有项目、没有会话的节点：左栏里看不到它，这里照样列出来
     expect(muhaha).toHaveTextContent('Offline · linux-x86_64 · v0.4.9 · 0 projects · 0 sessions')
   })

@@ -31,6 +31,20 @@ beforeEach(() => {
 })
 afterEach(() => setRpc(null))
 
+it('shows the machine OS and architecture in the header when the node reports them', () => {
+  mount([])
+  const info = nodeInfo({ platform: 'windows-x86_64', os: { name: 'Windows 11 Pro', arch: 'aarch64', daemon_arch: 'x86_64' } })
+  act(() => useNodes.getState().patch(NODE, { info }))
+  expect(screen.getByText(`Windows 11 Pro, aarch64 · v${info.version}`)).toBeInTheDocument()
+  expect(screen.queryByText(/windows-x86_64/)).toBeNull()
+})
+
+it('shows the platform in the header for an older node', () => {
+  mount([])
+  const info = nodeInfo()
+  expect(screen.getByText(`${info.platform} · v${info.version}`)).toBeInTheDocument()
+})
+
 describe('NodeHomePage: empty state', () => {
   it('has three buttons — new project, clone, open an existing folder — and the last one opens the picker directly', async () => {
     const user = userEvent.setup()

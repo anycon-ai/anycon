@@ -182,6 +182,7 @@ impl Daemon {
         std::fs::create_dir_all(&paths.home)?;
         crate::util::warn_err("restrict the home directory to its owner", crate::sys::restrict_to_owner(&paths.home));
         let lock = if opts.lock { Some(DaemonLock::acquire(&paths)?) } else { None };
+        tokio::task::spawn_blocking(crate::node_os::get_or_probe);
         #[cfg(all(
             any(target_os = "macos", target_os = "linux"),
             any(target_arch = "x86_64", target_arch = "aarch64")

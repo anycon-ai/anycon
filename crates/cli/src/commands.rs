@@ -631,21 +631,47 @@ pub async fn rename_device(app: &App, device: String, name: String) -> Result<u8
 
 // ============================================================ doctor / stats / version
 
+fn system_description(os: Option<&NodeOs>, platform: &str) -> String {
+    let Some(os) = os else {
+        return visible(platform).replace('\n', "\\n");
+    };
+    let mut description = anycon_daemon::node_os::display(os);
+    if let Some(arch) = &os.daemon_arch {
+        description.push_str(&format!(" (daemon build: {arch})"));
+    }
+    visible(&description).replace('\n', "\\n")
+}
+
+fn with_system(mut output: Value, os: Option<&NodeOs>) -> Value {
+    if let Some(os) = os {
+        output["os"] = json!(os);
+    }
+    output
+}
+
 pub async fn doctor(app: &App) -> Result<u8> {
-    let (checks, conn) = match app.local_conn().await {
+    let (checks, conn, os, platform) = match app.local_conn().await {
         Ok(c) => {
             let r: NodeDoctorResult = c.call_slow(methods::NODE_DOCTOR, json!({})).await?;
-            (r.checks, Some(c))
+            let info: Option<NodeInfo> = c.call(methods::NODE_INFO, json!({})).await.ok();
+            let (os, platform) =
+                info.map(|i| (i.os, i.platform)).unwrap_or_else(|| (None, anycon_daemon::hub::platform()));
+            (r.checks, Some(c), os, platform)
         }
         Err(_) => {
             let cfg = Config::load(&app.paths).unwrap_or_default();
-            (anycon_daemon::doctor::run(&app.paths, &cfg, None).await, None)
+            let (checks, os) = tokio::join!(
+                anycon_daemon::doctor::run(&app.paths, &cfg, None),
+                tokio::task::spawn_blocking(anycon_daemon::node_os::get_or_probe)
+            );
+            (checks, None, os.ok().cloned(), anycon_daemon::hub::platform())
         }
     };
     let failed = checks.iter().filter(|c| !c.ok).count();
     if app.json() {
-        app.out.json_line(&json!({ "ok": failed == 0, "checks": checks }));
+        app.out.json_line(&with_system(json!({ "ok": failed == 0, "checks": checks }), os.as_ref()));
     } else {
+        println!("OS: {}", system_description(os.as_ref(), &platform));
         for c in &checks {
             let mark = if c.ok {
                 app.out.green("ok  ")
@@ -680,11 +706,18 @@ pub async fn doctor(app: &App) -> Result<u8> {
 pub async fn stats(app: &App) -> Result<u8> {
     let conn = app.conn().await?;
     let s: NodeStats = conn.call(methods::NODE_STATS, json!({})).await?;
+    let info: Option<NodeInfo> = conn.call(methods::NODE_INFO, json!({})).await.ok();
     let status: Option<Value> =
         if conn.local { conn.call_raw(anycon_daemon::local_methods::STATUS, json!({})).await.ok() } else { None };
     if app.json() {
-        app.out.json_line(&json!({ "stats": s, "status": status }));
+        app.out.json_line(&with_system(
+            json!({ "stats": s, "status": status }),
+            info.as_ref().and_then(|i| i.os.as_ref()),
+        ));
         return Ok(0);
+    }
+    if let Some(info) = info {
+        println!("OS:               {}", system_description(info.os.as_ref(), &info.platform));
     }
     let up = s.uptime_ms / 1000;
     println!("uptime:           {}h {}m {}s", up / 3600, (up % 3600) / 60, up % 60);
@@ -714,15 +747,19 @@ pub async fn stats(app: &App) -> Result<u8> {
 }
 
 pub fn version(app: &App) -> Result<u8> {
-    let v = json!({ "version": env!("CARGO_PKG_VERSION"), "protocol_version": PROTOCOL_VERSION, "envelope_version": ENVELOPE_VERSION, "platform": anycon_daemon::hub::platform() });
+    let platform = anycon_daemon::hub::platform();
+    let os = Some(anycon_daemon::node_os::get_or_probe());
     if app.json() {
-        app.out.json_line(&v);
+        app.out.json_line(&with_system(
+            json!({ "version": env!("CARGO_PKG_VERSION"), "protocol_version": PROTOCOL_VERSION, "envelope_version": ENVELOPE_VERSION, "platform": platform }),
+            os,
+        ));
     } else {
         println!(
             "anycon {} (protocol {}, {})",
             env!("CARGO_PKG_VERSION"),
             PROTOCOL_VERSION,
-            anycon_daemon::hub::platform()
+            system_description(os, &platform)
         );
     }
     Ok(0)
@@ -2309,6 +2346,29 @@ pub fn completions(shell: clap_complete::Shell) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_system_output_has_the_machine_architecture_and_keeps_platform_fallback() {
+        let os = NodeOs {
+            name: "Windows 11 Pro".into(),
+            version: Some("11 (26300)".into()),
+            arch: "aarch64".into(),
+            daemon_arch: Some("x86_64".into()),
+        };
+        let platform = "windows-x86_64";
+        assert_eq!(
+            system_description(Some(&os), platform),
+            "Windows 11 Pro 11 (26300), aarch64 (daemon build: x86_64)"
+        );
+        assert_eq!(system_description(None, platform), platform);
+        let original = json!({ "platform": platform });
+        assert_eq!(
+            with_system(original.clone(), Some(&os)),
+            json!({ "platform": platform, "os": { "name": "Windows 11 Pro", "version": "11 (26300)",
+                "arch": "aarch64", "daemon_arch": "x86_64" } }),
+        );
+        assert_eq!(with_system(original.clone(), None), original);
+    }
 
     #[test]
     fn a_pairing_failure_reported_by_the_daemon_maps_to_an_exit_code_a_code_and_a_message() {

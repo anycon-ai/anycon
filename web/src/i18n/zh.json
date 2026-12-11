@@ -2400,6 +2400,8 @@
     "aboutVersion": "daemon 版本",
     "aboutProtocol": "协议版本",
     "aboutPlatform": "平台",
+    "aboutSystem": "操作系统",
+    "aboutDaemonArch": "daemon 运行的是 {{arch}} 架构的版本。",
     "aboutNodeId": "节点 id",
     "aboutStarted": "启动时间",
     "aboutUptime": "运行时长",

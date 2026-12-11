@@ -2428,6 +2428,8 @@
     "aboutVersion": "Daemon version",
     "aboutProtocol": "Protocol version",
     "aboutPlatform": "Platform",
+    "aboutSystem": "Operating system",
+    "aboutDaemonArch": "The daemon uses the {{arch}} build.",
     "aboutNodeId": "Node id",
     "aboutStarted": "Started",
     "aboutUptime": "Uptime",

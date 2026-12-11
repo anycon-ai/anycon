@@ -54,6 +54,7 @@ percent-encoding = "2.3.2"
 regex = "1.13.2"
 ignore = "0.4.35"
 globset = "0.4.22"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"

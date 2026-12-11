@@ -3026,6 +3026,13 @@ export interface NodeInfo {
   mirror_target?: boolean;
   name: string;
   node_id: string;
+  /**
+   * daemon 启动时读取的机器操作系统和架构；尚未读到或旧 daemon 时不给。
+   */
+  os?: NodeOs | null;
+  /**
+   * daemon 编译时的操作系统和架构，例如 `windows-x86_64`。
+   */
   platform: string;
   protocol_version: number;
   started_at_ms: number;
@@ -3193,6 +3200,27 @@ export interface NodeCapabilities {
  */
 export interface NodeDirect {
   port: number;
+}
+/**
+ * 机器的操作系统和 CPU 架构，仅随端到端的 `node.info` 返回。
+ */
+export interface NodeOs {
+  /**
+   * 机器本身的 CPU 架构，采用 Rust 的写法，例如 `x86_64` 或 `aarch64`。
+   */
+  arch: string;
+  /**
+   * daemon 程序的架构，只在与机器架构不同时给出。
+   */
+  daemon_arch?: string | null;
+  /**
+   * 给人看的系统名，例如 `Windows 11 Pro`、`macOS 27.2` 或 `Ubuntu 26.04`。
+   */
+  name: string;
+  /**
+   * 系统版本号，例如 `11 (26300)`；读不到时不给。
+   */
+  version?: string | null;
 }
 /**
  * RPC 传输的发送设置；接收方始终接受压缩和未压缩消息。

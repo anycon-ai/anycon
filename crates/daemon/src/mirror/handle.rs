@@ -31,6 +31,9 @@ fn no_push(settings: &SessionSettings) -> bool {
 
 type Reply<T> = oneshot::Sender<SourceResult<T>>;
 
+/// 工具门排空、答复关停之后，通知源最多等多久。
+const SOURCE_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+const SOURCE_SHUTDOWN_SLACK: std::time::Duration = std::time::Duration::from_secs(1);
 const OUT_EVENTS: usize = 256;
 const OUT_BYTES: usize = 4 * 1024 * 1024;
 
@@ -197,6 +200,7 @@ impl MirrorHandle {
             target_stop_deadline: None,
             session,
             audit,
+            sealed: false,
         };
         tokio::spawn(driver.drive(source.events, incoming, source.disconnected));
         Self { commands, events, busy, resume, launch_settings }
@@ -275,6 +279,8 @@ struct Driver {
     target_stop_deadline: Option<Instant>,
     session: String,
     audit: Arc<dyn MirrorAudit>,
+    /// 工具门已排空并答复过关停：之后不再接纳调用，也不再向源转发结果。
+    sealed: bool,
 }
 
 impl Driver {
@@ -288,7 +294,7 @@ impl Driver {
             GateOutput::Audit(record) => self.audit.record_tool(&self.session, record).await,
             GateOutput::Result(result) => {
                 self.pending_calls.remove(&result.call_id);
-                if self.failure.is_none() {
+                if self.failure.is_none() && !self.sealed {
                     // 结果无法交付时不能让源继续等待。关闭运行后由会话续接。
                     let send = self.run.result(result);
                     self.failure = if let Some(deadline) = self.target_stop_deadline {
@@ -413,13 +419,31 @@ impl Driver {
                 self.reply(reply, r);
             }
             Command::Shutdown(reply) => {
+                // 关停以工具门排空为准：排队的调用撤掉，正在跑的命令已被杀掉（SIGKILL 发给整个进程组，回收不在保证之内），已经开始的写做完。排空之后
+                // 源上的进程碰不到 B 的文件，所以这里先答复成功，再去通知源。源离线、不应答或报错都
+                // 不影响这个结果（以前是把源的错误原样返回）；排空本身超时才是没关完，由会话层按超时处理。
+                // 排空期间不给源转发结果：源马上就被通知收掉这个运行，结果没有用，
+                // 而源在线不应答时每次转发都要等满请求期限。这些调用的工具事件照常发到句柄自己的事件通道上；会话层不记录已经关停的句柄发出的事件。
+                self.sealed = true;
                 self.boundary(true).await;
-                let r = self.run.shutdown().await;
-                self.reply(reply, r);
+                self.seal_and_stop_source(Some(reply)).await;
                 return true;
             }
         }
         false
+    }
+
+    /// 答复关停（有的话），然后通知源收掉进程，最多等 [`SOURCE_SHUTDOWN_TIMEOUT`]，结果不看。
+    /// 答复之后驱动不再读源推送和工具门输出，`sealed` 再拦住收尾阶段的转发，没有调用能进工具门。
+    async fn seal_and_stop_source(&mut self, reply: Option<Reply<()>>) {
+        self.sealed = true;
+        if let Some(reply) = reply {
+            let _ = reply.send(Ok(()));
+        }
+        // 期限在 `shutdown_within` 里：到期时它记下没确认的 id。外面这层只防实现不守期限
+        let _ =
+            timeout(SOURCE_SHUTDOWN_TIMEOUT + SOURCE_SHUTDOWN_SLACK, self.run.shutdown_within(SOURCE_SHUTDOWN_TIMEOUT))
+                .await;
     }
 
     async fn source_event(&mut self, event: SourceEvent, call_in_turn: bool) -> Option<AgentEvent> {
@@ -619,8 +643,9 @@ impl Driver {
                 Some(out) = self.outputs.recv() => self.deliver(out).await,
                 cmd = commands.recv() => {
                     let Some(cmd) = cmd else {
+                        self.sealed = true;
                         self.boundary(true).await;
-                        let _ = self.run.shutdown().await;
+                        self.seal_and_stop_source(None).await;
                         break;
                     };
                     // 开轮前已入队的调用属于之前的状态，不能借新消息取得执行资格。
@@ -660,7 +685,8 @@ impl Driver {
         self.busy.store(false, Ordering::Release);
         if let Some(deadline) = self.target_stop_deadline {
             let _ = timeout_at(deadline, async {
-                for _ in 0..events.len() {
+                // 已经答复过关停的运行不再向源转发任何结果
+                for _ in 0..if self.sealed { 0 } else { events.len() } {
                     if let Ok(SourceEvent::Call(call)) = events.try_recv() {
                         let _ = self
                             .run
@@ -674,7 +700,13 @@ impl Driver {
                 }
             })
             .await;
-            let _ = timeout(TARGET_CLEANUP_TIMEOUT, self.run.shutdown()).await;
+            if !self.sealed {
+                let _ = timeout(
+                    TARGET_CLEANUP_TIMEOUT + SOURCE_SHUTDOWN_SLACK,
+                    self.run.shutdown_within(TARGET_CLEANUP_TIMEOUT),
+                )
+                .await;
+            }
             self.emit(AgentEvent::Disconnected {
                 reason: DisconnectReason::Unavailable,
                 message: super::gate::TARGET_OFF.into(),

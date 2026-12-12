@@ -775,6 +775,7 @@ export type FlowPauseReason =
   | "usage_limit"
   | "git_state"
   | "worktree"
+  | "agent_unavailable"
   | "unknown";
 /**
  * `FlowRun.status`（§ 30.5）。

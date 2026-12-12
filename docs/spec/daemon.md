@@ -3109,7 +3109,7 @@ opencode acp --pure
 **`Shell`**：
 
 - **用哪个 shell**：`[mirror] shell = "auto"`（这个配置键还没有接，现在只有自动探测）。Windows 上先找 `pwsh`，没有用 `powershell`；别的系统先找 `bash`，没有用 `sh`。工具说明里写明实际的 shell 和系统。一个都找不到时工具表里没有 `Shell`。
-- **每次调用一个新进程**，跑完才返回。cwd 总是会话的工作目录，不保留上一次的目录和变量。stdin 关闭，stdout 和 stderr 合并。没有后台命令。
+- **每次调用一个新进程**，跑完才返回。cwd 总是会话的工作目录，不保留上一次的目录和变量。stdin 关闭，stdout 和 stderr 合并。不提供后台命令：工具等命令结束，超时或取消时终止它的整个进程组；命令自己把后代移出进程组的（unix 上的 `setsid`），那个后代不在终止的范围里。
 - **PowerShell**：
   - 不加载 profile、不交互（`-NoProfile -NonInteractive`），结果不取决于机器上的 profile。
   - 控制台输出编码设成 UTF-8（中文系统上缺省是 GBK）。原生程序自己按别的编码写的输出管不到，读回来是替换字符。
@@ -3202,6 +3202,7 @@ opencode acp --pure
 ### 29.11 代价 / 限制和威胁模型
 
 - **B 执行 A 发来的操作**：A 被入侵、A 上的模型被注入，都能在镜像会话里发起任意工具调用。上限是 B 上这个会话的权限模式、B 的已配对设备的审批、文件工具的工作目录边界。命令放行之后没有沙箱。
+- **关停进程时还没结束的调用，结果不进历史**：会话层关掉一个句柄之后不再记它发来的事件。所以进程被收掉的那一刻正好有一次写在做的话，写会做完（§ 29.6），磁盘上的改动是真的，历史里这次调用却只有开头、没有结果。取消一轮不受影响，只有关停进程的路径这样；流程收尾只在会话空闲时收进程，一般碰不到。
 - **`auto` 模式下 B 核实不了审查**（§ 29.14，ADR-83）：在打开了信任的连接上，A 被入侵时，能在 `auto` 模式的会话有 turn 在跑时不经人批准在 B 上执行命令，以 B 的 daemon 用户身份，没有沙箱。信任缺省关，打开要主人确认。审查器是模型的判断，不是边界。
 - **不经审批读得到的范围**：读、搜索和 `Diff` 在任何模式下都不问人。A 上的 agent 因此读得到会话工作目录里的文件（`.git` 里面的除外），以及当前提交的 git 历史里的内容（§ 29.6「`Diff`」），包括已经从工作区删掉的。只在别的分支上的内容读不到。
 - **内容到 A**：B 的文件内容、命令输出、项目说明、用户消息会进入 A 上的 agent 进程，写进 agent 自己在 A 磁盘上的会话记录，并经 A 的登录凭证发给模型提供方。`mirror.forget` 只删 A 的运行记录和空目录；agent 的会话记录放在哪、留多久由 agent 决定。
@@ -3653,7 +3654,7 @@ FlowExec {
 
 **角色的解析**，每个角色得到一组确定的 `agent` / `model` / `thinking` / `mode` / `no_push`，存进运行，之后不再变：
 
-- **`agent`**：请求里给的，没有就用流程里写的，再没有就取节点上 ready 的 agent 按 id 排序的第一个（同 § 26.2）。带 `differ_from` 而没指定 agent 的角色，取第一个和那个角色不同的 ready agent，没有就用同一个；被指向的角色先解析。不认识、不可用 → `agent_unavailable`（`data.field = "roles.<name>.agent"`）。镜像 agent（`AgentInfo.host` 有值，§ 29）不能担任角色：缺省的选择跳过它们，请求里指定了 → `invalid`（`data.reason = "mirrored"`）。它的进程在别的节点上，收尾要的「先收掉进程、确认它退出了再提交」（§ 30.8）在这里确认不了。这条限制按 § 30.16 去掉（已决定，未实现）。
+- **`agent`**：请求里给的，没有就用流程里写的，再没有就取节点上 ready 的 agent 按 id 排序的第一个（同 § 26.2）。带 `differ_from` 而没指定 agent 的角色，取第一个和那个角色不同的 ready agent，没有就用同一个；被指向的角色先解析。有镜像 agent 时的先后（本机优先）见 § 30.16。不认识、不可用 → `agent_unavailable`（`data.field = "roles.<name>.agent"`）。镜像 agent（`AgentInfo.host` 有值，§ 29）可以担任角色，规则和它不在时怎么办见 § 30.16。
 - **`model`、`thinking`**：请求里给的，没有就用流程里写的；但请求换了 agent（给的 `agent` 和流程里写的不同，或者流程里这个角色没写 `agent` 而请求给了）时，流程里为原来那个 agent 写的 `model`、`thinking`、`mode` 都不用，只看请求里的，没有就按这个 agent 的缺省。校验同 `session.create`（§ 6.1），不合 → `invalid_settings`。
 - **`mode`**：缺省取这个 agent 第一个带 `unattended`、风险不是 `dangerous` 的模式，没有就用 agent 的缺省模式（§ 26.2）。危险模式 → `invalid`（`data.reason = "dangerous"`），不看 `permissions.allow_dangerous_modes`：运行不能用危险模式。
 - **`no_push`**：只看开始运行的请求，不看流程定义里写的（定义里的值只是给客户端预填的提示）：关掉它、或者确认一个 agent 没有这道护栏，都是每次开始时人的确认，不该随一份保存好的定义带过去。agent 声明了这个选项（§ 22.5）时，请求没给就是 `true`。没声明时请求必须明确给 `false`，没给或给了 `true` → `unsupported`（`data.field = "roles.<name>.no_push"`，`data.reason = "no_push"`）。这和 `todo.dispatch` 对没有这个选项的 agent 的要求相同（§ 22.2）。
@@ -3825,7 +3826,7 @@ End your final message with one fenced block in exactly this form, with the valu
 **人接手**：人在当前这条执行的会话里发了消息，或者取消了它的 turn（任何已配对设备或本机；运行自己发的不算）：
 
 - 运行是 `running`：暂停（`taken_over`），这条执行仍是 `running`。
-- 运行因为限额暂停着、带着 `resume_at_ms`：原因换成 `taken_over`，定时取消。不然到点之后 daemon 会往人正在用的会话里发续做的消息。
+- 运行因为限额暂停着、带着 `resume_at_ms`：原因换成 `taken_over`，定时取消。不然到点之后 daemon 会往人正在用的会话里发续做的消息。因为 agent 不可用暂停着、带着 `resume_at_ms` 的（§ 30.16）同样处理。
 - 运行因为别的原因暂停着：原因不换。
 
 人恢复运行时（不论当时记着的是哪个原因），先看这条执行的会话：收尾结论是取消（最近结束的一轮被取消，或一直没有哪一轮结束也没有消息在途），这次执行记为失败（`error.code = "taken_over"`），之后照「失败和重来」把这一步从头再做，这次失败不算次数。其余情况按收尾表处理。也就是说，人和这个会话接着聊、让它正常做完了，运行就用它的结果；人把它停掉了，运行就把这一步重做，停掉之前的改动存在引用里。
@@ -3856,7 +3857,7 @@ End your final message with one fenced block in exactly this form, with the valu
 | `daily_dispatches` | 100 | 每个本地日所有运行合计最多派发几次，1–1000；和 Twin 的 `daily_dispatches` 分开算 |
 | `max_sessions` | 2 | 所有运行合计同时最多几个会话在跑，不能超过 `sessions.max_concurrent − 1` |
 
-**暂停**。运行暂停时记下原因（`pause.reason`）、相关的步骤和执行（`pause.node`、`pause.seq`）。已经暂停的运行又遇到别的原因时，记着的原因不换：先到的那个本来就要人处理。有两个例外：人接手会换掉带着 `resume_at_ms` 的限额暂停（§ 30.8）；进程退出没确认（下面）会换掉别的暂停，或者在 `user`、`taken_over` 上只补一条 `detail`。暂停期间能做什么见 § 30.7。
+**暂停**。运行暂停时记下原因（`pause.reason`）、相关的步骤和执行（`pause.node`、`pause.seq`）。已经暂停的运行又遇到别的原因时，记着的原因不换：先到的那个本来就要人处理。有两个例外：人接手会换掉带着 `resume_at_ms` 的限额暂停和 `agent_unavailable` 暂停（§ 30.8、§ 30.16）；进程退出没确认（下面）会换掉别的暂停，或者在 `user`、`taken_over` 上只补一条 `detail`。暂停期间能做什么见 § 30.7。
 
 **进程退出没确认**：提交之前要先收掉 agent 进程（§ 30.8「收尾时收掉进程」）。等了 `SHUTDOWN_TIMEOUT`（8 秒；摘掉的进程前面还有一个没关完的旧进程时是两段，最坏 16 秒）还没确认它退出时，那个进程可能还在往 worktree 里写：daemon 不提交，运行暂停（`stuck`，`pause.detail = "agent_exit_unconfirmed"`），执行仍是 `running`。执行失败（`failed`）之前收进程遇到这种情况也一样：不记失败，暂停，等人。这一种暂停在运行已经暂停着时：原因是 `user` 或 `taken_over` 的不换原因，只把 `pause.detail` 记成 `agent_exit_unconfirmed`（没有「经过」事件，也不推送，同通知的规则）；别的原因换成 `stuck`（同「人接手」换掉限额暂停）。不然那个进程的结论没有地方记，之后一次收尾就会提交。收尾看 `pause.detail`，不看原因，所以重启之后也一样。暂停期间收尾什么都不做（§ 30.7），重启之后也一样；人确认旧进程已退出之后恢复，daemon 清掉这次收尾所等的旧关闭记录，收尾才继续。恢复时只确认那次关闭，其间启动的新进程仍要正常收掉。
 
@@ -3881,6 +3882,7 @@ End your final message with one fenced block in exactly this form, with the valu
 | `usage_limit` | 限额类的错误 | 在同一个会话里发续做的消息；有 `resume_at_ms` 时到点自动恢复 |
 | `git_state` | 不能提交、不能存成引用，或者 worktree 不在运行的分支上（§ 30.8） | 重新做那一步 |
 | `worktree` | 运行的 worktree 建不出来或者复核不过 | 目录不存在就重建；路径被换掉的，再复核一次，不过就再次暂停 |
+| `agent_unavailable` | 这一步的角色是镜像 agent，它所在的节点不在、或者拒绝了（§ 30.16）；`pause.detail` 是 `not_ready`、`offline` 或 `refused` | 不要求参数。把这一步的任务在同一个会话里再发一遍；agent 回来了、或者到了 `resume_at_ms`，daemon 自己也会这样恢复 |
 
 允许的轮数是 `max`（daemon 另有一个 1000 轮的硬上限，只限定义里的 `max`，不限人再给的轮次：那些受派发次数的上限约束）加上人再给的轮次。
 
@@ -3918,7 +3920,7 @@ End your final message with one fenced block in exactly this form, with the valu
 **通知**（§ 14）：
 
 - 运行没结束时，运行里的会话不发 `turn_finished`、`session_idle` 和 `error`：每一步都发会淹没别的通知。`permission_requested` 照常发；人明确标的 `follow_up` 也照常提醒。运行结束之后，这些会话和普通会话一样发通知；但运行没结束时开始的 idle 不会补发 `session_idle`（否则每一步的会话在运行结束时一起提醒），只有运行结束之后才开始的 idle（人往会话里发了消息之后）照常提醒。
-- 运行进入 `waiting`，或者暂停并且要人处理，发新类别 `flow_waiting`。「记不记」和「推不推」是两条规则，都按原因定：记进「经过」的是 `gate` 和除 `user`、带着 `resume_at_ms` 的 `usage_limit` 以外的暂停原因；推送是同一集合去掉 `taken_over`——是人造成的暂停，接手的人就在现场，记下来但不打扰他。所以 § 30.8 里带着 `resume_at_ms` 的限额暂停被换成 `taken_over` 时，也是记而不推。每次进入等人的状态推一次，不受 § 14 的 60 秒去重限制（每次新的等待都跟在人的动作之后，吞掉第二次会藏住运行又停下来了）。**至多一次**：状态写是有条件的，只有写成功的一方在同一个事务里写「经过」、提交之后再宣布，所以不会重复；但提交和宣布之间崩溃、或者还没连上 hub 时，这一次推送就丢了，没有谁补发（在线的客户端从 `flow.run_changed` 取）。设备上同一项的通知由 Web 按 `todo:<节点>:<项>` 合并。沿用 `notify` 的外壳，`session_id = "todo_<todo_id>"`（和 `twin_question` 同一个表示法，§ 26.5），`detail` 为空：流程名、步骤和原因都不进明文信封。
+- 运行进入 `waiting`，或者暂停并且要人处理，发新类别 `flow_waiting`。「记不记」和「推不推」是两条规则，都按原因定：记进「经过」的是 `gate` 和除 `user`、带着 `resume_at_ms` 的 `usage_limit`、带着 `resume_at_ms` 的 `agent_unavailable` 以外的暂停原因；推送是同一集合去掉 `taken_over`——是人造成的暂停，接手的人就在现场，记下来但不打扰他。所以 § 30.8 里带着 `resume_at_ms` 的限额暂停被换成 `taken_over` 时，也是记而不推。每次进入等人的状态推一次，不受 § 14 的 60 秒去重限制（每次新的等待都跟在人的动作之后，吞掉第二次会藏住运行又停下来了）。**至多一次**：状态写是有条件的，只有写成功的一方在同一个事务里写「经过」、提交之后再宣布，所以不会重复；但提交和宣布之间崩溃、或者还没连上 hub 时，这一次推送就丢了，没有谁补发（在线的客户端从 `flow.run_changed` 取）。设备上同一项的通知由 Web 按 `todo:<节点>:<项>` 合并。沿用 `notify` 的外壳，`session_id = "todo_<todo_id>"`（和 `twin_question` 同一个表示法，§ 26.5），`detail` 为空：流程名、步骤和原因都不进明文信封。
 - 运行 `done`：对最后一条 `agent` 执行的会话发一次 `turn_finished`，客户端照 § 22.3 的做法显示成「做完了，等你验收」。
 - hub 要认 `flow_waiting` 这个类别词（缺省推送开、邮件关，[hub.md § 6.3](hub.md#63-偏好)），实现时一起改。hub 只识别类别词，不解析任何内容。还没升级的 hub 解不了带这个类别的 `notify`，会把它丢掉：推送发不出去，在线的客户端不受影响。所以 hub 要先于 daemon 升级。
 
@@ -4016,7 +4018,7 @@ End your final message with one fenced block in exactly this form, with the valu
 - **威胁模型**：daemon 会按人开始的流程自己发起一连串会话、把声明的上游输出放进下游提示，并在运行分支上提交。信任边界见 [architecture.md § 5.6](../architecture.md#56-威胁模型) 和 ADR-82「代价」。
 ### 30.16 镜像 agent 担任角色
 
-> **已决定，未实现。** [ADR-84](../decisions.md#adr-84-流程的角色可以用镜像-agent) 的规格。实现之前，§ 30.6 的「镜像 agent 不能担任角色」照旧。下面用 A 指有 agent 的节点，B 指运行流程的节点（§ 29）。
+> **已实现。** [ADR-84](../decisions.md#adr-84-流程的角色可以用镜像-agent) 的规格：镜像句柄的关停先后、流程引擎、CLI 和 Web。下面用 A 指有 agent 的节点，B 指运行流程的节点（§ 29）。验证到哪了见本节末尾。
 
 **角色的解析**（改 § 30.6）
 
@@ -4030,9 +4032,9 @@ End your final message with one fenced block in exactly this form, with the valu
 
 **收尾时收掉进程**（改 § 30.8、§ 29.8）
 
-- 对镜像 agent，「确认进程退出了」的意思是 B 上这个会话的工具门已经关上并排空：排队的调用撤掉，正在跑的命令终止，已经开始的写做完（§ 29.6「并发和取消」）。这之后 A 上的进程就算还在，也改不了 worktree。
-- 镜像句柄的关停因此分两段：先排空工具门、应答，再通知 A（`mirror.shutdown`）。通知最多等 3 秒，等不到、A 不在线，都不影响「已经关完」。排空工具门本身超过了 `SHUTDOWN_TIMEOUT`（一条命令终止不了、文件系统卡住），照旧算没确认，运行暂停（`stuck`，`agent_exit_unconfirmed`）。
-- **补发关停**：通知没被 A 确认的运行，B 记着它的 `run_id`，下一次读这条连接的 `mirror.status` 时补发，确认了或者这个会话又被用起来了就不再发。每条连接最多记 256 个，满了丢最早的。A 那边，连接断开超过 10 分钟的空闲运行本来就会自己收掉（§ 29.3）。
+- 对镜像 agent，「确认进程退出了」的意思是 B 上这个会话的工具门已经关上并排空：排队的调用撤掉，正在跑的命令的整个进程组被强制终止（信号已经发出，不等系统回收进程），已经开始的写做完（§ 29.6「并发和取消」）。这之后 A 上的进程就算还在，也改不了 worktree。一个例外和本机 agent 一样：之前某条命令在 B 上起的、自己脱离了进程组的后代进程（`setsid … &`），终止命令时杀不到它，它之后还可能写。
+- 镜像句柄的关停因此分两段：先排空工具门、应答，再通知 A（`mirror.shutdown`）。排空期间被撤掉或者做完的调用，结果不再发给 A（反正马上要让它关掉）。通知最多等 3 秒，等不到、A 不在线，都不影响「已经关完」。排空工具门本身超过了 `SHUTDOWN_TIMEOUT`（一条命令终止不了、文件系统卡住），照旧算没确认，运行暂停（`stuck`，`agent_exit_unconfirmed`）。
+- **补发关停**：通知没被 A 确认的运行（A 不在线、3 秒里没有应答），B 记着它的 `run_id`，下一次读这条连接的 `mirror.status` 时补发。A 应答了、说没有这个运行或者它不在跑、说这个运行不是这台设备的，都算确认。这个会话又被用起来、而且 A 接受了那次拉起之后，也不再发：A 拉起一个还活着的 `run_id` 时会先关掉旧进程。每条连接最多记 256 个，满了丢最早的。A 那边，连接断开超过 10 分钟的空闲运行本来就会自己收掉（§ 29.3）。
 
 **agent 不可用**（改 § 30.7、§ 30.8、§ 30.10）
 
@@ -4045,13 +4047,16 @@ End your final message with one fenced block in exactly this form, with the valu
 | A 拒绝拉起或者拒绝这条消息（范围、名额、每日轮数、暂停、限速、agent 没准备好、没有审查器） | 会话的 `error`，`code = agent_request_rejected` | `refused` |
 | 往已有的会话里发补要输出、续做的消息时，这个 agent 不是 ready | 发送被拒，`agent_unavailable` | `not_ready` |
 
-- **怎么认**：会话是 `interrupted` 时，看结束的那一轮里有没有 `agent_disconnected` / `agent_unavailable` 这两种提示。有，是 A 不在；没有，是 daemon 自己重启打断的，照旧按 `interrupted` 失败处理。
+- **怎么认**：会话是 `interrupted` 时，依次看：
+  - 最后结束的一轮是 `completed`：这一步其实做完了，A 是在它空闲时掉的线（镜像会话空闲时掉线也会变成 `interrupted`，本机会话不会）。照常收尾：输出已经在 B 的库里，A 的进程也已经不在了。
+  - 最后结束的那一轮里、或者它结束之后，有 `agent_disconnected` / `agent_unavailable` 这两种提示：是 A 不在（`offline`）。空闲时掉线的提示不挂在任何一轮上，所以两种位置都要看。
+  - 都没有：是 daemon 自己重启打断的，照旧按 `interrupted` 失败处理。
 - **处理**：运行暂停，`pause.reason = agent_unavailable`（新的取值），`pause.node` / `pause.seq` 指这一步。已经有执行的，它保持 `running`：不重置 worktree，不开新会话，不占 `retries`，不计派发，不算循环的一轮。还没有执行的（`not_ready`），不建执行。不收进程：会话已经没有进程了。
 - **自己恢复**：
   - `not_ready`、`offline`：不设恢复时间。这个 agent 重新变成 ready 时，daemon 恢复运行（agent 列表变了就看一遍等着它的运行）。
-  - `refused`：`pause.resume_at_ms` 按限额那套间隔（§ 30.8「限额」）：这一条执行第 1 次是 5 分钟后，第 2 次 15 分钟，第 3 次 60 分钟。这个 agent 的状态变了（A 改了范围、解除了暂停）也立刻恢复一次。
-  - 同一条执行自己恢复过 10 次之后不再自己恢复，等人（和限额共用 `limit_hits` 这个计数）。
-  - 人可以随时 `flow.run_resume`。
+  - `refused`：`pause.resume_at_ms` 按限额那套间隔（§ 30.8「限额」），取这条执行的计数：计到 1 是 5 分钟后，2 是 15 分钟，3 是 60 分钟，再往后不设时间、等人。这个 agent 的状态变了（A 改了范围、解除了暂停）也立刻恢复一次。
+  - **计数**是这条执行的 `limit_hits`，和限额共用：每次因为限额或者 agent 不可用暂停，以及每次不暂停直接恢复，都加一。所以之前掉过几次线的执行，头一回被拒绝时间隔可能已经排到后面。计数到了 10 就不再自己恢复，等人。
+  - 人可以随时 `flow.run_resume`，这个原因不要求带任何参数（§ 30.10 的表）。
 - **恢复时发什么**：这一步的任务再发一遍。消息是固定的两句加上这一步原来的整条消息（§ 30.8「消息」）：
 
   ````
@@ -4060,8 +4065,17 @@ End your final message with one fenced block in exactly this form, with the valu
   <这一步的第一条消息，原样>
   ````
 
-  它的 `message_id` 由运行 id、执行的 `seq` 和这是第几次恢复算出来，所以同一次恢复被重新发出不会发两遍。会话里还积压着上一次没发出去的消息时，两条一起到 agent 那里，任务出现两遍，不另外处理。补要输出的那一轮被打断的，恢复之后照常收尾：输出不合格再补要一次。
+  原样指的是会话里存着的那条用户消息的内容，不重新组装：清单项的标题和正文可能已经被人改过。
+
+  它的 `message_id` 由运行 id、执行的 `seq` 和这是第几次恢复算出来，所以同一次恢复被重新发出不会发两遍。会话里还积压着上一次没发出去的消息时，两条一起到 agent 那里，任务出现两遍，不另外处理。补要输出的那一轮被打断的，恢复之后照常收尾：这条执行的「已经补要过」清掉，输出不合格可以再补要一次。这一次补要的消息用新的 `message_id`（多带一个「第几代」）：沿用原来那个的话，会话会把它当成重复的消息，什么都不发。
 - **还没有执行时**（`not_ready`）：恢复就是重新走启动前检查，agent 还不是 ready 就再次暂停。
+- **发现的时候 agent 已经回来了**（`offline` 而这个 agent 此刻是 ready）：不暂停，直接按恢复处理，计一次；已经计满 10 次时照常暂停，等人。否则没有谁会再来叫醒它。`not_ready` 没有执行可续，调度每一遍开头看一眼等着的运行，agent 回来了就恢复；daemon 重启之后也靠这一眼接上。
+- **恢复之后 agent 还是不在**（发消息被拒，`agent_unavailable`）：再次暂停，`not_ready`，计一次。
+- **开会话那一刻 agent 刚好变得不可用**：这时执行已经建了、派发已经计了，它保持 `running`、没有会话，运行暂停（`not_ready`）；恢复时照「还没有会话」处理，用原来那条消息的 id 开会话。「不计派发」对启动前检查拦下的情况成立，对这个窗口不成立。
+- **恢复的那条消息在会话里、却没有哪一轮是它开的**（daemon 关停时积压里的消息不保留）：当成一次新的恢复，用下一个 id 再发，计一次。
+- **人接手**（§ 30.8）会换掉带着 `resume_at_ms` 的这种暂停，同换掉带恢复时间的限额暂停：不然到点之后 daemon 会往人正在用的会话里发消息。agent 回来时的自动恢复同样跳过人接手着的会话。
+- **运行不在 `running` 时**（人暂停着、停在别的原因上）：照 § 30.7，什么都不发；等运行回到 `running` 再按上面处理。
+- **怎么算镜像 agent**：角色的 agent id 里带 `@`。本机 agent 的 id 不可能带它（§ 29.5），连接已经断开、agent 不在列表里时也照样认得出。
 - **通知和「经过」**（改 § 30.11）：没有恢复时间的（`not_ready`、`offline`，以及自己恢复的次数用完之后）记「经过」并推送一次；带着 `resume_at_ms` 的不记不推，同带恢复时间的限额暂停。
 - **卡住**的 2 小时检查不变：等审批的会话不在检查范围里，镜像角色等人批命令不会被算成卡住。
 
@@ -4095,10 +4109,7 @@ End your final message with one fenced block in exactly this form, with the valu
 - 信任在运行当中被关掉：下一步失败，运行暂停（`error` / `invalid_settings`）。
 - Twin 和周期项仍然不选镜像 agent。
 
-**实现顺序**
+**验证到哪了**
 
-1. 镜像句柄的关停先后和补发关停（`crates/daemon/src/mirror`）。
-2. 流程引擎：角色解析、agent 不可用的识别、暂停和恢复（`crates/daemon/src/flows`，`crates/protocol` 的一个枚举值）。
-3. CLI 和 Web。
-4. 威胁模型的文档（ADR-84「代价」列的那几处）和 CHANGELOG。
-
+- 自动测试用进程内的假镜像源：四种 agent 不可用的情况、自动恢复和它的上限、恢复时重发的任务、重连后的再次补要、空闲时掉线、daemon 重启、信任被关掉；镜像句柄的关停先后和补发关停。
+- **没有做的**：两台机器之间、带真实 agent 的流程运行；A 是真的 Claude Code 时一次完整的「规划、实现、审查」；A 的额度真的用完时的表现。

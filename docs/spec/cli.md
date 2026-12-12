@@ -332,6 +332,8 @@ Twin 的范围、运行记录和问题（[daemon.md § 26](daemon.md#26-twin)）
 | `anycon flow approve <run> [--file <json>]` / `anycon flow stop <run>` | 用 `flow.run_get` 读正在等待的 gate 序号，再调 `flow.gate_answer`。`approve` 放行，`stop` 结束运行。review gate 可用 `--file` 提交符合列表声明的 JSON 数组（可以为空），不给文件时原样放行 `draft`。confirm gate 用不带文件的 `approve` |
 | `anycon flow config [--pause \| --unpause] [--daily-dispatches <n>] [--max-sessions <n>]` | 不带设置选项读 `flow.config_get`，带则调 `flow.config_set`，只写给出的字段。显示节点暂停开关、今天的派发用量和当前运行会话的用量。`--pause` 暂停新运行和新步骤，已在跑的 turn 继续 |
 
+`--role` 里的 agent 可以是镜像 agent（[daemon.md § 30.16](daemon.md#3016-镜像-agent-担任角色)）：写 `<agent>@<节点>`，节点可以是完整的 id、完全相等的名字或者唯一的 id 前缀，解析同 `anycon new --agent`；对不上或者不唯一就报错并列出候选。节点名里可以有 `:`，所以 `<agent>@<节点>[:<模型>]` 可能有不止一种切法：只有一种对得上就用它，有两种都对得上就报错并列出来，让人改用完整的节点 id。`anycon flow status` 对 `agent_unavailable` 的暂停写明是在等别的节点上的 agent、还是被那个节点拒绝了，有自动再试的时间就写上。
+
 `--deadline` 同 `todo --due` 的时间格式：`YYYY-MM-DD`（当天 00:00 UTC），或 RFC 3339 时刻（如 `2027-12-01T09:00:00Z`、`2027-12-01T17:00+08:00`，秒可省，不带小数秒）。新设置的截止时间须在未来。
 
 所有子命令支持 `--json`，打印单行 RPC 结果。比如 `ls` 为 `{ flows }`，`run` 为 `{ run, todo }`，`runs` 为 `{ runs, has_more }`，`status` 为 `{ run, flow, execs, has_more }`（取完本次查看的执行记录，`has_more` 为 `false`），运行控制和 gate 答复为 `FlowRun`，`rm` 为 `{}`。RPC 错误按 § 4 写到 stderr，带节点给出的字段、原因及校验问题。

@@ -1,14 +1,14 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { METHODS, type FlowRunGetResult } from '@/protocol'
+import { METHODS, type FlowRun, type FlowRunGetResult } from '@/protocol'
 import { handleNotification } from '@/features/sync/notifications'
 import { useTodos } from '@/features/todos/store'
 import { TodoDetailPane } from '@/features/todos/ui/TodoDetailPane'
 import { useNodes } from '@/stores/nodes'
 import { setRpc } from '@/transport/instance'
 import { FakeRpc } from '@/test/fakeRpc'
-import { builtinFlow, flowExec, flowRun, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
+import { builtinFlow, flowExec, flowRun, mockAgent, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
 import { resetFlowRuns } from './service'
 
 vi.mock('@tanstack/react-router', async (orig) => (await import('@/test/routerMock')).mockRouter(await orig<object>(), vi.fn(), {}))
@@ -100,4 +100,29 @@ it('hides the run on a node that no longer advertises flows', () => {
   render(<TodoDetailPane node={N} todo="t1" />)
   expect(screen.queryByTestId('flow-run')).toBeNull()
   expect(rpc.methods()).not.toContain(METHODS.FLOW_RUN_GET)
+})
+
+const mirroredRun = (pause: FlowRun['pause']) => flowRun({
+  status: 'paused', pause, roles: { coder: { agent: 'claude@m1', mode: 'default', no_push: true } },
+})
+
+async function showPause(pause: FlowRun['pause'], listed: boolean) {
+  const run = mirroredRun(pause)
+  useNodes.setState({ byId: { [N]: { ...useNodes.getState().byId[N]!, agents: listed ? [mockAgent({ id: 'claude@m1', host: { node_id: 'm1', name: 'Mac' } })] : [] } } })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow, execs: [], has_more: false })
+  render(<TodoDetailPane node="aaaaaaaa" todo="t1" />)
+  return screen.findByTestId('flow-run')
+}
+
+it.each([
+  ['not_ready', undefined, true, 'the agent on Mac is not available', 'Waiting for the agent on Mac to become available. The run normally continues by itself when it does; you can also resume it.'],
+  ['offline', undefined, false, 'the agent on the other node is not available', 'Waiting for the agent on the other node to become available. The run normally continues by itself when it does; you can also resume it.'],
+  ['refused', 1_800_000_000_000, true, 'Mac refused this step', 'Mac refused this step (scope, capacity or quota). It will be tried again at '],
+  ['refused', undefined, true, 'Mac refused this step', 'Mac refused this step (scope, capacity or quota). Resume the run when that is sorted out.'],
+  ['refused', undefined, false, 'the other node refused this step', 'The other node refused this step (scope, capacity or quota). Resume the run when that is sorted out.'],
+])('describes an unavailable mirrored agent in the run detail (%s, retry %s, listed %s)', async (detail, resume_at_ms, listed, label, hint) => {
+  const card = await showPause({ reason: 'agent_unavailable', node: 'build', detail, ...(resume_at_ms === undefined ? {} : { resume_at_ms }) }, listed)
+  await waitFor(() => expect(card).toHaveTextContent(label))
+  await waitFor(() => expect(card).toHaveTextContent(hint))
+  expect(within(card).getByRole('button', { name: 'Resume run' })).toBeInTheDocument()
 })

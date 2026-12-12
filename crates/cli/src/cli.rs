@@ -217,6 +217,8 @@ pub struct FlowRunArgs {
     #[arg(long, value_name = "ID", default_value = anycon_daemon::flows::builtin::PLAN_BUILD_REVIEW_ID)]
     pub flow: String,
     /// Override a role's agent and optionally its model (repeatable)
+    ///
+    /// For a mirrored agent, use <agent>@<node ID>, <agent>@<unique node name>, or <agent>@<unique node ID prefix>.
     #[arg(long, value_name = "NAME=AGENT[:MODEL]", value_parser = parse_flow_role)]
     pub role: Vec<(String, String, Option<String>)>,
     /// Override a role's permission mode (repeatable)

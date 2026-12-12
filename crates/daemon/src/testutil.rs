@@ -1380,6 +1380,12 @@ impl TestDaemon {
         .await
     }
 
+    /// [`TestDaemon::start_mirror`]，并带 git 夹具（`new_repo`）：流程要在项目里开 worktree，角色用镜像 agent（`fake@source`）。
+    pub async fn start_mirror_git(source: Arc<crate::mirror::fake::FakeSource>) -> TestDaemon {
+        Self::start_inner(&[], false, None, Kit::Mirror(source), true, vec![], crate::update::UpdateCheckOptions::off())
+            .await
+    }
+
     /// 用可编排的 fake 和支持工作区调用的 mock 测镜像源端。
     pub async fn start_mirror_serve(overrides: &[(&str, &str)]) -> TestDaemon {
         Self::start_mirror_serve_hub(overrides, None).await

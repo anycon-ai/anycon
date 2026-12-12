@@ -3,7 +3,8 @@
 //! - **用哪个 shell**（[`detect_shell`]）：Windows 上先找 `pwsh`（PowerShell 7），没有用 `powershell`（Windows PowerShell 5.1）；
 //!   别的系统先找 `bash`，没有用 `sh`。工具说明里写着实际用的是哪个。
 //! - **每次调用一个新进程**，cwd 是会话的工作目录，不保留上一次的目录和变量。stdin 是空的。
-//! - 进程放进自己的进程树（unix 进程组 / Windows Job Object），超时、会话取消、命令自己退出时整棵清掉，所以没有后台命令。
+//! - 进程放进自己的进程树（unix 进程组 / Windows Job Object），工具等命令结束，超时或会话取消时杀掉整个进程组 / Job Object。
+//!   unix 上自己 `setsid` 脱离进程组的后代不在其内，进程组杀不到它。
 //! - stdout 和 stderr 合在一起，太长时保留头尾（`anycon_adapters::common::run_merged`）。
 //! - 环境由调用方给全（和本机 agent 进程拿到的一样），不继承 daemon 自己的。
 //!

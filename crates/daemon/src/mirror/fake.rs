@@ -43,6 +43,18 @@ pub enum Received {
     Shutdown,
 }
 
+/// 假运行怎么回应 `shutdown`。
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ShutdownMode {
+    /// 记下请求、关掉事件通道并成功返回（缺省）。
+    #[default]
+    Answer,
+    /// 记下请求，之后永远不应答，事件通道也不关。
+    Hang,
+    /// 记下请求、关掉事件通道，然后返回错误。
+    Fail,
+}
+
 /// 每次 send 消费一份脚本。各运行有独立的事件流、等待点和收到的请求。
 #[derive(Default)]
 pub struct FakeSource {
@@ -145,6 +157,8 @@ impl MirrorSource for FakeSource {
             state: Mutex::new(Script { tx: Some(tx), ..Default::default() }),
             received: Mutex::default(),
             delay_cancel: AtomicBool::new(false),
+            hang_results: AtomicBool::new(false),
+            shutdown_mode: Mutex::new(ShutdownMode::Answer),
             settings_apply: Mutex::new(SettingsApply { applied_now: true, restart_required: false }),
         });
         self.runs.lock().unwrap().push(run.clone());
@@ -208,6 +222,10 @@ pub struct FakeRun {
     state: Mutex<Script>,
     /// 推迟取消的确认，由测试显式推送结束。
     pub delay_cancel: AtomicBool,
+    /// 设了就让工作区工具结果的转发永远不返回（请求仍记在 `received` 里）。
+    pub hang_results: AtomicBool,
+    /// 对 `shutdown` 的回应方式。
+    pub shutdown_mode: Mutex<ShutdownMode>,
     /// 收到的所有控制请求。
     pub received: Mutex<Vec<Received>>,
     /// 改设置时指定的答复。
@@ -258,6 +276,14 @@ impl FakeRun {
             state.advance(withdrawn).unwrap();
         }
     }
+    /// 之后的 `shutdown` 按 `mode` 回应。
+    pub fn set_shutdown(&self, mode: ShutdownMode) {
+        *self.shutdown_mode.lock().unwrap() = mode;
+    }
+    /// 收到过几次 `shutdown`。
+    pub fn shutdowns(&self) -> usize {
+        self.received.lock().unwrap().iter().filter(|r| matches!(r, Received::Shutdown)).count()
+    }
     fn record(&self, req: Received) -> SourceResult<()> {
         self.received.lock().unwrap().push(req);
         if self.offline.load(Ordering::Acquire) {
@@ -283,6 +309,9 @@ impl SourceRun for FakeRun {
     async fn result(&self, result: CallResult) -> SourceResult<()> {
         let id = result.call_id.clone();
         self.record(Received::Result(result))?;
+        if self.hang_results.load(Ordering::Relaxed) {
+            return std::future::pending().await;
+        }
         self.state.lock().unwrap().advance(Some(Waiting::Call(id)))
     }
     async fn cancel(&self, turn_id: TurnId) -> SourceResult<()> {
@@ -324,7 +353,14 @@ impl SourceRun for FakeRun {
     }
     async fn shutdown(&self) -> SourceResult<()> {
         let result = self.record(Received::Shutdown);
+        let mode = *self.shutdown_mode.lock().unwrap();
+        if mode == ShutdownMode::Hang {
+            return std::future::pending().await;
+        }
         self.state.lock().unwrap().tx.take();
+        if mode == ShutdownMode::Fail {
+            return Err(SourceError::Other);
+        }
         result
     }
 }

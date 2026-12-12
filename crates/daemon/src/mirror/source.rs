@@ -303,4 +303,8 @@ pub trait SourceRun: Send + Sync {
     async fn set_settings(&self, settings: SourceSettings) -> SourceResult<SettingsApply>;
     /// 停止进程，保留运行记录。
     async fn shutdown(&self) -> SourceResult<()>;
+    /// 同 [`SourceRun::shutdown`]，但向源要应答最多等 `limit`。缺省实现不另设期限。
+    async fn shutdown_within(&self, _limit: std::time::Duration) -> SourceResult<()> {
+        self.shutdown().await
+    }
 }

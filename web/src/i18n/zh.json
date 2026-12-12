@@ -231,6 +231,26 @@
     "runDeadline": "截止于 {{time}}",
     "autoResume": "将于 {{time}} 自动恢复",
     "pausedByUser": "手动暂停",
+    "roleMirrorNote": "这个角色的步骤由 {{name}} 上的 agent 来做，这次运行的内容会到那个节点。",
+    "roleNotUnattended": "这个角色每一次改文件、每一条命令都会等你批准。如果 {{name}} 上的 agent 带审查器，可以到<settings>「镜像」</settings>设置里打开对 {{name}} 的信任，让审查器来放行。",
+    "quotaLeft_other": "{{name}} 今天还给这台节点留了 {{count}} 轮。",
+    "quotaShort": "比这次运行最多要的 {{max}} 次派发少，可能在半路停下来等额度。",
+    "agentUnavailable": {
+      "reason": {
+        "waiting": "{{name}} 上的 agent 现在不可用",
+        "waitingAnon": "另一个节点上的 agent 现在不可用",
+        "refused": "{{name}} 拒绝了这一步",
+        "refusedAnon": "另一个节点拒绝了这一步"
+      },
+      "hint": {
+        "waiting": "在等 {{name}} 上的 agent 可用，通常可用了会自己接着跑，也可以手动恢复。",
+        "waitingAnon": "在等另一个节点上的 agent 可用，通常可用了会自己接着跑，也可以手动恢复。",
+        "refusedAt": "{{name}} 拒绝了这一步（范围、名额或额度），{{time}} 会自动再试。",
+        "refusedAtAnon": "另一个节点拒绝了这一步（范围、名额或额度），{{time}} 会自动再试。",
+        "refused": "{{name}} 拒绝了这一步（范围、名额或额度）。处理好之后恢复运行。",
+        "refusedAnon": "另一个节点拒绝了这一步（范围、名额或额度）。处理好之后恢复运行。"
+      }
+    },
     "unknownStatus": "未知状态",
     "unknownStep": "不支持的步骤",
     "outline": "流程大纲",
@@ -506,7 +526,8 @@
           "taken_over": "有人接手了会话",
           "usage_limit": "agent 用完了额度",
           "git_state": "git 的状态不能继续",
-          "worktree": "worktree 没能准备好"
+          "worktree": "worktree 没能准备好",
+          "agent_unavailable": "另一个节点上的 agent 现在不可用"
         }
       }
     },

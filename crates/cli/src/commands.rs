@@ -1186,7 +1186,14 @@ fn pick_ready_agent(agents: &[AgentInfo]) -> Result<&AgentInfo> {
     }
 }
 
-fn resolve_mirror_agent<'a>(agents: &'a [AgentInfo], wanted: &str, agent: &str, node: &str) -> Result<&'a AgentInfo> {
+/// `option` 是出错提示里让用户重选的选项名（`--agent`、`--role`）。
+pub(crate) fn resolve_mirror_agent<'a>(
+    agents: &'a [AgentInfo],
+    wanted: &str,
+    agent: &str,
+    node: &str,
+    option: &str,
+) -> Result<&'a AgentInfo> {
     if let Some(exact) = agents.iter().find(|info| info.id == wanted) {
         return Ok(exact);
     }
@@ -1205,7 +1212,7 @@ fn resolve_mirror_agent<'a>(agents: &'a [AgentInfo], wanted: &str, agent: &str, 
             } else {
                 let ids = candidates.iter().map(|(info, _)| table_cell(&info.id)).collect::<Vec<_>>().join(", ");
                 CliError::usage(format!(
-                    "More than one mirrored agent matches {:?}. Choose --agent from: {ids}.",
+                    "More than one mirrored agent matches {:?}. Choose {option} from: {ids}.",
                     table_cell(wanted)
                 ))
             }
@@ -1225,7 +1232,7 @@ pub(crate) async fn pick_agent(conn: &Conn, wanted: Option<&str>, mode: Option<&
     };
     let r: AgentListResult = conn.call(methods::AGENT_LIST, json!({})).await?;
     let info = match mirror {
-        Some((id, agent, node)) => resolve_mirror_agent(&r.agents, id, agent, node)?,
+        Some((id, agent, node)) => resolve_mirror_agent(&r.agents, id, agent, node, "--agent")?,
         None => pick_ready_agent(&r.agents)?,
     };
     if let Some(mode) = mode.filter(|mode| info.host.is_some() && !info.modes.iter().any(|m| m.id == *mode)) {

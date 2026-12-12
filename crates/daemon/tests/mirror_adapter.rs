@@ -3,9 +3,10 @@
 use std::time::Duration;
 
 use anycon_agent_api::{AgentEvent, DisconnectReason, ResumeHandle, SettingsApply};
+use anycon_daemon::sessions::RetireOutcome;
 use anycon_daemon::{
     mirror::{
-        fake::{done, FakeSource, Received},
+        fake::{done, FakeSource, Received, ShutdownMode},
         source::{SourceEvent, SourceRun},
         ToolCall,
     },
@@ -934,4 +935,50 @@ async fn no_push_is_a_local_option_that_takes_effect_without_a_restart() {
     }
     assert!(!source.last_run().received.lock().unwrap().iter().any(|r| matches!(r, Received::Settings(_))));
     td.shutdown().await;
+}
+
+/// 源在线但不应答（或报错）关停：工具门排空之后进程就算收掉了，回收不能报成没确认。
+async fn retire_with(mode: ShutdownMode) {
+    let source = FakeSource::new("fake");
+    source.script(vec![
+        AgentEvent::Event(Event::TextDelta { text: "hello".into() }).into(),
+        done(TurnDoneReason::Completed),
+    ]);
+    let td = TestDaemon::start_mirror(source.clone()).await;
+    let mut c = td.client("owner");
+    let s: SessionSummary = c.call(&td, methods::SESSION_CREATE, json!({"agent":"fake@source"})).await.unwrap();
+    let _: SessionSendResult =
+        c.call(&td, methods::SESSION_SEND, json!({"session_id":s.id,"message_id":"m","content":"go"})).await.unwrap();
+    wait_history(&td, &mut c, &s.id, |e| matches!(e, Event::TurnDone { .. })).await;
+    source.last_run().set_shutdown(mode);
+    let started = std::time::Instant::now();
+    let outcome = loop {
+        match td.ctx.sessions.retire_agent(&s.id, false).await {
+            RetireOutcome::Skipped(anycon_daemon::sessions::RetireSkip::TurnRunning) => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            other => break other,
+        }
+    };
+    assert_eq!(outcome, RetireOutcome::Retired);
+    assert!(started.elapsed() < Duration::from_secs(5), "retire must not wait for the source");
+    // 源是在答复之后才被通知的
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while source.last_run().shutdowns() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the source is told to stop");
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn retire_is_confirmed_when_the_source_never_answers_the_shutdown() {
+    retire_with(ShutdownMode::Hang).await;
+}
+
+#[tokio::test]
+async fn retire_is_confirmed_when_the_source_answers_the_shutdown_with_an_error() {
+    retire_with(ShutdownMode::Fail).await;
 }

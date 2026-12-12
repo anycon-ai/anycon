@@ -262,6 +262,15 @@ pub fn compose_message(input: &ComposeInput) -> String {
     compose_segments(input).into_iter().map(|s| s.text).collect::<Vec<_>>().join("\n\n")
 }
 
+/// 镜像 agent 不可用之后恢复时发的消息（§ 30.16「恢复时发什么」）：固定的两句，一个空行，再加这一步原来的第一条消息。
+/// `first` 取自会话里存着的那条用户消息，原样放进去、不重新组装（清单项的标题和正文可能已经被人改过）。
+pub fn resume_message(first: &str) -> String {
+    format!("{RESUME_PREAMBLE}\n\n{first}")
+}
+
+/// [`resume_message`] 的开头两句。
+pub const RESUME_PREAMBLE: &str = "The connection to the agent was interrupted. If you have already started on the task below, continue from where you stopped; otherwise start it now.";
+
 /// 输出不合格时在同一个会话里补要的消息：只说哪里不对，再重复格式要求。
 pub fn reprompt_message(problem: &OutputProblem, outputs: &BTreeMap<String, FlowOutput>) -> String {
     let reason = match problem {
@@ -277,6 +286,20 @@ pub fn reprompt_message(problem: &OutputProblem, outputs: &BTreeMap<String, Flow
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_resume_message_is_two_fixed_sentences_a_blank_line_and_the_first_message_unchanged() {
+        let first = "do the thing\n\n---\nOverall goal:\nTitle\n";
+        let m = super::resume_message(first);
+        assert_eq!(
+            m,
+            format!(
+                "The connection to the agent was interrupted. If you have already started on the task below, \
+                 continue from where you stopped; otherwise start it now.\n\n{first}"
+            )
+        );
+        assert!(m.ends_with(first));
+    }
+
     use super::*;
     use serde_json::json;
 

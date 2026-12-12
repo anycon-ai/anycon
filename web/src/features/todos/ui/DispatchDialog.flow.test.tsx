@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { METHODS } from '@/protocol'
@@ -8,6 +8,8 @@ import { useNodes } from '@/stores/nodes'
 import { setRpc } from '@/transport/instance'
 import { resetFlowRuns } from '@/features/flows/service'
 import { DispatchDialog } from './DispatchDialog'
+
+vi.mock('@tanstack/react-router', async (orig) => (await import('@/test/routerMock')).mockRouter(await orig<object>(), vi.fn(), {}))
 
 const N = 'n'.repeat(32)
 const template = builtinFlow({ bounds: { max_dispatches: 67, max_parallel: 1 } })
@@ -102,12 +104,143 @@ it('requires the confirmation again after switching the agent', async () => {
   expect(screen.getByRole('button', { name: 'Start flow' })).toBeDisabled()
 })
 
-it('does not offer a mirrored agent for a role', async () => {
+function addMirror(...agents: Parameters<typeof mockAgent>[0][]) {
   const entry = useNodes.getState().byId[N]!
-  useNodes.setState({ byId: { [N]: { ...entry, agents: [...entry.agents, mockAgent({ id: 'gamma@m1', label: 'Gamma · Mac', host: { node_id: 'm1', name: 'Mac' } })] } } })
+  useNodes.setState({ byId: { [N]: { ...entry, agents: [...entry.agents, ...agents.map((agent) => mockAgent(agent))] } } })
+}
+
+const mac = { id: 'gamma@m1', label: 'Gamma', host: { node_id: 'm1', name: 'Mac' } }
+
+function macLink(remainingTurns?: number) {
+  return {
+    node_id: 'm1', name: 'Mac', fingerprint: 'f', online: true, paired_ms: 0,
+    ...(remainingTurns === undefined ? {} : { status: { agents: [], enabled: true, name: 'Mac', paused: false, remaining_runs: 1, remaining_turns: remainingTurns } }),
+  }
+}
+
+async function openFlow() {
   render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
   fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'builtin:plan-build-review' } })
-  const reviewer = await screen.findByRole('combobox', { name: 'Reviewer agent' })
-  const options = Array.from(reviewer.querySelectorAll('option')).map((o) => o.getAttribute('value'))
-  expect(options).toEqual(['alpha', 'beta'])
+  await screen.findByText('This flow can dispatch up to 67 sessions.')
+}
+
+it('lists a mirrored agent with its marker and a disabled one with its reason, and sends the mirrored id', async () => {
+  addMirror(mac, { id: 'delta@m1', label: 'Delta', status: 'error', host: { node_id: 'm1', name: 'Mac' }, issue: { code: 'host_offline', message: 'offline' } })
+  rpc.handlers['mirror.links'] = () => ({ links: [macLink(100)] })
+  const user = userEvent.setup()
+  await openFlow()
+  await user.click(screen.getByTestId('flow-agent-reviewer'))
+  const gamma = await screen.findByTestId('flow-agent-reviewer-gamma@m1')
+  expect(gamma).toHaveTextContent('Gamma')
+  expect(gamma).toHaveTextContent('Mirror')
+  const delta = screen.getByTestId('flow-agent-reviewer-delta@m1')
+  expect(delta).toHaveAttribute('aria-disabled', 'true')
+  expect(delta).toHaveTextContent('Delta')
+  expect(delta).toHaveTextContent(/offline/i)
+  await user.click(gamma)
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Gamma can push.*Reviewer/ }))
+  await user.click(screen.getByRole('button', { name: 'Start flow' }))
+  await waitFor(() => expect(rpc.methods()).toContain(METHODS.FLOW_START))
+  const roles = (rpc.calls.find((call) => call.method === METHODS.FLOW_START)?.params as { roles: Record<string, { agent: string }> }).roles
+  expect(roles.reviewer?.agent).toBe('gamma@m1')
+  expect(roles.coder?.agent).toBe('alpha')
+})
+
+it('explains a mirrored role, and mentions approval only when its mode is not auto', async () => {
+  addMirror({ ...mac, modes: [{ id: 'default', label: 'Default', default: true, risk: 'normal' }] })
+  const user = userEvent.setup()
+  await openFlow()
+  expect(screen.queryByTestId('flow-mirror-coder')).toBeNull()
+  await user.click(screen.getByTestId('flow-agent-coder'))
+  await user.click(await screen.findByTestId('flow-agent-coder-gamma@m1'))
+  const note = screen.getByTestId('flow-mirror-coder')
+  expect(note).toHaveTextContent("This role's steps run with the agent on Mac. The content of this run goes to that node.")
+  expect(note).toHaveTextContent('This role will ask for your approval before every file edit and command. If the agent on Mac has a reviewer, you can let it approve them instead by turning on trust for Mac in Mirror settings.')
+  expect(within(note).getByRole('link', { name: 'Mirror' })).toBeInTheDocument()
+  expect(screen.queryByTestId('flow-mirror-planner')).toBeNull()
+})
+
+it('does not mention approval for a mirrored role whose mode is auto', async () => {
+  addMirror({ ...mac, modes: [{ id: 'default', label: 'Default', default: true, risk: 'normal' }, { id: 'auto', label: 'Auto', risk: 'normal', unattended: true }] })
+  const user = userEvent.setup()
+  await openFlow()
+  await user.click(screen.getByTestId('flow-agent-coder'))
+  await user.click(await screen.findByTestId('flow-agent-coder-gamma@m1'))
+  const note = screen.getByTestId('flow-mirror-coder')
+  expect(note).toHaveTextContent("This role's steps run with the agent on Mac.")
+  expect(note).not.toHaveTextContent('approval')
+})
+
+it('shows what is left of the mirrored node quota, warns when it is short, and never blocks start', async () => {
+  addMirror(mac)
+  rpc.handlers['mirror.links'] = () => ({ links: [macLink(5)] })
+  const user = userEvent.setup()
+  await openFlow()
+  expect(screen.queryByTestId('flow-quota')).toBeNull()
+  await user.click(screen.getByTestId('flow-agent-coder'))
+  await user.click(await screen.findByTestId('flow-agent-coder-gamma@m1'))
+  const quota = await screen.findByTestId('flow-quota')
+  expect(quota).toHaveTextContent('Mac has 5 turns left today for this node.')
+  expect(quota).toHaveTextContent('That is fewer than the 67 dispatches this run may need; it may stop part-way and wait for quota.')
+  expect(quota).toHaveAttribute('data-short', 'true')
+  for (const check of screen.getAllByRole('checkbox')) fireEvent.click(check)
+  expect(screen.getByRole('button', { name: 'Start flow' })).toBeEnabled()
+})
+
+it('shows the quota without a warning when it is enough', async () => {
+  addMirror(mac)
+  rpc.handlers['mirror.links'] = () => ({ links: [macLink(500)] })
+  const user = userEvent.setup()
+  await openFlow()
+  await user.click(screen.getByTestId('flow-agent-coder'))
+  await user.click(await screen.findByTestId('flow-agent-coder-gamma@m1'))
+  const quota = await screen.findByTestId('flow-quota')
+  expect(quota).toHaveTextContent('Mac has 500 turns left today for this node.')
+  expect(quota).not.toHaveTextContent('fewer')
+})
+
+it('shows no quota hint when the other node status is not known yet', async () => {
+  addMirror(mac)
+  rpc.handlers['mirror.links'] = () => ({ links: [macLink()] })
+  const user = userEvent.setup()
+  await openFlow()
+  await user.click(screen.getByTestId('flow-agent-coder'))
+  await user.click(await screen.findByTestId('flow-agent-coder-gamma@m1'))
+  await waitFor(() => expect(rpc.methods()).toContain('mirror.links'))
+  expect(screen.getByTestId('flow-mirror-coder')).toBeInTheDocument()
+  expect(screen.queryByTestId('flow-quota')).toBeNull()
+})
+
+it('says "1 turn" in the singular', async () => {
+  addMirror(mac)
+  rpc.handlers['mirror.links'] = () => ({ links: [macLink(1)] })
+  const user = userEvent.setup()
+  await openFlow()
+  await user.click(screen.getByTestId('flow-agent-coder'))
+  await user.click(await screen.findByTestId('flow-agent-coder-gamma@m1'))
+  expect(await screen.findByTestId('flow-quota')).toHaveTextContent('Mac has 1 turn left today for this node.')
+})
+
+it('keeps the form usable when the mirror connections cannot be read', async () => {
+  addMirror(mac)
+  rpc.handlers['mirror.links'] = () => { throw new Error('offline') }
+  const user = userEvent.setup()
+  await openFlow()
+  await user.click(screen.getByTestId('flow-agent-coder'))
+  await user.click(await screen.findByTestId('flow-agent-coder-gamma@m1'))
+  await waitFor(() => expect(rpc.methods()).toContain('mirror.links'))
+  expect(screen.queryByTestId('flow-quota')).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+  for (const check of screen.getAllByRole('checkbox')) fireEvent.click(check)
+  expect(screen.getByRole('button', { name: 'Start flow' })).toBeEnabled()
+})
+
+it('preselects a mirrored agent for every role when the node has no local agent, and names the role in the picker', async () => {
+  const entry = useNodes.getState().byId[N]!
+  useNodes.setState({ byId: { [N]: { ...entry, agents: [mockAgent(mac)] } } })
+  await openFlow()
+  for (const role of ['planner', 'coder', 'reviewer']) expect(screen.getByTestId(`flow-agent-${role}`)).toHaveAttribute('data-value', 'gamma@m1')
+  expect(screen.getByTestId('flow-agent-coder')).toHaveAccessibleName('Builder agent: Gamma, Mirror')
+  expect(screen.getByTestId('flow-agent-reviewer')).toHaveAccessibleName('Reviewer agent: Gamma, Mirror')
+  expect(screen.getByTestId('flow-mirror-planner')).toBeInTheDocument()
 })

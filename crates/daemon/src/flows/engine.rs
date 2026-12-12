@@ -42,6 +42,14 @@ pub struct ResumeCloseout {
     pub continue_at: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recheck_worktree: bool,
+    /// 补要输出的消息的第几代（§ 30.16）：agent 不可用之后恢复清掉「已经补要过」时加一，让这次补要用新的 `message_id`
+    /// （[`reask_message_id_gen`]）；沿用旧的话会话把它当重复消息，什么都不发。限额的暂停不动它。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reask_gen: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// 人对一个 `loop`（按它的位置）给的东西。
@@ -545,11 +553,39 @@ pub fn reask_message_id(run_id: &str, seq: u64) -> String {
     derived_message_id(&format!("anycon-flow-reask:{run_id}:{seq}"))
 }
 
+/// [`reask_message_id`] 的第 `generation` 代：agent 不可用之后恢复会清掉「已经补要过」，输出再不合格时要再补要一次，
+/// 这一次的消息 id 不能和之前的相同（会话按 id 去重）。第 0 代就是 [`reask_message_id`]；之后的摘要前缀是
+/// `anycon-flow-reask-gen:<运行 id>:<seq>:<代>`，和别的几类 id 都不会撞上。
+pub fn reask_message_id_gen(run_id: &str, seq: u64, generation: u32) -> String {
+    if generation == 0 {
+        return reask_message_id(run_id, seq);
+    }
+    derived_message_id(&format!("anycon-flow-reask-gen:{run_id}:{seq}:{generation}"))
+}
+
 /// § 30.8「限额」：同一条执行第 `hit` 次（从 1 起，和 `flow_execs.limit_hits` 写进库之后的值相同）遇到限额、恢复时
 /// 发的续做消息的 `message_id`（`anycon-flow-continue:<运行 id>:<seq>:<hit>`）。每次恢复各是一条新消息，所以带次数；
 /// 同一次恢复重新发出得到同一个 id。
 pub fn continue_message_id(run_id: &str, seq: u64, hit: u32) -> String {
     derived_message_id(&format!("anycon-flow-continue:{run_id}:{seq}:{hit}"))
+}
+
+/// § 30.16「恢复时发什么」：agent 不可用之后恢复时，往同一个会话里发「任务再发一遍」那条消息的 `message_id`
+/// （`anycon-flow-resume:<运行 id>:<seq>:<hit>`）。`hit` 是同一条执行第几次因为 agent 不可用而恢复（和 `flow_execs.limit_hits`
+/// 写进库之后的值相同）。摘要前缀和第一条消息、补要、续做的都不同，四类 id 不会撞上；同一次恢复重新发出得到同一个 id，
+/// 会话那边按它去重。
+pub fn resume_message_id(run_id: &str, seq: u64, hit: u32) -> String {
+    derived_message_id(&format!("anycon-flow-resume:{run_id}:{seq}:{hit}"))
+}
+
+/// 同一条执行因为 agent 不可用（和限额共用 `limit_hits`）自己恢复的次数上限：到了之后定时和 agent 状态的变化都不再自动恢复，
+/// 等人（§ 30.16）。
+pub const AUTO_RESUME_MAX_HITS: u32 = 10;
+
+/// § 30.16「自己恢复」：A 拒绝了这一步（`refused`）之后什么时候再试：同一条执行第 1、2、3 次是 5、15、60 分钟之后，
+/// 第 4 次起不自动恢复（和限额里 `rate_limited` 的间隔一样）。`hits` 是这次拒绝算进去之后的次数。
+pub fn refused_resume_at(now_ms: u64, hits: u32) -> Option<u64> {
+    limit_resume_at("rate_limited", None, now_ms, hits)
 }
 
 #[cfg(test)]
@@ -867,6 +903,43 @@ mod tests {
         assert_eq!(exec_message_id("run-1", 3), "8d3ec595-4475-4d31-9a7e-f6e54509b539");
         assert_eq!(reask_message_id("run-1", 3), "48c393e3-4f51-462d-a7b0-95a1e0c0d54c");
         assert_eq!(continue_message_id("run-1", 3, 2), "d71792b6-a184-4714-b889-9f6a50abfe00");
+        assert_eq!(resume_message_id("run-1", 3, 2), "f78d6cc3-5eda-44b2-a9aa-fd1ce5c9f14e");
+        assert_eq!(reask_message_id_gen("run-1", 3, 0), reask_message_id("run-1", 3), "generation 0 keeps the old id");
+    }
+
+    #[test]
+    fn the_message_id_families_never_collide() {
+        let mut ids = Vec::new();
+        for run in ["run-1", "run-2"] {
+            for seq in 1..=4u64 {
+                ids.push(exec_message_id(run, seq));
+                ids.push(reask_message_id(run, seq));
+                for generation in 0..=4u32 {
+                    // 第 0 代就是 `reask_message_id` 自己，不重复收
+                    if generation > 0 {
+                        ids.push(reask_message_id_gen(run, seq, generation));
+                    }
+                }
+                for hit in 0..=4u32 {
+                    ids.push(continue_message_id(run, seq, hit));
+                    ids.push(resume_message_id(run, seq, hit));
+                }
+            }
+        }
+        let total = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), total, "every family, run, seq and hit gets its own id");
+    }
+
+    #[test]
+    fn a_refused_step_is_retried_on_the_limit_ladder() {
+        let now = 1_000_000;
+        let min = 60_000;
+        for (hits, want) in [(0, Some(5)), (1, Some(5)), (2, Some(15)), (3, Some(60)), (4, None), (10, None)] {
+            assert_eq!(refused_resume_at(now, hits), want.map(|m| now + m * min), "hit {hits}");
+        }
+        assert_eq!(AUTO_RESUME_MAX_HITS, 10);
     }
 
     #[test]

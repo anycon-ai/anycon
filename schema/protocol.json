@@ -4410,6 +4410,11 @@
           "type": "string"
         },
         {
+          "const": "agent_unavailable",
+          "description": "这一步的角色是镜像 agent，它所在的节点不在线、断开了、或者拒绝了这一步（§ 30.16）；`pause.detail` 是\n`not_ready`、`offline`、`refused`。",
+          "type": "string"
+        },
+        {
           "const": "unknown",
           "description": "这个版本不认识的取值；daemon 自己不产生它。",
           "type": "string"

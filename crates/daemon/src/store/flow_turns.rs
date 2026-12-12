@@ -146,6 +146,58 @@ impl Store {
         Ok(tail_at_boundary(&all, max_bytes).to_string())
     }
 
+    /// 这一轮里、或者这一轮结束之后，有没有 `Event::Notice`，它的 `code` 是 `codes` 里的一个（镜像 agent 的节点不在线时会话记下的提示，
+    /// docs/spec/daemon.md § 30.16）。`message` 不读。
+    ///
+    /// 两种位置都算：`turn_id` 等于这一轮的；以及没挂在任何一轮上、事件序号在这一轮最后一个事件之后的（会话空闲时掉线记下的提示
+    /// 没有 `turn_id`）。`turn_id` 为 `None`（没有结束过的一轮）时，会话里任何一条都算。从最新的往回读，读到属于更早一轮的提示就停。
+    pub async fn turn_has_notice(&self, session_id: &str, turn_id: Option<u64>, codes: &[&str]) -> Result<bool> {
+        let mut rows = sqlx::query(
+            "SELECT turn_id, seq, json_extract(event, '$.code') FROM events \
+             WHERE session_id = ?1 AND kind = 'notice' ORDER BY seq DESC",
+        )
+        .bind(session_id)
+        .fetch(&self.pool);
+        // 这一轮最后一个事件的序号，碰到第一条没有 `turn_id` 的候选时才读一次；这一轮没有任何事件时位置未知，不匹配。
+        let mut turn_end: Option<Option<i64>> = None;
+        while let Some(row) = rows.try_next().await? {
+            let row_turn: Option<i64> = row.get(0);
+            if let (Some(t), Some(row_turn)) = (turn_id, row_turn) {
+                if (row_turn as u64) < t {
+                    break;
+                }
+            }
+            if !row.get::<Option<String>, _>(2).is_some_and(|code| codes.contains(&code.as_str())) {
+                continue;
+            }
+            let Some(t) = turn_id else { return Ok(true) };
+            match row_turn {
+                Some(row_turn) if row_turn as u64 == t => return Ok(true),
+                // 比这一轮更晚的轮次里的提示：不是这一轮的，也不是它之后空闲时记下的
+                Some(_) => {}
+                None => {
+                    let end = match turn_end {
+                        Some(e) => e,
+                        None => {
+                            let e: Option<i64> = sqlx::query_scalar(
+                                "SELECT MAX(seq) FROM events WHERE session_id = ?1 AND turn_id = ?2",
+                            )
+                            .bind(session_id)
+                            .bind(t as i64)
+                            .fetch_one(&self.pool)
+                            .await?;
+                            *turn_end.insert(e)
+                        }
+                    };
+                    if end.is_some_and(|end| row.get::<i64, _>(1) > end) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// 一轮里最后一个 `error` 事件（`kind = 'error'`、`turn_id` 等于这一轮，`seq` 最大的那个）；没有为 `None`。
     /// 事件 JSON 解析不出来的当作没有，不报错。读到属于更早一轮的事件就停（同 [`Store::turn_text_tail`]）。
     pub async fn turn_last_error(&self, session_id: &str, turn_id: u64) -> Result<Option<TurnError>> {
@@ -347,6 +399,48 @@ mod tests {
         // 比这一轮新的轮次不影响它。
         add(&s, "s", 20, Some(4), delta("later")).await;
         assert_eq!(s.turn_text_tail("s", 3, 4).await.unwrap(), "bbbb");
+    }
+
+    fn notice(code: &str) -> Event {
+        Event::Notice {
+            code: code.into(),
+            level: anycon_protocol::NoticeLevel::Warning,
+            message: "m".into(),
+            model_from: None,
+            model_to: None,
+            resets_at_ms: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_notice_is_found_in_its_own_turn_or_after_it_and_only_for_the_listed_codes() {
+        let (_d, s) = store().await;
+        let away = ["agent_disconnected", "agent_unavailable"];
+        add(&s, "s", 1, Some(1), notice("agent_disconnected")).await;
+        add(&s, "s", 2, Some(2), notice("model_fallback")).await;
+        add(&s, "s", 3, Some(3), notice("agent_unavailable")).await;
+        add(&s, "s", 4, Some(4), delta("x")).await;
+        add(&s, "s", 5, Some(5), delta("y")).await;
+        let t = |n: u64| Some(n);
+        assert!(s.turn_has_notice("s", t(1), &away).await.unwrap());
+        assert!(!s.turn_has_notice("s", t(2), &away).await.unwrap(), "a notice with another code");
+        assert!(s.turn_has_notice("s", t(3), &away).await.unwrap());
+        assert!(!s.turn_has_notice("s", t(4), &away).await.unwrap(), "earlier turns do not leak into this one");
+        assert!(!s.turn_has_notice("s", t(5), &away).await.unwrap());
+        assert!(!s.turn_has_notice("nobody", t(1), &away).await.unwrap());
+        // 会话空闲时掉线：提示没有轮次，在第 5 轮的事件之后
+        add(&s, "s", 6, None, notice("agent_disconnected")).await;
+        assert!(s.turn_has_notice("s", t(5), &away).await.unwrap(), "an idle disconnect after the turn");
+        // 之后又有一轮：新的一轮结束时，这条旧的提示在它之前
+        add(&s, "s", 7, Some(6), delta("z")).await;
+        assert!(!s.turn_has_notice("s", t(6), &away).await.unwrap());
+        // 这一轮自己没有任何事件、位置不明：之前的没有轮次的提示不算它的
+        let (_d2, s2) = store().await;
+        add(&s2, "s", 1, None, notice("agent_disconnected")).await;
+        assert!(!s2.turn_has_notice("s", t(7), &away).await.unwrap());
+        // 没有结束过的一轮：会话里任何一条都算
+        assert!(s.turn_has_notice("s", None, &away).await.unwrap());
+        assert!(!s.turn_has_notice("s", None, &["nothing"]).await.unwrap());
     }
 
     #[tokio::test]

@@ -38,18 +38,21 @@ use anycon_protocol::{
 use serde_json::{json, Value};
 use sqlx::Row;
 
-use super::collect::{self, Outcome, Seen};
+use super::collect::{self, AwayKind, Outcome, Seen};
 use super::compose::{self, ComposeInput, InputContext, ItemContext};
 use super::control;
-use super::engine::{self, Overrides, Plan};
+use super::engine::{self, Overrides, Plan, ResumeCloseout};
 use super::git;
 use super::notice::{self, Wait};
 use super::output::OutputProblem;
 use super::run_store::{
-    flow_exec_bump_limit_hits_on, flow_exec_finish_on, flow_exec_insert_on, flow_exec_set_reprompted_on,
-    flow_exec_set_session_on, flow_run_bump_dispatches_on, flow_run_pause_on, flow_run_replace_pause_on,
-    flow_run_set_pause_detail_on, flow_run_set_status_on, run_unfinished, ExecFinish, ExecRow, FlowExecKind,
+    flow_exec_bump_limit_hits_on, flow_exec_clear_reprompted_on, flow_exec_finish_on, flow_exec_insert_on,
+    flow_exec_set_reprompted_on, flow_exec_set_session_on, flow_run_bump_dispatches_on, flow_run_pause_on,
+    flow_run_replace_pause_on, flow_run_set_overrides_on, flow_run_set_pause_detail_on, flow_run_set_status_on,
+    run_unfinished, ExecFinish, ExecRow, FlowExecKind,
 };
+use super::sched::{without_probe_time, AgentWait};
+use super::start::is_mirrored;
 use super::store::decode_definition;
 use super::worktree::{ensure_run_worktree, WtProblemKind};
 use crate::clients::Caller;
@@ -147,7 +150,10 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
         }
         let l = match load(c, run_id).await {
             Ok(Load::Run(l)) => *l,
-            Ok(Load::Missing) => return Next::Exit,
+            Ok(Load::Missing) => {
+                c.flows.set_agent_wait(run_id, None);
+                return Next::Exit;
+            }
             Ok(Load::Snapshot(run)) => {
                 if run.status == FlowRunStatus::Running {
                     let pause = FlowPause {
@@ -171,9 +177,18 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
             }
         };
         match l.run.status {
-            FlowRunStatus::Done => return Next::Exit,
-            FlowRunStatus::Cancelled => return retire_cancelled(c, &l).await,
+            FlowRunStatus::Done => {
+                c.flows.set_agent_wait(run_id, None);
+                return Next::Exit;
+            }
+            FlowRunStatus::Cancelled => {
+                c.flows.set_agent_wait(run_id, None);
+                return retire_cancelled(c, &l).await;
+            }
             _ => {}
+        }
+        if sync_agent_wait(c, &l).await {
+            continue;
         }
         let timer = resume_timer(&l.run);
         if timer.is_some_and(|at| at <= now(c)) {
@@ -236,12 +251,76 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
     retry(c)
 }
 
-/// 带 `resume_at_ms` 的限额暂停，重启后从库里重设定时（§ 30.8）。
+/// 带 `resume_at_ms` 的限额暂停和 agent 不可用的暂停（被拒绝之后按间隔再试），重启后从库里重设定时（§ 30.8、§ 30.16）。
 fn resume_timer(run: &FlowRun) -> Option<u64> {
     if run.status != FlowRunStatus::Paused {
         return None;
     }
-    run.pause.as_ref().filter(|p| p.reason == FlowPauseReason::UsageLimit)?.resume_at_ms
+    run.pause
+        .as_ref()
+        .filter(|p| matches!(p.reason, FlowPauseReason::UsageLimit | FlowPauseReason::AgentUnavailable))?
+        .resume_at_ms
+}
+
+/// 一步的角色用的 agent id。
+fn role_agent<'a>(l: &'a Loaded, node: &str) -> Option<&'a str> {
+    agent_def(&l.flow.body, node).and_then(|d| l.run.roles.get(d.role)).map(|r| r.agent.as_str())
+}
+
+/// 这一步的角色是不是镜像 agent（agent id 里带 `@`，连接断开、agent 不在列表里时也认得出）。
+fn role_is_mirrored(l: &Loaded, node: &str) -> bool {
+    role_agent(l, node).is_some_and(is_mirrored)
+}
+
+/// 这个 agent 此刻是 ready 的。
+fn agent_ready(c: &Ctx, agent: &str) -> bool {
+    c.agents.info(agent).is_some_and(|i| i.status == AgentStatus::Ready)
+}
+
+/// 运行因为镜像 agent 不可用暂停着时，这次暂停在等什么（§ 30.16「自己恢复」）。
+fn agent_wait_of(c: &Ctx, l: &Loaded) -> Option<AgentWait> {
+    if l.run.status != FlowRunStatus::Paused {
+        return None;
+    }
+    let pause = l.run.pause.as_ref().filter(|p| p.reason == FlowPauseReason::AgentUnavailable)?;
+    let kind = AwayKind::parse(pause.detail.as_deref()?)?;
+    let agent = role_agent(l, pause.node.as_deref()?)?;
+    Some(AgentWait {
+        agent: agent.to_string(),
+        kind,
+        pause: pause.clone(),
+        // 拒绝暂停写下之前读到的信息优先（重启之后没有，用现在的）
+        baseline: match (kind, c.flows.take_refused_baseline(&l.run.id)) {
+            (AwayKind::Refused, Some(noted)) => noted,
+            _ => c.agents.info(agent).map(|i| without_probe_time(&i)),
+        },
+    })
+}
+
+/// 登记或撤掉这次运行在等的镜像 agent（agent 注册表宣布变化时据此恢复，见 `sched`）。登记时这个 agent 已经回来了（`not_ready`、
+/// `offline`）就马上恢复：暂停写下和登记之间 agent 的变化不会再有第二次通知。返回恢复了运行没有（要重新读）。
+/// 没有运行在等、这次运行也没有这样的暂停时只读一个计数。
+async fn sync_agent_wait(c: &Arc<Ctx>, l: &Loaded) -> bool {
+    let wait = agent_wait_of(c, l);
+    if wait.is_none() && c.flows.agent_waiting() == 0 {
+        return false;
+    }
+    let Some(wait) = wait else {
+        c.flows.set_agent_wait(&l.run.id, None);
+        return false;
+    };
+    c.flows.set_agent_wait(&l.run.id, Some(wait.clone()));
+    let wait = c.flows.agent_wait_of(&l.run.id).unwrap_or(wait);
+    if !wait.is_due(c.agents.info(&wait.agent).as_deref()) {
+        return false;
+    }
+    match control::resume_agent_due(c, &l.run.id, &wait).await {
+        Ok(resumed) => resumed,
+        Err(e) => {
+            tracing::warn!(run = %l.run.id, code = ?e.stable_code(), "cannot resume a flow run whose agent is back");
+            false
+        }
+    }
 }
 
 /// 一次 pass 读到的运行。
@@ -432,6 +511,7 @@ pub(crate) fn closeout_suspended(pause: &FlowPause) -> bool {
 ///   `worktree_missing`（会话把 worktree 不见了的 turn 记成 `not_found`），`engine::plan` 才不把它算进次数。
 /// - `Limit`：暂停 `usage_limit`，`resume_at_ms` 只在 `engine::limit_resume_at` 有值时给，同一个事务里 `limit_hits` 加一；
 ///   执行仍是 `running`，不收进程，不重置工作区。
+/// - `Away`：只对镜像角色（A 不在或者拒绝了），见 [`away_exec`]：不算失败，暂停 `agent_unavailable`，或者按恢复重发这一步的任务。
 /// - `Cancelled`：worktree 或项目位置复核不过（daemon 在关联目录被换掉之后也会取消 turn）→ 暂停 `worktree`；否则暂停 `taken_over`。
 ///   执行仍是 `running`。
 /// - `Completed`：取输出。不合格而没补要过：运行是 `running` 才在清单锁里记 `reprompted` 并发补要的消息；补要过仍不合格 →
@@ -450,7 +530,8 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
         return Settled::Wait { at_ms: None };
     }
     let sid = row.exec.session_id.as_deref();
-    let mut obs = match collect::observe(&c.sessions, sid).await {
+    let mirrored = role_is_mirrored(l, &row.exec.node);
+    let mut obs = match collect::observe(&c.sessions, sid, mirrored).await {
         Ok(o) => o,
         Err(e) => {
             tracing::warn!(run = %run.id, seq, error = %e, "cannot read a flow step's session");
@@ -466,7 +547,7 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
             view.busy = view.busy_without_background;
         }
     }
-    match collect::classify(&obs.seen, obs.last_turn.as_ref(), obs.last_error.as_ref()) {
+    match collect::classify(&obs.seen, obs.last_turn.as_ref(), obs.last_error.as_ref(), obs.role_kind(mirrored)) {
         Outcome::NeedSession => {
             if !running {
                 return Settled::Wait { at_ms: None };
@@ -477,7 +558,9 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
             }
             match open_session(c, l, row).await {
                 Opened::Later(at) => Settled::Wait { at_ms: Some(at) },
-                Opened::Session(_) | Opened::Failed(_) | Opened::Lost | Opened::Paused => Settled::Changed,
+                Opened::Session(_) | Opened::Failed(_) | Opened::Lost | Opened::Paused | Opened::NotReady => {
+                    Settled::Changed
+                }
             }
         }
         Outcome::Wait => {
@@ -509,13 +592,19 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
                 }
                 return match continue_step(c, run, row, sid, expect_turn).await {
                     Reasked::Done(s) => s,
-                    Reasked::Fatal(code) => fail_exec(c, l, row, Some(sid), code, expect_turn).await,
+                    Reasked::Fatal(code) => fatal_exec(c, l, row, sid, code, expect_turn).await,
                 };
             }
             let resume_at_ms = engine::limit_resume_at(&code, resets_at_ms, now(c), row.limit_hits + 1);
             let mut pause = pause_of(FlowPauseReason::UsageLimit, row, None);
             pause.resume_at_ms = resume_at_ms;
             pause_settled(c, run, pause, Some(seq)).await
+        }
+        Outcome::Away(kind) => {
+            if !running {
+                return Settled::Wait { at_ms: None };
+            }
+            away_exec(c, l, row, sid, kind, expect_turn, closeout, turn).await
         }
         Outcome::Cancelled => {
             if !running {
@@ -551,6 +640,201 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
             complete_exec(c, l, row, sid, expect_turn).await
         }
     }
+}
+
+/// 镜像 agent 不可用（§ 30.16「agent 不可用」）：A 不在或者拒绝了这一步。不算失败：执行仍是 `running`，不收进程（会话已经没有进程了），
+/// 不重置 worktree，不开新会话，不占 `retries`，不计派发、不算循环的一轮。
+///
+/// - 恢复之后（`closeout.continue_at` 是这一轮：人、到点、agent 回来了恢复的）：往同一个会话里重发这一步的任务（[`resume_step`]）。
+/// - 发现的时候 agent 已经回来了（`offline`，此刻是 ready）：不暂停，直接按恢复处理，计一次。否则没有谁会再来叫醒它。
+///   同一条执行自己恢复了 [`engine::AUTO_RESUME_MAX_HITS`] 次之后不这样做，照常暂停等人。
+/// - 否则暂停 `agent_unavailable`，`detail` 是 `offline` / `refused`，同一个事务里 `limit_hits` 加一（和限额共用）；
+///   `refused` 按限额那套间隔给 `resume_at_ms`，`offline` 不给。
+#[allow(clippy::too_many_arguments)]
+async fn away_exec(
+    c: &Arc<Ctx>,
+    l: &Loaded,
+    row: &ExecRow,
+    sid: Option<&str>,
+    kind: AwayKind,
+    expect_turn: Option<u64>,
+    closeout: ResumeCloseout,
+    turn: u64,
+) -> Settled {
+    let run = &l.run;
+    let at_retry = Some(now(c) + c.flows.timings().retry_ms);
+    let Some(sid) = sid else { return Settled::Wait { at_ms: None } };
+    if agent_loading(c, l, &row.exec.node) {
+        return Settled::Wait { at_ms: at_retry };
+    }
+    let resumed = closeout.continue_at == Some(turn);
+    let direct = !resumed
+        && kind == AwayKind::Offline
+        && row.limit_hits < engine::AUTO_RESUME_MAX_HITS
+        && role_agent(l, &row.exec.node).is_some_and(|a| agent_ready(c, a));
+    if resumed || direct {
+        return match resume_step(c, l, row, sid, expect_turn, direct).await {
+            Resent::Done(s) => s,
+            Resent::Fatal(code) => fail_exec(c, l, row, Some(sid), code, expect_turn).await,
+            Resent::NotReady { counted } => {
+                let pause = pause_of(FlowPauseReason::AgentUnavailable, row, Some(AwayKind::NotReady.as_str().into()));
+                pause_settled(c, run, pause, (!counted).then_some(row.exec.seq)).await
+            }
+        };
+    }
+    let mut pause = pause_of(FlowPauseReason::AgentUnavailable, row, Some(kind.as_str().into()));
+    if kind == AwayKind::Refused {
+        // 暂停写下之前读一次 agent 的信息，登记等待时当基准（见 `Flows::note_refused_baseline`）
+        let noted = role_agent(l, &row.exec.node).and_then(|a| c.agents.info(a)).map(|i| without_probe_time(&i));
+        c.flows.note_refused_baseline(&run.id, noted);
+        pause.resume_at_ms = engine::refused_resume_at(now(c), row.limit_hits + 1);
+    }
+    pause_settled(c, run, pause, Some(row.exec.seq)).await
+}
+
+/// [`resume_step`] 的结果。
+enum Resent {
+    Done(Settled),
+    /// 消息发不出去、而且不会因为等一等就好：执行以这个错误码失败（同限额续做）。
+    Fatal(String),
+    /// 这个 agent 此刻不是 ready（发送被拒 `agent_unavailable`，或者发之前就看到了）：暂停 `agent_unavailable`（`not_ready`）。
+    /// `counted` 为真是这一次的 `limit_hits` 已经加过了（直接恢复的路径）。
+    NotReady {
+        counted: bool,
+    },
+}
+
+/// agent 不可用之后恢复：往这一步的会话里发一条消息，是固定的两句加上这一步第一条消息的存档（[`compose::resume_message`]，
+/// 从会话里按执行的第一条消息 id 读回来，不重新组装），`message_id` 由运行 id、`seq` 和 `limit_hits` 算出（[`engine::resume_message_id`]）。
+///
+/// - `direct` 为假（人、到点或者 agent 回来了恢复的）：`limit_hits` 在暂停时已经加过，用它当前的值。这个 id 的消息已经在会话里：有一轮是它
+///   开的就是已经发过，不再发，等那一轮；没有哪一轮是它开的（关停时积压没有保留）就当作一次新的：往下按 `direct` 处理。
+/// - `direct` 为真（发现的时候 agent 已经回来了）：这一次还没计数，同一个事务里 `limit_hits` 加一，用加完之后的值。
+///
+/// 两种都清掉这条执行的「已经补要过」，所以被打断的那一轮之后输出不合格还能补要一次；`direct` 的同一个事务里把补要的 id 换一代
+/// （人和到点的恢复在 `control::resume_locked` 里做）、并记下恢复指令，发送没成时下一遍 pass 不会再计一次。
+/// 清单锁里发，同 [`continue_step`]：运行必须仍是 `running`，会话必须仍停在收尾看到的那一轮。
+async fn resume_step(c: &Ctx, l: &Loaded, row: &ExecRow, sid: &str, expect_turn: Option<u64>, direct: bool) -> Resent {
+    let run = &l.run;
+    let seq = row.exec.seq;
+    let retry = Resent::Done(Settled::Wait { at_ms: Some(now(c) + c.flows.timings().retry_ms) });
+    let _w = c.store.todo_lock().lock().await;
+    match c.store.flow_run_get(&run.id).await {
+        Ok(Some(cur)) if cur.status == FlowRunStatus::Running => {}
+        Ok(_) => return Resent::Done(Settled::Changed),
+        Err(_) => return retry,
+    }
+    if !direct {
+        match c.store.flow_run_overrides(&run.id).await {
+            Ok(Some(ov))
+                if ov.closeout.is_some_and(|r| r.seq == seq && r.continue_at == Some(expect_turn.unwrap_or(0))) => {}
+            Ok(_) => return Resent::Done(Settled::Changed),
+            Err(_) => return retry,
+        }
+    }
+    match c.sessions.flow_locked(sid, |view| check_closeout_turn(c, sid, view, expect_turn, false)).await {
+        Ok(true) => {}
+        _ => return retry,
+    }
+    if !role_agent(l, &row.exec.node).is_some_and(|a| agent_ready(c, a)) {
+        return Resent::NotReady { counted: false };
+    }
+    let mut direct = direct;
+    if !direct {
+        let id = engine::resume_message_id(&run.id, seq, row.limit_hits);
+        match c.store.find_user_message(sid, &id).await {
+            Ok(None) => {}
+            Ok(Some(_)) => match c.store.turn_of_message(sid, &id).await {
+                Ok(Some(_)) => return retry,
+                Ok(None) => direct = true,
+                Err(_) => return retry,
+            },
+            Err(_) => return retry,
+        }
+    }
+    let mut hits = row.limit_hits;
+    // 清掉「已经补要过」的同时换一代补要的 id（人和到点的恢复在 `control::resume_locked` 里做同样的事）
+    let next_overrides = if direct {
+        match c.store.flow_run_overrides(&run.id).await {
+            Ok(Some(mut ov)) => {
+                let closeout = ov.closeout.get_or_insert_with(ResumeCloseout::default);
+                if closeout.seq != seq {
+                    *closeout = ResumeCloseout { seq, ..Default::default() };
+                }
+                closeout.reask_gen += 1;
+                // 这一次已经计过数：发送没成（`Busy`、库出错）下一遍 pass 按「恢复之后」处理，用同一个 id 重发，不再计一次
+                closeout.continue_at = Some(expect_turn.unwrap_or(0));
+                Some(ov)
+            }
+            Ok(None) => None,
+            Err(_) => return retry,
+        }
+    } else {
+        None
+    };
+    let wrote: Result<bool, StoreError> = async {
+        let mut tx = c.store.pool().begin().await?;
+        if direct && !flow_exec_bump_limit_hits_on(&mut tx, &run.id, seq).await? {
+            return Ok(false);
+        }
+        if let Some(ov) = &next_overrides {
+            if !flow_run_set_overrides_on(&mut tx, &run.id, ov).await? {
+                return Ok(false);
+            }
+        }
+        flow_exec_clear_reprompted_on(&mut tx, &run.id, seq).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+    .await;
+    match wrote {
+        Ok(true) => {}
+        Ok(false) => return Resent::Done(Settled::Changed),
+        Err(e) => {
+            tracing::warn!(run = %run.id, seq, error = %e, "cannot record a flow step's resume");
+            return retry;
+        }
+    }
+    if direct {
+        hits += 1;
+    }
+    let first = match c.store.user_message_first(sid, &engine::exec_message_id(&run.id, seq)).await {
+        Ok(Some((content, _))) => content,
+        // 第一条消息不在会话里（不该发生）：这一步没法按原样再发一遍，失败重来
+        Ok(None) => return Resent::Fatal("error".into()),
+        Err(_) => return retry,
+    };
+    let params = SessionSendParams {
+        session_id: sid.into(),
+        message_id: engine::resume_message_id(&run.id, seq, hits),
+        content: compose::resume_message(&first),
+        attachments: vec![],
+    };
+    match c.sessions.send(&Caller::flow(&run.id), params).await {
+        Ok(_) => Resent::Done(Settled::Changed),
+        Err(e) => match e.stable_code() {
+            Some(ErrorCode::AgentUnavailable) => Resent::NotReady { counted: direct },
+            Some(ErrorCode::Busy | ErrorCode::Internal) | None => retry,
+            Some(_) => Resent::Fatal(code_str(&e)),
+        },
+    }
+}
+
+/// 往已有的会话发补要输出、续做的消息发不出去（[`Reasked::Fatal`]）：镜像角色的 agent 此刻不是 ready（`agent_unavailable`）不算这一步失败，
+/// 暂停 `agent_unavailable`（`not_ready`）；别的错误码照常让这次执行失败。
+async fn fatal_exec(
+    c: &Arc<Ctx>,
+    l: &Loaded,
+    row: &ExecRow,
+    sid: &str,
+    code: String,
+    expect_turn: Option<u64>,
+) -> Settled {
+    if code == "agent_unavailable" && role_is_mirrored(l, &row.exec.node) {
+        let pause = pause_of(FlowPauseReason::AgentUnavailable, row, Some(AwayKind::NotReady.as_str().into()));
+        return pause_settled(c, &l.run, pause, Some(row.exec.seq)).await;
+    }
+    fail_exec(c, l, row, Some(sid), code, expect_turn).await
 }
 
 /// 一条执行失败：收进程，写 `failed`。
@@ -631,7 +915,7 @@ async fn complete_exec(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, sid: &str, expec
     let outputs = match collected.outputs {
         Ok(o) => o,
         Err(problem) => {
-            let reask_id = engine::reask_message_id(&run.id, seq);
+            let reask_id = engine::reask_message_id_gen(&run.id, seq, reask_gen(l, seq));
             if !row.reprompted {
                 if !running {
                     return Settled::Wait { at_ms: None };
@@ -641,7 +925,7 @@ async fn complete_exec(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, sid: &str, expec
                 }
                 return match reask(c, run, row, sid, &reask_id, &problem, def.outputs, true).await {
                     Reasked::Done(s) => s,
-                    Reasked::Fatal(code) => fail_exec(c, l, row, Some(sid), code, expect_turn).await,
+                    Reasked::Fatal(code) => fatal_exec(c, l, row, sid, code, expect_turn).await,
                 };
             }
             // 补要过：消息真的送出去了才算数；没送出去（崩溃在标记和发送之间）就用同一个 id 再发一次
@@ -661,7 +945,7 @@ async fn complete_exec(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, sid: &str, expec
                 }
                 return match reask(c, run, row, sid, &reask_id, &problem, def.outputs, false).await {
                     Reasked::Done(s) => s,
-                    Reasked::Fatal(code) => fail_exec(c, l, row, Some(sid), code, expect_turn).await,
+                    Reasked::Fatal(code) => fatal_exec(c, l, row, sid, code, expect_turn).await,
                 };
             }
             // 消息收下了、可是没有哪一轮是它开的，会话也不忙：它在积压里被清掉了（daemon 关停时积压的消息不保留），补要从没送到过。
@@ -768,6 +1052,11 @@ async fn complete_exec(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, sid: &str, expec
         Finish::Won | Finish::Lost => Settled::Changed,
         Finish::Busy => Settled::Wait { at_ms: at_retry },
     }
+}
+
+/// 这条执行补要输出的消息现在是第几代（`ResumeCloseout::reask_gen`，没记过为 0）。
+fn reask_gen(l: &Loaded, seq: u64) -> u32 {
+    l.overrides.closeout.filter(|r| r.seq == seq).map_or(0, |r| r.reask_gen)
 }
 
 /// [`reask`] 的结果。
@@ -1096,6 +1385,12 @@ pub async fn start_step(
     if role.and_then(|r| c.agents.info(&r.agent)).is_some_and(|i| i.status == AgentStatus::Loading) {
         return later;
     }
+    // 镜像角色的 agent 不是 ready（A 离线、连接被拒、目标关着……，§ 30.16）：不建执行、不计派发，暂停等它回来。
+    // `Loading` 上面已经等过了
+    if role.is_some_and(|r| is_mirrored(&r.agent) && !agent_ready(c, &r.agent)) {
+        let pause = pause_at(FlowPauseReason::AgentUnavailable, Some(AwayKind::NotReady.as_str()));
+        return paused(c, pause_run(c, run, pause, None).await);
+    }
     if run.dispatches >= run.limits.max_dispatches {
         return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Limit, None), None).await);
     }
@@ -1221,7 +1516,19 @@ pub async fn start_step(
     let mut execs = l.exec_list();
     execs.push(exec.clone());
     // `flow.dispatch` 的审计由 `create_locked` 记（补开会话的路径也要记，每个 seq 一次）
-    create_locked(c, l, &execs, &exec, &cell).await;
+    let opened = create_locked(c, l, &execs, &exec, &cell).await;
+    if matches!(opened, Opened::NotReady) {
+        // 会话开不了：这一刻 agent 不是 ready。执行留着（没有会话），暂停等它回来；`pause_run` 自己取清单锁
+        drop(_w);
+        let pause = FlowPause {
+            reason: FlowPauseReason::AgentUnavailable,
+            node: Some(node.to_string()),
+            seq: Some(seq),
+            resume_at_ms: None,
+            detail: Some(AwayKind::NotReady.as_str().into()),
+        };
+        pause_run(c, run, pause, Some(seq)).await;
+    }
     Started::Started
 }
 
@@ -1252,6 +1559,9 @@ enum Opened {
     Paused,
     /// 暂时开不了（worktree 被占着、agent 在 `Loading`）。
     Later(u64),
+    /// 镜像角色的 agent 此刻不是 ready，开会话被拒（`agent_unavailable`）：什么都没留下，执行仍是没有会话的 `running`。
+    /// 由调用方（已经放开清单锁之后）暂停 `agent_unavailable`（`not_ready`）。
+    NotReady,
 }
 
 /// 一条还没有会话的 `running` 执行：补开会话（启动时崩溃在中间、或者 daemon 重启之后）。不持锁进入。
@@ -1278,8 +1588,25 @@ async fn open_session(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow) -> Opened {
             };
         }
     };
-    let _w = c.store.todo_lock().lock().await;
-    create_locked(c, l, &l.exec_list(), &row.exec, &cell).await
+    let pause = || FlowPause {
+        reason: FlowPauseReason::AgentUnavailable,
+        node: Some(row.exec.node.clone()),
+        seq: Some(row.exec.seq),
+        resume_at_ms: None,
+        detail: Some(AwayKind::NotReady.as_str().into()),
+    };
+    // 镜像角色的 agent 不是 ready：不去开会话，暂停等它回来（不算失败）
+    if role_agent(l, &row.exec.node).is_some_and(|a| is_mirrored(a) && !agent_ready(c, a)) {
+        return if pause_run(c, run, pause(), Some(row.exec.seq)).await { Opened::Paused } else { Opened::Lost };
+    }
+    let opened = {
+        let _w = c.store.todo_lock().lock().await;
+        create_locked(c, l, &l.exec_list(), &row.exec, &cell).await
+    };
+    if matches!(opened, Opened::NotReady) {
+        return if pause_run(c, run, pause(), Some(row.exec.seq)).await { Opened::Paused } else { Opened::Lost };
+    }
+    opened
 }
 
 /// 这一步的 agent 还在 `Loading`（daemon 刚启动、第一次探测没跑完）：发消息、开会话都先等。
@@ -1450,6 +1777,9 @@ async fn create_inner(c: &Arc<Ctx>, l: &Loaded, execs: &[FlowExec], exec: &FlowE
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(run = %run.id, seq, code = ?e.stable_code(), "cannot create a flow step's session");
+            if e.stable_code() == Some(ErrorCode::AgentUnavailable) && is_mirrored(&role.agent) {
+                return Opened::NotReady;
+            }
             return fail_create(c, &run.id, seq, code_str(&e)).await;
         }
     };

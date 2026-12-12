@@ -14,11 +14,11 @@ use anycon_protocol::{
 };
 
 use anycon_protocol::{
-    Flow, FlowConfigGetResult, FlowExec, FlowExecStatus, FlowGateForm, FlowHold, FlowIssue, FlowListResult, FlowNode,
-    FlowRun, FlowRunGetResult, FlowRunStatus, FlowRunsResult, FlowValidateResult,
+    AgentInfo, Flow, FlowConfigGetResult, FlowExec, FlowExecStatus, FlowGateForm, FlowHold, FlowIssue, FlowListResult,
+    FlowNode, FlowPause, FlowPauseReason, FlowRun, FlowRunGetResult, FlowRunStatus, FlowRunsResult, FlowValidateResult,
 };
 
-use crate::output::{clip, clip_to, safe_text, table, visible, Out, CLIP_CHARS, CLIP_LINES};
+use crate::output::{clip, clip_to, safe_text, sanitize_label, short_id, table, visible, Out, CLIP_CHARS, CLIP_LINES};
 
 fn flow_text(s: &str) -> String {
     visible(s).replace('\n', "\\n")
@@ -133,26 +133,110 @@ fn flow_utc(ms: u64) -> String {
 }
 
 pub fn flow_run(run: &FlowRun) -> String {
+    flow_run_text(run, None)
+}
+
+/// 找到执行某一步的角色 agent：步骤在定义快照里，角色在运行开始时解析好的 `run.roles` 里。
+fn step_agent<'a>(flow: &Flow, run: &'a FlowRun, step: &str) -> Option<&'a str> {
+    fn role_of<'f>(body: &'f [FlowNode], step: &str) -> Option<&'f str> {
+        body.iter().find_map(|node| match node {
+            FlowNode::Agent { id, role, .. } if id == step => Some(role.as_str()),
+            FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => role_of(body, step),
+            _ => None,
+        })
+    }
+    let role = role_of(&flow.body, step)?;
+    run.roles.get(role).map(|role| role.agent.as_str())
+}
+
+/// `agent_unavailable` 暂停的一句话说明；`detail` 不认识时返回 `None`，按通用格式显示。
+fn agent_unavailable_text(pause: &FlowPause, run: &FlowRun, node_name: &str) -> Option<String> {
+    match pause.detail.as_deref()? {
+        "not_ready" | "offline" => Some(format!(
+            "Waiting for the agent on {node_name} to become available. The run normally continues by itself when it \
+             does; you can also resume it: anycon flow resume {}.",
+            flow_text(&run.id)
+        )),
+        "refused" => Some(match pause.resume_at_ms {
+            Some(at) => format!(
+                "{node_name} refused this step (scope, capacity or quota). Next automatic retry at {}.",
+                flow_utc(at)
+            ),
+            None => format!(
+                "{node_name} refused this step (scope, capacity or quota). \
+                 Resume the run when that is sorted out: anycon flow resume {}.",
+                flow_text(&run.id)
+            ),
+        }),
+        _ => None,
+    }
+}
+
+/// 暂停所在的节点名：优先用 agent 列表里的 `host.name`，找不到就用 agent id 里 `@` 之后的部分。
+fn pause_node_name(pause: &FlowPause, flow: &Flow, run: &FlowRun, agents: &[AgentInfo]) -> String {
+    let Some(agent) = pause.node.as_deref().and_then(|step| step_agent(flow, run, step)) else {
+        return "the other node".into();
+    };
+    let host = agents.iter().find(|info| info.id == agent).and_then(|info| info.host.as_ref());
+    // 名字清理后可能是空的（空串或全是控制字符），这时用缩短的节点 id。
+    let named = host.map(|host| sanitize_label(&host.name, 60, "")).filter(|name| !name.trim().is_empty());
+    let node_id =
+        host.map_or_else(|| agent.split_once('@').map_or(agent, |(_, node)| node), |host| host.node_id.as_str());
+    named.unwrap_or_else(|| sanitize_label(&short_id(node_id), 60, ""))
+}
+
+fn flow_run_text(run: &FlowRun, status: Option<(&Flow, &[AgentInfo])>) -> String {
     let mut text = format!("{}  {}  {}\n", flow_text(&run.id), run_state(run.status), flow_text(&run.flow_name));
     let _ = writeln!(text, "To-do: {}  Project: {}", flow_text(&run.todo_id), flow_text(&run.project));
     let _ = writeln!(text, "Dispatches: {}/{}", run.dispatches, run.limits.max_dispatches);
     let _ = writeln!(text, "Deadline: {}", run.limits.deadline_ms.map_or_else(|| "none".into(), flow_utc));
     if let Some(pause) = &run.pause {
-        let _ = write!(text, "Pause: {}", pause.reason.as_str());
-        if let Some(node) = &pause.node {
-            let _ = write!(text, " at {}", flow_text(node));
+        let sentence = status
+            .filter(|_| pause.reason == FlowPauseReason::AgentUnavailable)
+            .and_then(|(flow, agents)| agent_unavailable_text(pause, run, &pause_node_name(pause, flow, run, agents)));
+        if let Some(sentence) = sentence {
+            let mut chars = sentence.chars();
+            let sentence: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+            let _ = write!(text, "Pause: {sentence}");
+            match (pause.node.as_deref(), pause.seq) {
+                (Some(node), Some(seq)) => {
+                    let _ = write!(text, " (step {}, #{seq})", flow_text(node));
+                }
+                (Some(node), None) => {
+                    let _ = write!(text, " (step {})", flow_text(node));
+                }
+                (None, Some(seq)) => {
+                    let _ = write!(text, " (#{seq})");
+                }
+                (None, None) => {}
+            }
+            text.push('\n');
+        } else {
+            flow_pause_line(&mut text, pause);
         }
-        if let Some(seq) = pause.seq {
-            let _ = write!(text, " (#{seq})");
-        }
-        if let Some(at) = pause.resume_at_ms {
-            let _ = write!(text, ", resumes at {}", flow_utc(at));
-        }
-        if let Some(detail) = &pause.detail {
-            let _ = write!(text, " [{}]", flow_text(detail));
-        }
-        text.push('\n');
     }
+    flow_run_tail(&mut text, run);
+    text
+}
+
+fn flow_pause_line(text: &mut String, pause: &FlowPause) {
+    let _ = write!(text, "Pause: {}", pause.reason.as_str());
+    if let Some(node) = &pause.node {
+        let _ = write!(text, " at {}", flow_text(node));
+    }
+    if let Some(seq) = pause.seq {
+        let _ = write!(text, " (#{seq})");
+    }
+    if let Some(at) = pause.resume_at_ms {
+        let _ = write!(text, ", resumes at {}", flow_utc(at));
+    }
+    if let Some(detail) = &pause.detail {
+        let _ = write!(text, " [{}]", flow_text(detail));
+    }
+    text.push('\n');
+}
+
+fn flow_run_tail(text: &mut String, run: &FlowRun) {
     if let Some(gate) = &run.gate {
         let _ = writeln!(text, "Gate: {} #{} ({})", flow_text(&gate.node), gate.seq, gate_form(gate.form));
     }
@@ -164,7 +248,6 @@ pub fn flow_run(run: &FlowRun) -> String {
         };
         let _ = writeln!(text, "Hold: {reason}");
     }
-    text
 }
 
 pub fn flow_runs(result: &FlowRunsResult) -> String {
@@ -188,8 +271,8 @@ pub fn flow_runs(result: &FlowRunsResult) -> String {
     text
 }
 
-pub fn flow_status(result: &FlowRunGetResult) -> String {
-    let mut text = flow_run(&result.run);
+pub fn flow_status(result: &FlowRunGetResult, agents: &[AgentInfo]) -> String {
+    let mut text = flow_run_text(&result.run, Some((&result.flow, agents)));
     text.push_str("Steps:\n");
     let mut by_node = std::collections::BTreeMap::<&str, Vec<&FlowExec>>::new();
     for exec in &result.execs {
@@ -1101,7 +1184,7 @@ mod tests {
             "has_more": false,
         }))
         .unwrap();
-        let shown = flow_status(&result);
+        let shown = flow_status(&result, &[]);
         for expected in [
             "Dispatches: 1/8",
             "Deadline: 2026-12-01 00:00:00 UTC",
@@ -1129,13 +1212,98 @@ mod tests {
             }))
             .unwrap(),
         );
-        let shown = flow_status(&result);
+        let shown = flow_status(&result, &[]);
         assert!(shown.contains("Pause: git_state at build (#3) [error\\n\\x1b[2J]"), "{shown}");
         assert!(shown.contains("#3 failed (attempt 2) each[1] work[2] [git_state]"), "{shown}");
         assert!(!shown.contains('\u{1b}'));
         result.run.pause = None;
         result.run.hold = Some(FlowHold::Capacity);
-        assert!(flow_status(&result).contains("Hold: waiting for a flow session slot"));
+        assert!(flow_status(&result, &[]).contains("Hold: waiting for a flow session slot"));
+    }
+
+    fn mirrored_agent(id: &str, node_id: &str, name: &str) -> AgentInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "label": "Claude", "driver": "mock", "enabled": true, "status": "ready", "probed_at_ms": 0,
+            "host": {"node_id": node_id, "name": name},
+        }))
+        .unwrap()
+    }
+
+    fn paused_on_agent(detail: &str, resume_at_ms: Option<u64>) -> FlowRunGetResult {
+        let flow = anycon_daemon::flows::builtin::plan_build_review();
+        let mut pause = serde_json::json!({"reason": "agent_unavailable", "node": "build", "seq": 3, "detail": detail});
+        if let Some(at) = resume_at_ms {
+            pause["resume_at_ms"] = at.into();
+        }
+        serde_json::from_value(serde_json::json!({
+            "flow": flow,
+            "run": {
+                "id": "run-id", "todo_id": "todo-id", "flow_id": flow.id, "flow_name": flow.name,
+                "project": "project", "status": "paused", "pause": pause,
+                "roles": {"coder": {"agent": "claude-code@0123456789abcdef0123", "mode": "auto", "no_push": true}},
+                "limits": {"max_dispatches": 8}, "dispatches": 1, "last_seq": 3,
+                "started_by": {"kind": "local"}, "started_ms": 0,
+            },
+            "execs": [], "has_more": false,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn flow_status_explains_an_unavailable_mirrored_agent_in_a_sentence() {
+        let agents = [mirrored_agent("claude-code@0123456789abcdef0123", "0123456789abcdef0123", "Lab \u{1b}[2J")];
+        for detail in ["not_ready", "offline"] {
+            let shown = flow_status(&paused_on_agent(detail, None), &agents);
+            assert!(
+                shown.contains(
+                    "Pause: Waiting for the agent on Lab [2J to become available. The run normally continues by \
+                     itself when it does; you can also resume it: anycon flow resume run-id. (step build, #3)\n"
+                ),
+                "{shown}"
+            );
+            assert!(!shown.contains('\u{1b}'));
+        }
+        let shown = flow_status(&paused_on_agent("refused", Some(1796083200000)), &agents);
+        assert!(
+            shown.contains(
+                "Pause: Lab [2J refused this step (scope, capacity or quota). \
+                 Next automatic retry at 2026-12-01 00:00:00 UTC. (step build, #3)\n"
+            ),
+            "{shown}"
+        );
+        let shown = flow_status(&paused_on_agent("refused", None), &agents);
+        assert!(
+            shown.contains(
+                "(scope, capacity or quota). Resume the run when that is sorted out: anycon flow resume run-id. (step build, #3)\n"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn flow_status_falls_back_to_the_short_node_id_when_the_name_is_empty_once_sanitised() {
+        let agents = [mirrored_agent("claude-code@0123456789abcdef0123", "0123456789abcdef0123", "\u{7}\u{1b}")];
+        let shown = flow_status(&paused_on_agent("offline", None), &agents);
+        assert!(shown.contains("Pause: Waiting for the agent on 0123456789ab to become available."), "{shown}");
+    }
+
+    #[test]
+    fn flow_status_starts_the_nameless_sentence_with_a_capital() {
+        let mut result = paused_on_agent("refused", None);
+        // `plan` 用的角色没有解析好的 agent：找不到节点
+        result.run.pause.as_mut().unwrap().node = Some("plan".into());
+        let shown = flow_status(&result, &[]);
+        assert!(shown.contains("Pause: The other node refused this step (scope, capacity or quota)."), "{shown}");
+        assert!(shown.contains("(step plan, #3)"), "{shown}");
+    }
+
+    #[test]
+    fn flow_status_names_the_node_from_the_agent_id_when_the_agent_is_not_listed() {
+        let shown = flow_status(&paused_on_agent("offline", None), &[]);
+        assert!(shown.contains("Pause: Waiting for the agent on 0123456789ab to become available."), "{shown}");
+        // 不认识的 detail 保留通用格式
+        let shown = flow_status(&paused_on_agent("something_new", None), &[]);
+        assert!(shown.contains("Pause: agent_unavailable at build (#3) [something_new]"), "{shown}");
     }
 
     #[test]

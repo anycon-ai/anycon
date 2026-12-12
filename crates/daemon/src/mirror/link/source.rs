@@ -1,13 +1,13 @@
 //! 镜像源的网络入口。每个源共享一个身份连接，成功拉起后建立运行的接收路线。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex, Weak,
 };
 use std::time::Duration;
 
-use anycon_protocol::{methods, Empty, MirrorRunParams, MirrorSpawnResult, MirrorStatus};
+use anycon_protocol::{methods, Empty, ErrorCode, MirrorRunParams, MirrorSpawnResult, MirrorStatus};
 use futures::future::join_all;
 use serde::{de::DeserializeOwned, Serialize};
 
@@ -63,6 +63,26 @@ impl Peer {
         reason
     }
 
+    /// 请求 A 关停一个运行。返回请求结果，以及 A 是否确认了：成功，或者 A 答复运行不存在、没在跑，都算确认。
+    pub(super) async fn shutdown_run(&self, run_id: &str, timeout: Duration) -> (SourceResult<Empty>, bool) {
+        let params = MirrorRunParams { run_id: run_id.to_string() };
+        let result = self.client.request(&self.node, methods::MIRROR_SHUTDOWN, params, timeout).await;
+        let acknowledged = match &result {
+            Ok(_) => true,
+            Err(error) => error.rpc.as_ref().and_then(|rpc| rpc.data.as_deref()).is_some_and(|data| {
+                // 运行不存在、没在跑，或者属于 A 上的另一台设备（以后也不会成功）：都不用再发
+                data.code == ErrorCode::NotFound
+                    || data.reason.as_deref() == Some("not_running")
+                    || (data.code == ErrorCode::Forbidden && data.reason.as_deref() == Some("mirror_device"))
+            }),
+        };
+        let result = match result {
+            Ok(value) => serde_json::from_value(value).map_err(|_| SourceError::Other),
+            Err(error) => Err(self.request_error(methods::MIRROR_SHUTDOWN, error)),
+        };
+        (result, acknowledged)
+    }
+
     pub(super) async fn request<T: DeserializeOwned>(
         &self,
         method: &'static str,
@@ -78,17 +98,50 @@ impl Peer {
     }
 }
 
-#[derive(Default)]
-struct State {
+/// 每条连接最多记住的、A 没确认过关停的运行数。
+const MAX_UNACKED: usize = 256;
+
+pub(super) struct State {
     closed: bool,
     // 保留运行 id，句柄退出后 unlink 仍会尽力忘掉该运行。
     runs: HashMap<String, Weak<Run>>,
     status: Option<MirrorStatus>,
+    /// A 没确认过 `mirror.shutdown` 的运行 id，最早的在前。只在内存里，重启后不再补发。
+    unacked: VecDeque<String>,
+    /// 正在补发关停的 id。同一个 id 的拉起要等补发结束，免得关停在新进程拉起之后才到 A。
+    resending: HashSet<String>,
+    resend_done: watch::Sender<()>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            closed: false,
+            runs: HashMap::new(),
+            status: None,
+            unacked: VecDeque::new(),
+            resending: HashSet::new(),
+            resend_done: watch::channel(()).0,
+        }
+    }
+}
+
+impl State {
+    /// 记下一个关停没被确认的运行。满了丢最早的。
+    pub(super) fn remember_unacked(&mut self, run_id: &str) {
+        if self.unacked.iter().any(|id| id == run_id) {
+            return;
+        }
+        self.unacked.push_back(run_id.to_string());
+        while self.unacked.len() > MAX_UNACKED {
+            self.unacked.pop_front();
+        }
+    }
 }
 
 pub(super) struct NetworkSource {
     pub(super) peer: Option<Peer>,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
     offline_grace_ms: Arc<AtomicU64>,
     pub(super) refresh: Arc<Refresh>,
 }
@@ -100,7 +153,7 @@ impl NetworkSource {
         offline_grace_ms: Arc<AtomicU64>,
         refresh: Arc<Refresh>,
     ) -> Self {
-        Self { peer, state: Mutex::new(State { status, ..State::default() }), offline_grace_ms, refresh }
+        Self { peer, state: Arc::new(Mutex::new(State { status, ..State::default() })), offline_grace_ms, refresh }
     }
 
     pub(super) fn online(&self) -> bool {
@@ -124,7 +177,59 @@ impl NetworkSource {
             }
             peer.request_error(methods::MIRROR_STATUS, error)
         })?;
-        serde_json::from_value(value).map_err(|_| SourceError::Other)
+        let status = serde_json::from_value(value).map_err(|_| SourceError::Other)?;
+        self.resend_unacked();
+        Ok(status)
+    }
+
+    /// 读到状态之后，把 A 没确认过的关停再发一遍。不等结果：状态刷新不被它拖住。
+    /// 又在 B 上活着的运行（会话用同一个 `run_id` 重新拉起了）不发，直接丢掉。
+    /// 检查和标记都在保护运行表的锁里做；拉起同一个 id 时在同一把锁里看到标记，会等补发结束。
+    fn resend_unacked(&self) {
+        let Some(peer) = self.peer.clone().filter(Peer::online) else { return };
+        let ids: Vec<String> = {
+            let mut state = self.state.lock().unwrap();
+            if state.closed || state.unacked.is_empty() {
+                return;
+            }
+            let pending = std::mem::take(&mut state.unacked);
+            let mut send = Vec::new();
+            for id in pending {
+                let run = state.runs.get(&id).and_then(Weak::upgrade).filter(|run| !run.stopped());
+                match run {
+                    // 源已经接受了新的拉起：那个进程是新的，不能再关
+                    Some(run) if run.claimed() => {}
+                    // 拉起还在路上：等它的结果。被拒绝了，旧进程还要关
+                    Some(_) => state.unacked.push_back(id),
+                    None => {
+                        if state.resending.insert(id.clone()) {
+                            send.push(id);
+                        }
+                    }
+                }
+            }
+            send
+        };
+        if ids.is_empty() {
+            return;
+        }
+        tracing::debug!(count = ids.len(), "resending unacknowledged mirror shutdowns");
+        let state = self.state.clone();
+        tokio::spawn(async move {
+            join_all(ids.into_iter().map(|id| {
+                let (peer, state) = (peer.clone(), state.clone());
+                async move {
+                    let (_, acknowledged) = peer.shutdown_run(&id, CLEANUP_TIMEOUT).await;
+                    let mut state = state.lock().unwrap();
+                    state.resending.remove(&id);
+                    if !acknowledged {
+                        state.remember_unacked(&id);
+                    }
+                }
+            }))
+            .await;
+            state.lock().unwrap().resend_done.send_replace(());
+        });
     }
 
     pub(super) fn update_status(&self, status: MirrorStatus) -> Option<Vec<String>> {
@@ -167,7 +272,23 @@ impl NetworkSource {
     }
 
     pub(super) async fn stop_removed(&self, ids: Vec<String>) {
-        self.cleanup(methods::MIRROR_SHUTDOWN, ids).await;
+        let Some(peer) = self.peer.as_ref().filter(|peer| peer.online()) else {
+            self.remember_all(ids);
+            return;
+        };
+        let unacked = join_all(ids.into_iter().map(|id| async move {
+            let (_, acknowledged) = peer.shutdown_run(&id, CLEANUP_TIMEOUT).await;
+            (!acknowledged).then_some(id)
+        }))
+        .await;
+        self.remember_all(unacked.into_iter().flatten());
+    }
+
+    fn remember_all(&self, ids: impl IntoIterator<Item = String>) {
+        let mut state = self.state.lock().unwrap();
+        for id in ids {
+            state.remember_unacked(&id);
+        }
     }
 
     async fn cleanup(&self, method: &'static str, ids: impl IntoIterator<Item = String>) {
@@ -222,19 +343,40 @@ impl MirrorSource for NetworkSource {
             .as_ref()
             .filter(|peer| peer.online())
             .ok_or_else(|| self.disconnect_reason().unwrap_or(SourceError::Offline))?;
-        let run = Arc::new(Run::new(peer.clone(), req.run_id.clone(), req.agent.clone(), self.refresh.clone()));
+        let run = Arc::new(Run::new(
+            peer.clone(),
+            req.run_id.clone(),
+            req.agent.clone(),
+            self.refresh.clone(),
+            self.state.clone(),
+        ));
         let mut stop = run.stop_receiver();
-        {
-            let mut state = self.state.lock().unwrap();
-            if state.closed {
-                return Err(SourceError::Offline);
-            }
-            if state.status.as_ref().is_some_and(|status| !status.agents.iter().any(|agent| agent.id == req.agent)) {
-                return Err(SourceError::Rejected(Refusal::OutOfScope));
-            }
-            if let Some(old) = state.runs.insert(req.run_id.clone(), Arc::downgrade(&run)).and_then(|old| old.upgrade())
-            {
-                old.close();
+        loop {
+            let mut resend = {
+                let mut state = self.state.lock().unwrap();
+                if state.closed {
+                    return Err(SourceError::Offline);
+                }
+                if state.status.as_ref().is_some_and(|status| !status.agents.iter().any(|agent| agent.id == req.agent))
+                {
+                    return Err(SourceError::Rejected(Refusal::OutOfScope));
+                }
+                if state.resending.contains(&req.run_id) {
+                    // 这个 id 的关停正在补发，等它结束再登记，关停不会撞上新拉起的进程
+                    state.resend_done.subscribe()
+                } else {
+                    if let Some(old) =
+                        state.runs.insert(req.run_id.clone(), Arc::downgrade(&run)).and_then(|old| old.upgrade())
+                    {
+                        old.close();
+                    }
+                    break;
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = stop.changed() => return Err(SourceError::Offline),
+                _ = resend.changed() => {}
             }
         }
         let (cursor_tx, cursor) = tokio::sync::oneshot::channel();
@@ -278,6 +420,7 @@ mod tests {
     use crate::client::TestTransport;
     use crate::mirror::CallResult;
     use crate::wstools::ToolContent;
+    use anycon_protocol::RpcError;
     use serde_json::json;
 
     struct NoAudit;
@@ -812,5 +955,225 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    fn status_reply() -> serde_json::Value {
+        serde_json::to_value(MirrorStatus {
+            name: "A".into(),
+            enabled: true,
+            paused: false,
+            agents: vec![anycon_protocol::MirrorAgent {
+                id: "mock".into(),
+                label: "Mock".into(),
+                version: None,
+                status: anycon_protocol::AgentStatus::Ready,
+                issue: None,
+                models: vec![],
+                allow_custom_model: false,
+                reviewer: false,
+            }],
+            remaining_runs: 2,
+            remaining_turns: 10,
+        })
+        .unwrap()
+    }
+
+    /// 读一次状态：应答状态请求，返回随后补发的关停请求的 run id（等到安静为止）。
+    async fn read_status(
+        source: &Arc<NetworkSource>,
+        peer: &mut TestTransport,
+        answer: impl Fn(&str) -> Option<RpcError>,
+    ) -> Vec<String> {
+        let read = tokio::spawn({
+            let source = source.clone();
+            async move { source.fetch_status(false).await }
+        });
+        let request = peer.next().await;
+        assert_eq!(request.method, methods::MIRROR_STATUS);
+        request.reply(status_reply());
+        read.await.unwrap().unwrap();
+        let mut sent = Vec::new();
+        while let Ok(request) = tokio::time::timeout(Duration::from_secs(1), peer.next()).await {
+            assert_eq!(request.method, methods::MIRROR_SHUTDOWN);
+            let id = request.params["run_id"].as_str().unwrap().to_string();
+            match answer(&id) {
+                None => request.reply(json!({})),
+                Some(error) => request.reject(error),
+            }
+            sent.push(id);
+        }
+        // 补发的任务收尾（把没确认的放回去）
+        tokio::task::yield_now().await;
+        sent
+    }
+
+    fn internal() -> RpcError {
+        RpcError::new(anycon_protocol::ErrorCode::Internal, "failed")
+    }
+
+    /// 让 A 不确认 `run` 的关停：请求被拒绝。
+    async fn unacknowledged_shutdown(started: &StartedRun, peer: &mut TestTransport) {
+        let run = started.run.clone();
+        let shutdown = tokio::spawn(async move { run.shutdown().await });
+        let request = peer.next().await;
+        assert_eq!(request.method, methods::MIRROR_SHUTDOWN);
+        request.reject(internal());
+        assert!(shutdown.await.unwrap().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_unacknowledged_shutdown_is_resent_on_the_next_status_read_until_acknowledged() {
+        let (source, mut peer) = fixture();
+        let started = spawn(source.clone(), &mut peer).await;
+        unacknowledged_shutdown(&started, &mut peer).await;
+        // 这次补发 A 还是不确认：id 仍然记着
+        assert_eq!(read_status(&source, &mut peer, |_| Some(internal())).await, ["run"]);
+        assert_eq!(read_status(&source, &mut peer, |_| None).await, ["run"]);
+        // 确认之后不再补发
+        assert!(read_status(&source, &mut peer, |_| None).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_a_run_that_does_not_exist_on_the_source_counts_as_acknowledged() {
+        for error in [
+            RpcError::new(anycon_protocol::ErrorCode::NotFound, "mirror run not found"),
+            crate::worktree::err_reason(anycon_protocol::ErrorCode::Invalid, "not running", "not_running"),
+        ] {
+            let (source, mut peer) = fixture();
+            let started = spawn(source.clone(), &mut peer).await;
+            unacknowledged_shutdown(&started, &mut peer).await;
+            assert_eq!(read_status(&source, &mut peer, |_| Some(error.clone())).await, ["run"]);
+            assert!(read_status(&source, &mut peer, |_| None).await.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_a_shutdown_for_a_run_that_is_live_again_is_dropped_not_sent() {
+        let (source, mut peer) = fixture();
+        let first = spawn(source.clone(), &mut peer).await;
+        unacknowledged_shutdown(&first, &mut peer).await;
+        let _second = spawn(source.clone(), &mut peer).await;
+        assert!(read_status(&source, &mut peer, |_| None).await.is_empty());
+        // 这个 id 已经丢掉，不会留到以后
+        assert!(source.state.lock().unwrap().unacked.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_unacknowledged_shutdowns_are_bounded_and_drop_the_oldest() {
+        let (source, mut peer) = fixture();
+        {
+            let mut state = source.state.lock().unwrap();
+            for i in 0..257 {
+                state.remember_unacked(&format!("run-{i}"));
+            }
+        }
+        let sent = read_status(&source, &mut peer, |_| None).await;
+        assert_eq!(sent.len(), 256);
+        assert!(!sent.contains(&"run-0".to_string()));
+        assert!(sent.contains(&"run-1".to_string()) && sent.contains(&"run-256".to_string()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_a_shutdown_the_source_never_answers_is_remembered_after_the_deadline() {
+        let (source, mut peer) = fixture();
+        let started = spawn(source.clone(), &mut peer).await;
+        let run = started.run.clone();
+        let shutdown = tokio::spawn(async move { run.shutdown_within(Duration::from_secs(3)).await });
+        let request = peer.next().await;
+        assert_eq!(request.method, methods::MIRROR_SHUTDOWN);
+        assert!(shutdown.await.unwrap().is_err());
+        drop(request);
+        assert_eq!(source.state.lock().unwrap().unacked, ["run"]);
+        assert_eq!(read_status(&source, &mut peer, |_| None).await, ["run"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_a_run_owned_by_another_device_counts_as_acknowledged() {
+        let (source, mut peer) = fixture();
+        let started = spawn(source.clone(), &mut peer).await;
+        unacknowledged_shutdown(&started, &mut peer).await;
+        let forbidden =
+            crate::worktree::err_reason(anycon_protocol::ErrorCode::Forbidden, "not yours", "mirror_device");
+        assert_eq!(read_status(&source, &mut peer, |_| Some(forbidden.clone())).await, ["run"]);
+        assert!(read_status(&source, &mut peer, |_| None).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_a_refused_respawn_keeps_the_pending_shutdown() {
+        let (source, mut peer) = fixture();
+        let first = spawn(source.clone(), &mut peer).await;
+        unacknowledged_shutdown(&first, &mut peer).await;
+        let respawn = {
+            let source = source.clone();
+            tokio::spawn(async move { source.spawn(spawn_request("run")).await })
+        };
+        let request = peer.next().await;
+        assert_eq!(request.method, methods::MIRROR_SPAWN);
+        // 拉起还在路上：不发关停，也不丢
+        assert!(read_status(&source, &mut peer, |_| None).await.is_empty());
+        request.reject(crate::worktree::err_reason(anycon_protocol::ErrorCode::Invalid, "rejected", "paused"));
+        assert!(respawn.await.unwrap().is_err());
+        assert_eq!(read_status(&source, &mut peer, |_| None).await, ["run"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_nothing_is_resent_while_the_link_is_offline() {
+        let (source, mut peer) = fixture();
+        source.state.lock().unwrap().remember_unacked("run");
+        peer.online(false);
+        source.resend_unacked();
+        assert!(tokio::time::timeout(Duration::from_secs(1), peer.next()).await.is_err());
+        assert_eq!(source.state.lock().unwrap().unacked, ["run"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_a_spawn_waits_for_the_resend_of_the_same_run_id() {
+        let (source, mut peer) = fixture();
+        source.state.lock().unwrap().remember_unacked("run");
+        source.resend_unacked();
+        let shutdown = peer.next().await;
+        assert_eq!(shutdown.method, methods::MIRROR_SHUTDOWN);
+        let respawn = {
+            let source = source.clone();
+            tokio::spawn(async move { source.spawn(spawn_request("run")).await })
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), peer.next()).await.is_err(),
+            "spawn waits for the shutdown"
+        );
+        shutdown.reply(json!({}));
+        let spawn = peer.next().await;
+        assert_eq!(spawn.method, methods::MIRROR_SPAWN);
+        spawn.reject(crate::worktree::err_reason(anycon_protocol::ErrorCode::Invalid, "rejected", "paused"));
+        assert!(respawn.await.unwrap().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mirror_scope_removal_remembers_a_shutdown_the_source_did_not_acknowledge() {
+        let (source, mut peer) = fixture();
+        let _started = spawn(source.clone(), &mut peer).await;
+        let removed = source
+            .update_status(MirrorStatus {
+                name: "A".into(),
+                enabled: true,
+                paused: false,
+                agents: vec![],
+                remaining_runs: 2,
+                remaining_turns: 10,
+            })
+            .unwrap();
+        let stop = tokio::spawn({
+            let source = source.clone();
+            async move { source.stop_removed(removed).await }
+        });
+        let request = peer.next().await;
+        assert_eq!(request.method, methods::MIRROR_SHUTDOWN);
+        request.reject(internal());
+        stop.await.unwrap();
+        assert_eq!(source.state.lock().unwrap().unacked, ["run"]);
+        // 离线时没发出去的也记着
+        peer.online(false);
+        source.stop_removed(vec!["other".into()]).await;
+        assert_eq!(source.state.lock().unwrap().unacked, ["run", "other"]);
     }
 }

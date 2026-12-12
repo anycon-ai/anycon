@@ -14,7 +14,8 @@
 //! 明文信封里只有类别词和 `todo_<todo_id>`：流程名、步骤和原因都不出现。
 //!
 //! 「记不记」和「推不推」是两条规则，都按原因定，不按状态转换定：
-//! - 记进「经过」：gate，以及除 `user`、带 `resume_at_ms` 的 `usage_limit`、`Unknown`（daemon 自己不产生）以外的暂停原因；
+//! - 记进「经过」：gate，以及除 `user`、带 `resume_at_ms` 的 `usage_limit` / `agent_unavailable`、`Unknown`（daemon 自己不产生）
+//!   以外的暂停原因；
 //! - 推送：同一集合去掉 `taken_over`——接手的人就在现场，记下来但不打扰他。
 
 use anycon_protocol::{FlowPause, FlowPauseReason, TodoEventData};
@@ -36,7 +37,7 @@ pub fn is_recorded(wait: &Wait) -> bool {
         Wait::Gate { .. } => true,
         Wait::Pause(p) => match p.reason {
             FlowPauseReason::User | FlowPauseReason::Unknown => false,
-            FlowPauseReason::UsageLimit => p.resume_at_ms.is_none(),
+            FlowPauseReason::UsageLimit | FlowPauseReason::AgentUnavailable => p.resume_at_ms.is_none(),
             _ => true,
         },
     }
@@ -114,6 +115,8 @@ mod tests {
             (R::UsageLimit, Some("usage_limit"), true),
             (R::GitState, Some("git_state"), true),
             (R::Worktree, Some("worktree"), true),
+            // 没有恢复时间（`not_ready`、`offline`、拒绝的次数用完之后）：记并推送
+            (R::AgentUnavailable, Some("agent_unavailable"), true),
             // daemon 自己不产生
             (R::Unknown, None, false),
         ];
@@ -137,6 +140,16 @@ mod tests {
     }
 
     #[test]
+    fn a_timed_agent_unavailable_pause_is_neither_recorded_nor_pushed() {
+        let timed = pause(FlowPauseReason::AgentUnavailable, Some(1_000));
+        assert_eq!(waiting_event("r1", &Wait::Pause(&timed)), None);
+        assert!(!needs_push(&Wait::Pause(&timed)));
+        let untimed = pause(FlowPauseReason::AgentUnavailable, None);
+        assert_eq!(waiting_event("r1", &Wait::Pause(&untimed)), event("agent_unavailable", Some("work")));
+        assert!(needs_push(&Wait::Pause(&untimed)));
+    }
+
+    #[test]
     fn a_pause_without_a_node_has_no_node_in_the_event() {
         let p =
             FlowPause { reason: FlowPauseReason::Deadline, node: None, seq: None, resume_at_ms: None, detail: None };
@@ -153,6 +166,7 @@ mod tests {
         for (reason, resume) in [
             (FlowPauseReason::User, None),
             (FlowPauseReason::UsageLimit, Some(5)),
+            (FlowPauseReason::AgentUnavailable, Some(5)),
             (FlowPauseReason::TakenOver, None),
             (FlowPauseReason::Unknown, None),
         ] {

@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio::time::timeout;
 
 use super::{
-    fake::{done, turn_done, FakeSource, Received},
+    fake::{done, turn_done, FakeSource, Received, ShutdownMode},
     source::*,
     *,
 };
@@ -1358,4 +1358,122 @@ async fn no_push_is_declared_and_an_option_only_change_applies_now_without_reach
     let applied = h.set_settings(&settings).await.unwrap();
     assert_eq!(applied, SettingsApply { applied_now: true, restart_required: false });
     assert!(!f.source.last_run().received.lock().unwrap().iter().any(|r| matches!(r, Received::Settings(_))));
+}
+
+async fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
+    timeout(WAIT, async {
+        while !ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+#[tokio::test]
+async fn shutdown_replies_after_the_gate_drains_whatever_the_source_answers() {
+    for mode in [ShutdownMode::Hang, ShutdownMode::Fail] {
+        let f = Fixture::new();
+        let mut h = f.spawn().await;
+        let run = f.source.last_run();
+        run.set_shutdown(mode);
+        // 源不应答或报错，关停仍在工具门排空后马上成功
+        timeout(Duration::from_secs(1), h.shutdown()).await.expect("no wait for the source").unwrap();
+        eventually("the source to be told", || run.shutdowns() == 1).await;
+    }
+}
+
+#[cfg(unix)]
+/// 进程还活着：没退出，也不是等着被回收的僵尸（`kill -0` 对僵尸也成功，所以看 `ps` 的状态）。
+fn process_running(pid: &str) -> bool {
+    let out = std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_replies_only_after_the_running_command_was_killed() {
+    let f = Fixture::new();
+    let mut h = f.spawn_in("bypass").await;
+    f.source.script(vec![SourceEvent::Call(ToolCall {
+        tool: "Shell".into(),
+        input: json!({"command": "echo $$ > pid; echo yes > started; while [ ! -f release ]; do sleep 0.02; done; echo yes > finished"}),
+        ..write("shell")
+    })]);
+    let run = f.source.last_run();
+    run.set_shutdown(ShutdownMode::Hang);
+    h.send(input()).await.unwrap();
+    eventually("the command to start", || f.dir.path().join("started").exists()).await;
+    let pid = std::fs::read_to_string(f.dir.path().join("pid")).unwrap().trim().to_string();
+    assert!(process_running(&pid));
+    h.shutdown().await.unwrap();
+    // 回复时 SIGKILL 已经发给了进程组：进程要么已经没了，要么是等着被回收的僵尸。
+    // 回收由运行时稍后完成，不在保证之内；回复早于 kill 时进程还是活的，这里会失败
+    assert!(!process_running(&pid), "the command must have been killed when the reply arrives");
+    std::fs::write(f.dir.path().join("release"), "").unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!f.dir.path().join("finished").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_does_not_wait_for_results_the_source_never_accepts_but_emits_every_call_event() {
+    let f = Fixture::new();
+    let mut h = open_turn(&f, "bypass").await;
+    let run = f.source.last_run();
+    run.set_shutdown(ShutdownMode::Hang);
+    run.hang_results.store(true, std::sync::atomic::Ordering::Relaxed);
+    run.push(SourceEvent::Call(ToolCall {
+        tool: "Shell".into(),
+        input: json!({"command": "touch started; while [ ! -f release ]; do sleep 0.02; done"}),
+        ..write("running")
+    }));
+    eventually("the command to start", || f.dir.path().join("started").exists()).await;
+    run.push(SourceEvent::Call(ToolCall {
+        tool: "Shell".into(),
+        input: json!({"command": "echo queued"}),
+        ..write("queued")
+    }));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    timeout(Duration::from_secs(2), h.shutdown()).await.expect("no wait for the source's answers").unwrap();
+    let mut results = 0;
+    let mut calls = 0;
+    while let Ok(Some(event)) = timeout(WAIT, h.events().recv()).await {
+        match event {
+            AgentEvent::Event(Event::ToolCall { .. }) => calls += 1,
+            AgentEvent::Event(Event::ToolResult { .. }) => results += 1,
+            _ => {}
+        }
+    }
+    // 句柄把两个调用的事件都发到了自己的通道上。会话层不记录已经关停的句柄发出的事件，
+    // 这里验证的是句柄的行为
+    assert_eq!((calls, results), (2, 2), "the handle emits both calls on its channel");
+    // 结果没有转发给源
+    assert!(!run.received.lock().unwrap().iter().any(|r| matches!(r, Received::Result(_))));
+}
+
+#[tokio::test]
+async fn a_call_delivered_after_the_shutdown_reply_is_not_executed_or_answered() {
+    let f = Fixture::new();
+    let mut h = open_turn(&f, "bypass").await;
+    let run = f.source.last_run();
+    run.set_shutdown(ShutdownMode::Hang);
+    h.shutdown().await.unwrap();
+    // 源在回复之后才送到的调用：驱动已经不再读源的推送。这里覆盖的是「回复之后不读推送」；
+    // 收尾阶段不转发结果由 `sealed` 保证，见 `shutdown_does_not_wait_for_results_...`
+    run.push(SourceEvent::Call(write("late")));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!f.dir.path().join("private-path").exists());
+    // 等驱动结束（通知源最多等 3 秒），期间和之后都没有工具事件，也没有结果被转发
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = timeout(WAIT, h.events().recv()).await {
+        seen.push(event);
+    }
+    assert!(!seen.iter().any(|e| matches!(
+        e,
+        AgentEvent::Event(Event::ToolCall { .. } | Event::ToolResult { .. }) | AgentEvent::Permission(_)
+    )));
+    assert!(!run.received.lock().unwrap().iter().any(|r| matches!(r, Received::Result(_))));
+    assert!(!f.dir.path().join("private-path").exists());
 }

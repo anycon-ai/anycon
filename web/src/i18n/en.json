@@ -235,6 +235,27 @@
     "runDeadline": "Deadline {{time}}",
     "autoResume": "Resumes automatically at {{time}}",
     "pausedByUser": "Paused by a person",
+    "roleMirrorNote": "This role's steps run with the agent on {{name}}. The content of this run goes to that node.",
+    "roleNotUnattended": "This role will ask for your approval before every file edit and command. If the agent on {{name}} has a reviewer, you can let it approve them instead by turning on trust for {{name}} in <settings>Mirror</settings> settings.",
+    "quotaLeft_one": "{{name}} has {{count}} turn left today for this node.",
+    "quotaLeft_other": "{{name}} has {{count}} turns left today for this node.",
+    "quotaShort": "That is fewer than the {{max}} dispatches this run may need; it may stop part-way and wait for quota.",
+    "agentUnavailable": {
+      "reason": {
+        "waiting": "the agent on {{name}} is not available",
+        "waitingAnon": "the agent on the other node is not available",
+        "refused": "{{name}} refused this step",
+        "refusedAnon": "the other node refused this step"
+      },
+      "hint": {
+        "waiting": "Waiting for the agent on {{name}} to become available. The run normally continues by itself when it does; you can also resume it.",
+        "waitingAnon": "Waiting for the agent on the other node to become available. The run normally continues by itself when it does; you can also resume it.",
+        "refusedAt": "{{name}} refused this step (scope, capacity or quota). It will be tried again at {{time}}.",
+        "refusedAtAnon": "The other node refused this step (scope, capacity or quota). It will be tried again at {{time}}.",
+        "refused": "{{name}} refused this step (scope, capacity or quota). Resume the run when that is sorted out.",
+        "refusedAnon": "The other node refused this step (scope, capacity or quota). Resume the run when that is sorted out."
+      }
+    },
     "unknownStatus": "Unknown status",
     "unknownStep": "Unsupported step",
     "outline": "Flow outline",
@@ -515,7 +536,8 @@
           "taken_over": "someone took over the session",
           "usage_limit": "the agent hit its usage limit",
           "git_state": "the git state is not usable",
-          "worktree": "the worktree could not be prepared"
+          "worktree": "the worktree could not be prepared",
+          "agent_unavailable": "the agent on another node is not available"
         }
       }
     },

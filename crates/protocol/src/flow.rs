@@ -478,6 +478,9 @@ pub enum FlowPauseReason {
     GitState,
     /// 运行的 worktree 建不出来或者复核不过。
     Worktree,
+    /// 这一步的角色是镜像 agent，它所在的节点不在线、断开了、或者拒绝了这一步（§ 30.16）；`pause.detail` 是
+    /// `not_ready`、`offline`、`refused`。
+    AgentUnavailable,
     /// 这个版本不认识的取值；daemon 自己不产生它。
     #[serde(other)]
     Unknown,
@@ -499,6 +502,7 @@ impl FlowPauseReason {
             Self::UsageLimit => "usage_limit",
             Self::GitState => "git_state",
             Self::Worktree => "worktree",
+            Self::AgentUnavailable => "agent_unavailable",
             Self::Unknown => "unknown",
         }
     }
@@ -1165,6 +1169,10 @@ mod tests {
         let s: FlowExecStatus = serde_json::from_value(json!("paused_x")).unwrap();
         assert_eq!(s, FlowExecStatus::Unknown);
         assert_eq!(FlowPauseReason::BadOutput.as_str(), "bad_output");
+        assert_eq!(FlowPauseReason::AgentUnavailable.as_str(), "agent_unavailable");
+        assert_eq!(serde_json::to_value(FlowPauseReason::AgentUnavailable).unwrap(), json!("agent_unavailable"));
+        let r: FlowPauseReason = serde_json::from_value(json!("agent_unavailable")).unwrap();
+        assert_eq!(r, FlowPauseReason::AgentUnavailable);
 
         let note = FlowRunExec { run_id: "r".into(), exec: bare };
         let v = serde_json::to_value(&note).unwrap();

@@ -3319,7 +3319,22 @@ opencode acp --pure
 - 这台机器 PowerShell 的执行策略是 Restricted：npm 装的 `.ps1` 垫片（`npm.ps1`、`claude.ps1`）跑不了。工作区的 `Shell` 用 `-Command`，不受影响；模型在 `Shell` 里跑 `npm …` 时会碰到，要改用 `npm.cmd`。
 - 这台机器上装的 agent 版本（Claude Code 2.1.316、Codex 0.173、OpenCode 1.1.53）都不在能被镜像的版本里，所以它当有 agent 的一侧没有测。
 
-**`auto` 模式验证到哪了**（§ 29.14）：对接层的真实 agent 测试在 macOS、Claude Code 2.1.333、haiku 上跑过：按审查拉起之后 `system/init.permissionMode` 是 `auto`，启动参数里没有放行 `Shell` 的规则，一条 `echo` 命令带着「审过」到了工作区，没有权限请求。审查器拦下调用、连续被拦之后退回询问，是手工实测的（§ 29.4），自动测试里用录下来的帧。没有做的：两台机器之间带真实 agent 的完整流程；A 是 Windows 或 Linux；审查器不可用时 CLI 的行为；子 agent 发起的调用；Codex 的 `auto_review`。
+**`auto` 模式验证到哪了**（§ 29.14）：对接层的真实 agent 测试在 macOS、Claude Code 2.1.333、haiku 上跑过：按审查拉起之后 `system/init.permissionMode` 是 `auto`，启动参数里没有放行 `Shell` 的规则，一条 `echo` 命令带着「审过」到了工作区，没有权限请求。审查器拦下调用、连续被拦之后退回询问，是手工实测的（§ 29.4），自动测试里用录下来的帧。没有做的：A 是 Windows 或 Linux；审查器不可用时 CLI 的行为；子 agent 发起的调用；Codex 的 `auto_review`。
+
+**两台 Mac 之间的 `auto` 模式**（2026-12-12，`7a78496a`）：有 agent 的节点和 hub 在一台 macOS（arm64）上，用已登录的 Claude Code 2.1.333（haiku）；项目节点在另一台 macOS（arm64）上，没有装 Claude Code，本机的 agent 都关掉。两个节点各有自己的数据目录，项目节点经一条 SSH 隧道连 hub；全部经 `anycon` 的命令行操作。
+
+| 做了什么 | 结果 |
+|---|---|
+| 连接建好、开放 `claude-code` 之后看项目节点的 `anycon agents` | 镜像 agent 的模式是 `default`、`accept_edits`、`bypass`，没有 `auto` |
+| 项目节点本机 `anycon mirror trust mac-agents` | `mirror links` 多一行信任；模式里出现 `auto`；审计 `mirror.trust`（`on: true`） |
+| `anycon new --agent claude-code@mac-agents --mode auto`：跑测试、改一行、再跑、提交 | 没有权限请求；文件和提交都在项目节点上；审计里命令是 `allowed_by: reviewer`，`Edit` 是 `allowed_by: mode`；有 agent 的节点上只有一条 `mirror.spawn` |
+| 会话空闲时 `anycon mirror trust mac-agents --off`，再发一条消息 | 模式列表里 `auto` 消失；这条消息没有发出去，会话里是 `invalid_settings` 的错误；重新打开信任之后同一个会话照常 |
+| 带 `no_push` 的 `auto` 会话里让它 `git push` | 命令在项目节点上被拒（审计 `mirror.tool_blocked`，`rule: no_push`），远端没有新分支；agent 如实报告没有推上去 |
+
+这次跑出来的：
+
+- 信任被关掉之后，`auto` 会话得到的错误只有「invalid settings」，命令行和流程的暂停说明（`error at build (#3) [invalid_settings]`）都没有说是哪一项、该怎么办。要改：这两处在 agent 是镜像 agent、模式是 `auto` 时说明是信任被关掉了，给出 `anycon mirror trust` 这条命令。
+- 没有做的：审查器在两台机器之间拦下命令（命令不到项目节点），以及连续被拦之后项目节点上出现权限请求。
 
 **还要做的**：
 
@@ -4112,4 +4127,14 @@ End your final message with one fenced block in exactly this form, with the valu
 **验证到哪了**
 
 - 自动测试用进程内的假镜像源：四种 agent 不可用的情况、自动恢复和它的上限、恢复时重发的任务、重连后的再次补要、空闲时掉线、daemon 重启、信任被关掉；镜像句柄的关停先后和补发关停。
-- **没有做的**：两台机器之间、带真实 agent 的流程运行；A 是真的 Claude Code 时一次完整的「规划、实现、审查」；A 的额度真的用完时的表现。
+- **两台 Mac 之间、真实的 Claude Code**（2026-12-12，`7a78496a`，环境同 § 29.13「两台 Mac 之间的 `auto` 模式」）：B 上跑 `builtin:plan-build-review`，B 上没有可用的本机 agent。
+
+  | 做了什么 | 结果 |
+  |---|---|
+  | `anycon flow run <todo>`，不指定角色 | 三个角色都解析成 `claude-code@<A>`，`mode = auto`，`no_push = true` |
+  | 三个角色指定 `claude-code@mac-agents:haiku`，两条计划，跑完 | 6 次派发，全程没有权限请求；B 的 worktree 里每个 build 一个检查点提交，测试通过，没有东西被推到远端；清单项进待验收。每一步收尾之后 A 上那一步的进程不在了，运行结束时 A 上没有留下进程 |
+  | review 那一步刚开始时停掉 A 的 daemon | 60 秒后运行暂停：`agent_unavailable`，`detail = offline`，执行保持 `running`，派发数不变；`flow status` 写的是在等 mac-agents 上的 agent |
+  | 重新启动 A 的 daemon | 6 秒内运行自己恢复：同一个会话、同一条执行，会话里先是被取消的那一轮和 `agent_disconnected` 的提示，然后是带那两句前缀的同一条任务，只发了一遍；这一步照常做完 |
+  | 停在计划的 gate 上时关掉信任，再批准 | 下一步开不起来（`invalid_settings`），运行暂停（`error`，`detail = invalid_settings`）；打开信任、`anycon flow resume` 之后用第二次尝试做完，运行结束 |
+
+- **没有做的**：A 拒绝（名额、每日轮数、暂停）时的 `refused` 和它的间隔；补发关停；A 的额度真的用完时的表现；A 或 B 是 Windows / Linux 时的流程运行。

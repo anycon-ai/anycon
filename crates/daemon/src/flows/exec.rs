@@ -1,5 +1,5 @@
 //! 一次运行的一次调度（docs/spec/daemon.md § 30.7「每个事件之后做两件事」、§ 30.8、§ 30.9 进入 `gate`、§ 30.10 暂停）：
-//! [`pass`] 从库里读出运行、快照和执行记录，先把 `running` 的 `agent` 执行收尾（[`settle`]），再在运行是 `running` 且没有没结束的
+//! [`pass`] 从库里读出运行、快照和执行记录，先把 `running` 的执行收尾（[`settle`]），再在运行是 `running` 且没有没结束的
 //! 执行时按 `engine::plan` 往下走（[`start_step`] / [`enter_gate`] / [`pause_run`] / [`finish_run`]），返回下一次什么时候再来（[`Next`]）。
 //!
 //! 只有 [`pass`]、[`RunCache`]、[`Next`] 是和调度器（[`super::sched`]）之间的约定。
@@ -86,7 +86,7 @@ pub enum Next {
     /// 等下一个事件。`at_ms`（judge 时钟）给了就在那个时刻再做一次 pass（限额的自动恢复时间、卡住检查、稍后再试）；
     /// `None` 只等信号（会话状态变了、worktree 空出来了、人做了什么）。调度器另有 30 秒的兜底，只对 `hold` 有值的运行。
     ///
-    /// `hold` 是运行此刻 `running` 却没往下走的原因（§ 30.7 启动前检查的第 1、2 条，`FlowRun.hold`）。调度器记下它：`flow.run_get`、
+    /// `hold` 是运行此刻 `running` 却没往下走的原因（§ 30.7 启动前检查的第 1、2、4 条，`FlowRun.hold`）。调度器记下它：`flow.run_get`、
     /// `flow.runs` 读的时候填进 `FlowRun.hold`；它变了就发一次 `flow.run_changed`；`Capacity` 的运行在 `FlowSignal::capacity_changed`
     /// 之后被叫醒（调度器负责 `raise_held` / `lower_held`）。运行不是 `running` 时必须是 `None`。
     Idle { at_ms: Option<u64>, hold: Option<FlowHold> },
@@ -94,6 +94,8 @@ pub enum Next {
 
 /// 一次 pass 里最多重新读几次库（收尾、启动之后重新看一眼，防止来回）。
 const MAX_ROUNDS: usize = 16;
+/// 空分支也要逐条落库。单独限制记录的数量，让大批条目能一次走完，同时给其他运行让出机会。
+const MAX_CHOICE_RECORDS: usize = 4096;
 /// 一次运行存下的输出和报告合计的上限（字节）：超过就不再派发，暂停 `error`（`detail = "too_large"`）。
 pub const MAX_STORED_BYTES: u64 = 64 * 1024 * 1024;
 /// 进程退出没有确认（`RetireOutcome::Unconfirmed`）时暂停 `stuck` 的 `detail`。
@@ -134,14 +136,17 @@ fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 /// 1. 每次循环先看 `shutdown_tx`：daemon 在关停就直接返回 `Idle { at_ms: None, hold: None }`，不开始新的 git、不开会话。
 /// 2. [`load`]：运行不存在或已经 `done` → `Exit`；`cancelled` → 只退役在跑的那条执行的会话进程（绝不提交、不存引用、不启动），再 `Exit`。
 ///    快照解析不出来 → 暂停 `error`（`detail = "snapshot"`）。
-/// 3. 有一条 `running` 的 `agent` 执行 → [`settle`]；它改了东西就重新读（最多 [`MAX_ROUNDS`] 次）。
+/// 3. 有一条 `running` 的执行 → [`settle`]；它改了东西就重新读（最多 [`MAX_ROUNDS`] 次）。
 /// 4. 运行是 `running` 且没有没结束的执行 → `engine::plan`：`Start` → [`start_step`]；`Gate` → [`enter_gate`]；`Pause` → [`pause_run`]；
 ///    `Done` → [`finish_run`]；`Cancel` → 和 `flow.run_cancel` 一样取消（操作者是运行自己）；`Busy` → 等。
 /// 5. 运行是 `waiting` / `paused`：收尾里不需要发消息、不需要开会话的部分已经在第 3 步做了；带 `resume_at_ms` 的限额暂停返回
 ///    `at_ms = resume_at_ms`；到点后用人的恢复所用的事务恢复，并重新读库。
 pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
     let retry = |c: &Ctx| Next::Idle { at_ms: Some(now(c) + c.flows.timings().retry_ms), hold: None };
-    for _ in 0..MAX_ROUNDS {
+    let mut rounds = 0;
+    let mut choices = 0;
+    while rounds < MAX_ROUNDS {
+        rounds += 1;
         if *c.shutdown_tx.borrow() {
             return Next::Idle { at_ms: None, hold: None };
         }
@@ -187,9 +192,7 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
             }
         }
         // 收尾
-        if let Some(row) =
-            l.execs.iter().find(|e| e.kind == FlowExecKind::Agent && e.exec.status == FlowExecStatus::Running)
-        {
+        if let Some(row) = l.execs.iter().find(|e| e.exec.status == FlowExecStatus::Running) {
             match settle(c, &l, row, cache).await {
                 Settled::Changed => continue,
                 Settled::Wait { at_ms } => return Next::Idle { at_ms: min_opt(at_ms, timer), hold: None },
@@ -202,13 +205,35 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
         let execs = l.exec_list();
         match engine::plan(&l.flow, &execs, &l.overrides) {
             Plan::Busy => return Next::Idle { at_ms: None, hold: None },
-            Plan::Start { node, at, attempt, retry_of } => {
+            Plan::Start { node, at, attempt, retry_of }
+            | Plan::Check { node, at, attempt, retry_of }
+            | Plan::Judge { node, at, attempt, retry_of } => {
                 match start_step(c, &l, &node, &at, attempt, retry_of).await {
                     Started::Started | Started::Paused | Started::Gone => continue,
-                    Started::Held(h) => return Next::Idle { at_ms: None, hold: Some(h) },
+                    Started::Held(h) => {
+                        return Next::Idle { at_ms: (h == FlowHold::Judge).then(|| now(c) + 15_000), hold: Some(h) }
+                    }
+                    Started::Background => return Next::Idle { at_ms: None, hold: None },
                     Started::Retry { at_ms } => return Next::Idle { at_ms: Some(at_ms), hold: None },
                     Started::Crashed => return Next::Idle { at_ms: None, hold: None },
                 }
+            }
+            Plan::Choice { node, at, branch } => {
+                if choices >= MAX_CHOICE_RECORDS {
+                    return retry(c);
+                }
+                match record_choice(c, &l.run, &node, &at, branch).await {
+                    Ok(true) => {
+                        choices += 1;
+                        rounds -= 1;
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        tracing::warn!(run = %l.run.id, "cannot record a flow branch");
+                        return retry(c);
+                    }
+                }
+                continue;
             }
             Plan::Gate { node, at, form, draft } => {
                 enter_gate(c, &l, &node, &at, form, draft).await;
@@ -234,6 +259,18 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
         }
     }
     retry(c)
+}
+
+/// 分支不是启动一步，不查名额和派发上限。写成功才广播（§ 30.16）。
+async fn record_choice(c: &Ctx, run: &FlowRun, node: &str, at: &[FlowAt], branch: u32) -> Result<bool, StoreError> {
+    let _lock = c.store.todo_lock().lock().await;
+    let mut tx = c.store.pool().begin().await?;
+    let won = super::run_store::flow_choice_on(&mut tx, run, node, at, branch, now(c)).await?;
+    if won {
+        tx.commit().await?;
+        announce_exec(c, &run.id, run.last_seq + 1).await;
+    }
+    Ok(won)
 }
 
 /// 带 `resume_at_ms` 的限额暂停，重启后从库里重设定时（§ 30.8）。
@@ -315,17 +352,10 @@ struct AgentDef<'a> {
 
 /// 按 id 找 `agent` 步骤（显式的栈，不递归）。
 fn agent_def<'a>(body: &'a [FlowNode], node: &str) -> Option<AgentDef<'a>> {
-    let mut stack: Vec<&'a FlowNode> = body.iter().rev().collect();
-    while let Some(n) = stack.pop() {
-        match n {
-            FlowNode::Agent { id, title, role, prompt, outputs, changes, .. } if id == node => {
-                return Some(AgentDef { id, title: title.as_deref(), role, prompt, outputs, changes: *changes });
-            }
-            FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => stack.extend(body.iter().rev()),
-            _ => {}
-        }
-    }
-    None
+    let FlowNode::Agent { id, title, role, prompt, outputs, changes, .. } = engine::find_node(body, node)? else {
+        return None;
+    };
+    Some(AgentDef { id, title: title.as_deref(), role, prompt, outputs, changes: *changes })
 }
 
 // ---------------------------------------------------------------- 收尾
@@ -338,6 +368,128 @@ pub enum Settled {
     /// 没改什么，等：会话还在忙、worktree 被占着（`wt_begin_git` 返回 `false`，等叫醒）、进程退出没确认……
     /// `at_ms` 是下一次该来看的时刻（卡住检查、稍后再试）。
     Wait { at_ms: Option<u64> },
+}
+
+/// agent 和 check 收尾共用：人从 worktree 暂停恢复后才允许重建，取消后不再动工作区。
+async fn closeout_guard(
+    c: &Arc<Ctx>,
+    l: &Loaded,
+    row: &ExecRow,
+    expect_turn: Option<u64>,
+) -> Result<GitGuard, Settled> {
+    let run = &l.run;
+    let seq = row.exec.seq;
+    let running = run.status == FlowRunStatus::Running;
+    let later = Settled::Wait { at_ms: Some(now(c) + c.flows.timings().retry_ms) };
+    let cell = if running && l.overrides.closeout.is_some_and(|r| r.seq == seq && r.recheck_worktree) {
+        match ensure_run_worktree(c, &run.id).await {
+            Ok(cell) => cell,
+            Err(p) if p.kind == WtProblemKind::Broken => {
+                let pause = pause_of(FlowPauseReason::Worktree, row, Some(p.detail));
+                return Err(pause_settled(c, run, pause, None).await);
+            }
+            Err(_) => return Err(later),
+        }
+    } else {
+        match run_cell(c, &run.id).await {
+            Ok(Some(cell)) => cell,
+            Ok(None) => {
+                let pause = pause_of(FlowPauseReason::Worktree, row, Some("the worktree record is gone".into()));
+                return Err(if running {
+                    pause_settled(c, run, pause, None).await
+                } else {
+                    Settled::Wait { at_ms: None }
+                });
+            }
+            Err(e) => {
+                tracing::warn!(run = %run.id, seq, error = %e, "cannot read the worktree of a flow run");
+                return Err(later);
+            }
+        }
+    };
+    if *c.shutdown_tx.borrow() {
+        return Err(Settled::Wait { at_ms: None });
+    }
+    let guard = GitGuard::begin(c, &cell).ok_or(later)?;
+    if let Some(sid) = row.exec.session_id.as_deref() {
+        let skip_background = skips_background(l, seq, expect_turn);
+        match c.sessions.flow_locked(sid, |view| check_closeout_turn(c, sid, view, expect_turn, skip_background)).await
+        {
+            Ok(true) => {}
+            _ => return Err(later),
+        }
+    }
+    // 占住 worktree、放开会话锁之后再复核运行。若取消已落库，跳过提交和工作区恢复（§ 30.10）。
+    gate_point(c, "before_closeout_git").await;
+    match c.store.flow_run_get(&run.id).await {
+        Ok(Some(cur)) if run_unfinished(cur.status) && cur.status == run.status && cur.pause == run.pause => Ok(guard),
+        Ok(_) => Err(Settled::Changed),
+        Err(_) => Err(later),
+    }
+}
+
+/// 交接结果没有落库之前留在任务表里。没有任务说明 daemon 重启过，重试仍由调度核心决定。
+async fn settle_background(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow) -> Settled {
+    use super::background::State;
+    let run = &l.run;
+    let exec = &row.exec;
+    let seq = exec.seq;
+    let later = Settled::Wait { at_ms: Some(now(c) + c.flows.timings().retry_ms) };
+    let done = match c.flows.tasks.state(&run.id, seq) {
+        State::Running => return Settled::Wait { at_ms: None },
+        State::Finished(done) => Some(done),
+        State::Interrupted => None,
+    };
+    let check = row.kind == FlowExecKind::Check;
+    // 被重启打断的命令没有结果，失败后按 § 30.8 在重来前恢复。启动失败也要先恢复。
+    let mut guard = None;
+    if check && done.is_some() {
+        let g = match closeout_guard(c, l, row, None).await {
+            Ok(g) => g,
+            Err(outcome) => return outcome,
+        };
+        let Some(input) = &exec.input_sha else {
+            return pause_settled(c, run, pause_of(FlowPauseReason::GitState, row, None), None).await;
+        };
+        let restore = async {
+            let d = git::open(&c.workspace, &g.cell.row())?;
+            git::discard(c.worktrees.git(), &d, seq, input).await
+        }
+        .await;
+        if let Err(e) = restore {
+            drop(g);
+            // 暂停时的复核失败只能等恢复。锁外复核期间人可能已恢复，不能用旧结论再次暂停。
+            if run.status != FlowRunStatus::Running {
+                return Settled::Wait { at_ms: None };
+            }
+            return pause_settled(c, run, pause_of(e.kind.pause_reason(), row, Some(e.detail)), None).await;
+        }
+        guard = Some(g);
+    }
+    let result = done.as_ref().map_or(Err("interrupted"), |d| d.outputs.clone());
+    let fin = ExecFinish {
+        status: if result.is_ok() { FlowExecStatus::Ok } else { FlowExecStatus::Failed },
+        output_sha: if done.is_some() { exec.input_sha.clone() } else { None },
+        error_code: result.as_ref().err().map(|e| e.to_string()),
+        outputs: result.unwrap_or_default(),
+        report: None,
+        finished_ms: now(c),
+    };
+    let finish = finish_exec(c, l, seq, None, None, fin).await;
+    drop(guard);
+    if matches!(finish, Finish::Busy) {
+        return later;
+    }
+    c.flows.tasks.remove(&run.id, seq);
+    if let (Finish::Won, Some(done)) = (finish, done) {
+        let mut detail = done.audit.clone();
+        detail["seq"] = json!(seq);
+        detail["node"] = json!(exec.node);
+        detail["attempt"] = json!(exec.attempt);
+        let action = if check { "flow.check" } else { "flow.judge" };
+        c.audit.record_at(&Caller::flow(&run.id), action, Some(&run.id), detail, now(c)).await;
+    }
+    Settled::Changed
 }
 
 /// 退役会话进程的结果。
@@ -414,7 +566,7 @@ impl GitGuard {
 
 impl Drop for GitGuard {
     fn drop(&mut self) {
-        self.sessions.wt_end_git(&self.cell, WtBusy::Committing);
+        self.sessions.wt_end_flow_git(&self.cell, WtBusy::Committing);
     }
 }
 
@@ -423,7 +575,7 @@ pub(crate) fn closeout_suspended(pause: &FlowPause) -> bool {
     pause.reason == FlowPauseReason::TakenOver || pause.detail.as_deref() == Some(AGENT_EXIT_UNCONFIRMED)
 }
 
-/// 收尾一条 `running` 的 `agent` 执行（§ 30.8「收尾」）。`collect::observe` + `collect::classify` 得出 [`Outcome`]，然后：
+/// 后台执行由 [`settle_background`] 收尾。对 `running` 的 `agent` 执行（§ 30.8「收尾」）。`collect::observe` + `collect::classify` 得出 [`Outcome`]，然后：
 ///
 /// - `NeedSession`：运行不是 `running` 就等。先按 `exec_message_id` 找已经建出来的会话（不重新组装：内容变了 `message_id` 就对不上），
 ///   找不到就在清单锁里组装消息、`create_for_flow`；建不出来 → 执行失败，`error.code` 是那个错误码。
@@ -448,6 +600,9 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
     let running = run.status == FlowRunStatus::Running;
     if run.status == FlowRunStatus::Paused && run.pause.as_ref().is_some_and(closeout_suspended) {
         return Settled::Wait { at_ms: None };
+    }
+    if matches!(row.kind, FlowExecKind::Check | FlowExecKind::Judge) {
+        return settle_background(c, l, row).await;
     }
     let sid = row.exec.session_id.as_deref();
     let mut obs = match collect::observe(&c.sessions, sid).await {
@@ -683,45 +838,11 @@ async fn complete_exec(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, sid: &str, expec
         Retired::Later => return Settled::Wait { at_ms: at_retry },
         Retired::Unconfirmed => return unconfirmed(c, run, row).await,
     }
-    let cell = if running && l.overrides.closeout.is_some_and(|r| r.seq == seq && r.recheck_worktree) {
-        match ensure_run_worktree(c, &run.id).await {
-            Ok(cell) => Some(cell),
-            Err(p) if p.kind == WtProblemKind::Broken => {
-                let pause = pause_of(FlowPauseReason::Worktree, row, Some(p.detail));
-                return pause_settled(c, run, pause, None).await;
-            }
-            Err(_) => return Settled::Wait { at_ms: at_retry },
-        }
-    } else {
-        None
+    let guard = match closeout_guard(c, l, row, expect_turn).await {
+        Ok(g) => g,
+        Err(outcome) => return outcome,
     };
-    let cell = match if let Some(cell) = cell { Ok(Some(cell)) } else { run_cell(c, &run.id).await } {
-        Ok(Some(cell)) => cell,
-        Ok(None) => {
-            let pause = pause_of(FlowPauseReason::Worktree, row, Some("the worktree record is gone".into()));
-            return if running { pause_settled(c, run, pause, None).await } else { Settled::Wait { at_ms: None } };
-        }
-        Err(e) => {
-            tracing::warn!(run = %run.id, seq, error = %e, "cannot read the worktree of a flow run");
-            return Settled::Wait { at_ms: at_retry };
-        }
-    };
-    // 取消或关停发生在这当中就不提交、不重置（取消时改动留在 worktree 里，§ 30.10；退役由取消的那条路径做）
-    if *c.shutdown_tx.borrow() {
-        return Settled::Wait { at_ms: None };
-    }
-    match c.store.flow_run_get(&run.id).await {
-        Ok(Some(cur)) if cur.status == run.status && cur.pause == run.pause => {}
-        Ok(_) => return Settled::Changed,
-        Err(_) => return Settled::Wait { at_ms: at_retry },
-    }
-    // 别处占着：等叫醒（占的一方放开时会叫醒这次运行），不暂停；留一个定时兜底
-    let Some(guard) = GitGuard::begin(c, &cell) else { return Settled::Wait { at_ms: at_retry } };
-    let skip_background = skips_background(l, seq, expect_turn);
-    match c.sessions.flow_locked(sid, |view| check_closeout_turn(c, sid, view, expect_turn, skip_background)).await {
-        Ok(true) => {}
-        _ => return Settled::Wait { at_ms: at_retry },
-    }
+    let cell = &guard.cell;
     let git = c.worktrees.git();
     let sha: Result<String, git::RunGitError> = async {
         let d = git::open(&c.workspace, &cell.row())?;
@@ -1020,6 +1141,8 @@ async fn announce_run(c: &Ctx, run_id: &str, no_hold: bool) {
 /// [`start_step`] 的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Started {
+    /// 后台任务结束时自己叫醒调度器。
+    Background,
     /// 建了执行（也可能紧接着开了会话或者失败了）：重新 [`load`]。
     Started,
     /// 没启动，等着（§ 30.7 启动前检查第 1、2 条）。
@@ -1034,17 +1157,7 @@ pub enum Started {
     Crashed,
 }
 
-/// 启动一次 `agent` 执行（§ 30.7 启动前检查、§ 30.8「启动」「失败和重来」）。`retry_of` 是被重来的那条失败执行的 `seq`。
-///
-/// 1. 检查，按顺序：节点暂停 → `Held(NodePaused)`；名额（`flow_active_sessions` ≥ `min(max_sessions, max_concurrent − 1)`，或者
-///    `twin::human_reserve_reached`）→ `Held(Capacity)`；agent 在 `Loading`（daemon 刚启动）→ `Retry`；这次派发会超过
-///    `limits.max_dispatches` → 暂停 `limit`；过了 `deadline_ms` → 暂停 `deadline`；今天的次数用完 → 暂停 `budget`；
-///    存下的输出和报告到了 [`MAX_STORED_BYTES`] → 暂停 `error`（`detail = "too_large"`）。
-/// 2. `ensure_run_worktree`（不持锁）：`Busy` → `Retry`；`Broken` → 暂停 `worktree`；`Finished` → `Gone`。
-/// 3. 占 `Committing`（占不到 → `Retry`）；`check_state`；重来：`git::discard(retry_of, 那条的 input_sha)`；`git::head` 得到 `input_sha`。
-/// 4. 清单锁：名额再看一次（只读库），`flow_run_bump_dispatches_on(run, last_seq)`（不成立 → `Gone`），`flow_exec_insert_on`；提交；
-///    `flow.run_exec`、`flow.run_changed`。测试钩子 `stop_after_exec_insert` 在这里返回。
-/// 5. 仍在清单锁里：组装消息、`create_for_flow`、记会话 id；审计 `flow.dispatch`（会话建出来之后记）。
+/// § 30.7 的启动前检查。等 worktree 时名额、配置、命令和时间都可能变化，插入前再核对。
 pub async fn start_step(
     c: &Arc<Ctx>,
     l: &Loaded,
@@ -1057,16 +1170,9 @@ pub async fn start_step(
     let run = &l.run;
     let n = now(c);
     let later = Started::Retry { at_ms: n + t.retry_ms };
-    let Some(def) = agent_def(&l.flow.body, node) else {
-        let pause = FlowPause {
-            reason: FlowPauseReason::Error,
-            node: Some(node.to_string()),
-            seq: None,
-            resume_at_ms: None,
-            detail: Some("unsupported".into()),
-        };
-        return paused(c, pause_run(c, run, pause, None).await);
-    };
+    let step = engine::find_node(&l.flow.body, node);
+    let agent = matches!(step, Some(FlowNode::Agent { .. }));
+    let judge = matches!(step, Some(FlowNode::Judge { .. }));
     let pause_at = |reason: FlowPauseReason, detail: Option<&str>| FlowPause {
         reason,
         node: Some(node.to_string()),
@@ -1082,124 +1188,174 @@ pub async fn start_step(
     if config.paused {
         return Started::Held(FlowHold::NodePaused);
     }
-    let for_humans = c.config.get().sessions.max_concurrent.saturating_sub(1);
-    let cap = (config.max_sessions as usize).min(for_humans);
-    match c.store.flow_active_sessions().await {
-        Ok(active) if (active as usize) >= cap => return Started::Held(FlowHold::Capacity),
-        Ok(_) => {}
-        Err(e) => return db_failed(&run.id, &e, later),
+    if !judge {
+        let cap = capacity(c, config.max_sessions, agent);
+        match c.store.flow_active_sessions().await {
+            Ok(active) if active >= cap => return Started::Held(FlowHold::Capacity),
+            Ok(_) => {}
+            Err(e) => return db_failed(&run.id, &e, later),
+        }
     }
-    if crate::twin::human_reserve_reached(c).await {
-        return Started::Held(FlowHold::Capacity);
+    if agent {
+        if crate::twin::human_reserve_reached(c).await {
+            return Started::Held(FlowHold::Capacity);
+        }
+        if agent_loading(c, l, node) {
+            return later;
+        }
+        if run.dispatches >= run.limits.max_dispatches {
+            return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Limit, None), None).await);
+        }
     }
-    let role = l.run.roles.get(def.role);
-    if role.and_then(|r| c.agents.info(&r.agent)).is_some_and(|i| i.status == AgentStatus::Loading) {
-        return later;
-    }
-    if run.dispatches >= run.limits.max_dispatches {
-        return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Limit, None), None).await);
-    }
-    if run.limits.deadline_ms.is_some_and(|d| n >= d) {
+    let expired = || run.limits.deadline_ms.is_some_and(|d| now(c) >= d);
+    if expired() {
         return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Deadline, None), None).await);
     }
-    match super::runs::today_dispatches(c).await {
-        Ok(today) if today >= config.daily_dispatches => {
-            return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Budget, None), None).await);
+    if agent {
+        match super::runs::today_dispatches(c).await {
+            Ok(today) if today >= config.daily_dispatches => {
+                return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Budget, None), None).await);
+            }
+            Ok(_) => {}
+            Err(_) => return later,
         }
-        Ok(_) => {}
-        Err(_) => return later,
+        match c.store.flow_run_stored_bytes(&run.id).await {
+            Ok(bytes) if bytes >= MAX_STORED_BYTES => {
+                return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Error, Some("too_large")), None).await);
+            }
+            Ok(_) => {}
+            Err(e) => return db_failed(&run.id, &e, later),
+        }
     }
-    match c.store.flow_run_stored_bytes(&run.id).await {
-        Ok(bytes) if bytes >= MAX_STORED_BYTES => {
-            return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Error, Some("too_large")), None).await);
+    if let Some(FlowNode::Check { name, .. }) = step {
+        match super::checks::definitions(c, &run.project).await {
+            Ok(defs) if defs.iter().any(|d| d.name == *name) => {}
+            Ok(_) => {
+                return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Check, Some("undefined")), None).await)
+            }
+            Err(_) => return later,
         }
-        Ok(_) => {}
+    }
+    let prepared = if judge {
+        None
+    } else {
+        match prepare_tree(c, l, node, retry_of, later).await {
+            Ok(tree) => Some(tree),
+            Err(status) => return status,
+        }
+    };
+    gate_point(c, "before_dispatch_lock").await;
+    let lock = c.store.todo_lock().lock().await;
+    if *c.shutdown_tx.borrow() {
+        return Started::Gone;
+    }
+    let config = match c.store.flow_config_get().await {
+        Ok(v) if v.paused => return Started::Held(FlowHold::NodePaused),
+        Ok(v) => v,
         Err(e) => return db_failed(&run.id, &e, later),
+    };
+    if !judge {
+        match c.store.flow_active_sessions().await {
+            Ok(active) if active >= capacity(c, config.max_sessions, agent) => {
+                return Started::Held(FlowHold::Capacity)
+            }
+            Ok(_) => {}
+            Err(e) => return db_failed(&run.id, &e, later),
+        }
     }
-    // 2. worktree
-    let cell = match ensure_run_worktree(c, &run.id).await {
-        Ok(cell) => cell,
-        Err(p) => {
-            return match p.kind {
-                WtProblemKind::Busy => later,
-                WtProblemKind::Finished => Started::Gone,
-                WtProblemKind::Broken => {
-                    paused(c, pause_run(c, run, pause_at(FlowPauseReason::Worktree, Some(&p.detail)), None).await)
+    if expired() {
+        drop(lock);
+        return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Deadline, None), None).await);
+    }
+    let seq = run.last_seq + 1;
+    let mut job = None;
+    let kind = match step {
+        Some(FlowNode::Agent { .. }) => {
+            match super::runs::today_dispatches(c).await {
+                Ok(today) if today >= config.daily_dispatches => {
+                    drop(lock);
+                    return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Budget, None), None).await);
+                }
+                Ok(_) => {}
+                Err(_) => return later,
+            }
+            FlowExecKind::Agent
+        }
+        Some(FlowNode::Check { name, .. }) => {
+            let Ok(defs) = super::checks::definitions(c, &run.project).await else { return later };
+            let Some(def) = defs.into_iter().find(|d| d.name == *name) else {
+                drop(lock);
+                return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Check, Some("undefined")), None).await);
+            };
+            let cwd = prepared.as_ref().expect("check worktree").dir.clone();
+            let env = c.env.clone();
+            job = Some(Box::pin(async move { super::check::run(&env, &def, &cwd).await }) as BackgroundJob);
+            FlowExecKind::Check
+        }
+        Some(FlowNode::Judge { question, values, .. }) => {
+            use crate::judge::service::{Position, ServiceError};
+            let permit = match c.judge.begin(Position::Flow).await {
+                Ok(p) => p,
+                Err(ServiceError::Busy) => return Started::Held(FlowHold::Judge),
+                Err(ServiceError::Call(_)) => return later,
+                Err(err) => {
+                    drop(lock);
+                    let detail = if matches!(err, ServiceError::NotConfigured) { "not_configured" } else { "budget" };
+                    return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Judge, Some(detail)), None).await);
                 }
             };
+            let Ok(Some(todo)) = c.store.todo_get(&run.todo_id).await else { return later };
+            let execs = l.exec_list();
+            let resolved = engine::inputs_for(&l.flow, &execs, node, at);
+            let inputs: Vec<_> = resolved
+                .iter()
+                .map(|i| InputContext { answer: i.answer, label: &i.label, output: &i.output, value: i.value })
+                .collect();
+            let item = engine::current_item(&l.flow, &execs, at).map(|i| ItemContext {
+                index: i.index,
+                count: i.count,
+                fields: i.fields,
+                value: i.value,
+                start_sha: "",
+            });
+            let req = super::judge::request(question, values, &todo.title, &todo.body, item, &inputs);
+            job = Some(Box::pin(super::judge::call(permit, req, values.clone())));
+            FlowExecKind::Judge
+        }
+        _ => {
+            drop(lock);
+            return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Error, Some("unsupported")), None).await);
         }
     };
-    // 3. 看状态、重来前恢复、读 HEAD（占着 `Committing`，不持锁）
-    let git = c.worktrees.git();
-    let head = {
-        let Some(guard) = GitGuard::begin(c, &cell) else { return later };
-        let res = async {
-            let d = git::open(&c.workspace, &cell.row())?;
-            git::check_state(git, &d).await?;
-            if let Some(failed_seq) = retry_of {
-                let input = l.execs.iter().find(|e| e.exec.seq == failed_seq).and_then(|e| e.exec.input_sha.clone());
-                if let Some(input) = input {
-                    git::discard(git, &d, failed_seq, &input).await?;
-                }
-            }
-            git::head(git, &d).await
-        }
-        .await;
-        drop(guard);
-        match res {
-            Ok(h) => h,
-            Err(e) => {
-                tracing::warn!(run = %run.id, kind = ?e.kind, "a flow step's git preparation failed");
-                return paused(c, pause_run(c, run, pause_at(e.kind.pause_reason(), Some(&e.detail)), None).await);
-            }
-        }
-    };
-    // 4. 清单锁：计一次派发，插执行
-    gate_point(c, "before_dispatch_lock").await;
-    let _w = c.store.todo_lock().lock().await;
-    let seq = run.last_seq + 1;
     let exec = FlowExec {
+        branch: None,
         seq,
         node: node.to_string(),
         at: at.to_vec(),
         attempt,
         status: FlowExecStatus::Running,
         session_id: None,
-        input_sha: Some(head),
+        input_sha: prepared.as_ref().map(|p| p.head.clone()),
         output_sha: None,
         outputs: BTreeMap::new(),
         draft: None,
         report: None,
         error: None,
         decided_by: None,
-        started_ms: n,
+        started_ms: now(c),
         finished_ms: None,
     };
-    // 名额、节点暂停、今天的次数在锁外看过一次；两次 pass 可以同时通过，所以在锁里和插入放在一起再看一次
-    match c.store.flow_active_sessions().await {
-        Ok(active) if (active as usize) >= cap => return Started::Held(FlowHold::Capacity),
-        Ok(_) => {}
-        Err(e) => return db_failed(&run.id, &e, later),
-    }
-    match c.store.flow_config_get().await {
-        Ok(cfg) if cfg.paused => return Started::Held(FlowHold::NodePaused),
-        Ok(cfg) => match super::runs::today_dispatches(c).await {
-            Ok(today) if today >= cfg.daily_dispatches => {
-                // `pause_run` 自己取清单锁
-                drop(_w);
-                return paused(c, pause_run(c, run, pause_at(FlowPauseReason::Budget, None), None).await);
-            }
-            Ok(_) => {}
-            Err(_) => return later,
-        },
-        Err(e) => return db_failed(&run.id, &e, later),
-    }
     let inserted: Result<bool, StoreError> = async {
         let mut tx = c.store.pool().begin().await?;
-        if !flow_run_bump_dispatches_on(&mut tx, &run.id, run.last_seq).await? {
+        let won = if agent {
+            flow_run_bump_dispatches_on(&mut tx, &run.id, run.last_seq).await?
+        } else {
+            super::run_store::advance_on(&mut tx, run).await?
+        };
+        if !won {
             return Ok(false);
         }
-        flow_exec_insert_on(&mut tx, &run.id, FlowExecKind::Agent, &exec).await?;
+        flow_exec_insert_on(&mut tx, &run.id, kind, &exec).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -1217,12 +1373,90 @@ pub async fn start_step(
     if c.flows.hooks.stop_after_exec_insert.load(std::sync::atomic::Ordering::SeqCst) {
         return Started::Crashed;
     }
+    if let Some(job) = job {
+        c.flows.tasks.start(c, &run.id, seq, kind == FlowExecKind::Check, job);
+        return Started::Background;
+    }
+    let cell = prepared.expect("agent worktree").cell;
     // 5. 开会话
     let mut execs = l.exec_list();
     execs.push(exec.clone());
     // `flow.dispatch` 的审计由 `create_locked` 记（补开会话的路径也要记，每个 seq 一次）
     create_locked(c, l, &execs, &exec, &cell).await;
     Started::Started
+}
+
+type BackgroundJob = std::pin::Pin<Box<dyn std::future::Future<Output = super::background::Completion> + Send>>;
+
+fn capacity(c: &Ctx, max: u32, agent: bool) -> u32 {
+    if agent {
+        max.min(c.config.get().sessions.max_concurrent.saturating_sub(1) as u32)
+    } else {
+        max
+    }
+}
+
+struct Prepared {
+    cell: Arc<WtCell>,
+    head: String,
+    dir: std::path::PathBuf,
+}
+
+/// 两种使用运行分支的步骤共用复核和重试前恢复。
+async fn prepare_tree(
+    c: &Arc<Ctx>,
+    l: &Loaded,
+    node: &str,
+    retry_of: Option<u64>,
+    later: Started,
+) -> Result<Prepared, Started> {
+    let run = &l.run;
+    let pause_at = |reason, detail: Option<&str>| FlowPause {
+        reason,
+        node: Some(node.into()),
+        seq: None,
+        resume_at_ms: None,
+        detail: detail.map(str::to_owned),
+    };
+    // 2. worktree
+    let cell = match ensure_run_worktree(c, &run.id).await {
+        Ok(cell) => cell,
+        Err(p) => {
+            return Err(match p.kind {
+                WtProblemKind::Busy => later,
+                WtProblemKind::Finished => Started::Gone,
+                WtProblemKind::Broken => {
+                    paused(c, pause_run(c, run, pause_at(FlowPauseReason::Worktree, Some(&p.detail)), None).await)
+                }
+            });
+        }
+    };
+    // 3. 看状态、重来前恢复、读 HEAD（占着 `Committing`，不持锁）
+    let git = c.worktrees.git();
+    let (head, dir) = {
+        let Some(guard) = GitGuard::begin(c, &cell) else { return Err(later) };
+        let res = async {
+            let d = git::open(&c.workspace, &cell.row())?;
+            git::check_state(git, &d).await?;
+            if let Some(failed_seq) = retry_of {
+                let input = l.execs.iter().find(|e| e.exec.seq == failed_seq).and_then(|e| e.exec.input_sha.clone());
+                if let Some(input) = input {
+                    git::discard(git, &d, failed_seq, &input).await?;
+                }
+            }
+            git::head(git, &d).await.map(|head| (head, d.path().to_owned()))
+        }
+        .await;
+        drop(guard);
+        match res {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::warn!(run = %run.id, kind = ?e.kind, "a flow step's git preparation failed");
+                return Err(paused(c, pause_run(c, run, pause_at(e.kind.pause_reason(), Some(&e.detail)), None).await));
+            }
+        }
+    };
+    Ok(Prepared { cell, head, dir })
 }
 
 /// 暂停写成功了就重新读；没成功（运行已经不在 `running`，或者写库出错）：暂停写库出错时稍后再试，不在这一次 pass 里原地重来。
@@ -1395,7 +1629,10 @@ async fn create_inner(c: &Arc<Ctx>, l: &Loaded, execs: &[FlowExec], exec: &FlowE
             start_sha: &item_sha,
         }),
         run_start_sha: &l.base_sha,
-        inputs: resolved.iter().map(|i| InputContext { label: &i.label, output: i.output, value: i.value }).collect(),
+        inputs: resolved
+            .iter()
+            .map(|i| InputContext { answer: i.answer, label: &i.label, output: &i.output, value: i.value })
+            .collect(),
         changes: def.changes,
         no_push: role.no_push,
         outputs: def.outputs,
@@ -1590,6 +1827,7 @@ pub async fn enter_gate(
         }
         let seq = last_seq_on(&mut tx, &run.id).await? + 1;
         let exec = FlowExec {
+            branch: None,
             seq,
             node: node.to_string(),
             at: at.to_vec(),

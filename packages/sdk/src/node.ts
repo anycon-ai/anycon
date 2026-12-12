@@ -10,7 +10,9 @@ import {
   type AgentListResult,
   type ClearableSetting,
   type FlowChanged,
+  type FlowChecksParams,
   type FlowConfigSetParams,
+  type FlowDraftParams,
   type FlowGateAnswerParams,
   type FlowPutParams,
   type FlowRunChanged,
@@ -870,6 +872,13 @@ export class Node extends Emitter<NodeEvents> {
     list: () => this.call(METHODS.FLOW_LIST, {}),
     get: (id: string) => this.call(METHODS.FLOW_GET, { id }),
     validate: (params: FlowValidateParams) => this.call(METHODS.FLOW_VALIDATE, params),
+    /** 同步起草，不保存。取消等待不会取消节点上的判断调用（docs/spec/sdk.md § 3.4）。 */
+    draft: (params: FlowDraftParams, options: RequestOptions = {}) =>
+      this.call(METHODS.FLOW_DRAFT, params, {
+        ...options,
+        timeoutMs: options.timeoutMs ?? 16 * 60_000,
+      }),
+    checks: (params: FlowChecksParams = {}) => this.call(METHODS.FLOW_CHECKS, params),
     put: (params: FlowPutParams) => this.call(METHODS.FLOW_PUT, params),
     delete: (id: string) => this.call(METHODS.FLOW_DELETE, { id }),
     start: (params: FlowStartParams) => this.call(METHODS.FLOW_START, params),

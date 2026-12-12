@@ -96,6 +96,7 @@ struct State {
 /// 调度器的共享状态，放在 `Ctx.flows`：执行器表、`hold`、定时、在跑的 pass 数、测试换上的 pass。
 #[derive(Default)]
 pub struct Flows {
+    pub(crate) tasks: super::background::Tasks,
     state: Mutex<State>,
     /// 在跑的 pass 任务数（`start_pass` 里加，`drive` 结束时减）。
     inflight: AtomicUsize,
@@ -254,7 +255,7 @@ impl Flows {
 ///    都算——各做一次 pass（收尾和定时在 pass 里重新算出来）。
 /// 2. 之后循环，`select!`：`c.sessions.flow_signal().notified()`、`shutdown_tx` 变了、最早的定时到了、[`HELD_BACKSTOP_MS`]（只在有
 ///    `hold` 的运行时）。每次醒来 `drain()`：列出的运行各起一次 pass；`capacity` 为真时 `hold = Capacity` 的运行都起；兜底到了时所有
-///    `hold` 有值的运行都起；到点的定时各起。
+///    等名额、等节点取消暂停的运行都起；判断后端忙用单独的 15 秒定时。
 /// 3. 起 pass：这次运行已经有 pass 在跑 → 只记「跑完再来一次」；否则用它的 [`RunCache`]（第一次见到时 `RunCache::new(judge 时钟的现在)`）
 ///    `tokio::spawn` 一个 pass。pass 返回：`Exit` → 丢掉执行器（`hold` 若有，`lower_held`）；`Idle { at_ms, hold }` → 存下缓存、定时和
 ///    `hold`（`Capacity` 进出时 `raise_held` / `lower_held`；`hold` 变了就读一次运行、[`Flows::fill_hold`]、发 `flow.run_changed`），
@@ -342,7 +343,7 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
                 // 一次锁里取：pass 在两次取之间返回一个 `hold`，就两边都漏了
                 ids.extend(flows.held_or_running_ids());
             } else if backstop_due {
-                ids.extend(flows.held_ids(|_| true));
+                ids.extend(flows.held_ids(|h| h != FlowHold::Judge));
             }
             ids.extend(due_timers(flows, c.judge.clock().now()));
             ids.sort();
@@ -619,7 +620,7 @@ pub struct FlowHooks {
     /// 一次性的门：下一次 `announce_hold` 读完运行之后停在这里，直到 [`AnnounceGate::release`]（取走即失效）。
     pub announce_gate: Mutex<Option<Arc<AnnounceGate>>>,
     /// 执行器里按名字停住的位置（`exec::gate_point`）：`before_dispatch_lock`（启动前检查之后、取清单锁之前）、
-    /// `before_finish`（提交之后、写执行 `ok` 之前）。一次性：停过就取走。
+    /// `before_closeout_git`（占住工作区、最后复核运行之前）、`before_finish`（提交之后、写执行 `ok` 之前）。一次性：停过就取走。
     pub gates: Mutex<std::collections::HashMap<String, Arc<AnnounceGate>>>,
     /// 结束了的 pass 数（测试等调度器做完一轮）。
     pub passes: std::sync::atomic::AtomicU64,

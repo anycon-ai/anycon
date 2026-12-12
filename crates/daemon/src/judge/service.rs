@@ -21,6 +21,7 @@ pub enum Position {
     Extract,
     Triage,
     Advisor,
+    Flow,
 }
 
 impl Position {
@@ -29,6 +30,7 @@ impl Position {
             Self::Extract => "extract",
             Self::Triage => "triage",
             Self::Advisor => "advisor",
+            Self::Flow => "flow",
         }
     }
 }
@@ -182,6 +184,7 @@ fn selected(cfg: &JudgeConfig, position: Position) -> Option<&str> {
     let name = match position {
         Position::Extract if !cfg.extract.is_empty() => &cfg.extract,
         Position::Advisor if !cfg.advisor.is_empty() => &cfg.advisor,
+        Position::Flow if !cfg.flow.is_empty() => &cfg.flow,
         _ => &cfg.triage,
     };
     cfg.backends.contains_key(name).then_some(name.as_str())
@@ -256,6 +259,7 @@ pub fn describe(cfg: &Config, env: &HashMap<String, String>, agents: &[AgentInfo
         extract: selected(&cfg.judge, Position::Extract).map(str::to_string),
         triage: selected(&cfg.judge, Position::Triage).map(str::to_string),
         advisor: selected(&cfg.judge, Position::Advisor).map(str::to_string),
+        flow: selected(&cfg.judge, Position::Flow).map(str::to_string),
         daily_calls: cfg.judge.daily_calls,
     }
 }
@@ -275,7 +279,7 @@ pub fn protocol_error(error: CallError) -> JudgeError {
     JudgeError { code, status: if let CallError::Http(s) = error { Some(s) } else { None } }
 }
 
-fn error_name(error: CallError) -> &'static str {
+pub(crate) fn error_name(error: CallError) -> &'static str {
     match error {
         CallError::Timeout => "timeout",
         CallError::Network => "network",
@@ -948,6 +952,12 @@ mod tests {
         assert_eq!(info.extract.as_deref(), Some("a"));
         assert_eq!(info.triage, info.extract);
         assert_eq!(info.advisor, info.triage);
+        assert_eq!(info.flow, info.triage);
+        assert_eq!(Position::Flow.as_str(), "flow");
+        cfg.judge.flow = "missing".into();
+        assert_eq!(selected(&cfg.judge, Position::Flow), None);
+        cfg.judge.flow = "b".into();
+        assert_eq!(selected(&cfg.judge, Position::Flow), Some("b"));
         cfg.judge.advisor = "b".into();
         assert_eq!(selected(&cfg.judge, Position::Advisor), Some("b"));
         cfg.judge.advisor = "missing".into();

@@ -4,7 +4,7 @@ import type { AgentInfo, JudgeBackendInfo, JudgeInfo, NodeInfo } from '@/protoco
 import { parseDurationMs } from './limits'
 
 /** 判断后端的 slot：`judge.<slot>` 选哪个后端。 */
-export const JUDGE_SLOTS = ['triage', 'extract', 'advisor'] as const
+export const JUDGE_SLOTS = ['triage', 'extract', 'advisor', 'flow'] as const
 export type JudgeSlot = (typeof JUDGE_SLOTS)[number]
 
 /** 后端名的规则：1–40 个字符，`[A-Za-z0-9_-]`。 */

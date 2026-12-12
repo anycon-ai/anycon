@@ -35,7 +35,7 @@ export function FlowResume({ nodeId, run, disabled, onAttempt, onFailure }: {
       await resumeFlow(nodeId, { id: run.id })
     } catch (cause) {
       onFailure?.()
-      setError(flowError(cause, t))
+      setError(flowError(cause, t, reason))
     } finally {
       setBusy(false)
     }

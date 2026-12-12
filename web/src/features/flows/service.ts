@@ -1,4 +1,5 @@
 // 流程的在线数据（docs/spec/daemon.md § 30.12）。待处理只缓存未结束的运行，执行记录按打开的界面读取。
+import { forgetLibrary } from './library/store'
 import { create } from 'zustand'
 import { METHODS, type FlowExec, type FlowGateAnswerParams, type FlowRun, type FlowRunChanged, type FlowRunExec, type FlowRunGetResult, type FlowRunResumeParams, type FlowRunsResult, type FlowStartParams, type FlowStartResult } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
@@ -72,6 +73,7 @@ export async function syncFlowRuns(nodeId: string): Promise<void> {
 }
 
 export function forgetFlowRuns(nodeId: string): void {
+  forgetLibrary(nodeId)
   snapshots.delete(nodeId)
   useFlowRuns.setState((s) => {
     if (!Object.hasOwn(s.nodes, nodeId)) return s
@@ -82,6 +84,7 @@ export function forgetFlowRuns(nodeId: string): void {
 }
 
 export function resetFlowRuns(): void {
+  forgetLibrary()
   snapshots.clear()
   listeners.clear()
   useFlowRuns.setState({ nodes: {} })

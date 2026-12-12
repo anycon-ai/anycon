@@ -14,6 +14,7 @@ pub struct JudgeConfig {
     pub extract: String,
     pub triage: String,
     pub advisor: String,
+    pub flow: String,
     pub daily_calls: u32,
     pub backends: BTreeMap<String, JudgeBackendConfig>,
 }
@@ -24,6 +25,7 @@ impl Default for JudgeConfig {
             extract: String::new(),
             triage: String::new(),
             advisor: String::new(),
+            flow: String::new(),
             daily_calls: 20,
             backends: BTreeMap::new(),
         }

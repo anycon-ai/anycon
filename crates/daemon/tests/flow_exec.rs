@@ -671,12 +671,12 @@ impl Rig {
 #[tokio::test]
 async fn a_cancel_that_finds_the_worktree_replaced_pauses_worktree_not_taken_over() {
     let mut r = Rig::new().await;
-    install(r.td(), |_, _, _| FakeReply { delay: Duration::from_secs(20), ..Default::default() });
-    let flow = r.put(vec![agent("a", json!({}))]).await;
+    let flow = r.put(vec![agent("a", json!({ "prompt": "STEP:a hold" }))]).await;
     let (run, _) = r.start(&flow).await;
     r.wait_run(&run, "a session", |_, e| e.first().is_some_and(|e| e.exec.session_id.is_some())).await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
-    r.wait_turn_open(&sid).await;
+    // 开轮之后、发消息之前还要复核目录。等假 agent 收到消息并进入等待，保证由取消结束这一轮。
+    r.f.wait_status(&sid, SessionStatus::Running).await;
     // 把 worktree 目录换成另一个目录，再取消 turn（daemon 在关联目录被换掉时取消 turn 也是这个样子）
     let (dir, _) = r.wt(&run).await;
     let moved = dir.with_file_name("moved-away");
@@ -685,6 +685,8 @@ async fn a_cancel_that_finds_the_worktree_replaced_pauses_worktree_not_taken_ove
     let mut c = r.td().local_cli_client();
     let _: Value = c.call(r.td(), methods::SESSION_CANCEL, json!({ "session_id": sid })).await.unwrap();
     let paused = r.wait_pause(&run, FlowPauseReason::Worktree).await;
+    assert_eq!(paused.pause.as_ref().and_then(|p| p.seq), Some(1));
+    assert_eq!(r.execs(&run).await[0].exec.status, FlowExecStatus::Running);
     assert!(paused.pause.as_ref().and_then(|p| p.detail.as_deref()).is_some_and(|d| !d.contains('/')));
     std::fs::remove_dir(&dir).unwrap();
     std::fs::rename(&moved, &dir).unwrap();
@@ -1672,6 +1674,7 @@ async fn gate_approval_freezes_the_review_and_stop_finishes_the_run() {
             .unwrap_err();
         assert_eq!(err.data.unwrap().field.as_deref(), Some("approved"));
     }
+    reject_gate_fields(&r, &run, 2, json!({"approved":[]}), &["choice", "answer"]).await;
     let edited = json!([{ "name": "edited" }]);
     let approved: FlowRun = client
         .call(
@@ -1701,6 +1704,7 @@ async fn gate_approval_freezes_the_review_and_stop_finishes_the_run() {
     assert_eq!(err.data.unwrap().reason.as_deref(), Some("not_waiting"));
 
     r.wait_run(&run, "confirmation gate", |run, _| run.gate.as_ref().is_some_and(|g| g.seq == 3)).await;
+    reject_gate_fields(&r, &run, 3, json!({}), &["choice", "answer", "approved"]).await;
     let stopped: FlowRun = client
         .call(
             r.td(),
@@ -1964,5 +1968,192 @@ async fn resuming_a_stuck_step_can_close_out_after_turn_done_with_background_tas
     r.resume(&run, json!({})).await.unwrap();
     assert_eq!(r.wait_status(&run, FlowRunStatus::Done).await.dispatches, 1);
     assert_eq!(r.td().fake.handle(0).shutdowns.load(Ordering::SeqCst), 1);
+    r.finish().await;
+}
+
+fn ask() -> Value {
+    json!({"kind":"gate","id":"ask","form":"question","note":"Proceed?","options":[{"value":"yes","label":"Go"},{"value":"no"}]})
+}
+
+fn route(id: &str, body: Value, otherwise: Value) -> Value {
+    let when = json!({"all":[{"ref":{"step":"ask","field":"choice"},"op":"eq","value":"yes"}]});
+    json!({"kind":"choice","id":id,"branches":[{"when":when,"body":body}],"otherwise":otherwise})
+}
+
+async fn answer_gate(r: &Rig, id: &str, seq: u64, mut p: Value) -> Result<FlowRun, RpcError> {
+    p["run_id"] = json!(id);
+    p["seq"] = json!(seq);
+    if p.get("decision").is_none() {
+        p["decision"] = json!("approve");
+    }
+    r.td().local_cli_client().call(r.td(), methods::FLOW_GATE_ANSWER, p).await
+}
+
+async fn reject_gate_fields(r: &Rig, id: &str, seq: u64, base: Value, fields: &[&str]) {
+    for field in fields {
+        let mut p = base.clone();
+        p[field] = if *field == "approved" { json!([]) } else { json!("yes") };
+        let err = answer_gate(r, id, seq, p).await.unwrap_err();
+        assert_eq!(code(&err), ErrorCode::Invalid);
+        assert_eq!(err.data.unwrap().field.as_deref(), Some(*field));
+    }
+}
+
+#[tokio::test]
+async fn questions_route_to_the_first_match_and_answers_reach_the_agent() {
+    let mut r = Rig::new().await;
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let record = seen.clone();
+    install(r.td(), move |_, _, req| {
+        record.lock().unwrap().push(req.content.clone());
+        reply("done", vec![])
+    });
+    let work = agent(
+        "work",
+        json!({"inputs":[{"ref":{"step":"ask","field":"answer"},"label":"Advice"},{"ref":{"step":"ask","field":"choice"}}]}),
+    );
+    let mut choice = route("route", json!([work]), json!([]));
+    let second = json!({"when":choice["branches"][0]["when"],"body":[agent("wrong",json!({}))]});
+    choice["branches"].as_array_mut().unwrap().push(second);
+    let flow = r.put(vec![ask(), choice]).await;
+    let (run, _) = r.start(&flow).await;
+    let waiting = r.wait_status(&run, FlowRunStatus::Waiting).await;
+    assert_eq!(waiting.gate.unwrap().form, FlowGateForm::Question);
+    assert!(r.execs(&run).await[0].exec.draft.is_none());
+    for (params, field) in [
+        (json!({}), "choice"),
+        (json!({"choice":"Go"}), "choice"),
+        (json!({"choice":1}), "choice"),
+        (json!({"choice":"yes","answer":true}), "answer"),
+        (json!({"choice":"yes","approved":"wrong"}), "approved"),
+        (json!({"choice":"yes","answer":"a\0b"}), "answer"),
+        (json!({"choice":"yes","answer":"é".repeat(2049)}), "answer"),
+        (json!({"choice":"yes","approved":[]}), "approved"),
+    ] {
+        let e = answer_gate(&r, &run, 1, params).await.unwrap_err();
+        assert_eq!(code(&e), ErrorCode::Invalid);
+        assert_eq!(e.data.unwrap().field.as_deref(), Some(field));
+    }
+    answer_gate(&r, &run, 1, json!({"choice":"yes","answer":"  private\r\nline\t2\r  "})).await.unwrap();
+    let done = r.wait_status(&run, FlowRunStatus::Done).await;
+    assert_eq!(done.dispatches, 1);
+    let rows = r.execs(&run).await;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].exec.outputs["choice"], "yes");
+    assert_eq!(rows[0].exec.outputs["answer"], "private\nline\t2");
+    assert!(rows[0].exec.decided_by.is_some());
+    assert_eq!(rows[1].kind, FlowExecKind::Choice);
+    assert_eq!((rows[1].exec.branch, rows[1].exec.status), (Some(1), FlowExecStatus::Ok));
+    assert!(rows[1].exec.at.is_empty() && rows[1].exec.finished_ms.is_some());
+    assert_eq!(rows[2].exec.node, "work");
+    assert!(r.exec_notes().iter().any(|n| n.run_id == run && n.exec.seq == 2 && n.exec.branch == Some(1)));
+    let msg = seen.lock().unwrap()[0].clone();
+    assert!(msg.contains("Answer \"Advice\" (written by the user during this run). Every line starts with \"> \":\n> private\n> line\t2\nEnd of answer \"Advice\"."));
+    assert!(msg.contains("Answer \"ask\" (written by the user during this run). Every line starts with \"> \":\n> yes"));
+    assert_eq!(r.audit("flow.gate").await[0].detail, json!({"seq":1,"node":"ask","decision":"approve","choice":"yes"}));
+    r.finish().await;
+}
+
+#[tokio::test]
+async fn otherwise_and_no_match_are_recorded_and_replayed_after_restart() {
+    let mut r = Rig::new().await;
+    let never = json!([{"kind":"gate","id":"never","form":"confirm"}]);
+    let mut skip = route("skip", never, json!([]));
+    skip.as_object_mut().unwrap().remove("otherwise");
+    let fallback = json!([{"kind":"gate","id":"text","form":"question","note":"why?"}]);
+    let flow = r.put(vec![ask(), skip, route("fallback", json!([]), fallback)]).await;
+    let (run, _) = r.start(&flow).await;
+    r.wait_status(&run, FlowRunStatus::Waiting).await;
+    answer_gate(&r, &run, 1, json!({"choice":"no"})).await.unwrap();
+    r.wait_run(&run, "text", |run, _| run.gate.as_ref().is_some_and(|g| g.node == "text")).await;
+    let h = r.execs(&run).await;
+    assert_eq!(h[0].exec.outputs["answer"], "");
+    assert_eq!((h[1].exec.branch, h[2].exec.branch), (Some(0), Some(0)));
+    // 人为改变上游输入以区分重算和重放；重算会在 never 停下。
+    sqlx::query("UPDATE flow_execs SET outputs=? WHERE run_id=? AND seq=1")
+        .bind(json!({"choice":"yes","answer":""}).to_string())
+        .bind(&run)
+        .execute(r.td().ctx.store.pool())
+        .await
+        .unwrap();
+    r.f.td.restart().await;
+    reject_gate_fields(&r, &run, 4, json!({"answer":"x"}), &["choice", "approved"]).await;
+    for bad in [json!({}), json!({"answer":" \n\t "})] {
+        let err = answer_gate(&r, &run, 4, bad).await.unwrap_err();
+        assert_eq!(err.data.unwrap().field.as_deref(), Some("answer"));
+    }
+    answer_gate(&r, &run, 4, json!({"answer":"ok"})).await.unwrap();
+    let done = r.wait_status(&run, FlowRunStatus::Done).await;
+    assert_eq!((done.last_seq, done.dispatches), (4, 0));
+    let h = r.execs(&run).await;
+    assert_eq!(h[3].exec.outputs.len(), 1);
+    assert_eq!(h[3].exec.outputs["answer"], "ok");
+    assert_eq!(h[2].exec.branch, Some(0));
+    let (run, _) = r.start(&flow).await;
+    r.wait_status(&run, FlowRunStatus::Waiting).await;
+    answer_gate(&r, &run, 1, json!({"decision":"stop","approved":false,"choice":"invalid","answer":"secret"}))
+        .await
+        .unwrap();
+    assert!(r.execs(&run).await[0].exec.outputs.is_empty());
+    let entry = r.audit("flow.gate").await.into_iter().find(|e| e.target.as_deref() == Some(&run)).unwrap();
+    assert_eq!(entry.detail, json!({"seq":1,"node":"ask","decision":"stop"}));
+    r.finish().await;
+}
+
+#[tokio::test]
+async fn choices_use_the_loop_round_as_their_position() {
+    let mut r = Rig::new().await;
+    install(r.td(), |_, _, _| reply("done", vec![]));
+    let choice = route("b", json!([agent("work", json!({}))]), json!([]));
+    let flow = r
+        .put(vec![json!({
+            "kind":"loop", "id":"l", "max":3,
+            "until":{"all":[{"ref":{"step":"ask","field":"choice"},"op":"eq","value":"yes"}]},
+            "body":[ask(),choice]
+        })])
+        .await;
+    let (run, _) = r.start(&flow).await;
+    for (seq, value) in [(1, "no"), (3, "yes")] {
+        r.wait_run(&run, "question", |run, _| run.gate.as_ref().is_some_and(|g| g.seq == seq)).await;
+        answer_gate(&r, &run, seq, json!({"choice":value})).await.unwrap();
+    }
+    r.wait_status(&run, FlowRunStatus::Done).await;
+    let h = r.execs(&run).await;
+    assert_eq!(h.len(), 5);
+    assert_eq!((h[1].exec.branch, h[3].exec.branch), (Some(0), Some(1)));
+    assert_eq!(h[1].exec.at, [FlowAt { node: "l".into(), index: 1 }]);
+    assert_eq!(h[3].exec.at, [FlowAt { node: "l".into(), index: 2 }]);
+    assert_eq!(h[4].exec.at, h[3].exec.at);
+    r.finish().await;
+}
+
+#[path = "flow_exec/routing.rs"]
+mod routing;
+
+#[tokio::test]
+async fn one_pass_records_all_fifty_empty_branches() {
+    let mut r = Rig::new().await;
+    install(r.td(), |_, _, _| reply(&with_block("items", json!({"items":vec![json!({"name":"x"});50]})), vec![]));
+    let source = agent("source", json!({"outputs":{"items":{"type":"list","max_items":50,"fields":["name"]}}}));
+    let skip = route("route", json!([{"kind":"gate","id":"g","form":"confirm"}]), json!([]));
+    let map = json!({"kind":"map","id":"m","max":50,"over":{"step":"source","field":"items"},"body":[skip]});
+    let flow = r.put(vec![source, ask(), map]).await;
+    let (run, _) = r.start(&flow).await;
+    r.wait_status(&run, FlowRunStatus::Waiting).await;
+    r.f.td.set_flow_boot(FlowBoot { no_passes: true, pass: None });
+    let ctx = &r.td().ctx;
+    ctx.flows.wait_idle().await;
+    answer_gate(&r, &run, 2, json!({"choice":"no"})).await.unwrap();
+    let mut cache = RunCache::new(ctx.judge.clock().now());
+    let next = exec::pass(ctx, &run, &mut cache).await;
+    let rows = r.execs(&run).await;
+    assert_eq!(rows.len(), 52);
+    for (i, row) in rows[2..].iter().enumerate() {
+        assert_eq!(row.exec.node, "route");
+        assert_eq!(row.exec.at, [FlowAt { node: "m".into(), index: i as u32 + 1 }]);
+        assert_eq!(row.exec.branch, Some(0));
+    }
+    assert_eq!(next, Next::Exit);
+    assert_eq!(r.run(&run).await.status, FlowRunStatus::Done);
     r.finish().await;
 }

@@ -154,6 +154,8 @@ const DENIED: &[&str] = &[
     methods::FLOW_RUN_PAUSE,
     methods::FLOW_RUN_RESUME,
     methods::FLOW_GATE_ANSWER,
+    methods::FLOW_DRAFT,
+    methods::FLOW_CHECKS,
     methods::FLOW_RUN_CANCEL,
     methods::FLOW_CONFIG_GET,
     methods::FLOW_CONFIG_SET,
@@ -305,7 +307,16 @@ async fn every_method_outside_the_whitelist_is_forbidden_to_a_twin_device_before
     let mut f = fixture().await;
     // 名单之外一律 `forbidden`。源运行方法先检查镜像设备身份，其余方法由 Twin 白名单拒绝。
     let mut names: Vec<&str> = DENIED.to_vec();
-    names.extend(["local.status", "local.rename_device", "local.export", "local.set_client", "no.such_method", ""]);
+    names.extend([
+        "local.status",
+        "local.rename_device",
+        "local.export",
+        "local.set_client",
+        "local.flow_check_set",
+        "local.flow_check_delete",
+        "no.such_method",
+        "",
+    ]);
     for m in names {
         for params in [
             json!({}),

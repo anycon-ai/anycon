@@ -591,9 +591,9 @@ export type ActivityState = "none" | "retrying" | "compacting";
  */
 export type MessageDeliveryState = "uncertain";
 /**
- * 流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 30.2）。
+ * 流程里的一个步骤或构件，`kind` 是标签（§ 30.2）。
  * `Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。
- * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowNode =
   | {
@@ -645,6 +645,29 @@ export type FlowNode =
        * `review` 形式：要人审的 `list` 字段；`confirm` 形式不能带。
        */
       of?: FlowRef | null;
+      options?: FlowOption[];
+      title?: string | null;
+    }
+  | {
+      id: string;
+      kind: "check";
+      name: string;
+      title?: string | null;
+    }
+  | {
+      id: string;
+      inputs?: FlowInput[];
+      kind: "judge";
+      question: string;
+      retries?: number;
+      title?: string | null;
+      values: string[];
+    }
+  | {
+      branches: FlowBranch[];
+      id: string;
+      kind: "choice";
+      otherwise?: FlowNode[];
       title?: string | null;
     }
   | {
@@ -677,12 +700,12 @@ export type FlowNode =
     };
 /**
  * `agent` 步骤的文件改动去留（§ 30.2 `changes`）。
- * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowChanges = "keep" | "discard" | "unknown";
 /**
  * `agent` 步骤的一个输出字段的类型，`type` 是标签（§ 30.2 `FlowOutput`）。
- * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowOutput =
   | {
@@ -706,12 +729,12 @@ export type FlowOutput =
     };
 /**
  * `gate` 的形式（§ 30.2）。
- * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
-export type FlowGateForm = "confirm" | "review" | "unknown";
+export type FlowGateForm = "question" | "confirm" | "review" | "unknown";
 /**
  * 比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 30.3 `cond`）。
- * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowOp = ("eq" | "ne" | "lt" | "le" | "gt" | "ge") | "unknown";
 /**
@@ -720,7 +743,7 @@ export type FlowOp = ("eq" | "ne" | "lt" | "le" | "gt" | "ge") | "unknown";
 export type FlowValue = string | number;
 /**
  * 问题代码（§ 30.3 的两张表）。
- * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowIssueCode =
   | (
@@ -739,13 +762,24 @@ export type FlowIssueCode =
     )
   | "ungated_map"
   | "unknown";
+export type JudgeErrorCode =
+  | "timeout"
+  | "network"
+  | "http"
+  | "auth"
+  | "rate_limited"
+  | "bad_output"
+  | "agent_failed"
+  | "cancelled"
+  | "internal"
+  | "unknown";
 /**
  * 一项是谁记的。
  */
 export type TodoSourceKind = "device" | "local" | "agent" | "twin" | "repeat" | "unknown";
 /**
  * `FlowExec.status`（§ 30.5）。
- * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowExecStatus = "running" | "waiting" | "ok" | "failed" | "unknown";
 /**
@@ -754,14 +788,15 @@ export type FlowExecStatus = "running" | "waiting" | "ok" | "failed" | "unknown"
 export type FlowGateDecision = "approve" | "stop";
 /**
  * `status = running` 但此刻没在往下走的原因（§ 30.7）；算出来的，不存。
- * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
-export type FlowHold = "node_paused" | "capacity" | "unknown";
+export type FlowHold = "judge" | "node_paused" | "capacity" | "unknown";
 /**
  * 运行暂停的原因（§ 30.10）。
- * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowPauseReason =
+  | ("check" | "judge")
   | "user"
   | "limit"
   | "deadline"
@@ -778,7 +813,7 @@ export type FlowPauseReason =
   | "unknown";
 /**
  * `FlowRun.status`（§ 30.5）。
- * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowRunStatus = "running" | "waiting" | "paused" | "done" | "cancelled" | "unknown";
 /**
@@ -1047,17 +1082,6 @@ export type RuleAddSourceKind = "manual" | "answer";
  * `rule.add` 可以直接给的状态。
  */
 export type RuleAddStatus = "active" | "pending" | "disabled" | "rejected";
-export type JudgeErrorCode =
-  | "timeout"
-  | "network"
-  | "http"
-  | "auth"
-  | "rate_limited"
-  | "bad_output"
-  | "agent_failed"
-  | "cancelled"
-  | "internal"
-  | "unknown";
 export type ExtractRunStatus = "running" | "done" | "failed" | "unknown";
 export type ExtractTrigger = "manual" | "auto" | "unknown";
 /**
@@ -1433,11 +1457,15 @@ export interface ProtocolSchema {
   flow_bounds: FlowBounds;
   flow_changed: FlowChanged;
   flow_changes: FlowChanges;
+  flow_checks_params: FlowChecksParams;
+  flow_checks_result: FlowChecksResult;
   flow_cond: FlowCond;
   flow_config: FlowConfig;
   flow_config_changed: FlowConfigChanged;
   flow_config_get_result: FlowConfigGetResult;
   flow_config_set_params: FlowConfigSetParams;
+  flow_draft_params: FlowDraftParams;
+  flow_draft_result: FlowDraftResult;
   flow_exec: FlowExec;
   flow_exec_error: FlowExecError;
   flow_exec_status: FlowExecStatus;
@@ -2538,6 +2566,21 @@ export interface FlowRef {
   step: string;
 }
 /**
+ * 提问时供人选择的一个选项（§ 30.9）。
+ */
+export interface FlowOption {
+  label?: string | null;
+  value: string;
+}
+/**
+ * 分支不占执行位置，体可以为空（§ 30.16）。
+ */
+export interface FlowBranch {
+  body?: FlowNode[];
+  title?: string | null;
+  when: FlowCond;
+}
+/**
  * `loop.until` 的条件：`all` 里 1–4 个比较全部成立才成立（§ 30.2）。
  */
 export interface FlowCond {
@@ -2559,6 +2602,10 @@ export interface FlowBounds {
    * 最坏派发次数。
    */
   max_dispatches: number;
+  /**
+   * 判断步骤最多调用后端的次数，旧节点不提供。
+   */
+  max_judge_calls?: number;
   /**
    * 同时执行的上限；没有并行的构件时恒为 1。
    */
@@ -2656,6 +2703,22 @@ export interface FlowSummary {
 export interface FlowRoleSummary {
   label?: string | null;
 }
+export interface FlowChecksParams {
+  project?: string | null;
+}
+export interface FlowChecksResult {
+  checks: FlowCheck[];
+}
+/**
+ * 本机按项目定义的检查命令（§ 30.17），命令行不进日志或审计。
+ */
+export interface FlowCheck {
+  command: string[];
+  name: string;
+  project: string;
+  timeout_ms: number;
+  updated_ms: number;
+}
 /**
  * 节点上流程的设置（§ 30.10）。
  */
@@ -2705,6 +2768,24 @@ export interface FlowConfigSetParams {
   paused?: boolean | null;
 }
 /**
+ * 起草流程，不保存（§ 30.19）。
+ */
+export interface FlowDraftParams {
+  description: string;
+  project?: string | null;
+}
+export interface FlowDraftResult {
+  bounds?: FlowBounds | null;
+  error?: JudgeError | null;
+  errors: FlowIssue[];
+  flow?: Flow | null;
+  warnings: FlowIssue[];
+}
+export interface JudgeError {
+  code: JudgeErrorCode;
+  status?: number | null;
+}
+/**
  * 一步的一次执行（§ 30.5）。
  *
  * `at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，
@@ -2716,6 +2797,10 @@ export interface FlowExec {
    * 从 1 起；同一个位置每重来一次加 1。
    */
   attempt: number;
+  /**
+   * 选中的分支，从 1 起；0 表示没有条件成立。
+   */
+  branch?: number | null;
   /**
    * `gate` 被谁答复。
    */
@@ -2790,7 +2875,9 @@ export interface FlowReport {
  * 答复正在等人的 gate（§ 30.9）。
  */
 export interface FlowGateAnswerParams {
+  answer?: string | null;
   approved?: unknown[] | null;
+  choice?: string | null;
   decision: FlowGateDecision;
   run_id: string;
   seq: number;
@@ -3293,6 +3380,7 @@ export interface JudgeInfo {
   backends: JudgeBackendInfo[];
   daily_calls: number;
   extract?: string | null;
+  flow?: string | null;
   triage?: string | null;
 }
 export interface JudgeBackendInfo {
@@ -4143,6 +4231,10 @@ export interface NodeCapabilities {
    * 支持流程的定义、运行和人的控制（docs/spec/daemon.md § 30）。旧 daemon 没有这个字段，读作 false。
    */
   flow?: boolean;
+  /**
+   * 支持流程路由、检查、判断和起草（§ 30.12）。
+   */
+  flow_routing?: boolean;
   fs: boolean;
   /**
    * 支持 `node.set_judge_backend` / `node.delete_judge_backend`，`node.info.judge.backends[]` 带 `remote_editable`。
@@ -5162,6 +5254,10 @@ export interface RpcErrorData {
   issues?: FlowIssue[];
   limit?: number | null;
   /**
+   * 错误涉及的名字列表，例如 `flow.start` 所缺的检查命令名（§ 30.6）。
+   */
+  names?: string[];
+  /**
    * 文件恢复失败后，工作目录可能已部分恢复。
    */
   partial?: boolean | null;
@@ -5364,10 +5460,6 @@ export interface ExtractDropped {
   duplicate: number;
   full: number;
   invalid: number;
-}
-export interface JudgeError {
-  code: JudgeErrorCode;
-  status?: number | null;
 }
 export interface JudgeUsage {
   cost_usd?: number | null;

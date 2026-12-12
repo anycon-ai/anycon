@@ -242,6 +242,10 @@ pub const FLOW_RUN_GET: &str = "flow.run_get";
 pub const FLOW_RUN_PAUSE: &str = "flow.run_pause";
 /// params = FlowRunResumeParams → FlowRun：恢复暂停的运行；只由人调。
 pub const FLOW_RUN_RESUME: &str = "flow.run_resume";
+/// params = FlowDraftParams → FlowDraftResult：根据描述起草流程，不保存；只由人调。
+pub const FLOW_DRAFT: &str = "flow.draft";
+/// params = FlowChecksParams → FlowChecksResult：列出本机定义的检查命令。
+pub const FLOW_CHECKS: &str = "flow.checks";
 /// params = FlowGateAnswerParams → FlowRun：放行或停止在 gate 等待的运行；只由人调。
 pub const FLOW_GATE_ANSWER: &str = "flow.gate_answer";
 /// params = FlowRunIdParams → FlowRun：取消一次没结束的运行；只由人调。
@@ -457,6 +461,8 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(FLOW_RUN_GET, Some("FlowRunGetParams"), Some("FlowRunGetResult")),
     req(FLOW_RUN_PAUSE, Some("FlowRunIdParams"), Some("FlowRun")),
     req(FLOW_RUN_RESUME, Some("FlowRunResumeParams"), Some("FlowRun")),
+    req(FLOW_DRAFT, Some("FlowDraftParams"), Some("FlowDraftResult")),
+    req(FLOW_CHECKS, Some("FlowChecksParams"), Some("FlowChecksResult")),
     req(FLOW_GATE_ANSWER, Some("FlowGateAnswerParams"), Some("FlowRun")),
     req(FLOW_RUN_CANCEL, Some("FlowRunIdParams"), Some("FlowRun")),
     req(FLOW_CONFIG_GET, None, Some("FlowConfigGetResult")),

@@ -484,6 +484,7 @@ impl Daemon {
         self.ctx.twin.wait_idle().await;
         // pass 可能还在收进程、跑 git：最多等 90 秒，之后不管它们继续关停（后果见 `WAIT_IDLE_MAX`）
         self.ctx.flows.wait_idle().await;
+        self.ctx.flows.tasks.wait_checks().await;
         self.ctx.twin_links.shutdown().await;
         self.ctx.judge.wait_idle().await;
         self.ctx.extractor.wait_idle().await;

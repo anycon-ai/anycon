@@ -708,6 +708,7 @@ fn judge_check(
         && cfg.judge.extract.is_empty()
         && cfg.judge.triage.is_empty()
         && cfg.judge.advisor.is_empty()
+        && cfg.judge.flow.is_empty()
     {
         lines.push("not configured".into());
     }
@@ -740,7 +741,9 @@ fn judge_check(
     let mut ok = true;
     let extract = if cfg.judge.extract.is_empty() { &cfg.judge.triage } else { &cfg.judge.extract };
     let advisor = if cfg.judge.advisor.is_empty() { &cfg.judge.triage } else { &cfg.judge.advisor };
-    for (position, name) in [("extract", extract), ("triage", &cfg.judge.triage), ("advisor", advisor)] {
+    let flow = if cfg.judge.flow.is_empty() { &cfg.judge.triage } else { &cfg.judge.flow };
+    for (position, name) in [("extract", extract), ("triage", &cfg.judge.triage), ("advisor", advisor), ("flow", flow)]
+    {
         let state = if name.is_empty() {
             "not configured"
         } else if let Some(b) = info.backends.iter().find(|b| &b.name == name) {
@@ -807,6 +810,10 @@ mod judge_tests {
         cfg.judge.triage = "local".into();
         assert!(make(&cfg).ok);
         assert!(make(&cfg).detail.contains("advisor: local (ready)"));
+        assert!(make(&cfg).detail.contains("flow: local (ready)"));
+        cfg.judge.flow = "absent".into();
+        assert!(!make(&cfg).ok && make(&cfg).detail.contains("flow: absent (backend does not exist)"));
+        cfg.judge.flow.clear();
         cfg.judge.advisor = "absent".into();
         assert!(!make(&cfg).ok && make(&cfg).detail.contains("advisor: absent (backend does not exist)"));
         cfg.judge.advisor = "cloud".into();

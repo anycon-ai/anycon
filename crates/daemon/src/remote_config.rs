@@ -261,6 +261,7 @@ const SPECS: &[Spec] = &[
     Spec { key: "judge.extract", rule: Rule::JudgeBackend, edit: Edit::Any },
     Spec { key: "judge.triage", rule: Rule::JudgeBackend, edit: Edit::Any },
     Spec { key: "judge.advisor", rule: Rule::JudgeBackend, edit: Edit::Any },
+    Spec { key: "judge.flow", rule: Rule::JudgeBackend, edit: Edit::Any },
     Spec { key: "twin.enabled", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
     Spec { key: "twin.accept_links", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
     Spec { key: "mirror.source", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
@@ -682,7 +683,7 @@ mod tests {
         }}}))
         .unwrap();
         let items = items(&cfg, &no_env);
-        for key in ["judge.extract", "judge.triage"] {
+        for key in ["judge.extract", "judge.triage", "judge.advisor", "judge.flow"] {
             let item = items.iter().find(|i| i.key == key).unwrap();
             assert_eq!(item.kind, ConfigValueKind::Enum);
             assert_eq!(item.options, vec!["", "a", "z"]);

@@ -30,7 +30,7 @@ use crate::remote_config::{forbidden, human_only, invalid, process_env_overrides
 const MAX_KEY_CHARS: usize = 4096;
 const MAX_URL_CHARS: usize = 2048;
 const MAX_TEXT_CHARS: usize = 200;
-const SLOTS: [&str; 3] = ["extract", "triage", "advisor"];
+const SLOTS: [&str; 4] = ["extract", "triage", "advisor", "flow"];
 
 fn too_long(field: &str, max: usize) -> RpcError {
     invalid(field, "range", format!("at most {max} characters"))
@@ -293,6 +293,7 @@ pub async fn delete(c: &Ctx, caller: &Caller, p: NodeDeleteJudgeBackendParams) -
     let current = |slot: &str| match slot {
         "extract" => &cfg.judge.extract,
         "triage" => &cfg.judge.triage,
+        "flow" => &cfg.judge.flow,
         _ => &cfg.judge.advisor,
     };
     let cleared: Vec<&str> = SLOTS

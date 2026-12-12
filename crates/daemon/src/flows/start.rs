@@ -17,7 +17,6 @@ use super::validate::{self, name_in_field};
 use crate::clients::Caller;
 use crate::daemon::Ctx;
 use crate::todo_dispatch::{actor_of, broadcast_event, compute_activity, event_append_on, OPTION_NO_PUSH};
-use crate::util::now_ms;
 
 type RpcResult<T> = Result<T, RpcError>;
 
@@ -51,77 +50,111 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
     if caller.is_mcp() {
         return Err(forbidden_human());
     }
-    // 3. 这一项存在
-    let _w = c.store.todo_lock().lock().await;
-    let old = c.store.todo_get(&p.todo_id).await.map_err(internal)?.ok_or_else(todo_not_found)?;
-    // 4. `run_id` 已经是一次运行：同一项、同一份流程 → 原样返回（回执丢了的重试）
     let run_id = p.run_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    if p.run_id.is_some() {
-        if let Some(existing) = c.store.flow_run_get(&run_id).await.map_err(internal)? {
-            if existing.todo_id == old.id && existing.flow_id == p.flow_id {
-                let mut todo = old;
-                let mut existing = existing;
-                c.flows.fill_hold(&mut existing);
-                todo.activity = compute_activity(&c.sessions, &todo).await;
-                // 第一次的回执丢了：那次的唤醒也可能还没被调度器取走，再叫一次（多叫无害）
-                c.sessions.flow_signal().wake(&existing.id);
-                return Ok(FlowStartResult { run: existing, todo });
+    let (_w, old, flow, bounds, given, project, (base, base_display, base_sha)) = loop {
+        // 3. 这一项存在
+        let _w = c.store.todo_lock().lock().await;
+        let old = c.store.todo_get(&p.todo_id).await.map_err(internal)?.ok_or_else(todo_not_found)?;
+        // 4. `run_id` 已经是一次运行：同一项、同一份流程 → 原样返回（回执丢了的重试）
+        if p.run_id.is_some() {
+            if let Some(existing) = c.store.flow_run_get(&run_id).await.map_err(internal)? {
+                if existing.todo_id == old.id && existing.flow_id == p.flow_id {
+                    let mut todo = old;
+                    let mut existing = existing;
+                    c.flows.fill_hold(&mut existing);
+                    todo.activity = compute_activity(&c.sessions, &todo).await;
+                    // 第一次的回执丢了：那次的唤醒也可能还没被调度器取走，再叫一次（多叫无害）
+                    c.sessions.flow_signal().wake(&existing.id);
+                    return Ok(FlowStartResult { run: existing, todo });
+                }
+                return Err(invalid("run_id", "used", "run_id was already used by a different run"));
             }
-            return Err(invalid("run_id", "used", "run_id was already used by a different run"));
         }
-    }
-    // 5. 这一项的状态
-    if old.source.kind == TodoSourceKind::Twin {
-        return Err(invalid("todo_id", "twin_source", "a todo added by another node's twin cannot start a flow run"));
-    }
-    if old.state.is_closed() {
-        return Err(invalid("todo_id", "closed", "a closed todo cannot start a flow run; reopen it first"));
-    }
-    if old.repeat.is_some() {
-        return Err(invalid(
-            "todo_id",
-            "repeat_template",
-            "a repeating todo is a template and cannot start a flow run",
-        ));
-    }
-    if let Some(active) = c.store.flow_run_active_for(&old.id).await.map_err(internal)? {
-        let mut e = invalid("todo_id", "run_active", "this todo already has a flow run that has not finished");
-        if let Some(d) = e.data.as_mut() {
-            d.run_id = Some(active.id);
+        // 5. 这一项的状态
+        if old.source.kind == TodoSourceKind::Twin {
+            return Err(invalid(
+                "todo_id",
+                "twin_source",
+                "a todo added by another node's twin cannot start a flow run",
+            ));
         }
-        return Err(e);
-    }
-    if old.runs.len() >= MAX_RUNS_PER_TODO {
-        return Err(invalid("todo_id", "too_many_runs", "a todo can start at most 20 flow runs"));
-    }
-    // 6. 流程：存在，并且按当前版本重新校验没有错误
-    let flow = load_flow(c, &p.flow_id).await?;
-    let check = validate::check(&flow);
-    if let Some(first) = check.errors.first() {
-        let code = if first.code == FlowIssueCode::Unsupported { ErrorCode::Unsupported } else { ErrorCode::Invalid };
-        let mut e = RpcError::new(code, "the flow definition is not valid");
-        if let Some(d) = e.data.as_mut() {
-            d.field = Some("flow_id".into());
-            d.reason = Some(first.code.as_str().to_string());
+        if old.state.is_closed() {
+            return Err(invalid("todo_id", "closed", "a closed todo cannot start a flow run; reopen it first"));
         }
-        return Err(e);
-    }
-    let bounds = check.bounds.unwrap_or_default();
-    // 7. 项目和 base
-    let given = match p.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => Some(crate::todos::check_project(s)?),
-        None => None,
+        if old.repeat.is_some() {
+            return Err(invalid(
+                "todo_id",
+                "repeat_template",
+                "a repeating todo is a template and cannot start a flow run",
+            ));
+        }
+        if let Some(active) = c.store.flow_run_active_for(&old.id).await.map_err(internal)? {
+            let mut e = invalid("todo_id", "run_active", "this todo already has a flow run that has not finished");
+            if let Some(d) = e.data.as_mut() {
+                d.run_id = Some(active.id);
+            }
+            return Err(e);
+        }
+        if old.runs.len() >= MAX_RUNS_PER_TODO {
+            return Err(invalid("todo_id", "too_many_runs", "a todo can start at most 20 flow runs"));
+        }
+        // 6. 流程：存在，并且按当前版本重新校验没有错误
+        let flow = load_flow(c, &p.flow_id).await?;
+        let check = validate::check(&flow);
+        if let Some(first) = check.errors.first() {
+            let code =
+                if first.code == FlowIssueCode::Unsupported { ErrorCode::Unsupported } else { ErrorCode::Invalid };
+            let mut e = RpcError::new(code, "the flow definition is not valid");
+            if let Some(d) = e.data.as_mut() {
+                d.field = Some("flow_id".into());
+                d.reason = Some(first.code.as_str().to_string());
+            }
+            return Err(e);
+        }
+        let bounds = check.bounds.unwrap_or_default();
+        // 7. 项目和 base
+        let given = match p.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => Some(crate::todos::check_project(s)?),
+            None => None,
+        };
+        let project = given
+            .clone()
+            .or_else(|| old.project.clone())
+            .ok_or_else(|| invalid("project", "missing", "the todo has no project; pass one to start a run"))?;
+        // 文件系统和 git 在清单锁外做；期间项或幂等键发生变化就从第 3 条重新看。
+        drop(_w);
+        let dir = c.workspace.project_path(&project)?;
+        let base = c.worktrees.check_base(&dir, p.base.as_deref()).await;
+        let lock = c.store.todo_lock().lock().await;
+        if c.store.todo_get(&p.todo_id).await.map_err(internal)?.as_ref() != Some(&old)
+            || (p.run_id.is_some() && c.store.flow_run_get(&run_id).await.map_err(internal)?.is_some())
+        {
+            continue;
+        }
+        break (lock, old, flow, bounds, given, project, base?);
     };
-    let project = given
-        .clone()
-        .or_else(|| old.project.clone())
-        .ok_or_else(|| invalid("project", "missing", "the todo has no project; pass one to start a run"))?;
-    let dir = c.workspace.project_path(&project)?;
-    let (base, base_display, base_sha) = c.worktrees.check_base(&dir, p.base.as_deref()).await?;
-    // 8. 角色
+    // 8. 本机定义，包括所有分支。先去重，再按字节序返回缺少的名字。
+    let mut missing = super::engine::check_names(&flow.body);
+    if !missing.is_empty() {
+        for check in super::checks::definitions(c, &project).await? {
+            missing.remove(check.name.as_str());
+        }
+        if !missing.is_empty() {
+            let mut e = invalid("checks", "undefined", "undefined project checks");
+            if let Some(d) = e.data.as_mut() {
+                d.names = missing.into_iter().map(str::to_owned).collect();
+            }
+            return Err(e);
+        }
+    }
+    // 9. 这里只看后端，不占用调用或查看预算。
+    if bounds.max_judge_calls > 0 && !super::judge::usable(c) {
+        return Err(invalid("judge", "not_configured", "flow judge is unavailable"));
+    }
+    // 10. 角色
     let roles = resolve_roles(c, &flow, &p.roles)?;
-    // 9. 上限
-    let now = now_ms();
+    // 11. 上限
+    let now = c.judge.clock().now();
     let max_dispatches = p.limits.and_then(|l| l.max_dispatches).unwrap_or(bounds.max_dispatches.max(1));
     if !MAX_DISPATCHES_RANGE.contains(&max_dispatches) {
         return Err(invalid("limits.max_dispatches", "range", "limits.max_dispatches must be 1-10000"));
@@ -131,7 +164,7 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         return Err(invalid("limits.deadline_ms", "past", "limits.deadline_ms must be in the future"));
     }
     let limits = FlowLimits { max_dispatches, deadline_ms };
-    // 10. 节点：整体暂停、今天的次数
+    // 12. 节点：整体暂停、今天的次数
     let config = c.store.flow_config_get().await.map_err(internal)?;
     if config.paused {
         return Err(invalid("flow", "paused", "flow runs are paused on this node"));

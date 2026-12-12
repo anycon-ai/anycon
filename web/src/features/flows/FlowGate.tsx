@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { FlowGateDecision, FlowGateWait, FlowNode, FlowRef, FlowRunGetResult } from '@/protocol'
+import type { FlowGateDecision, FlowGateWait, FlowRunGetResult } from '@/protocol'
+import { useNodes } from '@/stores/nodes'
+import { RadioChoices } from '@/ui/Choice'
 import { Button } from '@/ui/Button'
 import { Textarea } from '@/ui/Field'
 import { utf8Bytes } from '@/features/todos/validate'
@@ -8,37 +10,13 @@ import { flowError } from './errors'
 import { BUILTIN_FLOW } from './labels'
 import { answerFlowGate } from './service'
 
-function findNode(body: FlowNode[], id: string): FlowNode | undefined {
-  for (const node of body) {
-    switch (node.kind) {
-      case 'agent':
-      case 'gate':
-        if (node.id === id) return node
-        break
-      case 'loop':
-      case 'map': {
-        if (node.id === id) return node
-        const child = findNode(node.body, id)
-        if (child) return child
-        break
-      }
-    }
-  }
-}
+import { locate } from './model/outline'
+import { outputs } from './model/candidates'
 
-function reviewFields(detail: FlowRunGetResult, gate: FlowGateWait): string[] | undefined {
-  const node = findNode(detail.flow.body, gate.node)
-  let ref: FlowRef | null | undefined = node?.kind === 'gate' ? node.of : undefined
-  const visited = new Set<string>()
-  while (ref && !visited.has(ref.step)) {
-    visited.add(ref.step)
-    const source = findNode(detail.flow.body, ref.step)
-    if (source?.kind === 'agent') {
-      const output = source.outputs?.[ref.field]
-      return output?.type === 'list' ? output.fields : undefined
-    }
-    ref = source?.kind === 'gate' && source.form === 'review' && ref.field === 'approved' ? source.of : undefined
-  }
+function reviewFields(detail: FlowRunGetResult, gate: FlowGateWait) {
+  const step = locate(detail.flow, gate.node)?.step
+  const list = step && outputs(detail.flow, step).approved
+  return list?.type === 'list' ? list.fields : undefined
 }
 
 function draftRows(draft: unknown[], fields: string[]): { index: number; values: Record<string, string> }[] | undefined {
@@ -75,9 +53,18 @@ export function FlowGate({ nodeId, runId, gate, detail, loading, disabled, onAtt
   const exec = detail?.execs.find((entry) => entry.seq === gate.seq && entry.status === 'waiting')
   const original = fields && Array.isArray(exec?.draft) ? draftRows(exec.draft, fields) : undefined
   const rows = edited ?? original
-  const node = detail && findNode(detail.flow.body, gate.node)
+  const node = detail && locate(detail.flow, gate.node)?.step
+  const routing = useNodes(s => s.byId[nodeId]?.info?.capabilities.flow_routing)
+  const question = routing && gate.form === 'question' && node?.kind === 'gate' && node.form === 'question' ? node : undefined
+  const group = useId()
+  const [choice, choose] = useState('')
+  const [text, write] = useState('')
+  const response = text.replace(/\r\n?/g, '\n').trim()
+  const remaining = 4096 - utf8Bytes(response)
+  const valid = remaining >= 0 && !/[^\P{Cc}\n\t]/u.test(response)
+  const answered = question && valid && (question.options?.length ? question.options.some(o => o.value === choice) : !!response)
   const invalidLength = rows?.some(({ values }) => Object.values(values).some((value) => utf8Bytes(value) > 2048))
-  const canApprove = !!exec && (gate.form === 'confirm' || (review && !!original && !invalidLength))
+  const canApprove = !!exec && (gate.form === 'confirm' || !!answered || (review && !!original && !invalidLength))
 
   async function answer(decision: FlowGateDecision): Promise<void> {
     if (disabled || busy || (decision === 'approve' && !canApprove)) return
@@ -86,7 +73,10 @@ export function FlowGate({ nodeId, runId, gate, detail, loading, disabled, onAtt
     setError(null)
     onAttempt?.()
     try {
-      await answerFlowGate(nodeId, { run_id: runId, seq: gate.seq, decision, ...(approved === undefined ? {} : { approved }) })
+      await answerFlowGate(nodeId, {
+        run_id: runId, seq: gate.seq, decision, ...(approved === undefined ? {} : { approved }),
+        ...(decision === 'approve' && question && { ...(choice && { choice }), ...(response && { answer: response }) }),
+      })
     } catch (cause) {
       onFailure?.()
       setError(flowError(cause, t))
@@ -102,6 +92,16 @@ export function FlowGate({ nodeId, runId, gate, detail, loading, disabled, onAtt
           {detail?.run.flow_id === BUILTIN_FLOW ? t('flows.builtin.gateNote') : node?.kind === 'gate' ? node.note : null}
         </p>
       ) : null}
+      {question && <>
+        {!!question.options?.length && <RadioChoices name={group} ariaLabel={question.note ?? t('flows.question')} value={choice} onValueChange={choose}
+          options={question.options.map(o => ({ value: o.value, label: o.label || o.value, disabled: busy || disabled }))} />}
+        <label className="block">{t(question.options?.length ? 'flows.extra' : 'flows.answer')}
+          <Textarea rows={4} value={text} onChange={e => write(e.target.value)} aria-invalid={!valid} aria-describedby={group} disabled={disabled || busy} />
+        </label>
+        <p id={group} className="text-xs text-fg-muted">{t('flows.remaining', { n: remaining })} · {t('flows.answerNote')}</p>
+        {!valid && <p className="text-danger">{t('flows.invalidAnswer')}</p>}
+      </>}
+      {!['confirm', 'review'].includes(gate.form) && !(routing && gate.form === 'question') && <p>{t('flows.unknownStep')}</p>}
       {review && fields && rows ? (
         rows.length ? (
           <ol className="space-y-2">
@@ -133,8 +133,8 @@ export function FlowGate({ nodeId, runId, gate, detail, loading, disabled, onAtt
       {invalidLength ? <p className="text-danger">{t('flows.draftTooLong')}</p> : null}
       {error ? <p className="text-danger" role="alert">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="sm" disabled={disabled || busy || !canApprove} onClick={() => void answer('approve')}>{t('flows.approveGate')}</Button>
-        <Button variant="outline-danger" size="sm" disabled={disabled || busy} onClick={() => void answer('stop')}>{t('flows.stopGate')}</Button>
+        <Button variant="primary" size="sm" disabled={disabled || busy || !canApprove} onClick={() => void answer('approve')}>{t(gate.form === 'question' ? 'flows.continue' : 'flows.approveGate')}</Button>
+        <Button variant="outline-danger" size="sm" disabled={disabled || busy} onClick={() => void answer('stop')}>{t(gate.form === 'question' ? 'flows.stopQuestion' : 'flows.stopGate')}</Button>
       </div>
     </div>
   )

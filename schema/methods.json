@@ -715,6 +715,18 @@
   },
   {
     "direction": "request",
+    "name": "flow.draft",
+    "params": "FlowDraftParams",
+    "result": "FlowDraftResult"
+  },
+  {
+    "direction": "request",
+    "name": "flow.checks",
+    "params": "FlowChecksParams",
+    "result": "FlowChecksResult"
+  },
+  {
+    "direction": "request",
     "name": "flow.gate_answer",
     "params": "FlowGateAnswerParams",
     "result": "FlowRun"

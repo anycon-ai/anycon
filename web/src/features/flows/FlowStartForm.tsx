@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowStartParams } from '@/protocol'
+import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowStartParams, type NodeInfo } from '@/protocol'
 import { useNodes, readyAgents } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
@@ -12,7 +12,9 @@ import { toast } from '@/stores/ui'
 import { declaresNoPush } from '@/features/todos/dispatch'
 import type { ViewTodo } from '@/features/todos/types'
 import { dueFromInput } from '@/features/todos/ui/CaptureForm'
-import { BUILTIN_FLOW, roleLabel } from './labels'
+import { usePrerequisites } from './Prerequisites'
+import { InvalidFlow } from './FlowPicker'
+import { roleLabel } from './labels'
 import { startFlow } from './service'
 import { flowError } from './errors'
 
@@ -34,7 +36,8 @@ function agentFor(name: string, roles: Flow['roles'], choices: Record<string, Ro
   return agents[0]
 }
 
-export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onClose }: {
+export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setBusy, onClose }: {
+  flowId: string
   item: ViewTodo
   project: string
   worktreeReady: boolean
@@ -54,13 +57,14 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
   const [maxInput, setMaxInput] = useState<string>()
   const [deadlineInput, setDeadlineInput] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [rejectedJudge, setRejectedJudge] = useState<NodeInfo>()
   const attempt = useRef<{ signature: string; id: string } | null>(null)
 
   useEffect(() => {
     if (!online) return
     let live = true
     setLoadingError(false)
-    void rpc().request<Flow>(item.node_id, METHODS.FLOW_GET, { id: BUILTIN_FLOW }).then(
+    void rpc().request<Flow>(item.node_id, METHODS.FLOW_GET, { id: flowId }).then(
       (definition) => {
         if (live) setFlow(definition)
       },
@@ -69,7 +73,7 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
       },
     )
     return () => { live = false }
-  }, [item.node_id, online, retry])
+  }, [flowId, item.node_id, online, retry])
 
   const bound = flow?.bounds?.max_dispatches
   const maxText = maxInput ?? (bound === undefined ? '' : String(Math.max(1, bound)))
@@ -86,7 +90,8 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
   })
   const needsConfirmation = roles.some((role) => !role.noPush && !role.allowPush)
   const blocked = !online ? t('dispatch.blocked.offline') : !project ? t('dispatch.blocked.noProject') : !worktreeReady ? t('flows.worktreeRequired') : !agents.length ? t('dispatch.blocked.noAgent') : null
-  const canStart = flow && bound !== undefined && !flow.errors?.length && !loadingError && !blocked && !needsConfirmation && maxValid && deadlineValid
+  const requirements = usePrerequisites(item.node_id, flow, project, online, !!rejectedJudge && rejectedJudge === entry?.info)
+  const canStart = flow && requirements.ready && bound !== undefined && !flow.errors?.length && !loadingError && !blocked && !needsConfirmation && maxValid && deadlineValid
 
   async function send() {
     if (!canStart || busy) return
@@ -96,7 +101,7 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
     }
     const params: FlowStartParams = {
       todo_id: item.id,
-      flow_id: BUILTIN_FLOW,
+      flow_id: flowId,
       project,
       roles: Object.fromEntries(roles.map(({ name, agent, model, noPush }): [string, FlowRole] => [
         name, { agent: agent?.id, ...(model.trim() ? { model: model.trim() } : {}), no_push: noPush },
@@ -115,7 +120,8 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
       onClose()
     } catch (cause) {
       if (cause instanceof RpcCallError && cause.kind === 'rpc') attempt.current = null
-      setError(flowError(cause, t))
+      if (cause instanceof RpcCallError && cause.field === 'judge' && cause.reason === 'not_configured') setRejectedJudge(entry?.info)
+      else setError(flowError(cause, t))
     } finally {
       setBusy(false)
     }
@@ -129,8 +135,10 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
           <Button type="button" size="sm" onClick={() => setRetry((n) => n + 1)}>{t('todos.retry')}</Button>
         </div>
       ) : !flow && online ? <p role="status">{t('flows.loadingTemplate')}</p> : null}
-      {flow?.errors?.length || (flow && bound === undefined) ? <p role="alert" className="text-danger">{t('flows.templateFailed')}</p> : null}
+      {flow?.errors?.length && !flow.builtin ? <InvalidFlow node={item.node_id} id={flowId} name={flow.name} />
+        : flow?.errors?.length || (flow && bound === undefined) ? <p role="alert" className="text-danger">{t('flows.templateFailed')}</p> : null}
       {bound !== undefined ? <p className="text-fg-muted">{t('flows.worstCase', { count: bound })}</p> : null}
+      {requirements.content}
       {roles.map(({ name, role, agent, model, noPush, allowPush }) => {
         const label = roleLabel(t, flow?.id, name, role.label)
         const models = agent?.models ?? []
@@ -159,6 +167,7 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
               </label>
               {custom ? <datalist id={`flow-models-${name}`}>{models.map((option) => <option key={option.id} value={option.id}>{cleanHintText(option.label)}</option>)}</datalist> : null}
             </div>
+            {agent && noPush && <p className="text-fg-muted">{t('dispatch.noPush')}</p>}
             {agent && !noPush ? (
               <label className="flex items-start gap-2 rounded-md bg-warning-subtle p-2">
                 <input type="checkbox" className="mt-0.5 accent-[var(--accent)]" checked={allowPush} onChange={(event) => setChoices((prev) => ({ ...prev, [name]: { agentId: agent.id, model, allowPush: event.target.checked } }))} />

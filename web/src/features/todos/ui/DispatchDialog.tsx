@@ -7,6 +7,8 @@ import { mirrorAgentProblem, sessionAgentChoices } from '@/features/mirror/agent
 import { SettingsControls } from '@/components/SettingsControls'
 import { resolveDefaultsDetailed, selectionKey, toSessionSettings, type DefaultsResolution, type Selection } from '@/features/settings/resolve'
 import { FlowStartForm } from '@/features/flows/FlowStartForm'
+import { FlowPicker } from '@/features/flows/FlowPicker'
+import { useLibraries } from '@/features/flows/library/store'
 import { BUILTIN_FLOW } from '@/features/flows/labels'
 import { cleanHintText } from '@/lib/hint'
 import { shortNodeId, uuid } from '@/lib/ids'
@@ -49,7 +51,9 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
   const offline = entry?.conn !== 'ready'
   const flowSupported = entry?.info?.capabilities.flow === true && item.source?.kind !== 'twin'
   const [flowId, setFlowId] = useState('')
-  const useFlow = flowSupported && flowId === BUILTIN_FLOW
+  const routing = entry?.info?.capabilities.flow_routing === true
+  const selected = useLibraries(s => s.nodes[nodeId]?.items?.find(item => item.id === flowId))
+  const useFlow = flowSupported && !!flowId && (routing || flowId === BUILTIN_FLOW)
 
   useEffect(() => {
     if (!open) setFlowId('')
@@ -225,15 +229,7 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
           </p>
         ) : null}
 
-        {flowSupported ? (
-          <label className="block space-y-1 font-medium">
-            {t('flows.choose')}
-            <Select value={flowId} disabled={busy} onChange={(event) => setFlowId(event.target.value)}>
-              <option value="">{t('flows.single')}</option>
-              <option value={BUILTIN_FLOW}>{t('flows.builtin.name')}</option>
-            </Select>
-          </label>
-        ) : null}
+        {flowSupported && <FlowPicker node={nodeId} routing={routing} flowId={flowId} change={setFlowId} busy={busy} />}
 
         {content}
       </div>
@@ -244,7 +240,8 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     return dialog(
       <>
         {projectField}
-        <FlowStartForm item={item} project={project} worktreeReady={worktreeReady && !gitPending && projectMeta?.missing !== true} busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} />
+        {routing && !selected ? <p role="alert">{t('flows.notFound')}</p> : routing && selected?.errors?.length ? null :
+        <FlowStartForm key={JSON.stringify([nodeId, flowId, selected?.updated_ms])} flowId={flowId} item={item} project={project} worktreeReady={worktreeReady && !gitPending && projectMeta?.missing !== true} busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} />}
       </>,
     )
   }

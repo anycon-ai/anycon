@@ -69,7 +69,7 @@ impl FlowRow {
             errors: Vec::new(),
         };
         let check = validate::check(&flow);
-        flow.bounds = check.bounds.unwrap_or(FlowBounds { max_dispatches: 0, max_parallel: 1 });
+        flow.bounds = check.bounds.unwrap_or(FlowBounds { max_dispatches: 0, max_parallel: 1, max_judge_calls: 0 });
         flow.warnings = check.warnings;
         flow.errors = check.errors;
         Some(flow)
@@ -85,7 +85,7 @@ impl FlowRow {
             roles: BTreeMap::new(),
             created_ms: self.created_ms,
             updated_ms: self.updated_ms,
-            bounds: FlowBounds { max_dispatches: 0, max_parallel: 1 },
+            bounds: FlowBounds { max_dispatches: 0, max_parallel: 1, max_judge_calls: 0 },
             warnings: Vec::new(),
             errors: vec![FlowIssue { node: None, code: FlowIssueCode::Format, field: Some("definition".into()) }],
         }

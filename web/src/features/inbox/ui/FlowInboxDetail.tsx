@@ -40,6 +40,7 @@ function GateDetail({ nodeId, run, gate, ...actions }: {
   const { detail, error, online, retry } = useFlowRun(nodeId, run.id, gate.seq)
   return (
     <>
+      {gate.form === 'question' && !detail && !error && <p role="status">{t(online ? 'flows.loadingRun' : 'flows.runOffline')}</p>}
       {error ? (
         <p className="flex flex-wrap items-center gap-2 text-danger" role="alert">
           {t('flows.runLoadFailed')}

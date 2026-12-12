@@ -21,7 +21,7 @@ beforeEach(() => {
   rpc = new FakeRpc()
   setRpc(rpc)
   resetFlowRuns()
-  useNodes.setState({ byId: { [N]: nodeEntry({ id: N, info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }) }) }, order: [N], loaded: true })
+  useNodes.setState({ byId: { [N]: nodeEntry({ id: N, info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_routing: true } }) }) }, order: [N], loaded: true })
   useTodos.setState({ nodes: {}, outbox: [] })
   useTodos.getState().setCache(N, [todoItem({ id: 't1', runs: ['r1'] })])
   rpc.handlers[METHODS.TODO_HISTORY] = () => ({ events: [], has_more: false })
@@ -100,4 +100,54 @@ it('hides the run on a node that no longer advertises flows', () => {
   render(<TodoDetailPane node={N} todo="t1" />)
   expect(screen.queryByTestId('flow-run')).toBeNull()
   expect(rpc.methods()).not.toContain(METHODS.FLOW_RUN_GET)
+})
+
+it('shows nested branch outcomes, question answers, plain check output, judge reasons and future step status', async () => {
+  const run = flowRun({ flow_id: 'mine', hold: 'judge' })
+  const snapshot = builtinFlow({ id: 'mine', body: [
+    { kind: 'choice', id: 'branch', branches: [{ title: 'Fast', when: { all: [] }, body: [
+      { kind: 'check', id: 'test', name: 'lint' }, { kind: 'judge', id: 'judge', question: 'Ready?', values: ['yes', 'no'] },
+      { kind: 'gate', id: 'ask', form: 'question', note: 'Ship?', options: [{ value: 'ok', label: 'Proceed' }] },
+    ] }] },
+  ] })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow: { ...snapshot, body: [...snapshot.body, { kind: 'future', id: 'future' }] }, has_more: false, execs: [
+    flowExec({ status: 'ok', node: 'branch', branch: 1 }),
+    flowExec({ status: 'ok', seq: 2, node: 'test', outputs: { result: 'fail', output: '<img src=x>' } }),
+    flowExec({ status: 'ok', seq: 3, node: 'judge', outputs: { value: 'yes', reason: '<script>raw</script>' } }),
+    flowExec({ status: 'ok', seq: 4, node: 'ask', outputs: { choice: 'ok', answer: 'answer text' } }),
+    flowExec({ status: 'failed', seq: 5, node: 'future' }),
+  ] })
+  render(<TodoDetailPane node={N} todo="t1" />)
+  const list = await screen.findByRole('list', { name: 'Flow outline' })
+  for (const text of ['Fast', 'Took this branch', 'lint', 'Did not pass', 'yes', '<script>raw</script>', 'Ship?', 'Proceed', 'answer text', 'A step this version does not understand', 'Failed']) expect(list).toHaveTextContent(text)
+  expect(screen.getByText(/Waiting for the judgment/)).toBeVisible()
+  await userEvent.setup().click(screen.getByText('Command output'))
+  expect(screen.getByRole('region', { name: 'Command output' })).toHaveTextContent('<img src=x>')
+  expect(list.querySelector('script,img')).toBeNull()
+  act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, status: 'paused', pause: { node: 'test', reason: 'check', detail: 'undefined' } } }))
+  expect(screen.getByText(/Missing checks.*lint/)).toBeVisible()
+  expect(screen.getByText(/anycon flow check set/)).toBeVisible()
+  act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, status: 'paused', pause: { node: 'test', reason: 'check', detail: 'spawn' } } }))
+  expect(screen.getByText('The check command could not start.')).toBeVisible()
+  act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, status: 'paused', pause: { node: 'judge', reason: 'judge', detail: 'not_configured' } } }))
+  expect(screen.getByText(/This flow needs a judgment backend/)).toBeVisible()
+  expect(screen.getByRole('link', { name: /backend settings/ })).toHaveAttribute('href', '/n/aaaaaaaa/settings?tab=twin')
+  act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, status: 'paused', pause: { node: 'judge', reason: 'judge', detail: 'budget' } } }))
+  expect(screen.getByText(/daily judgment call limit/)).toBeVisible()
+})
+
+it('only dims the other branches once a branch has been taken', async () => {
+  const run = flowRun({ flow_id: 'mine' })
+  const snapshot = builtinFlow({ id: 'mine', body: [
+    { kind: 'choice', id: 'route', branches: [
+      { title: 'Alpha', when: { all: [] } }, { title: 'Beta', when: { all: [] } },
+    ] },
+  ] })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow: snapshot, execs: [], has_more: false })
+  render(<TodoDetailPane node={N} todo="t1" />)
+  expect(await screen.findByText('Alpha')).not.toHaveClass('text-fg-muted')
+  expect(screen.getByText('Beta')).not.toHaveClass('text-fg-muted')
+  act(() => handleNotification(N, METHODS.FLOW_RUN_EXEC, { run_id: run.id, exec: flowExec({ node: 'route', status: 'ok', branch: 1 }) }))
+  expect(await screen.findByText('Took this branch')).toBeVisible()
+  expect(screen.getByText('Beta')).toHaveClass('text-fg-muted')
 })

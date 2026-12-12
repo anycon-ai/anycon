@@ -80,6 +80,7 @@ pub fn plan_build_review() -> Flow {
         title: Some("Approve the plan".into()),
         form: FlowGateForm::Review,
         of: Some(ref_("plan", "steps")),
+        options: vec![],
         note: None,
     };
     let build = agent(
@@ -169,8 +170,8 @@ mod tests {
         let c = validate::check(&f);
         assert_eq!(c.errors, vec![]);
         assert_eq!(c.warnings, vec![]);
-        assert_eq!(c.bounds, Some(FlowBounds { max_dispatches: 74, max_parallel: 1 }));
-        assert_eq!(f.bounds, FlowBounds { max_dispatches: 74, max_parallel: 1 });
+        assert_eq!(c.bounds, Some(FlowBounds { max_dispatches: 74, max_parallel: 1, max_judge_calls: 0 }));
+        assert_eq!(f.bounds, FlowBounds { max_dispatches: 74, max_parallel: 1, max_judge_calls: 0 });
         assert!(f.builtin);
         assert!(f.id.starts_with(FLOW_BUILTIN_PREFIX));
     }

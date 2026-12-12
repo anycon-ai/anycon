@@ -2450,6 +2450,7 @@ mod tests {
                 partial: None,
                 rewind_result: None,
                 issues: Vec::new(),
+                names: Vec::new(),
                 run_id: None,
             }));
             CliError::from(e)

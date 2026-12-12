@@ -4,7 +4,7 @@
 //! - 不在清单锁（`todo_lock`）或任何会话锁里调用：下面的命令最长要跑 60 秒；
 //! - 动工作区的操作（[`commit_all`]、[`save_ref`]、[`reset_to`]、[`discard`]）之前，agent 进程已经收掉
 //!   （`Sessions::retire_agent` 得到 `Retired`，或者 agent 不能续接），并且已经用 `Sessions::wt_begin_git(cell, WtBusy::Committing)`
-//!   占住了 worktree；做完用 `Sessions::wt_end_git` 放开；
+//!   占住了 worktree；做完用 `Sessions::wt_end_flow_git` 放开并交接；
 //! - 每次收尾先 [`open`]（复核目录），所有操作只接受它返回的 [`RunDir`]：被换掉的目录里不跑任何 git。
 //!
 //! 会改东西的命令（`add`、`commit`、`commit-tree`、`update-ref`、`reset`、`clean`）都带

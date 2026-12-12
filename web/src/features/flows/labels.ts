@@ -11,7 +11,7 @@ const builtinSteps = new Set(['plan', 'approve', 'each', 'work', 'build', 'revie
 const builtinRoles = new Set(['planner', 'coder', 'reviewer'])
 
 export function flowName(t: TFunction, id: string, name: string): string {
-  return id === BUILTIN_FLOW ? t('flows.builtin.name') : cleanHintText(name) || id
+  return id === BUILTIN_FLOW ? t('flows.builtin.name') : cleanHintText(name, 80) || id
 }
 
 export function roleLabel(t: TFunction, flowId: string | null | undefined, name: string, label?: string | null): string {
@@ -20,11 +20,11 @@ export function roleLabel(t: TFunction, flowId: string | null | undefined, name:
 
 export function stepLabel(t: TFunction, flowId: string | null | undefined, node: FlowNode): string {
   switch (node.kind) {
-    case 'agent':
+    case 'agent': case 'check': case 'judge': case 'choice':
     case 'gate':
     case 'loop':
     case 'map':
-      return flowId === BUILTIN_FLOW && builtinSteps.has(node.id) ? t(`flows.builtin.steps.${node.id}`) : cleanHintText(node.title) || node.id
+      return flowId === BUILTIN_FLOW && builtinSteps.has(node.id) ? t(`flows.builtin.steps.${node.id}`) : cleanHintText(node.title, 80) || node.id
     default:
       return t('flows.unknownStep')
   }

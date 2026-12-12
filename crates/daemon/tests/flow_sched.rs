@@ -75,6 +75,7 @@ async fn insert_run(td: &TestDaemon, todo: &str, run_id: &str, status: FlowRunSt
 
 fn exec(seq: u64, status: FlowExecStatus) -> FlowExec {
     FlowExec {
+        branch: None,
         seq,
         node: "build".into(),
         at: vec![],

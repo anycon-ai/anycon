@@ -676,7 +676,7 @@ export class FakeDaemon {
         rules: true,
         rule_extract: true,
         twin: true,
-        ...(this.opts.flowResults ? { flow: true } : {}),
+        ...(this.opts.flowResults ? { flow: true, flow_routing: true } : {}),
         ...(this.opts.update ? { update: true, update_check: true } : {}),
       },
       attachment_limits: {

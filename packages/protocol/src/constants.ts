@@ -249,6 +249,8 @@ export const METHODS = {
   /** params = FlowRunIdParams → FlowRun；取消一次没结束的运行，只由人调 */
   FLOW_RUN_PAUSE: 'flow.run_pause',
   FLOW_RUN_RESUME: 'flow.run_resume',
+  FLOW_DRAFT: 'flow.draft',
+  FLOW_CHECKS: 'flow.checks',
   FLOW_GATE_ANSWER: 'flow.gate_answer',
   FLOW_RUN_CANCEL: 'flow.run_cancel',
   /** params = {} → FlowConfigGetResult */

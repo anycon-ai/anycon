@@ -10,7 +10,8 @@ use std::time::Duration;
 use anycon_daemon::{
     config::Paths,
     flows::{builtin::PLAN_BUILD_REVIEW_ID, sched::FlowBoot},
-    testutil::{FakeReply, FakeRequest, TestDaemon},
+    judge::{service::Position, CallError, JudgeReply},
+    testutil::{FakeJudgeBackend, FakeReply, FakeRequest, TestDaemon},
 };
 use anycon_protocol::{methods, NodeCapabilities, RpcMessage};
 use serde_json::{json, Value};
@@ -109,6 +110,9 @@ async fn writes_are_refused_in_an_agent_before_connecting_or_reading_files() {
     let home = tempfile::tempdir().unwrap();
     for args in [
         &["flow", "save", "missing.json"][..],
+        &["flow", "draft", "Review the change"],
+        &["flow", "check", "set", "demo", "test", "--", "git", "status"],
+        &["flow", "check", "rm", "demo", "test"],
         &["flow", "rm", PLAN_BUILD_REVIEW_ID],
         &["flow", "run", "todo"],
         &["flow", "pause", "run"],
@@ -128,7 +132,21 @@ async fn writes_are_refused_in_an_agent_before_connecting_or_reading_files() {
 }
 
 #[tokio::test]
-async fn a_node_without_flow_capability_is_rejected_before_a_flow_request() {
+async fn check_writes_reject_remote_selectors_before_connecting() {
+    let home = tempfile::tempdir().unwrap();
+    for selector in [["--hub", "https://example.invalid"], ["--node", "remote"]] {
+        for command in [&["set", "demo", "test", "--", "git", "status"][..], &["rm", "demo", "test"]] {
+            let mut args = vec!["flow", "check"];
+            args.extend(selector);
+            args.extend(command);
+            let result = anycon(home.path(), &args, None, &[]).await;
+            assert_eq!(result.code, 2, "{args:?}: {}", result.stderr);
+            assert!(result.stderr.contains("on the node's machine"), "{}", result.stderr);
+        }
+    }
+}
+
+async fn expect_unsupported(args: &[&str], capability: &'static str) {
     let home = tempfile::tempdir().unwrap();
     let mut listener = anycon_daemon::local::bind(&Paths::new(home.path()).sock()).unwrap();
     let server = tokio::spawn(async move {
@@ -141,7 +159,9 @@ async fn a_node_without_flow_capability_is_rejected_before_a_flow_request() {
         };
         assert_eq!(request.method, methods::NODE_INFO);
         let mut capabilities = serde_json::to_value(NodeCapabilities::default()).unwrap();
-        capabilities.as_object_mut().unwrap().remove("flow");
+        capabilities["flow"] = json!(true);
+        capabilities.as_object_mut().unwrap().remove("flow_routing");
+        capabilities.as_object_mut().unwrap().remove(capability);
         let response = RpcMessage::result(
             request.id,
             json!({
@@ -152,10 +172,34 @@ async fn a_node_without_flow_capability_is_rejected_before_a_flow_request() {
         socket.write_all(&response.encode()).await.unwrap();
         socket.write_all(b"\n").await.unwrap();
     });
-    let result = anycon(home.path(), &["flow", "ls", "--local", "--json"], None, &[]).await;
+    let mut flags = vec!["--local", "--json", "flow"];
+    flags.extend(args);
+    let result = anycon(home.path(), &flags, None, &[]).await;
     assert_eq!(result.code, 1, "{}", result.stderr);
-    assert!(result.stderr.contains("unsupported") && result.stderr.contains("capabilities.flow"));
+    assert!(result.stderr.contains("unsupported") && result.stderr.contains(&format!("capabilities.{capability}")));
+    if capability == "flow" {
+        assert!(!result.stderr.contains("flow_routing"), "{}", result.stderr);
+    }
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_node_without_flow_capability_is_rejected_before_a_flow_request() {
+    expect_unsupported(&["ls"], "flow").await;
+    expect_unsupported(&["draft", "Review"], "flow").await;
+    expect_unsupported(&["check", "ls"], "flow").await;
+}
+
+#[tokio::test]
+async fn routing_requires_its_own_capability() {
+    for args in [
+        &["draft", "Review"][..],
+        &["check", "ls"],
+        &["check", "rm", "demo", "test"],
+        &["check", "set", "demo", "test", "--", "git", "status"],
+    ] {
+        expect_unsupported(args, "flow_routing").await;
+    }
 }
 
 async fn git(repo: &Path, args: &[&str]) {
@@ -349,5 +393,200 @@ async fn builtin_runs_reach_review_and_can_approve_a_draft_or_file_or_stop() {
             assert!(again.stderr.contains("not_waiting"), "{}", again.stderr);
         }
     }
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn checks_set_filter_list_and_remove_locally() {
+    let node = TestDaemon::start_with(&[], true).await;
+    setup_project(&node).await;
+    let check = ok(cli(
+        &node,
+        &[
+            "flow",
+            "check",
+            "set",
+            "demo",
+            "lint",
+            "--time-limit",
+            "1.5m",
+            "--json",
+            "--",
+            "tool",
+            "--json",
+            "two words",
+        ],
+    )
+    .await)
+    .json();
+    assert_eq!(check["timeout_ms"], 90_000);
+    assert_eq!(check["command"], json!(["tool", "--json", "two words"]));
+    let listed =
+        ok(anycon(&node.paths.home, &["flow", "check", "ls", "--project", "demo", "--json"], None, AGENT).await).json();
+    assert_eq!(listed, json!({"checks":[check]}));
+    let other = ok(cli(&node, &["flow", "check", "ls", "--project", "another", "--json"]).await).json();
+    assert_eq!(other["checks"], json!([]));
+    let shown = ok(cli(&node, &["flow", "check", "ls"]).await);
+    for part in ["TIME LIMIT", "demo", "lint", "90s", "tool --json 'two words'"] {
+        assert!(shown.stdout.contains(part), "{}", shown.stdout);
+    }
+    assert_eq!(ok(cli(&node, &["flow", "check", "rm", "demo", "lint", "--json"]).await).json(), json!({}));
+    assert_eq!(ok(cli(&node, &["flow", "check", "ls", "--json"]).await).json(), json!({"checks":[]}));
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn answer_questions_and_follow_a_choice_through_a_check() {
+    let node = TestDaemon::start_with(&[], true).await;
+    setup_project(&node).await;
+    ok(cli(&node, &["flow", "check", "set", "demo", "version", "--", "git", "--version"]).await);
+    let mut flow = definition();
+    flow["body"] = json!([
+        {"kind":"gate","id":"ask","form":"question","note":"Run tests?",
+         "options":[{"value":"yes","label":"Run them"},{"value":"no","label":"Skip"}]},
+        {"kind":"choice","id":"route","branches":[
+            {"when":{"all":[{"ref":{"step":"ask","field":"choice"},"op":"eq","value":"yes"}]},
+             "body":[{"kind":"check","id":"test","name":"version"},
+                     {"kind":"gate","id":"why","form":"question","note":"What changed?"}]}
+        ]}
+    ]);
+    let path = write_json(node.dir.path(), "flow.json", &flow);
+    let saved = ok(cli(&node, &["flow", "save", &path, "--json"]).await).json();
+    let todo = add_todo(&node).await;
+    let started = ok(cli(
+        &node,
+        &["flow", "run", &todo, "--flow", saved["id"].as_str().unwrap(), "--allow-push", "worker", "--json"],
+    )
+    .await)
+    .json();
+    let id = started["run"]["id"].as_str().unwrap();
+    let waiting = wait_for_status(&node, id, "waiting").await;
+    assert_eq!(waiting["run"]["gate"]["node"], "ask");
+    for args in [&[][..], &["--text", "Run them"], &["--choice", "maybe"]] {
+        let mut flags = vec!["flow", "approve", id];
+        flags.extend(args);
+        let prompt = cli(&node, &flags).await;
+        assert_eq!(prompt.code, 2);
+        for part in ["Run tests?", "yes", "Run them", "no", "Skip", "--choice"] {
+            assert!(prompt.stderr.contains(part), "{}", prompt.stderr);
+        }
+    }
+    let wrong = cli(&node, &["flow", "approve", id, "--file", "missing.json"]).await;
+    assert_eq!(wrong.code, 2);
+    assert!(wrong.stderr.contains("review gate"));
+    assert_eq!(status(&node, id).await["run"]["gate"], waiting["run"]["gate"]);
+    ok(cli(&node, &["flow", "approve", id, "--choice", "yes", "--text", "Please check"]).await);
+    let next = wait_for_status(&node, id, "waiting").await;
+    assert_eq!(next["run"]["gate"]["node"], "why");
+    assert_eq!(next["execs"][0]["outputs"], json!({"choice":"yes","answer":"Please check"}));
+    let shown = ok(cli(&node, &["flow", "status", id]).await);
+    for part in [
+        "Choice: yes",
+        "Answer: Please check",
+        "ask.choice == yes",
+        "→ branch 1",
+        "check: version",
+        "passed",
+        "What changed?",
+    ] {
+        assert!(shown.stdout.contains(part), "{part} missing in {}", shown.stdout);
+    }
+    assert!(!shown.stdout.contains("[exit code 0]"));
+    let verbose = ok(cli(&node, &["flow", "status", id, "--verbose"]).await);
+    assert!(verbose.stdout.contains("[exit code 0]"), "{}", verbose.stdout);
+    let prompt = cli(&node, &["flow", "approve", id]).await;
+    assert_eq!(prompt.code, 2);
+    assert!(prompt.stderr.contains("What changed?") && prompt.stderr.contains("--text"));
+    ok(cli(&node, &["flow", "approve", id, "--text", "No changes"]).await);
+    let done = wait_for_status(&node, id, "done").await;
+    assert_eq!(done["execs"][3]["outputs"], json!({"answer":"No changes"}));
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn draft_refusals_are_invalid_and_budget_includes_usage() {
+    let node = TestDaemon::start_with(&[("judge.daily_calls", "1")], true).await;
+    let args = &["flow", "draft", "Review", "--json"];
+    let missing = cli(&node, args).await;
+    assert_eq!(missing.code, 2);
+    assert!(missing.stderr.contains("not_configured"), "{}", missing.stderr);
+
+    anycon_daemon::config::set_value(
+        &node.paths,
+        "judge.backends.local",
+        "{kind='api',format='openai',model='fake',base_url='http://localhost:1',timeout='10s'}",
+    )
+    .unwrap();
+    anycon_daemon::config::set_value(&node.paths, "judge.flow", "local").unwrap();
+    node.ctx.config.reload().unwrap();
+    node.ctx.judge.clock().set(anycon_daemon::util::now_ms());
+    let fake = FakeJudgeBackend::new([Err(CallError::Http(502))]);
+    node.ctx.judge.set_backend_factory(Arc::new(move |_| fake.clone()));
+    let other = node.ctx.judge.begin(Position::Flow).await.unwrap();
+    let busy = cli(&node, args).await;
+    assert_eq!(busy.code, 2);
+    assert!(busy.stderr.contains("busy"), "{}", busy.stderr);
+    drop(other);
+    let failed = cli(&node, args).await;
+    assert_eq!(failed.code, 1);
+    assert!(
+        failed.stderr.contains("http") && failed.stderr.contains("502") && failed.stderr.contains("may have counted")
+    );
+    let budget = cli(&node, args).await;
+    assert_eq!(budget.code, 2);
+    assert!(budget.stderr.contains("budget") && budget.stderr.contains("1 / 1 calls used today"), "{}", budget.stderr);
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn draft_prints_json_and_issues_without_saving() {
+    let node = TestDaemon::start_with(
+        &[
+            (
+                "judge.backends.local",
+                "{kind='api',format='openai',model='fake',base_url='http://localhost:1',timeout='10s'}",
+            ),
+            ("judge.flow", "local"),
+        ],
+        true,
+    )
+    .await;
+    setup_project(&node).await;
+    let mut valid = definition();
+    valid["body"][0]["note"] = json!("Test \u{7f}\u{9b}\u{202e}\u{2067}\u{200e}\u{61c}");
+    let mut invalid = definition();
+    invalid["body"] = json!([]);
+    let fake = FakeJudgeBackend::new(
+        [valid.clone(), invalid.clone(), invalid].map(|v| Ok(JudgeReply { text: v.to_string(), ..Default::default() })),
+    );
+    node.ctx.judge.set_backend_factory(Arc::new(move |_| fake.clone()));
+    let pretty = ok(cli(&node, &["flow", "draft", "Ask first", "--project", "demo"]).await);
+    assert!(pretty.stdout.lines().count() > 1);
+    let drafted: Value = serde_json::from_str(&pretty.stdout).unwrap();
+    assert_eq!(drafted["body"], valid["body"]);
+    assert!(drafted.get("id").is_none());
+    let bad = cli(&node, &["flow", "draft", "An empty flow", "--json"]).await;
+    assert_eq!(bad.code, 2, "{}", bad.stderr);
+    assert!(bad.stderr.contains("error: empty"), "{}", bad.stderr);
+    assert_eq!(bad.json()["flow"]["body"], json!([]));
+    assert_eq!(bad.json()["errors"][0]["code"], "empty");
+    // 假后端用完预置回答后返回 internal。
+    let failed = cli(&node, &["flow", "draft", "One more", "--json"]).await;
+    assert_eq!(failed.code, 1, "{}", failed.stderr);
+    assert_eq!(failed.json()["error"]["code"], "internal");
+    assert!(failed.stderr.contains("internal"));
+    let listed = ok(cli(&node, &["flow", "ls", "--json"]).await).json();
+    assert_eq!(listed["flows"].as_array().unwrap().len(), 1);
+    let path = node.dir.path().join("draft.json");
+    let file = path.to_str().unwrap();
+    std::fs::write(&path, &pretty.stdout).unwrap();
+    let saved = ok(cli(&node, &["flow", "save", file, "--json"]).await).json();
+    assert_eq!(saved["body"], valid["body"]);
+    let exported = ok(cli(&node, &["flow", "export", saved["id"].as_str().unwrap()]).await);
+    for output in [&pretty.stdout, &exported.stdout] {
+        assert!(output.contains(r"\u007f\u009b\u202e\u2067\u200e\u061c"));
+    }
+    std::fs::write(&path, exported.stdout).unwrap();
+    ok(cli(&node, &["flow", "validate", file]).await);
     node.shutdown().await;
 }

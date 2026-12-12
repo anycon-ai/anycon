@@ -2,12 +2,16 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
+use anycon_daemon::local_methods;
 use anycon_protocol::*;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
-use crate::cli::{FlowCmd, FlowConfigArgs, FlowLimitArgs, FlowResumeArgs, FlowRunArgs};
+use crate::cli::{
+    FlowApproveOptions, FlowCheckCmd, FlowCmd, FlowConfigArgs, FlowLimitArgs, FlowResumeArgs, FlowRunArgs,
+};
 use crate::commands::{refuse_inside_agent_session, App};
 use crate::conn::Conn;
 use crate::error::{CliError, Result, EXIT_ERROR, EXIT_USAGE};
@@ -33,8 +37,12 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
         | FlowCmd::Show { .. }
         | FlowCmd::Export { .. }
         | FlowCmd::Validate { .. }
+        | FlowCmd::Check(FlowCheckCmd::Ls { .. })
         | FlowCmd::Runs { .. }
         | FlowCmd::Status { .. } => None,
+        FlowCmd::Draft { .. } => Some("flow draft"),
+        FlowCmd::Check(FlowCheckCmd::Set { .. }) => Some("flow check set"),
+        FlowCmd::Check(FlowCheckCmd::Rm { .. }) => Some("flow check rm"),
         FlowCmd::Save { .. } => Some("flow save"),
         FlowCmd::Rm { .. } => Some("flow rm"),
         FlowCmd::Run(_) => Some("flow run"),
@@ -49,7 +57,16 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
         refuse_inside_agent_session(command)?;
     }
 
-    let conn = app.conn().await?;
+    let conn = if matches!(cmd, FlowCmd::Check(FlowCheckCmd::Set { .. } | FlowCheckCmd::Rm { .. })) {
+        if app.hub.is_some() || app.node.is_some() {
+            return Err(CliError::usage(
+                "flow check set and rm must be run on the node's machine without --hub or --node",
+            ));
+        }
+        app.local_conn().await?
+    } else {
+        app.conn().await?
+    };
     let info: NodeInfo = conn.call(methods::NODE_INFO, Empty {}).await?;
     if !info.capabilities.flow {
         return Err(CliError::new(
@@ -57,6 +74,9 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
             "unsupported",
             "this node does not advertise flow support (capabilities.flow)",
         ));
+    }
+    if matches!(cmd, FlowCmd::Draft { .. } | FlowCmd::Check(_)) && !info.capabilities.flow_routing {
+        return Err(CliError::new(EXIT_ERROR, "unsupported", "this node does not advertise capabilities.flow_routing"));
     }
 
     match cmd {
@@ -66,11 +86,7 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
         }
         FlowCmd::Export { id } => {
             let value = conn.call_raw(methods::FLOW_GET, FlowIdParams { id }).await?;
-            if app.json() {
-                app.out.json_line(&value);
-            } else {
-                println!("{}", serde_json::to_string_pretty(&value)?);
-            }
+            print_definition(&value, app.json(), std::io::stdout().lock())?;
         }
         FlowCmd::Validate { file } => {
             let value = conn.call_raw(methods::FLOW_VALIDATE, json!({ "flow": read_definition(&file)? })).await?;
@@ -79,6 +95,31 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
             if !result.errors.is_empty() {
                 return Ok(EXIT_USAGE);
             }
+        }
+        FlowCmd::Draft { description, project } => {
+            let params = FlowDraftParams { description, project };
+            let value = conn.call_timeout(methods::FLOW_DRAFT, params, draft_timeout(conn.timeout())).await?;
+            return print_draft(&value, app.json(), std::io::stdout().lock(), std::io::stderr().lock());
+        }
+        FlowCmd::Check(FlowCheckCmd::Ls { project }) => {
+            display(app, &conn, methods::FLOW_CHECKS, FlowChecksParams { project }, |result: &FlowChecksResult| {
+                render::flow_checks(&result.checks)
+            })
+            .await?;
+        }
+        FlowCmd::Check(FlowCheckCmd::Set { project, name, timeout_ms, command }) => {
+            let params = json!({ "project": project, "name": name, "timeout_ms": timeout_ms, "command": command });
+            display(app, &conn, local_methods::FLOW_CHECK_SET, params, |check: &FlowCheck| {
+                render::flow_checks(std::slice::from_ref(check))
+            })
+            .await?;
+        }
+        FlowCmd::Check(FlowCheckCmd::Rm { project, name }) => {
+            let params = json!({ "project": project, "name": name });
+            display(app, &conn, local_methods::FLOW_CHECK_DELETE, params, |_: &Empty| {
+                format!("Removed check {} from {}\n", visible(&name), visible(&project))
+            })
+            .await?;
         }
         FlowCmd::Save { file } => {
             let mut flow = read_definition(&file)?;
@@ -114,13 +155,13 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
             let params = FlowRunsParams { todo_id, ..Default::default() };
             display(app, &conn, methods::FLOW_RUNS, params, render::flow_runs).await?;
         }
-        FlowCmd::Status { run } => {
+        FlowCmd::Status { run, verbose } => {
             let value = run_status(&conn, run).await?;
             if app.json() {
                 app.out.json_line(&value);
             } else {
                 let result = decode(methods::FLOW_RUN_GET, value)?;
-                print!("{}", render::flow_status(&result));
+                print!("{}", render::flow_status(&result, verbose));
             }
         }
         FlowCmd::Pause { run } => {
@@ -132,10 +173,8 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
         FlowCmd::Resume(args) => {
             display(app, &conn, methods::FLOW_RUN_RESUME, resume_params(args), render::flow_run).await?;
         }
-        FlowCmd::Approve { run, file } => {
-            gate_answer(app, &conn, run, FlowGateDecision::Approve, file.as_deref()).await?
-        }
-        FlowCmd::Stop { run } => gate_answer(app, &conn, run, FlowGateDecision::Stop, None).await?,
+        FlowCmd::Approve { run, options } => gate_answer(app, &conn, run, Some(options)).await?,
+        FlowCmd::Stop { run } => gate_answer(app, &conn, run, None).await?,
         FlowCmd::Config(args) => {
             let params = args.params();
             if params == FlowConfigSetParams::default() {
@@ -146,6 +185,61 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
         }
     }
     Ok(0)
+}
+
+fn draft_timeout(timeout: Duration) -> Duration {
+    timeout.max(Duration::from_secs(16 * 60))
+}
+
+fn print_definition(value: &Value, json: bool, mut stdout: impl std::io::Write) -> Result<()> {
+    if json {
+        let _ = writeln!(stdout, "{value}");
+        let _ = stdout.flush();
+        return Ok(());
+    }
+    let pretty = serde_json::to_string_pretty(value)?;
+    match write_pretty_definition(&pretty, stdout) {
+        Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
+// serde_json 已转义字符串里的 C0。补上终端控制字符和双向控制符，保留 JSON 语法和原值（cli.md § 3.11）。
+fn write_pretty_definition(pretty: &str, mut stdout: impl std::io::Write) -> std::io::Result<()> {
+    let mut start = 0;
+    for (index, c) in pretty.char_indices() {
+        if matches!(c, '\x7f'..='\u{9f}' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            write!(stdout, "{}\\u{:04x}", &pretty[start..index], c as u32)?;
+            start = index + c.len_utf8();
+        }
+    }
+    writeln!(stdout, "{}", &pretty[start..])
+}
+
+fn print_draft(
+    value: &Value,
+    json: bool,
+    mut stdout: impl std::io::Write,
+    mut stderr: impl std::io::Write,
+) -> Result<u8> {
+    let result: FlowDraftResult = decode(methods::FLOW_DRAFT, value.clone())?;
+    if json || result.flow.is_some() {
+        // 保留线路上没有 id 的定义，方便直接交给 flow save（daemon.md § 30.19）。
+        print_definition(if json { value } else { &value["flow"] }, json, &mut stdout)?;
+    }
+    write!(stderr, "{}", render::flow_issues("error", &result.errors))?;
+    write!(stderr, "{}", render::flow_issues("warning", &result.warnings))?;
+    if result.flow.is_none() {
+        let code = value["error"]["code"].as_str().unwrap_or("error");
+        let status = result.error.and_then(|err| err.status).map(|s| format!(" (status {s})")).unwrap_or_default();
+        return Err(CliError::new(
+            EXIT_ERROR,
+            visible(code),
+            format!("the judge did not return a flow{status}. The call may have counted toward the daily limit."),
+        ));
+    }
+    Ok(if result.errors.is_empty() { 0 } else { EXIT_USAGE })
 }
 
 fn decode<T: DeserializeOwned>(method: &str, value: Value) -> Result<T> {
@@ -265,48 +359,92 @@ async fn run_status(conn: &Conn, id: String) -> Result<Value> {
     Ok(result)
 }
 
-async fn gate_answer(
-    app: &App,
-    conn: &Conn,
-    id: String,
-    decision: FlowGateDecision,
-    file: Option<&Path>,
-) -> Result<()> {
+// 问题和选项只在运行快照里，等待的 gate 也可能在分支或循环里（daemon.md § 30.9）。
+fn question<'a>(body: &'a [FlowNode], target: &str) -> Option<(&'a str, &'a [FlowOption])> {
+    body.iter().find_map(|node| match node {
+        FlowNode::Gate { id, form: FlowGateForm::Question, note: Some(note), options, .. } if id == target => {
+            Some((note.as_str(), options.as_slice()))
+        }
+        FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => question(body, target),
+        FlowNode::Choice { branches, otherwise, .. } => {
+            branches.iter().find_map(|branch| question(&branch.body, target)).or_else(|| question(otherwise, target))
+        }
+        _ => None,
+    })
+}
+
+fn validate_approval(gate: &FlowGateWait, body: &[FlowNode], args: &FlowApproveOptions) -> Result<()> {
+    if gate.form == FlowGateForm::Unknown {
+        return Err(CliError::new(EXIT_ERROR, "unsupported", "this version of anycon cannot approve this gate form"));
+    }
+    if gate.form != FlowGateForm::Review && args.file.is_some() {
+        return Err(CliError::usage("--file can only be used to approve a review gate"));
+    }
+    if gate.form != FlowGateForm::Question {
+        if args.choice.is_some() || args.text.is_some() {
+            return Err(CliError::usage("--choice and --text can only be used to answer a question gate"));
+        }
+        return Ok(());
+    }
+    let (note, options) = question(body, &gate.node)
+        .ok_or_else(|| CliError::general("the node did not return the waiting question in the run snapshot"))?;
+    let hint = if options.is_empty() {
+        if args.choice.is_some() {
+            return Err(CliError::usage("this question has no choices. Use --text to answer it"));
+        }
+        if args.text.as_ref().is_some_and(|text| !text.trim().is_empty()) {
+            return Ok(());
+        }
+        "answer with --text <answer>"
+    } else {
+        if let Some(choice) = &args.choice {
+            if options.iter().any(|option| &option.value == choice) {
+                return Ok(());
+            }
+        }
+        "select a listed value with --choice <value> and optionally add --text <answer>"
+    };
+    Err(CliError::usage(format!("{hint}\n{}", render::flow_question(note, options, "").trim_end())))
+}
+
+async fn gate_answer(app: &App, conn: &Conn, id: String, approval: Option<FlowApproveOptions>) -> Result<()> {
     let detail: FlowRunGetResult =
         conn.call(methods::FLOW_RUN_GET, FlowRunGetParams { id: id.clone(), after_seq: None }).await?;
     let not_waiting = || CliError::usage("the flow run is not waiting on that gate (not_waiting)");
     let gate = detail.run.gate.filter(|_| detail.run.status == FlowRunStatus::Waiting).ok_or_else(not_waiting)?;
-    let approved = match (decision, gate.form, file) {
-        (FlowGateDecision::Stop, _, _) | (FlowGateDecision::Approve, FlowGateForm::Confirm, None) => None,
-        (FlowGateDecision::Approve, FlowGateForm::Confirm, Some(_)) => {
-            return Err(CliError::usage("--file can only be used to approve a review gate"));
-        }
-        (FlowGateDecision::Approve, FlowGateForm::Review, Some(file)) => Some(read_json(file)?),
-        (FlowGateDecision::Approve, FlowGateForm::Review, None) => {
+    let mut params = FlowGateAnswerParams {
+        run_id: id,
+        seq: gate.seq,
+        decision: FlowGateDecision::Stop,
+        approved: None,
+        choice: None,
+        answer: None,
+    };
+    if let Some(args) = approval {
+        validate_approval(&gate, &detail.flow.body, &args)?;
+        params.decision = FlowGateDecision::Approve;
+        params.choice = args.choice;
+        params.answer = args.text;
+        if let Some(file) = args.file {
+            params.approved = Some(read_json(&file)?);
+        } else if gate.form == FlowGateForm::Review {
             let exec = if let Some(exec) = detail.execs.into_iter().find(|exec| exec.seq == gate.seq) {
                 exec
             } else {
-                let params = FlowRunGetParams { id: id.clone(), after_seq: Some(gate.seq.saturating_sub(1)) };
-                let page: FlowRunGetResult = conn.call(methods::FLOW_RUN_GET, params).await?;
+                let page_params =
+                    FlowRunGetParams { id: params.run_id.clone(), after_seq: Some(gate.seq.saturating_sub(1)) };
+                let page: FlowRunGetResult = conn.call(methods::FLOW_RUN_GET, page_params).await?;
                 page.execs.into_iter().find(|exec| exec.seq == gate.seq).ok_or_else(not_waiting)?
             };
             if exec.status != FlowExecStatus::Waiting {
                 return Err(not_waiting());
             }
-            Some(
+            params.approved = Some(
                 exec.draft
                     .ok_or_else(|| CliError::general("the node did not return the waiting review gate's draft"))?,
-            )
+            );
         }
-        (FlowGateDecision::Approve, FlowGateForm::Unknown, _) => {
-            return Err(CliError::new(
-                EXIT_ERROR,
-                "unsupported",
-                "this version of anycon cannot approve this gate form",
-            ));
-        }
-    };
-    let params = FlowGateAnswerParams { run_id: id, seq: gate.seq, decision, approved };
+    }
     display(app, conn, methods::FLOW_GATE_ANSWER, params, render::flow_run).await
 }
 
@@ -315,6 +453,151 @@ mod tests {
     use super::*;
     use crate::cli::{Cli, Command};
     use clap::Parser;
+
+    #[test]
+    fn draft_waits_at_least_sixteen_minutes_and_respects_longer_rpc_timeouts() {
+        for (seconds, expected) in [(30, 960), (960, 960), (1800, 1800)] {
+            assert_eq!(draft_timeout(Duration::from_secs(seconds)), Duration::from_secs(expected));
+        }
+    }
+
+    #[test]
+    fn flow_export_ignores_closed_pipes_and_only_reports_other_write_errors_in_pretty_mode() {
+        use std::io::{self, ErrorKind};
+
+        struct FailingWriter(ErrorKind);
+        impl io::Write for FailingWriter {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(self.0.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(self.0.into())
+            }
+        }
+
+        for flow in [json!({"name":"plain"}), json!({"name":"\u{202e}"})] {
+            for json in [true, false] {
+                print_definition(&flow, json, FailingWriter(ErrorKind::BrokenPipe)).unwrap();
+                assert_eq!(print_definition(&flow, json, FailingWriter(ErrorKind::Other)).is_ok(), json);
+            }
+        }
+    }
+
+    #[test]
+    fn draft_and_export_escape_terminal_controls_only_in_pretty_json() {
+        let controls: String = ('\x7f'..='\u{9f}')
+            .chain('\u{202a}'..='\u{202e}')
+            .chain('\u{2066}'..='\u{2069}')
+            .chain(['\u{200e}', '\u{200f}', '\u{61c}'])
+            .collect();
+        let flow = json!({
+            "name":"Test", "format":1, "roles":{"worker":{}},
+            "body":[{"kind":"gate","id":"ask","form":"question","note":format!("问题\\{controls}\n\\u007f?")}]
+        });
+        let draft = json!({"flow":flow, "errors":[], "warnings":[]});
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flow.json");
+        for json in [false, true] {
+            let (mut exported, mut drafted) = (Vec::new(), Vec::new());
+            print_definition(&flow, json, &mut exported).unwrap();
+            assert_eq!(print_draft(&draft, json, &mut drafted, Vec::new()).unwrap(), 0);
+            if json {
+                assert_eq!(exported, format!("{flow}\n").as_bytes());
+                assert_eq!(drafted, format!("{draft}\n").as_bytes());
+                continue;
+            }
+            assert_eq!(drafted, exported);
+            let pretty = String::from_utf8(drafted).unwrap();
+            for c in controls.chars() {
+                assert!(!pretty.contains(c));
+                assert!(pretty.contains(&format!("\\u{:04x}", c as u32)));
+            }
+            std::fs::write(&path, pretty).unwrap();
+            assert_eq!(Value::Object(read_definition(&path).unwrap()), flow);
+        }
+    }
+
+    #[test]
+    fn draft_keeps_the_wire_json_separate_from_issues_even_on_failure() {
+        let mut value = json!({
+            "flow":{"name":"Test","format":1,"roles":{"worker":{}},"body":[{"kind":"future"}]},
+            "warnings":[{"code":"ungated_map","node":"each"}],
+            "errors":[{"code":"unsupported","node":"step"}],
+        });
+        for json in [false, true] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            assert_eq!(print_draft(&value, json, &mut out, &mut err).unwrap(), 2);
+            let expected = if json { &value } else { &value["flow"] };
+            assert_eq!(&serde_json::from_slice::<Value>(&out).unwrap(), expected);
+            assert_eq!(String::from_utf8(out).unwrap().lines().count() == 1, json);
+            assert_eq!(String::from_utf8(err).unwrap(), "error: unsupported (step)\nwarning: ungated_map (each)\n");
+        }
+        value["errors"] = json!([]);
+        assert_eq!(print_draft(&value, false, Vec::new(), Vec::new()).unwrap(), 0);
+        let failed = json!({"error":{"code":"bad_output"},"warnings":[],"errors":[]});
+        for json in [false, true] {
+            let mut out = Vec::new();
+            let err = print_draft(&failed, json, &mut out, Vec::new()).unwrap_err();
+            assert_eq!((err.exit, err.code.as_str()), (1, "bad_output"));
+            assert!(err.message.contains("may have counted"));
+            if json {
+                assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), failed);
+            } else {
+                assert!(out.is_empty());
+            }
+        }
+        let http = json!({"error":{"code":"http","status":502},"warnings":[],"errors":[]});
+        let err = print_draft(&http, false, Vec::new(), Vec::new()).unwrap_err();
+        assert_eq!((err.exit, err.code.as_str()), (1, "http"));
+        assert!(err.message.contains("502") && err.message.contains("may have counted"));
+    }
+
+    #[test]
+    fn approval_checks_the_waiting_gate_in_the_snapshot_before_answering() {
+        let body: Vec<FlowNode> = serde_json::from_value(json!([
+            {"kind":"choice", "id":"route", "branches":[{"when":{"all":[]}, "body":[
+                {"kind":"gate","id":"pick","form":"question","note":"Which?\r\n\u{1b}[2JPick one","options":[
+                    {"value":"a","label":"First"},{"value":"b"}]}
+            ]}], "otherwise":[{"kind":"gate","id":"ask","form":"question","note":"Why?"}]},
+            {"kind":"gate","id":"deploy","form":"question","note":"Pick one:\nmerge — Merge to main now",
+             "options":[{"value":"wait","label":"Wait"}]}
+        ]))
+        .unwrap();
+        let validate = |node: &str, form, flags: &[&str]| {
+            let mut args = vec!["anycon", "flow", "approve", "run"];
+            args.extend(flags);
+            let Command::Flow(FlowCmd::Approve { options, .. }) = Cli::try_parse_from(args).unwrap().command else {
+                panic!("expected approve")
+            };
+            validate_approval(&FlowGateWait { node: node.into(), form, seq: 1 }, &body, &options)
+        };
+        use FlowGateForm::*;
+        let err = validate("other", Unknown, &[]).unwrap_err();
+        assert_eq!((err.exit, err.code.as_str()), (1, "unsupported"));
+        let prompt = validate("deploy", Question, &[]).unwrap_err().message;
+        assert!(prompt.contains("Pick one:\n    | merge — Merge to main now\n  wait — Wait"), "{prompt}");
+        assert!(!prompt.contains("\n  merge —"), "{prompt}");
+        for flags in [&[][..], &["--text", "First"], &["--choice", "First"]] {
+            let err = validate("pick", Question, flags).unwrap_err();
+            assert_eq!(err.exit, 2);
+            assert!(err.message.contains("Which?\n    | \\x1b[2JPick one"));
+            assert!(err.message.contains("a — First") && err.message.contains("  b"));
+        }
+        validate("pick", Question, &["--choice", "a"]).unwrap();
+        validate("pick", Question, &["--choice", "b", "--text", "yes"]).unwrap();
+        assert!(validate("ask", Question, &[]).unwrap_err().message.contains("Why?"));
+        assert!(validate("ask", Question, &["--choice", "a"]).is_err());
+        validate("ask", Question, &["--text", "yes"]).unwrap();
+        for form in [Confirm, Review] {
+            validate("other", form, &[]).unwrap();
+            for flag in ["--choice", "--text"] {
+                assert_eq!(validate("other", form, &[flag, "answer"]).unwrap_err().exit, 2);
+            }
+        }
+        for form in [Confirm, Question] {
+            assert_eq!(validate("pick", form, &["--file", "path"]).unwrap_err().exit, 2);
+        }
+    }
 
     #[test]
     fn start_combines_role_overrides_and_only_allows_push_for_named_roles() {

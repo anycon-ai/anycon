@@ -37,6 +37,8 @@ type RpcResult<T> = Result<T, RpcError>;
 
 /// 仅本机 socket 可用的管理方法（不属于客户端协议）。
 pub mod local_methods {
+    pub const FLOW_CHECK_SET: &str = "local.flow_check_set";
+    pub const FLOW_CHECK_DELETE: &str = "local.flow_check_delete";
     pub const STATUS: &str = "local.status";
     pub const RENAME_DEVICE: &str = "local.rename_device";
     pub const CONFIG_RELOAD: &str = "local.config_reload";
@@ -939,6 +941,19 @@ impl Rpc {
             }
 
             // ---------------- 流程（daemon.md § 30）：流程的 name、title、prompt 等是用户内容，不进日志和审计 ----------------
+            methods::FLOW_CHECKS => ok(crate::flows::checks::list(c, flow_params(p)?).await?),
+            methods::FLOW_DRAFT => {
+                crate::flows::control::human(caller)?;
+                if !p["description"].is_string() {
+                    return Err(crate::flows::rpc::invalid("description", "format", "invalid params"));
+                }
+                let mut result = ok(Box::pin(crate::flows::draft::draft(c, caller, flow_params(p)?)).await?)?;
+                // Flow.id 在反序列化时缺省为空串，只有起草的响应在线路上不带这个字段。
+                if let Some(flow) = result.get_mut("flow").and_then(Value::as_object_mut) {
+                    flow.remove("id");
+                }
+                Ok(result)
+            }
             methods::FLOW_LIST => ok(crate::flows::rpc::list(c).await?),
             methods::FLOW_GET => {
                 let p: anycon_protocol::FlowIdParams = flow_params(p)?;
@@ -979,6 +994,22 @@ impl Rpc {
                 ok(crate::flows::control::run_resume(c, caller, p).await?)
             }
             methods::FLOW_GATE_ANSWER => {
+                crate::flows::control::human(caller)?;
+                // 停止不读取任何回答，连字段类型也忽略；放行的类型错误只指出字段，不回显值（§ 30.9）。
+                let mut p = p;
+                let stop = p["decision"] == "stop";
+                if let Some(obj) = p.as_object_mut() {
+                    for field in ["approved", "choice", "answer"] {
+                        if stop {
+                            obj.remove(field);
+                        } else if let Some(v) = obj.get(field) {
+                            let valid = if field == "approved" { v.is_array() } else { v.is_string() };
+                            if !v.is_null() && !valid {
+                                return Err(crate::flows::rpc::invalid(field, "shape", "invalid gate answer"));
+                            }
+                        }
+                    }
+                }
                 let p: anycon_protocol::FlowGateAnswerParams = flow_params(p)?;
                 ok(crate::flows::control::gate_answer(c, caller, p).await?)
             }
@@ -1087,6 +1118,10 @@ impl Rpc {
     async fn local_method(&self, client: &Arc<ClientHandle>, method: &str, p: Value) -> RpcResult<Value> {
         let c = &self.ctx;
         match method {
+            local_methods::FLOW_CHECK_SET | local_methods::FLOW_CHECK_DELETE => {
+                Box::pin(crate::flows::checks::edit(c, &client.caller(), p, method == local_methods::FLOW_CHECK_DELETE))
+                    .await
+            }
             local_methods::STATUS => {
                 let hub = c.hub_state.get();
                 Ok(json!({
@@ -1203,6 +1238,7 @@ impl Rpc {
                 preview_dir: c.preview.enabled(),
                 todo: true,
                 flow: true,
+                flow_routing: true,
                 session_fork: true,
                 session_fork_at_turn: true,
                 session_rewind: true,

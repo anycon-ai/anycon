@@ -1,4 +1,5 @@
-import { Bot } from 'lucide-react'
+import { useLibraryNodes } from '@/features/flows/library/store'
+import { Bot, Workflow } from 'lucide-react'
 import { Fragment, useMemo, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -111,7 +112,7 @@ function SidebarPinIcon({ pinned }: { pinned: boolean }) {
  * 新建项目的默认节点用它；左栏显示哪些节点由下拉里的勾选决定。
  * `pin`：宽屏左栏才传，Logo 旁边多一个钉住 / 取消钉住按钮。
  * 自上而下：Logo、节点过滤（空间切换）和搜索、导航（「待处理」「清单」，它们只算勾选的节点，所以放在过滤器下面）、会话树、
- * Twin 入口（Twin 和规则两页的入口，带 Twin 的状态）、账号菜单。手机上同一个左栏放在抽屉里（`onNavigate` 关抽屉）。
+ * Twin 入口（Twin、规则和流程的入口，带 Twin 的状态）、账号菜单。手机上同一个左栏放在抽屉里（`onNavigate` 关抽屉）。
  */
 export function Sidebar({ nodeId, onNavigate, onSearch, pin }: { nodeId: string | undefined; onNavigate?: () => void; onSearch?: () => void; pin?: { pinned: boolean; onToggle: () => void } }) {
   return (
@@ -199,25 +200,26 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 /**
- * 左栏底部的 Twin 入口：Twin 和规则是同一页上的两个标签（`TwinRulesTabs`），不各占一行导航。
+ * 左栏底部的 Twin 入口：Twin、规则和流程用同一排标签（`TwinRulesTabs`），不各占一行导航。
  * 有节点支持 Twin 时点了去 Twin 页，第二行是勾选节点合起来的状态（处理中、等你、是否暂停）；只支持规则时这一行就是「规则」。
- * 两样都没有节点支持时不显示。在 Twin 页或规则页上时标 `aria-current`。
+ * 没有节点支持时不显示。在这几页上标 `aria-current`。
  */
 function TwinEntry({ onNavigate }: { onNavigate?: () => void }) {
   const { t } = useTranslation()
   const twin = useTwinAvailable()
   const rules = useRulesAvailable()
+  const flows = useLibraryNodes().length > 0
   const summary = useTwinSummary()
   const path = useRouterState({ select: (s) => s.location.pathname })
-  if (!twin && !rules) return null
-  const current = path === '/rules' || path === '/twin' || path.startsWith('/twin/')
-  const Icon = twin ? Bot : ScrollText
+  if (!twin && !rules && !flows) return null
+  const current = path === '/flows' || path.startsWith('/flows/') || path === '/rules' || path === '/twin' || path.startsWith('/twin/')
+  const Icon = twin ? Bot : rules ? ScrollText : Workflow
   return (
     <div className="border-t border-border px-2 py-2" data-testid="sidebar-twin-bar">
-      <Link to={twin ? '/twin' : '/rules'} onClick={onNavigate} aria-current={current ? 'page' : undefined} data-testid="sidebar-twin" className={cn(row, current && here)}>
+      <Link to={twin ? '/twin' : rules ? '/rules' : '/flows'} onClick={onNavigate} aria-current={current ? 'page' : undefined} data-testid="sidebar-twin" className={cn(row, current && here)}>
         <Icon className="size-4 shrink-0 text-fg-muted" aria-hidden />
         <span className="min-w-0 flex-1">
-          <span className="block truncate">{twin ? t('twin.title') : t('rules.title')}</span>
+          <span className="block truncate">{twin ? t('twin.title') : rules ? t('rules.title') : t('flows.title')}</span>
           {twin && summary ? (
             <span className="block truncate text-xs font-normal text-fg-muted" data-testid="sidebar-twin-summary">
               {summary.text}

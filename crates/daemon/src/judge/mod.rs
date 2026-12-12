@@ -11,6 +11,30 @@ pub mod service;
 use std::collections::HashMap;
 use std::time::Duration;
 
+/// 为每次调用选一个不会与材料碰撞的边界标记（§ 23.9、§ 30.18）。
+pub(crate) fn marker(occurs: impl Fn(&str) -> bool) -> String {
+    use rand::RngCore;
+    loop {
+        let mut random = [0u8; 24];
+        rand::thread_rng().fill_bytes(&mut random);
+        let marker = hex::encode(random);
+        if !occurs(&marker) {
+            return marker;
+        }
+    }
+}
+
+/// 允许围栏和前后说明，只取第一个符合目标结构的对象。
+pub(crate) fn first_object<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, CallError> {
+    for (i, _) in text.match_indices('{') {
+        let mut parser = serde_json::Deserializer::from_str(&text[i..]);
+        if let Ok(output) = T::deserialize(&mut parser) {
+            return Ok(output);
+        }
+    }
+    Err(CallError::BadOutput)
+}
+
 /// 一次调用的输入：一段系统提示加一段用户消息。
 #[derive(Clone)]
 pub struct JudgeRequest {

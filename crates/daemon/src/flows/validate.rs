@@ -27,13 +27,13 @@ pub const MAX_ROLE_FIELD_BYTES: usize = 200;
 pub const MAX_NODES: usize = 64;
 /// 整份定义序列化之后的上限。
 pub const MAX_FLOW_BYTES: usize = 128 * 1024;
-/// `loop` / `map` 的嵌套层数上限（顶层 body 里的算第 1 层）。
+/// `loop` / `map` / `choice` 的嵌套层数上限（顶层 body 里的算第 1 层）。
 pub const MAX_NESTING: usize = 4;
 /// `prompt` 的最大字节数。
 pub const MAX_PROMPT_BYTES: usize = 8192;
 /// `retries` 的上限。
 pub const MAX_RETRIES: u32 = 3;
-/// 一个 `agent` 步骤的 `inputs` 数量上限。
+/// 一个 `agent` 或 `judge` 步骤的 `inputs` 数量上限。
 pub const MAX_INPUTS: usize = 8;
 /// 输入 `label` 的最大码点数。
 pub const MAX_INPUT_LABEL_CHARS: usize = 60;
@@ -61,32 +61,32 @@ pub const MAX_NOTE_BYTES: usize = 1024;
 pub const MAX_LOOP_ROUNDS: u32 = 20;
 /// `map.max` 的上限。
 pub const MAX_MAP_ITEMS: u32 = 50;
-/// `loop.until` 里比较个数的范围。
+/// `loop.until` 和 `choice` 分支的 `when` 里比较个数的范围。
 pub const UNTIL_TESTS: std::ops::RangeInclusive<usize> = 1..=4;
 /// 最坏派发次数的上限。
 pub const MAX_DISPATCHES: u64 = 1000;
-/// `loop` / `map` 嵌套的硬上限：超过它就只报一个 `size`，不再往下检查，也不序列化（深层序列化会递归）。
+/// `loop` / `map` / `choice` 嵌套的硬上限：超过它就只报一个 `size`，不再往下检查，也不序列化（深层序列化会递归）。
 pub const HARD_NESTING: usize = 16;
 
 /// 校验结果。`bounds` 只在没有错误时有值。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct FlowCheck {
+pub struct Validation {
     pub errors: Vec<FlowIssue>,
     pub warnings: Vec<FlowIssue>,
     pub bounds: Option<FlowBounds>,
 }
 
 /// 校验一份流程定义。
-pub fn check(flow: &Flow) -> FlowCheck {
+pub fn check(flow: &Flow) -> Validation {
     let mut v = Validator::default();
     let stats = stats(&flow.body);
     let too_big = v.flow_level(flow, &stats);
     if too_big {
         // 超出大小上限的输入不再逐个检查，工作量因此有界。
-        return FlowCheck { errors: v.errors, warnings: v.warnings, bounds: None };
+        return Validation { errors: v.errors, warnings: v.warnings, bounds: None };
     }
     let mut entries = Vec::new();
-    collect(&flow.body, None, &[], &mut entries);
+    collect(&flow.body, &[], &[], &mut entries);
     let mut ids: HashMap<&str, usize> = HashMap::new();
     for (i, e) in entries.iter().enumerate() {
         if let Some(id) = e.node.id() {
@@ -107,13 +107,17 @@ pub fn check(flow: &Flow) -> FlowCheck {
     for i in 0..entries.len() {
         v.node(&scope, i, &mut seen);
     }
-    let mut out = FlowCheck { errors: v.errors, warnings: v.warnings, bounds: None };
+    let mut out = Validation { errors: v.errors, warnings: v.warnings, bounds: None };
     if out.errors.is_empty() {
-        let n = dispatches(&flow.body);
+        let n = worst_case(&flow.body, false);
         if n > MAX_DISPATCHES {
             out.errors.push(issue(None, FlowIssueCode::TooManyDispatches, "body"));
         } else {
-            out.bounds = Some(FlowBounds { max_dispatches: n as u32, max_parallel: 1 });
+            out.bounds = Some(FlowBounds {
+                max_dispatches: n as u32,
+                max_parallel: 1,
+                max_judge_calls: worst_case(&flow.body, true) as u32,
+            });
         }
     }
     out
@@ -123,7 +127,7 @@ pub fn check(flow: &Flow) -> FlowCheck {
 pub(crate) struct Stats {
     /// 步骤和构件合计（所有种类、所有层级）。
     pub(crate) nodes: usize,
-    /// `loop` / `map` 嵌套的最大层数。
+    /// `loop` / `map` / `choice` 嵌套的最大层数。
     pub(crate) depth: usize,
 }
 
@@ -137,6 +141,9 @@ pub(crate) fn stats(body: &[FlowNode]) -> Stats {
         for n in nodes {
             if let FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } = n {
                 stack.push((body, depth + 1));
+            } else if let FlowNode::Choice { branches, otherwise, .. } = n {
+                stack.push((otherwise, depth + 1));
+                stack.extend(branches.iter().map(|b| (b.body.as_slice(), depth + 1)));
             }
         }
     }
@@ -175,6 +182,12 @@ fn is_ident(s: &str) -> bool {
     (1..=MAX_IDENT_CHARS).contains(&n) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// 检查命令名还允许连字符（§ 30.17）。
+pub(super) fn check_name(s: &str) -> bool {
+    (1..=MAX_IDENT_CHARS).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
 /// 角色的 agent / model / thinking / mode：非空、不超长、没有换行和控制字符。
 fn role_field_ok(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= MAX_ROLE_FIELD_BYTES && !s.chars().any(is_line_break_or_control)
@@ -194,22 +207,35 @@ fn issue(node: Option<&str>, code: FlowIssueCode, field: impl Into<String>) -> F
 /// 先序展开后的一个节点。
 struct Entry<'a> {
     node: &'a FlowNode,
-    /// 直接的外层（只会是 `loop` / `map`）。
+    /// 所属的外层（只会是 `loop` / `map`）。
     parent: Option<usize>,
     /// 外层链，从外到里，不含自己。
     chain: Vec<usize>,
+    /// 分支只限制同一轮的可见性，不改变所属块。记录构件的先序编号和分支序号。
+    choices: Vec<(usize, usize)>,
 }
 
-fn collect<'a>(nodes: &'a [FlowNode], parent: Option<usize>, chain: &[usize], out: &mut Vec<Entry<'a>>) {
+fn collect<'a>(nodes: &'a [FlowNode], chain: &[usize], choices: &[(usize, usize)], out: &mut Vec<Entry<'a>>) {
     for n in nodes {
         let idx = out.len();
-        out.push(Entry { node: n, parent, chain: chain.to_vec() });
+        out.push(Entry { node: n, parent: chain.last().copied(), chain: chain.to_vec(), choices: choices.to_vec() });
         if let FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } = n {
             let mut c = chain.to_vec();
             c.push(idx);
-            collect(body, Some(idx), &c, out);
+            collect(body, &c, choices, out);
+        } else if let FlowNode::Choice { branches, otherwise, .. } = n {
+            for (i, body) in branches.iter().map(|b| &b.body).chain([otherwise]).enumerate() {
+                let mut path = choices.to_vec();
+                path.push((idx, i));
+                collect(body, chain, &path, out);
+            }
         }
     }
+}
+
+/// 同一个 choice 的不同分支不能在同一轮互相引用（§ 30.3）。路径的每一项是构件的先序编号和分支序号。
+pub(super) fn different_branches(a: &[(usize, usize)], b: &[(usize, usize)]) -> bool {
+    a.iter().any(|(id, branch)| b.iter().any(|(other, index)| id == other && branch != index))
 }
 
 struct Scope<'a> {
@@ -225,6 +251,8 @@ struct Scope<'a> {
 #[derive(Clone, Copy)]
 enum Ty<'a> {
     Enum(&'a [String]),
+    Options(&'a [FlowOption]),
+    Result,
     Number,
     Text,
     List(u32),
@@ -243,23 +271,32 @@ fn out_ty(o: &FlowOutput) -> Ty<'_> {
 }
 
 impl<'a> Scope<'a> {
-    /// 目标步骤上叫 `field` 的字段的类型：`agent` 声明的输出，或 `review` 形式 `gate` 的 `approved`。
+    /// 目标步骤的声明输出或固定输出。
     fn field_ty(&self, target: usize, field: &str) -> Option<Ty<'a>> {
         match self.entries[target].node {
             FlowNode::Agent { outputs, .. } => outputs.get(field).map(out_ty),
             FlowNode::Gate { form: FlowGateForm::Review, .. } if field == "approved" => self.gate_ty[target],
+            FlowNode::Gate { form: FlowGateForm::Question, options, .. } => match field {
+                "answer" => Some(Ty::Text),
+                "choice" if !options.is_empty() => Some(Ty::Options(options)),
+                _ => None,
+            },
+            FlowNode::Check { .. } if field == "result" => Some(Ty::Result),
+            FlowNode::Check { .. } if field == "output" => Some(Ty::Text),
+            FlowNode::Judge { values, .. } if field == "value" => Some(Ty::Enum(values)),
+            FlowNode::Judge { .. } if field == "reason" => Some(Ty::Text),
             _ => None,
         }
     }
 
-    /// 按「能引用什么」解析 `from` 处的引用；`prev_round` 为真时还允许同一个 `loop` 体内往后引用（上一轮）。
+    /// 按「能引用什么」解析 `from` 处的引用；`prev_round` 为真时还允许同一个 `loop` 体内往后或跨分支引用（上一轮）。
     fn resolve(&self, r: &FlowRef, from: usize, prev_round: bool) -> Option<(Ty<'a>, usize)> {
         let target = *self.ids.get(r.step.as_str())?;
         if target == from {
             return None;
         }
         let (t, f) = (&self.entries[target], &self.entries[from]);
-        let visible = if target < from {
+        let visible = if target < from && !different_branches(&t.choices, &f.choices) {
             f.chain.starts_with(&t.chain)
         } else {
             prev_round
@@ -372,6 +409,9 @@ impl Validator {
         let title = match node {
             FlowNode::Agent { title, .. }
             | FlowNode::Gate { title, .. }
+            | FlowNode::Check { title, .. }
+            | FlowNode::Judge { title, .. }
+            | FlowNode::Choice { title, .. }
             | FlowNode::Loop { title, .. }
             | FlowNode::Map { title, .. } => title,
             FlowNode::Unknown => &None,
@@ -379,14 +419,56 @@ impl Validator {
         if title.as_deref().is_some_and(|t| !single_line(t, MAX_NAME_CHARS)) {
             self.err(nid, FlowIssueCode::Field, "title");
         }
-        if matches!(node, FlowNode::Loop { .. } | FlowNode::Map { .. }) && entry.chain.len() + 1 > MAX_NESTING {
-            self.err(nid, FlowIssueCode::Size, "body");
+        if matches!(node, FlowNode::Loop { .. } | FlowNode::Map { .. } | FlowNode::Choice { .. })
+            && entry.chain.len() + entry.choices.len() >= MAX_NESTING
+        {
+            self.err(
+                nid,
+                FlowIssueCode::Size,
+                if matches!(node, FlowNode::Choice { .. }) { "branches" } else { "body" },
+            );
         }
         match node {
             FlowNode::Agent { role, prompt, inputs, outputs, changes, retries, .. } => {
                 self.agent(scope, idx, id, role, prompt, inputs, outputs, *changes, *retries);
             }
-            FlowNode::Gate { form, of, note, .. } => self.gate(scope, idx, id, *form, of.as_ref(), note.as_deref()),
+            FlowNode::Gate { form, of, note, options, .. } => {
+                self.gate(scope, idx, id, *form, of.as_ref(), note.as_deref());
+                self.options(nid, *form, options);
+            }
+            FlowNode::Check { name, .. } => {
+                if !check_name(name) {
+                    self.err(nid, FlowIssueCode::Field, "name");
+                }
+            }
+            FlowNode::Judge { question, values, retries, inputs, .. } => {
+                if question.trim().is_empty() || question.len() > 2048 {
+                    self.err(nid, FlowIssueCode::Field, "question");
+                }
+                if !ENUM_VALUES.contains(&values.len()) || !distinct_idents(values) {
+                    self.err(nid, FlowIssueCode::Field, "values");
+                }
+                if *retries > MAX_RETRIES {
+                    self.err(nid, FlowIssueCode::Field, "retries");
+                }
+                self.inputs(scope, idx, nid, inputs);
+            }
+            FlowNode::Choice { branches, otherwise, .. } => {
+                if !(1..=8).contains(&branches.len()) {
+                    self.err(nid, FlowIssueCode::Field, "branches");
+                }
+                if otherwise.is_empty() && branches.iter().all(|b| b.body.is_empty()) {
+                    self.err(nid, FlowIssueCode::Empty, "branches");
+                }
+                for (i, b) in branches.iter().enumerate() {
+                    if b.title.as_deref().is_some_and(|s| !single_line(s, MAX_NAME_CHARS)) {
+                        self.err(nid, FlowIssueCode::Field, format!("branches[{i}].title"));
+                    }
+                    self.condition(nid, &format!("branches[{i}].when"), &b.when, |r| {
+                        scope.resolve(r, idx, false).map(|(ty, _)| ty)
+                    });
+                }
+            }
             FlowNode::Loop { max, until, body, .. } => self.loop_node(scope, idx, id, *max, until, body),
             FlowNode::Map { over, max, body, .. } => self.map_node(scope, idx, id, over, *max, body),
             FlowNode::Unknown => {}
@@ -419,17 +501,7 @@ impl Validator {
         if changes == FlowChanges::Unknown {
             self.err(n, FlowIssueCode::Unsupported, "changes");
         }
-        if inputs.len() > MAX_INPUTS {
-            self.err(n, FlowIssueCode::Size, "inputs");
-        }
-        for (i, input) in inputs.iter().enumerate() {
-            if input.label.as_deref().is_some_and(|l| !single_line(l, MAX_INPUT_LABEL_CHARS)) {
-                self.err(n, FlowIssueCode::Field, format!("inputs[{i}].label"));
-            }
-            if scope.resolve(&input.reference, idx, true).is_none() {
-                self.err(n, FlowIssueCode::Ref, format!("inputs[{i}].ref"));
-            }
-        }
+        self.inputs(scope, idx, n, inputs);
         if outputs.len() > MAX_OUTPUTS {
             self.err(n, FlowIssueCode::Size, "outputs");
         }
@@ -478,6 +550,38 @@ impl Validator {
         }
     }
 
+    fn inputs(&mut self, scope: &Scope<'_>, idx: usize, n: Option<&str>, inputs: &[FlowInput]) {
+        if inputs.len() > MAX_INPUTS {
+            self.err(n, FlowIssueCode::Size, "inputs");
+        }
+        for (i, input) in inputs.iter().enumerate() {
+            if input.label.as_deref().is_some_and(|l| !single_line(l, MAX_INPUT_LABEL_CHARS)) {
+                self.err(n, FlowIssueCode::Field, format!("inputs[{i}].label"));
+            }
+            if scope.resolve(&input.reference, idx, true).is_none() {
+                self.err(n, FlowIssueCode::Ref, format!("inputs[{i}].ref"));
+            }
+        }
+    }
+
+    fn options(&mut self, n: Option<&str>, form: FlowGateForm, options: &[FlowOption]) {
+        if options.is_empty() {
+            return;
+        }
+        if form != FlowGateForm::Question || !ENUM_VALUES.contains(&options.len()) {
+            self.err(n, FlowIssueCode::Field, "options");
+        }
+        let mut seen = HashSet::new();
+        for (i, o) in options.iter().enumerate() {
+            if !is_ident(&o.value) || !seen.insert(&o.value) {
+                self.err(n, FlowIssueCode::Field, format!("options[{i}].value"));
+            }
+            if o.label.as_deref().is_some_and(|s| !single_line(s, MAX_NAME_CHARS)) {
+                self.err(n, FlowIssueCode::Field, format!("options[{i}].label"));
+            }
+        }
+    }
+
     fn gate(
         &mut self,
         scope: &Scope<'_>,
@@ -496,10 +600,12 @@ impl Validator {
                 Some((Ty::List(_), _)) => {}
                 Some(_) => self.err(n, FlowIssueCode::GateOf, "of"),
             },
-            (FlowGateForm::Confirm, Some(_)) => self.err(n, FlowIssueCode::GateOf, "of"),
-            (FlowGateForm::Confirm, None) => {}
+            (FlowGateForm::Confirm | FlowGateForm::Question, Some(_)) => self.err(n, FlowIssueCode::GateOf, "of"),
+            (FlowGateForm::Confirm | FlowGateForm::Question, None) => {}
         }
-        if note.is_some_and(|s| s.len() > MAX_NOTE_BYTES) {
+        if note.is_some_and(|s| s.len() > MAX_NOTE_BYTES)
+            || (form == FlowGateForm::Question && note.is_none_or(|s| s.trim().is_empty()))
+        {
             self.err(n, FlowIssueCode::Field, "note");
         }
     }
@@ -512,18 +618,28 @@ impl Validator {
         if body.is_empty() || !has_agent(body) {
             self.err(n, FlowIssueCode::Empty, "body");
         }
-        if !UNTIL_TESTS.contains(&until.all.len()) {
-            self.err(n, FlowIssueCode::Field, "until");
+        self.condition(n, "until", until, |r| scope.resolve_until(r, idx));
+    }
+
+    fn condition<'a>(
+        &mut self,
+        n: Option<&str>,
+        path: &str,
+        cond: &FlowCond,
+        resolve: impl Fn(&FlowRef) -> Option<Ty<'a>>,
+    ) {
+        if !UNTIL_TESTS.contains(&cond.all.len()) {
+            self.err(n, FlowIssueCode::Field, path);
         }
-        for (j, t) in until.all.iter().enumerate() {
+        for (j, t) in cond.all.iter().enumerate() {
             if t.op == FlowOp::Unknown {
-                self.err(n, FlowIssueCode::Unsupported, format!("until[{j}].op"));
+                self.err(n, FlowIssueCode::Unsupported, format!("{path}[{j}].op"));
             }
-            match scope.resolve_until(&t.reference, idx) {
-                None => self.err(n, FlowIssueCode::Ref, format!("until[{j}].ref")),
+            match resolve(&t.reference) {
+                None => self.err(n, FlowIssueCode::Ref, format!("{path}[{j}].ref")),
                 Some(ty) => {
                     if t.op != FlowOp::Unknown && !test_ok(ty, t.op, &t.value) {
-                        self.err(n, FlowIssueCode::Cond, format!("until[{j}]"));
+                        self.err(n, FlowIssueCode::Cond, format!("{path}[{j}]"));
                     }
                 }
             }
@@ -558,14 +674,22 @@ fn has_agent(nodes: &[FlowNode]) -> bool {
     nodes.iter().any(|n| match n {
         FlowNode::Agent { .. } => true,
         FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => has_agent(body),
+        FlowNode::Choice { branches, otherwise, .. } => {
+            branches.iter().any(|b| has_agent(&b.body)) || has_agent(otherwise)
+        }
         _ => false,
     })
 }
 
-/// `until` 里一个比较和字段类型是否对得上（§ 30.3 `cond`）。
+/// 条件里一个比较和字段类型是否对得上（§ 30.3 `cond`）。
 fn test_ok(ty: Ty<'_>, op: FlowOp, value: &FlowValue) -> bool {
     match (ty, value) {
-        (Ty::Enum(values), FlowValue::Text(s)) => matches!(op, FlowOp::Eq | FlowOp::Ne) && values.contains(s),
+        (ty, FlowValue::Text(s)) if matches!(op, FlowOp::Eq | FlowOp::Ne) => match ty {
+            Ty::Enum(values) => values.contains(s),
+            Ty::Options(options) => options.iter().any(|o| o.value == *s),
+            Ty::Result => matches!(s.as_str(), "pass" | "fail"),
+            _ => false,
+        },
         (Ty::Number, FlowValue::Number(x)) => x.is_finite(),
         _ => false,
     }
@@ -587,15 +711,19 @@ fn differ_from_ok(roles: &BTreeMap<String, FlowRole>, name: &str, target: &str) 
     true
 }
 
-fn dispatches(nodes: &[FlowNode]) -> u64 {
+fn worst_case(nodes: &[FlowNode], judge: bool) -> u64 {
     nodes
         .iter()
         .map(|n| match n {
-            FlowNode::Agent { retries, .. } => 1 + u64::from(*retries),
-            FlowNode::Loop { max, body, .. } | FlowNode::Map { max, body, .. } => {
-                u64::from(*max).saturating_mul(dispatches(body))
+            FlowNode::Agent { retries, .. } if !judge => 1 + u64::from(*retries),
+            FlowNode::Judge { retries, .. } if judge => 1 + u64::from(*retries),
+            FlowNode::Choice { branches, otherwise, .. } => {
+                branches.iter().map(|b| worst_case(&b.body, judge)).fold(worst_case(otherwise, judge), u64::max)
             }
-            FlowNode::Gate { .. } | FlowNode::Unknown => 0,
+            FlowNode::Loop { max, body, .. } | FlowNode::Map { max, body, .. } => {
+                u64::from(*max).saturating_mul(worst_case(body, judge))
+            }
+            _ => 0,
         })
         .fold(0u64, u64::saturating_add)
 }
@@ -672,15 +800,15 @@ mod tests {
         let c = check(&jf(json!([ag("a")])));
         assert_eq!(
             c,
-            FlowCheck {
+            Validation {
                 errors: vec![],
                 warnings: vec![],
-                bounds: Some(FlowBounds { max_dispatches: 1, max_parallel: 1 })
+                bounds: Some(FlowBounds { max_dispatches: 1, max_parallel: 1, max_judge_calls: 0 })
             }
         );
         // 只有 confirm gate：派发 0 次
         let c = check(&jf(json!([gate_confirm("g")])));
-        assert_eq!(c.bounds, Some(FlowBounds { max_dispatches: 0, max_parallel: 1 }));
+        assert_eq!(c.bounds, Some(FlowBounds { max_dispatches: 0, max_parallel: 1, max_judge_calls: 0 }));
     }
 
     #[test]
@@ -688,14 +816,14 @@ mod tests {
         let mut f = jf(json!([ag("a")]));
         f.id = "whatever".into();
         f.builtin = true;
-        f.bounds = FlowBounds { max_dispatches: 999, max_parallel: 9 };
+        f.bounds = FlowBounds { max_dispatches: 999, max_parallel: 9, max_judge_calls: 0 };
         f.warnings = vec![iss(None, FlowIssueCode::Empty, "body"); 5000];
         f.id = "i".repeat(200 * 1024);
         f.created_ms = 7;
         f.updated_ms = 9;
         let c = check(&f);
         assert!(c.errors.is_empty());
-        assert_eq!(c.bounds, Some(FlowBounds { max_dispatches: 1, max_parallel: 1 }));
+        assert_eq!(c.bounds, Some(FlowBounds { max_dispatches: 1, max_parallel: 1, max_judge_calls: 0 }));
     }
 
     #[test]
@@ -1129,7 +1257,7 @@ mod tests {
         let c = check(&f);
         assert_eq!(c.errors, vec![]);
         assert_eq!(c.warnings, vec![iss(Some("m"), FlowIssueCode::UngatedMap, "over")]);
-        assert_eq!(c.bounds, Some(FlowBounds { max_dispatches: 4, max_parallel: 1 }));
+        assert_eq!(c.bounds, Some(FlowBounds { max_dispatches: 4, max_parallel: 1, max_judge_calls: 0 }));
         // 中间有 review gate 就没有警告
         let f = jf(json!([
             ag_out("p", list_out(3)),
@@ -1204,7 +1332,7 @@ mod tests {
         };
         let c = check(&build(gate_confirm("end")));
         assert_eq!(c.errors, vec![]);
-        assert_eq!(c.bounds, Some(FlowBounds { max_dispatches: 1000, max_parallel: 1 }));
+        assert_eq!(c.bounds, Some(FlowBounds { max_dispatches: 1000, max_parallel: 1, max_judge_calls: 0 }));
         let c = check(&build(ag("end")));
         assert_eq!(c.errors, vec![iss(None, FlowIssueCode::TooManyDispatches, "body")]);
         assert_eq!(c.bounds, None);
@@ -1448,5 +1576,201 @@ mod tests {
                 iss(None, FlowIssueCode::Role, "roles.b.differ_from")
             ]
         );
+    }
+
+    fn question() -> Value {
+        json!({"kind":"gate","form":"question","id":"q","note":"Which?","options":[{"value":"y"},{"value":"n"}]})
+    }
+
+    fn branch(body: Value) -> Value {
+        json!({"when":{"all":[test_eq("q","choice",json!("y"))]},"body":body})
+    }
+
+    fn choice(id: &str, body: Value, otherwise: Value) -> Value {
+        json!({"kind":"choice","id":id,"branches":[branch(body)],"otherwise":otherwise})
+    }
+
+    #[test]
+    fn routing_fields_and_issue_order() {
+        use FlowIssueCode::*;
+        let judge = json!({"kind":"judge","id":"j","question":"ok?","values":["a","b"]});
+        let route = choice("b", json!([ag("s")]), json!([]));
+        let bad = |test: Value| with(route.clone(), "branches", json!([{"when":{"all":[test]},"body":[ag("s")]}]));
+        let cmp = test_eq("q", "choice", json!("y"));
+        let cases = [
+            (json!({"kind":"check","id":"c","name":"A"}), Field, "name"),
+            (with(judge.clone(), "question", json!(" ")), Field, "question"),
+            (with(judge.clone(), "question", json!("é".repeat(1025))), Field, "question"),
+            (with(judge.clone(), "values", json!(["a"])), Field, "values"),
+            (with(judge.clone(), "values", json!(["a", "a"])), Field, "values"),
+            (with(judge.clone(), "values", json!(["a", "a-b"])), Field, "values"),
+            (with(judge.clone(), "retries", json!(4)), Field, "retries"),
+            (
+                with(judge.clone(), "inputs", json!(vec![json!({"ref":{"step":"q","field":"choice"}}); 9])),
+                Size,
+                "inputs",
+            ),
+            (with(judge.clone(), "inputs", json!([{"ref":{"step":"j","field":"value"}}])), Ref, "inputs[0].ref"),
+            (
+                with(judge, "inputs", json!([{"ref":{"step":"q","field":"choice"},"label":""}])),
+                Field,
+                "inputs[0].label",
+            ),
+            (with(question(), "of", json!({"step":"s","field":"x"})), GateOf, "of"),
+            (with(question(), "note", Value::Null), Field, "note"),
+            (with(question(), "note", json!(" ")), Field, "note"),
+            (with(question(), "note", json!("x".repeat(1025))), Field, "note"),
+            (with(question(), "options", json!([{"value":"a"}])), Field, "options"),
+            (with(question(), "options", json!([{"value":"a"},{"value":"a"}])), Field, "options[1].value"),
+            (with(question(), "options", json!([{"value":"-"},{"value":"b"}])), Field, "options[0].value"),
+            (
+                with(question(), "options", json!([{"value":"a","label":"a\nb"},{"value":"b"}])),
+                Field,
+                "options[0].label",
+            ),
+            (with(gate_confirm("g"), "options", question()["options"].clone()), Field, "options"),
+            (with(route.clone(), "branches", json!([])), Field, "branches"),
+            (with(route.clone(), "branches", json!(vec![branch(json!([])); 9])), Field, "branches"),
+            (choice("b", json!([]), json!([])), Empty, "branches"),
+            (
+                with(
+                    route.clone(),
+                    "branches",
+                    json!([with(branch(json!([ag("s")])), "title", json!("x".repeat(81)))]),
+                ),
+                Field,
+                "branches[0].title",
+            ),
+            (with(route.clone(), "branches", json!([{"when":{"all":[]},"body":[ag("s")]}])), Field, "branches[0].when"),
+            (
+                with(route.clone(), "branches", json!([{"when":{"all":vec![cmp.clone();5]},"body":[ag("s")]}])),
+                Field,
+                "branches[0].when",
+            ),
+            (bad(test_eq("q", "answer", json!("y"))), Cond, "branches[0].when[0]"),
+            (bad(test_eq("q", "choice", json!("z"))), Cond, "branches[0].when[0]"),
+            (bad(test_eq("s", "x", json!("y"))), Ref, "branches[0].when[0].ref"),
+            (bad(with(cmp, "op", json!("future"))), Unsupported, "branches[0].when[0].op"),
+        ];
+        for (node, code, path) in cases {
+            let id = node["id"].as_str().unwrap();
+            let f = if id == "q" { jf(json!([node])) } else { jf(json!([question(), node])) };
+            assert_eq!(errs(&f).first(), Some(&iss(Some(id), code, path)), "{node}");
+        }
+        let invalid = |id| json!({"kind":"check","id":id,"name":"?"});
+        let f = jf(
+            json!([question(),{"kind":"choice","id":"b","title":"","branches":[branch(json!([invalid("x")])),branch(json!([invalid("y")]))],"otherwise":[invalid("z")]}]),
+        );
+        assert_eq!(errs(&f).iter().filter_map(|e| e.node.as_deref()).collect::<Vec<_>>(), ["b", "x", "y", "z"]);
+    }
+
+    #[test]
+    fn branch_scope_and_independent_worst_cases() {
+        let test = json!({"kind":"check","id":"c","name":"run-test"});
+        let judge = json!({"kind":"judge","id":"j","question":"ok?","values":["yes","no"],"retries":3,
+            "inputs":[{"ref":{"step":"c","field":"output"}},{"ref":{"step":"q","field":"answer"}}]});
+        let work = with(ag_in("a", "j", "reason"), "retries", json!(2));
+        let cond = vec![test_eq("c", "result", json!("pass")), test_eq("j", "value", json!("yes"))];
+        let route = choice("b", json!([work]), json!([test, judge]));
+        let f = jf(json!([question(), lp("l", 5, cond.clone(), json!([route]))]));
+        assert_eq!(check(&f).bounds, Some(FlowBounds { max_dispatches: 15, max_parallel: 1, max_judge_calls: 20 }));
+        let source = ag_out("src", list_out(2));
+        let route = choice("b", json!([source]), json!([ag_in("y", "src", "items")]));
+        let f = jf(json!([
+            question(),
+            route,
+            gate_review("g", "src", "items"),
+            mp("m", "g", "approved", 2, json!([ag_in("z", "src", "items")]))
+        ]));
+        assert_eq!(errs(&f), [iss(Some("y"), FlowIssueCode::Ref, "inputs[0].ref")]);
+        let no_options = with(question(), "options", json!([]));
+        assert_eq!(
+            errs(&jf(json!([no_options, ag_in("a", "q", "choice")]))),
+            [iss(Some("a"), FlowIssueCode::Ref, "inputs[0].ref")]
+        );
+        let f = jf(json!([question(), lp("l", 2, cond, json!([choice("b", json!([test]), json!([judge]))]))]));
+        assert_eq!(errs(&f).first(), Some(&iss(Some("l"), FlowIssueCode::Empty, "body")));
+        for (step, field, value) in
+            [("c", "result", "unknown"), ("c", "output", "pass"), ("j", "value", "pass"), ("j", "reason", "yes")]
+        {
+            let f = jf(json!([
+                question(),
+                lp("l", 2, vec![test_eq(step, field, json!(value))], json!([test, judge, ag("a")]))
+            ]));
+            assert_eq!(errs(&f), [iss(Some("l"), FlowIssueCode::Cond, "until[0]")]);
+        }
+    }
+
+    #[test]
+    fn choice_counts_for_depth_and_size_but_branches_do_not() {
+        let nested = |n| (0..n).fold(ag("a"), |body, i| choice(&format!("b{i}"), json!([body]), json!([])));
+        assert!(errs(&jf(json!([question(), nested(4)]))).is_empty());
+        assert_eq!(errs(&jf(json!([question(), nested(5)]))), [iss(Some("b0"), FlowIssueCode::Size, "branches")]);
+        assert_eq!(errs(&jf(json!([question(), nested(17)]))), [iss(None, FlowIssueCode::Size, "body")]);
+        for count in [62, 63] {
+            let steps: Vec<_> = (0..count).map(|i| gate_confirm(&format!("s{i}"))).collect();
+            let f = jf(json!([question(), choice("b", json!([]), json!(steps))]));
+            assert_eq!(stats(&f.body).nodes, count + 2);
+            assert_eq!(errs(&f).is_empty(), count == 62);
+        }
+        for (name, ok) in [("a-_1", true), ("", false), ("A", false), ("abc.", false), (&"a".repeat(33), false)] {
+            assert_eq!(check_name(name), ok);
+        }
+    }
+
+    #[test]
+    fn sibling_inputs_only_cross_rounds_in_the_same_loop() {
+        let source = ag_out("src", verdict());
+        let readers = json!([
+            ag_in("use_it","src","verdict"),
+            {"kind":"judge","id":"j","question":"why?","values":["a","b"],
+             "inputs":[{"ref":{"step":"src","field":"verdict"}}]}
+        ]);
+        for route in [choice("b", json!([source]), readers.clone()), choice("b", readers, json!([source]))] {
+            let until = test_eq("src", "verdict", json!("pass"));
+            assert!(errs(&jf(json!([question(), lp("l", 2, vec![until], json!([route]))]))).is_empty());
+            let expected = [
+                iss(Some("use_it"), FlowIssueCode::Ref, "inputs[0].ref"),
+                iss(Some("j"), FlowIssueCode::Ref, "inputs[0].ref"),
+            ];
+            assert_eq!(errs(&jf(json!([question(), route]))), expected);
+            let map = mp("m", "items", "items", 2, json!([route]));
+            assert_eq!(errs(&jf(json!([question(), ag_out("items", list_out(2)), map]))), expected);
+        }
+    }
+
+    #[test]
+    fn until_can_read_a_branch_but_when_over_and_of_cannot_read_its_sibling() {
+        let src = ag_out("src", with(list_out(1), "verdict", verdict()["verdict"].clone()));
+        let when = test_eq("src", "verdict", json!("pass"));
+        let users = json!([
+            {"kind":"choice","id":"inner","branches":[{"when":{"all":[when]},"body":[gate_confirm("g")]}]},
+            mp("m","src","items",1,json!([ag("work")])),
+            gate_review("review","src","items")
+        ]);
+        for route in [choice("b", json!([src]), users.clone()), choice("b", users, json!([src]))] {
+            let loop_node = lp("l", 2, vec![when.clone()], json!([route]));
+            assert_eq!(
+                errs(&jf(json!([question(), loop_node]))),
+                [
+                    iss(Some("inner"), FlowIssueCode::Ref, "branches[0].when[0].ref"),
+                    iss(Some("m"), FlowIssueCode::Ref, "over"),
+                    iss(Some("review"), FlowIssueCode::Ref, "of"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn excess_nesting_points_to_the_constructs_own_body_or_branches() {
+        for (node, field) in [
+            (lp("deep", 1, vec![test_eq("a", "verdict", json!("pass"))], json!([ag_out("a", verdict())])), "body"),
+            (mp("deep", "items", "items", 1, json!([ag("a")])), "body"),
+            (choice("deep", json!([ag("a")]), json!([])), "branches"),
+        ] {
+            let tree = (0..4).fold(node, |inner, i| choice(&format!("b{i}"), json!([inner]), json!([])));
+            let flow = jf(json!([question(), ag_out("items", list_out(1)), tree]));
+            assert_eq!(errs(&flow), [iss(Some("deep"), FlowIssueCode::Size, field)]);
+        }
     }
 }

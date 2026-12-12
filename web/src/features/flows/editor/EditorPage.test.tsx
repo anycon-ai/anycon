@@ -1,0 +1,249 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { METHODS, type Flow, type FlowValidateResult } from '@/protocol'
+import { builtinFlow, mockAgent, nodeEntry, nodeInfo } from '@/test/factories'
+import { FakeRpc } from '@/test/fakeRpc'
+import { setRpc } from '@/transport/instance'
+import { RpcCallError } from '@/transport/rpcClient'
+import { useNodes } from '@/stores/nodes'
+import { forgetLibrary, onFlowChanged } from '../library/store'
+import { EditorPage } from './EditorPage'
+import { Outline } from './Outline'
+import { rows } from '../model/outline'
+
+const navigate = vi.hoisted(() => vi.fn())
+vi.mock('@tanstack/react-router', async orig => ({
+  ...(await import('@/test/routerMock')).mockRouter(await orig<object>(), navigate),
+  useBlocker: () => ({ status: 'idle' }),
+}))
+
+const node = 'n'.repeat(32)
+const info = nodeInfo({ capabilities: { ...nodeInfo().capabilities, flow: true, flow_routing: true } })
+const flow = builtinFlow({ builtin: false, id: 'saved', updated_ms: 2, name: 'Original', roles: { writer: {} },
+  body: [{ kind: 'agent', id: 'write', role: 'writer', prompt: 'Write' }] })
+const valid = { errors: [], warnings: [], bounds: { max_dispatches: 2, max_parallel: 1, max_judge_calls: 3 } }
+let rpc: FakeRpc
+beforeEach(() => {
+  navigate.mockReset()
+  forgetLibrary()
+  useNodes.setState({ order: [node], byId: { [node]: nodeEntry({ id: node, info, agents: [mockAgent()] }) } })
+  rpc = new FakeRpc()
+  setRpc(rpc)
+  rpc.handlers[METHODS.FLOW_GET] = () => flow
+  rpc.handlers[METHODS.FLOW_VALIDATE] = () => valid
+})
+afterEach(() => setRpc(null))
+const button = (name: string | RegExp) => screen.getByRole('button', { name })
+const edit = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } })
+const puts = () => rpc.calls.filter(c => c.method === METHODS.FLOW_PUT).map(c => c.params)
+const check = () => waitFor(() => expect(button('Save')).toBeEnabled(), { timeout: 2500 })
+
+it('discards old validation, shows inline errors and saves using the read version', async () => {
+  let first!: (result: FlowValidateResult) => void
+  rpc.handlers[METHODS.FLOW_VALIDATE] = () => new Promise<FlowValidateResult>(resolve => { first = resolve })
+  rpc.handlers[METHODS.FLOW_PUT] = () => flow
+  render(<EditorPage node={node} id="saved" />)
+  const input = await screen.findByLabelText('Instructions')
+  expect(button('Save')).toBeDisabled()
+  expect(rpc.methods().filter(m => m === METHODS.FLOW_GET)).toHaveLength(1)
+  edit(input, 'edited')
+  edit(input, 'again')
+  await waitFor(() => expect(rpc.methods()).toContain(METHODS.FLOW_VALIDATE))
+  expect(rpc.methods().filter(m => m === METHODS.FLOW_VALIDATE)).toHaveLength(1)
+  rpc.handlers[METHODS.FLOW_VALIDATE] = () => ({ errors: [{ node: 'write', field: 'prompt', code: 'field' }], warnings: [] })
+  edit(input, '')
+  await screen.findByText(/Check the required/)
+  await act(async () => first(valid))
+  expect(button('Save')).toBeDisabled()
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  rpc.handlers[METHODS.FLOW_VALIDATE] = () => valid
+  edit(input, 'revised')
+  await check()
+  expect(screen.getByText(/Up to 3 judgment/)).toBeVisible()
+  fireEvent.click(button('Save'))
+  await waitFor(() => expect(puts()).toEqual([{ if_updated_ms: 2, flow: expect.objectContaining({ body: [expect.objectContaining({ prompt: 'revised' })] }) }]))
+})
+
+it.each(['overwrite', 'reload'])('keeps edits across a foreign write and supports %s', async action => {
+  rpc.handlers[METHODS.FLOW_PUT] = () => { throw new RpcCallError('rpc', '', { code: -1, message: '', data: { code: 'invalid', reason: 'changed', updated_ms: 8 } }) }
+  render(<EditorPage node={node} id="saved" />)
+  edit(await screen.findByLabelText('Flow name'), 'Mine')
+  const latest = { ...flow, name: 'Theirs', updated_ms: 8, created_ms: 1, id: 'saved', builtin: false, bounds: valid.bounds }
+  rpc.handlers[METHODS.FLOW_GET] = () => latest
+  act(() => onFlowChanged(node, { id: 'saved', flow: latest, deleted: false }))
+  expect(await screen.findByText(/changed elsewhere/)).toBeVisible()
+  expect(screen.getByDisplayValue('Mine')).toBeVisible()
+  await check()
+  fireEvent.click(button('Save'))
+  const overwrite = await screen.findByRole('button', { name: /Overwrite/ })
+  if (action === 'overwrite') {
+    rpc.handlers[METHODS.FLOW_PUT] = () => ({ ...latest, name: 'Mine' })
+    fireEvent.click(overwrite)
+    await waitFor(() => expect(puts()[1]).toMatchObject({ if_updated_ms: 8, flow: { name: 'Mine' } }))
+  } else {
+    fireEvent.click(button(/View the current/))
+    expect(await screen.findByDisplayValue('Theirs')).toBeVisible()
+    expect(puts()).toHaveLength(1)
+  }
+})
+
+it('reuses the UUID after failure, does not send a version and replaces new', async () => {
+  rpc.handlers[METHODS.FLOW_PUT] = () => { throw new RpcCallError('timeout', '') }
+  render(<EditorPage node={node} id="new" />)
+  edit(screen.getByLabelText('Flow name'), 'Write')
+  edit(screen.getByLabelText('Instructions'), 'Go')
+  await check()
+  fireEvent.click(button('Save'))
+  await screen.findByRole('alert')
+  rpc.handlers[METHODS.FLOW_PUT] = () => flow
+  fireEvent.click(button('Save'))
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ replace: true, params: { node: 'nnnnnnnn', flow: expect.stringMatching(/^[a-f0-9-]{36}$/) } })))
+  expect(puts()[0]).toEqual(puts()[1])
+  expect(puts()[0]).not.toHaveProperty('if_updated_ms')
+})
+
+it.each([builtinFlow(), { ...flow, format: 2 }, { ...flow, body: [{ kind: 'future' }] }])('opens templates and future steps read-only', async definition => {
+  rpc.handlers[METHODS.FLOW_GET] = () => definition
+  render(<EditorPage node={node} id="saved" />)
+  expect(await screen.findByLabelText('Flow name')).toHaveAttribute('readonly')
+  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Add step' })).toBeNull()
+})
+
+function Editable({ initial = flow }: { initial?: Flow }) {
+  const [value, set] = useState(initial)
+  return <>
+    <Outline flow={value} change={set} locked={false} online node={node} issues={[]} fresh={false} />
+    <output>{rows(value.body).map(r => r.step.id + '/' + r.parents.length).join(' ')}</output>
+  </>
+}
+
+it.each([['Loop', 'loop'], ['For each', 'map'], ['Branch', 'choice']])('adds %s and moves a step through it with the keyboard', async (label, id) => {
+  const user = userEvent.setup()
+  render(<Editable />)
+  await user.click(button('Add step'))
+  if (id !== 'loop') {
+    screen.getByRole('menuitem', { name: 'More' }).focus()
+    await user.keyboard('{ArrowRight}')
+    const option = await screen.findByRole('menuitem', { name: label })
+    option.focus()
+    await user.keyboard('{Enter}')
+  } else await user.click(screen.getByRole('menuitem', { name: label }))
+  expect(screen.getByRole('status')).toHaveTextContent('write/0 ' + id + '/0')
+  const row = () => button(/Agent step · write/)
+  await user.click(row())
+  fireEvent.keyDown(row(), { key: 'ArrowDown', altKey: true })
+  expect(screen.getByRole('status')).toHaveTextContent(id + '/0 write/1')
+  expect(row()).toHaveAttribute('aria-current', 'step')
+  expect(screen.getByLabelText('Instructions')).toHaveValue('Write')
+  fireEvent.keyDown(row(), { key: 'ArrowUp', altKey: true })
+  expect(screen.getByRole('status')).toHaveTextContent('write/0 ' + id + '/0')
+  expect(row()).toHaveAttribute('aria-current', 'step')
+  expect(screen.getByLabelText('Instructions')).toHaveValue('Write')
+  fireEvent.keyDown(row(), { key: 'ArrowUp', altKey: true })
+  expect(row()).toHaveAttribute('aria-current', 'step')
+  expect(screen.getByRole('status')).toHaveTextContent('write/0 ' + id + '/0')
+})
+
+it('restricts enum comparisons and switches to a number input for numeric fields', async () => {
+  render(<Editable initial={{ ...flow, body: [
+    { kind: 'loop', id: 'loop', max: 2, until: { all: [] }, body: [
+      { kind: 'check', id: 'test', name: 'test' },
+      { kind: 'agent', role: 'writer', id: 'score', prompt: 'read', outputs: { n: { type: 'number' }, text: { type: 'text' } } },
+    ] },
+  ] }} />)
+  fireEvent.click(button('Add comparison'))
+  const select = screen.getByLabelText('Step and field')
+  expect(within(select).queryByText(/text/)).toBeNull()
+  edit(select, JSON.stringify({ step: 'test', field: 'result' }))
+  expect(within(screen.getByLabelText('Comparison')).getAllByRole('option')).toHaveLength(2)
+  expect(screen.getByLabelText('Value')).toHaveValue('pass')
+  edit(select, JSON.stringify({ step: 'score', field: 'n' }))
+  expect(within(screen.getByLabelText('Comparison')).getAllByRole('option')).toHaveLength(6)
+  expect(screen.getByRole('spinbutton', { name: 'Value' })).toBeVisible()
+})
+
+it('refreshes clean editors and removes a deleted definition', async () => {
+  render(<EditorPage node={node} id="saved" />)
+  await screen.findByDisplayValue('Original')
+  const remote = { ...flow, name: 'Theirs', id: 'saved', updated_ms: 6, created_ms: 1, builtin: false, bounds: valid.bounds }
+  rpc.handlers[METHODS.FLOW_GET] = () => remote
+  act(() => onFlowChanged(node, { id: 'saved', deleted: false, flow: remote }))
+  expect(await screen.findByDisplayValue('Theirs')).toBeVisible()
+  act(() => onFlowChanged(node, { id: 'saved', deleted: true }))
+  expect(await screen.findByText(/This flow no longer exists/)).toBeVisible()
+  expect(screen.queryByLabelText('Instructions')).toBeNull()
+})
+
+it('waits for a connection to validate edits, then shows nested output issues from put', async () => {
+  rpc.handlers[METHODS.FLOW_GET] = () => ({ ...flow, body: [{ ...flow.body[0], outputs: { tasks: { type: 'list', fields: ['task'], max_items: 3 } } }] })
+  rpc.handlers[METHODS.FLOW_PUT] = () => { throw new RpcCallError('rpc', '', { code: -1, message: '', data: {
+    code: 'invalid', field: 'flow', issues: [{ node: 'write', field: 'outputs.tasks.max_items', code: 'field' }],
+  } }) }
+  render(<EditorPage node={node} id="saved" />)
+  const name = await screen.findByLabelText('Flow name')
+  act(() => useNodes.getState().patch(node, { conn: 'peer_offline' }))
+  edit(name, 'Edited offline')
+  expect(screen.getByText(/Connect to the node/)).toBeVisible()
+  expect(button('Save')).toBeDisabled()
+  expect(rpc.methods()).not.toContain(METHODS.FLOW_VALIDATE)
+  act(() => useNodes.getState().patch(node, { conn: 'ready' }))
+  await check()
+  fireEvent.click(button('Save'))
+  await screen.findByText(/Check the required/)
+  expect(screen.getByDisplayValue('3')).toHaveAttribute('aria-invalid', 'true')
+  expect(button('Save')).toBeDisabled()
+})
+
+it('inserts a review and sends the approved list to the map', async () => {
+  rpc.handlers[METHODS.FLOW_GET] = () => ({ ...flow, body: [
+    { ...flow.body[0], outputs: { jobs: { type: 'list', fields: ['job'], max_items: 3 } } },
+    { id: 'm', kind: 'map', max: 3, over: { step: 'write', field: 'jobs' }, body: [] },
+  ], warnings: [{ node: 'm', field: 'over', code: 'ungated_map' }] })
+  render(<EditorPage node={node} id="saved" />)
+  const row = await screen.findByRole('button', { name: /For each · m/ })
+  const warning = /An agent wrote this list/
+  expect(row.closest('li')).toHaveTextContent(warning)
+  expect(within(row.closest('li')!).getByRole('button', { name: /Add a review/ })).toBeEnabled()
+  fireEvent.click(row)
+  const panel = within(screen.getByRole('region', { name: 'Steps' }))
+  expect(panel.getByText(warning)).toBeVisible()
+  fireEvent.click(panel.getByRole('button', { name: /Add a review/ }))
+  await check()
+  const body = (rpc.calls.find(c => c.method === METHODS.FLOW_VALIDATE)?.params as { flow: Flow }).flow.body
+  expect(body[1]).toMatchObject({ kind: 'gate', form: 'review', of: { step: 'write', field: 'jobs' } })
+  expect(body[2]).toMatchObject({ kind: 'map', over: { step: 'gate', field: 'approved' } })
+})
+
+it('returns focus to the active row after dismissing the phone sheet', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  try {
+    const user = userEvent.setup()
+    render(<Editable />)
+    const row = button(/Agent step · write/)
+    await user.click(row)
+    expect(within(await screen.findByRole('dialog')).getByLabelText('Instructions')).toBeVisible()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(row).toHaveFocus())
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('generates role and step identifiers once and keeps the role reference', async () => {
+  render(<EditorPage node={node} id="new" />)
+  edit(screen.getByLabelText('Flow name'), 'Draft')
+  const label = screen.getByLabelText('Display name')
+  edit(label, 'QA Reviewer')
+  fireEvent.blur(label)
+  const title = screen.getByLabelText('Step title')
+  edit(title, 'Read patch')
+  fireEvent.blur(title)
+  edit(title, 'Review changes')
+  fireEvent.blur(title)
+  edit(screen.getByLabelText('Instructions'), 'Check the patch')
+  await check()
+  expect(rpc.calls.find(c => c.method === METHODS.FLOW_VALIDATE)?.params).toMatchObject({
+    flow: { roles: { qa_reviewer: { label: 'QA Reviewer' } }, body: [{ role: 'qa_reviewer', id: 'read_patch', title: 'Review changes' }] },
+  })
+})

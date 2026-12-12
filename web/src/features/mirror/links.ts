@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next'
 import { create } from 'zustand'
-import type { MirrorLink, MirrorLinkParams, MirrorLinksResult, MirrorUnlinkParams, NodeMirrorLinkCodeResult } from '@/protocol'
+import type { MirrorLink, MirrorLinkParams, MirrorLinkSetParams, MirrorLinksResult, MirrorUnlinkParams, NodeMirrorLinkCodeResult } from '@/protocol'
 import { describeError } from '@/lib/errors'
 import type { NodeEntry } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
@@ -20,6 +20,22 @@ export async function listMirrorLinks(nodeId: string): Promise<MirrorLink[]> {
 export async function unlinkMirror(nodeId: string, peerId: string): Promise<void> {
   const params: MirrorUnlinkParams = { node_id: peerId }
   await rpc().request(nodeId, 'mirror.unlink', params)
+}
+
+/** 打开或关掉对这条连接上审查器的信任。关掉不用主人确认；打开时 `confirm` 是节点口令（本机调用省略）。 */
+export async function setMirrorTrust(nodeId: string, peerId: string, trust: boolean, confirm?: string): Promise<MirrorLink> {
+  const params: MirrorLinkSetParams = { node_id: peerId, trust_reviewer: trust, ...(confirm === undefined ? {} : { confirm }) }
+  return rpc().request<MirrorLink>(nodeId, 'mirror.link_set', params)
+}
+
+/** 信任开关失败的说明：认得的 `data.reason` 说具体原因，其余是通用说明。主人确认的几种由口令对话框处理。 */
+export function describeMirrorTrustError(error: unknown, t: TFunction): string {
+  if (error instanceof RpcCallError && error.kind === 'rpc') {
+    if (error.reason === 'target_off') return t('mirror.targetOff')
+    if (error.code === 'not_found') return t('mirror.trust.errors.gone')
+  }
+  if (error instanceof RpcCallError && (error.kind === 'offline' || error.kind === 'undeliverable')) return describeError(error, t)
+  return t('mirror.trust.errors.failed')
 }
 
 type MirrorLinkStep = 'code' | 'link'

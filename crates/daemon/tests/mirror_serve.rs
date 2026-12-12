@@ -50,8 +50,11 @@ fn fake_spawn(id: &str) -> Value {
     p
 }
 
+/// mock 的审查器只在测试里、按 daemon 实例通过它自己的 agent 配置打开（见 `REVIEWER_ENV`）。
+const MOCK_REVIEWER: (&str, &str) = ("agents.mock.env.ANYCON_MOCK_REVIEWER", "\"1\"");
+
 async fn fake_fixture(limits: MirrorLimits) -> (TestDaemon, TestClient, TestClient) {
-    let td = TestDaemon::start_mirror_serve(&[("sessions.max_concurrent", "5")]).await;
+    let td = TestDaemon::start_mirror_serve(&[("sessions.max_concurrent", "5"), MOCK_REVIEWER]).await;
     td.set_mirror_limits(limits);
     let mut human = td.local_cli_client();
     let b = td.mirror_device_client("b", "B").await;
@@ -1496,6 +1499,7 @@ async fn mirror_adapter_rejects_being_used_as_another_mirrors_source() {
         fork_from: None,
         agent_info: td.ctx.agents.info(agent).unwrap(),
         workspace: Some(WorkspaceBinding {
+            review: None,
             server: Default::default(),
             parents: Default::default(),
             tools: Vec::new(),
@@ -1568,5 +1572,300 @@ async fn source_switch_stops_runs_silently_and_preserves_resume_and_scope() {
     assert_eq!(resumed["resumed"], true);
     rpc(&td, &mut b, MIRROR_SEND, input(RUN, 2, "resumed")).await;
     assert_eq!(event(&mut b, "turn_done").await["turn"], turn(2));
+    td.shutdown().await;
+}
+
+// ---- 审查的运行（review / reviewed） ----
+
+#[tokio::test]
+async fn tool_names_must_be_plain_and_unique() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    let tool = |name: &str, review: bool| json!({"name":name,"description":"d","input_schema":{"type":"object"},"read_only":false,"review":review});
+    let with = |tools: Vec<Value>| {
+        let mut p = spawn_params(RUN);
+        p["tools"] = json!(tools);
+        p
+    };
+    let long = "a".repeat(65);
+    let refused = [
+        vec![tool("Shell", true), tool("Shell", true)],
+        vec![tool("Shell", true), tool("Shell", false)],
+        vec![tool("Read,Shell", false)],
+        vec![tool("*", false)],
+        vec![tool("", false)],
+        vec![tool("Read File", false)],
+        vec![tool(&long, false)],
+        vec![tool("_a", false)],
+        vec![tool("1a", false)],
+        vec![tool("-a", false)],
+        vec![tool("a__b", false)],
+    ];
+    for tools in refused {
+        let err = b.call::<Value>(&td, MIRROR_SPAWN, with(tools.clone())).await.unwrap_err();
+        assert_eq!(err.stable_code(), Some(ErrorCode::Invalid), "{tools:?}");
+        assert_eq!(err.data.as_ref().and_then(|d| d.field.as_deref()), Some("tools.name"), "{tools:?}");
+    }
+    let real = ["Read", "Grep", "Glob", "Diff", "Write", "Edit", "Shell"].map(|n| tool(n, n == "Shell"));
+    rpc(&td, &mut b, MIRROR_SPAWN, with(real.to_vec())).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, with(vec![tool(&"a".repeat(64), false), tool("a_b-C9", false)])).await;
+    td.shutdown().await;
+}
+
+fn review_spawn(id: &str, review: bool) -> Value {
+    let mut p = spawn_params(id);
+    p["settings"]["review"] = json!(review);
+    p["tools"] = json!([
+        {"name":"Read","description":"read","input_schema":{"type":"object"},"read_only":true},
+        {"name":"Shell","description":"run","input_schema":{"type":"object"},"read_only":false,"review":true}
+    ]);
+    p
+}
+
+/// 发一轮，按顺序收下每次调用并回结果，返回每次调用的原始参数；最后等这一轮结束。
+async fn run_calls(
+    td: &TestDaemon,
+    b: &mut TestClient,
+    id: &str,
+    sequence: u64,
+    text: &str,
+    count: usize,
+) -> Vec<Value> {
+    rpc(td, b, MIRROR_SEND, input(id, sequence, text)).await;
+    let mut calls = Vec::new();
+    for _ in 0..count {
+        let call = b.wait_notification(WAIT, |n| n.method == MIRROR_CALL).await.expect("mirror call");
+        result(td, b, &call.params, "done", false).await;
+        calls.push(call.params);
+    }
+    assert_eq!(event(b, "turn_done").await["turn"], turn(sequence));
+    calls
+}
+
+fn reviewed_flags(calls: &[Value]) -> Vec<bool> {
+    calls.iter().map(|c| c["reviewed"].as_bool().unwrap_or(false)).collect()
+}
+
+#[tokio::test]
+async fn status_reports_the_reviewer_capability_of_each_agent() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    let reviewers = |status: MirrorStatus| {
+        let mut r: Vec<_> = status.agents.into_iter().map(|a| (a.id, a.reviewer)).collect();
+        r.sort();
+        r
+    };
+    let status: MirrorStatus = b.call(&td, MIRROR_STATUS, json!({})).await.unwrap();
+    assert_eq!(reviewers(status), [("fake".into(), false), ("mock".into(), true)]);
+    td.set_fake_mirror_reviewer(true).await;
+    let raw = rpc(&td, &mut b, MIRROR_STATUS, json!({})).await;
+    let fake = raw["agents"].as_array().unwrap().iter().find(|a| a["id"] == "fake").unwrap();
+    assert_eq!(fake["reviewer"], true);
+    td.set_fake_mirror_reviewer(false).await;
+    let raw = rpc(&td, &mut b, MIRROR_STATUS, json!({})).await;
+    let fake = raw["agents"].as_array().unwrap().iter().find(|a| a["id"] == "fake").unwrap();
+    assert!(fake.get("reviewer").is_none());
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn spawn_with_review_needs_an_agent_with_a_reviewer() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    let mut p = fake_spawn(RUN);
+    p["settings"]["review"] = json!(true);
+    rejection(&td, &mut b, MIRROR_SPAWN, p.clone(), "no_reviewer").await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM mirror_runs").fetch_one(td.ctx.store.pool()).await.unwrap(),
+        0
+    );
+    td.set_fake_mirror_reviewer(true).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, p).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN_B, true)).await;
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn reviewed_flag_follows_confirmation_tool_spec_tool_use_id_and_asked_ids() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, true)).await;
+    // 没确认：全部 false
+    let calls = run_calls(&td, &mut b, RUN, 1, "ws-id u0 Shell {}", 1).await;
+    assert_eq!(reviewed_flags(&calls), [false]);
+    assert!(calls[0].get("reviewed").is_none());
+
+    let script = [
+        "review-confirm",
+        "ws-id a Shell {}", // 确认过、没被问过：true
+        "review-asked b",
+        "ws-id b Shell {}", // 被问过：false
+        "ws-id b Shell {}", // 同一个 id 再来（撤回后重发、重试）：这个运行里一直记着，仍然是 false
+        "ws-noid Shell {}", // 没有 tool_use_id：false
+        "review-asked d",
+        "ws-id d Read {}",  // 工具不要审：false
+        "ws-id d Shell {}", // d 还在 asked 里：false
+        "ws-id e Read {}",  // 不要审的工具：false
+    ]
+    .join("\n");
+    let calls = run_calls(&td, &mut b, RUN, 2, &script, 7).await;
+    assert_eq!(reviewed_flags(&calls), [true, false, false, false, false, false, false]);
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_run_spawned_without_review_never_reports_reviewed() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, false)).await;
+    let calls =
+        run_calls(&td, &mut b, RUN, 1, "review-confirm\nreview-asked x\nws-id a Shell {}\nws-id b Read {}", 2).await;
+    for call in &calls {
+        assert!(!serde_json::to_string(call).unwrap().contains("reviewed"), "{call}");
+    }
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn respawning_a_run_takes_the_new_review_setting_and_a_fresh_review_state() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, true)).await;
+    let calls = run_calls(&td, &mut b, RUN, 1, "review-confirm\nws-id a Shell {}", 1).await;
+    assert_eq!(reviewed_flags(&calls), [true]);
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, false)).await;
+    let calls = run_calls(&td, &mut b, RUN, 2, "review-confirm\nws-id a Shell {}", 1).await;
+    assert!(calls[0].get("reviewed").is_none());
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, true)).await;
+    // 新进程没有确认过
+    let calls = run_calls(&td, &mut b, RUN, 3, "ws-id a Shell {}", 1).await;
+    assert!(calls[0].get("reviewed").is_none());
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn changing_review_in_set_settings_asks_for_a_restart_and_keeps_the_process() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    let set = |id: &str, review: bool| json!({"run_id":id,"settings":{"review":review}});
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, false)).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN_B, true)).await;
+    run_calls(&td, &mut b, RUN_B, 1, "review-confirm", 0).await;
+    assert_eq!(rpc(&td, &mut b, MIRROR_SET_SETTINGS, set(RUN, true)).await, json!({"restart_required":true}));
+    assert_eq!(rpc(&td, &mut b, MIRROR_SET_SETTINGS, set(RUN, false)).await, json!({"restart_required":false}));
+    assert_eq!(rpc(&td, &mut b, MIRROR_SET_SETTINGS, set(RUN_B, false)).await, json!({"restart_required":true}));
+    assert_eq!(rpc(&td, &mut b, MIRROR_SET_SETTINGS, set(RUN_B, true)).await, json!({"restart_required":false}));
+    // 进程原样留着，审查状态没变：确认在 `set_settings` 之前的一轮里做，之后的一轮不再确认
+    let calls = run_calls(&td, &mut b, RUN_B, 2, "ws-id a Shell {}", 1).await;
+    assert_eq!(reviewed_flags(&calls), [true]);
+
+    let mut p = fake_spawn(RUN_C);
+    p["settings"]["review"] = json!(false);
+    rpc(&td, &mut b, MIRROR_SPAWN, p).await;
+    rejection(&td, &mut b, MIRROR_SET_SETTINGS, set(RUN_C, true), "no_reviewer").await;
+    assert_eq!(rpc(&td, &mut b, MIRROR_SET_SETTINGS, set(RUN_C, false)).await, json!({"restart_required":false}));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_resent_call_keeps_the_reviewed_value_it_was_created_with() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, true)).await;
+    rpc(&td, &mut b, MIRROR_SEND, input(RUN, 1, "review-confirm\nws-id a Shell {}")).await;
+    let call = next(&mut b).await;
+    assert_eq!(call.method, MIRROR_CALL);
+    assert_eq!(call.params["reviewed"], true);
+    b.disconnect(&td);
+    let mut b = td.mirror_connection("b");
+    assert!(!attach(&td, &mut b, RUN, 0).await);
+    let replay = next(&mut b).await;
+    assert_eq!(replay.method, MIRROR_CALL);
+    assert_eq!(replay.params, call.params);
+    result(&td, &mut b, &replay.params, "done", false).await;
+    assert_eq!(event(&mut b, "turn_done").await["turn"], turn(1));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn spawn_audit_records_whether_the_run_is_reviewed() {
+    let (td, mut human, mut b) = fake_fixture(MirrorLimits::default()).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, true)).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN_B, false)).await;
+    let audit: anycon_protocol::NodeAuditResult = human.call(&td, NODE_AUDIT, json!({"limit":200})).await.unwrap();
+    let review_of = |run: &str| {
+        audit
+            .entries
+            .iter()
+            .find(|e| e.action == "mirror.spawn" && e.target.as_deref() == Some(run))
+            .map(|e| e.detail["review"].clone())
+    };
+    assert_eq!(review_of(RUN), Some(json!(true)));
+    assert_eq!(review_of(RUN_B), Some(json!(false)));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn mock_declares_no_reviewer_unless_a_test_opts_in() {
+    let td = TestDaemon::start_mirror_serve(&[("sessions.max_concurrent", "5")]).await;
+    let mut human = td.local_cli_client();
+    let mut b = td.mirror_device_client("b", "B").await;
+    grant(&td, &mut human, "b", json!({"agents":["mock"],"max_runs":4})).await;
+    let raw = rpc(&td, &mut b, MIRROR_STATUS, json!({})).await;
+    let mock = raw["agents"].as_array().unwrap().iter().find(|a| a["id"] == "mock").unwrap();
+    assert!(mock.get("reviewer").is_none(), "{mock}");
+    rejection(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, true), "no_reviewer").await;
+    // 不审查的运行里，`review-confirm` 这样的脚本行不会让任何调用变成已审查
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, false)).await;
+    let calls = run_calls(&td, &mut b, RUN, 1, "review-confirm\nws-id a Shell {}", 1).await;
+    assert!(calls[0].get("reviewed").is_none(), "{}", calls[0]);
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn changing_review_is_answered_while_the_agent_runs_its_own_turn_but_other_changes_are_busy() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    td.set_fake_mirror_reviewer(true).await;
+    let mut p = fake_spawn(RUN);
+    p["settings"]["review"] = json!(true);
+    rpc(&td, &mut b, MIRROR_SPAWN, p).await;
+    let set = |review: bool| json!({"run_id":RUN,"settings":{"review":review}});
+    assert_eq!(rpc(&td, &mut b, MIRROR_SET_SETTINGS, set(true)).await, json!({"restart_required":false}));
+
+    // agent 自己开了一轮
+    td.fake.last_handle().inject(AgentEvent::TurnStarted).await;
+    assert!(event(&mut b, "turn_started").await["marker"].is_u64());
+    assert_eq!(rpc(&td, &mut b, MIRROR_SET_SETTINGS, set(false)).await, json!({"restart_required":true}));
+    rejection(&td, &mut b, MIRROR_SET_SETTINGS, set(true), "busy").await;
+
+    // 审查器之后没了：`no_reviewer` 按当前的能力判断，不按拉起时的快照
+    td.set_fake_mirror_reviewer(false).await;
+    rejection(&td, &mut b, MIRROR_SET_SETTINGS, set(true), "no_reviewer").await;
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn status_changed_is_pushed_when_only_the_reviewer_capability_flips() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    rpc(&td, &mut b, MIRROR_STATUS, json!({})).await;
+    b.drain_now();
+    td.set_fake_mirror_reviewer(true).await;
+    b.wait_notification(WAIT, |n| n.method == MIRROR_STATUS_CHANGED).await.expect("status changed on");
+    b.drain_now();
+    td.set_fake_mirror_reviewer(false).await;
+    b.wait_notification(WAIT, |n| n.method == MIRROR_STATUS_CHANGED).await.expect("status changed off");
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_sub_agent_call_gets_the_same_reviewed_decision_as_a_top_level_call() {
+    let (td, _, mut b) = fake_fixture(MirrorLimits::default()).await;
+    rpc(&td, &mut b, MIRROR_SPAWN, review_spawn(RUN, true)).await;
+    let script = [
+        "ws-sub p0 s0 Shell {}", // 没确认：false
+        "review-confirm",
+        "ws-sub p1 s1 Shell {}", // 确认过、没被问过：true
+        "ws-id t1 Shell {}",     // 顶层调用：同样是 true
+        "review-asked s2",
+        "ws-sub p2 s2 Shell {}", // 被问过：false
+        "ws-sub p3 s3 Read {}",  // 不要审的工具：false
+    ]
+    .join("\n");
+    let calls = run_calls(&td, &mut b, RUN, 1, &script, 5).await;
+    assert_eq!(reviewed_flags(&calls), [false, true, true, false, false]);
+    let parents: Vec<_> = calls.iter().map(|c| c["parent_tool_use_id"].as_str()).collect();
+    assert_eq!(parents, [Some("p0"), Some("p1"), None, Some("p2"), Some("p3")]);
     td.shutdown().await;
 }

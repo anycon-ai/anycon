@@ -2,16 +2,19 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{atomic::AtomicBool, atomic::Ordering, Arc, Mutex},
 };
 
+use anycon_adapters::claude_code::probe::OPTION_NO_PUSH;
 use anycon_agent_api::{
     Adapter, AdapterError, AgentHandle, DisconnectReason, ProbeContext, Result, ResumeHandle, SpawnRequest,
 };
-use anycon_protocol::{AgentCapabilities, AgentHost, AgentInfo, AgentIssue, AgentStatus, SessionSettings};
+use anycon_protocol::{
+    AgentCapabilities, AgentHost, AgentInfo, AgentIssue, AgentStatus, ConfigOption, ConfigOptionKind, SessionSettings,
+};
 use uuid::Uuid;
 
-use super::{context, handle::MirrorHandle, source::*, MirrorAudit, Target, ToolGate};
+use super::{context, handle::MirrorHandle, source::*, MirrorAudit, Reviewer, Target, ToolGate};
 use crate::wstools::{
     detect_shell,
     policy::{self, Mode, SessionRules},
@@ -19,6 +22,9 @@ use crate::wstools::{
 };
 
 type SharedRules = Arc<Mutex<SessionRules>>;
+
+/// 这条连接上 B 的主人是否信任 A 的审查器（`mirror_links.trust_reviewer` 的内存副本）。同一条连接上的 agent 共用一个。
+pub(crate) type TrustFlag = Arc<AtomicBool>;
 
 /// 一个镜像 agent。源、显示身份、附件上限和审计出口由装配方提供。
 pub struct MirrorAdapter {
@@ -31,6 +37,7 @@ pub struct MirrorAdapter {
     max_attachment_bytes: u64,
     config: Option<Arc<crate::config::ConfigStore>>,
     rules: Mutex<VecDeque<(String, SharedRules)>>,
+    trust: TrustFlag,
 }
 
 impl MirrorAdapter {
@@ -68,7 +75,33 @@ impl MirrorAdapter {
             max_attachment_bytes,
             config: None,
             rules: Mutex::default(),
+            trust: TrustFlag::default(),
         })
+    }
+
+    /// 接上连接的信任开关。没有接的 adapter 永远不信任审查器，也就没有 `auto` 模式。
+    pub(crate) fn with_trust(mut self, trust: TrustFlag) -> Self {
+        self.trust = trust;
+        self
+    }
+
+    /// 工具门现读：连接信任开着，源最近的状态说这个 agent 有审查器。
+    fn reviewer(&self) -> Reviewer {
+        let (trust, source, agent) = (self.trust.clone(), self.source.clone(), self.agent.clone());
+        Reviewer::new(move || trust.load(Ordering::Acquire) && source.reviewer(&agent))
+    }
+
+    /// 读不到源的状态时保留上次列出的 `auto`（只要信任和 target 还开着）：模式列表不该因为一次掉线就变，
+    /// 否则 `auto` 会话的下一轮会被报成设置无效，而不是 agent 不可用。
+    fn keep_auto(&self, info: &mut AgentInfo, ctx: &ProbeContext) {
+        let listed = ctx.previous.as_ref().is_some_and(|prev| prev.modes.iter().any(|m| m.id == Mode::Auto.id()));
+        if listed && self.trust.load(Ordering::Acquire) {
+            info.modes = policy::modes_with_auto();
+        }
+    }
+
+    fn target_on(&self) -> bool {
+        self.config.as_ref().is_none_or(|config| config.get().mirror.target)
     }
     pub(crate) fn with_config(mut self, config: Arc<crate::config::ConfigStore>) -> Self {
         self.config = Some(config);
@@ -76,6 +109,8 @@ impl MirrorAdapter {
     }
 
     pub(crate) fn mark_target_off(info: &mut AgentInfo) {
+        // `auto` 要 `[mirror] target` 开着；关着时模式列表里不留它
+        info.modes.retain(|mode| mode.id != Mode::Auto.id());
         info.status = AgentStatus::Disabled;
         info.issue =
             Some(AgentIssue { code: "target_off".into(), message: "Mirror target is disabled".into(), hint: None });
@@ -95,6 +130,22 @@ impl MirrorAdapter {
         let rules = entry.1.clone();
         recent.push_back(entry);
         rules
+    }
+}
+
+/// 「不 push、不开 PR」（docs/spec/daemon.md § 29.15）：只在这个节点的工具门上起作用，不传给源节点，改了立即生效。
+fn no_push_option() -> ConfigOption {
+    ConfigOption {
+        id: OPTION_NO_PUSH.to_string(),
+        label: "No push, no pull requests".to_string(),
+        description: Some(
+            "Refuse `git push`, `gh pr create` and `gh pr merge` in commands this node runs for the agent. \
+             A guard rail against routine pushes, not a boundary: a script that pushes still gets through."
+                .to_string(),
+        ),
+        kind: ConfigOptionKind::Bool,
+        choices: vec![],
+        default: serde_json::Value::Bool(false),
     }
 }
 
@@ -133,6 +184,9 @@ fn refusal_message(reason: Refusal) -> String {
         }
         Refusal::AgentNotReady => {
             "The agent isn't ready on the node that has it. Check the agent's status there and try again when it's ready."
+        }
+        Refusal::NoReviewer => {
+            "The agent's node no longer offers a reviewer for this agent. Choose another permission mode."
         }
         Refusal::Busy => {
             "The agent is still handling an earlier request in this session. Wait for it to finish before sending another message."
@@ -187,7 +241,7 @@ impl Adapter for MirrorAdapter {
             issue: None,
             allow_custom_model: false,
             modes: policy::modes(),
-            options: vec![],
+            options: vec![no_push_option()],
             // 源上 agent 的斜杠命令读的是源那台机器上的文件，镜像 agent 不列。
             commands: Vec::new(),
             capabilities: AgentCapabilities {
@@ -211,12 +265,25 @@ impl Adapter for MirrorAdapter {
                     info.models = agent.models;
                     info.version = agent.version;
                     info.allow_custom_model = agent.allow_custom_model;
+                    // `auto`：连接的信任、源报的 reviewer、`[mirror] target` 三样都成立才列出
+                    if self.trust.load(Ordering::Acquire) && agent.reviewer && self.target_on() {
+                        info.modes = policy::modes_with_auto();
+                    }
                     return info;
                 }
                 None => ("out_of_scope".into(), "Source does not offer this agent".into()),
             },
-            Ok(Err(error)) => source_status_issue(error),
-            Err(_) => source_status_issue(SourceError::Offline),
+            Ok(Err(error)) => {
+                // 只有 A 够不着时才保留；A 明确拒绝（撤销、停用、源关了……）时 `auto` 不再成立
+                if matches!(error, SourceError::Offline) {
+                    self.keep_auto(&mut info, ctx);
+                }
+                source_status_issue(error)
+            }
+            Err(_) => {
+                self.keep_auto(&mut info, ctx);
+                source_status_issue(SourceError::Offline)
+            }
         };
         info.issue = Some(AgentIssue { code: issue.0, message: issue.1, hint: None });
         info
@@ -245,6 +312,15 @@ impl Adapter for MirrorAdapter {
             return Err(AdapterError::Unsupported("forking mirror runs".into()));
         }
         let mode = mode(&req.settings)?;
+        let reviewer = self.reviewer();
+        // 只看信任和 target：模式列表在短暂掉线时有意保留 `auto`，源离线要走下面照常的离线路径；
+        // 「A 不在线算没有审查器」由工具门逐个调用判断
+        if mode == Mode::Auto && !(self.trust.load(Ordering::Acquire) && self.target_on()) {
+            return Err(AdapterError::InvalidSettings {
+                field: "mode".into(),
+                reason: "auto needs a trusted reviewer on the agent's node".into(),
+            });
+        }
         let shell = detect_shell(&req.env);
         let kind = shell.as_ref().map(|sh| sh.kind);
         let ws = Workspace::new(&req.cwd, (*req.env).clone(), shell, self.max_attachment_bytes)?;
@@ -288,7 +364,7 @@ impl Adapter for MirrorAdapter {
             other => other.into(),
         })?;
         let rules = self.session_rules(&req.session_id);
-        let gate = ToolGate::with_rules(ws, mode, rules, target);
+        let gate = ToolGate::with_rules(ws, mode, rules, target, Some(reviewer));
         let resume = ResumeHandle { agent_session_id: spawn.run_id, launch_args: serde_json::Value::Null };
         Ok(Box::new(MirrorHandle::start(
             source,

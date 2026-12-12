@@ -373,12 +373,23 @@ pub async fn stats(c: &Ctx, p: TwinStatsParams) -> Result<TwinStatsResult> {
 
 /// 采用 agent 声明的 unattended 标记；危险模式无论是否缺省都不能由 Twin 使用。
 pub(crate) fn settings(c: &Ctx, s: &TwinScope) -> Result<(String, SessionSettings)> {
+    // 镜像 agent（`host` 有值）在别的机器上，命令的放行取决于那台机器的审查器：Twin 不用它，缺省也不挑它（ADR-83 第 10 条）
     let agent = s
         .agent
         .clone()
-        .or_else(|| c.agents.list().agents.iter().find(|a| a.status == AgentStatus::Ready).map(|a| a.id.clone()))
+        .or_else(|| {
+            c.agents
+                .list()
+                .agents
+                .iter()
+                .find(|a| a.status == AgentStatus::Ready && a.host.is_none())
+                .map(|a| a.id.clone())
+        })
         .ok_or_else(|| invalid("agent", "unavailable"))?;
     let info = c.agents.info(&agent).ok_or_else(|| invalid("agent", "unavailable"))?;
+    if info.host.is_some() {
+        return Err(invalid("agent", "mirrored"));
+    }
     if !info.options.iter().any(|o| o.id == "no_push" && o.kind == ConfigOptionKind::Bool) {
         return Err(invalid("agent", "no_push_unsupported"));
     }

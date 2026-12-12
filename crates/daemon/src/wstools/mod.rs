@@ -1,7 +1,7 @@
 //! 工作区工具：镜像 agent 的文件工具和命令工具，由项目所在的节点在会话的工作目录里执行
 //! （docs/spec/daemon.md § 29.6，[ADR-79](../../../../docs/decisions.md)）。
 //!
-//! agent 进程在别的节点上，它那边的内置文件工具和命令工具是关着的；模型调的是这里的六个工具，名字和参数照
+//! agent 进程在别的节点上，它那边的内置文件工具和命令工具是关着的；模型调的是这里的七个工具，名字和参数照
 //! Claude Code 的内置工具：
 //!
 //! | 工具 | 类别 | 模块 |
@@ -9,6 +9,7 @@
 //! | `Read` | `file_read` | [`files`] |
 //! | `Write`、`Edit` | `file_edit` | [`files`] |
 //! | `Glob`、`Grep` | `search` | [`search`] |
+//! | `Diff` | `search` | [`diff`] |
 //! | `Shell` | `shell` | [`shell`] |
 //!
 //! [`Workspace`] 是一个会话的工作目录加上执行这些工具要的东西（环境、shell）。它只负责**执行**：
@@ -23,7 +24,11 @@
 
 #![deny(missing_docs)]
 
+mod diff;
+#[cfg(test)]
+pub(crate) use diff::{test_git, test_git_env};
 mod files;
+pub mod nopush;
 mod paths;
 pub mod policy;
 mod search;
@@ -35,6 +40,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::gitops::Git;
 use anycon_protocol::{EditKind, FileChangeKind, ToolCallDetail, ToolCategory, ToolResultDetail};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -54,6 +60,8 @@ pub struct ToolSpec {
     pub read_only: bool,
     /// 工具的协议类别。
     pub category: ToolCategory,
+    /// 这个工具的调用在审查的运行里要先过 agent 所在节点的审查器（docs/spec/daemon.md § 29.14）。只有命令是。
+    pub review: bool,
 }
 
 /// 工具结果里的一块内容。
@@ -123,7 +131,7 @@ pub fn category(tool: &str) -> Option<ToolCategory> {
     Some(match tool {
         "Read" => ToolCategory::FileRead,
         "Write" | "Edit" => ToolCategory::FileEdit,
-        "Glob" | "Grep" => ToolCategory::Search,
+        "Glob" | "Grep" | "Diff" => ToolCategory::Search,
         "Shell" => ToolCategory::Shell,
         _ => return None,
     })
@@ -135,6 +143,8 @@ struct Inner {
     /// 命令的全部环境（和本机 agent 进程拿到的一样）。
     env: HashMap<String, String>,
     shell: Option<ShellInfo>,
+    /// `Diff` 用的 git 运行器（用 `env`）。
+    git: Git,
     /// `Read` 返回图片的大小上限。
     max_image_bytes: u64,
 }
@@ -159,8 +169,9 @@ impl Workspace {
         if !root.is_dir() {
             return Err(io::Error::new(io::ErrorKind::NotADirectory, "the working directory is not a directory"));
         }
+        let git = Git::new(Arc::new(env.clone()));
         Ok(Workspace {
-            inner: Arc::new(Inner { root, env, shell, max_image_bytes }),
+            inner: Arc::new(Inner { root, env, shell, git, max_image_bytes }),
             mutating: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
@@ -194,6 +205,7 @@ impl Workspace {
                 ),
                 read_only: true,
                 category: ToolCategory::FileRead,
+                review: false,
             },
             ToolSpec {
                 name: "Write",
@@ -205,6 +217,7 @@ impl Workspace {
                 input_schema: schema(json!({ "file_path": string, "content": string }), &["file_path", "content"]),
                 read_only: false,
                 category: ToolCategory::FileEdit,
+                review: false,
             },
             ToolSpec {
                 name: "Edit",
@@ -224,6 +237,7 @@ impl Workspace {
                 ),
                 read_only: false,
                 category: ToolCategory::FileEdit,
+                review: false,
             },
             ToolSpec {
                 name: "Glob",
@@ -243,6 +257,7 @@ impl Workspace {
                 ),
                 read_only: true,
                 category: ToolCategory::Search,
+                review: false,
             },
             ToolSpec {
                 name: "Grep",
@@ -268,6 +283,29 @@ impl Workspace {
                 ),
                 read_only: true,
                 category: ToolCategory::Search,
+                review: false,
+            },
+            ToolSpec {
+                name: "Diff",
+                description: format!(
+                    "Show what changed in the git repository of the working directory on the remote {os} machine. \
+                     By default it shows the uncommitted changes (staged and unstaged) since the last commit. With \
+                     base (a commit, branch or tag) it shows everything since the point where the current history and \
+                     base diverged, including uncommitted changes. path limits the output to one file or directory. \
+                     stat: true gives one line per changed file instead of the patch. Untracked files are listed by \
+                     name. It only reads and needs no approval, so prefer it over running git diff with Shell."
+                ),
+                input_schema: schema(
+                    json!({
+                        "base": { "type": "string", "description": "Commit, branch or tag to compare with. Defaults to the last commit (HEAD)." },
+                        "path": { "type": "string", "description": "File or directory to limit the output to, absolute or relative to the working directory." },
+                        "stat": { "type": "boolean", "description": "One line per changed file (added and deleted lines) instead of the patch." },
+                    }),
+                    &[],
+                ),
+                read_only: true,
+                category: ToolCategory::Search,
+                review: false,
             },
         ];
         if let Some(shell) = &self.inner.shell {
@@ -295,6 +333,7 @@ impl Workspace {
                 ),
                 read_only: false,
                 category: ToolCategory::Shell,
+                review: true,
             });
         }
         specs
@@ -335,6 +374,25 @@ impl Workspace {
                 blocking(move || {
                     i.prepare(&root)?;
                     let detail = ToolCallDetail { query: Some(i.pattern), path: i.path, ..Default::default() };
+                    Ok(Preview { category: ToolCategory::Search, detail, diff: None, fingerprints: None })
+                })
+                .await
+            }
+            "Diff" => {
+                let i: diff::DiffInput = parse(tool, input)?;
+                blocking(move || {
+                    i.prepare(&root)?;
+                    let base = i.base.as_deref().map(str::trim);
+                    let description = match base {
+                        Some(base) => format!("Changes since {base}"),
+                        None => "Uncommitted changes".to_owned(),
+                    };
+                    let detail = ToolCallDetail {
+                        query: base.map(str::to_owned),
+                        path: i.path,
+                        description: Some(description),
+                        ..Default::default()
+                    };
                     Ok(Preview { category: ToolCategory::Search, detail, diff: None, fingerprints: None })
                 })
                 .await
@@ -412,6 +470,16 @@ impl Workspace {
                 let i: search::GrepInput = parse(tool, input)?;
                 on_start()?;
                 Ok(blocking(move || search::grep(&inner.root, &i)).await)
+            }
+            "Diff" => {
+                let i: diff::DiffInput = parse(tool, input)?;
+                on_start()?;
+                let root = inner.root.clone();
+                let prepared = blocking(move || i.prepare(&root)).await;
+                Ok(match prepared {
+                    Ok(p) => diff::diff(&inner.git, &inner.root, &p).await,
+                    Err(why) => ToolOutput::error(why),
+                })
             }
             "Write" | "Edit" => {
                 let mutation = FileMutation::parse(tool, input)?;

@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use anycon_adapters::claude_code::probe::VERSION_TIMEOUT_ENV;
 use anycon_adapters::ClaudeCodeAdapter;
 use anycon_agent_api::{
     Adapter, AdapterConfig, AgentEvent, AgentHandle, ProbeContext, ResumeHandle, SpawnRequest, WorkspaceBinding,
-    WorkspaceCall, WorkspaceCallResult, WorkspaceCaller, WorkspaceContent, WorkspaceContext, WorkspaceServer,
-    WorkspaceTool, ENV_STRIP,
+    WorkspaceCall, WorkspaceCallResult, WorkspaceCaller, WorkspaceContent, WorkspaceContext, WorkspaceReview,
+    WorkspaceServer, WorkspaceTool, ENV_STRIP,
 };
 use anycon_protocol::{AgentStatus, Event, SessionSettings, TurnDoneReason};
 use serde_json::{json, Value};
@@ -22,12 +23,13 @@ use tokio::sync::{mpsc, Notify};
 use tokio::task::{JoinHandle, JoinSet};
 
 const WAIT: Duration = Duration::from_secs(180);
-const TOOLS: [(&str, &str, &[&str], bool); 6] = [
+const TOOLS: [(&str, &str, &[&str], bool); 7] = [
     ("Read", "Read a remote file", &["file_path"], true),
     ("Write", "Write content to a remote file", &["file_path", "content"], false),
     ("Shell", "Run a command on the remote machine", &["command"], false),
     ("Glob", "List matching remote files", &["pattern"], true),
     ("Grep", "Search remote file contents", &["pattern"], true),
+    ("Diff", "Show changes in the remote repository", &[], true),
     ("Edit", "Replace a string in a remote file", &["file_path", "old_string", "new_string"], false),
 ];
 
@@ -36,12 +38,18 @@ fn enabled() -> bool {
 }
 
 fn real_env() -> HashMap<String, String> {
-    std::env::vars().filter(|(key, _)| !ENV_STRIP.contains(&key.as_str())).collect()
+    let mut env: HashMap<_, _> = std::env::vars().filter(|(key, _)| !ENV_STRIP.contains(&key.as_str())).collect();
+    // macOS 上新写入的启动脚本首次执行可能超过默认时限，版本探测仅用于准备测试环境。
+    env.entry(VERSION_TIMEOUT_ENV.into()).or_insert_with(|| "20000".into());
+    env
 }
 
 struct Caller {
     seen: mpsc::UnboundedSender<(String, Value)>,
     withdrawn: Notify,
+    /// 审查的运行：每次调用到达时像 daemon 那样取一次 `reviewed`。
+    review: std::sync::Mutex<Option<WorkspaceReview>>,
+    reviewed: std::sync::Mutex<Vec<bool>>,
 }
 
 struct WaitForCancellation<'a>(&'a Notify);
@@ -56,6 +64,10 @@ impl Drop for WaitForCancellation<'_> {
 impl WorkspaceCaller for Caller {
     async fn call(&self, call: WorkspaceCall) -> WorkspaceCallResult {
         let path = call.input["file_path"].as_str();
+        if let Some(review) = self.review.lock().unwrap().as_ref() {
+            let reviewed = review.take_reviewed(call.tool_use_id.as_deref());
+            self.reviewed.lock().unwrap().push(reviewed);
+        }
         let _ = self.seen.send((call.tool.clone(), call.input.clone()));
         let text = match (call.tool.as_str(), path) {
             ("Read", Some("cancel.txt")) => {
@@ -168,7 +180,12 @@ impl Fixture {
         assert_eq!(info.status, AgentStatus::Ready, "{:?}", info.issue);
         assert!(info.capabilities.mirrorable);
         let (send, seen) = mpsc::unbounded_channel();
-        let caller = Arc::new(Caller { seen: send, withdrawn: Notify::new() });
+        let caller = Arc::new(Caller {
+            seen: send,
+            withdrawn: Notify::new(),
+            review: Default::default(),
+            reviewed: Default::default(),
+        });
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let broker = tokio::spawn({
@@ -194,6 +211,7 @@ impl Fixture {
                     name: name.to_string(),
                     description: description.to_string(),
                     read_only: *read_only,
+                    review: false,
                     input_schema: json!({"type":"object","properties":properties,"required":keys}),
                 }
             })
@@ -217,6 +235,7 @@ impl Fixture {
             fork_from: None,
             agent_info: Arc::new(info),
             workspace: Some(WorkspaceBinding {
+                review: None,
                 tools,
                 context: WorkspaceContext {
                     environment: "The remote workspace uses a POSIX shell.".into(),
@@ -248,6 +267,12 @@ impl Fixture {
 
     async fn call(&mut self) -> (String, Value) {
         tokio::time::timeout(Duration::from_secs(60), self.seen.recv()).await.expect("model tool call").unwrap()
+    }
+
+    /// 真实进程收到的参数（驱动脚本记录，一行一次启动）。
+    fn argv(&self) -> Vec<Vec<String>> {
+        let path = format!("{}.argv", self.init.display());
+        std::fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
     fn frames(&self) -> Vec<Value> {
@@ -290,7 +315,7 @@ async fn real_workspace_only_advertises_the_allowlist() {
     let frames = f.frames();
     let tools: BTreeSet<_> = frames[0]["tools"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     let names: Vec<_> = TOOLS.iter().map(|(name, ..)| format!("mcp__anycon_workspace__{name}")).collect();
-    // 实测（CLI 2.1.332，带 `--permission-prompt-tool=stdio`）：允许表里的两个内置工具都在，再加六个工作区工具。
+    // 实测（CLI 2.1.333，带 `--permission-prompt-tool=stdio`）：允许表里的两个内置工具都在，再加七个工作区工具。
     let expected: BTreeSet<_> =
         ["AskUserQuestion", "Task"].into_iter().chain(names.iter().map(String::as_str)).collect();
     assert_eq!(tools, expected);
@@ -383,5 +408,41 @@ async fn real_workspace_setting_sources_preserve_login_and_connect_only_workspac
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0]["name"], "anycon_workspace");
     assert_eq!(servers[0]["status"], "connected");
+    h.shutdown().await.unwrap();
+}
+
+/// 审查的真实运行：证明进程在 auto 模式下启动（init 帧的 `permissionMode` 为 `auto`）、启动参数里没有任何
+/// 覆盖 `Shell` 的放行规则，且调用被报为 reviewed。镜像运行里 adapter 自己应答工作区的权限请求，
+/// `AgentEvent::Permission` 不会冒出来，所以它的缺席不能证明 agent 没问过；证据是 `reviewed` 的值：
+/// 问过的 id 一律报 false。它不证明分类器判断过这次调用：分类器的行为属于 CLI，记录在
+/// `docs/spec/daemon.md` § 29.4（那里也记录了按工具的放行规则要求全名完全匹配）。
+#[tokio::test]
+async fn real_reviewed_run_reports_reviewed_calls_without_a_permission_request() {
+    if !enabled() {
+        return;
+    }
+    let mut f = Fixture::new().await;
+    let review = WorkspaceReview::default();
+    let workspace = f.request.workspace.as_mut().unwrap();
+    for tool in &mut workspace.tools {
+        tool.review = tool.name == "Shell";
+    }
+    workspace.review = Some(review.clone());
+    *f.caller.review.lock().unwrap() = Some(review.clone());
+    assert!(f.request.agent_info.capabilities.mirror_reviewer);
+    let mut h = f.spawn(None).await;
+    h.send(common::input("Use the Shell tool to run the command `echo hello` exactly once, then stop.")).await.unwrap();
+    assert_eq!(finish(h.as_mut()).await.0, TurnDoneReason::Completed);
+    assert_eq!(f.frames()[0]["permissionMode"], "auto");
+    let argv = f.argv();
+    assert_eq!(argv.len(), 1);
+    let rules: Vec<&str> = argv[0].iter().filter_map(|arg| arg.strip_prefix("--allowedTools=")).collect();
+    for rule in rules.iter().flat_map(|rules| rules.split(',')) {
+        assert_ne!(rule, "mcp__anycon_workspace", "bare server rule");
+        assert_ne!(rule, "mcp__anycon_workspace__Shell", "Shell allow rule");
+        assert!(!rule.contains("Shell"), "{rule}");
+    }
+    assert_eq!(f.call().await, ("Shell".into(), json!({"command":"echo hello"})));
+    assert_eq!(*f.caller.reviewed.lock().unwrap(), vec![true]);
     h.shutdown().await.unwrap();
 }

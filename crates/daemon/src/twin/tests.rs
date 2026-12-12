@@ -2256,3 +2256,30 @@ async fn an_item_with_an_active_flow_run_is_not_in_the_twins_scope() {
     assert!(in_scope(&td.ctx, &scope, &fresh).await);
     td.shutdown().await;
 }
+
+#[tokio::test]
+async fn twin_never_uses_a_mirrored_agent() {
+    let (td, _) = fixture(false).await;
+    // 排在 fake 前面，缺省挑选如果不跳过镜像 agent 就会选到它
+    let source = crate::mirror::fake::FakeSource::new("aaa");
+    let adapter =
+        crate::mirror::MirrorAdapter::new("node", "Node", "aaa", "Aaa", source, Arc::new(td.ctx.audit.clone()), 1234)
+            .unwrap();
+    td.ctx.agents.set_dynamic("mirror:node", vec![Arc::new(adapter)]);
+    td.ctx.agents.probe("aaa@node", false).await;
+    let info = td.ctx.agents.info("aaa@node").unwrap();
+    assert!(info.host.is_some() && info.status == AgentStatus::Ready);
+    let mut scope = get(&td.ctx).await.unwrap().scope;
+    scope.agent = None;
+    assert_eq!(settings(&td.ctx, &scope).unwrap().0, "fake");
+    scope.agent = Some("aaa@node".into());
+    let err = settings(&td.ctx, &scope).unwrap_err();
+    let data = err.data.unwrap();
+    assert_eq!((data.field.as_deref(), data.reason.as_deref()), (Some("agent"), Some("mirrored")));
+    let err =
+        set(&td.ctx, &Caller::local_cli(), TwinSetParams { agent: Some("aaa@node".into()), ..Default::default() })
+            .await
+            .unwrap_err();
+    assert_eq!(err.data.unwrap().reason.as_deref(), Some("mirrored"));
+    td.shutdown().await;
+}

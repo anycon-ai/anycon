@@ -78,3 +78,11 @@ it('resumes an ordinary pause with only the run id', async () => {
   await user.click(screen.getByRole('button', { name: 'Resume run' }))
   expect(sent()).toEqual({ id: 'r1' })
 })
+
+it('resumes an unavailable-agent pause with only the run id, without asking for anything', async () => {
+  const user = userEvent.setup()
+  render(<FlowResume nodeId={N} run={flowRun({ status: 'paused', pause: { reason: 'agent_unavailable', detail: 'refused' } })} disabled={false} />)
+  await user.click(screen.getByRole('button', { name: 'Resume run' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await waitFor(() => expect(sent()).toEqual({ id: 'r1' }))
+})

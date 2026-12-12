@@ -47,6 +47,7 @@ pub struct ProtocolSchema {
     pub mirror_scope_get_result: MirrorScopeGetResult,
     pub mirror_scope_set_params: MirrorScopeSetParams,
     pub mirror_link_params: MirrorLinkParams,
+    pub mirror_link_set_params: MirrorLinkSetParams,
     pub mirror_link: MirrorLink,
     pub mirror_links_result: MirrorLinksResult,
     pub mirror_unlink_params: MirrorUnlinkParams,

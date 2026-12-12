@@ -112,8 +112,8 @@ async fn agent_turn(h: &HandleLog, text: &str, reason: TurnDoneReason) {
 async fn settled(f: &Fx, sid: &str) -> Outcome {
     let t = Instant::now();
     loop {
-        let o = observe(&f.td.ctx.sessions, Some(sid)).await.unwrap();
-        let out = classify(&o.seen, o.last_turn.as_ref(), o.last_error.as_ref());
+        let o = observe(&f.td.ctx.sessions, Some(sid), false).await.unwrap();
+        let out = classify(&o.seen, o.last_turn.as_ref(), o.last_error.as_ref(), o.role_kind(false));
         if out != Outcome::Wait {
             return out;
         }
@@ -136,8 +136,8 @@ async fn wait_turn_ended(f: &Fx, sid: &str, n: u64) {
 }
 
 async fn now_outcome(f: &Fx, sid: &str) -> Outcome {
-    let o = observe(&f.td.ctx.sessions, Some(sid)).await.unwrap();
-    classify(&o.seen, o.last_turn.as_ref(), o.last_error.as_ref())
+    let o = observe(&f.td.ctx.sessions, Some(sid), false).await.unwrap();
+    classify(&o.seen, o.last_turn.as_ref(), o.last_error.as_ref(), o.role_kind(false))
 }
 
 fn decl() -> BTreeMap<String, FlowOutput> {
@@ -151,9 +151,12 @@ fn block(verdict: &str) -> String {
 #[tokio::test]
 async fn no_session_id_means_not_created() {
     let f = Fx::quiet().await;
-    let o = observe(&f.td.ctx.sessions, None).await.unwrap();
+    let o = observe(&f.td.ctx.sessions, None, false).await.unwrap();
     assert_eq!(o.seen, Seen::NotCreated);
-    assert_eq!(classify(&o.seen, o.last_turn.as_ref(), o.last_error.as_ref()), Outcome::NeedSession);
+    assert_eq!(
+        classify(&o.seen, o.last_turn.as_ref(), o.last_error.as_ref(), o.role_kind(false)),
+        Outcome::NeedSession
+    );
     assert!(o.last_turn.is_none() && o.last_error.is_none() && o.last_event_ms.is_none());
     f.td.shutdown().await;
 }
@@ -174,7 +177,7 @@ async fn a_completed_turn_is_completed() {
     f.fsend(a, "hello").await.unwrap();
     f.wait_status(a, SessionStatus::Idle).await;
     assert_eq!(settled(&f, a).await, Outcome::Completed);
-    let o = observe(&f.td.ctx.sessions, Some(a)).await.unwrap();
+    let o = observe(&f.td.ctx.sessions, Some(a), false).await.unwrap();
     assert!(matches!(o.seen, Seen::Live(v) if !v.busy));
     assert!(o.last_event_ms.is_some());
     f.td.shutdown().await;
@@ -252,9 +255,12 @@ async fn a_deleted_session_is_gone() {
     f.wait_status(a, SessionStatus::Idle).await;
     // 保留期清理那样的 daemon 自己的删除。
     f.td.ctx.sessions.delete(a).await.unwrap();
-    let o = observe(&f.td.ctx.sessions, Some(a)).await.unwrap();
+    let o = observe(&f.td.ctx.sessions, Some(a), false).await.unwrap();
     assert_eq!(o.seen, Seen::Gone);
-    assert_eq!(classify(&o.seen, o.last_turn.as_ref(), o.last_error.as_ref()), Outcome::Failed("session_gone".into()));
+    assert_eq!(
+        classify(&o.seen, o.last_turn.as_ref(), o.last_error.as_ref(), o.role_kind(false)),
+        Outcome::Failed("session_gone".into())
+    );
     f.td.shutdown().await;
 }
 

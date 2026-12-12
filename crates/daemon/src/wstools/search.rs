@@ -25,7 +25,7 @@ const WALK_MAX_ENTRIES: usize = 200_000;
 /// `Grep` 不搜比这更大的文件。
 const GREP_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// `Grep` 输出的字节上限。
-const GREP_OUTPUT_MAX: usize = 256 * 1024;
+pub(super) const GREP_OUTPUT_MAX: usize = 256 * 1024;
 /// `Grep` 缺省的输出行数上限（`head_limit` 可以改）。
 const GREP_DEFAULT_LINES: usize = 500;
 /// `Grep` 一行最多显示这么多字符。
@@ -528,6 +528,53 @@ mod tests {
             i.head_limit = Some(2);
         });
         assert!(limited.joined_text().starts_with("1:one\n2:two\n[The results are incomplete"), "{limited:?}");
+    }
+
+    #[test]
+    fn glob_and_grep_refuse_dot_git_as_the_path_and_never_walk_into_it() {
+        let (_tmp, root) = root();
+        put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+        put(&root, ".git/logs/HEAD", "0000 1111 commit: zebramarker subject\n");
+        put(&root, "sub/.git/logs/HEAD", "0000 1111 commit: zebramarker nested\n");
+        put(&root, "wt/.git", "gitdir: /x/.git/worktrees/wt zebramarker\n");
+        put(&root, "src/main.rs", "zebramarker in source\n");
+        put(&root, ".hidden/h.txt", "zebramarker hidden\n");
+        put(&root, "target/out.txt", "zebramarker ignored\n");
+        put(&root, ".gitignore", "target/\n");
+        let refused = ".git is inside .git. The file tools do not read there.";
+        for path in [".git", ".git/logs", "sub/.GIT"] {
+            let g = glob_in(&root, "*", Some(path));
+            assert!(g.is_error && g.joined_text().ends_with("The file tools do not read there."), "{path}: {g:?}");
+            let r = grep_with(&root, "zebramarker", |i| i.path = Some(path.into()));
+            assert!(r.is_error && r.joined_text().ends_with("The file tools do not read there."), "{path}: {r:?}");
+        }
+        assert_eq!(glob_in(&root, "*", Some(".git")).joined_text(), refused);
+
+        // 自己走的时候不进 `.git`：隐藏的、被忽略的文件在别处也一样
+        for pattern in ["**/*", "HEAD", "*", "**/HEAD", "config", "logs/*"] {
+            let found = rel_lines(&root, &glob_in(&root, pattern, None));
+            assert!(
+                found.iter().all(|l| !l.contains(".git/") && l != ".git" && !l.ends_with("/.git")),
+                "{pattern}: {found:?}"
+            );
+        }
+        let all = rel_lines(&root, &glob_in(&root, "**/*", None));
+        assert!(all.contains(&".hidden/h.txt".to_string()) && all.contains(&"target/out.txt".to_string()), "{all:?}");
+        assert_eq!(glob_in(&root, "HEAD", None).joined_text(), "No files match the pattern.");
+
+        for mode in [None, Some("content"), Some("count")] {
+            let out = grep_with(&root, "zebramarker", |i| i.output_mode = mode.map(str::to_string));
+            let text = out.joined_text().replace('\\', "/");
+            assert!(
+                !text.contains(".git") && !text.contains("subject") && !text.contains("nested"),
+                "{mode:?}: {text}"
+            );
+            assert!(text.contains("src/main.rs"), "{mode:?}: {text}");
+        }
+        let only_in_git = grep_with(&root, "zebramarker subject", |_| {});
+        assert!(!only_in_git.is_error, "{only_in_git:?}");
+        assert!(!only_in_git.joined_text().contains(".git"), "{only_in_git:?}");
+        assert_eq!(only_in_git.detail.match_count, Some(0), "{only_in_git:?}");
     }
 
     #[test]

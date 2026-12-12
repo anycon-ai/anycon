@@ -425,6 +425,23 @@ daemon                      hub                        新客户端
 
 设备种类多一个 `mirror`：普通短码、Twin 短码、接入码和节点口令遇到它都拒绝（`reason = mirror_not_allowed`）。安全事件多四种：A 上 `mirror_source_linked` / `mirror_source_unlinked`，B 上 `mirror_target_linked` / `mirror_target_unlinked`。
 
+**`auto` 模式用到的字段和方法**（[ADR-83](decisions.md#adr-83-镜像的-auto-模式项目节点按连接信任源节点上-agent-自己的审查器)，规格 [spec/daemon.md § 29.14](spec/daemon.md#2914-auto-模式)）。字段都是布尔值，不带就按 `false`，所以旧版本的一方照常工作，只是没有这个模式：
+
+| 位置 | 字段 | 含义 |
+|---|---|---|
+| `MirrorAgent` | `reviewer` | A 上这个 agent 被镜像时有能用的审查器 |
+| `mirror.spawn` / `mirror.set_settings` 的 `settings` | `review` | B 要这个运行用审查器 |
+| `mirror.spawn` 的 `tools[]` | `review` | 这个工具的调用在审查的运行里要先过审查器 |
+| `mirror.call` | `reviewed` | A 报的：这次调用被审查器放行过。B 核实不了它 |
+| `MirrorLink` | `trust_reviewer` | B 的主人是否信任这条连接上的审查器 |
+| `AgentInfo.capabilities` | `mirror_reviewer` | 这个 agent 被镜像时有能用的审查器（adapter 声明） |
+
+| 方法 | 方向 | 说明 |
+|---|---|---|
+| `mirror.link_set` | C→D | B 上：`{ node_id, trust_reviewer, confirm? }` → `MirrorLink`。打开要主人确认（经 hub 调用带 `confirm`，B 的节点口令），关掉不用。只由人调用。成功后发 `mirror.changed` |
+
+安全事件另多两种，都在 B 上：`mirror_target_trust_on` / `mirror_target_trust_off`。
+
 ### 5.11 流程（[ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)）
 
 流程是由人保存的一份定义，说明一个清单项要经过哪些步骤、由哪个 agent 做、什么条件下重复；规格见 [spec/daemon.md § 30](spec/daemon.md#30-流程)。支持定义、运行和人的控制的节点公布 `node.info.capabilities.flow = true`；缺省读作 false。另公布 `capabilities.flow_routing = true` 的节点支持 `choice` 构件、`check` 和 `judge` 步骤、`gate` 的 `question` 形式、`flow.draft` 和 `flow.checks`；没有它的节点保存和开始含有这几样的定义时回 `unsupported`。流程的 `name`、`title`、`label`、`prompt`、`note`、`question` 是用户内容，和会话内容一样只在 E2E 通道里走。
@@ -454,7 +471,7 @@ daemon                      hub                        新客户端
 
 `Flow { id, name, format: 1, builtin, roles: { [name]: FlowRole }, body: [FlowNode], created_ms, updated_ms, bounds: { max_dispatches, max_parallel, max_judge_calls }, warnings?: [FlowIssue], errors?: [FlowIssue] }`（`max_judge_calls` 缺省读作 0）。`bounds`、`warnings` 和 `errors` 由 daemon 算，请求里带了也忽略；`errors` 不为空表示这份存着的流程按现在的规则已经不合格，不能用来开始运行。`FlowNode` 按 `kind` 分：`agent`（步骤：`role`、`prompt`、`inputs?`、`outputs?`、`changes?`、`retries?`）、`gate`（`form: confirm | review | question`、`of?`、`note?`、`options?: [{ value, label? }]`）、`check`（`name`：机器上定义的检查命令的名字）、`judge`（`question`、`inputs?`、`values`、`retries?`）、`loop`（`max`、`until`、`body`）、`map`（`over`、`max`、`body`）、`choice`（`branches: [{ title?, when: FlowCond, body }]`、`otherwise?`）。`FlowIssue { node?, code, field? }`。字段的含义、取值范围、校验规则和各个问题代码见 [spec/daemon.md § 30.2](spec/daemon.md#302-flow) 和 [§ 30.3](spec/daemon.md#303-校验引用和最坏次数)。
 
-`FlowRun` 和 `FlowExec`（一次运行和其中的一次执行）的字段见 [spec/daemon.md § 30.5](spec/daemon.md#305-flowrun-和-flowexec)。`FlowExec` 的 `outputs`、`report`、`draft` 是 agent 写的，按会话内容对待；`check` 执行的 `outputs` 是 `{ result: pass | fail, output }`（命令输出的末尾），`judge` 执行的是 `{ value, reason }`（模型写的），`question` 形式的 `gate` 的是 `{ choice?, answer }`（人写的）。`choice` 的执行带 `branch`：走了第几个分支（从 1 起，0 是 `otherwise`）。`FlowRun.hold` 多一个取值 `judge`，`pause.reason` 多两个取值 `check` 和 `judge`。`Todo` 多一个 `runs`（这一项上开始过的运行），「经过」多四种事件 `flow_started` / `flow_waiting` / `flow_resumed` / `flow_finished`，都不含会话内容；客户端遇到不认识的事件种类照常忽略。一项有没结束的运行时，不能把它交给 Twin（`todo.update { handler: twin }` → `invalid`，`data.reason = "run_active"`）；关闭或删除这一项会先取消它的运行。
+`FlowRun` 和 `FlowExec`（一次运行和其中的一次执行）的字段见 [spec/daemon.md § 30.5](spec/daemon.md#305-flowrun-和-flowexec)。`FlowExec` 的 `outputs`、`report`、`draft` 是 agent 写的，按会话内容对待；`check` 执行的 `outputs` 是 `{ result: pass | fail, output }`（命令输出的末尾），`judge` 执行的是 `{ value, reason }`（模型写的），`question` 形式的 `gate` 的是 `{ choice?, answer }`（人写的）。`choice` 的执行带 `branch`：走了第几个分支（从 1 起，0 是 `otherwise`）。`FlowRun.hold` 多一个取值 `judge`，`pause.reason` 另有取值 `check`、`judge`（[spec/daemon.md § 30.18](spec/daemon.md#3018-check-步骤)、[§ 30.19](spec/daemon.md#3019-judge-步骤)）和 `agent_unavailable`（镜像 agent 担任角色时，[§ 30.16](spec/daemon.md#3016-镜像-agent-担任角色)）。`Todo` 多一个 `runs`（这一项上开始过的运行），「经过」多四种事件 `flow_started` / `flow_waiting` / `flow_resumed` / `flow_finished`，都不含会话内容；客户端遇到不认识的事件种类照常忽略。一项有没结束的运行时，不能把它交给 Twin（`todo.update { handler: twin }` → `invalid`，`data.reason = "run_active"`）；关闭或删除这一项会先取消它的运行。
 
 `kind`、输出的 `type`、`form`、`op`、`changes`、`code`、`hold`、`pause.reason` 之后会多出新的取值。更新的 daemon 发来的、旧客户端不认识的取值，在线路上是它原来的字符串：客户端要放在缺省分支里处理（显示成「这个版本看不懂的步骤」），不能因此解析失败。daemon 在保存时拒绝它自己不认识的取值。
 

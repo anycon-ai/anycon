@@ -13,7 +13,14 @@ use crate::node_links::{by_id_or_name, devices, link_code_pairing_hint, link_err
 use crate::output::{sanitize_label, table, table_cell};
 
 pub async fn mirror(app: &App, cmd: MirrorCmd) -> Result<u8> {
-    if matches!(cmd, MirrorCmd::LinkCode | MirrorCmd::SetScope(_) | MirrorCmd::Link { .. } | MirrorCmd::Unlink { .. }) {
+    if matches!(
+        cmd,
+        MirrorCmd::LinkCode
+            | MirrorCmd::SetScope(_)
+            | MirrorCmd::Link { .. }
+            | MirrorCmd::Unlink { .. }
+            | MirrorCmd::Trust { .. }
+    ) {
         write_allowed("mirror")?;
     }
     let conn = app.conn().await?;
@@ -60,8 +67,77 @@ pub async fn mirror(app: &App, cmd: MirrorCmd) -> Result<u8> {
                 );
             }
         }
+        MirrorCmd::Trust { target, off } => trust(app, &conn, &target, !off).await?,
     }
     Ok(0)
+}
+
+async fn trust(app: &App, conn: &Conn, target: &str, on: bool) -> Result<()> {
+    let result = links(conn).await?;
+    let linked = by_id_or_name(&result.links, target, |l| &l.node_id, |l| &l.name)
+        .map_err(|matches| selection_error(target, &matches, |l| &l.node_id, "linked node", "anycon mirror links"))?;
+    // 本机调用不带口令；远程调用不在 CLI 里问口令，直接用 daemon 的拒绝说明指向那台节点本身。
+    let linked: MirrorLink = conn
+        .call(
+            methods::MIRROR_LINK_SET,
+            MirrorLinkSetParams { node_id: linked.node_id.clone(), trust_reviewer: on, confirm: None },
+        )
+        .await
+        .map_err(|error| trust_error(error, target))?;
+    if app.json() {
+        app.out.json_line(&linked);
+    } else {
+        for line in trust_lines(&linked, on) {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+fn trust_lines(linked: &MirrorLink, on: bool) -> Vec<String> {
+    let name = sanitize_label(&linked.name, 64, "node");
+    if !on {
+        return vec![format!("Trust in the reviewer on {name} is off.")];
+    }
+    let mut lines = vec![format!(
+        "Trust in the reviewer on {name} is on. In Auto mode, agents from {name} can run commands on this node \
+         without your approval when their reviewer allows them."
+    )];
+    // 对方的状态还没读到时不知道有没有审查器，不下结论。
+    if linked.status.as_ref().is_some_and(|status| !status.agents.iter().any(|agent| agent.reviewer)) {
+        lines.push(format!(
+            "No agent on {name} offers a reviewer yet (Claude Code 2.1.333 or later is needed), so Auto mode will not \
+             appear until one does."
+        ));
+    }
+    lines
+}
+
+fn trust_error(mut error: CliError, target: &str) -> CliError {
+    let target = table_cell(target);
+    match error.reason.as_deref() {
+        Some("target_off") => {
+            error.message = "Using other nodes' agents is turned off on this node. Run `anycon config set mirror.target true` first, then turn trust on."
+                .into();
+        }
+        Some("owner_required" | "confirm") => {
+            error.message.push_str(&format!(
+                ". Turning trust on from another device needs the node password: run `anycon mirror trust {target}` \
+                 in a terminal on the node that has the project, or turn it on in the Web UI."
+            ));
+        }
+        Some("owner_password_unset" | "owner_password_untrusted") => {
+            error.message.push_str(&format!(
+                ". Turning trust on needs the node owner's confirmation: run `anycon mirror trust {target}` in a \
+                 terminal on the node that has the project."
+            ));
+        }
+        _ if error.code == "not_found" => {
+            error.message = "No such linked node. See `anycon mirror links`.".into();
+        }
+        _ => {}
+    }
+    error
 }
 
 async fn link_code(app: &App, conn: &Conn) -> Result<()> {
@@ -270,6 +346,9 @@ async fn print_links(app: &App, conn: &Conn) -> Result<()> {
             if let Some(id) = &linked.device_id {
                 println!("  Mirror device ID: {}", table_cell(id));
             }
+            if linked.trust_reviewer {
+                println!("  Trusts the reviewer on that node: yes");
+            }
             print_agents(linked, info.mirror_target);
         }
     }
@@ -350,12 +429,122 @@ mod tests {
             issue: Some(MirrorAgentIssue { code: "link_revoked".into(), message: "Mirror device was revoked".into() }),
             models: vec![],
             allow_custom_model: false,
+            reviewer: false,
         };
         assert_eq!(agent_availability(&agent, true, false, true), LINK_REVOKED);
         assert_eq!(agent_availability(&agent, true, true, false), LINK_REVOKED);
         assert_eq!(agent_availability(&agent, false, false, false), TARGET_OFF);
         agent.issue = None;
         assert_eq!(agent_availability(&agent, true, false, false), HOST_OFFLINE);
+    }
+
+    fn trust_link(reviewer: bool) -> MirrorLink {
+        MirrorLink {
+            node_id: "node-1".into(),
+            name: "build-host".into(),
+            fingerprint: "f".into(),
+            paired_ms: 1,
+            online: true,
+            status: Some(MirrorStatus {
+                name: "build-host".into(),
+                remaining_runs: 1,
+                remaining_turns: 1,
+                enabled: true,
+                paused: false,
+                agents: vec![MirrorAgent {
+                    id: "claude".into(),
+                    label: "Claude".into(),
+                    status: AgentStatus::Ready,
+                    version: None,
+                    issue: None,
+                    models: vec![],
+                    allow_custom_model: false,
+                    reviewer,
+                }],
+            }),
+            trust_reviewer: true,
+            device_id: None,
+        }
+    }
+
+    #[test]
+    fn trust_parses_node_and_off_flag() {
+        let parse = |args: &[&str]| {
+            let mut all = vec!["anycon", "mirror", "trust"];
+            all.extend_from_slice(args);
+            Cli::try_parse_from(all)
+        };
+        let Command::Mirror(MirrorCmd::Trust { target, off }) = parse(&["build"]).unwrap().command else {
+            unreachable!();
+        };
+        assert_eq!((target.as_str(), off), ("build", false));
+        let Command::Mirror(MirrorCmd::Trust { off, .. }) = parse(&["build", "--off"]).unwrap().command else {
+            unreachable!();
+        };
+        assert!(off);
+        assert!(parse(&[]).is_err());
+    }
+
+    #[test]
+    fn trust_request_omits_confirm() {
+        let params = MirrorLinkSetParams { node_id: "n".into(), trust_reviewer: true, confirm: None };
+        assert_eq!(serde_json::to_value(params).unwrap(), json!({"node_id":"n","trust_reviewer":true}));
+    }
+
+    #[test]
+    fn trust_output_for_on_and_off() {
+        let lines = trust_lines(&trust_link(true), true);
+        assert_eq!(
+            lines,
+            ["Trust in the reviewer on build-host is on. In Auto mode, agents from build-host can run commands on \
+              this node without your approval when their reviewer allows them."]
+        );
+        assert_eq!(trust_lines(&trust_link(true), false), ["Trust in the reviewer on build-host is off."]);
+        let hostile = MirrorLink { name: "build\u{1b}-host".into(), ..trust_link(true) };
+        assert!(trust_lines(&hostile, true).iter().all(|line| !line.contains('\u{1b}')));
+    }
+
+    #[test]
+    fn trust_on_hints_when_no_agent_offers_a_reviewer() {
+        let lines = trust_lines(&trust_link(false), true);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[1],
+            "No agent on build-host offers a reviewer yet (Claude Code 2.1.333 or later is needed), so Auto mode \
+             will not appear until one does."
+        );
+        // 对方状态未知时不猜。
+        assert_eq!(trust_lines(&MirrorLink { status: None, ..trust_link(false) }, true).len(), 1);
+    }
+
+    #[test]
+    fn trust_errors_are_plain_sentences() {
+        let with_reason = |code: ErrorCode, reason: &str| {
+            let rpc = anycon_daemon::worktree::err_reason(code, "refused", reason);
+            trust_error(rpc.into(), "build")
+        };
+        let off = with_reason(ErrorCode::Forbidden, "target_off");
+        assert!(off.message.contains("turned off on this node") && off.message.contains("mirror.target true"));
+        let missing = trust_error(CliError::new(1, "not_found", "no such link"), "build");
+        assert!(missing.message.contains("anycon mirror links"));
+        let required = with_reason(ErrorCode::Forbidden, "owner_required");
+        assert_eq!(
+            required.message,
+            "refused (owner_required). Turning trust on from another device needs the node password: run `anycon \
+             mirror trust build` in a terminal on the node that has the project, or turn it on in the Web UI."
+        );
+        assert_eq!(
+            with_reason(ErrorCode::Forbidden, "confirm").message.split(". ").nth(1),
+            required.message.split(". ").nth(1)
+        );
+        let unset = with_reason(ErrorCode::Forbidden, "owner_password_unset");
+        assert_eq!(
+            unset.message,
+            "refused (owner_password_unset). Turning trust on needs the node owner's confirmation: run `anycon mirror \
+             trust build` in a terminal on the node that has the project."
+        );
+        let wrong = with_reason(ErrorCode::Forbidden, "owner_wrong_password");
+        assert_eq!(wrong.message, "refused (owner_wrong_password)");
     }
 
     #[test]

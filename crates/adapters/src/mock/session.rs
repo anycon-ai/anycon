@@ -175,6 +175,8 @@ struct Shared {
     session_id: String,
     cwd: PathBuf,
     workspace: Option<WorkspaceBinding>,
+    /// 测试开关（[`super::REVIEWER_ENV`]）：关着时 `review-*` 脚本行什么也不做。
+    reviewer: bool,
     effective: Mutex<Effective>,
     busy: AtomicBool,
     closed: AtomicBool,
@@ -217,6 +219,7 @@ impl MockHandle {
             session_id: req.session_id,
             cwd: req.cwd,
             workspace: req.workspace,
+            reviewer: super::reviewer_enabled(&req.config),
             effective: Mutex::new(effective),
             busy: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -351,6 +354,11 @@ struct Turn {
 }
 
 impl Turn {
+    /// 测试开关打开时的工作区绑定；关着时 `review-*` 脚本行不碰审查状态。
+    fn reviewer(&self) -> Option<&WorkspaceBinding> {
+        self.shared.reviewer.then_some(self.shared.workspace.as_ref()).flatten()
+    }
+
     /// 每个事件之前的停顿 / 取消检查。
     async fn pause(&self) -> std::result::Result<(), Stop> {
         if self.token.is_cancelled() {
@@ -382,15 +390,21 @@ impl Turn {
     }
 
     async fn workspace_call(&mut self, tool: &str, input: Value) -> std::result::Result<(), Stop> {
+        let id = uuid::Uuid::new_v4();
+        self.workspace_call_with(tool, input, Some(format!("mock_tu_{id}")), None).await
+    }
+
+    /// 指定 `tool_use_id`（或不带）发一次工作区调用。
+    async fn workspace_call_with(
+        &mut self,
+        tool: &str,
+        input: Value,
+        tool_use_id: Option<String>,
+        parent_tool_use_id: Option<String>,
+    ) -> std::result::Result<(), Stop> {
         self.pause().await?;
         let workspace = self.shared.workspace.as_ref().expect("mirrored turn");
-        let id = uuid::Uuid::new_v4();
-        let call = WorkspaceCall {
-            tool: tool.into(),
-            input,
-            tool_use_id: Some(format!("mock_tu_{id}")),
-            parent_tool_use_id: None,
-        };
+        let call = WorkspaceCall { tool: tool.into(), input, tool_use_id, parent_tool_use_id };
         let result = tokio::select! {
             biased;
             _ = self.token.cancelled() => return Err(Stop::Cancelled),
@@ -511,24 +525,84 @@ async fn run_turn(
     let _ = tx.send(AgentEvent::Event(Event::TurnDone { turn_id, reason, usage: Some(usage) })).await;
 }
 
+/// 脚本里的一行显式指令。
+enum WsLine<'a> {
+    /// 工作区调用，`tool_use_id` 按指令随机、指定或不带。
+    Call(&'a str, Value, ToolUseId),
+    /// `review-confirm`：像 adapter 确认进程在审查模式那样调 `WorkspaceReview::confirm`。
+    Confirm,
+    /// `review-asked <id>`：像 adapter 报告这次调用被转交权限宿主那样调 `asked`。
+    Asked(&'a str),
+}
+
+enum ToolUseId {
+    Random,
+    Fixed(String),
+    Missing,
+    /// 子 agent 发的调用：`(父工具调用 id, tool_use_id)`。
+    Sub(String, String),
+}
+
+/// 解析一行。`ws <工具> <JSON>` 带随机 `tool_use_id`，`ws-id <id> <工具> <JSON>` 指定 `tool_use_id`，`ws-noid <工具> <JSON>` 不带，`ws-sub <父 id> <id> <工具> <JSON>` 是子 agent 发的（带 `parent_tool_use_id`）。
+fn ws_line(line: &str) -> Option<WsLine<'_>> {
+    let line = line.trim();
+    if line == "review-confirm" {
+        return Some(WsLine::Confirm);
+    }
+    if let Some(id) = line.strip_prefix("review-asked ") {
+        return Some(WsLine::Asked(id.trim()));
+    }
+    let (kind, rest) = line.split_once(' ')?;
+    let (id, rest) = match kind {
+        "ws" => (ToolUseId::Random, rest),
+        "ws-noid" => (ToolUseId::Missing, rest),
+        "ws-sub" => {
+            let (parent, rest) = rest.split_once(' ')?;
+            let (id, rest) = rest.split_once(' ')?;
+            (ToolUseId::Sub(parent.to_string(), id.to_string()), rest)
+        }
+        "ws-id" => {
+            let (id, rest) = rest.split_once(' ')?;
+            (ToolUseId::Fixed(id.to_string()), rest)
+        }
+        _ => return None,
+    };
+    let (tool, input) = rest.split_once(' ')?;
+    Some(WsLine::Call(tool, serde_json::from_str(input).ok()?, id))
+}
+
 /// 按消息里的顺序交替运行普通脚本和显式工作区调用。JSON 参数不参与普通关键词匹配。
 async fn workspace_script(t: &mut Turn, eff: &Effective, prompt: &str) -> std::result::Result<TurnDoneReason, Stop> {
     let mut plain = String::new();
     let mut reason = TurnDoneReason::Completed;
     for line in prompt.split_inclusive('\n') {
-        let call = line.trim().strip_prefix("ws ").and_then(|rest| {
-            let (tool, input) = rest.split_once(' ')?;
-            let input = serde_json::from_str(input).ok()?;
-            Some((tool, input))
-        });
-        if let Some((tool, input)) = call {
+        if let Some(directive) = ws_line(line) {
             if !plain.is_empty() {
                 if script(t, eff, &plain, &plain.to_lowercase(), &[]).await? == TurnDoneReason::Error {
                     reason = TurnDoneReason::Error;
                 }
                 plain.clear();
             }
-            t.workspace_call(tool, input).await?;
+            match directive {
+                WsLine::Call(tool, input, ToolUseId::Random) => t.workspace_call(tool, input).await?,
+                WsLine::Call(tool, input, ToolUseId::Fixed(id)) => {
+                    t.workspace_call_with(tool, input, Some(id), None).await?
+                }
+                WsLine::Call(tool, input, ToolUseId::Sub(parent, id)) => {
+                    t.workspace_call_with(tool, input, Some(id), Some(parent)).await?
+                }
+                WsLine::Call(tool, input, ToolUseId::Missing) => t.workspace_call_with(tool, input, None, None).await?,
+                WsLine::Confirm => {
+                    if let Some(review) = t.reviewer().and_then(|w| w.review.as_ref()) {
+                        review.confirm();
+                    }
+                }
+                WsLine::Asked(id) => {
+                    if let Some(review) = t.reviewer().and_then(|w| w.review.as_ref()) {
+                        review.asked(id);
+                    }
+                }
+            }
         } else {
             plain.push_str(line);
         }

@@ -18,6 +18,7 @@ export const FLOW_REASONS: Record<Exclude<FlowPauseReason, 'user' | 'unknown'>, 
   worktree: true,
   check: true,
   judge: true,
+  agent_unavailable: true,
 }
 
 export const isKnownFlowReason = (reason: string): reason is keyof typeof FLOW_REASONS => Object.hasOwn(FLOW_REASONS, reason)

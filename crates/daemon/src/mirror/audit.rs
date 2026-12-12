@@ -16,12 +16,17 @@ impl MirrorAudit for Audit {
         let (allowed_by, device) = match record.allowed_by {
             Some(AllowedBy::Mode) => (Some("mode"), None),
             Some(AllowedBy::SessionRule) => (Some("session_rule"), None),
+            Some(AllowedBy::Reviewer) => (Some("reviewer"), None),
             Some(AllowedBy::User(device)) => (Some("user"), Some(device)),
             None => (None, None),
         };
         let mut detail = serde_json::json!({
             "tool": record.tool, "category": record.category, "allowed_by": allowed_by
         });
+        // 按规则拒绝的记录只记规则名，不记命令
+        if let Some(rule) = record.rule {
+            detail["rule"] = rule.into();
+        }
         if let Some(id) = record.denied_by.or(device) {
             detail["by_device"] = id.into();
         }

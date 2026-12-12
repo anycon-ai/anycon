@@ -140,6 +140,7 @@ pub struct FakeAdapter {
     pub spawn_delay: Mutex<Duration>,
     spawn_pause: Mutex<Option<NativeListPause>>,
     mirrorable: AtomicBool,
+    mirror_reviewer: AtomicBool,
     pub fail_spawn: Mutex<Option<AdapterErrorKind>>,
     pub spawns: Mutex<Vec<SpawnRecord>>,
     pub handles: Mutex<Vec<Arc<HandleLog>>>,
@@ -299,6 +300,7 @@ impl FakeAdapter {
             spawn_delay: Mutex::new(Duration::ZERO),
             spawn_pause: Mutex::new(None),
             mirrorable: AtomicBool::new(false),
+            mirror_reviewer: AtomicBool::new(false),
             fail_spawn: Mutex::new(None),
             spawns: Mutex::new(Vec::new()),
             handles: Mutex::new(Vec::new()),
@@ -417,6 +419,7 @@ impl FakeAdapter {
                 import: self.import_supported.load(Ordering::SeqCst),
                 system_prompt: self.system_prompt.load(Ordering::SeqCst),
                 mirrorable: self.mirrorable.load(Ordering::SeqCst),
+                mirror_reviewer: self.mirror_reviewer.load(Ordering::SeqCst),
                 oneshot: self.oneshot.load(Ordering::SeqCst),
             },
             probed_at_ms: crate::util::now_ms(),
@@ -1377,6 +1380,12 @@ impl TestDaemon {
         .await
     }
 
+    /// [`TestDaemon::start_mirror`]，并带 git 夹具（`new_repo`）：流程要在项目里开 worktree，角色用镜像 agent（`fake@source`）。
+    pub async fn start_mirror_git(source: Arc<crate::mirror::fake::FakeSource>) -> TestDaemon {
+        Self::start_inner(&[], false, None, Kit::Mirror(source), true, vec![], crate::update::UpdateCheckOptions::off())
+            .await
+    }
+
     /// 用可编排的 fake 和支持工作区调用的 mock 测镜像源端。
     pub async fn start_mirror_serve(overrides: &[(&str, &str)]) -> TestDaemon {
         Self::start_mirror_serve_hub(overrides, None).await
@@ -1396,6 +1405,17 @@ impl TestDaemon {
             crate::update::UpdateCheckOptions::off(),
         )
         .await
+    }
+
+    /// 登记一条离线的镜像连接（只有行，没有配对），测 `mirror.link_set` 这类只动本地记录的方法。
+    pub async fn seed_mirror_link(&self, id: &str, name: &str) {
+        self.ctx.mirror_links.seed(&self.ctx, id, name).await;
+    }
+
+    /// 切换假 agent 的 `mirror_reviewer` 能力并重新探测，让 `mirror.status` 立即反映。
+    pub async fn set_fake_mirror_reviewer(&self, on: bool) {
+        self.fake.mirror_reviewer.store(on, Ordering::SeqCst);
+        self.ctx.agents.probe("fake", false).await;
     }
 
     pub fn set_mirror_limits(&self, limits: MirrorLimits) {
@@ -1672,7 +1692,8 @@ impl TestDaemon {
                             source.clone(),
                             mirror_audit.clone(),
                             limit,
-                        );
+                        )
+                        .map(|a| a.with_trust(source.trust.clone()));
                         Some(adapter.into_iter().map(|a| Arc::new(a) as Arc<dyn anycon_agent_api::Adapter>).collect())
                     }
                     Kit::Fake => Some(vec![fake.clone() as Arc<dyn anycon_agent_api::Adapter>]),

@@ -1,4 +1,4 @@
-import type { AgentInfo, MirrorLink, MirrorLinkParams, MirrorScopeGetParams, MirrorScopeGetResult, MirrorScopeSetParams, MirrorStatus, MirrorUnlinkParams, NodeInfo, PeerDevice } from '@/protocol'
+import type { AgentInfo, MirrorLink, MirrorLinkParams, MirrorLinkSetParams, MirrorScopeGetParams, MirrorScopeGetResult, MirrorScopeSetParams, MirrorStatus, MirrorUnlinkParams, NodeInfo, PeerDevice } from '@/protocol'
 import { mockAgent, nodeInfo } from './factories'
 import { type FakeRpc, rpcError } from './fakeRpc'
 
@@ -70,6 +70,8 @@ export class FakeMirrorDaemon {
   codeError: Error | null = null
   linkError: Error | null = null
   password: string | null = null
+  /** `mirror.link_set` 要抛的错（`target_off` 之类）。 */
+  trustError: Error | null = null
 
   constructor(rpc: FakeRpc) {
     rpc.handlers['mirror.links'] = () => ({ links: this.links })
@@ -84,6 +86,21 @@ export class FakeMirrorDaemon {
       if (this.password && params.confirm !== this.password) throw rpcError('forbidden', 'confirm', 'owner_wrong_password')
       const link = mirrorLink({ node_id: params.node_id })
       this.links = [...this.links, link]
+      return link
+    }
+    rpc.handlers['mirror.link_set'] = (raw) => {
+      const params = raw as MirrorLinkSetParams
+      const index = this.links.findIndex((link) => link.node_id === params.node_id)
+      if (index < 0) throw rpcError('not_found')
+      if (params.trust_reviewer) {
+        if (this.trustError) throw this.trustError
+        if (this.password && !params.confirm) throw rpcError('forbidden', 'confirm', 'owner_required')
+        if (this.password && params.confirm !== this.password) throw rpcError('forbidden', 'confirm', 'owner_wrong_password')
+      }
+      const link: MirrorLink = { ...this.links[index]! }
+      if (params.trust_reviewer) link.trust_reviewer = true
+      else delete link.trust_reviewer
+      this.links = this.links.map((item, i) => (i === index ? link : item))
       return link
     }
     rpc.handlers['mirror.unlink'] = (raw) => {

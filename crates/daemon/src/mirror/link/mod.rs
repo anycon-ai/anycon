@@ -17,7 +17,7 @@ use std::time::Duration;
 use anycon_agent_api::Adapter;
 use anycon_protocol::{
     methods, AgentStatus, DeviceKind, Empty, ErrorCode, MirrorAgentIssue, MirrorLink, MirrorLinkParams,
-    MirrorLinksResult, MirrorStatus, MirrorUnlinkParams, RpcError, SecurityEventKind,
+    MirrorLinkSetParams, MirrorLinksResult, MirrorStatus, MirrorUnlinkParams, RpcError, SecurityEventKind,
 };
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -83,6 +83,8 @@ struct Registered {
 
 struct Connection {
     source: Arc<NetworkSource>,
+    /// `mirror_links.trust_reviewer` 的内存副本，连接上的 adapter 和工具门现读它。
+    trust: crate::mirror::TrustFlag,
     adapters: Mutex<BTreeMap<String, Registered>>,
     monitor: Mutex<Option<JoinHandle<()>>>,
 }
@@ -227,8 +229,18 @@ impl Links {
             }
         };
         let mut row = match store::save(&c.store, &entry).await {
-            Ok(row) => row,
+            Ok(row) => {
+                // 换了对端密钥的重新配对在库里已经把信任清掉；已有连接的内存开关立刻跟上，不等后面的状态读取
+                if let Some(connection) = self.sources.lock().unwrap().get(&entry.id) {
+                    connection.trust.store(row.trust_reviewer, Ordering::Release);
+                }
+                row
+            }
             Err(error) => {
+                // 库里的状态不确定时不信任
+                if let Some(connection) = self.sources.lock().unwrap().get(&entry.id) {
+                    connection.trust.store(false, Ordering::Release);
+                }
                 // nodes.json 是配对真源。首次登记失败时撤回本地配对，下次可以从头重试。
                 if !self.sources.lock().unwrap().contains_key(&entry.id) {
                     let _ = client.remove_node(&entry.id).await;
@@ -279,6 +291,8 @@ impl Links {
         }
         let connection = match previous {
             Some(connection) if reuse_connection => {
+                // 换了对端密钥的重新配对会把信任清掉，沿用的连接要跟上
+                connection.trust.store(row.trust_reviewer, Ordering::Release);
                 if let Some(status) = row.status.as_ref() {
                     connection.apply_status(c, &row.node_id, status).await;
                 }
@@ -303,6 +317,92 @@ impl Links {
         );
         changed(c);
         Ok(row)
+    }
+
+    /// 打开或关掉对这条连接上审查器的信任（docs/spec/daemon.md § 29.14）。
+    pub(crate) async fn link_set(&self, c: &Ctx, caller: &Caller, params: MirrorLinkSetParams) -> Result<MirrorLink> {
+        let MirrorLinkSetParams { node_id, trust_reviewer: on, confirm } = params;
+        let find = || async {
+            store::rows(&c.store)
+                .await
+                .map_err(storage_error)?
+                .into_iter()
+                .find(|row| row.node_id == node_id)
+                .ok_or_else(|| RpcError::new(ErrorCode::NotFound, "no such mirror link"))
+        };
+        // 正在生效的值：有连接时是内存里的开关（重新配对时库写失败，内存已关而行可能还是开），否则是行里的
+        let in_effect = |row: &MirrorLink| {
+            self.sources.lock().unwrap().get(&node_id).map_or(row.trust_reviewer, |c| c.trust.load(Ordering::Acquire))
+        };
+        // 口令确认可能很慢（退避、哈希），不能占着连接操作锁：先在锁外看一眼、确认，进锁后再读一次。
+        let needs_confirm = |row: &MirrorLink| on && in_effect(row) != on && !caller.local;
+        let mut confirmed = false;
+        let row = find().await?;
+        let confirmed_identity = row.fingerprint.clone();
+        if on {
+            check_target(c)?;
+        }
+        if needs_confirm(&row) {
+            c.enroll
+                .confirm_owner_as(caller, confirm.as_deref(), "mirror.owner_rejected", "confirm", json!({}))
+                .await?;
+            confirmed = true;
+        }
+        drop(confirm);
+        let _op = self.ops.lock().await;
+        let row = find().await?;
+        if on {
+            check_target(c)?;
+            // 等锁期间换了对端密钥的重新配对：刚才的确认是对原来那个身份给的
+            if identity_changed(&confirmed_identity, &row.fingerprint) {
+                return Err(err_reason(ErrorCode::Forbidden, "the linked node changed, confirm again", "confirm"));
+            }
+        }
+        // 关掉时，内存和行都已经是关才是空操作：上一次关掉时库写失败的话，内存是关的、行还是开，
+        // 重试必须把行补写成关，否则重启或同一密钥重新配对后信任会在没有确认的情况下回到开
+        let memory_on = self.sources.lock().unwrap().get(&node_id).map(|c| c.trust.load(Ordering::Acquire));
+        let changes = if on { in_effect(&row) != on } else { row.trust_reviewer || memory_on == Some(true) };
+        if changes {
+            // 锁外读到的值在等锁时变了（刚才是空操作，现在要打开）：这种情况没有确认过，不能放行
+            if needs_confirm(&row) && !confirmed {
+                return Err(err_reason(ErrorCode::Forbidden, "owner confirmation is required", "confirm"));
+            }
+            let connection = self.sources.lock().unwrap().get(&node_id).cloned();
+            if on {
+                if !store::set_trust(&c.store, &node_id, on).await.map_err(storage_error)? {
+                    return Err(RpcError::new(ErrorCode::NotFound, "no such mirror link"));
+                }
+                if let Some(connection) = &connection {
+                    connection.trust.store(on, Ordering::Release);
+                }
+            } else {
+                // 关掉要保证工具门先不再信任：库写失败时返回错误，内存里已经是关的
+                if let Some(connection) = &connection {
+                    connection.trust.store(false, Ordering::Release);
+                }
+                if !store::set_trust(&c.store, &node_id, on).await.map_err(storage_error)? {
+                    return Err(RpcError::new(ErrorCode::NotFound, "no such mirror link"));
+                }
+            }
+            c.audit.record(caller, "mirror.trust", Some(&node_id), json!({ "node": node_id, "on": on })).await;
+            c.peers.link_security_event(
+                if on { SecurityEventKind::MirrorTargetTrustOn } else { SecurityEventKind::MirrorTargetTrustOff },
+                &node_id,
+                &row.name,
+                Some(&caller.device_id),
+            );
+            if let Some(connection) = &connection {
+                // 模式列表随开关变：等探测完成再返回，下一次 `agent.list` 和会话的复核已经是新的
+                connection.reprobe_now(c).await;
+            }
+            changed(c);
+        }
+        let mut view = find().await?;
+        if let Some(connection) = self.sources.lock().unwrap().get(&node_id) {
+            connection.update_link_view(&mut view);
+        }
+        view.device_id = mirror_device_id(c);
+        Ok(view)
     }
 
     pub(crate) async fn links(&self, c: &Ctx) -> Result<MirrorLinksResult> {
@@ -379,6 +479,7 @@ impl Links {
             Arc::new(Refresh::new(last_read, Duration::from_millis(self.status_probe_age_ms.load(Ordering::Relaxed))));
         let connection = Arc::new(Connection {
             source: Arc::new(NetworkSource::new(peer, row.status.clone(), self.offline_grace_ms.clone(), refresh)),
+            trust: Arc::new(AtomicBool::new(row.trust_reviewer)),
             adapters: Mutex::default(),
             monitor: Mutex::default(),
         });
@@ -402,6 +503,14 @@ impl Links {
             )));
         }
         connection
+    }
+
+    /// 不经 hub 登记一条离线连接，让别的测试不用配对也能调 `mirror.link_set` 这类方法。
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) async fn seed(&self, c: &Ctx, id: &str, name: &str) {
+        let entry = client::NodeEntry { id: id.into(), name: name.into(), pubkey: String::new(), paired_at_ms: 0 };
+        let row = store::save(&c.store, &entry).await.unwrap();
+        self.add(c, &row, None, None);
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -432,6 +541,8 @@ fn group(node: &str) -> String {
 
 impl Connection {
     fn update_link_view(&self, row: &mut MirrorLink) {
+        // 报内存里正在生效的信任值，库里的行在写失败时可能落后
+        row.trust_reviewer = self.trust.load(Ordering::Acquire);
         row.online = self.source.online();
         if let Some(error) = self.source.disconnect_reason() {
             row.online = false;
@@ -452,6 +563,13 @@ impl Connection {
             task.abort();
         }
         self.source.close()
+    }
+
+    async fn reprobe_now(&self, c: &Ctx) {
+        let ids: Vec<String> = self.adapters.lock().unwrap().values().map(|a| a.adapter.id().to_string()).collect();
+        for id in ids {
+            c.agents.probe(&id, true).await;
+        }
     }
 
     fn reprobe(&self, c: &Ctx) {
@@ -488,7 +606,7 @@ impl Connection {
                     .map(|adapter| Registered {
                         name: status.name.clone(),
                         label: agent.label.clone(),
-                        adapter: Arc::new(adapter.with_config(c.config.clone())),
+                        adapter: Arc::new(adapter.with_config(c.config.clone()).with_trust(self.trust.clone())),
                     })
                 });
                 if let Some(registered) = registered {
@@ -601,6 +719,11 @@ async fn refresh_status(c: &Ctx, connection: &Arc<Connection>, node: &str, liven
     }
 }
 
+/// 两次读到的指纹不同：这条连接在两次读取之间换成了另一个身份。
+fn identity_changed(confirmed: &str, now: &str) -> bool {
+    confirmed != now
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,6 +757,65 @@ mod tests {
         td.shutdown().await;
     }
 
+    fn memory_trust(td: &TestDaemon, node: &str) -> bool {
+        td.ctx.mirror_links.sources.lock().unwrap().get(node).unwrap().trust.load(Ordering::Acquire)
+    }
+
+    #[tokio::test]
+    async fn turning_trust_off_takes_effect_in_memory_even_when_the_store_write_fails() {
+        let td = TestDaemon::start().await;
+        td.seed_mirror_link("a", "Source").await;
+        let mut client = td.local_cli_client();
+        let set = |on: bool| json!({"node_id": "a", "trust_reviewer": on});
+        let _: MirrorLink = client.call(&td, methods::MIRROR_LINK_SET, set(true)).await.unwrap();
+        assert!(memory_trust(&td, "a"));
+        sqlx::query(
+            "CREATE TRIGGER fail_trust_write BEFORE UPDATE ON mirror_links BEGIN SELECT RAISE(ABORT, 'disk'); END",
+        )
+        .execute(td.ctx.store.pool())
+        .await
+        .unwrap();
+        client.call::<MirrorLink>(&td, methods::MIRROR_LINK_SET, set(false)).await.unwrap_err();
+        assert!(!memory_trust(&td, "a"), "the gate no longer trusts although the row could not be written");
+        let stored = store::rows(&td.ctx.store).await.unwrap();
+        assert!(stored[0].trust_reviewer, "the row is unchanged");
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn trust_reported_and_checked_is_the_value_in_effect_when_the_row_is_stale() {
+        let td = TestDaemon::start().await;
+        td.seed_mirror_link("a", "Source").await;
+        let mut client = td.local_cli_client();
+        let set = |on: bool| json!({"node_id": "a", "trust_reviewer": on});
+        let _: MirrorLink = client.call(&td, methods::MIRROR_LINK_SET, set(true)).await.unwrap();
+        // 重新配对时库写失败的结果：内存已关，行还是开
+        td.ctx.mirror_links.sources.lock().unwrap().get("a").unwrap().trust.store(false, Ordering::Release);
+        assert!(store::rows(&td.ctx.store).await.unwrap()[0].trust_reviewer);
+        let links: MirrorLinksResult = client.call(&td, methods::MIRROR_LINKS, json!({})).await.unwrap();
+        assert!(!links.links[0].trust_reviewer, "the list reports what the gate uses");
+        // 打开不是空操作：库写失败时报错，说明走了正常路径
+        sqlx::query(
+            "CREATE TRIGGER fail_trust_write BEFORE UPDATE ON mirror_links BEGIN SELECT RAISE(ABORT, 'disk'); END",
+        )
+        .execute(td.ctx.store.pool())
+        .await
+        .unwrap();
+        client.call::<MirrorLink>(&td, methods::MIRROR_LINK_SET, set(true)).await.unwrap_err();
+        assert!(!memory_trust(&td, "a"), "a failed write must not turn trust on");
+        sqlx::query("DROP TRIGGER fail_trust_write").execute(td.ctx.store.pool()).await.unwrap();
+        let view: MirrorLink = client.call(&td, methods::MIRROR_LINK_SET, set(true)).await.unwrap();
+        assert!(view.trust_reviewer);
+        assert!(memory_trust(&td, "a"), "the mode comes back");
+        td.shutdown().await;
+    }
+
+    #[test]
+    fn a_confirmation_given_for_one_key_does_not_carry_over_to_another() {
+        assert!(!identity_changed("aa:bb", "aa:bb"));
+        assert!(identity_changed("aa:bb", "cc:dd"));
+    }
+
     async fn connected_target(td: &TestDaemon, interval: Duration) -> (TestTransport, TestClient, SessionSummary) {
         let (client, peer) = TestTransport::connected("a");
         let links = &td.ctx.mirror_links;
@@ -657,6 +839,7 @@ mod tests {
                 issue: None,
                 models: vec![],
                 allow_custom_model: false,
+                reviewer: false,
             }],
             remaining_runs: 2,
             remaining_turns: 20,

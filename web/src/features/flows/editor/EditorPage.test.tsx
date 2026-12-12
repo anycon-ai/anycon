@@ -247,3 +247,45 @@ it('generates role and step identifiers once and keeps the role reference', asyn
     flow: { roles: { qa_reviewer: { label: 'QA Reviewer' } }, body: [{ role: 'qa_reviewer', id: 'read_patch', title: 'Review changes' }] },
   })
 })
+
+it('keeps a saved local agent and its settings selectable while the agent is in error', async () => {
+  useNodes.getState().setAgents(node, [
+    mockAgent({ id: 'a@m1', label: 'Alpha', host: { name: 'Mac', node_id: 'm1' } }),
+    mockAgent({ status: 'error' }),
+    mockAgent({ id: 'disabled', label: 'Disabled', enabled: false }),
+  ], 'local')
+  rpc.handlers[METHODS.FLOW_GET] = () => ({ ...flow, roles: {
+    writer: { agent: 'mock', model: 'mock-large', thinking: 'high', mode: 'plan' },
+  } })
+  render(<EditorPage node={node} id="saved" />)
+  const picker = await screen.findByRole('combobox', { name: 'Agent' })
+  expect(within(picker).getAllByRole('option').map(o => o.getAttribute('value'))).toEqual(['', 'mock', 'disabled', 'a@m1'])
+  expect(picker).toHaveDisplayValue('Mock')
+  expect(screen.getByRole('combobox', { name: 'Model' })).toHaveDisplayValue('Mock Large')
+  expect(screen.getByRole('combobox', { name: 'Thinking level' })).toHaveDisplayValue('high')
+  expect(screen.getByRole('combobox', { name: 'Permission mode' })).toHaveDisplayValue('Plan')
+  for (const name of ['Mock Small', 'low', 'Ask']) expect(screen.getByRole('option', { name })).toBeEnabled()
+  const user = userEvent.setup()
+  await user.selectOptions(picker, 'disabled')
+  expect(picker).toHaveValue('disabled')
+  await user.selectOptions(picker, 'mock')
+  expect(picker).toHaveValue('mock')
+})
+
+it('offers mirrored roles, explains unavailable agents and saves the chosen mirror', async () => {
+  const host = { name: 'Mac', node_id: 'm1' }
+  useNodes.getState().setAgents(node, [
+    mockAgent({ id: 'a@m1', label: 'Alpha · Mac', host, models: [{ id: 'fast', label: 'Fast\u202eModel' }] }),
+    mockAgent({ id: 'b@m1', label: 'Beta', host, status: 'error', issue: { code: 'host_offline', message: 'offline' } }),
+  ], 'mirrors')
+  rpc.handlers[METHODS.FLOW_PUT] = () => flow
+  render(<EditorPage node={node} id="saved" />)
+  const picker = await screen.findByRole('combobox', { name: 'Agent' })
+  expect(picker).toHaveValue('')
+  expect(within(picker).getByRole('option', { name: /Beta.*Mac.*Mirror.*offline/ })).toBeDisabled()
+  await userEvent.setup().selectOptions(picker, within(picker).getByRole('option', { name: 'Alpha · Mac · Mirror' }))
+  expect(screen.getByRole('option', { name: 'Fast Model' })).toHaveValue('fast')
+  await check()
+  fireEvent.click(button('Save'))
+  await waitFor(() => expect(puts()[0]).toMatchObject({ flow: { roles: { writer: { agent: 'a@m1' } } } }))
+})

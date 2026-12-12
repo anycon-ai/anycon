@@ -30,6 +30,10 @@ if mode == "codex-daemon":
 if mode in ("claude", "codex"):
     if mode == "codex":
         require_linked_codex_auth(pathlib.Path(os.environ["CODEX_HOME"]))
+    # 记下真实进程收到的参数（不含可执行文件），供测试检查放行规则。
+    if "ANYCON_TEST_CLAUDE_INIT" in os.environ:
+        with open(os.environ["ANYCON_TEST_CLAUDE_INIT"] + ".argv", "a", encoding="utf-8") as log:
+            log.write(json.dumps(args[1:]) + "\n")
     with subprocess.Popen(args, stdin=sys.stdin, stdout=subprocess.PIPE) as cli:
         for line in cli.stdout:
             try:
@@ -38,7 +42,7 @@ if mode in ("claude", "codex"):
                 msg = {}
             if msg.get("type") == "system" and msg.get("subtype") == "init":
                 with open(os.environ["ANYCON_TEST_CLAUDE_INIT"], "a", encoding="utf-8") as log:
-                    log.write(json.dumps({key: msg.get(key) for key in ("tools", "mcp_servers")}) + "\n")
+                    log.write(json.dumps({key: msg.get(key) for key in ("tools", "mcp_servers", "permissionMode")}) + "\n")
             if mode == "codex" and msg.get("method") == "mcpServer/startupStatus/updated":
                 with open(os.environ["ANYCON_TEST_CODEX_MCP_STATUS"], "a", encoding="utf-8") as log:
                     log.write(json.dumps(msg["params"]) + "\n")

@@ -6,7 +6,7 @@ import type { TFunction } from 'i18next'
 import type { Project } from '@/protocol'
 import { SettingsControls } from '@/components/SettingsControls'
 import { Composer, type ComposerOptionsControl } from '@/components/Composer'
-import { localizeAgentMode } from '@/features/mirror/agent'
+import { autoModeUnavailable, localizeAgentMode } from '@/features/mirror/agent'
 import { PageHeader } from '@/components/PageHeader'
 import { SessionStatusIcon, sessionTone } from '@/components/StatusDot'
 import { attachmentSupport } from '@/features/attachments/support'
@@ -648,6 +648,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
               }}
               modelLabel={modelLabel}
               modeLabel={modeLabel}
+              autoUnavailable={autoModeUnavailable(agent, baseSettings?.mode)}
               isDangerousMode={isDangerousMode}
               onRetryTurn={running || offline || archived ? undefined : onRetryTurn}
               onResendMessage={offline || archived ? undefined : onResendMessage}

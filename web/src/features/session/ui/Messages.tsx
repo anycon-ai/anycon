@@ -657,10 +657,12 @@ export function TurnUsage({ block, copyText, finish, fork }: { block: TurnDoneBl
 
 // ---- 错误 / 系统行 ----
 
-export function ErrorView({ block, onRetry }: { block: ErrorBlock; onRetry?: () => void }) {
+export function ErrorView({ block, onRetry, autoUnavailable }: { block: ErrorBlock; onRetry?: () => void; /** 镜像会话还停在「自动」模式，而这个 agent 现在的模式里已经没有它。 */ autoUnavailable?: boolean }) {
   const { t, i18n } = useTranslation()
   const severity = errorSeverity(block.code)
-  const explained = errorExplanation(t, i18n.language, block)
+  // 信任被关掉、或对方不再提供审查器之后，「自动」模式的镜像会话下一轮被拒绝：说明怎么办，不显示原文
+  const autoRejected = autoUnavailable === true && block.code === 'invalid_settings'
+  const explained = autoRejected ? t('agentError.mirror_auto_unavailable') : errorExplanation(t, i18n.language, block)
   if (severity === 'notice') {
     // 重连中、上下文被重置之类：淡色提示，不是错误，也不打断阅读（不用 alert）。窄屏上文字多了会换行，不会撑出屏幕
     return (
@@ -689,8 +691,8 @@ export function ErrorView({ block, onRetry }: { block: ErrorBlock; onRetry?: () 
     >
       <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
       <div className="min-w-0 flex-1">
-        <p className="font-medium">{block.message}</p>
-        {explained ? <p className="mt-0.5 text-xs" data-testid="error-explained">{explained}</p> : null}
+        <p className="font-medium">{autoRejected ? explained : block.message}</p>
+        {explained && !autoRejected ? <p className="mt-0.5 text-xs" data-testid="error-explained">{explained}</p> : null}
         {extras.resets ? <p className="mt-0.5 text-xs font-medium" data-testid="error-resets">{extras.resets}</p> : null}
         {extras.modelHint ? <p className="mt-0.5 text-xs" data-testid="error-model-hint">{extras.modelHint}</p> : null}
         <p className="font-mono text-xs opacity-70">{block.code}</p>

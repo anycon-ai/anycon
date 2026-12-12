@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
-import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowStartParams, type NodeInfo } from '@/protocol'
-import { useNodes, readyAgents } from '@/stores/nodes'
+import { Trans, useTranslation } from 'react-i18next'
+import { Link } from '@tanstack/react-router'
+import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowStartParams, type MirrorLink, type NodeInfo } from '@/protocol'
+import { useNodes } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
+import { AgentPicker } from '@/components/AgentPicker'
+import { listMirrorLinks } from '@/features/mirror/links'
+import { useNodeParam } from '@/lib/nav'
 import { Button } from '@/ui/Button'
 import { Input, Select } from '@/ui/Field'
 import { cleanHintText } from '@/lib/hint'
@@ -17,6 +21,7 @@ import { InvalidFlow } from './FlowPicker'
 import { roleLabel } from './labels'
 import { startFlow } from './service'
 import { flowError } from './errors'
+import { defaultRoleAgent, needsApproval, quotaHints, roleAgents } from './roleAgent'
 
 interface RoleChoice {
   agentId: string
@@ -24,16 +29,17 @@ interface RoleChoice {
   allowPush: boolean
 }
 
+const hostName = (agent: AgentInfo): string => cleanHintText(agent.host?.name) || agent.host?.node_id || ''
+
 function agentFor(name: string, roles: Flow['roles'], choices: Record<string, RoleChoice>, agents: AgentInfo[], resolving = new Set<string>()): AgentInfo | undefined {
   const role = roles[name]
   const chosen = agents.find((agent) => agent.id === (choices[name]?.agentId || role?.agent))
   if (chosen) return chosen
   if (role?.differ_from && !resolving.has(name)) {
     resolving.add(name)
-    const other = agentFor(role.differ_from, roles, choices, agents, resolving)
-    return agents.find((agent) => agent.id !== other?.id) ?? agents[0]
+    return defaultRoleAgent(agents, agentFor(role.differ_from, roles, choices, agents, resolving))
   }
-  return agents[0]
+  return defaultRoleAgent(agents)
 }
 
 export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setBusy, onClose }: {
@@ -48,8 +54,11 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
   const { t } = useTranslation()
   const entry = useNodes((s) => s.byId[item.node_id])
   const online = entry?.conn === 'ready' && !entry.versionMismatch
-  // 镜像 agent 不能担任流程的角色：它的进程在别的节点上，收尾要先确认进程退出再提交（daemon.md § 30.6）
-  const agents = readyAgents(entry).filter((agent) => !agent.host).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const nodeParam = useNodeParam(item.node_id)
+  // 镜像 agent 也能担任角色（daemon.md § 30.16）：可用的参与预选，不可用的只在下拉里置灰并写原因
+  const { ready: agents, listed } = roleAgents(entry)
+  const hasMirror = listed.some((agent) => agent.host)
+  const [links, setLinks] = useState<MirrorLink[]>([])
   const [flow, setFlow] = useState<Flow>()
   const [loadingError, setLoadingError] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -88,6 +97,14 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
     const noPush = declaresNoPush(agent)
     return { name, role, agent, model, noPush, allowPush: pick?.allowPush === true }
   })
+  const mirrorUsed = roles.some((role) => role.agent?.host)
+  useEffect(() => {
+    if (!online || !mirrorUsed) return
+    let live = true
+    void listMirrorLinks(item.node_id).then((result) => { if (live) setLinks(result) }, () => { if (live) setLinks([]) })
+    return () => { live = false }
+  }, [item.node_id, online, mirrorUsed])
+  const quota = bound === undefined ? [] : quotaHints(roles.flatMap((role) => (role.agent ? [role.agent] : [])), links, bound)
   const needsConfirmation = roles.some((role) => !role.noPush && !role.allowPush)
   const blocked = !online ? t('dispatch.blocked.offline') : !project ? t('dispatch.blocked.noProject') : !worktreeReady ? t('flows.worktreeRequired') : !agents.length ? t('dispatch.blocked.noAgent') : null
   const requirements = usePrerequisites(item.node_id, flow, project, online, !!rejectedJudge && rejectedJudge === entry?.info)
@@ -138,6 +155,12 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
       {flow?.errors?.length && !flow.builtin ? <InvalidFlow node={item.node_id} id={flowId} name={flow.name} />
         : flow?.errors?.length || (flow && bound === undefined) ? <p role="alert" className="text-danger">{t('flows.templateFailed')}</p> : null}
       {bound !== undefined ? <p className="text-fg-muted">{t('flows.worstCase', { count: bound })}</p> : null}
+      {quota.map((hint) => (
+        <p key={hint.nodeId} className={hint.short ? 'text-warning' : 'text-fg-muted'} data-testid="flow-quota" data-short={hint.short}>
+          {t('flows.quotaLeft', { name: cleanHintText(hint.name) || hint.nodeId, count: hint.remaining })}
+          {hint.short ? ` ${t('flows.quotaShort', { max: bound })}` : null}
+        </p>
+      ))}
       {requirements.content}
       {roles.map(({ name, role, agent, model, noPush, allowPush }) => {
         const label = roleLabel(t, flow?.id, name, role.label)
@@ -148,12 +171,16 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
           <fieldset key={name} disabled={busy} className="space-y-2 rounded-md border border-border px-3 pb-3">
             <legend className="px-1 font-medium">{label}</legend>
             <div className="grid gap-2 sm:grid-cols-2">
-              <label className="space-y-1">
+              <div className="space-y-1">
                 <span>{t('options.agent')}</span>
-                <Select aria-label={t('flows.roleAgent', { role: label })} value={agent?.id ?? ''} onChange={(event) => setChoices((prev) => ({ ...prev, [name]: { agentId: event.target.value, model: '', allowPush: false } }))}>
-                  {agents.map((option) => <option key={option.id} value={option.id}>{cleanHintText(option.label) || option.id}</option>)}
-                </Select>
-              </label>
+                {hasMirror ? (
+                  <AgentPicker agents={listed} value={agent?.id ?? ''} onChange={(id) => setChoices((prev) => ({ ...prev, [name]: { agentId: id, model: '', allowPush: false } }))} stacked={false} label={t('flows.roleAgent', { role: label })} testId={`flow-agent-${name}`} disabled={busy} />
+                ) : (
+                  <Select aria-label={t('flows.roleAgent', { role: label })} value={agent?.id ?? ''} onChange={(event) => setChoices((prev) => ({ ...prev, [name]: { agentId: event.target.value, model: '', allowPush: false } }))}>
+                    {agents.map((option) => <option key={option.id} value={option.id}>{cleanHintText(option.label) || option.id}</option>)}
+                  </Select>
+                )}
+              </div>
               <label className="space-y-1">
                 <span>{t('options.model')}</span>
                 {custom ? (
@@ -168,6 +195,16 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
               {custom ? <datalist id={`flow-models-${name}`}>{models.map((option) => <option key={option.id} value={option.id}>{cleanHintText(option.label)}</option>)}</datalist> : null}
             </div>
             {agent && noPush && <p className="text-fg-muted">{t('dispatch.noPush')}</p>}
+            {agent?.host ? (
+              <div className="space-y-1 text-fg-muted" data-testid={`flow-mirror-${name}`}>
+                <p>{t('flows.roleMirrorNote', { name: hostName(agent) })}</p>
+                {needsApproval(agent, role.agent === agent.id ? role.mode : undefined) ? (
+                  <p>
+                    <Trans t={t} i18nKey="flows.roleNotUnattended" values={{ name: hostName(agent) }} components={{ settings: <Link className="text-accent-text underline" to="/n/$node/settings" params={{ node: nodeParam }} search={{ tab: 'mirror' }}>{t('mirror.kind')}</Link> }} />
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
             {agent && !noPush ? (
               <label className="flex items-start gap-2 rounded-md bg-warning-subtle p-2">
                 <input type="checkbox" className="mt-0.5 accent-[var(--accent)]" checked={allowPush} onChange={(event) => setChoices((prev) => ({ ...prev, [name]: { agentId: agent.id, model, allowPush: event.target.checked } }))} />

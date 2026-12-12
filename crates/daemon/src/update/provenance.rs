@@ -120,9 +120,7 @@ impl CryptoProvider for RingProvider {
             SigningScheme::RsaPssSha512 => &RSA_PSS_2048_8192_SHA512,
             _ => return Err(crypto::Error::UnsupportedAlgorithm(scheme.name().into())),
         };
-        UnparsedPublicKey::new(algorithm, key)
-            .verify(data, sig)
-            .map_err(|_| crypto::Error::Verification("invalid signature".into()))
+        UnparsedPublicKey::new(algorithm, key).verify(data, sig).map_err(|_| crypto::Error::SignatureInvalid { scheme })
     }
 
     fn verify_prehashed(&self, scheme: SigningScheme, _: &[u8], _: &[u8], _: &[u8]) -> crypto::Result<()> {
@@ -262,7 +260,9 @@ mod tests {
         root.certificate_authorities = staging.certificate_authorities;
         assert!(matches!(
             verify_with_root(FIXTURE.as_bytes(), WORKFLOW, &VERSION, ARCHIVE, digest_for(ARCHIVE).into(), &root),
-            Err(Error::Verification(sigstore_verify::Error::Certificate(_)))
+            Err(Error::Verification(sigstore_verify::Error::Certificate(
+                sigstore_verify::CertificateError::ChainInvalid(_)
+            )))
         ));
     }
 
@@ -283,7 +283,18 @@ mod tests {
         *signature = flip_encoded_bit(signature.as_str().unwrap(), 16).into();
         let verify_bundle =
             |bundle: &Value| verify(&serde_json::to_vec(bundle).unwrap(), &VERSION, ARCHIVE, digest_for(ARCHIVE));
-        assert!(matches!(verify_bundle(&bundle), Err(Error::Verification(_))));
+        let result = verify_bundle(&bundle);
+        assert!(
+            matches!(
+                &result,
+                Err(Error::Verification(sigstore_verify::Error::SignatureInvalid {
+                    content: sigstore_verify::SignedContent::DsseEnvelope,
+                    source: crypto::Error::SignatureInvalid { scheme: SigningScheme::EcdsaP256Sha256 },
+                    ..
+                }))
+            ),
+            "{result:?}"
+        );
 
         let mut bundle: Value = serde_json::from_str(FIXTURE).unwrap();
         let payload = &mut bundle["dsseEnvelope"]["payload"];

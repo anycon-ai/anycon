@@ -44,6 +44,9 @@ pub struct MirrorAgent {
     pub models: Vec<ModelInfo>,
     /// 是否支持用户直接指定模型。
     pub allow_custom_model: bool,
+    /// A 上这个 agent 被镜像时带有可用的审查器，B 可以为它选择 Auto 模式。缺省 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reviewer: bool,
 }
 
 /// A → B，镜像 agent 不可用的原因。
@@ -64,6 +67,9 @@ pub struct MirrorSettings {
     /// 思考等级，省略时使用模型的缺省等级。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
+    /// B 要这个运行用 A 上 agent 自己的审查器（会话的模式是 auto）。缺省 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
 }
 
 /// B → A，每次启动或续接时从项目重新收集的上下文。
@@ -93,6 +99,9 @@ pub struct MirrorToolSpec {
     pub input_schema: Value,
     /// 是否只读。
     pub read_only: bool,
+    /// 这个工具的调用在审查的运行里要先过审查器。缺省 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
 }
 
 /// 工作区 server → A，读取该运行的工具表。
@@ -362,6 +371,9 @@ pub struct MirrorCall {
     /// 子代理所属的父调用标识。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_tool_use_id: Option<String>,
+    /// A 报的：这次调用被审查器放行过。缺省 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reviewed: bool,
 }
 
 /// A → B，撤回指定工作区调用。
@@ -480,6 +492,30 @@ pub struct MirrorLink {
     /// 上一次收到的 mirror.status，尚未取到时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<MirrorStatus>,
+    /// B 的主人是否信任这条连接上 A 的审查器。缺省 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trust_reviewer: bool,
+}
+
+/// 人的客户端 → B，打开或关掉对这条连接上审查器的信任。
+#[derive(Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorLinkSetParams {
+    /// 源节点 A 的设备 id。
+    pub node_id: DeviceId,
+    /// 是否信任这条连接上 A 的审查器。
+    pub trust_reviewer: bool,
+    /// 打开信任时主人确认用的 B 的节点口令，本机调用可省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
+}
+
+impl std::fmt::Debug for MirrorLinkSetParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MirrorLinkSetParams")
+            .field("node_id", &self.node_id)
+            .field("trust_reviewer", &self.trust_reviewer)
+            .finish_non_exhaustive()
+    }
 }
 
 /// B → 人的客户端，返回曾建立且尚未忘掉的连接。
@@ -567,6 +603,9 @@ mod tests {
         wire::<MirrorSpawnParams>(json!({"run_id":"r","agent":"a","settings":{"model":"m","thinking":"high"},
             "context":{"environment":"linux","claude_md":"guide","agents_md":"rules","system_prompt_append":"hint"},
             "tools":[{"name":"Read","description":"read text","input_schema":{"type":"object"},"read_only":true}]}));
+        wire::<MirrorSpawnParams>(json!({"run_id":"r","agent":"a","settings":{"review":true},
+            "context":{"environment":"linux"},
+            "tools":[{"name":"Shell","description":"run","input_schema":{"type":"object"},"read_only":false,"review":true}]}));
         wire::<MirrorSpawnResult>(json!({"resumed":true}));
         wire::<MirrorSendParams>(
             json!({"run_id":"r","turn":{"type":"user","generation":"2c71d151-c0d6-4298-ae94-a2ee91aaef09","sequence":1},"message_id":"m","text":"hi"}),
@@ -584,6 +623,7 @@ mod tests {
         wire::<MirrorCall>(
             json!({"run_id":"r","seq":5,"call_id":"c","tool":"Read","input":{"path":"a"},"tool_use_id":"u","parent_tool_use_id":"p"}),
         );
+        wire::<MirrorCall>(json!({"run_id":"r","seq":5,"call_id":"c","tool":"Shell","input":{},"reviewed":true}));
     }
 
     #[test]
@@ -624,6 +664,64 @@ mod tests {
     }
 
     #[test]
+    fn reviewer_flags_default_to_false_and_are_not_serialised_when_false() {
+        let agent = json!({"id":"a","label":"A","status":"ready","models":[],"allow_custom_model":false});
+        let decoded: MirrorAgent = serde_json::from_value(agent.clone()).unwrap();
+        assert!(!decoded.reviewer);
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), agent);
+        wire::<MirrorAgent>(
+            json!({"id":"a","label":"A","status":"ready","models":[],"allow_custom_model":false,"reviewer":true}),
+        );
+
+        let settings: MirrorSettings = serde_json::from_value(json!({})).unwrap();
+        assert!(!settings.review);
+        assert_eq!(serde_json::to_value(&settings).unwrap(), json!({}));
+        wire::<MirrorSettings>(json!({"review":true}));
+
+        let tool = json!({"name":"Read","description":"d","input_schema":{},"read_only":true});
+        let decoded: MirrorToolSpec = serde_json::from_value(tool.clone()).unwrap();
+        assert!(!decoded.review);
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), tool);
+        wire::<MirrorToolSpec>(
+            json!({"name":"Shell","description":"d","input_schema":{},"read_only":false,"review":true}),
+        );
+
+        let call = json!({"run_id":"r","seq":1,"call_id":"c","tool":"Read","input":{}});
+        let decoded: MirrorCall = serde_json::from_value(call.clone()).unwrap();
+        assert!(!decoded.reviewed);
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), call);
+        wire::<MirrorCall>(json!({"run_id":"r","seq":1,"call_id":"c","tool":"Shell","input":{},"reviewed":true}));
+
+        let link = json!({"node_id":"a","name":"s","fingerprint":"f","paired_ms":1,"online":false});
+        let decoded: MirrorLink = serde_json::from_value(link.clone()).unwrap();
+        assert!(!decoded.trust_reviewer);
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), link);
+        wire::<MirrorLink>(
+            json!({"node_id":"a","name":"s","fingerprint":"f","paired_ms":1,"online":false,"trust_reviewer":true}),
+        );
+
+        let caps = serde_json::to_value(crate::AgentCapabilities::default()).unwrap();
+        assert!(caps.get("mirror_reviewer").is_none());
+        let decoded: crate::AgentCapabilities = serde_json::from_value(caps).unwrap();
+        assert!(!decoded.mirror_reviewer);
+        let mut caps = decoded;
+        caps.mirror_reviewer = true;
+        let encoded = serde_json::to_value(&caps).unwrap();
+        assert_eq!(encoded["mirror_reviewer"], json!(true));
+        assert_eq!(serde_json::from_value::<crate::AgentCapabilities>(encoded).unwrap(), caps);
+    }
+
+    #[test]
+    fn link_set_params_hide_the_password() {
+        wire::<MirrorLinkSetParams>(json!({"node_id":"a","trust_reviewer":true,"confirm":"test-password"}));
+        wire::<MirrorLinkSetParams>(json!({"node_id":"a","trust_reviewer":false}));
+        let params: MirrorLinkSetParams =
+            serde_json::from_value(json!({"node_id":"a","trust_reviewer":true,"confirm":"test-password"})).unwrap();
+        assert!(!format!("{params:?}").contains("test-password"));
+        assert!(serde_json::from_value::<MirrorLinkSetParams>(json!({"node_id":"a"})).is_err());
+    }
+
+    #[test]
     fn old_agent_info_and_mirror_enums() {
         let mut caps = serde_json::to_value(crate::AgentCapabilities::default()).unwrap();
         caps.as_object_mut().unwrap().remove("mirrorable");
@@ -637,8 +735,14 @@ mod tests {
         assert_eq!(encoded["host"], json!({"node_id":"a","name":"Source"}));
         assert_eq!(serde_json::from_value::<AgentInfo>(encoded).unwrap(), agent);
         wire::<crate::EnrollRejectReason>(json!("mirror_not_allowed"));
-        for kind in ["mirror_source_linked", "mirror_source_unlinked", "mirror_target_linked", "mirror_target_unlinked"]
-        {
+        for kind in [
+            "mirror_source_linked",
+            "mirror_source_unlinked",
+            "mirror_target_linked",
+            "mirror_target_unlinked",
+            "mirror_target_trust_on",
+            "mirror_target_trust_off",
+        ] {
             wire::<crate::SecurityEventKind>(json!(kind));
         }
     }

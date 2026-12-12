@@ -228,6 +228,7 @@ fn public_agent(info: AgentInfo, scope: &MirrorScope) -> MirrorAgent {
         issue: info.issue.as_ref().map(public_issue),
         models: info.models.into_iter().filter(|m| model_allowed(scope, Some(&m.id))).collect(),
         allow_custom_model: info.allow_custom_model,
+        reviewer: info.capabilities.mirror_reviewer,
     }
 }
 

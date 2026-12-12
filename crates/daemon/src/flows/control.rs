@@ -9,8 +9,8 @@ use super::exec::{self, Load, AGENT_EXIT_UNCONFIRMED};
 use super::notice::{self, Wait};
 use super::rpc::{forbidden_human, internal, invalid};
 use super::run_store::{
-    flow_exec_set_session_on, flow_gate_answer_on, flow_run_replace_pause_on, flow_run_resume_on,
-    flow_run_set_status_on,
+    flow_exec_clear_reprompted_on, flow_exec_set_session_on, flow_gate_answer_on, flow_run_replace_pause_on,
+    flow_run_resume_on, flow_run_set_status_on,
 };
 use super::runs::{check_run_id, run_not_found, today_dispatches};
 use super::start::MAX_DISPATCHES_RANGE;
@@ -75,7 +75,7 @@ pub async fn run_resume(c: &Ctx, caller: &Caller, p: FlowRunResumeParams) -> Res
         .ok_or_else(|| invalid("id", "not_paused", "the flow run is not paused"))
 }
 
-/// 调度器的定时和人的写在同一把锁里排队。只恢复这次定时对应的限额暂停（§ 30.8）。
+/// 调度器的定时和人的写在同一把锁里排队。只恢复这次定时对应的限额或镜像拒绝暂停（§ 30.8、§ 30.16）。
 pub(super) async fn resume_due(c: &Ctx, seen: &FlowRun) -> Result<bool> {
     let _lock = c.store.todo_lock().lock().await;
     let Some(run) = c.store.flow_run_get(&seen.id).await.map_err(internal)? else { return Ok(false) };
@@ -85,6 +85,33 @@ pub(super) async fn resume_due(c: &Ctx, seen: &FlowRun) -> Result<bool> {
     {
         return Ok(false);
     }
+    if let Some(sid) = c.store.flow_current_session(&run.id).await.map_err(internal)? {
+        if c.sessions.flow_view(&sid).await.is_some_and(|v| v.takeover_pending) {
+            return Ok(false);
+        }
+    }
+    Ok(resume_locked(c, run, None).await?.is_some())
+}
+
+/// 镜像 agent 回来了（或者拒绝过的 agent 状态变了）：恢复因为它暂停着的运行（§ 30.16「自己恢复」）。只在运行仍停在登记的那一次暂停上、
+/// `wait` 说的条件此刻还成立、这条执行自己恢复的次数（和限额共用的 `limit_hits`）没到上限时恢复；做的事同到点的自动恢复：
+/// 操作者是运行自己，不记 `flow_resumed`，记审计。返回有没有恢复。
+pub(super) async fn resume_agent_due(c: &Ctx, run_id: &str, wait: &super::sched::AgentWait) -> Result<bool> {
+    let _lock = c.store.todo_lock().lock().await;
+    let Some(run) = c.store.flow_run_get(run_id).await.map_err(internal)? else { return Ok(false) };
+    if run.status != FlowRunStatus::Paused || run.pause.as_ref() != Some(&wait.pause) {
+        return Ok(false);
+    }
+    if !wait.is_due(c.agents.info(&wait.agent).as_deref()) {
+        return Ok(false);
+    }
+    if let Some(seq) = wait.pause.seq {
+        let execs = c.store.flow_execs_all(run_id).await.map_err(internal)?;
+        if execs.iter().any(|e| e.exec.seq == seq && e.limit_hits >= engine::AUTO_RESUME_MAX_HITS) {
+            return Ok(false);
+        }
+    }
+    // 人刚在这一步的会话里发了消息、接手的暂停还没写下：不往人正在用的会话里发东西（同到点的恢复）
     if let Some(sid) = c.store.flow_current_session(&run.id).await.map_err(internal)? {
         if c.sessions.flow_view(&sid).await.is_some_and(|v| v.takeover_pending) {
             return Ok(false);
@@ -184,8 +211,13 @@ async fn resume_locked(
         if reason == FlowPauseReason::Stuck {
             closeout.skip_background_at = ended;
         }
-        if reason == FlowPauseReason::UsageLimit {
+        if matches!(reason, FlowPauseReason::UsageLimit | FlowPauseReason::AgentUnavailable) {
+            // 限额发续做的消息，agent 不可用发「任务再发一遍」的消息；两者都是在收尾里看到这个轮次之后发
             closeout.continue_at = ended;
+            if reason == FlowPauseReason::AgentUnavailable {
+                // 下面清掉「已经补要过」：再补要时换一代 id（§ 30.16）
+                closeout.reask_gen += 1;
+            }
         } else if reason == FlowPauseReason::TakenOver {
             closeout.continue_at = None;
         }
@@ -195,6 +227,10 @@ async fn resume_locked(
         let mut tx = c.store.pool().begin().await.map_err(internal)?;
         if !flow_run_resume_on(&mut tx, &run.id, &limits, &overrides).await.map_err(internal)? {
             return Ok(None);
+        }
+        // agent 不可用之后恢复：被打断的那一轮之后输出不合格，照常能再补要一次（§ 30.16）
+        if let (FlowPauseReason::AgentUnavailable, Some(seq)) = (reason, pause.seq) {
+            flow_exec_clear_reprompted_on(&mut tx, &run.id, seq).await.map_err(internal)?;
         }
         let event = match request {
             Some((_, caller)) => Some(
@@ -426,7 +462,10 @@ async fn pause_locked(
 ) -> Result<Option<FlowRun>> {
     let replace = run.status == FlowRunStatus::Paused
         && pause.reason == FlowPauseReason::TakenOver
-        && run.pause.as_ref().is_some_and(|p| p.reason == FlowPauseReason::UsageLimit && p.resume_at_ms.is_some());
+        && run.pause.as_ref().is_some_and(|p| {
+            matches!(p.reason, FlowPauseReason::UsageLimit | FlowPauseReason::AgentUnavailable)
+                && p.resume_at_ms.is_some()
+        });
     if !replace && run.status != FlowRunStatus::Running {
         return Ok(None);
     }

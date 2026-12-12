@@ -17,6 +17,7 @@ use common::{
 };
 
 const WAIT: Duration = Duration::from_secs(30);
+const MOCK_REVIEWER: (&str, &str) = ("agents.mock.env.ANYCON_MOCK_REVIEWER", "\"1\"");
 const PUSH_WAIT: Duration = Duration::from_secs(8);
 
 struct World {
@@ -36,7 +37,8 @@ impl World {
         let hub = TestHub::start().await;
         let proxy = if proxy { Some(HubProxy::start(&hub).await) } else { None };
         let b_url = proxy.as_ref().map_or_else(|| hub.url(), HubProxy::url);
-        let a = TestDaemon::start_mirror_serve_hub(&[], Some(&hub.url())).await;
+        // mock 默认不声明审查器，测试在 A 上打开它
+        let a = TestDaemon::start_mirror_serve_hub(&[MOCK_REVIEWER], Some(&hub.url())).await;
         let b = TestDaemon::start_full(&[("permissions.allow_dangerous_modes", "true")], false, Some(&b_url)).await;
         let mut a_web = account(&hub, &a, WAIT).await;
         let mut b_web = account(&hub, &b, WAIT).await;
@@ -1138,5 +1140,220 @@ async fn hub_link_pairs_only_after_owner_confirmation() {
     let link: MirrorLink = serde_json::from_value(paired).unwrap();
     assert_eq!(link.node_id, w.node);
     assert_eq!(w.a.ctx.peers.record(&w.device()).unwrap().kind, DeviceKind::Mirror);
+    w.stop().await;
+}
+
+fn mode_ids(agent: &AgentInfo) -> Vec<&str> {
+    agent.modes.iter().map(|m| m.id.as_str()).collect()
+}
+
+async fn trust_event(web: &mut FakeWeb, kind: &str) -> Value {
+    tokio::time::timeout(
+        PUSH_WAIT,
+        web.next_note(|note| note.method == methods::NODE_SECURITY_EVENT && note.params["kind"] == kind),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("setup device receives {kind}"))
+    .params
+}
+
+async fn trust_audit(td: &TestDaemon) -> Vec<(Option<String>, Value)> {
+    let rows = td.ctx.audit.query(None, None, 200).await;
+    rows.iter().filter(|row| row.action == "mirror.trust").map(|row| (row.target.clone(), row.detail.clone())).collect()
+}
+
+#[tokio::test]
+async fn link_set_turns_the_reviewer_trust_on_and_off_under_the_owner_rules() {
+    let mut w = World::start(false).await;
+    w.open().await;
+    let node = w.node.clone();
+    let set = |on: bool| json!({"node_id": node, "trust_reviewer": on});
+    let base = ["default", "accept_edits", "bypass"];
+    assert_eq!(mode_ids(&w.wait_agent(None, "agent is ready").await), base);
+    assert!(!w.links().await[0].trust_reviewer);
+
+    // 谁都不能调：twin 设备、mirror 设备、自报 mcp 的连接
+    let mut twin = w.b.twin_device_client("test-twin", "twin").await;
+    let mut mcp = w.b.client("mcp");
+    let _: Value = mcp.call(&w.b, anycon_daemon::local_methods::SET_CLIENT, json!({"client":"mcp"})).await.unwrap();
+    let mut mirror_device = w.b.mirror_device_client("test-mirror", "mirror").await;
+    for client in [&mut twin, &mut mcp, &mut mirror_device] {
+        let e = client.call::<Value>(&w.b, methods::MIRROR_LINK_SET, set(true)).await.unwrap_err();
+        assert_eq!(e.stable_code(), Some(ErrorCode::Forbidden));
+    }
+    // 没有这条连接
+    let e = w
+        .target
+        .call::<Value>(&w.b, methods::MIRROR_LINK_SET, json!({"node_id":"nobody","trust_reviewer":false}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.stable_code(), Some(ErrorCode::NotFound));
+    // 没设过节点口令：只能在本机上打开
+    let e = w.b_web.call_raw(methods::MIRROR_LINK_SET, set(true)).await.unwrap_err();
+    assert_link_error(e, "owner_password_unset");
+    assert!(!w.links().await[0].trust_reviewer);
+
+    let password = "local owner passphrase";
+    let _: Empty = w.target.call(&w.b, methods::NODE_SET_ENROLL_PASSWORD, json!({"password":password})).await.unwrap();
+    let e = w.b_web.call_raw(methods::MIRROR_LINK_SET, set(true)).await.unwrap_err();
+    assert_link_error(e, "owner_required");
+    let mut wrong = set(true);
+    wrong["confirm"] = json!("not the passphrase");
+    let e = w.b_web.call_raw(methods::MIRROR_LINK_SET, wrong).await.unwrap_err();
+    assert_eq!(e.stable_code(), Some(ErrorCode::Forbidden));
+    let audit = w.b.ctx.audit.query(None, None, 200).await;
+    assert!(audit.iter().any(|row| row.action == "mirror.owner_rejected"));
+    assert!(!format!("{audit:?}").contains("not the passphrase"));
+    assert!(trust_audit(&w.b).await.is_empty() && !w.links().await[0].trust_reviewer);
+
+    // 带口令经 hub 打开
+    let mut confirmed = set(true);
+    confirmed["confirm"] = json!(password);
+    let raw = w.b_web.call_raw(methods::MIRROR_LINK_SET, confirmed).await.unwrap();
+    Schemas::load().check("MirrorLink", &raw, methods::MIRROR_LINK_SET);
+    let link: MirrorLink = serde_json::from_value(raw).unwrap();
+    assert!(link.trust_reviewer && link.node_id == w.node);
+    assert!(w.links().await[0].trust_reviewer);
+    let event = trust_event(&mut w.b_web, "mirror_target_trust_on").await;
+    assert_eq!(event["by_device"], json!(w.b_web.device_id));
+    assert_eq!(event["device_id"], json!(w.node));
+    w.target.wait_notification(WAIT, |n| n.method == methods::MIRROR_CHANGED).await.expect("mirror.changed");
+    let agent = w.wait_agent_where("auto is listed once trust is on", |a| mode_ids(a).contains(&"auto")).await;
+    assert_eq!(mode_ids(&agent), ["default", "accept_edits", "auto", "bypass"]);
+    assert_eq!(trust_audit(&w.b).await, [(Some(w.node.clone()), json!({"node": w.node, "on": true}))]);
+    assert!(!format!("{:?}", w.b.ctx.audit.query(None, None, 200).await).contains(password));
+
+    // 值没变是空操作：不要口令，不审计，不发事件
+    let again = w.b_web.call_raw(methods::MIRROR_LINK_SET, set(true)).await.unwrap();
+    assert!(serde_json::from_value::<MirrorLink>(again).unwrap().trust_reviewer);
+    assert_eq!(trust_audit(&w.b).await.len(), 1);
+
+    // 关掉不用确认
+    let raw = w.b_web.call_raw(methods::MIRROR_LINK_SET, set(false)).await.unwrap();
+    assert!(!serde_json::from_value::<MirrorLink>(raw).unwrap().trust_reviewer);
+    let event = trust_event(&mut w.b_web, "mirror_target_trust_off").await;
+    assert_eq!(event["by_device"], json!(w.b_web.device_id));
+    w.wait_agent_where("auto disappears once trust is off", |a| !mode_ids(a).contains(&"auto")).await;
+    let rows = trust_audit(&w.b).await;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|row| row.1 == json!({"node": w.node, "on": false})));
+
+    // 本机 socket 上打开不用口令；A 的审查器声明消失时 auto 跟着消失
+    let local: MirrorLink = w.target.call(&w.b, methods::MIRROR_LINK_SET, set(true)).await.unwrap();
+    assert!(local.trust_reviewer);
+    let event = trust_event(&mut w.b_web, "mirror_target_trust_on").await;
+    assert_eq!(event["by_device"], json!("dev-target"), "the acting local client is named");
+    w.wait_agent_where("auto is listed again", |a| mode_ids(a).contains(&"auto")).await;
+
+    // [mirror] target 关着：打开被拒，关掉照常可用，auto 不列
+    reload_switch(&w.b, "mirror.target", "false");
+    w.wait_agent(Some("target_off"), "target off").await;
+    assert!(!mode_ids(&w.agent_list().await.agents.into_iter().find(|a| a.id == w.agent()).unwrap()).contains(&"auto"));
+    let off: MirrorLink = w.target.call(&w.b, methods::MIRROR_LINK_SET, set(false)).await.unwrap();
+    assert!(!off.trust_reviewer);
+    let e = w.target.call::<Value>(&w.b, methods::MIRROR_LINK_SET, set(true)).await.unwrap_err();
+    assert_link_error(e, "target_off");
+    reload_switch(&w.b, "mirror.target", "true");
+    w.wait_agent(None, "target back on").await;
+
+    // 忘掉连接再建立，信任回到关
+    let on: MirrorLink = w.target.call(&w.b, methods::MIRROR_LINK_SET, set(true)).await.unwrap();
+    assert!(on.trust_reviewer);
+    let _: Empty = w.target.call(&w.b, methods::MIRROR_UNLINK, json!({"node_id":w.node})).await.unwrap();
+    let relinked = w.link().await;
+    assert!(!relinked.trust_reviewer);
+    assert!(!w.links().await[0].trust_reviewer);
+    w.stop().await;
+}
+
+/// 在 B 的库里让写 `mirror_links` 的语句失败。
+async fn fail_link_writes(w: &World) {
+    sqlx::query("CREATE TRIGGER fail_link_write BEFORE UPDATE ON mirror_links BEGIN SELECT RAISE(ABORT, 'disk'); END")
+        .execute(w.b.ctx.store.pool())
+        .await
+        .unwrap();
+}
+
+async fn trust_on_and_listed(w: &mut World) {
+    let _: MirrorLink = w
+        .target
+        .call(&w.b, methods::MIRROR_LINK_SET, json!({"node_id": w.node, "trust_reviewer": true}))
+        .await
+        .unwrap();
+    w.wait_agent_where("auto is listed once trust is on", |a| mode_ids(a).contains(&"auto")).await;
+}
+
+#[tokio::test]
+async fn re_pairing_with_a_changed_fingerprint_clears_the_trust_on_the_live_connection() {
+    let mut w = World::start(false).await;
+    w.open().await;
+    trust_on_and_listed(&mut w).await;
+    // 对方的密钥指纹和库里记的不一样，等价于对端换了身份
+    sqlx::query("UPDATE mirror_links SET fingerprint = 'changed-identity' WHERE node_id = ?")
+        .bind(&w.node)
+        .execute(w.b.ctx.store.pool())
+        .await
+        .unwrap();
+    let relinked = w.link().await;
+    assert!(!relinked.trust_reviewer);
+    assert!(!w.links().await[0].trust_reviewer);
+    w.b.ctx.agents.probe(&w.agent(), true).await;
+    let agent = w.agent_list().await.agents.into_iter().find(|a| a.id == w.agent()).unwrap();
+    assert!(!mode_ids(&agent).contains(&"auto"), "the connection no longer trusts the reviewer");
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn turning_trust_off_again_after_a_failed_write_repairs_the_stored_row() {
+    let mut w = World::start(false).await;
+    w.open().await;
+    trust_on_and_listed(&mut w).await;
+    let node = w.node.clone();
+    let set_off = || json!({"node_id": node, "trust_reviewer": false});
+    let stored = |w: &World| {
+        let pool = w.b.ctx.store.pool().clone();
+        let node = node.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>("SELECT trust_reviewer FROM mirror_links WHERE node_id = ?")
+                .bind(node)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(stored(&w).await);
+    fail_link_writes(&w).await;
+    let error = w.target.call::<Value>(&w.b, methods::MIRROR_LINK_SET, set_off()).await.unwrap_err();
+    assert_ne!(error.stable_code(), None);
+    w.b.ctx.agents.probe(&w.agent(), true).await;
+    let agent = w.agent_list().await.agents.into_iter().find(|a| a.id == w.agent()).unwrap();
+    assert!(!mode_ids(&agent).contains(&"auto"), "memory is already off after the failed write");
+    assert!(stored(&w).await, "the row is still on because the write failed");
+
+    sqlx::query("DROP TRIGGER fail_link_write").execute(w.b.ctx.store.pool()).await.unwrap();
+    let off: MirrorLink = w.target.call(&w.b, methods::MIRROR_LINK_SET, set_off()).await.unwrap();
+    assert!(!off.trust_reviewer);
+    assert!(!stored(&w).await, "the retry writes the row even though memory was already off");
+    // 重启或同一密钥重新配对时内存从行里取值：行是关的，信任就是关的
+    assert!(!w.links().await[0].trust_reviewer);
+    w.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_store_write_after_re_pairing_leaves_the_connection_untrusting() {
+    let mut w = World::start(false).await;
+    w.open().await;
+    trust_on_and_listed(&mut w).await;
+    fail_link_writes(&w).await;
+    let code = w.code().await;
+    let error = w
+        .target
+        .call::<Value>(&w.b, methods::MIRROR_LINK, json!({"code": code.code, "node_id": w.node}))
+        .await
+        .unwrap_err();
+    assert_ne!(error.stable_code(), None);
+    w.b.ctx.agents.probe(&w.agent(), true).await;
+    let agent = w.agent_list().await.agents.into_iter().find(|a| a.id == w.agent()).unwrap();
+    assert!(!mode_ids(&agent).contains(&"auto"), "an uncertain store state means no trust");
     w.stop().await;
 }

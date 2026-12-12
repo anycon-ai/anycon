@@ -123,6 +123,8 @@ pub struct WorkspaceBinding {
     pub caller: Arc<dyn WorkspaceCaller>,
     pub server: WorkspaceServer,
     pub parents: WorkspaceParents,
+    /// `Some` 当且仅当这个运行以 `review = true` 启动（B 要用 A 上 agent 自己的审查器）。
+    pub review: Option<WorkspaceReview>,
 }
 
 /// 工作区 MCP server 的 stdio 启动配置。
@@ -131,6 +133,102 @@ pub struct WorkspaceServer {
     pub command: std::path::PathBuf,
     pub args: Vec<String>,
     pub env: std::collections::HashMap<String, String>,
+}
+
+/// 审查的运行里，adapter 与 daemon 共享的审查状态。
+///
+/// adapter 写：进程确认运行在审查模式（`confirm`），以及某次调用没有被审查器放行
+/// 而是转交给权限宿主（`asked`）。daemon 读：每次工作区调用到达时用 `take_reviewed`
+/// 判断这次调用能否报 `reviewed`；报过 `asked` 的 id 一直记着，不会因为查询而消失。任何不确定都按未审查处理（失败即关闭）。
+///
+/// 确认的生命周期：一次确认只属于一个 agent 进程。同一个绑定下启动或重启进程时，
+/// 或进程报告的模式不是审查模式时，adapter 先调用 `revoke`；只有新进程报告了审查
+/// 模式之后才再次调用 `confirm`。`revoke` 之后到下一次 `confirm` 之前，
+/// `take_reviewed` 一律返回 false。
+#[derive(Clone, Default)]
+pub struct WorkspaceReview(Arc<std::sync::Mutex<ReviewState>>);
+
+#[derive(Default)]
+struct ReviewState {
+    confirmed: bool,
+    /// asked 溢出过（或锁中毒过）：此后 `confirm` 不再生效。
+    overflowed: bool,
+    asked: std::collections::HashSet<String>,
+}
+
+impl ReviewState {
+    /// 进入永久的未确认 / 溢出状态。
+    fn poison_closed(&mut self) {
+        self.confirmed = false;
+        self.overflowed = true;
+        self.asked.clear();
+    }
+}
+
+impl WorkspaceReview {
+    /// asked 集合的容量上限。超出时撤销确认，之后所有调用都按未审查处理。
+    ///
+    /// 被问过的 id 在这个绑定的整个生命周期里都留在集合里（同一个 id 再来一次仍然是
+    /// 未审查），所以一次很长的运行里询问积累得足够多，就会永久处于未审查状态。
+    /// 这是有意的失败即关闭结果。
+    const MAX_ASKED: usize = 1024;
+
+    /// 取状态锁。锁中毒时恢复 guard 并把状态置为永久未确认 / 溢出，不 panic。
+    fn state(&self) -> std::sync::MutexGuard<'_, ReviewState> {
+        match self.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                guard.poison_closed();
+                guard
+            }
+        }
+    }
+
+    /// adapter 调用：确认 agent 进程确实运行在审查模式。
+    ///
+    /// 只能在当前进程已经报告审查模式之后调用；进程重启或模式不符时先 `revoke`。
+    pub fn confirm(&self) {
+        let mut state = self.state();
+        state.confirmed = !state.overflowed;
+    }
+
+    /// adapter 调用：撤销确认。不清空 asked 集合，也不撤销已发生的溢出。
+    ///
+    /// 同一个绑定启动或重启进程时、或进程报告的模式不是审查模式时调用；新进程报告
+    /// 审查模式之后才可以再 `confirm`。
+    pub fn revoke(&self) {
+        self.state().confirmed = false;
+    }
+
+    /// adapter 调用：agent 把这次调用交给了权限宿主询问，而不是由审查器放行。
+    ///
+    /// 必须在 adapter 把答复发给 agent 的权限请求**之前**调用：agent 拿到答复之后才会
+    /// 发出这次工具调用，如果事后才记录（经由 channel 或另一个 task），就会与这次调用
+    /// 竞争，把一次未审查的调用报成已审查。
+    pub fn asked(&self, tool_use_id: &str) {
+        let mut state = self.state();
+        if state.asked.len() >= Self::MAX_ASKED && !state.asked.contains(tool_use_id) {
+            state.poison_closed();
+            return;
+        }
+        state.asked.insert(tool_use_id.into());
+    }
+
+    /// daemon 调用，每次工作区调用一次：仅当已确认、有 `tool_use_id` 且该 id 没被报为
+    /// asked 时返回 true。不改状态：报过 asked 的 id 在这个绑定的整个生命周期里每次都
+    /// 返回 false，agent 撤回之后重发或重试同一个 id 也一样。锁中毒时返回 false。
+    ///
+    /// 「已审查」有四个条件，这里只覆盖其中三个（已确认、有 id、没被询问过）。调用方
+    /// 还必须自己检查被调用工具的 `review` 标志为 true。asked 的判断要求 `asked(id)`
+    /// 在调用到达 daemon 时已经发生，见 [`WorkspaceReview::asked`] 的顺序约定。
+    pub fn take_reviewed(&self, tool_use_id: Option<&str>) -> bool {
+        let Ok(state) = self.0.lock() else {
+            return false;
+        };
+        let asked = tool_use_id.is_some_and(|id| state.asked.contains(id));
+        state.confirmed && tool_use_id.is_some() && !asked
+    }
 }
 
 /// 在 adapter 的事件流和 MCP 调用之间对应子 agent 的工具调用。
@@ -153,6 +251,8 @@ pub struct WorkspaceTool {
     pub description: String,
     pub input_schema: Value,
     pub read_only: bool,
+    /// 审查的运行里，这个工具的调用必须先过 agent 的审查器。
+    pub review: bool,
 }
 
 #[derive(Clone)]
@@ -1028,6 +1128,7 @@ mod workspace_tests {
             description: secret.into(),
             input_schema: serde_json::json!({"description": secret}),
             read_only: true,
+            review: false,
         };
         let call = WorkspaceCall {
             tool: "Read".into(),
@@ -1040,5 +1141,85 @@ mod workspace_tests {
         let image = WorkspaceContent::Image { mime: "image/png".into(), data: secret.into() };
         let text = WorkspaceContent::Text { text: secret.into() };
         assert!(!format!("{context:?} {tool:?} {call:?} {result:?} {image:?} {text:?}").contains(secret));
+    }
+
+    #[test]
+    fn review_requires_confirmation_and_an_id() {
+        let review = WorkspaceReview::default();
+        assert!(!review.take_reviewed(Some("a")));
+        review.confirm();
+        assert!(!review.take_reviewed(None));
+        assert!(review.take_reviewed(Some("a")));
+        assert!(review.take_reviewed(Some("unrelated")));
+    }
+
+    #[test]
+    fn review_asked_ids_are_never_reviewed() {
+        let review = WorkspaceReview::default();
+        review.confirm();
+        review.asked("a");
+        assert!(!review.take_reviewed(Some("a")));
+        assert!(!review.take_reviewed(Some("a")));
+        review.revoke();
+        review.confirm();
+        assert!(!review.take_reviewed(Some("a")));
+        assert!(review.take_reviewed(Some("b")));
+    }
+
+    #[test]
+    fn review_fails_closed_when_asked_overflows() {
+        let review = WorkspaceReview::default();
+        review.confirm();
+        for i in 0..WorkspaceReview::MAX_ASKED {
+            review.asked(&format!("id-{i}"));
+        }
+        assert!(review.take_reviewed(Some("other")));
+        review.asked("one-more");
+        review.asked("and-another");
+        assert!(!review.take_reviewed(Some("other")));
+        assert!(!review.take_reviewed(Some("id-5")));
+        review.confirm();
+        assert!(!review.take_reviewed(Some("other")));
+    }
+
+    #[test]
+    fn review_revoke_withdraws_confirmation() {
+        let review = WorkspaceReview::default();
+        review.confirm();
+        review.revoke();
+        assert!(!review.take_reviewed(Some("a")));
+        review.confirm();
+        assert!(review.take_reviewed(Some("a")));
+    }
+
+    #[test]
+    fn review_revoke_after_overflow_stays_closed() {
+        let review = WorkspaceReview::default();
+        review.confirm();
+        for i in 0..=WorkspaceReview::MAX_ASKED {
+            review.asked(&format!("id-{i}"));
+        }
+        review.revoke();
+        review.confirm();
+        assert!(!review.take_reviewed(Some("other")));
+    }
+
+    #[test]
+    fn review_fails_closed_when_lock_is_poisoned() {
+        let review = WorkspaceReview::default();
+        review.confirm();
+        let inner = review.0.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = inner.lock().unwrap();
+            panic!("poison the review lock");
+        })
+        .join();
+        assert!(!review.take_reviewed(Some("a")));
+        review.confirm();
+        assert!(!review.take_reviewed(Some("a")));
+        review.asked("b");
+        review.revoke();
+        review.confirm();
+        assert!(!review.take_reviewed(Some("c")));
     }
 }

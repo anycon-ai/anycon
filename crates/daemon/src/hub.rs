@@ -63,6 +63,9 @@ pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
     CFG.get_or_init(|| {
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // rustls 0.23.48 因 ring 不支持后量子算法而弃用此构造函数。
+        // 项目的 TLS 栈统一使用 ring，因此这里继续使用 ring，更换提供方需另行决定。
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let cfg = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

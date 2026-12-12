@@ -564,7 +564,7 @@ mod tests {
 
         for mode in [None, Some("content"), Some("count")] {
             let out = grep_with(&root, "zebramarker", |i| i.output_mode = mode.map(str::to_string));
-            let text = out.joined_text();
+            let text = out.joined_text().replace('\\', "/");
             assert!(
                 !text.contains(".git") && !text.contains("subject") && !text.contains("nested"),
                 "{mode:?}: {text}"

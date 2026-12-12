@@ -2573,7 +2573,7 @@ export interface FlowOption {
   value: string;
 }
 /**
- * 分支不占执行位置，体可以为空（§ 30.16）。
+ * 分支不占执行位置，体可以为空（§ 30.17）。
  */
 export interface FlowBranch {
   body?: FlowNode[];
@@ -2710,7 +2710,7 @@ export interface FlowChecksResult {
   checks: FlowCheck[];
 }
 /**
- * 本机按项目定义的检查命令（§ 30.17），命令行不进日志或审计。
+ * 本机按项目定义的检查命令（§ 30.18），命令行不进日志或审计。
  */
 export interface FlowCheck {
   command: string[];
@@ -2768,7 +2768,7 @@ export interface FlowConfigSetParams {
   paused?: boolean | null;
 }
 /**
- * 起草流程，不保存（§ 30.19）。
+ * 起草流程，不保存（§ 30.20）。
  */
 export interface FlowDraftParams {
   description: string;

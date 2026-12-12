@@ -48,7 +48,7 @@ fn check_time_limit(ms: u64) -> String {
     format!("{ms}ms")
 }
 
-// 单引号只用于标明参数边界，daemon 按 argv 直接执行（daemon.md § 30.17）。
+// 单引号只用于标明参数边界，daemon 按 argv 直接执行（daemon.md § 30.18）。
 fn check_arg(arg: &str) -> String {
     if !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@+=:,./-".contains(&b)) {
         arg.to_owned()

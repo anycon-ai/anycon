@@ -225,7 +225,7 @@ fn print_draft(
 ) -> Result<u8> {
     let result: FlowDraftResult = decode(methods::FLOW_DRAFT, value.clone())?;
     if json || result.flow.is_some() {
-        // 保留线路上没有 id 的定义，方便直接交给 flow save（daemon.md § 30.19）。
+        // 保留线路上没有 id 的定义，方便直接交给 flow save（daemon.md § 30.20）。
         print_definition(if json { value } else { &value["flow"] }, json, &mut stdout)?;
     }
     write!(stderr, "{}", render::flow_issues("error", &result.errors))?;

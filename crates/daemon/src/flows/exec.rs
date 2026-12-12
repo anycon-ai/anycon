@@ -261,7 +261,7 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
     retry(c)
 }
 
-/// 分支不是启动一步，不查名额和派发上限。写成功才广播（§ 30.16）。
+/// 分支不是启动一步，不查名额和派发上限。写成功才广播（§ 30.17）。
 async fn record_choice(c: &Ctx, run: &FlowRun, node: &str, at: &[FlowAt], branch: u32) -> Result<bool, StoreError> {
     let _lock = c.store.todo_lock().lock().await;
     let mut tx = c.store.pool().begin().await?;

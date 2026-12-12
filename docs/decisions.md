@@ -2898,7 +2898,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 - **只支持能开 worktree 的项目**；流程按节点存，节点之间不同步；运行所在的节点离线，运行就停在那里。
 - **每一期都改变威胁模型**（第 1 期：daemon 按流程发起一连串会话，上游 agent 的输出进下游的提示，daemon 在分支上提交；第 2 期：`check`、`judge` 和起草；第 4 期：代码跨节点），到那一期要同时改 [architecture.md § 5.6](architecture.md#56-威胁模型)、`docs/privacy.md` / `docs/privacy.zh-CN.md`、两份 README 的隐私要点和 `SECURITY.md`。
 
-**第 2 期的实现修订**（规格见 [spec/daemon.md § 30.16–§ 30.19](spec/daemon.md#3016-choice-构件) 和 [§ 30.9](spec/daemon.md#309-gate-步骤)）。写规格时定下来的、上面各条没有写到或者要改的地方：
+**第 2 期的实现修订**（规格见 [spec/daemon.md § 30.17–§ 30.20](spec/daemon.md#3017-choice-构件) 和 [§ 30.9](spec/daemon.md#309-gate-步骤)）。写规格时定下来的、上面各条没有写到或者要改的地方：
 
 1. **`check` 没通过是一个结果，不是出错。** 它有两个固定的输出：`result`（枚举 `pass` / `fail`）和 `output`（命令输出的末尾）。第 5 条说的「某个 `check` 通过或没通过」就是对 `result` 的 `eq` / `ne` 比较，条件不需要新的写法。超时和被信号终止算 `fail`：测试卡死也是没通过，循环应当接着转，而不是停下来等人。只有命令启动不了、没有定义才暂停。
 2. **`check` 不改分支。** 命令结束之后 daemon 把工作区恢复到它开始时的提交（改动先存成引用，做法同 `changes = discard`）。把关的一步如果能留下改动，「这一步之后代码是什么样」就取决于测试顺手写了什么文件。要留下改动（格式化、生成代码）就用 `agent` 步骤。

@@ -182,7 +182,7 @@ fn is_ident(s: &str) -> bool {
     (1..=MAX_IDENT_CHARS).contains(&n) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// 检查命令名还允许连字符（§ 30.17）。
+/// 检查命令名还允许连字符（§ 30.18）。
 pub(super) fn check_name(s: &str) -> bool {
     (1..=MAX_IDENT_CHARS).contains(&s.len())
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))

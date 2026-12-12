@@ -140,14 +140,14 @@ pub enum FlowNode {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         options: Vec<FlowOption>,
     },
-    /// 在项目上定义的检查命令（§ 30.17）。
+    /// 在项目上定义的检查命令（§ 30.18）。
     Check {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
         name: String,
     },
-    /// 由判断后端选择一个值（§ 30.18）。
+    /// 由判断后端选择一个值（§ 30.19）。
     Judge {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,7 +159,7 @@ pub enum FlowNode {
         #[serde(default, skip_serializing_if = "is_zero")]
         retries: u32,
     },
-    /// 按顺序取第一个条件成立的分支（§ 30.16）。
+    /// 按顺序取第一个条件成立的分支（§ 30.17）。
     Choice {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -194,7 +194,7 @@ pub enum FlowNode {
     Unknown,
 }
 
-/// 分支不占执行位置，体可以为空（§ 30.16）。
+/// 分支不占执行位置，体可以为空（§ 30.17）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowBranch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -885,7 +885,7 @@ pub struct FlowGateAnswerParams {
     pub answer: Option<String>,
 }
 
-/// 起草流程，不保存（§ 30.19）。
+/// 起草流程，不保存（§ 30.20）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowDraftParams {
     pub description: String,
@@ -905,7 +905,7 @@ pub struct FlowDraftResult {
     pub error: Option<crate::JudgeError>,
 }
 
-/// 本机按项目定义的检查命令（§ 30.17），命令行不进日志或审计。
+/// 本机按项目定义的检查命令（§ 30.18），命令行不进日志或审计。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowCheck {
     pub project: String,

@@ -3408,7 +3408,7 @@
       "type": "object"
     },
     "FlowBranch": {
-      "description": "分支不占执行位置，体可以为空（§ 30.16）。",
+      "description": "分支不占执行位置，体可以为空（§ 30.17）。",
       "properties": {
         "body": {
           "default": [],
@@ -3480,7 +3480,7 @@
       ]
     },
     "FlowCheck": {
-      "description": "本机按项目定义的检查命令（§ 30.17），命令行不进日志或审计。",
+      "description": "本机按项目定义的检查命令（§ 30.18），命令行不进日志或审计。",
       "properties": {
         "command": {
           "items": {
@@ -3652,7 +3652,7 @@
       "type": "object"
     },
     "FlowDraftParams": {
-      "description": "起草流程，不保存（§ 30.19）。",
+      "description": "起草流程，不保存（§ 30.20）。",
       "properties": {
         "description": {
           "type": "string"
@@ -4272,7 +4272,7 @@
           "type": "object"
         },
         {
-          "description": "在项目上定义的检查命令（§ 30.17）。",
+          "description": "在项目上定义的检查命令（§ 30.18）。",
           "properties": {
             "id": {
               "type": "string"
@@ -4299,7 +4299,7 @@
           "type": "object"
         },
         {
-          "description": "由判断后端选择一个值（§ 30.18）。",
+          "description": "由判断后端选择一个值（§ 30.19）。",
           "properties": {
             "id": {
               "type": "string"
@@ -4344,7 +4344,7 @@
           "type": "object"
         },
         {
-          "description": "按顺序取第一个条件成立的分支（§ 30.16）。",
+          "description": "按顺序取第一个条件成立的分支（§ 30.17）。",
           "properties": {
             "branches": {
               "items": {

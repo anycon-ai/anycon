@@ -11,7 +11,7 @@ pub mod service;
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// 为每次调用选一个不会与材料碰撞的边界标记（§ 23.9、§ 30.18）。
+/// 为每次调用选一个不会与材料碰撞的边界标记（§ 23.9、§ 30.19）。
 pub(crate) fn marker(occurs: impl Fn(&str) -> bool) -> String {
     use rand::RngCore;
     loop {

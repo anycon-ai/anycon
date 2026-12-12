@@ -19,7 +19,7 @@ daemon 做的事，一句话各一条：
 - 配置了判断后端时，从会话里提炼待确认的规则（§ 23.9、§ 25）
 - 镜像（§ 29）：替本节点的会话执行别的节点上的 agent 发起的文件和命令操作；反过来，按范围替别的节点的镜像设备拉起本机的 agent
 
-daemon **不**做：沙箱、终端、文件编辑；标题生成、摘要。（「终端、文件编辑」指的是不给已配对设备这样的入口；镜像会话里别的节点上的 agent 发起的工具调用，由 daemon 在自己的放行和审批之后执行，§ 29，[ADR-79](../decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行)。）它只在一种情况下自己调用模型 API：配置了 `kind = "api"` 的判断后端（§ 25），提炼规则、Twin 的分拣和顾问、流程的 `judge` 步骤和起草时调用。「终端」同样不包括流程的 `check` 步骤：那条命令只能在机器上定义，已配对设备只能按名字引用它（§ 30.17）。
+daemon **不**做：沙箱、终端、文件编辑；标题生成、摘要。（「终端、文件编辑」指的是不给已配对设备这样的入口；镜像会话里别的节点上的 agent 发起的工具调用，由 daemon 在自己的放行和审批之后执行，§ 29，[ADR-79](../decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行)。）它只在一种情况下自己调用模型 API：配置了 `kind = "api"` 的判断后端（§ 25），提炼规则、Twin 的分拣和顾问、流程的 `judge` 步骤和起草时调用。「终端」同样不包括流程的 `check` 步骤：那条命令只能在机器上定义，已配对设备只能按名字引用它（§ 30.18）。
 
 ## 2. 进程模型
 
@@ -125,7 +125,7 @@ extract_auto = false                  # true = 会话空闲之后自动提炼规
 extract = ""                          # 提炼规则用哪个后端；空 = 跟随 triage；都空 = 不提炼
 triage = ""                           # 分拣（第 4 步）
 advisor = ""                          # 顾问；空 = 跟随 triage
-flow = ""                             # 流程的 judge 步骤和起草（§ 30.18）；空 = 跟随 triage
+flow = ""                             # 流程的 judge 步骤和起草（§ 30.19）；空 = 跟随 triage
 daily_calls = 20                      # 每个本地日所有位置合计最多调用后端几次；0 = 不调用
 
 [judge.backends.haiku]                # 一个后端；名字自己起。字段见 § 25.1
@@ -2054,7 +2054,7 @@ macOS 上，替换 ad-hoc 签名的二进制会改变 cdhash。系统可能重�
 
 ## 25. 判断后端
 
-> **已实现。** [ADR-54](../decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限) 第 4 条：Twin 要做的「判断」（分拣、提炼规则、顾问）交给一个由用户配置的后端，干活仍然是普通会话。本节写后端本身。提炼规则（§ 23.9）、分拣和顾问（§ 26）、流程的 `judge` 步骤和起草（§ 30.18、§ 30.19）都使用它。
+> **已实现。** [ADR-54](../decisions.md#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限) 第 4 条：Twin 要做的「判断」（分拣、提炼规则、顾问）交给一个由用户配置的后端，干活仍然是普通会话。本节写后端本身。提炼规则（§ 23.9）、分拣和顾问（§ 26）、流程的 `judge` 步骤和起草（§ 30.19、§ 30.20）都使用它。
 
 ### 25.1 配置
 
@@ -2075,7 +2075,7 @@ macOS 上，替换 ad-hoc 签名的二进制会改变 cdhash。系统可能重�
 extract = ""                  # 提炼规则用哪个后端（下面 backends 里的名字）；空 = 跟随 triage
 triage = ""                   # 分拣（第 4 步，§ 26.4）；提炼和顾问没单独配时也用它
 advisor = ""                  # 顾问（§ 26.4 的 `ask_advisor`）；空 = 跟随 triage
-flow = ""                     # 流程的 judge 步骤和起草（§ 30.18、§ 30.19）；空 = 跟随 triage
+flow = ""                     # 流程的 judge 步骤和起草（§ 30.19、§ 30.20）；空 = 跟随 triage
 daily_calls = 20              # 每个本地日所有位置合计最多调用后端几次；0 = 不调用
 
 [judge.backends.haiku]        # 名字 1–40 个字符，只能是 [A-Za-z0-9_-]
@@ -2183,7 +2183,7 @@ judge?: {                     // 旧 daemon 没有这个字段
   extract?: string,           // 生效的后端名（已经算上了「跟随 triage」）；没配，或者配的名字不存在，就没有这个字段
   triage?: string,
   advisor?: string,           // 同 extract：已经算上了「跟随 triage」
-  flow?: string,              // 同 extract；流程的 judge 步骤和起草用（§ 30.18）。不认识这个位置的 daemon 不给
+  flow?: string,              // 同 extract；流程的 judge 步骤和起草用（§ 30.19）。不认识这个位置的 daemon 不给
   daily_calls: number
 }
 ```
@@ -3292,7 +3292,7 @@ opencode acp --pure
 
 ## 30. 流程
 
-> **第 1、2 期已实现。** [ADR-82](../decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行) 第 1 期的串行引擎支持定义、内置模板、运行、人的暂停和恢复、gate 答复、人接手、限额到点恢复，以及清单项的经过和通知（§ 30.2–§ 30.13），节点公布 `capabilities.flow = true`。第 2 期（路由和编辑）加上 `choice` 构件、`check` 和 `judge` 步骤、`gate` 的提问形式和用一句话起草（§ 30.16–§ 30.19，以及前面各小节里写到这几样的内容），节点另公布 `capabilities.flow_routing = true`。CLI、SDK 和 Web UI 的入口见 § 30.14。第 3 期（并行）和第 4 期（跨节点）还没有做。
+> **第 1、2 期已实现。** [ADR-82](../decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行) 第 1 期的串行引擎支持定义、内置模板、运行、人的暂停和恢复、gate 答复、人接手、限额到点恢复，以及清单项的经过和通知（§ 30.2–§ 30.13），节点公布 `capabilities.flow = true`。第 2 期（路由和编辑）加上 `choice` 构件、`check` 和 `judge` 步骤、`gate` 的提问形式和用一句话起草（§ 30.17–§ 30.20，以及前面各小节里写到这几样的内容），节点另公布 `capabilities.flow_routing = true`。CLI、SDK 和 Web UI 的入口见 § 30.14。第 3 期（并行）和第 4 期（跨节点）还没有做。
 
 ### 30.1 范围
 
@@ -3308,11 +3308,11 @@ opencode acp --pure
 
 第 2 期：
 
-- 构件 `choice`：按条件走其中一个分支（§ 30.16）；
-- 步骤 `check`：在运行的 worktree 里执行一条在机器上定义的命令，看退出码（§ 30.17）；
-- 步骤 `judge`：一次判断后端调用，从给定的几个值里选一个（§ 30.18）；
+- 构件 `choice`：按条件走其中一个分支（§ 30.17）；
+- 步骤 `check`：在运行的 worktree 里执行一条在机器上定义的命令，看退出码（§ 30.18）；
+- 步骤 `judge`：一次判断后端调用，从给定的几个值里选一个（§ 30.19）；
 - `gate` 的提问形式：人选一个选项、写一段回答，它们是后面步骤能用的输出（§ 30.9）；
-- 用一句话起草一份定义，不保存（§ 30.19）；
+- 用一句话起草一份定义，不保存（§ 30.20）；
 - Web 上的流程库和大纲编辑器（[web.md § 17](web.md#17-流程)）。
 
 不做，留给后面几期：`parallel`、并行的 `map`、Twin 和周期项使用流程、跨节点。定义里出现这个版本不认识的构件、步骤种类或取值，保存和开始时都拒绝（`unsupported`），不跳过。
@@ -3351,11 +3351,11 @@ FlowRole {
 FlowNode（`kind` 是标签，其余字段和它同一层）：
   agent  { id, title?, role, prompt, inputs?: [FlowInput], outputs?: { [field]: FlowOutput }, changes?: keep | discard, retries?: 0..3 }
   gate   { id, title?, form: confirm | review | question, of?: FlowRef, note?, options?: [FlowOption] }
-  check  { id, title?, name: string }                                               // § 30.17
-  judge  { id, title?, question: string, inputs?: [FlowInput], values: [string], retries?: 0..3 }   // § 30.18
+  check  { id, title?, name: string }                                               // § 30.18
+  judge  { id, title?, question: string, inputs?: [FlowInput], values: [string], retries?: 0..3 }   // § 30.19
   loop   { id, title?, max: 1..20, until: FlowCond, body: [FlowNode] }
   map    { id, title?, over: FlowRef, max: 1..50, body: [FlowNode] }
-  choice { id, title?, branches: [FlowBranch], otherwise?: [FlowNode] }             // § 30.16
+  choice { id, title?, branches: [FlowBranch], otherwise?: [FlowNode] }             // § 30.17
 
 FlowBranch { title?: string, when: FlowCond, body: [FlowNode] }   // 1–8 个；body 可以是空的
 FlowOption { value: string, label?: string }                      // `question` 形式的选项，2–8 个
@@ -3373,10 +3373,10 @@ FlowTest  { ref: FlowRef, op: eq | ne | lt | le | gt | ge, value: string | numbe
 FlowIssue { node?: string, code: string, field?: string }
 ```
 
-- **标识符**：`FlowNode.id`（步骤和构件的 id）匹配 `[a-z0-9_]{1,32}`，一份流程里不重复；角色的 `name` 同样的写法。它们是流程的作者起的标识符，不是内容：会出现在运行记录、审计和 daemon 做的提交信息里，不要往里写不想让别人看到的字词。`judge.values` 和 `FlowOption.value` 是同样写法的标识符，各自不重复；`check.name` 匹配 `[a-z0-9_-]{1,32}`，是机器上定义的检查命令的名字（§ 30.17）。本节里单说「节点」指的是 daemon 所在的这台节点；流程定义里的元素叫步骤（`agent`、`gate`、`check`、`judge`）和构件（`loop`、`map`、`choice`）。给人看的名字写在 `title`（单行，1–80 个码点，缺省显示 `id`）和 `label` 里；`FlowBranch.title` 和 `FlowOption.label` 同样是单行、1–80 个码点。
+- **标识符**：`FlowNode.id`（步骤和构件的 id）匹配 `[a-z0-9_]{1,32}`，一份流程里不重复；角色的 `name` 同样的写法。它们是流程的作者起的标识符，不是内容：会出现在运行记录、审计和 daemon 做的提交信息里，不要往里写不想让别人看到的字词。`judge.values` 和 `FlowOption.value` 是同样写法的标识符，各自不重复；`check.name` 匹配 `[a-z0-9_-]{1,32}`，是机器上定义的检查命令的名字（§ 30.18）。本节里单说「节点」指的是 daemon 所在的这台节点；流程定义里的元素叫步骤（`agent`、`gate`、`check`、`judge`）和构件（`loop`、`map`、`choice`）。给人看的名字写在 `title`（单行，1–80 个码点，缺省显示 `id`）和 `label` 里；`FlowBranch.title` 和 `FlowOption.label` 同样是单行、1–80 个码点。
 - **`prompt`**：`agent` 步骤的说明，1–8192 字节，人写的，原样放在消息的开头。里面没有占位符，daemon 不做任何替换。`gate` 的 `note`（≤ 1 KiB）是给放行的人看的说明；`question` 形式里它就是要问的问题，必须有。`judge` 的 `question`（1–2048 字节）是交给判断后端的问题，同样是人写的固定文字。`prompt`、`question` 和 `question` 形式的 `note` 只有空白也算没写。`gate` 的 `options` 写成空数组等于没写。
 - **`changes`**：`keep`（缺省）是这一步的改动留下并提交；`discard` 是这一步结束时丢掉它对工作区的改动，给规划、审查这类只该读不该改的步骤用（§ 30.8）。
-- **`retries`**：一次执行出错之后自动重来几次，缺省 0。`agent` 和 `judge` 有；`check` 没有：命令没通过是一个结果，不是出错（§ 30.17）。
+- **`retries`**：一次执行出错之后自动重来几次，缺省 0。`agent` 和 `judge` 有；`check` 没有：命令没通过是一个结果，不是出错（§ 30.18）。
 - **用户内容**：`name`、`title`、`label`、`prompt`、`note`、`question` 是用户内容，和会话内容一样只在 E2E 通道里走，不进日志、审计和提交信息。
 - **大小**：整份定义序列化之后 ≤ 128 KiB（只算 `name`、`format`、`roles`、`body`，不算 `id`、`builtin`、时间戳、`bounds`、`warnings`）；步骤和构件合计 ≤ 64 个（一个 `choice` 算一个，分支本身不算）；`loop` / `map` / `choice` 的嵌套 ≤ 4 层；一个 `agent` 或 `judge` 步骤最多 8 个 `inputs`，一个 `agent` 步骤声明最多 8 个输出字段；角色的 `agent` / `model` / `thinking` / `mode` 各 ≤ 200 字节；一个步骤声明的各个输出，上限加起来 ≤ 128 KiB（`text` 按 `max_bytes`，`list` 按 `max_items × 字段数 × 2 KiB`，枚举和数字各按 64 字节）；人保存的流程最多 100 份（满了 → `invalid`，`data.field = "flows"`，`data.reason = "too_many"`）。
 - **存着的流程不再合格**：保存时校验过的流程，之后可能不再合格（daemon 的校验规则变了）。读出来时 daemon 重新校验，把错误放在 `errors` 里，这时 `bounds.max_dispatches` 是 0（`max_parallel` 仍是 1），这份流程不能用来开始运行，要改过再保存。`errors` 和 `bounds`、`warnings` 一样，请求里带了也忽略。
@@ -3436,7 +3436,7 @@ FlowIssue { node?: string, code: string, field?: string }
 
 所以换到下一个条目、外层的循环进了下一轮之后，取不到上一个条目、上一轮里的输出。
 
-**最坏次数**。`bounds.max_dispatches`（最坏派发次数）：`agent` 步骤算 `1 + retries`，`gate`、`check`、`judge` 算 0，顺序块是各步之和，`loop` 和 `map` 是 `max` 乘以体内之和，`choice` 取各个分支和 `otherwise` 里最大的那个。`bounds.max_judge_calls`（最多调用判断后端几次）用同样的算法，`judge` 步骤算 `1 + retries`，别的步骤算 0；它只是给人看的数，没有上限，实际能调用几次由 `judge.daily_calls` 管（§ 30.18）。恢复之后的重来、daemon 重启造成的重来、在 `loop_max` 上再给的轮次不在这两个数里，它们受运行自己的上限约束（§ 30.10）。
+**最坏次数**。`bounds.max_dispatches`（最坏派发次数）：`agent` 步骤算 `1 + retries`，`gate`、`check`、`judge` 算 0，顺序块是各步之和，`loop` 和 `map` 是 `max` 乘以体内之和，`choice` 取各个分支和 `otherwise` 里最大的那个。`bounds.max_judge_calls`（最多调用判断后端几次）用同样的算法，`judge` 步骤算 `1 + retries`，别的步骤算 0；它只是给人看的数，没有上限，实际能调用几次由 `judge.daily_calls` 管（§ 30.19）。恢复之后的重来、daemon 重启造成的重来、在 `loop_max` 上再给的轮次不在这两个数里，它们受运行自己的上限约束（§ 30.10）。
 
 ### 30.4 内置模板
 
@@ -3469,7 +3469,7 @@ FlowRun {
   status:     running | waiting | paused | done | cancelled
   pause?:     { reason, node?, seq?, resume_at_ms?, detail? }   // status = paused 时有（§ 30.10）
   gate?:      { seq, node, form }                                // status = waiting 时有（§ 30.9）
-  hold?:      node_paused | capacity | judge                     // 算出来的，不存：status = running 但此刻没在往下走的原因（§ 30.7）；judge 是在等判断后端空出来（§ 30.18）
+  hold?:      node_paused | capacity | judge                     // 算出来的，不存：status = running 但此刻没在往下走的原因（§ 30.7）；judge 是在等判断后端空出来（§ 30.19）
   roles:      { [name]: { agent, model?, thinking?, mode, no_push } }   // 开始时解析好的
   limits:     { max_dispatches: u32, deadline_ms?: timestamp }
   dispatches: u32        // 已经派发了几次
@@ -3511,7 +3511,7 @@ FlowExec {
 | `done` | 定义走完了 |
 | `cancelled` | 被人取消，或者在 `gate` 上选了停止 |
 
-- **`FlowExec.status`**：`agent`、`check`、`judge` 步骤的执行从建出来到结束之前都是 `running`，结束时是 `ok` 或 `failed`；`gate` 的执行等人时是 `waiting`，答复之后是 `ok`（放行）或 `failed`（停止）；`choice` 的执行建出来就是 `ok`。运行被取消时，还没结束的执行记为 `failed`（`error.code = "cancelled"`）。`check` 的命令没通过不是 `failed`：执行是 `ok`，`outputs.result` 是 `fail`（§ 30.17）。
+- **`FlowExec.status`**：`agent`、`check`、`judge` 步骤的执行从建出来到结束之前都是 `running`，结束时是 `ok` 或 `failed`；`gate` 的执行等人时是 `waiting`，答复之后是 `ok`（放行）或 `failed`（停止）；`choice` 的执行建出来就是 `ok`。运行被取消时，还没结束的执行记为 `failed`（`error.code = "cancelled"`）。`check` 的命令没通过不是 `failed`：执行是 `ok`，`outputs.result` 是 `fail`（§ 30.18）。
 - **`report.text` 和 `outputs`** 是 agent 写的，按会话内容对待：不进日志、不进审计，客户端按不可信内容渲染。`check` 的 `output`（命令的输出）和 `judge` 的 `reason`（模型写的理由）同样对待；`question` 的 `answer` 是人写的，是用户内容。
 - 不认识的 `status`、`pause.reason`、`hold` 解析时落到 `unknown`，客户端按「看不懂的状态」显示，不能因此失败。
 
@@ -3528,13 +3528,13 @@ FlowExec {
 5. 这一项的状态不允许，都是 `invalid`、`data.field = "todo_id"`，`data.reason` 分别是：别的节点的 Twin 记的项（`source.kind = twin`，§ 27.3）→ `twin_source`（流程的名字和经过不该推给那台 Twin 设备）；已关闭 → `closed`；是周期项的模板 → `repeat_template`；已有一次没结束的运行 → `run_active`（另带 `data.run_id`）；这一项的运行已满 20 次 → `too_many_runs`。
 6. 流程不存在 → `not_found`。按当前版本重新校验有错误 → `invalid`（`data.field = "flow_id"`，`data.reason` 是第一个问题的 `code`）；第一个问题是 `unsupported` 时错误码也用 `unsupported`。
 7. 项目：`project` 缺省用这一项的，两者都没有 → `invalid`（`data.field = "project"`）；项目不存在 → `not_found`；不能开 worktree → `invalid`（`data.reason = "not_worktree_ready"`）。`base` 的缺省值和校验同 `session.create`（§ 10.1，`bad_base`）。
-8. 检查命令：流程里每个 `check` 步骤的 `name` 都要在这个项目上定义过（§ 30.17）。有没定义的 → `invalid`（`data.field = "checks"`，`data.reason = "undefined"`，`data.names` 是没定义的名字，按字节序、不重复）。
-9. 判断后端：流程里有 `judge` 步骤时，`flow` 这个位置要配了后端并且此刻能用（§ 30.18）。不然 → `invalid`（`data.field = "judge"`，`data.reason = "not_configured"`）。今天的调用次数这时不查：运行到那一步时再看。
+8. 检查命令：流程里每个 `check` 步骤的 `name` 都要在这个项目上定义过（§ 30.18）。有没定义的 → `invalid`（`data.field = "checks"`，`data.reason = "undefined"`，`data.names` 是没定义的名字，按字节序、不重复）。
+9. 判断后端：流程里有 `judge` 步骤时，`flow` 这个位置要配了后端并且此刻能用（§ 30.19）。不然 → `invalid`（`data.field = "judge"`，`data.reason = "not_configured"`）。今天的调用次数这时不查：运行到那一步时再看。
 10. 角色，按名字的字节序逐个解析（规则见下），第一个出错的返回，`data.field` 带 `roles.<name>.` 前缀。
 11. 上限：`limits.max_dispatches` 缺省是 `bounds.max_dispatches`（没有 `agent` 步骤的流程算出来是 0，这时缺省 1），取值 1–10000；`limits.deadline_ms` 给了就必须在未来。不合 → `invalid`（`data.field = "limits.…"`）。
 12. 节点：流程被整体暂停（§ 30.10）→ `invalid`（`data.field = "flow"`，`data.reason = "paused"`）；今天的派发次数已经用完 → `invalid`（`data.field = "flow"`，`data.reason = "budget"`）。
 
-第 8、9 两条只在开始时把关：之后检查命令被删掉、判断后端被改掉，运行走到那一步时暂停（§ 30.17、§ 30.18）。
+第 8、9 两条只在开始时把关：之后检查命令被删掉、判断后端被改掉，运行走到那一步时暂停（§ 30.18、§ 30.19）。
 
 **角色的解析**，每个角色得到一组确定的 `agent` / `model` / `thinking` / `mode` / `no_push`，存进运行，之后不再变：
 
@@ -3549,22 +3549,22 @@ FlowExec {
 - 这一项的 `runs` 多一个；`handler` 是 `twin` 的改成 `me`，「经过」记一条 `handler { from: twin, to: me, by }`（人开始运行就是接手，同 § 26.6）；`project` 和这一项的不同就写回，`unreviewed` 清掉（同 § 22.2）；
 - 「经过」记 `flow_started`（§ 30.11），审计 `flow.start`，发 `todo.changed`、`todo.event`、`flow.run_changed`。
 
-worktree 不在这里建：调度第一次要启动 `agent` 或 `check` 步骤时才建（§ 30.8、§ 30.17），在节点暂停、名额这些启动前检查（§ 30.7）之后。**全部或全无**：校验不过、运行写不进库，都不改这一项、不记「经过」。建 worktree 这类异步的失败表现为运行暂停（`worktree`）。
+worktree 不在这里建：调度第一次要启动 `agent` 或 `check` 步骤时才建（§ 30.8、§ 30.18），在节点暂停、名额这些启动前检查（§ 30.7）之后。**全部或全无**：校验不过、运行写不进库，都不改这一项、不记「经过」。建 worktree 这类异步的失败表现为运行暂停（`worktree`）。
 
 ### 30.7 调度
 
-每次运行一个串行的调度：同一次运行同一时刻只处理一个事件。事件有：worktree 建好了、一条 `agent` 执行的会话到了一轮的结束（§ 30.8）、一条 `check` 的命令结束了（§ 30.17）、一次 `judge` 的调用结束了（§ 30.18）、`gate` 被答复（§ 30.9）、恢复、定时（截止时间、限额的恢复时间、卡住检查、等判断后端）、daemon 启动。
+每次运行一个串行的调度：同一次运行同一时刻只处理一个事件。事件有：worktree 建好了、一条 `agent` 执行的会话到了一轮的结束（§ 30.8）、一条 `check` 的命令结束了（§ 30.18）、一次 `judge` 的调用结束了（§ 30.19）、`gate` 被答复（§ 30.9）、恢复、定时（截止时间、限额的恢复时间、卡住检查、等判断后端）、daemon 启动。
 
-每个事件之后做两件事，都只看库里的东西（快照、执行记录、会话和它的事件），所以 daemon 重启之后接着做的结果一样。唯一不在库里的是 `check` 和 `judge` 正在跑的后台任务和它刚得到、还没写进库的结果：daemon 重启之后它们没了，那条执行按被打断处理、重做一遍（§ 30.17、§ 30.18）。
+每个事件之后做两件事，都只看库里的东西（快照、执行记录、会话和它的事件），所以 daemon 重启之后接着做的结果一样。唯一不在库里的是 `check` 和 `judge` 正在跑的后台任务和它刚得到、还没写进库的结果：daemon 重启之后它们没了，那条执行按被打断处理、重做一遍（§ 30.18、§ 30.19）。
 
-1. **收尾**：有一条 `running` 的执行，就判断它是不是结束了、结果是什么：`agent` 按 § 30.8，`check` 按 § 30.17，`judge` 按 § 30.18。
+1. **收尾**：有一条 `running` 的执行，就判断它是不是结束了、结果是什么：`agent` 按 § 30.8，`check` 按 § 30.18，`judge` 按 § 30.19。
 2. **往下走**：没有 `running` / `waiting` 的执行时，按快照和执行记录算出下一步：
    - **顺序块**：当前位置上第一个还没有成功执行的步骤或构件。它在这个位置上最近的一条执行是 `failed` 时，先按 § 30.8「失败和重来」决定是重来还是暂停（`agent`、`check`、`judge` 都走这里）。
    - **`agent`**：启动一次执行（§ 30.8）。
-   - **`check`**：启动一次执行（§ 30.17）。
-   - **`judge`**：启动一次执行（§ 30.18）。
+   - **`check`**：启动一次执行（§ 30.18）。
+   - **`judge`**：启动一次执行（§ 30.19）。
    - **`gate`**：建一条 `waiting` 的执行，运行进入 `waiting`（§ 30.9）。
-   - **`choice`**：这个位置上还没有它的执行时，从上到下算各个分支的 `when`，记下第一个成立的（§ 30.16），然后走那个分支；已经有执行的，走记下的那个分支。分支走完，`choice` 就做完了。
+   - **`choice`**：这个位置上还没有它的执行时，从上到下算各个分支的 `when`，记下第一个成立的（§ 30.17），然后走那个分支；已经有执行的，走记下的那个分支。分支走完，`choice` 就做完了。
    - **`loop`**：从第 1 轮、体的第一步开始。体的最后一步成功之后算 `until`，按下面的顺序：成立，离开这个 `loop`；人在恢复时对它选过往下走（§ 30.10），也离开；轮次已经到了允许的轮数，暂停（`loop_max`）；没有进展（§ 30.10），暂停（`no_progress`）；否则进下一轮。允许的轮数是 `max` 加上恢复时再给的轮次。
    - **`map`**：进入时取 `over` 的列表，只取这一次，之后不变；条目按顺序从 1 编号，逐条执行体。列表是空的就直接往下走。
    - **定义走完**：运行 `done`（§ 30.11）。
@@ -3580,7 +3580,7 @@ worktree 不在这里建：调度第一次要启动 `agent` 或 `check` 步骤�
 1. 节点上流程被整体暂停：等着，`FlowRun.hold = node_paused`。
 2. 名额不够（`agent` 和 `check`）：等着，`FlowRun.hold = capacity`。`agent` 步骤两种情况都算：运行的名额已经用满（§ 30.10：所有运行里在跑的 `agent` 和 `check` 执行合计 `max_sessions` 个）；节点上在跑、在排队、在等审批的会话合计已经有 `sessions.max_concurrent − 1` 个（给人留一个名额，和 Twin 的名额判断相同）。`check` 步骤只看前一种：它不开会话。`judge` 步骤不占名额。
 3. 上限。`agent` 步骤：这次派发会超过 `limits.max_dispatches`、过了 `limits.deadline_ms`、节点今天的派发次数用完，暂停（`limit` / `deadline` / `budget`，按这个顺序看）。`check` 和 `judge` 步骤只看 `limits.deadline_ms`（`deadline`）：它们不是派发，不计派发次数。
-4. `check` 和 `judge` 各自的条件：命令在这个项目上还有没有定义（§ 30.17），判断后端能不能用、今天的调用次数、此刻有没有别的调用在进行（§ 30.18，后一种是等着，`FlowRun.hold = judge`）。
+4. `check` 和 `judge` 各自的条件：命令在这个项目上还有没有定义（§ 30.18），判断后端能不能用、今天的调用次数、此刻有没有别的调用在进行（§ 30.19，后一种是等着，`FlowRun.hold = judge`）。
 
 `hold` 的几种等待在条件满足之后自己接着走，不用人恢复；等待不算出错，不计入循环的轮数。通过了检查才启动。`sessions.max_concurrent`（§ 7.2）照常起作用：会话进 `queued`，轮到它再开始。
 
@@ -3701,7 +3701,7 @@ End your final message with one fenced block in exactly this form, with the valu
 - 用掉的少于允许的：**重来**。先看状态、存成引用，把分支和工作区恢复到那条失败执行的 `input_sha`，在同一个位置建一条新的执行（`attempt` 加一），开新会话，计一次派发。新的一次从和上一次相同的代码开始，上一次留下的改动不会混进来。
 - 否则运行暂停：最近的失败是 `bad_output` 时原因是 `bad_output`，其余是 `error`，`pause.detail` 是那个错误码。
 
-`check` 和 `judge` 的执行失败之后走同一套算法，不同的只有：`check` 没有 `retries`（按 0 算），重来之前同样把工作区恢复到它的 `input_sha`，用完之后暂停的原因是 `check`（§ 30.17）；`judge` 不碰工作区，重来只是再调用一次，不计派发，用完之后暂停的原因同上（`bad_output` 或 `error`）。它们的执行被 daemon 重启打断时 `error.code` 也是 `interrupted`，每个位置第一次不算次数。
+`check` 和 `judge` 的执行失败之后走同一套算法，不同的只有：`check` 没有 `retries`（按 0 算），重来之前同样把工作区恢复到它的 `input_sha`，用完之后暂停的原因是 `check`（§ 30.18）；`judge` 不碰工作区，重来只是再调用一次，不计派发，用完之后暂停的原因同上（`bad_output` 或 `error`）。它们的执行被 daemon 重启打断时 `error.code` 也是 `interrupted`，每个位置第一次不算次数。
 
 **限额**（`usage_limit`、`rate_limited`、`overloaded`）：不是这一步做错了，所以不重置工作区、不开新会话。运行暂停（`usage_limit`），执行仍是 `running`；恢复时在**同一个会话**里发一条固定的消息 `Continue the task from where you stopped.`，仍是同一次执行：不计派发，不占 `retries`，不算循环的一轮。执行上记着它遇到过几次限额。
 
@@ -3765,7 +3765,7 @@ End your final message with one fenced block in exactly this form, with the valu
 |---|---|---|
 | `paused` | `false` | 整体暂停：所有运行都不启动新的一步，正在跑的那一轮照常跑完；不能开始新的运行 |
 | `daily_dispatches` | 100 | 每个本地日所有运行合计最多派发几次，1–1000；和 Twin 的 `daily_dispatches` 分开算 |
-| `max_sessions` | 2 | 运行的名额：所有运行合计同时最多几个会话在跑，不能超过 `sessions.max_concurrent − 1`。正在跑的 `check` 命令也各占一个（§ 30.17） |
+| `max_sessions` | 2 | 运行的名额：所有运行合计同时最多几个会话在跑，不能超过 `sessions.max_concurrent − 1`。正在跑的 `check` 命令也各占一个（§ 30.18） |
 
 **暂停**。运行暂停时记下原因（`pause.reason`）、相关的步骤和执行（`pause.node`、`pause.seq`）。已经暂停的运行又遇到别的原因时，记着的原因不换：先到的那个本来就要人处理。有两个例外：人接手会换掉带着 `resume_at_ms` 的限额暂停（§ 30.8）；进程退出没确认（下面）会换掉别的暂停，或者在 `user`、`taken_over` 上只补一条 `detail`。暂停期间能做什么见 § 30.7。
 
@@ -3792,8 +3792,8 @@ End your final message with one fenced block in exactly this form, with the valu
 | `usage_limit` | 限额类的错误 | 在同一个会话里发续做的消息；有 `resume_at_ms` 时到点自动恢复 |
 | `git_state` | 不能提交、不能存成引用，或者 worktree 不在运行的分支上（§ 30.8） | 重新做那一步 |
 | `worktree` | 运行的 worktree 建不出来或者复核不过 | 目录不存在就重建；路径被换掉的，再复核一次，不过就再次暂停 |
-| `check` | 走到一个 `check` 步骤，它的命令在这个项目上没有定义（`pause.detail = "undefined"`）；或者命令启动不了、允许的次数用完（`pause.detail = "spawn"`，§ 30.17） | `undefined`：命令还是没定义 → `invalid`（`data.reason = "undefined"`），在机器上定义之后才能恢复。`spawn`：给这个位置再加一次，这一步重来 |
-| `judge` | 走到一个 `judge` 步骤，`flow` 位置的判断后端没配或不能用（`pause.detail = "not_configured"`），或者今天的判断调用次数用完（`pause.detail = "budget"`，§ 30.18） | 条件还不满足 → `invalid`（`data.reason` 是 `not_configured` / `budget`）；配好、第二天或调高之后才能恢复 |
+| `check` | 走到一个 `check` 步骤，它的命令在这个项目上没有定义（`pause.detail = "undefined"`）；或者命令启动不了、允许的次数用完（`pause.detail = "spawn"`，§ 30.18） | `undefined`：命令还是没定义 → `invalid`（`data.reason = "undefined"`），在机器上定义之后才能恢复。`spawn`：给这个位置再加一次，这一步重来 |
+| `judge` | 走到一个 `judge` 步骤，`flow` 位置的判断后端没配或不能用（`pause.detail = "not_configured"`），或者今天的判断调用次数用完（`pause.detail = "budget"`，§ 30.19） | 条件还不满足 → `invalid`（`data.reason` 是 `not_configured` / `budget`）；配好、第二天或调高之后才能恢复 |
 
 允许的轮数是 `max`（daemon 另有一个 1000 轮的硬上限，只限定义里的 `max`，不限人再给的轮次：那些受派发次数的上限约束）加上人再给的轮次。
 
@@ -3854,8 +3854,8 @@ End your final message with one fenced block in exactly this form, with the valu
 | `flow.run_get` | C→D | `{ id, after_seq? }` → `{ run: FlowRun, flow: Flow, execs: [FlowExec], has_more }`：`flow` 是这次运行的快照；`execs` 按 `seq` 升序，只给 `seq > after_seq` 的，一页最多 200 条、1 MiB |
 | `flow.run_pause` · `flow.run_resume` · `flow.run_cancel` | C→D | § 30.10，都返回 `FlowRun`。运行不存在 → `not_found`；状态不对 → `invalid`（`data.reason` 是 `not_running` / `not_paused` / `finished`） |
 | `flow.gate_answer` | C→D | § 30.9 |
-| `flow.draft` | C→D | § 30.19：`{ description, project? }` → `{ flow?, errors, warnings, bounds?, error? }`。用判断后端起草一份定义，不保存 |
-| `flow.checks` | C→D | § 30.17：`{ project? }` → `{ checks: [FlowCheck] }`。机器上定义的检查命令；定义和删除只在本机通道上（`local.flow_check_set` / `local.flow_check_delete`） |
+| `flow.draft` | C→D | § 30.20：`{ description, project? }` → `{ flow?, errors, warnings, bounds?, error? }`。用判断后端起草一份定义，不保存 |
+| `flow.checks` | C→D | § 30.18：`{ project? }` → `{ checks: [FlowCheck] }`。机器上定义的检查命令；定义和删除只在本机通道上（`local.flow_check_set` / `local.flow_check_delete`） |
 | `flow.config_get` | C→D | `{}` → `{ config: { paused, daily_dispatches, max_sessions }, today: { dispatches }, active_sessions }` |
 | `flow.config_set` | C→D | `{ paused?, daily_dispatches?, max_sessions? }` → 同 `flow.config_get`。取值范围见 § 30.10，不合 → `invalid` |
 | `flow.run_changed` | D→C notification | `{ run: FlowRun }`：运行的状态、暂停原因、`gate`、`hold`、`dispatches`、`worktree` 变了 |
@@ -3866,7 +3866,7 @@ End your final message with one fenced block in exactly this form, with the valu
 
 - 读的方法（`flow.list`、`flow.get`、`flow.validate`、`flow.runs`、`flow.run_get`、`flow.config_get`、`flow.checks`）任何已配对设备和本机连接都能调，包括自报 `mcp` 的。
 - 其余的只由人调：自报 `mcp` 的本机连接 → `forbidden`。这些方法没有「自报是 agent」的参数；anycon 拉起的 agent 里运行的 CLI 由 CLI 自己拒绝（读 `ANYCON_AGENT`，§ 30.14）。两处都是护栏，不是边界，理由同 § 22.2。`flow.draft` 算在这里：它花判断后端的调用次数。
-- 定义和删除检查命令的两个方法在 `local.` 名下，只有本机通道上有：经 hub 来的连接（任何已配对设备）→ `forbidden`，自报 `mcp` 的本机连接 → `forbidden`（§ 30.17）。
+- 定义和删除检查命令的两个方法在 `local.` 名下，只有本机通道上有：经 hub 来的连接（任何已配对设备）→ `forbidden`，自报 `mcp` 的本机连接 → `forbidden`（§ 30.18）。
 - Twin 设备（§ 27.3）和镜像设备（§ 29）：这一组方法都不在它们的白名单里，通知也不推给它们。
 
 错误信息里不带流程的任何文字：参数解析不了时是固定的一句 `invalid params`，`not_found` 不回显 `id`。
@@ -3875,7 +3875,7 @@ End your final message with one fenced block in exactly this form, with the valu
 
 ### 30.13 存储、审计和日志
 
-`flows` 表在迁移 `0031_flows.sql`，`flow_runs`、`flow_execs`、`flow_config` 在 `0032_flow_runs.sql`，会话和 worktree 上的列在 `0033_flow_exec.sql`；第 2 期的在 `0034_flow_routing.sql`：重建 `flow_execs`（`kind` 多三个取值、多一列 `branch`，原有的行原样搬过去），新建 `flow_checks`（迁移只前进）：
+`flows` 表在迁移 `0031_flows.sql`，`flow_runs`、`flow_execs`、`flow_config` 在 `0032_flow_runs.sql`，会话和 worktree 上的列在 `0033_flow_exec.sql`；第 2 期的在 `0035_flow_routing.sql`：重建 `flow_execs`（`kind` 多三个取值、多一列 `branch`，原有的行原样搬过去），新建 `flow_checks`（迁移只前进）：
 
 | 表 / 列 | 内容 |
 |---|---|
@@ -3883,7 +3883,7 @@ End your final message with one fenced block in exactly this form, with the valu
 | `flow_runs` | id（主键）、todo_id、flow_id、flow_name、project、base、base_display、base_sha（开始时校验过的 base，建 worktree 用）、definition（JSON，开始时的快照）、roles（JSON，解析后的）、status、pause（JSON）、limits（JSON）、dispatches、overrides（JSON，见下）、worktree_id、last_seq、started_by（JSON）、started_ms、finished_ms |
 | `flow_execs` | `(run_id, seq)` 主键、kind（`agent` / `gate` / `check` / `judge` / `choice`：今天的派发次数只数 `agent` 的，运行的名额数 `agent` 和 `check` 的）、node、at（JSON）、attempt、status、session_id、input_sha、output_sha、outputs（JSON）、branch（`choice` 走的分支）、draft（JSON）、report、report_truncated、error（JSON）、decided_by（JSON）、reprompted（补要过输出没有）、limit_hits（遇到过几次限额）、started_ms、finished_ms |
 | `flow_config` | 最多一行：paused、daily_dispatches、max_sessions |
-| `flow_checks` | `(project, name)` 主键、command（JSON：argv 数组）、timeout_ms、updated_ms。机器上定义的检查命令（§ 30.17） |
+| `flow_checks` | `(project, name)` 主键、command（JSON：argv 数组）、timeout_ms、updated_ms。机器上定义的检查命令（§ 30.18） |
 | `sessions.flow_run_id`、`sessions.flow_seq`、`sessions.flow_node` | 会话属于哪次运行的哪条执行、哪个步骤（可空；创建时写，之后不变；导出 / 导入不带） |
 | `worktrees.run_id` | worktree 属于哪次运行（可空） |
 
@@ -3924,9 +3924,9 @@ End your final message with one fenced block in exactly this form, with the valu
 
 ### 30.15 代价 / 限制
 
-- **内置模板的把关只有另一个 agent 的判断**：它不带 `check`，「通过」来自审查步骤声明的输出。它比实现者自己说做完了可靠，但仍然是模型的判断。要用测试把关，先在机器上给项目定义检查命令，再在自己的流程里用 `check` 步骤（§ 30.17）。
-- **`check` 在 agent 的权限体系之外执行代码**：命令是机器主人定的，但它跑的测试和构建脚本可能是这次运行里的 agent 刚写的。它以 daemon 用户的权限执行，不经过 agent 的审查器，也不在 agent 自己的沙箱里。已配对设备定义不了命令，却可以开始一个带 `check` 的运行（§ 30.17「代价」）。
-- **`judge` 和起草把内容交给判断后端**：这一项的标题和正文、上游步骤的输出、流程里写的问题、起草时人写的描述。后端是 `api` 种类时由 daemon 直接发给配置的模型服务，不经 hub（§ 30.18、§ 30.19、§ 25.4）。
+- **内置模板的把关只有另一个 agent 的判断**：它不带 `check`，「通过」来自审查步骤声明的输出。它比实现者自己说做完了可靠，但仍然是模型的判断。要用测试把关，先在机器上给项目定义检查命令，再在自己的流程里用 `check` 步骤（§ 30.18）。
+- **`check` 在 agent 的权限体系之外执行代码**：命令是机器主人定的，但它跑的测试和构建脚本可能是这次运行里的 agent 刚写的。它以 daemon 用户的权限执行，不经过 agent 的审查器，也不在 agent 自己的沙箱里。已配对设备定义不了命令，却可以开始一个带 `check` 的运行（§ 30.18「代价」）。
+- **`judge` 和起草把内容交给判断后端**：这一项的标题和正文、上游步骤的输出、流程里写的问题、起草时人写的描述。后端是 `api` 种类时由 daemon 直接发给配置的模型服务，不经 hub（§ 30.19、§ 30.20、§ 25.4）。
 - **`check` 和 `judge` 正在跑的时候 daemon 重启，这一步要重做**：结果只在内存里交接。`judge` 重做会多花一次调用。
 - **声明的输出靠 agent 照做**：格式要求是提示，不是保证。补要一次之后仍然不对，步骤就停下来等人。
 - **`changes = discard` 只管工作区**：它保证审查、规划这类步骤留不下代码改动，管不了这一步在工作区之外做的事（联网、写别处的文件），那些仍由 agent 自己的权限机制管。
@@ -3942,7 +3942,7 @@ End your final message with one fenced block in exactly this form, with the valu
 - **推送依赖 hub 的版本**：hub 没升级时 `flow_waiting` 发不出推送（§ 30.11）。
 - **威胁模型**：daemon 会按人开始的流程自己发起一连串会话、把声明的上游输出放进下游提示，并在运行分支上提交。信任边界见 [architecture.md § 5.6](../architecture.md#56-威胁模型) 和 ADR-82「代价」。
 
-### 30.16 `choice` 构件
+### 30.17 `choice` 构件
 
 ```
 choice { id, title?, branches: [FlowBranch], otherwise?: [FlowNode] }
@@ -3960,7 +3960,7 @@ FlowBranch { title?, when: FlowCond, body: [FlowNode] }
 
 多于两种情况不用嵌套：一个 `choice` 写几个分支，按顺序第一个成立的生效。条件只有固定的比较，没有「或」：要表达「或」就写成两个分支。
 
-### 30.17 `check` 步骤
+### 30.18 `check` 步骤
 
 在运行的 worktree 里执行一条命令，看退出码。命令在机器上定义，流程里只写它的名字（[ADR-82](../decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行) 第 11 条）。
 
@@ -4041,7 +4041,7 @@ FlowCheck {
 - **daemon 被强行杀掉时命令可能留下**：正常停下时 daemon 会杀掉正在跑的命令；被强行杀掉（崩溃、`kill -9`）时，Unix 上那条命令的进程组可能还活着。重启之后这一步按被打断重做，新旧两条命令可能同时在同一个 worktree 里跑。
 - **工作目录是先复核、后使用的**：命令启动之前 daemon 复核过运行的 worktree，之后按路径启动进程；两者之间目录被换掉的话发现不了（agent 会话的工作目录也是这样）。
 
-### 30.18 `judge` 步骤
+### 30.19 `judge` 步骤
 
 一次判断后端调用（§ 25）：给它一个问题和上游的几份输出，它从这一步声明的几个值里选一个，外加一句理由。用来做 `agent` 的声明输出、`check` 的退出码都定不了的路由（比如「这份审查意见说的是设计问题还是实现问题」）。
 
@@ -4049,7 +4049,7 @@ FlowCheck {
 judge { id, title?, question, inputs?: [FlowInput], values: [string], retries?: 0..3 }
 ```
 
-**位置**。判断后端多一个位置 `flow`，`judge` 步骤和起草（§ 30.19）用它：
+**位置**。判断后端多一个位置 `flow`，`judge` 步骤和起草（§ 30.20）用它：
 
 ```toml
 [judge]
@@ -4103,7 +4103,7 @@ flow = ""                     # 流程的 judge 步骤和起草用哪个后端�
 - **和别的判断共用一个后端、一份每日次数**：流程多用一次，Twin 的分拣和规则的提炼就少一次；循环里的 `judge` 用得很快，`bounds.max_judge_calls` 在保存和开始之前写明最多几次。
 - **没有单独取消的入口**：取消运行不会停下正在进行的调用。
 
-### 30.19 起草
+### 30.20 起草
 
 人用一句话描述想要的做法，daemon 用判断后端生成一份定义，校验之后交给客户端显示。**不保存**：人看过、改过、自己保存之后才有这份流程（ADR-82 第 9 条）。
 
@@ -4111,7 +4111,7 @@ flow = ""                     # 流程的 judge 步骤和起草用哪个后端�
 
 - `description`：去掉首尾空白之后 1–2000 个码点，可以有换行，不合 → `invalid`（`data.field = "description"`）。它是用户内容：不进日志，不进审计。
 - `project`：给了就必须存在（`not_found`）。用来把这个项目上定义的检查命令的名字告诉模型；没给时模型不知道有哪些检查，也就不该用 `check`。
-- 用判断后端的 `flow` 位置（§ 30.18）。请求被拒绝时不调用，都是 `invalid`，`data.reason` 是：`not_configured`（这个位置没配或不能用）、`busy`（有别的判断调用正在进行）、`budget`（今天的次数用完，另带 `data.used` 和 `data.limit`）。同 `rule.extract` 的手动请求（§ 23.9、§ 25.2）。
+- 用判断后端的 `flow` 位置（§ 30.19）。请求被拒绝时不调用，都是 `invalid`，`data.reason` 是：`not_configured`（这个位置没配或不能用）、`busy`（有别的判断调用正在进行）、`budget`（今天的次数用完，另带 `data.used` 和 `data.limit`）。同 `rule.extract` 的手动请求（§ 23.9、§ 25.2）。
 - **同步**：RPC 等到调用结束才返回，最长是后端的 `timeout`（修一次时是两倍）。客户端要给这个请求更长的时限；客户端不等了，节点上的调用照常做完、照常计数，结果没有地方取。
 
 **输入**（固定的英文模板）：
@@ -4137,6 +4137,6 @@ flow = ""                     # 流程的 judge 步骤和起草用哪个后端�
 
 **代价**：
 
-- 描述、可用 agent 的名字和检查命令的名字交给判断后端（同 § 30.18「内容交给判断后端」）。
+- 描述、可用 agent 的名字和检查命令的名字交给判断后端（同 § 30.19「内容交给判断后端」）。
 - 一次起草最多花两次判断调用。
 - 起草出来的定义通过了校验，不等于做法合适：上限、角色、每一步的说明都要人看。

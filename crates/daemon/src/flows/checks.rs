@@ -1,4 +1,4 @@
-//! 按项目保存本机定义的检查命令（docs/spec/daemon.md § 30.17）。命令行只在读取和设置时返回，日志和审计里不出现。
+//! 按项目保存本机定义的检查命令（docs/spec/daemon.md § 30.18）。命令行只在读取和设置时返回，日志和审计里不出现。
 //! 写入持工作区命名空间锁，项目检查、数量上限和写入不会和另一次定义或项目改名、移除交错。
 
 use anycon_protocol::{ErrorCode, FlowCheck, FlowChecksParams, FlowChecksResult, RpcError};

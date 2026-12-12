@@ -483,7 +483,7 @@ pub(super) async fn advance_on(conn: &mut SqliteConnection, run: &FlowRun) -> Re
     Ok(won.rows_affected() == 1)
 }
 
-/// 只有运行仍在往下走、序号没变才能记录分支。不计派发，也不改运行状态（§ 30.16）。
+/// 只有运行仍在往下走、序号没变才能记录分支。不计派发，也不改运行状态（§ 30.17）。
 pub(super) async fn flow_choice_on(
     conn: &mut SqliteConnection,
     run: &FlowRun,
@@ -1018,7 +1018,7 @@ mod tests {
             ('r',1,'a','agent','[{"node":"l","index":1}]',2,'failed','s','in','out','{"n":1}',NULL,'report',1,'{"code":"bad_output"}',NULL,1,2,10,11),
             ('r',2,'g','gate','[]',1,'waiting',NULL,NULL,NULL,NULL,'[{}]',NULL,0,NULL,NULL,0,0,12,NULL);
             CREATE TEMP TABLE old AS SELECT *,NULL AS branch FROM flow_execs;"#).execute(&mut db).await.unwrap();
-        sqlx::raw_sql(include_str!("../../migrations/0034_flow_routing.sql")).execute(&mut db).await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0035_flow_routing.sql")).execute(&mut db).await.unwrap();
         for query in
             ["SELECT * FROM old EXCEPT SELECT * FROM flow_execs", "SELECT * FROM flow_execs EXCEPT SELECT * FROM old"]
         {

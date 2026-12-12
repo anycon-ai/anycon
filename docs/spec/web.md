@@ -736,7 +736,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
     - 请求本身被拒：今天的次数用完（`budget`，写明 `used / limit`）、正在提炼另一个会话（`busy`）、没配后端（`not_configured`）。
   - **出处**：提炼出的规则在卡片上写「从会话里提炼的」，后面是回到那个会话、通过会话页已有的 `?seq=<source.seq>` 定位到那个事件的链接；会话不在了就写明。确认界面和别的待确认规则一样，只在显示着全文的地方确认。
   - **提炼记录**：规则页底部一个折叠区，每个勾选的、支持提炼的节点一块，是 `rule.extract_runs` 的最近 20 次：时间、会话（链接）、手动 / 自动、结果、新增几条、丢了几条、失败的原因；上面一行「今天用了 `used_today` / `daily_calls` 次」。展开时读一次，收到 `rule.extract_done` 时重读。
-  - **设置**：`rules.extract_auto`、`judge.extract`、`judge.triage`、`judge.flow`（流程的判断步骤和起草用哪个后端，[daemon.md § 30.18](daemon.md#3018-judge-步骤)）、`judge.daily_calls` 是远程配置白名单里的键，出现在节点设置的「限制」标签里（§ 4.8），每个键一句说明（en / zh）。选择框列出 `options` 里的后端名，空值写作「不使用」；没有配任何后端时选择框只有「不使用」。后端本身在「Twin」标签里管理（§ 4.8）；旧 daemon 没有这个能力，旁边说明后端要在机器上配置。
+  - **设置**：`rules.extract_auto`、`judge.extract`、`judge.triage`、`judge.flow`（流程的判断步骤和起草用哪个后端，[daemon.md § 30.19](daemon.md#3019-judge-步骤)）、`judge.daily_calls` 是远程配置白名单里的键，出现在节点设置的「限制」标签里（§ 4.8），每个键一句说明（en / zh）。选择框列出 `options` 里的后端名，空值写作「不使用」；没有配任何后端时选择框只有「不使用」。后端本身在「Twin」标签里管理（§ 4.8）；旧 daemon 没有这个能力，旁边说明后端要在机器上配置。
 
 **同组同步**（[daemon.md § 23.8](daemon.md#238-同组节点之间的同步)，已实现）：
 
@@ -1576,7 +1576,7 @@ Twin 通知沿用现有 `notify` 外壳：`category = twin_question`，`session_
 ### 17.7 不做
 
 - 画布、拖拽、连线、表达式（ADR-82「否掉」）。
-- 在 Web 上定义或修改检查命令（[daemon.md § 30.17](daemon.md#3017-check-步骤)）。
+- 在 Web 上定义或修改检查命令（[daemon.md § 30.18](daemon.md#3018-check-步骤)）。
 - 流程的导入和导出：用 CLI 的 `anycon flow export` / `save`（[cli.md § 3.11](cli.md#311-anycon-flow)）。
 - 流程草稿的离线缓存和多设备之间的协作编辑：后保存的覆盖先保存的，靠 `if_updated_ms` 发现冲突。
 - `parallel`、并行的逐项（第 3 期）。

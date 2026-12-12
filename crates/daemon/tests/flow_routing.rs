@@ -1,4 +1,4 @@
-//! 流程路由的定义、权限和项目生命周期（docs/spec/daemon.md § 30.12、§ 30.17–§ 30.19）。
+//! 流程路由的定义、权限和项目生命周期（docs/spec/daemon.md § 30.12、§ 30.18–§ 30.20）。
 //! 运行和答复使用 flow_exec.rs 的假 agent 夹具。
 
 mod common;

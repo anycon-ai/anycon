@@ -319,24 +319,30 @@ Twin 的范围、运行记录和问题（[daemon.md § 26](daemon.md#26-twin)）
 | 命令 | 说明 |
 |---|---|
 | `anycon flow ls` | `flow.list`：先列内置模板，再列保存的流程，显示 id、名称、派发次数上界和无效的定义 |
-| `anycon flow show <id>` | `flow.get`：显示定义的角色、步骤大纲、最坏派发次数和校验问题 |
+| `anycon flow show <id>` | `flow.get`：显示定义的角色、步骤大纲（循环、逐项、分支各缩进一级；分支写出每一支的条件）、最坏派发次数、最多调用判断后端几次（大于 0 时）和校验问题 |
 | `anycon flow export <id>` | `flow.get`：打印一份完整的 `Flow` JSON，缺省带缩进，`--json` 时为单行 |
 | `anycon flow validate <file>` | `flow.validate`：读取 `Flow` JSON 文件并显示错误、警告或计算出的上界。定义有错误时退出码为 2，`--json` 仍打印 `{ errors, warnings, bounds? }` |
+| `anycon flow draft <description> [--project <name>]` | `flow.draft`：用节点的判断后端按一句话的描述起草一份定义，把 `Flow` JSON 打印到 stdout（缺省带缩进，`--json` 时为单行的 RPC 结果 `{ flow?, errors, warnings, bounds?, error? }`），校验问题写到 stderr。**不保存**：把输出存成文件、看过改过之后用 `anycon flow save`。`--project` 让起草可以用这个项目上定义的检查命令。至少等节点 16 分钟（全局的 `--timeout` 给得更长就按它；一次起草最长是判断后端时限的两倍）；等不到时节点上的调用照常做完、照常计数。节点答了但没有起草出定义（结果里没有 `flow`）退出码为 1，写明判断后端的错误码和状态码；起草出的定义有校验错误退出码为 2（JSON 照常打印）。请求被拒（没配后端、判断后端正忙、今天的次数用完）按 § 4 的 RPC 错误处理，次数用完时写出已用和上限。缺省的带缩进的输出里，控制字符（含 DEL 和 C1）和文字方向控制符写成 `\uXXXX` 转义：仍是合法的 JSON，存成文件再 `flow save` 不受影响；`flow export` 同样 |
 | `anycon flow save <file>` | `flow.put`：按文件里的 `id` 新建或整份替换。缺少 `id` 时生成 UUID；另存内置模板时，从导出的 JSON 中删去 `id` 或给一个新 UUID |
 | `anycon flow rm <id>` | `flow.delete`：删除保存的定义。已开始的运行继续使用开始时的快照 |
 | `anycon flow run <todo> [--flow <id>] [--role <name>=<agent>[:<model>]]… [--mode <name>=<mode>]… [--allow-push <name>]… [--project <name>] [--base <ref>] [--max-dispatches <n>] [--deadline <time>]` | `flow.start`：开始运行并打印回执。缺省流程为 `builtin:plan-build-review`，项目缺省用清单项的项目。角色选项可重复，按角色合并，同一角色同一选项取最后一次。`--allow-push <name>` 给该角色传 `no_push: false` |
 | `anycon flow runs [--todo <id>]` | `flow.runs`：按开始时间从新到旧列最近 50 次运行，可以按清单项过滤 |
-| `anycon flow status <run>` | `flow.run_get`：显示运行的定义快照大纲和每个步骤的状态，包括重试、循环轮次和列表条目序号。显示暂停原因、正在等的 gate 和 review 草稿或节点上的等待原因，以及已派发次数和上限。执行记录从第一页翻到首次读取时的 `last_seq` |
+| `anycon flow status <run> [--verbose]` | `flow.run_get`：显示运行的定义快照大纲和每个步骤的状态，包括重试、循环轮次和列表条目序号。显示暂停原因、正在等的 gate 和 review 草稿或节点上的等待原因，以及已派发次数和上限。执行记录从第一页翻到首次读取时的 `last_seq` |
 | `anycon flow pause <run>` / `anycon flow cancel <run>` | `flow.run_pause` / `flow.run_cancel`：暂停后已在跑的 turn 继续；取消结束这次运行 |
 | `anycon flow resume <run> [--again \| --proceed] [--max-dispatches <n>] [--deadline <time> \| --no-deadline]` | `flow.run_resume`：继续调度，未给的上限保持原值。`--again` 再给暂停的循环一轮，`--proceed` 离开该循环继续。各暂停原因所需的参数见 [daemon.md § 30.10](daemon.md#3010-上限暂停和恢复) |
-| `anycon flow approve <run> [--file <json>]` / `anycon flow stop <run>` | 用 `flow.run_get` 读正在等待的 gate 序号，再调 `flow.gate_answer`。`approve` 放行，`stop` 结束运行。review gate 可用 `--file` 提交符合列表声明的 JSON 数组（可以为空），不给文件时原样放行 `draft`。confirm gate 用不带文件的 `approve` |
+| `anycon flow approve <run> [--file <json>] [--choice <value>] [--text <answer>]` / `anycon flow stop <run>` | 用 `flow.run_get` 读正在等待的 gate 序号，再调 `flow.gate_answer`。`approve` 放行，`stop` 结束运行。review gate 可用 `--file` 提交符合列表声明的 JSON 数组（可以为空），不给文件时原样放行 `draft`。confirm gate 用不带选项的 `approve`。question gate 用 `--choice` 选一个选项（声明了选项时必须给）、`--text` 写回答（没有选项时必须给）；该给的没给、或者 `--choice` 不是其中一个选项时，把问题和各个选项打印到 stderr，以退出码 2 结束，不答复。选项用在了不对的形式上，在连接节点之后、答复之前报错 |
 | `anycon flow config [--pause \| --unpause] [--daily-dispatches <n>] [--max-sessions <n>]` | 不带设置选项读 `flow.config_get`，带则调 `flow.config_set`，只写给出的字段。显示节点暂停开关、今天的派发用量和当前运行会话的用量。`--pause` 暂停新运行和新步骤，已在跑的 turn 继续 |
+| `anycon flow check ls [--project <name>]` | `flow.checks`：列出节点上定义的检查命令（项目、名字、命令行、时限），可以按项目过滤 |
+| `anycon flow check set <project> <name> [--time-limit <duration>] -- <command> [args…]` | `local.flow_check_set`：给一个项目定义（或整条替换）一条检查命令。`--` 之后的每个词是 argv 的一项，daemon 不经过 shell 直接执行；要用管道、`&&` 就写 `-- sh -c '…'`。`--time-limit` 是这条命令每次最多跑多久，`10s`–`2h`（写法同配置里的时长），缺省 `10m`；它不叫 `--timeout`，因为全局的 `--timeout` 是 RPC 的超时（§ 4）。**只走本机通道**：带 `--hub` / `--node` 时在连接之前报错，说明要在节点所在的机器上运行 |
+| `anycon flow check rm <project> <name>` | `local.flow_check_delete`：删除一条检查命令。同样只走本机通道 |
 
 `--deadline` 同 `todo --due` 的时间格式：`YYYY-MM-DD`（当天 00:00 UTC），或 RFC 3339 时刻（如 `2027-12-01T09:00:00Z`、`2027-12-01T17:00+08:00`，秒可省，不带小数秒）。新设置的截止时间须在未来。
 
-所有子命令支持 `--json`，打印单行 RPC 结果。比如 `ls` 为 `{ flows }`，`run` 为 `{ run, todo }`，`runs` 为 `{ runs, has_more }`，`status` 为 `{ run, flow, execs, has_more }`（取完本次查看的执行记录，`has_more` 为 `false`），运行控制和 gate 答复为 `FlowRun`，`rm` 为 `{}`。RPC 错误按 § 4 写到 stderr，带节点给出的字段、原因及校验问题。
+所有子命令支持 `--json`，打印单行 RPC 结果。比如 `ls` 为 `{ flows }`，`run` 为 `{ run, todo }`，`runs` 为 `{ runs, has_more }`，`status` 为 `{ run, flow, execs, has_more }`（取完本次查看的执行记录，`has_more` 为 `false`），运行控制和 gate 答复为 `FlowRun`，`rm` 为 `{}`，`check ls` 为 `{ checks }`，`check set` 为 `FlowCheck`，`check rm` 为 `{}`。RPC 错误按 § 4 写到 stderr，带节点给出的字段、原因及校验问题。
 
-anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`、`status` 以及不带设置选项的 `config`。其余命令在连接前按 `ANYCON_AGENT` 拒绝，退出码 5。这是客户端护栏，权限边界见 [daemon.md § 30.12](daemon.md#3012-rpc)。
+anycon 拉起的 agent 可以用 `ls`、`show`、`export`、`validate`、`runs`、`status`、`check ls` 以及不带设置选项的 `config`。其余命令（包括 `draft`、`check set`、`check rm`）在连接前按 `ANYCON_AGENT` 拒绝，退出码 5。这是客户端护栏，权限边界见 [daemon.md § 30.12](daemon.md#3012-rpc)。
+
+`status` 的大纲里，`check` 的执行写「passed」/「failed」，`--verbose` 时再打印命令输出的末尾；`judge` 的执行写选的值和理由；`choice` 写走了哪一支；答过的 question gate 写选的选项和回答，等着回答的打印问题和选项。`check ls` 的表头是 `PROJECT` / `NAME` / `TIME LIMIT` / `COMMAND`，时限用和输入相同的写法（`10m`、`2h`）。运行停在 `hold = judge` 时写明在等判断后端。节点没有公布 `capabilities.flow_routing` 时，`draft` 和 `check` 这组命令报 `unsupported`（退出码 1）。
 
 ## 4. 输出约定
 

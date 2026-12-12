@@ -185,8 +185,11 @@ await node.discardAttachment(ref)                                         // 传
 | 定义 | `list()`、`get(id)`、`validate(params)`、`put(params)`、`delete(id)` |
 | 运行 | `start(params)`、`runs(params = {})`、`runGet(params)`、`runCancel(id)`、`runPause(id)`、`runResume(params)`、`gateAnswer(params)` |
 | 节点设置 | `configGet()`、`configSet(params)` |
+| 起草和检查命令 | `draft(params, options?)`、`checks(params = {})` |
 
-参数对象和结果保留协议字段，类型来自生成的协议类型。用 `before_ms` 翻运行列表，用 `after_seq` 翻一次运行的执行记录。`flow_changed`、`flow_run_changed`、`flow_run_exec` 分别透传 `flow.changed`、`flow.run_changed`、`flow.run_exec` 的完整通知体。客户端按 `(run_id, exec.seq)` 整条替换执行记录。
+参数对象和结果保留协议字段，类型来自生成的协议类型。用 `before_ms` 翻运行列表，用 `after_seq` 翻一次运行的执行记录。
+
+`draft` 和 `checks` 要节点公布 `capabilities.flow_routing`（[daemon.md § 30.17](daemon.md#3017-check-步骤)、[§ 30.19](daemon.md#3019-起草)）。`draft` 同步等判断后端起草完，缺省 RPC 时限 16 分钟（一次起草最长是判断后端时限的两倍，后端的时限设得长时调用方要自己给更长的 `timeoutMs`），可用 `RequestOptions.timeoutMs` / `signal` 覆盖或取消等待；取消等待不取消节点上的调用，它照常计入每天的判断调用次数。结果里的 `flow` 没有保存，也没有 `id`：调用方看过、改过之后自己生成 UUID 再 `put`。`checks` 只读：SDK 是经 hub 连接的客户端，定义检查命令的方法只在节点的本机通道上，SDK 没有对应的封装。`gateAnswer` 的 `choice` / `answer` 用于提问形式的 gate（[daemon.md § 30.9](daemon.md#309-gate-步骤)）。`flow_changed`、`flow_run_changed`、`flow_run_exec` 分别透传 `flow.changed`、`flow.run_changed`、`flow.run_exec` 的完整通知体。客户端按 `(run_id, exec.seq)` 整条替换执行记录。
 
 ### 节点更新
 

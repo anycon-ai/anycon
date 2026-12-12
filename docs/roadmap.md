@@ -92,11 +92,10 @@
 - 设备 token 轮换（30 天自动轮换，旧 token 60 秒宽限）
 - 多个 workspace 根（[ADR-45](decisions.md#adr-45-多个-workspace-根)）
 - `anycon export` / `import`：会话历史和附件的备份、换机器（[ADR-46](decisions.md#adr-46-导出--导入一个-zip只走本机通道导入不带-agent-会话-id)）
-- 公共 hub 上线：[hub.anycon.ai](https://hub.anycon.ai)（`multi`，邮箱验证码登录，每个账号一个节点，预览在 `*.aiplace.app`）；服务条款和隐私政策在 anycon.ai（`/terms`、`/privacy`），登录页和 `anycon connect` 经 `ANYCON_TERMS_URL` / `ANYCON_PRIVACY_URL` 链过去
+- 公共 hub 上线：[hub.anycon.ai](https://hub.anycon.ai)（`multi`，邮箱验证码、GitHub 和 Google 登录，每个账号一个节点，预览在 `*.aiplace.app`）；服务条款和隐私政策在 anycon.ai（`/terms`、`/privacy`），登录页和 `anycon connect` 经 `ANYCON_TERMS_URL` / `ANYCON_PRIVACY_URL` 链过去
 
 还没做：
 
-- 公共 hub 的 GitHub / Google 登录（要先注册 OAuth 应用）
 - 英文文档：之后英文为主、中文同步
 
 ## v0.3 — 体验
@@ -181,14 +180,14 @@
 
 已实现，见 [ADR-79](decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行) 和 [daemon 规格 § 29](spec/daemon.md#29-镜像)。项目所在的节点没装 agent 时，它上面的会话可以用另一个节点的 agent：模型那一半跑在有 agent 的节点上，读写文件和执行命令换成项目所在节点给的一组工作区工具，由它的 daemon 在会话的工作目录里执行，放行和审批也在那里。要支持 Claude Code、Codex、OpenCode，两边各自可以是 macOS、Windows、Linux。第一步不含计划模式、后台命令和文件回退。
 
-已写：两个节点之间的协议、两侧的 daemon、三种 agent 的对接层（Claude Code 2.1.332 起、Codex 0.171、OpenCode 1.19）、`anycon mirror` 这组命令和 Web 的入口。还没有：Claude Code 和 Codex 在 Linux 上、三种 agent 在 Windows 上当有 agent 的一侧的实测；两台机器之间的完整流程。实现顺序见规格 § 29.12，验证到哪了见 § 29.13，代价和威胁模型见 § 29.11 和 [architecture.md § 5.6](architecture.md#56-威胁模型)。
+已写：两个节点之间的协议、两侧的 daemon、三种 agent 的对接层（Claude Code 2.1.332 起、Codex 0.171、OpenCode 1.19）、`anycon mirror` 这组命令和 Web 的入口。两台机器之间的完整流程已经跑过：agent 在 macOS 上，项目节点分别是 Linux 和 Windows。还没有：Claude Code 和 Codex 在 Linux 上、三种 agent 在 Windows 上当有 agent 的一侧的实测。实现顺序见规格 § 29.12，验证到哪了见 § 29.13，代价和威胁模型见 § 29.11 和 [architecture.md § 5.6](architecture.md#56-威胁模型)。
 
 ## 流程
 
-第 1 期已实现（daemon、CLI 的 `anycon flow`、TypeScript SDK 的 `node.flows` 和 Web 的入口），第 2–4 期计划中。设计见 [ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)，第 1 期的规格见 [daemon 规格 § 30](spec/daemon.md#30-流程)：由人保存的、块结构的流程，让几个 agent 在一个清单项上接力（比如一个规划、一个实现、一个审查，没通过就再改），daemon 确定性地执行，结束后进待验收。分四期，每期单独发布：
+第 1、2 期已实现（daemon、CLI 的 `anycon flow`、TypeScript SDK 的 `node.flows` 和 Web 的入口、流程库和大纲编辑器），第 3、4 期计划中。设计见 [ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)，规格见 [daemon 规格 § 30](spec/daemon.md#30-流程)：由人保存的、块结构的流程，让几个 agent 在一个清单项上接力（比如一个规划、一个实现、一个审查，没通过就再改），daemon 确定性地执行，结束后进待验收。分四期，每期单独发布：
 
 1. **串行的引擎**（已实现）：运行的存储和调度、`agent` 和 `gate` 两种步骤、顺序、有上限的循环、串行的逐项执行、步骤声明的输出、角色、归运行所有的 worktree 和每步的提交、上限和最坏派发次数、缺省模板「规划、实现、审查」、只读的大纲和运行视图。单节点；Web 上先只能用内置模板，自己写的流程经 CLI / SDK 保存
-2. **路由和编辑**：分支、`judge`（判断后端从给定的值里选）、`check`（命令只在机器上定义，流程里按名字引用）、`gate` 的提问形式、用一句话起草、大纲编辑器
+2. **路由和编辑**（已实现，规格见 [daemon 规格 § 30.16–§ 30.19](spec/daemon.md#3016-choice-构件) 和 [Web 规格 § 17](spec/web.md#17-流程)）：分支、`judge`（判断后端从给定的值里选）、`check`（命令只在机器上定义，流程里按名字引用，没通过是一个结果、不改分支）、`gate` 的提问形式、用一句话起草（不保存，人看过再存）、Web 上的流程库和大纲编辑器
 3. **并行**：并行的块、并行的逐项执行、合并和冲突
 4. **跨节点**：步骤可以指定在别的节点上执行，代码作为 git 对象经 E2E 通道传；另立 ADR 修订 [ADR-56](decisions.md#adr-56-twin-可以使用别的节点daemon-作为受限设备配对范围由被使用的节点定)
 

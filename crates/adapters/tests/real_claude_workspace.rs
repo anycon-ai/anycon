@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use anycon_adapters::claude_code::probe::VERSION_TIMEOUT_ENV;
 use anycon_adapters::ClaudeCodeAdapter;
 use anycon_agent_api::{
     Adapter, AdapterConfig, AgentEvent, AgentHandle, ProbeContext, ResumeHandle, SpawnRequest, WorkspaceBinding,
@@ -37,7 +38,10 @@ fn enabled() -> bool {
 }
 
 fn real_env() -> HashMap<String, String> {
-    std::env::vars().filter(|(key, _)| !ENV_STRIP.contains(&key.as_str())).collect()
+    let mut env: HashMap<_, _> = std::env::vars().filter(|(key, _)| !ENV_STRIP.contains(&key.as_str())).collect();
+    // macOS 上新写入的启动脚本首次执行可能超过默认时限，版本探测仅用于准备测试环境。
+    env.entry(VERSION_TIMEOUT_ENV.into()).or_insert_with(|| "20000".into());
+    env
 }
 
 struct Caller {

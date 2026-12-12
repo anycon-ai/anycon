@@ -683,8 +683,11 @@ async fn resuming_while_the_agent_is_still_away_pauses_again_as_not_ready_and_th
     let (run, _) = r.start(&flow).await;
     r.wait_away(&run, "refused").await;
     let sid = r.execs(&run).await[0].exec.session_id.clone().unwrap();
+    // agent 状态变化会自动恢复 `refused`，先挡住调度，让人的恢复先提交。
+    r.hold_passes().await;
     r.away().await;
     r.resume(&run).await.unwrap();
+    r.release();
     let paused = r.wait_away(&run, "not_ready").await;
     let pause = paused.pause.unwrap();
     assert_eq!((pause.seq, pause.resume_at_ms), (Some(1), None));

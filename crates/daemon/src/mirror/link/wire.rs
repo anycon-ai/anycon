@@ -26,6 +26,12 @@ pub(super) fn source_error(method: &str, error: ClientError) -> SourceError {
         Some("source_off") => SourceError::Rejected(Refusal::SourceOff),
         Some("agent_not_ready") => SourceError::Rejected(Refusal::AgentNotReady),
         Some("busy") => SourceError::Rejected(Refusal::Busy),
+        Some("no_reviewer")
+            if code == Some(ErrorCode::Invalid)
+                && matches!(method, methods::MIRROR_SPAWN | methods::MIRROR_SET_SETTINGS) =>
+        {
+            SourceError::Rejected(Refusal::NoReviewer)
+        }
         Some("rate_limited") => SourceError::Rejected(Refusal::RateLimited),
         Some("not_running") => SourceError::Offline,
         Some("not_paired") if code == Some(ErrorCode::Forbidden) => SourceError::Refused,
@@ -67,13 +73,14 @@ impl From<MirrorAgent> for SourceAgent {
             issue: value.issue.map(|issue| AgentIssue { code: issue.code, message: issue.message, hint: None }),
             models: value.models,
             allow_custom_model: value.allow_custom_model,
+            reviewer: value.reviewer,
         }
     }
 }
 
 impl From<SourceSettings> for MirrorSettings {
     fn from(value: SourceSettings) -> Self {
-        Self { model: value.model, thinking: value.thinking }
+        Self { model: value.model, thinking: value.thinking, review: value.review }
     }
 }
 
@@ -95,6 +102,7 @@ impl From<ToolSpec> for MirrorToolSpec {
             description: value.description,
             input_schema: value.input_schema,
             read_only: value.read_only,
+            review: value.review,
         }
     }
 }
@@ -181,6 +189,7 @@ pub(super) fn notice(note: RpcNotification) -> Option<SourceEvent> {
                 input: wire.input,
                 tool_use_id: wire.tool_use_id,
                 parent_tool_use_id: wire.parent_tool_use_id,
+                reviewed: wire.reviewed,
             })))
         }),
         methods::MIRROR_CALL_CANCEL => decoded::<MirrorCallCancel>(params).and_then(|wire| {
@@ -333,7 +342,7 @@ mod tests {
         let spawn = MirrorSpawnParams::from(SourceSpawn {
             run_id: "r".into(),
             agent: "mock".into(),
-            settings: SourceSettings { model: Some("custom".into()), thinking: None },
+            settings: SourceSettings { model: Some("custom".into()), thinking: None, review: true },
             context: SourceContext {
                 environment: "workspace".into(),
                 claude_md: Some("guide".into()),
@@ -346,6 +355,7 @@ mod tests {
                 input_schema: json!({"type":"object"}),
                 read_only: true,
                 category: anycon_protocol::ToolCategory::FileRead,
+                review: false,
             }],
         });
         assert_eq!(serde_json::from_value::<MirrorSpawnParams>(serde_json::to_value(&spawn).unwrap()).unwrap(), spawn);
@@ -371,6 +381,7 @@ mod tests {
             issue: Some(MirrorAgentIssue { code: "login".into(), message: "Please sign in".into() }),
             models: vec![],
             allow_custom_model: true,
+            reviewer: false,
         };
         let raw = serde_json::to_value(&agent).unwrap();
         let source: SourceAgent = serde_json::from_value::<MirrorAgent>(raw).unwrap().into();
@@ -378,5 +389,53 @@ mod tests {
         assert_eq!(source.status, agent.status);
         assert_eq!(source.issue.unwrap().code, "login");
         assert!(source.allow_custom_model);
+        assert!(!source.reviewer);
+        let reviewer = MirrorAgent { reviewer: true, ..agent };
+        assert!(SourceAgent::from(reviewer).reviewer);
+    }
+
+    #[test]
+    fn review_flags_travel_to_the_wire_and_reviewed_comes_back() {
+        let settings = MirrorSettings::from(SourceSettings { review: true, ..Default::default() });
+        assert!(settings.review);
+        assert!(!MirrorSettings::from(SourceSettings::default()).review);
+        let shell = ToolSpec {
+            name: "Shell",
+            description: "run".into(),
+            input_schema: json!({"type":"object"}),
+            read_only: false,
+            category: anycon_protocol::ToolCategory::Shell,
+            review: true,
+        };
+        assert!(MirrorToolSpec::from(shell.clone()).review);
+        assert!(!MirrorToolSpec::from(ToolSpec { review: false, ..shell }).review);
+        for reviewed in [true, false] {
+            let note = RpcNotification {
+                jsonrpc: "2.0".into(),
+                method: methods::MIRROR_CALL.into(),
+                params: json!({"run_id":"r","seq":1,"call_id":"c","tool":"Shell","input":{},"reviewed":reviewed}),
+            };
+            let Some(SourceEvent::Call(call)) = notice(note) else { panic!("a call") };
+            assert_eq!(call.reviewed, reviewed);
+        }
+        // 旧版本的源不带这个字段，按未审查处理。
+        let old = RpcNotification {
+            jsonrpc: "2.0".into(),
+            method: methods::MIRROR_CALL.into(),
+            params: json!({"run_id":"r","seq":1,"call_id":"c","tool":"Shell","input":{}}),
+        };
+        let Some(SourceEvent::Call(call)) = notice(old) else { panic!("a call") };
+        assert!(!call.reviewed);
+    }
+
+    #[test]
+    fn no_reviewer_refusal_is_recognised_on_spawn_and_set_settings_only() {
+        let rpc = || crate::worktree::err_reason(ErrorCode::Invalid, "mirror request rejected", "no_reviewer");
+        for method in [methods::MIRROR_SPAWN, methods::MIRROR_SET_SETTINGS] {
+            let error = source_error(method, ClientError::from_rpc(rpc()));
+            assert!(matches!(error, SourceError::Rejected(Refusal::NoReviewer)), "{method}: {error:?}");
+        }
+        let error = source_error(methods::MIRROR_SEND, ClientError::from_rpc(rpc()));
+        assert!(matches!(error, SourceError::Rejected(Refusal::Unknown(_))), "{error:?}");
     }
 }

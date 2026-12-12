@@ -126,6 +126,9 @@ pub struct AgentCapabilities {
     /// 其他节点可以镜像这个 agent。旧节点缺省为 false。
     #[serde(default)]
     pub mirrorable: bool,
+    /// 被镜像时这个 agent 有能用的审查器（auto 模式的前提）。旧节点缺省为 false。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror_reviewer: bool,
     /// 进程退出后能否续接。
     pub resume: bool,
     pub interrupt: bool,

@@ -649,3 +649,26 @@ async fn mirrorability_requires_a_known_supported_version() {
         assert_eq!(info.capabilities.mirrorable, expected, "{version}");
     }
 }
+
+#[tokio::test]
+async fn mirror_reviewer_requires_a_mirrorable_verified_version() {
+    for (version, expected) in [("2.1.332", false), ("2.1.333", true), ("2.2.0", true), ("unknown", false)] {
+        let setup =
+            Setup::with_claude_on_path().var("FAKE_CLAUDE_VERSION_TEXT", version).var("FAKE_CLAUDE_INIT", "error");
+        let info = setup.probe().await;
+        assert_eq!(info.status, AgentStatus::Ready, "{version}");
+        assert_eq!(info.capabilities.mirror_reviewer, expected, "{version}");
+    }
+}
+
+#[tokio::test]
+async fn mirror_reviewer_is_off_when_the_command_has_extra_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Setup::bare(dir).var("FAKE_CLAUDE_VERSION_TEXT", "2.1.333");
+    s.config.command = Some(fake_claude().display().to_string());
+    assert!(s.probe().await.capabilities.mirror_reviewer);
+    s.config.command = Some(format!("{} --profile work", fake_claude().display()));
+    let info = s.probe().await;
+    assert!(!info.capabilities.mirrorable);
+    assert!(!info.capabilities.mirror_reviewer);
+}

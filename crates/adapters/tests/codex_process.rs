@@ -1692,6 +1692,7 @@ async fn mirror_request(h: &CodexHarness) -> anycon_agent_api::SpawnRequest {
     let mut req = h.request(mode("full_access"), None).await;
     std::sync::Arc::make_mut(&mut req.env).insert("FAKE_CODEX_VERSION_TEXT".into(), "codex-cli 0.171.0".into());
     req.workspace = Some(WorkspaceBinding {
+        review: None,
         context: WorkspaceContext {
             environment: "Remote POSIX shell".into(),
             agents_md: Some("Instructions from AGENTS.md".into()),

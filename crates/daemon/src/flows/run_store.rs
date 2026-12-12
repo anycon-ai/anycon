@@ -813,6 +813,20 @@ pub async fn flow_run_resume_on(
     Ok(done.rows_affected() == 1)
 }
 
+/// 只改运行上记着的收尾指令等（`flow_runs.overrides`），运行必须仍是 `running`；调用方持清单锁。
+pub async fn flow_run_set_overrides_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    overrides: &super::engine::Overrides,
+) -> Result<bool, StoreError> {
+    let done = sqlx::query("UPDATE flow_runs SET overrides = ? WHERE id = ? AND status = 'running'")
+        .bind(json_of(overrides)?)
+        .bind(run_id)
+        .execute(conn)
+        .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// 回答正在等的 gate（§ 30.9），和运行状态、经过一起写。返回是否写成功。
 pub async fn flow_gate_answer_on(
     conn: &mut SqliteConnection,
@@ -940,6 +954,21 @@ pub async fn flow_exec_set_reprompted_on(
     .bind(seq as i64)
     .execute(&mut *conn)
     .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// 清掉这条执行「补要过输出」的记号（agent 不可用之后恢复：被打断的那一轮之后输出不合格，照常能再补要一次，§ 30.16）：
+/// `SET reprompted = 0 WHERE run_id = ? AND seq = ? AND status = 'running'`。执行已经结束 → `false`；本来就没记过也是 `true`。
+pub async fn flow_exec_clear_reprompted_on(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    seq: u64,
+) -> Result<bool, StoreError> {
+    let done = sqlx::query("UPDATE flow_execs SET reprompted = 0 WHERE run_id = ? AND seq = ? AND status = 'running'")
+        .bind(run_id)
+        .bind(seq as i64)
+        .execute(&mut *conn)
+        .await?;
     Ok(done.rows_affected() == 1)
 }
 

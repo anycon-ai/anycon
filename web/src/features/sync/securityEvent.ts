@@ -18,6 +18,7 @@ const KINDS: ReadonlySet<string> = new Set<SecurityEventKind>([
   'device_enrolled', 'password_failures', 'password_locked', 'password_changed', 'settings_changed',
   'twin_linked', 'twin_unlinked',
   'mirror_source_linked', 'mirror_source_unlinked', 'mirror_target_linked', 'mirror_target_unlinked',
+  'mirror_target_trust_on', 'mirror_target_trust_off',
   'direct_enabled', 'direct_disabled',
 ])
 
@@ -79,6 +80,10 @@ export function securityText(t: TFunction, ev: NodeSecurityEvent, ctx: SecurityT
       return t('security.mirrorTargetLinked', { node, device })
     case 'mirror_target_unlinked':
       return t('security.mirrorTargetUnlinked', { node, device })
+    case 'mirror_target_trust_on':
+      return t('security.mirrorTargetTrustOn', { node, device, who: who(t, ev.by_device, ctx) })
+    case 'mirror_target_trust_off':
+      return t('security.mirrorTargetTrustOff', { node, device, who: who(t, ev.by_device, ctx) })
     case 'unknown':
       return t('security.unknownEvent', { node })
   }
@@ -95,7 +100,11 @@ export function handleSecurityEvent(nodeId: string, params: unknown): void {
   const entry = nodes.byId[nodeId]
   const self = useHub.getState().snapshot.deviceId
   const mirrorSource = ev.kind === 'mirror_source_linked' || ev.kind === 'mirror_source_unlinked'
-  const mirrorTarget = ev.kind === 'mirror_target_linked' || ev.kind === 'mirror_target_unlinked'
+  const mirrorTarget =
+    ev.kind === 'mirror_target_linked' ||
+    ev.kind === 'mirror_target_unlinked' ||
+    ev.kind === 'mirror_target_trust_on' ||
+    ev.kind === 'mirror_target_trust_off'
   // 新设备加入后，设备列表要补一次
   if (ev.kind === 'device_enrolled' || ev.kind === 'twin_linked' || ev.kind === 'twin_unlinked' || mirrorSource)
     rpc()

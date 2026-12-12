@@ -18,13 +18,16 @@ use crate::wstools::{
     policy::{self, Decision, Mode, SessionRules},
     Preview, ToolOutput, Workspace,
 };
+use serde_json::Value;
 
-use super::{ids::WORKSPACE_EVENT_PREFIX, AllowedBy, AuditRecord, CallResult, GateOutput, Target, ToolCall};
+use super::{ids::WORKSPACE_EVENT_PREFIX, AllowedBy, AuditRecord, CallResult, GateOutput, Reviewer, Target, ToolCall};
 
 enum Command {
     Submit(ToolCall),
     Respond(String, PermissionDecision),
     SetMode(Mode),
+    SetRunReview(bool),
+    SetNoPush(bool),
     EndTurn(oneshot::Sender<usize>),
 }
 
@@ -40,7 +43,7 @@ pub struct ToolGate {
 impl ToolGate {
     /// 创建会话工具门及其有序输出通道。必须在 Tokio 运行时中调用。
     pub fn new(workspace: Workspace, mode: Mode) -> (Self, mpsc::Receiver<GateOutput>) {
-        Self::with_rules(workspace, mode, Arc::default(), None)
+        Self::with_rules(workspace, mode, Arc::default(), None, None)
     }
 
     /// 同一会话的续接句柄沿用本节点记住的放行规则。
@@ -49,11 +52,12 @@ impl ToolGate {
         mode: Mode,
         rules: Arc<Mutex<SessionRules>>,
         target: Option<Target>,
+        reviewer: Option<Reviewer>,
     ) -> (Self, mpsc::Receiver<GateOutput>) {
         let (commands, rx) = mpsc::unbounded_channel();
         let (tx, output) = mpsc::channel(64);
         let issued = Arc::default();
-        let state = State::new(workspace, mode, Arc::clone(&issued), rules, target.clone());
+        let state = State::new(workspace, mode, Arc::clone(&issued), rules, target.clone(), reviewer);
         tokio::spawn(state.run(rx, tx));
         (Self { target, commands, issued }, output)
     }
@@ -79,6 +83,17 @@ impl ToolGate {
     /// 更改之后提交的调用使用的权限模式。
     pub fn set_mode(&self, mode: Mode) {
         let _ = self.commands.send(Command::SetMode(mode));
+    }
+
+    /// B 自己记着的：正在跑的这个运行是不是按审查拉起的（拉起时的 `review`，或 A 不重启就接受了的新值）。
+    /// 不是的话，A 报什么 `reviewed` 都不算数。新建的门缺省为假。
+    pub(super) fn set_run_review(&self, review: bool) {
+        let _ = self.commands.send(Command::SetRunReview(review));
+    }
+
+    /// 会话的 `no_push` 选项（§ 29.15）。更改之后到达预览的命令工具调用按新值判断；纯 B 端的开关，不传给源节点。
+    pub(super) fn set_no_push(&self, on: bool) {
+        let _ = self.commands.send(Command::SetNoPush(on));
     }
 
     /// 取消本轮调用，等已开始的写入做完、收尾输出全部入通道后返回。
@@ -172,10 +187,23 @@ enum Delivery {
 
 pub(super) const TARGET_OFF: &str = "Mirror target is disabled.";
 
+/// 命中「不 push、不开 PR」时给模型的错误文本。
+pub(super) const NO_PUSH_REFUSED: &str =
+    "Pushing and opening or merging pull requests are turned off for this session.";
+
+const REVIEW_LAPSED: &str = "The command was not run because the reviewer's approval no longer applies.";
+
 struct State {
     target: Option<Target>,
+    reviewer: Option<Reviewer>,
     workspace: Workspace,
     mode: Mode,
+    /// 正在跑的运行是按审查拉起的（B 自己的记录，不来自 A）。
+    run_reviewed: bool,
+    /// 会话打开了 `no_push`：命中的命令不问人、不执行（§ 29.15）。
+    no_push: bool,
+    /// `mode == Auto && run_reviewed` 的副本，给已经排队的执行在开始时复核用。
+    auto_live: Arc<AtomicBool>,
     issued: Arc<Mutex<HashSet<String>>>,
     rules: Arc<Mutex<SessionRules>>,
     active: HashMap<String, (Arc<GateCall>, Phase)>,
@@ -192,11 +220,16 @@ impl State {
         issued: Arc<Mutex<HashSet<String>>>,
         rules: Arc<Mutex<SessionRules>>,
         target: Option<Target>,
+        reviewer: Option<Reviewer>,
     ) -> Self {
         Self {
             target,
+            reviewer,
             workspace,
             mode,
+            run_reviewed: false,
+            no_push: false,
+            auto_live: Arc::new(AtomicBool::new(false)),
             issued,
             rules,
             active: HashMap::new(),
@@ -220,7 +253,15 @@ impl State {
                 command = commands.recv() => match command {
                     Some(Command::Submit(call)) => self.submit(call),
                     Some(Command::Respond(id, decision)) => self.respond(&id, decision),
-                    Some(Command::SetMode(mode)) => self.mode = mode,
+                    Some(Command::SetMode(mode)) => {
+                        self.mode = mode;
+                        self.sync_auto_live();
+                    }
+                    Some(Command::SetRunReview(review)) => {
+                        self.run_reviewed = review;
+                        self.sync_auto_live();
+                    }
+                    Some(Command::SetNoPush(on)) => self.no_push = on,
                     Some(Command::EndTurn(done)) => {
                         let pending = self.end_turn().await;
                         self.outgoing.push_back(Delivery::EndTurn(done, pending));
@@ -258,6 +299,10 @@ impl State {
 
     fn emit(&mut self, output: GateOutput) {
         self.outgoing.push_back(Delivery::Output(output));
+    }
+
+    fn sync_auto_live(&self) {
+        self.auto_live.store(self.mode == Mode::Auto && self.run_reviewed, Ordering::Release);
     }
 
     fn target_off(&self) -> bool {
@@ -314,14 +359,26 @@ impl State {
                 return;
             }
         };
-        let decision = policy::decide(mode, &call.request.tool, &self.rules.lock().unwrap());
+        // 在放行判断之前：任何模式、会话规则和审查器都绕不过去；审计不含命令
+        if self.no_push && call.request.tool == "Shell" && self.pushes(&call.request.input) {
+            self.active.remove(&call.request.call_id);
+            let audit =
+                AuditRecord { action: "mirror.tool_blocked", rule: Some("no_push"), ..call.request.audit(None) };
+            self.finish(&call, ToolOutput::error(NO_PUSH_REFUSED), Some(audit));
+            return;
+        }
+        let reviewed = self.counts_as_reviewed(mode, &call.request);
+        let decision = policy::decide(mode, &call.request.tool, &self.rules.lock().unwrap(), reviewed);
         match decision {
             Some(Decision::Run) => {
                 // 只有去掉会话规则后会问的调用，才由这条规则放行。
                 let by = if self.rules.lock().unwrap().allows(&call.request.tool)
-                    && policy::decide(mode, &call.request.tool, &SessionRules::default()) == Some(Decision::Ask)
+                    && policy::decide(mode, &call.request.tool, &SessionRules::default(), reviewed)
+                        == Some(Decision::Ask)
                 {
                     AllowedBy::SessionRule
+                } else if reviewed && policy::reviews(mode, &call.request.tool) {
+                    AllowedBy::Reviewer
                 } else {
                     AllowedBy::Mode
                 };
@@ -337,6 +394,22 @@ impl State {
             }
             None => unreachable!("only workspace tools have a preview"),
         }
+    }
+
+    fn pushes(&self, input: &Value) -> bool {
+        input.get("command").and_then(Value::as_str).is_some_and(wstools::nopush::blocks)
+    }
+
+    /// 这次调用此刻算不算「审查器放行过」：会话的模式是 `auto`，B 记着这个运行是按审查拉起的，
+    /// 连接的信任开关和 agent 的 `reviewer` 此刻都开着，源也报了这次调用 `reviewed`。
+    /// 判断在放行时做，不是调用到达时：一轮当中关掉信任，之后的命令都问。
+    fn counts_as_reviewed(&self, mode: Mode, call: &ToolCall) -> bool {
+        mode == Mode::Auto
+            && self.mode == Mode::Auto
+            && self.run_reviewed
+            && call.reviewed
+            && policy::reviews(mode, &call.tool)
+            && self.reviewer.as_ref().is_some_and(Reviewer::live)
     }
 
     fn respond(&mut self, id: &str, decision: PermissionDecision) {
@@ -380,11 +453,18 @@ impl State {
         let workspace = self.workspace.clone();
         let task_call = call.clone();
         let target = self.target.clone();
+        // 由审查器放行的调用可能排在前一个会改东西的调用后面；开始执行时前提不在了就不执行
+        let reviewer = (by == AllowedBy::Reviewer).then(|| (self.auto_live.clone(), self.reviewer.clone()));
         let task = async move {
             workspace
                 .call_with_gate(&task_call.request.tool, &task_call.request.input, approved.as_deref(), || {
                     if target.as_ref().is_some_and(|target| !target.enabled()) {
                         return Err(TARGET_OFF.into());
+                    }
+                    if let Some((auto_live, reviewer)) = &reviewer {
+                        if !auto_live.load(Ordering::Acquire) || !reviewer.as_ref().is_some_and(Reviewer::live) {
+                            return Err(REVIEW_LAPSED.into());
+                        }
                     }
                     observer.store(true, Ordering::Relaxed);
                     Ok(())
@@ -471,7 +551,7 @@ mod tests {
     impl Fixture {
         fn new(mode: Mode) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let env = std::env::vars().collect();
+            let env = wstools::test_git_env();
             #[cfg(unix)]
             let shell = wstools::ShellInfo { kind: wstools::ShellKind::Sh, program: "/bin/sh".into() };
             #[cfg(windows)]
@@ -560,7 +640,14 @@ mod tests {
     }
 
     fn call(id: &str, tool: &str, input: Value) -> ToolCall {
-        ToolCall { call_id: id.into(), tool: tool.into(), input, tool_use_id: None, parent_tool_use_id: None }
+        ToolCall {
+            call_id: id.into(),
+            tool: tool.into(),
+            input,
+            tool_use_id: None,
+            parent_tool_use_id: None,
+            reviewed: false,
+        }
     }
 
     fn write(id: &str, path: &str, content: &str) -> ToolCall {
@@ -697,8 +784,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bypass_runs_and_audits_all_six_workspace_tools() {
+    async fn diff_runs_in_default_mode_without_asking() {
+        let mut f = Fixture::new(Mode::Default);
+        let git = |args: &[&str]| {
+            wstools::test_git(f.dir.path(), args);
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        fs::write(f.dir.path().join("tracked"), "old\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        fs::write(f.dir.path().join("tracked"), "new\n").unwrap();
+        let d = call("diff", "Diff", json!({"stat": true}));
+        f.gate.submit(d.clone());
+        let Event::ToolCall { category, name, detail: Some(detail), .. } = f.event().await else { panic!() };
+        assert_eq!((name.as_str(), category), ("Diff", ToolCategory::Search));
+        assert_eq!(detail.description.as_deref(), Some("Uncommitted changes"));
+        let Event::ToolResult { is_error: false, .. } = f.event().await else {
+            panic!("expected a result, not a permission")
+        };
+        f.audit("Diff", Some(AllowedBy::Mode)).await;
+        let result = f.result().await;
+        assert!(!result.is_error);
+        let ToolContent::Text(text) = &result.content[0] else { panic!() };
+        assert!(text.contains("+1 -1  tracked"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn bypass_runs_and_audits_all_seven_workspace_tools() {
         let mut f = Fixture::new(Mode::Bypass);
+        for args in [&["init", "-q"][..], &["config", "user.name", "Test"], &["config", "user.email", "t@example.com"]]
+        {
+            wstools::test_git(f.dir.path(), args);
+        }
+        fs::write(f.dir.path().join("seed"), "seed\n").unwrap();
+        wstools::test_git(f.dir.path(), &["add", "."]);
+        wstools::test_git(f.dir.path(), &["commit", "-q", "-m", "seed"]);
         for (call, change) in [
             (write("w", "private.txt", "old"), Some(FileChangeKind::Created)),
             (
@@ -709,6 +831,7 @@ mod tests {
             (call("glob", "Glob", json!({"pattern":"private.*"})), None),
             (call("grep", "Grep", json!({"pattern":"new","path":"private.txt"})), None),
             (call("shell", "Shell", json!({"command":"echo private-command"})), None),
+            (call("diff", "Diff", json!({"stat":true})), None),
         ] {
             f.submit(&call).await;
             f.completed(&call, change, AllowedBy::Mode).await;
@@ -865,6 +988,7 @@ mod tests {
                 tool: "Shell".into(),
                 category: ToolCategory::Shell,
                 denied_by: None,
+                rule: None,
                 allowed_by: Some(AllowedBy::Mode)
             }]
         );
@@ -1023,7 +1147,7 @@ mod tests {
         let config = crate::config::ConfigStore::load(&paths).unwrap();
         let target = Target { config: config.clone(), epoch: config.mirror_target_epoch().unwrap() };
         let workspace = Workspace::new(dir.path(), Default::default(), None, 0).unwrap();
-        let (gate, rx) = ToolGate::with_rules(workspace, Mode::Default, Arc::default(), Some(target));
+        let (gate, rx) = ToolGate::with_rules(workspace, Mode::Default, Arc::default(), Some(target), None);
         let mut f = Fixture { dir, gate, rx };
         let pending = write("pending", "pending.txt", "blocked");
         f.submit(&pending).await;
@@ -1254,6 +1378,206 @@ mod tests {
         }
     }
 
+    /// 判断在调用开始处理时做，不是提交时：提交时信任还开着，预览还没完成就被关掉，之后问人；没关则直接执行。
+    #[tokio::test]
+    async fn trust_switched_off_while_a_call_waits_for_its_preview_makes_it_ask() {
+        for switched_off in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let env = wstools::test_git_env();
+            #[cfg(unix)]
+            let shell = wstools::ShellInfo { kind: wstools::ShellKind::Sh, program: "/bin/sh".into() };
+            #[cfg(windows)]
+            let shell = wstools::detect_shell(&env).unwrap();
+            let workspace = Workspace::new(dir.path(), env, Some(shell), 1024).unwrap();
+            let trust = Arc::new(AtomicBool::new(true));
+            let live = trust.clone();
+            let reviewer = Reviewer::new(move || live.load(Ordering::Acquire));
+            let mut state = State::new(workspace, Mode::Auto, Arc::default(), Arc::default(), None, Some(reviewer));
+            state.run_reviewed = true;
+            state.sync_auto_live();
+            let mut shell_call = call("sh", "Shell", json!({"command":"echo ok"}));
+            shell_call.reviewed = true;
+            state.submit(shell_call);
+            if switched_off {
+                trust.store(false, Ordering::Release);
+            }
+            let (call, mode, preview) = state.previews.next().await.unwrap();
+            state.previewed(call, mode, preview);
+            let asked = state.outgoing.iter().any(
+                |d| matches!(d, Delivery::Output(GateOutput::Event(ev)) if matches!(**ev, AgentEvent::Permission(_))),
+            );
+            assert_eq!(asked, switched_off);
+            assert_eq!(state.executions.is_empty(), switched_off);
+        }
+    }
+
+    /// 提交一个命令调用并走完预览，返回门的状态，供检查它发出了什么、有没有开始执行。
+    async fn previewed_command(
+        dir: &tempfile::TempDir,
+        mode: Mode,
+        no_push: bool,
+        rules: Arc<Mutex<SessionRules>>,
+        reviewed: bool,
+        command: &str,
+    ) -> State {
+        let env = wstools::test_git_env();
+        #[cfg(unix)]
+        let shell = wstools::ShellInfo { kind: wstools::ShellKind::Sh, program: "/bin/sh".into() };
+        #[cfg(windows)]
+        let shell = wstools::detect_shell(&env).unwrap();
+        let workspace = Workspace::new(dir.path(), env, Some(shell), 1024).unwrap();
+        let reviewer = Reviewer::new(|| true);
+        let mut state = State::new(workspace, mode, Arc::default(), rules, None, Some(reviewer));
+        state.run_reviewed = mode == Mode::Auto;
+        state.no_push = no_push;
+        state.sync_auto_live();
+        let mut shell_call = call("sh", "Shell", json!({ "command": command }));
+        shell_call.reviewed = reviewed;
+        state.submit(shell_call);
+        let (call, mode, preview) = state.previews.next().await.unwrap();
+        state.previewed(call, mode, preview);
+        state
+    }
+
+    fn outputs(state: &State) -> Vec<&GateOutput> {
+        state
+            .outgoing
+            .iter()
+            .map(|d| match d {
+                Delivery::Output(out) => out,
+                Delivery::EndTurn(..) => panic!("unexpected boundary"),
+            })
+            .collect()
+    }
+
+    fn asked(state: &State) -> bool {
+        outputs(state).iter().any(|o| matches!(o, GateOutput::Event(ev) if matches!(**ev, AgentEvent::Permission(_))))
+    }
+
+    fn assert_refused_as_no_push(state: &State, dir: &tempfile::TempDir) {
+        assert!(!asked(state));
+        assert!(state.executions.is_empty());
+        assert!(state.active.is_empty());
+        assert!(!dir.path().join("marker").exists());
+        let out = outputs(state);
+        assert!(matches!(out[0], GateOutput::Event(ev) if matches!(**ev, AgentEvent::Event(Event::ToolCall { .. }))));
+        assert!(matches!(out[1], GateOutput::Event(ev)
+            if matches!(**ev, AgentEvent::Event(Event::ToolResult { is_error: true, .. }))));
+        let GateOutput::Audit(record) = out[2] else { panic!("expected audit") };
+        assert_eq!(
+            (record.action, record.tool.as_str(), record.allowed_by.clone()),
+            ("mirror.tool_blocked", "Shell", None)
+        );
+        assert_eq!(record.denied_by, None);
+        assert_eq!(record.rule, Some("no_push"));
+        assert!(!format!("{record:?}").contains("git push"));
+        let GateOutput::Result(result) = out[3] else { panic!("expected result") };
+        assert!(result.is_error);
+        assert!(matches!(&result.content[..], [ToolContent::Text(t)] if t == NO_PUSH_REFUSED));
+        assert_eq!(out.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn no_push_refuses_a_pushing_command_in_every_mode_without_asking() {
+        for mode in [Mode::Default, Mode::AcceptEdits, Mode::Bypass, Mode::Auto] {
+            for reviewed in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = previewed_command(
+                    &dir,
+                    mode,
+                    true,
+                    Arc::default(),
+                    reviewed,
+                    "touch marker && git push origin main",
+                )
+                .await;
+                assert_refused_as_no_push(&state, &dir);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn no_push_is_not_bypassed_by_a_session_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules: Arc<Mutex<SessionRules>> = Arc::default();
+        rules.lock().unwrap().allow_tool("Shell");
+        let state = previewed_command(&dir, Mode::Default, true, rules.clone(), false, "touch marker; git push").await;
+        assert_refused_as_no_push(&state, &dir);
+        // 同一条规则对不命中的命令照常放行
+        let state = previewed_command(&dir, Mode::Default, true, rules, false, "git status").await;
+        assert!(!asked(&state));
+        assert_eq!(state.executions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_push_leaves_other_commands_on_the_normal_table() {
+        for (mode, runs) in [(Mode::Default, false), (Mode::AcceptEdits, false), (Mode::Bypass, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = previewed_command(&dir, mode, true, Arc::default(), false, "git status").await;
+            assert_eq!((asked(&state), state.executions.len()), (!runs, usize::from(runs)), "{mode:?}");
+        }
+        // 审查器放行过的命令在 auto 下照常放行
+        let dir = tempfile::tempdir().unwrap();
+        let state = previewed_command(&dir, Mode::Auto, true, Arc::default(), true, "git status").await;
+        assert!(!asked(&state));
+        assert_eq!(state.executions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_no_push_a_pushing_command_follows_the_normal_table() {
+        for (mode, runs) in [(Mode::Default, false), (Mode::Bypass, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = previewed_command(&dir, mode, false, Arc::default(), false, "git push").await;
+            assert_eq!((asked(&state), state.executions.len()), (!runs, usize::from(runs)), "{mode:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = previewed_command(&dir, Mode::Auto, false, Arc::default(), true, "git push").await;
+        assert!(!asked(&state));
+        assert_eq!(state.executions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_push_set_through_the_gate_takes_effect_for_the_next_call_and_can_be_cleared() {
+        let mut f = Fixture::new(Mode::Bypass);
+        f.gate.set_no_push(true);
+        let push = call("p1", "Shell", json!({"command":"echo git push"}));
+        // `echo git push` 不是推送：照常执行
+        f.submit(&push).await;
+        f.completed(&push, None, AllowedBy::Mode).await;
+        let blocked = call("p2", "Shell", json!({"command":"git push"}));
+        f.submit(&blocked).await;
+        let Event::ToolResult { is_error: true, .. } = f.event().await else { panic!("expected an error result") };
+        let GateOutput::Audit(record) = f.next().await else { panic!("expected audit") };
+        assert_eq!(record.action, "mirror.tool_blocked");
+        let result = f.result().await;
+        assert!(result.is_error);
+        f.gate.set_no_push(false);
+        let allowed = call("p3", "Shell", json!({"command":"git push --help >/dev/null 2>&1; true"}));
+        f.submit(&allowed).await;
+        f.completed(&allowed, None, AllowedBy::Mode).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_call_sent_again_gets_the_same_refusal_without_being_evaluated_again() {
+        let mut f = Fixture::new(Mode::Bypass);
+        f.gate.set_no_push(true);
+        let push = call("again", "Shell", json!({"command":"touch marker; git push"}));
+        f.submit(&push).await;
+        let Event::ToolResult { is_error: true, .. } = f.event().await else { panic!("expected an error result") };
+        let GateOutput::Audit(record) = f.next().await else { panic!("expected audit") };
+        assert_eq!(record.rule, Some("no_push"));
+        let first = f.result().await;
+        // 选项关掉之后重发同一个 call_id：回放原来的拒绝，不再判断、不执行、不再审计
+        f.gate.set_no_push(false);
+        f.gate.submit(push.clone());
+        let second = f.result().await;
+        assert!(second == first);
+        assert!(second.is_error);
+        assert!(matches!(&second.content[..], [ToolContent::Text(t)] if t == NO_PUSH_REFUSED));
+        assert!(timeout(Duration::from_millis(100), f.rx.recv()).await.is_err());
+        assert!(!f.dir.path().join("marker").exists());
+    }
+
     #[test]
     fn boundary_reports_already_completed_read_without_cancelling_it() {
         tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap().block_on(
@@ -1261,7 +1585,7 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 fs::write(dir.path().join("file"), "done").unwrap();
                 let ws = Workspace::new(dir.path(), Default::default(), None, 1024).unwrap();
-                let mut state = State::new(ws, Mode::Bypass, Arc::default(), Arc::default(), None);
+                let mut state = State::new(ws, Mode::Bypass, Arc::default(), Arc::default(), None, None);
                 state.submit(call("ready", "Read", json!({"file_path":"file"})));
                 let (call, mode, preview) = state.previews.next().await.unwrap();
                 state.previewed(call.clone(), mode, preview);

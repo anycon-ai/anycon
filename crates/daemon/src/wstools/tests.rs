@@ -46,7 +46,10 @@ fn the_working_directory_must_exist_and_be_a_directory() {
 fn the_tool_table_matches_the_categories_and_closes_its_schemas() {
     let (_tmp, ws) = workspace(true);
     let specs = ws.specs();
-    assert_eq!(specs.iter().map(|s| s.name).collect::<Vec<_>>(), ["Read", "Write", "Edit", "Glob", "Grep", "Shell"]);
+    assert_eq!(
+        specs.iter().map(|s| s.name).collect::<Vec<_>>(),
+        ["Read", "Write", "Edit", "Glob", "Grep", "Diff", "Shell"]
+    );
     for spec in &specs {
         assert_eq!(Some(spec.category), category(spec.name), "{}", spec.name);
         let read_only = matches!(spec.category, ToolCategory::FileRead | ToolCategory::Search);

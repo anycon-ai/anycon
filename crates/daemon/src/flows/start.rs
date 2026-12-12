@@ -306,14 +306,8 @@ pub(crate) fn resolve_roles(
 
 /// ready 的 agent，按 id 排序。
 fn ready_agents(c: &Ctx) -> Vec<String> {
-    let mut ids: Vec<String> = c
-        .agents
-        .list()
-        .agents
-        .iter()
-        .filter(|a| a.status == AgentStatus::Ready && usable_for_flow(a))
-        .map(|a| a.id.clone())
-        .collect();
+    let mut ids: Vec<String> =
+        c.agents.list().agents.iter().filter(|a| a.status == AgentStatus::Ready).map(|a| a.id.clone()).collect();
     ids.sort();
     ids
 }
@@ -367,9 +361,6 @@ fn resolve_one(
         .agents
         .info(&agent)
         .ok_or_else(|| with_field(RpcError::new(ErrorCode::AgentUnavailable, "unknown agent"), field("agent")))?;
-    if !usable_for_flow(&info) {
-        return Err(invalid(&field("agent"), "mirrored", "a flow run cannot use a mirrored agent"));
-    }
     if info.status != AgentStatus::Ready {
         return Err(with_field(crate::sessions::unavailable(&info.status, &agent), field("agent")));
     }
@@ -438,52 +429,114 @@ fn resolve_one(
     Ok(())
 }
 
-/// 没指定 agent 的角色选哪个（§ 30.6）：`other` 是 `differ_from` 指向的角色已经解析出的 agent。有它就取第一个和它不同的 ready agent，
-/// 没有不同的就用同一个；没有 `differ_from` 就取第一个 ready 的。`ready` 已按 id 排序。
-/// 能担任流程角色的 agent：本机的。镜像 agent（`host` 有值）的进程在别的节点上，收尾要的「先收掉进程、确认它退出了再提交」
-/// 在这里确认不了（docs/spec/daemon.md § 30.6）。
-fn usable_for_flow(info: &AgentInfo) -> bool {
-    info.host.is_none()
+/// 这个 agent id 是不是镜像 agent（`<agent>@<节点 id>`，docs/spec/daemon.md § 29.5）。本机 agent 的 id 不可能带 `@`，
+/// 所以连接已经断开、agent 不在列表里时也认得出。
+pub(crate) fn is_mirrored(agent_id: &str) -> bool {
+    agent_id.contains('@')
 }
 
+/// 「底下是哪种 agent」：本机 agent 是它的 id，镜像 agent 是 `@` 前面那一段。
+fn kind_of(agent_id: &str) -> &str {
+    agent_id.split_once('@').map_or(agent_id, |(kind, _)| kind)
+}
+
+/// 没指定 agent 的角色选哪个（§ 30.16「角色的解析」）。`ready` 是 ready 的 agent，已按 id 排序，本机和镜像的都在里面；
+/// `other` 是 `differ_from` 指向的角色已经解析出的 agent。
+///
+/// - 没有 `other`：本机的第一个；本机一个都没有，镜像的第一个。
+/// - 有 `other`，依次找，找到就用：本机的、底下不是同一种 agent 的；镜像的、底下不是同一种的；id 和 `other` 不同的（本机的优先）；
+///   同一个。
 pub(crate) fn pick_agent(ready: &[String], other: Option<&str>) -> Option<String> {
-    match other {
-        Some(o) => ready.iter().find(|a| a.as_str() != o).or_else(|| ready.iter().find(|a| a.as_str() == o)).cloned(),
-        None => ready.first().cloned(),
-    }
+    let local = || ready.iter().filter(|a| !is_mirrored(a));
+    let mirrored = || ready.iter().filter(|a| is_mirrored(a));
+    let found = match other {
+        None => local().next().or_else(|| mirrored().next()),
+        Some(o) => {
+            let kind = kind_of(o);
+            local()
+                .find(|a| kind_of(a) != kind)
+                .or_else(|| mirrored().find(|a| kind_of(a) != kind))
+                .or_else(|| local().find(|a| a.as_str() != o))
+                .or_else(|| mirrored().find(|a| a.as_str() != o))
+                .or_else(|| ready.iter().find(|a| a.as_str() == o))
+        }
+    };
+    found.cloned()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{pick_agent, usable_for_flow};
+    use super::{is_mirrored, kind_of, pick_agent};
 
     fn ready(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| s.to_string()).collect()
     }
 
-    #[test]
-    fn a_role_that_differs_from_another_takes_a_different_ready_agent() {
-        assert_eq!(pick_agent(&ready(&["a", "b", "c"]), None).as_deref(), Some("a"));
-        assert_eq!(pick_agent(&ready(&["a", "b", "c"]), Some("a")).as_deref(), Some("b"));
-        assert_eq!(pick_agent(&ready(&["a", "b", "c"]), Some("b")).as_deref(), Some("a"));
-        // 只有一个 ready 的：用同一个
-        assert_eq!(pick_agent(&ready(&["a"]), Some("a")).as_deref(), Some("a"));
-        // 目标的 agent 已经不在 ready 里：取第一个 ready 的
-        assert_eq!(pick_agent(&ready(&["b", "c"]), Some("a")).as_deref(), Some("b"));
-        assert_eq!(pick_agent(&[], Some("a")), None);
-        assert_eq!(pick_agent(&[], None), None);
+    /// 一行：(ready 的 agent，`differ_from` 指向的角色的 agent，选出来的)。
+    type Row = (&'static [&'static str], Option<&'static str>, Option<&'static str>);
+
+    fn check(rows: &[Row]) {
+        for (ids, other, want) in rows {
+            let mut sorted = ready(ids);
+            sorted.sort();
+            assert_eq!(pick_agent(&sorted, *other).as_deref(), *want, "ready {ids:?} other {other:?}");
+        }
     }
 
     #[test]
-    fn a_mirrored_agent_cannot_take_a_role() {
-        let agent = |host: serde_json::Value| -> anycon_protocol::AgentInfo {
-            serde_json::from_value(serde_json::json!({
-                "id": "claude-code", "label": "Claude Code", "driver": "claude-code", "enabled": true,
-                "status": "ready", "probed_at_ms": 0, "host": host,
-            }))
-            .unwrap()
-        };
-        assert!(usable_for_flow(&agent(serde_json::Value::Null)));
-        assert!(!usable_for_flow(&agent(serde_json::json!({ "node_id": "n1", "name": "Mac" }))));
+    fn local_only_roles_pick_as_before() {
+        check(&[
+            (&["a", "b", "c"], None, Some("a")),
+            (&["a", "b", "c"], Some("a"), Some("b")),
+            (&["a", "b", "c"], Some("b"), Some("a")),
+            // 只有一个 ready 的：用同一个
+            (&["a"], Some("a"), Some("a")),
+            // 目标的 agent 已经不在 ready 里：取第一个 ready 的
+            (&["b", "c"], Some("a"), Some("b")),
+            (&[], Some("a"), None),
+            (&[], None, None),
+        ]);
+    }
+
+    #[test]
+    fn without_differ_from_a_local_agent_comes_first_and_a_mirrored_one_only_when_there_is_none() {
+        check(&[
+            // 按 id 排序，镜像的 id 里有 `@`，不一定排在本机之后：`a@n1` 排在 `b` 前面，仍然选本机的 `b`
+            (&["a@n1", "b"], None, Some("b")),
+            (&["a@n1", "a@n2", "z"], None, Some("z")),
+            (&["a@n2", "a@n1"], None, Some("a@n1")),
+            (&["c@n1", "b@n1"], None, Some("b@n1")),
+        ]);
+    }
+
+    #[test]
+    fn differ_from_tries_four_levels_in_order() {
+        check(&[
+            // 1. 本机的、不是同一种
+            (&["claude-code", "codex", "codex@n1"], Some("claude-code"), Some("codex")),
+            (&["codex@n1", "claude-code", "gemini"], Some("claude-code@n2"), Some("gemini")),
+            // 2. 镜像的、不是同一种（本机的都和目标是同一种）
+            (&["claude-code", "codex@n1"], Some("claude-code"), Some("codex@n1")),
+            (&["claude-code", "claude-code@n1", "codex@n1"], Some("claude-code@n9"), Some("codex@n1")),
+            // 3. id 不同的，本机优先：同一种但不是同一个 agent
+            (&["claude-code", "claude-code@n1"], Some("claude-code@n1"), Some("claude-code")),
+            (&["claude-code@n1", "claude-code@n2"], Some("claude-code@n1"), Some("claude-code@n2")),
+            (&["claude-code", "claude-code@n1"], Some("claude-code"), Some("claude-code@n1")),
+            // 4. 同一个
+            (&["claude-code@n1"], Some("claude-code@n1"), Some("claude-code@n1")),
+            (&["claude-code"], Some("claude-code"), Some("claude-code")),
+            // 目标已经不在 ready 里：第一个本机的、不是同一种的
+            (&["codex"], Some("claude-code@n1"), Some("codex")),
+            (&[], Some("claude-code@n1"), None),
+        ]);
+    }
+
+    #[test]
+    fn a_mirrored_agent_is_recognised_by_the_at_sign_and_its_kind_is_the_part_before_it() {
+        assert!(is_mirrored("claude-code@n1"));
+        assert!(!is_mirrored("claude-code"));
+        assert_eq!(kind_of("claude-code@n1"), "claude-code");
+        assert_eq!(kind_of("claude-code"), "claude-code");
+        assert_eq!(kind_of("fake@source@x"), "fake");
     }
 }

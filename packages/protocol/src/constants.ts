@@ -285,6 +285,7 @@ export const METHODS = {
   MIRROR_SCOPE_GET: 'mirror.scope_get',
   MIRROR_SCOPE_SET: 'mirror.scope_set',
   MIRROR_LINK: 'mirror.link',
+  MIRROR_LINK_SET: 'mirror.link_set',
   MIRROR_LINKS: 'mirror.links',
   MIRROR_UNLINK: 'mirror.unlink',
   MIRROR_CHANGED: 'mirror.changed',

@@ -217,6 +217,8 @@ pub struct FlowRunArgs {
     #[arg(long, value_name = "ID", default_value = anycon_daemon::flows::builtin::PLAN_BUILD_REVIEW_ID)]
     pub flow: String,
     /// Override a role's agent and optionally its model (repeatable)
+    ///
+    /// For a mirrored agent, use <agent>@<node ID>, <agent>@<unique node name>, or <agent>@<unique node ID prefix>.
     #[arg(long, value_name = "NAME=AGENT[:MODEL]", value_parser = parse_flow_role)]
     pub role: Vec<(String, String, Option<String>)>,
     /// Override a role's permission mode (repeatable)
@@ -1600,6 +1602,21 @@ pub enum MirrorCmd {
         /// Linked node ID, unique ID prefix, or unique name
         #[arg(value_name = "NODE")]
         target: String,
+    },
+    /// Trust the reviewer of a linked node, on the node that has the project
+    ///
+    /// With trust on, sessions that use that node's agents can pick Auto mode. In Auto mode, commands the agent's own
+    /// reviewer allows run on this node without your approval. The reviewer runs on the other node and this node
+    /// cannot verify it, so trust is off until you turn it on. Turning trust on from another device needs the node
+    /// password, which the CLI does not ask for: run this on the node that has the project, or use the Web UI. --off
+    /// works from any device.
+    Trust {
+        /// Linked node ID, unique ID prefix, or unique name
+        #[arg(value_name = "NODE")]
+        target: String,
+        /// Turn trust off instead of on
+        #[arg(long)]
+        off: bool,
     },
 }
 

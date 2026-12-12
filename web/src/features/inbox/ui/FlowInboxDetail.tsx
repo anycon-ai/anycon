@@ -1,10 +1,13 @@
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import type { Flow, FlowPause } from '@/protocol'
 import { FlowGate } from '@/features/flows/FlowGate'
 import { FlowResume } from '@/features/flows/FlowResume'
-import { flowName, flowRunAnchor, pauseLabel } from '@/features/flows/labels'
+import { flowName, flowRunAnchor, pauseNeedsAgent, pauseText } from '@/features/flows/labels'
 import { useFlowRun } from '@/features/flows/useFlowRun'
 import { holdHandled, unmarkHandled } from '@/features/session/inflight'
+import { formatDateTime } from '@/lib/format'
+import { useNodes } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
 import type { FlowInboxItem } from '../derive'
 
@@ -19,7 +22,7 @@ export function FlowInboxDetail({ item, nodeParam, online, armed }: { item: Flow
         <GateDetail key={run.gate.seq} run={run} gate={run.gate} {...props} />
       ) : run.pause ? (
         <>
-          <p>{pauseLabel(t, run.pause.reason)}</p>
+          <PauseText nodeId={nodeId} run={run} pause={run.pause} />
           <FlowResume run={run} {...props} />
         </>
       ) : null}
@@ -47,6 +50,31 @@ function GateDetail({ nodeId, run, gate, ...actions }: {
         </p>
       ) : null}
       <FlowGate nodeId={nodeId} runId={run.id} gate={gate} detail={detail} loading={online && !detail && !error} {...actions} />
+    </>
+  )
+}
+
+/** 暂停说明需要 agent 的资料时，从流程快照找这一步的角色。 */
+function PauseText({ nodeId, run, pause }: { nodeId: string; run: FlowInboxItem['run']; pause: FlowPause }) {
+  return pauseNeedsAgent(pause, run.roles) ? <PauseWithRunDetail nodeId={nodeId} run={run} pause={pause} /> : <PauseLines run={run} pause={pause} />
+}
+
+function PauseWithRunDetail({ nodeId, run, pause }: { nodeId: string; run: FlowInboxItem['run']; pause: FlowPause }) {
+  const { detail } = useFlowRun(nodeId, run.id)
+  return <PauseLines run={run} pause={pause} flow={detail?.flow} nodeId={nodeId} />
+}
+
+function PauseLines({ run, pause, flow, nodeId }: { run: FlowInboxItem['run']; pause: FlowPause; flow?: Flow; nodeId?: string }) {
+  const { t, i18n } = useTranslation()
+  const agents = useNodes((s) => {
+    const node = nodeId ? s.byId[nodeId] : undefined
+    return node?.agentsLoaded ? node.agents : undefined
+  })
+  const text = pauseText(t, pause, (ms) => formatDateTime(ms, i18n.language), { flow, roles: run.roles, agents })
+  return (
+    <>
+      <p>{text.label}</p>
+      {text.hint ? <p className="text-fg-muted">{text.hint}</p> : null}
     </>
   )
 }

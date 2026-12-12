@@ -33,6 +33,7 @@ export function agentDisplayLabel(agent: AgentInfo): string {
 export const MIRROR_MODES = {
   default: ['mirror.modes.default.label', 'mirror.modes.default.description'],
   accept_edits: ['mirror.modes.acceptEdits.label', 'mirror.modes.acceptEdits.description'],
+  auto: ['mirror.modes.auto.label', 'mirror.modes.auto.description'],
   bypass: ['mirror.modes.bypass.label', 'mirror.modes.bypass.description'],
 } as const
 
@@ -43,5 +44,10 @@ function isMirrorMode(id: string): id is keyof typeof MIRROR_MODES {
 export function localizeAgentMode(t: TFunction, agent: AgentInfo, mode: ModeInfo): ModeInfo {
   if (!agent.host || !isMirrorMode(mode.id)) return mode
   const [label, description] = MIRROR_MODES[mode.id]
-  return { ...mode, label: t(label), description: t(description) }
+  return { ...mode, label: t(label), description: t(description, { name: cleanHintText(agent.host.name) || agent.host.node_id }) }
+}
+
+/** 镜像会话还停在「自动」模式，而这个 agent 现在报的模式里已经没有它（信任被关掉，或对方不再提供审查器）。 */
+export function autoModeUnavailable(agent: AgentInfo | undefined, mode: string | null | undefined): boolean {
+  return !!agent && (!!agent.host || agent.id.includes('@')) && mode === 'auto' && !(agent.modes ?? []).some((m) => m.id === 'auto')
 }

@@ -11,7 +11,7 @@ import { useSessions } from '@/stores/sessions'
 import { useEnroll } from '@/stores/enroll'
 import { setRpc } from '@/transport/instance'
 import { FakeRpc } from '@/test/fakeRpc'
-import { builtinFlow, flowExec, flowRun, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
+import { builtinFlow, flowExec, flowRun, mockAgent, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
 import { InboxPage } from '@/pages/InboxPage'
 import { inboxNowCountFromStores } from '../model'
 
@@ -108,4 +108,65 @@ it('stops a gate without submitting the draft', async () => {
   await user.click(stop)
   await waitFor(() => expect(inboxNowCountFromStores()).toBe(0))
   expect(rpc.calls.find((call) => call.method === METHODS.FLOW_GATE_ANSWER)?.params).toEqual({ run_id: 'r1', seq: 2, decision: 'stop' })
+})
+
+it('lists an unavailable-agent pause only when no automatic retry is scheduled, and explains it with the node name', async () => {
+  const roles = { coder: { agent: 'claude@m1', mode: 'default', no_push: true } }
+  const manual = flowRun({ id: 'manual', status: 'paused', roles, pause: { reason: 'agent_unavailable', node: 'build', detail: 'refused' } })
+  const timed = flowRun({ id: 'timed', status: 'paused', roles, pause: { reason: 'agent_unavailable', node: 'build', detail: 'refused', resume_at_ms: 1000 } })
+  const waiting = flowRun({ id: 'waiting', status: 'paused', roles, pause: { reason: 'agent_unavailable', node: 'build', detail: 'offline', resume_at_ms: 1000 } })
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [manual, timed, waiting], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = (params) => ({ run: manual, flow: builtinFlow(), execs: [], has_more: false, ...(params as object) })
+  useNodes.setState({ byId: { [N]: nodeEntry({ id: N, info, agents: [mockAgent({ id: 'claude@m1', host: { node_id: 'm1', name: 'Mac' } })] }) }, order: [N], loaded: true })
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  expect(screen.getAllByTestId('inbox-row').map((row) => row.dataset.inboxRow)).toEqual([`flow:${N}:manual:pause:agent_unavailable:`])
+  const user = userEvent.setup()
+  await user.click(within(screen.getByTestId('inbox-row')).getByTestId('inbox-row-main'))
+  expect(await screen.findByText('Mac refused this step')).toBeInTheDocument()
+  expect(await screen.findByText('Mac refused this step (scope, capacity or quota). Resume the run when that is sorted out.')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Resume run' })).toBeInTheDocument()
+})
+
+it('falls back to a nameless sentence in the inbox when the agent cannot be found', async () => {
+  const lost = flowRun({ id: 'lost', status: 'paused', roles: { coder: { agent: 'claude@m1', mode: 'default', no_push: true } }, pause: { reason: 'agent_unavailable', node: 'build', detail: 'not_ready' } })
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [lost], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run: lost, flow: builtinFlow(), execs: [], has_more: false })
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  const user = userEvent.setup()
+  await user.click(within(screen.getByTestId('inbox-row')).getByTestId('inbox-row-main'))
+  expect(await screen.findByText('Waiting for the agent on the other node to become available. The run normally continues by itself when it does; you can also resume it.')).toBeInTheDocument()
+  expect(screen.getByText('the agent on the other node is not available')).toBeInTheDocument()
+})
+
+it('loads the paused step and explains unavailable Auto mode in the inbox', async () => {
+  const run = flowRun({
+    status: 'paused', roles: { coder: { agent: 'claude@m1', mode: 'auto', no_push: true } },
+    pause: { reason: 'error', detail: 'invalid_settings', node: 'build' },
+  })
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [run], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow: builtinFlow(), execs: [], has_more: false })
+  act(() => useNodes.getState().setAgents(N, [mockAgent({ id: 'claude@m1', host: { node_id: 'm1', name: 'Mac' } })], 'missing-auto'))
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  const user = userEvent.setup()
+  await user.click(within(screen.getByTestId('inbox-row')).getByTestId('inbox-row-main'))
+  expect(await screen.findByText(/The agent on Mac can't use Auto mode right now/)).toBeInTheDocument()
+  expect(screen.getByText('a step failed too many times')).toBeInTheDocument()
+  expect(rpc.calls.find((call) => call.method === METHODS.FLOW_RUN_GET)?.params).toEqual({ id: run.id })
+})
+
+it('shows the generic invalid settings pause for a local agent without fetching the run detail', async () => {
+  const run = flowRun({
+    status: 'paused', roles: { coder: { agent: 'claude', mode: 'auto', no_push: true } },
+    pause: { reason: 'error', detail: 'invalid_settings', node: 'build' },
+  })
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [run], has_more: false })
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  const user = userEvent.setup()
+  await user.click(within(screen.getByTestId('inbox-row')).getByTestId('inbox-row-main'))
+  expect(screen.getByText('a step failed too many times')).toBeInTheDocument()
+  expect(rpc.methods()).not.toContain(METHODS.FLOW_RUN_GET)
 })

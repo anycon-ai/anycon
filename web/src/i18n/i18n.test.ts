@@ -140,6 +140,8 @@ describe('i18n', () => {
       mirror_source_unlinked: 'mirrorSourceUnlinked',
       mirror_target_linked: 'mirrorTargetLinked',
       mirror_target_unlinked: 'mirrorTargetUnlinked',
+      mirror_target_trust_on: 'mirrorTargetTrustOn',
+      mirror_target_trust_off: 'mirrorTargetTrustOff',
       unknown: 'unknownEvent',
     }
     for (const kind of Object.keys(securityKeys).filter((kind) => kind !== 'unknown')) {

@@ -159,6 +159,7 @@ pub fn capabilities() -> AgentCapabilities {
         // `thread/start` 的 `developerInstructions`
         system_prompt: true,
         mirrorable: false,
+        mirror_reviewer: false,
         oneshot: false,
     }
 }

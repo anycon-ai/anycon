@@ -52,6 +52,10 @@
         "interrupt": {
           "type": "boolean"
         },
+        "mirror_reviewer": {
+          "description": "被镜像时这个 agent 有能用的审查器（auto 模式的前提）。旧节点缺省为 false。",
+          "type": "boolean"
+        },
         "mirrorable": {
           "default": false,
           "description": "其他节点可以镜像这个 agent。旧节点缺省为 false。",
@@ -4406,6 +4410,11 @@
           "type": "string"
         },
         {
+          "const": "agent_unavailable",
+          "description": "这一步的角色是镜像 agent，它所在的节点不在线、断开了、或者拒绝了这一步（§ 30.16）；`pause.detail` 是\n`not_ready`、`offline`、`refused`。",
+          "type": "string"
+        },
+        {
           "const": "unknown",
           "description": "这个版本不认识的取值；daemon 自己不产生它。",
           "type": "string"
@@ -5807,6 +5816,10 @@
           },
           "type": "array"
         },
+        "reviewer": {
+          "description": "A 上这个 agent 被镜像时带有可用的审查器，B 可以为它选择 Auto 模式。缺省 false。",
+          "type": "boolean"
+        },
         "status": {
           "allOf": [
             {
@@ -5900,6 +5913,10 @@
             "string",
             "null"
           ]
+        },
+        "reviewed": {
+          "description": "A 报的：这次调用被审查器放行过。缺省 false。",
+          "type": "boolean"
         },
         "run_id": {
           "description": "B 生成的运行 UUID，续接时沿用。",
@@ -6383,6 +6400,10 @@
             }
           ],
           "description": "上一次收到的 mirror.status，尚未取到时省略。"
+        },
+        "trust_reviewer": {
+          "description": "B 的主人是否信任这条连接上 A 的审查器。缺省 false。",
+          "type": "boolean"
         }
       },
       "required": [
@@ -6416,6 +6437,31 @@
       "required": [
         "code",
         "node_id"
+      ],
+      "type": "object"
+    },
+    "MirrorLinkSetParams": {
+      "description": "人的客户端 → B，打开或关掉对这条连接上审查器的信任。",
+      "properties": {
+        "confirm": {
+          "description": "打开信任时主人确认用的 B 的节点口令，本机调用可省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node_id": {
+          "description": "源节点 A 的设备 id。",
+          "type": "string"
+        },
+        "trust_reviewer": {
+          "description": "是否信任这条连接上 A 的审查器。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "node_id",
+        "trust_reviewer"
       ],
       "type": "object"
     },
@@ -6721,6 +6767,10 @@
             "null"
           ]
         },
+        "review": {
+          "description": "B 要这个运行用 A 上 agent 自己的审查器（会话的模式是 auto）。缺省 false。",
+          "type": "boolean"
+        },
         "thinking": {
           "description": "思考等级，省略时使用模型的缺省等级。",
           "type": [
@@ -6940,6 +6990,10 @@
         },
         "read_only": {
           "description": "是否只读。",
+          "type": "boolean"
+        },
+        "review": {
+          "description": "这个工具的调用在审查的运行里要先过审查器。缺省 false。",
           "type": "boolean"
         }
       },
@@ -11318,6 +11372,16 @@
         {
           "const": "mirror_target_unlinked",
           "description": "项目节点 B 忘掉了到源节点的连接。",
+          "type": "string"
+        },
+        {
+          "const": "mirror_target_trust_on",
+          "description": "项目节点 B 开始信任一条镜像连接上源节点的审查器。",
+          "type": "string"
+        },
+        {
+          "const": "mirror_target_trust_off",
+          "description": "项目节点 B 不再信任一条镜像连接上源节点的审查器。",
           "type": "string"
         },
         {
@@ -17643,6 +17707,9 @@
     "mirror_link_params": {
       "$ref": "#/definitions/MirrorLinkParams"
     },
+    "mirror_link_set_params": {
+      "$ref": "#/definitions/MirrorLinkSetParams"
+    },
     "mirror_links_result": {
       "$ref": "#/definitions/MirrorLinksResult"
     },
@@ -18457,6 +18524,7 @@
     "mirror_scope_get_result",
     "mirror_scope_set_params",
     "mirror_link_params",
+    "mirror_link_set_params",
     "mirror_link",
     "mirror_links_result",
     "mirror_unlink_params",
@@ -19707,6 +19775,12 @@
       "direction": "request",
       "name": "mirror.link",
       "params": "MirrorLinkParams",
+      "result": "MirrorLink"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.link_set",
+      "params": "MirrorLinkSetParams",
       "result": "MirrorLink"
     },
     {

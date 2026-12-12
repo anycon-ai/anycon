@@ -907,6 +907,12 @@
   },
   {
     "direction": "request",
+    "name": "mirror.link_set",
+    "params": "MirrorLinkSetParams",
+    "result": "MirrorLink"
+  },
+  {
+    "direction": "request",
     "name": "mirror.links",
     "params": null,
     "result": "MirrorLinksResult"

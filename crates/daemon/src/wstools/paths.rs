@@ -11,6 +11,8 @@
 //!
 //! **`.git`**：[`target`] 拒绝写它下面的任何东西，也拒绝写名为 `.git` 的文件（worktree 里它是指向管理目录的指针）。
 //! 工作目录是主 checkout 时 `hooks/` 就在里面，写进去的脚本会在用户之后的 `git commit` 里执行（ADR-34 第 9 条）。
+//! [`existing`]（读）同样拒绝：读不经审批，而 `.git` 里有 reflog（所有分支和 stash 上的提交信息）、`packed-refs`、
+//! `config`（远端地址里可能带凭证）。词法路径和解析符号链接之后的路径都判断，所以指到 `.git` 里面的链接也不行。
 //! 文件系统会把几种别的写法也当成 `.git`，一并拒绝：大小写不同的、Windows 上结尾带点或空格的、NTFS 的短名 `GIT~1`、
 //! HFS+ 上夹了不可见字符的。
 
@@ -25,6 +27,8 @@ pub(super) enum PathError {
     Outside,
     /// 要写的地方在 `.git` 里。
     GitDir,
+    /// 要读的地方在 `.git` 里。
+    GitDirRead,
     NotFound,
     Invalid(String),
     Io(String),
@@ -41,6 +45,7 @@ impl PathError {
                 )
             }
             PathError::GitDir => format!("{raw} is inside .git. The file tools do not write there."),
+            PathError::GitDirRead => format!("{raw} is inside .git. The file tools do not read there."),
             PathError::NotFound => format!("{raw} does not exist."),
             PathError::Invalid(why) => format!("{raw}: {why}."),
             PathError::Io(why) => format!("{raw}: {why}"),
@@ -70,7 +75,7 @@ pub(super) fn is_dot_git(name: &OsStr) -> bool {
 }
 
 /// `path`（在 `root` 之下）相对 `root` 的各段里有没有 `.git`。
-fn has_git_segment(root: &Path, path: &Path) -> bool {
+pub(super) fn has_git_segment(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root).is_ok_and(|rel| rel.components().any(|c| is_dot_git(c.as_os_str())))
 }
 
@@ -159,12 +164,18 @@ fn io_error(e: &io::Error) -> PathError {
     }
 }
 
-/// 一个已经存在的文件或目录：返回它的规范路径（符号链接已解析），必须在工作目录里。
+/// 一个已经存在的文件或目录：返回它的规范路径（符号链接已解析），必须在工作目录里、不在 `.git` 里。
 pub(super) fn existing(root: &Path, raw: &str) -> Result<PathBuf, PathError> {
     let p = resolve(root, raw)?;
+    if has_git_segment(root, &p) {
+        return Err(PathError::GitDirRead);
+    }
     let real = crate::sys::canonicalize(&p).map_err(|e| io_error(&e))?;
     if !real.starts_with(root) {
         return Err(PathError::Outside);
+    }
+    if has_git_segment(root, &real) {
+        return Err(PathError::GitDirRead);
     }
     Ok(real)
 }
@@ -391,8 +402,10 @@ mod tests {
         {
             assert_eq!(target(&root, p), Err(PathError::GitDir), "{p}");
         }
-        // 读不受这条限制
-        assert_eq!(existing(&root, ".git/config").unwrap(), root.join(".git/config"));
+        // 读也一样
+        for p in [".git/config", ".git", "sub/.git/HEAD", ".GIT/config", ".git/nope"] {
+            assert_eq!(existing(&root, p), Err(PathError::GitDirRead), "{p}");
+        }
         // 名字像而不是的照常
         assert!(target(&root, ".gitignore").is_ok());
         assert!(target(&root, ".github/workflows/ci.yml").is_ok());
@@ -405,5 +418,6 @@ mod tests {
         std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
         std::os::unix::fs::symlink(root.join(".git/hooks"), root.join("innocent")).unwrap();
         assert_eq!(target(&root, "innocent/pre-commit"), Err(PathError::GitDir));
+        assert_eq!(existing(&root, "innocent"), Err(PathError::GitDirRead));
     }
 }

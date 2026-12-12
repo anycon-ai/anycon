@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
-use anycon_agent_api::{AgentEvent, DisconnectReason, ResumeHandle};
+use anycon_agent_api::{AgentEvent, DisconnectReason, ResumeHandle, SettingsApply};
+use anycon_daemon::sessions::RetireOutcome;
 use anycon_daemon::{
     mirror::{
-        fake::{done, FakeSource, Received},
+        fake::{done, FakeSource, Received, ShutdownMode},
         source::{SourceEvent, SourceRun},
         ToolCall,
     },
@@ -39,6 +40,7 @@ async fn project_write(mode: &str, allow: bool) {
             input: json!({"file_path":"private-file","content":"private-data"}),
             tool_use_id: None,
             parent_tool_use_id: None,
+            reviewed: false,
         }),
         done(TurnDoneReason::Completed),
     ]);
@@ -151,6 +153,7 @@ async fn disconnect_unanswered_approval(explicit_event: bool) {
         input: json!({"file_path":"unanswered-file","content":"blocked"}),
         tool_use_id: None,
         parent_tool_use_id: None,
+        reviewed: false,
     })]);
     let td = TestDaemon::start_mirror(source.clone()).await;
     let mut c = td.client("owner");
@@ -451,6 +454,7 @@ async fn automatic_permission_denial_returns_an_error_without_tool_audit() {
         input: json!({"file_path":"file","content":"content"}),
         tool_use_id: None,
         parent_tool_use_id: None,
+        reviewed: false,
     })]);
     let td = TestDaemon::start_mirror(source.clone()).await;
     let mut c = td.client("owner");
@@ -495,6 +499,7 @@ async fn workspace_events_keep_their_own_ids_in_history() {
             call_id: id.into(),
             tool_use_id: Some(alias.into()),
             parent_tool_use_id: None,
+            reviewed: false,
             tool: "Write".into(),
             input: json!({"file_path":id,"content":"ok"}),
         })
@@ -597,4 +602,383 @@ async fn disconnect_during_turn_dispatches_existing_backlog() {
     assert!(!h.events.iter().any(|ev| matches!(ev.event, Event::Status { state: SessionStatus::Interrupted, .. })));
     assert!(matches!(&source.last_run().received.lock().unwrap()[..], [Received::Send(id, _, _)] if id == "pending"));
     td.shutdown().await;
+}
+
+async fn wait_idle(td: &TestDaemon, id: &str) {
+    assert!(
+        anycon_daemon::testutil::eventually(Duration::from_secs(10), || async {
+            td.ctx.sessions.get_summary(id).await.unwrap().status == SessionStatus::Idle
+        })
+        .await,
+        "the turn finishes"
+    );
+}
+
+async fn send_turn(td: &TestDaemon, c: &mut anycon_daemon::testutil::TestClient, id: &str, message: &str) {
+    let _: SessionSendResult =
+        c.call(td, methods::SESSION_SEND, json!({"session_id":id,"message_id":message,"content":"go"})).await.unwrap();
+}
+
+async fn set_mode(
+    td: &TestDaemon,
+    c: &mut anycon_daemon::testutil::TestClient,
+    id: &str,
+    mode: &str,
+) -> Result<SessionSetSettingsResult, RpcError> {
+    c.call(td, methods::SESSION_SET_SETTINGS, json!({"session_id":id,"settings":{"mode":mode}})).await
+}
+
+async fn agent_modes(td: &TestDaemon, c: &mut anycon_daemon::testutil::TestClient) -> Vec<String> {
+    let list: AgentListResult = c.call(td, methods::AGENT_LIST, json!({})).await.unwrap();
+    list.agents.into_iter().find(|a| a.id == "fake@source").unwrap().modes.into_iter().map(|m| m.id).collect()
+}
+
+#[tokio::test]
+async fn auto_mode_is_validated_listed_and_switched_through_the_session_layer() {
+    let source = FakeSource::new("fake");
+    let td = TestDaemon::start_mirror(source.clone()).await;
+    let mut c = td.client("owner");
+    let _: Project = c.call(&td, methods::WORKSPACE_CREATE, json!({"name":"project","git_init":false})).await.unwrap();
+    let create = |mode: &str| json!({"agent":"fake@source","project":"project","settings":{"mode":mode}});
+    let base = ["default", "accept_edits", "bypass"];
+
+    // 不在列表里的 auto：创建和改设置都被拒绝，字段是 mode
+    source.set_reviewer("fake", true);
+    td.ctx.agents.probe("fake@source", true).await;
+    assert_eq!(agent_modes(&td, &mut c).await, base, "a reviewer without trust is not enough");
+    let e = c.call::<SessionSummary>(&td, methods::SESSION_CREATE, create("auto")).await.unwrap_err();
+    assert_eq!(e.stable_code(), Some(ErrorCode::InvalidSettings));
+    assert_eq!(e.data.unwrap().field.as_deref(), Some("mode"));
+    let session: SessionSummary = c.call(&td, methods::SESSION_CREATE, create("default")).await.unwrap();
+    let e = set_mode(&td, &mut c, &session.id, "auto").await.unwrap_err();
+    assert_eq!(e.stable_code(), Some(ErrorCode::InvalidSettings));
+    assert_eq!(e.data.unwrap().field.as_deref(), Some("mode"));
+
+    // 信任打开：auto 排在 accept_edits 之后、bypass 之前，并且发 agent.changed
+    let _: Empty = c.call(&td, methods::SESSION_WATCH, json!({"session_id":session.id})).await.unwrap();
+    source.set_trust(true);
+    // 启动时的后台探测可能还在跑；再探测一次直到列表带上 auto，期间必有一条列出 auto 的 agent.changed
+    let mut announced = false;
+    for _ in 0..40 {
+        td.ctx.agents.probe("fake@source", true).await;
+        announced = c
+            .wait_notification(Duration::from_millis(250), |n| {
+                n.method == methods::AGENT_CHANGED
+                    && n.params["agents"].as_array().is_some_and(|agents| {
+                        agents
+                            .iter()
+                            .any(|a| a["id"] == "fake@source" && a["modes"].as_array().is_some_and(|m| m.len() == 4))
+                    })
+            })
+            .await
+            .is_some();
+        if announced {
+            break;
+        }
+    }
+    assert!(announced, "agent.changed lists auto");
+    assert_eq!(agent_modes(&td, &mut c).await, ["default", "accept_edits", "auto", "bypass"]);
+
+    // default -> auto：A 答要重启，下一轮用同一个 run_id、review = true 重新拉起
+    source.script(vec![done(TurnDoneReason::Completed)]);
+    send_turn(&td, &mut c, &session.id, "m1").await;
+    wait_idle(&td, &session.id).await;
+    assert_eq!(source.spawn_reviews(), [false]);
+    let first = source.last_run();
+    *first.settings_apply.lock().unwrap() = SettingsApply { applied_now: false, restart_required: true };
+    set_mode(&td, &mut c, &session.id, "auto").await.unwrap();
+    assert!(matches!(&first.received.lock().unwrap().last(), Some(Received::Settings(s)) if s.review));
+    source.script(vec![done(TurnDoneReason::Completed)]);
+    send_turn(&td, &mut c, &session.id, "m2").await;
+    wait_idle(&td, &session.id).await;
+    assert_eq!(source.spawn_reviews(), [false, true]);
+    {
+        let spawns = source.spawns.lock().unwrap();
+        assert_eq!(spawns[0].run_id, spawns[1].run_id, "the run is resumed under the same id");
+        assert!(spawns[1].tools.iter().any(|t| t.name == "Shell" && t.review));
+    }
+
+    // auto -> default，之后 A 不再有审查器：换回 auto 被 A 以 no_reviewer 拒绝，会话报可恢复的错误
+    let second = source.last_run();
+    *second.settings_apply.lock().unwrap() = SettingsApply { applied_now: false, restart_required: true };
+    set_mode(&td, &mut c, &session.id, "default").await.unwrap();
+    source.script(vec![done(TurnDoneReason::Completed)]);
+    send_turn(&td, &mut c, &session.id, "m3").await;
+    wait_idle(&td, &session.id).await;
+    source.refuse_review(true);
+    set_mode(&td, &mut c, &session.id, "auto").await.unwrap();
+    send_turn(&td, &mut c, &session.id, "m4").await;
+    let history = wait_history(
+        &td,
+        &mut c,
+        &session.id,
+        |e| matches!(e, Event::Error { code, .. } if code == "agent_request_rejected"),
+    )
+    .await;
+    let Some(Event::Error { recoverable, message, .. }) = history
+        .events
+        .iter()
+        .map(|e| &e.event)
+        .find(|e| matches!(e, Event::Error { code, .. } if code == "agent_request_rejected"))
+    else {
+        unreachable!()
+    };
+    assert!(*recoverable);
+    assert_eq!(message, "The agent's node no longer offers a reviewer for this agent. Choose another permission mode.");
+    source.refuse_review(false);
+
+    // 信任被关掉：已经在 auto 的会话下一轮起不来，换了模式才行
+    set_mode(&td, &mut c, &session.id, "default").await.unwrap();
+    set_mode(&td, &mut c, &session.id, "auto").await.unwrap();
+    source.set_trust(false);
+    td.ctx.agents.probe("fake@source", true).await;
+    assert_eq!(agent_modes(&td, &mut c).await, base);
+    let before = source.spawns.lock().unwrap().len();
+    send_turn(&td, &mut c, &session.id, "m5").await;
+    let history = wait_history(
+        &td,
+        &mut c,
+        &session.id,
+        |e| matches!(e, Event::Error { code, .. } if code == "invalid_settings"),
+    )
+    .await;
+    let rejected = history.events.iter().any(|e| {
+        matches!(&e.event, Event::Error { code, recoverable: true, message, .. }
+        if code == "invalid_settings" && message == "invalid settings")
+    });
+    assert!(
+        rejected,
+        "the next turn is refused with invalid_settings: {:?}",
+        history.events.iter().filter(|e| matches!(e.event, Event::Error { .. })).collect::<Vec<_>>()
+    );
+    assert_eq!(source.spawns.lock().unwrap().len(), before, "nothing was started");
+    set_mode(&td, &mut c, &session.id, "default").await.unwrap();
+    source.script(vec![done(TurnDoneReason::Completed)]);
+    send_turn(&td, &mut c, &session.id, "m6").await;
+    wait_idle(&td, &session.id).await;
+    td.shutdown().await;
+}
+
+/// 源暂时不可达时，`auto` 的会话和别的模式一样得到离线提示，不是 `invalid_settings`。
+#[tokio::test]
+async fn an_auto_session_gets_the_ordinary_offline_outcome_when_the_source_is_offline() {
+    let mut outcomes = Vec::new();
+    for mode in ["default", "auto"] {
+        let source = FakeSource::new("fake");
+        let td = TestDaemon::start_mirror(source.clone()).await;
+        let mut c = td.client("owner");
+        let _: Project =
+            c.call(&td, methods::WORKSPACE_CREATE, json!({"name":"project","git_init":false})).await.unwrap();
+        source.set_reviewer("fake", true);
+        source.set_trust(true);
+        // 启动时的后台探测可能还在跑，探测到列表带上 auto 为止
+        for _ in 0..40 {
+            td.ctx.agents.probe("fake@source", true).await;
+            if agent_modes(&td, &mut c).await.contains(&"auto".to_string()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let session: SessionSummary = c
+            .call(
+                &td,
+                methods::SESSION_CREATE,
+                json!({"agent":"fake@source","project":"project","settings":{"mode":mode}}),
+            )
+            .await
+            .unwrap();
+        source.script(vec![done(TurnDoneReason::Completed)]);
+        send_turn(&td, &mut c, &session.id, "m1").await;
+        wait_idle(&td, &session.id).await;
+        source.set_offline(true, true);
+        wait_history(
+            &td,
+            &mut c,
+            &session.id,
+            |e| matches!(e, Event::Notice { code, .. } if code == "agent_disconnected"),
+        )
+        .await;
+        send_turn(&td, &mut c, &session.id, "m2").await;
+        // 第二次拉起撞上离线：等到第二条断开提示或一条错误
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let h: SessionHistoryResult =
+                    c.call(&td, methods::SESSION_HISTORY, json!({"session_id":session.id})).await.unwrap();
+                let disconnects = h
+                    .events
+                    .iter()
+                    .filter(|e| matches!(&e.event, Event::Notice { code, .. } if code == "agent_disconnected"))
+                    .count();
+                if disconnects >= 2 || h.events.iter().any(|e| matches!(e.event, Event::Error { .. })) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let history: SessionHistoryResult =
+            c.call(&td, methods::SESSION_HISTORY, json!({"session_id":session.id})).await.unwrap();
+        let summary: SessionSummary =
+            c.call(&td, methods::SESSION_GET, json!({"session_id":session.id})).await.unwrap();
+        let notices: Vec<String> = history
+            .events
+            .iter()
+            .filter_map(|e| match &e.event {
+                Event::Notice { code, .. } => Some(code.clone()),
+                _ => None,
+            })
+            .collect();
+        let errors: Vec<String> = history
+            .events
+            .iter()
+            .filter_map(|e| match &e.event {
+                Event::Error { code, .. } => Some(code.clone()),
+                _ => None,
+            })
+            .collect();
+        outcomes.push((notices, errors, summary.status));
+        td.shutdown().await;
+    }
+    assert_eq!(outcomes[0], outcomes[1], "auto behaves like any other mode: {outcomes:?}");
+    assert!(!outcomes[1].1.iter().any(|code| code == "invalid_settings"), "{outcomes:?}");
+}
+
+fn shell_call(id: &str, command: &str) -> SourceEvent {
+    SourceEvent::Call(ToolCall {
+        call_id: id.into(),
+        tool: "Shell".into(),
+        input: json!({ "command": command }),
+        tool_use_id: None,
+        parent_tool_use_id: None,
+        reviewed: false,
+    })
+}
+
+fn result_of(source: &FakeSource, id: &str) -> (bool, String) {
+    let run = source.last_run();
+    let received = run.received.lock().unwrap();
+    let result = received
+        .iter()
+        .find_map(|r| match r {
+            Received::Result(r) if r.call_id == id => Some(r.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no result for {id}"));
+    let text = result
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            anycon_daemon::wstools::ToolContent::Text(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect::<String>();
+    (result.is_error, text)
+}
+
+const NO_PUSH_TEXT: &str = "Pushing and opening or merging pull requests are turned off for this session.";
+
+#[tokio::test]
+async fn no_push_is_a_local_option_that_takes_effect_without_a_restart() {
+    let source = FakeSource::new("fake");
+    let td = TestDaemon::start_mirror(source.clone()).await;
+    let mut c = td.client("owner");
+    let _: Project = c.call(&td, methods::WORKSPACE_CREATE, json!({"name":"project","git_init":false})).await.unwrap();
+
+    let list: AgentListResult = c.call(&td, methods::AGENT_LIST, json!({})).await.unwrap();
+    let agent = list.agents.into_iter().find(|a| a.id == "fake@source").unwrap();
+    let option = agent.options.iter().find(|o| o.id == "no_push").expect("no_push is listed");
+    assert_eq!((option.kind, &option.default), (ConfigOptionKind::Bool, &json!(false)));
+
+    let session: SessionSummary = c
+        .call(
+            &td,
+            methods::SESSION_CREATE,
+            json!({"agent":"fake@source","project":"project","settings":{"mode":"bypass","options":{"no_push":true}}}),
+        )
+        .await
+        .unwrap();
+    let set_no_push = |on: bool| json!({"session_id":session.id,"settings":{"options":{"no_push":on}}});
+    let harmless = "git push --dry-run >/dev/null 2>&1; true";
+
+    source.script(vec![shell_call("c1", "git push origin main"), done(TurnDoneReason::Completed)]);
+    send_turn(&td, &mut c, &session.id, "m1").await;
+    wait_idle(&td, &session.id).await;
+    assert_eq!(result_of(&source, "c1"), (true, NO_PUSH_TEXT.into()));
+    let rows = td.ctx.audit.query(None, None, 100).await;
+    let blocked: Vec<_> = rows.iter().filter(|r| r.action == "mirror.tool_blocked").collect();
+    assert_eq!(blocked.len(), 1);
+    assert!(!format!("{blocked:?}").contains("origin"));
+    assert!(format!("{blocked:?}").contains("no_push"));
+
+    // 关掉：下一条命令不再被拦，运行没有重启，A 也没有收到设置
+    let _: SessionSetSettingsResult = c.call(&td, methods::SESSION_SET_SETTINGS, set_no_push(false)).await.unwrap();
+    source.script(vec![shell_call("c2", harmless), done(TurnDoneReason::Completed)]);
+    send_turn(&td, &mut c, &session.id, "m2").await;
+    wait_idle(&td, &session.id).await;
+    assert!(!result_of(&source, "c2").0);
+    assert_eq!(source.spawns.lock().unwrap().len(), 1, "no restart");
+    assert!(!source.last_run().received.lock().unwrap().iter().any(|r| matches!(r, Received::Settings(_))));
+
+    // 再打开：又拦
+    let _: SessionSetSettingsResult = c.call(&td, methods::SESSION_SET_SETTINGS, set_no_push(true)).await.unwrap();
+    source.script(vec![shell_call("c3", harmless), done(TurnDoneReason::Completed)]);
+    send_turn(&td, &mut c, &session.id, "m3").await;
+    wait_idle(&td, &session.id).await;
+    assert_eq!(result_of(&source, "c3"), (true, NO_PUSH_TEXT.into()));
+    assert_eq!(source.spawns.lock().unwrap().len(), 1, "still no restart");
+
+    // 选项不出现在给 A 的任何请求里：拉起请求的设置只有模型、思考等级和审查，整个运行里 A 没有收到过设置
+    for spawn in source.spawns.lock().unwrap().iter() {
+        let anycon_daemon::mirror::source::SourceSettings { model, thinking, review } = &spawn.settings;
+        assert_eq!((model, thinking, review), (&None, &None, &false));
+    }
+    assert!(!source.last_run().received.lock().unwrap().iter().any(|r| matches!(r, Received::Settings(_))));
+    td.shutdown().await;
+}
+
+/// 源在线但不应答（或报错）关停：工具门排空之后进程就算收掉了，回收不能报成没确认。
+async fn retire_with(mode: ShutdownMode) {
+    let source = FakeSource::new("fake");
+    source.script(vec![
+        AgentEvent::Event(Event::TextDelta { text: "hello".into() }).into(),
+        done(TurnDoneReason::Completed),
+    ]);
+    let td = TestDaemon::start_mirror(source.clone()).await;
+    let mut c = td.client("owner");
+    let s: SessionSummary = c.call(&td, methods::SESSION_CREATE, json!({"agent":"fake@source"})).await.unwrap();
+    let _: SessionSendResult =
+        c.call(&td, methods::SESSION_SEND, json!({"session_id":s.id,"message_id":"m","content":"go"})).await.unwrap();
+    wait_history(&td, &mut c, &s.id, |e| matches!(e, Event::TurnDone { .. })).await;
+    source.last_run().set_shutdown(mode);
+    let started = std::time::Instant::now();
+    let outcome = loop {
+        match td.ctx.sessions.retire_agent(&s.id, false).await {
+            RetireOutcome::Skipped(anycon_daemon::sessions::RetireSkip::TurnRunning) => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            other => break other,
+        }
+    };
+    assert_eq!(outcome, RetireOutcome::Retired);
+    assert!(started.elapsed() < Duration::from_secs(5), "retire must not wait for the source");
+    // 源是在答复之后才被通知的
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while source.last_run().shutdowns() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the source is told to stop");
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn retire_is_confirmed_when_the_source_never_answers_the_shutdown() {
+    retire_with(ShutdownMode::Hang).await;
+}
+
+#[tokio::test]
+async fn retire_is_confirmed_when_the_source_answers_the_shutdown_with_an_error() {
+    retire_with(ShutdownMode::Fail).await;
 }

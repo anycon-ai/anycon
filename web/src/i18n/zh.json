@@ -231,6 +231,30 @@
     "runDeadline": "截止于 {{time}}",
     "autoResume": "将于 {{time}} 自动恢复",
     "pausedByUser": "手动暂停",
+    "roleMirrorNote": "这个角色的步骤由 {{name}} 上的 agent 来做，这次运行的内容会到那个节点。",
+    "roleNotUnattended": "这个角色每一次改文件、每一条命令都会等你批准。如果 {{name}} 上的 agent 带审查器，可以到<settings>「镜像」</settings>设置里打开对 {{name}} 的信任，让审查器来放行。",
+    "quotaLeft_other": "{{name}} 今天还给这台节点留了 {{count}} 轮。",
+    "quotaShort": "比这次运行最多要的 {{max}} 次派发少，可能在半路停下来等额度。",
+    "agentUnavailable": {
+      "reason": {
+        "waiting": "{{name}} 上的 agent 现在不可用",
+        "waitingAnon": "另一个节点上的 agent 现在不可用",
+        "refused": "{{name}} 拒绝了这一步",
+        "refusedAnon": "另一个节点拒绝了这一步"
+      },
+      "hint": {
+        "waiting": "在等 {{name}} 上的 agent 可用，通常可用了会自己接着跑，也可以手动恢复。",
+        "waitingAnon": "在等另一个节点上的 agent 可用，通常可用了会自己接着跑，也可以手动恢复。",
+        "refusedAt": "{{name}} 拒绝了这一步（范围、名额或额度），{{time}} 会自动再试。",
+        "refusedAtAnon": "另一个节点拒绝了这一步（范围、名额或额度），{{time}} 会自动再试。",
+        "refused": "{{name}} 拒绝了这一步（范围、名额或额度）。处理好之后恢复运行。",
+        "refusedAnon": "另一个节点拒绝了这一步（范围、名额或额度）。处理好之后恢复运行。"
+      }
+    },
+    "autoModeUnavailable": {
+      "named": "{{name}} 上的 agent 现在不能用「自动」模式：对那个节点上审查器的信任被关掉了，或者它不再提供审查器。在这台节点的设置「镜像」里重新打开信任，再恢复运行。",
+      "anonymous": "这个 agent 现在不能用「自动」模式：对另一个节点上审查器的信任被关掉了，或者它不再提供审查器。在这台节点的设置「镜像」里重新打开信任，再恢复运行。"
+    },
     "unknownStatus": "未知状态",
     "unknownStep": "不支持的步骤",
     "outline": "流程大纲",
@@ -506,7 +530,8 @@
           "taken_over": "有人接手了会话",
           "usage_limit": "agent 用完了额度",
           "git_state": "git 的状态不能继续",
-          "worktree": "worktree 没能准备好"
+          "worktree": "worktree 没能准备好",
+          "agent_unavailable": "另一个节点上的 agent 现在不可用"
         }
       }
     },
@@ -3236,6 +3261,7 @@
     "syncFailed": "没能和节点「{{node}}」完全同步，当前看到的内容可能不是最新的。原因：{{error}}"
   },
   "agentError": {
+    "mirror_auto_unavailable": "这个 agent 现在不能用「自动」模式：对它所在节点的审查器的信任被关掉了，或者那个节点不再提供审查器。换一个权限模式再发。",
     "rewind_resume_rejected": "Claude Code 无法从保存的位置续接。回退到更早的消息可以替换这个位置。回到一段全新对话的第一条消息会开启新的 Claude Code 会话。",
     "agent_reconnecting": "与模型的连接中断，正在重连…",
     "unsupported_request": "agent 提出了 anycon 暂不支持的请求，已自动拒绝。",
@@ -3688,6 +3714,8 @@
     "mirrorSourceUnlinked": "镜像设备「{{device}}」已在 {{node}} 上被吊销。",
     "mirrorTargetLinked": "{{node}} 已连接到 {{device}}，可以使用它开放的 agent。",
     "mirrorTargetUnlinked": "{{node}} 已断开和 {{device}} 的镜像连接。",
+    "mirrorTargetTrustOn": "{{who}} 在 {{node}} 上打开了对 {{device}} 的审查器的信任。「自动」模式下，{{device}} 上的 agent 可以不经你批准执行它的审查器放行的命令。",
+    "mirrorTargetTrustOff": "{{who}} 在 {{node}} 上关掉了对 {{device}} 的审查器的信任。",
     "local": "节点本机",
     "someone": "某人",
     "thisNode": "这台节点",
@@ -4026,9 +4054,25 @@
         "label": "自动接受编辑",
         "description": "允许修改文件，运行命令前询问。"
       },
+      "auto": {
+        "label": "自动",
+        "description": "{{name}} 上的审查器放行常规命令，改文件不再询问。"
+      },
       "bypass": {
         "label": "全部放行",
         "description": "修改文件和运行命令都直接放行。"
+      }
+    },
+    "trust": {
+      "label": "信任 {{name}} 上的审查器",
+      "offline": "这台节点离线，等它在线时才能修改。",
+      "explain": "打开之后，{{name}} 上的 agent 在「自动」模式的会话里，可以不经你批准在这台节点上执行它的审查器放行的命令。审查在 {{name}} 上做，这台节点核实不了。",
+      "noReviewer": "{{name}} 上还没有 agent 提供审查器（Claude Code 要 2.1.333 或更新）。有了之后才会出现「自动」模式。",
+      "ownerBody": "输入这台节点的口令，确认信任 {{name}} 上的审查器。",
+      "onTheMachine": "信任只能在这台节点自己的命令行上打开。请在这台节点的终端里运行 `anycon mirror trust {{node}}`。",
+      "errors": {
+        "gone": "这条连接已经不存在了。请重新加载列表。",
+        "failed": "没能修改对审查器的信任，请再试一次。"
       }
     }
   },

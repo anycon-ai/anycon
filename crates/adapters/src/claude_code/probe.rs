@@ -41,6 +41,8 @@ pub const DEFAULT_COMMAND: &str = "claude";
 pub const MIN_CLI_VERSION: &str = "2.1.0";
 /// 最早实测过镜像工具替换的版本。
 pub const MIN_MIRROR_VERSION: &str = "2.1.332";
+/// 实测过 auto 模式审查器（`--permission-mode=auto` 的分类器、`permission_denied` 帧）的最早版本。
+pub const MIN_MIRROR_REVIEWER_VERSION: &str = "2.1.333";
 pub const INSTALL_HINT: &str = "npm install -g @anthropic-ai/claude-code";
 pub const UPGRADE_HINT: &str = "claude update";
 pub const LOGIN_HINT: &str = "run `claude` on the machine to log in";
@@ -253,6 +255,7 @@ pub fn capabilities() -> AgentCapabilities {
         // `--append-system-prompt`
         system_prompt: true,
         mirrorable: false,
+        mirror_reviewer: false,
         oneshot: false,
     }
 }
@@ -484,6 +487,8 @@ pub async fn run_probe(ctx: &ProbeContext, probe_all: bool, memo: &CliModelsMemo
     // 镜像运行只启动可执行文件，配置中的命令前缀参数不会传给它。
     info.capabilities.mirrorable =
         crate::common::workspace::mirrorable(&resolution, version.as_ref(), MIN_MIRROR_VERSION);
+    info.capabilities.mirror_reviewer = info.capabilities.mirrorable
+        && version.as_ref().is_some_and(|v| version_at_least(v, MIN_MIRROR_REVIEWER_VERSION));
     info.capabilities.oneshot = version.as_ref().is_some_and(|v| version_at_least(v, super::oneshot::MIN_VERSION));
 
     if auth == AuthState::LoggedOut {

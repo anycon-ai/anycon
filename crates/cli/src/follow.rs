@@ -6,9 +6,9 @@
 use std::io::Write;
 
 use anycon_protocol::{
-    methods, Empty, Event, PermissionKind, PermissionListResult, PermissionOptionKind, PermissionRequest,
-    PermissionResolved, PermissionRespondParams, RpcNotification, SessionChanged, SessionEvent, SessionHistoryResult,
-    SessionStatus, TurnDoneReason,
+    methods, AgentListResult, Empty, Event, PermissionKind, PermissionListResult, PermissionOptionKind,
+    PermissionRequest, PermissionResolved, PermissionRespondParams, RpcNotification, SessionChanged, SessionEvent,
+    SessionHistoryResult, SessionStatus, SessionSummary, TurnDoneReason,
 };
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -19,16 +19,16 @@ use crate::output::visible;
 use crate::output::Out;
 use crate::render::{
     assign_keys, auto_approvable_request, auto_approve_option, describe_question, describe_request, first_reject,
-    options_line, parse_choice, PromptQueue, Renderer,
+    mirrored_node_without_auto, options_line, parse_choice, PromptQueue, Renderer,
 };
 
 /// `--auto-approve` 启动时的警告。
 pub const AUTO_APPROVE_WARNING: &str = "warning: --auto-approve is on: one-time tool permissions are approved without asking (dangerous). Mode changes, plans and questions still wait for you.";
 
 pub struct FollowOpts {
-    pub session_id: String,
     pub show_thinking: bool,
     pub auto_approve: bool,
+    pub explain_unavailable_auto: bool,
     pub out: Out,
     /// 从这个 seq 之后开始（含历史回放）
     pub start_seq: u64,
@@ -71,6 +71,7 @@ struct Prompt {
 
 struct Follower<'a> {
     conn: &'a Conn,
+    session_id: &'a str,
     opts: FollowOpts,
     r: Renderer,
     last_seq: u64,
@@ -97,15 +98,16 @@ fn spawn_stdin() -> mpsc::UnboundedReceiver<String> {
 pub async fn follow(
     conn: &Conn,
     notes: &mut mpsc::UnboundedReceiver<RpcNotification>,
+    session_id: &str,
     opts: FollowOpts,
 ) -> Result<FollowEnd> {
     // 一开始就登记 SIGINT：回放历史期间收到 Ctrl+C 也只是断开，而不是被默认处理杀掉
     let mut sigint = crate::output::interrupt_signal();
     let interactive = !opts.out.json;
     let mut stdin_rx = if interactive { Some(spawn_stdin()) } else { None };
-    let sid = opts.session_id.clone();
     let mut f = Follower {
         conn,
+        session_id,
         r: Renderer::new(opts.out, opts.show_thinking),
         last_seq: opts.start_seq,
         saw_message: opts.wait_message.is_none(),
@@ -119,29 +121,12 @@ pub async fn follow(
         eprintln!("{}", f.opts.out.err_yellow(AUTO_APPROVE_WARNING));
     }
     // 订阅在先，补历史在后；通知里 seq 不大于 last_seq 的丢弃
-    conn.call::<Empty>(methods::SESSION_WATCH, json!({ "session_id": sid, "rewind_events": true })).await?;
-    loop {
-        let before = f.last_seq;
-        let page: SessionHistoryResult = conn
-            .call(
-                methods::SESSION_HISTORY,
-                json!({ "session_id": sid, "rewind_events": true, "after_seq": f.last_seq, "limit": 500 }),
-            )
-            .await?;
-        for ev in &page.events {
-            if let Some(end) = f.on_event(ev).await? {
-                return Ok(end);
-            }
-        }
-        if !page.has_more {
-            break;
-        }
-        // 防死循环：节点说还有更多、页却没有带来新的事件
-        if f.last_seq == before {
-            return Err(CliError::general("the node reports more history but returned no new events; giving up"));
-        }
+    conn.call::<Empty>(methods::SESSION_WATCH, json!({ "session_id": session_id, "rewind_events": true })).await?;
+    if let Some(end) = f.replay_history().await? {
+        return Ok(end);
     }
-    let pending: PermissionListResult = conn.call(methods::PERMISSION_LIST, json!({ "session_id": sid })).await?;
+    let pending: PermissionListResult =
+        conn.call(methods::PERMISSION_LIST, json!({ "session_id": session_id })).await?;
     for req in pending.requests {
         f.on_request(req).await?;
     }
@@ -179,13 +164,54 @@ pub async fn follow(
 }
 
 impl Follower<'_> {
+    async fn replay_history(&mut self) -> Result<Option<FollowEnd>> {
+        // 会话当前的设置只用来解释回放里最后一条错误，之前的错误可能另有原因。
+        let mut last_error = None;
+        let end = 'history: loop {
+            let before = self.last_seq;
+            let page: SessionHistoryResult = self
+                .conn
+                .call(
+                    methods::SESSION_HISTORY,
+                    json!({ "session_id": self.session_id, "rewind_events": true, "after_seq": before, "limit": 500 }),
+                )
+                .await?;
+            for ev in page.events {
+                if ev.seq <= self.last_seq {
+                    continue;
+                }
+                if let Event::Error { code, .. } = &ev.event {
+                    last_error = Some(code.clone());
+                }
+                if let Some(end) = self.on_event(&ev).await? {
+                    break 'history Some(end);
+                }
+            }
+            if !page.has_more {
+                break None;
+            }
+            // 防死循环：节点说还有更多、页却没有带来新的事件
+            if self.last_seq == before {
+                return Err(CliError::general("the node reports more history but returned no new events; giving up"));
+            }
+        };
+        if let Some(code) = last_error {
+            self.print_auto_mode_hint(&code).await;
+        }
+        Ok(end)
+    }
+
     async fn on_notification(&mut self, n: RpcNotification) -> Result<Option<FollowEnd>> {
-        let sid = self.opts.session_id.clone();
+        let sid = self.session_id;
         match n.method.as_str() {
             methods::SESSION_EVENT => {
                 if let Ok(ev) = serde_json::from_value::<SessionEvent>(n.params) {
-                    if ev.session_id == sid {
-                        return self.on_event(&ev).await;
+                    if ev.session_id == sid && ev.seq > self.last_seq {
+                        let end = self.on_event(&ev).await?;
+                        if let Event::Error { code, .. } = &ev.event {
+                            self.print_auto_mode_hint(code).await;
+                        }
+                        return Ok(end);
                     }
                 }
             }
@@ -218,9 +244,6 @@ impl Follower<'_> {
     }
 
     async fn on_event(&mut self, ev: &SessionEvent) -> Result<Option<FollowEnd>> {
-        if ev.seq <= self.last_seq {
-            return Ok(None);
-        }
         self.last_seq = ev.seq;
         if self.opts.out.json {
             self.opts.out.json_line(ev);
@@ -248,6 +271,28 @@ impl Follower<'_> {
             _ => {}
         }
         Ok(None)
+    }
+
+    async fn print_auto_mode_hint(&mut self, code: &str) {
+        if let Some(hint) = self.auto_mode_hint(code).await {
+            self.r.note(&format!("\n{hint}"));
+        }
+    }
+
+    async fn auto_mode_hint(&self, code: &str) -> Option<String> {
+        if self.opts.out.json || !self.opts.explain_unavailable_auto || code != "invalid_settings" {
+            return None;
+        }
+        let summary: SessionSummary =
+            self.conn.call(methods::SESSION_GET, json!({ "session_id": self.session_id })).await.ok()?;
+        let list: AgentListResult = self.conn.call(methods::AGENT_LIST, json!({})).await.ok()?;
+        let (node_name, node_id) =
+            mirrored_node_without_auto(&summary.agent, summary.settings.mode.as_deref(), &list.agents)?;
+        Some(format!(
+            "Auto mode is unavailable for this agent because trust in the reviewer on {node_name} is off or that node \
+             no longer provides a reviewer. To turn trust back on, run `anycon mirror trust {node_id}` on the node \
+             that has the project. Otherwise, use another permission mode."
+        ))
     }
 
     fn on_resolved(&mut self, request_id: &str, by_device: &str) {
@@ -538,7 +583,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use anycon_protocol::{
-        PermissionDetail, PermissionOption, Question, QuestionChoice, ToolCallDetail, ToolCategory,
+        PermissionDetail, PermissionOption, Question, QuestionChoice, RpcError, ToolCallDetail, ToolCategory,
         ToolPermissionDetail,
     };
 
@@ -549,6 +594,12 @@ mod tests {
 
     /// 一个假的 daemon 连接：记下每个请求，一律回 `{}`。
     fn fake_conn() -> (Conn, Calls) {
+        fake_conn_with(|_| Ok(json!({})))
+    }
+
+    fn fake_conn_with(
+        mut reply: impl FnMut(&str) -> std::result::Result<Value, RpcError> + Send + 'static,
+    ) -> (Conn, Calls) {
         let (req_tx, mut req_rx) = mpsc::unbounded_channel::<Req>();
         let (_note_tx, note_rx) = mpsc::unbounded_channel();
         let calls: Calls = Arc::new(Mutex::new(Vec::new()));
@@ -556,7 +607,7 @@ mod tests {
         tokio::spawn(async move {
             while let Some(r) = req_rx.recv().await {
                 seen.lock().unwrap().push((r.method.clone(), r.params.clone()));
-                let _ = r.reply.send(Ok(json!({})));
+                let _ = r.reply.send(reply(&r.method));
             }
         });
         (Conn::from_parts(req_tx, note_rx, false, None, Arc::new(Mutex::new(None))), calls)
@@ -566,10 +617,11 @@ mod tests {
         let out = Out { json: false, color: false, color_err: false };
         Follower {
             conn,
+            session_id: "s",
             opts: FollowOpts {
-                session_id: "s".into(),
                 show_thinking: false,
                 auto_approve: false,
+                explain_unavailable_auto: true,
                 out,
                 start_seq: 0,
                 wait_message: None,
@@ -581,6 +633,206 @@ mod tests {
             prompt: None,
             stdin_closed: false,
         }
+    }
+
+    fn session_error(seq: u64, code: &str) -> SessionEvent {
+        SessionEvent {
+            session_id: "s".into(),
+            seq,
+            ts_ms: 0,
+            turn_id: None,
+            event: Event::Error {
+                code: code.into(),
+                message: format!("failure {seq}"),
+                recoverable: true,
+                resets_at_ms: None,
+                limit_scope: None,
+            },
+        }
+    }
+
+    fn auto_mode_conn(agent: &str, mode: &str, listed_modes: Option<&str>, name: &str) -> (Conn, Calls) {
+        auto_mode_conn_with_history(agent, mode, listed_modes, name, Vec::new())
+    }
+
+    fn auto_mode_conn_with_history(
+        agent: &str,
+        mode: &str,
+        listed_modes: Option<&str>,
+        name: &str,
+        history: Vec<SessionHistoryResult>,
+    ) -> (Conn, Calls) {
+        let summary = json!({
+            "id": "s", "agent": agent, "title": "", "status": "error", "settings": { "mode": mode },
+            "created_at_ms": 0, "updated_at_ms": 0, "last_seq": 1, "pending_permissions": 0,
+        });
+        let agents: Vec<_> = listed_modes
+            .map(|mode| {
+                json!({
+                    "id": agent, "label": "Claude", "driver": "mock", "enabled": true, "status": "ready",
+                    "probed_at_ms": 0, "host": { "node_id": "0123456789abcdef0123", "name": name },
+                    "modes": [{ "id": mode, "label": mode, "risk": "safe" }],
+                })
+            })
+            .into_iter()
+            .collect();
+        let mut pages = history.into_iter();
+        fake_conn_with(move |method| match method {
+            methods::SESSION_GET => Ok(summary.clone()),
+            methods::AGENT_LIST => Ok(json!({ "agents": agents, "etag": "" })),
+            methods::SESSION_HISTORY => {
+                Ok(serde_json::to_value(pages.next().expect("unexpected history request")).unwrap())
+            }
+            _ => panic!("unexpected RPC {method}"),
+        })
+    }
+
+    #[tokio::test]
+    async fn invalid_settings_explains_when_a_followed_mirrored_session_loses_auto() {
+        let agent = "claude@0123456789abcdef0123";
+        for (name, shown) in [("Lab \u{1b}[2J\n", "Lab [2J"), ("\t\u{7}", "0123456789ab")] {
+            let (conn, calls) = auto_mode_conn(agent, "auto", Some("default"), name);
+            let hint = follower(&conn).auto_mode_hint("invalid_settings").await.unwrap();
+            assert!(hint.contains(&format!("reviewer on {shown} is off")), "{hint}");
+            assert!(hint.contains("`anycon mirror trust 0123456789abcdef0123`"), "{hint}");
+            assert!(!hint.contains('\u{1b}'));
+            assert_eq!(
+                *calls.lock().unwrap(),
+                [(methods::SESSION_GET.into(), json!({ "session_id": "s" })), (methods::AGENT_LIST.into(), json!({}))]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn followed_sessions_only_explain_invalid_settings_for_mirrored_auto_without_auto_in_the_list() {
+        let agent = "claude@0123456789abcdef0123";
+        for (id, mode, listed_modes, code) in [
+            ("claude", "auto", Some("default"), "invalid_settings"),
+            (agent, "default", Some("default"), "invalid_settings"),
+            (agent, "auto", Some("auto"), "invalid_settings"),
+            (agent, "auto", None, "invalid_settings"),
+            (agent, "auto", Some("default"), "agent_error"),
+        ] {
+            let (conn, calls) = auto_mode_conn(id, mode, listed_modes, "Lab");
+            assert_eq!(follower(&conn).auto_mode_hint(code).await, None, "{id}, {mode}, {code}");
+            assert_eq!(calls.lock().unwrap().len(), if code == "invalid_settings" { 2 } else { 0 });
+        }
+    }
+
+    #[tokio::test]
+    async fn followed_sessions_keep_the_original_error_if_either_lookup_fails() {
+        let (conn, calls) = fake_conn_with(|method| match method {
+            methods::SESSION_GET => Err(RpcError::new(anycon_protocol::ErrorCode::NotFound, "missing session")),
+            _ => panic!("unexpected RPC {method}"),
+        });
+        assert_eq!(follower(&conn).auto_mode_hint("invalid_settings").await, None);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        let (conn, calls) = fake_conn_with(|method| match method {
+            methods::SESSION_GET => Ok(json!({
+                "id": "s", "agent": "claude@node", "title": "", "status": "error", "settings": { "mode": "auto" },
+                "created_at_ms": 0, "updated_at_ms": 0, "last_seq": 1, "pending_permissions": 0,
+            })),
+            methods::AGENT_LIST => Err(RpcError::new(anycon_protocol::ErrorCode::Internal, "failed agent list")),
+            _ => panic!("unexpected RPC {method}"),
+        });
+        assert_eq!(follower(&conn).auto_mode_hint("invalid_settings").await, None);
+        assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn json_follow_keeps_the_error_event_path_without_hint_lookups() {
+        let (conn, calls) = auto_mode_conn("claude@0123456789abcdef0123", "auto", Some("default"), "Lab");
+        let mut follow = follower(&conn);
+        follow.opts.out.json = true;
+        assert_eq!(follow.on_notification(error_notification(1)).await.unwrap(), None);
+        assert_eq!(follow.last_seq, 1);
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    fn error_notification(seq: u64) -> RpcNotification {
+        RpcNotification {
+            jsonrpc: "2.0".into(),
+            method: methods::SESSION_EVENT.into(),
+            params: serde_json::to_value(session_error(seq, "invalid_settings")).unwrap(),
+        }
+    }
+
+    fn replay_conn(last_code: &str) -> (Conn, Calls) {
+        auto_mode_conn_with_history(
+            "claude@0123456789abcdef0123",
+            "auto",
+            Some("default"),
+            "Lab",
+            vec![
+                SessionHistoryResult { events: vec![session_error(1, "invalid_settings")], has_more: true },
+                SessionHistoryResult { events: vec![session_error(2, last_code)], has_more: false },
+            ],
+        )
+    }
+
+    #[tokio::test]
+    async fn replay_looks_up_auto_once_and_prints_the_hint_after_both_errors() {
+        let (conn, calls) = replay_conn("invalid_settings");
+        let mut follow = follower(&conn);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        follow.r.stderr_capture = Some(output.clone());
+
+        assert_eq!(follow.replay_history().await.unwrap(), None);
+
+        let stderr = output.lock().unwrap();
+        assert_eq!(stderr.len(), 3, "{stderr:?}");
+        assert_eq!(&stderr[..2], ["error: invalid_settings: failure 1", "error: invalid_settings: failure 2"]);
+        assert!(stderr[2].starts_with("\nAuto mode is unavailable"));
+        assert_eq!(
+            calls.lock().unwrap().iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+            [methods::SESSION_HISTORY, methods::SESSION_HISTORY, methods::SESSION_GET, methods::AGENT_LIST]
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_skips_auto_lookups_when_the_last_error_has_another_code() {
+        let (conn, calls) = replay_conn("agent_error");
+        let mut follow = follower(&conn);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        follow.r.stderr_capture = Some(output.clone());
+
+        assert_eq!(follow.replay_history().await.unwrap(), None);
+
+        assert_eq!(*output.lock().unwrap(), ["error: invalid_settings: failure 1", "error: agent_error: failure 2"]);
+        assert_eq!(
+            calls.lock().unwrap().iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+            [methods::SESSION_HISTORY, methods::SESSION_HISTORY]
+        );
+    }
+
+    #[tokio::test]
+    async fn live_error_is_evaluated_separately_after_history_and_only_once() {
+        let (conn, calls) = replay_conn("invalid_settings");
+        let mut follow = follower(&conn);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        follow.r.stderr_capture = Some(output.clone());
+
+        follow.replay_history().await.unwrap();
+        for seq in [2, 3, 3] {
+            assert_eq!(follow.on_notification(error_notification(seq)).await.unwrap(), None);
+        }
+
+        let stderr = output.lock().unwrap();
+        assert_eq!(stderr.len(), 5, "{stderr:?}");
+        assert_eq!(stderr[3], "error: invalid_settings: failure 3");
+        assert!(stderr[4].starts_with("\nAuto mode is unavailable"));
+        assert_eq!(
+            calls.lock().unwrap().iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+            [
+                methods::SESSION_HISTORY,
+                methods::SESSION_HISTORY,
+                methods::SESSION_GET,
+                methods::AGENT_LIST,
+                methods::SESSION_GET,
+                methods::AGENT_LIST
+            ]
+        );
     }
 
     fn option(id: &str, label: &str, kind: PermissionOptionKind, needs_message: bool) -> PermissionOption {

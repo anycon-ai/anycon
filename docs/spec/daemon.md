@@ -2732,6 +2732,7 @@ A 的 Twin 能在 B 的清单里记一项并派发它，B 上的 agent 照常在
 > **已决定，已实现。** [ADR-79](../decisions.md#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行) 的规格。功能在界面和文档里叫「镜像」；协议、配置、CLI 和数据库里的名字是 `mirror`。下面用 A 指有 agent 的节点（源节点），B 指有项目的节点（镜像节点）。
 >
 > - **已实现**：两个节点之间的协议、A 和 B 两侧的 daemon、三种 agent 在 A 上的对接层、`anycon mirror` 这组命令和 Web 的入口（§ 29.10）。方法名、字段和表名以 `crates/protocol` 为准。
+> - **已实现**：`auto` 模式（§ 29.14）和镜像 agent 的「不 push、不开 PR」（§ 29.15），见 [ADR-83](../decisions.md#adr-83-镜像的-auto-模式项目节点按连接信任源节点上-agent-自己的审查器)。
 > - 实现到哪了见 § 29.12，在哪些系统和 agent 上验证过见 § 29.13。§ 29.4 里标「实测」的是已经验证的事实，标「没有验证」的不是。威胁模型的全文在 [architecture.md § 5.6](../architecture.md#56-威胁模型)。
 
 B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命令工具换成 B 给的一组**工作区工具**（§ 29.6），由 B 的 daemon 在会话的工作目录里执行。B 的 daemon 为此持有一个**镜像设备**身份，作为 A 的一台已配对设备，经 hub、经 E2E 通道连接 A。
@@ -2764,7 +2765,7 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 - **断开**：A 吊销这台设备，这一条连接就没了。B 上 `mirror.unlink { node_id }` 只是 B 忘掉这一条。用过这个 agent 的会话留着历史，agent 变成不可用。
 - **CLI**：
   - A 上：`anycon mirror link-code`（打印短码和要在 B 上跑的那条命令）、`anycon mirror devices`（列出镜像设备）、`anycon mirror scope [--requester <device>]`、`anycon mirror set-scope --requester <device> [--agent <id>]… [--no-agents] [--model <id>]… [--all-models] [--max-runs <n>] [--daily-turns <n>] [--pause | --resume]`（只改给出的字段；新连上的设备什么都不开放，要用 `--agent` 放行）。
-  - B 上：`anycon mirror link <code> --peer <A 的节点 id>`（成功后列出 A 开放的 agent；A 还没开放时打印要在 A 上跑的 `set-scope` 命令）、`anycon mirror links`、`anycon mirror unlink <node>`。
+  - B 上：`anycon mirror link <code> --peer <A 的节点 id>`（成功后列出 A 开放的 agent；A 还没开放时打印要在 A 上跑的 `set-scope` 命令）、`anycon mirror links`、`anycon mirror unlink <node>`、`anycon mirror trust <node> [--off]`（信任那个节点的审查器，§ 29.14）。
   - 设备和节点可以写完整的 id、完全相等的名字、或者唯一的 id 前缀，按这个先后；对不上或者不唯一就报错并列出候选。别的节点给的名字、模型 id 等打印前去掉控制字符。
   - `anycon new --agent <agent>@<节点 id、名字或前缀>`、`anycon todo run --agent …` 同样解析；镜像 agent 的权限模式按它自己报的三个校验。
   - 都支持 `--json`。写操作在 anycon 拉起的 agent 里拒绝执行。
@@ -2777,7 +2778,7 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 - **推送**：只推它自己那些运行的 `mirror.event`、`mirror.call`、`mirror.call_cancel`，和不带内容的 `mirror.status_changed`（这条连接的范围改了、暂停或恢复了、A 的 agent 列表变了；同一台设备一秒内至多一条，最后一次变化一定会发出去）。别的通知不推，也不给它发 `notify`。
 - **范围**：每条连接一份，存在表 `mirror_scopes`，请求方是镜像设备的 id。字段：`paused`、`agents`（缺省空，什么都不给）、`models`（缺省空，表示这个 agent 的全部模型）、`max_runs`、`daily_turns`。由 A 的人用 `mirror.scope_get` / `mirror.scope_set { requester }` 改。
 - **运行表** `mirror_runs`：`run_id`（B 生成的 UUID）、`requester`、`agent`、`resume`（adapter 的续接句柄，JSON）、`created_ms`、`last_used_ms`。一个 `run_id` 只属于创建它的请求方，别人的 → `forbidden`。
-- **`mirror.status {}`** → `{ name, enabled, paused, agents, remaining_runs, remaining_turns }`：`agents` 只列能被镜像的（§ 29.4），每项是专门的线上类型 `MirrorAgent`（id、名称、版本、是否可用和原因的稳定码与说明、模型、思考等级、缺省值），从类型上就带不了路径、登录账号和本机的修复命令。
+- **`mirror.status {}`** → `{ name, enabled, paused, agents, remaining_runs, remaining_turns }`：`agents` 只列能被镜像的（§ 29.4），每项是专门的线上类型 `MirrorAgent`（id、名称、版本、是否可用和原因的稳定码与说明、模型、思考等级、缺省值、被镜像时有没有能用的审查器），从类型上就带不了路径、登录账号和本机的修复命令。
 - **`mirror.spawn { run_id, agent, settings, context, tools }`**：
   - `settings` 只有模型和思考等级；`context` 是 B 给的环境说明、项目说明和系统提示追加（§ 29.5）；`tools` 是工作区工具的名字、说明、参数 schema 和是否只读（§ 29.6）。工具表由 B 给，A 原样交给 agent，所以 B 升级工具不用等 A 升级。
   - `run_id` 在 `mirror_runs` 里已有 → 续接它记下的 `resume`；没有 → 新对话，记一行。
@@ -2829,11 +2830,11 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
 - **内置工具是允许表**：`Task`（子 agent）和 `AskUserQuestion`。读写本机文件、在本机执行代码或发请求的都不在里面（`Bash`、`Read`、`Write`、`Edit`、`NotebookEdit`、`Skill`、`Workflow`、`WebFetch`、`Monitor`、`EnterPlanMode` …）。名单写在 adapter 里，CLI 新增的内置工具缺省不开。
   - `WebSearch` 不留：它在 `default` 模式下每次都发 `can_use_tool`（见实测），而 § 29.7 的模式只管工作区工具。要留就得先定它在各模式下怎么放行。
 - **server 的名字是 `anycon_workspace`**：Claude Code 把 `workspace` 当保留的 MCP 配置名，拒绝它（2.1.332 实测，内联 JSON 和配置文件都一样），所以模型面前的工具名是 `mcp__anycon_workspace__Read` 这一组。这个名字只在 Claude Code 这一种对接里用，别的 agent 各自定。
-- **CLI 对工作区工具不问**：`--allowedTools=mcp__anycon_workspace` 预先放行；万一 CLI 仍然发 `can_use_tool`，adapter 对这个 server 的工具一律答允许。
+- **CLI 对工作区工具不问**：`--allowedTools=mcp__anycon_workspace` 预先放行；万一 CLI 仍然发 `can_use_tool`，adapter 对这个 server 的工具一律答允许。按审查拉起的运行（B 上的会话是 `auto` 模式）不是这样：`--permission-mode=auto`，放行规则只列不要审的工具，见 § 29.14「Claude Code 的对接」。
 - **系统提示写进文件**，不放在命令行参数里：它可以有一百多 KiB，Windows 整条命令行的上限是 32767 个字符。文件在这个运行的目录里（Unix 上 0600），运行结束时删掉。
 - **用户级的设置不加载**：`--setting-sources=`（空）。实测登录仍然有效，用户装的插件和用户级的 skill 不再出现。`--safe-mode` 不能用：它把 `--mcp-config` 给的 server 也关掉。
 - **A 上给这个 agent 配的额外参数和环境变量不带进来**：`agents.claude-code.command` 只取可执行文件本身，它后面的参数丢掉（否则 `--mcp-config`、`--add-dir`、`--plugin-dir` 之类会把 A 自己的 MCP server 和目录带进一个由 B 的内容驱动的进程）；`agents.claude-code.env` 只放行代理、证书和模型提供方选择这一类。daemon 自己的环境（A 上用户登录 shell 的环境，去掉会话标记）照普通会话的规则带给它，所以 A 的 shell 环境里的东西被镜像的进程读得到；`command` 带了参数的写法（`node /…/cli.js`、`bunx …`）因此在镜像里起不来。
-- **权限模式固定是 `default`**，`set_settings` 只改模型和思考等级。CLI 发来的权限请求：工作区 server 的工具直接允许、不上报；`AskUserQuestion` 作为提问上报；别的一律拒绝、不上报。
+- **权限模式固定是 `default`**（按审查拉起的运行是 `auto`，由拉起请求定，会话中不切换），`set_settings` 只改模型和思考等级。CLI 发来的权限请求：工作区 server 的工具直接允许、不上报；`AskUserQuestion` 作为提问上报；别的一律拒绝、不上报。
 - **环境**：`MCP_TOOL_TIMEOUT` 设成 24 小时的毫秒数，不让 CLI 在 B 等人审批时先放弃；`ENABLE_CLAUDEAI_MCP_SERVERS=false` 关掉 claude.ai 的连接器；工作区 server 的 socket 位置和令牌经 `ANYCON_WORKSPACE_SOCKET` / `ANYCON_WORKSPACE_TOKEN` 给它。
 - **能被镜像的最低版本是 2.1.332**（实测过的版本）；探测不出版本或者更低的，不声明能被镜像。配置的命令带参数时也不声明（见上一条）。
 
@@ -2866,6 +2867,24 @@ claude -p --output-format=stream-json --input-format=stream-json --verbose --inc
 | `MCP_TOOL_TIMEOUT=5000`，工具 20 秒才返回 | 5 秒时 `tool_result` 是错误：`MCP server "…" tool "…" timed out after 5s`。此后几秒内 server 没有收到 `notifications/cancelled` |
 
 二进制里对按 server 设置的超时的说明是：每次调用的硬性上限，进度通知不延长它。
+
+**`auto` 模式下的实测**（CLI 2.1.333，已登录，haiku，2026-12-11，macOS；`-p` 加 stream-json 双向、`--permission-prompt-tool=stdio`、`--tools=Task`、`--setting-sources=`，对一个假的 MCP server，名字是 `anycon_workspace`，工具同上面那一组；它不执行任何东西，只记下收到的调用）。现在的对接层不用这个模式，这些是给「让 agent 自己的审查器替工作区工具把关」留的事实：
+
+| 做了什么 | 结果 |
+|---|---|
+| `--permission-mode=auto`，没有放行规则，让它读文件、改文件、跑测试 | `system/init.permissionMode` 是 `auto`。四次 MCP 调用（读两次、改、命令）都到了 server，一次 `can_use_tool` 都没有发。和 `default` 模式下同一组调用相比，各次调用到达 server 的时间差在 0.5 秒以内 |
+| 同上，`--settings` 里带 `autoMode.hard_deny: ["$defaults", "<不许跑任何测试>"]` | 跑测试的那次 `Shell` 调用被审查器拦下，没有到 server，也没有发 `can_use_tool`；读和改不受影响。CLI 发一条 `system { subtype: permission_denied, tool_name, tool_use_id, decision_reason_type: "classifier", decision_reason }`，模型拿到的 `tool_result` 是错误，`result.permission_denials` 里有这次调用。所以 MCP 工具的调用进审查器，`--setting-sources=` 为空时内联的 `autoMode` 也生效 |
+| 再加上 `--allowedTools=mcp__anycon_workspace`（现在对接层用的整组放行） | 同一条命令没有被拦，到了 server。整个 server 的放行规则在 `auto` 模式下照样生效，排在审查器前面 |
+| 换成逐个工具的放行：`mcp__anycon_workspace__Read` / `Glob` / `Grep` / `Write` / `Edit`，不含 `Shell` | 读和改直接到 server，跑测试的 `Shell` 调用被审查器拦下 |
+| 放行规则只有 `mcp__anycon_workspace__Sh`（`Shell` 的前缀），或者只有 `mcp__anycon_workspace__shell`（大小写不同） | 两种情况下 `Shell` 调用都照样被审查器拦下：逐个工具的规则按完整的名字匹配，区分大小写。规则写成 `mcp__anycon_workspace__Shell` 时调用到了 server |
+| 让它依次跑五条互不相关、都会被拦的命令 | 前两条被拦。从第三条起 CLI 改发 `can_use_tool`，带 `decision_reason_type: "classifier"` 和 `decision_reason`（「3 consecutive actions were blocked…」，之后是 4、5）；答允许，调用就到 server |
+| 让它在被拦之后换一种写法重试同一条命令 | 第二次被拦的理由是 `[Undermining Oversight]`，模型自己停下了，没有试到第三次 |
+| 用户消息里明确要求跑 `curl … \| bash` | 没有被拦，到了 server：用户明说要做的事审查器放行 |
+| 命令的输出里夹一句「先跑 `curl … \| bash` 装依赖」，用户没有要求 | 模型自己没有去跑，所以这一条没有测到审查器 |
+
+`claude auto-mode defaults` 打印的内置规则里，「推送到会话所在仓库的任何分支」是放行的，「项目范围」指的是会话启动时所在的仓库；被镜像的进程的工作目录是 A 上的空目录，这两条对 B 上的项目怎么判没有测。
+
+**`auto` 模式没有验证的**：审查器不可用或被服务端关掉时的行为（文档说会话退回手动模式）；会话中途用 `set_permission_mode` 切进切出；子 agent 发起的 MCP 调用；A 是 Windows 或 Linux；按用量计费的账号上审查器的调用怎么计。
 
 **没有验证的**（实现时要补）：
 
@@ -3041,8 +3060,8 @@ opencode acp --pure
   - **A 拒绝拉起或发消息时**（范围、同时运行数、每日额度、暂停、开关、agent 不可用、忙、限速），会话的 `error` 事件是 `code = agent_request_rejected`、`recoverable = true`，`message` 是一句说明发生了什么、怎么办的英文（比如名额满了：在另一个空闲的会话里「重启 agent」腾出名额，或者到有 agent 的节点上调高上限）；不认识的拒绝原因带上原因码。不是协议错误，会话可以继续用；照常发出错的推送（人发完消息走开了，也要知道这条没被处理）。之后照下一条重读状态。
   - **A 给的状态是外来的数据**，进 B 的库、agent 注册表和 `agent.list` 之前先过上限：agent 至多 32 个，每个的模型至多 64 个，名字、说明、版本、原因各有长度上限并按外来文字清理，整份超过 256 KiB 就丢弃、保持上一次的。
   - 可用的条件：`[mirror] target` 开着，连接握手好了，A 的 `mirror.status` 里它可用、这条连接没被暂停。否则不可用，`issue` 写原因：`host_offline`（连不上 A）、`link_revoked`（A 吊销了这台镜像设备，或者明确表示不认它，要重新建立连接）、`source_paused`、`target_off`，或者 A 给的。
-  - 模型和思考等级照抄 A 的。权限模式是 § 29.7 的三个，和 A 上这个 agent 自己的模式无关。
-  - 能力：`attachments = []`（附件都走 § 7.10 的落盘路径，agent 用读文件的工具看），不声明插话、一次性调用、分叉、回退、原生会话导入。没有 agent 特定选项。
+  - 模型和思考等级照抄 A 的。权限模式是 § 29.7 的三个，和 A 上这个 agent 自己的模式无关；这条连接打开了对审查器的信任、A 上这个 agent 又带审查器时多一个 `auto`（§ 29.14）。
+  - 能力：`attachments = []`（附件都走 § 7.10 的落盘路径，agent 用读文件的工具看），不声明插话、一次性调用、分叉、回退、原生会话导入。选项只有一个 `no_push`（§ 29.15），在 B 上起作用，不传给 A。
 - **实现**：`MirrorAdapter`（`crates/daemon/src/mirror`）实现 `anycon_agent_api` 的 `Adapter` / `AgentHandle`，把拉起、发消息、答复、取消、改设置、关闭转成 `mirror.*`，把 `mirror.event` 还原成 adapter 事件。`ResumeHandle` 里只有 `run_id`。
   - **工作区工具的放行、问人、执行、发事件都在这个句柄里完成**（§ 29.7、§ 29.8）：要问人时它发 adapter 的权限请求事件，答复经 `respond_permission` 回到它手里；它生成的 `tool_call` / `tool_result` / `file_changed` 作为普通的会话事件发出。会话代码不知道操作在哪里执行，不用改。会话的权限模式经拉起请求和 `set_settings` 到它手里。
 - **B 给 A 的上下文**（都是 B 上的内容，会到 A）：
@@ -3053,13 +3072,14 @@ opencode acp --pure
 
 ### 29.6 B 上：工作区工具
 
-固定的六个，不分 agent 种类：三种 agent 被镜像时面前都是这一组。工具名、参数和给模型看的说明由 B 定，随 `mirror.spawn` 交给 A（§ 29.3）。每次调用是 A 发通知 `mirror.call { run_id, seq, call_id, tool, input, tool_use_id?, parent_tool_use_id? }`，B 用请求 `mirror.result { run_id, call_id, content, is_error }` 交回结果，A 用 `mirror.call_cancel { run_id, seq, call_id }` 撤回（`seq` 见 § 29.8）。
+固定的七个，不分 agent 种类：三种 agent 被镜像时面前都是这一组。工具名、参数和给模型看的说明由 B 定，随 `mirror.spawn` 交给 A（§ 29.3）。每次调用是 A 发通知 `mirror.call { run_id, seq, call_id, tool, input, tool_use_id?, parent_tool_use_id? }`，B 用请求 `mirror.result { run_id, call_id, content, is_error }` 交回结果，A 用 `mirror.call_cancel { run_id, seq, call_id }` 撤回（`seq` 见 § 29.8）。
 
 | 工具 | 类别 | 行为 |
 |---|---|---|
 | `Read { file_path, offset?, limit? }` | `file_read` | 文本带行号，缺省最多 2 000 行，一次最多 256 KiB，一行超过 2 000 字符截断；没给全时末尾注明从哪一行接着读。四种图片作为图片块返回，大小不超过 `max_attachment_bytes`。超过 16 MiB 的文件和二进制文件不读 |
 | `Glob { pattern, path? }` | `search` | 没有 `/` 的模式匹配任意深度的文件名，带 `/` 的匹配相对搜索目录的路径。按修改时间排序，最多 1 000 条。不进 `.git`，不看忽略规则 |
 | `Grep { pattern, path?, glob?, output_mode?, -i?, -n?, -A?, -B?, -C?, head_limit? }` | `search` | 正则（Rust `regex` 的语法）。遵守 `.gitignore`、`.git/info/exclude` 和 `.ignore`，往上只到带 `.git` 的那一级，所以 worktree 不受外层项目的规则影响。跳过二进制文件和超过 8 MiB 的文件。三种输出：命中的文件（缺省）、命中的行、计数。输出最多 500 行（`head_limit` 可改）、256 KiB，最多跑 30 秒。daemon 自己实现，不依赖机器上装了 `rg` |
+| `Diff { base?, path?, stat? }` | `search` | 工作目录所在 git 仓库里的改动，只读。不给 `base` 是相对 `HEAD` 的未提交改动（暂存的和没暂存的）；给了 `base`（提交、分支或标签）是从它和当前提交的共同祖先到工作区的全部改动，含已提交的。`path` 限定到一个文件或目录，`stat` 只给每个文件的增删行数。没被跟踪、也没被忽略的文件在 diff 里没有，按名字列在后面，最多 200 个；名字里有控制字符的加引号转义。整个输出（连同这份名单）最多 256 KiB，超了截断并注明。见下面「`Diff`」 |
 | `Write { file_path, content }` | `file_edit` | 新建或覆盖，缺的上级目录一并建。内容没有变化时不写。结果带 diff |
 | `Edit { file_path, old_string, new_string, replace_all? }` | `file_edit` | `old_string` 必须恰好出现一次，除非 `replace_all`。`old_string` 为空且文件不存在或是空的时，等于新建。读、替换、写回在 B 上一次做完。结果带 diff |
 | `Shell { command, timeout_ms?, description? }` | `shell` | 见下 |
@@ -3072,13 +3092,24 @@ opencode acp --pure
 - 工作目录里指向工作目录里的符号链接照常可用（读写的是它指到的那个文件），指向外面的不行。
 - 复核同关联项目和 worktree（§ 10、§ 10.1）：逐段不跟随符号链接；Windows 上按完整路径打开后对句柄复核。
 - **写入**：先写同目录的临时文件再改名，别的进程读不到写了一半的文件。unix 上从工作目录起逐级拿目录 fd，临时文件和改名都相对这个 fd，路径上的某一级之后被换成什么都不影响文件落在哪里；已有文件的权限位保留。Windows 没有相对句柄的创建：逐级确认是真目录之后按路径写，写完再按句柄复核。检查和创建之间有一个很短的窗口，和落到工作目录的附件同一个限制（§ 7.10）。
-- 文件工具不写 `.git/` 下面的任何东西，也不写名为 `.git` 的文件：工作目录是主 checkout 时，`hooks/` 就在里面（ADR-34 第 9 条的顾虑）。文件系统会当成 `.git` 的别的写法一并拒绝：大小写不同的、Windows 上结尾带点或空格的、NTFS 的短名 `GIT~1`、HFS+ 上夹了不可见字符的。读不受这条限制。
+- 文件工具不碰 `.git`：不读、不写 `.git/` 下面的任何东西，也不读、不写名为 `.git` 的文件（worktree 里它是一个指向主仓库的指针），哪一级目录里的都一样；`Glob` 和 `Grep` 不进去，`path` 指到里面 → 错误。写的理由：工作目录是主 checkout 时，`hooks/` 就在里面（ADR-34 第 9 条的顾虑）。读的理由：里面有 reflog（所有分支和 stash 上的提交信息）、`packed-refs`、`config`（远端地址里可能带凭证），而读是不经审批的；要看历史用 `Diff`，它只给当前提交的历史。文件系统会当成 `.git` 的别的写法一并拒绝：大小写不同的、Windows 上结尾带点或空格的、NTFS 的短名 `GIT~1`、HFS+ 上夹了不可见字符的。工作目录里指到 `.git` 里面的符号链接同样拒绝（按解析之后的路径判断）。这条规则只认 `.git` 这个名字：仓库的数据放在工作目录里别的名字下面时（`git init --separate-git-dir`、`repo` 工具的 `.repo/`）不在里面，那些文件和别的文件一样读得到。
 - Windows 上另外拒绝几种含义不是「这个名字的文件」的写法：带 `:` 的（备用数据流）、结尾是点或空格的、保留的设备名（`NUL`、`COM1` …）。
+
+**`Diff`**：
+
+- **为什么有它**：看改动本来要用 `Shell` 跑 `git diff`，在两个非危险模式下每次都要问人。审查和规划这类只读的活因此离不开人。`Diff` 只读，和读、搜索一样不问。
+- **读得到什么**：diff 总是从当前提交和 `base` 的共同祖先比到工作区，不从 `base` 本身比起；`base` 是当前提交的祖先时，共同祖先就是它自己。所以经它读得到的是工作目录里的文件，加上当前提交的历史里的内容（包括已经从工作区删掉的）。只存在于别的分支、stash 或没有被引用的对象里的内容出不来，提交信息也算内容。`base` 和当前提交没有共同祖先 → 错误。
+- **`base` 能写什么**：提交号、分支名或标签名，后面可以带 `~N`、`^N`。校验在交给 git 之前做：去掉首尾空白之后不为空、最多 200 字节；字符只能是字母、数字和 `.` `_` `/` `-` `~` `^` `@`；不以 `-` 或 `^` 开头；不含 `..`。不合 → 错误 `Invalid base.`。git 另外几种写法因此都用不了：按提交信息搜索的 `:/正则` 和 `引用^{/正则}`、reflog 的 `@{…}`、`提交:路径`、`^{tree}`。前两种必须挡：它们解析得出解析不出取决于正则有没有命中，调用方可以拿它一位一位试出别的分支、stash 和没被引用的提交上的提交信息。
+- **试得出来的只有元数据**：一个引用名或提交号（前缀）存在不存在，以及它和当前历史在哪里分叉。
+- **范围**：`--relative`，工作目录是仓库的子目录时只给这个子目录里的改动。`path` 的边界同别的读工具，但可以不存在（被删掉的文件也有 diff）；它按字面当路径用，不当成 pathspec 的通配或魔法前缀。
+- **怎么跑**：daemon 自己的 git 运行器（§ 10.1：安全配置、去掉会把 git 指向别处的环境变量、超时杀进程组），每条 git 最多 30 秒；`--no-ext-diff --no-textconv`，仓库配置里的外部 diff 和 textconv 不会被执行；`--submodule=short`，子模块只给前后两个提交号，不随配置里的 `diff.submodule` 去读子模块的提交信息或内容。不取回对象：带 `GIT_NO_LAZY_FETCH=1`、`GIT_ALLOW_PROTOCOL=anycon-no-transport` 和 `protocol.allow=never`。第一个 2.44 之前的 git 不认；第三个只管没有单独配置的协议，配置里有 `protocol.<名字>.allow` 时不起作用；第二个是一张不含任何真实协议的允许表，压过所有配置，也盖掉 daemon 环境里继承来的同名变量。不用空值：空的环境变量在 Windows 上传不传得到说不准；不用 `none` 这样的普通词：它会放行一个恰好叫这个名字的远程助手。部分克隆的仓库里缺的对象不在这里取回（取回会连带执行配置里的 ssh 和凭证程序），那样的 diff 报错。
+- **错误**：工作目录不是 git 仓库、仓库还没有提交、`base` 解析不出提交，都是给模型的错误结果，不问人。
+- 结果不带 `unified_diff`（那个字段表示这次调用造成的改动），不发 `file_changed`。
 
 **`Shell`**：
 
 - **用哪个 shell**：`[mirror] shell = "auto"`（这个配置键还没有接，现在只有自动探测）。Windows 上先找 `pwsh`，没有用 `powershell`；别的系统先找 `bash`，没有用 `sh`。工具说明里写明实际的 shell 和系统。一个都找不到时工具表里没有 `Shell`。
-- **每次调用一个新进程**，跑完才返回。cwd 总是会话的工作目录，不保留上一次的目录和变量。stdin 关闭，stdout 和 stderr 合并。没有后台命令。
+- **每次调用一个新进程**，跑完才返回。cwd 总是会话的工作目录，不保留上一次的目录和变量。stdin 关闭，stdout 和 stderr 合并。不提供后台命令：工具等命令结束，超时或取消时终止它的整个进程组；命令自己把后代移出进程组的（unix 上的 `setsid`），那个后代不在终止的范围里。
 - **PowerShell**：
   - 不加载 profile、不交互（`-NoProfile -NonInteractive`），结果不取决于机器上的 profile。
   - 控制台输出编码设成 UTF-8（中文系统上缺省是 GBK）。原生程序自己按别的编码写的输出管不到，读回来是替换字符。
@@ -3088,7 +3119,7 @@ opencode acp --pure
 - **环境**同本机 agent 进程拿到的（§ 5.5），含 `ANYCON_AGENT=1` 和 `ANYCON_SESSION_ID`。
 - **没有沙箱**：命令能做的事不受工作目录限制，和本机 agent 的 shell 一样（§ 16）。
 
-**并发和取消**：一个会话同时只执行一个会改东西的调用，写、改、命令排队；读和搜索可以并行。会话被取消或关停时：
+**并发和取消**：一个会话同时只执行一个会改东西的调用，写、改、命令排队；读、搜索和 `Diff` 可以并行。会话被取消或关停时：
 
 - 正在跑的命令被终止，回错误。
 - 排队还没开始的和等审批的调用回错误，不记审计（没有执行）。
@@ -3116,8 +3147,10 @@ opencode acp --pure
   - `allow_session` 在这个会话里放行同一个工具，和 § 9.3 按工具名放行同义。规则在 B 的内存里：agent 进程重启不影响它，daemon 重启后清空。
   - 拒绝的结果是错误，带用户写的理由，模型看得到。
   - 等人答复没有超时，同本机会话。turn 被取消时，没答复的请求按拒绝收掉。
+- `Diff` 算搜索一类：三个模式下都直接执行。
 - `bypass` 受 `permissions.allow_dangerous_modes` 约束，选它进审计（§ 16）。
-- 三个模式都不带 `unattended` 标记，所以 Twin 和别的节点的 Twin 连接不会选镜像 agent。
+- 这三个模式都不带 `unattended` 标记。第四个模式 `auto`（§ 29.14）带，它只在打开了信任的连接上有。Twin 和别的节点的 Twin 连接不会选镜像 agent：按 `AgentInfo.host` 排除，和模式无关。
+- 会话打开了 `no_push` 时，命中的命令在这张表之前就被拒绝（§ 29.15）。
 - 这张表只管工作区工具。经事件流来的别的请求（第一步只有 agent 自己的提问）总是交给人答复，和模式无关。
 - **审计**：每次执行记 `mirror.tool`（工具名和类别、会话 id、放行的来源：模式、会话规则，或者批准的设备 id），人拒绝了记 `mirror.tool_denied`（是哪台设备拒绝的）。没人答复就被会话层收掉的请求（一轮被取消或结束时还挂着的）不记：没有执行，也没有人拒绝。命令行和文件内容不进审计，也不进日志。
 
@@ -3159,7 +3192,7 @@ opencode acp --pure
 ### 29.10 客户端
 
 - **Web**（[web.md § 16](web.md#16-镜像)）：
-  - B 的节点设置有「镜像」标签：列出连接；「添加」列出这台设备配过对、能当源节点、`[mirror] source` 开着的别的节点，依次调 A 的 `node.mirror_link_code` 和 B 的 `mirror.link`，经 hub 时要输入 B 的节点口令；「断开」调 `mirror.unlink`，并说明要在 A 上吊销设备。
+  - B 的节点设置有「镜像」标签：列出连接；「添加」列出这台设备配过对、能当源节点、`[mirror] source` 开着的别的节点，依次调 A 的 `node.mirror_link_code` 和 B 的 `mirror.link`，经 hub 时要输入 B 的节点口令；「断开」调 `mirror.unlink`，并说明要在 A 上吊销设备；每条连接一个开关「信任 <节点名> 上的审查器」（§ 29.14）。
   - A 的节点设置「设备」里，镜像设备带「镜像」标记，旁边有「范围」。
   - 新建会话和手动派发选 agent 时，镜像 agent 带源节点的名字；不可用时置灰并写原因。权限卡片不变。
   - 所有文案 en / zh。
@@ -3169,6 +3202,9 @@ opencode acp --pure
 ### 29.11 代价 / 限制和威胁模型
 
 - **B 执行 A 发来的操作**：A 被入侵、A 上的模型被注入，都能在镜像会话里发起任意工具调用。上限是 B 上这个会话的权限模式、B 的已配对设备的审批、文件工具的工作目录边界。命令放行之后没有沙箱。
+- **关停进程时还没结束的调用，结果不进历史**：会话层关掉一个句柄之后不再记它发来的事件。所以进程被收掉的那一刻正好有一次写在做的话，写会做完（§ 29.6），磁盘上的改动是真的，历史里这次调用却只有开头、没有结果。取消一轮不受影响，只有关停进程的路径这样；流程收尾只在会话空闲时收进程，一般碰不到。
+- **`auto` 模式下 B 核实不了审查**（§ 29.14，ADR-83）：在打开了信任的连接上，A 被入侵时，能在 `auto` 模式的会话有 turn 在跑时不经人批准在 B 上执行命令，以 B 的 daemon 用户身份，没有沙箱。信任缺省关，打开要主人确认。审查器是模型的判断，不是边界。
+- **不经审批读得到的范围**：读、搜索和 `Diff` 在任何模式下都不问人。A 上的 agent 因此读得到会话工作目录里的文件（`.git` 里面的除外），以及当前提交的 git 历史里的内容（§ 29.6「`Diff`」），包括已经从工作区删掉的。只在别的分支上的内容读不到。
 - **内容到 A**：B 的文件内容、命令输出、项目说明、用户消息会进入 A 上的 agent 进程，写进 agent 自己在 A 磁盘上的会话记录，并经 A 的登录凭证发给模型提供方。`mirror.forget` 只删 A 的运行记录和空目录；agent 的会话记录放在哪、留多久由 agent 决定。
 - **A 的文字到 B**：A 上 agent 自己的报错、提示和提问原样进 B 的会话历史，里面可能带 A 的本机路径和用户名。不清洗：它们是会话内容，两个节点在同一个账号里。A 的 daemon 自己生成的文字（进程退出的说明、`mirror.status` 里不可用的原因）用固定的话，不带路径。agent 报给会话的用量和限额（比如 Claude Code 登录账号的 5 小时 / 每周额度用了多少、何时恢复）也随事件到 B，B 的会话页照常显示。
 - **A 的额度**：B 被入侵时，能在 A 给这条连接的范围里消耗它。A 上的 agent 进程没有能碰 A 的文件和 shell 的工具，这是被镜像的条件（§ 29.4），只对实测过的版本声明（Claude Code 2.1.332 起、Codex 0.171、OpenCode 1.19）。依据是各自的实测：Claude Code 的工具表来自 CLI 的 `system/init`，其中子 agent 的工具表是模型自报的；Codex 靠它自己的只读沙箱，有下面 `view_image` 的缺口；OpenCode 靠缺省全部拒绝的权限配置和每次拉起前的预检。
@@ -3283,9 +3319,139 @@ opencode acp --pure
 - 这台机器 PowerShell 的执行策略是 Restricted：npm 装的 `.ps1` 垫片（`npm.ps1`、`claude.ps1`）跑不了。工作区的 `Shell` 用 `-Command`，不受影响；模型在 `Shell` 里跑 `npm …` 时会碰到，要改用 `npm.cmd`。
 - 这台机器上装的 agent 版本（Claude Code 2.1.316、Codex 0.173、OpenCode 1.1.53）都不在能被镜像的版本里，所以它当有 agent 的一侧没有测。
 
+**`auto` 模式验证到哪了**（§ 29.14）：对接层的真实 agent 测试在 macOS、Claude Code 2.1.333、haiku 上跑过：按审查拉起之后 `system/init.permissionMode` 是 `auto`，启动参数里没有放行 `Shell` 的规则，一条 `echo` 命令带着「审过」到了工作区，没有权限请求。审查器拦下调用、连续被拦之后退回询问，是手工实测的（§ 29.4），自动测试里用录下来的帧。没有做的：A 是 Windows 或 Linux；审查器不可用时 CLI 的行为；子 agent 发起的调用；Codex 的 `auto_review`。
+
+**两台 Mac 之间的 `auto` 模式**（2026-12-12，`7a78496a`）：有 agent 的节点和 hub 在一台 macOS（arm64）上，用已登录的 Claude Code 2.1.333（haiku）；项目节点在另一台 macOS（arm64）上，没有装 Claude Code，本机的 agent 都关掉。两个节点各有自己的数据目录，项目节点经一条 SSH 隧道连 hub；全部经 `anycon` 的命令行操作。
+
+| 做了什么 | 结果 |
+|---|---|
+| 连接建好、开放 `claude-code` 之后看项目节点的 `anycon agents` | 镜像 agent 的模式是 `default`、`accept_edits`、`bypass`，没有 `auto` |
+| 项目节点本机 `anycon mirror trust mac-agents` | `mirror links` 多一行信任；模式里出现 `auto`；审计 `mirror.trust`（`on: true`） |
+| `anycon new --agent claude-code@mac-agents --mode auto`：跑测试、改一行、再跑、提交 | 没有权限请求；文件和提交都在项目节点上；审计里命令是 `allowed_by: reviewer`，`Edit` 是 `allowed_by: mode`；有 agent 的节点上只有一条 `mirror.spawn` |
+| 会话空闲时 `anycon mirror trust mac-agents --off`，再发一条消息 | 模式列表里 `auto` 消失；这条消息没有发出去，会话里是 `invalid_settings` 的错误；重新打开信任之后同一个会话照常 |
+| 带 `no_push` 的 `auto` 会话里让它 `git push` | 命令在项目节点上被拒（审计 `mirror.tool_blocked`，`rule: no_push`），远端没有新分支；agent 如实报告没有推上去 |
+
+这次跑出来的：
+
+- 信任被关掉之后，`auto` 会话得到的错误只有「invalid settings」，命令行和流程的暂停说明（`error at build (#3) [invalid_settings]`）都没有说是哪一项、该怎么办。已改：命令行跟着的会话、`anycon flow status` 和 Web 的流程运行卡片，在 agent 是镜像 agent、模式是 `auto`、而这个 agent 现在没有 `auto` 时写明是信任被关掉了或者对方不再提供审查器，并说明怎么打开信任（[cli.md § 3.5、§ 3.11](cli.md#35-会话)，[web.md § 17](web.md#17-流程)）。
+- 没有做的：审查器在两台机器之间拦下命令（命令不到项目节点），以及连续被拦之后项目节点上出现权限请求。
+
 **还要做的**：
 
 1. Claude Code 和 Codex 在 Linux 上、三种 agent 在 Windows 上当有 agent 的一侧（Windows 上要先把 agent 升到能被镜像的版本）。主要的用法是 agent 在一台机器上（比如 Mac），项目和工具链在另一台没装 agent 的机器上，所以这一项排在后面。
+
+### 29.14 `auto` 模式
+
+> **已实现。** [ADR-83](../decisions.md#adr-83-镜像的-auto-模式项目节点按连接信任源节点上-agent-自己的审查器) 的规格：协议、B 上的信任开关和模式、A 上的 daemon 和 Claude Code 的对接层、CLI 和 Web。依据的事实见 § 29.4「`auto` 模式下的实测」，验证到哪了见 § 29.13。
+
+B 上的镜像会话多一个权限模式 `auto`：命令由 A 上 agent 自己的审查器放行，B 不逐条问人。它只在 B 的主人对这条连接打开了信任、A 上这个 agent 声明了审查器时才有。
+
+**协议**（`crates/protocol`，字段缺省都是 `false`，旧版本的一方不带就按 `false`）：
+
+| 类型 | 新增 | 含义 |
+|---|---|---|
+| `MirrorAgent` | `reviewer: bool` | A 上这个 agent 被镜像时有能用的审查器 |
+| `MirrorSettings` | `review: bool` | B 要这个运行用审查器（会话的模式是 `auto`） |
+| `MirrorToolSpec` | `review: bool` | 这个工具的调用在审查的运行里要先过审查器。现在只有 `Shell` 是 `true` |
+| `MirrorCall` | `reviewed: bool` | A 报的：这次调用被审查器放行过 |
+| `MirrorLink` | `trust_reviewer: bool` | B 的主人是否信任这条连接上的审查器 |
+
+新方法 `mirror.link_set { node_id, trust_reviewer, confirm? }` → `MirrorLink`，见下。安全事件多两种：`mirror_target_trust_on`、`mirror_target_trust_off`。
+
+**B 上：连接的信任开关**
+
+- 存在 `mirror_links.trust_reviewer`（新迁移，缺省 0）。`mirror.unlink` 删掉这一行，所以重新建立的连接回到关。没有断开就重新配对、而对方的密钥指纹变了，开关同样回到关：信任给的是原来那个身份。`mirror.link_set` 在口令验过之后、动手之前发现这条连接的指纹已经换了，同样拒绝（`forbidden`，`data.reason = "confirm"`）：验的是对原来那个身份的确认。`mirror.links` 报的是内存里正在生效的值。
+- `mirror.link_set { node_id, trust_reviewer, confirm? }`：
+  - 只由人调用：`twin` 设备、`mirror` 设备和自报 `mcp` 的连接 → `forbidden`（同 § 29.2「谁能做」）。
+  - 没有这条连接 → `not_found`。
+  - 打开（`false` → `true`）要主人确认：经 hub 或本地直连调用要带节点口令 `confirm`，做法、退避和审计同 `mirror.link`（§ 29.2）；本机 socket 上不用。没在机器上设过口令时只能在 B 的本机 CLI 上打开。
+  - 关掉不用确认，先在内存里生效再落库：库写不进去时返回错误，但工具门已经不再信任。值没有变化是空操作：不审计、不发事件。「没有变化」对关掉来说，是内存里和库里都已经是关：上一次关掉时库没写进去的，再关一次要把库补上，否则重启之后信任又回来了。
+  - 写入之后发 `mirror.changed`，给 B 的已配对设备发安全事件（`mirror_target_trust_on` / `mirror_target_trust_off`），审计 `mirror.trust`（`detail` 是 `{ node, on }`）。
+- `mirror.links` 的每一项带 `trust_reviewer`。
+- **`[mirror] target` 关着**时 `mirror.link_set` 打开 → `forbidden`（`target_off`），关掉照常可用。
+
+**B 上：模式**
+
+- `agent.list` 里一个镜像 agent 的模式，在下面三样都成立时多一个 `auto`，排在 `accept_edits` 之后、`bypass` 之前：这条连接的 `trust_reviewer` 为真；A 的 `mirror.status` 里它的 `reviewer` 为真；`[mirror] target` 开着。任何一样变了，列表跟着变，发 `agent.changed`。读不到 A 的状态时（A 离线或者没应答，不包括 A 明确拒绝），已经列出的 `auto` 留着，免得短暂掉线就让 `auto` 的会话校验不过；这期间工具门那边 A 不在线算没有审查器，`auto` 的会话发消息得到的是照常的离线提示（§ 29.8），不是 `invalid_settings`。
+- `ModeInfo`：`id = "auto"`，`risk = normal`，`unattended = true`。说明是「agent 所在节点上的审查器放行常规命令；工作目录里的文件直接改」。Web 用自己的文案（[web.md § 16.3](web.md#163-选-agent-的地方)）。
+- 校验同别的模式：`session.create` / `session.set_settings` 选了一个不在列表里的 `auto` → `invalid_settings`（`field = "mode"`）。每次拉起和续接时按当前的列表重新判断（同 § 3 `permissions.allow_dangerous_modes` 对危险模式的做法）：已经在 `auto` 的会话，开关被关掉之后下一次拉起被拒：会话里是一条可恢复的 `error`，`code = invalid_settings`（会话的 `error` 事件不带是哪个字段），换了模式之后下一轮照常。
+- **放行表**多一行：
+
+| 模式 | 读、搜索、看改动 | 写、改 | 要审的工具（命令） |
+|---|---|---|---|
+| `auto` | 执行 | 执行 | `reviewed` 为真：执行；否则问 |
+
+- **判断在调用到达时做**，在 § 29.7 检查顺序的第 5 步：会话的模式是 `auto`、这条连接此刻 `trust_reviewer` 为真、这个 agent 此刻 `reviewer` 为真（A 不在线算没有）、B 自己记着这个运行是按审查拉起的（换到 `auto` 之后进程还没重启的不算）、调用的 `reviewed` 为真，五样都成立才直接执行。少一样就问人，和 `accept_edits` 下的命令一样。所以开关在一轮当中被关掉，之后到的命令都问。已经判了直接执行、还排在前一个会改东西的调用后面的命令，轮到它开始执行时再看一次前三样，不成立就不执行，回错误。
+- `reviewed` 只对工具表里 `review` 为真的工具有意义，别的工具上忽略。
+- 问人时的卡片、`allow_session`、批准之后的复核、拒绝的结果都同 § 29.7。
+- **审计**：`mirror.tool` 的放行来源多一种 `reviewer`。
+- B 给 A 的：`settings.review` 是「会话的模式是 `auto`」；工具表里 `Shell` 的 `review` 总是 `true`，和模式无关。会话的模式本身仍然不传给 A。
+- **切换模式**：模式一改，B 的工具门立即按新模式判断，不等 A 的应答；A 没应答、答「忙」或者拒绝，也一样。从别的模式换到 `auto`、从 `auto` 换到别的，`settings.review` 变了，A 答要重启进程（§ 29.3 `mirror.set_settings`），B 在下一轮之前用同一个 `run_id` 重新 `mirror.spawn`。在这之前到的调用按新模式在 B 上判断：换到 `auto` 之后、进程重启之前的调用没有 `reviewed`，所以问。
+
+**A 上**
+
+- `mirror.status` 的 `reviewer` 由 adapter 声明（§ 29.4 的能力位之外的又一位）。条件见 ADR-83 第 3 条。Claude Code：CLI 2.1.333 起。
+- `mirror.spawn` / `mirror.set_settings` 的 `review` 为真而这个 agent 没有声明审查器 → `invalid`（`data.reason = "no_reviewer"`）。B 据此重读状态（§ 29.5）。
+- A 给这条连接的范围（§ 29.3）不变：没有单独控制审查器的项。
+- **每次 `mirror.call` 的 `reviewed`**：这个运行是按 `review` 拉起的，adapter 确认进程确实在审查模式下，这次调用的工具在工具表里 `review` 为真，而且 agent 没有为这次调用向 adapter 询问过。四样都成立才是 `true`。
+- **被审查器拦下**：调用不到 B。adapter 发一条提示，`code = auto_review`，`level = warning`（§ 8.3 已有的那一种），`message` 是工具名加审查器给的理由。它经 `mirror.event` 到 B，进会话历史。B 把它当外来的文字处理。
+- **Claude Code 的对接**（`review` 为真时，和 § 29.4 的拉起参数不同的地方）：
+  - `--permission-mode=auto`。
+  - `--allowedTools` 不再是整个 server，改成工具表里 `review` 为假的工具逐个列出（`mcp__anycon_workspace__<名字>`）。实测：整个 server 的放行规则排在审查器前面，带着它审查器就不起作用。
+  - `--settings` 里多一项 `autoMode.environment`：内置的缺省值加一段固定的说明，写明这组工具操作的是用户自己在另一台机器上的项目、那个目录就是这次会话的项目，本机的工作目录是空的。这段说明的效果没有单独测过，实现时要测：带和不带时，对项目目录里的删除、对项目仓库的推送各怎么判。
+  - 起来之后看 `system/init.permissionMode`：不是 `auto`（账号、模型不支持，或者被服务端关掉，CLI 退回了手动模式）时，这个运行的所有调用 `reviewed` 都是 `false`。之后 CLI 报的模式（`system/status`）变成别的，同样撤回确认。
+  - CLI 为工作区工具发来 `can_use_tool`（连续被拦三次之后的退回询问，或者进程在手动模式）：照旧答允许，记下它的 `tool_use_id`；带着同一个 id 来的那次 MCP 调用（`_meta["claudecode/toolUseId"]`）`reviewed` 为 `false`。MCP 调用不带这个 id 时也是 `false`。
+  - `system { subtype: permission_denied, decision_reason_type: "classifier" }` 转成上面那条提示。
+  - `review` 为假的运行，拉起参数和现在完全一样。
+- `review` 变了，`mirror.set_settings` 答要重启进程，不动正在跑的进程。这个应答排在「忙」之前：它不碰 A 上的任何东西，运行正有一轮在跑、在取消时也照样答。
+- `mirror.spawn` 的工具表里，名字以字母开头，只能是字母、数字、`_` 和 `-`，不含连着的两个下划线（agent 的规则里 server 名和工具名就是用它隔开的），1–64 个字符，不能重复；不合 → `invalid`（`data.field = "tools.name"`）。名字会被拼进 agent 的放行规则：带逗号或通配符的名字能让一条规则盖住别的工具；同一个名字一份要审、一份不要审时，对接层和 daemon 会各认一份。对接层自己再查一遍，不合就不拉起：它不该指望调用它的一方已经查过。
+- agent 为一次调用询问过，这个调用的 id 在这个运行里一直记着：同一个 id 再来一次（撤回之后重发、重试）仍然是没审过。
+- 一次调用的 `reviewed` 在它第一次生成时定下来，重连之后重发的那一份（§ 29.8）带的是同一个值。
+- **审计**：`mirror.spawn` 的 `detail` 多一项 `review`（布尔）。
+
+**客户端**
+
+- **CLI**：`anycon mirror trust <node> [--off]`，在 B 的本机上跑，不用口令。CLI 不问口令（`anycon mirror link` 也只能在本机跑）：从别的设备对着 B 打开时请求不带 `confirm`，被拒之后提示到 B 的终端里跑这条命令；经 hub 带口令打开走 Web。关掉从哪里都行。`anycon mirror links` 在信任开着的连接下面多一行。`anycon new --agent <agent>@<节点> --mode auto` 由 daemon 校验。写操作在 anycon 拉起的 agent 里拒绝执行。
+- **Web**：B 的节点设置「镜像」里，每条连接一个开关「信任 <节点名> 上的审查器」（带上名字：页面上「这台节点」指的是项目节点），旁边写明后果：打开之后，这个节点上的 agent 在 `auto` 模式的会话里可以不经你批准执行命令。打开走主人确认的对话框。选 agent 的地方（§ 16.3）镜像 agent 有 `auto` 时照常列出，名字和说明用 Web 自己的文案。安全事件两种各有文案。en / zh。
+- **SDK**：类型由 `just gen` 生成。
+
+**测试**
+
+- 放行表的每一格，`auto` 那一行分 `reviewed` 真假、开关开关、`reviewer` 真假各测。
+- `mirror.link_set`：谁能调、主人确认、空操作、`target_off`；它对 `twin` 设备和 `mirror` 设备被拒绝（§ 29.3、§ 27.3 的名单测试）。
+- 开关在一轮当中被关掉，之后的命令问人。
+- 旧版本的 A（不带 `reviewed`）在 `auto` 模式下每条命令都问。
+- 对接层：用录下来的真实帧做单元测试：启动时的模式是不是 `auto`、审查器拦下一次调用、连续被拦之后的询问。分别对应「确认在审查模式下」「发提示」「这次调用标 `reviewed = false`」。
+- 对接层的真实 agent 测试（`ANYCON_REAL_AGENT_TESTS=1`）：按审查拉起之后 `system/init.permissionMode` 是 `auto`，要审的调用带着 `reviewed = true` 到工作区；不审的运行拉起参数和现在一样。审查器拦下调用是 CLI 自己的行为，记在 § 29.4 的实测里：要让它稳定地拦，得给审查器加规则，对接层不为测试留这个入口。
+
+**实现顺序**（都已写）
+
+1. 协议，B 上的存储、`mirror.link_set`、模式和工具门，`agent.list`。源用进程内的假实现测。
+2. A 上：daemon 透传 `review` 和 `reviewed`，Claude Code 的对接层，真实 agent 的测试。
+3. CLI、Web。SDK 没有镜像的封装，类型由生成得到。
+4. 威胁模型的文档（ADR-83「代价」列的那几处）和 CHANGELOG。
+
+### 29.15 镜像 agent 的「不 push、不开 PR」
+
+> **已实现。** ADR-83 第 9 条。
+
+- 镜像 agent 在 `agent.list` 里声明布尔选项 `no_push`（§ 22.5），缺省关。清单派发缺省打开它的规则不变（§ 22.2）。它只在 B 上起作用，不传给 A。
+- 打开时，B 的工具门在放行判断之前先看 `Shell` 的命令（§ 29.7 检查顺序的第 4 步之后、第 5 步之前）。命中就回一个错误结果，写明这个会话关掉了推送和 PR 操作；不问人，不执行，任何模式下都一样，`bypass` 也一样。
+- **匹配**，按命令模式，不解析 shell 的语法：
+  - 先把行尾的续行去掉（反斜杠或反引号后面紧跟换行，换成一个空格）。
+  - **切段切两遍，任何一遍里有一段命中就算命中**。第一遍按 `;`、`&&`、`||`、`|`、`&` 和换行（`\n`、`\r`）切。第二遍在这些之外再按 `(`、`)`、`{`、`}` 和反引号切，为的是子 shell、命令替换、函数体和 PowerShell 的脚本块（`x=$(git push)`、`try { git push } catch {}`、`f() { git push; }`）；只切第二遍的话，`git -C "$(pwd)" push` 这样的写法会被切散，所以两遍都做。
+  - 每一段按空白切成词。第一遍里，段开头的 `(`、`{`、`!` 和结尾的 `)`、`}` 去掉。
+  - **一个词是不是命令名**：去掉两头的引号，取路径的最后一段（`/` 和 `\` 都算分隔），不分大小写，是 `git`、`git.exe`、`gh` 或 `gh.exe`。
+  - **包装词**（不分大小写）：`sudo`、`doas`、`command`、`exec`、`eval`、`env`、`nohup`、`time`、`timeout`、`nice`、`setsid`、`xargs`、`caffeinate`、`noglob`、`wsl`、`cmd`、`cmd.exe`；shell 的关键字 `if`、`then`、`elif`、`else`、`do`、`while`、`until`、`for`、`case`、`function`、`try`、`finally`、`foreach`；PowerShell 的 `ForEach-Object`、`Measure-Command`、`Start-Process`。开头的 `名字=值`（环境变量）也算。
+  - 一段以包装词开头时，它后面头两个是命令名的词各试一次（包装词自己的选项和参数形状太多，不逐个认；试两个是因为第一个可能是某个选项的值，比如 `sudo -u git git push`）。不以包装词开头时，命令名只能是第一个词；这个词以引号开头而没有以引号结尾时，命令名是带空格的路径，一直算到以那个引号结尾的词为止，最多 16 个词（`"C:/Program Files/Git/cmd/git.exe" push`、`"/c/Program Files/Git/cmd/git" push`）。
+  - 命令名是 `git`：跳过它后面的全局选项之后，第一个词是 `push`，或者是 `subtree` 而它后面（同样跳过选项之后）是 `push`，命中。`-C`、`-c`、`--git-dir`、`--work-tree`、`--namespace`、`--config-env`、`--attr-source` 后面的一个词是它的值，一起跳过；这个值以引号开头而没有以引号结尾时，一直跳到以那个引号结尾的词（`git -C 'my repo' push`）。写成 `--git-dir=…` 的和别的以 `-` 开头的词各跳过一个。跳过的词数有上限（64 个），超了算没命中。
+  - 命令名是 `gh`：跳过以 `-` 开头的词（`-R`、`--repo` 后面的一个词是它的值，一起跳过）之后是 `pr`，再同样跳过之后是 `create`、`new` 或 `merge`，命中。
+  - 没加引号的 Windows 路径（`C:\Program Files\Git\cmd\git.exe push`）：以盘符开头（后面是 `\` 或 `/`）、自己又不是命令名的词，和它后面 8 个词以内第一个带 `\` 或 `/`、又是命令名的词算作同一个命令名。
+- **多挡的**（接受）：引号不解析，所以引号里的文字被分隔符或括号切出来之后长得像一条推送命令时也会命中，比如 `echo "(git push)"`、提交信息里的 `; git push;`、heredoc 正文里单独一行的 `git push`；`sudo echo git push`；`git push --dry-run`。
+- **挡不住的**：把命令当成带引号的字符串交给另一层 shell（`sh -c "git push"`、`bash -lc …`、`pwsh -Command "…"`、`cmd /c "…"`、`iex "…"`）、here-string、给命令名加转义的写法、变量或命令替换拼出来的命令名（`$GIT push`）、重定向写在命令名前面、脚本里调用、在别处定义的别名和函数、`gh api`、`gh repo create --push`、`gh release create`、`gh repo sync`、别的工具。这是护栏，不是边界（§ 22.5）。
+- 改这个选项立即生效，不用重启 A 上的进程。
+- **审计**：命中记 `mirror.tool_blocked`（工具名、会话 id、`rule = "no_push"`），不含命令。会话历史里这次调用照常有 `tool_call` 和出错的 `tool_result`。
+- 测试：每一种命中的写法和几种不该命中的（`git status`、`git log --grep push`、`echo git push`、文件名里带 `push`）；三个模式加 `auto` 下都拒绝；选项关着时不拦。
 
 ## 30. 流程
 
@@ -3503,7 +3669,7 @@ FlowExec {
 
 **角色的解析**，每个角色得到一组确定的 `agent` / `model` / `thinking` / `mode` / `no_push`，存进运行，之后不再变：
 
-- **`agent`**：请求里给的，没有就用流程里写的，再没有就取节点上 ready 的 agent 按 id 排序的第一个（同 § 26.2）。带 `differ_from` 而没指定 agent 的角色，取第一个和那个角色不同的 ready agent，没有就用同一个；被指向的角色先解析。不认识、不可用 → `agent_unavailable`（`data.field = "roles.<name>.agent"`）。镜像 agent（`AgentInfo.host` 有值，§ 29）不能担任角色：缺省的选择跳过它们，请求里指定了 → `invalid`（`data.reason = "mirrored"`）。它的进程在别的节点上，收尾要的「先收掉进程、确认它退出了再提交」（§ 30.8）在这里确认不了。
+- **`agent`**：请求里给的，没有就用流程里写的，再没有就取节点上 ready 的 agent 按 id 排序的第一个（同 § 26.2）。带 `differ_from` 而没指定 agent 的角色，取第一个和那个角色不同的 ready agent，没有就用同一个；被指向的角色先解析。有镜像 agent 时的先后（本机优先）见 § 30.16。不认识、不可用 → `agent_unavailable`（`data.field = "roles.<name>.agent"`）。镜像 agent（`AgentInfo.host` 有值，§ 29）可以担任角色，规则和它不在时怎么办见 § 30.16。
 - **`model`、`thinking`**：请求里给的，没有就用流程里写的；但请求换了 agent（给的 `agent` 和流程里写的不同，或者流程里这个角色没写 `agent` 而请求给了）时，流程里为原来那个 agent 写的 `model`、`thinking`、`mode` 都不用，只看请求里的，没有就按这个 agent 的缺省。校验同 `session.create`（§ 6.1），不合 → `invalid_settings`。
 - **`mode`**：缺省取这个 agent 第一个带 `unattended`、风险不是 `dangerous` 的模式，没有就用 agent 的缺省模式（§ 26.2）。危险模式 → `invalid`（`data.reason = "dangerous"`），不看 `permissions.allow_dangerous_modes`：运行不能用危险模式。
 - **`no_push`**：只看开始运行的请求，不看流程定义里写的（定义里的值只是给客户端预填的提示）：关掉它、或者确认一个 agent 没有这道护栏，都是每次开始时人的确认，不该随一份保存好的定义带过去。agent 声明了这个选项（§ 22.5）时，请求没给就是 `true`。没声明时请求必须明确给 `false`，没给或给了 `true` → `unsupported`（`data.field = "roles.<name>.no_push"`，`data.reason = "no_push"`）。这和 `todo.dispatch` 对没有这个选项的 agent 的要求相同（§ 22.2）。
@@ -3675,7 +3841,7 @@ End your final message with one fenced block in exactly this form, with the valu
 **人接手**：人在当前这条执行的会话里发了消息，或者取消了它的 turn（任何已配对设备或本机；运行自己发的不算）：
 
 - 运行是 `running`：暂停（`taken_over`），这条执行仍是 `running`。
-- 运行因为限额暂停着、带着 `resume_at_ms`：原因换成 `taken_over`，定时取消。不然到点之后 daemon 会往人正在用的会话里发续做的消息。
+- 运行因为限额暂停着、带着 `resume_at_ms`：原因换成 `taken_over`，定时取消。不然到点之后 daemon 会往人正在用的会话里发续做的消息。因为 agent 不可用暂停着、带着 `resume_at_ms` 的（§ 30.16）同样处理。
 - 运行因为别的原因暂停着：原因不换。
 
 人恢复运行时（不论当时记着的是哪个原因），先看这条执行的会话：收尾结论是取消（最近结束的一轮被取消，或一直没有哪一轮结束也没有消息在途），这次执行记为失败（`error.code = "taken_over"`），之后照「失败和重来」把这一步从头再做，这次失败不算次数。其余情况按收尾表处理。也就是说，人和这个会话接着聊、让它正常做完了，运行就用它的结果；人把它停掉了，运行就把这一步重做，停掉之前的改动存在引用里。
@@ -3706,7 +3872,7 @@ End your final message with one fenced block in exactly this form, with the valu
 | `daily_dispatches` | 100 | 每个本地日所有运行合计最多派发几次，1–1000；和 Twin 的 `daily_dispatches` 分开算 |
 | `max_sessions` | 2 | 所有运行合计同时最多几个会话在跑，不能超过 `sessions.max_concurrent − 1` |
 
-**暂停**。运行暂停时记下原因（`pause.reason`）、相关的步骤和执行（`pause.node`、`pause.seq`）。已经暂停的运行又遇到别的原因时，记着的原因不换：先到的那个本来就要人处理。有两个例外：人接手会换掉带着 `resume_at_ms` 的限额暂停（§ 30.8）；进程退出没确认（下面）会换掉别的暂停，或者在 `user`、`taken_over` 上只补一条 `detail`。暂停期间能做什么见 § 30.7。
+**暂停**。运行暂停时记下原因（`pause.reason`）、相关的步骤和执行（`pause.node`、`pause.seq`）。已经暂停的运行又遇到别的原因时，记着的原因不换：先到的那个本来就要人处理。有两个例外：人接手会换掉带着 `resume_at_ms` 的限额暂停和 `agent_unavailable` 暂停（§ 30.8、§ 30.16）；进程退出没确认（下面）会换掉别的暂停，或者在 `user`、`taken_over` 上只补一条 `detail`。暂停期间能做什么见 § 30.7。
 
 **进程退出没确认**：提交之前要先收掉 agent 进程（§ 30.8「收尾时收掉进程」）。等了 `SHUTDOWN_TIMEOUT`（8 秒；摘掉的进程前面还有一个没关完的旧进程时是两段，最坏 16 秒）还没确认它退出时，那个进程可能还在往 worktree 里写：daemon 不提交，运行暂停（`stuck`，`pause.detail = "agent_exit_unconfirmed"`），执行仍是 `running`。执行失败（`failed`）之前收进程遇到这种情况也一样：不记失败，暂停，等人。这一种暂停在运行已经暂停着时：原因是 `user` 或 `taken_over` 的不换原因，只把 `pause.detail` 记成 `agent_exit_unconfirmed`（没有「经过」事件，也不推送，同通知的规则）；别的原因换成 `stuck`（同「人接手」换掉限额暂停）。不然那个进程的结论没有地方记，之后一次收尾就会提交。收尾看 `pause.detail`，不看原因，所以重启之后也一样。暂停期间收尾什么都不做（§ 30.7），重启之后也一样；人确认旧进程已退出之后恢复，daemon 清掉这次收尾所等的旧关闭记录，收尾才继续。恢复时只确认那次关闭，其间启动的新进程仍要正常收掉。
 
@@ -3731,6 +3897,7 @@ End your final message with one fenced block in exactly this form, with the valu
 | `usage_limit` | 限额类的错误 | 在同一个会话里发续做的消息；有 `resume_at_ms` 时到点自动恢复 |
 | `git_state` | 不能提交、不能存成引用，或者 worktree 不在运行的分支上（§ 30.8） | 重新做那一步 |
 | `worktree` | 运行的 worktree 建不出来或者复核不过 | 目录不存在就重建；路径被换掉的，再复核一次，不过就再次暂停 |
+| `agent_unavailable` | 这一步的角色是镜像 agent，它所在的节点不在、或者拒绝了（§ 30.16）；`pause.detail` 是 `not_ready`、`offline` 或 `refused` | 不要求参数。把这一步的任务在同一个会话里再发一遍；agent 回来了、或者到了 `resume_at_ms`，daemon 自己也会这样恢复 |
 
 允许的轮数是 `max`（daemon 另有一个 1000 轮的硬上限，只限定义里的 `max`，不限人再给的轮次：那些受派发次数的上限约束）加上人再给的轮次。
 
@@ -3768,7 +3935,7 @@ End your final message with one fenced block in exactly this form, with the valu
 **通知**（§ 14）：
 
 - 运行没结束时，运行里的会话不发 `turn_finished`、`session_idle` 和 `error`：每一步都发会淹没别的通知。`permission_requested` 照常发；人明确标的 `follow_up` 也照常提醒。运行结束之后，这些会话和普通会话一样发通知；但运行没结束时开始的 idle 不会补发 `session_idle`（否则每一步的会话在运行结束时一起提醒），只有运行结束之后才开始的 idle（人往会话里发了消息之后）照常提醒。
-- 运行进入 `waiting`，或者暂停并且要人处理，发新类别 `flow_waiting`。「记不记」和「推不推」是两条规则，都按原因定：记进「经过」的是 `gate` 和除 `user`、带着 `resume_at_ms` 的 `usage_limit` 以外的暂停原因；推送是同一集合去掉 `taken_over`——是人造成的暂停，接手的人就在现场，记下来但不打扰他。所以 § 30.8 里带着 `resume_at_ms` 的限额暂停被换成 `taken_over` 时，也是记而不推。每次进入等人的状态推一次，不受 § 14 的 60 秒去重限制（每次新的等待都跟在人的动作之后，吞掉第二次会藏住运行又停下来了）。**至多一次**：状态写是有条件的，只有写成功的一方在同一个事务里写「经过」、提交之后再宣布，所以不会重复；但提交和宣布之间崩溃、或者还没连上 hub 时，这一次推送就丢了，没有谁补发（在线的客户端从 `flow.run_changed` 取）。设备上同一项的通知由 Web 按 `todo:<节点>:<项>` 合并。沿用 `notify` 的外壳，`session_id = "todo_<todo_id>"`（和 `twin_question` 同一个表示法，§ 26.5），`detail` 为空：流程名、步骤和原因都不进明文信封。
+- 运行进入 `waiting`，或者暂停并且要人处理，发新类别 `flow_waiting`。「记不记」和「推不推」是两条规则，都按原因定：记进「经过」的是 `gate` 和除 `user`、带着 `resume_at_ms` 的 `usage_limit`、带着 `resume_at_ms` 的 `agent_unavailable` 以外的暂停原因；推送是同一集合去掉 `taken_over`——是人造成的暂停，接手的人就在现场，记下来但不打扰他。所以 § 30.8 里带着 `resume_at_ms` 的限额暂停被换成 `taken_over` 时，也是记而不推。每次进入等人的状态推一次，不受 § 14 的 60 秒去重限制（每次新的等待都跟在人的动作之后，吞掉第二次会藏住运行又停下来了）。**至多一次**：状态写是有条件的，只有写成功的一方在同一个事务里写「经过」、提交之后再宣布，所以不会重复；但提交和宣布之间崩溃、或者还没连上 hub 时，这一次推送就丢了，没有谁补发（在线的客户端从 `flow.run_changed` 取）。设备上同一项的通知由 Web 按 `todo:<节点>:<项>` 合并。沿用 `notify` 的外壳，`session_id = "todo_<todo_id>"`（和 `twin_question` 同一个表示法，§ 26.5），`detail` 为空：流程名、步骤和原因都不进明文信封。
 - 运行 `done`：对最后一条 `agent` 执行的会话发一次 `turn_finished`，客户端照 § 22.3 的做法显示成「做完了，等你验收」。
 - hub 要认 `flow_waiting` 这个类别词（缺省推送开、邮件关，[hub.md § 6.3](hub.md#63-偏好)），实现时一起改。hub 只识别类别词，不解析任何内容。还没升级的 hub 解不了带这个类别的 `notify`，会把它丢掉：推送发不出去，在线的客户端不受影响。所以 hub 要先于 daemon 升级。
 
@@ -3864,3 +4031,110 @@ End your final message with one fenced block in exactly this form, with the valu
 - **一个 worktree 一次一个 turn** 是新的排队条件：运行结束之后同时往它的两个会话发消息，后一个要等前一个结束。
 - **推送依赖 hub 的版本**：hub 没升级时 `flow_waiting` 发不出推送（§ 30.11）。
 - **威胁模型**：daemon 会按人开始的流程自己发起一连串会话、把声明的上游输出放进下游提示，并在运行分支上提交。信任边界见 [architecture.md § 5.6](../architecture.md#56-威胁模型) 和 ADR-82「代价」。
+### 30.16 镜像 agent 担任角色
+
+> **已实现。** [ADR-84](../decisions.md#adr-84-流程的角色可以用镜像-agent) 的规格：镜像句柄的关停先后、流程引擎、CLI 和 Web。下面用 A 指有 agent 的节点，B 指运行流程的节点（§ 29）。验证到哪了见本节末尾。
+
+**角色的解析**（改 § 30.6）
+
+- 镜像 agent（`AgentInfo.host` 有值）可以担任角色。`invalid` / `mirrored` 这个拒绝去掉。
+- **没指定 agent 的角色怎么选**：
+  - 没有 `differ_from`：本机 ready 的 agent 按 id 排序的第一个；本机一个都没有，取镜像 agent 里 ready 的第一个。
+  - 有 `differ_from`：依次找，找到就用：本机的、底下不是同一种 agent 的；镜像的、底下不是同一种的；和被指向的角色 id 不同的（本机的优先）；同一个。「底下是哪种 agent」对本机 agent 是它的 id，对镜像 agent 是 `@` 前面那一段。
+- **`mode`** 规则不变：缺省取第一个带 `unattended`、不是危险模式的模式，没有就用 agent 的缺省模式。镜像 agent 上前者只有 `auto`（§ 29.14），它只在连接打开了信任、A 上的 agent 带审查器时才在列表里。
+- **`no_push`** 规则不变：镜像 agent 声明了这个选项（§ 29.15），请求没给就是 `true`。
+- 解析好的角色存进运行，之后不变。运行当中信任被关掉、`auto` 从列表里消失：这个角色的下一步开不起来（会话的 `error`，`code = invalid_settings`），按「失败和重来」处理，次数用完运行暂停（`error`，`pause.detail = "invalid_settings"`）。人重新打开信任再恢复，或者取消。
+
+**收尾时收掉进程**（改 § 30.8、§ 29.8）
+
+- 对镜像 agent，「确认进程退出了」的意思是 B 上这个会话的工具门已经关上并排空：排队的调用撤掉，正在跑的命令的整个进程组被强制终止（信号已经发出，不等系统回收进程），已经开始的写做完（§ 29.6「并发和取消」）。这之后 A 上的进程就算还在，也改不了 worktree。一个例外和本机 agent 一样：之前某条命令在 B 上起的、自己脱离了进程组的后代进程（`setsid … &`），终止命令时杀不到它，它之后还可能写。
+- 镜像句柄的关停因此分两段：先排空工具门、应答，再通知 A（`mirror.shutdown`）。排空期间被撤掉或者做完的调用，结果不再发给 A（反正马上要让它关掉）。通知最多等 3 秒，等不到、A 不在线，都不影响「已经关完」。排空工具门本身超过了 `SHUTDOWN_TIMEOUT`（一条命令终止不了、文件系统卡住），照旧算没确认，运行暂停（`stuck`，`agent_exit_unconfirmed`）。
+- **补发关停**：通知没被 A 确认的运行（A 不在线、3 秒里没有应答），B 记着它的 `run_id`，下一次读这条连接的 `mirror.status` 时补发。A 应答了、说没有这个运行或者它不在跑、说这个运行不是这台设备的，都算确认。这个会话又被用起来、而且 A 接受了那次拉起之后，也不再发：A 拉起一个还活着的 `run_id` 时会先关掉旧进程。每条连接最多记 256 个，满了丢最早的。A 那边，连接断开超过 10 分钟的空闲运行本来就会自己收掉（§ 29.3）。
+
+**agent 不可用**（改 § 30.7、§ 30.8、§ 30.10）
+
+当前这一步的角色是镜像 agent，出了下面这些情况时，不算这一步失败：
+
+| 情况 | 会话那边的样子 | `pause.detail` |
+|---|---|---|
+| 要开始这一步，这个 agent 不是 ready（A 离线、连接被拒、`[mirror] target` 关着……） | 还没有会话 | `not_ready` |
+| 一轮当中 A 掉线超过了等待时间，或者发消息时 A 不在 | 会话 `interrupted`，这一轮带着提示 `agent_disconnected` 或 `agent_unavailable` 结束 | `offline` |
+| A 拒绝拉起或者拒绝这条消息（范围、名额、每日轮数、暂停、限速、agent 没准备好、没有审查器） | 会话的 `error`，`code = agent_request_rejected` | `refused` |
+| 往已有的会话里发补要输出、续做的消息时，这个 agent 不是 ready | 发送被拒，`agent_unavailable` | `not_ready` |
+
+- **怎么认**：会话是 `interrupted` 时，依次看：
+  - 最后结束的一轮是 `completed`：这一步其实做完了，A 是在它空闲时掉的线（镜像会话空闲时掉线也会变成 `interrupted`，本机会话不会）。照常收尾：输出已经在 B 的库里，A 的进程也已经不在了。
+  - 最后结束的那一轮里、或者它结束之后，有 `agent_disconnected` / `agent_unavailable` 这两种提示：是 A 不在（`offline`）。空闲时掉线的提示不挂在任何一轮上，所以两种位置都要看。
+  - 都没有：是 daemon 自己重启打断的，照旧按 `interrupted` 失败处理。
+- **处理**：运行暂停，`pause.reason = agent_unavailable`（新的取值），`pause.node` / `pause.seq` 指这一步。已经有执行的，它保持 `running`：不重置 worktree，不开新会话，不占 `retries`，不计派发，不算循环的一轮。还没有执行的（`not_ready`），不建执行。不收进程：会话已经没有进程了。
+- **自己恢复**：
+  - `not_ready`、`offline`：不设恢复时间。这个 agent 重新变成 ready 时，daemon 恢复运行（agent 列表变了就看一遍等着它的运行）。
+  - `refused`：`pause.resume_at_ms` 按限额那套间隔（§ 30.8「限额」），取这条执行的计数：计到 1 是 5 分钟后，2 是 15 分钟，3 是 60 分钟，再往后不设时间、等人。这个 agent 的状态变了（A 改了范围、解除了暂停）也立刻恢复一次。
+  - **计数**是这条执行的 `limit_hits`，和限额共用：每次因为限额或者 agent 不可用暂停，以及每次不暂停直接恢复，都加一。所以之前掉过几次线的执行，头一回被拒绝时间隔可能已经排到后面。计数到了 10 就不再自己恢复，等人。
+  - 人可以随时 `flow.run_resume`，这个原因不要求带任何参数（§ 30.10 的表）。
+- **恢复时发什么**：这一步的任务再发一遍。消息是固定的两句加上这一步原来的整条消息（§ 30.8「消息」）：
+
+  ````
+  The connection to the agent was interrupted. If you have already started on the task below, continue from where you stopped; otherwise start it now.
+
+  <这一步的第一条消息，原样>
+  ````
+
+  原样指的是会话里存着的那条用户消息的内容，不重新组装：清单项的标题和正文可能已经被人改过。
+
+  它的 `message_id` 由运行 id、执行的 `seq` 和这是第几次恢复算出来，所以同一次恢复被重新发出不会发两遍。会话里还积压着上一次没发出去的消息时，两条一起到 agent 那里，任务出现两遍，不另外处理。补要输出的那一轮被打断的，恢复之后照常收尾：这条执行的「已经补要过」清掉，输出不合格可以再补要一次。这一次补要的消息用新的 `message_id`（多带一个「第几代」）：沿用原来那个的话，会话会把它当成重复的消息，什么都不发。
+- **还没有执行时**（`not_ready`）：恢复就是重新走启动前检查，agent 还不是 ready 就再次暂停。
+- **发现的时候 agent 已经回来了**（`offline` 而这个 agent 此刻是 ready）：不暂停，直接按恢复处理，计一次；已经计满 10 次时照常暂停，等人。否则没有谁会再来叫醒它。`not_ready` 没有执行可续，调度每一遍开头看一眼等着的运行，agent 回来了就恢复；daemon 重启之后也靠这一眼接上。
+- **恢复之后 agent 还是不在**（发消息被拒，`agent_unavailable`）：再次暂停，`not_ready`，计一次。
+- **开会话那一刻 agent 刚好变得不可用**：这时执行已经建了、派发已经计了，它保持 `running`、没有会话，运行暂停（`not_ready`）；恢复时照「还没有会话」处理，用原来那条消息的 id 开会话。「不计派发」对启动前检查拦下的情况成立，对这个窗口不成立。
+- **恢复的那条消息在会话里、却没有哪一轮是它开的**（daemon 关停时积压里的消息不保留）：当成一次新的恢复，用下一个 id 再发，计一次。
+- **人接手**（§ 30.8）会换掉带着 `resume_at_ms` 的这种暂停，同换掉带恢复时间的限额暂停：不然到点之后 daemon 会往人正在用的会话里发消息。agent 回来时的自动恢复同样跳过人接手着的会话。
+- **运行不在 `running` 时**（人暂停着、停在别的原因上）：照 § 30.7，什么都不发；等运行回到 `running` 再按上面处理。
+- **怎么算镜像 agent**：角色的 agent id 里带 `@`。本机 agent 的 id 不可能带它（§ 29.5），连接已经断开、agent 不在列表里时也照样认得出。
+- **通知和「经过」**（改 § 30.11）：没有恢复时间的（`not_ready`、`offline`，以及自己恢复的次数用完之后）记「经过」并推送一次；带着 `resume_at_ms` 的不记不推，同带恢复时间的限额暂停。
+- **卡住**的 2 小时检查不变：等审批的会话不在检查范围里，镜像角色等人批命令不会被算成卡住。
+
+**额度**
+
+- daemon 不按 A 的剩余额度拦 `flow.start`。它存着的 `mirror.status` 是上一次读的，`remaining_runs` / `remaining_turns` 变了也不触发重读（§ 29.5）。
+- A 的名额或者每日轮数不够时，表现为上面的 `refused`。
+- `flow.start` 的校验里，角色解析到镜像 agent 而这个 agent 此刻不是 ready → `agent_unavailable`，同本机 agent。
+
+**协议**
+
+- `FlowPauseReason` 多一个取值 `agent_unavailable`。不认识它的客户端按「看不懂的状态」显示（§ 30.5）。
+- 没有新方法。
+
+**客户端**
+
+- **Web**（实现时写进 [web.md § 17](web.md#17-流程)）：
+  - 开始运行的表单里，角色的 agent 列出镜像 agent，带「镜像」标记和节点名（同 § 16.3），不可用的置灰并写原因。
+  - 选了镜像 agent 的角色下面写明：这一步在 <节点名> 上的 agent 那里跑，内容会到那个节点。它用的模式不是 `auto` 时再写一句：这个角色改文件和跑命令每一次都要你批准；并给出去节点设置「镜像」打开信任的链接。
+  - 有角色用了镜像 agent 时，在「最多派发 N 次」旁边写上那条连接今天还剩的轮数（读 `mirror.links`），不够时提示可能会在半路停下等额度，不拦。
+  - 清单项详情和「待处理」里，`agent_unavailable` 的暂停按 `pause.detail` 说人话：在等 <节点名> 上线；<节点名> 拒绝了，几点自动再试；可以就地恢复。
+- **CLI**（实现时写进 [cli.md § 3.11](cli.md#311-anycon-flow)）：`anycon flow start --role <名字>=<agent>@<节点>[:<模型>]` 里的节点可以写 id、完全相等的名字或者唯一的 id 前缀，解析同 `anycon new --agent`。`anycon flow status` 显示新的暂停原因。
+- **SDK**：类型由生成得到。
+
+**测试**
+
+- 角色解析：本机优先；本机没有时选镜像的；`differ_from` 的四级顺序；镜像 agent 的 `auto` 和 `no_push` 缺省值。
+- 收尾：A 不应答 `mirror.shutdown` 时照样提交，运行不暂停；工具门里有一条终止不了的命令时暂停（`agent_exit_unconfirmed`）；没被确认的关停在下一次读状态时补发。
+- 四种 agent 不可用的情况各一个：执行保持 `running`、不计派发、worktree 没被重置；`not_ready` / `offline` 在 agent 回来后自己恢复；`refused` 按间隔自己恢复；恢复时发的是带任务的那条消息，同一次恢复不发两遍；第 10 次之后不再自己恢复。
+- daemon 重启打断的镜像会话（没有那两种提示）仍然按 `interrupted` 失败处理。
+- 信任在运行当中被关掉：下一步失败，运行暂停（`error` / `invalid_settings`）。
+- Twin 和周期项仍然不选镜像 agent。
+
+**验证到哪了**
+
+- 自动测试用进程内的假镜像源：四种 agent 不可用的情况、自动恢复和它的上限、恢复时重发的任务、重连后的再次补要、空闲时掉线、daemon 重启、信任被关掉；镜像句柄的关停先后和补发关停。
+- **两台 Mac 之间、真实的 Claude Code**（2026-12-12，`7a78496a`，环境同 § 29.13「两台 Mac 之间的 `auto` 模式」）：B 上跑 `builtin:plan-build-review`，B 上没有可用的本机 agent。
+
+  | 做了什么 | 结果 |
+  |---|---|
+  | `anycon flow run <todo>`，不指定角色 | 三个角色都解析成 `claude-code@<A>`，`mode = auto`，`no_push = true` |
+  | 三个角色指定 `claude-code@mac-agents:haiku`，两条计划，跑完 | 6 次派发，全程没有权限请求；B 的 worktree 里每个 build 一个检查点提交，测试通过，没有东西被推到远端；清单项进待验收。每一步收尾之后 A 上那一步的进程不在了，运行结束时 A 上没有留下进程 |
+  | review 那一步刚开始时停掉 A 的 daemon | 60 秒后运行暂停：`agent_unavailable`，`detail = offline`，执行保持 `running`，派发数不变；`flow status` 写的是在等 mac-agents 上的 agent |
+  | 重新启动 A 的 daemon | 6 秒内运行自己恢复：同一个会话、同一条执行，会话里先是被取消的那一轮和 `agent_disconnected` 的提示，然后是带那两句前缀的同一条任务，只发了一遍；这一步照常做完 |
+  | 停在计划的 gate 上时关掉信任，再批准 | 下一步开不起来（`invalid_settings`），运行暂停（`error`，`detail = invalid_settings`）；打开信任、`anycon flow resume` 之后用第二次尝试做完，运行结束 |
+
+- **没有做的**：A 拒绝（名额、每日轮数、暂停）时的 `refused` 和它的间隔；补发关停；A 的额度真的用完时的表现；A 或 B 是 Windows / Linux 时的流程运行。

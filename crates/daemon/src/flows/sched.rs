@@ -22,9 +22,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use anycon_protocol::{methods, FlowHold, FlowRun, FlowRunChanged, FlowRunStatus};
+use anycon_protocol::{methods, AgentInfo, AgentStatus, FlowHold, FlowPause, FlowRun, FlowRunChanged, FlowRunStatus};
 use tokio::sync::Notify;
 
+use super::collect::AwayKind;
 use super::exec::{self, Next, RunCache};
 use crate::daemon::Ctx;
 
@@ -71,6 +72,38 @@ const SLEEP_CAP_MS: u64 = 30_000;
 /// 因 `git_state` 暂停（等人处理），不会在损坏的索引上继续提交。
 pub const WAIT_IDLE_MAX: Duration = Duration::from_secs(90);
 
+/// 一个因为镜像 agent 不可用而暂停的运行在等什么（§ 30.16「自己恢复」）。调度器的 pass 看到这样的暂停时登记
+/// （[`Flows::set_agent_wait`]），agent 注册表宣布变化时据此决定要不要恢复；暂停结束、运行结束时撤掉。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentWait {
+    /// 这一步的角色用的 agent。
+    pub agent: String,
+    /// `pause.detail`。
+    pub kind: AwayKind,
+    /// 登记时运行的暂停：恢复时核对运行还停在这一次暂停上。
+    pub pause: FlowPause,
+    /// 开始等的时候这个 agent 的信息（`probed_at_ms` 清零，同注册表比较变化的做法）；`refused` 用它判断「状态变了」。
+    pub baseline: Option<AgentInfo>,
+}
+
+/// 去掉探测时间的 agent 信息：注册表只在别的字段变了才算变化。
+pub fn without_probe_time(info: &AgentInfo) -> AgentInfo {
+    let mut i = info.clone();
+    i.probed_at_ms = 0;
+    i
+}
+
+impl AgentWait {
+    /// 这个 agent 现在的样子（`None` = 不在列表里）够不够恢复。
+    /// `not_ready` / `offline` 等它重新变成 ready；`refused` 等它的信息有任何变化（A 改了范围、解除了暂停……）。纯函数。
+    pub fn is_due(&self, now: Option<&AgentInfo>) -> bool {
+        match self.kind {
+            AwayKind::Refused => now.map(without_probe_time) != self.baseline,
+            AwayKind::NotReady | AwayKind::Offline => now.is_some_and(|i| i.status == AgentStatus::Ready),
+        }
+    }
+}
+
 /// 一次运行的执行器：调度器在内存里替它记的东西。
 struct Exec {
     /// 有 pass 在跑。
@@ -105,6 +138,13 @@ pub struct Flows {
     kick_held: AtomicBool,
     /// pass 返回之后叫醒调度器重新算下一次醒来的时刻。
     resched: Notify,
+    /// 等着镜像 agent 回来的运行（[`AgentWait`]），键是运行 id。
+    agent_waits: Mutex<HashMap<String, AgentWait>>,
+    /// 拒绝（`refused`）暂停写下之前读到的 agent 信息（`baseline` 的来源）：暂停之后到下一遍 pass 登记等待之前，agent 的信息可能
+    /// 又变了（拒绝引起的状态重读），那一次变化不能算「A 改了范围」。只在内存里，重启之后没有，登记时用当时的信息。
+    refused_baselines: Mutex<HashMap<String, Option<AgentInfo>>>,
+    /// `agent_waits` 里的个数：agent 注册表每宣布一次变化只读它，为 0 就什么都不做，不取锁、不读库。
+    agent_waiting: AtomicUsize,
     /// 测试换上的 pass。
     #[cfg(any(test, feature = "testing"))]
     pass: Mutex<Option<PassFn>>,
@@ -143,6 +183,57 @@ impl Flows {
             st.execs.iter().filter(|(_, e)| e.hold.is_some_and(&keep)).map(|(id, _)| id.clone()).collect();
         ids.sort();
         ids
+    }
+
+    /// 登记或撤掉一次运行在等的镜像 agent（`None` 撤掉）。登记的内容没变（同一次暂停）时保留原来的 `baseline`：
+    /// 它是开始等的那一刻的样子，不是每次 pass 的。叶子锁。
+    pub(super) fn set_agent_wait(&self, run_id: &str, wait: Option<AgentWait>) {
+        let mut waits = self.agent_waits.lock().unwrap_or_else(|e| e.into_inner());
+        match wait {
+            Some(w) => match waits.get(run_id) {
+                Some(old) if old.pause == w.pause && old.agent == w.agent => {}
+                _ => {
+                    waits.insert(run_id.to_string(), w);
+                }
+            },
+            None => {
+                waits.remove(run_id);
+                self.refused_baselines.lock().unwrap_or_else(|e| e.into_inner()).remove(run_id);
+            }
+        }
+        self.agent_waiting.store(waits.len(), Ordering::SeqCst);
+    }
+
+    /// 记下拒绝暂停写下之前这个 agent 的信息（去掉探测时间）。
+    pub(super) fn note_refused_baseline(&self, run_id: &str, baseline: Option<AgentInfo>) {
+        self.refused_baselines.lock().unwrap_or_else(|e| e.into_inner()).insert(run_id.to_string(), baseline);
+    }
+
+    /// 取走 [`Flows::note_refused_baseline`] 记下的信息；没有记过为 `None`。
+    pub(super) fn take_refused_baseline(&self, run_id: &str) -> Option<Option<AgentInfo>> {
+        self.refused_baselines.lock().unwrap_or_else(|e| e.into_inner()).remove(run_id)
+    }
+
+    /// 在等镜像 agent 的运行数。
+    pub fn agent_waiting(&self) -> usize {
+        self.agent_waiting.load(Ordering::SeqCst)
+    }
+
+    /// 某次运行此刻登记的等待（测试和恢复时核对用）。
+    pub fn agent_wait_of(&self, run_id: &str) -> Option<AgentWait> {
+        self.agent_waits.lock().unwrap_or_else(|e| e.into_inner()).get(run_id).cloned()
+    }
+
+    fn agent_wait_list(&self) -> Vec<(String, AgentWait)> {
+        let mut v: Vec<_> = self
+            .agent_waits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(id, w)| (id.clone(), w.clone()))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
     }
 
     /// 恢复卡住的运行时重设计时；正在跑的 pass 也能在下次卡住检查前看到它（§ 30.10）。
@@ -266,6 +357,8 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
     let c = c.clone();
     tokio::spawn(async move {
         let mut shutdown = c.shutdown_tx.subscribe();
+        // agent 注册表的变化通知（和 Twin 用的是同一个）：没有运行在等镜像 agent 时只读一个计数
+        let mut agents_changed = c.agents.subscribe();
         let flows = &c.flows;
         let signal = c.sessions.flow_signal();
         let mut recovered = false;
@@ -319,6 +412,11 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
                 _ = signal.notified() => {}
                 _ = flows.resched.notified() => {}
                 _ = shutdown.changed() => {}
+                _ = agents_changed.changed() => {
+                    if flows.agent_waiting() > 0 && !passes_off(flows) && !*shutdown.borrow() {
+                        agents_changed_for_waits(&c);
+                    }
+                }
                 _ = tokio::time::sleep(sleep) => {}
             }
             if *shutdown.borrow() {
@@ -352,6 +450,17 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
             }
         }
     })
+}
+
+/// agent 注册表宣布了变化，而且有运行在等镜像 agent：只做便宜的一半，逐个看它们等的 agent 现在够不够恢复，够就叫醒那次运行。
+/// 恢复本身（清单锁、读库、会话锁）由它的 pass 开头的 [`super::exec`] `sync_agent_wait` 做：自动恢复只有这一条路，
+/// 而且不占着调度循环。
+fn agents_changed_for_waits(c: &Arc<Ctx>) {
+    for (run_id, wait) in c.flows.agent_wait_list() {
+        if wait.is_due(c.agents.info(&wait.agent).as_deref()) {
+            c.sessions.flow_signal().wake(&run_id);
+        }
+    }
 }
 
 /// 测试挡住了调度（[`FlowHooks::no_passes`]）。生产里恒为 `false`。
@@ -623,4 +732,85 @@ pub struct FlowHooks {
     pub gates: Mutex<std::collections::HashMap<String, Arc<AnnounceGate>>>,
     /// 结束了的 pass 数（测试等调度器做完一轮）。
     pub passes: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(test)]
+mod agent_wait_tests {
+    use anycon_protocol::FlowPauseReason;
+
+    use super::*;
+
+    fn info(status: AgentStatus, version: Option<&str>, probed_at_ms: u64) -> AgentInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": "claude-code@n1", "label": "Claude Code", "driver": "mirror", "enabled": true,
+            "status": status, "probed_at_ms": probed_at_ms, "version": version,
+        }))
+        .unwrap()
+    }
+
+    fn wait(kind: AwayKind, baseline: Option<AgentInfo>) -> AgentWait {
+        AgentWait {
+            agent: "claude-code@n1".into(),
+            kind,
+            pause: FlowPause {
+                reason: FlowPauseReason::AgentUnavailable,
+                node: Some("work".into()),
+                seq: Some(1),
+                resume_at_ms: None,
+                detail: Some(kind.as_str().into()),
+            },
+            baseline,
+        }
+    }
+
+    #[test]
+    fn a_noted_refusal_baseline_is_taken_once_and_dropped_with_the_wait() {
+        let f = Flows::default();
+        assert_eq!(f.take_refused_baseline("r1"), None);
+        let before = info(AgentStatus::Ready, Some("1"), 5);
+        f.note_refused_baseline("r1", Some(without_probe_time(&before)));
+        assert_eq!(f.take_refused_baseline("r1"), Some(Some(without_probe_time(&before))));
+        assert_eq!(f.take_refused_baseline("r1"), None);
+        f.note_refused_baseline("r1", None);
+        f.set_agent_wait("r1", None);
+        assert_eq!(f.take_refused_baseline("r1"), None, "a cleared wait forgets it");
+    }
+
+    #[test]
+    fn not_ready_and_offline_resume_only_when_the_agent_is_ready_again() {
+        for kind in [AwayKind::NotReady, AwayKind::Offline] {
+            let w = wait(kind, Some(info(AgentStatus::Error, None, 1)));
+            assert!(!w.is_due(Some(&info(AgentStatus::Error, Some("2"), 2))), "{kind:?}: still away");
+            assert!(!w.is_due(None), "{kind:?}: not listed");
+            assert!(w.is_due(Some(&info(AgentStatus::Ready, None, 3))), "{kind:?}: back");
+        }
+    }
+
+    #[test]
+    fn refused_resumes_on_any_change_except_the_probe_time() {
+        let base = info(AgentStatus::Ready, None, 1);
+        let w = wait(AwayKind::Refused, Some(without_probe_time(&base)));
+        assert!(!w.is_due(Some(&info(AgentStatus::Ready, None, 99))), "only the probe time moved");
+        assert!(w.is_due(Some(&info(AgentStatus::Ready, Some("2"), 1))), "another field changed");
+        assert!(w.is_due(Some(&info(AgentStatus::Error, None, 1))));
+        assert!(w.is_due(None), "the agent is gone");
+    }
+
+    #[test]
+    fn the_waiting_counter_follows_the_registered_runs_and_keeps_the_first_baseline() {
+        let f = Flows::default();
+        assert_eq!(f.agent_waiting(), 0);
+        let first = wait(AwayKind::Refused, Some(info(AgentStatus::Ready, None, 0)));
+        f.set_agent_wait("r1", Some(first.clone()));
+        f.set_agent_wait("r2", Some(wait(AwayKind::Offline, None)));
+        assert_eq!(f.agent_waiting(), 2);
+        // 同一次暂停再登记一次：基线不变
+        f.set_agent_wait("r1", Some(wait(AwayKind::Refused, Some(info(AgentStatus::Ready, Some("9"), 0)))));
+        assert_eq!(f.agent_wait_of("r1"), Some(first));
+        f.set_agent_wait("r1", None);
+        f.set_agent_wait("r1", None);
+        assert_eq!(f.agent_waiting(), 1);
+        f.set_agent_wait("r2", None);
+        assert_eq!(f.agent_waiting(), 0);
+    }
 }

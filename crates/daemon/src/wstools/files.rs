@@ -670,6 +670,58 @@ mod tests {
     }
 
     #[test]
+    fn read_refuses_everything_inside_dot_git() {
+        let (_tmp, root) = root();
+        for f in [".git/config", ".git/logs/HEAD", "sub/.git/HEAD"] {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "secret commit subject\n").unwrap();
+        }
+        // worktree 里的 `.git` 是个文件
+        std::fs::create_dir(root.join("wt")).unwrap();
+        std::fs::write(root.join("wt/.git"), "gitdir: /elsewhere/.git/worktrees/wt\n").unwrap();
+        for path in [
+            ".git/config",
+            ".git/logs/HEAD",
+            ".GIT/config",
+            "sub/.git/HEAD",
+            "wt/.git",
+            ".git",
+            ".git/nope",
+            "GIT~1/config",
+        ] {
+            let out = read_in(&root, path, None, None);
+            assert!(
+                out.is_error
+                    && out.joined_text() == format!("{path} is inside .git. The file tools do not read there."),
+                "{path}: {out:?}"
+            );
+        }
+        // 名字像而不是的照常读
+        for (path, body) in [(".gitignore", "target/\n"), (".github/x", "gh\n"), ("agit/.gitkeep", "keep\n")] {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), body).unwrap();
+            let out = read_in(&root, path, None, None);
+            assert!(!out.is_error && out.joined_text().contains(body.trim()), "{path}: {out:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_refuses_a_link_that_resolves_into_dot_git() {
+        let (_tmp, root) = root();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/config"), "url = https://user:token@example.com/r.git\n").unwrap();
+        std::os::unix::fs::symlink(root.join(".git/config"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(".git", root.join("gitlink")).unwrap();
+        for path in ["link", "gitlink/config"] {
+            let out = read_in(&root, path, None, None);
+            assert!(out.is_error && out.joined_text().contains("inside .git"), "{path}: {out:?}");
+            assert!(!out.joined_text().contains("token"), "{path}: {out:?}");
+        }
+    }
+
+    #[test]
     fn write_refuses_directories_dot_git_and_the_outside() {
         let (_tmp, root) = root();
         std::fs::create_dir_all(root.join(".git/hooks")).unwrap();

@@ -425,6 +425,23 @@ daemon                      hub                        新客户端
 
 设备种类多一个 `mirror`：普通短码、Twin 短码、接入码和节点口令遇到它都拒绝（`reason = mirror_not_allowed`）。安全事件多四种：A 上 `mirror_source_linked` / `mirror_source_unlinked`，B 上 `mirror_target_linked` / `mirror_target_unlinked`。
 
+**`auto` 模式用到的字段和方法**（[ADR-83](decisions.md#adr-83-镜像的-auto-模式项目节点按连接信任源节点上-agent-自己的审查器)，规格 [spec/daemon.md § 29.14](spec/daemon.md#2914-auto-模式)）。字段都是布尔值，不带就按 `false`，所以旧版本的一方照常工作，只是没有这个模式：
+
+| 位置 | 字段 | 含义 |
+|---|---|---|
+| `MirrorAgent` | `reviewer` | A 上这个 agent 被镜像时有能用的审查器 |
+| `mirror.spawn` / `mirror.set_settings` 的 `settings` | `review` | B 要这个运行用审查器 |
+| `mirror.spawn` 的 `tools[]` | `review` | 这个工具的调用在审查的运行里要先过审查器 |
+| `mirror.call` | `reviewed` | A 报的：这次调用被审查器放行过。B 核实不了它 |
+| `MirrorLink` | `trust_reviewer` | B 的主人是否信任这条连接上的审查器 |
+| `AgentInfo.capabilities` | `mirror_reviewer` | 这个 agent 被镜像时有能用的审查器（adapter 声明） |
+
+| 方法 | 方向 | 说明 |
+|---|---|---|
+| `mirror.link_set` | C→D | B 上：`{ node_id, trust_reviewer, confirm? }` → `MirrorLink`。打开要主人确认（经 hub 调用带 `confirm`，B 的节点口令），关掉不用。只由人调用。成功后发 `mirror.changed` |
+
+安全事件另多两种，都在 B 上：`mirror_target_trust_on` / `mirror_target_trust_off`。
+
 ### 5.11 流程（[ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)）
 
 流程是由人保存的一份定义，说明一个清单项要经过哪些步骤、由哪个 agent 做、什么条件下重复；规格见 [spec/daemon.md § 30](spec/daemon.md#30-流程)。支持定义、运行和人的控制的节点公布 `node.info.capabilities.flow = true`；缺省读作 false。流程的 `name`、`title`、`label`、`prompt`、`note` 是用户内容，和会话内容一样只在 E2E 通道里走。

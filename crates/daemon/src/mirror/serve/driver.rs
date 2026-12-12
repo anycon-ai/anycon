@@ -479,11 +479,23 @@ impl Driver {
         handle: Option<&mut dyn AgentHandle>,
         settings: MirrorSettings,
     ) -> Result<MirrorSetSettingsResult, RpcError> {
-        let handle = handle.ok_or_else(|| invalid("busy"))?;
         let scope = scope::read(&self.store, &self.requester).await?;
         if !scope::model_allowed(&scope, settings.model.as_deref()) {
             return Err(invalid("out_of_scope"));
         }
+        // 读 agent 当前的能力：拉起之后审查器可能已经没了（升级、降级、账号变化）。
+        // 查不到这个 agent 时按没有审查器处理（失败即关闭），不退回拉起时的快照。
+        let reviewer = self.agents.info(&self.info.id).is_some_and(|info| info.capabilities.mirror_reviewer);
+        if settings.review && !reviewer {
+            return Err(invalid("no_reviewer"));
+        }
+        // 审查与否是拉起参数，改它只能重启进程；现在这个进程原样保留。这个应答不碰 A 上
+        // 的任何东西，所以排在「忙」之前：agent 自己正有一轮在跑时 B 也要得到它。
+        if settings.review != self.calls.is_reviewed() {
+            return Ok(MirrorSetSettingsResult { restart_required: true });
+        }
+        // 句柄不在（正在取消、收尾）和有一轮在跑一样是「忙」。
+        let handle = handle.ok_or_else(|| invalid("busy"))?;
         if self.active.is_some() || self.queued.is_some() {
             return Err(invalid("busy"));
         }

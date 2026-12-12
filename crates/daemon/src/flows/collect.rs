@@ -37,6 +37,49 @@ pub enum Seen {
     Live(FlowSessionView),
 }
 
+/// 镜像 agent 的节点会话那边的两种「A 不在」的提示（`Event::Notice.code`）：一轮当中掉线超过了等待时间或者发消息时不在
+/// （`agent_disconnected`），连接被拒、目标被关掉（`agent_unavailable`）。
+pub const AWAY_NOTICE_CODES: [&str; 2] = ["agent_disconnected", "agent_unavailable"];
+/// A 拒绝拉起或拒绝这条消息时会话里的 `error` 事件的 code（`AdapterError::RequestRejected`）。
+pub const REFUSED_CODE: &str = "agent_request_rejected";
+
+/// 镜像 agent 不可用的几种样子（§ 30.16「agent 不可用」，`pause.detail` 的取值）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwayKind {
+    /// 要开始这一步或者发消息时，这个 agent 不是 ready（还没有会话，或者发送被拒）。
+    NotReady,
+    /// 会话是 `interrupted`，结束的那一轮里或者它之后有 [`AWAY_NOTICE_CODES`] 里的提示：A 不在。
+    Offline,
+    /// A 拒绝了拉起或者这条消息：会话的 `error`，code 是 [`REFUSED_CODE`]。
+    Refused,
+}
+
+impl AwayKind {
+    /// `pause.detail` 的取值。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AwayKind::NotReady => "not_ready",
+            AwayKind::Offline => "offline",
+            AwayKind::Refused => "refused",
+        }
+    }
+
+    /// 从 `pause.detail` 读回来；不认识的为 `None`。
+    pub fn parse(detail: &str) -> Option<AwayKind> {
+        [AwayKind::NotReady, AwayKind::Offline, AwayKind::Refused].into_iter().find(|k| k.as_str() == detail)
+    }
+}
+
+/// 这一步的角色 agent 在哪里跑，决定 [`classify`] 认不认「agent 不可用」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleKind {
+    /// 本机的 agent：和以前一样，不会有 [`Outcome::Away`]。
+    Local,
+    /// 镜像 agent（id 里带 `@`）；`disconnect_notice` 是结束的那一轮里、或者它结束之后有没有 [`AWAY_NOTICE_CODES`] 里的提示
+    /// （空闲时掉线的提示不挂在任何一轮上）。
+    Mirrored { disconnect_notice: bool },
+}
+
 /// [`classify`] 的结论：收尾表的最后一列。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -53,6 +96,9 @@ pub enum Outcome {
     Cancelled,
     /// 最近结束的一轮是 `completed`：取输出（[`collect`]），再提交。
     Completed,
+    /// 只对镜像角色：A 不在或者拒绝了（[`AwayKind::Offline`] / [`AwayKind::Refused`]）。不算失败，执行仍是 `running`，
+    /// 运行暂停 `agent_unavailable`。
+    Away(AwayKind),
 }
 
 /// 收尾表（§ 30.8「收尾」）。纯函数。按下面的顺序，第一条成立的给出结论：
@@ -60,19 +106,23 @@ pub enum Outcome {
 /// 1. `Seen::NotCreated` → `NeedSession`。
 /// 2. `Seen::Gone`，或者会话已归档 → `Failed("session_gone")`。
 /// 3. `view.busy` → `Wait`。
-/// 4. 会话是 `interrupted` → `Failed("interrupted")`（daemon 重启时它的 turn 在跑；那一轮被记成 `error`、没有 `error` 事件）。
+/// 4. 会话是 `interrupted`：镜像角色时依次看：最近结束的一轮是 `completed` → `Completed`（A 是在会话空闲时掉的线，输出已经在库里）；
+///    那一轮里或者它之后有 A 不在的提示 → `Away(Offline)`；都没有 → `Failed("interrupted")`。本机角色一律 `Failed("interrupted")`
+///    （daemon 重启时它的 turn 在跑；那一轮被记成 `error`、没有 `error` 事件，也没有那两种提示）。
 /// 5. 没有结束过的一轮（`last_turn` 为 `None`）：会话是 `error` → `Failed("error")`；否则 → `Cancelled`（什么都没跑成，
 ///    比如排队时被人取消、消息被清掉）。
-/// 6. 最近结束的一轮 `reason = error`，并且 `last_error.code` 是限额类 → `Limit { code, resets_at_ms }`。先于第 7 条：
+/// 6. 镜像角色，最近结束的一轮 `reason = error`，并且 `last_error.code` 是 [`REFUSED_CODE`] → `Away(Refused)`。先于第 8 条：
+///    A 拒绝不是这一步做错了，会话因为这个进了 `error` 也一样。
+/// 7. 最近结束的一轮 `reason = error`，并且 `last_error.code` 是限额类 → `Limit { code, resets_at_ms }`。先于第 8 条：
 ///    限额不是这一步做错了，会话因为这个进了 `error` 也一样（续接同一个会话就能接着做）。
-/// 7. 会话是 `error` → `Failed(last_error.code)`，没有 `error` 事件时 `Failed("error")`。
-/// 8. 按最近结束的一轮的 `reason`：`completed` → `Completed`；`max_turns`、`budget` → `Failed("turn_limit")`；
+/// 8. 会话是 `error` → `Failed(last_error.code)`，没有 `error` 事件时 `Failed("error")`。
+/// 9. 按最近结束的一轮的 `reason`：`completed` → `Completed`；`max_turns`、`budget` → `Failed("turn_limit")`；
 ///    `error` → `Failed(last_error.code)`，没有事件时 `Failed("error")`；`cancelled` → `Cancelled`；
 ///    库里不认识的取值（`reason = None` 而 `ended_ms` 有值）→ `Failed("error")`。
 ///
 /// `last_turn` 是会话最近**结束**的一轮（`ended_ms` 有值），不是最近开始的一轮；agent 自己开的轮次也算。
 /// `last_error` 是那一轮里最后一个 `error` 事件。
-pub fn classify(seen: &Seen, last_turn: Option<&TurnRow>, last_error: Option<&TurnError>) -> Outcome {
+pub fn classify(seen: &Seen, last_turn: Option<&TurnRow>, last_error: Option<&TurnError>, role: RoleKind) -> Outcome {
     let view = match seen {
         Seen::NotCreated => return Outcome::NeedSession,
         Seen::Gone => return Outcome::Failed("session_gone".into()),
@@ -85,13 +135,22 @@ pub fn classify(seen: &Seen, last_turn: Option<&TurnRow>, last_error: Option<&Tu
         return Outcome::Wait;
     }
     if view.status == SessionStatus::Interrupted {
-        return Outcome::Failed("interrupted".into());
+        return match role {
+            RoleKind::Mirrored { .. } if last_turn.is_some_and(|t| t.reason == Some(TurnDoneReason::Completed)) => {
+                Outcome::Completed
+            }
+            RoleKind::Mirrored { disconnect_notice: true } => Outcome::Away(AwayKind::Offline),
+            _ => Outcome::Failed("interrupted".into()),
+        };
     }
     let error_code = || last_error.map_or_else(|| "error".to_string(), |e| e.code.clone());
     let Some(turn) = last_turn else {
         return if view.status == SessionStatus::Error { Outcome::Failed("error".into()) } else { Outcome::Cancelled };
     };
     if turn.reason == Some(TurnDoneReason::Error) {
+        if matches!(role, RoleKind::Mirrored { .. }) && last_error.is_some_and(|e| e.code == REFUSED_CODE) {
+            return Outcome::Away(AwayKind::Refused);
+        }
         if let Some(e) = last_error.filter(|e| is_limit_code(&e.code)) {
             return Outcome::Limit { code: e.code.clone(), resets_at_ms: e.resets_at_ms };
         }
@@ -137,6 +196,19 @@ pub struct Observed {
     pub last_error: Option<TurnError>,
     /// 会话最后一个事件的时间（`Store::last_event_ts`）；没有事件为 `None`。
     pub last_event_ms: Option<u64>,
+    /// 结束的那一轮里、或者它之后有没有 [`AWAY_NOTICE_CODES`] 里的提示。只在镜像角色、会话是 `interrupted` 时才读库，其余为 `false`。
+    pub disconnect_notice: bool,
+}
+
+impl Observed {
+    /// [`classify`] 要的角色信息。
+    pub fn role_kind(&self, mirrored: bool) -> RoleKind {
+        if mirrored {
+            RoleKind::Mirrored { disconnect_notice: self.disconnect_notice }
+        } else {
+            RoleKind::Local
+        }
+    }
 }
 
 /// 读一条执行的会话此刻的样子：`session_id` 为 `None` → `Seen::NotCreated`，其余字段为空，不读库。
@@ -145,9 +217,18 @@ pub struct Observed {
 ///
 /// 先看会话、后读库，两者之间可能又开了一轮：那时最近**结束**的一轮还是旧的，[`classify`] 可能给出过时的 `Completed`。
 /// 执行器写结论之前要在 `Sessions::flow_locked` 里再看一次 `busy`，这里不负责。
-pub async fn observe(sessions: &Sessions, session_id: Option<&str>) -> Result<Observed, StoreError> {
+///
+/// `mirrored` 为真（角色的 agent 是镜像 agent）并且会话是 `interrupted` 时，再读结束的那一轮里或者它之后有没有 A 不在的提示
+/// （[`Store::turn_has_notice`]）；本机角色不多读。
+pub async fn observe(sessions: &Sessions, session_id: Option<&str>, mirrored: bool) -> Result<Observed, StoreError> {
     let Some(sid) = session_id else {
-        return Ok(Observed { seen: Seen::NotCreated, last_turn: None, last_error: None, last_event_ms: None });
+        return Ok(Observed {
+            seen: Seen::NotCreated,
+            last_turn: None,
+            last_error: None,
+            last_event_ms: None,
+            disconnect_notice: false,
+        });
     };
     let seen = sessions.flow_view(sid).await.map_or(Seen::Gone, Seen::Live);
     let store = sessions.store();
@@ -160,8 +241,14 @@ pub async fn observe(sessions: &Sessions, session_id: Option<&str>) -> Result<Ob
         }
         _ => None,
     };
+    let interrupted = matches!(seen, Seen::Live(v) if v.status == SessionStatus::Interrupted);
+    let disconnect_notice = if mirrored && interrupted {
+        store.turn_has_notice(sid, last_turn.as_ref().map(|t| t.turn_id), &AWAY_NOTICE_CODES).await?
+    } else {
+        false
+    };
     let last_event_ms = store.last_event_ts(sid).await?;
-    Ok(Observed { seen, last_turn, last_error, last_event_ms })
+    Ok(Observed { seen, last_turn, last_error, last_event_ms, disconnect_notice })
 }
 
 /// 声明的输出取到的值，或者不合格的原因。
@@ -272,6 +359,138 @@ mod tests {
 
     fn failed(code: &str) -> Outcome {
         Outcome::Failed(code.into())
+    }
+
+    /// 本机角色：下面原有的表都是它。
+    fn classify(seen: &Seen, last_turn: Option<&TurnRow>, last_error: Option<&TurnError>) -> Outcome {
+        super::classify(seen, last_turn, last_error, RoleKind::Local)
+    }
+
+    fn mirrored(notice: bool) -> RoleKind {
+        RoleKind::Mirrored { disconnect_notice: notice }
+    }
+
+    /// 一行：会话状态、最近结束的一轮的结束原因（`None` = 没有结束过的一轮）、那一轮的错误码、有没有 A 不在的提示、
+    /// 镜像角色的结论、本机角色的结论（同样的输入）。
+    type AwayRow = (SessionStatus, Option<TurnDoneReason>, Option<&'static str>, bool, Outcome, Outcome);
+
+    #[test]
+    fn away_table_for_mirrored_roles_and_the_same_inputs_for_local_roles() {
+        use SessionStatus as S;
+        use TurnDoneReason as R;
+        let away = |k| Outcome::Away(k);
+        let rows: Vec<AwayRow> = vec![
+            // 掉线：interrupted，带提示 → offline；本机角色同样的输入还是 interrupted
+            (S::Interrupted, Some(R::Cancelled), None, true, away(AwayKind::Offline), failed("interrupted")),
+            (S::Interrupted, Some(R::Error), None, true, away(AwayKind::Offline), failed("interrupted")),
+            // daemon 重启打断的：没有提示 → 照旧 interrupted
+            (S::Interrupted, Some(R::Error), None, false, failed("interrupted"), failed("interrupted")),
+            (S::Interrupted, Some(R::Cancelled), None, false, failed("interrupted"), failed("interrupted")),
+            // 没有结束过的一轮：会话里的提示都算
+            (S::Interrupted, None, None, true, away(AwayKind::Offline), failed("interrupted")),
+            (S::Interrupted, None, None, false, failed("interrupted"), failed("interrupted")),
+            // 空闲时掉线：最近结束的一轮是 completed，不管有没有提示都照常收尾；本机角色同样的输入是 interrupted
+            (S::Interrupted, Some(R::Completed), None, false, Outcome::Completed, failed("interrupted")),
+            (S::Interrupted, Some(R::Completed), None, true, Outcome::Completed, failed("interrupted")),
+            // 空闲时掉线：最近结束的一轮以限额错误结束，提示在它之后（输入和一轮当中掉线的一样）
+            (S::Interrupted, Some(R::Error), Some("usage_limit"), true, away(AwayKind::Offline), failed("interrupted")),
+            (S::Interrupted, Some(R::Error), Some("usage_limit"), false, failed("interrupted"), failed("interrupted")),
+            (S::Interrupted, Some(R::MaxTurns), None, true, away(AwayKind::Offline), failed("interrupted")),
+            // 拒绝：agent_request_rejected，会话进了 error，也不是失败
+            (
+                S::Error,
+                Some(R::Error),
+                Some("agent_request_rejected"),
+                false,
+                away(AwayKind::Refused),
+                failed("agent_request_rejected"),
+            ),
+            (
+                S::Idle,
+                Some(R::Error),
+                Some("agent_request_rejected"),
+                false,
+                away(AwayKind::Refused),
+                failed("agent_request_rejected"),
+            ),
+            // 别的错误码照旧失败
+            (
+                S::Error,
+                Some(R::Error),
+                Some("invalid_settings"),
+                false,
+                failed("invalid_settings"),
+                failed("invalid_settings"),
+            ),
+            (S::Error, Some(R::Error), Some("agent_exited"), false, failed("agent_exited"), failed("agent_exited")),
+            // 限额照旧
+            (
+                S::Error,
+                Some(R::Error),
+                Some("rate_limited"),
+                false,
+                Outcome::Limit { code: "rate_limited".into(), resets_at_ms: None },
+                Outcome::Limit { code: "rate_limited".into(), resets_at_ms: None },
+            ),
+            // 被拒的错误码只在这一轮以 error 结束时才算
+            (
+                S::Idle,
+                Some(R::Completed),
+                Some("agent_request_rejected"),
+                false,
+                Outcome::Completed,
+                Outcome::Completed,
+            ),
+            (
+                S::Error,
+                Some(R::Completed),
+                Some("agent_request_rejected"),
+                false,
+                failed("agent_request_rejected"),
+                failed("agent_request_rejected"),
+            ),
+            // 提示只在 interrupted 时看
+            (S::Idle, Some(R::Completed), None, true, Outcome::Completed, Outcome::Completed),
+            (S::Idle, Some(R::Cancelled), None, true, Outcome::Cancelled, Outcome::Cancelled),
+            (S::Error, None, None, true, failed("error"), failed("error")),
+        ];
+        for (status, reason, code, notice, want_mirrored, want_local) in rows {
+            let t = reason.map(|r| turn(Some(r)));
+            let e = code.map(|c| err(c, None));
+            let seen = live(status);
+            let ctx = format!("{status:?} {reason:?} {code:?} notice={notice}");
+            assert_eq!(
+                super::classify(&seen, t.as_ref(), e.as_ref(), mirrored(notice)),
+                want_mirrored,
+                "mirrored: {ctx}"
+            );
+            assert_eq!(super::classify(&seen, t.as_ref(), e.as_ref(), RoleKind::Local), want_local, "local: {ctx}");
+        }
+    }
+
+    #[test]
+    fn busy_and_gone_sessions_come_before_away_for_mirrored_roles() {
+        let mut v = view(SessionStatus::Interrupted);
+        v.busy = true;
+        let t = turn(Some(TurnDoneReason::Cancelled));
+        assert_eq!(super::classify(&Seen::Live(v), Some(&t), None, mirrored(true)), Outcome::Wait);
+        assert_eq!(super::classify(&Seen::Gone, None, None, mirrored(true)), failed("session_gone"));
+        assert_eq!(super::classify(&Seen::NotCreated, None, None, mirrored(true)), Outcome::NeedSession);
+        let mut v = view(SessionStatus::Interrupted);
+        v.archived = true;
+        assert_eq!(super::classify(&Seen::Live(v), Some(&t), None, mirrored(true)), failed("session_gone"));
+    }
+
+    #[test]
+    fn away_kinds_round_trip_through_the_pause_detail() {
+        for k in [AwayKind::NotReady, AwayKind::Offline, AwayKind::Refused] {
+            assert_eq!(AwayKind::parse(k.as_str()), Some(k));
+        }
+        assert_eq!(AwayKind::parse("agent_exit_unconfirmed"), None);
+        assert_eq!(
+            [AwayKind::NotReady.as_str(), AwayKind::Offline.as_str(), AwayKind::Refused.as_str()],
+            ["not_ready", "offline", "refused"]
+        );
     }
 
     #[test]

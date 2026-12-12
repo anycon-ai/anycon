@@ -3333,7 +3333,7 @@ opencode acp --pure
 
 这次跑出来的：
 
-- 信任被关掉之后，`auto` 会话得到的错误只有「invalid settings」，命令行和流程的暂停说明（`error at build (#3) [invalid_settings]`）都没有说是哪一项、该怎么办。要改：这两处在 agent 是镜像 agent、模式是 `auto` 时说明是信任被关掉了，给出 `anycon mirror trust` 这条命令。
+- 信任被关掉之后，`auto` 会话得到的错误只有「invalid settings」，命令行和流程的暂停说明（`error at build (#3) [invalid_settings]`）都没有说是哪一项、该怎么办。已改：命令行跟着的会话、`anycon flow status` 和 Web 的流程运行卡片，在 agent 是镜像 agent、模式是 `auto`、而这个 agent 现在没有 `auto` 时写明是信任被关掉了或者对方不再提供审查器，并说明怎么打开信任（[cli.md § 3.5、§ 3.11](cli.md#35-会话)，[web.md § 17](web.md#17-流程)）。
 - 没有做的：审查器在两台机器之间拦下命令（命令不到项目节点），以及连续被拦之后项目节点上出现权限请求。
 
 **还要做的**：

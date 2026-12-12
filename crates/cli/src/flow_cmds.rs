@@ -122,15 +122,7 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
                 app.out.json_line(&value);
             } else {
                 let result: FlowRunGetResult = decode(methods::FLOW_RUN_GET, value)?;
-                // 只有这个原因的说明需要节点名，其余暂停不多一次 RPC。
-                let agents = match result.run.pause.as_ref().map(|pause| pause.reason) {
-                    Some(FlowPauseReason::AgentUnavailable) => {
-                        // 列表只用来查节点名，取不到时渲染按 agent id 回退，不让 status 失败。
-                        let list: Result<AgentListResult> = conn.call(methods::AGENT_LIST, json!({})).await;
-                        agents_or_empty(list)
-                    }
-                    _ => Vec::new(),
-                };
+                let agents = status_agents(&conn, &result).await;
                 print!("{}", render::flow_status(&result, &agents));
             }
         }
@@ -159,7 +151,14 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
     Ok(0)
 }
 
-/// 列表只用来查节点名：取不到就当没有，渲染会按 agent id 回退。
+async fn status_agents(conn: &Conn, result: &FlowRunGetResult) -> Vec<AgentInfo> {
+    if !render::flow_status_needs_agents(result) {
+        return Vec::new();
+    }
+    agents_or_empty(conn.call(methods::AGENT_LIST, json!({})).await)
+}
+
+/// 列表只用来补充暂停说明，读不到时仍照常显示状态。
 fn agents_or_empty(list: Result<AgentListResult>) -> Vec<AgentInfo> {
     list.map(|list| list.agents).unwrap_or_default()
 }
@@ -543,5 +542,47 @@ mod tests {
         assert!(agents_or_empty(Err(CliError::general("boom"))).is_empty());
         let list = AgentListResult { agents: node_agents(), etag: String::new(), not_modified: false };
         assert_eq!(agents_or_empty(Ok(list)).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn status_does_not_fetch_agents_for_a_local_role_with_invalid_settings() {
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::mpsc;
+
+        let flow = anycon_daemon::flows::builtin::plan_build_review();
+        let mut result: FlowRunGetResult = serde_json::from_value(json!({
+            "flow": flow,
+            "run": {
+                "id": "run", "todo_id": "todo", "flow_id": flow.id, "flow_name": flow.name,
+                "project": "project", "status": "paused", "last_seq": 3, "dispatches": 1,
+                "pause": {"reason": "error", "node": "build", "detail": "invalid_settings"},
+                "roles": {"coder": {"agent": "claude-code", "mode": "auto", "no_push": true}},
+                "limits": {"max_dispatches": 8}, "started_by": {"kind": "local"}, "started_ms": 0,
+            },
+            "execs": [], "has_more": false,
+        }))
+        .unwrap();
+        let (tx, mut requests) = mpsc::unbounded_channel();
+        let (_note_tx, notes) = mpsc::unbounded_channel();
+        let conn = Conn::from_parts(tx, notes, false, None, Arc::new(Mutex::new(None)));
+
+        for other_role in [
+            None,
+            Some(FlowRunRole {
+                agent: "claude-code@node".into(),
+                mode: "auto".into(),
+                model: None,
+                thinking: None,
+                no_push: true,
+            }),
+        ] {
+            if let Some(role) = other_role {
+                result.run.roles.insert("planner".into(), role);
+            }
+            tokio::select! {
+                agents = status_agents(&conn, &result) => assert!(agents.is_empty()),
+                request = requests.recv() => panic!("unexpected RPC {}", request.unwrap().method),
+            }
+        }
     }
 }

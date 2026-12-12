@@ -14,8 +14,9 @@ use anycon_protocol::{
 };
 
 use anycon_protocol::{
-    AgentInfo, Flow, FlowConfigGetResult, FlowExec, FlowExecStatus, FlowGateForm, FlowHold, FlowIssue, FlowListResult,
-    FlowNode, FlowPause, FlowPauseReason, FlowRun, FlowRunGetResult, FlowRunStatus, FlowRunsResult, FlowValidateResult,
+    AgentHost, AgentInfo, Flow, FlowConfigGetResult, FlowExec, FlowExecStatus, FlowGateForm, FlowHold, FlowIssue,
+    FlowListResult, FlowNode, FlowPause, FlowPauseReason, FlowRun, FlowRunGetResult, FlowRunRole, FlowRunStatus,
+    FlowRunsResult, FlowValidateResult,
 };
 
 use crate::output::{clip, clip_to, safe_text, sanitize_label, short_id, table, visible, Out, CLIP_CHARS, CLIP_LINES};
@@ -136,8 +137,8 @@ pub fn flow_run(run: &FlowRun) -> String {
     flow_run_text(run, None)
 }
 
-/// 找到执行某一步的角色 agent：步骤在定义快照里，角色在运行开始时解析好的 `run.roles` 里。
-fn step_agent<'a>(flow: &Flow, run: &'a FlowRun, step: &str) -> Option<&'a str> {
+/// 找到执行暂停步骤的角色：步骤在定义快照里，角色在运行开始时解析好的 `run.roles` 里。
+fn paused_role<'a>(flow: &Flow, run: &'a FlowRun, pause: &FlowPause) -> Option<&'a FlowRunRole> {
     fn role_of<'f>(body: &'f [FlowNode], step: &str) -> Option<&'f str> {
         body.iter().find_map(|node| match node {
             FlowNode::Agent { id, role, .. } if id == step => Some(role.as_str()),
@@ -145,8 +146,8 @@ fn step_agent<'a>(flow: &Flow, run: &'a FlowRun, step: &str) -> Option<&'a str> 
             _ => None,
         })
     }
-    let role = role_of(&flow.body, step)?;
-    run.roles.get(role).map(|role| role.agent.as_str())
+    let role = role_of(&flow.body, pause.node.as_deref()?)?;
+    run.roles.get(role)
 }
 
 /// `agent_unavailable` 暂停的一句话说明；`detail` 不认识时返回 `None`，按通用格式显示。
@@ -172,17 +173,62 @@ fn agent_unavailable_text(pause: &FlowPause, run: &FlowRun, node_name: &str) -> 
     }
 }
 
+fn is_invalid_settings_pause(pause: &FlowPause) -> bool {
+    pause.reason == FlowPauseReason::Error && pause.detail.as_deref() == Some("invalid_settings")
+}
+
+pub fn flow_status_needs_agents(result: &FlowRunGetResult) -> bool {
+    result.run.pause.as_ref().is_some_and(|pause| {
+        pause.reason == FlowPauseReason::AgentUnavailable
+            || (is_invalid_settings_pause(pause)
+                && paused_role(&result.flow, &result.run, pause)
+                    .is_some_and(|role| role.mode == "auto" && role.agent.contains('@')))
+    })
+}
+
+fn flow_auto_unavailable_text(pause: &FlowPause, flow: &Flow, run: &FlowRun, agents: &[AgentInfo]) -> Option<String> {
+    if !is_invalid_settings_pause(pause) {
+        return None;
+    }
+    let role = paused_role(flow, run, pause)?;
+    let (node_name, node_id) = mirrored_node_without_auto(&role.agent, Some(&role.mode), agents)?;
+    Some(format!(
+        "Auto mode is unavailable for the agent on {node_name} because trust in that node's reviewer is off or that \
+         node no longer provides a reviewer. Turn trust back on here with `anycon mirror trust {node_id}`, then run \
+         `anycon flow resume {}`.",
+        flow_text(&run.id)
+    ))
+}
+
+/// 镜像 agent 仍配置为 `auto`，但目前的模式列表里已没有它。
+pub fn mirrored_node_without_auto(agent: &str, mode: Option<&str>, agents: &[AgentInfo]) -> Option<(String, String)> {
+    if mode != Some("auto") {
+        return None;
+    }
+    let (_, node) = agent.split_once('@')?;
+    let info = agents.iter().find(|info| info.id == agent)?;
+    if info.modes.iter().any(|mode| mode.id == "auto") {
+        return None;
+    }
+    let node_id = info.host.as_ref().map_or(node, |host| host.node_id.as_str());
+    Some((agent_node_name(info.host.as_ref(), node_id), flow_text(node_id)))
+}
+
 /// 暂停所在的节点名：优先用 agent 列表里的 `host.name`，找不到就用 agent id 里 `@` 之后的部分。
 fn pause_node_name(pause: &FlowPause, flow: &Flow, run: &FlowRun, agents: &[AgentInfo]) -> String {
-    let Some(agent) = pause.node.as_deref().and_then(|step| step_agent(flow, run, step)) else {
+    let Some(role) = paused_role(flow, run, pause) else {
         return "the other node".into();
     };
+    let agent = role.agent.as_str();
     let host = agents.iter().find(|info| info.id == agent).and_then(|info| info.host.as_ref());
-    // 名字清理后可能是空的（空串或全是控制字符），这时用缩短的节点 id。
-    let named = host.map(|host| sanitize_label(&host.name, 60, "")).filter(|name| !name.trim().is_empty());
     let node_id =
         host.map_or_else(|| agent.split_once('@').map_or(agent, |(_, node)| node), |host| host.node_id.as_str());
-    named.unwrap_or_else(|| sanitize_label(&short_id(node_id), 60, ""))
+    agent_node_name(host, node_id)
+}
+
+fn agent_node_name(host: Option<&AgentHost>, node_id: &str) -> String {
+    let fallback = sanitize_label(&short_id(node_id), 60, "");
+    sanitize_label(host.map_or("", |host| host.name.as_str()), 60, &fallback)
 }
 
 fn flow_run_text(run: &FlowRun, status: Option<(&Flow, &[AgentInfo])>) -> String {
@@ -213,6 +259,9 @@ fn flow_run_text(run: &FlowRun, status: Option<(&Flow, &[AgentInfo])>) -> String
             text.push('\n');
         } else {
             flow_pause_line(&mut text, pause);
+            if let Some(hint) = status.and_then(|(flow, agents)| flow_auto_unavailable_text(pause, flow, run, agents)) {
+                let _ = writeln!(text, "  {hint}");
+            }
         }
     }
     flow_run_tail(&mut text, run);
@@ -374,6 +423,8 @@ pub struct Renderer {
     /// 测试里把 stdout 的输出收到这里。
     #[cfg(test)]
     capture: Option<std::sync::Arc<std::sync::Mutex<Vec<u8>>>>,
+    #[cfg(test)]
+    pub(crate) stderr_capture: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
 fn category_label(c: ToolCategory, name: &str) -> String {
@@ -622,6 +673,8 @@ impl Renderer {
             recent_user: VecDeque::new(),
             #[cfg(test)]
             capture: None,
+            #[cfg(test)]
+            stderr_capture: None,
         }
     }
 
@@ -850,10 +903,13 @@ impl Renderer {
                 if !self.at_line_start {
                     self.write("\n");
                 }
-                eprintln!(
-                    "{}",
-                    self.out.err_red(&error_text(code, message, *recoverable, *resets_at_ms, *limit_scope))
-                );
+                self.write_diagnostic(&self.out.err_red(&error_text(
+                    code,
+                    message,
+                    *recoverable,
+                    *resets_at_ms,
+                    *limit_scope,
+                )));
             }
         }
     }
@@ -862,7 +918,16 @@ impl Renderer {
         if !self.at_line_start {
             self.write("\n");
         }
-        eprintln!("{}", self.out.err_yellow(s));
+        self.write_diagnostic(&self.out.err_yellow(s));
+    }
+
+    fn write_diagnostic(&self, text: &str) {
+        #[cfg(test)]
+        if let Some(capture) = &self.stderr_capture {
+            capture.lock().unwrap().push(text.to_owned());
+            return;
+        }
+        eprintln!("{text}");
     }
 }
 
@@ -1304,6 +1369,66 @@ mod tests {
         // 不认识的 detail 保留通用格式
         let shown = flow_status(&paused_on_agent("something_new", None), &[]);
         assert!(shown.contains("Pause: agent_unavailable at build (#3) [something_new]"), "{shown}");
+    }
+
+    #[test]
+    fn flow_status_adds_auto_mode_recovery_below_the_original_pause() {
+        let mut result = paused_on_agent("invalid_settings", None);
+        result.run.pause.as_mut().unwrap().reason = FlowPauseReason::Error;
+        let baseline = flow_status(&result, &[]);
+        let pause = "Pause: error at build (#3) [invalid_settings]\n";
+        assert!(baseline.contains(pause));
+        for (name, shown) in [("Lab \u{1b}[2J\n", "Lab [2J"), ("\u{7}\u{1b}", "0123456789ab")] {
+            let agents = [mirrored_agent("claude-code@0123456789abcdef0123", "0123456789abcdef0123", name)];
+            let output = flow_status(&result, &agents);
+            assert_eq!(
+                output,
+                baseline.replace(
+                    pause,
+                    &format!(
+                    "{pause}  Auto mode is unavailable for the agent on {shown} because trust in that node's reviewer \
+                     is off or that node no longer provides a reviewer. Turn trust back on here with \
+                     `anycon mirror trust 0123456789abcdef0123`, then run `anycon flow resume run-id`.\n"
+                )
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn flow_status_keeps_the_original_pause_if_any_auto_mode_condition_is_missing() {
+        let mirror = "claude-code@0123456789abcdef0123";
+        let mirrored = mirrored_agent(mirror, "0123456789abcdef0123", "Lab");
+        let local = AgentInfo { host: None, id: "claude-code".into(), ..mirrored.clone() };
+        let still_has_auto = AgentInfo {
+            modes: vec![anycon_protocol::ModeInfo {
+                id: "auto".into(),
+                label: "Auto".into(),
+                description: None,
+                default: false,
+                risk: anycon_protocol::ModeRisk::Normal,
+                unattended: true,
+            }],
+            ..mirrored.clone()
+        };
+        for (reason, detail, step, agent, mode, info) in [
+            (FlowPauseReason::Error, "invalid_settings", "build", "claude-code", "auto", &local),
+            (FlowPauseReason::Error, "invalid_settings", "build", mirror, "default", &mirrored),
+            (FlowPauseReason::Error, "invalid_settings", "build", mirror, "auto", &still_has_auto),
+            (FlowPauseReason::Error, "invalid_settings", "build", mirror, "auto", &local),
+            (FlowPauseReason::Error, "invalid_settings", "plan", mirror, "auto", &mirrored),
+            (FlowPauseReason::Error, "agent_error", "build", mirror, "auto", &mirrored),
+            (FlowPauseReason::GitState, "invalid_settings", "build", mirror, "auto", &mirrored),
+        ] {
+            let mut result = paused_on_agent(detail, None);
+            let pause = result.run.pause.as_mut().unwrap();
+            pause.reason = reason;
+            pause.node = Some(step.into());
+            let role = result.run.roles.get_mut("coder").unwrap();
+            role.agent = agent.into();
+            role.mode = mode.into();
+            assert_eq!(flow_status(&result, std::slice::from_ref(info)), flow_status(&result, &[]));
+        }
     }
 
     #[test]

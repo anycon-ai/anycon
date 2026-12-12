@@ -1320,8 +1320,20 @@ pub async fn new_session(app: &App, a: NewArgs) -> Result<u8> {
             other?
         }
     };
-    follow_created(app, &conn, &mut notes, &s, (!a.no_wait).then_some(message_id), a.show_thinking, a.auto_approve)
-        .await
+    follow_created(
+        &conn,
+        &mut notes,
+        &s,
+        FollowOpts {
+            show_thinking: a.show_thinking,
+            auto_approve: a.auto_approve,
+            explain_unavailable_auto: true,
+            out: app.out,
+            start_seq: 0,
+            wait_message: (!a.no_wait).then_some(message_id),
+        },
+    )
+    .await
 }
 
 pub async fn fork_session(app: &App, a: ForkArgs) -> Result<u8> {
@@ -1343,7 +1355,20 @@ pub async fn fork_session(app: &App, a: ForkArgs) -> Result<u8> {
     let params = serde_json::to_value(params)?;
     let session =
         create_with_retry(app, &mut conn, &mut notes, methods::SESSION_FORK, &params, message_id.is_some()).await?;
-    follow_created(app, &conn, &mut notes, &session, message_id.filter(|_| !a.no_wait), false, false).await
+    follow_created(
+        &conn,
+        &mut notes,
+        &session,
+        FollowOpts {
+            show_thinking: false,
+            auto_approve: false,
+            explain_unavailable_auto: false,
+            out: app.out,
+            start_seq: 0,
+            wait_message: message_id.filter(|_| !a.no_wait),
+        },
+    )
+    .await
 }
 
 async fn last_rewind_target(conn: &Conn, session_id: &str) -> Result<String> {
@@ -1609,38 +1634,23 @@ async fn create_with_retry(
 }
 
 async fn follow_created(
-    app: &App,
     conn: &Conn,
     notes: &mut tokio::sync::mpsc::UnboundedReceiver<RpcNotification>,
     session: &SessionSummary,
-    wait_message: Option<String>,
-    show_thinking: bool,
-    auto_approve: bool,
+    opts: FollowOpts,
 ) -> Result<u8> {
-    if wait_message.is_none() {
-        if app.json() {
-            app.out.json_line(session);
+    if opts.wait_message.is_none() {
+        if opts.out.json {
+            opts.out.json_line(session);
         } else {
             println!("{}", session.id);
         }
         return Ok(0);
     }
-    if !app.json() {
-        eprintln!("{}", app.out.err_dim(&format!("session {}", session.id)));
+    if !opts.out.json {
+        eprintln!("{}", opts.out.err_dim(&format!("session {}", session.id)));
     }
-    let end = follow(
-        conn,
-        notes,
-        FollowOpts {
-            session_id: session.id.clone(),
-            show_thinking,
-            auto_approve,
-            out: app.out,
-            start_seq: 0,
-            wait_message,
-        },
-    )
-    .await?;
+    let end = follow(conn, notes, &session.id, opts).await?;
     Ok(end_code(&end))
 }
 
@@ -1690,10 +1700,11 @@ pub async fn send(app: &App, a: SendArgs) -> Result<u8> {
     let end = follow(
         &conn,
         &mut notes,
+        &sid,
         FollowOpts {
-            session_id: sid,
             show_thinking: a.show_thinking,
             auto_approve: a.auto_approve,
+            explain_unavailable_auto: true,
             out: app.out,
             start_seq: before.last_seq,
             wait_message: Some(message_id),
@@ -1763,10 +1774,11 @@ pub async fn attach(app: &App, a: AttachArgs) -> Result<u8> {
     let end = follow(
         &conn,
         &mut notes,
+        &sid,
         FollowOpts {
-            session_id: sid,
             show_thinking: a.show_thinking,
             auto_approve: a.auto_approve,
+            explain_unavailable_auto: true,
             out: app.out,
             start_seq: start,
             wait_message: None,

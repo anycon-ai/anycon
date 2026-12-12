@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { Flow, FlowPause } from '@/protocol'
 import { FlowGate } from '@/features/flows/FlowGate'
 import { FlowResume } from '@/features/flows/FlowResume'
-import { flowName, flowRunAnchor, pauseNodeName, pauseText } from '@/features/flows/labels'
+import { flowName, flowRunAnchor, pauseNeedsAgent, pauseText } from '@/features/flows/labels'
 import { useFlowRun } from '@/features/flows/useFlowRun'
 import { holdHandled, unmarkHandled } from '@/features/session/inflight'
 import { formatDateTime } from '@/lib/format'
@@ -54,20 +54,23 @@ function GateDetail({ nodeId, run, gate, ...actions }: {
   )
 }
 
-/** 暂停原因 agent_unavailable 要写节点名，节点名要从流程定义里找这一步的角色，所以只在这个原因时才读运行详情。 */
+/** 暂停说明需要 agent 的资料时，从流程快照找这一步的角色。 */
 function PauseText({ nodeId, run, pause }: { nodeId: string; run: FlowInboxItem['run']; pause: FlowPause }) {
-  return pause.reason === 'agent_unavailable' ? <UnavailablePause nodeId={nodeId} run={run} pause={pause} /> : <PauseLines run={run} pause={pause} />
+  return pauseNeedsAgent(pause, run.roles) ? <PauseWithRunDetail nodeId={nodeId} run={run} pause={pause} /> : <PauseLines run={run} pause={pause} />
 }
 
-function UnavailablePause({ nodeId, run, pause }: { nodeId: string; run: FlowInboxItem['run']; pause: FlowPause }) {
+function PauseWithRunDetail({ nodeId, run, pause }: { nodeId: string; run: FlowInboxItem['run']; pause: FlowPause }) {
   const { detail } = useFlowRun(nodeId, run.id)
   return <PauseLines run={run} pause={pause} flow={detail?.flow} nodeId={nodeId} />
 }
 
 function PauseLines({ run, pause, flow, nodeId }: { run: FlowInboxItem['run']; pause: FlowPause; flow?: Flow; nodeId?: string }) {
   const { t, i18n } = useTranslation()
-  const agents = useNodes((s) => (nodeId ? s.byId[nodeId]?.agents : undefined))
-  const text = pauseText(t, pause, pauseNodeName(run, flow, agents), (ms) => formatDateTime(ms, i18n.language))
+  const agents = useNodes((s) => {
+    const node = nodeId ? s.byId[nodeId] : undefined
+    return node?.agentsLoaded ? node.agents : undefined
+  })
+  const text = pauseText(t, pause, (ms) => formatDateTime(ms, i18n.language), { flow, roles: run.roles, agents })
   return (
     <>
       <p>{text.label}</p>

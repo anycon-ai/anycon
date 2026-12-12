@@ -139,3 +139,34 @@ it('falls back to a nameless sentence in the inbox when the agent cannot be foun
   expect(await screen.findByText('Waiting for the agent on the other node to become available. The run normally continues by itself when it does; you can also resume it.')).toBeInTheDocument()
   expect(screen.getByText('the agent on the other node is not available')).toBeInTheDocument()
 })
+
+it('loads the paused step and explains unavailable Auto mode in the inbox', async () => {
+  const run = flowRun({
+    status: 'paused', roles: { coder: { agent: 'claude@m1', mode: 'auto', no_push: true } },
+    pause: { reason: 'error', detail: 'invalid_settings', node: 'build' },
+  })
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [run], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow: builtinFlow(), execs: [], has_more: false })
+  act(() => useNodes.getState().setAgents(N, [mockAgent({ id: 'claude@m1', host: { node_id: 'm1', name: 'Mac' } })], 'missing-auto'))
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  const user = userEvent.setup()
+  await user.click(within(screen.getByTestId('inbox-row')).getByTestId('inbox-row-main'))
+  expect(await screen.findByText(/The agent on Mac can't use Auto mode right now/)).toBeInTheDocument()
+  expect(screen.getByText('a step failed too many times')).toBeInTheDocument()
+  expect(rpc.calls.find((call) => call.method === METHODS.FLOW_RUN_GET)?.params).toEqual({ id: run.id })
+})
+
+it('shows the generic invalid settings pause for a local agent without fetching the run detail', async () => {
+  const run = flowRun({
+    status: 'paused', roles: { coder: { agent: 'claude', mode: 'auto', no_push: true } },
+    pause: { reason: 'error', detail: 'invalid_settings', node: 'build' },
+  })
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [run], has_more: false })
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  const user = userEvent.setup()
+  await user.click(within(screen.getByTestId('inbox-row')).getByTestId('inbox-row-main'))
+  expect(screen.getByText('a step failed too many times')).toBeInTheDocument()
+  expect(rpc.methods()).not.toContain(METHODS.FLOW_RUN_GET)
+})

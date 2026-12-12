@@ -256,6 +256,10 @@
         "refusedAnon": "The other node refused this step (scope, capacity or quota). Resume the run when that is sorted out."
       }
     },
+    "autoModeUnavailable": {
+      "named": "The agent on {{name}} can't use Auto mode right now because trust in that node's reviewer is off or that node no longer provides a reviewer. Turn trust back on in this node's Mirror settings, then resume the run.",
+      "anonymous": "This agent can't use Auto mode right now because trust in the other node's reviewer is off or that node no longer provides a reviewer. Turn trust back on in this node's Mirror settings, then resume the run."
+    },
     "unknownStatus": "Unknown status",
     "unknownStep": "Unsupported step",
     "outline": "Flow outline",

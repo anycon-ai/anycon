@@ -126,3 +126,24 @@ it.each([
   await waitFor(() => expect(card).toHaveTextContent(hint))
   expect(within(card).getByRole('button', { name: 'Resume run' })).toBeInTheDocument()
 })
+
+it('shows the Auto mode recovery hint below the existing pause reason once the agent list loads', async () => {
+  const run = flowRun({
+    status: 'paused', pause: { reason: 'error', detail: 'invalid_settings', node: 'build' },
+    roles: { coder: { agent: 'claude@m1', mode: 'auto', no_push: true } },
+  })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow, execs: [], has_more: false })
+  useNodes.setState({ byId: { [N]: { ...useNodes.getState().byId[N]!, agents: [], agentsLoaded: false } } })
+  render(<TodoDetailPane node="aaaaaaaa" todo="t1" />)
+  const card = within(await screen.findByTestId('flow-run'))
+  const reason = await card.findByText('a step failed too many times · build')
+  const hint = /The agent on Mac can't use Auto mode right now/
+  expect(card.queryByText(hint)).toBeNull()
+
+  const agent = mockAgent({ id: 'claude@m1', host: { node_id: 'm1', name: 'Mac' } })
+  act(() => useNodes.getState().setAgents(N, [agent], 'missing-auto'))
+  expect(reason.nextElementSibling).toBe(card.getByText(hint))
+  act(() => useNodes.getState().setAgents(N, [{ ...agent, modes: [{ id: 'auto', label: 'Auto', risk: 'normal' }] }], 'has-auto'))
+  expect(card.queryByText(hint)).toBeNull()
+  expect(reason).toBeInTheDocument()
+})

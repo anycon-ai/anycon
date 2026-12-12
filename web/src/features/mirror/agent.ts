@@ -49,5 +49,5 @@ export function localizeAgentMode(t: TFunction, agent: AgentInfo, mode: ModeInfo
 
 /** 镜像会话还停在「自动」模式，而这个 agent 现在报的模式里已经没有它（信任被关掉，或对方不再提供审查器）。 */
 export function autoModeUnavailable(agent: AgentInfo | undefined, mode: string | null | undefined): boolean {
-  return !!agent?.host && mode === 'auto' && !(agent.modes ?? []).some((m) => m.id === 'auto')
+  return !!agent && (!!agent.host || agent.id.includes('@')) && mode === 'auto' && !(agent.modes ?? []).some((m) => m.id === 'auto')
 }

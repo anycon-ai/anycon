@@ -11,7 +11,7 @@ import type { ViewTodo } from '@/features/todos/types'
 import { flowError } from './errors'
 import { FlowGate } from './FlowGate'
 import { FlowResume } from './FlowResume'
-import { flowName, flowRunAnchor, pauseNodeName, pauseText, stepLabel } from './labels'
+import { flowName, flowRunAnchor, pauseText, stepLabel } from './labels'
 import { cancelFlow, isActiveRun, pauseFlow, useFlowRuns } from './service'
 import { useFlowRun } from './useFlowRun'
 
@@ -36,7 +36,7 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
   const { detail, run: loadedRun, online, error, retry } = useFlowRun(nodeId, id)
   const run = loadedRun ?? summary
   const order = useNodes((s) => s.order)
-  const agents = useNodes((s) => s.byId[nodeId]?.agents)
+  const agents = useNodes((s) => s.byId[nodeId]?.agentsLoaded ? s.byId[nodeId].agents : undefined)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmCancel, setConfirmCancel] = useState(false)
@@ -57,7 +57,7 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
   const status = run?.status
   const statusKey = status === 'running' || status === 'waiting' || status === 'paused' || status === 'done' || status === 'cancelled' ? status : 'unknown'
   const hold = run?.hold
-  const pause = run?.pause ? pauseText(t, run.pause, pauseNodeName(run, detail?.flow, agents), (ms) => formatDateTime(ms, i18n.language)) : undefined
+  const pause = run?.pause ? pauseText(t, run.pause, (ms) => formatDateTime(ms, i18n.language), { flow: detail?.flow, roles: run.roles, agents }) : undefined
   return (
     <article id={flowRunAnchor(id)} className="scroll-mt-4 space-y-3 rounded-md border border-border p-3 text-sm" data-testid="flow-run">
       <h4 className="font-semibold">{run ? flowName(t, run.flow_id, run.flow_name) : t('flows.run')}</h4>
@@ -73,7 +73,7 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
               <p>
                 {pause?.label}
                 {run.pause.node ? ` · ${cleanStepId(run.pause.node)}` : null}
-                {run.pause.resume_at_ms != null && !pause?.hint ? ` · ${t('flows.autoResume', { time: formatDateTime(run.pause.resume_at_ms, i18n.language) })}` : null}
+                {run.pause.resume_at_ms != null && !(run.pause.reason === 'agent_unavailable' && pause?.hint) ? ` · ${t('flows.autoResume', { time: formatDateTime(run.pause.resume_at_ms, i18n.language) })}` : null}
               </p>
               {pause?.hint ? <p>{pause.hint}</p> : null}
             </>

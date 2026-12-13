@@ -125,22 +125,24 @@ test.describe.serial('happy path', () => {
     await expect(model).toHaveAttribute('data-value', 'mock-large', { timeout: 15_000 })
     await expect(mode).toHaveAttribute('data-value', 'ask')
 
-    // 模型 → mock-small（没有 thinking，控件整体隐藏）→ 再切回 mock-large
+    // 模型和思考共用一个弹层。模型 → mock-small（没有 thinking，按钮上的等级和弹层里的滑块都消失）→ 再切回 mock-large；
+    // 选了模型弹层不关
     await model.click()
     await page.getByTestId('option-model-mock-small').click()
     await expect(model).toHaveAttribute('data-value', 'mock-small')
     await expect(thinking).toHaveCount(0)
-    await model.click()
+    await expect(page.getByTestId('option-thinking-slider')).toHaveCount(0)
     await page.getByTestId('option-model-mock-large').click()
     await expect(model).toHaveAttribute('data-value', 'mock-large')
 
-    // 思考 → low（下拉：打开才有各个等级，选中的等级项 aria-checked）
+    // 思考 → low（点滑块下面的等级名；选中的那个 data-state=checked）
     await expect(thinking).toBeVisible()
-    await thinking.click()
     await page.getByTestId('option-thinking-low').click()
     await expect(thinking).toHaveAttribute('data-value', 'low')
-    await thinking.click()
-    await expect(page.getByTestId('option-thinking-low')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('option-thinking-low')).toHaveAttribute('data-state', 'checked')
+    // 键盘：滑块上按 → 回到 high
+    await page.getByTestId('option-thinking-thumb').press('ArrowRight')
+    await expect(thinking).toHaveAttribute('data-value', 'high')
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('option-thinking-low')).toHaveCount(0)
 

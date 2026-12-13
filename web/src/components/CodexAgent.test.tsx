@@ -61,16 +61,18 @@ function Controls({ agent = codexAgent(), onChange, layout = 'inline', idPrefix 
 
 type User = ReturnType<typeof userEvent.setup>
 
-/** 思考等级是下拉：打开之后才有各个等级项（`<prefix>-thinking-<id>`，选中的 `aria-checked=true`）。 */
+/**
+ * 思考等级在模型的弹层里（内联布局）：打开之后滑块下面才有各个等级名（`<prefix>-thinking-<id>`，选中的 `data-state=checked`）。
+ * 堆叠布局里滑块直接铺开，不用打开。
+ */
 async function openThinking(user: User, prefix = 'option'): Promise<void> {
+  if (screen.queryByTestId(`${prefix}-thinking-slider`)) return
   await user.click(screen.getByTestId(`${prefix}-thinking`))
-  await screen.findByRole('menu')
+  await screen.findByTestId(`${prefix}-thinking-slider`)
 }
-/** 当前打开的菜单里各等级项的 id 和选中状态。 */
+/** 滑块下面各等级的 id 和选中状态（按从浅到深）。 */
 const thinkingItems = (prefix = 'option'): Array<[string, string | null]> =>
-  within(screen.getByRole('menu'))
-    .getAllByRole('menuitemradio')
-    .map((el) => [(el.getAttribute('data-testid') ?? '').replace(`${prefix}-thinking-`, ''), el.getAttribute('aria-checked')])
+  [...screen.getByTestId(`${prefix}-thinking-slider`).querySelectorAll(`[data-testid^="${prefix}-thinking-"][data-state]`)].map((el) => [(el.getAttribute('data-testid') ?? '').replace(`${prefix}-thinking-`, ''), el.getAttribute('data-state')])
 
 describe('Codex: settings controls (new-session form, info panel, node defaults)', () => {
   it('defaults to the flagged model, its own default thinking level, the normal default mode and the declared option defaults', () => {
@@ -86,10 +88,10 @@ describe('Codex: settings controls (new-session form, info panel, node defaults)
     expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-value', 'medium')
     await openThinking(user)
     expect(thinkingItems()).toEqual([
-      ['low', 'false'],
-      ['medium', 'true'],
-      ['high', 'false'],
-      ['xhigh', 'false'],
+      ['low', 'unchecked'],
+      ['medium', 'checked'],
+      ['high', 'unchecked'],
+      ['xhigh', 'unchecked'],
     ])
     await user.keyboard('{Escape}')
     expect(screen.getByTestId('option-mode')).toHaveTextContent('Workspace')
@@ -106,14 +108,12 @@ describe('Codex: settings controls (new-session form, info panel, node defaults)
     // xhigh 不在 mini 里：回落到 mini 的默认 low
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'codex-mini', thinking: 'low' }))
     expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-value', 'low')
-    await openThinking(user)
+    // 弹层还开着：滑块已经换成 mini 的那组等级
     expect(screen.queryByTestId('option-thinking-xhigh')).toBeNull()
     expect(screen.getByTestId('option-thinking-minimal')).toBeInTheDocument()
-    expect(screen.getByTestId('option-thinking-low')).toHaveAttribute('aria-checked', 'true')
-    await user.keyboard('{Escape}')
+    expect(screen.getByTestId('option-thinking-low')).toHaveAttribute('data-state', 'checked')
 
-    await user.click(screen.getByTestId('option-model'))
-    await user.click(await screen.findByTestId('option-model-codex-plain'))
+    await user.click(screen.getByTestId('option-model-codex-plain'))
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'codex-plain', thinking: null }))
     expect(screen.queryByTestId('option-thinking')).toBeNull()
   })
@@ -176,9 +176,8 @@ describe('Codex: settings controls (new-session form, info panel, node defaults)
     render(<Controls layout="stacked" idPrefix="info" />)
     expect(screen.getByTestId('info-model')).toHaveTextContent('Codex Large')
     expect(screen.getByTestId('info-thinking')).toHaveAttribute('data-value', 'medium')
-    await openThinking(user, 'info')
-    expect(screen.getByTestId('info-thinking-medium')).toHaveAttribute('aria-checked', 'true')
-    await user.keyboard('{Escape}')
+    // 堆叠布局：滑块直接铺在面板里
+    expect(screen.getByTestId('info-thinking-medium')).toHaveAttribute('data-state', 'checked')
     expect(screen.getByTestId('info-mode')).toHaveAttribute('data-value', 'workspace')
     await user.click(screen.getByTestId('info-more'))
     expect(await screen.findByTestId('option-extra-plan_mode')).toBeInTheDocument()

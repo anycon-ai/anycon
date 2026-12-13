@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { resolveDefaults, type Selection, type SettingsField } from '@/features/settings/resolve'
@@ -7,8 +7,7 @@ import type { AgentInfo, CommandInfo, ConfigOption } from '@/protocol'
 import { mockAgent } from '@/test/factories'
 import { SettingsControls } from './SettingsControls'
 
-function Harness({ onChange, initial, ...rest }: { onChange?: (s: Selection) => void; initial?: Partial<Selection>; dangerousForbidden?: boolean; disabled?: boolean; pending?: ReadonlySet<SettingsField> }) {
-  const agent = mockAgent()
+function Harness({ onChange, initial, agent = mockAgent(), ...rest }: { onChange?: (s: Selection) => void; initial?: Partial<Selection>; agent?: AgentInfo; dangerousForbidden?: boolean; disabled?: boolean; pending?: ReadonlySet<SettingsField>; layout?: 'inline' | 'stacked' }) {
   const [sel, setSel] = useState<Selection>({ ...resolveDefaults(agent, []), ...initial })
   return (
     <SettingsControls
@@ -28,13 +27,23 @@ function Harness({ onChange, initial, ...rest }: { onChange?: (s: Selection) => 
 describe('SettingsControls', () => {
   it('marks queued (not yet applied) controls in a subtler color with a tooltip, without adding any line', () => {
     const { container } = render(<Harness pending={new Set<SettingsField>(['model'])} />)
+    // 模型和思考在同一颗按钮上：只有排队中的那段文字变浅
     const model = screen.getByTestId('option-model')
     expect(model).toHaveAttribute('data-pending', 'true')
-    expect(model).toHaveClass('text-fg-subtle')
+    expect(within(model).getByText('Mock Large')).toHaveClass('text-fg-subtle')
     expect(model).toHaveAttribute('title', 'Change will apply when this turn ends.')
     expect(screen.getByTestId('option-thinking')).not.toHaveAttribute('data-pending')
     expect(screen.getByTestId('option-thinking')).not.toHaveClass('text-fg-subtle')
     expect(container.querySelector('p')).toBeNull()
+  })
+  it('marks only the thinking part of the shared trigger when only the thinking level is queued', () => {
+    render(<Harness pending={new Set<SettingsField>(['thinking'])} />)
+    const model = screen.getByTestId('option-model')
+    expect(model).not.toHaveAttribute('data-pending')
+    expect(within(model).getByText('Mock Large')).not.toHaveClass('text-fg-subtle')
+    expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-pending', 'true')
+    expect(screen.getByTestId('option-thinking')).toHaveClass('text-fg-subtle')
+    expect(model).toHaveAttribute('title', 'Change will apply when this turn ends.')
   })
   it('the offline reason wins over the queued hint', () => {
     render(<Harness disabled pending={new Set<SettingsField>(['model'])} />)
@@ -47,17 +56,21 @@ describe('SettingsControls', () => {
     expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-value', 'high')
     expect(screen.getByTestId('option-mode')).toHaveTextContent('Ask')
     expect(screen.getByTestId('option-more')).toBeInTheDocument()
-    // 思考等级是下拉：打开之后才有各个等级，当前的那个是选中状态
+    // 模型和思考共用一个弹层：打开之后上面是模型列表，下面是思考等级的滑块
     expect(screen.queryByTestId('option-thinking-low')).toBeNull()
-    await user.click(screen.getByTestId('option-thinking'))
-    expect(await screen.findByTestId('option-thinking-low')).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByTestId('option-thinking-high')).toHaveAttribute('aria-checked', 'true')
+    await user.click(screen.getByTestId('option-model'))
+    const popover = await screen.findByTestId('option-model-popover')
+    expect(popover).toHaveAccessibleName('Model and thinking')
+    expect(within(popover).getByRole('radio', { name: /Mock Large/ })).toHaveAttribute('aria-checked', 'true')
+    expect(within(popover).getByRole('radio', { name: /Mock Small/ })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByTestId('option-thinking-low')).toHaveAttribute('data-state', 'unchecked')
+    expect(screen.getByTestId('option-thinking-high')).toHaveAttribute('data-state', 'checked')
+    expect(within(popover).getByRole('slider', { name: 'Thinking' })).toHaveAttribute('aria-valuetext', 'high')
   })
 
   it('names each trigger with the option and its current value, including a dangerous mode', () => {
     const { unmount } = render(<Harness />)
-    expect(screen.getByRole('button', { name: 'Model: Mock Large' })).toBe(screen.getByTestId('option-model'))
-    expect(screen.getByRole('button', { name: 'Thinking: high' })).toBe(screen.getByTestId('option-thinking'))
+    expect(screen.getByRole('button', { name: 'Model: Mock Large, Thinking: high' })).toBe(screen.getByTestId('option-model'))
     expect(screen.getByRole('button', { name: 'Permission mode: Ask' })).toBe(screen.getByTestId('option-mode'))
     expect(screen.getByRole('button', { name: 'More' })).toBe(screen.getByTestId('option-more'))
     unmount()
@@ -78,12 +91,120 @@ describe('SettingsControls', () => {
     await user.click(await screen.findByTestId('option-model-mock-small'))
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'mock-small', thinking: null }))
     expect(screen.queryByTestId('option-thinking')).toBeNull()
-    await user.click(screen.getByTestId('option-model'))
-    await user.click(await screen.findByTestId('option-model-mock-large'))
+    // 弹层不关：滑块跟着模型消失 / 出现
+    expect(screen.queryByTestId('option-thinking-slider')).toBeNull()
+    await user.click(screen.getByTestId('option-model-mock-large'))
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'mock-large', thinking: 'high' }))
+    expect(screen.getByTestId('option-thinking-slider')).toHaveAttribute('data-value', 'high')
   })
 
-  it('changes the thinking level via the dropdown', async () => {
+  it('moves focus through the model list with the arrow keys without selecting, and selects with Enter', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness onChange={onChange} />)
+    await user.click(screen.getByTestId('option-model'))
+    const large = await screen.findByTestId('option-model-mock-large')
+    expect(large).toHaveFocus()
+    expect(screen.getByTestId('option-model-mock-small')).toHaveAttribute('tabindex', '-1')
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByTestId('option-model-mock-small')).toHaveFocus()
+    expect(onChange).not.toHaveBeenCalled()
+    await user.keyboard('{ArrowDown}')
+    expect(large).toHaveFocus()
+    await user.keyboard('{End}{Enter}')
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'mock-small' }))
+  })
+
+  it('steps the thinking slider with the keyboard, committing each step once', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness onChange={onChange} />)
+    await user.click(screen.getByTestId('option-model'))
+    const thumb = await screen.findByRole('slider', { name: 'Thinking' })
+    act(() => thumb.focus())
+    await user.keyboard('{ArrowLeft}')
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: 'low' }))
+    expect(thumb).toHaveAttribute('aria-valuetext', 'low')
+    expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-value', 'low')
+  })
+
+  it('plays the max-out moment only when the level is pulled up to the top, not when it already sits there', async () => {
+    const levels = ['off', 'low', 'medium', 'high', 'max'].map((id) => ({ id, label: id }))
+    const agent = mockAgent({ models: [{ id: 'deep', label: 'Deep', default: true, thinking: { options: levels, default: 'medium' } }, { id: 'flat', label: 'Flat', thinking: null }] })
+    const user = userEvent.setup()
+    const { unmount } = render(<Harness agent={agent} initial={{ model: 'deep', thinking: 'max' }} />)
+    await user.click(screen.getByTestId('option-model'))
+    const slider = await screen.findByTestId('option-thinking-slider')
+    expect(slider).toHaveAttribute('data-max', 'true')
+    expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-max', 'true')
+    expect(document.querySelector('.thinking-max-range')).not.toBeNull()
+    expect(document.querySelector('.thinking-max-burst')).toBeNull()
+    unmount()
+
+    render(<Harness agent={agent} initial={{ model: 'deep', thinking: 'medium' }} />)
+    expect(screen.getByTestId('option-thinking')).not.toHaveAttribute('data-max')
+    await user.click(screen.getByTestId('option-model'))
+    expect(await screen.findByTestId('option-thinking-slider')).not.toHaveAttribute('data-max')
+    await user.click(screen.getByTestId('option-thinking-max'))
+    expect(screen.getByTestId('option-thinking-slider')).toHaveAttribute('data-max', 'true')
+    expect(document.querySelectorAll('.thinking-max-burst .thinking-max-spark')).toHaveLength(6)
+    expect(document.querySelector('.thinking-max-sheen')).not.toBeNull()
+    // 挪开就卸掉，不留痕
+    await user.click(screen.getByTestId('option-thinking-high'))
+    expect(document.querySelector('.thinking-max-burst')).toBeNull()
+    expect(document.querySelector('.thinking-max-range')).toBeNull()
+  })
+
+  it('does not play the max-out moment when the level reaches the top from elsewhere after the user moved off it', async () => {
+    const levels = ['low', 'medium', 'max'].map((id) => ({ id, label: id }))
+    const agent = mockAgent({ models: [{ id: 'deep', label: 'Deep', default: true, thinking: { options: levels, default: 'medium' } }, { id: 'flat', label: 'Flat', thinking: null }] })
+    const user = userEvent.setup()
+    const base: Selection = { ...resolveDefaults(agent, []), model: 'deep', thinking: 'medium' }
+    const props = { agent, onChange: () => {}, customKey: 'n:mock', idPrefix: 'option', layout: 'stacked' as const }
+    const { rerender } = render(<SettingsControls {...props} value={base} />)
+    await user.click(screen.getByTestId('option-thinking-max'))
+    rerender(<SettingsControls {...props} value={{ ...base, thinking: 'max' }} />)
+    expect(document.querySelector('.thinking-max-burst')).not.toBeNull()
+    await user.click(screen.getByTestId('option-thinking-low'))
+    rerender(<SettingsControls {...props} value={{ ...base, thinking: 'low' }} />)
+    // 别的设备改成了 max：渐变照常，动效不放
+    rerender(<SettingsControls {...props} value={{ ...base, thinking: 'max' }} />)
+    expect(screen.getByTestId('option-thinking-slider')).toHaveAttribute('data-max', 'true')
+    expect(document.querySelector('.thinking-max-burst')).toBeNull()
+  })
+
+  it('stacked layout: the slider sits in the sheet itself, and the model popover lists only models and closes on pick', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness onChange={onChange} layout="stacked" />)
+    expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-value', 'high')
+    expect(within(screen.getByTestId('option-thinking')).getByRole('slider', { name: 'Thinking' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Model: Mock Large' })).toBe(screen.getByTestId('option-model'))
+    await user.click(screen.getByTestId('option-thinking-low'))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: 'low' }))
+    await user.click(screen.getByTestId('option-model'))
+    const popover = await screen.findByTestId('option-model-popover')
+    expect(within(popover).queryByRole('slider')).toBeNull()
+    await user.click(within(popover).getByTestId('option-model-mock-small'))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'mock-small', thinking: null }))
+    expect(screen.queryByTestId('option-model-popover')).toBeNull()
+    expect(screen.queryByTestId('option-thinking')).toBeNull()
+  })
+
+  it('shows only the thinking part when the agent has a single model', async () => {
+    const agent = mockAgent({ models: [{ id: 'only', label: 'Only', default: true, thinking: { options: [{ id: 'low', label: 'low' }, { id: 'high', label: 'high' }], default: 'low' } }] })
+    const user = userEvent.setup()
+    render(<Harness agent={agent} initial={{ model: 'only', thinking: 'low' }} />)
+    expect(screen.queryByTestId('option-model')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Thinking: low' })).toBe(screen.getByTestId('option-thinking-trigger'))
+    await user.click(screen.getByTestId('option-thinking-trigger'))
+    const popover = await screen.findByTestId('option-model-popover')
+    expect(popover).toHaveAccessibleName('Thinking')
+    expect(within(popover).queryByRole('radiogroup')).toBeNull()
+  })
+
+  it('changes the thinking level by clicking a level name under the slider', async () => {
     const onChange = vi.fn()
     const user = userEvent.setup()
     render(<Harness onChange={onChange} />)

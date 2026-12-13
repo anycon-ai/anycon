@@ -528,6 +528,73 @@ html[data-font='lg'] {
   animation: anycon-check-draw 420ms cubic-bezier(0.65, 0, 0.35, 1) 60ms both;
 }
 
+/* 思考等级拉满（components/ModelThinkingControl）。常驻的只有静态的样子：滑轨填充从强调色渐变到暖橙（oklch 插值，中间过一段品红），
+   滑块描边换成暖橙；输入框下面那颗按钮里的 🧠 也换成暖橙。
+   从下面拉到最后一档那一刻放一次时刻反馈：滑块弹一下、几粒火花从滑块飞出、一道光扫过填充，560ms 内播完、不循环。
+   组件只在「刚拉到」时挂上这些元素、换 key 重放；挪开就卸掉。火花飞出的距离不超过滑块到弹层边缘的内边距 */
+.thinking-max-range {
+  background-image: linear-gradient(90deg in oklch, var(--accent), var(--chart-2));
+}
+.thinking-max-core {
+  border-color: var(--chart-2);
+}
+@keyframes anycon-max-pop {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.4);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.thinking-max-pop {
+  animation: anycon-max-pop 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.thinking-max-burst {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+@keyframes anycon-max-spark {
+  0% {
+    transform: rotate(var(--spark-angle)) translateX(0.375rem) scale(1);
+    opacity: 1;
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(var(--spark-angle)) translateX(1.125rem) scale(0.3);
+    opacity: 0;
+  }
+}
+.thinking-max-spark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0.25rem;
+  height: 0.25rem;
+  margin: -0.125rem;
+  border-radius: 9999px;
+  background: var(--chart-2);
+  animation: anycon-max-spark 520ms cubic-bezier(0.33, 1, 0.68, 1) both;
+}
+.thinking-max-spark-alt {
+  background: var(--accent-text);
+  animation-delay: 40ms;
+}
+/* 扫过填充的光：同信息面板的 token-sweep，渐变宽 300%，从左边界外走到右边界外，播完不留痕 */
+.thinking-max-sheen {
+  position: absolute;
+  inset: 0;
+  background-image: linear-gradient(100deg, transparent 38%, rgb(255 255 255 / 0.7) 50%, transparent 62%);
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  animation: anycon-token-sweep 560ms ease-out both;
+}
+
 /* 连接图（features/onboarding/ConnectionDiagram，DESIGN.md「进度图和讲解动画」）：部件出现时各自播一次入场动画，
    留在图上时不重播，不循环。路径都带 pathLength = 1，所以虚线的长度按整条路径的比例算 */
 .cd-draw {
@@ -684,6 +751,14 @@ html[data-font='lg'] {
   .moment-pop,
   .moment-check path {
     animation: none;
+  }
+  /* 拉满：不动，直接是渐变的终态 */
+  .thinking-max-pop {
+    animation: none;
+  }
+  .thinking-max-burst,
+  .thinking-max-sheen {
+    display: none;
   }
   /* 连接图：部件直接是终态；沿路径走的点和一闪而过的高亮在静态图里没有意义，不画 */
   .cd-draw,

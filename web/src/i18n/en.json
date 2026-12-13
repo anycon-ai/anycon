@@ -2060,6 +2060,7 @@
     "agent": "Agent",
     "model": "Model",
     "thinking": "Thinking",
+    "modelAndThinking": "Model and thinking",
     "mode": "Permission mode",
     "more": "More",
     "moreChanged": "More, {{count}} changed",

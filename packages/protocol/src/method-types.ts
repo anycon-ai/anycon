@@ -21,9 +21,13 @@ import type {
   EnrollInfo,
   Flow,
   FlowChanged,
+  FlowChecksParams,
+  FlowChecksResult,
   FlowConfigChanged,
   FlowConfigGetResult,
   FlowConfigSetParams,
+  FlowDraftParams,
+  FlowDraftResult,
   FlowGateAnswerParams,
   FlowIdParams,
   FlowListResult,
@@ -355,6 +359,8 @@ export interface RequestMethods {
   'flow.run_get': { params: FlowRunGetParams; result: FlowRunGetResult }
   'flow.run_pause': { params: FlowRunIdParams; result: FlowRun }
   'flow.run_resume': { params: FlowRunResumeParams; result: FlowRun }
+  'flow.draft': { params: FlowDraftParams; result: FlowDraftResult }
+  'flow.checks': { params: FlowChecksParams; result: FlowChecksResult }
   'flow.gate_answer': { params: FlowGateAnswerParams; result: FlowRun }
   'flow.run_cancel': { params: FlowRunIdParams; result: FlowRun }
   'flow.config_get': { params: Empty; result: FlowConfigGetResult }

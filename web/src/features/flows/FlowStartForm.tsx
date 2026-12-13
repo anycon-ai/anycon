@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link } from '@tanstack/react-router'
-import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowStartParams, type MirrorLink } from '@/protocol'
-import { useNodes, readyAgents } from '@/stores/nodes'
+import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowStartParams, type MirrorLink, type NodeInfo } from '@/protocol'
+import { useNodes } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { AgentPicker } from '@/components/AgentPicker'
-import { sessionAgentChoices } from '@/features/mirror/agent'
 import { listMirrorLinks } from '@/features/mirror/links'
 import { useNodeParam } from '@/lib/nav'
 import { Button } from '@/ui/Button'
@@ -17,10 +16,12 @@ import { toast } from '@/stores/ui'
 import { declaresNoPush } from '@/features/todos/dispatch'
 import type { ViewTodo } from '@/features/todos/types'
 import { dueFromInput } from '@/features/todos/ui/CaptureForm'
-import { BUILTIN_FLOW, roleLabel } from './labels'
+import { usePrerequisites } from './Prerequisites'
+import { InvalidFlow } from './FlowPicker'
+import { roleLabel } from './labels'
 import { startFlow } from './service'
 import { flowError } from './errors'
-import { defaultRoleAgent, needsApproval, quotaHints } from './roleAgent'
+import { defaultRoleAgent, needsApproval, quotaHints, roleAgents } from './roleAgent'
 
 interface RoleChoice {
   agentId: string
@@ -29,8 +30,6 @@ interface RoleChoice {
 }
 
 const hostName = (agent: AgentInfo): string => cleanHintText(agent.host?.name) || agent.host?.node_id || ''
-
-const localFirst = (a: AgentInfo, b: AgentInfo): number => Number(!!a.host) - Number(!!b.host) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 
 function agentFor(name: string, roles: Flow['roles'], choices: Record<string, RoleChoice>, agents: AgentInfo[], resolving = new Set<string>()): AgentInfo | undefined {
   const role = roles[name]
@@ -43,7 +42,8 @@ function agentFor(name: string, roles: Flow['roles'], choices: Record<string, Ro
   return defaultRoleAgent(agents)
 }
 
-export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onClose }: {
+export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setBusy, onClose }: {
+  flowId: string
   item: ViewTodo
   project: string
   worktreeReady: boolean
@@ -56,8 +56,7 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
   const online = entry?.conn === 'ready' && !entry.versionMismatch
   const nodeParam = useNodeParam(item.node_id)
   // 镜像 agent 也能担任角色（daemon.md § 30.16）：可用的参与预选，不可用的只在下拉里置灰并写原因
-  const agents = readyAgents(entry)
-  const listed = [...agents].sort(localFirst).concat(sessionAgentChoices(entry).filter((agent) => !agents.includes(agent)))
+  const { ready: agents, listed } = roleAgents(entry)
   const hasMirror = listed.some((agent) => agent.host)
   const [links, setLinks] = useState<MirrorLink[]>([])
   const [flow, setFlow] = useState<Flow>()
@@ -67,13 +66,14 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
   const [maxInput, setMaxInput] = useState<string>()
   const [deadlineInput, setDeadlineInput] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [rejectedJudge, setRejectedJudge] = useState<NodeInfo>()
   const attempt = useRef<{ signature: string; id: string } | null>(null)
 
   useEffect(() => {
     if (!online) return
     let live = true
     setLoadingError(false)
-    void rpc().request<Flow>(item.node_id, METHODS.FLOW_GET, { id: BUILTIN_FLOW }).then(
+    void rpc().request<Flow>(item.node_id, METHODS.FLOW_GET, { id: flowId }).then(
       (definition) => {
         if (live) setFlow(definition)
       },
@@ -82,7 +82,7 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
       },
     )
     return () => { live = false }
-  }, [item.node_id, online, retry])
+  }, [flowId, item.node_id, online, retry])
 
   const bound = flow?.bounds?.max_dispatches
   const maxText = maxInput ?? (bound === undefined ? '' : String(Math.max(1, bound)))
@@ -107,7 +107,8 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
   const quota = bound === undefined ? [] : quotaHints(roles.flatMap((role) => (role.agent ? [role.agent] : [])), links, bound)
   const needsConfirmation = roles.some((role) => !role.noPush && !role.allowPush)
   const blocked = !online ? t('dispatch.blocked.offline') : !project ? t('dispatch.blocked.noProject') : !worktreeReady ? t('flows.worktreeRequired') : !agents.length ? t('dispatch.blocked.noAgent') : null
-  const canStart = flow && bound !== undefined && !flow.errors?.length && !loadingError && !blocked && !needsConfirmation && maxValid && deadlineValid
+  const requirements = usePrerequisites(item.node_id, flow, project, online, !!rejectedJudge && rejectedJudge === entry?.info)
+  const canStart = flow && requirements.ready && bound !== undefined && !flow.errors?.length && !loadingError && !blocked && !needsConfirmation && maxValid && deadlineValid
 
   async function send() {
     if (!canStart || busy) return
@@ -117,7 +118,7 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
     }
     const params: FlowStartParams = {
       todo_id: item.id,
-      flow_id: BUILTIN_FLOW,
+      flow_id: flowId,
       project,
       roles: Object.fromEntries(roles.map(({ name, agent, model, noPush }): [string, FlowRole] => [
         name, { agent: agent?.id, ...(model.trim() ? { model: model.trim() } : {}), no_push: noPush },
@@ -136,7 +137,8 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
       onClose()
     } catch (cause) {
       if (cause instanceof RpcCallError && cause.kind === 'rpc') attempt.current = null
-      setError(flowError(cause, t))
+      if (cause instanceof RpcCallError && cause.field === 'judge' && cause.reason === 'not_configured') setRejectedJudge(entry?.info)
+      else setError(flowError(cause, t))
     } finally {
       setBusy(false)
     }
@@ -150,7 +152,8 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
           <Button type="button" size="sm" onClick={() => setRetry((n) => n + 1)}>{t('todos.retry')}</Button>
         </div>
       ) : !flow && online ? <p role="status">{t('flows.loadingTemplate')}</p> : null}
-      {flow?.errors?.length || (flow && bound === undefined) ? <p role="alert" className="text-danger">{t('flows.templateFailed')}</p> : null}
+      {flow?.errors?.length && !flow.builtin ? <InvalidFlow node={item.node_id} id={flowId} name={flow.name} />
+        : flow?.errors?.length || (flow && bound === undefined) ? <p role="alert" className="text-danger">{t('flows.templateFailed')}</p> : null}
       {bound !== undefined ? <p className="text-fg-muted">{t('flows.worstCase', { count: bound })}</p> : null}
       {quota.map((hint) => (
         <p key={hint.nodeId} className={hint.short ? 'text-warning' : 'text-fg-muted'} data-testid="flow-quota" data-short={hint.short}>
@@ -158,6 +161,7 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
           {hint.short ? ` ${t('flows.quotaShort', { max: bound })}` : null}
         </p>
       ))}
+      {requirements.content}
       {roles.map(({ name, role, agent, model, noPush, allowPush }) => {
         const label = roleLabel(t, flow?.id, name, role.label)
         const models = agent?.models ?? []
@@ -190,10 +194,11 @@ export function FlowStartForm({ item, project, worktreeReady, busy, setBusy, onC
               </label>
               {custom ? <datalist id={`flow-models-${name}`}>{models.map((option) => <option key={option.id} value={option.id}>{cleanHintText(option.label)}</option>)}</datalist> : null}
             </div>
+            {agent && noPush && <p className="text-fg-muted">{t('dispatch.noPush')}</p>}
             {agent?.host ? (
               <div className="space-y-1 text-fg-muted" data-testid={`flow-mirror-${name}`}>
                 <p>{t('flows.roleMirrorNote', { name: hostName(agent) })}</p>
-                {needsApproval(agent) ? (
+                {needsApproval(agent, role.agent === agent.id ? role.mode : undefined) ? (
                   <p>
                     <Trans t={t} i18nKey="flows.roleNotUnattended" values={{ name: hostName(agent) }} components={{ settings: <Link className="text-accent-text underline" to="/n/$node/settings" params={{ node: nodeParam }} search={{ tab: 'mirror' }}>{t('mirror.kind')}</Link> }} />
                   </p>

@@ -1,16 +1,18 @@
-// Twin 区的两个标签：Twin（运行状态，`/twin`）和规则（`/rules`），放在页面顶栏里代替面包屑（spec/web.md § 14.8）。
+// Twin、规则、流程的标签，放在页面顶栏里代替面包屑（spec/web.md § 14.8）。
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { useLibraryNodes } from '@/features/flows/library/store'
 import { useRulesAvailable } from '@/features/rules/store'
 import { useTwinAvailable } from '@/features/twin/store'
 import { cn } from '@/ui/cn'
 
 /**
- * 是一组链接而不是 Radix Tabs：两页各有自己的地址，书签、通知落点和「引用的规则」链接照旧能直达。
- * 只放有节点支持的那一页；当前这一页总在（直接打开地址时页面自己说明不支持）。
+ * 是一组链接而不是 Radix Tabs：各页有自己的地址，书签、通知落点和「引用的规则」链接照旧能直达。
+ * 当前页的标签总在，其余标签按节点支持的能力显示（§ 14.8、§ 17.4）。
  */
-export function TwinRulesTabs({ current }: { current: 'twin' | 'rules' }) {
+export function TwinRulesTabs({ current }: { current: 'twin' | 'rules' | 'flows' }) {
   const { t } = useTranslation()
+  const flows = useLibraryNodes().length > 0 || current === 'flows'
   const twin = useTwinAvailable() || current === 'twin'
   const rules = useRulesAvailable() || current === 'rules'
   const tab = (on: boolean): string =>
@@ -28,6 +30,11 @@ export function TwinRulesTabs({ current }: { current: 'twin' | 'rules' }) {
       {rules ? (
         <Link to="/rules" aria-current={current === 'rules' ? 'page' : undefined} className={tab(current === 'rules')} data-testid="twin-rules-tab-rules">
           {t('rules.title')}
+        </Link>
+      ) : null}
+      {flows ? (
+        <Link to="/flows" aria-current={current === 'flows' ? 'page' : undefined} className={tab(current === 'flows')} data-testid="twin-rules-tab-flows">
+          {t('flows.title')}
         </Link>
       ) : null}
     </nav>

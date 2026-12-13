@@ -1,20 +1,19 @@
-import { useMemo, useState } from 'react'
-import { Link } from '@tanstack/react-router'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Flow, FlowExec, FlowNode, FlowRun } from '@/protocol'
+import type { FlowRun } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
 import { formatDateTime } from '@/lib/format'
 import { shortNodeId } from '@/lib/ids'
 import { Button } from '@/ui/Button'
 import { Dialog } from '@/ui/Overlay'
 import type { ViewTodo } from '@/features/todos/types'
+import { RunOutline, PauseDetail } from './RunOutline'
 import { flowError } from './errors'
 import { FlowGate } from './FlowGate'
 import { FlowResume } from './FlowResume'
-import { flowName, flowRunAnchor, pauseText, stepLabel } from './labels'
+import { flowName, flowRunAnchor, pauseText } from './labels'
 import { cancelFlow, isActiveRun, pauseFlow, useFlowRuns } from './service'
 import { useFlowRun } from './useFlowRun'
-
 
 export function TodoFlowRuns({ item }: { item: ViewTodo }) {
   const { t } = useTranslation()
@@ -78,7 +77,8 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
               {pause?.hint ? <p>{pause.hint}</p> : null}
             </>
           ) : null}
-          {hold ? <p>{t(hold === 'capacity' || hold === 'node_paused' ? `flows.hold.${hold}` : 'flows.unknownStatus')}</p> : null}
+          {run.pause && status === 'paused' && <PauseDetail node={nodeId} flow={detail?.flow} pause={run.pause} />}
+          {hold ? <p>{t(hold === 'judge' || hold === 'capacity' || hold === 'node_paused' ? `flows.hold.${hold}` : 'flows.unknownStatus')}</p> : null}
         </div>
       ) : null}
       {error ? (
@@ -109,86 +109,4 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
 
 function cleanStepId(id: string): string {
   return id.replace(/[^a-z0-9_]/g, '')
-}
-
-function RunOutline({ flow, execs, nodeParam }: { flow: Flow; execs: FlowExec[]; nodeParam: string }) {
-  const { t } = useTranslation()
-  const { byNode, blockPosition } = useMemo(() => {
-    const positions = new Map<string, number>()
-    const map = new Map<string, FlowExec[]>()
-    for (const exec of execs) {
-      const entries = map.get(exec.node) ?? []
-      entries.push(exec)
-      map.set(exec.node, entries)
-      for (const position of exec.at) positions.set(position.node, position.index)
-    }
-    return { byNode: map, blockPosition: positions }
-  }, [execs])
-  return <OutlineList nodes={flow.body} byNode={byNode} blockPosition={blockPosition} flowId={flow.id} nodeParam={nodeParam} label={t('flows.outline')} />
-}
-
-function OutlineList({ nodes, byNode, blockPosition, flowId, nodeParam, parents = [], label }: {
-  nodes: FlowNode[]
-  byNode: ReadonlyMap<string, FlowExec[]>
-  blockPosition: ReadonlyMap<string, number>
-  flowId: Flow['id']
-  nodeParam: string
-  parents?: FlowNode[]
-  label?: string
-}) {
-  const { t } = useTranslation()
-  return (
-    <ol aria-label={label} className="space-y-1 border-l border-border pl-3" role="list">
-      {nodes.map((node, index) => {
-        const title = stepLabel(t, flowId, node)
-        switch (node.kind) {
-          case 'loop':
-          case 'map': {
-            const position = blockPosition.get(node.id)
-            return (
-              <li key={node.id}>
-                <p className="font-medium">
-                  {title}{' '}
-                  <span className="font-normal text-fg-muted">{t(`flows.block.${node.kind}`, { count: node.max })}</span>
-                  {node.kind === 'loop' && position !== undefined ? <span className="ml-2 font-normal text-fg-muted">{t('flows.loopRound', { number: position })}</span> : null}
-                </p>
-                <OutlineList nodes={node.body} byNode={byNode} blockPosition={blockPosition} flowId={flowId} nodeParam={nodeParam} parents={[...parents, node]} />
-              </li>
-            )
-          }
-          case 'agent':
-          case 'gate': {
-            const entries = byNode.get(node.id)
-            return (
-              <li key={node.id}>
-                <p className="font-medium">{title}{!entries?.length ? <span className="ml-2 font-normal text-fg-muted">{t('flows.notStarted')}</span> : null}</p>
-                {entries?.length ? (
-                  <ul className="space-y-1 pb-1 pl-2 text-fg-muted" role="list">
-                    {entries.map((exec) => {
-                      const status = exec.status === 'running' || exec.status === 'ok' || exec.status === 'failed' || exec.status === 'waiting' ? exec.status : 'unknown'
-                      return (
-                        <li key={exec.seq} className="flex flex-wrap items-baseline gap-x-2">
-                          {exec.at.map((at) => {
-                            const parent = parents.find((candidate) => (candidate.kind === 'loop' || candidate.kind === 'map') && candidate.id === at.node)
-                            return <span key={at.node}>{t(parent?.kind === 'loop' ? 'flows.loopRound' : 'flows.mapItem', { number: at.index })}</span>
-                          })}
-                          <span>{t('flows.attempt', { number: exec.attempt })}</span>
-                          <span className={status === 'failed' ? 'text-danger' : undefined}>{t(`flows.execStatus.${status}`)}</span>
-                          {exec.session_id ? (
-                            <Link to="/n/$node/s/$session" params={{ node: nodeParam, session: exec.session_id }} className="font-medium text-accent-text hover:underline">{t('inbox.openSession')}</Link>
-                          ) : null}
-                        </li>
-                      )
-                    })}
-                  </ul>
-                ) : null}
-              </li>
-            )
-          }
-          default:
-            return <li key={index}>{title}</li>
-        }
-      })}
-    </ol>
-  )
 }

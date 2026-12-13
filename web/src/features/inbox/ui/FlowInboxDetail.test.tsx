@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { METHODS } from '@/protocol'
@@ -18,7 +18,7 @@ import { inboxNowCountFromStores } from '../model'
 vi.mock('@tanstack/react-router', async (orig) => (await import('@/test/routerMock')).mockRouter(await orig<object>(), vi.fn(), {}, { pathname: '/inbox' }))
 
 const N = 'a'.repeat(32)
-const info = nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } })
+const info = nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_routing: true } })
 const gate = flowRun({ status: 'waiting', gate: { node: 'approve', seq: 2, form: 'review' } })
 let rpc: FakeRpc
 
@@ -52,6 +52,8 @@ it('lists gates and only human-actionable pauses, and removes a pause after a li
     runs: [
       gate,
       flowRun({ id: 'deadline', status: 'paused', pause: { reason: 'deadline' } }),
+      flowRun({ id: 'test', status: 'paused', pause: { reason: 'check' } }),
+      flowRun({ id: 'vote', status: 'paused', pause: { reason: 'judge' } }),
       flowRun({ id: 'user', status: 'paused', pause: { reason: 'user' } }),
       flowRun({ id: 'timed', status: 'paused', pause: { reason: 'usage_limit', resume_at_ms: 1000 } }),
       flowRun({ id: 'limit', status: 'paused', pause: { reason: 'usage_limit' } }),
@@ -63,16 +65,17 @@ it('lists gates and only human-actionable pauses, and removes a pause after a li
   await syncFlowRuns(N)
   render(<InboxPage />)
   expect(rpc.calls[0]?.params).toEqual({ active_only: true })
-  expect(inboxNowCountFromStores()).toBe(3)
+  expect(inboxNowCountFromStores()).toBe(5)
   expect(screen.getAllByTestId('inbox-row').map((row) => row.dataset.inboxRow)).toEqual([
     `flow:${N}:deadline:pause:deadline:`, `flow:${N}:limit:pause:usage_limit:`, `flow:${N}:r1:gate:2`,
+    `flow:${N}:test:pause:check:`, `flow:${N}:vote:pause:judge:`,
   ])
   const user = userEvent.setup()
   await user.click(within(screen.getAllByTestId('inbox-row')[0]!).getByTestId('inbox-row-main'))
   expect(await screen.findByRole('link', { name: 'Open flow run' })).toHaveAttribute('href', '/todos/aaaaaaaa/t1')
   expect(screen.getByRole('button', { name: 'Resume run' })).toBeInTheDocument()
   act(() => handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: flowRun({ id: 'deadline' }) }))
-  expect(inboxNowCountFromStores()).toBe(2)
+  expect(inboxNowCountFromStores()).toBe(4)
 
   act(() => useNodes.getState().setInfo(N, { ...info, capabilities: { ...info.capabilities, flow: false } }))
   expect(inboxNowCountFromStores()).toBe(0)
@@ -108,6 +111,71 @@ it('stops a gate without submitting the draft', async () => {
   await user.click(stop)
   await waitFor(() => expect(inboxNowCountFromStores()).toBe(0))
   expect(rpc.calls.find((call) => call.method === METHODS.FLOW_GATE_ANSWER)?.params).toEqual({ run_id: 'r1', seq: 2, decision: 'stop' })
+})
+
+it.each(['choice', 'text', 'stop'])('answers a nested question gate with %s', async action => {
+  const run = flowRun({ flow_id: 'mine', status: 'waiting', gate: { node: 'ask', seq: 2, form: 'question' } })
+  const options = action === 'text' ? undefined : [{ value: 'ok', label: 'Go ahead' }, { value: 'no' }]
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [run], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+    run, flow: { id: 'mine', body: [{ id: 'branch', kind: 'choice', branches: [], otherwise: [{ id: 'ask', kind: 'gate', form: 'question', note: 'Where next?', options }] }] },
+    execs: [flowExec({ node: 'ask', seq: 2, status: 'waiting' })], has_more: false,
+  })
+  rpc.handlers[METHODS.FLOW_GATE_ANSWER] = () => flowRun()
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  const field = await screen.findByRole('textbox', { name: options ? /Additional details/ : 'Answer' })
+  expect(screen.getByText('Where next?')).toBeVisible()
+  await waitFor(() => expect(field).toBeEnabled(), { timeout: 3000 })
+  const submit = screen.getByRole('button', { name: 'Answer and continue' })
+  expect(submit).toBeDisabled()
+  const user = userEvent.setup()
+  if (options) await user.click(screen.getByRole('radio', { name: 'Go ahead' }))
+  if (options) expect(submit).toBeEnabled()
+  else expect(submit).toBeDisabled()
+  fireEvent.change(field, { target: { value: '你'.repeat(1366) } })
+  expect(submit).toBeDisabled()
+  fireEvent.change(field, { target: { value: '  next ' } })
+  expect(submit).toBeEnabled()
+  await user.click(action === 'stop' ? screen.getByRole('button', { name: 'Stop this run' }) : submit)
+  expect(rpc.calls.find(c => c.method === METHODS.FLOW_GATE_ANSWER)?.params).toEqual({
+    run_id: 'r1', seq: 2, ...(action === 'stop' ? { decision: 'stop' } : { decision: 'approve', answer: 'next', ...(options && { choice: 'ok' }) }),
+  })
+})
+
+it('shows the question snapshot loading, reports a failed read and retries', async () => {
+  const run = flowRun({ flow_id: 'mine', status: 'waiting', gate: { node: 'ask', seq: 2, form: 'question' } })
+  let fail!: (error: Error) => void
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [run], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => new Promise((_, reject) => { fail = reject })
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  expect(await screen.findByText('Loading flow run…')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Answer and continue' })).toBeDisabled()
+  await act(async () => fail(new Error()))
+  expect(screen.getByText('Could not load the flow run.')).toBeVisible()
+  expect(screen.queryByText('Loading flow run…')).toBeNull()
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+    run, flow: { id: 'mine', body: [{ id: 'ask', kind: 'gate', form: 'question', note: 'What next?' }] },
+    execs: [flowExec({ node: 'ask', seq: 2, status: 'waiting' })], has_more: false,
+  })
+  const retry = screen.getByRole('button', { name: 'Retry' })
+  await waitFor(() => expect(retry).toBeEnabled())
+  fireEvent.click(retry)
+  expect(await screen.findByText('What next?')).toBeVisible()
+  expect(screen.queryByText('Could not load the flow run.')).toBeNull()
+})
+
+it('explains why an offline question cannot load its snapshot', async () => {
+  const run = flowRun({ status: 'waiting', gate: { node: 'ask', seq: 2, form: 'question' } })
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [run], has_more: false })
+  await syncFlowRuns(N)
+  useNodes.getState().patch(N, { conn: 'peer_offline' })
+  render(<InboxPage />)
+  expect(await screen.findByText('Connect to the node to load the flow run.')).toBeVisible()
+  expect(screen.queryByText('Loading flow run…')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Answer and continue' })).toBeDisabled()
+  expect(rpc.methods()).not.toContain(METHODS.FLOW_RUN_GET)
 })
 
 it('lists an unavailable-agent pause only when no automatic retry is scheduled, and explains it with the node name', async () => {

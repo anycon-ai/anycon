@@ -2451,7 +2451,7 @@ impl Sessions {
 
     /// daemon 自己要在运行的 worktree 里做 git 工作（提交、重置）：只有什么都不忙、也没有会话拥有这个 worktree 的 turn 时才占上
     /// `kind`（一次临界区，返回 `true`）；否则返回 `false`，什么都没改。占着期间新的 turn 排队等（`send` 照常收下，状态是 `queued`）。
-    /// 用完必须调 [`Sessions::wt_end_git`]：`Committing` 只通过它放开，它负责把 worktree 交给排头的会话（别处放开会让等着的会话没人叫醒）。
+    /// 用完必须调 [`Sessions::wt_end_git`]（运行自己的 pass 用 `wt_end_flow_git`），确保把 worktree 交给排头的会话。
     /// 叶子锁，不跨 `.await`。
     pub fn wt_begin_git(&self, cell: &WtCell, kind: WtBusy) -> bool {
         cell.begin_git(kind)
@@ -2459,8 +2459,13 @@ impl Sessions {
 
     /// 放开 [`Sessions::wt_begin_git`] 占的标记，叫醒这次运行，并把 worktree 交给排在最前面的会话（在后台任务里启动它的 turn）。
     pub fn wt_end_git(self: &Arc<Self>, cell: &Arc<WtCell>, kind: WtBusy) {
-        cell.release(kind);
+        self.wt_end_flow_git(cell, kind);
         self.wake_cell_run(cell);
+    }
+
+    /// 运行自己的串行 pass 放开标记并交接。由 pass 决定下次调度，避免 git 收尾失败时反复叫醒自己。
+    pub(crate) fn wt_end_flow_git(self: &Arc<Self>, cell: &Arc<WtCell>, kind: WtBusy) {
+        cell.release(kind);
         if let Some(next) = cell.turn_advance() {
             self.spawn_wt_handoff(cell.clone(), next);
         }

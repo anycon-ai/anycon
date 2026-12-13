@@ -75,7 +75,7 @@ pub async fn run_get(c: &Ctx, p: FlowRunGetParams) -> RpcResult<FlowRunGetResult
         errors: Vec::new(),
     };
     let check = validate::check(&flow);
-    flow.bounds = check.bounds.unwrap_or(FlowBounds { max_dispatches: 0, max_parallel: 1 });
+    flow.bounds = check.bounds.unwrap_or(FlowBounds { max_dispatches: 0, max_parallel: 1, max_judge_calls: 0 });
     flow.warnings = check.warnings;
     flow.errors = check.errors;
     let (execs, has_more) = c
@@ -197,6 +197,7 @@ pub(crate) async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notif
     let Some((ev, session)) = committed.map_err(internal)? else {
         return Err(invalid("id", "finished", "the flow run has already finished"));
     };
+    c.flows.tasks.remove(&run.id, run.last_seq);
     // 仍在清单锁里：让在跑的 turn 停下（会话被删了不算错），再叫醒这次运行。约定：运行已经是 `cancelled`，
     // 调度器的 pass 对它只做一件事：退役取消那一刻在跑的那条执行的会话进程（`retire_agent`），绝不提交、不存引用、不开新的步骤。
     // 这个唤醒不依赖会话自己的状态变化信号（会话已被删、或 turn 早已结束时后者不会来）。

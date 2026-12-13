@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next'
 import type { AgentInfo, Flow, FlowNode, FlowPause, FlowPauseReason, FlowRun } from '@/protocol'
 import { cleanHintText } from '@/lib/hint'
 import { autoModeUnavailable } from '@/features/mirror/agent'
+import { locate } from './model/outline'
 import { isKnownFlowReason } from '@/features/todos/flowReasons'
 
 export const flowRunAnchor = (id: string): string => `flow-run-${id}`
@@ -12,7 +13,7 @@ const builtinSteps = new Set(['plan', 'approve', 'each', 'work', 'build', 'revie
 const builtinRoles = new Set(['planner', 'coder', 'reviewer'])
 
 export function flowName(t: TFunction, id: string, name: string): string {
-  return id === BUILTIN_FLOW ? t('flows.builtin.name') : cleanHintText(name) || id
+  return id === BUILTIN_FLOW ? t('flows.builtin.name') : cleanHintText(name, 80) || id
 }
 
 export function roleLabel(t: TFunction, flowId: string | null | undefined, name: string, label?: string | null): string {
@@ -21,11 +22,11 @@ export function roleLabel(t: TFunction, flowId: string | null | undefined, name:
 
 export function stepLabel(t: TFunction, flowId: string | null | undefined, node: FlowNode): string {
   switch (node.kind) {
-    case 'agent':
+    case 'agent': case 'check': case 'judge': case 'choice':
     case 'gate':
     case 'loop':
     case 'map':
-      return flowId === BUILTIN_FLOW && builtinSteps.has(node.id) ? t(`flows.builtin.steps.${node.id}`) : cleanHintText(node.title) || node.id
+      return flowId === BUILTIN_FLOW && builtinSteps.has(node.id) ? t(`flows.builtin.steps.${node.id}`) : cleanHintText(node.title, 80) || node.id
     default:
       return t('flows.unknownStep')
   }
@@ -34,17 +35,6 @@ export function stepLabel(t: TFunction, flowId: string | null | undefined, node:
 export function pauseLabel(t: TFunction, reason: FlowPauseReason): string {
   if (reason === 'user') return t('flows.pausedByUser')
   return isKnownFlowReason(reason) ? t(`todos.history.flow.reason.${reason}`) : t('flows.unknownStatus')
-}
-
-function stepRole(body: readonly FlowNode[], step: string): string | undefined {
-  for (const node of body) {
-    if (node.kind === 'agent' && node.id === step) return node.role
-    if (node.kind === 'loop' || node.kind === 'map') {
-      const found = stepRole(node.body, step)
-      if (found) return found
-    }
-  }
-  return undefined
 }
 
 function isInvalidSettingsPause(pause: FlowPause): boolean {
@@ -65,8 +55,8 @@ export function pauseText(t: TFunction, pause: FlowPause, formatTime: (ms: numbe
   const label = pauseLabel(t, pause.reason)
   if (!pauseNeedsAgent(pause, context?.roles)) return { label }
 
-  const roleId = pause.node && context?.flow ? stepRole(context.flow.body, pause.node) : undefined
-  const role = roleId ? context?.roles[roleId] : undefined
+  const step = pause.node && context?.flow ? locate(context.flow, pause.node)?.step : undefined
+  const role = step?.kind === 'agent' ? context?.roles[step.role] : undefined
   const agent = role ? context?.agents?.find((info) => info.id === role.agent) : undefined
   const name = cleanHintText(agent?.host?.name, 80)
   if (isInvalidSettingsPause(pause)) {

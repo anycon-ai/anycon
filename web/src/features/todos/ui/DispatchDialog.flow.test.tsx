@@ -2,10 +2,12 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { METHODS } from '@/protocol'
-import { FakeRpc } from '@/test/fakeRpc'
+import { RpcCallError } from '@/transport/rpcClient'
+import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { builtinFlow, flowRun, gitProject, mockAgent, nodeEntry, nodeInfo, project, todoItem } from '@/test/factories'
 import { useNodes } from '@/stores/nodes'
 import { setRpc } from '@/transport/instance'
+import { handleNotification } from '@/features/sync/notifications'
 import { resetFlowRuns } from '@/features/flows/service'
 import { DispatchDialog } from './DispatchDialog'
 
@@ -124,6 +126,19 @@ async function openFlow() {
   await screen.findByText('This flow can dispatch up to 67 sessions.')
 }
 
+it('lists ready local agents in node order while preselecting by id and differ_from', async () => {
+  useNodes.getState().setAgents(N, [
+    mockAgent({ id: 'beta', label: 'Beta' }),
+    mockAgent({ id: 'offline', status: 'loading' }),
+    mockAgent({ id: 'alpha', label: 'Alpha' }),
+  ], 'locals')
+  await openFlow()
+  const planner = screen.getByRole('combobox', { name: 'Planner agent' })
+  expect(within(planner).getAllByRole('option').map(o => o.textContent)).toEqual(['Beta', 'Alpha'])
+  expect(planner).toHaveValue('alpha')
+  expect(screen.getByRole('combobox', { name: 'Reviewer agent' })).toHaveValue('beta')
+})
+
 it('lists a mirrored agent with its marker and a disabled one with its reason, and sends the mirrored id', async () => {
   addMirror(mac, { id: 'delta@m1', label: 'Delta', status: 'error', host: { node_id: 'm1', name: 'Mac' }, issue: { code: 'host_offline', message: 'offline' } })
   rpc.handlers['mirror.links'] = () => ({ links: [macLink(100)] })
@@ -169,6 +184,25 @@ it('does not mention approval for a mirrored role whose mode is auto', async () 
   const note = screen.getByTestId('flow-mirror-coder')
   expect(note).toHaveTextContent("This role's steps run with the agent on Mac.")
   expect(note).not.toHaveTextContent('approval')
+})
+
+it('shows the saved mirror mode and quota alongside a missing check', async () => {
+  addMirror({ ...mac, modes: [{ id: 'default', label: 'Default', default: true, risk: 'normal' }, { id: 'auto', label: 'Auto', risk: 'normal', unattended: true }],
+    options: [{ id: 'no_push', kind: 'bool', label: 'No push', default: true }] })
+  useNodes.getState().patch(N, { info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_routing: true, worktree: true } }) })
+  const saved = builtinFlow({ id: 'mine', name: 'My flow', builtin: false, roles: { coder: { agent: mac.id, mode: 'default' } },
+    body: [{ kind: 'agent', id: 'build', role: 'coder', prompt: 'Build' }, { kind: 'check', id: 'test', name: 'lint' }] })
+  rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [saved] })
+  rpc.handlers[METHODS.FLOW_GET] = () => saved
+  rpc.handlers[METHODS.FLOW_CHECKS] = () => ({ checks: [] })
+  rpc.handlers[METHODS.MIRROR_LINKS] = () => ({ links: [macLink(100)] })
+  render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
+  await screen.findByRole('option', { name: 'My flow' })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'mine' } })
+  expect(await screen.findByText(/Missing checks.*lint/)).toBeVisible()
+  expect(screen.getByTestId('flow-mirror-coder')).toHaveTextContent('approval')
+  expect(await screen.findByTestId('flow-quota')).toHaveTextContent('100')
+  expect(screen.getByRole('button', { name: 'Start flow' })).toBeDisabled()
 })
 
 it('shows what is left of the mirrored node quota, warns when it is short, and never blocks start', async () => {
@@ -243,4 +277,89 @@ it('preselects a mirrored agent for every role when the node has no local agent,
   expect(screen.getByTestId('flow-agent-coder')).toHaveAccessibleName('Builder agent: Gamma, Mirror')
   expect(screen.getByTestId('flow-agent-reviewer')).toHaveAccessibleName('Reviewer agent: Gamma, Mirror')
   expect(screen.getByTestId('flow-mirror-planner')).toBeInTheDocument()
+})
+
+it('lists saved flows, disables invalid ones, checks nested commands on project change and shows judgment limits', async () => {
+  const info = nodeInfo({ capabilities: { ...nodeInfo().capabilities, flow: true, flow_routing: true, worktree: true }, judge: { backends: [], daily_calls: 42, flow: 'local' } })
+  useNodes.getState().patch(N, { info, projects: [gitProject('proj'), gitProject('next')] })
+  const saved = builtinFlow({ id: 'mine', name: 'My flow', builtin: false, roles: { writer: { agent: 'alpha' } },
+    bounds: { max_dispatches: 0, max_parallel: 1, max_judge_calls: 3 }, body: [
+      { kind: 'choice', id: 'branch', branches: [], otherwise: [
+        { kind: 'check', id: 'check', name: 'test' }, { kind: 'judge', id: 'judge', question: 'Ready?', values: ['yes', 'no'] },
+      ] },
+    ] })
+  rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [template, saved, { ...saved, id: 'bad', name: 'Broken', errors: [{ code: 'id' }] }] })
+  rpc.handlers[METHODS.FLOW_GET] = () => saved
+  rpc.handlers[METHODS.FLOW_CHECKS] = p => ({ checks: (p as { project: string }).project === 'proj' ? [] : [
+    { project: 'next', name: 'test', command: ['cargo', 'test'], timeout_ms: 600000 },
+  ] })
+  render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
+  expect(await screen.findByRole('option', { name: /Broken.*Needs changes/ })).toBeDisabled()
+  expect(screen.getByText(/Edit this flow before using it/)).toHaveAttribute('role', 'alert')
+  expect(screen.getByRole('link', { name: 'Broken' })).toHaveAttribute('href', '/flows/nnnnnnnn/bad')
+  fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'mine' } })
+  expect(await screen.findByText(/Missing checks.*test/)).toBeVisible()
+  expect(screen.getByText(/Up to 3 judgment calls.*42/)).toBeVisible()
+  expect(screen.getByRole('spinbutton', { name: 'Dispatch limit' })).toHaveValue(1)
+  const start = screen.getByRole('button', { name: 'Start flow' })
+  expect(start).toBeDisabled()
+  fireEvent.change(screen.getByTestId('dispatch-project'), { target: { value: 'next' } })
+  expect(start).toBeDisabled()
+  expect(await screen.findByText('cargo test')).toBeVisible()
+  expect(screen.getByText(/without agent permission/)).toBeVisible()
+  expect(start).toBeEnabled()
+  act(() => useNodes.getState().patch(N, { info: { ...info, judge: undefined } }))
+  expect(start).toBeDisabled()
+  expect(screen.getByRole('link', { name: /backend settings/ })).toHaveAttribute('href', '/n/nnnnnnnn/settings?tab=twin')
+  act(() => useNodes.getState().patch(N, { info }))
+  rpc.handlers[METHODS.FLOW_START] = () => { throw new RpcCallError('rpc', '', { code: -1, message: '', data: {
+    code: 'invalid', field: 'checks', reason: 'undefined', names: ['format', 'lint'],
+  } }) }
+  fireEvent.click(start)
+  expect(await screen.findByText(/Missing checks.*format, lint/)).toBeVisible()
+  rpc.handlers[METHODS.FLOW_START] = () => { throw rpcError('invalid', 'judge', 'not_configured') }
+  fireEvent.click(start)
+  expect(await screen.findByRole('link', { name: /backend settings/ })).toHaveAttribute('href', '/n/nnnnnnnn/settings?tab=twin')
+  expect(start).toBeDisabled()
+  await waitFor(() => expect(rpc.calls.find(c => c.method === METHODS.FLOW_START)?.params).toMatchObject({ flow_id: 'mine', project: 'next' }))
+})
+
+it.each(['warnings', 'errors'])('checks the fetched flow for %s even if the summary is clean', async key => {
+  const info = nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_routing: true, worktree: true } })
+  useNodes.getState().patch(N, { info })
+  const saved = builtinFlow({ id: 'mine', builtin: false, name: 'My flow', roles: { author: { agent: 'alpha' } },
+    body: [{ id: 'write', kind: 'agent', prompt: 'Write', role: 'author' }] })
+  rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [saved] })
+  rpc.handlers[METHODS.FLOW_GET] = () => ({ ...saved, [key]: [{ code: 'new_issue' }] })
+  render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
+  await screen.findByRole('option', { name: 'My flow' })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'mine' } })
+  expect(await screen.findByText(/this version does not understand \(new_issue\)/)).toBeVisible()
+  const start = screen.getByRole('button', { name: 'Start flow' })
+  if (key === 'warnings') {
+    expect(start).toBeEnabled()
+    fireEvent.click(start)
+    await waitFor(() => expect(rpc.methods()).toContain(METHODS.FLOW_START))
+  } else {
+    expect(start).toBeDisabled()
+    expect(screen.getByText(/Edit this flow before using it/)).toHaveAttribute('role', 'alert')
+    expect(screen.getByRole('link', { name: 'My flow' })).toHaveAttribute('href', '/flows/nnnnnnnn/mine')
+    expect(screen.queryByText('Could not load a valid flow template.')).toBeNull()
+  }
+})
+
+it('renders one linked alert when an already selected flow becomes invalid', async () => {
+  const info = nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_routing: true, worktree: true } })
+  useNodes.getState().patch(N, { info })
+  const saved = builtinFlow({ id: 'mine', builtin: false, name: 'My flow' })
+  rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [saved] })
+  rpc.handlers[METHODS.FLOW_GET] = () => saved
+  render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
+  await screen.findByRole('option', { name: 'My flow' })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'mine' } })
+  await screen.findByRole('button', { name: 'Start flow' })
+  act(() => handleNotification(N, METHODS.FLOW_CHANGED, { id: 'mine', deleted: false, flow: { ...saved, updated_ms: 9, errors: [{ code: 'role' }] } }))
+  expect(screen.getByText(/Edit this flow before using it/)).toHaveAttribute('role', 'alert')
+  expect(screen.getByRole('link', { name: 'My flow' })).toHaveAttribute('href', '/flows/nnnnnnnn/mine')
+  expect(screen.queryByRole('button', { name: 'Start flow' })).toBeNull()
 })

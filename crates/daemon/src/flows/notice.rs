@@ -117,6 +117,8 @@ mod tests {
             (R::Worktree, Some("worktree"), true),
             // 没有恢复时间（`not_ready`、`offline`、拒绝的次数用完之后）：记并推送
             (R::AgentUnavailable, Some("agent_unavailable"), true),
+            (R::Check, Some("check"), true),
+            (R::Judge, Some("judge"), true),
             // daemon 自己不产生
             (R::Unknown, None, false),
         ];
@@ -133,7 +135,7 @@ mod tests {
         let timed = pause(FlowPauseReason::UsageLimit, Some(1_000));
         assert_eq!(waiting_event("r1", &Wait::Pause(&timed)), None);
         assert!(!needs_push(&Wait::Pause(&timed)));
-        // resume_at_ms 只对 usage_limit 有意义
+        // resume_at_ms 只对 usage_limit 和 agent_unavailable 有意义
         let other = pause(FlowPauseReason::Error, Some(1_000));
         assert_eq!(waiting_event("r1", &Wait::Pause(&other)), event("error", Some("work")));
         assert!(needs_push(&Wait::Pause(&other)));

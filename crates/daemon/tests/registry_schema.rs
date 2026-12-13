@@ -562,6 +562,14 @@ async fn walk_rule(w: &mut Walk<'_>) {
 
 /// 流程定义（docs/spec/daemon.md § 30.12）：每个方法的结果和 `flow.changed` 通知按注册表里的类型校验。
 async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
+    w.call(methods::FLOW_CHECKS, json!({})).await;
+    let draft = json!({"description":"Review the project"});
+    w.check("FlowDraftParams", &draft, methods::FLOW_DRAFT);
+    let err = Box::pin(w.c.call::<Value>(td, methods::FLOW_DRAFT, draft)).await.unwrap_err();
+    let data = err.data.unwrap();
+    assert_eq!(data.code, anycon_protocol::ErrorCode::Invalid);
+    assert_eq!(data.reason.as_deref(), Some("not_configured"));
+    w.called.insert(methods::FLOW_DRAFT);
     let l = w.call(methods::FLOW_LIST, json!({})).await;
     assert_eq!(l["flows"][0]["id"], "builtin:plan-build-review");
     w.call(methods::FLOW_GET, json!({ "id": "builtin:plan-build-review" })).await;
@@ -604,6 +612,7 @@ async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
     // 执行记录和 `gate` / `pause` 没有调度可以产生：直接写库，让 `FlowExec`、`FlowRun.gate`、`FlowRun.pause` 也按类型校验
     use anycon_daemon::flows::run_store::FlowExecKind;
     let mut agent_exec = anycon_protocol::FlowExec {
+        branch: None,
         seq: 1,
         node: "plan".into(),
         at: vec![anycon_protocol::FlowAt { node: "each".into(), index: 1 }],
@@ -623,6 +632,7 @@ async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
     agent_exec.draft = Some(vec![json!({ "title": "t" })]);
     td.ctx.store.flow_exec_insert(&rid, FlowExecKind::Agent, &agent_exec).await.unwrap();
     let gate_exec = anycon_protocol::FlowExec {
+        branch: None,
         seq: 2,
         node: "approve".into(),
         at: vec![],

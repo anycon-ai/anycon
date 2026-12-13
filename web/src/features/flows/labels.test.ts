@@ -107,3 +107,14 @@ it.each([
   const t = i18n.getFixedT('en')
   expect(pauseText(t, pause, time, context)).toEqual(pauseText(t, pause, time))
 })
+
+it('identifies the mirror inside both a choice branch and its fallback', () => {
+  const nested = builtinFlow({ body: [{ kind: 'choice', id: 'route', branches: [{ when: { all: [] }, body: [
+    { kind: 'agent', id: 'build', role: 'coder', prompt: 'Build' },
+  ] }], otherwise: [{ kind: 'agent', id: 'review', role: 'coder', prompt: 'Review' }] }] })
+  const t = i18n.getFixedT('en')
+  for (const node of ['build', 'review']) {
+    expect(pauseText(t, { ...pause('offline'), node }, time, { ...context, flow: nested }).label).toContain('Mac')
+    expect(pauseText(t, { ...invalidSettings, node }, time, { ...context, flow: nested }).hint).toContain('Mac')
+  }
+})

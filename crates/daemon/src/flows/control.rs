@@ -24,7 +24,7 @@ async fn get_run(c: &Ctx, id: &str) -> Result<FlowRun> {
     c.store.flow_run_get(id).await.map_err(internal)?.ok_or_else(run_not_found)
 }
 
-fn human(caller: &Caller) -> Result<()> {
+pub(crate) fn human(caller: &Caller) -> Result<()> {
     if caller.is_mcp() || caller.is_flow() || caller.is_twin() || caller.is_twin_device() {
         return Err(forbidden_human());
     }
@@ -75,7 +75,7 @@ pub async fn run_resume(c: &Ctx, caller: &Caller, p: FlowRunResumeParams) -> Res
         .ok_or_else(|| invalid("id", "not_paused", "the flow run is not paused"))
 }
 
-/// 调度器的定时和人的写在同一把锁里排队。只恢复这次定时对应的限额暂停（§ 30.8）。
+/// 调度器的定时和人的写在同一把锁里排队。只恢复这次定时对应的限额或镜像拒绝暂停（§ 30.8、§ 30.16）。
 pub(super) async fn resume_due(c: &Ctx, seen: &FlowRun) -> Result<bool> {
     let _lock = c.store.todo_lock().lock().await;
     let Some(run) = c.store.flow_run_get(&seen.id).await.map_err(internal)? else { return Ok(false) };
@@ -138,6 +138,24 @@ async fn resume_locked(
         {
             return Err(invalid("id", "budget", "the daily flow dispatch budget is still exhausted"));
         }
+        if reason == FlowPauseReason::Check && pause.detail.as_deref() == Some("undefined") {
+            let Load::Run(loaded) = exec::load(c, &run.id).await.map_err(internal)? else {
+                return Err(run_not_found());
+            };
+            let step = pause.node.as_deref().and_then(|id| engine::find_node(&loaded.flow.body, id));
+            let checks = super::checks::definitions(c, &run.project).await?;
+            if !matches!(step, Some(FlowNode::Check { name, .. }) if checks.iter().any(|v| v.name == *name)) {
+                return Err(invalid("id", "undefined", "the check is still undefined"));
+            }
+        }
+        if reason == FlowPauseReason::Judge {
+            if !super::judge::usable(c) {
+                return Err(invalid("id", "not_configured", "flow judge is unavailable"));
+            }
+            if c.judge.used_today().await.map_err(internal)? >= c.judge.daily_calls() {
+                return Err(invalid("id", "budget", "daily judge call budget exhausted"));
+            }
+        }
         let is_loop = matches!(reason, FlowPauseReason::LoopMax | FlowPauseReason::NoProgress);
         match (p.loop_decision, is_loop) {
             (None, true) => return Err(invalid("loop", "required", "a loop decision is required")),
@@ -161,7 +179,7 @@ async fn resume_locked(
             }
             (None, false) => {}
         }
-        if matches!(reason, FlowPauseReason::Error | FlowPauseReason::BadOutput) {
+        if matches!(reason, FlowPauseReason::Error | FlowPauseReason::BadOutput | FlowPauseReason::Check) {
             if let Some(seq) = pause.seq {
                 if let Some(exec) = c.store.flow_exec_get(&run.id, seq).await.map_err(internal)? {
                     if exec.status == FlowExecStatus::Failed {
@@ -172,24 +190,26 @@ async fn resume_locked(
         }
     }
     let sid = c.store.flow_current_session(&run.id).await.map_err(internal)?;
-    if let Some(sid) = &sid {
+    // 检查命令没有会话，也可能在收尾复核目录时暂停。只重查这一条执行。
+    let recheck = reason == FlowPauseReason::Worktree && pause.seq == Some(run.last_seq);
+    if sid.is_some() || recheck {
+        let closeout = overrides.closeout.get_or_insert_with(ResumeCloseout::default);
+        if closeout.seq != run.last_seq {
+            *closeout = ResumeCloseout { seq: run.last_seq, ..Default::default() };
+        }
+        closeout.recheck_worktree |= reason == FlowPauseReason::Worktree;
+    }
+    if let (Some(sid), Some(closeout)) = (&sid, &mut overrides.closeout) {
         let turns = c.store.session_turns_desc(sid, 1).await.map_err(internal)?;
         let ended = match turns.first() {
             Some(t) => t.ended_ms.map(|_| t.turn_id),
             None => Some(0),
         };
-        let closeout = overrides.closeout.get_or_insert_with(ResumeCloseout::default);
-        if closeout.seq != run.last_seq {
-            *closeout = ResumeCloseout { seq: run.last_seq, ..Default::default() };
-        }
         if request.is_some() {
             closeout.cancelled_at = ended;
         }
         if reason == FlowPauseReason::Stuck {
             closeout.skip_background_at = ended;
-        }
-        if reason == FlowPauseReason::Worktree {
-            closeout.recheck_worktree = true;
         }
         if matches!(reason, FlowPauseReason::UsageLimit | FlowPauseReason::AgentUnavailable) {
             // 限额发续做的消息，agent 不可用发「任务再发一遍」的消息；两者都是在收尾里看到这个轮次之后发
@@ -279,27 +299,18 @@ pub async fn gate_answer(c: &Ctx, caller: &Caller, p: FlowGateAnswerParams) -> R
     crate::todos::check_id(&p.run_id)
         .map_err(|_| invalid("run_id", "format", "run_id must be a lowercase hyphenated UUID"))?;
     let _lock = c.store.todo_lock().lock().await;
-    let mut run = get_run(c, &p.run_id).await?;
+    let detail = c.store.flow_run_detail(&p.run_id).await.map_err(internal)?.ok_or_else(run_not_found)?;
+    let mut run = detail.run;
     let gate =
         run.gate.as_ref().filter(|g| run.status == FlowRunStatus::Waiting && g.seq == p.seq).ok_or_else(not_waiting)?;
     let stop = p.decision == FlowGateDecision::Stop;
-    let approved = if stop {
+    let outputs = if stop {
         None
     } else {
-        match gate.form {
-            FlowGateForm::Confirm if p.approved.is_none() => None,
-            FlowGateForm::Review => {
-                let Load::Run(loaded) = exec::load(c, &run.id).await.map_err(internal)? else {
-                    return Err(RpcError::new(ErrorCode::Internal, "the stored flow snapshot cannot be read"));
-                };
-                let items = p.approved.as_deref().ok_or_else(invalid_approved)?;
-                if !valid_approved(items, engine::gate_output_type(&loaded.flow, &gate.node)) {
-                    return Err(invalid_approved());
-                }
-                Some(items)
-            }
-            _ => return Err(invalid_approved()),
-        }
+        // 只需要快照里的声明，不在清单锁里加载所有执行的输出和报告。
+        let (_, _, body) = super::store::decode_definition(&detail.definition)
+            .ok_or_else(|| RpcError::new(ErrorCode::Internal, "the stored flow snapshot cannot be read"))?;
+        gate_outputs(&p, &body, &gate.node)?
     };
     let by = actor_of(caller);
     let now = c.judge.clock().now();
@@ -309,7 +320,7 @@ pub async fn gate_answer(c: &Ctx, caller: &Caller, p: FlowGateAnswerParams) -> R
     if !flow_run_set_status_on(&mut tx, &run.id, FlowRunStatus::Waiting, status, None, finished)
         .await
         .map_err(internal)?
-        || !flow_gate_answer_on(&mut tx, &run.id, p.seq, &by, approved, stop, now).await.map_err(internal)?
+        || !flow_gate_answer_on(&mut tx, &run.id, p.seq, &by, outputs.as_ref(), stop, now).await.map_err(internal)?
     {
         return Err(not_waiting());
     }
@@ -326,8 +337,13 @@ pub async fn gate_answer(c: &Ctx, caller: &Caller, p: FlowGateAnswerParams) -> R
     tx.commit().await.map_err(internal)?;
 
     let mut detail = json!({ "seq": p.seq, "node": gate.node, "decision": p.decision });
-    if let Some(items) = approved {
-        detail["items"] = json!(items.len());
+    if let Some(outputs) = outputs {
+        if let Some(items) = outputs["approved"].as_array() {
+            detail["items"] = json!(items.len());
+        }
+        if let Some(value) = outputs.get("choice") {
+            detail["choice"] = value.clone();
+        }
     }
     run.status = status;
     run.gate = None;
@@ -336,6 +352,57 @@ pub async fn gate_answer(c: &Ctx, caller: &Caller, p: FlowGateAnswerParams) -> R
     publish(c, &run, Some(event));
     c.audit.record_at(caller, "flow.gate", Some(&run.id), detail, now).await;
     Ok(run)
+}
+
+/// 审计只从校验过的输出取选项标识符，停止时不处理附带的回答。
+fn gate_outputs(p: &FlowGateAnswerParams, body: &[FlowNode], node: &str) -> Result<Option<Value>> {
+    let Some(FlowNode::Gate { form, options, .. }) = engine::find_node(body, node) else {
+        return Err(not_waiting());
+    };
+    let invalid_choice = || invalid("choice", "value", "choice must match a declared option");
+    let invalid_answer = || invalid("answer", "value", "invalid gate answer");
+    if *form != FlowGateForm::Review && p.approved.is_some() {
+        return Err(invalid_approved());
+    }
+    if *form != FlowGateForm::Question {
+        if p.choice.is_some() {
+            return Err(invalid_choice());
+        }
+        if p.answer.is_some() {
+            return Err(invalid_answer());
+        }
+    }
+    match form {
+        FlowGateForm::Confirm => Ok(None),
+        FlowGateForm::Review => {
+            let items = p.approved.as_deref().ok_or_else(invalid_approved)?;
+            if !valid_approved(items, engine::gate_output_type(body, node)) {
+                return Err(invalid_approved());
+            }
+            Ok(Some(json!({"approved":items})))
+        }
+        FlowGateForm::Question => {
+            match &p.choice {
+                Some(value) if options.iter().any(|o| o.value == *value) => {}
+                None if options.is_empty() => {}
+                _ => return Err(invalid_choice()),
+            }
+            let normalized = p.answer.as_deref().unwrap_or_default().replace("\r\n", "\n").replace('\r', "\n");
+            let answer = normalized.trim();
+            if (options.is_empty() && answer.is_empty())
+                || answer.len() > 4096
+                || answer.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            {
+                return Err(invalid_answer());
+            }
+            let mut out = json!({"answer":answer});
+            if let Some(choice) = &p.choice {
+                out["choice"] = json!(choice);
+            }
+            Ok(Some(out))
+        }
+        FlowGateForm::Unknown => Err(RpcError::new(ErrorCode::Unsupported, "unsupported gate")),
+    }
 }
 
 fn invalid_approved() -> RpcError {
@@ -470,6 +537,31 @@ mod tests {
             vec![json!({"name": "a", "other": "x"})],
         ] {
             assert!(!valid_approved(&invalid, declaration));
+        }
+    }
+
+    #[test]
+    fn question_answers_are_trimmed_and_bound_to_the_snapshot() {
+        let flow: Flow = serde_json::from_value(json!({"format":1,"name":"n","roles":{},"body":[
+            {"id":"q","kind":"gate","form":"question","options":[{"value":"yes"},{"value":"no"}]},
+            {"id":"text","kind":"gate","form":"question"}
+        ]}))
+        .unwrap();
+        let mut p: FlowGateAnswerParams =
+            serde_json::from_value(json!({"run_id":"r","seq":1,"decision":"approve","choice":"yes"})).unwrap();
+        assert_eq!(gate_outputs(&p, &flow.body, "q").unwrap(), Some(json!({"answer":"","choice":"yes"})));
+        assert!(gate_outputs(&p, &flow.body, "text").is_err());
+        p.choice = None;
+        assert!(gate_outputs(&p, &flow.body, "text").is_err());
+        p.answer = Some(format!(" {} ", "é".repeat(2048)));
+        assert_eq!(gate_outputs(&p, &flow.body, "text").unwrap(), Some(json!({"answer":"é".repeat(2048)})));
+        p.answer = Some(" a\r\nb\rc\r\n ".into());
+        assert_eq!(gate_outputs(&p, &flow.body, "text").unwrap(), Some(json!({"answer":"a\nb\nc"})));
+        p.answer = Some("a\r\n".repeat(2048));
+        assert_eq!(gate_outputs(&p, &flow.body, "text").unwrap().unwrap()["answer"], "a\n".repeat(2048).trim());
+        for bad in ["é".repeat(2049), "a\0b".into(), "  ".into()] {
+            p.answer = Some(bad);
+            assert!(gate_outputs(&p, &flow.body, "text").is_err());
         }
     }
 }

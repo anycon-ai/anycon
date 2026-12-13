@@ -9,13 +9,18 @@
 //! 人的控制和限额恢复由 [`control`] 处理（§ 30.8–§ 30.10）。
 //! 注意它和 `flow.rs` 无关：那个是出站流控模块。
 
+mod background;
 pub mod builtin;
+mod check;
+pub mod checks;
 pub mod collect;
 pub mod compose;
 pub mod control;
+pub(crate) mod draft;
 pub mod engine;
 pub mod exec;
 pub mod git;
+mod judge;
 pub mod notice;
 pub mod output;
 pub mod rpc;

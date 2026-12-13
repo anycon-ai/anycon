@@ -170,12 +170,28 @@ pub enum Command {
 pub enum FlowCmd {
     /// List built-in and saved flows
     Ls,
-    /// Show a flow's roles, steps, and dispatch bounds
+    /// Show a flow's roles, steps, and limits on dispatches and judge calls
     Show { id: String },
     /// Print a flow definition as JSON
     Export { id: String },
     /// Validate a flow JSON file
     Validate { file: std::path::PathBuf },
+    /// Draft a flow as JSON without saving it
+    ///
+    /// Drafting costs one or two judge calls. Review the output before using
+    /// `anycon flow save`. The CLI allows at least 16 minutes for a reply, or
+    /// longer if you set a larger global --timeout. If the CLI times out, the
+    /// node finishes the call and counts it toward the daily limit.
+    Draft {
+        /// Describe what you want the flow to do
+        description: String,
+        /// Let the judge use checks defined for this project
+        #[arg(long, value_name = "NAME")]
+        project: Option<String>,
+    },
+    /// List checks or manage them on the node's machine
+    #[command(subcommand)]
+    Check(FlowCheckCmd),
     /// Save a flow JSON file, generating an ID if missing
     Save { file: std::path::PathBuf },
     /// Remove a saved flow
@@ -189,24 +205,94 @@ pub enum FlowCmd {
         todo: Option<String>,
     },
     /// Show a run's flow outline, step states, and limits
-    Status { run: String },
+    Status {
+        run: String,
+        /// Include the tail of each check's output
+        #[arg(long)]
+        verbose: bool,
+    },
     /// Pause a running flow before it starts another step
     Pause { run: String },
     /// Cancel an unfinished flow run
     Cancel { run: String },
     /// Resume a paused flow run
     Resume(FlowResumeArgs),
-    /// Approve the run's waiting gate
+    /// Approve a gate or answer a question. Omit the answer to see the question.
     Approve {
         run: String,
-        /// JSON list to approve at a review gate (defaults to the gate's draft)
-        #[arg(long, value_name = "JSON")]
-        file: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        options: FlowApproveOptions,
     },
     /// Stop the run at its waiting gate
     Stop { run: String },
     /// Read or change node-wide flow settings
     Config(FlowConfigArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct FlowApproveOptions {
+    /// JSON list to approve at a review gate (defaults to the gate's draft)
+    #[arg(long, value_name = "JSON")]
+    pub file: Option<std::path::PathBuf>,
+    /// Value to select when the question offers choices
+    #[arg(long, value_name = "VALUE")]
+    pub choice: Option<String>,
+    /// Answer the question in your own words (required when there are no choices)
+    #[arg(long, value_name = "ANSWER")]
+    pub text: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FlowCheckCmd {
+    /// List check commands and their time limits on the selected node
+    ///
+    /// Paired devices can read the full command line. Keep secrets out of it.
+    /// Checks run as the daemon's user, outside the agent's permission approvals and sandbox.
+    Ls {
+        /// Show only checks for this project
+        #[arg(long, value_name = "NAME")]
+        project: Option<String>,
+    },
+    /// Define or replace a check on the node's machine
+    ///
+    /// Checks run directly on the node as the daemon's user, with the daemon's
+    /// environment, outside the agent's permission approvals and sandbox.
+    /// A check may run code an agent wrote earlier in the same run.
+    /// Paired devices can read the command line, so it must not contain secrets.
+    ///
+    /// The daemon runs the program without a shell. For pipes, invoke a shell explicitly.
+    /// For example, `anycon flow check set app lint -- sh -c 'git ls-files | grep -q README'`.
+    Set {
+        /// Project whose worktree the check runs in
+        project: String,
+        /// Check name used in flows (1–32 characters from [a-z0-9_-])
+        name: String,
+        /// Stop each check after this duration (10s to 2h, node default 10m)
+        #[arg(long = "time-limit", value_name = "DURATION", value_parser = parse_check_timeout)]
+        timeout_ms: Option<u64>,
+        /// Program and arguments to run directly in the worktree, without a shell
+        #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// Remove a check on the node's machine
+    ///
+    /// A run that reaches this check after removal will pause until you define it again.
+    Rm {
+        /// Project the check belongs to
+        project: String,
+        /// Check name to remove (1–32 characters from [a-z0-9_-])
+        name: String,
+    },
+}
+
+fn parse_check_timeout(value: &str) -> Result<u64, String> {
+    use std::time::Duration;
+
+    let duration = anycon_daemon::util::parse_duration(value)?;
+    if !(Duration::from_secs(10)..=Duration::from_secs(7200)).contains(&duration) {
+        return Err("check time limit must be between 10s and 2h".into());
+    }
+    Ok(duration.as_millis() as u64)
 }
 
 #[derive(Args, Debug)]
@@ -1234,6 +1320,68 @@ mod tests {
         let mut v = vec!["anycon"];
         v.extend(args);
         Cli::try_parse_from(v)
+    }
+
+    #[test]
+    fn flow_check_set_keeps_argv_and_separates_the_two_timeouts() {
+        let cli = parse(&[
+            "flow",
+            "check",
+            "set",
+            "app",
+            "lint",
+            "--timeout",
+            "4",
+            "--time-limit",
+            "1.5min",
+            "--",
+            "tool",
+            "--json",
+            "two words",
+            "--timeout",
+            "3",
+            "--",
+            "-v",
+        ])
+        .unwrap();
+        assert_eq!(cli.timeout, 4);
+        assert!(!cli.json);
+        let Command::Flow(FlowCmd::Check(FlowCheckCmd::Set { timeout_ms, command, .. })) = cli.command else {
+            panic!("expected flow check set")
+        };
+        assert_eq!(timeout_ms, Some(90_000));
+        assert_eq!(command, ["tool", "--json", "two words", "--timeout", "3", "--", "-v"]);
+
+        let cli = parse(&["flow", "check", "set", "app", "test", "--json", "--", "test"]).unwrap();
+        assert_eq!(cli.timeout, 30);
+        assert!(cli.json);
+        assert!(matches!(cli.command, Command::Flow(FlowCmd::Check(FlowCheckCmd::Set { timeout_ms: None, .. }))));
+        for tail in [
+            &["cargo", "test"][..],
+            &["--"],
+            &["--time-limit", "9s", "--", "tool"],
+            &["--time-limit", "3h", "--", "tool"],
+            &["--time-limit", "bad", "--", "tool"],
+            &["--timeout", "1m", "--", "tool"],
+            &["--rpc-timeout", "4", "--", "tool"],
+        ] {
+            let mut args = vec!["flow", "check", "set", "app", "test"];
+            args.extend(tail);
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+        assert_eq!(parse_check_timeout("10000ms").unwrap(), 10_000);
+        assert_eq!(parse_check_timeout("2h").unwrap(), 7_200_000);
+    }
+
+    #[test]
+    fn flow_draft_and_status_options() {
+        let cli = parse(&["flow", "draft", "Run tests", "--project", "app", "--json"]).unwrap();
+        assert!(cli.json);
+        let Command::Flow(FlowCmd::Draft { description, project }) = cli.command else { panic!("expected draft") };
+        assert_eq!(description, "Run tests");
+        assert_eq!(project.as_deref(), Some("app"));
+        let cli = parse(&["flow", "status", "id", "--verbose"]).unwrap();
+        assert!(matches!(cli.command, Command::Flow(FlowCmd::Status { verbose: true, .. })));
     }
 
     #[test]

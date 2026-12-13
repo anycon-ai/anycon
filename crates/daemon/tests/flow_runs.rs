@@ -104,6 +104,7 @@ async fn insert_run(td: &TestDaemon, todo: &str, run_id: &str, status: FlowRunSt
 
 fn exec(seq: u64, node: &str, status: FlowExecStatus, started_ms: u64) -> FlowExec {
     FlowExec {
+        branch: None,
         seq,
         node: node.into(),
         at: vec![],
@@ -273,7 +274,7 @@ async fn start_checks_in_the_documented_order_and_changes_nothing_when_it_refuse
         created_ms: 1,
         updated_ms: 1,
     };
-    let newer = stored(json!({ "format": 1, "roles": { "dev": {} }, "body": [{ "kind": "choice", "id": "x" }] }));
+    let newer = stored(json!({ "format": 1, "roles": { "dev": {} }, "body": [{ "kind": "parallel", "id": "x" }] }));
     td.ctx.store.flow_upsert(&newer).await.unwrap();
     let e = start_raw(&td, &mut c, with(json!({ "flow_id": newer.id }))).await.unwrap_err();
     assert_eq!(shape(&e), rejected(ErrorCode::Unsupported, "flow_id", "unsupported"));
@@ -463,7 +464,7 @@ async fn run_get_returns_the_snapshot_even_after_the_flow_changes() {
     let got: FlowRunGetResult = c.call(&td, methods::FLOW_RUN_GET, json!({ "id": r.run.id })).await.unwrap();
     assert_eq!((got.flow.id.as_str(), got.flow.name.as_str(), got.flow.builtin), (fid.as_str(), "Original", false));
     assert_eq!((got.flow.created_ms, got.flow.updated_ms), (0, 0));
-    assert_eq!(got.flow.bounds, FlowBounds { max_dispatches: 1, max_parallel: 1 });
+    assert_eq!(got.flow.bounds, FlowBounds { max_dispatches: 1, max_parallel: 1, max_judge_calls: 0 });
     assert!(matches!(&got.flow.body[0], FlowNode::Agent { prompt, .. } if prompt == "do the first thing"));
     assert_eq!(got.execs.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2]);
     assert!(!got.has_more);
@@ -739,6 +740,13 @@ async fn today_and_active_counts_come_from_the_executions() {
         .unwrap();
     let got: FlowConfigGetResult = c.call(&td, methods::FLOW_CONFIG_GET, json!({})).await.unwrap();
     assert_eq!((got.today.dispatches, got.active_sessions), (2, 1));
+    for (seq, kind) in [(5, FlowExecKind::Check), (6, FlowExecKind::Judge)] {
+        td.ctx.store.flow_exec_insert(&run.id, kind, &exec(seq, "step", FlowExecStatus::Running, now)).await.unwrap();
+    }
+    let rows = td.ctx.store.flow_execs_all(&run.id).await.unwrap();
+    assert_eq!((rows[4].kind, rows[5].kind), (FlowExecKind::Check, FlowExecKind::Judge));
+    let got: FlowConfigGetResult = c.call(&td, methods::FLOW_CONFIG_GET, json!({})).await.unwrap();
+    assert_eq!((got.today.dispatches, got.active_sessions), (2, 2));
     // 暂停着的运行里还没收尾的 running 执行不占名额（它的会话不在跑）
     let other = add_todo(&td, &mut c, Some("proj")).await;
     let paused = insert_run(&td, &other.id, &id(), FlowRunStatus::Paused, 11).await;
@@ -748,7 +756,7 @@ async fn today_and_active_counts_come_from_the_executions() {
         .await
         .unwrap();
     let got: FlowConfigGetResult = c.call(&td, methods::FLOW_CONFIG_GET, json!({})).await.unwrap();
-    assert_eq!((got.today.dispatches, got.active_sessions), (3, 1));
+    assert_eq!((got.today.dispatches, got.active_sessions), (3, 2));
     td.shutdown().await;
 }
 

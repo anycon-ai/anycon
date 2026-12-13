@@ -3392,6 +3392,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "max_judge_calls": {
+          "description": "判断步骤最多调用后端的次数，旧节点不提供。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "max_parallel": {
           "description": "同时执行的上限；没有并行的构件时恒为 1。",
           "format": "uint32",
@@ -3402,6 +3408,31 @@
       "required": [
         "max_dispatches",
         "max_parallel"
+      ],
+      "type": "object"
+    },
+    "FlowBranch": {
+      "description": "分支不占执行位置，体可以为空（§ 30.17）。",
+      "properties": {
+        "body": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/FlowNode"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "when": {
+          "$ref": "#/definitions/FlowCond"
+        }
+      },
+      "required": [
+        "when"
       ],
       "type": "object"
     },
@@ -3433,7 +3464,7 @@
       "type": "object"
     },
     "FlowChanges": {
-      "description": "`agent` 步骤的文件改动去留（§ 30.2 `changes`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`agent` 步骤的文件改动去留（§ 30.2 `changes`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "const": "keep",
@@ -3451,6 +3482,66 @@
           "type": "string"
         }
       ]
+    },
+    "FlowCheck": {
+      "description": "本机按项目定义的检查命令（§ 30.18），命令行不进日志或审计。",
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updated_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "project",
+        "name",
+        "command",
+        "timeout_ms",
+        "updated_ms"
+      ],
+      "type": "object"
+    },
+    "FlowChecksParams": {
+      "properties": {
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "FlowChecksResult": {
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/definitions/FlowCheck"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "checks"
+      ],
+      "type": "object"
     },
     "FlowClearLimit": {
       "description": "恢复时可以清掉的上限（§ 30.10）。",
@@ -3564,6 +3655,75 @@
       },
       "type": "object"
     },
+    "FlowDraftParams": {
+      "description": "起草流程，不保存（§ 30.20）。",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "description"
+      ],
+      "type": "object"
+    },
+    "FlowDraftResult": {
+      "properties": {
+        "bounds": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowBounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/JudgeError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "errors": {
+          "items": {
+            "$ref": "#/definitions/FlowIssue"
+          },
+          "type": "array"
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Flow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warnings": {
+          "items": {
+            "$ref": "#/definitions/FlowIssue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "errors",
+        "warnings"
+      ],
+      "type": "object"
+    },
     "FlowExec": {
       "description": "一步的一次执行（§ 30.5）。\n\n`at` 按从外到内列出它外面各层 `loop` 的轮次和 `map` 的条目序号，都从 1 起；不在任何 `loop` / `map` 里时是空数组，\n但仍然序列化。`outputs`、`report`、`draft` 是 agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。",
       "properties": {
@@ -3578,6 +3738,15 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "branch": {
+          "description": "选中的分支，从 1 起；0 表示没有条件成立。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "decided_by": {
           "anyOf": [
@@ -3699,7 +3868,7 @@
       "type": "object"
     },
     "FlowExecStatus": {
-      "description": "`FlowExec.status`（§ 30.5）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`FlowExec.status`（§ 30.5）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "const": "running",
@@ -3731,12 +3900,24 @@
     "FlowGateAnswerParams": {
       "description": "答复正在等人的 gate（§ 30.9）。",
       "properties": {
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "approved": {
           "items": {
             "tsType": "unknown"
           },
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "choice": {
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -3768,8 +3949,14 @@
       "type": "string"
     },
     "FlowGateForm": {
-      "description": "`gate` 的形式（§ 30.2）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`gate` 的形式（§ 30.2）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
+        {
+          "enum": [
+            "question"
+          ],
+          "type": "string"
+        },
         {
           "const": "confirm",
           "description": "只要人点一下放行。",
@@ -3811,8 +3998,14 @@
       "type": "object"
     },
     "FlowHold": {
-      "description": "`status = running` 但此刻没在往下走的原因（§ 30.7）；算出来的，不存。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`status = running` 但此刻没在往下走的原因（§ 30.7）；算出来的，不存。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
+        {
+          "enum": [
+            "judge"
+          ],
+          "type": "string"
+        },
         {
           "const": "node_paused",
           "description": "节点上流程被整体暂停。",
@@ -3887,7 +4080,7 @@
       "type": "object"
     },
     "FlowIssueCode": {
-      "description": "问题代码（§ 30.3 的两张表）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "问题代码（§ 30.3 的两张表）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "enum": [
@@ -3966,7 +4159,7 @@
       "type": "string"
     },
     "FlowNode": {
-      "description": "流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 30.2）。\n`Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "流程里的一个步骤或构件，`kind` 是标签（§ 30.2）。\n`Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "description": "派一个 agent 做一件事。",
@@ -4062,6 +4255,12 @@
               ],
               "description": "`review` 形式：要人审的 `list` 字段；`confirm` 形式不能带。"
             },
+            "options": {
+              "items": {
+                "$ref": "#/definitions/FlowOption"
+              },
+              "type": "array"
+            },
             "title": {
               "type": [
                 "string",
@@ -4073,6 +4272,114 @@
             "kind",
             "id",
             "form"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "在项目上定义的检查命令（§ 30.18）。",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "check",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "由判断后端选择一个值（§ 30.19）。",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "inputs": {
+              "items": {
+                "$ref": "#/definitions/FlowInput"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "judge",
+              "type": "string"
+            },
+            "question": {
+              "type": "string"
+            },
+            "retries": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "question",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "按顺序取第一个条件成立的分支（§ 30.17）。",
+          "properties": {
+            "branches": {
+              "items": {
+                "$ref": "#/definitions/FlowBranch"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "choice",
+              "type": "string"
+            },
+            "otherwise": {
+              "items": {
+                "$ref": "#/definitions/FlowNode"
+              },
+              "type": "array"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "branches"
           ],
           "type": "object"
         },
@@ -4179,7 +4486,7 @@
       ]
     },
     "FlowOp": {
-      "description": "比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 30.3 `cond`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 30.3 `cond`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "enum": [
@@ -4199,8 +4506,26 @@
         }
       ]
     },
+    "FlowOption": {
+      "description": "提问时供人选择的一个选项（§ 30.9）。",
+      "properties": {
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
     "FlowOutput": {
-      "description": "`agent` 步骤的一个输出字段的类型，`type` 是标签（§ 30.2 `FlowOutput`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`agent` 步骤的一个输出字段的类型，`type` 是标签（§ 30.2 `FlowOutput`）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "description": "2–8 个取值，各匹配 `[a-z0-9_]{1,32}`。",
@@ -4342,8 +4667,15 @@
       "type": "object"
     },
     "FlowPauseReason": {
-      "description": "运行暂停的原因（§ 30.10）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "运行暂停的原因（§ 30.10）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
+        {
+          "enum": [
+            "check",
+            "judge"
+          ],
+          "type": "string"
+        },
         {
           "const": "user",
           "description": "人调了 `flow.run_pause`。",
@@ -4838,7 +5170,7 @@
       "type": "object"
     },
     "FlowRunStatus": {
-      "description": "`FlowRun.status`（§ 30.5）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "description": "`FlowRun.status`（§ 30.5）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
       "oneOf": [
         {
           "const": "running",
@@ -5628,6 +5960,12 @@
           "type": "integer"
         },
         "extract": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flow": {
           "type": [
             "string",
             "null"
@@ -7300,6 +7638,11 @@
         "flow": {
           "default": false,
           "description": "支持流程的定义、运行和人的控制（docs/spec/daemon.md § 30）。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
+        "flow_routing": {
+          "default": false,
+          "description": "支持流程路由、检查、判断和起草（§ 30.12）。",
           "type": "boolean"
         },
         "fs": {
@@ -10473,6 +10816,13 @@
             "integer",
             "null"
           ]
+        },
+        "names": {
+          "description": "错误涉及的名字列表，例如 `flow.start` 所缺的检查命令名（§ 30.6）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "partial": {
           "description": "文件恢复失败后，工作目录可能已部分恢复。",
@@ -17473,6 +17823,12 @@
     "flow_changes": {
       "$ref": "#/definitions/FlowChanges"
     },
+    "flow_checks_params": {
+      "$ref": "#/definitions/FlowChecksParams"
+    },
+    "flow_checks_result": {
+      "$ref": "#/definitions/FlowChecksResult"
+    },
     "flow_cond": {
       "$ref": "#/definitions/FlowCond"
     },
@@ -17487,6 +17843,12 @@
     },
     "flow_config_set_params": {
       "$ref": "#/definitions/FlowConfigSetParams"
+    },
+    "flow_draft_params": {
+      "$ref": "#/definitions/FlowDraftParams"
+    },
+    "flow_draft_result": {
+      "$ref": "#/definitions/FlowDraftResult"
     },
     "flow_exec": {
       "$ref": "#/definitions/FlowExec"
@@ -18746,6 +19108,10 @@
     "flow_run_id_params",
     "flow_run_resume_params",
     "flow_gate_answer_params",
+    "flow_draft_params",
+    "flow_draft_result",
+    "flow_checks_params",
+    "flow_checks_result",
     "flow_config",
     "flow_today",
     "flow_config_get_result",
@@ -19584,6 +19950,18 @@
       "name": "flow.run_resume",
       "params": "FlowRunResumeParams",
       "result": "FlowRun"
+    },
+    {
+      "direction": "request",
+      "name": "flow.draft",
+      "params": "FlowDraftParams",
+      "result": "FlowDraftResult"
+    },
+    {
+      "direction": "request",
+      "name": "flow.checks",
+      "params": "FlowChecksParams",
+      "result": "FlowChecksResult"
     },
     {
       "direction": "request",

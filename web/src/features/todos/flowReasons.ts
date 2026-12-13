@@ -16,6 +16,8 @@ export const FLOW_REASONS: Record<Exclude<FlowPauseReason, 'user' | 'unknown'>, 
   usage_limit: true,
   git_state: true,
   worktree: true,
+  check: true,
+  judge: true,
   agent_unavailable: true,
 }
 

@@ -424,6 +424,48 @@ async fn a_mirrored_agent_that_is_not_ready_is_refused_like_a_local_one() {
 
 // ---------------------------------------------------------------- 四种情况
 
+/// 镜像源离线不挡本机检查和选分支；恢复时只派发选中的步骤，不重复检查。
+#[tokio::test]
+async fn a_check_routes_to_a_mirrored_role_and_waits_for_it_only_at_dispatch() {
+    let r = Rig::new(true).await;
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut c = r.td.local_cli_client();
+    c.call::<FlowCheck>(
+        &r.td,
+        anycon_daemon::local_methods::FLOW_CHECK_SET,
+        json!({"project":"proj","name":"version","command":["git","--version"]}),
+    )
+    .await
+    .unwrap();
+    let flow = json!({"id":id, "name":"Routed", "format":1, "roles":{"w":{}}, "body":[
+        {"kind":"check","id":"probe","name":"version"},
+        {"kind":"choice","id":"route","branches":[{
+            "when":{"all":[{"ref":{"step":"probe","field":"result"},"op":"eq","value":"pass"}]},
+            "body":[{"kind":"agent","id":"work","role":"w","prompt":"Read the version",
+                     "inputs":[{"ref":{"step":"probe","field":"output"}}]}]
+        }]}
+    ]});
+    c.call::<Flow>(&r.td, methods::FLOW_PUT, json!({"flow":flow})).await.unwrap();
+    let (run, _) = r.start(&id).await;
+    r.away().await;
+    r.release();
+    let paused = r.wait_away(&run, "not_ready").await;
+    assert_eq!(paused.dispatches, 0);
+    assert_eq!(paused.pause.unwrap().node.as_deref(), Some("work"));
+    let before = r.execs(&run).await;
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0].exec.outputs["result"], "pass");
+    assert_eq!(before[1].exec.branch, Some(1));
+    r.source.script(says("done"));
+    r.back().await;
+    assert_eq!(r.wait_done(&run).await.dispatches, 1);
+    let after = r.execs(&run).await;
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[2].exec.node, "work");
+    assert!(Rig::sends(&r.source.last_run())[0].contains("git version"));
+    r.finish().await;
+}
+
 /// 还没有会话：开始这一步时 agent 不是 ready。
 #[tokio::test]
 async fn not_ready_before_the_step_pauses_without_an_execution_and_resumes_when_the_agent_is_back() {

@@ -155,6 +155,8 @@ const DENIED: &[&str] = &[
     methods::FLOW_RUN_PAUSE,
     methods::FLOW_RUN_RESUME,
     methods::FLOW_GATE_ANSWER,
+    methods::FLOW_DRAFT,
+    methods::FLOW_CHECKS,
     methods::FLOW_CONFIG_GET,
     methods::FLOW_CONFIG_SET,
 ];
@@ -213,7 +215,12 @@ fn mirror_requests_and_notifications_are_all_classified() {
 async fn denied_methods_and_notices_are_filtered() {
     let td = TestDaemon::start_mirror_serve(&[]).await;
     let mut b = td.mirror_device_client("mirror-b", "B").await;
-    for method in DENIED.iter().copied().chain(["local.set_client", "no.such_method"]) {
+    for method in DENIED.iter().copied().chain([
+        "local.set_client",
+        "local.flow_check_set",
+        "local.flow_check_delete",
+        "no.such_method",
+    ]) {
         let err = b.call::<Value>(&td, method, json!({})).await.expect_err(method);
         assert_eq!(err.stable_code(), Some(ErrorCode::Forbidden), "{method}: {err:?}");
         assert_eq!(err.data.unwrap().reason.as_deref(), Some("mirror_device"), "{method}");

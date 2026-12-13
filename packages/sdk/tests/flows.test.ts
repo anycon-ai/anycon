@@ -1,17 +1,24 @@
 // 流程的 SDK 封装和通知（docs/spec/sdk.md § 3.4）通过真实 RPC 与假节点往返。
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { RpcPeer } from '@anycon/protocol'
+import type { NodeLink } from '../src/link.js'
 import {
   METHODS,
+  Node,
+  type Client,
   RpcError,
   connect,
   type Flow,
+  type FlowCheck,
+  type FlowDraftParams,
   type FlowExec,
   type FlowGateAnswerParams,
   type FlowRun,
   type FlowRunResumeParams,
   type FlowSummary,
   type NodeEvents,
+  type RequestOptions,
 } from '../src/index.js'
 import type { FakeDaemonOptions } from './fake-daemon.js'
 import { FAST, cryptoImpls, startEnv, until } from './harness.js'
@@ -56,7 +63,21 @@ const exec: FlowExec = {
   status: 'waiting',
 }
 const config = { paused: false, daily_dispatches: 30, max_sessions: 2 }
+const check: FlowCheck = {
+  project: 'app',
+  name: 'test',
+  command: ['cargo', 'test'],
+  timeout_ms: 600_000,
+  updated_ms: 50,
+}
 const results = {
+  [METHODS.FLOW_CHECKS]: { checks: [check] },
+  [METHODS.FLOW_DRAFT]: {
+    errors: [],
+    warnings: [],
+    flow: { name: flow.name, roles: flow.roles, format: 1, body: flow.body },
+    bounds: flow.bounds,
+  },
   [METHODS.FLOW_LIST]: { flows: [summary] },
   [METHODS.FLOW_GET]: flow,
   [METHODS.FLOW_VALIDATE]: { errors: [], warnings: [], bounds: summary.bounds },
@@ -90,6 +111,29 @@ const results = {
   },
 } satisfies NonNullable<FakeDaemonOptions['flowResults']>
 
+it('起草默认等 16 分钟，可覆盖时限或取消进行中的请求', async () => {
+  // 用不答复的 RPC 端点观察等待的时限、取消和超时，不需要等完整的默认时长。
+  const rpc = new RpcPeer({ send: () => {}, timeoutMs: 5 })
+  const link = { node: { id: 'test' }, rpc, on: () => {} } as unknown as NodeLink
+  const node = new Node({} as Client, link)
+  const request = rpc.request.bind(rpc)
+  const timeouts: (number | undefined)[] = []
+  rpc.request = <T>(method: string, params?: unknown, options?: RequestOptions) => {
+    timeouts.push(options?.timeoutMs)
+    return request<T>(method, params, options)
+  }
+  const params = { description: 'Review changes' }
+  const controller = new AbortController()
+  const pending = node.flows.draft(params, { signal: controller.signal })
+  assert.equal(rpc.pending, 1)
+  controller.abort(new Error('cancel draft'))
+  await assert.rejects(pending, /cancel draft/)
+  assert.equal(rpc.pending, 0)
+  await assert.rejects(node.flows.draft(params, { timeoutMs: 1 }), { name: 'RpcTimeoutError' })
+  await assert.rejects(node.flows.checks(), { name: 'RpcTimeoutError', timeoutMs: 5 })
+  assert.deepEqual(timeouts, [960_000, 1, undefined])
+})
+
 for (const impl of cryptoImpls)
   describe(`流程（${impl.label}）`, () => {
     it('透传流程方法参数、结果和通知', async () => {
@@ -99,7 +143,9 @@ for (const impl of cryptoImpls)
         await env.pair()
         const node = await connect(env.url, { storage: env.storage, crypto, ...FAST })
         try {
-          assert.equal((await node.info()).capabilities.flow, true)
+          const { capabilities } = await node.info()
+          assert.equal(capabilities.flow, true)
+          assert.equal(capabilities.flow_routing, true)
           const seen: {
             changes: NodeEvents['flow_changed'][]
             runs: NodeEvents['flow_run_changed'][]
@@ -117,6 +163,8 @@ for (const impl of cryptoImpls)
           env.daemon.broadcast(METHODS.FLOW_RUN_CHANGED, runChange)
           env.daemon.broadcast(METHODS.FLOW_RUN_EXEC, execChange)
 
+          const draft: FlowDraftParams = { description: 'Review changes', project: 'app' }
+          const filter = { project: 'app' }
           const put = { flow, if_updated_ms: 20 }
           const start = { todo_id: todoId, flow_id: flowId, run_id: runId, base: 'main' }
           const runs = { limit: 10, before_ms: 50, active_only: true }
@@ -128,9 +176,19 @@ for (const impl of cryptoImpls)
             decision: 'approve',
             approved: ['ok'],
           }
+          const question: FlowGateAnswerParams = {
+            run_id: runId,
+            seq: 3,
+            decision: 'approve',
+            choice: 'fix',
+            answer: 'Fix the tests',
+          }
           assert.deepEqual(await node.flows.list(), results[METHODS.FLOW_LIST])
           assert.deepEqual(await node.flows.get(flowId), results[METHODS.FLOW_GET])
           assert.deepEqual(await node.flows.validate({ flow }), results[METHODS.FLOW_VALIDATE])
+          assert.deepEqual(await node.flows.draft(draft), results[METHODS.FLOW_DRAFT])
+          assert.deepEqual(await node.flows.checks(), results[METHODS.FLOW_CHECKS])
+          assert.deepEqual(await node.flows.checks(filter), results[METHODS.FLOW_CHECKS])
           assert.deepEqual(await node.flows.put(put), results[METHODS.FLOW_PUT])
           assert.deepEqual(await node.flows.delete(flowId), results[METHODS.FLOW_DELETE])
           assert.deepEqual(await node.flows.start(start), results[METHODS.FLOW_START])
@@ -140,6 +198,7 @@ for (const impl of cryptoImpls)
           assert.deepEqual(await node.flows.runPause(runId), results[METHODS.FLOW_RUN_PAUSE])
           assert.deepEqual(await node.flows.runResume(resume), results[METHODS.FLOW_RUN_RESUME])
           assert.deepEqual(await node.flows.gateAnswer(answer), results[METHODS.FLOW_GATE_ANSWER])
+          assert.deepEqual(await node.flows.gateAnswer(question), results[METHODS.FLOW_GATE_ANSWER])
           assert.deepEqual(await node.flows.runCancel(runId), results[METHODS.FLOW_RUN_CANCEL])
           assert.deepEqual(await node.flows.configGet(), results[METHODS.FLOW_CONFIG_GET])
           assert.deepEqual(
@@ -154,6 +213,9 @@ for (const impl of cryptoImpls)
               ['flow.list', {}],
               ['flow.get', { id: flowId }],
               ['flow.validate', { flow }],
+              ['flow.draft', draft],
+              ['flow.checks', {}],
+              ['flow.checks', filter],
               ['flow.put', put],
               ['flow.delete', { id: flowId }],
               ['flow.start', start],
@@ -163,6 +225,7 @@ for (const impl of cryptoImpls)
               ['flow.run_pause', { id: runId }],
               ['flow.run_resume', resume],
               ['flow.gate_answer', answer],
+              ['flow.gate_answer', question],
               ['flow.run_cancel', { id: runId }],
               ['flow.config_get', {}],
               ['flow.config_set', { paused: true }],

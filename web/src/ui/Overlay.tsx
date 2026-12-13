@@ -108,7 +108,7 @@ export function Drawer({ side, open, onOpenChange, title, children, closeLabel =
  * 底部弹层（手机上的选项面板、操作菜单）。关闭按钮和对话框一样一直看得见：键盘走到它时焦点不会落在看不见的地方。
  * 左右和底边都取 `p-4` 和安全区的较大值（横屏的刘海、Home 条）：它在 portal 里，外壳让出的安全区管不到它。
  */
-export function Sheet({ open, onOpenChange, title, children, closeLabel = 'Close', testId }: Omit<Common, 'description' | 'hideTitle' | 'size'>) {
+export function Sheet({ open, onOpenChange, title, children, closeLabel = 'Close', testId, onCloseAutoFocus }: Omit<Common, 'description' | 'hideTitle' | 'size'> & { onCloseAutoFocus?: (e: Event) => void }) {
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
@@ -117,6 +117,7 @@ export function Sheet({ open, onOpenChange, title, children, closeLabel = 'Close
           data-testid={testId}
           aria-describedby={undefined}
           onEscapeKeyDown={keepOpenWhileComposing}
+          onCloseAutoFocus={onCloseAutoFocus}
           className="fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto rounded-t-xl border-t border-border bg-surface p-4 pr-safe-4 pb-safe-4 pl-safe-4 shadow-pop focus:outline-none"
         >
           <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-border-strong" aria-hidden />

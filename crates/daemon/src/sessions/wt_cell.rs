@@ -37,7 +37,7 @@ struct WtInner {
 impl WtInner {
     /// 没有人拥有 turn、没有 daemon 自己的 git 操作（`Committing`）在占着、也没有进程在排空：可以把所有权交出去。
     ///
-    /// 只看 `Committing`：它只通过 `Sessions::wt_end_git` 放开，放开时会把所有权交给排头的会话，所以不会有人一直等下去。
+    /// 只看 `Committing`：它只通过 `Sessions::wt_end_flow_git` 放开，放开时会把所有权交给排头的会话，所以不会有人一直等下去。
     /// `Creating`（建 / 重建目录）不挡 turn：放开它的地方不会推进队列，挡了就没人叫醒等着的会话；
     /// 目录没建好时 turn 自己会在 `prepare_worktree` 里等建完或失败。
     fn turn_free(&self) -> bool {

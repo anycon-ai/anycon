@@ -33,11 +33,14 @@ macro_rules! select_runs {
     };
 }
 
-/// 一个执行是 `agent` 还是 `gate`：今天的派发次数和在跑的会话数只数 `agent`。
+/// 执行的种类。派发只数 agent，名额数 agent 和 check。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowExecKind {
     Agent,
     Gate,
+    Check,
+    Judge,
+    Choice,
 }
 
 impl FlowExecKind {
@@ -45,6 +48,9 @@ impl FlowExecKind {
         match self {
             FlowExecKind::Agent => "agent",
             FlowExecKind::Gate => "gate",
+            Self::Check => "check",
+            Self::Judge => "judge",
+            Self::Choice => "choice",
         }
     }
 }
@@ -157,6 +163,7 @@ fn row_to_run(r: &SqliteRow) -> Result<FlowRun, StoreError> {
 fn row_to_exec(r: &SqliteRow) -> Result<FlowExec, StoreError> {
     let opt = |col: &str| r.get::<Option<String>, _>(col);
     Ok(FlowExec {
+        branch: r.get("branch"),
         seq: r.get::<i64, _>("seq") as u64,
         node: r.get("node"),
         at: from_json::<Vec<FlowAt>>(&r.get::<String, _>("at"))?,
@@ -190,17 +197,8 @@ fn row_to_exec(r: &SqliteRow) -> Result<FlowExec, StoreError> {
 /// 快照里这个 `gate` 步骤的形式。
 fn gate_form(definition: &str, node: &str) -> Option<anycon_protocol::FlowGateForm> {
     let (_, _, body) = decode_definition(definition)?;
-    let mut stack: Vec<&[FlowNode]> = vec![&body];
-    while let Some(nodes) = stack.pop() {
-        for n in nodes {
-            match n {
-                FlowNode::Gate { id, form, .. } if id == node => return Some(*form),
-                FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => stack.push(body),
-                _ => {}
-            }
-        }
-    }
-    None
+    let FlowNode::Gate { form, .. } = super::engine::find_node(&body, node)? else { return None };
+    Some(*form)
 }
 
 impl Store {
@@ -452,12 +450,12 @@ impl Store {
         Ok(n as u32)
     }
 
-    /// 现在在跑的 `agent` 执行数（所有运行合计）：只数 `running` 状态的运行里 `running` 的执行，暂停或在等人的运行占着的会话不算（§ 30.7「容量」）。
+    /// 现在在跑的 `agent` 和 `check` 执行数（所有运行合计）：只数 `running` 状态的运行里 `running` 的执行，暂停或在等人的运行占着的会话不算（§ 30.7「容量」）。
     pub async fn flow_active_sessions(&self) -> Result<u32, StoreError> {
         // 条件里重复部分索引 `flow_execs_active` 的谓词：SQLite 只有在查询带着同一个谓词时才用部分索引，
         // 不然会按 `kind` 扫过所有做过的 agent 执行
         let n: i64 = sqlx::query(
-            "SELECT COUNT(*) FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' AND kind = 'agent' \
+            "SELECT COUNT(*) FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' AND kind IN ('agent','check') \
              AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
         )
             .fetch_one(self.pool())
@@ -475,6 +473,44 @@ impl Store {
     }
 }
 
+/// 占用下一个执行序号，不计派发。调用方在同一个事务里插入分支、检查或判断执行。
+pub(super) async fn advance_on(conn: &mut SqliteConnection, run: &FlowRun) -> Result<bool, StoreError> {
+    let won = sqlx::query("UPDATE flow_runs SET last_seq=last_seq+1 WHERE id=? AND status='running' AND last_seq=?")
+        .bind(&run.id)
+        .bind(run.last_seq as i64)
+        .execute(&mut *conn)
+        .await?;
+    Ok(won.rows_affected() == 1)
+}
+
+/// 只有运行仍在往下走、序号没变才能记录分支。不计派发，也不改运行状态（§ 30.17）。
+pub(super) async fn flow_choice_on(
+    conn: &mut SqliteConnection,
+    run: &FlowRun,
+    node: &str,
+    at: &[FlowAt],
+    branch: u32,
+    now: u64,
+) -> Result<bool, StoreError> {
+    if !advance_on(conn, run).await? {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO flow_execs (run_id, seq, node, kind, at, status, branch, started_ms, finished_ms) \
+         VALUES (?,?,?,'choice',?,'ok',?,?,?)",
+    )
+    .bind(&run.id)
+    .bind((run.last_seq + 1) as i64)
+    .bind(node)
+    .bind(json_of(&at)?)
+    .bind(branch)
+    .bind(now as i64)
+    .bind(now as i64)
+    .execute(conn)
+    .await?;
+    Ok(true)
+}
+
 /// 在事务里写一条执行记录，并维护 `flow_runs.last_seq`。
 pub async fn flow_exec_insert_on(
     conn: &mut SqliteConnection,
@@ -484,8 +520,8 @@ pub async fn flow_exec_insert_on(
 ) -> Result<(), StoreError> {
     sqlx::query(
         "INSERT INTO flow_execs (run_id, seq, node, kind, at, attempt, status, session_id, input_sha, output_sha, outputs, \
-         draft, report, report_truncated, error, decided_by, started_ms, finished_ms) \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         branch, draft, report, report_truncated, error, decided_by, started_ms, finished_ms) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(run_id)
     .bind(e.seq as i64)
@@ -498,6 +534,7 @@ pub async fn flow_exec_insert_on(
     .bind(&e.input_sha)
     .bind(&e.output_sha)
     .bind(if e.outputs.is_empty() { None } else { Some(json_of(&e.outputs)?) })
+    .bind(e.branch)
     .bind(e.draft.as_ref().map(json_of).transpose()?)
     .bind(e.report.as_ref().map(|r| r.text.clone()))
     .bind(e.report.as_ref().is_some_and(|r| r.truncated) as i64)
@@ -677,7 +714,14 @@ impl Store {
             .await?;
         rows.iter()
             .map(|r| {
-                let kind = if r.get::<String, _>("kind") == "gate" { FlowExecKind::Gate } else { FlowExecKind::Agent };
+                let kind = match r.get::<&str, _>("kind") {
+                    "agent" => FlowExecKind::Agent,
+                    "gate" => FlowExecKind::Gate,
+                    "check" => FlowExecKind::Check,
+                    "judge" => FlowExecKind::Judge,
+                    "choice" => FlowExecKind::Choice,
+                    _ => return Err(StoreError::Db(sqlx::Error::Protocol("unknown flow execution kind".into()))),
+                };
                 Ok(ExecRow {
                     exec: row_to_exec(r)?,
                     kind,
@@ -833,7 +877,7 @@ pub async fn flow_gate_answer_on(
     run_id: &str,
     seq: u64,
     by: &TodoActor,
-    approved: Option<&[serde_json::Value]>,
+    outputs: Option<&serde_json::Value>,
     stop: bool,
     now: u64,
 ) -> Result<bool, StoreError> {
@@ -842,7 +886,7 @@ pub async fn flow_gate_answer_on(
          WHERE run_id = ? AND seq = ? AND kind = 'gate' AND status = 'waiting'",
     )
     .bind(if stop { "failed" } else { "ok" })
-    .bind(approved.map(|items| json_of(&serde_json::json!({ "approved": items }))).transpose()?)
+    .bind(outputs.map(json_of).transpose()?)
     .bind(stop.then(|| json_of(&FlowExecError { code: "stopped".into() })).transpose()?)
     .bind(json_of(by)?)
     .bind(now as i64)
@@ -988,4 +1032,38 @@ pub async fn flow_exec_bump_limit_hits_on(
     .execute(&mut *conn)
     .await?;
     Ok(done.rows_affected() == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Connection;
+
+    #[tokio::test]
+    async fn routing_migration_preserves_all_existing_execution_columns() {
+        let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0032_flow_runs.sql")).execute(&mut db).await.unwrap();
+        sqlx::raw_sql(r#"INSERT INTO flow_execs VALUES
+            ('r',1,'a','agent','[{"node":"l","index":1}]',2,'failed','s','in','out','{"n":1}',NULL,'report',1,'{"code":"bad_output"}',NULL,1,2,10,11),
+            ('r',2,'g','gate','[]',1,'waiting',NULL,NULL,NULL,NULL,'[{}]',NULL,0,NULL,NULL,0,0,12,NULL);
+            CREATE TEMP TABLE old AS SELECT *,NULL AS branch FROM flow_execs;"#).execute(&mut db).await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0035_flow_routing.sql")).execute(&mut db).await.unwrap();
+        for query in
+            ["SELECT * FROM old EXCEPT SELECT * FROM flow_execs", "SELECT * FROM flow_execs EXCEPT SELECT * FROM old"]
+        {
+            assert!(sqlx::query(query).fetch_all(&mut db).await.unwrap().is_empty());
+        }
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='flow_execs' \
+             AND name IN ('flow_execs_started','flow_execs_active')",
+        )
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+        assert_eq!(count, 2);
+        let row = sqlx::query("SELECT * FROM flow_execs WHERE seq=1").fetch_one(&mut db).await.unwrap();
+        let exec = row_to_exec(&row).unwrap();
+        assert_eq!(exec.output_sha.as_deref(), Some("out"));
+        assert_eq!(exec.branch, None);
+    }
 }

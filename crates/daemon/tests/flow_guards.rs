@@ -34,6 +34,7 @@ struct Rig {
 
 fn exec(seq: u64, status: FlowExecStatus, session: &str) -> FlowExec {
     FlowExec {
+        branch: None,
         seq,
         node: "build".into(),
         at: vec![],

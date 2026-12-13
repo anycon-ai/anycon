@@ -86,7 +86,7 @@ async fn put_get_list_delete_lifecycle() {
     assert!(!saved.builtin);
     assert_eq!(saved.created_ms, saved.updated_ms);
     assert!(saved.created_ms > 0);
-    assert_eq!(saved.bounds, FlowBounds { max_dispatches: 1, max_parallel: 1 });
+    assert_eq!(saved.bounds, FlowBounds { max_dispatches: 1, max_parallel: 1, max_judge_calls: 0 });
     assert!(saved.warnings.is_empty());
     assert_eq!(get(&td, &mut c, &fid).await.unwrap(), saved);
 
@@ -267,7 +267,7 @@ async fn an_unreadable_stored_row_stays_listed_and_can_be_deleted_or_replaced() 
     let s = &flows[1];
     assert_eq!((s.id.as_str(), s.name.as_str(), s.format, s.created_ms, s.updated_ms), (bad.as_str(), "x", 0, 7, 9));
     assert!(s.roles.is_empty());
-    assert_eq!(s.bounds, FlowBounds { max_dispatches: 0, max_parallel: 1 });
+    assert_eq!(s.bounds, FlowBounds { max_dispatches: 0, max_parallel: 1, max_judge_calls: 0 });
     assert_eq!(s.errors, vec![FlowIssue { node: None, code: FlowIssueCode::Format, field: Some("definition".into()) }]);
     assert_eq!(get(&td, &mut c, &bad).await.unwrap_err().data.unwrap().code, ErrorCode::Internal);
 
@@ -296,7 +296,7 @@ async fn a_stored_flow_that_no_longer_validates_reports_its_errors() {
     let definition = json!({
         "format": 1,
         "roles": { "dev": {} },
-        "body": [{ "kind": "choice", "id": "x" }]
+        "body": [{ "kind": "parallel", "id": "x" }]
     })
     .to_string();
     let row = FlowRow { id: fid.clone(), name: "newer".into(), definition, created_ms: 5, updated_ms: 5 };
@@ -307,7 +307,7 @@ async fn a_stored_flow_that_no_longer_validates_reports_its_errors() {
     assert_eq!(f.bounds.max_parallel, 1);
     let s = list(&td, &mut c).await.into_iter().find(|s| s.id == fid).unwrap();
     assert_eq!(s.errors, vec![want]);
-    assert_eq!(s.bounds, FlowBounds { max_dispatches: 0, max_parallel: 1 });
+    assert_eq!(s.bounds, FlowBounds { max_dispatches: 0, max_parallel: 1, max_judge_calls: 0 });
     // errors 在请求里被忽略
     let mut req = def(&id());
     req["errors"] = json!([{ "code": "format" }]);
@@ -495,7 +495,7 @@ async fn validate_reports_without_saving_and_needs_no_id() {
     let mut flow = def("");
     flow.as_object_mut().unwrap().remove("id");
     let v: FlowValidateResult = c.call(&td, methods::FLOW_VALIDATE, json!({ "flow": flow })).await.unwrap();
-    assert_eq!(v.bounds, Some(FlowBounds { max_dispatches: 1, max_parallel: 1 }));
+    assert_eq!(v.bounds, Some(FlowBounds { max_dispatches: 1, max_parallel: 1, max_judge_calls: 0 }));
     assert!(v.errors.is_empty() && v.warnings.is_empty());
 
     flow["roles"] = json!({});

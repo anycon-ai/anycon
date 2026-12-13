@@ -66,6 +66,9 @@ pub struct FlowBounds {
     pub max_dispatches: u32,
     /// 同时执行的上限；没有并行的构件时恒为 1。
     pub max_parallel: u32,
+    /// 判断步骤最多调用后端的次数，旧节点不提供。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_judge_calls: u32,
 }
 
 /// 一个角色（§ 30.2 `FlowRole`）。所有字段都可省。
@@ -92,9 +95,9 @@ pub struct FlowRole {
     pub differ_from: Option<String>,
 }
 
-/// 流程里的一个步骤（`agent`、`gate`）或构件（`loop`、`map`），`kind` 是标签（§ 30.2）。
+/// 流程里的一个步骤或构件，`kind` 是标签（§ 30.2）。
 /// `Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。
-/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FlowNode {
@@ -134,6 +137,36 @@ pub enum FlowNode {
         /// 给放行的人看的说明，≤ 1 KiB。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<FlowOption>,
+    },
+    /// 在项目上定义的检查命令（§ 30.18）。
+    Check {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        name: String,
+    },
+    /// 由判断后端选择一个值（§ 30.19）。
+    Judge {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        question: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inputs: Vec<FlowInput>,
+        values: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        retries: u32,
+    },
+    /// 按顺序取第一个条件成立的分支（§ 30.17）。
+    Choice {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        branches: Vec<FlowBranch>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        otherwise: Vec<FlowNode>,
     },
     /// 重复执行体，直到 `until` 成立或到 `max` 轮。
     Loop {
@@ -161,12 +194,33 @@ pub enum FlowNode {
     Unknown,
 }
 
+/// 分支不占执行位置，体可以为空（§ 30.17）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowBranch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub when: FlowCond,
+    #[serde(default)]
+    pub body: Vec<FlowNode>,
+}
+
+/// 提问时供人选择的一个选项（§ 30.9）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowOption {
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 impl FlowNode {
     /// 节点的 id；`Unknown` 没有。
     pub fn id(&self) -> Option<&str> {
         match self {
             FlowNode::Agent { id, .. }
             | FlowNode::Gate { id, .. }
+            | FlowNode::Check { id, .. }
+            | FlowNode::Judge { id, .. }
+            | FlowNode::Choice { id, .. }
             | FlowNode::Loop { id, .. }
             | FlowNode::Map { id, .. } => Some(id),
             FlowNode::Unknown => None,
@@ -175,7 +229,7 @@ impl FlowNode {
 }
 
 /// `agent` 步骤的文件改动去留（§ 30.2 `changes`）。
-/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowChanges {
@@ -190,7 +244,7 @@ pub enum FlowChanges {
 }
 
 /// `gate` 的形式（§ 30.2）。
-/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowGateForm {
@@ -198,13 +252,14 @@ pub enum FlowGateForm {
     Confirm,
     /// 人审一个 `list`，产出 `approved`。
     Review,
+    Question,
     /// 这个版本不认识的取值；daemon 自己不产生它。
     #[serde(other)]
     Unknown,
 }
 
 /// `agent` 步骤的一个输出字段的类型，`type` 是标签（§ 30.2 `FlowOutput`）。
-/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FlowOutput {
@@ -257,7 +312,7 @@ pub struct FlowTest {
 }
 
 /// 比较符。`eq` / `ne` 用于枚举和数字，其余四种只用于数字（§ 30.3 `cond`）。
-/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowOp {
@@ -292,7 +347,7 @@ pub struct FlowIssue {
 }
 
 /// 问题代码（§ 30.3 的两张表）。
-/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowIssueCode {
@@ -428,7 +483,7 @@ pub struct FlowChanged {
 // ---- 运行记录（§ 30.5） ----
 
 /// `FlowRun.status`（§ 30.5）。
-/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowRunStatus {
@@ -448,7 +503,7 @@ pub enum FlowRunStatus {
 }
 
 /// 运行暂停的原因（§ 30.10）。
-/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowPauseReason {
@@ -478,6 +533,8 @@ pub enum FlowPauseReason {
     GitState,
     /// 运行的 worktree 建不出来或者复核不过。
     Worktree,
+    Check,
+    Judge,
     /// 这一步的角色是镜像 agent，它所在的节点不在线、断开了、或者拒绝了这一步（§ 30.16）；`pause.detail` 是
     /// `not_ready`、`offline`、`refused`。
     AgentUnavailable,
@@ -502,6 +559,8 @@ impl FlowPauseReason {
             Self::UsageLimit => "usage_limit",
             Self::GitState => "git_state",
             Self::Worktree => "worktree",
+            Self::Check => "check",
+            Self::Judge => "judge",
             Self::AgentUnavailable => "agent_unavailable",
             Self::Unknown => "unknown",
         }
@@ -509,7 +568,7 @@ impl FlowPauseReason {
 }
 
 /// `status = running` 但此刻没在往下走的原因（§ 30.7）；算出来的，不存。
-/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowHold {
@@ -517,6 +576,7 @@ pub enum FlowHold {
     NodePaused,
     /// 名额不够。
     Capacity,
+    Judge,
     /// 这个版本不认识的取值；daemon 自己不产生它。
     #[serde(other)]
     Unknown,
@@ -614,7 +674,7 @@ pub struct FlowAt {
 }
 
 /// `FlowExec.status`（§ 30.5）。
-/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowExecStatus {
@@ -672,6 +732,9 @@ pub struct FlowExec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(with = "BTreeMap<String, serde_json::Value>")]
     pub outputs: BTreeMap<String, serde_json::Value>,
+    /// 选中的分支，从 1 起；0 表示没有条件成立。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<u32>,
     /// `review` 的 `gate` 等人时：`of` 指的那份列表，供人修改。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<Vec<serde_json::Value>>,
@@ -820,6 +883,51 @@ pub struct FlowGateAnswerParams {
     pub decision: FlowGateDecision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+}
+
+/// 起草流程，不保存（§ 30.20）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowDraftParams {
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowDraftResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<Flow>,
+    pub errors: Vec<FlowIssue>,
+    pub warnings: Vec<FlowIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<FlowBounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<crate::JudgeError>,
+}
+
+/// 本机按项目定义的检查命令（§ 30.18），命令行不进日志或审计。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowCheck {
+    pub project: String,
+    pub name: String,
+    pub command: Vec<String>,
+    pub timeout_ms: u64,
+    pub updated_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowChecksParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowChecksResult {
+    pub checks: Vec<FlowCheck>,
 }
 
 /// 节点上流程的设置（§ 30.10）。
@@ -925,6 +1033,7 @@ mod tests {
                     title: None,
                     form: FlowGateForm::Review,
                     of: Some(FlowRef { step: "a".into(), field: "items".into() }),
+                    options: vec![],
                     note: Some("n".into()),
                 },
                 FlowNode::Loop {
@@ -956,7 +1065,7 @@ mod tests {
             ],
             created_ms: 1,
             updated_ms: 2,
-            bounds: FlowBounds { max_dispatches: 9, max_parallel: 1 },
+            bounds: FlowBounds { max_dispatches: 9, max_parallel: 1, max_judge_calls: 0 },
             warnings: vec![FlowIssue {
                 node: Some("m".into()),
                 code: FlowIssueCode::UngatedMap,
@@ -1130,6 +1239,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<FlowRun>(v).unwrap(), run);
 
         let exec = FlowExec {
+            branch: None,
             seq: 2,
             node: "build".into(),
             at: vec![FlowAt { node: "each".into(), index: 1 }],
@@ -1228,5 +1338,54 @@ mod tests {
         assert!(matches!(w, crate::TodoEventData::FlowWaiting { node: None, .. }));
         let o: crate::FlowRunOutcome = serde_json::from_value(json!("choice")).unwrap();
         assert_eq!(o, crate::FlowRunOutcome::Unknown);
+    }
+
+    #[test]
+    fn routing_round_trips_and_defaults() {
+        let wire = json!([
+            {"kind":"check","id":"c","name":"run-test"},
+            {"kind":"judge","id":"j","question":"ok?","values":["y","n"]},
+            {"kind":"choice","id":"b","branches":[{"when":{"all":[]},"body":[]}]},
+            {"kind":"gate","id":"q","form":"question","note":"Which?","options":[{"value":"y"},{"value":"n","label":"No"}]},
+            {"kind":"gate","id":"g","form":"confirm"}
+        ]);
+        let mut omitted = wire.clone();
+        omitted[2]["branches"][0].as_object_mut().unwrap().remove("body");
+        let nodes: Vec<FlowNode> = serde_json::from_value(omitted).unwrap();
+        assert_eq!(nodes.iter().filter_map(FlowNode::id).collect::<Vec<_>>(), ["c", "j", "b", "q", "g"]);
+        assert_eq!(serde_json::to_value(nodes).unwrap(), wire);
+        let old = json!({"max_parallel":1,"max_dispatches":3});
+        let bounds: FlowBounds = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(bounds.max_judge_calls, 0);
+        assert_eq!(serde_json::to_value(bounds).unwrap(), old);
+        let mut caps = json!(crate::NodeCapabilities::default());
+        caps.as_object_mut().unwrap().remove("flow_routing");
+        assert!(!serde_json::from_value::<crate::NodeCapabilities>(caps).unwrap().flow_routing);
+        for reason in [FlowPauseReason::Check, FlowPauseReason::Judge] {
+            assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
+        }
+        assert_eq!(serde_json::from_value::<FlowHold>(json!("judge")).unwrap(), FlowHold::Judge);
+        assert_eq!(serde_json::from_value::<FlowHold>(json!("other")).unwrap(), FlowHold::Unknown);
+        assert_eq!(serde_json::from_value::<FlowPauseReason>(json!("other")).unwrap(), FlowPauseReason::Unknown);
+        let exec = json!({"node":"b","at":[],"seq":1,"attempt":1,"started_ms":42,"branch":0,"status":"ok"});
+        let parsed: FlowExec = serde_json::from_value(exec.clone()).unwrap();
+        assert_eq!(parsed.branch, Some(0));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), exec);
+    }
+
+    #[test]
+    fn routing_requests_and_results_round_trip() {
+        fn round<T: for<'a> Deserialize<'a> + Serialize>(wire: Value) {
+            let v: T = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(v).unwrap(), wire);
+        }
+        round::<FlowGateAnswerParams>(json!({"run_id":"r","seq":1,"decision":"approve","choice":"y","answer":"yes"}));
+        round::<FlowGateAnswerParams>(json!({"run_id":"r","seq":1,"decision":"stop"}));
+        round::<FlowChecksParams>(json!({}));
+        round::<FlowChecksResult>(
+            json!({"checks":[{"name":"test","project":"p","command":["test"],"timeout_ms":10000,"updated_ms":20}]}),
+        );
+        round::<FlowDraftParams>(json!({"description":"test"}));
+        round::<FlowDraftResult>(json!({"errors":[],"warnings":[],"error":{"code":"bad_output"}}));
     }
 }

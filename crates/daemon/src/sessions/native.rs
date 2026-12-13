@@ -148,6 +148,7 @@ impl Sessions {
             pending_fork,
             pending_rewind: None,
             fork_source_reused: false,
+            flow_run: None,
         };
         if let Some(owner) = self
             .d

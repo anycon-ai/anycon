@@ -1,6 +1,6 @@
 //! 通知触发（docs/spec/daemon.md § 14）。
 //!
-//! daemon 发 `kind = notify` 的信封，外层只带类别枚举 + 会话 id。同一会话同一类别 60 秒内只发一次。
+//! daemon 发 `kind = notify` 的信封，外层只带类别枚举 + 会话 id。同一会话同一类别 60 秒内只发一次；`enroll_requested` 和 `flow_waiting` 不受这条限制。
 //! 真正的发送（给所有已配对设备）由 [`NotifyOut`] 的实现完成（hub 连接侧）；这里只管「该不该发」。
 //!
 //! v0.1 不带密文详情（`detail = None`）：`Transport` 是有状态的计数器加密，带外的 notify 信封解密会打乱数据流的计数，
@@ -118,6 +118,14 @@ impl Notifier {
         self.fire(category, &format!("todo_{todo_id}"));
     }
 
+    /// 流程运行在等人处理：落点同 `twin_question`（`todo_<todo_id>`），`detail` 为空，流程名、步骤和原因不进明文信封。
+    /// 不做 60 秒去重：每次进入等人的状态各推一次。「每次进入只一次」由调度器保证（状态写是有条件的，只有写成功的一方宣布），
+    /// 而每次新的等待都跟在人的动作之后（答复 gate、恢复），60 秒内吞掉第二次会让人以为运行没有再停下来。
+    /// 设备上同一项的通知由 Web 按 `todo:<node>:<todo>` 的 tag 合并。
+    pub fn flow_waiting(&self, todo_id: &str) {
+        self.emit(NotifyCategory::FlowWaiting, Some(format!("todo_{todo_id}")));
+    }
+
     pub fn forget(&self, session_id: &str) {
         self.last.lock().unwrap().retain(|(sid, _), _| sid != session_id);
     }
@@ -174,6 +182,25 @@ mod tests {
             ]
         );
         assert!(got[..3].iter().all(|b| b.session_id.is_none() && b.detail.is_none()));
+    }
+
+    #[test]
+    fn flow_waiting_uses_the_todo_landing_without_detail_and_is_not_deduped() {
+        let d = tempfile::tempdir().unwrap();
+        let config = ConfigStore::with_config(Paths::new(d.path()), Config::default());
+        let n = Notifier::new(config, Clients::new());
+        let rec = Arc::new(Recorder::default());
+        n.set_out(rec.clone());
+        n.flow_waiting("t1");
+        // 不去重：60 秒内再来一次照样发
+        n.flow_waiting("t1");
+        // 同一项的 twin_question 仍按 60 秒去重
+        n.todo(NotifyCategory::TwinQuestion, "t1");
+        n.todo(NotifyCategory::TwinQuestion, "t1");
+        let got = rec.0.lock().unwrap().clone();
+        let cats: Vec<NotifyCategory> = got.iter().map(|b| b.category).collect();
+        assert_eq!(cats, vec![NotifyCategory::FlowWaiting, NotifyCategory::FlowWaiting, NotifyCategory::TwinQuestion]);
+        assert!(got.iter().all(|b| b.session_id.as_deref() == Some("todo_t1") && b.detail.is_none()));
     }
 
     #[test]

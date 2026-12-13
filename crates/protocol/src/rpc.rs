@@ -65,6 +65,15 @@ pub struct RpcErrorData {
     /// 文件已完整恢复，但对话回退失败时，记录成功执行的范围。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewind_result: Option<crate::SessionRewindResult>,
+    /// 被拒的 `flow.put` 的全部校验错误（`data.reason` 只是第一个的 `code`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<crate::FlowIssue>,
+    /// 错误涉及的名字列表，例如 `flow.start` 所缺的检查命令名（§ 30.6）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// `reason = "run_active"` 时（`flow.start` 开始运行被拒、`todo.update` 把这一项交给 Twin 被拒），这一项上还没结束的那次运行的 id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -95,6 +104,9 @@ impl RpcError {
                 session_id: None,
                 partial: None,
                 rewind_result: None,
+                issues: Vec::new(),
+                names: Vec::new(),
+                run_id: None,
             })),
         }
     }
@@ -191,6 +203,18 @@ mod tests {
     #[test]
     fn an_rpc_error_stays_small_enough_to_be_returned_everywhere() {
         assert!(std::mem::size_of::<RpcError>() < 128, "{}", std::mem::size_of::<RpcError>());
+    }
+
+    #[test]
+    fn error_names_default_to_empty_and_round_trip() {
+        let mut error = RpcError::new(ErrorCode::Invalid, "missing checks");
+        let old = serde_json::to_value(&error).unwrap();
+        assert!(old["data"].get("names").is_none());
+        assert_eq!(serde_json::from_value::<RpcError>(old).unwrap(), error);
+        error.data.as_mut().unwrap().names = vec!["lint".into(), "test".into()];
+        let value = serde_json::to_value(&error).unwrap();
+        assert_eq!(value["data"]["names"], serde_json::json!(["lint", "test"]));
+        assert_eq!(serde_json::from_value::<RpcError>(value).unwrap(), error);
     }
 
     #[test]

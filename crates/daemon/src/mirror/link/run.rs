@@ -1,14 +1,14 @@
 //! 每个网络运行独立排队、确认和接回。接收循环只入队，句柄取走通知时推进确认。
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use anycon_agent_api::{PermissionDecision, SettingsApply};
 use anycon_protocol::{
     methods, Empty, MirrorAckParams, MirrorAttachParams, MirrorAttachResult, MirrorCancelParams, MirrorRespondParams,
-    MirrorResultParams, MirrorRunParams, MirrorSendParams, MirrorSetSettingsParams, MirrorSetSettingsResult,
-    RpcNotification,
+    MirrorResultParams, MirrorSendParams, MirrorSetSettingsParams, MirrorSetSettingsResult, RpcNotification,
 };
 use futures::future::BoxFuture;
 use futures::{stream, StreamExt};
@@ -149,11 +149,26 @@ pub(super) struct Run {
     available: Notify,
     progress: Notify,
     refresh: Arc<super::status::Refresh>,
+    /// 连接的运行表，关停没被 A 确认时在这里记下 id。
+    connection: Arc<Mutex<super::source::State>>,
+    /// A 已经确认过关停。之后再调 `shutdown`（句柄收尾时可能重复）不能把它当成没确认的。
+    shutdown_acked: AtomicBool,
+    /// 源接受了这次拉起（`mirror.spawn` 成功）。补发关停以此判断「源上这个运行又被用起来了」。
+    claimed: AtomicBool,
 }
 
 impl Run {
-    pub(super) fn new(peer: Peer, id: String, agent: String, refresh: Arc<super::status::Refresh>) -> Self {
+    pub(super) fn new(
+        peer: Peer,
+        id: String,
+        agent: String,
+        refresh: Arc<super::status::Refresh>,
+        connection: Arc<Mutex<super::source::State>>,
+    ) -> Self {
         Self {
+            connection,
+            shutdown_acked: AtomicBool::new(false),
+            claimed: AtomicBool::new(false),
             peer,
             agent,
             id,
@@ -167,7 +182,16 @@ impl Run {
         }
     }
 
+    pub(super) fn stopped(&self) -> bool {
+        *self.stop.borrow()
+    }
+
+    pub(super) fn claimed(&self) -> bool {
+        self.claimed.load(Ordering::Acquire)
+    }
+
     pub(super) fn claim(self: &Arc<Self>) {
+        self.claimed.store(true, Ordering::Release);
         let mut routes = self.peer.routes.0.lock().unwrap();
         if !*self.stop.borrow() {
             routes.entry(self.peer.node.clone()).or_default().insert(self.id.clone(), Arc::downgrade(self));
@@ -493,12 +517,36 @@ impl SourceRun for Run {
             MirrorSetSettingsParams { run_id: self.id.clone(), settings: settings.into() },
         )
         .await
+        .inspect_err(|error| {
+            if super::status::refresh_on(error) {
+                self.refresh.requested.notify_one();
+            }
+        })
         .map(wire::settings_applied)
     }
 
     async fn shutdown(&self) -> SourceResult<()> {
-        let result = self.request::<Empty>(methods::MIRROR_SHUTDOWN, MirrorRunParams { run_id: self.id.clone() }).await;
+        self.shutdown_within(REQUEST_TIMEOUT).await
+    }
+
+    async fn shutdown_within(&self, limit: Duration) -> SourceResult<()> {
+        let mut stop = self.stop.subscribe();
+        let (result, acknowledged) = if *stop.borrow_and_update() || !self.peer.online() {
+            (Err(self.disconnect_reason()), false)
+        } else {
+            tokio::select! {
+                biased;
+                _ = stop.changed() => (Err(SourceError::Offline), false),
+                response = self.peer.shutdown_run(&self.id, limit) => response,
+            }
+        };
         self.close();
+        if acknowledged {
+            self.shutdown_acked.store(true, Ordering::Release);
+        } else if !self.shutdown_acked.load(Ordering::Acquire) {
+            // 关停没送到 A：A 上的进程可能还在，连接下次读状态时补发
+            self.connection.lock().unwrap().remember_unacked(&self.id);
+        }
         result.map(|_| ())
     }
 }

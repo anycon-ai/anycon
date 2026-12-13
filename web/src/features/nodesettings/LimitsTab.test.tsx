@@ -412,6 +412,7 @@ it('labels all extraction settings, names empty backend choices and refreshes no
     { key: 'rules.extract_auto', value: false, kind: 'bool', editable: 'any' },
     { key: 'judge.extract', value: '', kind: 'enum', editable: 'any', options: ['', 'mock'] },
     { key: 'judge.triage', value: '', kind: 'enum', editable: 'any', options: [''] },
+    { key: 'judge.flow', value: '', kind: 'enum', editable: 'any', options: ['', 'mock'] },
     { key: 'judge.daily_calls', value: 20, kind: 'int', editable: 'any', min: 0, max: 1000 },
   ]
   rpc.handlers['node.info'] = () => ({ capabilities: { rule_extract: true }, judge: { extract: 'mock' } })
@@ -420,6 +421,8 @@ it('labels all extraction settings, names empty backend choices and refreshes no
   await screen.findByLabelText('Extract rules automatically')
   expect(screen.getByLabelText('Extraction backend')).toBe(ctl('judge.extract'))
   expect(screen.getByLabelText('Triage backend')).toBe(ctl('judge.triage'))
+  expect(screen.getByLabelText('Flow judgment backend')).toBe(ctl('judge.flow'))
+  expect(screen.getByText(/judgment steps and drafting flows/)).toBeVisible()
   expect(screen.getByLabelText('Daily judgment calls')).toHaveValue(20)
   expect(within(ctl('judge.extract')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Do not use', 'mock'])
   expect(screen.getByText('No backend yet. Add one under node settings → Twin, Judgement backends.')).toBeInTheDocument()

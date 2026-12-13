@@ -100,6 +100,13 @@ export function pushText(t: TFunction, input: PushTextInput): PushText {
     url: todoId ? twinInboxUrl(param, todoId) : session ? `/n/${param}/s/${encodeURIComponent(session.id)}` : `/n/${param}`,
     body: space ? t('push.onNodeSpace', { node: nodeName || t('push.aNode'), space }) : t('push.onNode', { node: nodeName || t('push.aNode') }),
   }
+  // flow_waiting 没有 detail，标题固定；点开落在那一项的详情页（流程运行的状态在那里）；tag 和 turn_finished 的按项合并一致，运行结束后的通知会替换这一条
+  if (category === 'flow_waiting') return {
+    title: t('push.flowWaiting'),
+    tag: todoId ? `todo:${node.id}:${todoId}` : `${category}:${node.id}`,
+    url: todoId ? `/todos/${param}/${encodeURIComponent(todoId)}` : `/n/${param}`,
+    body: space ? t('push.onNodeSpace', { node: nodeName || t('push.aNode'), space }) : t('push.onNode', { node: nodeName || t('push.aNode') }),
+  }
   if (category === 'follow_up' && todoId) return {
     title: t('push.followUp', { title: cleanHintText(session?.title, 80) || t('push.aTodo') }),
     tag: `todo:${node.id}:${todoId}`,

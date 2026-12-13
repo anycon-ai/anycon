@@ -8,7 +8,7 @@
 //! 所以 `fs.*` 的 `<项目名>/<相对路径>` 不需要知道项目在哪个根。每个根有自己的 `.trash/`（`rename` 不跨文件系统），改名只在同一个根内。
 //! 根的集合在启动时定下来（[`crate::wsroots`]），之后不变。
 //!
-//! **锁顺序**：命名空间锁 `ns_lock`（link / unlink / create / clone / rename / restore / promote_scratch）在前，
+//! **锁顺序**：命名空间锁 `ns_lock`（link / unlink / create / clone / rename / trash / restore / promote_scratch）在前，
 //! 会话锁在后——`unlink` 持着 `ns_lock` 调用方传进来的 `busy` 回调，回调会逐个锁会话；所以任何代码都不能持有会话锁再来取
 //! `ns_lock`（`Sessions::promote` 为此拆成三步）。`ns_lock` 之内不要等会话的事件。
 //!
@@ -40,6 +40,7 @@ use tokio::sync::{oneshot, watch};
 use crate::clients::Clients;
 use crate::config::ConfigStore;
 use crate::fsopen::OpenError;
+use crate::gitops;
 use crate::linkrules::{
     check_path_text, deny_table_with, expand_with_home, fold_path, lexical_clean, name_key, nfc, permission_message,
     tcc_table, LinkCtx, LinkRoots, LinkedProblem, PathAliases,
@@ -277,7 +278,7 @@ pub struct Workspace {
     /// 发现关联项目 `Moved` / `NotAllowed` 时的回调（daemon 接线到 `Sessions::release_project_soon`；
     /// 那边把同一个项目的重复通知合并）。
     problem_hook: RwLock<Option<ProblemHook>>,
-    /// 串行化「占用项目名」的操作（link / create / clone / rename / restore / promote），让命名空间检查和落盘是一个整体。
+    /// 串行化「占用项目名」的操作（link / create / clone / rename / trash / restore / promote），让命名空间检查和落盘是一个整体。
     ns_lock: tokio::sync::Mutex<()>,
 }
 
@@ -549,8 +550,10 @@ impl Workspace {
         let dst = self.root().join(name);
         {
             let _ns = self.ns_lock.lock().await;
-            self.check_name_free(name)?;
-            std::fs::rename(&src, &dst).map_err(|e| err(ErrorCode::Internal, format!("promote: {e}")))?;
+            self.change_project_owner(None, Some(name), async {
+                std::fs::rename(&src, &dst).map_err(|e| err(ErrorCode::Internal, format!("promote: {e}")))
+            })
+            .await?;
         }
         self.rescan_and_notify().await;
         Ok(dst)
@@ -1253,9 +1256,11 @@ impl Workspace {
             }
         };
         validate_name(&name)?;
-        self.check_name_free(&name)?;
-        let row = LinkedRow { name: name.clone(), path: canon_str.to_string(), created_ms: now_ms() };
-        self.store.insert_linked(&row).await.map_err(|e| err(ErrorCode::Internal, format!("link: {e}")))?;
+        self.change_project_owner(None, Some(&name), async {
+            let row = LinkedRow { name: name.clone(), path: canon_str.to_string(), created_ms: now_ms() };
+            self.store.insert_linked(&row).await.map_err(|e| err(ErrorCode::Internal, format!("link: {e}")))
+        })
+        .await?;
         self.linked.write().unwrap().insert(name.clone(), canon.clone());
         tracing::info!(project = %name, path = %canon.display(), "linked an existing directory as a project");
         self.clients.broadcast(
@@ -1283,10 +1288,14 @@ impl Workspace {
             return Err(err(ErrorCode::Busy, "the project has running sessions"));
         }
         let path = self.linked_path(&stored).unwrap_or_default();
-        match self.store.delete_linked(&stored).await {
-            Ok(_) => {}
-            Err(e) => return Err(err(ErrorCode::Internal, format!("unlink: {e}"))),
-        }
+        self.change_project_owner(Some(&stored), None, async {
+            match self.store.delete_linked(&stored).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(err(ErrorCode::NotFound, "linked project not found")),
+                Err(e) => Err(err(ErrorCode::Internal, format!("unlink: {e}"))),
+            }
+        })
+        .await?;
         self.linked.write().unwrap().remove(&stored);
         self.git.forget(&path);
         tracing::info!(project = %stored, path = %path.display(), "unlinked a project (the directory is untouched)");
@@ -1338,11 +1347,10 @@ impl Workspace {
         // 关联的项目和根目录下的项目共用命名空间，所以名字不能已被某个关联项目占用
         {
             let _ns = self.ns_lock.lock().await;
-            self.check_name_free(name)?;
-            self.claim_dir(&p, name)?;
+            self.change_project_owner(None, Some(name), async { self.claim_dir(&p, name) }).await?;
         }
         if git_init {
-            match run_git(&self.env, &["init", "-q"], Some(&p), Duration::from_secs(15)).await {
+            match run_git(&self.env, &["init", "-q"], &p, Duration::from_secs(15)).await {
                 Ok(o) if o.status.success() => {}
                 Ok(o) => {
                     let _ = std::fs::remove_dir_all(&p);
@@ -1407,6 +1415,28 @@ impl Workspace {
         }
     }
 
+    /// 调用方持命名空间锁。先校验名字并提交检查命令的删除，之后才动目录或关联表（§ 30.18）。
+    /// 操作失败时只恢复原项目的命令，目标名下遗留的命令不能交给新项目。
+    async fn change_project_owner(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        change: impl std::future::Future<Output = RpcResult<()>>,
+    ) -> RpcResult<()> {
+        if let Some(to) = to {
+            self.check_name_free(to)?;
+        }
+        let removed = self.store.remove_flow_checks(from, to, self.ci()).await.map_err(crate::flows::rpc::internal)?;
+        if let Err(error) = change.await {
+            if let Err(e) = removed.restore(&self.store).await {
+                let kind = e.as_database_error().map(|db| db.kind());
+                tracing::warn!(?kind, "cannot restore project checks");
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// 改名。根目录下的项目：移动目录；关联的项目：只改登记的名字，目录不动。
     pub async fn rename(&self, from: &str, to: &str) -> RpcResult<()> {
         let to = nfc(to);
@@ -1421,9 +1451,12 @@ impl Workspace {
             // 只在同一个根内改名：新名字落在原来所在的根里（跨根要拷贝，不是改名）
             let root_idx = self.root_of_project(from)?;
             let src = self.project_path(from)?;
-            self.check_name_free(to)?;
+            let project = self.canonical_project_name(from);
             let dst = self.roots[root_idx].path.join(to);
-            std::fs::rename(&src, &dst).map_err(|e| err(ErrorCode::Internal, format!("rename: {e}")))?;
+            self.change_project_owner(Some(&project), Some(to), async {
+                std::fs::rename(&src, &dst).map_err(|e| err(ErrorCode::Internal, format!("rename: {e}")))
+            })
+            .await?;
             self.git.forget(&src);
         }
         self.rescan_and_notify().await;
@@ -1432,12 +1465,14 @@ impl Workspace {
 
     /// 关联项目改名（调用方已持有 `ns_lock`）。
     async fn rename_linked(&self, from: &str, to: &str) -> RpcResult<()> {
-        self.check_name_free(to)?;
-        match self.store.rename_linked(from, to).await {
-            Ok(true) => {}
-            Ok(false) => return Err(err(ErrorCode::NotFound, format!("project {from} not found"))),
-            Err(e) => return Err(err(ErrorCode::Internal, format!("rename linked project: {e}"))),
-        }
+        self.change_project_owner(Some(from), Some(to), async {
+            match self.store.rename_linked(from, to).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(err(ErrorCode::NotFound, format!("project {from} not found"))),
+                Err(e) => Err(err(ErrorCode::Internal, format!("rename linked project: {e}"))),
+            }
+        })
+        .await?;
         {
             let mut linked = self.linked.write().unwrap();
             if let Some(path) = linked.remove(from) {
@@ -1458,6 +1493,7 @@ impl Workspace {
 
     /// 移到所在根的 `.trash/<name>-<timestamp>`（每个根有自己的回收站，`rename` 不跨文件系统）。
     pub async fn trash(&self, name: &str) -> RpcResult<TrashEntry> {
+        let ns = self.lock_namespace().await;
         validate_name(name)?;
         self.ensure_not_linked_for_trash(name)?;
         let root_idx = self.root_of_project(name)?;
@@ -1469,10 +1505,15 @@ impl Workspace {
             return Err(err(ErrorCode::Exists, "trash entry already exists; retry in a second"));
         }
         let dst = root.join(TRASH_DIR).join(&id);
-        std::fs::create_dir_all(root.join(TRASH_DIR)).map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
-        // 如果 name 本身是符号链接，rename 的是链接而不是目标
-        let src_for_move = self.root_entry_in(root, name);
-        std::fs::rename(&src_for_move, &dst).map_err(|e| err(ErrorCode::Internal, format!("move to trash: {e}")))?;
+        let project = self.canonical_project_name(name);
+        self.change_project_owner(Some(&project), None, async {
+            std::fs::create_dir_all(root.join(TRASH_DIR)).map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+            // 如果 name 本身是符号链接，rename 的是链接而不是目标
+            let src_for_move = self.root_entry_in(root, name);
+            std::fs::rename(&src_for_move, &dst).map_err(|e| err(ErrorCode::Internal, format!("move to trash: {e}")))
+        })
+        .await?;
+        drop(ns);
         self.rescan_and_notify().await;
         let bytes = dir_size(&dst).await;
         Ok(TrashEntry { id, original_name: name.to_string(), trashed_at_ms: ts, bytes, root: Some(path_string(root)) })
@@ -1523,8 +1564,10 @@ impl Workspace {
         let dst = self.roots[root_idx].path.join(&original);
         {
             let _ns = self.ns_lock.lock().await;
-            self.check_name_free(&original)?;
-            std::fs::rename(&src, &dst).map_err(|e| err(ErrorCode::Internal, format!("restore: {e}")))?;
+            self.change_project_owner(None, Some(&original), async {
+                std::fs::rename(&src, &dst).map_err(|e| err(ErrorCode::Internal, format!("restore: {e}")))
+            })
+            .await?;
         }
         self.rescan_and_notify().await;
         Ok(original)
@@ -1570,8 +1613,7 @@ impl Workspace {
         // 不会误删并发的 create / clone 在同名处建起来的东西
         {
             let _ns = self.ns_lock.lock().await;
-            self.check_name_free(&name)?;
-            self.claim_dir(&dest, &name)?;
+            self.change_project_owner(None, Some(&name), async { self.claim_dir(&dest, &name) }).await?;
         }
         let job_id = crate::util::new_uuid();
         let started = now_ms();
@@ -1636,27 +1678,35 @@ impl Workspace {
         dest: &Path,
         mut cancel: oneshot::Receiver<()>,
     ) -> Result<(), String> {
-        let mut cmd = Command::new(crate::gitops::command_program("git", &self.env));
-        cmd.args([
-            "-c",
-            "protocol.ext.allow=never",
-            "-c",
-            "protocol.file.allow=never",
-            "clone",
-            "--progress",
-            "--",
-            url,
-        ])
-        .arg(dest)
-        .env_clear()
-        .envs(self.env.iter().filter(|(k, _)| !crate::gitops::GIT_ENV_STRIP.contains(&k.as_str())))
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", ":")
-        .env("GIT_PAGER", "cat")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        let mut cmd = Command::new(gitops::command_program("git", &self.env));
+        cmd.args(GIT_SAFE_CONFIG)
+            .args([
+                "-c",
+                "protocol.ext.allow=never",
+                "-c",
+                "protocol.file.allow=never",
+                "clone",
+                "--progress",
+                "--",
+                url,
+            ])
+            .arg(dest)
+            .current_dir(dest)
+            .env_clear()
+            .envs(self.env.iter().filter(|(k, _)| gitops::git_env_kept(k)))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", ":")
+            .env("GIT_PAGER", "cat")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        tokio::select! {
+            _ = &mut cancel => return Err("cancelled".into()),
+            result = gitops::disable_configured_hooks(&mut cmd, &self.env, dest, GIT_HARD_TIMEOUT) => {
+                result.map_err(|e| e.to_string())?;
+            }
+        }
         let mut child = cmd.spawn().map_err(|e| format!("failed to run git: {e}"))?;
         let mut stderr = child.stderr.take().ok_or("no stderr")?;
         let mut buf = [0u8; 4096];
@@ -2078,7 +2128,7 @@ fn parse_progress_line(line: &str) -> Option<(String, Option<f32>)> {
     None
 }
 
-/// daemon 自己跑的每一条 `git` 都带的 `-c`：不执行仓库自己配置的 `core.fsmonitor`，也不跑它的 hook。
+/// daemon 自己跑的每一条 `git` 都带的 `-c`：关闭 `core.fsmonitor` 和目录里的 hook（daemon.md § 10）。
 /// 关联功能让 `~` 下任何目录（比如解压出来的仓库）都能被选成项目，`workspace.list` 会在里面跑 `git status`。
 /// clean filter 没法通配关闭，是已知限制（daemon.md § 10）。
 pub const GIT_SAFE_CONFIG: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
@@ -2091,21 +2141,22 @@ pub fn git_invocation(args: &[&str]) -> Vec<String> {
 async fn run_git(
     env: &HashMap<String, String>,
     args: &[&str],
-    cwd: Option<&Path>,
+    cwd: &Path,
     timeout: Duration,
 ) -> std::io::Result<std::process::Output> {
-    let mut cmd = Command::new(crate::gitops::command_program("git", env));
+    let mut cmd = Command::new(gitops::command_program("git", env));
     cmd.args(git_invocation(args))
         .env_clear()
-        .envs(env.iter().filter(|(k, _)| !crate::gitops::GIT_ENV_STRIP.contains(&k.as_str())))
+        .envs(env.iter().filter(|(k, _)| gitops::git_env_kept(k)))
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", ":")
         .env("GIT_PAGER", "cat")
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .kill_on_drop(true);
-    if let Some(c) = cwd {
-        cmd.current_dir(c);
+    if gitops::git_needs_hook_guard(args) {
+        gitops::disable_configured_hooks(&mut cmd, env, cwd, timeout).await.map_err(std::io::Error::other)?;
     }
     let child = cmd.output();
     match tokio::time::timeout(timeout, child).await {
@@ -2118,8 +2169,8 @@ async fn run_git(
 /// 子目录——并且 `git rev-parse --verify HEAD` 成功（至少有一个提交）。每次现算，不走缓存（建 worktree 前的同步校验用它）。
 pub async fn worktree_ready_fresh(env: &HashMap<String, String>, path: &Path) -> bool {
     let (top, head) = tokio::join!(
-        run_git(env, &["rev-parse", "--show-toplevel"], Some(path), GIT_HARD_TIMEOUT),
-        run_git(env, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], Some(path), GIT_HARD_TIMEOUT),
+        run_git(env, &["rev-parse", "--show-toplevel"], path, GIT_HARD_TIMEOUT),
+        run_git(env, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], path, GIT_HARD_TIMEOUT),
     );
     let head_ok = matches!(&head, Ok(o) if o.status.success());
     let Ok(top) = top else { return false };
@@ -2138,9 +2189,9 @@ async fn git_meta_fresh(env: &HashMap<String, String>, path: &Path) -> Option<Gi
         return None;
     }
     let (branch, status, remote, worktree_ready) = tokio::join!(
-        run_git(env, &["symbolic-ref", "--short", "-q", "HEAD"], Some(path), GIT_HARD_TIMEOUT),
-        run_git(env, &["status", "--porcelain"], Some(path), GIT_HARD_TIMEOUT),
-        run_git(env, &["config", "--get", "remote.origin.url"], Some(path), GIT_HARD_TIMEOUT),
+        run_git(env, &["symbolic-ref", "--short", "-q", "HEAD"], path, GIT_HARD_TIMEOUT),
+        run_git(env, &["status", "--porcelain"], path, GIT_HARD_TIMEOUT),
+        run_git(env, &["config", "--get", "remote.origin.url"], path, GIT_HARD_TIMEOUT),
         worktree_ready_fresh(env, path),
     );
     let branch = match branch {
@@ -2149,7 +2200,7 @@ async fn git_meta_fresh(env: &HashMap<String, String>, path: &Path) -> Option<Gi
         }
         _ => {
             // 游离 HEAD：给短 hash
-            match run_git(env, &["rev-parse", "--short", "HEAD"], Some(path), GIT_HARD_TIMEOUT).await {
+            match run_git(env, &["rev-parse", "--short", "HEAD"], path, GIT_HARD_TIMEOUT).await {
                 Ok(o) if o.status.success() => {
                     Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
                 }
@@ -2880,9 +2931,53 @@ mod tests {
         assert_eq!(ws.cancel_job("nope").unwrap_err().stable_code(), Some(ErrorCode::NotFound));
     }
 
+    async fn seed_check(ws: &Workspace, name: &str) {
+        sqlx::query(r#"INSERT INTO flow_checks VALUES (?, 'test', '["run","arg"]', 60000, 123)"#)
+            .bind(name)
+            .execute(ws.store.pool())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ownership_changes_clear_equivalent_names_in_both_directions() {
+        let f = fixture().await;
+        let ws = &f.ws;
+        seed_check(ws, "CAFE\u{301}").await;
+        seed_check(ws, "NEW").await;
+        let removed = ws.store.remove_flow_checks(Some("café"), Some("new"), true).await.unwrap();
+        assert!(ws.store.flow_checks(None).await.unwrap().is_empty());
+        removed.restore(&ws.store).await.unwrap();
+        assert_eq!(ws.store.flow_checks(None).await.unwrap()[0].project, "CAFE\u{301}");
+        std::fs::create_dir_all(ws.scratch_path("sess_1")).unwrap();
+        ws.promote_scratch("sess_1", "CAFÉ").await.unwrap();
+        assert!(ws.store.flow_checks(None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_move_restores_only_the_original_checks_after_committed_removal() {
+        let f = fixture().await;
+        let ws = &f.ws;
+        seed_check(ws, "old").await;
+        let original = ws.store.flow_checks(None).await.unwrap();
+        seed_check(ws, "target").await;
+        let _ns = ws.lock_namespace().await;
+        let result = ws
+            .change_project_owner(Some("old"), Some("target"), async {
+                // 从另一个连接读到空表，确认移动之前删除已经提交。
+                assert!(ws.store.flow_checks(None).await.unwrap().is_empty());
+                std::fs::rename(f.root.join("missing"), f.root.join("target"))
+                    .map_err(|_| err(ErrorCode::Internal, "rename failed"))
+            })
+            .await;
+        assert_eq!(result.unwrap_err().stable_code(), Some(ErrorCode::Internal));
+        assert_eq!(ws.store.flow_checks(None).await.unwrap(), original);
+    }
+
     #[tokio::test]
     async fn clone_claims_its_target_atomically_and_a_failure_removes_only_that_directory() {
         let f = fixture().await;
+        seed_check(&f.ws, "claimed").await;
         // 克隆进行中，目标目录已经被占住：同名的 create / clone 立刻得到 exists，不会互相踩
         let job = f.ws.clone_start("ssh://127.0.0.1:1/x/claimed.git", Some("claimed"), None).await.unwrap();
         assert!(f.root.join("claimed").is_dir(), "the target directory is created up front");
@@ -2898,6 +2993,7 @@ mod tests {
         assert!(f.root.join("mine").join("keep.txt").is_file());
         // 克隆失败后，只有自己建的目录被清理
         let _ = job;
+        assert!(f.ws.store.flow_checks(Some("claimed")).await.unwrap().is_empty());
         let t = std::time::Instant::now();
         while f.root.join("claimed").exists() && t.elapsed() < Duration::from_secs(20) {
             tokio::time::sleep(Duration::from_millis(100)).await;

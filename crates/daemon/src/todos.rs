@@ -261,6 +261,7 @@ pub(crate) fn row_to_todo(r: &sqlx::sqlite::SqliteRow) -> Todo {
         closed_ms: r.get::<Option<i64>, _>("closed_ms").map(|v| v as u64),
         // 关联的会话不在 `todos` 表里，读出来之后由 `todo_get` / `todo_page` 补上；`activity` 是算出来的，不存
         sessions: Vec::new(),
+        runs: Vec::new(),
         activity: None,
         repeat: repeat_of_row(r),
         remote: Vec::new(),
@@ -401,6 +402,7 @@ impl Store {
         let r = sqlx::query("SELECT * FROM todos WHERE id = ?").bind(id).fetch_optional(self.pool()).await?;
         let Some(mut t) = r.as_ref().map(row_to_todo) else { return Ok(None) };
         t.sessions = self.todo_links(id).await?;
+        t.runs = self.flow_run_ids(id).await?;
         t.remote = Box::pin(self.todo_remotes(id)).await?;
         Ok(Some(t))
     }
@@ -449,6 +451,8 @@ impl Store {
             sqlx::query("DELETE FROM todo_sessions WHERE todo_id = ?").bind(id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM todo_remotes WHERE todo_id = ?").bind(id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM todo_events WHERE todo_id = ?").bind(id).execute(&mut *tx).await?;
+            // 运行和它的执行记录跟着这一项（§ 30.11）；会话不动
+            crate::flows::run_store::flow_runs_delete_for_todo_on(&mut tx, id).await?;
             // 周期项的跨次状态属于模板（§ 26.11）：模板删了一起删；不是模板的项这里删不到任何行
             sqlx::query("DELETE FROM todo_state WHERE template_id = ?").bind(id).execute(&mut *tx).await?;
         }
@@ -513,10 +517,12 @@ impl Store {
         drop(rows);
         let links = self.todo_links_of(&todos.iter().map(|t| t.id.clone()).collect::<Vec<_>>()).await?;
         let ids: Vec<String> = todos.iter().map(|t| t.id.clone()).collect();
+        let mut runs = self.flow_run_ids_of(&ids).await?;
         let mut remotes = Box::pin(self.todo_remotes_of(&ids)).await?;
         for t in &mut todos {
             t.sessions = links.get(&t.id).cloned().unwrap_or_default();
             t.remote = remotes.remove(&t.id).unwrap_or_default();
+            t.runs = runs.remove(&t.id).unwrap_or_default();
         }
         Ok(TodoListResult { todos, has_more })
     }
@@ -669,6 +675,7 @@ pub async fn add(c: &Ctx, caller: &Caller, p: TodoAddParams) -> RpcResult<Todo> 
         updated_ms: now,
         closed_ms: None,
         sessions: Vec::new(),
+        runs: Vec::new(),
         activity: None,
         repeat: p.repeat.as_ref().map(crate::todo_repeat::normalized),
         remote: Vec::new(),
@@ -740,6 +747,20 @@ pub async fn update(c: &Ctx, caller: &Caller, p: TodoUpdateParams) -> RpcResult<
             Some("twin_source"),
             "a todo added by another node's twin cannot be handed to this node's twin".into(),
         ));
+    }
+    // 有没结束的流程运行的项不能交给 Twin：它不碰这样的项，运行结束之前也不该有人以为它在处理（docs/spec/daemon.md § 30.11）
+    if p.handler == Some(TodoHandler::Twin) {
+        if let Some(active) = c.store.flow_run_active_for(&old.id).await.map_err(internal)? {
+            let mut e = invalid(
+                "handler",
+                Some("run_active"),
+                "a todo with an unfinished flow run cannot be handed to the twin".into(),
+            );
+            if let Some(d) = e.data.as_mut() {
+                d.run_id = Some(active.id);
+            }
+            return Err(e);
+        }
     }
     let wants_repeat = p.repeat.is_some() || p.clear.contains(&ClearableTodoField::Repeat);
     if wants_repeat {
@@ -826,6 +847,10 @@ pub async fn update(c: &Ctx, caller: &Caller, p: TodoUpdateParams) -> RpcResult<
         _ => {}
     }
     new.updated_ms = next_updated_ms(now, old.updated_ms);
+    // 关闭一项时它还有没结束的流程运行：先取消，再关闭（docs/spec/daemon.md § 30.11）
+    if !old.state.is_closed() && new.state.is_closed() {
+        crate::flows::runs::cancel_active_locked(c, caller, &old.id).await?;
+    }
     let mut tx = c.store.pool().begin().await.map_err(StoreError::from).map_err(internal)?;
     save_todo_on(&mut *tx, &new).await.map_err(internal)?;
     if !same_schedule(&new.repeat, &old.repeat)
@@ -914,9 +939,17 @@ pub async fn delete(c: &Ctx, caller: &Caller, p: TodoDeleteParams) -> RpcResult<
             return Err(e);
         }
     }
+    // 没结束的流程运行先取消（审计、通知都有），再连同执行记录一起删（docs/spec/daemon.md § 30.11）
+    if c.store.todo_get(id).await.map_err(internal)?.is_none() {
+        return Err(not_found(id));
+    }
+    let run_sessions = crate::flows::runs::running_sessions_of_todo(c, id).await;
+    crate::flows::runs::cancel_active_locked(c, caller, id).await?;
     if !c.store.todo_delete(id).await.map_err(internal)? {
         return Err(not_found(id));
     }
+    // 运行随这一项删掉了，没有执行器会收它在跑的那一步的进程
+    crate::flows::runs::retire_detached(c, run_sessions);
     crate::twin::void_questions(c, id).await?;
     c.audit.record(caller, "todo.delete", Some(id), json!({})).await;
     c.sessions.todo_signal().forget(id);
@@ -978,6 +1011,7 @@ mod tests {
             activity: Some(TodoActivity::Working),
             repeat: None,
             remote: vec![],
+            runs: vec![],
         };
         let one = serde_json::to_vec(&item(0)).unwrap().len();
         let mut page = TodoListResult { todos: (0..10).map(item).collect(), has_more: false };

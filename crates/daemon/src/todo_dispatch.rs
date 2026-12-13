@@ -295,17 +295,50 @@ pub fn turn_outcome(reason: &str) -> TurnOutcome {
 
 /// 现在这一项的 `activity`：读各关联会话此刻的状态算出来，不存（已关闭或没有派发过的项没有）。
 pub async fn compute_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<TodoActivity> {
-    if todo.state.is_closed() || (todo.sessions.is_empty() && todo.remote.is_empty()) {
+    if todo.state.is_closed() || (todo.sessions.is_empty() && todo.remote.is_empty() && todo.runs.is_empty()) {
         return None;
     }
     let local = if todo.sessions.is_empty() { None } else { Some(Box::pin(local_activity(sessions, todo)).await) };
     let remote = Box::pin(remote_activity(sessions, todo)).await;
-    Some(match (local, remote) {
-        (Some(l), Some(r)) => merge_activity(l, r),
-        (Some(l), None) => l,
-        (None, Some(r)) => r,
-        (None, None) => TodoActivity::Waiting,
-    })
+    let run = if todo.runs.is_empty() { None } else { run_activity(sessions, todo).await };
+    let merged = [local, remote, run].into_iter().flatten().reduce(merge_activity);
+    // 只有被取消的运行、没有会话和远程项：没有 activity
+    if todo.sessions.is_empty() && todo.remote.is_empty() {
+        return merged;
+    }
+    merged.or(Some(TodoActivity::Waiting))
+}
+
+/// 最近一次流程运行算出的 `activity`（docs/spec/daemon.md § 30.11）：`running` 是 `working`，当前执行的会话在等审批时是
+/// `waiting`；`waiting`、`paused` 是 `waiting`；`done` 是 `review`；`cancelled` 不算。
+async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<TodoActivity> {
+    use anycon_protocol::FlowRunStatus;
+    match sessions.store().flow_latest_run(&todo.id).await {
+        Ok(Some((run_id, FlowRunStatus::Running))) => {
+            let session = match sessions.store().flow_current_session(&run_id).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, "cannot read the current session of a flow run");
+                    None
+                }
+            };
+            let waiting = match session {
+                Some(sid) => {
+                    sessions.status_of(&sid).await.is_some_and(|(status, _)| status == SessionStatus::WaitingPermission)
+                }
+                None => false,
+            };
+            Some(if waiting { TodoActivity::Waiting } else { TodoActivity::Working })
+        }
+        Ok(Some((_, FlowRunStatus::Done))) => Some(TodoActivity::Review),
+        // 取消是人的决定：不让这一项因此停在「等你」
+        Ok(Some((_, FlowRunStatus::Cancelled))) | Ok(None) => None,
+        Ok(Some(_)) => Some(TodoActivity::Waiting),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot read the latest flow run of a todo");
+            None
+        }
+    }
 }
 
 /// 本机会话和远程项合起来的 `activity`（docs/spec/daemon.md § 27.4）：任何一边在 `working` 就是 `working`；否则任何一边在
@@ -660,9 +693,9 @@ pub fn actor_of(caller: &Caller) -> TodoActor {
     }
 }
 
-/// `todo.update` 改了状态（人改的）：这一项派发过的话，在「经过」里记一条 `state`（调用方持清单锁）。
+/// `todo.update` 改了状态（人改的）：这一项派发过、或者开始过流程运行的话，在「经过」里记一条 `state`（调用方持清单锁）。
 pub async fn record_manual_state(c: &Ctx, caller: &Caller, todo: &Todo, from: TodoState) {
-    if todo.sessions.is_empty() || todo.state == from {
+    if (todo.sessions.is_empty() && todo.runs.is_empty()) || todo.state == from {
         return;
     }
     let data = TodoEventData::State { from, to: todo.state, by: actor_of(caller) };
@@ -706,6 +739,10 @@ fn data_kind(d: &TodoEventData) -> &'static str {
         TodoEventData::RemoteDispatched { .. } => "remote_dispatched",
         TodoEventData::RemoteResult { .. } => "remote_result",
         TodoEventData::StateUsage { .. } => "state_usage",
+        TodoEventData::FlowStarted { .. } => "flow_started",
+        TodoEventData::FlowWaiting { .. } => "flow_waiting",
+        TodoEventData::FlowResumed { .. } => "flow_resumed",
+        TodoEventData::FlowFinished { .. } => "flow_finished",
         TodoEventData::Unknown => "unknown",
     }
 }

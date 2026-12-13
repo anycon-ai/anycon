@@ -83,6 +83,7 @@ async fn get_config_lists_exactly_the_whitelist_with_the_effective_values() {
             "judge.extract",
             "judge.triage",
             "judge.advisor",
+            "judge.flow",
             "twin.enabled",
             "twin.accept_links",
             "mirror.source",
@@ -1186,7 +1187,7 @@ async fn judge_config_rpc_is_hot_and_keeps_backend_secrets_local() {
     .await;
     let mut c = td.client("web");
     let r: NodeConfigResult = c.call(&td, methods::NODE_GET_CONFIG, json!({})).await.unwrap();
-    for key in ["judge.extract", "judge.triage", "judge.advisor"] {
+    for key in ["judge.extract", "judge.triage", "judge.advisor", "judge.flow"] {
         assert_eq!(item(&r, key).options, vec!["", "a", "z"]);
     }
     let text = serde_json::to_string(&r).unwrap();

@@ -1,6 +1,6 @@
 //! CLI 错误与退出码（docs/spec/cli.md § 4）：0 成功；1 一般错误；2 参数错误；3 节点离线；4 未配对 / 未初始化；5 权限被拒；130 被 Ctrl+C 中断。
 
-use anycon_protocol::{ErrorCode, RpcError, SessionRewindResult};
+use anycon_protocol::{ErrorCode, RpcError, RpcErrorData, SessionRewindResult};
 
 pub const EXIT_ERROR: u8 = 1;
 pub const EXIT_USAGE: u8 = 2;
@@ -57,6 +57,38 @@ impl CliError {
     pub fn interrupted() -> Self {
         Self::new(EXIT_INTERRUPTED, "interrupted", "interrupted")
     }
+
+    /// 流程错误保留 daemon 的说明、字段和细分原因，校验失败时列出所有问题（docs/spec/daemon.md § 30.12）。
+    pub fn from_flow_rpc(rpc: RpcError) -> Self {
+        use crate::{output::visible, render::flow_issues};
+
+        let mut message = visible(&rpc.message);
+        if let Some(data) = &rpc.data {
+            let detail: Vec<_> = [data.field.as_deref(), data.reason.as_deref()].into_iter().flatten().collect();
+            if !detail.is_empty() {
+                message.push_str(&format!(" ({})", visible(&detail.join(": "))));
+            }
+            append_call_usage(&mut message, data);
+            if !data.names.is_empty() {
+                message.push_str(&format!(" [{}]", visible(&data.names.join(", "))));
+            }
+            if data.reason.as_deref() == Some("no_push") {
+                if let Some(role) = data
+                    .field
+                    .as_deref()
+                    .and_then(|field| field.strip_prefix("roles."))
+                    .and_then(|field| field.strip_suffix(".no_push"))
+                {
+                    message.push_str(&format!(". To allow pushes, use --allow-push {}", visible(role)));
+                }
+            }
+            if !data.issues.is_empty() {
+                message.push('\n');
+                message.push_str(flow_issues("error", &data.issues).trim_end());
+            }
+        }
+        Self { message, ..rpc.into() }
+    }
 }
 
 impl std::fmt::Display for CliError {
@@ -66,6 +98,12 @@ impl std::fmt::Display for CliError {
 }
 
 impl std::error::Error for CliError {}
+
+fn append_call_usage(message: &mut String, data: &RpcErrorData) {
+    if let (Some(used), Some(limit)) = (data.used, data.limit) {
+        message.push_str(&format!(" ({used} / {limit} calls used today)"));
+    }
+}
 
 fn code_str(c: ErrorCode) -> &'static str {
     match c {
@@ -94,11 +132,7 @@ impl From<RpcError> for CliError {
             } else if let Some(r) = &d.reason {
                 msg = format!("{msg} ({r})");
             }
-        }
-        if let Some(d) = &e.data {
-            if let (Some(used), Some(limit)) = (d.used, d.limit) {
-                msg.push_str(&format!(" ({used} / {limit} calls used today)"));
-            }
+            append_call_usage(&mut msg, d);
         }
         // spec/cli.md § 4：参数不对（含不合法的设置）= 2，被拒绝 = 5，其余 = 1
         let exit = match code {
@@ -152,6 +186,23 @@ pub type Result<T> = std::result::Result<T, CliError>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flow_draft_refusals_keep_the_rpc_exit_code_reason_and_usage() {
+        for reason in ["not_configured", "busy", "budget"] {
+            let mut rpc = RpcError::new(ErrorCode::Invalid, "judge unavailable");
+            let data = rpc.data.as_mut().unwrap();
+            data.reason = Some(reason.into());
+            if reason == "budget" {
+                data.used = Some(12);
+                data.limit = Some(10);
+            }
+            let err = CliError::from_flow_rpc(rpc);
+            assert_eq!((err.exit, err.code.as_str()), (2, "invalid"));
+            assert!(err.message.contains(reason));
+            assert_eq!(err.message.contains("12 / 10 calls used today"), reason == "budget");
+        }
+    }
 
     #[test]
     fn rpc_errors_map_to_codes_and_exit_status() {

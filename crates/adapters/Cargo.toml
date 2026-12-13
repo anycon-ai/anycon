@@ -27,7 +27,7 @@ dunce = "1.0.5"
 toml_edit.workspace = true
 
 [dev-dependencies]
-jsonschema = { version = "0.64.0", default-features = false }
+jsonschema = { version = "0.65.0", default-features = false }
 tempfile = "3.27.0"
 
 [target.'cfg(unix)'.dependencies]

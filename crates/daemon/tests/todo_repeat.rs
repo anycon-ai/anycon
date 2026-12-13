@@ -494,6 +494,7 @@ async fn repeat_now_refusals() {
             activity: None,
             repeat: None,
             remote: vec![],
+            runs: vec![],
         };
         td.ctx.store.todo_insert(&todo).await.unwrap();
     }

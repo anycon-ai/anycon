@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from '@tanstack/react-router'
-import { Flag, FolderGit2, ListPlus, ScrollText, FolderOpen, FolderPlus, GitFork, MessageSquare, MessageSquareText, Plus, Server } from 'lucide-react'
+import { useLibraryNodes } from '@/features/flows/library/store'
+import { Workflow, Flag, FolderGit2, ListPlus, ScrollText, FolderOpen, FolderPlus, GitFork, MessageSquare, MessageSquareText, Plus, Server } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useDevices } from '@/api/queries'
 import { setFollowUp } from '@/features/session/actions'
@@ -78,6 +79,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const order = useNodes((s) => s.order)
   const sessions = useSessions((s) => s.list)
   const { selected } = useNodeFilter()
+  const flowsAvailable = useLibraryNodes().length > 0
   const rulesAvailable = useRulesAvailable()
   const twinAvailable = useTwinAvailable()
   const devices = useDevices()
@@ -125,6 +127,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
         out.push({ id: `p-${p.name}`, icon: <FolderGit2 className="size-4" />, label: p.name, hint: t('palette.project'), run: go(() => void navigate({ to: '/n/$node/p/$project', params: { node: param, project: p.name } })) })
     }
     if (twinAvailable) out.push({ id: 'twin', icon: <Server className="size-4" />, label: t('twin.title'), hint: 'G A', run: go(() => void navigate({ to: '/twin' })) })
+    if (flowsAvailable) out.push({ id: 'flows', icon: <Workflow className="size-4" />, label: t('flows.title'), run: go(() => void navigate({ to: '/flows' })) })
     if (rulesAvailable) out.push({ id: 'rules', icon: <ScrollText className="size-4" />, label: t('palette.rules'), run: go(() => void navigate({ to: '/rules' })) })
     for (const id of order) {
       const n = nodes[id]
@@ -140,7 +143,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       })
     }
     return out
-  }, [nodeId, currentSession, nodes, order, sessions, navigate, onOpenChange, t, rulesAvailable, twinAvailable])
+  }, [nodeId, currentSession, nodes, order, sessions, navigate, onOpenChange, t, flowsAvailable, rulesAvailable, twinAvailable])
 
   // 第一行始终是「记到清单：<输入的文字>」（spec/web.md § 4.12.1）：不管输入什么都在，不参与过滤；输入为空时打开记一项的输入条
   const addTodoItem = useMemo<Item>(() => {

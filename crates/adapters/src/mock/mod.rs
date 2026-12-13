@@ -37,6 +37,11 @@ pub const MODEL_SMALL: &str = "mock-small";
 pub const MODE_ASK: &str = "ask";
 pub const MODE_PLAN: &str = "plan";
 pub const MODE_YOLO: &str = "yolo";
+/// 只给测试用的开关：`agents.mock.env` 里这一项为 `1` 时 mock 才声明审查器，`review-*` 脚本行才生效。
+/// mock 在正式构建里也注册、可以被配置打开，而它的「已审查」状态完全由 prompt 里的文字驱动，
+/// 所以默认必须关着：否则对端节点发来的文字能让一条命令被当成审查过。
+/// 走每个 daemon 实例自己的 agent 配置，不用进程全局的环境变量（测试之间会互相干扰）。
+pub const REVIEWER_ENV: &str = "ANYCON_MOCK_REVIEWER";
 pub const ENABLE_HINT: &str = "set agents.mock.enabled = true or ANYCON_MOCK_AGENT=1";
 
 type ProjectSessions = HashMap<PathBuf, HashMap<String, NativeSession>>;
@@ -50,6 +55,11 @@ impl MockAdapter {
     pub fn new() -> Self {
         Self::default()
     }
+}
+
+/// 这份配置是否为测试打开了审查器。
+pub(crate) fn reviewer_enabled(config: &AdapterConfig) -> bool {
+    config.env.get(REVIEWER_ENV).is_some_and(|v| v == "1")
 }
 
 fn choice(id: &str, label: &str) -> Choice {
@@ -205,6 +215,8 @@ impl Adapter for MockAdapter {
             // 回显里能看到 `system_prompt_append`（README 的「回显」一节）
             system_prompt: true,
             mirrorable: true,
+            // 只有测试通过 `REVIEWER_ENV` 打开时才声明（见该常量的说明）
+            mirror_reviewer: reviewer_enabled(&ctx.config),
             oneshot: true,
         };
         info
@@ -379,6 +391,15 @@ mod tests {
         let c = &info.capabilities;
         assert!(c.resume && c.interrupt && c.thinking_stream && c.usage && c.mirrorable);
         assert!(!c.interject);
+        assert!(!c.mirror_reviewer);
         assert_eq!(c.attachments, vec!["image/png", "image/jpeg", "image/gif", "image/webp"]);
+    }
+
+    #[tokio::test]
+    async fn reviewer_is_declared_only_when_the_test_switch_is_on() {
+        let mut on = ctx(true);
+        on.config.env.insert(REVIEWER_ENV.into(), "1".into());
+        assert!(MockAdapter::new().probe(&on).await.capabilities.mirror_reviewer);
+        assert!(!MockAdapter::new().probe(&ctx(true)).await.capabilities.mirror_reviewer);
     }
 }

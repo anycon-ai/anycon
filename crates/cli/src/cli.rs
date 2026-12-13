@@ -132,6 +132,9 @@ pub enum Command {
     /// Configure the twin, inspect its decisions and answer its questions
     #[command(subcommand)]
     Twin(TwinCmd),
+    /// Manage flow definitions, runs, and gates on a node
+    #[command(subcommand)]
+    Flow(FlowCmd),
     /// Connect nodes so a project on one node can use agents on another
     ///
     /// A mirror device is the record the node that has the agent keeps for the node that has the project.
@@ -161,6 +164,233 @@ pub enum Command {
     Nodes,
     /// Forget this machine's pairing with a node
     Disconnect { node: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FlowCmd {
+    /// List built-in and saved flows
+    Ls,
+    /// Show a flow's roles, steps, and limits on dispatches and judge calls
+    Show { id: String },
+    /// Print a flow definition as JSON
+    Export { id: String },
+    /// Validate a flow JSON file
+    Validate { file: std::path::PathBuf },
+    /// Draft a flow as JSON without saving it
+    ///
+    /// Drafting costs one or two judge calls. Review the output before using
+    /// `anycon flow save`. The CLI allows at least 16 minutes for a reply, or
+    /// longer if you set a larger global --timeout. If the CLI times out, the
+    /// node finishes the call and counts it toward the daily limit.
+    Draft {
+        /// Describe what you want the flow to do
+        description: String,
+        /// Let the judge use checks defined for this project
+        #[arg(long, value_name = "NAME")]
+        project: Option<String>,
+    },
+    /// List checks or manage them on the node's machine
+    #[command(subcommand)]
+    Check(FlowCheckCmd),
+    /// Save a flow JSON file, generating an ID if missing
+    Save { file: std::path::PathBuf },
+    /// Remove a saved flow
+    Rm { id: String },
+    /// Start a flow run on a to-do
+    Run(FlowRunArgs),
+    /// List recent flow runs
+    Runs {
+        /// Filter by to-do ID or unique prefix
+        #[arg(long, value_name = "ID")]
+        todo: Option<String>,
+    },
+    /// Show a run's flow outline, step states, and limits
+    Status {
+        run: String,
+        /// Include the tail of each check's output
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Pause a running flow before it starts another step
+    Pause { run: String },
+    /// Cancel an unfinished flow run
+    Cancel { run: String },
+    /// Resume a paused flow run
+    Resume(FlowResumeArgs),
+    /// Approve a gate or answer a question. Omit the answer to see the question.
+    Approve {
+        run: String,
+        #[command(flatten)]
+        options: FlowApproveOptions,
+    },
+    /// Stop the run at its waiting gate
+    Stop { run: String },
+    /// Read or change node-wide flow settings
+    Config(FlowConfigArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct FlowApproveOptions {
+    /// JSON list to approve at a review gate (defaults to the gate's draft)
+    #[arg(long, value_name = "JSON")]
+    pub file: Option<std::path::PathBuf>,
+    /// Value to select when the question offers choices
+    #[arg(long, value_name = "VALUE")]
+    pub choice: Option<String>,
+    /// Answer the question in your own words (required when there are no choices)
+    #[arg(long, value_name = "ANSWER")]
+    pub text: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FlowCheckCmd {
+    /// List check commands and their time limits on the selected node
+    ///
+    /// Paired devices can read the full command line. Keep secrets out of it.
+    /// Checks run as the daemon's user, outside the agent's permission approvals and sandbox.
+    Ls {
+        /// Show only checks for this project
+        #[arg(long, value_name = "NAME")]
+        project: Option<String>,
+    },
+    /// Define or replace a check on the node's machine
+    ///
+    /// Checks run directly on the node as the daemon's user, with the daemon's
+    /// environment, outside the agent's permission approvals and sandbox.
+    /// A check may run code an agent wrote earlier in the same run.
+    /// Paired devices can read the command line, so it must not contain secrets.
+    ///
+    /// The daemon runs the program without a shell. For pipes, invoke a shell explicitly.
+    /// For example, `anycon flow check set app lint -- sh -c 'git ls-files | grep -q README'`.
+    Set {
+        /// Project whose worktree the check runs in
+        project: String,
+        /// Check name used in flows (1–32 characters from [a-z0-9_-])
+        name: String,
+        /// Stop each check after this duration (10s to 2h, node default 10m)
+        #[arg(long = "time-limit", value_name = "DURATION", value_parser = parse_check_timeout)]
+        timeout_ms: Option<u64>,
+        /// Program and arguments to run directly in the worktree, without a shell
+        #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// Remove a check on the node's machine
+    ///
+    /// A run that reaches this check after removal will pause until you define it again.
+    Rm {
+        /// Project the check belongs to
+        project: String,
+        /// Check name to remove (1–32 characters from [a-z0-9_-])
+        name: String,
+    },
+}
+
+fn parse_check_timeout(value: &str) -> Result<u64, String> {
+    use std::time::Duration;
+
+    let duration = anycon_daemon::util::parse_duration(value)?;
+    if !(Duration::from_secs(10)..=Duration::from_secs(7200)).contains(&duration) {
+        return Err("check time limit must be between 10s and 2h".into());
+    }
+    Ok(duration.as_millis() as u64)
+}
+
+#[derive(Args, Debug)]
+pub struct FlowRunArgs {
+    /// To-do ID or unique prefix
+    pub todo: String,
+    /// Flow definition ID
+    #[arg(long, value_name = "ID", default_value = anycon_daemon::flows::builtin::PLAN_BUILD_REVIEW_ID)]
+    pub flow: String,
+    /// Override a role's agent and optionally its model (repeatable)
+    ///
+    /// For a mirrored agent, use <agent>@<node ID>, <agent>@<unique node name>, or <agent>@<unique node ID prefix>.
+    #[arg(long, value_name = "NAME=AGENT[:MODEL]", value_parser = parse_flow_role)]
+    pub role: Vec<(String, String, Option<String>)>,
+    /// Override a role's permission mode (repeatable)
+    #[arg(long, value_name = "NAME=MODE", value_parser = parse_flow_mode)]
+    pub mode: Vec<(String, String)>,
+    /// Allow a role to push (repeatable)
+    #[arg(long, value_name = "NAME", value_parser = parse_flow_role_name)]
+    pub allow_push: Vec<String>,
+    /// Project for the run (defaults to the to-do's project)
+    #[arg(long, value_name = "NAME")]
+    pub project: Option<String>,
+    /// Git ref to use as the worktree base
+    #[arg(long, value_name = "REF")]
+    pub base: Option<String>,
+    #[command(flatten)]
+    pub limits: FlowLimitArgs,
+}
+
+#[derive(Args, Debug)]
+pub struct FlowLimitArgs {
+    /// Maximum number of agent dispatches for the run
+    #[arg(long, value_name = "N")]
+    pub max_dispatches: Option<u32>,
+    /// Deadline for starting new steps (a UTC date or RFC 3339 time)
+    #[arg(long, value_name = "TIME", value_parser = parse_flow_deadline)]
+    pub deadline: Option<u64>,
+}
+
+#[derive(Args, Debug)]
+pub struct FlowResumeArgs {
+    pub run: String,
+    /// Give a paused loop one more iteration
+    #[arg(long, conflicts_with = "proceed")]
+    pub again: bool,
+    /// Exit a paused loop and continue after it
+    #[arg(long)]
+    pub proceed: bool,
+    #[command(flatten)]
+    pub limits: FlowLimitArgs,
+    /// Clear the run's deadline
+    #[arg(long, conflicts_with = "deadline")]
+    pub no_deadline: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct FlowConfigArgs {
+    /// Pause new runs and new steps across the node
+    #[arg(long, conflicts_with = "unpause")]
+    pub pause: bool,
+    /// Allow new runs and steps again
+    #[arg(long)]
+    pub unpause: bool,
+    /// Maximum dispatches per local day
+    #[arg(long, value_name = "N")]
+    pub daily_dispatches: Option<u32>,
+    /// Maximum simultaneous flow sessions
+    #[arg(long, value_name = "N")]
+    pub max_sessions: Option<u32>,
+}
+
+fn parse_flow_role_name(name: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.len() > 32
+        || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err("role names must have 1–32 lowercase letters, digits, or underscores".into());
+    }
+    Ok(name.into())
+}
+
+fn parse_flow_mode(value: &str) -> Result<(String, String), String> {
+    let (name, mode) = value.split_once('=').filter(|(_, mode)| !mode.trim().is_empty()).ok_or("expected NAME=MODE")?;
+    Ok((parse_flow_role_name(name)?, mode.into()))
+}
+
+fn parse_flow_role(value: &str) -> Result<(String, String, Option<String>), String> {
+    let (name, target) = value.split_once('=').ok_or("expected NAME=AGENT[:MODEL]")?;
+    let (agent, model) = target.split_once(':').map_or((target, None), |(agent, model)| (agent, Some(model)));
+    if agent.trim().is_empty() || model.is_some_and(|model| model.trim().is_empty()) {
+        return Err("expected NAME=AGENT[:MODEL]".into());
+    }
+    Ok((parse_flow_role_name(name)?, agent.into(), model.map(str::to_string)))
+}
+
+fn parse_flow_deadline(time: &str) -> Result<u64, String> {
+    crate::todo_cmds::parse_time(time, "--deadline").map_err(|err| err.message)
 }
 
 #[derive(Subcommand, Debug)]
@@ -1093,6 +1323,127 @@ mod tests {
     }
 
     #[test]
+    fn flow_check_set_keeps_argv_and_separates_the_two_timeouts() {
+        let cli = parse(&[
+            "flow",
+            "check",
+            "set",
+            "app",
+            "lint",
+            "--timeout",
+            "4",
+            "--time-limit",
+            "1.5min",
+            "--",
+            "tool",
+            "--json",
+            "two words",
+            "--timeout",
+            "3",
+            "--",
+            "-v",
+        ])
+        .unwrap();
+        assert_eq!(cli.timeout, 4);
+        assert!(!cli.json);
+        let Command::Flow(FlowCmd::Check(FlowCheckCmd::Set { timeout_ms, command, .. })) = cli.command else {
+            panic!("expected flow check set")
+        };
+        assert_eq!(timeout_ms, Some(90_000));
+        assert_eq!(command, ["tool", "--json", "two words", "--timeout", "3", "--", "-v"]);
+
+        let cli = parse(&["flow", "check", "set", "app", "test", "--json", "--", "test"]).unwrap();
+        assert_eq!(cli.timeout, 30);
+        assert!(cli.json);
+        assert!(matches!(cli.command, Command::Flow(FlowCmd::Check(FlowCheckCmd::Set { timeout_ms: None, .. }))));
+        for tail in [
+            &["cargo", "test"][..],
+            &["--"],
+            &["--time-limit", "9s", "--", "tool"],
+            &["--time-limit", "3h", "--", "tool"],
+            &["--time-limit", "bad", "--", "tool"],
+            &["--timeout", "1m", "--", "tool"],
+            &["--rpc-timeout", "4", "--", "tool"],
+        ] {
+            let mut args = vec!["flow", "check", "set", "app", "test"];
+            args.extend(tail);
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+        assert_eq!(parse_check_timeout("10000ms").unwrap(), 10_000);
+        assert_eq!(parse_check_timeout("2h").unwrap(), 7_200_000);
+    }
+
+    #[test]
+    fn flow_draft_and_status_options() {
+        let cli = parse(&["flow", "draft", "Run tests", "--project", "app", "--json"]).unwrap();
+        assert!(cli.json);
+        let Command::Flow(FlowCmd::Draft { description, project }) = cli.command else { panic!("expected draft") };
+        assert_eq!(description, "Run tests");
+        assert_eq!(project.as_deref(), Some("app"));
+        let cli = parse(&["flow", "status", "id", "--verbose"]).unwrap();
+        assert!(matches!(cli.command, Command::Flow(FlowCmd::Status { verbose: true, .. })));
+    }
+
+    #[test]
+    fn flow_run_parses_role_overrides_and_global_json() {
+        let cli = parse(&[
+            "flow",
+            "run",
+            "todo",
+            "--role",
+            "a=agent:model",
+            "--role",
+            "b=other",
+            "--mode",
+            "a=auto",
+            "--allow-push",
+            "a",
+            "--allow-push",
+            "b",
+            "--json",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        let Command::Flow(FlowCmd::Run(args)) = cli.command else { panic!("expected flow run") };
+        assert_eq!(args.flow, "builtin:plan-build-review");
+        assert_eq!(args.role, [("a".into(), "agent".into(), Some("model".into())), ("b".into(), "other".into(), None)]);
+        assert_eq!(args.mode, [("a".into(), "auto".into())]);
+        assert_eq!(args.allow_push, ["a", "b"]);
+        for (flag, value) in
+            [("--role", "a"), ("--role", "a=:model"), ("--role", "a=agent:"), ("--mode", "a="), ("--allow-push", "a=b")]
+        {
+            assert!(parse(&["flow", "run", "todo", flag, value]).is_err(), "{flag} {value}");
+        }
+        assert_eq!(parse_flow_role("a=agent:provider:model").unwrap().2.as_deref(), Some("provider:model"));
+    }
+
+    #[test]
+    fn flow_deadline_accepts_the_same_dates_and_times_as_due() {
+        for time in ["2027-12-01", "2027-12-01T09:30Z", "2027-12-01T17:00:00+08:00", "2027-12-01T17:00-05:30"] {
+            let cli = parse(&["flow", "run", "todo", "--deadline", time]).unwrap();
+            let Command::Flow(FlowCmd::Run(args)) = cli.command else { panic!("expected flow run") };
+            assert_eq!(args.limits.deadline.unwrap(), crate::todo_cmds::parse_due(time).unwrap());
+        }
+        let err = parse(&["flow", "resume", "run", "--deadline", "tomorrow"]).unwrap_err().to_string();
+        assert!(err.contains("--deadline") && !err.contains("--due"), "{err}");
+    }
+
+    #[test]
+    fn flow_resume_and_config_reject_conflicting_flags() {
+        for flags in [&["--again", "--proceed"][..], &["--no-deadline", "--deadline", "2027-12-01"][..]] {
+            let mut args = vec!["flow", "resume", "run"];
+            args.extend_from_slice(flags);
+            assert_eq!(parse(&args).unwrap_err().kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+        let cli = parse(&["flow", "resume", "run", "--again", "--no-deadline", "--max-dispatches", "42"]).unwrap();
+        let Command::Flow(FlowCmd::Resume(args)) = cli.command else { panic!("expected flow resume") };
+        assert!(args.again && args.no_deadline);
+        assert_eq!(args.limits.max_dispatches, Some(42));
+        let err = parse(&["flow", "config", "--pause", "--unpause"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
     fn rewind_requires_one_target_and_defaults_to_conversation() {
         assert!(parse(&["rewind", "s1"]).is_err());
         assert!(parse(&["rewind", "s1", "--last", "--to", "m1"]).is_err());
@@ -1399,6 +1750,21 @@ pub enum MirrorCmd {
         /// Linked node ID, unique ID prefix, or unique name
         #[arg(value_name = "NODE")]
         target: String,
+    },
+    /// Trust the reviewer of a linked node, on the node that has the project
+    ///
+    /// With trust on, sessions that use that node's agents can pick Auto mode. In Auto mode, commands the agent's own
+    /// reviewer allows run on this node without your approval. The reviewer runs on the other node and this node
+    /// cannot verify it, so trust is off until you turn it on. Turning trust on from another device needs the node
+    /// password, which the CLI does not ask for: run this on the node that has the project, or use the Web UI. --off
+    /// works from any device.
+    Trust {
+        /// Linked node ID, unique ID prefix, or unique name
+        #[arg(value_name = "NODE")]
+        target: String,
+        /// Turn trust off instead of on
+        #[arg(long)]
+        off: bool,
     },
 }
 

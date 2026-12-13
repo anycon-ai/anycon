@@ -24,14 +24,16 @@ fn entry_view(entry: &NodeEntry) -> MirrorLink {
         paired_ms: entry.paired_at_ms,
         online: false,
         status: None,
+        trust_reviewer: false,
     }
 }
 
 pub(super) async fn rows(store: &Store) -> Result<Vec<MirrorLink>> {
-    let rows =
-        sqlx::query("SELECT node_id, name, fingerprint, paired_ms, status FROM mirror_links ORDER BY name, node_id")
-            .fetch_all(store.pool())
-            .await?;
+    let rows = sqlx::query(
+        "SELECT node_id, name, fingerprint, paired_ms, status, trust_reviewer FROM mirror_links ORDER BY name, node_id",
+    )
+    .fetch_all(store.pool())
+    .await?;
     Ok(rows.into_iter().map(read_row).collect())
 }
 
@@ -49,6 +51,7 @@ fn read_row(row: sqlx::sqlite::SqliteRow) -> MirrorLink {
         paired_ms: row.get::<i64, _>("paired_ms") as u64,
         online: false,
         status,
+        trust_reviewer: row.get::<i64, _>("trust_reviewer") != 0,
     }
 }
 
@@ -56,8 +59,9 @@ pub(super) async fn save(store: &Store, entry: &NodeEntry) -> Result<MirrorLink>
     let view = entry_view(entry);
     let row = sqlx::query(
         "INSERT INTO mirror_links (node_id, name, fingerprint, paired_ms) VALUES (?,?,?,?)
-         ON CONFLICT(node_id) DO UPDATE SET fingerprint=excluded.fingerprint, paired_ms=excluded.paired_ms
-         RETURNING node_id, name, fingerprint, paired_ms, status",
+         ON CONFLICT(node_id) DO UPDATE SET fingerprint=excluded.fingerprint, paired_ms=excluded.paired_ms,
+             trust_reviewer=CASE WHEN fingerprint=excluded.fingerprint THEN trust_reviewer ELSE 0 END
+         RETURNING node_id, name, fingerprint, paired_ms, status, trust_reviewer",
     )
     .bind(&view.node_id)
     .bind(&view.name)
@@ -77,6 +81,17 @@ pub(super) async fn update(store: &Store, node: &str, status: &MirrorStatus) -> 
         .execute(store.pool())
         .await?;
     Ok(())
+}
+
+/// 写信任开关。连接不存在时返回假。
+pub(super) async fn set_trust(store: &Store, node: &str, on: bool) -> Result<bool> {
+    Ok(sqlx::query("UPDATE mirror_links SET trust_reviewer=? WHERE node_id=?")
+        .bind(on as i64)
+        .bind(node)
+        .execute(store.pool())
+        .await?
+        .rows_affected()
+        != 0)
 }
 
 pub(super) async fn delete(store: &Store, node: &str) -> Result<bool> {

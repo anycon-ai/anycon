@@ -76,3 +76,16 @@ export function MenuCheckboxItem({ checked, onCheckedChange, children, icon, tes
     </DropdownMenu.CheckboxItem>
   )
 }
+
+export function MenuSub({ label, children, disabled }: { label: string; children: ReactNode; disabled?: boolean }) {
+  return <DropdownMenu.Sub>
+    <DropdownMenu.SubTrigger className={itemCls} disabled={disabled}>
+      <span className="flex-1">{label}</span><span aria-hidden>›</span>
+    </DropdownMenu.SubTrigger>
+    <DropdownMenu.Portal>
+      <DropdownMenu.SubContent collisionPadding={8} className="z-50 max-h-[70dvh] min-w-36 overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-pop">
+        {children}
+      </DropdownMenu.SubContent>
+    </DropdownMenu.Portal>
+  </DropdownMenu.Sub>
+}

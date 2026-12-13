@@ -664,6 +664,7 @@ pub fn category_to_str(c: NotifyCategory) -> &'static str {
         NotifyCategory::SessionIdle => "session_idle",
         NotifyCategory::FollowUp => "follow_up",
         NotifyCategory::TwinQuestion => "twin_question",
+        NotifyCategory::FlowWaiting => "flow_waiting",
         NotifyCategory::EnrollRequested => "enroll_requested",
         NotifyCategory::Security => "security",
     }
@@ -677,6 +678,7 @@ pub fn category_from_str(s: &str) -> Option<NotifyCategory> {
         "session_idle" => NotifyCategory::SessionIdle,
         "follow_up" => NotifyCategory::FollowUp,
         "twin_question" => NotifyCategory::TwinQuestion,
+        "flow_waiting" => NotifyCategory::FlowWaiting,
         "enroll_requested" => NotifyCategory::EnrollRequested,
         "security" => NotifyCategory::Security,
         _ => return None,

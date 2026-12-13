@@ -24,6 +24,8 @@ pub struct ToolCall {
     pub tool_use_id: Option<String>,
     /// 子代理所属的父调用标识。
     pub parent_tool_use_id: Option<String>,
+    /// 源报告这次调用被审查器放行过。只是一个声明：放不放行由工具门此刻的判断决定，旧版本的源不带它，按 `false`。
+    pub reviewed: bool,
 }
 
 impl ToolCall {
@@ -106,6 +108,7 @@ impl ToolCall {
             category: self.category(),
             allowed_by,
             denied_by: None,
+            rule: None,
         }
     }
 }
@@ -130,6 +133,8 @@ pub enum AllowedBy {
     SessionRule,
     /// 用户批准了本次请求。
     User(String),
+    /// 命令由源上 agent 的审查器放行，B 的主人信任这条连接（§ 29.14）。
+    Reviewer,
 }
 
 /// 一次执行或拒绝的审计元数据。
@@ -145,6 +150,8 @@ pub struct AuditRecord {
     pub allowed_by: Option<AllowedBy>,
     /// 人工拒绝时的设备 id。
     pub denied_by: Option<String>,
+    /// 门按哪条规则拒绝（不经人）；其余记录为空。只记规则名，不含命令。
+    pub rule: Option<&'static str>,
 }
 
 /// 按调用内顺序送给会话、源节点或审计记录器的输出。

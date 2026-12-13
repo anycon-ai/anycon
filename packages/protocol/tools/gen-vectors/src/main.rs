@@ -56,7 +56,7 @@ fn mirror_vectors() -> Vec<Vector> {
     let spawn = MirrorSpawnParams {
         run_id: run.into(),
         agent: "mock".into(),
-        settings: MirrorSettings { model: Some("m".into()), thinking: None },
+        settings: MirrorSettings { model: Some("m".into()), thinking: None, review: false },
         context: MirrorContext {
             environment: "linux".into(),
             claude_md: Some("project guide".into()),
@@ -68,6 +68,7 @@ fn mirror_vectors() -> Vec<Vector> {
             description: "Read a file".into(),
             input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
             read_only: true,
+            review: false,
         }],
     };
     let mut vectors = vec![rpc("mirror_spawn", RpcMessage::request(31u64, methods::MIRROR_SPAWN, spawn))];
@@ -128,6 +129,7 @@ fn mirror_vectors() -> Vec<Vector> {
                 input: json!({"path":"sample.png"}),
                 tool_use_id: Some("u".into()),
                 parent_tool_use_id: None,
+                reviewed: false,
             },
         ),
     ));
@@ -138,10 +140,7 @@ fn mirror_vectors() -> Vec<Vector> {
             MirrorCallCancel { run_id: run.into(), seq: 3, call_id: "c".into() },
         ),
     ));
-    vectors.push(rpc(
-        "mirror_status_changed",
-        RpcMessage::notification(methods::MIRROR_STATUS_CHANGED, Empty {}),
-    ));
+    vectors.push(rpc("mirror_status_changed", RpcMessage::notification(methods::MIRROR_STATUS_CHANGED, Empty {})));
     vectors.push(rpc(
         "mirror_result_image",
         RpcMessage::request(
@@ -181,6 +180,7 @@ fn mirror_vectors() -> Vec<Vector> {
                         tags: vec![],
                     }],
                     allow_custom_model: true,
+                    reviewer: false,
                 }],
                 remaining_runs: 1,
                 remaining_turns: 2,
@@ -803,6 +803,14 @@ fn main() {
         rmp_serde::to_vec_named(&NotifyBody { category: NotifyCategory::TwinQuestion, session_id: None, detail: None })
             .unwrap();
     v.push(envelope("notify_twin_question", DEVICE_A, DEVICE_B, Kind::Notify, 1, body));
+    // 落点是 `todo_<todo_id>`，没有 detail：流程名、步骤和原因不进明文信封。
+    let body = rmp_serde::to_vec_named(&NotifyBody {
+        category: NotifyCategory::FlowWaiting,
+        session_id: Some("todo_0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".into()),
+        detail: None,
+    })
+    .unwrap();
+    v.push(envelope("notify_flow_waiting", DEVICE_A, DEVICE_B, Kind::Notify, 1, body));
     v.extend(mirror_vectors());
     v.sort_by(|a, b| a.name.cmp(&b.name));
 

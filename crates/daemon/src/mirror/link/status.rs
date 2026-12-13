@@ -75,6 +75,7 @@ pub(super) fn refresh_on(error: &crate::mirror::source::SourceError) -> bool {
                 | Refusal::NoCapacity
                 | Refusal::SourceOff
                 | Refusal::AgentNotReady
+                | Refusal::NoReviewer
         )
     )
 }
@@ -163,6 +164,7 @@ mod tests {
             issue: Some(MirrorAgentIssue { code: "_-☃".repeat(70), message: format!("\n{}", "错".repeat(260)) }),
             models: vec![],
             allow_custom_model: false,
+            reviewer: false,
         }
     }
 

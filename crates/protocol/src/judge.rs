@@ -55,6 +55,8 @@ pub struct JudgeInfo {
     pub triage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advisor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
     pub daily_calls: u32,
 }
 

@@ -1972,6 +1972,7 @@ async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permission
         env: [("ANYCON_TEST_VAR".into(), "workspace environment".into())].into(),
     };
     req.workspace = Some(WorkspaceBinding {
+        review: None,
         tools: vec![],
         context: WorkspaceContext {
             environment: "Remote environment".into(),
@@ -2052,6 +2053,67 @@ async fn mirrored_spawn_and_resume_use_only_workspace_tools_and_fixed_permission
     handle.send(input("crash")).await.unwrap();
     collect_until(&mut handle, |event| matches!(event, AgentEvent::Exited { .. })).await;
     assert!(std::fs::read_dir(&fx.project).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn reviewed_mirrored_spawn_uses_auto_mode_and_allows_only_unreviewed_tools() {
+    use anycon_agent_api::{
+        WorkspaceBinding, WorkspaceCall, WorkspaceCallResult, WorkspaceCaller, WorkspaceContext, WorkspaceReview,
+        WorkspaceServer, WorkspaceTool,
+    };
+    use std::sync::Arc;
+
+    struct NoCalls;
+    #[async_trait::async_trait]
+    impl WorkspaceCaller for NoCalls {
+        async fn call(&self, _: WorkspaceCall) -> WorkspaceCallResult {
+            panic!("Claude must use MCP")
+        }
+    }
+    let tool = |name: &str, review| WorkspaceTool {
+        name: name.into(),
+        description: String::new(),
+        input_schema: json!({}),
+        read_only: false,
+        review,
+    };
+
+    let fx = Harness::new().script("text_stream.jsonl");
+    let mut req = fx.request(SessionSettings::default(), None).await;
+    let review = WorkspaceReview::default();
+    // 上一个进程留下的确认：新进程拉起时必须先撤销。
+    review.confirm();
+    req.workspace = Some(WorkspaceBinding {
+        review: Some(review.clone()),
+        tools: vec![tool("Read", false), tool("Shell", true)],
+        context: WorkspaceContext {
+            environment: "Remote".into(),
+            claude_md: None,
+            agents_md: None,
+            system_prompt_append: None,
+        },
+        caller: Arc::new(NoCalls),
+        server: WorkspaceServer { command: fake_claude(), args: vec![], env: Default::default() },
+        parents: Default::default(),
+    });
+    let adapter = ClaudeCodeAdapter::with_timings(fast_timings());
+    let mut handle = adapter.spawn(req).await.unwrap();
+    // 还没发任何输入：拉起前的撤销已经生效。
+    assert!(!review.take_reviewed(Some("x")));
+    handle.send(input("hello")).await.unwrap();
+    collect_until(&mut handle, is_turn_done).await;
+    handle.shutdown().await.unwrap();
+    let launch = fx.log_entries().into_iter().find(|l| l["kind"] == "argv").unwrap();
+    let args: Vec<&str> = launch["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert!(args.contains(&"--permission-mode=auto"));
+    assert!(!args.contains(&"--permission-mode=default"));
+    assert!(args.contains(&"--allowedTools=mcp__anycon_workspace__Read"));
+    assert!(args.iter().all(|a| *a != "--allowedTools=mcp__anycon_workspace"));
+    let settings = args.iter().find_map(|a| a.strip_prefix("--settings=")).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(settings).unwrap();
+    assert_eq!(settings["autoMode"]["environment"][0], "$defaults");
+    // 这个假 CLI 的 init 没有 permissionMode: auto，所以不会被确认
+    assert!(!review.take_reviewed(Some("toolu")));
 }
 
 fn assert_prompt(fx: &Harness, instructions: &str) -> std::path::PathBuf {

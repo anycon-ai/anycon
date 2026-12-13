@@ -1,0 +1,39 @@
+import { expect, it } from 'vitest'
+import type { Flow, FlowCond, FlowNode } from '@/protocol'
+import i18n from '@/i18n'
+import { issueTarget, issueText, understood } from './issues'
+import { sentence } from './sentence'
+
+const f: Flow = { format: 1, name: '', roles: {}, body: [{ kind: 'check', id: 'a', title: 'Test', name: '' }] }
+const cond: FlowCond = { all: [
+  { ref: { step: 'a', field: 'result' }, op: 'eq', value: 'pass' },
+  { ref: { step: 'b', field: 'n' }, op: 'ge', value: 0 },
+] }
+it('renders titles, check results, plain enum values, comparisons and conjunctions', () => {
+  expect(sentence(i18n.getFixedT('en'), f, cond)).toBe('Test’s result is Passed and b’s n is at least 0')
+  expect(sentence(i18n.getFixedT('zh'), f, cond)).toBe('Test 的 result 是 通过 并且 b 的 n 不小于 0')
+  for (const [op, word] of [['ne', '不是'], ['lt', '小于'], ['le', '不大于'], ['gt', '大于']] as const) {
+    expect(sentence(i18n.getFixedT('zh'), f, { all: [{ ref: { step: 'b', field: 'result' }, op, value: 'pass' }] })).toBe('b 的 result ' + word + ' pass')
+  }
+})
+it.each(['title', 'prompt', 'role', 'retries', 'inputs', 'inputs[2].ref', 'inputs[2].label', 'outputs.?', 'outputs.list', 'note', 'of', 'options', 'options[1].value', 'options[1].label', 'name', 'question', 'values', 'max', 'over', 'body', 'until', 'until[0]', 'until[0].ref', 'until[0].op', 'branches', 'branches[1].title', 'branches[1].when', 'branches[1].when[0]', 'branches[1].when[0].ref', 'branches[1].when[0].op'])('preserves the exact field %s', field => {
+  expect(issueTarget({ node: 'a', code: 'field', field })).toEqual({ row: 'step', id: 'a', path: field })
+})
+it('distinguishes roles and global issues, with a fallback for future codes', () => {
+  expect(issueTarget({ field: 'roles.?.label', code: 'role' })).toEqual({ row: 'role', id: '?', path: 'label' })
+  expect(issueTarget({ code: 'id', node: 'a' })).toEqual({ row: 'step', id: 'a', path: 'id' })
+  expect(issueTarget({ code: 'empty', field: 'body' })).toEqual({ row: 'flow', path: 'body' })
+  expect(issueText(i18n.t, { code: 'unknown' })).toContain('(unknown)')
+})
+it('recognizes unsupported wire values at any depth', () => {
+  expect(understood(f)).toBe(true)
+  expect(understood({ ...f, format: 2 })).toBe(false)
+  expect(understood({ ...f, warnings: [{ code: 'unknown' }], errors: [{ code: 'unsupported' }] })).toBe(true)
+  expect(understood({ ...f, body: [{ kind: 'choice', id: 'route', branches: [
+    { when: { all: [{ op: 'unknown', ref: { step: 'a', field: 'result' }, value: 'pass' }] } },
+  ] }] })).toBe(false)
+  for (const step of [{ kind: 'future' }, { kind: 'gate', form: 'future' }, { kind: 'agent', changes: 'future' },
+    { kind: 'agent', outputs: { v: { type: 'future' } } }, { kind: 'loop', body: [], until: { all: [{ op: 'future' }] } }]) {
+    expect(understood({ ...f, body: [{ kind: 'choice', id: 'c', branches: [], otherwise: [step as FlowNode] }] })).toBe(false)
+  }
+})

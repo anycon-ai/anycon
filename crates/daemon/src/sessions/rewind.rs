@@ -41,7 +41,7 @@ fn busy(st: &St) -> bool {
         || st.background_tasks > 0
         || st.promoting
         || st.scratch_copy.try_lock().is_err()
-        || st.wt_busy.is_some()
+        || st.wt_busy().is_some()
         || matches!(
             st.row.status,
             SessionStatus::Queued | SessionStatus::Starting | SessionStatus::Running | SessionStatus::WaitingPermission
@@ -106,7 +106,7 @@ impl Sessions {
     fn rewind_directory(&self, st: &St) -> RpcResult<PathBuf> {
         let cwd = if let Some(project) = &st.row.project {
             let (dir, _) = self.resolve_session_cwd(project, st.row.project_loc.as_deref())?;
-            match &st.wt {
+            match st.wt_row() {
                 Some(wt) => {
                     if !matches!(wt.state, WorktreeState::Active | WorktreeState::Kept)
                         || self.worktree_changed_since(st, &dir).is_some()
@@ -137,6 +137,7 @@ impl Sessions {
     pub(crate) async fn rewind_check(&self, p: SessionRewindCheckParams) -> RpcResult<SessionRewindCheckResult> {
         let session = self.get(&p.session_id)?;
         let st = session.st.lock().await;
+        self.flow_guard(&st, super::FlowSessionOp::Rewind, None).await?;
         let target = self.rewind_target(&st, &p.message_id).await?;
         let info = self.d.agents.info(&st.row.agent);
         let adapter = self.d.agents.adapter(&st.row.agent);
@@ -189,6 +190,7 @@ impl Sessions {
             if st.deleted {
                 return Err(err(ErrorCode::NotFound, "session was deleted"));
             }
+            self.flow_guard(&st, super::FlowSessionOp::Rewind, None).await?;
             if busy(&st) {
                 return Err(reason_error(ErrorCode::Busy, "busy", "the session is busy"));
             }
@@ -258,7 +260,9 @@ impl Sessions {
                 .clone()
                 .try_lock_owned()
                 .map_err(|_| reason_error(ErrorCode::Busy, "busy", "the session is busy"))?;
-            st.wt_busy = Some(WtBusy::Rewinding);
+            if st.try_claim_wt(WtBusy::Rewinding).is_err() {
+                return Err(reason_error(ErrorCode::Busy, "busy", "the session is busy"));
+            }
             if let Some(driver) = self.detach_driver(&mut st).await {
                 self.retire(&mut st, driver);
             }
@@ -272,7 +276,7 @@ impl Sessions {
             let mut st = session.st.lock().await;
             if self.rewind_directory(&st).as_ref().ok() != Some(&req.cwd) {
                 st.closing = None;
-                st.wt_busy = None;
+                st.release_wt(WtBusy::Rewinding);
                 return Err(reason_error(
                     ErrorCode::Invalid,
                     "work_directory_unavailable",
@@ -295,7 +299,7 @@ impl Sessions {
         let result = {
             let mut st = session.st.lock().await;
             st.closing = None;
-            st.wt_busy = None;
+            st.release_wt(WtBusy::Rewinding);
             st.needs_restart = false;
             match (file_result, conversation) {
                 (Err(error), _) => Err(self.file_rewind_failure(&mut st, error, &req.env).await),

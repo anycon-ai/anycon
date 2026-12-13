@@ -17,7 +17,7 @@ import type { OwnerFailure, OwnerOutcome } from './ownerConfirm'
  * 节点还没有口令（`owner_password_unset`）或口令不是在机器上设的（`owner_password_untrusted`）时输入没有用，只告诉用户去机器上做什么。
  * `onSubmit(password)` 用这个口令重新提交同一件事，返回结果；`done` 时对话框关闭。
  */
-export function OwnerPasswordDialog({ nodeId, failure, onClose, onSubmit, description }: { nodeId: string; failure: OwnerFailure | null; onClose: () => void; onSubmit: (password: string) => Promise<OwnerOutcome>; description?: string }) {
+export function OwnerPasswordDialog({ nodeId, failure, onClose, onSubmit, description, machineHint }: { nodeId: string; failure: OwnerFailure | null; onClose: () => void; onSubmit: (password: string) => Promise<OwnerOutcome>; description?: string; /** 节点没有口令、或口令不是在机器上设的时，替换默认的「设口令」说明：这件事只能在机器上做时写明怎么做。 */ machineHint?: string }) {
   const { t } = useTranslation()
   const nodeParam = useNodeParam(nodeId)
   const [password, setPassword] = useState('')
@@ -65,7 +65,7 @@ export function OwnerPasswordDialog({ nodeId, failure, onClose, onSubmit, descri
           <p className="text-sm" role="alert">
             {t(shown.reason === 'owner_password_unset' ? 'ownerConfirm.unset' : 'ownerConfirm.untrusted')}
           </p>
-          <p className="text-sm text-fg-muted">{t('ownerConfirm.onTheMachine')}</p>
+          <p className="text-sm text-fg-muted" data-testid="owner-machine-hint">{machineHint ?? t('ownerConfirm.onTheMachine')}</p>
           <div className="flex flex-wrap justify-end gap-2">
             <Link to="/n/$node/settings" params={{ node: nodeParam }} search={{ tab: 'enroll' }} onClick={onClose} className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm text-accent-text hover:bg-bg-hover" data-testid="owner-open-enroll">
               {t('ownerConfirm.openEnroll')}

@@ -17,8 +17,8 @@
     "e2e": "bun run --cwd e2e test"
   },
   "devDependencies": {
-    "oxfmt": "^0.81.0",
-    "oxlint": "^1.96.0",
+    "oxfmt": "^0.82.0",
+    "oxlint": "^1.97.0",
     "typescript": "~5.9.3"
   },
   "engines": {

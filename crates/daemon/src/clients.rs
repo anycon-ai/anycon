@@ -35,6 +35,15 @@ impl Caller {
         Self { device_id: requester.into(), device_name: "twin".into(), kind: DeviceKind::Daemon, local: true }
     }
 
+    /// 流程运行（docs/spec/daemon.md § 30）内部操作的请求方身份：`device_id` 是运行 id，不用于客户端自报。
+    pub fn flow(run_id: &str) -> Self {
+        Self { device_id: run_id.into(), device_name: "flow".into(), kind: DeviceKind::Daemon, local: true }
+    }
+
+    pub fn is_flow(&self) -> bool {
+        self.local && self.kind == DeviceKind::Daemon && self.device_name == "flow"
+    }
+
     /// 经 hub 来的 Twin 设备（另一个节点的 Twin，`DeviceKind::Twin`）：只能调白名单里的方法、只收到过滤后的通知
     /// （[`crate::twin_device`]）。和 [`Caller::is_twin`]（本机 Twin 自己的内部操作）不是一回事。
     pub fn is_twin_device(&self) -> bool {

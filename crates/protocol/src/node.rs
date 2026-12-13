@@ -35,6 +35,12 @@ pub struct NodeCapabilities {
     /// 支持清单（`todo.*`，docs/spec/daemon.md § 21）。旧 daemon 没有这个字段，读作 false。
     #[serde(default)]
     pub todo: bool,
+    /// 支持流程的定义、运行和人的控制（docs/spec/daemon.md § 30）。旧 daemon 没有这个字段，读作 false。
+    #[serde(default)]
+    pub flow: bool,
+    /// 支持流程路由、检查、判断和起草（§ 30.12）。
+    #[serde(default)]
+    pub flow_routing: bool,
     /// 支持 `session.fork`。
     #[serde(default)]
     pub session_fork: bool,

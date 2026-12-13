@@ -228,6 +228,10 @@ pub struct Todo {
     /// 这一项派到别的节点的远程项（docs/spec/daemon.md § 27.4），只追加；没有时缺省为空。由 Twin 连接的 A 侧写。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote: Vec<TodoRemote>,
+    /// 这一项上开始过的流程运行的 id（`flow.start`，docs/spec/daemon.md § 30.11），按先后，最多 20 个。旧 daemon 没有这个字段，按空读。
+    /// 运行派出的会话不进 `sessions`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<String>,
 }
 
 /// 这一项在另一个节点上对应的项（`Todo.remote`）。
@@ -611,6 +615,45 @@ pub enum TodoEventData {
         /// `todo.state_set` / `state_delete` 的次数。
         writes: u32,
     },
+    /// 在这一项上开始了一次流程运行（docs/spec/daemon.md § 30.11）。`flow_name` 是用户内容，「经过」本来就按内容对待。
+    FlowStarted {
+        run_id: String,
+        flow_id: String,
+        flow_name: String,
+        by: TodoActor,
+    },
+    /// 运行停下来等人：停在 `gate` 上时 `reason = "gate"`，暂停时是暂停的原因。`user` 和带着 `resume_at_ms` 的 `usage_limit` 不记。
+    FlowWaiting {
+        run_id: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
+    /// 暂停的运行被恢复了。
+    FlowResumed {
+        run_id: String,
+        by: TodoActor,
+    },
+    /// 运行结束了。
+    FlowFinished {
+        run_id: String,
+        outcome: FlowRunOutcome,
+        /// 这次运行一共派发了几次。
+        dispatches: u32,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// [`TodoEventData::FlowFinished`] 的结局。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowRunOutcome {
+    /// 定义走完了。
+    Done,
+    /// 被取消。
+    Cancelled,
     #[serde(other)]
     Unknown,
 }
@@ -873,6 +916,7 @@ mod tests {
             activity: None,
             repeat: None,
             remote: vec![],
+            runs: vec![],
         };
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["state"], "waiting");

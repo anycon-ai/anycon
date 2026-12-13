@@ -57,7 +57,7 @@ async fn an_agent_backend_is_created_and_replaced_without_a_password_and_selecta
     );
     // `judge.*` 的可选值马上带上新后端
     let cfg: NodeConfigResult = phone.call(&td, methods::NODE_GET_CONFIG, json!({})).await.unwrap();
-    for key in ["judge.extract", "judge.triage", "judge.advisor"] {
+    for key in ["judge.extract", "judge.triage", "judge.advisor", "judge.flow"] {
         assert_eq!(cfg.items.iter().find(|i| i.key == key).unwrap().options, vec!["", "local-agent"]);
     }
     let _: NodeConfigResult = phone

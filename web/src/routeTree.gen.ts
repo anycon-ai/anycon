@@ -30,6 +30,7 @@ import { Route as AppShellAdminIndexRouteImport } from './routes/_app/_shell/adm
 import { Route as AppShellAdminAuditRouteImport } from './routes/_app/_shell/admin.audit'
 import { Route as AppShellAdminInvitesRouteImport } from './routes/_app/_shell/admin.invites'
 import { Route as AppShellAdminSystemRouteImport } from './routes/_app/_shell/admin.system'
+import { Route as AppShellFlowsIndexRouteImport } from './routes/_app/_shell/flows.index'
 import { Route as AppShellNNodeRouteImport } from './routes/_app/_shell/n.$node'
 import { Route as AppShellSettingsIndexRouteImport } from './routes/_app/_shell/settings.index'
 import { Route as AppShellSettingsAppearanceRouteImport } from './routes/_app/_shell/settings.appearance'
@@ -44,6 +45,7 @@ import { Route as AppShellTwinIndexRouteImport } from './routes/_app/_shell/twin
 import { Route as AppShellTwinNodeRouteImport } from './routes/_app/_shell/twin.$node'
 import { Route as AppShellAdminAccountsIndexRouteImport } from './routes/_app/_shell/admin.accounts.index'
 import { Route as AppShellAdminAccountsIdRouteImport } from './routes/_app/_shell/admin.accounts.$id'
+import { Route as AppShellFlowsNodeFlowRouteImport } from './routes/_app/_shell/flows.$node.$flow'
 import { Route as AppShellNNodeIndexRouteImport } from './routes/_app/_shell/n.$node.index'
 import { Route as AppShellNNodeNewRouteImport } from './routes/_app/_shell/n.$node.new'
 import { Route as AppShellNNodeSettingsRouteImport } from './routes/_app/_shell/n.$node.settings'
@@ -156,6 +158,11 @@ const AppShellAdminSystemRoute = AppShellAdminSystemRouteImport.update({
   path: '/system',
   getParentRoute: () => AppShellAdminRoute,
 } as any)
+const AppShellFlowsIndexRoute = AppShellFlowsIndexRouteImport.update({
+  id: '/flows/',
+  path: '/flows/',
+  getParentRoute: () => AppShellRoute,
+} as any)
 const AppShellNNodeRoute = AppShellNNodeRouteImport.update({
   id: '/n/$node',
   path: '/n/$node',
@@ -230,6 +237,11 @@ const AppShellAdminAccountsIdRoute = AppShellAdminAccountsIdRouteImport.update({
   path: '/accounts/$id',
   getParentRoute: () => AppShellAdminRoute,
 } as any)
+const AppShellFlowsNodeFlowRoute = AppShellFlowsNodeFlowRouteImport.update({
+  id: '/flows/$node/$flow',
+  path: '/flows/$node/$flow',
+  getParentRoute: () => AppShellRoute,
+} as any)
 const AppShellNNodeIndexRoute = AppShellNNodeIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -301,10 +313,12 @@ export interface FileRoutesByFullPath {
   '/settings/sessions': typeof AppShellSettingsSessionsRoute
   '/twin/$node': typeof AppShellTwinNodeRoute
   '/admin/': typeof AppShellAdminIndexRoute
+  '/flows/': typeof AppShellFlowsIndexRoute
   '/settings/': typeof AppShellSettingsIndexRoute
   '/todos/': typeof AppShellTodosIndexRoute
   '/twin/': typeof AppShellTwinIndexRoute
   '/admin/accounts/$id': typeof AppShellAdminAccountsIdRoute
+  '/flows/$node/$flow': typeof AppShellFlowsNodeFlowRoute
   '/n/$node/new': typeof AppShellNNodeNewRoute
   '/n/$node/settings': typeof AppShellNNodeSettingsRoute
   '/todos/$node/$todo': typeof AppShellTodosNodeTodoRoute
@@ -341,10 +355,12 @@ export interface FileRoutesByTo {
   '/settings/sessions': typeof AppShellSettingsSessionsRoute
   '/twin/$node': typeof AppShellTwinNodeRoute
   '/admin': typeof AppShellAdminIndexRoute
+  '/flows': typeof AppShellFlowsIndexRoute
   '/settings': typeof AppShellSettingsIndexRoute
   '/todos': typeof AppShellTodosIndexRoute
   '/twin': typeof AppShellTwinIndexRoute
   '/admin/accounts/$id': typeof AppShellAdminAccountsIdRoute
+  '/flows/$node/$flow': typeof AppShellFlowsNodeFlowRoute
   '/n/$node/new': typeof AppShellNNodeNewRoute
   '/n/$node/settings': typeof AppShellNNodeSettingsRoute
   '/todos/$node/$todo': typeof AppShellTodosNodeTodoRoute
@@ -387,10 +403,12 @@ export interface FileRoutesById {
   '/_app/_shell/settings/sessions': typeof AppShellSettingsSessionsRoute
   '/_app/_shell/twin/$node': typeof AppShellTwinNodeRoute
   '/_app/_shell/admin/': typeof AppShellAdminIndexRoute
+  '/_app/_shell/flows/': typeof AppShellFlowsIndexRoute
   '/_app/_shell/settings/': typeof AppShellSettingsIndexRoute
   '/_app/_shell/todos/': typeof AppShellTodosIndexRoute
   '/_app/_shell/twin/': typeof AppShellTwinIndexRoute
   '/_app/_shell/admin/accounts/$id': typeof AppShellAdminAccountsIdRoute
+  '/_app/_shell/flows/$node/$flow': typeof AppShellFlowsNodeFlowRoute
   '/_app/_shell/n/$node/new': typeof AppShellNNodeNewRoute
   '/_app/_shell/n/$node/settings': typeof AppShellNNodeSettingsRoute
   '/_app/_shell/todos/$node/$todo': typeof AppShellTodosNodeTodoRoute
@@ -432,10 +450,12 @@ export interface FileRouteTypes {
     | '/settings/sessions'
     | '/twin/$node'
     | '/admin/'
+    | '/flows/'
     | '/settings/'
     | '/todos/'
     | '/twin/'
     | '/admin/accounts/$id'
+    | '/flows/$node/$flow'
     | '/n/$node/new'
     | '/n/$node/settings'
     | '/todos/$node/$todo'
@@ -472,10 +492,12 @@ export interface FileRouteTypes {
     | '/settings/sessions'
     | '/twin/$node'
     | '/admin'
+    | '/flows'
     | '/settings'
     | '/todos'
     | '/twin'
     | '/admin/accounts/$id'
+    | '/flows/$node/$flow'
     | '/n/$node/new'
     | '/n/$node/settings'
     | '/todos/$node/$todo'
@@ -517,10 +539,12 @@ export interface FileRouteTypes {
     | '/_app/_shell/settings/sessions'
     | '/_app/_shell/twin/$node'
     | '/_app/_shell/admin/'
+    | '/_app/_shell/flows/'
     | '/_app/_shell/settings/'
     | '/_app/_shell/todos/'
     | '/_app/_shell/twin/'
     | '/_app/_shell/admin/accounts/$id'
+    | '/_app/_shell/flows/$node/$flow'
     | '/_app/_shell/n/$node/new'
     | '/_app/_shell/n/$node/settings'
     | '/_app/_shell/todos/$node/$todo'
@@ -687,6 +711,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppShellAdminSystemRouteImport
       parentRoute: typeof AppShellAdminRoute
     }
+    '/_app/_shell/flows/': {
+      id: '/_app/_shell/flows/'
+      path: '/flows'
+      fullPath: '/flows/'
+      preLoaderRoute: typeof AppShellFlowsIndexRouteImport
+      parentRoute: typeof AppShellRoute
+    }
     '/_app/_shell/n/$node': {
       id: '/_app/_shell/n/$node'
       path: '/n/$node'
@@ -784,6 +815,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/admin/accounts/$id'
       preLoaderRoute: typeof AppShellAdminAccountsIdRouteImport
       parentRoute: typeof AppShellAdminRoute
+    }
+    '/_app/_shell/flows/$node/$flow': {
+      id: '/_app/_shell/flows/$node/$flow'
+      path: '/flows/$node/$flow'
+      fullPath: '/flows/$node/$flow'
+      preLoaderRoute: typeof AppShellFlowsNodeFlowRouteImport
+      parentRoute: typeof AppShellRoute
     }
     '/_app/_shell/n/$node/': {
       id: '/_app/_shell/n/$node/'
@@ -924,8 +962,10 @@ interface AppShellRouteChildren {
   AppShellSettingsRoute: typeof AppShellSettingsRouteWithChildren
   AppShellNNodeRoute: typeof AppShellNNodeRouteWithChildren
   AppShellTwinNodeRoute: typeof AppShellTwinNodeRoute
+  AppShellFlowsIndexRoute: typeof AppShellFlowsIndexRoute
   AppShellTodosIndexRoute: typeof AppShellTodosIndexRoute
   AppShellTwinIndexRoute: typeof AppShellTwinIndexRoute
+  AppShellFlowsNodeFlowRoute: typeof AppShellFlowsNodeFlowRoute
   AppShellTodosNodeTodoRoute: typeof AppShellTodosNodeTodoRoute
   AppShellTodosNodeTodoReviewRoute: typeof AppShellTodosNodeTodoReviewRoute
 }
@@ -941,8 +981,10 @@ const AppShellRouteChildren: AppShellRouteChildren = {
   AppShellSettingsRoute: AppShellSettingsRouteWithChildren,
   AppShellNNodeRoute: AppShellNNodeRouteWithChildren,
   AppShellTwinNodeRoute: AppShellTwinNodeRoute,
+  AppShellFlowsIndexRoute: AppShellFlowsIndexRoute,
   AppShellTodosIndexRoute: AppShellTodosIndexRoute,
   AppShellTwinIndexRoute: AppShellTwinIndexRoute,
+  AppShellFlowsNodeFlowRoute: AppShellFlowsNodeFlowRoute,
   AppShellTodosNodeTodoRoute: AppShellTodosNodeTodoRoute,
   AppShellTodosNodeTodoReviewRoute: AppShellTodosNodeTodoReviewRoute,
 }

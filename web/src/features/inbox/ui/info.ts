@@ -1,6 +1,7 @@
 // 一个条目在行里和详情里要显示的文字：标题、所属会话 / 项目 / 节点、等了多久、节点是不是在线。
 import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
+import { flowName } from '@/features/flows/labels'
 import { useTodos } from '@/features/todos/store'
 import { cleanHintText } from '@/lib/hint'
 import { cleanOneLine } from '@/features/todos/validate'
@@ -54,7 +55,8 @@ export interface ItemInfo {
 export function useItemInfo(item: InboxItem): ItemInfo {
   const { t, i18n } = useTranslation()
   useMinute()
-  const todo = useTodos((s) => item.kind === 'twin_question' ? s.nodes[item.nodeId]?.items[item.question.todo_id] : undefined)
+  const todoId = item.kind === 'twin_question' ? item.question.todo_id : item.kind === 'flow_gate' || item.kind === 'flow_pause' ? item.run.todo_id : undefined
+  const todo = useTodos((s) => todoId ? s.nodes[item.nodeId]?.items[todoId] : undefined)
   const node = useNodes((s) => s.byId[item.nodeId])
   const order = useNodes((s) => s.order)
   const listed = useSessions((s) => ('sessionId' in item ? s.list[item.sessionId] : undefined))
@@ -62,6 +64,9 @@ export function useItemInfo(item: InboxItem): ItemInfo {
   const time = formatRelative(item.sinceMs, i18n.language)
   const base = { nodeName, nodeParam: shortNodeId(item.nodeId, order), online: node?.conn === 'ready' }
   switch (item.kind) {
+    case 'flow_gate':
+    case 'flow_pause':
+      return { ...base, title: cleanOneLine(todo?.title) || flowName(t, item.run.flow_id, item.run.flow_name), project: cleanOneLine(item.run.project), since: t('flows.startedSince', { time }) }
     case 'twin_question': return { ...base, title: cleanOneLine(todo?.title) || t('twin.questionTitle'), project: todo?.project ?? undefined, since: t('inbox.waitingSince', { time }) }
     case 'permission':
     case 'plan':

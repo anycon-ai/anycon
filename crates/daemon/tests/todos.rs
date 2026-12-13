@@ -75,6 +75,7 @@ fn row(id: &str, updated_ms: u64, state: TodoState) -> Todo {
         activity: None,
         repeat: None,
         remote: vec![],
+        runs: vec![],
     }
 }
 

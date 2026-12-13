@@ -148,6 +148,10 @@ impl ClaudeHandle {
             env,
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
         };
+        // 确认属于一个进程：新进程拉起之前先撤销上一个进程留下的，等它自己的 init 再确认。
+        if let Some(review) = req.workspace.as_ref().and_then(|w| w.review.as_ref()) {
+            review.revoke();
+        }
         let (child, lines) = JsonlChild::spawn(&spec).map_err(|e| map_spawn_error(&program, e))?;
         let child = Arc::new(child);
 
@@ -170,6 +174,9 @@ impl ClaudeHandle {
         translator.set_rewind_context(empty, rewinding, opts.file_checkpoints);
         if let Some(workspace) = &req.workspace {
             translator.set_workspace(workspace.parents.clone());
+            if let Some(review) = &workspace.review {
+                translator.set_review(review.clone());
+            }
         }
         let (busy, _) = watch::channel(false);
         let shared = Arc::new(Shared {

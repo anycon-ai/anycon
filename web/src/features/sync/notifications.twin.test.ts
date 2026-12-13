@@ -16,6 +16,8 @@ import { notifyTodoId, pushText, twinInboxUrl } from './pushText'
 import { textForNotify } from './systemNotify'
 import { notificationFor } from '@/sw/push'
 import { parsePushPayload } from '@/sw/payload'
+import { decodeNotifyBody } from '@/transport/notifyBody'
+import { encode } from '@msgpack/msgpack'
 const A = 'a'.repeat(32)
 beforeEach(() => {
   const rpc = new FakeRpc()
@@ -62,6 +64,19 @@ it('push and page system notifications share en/zh text, escaping and a todo lan
   expect(todoTitle).toHaveBeenCalledWith(A, 't1')
   expect(sessionTitle).not.toHaveBeenCalled()
   expect(twinInboxUrl('a&b', 'x/y?z')).toBe('/inbox?node=a%26b&todo=x%2Fy%3Fz')
+})
+it('flow_waiting goes through the push payload and the page notify body to the same text, todo url and tag', () => {
+  const en = i18n.getFixedT('en')
+  const payload = parsePushPayload({ category: 'flow_waiting', node: A, session: 'todo_t1' })
+  expect(payload?.category).toBe('flow_waiting')
+  const fromPush = notificationFor(en, payload, { nodeName: 'alpha', nodeIds: [A] })
+  expect(fromPush.title).toBe('A flow is waiting for you')
+  expect(fromPush.url).toBe('/todos/aaaaaaaa/t1')
+  expect(fromPush.tag).toBe(`todo:${A}:t1`)
+  const body = decodeNotifyBody(encode({ category: 'flow_waiting', session_id: 'todo_t1', detail: null }))
+  expect(body).not.toBeNull()
+  const env = { t: en, nodeName: () => 'alpha', sessionTitle: () => undefined, nodeIds: () => [A] }
+  expect(textForNotify(env, A, body!)).toEqual(fromPush)
 })
 it('unsupported nodes have no toast or live Twin entry', () => {
   useNodes.getState().patch(A, { info: { capabilities: { twin: false } } as unknown as NodeInfo })

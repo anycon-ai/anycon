@@ -309,6 +309,10 @@ pub enum SecurityEventKind {
     MirrorTargetLinked,
     /// 项目节点 B 忘掉了到源节点的连接。
     MirrorTargetUnlinked,
+    /// 项目节点 B 开始信任一条镜像连接上源节点的审查器。
+    MirrorTargetTrustOn,
+    /// 项目节点 B 不再信任一条镜像连接上源节点的审查器。
+    MirrorTargetTrustOff,
     /// 本地直连完成试用并转为常开（docs/spec/daemon.md § 28.4）。
     DirectEnabled,
     /// 常开的本地直连被关闭（docs/spec/daemon.md § 28.4）。

@@ -1,0 +1,35 @@
+import { Link } from '@tanstack/react-router'
+import { useTranslation } from 'react-i18next'
+import { useNodeParam } from '@/lib/nav'
+import { Select } from '@/ui/Field'
+import { Button } from '@/ui/Button'
+import { BUILTIN_FLOW, flowName } from './labels'
+import { syncLibrary, useLibrary } from './library/store'
+
+export function InvalidFlow({ node, id, name }: { node: string; id: string; name: string }) {
+  const { t } = useTranslation()
+  const param = useNodeParam(node)
+  return <p role="alert" className="text-warning">
+    <Link to="/flows/$node/$flow" params={{ node: param, flow: id }} className="underline">{flowName(t, id, name)}</Link> · {t('flows.invalidFlow')}
+  </p>
+}
+
+export function FlowPicker({ node, routing, flowId, busy, change }: {
+  node: string; routing: boolean; flowId: string; busy: boolean; change: (id: string) => void
+}) {
+  const { t } = useTranslation()
+  const { items, failed, online } = useLibrary(node, routing)
+  return <>
+    <label className="block space-y-1 font-medium">
+      {t('flows.choose')}
+      <Select value={flowId} disabled={busy} onChange={event => change(event.target.value)}>
+        <option value="">{t('flows.single')}</option>
+        {routing ? items?.map(item => <option key={item.id} value={item.id} disabled={!!item.errors?.length}>
+          {flowName(t, item.id, item.name)}{item.errors?.length ? ' · ' + t('flows.needsEdit') : ''}
+        </option>) : <option value={BUILTIN_FLOW}>{t('flows.builtin.name')}</option>}
+      </Select>
+    </label>
+    {routing && failed && <p role="alert">{t('flows.loadFailed')} <Button disabled={!online} onClick={() => void syncLibrary(node)}>{t('todos.retry')}</Button></p>}
+    {routing && items?.filter(item => item.errors?.length).map(item => <InvalidFlow key={item.id} node={node} id={item.id} name={item.name} />)}
+  </>
+}

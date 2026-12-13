@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use anycon_agent_api::{AdapterError, ResumeHandle, WorkspaceBinding, WorkspaceContext, WorkspaceTool};
+use anycon_agent_api::{
+    AdapterError, ResumeHandle, WorkspaceBinding, WorkspaceContext, WorkspaceReview, WorkspaceTool,
+};
 use anycon_protocol::{
     AgentStatus, Empty, ErrorCode, MirrorAckParams, MirrorAttachParams, MirrorAttachResult, MirrorCancelParams,
     MirrorRespondParams, MirrorResultParams, MirrorRunParams, MirrorSendParams, MirrorSetSettingsParams,
@@ -485,8 +487,18 @@ fn validate_payload(p: &MirrorSpawnParams) -> Result<(), RpcError> {
     if p.tools.len() > 64 {
         return Err(invalid_field("tools"));
     }
+    // 工具名会被拼进 agent 的放行规则：逗号或通配符会让一条规则盖住别的工具；
+    // 同名的两项一份要审、一份不要审时，对接层和 daemon 各认一份。所以只收
+    // 字母、数字、`_`、`-`，首字符是字母，不含连续两个下划线（`__` 在 agent 的规则语法里分隔
+    // server 和工具），且不重复。规则与 `anycon-adapters` 的 `check_tool_names` 完全一致，改一处要改另一处。
+    let mut seen = std::collections::HashSet::new();
     for tool in &p.tools {
-        if tool.name.len() > 64 {
+        let name_ok = !tool.name.is_empty()
+            && tool.name.len() <= 64
+            && tool.name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && !tool.name.contains("__")
+            && tool.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !name_ok || !seen.insert(tool.name.as_str()) {
             return Err(invalid_field("tools.name"));
         }
         if tool.description.len() > 8 * KIB {
@@ -557,6 +569,9 @@ pub(crate) async fn spawn(
         .filter(|info| info.enabled && info.status == AgentStatus::Ready && info.capabilities.mirrorable)
         .ok_or_else(|| invalid("agent_not_ready"))?;
     let adapter = c.agents.adapter(&p.agent).ok_or_else(|| invalid("agent_not_ready"))?;
+    if p.settings.review && !info.capabilities.mirror_reviewer {
+        return Err(invalid("no_reviewer"));
+    }
 
     let acp_mirror = anycon_adapters::acp::registry_entry(&p.agent).and_then(|entry| entry.mirror).is_some();
     let uses_mcp =
@@ -576,6 +591,7 @@ pub(crate) async fn spawn(
         return Err(invalid("budget"));
     }
     validate_payload(&p)?;
+    let reviewed = p.settings.review;
     let requested = SessionSettings { model: p.settings.model, thinking: p.settings.thinking, ..Default::default() };
     let codex_settings = if p.agent == anycon_adapters::codex::ID {
         let settings = c.agents.apply_defaults(&p.agent, &info, requested.clone());
@@ -632,7 +648,8 @@ pub(crate) async fn spawn(
     if uses_mcp {
         req.env = c.env.for_mirrored_agent(&cfg, &p.agent, &req.config.env, id);
     }
-    let calls = Calls::new(id.clone(), client.clone(), limits.outbox_bytes);
+    let review = reviewed.then(WorkspaceReview::default);
+    let calls = Calls::reviewed(id.clone(), client.clone(), limits.outbox_bytes, review.clone(), &p.tools);
     let wire = Events::new(p.tools.iter().map(|tool| tool.name.clone()).collect());
     let workspace = Arc::new(Workspace::new(p.tools.clone(), &calls));
     let socket = c.paths.sock();
@@ -642,6 +659,7 @@ pub(crate) async fn spawn(
     req.workspace = Some(WorkspaceBinding {
         server,
         parents: calls.parents.clone(),
+        review,
         tools: p
             .tools
             .into_iter()
@@ -650,6 +668,7 @@ pub(crate) async fn spawn(
                 description: t.description,
                 input_schema: t.input_schema,
                 read_only: t.read_only,
+                review: t.review,
             })
             .collect(),
         context: WorkspaceContext {
@@ -702,7 +721,8 @@ pub(crate) async fn spawn(
             "mirror.spawn",
             Some(id),
             json!({
-                "requester": requester, "agent": p.agent, "model": model, "resumed": resumed
+                "requester": requester, "agent": p.agent, "model": model, "resumed": resumed,
+                "review": reviewed
             }),
         )
         .await;

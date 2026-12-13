@@ -56,6 +56,7 @@ const DENIED: &[&str] = &[
     methods::MIRROR_TOOL_CALL,
     methods::MIRROR_TOOL_CANCEL,
     methods::MIRROR_LINK,
+    methods::MIRROR_LINK_SET,
     methods::MIRROR_LINKS,
     methods::MIRROR_UNLINK,
     methods::NODE_UPDATE,
@@ -143,6 +144,22 @@ const DENIED: &[&str] = &[
     methods::RULE_PREVIEW,
     methods::RULE_EXTRACT,
     methods::RULE_EXTRACT_RUNS,
+    methods::FLOW_LIST,
+    methods::FLOW_GET,
+    methods::FLOW_VALIDATE,
+    methods::FLOW_PUT,
+    methods::FLOW_DELETE,
+    methods::FLOW_START,
+    methods::FLOW_RUNS,
+    methods::FLOW_RUN_GET,
+    methods::FLOW_RUN_PAUSE,
+    methods::FLOW_RUN_RESUME,
+    methods::FLOW_GATE_ANSWER,
+    methods::FLOW_DRAFT,
+    methods::FLOW_CHECKS,
+    methods::FLOW_RUN_CANCEL,
+    methods::FLOW_CONFIG_GET,
+    methods::FLOW_CONFIG_SET,
     methods::TWIN_GET,
     methods::TWIN_SET,
     methods::TWIN_WAKE,
@@ -189,6 +206,10 @@ const NEVER_PUSHED: &[&str] = &[
     methods::JOB_DONE,
     methods::RULE_CHANGED,
     methods::RULE_EXTRACT_DONE,
+    methods::FLOW_CHANGED,
+    methods::FLOW_RUN_CHANGED,
+    methods::FLOW_CONFIG_CHANGED,
+    methods::FLOW_RUN_EXEC,
     methods::TODO_STATE_CHANGED,
     methods::TWIN_CHANGED,
     methods::TWIN_QUESTION,
@@ -287,7 +308,16 @@ async fn every_method_outside_the_whitelist_is_forbidden_to_a_twin_device_before
     let mut f = fixture().await;
     // 名单之外一律 `forbidden`。源运行方法先检查镜像设备身份，其余方法由 Twin 白名单拒绝。
     let mut names: Vec<&str> = DENIED.to_vec();
-    names.extend(["local.status", "local.rename_device", "local.export", "local.set_client", "no.such_method", ""]);
+    names.extend([
+        "local.status",
+        "local.rename_device",
+        "local.export",
+        "local.set_client",
+        "local.flow_check_set",
+        "local.flow_check_delete",
+        "no.such_method",
+        "",
+    ]);
     for m in names {
         for params in [
             json!({}),

@@ -172,6 +172,9 @@ impl std::fmt::Debug for PushService {
 /// TLS：rustls + `ring` + 内置的 webpki 根证书，不依赖系统证书（distroless 镜像里没有），也不碰 OpenSSL。
 pub(crate) fn tls_config() -> Result<rustls::ClientConfig, PushSetupError> {
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    // rustls 0.23.48 因 ring 不支持后量子算法而弃用此构造函数。
+    // 项目的 TLS 栈统一使用 ring，因此这里继续使用 ring，更换提供方需另行决定。
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     Ok(rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

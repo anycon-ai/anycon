@@ -82,6 +82,8 @@ pub enum NotifyCategory {
     FollowUp,
     /// Twin 提出了需要人回答的问题。
     TwinQuestion,
+    /// 流程运行进入等待，或暂停后需要人处理。和 `TwinQuestion` 一样是清单项级通知，`session_id` 为 `todo_<id>`，没有 `detail`。
+    FlowWaiting,
     /// 有设备请求批准接入（ADR-36）。没有 `session_id`。
     EnrollRequested,
     /// 接入相关的安全事件：新设备经接入加入、口令连续失败 / 锁定、口令或 `[enroll]` 被改。没有 `session_id`。

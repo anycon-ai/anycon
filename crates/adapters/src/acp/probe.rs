@@ -80,6 +80,7 @@ fn capabilities(caps: &AgentCaps, profile: Profile) -> AgentCapabilities {
         // 通用 ACP 没有系统提示的入口；Antigravity 只在握手明确声明时支持
         system_prompt: profile.supports_append(caps),
         mirrorable: false,
+        mirror_reviewer: false,
         oneshot: false,
     }
 }

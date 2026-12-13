@@ -24,6 +24,7 @@ const DENIED: &[&str] = &[
     methods::MIRROR_TOOL_CALL,
     methods::MIRROR_TOOL_CANCEL,
     methods::MIRROR_LINK,
+    methods::MIRROR_LINK_SET,
     methods::MIRROR_LINKS,
     methods::MIRROR_UNLINK,
     methods::NODE_UPDATE,
@@ -142,6 +143,22 @@ const DENIED: &[&str] = &[
     methods::SESSION_UNWATCH,
     methods::SESSION_CANCEL,
     methods::SESSION_DIFF,
+    methods::FLOW_LIST,
+    methods::FLOW_GET,
+    methods::FLOW_VALIDATE,
+    methods::FLOW_PUT,
+    methods::FLOW_DELETE,
+    methods::FLOW_START,
+    methods::FLOW_RUNS,
+    methods::FLOW_RUN_GET,
+    methods::FLOW_RUN_CANCEL,
+    methods::FLOW_RUN_PAUSE,
+    methods::FLOW_RUN_RESUME,
+    methods::FLOW_GATE_ANSWER,
+    methods::FLOW_DRAFT,
+    methods::FLOW_CHECKS,
+    methods::FLOW_CONFIG_GET,
+    methods::FLOW_CONFIG_SET,
 ];
 
 const NEVER_PUSHED: &[&str] = &[
@@ -166,6 +183,10 @@ const NEVER_PUSHED: &[&str] = &[
     methods::TODO_EVENT,
     methods::SESSION_CHANGED,
     methods::SESSION_EVENT,
+    methods::FLOW_CHANGED,
+    methods::FLOW_RUN_CHANGED,
+    methods::FLOW_RUN_EXEC,
+    methods::FLOW_CONFIG_CHANGED,
 ];
 
 fn check_classification(direction: Direction, allowed: &[&str], denied: &[&str]) {
@@ -194,7 +215,12 @@ fn mirror_requests_and_notifications_are_all_classified() {
 async fn denied_methods_and_notices_are_filtered() {
     let td = TestDaemon::start_mirror_serve(&[]).await;
     let mut b = td.mirror_device_client("mirror-b", "B").await;
-    for method in DENIED.iter().copied().chain(["local.set_client", "no.such_method"]) {
+    for method in DENIED.iter().copied().chain([
+        "local.set_client",
+        "local.flow_check_set",
+        "local.flow_check_delete",
+        "no.such_method",
+    ]) {
         let err = b.call::<Value>(&td, method, json!({})).await.expect_err(method);
         assert_eq!(err.stable_code(), Some(ErrorCode::Forbidden), "{method}: {err:?}");
         assert_eq!(err.data.unwrap().reason.as_deref(), Some("mirror_device"), "{method}");

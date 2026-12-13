@@ -129,6 +129,16 @@ describe('node.security_event', () => {
     expect(toasts()).toHaveLength(0)
   })
 
+  it('trust changes go to the Mirror settings, and a change this device made does not toast', () => {
+    handleNotification(NODE, 'node.security_event', event({ kind: 'mirror_target_trust_on', device_name: 'Builder', by_device: 'phone' }))
+    expect(toasts()[0]?.text).toContain('iPhone turned on trust in the reviewer on Builder for mac-mini.')
+    toasts()[0]?.action?.run()
+    expect(navigated).toEqual(['/n/nnnnnnnn/settings?tab=mirror'])
+    useUi.setState({ toasts: [] })
+    handleNotification(NODE, 'node.security_event', event({ kind: 'mirror_target_trust_off', device_name: 'Builder', by_device: SELF }))
+    expect(toasts()).toHaveLength(0)
+  })
+
   it('ignores malformed payloads', () => {
     handleNotification(NODE, 'node.security_event', { kind: 'nope', ts_ms: 1 })
     handleNotification(NODE, 'node.security_event', null)
@@ -173,6 +183,22 @@ describe('securityText', () => {
     const event = ev({ kind, device_name })
     expect(securityText(t, event, ctx)).toBe(en)
     expect(securityText(i18n.getFixedT('zh'), event, ctx)).toBe(zh)
+  })
+
+  it.each([
+    ['mirror_target_trust_on', 'iPhone turned on trust in the reviewer on Builder for mac-mini. In Auto mode, agents from Builder can run commands their reviewer allows without your approval.', 'iPhone 在 mac-mini 上打开了对 Builder 的审查器的信任。「自动」模式下，Builder 上的 agent 可以不经你批准执行它的审查器放行的命令。'],
+    ['mirror_target_trust_off', 'iPhone turned off trust in the reviewer on Builder for mac-mini.', 'iPhone 在 mac-mini 上关掉了对 Builder 的审查器的信任。'],
+  ] as const)('names who, the node and the other node for %s', (kind, en, zh) => {
+    const event = ev({ kind, device_name: 'Builder', by_device: 'phone' })
+    expect(securityText(t, event, ctx)).toBe(en)
+    expect(securityText(i18n.getFixedT('zh'), event, ctx)).toBe(zh)
+  })
+
+  it('falls back to someone / a short id / the node CLI when by_device is not a known device', () => {
+    const base = { kind: 'mirror_target_trust_off', device_name: 'Builder' } as const
+    expect(securityText(t, ev(base), ctx)).toBe('someone turned off trust in the reviewer on Builder for mac-mini.')
+    expect(securityText(t, ev({ ...base, by_device: 'abcdef0123456789' }), ctx)).toBe('abcdef01 turned off trust in the reviewer on Builder for mac-mini.')
+    expect(securityText(t, ev({ ...base, by_device: 'local' }), ctx)).toContain('the node’s own machine')
   })
 
   it('the Chinese texts exist for every kind too', () => {

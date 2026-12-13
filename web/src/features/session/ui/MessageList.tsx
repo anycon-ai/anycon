@@ -56,6 +56,8 @@ export interface MessageListProps {
   onDeletePending: (messageId: string) => void
   modelLabel: (id: string) => string
   modeLabel: (id: string) => string
+  /** 镜像会话还停在「自动」模式，而 agent 现在的模式里没有它：`invalid_settings` 错误按这个原因说明。 */
+  autoUnavailable?: boolean
   /** 权限模式 id 是不是危险模式（mode_change 请求据此醒目警示）。 */
   isDangerousMode?: (id: string) => boolean
   onRetryTurn?: () => void
@@ -154,6 +156,8 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
   const rows: Row[] = []
   // 错误行的重试发送最后一条用户消息。它已在气泡里有重发入口时，只保留气泡上的入口。
   const lastUser = p.blocks.findLast((b) => b.type === 'user')
+  // 「自动」模式不可用的说明只给最新的一条错误：更早的 invalid_settings 另有原因
+  const latestErrorKey = p.autoUnavailable ? p.blocks.findLast((b) => b.type === 'error')?.key : undefined
   const retryKey = p.onRetryTurn && !(p.onResendMessage && lastUser?.deliveryUncertain) ? retryableErrorKey(p.blocks) : null
   const latestSync = p.git ? latestSyncBlock(p.blocks) : null
   // 子 agent 内部的调用收进它的块里，不单独成行（几个子 agent 并行时不再交错成一串）
@@ -274,7 +278,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
         break
       }
       case 'error':
-        rows.push({ key: b.key, node: <ErrorView block={b} onRetry={b.key === retryKey ? p.onRetryTurn : undefined} /> })
+        rows.push({ key: b.key, node: <ErrorView block={b} autoUnavailable={b.key === latestErrorKey} onRetry={b.key === retryKey ? p.onRetryTurn : undefined} /> })
         break
       case 'system': {
         const git = p.git

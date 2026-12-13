@@ -1,7 +1,7 @@
 //! daemon 自己跑的 `git` / `gh`（ADR-34，docs/spec/daemon.md § 10.1）。
 //!
 //! 所有调用：
-//! - 带 [`GIT_SAFE_CONFIG`]（不执行仓库配置的 `core.fsmonitor`，也不跑它的 hook）；
+//! - git 带 [`GIT_SAFE_CONFIG`]（关闭 fsmonitor 和目录里的 hook）；写操作先列出并禁用配置里定义的 hook；
 //! - 环境 = daemon 环境（`env_clear` + 拷贝），再去掉会把 git 指向别处的变量（`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`…）
 //!   和 `GIT_EXTERNAL_DIFF`，加上 `GIT_TERMINAL_PROMPT=0`、`GIT_EDITOR=:`、`GIT_PAGER=cat`、`GIT_OPTIONAL_LOCKS=0`、`LC_ALL=C`
 //!   （错误信息是英文，客户端和测试按固定文字归类）；
@@ -42,7 +42,20 @@ pub(crate) const GIT_ENV_STRIP: &[&str] = &[
     "GIT_PAGER",
     "GIT_EDITOR",
     "GIT_SEQUENCE_EDITOR",
+    // 只影响 `git config`：它必须和实际执行的命令读同一份配置。
+    "GIT_CONFIG",
+    // 从环境注入的配置（`git -c` 和 `GIT_CONFIG_COUNT` 的载体）：可以打开 hook、filter、外部 diff，绕过上面的安全配置
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
 ];
+
+/// 带编号的环境配置项（`GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`），和 `GIT_CONFIG_COUNT` 一起去掉。
+const GIT_ENV_STRIP_PREFIXES: &[&str] = &["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
+
+/// 这个环境变量能不能原样传给 git（不在 [`GIT_ENV_STRIP`] 里、也不是带编号的环境配置项）。
+pub(crate) fn git_env_kept(key: &str) -> bool {
+    !GIT_ENV_STRIP.contains(&key) && !GIT_ENV_STRIP_PREFIXES.iter().any(|p| key.starts_with(p))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
@@ -50,6 +63,8 @@ pub enum GitError {
     Spawn { program: &'static str, source: std::io::Error },
     #[error("{program} timed out after {secs}s")]
     Timeout { program: &'static str, secs: u64 },
+    #[error("the configured git hooks could not be listed")]
+    ConfiguredHooks,
 }
 
 impl GitError {
@@ -111,18 +126,18 @@ pub fn tail_text(bytes: &[u8], max: usize) -> String {
 
 /// 读到 `cap` 字节为止。返回 (内容, 是否还有更多)。缓冲放在堆上（`read_buf` 读进 `Vec` 的空闲容量）：
 /// 栈上的数组会被放进每个 await 它的 future 里，调试构建里嵌套几层就是几十 KB 的栈。
-async fn read_capped<R: AsyncRead + Unpin>(r: Option<R>, cap: usize) -> (Vec<u8>, bool) {
-    let Some(mut r) = r else { return (Vec::new(), false) };
+async fn read_capped<R: AsyncRead + Unpin>(r: Option<R>, cap: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    let Some(mut r) = r else { return Ok((Vec::new(), false)) };
     let mut out: Vec<u8> = Vec::new();
     loop {
         out.reserve(16 * 1024);
-        match r.read_buf(&mut out).await {
-            Ok(0) | Err(_) => return (out, false),
-            Ok(_) if out.len() > cap => {
+        match r.read_buf(&mut out).await? {
+            0 => return Ok((out, false)),
+            _ if out.len() > cap => {
                 out.truncate(cap);
-                return (out, true);
+                return Ok((out, true));
             }
-            Ok(_) => {}
+            _ => {}
         }
     }
 }
@@ -161,48 +176,122 @@ pub fn command_program(program: &str, env: &HashMap<String, String>) -> std::pat
 
 /// 拉起 `spec.program`，在独立进程组里跑（Windows：Job Object，见 `anycon_adapters::common::proctree`），带超时和输出上限。
 async fn run_process(spec: ProcSpec<'_>, env: &HashMap<String, String>) -> Result<GitOut, GitError> {
-    let ProcSpec { program, args, cwd, extra_env, timeout, stdout_cap, safe_config } = spec;
-    let mut cmd = Command::new(command_program(program, env));
-    if safe_config {
+    let mut cmd = process_command(&spec, env);
+    if spec.safe_config && git_needs_hook_guard(spec.args) {
+        disable_configured_hooks(&mut cmd, env, spec.cwd, spec.timeout).await?;
+    }
+    run_command(cmd, spec.program, spec.timeout, spec.stdout_cap).await
+}
+
+fn process_command(spec: &ProcSpec<'_>, env: &HashMap<String, String>) -> Command {
+    let mut cmd = Command::new(command_program(spec.program, env));
+    if spec.safe_config {
         cmd.args(GIT_SAFE_CONFIG);
     }
-    cmd.args(args)
+    cmd.args(spec.args)
         .env_clear()
-        .envs(env.iter().filter(|(k, _)| !GIT_ENV_STRIP.contains(&k.as_str())))
+        .envs(env.iter().filter(|(k, _)| git_env_kept(k)))
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", ":")
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C")
-        .envs(extra_env.iter().map(|(k, v)| (k, v)))
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .envs(spec.extra_env.iter().map(|(k, v)| (k, v)))
+        .current_dir(spec.cwd);
+    cmd
+}
+
+async fn run_command(
+    mut cmd: Command,
+    program: &'static str,
+    timeout: Duration,
+    stdout_cap: usize,
+) -> Result<GitOut, GitError> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     proctree::isolate(&mut cmd);
     let mut child = cmd.spawn().map_err(|source| GitError::Spawn { program, source })?;
     let tree = proctree::Tree::attach(&child);
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let work = async {
         let ((out, truncated), (err, _)) =
-            tokio::join!(read_capped(stdout, stdout_cap), read_capped(stderr, STDERR_CAP));
+            tokio::try_join!(read_capped(stdout, stdout_cap), read_capped(stderr, STDERR_CAP))?;
         if truncated {
             tree.kill();
         }
-        let status = child.wait().await;
-        (out, err, truncated, status)
+        let status = child.wait().await?;
+        Ok::<_, std::io::Error>(GitOut { code: status.code(), stdout: out, stderr: err, truncated })
     };
     match tokio::time::timeout(timeout, work).await {
-        Ok((stdout, stderr, truncated, status)) => {
-            let status = status.map_err(|source| GitError::Spawn { program, source })?;
-            Ok(GitOut { code: status.code(), stdout, stderr, truncated })
-        }
+        Ok(out) => out.map_err(|source| GitError::Spawn { program, source }),
         Err(_) => {
             tree.kill();
             Err(GitError::Timeout { program, secs: timeout.as_secs() })
         }
     }
+}
+
+/// 只跳过已知的只读调用。其它参数（包括未知子命令）先禁用配置里的 hook（docs/spec/daemon.md § 10.1）。
+pub(crate) fn git_needs_hook_guard<S: AsRef<str>>(args: &[S]) -> bool {
+    let arg = |i: usize| args.get(i).map(AsRef::as_ref);
+    !match arg(0) {
+        Some(
+            "--version" | "check-ref-format" | "diff" | "for-each-ref" | "log" | "ls-files" | "merge-base" | "rev-list"
+            | "rev-parse" | "show" | "status",
+        ) => true,
+        Some("config") => arg(1) == Some("--get"),
+        Some("symbolic-ref") => {
+            matches!((arg(1), arg(2), arg(3), arg(4)), (Some("--short"), Some("-q"), Some("HEAD"), None))
+        }
+        Some("remote") => arg(1).is_none(),
+        Some("worktree") => arg(1) == Some("list"),
+        _ => false,
+    }
+}
+
+/// 关闭当前 Git 配置中定义的 hook。git 用环境变量传键名，子节名里的 `=` 和换行原样保留（docs/spec/daemon.md § 10.1）。
+/// 只有完整读到配置才允许调用方启动命令。
+pub(crate) async fn disable_configured_hooks(
+    cmd: &mut Command,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<(), GitError> {
+    let args =
+        ["config", "--includes", "--null", "--name-only", "--get-regexp", r"^hook\..*\.command$"].map(String::from);
+    let spec = ProcSpec {
+        program: "git",
+        args: &args,
+        cwd,
+        extra_env: &[],
+        timeout,
+        stdout_cap: DEFAULT_STDOUT_CAP,
+        safe_config: true,
+    };
+    let out = run_command(process_command(&spec, env), spec.program, spec.timeout, spec.stdout_cap).await?;
+    let mut names = Vec::new();
+    match out.code {
+        Some(1) if !out.truncated && out.stdout.is_empty() && out.stderr.is_empty() => {}
+        Some(0) if !out.truncated && out.stderr.is_empty() => {
+            let keys = std::str::from_utf8(&out.stdout).map_err(|_| GitError::ConfiguredHooks)?;
+            let keys = keys.strip_suffix('\0').ok_or(GitError::ConfiguredHooks)?;
+            for key in keys.split('\0') {
+                let name = key
+                    .strip_prefix("hook.")
+                    .and_then(|name| name.strip_suffix(".command"))
+                    .ok_or(GitError::ConfiguredHooks)?;
+                names.push(name);
+            }
+            names.sort_unstable();
+            names.dedup();
+        }
+        _ => return Err(GitError::ConfiguredHooks),
+    }
+    cmd.env("GIT_CONFIG_PARAMETERS", "").env("GIT_CONFIG_COUNT", names.len().to_string());
+    for (i, name) in names.into_iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), format!("hook.{name}.enabled"))
+            .env(format!("GIT_CONFIG_VALUE_{i}"), "false");
+    }
+    Ok(())
 }
 
 /// daemon 的 git 运行器：持有 daemon 环境。便宜，可以随便 `clone`。
@@ -643,6 +732,32 @@ pub fn synth_new_file_patch(path: &str, content: &[u8], exec: bool, max_bytes: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_injected_through_the_environment_is_not_passed_to_git() {
+        for k in ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_12", "GIT_DIR"] {
+            assert!(!git_env_kept(k), "{k} must be stripped");
+        }
+        // 指定配置文件的变量不动（测试和用户靠它们隔离全局配置）
+        for k in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM", "PATH", "HOME"] {
+            assert!(git_env_kept(k), "{k} must be kept");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_inherited_git_config_parameter_does_not_reach_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env: HashMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_CONFIG_PARAMETERS".into(), "'anycon.injected'='yes'".into());
+        env.insert("GIT_CONFIG_COUNT".into(), "1".into());
+        env.insert("GIT_CONFIG_KEY_0".into(), "anycon.counted".into());
+        env.insert("GIT_CONFIG_VALUE_0".into(), "yes".into());
+        let git = Git::new(Arc::new(env));
+        for key in ["anycon.injected", "anycon.counted"] {
+            let out = git.at(dir.path()).args(["config", "--get", key]).run().await.unwrap();
+            assert!(!out.success(), "{key} leaked into git");
+        }
+    }
 
     #[test]
     fn status_v2_counts_files_and_reads_the_branch_header() {

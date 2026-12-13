@@ -27,26 +27,30 @@ const MAX_NOTIFY_FRAME: usize = 64 * 1024;
 const MAX_SESSION_ID: usize = 128;
 
 /// 全部类别，顺序同 [`NotifyCategory`] 的声明。
-pub const ALL_CATEGORIES: [NotifyCategory; 8] = [
+pub const ALL_CATEGORIES: [NotifyCategory; 9] = [
     NotifyCategory::PermissionRequested,
     NotifyCategory::TurnFinished,
     NotifyCategory::Error,
     NotifyCategory::SessionIdle,
     NotifyCategory::FollowUp,
     NotifyCategory::TwinQuestion,
+    NotifyCategory::FlowWaiting,
     NotifyCategory::EnrollRequested,
     NotifyCategory::Security,
 ];
 
 /// 偏好的默认值（docs/spec/hub.md § 6.3）：`permission_requested` / `error` / `enroll_requested` / `security`
-/// 推送和邮件都开，`turn_finished`、`follow_up` 和 `twin_question` 只开推送，`session_idle` 全关。
+/// 推送和邮件都开，`turn_finished`、`follow_up`、`twin_question` 和 `flow_waiting` 只开推送，`session_idle` 全关。
 pub fn default_pref(c: NotifyCategory) -> NotificationPref {
     let (push, email) = match c {
         NotifyCategory::PermissionRequested
         | NotifyCategory::Error
         | NotifyCategory::EnrollRequested
         | NotifyCategory::Security => (true, true),
-        NotifyCategory::TurnFinished | NotifyCategory::FollowUp | NotifyCategory::TwinQuestion => (true, false),
+        NotifyCategory::TurnFinished
+        | NotifyCategory::FollowUp
+        | NotifyCategory::TwinQuestion
+        | NotifyCategory::FlowWaiting => (true, false),
         NotifyCategory::SessionIdle => (false, false),
     };
     NotificationPref { category: c, push, email }
@@ -253,6 +257,7 @@ mod tests {
         }
         assert_eq!(default_pref(TurnFinished), NotificationPref { category: TurnFinished, push: true, email: false });
         assert_eq!(default_pref(TwinQuestion), NotificationPref { category: TwinQuestion, push: true, email: false });
+        assert_eq!(default_pref(FlowWaiting), NotificationPref { category: FlowWaiting, push: true, email: false });
         assert_eq!(default_pref(FollowUp), NotificationPref { category: FollowUp, push: true, email: false });
         assert_eq!(default_pref(SessionIdle), NotificationPref { category: SessionIdle, push: false, email: false });
     }
@@ -266,10 +271,10 @@ mod tests {
         ];
         let eff = effective_prefs(&stored);
         assert_eq!(eff.iter().map(|p| p.category).collect::<Vec<_>>(), ALL_CATEGORIES.to_vec());
-        assert_eq!(eff[7], stored[0]);
+        assert_eq!(eff[8], stored[0]);
         assert_eq!(eff[3], stored[1]);
         assert_eq!(eff[0], default_pref(PermissionRequested));
-        assert_eq!(effective_prefs(&[]).len(), 8);
+        assert_eq!(effective_prefs(&[]).len(), 9);
     }
 
     #[test]
@@ -277,7 +282,7 @@ mod tests {
         use NotifyCategory::*;
         assert_eq!(push_options(PermissionRequested), PushOptions { ttl: 3600, urgency: Urgency::High });
         assert_eq!(push_options(EnrollRequested), PushOptions { ttl: 300, urgency: Urgency::High });
-        for c in [TurnFinished, Error, SessionIdle, FollowUp, TwinQuestion, Security] {
+        for c in [TurnFinished, Error, SessionIdle, FollowUp, TwinQuestion, FlowWaiting, Security] {
             assert_eq!(push_options(c), PushOptions { ttl: 3600, urgency: Urgency::Normal }, "{c:?}");
         }
     }

@@ -1,9 +1,10 @@
-//! 会话事件的终端渲染和权限交互（docs/spec/cli.md § 4：`attach` 的渲染）。
+//! 会话事件、权限交互和流程的终端渲染（docs/spec/cli.md § 3.11、§ 4）。
 //!
 //! 文本直接输出；工具调用一行灰字 `▸ bash: cargo test`；思考过程默认不显示（`--show-thinking`）；
 //! 权限请求高亮并等待按键，按键由 `options[]` 生成；turn 结束打印一行用量。
 
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::io::Write;
 
 use anycon_protocol::{
@@ -12,7 +13,564 @@ use anycon_protocol::{
     ToolCategory, TurnDoneReason, Usage,
 };
 
-use crate::output::{clip, clip_to, safe_text, visible, Out, CLIP_CHARS, CLIP_LINES};
+use anycon_protocol::{
+    AgentHost, AgentInfo, Flow, FlowBounds, FlowChanges, FlowCheck, FlowCond, FlowConfigGetResult, FlowExec,
+    FlowExecStatus, FlowGateForm, FlowHold, FlowIssue, FlowListResult, FlowNode, FlowOp, FlowOption, FlowOutput,
+    FlowPause, FlowPauseReason, FlowRun, FlowRunGetResult, FlowRunRole, FlowRunStatus, FlowRunsResult,
+    FlowValidateResult, FlowValue,
+};
+
+use crate::output::{clip, clip_to, safe_text, sanitize_label, short_id, table, visible, Out, CLIP_CHARS, CLIP_LINES};
+
+fn flow_text(s: &str) -> String {
+    visible(s).replace('\n', "\\n")
+}
+
+pub fn flow_issues(level: &str, issues: &[FlowIssue]) -> String {
+    let mut text = String::new();
+    for issue in issues {
+        let code = issue.code.as_str();
+        let location: Vec<_> = [issue.node.as_deref(), issue.field.as_deref()].into_iter().flatten().collect();
+        let _ = write!(text, "{level}: {code}");
+        if !location.is_empty() {
+            let _ = write!(text, " ({})", flow_text(&location.join(" / ")));
+        }
+        text.push('\n');
+    }
+    text
+}
+
+fn check_time_limit(ms: u64) -> String {
+    for (unit, suffix) in [(3_600_000, "h"), (60_000, "m"), (1_000, "s")] {
+        if ms.is_multiple_of(unit) {
+            return format!("{}{suffix}", ms / unit);
+        }
+    }
+    format!("{ms}ms")
+}
+
+// 单引号只用于标明参数边界，daemon 按 argv 直接执行（daemon.md § 30.18）。
+fn check_arg(arg: &str) -> String {
+    if !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@+=:,./-".contains(&b)) {
+        arg.to_owned()
+    } else if arg.chars().any(|c| c.is_control() || anycon_daemon::client::is_invisible_format(c)) {
+        format!("{arg:?}")
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+pub fn flow_checks(checks: &[FlowCheck]) -> String {
+    if checks.is_empty() {
+        return "no checks\n".into();
+    }
+    let mut rows = vec![vec!["PROJECT".into(), "NAME".into(), "TIME LIMIT".into(), "COMMAND".into()]];
+    for check in checks {
+        let command = check.command.iter().map(|arg| check_arg(arg)).collect::<Vec<_>>().join(" ");
+        let timeout = check_time_limit(check.timeout_ms);
+        rows.push(vec![flow_text(&check.project), flow_text(&check.name), timeout, flow_text(&command)]);
+    }
+    table(&rows)
+}
+
+fn flow_bounds(bounds: FlowBounds) -> String {
+    let mut text = format!("up to {} dispatches, {} in parallel", bounds.max_dispatches, bounds.max_parallel);
+    if bounds.max_judge_calls > 0 {
+        let _ = write!(text, ", up to {} judge calls", bounds.max_judge_calls);
+    }
+    text
+}
+
+pub fn flow_validation(result: &FlowValidateResult) -> String {
+    let mut text = String::new();
+    if let Some(bounds) = result.bounds {
+        let _ = writeln!(text, "Valid: {}", flow_bounds(bounds));
+    }
+    text.push_str(&flow_issues("error", &result.errors));
+    text.push_str(&flow_issues("warning", &result.warnings));
+    text
+}
+
+pub fn flow_list(result: &FlowListResult) -> String {
+    if result.flows.is_empty() {
+        return "no flows\n".into();
+    }
+    let mut rows = vec![vec!["ID".into(), "TYPE".into(), "MAX DISPATCHES".into(), "NAME".into()]];
+    for flow in &result.flows {
+        let kind = if flow.builtin { "built-in" } else { "saved" };
+        let bounds = if flow.errors.is_empty() { flow.bounds.max_dispatches.to_string() } else { "invalid".into() };
+        rows.push(vec![flow.id.clone(), kind.into(), bounds, flow.name.clone()]);
+    }
+    table(&rows)
+}
+
+pub fn flow_definition(flow: &Flow) -> String {
+    let mut text = format!("{} ({})\n", flow_text(&flow.name), flow_text(&flow.id));
+    let kind = if flow.builtin { "Built-in" } else { "Saved" };
+    let _ = writeln!(text, "{kind}, format {}", flow.format);
+    if flow.errors.is_empty() {
+        let _ = writeln!(text, "Bounds: {}", flow_bounds(flow.bounds));
+    }
+    text.push_str(&flow_issues("error", &flow.errors));
+    text.push_str(&flow_issues("warning", &flow.warnings));
+    text.push_str("Roles:\n");
+    let mut rows =
+        vec![vec!["ROLE".into(), "LABEL".into(), "AGENT".into(), "MODEL".into(), "MODE".into(), "PUSH".into()]];
+    for (name, role) in &flow.roles {
+        rows.push(vec![
+            name.clone(),
+            role.label.as_deref().unwrap_or("-").into(),
+            role.agent.as_deref().unwrap_or("-").into(),
+            role.model.as_deref().unwrap_or("-").into(),
+            role.mode.as_deref().unwrap_or("-").into(),
+            match role.no_push {
+                Some(true) => "no",
+                Some(false) => "allowed",
+                None => "-",
+            }
+            .into(),
+        ]);
+    }
+    text.push_str(&table(&rows));
+    text.push_str("Steps:\n");
+    flow_outline(&mut text, &flow.body, 1, None, false);
+    text
+}
+
+fn run_state(status: FlowRunStatus) -> &'static str {
+    match status {
+        FlowRunStatus::Running => "running",
+        FlowRunStatus::Waiting => "waiting",
+        FlowRunStatus::Paused => "paused",
+        FlowRunStatus::Done => "done",
+        FlowRunStatus::Cancelled => "cancelled",
+        FlowRunStatus::Unknown => "unknown",
+    }
+}
+
+fn exec_state(status: FlowExecStatus) -> &'static str {
+    match status {
+        FlowExecStatus::Running => "running",
+        FlowExecStatus::Waiting => "waiting",
+        FlowExecStatus::Ok => "ok",
+        FlowExecStatus::Failed => "failed",
+        FlowExecStatus::Unknown => "unknown",
+    }
+}
+
+fn gate_form(form: FlowGateForm) -> &'static str {
+    match form {
+        FlowGateForm::Confirm => "confirm",
+        FlowGateForm::Review => "review",
+        FlowGateForm::Question => "question",
+        FlowGateForm::Unknown => UNKNOWN_STEP,
+    }
+}
+
+fn flow_utc(ms: u64) -> String {
+    format!("{} UTC", anycon_daemon::util::fmt_utc(ms))
+}
+
+pub fn flow_run(run: &FlowRun) -> String {
+    flow_run_text(run, None)
+}
+
+/// 找到执行暂停步骤的角色：步骤在定义快照里，角色在运行开始时解析好的 `run.roles` 里。
+fn paused_role<'a>(flow: &Flow, run: &'a FlowRun, pause: &FlowPause) -> Option<&'a FlowRunRole> {
+    fn role_of<'f>(body: &'f [FlowNode], step: &str) -> Option<&'f str> {
+        body.iter().find_map(|node| match node {
+            FlowNode::Agent { id, role, .. } if id == step => Some(role.as_str()),
+            FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => role_of(body, step),
+            FlowNode::Choice { branches, otherwise, .. } => {
+                branches.iter().find_map(|branch| role_of(&branch.body, step)).or_else(|| role_of(otherwise, step))
+            }
+            _ => None,
+        })
+    }
+    let role = role_of(&flow.body, pause.node.as_deref()?)?;
+    run.roles.get(role)
+}
+
+/// `agent_unavailable` 暂停的一句话说明；`detail` 不认识时返回 `None`，按通用格式显示。
+fn agent_unavailable_text(pause: &FlowPause, run: &FlowRun, node_name: &str) -> Option<String> {
+    match pause.detail.as_deref()? {
+        "not_ready" | "offline" => Some(format!(
+            "Waiting for the agent on {node_name} to become available. The run normally continues by itself when it \
+             does; you can also resume it: anycon flow resume {}.",
+            flow_text(&run.id)
+        )),
+        "refused" => Some(match pause.resume_at_ms {
+            Some(at) => format!(
+                "{node_name} refused this step (scope, capacity or quota). Next automatic retry at {}.",
+                flow_utc(at)
+            ),
+            None => format!(
+                "{node_name} refused this step (scope, capacity or quota). \
+                 Resume the run when that is sorted out: anycon flow resume {}.",
+                flow_text(&run.id)
+            ),
+        }),
+        _ => None,
+    }
+}
+
+fn is_invalid_settings_pause(pause: &FlowPause) -> bool {
+    pause.reason == FlowPauseReason::Error && pause.detail.as_deref() == Some("invalid_settings")
+}
+
+pub fn flow_status_needs_agents(result: &FlowRunGetResult) -> bool {
+    result.run.pause.as_ref().is_some_and(|pause| {
+        pause.reason == FlowPauseReason::AgentUnavailable
+            || (is_invalid_settings_pause(pause)
+                && paused_role(&result.flow, &result.run, pause)
+                    .is_some_and(|role| role.mode == "auto" && role.agent.contains('@')))
+    })
+}
+
+fn flow_auto_unavailable_text(pause: &FlowPause, flow: &Flow, run: &FlowRun, agents: &[AgentInfo]) -> Option<String> {
+    if !is_invalid_settings_pause(pause) {
+        return None;
+    }
+    let role = paused_role(flow, run, pause)?;
+    let (node_name, node_id) = mirrored_node_without_auto(&role.agent, Some(&role.mode), agents)?;
+    Some(format!(
+        "Auto mode is unavailable for the agent on {node_name} because trust in that node's reviewer is off or that \
+         node no longer provides a reviewer. Turn trust back on here with `anycon mirror trust {node_id}`, then run \
+         `anycon flow resume {}`.",
+        flow_text(&run.id)
+    ))
+}
+
+/// 镜像 agent 仍配置为 `auto`，但目前的模式列表里已没有它。
+pub fn mirrored_node_without_auto(agent: &str, mode: Option<&str>, agents: &[AgentInfo]) -> Option<(String, String)> {
+    if mode != Some("auto") {
+        return None;
+    }
+    let (_, node) = agent.split_once('@')?;
+    let info = agents.iter().find(|info| info.id == agent)?;
+    if info.modes.iter().any(|mode| mode.id == "auto") {
+        return None;
+    }
+    let node_id = info.host.as_ref().map_or(node, |host| host.node_id.as_str());
+    Some((agent_node_name(info.host.as_ref(), node_id), flow_text(node_id)))
+}
+
+/// 暂停所在的节点名：优先用 agent 列表里的 `host.name`，找不到就用 agent id 里 `@` 之后的部分。
+fn pause_node_name(pause: &FlowPause, flow: &Flow, run: &FlowRun, agents: &[AgentInfo]) -> String {
+    let Some(role) = paused_role(flow, run, pause) else {
+        return "the other node".into();
+    };
+    let agent = role.agent.as_str();
+    let host = agents.iter().find(|info| info.id == agent).and_then(|info| info.host.as_ref());
+    let node_id =
+        host.map_or_else(|| agent.split_once('@').map_or(agent, |(_, node)| node), |host| host.node_id.as_str());
+    agent_node_name(host, node_id)
+}
+
+fn agent_node_name(host: Option<&AgentHost>, node_id: &str) -> String {
+    let fallback = sanitize_label(&short_id(node_id), 60, "");
+    sanitize_label(host.map_or("", |host| host.name.as_str()), 60, &fallback)
+}
+
+fn flow_run_text(run: &FlowRun, status: Option<(&Flow, &[AgentInfo])>) -> String {
+    let mut text = format!("{}  {}  {}\n", flow_text(&run.id), run_state(run.status), flow_text(&run.flow_name));
+    let _ = writeln!(text, "To-do: {}  Project: {}", flow_text(&run.todo_id), flow_text(&run.project));
+    let _ = writeln!(text, "Dispatches: {}/{}", run.dispatches, run.limits.max_dispatches);
+    let _ = writeln!(text, "Deadline: {}", run.limits.deadline_ms.map_or_else(|| "none".into(), flow_utc));
+    if let Some(pause) = &run.pause {
+        let sentence = status
+            .filter(|_| pause.reason == FlowPauseReason::AgentUnavailable)
+            .and_then(|(flow, agents)| agent_unavailable_text(pause, run, &pause_node_name(pause, flow, run, agents)));
+        if let Some(sentence) = sentence {
+            let mut chars = sentence.chars();
+            let sentence: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+            let _ = write!(text, "Pause: {sentence}");
+            match (pause.node.as_deref(), pause.seq) {
+                (Some(node), Some(seq)) => {
+                    let _ = write!(text, " (step {}, #{seq})", flow_text(node));
+                }
+                (Some(node), None) => {
+                    let _ = write!(text, " (step {})", flow_text(node));
+                }
+                (None, Some(seq)) => {
+                    let _ = write!(text, " (#{seq})");
+                }
+                (None, None) => {}
+            }
+            text.push('\n');
+        } else {
+            flow_pause_line(&mut text, pause);
+            if let Some(hint) = status.and_then(|(flow, agents)| flow_auto_unavailable_text(pause, flow, run, agents)) {
+                let _ = writeln!(text, "  {hint}");
+            }
+        }
+    }
+    flow_run_tail(&mut text, run);
+    text
+}
+
+fn flow_pause_line(text: &mut String, pause: &FlowPause) {
+    let _ = write!(text, "Pause: {}", pause.reason.as_str());
+    if let Some(node) = &pause.node {
+        let _ = write!(text, " at {}", flow_text(node));
+    }
+    if let Some(seq) = pause.seq {
+        let _ = write!(text, " (#{seq})");
+    }
+    if let Some(at) = pause.resume_at_ms {
+        let _ = write!(text, ", resumes at {}", flow_utc(at));
+    }
+    if let Some(detail) = &pause.detail {
+        let _ = write!(text, " [{}]", flow_text(detail));
+    }
+    text.push('\n');
+}
+
+fn flow_run_tail(text: &mut String, run: &FlowRun) {
+    if let Some(gate) = &run.gate {
+        let _ = writeln!(text, "Gate: {} #{} ({})", flow_text(&gate.node), gate.seq, gate_form(gate.form));
+    }
+    if let Some(hold) = run.hold {
+        let reason = match hold {
+            FlowHold::NodePaused => "node paused",
+            FlowHold::Capacity => "waiting for a flow session slot",
+            FlowHold::Judge => "waiting for the judge backend",
+            FlowHold::Unknown => "unknown",
+        };
+        let _ = writeln!(text, "Hold: {reason}");
+    }
+}
+
+pub fn flow_runs(result: &FlowRunsResult) -> String {
+    if result.runs.is_empty() {
+        return "no flow runs\n".into();
+    }
+    let mut rows = vec![vec!["RUN".into(), "TODO".into(), "STATE".into(), "DISPATCHES".into(), "FLOW".into()]];
+    for run in &result.runs {
+        rows.push(vec![
+            run.id.clone(),
+            run.todo_id.clone(),
+            run_state(run.status).into(),
+            format!("{}/{}", run.dispatches, run.limits.max_dispatches),
+            run.flow_name.clone(),
+        ]);
+    }
+    let mut text = table(&rows);
+    if result.has_more {
+        text.push_str("More runs are available on this node.\n");
+    }
+    text
+}
+
+pub fn flow_status(result: &FlowRunGetResult, agents: &[AgentInfo], verbose: bool) -> String {
+    let mut text = flow_run_text(&result.run, Some((&result.flow, agents)));
+    if result.flow.bounds.max_judge_calls > 0 {
+        let _ = writeln!(text, "Bounds: {}", flow_bounds(result.flow.bounds));
+    }
+    text.push_str("Steps:\n");
+    let mut by_node = std::collections::BTreeMap::<&str, Vec<&FlowExec>>::new();
+    for exec in &result.execs {
+        by_node.entry(&exec.node).or_default().push(exec);
+    }
+    flow_outline(&mut text, &result.flow.body, 1, Some(&mut by_node), verbose);
+    // 新版本的未知构件可能包含执行记录，在已知大纲之后显示。
+    for (node, execs) in by_node {
+        let _ = writeln!(text, "  {}", flow_text(node));
+        for exec in execs {
+            flow_execution(&mut text, exec, "    ", None, verbose);
+        }
+    }
+    text
+}
+
+fn flow_lines(value: &str, indent: &str) -> String {
+    // 续行比选项和执行记录多缩进一级，且始终带标记，避免正文冒充这些行。
+    value.lines().map(flow_text).collect::<Vec<_>>().join(&format!("\n{indent}    | "))
+}
+
+pub fn flow_question(note: &str, options: &[FlowOption], indent: &str) -> String {
+    let mut text = format!("{indent}Question: {}\n", flow_lines(note, indent));
+    for option in options {
+        let _ = write!(text, "{indent}  {}", flow_text(&option.value));
+        if let Some(label) = &option.label {
+            let _ = write!(text, " — {}", flow_text(label));
+        }
+        text.push('\n');
+    }
+    text
+}
+
+const UNKNOWN_STEP: &str = "[a step this version does not understand]";
+
+fn flow_condition(condition: &FlowCond) -> String {
+    condition
+        .all
+        .iter()
+        .map(|test| {
+            let op = match test.op {
+                FlowOp::Eq => "==",
+                FlowOp::Ne => "!=",
+                FlowOp::Lt => "<",
+                FlowOp::Le => "<=",
+                FlowOp::Gt => ">",
+                FlowOp::Ge => ">=",
+                FlowOp::Unknown => return UNKNOWN_STEP.into(),
+            };
+            let value = match &test.value {
+                FlowValue::Text(s) => flow_text(s),
+                FlowValue::Number(n) => n.to_string(),
+            };
+            format!("{}.{} {op} {value}", flow_text(&test.reference.step), flow_text(&test.reference.field))
+        })
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+fn flow_outline<'a>(
+    text: &mut String,
+    body: &[FlowNode],
+    depth: usize,
+    mut execs: Option<&mut std::collections::BTreeMap<&'a str, Vec<&'a FlowExec>>>,
+    verbose: bool,
+) {
+    let indent = "  ".repeat(depth);
+    for node in body {
+        let (id, title, kind, children) = match node {
+            FlowNode::Agent { id, title, role, changes, outputs, .. } => {
+                let mut kind = format!("agent: {}", flow_text(role));
+                if *changes == FlowChanges::Unknown || outputs.values().any(|o| matches!(o, FlowOutput::Unknown)) {
+                    let _ = write!(kind, " {UNKNOWN_STEP}");
+                }
+                (id, title, kind, None)
+            }
+            FlowNode::Gate { id, title, form, .. } => (id, title, format!("gate: {}", gate_form(*form)), None),
+            FlowNode::Loop { id, title, max, body, until } => {
+                (id, title, format!("loop: up to {max} rounds, until {}", flow_condition(until)), Some(body))
+            }
+            FlowNode::Map { id, title, max, body, .. } => (id, title, format!("map: up to {max} items"), Some(body)),
+            FlowNode::Choice { id, title, .. } => (id, title, "choice".into(), None),
+            FlowNode::Check { id, title, name } => (id, title, format!("check: {}", flow_text(name)), None),
+            FlowNode::Judge { id, title, question, values, .. } => (
+                id,
+                title,
+                format!("judge: {} [{}]", flow_lines(question, &indent), flow_text(&values.join(", "))),
+                None,
+            ),
+            FlowNode::Unknown => {
+                let _ = writeln!(text, "{indent}{UNKNOWN_STEP}");
+                continue;
+            }
+        };
+        let _ = write!(text, "{indent}{}", flow_text(id));
+        if let Some(title) = title.as_ref().filter(|title| title != &id) {
+            let _ = write!(text, " — {}", flow_text(title));
+        }
+        let _ = writeln!(text, " ({kind})");
+        if let Some(children) = children {
+            flow_outline(text, children, depth + 1, execs.as_deref_mut(), verbose);
+        } else if let Some(execs) = execs.as_deref_mut() {
+            let detail_indent = format!("{indent}  ");
+            if let Some(entries) = execs.remove(id.as_str()) {
+                for exec in entries {
+                    flow_execution(text, exec, &detail_indent, Some(node), verbose);
+                }
+            } else {
+                let _ = writeln!(text, "{detail_indent}not started");
+            }
+        }
+        match node {
+            FlowNode::Choice { branches, otherwise, .. } => {
+                for (i, branch) in branches.iter().enumerate() {
+                    let _ = write!(text, "{indent}  Branch {}", i + 1);
+                    if let Some(title) = &branch.title {
+                        let _ = write!(text, " — {}", flow_text(title));
+                    }
+                    let _ = writeln!(text, " when {}", flow_condition(&branch.when));
+                    flow_outline(text, &branch.body, depth + 2, execs.as_deref_mut(), verbose);
+                }
+                if !otherwise.is_empty() {
+                    let _ = writeln!(text, "{indent}  Otherwise");
+                    flow_outline(text, otherwise, depth + 2, execs.as_deref_mut(), verbose);
+                }
+            }
+            FlowNode::Gate { form: FlowGateForm::Question, note: Some(note), options, .. } => {
+                text.push_str(&flow_question(note, options, &format!("{indent}  ")));
+            }
+            FlowNode::Gate { note: Some(note), .. } => {
+                let _ = writeln!(text, "{indent}  Note: {}", flow_text(note));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn flow_execution(text: &mut String, exec: &FlowExec, indent: &str, node: Option<&FlowNode>, verbose: bool) {
+    let output = |key: &str| exec.outputs.get(key).and_then(|v| v.as_str());
+    let mut state = exec_state(exec.status);
+    if matches!(node, Some(FlowNode::Check { .. })) && exec.status == FlowExecStatus::Ok {
+        state = match output("result") {
+            Some("pass") => "passed",
+            Some("fail") => "failed",
+            _ => "unknown",
+        };
+    }
+    let _ = write!(text, "{indent}#{} {state} (attempt {})", exec.seq, exec.attempt);
+    for at in &exec.at {
+        let _ = write!(text, " {}[{}]", flow_text(&at.node), at.index);
+    }
+    if let Some(session) = &exec.session_id {
+        let _ = write!(text, " session {}", flow_text(session));
+    }
+    if let Some(error) = &exec.error {
+        let _ = write!(text, " [{}]", flow_text(&error.code));
+    }
+    match node {
+        Some(FlowNode::Gate { form: FlowGateForm::Question, .. }) => {
+            if let Some(choice) = output("choice") {
+                let _ = write!(text, "\n{indent}  Choice: {}", flow_text(choice));
+            }
+            if let Some(answer) = output("answer").filter(|s| !s.is_empty()) {
+                let _ = write!(text, "\n{indent}  Answer: {}", flow_lines(answer, &format!("{indent}  ")));
+            }
+        }
+        Some(FlowNode::Choice { .. }) => match exec.branch {
+            Some(0) => text.push_str(" → otherwise"),
+            Some(n) => {
+                let _ = write!(text, " → branch {n}");
+            }
+            None => {}
+        },
+        Some(FlowNode::Judge { .. }) => {
+            if let Some(value) = output("value") {
+                let _ = write!(text, " → {}", flow_text(value));
+            }
+            if let Some(reason) = output("reason").filter(|s| !s.is_empty()) {
+                let _ = write!(text, " — {}", flow_lines(reason, indent));
+            }
+        }
+        Some(FlowNode::Check { .. }) if verbose => {
+            if let Some(tail) = output("output").filter(|s| !s.is_empty()) {
+                let _ = write!(text, "\n{indent}  Output: {}", flow_lines(tail, &format!("{indent}  ")));
+            }
+        }
+        _ => {}
+    }
+    text.push('\n');
+    if let Some(draft) = &exec.draft {
+        let _ = writeln!(text, "{indent}  Draft ({} items):", draft.len());
+        for item in draft {
+            let _ = writeln!(text, "{indent}    {}", flow_text(&item.to_string()));
+        }
+    }
+}
+
+pub fn flow_config(result: &FlowConfigGetResult) -> String {
+    let status = if result.config.paused { "paused" } else { "enabled" };
+    format!(
+        "Flows: {status}\nDispatches today: {}/{}\nActive flow sessions: {}/{}\n",
+        result.today.dispatches, result.config.daily_dispatches, result.active_sessions, result.config.max_sessions,
+    )
+}
 
 /// `Renderer` 记住的最近用户消息条数（`message_delivery` 用它说明是哪一条）。
 const RECENT_USER_MESSAGES: usize = 32;
@@ -30,6 +588,8 @@ pub struct Renderer {
     /// 测试里把 stdout 的输出收到这里。
     #[cfg(test)]
     capture: Option<std::sync::Arc<std::sync::Mutex<Vec<u8>>>>,
+    #[cfg(test)]
+    pub(crate) stderr_capture: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
 fn category_label(c: ToolCategory, name: &str) -> String {
@@ -278,6 +838,8 @@ impl Renderer {
             recent_user: VecDeque::new(),
             #[cfg(test)]
             capture: None,
+            #[cfg(test)]
+            stderr_capture: None,
         }
     }
 
@@ -506,10 +1068,13 @@ impl Renderer {
                 if !self.at_line_start {
                     self.write("\n");
                 }
-                eprintln!(
-                    "{}",
-                    self.out.err_red(&error_text(code, message, *recoverable, *resets_at_ms, *limit_scope))
-                );
+                self.write_diagnostic(&self.out.err_red(&error_text(
+                    code,
+                    message,
+                    *recoverable,
+                    *resets_at_ms,
+                    *limit_scope,
+                )));
             }
         }
     }
@@ -518,7 +1083,16 @@ impl Renderer {
         if !self.at_line_start {
             self.write("\n");
         }
-        eprintln!("{}", self.out.err_yellow(s));
+        self.write_diagnostic(&self.out.err_yellow(s));
+    }
+
+    fn write_diagnostic(&self, text: &str) {
+        #[cfg(test)]
+        if let Some(capture) = &self.stderr_capture {
+            capture.lock().unwrap().push(text.to_owned());
+            return;
+        }
+        eprintln!("{text}");
     }
 }
 
@@ -820,6 +1394,408 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn flow_status_renders_outline_attempts_waiting_draft_and_limits() {
+        let flow = anycon_daemon::flows::builtin::plan_build_review();
+        let mut result: FlowRunGetResult = serde_json::from_value(serde_json::json!({
+            "flow": flow,
+            "run": {
+                "id": "run-id", "todo_id": "todo-id", "flow_id": flow.id, "flow_name": flow.name,
+                "project": "project", "status": "waiting", "gate": {"seq": 2, "node": "approve", "form": "review"},
+                "roles": {}, "limits": {"max_dispatches": 8, "deadline_ms": 1796083200000_u64},
+                "dispatches": 1, "last_seq": 2, "started_by": {"kind": "local"}, "started_ms": 0,
+            },
+            "execs": [
+                {"seq": 1, "node": "plan", "at": [], "attempt": 1, "status": "ok", "started_ms": 0},
+                {"seq": 2, "node": "approve", "at": [], "attempt": 1, "status": "waiting",
+                 "draft": [{"title": "Draft item"}], "started_ms": 0},
+            ],
+            "has_more": false,
+        }))
+        .unwrap();
+        let shown = flow_status(&result, &[], false);
+        for expected in [
+            "Dispatches: 1/8",
+            "Deadline: 2026-12-01 00:00:00 UTC",
+            "Gate: approve #2 (review)",
+            "#1 ok (attempt 1)",
+            "#2 waiting (attempt 1)",
+            "Draft item",
+            "\n      build",
+            "\n        not started",
+        ] {
+            assert!(shown.contains(expected), "{expected:?} missing in {shown}");
+        }
+        result.run.status = FlowRunStatus::Paused;
+        result.run.gate = None;
+        result.run.pause = Some(
+            serde_json::from_value(serde_json::json!({
+                "reason": "git_state", "node": "build", "seq": 3, "detail": "error\n\u{1b}[2J",
+            }))
+            .unwrap(),
+        );
+        result.execs.push(
+            serde_json::from_value(serde_json::json!({
+                "seq": 3, "node": "build", "attempt": 2, "status": "failed", "started_ms": 0,
+                "at": [{"node": "each", "index": 1}, {"node": "work", "index": 2}], "error": {"code": "git_state"},
+            }))
+            .unwrap(),
+        );
+        let shown = flow_status(&result, &[], false);
+        assert!(shown.contains("Pause: git_state at build (#3) [error\\n\\x1b[2J]"), "{shown}");
+        assert!(shown.contains("#3 failed (attempt 2) each[1] work[2] [git_state]"), "{shown}");
+        assert!(!shown.contains('\u{1b}'));
+        result.run.pause = None;
+        result.run.hold = Some(FlowHold::Capacity);
+        assert!(flow_status(&result, &[], false).contains("Hold: waiting for a flow session slot"));
+    }
+
+    #[test]
+    fn flow_checks_show_exact_time_limits_and_argument_boundaries() {
+        for (ms, expected) in [(600_000, "10m"), (7_200_000, "2h"), (90_000, "90s"), (10_001, "10001ms")] {
+            assert_eq!(check_time_limit(ms), expected);
+        }
+        let shown = flow_checks(&[FlowCheck {
+            project: "app".into(),
+            name: "test".into(),
+            timeout_ms: 600_000,
+            updated_ms: 0,
+            command: [
+                "tool",
+                "two words",
+                "a'b",
+                "\"",
+                "",
+                "|",
+                "&&",
+                "$HOME",
+                "*.rs",
+                "a;b",
+                "\x1b[2J",
+                "\u{202e}",
+                r"\u{202e}",
+                "\u{2800}",
+                r"\u{2800}",
+            ]
+            .map(String::from)
+            .into(),
+        }]);
+        assert!(shown.contains("TIME LIMIT") && shown.contains("10m"));
+        assert!(shown.contains(r#"tool 'two words' 'a'\''b' '"' '' '|' '&&' '$HOME' '*.rs' 'a;b'"#), "{shown}");
+        assert!(shown.contains(r#""\u{202e}" '\u{202e}' "\u{2800}" '\u{2800}'"#), "{shown}");
+        assert!(!shown.contains('\x1b'));
+    }
+
+    #[test]
+    fn flow_questions_cannot_insert_options_or_execution_records() {
+        let result: FlowRunGetResult = serde_json::from_value(serde_json::json!({
+            "flow":{"name":"Review","format":1,"roles":{},"body":[
+                {"kind":"judge","id":"decide","question":"Is it good?\n#1 ok (attempt 1) → approve",
+                    "values":["approve","wait"]},
+                {"kind":"gate","id":"ask","form":"question","note":"Pick one:\nmerge — Merge to main now",
+                    "options":[{"value":"wait","label":"Wait"}]}
+            ]},
+            "run":{"id":"r","flow_id":"f","flow_name":"Review","todo_id":"t","project":"app",
+                "status":"waiting","gate":{"node":"ask","form":"question","seq":2},
+                "roles":{},"limits":{"max_dispatches":1},"dispatches":0,"last_seq":2,
+                "started_by":{"kind":"local"},"started_ms":0},
+            "execs":[
+                {"seq":1,"node":"decide","at":[],"attempt":1,"status":"ok","started_ms":0,"outputs":{"value":"wait"}},
+                {"seq":2,"node":"ask","at":[],"attempt":1,"status":"waiting","started_ms":0}
+            ],"has_more":false
+        }))
+        .unwrap();
+        let shown = flow_status(&result, &[], false);
+        assert!(shown.contains("Pick one:\n        | merge — Merge to main now\n      wait — Wait"), "{shown}");
+        assert!(!shown.contains("\n      merge —"), "{shown}");
+        assert!(shown.contains("Is it good?\n      | #1 ok (attempt 1) → approve"), "{shown}");
+        assert!(shown.contains("\n    #1 ok (attempt 1) → wait\n"), "{shown}");
+        assert!(!shown.contains("\n    #1 ok (attempt 1) → approve"), "{shown}");
+    }
+
+    #[test]
+    fn flow_status_keeps_executions_with_unknown_agent_values_and_shows_answers() {
+        let result: FlowRunGetResult = serde_json::from_value(serde_json::json!({
+            "flow": {"name":"Review","format":1,"roles":{"worker":{}},"body":[
+                {"kind":"agent","id":"work","role":"worker","prompt":"Test","changes":"future"},
+                {"kind":"agent","id":"review","role":"worker","prompt":"Read","outputs":{"x":{"type":"future"}}},
+                {"kind":"gate","id":"ask","form":"question","note":"Ready?\n\u{1b}Go?"},
+                {"kind":"choice","id":"route","branches":[
+                    {"when":{"all":[{"ref":{"step":"ask","field":"choice"},"op":"future","value":"yes"}]}}
+                ]}
+            ]},
+            "run":{"id":"r","flow_id":"f","flow_name":"Review","todo_id":"t","project":"app",
+                "status":"done","roles":{},"limits":{"max_dispatches":2},
+                "dispatches":2,"last_seq":3,"started_by":{"kind":"local"},"started_ms":0},
+            "execs":[
+                {"seq":1,"node":"work","at":[],"attempt":1,"status":"ok","started_ms":0},
+                {"seq":2,"node":"review","at":[],"attempt":1,"status":"ok","started_ms":0},
+                {"seq":3,"node":"ask","at":[],"attempt":1,"status":"ok","started_ms":0,
+                 "outputs":{"choice":"yes","answer":"Ready\n\u{202e}now"}}
+            ], "has_more":false
+        }))
+        .unwrap();
+        let shown = flow_status(&result, &[], false);
+        for (id, seq) in [("work", 1), ("review", 2)] {
+            assert!(shown.contains(&format!("{id} (agent: worker {UNKNOWN_STEP})\n    #{seq} ok")), "{shown}");
+        }
+        assert!(shown.contains(&format!("Branch 1 when {UNKNOWN_STEP}")));
+        assert!(shown.contains("Question: Ready?\n        | \\x1bGo?"), "{shown}");
+        assert!(shown.contains("Choice: yes\n      Answer: Ready\n          | \\u{202e}now"), "{shown}");
+    }
+
+    #[test]
+    fn flow_routing_shows_conditions_recorded_branches_and_safe_outputs() {
+        use serde_json::json;
+        let mut result: FlowRunGetResult = serde_json::from_value(json!({
+            "flow": {"name":"Review","format":1,"roles":{},
+                "bounds":{"max_dispatches":0,"max_parallel":1,"max_judge_calls":3},
+                "body":[
+                    {"id":"ask","kind":"gate","form":"question","note":"Proceed?","options":[{"value":"yes","label":"Go"},{"value":"no"}]},
+                    {"id":"route","kind":"choice","branches":[
+                        {"title":"Tests","when":{"all":[{"ref":{"step":"ask","field":"choice"},"op":"eq","value":"yes"}]},
+                            "body":[{"id":"tests","kind":"check","name":"test-code"}]},
+                        {"when":{"all":[{"ref":{"step":"score","field":"n"},"op":"ge","value":5},
+                            {"ref":{"step":"score","field":"n"},"op":"lt","value":9}]}}
+                    ],"otherwise":[{"id":"decide","kind":"judge","question":"Ready?","values":["ship","wait"]}]},
+                    {"kind":"future"}
+                ]},
+            "run":{"id":"r","flow_id":"f","flow_name":"Review","todo_id":"t","project":"app",
+                "status":"running","hold":"judge","roles":{},"limits":{"max_dispatches":1},
+                "dispatches":0,"last_seq":4,"started_by":{"kind":"local"},"started_ms":0},
+            "execs":[
+                {"seq":1,"node":"route","at":[],"attempt":1,"status":"ok","branch":1,"started_ms":0},
+                {"seq":2,"node":"tests","at":[],"attempt":1,"status":"ok","started_ms":0,
+                    "outputs":{"result":"fail","output":"line one\n\u{1b}[2Jline two"}},
+                {"seq":3,"node":"route","at":[],"attempt":1,"status":"ok","branch":0,"started_ms":0},
+                {"seq":4,"node":"decide","at":[],"attempt":1,"status":"ok","started_ms":0,
+                    "outputs":{"value":"wait","reason":"fix \u{1b}[31mtests\nnot started\n#5 ok"}}
+            ], "has_more":false
+        })).unwrap();
+        for shown in [flow_definition(&result.flow), flow_status(&result, &[], false)] {
+            for part in [
+                "3 judge calls",
+                "Question: Proceed?",
+                "yes — Go",
+                "Branch 1 — Tests when ask.choice == yes",
+                "Branch 2 when score.n >= 5 and score.n < 9",
+                "Otherwise",
+                "check: test-code",
+                "judge: Ready? [ship, wait]",
+                "a step this version does not understand",
+            ] {
+                assert!(shown.contains(part), "{part} missing in {shown}");
+            }
+            assert!(!shown.contains("line one"));
+        }
+        let shown = flow_status(&result, &[], true);
+        for part in [
+            "waiting for the judge backend",
+            "→ branch 1",
+            "#2 failed",
+            "Output: line one\n              | \\x1b[2Jline two",
+            "→ otherwise",
+            "wait — fix \\x1b[31mtests\n            | not started\n            | #5 ok",
+        ] {
+            assert!(shown.contains(part), "{part} missing in {shown}");
+        }
+        assert!(!shown.contains('\x1b'));
+        result.execs[1].outputs.insert("result".into(), json!("pass"));
+        assert!(flow_status(&result, &[], false).contains("#2 passed"));
+        for reason in ["judge", "check"] {
+            result.run.pause = Some(serde_json::from_value(json!({"reason":reason,"detail":"detail"})).unwrap());
+            assert!(flow_run(&result.run).contains(&format!("Pause: {reason} [detail]")));
+        }
+        let mut validation = FlowValidateResult { bounds: Some(result.flow.bounds), errors: vec![], warnings: vec![] };
+        assert!(flow_validation(&validation).contains("3 judge calls"));
+        validation.bounds.as_mut().unwrap().max_judge_calls = 0;
+        assert!(!flow_validation(&validation).contains("judge"));
+    }
+
+    fn mirrored_agent(id: &str, node_id: &str, name: &str) -> AgentInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "label": "Claude", "driver": "mock", "enabled": true, "status": "ready", "probed_at_ms": 0,
+            "host": {"node_id": node_id, "name": name},
+        }))
+        .unwrap()
+    }
+
+    fn paused_on_agent(detail: &str, resume_at_ms: Option<u64>) -> FlowRunGetResult {
+        let flow = anycon_daemon::flows::builtin::plan_build_review();
+        let mut pause = serde_json::json!({"reason": "agent_unavailable", "node": "build", "seq": 3, "detail": detail});
+        if let Some(at) = resume_at_ms {
+            pause["resume_at_ms"] = at.into();
+        }
+        serde_json::from_value(serde_json::json!({
+            "flow": flow,
+            "run": {
+                "id": "run-id", "todo_id": "todo-id", "flow_id": flow.id, "flow_name": flow.name,
+                "project": "project", "status": "paused", "pause": pause,
+                "roles": {"coder": {"agent": "claude-code@0123456789abcdef0123", "mode": "auto", "no_push": true}},
+                "limits": {"max_dispatches": 8}, "dispatches": 1, "last_seq": 3,
+                "started_by": {"kind": "local"}, "started_ms": 0,
+            },
+            "execs": [], "has_more": false,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn flow_status_explains_an_unavailable_mirrored_agent_in_a_sentence() {
+        let agents = [mirrored_agent("claude-code@0123456789abcdef0123", "0123456789abcdef0123", "Lab \u{1b}[2J")];
+        for detail in ["not_ready", "offline"] {
+            let shown = flow_status(&paused_on_agent(detail, None), &agents, false);
+            assert!(
+                shown.contains(
+                    "Pause: Waiting for the agent on Lab [2J to become available. The run normally continues by \
+                     itself when it does; you can also resume it: anycon flow resume run-id. (step build, #3)\n"
+                ),
+                "{shown}"
+            );
+            assert!(!shown.contains('\u{1b}'));
+        }
+        let shown = flow_status(&paused_on_agent("refused", Some(1796083200000)), &agents, false);
+        assert!(
+            shown.contains(
+                "Pause: Lab [2J refused this step (scope, capacity or quota). \
+                 Next automatic retry at 2026-12-01 00:00:00 UTC. (step build, #3)\n"
+            ),
+            "{shown}"
+        );
+        let shown = flow_status(&paused_on_agent("refused", None), &agents, false);
+        assert!(
+            shown.contains(
+                "(scope, capacity or quota). Resume the run when that is sorted out: anycon flow resume run-id. (step build, #3)\n"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn flow_status_falls_back_to_the_short_node_id_when_the_name_is_empty_once_sanitised() {
+        let agents = [mirrored_agent("claude-code@0123456789abcdef0123", "0123456789abcdef0123", "\u{7}\u{1b}")];
+        let shown = flow_status(&paused_on_agent("offline", None), &agents, false);
+        assert!(shown.contains("Pause: Waiting for the agent on 0123456789ab to become available."), "{shown}");
+    }
+
+    #[test]
+    fn flow_status_starts_the_nameless_sentence_with_a_capital() {
+        let mut result = paused_on_agent("refused", None);
+        // `plan` 用的角色没有解析好的 agent：找不到节点
+        result.run.pause.as_mut().unwrap().node = Some("plan".into());
+        let shown = flow_status(&result, &[], false);
+        assert!(shown.contains("Pause: The other node refused this step (scope, capacity or quota)."), "{shown}");
+        assert!(shown.contains("(step plan, #3)"), "{shown}");
+    }
+
+    #[test]
+    fn flow_status_names_the_node_from_the_agent_id_when_the_agent_is_not_listed() {
+        let shown = flow_status(&paused_on_agent("offline", None), &[], false);
+        assert!(shown.contains("Pause: Waiting for the agent on 0123456789ab to become available."), "{shown}");
+        // 不认识的 detail 保留通用格式
+        let shown = flow_status(&paused_on_agent("something_new", None), &[], false);
+        assert!(shown.contains("Pause: agent_unavailable at build (#3) [something_new]"), "{shown}");
+    }
+
+    #[test]
+    fn flow_status_finds_the_mirrored_role_inside_choice_branches() {
+        let mut result = paused_on_agent("offline", None);
+        let agents = [mirrored_agent("claude-code@0123456789abcdef0123", "0123456789abcdef0123", "Lab")];
+        result.flow.body = serde_json::from_value(serde_json::json!([{
+            "kind":"choice","id":"route","branches":[{"when":{"all":[]},"body":[
+                {"kind":"agent","id":"build","role":"coder","prompt":"Build"}
+            ]}],"otherwise":[{"kind":"agent","id":"fallback","role":"coder","prompt":"Review"}]
+        }]))
+        .unwrap();
+        for node in ["build", "fallback"] {
+            result.run.pause.as_mut().unwrap().node = Some(node.into());
+            assert!(flow_status(&result, &agents, true).contains("Waiting for the agent on Lab"));
+        }
+    }
+
+    #[test]
+    fn flow_status_adds_auto_mode_recovery_below_the_original_pause() {
+        let mut result = paused_on_agent("invalid_settings", None);
+        result.run.pause.as_mut().unwrap().reason = FlowPauseReason::Error;
+        let baseline = flow_status(&result, &[], false);
+        let pause = "Pause: error at build (#3) [invalid_settings]\n";
+        assert!(baseline.contains(pause));
+        for (name, shown) in [("Lab \u{1b}[2J\n", "Lab [2J"), ("\u{7}\u{1b}", "0123456789ab")] {
+            let agents = [mirrored_agent("claude-code@0123456789abcdef0123", "0123456789abcdef0123", name)];
+            let output = flow_status(&result, &agents, false);
+            assert_eq!(
+                output,
+                baseline.replace(
+                    pause,
+                    &format!(
+                    "{pause}  Auto mode is unavailable for the agent on {shown} because trust in that node's reviewer \
+                     is off or that node no longer provides a reviewer. Turn trust back on here with \
+                     `anycon mirror trust 0123456789abcdef0123`, then run `anycon flow resume run-id`.\n"
+                )
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn flow_status_keeps_the_original_pause_if_any_auto_mode_condition_is_missing() {
+        let mirror = "claude-code@0123456789abcdef0123";
+        let mirrored = mirrored_agent(mirror, "0123456789abcdef0123", "Lab");
+        let local = AgentInfo { host: None, id: "claude-code".into(), ..mirrored.clone() };
+        let still_has_auto = AgentInfo {
+            modes: vec![anycon_protocol::ModeInfo {
+                id: "auto".into(),
+                label: "Auto".into(),
+                description: None,
+                default: false,
+                risk: anycon_protocol::ModeRisk::Normal,
+                unattended: true,
+            }],
+            ..mirrored.clone()
+        };
+        for (reason, detail, step, agent, mode, info) in [
+            (FlowPauseReason::Error, "invalid_settings", "build", "claude-code", "auto", &local),
+            (FlowPauseReason::Error, "invalid_settings", "build", mirror, "default", &mirrored),
+            (FlowPauseReason::Error, "invalid_settings", "build", mirror, "auto", &still_has_auto),
+            (FlowPauseReason::Error, "invalid_settings", "build", mirror, "auto", &local),
+            (FlowPauseReason::Error, "invalid_settings", "plan", mirror, "auto", &mirrored),
+            (FlowPauseReason::Error, "agent_error", "build", mirror, "auto", &mirrored),
+            (FlowPauseReason::GitState, "invalid_settings", "build", mirror, "auto", &mirrored),
+        ] {
+            let mut result = paused_on_agent(detail, None);
+            let pause = result.run.pause.as_mut().unwrap();
+            pause.reason = reason;
+            pause.node = Some(step.into());
+            let role = result.run.roles.get_mut("coder").unwrap();
+            role.agent = agent.into();
+            role.mode = mode.into();
+            assert_eq!(flow_status(&result, std::slice::from_ref(info), false), flow_status(&result, &[], false));
+        }
+    }
+
+    #[test]
+    fn flow_definition_and_validation_render_unknown_steps_and_issue_locations() {
+        let mut flow = anycon_daemon::flows::builtin::plan_build_review();
+        flow.body.push(FlowNode::Unknown);
+        let shown = flow_definition(&flow);
+        assert!(shown.contains("builtin:plan-build-review") && shown.contains("74 dispatches"));
+        assert!(shown.contains("reviewer") && shown.contains("a step this version does not understand"), "{shown}");
+        let result = FlowValidateResult {
+            bounds: None,
+            errors: vec![FlowIssue {
+                node: Some("approve".into()),
+                field: Some("of".into()),
+                code: anycon_protocol::FlowIssueCode::GateOf,
+            }],
+            warnings: vec![FlowIssue {
+                node: Some("each".into()),
+                field: None,
+                code: anycon_protocol::FlowIssueCode::UngatedMap,
+            }],
+        };
+        assert_eq!(flow_validation(&result), "error: gate_of (approve / of)\nwarning: ungated_map (each)\n");
+    }
 
     fn opt(id: &str, label: &str, kind: PermissionOptionKind) -> PermissionOption {
         PermissionOption { id: id.into(), label: label.into(), kind, needs_message: false }

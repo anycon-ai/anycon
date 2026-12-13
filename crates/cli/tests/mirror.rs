@@ -267,6 +267,44 @@ async fn revoked_mirror_device_prompts_the_user_to_link_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn trust_command_switches_the_reviewer_trust_of_a_link() {
+    let hub = TestHub::start().await;
+    let (source, _socket) = start_source(&hub).await;
+    let target = start_target(&hub).await;
+    let (node, device) = link(&source, &target).await;
+    share_mock(&source, &target, &node, &device).await;
+
+    let on = run(&target, &["mirror", "trust", SOURCE]).await;
+    assert!(
+        on.stdout
+            .contains(&format!("Trust in the reviewer on {SOURCE} is on. In Auto mode, agents from {SOURCE} can run")),
+        "{}",
+        on.stdout
+    );
+    assert!(on.stdout.contains("No agent on build-host offers a reviewer yet"), "{}", on.stdout);
+    let links = run(&target, &["mirror", "links", "--json"]).await.json();
+    assert_eq!(links["links"][0]["trust_reviewer"], true);
+    assert!(run(&target, &["mirror", "links"]).await.stdout.contains("Trusts the reviewer on that node: yes"));
+
+    let off = run(&target, &["mirror", "trust", &node[..8], "--off", "--json"]).await.json();
+    assert_eq!(off["node_id"], node);
+    assert!(off.get("trust_reviewer").is_none());
+    let text = run(&target, &["mirror", "trust", SOURCE, "--off"]).await;
+    assert_eq!(text.stdout.trim(), format!("Trust in the reviewer on {SOURCE} is off."));
+
+    let missing = anycon(&target.paths.home, &["mirror", "trust", "missing"], None, &[]).await;
+    assert_eq!(missing.code, 2, "{}", missing.stderr);
+    assert!(missing.stderr.contains("No linked node matches"), "{}", missing.stderr);
+
+    run(&target, &["config", "set", "mirror.target", "false"]).await;
+    let refused = anycon(&target.paths.home, &["mirror", "trust", SOURCE], None, &[]).await;
+    assert_eq!(refused.code, 5, "{}", refused.stderr);
+    assert!(refused.stderr.contains("anycon config set mirror.target true"), "{}", refused.stderr);
+    target.shutdown().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn equal_node_names_require_an_id_or_unique_prefix() {
     let hub = TestHub::start().await;
     let (first, _first_socket) = start_source(&hub).await;
@@ -406,6 +444,7 @@ async fn new_resolves_mirror_agents_and_uses_their_modes_over_the_local_socket()
             input: json!({"file_path":"mirror.txt","content":"from the CLI"}),
             tool_use_id: None,
             parent_tool_use_id: None,
+            reviewed: false,
         }),
         done(TurnDoneReason::Completed),
     ]);
@@ -570,6 +609,8 @@ async fn cli_help_conflicts_and_agent_guard_work_without_a_daemon() {
         &["mirror", "link-code"][..],
         &["mirror", "link", CODE, "--peer", "id"],
         &["mirror", "unlink", "id"],
+        &["mirror", "trust", "id"],
+        &["mirror", "trust", "id", "--off"],
         &["mirror", "set-scope", "--requester", "id", "--agent", "mock"],
     ] {
         let error = anycon(home.path(), args, None, &[("ANYCON_AGENT", "1")]).await;

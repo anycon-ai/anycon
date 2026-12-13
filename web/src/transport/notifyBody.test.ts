@@ -10,6 +10,9 @@ describe('decodeNotifyBody', () => {
     expect(decodeNotifyBody(encode({ category: 'enroll_requested', session_id: null, detail: null }))).toEqual({ category: 'enroll_requested', session_id: null })
     expect(decodeNotifyBody(encode({ category: 'security' }))).toEqual({ category: 'security', session_id: null })
   })
+  it('accepts flow_waiting with its todo landing id', () => {
+    expect(decodeNotifyBody(encode({ category: 'flow_waiting', session_id: 'todo_t1', detail: null }))).toEqual({ category: 'flow_waiting', session_id: 'todo_t1' })
+  })
   it('does not touch the encrypted detail', () => {
     expect(decodeNotifyBody(encode({ category: 'error', session_id: 's', detail: 'AAAA' }))).toEqual({ category: 'error', session_id: 's' })
   })

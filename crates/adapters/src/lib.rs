@@ -89,6 +89,7 @@ mod tests {
                     workspace: Some(WorkspaceBinding {
                         server: Default::default(),
                         parents: Default::default(),
+                        review: None,
                         tools: Vec::new(),
                         context: WorkspaceContext {
                             environment: "remote".into(),

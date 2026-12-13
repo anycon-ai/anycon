@@ -111,6 +111,17 @@ pub struct SessionSummary {
     /// 原生会话导入的来源；不代表当前的续接句柄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<SessionImportSource>,
+    /// 会话属于哪次流程运行的哪一步（docs/spec/daemon.md § 30）。只在创建时写，之后不变；只是标识，不含任何内容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_run: Option<SessionFlowRun>,
+}
+
+/// 会话在流程运行里的位置：运行 id、执行序号和节点 id。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionFlowRun {
+    pub run_id: String,
+    pub seq: u64,
+    pub node: String,
 }
 
 /// 原生会话导入时的来源。

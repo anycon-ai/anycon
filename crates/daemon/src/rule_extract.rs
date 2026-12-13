@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anycon_protocol::*;
-use rand::RngCore;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
@@ -245,16 +244,9 @@ fn request(
     same: &dyn Fn(&str, &str) -> bool,
 ) -> JudgeRequest {
     let existing = existing_text(rules, project, same);
-    let marker = loop {
-        let mut random = [0u8; 24];
-        rand::thread_rng().fill_bytes(&mut random);
-        let marker = hex::encode(random);
-        // 除随机性之外还检查碰撞；内容无论出现什么边界文字都不能闭合本次的边界。
-        if !existing.contains(&marker) && points.iter().all(|p| !p.agent.contains(&marker) && !p.user.contains(&marker))
-        {
-            break marker;
-        }
-    };
+    let marker = crate::judge::marker(|m| {
+        existing.contains(m) || points.iter().any(|p| p.agent.contains(m) || p.user.contains(m))
+    });
     JudgeRequest { system: SYSTEM.into(), prompt: render_prompt(&existing, points, &marker) }
 }
 
@@ -281,13 +273,7 @@ struct Output {
 }
 
 fn parse(text: &str) -> Result<Vec<Value>, CallError> {
-    for (i, _) in text.match_indices('{') {
-        let mut parser = serde_json::Deserializer::from_str(&text[i..]);
-        if let Ok(output) = Output::deserialize(&mut parser) {
-            return Ok(output.rules);
-        }
-    }
-    Err(CallError::BadOutput)
+    crate::judge::first_object::<Output>(text).map(|output| output.rules)
 }
 
 fn normalized(text: &str) -> String {
@@ -392,9 +378,9 @@ fn internal(_: impl std::fmt::Display) -> RpcError {
     RpcError::new(ErrorCode::Internal, "rule extraction storage failed")
 }
 
-fn service_error(error: ServiceError) -> RpcError {
+pub(crate) fn service_error(error: ServiceError) -> RpcError {
     let (reason, message) = match error {
-        ServiceError::NotConfigured => ("not_configured", "extraction backend is not configured or unavailable"),
+        ServiceError::NotConfigured => ("not_configured", "judge backend is not configured or unavailable"),
         ServiceError::Busy => ("busy", "another judge call is running"),
         ServiceError::Budget { .. } => ("budget", "daily judge call budget exhausted"),
         ServiceError::Call(_) => return internal("judge"),

@@ -30,6 +30,7 @@ async fn keys_set_by_the_environment_are_read_only_remotely() {
     std::env::set_var("ANYCON_JUDGE__EXTRACT", "absent");
     std::env::set_var("ANYCON_JUDGE__TRIAGE", "absent");
     std::env::set_var("ANYCON_JUDGE__ADVISOR", "absent");
+    std::env::set_var("ANYCON_JUDGE__FLOW", "absent");
     std::env::set_var("ANYCON_TWIN__ENABLED", "false");
     std::env::set_var("ANYCON_JUDGE__DAILY_CALLS", "7");
     std::env::set_var("ANYCON_RULES__EXTRACT_AUTO", "true");
@@ -51,6 +52,7 @@ async fn keys_set_by_the_environment_are_read_only_remotely() {
         "judge.extract",
         "judge.triage",
         "judge.advisor",
+        "judge.flow",
         "twin.enabled",
         "judge.daily_calls",
         "rules.extract_auto",
@@ -80,6 +82,7 @@ async fn keys_set_by_the_environment_are_read_only_remotely() {
         ("judge.extract", json!("")),
         ("judge.triage", json!("")),
         ("judge.advisor", json!("")),
+        ("judge.flow", json!("")),
         ("twin.enabled", json!(false)),
         ("judge.daily_calls", json!(2)),
         ("rules.extract_auto", json!(false)),
@@ -120,6 +123,7 @@ async fn keys_set_by_the_environment_are_read_only_remotely() {
     for key in [
         "ANYCON_TWIN__ENABLED",
         "ANYCON_JUDGE__ADVISOR",
+        "ANYCON_JUDGE__FLOW",
         "ANYCON_JUDGE__EXTRACT",
         "ANYCON_JUDGE__TRIAGE",
         "ANYCON_JUDGE__DAILY_CALLS",

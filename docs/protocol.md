@@ -49,7 +49,7 @@ Envelope {
 | `notify` | `{ category: enum, session_id? }` 明文 + 可选密文详情 | 转发 + 按 category 触发 Web Push（收件设备离线时，[ADR-37](decisions.md#adr-37-web-push邮箱验证码登录和邮件通知)；daemon 只发 `category` + `session_id`，`detail` 为空——Transport 是有状态计数器，带外的密文详情会打乱数据流，要等有单独的封装密钥再做） |
 | `control` | hub ↔ 设备的控制消息（见 §8） | hub 自己处理，不转发 |
 
-`notify.category` 是外层**唯一一个有语义的明文字段**（另有一个不透明的 `session_id`），枚举值：`permission_requested` / `turn_finished` / `error` / `session_idle` / `follow_up`（标了「完成后提醒」的会话完成了，标记同时被 daemon 清掉），以及账号内接入的 `enroll_requested` / `security`（[ADR-36](decisions.md#adr-36-账号内接入账号负责路由daemon-负责开门)，这两类没有 `session_id`）。（离线、溢出等由 hub 自己发出的是 `control` 消息，见 §8。）
+`notify.category` 是外层**唯一一个有语义的明文字段**（另有一个不透明的 `session_id`），枚举值：`permission_requested` / `turn_finished` / `error` / `session_idle` / `follow_up`（标了「完成后提醒」的会话完成了，标记同时被 daemon 清掉），`twin_question`（Twin 提了问题）和 `flow_waiting`（流程运行在等人处理；两者都是清单项级通知，`session_id` 为 `todo_<todo_id>`，没有 `detail`），以及账号内接入的 `enroll_requested` / `security`（[ADR-36](decisions.md#adr-36-账号内接入账号负责路由daemon-负责开门)，这两类没有 `session_id`）。（离线、溢出等由 hub 自己发出的是 `control` 消息，见 §8。）
 
 ### 3.1 消息大小
 
@@ -204,7 +204,7 @@ daemon                      hub                        新客户端
 | `node.get_config` | C→D | `{ extended? }`（整个参数可以省略）→ `{ items: [{ key, value, kind, editable, env_override, options?, min?, max? }], owner_confirm?: { status: ready \| unset \| untrusted, retry_after_ms? } }`：可以远程查看的配置项（一张白名单，[ADR-43](decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)，放宽规则见 [ADR-75](decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）。`value` 是当前生效值；`kind` 是 `bool` \| `int` \| `duration` \| `enum` \| `text` \| `list`（字符串数组，`max` 是条目数上限）；`editable` 是 `any` \| `tighten_only`（收紧不需要确认，放宽要节点口令，每个键自己判断什么算放宽）\| `no`；`env_override` 为真（被 `ANYCON_*` 环境变量覆盖）时一定是 `no`；`options` / `min` / `max` 是取值约束（`duration` 的 `min` / `max` 是毫秒）。`extended` 缺省 `false`：只返回已发布的客户端认识的项，去掉 `kind = list` 的项和 `kind` 不是 `bool` 的 `tighten_only` 项；`true` 返回全部。`owner_confirm` 是主人确认现在能不能用：`ready`（口令是本机设的；`retry_after_ms` 有值 = 正在退避）\| `unset`（没有口令）\| `untrusted`（口令是远程设的，要在本机 `anycon passwd` 一次）；旧 daemon 不给 = 不支持放宽。名单和每项的含义见 [spec/daemon.md § 3](spec/daemon.md#3-配置-configtoml) |
 | `node.set_config` | C→D | `{ changes: [{ key, value }], password?, extended? }` → 同 `node.get_config` 的新结果（含 `owner_confirm`）：先校验全部改动，再确认主人，再写 `config.toml`、热加载、审计 `config.changed`。键不在白名单（`data.reason = not_editable`）、被环境变量覆盖（`env_override`）→ `forbidden`，`data.field` 是键；值的类型 / 范围 / 取值不对、键重复（`duplicate`）、`changes` 为空 → `invalid`（`data.reason` 是 `type` / `range` / `format` / `duplicate`）。校验在确认之前，所以这些错误优先。有放宽类的改动（`tighten_only` 的键往宽松方向改）时要带 `password`（节点口令），没通过 → `forbidden`，`data.field` 是第一个放宽的键，`data.reason` 是 `owner_required`（没带 `password`）\| `owner_password_unset`（节点没有口令）\| `owner_password_untrusted`（口令是远程设的）\| `owner_backoff`（连续输错太多次，`data.retry_after_ms`）\| `owner_wrong_password`。没有放宽类的改动时忽略 `password`。任何一项出错都一项不写。`extended` 只决定返回的 `items` 是否全部（同 `node.get_config`），不限制能写哪些键 |
 | `node.set_judge_backend` | C→D | `capabilities.judge_backends = true` 时可用；`{ name, kind: agent \| api, agent?, model?, timeout?, format?, base_url?, api_key?, max_output_tokens?, effort?, password? }` → `JudgeInfo`（同 `node.info.judge`）：新建或整体替换 `[judge.backends.<name>]`。`kind = agent` 要 `agent`，不要主人确认；`kind = api` 要 `format`、`model`，`base_url` 必须是 `https`，`password` 是主人确认。没有 `api_key_env`。`api_key` 新建时必填，替换时省略 = 沿用已存的密钥，但只有 `format` 和生效的 `base_url` 都没变才行，否则 `invalid`（`data.field = api_key`，`data.reason = key_required`）；密钥只写不读，任何结果、日志、审计、错误里都没有。`invalid`：名字不合法（1–40 个 `[A-Za-z0-9_-]`）、后端已满 20 个、字段和 `kind` 不搭配、取值不合法（`data.field` 是字段）。`forbidden`：`data.reason = local_backend`（同名后端是在机器上定义的）、`env_override`、主人确认没通过（`data.field = password`，`data.reason` 同 `node.set_config`）。自报 `mcp` 的连接和 Twin 设备 → `forbidden`。审计 `judge.backend_set`；规则见 [spec/daemon.md § 25.1](spec/daemon.md#251-配置)、[ADR-75](decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认) |
-| `node.delete_judge_backend` | C→D | `{ name }` → `JudgeInfo`：删除一个后端，并把指向它的 `judge.extract` / `triage` / `advisor` 清空。不存在 → `not_found`；是在机器上定义的 → `forbidden`（`local_backend`）；被环境变量覆盖 → `forbidden`（`env_override`）。不要主人确认。审计 `judge.backend_deleted` |
+| `node.delete_judge_backend` | C→D | `{ name }` → `JudgeInfo`：删除一个后端，并把指向它的 `judge.extract` / `triage` / `advisor` / `flow` 清空。不存在 → `not_found`；是在机器上定义的 → `forbidden`（`local_backend`）；被环境变量覆盖 → `forbidden`（`env_override`）。不要主人确认。审计 `judge.backend_deleted` |
 | `node.logs` | C→D | `{ lines?, level? }` → `{ lines: [string], truncated }`：daemon 当前日志文件的尾部。`lines` 缺省 200、最多 1000；`level`（`trace` \| `debug` \| `info` \| `warn` \| `error`）是最低级别，缺省不过滤；每行最多 2 KiB；`lines` 旧的在前；`truncated` 表示还有更早的行。返回前过滤可能含会话文字的日志，Twin 校验警告可含有限的模型键名，见 [spec/daemon.md § 17](spec/daemon.md#17-诊断) |
 
 ### 5.1.1 Agent
@@ -424,6 +424,56 @@ daemon                      hub                        新客户端
 `MirrorContent`（`type` 是标签）：`text { text }`、`image { mime, data }`（`data` 是 base64）。
 
 设备种类多一个 `mirror`：普通短码、Twin 短码、接入码和节点口令遇到它都拒绝（`reason = mirror_not_allowed`）。安全事件多四种：A 上 `mirror_source_linked` / `mirror_source_unlinked`，B 上 `mirror_target_linked` / `mirror_target_unlinked`。
+
+**`auto` 模式用到的字段和方法**（[ADR-83](decisions.md#adr-83-镜像的-auto-模式项目节点按连接信任源节点上-agent-自己的审查器)，规格 [spec/daemon.md § 29.14](spec/daemon.md#2914-auto-模式)）。字段都是布尔值，不带就按 `false`，所以旧版本的一方照常工作，只是没有这个模式：
+
+| 位置 | 字段 | 含义 |
+|---|---|---|
+| `MirrorAgent` | `reviewer` | A 上这个 agent 被镜像时有能用的审查器 |
+| `mirror.spawn` / `mirror.set_settings` 的 `settings` | `review` | B 要这个运行用审查器 |
+| `mirror.spawn` 的 `tools[]` | `review` | 这个工具的调用在审查的运行里要先过审查器 |
+| `mirror.call` | `reviewed` | A 报的：这次调用被审查器放行过。B 核实不了它 |
+| `MirrorLink` | `trust_reviewer` | B 的主人是否信任这条连接上的审查器 |
+| `AgentInfo.capabilities` | `mirror_reviewer` | 这个 agent 被镜像时有能用的审查器（adapter 声明） |
+
+| 方法 | 方向 | 说明 |
+|---|---|---|
+| `mirror.link_set` | C→D | B 上：`{ node_id, trust_reviewer, confirm? }` → `MirrorLink`。打开要主人确认（经 hub 调用带 `confirm`，B 的节点口令），关掉不用。只由人调用。成功后发 `mirror.changed` |
+
+安全事件另多两种，都在 B 上：`mirror_target_trust_on` / `mirror_target_trust_off`。
+
+### 5.11 流程（[ADR-82](decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行)）
+
+流程是由人保存的一份定义，说明一个清单项要经过哪些步骤、由哪个 agent 做、什么条件下重复；规格见 [spec/daemon.md § 30](spec/daemon.md#30-流程)。支持定义、运行和人的控制的节点公布 `node.info.capabilities.flow = true`；缺省读作 false。另公布 `capabilities.flow_routing = true` 的节点支持 `choice` 构件、`check` 和 `judge` 步骤、`gate` 的 `question` 形式、`flow.draft` 和 `flow.checks`；没有它的节点保存和开始含有这几样的定义时回 `unsupported`。流程的 `name`、`title`、`label`、`prompt`、`note`、`question` 是用户内容，和会话内容一样只在 E2E 通道里走。
+
+| 方法 | 方向 | 说明 |
+|---|---|---|
+| `flow.list` | C→D | `{}` → `{ flows: [FlowSummary] }`：内置模板在前，人保存的按 `updated_ms` 从新到旧。`FlowSummary` 是 `Flow` 去掉 `body`，`roles` 只留各角色的 `label`。库里读不出来的一行也列出来（存着的定义解析不出来：只有 `id`、名字和时间是真的，`format` 是 0，`roles` 为空，`errors` 里一条 `format`），可以删掉或用同一个 `id` 覆盖 |
+| `flow.get` | C→D | `{ id }` → `Flow`。`id` 既不是 `builtin:` 开头也不是小写带连字符的 UUID → `invalid`；不存在 → `not_found` |
+| `flow.validate` | C→D | `{ flow }` → `{ errors: [FlowIssue], warnings: [FlowIssue], bounds? }`：只校验，不保存；有错误时没有 `bounds`。`flow.id` 可以缺省 |
+| `flow.put` | C→D | `{ flow, if_updated_ms? }` → `Flow`：按 `flow.id`（客户端生成的小写带连字符 UUID）新建或整份替换；只由人调用，自报 `mcp` 的连接 → `forbidden`（最先检查）。有校验错误 → `invalid`（`data.field = "flow"`，`data.reason` 是第一个问题的 `code`，`data.issues` 是全部），第一个问题是 `unsupported` 时错误码也是 `unsupported`。`builtin:` 的 `id` → `forbidden`（`data.reason = "builtin"`）。`if_updated_ms` 对不上 → `invalid`（`data.reason = "changed"`，`data.updated_ms` 是现在的值），给了而流程不存在 → `not_found`。人保存的流程最多 100 份（`invalid`，`data.field = "flows"`，`data.reason = "too_many"`）。没有变化的保存是空操作 |
+| `flow.delete` | C→D | `{ id }` → `{}`；只由人调用。内置的 → `forbidden`（`data.reason = "builtin"`）；`id` 不是小写带连字符的 UUID → `invalid`；不存在 → `not_found` |
+| `flow.changed` | D→C notification | `{ id, flow?: FlowSummary, deleted }`：保存、删除之后发给所有在线客户端；Twin 设备收不到 |
+| `flow.start` | C→D | `{ todo_id, flow_id, run_id?, project?, base?, roles?, limits? }` → `{ run: FlowRun, todo: Todo }`：在一个清单项上开始一次运行；只由人调用。检查的顺序和每一种拒绝见 [spec/daemon.md § 30.6](spec/daemon.md#306-开始运行)（清单项的状态不允许时是 `invalid`，`data.field = "todo_id"`，`data.reason` 是 `twin_source` / `closed` / `repeat_template` / `run_active`（另带 `data.run_id`）/ `too_many_runs`）。`run_id` 按它幂等 |
+| `flow.runs` | C→D | `{ todo_id?, active_only?, limit?, before_ms? }` → `{ runs: [FlowRun], has_more }`：按 `started_ms` 从新到旧，`limit` 缺省 50、上限 200 |
+| `flow.run_get` | C→D | `{ id, after_seq? }` → `{ run: FlowRun, flow: Flow, execs: [FlowExec], has_more }`：`flow` 是开始时的快照，之后改流程不影响它 |
+| `flow.run_pause` | C→D | `{ id }` → `FlowRun`；只由人调用。运行须是 `running`（否则 `invalid`，`data.reason = "not_running"`）。已经在跑的 turn 继续 |
+| `flow.run_resume` | C→D | `{ id, limits?, clear?, loop? }` → 写入的 `FlowRun`；只由人调用。运行须是 `paused`（否则 `invalid`，`data.reason = "not_paused"`）。`limits` 接受 `max_dispatches?` 和 `deadline_ms?`，`clear` 接受 `["deadline_ms"]`，`loop` 是 `again` 或 `proceed`。各原因所需的参数见 [spec/daemon.md § 30.10](spec/daemon.md#3010-上限暂停和恢复) |
+| `flow.gate_answer` | C→D | `{ run_id, seq, decision: approve \| stop, approved?, choice?, answer? }` → `FlowRun`；只由人调用。放行 `review` 时须提供符合列表声明的 `approved`；放行 `question` 时，声明了选项的须带 `choice`（某个选项的 `value`），`answer` 是人写的回答（≤ 4 KiB，没有选项时必填）；别的形式带了这些字段 → `invalid`（`data.field` 是带了的那个）。重复答复或对错序号答复返回 `invalid`（`data.reason = "not_waiting"`）。见 [spec/daemon.md § 30.9](spec/daemon.md#309-gate-步骤) |
+| `flow.draft` | C→D | `{ description, project? }` → `{ flow?: Flow, errors: [FlowIssue], warnings: [FlowIssue], bounds?, error?: JudgeError }`；只由人调用。用判断后端的 `flow` 位置按一句话的描述起草一份定义，校验之后返回，**不保存**；返回的 `flow` 没有 `id`。同步等到调用结束（最长是后端时限的两倍），客户端要给这个请求更长的时限。没配后端、有别的判断调用在进行、今天的次数用完 → `invalid`（`data.reason` 是 `not_configured` / `busy` / `budget`，后者带 `data.used`、`data.limit`）。调用出错或回答解析不出定义时没有 `flow`，`error` 是判断后端的错误。见 [spec/daemon.md § 30.20](spec/daemon.md#3020-起草) |
+| `flow.checks` | C→D | `{ project? }` → `{ checks: [FlowCheck] }`：机器上定义的检查命令，给了 `project` 只列这个项目的。`FlowCheck { project, name, command: [string], timeout_ms, updated_ms }`。只读；定义和删除只在节点的本机通道上（`anycon flow check set` / `rm`），经 hub 的连接没有对应的方法。见 [spec/daemon.md § 30.18](spec/daemon.md#3018-check-步骤) |
+| `flow.run_cancel` | C→D | `{ id }` → `FlowRun`；只由人调用。已经结束的 → `invalid`（`data.reason = "finished"`） |
+| `flow.config_get` | C→D | `{}` → `{ config: { paused, daily_dispatches, max_sessions }, today: { dispatches }, active_sessions }` |
+| `flow.config_set` | C→D | `{ paused?, daily_dispatches?, max_sessions? }` → 同 `flow.config_get`；只由人调用 |
+| `flow.run_changed` | D→C notification | `{ run: FlowRun }`：运行开始、状态变了、被取消 |
+| `flow.run_exec` | D→C notification | `{ run_id, exec: FlowExec }`：多了一条执行，或者一条执行变了（开了会话、结束了）；客户端按 `(run_id, exec.seq)` 整条替换。Twin 设备收不到（`outputs`、`report`、`draft` 是 agent 写的内容） |
+| `flow.config_changed` | D→C notification | `{ config }` |
+
+`Flow { id, name, format: 1, builtin, roles: { [name]: FlowRole }, body: [FlowNode], created_ms, updated_ms, bounds: { max_dispatches, max_parallel, max_judge_calls }, warnings?: [FlowIssue], errors?: [FlowIssue] }`（`max_judge_calls` 缺省读作 0）。`bounds`、`warnings` 和 `errors` 由 daemon 算，请求里带了也忽略；`errors` 不为空表示这份存着的流程按现在的规则已经不合格，不能用来开始运行。`FlowNode` 按 `kind` 分：`agent`（步骤：`role`、`prompt`、`inputs?`、`outputs?`、`changes?`、`retries?`）、`gate`（`form: confirm | review | question`、`of?`、`note?`、`options?: [{ value, label? }]`）、`check`（`name`：机器上定义的检查命令的名字）、`judge`（`question`、`inputs?`、`values`、`retries?`）、`loop`（`max`、`until`、`body`）、`map`（`over`、`max`、`body`）、`choice`（`branches: [{ title?, when: FlowCond, body }]`、`otherwise?`）。`FlowIssue { node?, code, field? }`。字段的含义、取值范围、校验规则和各个问题代码见 [spec/daemon.md § 30.2](spec/daemon.md#302-flow) 和 [§ 30.3](spec/daemon.md#303-校验引用和最坏次数)。
+
+`FlowRun` 和 `FlowExec`（一次运行和其中的一次执行）的字段见 [spec/daemon.md § 30.5](spec/daemon.md#305-flowrun-和-flowexec)。`FlowExec` 的 `outputs`、`report`、`draft` 是 agent 写的，按会话内容对待；`check` 执行的 `outputs` 是 `{ result: pass | fail, output }`（命令输出的末尾），`judge` 执行的是 `{ value, reason }`（模型写的），`question` 形式的 `gate` 的是 `{ choice?, answer }`（人写的）。`choice` 的执行带 `branch`：走了第几个分支（从 1 起，0 是 `otherwise`）。`FlowRun.hold` 多一个取值 `judge`，`pause.reason` 另有取值 `check`、`judge`（[spec/daemon.md § 30.18](spec/daemon.md#3018-check-步骤)、[§ 30.19](spec/daemon.md#3019-judge-步骤)）和 `agent_unavailable`（镜像 agent 担任角色时，[§ 30.16](spec/daemon.md#3016-镜像-agent-担任角色)）。`Todo` 多一个 `runs`（这一项上开始过的运行），「经过」多四种事件 `flow_started` / `flow_waiting` / `flow_resumed` / `flow_finished`，都不含会话内容；客户端遇到不认识的事件种类照常忽略。一项有没结束的运行时，不能把它交给 Twin（`todo.update { handler: twin }` → `invalid`，`data.reason = "run_active"`）；关闭或删除这一项会先取消它的运行。
+
+`kind`、输出的 `type`、`form`、`op`、`changes`、`code`、`hold`、`pause.reason` 之后会多出新的取值。更新的 daemon 发来的、旧客户端不认识的取值，在线路上是它原来的字符串：客户端要放在缺省分支里处理（显示成「这个版本看不懂的步骤」），不能因此解析失败。daemon 在保存时拒绝它自己不认识的取值。
 
 ## 6. 会话事件
 

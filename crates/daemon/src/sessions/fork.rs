@@ -72,7 +72,7 @@ impl Sessions {
             || !st.backlog.is_empty()
             || st.promoting
             || st.scratch_copy.try_lock().is_err()
-            || st.wt_busy.is_some()
+            || st.wt_busy().is_some()
             || matches!(
                 st.row.status,
                 SessionStatus::Queued
@@ -136,7 +136,7 @@ impl Sessions {
             Some(SessionWorkspace::Worktree { base, .. }) => base.as_deref().is_none_or(str::is_empty),
             Some(SessionWorkspace::Local) => false,
         };
-        let worktree = match (&st.row.project, &st.wt) {
+        let worktree = match (&st.row.project, st.wt_row()) {
             (Some(project), Some(wt)) if inherit_base => {
                 // 读分支时仍持会话锁，同一个 send 不能跨过历史水位和分支快照。
                 if !self.d.worktrees.available() {
@@ -153,7 +153,7 @@ impl Sessions {
                     )
                 })?;
                 let base_sha =
-                    self.d.worktrees.resolve_commit(&dir, &base_spec(wt)).await.unwrap_or_else(|| wt.base_sha.clone());
+                    self.d.worktrees.resolve_commit(&dir, &base_spec(&wt)).await.unwrap_or_else(|| wt.base_sha.clone());
                 Some(InheritedWorktreeBase {
                     base: wt.base.clone(),
                     base_display: wt.base_display.clone(),
@@ -226,7 +226,7 @@ fn check_scratch_source(st: &St, seq: u64) -> RpcResult<()> {
 
 impl St {
     pub(super) fn scratch_copy_idle(&self) -> RpcResult<()> {
-        if self.wt_busy == Some(WtBusy::Rewinding) {
+        if self.wt_busy() == Some(WtBusy::Rewinding) {
             return Err(err(ErrorCode::Busy, "the session is rewinding"));
         }
         self.scratch_copy.try_lock().map(|_| ()).map_err(|_| {

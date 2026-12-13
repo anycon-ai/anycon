@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ErrorCode, NodeInfo } from '@/protocol'
+import i18n from '@/i18n'
 import { handleNotification } from '@/features/sync/notifications'
 import { useNodes } from '@/stores/nodes'
 import { nodeEntry, nodeInfo } from '@/test/factories'
@@ -278,5 +279,170 @@ describe('Mirror links', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
     await screen.findByText(/No mirror connections yet/)
     expect(rpc.calls.find((call) => call.method === 'mirror.unlink')).toMatchObject({ nodeId: MIRROR_PROJECT, params: { node_id: MIRROR_HOST } })
+  })
+
+  describe('trust in the reviewer', () => {
+    const reviewerAgent = { id: 'claude', label: 'Claude', allow_custom_model: false, models: [], status: 'ready' as const, reviewer: true }
+    const trustCalls = () => rpc.calls.filter((call) => call.method === 'mirror.link_set')
+    const trustSwitch = async () => screen.findByRole('switch', { name: "Trust the reviewer on Builder" })
+
+    it('shows the switch off with its explanation always visible, then on from trust_reviewer', async () => {
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      renderLinks()
+      const off = await trustSwitch()
+      expect(off).toHaveAttribute('aria-checked', 'false')
+      expect(off).toBeEnabled()
+      const explanation = 'When on, agents from Builder can run commands on this node without your approval in Auto mode, when their reviewer allows them. The review happens on Builder; this node cannot verify it.'
+      expect(screen.getByTestId('mirror-trust')).toHaveTextContent(explanation)
+      expect(off).toHaveAccessibleDescription(explanation)
+      expect(screen.queryByTestId('mirror-trust-no-reviewer')).toBeNull()
+      expect(screen.queryByTestId('mirror-trust-disabled')).toBeNull()
+    })
+
+    it('renders an on link as checked and keeps the explanation', async () => {
+      daemon.links = [mirrorLink({ trust_reviewer: true, status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      renderLinks()
+      expect(await trustSwitch()).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByTestId('mirror-trust')).toHaveTextContent('When on, agents from Builder')
+    })
+
+    it('turning on asks for the node password, retries after a wrong one, then sends it and re-reads the links', async () => {
+      daemon.password = 'project-password'
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      renderLinks()
+      await userEvent.click(await trustSwitch())
+      const dialog = await screen.findByTestId('owner-dialog')
+      expect(dialog).toHaveTextContent('to confirm trusting the reviewer on Builder')
+      submitPassword('wrong')
+      expect(await screen.findByText('That is not the node password.')).toBeInTheDocument()
+      submitPassword('project-password')
+      await waitFor(() => expect(screen.queryByTestId('owner-dialog')).toBeNull())
+      expect(await trustSwitch()).toHaveAttribute('aria-checked', 'true')
+      expect(trustCalls().map((call) => call.params)).toEqual([
+        { node_id: MIRROR_HOST, trust_reviewer: true },
+        { node_id: MIRROR_HOST, trust_reviewer: true, confirm: 'wrong' },
+        { node_id: MIRROR_HOST, trust_reviewer: true, confirm: 'project-password' },
+      ])
+      expect(trustCalls().every((call) => call.nodeId === MIRROR_PROJECT)).toBe(true)
+      expect(rpc.methods().filter((method) => method === 'mirror.links').length).toBeGreaterThan(1)
+    })
+
+    it('turning on without a password needs none when the node accepts the call', async () => {
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      renderLinks()
+      await userEvent.click(await trustSwitch())
+      await waitFor(() => expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true'))
+      expect(screen.queryByTestId('owner-dialog')).toBeNull()
+    })
+
+    it('tells the user to run anycon mirror trust on the node when it has no password on the machine', async () => {
+      daemon.trustError = rpcError('forbidden', 'confirm', 'owner_password_unset')
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      renderLinks()
+      await userEvent.click(await trustSwitch())
+      expect(await screen.findByTestId('owner-owner_password_unset')).toBeInTheDocument()
+      expect(screen.getByTestId('owner-machine-hint')).toHaveTextContent(`Run \`anycon mirror trust ${MIRROR_HOST}\` in a terminal on this node.`)
+      expect(trustCalls()).toHaveLength(1)
+    })
+
+    it('turning off applies directly with no confirmation, even with a password set and the target switch off', async () => {
+      daemon.password = 'project-password'
+      daemon.links = [mirrorLink({ trust_reviewer: true, status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      useNodes.setState({ byId: { ...useNodes.getState().byId, [MIRROR_PROJECT]: nodeEntry({ id: MIRROR_PROJECT, name: 'Project node', info: mirrorInfo({ mirror_target: false }) }) } })
+      renderLinks()
+      const on = await trustSwitch()
+      expect(on).toBeEnabled()
+      await userEvent.click(on)
+      await waitFor(() => expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false'))
+      expect(screen.queryByTestId('owner-dialog')).toBeNull()
+      expect(trustCalls().map((call) => call.params)).toEqual([{ node_id: MIRROR_HOST, trust_reviewer: false }])
+    })
+
+    it('is disabled with a reason when the target switch is off and trust is off', async () => {
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      useNodes.setState({ byId: { ...useNodes.getState().byId, [MIRROR_PROJECT]: nodeEntry({ id: MIRROR_PROJECT, name: 'Project node', info: mirrorInfo({ mirror_target: false }) }) } })
+      renderLinks()
+      expect(await trustSwitch()).toBeDisabled()
+      expect(screen.getByTestId('mirror-trust-disabled')).toHaveTextContent('This node has turned off using agents from other nodes.')
+    })
+
+    it('is disabled with a reason when this node is offline', async () => {
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      const view = renderLinks()
+      expect(await trustSwitch()).toBeEnabled()
+      useNodes.setState({ byId: { ...useNodes.getState().byId, [MIRROR_PROJECT]: nodeEntry({ id: MIRROR_PROJECT, name: 'Project node', conn: 'peer_offline', info: mirrorInfo() }) } })
+      view.rerender(<MirrorLinks node={useNodes.getState().byId[MIRROR_PROJECT]!} />)
+      expect(screen.getByRole('switch')).toBeDisabled()
+      expect(screen.getByTestId('mirror-trust-disabled')).toHaveTextContent('This node is offline. Trust can be changed once it is back.')
+      expect(screen.getByRole('switch')).toHaveAccessibleDescription(/Trust can be changed once it is back/)
+    })
+
+    it('is disabled while this node is offline even when trust is on (turning off needs the node too)', async () => {
+      daemon.links = [mirrorLink({ trust_reviewer: true, status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      const view = renderLinks()
+      expect(await trustSwitch()).toBeEnabled()
+      useNodes.setState({ byId: { ...useNodes.getState().byId, [MIRROR_PROJECT]: nodeEntry({ id: MIRROR_PROJECT, name: 'Project node', conn: 'peer_offline', info: mirrorInfo() }) } })
+      view.rerender(<MirrorLinks node={useNodes.getState().byId[MIRROR_PROJECT]!} />)
+      expect(screen.getByRole('switch')).toBeDisabled()
+      expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
+    })
+
+    it('names each switch after its node, so several links are told apart', async () => {
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) }), mirrorLink({ node_id: 'other', name: 'Second', status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      renderLinks()
+      await screen.findByRole('switch', { name: 'Trust the reviewer on Builder' })
+      expect(screen.getByRole('switch', { name: 'Trust the reviewer on Second' })).toBeInTheDocument()
+    })
+
+    it('re-reads the links after a failed turn-off, which may already have taken effect on the node', async () => {
+      daemon.links = [mirrorLink({ trust_reviewer: true, status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      renderLinks()
+      const on = await trustSwitch()
+      const before = rpc.methods().filter((method) => method === 'mirror.links').length
+      rpc.handlers['mirror.link_set'] = () => {
+        daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) })]
+        throw rpcError('internal')
+      }
+      await userEvent.click(on)
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not change trust in the reviewer. Try again.')
+      await waitFor(() => expect(rpc.methods().filter((method) => method === 'mirror.links').length).toBeGreaterThan(before))
+      await waitFor(() => expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false'))
+    })
+
+    it('says Auto mode will not appear when no shared agent offers a reviewer', async () => {
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [{ ...reviewerAgent, reviewer: undefined }] }) })]
+      renderLinks()
+      await trustSwitch()
+      expect(screen.getByTestId('mirror-trust-no-reviewer')).toHaveTextContent('No agent on Builder offers a reviewer yet (Claude Code 2.1.333 or later is needed). Auto mode will not appear until one does.')
+    })
+
+    it('does not guess about reviewers while the sharing status is unknown', async () => {
+      daemon.links = [mirrorLink({ status: null })]
+      renderLinks()
+      await trustSwitch()
+      expect(screen.queryByTestId('mirror-trust-no-reviewer')).toBeNull()
+    })
+
+    it.each([
+      [rpcError('forbidden', undefined, 'target_off'), 'This node has turned off using agents from other nodes.'],
+      [rpcError('not_found'), 'This connection no longer exists. Reload the list.'],
+      [rpcError('internal'), 'Could not change trust in the reviewer. Try again.'],
+    ])('explains a failed switch: %#', async (failure, message) => {
+      daemon.trustError = failure
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      renderLinks()
+      await userEvent.click(await trustSwitch())
+      expect(await screen.findByRole('alert')).toHaveTextContent(message)
+      expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
+    })
+
+    it('has a Chinese label and explanation', async () => {
+      await i18n.changeLanguage('zh')
+      daemon.links = [mirrorLink({ status: mirrorStatus({ agents: [reviewerAgent] }) })]
+      renderLinks()
+      await screen.findByRole('switch', { name: '信任 Builder 上的审查器' })
+      expect(screen.getByTestId('mirror-trust')).toHaveTextContent('打开之后，Builder 上的 agent 在「自动」模式的会话里，可以不经你批准在这台节点上执行它的审查器放行的命令。审查在 Builder 上做，这台节点核实不了。')
+      await i18n.changeLanguage('en')
+    })
   })
 })

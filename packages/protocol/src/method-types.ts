@@ -19,6 +19,32 @@ import type {
   BlobPutChunkParams,
   Empty,
   EnrollInfo,
+  Flow,
+  FlowChanged,
+  FlowChecksParams,
+  FlowChecksResult,
+  FlowConfigChanged,
+  FlowConfigGetResult,
+  FlowConfigSetParams,
+  FlowDraftParams,
+  FlowDraftResult,
+  FlowGateAnswerParams,
+  FlowIdParams,
+  FlowListResult,
+  FlowPutParams,
+  FlowRun,
+  FlowRunChanged,
+  FlowRunExec,
+  FlowRunGetParams,
+  FlowRunGetResult,
+  FlowRunIdParams,
+  FlowRunResumeParams,
+  FlowRunsParams,
+  FlowRunsResult,
+  FlowStartParams,
+  FlowStartResult,
+  FlowValidateParams,
+  FlowValidateResult,
   FsListParams,
   FsListResult,
   FsReadParams,
@@ -37,6 +63,7 @@ import type {
   MirrorEventNotice,
   MirrorLink,
   MirrorLinkParams,
+  MirrorLinkSetParams,
   MirrorLinksResult,
   MirrorRespondParams,
   MirrorResultParams,
@@ -322,6 +349,22 @@ export interface RequestMethods {
   'rule.update': { params: RuleUpdateParams; result: Rule }
   'rule.delete': { params: RuleDeleteParams; result: Empty }
   'rule.preview': { params: RulePreviewParams; result: RulePreviewResult }
+  'flow.list': { params: Empty; result: FlowListResult }
+  'flow.get': { params: FlowIdParams; result: Flow }
+  'flow.validate': { params: FlowValidateParams; result: FlowValidateResult }
+  'flow.put': { params: FlowPutParams; result: Flow }
+  'flow.delete': { params: FlowIdParams; result: Empty }
+  'flow.start': { params: FlowStartParams; result: FlowStartResult }
+  'flow.runs': { params: FlowRunsParams; result: FlowRunsResult }
+  'flow.run_get': { params: FlowRunGetParams; result: FlowRunGetResult }
+  'flow.run_pause': { params: FlowRunIdParams; result: FlowRun }
+  'flow.run_resume': { params: FlowRunResumeParams; result: FlowRun }
+  'flow.draft': { params: FlowDraftParams; result: FlowDraftResult }
+  'flow.checks': { params: FlowChecksParams; result: FlowChecksResult }
+  'flow.gate_answer': { params: FlowGateAnswerParams; result: FlowRun }
+  'flow.run_cancel': { params: FlowRunIdParams; result: FlowRun }
+  'flow.config_get': { params: Empty; result: FlowConfigGetResult }
+  'flow.config_set': { params: FlowConfigSetParams; result: FlowConfigGetResult }
   'rule.extract': { params: RuleExtractParams; result: RuleExtractResult }
   'rule.extract_runs': { params: RuleExtractRunsParams; result: RuleExtractRunsResult }
   'node.mirror_link_code': { params: Empty; result: NodeMirrorLinkCodeResult }
@@ -342,6 +385,7 @@ export interface RequestMethods {
   'mirror.scope_get': { params: MirrorScopeGetParams; result: MirrorScopeGetResult }
   'mirror.scope_set': { params: MirrorScopeSetParams; result: MirrorScope }
   'mirror.link': { params: MirrorLinkParams; result: MirrorLink }
+  'mirror.link_set': { params: MirrorLinkSetParams; result: MirrorLink }
   'mirror.links': { params: Empty; result: MirrorLinksResult }
   'mirror.unlink': { params: MirrorUnlinkParams; result: Empty }
   'twin.get': { params: TwinGetParams; result: TwinGetResult }
@@ -390,6 +434,10 @@ export interface NotificationMethods {
   'todo.event': { params: TodoEventNotice }
   'todo.state_changed': { params: RepeatStateChanged }
   'rule.changed': { params: RuleChanged }
+  'flow.changed': { params: FlowChanged }
+  'flow.run_changed': { params: FlowRunChanged }
+  'flow.config_changed': { params: FlowConfigChanged }
+  'flow.run_exec': { params: FlowRunExec }
   'rule.extract_done': { params: RuleExtractDone }
   'mirror.event': { params: MirrorEventNotice }
   'mirror.call': { params: MirrorCall }

@@ -1,17 +1,18 @@
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Popover } from 'radix-ui'
-import { Brain, ChevronDown, Cpu, Info, ShieldAlert, ShieldCheck, ShieldHalf, SlidersHorizontal, SquareSlash } from 'lucide-react'
+import { ChevronDown, Info, ShieldAlert, ShieldCheck, ShieldHalf, SlidersHorizontal, SquareSlash } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { localizeAgentMode } from '@/features/mirror/agent'
 import type { AgentInfo, CommandInfo, ConfigOption, ModeInfo } from '@/protocol'
-import { activeOptionsOf, findModel, selectModel, thinkingChoices, type Selection, type SettingsField } from '@/features/settings/resolve'
+import { activeOptionsOf, selectModel, type Selection, type SettingsField } from '@/features/settings/resolve'
 import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { Input, Select } from '@/ui/Field'
-import { Menu, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/ui/Menu'
+import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@/ui/Menu'
 import { Chip, Switch } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
+import { ModelThinkingControl } from './ModelThinkingControl'
 
 const NO_MODELS: readonly string[] = []
 
@@ -58,7 +59,7 @@ export function optionTrigger(stacked: boolean, pending = false): string {
 
 /**
  * 模型 / 思考 / 权限模式 / 更多选项。全部由 AgentInfo 驱动，不内置 agent 知识（spec/web.md § 5）。
- * 内联布局：左组 `[left][权限][更多]`，右组 `[right][模型][思考]` 靠右；堆叠布局从上到下排。
+ * 内联布局：左组 `[left][权限][更多]`，右组 `[right][模型 + 思考]` 靠右；堆叠布局从上到下排。
  */
 export function SettingsControls({ agent, value, onChange, disabled, disabledReason, pending, dangerousForbidden, customKey, idPrefix, layout = 'inline', left, right, onInsertCommand }: SettingsControlsProps) {
   const { t } = useTranslation()
@@ -70,9 +71,6 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
 
   const models = agent.models ?? []
   const modes = (agent.modes ?? []).map((mode) => localizeAgentMode(t, agent, mode))
-  const model = findModel(agent, value.model)
-  const choices = thinkingChoices(agent, value.model)
-  const thinking = choices.find((c) => c.id === value.thinking)
   const mode = modes.find((m) => m.id === value.mode)
   const extra = agent.options ?? []
   const stacked = layout === 'stacked'
@@ -94,90 +92,26 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
   const trigger = (field: SettingsField): string => optionTrigger(stacked, isPending(field))
   // 离线说明优先；其次是「排队中，本轮结束后生效」
   const titleFor = (field: SettingsField): string | undefined => (disabled ? disabledReason : isPending(field) ? t('options.queuedChange') : undefined)
-  // 右组的菜单从右边对齐（贴着输入框右缘），堆叠时从左边
-  const rightAlign = stacked ? 'start' : 'end'
   // 按钮上显示的是当前值；可访问名称是「选项: 当前值」（只写「模型」的话读屏听不到选的是哪个，也听不到危险的权限模式）
-  const modelText = model?.label ?? (value.model || t('options.modelAgentDefault'))
-  const thinkingText = thinking ? thinking.label || thinking.id : (value.thinking ?? t('options.thinking'))
   const modeText = mode?.label ?? value.mode ?? t('options.mode')
   const modeRisk = mode?.risk === 'dangerous' || mode?.risk === 'safe' ? `, ${t(`options.risk.${mode.risk}`)}` : ''
 
-  // 模型：只有一个模型且不允许自定义时不显示
-  const modelEl =
-    models.length > 1 || agent.allow_custom_model ? (
-      <div className={cn(stacked && 'space-y-1')}>
-        {stacked ? <p className="text-xs font-medium text-fg-subtle">{t('options.model')}</p> : null}
-        <Menu>
-          <MenuTrigger asChild>
-            <button type="button" disabled={disabled} title={titleFor('model')} className={trigger('model')} data-testid={`${idPrefix}-model`} data-value={value.model} data-pending={isPending('model') || undefined} aria-label={[`${t('options.model')}: ${modelText}`, ...(model?.tags ?? [])].join(', ')}>
-              {stacked ? <Cpu className="size-3.5 shrink-0 text-fg-subtle" aria-hidden /> : null}
-              <span className="truncate">{modelText}</span>
-              {model?.tags?.map((tag) => (
-                <Chip key={tag}>{tag}</Chip>
-              ))}
-              <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
-            </button>
-          </MenuTrigger>
-          <MenuContent className="w-72" align={rightAlign}>
-            <MenuRadioGroup value={value.model} onValueChange={pickModel}>
-              {models.map((m) => (
-                <MenuRadioItem key={m.id} value={m.id} testId={`${idPrefix}-model-${m.id}`}>
-                  <span className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-medium">{m.label}</span>
-                    {m.default ? <Chip tone="accent">{t('options.default')}</Chip> : null}
-                    {m.tags?.map((tag) => (
-                      <Chip key={tag}>{tag}</Chip>
-                    ))}
-                  </span>
-                  {m.description ? <span className="block text-xs text-fg-subtle">{m.description}</span> : null}
-                </MenuRadioItem>
-              ))}
-              {customs.map((id) => (
-                <MenuRadioItem key={id} value={id} testId={`${idPrefix}-model-${id}`}>
-                  <span className="font-mono text-[0.8125rem]">{id}</span>
-                  <span className="block text-xs text-fg-subtle">{t('options.customModel')}</span>
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-            {agent.allow_custom_model ? (
-              <>
-                <MenuSeparator />
-                <MenuItem onSelect={() => setCustomOpen(true)} testId={`${idPrefix}-model-custom`}>
-                  {t('options.customEllipsis')}
-                </MenuItem>
-              </>
-            ) : null}
-          </MenuContent>
-        </Menu>
-      </div>
-    ) : null
-
-  // 思考等级：下拉，只列所选模型的等级；模型不支持时整体隐藏
-  const thinkingEl =
-    choices.length > 0 ? (
-      <div className={cn(stacked && 'space-y-1')}>
-        {stacked ? <p className="text-xs font-medium text-fg-subtle">{t('options.thinking')}</p> : null}
-        <Menu>
-          <MenuTrigger asChild>
-            <button type="button" disabled={disabled} title={titleFor('thinking') ?? thinking?.description ?? undefined} className={trigger('thinking')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined} aria-label={`${t('options.thinking')}: ${thinkingText}`}>
-              <Brain className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
-              <span className="truncate">{thinkingText}</span>
-              <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
-            </button>
-          </MenuTrigger>
-          <MenuContent className="w-60" align={rightAlign}>
-            <MenuRadioGroup value={value.thinking ?? ''} onValueChange={(v) => onChange({ ...value, thinking: v })}>
-              {choices.map((c) => (
-                <MenuRadioItem key={c.id} value={c.id} testId={`${idPrefix}-thinking-${c.id}`}>
-                  <span className="font-medium">{c.label || c.id}</span>
-                  {c.description ? <span className="block text-xs text-fg-subtle">{c.description}</span> : null}
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-          </MenuContent>
-        </Menu>
-      </div>
-    ) : null
+  // 模型 + 思考等级：内联是一个按钮、一个弹层；堆叠是模型按钮加铺开的滑块
+  const modelThinkingEl = (
+    <ModelThinkingControl
+      agent={agent}
+      value={value}
+      onChange={onChange}
+      stacked={stacked}
+      disabled={disabled}
+      idPrefix={idPrefix}
+      triggerClassName={optionTrigger(stacked)}
+      isPending={isPending}
+      titleFor={titleFor}
+      customs={customs}
+      onCustom={agent.allow_custom_model ? () => setCustomOpen(true) : undefined}
+    />
+  )
 
   // 权限模式
   const modeEl =
@@ -264,8 +198,7 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
         <>
           {left}
           {right}
-          {modelEl}
-          {thinkingEl}
+          {modelThinkingEl}
           {modeEl}
           {moreEl}
           {commandsEl}
@@ -280,8 +213,7 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
           </div>
           <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
             {right}
-            {modelEl}
-            {thinkingEl}
+            {modelThinkingEl}
           </div>
         </>
       )}

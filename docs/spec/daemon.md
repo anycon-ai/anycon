@@ -239,7 +239,7 @@ AgentInfo {
     label:       "Opus 5.5"
     description: "Latest release"
     default:     bool
-    thinking?:   { options: [ { id: "low", label } … ], default: "medium" }   // 按模型不同
+    thinking?:   { options: [ { id: "low", label } … ], default: "medium" }   // 按模型不同；options 从浅到深排
     tags?:       [ "1m" ]
   } ]
   allow_custom_model: bool             // 允许用户输入列表外的模型 id
@@ -398,6 +398,8 @@ SessionSettings {
 `session.create` 和 `session.set_settings` 都收这个结构。daemon 校验：模型在列表里或 `allow_custom_model`；思考等级在该模型的选项里；mode 在列表里；否则 `invalid_settings { field, reason }`。`dangerous` 的 mode 还要 `permissions.allow_dangerous_modes = true`，不满足返回 `forbidden`（CLI 退出码 5），而不是 `invalid_settings`；`allow_dangerous_modes = false` 时 `agent.list` 本来就不列出这些模式，所以只有绕过 UI 直接指定才会撞上。这条检查**不只在 create / set_settings 时做**：会话每次拉起 agent 进程（idle 超时后的 resume、`restart_required` 重启、daemon 重启后的 interrupted、`session.restart`）前都按**当前配置**重新判断；配置在会话存续期间被收紧时，turn 以 `forbidden` 失败，不会悄悄带着危险模式再跑。`node.set_agent_defaults` 同样受这条约束
 
 会话 `env`：`permissions.allow_session_env = false`（默认）时带 `env` 会被拒绝；开启后每个键过 `env_key_allowed`，规则见 [§ 5.5](#55-子进程环境)。拒绝返回 `invalid_settings { field: "env.<KEY>" }`
+
+`thinking.options` 的顺序有意义：从浅到深（Web 画成分档滑块，最后一档就是「拉满」，web.md § 5.2）。Claude Code 是 `off`（能关时）在前、后面按 CLI 的 `supportedEffortLevels`；Codex 按 `model/list` 的 `supportedReasoningEfforts`；ACP 按 agent 给的 `thought_level` 选项原样排。例外是 Codex 不在 `model/list` 里的模型：它的等级是列表里各模型共有的那些，用户配置的 `model_reasoning_effort` 不在其中时追加在最后（adapter 不知道一个陌生等级该排在哪）。
 
 一个例外：只改 `model` 而原 `thinking` 不在新模型的选项里时，daemon **不报错**，而是回落到新模型的默认等级，并在 `settings_changed` 事件里给出实际生效的完整 settings（客户端据此提示「思考等级已调整为 medium」）。模型切换是高频操作，不该因为等级名对不上而失败。
 

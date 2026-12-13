@@ -191,6 +191,8 @@ await node.discardAttachment(ref)                                         // 传
 
 `draft` 和 `checks` 要节点公布 `capabilities.flow_routing`（[daemon.md § 30.18](daemon.md#3018-check-步骤)、[§ 30.20](daemon.md#3020-起草)）。`draft` 同步等判断后端起草完，缺省 RPC 时限 16 分钟（一次起草最长是判断后端时限的两倍，后端的时限设得长时调用方要自己给更长的 `timeoutMs`），可用 `RequestOptions.timeoutMs` / `signal` 覆盖或取消等待；取消等待不取消节点上的调用，它照常计入每天的判断调用次数。结果里的 `flow` 没有保存，也没有 `id`：调用方看过、改过之后自己生成 UUID 再 `put`。`checks` 只读：SDK 是经 hub 连接的客户端，定义检查命令的方法只在节点的本机通道上，SDK 没有对应的封装。`gateAnswer` 的 `choice` / `answer` 用于提问形式的 gate（[daemon.md § 30.9](daemon.md#309-gate-步骤)）。`flow_changed`、`flow_run_changed`、`flow_run_exec` 分别透传 `flow.changed`、`flow.run_changed`、`flow.run_exec` 的完整通知体。客户端按 `(run_id, exec.seq)` 整条替换执行记录。
 
+并行（[daemon.md § 30.21](daemon.md#3021-并行)）不加方法：`parallel` 构件和 `map` 的 `parallel` / `resolve` 走 `put` / `validate`，车道和合并在 `FlowRun.lanes`、`FlowExec.lane` / `merge` 里，冲突的恢复是 `runResume` 的 `merge`。节点没有公布 `capabilities.flow_parallel` 时，调用方不要保存带这几样的定义：旧节点拒绝 `parallel`，却会忽略 `map` 的两个字段、按串行跑。SDK 不替调用方检查。
+
 ### 节点更新
 
 `await node.info()` 的 `capabilities.update` 表示节点有 `update` 状态。订阅 `node.on('update_changed', listener)` 接收状态和已知版本变化。`await node.update()` 请求安装已发现的正式新版，返回已接收的状态。机器本地的远程开关、安装方式、回滚记录和空闲条件均由 daemon 执行。SDK 只建立到节点的通道，资产下载由 daemon 完成。见 [daemon.md § 24](daemon.md#24-更新检查)。

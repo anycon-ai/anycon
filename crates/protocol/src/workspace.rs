@@ -385,9 +385,12 @@ pub struct WorktreeInfo {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_title: Option<String>,
-    /// 这个 worktree 属于哪次流程运行（运行自己的 worktree，没有会话归属）；普通 worktree 为空。
+    /// 这个 worktree 属于哪次流程运行（含车道的 worktree）；普通 worktree 为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// 所属流程车道的编号；运行自己的和普通 worktree 没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_lane: Option<u32>,
     pub state: WorktreeState,
     /// 未提交的文件数（含未跟踪的）；目录不在时为 0。
     pub uncommitted: u32,

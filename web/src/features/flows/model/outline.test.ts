@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Flow, FlowNode } from '@/protocol'
-import { addReview, consumers, duplicate, identifier, locate, newStep, references, remove, renameRole, renameStep, rows } from './outline'
+import { addReview, consumers, duplicate, identifier, locate, newStep, normalizeFlow, references, remove, renameRole, renameStep, rows } from './outline'
 import { canMove, insert, move } from './move'
 
 const check = (id: string): Extract<FlowNode, { kind: 'check' }> => ({ kind: 'check', id, name: 'test' })
@@ -119,4 +119,47 @@ it.each([
   const input = structuredClone(tree)
   expect(apply(input)).not.toEqual(tree)
   expect(input).toEqual(tree)
+})
+
+const parallel = (...bodies: FlowNode[][]): Extract<FlowNode, { kind: 'parallel' }> => ({ kind: 'parallel', id: 'p', branches: bodies.map(body => ({ body })) })
+
+it('creates parallel IDs and two empty parts without a resolver', () => {
+  expect(newStep('parallel', flow())).toEqual({ id: 'parallel', kind: 'parallel', branches: [{ body: [] }, { body: [] }] })
+  expect(newStep('parallel', flow(newStep('parallel', flow()))).id).toBe('parallel_2')
+})
+
+it('moves through all parallel parts, entering and leaving from either end', () => {
+  const stages = [flow(x, parallel([y], [z])), flow(parallel([x, y], [z])), flow(parallel([y, x], [z])),
+    flow(parallel([y], [x, z])), flow(parallel([y], [z, x])), flow(parallel([y], [z]), x)]
+  stages.slice(1).forEach((next, i) => {
+    expect(move(stages[i]!, 'x', 1)).toEqual(next)
+    expect(move(next, 'x', -1)).toEqual(stages[i])
+  })
+})
+
+it('counts parallel nesting when moving and inserting whole constructs', () => {
+  const f = flow(loop(map(parallel([], []), { ...loop(), id: 'inner', body: [{ ...map(x), id: 'deep' }] })))
+  expect(canMove(locate(f, 'inner')!, -1)).toBe(false)
+  expect(move(f, 'inner', -1)).toBe(f)
+  expect(insert(f, { parent: 'deep' }, newStep('parallel', f))).toBe(f)
+  expect(insert(f, { parent: 'deep' }, y)).not.toBe(f)
+})
+
+it('renames resolver roles in parallel and map steps and copies their internal references', () => {
+  const f = flow({ ...parallel([x], [{ kind: 'agent', id: 'a', role: 'a', prompt: '', inputs: [{ ref: ref('x') }] }]), resolve: { role: 'a' } }, { ...map(), resolve: { role: 'a' }, parallel: 2 })
+  const renamed = renameRole(f, 'a', 'writer')
+  expect(locate(renamed, 'p')?.step).toMatchObject({ resolve: { role: 'writer' } })
+  expect(locate(renamed, 'm')?.step).toMatchObject({ resolve: { role: 'writer' } })
+  expect(locate(duplicate(f, 'p'), 'a_2')?.step).toMatchObject({ inputs: [{ ref: ref('x_2') }] })
+})
+
+it('normalizes nested serial maps without mutating their draft or concurrent siblings', () => {
+  const serial = { ...map(), parallel: 1, resolve: { role: 'a', retries: 2 } }
+  const concurrent = { ...map(), id: 'other', parallel: 2, resolve: { role: 'a' } }
+  const draft = flow(loop(parallel([serial], [concurrent])))
+  const normalized = normalizeFlow(draft)
+  expect(locate(normalized, 'm')?.step).not.toHaveProperty('parallel')
+  expect(locate(normalized, 'm')?.step).not.toHaveProperty('resolve')
+  expect(locate(draft, 'm')?.step).toMatchObject(serial)
+  expect(locate(normalized, 'other')?.step).toEqual(concurrent)
 })

@@ -171,16 +171,19 @@ pub(crate) async fn cancel_active_locked(c: &Ctx, caller: &Caller, todo_id: &str
 pub(crate) async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notify_todo: bool) -> RpcResult<FlowRun> {
     let before = if notify_todo { activity_of(c, &run.todo_id).await } else { None };
     let now = c.judge.clock().now();
-    let committed: Result<Option<(TodoEvent, Option<String>)>, crate::store::StoreError> = async {
-        let mut tx = c.store.pool().begin().await?;
-        // 在跑的那条执行的会话：提交之后取消它的 turn（取消之后执行记录就是 `failed`，之后读不到了）
-        let session: Option<String> = sqlx::query(
+    let committed: Result<Option<(TodoEvent, Vec<String>)>, crate::store::StoreError> = async {
+        // 先取得写事务，避免会话事件落库后，读快照升级写事务遇到 SQLITE_BUSY_SNAPSHOT。
+        let mut tx = c.store.pool().begin_with("BEGIN IMMEDIATE").await?;
+        // 所有在跑执行的会话：提交之后逐个取消 turn（取消之后执行记录就是 `failed`，之后读不到了）
+        let session: Vec<String> = sqlx::query(
             "SELECT session_id FROM flow_execs WHERE run_id = ? AND status = 'running' AND session_id IS NOT NULL",
         )
         .bind(&run.id)
-        .fetch_optional(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?
-        .map(|r| sqlx::Row::get(&r, 0));
+        .iter()
+        .map(|r| sqlx::Row::get(r, 0))
+        .collect();
         let Some(dispatches) = flow_run_cancel_on(&mut tx, &run.id, now).await? else { return Ok(None) };
         let ev = event_append_on(
             &mut tx,
@@ -197,11 +200,11 @@ pub(crate) async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notif
     let Some((ev, session)) = committed.map_err(internal)? else {
         return Err(invalid("id", "finished", "the flow run has already finished"));
     };
-    c.flows.tasks.remove(&run.id, run.last_seq);
+    c.flows.tasks.remove_run(&run.id);
     // 仍在清单锁里：让在跑的 turn 停下（会话被删了不算错），再叫醒这次运行。约定：运行已经是 `cancelled`，
-    // 调度器的 pass 对它只做一件事：退役取消那一刻在跑的那条执行的会话进程（`retire_agent`），绝不提交、不存引用、不开新的步骤。
+    // 调度器退役取消那一刻运行拥有的会话进程，并安排合并现场的保存和恢复，不提交、不启动新的步骤。
     // 这个唤醒不依赖会话自己的状态变化信号（会话已被删、或 turn 早已结束时后者不会来）。
-    if let Some(sid) = session {
+    for sid in session {
         if let Err(e) = c.sessions.cancel(&sid).await {
             let code = e.data.as_ref().map(|d| d.code);
             if code != Some(ErrorCode::NotFound) {
@@ -228,6 +231,7 @@ pub(crate) async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notif
             }
         }
     }
+    super::exec::cancel::queue(c, &cancelled).await;
     Ok(cancelled)
 }
 

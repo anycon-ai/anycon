@@ -75,7 +75,7 @@ function NodeLibrary({ node, showName }: { node: string; showName: boolean }) {
     return () => { live = false }
   }, [copying, node, online, create, t])
   return <section className="overflow-hidden rounded-lg border border-border bg-surface [overflow-wrap:anywhere]">
-    <div className="space-y-2 bg-bg-subtle px-4 py-3">
+    <div id={'flow-settings-' + node} className="scroll-mt-4 space-y-2 bg-bg-subtle px-4 py-3">
       {showName && <h2 className="font-semibold">{cleanHintText(entry?.name) || param}</h2>}
       {!online && <p role="status">{t('flows.offline')}</p>}
       <Settings node={node} online={online} />

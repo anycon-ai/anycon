@@ -118,6 +118,8 @@ pub fn plan_build_review() -> Flow {
         body: vec![build, review],
     };
     let each = FlowNode::Map {
+        parallel: 1,
+        resolve: None,
         id: "each".into(),
         title: Some("Each step".into()),
         over: ref_("approve", "approved"),

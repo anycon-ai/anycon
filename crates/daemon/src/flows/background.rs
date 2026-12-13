@@ -16,13 +16,12 @@ pub(super) struct Completion {
 }
 
 struct Task {
-    seq: u64,
     result: watch::Receiver<Option<Arc<Completion>>>,
 }
 
 #[derive(Default)]
 pub(crate) struct Tasks {
-    tasks: Mutex<HashMap<String, Task>>,
+    tasks: Mutex<HashMap<(String, u64), Task>>,
     // 取消时不在清单锁内等进程；关停时连已摘下、还没清理完的命令也等。
     checks: watch::Sender<()>,
 }
@@ -43,7 +42,7 @@ impl Tasks {
         work: impl std::future::Future<Output = Completion> + Send + 'static,
     ) {
         let (tx, result) = watch::channel(None);
-        self.tasks.lock().unwrap().insert(run.into(), Task { seq, result });
+        self.tasks.lock().unwrap().insert((run.into(), seq), Task { result });
         let mut shutdown = c.shutdown_tx.subscribe();
         let tracked = check.then(|| self.checks.subscribe());
         let sessions = c.sessions.clone();
@@ -69,7 +68,7 @@ impl Tasks {
 
     pub(super) fn state(&self, run: &str, seq: u64) -> State {
         let tasks = self.tasks.lock().unwrap();
-        let Some(task) = tasks.get(run).filter(|t| t.seq == seq) else { return State::Interrupted };
+        let Some(task) = tasks.get(&(run.to_string(), seq)) else { return State::Interrupted };
         let closed = task.result.has_changed().is_err();
         let result = task.result.borrow().clone();
         match result {
@@ -80,10 +79,11 @@ impl Tasks {
     }
 
     pub(super) fn remove(&self, run: &str, seq: u64) {
-        let mut tasks = self.tasks.lock().unwrap();
-        if tasks.get(run).is_some_and(|t| t.seq == seq) {
-            tasks.remove(run);
-        }
+        self.tasks.lock().unwrap().remove(&(run.to_string(), seq));
+    }
+
+    pub(super) fn remove_run(&self, run: &str) {
+        self.tasks.lock().unwrap().retain(|(r, _), _| r != run);
     }
 
     pub(crate) async fn wait_checks(&self) {

@@ -170,7 +170,7 @@ pub enum Command {
 pub enum FlowCmd {
     /// List built-in and saved flows
     Ls,
-    /// Show a flow's roles, steps, and limits on dispatches and judge calls
+    /// Show roles, step outline, parallel branches, conflict resolution, and limits on dispatches, sessions and judge calls
     Show { id: String },
     /// Print a flow definition as JSON
     Export { id: String },
@@ -192,7 +192,7 @@ pub enum FlowCmd {
     /// List checks or manage them on the node's machine
     #[command(subcommand)]
     Check(FlowCheckCmd),
-    /// Save a flow JSON file, generating an ID if missing
+    /// Save a flow JSON file, generating an ID if missing. Parallel definitions require capabilities.flow_parallel
     Save { file: std::path::PathBuf },
     /// Remove a saved flow
     Rm { id: String },
@@ -204,7 +204,7 @@ pub enum FlowCmd {
         #[arg(long, value_name = "ID")]
         todo: Option<String>,
     },
-    /// Show a run's flow outline, step states, and limits
+    /// Show step and parallel part states, worktree paths, merge results, conflicts and recovery commands
     Status {
         run: String,
         /// Include the tail of each check's output
@@ -333,8 +333,59 @@ pub struct FlowLimitArgs {
     pub deadline: Option<u64>,
 }
 
+#[derive(Debug)]
+pub struct FlowResumeArgs(pub FlowResumeOptions);
+
+impl std::ops::Deref for FlowResumeArgs {
+    type Target = FlowResumeOptions;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Args for FlowResumeArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        FlowResumeOptions::augment_args(cmd)
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        FlowResumeOptions::augment_args_for_update(cmd)
+    }
+}
+
+// clap 的声明式依赖只能要求另一个参数存在，不能要求它等于某个值。
+// 在 FromArgMatches 中检查，保证 try_parse_from 也在连接节点之前拒绝错误组合。
+impl clap::FromArgMatches for FlowResumeArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::checked(FlowResumeOptions::from_arg_matches(matches)?)
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        self.0.update_from_arg_matches(matches)?;
+        Self::validate(&self.0)
+    }
+}
+
+impl FlowResumeArgs {
+    fn checked(args: FlowResumeOptions) -> Result<Self, clap::Error> {
+        Self::validate(&args)?;
+        Ok(Self(args))
+    }
+
+    fn validate(args: &FlowResumeOptions) -> Result<(), clap::Error> {
+        if args.merge_role.is_some() && args.merge.as_deref() != Some("agent") {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--merge-role can only be used with --merge agent",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Args, Debug)]
-pub struct FlowResumeArgs {
+pub struct FlowResumeOptions {
     pub run: String,
     /// Give a paused loop one more iteration
     #[arg(long, conflicts_with = "proceed")]
@@ -342,6 +393,13 @@ pub struct FlowResumeArgs {
     /// Exit a paused loop and continue after it
     #[arg(long)]
     pub proceed: bool,
+    /// Resume a merge conflict: agent retries with a role, resolved accepts your staged or already committed merge,
+    /// drop discards this part's code changes while keeping its outputs and a saved git reference
+    #[arg(long, value_parser = ["agent", "resolved", "drop"], conflicts_with_all = ["again", "proceed"])]
+    pub merge: Option<String>,
+    /// Role for --merge agent; defaults to resolve.role and is required when the flow has no resolve role
+    #[arg(long, value_name = "NAME", requires = "merge", value_parser = parse_flow_role_name)]
+    pub merge_role: Option<String>,
     #[command(flatten)]
     pub limits: FlowLimitArgs,
     /// Clear the run's deadline

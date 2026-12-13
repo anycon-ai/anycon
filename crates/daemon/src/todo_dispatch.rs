@@ -315,19 +315,21 @@ async fn run_activity(sessions: &Arc<Sessions>, todo: &Todo) -> Option<TodoActiv
     use anycon_protocol::FlowRunStatus;
     match sessions.store().flow_latest_run(&todo.id).await {
         Ok(Some((run_id, FlowRunStatus::Running))) => {
-            let session = match sessions.store().flow_current_session(&run_id).await {
+            let current = match sessions.store().flow_current_sessions(&run_id).await {
                 Ok(s) => s,
                 Err(e) => {
-                    tracing::warn!(error = %e, "cannot read the current session of a flow run");
-                    None
+                    tracing::warn!(error = %e, "cannot read the current sessions of a flow run");
+                    Vec::new()
                 }
             };
-            let waiting = match session {
-                Some(sid) => {
-                    sessions.status_of(&sid).await.is_some_and(|(status, _)| status == SessionStatus::WaitingPermission)
+            let mut waiting = false;
+            for sid in current {
+                if sessions.status_of(&sid).await.is_some_and(|(status, _)| status == SessionStatus::WaitingPermission)
+                {
+                    waiting = true;
+                    break;
                 }
-                None => false,
-            };
+            }
             Some(if waiting { TodoActivity::Waiting } else { TodoActivity::Working })
         }
         Ok(Some((_, FlowRunStatus::Done))) => Some(TodoActivity::Review),

@@ -366,7 +366,9 @@
       "size": "请检查大小和数量限制，最多可以嵌套四层。",
       "too_many_dispatches": "请把最多派发次数降到 1000 次以内。",
       "ungated_map": "这份列表是 agent 写的，没有经过你审核就会逐条变成任务。",
-      "unknown": "节点报告了一个这个版本看不懂的问题（{{code}}）。"
+      "unknown": "节点报告了一个这个版本看不懂的问题（{{code}}）。",
+      "parallel_gate": "并行的部分里不能等人：把这一步移到并行之前或之后",
+      "too_parallel": "同时跑的步骤太多了（最多 16 个）"
     },
     "title": "流程",
     "new": "新建流程",
@@ -455,7 +457,8 @@
       "loop": "循环",
       "map": "逐项",
       "choice": "分支",
-      "judge": "判断"
+      "judge": "判断",
+      "parallel": "并行"
     },
     "warning": "提醒",
     "discardShort": "不留改动",
@@ -549,7 +552,55 @@
     "skipped": "都不成立，跳过",
     "chosen": "走了这一支",
     "chosenNumber": "第 {{n}} 个分支",
-    "unavailable": "在这个节点上不可用"
+    "unavailable": "在这个节点上不可用",
+    "parallelSummary": "同时做：{{n}} 支",
+    "parallelPartTitle": "一支：{{title}}",
+    "parallelPart": "第 {{n}} 支",
+    "parallelEach": "，同时 {{n}} 条",
+    "parallelCount": "同时做几条",
+    "parallelHint": "同时做的每一份在各自的 worktree 里，做完之后按顺序合并回来。里面不能放「等人」的步骤。",
+    "resolveWhen": "合并有冲突时",
+    "resolvePause": "停下来等我处理",
+    "resolveAgent": "让一个角色解决",
+    "resolvePrompt": "补充说明（可以不填）",
+    "resolveRetries": "解决不了时再试几次",
+    "parallelBound": "最多同时 {{n}} 个会话",
+    "parallelSlots_other": "这个节点给流程的名额是 {{count}} 个，同时跑的会少一些",
+    "nodeSettings": "节点的流程设置",
+    "parallelStatus": {
+      "queued": "排队等名额",
+      "running": "在做",
+      "done": "做完了，等合并",
+      "merging": "合并中",
+      "conflict": "有冲突",
+      "merged": "已合并",
+      "dropped": "已放弃",
+      "unknown": "这个版本看不懂的状态"
+    },
+    "merge": "合并",
+    "mergeResult": {
+      "clean": "干净合并",
+      "agent": "由 agent 解决",
+      "human": "由你解决",
+      "dropped": "已放弃"
+    },
+    "conflictFiles": "冲突的文件",
+    "moreConflicts": "还有 {{n}} 个",
+    "mergeConflictPart": "合并 {{title}} 的第 {{n}} 支时有冲突",
+    "mergeConflictItem": "合并 {{title}} 的第 {{n}} 条时有冲突",
+    "mergePath": "解决冲突的 worktree",
+    "copyMergePath": "复制 worktree 路径",
+    "mergeUnresolved": "agent 没能解决这些冲突",
+    "mergeAgent": "让 agent 解决",
+    "mergeResolved": "我已经在机器上解决了",
+    "resolveOnMachine": "在上面的路径里解决冲突并 git add，可以不提交",
+    "stillUnresolved": "还有没解决的冲突",
+    "mergeDropPart": "放弃这一支的改动",
+    "mergeDropItem": "放弃这一条的改动",
+    "mergeDropPartNote": "这一支的改动不合并，存在 git 引用里不会丢。它的步骤输出照旧给后面的步骤用。",
+    "mergeDropItemNote": "这一条的改动不合并，存在 git 引用里不会丢。它的步骤输出照旧给后面的步骤用。",
+    "reviewBranch": "改动在这次运行的分支 {{branch}} 上。",
+    "copyReviewPath": "复制运行的 worktree 路径"
   },
   "inbox": {
     "title": "待处理",
@@ -746,7 +797,8 @@
           "judge": "判断后端不可用",
           "git_state": "git 的状态不能继续",
           "worktree": "worktree 没能准备好",
-          "agent_unavailable": "另一个节点上的 agent 现在不可用"
+          "agent_unavailable": "另一个节点上的 agent 现在不可用",
+          "merge_conflict": "合并时有冲突"
         }
       }
     },

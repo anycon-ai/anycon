@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { runCli } from '../helpers/cli.js'
+import { flowDispatchDialog } from '../helpers/flows.js'
 import { commitFile, waitForProjectGit } from '../helpers/git.js'
 import { containsText, exactText } from '../helpers/i18n.js'
 import { readState } from '../helpers/state.js'
@@ -227,23 +228,7 @@ test.describe.serial('流程', () => {
   })
 
   async function dispatchDialog(title: string) {
-    const todo = await cliJson<Id>(readState(), ['todo', 'add', title, ...projectArgs])
-    todoIds.push(todo.id)
-    await page.goto('/todos')
-    const row = page.getByTestId('todo-row').filter({ hasText: title })
-    await expect(row).toBeVisible(ready)
-    await row.getByTestId('todo-main').click()
-    await page.getByTestId('todo-dispatch').click()
-    const dialog = page.getByTestId('dispatch-dialog')
-    await expect(dialog.getByTestId('dispatch-project')).toHaveValue(PROJECT, ready)
-    await expect(dialog.getByTestId('dispatch-workspace-worktree')).toBeChecked(ready)
-    await dialog
-      .getByRole('combobox', { name: exactText('flows.choose') })
-      .selectOption({ label: FLOW }, ready)
-    await expect(
-      dialog.getByRole('combobox', { name: exactText('flows.roleAgent', { role: 'role' }) }),
-    ).toHaveValue('mock', ready)
-    return dialog
+    return flowDispatchDialog(page, PROJECT, FLOW, title, todoIds)
   }
 
   test('e. 从清单项派发，写明检查命令和审批规则，开始后等人回答', async () => {

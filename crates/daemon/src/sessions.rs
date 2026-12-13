@@ -2174,7 +2174,7 @@ impl Sessions {
         if !crate::flows::run_store::run_unfinished(status) {
             return Ok(());
         }
-        let is_current = current == Some(f.seq);
+        let is_current = current.contains(&f.seq);
         let blocked = match op {
             FlowSessionOp::Send => !is_current,
             FlowSessionOp::Archive | FlowSessionOp::Delete => is_current,
@@ -2374,7 +2374,7 @@ impl Sessions {
                 }
                 let current = self.d.store.flow_run_get(run_id).await;
                 if !matches!(current, Ok(Some(r)) if crate::flows::run_store::run_unfinished(r.status)
-                    && !r.pause.as_ref().is_some_and(crate::flows::exec::closeout_suspended))
+                    && !r.pause.as_ref().is_some_and(|p| p.seq == st.row.flow_run.as_ref().map(|f| f.seq) && crate::flows::exec::closeout_suspended(p)))
                 {
                     return RetireOutcome::Skipped(RetireSkip::FlowChanged);
                 }

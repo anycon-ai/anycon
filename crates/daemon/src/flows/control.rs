@@ -4,7 +4,7 @@
 use anycon_protocol::*;
 use serde_json::{json, Value};
 
-use super::engine::{self, ResumeCloseout};
+use super::engine;
 use super::exec::{self, Load, AGENT_EXIT_UNCONFIRMED};
 use super::notice::{self, Wait};
 use super::rpc::{forbidden_human, internal, invalid};
@@ -32,7 +32,9 @@ pub(crate) fn human(caller: &Caller) -> Result<()> {
 }
 
 fn publish(c: &Ctx, run: &FlowRun, event: Option<TodoEvent>) {
-    c.clients.broadcast(methods::FLOW_RUN_CHANGED, FlowRunChanged { run: run.clone() });
+    let mut current = run.clone();
+    c.flows.fill_hold(&mut current);
+    c.clients.broadcast(methods::FLOW_RUN_CHANGED, FlowRunChanged { run: current });
     if let Some(event) = event {
         broadcast_event(&c.clients, &run.todo_id, event);
     }
@@ -70,6 +72,17 @@ pub async fn run_resume(c: &Ctx, caller: &Caller, p: FlowRunResumeParams) -> Res
     check_run_id(&p.id)?;
     let _lock = c.store.todo_lock().lock().await;
     let run = get_run(c, &p.id).await?;
+    if run.status == FlowRunStatus::Paused
+        && run.pause.as_ref().is_some_and(|p| p.reason == FlowPauseReason::MergeConflict)
+        && p.merge.as_ref().is_some_and(|m| matches!(m.action, FlowMergeAction::Resolved | FlowMergeAction::Drop))
+    {
+        let limits = resume_limits(run.limits, FlowPauseReason::MergeConflict, &p, c.judge.clock().now())?;
+        if p.loop_decision.is_some() {
+            return Err(invalid("loop", "unexpected", "this pause does not need a loop decision"));
+        }
+        drop(_lock);
+        return exec::parallel::resume_manual(c, caller, &p, limits).await;
+    }
     resume_locked(c, run, Some((&p, caller)))
         .await?
         .ok_or_else(|| invalid("id", "not_paused", "the flow run is not paused"))
@@ -85,7 +98,7 @@ pub(super) async fn resume_due(c: &Ctx, seen: &FlowRun) -> Result<bool> {
     {
         return Ok(false);
     }
-    if let Some(sid) = c.store.flow_current_session(&run.id).await.map_err(internal)? {
+    for sid in c.store.flow_current_sessions(&run.id).await.map_err(internal)? {
         if c.sessions.flow_view(&sid).await.is_some_and(|v| v.takeover_pending) {
             return Ok(false);
         }
@@ -112,7 +125,7 @@ pub(super) async fn resume_agent_due(c: &Ctx, run_id: &str, wait: &super::sched:
         }
     }
     // 人刚在这一步的会话里发了消息、接手的暂停还没写下：不往人正在用的会话里发东西（同到点的恢复）
-    if let Some(sid) = c.store.flow_current_session(&run.id).await.map_err(internal)? {
+    for sid in c.store.flow_current_sessions(&run.id).await.map_err(internal)? {
         if c.sessions.flow_view(&sid).await.is_some_and(|v| v.takeover_pending) {
             return Ok(false);
         }
@@ -164,8 +177,9 @@ async fn resume_locked(
                 let Load::Run(loaded) = exec::load(c, &run.id).await.map_err(internal)? else {
                     return Err(RpcError::new(ErrorCode::Internal, "the stored flow snapshot cannot be read"));
                 };
-                let (key, round) = engine::paused_loop(&loaded.flow, &loaded.exec_list(), &overrides, reason)
-                    .ok_or_else(|| invalid("loop", "changed", "the paused loop could not be located"))?;
+                let (key, round) =
+                    engine::paused_loop_in_lanes(&loaded.flow, &loaded.exec_list(), &overrides, pause, &loaded.lanes)
+                        .ok_or_else(|| invalid("loop", "changed", "the paused loop could not be located"))?;
                 let ov = overrides.loops.entry(key).or_default();
                 match decision {
                     FlowLoopDecision::Again => {
@@ -179,11 +193,58 @@ async fn resume_locked(
             }
             (None, false) => {}
         }
+        check_resume_merge(reason, p.merge.as_ref())?;
+        if let Some(merge) = &p.merge {
+            if merge.action == FlowMergeAction::Agent {
+                let Load::Run(l) = exec::load(c, &run.id).await.map_err(internal)? else { return Err(run_not_found()) };
+                let e = pause
+                    .seq
+                    .and_then(|seq| l.execs.iter().find(|e| e.exec.seq == seq))
+                    .ok_or_else(|| invalid("merge", "changed", "merge execution missing"))?;
+                let m = e.exec.merge.as_ref().ok_or_else(|| invalid("merge", "changed", "merge execution missing"))?;
+                let role = merge
+                    .role
+                    .as_deref()
+                    .or_else(|| {
+                        engine::find_node(&l.flow.body, &e.exec.node)
+                            .and_then(engine::resolver)
+                            .map(|r| r.role.as_str())
+                    })
+                    .ok_or_else(|| invalid("merge.role", "required", "a merge role is required"))?;
+                if !run.roles.contains_key(role) {
+                    return Err(invalid("merge.role", "unknown", "unknown merge role"));
+                }
+                let key = engine::merge_key(&e.exec.node, &e.exec.at, m.index);
+                *overrides.extra_attempts.entry(key.clone()).or_default() += 1;
+                overrides
+                    .merges
+                    .insert(key, engine::MergeOverride { role: Some(role.into()), action: Some(merge.action) });
+            }
+        }
+        if reason == FlowPauseReason::GitState {
+            if let Some(seq) = pause.seq {
+                if let Some(exec) = c.store.flow_exec_get(&run.id, seq).await.map_err(internal)? {
+                    if let Some(merge) = exec.merge.as_ref().filter(|_| {
+                        exec.status == FlowExecStatus::Failed
+                            && exec.error.as_ref().is_some_and(|e| e.code == "git_state")
+                    }) {
+                        *overrides
+                            .extra_attempts
+                            .entry(engine::merge_key(&exec.node, &exec.at, merge.index))
+                            .or_default() += 1;
+                    }
+                }
+            }
+        }
         if matches!(reason, FlowPauseReason::Error | FlowPauseReason::BadOutput | FlowPauseReason::Check) {
             if let Some(seq) = pause.seq {
                 if let Some(exec) = c.store.flow_exec_get(&run.id, seq).await.map_err(internal)? {
                     if exec.status == FlowExecStatus::Failed {
-                        *overrides.extra_attempts.entry(engine::pos_key(&exec.node, &exec.at)).or_default() += 1;
+                        let key = exec.merge.as_ref().map_or_else(
+                            || engine::pos_key(&exec.node, &exec.at),
+                            |m| engine::merge_key(&exec.node, &exec.at, m.index),
+                        );
+                        *overrides.extra_attempts.entry(key).or_default() += 1;
                     }
                 }
             }
@@ -191,15 +252,13 @@ async fn resume_locked(
     }
     let sid = c.store.flow_current_session(&run.id).await.map_err(internal)?;
     // 检查命令没有会话，也可能在收尾复核目录时暂停。只重查这一条执行。
-    let recheck = reason == FlowPauseReason::Worktree && pause.seq == Some(run.last_seq);
+    let current_seq = pause.seq.unwrap_or(run.last_seq);
+    let recheck = reason == FlowPauseReason::Worktree && pause.seq.is_some();
     if sid.is_some() || recheck {
-        let closeout = overrides.closeout.get_or_insert_with(ResumeCloseout::default);
-        if closeout.seq != run.last_seq {
-            *closeout = ResumeCloseout { seq: run.last_seq, ..Default::default() };
-        }
+        let closeout = overrides.closeout_mut(current_seq);
         closeout.recheck_worktree |= reason == FlowPauseReason::Worktree;
     }
-    if let (Some(sid), Some(closeout)) = (&sid, &mut overrides.closeout) {
+    if let (Some(sid), Some(closeout)) = (&sid, overrides.closeouts.get_mut(&current_seq)) {
         let turns = c.store.session_turns_desc(sid, 1).await.map_err(internal)?;
         let ended = match turns.first() {
             Some(t) => t.ended_ms.map(|_| t.turn_id),
@@ -256,7 +315,9 @@ async fn resume_locked(
     };
     let Some(event) = event else { return Ok(None) };
     if reason == FlowPauseReason::Stuck {
-        c.flows.reset_stuck_clock(&run.id, now);
+        if let Some(seq) = pause.seq {
+            c.flows.reset_stuck_clock(&run.id, seq, now);
+        }
     }
     run.status = FlowRunStatus::Running;
     run.pause = None;
@@ -266,6 +327,15 @@ async fn resume_locked(
     let caller = request.map_or(&automatic, |(_, caller)| caller);
     c.audit.record_at(caller, "flow.resume", Some(&run.id), json!({ "reason": reason.as_str() }), now).await;
     Ok(Some(run))
+}
+
+/// 和 loop 一样，在限额等校验完成后检查恢复动作。
+fn check_resume_merge(reason: FlowPauseReason, merge: Option<&FlowResumeMerge>) -> Result<()> {
+    match (reason == FlowPauseReason::MergeConflict, merge) {
+        (true, None) => Err(invalid("merge", "required", "a merge decision is required")),
+        (false, Some(_)) => Err(invalid("merge", "unexpected", "this pause does not need a merge decision")),
+        _ => Ok(()),
+    }
 }
 
 fn resume_limits(old: FlowLimits, reason: FlowPauseReason, p: &FlowRunResumeParams, now: u64) -> Result<FlowLimits> {
@@ -435,10 +505,7 @@ pub async fn taken_over(c: &Ctx, caller: &Caller, sid: &str) -> Result<()> {
     let _lock = c.store.todo_lock().lock().await;
     let Some(run) = c.store.flow_run_get(&link.run_id).await.map_err(internal)? else { return Ok(()) };
     let Some(step) = c.store.flow_exec_get(&link.run_id, link.seq).await.map_err(internal)? else { return Ok(()) };
-    if run.last_seq != link.seq
-        || step.status != FlowExecStatus::Running
-        || step.session_id.as_deref().is_some_and(|current| current != sid)
-    {
+    if step.status != FlowExecStatus::Running || step.session_id.as_deref().is_some_and(|current| current != sid) {
         return Ok(());
     }
     let pause = FlowPause {
@@ -463,7 +530,8 @@ async fn pause_locked(
     let replace = run.status == FlowRunStatus::Paused
         && pause.reason == FlowPauseReason::TakenOver
         && run.pause.as_ref().is_some_and(|p| {
-            matches!(p.reason, FlowPauseReason::UsageLimit | FlowPauseReason::AgentUnavailable)
+            p.seq == pause.seq
+                && matches!(p.reason, FlowPauseReason::UsageLimit | FlowPauseReason::AgentUnavailable)
                 && p.resume_at_ms.is_some()
         });
     if !replace && run.status != FlowRunStatus::Running {
@@ -509,9 +577,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resume_merge_is_required_only_for_conflicts() {
+        for action in [FlowMergeAction::Agent, FlowMergeAction::Resolved, FlowMergeAction::Drop] {
+            let merge = FlowResumeMerge { action, role: Some("dev".into()) };
+            for reason in
+                [FlowPauseReason::User, FlowPauseReason::LoopMax, FlowPauseReason::NoProgress, FlowPauseReason::Error]
+            {
+                assert!(check_resume_merge(reason, None).is_ok());
+                let error = check_resume_merge(reason, Some(&merge)).unwrap_err();
+                let data = error.data.unwrap();
+                assert_eq!(data.code, ErrorCode::Invalid);
+                assert_eq!(data.field.as_deref(), Some("merge"));
+                assert_eq!(data.reason.as_deref(), Some("unexpected"));
+            }
+            assert!(check_resume_merge(FlowPauseReason::MergeConflict, Some(&merge)).is_ok());
+            let data = check_resume_merge(FlowPauseReason::MergeConflict, None).unwrap_err().data.unwrap();
+            assert_eq!(data.field.as_deref(), Some("merge"));
+            assert_eq!(data.reason.as_deref(), Some("required"));
+        }
+    }
+
+    #[test]
     fn resume_limit_changes_keep_omitted_fields_and_clear_wins() {
         let old = FlowLimits { max_dispatches: 5, deadline_ms: Some(20) };
-        let mut params = FlowRunResumeParams { id: String::new(), limits: None, clear: vec![], loop_decision: None };
+        let mut params =
+            FlowRunResumeParams { merge: None, id: String::new(), limits: None, clear: vec![], loop_decision: None };
         assert_eq!(resume_limits(old, FlowPauseReason::User, &params, 10).unwrap(), old);
         assert!(resume_limits(old, FlowPauseReason::Limit, &params, 10).is_err());
         params.limits = Some(FlowStartLimits { max_dispatches: Some(6), deadline_ms: None });

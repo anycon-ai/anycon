@@ -22,7 +22,7 @@ export function roleLabel(t: TFunction, flowId: string | null | undefined, name:
 
 export function stepLabel(t: TFunction, flowId: string | null | undefined, node: FlowNode): string {
   switch (node.kind) {
-    case 'agent': case 'check': case 'judge': case 'choice':
+    case 'agent': case 'check': case 'judge': case 'choice': case 'parallel':
     case 'gate':
     case 'loop':
     case 'map':

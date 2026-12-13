@@ -3,7 +3,7 @@
 //! 文本直接输出；工具调用一行灰字 `▸ bash: cargo test`；思考过程默认不显示（`--show-thinking`）；
 //! 权限请求高亮并等待按键，按键由 `options[]` 生成；turn 结束打印一行用量。
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::Write;
 
@@ -14,10 +14,10 @@ use anycon_protocol::{
 };
 
 use anycon_protocol::{
-    AgentHost, AgentInfo, Flow, FlowBounds, FlowChanges, FlowCheck, FlowCond, FlowConfigGetResult, FlowExec,
-    FlowExecStatus, FlowGateForm, FlowHold, FlowIssue, FlowListResult, FlowNode, FlowOp, FlowOption, FlowOutput,
-    FlowPause, FlowPauseReason, FlowRun, FlowRunGetResult, FlowRunRole, FlowRunStatus, FlowRunsResult,
-    FlowValidateResult, FlowValue,
+    AgentHost, AgentInfo, Flow, FlowAt, FlowBounds, FlowChanges, FlowCheck, FlowCond, FlowConfigGetResult, FlowExec,
+    FlowExecStatus, FlowGateForm, FlowHold, FlowIssue, FlowLane, FlowLaneStatus, FlowListResult, FlowMergeHow,
+    FlowNode, FlowOp, FlowOption, FlowOutput, FlowPause, FlowPauseReason, FlowRun, FlowRunGetResult, FlowRunRole,
+    FlowRunStatus, FlowRunsResult, FlowValidateResult, FlowValue,
 };
 
 use crate::output::{clip, clip_to, safe_text, sanitize_label, short_id, table, visible, Out, CLIP_CHARS, CLIP_LINES};
@@ -74,7 +74,10 @@ pub fn flow_checks(checks: &[FlowCheck]) -> String {
 }
 
 fn flow_bounds(bounds: FlowBounds) -> String {
-    let mut text = format!("up to {} dispatches, {} in parallel", bounds.max_dispatches, bounds.max_parallel);
+    let mut text = format!("up to {} dispatches", bounds.max_dispatches);
+    if bounds.max_parallel > 1 {
+        let _ = write!(text, ", up to {} simultaneous sessions", bounds.max_parallel);
+    }
     if bounds.max_judge_calls > 0 {
         let _ = write!(text, ", up to {} judge calls", bounds.max_judge_calls);
     }
@@ -133,7 +136,7 @@ pub fn flow_definition(flow: &Flow) -> String {
     }
     text.push_str(&table(&rows));
     text.push_str("Steps:\n");
-    flow_outline(&mut text, &flow.body, 1, None, false);
+    flow_outline(&mut text, &flow.body, 1, None, false, &FlowScope::default());
     text
 }
 
@@ -181,6 +184,7 @@ fn paused_role<'a>(flow: &Flow, run: &'a FlowRun, pause: &FlowPause) -> Option<&
         body.iter().find_map(|node| match node {
             FlowNode::Agent { id, role, .. } if id == step => Some(role.as_str()),
             FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => role_of(body, step),
+            FlowNode::Parallel { branches, .. } => branches.iter().find_map(|branch| role_of(&branch.body, step)),
             FlowNode::Choice { branches, otherwise, .. } => {
                 branches.iter().find_map(|branch| role_of(&branch.body, step)).or_else(|| role_of(otherwise, step))
             }
@@ -272,15 +276,16 @@ fn agent_node_name(host: Option<&AgentHost>, node_id: &str) -> String {
     sanitize_label(host.map_or("", |host| host.name.as_str()), 60, &fallback)
 }
 
-fn flow_run_text(run: &FlowRun, status: Option<(&Flow, &[AgentInfo])>) -> String {
+fn flow_run_text(run: &FlowRun, status: Option<(&FlowRunGetResult, &[AgentInfo])>) -> String {
     let mut text = format!("{}  {}  {}\n", flow_text(&run.id), run_state(run.status), flow_text(&run.flow_name));
     let _ = writeln!(text, "To-do: {}  Project: {}", flow_text(&run.todo_id), flow_text(&run.project));
     let _ = writeln!(text, "Dispatches: {}/{}", run.dispatches, run.limits.max_dispatches);
     let _ = writeln!(text, "Deadline: {}", run.limits.deadline_ms.map_or_else(|| "none".into(), flow_utc));
     if let Some(pause) = &run.pause {
-        let sentence = status
-            .filter(|_| pause.reason == FlowPauseReason::AgentUnavailable)
-            .and_then(|(flow, agents)| agent_unavailable_text(pause, run, &pause_node_name(pause, flow, run, agents)));
+        let sentence =
+            status.filter(|_| pause.reason == FlowPauseReason::AgentUnavailable).and_then(|(result, agents)| {
+                agent_unavailable_text(pause, run, &pause_node_name(pause, &result.flow, run, agents))
+            });
         if let Some(sentence) = sentence {
             let mut chars = sentence.chars();
             let sentence: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
@@ -300,9 +305,14 @@ fn flow_run_text(run: &FlowRun, status: Option<(&Flow, &[AgentInfo])>) -> String
             text.push('\n');
         } else {
             flow_pause_line(&mut text, pause);
-            if let Some(hint) = status.and_then(|(flow, agents)| flow_auto_unavailable_text(pause, flow, run, agents)) {
+            if let Some(hint) =
+                status.and_then(|(result, agents)| flow_auto_unavailable_text(pause, &result.flow, run, agents))
+            {
                 let _ = writeln!(text, "  {hint}");
             }
+        }
+        if let Some((result, _)) = status {
+            flow_merge_pause(&mut text, result);
         }
     }
     flow_run_tail(&mut text, run);
@@ -363,21 +373,25 @@ pub fn flow_runs(result: &FlowRunsResult) -> String {
 }
 
 pub fn flow_status(result: &FlowRunGetResult, agents: &[AgentInfo], verbose: bool) -> String {
-    let mut text = flow_run_text(&result.run, Some((&result.flow, agents)));
-    if result.flow.bounds.max_judge_calls > 0 {
+    let mut text = flow_run_text(&result.run, Some((result, agents)));
+    if result.flow.bounds.max_judge_calls > 0 || result.flow.bounds.max_parallel > 1 {
         let _ = writeln!(text, "Bounds: {}", flow_bounds(result.flow.bounds));
     }
     text.push_str("Steps:\n");
-    let mut by_node = std::collections::BTreeMap::<&str, Vec<&FlowExec>>::new();
-    for exec in &result.execs {
-        by_node.entry(&exec.node).or_default().push(exec);
-    }
-    flow_outline(&mut text, &result.flow.body, 1, Some(&mut by_node), verbose);
+    let mut status = FlowOutlineStatus { result, shown: BTreeSet::new() };
+    flow_outline(&mut text, &result.flow.body, 1, Some(&mut status), verbose, &FlowScope::default());
     // 新版本的未知构件可能包含执行记录，在已知大纲之后显示。
-    for (node, execs) in by_node {
+    let mut remaining = std::collections::BTreeMap::<&str, Vec<&FlowExec>>::new();
+    for exec in &result.execs {
+        if status.shown.contains(&exec.seq) {
+            continue;
+        }
+        remaining.entry(&exec.node).or_default().push(exec);
+    }
+    for (node, execs) in remaining {
         let _ = writeln!(text, "  {}", flow_text(node));
         for exec in execs {
-            flow_execution(&mut text, exec, "    ", None, verbose);
+            flow_execution(&mut text, exec, "    ", None, verbose, result.run.pause.as_ref());
         }
     }
     text
@@ -426,12 +440,303 @@ fn flow_condition(condition: &FlowCond) -> String {
         .join(" and ")
 }
 
-fn flow_outline<'a>(
+struct FlowOutlineStatus<'a> {
+    result: &'a FlowRunGetResult,
+    shown: BTreeSet<u64>,
+}
+
+#[derive(Clone, Default)]
+struct FlowScope {
+    // owners 包含不展开的循环；items 只筛选已展开的并行逐项。
+    owners: Vec<String>,
+    items: Vec<FlowAt>,
+}
+
+impl FlowScope {
+    fn matches(&self, at: &[FlowAt]) -> bool {
+        self.items.iter().all(|item| at.contains(item))
+    }
+
+    fn parent_position(&self, at: &[FlowAt]) -> Option<Vec<FlowAt>> {
+        (at.len() >= self.owners.len() && self.owners.iter().zip(at).all(|(owner, at)| owner == &at.node))
+            .then(|| at[..self.owners.len()].to_vec())
+    }
+}
+
+fn flow_find_node<'a>(body: &'a [FlowNode], id: &str) -> Option<&'a FlowNode> {
+    body.iter().find_map(|node| {
+        if node.id() == Some(id) {
+            return Some(node);
+        }
+        match node {
+            FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => flow_find_node(body, id),
+            FlowNode::Parallel { branches, .. } => branches.iter().find_map(|b| flow_find_node(&b.body, id)),
+            FlowNode::Choice { branches, otherwise, .. } => {
+                branches.iter().find_map(|b| flow_find_node(&b.body, id)).or_else(|| flow_find_node(otherwise, id))
+            }
+            _ => None,
+        }
+    })
+}
+
+fn flow_part_state(
+    lane: Option<&FlowLane>,
+    merges: &[&FlowExec],
+    started: &[&FlowExec],
+    run: &FlowRun,
+) -> &'static str {
+    if started.is_empty() && merges.is_empty() && matches!(run.status, FlowRunStatus::Done | FlowRunStatus::Cancelled) {
+        return "not started";
+    }
+    if let Some(lane) = lane {
+        if lane.hold == Some(FlowHold::Capacity) {
+            return "queued";
+        }
+        return match lane.status {
+            FlowLaneStatus::Running => "running",
+            FlowLaneStatus::Done => "waiting to merge",
+            FlowLaneStatus::Merging => "merging",
+            FlowLaneStatus::Conflict => "conflict",
+            FlowLaneStatus::Unknown => "unknown",
+        };
+    }
+    if let Some(exec) = merges.last() {
+        return match exec.merge.as_ref().and_then(|m| m.how) {
+            Some(FlowMergeHow::Clean | FlowMergeHow::Agent | FlowMergeHow::Human) => "merged",
+            Some(FlowMergeHow::Dropped) => "dropped",
+            Some(FlowMergeHow::Unknown) => "unknown",
+            None => match exec.status {
+                FlowExecStatus::Running => "merging",
+                FlowExecStatus::Failed => "conflict",
+                _ => "unknown",
+            },
+        };
+    }
+    // 没有新提交就没有合并行；开始过且已经从快照移除的分支已合并。
+    if started.iter().any(|e| e.lane.is_some()) {
+        "merged"
+    } else {
+        "queued"
+    }
+}
+
+fn flow_parts(
+    text: &mut String,
+    node: &FlowNode,
+    depth: usize,
+    mut status: Option<&mut FlowOutlineStatus<'_>>,
+    verbose: bool,
+    scope: &FlowScope,
+) {
+    let id = node.id().expect("parallel or map");
+    let is_map = matches!(node, FlowNode::Map { .. });
+    let contains = |exec: &FlowExec| match node {
+        FlowNode::Map { body, .. } => flow_find_node(body, &exec.node).is_some(),
+        FlowNode::Parallel { branches, .. } => branches.iter().any(|b| flow_find_node(&b.body, &exec.node).is_some()),
+        _ => false,
+    };
+    // 每个位置记录实际出现过的条数；循环的各轮取最大条数，每条状态取包含它的最近一轮。
+    let mut positions = std::collections::BTreeMap::<Vec<FlowAt>, (u32, bool)>::new();
+    if let Some(status) = status.as_ref() {
+        for lane in &status.result.run.lanes {
+            if lane.node == id && scope.matches(&lane.at) {
+                if let Some(parent) = scope.parent_position(&lane.at) {
+                    let entry = positions.entry(parent).or_default();
+                    entry.0 = entry.0.max(lane.index);
+                    entry.1 = true;
+                }
+            }
+        }
+        for exec in &status.result.execs {
+            if !scope.matches(&exec.at) || !(exec.node == id || contains(exec)) {
+                continue;
+            }
+            if let Some(parent) = scope.parent_position(&exec.at) {
+                let entry = positions.entry(parent).or_default();
+                let index = exec
+                    .at
+                    .iter()
+                    .find(|a| a.node == id)
+                    .map(|a| a.index)
+                    .or_else(|| exec.merge.as_ref().map(|m| m.index))
+                    .unwrap_or(0);
+                entry.0 = entry.0.max(index);
+                entry.1 = true;
+            }
+        }
+        if let FlowNode::Map { over, max, .. } = node {
+            // 来源可以在循环外；先补充它实际产生过的位置，再给每个位置选最近的可见来源。
+            for exec in &status.result.execs {
+                if exec.node == over.step && exec.status == FlowExecStatus::Ok && scope.matches(&exec.at) {
+                    if let Some(parent) = scope.parent_position(&exec.at) {
+                        positions.entry(parent).or_default();
+                    }
+                }
+            }
+            if positions.is_empty() {
+                positions.insert(scope.items.clone(), (0, false));
+            }
+            for (parent, (count, _)) in &mut positions {
+                if let Some(items) = status.result.execs.iter().rev().find_map(|e| {
+                    (e.node == over.step && e.status == FlowExecStatus::Ok && parent.starts_with(&e.at))
+                        .then(|| e.outputs.get(&over.field).and_then(|v| v.as_array()))
+                        .flatten()
+                }) {
+                    *count = (*count).max(items.len().min(*max as usize) as u32);
+                }
+            }
+            if positions.values().any(|(_, reached)| *reached) {
+                positions.retain(|_, (_, reached)| *reached);
+            }
+        }
+    }
+    let count = match node {
+        FlowNode::Parallel { branches, .. } => branches.len() as u32,
+        FlowNode::Map { .. } => positions.values().map(|(count, _)| *count).max().unwrap_or(0),
+        _ => 0,
+    };
+    if count == 0 {
+        if let FlowNode::Map { body, .. } = node {
+            let mut child_scope = scope.clone();
+            child_scope.owners.push(id.into());
+            flow_outline(text, body, depth, status, verbose, &child_scope);
+        }
+        return;
+    }
+    let indent = "  ".repeat(depth);
+    for index in 1..=count {
+        let (name, body) = match node {
+            FlowNode::Parallel { branches, .. } => {
+                let branch = &branches[index as usize - 1];
+                (branch.title.as_ref().map_or_else(|| format!("part {index}"), |title| flow_text(title)), &branch.body)
+            }
+            FlowNode::Map { body, .. } => (format!("item {index}"), body),
+            _ => unreachable!(),
+        };
+        let _ = write!(text, "{indent}{name}");
+        if let Some(status) = status.as_deref_mut() {
+            let mut position = positions
+                .iter()
+                .rev()
+                .find(|(_, (n, _))| !is_map || *n >= index)
+                .map(|(at, _)| at.clone())
+                .unwrap_or_default();
+            if is_map {
+                position.push(FlowAt { node: id.into(), index });
+            }
+            let lane = status.result.run.lanes.iter().find(|l| l.node == id && l.index == index && l.at == position);
+            let merges: Vec<_> = status
+                .result
+                .execs
+                .iter()
+                .filter(|e| {
+                    e.node == id
+                        && scope.matches(&e.at)
+                        && e.at == position
+                        && e.merge.as_ref().is_some_and(|m| m.index == index)
+                })
+                .collect();
+            let started: Vec<_> = status
+                .result
+                .execs
+                .iter()
+                .filter(|e| {
+                    scope.matches(&e.at) && e.at.starts_with(&position) && flow_find_node(body, &e.node).is_some()
+                })
+                .collect();
+            let state = flow_part_state(lane, &merges, &started, &status.result.run);
+            let _ = write!(text, " — {state}");
+            let path = lane.and_then(|l| l.worktree.as_ref()).map(|w| flow_text(&w.path)).unwrap_or_else(|| {
+                if matches!(state, "merged" | "dropped") { "removed" } else { "not created" }.into()
+            });
+            let _ = write!(text, " (worktree: {path})");
+        }
+        text.push('\n');
+        let mut child_scope = scope.clone();
+        if is_map {
+            child_scope.owners.push(id.into());
+            child_scope.items.push(FlowAt { node: id.into(), index });
+        }
+        flow_outline(text, body, depth + 1, status.as_deref_mut(), verbose, &child_scope);
+        if let Some(status) = status.as_deref_mut() {
+            for exec in &status.result.execs {
+                if exec.node == id && scope.matches(&exec.at) && exec.merge.as_ref().is_some_and(|m| m.index == index) {
+                    flow_execution(
+                        text,
+                        exec,
+                        &format!("{indent}  "),
+                        Some(node),
+                        verbose,
+                        status.result.run.pause.as_ref(),
+                    );
+                    status.shown.insert(exec.seq);
+                }
+            }
+        }
+    }
+}
+
+fn flow_conflicts(text: &mut String, conflicts: &[String], indent: &str) {
+    for path in conflicts.iter().take(20) {
+        let _ = writeln!(text, "{indent}Conflict: {}", flow_text(path));
+    }
+    if conflicts.len() > 20 {
+        let _ = writeln!(text, "{indent}{} more files", conflicts.len() - 20);
+    }
+}
+
+fn flow_merge_pause(text: &mut String, result: &FlowRunGetResult) {
+    let Some(pause) = result.run.pause.as_ref().filter(|p| p.reason == FlowPauseReason::MergeConflict) else { return };
+    let Some(exec) = result.execs.iter().find(|e| Some(e.seq) == pause.seq && e.merge.is_some()) else { return };
+    let merge = exec.merge.as_ref().expect("merge execution");
+    let node = flow_find_node(&result.flow.body, &exec.node);
+    let (part, title) = match node {
+        Some(FlowNode::Map { title, .. }) => ("item", title.as_deref()),
+        Some(FlowNode::Parallel { title, .. }) => ("part", title.as_deref()),
+        _ => ("part", None),
+    };
+    let _ = writeln!(text, "  while merging {part} {} of {}", merge.index, flow_text(title.unwrap_or(&exec.node)));
+    flow_conflicts(text, &merge.conflicts, "  ");
+    if pause.detail.as_deref() == Some("unresolved") {
+        text.push_str("  The agent could not resolve these conflicts.\n");
+    }
+    let worktree = match exec.lane {
+        Some(parent) => result.run.lanes.iter().find(|l| l.no == parent).and_then(|l| l.worktree.as_ref()),
+        None => result.run.worktree.as_ref(),
+    };
+    let path = worktree.map_or_else(|| "unavailable".into(), |w| flow_text(&w.path));
+    let _ = writeln!(
+        text,
+        "  Resolve conflicts in: {path}\n  Stage the resolved files with git add; committing is optional."
+    );
+    let role = match node {
+        Some(FlowNode::Parallel { resolve, .. } | FlowNode::Map { resolve, .. }) => {
+            resolve.as_ref().map(|r| r.role.as_str())
+        }
+        _ => None,
+    }
+    .or_else(|| result.run.roles.keys().next().map(String::as_str))
+    .unwrap_or("<name>");
+    let run = flow_text(&result.run.id);
+    let _ = writeln!(
+        text,
+        "  Let an agent resolve: anycon flow resume {run} --merge agent --merge-role {}",
+        flow_text(role)
+    );
+    let _ = writeln!(text, "  Accept your resolution: anycon flow resume {run} --merge resolved");
+    let _ = writeln!(
+        text,
+        "  Drop this part's code changes (outputs and a git reference are kept): anycon flow resume {run} --merge drop"
+    );
+}
+
+fn flow_outline(
     text: &mut String,
     body: &[FlowNode],
     depth: usize,
-    mut execs: Option<&mut std::collections::BTreeMap<&'a str, Vec<&'a FlowExec>>>,
+    mut status: Option<&mut FlowOutlineStatus<'_>>,
     verbose: bool,
+    scope: &FlowScope,
 ) {
     let indent = "  ".repeat(depth);
     for node in body {
@@ -447,7 +752,16 @@ fn flow_outline<'a>(
             FlowNode::Loop { id, title, max, body, until } => {
                 (id, title, format!("loop: up to {max} rounds, until {}", flow_condition(until)), Some(body))
             }
-            FlowNode::Map { id, title, max, body, .. } => (id, title, format!("map: up to {max} items"), Some(body)),
+            FlowNode::Map { id, title, max, body, parallel, .. } => {
+                let mut kind = format!("map: up to {max} items");
+                if *parallel > 1 {
+                    let _ = write!(kind, ", {parallel} at a time");
+                }
+                (id, title, kind, Some(body))
+            }
+            FlowNode::Parallel { id, title, branches, .. } => {
+                (id, title, format!("parallel: {} parts", branches.len()), None)
+            }
             FlowNode::Choice { id, title, .. } => (id, title, "choice".into(), None),
             FlowNode::Check { id, title, name } => (id, title, format!("check: {}", flow_text(name)), None),
             FlowNode::Judge { id, title, question, values, .. } => (
@@ -466,15 +780,35 @@ fn flow_outline<'a>(
             let _ = write!(text, " — {}", flow_text(title));
         }
         let _ = writeln!(text, " ({kind})");
+        if let FlowNode::Parallel { resolve: Some(resolve), .. } | FlowNode::Map { resolve: Some(resolve), .. } = node {
+            let retries = if resolve.retries == 1 { "retry" } else { "retries" };
+            let _ = writeln!(
+                text,
+                "{indent}  Resolve conflicts: role {}, {} {retries}",
+                flow_text(&resolve.role),
+                resolve.retries
+            );
+        }
+        if matches!(node, FlowNode::Parallel { .. } | FlowNode::Map { parallel: 2.., .. }) {
+            flow_parts(text, node, depth + 1, status.as_deref_mut(), verbose, scope);
+            continue;
+        }
         if let Some(children) = children {
-            flow_outline(text, children, depth + 1, execs.as_deref_mut(), verbose);
-        } else if let Some(execs) = execs.as_deref_mut() {
+            let mut child_scope = scope.clone();
+            child_scope.owners.push(id.clone());
+            flow_outline(text, children, depth + 1, status.as_deref_mut(), verbose, &child_scope);
+        } else if let Some(status) = status.as_deref_mut() {
             let detail_indent = format!("{indent}  ");
-            if let Some(entries) = execs.remove(id.as_str()) {
-                for exec in entries {
-                    flow_execution(text, exec, &detail_indent, Some(node), verbose);
+            let mut started = false;
+            for exec in &status.result.execs {
+                if exec.node != *id || !scope.matches(&exec.at) {
+                    continue;
                 }
-            } else {
+                status.shown.insert(exec.seq);
+                flow_execution(text, exec, &detail_indent, Some(node), verbose, status.result.run.pause.as_ref());
+                started = true;
+            }
+            if !started {
                 let _ = writeln!(text, "{detail_indent}not started");
             }
         }
@@ -486,11 +820,11 @@ fn flow_outline<'a>(
                         let _ = write!(text, " — {}", flow_text(title));
                     }
                     let _ = writeln!(text, " when {}", flow_condition(&branch.when));
-                    flow_outline(text, &branch.body, depth + 2, execs.as_deref_mut(), verbose);
+                    flow_outline(text, &branch.body, depth + 2, status.as_deref_mut(), verbose, scope);
                 }
                 if !otherwise.is_empty() {
                     let _ = writeln!(text, "{indent}  Otherwise");
-                    flow_outline(text, otherwise, depth + 2, execs.as_deref_mut(), verbose);
+                    flow_outline(text, otherwise, depth + 2, status.as_deref_mut(), verbose, scope);
                 }
             }
             FlowNode::Gate { form: FlowGateForm::Question, note: Some(note), options, .. } => {
@@ -504,7 +838,15 @@ fn flow_outline<'a>(
     }
 }
 
-fn flow_execution(text: &mut String, exec: &FlowExec, indent: &str, node: Option<&FlowNode>, verbose: bool) {
+fn flow_execution(
+    text: &mut String,
+    exec: &FlowExec,
+    indent: &str,
+    node: Option<&FlowNode>,
+    verbose: bool,
+    pause: Option<&FlowPause>,
+) {
+    let merge_paused = pause.is_some_and(|p| p.reason == FlowPauseReason::MergeConflict);
     let output = |key: &str| exec.outputs.get(key).and_then(|v| v.as_str());
     let mut state = exec_state(exec.status);
     if matches!(node, Some(FlowNode::Check { .. })) && exec.status == FlowExecStatus::Ok {
@@ -515,6 +857,22 @@ fn flow_execution(text: &mut String, exec: &FlowExec, indent: &str, node: Option
         };
     }
     let _ = write!(text, "{indent}#{} {state} (attempt {})", exec.seq, exec.attempt);
+    if let Some(merge) = &exec.merge {
+        let how = match merge.how {
+            Some(FlowMergeHow::Clean) => "clean",
+            Some(FlowMergeHow::Agent) => "agent",
+            Some(FlowMergeHow::Human) => "human",
+            Some(FlowMergeHow::Dropped) => "dropped",
+            Some(FlowMergeHow::Unknown) => "unknown",
+            None => state,
+        };
+        let _ = write!(text, " merge: {how}");
+        if merge_paused && !merge.conflicts.is_empty() {
+            let count = merge.conflicts.len();
+            let files = if count == 1 { "file" } else { "files" };
+            let _ = write!(text, " (conflict: {count} {files})");
+        }
+    }
     for at in &exec.at {
         let _ = write!(text, " {}[{}]", flow_text(&at.node), at.index);
     }
@@ -556,6 +914,9 @@ fn flow_execution(text: &mut String, exec: &FlowExec, indent: &str, node: Option
         _ => {}
     }
     text.push('\n');
+    if let Some(merge) = exec.merge.as_ref().filter(|_| !merge_paused) {
+        flow_conflicts(text, &merge.conflicts, &format!("{indent}  "));
+    }
     if let Some(draft) = &exec.draft {
         let _ = writeln!(text, "{indent}  Draft ({} items):", draft.len());
         for item in draft {
@@ -1394,6 +1755,454 @@ mod tests {
     }
 
     use super::*;
+
+    fn parallel_result() -> FlowRunGetResult {
+        serde_json::from_value(serde_json::json!({
+            "flow":{"id":"flow", "name":"Parallel work", "format":1,"roles":{"worker":{}},
+                "bounds":{"max_dispatches":8,"max_parallel":3},
+                "body":[{"kind":"parallel","id":"p","branches":[
+                    {"title":"First","body":[{"kind":"check","id":"a","name":"test"}]},
+                    {"body":[{"kind":"check","id":"b","name":"test"}]}
+                ]}]},
+            "run":{"id":"run", "todo_id":"todo", "flow_id":"flow", "flow_name":"Parallel work",
+                "project":"project", "status":"running", "roles":{}, "limits":{"max_dispatches":8},
+                "dispatches":0, "last_seq":0,"started_by":{"kind":"local"},"started_ms":0},
+            "execs":[], "has_more":false
+        }))
+        .unwrap()
+    }
+
+    fn parallel_worktree(path: &str) -> anycon_protocol::SessionWorktree {
+        serde_json::from_value(serde_json::json!({
+            "id":"wt", "branch":"branch", "base":"main", "base_sha":"sha", "path":path,"state":"active"
+        }))
+        .unwrap()
+    }
+
+    fn parallel_lane(no: u32, node: &str, index: u32, state: &str, at: serde_json::Value) -> FlowLane {
+        serde_json::from_value(serde_json::json!({
+            "no":no, "node":node, "index":index, "status":state, "at":at, "fork_sha":"sha"
+        }))
+        .unwrap()
+    }
+
+    fn parallel_exec(seq: u64, node: &str, at: serde_json::Value, merge: serde_json::Value) -> FlowExec {
+        serde_json::from_value(serde_json::json!({
+            "seq":seq,"node":node,"at":at,"merge":merge,"attempt":1,"status":"ok","started_ms":0
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn flow_show_outlines_parallel_parts_maps_resolution_and_session_bounds() {
+        let mut result = parallel_result();
+        result.flow.body = serde_json::from_value(serde_json::json!([{
+            "kind":"parallel","id":"p","resolve":{"role":"worker","retries":2},"branches":[
+                {"title":"First\n\u{202e}","body":[{"kind":"check","id":"a","name":"test"}]},
+                {"body":[{"kind":"map","id":"each","max":4,"parallel":3,
+                    "resolve":{"role":"worker"},"over":{"step":"source","field":"items"},
+                    "body":[{"kind":"check","id":"b","name":"test"}]}]}
+            ]
+        }]))
+        .unwrap();
+        let shown = flow_definition(&result.flow);
+        for expected in [
+            "Bounds: up to 8 dispatches, up to 3 simultaneous sessions",
+            "  p (parallel: 2 parts)\n    Resolve conflicts: role worker, 2 retries",
+            "\n    First\\n\\u{202e}\n      a (check: test)",
+            "\n    part 2\n      each (map: up to 4 items, 3 at a time)",
+            "\n        Resolve conflicts: role worker, 0 retries\n        b (check: test)",
+        ] {
+            assert!(shown.contains(expected), "{expected:?}: {shown}");
+        }
+        assert!(!shown.contains(UNKNOWN_STEP));
+        result.flow.bounds.max_parallel = 1;
+        assert!(!flow_definition(&result.flow).contains("simultaneous sessions"));
+    }
+
+    #[test]
+    fn flow_status_shows_lane_states_capacity_and_escaped_worktree_paths() {
+        use serde_json::json;
+        for (state, hold, expected) in [
+            ("running", None, "running"),
+            ("running", Some(FlowHold::Capacity), "queued"),
+            ("done", None, "waiting to merge"),
+            ("merging", None, "merging"),
+            ("conflict", None, "conflict"),
+            ("future", None, "unknown"),
+            ("running", Some(FlowHold::Judge), "running"),
+        ] {
+            let mut result = parallel_result();
+            let mut lane = parallel_lane(1, "p", 1, state, json!([]));
+            lane.hold = hold;
+            lane.worktree = Some(parallel_worktree("/work\n\t\x1b[2J\u{202e}"));
+            result.run.lanes.push(lane);
+            let shown = flow_status(&result, &[], false);
+            assert!(
+                shown.contains(&format!("First — {expected} (worktree: /work\\n\\t\\x1b[2J\\u{{202e}})")),
+                "{shown}"
+            );
+            assert!(shown.contains("part 2 — queued (worktree: not created)"), "{shown}");
+            assert!(!shown.contains('\x1b') && !shown.contains('\u{202e}'));
+        }
+        for state in [FlowRunStatus::Done, FlowRunStatus::Cancelled] {
+            let mut result = parallel_result();
+            result.run.status = state;
+            let shown = flow_status(&result, &[], false);
+            assert!(shown.contains("First — not started") && shown.contains("part 2 — not started"), "{shown}");
+            assert!(!shown.contains("queued"));
+        }
+    }
+
+    #[test]
+    fn flow_status_keeps_merge_results_after_lanes_are_removed() {
+        use serde_json::json;
+        for (how, expected) in [
+            ("clean", "merged"),
+            ("agent", "merged"),
+            ("human", "merged"),
+            ("dropped", "dropped"),
+            ("future", "unknown"),
+        ] {
+            let mut result = parallel_result();
+            let mut exec = parallel_exec(1, "p", json!([]), json!({"index":1,"lane":1,"how":how}));
+            if how == "agent" {
+                exec.session_id = Some("session-id".into());
+            }
+            result.execs.push(exec);
+            let shown = flow_status(&result, &[], false);
+            assert!(shown.contains(&format!("First — {expected}")), "{shown}");
+            assert!(
+                shown.contains(&format!("#1 ok (attempt 1) merge: {}", if how == "future" { "unknown" } else { how })),
+                "{shown}"
+            );
+            assert_eq!(shown.matches("#1 ").count(), 1, "{shown}");
+            if how == "agent" {
+                assert!(shown.contains("merge: agent session session-id"), "{shown}");
+            }
+        }
+        // 无新提交时不会产生合并行；有执行、没有活跃车道表示已经合并。
+        let mut result = parallel_result();
+        let mut exec = parallel_exec(1, "a", json!([]), json!(null));
+        exec.lane = Some(1);
+        result.execs.push(exec);
+        assert!(flow_status(&result, &[], false).contains("First — merged"));
+        for (exec_status, expected) in [
+            (FlowExecStatus::Running, "merging"),
+            (FlowExecStatus::Failed, "conflict"),
+            (FlowExecStatus::Ok, "unknown"),
+        ] {
+            result.execs = vec![parallel_exec(2, "p", json!([]), json!({"index":1,"lane":1}))];
+            result.execs[0].status = exec_status;
+            assert!(flow_status(&result, &[], false).contains(&format!("First — {expected}")));
+        }
+    }
+
+    #[test]
+    fn flow_status_merge_pause_uses_parent_worktree_and_escapes_conflicts() {
+        use serde_json::json;
+        let mut result = parallel_result();
+        result.run.status = FlowRunStatus::Paused;
+        result.run.pause = Some(
+            serde_json::from_value(json!({"reason":"merge_conflict","node":"p","seq":7,"detail":"unresolved"}))
+                .unwrap(),
+        );
+        result.run.worktree = Some(parallel_worktree("/run\n\x1b\u{202e}"));
+        result.execs.push(parallel_exec(
+            7,
+            "p",
+            json!([]),
+            json!({"index":1,"lane":2,
+            "conflicts":["a\n\t\x1b[2J\u{202e}","b\r\u{9b}\u{2066}"]}),
+        ));
+        let mut lane = parallel_lane(2, "p", 1, "conflict", json!([]));
+        lane.worktree = Some(parallel_worktree("/child"));
+        result.run.lanes.push(lane);
+        for parent in [None, Some(1)] {
+            result.execs[0].lane = parent;
+            if parent.is_some() {
+                let mut lane = parallel_lane(1, "outer", 1, "running", json!([]));
+                lane.worktree = Some(parallel_worktree("/parent\t\u{2067}"));
+                result.run.lanes.push(lane);
+            }
+            let shown = flow_status(&result, &[], false);
+            assert!(
+                shown.contains("Pause: merge_conflict at p (#7) [unresolved]\n  while merging part 1 of p\n"),
+                "{shown}"
+            );
+            for expected in [
+                "Conflict: a\\n\\t\\x1b[2J\\u{202e}",
+                "Conflict: b\\r\\u{9b}\\u{2066}",
+                "The agent could not resolve these conflicts",
+                "git add; committing is optional",
+                "anycon flow resume run --merge agent --merge-role <name>",
+                "anycon flow resume run --merge resolved",
+                "anycon flow resume run --merge drop",
+            ] {
+                assert!(shown.contains(expected), "{expected}: {shown}");
+            }
+            let path = if parent.is_some() { "/parent\\t\\u{2067}" } else { "/run\\n\\x1b\\u{202e}" };
+            assert!(shown.contains(&format!("Resolve conflicts in: {path}")), "{shown}");
+            assert_eq!(shown.matches("Conflict: a\\n\\t\\x1b[2J\\u{202e}").count(), 1, "{shown}");
+            assert_eq!(shown.matches("Conflict: b\\r\\u{9b}\\u{2066}").count(), 1, "{shown}");
+            let outline = shown.split("Steps:\n").nth(1).unwrap();
+            assert!(outline.contains("conflict: 2 files") && !outline.contains("Conflict:"), "{shown}");
+            assert!(shown.find("Resolve conflicts in:").unwrap() < shown.find("Bounds:").unwrap(), "{shown}");
+            for control in ['\x1b', '\u{202e}', '\u{2066}', '\u{2067}', '\u{9b}', '\r', '\t'] {
+                assert!(!shown.contains(control), "{shown:?}");
+            }
+        }
+        result.execs[0].merge.as_mut().unwrap().conflicts = (0..23).map(|i| format!("file-{i}")).collect();
+        let shown = flow_status(&result, &[], false);
+        assert!(shown.contains("Conflict: file-19\n") && shown.contains("3 more files"));
+        assert!(!shown.contains("Conflict: file-20"));
+        assert_eq!(shown.matches("3 more files").count(), 1, "{shown}");
+        assert!(shown.contains("conflict: 23 files"), "{shown}");
+    }
+
+    #[test]
+    fn flow_status_merge_pause_names_the_part_or_item_and_escapes_the_component_title() {
+        use serde_json::json;
+        for (node, expected) in [
+            (
+                json!({"kind":"parallel","id":"p","title":"Build\n\x1b\u{202e}","branches":[]}),
+                "while merging part 2 of Build\\n\\x1b\\u{202e}",
+            ),
+            (json!({"kind":"parallel","id":"p\u{2066}","branches":[]}), "while merging part 2 of p\\u{2066}"),
+            (
+                json!({"kind":"map","id":"m","title":"Items\t\u{2067}","max":2,"parallel":2,
+                "over":{"step":"source","field":"items"},"body":[]}),
+                "while merging item 2 of Items\\t\\u{2067}",
+            ),
+            (
+                json!({"kind":"map","id":"m","max":2,"parallel":2,
+                "over":{"step":"source","field":"items"},"body":[]}),
+                "while merging item 2 of m",
+            ),
+        ] {
+            let mut result = parallel_result();
+            result.flow.body = serde_json::from_value(json!([node])).unwrap();
+            let id = result.flow.body[0].id().unwrap().to_owned();
+            result.run.status = FlowRunStatus::Paused;
+            result.run.pause =
+                Some(serde_json::from_value(json!({"reason":"merge_conflict","node":id,"seq":7})).unwrap());
+            let at = if matches!(result.flow.body[0], FlowNode::Map { .. }) {
+                json!([{"node":id,"index":2}])
+            } else {
+                json!([])
+            };
+            result.execs.push(parallel_exec(7, &id, at, json!({"index":2,"lane":2})));
+            let shown = flow_status(&result, &[], false);
+            let pause_line = shown.lines().position(|line| line.starts_with("Pause:")).unwrap();
+            assert_eq!(shown.lines().nth(pause_line + 1).unwrap(), format!("  {expected}"), "{shown}");
+            for control in ['\x1b', '\t', '\u{202e}', '\u{2066}', '\u{2067}'] {
+                assert!(!shown.contains(control), "{shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn flow_status_merge_pause_prefers_the_resolve_role_then_the_first_run_role() {
+        use serde_json::json;
+        let mut result = parallel_result();
+        result.run.status = FlowRunStatus::Paused;
+        result.run.pause = Some(serde_json::from_value(json!({"reason":"merge_conflict","node":"p","seq":7})).unwrap());
+        result.execs.push(parallel_exec(7, "p", json!([]), json!({"index":1,"lane":2})));
+        for name in ["worker", "first"] {
+            result.run.roles.insert(
+                name.into(),
+                serde_json::from_value(json!({"agent":"mock","mode":"auto","no_push":true})).unwrap(),
+            );
+        }
+        for resolve in [None, Some("worker")] {
+            let FlowNode::Parallel { resolve: config, .. } = &mut result.flow.body[0] else {
+                panic!("expected parallel")
+            };
+            *config = resolve.map(|role| serde_json::from_value(json!({"role":role})).unwrap());
+            let shown = flow_status(&result, &[], false);
+            let role = resolve.unwrap_or("first");
+            assert!(shown.contains(&format!("anycon flow resume run --merge agent --merge-role {role}\n")), "{shown}");
+        }
+    }
+
+    #[test]
+    fn flow_status_groups_remaining_executions_under_one_title_per_node() {
+        use serde_json::json;
+        let mut result = parallel_result();
+        for (seq, id) in [(1, "future"), (2, "other"), (3, "future")] {
+            result.execs.push(parallel_exec(seq, id, json!([]), json!(null)));
+        }
+        let shown = flow_status(&result, &[], false);
+        assert_eq!(shown.matches("\n  future\n").count(), 1, "{shown}");
+        assert_eq!(shown.matches("\n  other\n").count(), 1, "{shown}");
+        let grouped = shown.split("\n  future\n").nth(1).unwrap().split("\n  other\n").next().unwrap();
+        assert!(grouped.contains("#1 ") && grouped.contains("#3 ") && !grouped.contains("#2 "), "{shown}");
+    }
+
+    #[test]
+    fn flow_show_uses_retry_only_for_a_single_retry() {
+        use serde_json::json;
+        let mut result = parallel_result();
+        for (retries, expected) in [(0, "0 retries"), (1, "1 retry"), (2, "2 retries")] {
+            let FlowNode::Parallel { resolve, .. } = &mut result.flow.body[0] else { panic!("expected parallel") };
+            *resolve = Some(serde_json::from_value(json!({"role":"worker","retries":retries})).unwrap());
+            let shown = flow_definition(&result.flow);
+            assert!(shown.contains(&format!("Resolve conflicts: role worker, {expected}\n")), "{shown}");
+        }
+    }
+
+    #[test]
+    fn flow_status_nested_parallel_does_not_use_another_map_items_executions() {
+        use serde_json::json;
+        let mut result = parallel_result();
+        result.flow.body = serde_json::from_value(json!([
+            {"kind":"agent","id":"source","role":"worker","prompt":"list"},
+            {"kind":"map","id":"m","max":2,"parallel":2,"over":{"step":"source","field":"items"},"body":[
+                {"kind":"check","id":"prep","name":"test"},
+                {"kind":"parallel","id":"p","branches":[
+                    {"body":[{"kind":"check","id":"a","name":"test"}]},
+                    {"body":[{"kind":"check","id":"b","name":"test"}]}
+                ]}
+            ]}
+        ]))
+        .unwrap();
+        let mut source = parallel_exec(1, "source", json!([]), json!(null));
+        source.outputs.insert("items".into(), json!(["first", "second"]));
+        result.execs.push(source);
+        let mut prep = parallel_exec(2, "prep", json!([{"node":"m","index":1}]), json!(null));
+        prep.status = FlowExecStatus::Running;
+        prep.lane = Some(1);
+        result.execs.push(prep);
+        for (seq, node) in [(3, "a"), (4, "b")] {
+            let mut exec = parallel_exec(seq, node, json!([{"node":"m","index":2}]), json!(null));
+            exec.lane = Some(seq as u32);
+            result.execs.push(exec);
+        }
+        for merged in [false, true] {
+            if merged {
+                for (seq, index) in [(5, 1), (6, 2)] {
+                    result.execs.push(parallel_exec(
+                        seq,
+                        "p",
+                        json!([{"node":"m","index":2}]),
+                        json!({"index":index,"lane":index+2,"how":"clean"}),
+                    ));
+                }
+            }
+            for (run_status, expected) in [
+                (FlowRunStatus::Running, "queued"),
+                (FlowRunStatus::Done, "not started"),
+                (FlowRunStatus::Cancelled, "not started"),
+            ] {
+                result.run.status = run_status;
+                let shown = flow_status(&result, &[], false);
+                let first = shown.split("    item 2 —").next().unwrap();
+                for index in 1..=2 {
+                    assert!(first.contains(&format!("part {index} — {expected}")), "{shown}");
+                }
+                assert!(
+                    !first.contains("#3 ")
+                        && !first.contains("#4 ")
+                        && !first.contains("#5 ")
+                        && !first.contains("#6 "),
+                    "{shown}"
+                );
+                let second = shown.split("    item 2 —").nth(1).unwrap();
+                assert!(second.contains("part 1 — merged") && second.contains("part 2 — merged"), "{shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn flow_status_parallel_map_queues_only_items_in_the_source_list() {
+        use serde_json::json;
+        let mut result = parallel_result();
+        result.flow.body = serde_json::from_value(json!([
+            {"kind":"agent","id":"source","role":"worker","prompt":"list"},
+            {"kind":"map","id":"each","max":8,"parallel":2,"over":{"step":"source","field":"items"},
+                "body":[{"kind":"check","id":"work","name":"test"}]}
+        ]))
+        .unwrap();
+        let mut source = parallel_exec(1, "source", json!([]), json!(null));
+        source.outputs.insert("items".into(), json!(["a", "b", "c"]));
+        result.execs.push(source);
+        result.run.lanes.push(parallel_lane(1, "each", 1, "running", json!([{"node":"each","index":1}])));
+        let mut queued = parallel_lane(2, "each", 2, "running", json!([{"node":"each","index":2}]));
+        queued.hold = Some(FlowHold::Capacity);
+        result.run.lanes.push(queued);
+        let shown = flow_status(&result, &[], false);
+        for expected in ["item 1 — running", "item 2 — queued", "item 3 — queued (worktree: not created)"] {
+            assert!(shown.contains(expected), "{expected}: {shown}");
+        }
+        assert!(!shown.contains("item 4"), "{shown}");
+        result.run.lanes.clear();
+        result.run.status = FlowRunStatus::Done;
+        let shown = flow_status(&result, &[], false);
+        for index in 1..=3 {
+            assert!(shown.contains(&format!("item {index} — not started")), "{shown}");
+        }
+    }
+
+    #[test]
+    fn flow_status_parallel_map_keeps_each_round_and_uses_the_latest_round_per_item() {
+        use serde_json::json;
+        let mut result = parallel_result();
+        result.flow.body =
+            serde_json::from_value(json!([{"kind":"loop","id":"round","max":3,"until":{"all":[]},"body":[
+                {"kind":"agent","id":"source","role":"worker","prompt":"list"},
+                {"kind":"map","id":"each","max":3,"parallel":2,"over":{"step":"source","field":"items"},
+                    "body":[{"kind":"check","id":"work","name":"test"}]}
+            ]}]))
+            .unwrap();
+        for (round, count) in [(1, 3), (2, 2)] {
+            let at = json!([{"node":"round","index":round}]);
+            let mut source = parallel_exec(result.execs.len() as u64 + 1, "source", at, json!(null));
+            source.outputs.insert("items".into(), json!(vec!["item"; count]));
+            result.execs.push(source);
+            for index in 1..=count {
+                let at = json!([{"node":"round","index":round},{"node":"each","index":index}]);
+                let mut exec = parallel_exec(result.execs.len() as u64 + 1, "work", at.clone(), json!(null));
+                exec.lane = Some((round * 10 + index) as u32);
+                result.execs.push(exec);
+                if round == 1 {
+                    result.execs.push(parallel_exec(
+                        result.execs.len() as u64 + 1,
+                        "each",
+                        at,
+                        json!({"index":index,"lane":round*10+index,"how":"clean"}),
+                    ));
+                }
+            }
+        }
+        result.run.lanes.push(parallel_lane(
+            21,
+            "each",
+            1,
+            "running",
+            json!([{"node":"round","index":2},{"node":"each","index":1}]),
+        ));
+        result.run.lanes.push(parallel_lane(
+            22,
+            "each",
+            2,
+            "done",
+            json!([{"node":"round","index":2},{"node":"each","index":2}]),
+        ));
+        let shown = flow_status(&result, &[], false);
+        for expected in [
+            "item 1 — running",
+            "item 2 — waiting to merge",
+            "item 3 — merged",
+            "round[1] each[1]",
+            "round[2] each[1]",
+            "round[1] each[3]",
+        ] {
+            assert!(shown.contains(expected), "{expected}: {shown}");
+        }
+        for exec in &result.execs {
+            assert_eq!(shown.matches(&format!("#{} ", exec.seq)).count(), 1, "{shown}");
+        }
+    }
 
     #[test]
     fn flow_status_renders_outline_attempts_waiting_draft_and_limits() {

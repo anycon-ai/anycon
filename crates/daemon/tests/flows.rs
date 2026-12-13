@@ -296,7 +296,7 @@ async fn a_stored_flow_that_no_longer_validates_reports_its_errors() {
     let definition = json!({
         "format": 1,
         "roles": { "dev": {} },
-        "body": [{ "kind": "parallel", "id": "x" }]
+        "body": [{ "kind": "teleport", "id": "x" }]
     })
     .to_string();
     let row = FlowRow { id: fid.clone(), name: "newer".into(), definition, created_ms: 5, updated_ms: 5 };

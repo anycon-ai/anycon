@@ -43,6 +43,7 @@ async fn start_flow(td: &TestDaemon, c: &mut TestClient, todo: &str) -> FlowStar
 /// 直接写库的一次运行（和 `flow_runs.rs` 一样）。
 async fn insert_run(td: &TestDaemon, todo: &str, run_id: &str, status: FlowRunStatus, started_ms: u64) {
     let run = FlowRun {
+        lanes: vec![],
         id: run_id.into(),
         todo_id: todo.into(),
         flow_id: BUILTIN.into(),
@@ -75,6 +76,8 @@ async fn insert_run(td: &TestDaemon, todo: &str, run_id: &str, status: FlowRunSt
 
 fn exec(seq: u64, status: FlowExecStatus) -> FlowExec {
     FlowExec {
+        lane: None,
+        merge: None,
         branch: None,
         seq,
         node: "build".into(),

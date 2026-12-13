@@ -10,6 +10,7 @@ import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { FakeTodoDaemon, linkError } from '@/test/fakeTodoDaemon'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
+import { copyText } from '@/lib/clipboard'
 import { setNavigator } from '@/lib/navigate'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
@@ -23,6 +24,8 @@ import { useTodoView, useTodos } from '../store'
 import { TodoReview } from './TodoReview'
 
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}))
+
+vi.mock('@/lib/clipboard', () => ({ copyText: vi.fn().mockResolvedValue(undefined) }))
 
 const N = 'n'.repeat(32)
 const SID = 'sess_review'
@@ -682,4 +685,59 @@ describe('clean-up details', () => {
     await open(user)
     await waitFor(() => expect(screen.getByTestId('review-cleanup-status')).toHaveTextContent(/files git ignores/))
   })
+})
+
+describe('parallel flow review', () => {
+  it.each([false, true])('reviews the last session outside parts, including a resolving merge (%s)', async merge => {
+    useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_parallel: true } }))
+    useSessions.getState().upsertSummaries(N, [summary({ id: 'sess_root', todo_id: 't1', worktree: worktree() })])
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+      run: flowRun({ status: 'done', finished_ms: 5000 }), flow: builtinFlow(), has_more: false,
+      execs: [
+        flowExec({ status: 'ok', session_id: SID, lane: 1 }),
+        flowExec({ seq: 2, node: 'wrap', status: 'ok', session_id: 'sess_root', lane: null, ...(merge && { merge: { index: 1, lane: 1, how: 'agent' } }) }),
+        flowExec({ seq: 3, node: 'work', status: 'ok', session_id: SID, lane: 2 }),
+      ],
+    })
+    await mount({ id: 't1', sessions: [], runs: ['r1'] })
+    expect(await screen.findByTestId('review-changes')).toHaveTextContent('2 files changed')
+    const diffs = rpc.calls.filter(c => c.method === 'session.diff')
+    expect(diffs.length).toBeGreaterThan(0)
+    expect(diffs.every(c => (c.params as SessionDiffParams).session_id === 'sess_root')).toBe(true)
+  })
+
+  it('shows the run branch and a copyable path without diff when all sessions were in parts', async () => {
+    useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_parallel: true } }))
+    rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+      run: flowRun({ status: 'done', finished_ms: 5000, worktree: worktree({ branch: 'anycon/flow-r1', path: '/tmp/run-own' }) }),
+      flow: builtinFlow(), has_more: false,
+      execs: [flowExec({ status: 'ok', session_id: SID, lane: 1 })],
+    })
+    await mount({ id: 't1', sessions: [SID], runs: ['r1'] })
+    expect(await screen.findByTestId('review-flow-branch')).toHaveTextContent('The changes are on this run’s branch: anycon/flow-r1.')
+    expect(screen.getByText('/tmp/run-own')).toBeVisible()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Copy run worktree path' }))
+    expect(copyText).toHaveBeenCalledWith('/tmp/run-own')
+    expect(screen.queryByTestId('review-diff')).toBeNull()
+    expect(screen.queryByTestId('review-files')).toBeNull()
+    expect(rpc.calls.filter(c => c.method === 'session.diff')).toHaveLength(0)
+  })
+})
+
+it.each([[false, false], [false, true], [true, false], [true, true]] as const)('keeps the usual no-session explanation without a parallel worktree (part executions = %s, worktree = %s)', async (hasParts, hasWorktree) => {
+  useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true } }))
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({
+    run: flowRun({ status: 'done', finished_ms: 5000, ...(hasWorktree && { worktree: worktree() }) }),
+    flow: builtinFlow({ body: [
+      { kind: 'check', id: 'check', name: 'test' }, { kind: 'judge', id: 'judge', question: 'Ready?', values: ['yes', 'no'] },
+      { kind: 'gate', id: 'gate', form: 'confirm' }, { kind: 'choice', id: 'choice', branches: [{ when: { all: [] }, body: [] }] },
+    ] }), has_more: false,
+    execs: ['check', 'judge', 'gate', 'choice'].map((node, i) => flowExec({ seq: i + 1, node, status: 'ok', ...(hasParts && { lane: 1 }) })),
+  })
+  await mount({ id: 't1', sessions: [], runs: ['r1'] })
+  expect(await screen.findByTestId('review-no-session')).toHaveTextContent('The session no longer exists, so there are no changes to show.')
+  expect(screen.queryByTestId('review-flow-branch')).toBeNull()
+  expect(screen.queryByTestId('review-diff')).toBeNull()
+  expect(rpc.calls.filter(c => c.method === 'session.diff')).toHaveLength(0)
 })

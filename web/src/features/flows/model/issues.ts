@@ -3,7 +3,7 @@ import type { Flow, FlowCond, FlowIssue, FlowNode } from '@/protocol'
 import { blocks, isStep } from './outline'
 
 export const operators = ['eq', 'ne', 'lt', 'le', 'gt', 'ge'] as const
-const codes = ['format', 'unsupported', 'size', 'id', 'role', 'field', 'ref', 'cond', 'map_over', 'gate_of', 'empty', 'too_many_dispatches', 'ungated_map']
+const codes = ['format', 'unsupported', 'size', 'id', 'role', 'field', 'ref', 'cond', 'map_over', 'gate_of', 'empty', 'too_many_dispatches', 'ungated_map', 'parallel_gate', 'too_parallel']
 
 export const knownIssue = (issue: FlowIssue) => codes.includes(issue.code)
 
@@ -34,7 +34,7 @@ export function knownStep(node: FlowNode) {
   }
 }
 
-export function understood(flow: Flow): boolean {
-  const known = (body: FlowNode[]): boolean => body.every(node => knownStep(node) && blocks(node).every(known))
+export function understood(flow: Flow, parallel: boolean): boolean {
+  const known = (body: FlowNode[]): boolean => body.every(node => knownStep(node) && (parallel || node.kind !== 'parallel') && blocks(node).every(known))
   return flow.format === 1 && known(flow.body)
 }

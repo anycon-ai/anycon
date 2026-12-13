@@ -1202,6 +1202,7 @@ fn wt_row(id: &str, session: &str, rel: &str, branch: &str, state: WorktreeState
         identity: Some((7, 99)),
         git_pointer: Some("gitdir: {project}/.git/worktrees/x".into()),
         created_ms: 1_700_000_000_000,
+        flow_lane: None,
         run_id: None,
     }
 }

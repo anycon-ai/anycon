@@ -156,6 +156,15 @@ pub async fn head(git: &Git, d: &RunDir) -> Result<String, RunGitError> {
 /// `MERGE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD` 和两个 rebase 目录在不在），索引里也没有没解决的冲突条目（`ls-files -u`：
 /// `stash pop` 冲突不留 `MERGE_HEAD`，提交下去就是把冲突标记提交了）。不满足 → `State`，`detail` 是固定的英文说明。只读。
 pub async fn check_state(git: &Git, d: &RunDir) -> Result<(), RunGitError> {
+    check_state_inner(git, d, false).await
+}
+
+/// 解决、重来或撤销合并时允许 MERGE_HEAD 和未解决条目；其他 git 操作和分支身份仍须复核。
+pub async fn check_merge_state(git: &Git, d: &RunDir) -> Result<(), RunGitError> {
+    check_state_inner(git, d, true).await
+}
+
+async fn check_state_inner(git: &Git, d: &RunDir, merging: bool) -> Result<(), RunGitError> {
     let sc = Sc::of(d);
     let head = run(git, sc, &["symbolic-ref", "-q", "HEAD"], &[]).await?;
     if head.text() != format!("refs/heads/{}", d.branch) {
@@ -173,10 +182,16 @@ pub async fn check_state(git: &Git, d: &RunDir) -> Result<(), RunGitError> {
     if lines.len() != names.len() {
         return Err(state("git returned an unexpected answer"));
     }
-    for line in lines {
+    for (i, line) in lines.into_iter().enumerate() {
+        if merging && i == 0 {
+            continue;
+        }
         if d.path().join(line).symlink_metadata().is_ok() {
             return Err(state("a merge, rebase, cherry-pick or revert is in progress"));
         }
+    }
+    if merging {
+        return Ok(());
     }
     let unmerged = git
         .at(d.path())
@@ -250,6 +265,60 @@ pub async fn commit_all(git: &Git, d: &RunDir, node: &str, seq: u64) -> Result<C
     Ok(Committed { sha: head(git, d).await?, created: true })
 }
 
+/// 合并的结果；冲突路径只供存库，调用方不能把它写进日志或审计。
+pub enum MergeResult {
+    Clean(String),
+    Conflict(Vec<String>),
+}
+
+/// 在上一层工作区合并一个确切的提交，沿用检查点提交的超时、hook 和签名设置。
+pub async fn merge(git: &Git, d: &RunDir, sha: &str, node: &str, index: u32) -> Result<MergeResult, RunGitError> {
+    if !is_hex_oid(sha) {
+        return Err(state("not a commit id"));
+    }
+    let subject = format!("anycon: merge {node} #{index}");
+    let body = format!("Run: {}", d.run_id);
+    let result = mutate(
+        git,
+        Sc::of(d),
+        &[
+            "merge",
+            "--no-ff",
+            "--no-edit",
+            "--no-log",
+            "--no-verify-signatures",
+            "--no-verify",
+            "--no-gpg-sign",
+            "-m",
+            &subject,
+            "-m",
+            &body,
+            sha,
+        ],
+        &[],
+        COMMIT_TIMEOUT,
+    )
+    .await;
+    match result {
+        Ok(_) => Ok(MergeResult::Clean(head(git, d).await?)),
+        Err(err) => {
+            let out = run_ok(git, Sc::of(d), &["diff", "--name-only", "-z", "--diff-filter=U"], &[]).await?;
+            let conflicts: Vec<_> = out
+                .stdout
+                .split(|b| *b == 0)
+                .filter(|b| !b.is_empty())
+                .take(100)
+                .map(|b| super::compose::truncate_at_boundary(&String::from_utf8_lossy(b), 1024).to_string())
+                .collect();
+            if conflicts.is_empty() {
+                Err(err)
+            } else {
+                Ok(MergeResult::Conflict(conflicts))
+            }
+        }
+    }
+}
+
 /// 存成引用（§ 30.8「存成引用」）：把此刻的状态记在 [`run_ref`]`(run, seq)` 上，不动分支、不动工作区、不动真正的暂存区。
 ///
 /// - 工作区有改动：用一个临时的 `GIT_INDEX_FILE`（`tempfile` 建在系统临时目录里，用完删掉）。临时索引从真正的索引**拷贝**
@@ -281,8 +350,9 @@ pub async fn save_ref(git: &Git, d: &RunDir, seq: u64, input_sha: &str) -> Resul
             Err(_) => false,
         };
         if copied {
-            // 拷贝带着「假定未改」位：不核对 stat 的话 `add -A` 会漏掉这些文件。`-q`：有文件要更新不算失败（退出码 0）
-            mutate(git, sc, &["update-index", "-q", "--really-refresh"], &index_env, COMMIT_TIMEOUT).await?;
+            // 拷贝带着「假定未改」位，刷新后 add 才能看到改动；合并打断的索引允许未解决条目，随后只在临时索引里 add。
+            mutate(git, sc, &["update-index", "-q", "--unmerged", "--really-refresh"], &index_env, COMMIT_TIMEOUT)
+                .await?;
         } else {
             mutate(git, sc, &["read-tree", "HEAD"], &index_env, GIT_TIMEOUT).await?;
         }
@@ -369,7 +439,7 @@ pub async fn discard(git: &Git, d: &RunDir, seq: u64, input_sha: &str) -> Result
 /// 逐条 `update-ref -d`（[`Git`] 不接 stdin，不用 `--stdin`）。在项目目录（主仓库）里跑：worktree 目录这时可能已经删掉了。
 /// 返回删掉了几条。
 ///
-/// 由 `workspace.remove_worktree` 移除运行的 worktree 时调用（`sessions/wt.rs` 的 `remove_worktree_inner`，磁盘上的移除成功之后），
+/// 由根工作区移除，以及无根工作区的终态运行维护调用；启动扫描也会补删遗漏的引用，
 /// 尽力而为：失败只记一条不带输出的警告，不让移除失败。`run_id` 必须是小写带连字符的 UUID（`flow.start` 校验过），
 /// 不是就什么都不做、返回 0，免得拼出一个指向别处的前缀。
 pub async fn delete_run_refs(git: &Git, project_dir: &Path, run_id: &str) -> Result<usize, RunGitError> {
@@ -526,6 +596,175 @@ async fn mutate(
     Ok(out)
 }
 
+/// 合并是否仍在进行；只读，不把冲突状态当成 git 错误。
+pub async fn merge_in_progress(git: &Git, d: &RunDir) -> Result<bool, RunGitError> {
+    let out = run(git, Sc::of(d), &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], &[]).await?;
+    predicate_result(git, Sc::of(d), &out).await
+}
+
+/// 从项目仓库读车道分支，不依赖它的检出目录仍然存在。
+pub async fn branch_head(git: &Git, project: &Path, branch: &str) -> Result<Option<String>, RunGitError> {
+    rev_parse(git, Sc { dir: project, project }, &format!("refs/heads/{branch}^{{commit}}")).await
+}
+
+/// 固定大小缓冲区扫描行首；即使文件只有一条很长的行，也不会把整行读入内存。
+async fn conflict_markers(file: &Path) -> Result<bool, RunGitError> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(file).await.map_err(|_| state("cannot read a conflict file"))?;
+    let mut buffer = [0; 8192];
+    let mut prefix = [0; 8];
+    let mut len = 0;
+    loop {
+        let n = file.read(&mut buffer).await.map_err(|_| state("cannot read a conflict file"))?;
+        if n == 0 {
+            return Ok(false);
+        }
+        for byte in &buffer[..n] {
+            if *byte == b'\n' {
+                len = 0;
+            } else if len < prefix.len() {
+                prefix[len] = *byte;
+                len += 1;
+                if len == prefix.len() && (&prefix == b"<<<<<<< " || &prefix == b">>>>>>> ") {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+}
+
+/// 冲突路径可能已被解决为文件、删除或变成循环链接，此时它不再指向可检查的文件。
+fn missing_conflict_path(error: &std::io::Error) -> bool {
+    if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) {
+        return true;
+    }
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_CANT_RESOLVE_FILENAME as i32) {
+        return true;
+    }
+    false
+}
+
+/// git 的判断命令以 1 表示否，其他失败不能当作否，否则会把仓库错误误判成放弃合并。
+async fn predicate_result(git: &Git, sc: Sc<'_>, out: &GitOut) -> Result<bool, RunGitError> {
+    match out.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => {
+            ensure_success(git, out, sc).await?;
+            Ok(false)
+        }
+    }
+}
+
+/// 验证并收下 agent 或人解决的合并；None 表示仍有冲突或合并已被放弃。
+pub async fn finish_merge(
+    git: &Git,
+    d: &RunDir,
+    input: &str,
+    tip: &str,
+    node: &str,
+    index: u32,
+    paths: &[String],
+) -> Result<Option<String>, RunGitError> {
+    let sc = Sc::of(d);
+    check_merge_state(git, d).await?;
+    let current = head(git, d).await?;
+    let ancestor = run(git, sc, &["merge-base", "--is-ancestor", input, &current], &[]).await?;
+    if !predicate_result(git, sc, &ancestor).await? {
+        return Ok(None);
+    }
+    let unresolved = run_ok(git, sc, &["diff", "--name-only", "-z", "--diff-filter=U"], &[]).await?;
+    if !unresolved.stdout.is_empty() {
+        return Ok(None);
+    }
+    let root = tokio::fs::canonicalize(d.path()).await.map_err(|_| state("cannot inspect the worktree"))?;
+    for path in paths {
+        let path = Path::new(path);
+        if path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+            continue;
+        }
+        // 只检查解析后仍在本工作区内的普通文件；链接指向外部的内容不属于本次合并。
+        let file = match tokio::fs::canonicalize(d.path().join(path)).await {
+            Ok(file) if file.starts_with(&root) => file,
+            Ok(_) => continue,
+            Err(e) if missing_conflict_path(&e) => continue,
+            Err(_) => return Err(state("cannot inspect a conflict file")),
+        };
+        match tokio::fs::symlink_metadata(&file).await {
+            Ok(m) if m.is_file() => {
+                if conflict_markers(&file).await? {
+                    return Ok(None);
+                }
+            }
+            Ok(_) => {}
+            Err(e) if missing_conflict_path(&e) => {}
+            Err(_) => return Err(state("cannot inspect a conflict file")),
+        }
+    }
+    if merge_in_progress(git, d).await? {
+        // 只接受本次车道的合并，不能收下会话另开的合并。
+        let merging = run_ok(git, sc, &["rev-parse", "MERGE_HEAD"], &[]).await?.text();
+        if merging != tip {
+            return Ok(None);
+        }
+        mutate(git, sc, &["add", "-A"], &[], COMMIT_TIMEOUT).await?;
+        let subject = format!("anycon: merge {node} #{index}");
+        let body = format!("Run: {}", d.run_id);
+        mutate(git, sc, &["commit", "--no-verify", "--no-gpg-sign", "-m", &subject, "-m", &body], &[], COMMIT_TIMEOUT)
+            .await?;
+    } else {
+        check_state(git, d).await?;
+    }
+    let sha = head(git, d).await?;
+    for parent in [input, tip] {
+        let out = run(git, sc, &["merge-base", "--is-ancestor", parent, &sha], &[]).await?;
+        if !predicate_result(git, sc, &out).await? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(sha))
+}
+
+/// 放弃的车道分支先保存到运行引用，再由工作区清理删除分支。
+pub async fn save_lane_ref(git: &Git, d: &RunDir, no: u32, sha: &str) -> Result<(), RunGitError> {
+    if !is_hex_oid(sha) {
+        return Err(state("not a commit id"));
+    }
+    let name = format!("{REFS_PREFIX}/{}/lane-{no}", d.run_id);
+    mutate(git, Sc::of(d), &["update-ref", &name, sha], &[], GIT_TIMEOUT).await?;
+    Ok(())
+}
+
+/// 启动时按项目读一次引用索引，避免为每条已结束运行都启动 git。
+pub async fn saved_runs(git: &Git, project: &Path) -> Result<std::collections::HashSet<String>, RunGitError> {
+    let out = git
+        .at(project)
+        .args(["for-each-ref", "--format=%(refname)", REFS_PREFIX])
+        .timeout(GIT_TIMEOUT)
+        .cap(16 * 1024 * 1024)
+        .run()
+        .await
+        .map_err(map_git_error)?;
+    if out.truncated {
+        return Err(state("flow reference index is too large"));
+    }
+    ensure_success(git, &out, Sc { dir: project, project }).await?;
+    let prefix = format!("{REFS_PREFIX}/");
+    Ok(out
+        .text()
+        .lines()
+        .filter_map(|r| r.strip_prefix(&prefix))
+        .filter_map(|r| r.split('/').next())
+        .filter(|id| crate::todos::check_id(id).is_ok())
+        .map(str::to_string)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -625,6 +864,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clean_merge_has_two_parents_and_fixed_message_without_hooks() {
+        let f = Fx::new();
+        std::fs::write(f.repo.join("side.txt"), "side\n").unwrap();
+        sh(&f.env, &f.repo, &["add", "-A"]);
+        sh(&f.env, &f.repo, &["commit", "-qm", "side"]);
+        let tip = sh(&f.env, &f.repo, &["rev-parse", "HEAD"]);
+        let hooks = f.base.join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        f.sh(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        f.sh(&["config", "merge.log", "true"]);
+        f.sh(&["config", "merge.verifySignatures", "true"]);
+        check_state(&f.git, &f.d).await.unwrap();
+        assert!(!is_dirty(&f.git, &f.d).await.unwrap());
+        let MergeResult::Clean(sha) = merge(&f.git, &f.d, &tip, "p", 2).await.unwrap() else { panic!("clean merge") };
+        assert_ne!(sha, tip);
+        assert_eq!(f.sh(&["rev-parse", "HEAD^1"]), f.input);
+        assert_eq!(f.sh(&["rev-parse", "HEAD^2"]), tip);
+        assert_eq!(f.sh(&["log", "-1", "--format=%B"]), format!("anycon: merge p #2\n\nRun: {}", f.run));
+        assert!(f.wt.join("side.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn merge_conflicts_leave_the_index_and_working_tree_in_progress() {
+        let f = Fx::new();
+        std::fs::write(f.repo.join("a.txt"), "side\n").unwrap();
+        sh(&f.env, &f.repo, &["commit", "-qam", "side"]);
+        let tip = sh(&f.env, &f.repo, &["rev-parse", "HEAD"]);
+        f.write("a.txt", "parent\n");
+        let parent = commit_all(&f.git, &f.d, "before", 1).await.unwrap().sha;
+        let MergeResult::Conflict(paths) = merge(&f.git, &f.d, &tip, "p", 2).await.unwrap() else { panic!("conflict") };
+        assert_eq!(paths, vec!["a.txt"]);
+        assert!(check_state(&f.git, &f.d).await.is_err());
+        assert_eq!(head(&f.git, &f.d).await.unwrap(), parent);
+        save_ref(&f.git, &f.d, 2, &parent).await.unwrap();
+        reset_to(&f.git, &f.d, &parent).await.unwrap();
+        check_state(&f.git, &f.d).await.unwrap();
+        assert_eq!(std::fs::read_to_string(f.wt.join("a.txt")).unwrap(), "parent\n");
+    }
+
+    #[tokio::test]
     async fn head_is_the_branch_commit() {
         let f = Fx::new();
         assert_eq!(head(&f.git, &f.d).await.unwrap(), f.input);
@@ -698,6 +977,61 @@ mod tests {
         let f = Fx::new();
         let c = commit_all(&f.git, &f.d, "build", 1).await.unwrap();
         assert_eq!(c, Committed { sha: f.input.clone(), created: false });
+    }
+
+    #[tokio::test]
+    async fn marker_scan_keeps_constant_memory_for_long_lines_and_checks_buffer_boundaries() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large");
+        let mut file = std::fs::File::create(&path).unwrap();
+        for _ in 0..4096 {
+            file.write_all(&[b'x'; 8192]).unwrap();
+        }
+        file.write_all(b"<<<<<<< not a line prefix").unwrap();
+        file.flush().unwrap();
+        assert!(!conflict_markers(&path).await.unwrap());
+        file.write_all(b"\n>>>>>>> marker\n").unwrap();
+        file.flush().unwrap();
+        assert!(conflict_markers(&path).await.unwrap());
+        std::fs::write(&path, [vec![b'x'; 8190], b"\n<<<<<<< marker".to_vec()].concat()).unwrap();
+        assert!(conflict_markers(&path).await.unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn marker_paths_resolve_inside_the_worktree_and_skip_symlinks_to_the_outside() {
+        let f = Fx::new();
+        std::fs::create_dir(f.wt.join("inner")).unwrap();
+        f.write("inner/file", "<<<<<<< marker\n");
+        std::os::unix::fs::symlink(f.wt.join("inner"), f.wt.join("link")).unwrap();
+        let paths = vec!["link/file".into()];
+        assert!(finish_merge(&f.git, &f.d, &f.input, &f.input, "p", 1, &paths).await.unwrap().is_none());
+        f.write("inner/file", "resolved\n");
+        assert!(finish_merge(&f.git, &f.d, &f.input, &f.input, "p", 1, &paths).await.unwrap().is_some());
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("file"), "<<<<<<< outside\n").unwrap();
+        std::fs::remove_file(f.wt.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), f.wt.join("link")).unwrap();
+        assert!(finish_merge(&f.git, &f.d, &f.input, &f.input, "p", 1, &paths).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_conflict_directory_replaced_by_a_file_has_no_markers_at_the_old_path() {
+        let f = Fx::new();
+        f.write("a", "resolved as a file\n");
+        assert!(finish_merge(&f.git, &f.d, &f.input, &f.input, "p", 1, &["a/file".into()]).await.unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_looping_conflict_symlink_has_no_markers() {
+        let f = Fx::new();
+        std::os::unix::fs::symlink("cycle", f.wt.join("cycle")).unwrap();
+        assert!(finish_merge(&f.git, &f.d, &f.input, &f.input, "p", 1, &["cycle/file".into()])
+            .await
+            .unwrap()
+            .is_some());
     }
 
     #[tokio::test]

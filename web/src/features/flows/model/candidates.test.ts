@@ -71,3 +71,17 @@ it('tracks mutually exclusive paths through both choices in a nested choice', ()
   expect(visible('mid', 'inputs', loop)).toEqual(['first', '-left', '-right', '-joined', '-alternative'])
   expect(visible('c', 'when', loop)).toEqual(['first'])
 })
+
+it('treats parallel parts like choice paths, including previous-loop references', () => {
+  const p: FlowNode = { kind: 'parallel', id: 'p', branches: [
+    { body: [agent('left'), agent('here')] }, { body: [agent('right')] },
+  ] }
+  const parallelFlow: Flow = { ...f, body: [agent('before'), p, agent('after')] }
+  expect(visible('here', 'inputs', parallelFlow)).toEqual(['before', 'left'])
+  expect(visible('right', 'inputs', parallelFlow)).toEqual(['before'])
+  expect(visible('after', 'inputs', parallelFlow)).toEqual(['before', 'left', 'here', 'right'])
+  const repeated: Flow = { ...f, body: [{ kind: 'loop', id: 'loop', max: 2, until: when, body: [p] }] }
+  expect(visible('here', 'inputs', repeated)).toEqual(['left', '-right'])
+  expect(visible('right', 'inputs', repeated)).toEqual(['-left', '-here'])
+  expect(visible('loop', 'until', repeated)).toEqual(['left', 'here', 'right'])
+})

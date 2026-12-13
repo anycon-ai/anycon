@@ -829,6 +829,7 @@ impl WorktreeMgr {
             identity: None,
             git_pointer: None,
             created_ms: now_ms(),
+            flow_lane: None,
             run_id: match i.owner {
                 WtOwner::Session(_) => None,
                 WtOwner::Run(run) => Some(run.to_string()),
@@ -1429,6 +1430,7 @@ impl WorktreeMgr {
             state = WorktreeState::Missing;
         }
         WorktreeInfo {
+            flow_lane: wt.flow_lane,
             id: wt.id.clone(),
             project: wt.project.clone(),
             path: wt.rel_path.clone(),
@@ -1590,6 +1592,7 @@ mod tests {
     #[test]
     fn bases_are_displayed_without_the_ref_prefix_and_legacy_spellings_never_follow_the_worktrees_own_head() {
         let row = |base: &str| WorktreeRow {
+            flow_lane: None,
             run_id: None,
             id: "wt".into(),
             project_loc: None,
@@ -1699,6 +1702,7 @@ mod tests {
         let WtCheck::Ok { identity, dir } = inspect(&project, rel) else { panic!("expected a directory") };
         assert_eq!(dir, project.join(rel));
         let mut wt = WorktreeRow {
+            flow_lane: None,
             run_id: None,
             id: "wt_x".into(),
             project_loc: None,

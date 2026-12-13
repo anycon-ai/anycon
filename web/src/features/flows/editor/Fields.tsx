@@ -44,15 +44,15 @@ export function Control({ label, path, value, onChange, onBlur, hint, error, lis
   </Field>
 }
 
-export function Count({ label, path, value, min = 1, max, change }: {
-  label: string; path: string; value: number; min?: number; max: number; change: (value: number) => void
+export function Count({ label, path, value, min = 1, max, change, onBlur }: {
+  label: string; path: string; value: number; min?: number; max: number; change: (value: number) => void; onBlur?: () => void
 }) {
   const id = useId()
   const { t } = useTranslation()
   const problem = useProblems(path)
   const valid = Number.isInteger(value) && min <= value && value <= max
   return <Field htmlFor={id} label={label} error={valid ? problem : t('flows.range', { min, max })}>
-    <Input id={id} type="number" min={min} max={max} value={value} aria-invalid={!valid || !!problem}
+    <Input id={id} onBlur={onBlur} type="number" min={min} max={max} value={value} aria-invalid={!valid || !!problem}
       onChange={e => change(Number(e.target.value))} />
   </Field>
 }

@@ -1756,7 +1756,14 @@ async fn loop_again_advances_past_the_paused_round_for_both_loop_reasons() {
             })])
             .await;
         let (run, _) = r.start_with(&flow, json!({ "limits": { "max_dispatches": 6 } })).await;
-        assert_eq!(r.wait_pause(&run, reason).await.dispatches, 2);
+        let paused = r.wait_pause(&run, reason).await;
+        assert_eq!(paused.dispatches, 2);
+        let pause = paused.pause.unwrap();
+        assert_eq!(pause.node.as_deref(), Some("cycle"));
+        assert_eq!(pause.seq, Some(paused.last_seq));
+        let last = r.td().ctx.store.flow_exec_get(&run, pause.seq.unwrap()).await.unwrap().unwrap();
+        assert!(last.lane.is_none());
+        assert_eq!(last.at, vec![FlowAt { node: "cycle".into(), index: 2 }]);
         let err = r.resume(&run, json!({})).await.unwrap_err();
         assert_eq!(err.data.unwrap().field.as_deref(), Some("loop"));
         assert_eq!(r.resume(&run, json!({ "loop": "again" })).await.unwrap().status, FlowRunStatus::Running);

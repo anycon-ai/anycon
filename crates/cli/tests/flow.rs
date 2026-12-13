@@ -171,6 +171,9 @@ async fn expect_unsupported(args: &[&str], capability: &'static str) {
         );
         socket.write_all(&response.encode()).await.unwrap();
         socket.write_all(b"\n").await.unwrap();
+        line.clear();
+        let read = tokio::time::timeout(Duration::from_secs(5), socket.read_line(&mut line)).await.unwrap().unwrap();
+        assert_eq!(read, 0, "unexpected request after capability check: {line}");
     });
     let mut flags = vec!["--local", "--json", "flow"];
     flags.extend(args);
@@ -199,6 +202,24 @@ async fn routing_requires_its_own_capability() {
         &["check", "set", "demo", "test", "--", "git", "status"],
     ] {
         expect_unsupported(args, "flow_routing").await;
+    }
+}
+
+#[tokio::test]
+async fn parallel_save_does_not_send_flow_put_to_an_old_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    for node in [
+        json!({"kind":"parallel","id":"p","branches":[]}),
+        json!({"kind":"map","id":"each","parallel":2}),
+        json!({"kind":"map","id":"each","resolve":{"role":"worker"}}),
+        json!({"kind":"choice","id":"c","branches":[{"body":[{"kind":"map","parallel":3}]}]}),
+    ] {
+        let path = write_json(
+            dir.path(),
+            "parallel.json",
+            &json!({"name":"Parallel", "format":1,"roles":{"worker":{}},"body":[node]}),
+        );
+        expect_unsupported(&["save", &path], "flow_parallel").await;
     }
 }
 

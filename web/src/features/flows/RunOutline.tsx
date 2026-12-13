@@ -1,11 +1,13 @@
 import { useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import type { Flow, FlowExec, FlowNode, FlowPause } from '@/protocol'
+import type { Flow, FlowExec, FlowNode, FlowPause, FlowRun, FlowAt } from '@/protocol'
 import { JudgeMissing } from './Checks'
 import { judgeError } from './errors'
 import { knownStep } from './model/issues'
 import { locate, rows } from './model/outline'
+import { MergeResult } from './FlowMerge'
+import { partStatus, samePosition } from './model/parallel'
 import { sentence } from './model/sentence'
 import { roleLabel, stepLabel } from './labels'
 
@@ -64,31 +66,84 @@ function Result({ step, exec }: { step: FlowNode; exec: FlowExec }) {
   }
 }
 
-export function RunOutline({ flow, execs, nodeParam }: { flow: Flow; execs: FlowExec[]; nodeParam: string }) {
+export function RunOutline({ flow, execs, nodeParam, run }: { flow: Flow; execs: FlowExec[]; nodeParam: string; run?: FlowRun }) {
   const { t } = useTranslation()
   const loops = useMemo(() => new Set(rows(flow.body).filter(r => r.step.kind === 'loop').map(r => r.step.id)), [flow.body])
-  const { byNode, positions } = useMemo(() => {
-    const positions = new Map<string, number>()
-    for (const exec of execs) for (const at of exec.at) positions.set(at.node, at.index)
-    return { byNode: Map.groupBy(execs, exec => exec.node), positions }
-  }, [execs])
 
-  function render(body: FlowNode[], root = false): React.ReactNode {
+  function parallelParts(step: Extract<FlowNode, { kind: 'parallel' | 'map' }>, scoped: FlowExec[], context: FlowAt[]): React.ReactNode {
+    const matches = (at: FlowAt[]) => context.every(c => at.some(a => a.node === c.node && a.index === c.index))
+    const active = run?.lanes?.filter(l => l.node === step.id && matches(l.at)) ?? []
+    const ids = new Set(rows(step.kind === 'parallel' ? step.branches.flatMap(b => b.body) : step.body).map(r => r.step.id))
+    const related = scoped.filter(e => e.node === step.id || ids.has(e.node))
+    // 循环里的构件每一轮都有自己的分支；标题状态取当前（或最后一次）位置。
+    const owners = new Set(locate(flow, step.id)?.parents.filter(p => p.row.step.kind === 'loop' || p.row.step.kind === 'map').map(p => p.row.step.id))
+    const ownerIds = [...owners]
+    const latest = active.at(-1)?.at ?? scoped.findLast(e => ownerIds.every(id => e.at.some(a => a.node === id)))?.at ?? context
+    const instance = latest.filter(a => owners.has(a.node))
+    // 每个位置保留自己的条数，条目状态取包含它的最近一个位置。
+    const positions = new Map<string, FlowAt[]>()
+    for (const at of [...scoped.map(e => e.at), ...active.map(l => l.at)]) {
+      const parent = at.slice(0, owners.size)
+      if (parent.length === owners.size && parent.every((a, i) => a.node === ownerIds[i])) positions.set(JSON.stringify(parent), parent)
+    }
+    if (!positions.size) positions.set(JSON.stringify(instance), instance)
+    const instances = step.kind === 'map' ? [...positions.values()].map(at => {
+      const source = execs.findLast(e => e.node === step.over.step && e.status === 'ok' && samePosition(e.at, at.slice(0, e.at.length)) && Array.isArray(e.outputs?.[step.over.field]))?.outputs?.[step.over.field]
+      const within = (position: FlowAt[]) => samePosition(position.slice(0, at.length), at)
+      const count = Math.min(step.max, Math.max(Array.isArray(source) ? source.length : 0, ...active.filter(l => within(l.at)).map(l => l.index), ...related.filter(e => within(e.at)).flatMap(e => e.at.filter(a => a.node === step.id).map(a => a.index))))
+      const reached = active.some(l => within(l.at)) || related.some(e => within(e.at))
+      return { at, count, reached }
+    }) : []
+    const reached = instances.filter(p => p.reached)
+    const shown = reached.length ? reached : instances
+    const count = step.kind === 'parallel' ? step.branches.length : Math.max(0, ...shown.map(p => p.count))
+    if (!count && step.kind === 'map') return render(step.body, false, context)
+    return <div className="space-y-2 pl-2">
+      {Array.from({ length: count }, (_, i) => {
+        const index = i + 1
+        const body = step.kind === 'parallel' ? step.branches[i]!.body : step.body
+        const bodyIds = new Set(rows(body).map(r => r.step.id))
+        const parent = shown.findLast(p => p.count >= index)?.at ?? instance
+        const at = step.kind === 'map' ? [...parent, { node: step.id, index }] : instance
+        const lane = active.find(l => l.index === index && samePosition(l.at, at))
+        const merges = scoped.filter(e => e.node === step.id && e.merge?.index === index && samePosition(e.at, at))
+        const history = scoped.filter(e => e.node === step.id && e.merge?.index === index)
+        const started = scoped.filter(e => bodyIds.has(e.node) && at.every(a => e.at.some(b => a.node === b.node && a.index === b.index)))
+        const status = partStatus(lane, merges, started, run)
+        const name = step.kind === 'map' ? t('flows.mapItem', { number: index }) : step.branches[i]?.title ? t('flows.parallelPartTitle', { title: step.branches[i]!.title }) : t('flows.parallelPart', { n: index })
+        return <div key={index}>
+          <p className="flex flex-wrap gap-x-2 font-medium"><span>{name}</span><span className="font-normal text-fg-muted">{t(status === 'notStarted' ? 'flows.notStarted' : `flows.parallelStatus.${status}`)}</span></p>
+          {render(body, false, step.kind === 'map' ? [...context, { node: step.id, index }] : context)}
+          {!!history.length && <ul>{history.map(e => <MergeResult loops={loops} key={e.seq} exec={e} nodeParam={nodeParam} />)}</ul>}
+        </div>
+      })}
+    </div>
+  }
+
+  function render(body: FlowNode[], root = false, context: FlowAt[] = []): React.ReactNode {
+    const scoped = execs.filter(e => context.every(a => e.at.some(b => a.node === b.node && a.index === b.index)))
+    const byNode = Map.groupBy(scoped, exec => exec.node)
+    const positions = new Map<string, number>()
+    for (const exec of scoped) for (const at of exec.at) positions.set(at.node, at.index)
     return <ol aria-label={root ? t('flows.outline') : undefined} className="min-w-0 space-y-1 border-l border-border pl-3 [overflow-wrap:anywhere]" role="list">
       {body.map((step, i) => {
         const title = knownStep(step) ? stepLabel(t, flow.id, step) : t('flows.unknownStep')
         const id = 'id' in step && typeof step.id === 'string' ? step.id : ''
         const entries = byNode.get(id)
         const position = positions.get(id)
+        if (step.kind === 'parallel') return <li key={i}>
+          <p className="font-medium">{title} <span className="font-normal text-fg-muted">{t('flows.parallelSummary', { n: step.branches.length })}</span></p>
+          {parallelParts(step, scoped, context)}
+        </li>
         if (step.kind === 'loop' || step.kind === 'map') return <li key={i}>
           <p className="font-medium">{title} <span className="font-normal text-fg-muted">{t(`flows.block.${step.kind}`, { count: step.max })}</span>
             {step.kind === 'loop' && position !== undefined && <span> {t('flows.loopRound', { number: position })}</span>}
           </p>
-          {render(step.body)}
+          {step.kind === 'map' && (step.parallel ?? 1) > 1 ? parallelParts(step, scoped, context) : render(step.body, false, context)}
         </li>
         const branch = entries?.at(-1)?.branch
         return <li key={i}>
-          <p className="flex flex-wrap gap-x-2 font-medium">
+          <p className={'flex flex-wrap gap-x-2 font-medium' + (entries?.some(e => e.status === 'running') ? ' rounded bg-accent-subtle px-1 text-accent-text' : '')}>
             <span>{title}</span>
             {step.kind === 'agent' && <span>{roleLabel(t, flow.id, step.role, flow.roles[step.role]?.label)}</span>}
             {step.kind === 'gate' && knownStep(step) && <span>{t(`flows.gate.${step.form}`)}</span>}
@@ -99,7 +154,7 @@ export function RunOutline({ flow, execs, nodeParam }: { flow: Flow; execs: Flow
           {entries && <ul className="space-y-1 pb-1 pl-2 text-fg-muted">
             {entries.map(exec => {
               const status = ['running', 'ok', 'failed', 'waiting'].includes(exec.status) ? exec.status : 'unknown'
-              return <li key={exec.seq} className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+              return <li key={exec.seq} aria-current={status === 'running' ? 'step' : undefined} className="flex min-w-0 flex-wrap items-baseline gap-x-2 aria-current:rounded aria-current:bg-accent-subtle aria-current:text-fg">
                 {exec.at.map(at => <span key={at.node}>{t(loops.has(at.node) ? 'flows.loopRound' : 'flows.mapItem', { number: at.index })}</span>)}
                 <span>{t('flows.attempt', { number: exec.attempt })}</span>
                 <span className={status === 'failed' ? 'text-danger' : undefined}>{t(`flows.execStatus.${status}`)}</span>
@@ -115,7 +170,7 @@ export function RunOutline({ flow, execs, nodeParam }: { flow: Flow; execs: Flow
                 {b ? b.title || t('flows.if', { condition: sentence(t, flow, b.when) }) : t('flows.otherwise')}
                 {chosen && <strong className="ml-2 text-accent-text">{t('flows.chosen')}</strong>}
               </p>
-              {render((b ? b.body : step.otherwise) ?? [])}
+              {render((b ? b.body : step.otherwise) ?? [], false, context)}
             </div>
           })}
         </li>

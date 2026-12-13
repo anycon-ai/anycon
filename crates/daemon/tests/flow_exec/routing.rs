@@ -70,6 +70,28 @@ async fn start_checks_base_then_all_names_then_judge_then_roles() {
     r.finish().await;
 }
 
+#[tokio::test]
+async fn start_rejects_undefined_checks_in_parallel_branches() {
+    let mut r = Rig::new().await;
+    let flow = r
+        .put(vec![json!({"kind":"parallel","id":"p","branches":[
+            {"body":[check("a","alpha")]}, {"body":[check("z","zed")]}
+        ]})])
+        .await;
+    let todo = r.todo().await;
+    for missing in [vec!["alpha", "zed"], vec!["zed"]] {
+        let error = r.start_on(&flow, &todo, json!({})).await.unwrap_err();
+        assert_eq!(code(&error), ErrorCode::Invalid);
+        assert_eq!(reason(&error), Some("undefined"));
+        let data = error.data.unwrap();
+        assert_eq!(data.field.as_deref(), Some("checks"));
+        assert_eq!(data.names, missing);
+        define(&r, "alpha", json!(["git", "status"])).await;
+    }
+    assert!(r.td().ctx.store.flow_run_ids(&todo).await.unwrap().is_empty());
+    r.finish().await;
+}
+
 /// 用 libtest 的过滤参数带入子进程的动作，平时跑全套测试时什么也不做。
 fn worker(mode: &str, dir: &Path) -> Vec<String> {
     vec![

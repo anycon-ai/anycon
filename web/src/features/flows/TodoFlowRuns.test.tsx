@@ -8,7 +8,7 @@ import { TodoDetailPane } from '@/features/todos/ui/TodoDetailPane'
 import { useNodes } from '@/stores/nodes'
 import { setRpc } from '@/transport/instance'
 import { FakeRpc } from '@/test/fakeRpc'
-import { builtinFlow, flowExec, flowRun, mockAgent, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
+import { builtinFlow, flowExec, flowRun, mockAgent, nodeEntry, nodeInfo, todoItem, worktree } from '@/test/factories'
 import { resetFlowRuns } from './service'
 
 vi.mock('@tanstack/react-router', async (orig) => (await import('@/test/routerMock')).mockRouter(await orig<object>(), vi.fn(), {}))
@@ -196,4 +196,52 @@ it('shows the Auto mode recovery hint below the existing pause reason once the a
   act(() => useNodes.getState().setAgents(N, [{ ...agent, modes: [{ id: 'auto', label: 'Auto', risk: 'normal' }] }], 'has-auto'))
   expect(card.queryByText(hint)).toBeNull()
   expect(reason).toBeInTheDocument()
+})
+
+it('replaces lanes on run_changed and entire merge executions on run_exec', async () => {
+  const snapshot = builtinFlow({ id: 'mine', body: [{ kind: 'parallel', id: 'p', title: 'Together', branches: [
+    { title: 'UI', body: [{ kind: 'check', id: 'web', name: 'web' }] },
+    { title: 'Engine', body: [{ kind: 'check', id: 'engine', name: 'engine' }] },
+  ] }] })
+  const first = { no: 1, node: 'p', index: 1, at: [], fork_sha: 'a', status: 'running' as const }
+  const second = { ...first, no: 2, index: 2 }
+  const run = flowRun({ flow_id: 'mine', lanes: [first, second] })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow: snapshot, execs: [
+    flowExec({ node: 'web', lane: 1 }), flowExec({ seq: 2, node: 'engine', lane: 2 }),
+  ], has_more: false })
+  render(<TodoDetailPane node={N} todo="t1" />)
+  const list = await screen.findByRole('list', { name: 'Flow outline' })
+  expect(list.querySelectorAll('[aria-current="step"]')).toHaveLength(2)
+  const merged = flowExec({ node: 'p', seq: 3, status: 'running', session_id: 'sess_resolver', merge: { index: 1, lane: 1, conflicts: ['secret-path'] } })
+  act(() => {
+    handleNotification(N, METHODS.FLOW_RUN_EXEC, { run_id: run.id, exec: merged })
+    handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, lanes: [{ ...first, status: 'merging' }, second] } })
+  })
+  expect(screen.getByText('Part: UI').parentElement).toHaveTextContent('Merging')
+  expect(within(list).getByText('Files with conflicts')).toBeInTheDocument()
+  act(() => {
+    handleNotification(N, METHODS.FLOW_RUN_EXEC, { run_id: run.id, exec: flowExec({ node: 'p', seq: 3, status: 'ok', merge: { index: 1, lane: 1, how: 'clean' } }) })
+    handleNotification(N, METHODS.FLOW_RUN_CHANGED, { run: { ...run, lanes: [second] } })
+  })
+  expect(screen.getByText('Part: UI').parentElement).toHaveTextContent('Merged')
+  expect(screen.getByText('Part: Engine').parentElement).toHaveTextContent('Working')
+  expect(within(list).getAllByText('Merge')).toHaveLength(1)
+  expect(within(list).queryByText('Files with conflicts')).toBeNull()
+  expect(within(list).queryByRole('link', { name: 'Open session' })).toBeNull()
+})
+
+it('shows merge pause details, conflicting files and the parent path on the to-do detail', async () => {
+  const run = flowRun({ flow_id: 'mine', status: 'paused', pause: { reason: 'merge_conflict', node: 'p', seq: 3, detail: 'unresolved' }, worktree: worktree({ path: '/tmp/own-run' }) })
+  const snapshot = builtinFlow({ id: 'mine', body: [{ kind: 'parallel', id: 'p', title: 'Together', branches: [{ body: [] }, { body: [] }] }] })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow: snapshot, has_more: false, execs: [flowExec({ seq: 3, node: 'p', status: 'failed', merge: { index: 2, lane: 1, conflicts: ['<script>file</script>'] } })] })
+  render(<TodoDetailPane node={N} todo="t1" />)
+  const card = within(await screen.findByTestId('flow-run'))
+  expect(await card.findByText('Conflicts merging part 2 of Together')).toBeVisible()
+  expect(card.getByText('The agent could not resolve these conflicts.')).toBeVisible()
+  expect(card.getByText('/tmp/own-run')).toBeVisible()
+  expect(card.getByRole('button', { name: 'Copy worktree path' })).toBeEnabled()
+  const summaries = card.getAllByText('Files with conflicts')
+  await userEvent.setup().click(summaries[0]!)
+  expect(card.getAllByText('<script>file</script>')[0]).toBeVisible()
+  expect(screen.getByTestId('flow-run').querySelector('script')).toBeNull()
 })

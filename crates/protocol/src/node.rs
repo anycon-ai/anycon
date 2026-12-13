@@ -41,6 +41,9 @@ pub struct NodeCapabilities {
     /// 支持流程路由、检查、判断和起草（§ 30.12）。
     #[serde(default)]
     pub flow_routing: bool,
+    /// 支持流程并行构件、并行逐项和合并（§ 30.21）；旧节点缺省为 false。
+    #[serde(default)]
+    pub flow_parallel: bool,
     /// 支持 `session.fork`。
     #[serde(default)]
     pub session_fork: bool,
@@ -664,6 +667,19 @@ pub struct Empty {}
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn flow_capabilities_default_to_false() {
+        let mut value = serde_json::to_value(NodeCapabilities::default()).unwrap();
+        value.as_object_mut().unwrap().remove("flow_routing");
+        value.as_object_mut().unwrap().remove("flow_parallel");
+        let mut caps: NodeCapabilities = serde_json::from_value(value).unwrap();
+        assert!(!caps.flow_routing && !caps.flow_parallel);
+        caps.flow_parallel = true;
+        let value = serde_json::to_value(&caps).unwrap();
+        assert_eq!(value["flow_parallel"], true);
+        assert_eq!(serde_json::from_value::<NodeCapabilities>(value).unwrap(), caps);
+    }
 
     #[test]
     fn node_info_accepts_future_update_values() {

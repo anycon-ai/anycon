@@ -1057,6 +1057,7 @@ mod tests {
         FlowExec {
             lane: None,
             merge: None,
+            remote_node: None,
             branch: None,
             seq,
             node: node.into(),

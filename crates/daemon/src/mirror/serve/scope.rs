@@ -2,7 +2,7 @@
 
 use anycon_protocol::{
     AgentInfo, AgentIssue, MirrorAgent, MirrorAgentIssue, MirrorScope, MirrorScopeGetParams, MirrorScopeGetResult,
-    MirrorScopeSetParams, MirrorStatus, RpcError,
+    MirrorScopeSetParams, MirrorStatus, RpcError, MIRROR_DAILY_CHECKS_DEFAULT, MIRROR_MAX_CHECKS_DEFAULT,
 };
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -17,7 +17,16 @@ use crate::util::now_ms;
 const DEFAULT_DAILY_TURNS: u32 = 200;
 
 fn defaults() -> MirrorScope {
-    MirrorScope { paused: false, agents: Vec::new(), models: Vec::new(), max_runs: 2, daily_turns: DEFAULT_DAILY_TURNS }
+    MirrorScope {
+        paused: false,
+        agents: Vec::new(),
+        models: Vec::new(),
+        max_runs: 2,
+        daily_turns: DEFAULT_DAILY_TURNS,
+        checks: Vec::new(),
+        daily_checks: MIRROR_DAILY_CHECKS_DEFAULT,
+        max_checks: MIRROR_MAX_CHECKS_DEFAULT,
+    }
 }
 
 pub(crate) fn source_enabled(cfg: &Config) -> bool {
@@ -42,6 +51,9 @@ pub(super) async fn read(store: &Store, requester: &str) -> Result<MirrorScope, 
         models: serde_json::from_str(row.get("models")).map_err(storage_error)?,
         max_runs: row.get("max_runs"),
         daily_turns: row.get("daily_turns"),
+        checks: Vec::new(),
+        daily_checks: MIRROR_DAILY_CHECKS_DEFAULT,
+        max_checks: MIRROR_MAX_CHECKS_DEFAULT,
     })
 }
 
@@ -105,6 +117,7 @@ pub(crate) async fn get(c: &Ctx, caller: &Caller, p: MirrorScopeGetParams) -> Re
     Ok(MirrorScopeGetResult {
         scope: read(&c.store, &p.requester).await?,
         used_turns: used_turns(&c.store, &p.requester).await?,
+        used_checks: 0,
     })
 }
 
@@ -162,6 +175,9 @@ pub(crate) async fn set(c: &Ctx, caller: &Caller, p: MirrorScopeSetParams) -> Re
         models: p.models.unwrap_or_else(|| old.models.clone()),
         max_runs: p.max_runs.unwrap_or(old.max_runs),
         daily_turns: p.daily_turns.unwrap_or(old.daily_turns),
+        checks: old.checks.clone(),
+        daily_checks: old.daily_checks,
+        max_checks: old.max_checks,
     };
     sqlx::query(
         "INSERT INTO mirror_scopes (requester, paused, agents, models, max_runs, daily_turns, updated_ms)
@@ -253,6 +269,7 @@ pub(crate) async fn status(c: &Ctx, caller: &Caller) -> Result<MirrorStatus, Rpc
         agents,
         remaining_runs,
         remaining_turns: remaining_turns(&c.store, &caller.device_id, &scope).await?,
+        checks: None,
     })
 }
 

@@ -213,6 +213,9 @@ fn scope_params(args: MirrorSetScopeArgs, requester: String) -> MirrorScopeSetPa
         max_runs: args.max_runs,
         daily_turns: args.daily_turns,
         paused: (args.pause || args.resume).then_some(args.pause),
+        checks: None,
+        daily_checks: None,
+        max_checks: None,
     }
 }
 
@@ -449,6 +452,7 @@ mod tests {
                 name: "build-host".into(),
                 remaining_runs: 1,
                 remaining_turns: 1,
+                checks: None,
                 enabled: true,
                 paused: false,
                 agents: vec![MirrorAgent {

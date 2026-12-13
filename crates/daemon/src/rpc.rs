@@ -1218,6 +1218,7 @@ impl Rpc {
         NodeInfo {
             mirror_source: mirror::scope::source_enabled(&config),
             mirror_target: config.mirror.target,
+            mirror_checks: false,
             transport: Some(c.config.get().transport.clone()),
             node_id: self.node_id(),
             name: c.config.get().node_name(),
@@ -1244,6 +1245,8 @@ impl Rpc {
                 flow: true,
                 flow_routing: true,
                 flow_parallel: true,
+                flow_remote_check: false,
+                mirror_checks: false,
                 session_fork: true,
                 session_fork_at_turn: true,
                 session_rewind: true,

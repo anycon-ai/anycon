@@ -176,6 +176,7 @@ mod tests {
             agents,
             remaining_runs: 1,
             remaining_turns: 8,
+            checks: None,
         }
     }
 

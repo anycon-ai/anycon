@@ -6,6 +6,10 @@ export type ConfigOptionKind = "bool" | "select" | "text";
 export type AgentStatus =
   ("ready" | "disabled" | "not_installed" | "not_authenticated" | "unsupported_version" | "error") | "loading";
 /**
+ * 上传的不是会话附件时，它的用途。
+ */
+export type BlobPurpose = "git_bundle";
+/**
  * 一个目录为什么不能关联为项目（ADR-33 修订，daemon.md § 10）。
  */
 export type LinkBlock = "hidden" | "sensitive" | "workspace" | "data_dir" | "filesystem_root";
@@ -21,7 +25,7 @@ export type DeviceKind = ("daemon" | "web" | "cli" | "sdk") | "twin" | "mirror" 
 /**
  * 一项配置能不能被远程客户端改（ADR-43）。
  */
-export type ConfigEditable = "any" | "tighten_only" | "no";
+export type ConfigEditable = "any" | "tighten_only" | "local_only" | "no";
 /**
  * 配置值的类型，客户端据此选控件。
  */
@@ -846,6 +850,7 @@ export type FlowPauseReason =
   | "worktree"
   | "agent_unavailable"
   | "merge_conflict"
+  | "node_unavailable"
   | "unknown";
 /**
  * 车道的执行和合并状态（§ 30.21）。
@@ -932,6 +937,16 @@ export type MirrorTurnId =
       marker: number;
       type: "source";
     };
+/**
+ * 检查的结论（§ 30.18「结果」）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type MirrorCheckVerdict = "pass" | "fail" | "unknown";
+/**
+ * 远程检查的状态（§ 30.22）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type MirrorCheckStatus = "running" | "done" | "failed" | "cancelled" | "unknown";
 /**
  * B → A，给模型的一个工具结果内容块。
  */
@@ -1470,6 +1485,7 @@ export interface ProtocolSchema {
   blob_get_params: BlobGetParams;
   blob_get_result: BlobGetResult;
   blob_id_params: BlobIdParams;
+  blob_purpose: BlobPurpose;
   blob_put_begin_params: BlobPutBeginParams;
   blob_put_begin_result: BlobPutBeginResult;
   blob_put_chunk_params: BlobPutChunkParams;
@@ -1533,6 +1549,7 @@ export interface ProtocolSchema {
   flow_pause_reason: FlowPauseReason;
   flow_put_params: FlowPutParams;
   flow_ref: FlowRef;
+  flow_remote_check: FlowRemoteCheck;
   flow_report: FlowReport;
   flow_role: FlowRole;
   flow_role_summary: FlowRoleSummary;
@@ -1579,6 +1596,16 @@ export interface ProtocolSchema {
   mirror_call: MirrorCall;
   mirror_call_cancel: MirrorCallCancel;
   mirror_cancel_params: MirrorCancelParams;
+  mirror_check: MirrorCheck;
+  mirror_check_exit: MirrorCheckExit;
+  mirror_check_id_params: MirrorCheckIdParams;
+  mirror_check_project: MirrorCheckProject;
+  mirror_check_scope: MirrorCheckScope;
+  mirror_check_start_params: MirrorCheckStartParams;
+  mirror_check_start_result: MirrorCheckStartResult;
+  mirror_check_status: MirrorCheckStatus;
+  mirror_check_verdict: MirrorCheckVerdict;
+  mirror_checks_status: MirrorChecksStatus;
   mirror_content: MirrorContent;
   mirror_context: MirrorContext;
   mirror_decision: MirrorDecision;
@@ -2122,11 +2149,15 @@ export interface BlobPutBeginParams {
    */
   name: string;
   /**
+   * 不给 = 会话附件。镜像设备必须给，别的设备和本机连接不能给（§ 30.22）。
+   */
+  purpose?: BlobPurpose | null;
+  /**
    * 整个文件的 SHA-256，64 位小写 hex；`put_end` 校验。
    */
   sha256: string;
   /**
-   * 总字节数，`1 ..= sessions.max_attachment_bytes`。
+   * 总字节数，`1 ..= sessions.max_attachment_bytes`；`purpose = git_bundle` 时是 `1 ..= 64 MiB`。
    */
   size: number;
 }
@@ -2922,6 +2953,10 @@ export interface FlowExec {
   outputs?: {
     [k: string]: unknown;
   };
+  /**
+   * 在别的节点上执行的 `check`：那个节点的 id（§ 30.22）；本机执行的没有。
+   */
+  remote_node?: string | null;
   report?: FlowReport | null;
   /**
    * 这次运行内从 1 递增。
@@ -3059,9 +3094,28 @@ export interface FlowPutParams {
   if_updated_ms?: number | null;
 }
 /**
+ * 一个 `check` 步骤放在哪个节点、那个节点的哪个项目上执行（§ 30.22）。
+ */
+export interface FlowRemoteCheck {
+  /**
+   * 执行检查的节点，必须是一条镜像连接的对端。
+   */
+  node: string;
+  /**
+   * 那个节点上的项目名。
+   */
+  project: string;
+}
+/**
  * 一次流程运行（§ 30.5）。
  */
 export interface FlowRun {
+  /**
+   * 放到别的节点上执行的 `check` 步骤，按步骤 id（§ 30.22）；开始时定下，之后不变。没列出的在本机执行。
+   */
+  checks?: {
+    [k: string]: FlowRemoteCheck;
+  };
   /**
    * 已经派发了几次。
    */
@@ -3294,6 +3348,12 @@ export interface FlowStartParams {
    * worktree 的基线，缺省和校验同 `session.create`。
    */
   base?: string | null;
+  /**
+   * 把哪些 `check` 步骤放到别的节点上执行，按步骤 id（§ 30.22）。节点公布 `capabilities.flow_remote_check` 时才有用。
+   */
+  checks?: {
+    [k: string]: FlowRemoteCheck;
+  };
   /**
    * 一份人保存的流程的 id，或 `builtin:` 开头的内置模板。
    */
@@ -3735,6 +3795,131 @@ export interface MirrorCancelParams {
   turn: MirrorTurnId;
 }
 /**
+ * A → B，一条远程检查：`mirror.check_get` 的结果和 `mirror.check_done` 通知（§ 30.22）。
+ */
+export interface MirrorCheck {
+  check_id: string;
+  /**
+   * `status = failed` 时有，`code` 是 `spawn`、`git` 或 `interrupted`。
+   */
+  error?: FlowExecError | null;
+  exit?: MirrorCheckExit | null;
+  /**
+   * `status = done` 时有：输出末尾加结尾那一行。内容：不进日志、不进审计，按不可信内容处理。
+   */
+  output?: string | null;
+  /**
+   * `status = done` 时有。
+   */
+  result?: MirrorCheckVerdict | null;
+  status: MirrorCheckStatus;
+}
+/**
+ * 检查命令是怎么结束的，只给 B 记审计用（§ 30.22）。
+ */
+export interface MirrorCheckExit {
+  code?: number | null;
+  /**
+   * 被信号终止。
+   */
+  signal?: boolean;
+  /**
+   * 到了时限被杀掉。
+   */
+  timed_out?: boolean;
+}
+/**
+ * B → A，`mirror.check_get` / `mirror.check_cancel` 的参数。
+ */
+export interface MirrorCheckIdParams {
+  check_id: string;
+}
+/**
+ * A → B，范围里一个项目的检查（§ 30.22）。
+ */
+export interface MirrorCheckProject {
+  /**
+   * `names` 里此刻在源节点上有定义的那些。
+   */
+  defined: string[];
+  /**
+   * 范围里的检查名。
+   */
+  names: string[];
+  /**
+   * 源节点上的项目名。
+   */
+  project: string;
+}
+/**
+ * 范围里的一项：这台设备能在源节点的这个项目上跑哪几条检查（§ 30.22）。
+ */
+export interface MirrorCheckScope {
+  /**
+   * 检查名，写法同 `check.name`。
+   */
+  names: string[];
+  /**
+   * 源节点上的项目名。
+   */
+  project: string;
+}
+/**
+ * B → A，`mirror.check_start`：在源节点上执行一次检查（§ 30.22）。
+ */
+export interface MirrorCheckStartParams {
+  /**
+   * 运行的基线提交，源节点的仓库必须已经有它。
+   */
+  base_sha: string;
+  /**
+   * 装着 `base_sha..input_sha` 的 git bundle 的 `blob_id`（`purpose = "git_bundle"` 上传）。
+   */
+  bundle?: string | null;
+  /**
+   * B 生成的小写带连字符 UUID；同一个 id、参数相同的重发原样返回，不跑第二遍。
+   */
+  check_id: string;
+  /**
+   * 要检查的提交。
+   */
+  input_sha: string;
+  /**
+   * 检查名；执行的是源节点上定义的同名命令。
+   */
+  name: string;
+  /**
+   * 源节点上的项目名。
+   */
+  project: string;
+}
+/**
+ * A → B，`mirror.check_start` 的结果。
+ */
+export interface MirrorCheckStartResult {
+  /**
+   * 源节点接受这条检查的时间。
+   */
+  accepted_ms: number;
+}
+/**
+ * A → B，这条连接此刻能在源节点上跑的检查（§ 30.22）。不带命令行。
+ */
+export interface MirrorChecksStatus {
+  /**
+   * 同时最多几条。
+   */
+  max: number;
+  /**
+   * 范围里的项目。
+   */
+  projects: MirrorCheckProject[];
+  /**
+   * 本地日内还可以跑几次。
+   */
+  remaining: number;
+}
+/**
  * B → A，每次启动或续接时从项目重新收集的上下文。
  */
 export interface MirrorContext {
@@ -3836,6 +4021,10 @@ export interface MirrorStatus {
    * 范围内可镜像的 agent。
    */
   agents: MirrorAgent[];
+  /**
+   * 远程检查（§ 30.22）：A 的开关开着、给这条连接的检查范围不空时给出。
+   */
+  checks?: MirrorChecksStatus | null;
   /**
    * A 的镜像源总开关。
    */
@@ -3956,9 +4145,21 @@ export interface MirrorScope {
    */
   agents: string[];
   /**
+   * 能跑的远程检查（§ 30.22）；空列表什么都不能跑。至多 20 个项目，每个至多 20 个名字。
+   */
+  checks?: MirrorCheckScope[];
+  /**
+   * 源节点每个本地日接受的远程检查次数上限，1–1000。
+   */
+  daily_checks?: number;
+  /**
    * 源节点每个本地日接受的用户轮数上限。
    */
   daily_turns: number;
+  /**
+   * 同时进行的远程检查数上限，1–4。
+   */
+  max_checks?: number;
   /**
    * 同时进行的运行数上限。
    */
@@ -3990,6 +4191,10 @@ export interface MirrorScopeGetResult {
    */
   scope: MirrorScope;
   /**
+   * 源节点本地日内这台设备已使用的远程检查次数。
+   */
+  used_checks?: number;
+  /**
    * 源节点本地日内这台设备已使用的轮数。
    */
   used_turns: number;
@@ -4003,9 +4208,21 @@ export interface MirrorScopeSetParams {
    */
   agents?: string[] | null;
   /**
+   * 能跑的远程检查，整份替换；空列表清除。经 hub 只能给原来的子集，放宽只在机器上（§ 30.22）。
+   */
+  checks?: MirrorCheckScope[] | null;
+  /**
+   * 每个本地日的远程检查次数上限，1–1000。经 hub 只能调小。
+   */
+  daily_checks?: number | null;
+  /**
    * 源节点每个本地日接受的用户轮数上限。
    */
   daily_turns?: number | null;
+  /**
+   * 同时进行的远程检查数上限，1–4。经 hub 只能调小。
+   */
+  max_checks?: number | null;
   /**
    * 同时进行的运行数上限。
    */
@@ -4358,6 +4575,10 @@ export interface NodeInfo {
    */
   judge?: JudgeInfo | null;
   /**
+   * `[mirror] checks`：当前已开启替镜像设备执行检查（§ 30.22）。
+   */
+  mirror_checks?: boolean;
+  /**
    * 当前已开启作为镜像源提供 agent。
    */
   mirror_source?: boolean;
@@ -4446,6 +4667,10 @@ export interface NodeCapabilities {
    */
   flow_parallel?: boolean;
   /**
+   * 运行可以把 `check` 步骤放到别的节点上执行（§ 30.22）；旧节点缺省为 false。
+   */
+  flow_remote_check?: boolean;
+  /**
    * 支持流程路由、检查、判断和起草（§ 30.12）。
    */
   flow_routing?: boolean;
@@ -4455,6 +4680,10 @@ export interface NodeCapabilities {
    * 旧 daemon 没有这个字段，读作 false。
    */
   judge_backends?: boolean;
+  /**
+   * 能替镜像设备执行检查（§ 30.22）；旧节点缺省为 false。开没开见 `node.info.mirror_checks`。
+   */
+  mirror_checks?: boolean;
   /**
    * 该版本支持作为镜像源提供 agent。
    */

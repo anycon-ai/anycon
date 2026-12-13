@@ -561,6 +561,7 @@ mod tests {
                 agents: vec![],
                 remaining_runs: 2,
                 remaining_turns: 10,
+                checks: None,
             })
             .unwrap();
         assert_eq!(removed, ["run"]);
@@ -974,6 +975,7 @@ mod tests {
             }],
             remaining_runs: 2,
             remaining_turns: 10,
+            checks: None,
         })
         .unwrap()
     }
@@ -1160,6 +1162,7 @@ mod tests {
                 agents: vec![],
                 remaining_runs: 2,
                 remaining_turns: 10,
+                checks: None,
             })
             .unwrap();
         let stop = tokio::spawn({

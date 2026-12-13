@@ -189,6 +189,7 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         gate: None,
         hold: None,
         roles,
+        checks: Default::default(),
         limits,
         dispatches: 0,
         worktree: None,

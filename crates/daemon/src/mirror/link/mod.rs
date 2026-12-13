@@ -843,6 +843,7 @@ mod tests {
             }],
             remaining_runs: 2,
             remaining_turns: 20,
+            checks: None,
         });
         let notes = client.subscribe();
         let peer_client = Peer::new(client, row.node_id.clone(), links.routes.clone());

@@ -71,6 +71,12 @@ pub const MIRROR_EVENT: &str = "mirror.event";
 pub const MIRROR_CALL: &str = "mirror.call";
 pub const MIRROR_STATUS_CHANGED: &str = "mirror.status_changed";
 pub const MIRROR_CALL_CANCEL: &str = "mirror.call_cancel";
+/// B → A，在源节点上执行一次检查（docs/spec/daemon.md § 30.22）。
+pub const MIRROR_CHECK_START: &str = "mirror.check_start";
+pub const MIRROR_CHECK_GET: &str = "mirror.check_get";
+pub const MIRROR_CHECK_CANCEL: &str = "mirror.check_cancel";
+/// A → 发起的那台镜像设备，params = MirrorCheck
+pub const MIRROR_CHECK_DONE: &str = "mirror.check_done";
 pub const MIRROR_SCOPE_GET: &str = "mirror.scope_get";
 pub const MIRROR_SCOPE_SET: &str = "mirror.scope_set";
 pub const MIRROR_LINK: &str = "mirror.link";
@@ -493,6 +499,10 @@ pub const REGISTRY: &[MethodSpec] = &[
     notif(MIRROR_CALL, "MirrorCall"),
     notif(MIRROR_CALL_CANCEL, "MirrorCallCancel"),
     notif(MIRROR_STATUS_CHANGED, "Empty"),
+    req(MIRROR_CHECK_START, Some("MirrorCheckStartParams"), Some("MirrorCheckStartResult")),
+    req(MIRROR_CHECK_GET, Some("MirrorCheckIdParams"), Some("MirrorCheck")),
+    req(MIRROR_CHECK_CANCEL, Some("MirrorCheckIdParams"), None),
+    notif(MIRROR_CHECK_DONE, "MirrorCheck"),
     req(MIRROR_SCOPE_GET, Some("MirrorScopeGetParams"), Some("MirrorScopeGetResult")),
     req(MIRROR_SCOPE_SET, Some("MirrorScopeSetParams"), Some("MirrorScope")),
     req(MIRROR_LINK, Some("MirrorLinkParams"), Some("MirrorLink")),

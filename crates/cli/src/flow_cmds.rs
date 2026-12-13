@@ -417,6 +417,7 @@ fn start_params(todo_id: String, args: FlowRunArgs) -> FlowStartParams {
         project: args.project,
         base: args.base,
         roles,
+        checks: Default::default(),
         limits: limits(args.limits),
     }
 }

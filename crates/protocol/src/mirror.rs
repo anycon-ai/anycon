@@ -4,9 +4,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    AgentStatus, DeviceId, Event, ModelInfo, PermissionDetail, PermissionKind, PermissionOption, TimestampMs,
-    TurnDoneReason, Usage,
+    AgentStatus, DeviceId, Event, FlowExecError, ModelInfo, PermissionDetail, PermissionKind, PermissionOption,
+    TimestampMs, TurnDoneReason, Usage,
 };
+
+/// 一条连接每个本地日最多跑几次远程检查的缺省值（§ 30.22）。
+pub const MIRROR_DAILY_CHECKS_DEFAULT: u32 = 20;
+/// 一条连接同时最多几条远程检查的缺省值（§ 30.22）。
+pub const MIRROR_MAX_CHECKS_DEFAULT: u32 = 1;
+
+fn default_daily_checks() -> u32 {
+    MIRROR_DAILY_CHECKS_DEFAULT
+}
+
+fn default_max_checks() -> u32 {
+    MIRROR_MAX_CHECKS_DEFAULT
+}
 
 /// A → B，mirror.status 返回本连接能使用的 agent 和额度。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -23,6 +36,40 @@ pub struct MirrorStatus {
     pub remaining_runs: u32,
     /// 本地日内还可开启的用户轮数。
     pub remaining_turns: u32,
+    /// 远程检查（§ 30.22）：A 的开关开着、给这条连接的检查范围不空时给出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<MirrorChecksStatus>,
+}
+
+/// A → B，这条连接此刻能在源节点上跑的检查（§ 30.22）。不带命令行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorChecksStatus {
+    /// 范围里的项目。
+    pub projects: Vec<MirrorCheckProject>,
+    /// 本地日内还可以跑几次。
+    pub remaining: u32,
+    /// 同时最多几条。
+    pub max: u32,
+}
+
+/// A → B，范围里一个项目的检查（§ 30.22）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorCheckProject {
+    /// 源节点上的项目名。
+    pub project: String,
+    /// 范围里的检查名。
+    pub names: Vec<String>,
+    /// `names` 里此刻在源节点上有定义的那些。
+    pub defined: Vec<String>,
+}
+
+/// 范围里的一项：这台设备能在源节点的这个项目上跑哪几条检查（§ 30.22）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorCheckScope {
+    /// 源节点上的项目名。
+    pub project: String,
+    /// 检查名，写法同 `check.name`。
+    pub names: Vec<String>,
 }
 
 /// A → B，源节点公开的一个镜像 agent。
@@ -387,6 +434,100 @@ pub struct MirrorCallCancel {
     pub call_id: String,
 }
 
+/// B → A，`mirror.check_start`：在源节点上执行一次检查（§ 30.22）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorCheckStartParams {
+    /// B 生成的小写带连字符 UUID；同一个 id、参数相同的重发原样返回，不跑第二遍。
+    pub check_id: String,
+    /// 源节点上的项目名。
+    pub project: String,
+    /// 检查名；执行的是源节点上定义的同名命令。
+    pub name: String,
+    /// 运行的基线提交，源节点的仓库必须已经有它。
+    pub base_sha: String,
+    /// 要检查的提交。
+    pub input_sha: String,
+    /// 装着 `base_sha..input_sha` 的 git bundle 的 `blob_id`（`purpose = "git_bundle"` 上传）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<String>,
+}
+
+/// A → B，`mirror.check_start` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorCheckStartResult {
+    /// 源节点接受这条检查的时间。
+    pub accepted_ms: TimestampMs,
+}
+
+/// B → A，`mirror.check_get` / `mirror.check_cancel` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorCheckIdParams {
+    pub check_id: String,
+}
+
+/// 远程检查的状态（§ 30.22）。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorCheckStatus {
+    /// 还在跑。
+    Running,
+    /// 跑完了，有 `result` 和 `output`。
+    Done,
+    /// 没跑成，有 `error`。
+    Failed,
+    /// 被取消，或者开关关掉、设备被吊销时杀掉了。
+    Cancelled,
+    /// 这个版本不认识的取值；daemon 自己不产生它。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 检查的结论（§ 30.18「结果」）。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorCheckVerdict {
+    /// 退出码是 0。
+    Pass,
+    /// 退出码不是 0、被信号终止或超时。
+    Fail,
+    /// 这个版本不认识的取值；daemon 自己不产生它。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 检查命令是怎么结束的，只给 B 记审计用（§ 30.22）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorCheckExit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<i32>,
+    /// 被信号终止。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signal: bool,
+    /// 到了时限被杀掉。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
+}
+
+/// A → B，一条远程检查：`mirror.check_get` 的结果和 `mirror.check_done` 通知（§ 30.22）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MirrorCheck {
+    pub check_id: String,
+    pub status: MirrorCheckStatus,
+    /// `status = done` 时有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<MirrorCheckVerdict>,
+    /// `status = done` 时有：输出末尾加结尾那一行。内容：不进日志、不进审计，按不可信内容处理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<MirrorCheckExit>,
+    /// `status = failed` 时有，`code` 是 `spawn`、`git` 或 `interrupted`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<FlowExecError>,
+}
+
 /// A → 人的客户端，开一条只接受镜像设备的短码。
 #[derive(Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NodeMirrorLinkCodeResult {
@@ -409,6 +550,15 @@ pub struct MirrorScope {
     pub max_runs: u32,
     /// 源节点每个本地日接受的用户轮数上限。
     pub daily_turns: u32,
+    /// 能跑的远程检查（§ 30.22）；空列表什么都不能跑。至多 20 个项目，每个至多 20 个名字。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<MirrorCheckScope>,
+    /// 源节点每个本地日接受的远程检查次数上限，1–1000。
+    #[serde(default = "default_daily_checks")]
+    pub daily_checks: u32,
+    /// 同时进行的远程检查数上限，1–4。
+    #[serde(default = "default_max_checks")]
+    pub max_checks: u32,
 }
 
 /// 人的客户端 → A，读取这台设备的范围和用量。
@@ -425,6 +575,9 @@ pub struct MirrorScopeGetResult {
     pub scope: MirrorScope,
     /// 源节点本地日内这台设备已使用的轮数。
     pub used_turns: u32,
+    /// 源节点本地日内这台设备已使用的远程检查次数。
+    #[serde(default)]
+    pub used_checks: u32,
 }
 
 /// 人的客户端 → A，仅修改请求中出现的字段，空列表清除相应名单。
@@ -447,6 +600,15 @@ pub struct MirrorScopeSetParams {
     /// 源节点每个本地日接受的用户轮数上限。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_turns: Option<u32>,
+    /// 能跑的远程检查，整份替换；空列表清除。经 hub 只能给原来的子集，放宽只在机器上（§ 30.22）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<MirrorCheckScope>>,
+    /// 每个本地日的远程检查次数上限，1–1000。经 hub 只能调小。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_checks: Option<u32>,
+    /// 同时进行的远程检查数上限，1–4。经 hub 只能调小。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_checks: Option<u32>,
 }
 
 /// 人的客户端 → B，用 A 签发的短码建立镜像连接。
@@ -657,10 +819,42 @@ mod tests {
         wire::<MirrorLinkParams>(json!({"code":"test-code","node_id":"a"}));
         wire::<MirrorUnlinkParams>(json!({"node_id":"a"}));
         wire::<MirrorScopeGetParams>(json!({"requester":"b"}));
-        let scope = json!({"paused":false,"agents":["a"],"models":["m"],"max_runs":3,"daily_turns":10});
-        wire::<MirrorScopeGetResult>(json!({"scope":scope,"used_turns":2}));
+        let scope = json!({"paused":false,"agents":["a"],"models":["m"],"max_runs":3,"daily_turns":10,
+            "checks":[{"project":"p","names":["test"]}],"daily_checks":5,"max_checks":2});
+        wire::<MirrorScopeGetResult>(json!({"scope":scope,"used_turns":2,"used_checks":1}));
+        // 旧节点不给这几项
+        let old: MirrorScopeGetResult = serde_json::from_value(
+            json!({"scope":{"paused":false,"agents":[],"models":[],"max_runs":2,"daily_turns":10},"used_turns":0}),
+        )
+        .unwrap();
+        assert!(old.scope.checks.is_empty());
+        assert_eq!((old.scope.daily_checks, old.scope.max_checks, old.used_checks), (20, 1, 0));
         wire::<MirrorScopeSetParams>(json!({"requester":"b","agents":[],"paused":true}));
         wire::<MirrorScopeSetParams>(json!({"requester":"b"}));
+        wire::<MirrorScopeSetParams>(json!({"requester":"b","checks":[],"daily_checks":1,"max_checks":4}));
+    }
+
+    #[test]
+    fn remote_check_requests_and_results() {
+        let start = json!({"check_id":"c","project":"p","name":"test","base_sha":"a","input_sha":"b"});
+        wire::<MirrorCheckStartParams>(start.clone());
+        let mut with_bundle = start;
+        with_bundle["bundle"] = json!("blob");
+        wire::<MirrorCheckStartParams>(with_bundle);
+        wire::<MirrorCheckStartResult>(json!({"accepted_ms":1}));
+        wire::<MirrorCheckIdParams>(json!({"check_id":"c"}));
+        wire::<MirrorCheck>(json!({"check_id":"c","status":"running"}));
+        wire::<MirrorCheck>(
+            json!({"check_id":"c","status":"done","result":"fail","output":"x\n[exit code 1]","exit":{"code":1}}),
+        );
+        wire::<MirrorCheck>(json!({"check_id":"c","status":"done","result":"fail","output":"","exit":{"signal":true}}));
+        wire::<MirrorCheck>(json!({"check_id":"c","status":"failed","error":{"code":"git"}}));
+        wire::<MirrorCheck>(json!({"check_id":"c","status":"cancelled"}));
+        let status: MirrorCheck = serde_json::from_value(json!({"check_id":"c","status":"later"})).unwrap();
+        assert_eq!(status.status, MirrorCheckStatus::Unknown);
+        wire::<MirrorStatus>(json!({"name":"s","enabled":true,"paused":false,"agents":[],"remaining_runs":1,
+            "remaining_turns":2,"checks":{"projects":[{"project":"p","names":["a","b"],"defined":["a"]}],
+            "remaining":3,"max":1}}));
     }
 
     #[test]

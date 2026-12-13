@@ -1777,6 +1777,7 @@ async fn start_step_in_lane(
     let exec = FlowExec {
         lane,
         merge: None,
+        remote_node: None,
         branch: None,
         seq,
         node: node.to_string(),
@@ -2336,6 +2337,7 @@ pub async fn enter_gate(
         let exec = FlowExec {
             lane: None,
             merge: None,
+            remote_node: None,
             branch: None,
             seq,
             node: node.to_string(),

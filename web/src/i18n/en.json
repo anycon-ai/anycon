@@ -809,6 +809,7 @@
           "git_state": "the git state is not usable",
           "worktree": "the worktree could not be prepared",
           "agent_unavailable": "the agent on another node is not available",
+          "node_unavailable": "the node that runs the check is not available",
           "merge_conflict": "merging has conflicts"
         }
       }

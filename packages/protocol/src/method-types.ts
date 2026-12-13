@@ -60,6 +60,10 @@ import type {
   MirrorCall,
   MirrorCallCancel,
   MirrorCancelParams,
+  MirrorCheck,
+  MirrorCheckIdParams,
+  MirrorCheckStartParams,
+  MirrorCheckStartResult,
   MirrorEventNotice,
   MirrorLink,
   MirrorLinkParams,
@@ -382,6 +386,9 @@ export interface RequestMethods {
   'mirror.tool_list': { params: MirrorToolListParams; result: MirrorToolListResult }
   'mirror.tool_call': { params: MirrorToolCallParams; result: MirrorToolCallResult }
   'mirror.tool_cancel': { params: MirrorToolCancelParams; result: Empty }
+  'mirror.check_start': { params: MirrorCheckStartParams; result: MirrorCheckStartResult }
+  'mirror.check_get': { params: MirrorCheckIdParams; result: MirrorCheck }
+  'mirror.check_cancel': { params: MirrorCheckIdParams; result: Empty }
   'mirror.scope_get': { params: MirrorScopeGetParams; result: MirrorScopeGetResult }
   'mirror.scope_set': { params: MirrorScopeSetParams; result: MirrorScope }
   'mirror.link': { params: MirrorLinkParams; result: MirrorLink }
@@ -443,6 +450,7 @@ export interface NotificationMethods {
   'mirror.call': { params: MirrorCall }
   'mirror.call_cancel': { params: MirrorCallCancel }
   'mirror.status_changed': { params: Empty }
+  'mirror.check_done': { params: MirrorCheck }
   'mirror.changed': { params: Empty }
   'twin.changed': { params: TwinChanged }
   'twin.question': { params: TwinQuestionNotice }

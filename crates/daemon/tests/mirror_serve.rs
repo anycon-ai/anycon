@@ -164,7 +164,9 @@ async fn validates_scope_run_ids_payloads_and_quota() {
     assert_eq!(
         serde_json::to_value(scope).unwrap(),
         json!({
-            "scope":{"paused":false,"agents":[],"models":[],"max_runs":2,"daily_turns":200},"used_turns":0
+            "scope":{"paused":false,"agents":[],"models":[],"max_runs":2,"daily_turns":200,
+                "daily_checks":20,"max_checks":1},
+            "used_turns":0,"used_checks":0
         })
     );
     assert!(rpc(&td, &mut b, MIRROR_STATUS, json!({})).await["agents"].as_array().unwrap().is_empty());

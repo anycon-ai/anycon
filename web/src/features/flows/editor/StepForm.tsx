@@ -1,6 +1,6 @@
 import { useId, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Flow, FlowIssue, FlowOption } from '@/protocol'
+import type { Flow, FlowIssue, FlowOption, FlowResolve } from '@/protocol'
 import { Button } from '@/ui/Button'
 import { command, useChecks } from '../Checks'
 import { roleLabel } from '../labels'
@@ -37,8 +37,8 @@ function Options({ options, change }: { options: FlowOption[]; change: (options:
   </>
 }
 
-export function StepForm({ flow, row, node, online, issues, change, rename, generate, review }: {
-  flow: Flow; row: Row; node: string; online: boolean; issues: FlowIssue[]
+export function StepForm({ flow, row, node, online, issues, change, rename, generate, review, parallel = false }: {
+  parallel?: boolean; flow: Flow; row: Row; node: string; online: boolean; issues: FlowIssue[]
   change: (step: Step) => void; rename: (id: string) => void; generate: () => void; review: () => void
 }) {
   const { t } = useTranslation()
@@ -100,7 +100,29 @@ export function StepForm({ flow, row, node, online, issues, change, rename, gene
           change={({ ref, output }) => change({ ...s, over: ref, max: output.type === 'list' ? output.max_items : s.max })} />
         {issues.some(i => i.code === 'ungated_map') && <div className="space-y-1 text-warning">{t('flows.issue.ungated_map')}
           <Button size="sm" disabled={all.length >= 64} onClick={review}>{t('flows.addReview')}</Button></div>}
+        {(s.parallel ?? 1) <= 1 && <Problems path="resolve" />}
         <Count path="max" label={t('flows.maxItems')} max={50} value={s.max} change={max => change({ ...s, max })} />
+      </>}
+      {s.kind === 'map' && parallel && <>
+        <Count path="parallel" label={t('flows.parallelCount')} max={8} value={s.parallel ?? 1} change={parallel => change({ ...s, parallel })}
+          onBlur={() => {
+            if (s.parallel !== 1) return
+            const serial = { ...s }
+            delete serial.parallel
+            delete serial.resolve
+            change(serial)
+          }} />
+        <p className="text-fg-muted">{t('flows.parallelHint')}</p>
+      </>}
+      {(s.kind === 'parallel' || (s.kind === 'map' && parallel && (s.parallel ?? 1) > 1)) && <>
+        {s.kind === 'parallel' && <>
+          {s.branches.map((b, i) => <Control key={i} path={'branches[' + i + '].title'} label={t('flows.branchName') + ' ' + (i + 1)} value={b.title}
+            onChange={v => change({ ...s, branches: s.branches.with(i, { ...b, title: v || undefined }) })} />)}
+          <Problems path="branches" />
+          {s.branches.map((_, i) => <Problems key={i} path={'branches[' + i + '].body'} />)}
+          <p className="text-fg-muted">{t('flows.parallelHint')}</p>
+        </>}
+        <Resolve flow={flow} value={s.resolve} change={resolve => change({ ...s, resolve })} />
       </>}
       {s.kind === 'loop' && <>
         <Count path="max" label={t('flows.rounds')} max={20} value={s.max} change={max => change({ ...s, max })} />
@@ -119,4 +141,22 @@ export function StepForm({ flow, row, node, online, issues, change, rename, gene
       </details>
     </div>
   </Issues>
+}
+
+function Resolve({ flow, value, change }: { flow: Flow; value?: FlowResolve | null; change: (value?: FlowResolve) => void }) {
+  const { t } = useTranslation()
+  return <div className={group}>
+    <Control path="resolve" label={t('flows.resolveWhen')} value={value ? 'agent' : 'pause'} onChange={v => change(v === 'agent' ? { role: Object.keys(flow.roles)[0] ?? '' } : undefined)}>
+      <option value="pause">{t('flows.resolvePause')}</option>
+      <option value="agent">{t('flows.resolveAgent')}</option>
+    </Control>
+    {value && <>
+      <Control path="resolve.role" label={t('flows.role')} value={value.role} onChange={role => change({ ...value, role })}>
+        {!Object.hasOwn(flow.roles, value.role) && <option disabled value={value.role}>{value.role || '—'}</option>}
+        {Object.entries(flow.roles).map(([id, role]) => <option key={id} value={id}>{roleLabel(t, flow.id, id, role.label)}</option>)}
+      </Control>
+      <Control path="resolve.prompt" label={t('flows.resolvePrompt')} bytes={8192} value={value.prompt} onChange={prompt => change({ ...value, prompt: prompt || undefined })} />
+      <Count path="resolve.retries" label={t('flows.resolveRetries')} min={0} max={3} value={value.retries ?? 0} change={retries => change({ ...value, retries })} />
+    </>}
+  </div>
 }

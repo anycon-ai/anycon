@@ -671,6 +671,25 @@ export type FlowNode =
       title?: string | null;
     }
   | {
+      /**
+       * 同时执行的 2–8 个非空分支。
+       */
+      branches: FlowLaneBody[];
+      /**
+       * 构件的唯一标识符。
+       */
+      id: string;
+      kind: "parallel";
+      /**
+       * 合并冲突时使用的角色和提示。
+       */
+      resolve?: FlowResolve | null;
+      /**
+       * 单行标题，缺省显示标识符。
+       */
+      title?: string | null;
+    }
+  | {
       body: FlowNode[];
       id: string;
       kind: "loop";
@@ -693,6 +712,14 @@ export type FlowNode =
        * 指向一个 `list` 字段。
        */
       over: FlowRef;
+      /**
+       * 最多同时执行几条，1–8；缺省 1，串行执行。
+       */
+      parallel?: number;
+      /**
+       * 并行执行时解决合并冲突的角色和提示。
+       */
+      resolve?: FlowResolve | null;
       title?: string | null;
     }
   | {
@@ -760,6 +787,8 @@ export type FlowIssueCode =
       | "empty"
       | "too_many_dispatches"
     )
+  | "parallel_gate"
+  | "too_parallel"
   | "ungated_map"
   | "unknown";
 export type JudgeErrorCode =
@@ -777,6 +806,11 @@ export type JudgeErrorCode =
  * 一项是谁记的。
  */
 export type TodoSourceKind = "device" | "local" | "agent" | "twin" | "repeat" | "unknown";
+/**
+ * 合并的完成方式（§ 30.21）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowMergeHow = "clean" | "agent" | "human" | "dropped" | "unknown";
 /**
  * `FlowExec.status`（§ 30.5）。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
@@ -811,16 +845,22 @@ export type FlowPauseReason =
   | "git_state"
   | "worktree"
   | "agent_unavailable"
+  | "merge_conflict"
   | "unknown";
+/**
+ * 车道的执行和合并状态（§ 30.21）。
+ * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+ */
+export type FlowLaneStatus = "running" | "done" | "merging" | "conflict" | "unknown";
+/**
+ * anycon 建的 worktree 现在的状态。
+ */
+export type WorktreeState = "creating" | "active" | "kept" | "removed" | "missing" | "failed";
 /**
  * `FlowRun.status`（§ 30.5）。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
  */
 export type FlowRunStatus = "running" | "waiting" | "paused" | "done" | "cancelled" | "unknown";
-/**
- * anycon 建的 worktree 现在的状态。
- */
-export type WorktreeState = "creating" | "active" | "kept" | "removed" | "missing" | "failed";
 /**
  * [`TodoEventData::FlowFinished`] 的结局。
  * 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串（比如 `choice`），不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
@@ -834,6 +874,10 @@ export type FlowClearLimit = "deadline_ms";
  * 人在循环暂停时的选择（§ 30.10）。
  */
 export type FlowLoopDecision = "again" | "proceed";
+/**
+ * 人在合并冲突暂停时的选择（§ 30.21）。
+ */
+export type FlowMergeAction = "agent" | "resolved" | "drop";
 /**
  * 清单项派出的会话现在的情况（算出来的，不存；`Todo.activity`）。
  */
@@ -2603,6 +2647,36 @@ export interface FlowTest {
   value: FlowValue;
 }
 /**
+ * 并行构件的一个分支，不改变所属块（§ 30.21）。
+ */
+export interface FlowLaneBody {
+  /**
+   * 分支里的步骤和构件，不能为空。
+   */
+  body: FlowNode[];
+  /**
+   * 单行标题，1–80 个码点。
+   */
+  title?: string | null;
+}
+/**
+ * 合并冲突时派发的 agent 步骤（§ 30.21）。
+ */
+export interface FlowResolve {
+  /**
+   * 固定提示，最多 8192 字节；只有空白等于没写。
+   */
+  prompt?: string | null;
+  /**
+   * 一次合并里最多自动重试几次，0–3。
+   */
+  retries?: number;
+  /**
+   * 已声明的角色名。
+   */
+  role: string;
+}
+/**
  * 最坏情形的上界（§ 30.3）。
  */
 export interface FlowBounds {
@@ -2827,6 +2901,14 @@ export interface FlowExec {
    */
   input_sha?: string | null;
   /**
+   * 所在车道的编号；运行自己的 worktree 没有编号。
+   */
+  lane?: number | null;
+  /**
+   * 合并的执行才有的记录。
+   */
+  merge?: FlowMerge | null;
+  /**
    * 步骤的 id。
    */
   node: string;
@@ -2868,6 +2950,27 @@ export interface TodoActor {
  */
 export interface FlowExecError {
   code: string;
+}
+/**
+ * 一条车道的合并记录（§ 30.21）。
+ */
+export interface FlowMerge {
+  /**
+   * 冲突路径，按内容对待，不进入日志或审计。
+   */
+  conflicts?: string[];
+  /**
+   * 这次合并的完成方式。
+   */
+  how?: FlowMergeHow | null;
+  /**
+   * 分支或条目的序号，从 1 起。
+   */
+  index: number;
+  /**
+   * 被合并的车道编号。
+   */
+  lane: number;
 }
 /**
  * agent 最后一段话的开头（§ 30.5）。agent 写的内容：不进日志、不进审计，客户端按不可信内容渲染。
@@ -2976,6 +3079,10 @@ export interface FlowRun {
    */
   id: string;
   /**
+   * 还没合并或放弃的车道，按编号排序。
+   */
+  lanes?: FlowLane[];
+  /**
    * 最新一条 `FlowExec` 的 `seq`。
    */
   last_seq: number;
@@ -2998,14 +3105,45 @@ export interface FlowRun {
   worktree?: SessionWorktree | null;
 }
 /**
- * 开始时解析好的角色（§ 30.5 `FlowRun.roles`）。
+ * 尚未合并的并行车道（§ 30.21）。
  */
-export interface FlowRunRole {
-  agent: string;
-  mode: string;
-  model?: string | null;
-  no_push: boolean;
-  thinking?: string | null;
+export interface FlowLane {
+  /**
+   * 位置，同合并执行的位置。
+   */
+  at: FlowAt[];
+  /**
+   * 从上一层分叉时的提交。
+   */
+  fork_sha: string;
+  /**
+   * 此刻没有继续执行的原因，算出来的、不存储。
+   */
+  hold?: FlowHold | null;
+  /**
+   * 分支或条目的序号，从 1 起。
+   */
+  index: number;
+  /**
+   * 运行内从 1 起的车道编号。
+   */
+  no: number;
+  /**
+   * 所属 parallel 或 map 的标识符。
+   */
+  node: string;
+  /**
+   * 上一层车道编号；运行自己的 worktree 没有编号。
+   */
+  parent?: number | null;
+  /**
+   * 此刻的执行或合并状态。
+   */
+  status: FlowLaneStatus;
+  /**
+   * 车道的工作区，建好之后才有。
+   */
+  worktree?: SessionWorktree | null;
 }
 /**
  * 会话所在的 worktree。
@@ -3033,6 +3171,16 @@ export interface SessionWorktree {
    */
   path: string;
   state: WorktreeState;
+}
+/**
+ * 开始时解析好的角色（§ 30.5 `FlowRun.roles`）。
+ */
+export interface FlowRunRole {
+  agent: string;
+  mode: string;
+  model?: string | null;
+  no_push: boolean;
+  thinking?: string | null;
 }
 /**
  * `flow.run_changed` 通知：运行的状态、暂停原因、`gate`、`hold`、`dispatches`、`worktree` 变了。
@@ -3082,6 +3230,10 @@ export interface FlowRunResumeParams {
   id: string;
   limits?: FlowStartLimits | null;
   loop?: FlowLoopDecision | null;
+  /**
+   * 合并冲突暂停时的恢复选择。
+   */
+  merge?: FlowResumeMerge | null;
 }
 /**
  * 开始和恢复运行时给出的上限（§ 30.10）：恢复时省略的字段保持原值。
@@ -3095,6 +3247,19 @@ export interface FlowStartLimits {
    * 开始时缺省是流程的 `bounds.max_dispatches`，取值 1–10000。
    */
   max_dispatches?: number | null;
+}
+/**
+ * 恢复合并冲突的参数（§ 30.21）。
+ */
+export interface FlowResumeMerge {
+  /**
+   * 要进行的恢复动作。
+   */
+  action: FlowMergeAction;
+  /**
+   * 解决冲突的角色；缺省用构件的 resolve.role。
+   */
+  role?: string | null;
 }
 /**
  * `flow.runs` 的参数：按 `started_ms` 从新到旧。
@@ -4276,6 +4441,10 @@ export interface NodeCapabilities {
    * 支持流程的定义、运行和人的控制（docs/spec/daemon.md § 30）。旧 daemon 没有这个字段，读作 false。
    */
   flow?: boolean;
+  /**
+   * 支持流程并行构件、并行逐项和合并（§ 30.21）；旧节点缺省为 false。
+   */
+  flow_parallel?: boolean;
   /**
    * 支持流程路由、检查、判断和起草（§ 30.12）。
    */
@@ -6937,6 +7106,10 @@ export interface WorktreeInfo {
   bytes?: number | null;
   created_at_ms: number;
   /**
+   * 所属流程车道的编号；运行自己的和普通 worktree 没有。
+   */
+  flow_lane?: number | null;
+  /**
    * daemon 生成的 id（`wt_` + 22 位 base62）。
    */
   id: string;
@@ -6946,7 +7119,7 @@ export interface WorktreeInfo {
   path: string;
   project: string;
   /**
-   * 这个 worktree 属于哪次流程运行（运行自己的 worktree，没有会话归属）；普通 worktree 为空。
+   * 这个 worktree 属于哪次流程运行（含车道的 worktree）；普通 worktree 为空。
    */
   run_id?: string | null;
   /**

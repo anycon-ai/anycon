@@ -365,6 +365,7 @@ mod tests {
 
     fn row(id: &str, branch: &str) -> WorktreeRow {
         WorktreeRow {
+            flow_lane: None,
             run_id: None,
             id: id.into(),
             project_loc: None,

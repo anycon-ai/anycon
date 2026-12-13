@@ -612,6 +612,8 @@ async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
     // 执行记录和 `gate` / `pause` 没有调度可以产生：直接写库，让 `FlowExec`、`FlowRun.gate`、`FlowRun.pause` 也按类型校验
     use anycon_daemon::flows::run_store::FlowExecKind;
     let mut agent_exec = anycon_protocol::FlowExec {
+        lane: None,
+        merge: None,
         branch: None,
         seq: 1,
         node: "plan".into(),
@@ -632,6 +634,8 @@ async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
     agent_exec.draft = Some(vec![json!({ "title": "t" })]);
     td.ctx.store.flow_exec_insert(&rid, FlowExecKind::Agent, &agent_exec).await.unwrap();
     let gate_exec = anycon_protocol::FlowExec {
+        lane: None,
+        merge: None,
         branch: None,
         seq: 2,
         node: "approve".into(),

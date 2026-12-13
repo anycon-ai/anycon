@@ -173,3 +173,21 @@ it('rechecks each fresh omission, preserving edits across a read failure and a n
   expect(screen.getByDisplayValue('Local')).toBeVisible()
   expect(rpc.methods().filter(m => m === METHODS.FLOW_GET)).toHaveLength(3)
 })
+
+it.each([true, false])('shows seeded parallel definitions read-only with their issues without the capability (draft = %s)', async drafted => {
+  seed(node, { ...flow, body: [{ kind: 'parallel', id: 'p', branches: [{ body: [] }, { body: [] }] }], errors: [{ code: 'too_parallel' }] }, drafted)
+  render(<EditorPage node={node} id="new" />)
+  expect(screen.getByLabelText('Flow name')).toHaveAttribute('readonly')
+  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  expect(screen.getByText('Too many steps run at once (at most 16).')).toBeVisible()
+  expect(rpc.methods()).not.toContain(METHODS.FLOW_VALIDATE)
+})
+
+it.each([true, false])('validates seeded serial definitions normally without the parallel capability (draft = %s)', async drafted => {
+  rpc.handlers[METHODS.FLOW_VALIDATE] = () => ({ errors: [], warnings: [], bounds: flow.bounds })
+  seed(node, flow, drafted)
+  render(<EditorPage node={node} id="new" />)
+  expect(screen.getByLabelText('Flow name')).not.toHaveAttribute('readonly')
+  await waitFor(() => expect(save()).toBeEnabled(), { timeout: 2500 })
+  expect(rpc.methods()).toContain(METHODS.FLOW_VALIDATE)
+})

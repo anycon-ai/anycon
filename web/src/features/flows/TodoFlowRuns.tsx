@@ -10,6 +10,7 @@ import type { ViewTodo } from '@/features/todos/types'
 import { RunOutline, PauseDetail } from './RunOutline'
 import { flowError } from './errors'
 import { FlowGate } from './FlowGate'
+import { MergePauseDetail } from './FlowMerge'
 import { FlowResume } from './FlowResume'
 import { flowName, flowRunAnchor, pauseText } from './labels'
 import { cancelFlow, isActiveRun, pauseFlow, useFlowRuns } from './service'
@@ -78,6 +79,7 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
             </>
           ) : null}
           {run.pause && status === 'paused' && <PauseDetail node={nodeId} flow={detail?.flow} pause={run.pause} />}
+          {run.pause?.reason === 'merge_conflict' && status === 'paused' && <MergePauseDetail run={run} detail={detail} />}
           {hold ? <p>{t(hold === 'judge' || hold === 'capacity' || hold === 'node_paused' ? `flows.hold.${hold}` : 'flows.unknownStatus')}</p> : null}
         </div>
       ) : null}
@@ -87,12 +89,12 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
           <Button size="sm" onClick={retry} disabled={!online}>{t('todos.retry')}</Button>
         </p>
       ) : !detail ? <p role="status" className="text-fg-muted">{t(online ? 'flows.loadingRun' : 'flows.runOffline')}</p> : null}
-      {detail ? <RunOutline flow={detail.flow} execs={detail.execs} nodeParam={shortNodeId(nodeId, order)} /> : null}
+      {detail ? <RunOutline run={run} flow={detail.flow} execs={detail.execs} nodeParam={shortNodeId(nodeId, order)} /> : null}
       {run?.gate && status === 'waiting' ? <FlowGate key={run.gate.seq} nodeId={nodeId} runId={id} gate={run.gate} detail={detail} loading={online && !detail && !error} disabled={!online || busy} /> : null}
       {run && isActiveRun(run) ? (
         <div className="flex flex-wrap gap-2">
           {status === 'running' ? <Button size="sm" disabled={!online || busy} onClick={() => void act('pause')}>{t('flows.pause')}</Button> : null}
-          {status === 'paused' && run.pause ? <FlowResume nodeId={nodeId} run={run} disabled={!online || busy} /> : null}
+          {status === 'paused' && run.pause ? <FlowResume detail={detail} nodeId={nodeId} run={run} disabled={!online || busy} /> : null}
           <Button size="sm" variant="outline-danger" disabled={!online || busy} onClick={() => setConfirmCancel(true)}>{t('flows.cancelRun')}</Button>
         </div>
       ) : null}

@@ -1066,6 +1066,7 @@ fn worktree_row(w: &WorktreeFile, project: &str, session_id: &str) -> WorktreeRo
         identity: None,
         git_pointer: None,
         created_ms: w.created_ms,
+        flow_lane: None,
         run_id: None,
     }
 }

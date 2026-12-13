@@ -2214,6 +2214,7 @@ async fn an_item_with_an_active_flow_run_is_not_in_the_twins_scope() {
     // 直接写库造出「处理人是 Twin、运行没结束」：Twin 不碰它
     let flow = crate::flows::builtin::plan_build_review();
     let run = FlowRun {
+        lanes: vec![],
         id: uuid::Uuid::new_v4().to_string(),
         todo_id: t.id.clone(),
         flow_id: flow.id.clone(),

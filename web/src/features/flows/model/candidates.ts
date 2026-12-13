@@ -32,7 +32,7 @@ export function outputs(flow: Flow, step: Step, visited = new Set<Step>()): Reco
 }
 
 // daemon.md § 30.3：分支占嵌套层级，不占执行位置。比较所属块时跳过分支，比较互斥性时保留。
-const owner = (row: Row) => row.parents.findLast(p => p.row.step.kind !== 'choice')?.row
+const owner = (row: Row) => row.parents.findLast(p => p.row.step.kind !== 'choice' && p.row.step.kind !== 'parallel')?.row
 
 export function candidates(flow: Flow, pos: Position, use: 'inputs' | 'over' | 'of' | 'until' | 'when'): Candidate[] {
   const list = rows(flow.body)

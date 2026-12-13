@@ -1,6 +1,7 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Flow, FlowIssue, FlowNode } from '@/protocol'
+import { useNodes } from '@/stores/nodes'
 import { useIsWide } from '@/lib/useMediaQuery'
 import { Button } from '@/ui/Button'
 import { Dialog, Sheet } from '@/ui/Overlay'
@@ -19,6 +20,7 @@ export function Outline({ node, flow, change, locked, issues, warnings = [], onl
 }) {
   const { t } = useTranslation()
   const wide = useIsWide()
+  const parallel = useNodes(s => s.byId[node]?.info?.capabilities.flow_parallel === true)
   const list = rows(flow.body)
   const [position, select] = useState(0)
   const [sheet, setSheet] = useState(false)
@@ -103,7 +105,7 @@ export function Outline({ node, flow, change, locked, issues, warnings = [], onl
               </span>
               <span className="block text-xs font-normal text-fg-muted">{summary(t, flow, s)}</span>
             </button>
-            {!locked && <StepMenu name={name} row={row} count={list.length} depth={depth} add={kind => add({ after: order }, kind)}
+            {!locked && <StepMenu parallel={parallel} name={name} row={row} count={list.length} depth={depth} add={kind => add({ after: order }, kind)}
               move={by => shift(row, by)} remove={() => drop(row)} duplicate={() => {
                 change(duplicate(flow, order))
                 focus(order + rows([s]).length, true)
@@ -111,11 +113,11 @@ export function Outline({ node, flow, change, locked, issues, warnings = [], onl
           </div>
           {flags.some(i => i.code === 'ungated_map') && <div className="text-xs text-warning">{t('flows.issue.ungated_map')}
             {!locked && <Button size="sm" disabled={list.length >= 64} onClick={() => review(row)}>{t('flows.addReview')}</Button>}</div>}
-          {s.kind === 'choice' && <Branches flow={flow} step={s} locked={locked} change={step => { update(row, step); select(order) }} remove={ask} render={(children, index) => block(children, depth + 1, order, index)} />}
+          {(s.kind === 'choice' || s.kind === 'parallel') && <Branches flow={flow} step={s} locked={locked} change={step => { update(row, step); select(order) }} remove={ask} render={(children, index) => block(children, depth + 1, order, index)} />}
           {(s.kind === 'map' || s.kind === 'loop') && block(s.body, depth + 1, order)}
         </li>
       })}
-      {!locked && <li><StepMenu count={list.length} depth={depth} add={kind => add({ parent, branch }, kind)} /></li>}
+      {!locked && <li><StepMenu parallel={parallel} count={list.length} depth={depth} add={kind => add({ parent, branch }, kind)} /></li>}
     </ol>
   }
 
@@ -125,7 +127,7 @@ export function Outline({ node, flow, change, locked, issues, warnings = [], onl
     change(renameStep(flow, position, id))
   }
   const form = selected && knownStep(selected.step) && <fieldset disabled={locked} className="min-w-0 space-y-2">
-    <StepForm key={position} node={node} online={online} flow={flow} row={selected} issues={problems(selected.step)}
+    <StepForm parallel={parallel} key={position} node={node} online={online} flow={flow} row={selected} issues={problems(selected.step)}
       change={step => update(selected, step)} review={() => review(selected)} rename={rename} generate={() => {
         const { id, title, kind } = selected.step
         if (title && auto.current.has(id)) rename(identifier(title, kind, list.filter(r => r !== selected).map(r => r.step.id)))

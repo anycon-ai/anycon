@@ -22,6 +22,14 @@ fn is_keep(c: &FlowChanges) -> bool {
     *c == FlowChanges::Keep
 }
 
+fn one() -> u32 {
+    1
+}
+
+fn is_one(n: &u32) -> bool {
+    *n == 1
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -168,6 +176,19 @@ pub enum FlowNode {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         otherwise: Vec<FlowNode>,
     },
+    /// 同时执行各个分支，按书写顺序合并（§ 30.21）。
+    Parallel {
+        /// 构件的唯一标识符。
+        id: String,
+        /// 单行标题，缺省显示标识符。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// 同时执行的 2–8 个非空分支。
+        branches: Vec<FlowLaneBody>,
+        /// 合并冲突时使用的角色和提示。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolve: Option<FlowResolve>,
+    },
     /// 重复执行体，直到 `until` 成立或到 `max` 轮。
     Loop {
         id: String,
@@ -188,10 +209,39 @@ pub enum FlowNode {
         /// 1..=50，不能小于 `over` 那个 `list` 的 `max_items`。
         max: u32,
         body: Vec<FlowNode>,
+        /// 最多同时执行几条，1–8；缺省 1，串行执行。
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        parallel: u32,
+        /// 并行执行时解决合并冲突的角色和提示。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolve: Option<FlowResolve>,
     },
     /// 这个版本不认识的 `kind`；daemon 自己不产生它。
     #[serde(other)]
     Unknown,
+}
+
+/// 并行构件的一个分支，不改变所属块（§ 30.21）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowLaneBody {
+    /// 单行标题，1–80 个码点。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 分支里的步骤和构件，不能为空。
+    pub body: Vec<FlowNode>,
+}
+
+/// 合并冲突时派发的 agent 步骤（§ 30.21）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowResolve {
+    /// 已声明的角色名。
+    pub role: String,
+    /// 固定提示，最多 8192 字节；只有空白等于没写。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// 一次合并里最多自动重试几次，0–3。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retries: u32,
 }
 
 /// 分支不占执行位置，体可以为空（§ 30.17）。
@@ -221,6 +271,7 @@ impl FlowNode {
             | FlowNode::Check { id, .. }
             | FlowNode::Judge { id, .. }
             | FlowNode::Choice { id, .. }
+            | FlowNode::Parallel { id, .. }
             | FlowNode::Loop { id, .. }
             | FlowNode::Map { id, .. } => Some(id),
             FlowNode::Unknown => None,
@@ -363,6 +414,10 @@ pub enum FlowIssueCode {
     GateOf,
     Empty,
     TooManyDispatches,
+    /// 并行车道里包含等待人的步骤。
+    ParallelGate,
+    /// 同时执行的最坏上界超过 16。
+    TooParallel,
     /// 警告：`map.over` 直接指向 `agent` 步骤的输出，中间没有 `review` 形式的 `gate`。
     UngatedMap,
     /// 这个版本不认识的取值；daemon 自己不产生它。
@@ -385,6 +440,8 @@ impl FlowIssueCode {
             Self::GateOf => "gate_of",
             Self::Empty => "empty",
             Self::TooManyDispatches => "too_many_dispatches",
+            Self::ParallelGate => "parallel_gate",
+            Self::TooParallel => "too_parallel",
             Self::UngatedMap => "ungated_map",
             Self::Unknown => "unknown",
         }
@@ -538,6 +595,8 @@ pub enum FlowPauseReason {
     /// 这一步的角色是镜像 agent，它所在的节点不在线、断开了、或者拒绝了这一步（§ 30.16）；`pause.detail` 是
     /// `not_ready`、`offline`、`refused`。
     AgentUnavailable,
+    /// 合并有冲突，需要人选择恢复方式。
+    MergeConflict,
     /// 这个版本不认识的取值；daemon 自己不产生它。
     #[serde(other)]
     Unknown,
@@ -562,6 +621,7 @@ impl FlowPauseReason {
             Self::Check => "check",
             Self::Judge => "judge",
             Self::AgentUnavailable => "agent_unavailable",
+            Self::MergeConflict => "merge_conflict",
             Self::Unknown => "unknown",
         }
     }
@@ -656,12 +716,92 @@ pub struct FlowRun {
     /// 建好之前没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::SessionWorktree>,
+    /// 还没合并或放弃的车道，按编号排序。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<FlowLane>,
     /// 最新一条 `FlowExec` 的 `seq`。
     pub last_seq: u64,
     pub started_by: crate::TodoActor,
     pub started_ms: TimestampMs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_ms: Option<TimestampMs>,
+}
+
+/// 尚未合并的并行车道（§ 30.21）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowLane {
+    /// 运行内从 1 起的车道编号。
+    pub no: u32,
+    /// 所属 parallel 或 map 的标识符。
+    pub node: String,
+    /// 位置，同合并执行的位置。
+    pub at: Vec<FlowAt>,
+    /// 分支或条目的序号，从 1 起。
+    pub index: u32,
+    /// 上一层车道编号；运行自己的 worktree 没有编号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u32>,
+    /// 此刻的执行或合并状态。
+    pub status: FlowLaneStatus,
+    /// 从上一层分叉时的提交。
+    pub fork_sha: String,
+    /// 车道的工作区，建好之后才有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::SessionWorktree>,
+    /// 此刻没有继续执行的原因，算出来的、不存储。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<FlowHold>,
+}
+
+/// 车道的执行和合并状态（§ 30.21）。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowLaneStatus {
+    /// 正在执行体。
+    Running,
+    /// 体执行完毕，等待合并。
+    Done,
+    /// 正在合并，包含解决冲突。
+    Merging,
+    /// 停在合并冲突上。
+    Conflict,
+    /// 这个版本不认识的状态。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 一条车道的合并记录（§ 30.21）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowMerge {
+    /// 分支或条目的序号，从 1 起。
+    pub index: u32,
+    /// 被合并的车道编号。
+    pub lane: u32,
+    /// 冲突路径，按内容对待，不进入日志或审计。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
+    /// 这次合并的完成方式。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<FlowMergeHow>,
+}
+
+/// 合并的完成方式（§ 30.21）。
+/// 更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `"unknown"`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowMergeHow {
+    /// git 直接合并成功。
+    Clean,
+    /// 由 agent 解决冲突。
+    Agent,
+    /// 由人解决冲突。
+    Human,
+    /// 放弃这条车道的改动。
+    Dropped,
+    /// 这个版本不认识的方式。
+    #[serde(other)]
+    Unknown,
 }
 
 /// 一次执行外面的一层：一个 `loop` 的轮次或一个 `map` 的条目序号（§ 30.5 `FlowExec.at`）。
@@ -716,6 +856,12 @@ pub struct FlowExec {
     /// 步骤的 id。
     pub node: String,
     pub at: Vec<FlowAt>,
+    /// 所在车道的编号；运行自己的 worktree 没有编号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<u32>,
+    /// 合并的执行才有的记录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<FlowMerge>,
     /// 从 1 起；同一个位置每重来一次加 1。
     pub attempt: u32,
     pub status: FlowExecStatus,
@@ -855,6 +1001,28 @@ pub enum FlowLoopDecision {
     Proceed,
 }
 
+/// 人在合并冲突暂停时的选择（§ 30.21）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowMergeAction {
+    /// 再派一个角色解决一次。
+    Agent,
+    /// 人已经解决，检查并接受。
+    Resolved,
+    /// 放弃这条车道的代码改动。
+    Drop,
+}
+
+/// 恢复合并冲突的参数（§ 30.21）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowResumeMerge {
+    /// 要进行的恢复动作。
+    pub action: FlowMergeAction,
+    /// 解决冲突的角色；缺省用构件的 resolve.role。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+}
+
 /// 恢复一次暂停的运行（§ 30.10）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowRunResumeParams {
@@ -865,6 +1033,9 @@ pub struct FlowRunResumeParams {
     pub clear: Vec<FlowClearLimit>,
     #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
     pub loop_decision: Option<FlowLoopDecision>,
+    /// 合并冲突暂停时的恢复选择。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<FlowResumeMerge>,
 }
 
 /// 人对 gate 的决定（§ 30.9）。
@@ -999,6 +1170,74 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
+    #[test]
+    fn map_parallel_defaults_and_omission() {
+        let base = json!({"kind":"map","id":"m","over":{"step":"a","field":"items"},"max":2,"body":[]});
+        for value in [base.clone(), {
+            let mut v = base.clone();
+            v["parallel"] = json!(1);
+            v
+        }] {
+            let node: FlowNode = serde_json::from_value(value).unwrap();
+            assert!(matches!(node, FlowNode::Map { parallel: 1, resolve: None, .. }));
+            assert_eq!(serde_json::to_value(&node).unwrap(), base);
+            let back: FlowNode = serde_json::from_value(serde_json::to_value(&node).unwrap()).unwrap();
+            assert_eq!(back, node);
+        }
+        let mut value = base;
+        value["parallel"] = json!(3);
+        value["resolve"] = json!({"role":"r","prompt":"fix","retries":2});
+        let node: FlowNode = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(node).unwrap(), value);
+    }
+
+    #[test]
+    fn parallel_definition_round_trips() {
+        let value = json!({"kind":"parallel","id":"p","title":"并行",
+            "branches":[{"title":"一支","body":[{"kind":"check","id":"c","name":"test"}]},
+                        {"body":[{"kind":"judge","id":"j","question":"ok?","values":["yes","no"]}]}],
+            "resolve":{"role":"r"}});
+        let node: FlowNode = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(node.id(), Some("p"));
+        assert_eq!(serde_json::to_value(&node).unwrap(), value);
+        assert_eq!(serde_json::from_value::<FlowNode>(value).unwrap(), node);
+    }
+
+    #[test]
+    fn lanes_merges_and_resume_round_trip() {
+        let lane = json!({"no":1,"node":"p","at":[],"index":1,"parent":2,"status":"conflict",
+            "fork_sha":"abc","hold":"capacity","worktree":{"id":"wt","path":"/p","branch":"b","base":"main","base_sha":"abc","state":"active"}});
+        let parsed: FlowLane = serde_json::from_value(lane.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), lane);
+        let merge = FlowMerge { index: 1, lane: 2, conflicts: vec![], how: None };
+        assert_eq!(serde_json::to_value(&merge).unwrap(), json!({"index":1,"lane":2}));
+        for how in [FlowMergeHow::Clean, FlowMergeHow::Agent, FlowMergeHow::Human, FlowMergeHow::Dropped] {
+            let record = FlowMerge { conflicts: vec!["a.rs".into()], how: Some(how), ..merge.clone() };
+            assert_eq!(serde_json::from_value::<FlowMerge>(serde_json::to_value(&record).unwrap()).unwrap(), record);
+        }
+        for action in ["agent", "resolved", "drop"] {
+            let value = json!({"id":"r","merge":{"action":action,"role":"dev"}});
+            let params: FlowRunResumeParams = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(params).unwrap(), value);
+        }
+        // 请求参数和 loop 的选择一样，拒绝不认识的动作。
+        assert!(serde_json::from_value::<FlowRunResumeParams>(json!({"id":"r","merge":{"action":"future"}})).is_err());
+        assert!(serde_json::from_value::<FlowRunResumeParams>(json!({"id":"r","loop":"future"})).is_err());
+        assert_eq!(FlowPauseReason::MergeConflict.as_str(), "merge_conflict");
+        assert_eq!(FlowIssueCode::ParallelGate.as_str(), "parallel_gate");
+        assert_eq!(FlowIssueCode::TooParallel.as_str(), "too_parallel");
+    }
+
+    #[test]
+    fn future_lane_and_merge_values_are_unknown() {
+        let status: FlowLaneStatus = serde_json::from_value(json!("future")).unwrap();
+        assert_eq!(status, FlowLaneStatus::Unknown);
+        assert_eq!(serde_json::to_value(status).unwrap(), "unknown");
+        let how: FlowMergeHow = serde_json::from_value(json!("future")).unwrap();
+        assert_eq!(how, FlowMergeHow::Unknown);
+        assert_eq!(serde_json::to_value(how).unwrap(), "unknown");
+    }
+
     fn sample() -> Flow {
         let mut roles = BTreeMap::new();
         roles.insert(
@@ -1055,6 +1294,8 @@ mod tests {
                         ],
                     },
                     body: vec![FlowNode::Map {
+                        parallel: 1,
+                        resolve: None,
                         id: "m".into(),
                         title: None,
                         over: FlowRef { step: "g".into(), field: "approved".into() },
@@ -1199,6 +1440,7 @@ mod tests {
     fn run_and_exec_round_trip() {
         let actor = crate::TodoActor { kind: crate::TodoSourceKind::Local, id: None, device_id: None };
         let run = FlowRun {
+            lanes: vec![],
             id: "r".into(),
             todo_id: "t".into(),
             flow_id: "f".into(),
@@ -1235,10 +1477,28 @@ mod tests {
         let v = serde_json::to_value(&run).unwrap();
         assert_eq!(v["status"], "paused");
         assert_eq!(v["pause"]["reason"], "loop_max");
-        assert!(v.get("gate").is_none() && v.get("worktree").is_none());
+        assert!(v.get("gate").is_none() && v.get("worktree").is_none() && v.get("lanes").is_none());
         assert_eq!(serde_json::from_value::<FlowRun>(v).unwrap(), run);
+        let mut parallel_run = run.clone();
+        parallel_run.lanes.push(FlowLane {
+            no: 1,
+            node: "p".into(),
+            at: vec![],
+            index: 1,
+            parent: None,
+            status: FlowLaneStatus::Running,
+            fork_sha: "abc".into(),
+            worktree: None,
+            hold: None,
+        });
+        assert_eq!(
+            serde_json::from_value::<FlowRun>(serde_json::to_value(&parallel_run).unwrap()).unwrap(),
+            parallel_run
+        );
 
         let exec = FlowExec {
+            lane: None,
+            merge: None,
             branch: None,
             seq: 2,
             node: "build".into(),
@@ -1259,6 +1519,11 @@ mod tests {
         let v = serde_json::to_value(&exec).unwrap();
         assert_eq!(v["at"][0], json!({"node": "each", "index": 1}));
         assert_eq!(serde_json::from_value::<FlowExec>(v).unwrap(), exec);
+        let mut merging = exec.clone();
+        merging.lane = Some(1);
+        merging.merge =
+            Some(FlowMerge { index: 2, lane: 3, conflicts: vec!["file.rs".into()], how: Some(FlowMergeHow::Agent) });
+        assert_eq!(serde_json::from_value::<FlowExec>(serde_json::to_value(&merging).unwrap()).unwrap(), merging);
 
         let bare = FlowExec {
             at: vec![],

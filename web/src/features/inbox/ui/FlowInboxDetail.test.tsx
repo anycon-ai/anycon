@@ -238,3 +238,42 @@ it('shows the generic invalid settings pause for a local agent without fetching 
   expect(screen.getByText('a step failed too many times')).toBeInTheDocument()
   expect(rpc.methods()).not.toContain(METHODS.FLOW_RUN_GET)
 })
+
+it('puts merge conflicts in Now and loads the snapshot for inline recovery', async () => {
+  const run = flowRun({ status: 'paused', flow_id: 'mine', roles: { writer: { agent: 'mock', mode: 'default', no_push: true } }, pause: { reason: 'merge_conflict', node: 'p', seq: 4, detail: 'unresolved' } })
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [run], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow: builtinFlow({ id: 'mine', roles: { writer: {} }, body: [
+    { kind: 'parallel', id: 'p', title: 'Together', branches: [{ body: [] }, { body: [] }] },
+  ] }), execs: [flowExec({ seq: 4, node: 'p', status: 'failed', merge: { index: 2, lane: 2, conflicts: ['file.ts'] } })], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_RESUME] = () => flowRun()
+  await syncFlowRuns(N)
+  expect(inboxNowCountFromStores()).toBe(1)
+  render(<InboxPage />)
+  const row = screen.getByTestId('inbox-row')
+  expect(row.dataset.inboxRow).toBe(`flow:${N}:r1:pause:merge_conflict:4`)
+  expect(await screen.findByText('Conflicts merging part 2 of Together')).toBeInTheDocument()
+  expect(screen.getByText('The agent could not resolve these conflicts.')).toBeInTheDocument()
+  const button = screen.getByRole('button', { name: 'Let an agent resolve them' })
+  await waitFor(() => expect(button).toBeEnabled(), { timeout: 3000 })
+  fireEvent.click(button)
+  await waitFor(() => expect(inboxNowCountFromStores()).toBe(0))
+  expect(rpc.calls.find(c => c.method === METHODS.FLOW_RUN_RESUME)?.params).toEqual({ id: 'r1', merge: { action: 'agent', role: 'writer' } })
+})
+
+it('retries a failed merge pause snapshot read with an armed small button outside paragraphs', async () => {
+  const run = flowRun({ status: 'paused', flow_id: 'mine', pause: { reason: 'merge_conflict', node: 'p', seq: 4 } })
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [run], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => { throw new Error('read failed') }
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  expect(await screen.findByText('Could not load the flow run.')).toHaveClass('text-danger')
+  const retry = screen.getByRole('button', { name: 'Retry' })
+  expect(retry.closest('p')).toBeNull()
+  expect(retry).toHaveClass('h-8')
+  await waitFor(() => expect(retry).toBeEnabled(), { timeout: 3000 })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow: builtinFlow({ id: 'mine', body: [
+    { kind: 'parallel', id: 'p', title: 'Together', branches: [{ body: [] }, { body: [] }] },
+  ] }), execs: [flowExec({ seq: 4, node: 'p', status: 'failed', merge: { index: 1, lane: 1 } })], has_more: false })
+  fireEvent.click(retry)
+  expect(await screen.findByText('Conflicts merging part 1 of Together')).toBeVisible()
+})

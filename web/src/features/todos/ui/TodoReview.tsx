@@ -17,7 +17,7 @@ import { useSessions } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Textarea } from '@/ui/Field'
-import { Chip, Spinner } from '@/ui/Misc'
+import { Chip, CopyButton, Spinner } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { setTodoState } from '../actions'
 import { activityOf } from '../activity'
@@ -46,10 +46,10 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   const runId = item.runs?.at(-1)
   const flow = useFlowRun(nodeId, runId)
   const supportsFlow = useNodes((s) => s.byId[nodeId]?.info?.capabilities.flow === true)
-  // 流程派发不记在 Todo.sessions；验收通过最后一条 agent 执行打开同一个运行 worktree（daemon.md § 30.11）。
+  // 流程派发不记在 Todo.sessions；验收只用运行自身 worktree 里的会话，分支里的 worktree 合并后已移除（web.md § 17.7）。
   const run = flow.run
   const completedRun = run?.status === 'done' && (run.finished_ms ?? run.started_ms) >= (ordinaryResult?.ts_ms ?? 0) ? run : undefined
-  const finalExec = completedRun ? flow.detail?.execs.findLast((exec) => exec.session_id) : undefined
+  const finalExec = completedRun ? flow.detail?.execs.findLast((exec) => exec.lane == null && exec.session_id) : undefined
   const linkedFlow = useLinkedSession(nodeId, finalExec?.session_id ? [finalExec.session_id] : undefined)
   const flowPending = supportsFlow && !!runId && !flow.detail
   const loadingFlow = flowPending && online && !flow.error
@@ -289,6 +289,14 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
                 <button type="button" onClick={() => setRefreshTick((n) => n + 1)} disabled={!online} className="text-accent-text hover:underline disabled:opacity-50" data-testid="review-refresh">
                   {t('todos.reviewPage.refresh')}
                 </button>
+              </div>
+            ) : completedRun?.worktree && flow.detail?.execs.some(exec => exec.lane != null && exec.session_id) && !finalExec ? (
+              <div className="space-y-2 text-sm text-fg-muted [overflow-wrap:anywhere]" data-testid="review-flow-branch">
+                <p>{t('flows.reviewBranch', { branch: completedRun.worktree.branch })}</p>
+                <div className="flex items-center gap-2">
+                  <code className="whitespace-pre-wrap [unicode-bidi:plaintext]">{completedRun.worktree.path}</code>
+                  <CopyButton text={completedRun.worktree.path} label={t('flows.copyReviewPath')} />
+                </div>
               </div>
             ) : resolving ? (
               <p className="text-sm text-fg-muted" role="status" data-testid="review-resolving">{t('todos.reviewPage.resolving')}</p>

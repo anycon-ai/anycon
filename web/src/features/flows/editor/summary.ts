@@ -11,7 +11,8 @@ export function summary(t: TFunction, flow: Flow, step: Step) {
     case 'check': return step.name
     case 'judge': return cleanHintText(step.question)
     case 'loop': return t('flows.repeat', { n: step.max, condition: sentence(t, flow, step.until) })
-    case 'map': return t('flows.each', { list: refLabel(t, flow, step.over), n: step.max })
+    case 'map': return t('flows.each', { list: refLabel(t, flow, step.over), n: step.max }) + ((step.parallel ?? 1) > 1 ? t('flows.parallelEach', { n: step.parallel }) : '')
+    case 'parallel': return t('flows.parallelSummary', { n: step.branches.length })
     case 'choice': return ''
     case 'gate': {
       switch (step.form) {

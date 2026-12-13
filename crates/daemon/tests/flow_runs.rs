@@ -71,6 +71,7 @@ async fn run_count(td: &TestDaemon) -> i64 {
 /// 直接写库的一次运行（造大量数据和固定时间戳用）。
 async fn insert_run(td: &TestDaemon, todo: &str, run_id: &str, status: FlowRunStatus, started_ms: u64) -> FlowRun {
     let run = FlowRun {
+        lanes: vec![],
         id: run_id.into(),
         todo_id: todo.into(),
         flow_id: BUILTIN.into(),
@@ -104,6 +105,8 @@ async fn insert_run(td: &TestDaemon, todo: &str, run_id: &str, status: FlowRunSt
 
 fn exec(seq: u64, node: &str, status: FlowExecStatus, started_ms: u64) -> FlowExec {
     FlowExec {
+        lane: None,
+        merge: None,
         branch: None,
         seq,
         node: node.into(),
@@ -274,7 +277,7 @@ async fn start_checks_in_the_documented_order_and_changes_nothing_when_it_refuse
         created_ms: 1,
         updated_ms: 1,
     };
-    let newer = stored(json!({ "format": 1, "roles": { "dev": {} }, "body": [{ "kind": "parallel", "id": "x" }] }));
+    let newer = stored(json!({ "format": 1, "roles": { "dev": {} }, "body": [{ "kind": "teleport", "id": "x" }] }));
     td.ctx.store.flow_upsert(&newer).await.unwrap();
     let e = start_raw(&td, &mut c, with(json!({ "flow_id": newer.id }))).await.unwrap_err();
     assert_eq!(shape(&e), rejected(ErrorCode::Unsupported, "flow_id", "unsupported"));
@@ -530,6 +533,42 @@ async fn runs_are_listed_newest_first_with_filters_and_paging() {
     assert_eq!((ids(&page2), page2.has_more), (vec![r2.id.clone(), r1.id.clone()], false));
     let e = c.call::<FlowRunsResult>(&td, methods::FLOW_RUNS, json!({ "todo_id": "nope" })).await.unwrap_err();
     assert_eq!((data(&e).code, data(&e).field), (ErrorCode::Invalid, Some("todo_id".into())));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn resume_validates_merge_reason_and_requires_an_existing_merge_execution() {
+    let (td, mut c) = setup().await;
+    let item = add_todo(&td, &mut c, Some("proj")).await;
+    let run = start(&td, &mut c, &item.id).await.run;
+    let _: FlowRun = c.call(&td, methods::FLOW_RUN_PAUSE, json!({"id":run.id})).await.unwrap();
+    let error = c
+        .call::<FlowRun>(&td, methods::FLOW_RUN_RESUME, json!({"id":run.id,"merge":{"action":"drop"}}))
+        .await
+        .unwrap_err();
+    assert_eq!(shape(&error), rejected(ErrorCode::Invalid, "merge", "unexpected"));
+    let pause = FlowPause {
+        reason: FlowPauseReason::MergeConflict,
+        node: Some("p".into()),
+        seq: None,
+        resume_at_ms: None,
+        detail: None,
+    };
+    sqlx::query("UPDATE flow_runs SET pause = ? WHERE id = ?")
+        .bind(serde_json::to_string(&pause).unwrap())
+        .bind(&run.id)
+        .execute(td.ctx.store.pool())
+        .await
+        .unwrap();
+    for (param, why) in [(json!({}), "required"), (json!({"merge":{"action":"agent","role":"coder"}}), "changed")] {
+        let mut request = param;
+        request["id"] = json!(run.id);
+        let error = c.call::<FlowRun>(&td, methods::FLOW_RUN_RESUME, request).await.unwrap_err();
+        assert_eq!(shape(&error), rejected(ErrorCode::Invalid, "merge", why));
+        let stored = td.ctx.store.flow_run_get(&run.id).await.unwrap().unwrap();
+        assert_eq!(stored.status, FlowRunStatus::Paused);
+        assert_eq!(stored.pause.as_ref(), Some(&pause));
+    }
     td.shutdown().await;
 }
 
@@ -1142,6 +1181,50 @@ async fn the_activity_of_an_item_merges_its_run_with_its_dispatched_sessions() {
         sqlx::query("DELETE FROM flow_runs").execute(td.ctx.store.pool()).await.unwrap();
         insert_run(&td, &item.id, &id(), status, 10).await;
         assert_eq!(get_todo(&td, &mut c, &item.id).await.activity, Some(want), "{status:?}");
+    }
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn unreadable_closeout_overrides_do_not_block_cancellation_closing_or_deletion() {
+    let (td, mut c) = setup().await;
+    for overrides in ["not JSON", r#"{"closeouts":{"broken":{}}}"#] {
+        for action in ["cancel", "close", "delete"] {
+            let item = add_todo(&td, &mut c, Some("proj")).await;
+            let run = start(&td, &mut c, &item.id).await.run;
+            td.ctx
+                .store
+                .flow_exec_insert(&run.id, FlowExecKind::Agent, &exec(1, "plan", FlowExecStatus::Running, 6))
+                .await
+                .unwrap();
+            sqlx::query("UPDATE flow_runs SET overrides=? WHERE id=?")
+                .bind(overrides)
+                .bind(&run.id)
+                .execute(td.ctx.store.pool())
+                .await
+                .unwrap();
+            match action {
+                "cancel" => {
+                    let cancelled: FlowRun = c.call(&td, methods::FLOW_RUN_CANCEL, json!({"id":run.id})).await.unwrap();
+                    assert_eq!(cancelled.status, FlowRunStatus::Cancelled);
+                }
+                "close" => {
+                    let closed: Todo =
+                        c.call(&td, methods::TODO_UPDATE, json!({"id":item.id,"state":"done"})).await.unwrap();
+                    assert_eq!(closed.state, TodoState::Done);
+                }
+                "delete" => {
+                    let _: Empty = c.call(&td, methods::TODO_DELETE, json!({"id":item.id})).await.unwrap();
+                    assert!(td.ctx.store.flow_run_get(&run.id).await.unwrap().is_none());
+                    continue;
+                }
+                _ => unreachable!(),
+            }
+            let cancelled = td.ctx.store.flow_run_get(&run.id).await.unwrap().unwrap();
+            assert_eq!(cancelled.status, FlowRunStatus::Cancelled);
+            let e = td.ctx.store.flow_exec_get(&run.id, 1).await.unwrap().unwrap();
+            assert_eq!(e.error.unwrap().code, "cancelled");
+        }
     }
     td.shutdown().await;
 }

@@ -34,6 +34,8 @@ struct Rig {
 
 fn exec(seq: u64, status: FlowExecStatus, session: &str) -> FlowExec {
     FlowExec {
+        lane: None,
+        merge: None,
         branch: None,
         seq,
         node: "build".into(),
@@ -85,7 +87,15 @@ impl Rig {
         let p = json!({ "todo_id": todo.id, "flow_id": BUILTIN, "roles": roles_ok() });
         let r: FlowStartResult = c.call(&f.td, methods::FLOW_START, p).await.unwrap();
         let run = r.run.id;
-        let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap();
+        // 夹具自己写执行并建工作区；禁用后等已起的 pass 退出，再取得工作区。
+        assert!(f.td.ctx.flows.hooks.no_passes.load(std::sync::atomic::Ordering::SeqCst));
+        f.td.ctx.flows.wait_idle().await;
+        let cell = ensure_run_worktree(&f.td.ctx, &run).await.unwrap_or_else(|error| {
+            panic!(
+                "guard fixture worktree: {error:?}; completed passes: {}",
+                f.td.ctx.flows.hooks.passes.load(std::sync::atomic::Ordering::SeqCst)
+            )
+        });
         let mut ids = vec![];
         for seq in 1..=2u64 {
             let link = FlowLink {
@@ -430,11 +440,11 @@ async fn a_project_with_an_unfinished_run_cannot_be_renamed_unlinked_or_trashed(
 async fn the_store_reports_the_state_of_a_run() {
     let r = Rig::new().await;
     let s = &r.f.td.ctx.store;
-    assert_eq!(s.flow_session_state(&r.run).await.unwrap(), Some((FlowRunStatus::Running, Some(2))));
+    assert_eq!(s.flow_session_state(&r.run).await.unwrap(), Some((FlowRunStatus::Running, vec![2])));
     r.set_exec(2, "ok").await;
-    assert_eq!(s.flow_session_state(&r.run).await.unwrap(), Some((FlowRunStatus::Running, None)));
+    assert_eq!(s.flow_session_state(&r.run).await.unwrap(), Some((FlowRunStatus::Running, vec![])));
     r.set_run("paused").await;
-    assert_eq!(s.flow_session_state(&r.run).await.unwrap(), Some((FlowRunStatus::Paused, None)));
+    assert_eq!(s.flow_session_state(&r.run).await.unwrap(), Some((FlowRunStatus::Paused, vec![])));
     assert_eq!(s.flow_session_state("no-such-run").await.unwrap(), None);
     r.f.td.shutdown().await;
 }

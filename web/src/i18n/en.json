@@ -373,7 +373,9 @@
       "size": "Check the size and count limits. Blocks can nest up to four levels.",
       "too_many_dispatches": "Reduce the maximum to 1,000 dispatches or fewer.",
       "ungated_map": "An agent wrote this list. Each item will become a task without your review.",
-      "unknown": "The node reported a problem this version does not understand ({{code}})."
+      "unknown": "The node reported a problem this version does not understand ({{code}}).",
+      "parallel_gate": "Parallel parts cannot wait for a person. Move this step before or after the parallel part.",
+      "too_parallel": "Too many steps run at once (at most 16)."
     },
     "title": "Flows",
     "new": "New flow",
@@ -462,7 +464,8 @@
       "loop": "Loop",
       "map": "For each",
       "choice": "Branch",
-      "judge": "Judge"
+      "judge": "Judge",
+      "parallel": "Parallel"
     },
     "warning": "Warning",
     "discardShort": "Discard changes",
@@ -556,7 +559,56 @@
     "skipped": "No match. Skipped.",
     "chosen": "Took this branch",
     "chosenNumber": "Branch {{n}}",
-    "unavailable": "Unavailable here"
+    "unavailable": "Unavailable here",
+    "parallelSummary": "Do together: {{n}} parts",
+    "parallelPartTitle": "Part: {{title}}",
+    "parallelPart": "Part {{n}}",
+    "parallelEach": ", {{n}} at a time",
+    "parallelCount": "How many items at a time",
+    "parallelHint": "Each copy runs in its own worktree, then merges back in order. Steps that wait for a person cannot go inside.",
+    "resolveWhen": "When merging has conflicts",
+    "resolvePause": "Stop and wait for me",
+    "resolveAgent": "Let a role resolve them",
+    "resolvePrompt": "Additional instructions (optional)",
+    "resolveRetries": "Retries if resolving fails",
+    "parallelBound": "Up to {{n}} sessions at a time",
+    "parallelSlots_one": "This node gives flows {{count}} session slot, so fewer sessions will run at once.",
+    "parallelSlots_other": "This node gives flows {{count}} session slots, so fewer sessions will run at once.",
+    "nodeSettings": "Flow settings for this node",
+    "parallelStatus": {
+      "queued": "Waiting for a slot",
+      "running": "Working",
+      "done": "Done, waiting to merge",
+      "merging": "Merging",
+      "conflict": "Has conflicts",
+      "merged": "Merged",
+      "dropped": "Dropped",
+      "unknown": "A status this version does not understand"
+    },
+    "merge": "Merge",
+    "mergeResult": {
+      "clean": "Merged cleanly",
+      "agent": "Resolved by an agent",
+      "human": "Resolved by you",
+      "dropped": "Dropped"
+    },
+    "conflictFiles": "Files with conflicts",
+    "moreConflicts": "{{n}} more",
+    "mergeConflictPart": "Conflicts merging part {{n}} of {{title}}",
+    "mergeConflictItem": "Conflicts merging item {{n}} of {{title}}",
+    "mergePath": "Worktree to resolve conflicts in",
+    "copyMergePath": "Copy worktree path",
+    "mergeUnresolved": "The agent could not resolve these conflicts.",
+    "mergeAgent": "Let an agent resolve them",
+    "mergeResolved": "I resolved them on the machine",
+    "resolveOnMachine": "Resolve conflicts in the path above and run git add. You can leave them uncommitted.",
+    "stillUnresolved": "There are still unresolved conflicts.",
+    "mergeDropPart": "Drop changes from this part",
+    "mergeDropItem": "Drop changes from this item",
+    "mergeDropPartNote": "Changes from this part will not be merged. They stay in a git reference and will not be lost. Its step outputs are still available to later steps.",
+    "mergeDropItemNote": "Changes from this item will not be merged. They stay in a git reference and will not be lost. Its step outputs are still available to later steps.",
+    "reviewBranch": "The changes are on this run’s branch: {{branch}}.",
+    "copyReviewPath": "Copy run worktree path"
   },
   "inbox": {
     "title": "Inbox",
@@ -756,7 +808,8 @@
           "judge": "the judge is unavailable",
           "git_state": "the git state is not usable",
           "worktree": "the worktree could not be prepared",
-          "agent_unavailable": "the agent on another node is not available"
+          "agent_unavailable": "the agent on another node is not available",
+          "merge_conflict": "merging has conflicts"
         }
       }
     },

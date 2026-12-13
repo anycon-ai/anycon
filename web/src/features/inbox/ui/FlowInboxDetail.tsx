@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import type { Flow, FlowPause } from '@/protocol'
 import { FlowGate } from '@/features/flows/FlowGate'
+import { MergePauseDetail } from '@/features/flows/FlowMerge'
 import { FlowResume } from '@/features/flows/FlowResume'
 import { flowName, flowRunAnchor, pauseNeedsAgent, pauseText } from '@/features/flows/labels'
 import { useFlowRun } from '@/features/flows/useFlowRun'
@@ -20,7 +21,7 @@ export function FlowInboxDetail({ item, nodeParam, online, armed }: { item: Flow
       <p className="font-medium">{flowName(t, run.flow_id, run.flow_name)}</p>
       {item.kind === 'flow_gate' && run.gate ? (
         <GateDetail key={run.gate.seq} run={run} gate={run.gate} {...props} />
-      ) : run.pause ? (
+      ) : run.pause?.reason === 'merge_conflict' ? <MergeDetail run={run} {...props} /> : run.pause ? (
         <>
           <PauseText nodeId={nodeId} run={run} pause={run.pause} />
           <FlowResume run={run} {...props} />
@@ -78,4 +79,21 @@ function PauseLines({ run, pause, flow, nodeId }: { run: FlowInboxItem['run']; p
       {text.hint ? <p className="text-fg-muted">{text.hint}</p> : null}
     </>
   )
+}
+
+function MergeDetail({ nodeId, run: summary, ...actions }: {
+  nodeId: string; run: FlowInboxItem['run']; disabled: boolean; onAttempt: () => void; onFailure: () => void
+}) {
+  const { t } = useTranslation()
+  const { detail, run: loaded, error, online, retry } = useFlowRun(nodeId, summary.id)
+  const run = loaded ?? summary
+  if (!detail) return <div role={error ? 'alert' : 'status'} className="flex flex-wrap items-center gap-2">
+    <p className={error ? 'text-danger' : undefined}>{t(error ? 'flows.runLoadFailed' : online ? 'flows.loadingRun' : 'flows.runOffline')}</p>
+    {error && <Button size="sm" disabled={actions.disabled} onClick={retry}>{t('todos.retry')}</Button>}
+  </div>
+  if (run.status !== 'paused' || run.pause?.reason !== 'merge_conflict') return null
+  return <>
+    <MergePauseDetail run={run} detail={detail} />
+    <FlowResume run={run} detail={detail} nodeId={nodeId} {...actions} />
+  </>
 }

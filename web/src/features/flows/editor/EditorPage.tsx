@@ -96,6 +96,7 @@ export function Editor({ node, id, online }: { node: string; id: string; online:
           {issues.filter(i => !i.node).map((issue, i) => <p key={i}>{issue.field} {issueText(t, issue)}</p>)}
           {check?.errors.length ? <p>{t('flows.fix')}</p> : check?.bounds ? <>
             <p>{t('flows.worstCase', { count: check.bounds.max_dispatches })}</p>
+            {check.bounds.max_parallel > 1 && <p>{t('flows.parallelBound', { n: check.bounds.max_parallel })}</p>}
             {!!check.bounds.max_judge_calls && <p>{t('flows.judgeBound', { n: check.bounds.max_judge_calls })}</p>}
           </> : !doc.check && !doc.failed && online && !locked && <p>{t('flows.validating')}</p>}
         </section>

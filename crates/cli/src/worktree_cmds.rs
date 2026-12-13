@@ -645,6 +645,7 @@ mod tests {
     #[test]
     fn worktree_rows_have_every_column_and_blanks_for_unknowns() {
         let w = WorktreeInfo {
+            flow_lane: None,
             id: "wt_abc".into(),
             project: "proj".into(),
             path: ".anycon/worktrees/x".into(),

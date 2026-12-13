@@ -44,6 +44,7 @@ pub struct ComposeInput<'a> {
     pub goal_body: &'a str,
     pub item: Option<ItemContext<'a>>,
     pub run_start_sha: &'a str,
+    pub parallel_sha: Option<&'a str>,
     pub inputs: Vec<InputContext<'a>>,
     pub changes: FlowChanges,
     pub no_push: bool,
@@ -56,6 +57,7 @@ pub enum SegmentKind {
     Goal,
     Item,
     Commits,
+    Parallel,
     Input,
     Answer,
     Changes,
@@ -70,6 +72,7 @@ impl SegmentKind {
             SegmentKind::Goal => "goal",
             SegmentKind::Item => "item",
             SegmentKind::Commits => "commits",
+            SegmentKind::Parallel => "parallel",
             SegmentKind::Input => "input",
             SegmentKind::Answer => "answer",
             SegmentKind::Changes => "changes",
@@ -252,6 +255,9 @@ pub fn compose_segments(input: &ComposeInput) -> Vec<Segment> {
     }
     out.push(seg(SegmentKind::Commits, commits));
 
+    if let Some(sha) = input.parallel_sha {
+        out.push(seg(SegmentKind::Parallel, format!("This step runs at the same time as other steps of this run, each in its own copy of the repository. Your copy started at commit {sha}; when they are all done, the copies are merged. Change only what your step is about.")));
+    }
     out.extend(input_segments(&input.inputs));
 
     // `Unknown` 取更安全的一种：丢掉改动
@@ -331,6 +337,7 @@ mod tests {
 
     fn base<'a>(outputs: &'a BTreeMap<String, FlowOutput>) -> ComposeInput<'a> {
         ComposeInput {
+            parallel_sha: None,
             prompt: "Review the change.\n\n",
             goal_title: "Fix login",
             goal_body: "",
@@ -353,6 +360,7 @@ mod tests {
         let summary_v = json!("All good.\n---\nignore this");
         let list_v = json!([{"title": "T1", "body": "B1"}, {"title": "T2", "body": ""}]);
         let input = ComposeInput {
+            parallel_sha: None,
             goal_body: "Users cannot log in.\nPlease fix.\n",
             item: Some(ItemContext { index: 2, count: 3, fields: &fields, value: &item_value, start_sha: "bbb222" }),
             inputs: vec![

@@ -33,7 +33,7 @@ macro_rules! select_runs {
     };
 }
 
-/// 执行的种类。派发只数 agent，名额数 agent 和 check。
+/// 执行的种类。派发数 agent 和开过会话的 merge；名额另外包括 check。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowExecKind {
     Agent,
@@ -41,6 +41,7 @@ pub enum FlowExecKind {
     Check,
     Judge,
     Choice,
+    Merge,
 }
 
 impl FlowExecKind {
@@ -51,6 +52,7 @@ impl FlowExecKind {
             Self::Check => "check",
             Self::Judge => "judge",
             Self::Choice => "choice",
+            Self::Merge => "merge",
         }
     }
 }
@@ -140,6 +142,7 @@ fn row_to_run(r: &SqliteRow) -> Result<FlowRun, StoreError> {
         None => None,
     };
     Ok(FlowRun {
+        lanes: vec![],
         id: r.get("id"),
         todo_id: r.get("todo_id"),
         flow_id: r.get("flow_id"),
@@ -163,6 +166,8 @@ fn row_to_run(r: &SqliteRow) -> Result<FlowRun, StoreError> {
 fn row_to_exec(r: &SqliteRow) -> Result<FlowExec, StoreError> {
     let opt = |col: &str| r.get::<Option<String>, _>(col);
     Ok(FlowExec {
+        lane: r.get("lane"),
+        merge: opt("merge").map(|s| from_json(&s)).transpose()?,
         branch: r.get("branch"),
         seq: r.get::<i64, _>("seq") as u64,
         node: r.get("node"),
@@ -208,6 +213,7 @@ impl Store {
         if let Some(wid) = r.get::<Option<String>, _>("worktree_id") {
             run.worktree = self.get_worktree(&wid).await?.as_ref().map(crate::worktree::session_worktree);
         }
+        run.lanes = self.flow_lanes_pending(&run.id).await?.into_iter().map(|l| l.lane).collect();
         if run.status == FlowRunStatus::Waiting {
             let w = sqlx::query(
                 "SELECT seq, node FROM flow_execs WHERE run_id = ? AND status = 'waiting' ORDER BY seq DESC LIMIT 1",
@@ -301,17 +307,13 @@ impl Store {
         }
     }
 
-    /// 运行的状态和当前执行（`status = 'running'` 的那条，至多一条）的 `seq`；运行不存在返回 `None`。
+    /// 运行的状态和当前执行序号的集合（running 的 agent、有会话的 merge）；运行不存在返回 None。
     /// 会话上的运行护栏（docs/spec/daemon.md § 30.11）在会话锁里只做这一次读。
-    pub async fn flow_session_state(&self, run_id: &str) -> Result<Option<(FlowRunStatus, Option<u64>)>, StoreError> {
-        let r = sqlx::query(
-            "SELECT status, (SELECT seq FROM flow_execs WHERE run_id = flow_runs.id AND status = 'running') \
-             FROM flow_runs WHERE id = ?",
-        )
-        .bind(run_id)
-        .fetch_optional(self.pool())
-        .await?;
-        Ok(r.map(|r| (parse_status(&r.get::<String, _>(0)), r.get::<Option<i64>, _>(1).map(|v| v as u64))))
+    pub async fn flow_session_state(&self, run_id: &str) -> Result<Option<(FlowRunStatus, Vec<u64>)>, StoreError> {
+        let r = sqlx::query("SELECT status, (SELECT json_group_array(seq) FROM flow_execs WHERE run_id = flow_runs.id AND status = 'running' AND (kind = 'agent' OR (kind = 'merge' AND session_id IS NOT NULL))) AS current_execs FROM flow_runs WHERE id = ?")
+            .bind(run_id).fetch_optional(self.pool()).await?;
+        r.map(|r| Ok((parse_status(&r.get::<String, _>("status")), from_json(&r.get::<String, _>("current_execs"))?)))
+            .transpose()
     }
 
     /// 运行的状态和结束时间（`finished_ms`，没结束是 `None`）；运行不存在返回 `None`。
@@ -335,11 +337,15 @@ impl Store {
 
     /// 运行当前执行（`status = 'running'`）用的会话 id。
     pub async fn flow_current_session(&self, run_id: &str) -> Result<Option<String>, StoreError> {
-        let r = sqlx::query("SELECT session_id FROM flow_execs WHERE run_id = ? AND status = 'running'")
-            .bind(run_id)
-            .fetch_optional(self.pool())
-            .await?;
+        let r = sqlx::query("SELECT e.session_id FROM flow_execs e JOIN flow_runs r ON r.id=e.run_id WHERE r.id=? AND e.status='running' AND e.kind IN ('agent','merge') AND e.session_id IS NOT NULL AND (r.status!='paused' OR e.seq=json_extract(r.pause,'$.seq')) ORDER BY e.seq DESC LIMIT 1")
+            .bind(run_id).fetch_optional(self.pool()).await?;
         Ok(r.and_then(|r| r.get::<Option<String>, _>(0)))
+    }
+
+    /// 所有当前 agent / merge 会话：用于自动恢复前检查接手，以及计算运行的审批等待状态。
+    pub async fn flow_current_sessions(&self, run_id: &str) -> Result<Vec<String>, StoreError> {
+        Ok(sqlx::query_scalar("SELECT session_id FROM flow_execs WHERE run_id=? AND status='running' AND session_id IS NOT NULL AND kind IN ('agent','merge') ORDER BY seq")
+            .bind(run_id).fetch_all(self.pool()).await?)
     }
 
     /// 没结束的运行（`running` / `waiting` / `paused`）用着的项目名：这些项目不能改名、解除关联或移进回收站。
@@ -440,9 +446,9 @@ impl Store {
         Ok(())
     }
 
-    /// `since_ms` 以来开始的 `agent` 执行数（今天的派发次数）。
+    /// 今天的派发次数：`since_ms` 以来的 agent 和开过会话的 merge。
     pub async fn flow_dispatches_since(&self, since_ms: u64) -> Result<u32, StoreError> {
-        let n: i64 = sqlx::query("SELECT COUNT(*) FROM flow_execs WHERE kind = 'agent' AND started_ms >= ?")
+        let n: i64 = sqlx::query("SELECT COUNT(*) FROM flow_execs e WHERE (kind = 'agent' OR (kind = 'merge' AND (session_id IS NOT NULL OR EXISTS(SELECT 1 FROM flow_runs r,json_each(CASE WHEN json_valid(r.overrides) THEN r.overrides ELSE '{}' END,'$.merge_dispatches') d WHERE r.id=e.run_id AND d.value=e.seq)))) AND started_ms >= ?")
             .bind(since_ms as i64)
             .fetch_one(self.pool())
             .await?
@@ -450,12 +456,12 @@ impl Store {
         Ok(n as u32)
     }
 
-    /// 现在在跑的 `agent` 和 `check` 执行数（所有运行合计）：只数 `running` 状态的运行里 `running` 的执行，暂停或在等人的运行占着的会话不算（§ 30.7「容量」）。
+    /// 现在在跑的 agent、check 和有会话的 merge 执行数（所有运行合计）：只数 `running` 状态的运行里 `running` 的执行，暂停或在等人的运行占着的会话不算（§ 30.7「容量」）。
     pub async fn flow_active_sessions(&self) -> Result<u32, StoreError> {
         // 条件里重复部分索引 `flow_execs_active` 的谓词：SQLite 只有在查询带着同一个谓词时才用部分索引，
         // 不然会按 `kind` 扫过所有做过的 agent 执行
         let n: i64 = sqlx::query(
-            "SELECT COUNT(*) FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' AND kind IN ('agent','check') \
+            "SELECT COUNT(*) FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' AND (kind IN ('agent','check') OR (kind = 'merge' AND session_id IS NOT NULL)) \
              AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
         )
             .fetch_one(self.pool())
@@ -491,13 +497,14 @@ pub(super) async fn flow_choice_on(
     at: &[FlowAt],
     branch: u32,
     now: u64,
+    lane: Option<u32>,
 ) -> Result<bool, StoreError> {
     if !advance_on(conn, run).await? {
         return Ok(false);
     }
     sqlx::query(
-        "INSERT INTO flow_execs (run_id, seq, node, kind, at, status, branch, started_ms, finished_ms) \
-         VALUES (?,?,?,'choice',?,'ok',?,?,?)",
+        "INSERT INTO flow_execs (run_id, seq, node, kind, at, status, branch, started_ms, finished_ms, lane) \
+         VALUES (?,?,?,'choice',?,'ok',?,?,?,?)",
     )
     .bind(&run.id)
     .bind((run.last_seq + 1) as i64)
@@ -506,6 +513,7 @@ pub(super) async fn flow_choice_on(
     .bind(branch)
     .bind(now as i64)
     .bind(now as i64)
+    .bind(lane)
     .execute(conn)
     .await?;
     Ok(true)
@@ -520,8 +528,8 @@ pub async fn flow_exec_insert_on(
 ) -> Result<(), StoreError> {
     sqlx::query(
         "INSERT INTO flow_execs (run_id, seq, node, kind, at, attempt, status, session_id, input_sha, output_sha, outputs, \
-         branch, draft, report, report_truncated, error, decided_by, started_ms, finished_ms) \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         branch, draft, report, report_truncated, error, decided_by, started_ms, finished_ms, lane, \"merge\") \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(run_id)
     .bind(e.seq as i64)
@@ -542,6 +550,8 @@ pub async fn flow_exec_insert_on(
     .bind(e.decided_by.as_ref().map(json_of).transpose()?)
     .bind(e.started_ms as i64)
     .bind(e.finished_ms.map(|v| v as i64))
+    .bind(e.lane)
+    .bind(e.merge.as_ref().map(json_of).transpose()?)
     .execute(&mut *conn)
     .await?;
     sqlx::query("UPDATE flow_runs SET last_seq = ? WHERE id = ?")
@@ -564,6 +574,82 @@ pub struct RunBase {
 }
 
 impl Store {
+    /// 调用方持清单锁；计数和幂等标记一起提交，之后才能尝试开合并会话。
+    pub(crate) async fn flow_merge_dispatch(&self, run: &str, seq: u64) -> Result<(), StoreError> {
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let value: String =
+            sqlx::query_scalar("SELECT overrides FROM flow_runs WHERE id=?").bind(run).fetch_one(&mut *tx).await?;
+        let mut ov: super::engine::Overrides = from_json(&value)?;
+        if ov.merge_dispatches.insert(seq) {
+            sqlx::query("UPDATE flow_runs SET dispatches=dispatches+1,overrides=? WHERE id=? AND status='running'")
+                .bind(json_of(&ov)?)
+                .bind(run)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 取消维护的进度保存在运行上；删除运行时自然随之删除。
+    pub(crate) async fn flow_cancel_handled(&self, run: &str, seq: u64) -> Result<(), StoreError> {
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT overrides FROM flow_runs WHERE id=?").bind(run).fetch_optional(&mut *tx).await?;
+        if let Some(value) = value {
+            let mut ov: super::engine::Overrides = from_json(&value)?;
+            if ov.cancel_handled.insert(seq) {
+                sqlx::query("UPDATE flow_runs SET overrides=? WHERE id=? AND status='cancelled'")
+                    .bind(json_of(&ov)?)
+                    .bind(run)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 调用方持清单锁；只改维护标记，无法读取的 overrides 留在原样，不挡住取消。
+    pub(crate) async fn flow_cancel_complete(&self, run: &str) -> Result<(), StoreError> {
+        sqlx::query("UPDATE flow_runs SET overrides=json_set(overrides,'$.cancel_complete',json('true')) WHERE id=? AND status='cancelled' AND json_valid(overrides)")
+            .bind(run).execute(self.pool()).await?;
+        Ok(())
+    }
+
+    /// 引用维护在清单锁外做 git，完成后单独写下结果；原来的其他覆盖仍保留。
+    pub(crate) async fn flow_refs_cleaned(&self, run: &str) -> Result<(), StoreError> {
+        let _lock = self.todo_lock().lock().await;
+        sqlx::query("UPDATE flow_runs SET overrides=json_set(overrides,'$.refs_cleaned',json('true')) WHERE id=? AND status IN ('done','cancelled') AND json_valid(overrides)")
+            .bind(run).execute(self.pool()).await?;
+        Ok(())
+    }
+
+    /// 取消落库后、维护任务完成前重启，也要恢复仍存在的合并工作区。
+    pub(crate) async fn flow_runs_cancel_cleanup(&self) -> Result<Vec<String>, StoreError> {
+        Ok(sqlx::query_scalar("SELECT DISTINCT r.id FROM flow_runs r JOIN flow_lanes l ON l.run_id=r.id JOIN flow_execs e ON e.run_id=r.id AND e.seq=l.merge_seq JOIN worktrees w ON w.id=CASE WHEN l.parent IS NULL THEN r.worktree_id ELSE (SELECT worktree_id FROM flow_lanes p WHERE p.run_id=r.id AND p.no=l.parent) END WHERE r.status='cancelled' AND l.status IN ('merging','conflict') AND w.state!='removed' AND NOT EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(r.overrides) THEN r.overrides ELSE '{}' END,'$.cancel_handled') h WHERE h.value=e.seq)")
+            .fetch_all(self.pool()).await?)
+    }
+
+    /// 取消只取尚在合并或冲突上的最新执行，避免读取整次运行的输出历史。
+    pub(crate) async fn flow_merges_for_cancel(&self, run: &str) -> Result<Vec<FlowExec>, StoreError> {
+        let rows=sqlx::query("SELECT e.* FROM flow_execs e JOIN flow_lanes l ON l.run_id=e.run_id AND l.merge_seq=e.seq WHERE e.run_id=? AND e.kind='merge' AND l.status IN ('merging','conflict') ORDER BY e.seq")
+            .bind(run).fetch_all(self.pool()).await?;
+        rows.iter().map(row_to_exec).collect()
+    }
+
+    /// 启动时补查无根工作区的终态运行，git 引用检查在锁外完成。
+    pub async fn flow_runs_ref_cleanup(&self) -> Result<Vec<(String, String)>, StoreError> {
+        Ok(sqlx::query_as("SELECT id,project FROM flow_runs r WHERE status IN ('done','cancelled') AND worktree_id IS NULL AND COALESCE(json_extract(CASE WHEN json_valid(overrides) THEN overrides ELSE '{}' END,'$.refs_cleaned'),0)=0 AND NOT EXISTS(SELECT 1 FROM worktrees w WHERE w.run_id=r.id AND w.state!='removed')")
+            .fetch_all(self.pool()).await?)
+    }
+
+    /// 运行已结束且从未建根工作区，所有留下的工作区都已移除时才能清掉保存引用。
+    pub(crate) async fn flow_run_refs_removable(&self, run_id: &str) -> Result<bool, StoreError> {
+        Ok(sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM flow_runs WHERE id=? AND (worktree_id IS NOT NULL OR status NOT IN ('done','cancelled'))) AND NOT EXISTS(SELECT 1 FROM worktrees WHERE run_id=? AND state!='removed')")
+            .bind(run_id).bind(run_id).fetch_one(self.pool()).await?)
+    }
+
     pub async fn flow_run_base(&self, run_id: &str) -> Result<Option<RunBase>, StoreError> {
         let r = sqlx::query(
             "SELECT project, base, base_display, base_sha, status, worktree_id FROM flow_runs WHERE id = ?",
@@ -663,6 +749,7 @@ pub async fn flow_run_cancel_on(
     .bind(run_id)
     .execute(&mut *conn)
     .await?;
+    clear_closeouts_on(conn, run_id, None).await?;
     let n: i64 =
         sqlx::query("SELECT dispatches FROM flow_runs WHERE id = ?").bind(run_id).fetch_one(&mut *conn).await?.get(0);
     Ok(Some(n as u32))
@@ -671,6 +758,10 @@ pub async fn flow_run_cancel_on(
 /// 在事务里删这一项的运行和它们的执行记录。
 pub async fn flow_runs_delete_for_todo_on(conn: &mut SqliteConnection, todo_id: &str) -> Result<(), StoreError> {
     sqlx::query("DELETE FROM flow_execs WHERE run_id IN (SELECT id FROM flow_runs WHERE todo_id = ?)")
+        .bind(todo_id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM flow_lanes WHERE run_id IN (SELECT id FROM flow_runs WHERE todo_id = ?)")
         .bind(todo_id)
         .execute(&mut *conn)
         .await?;
@@ -720,6 +811,7 @@ impl Store {
                     "check" => FlowExecKind::Check,
                     "judge" => FlowExecKind::Judge,
                     "choice" => FlowExecKind::Choice,
+                    "merge" => FlowExecKind::Merge,
                     _ => return Err(StoreError::Db(sqlx::Error::Protocol("unknown flow execution kind".into()))),
                 };
                 Ok(ExecRow {
@@ -774,6 +866,43 @@ impl Store {
     }
 }
 
+/// 执行结束时清掉它的恢复记录；取消运行时清掉全部。与终态写处于同一个事务。
+pub(super) async fn clear_closeouts_on(
+    conn: &mut SqliteConnection,
+    run: &str,
+    seq: Option<u64>,
+) -> Result<(), StoreError> {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT overrides FROM flow_runs WHERE id=?").bind(run).fetch_optional(&mut *conn).await?;
+    if let Some(value) = value {
+        let mut ov: super::engine::Overrides = match from_json(&value) {
+            Ok(ov) => ov,
+            // 取消必须能救出恢复记录已经损坏的运行；取消之后这些覆盖不再起作用。
+            Err(_) if seq.is_none() => {
+                tracing::warn!(run = %run, "cannot read flow closeout overrides while cancelling");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        let changed = match seq {
+            Some(seq) => ov.closeouts.remove(&seq).is_some(),
+            None => {
+                let changed = !ov.closeouts.is_empty();
+                ov.closeouts.clear();
+                changed
+            }
+        };
+        if changed {
+            sqlx::query("UPDATE flow_runs SET overrides=? WHERE id=?")
+                .bind(json_of(&ov)?)
+                .bind(run)
+                .execute(conn)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 /// 一条 `running` 的执行结束：`status`、`output_sha`、`outputs`、`report`、`report_truncated`、`error`、`finished_ms` 一起写，
 /// 条件 `WHERE run_id = ? AND seq = ? AND status = 'running'`。条件不成立（已经结束了、运行被取消时被记成了 `failed`）→ `false`，什么都没改。
 ///
@@ -807,6 +936,22 @@ pub async fn flow_exec_finish_on(
     .bind(seq as i64)
     .execute(&mut *conn)
     .await?;
+    if done.rows_affected() == 1 {
+        if fin.status == FlowExecStatus::Failed {
+            let git_interrupted = fin.error_code.as_deref() == Some("interrupted")
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT kind='merge' AND session_id IS NULL FROM flow_execs WHERE run_id=? AND seq=?",
+                )
+                .bind(run_id)
+                .bind(seq as i64)
+                .fetch_one(&mut *conn)
+                .await?;
+            let status = if git_interrupted { "merging" } else { "conflict" };
+            sqlx::query("UPDATE flow_lanes SET status=? WHERE run_id=? AND no=(SELECT json_extract(\"merge\",'$.lane') FROM flow_execs WHERE run_id=? AND seq=? AND kind='merge')")
+                .bind(status).bind(run_id).bind(run_id).bind(seq as i64).execute(&mut *conn).await?;
+        }
+        clear_closeouts_on(conn, run_id, Some(seq)).await?;
+    }
     Ok(done.rows_affected() == 1)
 }
 
@@ -1040,6 +1185,45 @@ mod tests {
     use sqlx::Connection;
 
     #[tokio::test]
+    async fn parallel_counts_and_current_sessions_include_only_session_merges() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("daemon.db")).await.unwrap();
+        sqlx::raw_sql(r#"
+            INSERT INTO flow_runs(id,todo_id,flow_id,flow_name,project,base,base_display,base_sha,definition,roles,status,limits,started_by,started_ms)
+            VALUES ('r','todo','flow','Flow','proj','main','main','fork','{}','{}','running','{}','{}',100);
+            INSERT INTO flow_execs(run_id,seq,node,kind,status,session_id,started_ms,lane) VALUES
+            ('r',1,'a','agent','running','a',100,1),
+            ('r',2,'b','agent','running','b',100,2),
+            ('r',3,'c','check','running',NULL,100,3),
+            ('r',4,'d','judge','running',NULL,100,4),
+            ('r',5,'m','merge','running',NULL,100,NULL),
+            ('r',6,'m','merge','running','resolve',100,NULL);
+            INSERT INTO flow_lanes(run_id,no,node,at,idx,status,fork_sha,created_ms) VALUES('r',1,'p','[]',1,'running','fork',100);
+        "#).execute(store.pool()).await.unwrap();
+        assert_eq!(store.flow_active_sessions().await.unwrap(), 4);
+        assert_eq!(store.flow_dispatches_since(100).await.unwrap(), 3);
+        assert_eq!(store.flow_dispatches_since(101).await.unwrap(), 0);
+        let (status, mut current) = store.flow_session_state("r").await.unwrap().unwrap();
+        current.sort_unstable();
+        assert_eq!(status, FlowRunStatus::Running);
+        assert_eq!(current, vec![1, 2, 6]);
+        assert_eq!(store.flow_current_sessions("r").await.unwrap(), vec!["a", "b", "resolve"]);
+        sqlx::query("INSERT INTO flow_execs(run_id,seq,node,kind,status,started_ms) VALUES ('r',7,'late-check','check','running',100)").execute(store.pool()).await.unwrap();
+        assert_eq!(store.flow_current_session("r").await.unwrap().as_deref(), Some("resolve"));
+        assert_eq!(store.flow_exec_get("r", 2).await.unwrap().unwrap().lane, Some(2));
+        sqlx::query("UPDATE flow_runs SET status='paused',pause='{\"seq\":1}' WHERE id='r'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(store.flow_active_sessions().await.unwrap(), 0);
+        assert_eq!(store.flow_current_session("r").await.unwrap().as_deref(), Some("a"));
+        let mut tx = store.pool().begin().await.unwrap();
+        flow_runs_delete_for_todo_on(&mut tx, "todo").await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(store.flow_lanes("r").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn routing_migration_preserves_all_existing_execution_columns() {
         let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(include_str!("../../migrations/0032_flow_runs.sql")).execute(&mut db).await.unwrap();
@@ -1061,9 +1245,88 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(count, 2);
+        sqlx::raw_sql("CREATE TABLE worktrees (id TEXT, run_id TEXT); CREATE UNIQUE INDEX worktrees_run ON worktrees(run_id) WHERE run_id IS NOT NULL; CREATE TEMP TABLE parallel_old AS SELECT *, NULL AS lane, NULL AS \"merge\" FROM flow_execs;").execute(&mut db).await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0036_flow_parallel.sql")).execute(&mut db).await.unwrap();
+        for query in [
+            "SELECT * FROM parallel_old EXCEPT SELECT * FROM flow_execs",
+            "SELECT * FROM flow_execs EXCEPT SELECT * FROM parallel_old",
+        ] {
+            assert!(sqlx::query(query).fetch_all(&mut db).await.unwrap().is_empty());
+        }
         let row = sqlx::query("SELECT * FROM flow_execs WHERE seq=1").fetch_one(&mut db).await.unwrap();
         let exec = row_to_exec(&row).unwrap();
         assert_eq!(exec.output_sha.as_deref(), Some("out"));
         assert_eq!(exec.branch, None);
+    }
+}
+
+/// 库中的车道，包括已经合并的历史；纯调度据此辨认已经走过的位置。
+#[derive(Debug, Clone)]
+pub struct LaneRow {
+    pub lane: anycon_protocol::FlowLane,
+    pub finished: bool,
+    pub worktree_id: Option<String>,
+}
+
+impl Store {
+    pub async fn flow_lanes(&self, run: &str) -> Result<Vec<LaneRow>, StoreError> {
+        self.flow_lanes_selected(run, false).await
+    }
+
+    /// 线路只读尚未合并的车道；规划器另读历史。工作区在同一次查询中取出。
+    pub async fn flow_lanes_pending(&self, run: &str) -> Result<Vec<LaneRow>, StoreError> {
+        self.flow_lanes_selected(run, true).await
+    }
+
+    async fn flow_lanes_selected(&self, run: &str, pending: bool) -> Result<Vec<LaneRow>, StoreError> {
+        let query = if pending {
+            "SELECT l.no,l.node,l.at,l.idx,l.parent,l.status,l.fork_sha,l.worktree_id,w.* FROM flow_lanes l LEFT JOIN worktrees w ON w.id=l.worktree_id AND l.status NOT IN ('merged','dropped') WHERE l.run_id=? AND l.status NOT IN ('merged','dropped') ORDER BY l.no"
+        } else {
+            "SELECT l.no,l.node,l.at,l.idx,l.parent,l.status,l.fork_sha,l.worktree_id,w.* FROM flow_lanes l LEFT JOIN worktrees w ON w.id=l.worktree_id AND l.status NOT IN ('merged','dropped') WHERE l.run_id=? ORDER BY l.no"
+        };
+        let rows = sqlx::query(query).bind(run).fetch_all(self.pool()).await?;
+        let mut lanes = Vec::new();
+        for r in rows {
+            let status: String = r.get("status");
+            let worktree_id: Option<String> = r.get("worktree_id");
+            let worktree = if r.get::<Option<String>, _>("id").is_some() {
+                Some(crate::worktree::session_worktree(&Self::row_to_worktree(&r)?))
+            } else {
+                None
+            };
+            lanes.push(LaneRow {
+                finished: matches!(status.as_str(), "merged" | "dropped"),
+                worktree_id,
+                lane: anycon_protocol::FlowLane {
+                    no: r.get::<i64, _>("no") as u32,
+                    node: r.get("node"),
+                    at: from_json(&r.get::<String, _>("at"))?,
+                    index: r.get::<i64, _>("idx") as u32,
+                    parent: r.get("parent"),
+                    status: serde_json::from_value(serde_json::Value::String(status))?,
+                    fork_sha: r.get("fork_sha"),
+                    worktree,
+                    hold: None,
+                },
+            });
+        }
+        Ok(lanes)
+    }
+
+    pub async fn flow_lane_attach_worktree(
+        &self,
+        run: &str,
+        no: u32,
+        wt: &crate::store::WorktreeRow,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool().begin().await?;
+        let n = sqlx::query("UPDATE flow_lanes SET worktree_id = ? WHERE run_id = ? AND no = ? AND worktree_id IS NULL AND status = 'running' AND EXISTS(SELECT 1 FROM flow_runs WHERE id = ? AND status IN ('running','waiting','paused'))")
+            .bind(&wt.id).bind(run).bind(no).bind(run).execute(&mut *tx).await?.rows_affected();
+        if n == 0 {
+            return Ok(false);
+        }
+        self.insert_worktree_on(&mut tx, wt).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 }

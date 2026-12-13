@@ -27,7 +27,7 @@ pub const MAX_ROLE_FIELD_BYTES: usize = 200;
 pub const MAX_NODES: usize = 64;
 /// 整份定义序列化之后的上限。
 pub const MAX_FLOW_BYTES: usize = 128 * 1024;
-/// `loop` / `map` / `choice` 的嵌套层数上限（顶层 body 里的算第 1 层）。
+/// `loop` / `map` / `choice` / `parallel` 的嵌套层数上限（顶层 body 里的算第 1 层）。
 pub const MAX_NESTING: usize = 4;
 /// `prompt` 的最大字节数。
 pub const MAX_PROMPT_BYTES: usize = 8192;
@@ -65,7 +65,9 @@ pub const MAX_MAP_ITEMS: u32 = 50;
 pub const UNTIL_TESTS: std::ops::RangeInclusive<usize> = 1..=4;
 /// 最坏派发次数的上限。
 pub const MAX_DISPATCHES: u64 = 1000;
-/// `loop` / `map` / `choice` 嵌套的硬上限：超过它就只报一个 `size`，不再往下检查，也不序列化（深层序列化会递归）。
+/// 同时执行的最坏上界。
+pub const MAX_PARALLEL: u64 = 16;
+/// `loop` / `map` / `choice` / `parallel` 嵌套的硬上限：超过它就只报一个 `size`，不再往下检查，也不序列化（深层序列化会递归）。
 pub const HARD_NESTING: usize = 16;
 
 /// 校验结果。`bounds` 只在没有错误时有值。
@@ -112,10 +114,15 @@ pub fn check(flow: &Flow) -> Validation {
         let n = worst_case(&flow.body, false);
         if n > MAX_DISPATCHES {
             out.errors.push(issue(None, FlowIssueCode::TooManyDispatches, "body"));
-        } else {
+        }
+        let parallel = worst_parallel(&flow.body).max(1);
+        if parallel > MAX_PARALLEL {
+            out.errors.push(issue(None, FlowIssueCode::TooParallel, "body"));
+        }
+        if out.errors.is_empty() {
             out.bounds = Some(FlowBounds {
                 max_dispatches: n as u32,
-                max_parallel: 1,
+                max_parallel: parallel as u32,
                 max_judge_calls: worst_case(&flow.body, true) as u32,
             });
         }
@@ -127,7 +134,7 @@ pub fn check(flow: &Flow) -> Validation {
 pub(crate) struct Stats {
     /// 步骤和构件合计（所有种类、所有层级）。
     pub(crate) nodes: usize,
-    /// `loop` / `map` / `choice` 嵌套的最大层数。
+    /// `loop` / `map` / `choice` / `parallel` 嵌套的最大层数。
     pub(crate) depth: usize,
 }
 
@@ -143,6 +150,10 @@ pub(crate) fn stats(body: &[FlowNode]) -> Stats {
                 stack.push((body, depth + 1));
             } else if let FlowNode::Choice { branches, otherwise, .. } = n {
                 stack.push((otherwise, depth + 1));
+                stack.extend(branches.iter().map(|b| (b.body.as_slice(), depth + 1)));
+            } else if let FlowNode::Parallel { branches, .. } = n {
+                // 分支缺失的非法构件本身也占一层，硬上限仍然生效。
+                st.depth = st.depth.max(depth + 1);
                 stack.extend(branches.iter().map(|b| (b.body.as_slice(), depth + 1)));
             }
         }
@@ -213,12 +224,22 @@ struct Entry<'a> {
     chain: Vec<usize>,
     /// 分支只限制同一轮的可见性，不改变所属块。记录构件的先序编号和分支序号。
     choices: Vec<(usize, usize)>,
+    /// 是否处于并行车道里，包含更深层的块和分支。
+    in_lane: bool,
 }
 
 fn collect<'a>(nodes: &'a [FlowNode], chain: &[usize], choices: &[(usize, usize)], out: &mut Vec<Entry<'a>>) {
     for n in nodes {
         let idx = out.len();
-        out.push(Entry { node: n, parent: chain.last().copied(), chain: chain.to_vec(), choices: choices.to_vec() });
+        let in_lane = chain.iter().any(|&i| matches!(out[i].node, FlowNode::Map { parallel, .. } if *parallel > 1))
+            || choices.iter().any(|&(i, _)| matches!(out[i].node, FlowNode::Parallel { .. }));
+        out.push(Entry {
+            node: n,
+            parent: chain.last().copied(),
+            chain: chain.to_vec(),
+            choices: choices.to_vec(),
+            in_lane,
+        });
         if let FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } = n {
             let mut c = chain.to_vec();
             c.push(idx);
@@ -229,11 +250,17 @@ fn collect<'a>(nodes: &'a [FlowNode], chain: &[usize], choices: &[(usize, usize)
                 path.push((idx, i));
                 collect(body, chain, &path, out);
             }
+        } else if let FlowNode::Parallel { branches, .. } = n {
+            for (i, branch) in branches.iter().enumerate() {
+                let mut path = choices.to_vec();
+                path.push((idx, i));
+                collect(&branch.body, chain, &path, out);
+            }
         }
     }
 }
 
-/// 同一个 choice 的不同分支不能在同一轮互相引用（§ 30.3）。路径的每一项是构件的先序编号和分支序号。
+/// 同一个 choice 或 parallel 的不同分支不能在同一轮互相引用（§ 30.3）。路径的每一项是构件的先序编号和分支序号。
 pub(super) fn different_branches(a: &[(usize, usize)], b: &[(usize, usize)]) -> bool {
     a.iter().any(|(id, branch)| b.iter().any(|(other, index)| id == other && branch != index))
 }
@@ -412,6 +439,7 @@ impl Validator {
             | FlowNode::Check { title, .. }
             | FlowNode::Judge { title, .. }
             | FlowNode::Choice { title, .. }
+            | FlowNode::Parallel { title, .. }
             | FlowNode::Loop { title, .. }
             | FlowNode::Map { title, .. } => title,
             FlowNode::Unknown => &None,
@@ -419,13 +447,15 @@ impl Validator {
         if title.as_deref().is_some_and(|t| !single_line(t, MAX_NAME_CHARS)) {
             self.err(nid, FlowIssueCode::Field, "title");
         }
-        if matches!(node, FlowNode::Loop { .. } | FlowNode::Map { .. } | FlowNode::Choice { .. })
-            && entry.chain.len() + entry.choices.len() >= MAX_NESTING
+        if matches!(
+            node,
+            FlowNode::Loop { .. } | FlowNode::Map { .. } | FlowNode::Choice { .. } | FlowNode::Parallel { .. }
+        ) && entry.chain.len() + entry.choices.len() >= MAX_NESTING
         {
             self.err(
                 nid,
                 FlowIssueCode::Size,
-                if matches!(node, FlowNode::Choice { .. }) { "branches" } else { "body" },
+                if matches!(node, FlowNode::Choice { .. } | FlowNode::Parallel { .. }) { "branches" } else { "body" },
             );
         }
         match node {
@@ -470,8 +500,44 @@ impl Validator {
                 }
             }
             FlowNode::Loop { max, until, body, .. } => self.loop_node(scope, idx, id, *max, until, body),
-            FlowNode::Map { over, max, body, .. } => self.map_node(scope, idx, id, over, *max, body),
+            FlowNode::Map { over, max, body, parallel, resolve, .. } => {
+                self.map_node(scope, idx, id, over, *max, body);
+                if !(1..=8).contains(parallel) {
+                    self.err(nid, FlowIssueCode::Field, "parallel");
+                }
+                if resolve.is_some() && *parallel <= 1 {
+                    self.err(nid, FlowIssueCode::Field, "resolve");
+                }
+                self.resolve(scope, nid, resolve.as_ref());
+            }
+            FlowNode::Parallel { branches, resolve, .. } => {
+                if !(2..=8).contains(&branches.len()) {
+                    self.err(nid, FlowIssueCode::Field, "branches");
+                }
+                for (i, branch) in branches.iter().enumerate() {
+                    if branch.title.as_deref().is_some_and(|s| !single_line(s, MAX_NAME_CHARS)) {
+                        self.err(nid, FlowIssueCode::Field, format!("branches[{i}].title"));
+                    }
+                    if branch.body.is_empty() {
+                        self.err(nid, FlowIssueCode::Empty, format!("branches[{i}].body"));
+                    }
+                }
+                self.resolve(scope, nid, resolve.as_ref());
+            }
             FlowNode::Unknown => {}
+        }
+    }
+
+    fn resolve(&mut self, scope: &Scope<'_>, node: Option<&str>, resolve: Option<&FlowResolve>) {
+        let Some(resolve) = resolve else { return };
+        if !scope.roles.contains(resolve.role.as_str()) {
+            self.err(node, FlowIssueCode::Role, "resolve.role");
+        }
+        if resolve.prompt.as_ref().is_some_and(|p| p.len() > MAX_PROMPT_BYTES) {
+            self.err(node, FlowIssueCode::Field, "resolve.prompt");
+        }
+        if resolve.retries > MAX_RETRIES {
+            self.err(node, FlowIssueCode::Field, "resolve.retries");
         }
     }
 
@@ -592,8 +658,18 @@ impl Validator {
         note: Option<&str>,
     ) {
         let n = Some(id);
+        if form == FlowGateForm::Unknown {
+            self.err(n, FlowIssueCode::Unsupported, "form");
+        }
+        if scope.entries[idx].in_lane {
+            self.errors.push(FlowIssue {
+                node: n.filter(|id| is_ident(id)).map(str::to_owned),
+                code: FlowIssueCode::ParallelGate,
+                field: None,
+            });
+        }
         match (form, of) {
-            (FlowGateForm::Unknown, _) => self.err(n, FlowIssueCode::Unsupported, "form"),
+            (FlowGateForm::Unknown, _) => {}
             (FlowGateForm::Review, None) => self.err(n, FlowIssueCode::GateOf, "of"),
             (FlowGateForm::Review, Some(r)) => match scope.resolve(r, idx, false) {
                 None => self.err(n, FlowIssueCode::Ref, "of"),
@@ -677,6 +753,7 @@ fn has_agent(nodes: &[FlowNode]) -> bool {
         FlowNode::Choice { branches, otherwise, .. } => {
             branches.iter().any(|b| has_agent(&b.body)) || has_agent(otherwise)
         }
+        FlowNode::Parallel { branches, .. } => branches.iter().any(|b| has_agent(&b.body)),
         _ => false,
     })
 }
@@ -720,12 +797,53 @@ fn worst_case(nodes: &[FlowNode], judge: bool) -> u64 {
             FlowNode::Choice { branches, otherwise, .. } => {
                 branches.iter().map(|b| worst_case(&b.body, judge)).fold(worst_case(otherwise, judge), u64::max)
             }
-            FlowNode::Loop { max, body, .. } | FlowNode::Map { max, body, .. } => {
-                u64::from(*max).saturating_mul(worst_case(body, judge))
-            }
+            FlowNode::Loop { max, body, .. } => u64::from(*max).saturating_mul(worst_case(body, judge)),
+            FlowNode::Map { max, body, resolve, .. } => u64::from(*max)
+                .saturating_mul(worst_case(body, judge))
+                .saturating_add(resolve_cost(resolve.as_ref(), u64::from(*max), judge)),
+            FlowNode::Parallel { branches, resolve, .. } => branches
+                .iter()
+                .map(|b| worst_case(&b.body, judge))
+                .fold(0u64, u64::saturating_add)
+                .saturating_add(resolve_cost(resolve.as_ref(), branches.len() as u64, judge)),
             _ => 0,
         })
         .fold(0u64, u64::saturating_add)
+}
+
+/// 解决冲突只计入派发次数，不计入判断调用。
+fn resolve_cost(resolve: Option<&FlowResolve>, count: u64, judge: bool) -> u64 {
+    if judge {
+        0
+    } else {
+        resolve.map_or(0, |r| count.saturating_mul(1 + u64::from(r.retries)))
+    }
+}
+
+/// 同时占用执行名额的最坏上界，顺序位置取最大值。
+fn worst_parallel(nodes: &[FlowNode]) -> u64 {
+    nodes
+        .iter()
+        .map(|n| match n {
+            FlowNode::Agent { .. } | FlowNode::Check { .. } => 1,
+            FlowNode::Loop { body, .. } => worst_parallel(body),
+            FlowNode::Map { body, parallel, resolve, .. } => {
+                let body = worst_parallel(body);
+                let lanes = if *parallel > 1 { u64::from(*parallel).saturating_mul(body.max(1)) } else { body };
+                lanes.saturating_add(u64::from(resolve.is_some()))
+            }
+            FlowNode::Choice { branches, otherwise, .. } => {
+                branches.iter().map(|b| worst_parallel(&b.body)).fold(worst_parallel(otherwise), u64::max)
+            }
+            FlowNode::Parallel { branches, resolve, .. } => branches
+                .iter()
+                .map(|b| worst_parallel(&b.body).max(1))
+                .fold(0u64, u64::saturating_add)
+                .saturating_add(u64::from(resolve.is_some())),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -793,6 +911,272 @@ mod tests {
 
     fn errs(f: &Flow) -> Vec<FlowIssue> {
         check(f).errors
+    }
+
+    fn parallel(id: &str, bodies: Vec<Value>) -> Value {
+        json!({"kind":"parallel","id":id,"branches":bodies.into_iter().map(|body| json!({"body":body})).collect::<Vec<_>>()})
+    }
+
+    fn judge(id: &str, retries: u32) -> Value {
+        json!({"kind":"judge","id":id,"question":"ok?","values":["yes","no"],"retries":retries})
+    }
+
+    #[test]
+    fn parallel_fields_and_resolve_validation() {
+        use FlowIssueCode::*;
+        let node = parallel("p", vec![json!([ag("x")]), json!([ag("y")])]);
+        let cases = [
+            (with(node.clone(), "branches", json!([])), Field, "branches"),
+            (parallel("p", vec![json!([ag("x")])]), Field, "branches"),
+            (parallel("p", vec![json!([]); 9]), Field, "branches"),
+            (
+                with(node.clone(), "branches", json!([{"title":" ","body":[ag("x")]},{"body":[ag("y")]}])),
+                Field,
+                "branches[0].title",
+            ),
+            (
+                with(node.clone(), "branches", json!([{"title":"a\nb","body":[ag("x")]},{"body":[ag("y")]}])),
+                Field,
+                "branches[0].title",
+            ),
+            (
+                with(node.clone(), "branches", json!([{"title":"字".repeat(81),"body":[ag("x")]},{"body":[ag("y")]}])),
+                Field,
+                "branches[0].title",
+            ),
+            (parallel("p", vec![json!([]), json!([ag("y")])]), Empty, "branches[0].body"),
+            (parallel("p", vec![json!([ag("x")]), json!([])]), Empty, "branches[1].body"),
+            (with(node.clone(), "resolve", json!({"role":"missing"})), Role, "resolve.role"),
+            (with(node.clone(), "resolve", json!({"role":"a","prompt":"é".repeat(4097)})), Field, "resolve.prompt"),
+            (with(node.clone(), "resolve", json!({"role":"a","retries":4})), Field, "resolve.retries"),
+        ];
+        for (node, code, field) in cases {
+            assert_eq!(errs(&jf(json!([node]))).first(), Some(&iss(Some("p"), code, field)), "{node}");
+        }
+        for prompt in ["", " \n", &"é".repeat(4096)] {
+            let node = with(node.clone(), "resolve", json!({"role":"a","prompt":prompt,"retries":3}));
+            assert!(errs(&jf(json!([node]))).is_empty());
+        }
+        let map = mp("m", "items", "items", 2, json!([ag("work")]));
+        for (parallelism, resolve, expected) in [
+            (0, None, vec![iss(Some("m"), Field, "parallel")]),
+            (9, None, vec![iss(Some("m"), Field, "parallel")]),
+            (1, Some(json!({"role":"a"})), vec![iss(Some("m"), Field, "resolve")]),
+            (0, Some(json!({"role":"a"})), vec![iss(Some("m"), Field, "parallel"), iss(Some("m"), Field, "resolve")]),
+            (
+                8,
+                Some(json!({"role":"missing","prompt":"x".repeat(8193),"retries":4})),
+                vec![
+                    iss(Some("m"), Role, "resolve.role"),
+                    iss(Some("m"), Field, "resolve.prompt"),
+                    iss(Some("m"), Field, "resolve.retries"),
+                ],
+            ),
+        ] {
+            let mut node = with(map.clone(), "parallel", json!(parallelism));
+            if let Some(resolve) = resolve {
+                node["resolve"] = resolve;
+            }
+            assert_eq!(errs(&jf(json!([ag_out("items", list_out(2)), node]))), expected);
+        }
+    }
+
+    #[test]
+    fn parallel_issue_order_and_gate_descendants() {
+        let bad = |id| json!({"kind":"check","id":id,"name":"?"});
+        let p = with(parallel("p", vec![json!([bad("x")]), json!([bad("y")])]), "title", json!(""));
+        assert_eq!(errs(&jf(json!([p]))).iter().filter_map(|e| e.node.as_deref()).collect::<Vec<_>>(), ["p", "x", "y"]);
+        let nested = choice("c", json!([gate_confirm("g")]), json!([]));
+        let round = lp("l", 2, vec![test_eq("a", "verdict", json!("pass"))], json!([ag_out("a", verdict()), nested]));
+        let p = parallel("p", vec![json!([round]), json!([ag("b")])]);
+        assert_eq!(
+            errs(&jf(json!([question(), p]))),
+            [FlowIssue { node: Some("g".into()), code: FlowIssueCode::ParallelGate, field: None }]
+        );
+        let map = with(mp("m", "items", "items", 2, json!([round])), "parallel", json!(2));
+        assert_eq!(
+            errs(&jf(json!([question(), ag_out("items", list_out(2)), map]))),
+            [FlowIssue { node: Some("g".into()), code: FlowIssueCode::ParallelGate, field: None }]
+        );
+        // 串行 map 可以等人；外层是并行时仍然不能。
+        let serial = mp("m", "items", "items", 2, json!([gate_confirm("g")]));
+        assert!(errs(&jf(json!([ag_out("items", list_out(2)), serial]))).is_empty());
+        let p = parallel("p", vec![json!([serial]), json!([ag("b")])]);
+        assert_eq!(
+            errs(&jf(json!([ag_out("items", list_out(2)), p]))),
+            [FlowIssue { node: Some("g".into()), code: FlowIssueCode::ParallelGate, field: None }]
+        );
+    }
+
+    #[test]
+    fn unsupported_gate_form_precedes_parallel_gate_without_a_field() {
+        let gate = with(gate_confirm("g"), "form", json!("future"));
+        let expected = [
+            iss(Some("g"), FlowIssueCode::Unsupported, "form"),
+            FlowIssue { node: Some("g".into()), code: FlowIssueCode::ParallelGate, field: None },
+        ];
+        let p = parallel("p", vec![json!([gate]), json!([ag("a")])]);
+        assert_eq!(errs(&jf(json!([p]))), expected);
+        let map = with(mp("m", "items", "items", 1, json!([gate])), "parallel", json!(2));
+        assert_eq!(errs(&jf(json!([ag_out("items", list_out(1)), map]))), expected);
+    }
+
+    #[test]
+    fn parallel_siblings_are_invisible_to_when_over_and_inner_until() {
+        let source = ag_out("src", with(list_out(1), "verdict", verdict()["verdict"].clone()));
+        let condition = test_eq("src", "verdict", json!("pass"));
+        let readers = json!([
+            {"kind":"choice","id":"c","branches":[{"when":{"all":[condition]},"body":[ag("a")]}]},
+            mp("m", "src", "items", 1, json!([ag("b")])),
+            lp("inner", 2, vec![condition.clone()], json!([ag("d")]))
+        ]);
+        for p in [parallel("p", vec![json!([source]), readers.clone()]), parallel("p", vec![readers, json!([source])])]
+        {
+            let expected = [
+                iss(Some("c"), FlowIssueCode::Ref, "branches[0].when[0].ref"),
+                iss(Some("m"), FlowIssueCode::Ref, "over"),
+                iss(Some("inner"), FlowIssueCode::Ref, "until[0].ref"),
+            ];
+            assert_eq!(errs(&jf(json!([p]))), expected);
+            // 外层 loop 不会让这些引用变成上一轮的 inputs。
+            let outer = lp("outer", 2, vec![condition.clone()], json!([p]));
+            assert_eq!(errs(&jf(json!([outer]))), expected);
+        }
+    }
+
+    #[test]
+    fn parallel_references_share_blocks_and_only_cross_rounds() {
+        let source = ag_out("src", verdict());
+        let read = ag_in("read", "src", "verdict");
+        let until = test_eq("src", "verdict", json!("pass"));
+        for p in
+            [parallel("p", vec![json!([source]), json!([read])]), parallel("p", vec![json!([read]), json!([source])])]
+        {
+            assert_eq!(errs(&jf(json!([p]))), [iss(Some("read"), FlowIssueCode::Ref, "inputs[0].ref")]);
+            // 分支不增加一层，until 和上一轮 inputs 都能读到。
+            assert!(errs(&jf(json!([lp("l", 2, vec![until.clone()], json!([p]))]))).is_empty());
+            let map = with(mp("m", "items", "items", 2, json!([p])), "parallel", json!(2));
+            assert_eq!(
+                errs(&jf(json!([ag_out("items", list_out(2)), map]))),
+                [iss(Some("read"), FlowIssueCode::Ref, "inputs[0].ref")]
+            );
+        }
+        let p = parallel("p", vec![json!([source]), json!([ag("other")])]);
+        assert!(errs(&jf(json!([p, read]))).is_empty());
+        let judge_read = with(judge("j", 0), "inputs", json!([{"ref":{"step":"src","field":"verdict"}}]));
+        let p = parallel("p", vec![json!([source]), json!([judge_read])]);
+        assert_eq!(errs(&jf(json!([p]))), [iss(Some("j"), FlowIssueCode::Ref, "inputs[0].ref")]);
+        assert!(errs(&jf(json!([lp("l", 2, vec![until], json!([p]))]))).is_empty());
+        // 并行 map 的体仍然是独立的块，外面不能读取体内。
+        let map = with(mp("m", "items", "items", 2, json!([source])), "parallel", json!(2));
+        assert_eq!(
+            errs(&jf(json!([ag_out("items", list_out(2)), map, read]))),
+            [iss(Some("read"), FlowIssueCode::Ref, "inputs[0].ref")]
+        );
+    }
+
+    #[test]
+    fn parallel_depth_and_node_limits() {
+        let nest = |n| {
+            (0..n).fold(ag("a"), |body, i| {
+                parallel(&format!("p{i}"), vec![json!([body]), json!([judge(&format!("j{i}"), 0)])])
+            })
+        };
+        // 每层构件算一层，分支自身不额外增加层数。
+        assert_eq!(errs(&jf(json!([nest(4)]))), Vec::<FlowIssue>::new());
+        assert_eq!(errs(&jf(json!([nest(5)]))), [iss(Some("p0"), FlowIssueCode::Size, "branches")]);
+        assert_eq!(errs(&jf(json!([nest(17)]))), [iss(None, FlowIssueCode::Size, "body")]);
+        let empty =
+            (0..16).fold(parallel("empty", vec![]), |body, i| parallel(&format!("outer{i}"), vec![json!([body])]));
+        assert_eq!(errs(&jf(json!([empty]))), [iss(None, FlowIssueCode::Size, "body")]);
+        for count in [62, 63] {
+            let steps: Vec<_> = (0..count).map(|i| ag(&format!("s{i}"))).collect();
+            let p = parallel("p", vec![json!(steps), json!([judge("j", 0)])]);
+            assert_eq!(stats(&jf(json!([p])).body).nodes, count + 2);
+            assert_eq!(errs(&jf(json!([p]))).is_empty(), count == 62);
+        }
+    }
+
+    #[test]
+    fn parallel_worst_bounds_include_resolve_and_nested_lanes() {
+        let inner = with(
+            parallel("inner", vec![json!([with(ag("a"), "retries", json!(2)), judge("j", 3)]), json!([judge("k", 1)])]),
+            "resolve",
+            json!({"role":"a","retries":2}),
+        );
+        let map = with(
+            with(mp("m", "items", "items", 5, json!([inner])), "parallel", json!(2)),
+            "resolve",
+            json!({"role":"a","retries":1}),
+        );
+        let p = with(parallel("p", vec![json!([map]), json!([judge("z", 2)])]), "resolve", json!({"role":"a"}));
+        let f = jf(json!([ag_out("items", list_out(5)), p]));
+        assert_eq!(check(&f).bounds, Some(FlowBounds { max_dispatches: 58, max_judge_calls: 33, max_parallel: 9 }));
+        let loop_node = lp(
+            "l",
+            2,
+            vec![test_eq("a", "verdict", json!("pass"))],
+            json!([parallel("p", vec![json!([ag_out("a", verdict())]), json!([judge("j", 0)])])]),
+        );
+        assert_eq!(
+            check(&jf(json!([loop_node]))).bounds,
+            Some(FlowBounds { max_dispatches: 2, max_judge_calls: 2, max_parallel: 2 })
+        );
+        // choice、串行 map 和顺序块取最大值；check 占名额、judge 单独不占。
+        let check_node = json!({"kind":"check","id":"check","name":"test"});
+        let route =
+            choice("c", json!([parallel("p", vec![json!([judge("j", 0)]), json!([check_node])])]), json!([ag("a")]));
+        let map = mp("m", "items", "items", 2, json!([route]));
+        assert_eq!(check(&jf(json!([question(), ag_out("items", list_out(2)), map]))).bounds.unwrap().max_parallel, 2);
+        assert_eq!(check(&jf(json!([judge("j", 0)]))).bounds.unwrap().max_parallel, 1);
+        let empty_work = with(mp("m", "items", "items", 1, json!([judge("j", 0)])), "parallel", json!(8));
+        assert_eq!(check(&jf(json!([ag_out("items", list_out(1)), empty_work]))).bounds.unwrap().max_parallel, 8);
+    }
+
+    #[test]
+    fn too_parallel_is_last_and_bounds_are_absent() {
+        let inner = with(mp("m", "items", "items", 1, json!([ag("a")])), "parallel", json!(8));
+        let p = parallel("p", vec![json!([inner]), json!([judge("j", 0)])]);
+        let f = jf(json!([ag_out("items", list_out(1)), p]));
+        assert_eq!(check(&f).bounds.unwrap().max_parallel, 9);
+        let p = with(
+            parallel(
+                "p",
+                vec![
+                    json!([with(
+                        mp("m", "items", "items", 50, json!([with(ag("a"), "retries", json!(3))])),
+                        "parallel",
+                        json!(8)
+                    )]),
+                    json!([judge("j", 0)]),
+                ],
+            ),
+            "resolve",
+            json!({"role":"a"}),
+        );
+        let f = jf(json!([
+            ag_out("items", list_out(1)),
+            with(mp("outer", "items", "items", 50, json!([p])), "parallel", json!(2))
+        ]));
+        assert_eq!(
+            errs(&f),
+            [iss(None, FlowIssueCode::TooManyDispatches, "body"), iss(None, FlowIssueCode::TooParallel, "body")]
+        );
+        assert!(check(&f).bounds.is_none());
+        // 16 允许，写 resolve 后变成 17，单独报 too_parallel。
+        let pair = parallel("pair", vec![json!([ag("a")]), json!([judge("j", 0)])]);
+        let map = with(mp("m", "items", "items", 1, json!([pair])), "parallel", json!(8));
+        assert_eq!(check(&jf(json!([ag_out("items", list_out(1)), map]))).bounds.unwrap().max_parallel, 16);
+        let map = with(map, "resolve", json!({"role":"a"}));
+        assert_eq!(
+            errs(&jf(json!([ag_out("items", list_out(1)), map]))),
+            [iss(None, FlowIssueCode::TooParallel, "body")]
+        );
+        let mut invalid = f;
+        invalid.body.push(serde_json::from_value(with(ag("bad"), "title", json!(""))).unwrap());
+        assert!(!errs(&invalid)
+            .iter()
+            .any(|e| matches!(e.code, FlowIssueCode::TooParallel | FlowIssueCode::TooManyDispatches)));
     }
 
     #[test]

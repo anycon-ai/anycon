@@ -1,15 +1,18 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { FlowRun, FlowRunResumeParams } from '@/protocol'
+import type { FlowRun, FlowRunResumeParams, FlowRunGetResult, FlowResumeMerge } from '@/protocol'
+import { RpcCallError } from '@/transport/rpcClient'
 import { Button } from '@/ui/Button'
 import { Input, Select } from '@/ui/Field'
 import { Dialog } from '@/ui/Overlay'
 import { dueFromInput } from '@/features/todos/ui/CaptureForm'
 import { flowError } from './errors'
-import { pauseLabel } from './labels'
+import { conflictContext } from './FlowMerge'
+import { pauseLabel, roleLabel } from './labels'
 import { resumeFlow } from './service'
 
-export function FlowResume({ nodeId, run, disabled, onAttempt, onFailure }: {
+export function FlowResume({ nodeId, run, disabled, onAttempt, onFailure, detail }: {
+  detail?: Pick<FlowRunGetResult, 'flow' | 'execs'>
   nodeId: string
   run: FlowRun
   disabled: boolean
@@ -40,6 +43,8 @@ export function FlowResume({ nodeId, run, disabled, onAttempt, onFailure }: {
       setBusy(false)
     }
   }
+
+  if (reason === 'merge_conflict') return <MergeResume key={JSON.stringify([run.id, run.pause?.seq])} nodeId={nodeId} run={run} detail={detail} disabled={disabled} onAttempt={onAttempt} onFailure={onFailure} />
 
   return (
     <>
@@ -149,4 +154,62 @@ function ResumeDialog({ nodeId, run, disabled, onClose, onAttempt, onFailure }: 
       </form>
     </Dialog>
   )
+}
+
+function MergeResume({ nodeId, run, detail, disabled, onAttempt, onFailure }: {
+  nodeId: string; run: FlowRun; detail?: Pick<FlowRunGetResult, 'flow' | 'execs'>; disabled: boolean
+  onAttempt?: () => void; onFailure?: () => void
+}) {
+  const { t } = useTranslation()
+  const { step, exec } = conflictContext(run, detail)
+  const dropLabel = t(step?.kind === 'map' ? 'flows.mergeDropItem' : 'flows.mergeDropPart')
+  const dropNote = t(step?.kind === 'map' ? 'flows.mergeDropItemNote' : 'flows.mergeDropPartNote')
+  const ready = !!exec?.merge && (step?.kind === 'parallel' || step?.kind === 'map')
+  const fallback = ((step?.kind === 'parallel' || step?.kind === 'map') && step.resolve?.role) || Object.keys(run.roles)[0] || ''
+  const [choice, setChoice] = useState<string>()
+  const role = choice ?? fallback
+  const [busy, setBusy] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const [error, setError] = useState<{ action: FlowResumeMerge['action']; text: string }>()
+  async function send(merge: FlowResumeMerge) {
+    if (disabled || busy || !ready) return
+    setBusy(true)
+    setError(undefined)
+    onAttempt?.()
+    try {
+      await resumeFlow(nodeId, { id: run.id, merge })
+      setConfirm(false)
+    } catch (cause) {
+      onFailure?.()
+      setError({ action: merge.action, text: merge.action === 'resolved' && cause instanceof RpcCallError && cause.code === 'invalid' && cause.reason === 'unresolved' ? t('flows.stillUnresolved') : flowError(cause, t) })
+      setConfirm(false)
+    } finally { setBusy(false) }
+  }
+  const problem = (action: FlowResumeMerge['action']) => error?.action === action && <p role="alert" className="text-danger">{error.text}</p>
+  return <div className="w-full space-y-3 text-sm">
+    <div className="space-y-1">
+      <label className="block space-y-1"><span>{t('flows.role')}</span>
+        <Select value={role} disabled={disabled || busy || !ready} onChange={e => setChoice(e.target.value)}>
+          {Object.keys(run.roles).map(name => <option key={name} value={name}>{roleLabel(t, detail?.flow.id, name, detail?.flow.roles[name]?.label)}</option>)}
+        </Select>
+      </label>
+      <Button size="sm" disabled={disabled || busy || !ready || !Object.hasOwn(run.roles, role)} onClick={() => void send({ action: 'agent', role })}>{t('flows.mergeAgent')}</Button>
+      {problem('agent')}
+    </div>
+    <div className="space-y-1">
+      <p className="text-fg-muted">{t('flows.resolveOnMachine')}</p>
+      <Button size="sm" disabled={disabled || busy || !ready} onClick={() => void send({ action: 'resolved' })}>{t('flows.mergeResolved')}</Button>
+      {problem('resolved')}
+    </div>
+    <div className="space-y-1">
+      <Button size="sm" variant="outline-danger" disabled={disabled || busy || !ready} onClick={() => setConfirm(true)}>{dropLabel}</Button>
+      {problem('drop')}
+    </div>
+    <Dialog open={confirm} onOpenChange={open => !busy && setConfirm(open)} title={dropLabel} description={dropNote} closeLabel={t('common.close')}>
+      <div className="flex justify-end gap-2">
+        <Button disabled={busy} onClick={() => setConfirm(false)}>{t('common.cancel')}</Button>
+        <Button variant="danger" disabled={disabled || busy} onClick={() => void send({ action: 'drop' })}>{dropLabel}</Button>
+      </div>
+    </Dialog>
+  </div>
 }

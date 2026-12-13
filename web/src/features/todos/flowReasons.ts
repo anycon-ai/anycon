@@ -4,6 +4,7 @@
 import type { FlowPauseReason } from '@/protocol'
 
 export const FLOW_REASONS: Record<Exclude<FlowPauseReason, 'user' | 'unknown'>, true> = {
+  merge_conflict: true,
   limit: true,
   deadline: true,
   budget: true,

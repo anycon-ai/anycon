@@ -178,6 +178,7 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
     let started_ms =
         c.store.flow_run_max_started().await.map_err(internal)?.map_or(now, |m| now.max(m.saturating_add(1)));
     let run = FlowRun {
+        lanes: vec![],
         id: run_id.clone(),
         todo_id: old.id.clone(),
         flow_id: p.flow_id.clone(),

@@ -1243,6 +1243,7 @@ impl Rpc {
                 todo: true,
                 flow: true,
                 flow_routing: true,
+                flow_parallel: true,
                 session_fork: true,
                 session_fork_at_turn: true,
                 session_rewind: true,

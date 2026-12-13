@@ -3795,6 +3795,26 @@
             "null"
           ]
         },
+        "lane": {
+          "description": "所在车道的编号；运行自己的 worktree 没有编号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "merge": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowMerge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "合并的执行才有的记录。"
+        },
         "node": {
           "description": "步骤的 id。",
           "type": "string"
@@ -4100,6 +4120,16 @@
           "type": "string"
         },
         {
+          "const": "parallel_gate",
+          "description": "并行车道里包含等待人的步骤。",
+          "type": "string"
+        },
+        {
+          "const": "too_parallel",
+          "description": "同时执行的最坏上界超过 16。",
+          "type": "string"
+        },
+        {
           "const": "ungated_map",
           "description": "警告：`map.over` 直接指向 `agent` 步骤的输出，中间没有 `review` 形式的 `gate`。",
           "type": "string"
@@ -4107,6 +4137,139 @@
         {
           "const": "unknown",
           "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
+    },
+    "FlowLane": {
+      "description": "尚未合并的并行车道（§ 30.21）。",
+      "properties": {
+        "at": {
+          "description": "位置，同合并执行的位置。",
+          "items": {
+            "$ref": "#/definitions/FlowAt"
+          },
+          "type": "array"
+        },
+        "fork_sha": {
+          "description": "从上一层分叉时的提交。",
+          "type": "string"
+        },
+        "hold": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowHold"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "此刻没有继续执行的原因，算出来的、不存储。"
+        },
+        "index": {
+          "description": "分支或条目的序号，从 1 起。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "no": {
+          "description": "运行内从 1 起的车道编号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node": {
+          "description": "所属 parallel 或 map 的标识符。",
+          "type": "string"
+        },
+        "parent": {
+          "description": "上一层车道编号；运行自己的 worktree 没有编号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FlowLaneStatus"
+            }
+          ],
+          "description": "此刻的执行或合并状态。"
+        },
+        "worktree": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionWorktree"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "车道的工作区，建好之后才有。"
+        }
+      },
+      "required": [
+        "no",
+        "node",
+        "at",
+        "index",
+        "status",
+        "fork_sha"
+      ],
+      "type": "object"
+    },
+    "FlowLaneBody": {
+      "description": "并行构件的一个分支，不改变所属块（§ 30.21）。",
+      "properties": {
+        "body": {
+          "description": "分支里的步骤和构件，不能为空。",
+          "items": {
+            "$ref": "#/definitions/FlowNode"
+          },
+          "type": "array"
+        },
+        "title": {
+          "description": "单行标题，1–80 个码点。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "FlowLaneStatus": {
+      "description": "车道的执行和合并状态（§ 30.21）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "正在执行体。",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "体执行完毕，等待合并。",
+          "type": "string"
+        },
+        {
+          "const": "merging",
+          "description": "正在合并，包含解决冲突。",
+          "type": "string"
+        },
+        {
+          "const": "conflict",
+          "description": "停在合并冲突上。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的状态。",
           "type": "string"
         }
       ]
@@ -4157,6 +4320,96 @@
         "proceed"
       ],
       "type": "string"
+    },
+    "FlowMerge": {
+      "description": "一条车道的合并记录（§ 30.21）。",
+      "properties": {
+        "conflicts": {
+          "description": "冲突路径，按内容对待，不进入日志或审计。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "how": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowMergeHow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "这次合并的完成方式。"
+        },
+        "index": {
+          "description": "分支或条目的序号，从 1 起。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lane": {
+          "description": "被合并的车道编号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index",
+        "lane"
+      ],
+      "type": "object"
+    },
+    "FlowMergeAction": {
+      "description": "人在合并冲突暂停时的选择（§ 30.21）。",
+      "oneOf": [
+        {
+          "const": "agent",
+          "description": "再派一个角色解决一次。",
+          "type": "string"
+        },
+        {
+          "const": "resolved",
+          "description": "人已经解决，检查并接受。",
+          "type": "string"
+        },
+        {
+          "const": "drop",
+          "description": "放弃这条车道的代码改动。",
+          "type": "string"
+        }
+      ]
+    },
+    "FlowMergeHow": {
+      "description": "合并的完成方式（§ 30.21）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "const": "clean",
+          "description": "git 直接合并成功。",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "由 agent 解决冲突。",
+          "type": "string"
+        },
+        {
+          "const": "human",
+          "description": "由人解决冲突。",
+          "type": "string"
+        },
+        {
+          "const": "dropped",
+          "description": "放弃这条车道的改动。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的方式。",
+          "type": "string"
+        }
+      ]
     },
     "FlowNode": {
       "description": "流程里的一个步骤或构件，`kind` 是标签（§ 30.2）。\n`Unknown` 接住这个版本不认识的 `kind`，daemon 校验时拒绝。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
@@ -4384,6 +4637,50 @@
           "type": "object"
         },
         {
+          "description": "同时执行各个分支，按书写顺序合并（§ 30.21）。",
+          "properties": {
+            "branches": {
+              "description": "同时执行的 2–8 个非空分支。",
+              "items": {
+                "$ref": "#/definitions/FlowLaneBody"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "构件的唯一标识符。",
+              "type": "string"
+            },
+            "kind": {
+              "const": "parallel",
+              "type": "string"
+            },
+            "resolve": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FlowResolve"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "合并冲突时使用的角色和提示。"
+            },
+            "title": {
+              "description": "单行标题，缺省显示标识符。",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "branches"
+          ],
+          "type": "object"
+        },
+        {
           "description": "重复执行体，直到 `until` 成立或到 `max` 轮。",
           "properties": {
             "body": {
@@ -4453,6 +4750,23 @@
                 }
               ],
               "description": "指向一个 `list` 字段。"
+            },
+            "parallel": {
+              "description": "最多同时执行几条，1–8；缺省 1，串行执行。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "resolve": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FlowResolve"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "并行执行时解决合并冲突的角色和提示。"
             },
             "title": {
               "type": [
@@ -4747,6 +5061,11 @@
           "type": "string"
         },
         {
+          "const": "merge_conflict",
+          "description": "合并有冲突，需要人选择恢复方式。",
+          "type": "string"
+        },
+        {
           "const": "unknown",
           "description": "这个版本不认识的取值；daemon 自己不产生它。",
           "type": "string"
@@ -4803,6 +5122,56 @@
       "required": [
         "text",
         "truncated"
+      ],
+      "type": "object"
+    },
+    "FlowResolve": {
+      "description": "合并冲突时派发的 agent 步骤（§ 30.21）。",
+      "properties": {
+        "prompt": {
+          "description": "固定提示，最多 8192 字节；只有空白等于没写。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retries": {
+          "description": "一次合并里最多自动重试几次，0–3。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "description": "已声明的角色名。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
+    "FlowResumeMerge": {
+      "description": "恢复合并冲突的参数（§ 30.21）。",
+      "properties": {
+        "action": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FlowMergeAction"
+            }
+          ],
+          "description": "要进行的恢复动作。"
+        },
+        "role": {
+          "description": "解决冲突的角色；缺省用构件的 resolve.role。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
       ],
       "type": "object"
     },
@@ -4918,6 +5287,13 @@
         "id": {
           "description": "小写带连字符的 UUID。",
           "type": "string"
+        },
+        "lanes": {
+          "description": "还没合并或放弃的车道，按编号排序。",
+          "items": {
+            "$ref": "#/definitions/FlowLane"
+          },
+          "type": "array"
         },
         "last_seq": {
           "description": "最新一条 `FlowExec` 的 `seq`。",
@@ -5130,6 +5506,17 @@
               "type": "null"
             }
           ]
+        },
+        "merge": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowResumeMerge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "合并冲突暂停时的恢复选择。"
         }
       },
       "required": [
@@ -7638,6 +8025,11 @@
         "flow": {
           "default": false,
           "description": "支持流程的定义、运行和人的控制（docs/spec/daemon.md § 30）。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
+        "flow_parallel": {
+          "default": false,
+          "description": "支持流程并行构件、并行逐项和合并（§ 30.21）；旧节点缺省为 false。",
           "type": "boolean"
         },
         "flow_routing": {
@@ -17599,6 +17991,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "flow_lane": {
+          "description": "所属流程车道的编号；运行自己的和普通 worktree 没有。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "description": "daemon 生成的 id（`wt_` + 22 位 base62）。",
           "type": "string"
@@ -17611,7 +18012,7 @@
           "type": "string"
         },
         "run_id": {
-          "description": "这个 worktree 属于哪次流程运行（运行自己的 worktree，没有会话归属）；普通 worktree 为空。",
+          "description": "这个 worktree 属于哪次流程运行（含车道的 worktree）；普通 worktree 为空。",
           "type": [
             "string",
             "null"

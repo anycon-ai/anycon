@@ -1,8 +1,9 @@
 //! 流程运行的调度核心（docs/spec/daemon.md § 30.3「运行时取到哪一次」、§ 30.7、§ 30.8「失败和重来」、§ 30.10）：
 //! 给定一份校验过的定义、这次运行已有的执行记录和人在恢复时给的东西，算出下一步做什么。纯函数，不读库、不碰会话和 git。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::run_store::LaneRow;
 use anycon_protocol::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,16 +22,90 @@ const LIMIT_HORIZON_MS: u64 = 24 * 3600 * 1000;
 /// 人在恢复时给的东西（§ 30.10「人在恢复时给的东西都落库」）。daemon 内部以 JSON 存库，不在线路上；
 /// 每个字段都有缺省，所以旧版本存的 JSON 也能读。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredOverrides")]
 pub struct Overrides {
-    /// key：`agent` 步骤位置的 [`pos_key`]；值：恢复时再给的次数（§ 30.10 `error` / `bad_output`）。
+    /// key：步骤位置的 [`pos_key`] 或合并的 [`merge_key`]；值：恢复时再给的次数（§ 30.10 `error` / `bad_output`）。
     #[serde(default)]
     pub extra_attempts: BTreeMap<String, u32>,
     /// key：`loop` 位置的 [`pos_key`]。
     #[serde(default)]
     pub loops: BTreeMap<String, LoopOverride>,
     /// 恢复后的收尾只针对当时的执行和轮次（§ 30.8、§ 30.10）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub closeout: Option<ResumeCloseout>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub closeouts: BTreeMap<u64, ResumeCloseout>,
+    /// 合并位置上人指定的角色和动作，只对这个位置生效。
+    #[serde(default)]
+    pub merges: BTreeMap<String, MergeOverride>,
+    /// 合并开始尝试开会话前计一次派发；建会话失败或 daemon 重启也不重复计数。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub merge_dispatches: BTreeSet<u64>,
+    /// 取消后的合并恢复已经完成或已安全放弃，不再触碰该位置的工作区。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cancel_handled: BTreeSet<u64>,
+    /// 取消维护已逐项处理完；终态被再次唤醒时不用重新捕获工作区。
+    #[serde(default)]
+    pub cancel_complete: bool,
+    /// 已确认运行保存的引用全部删除（或本来就没有），不再启动 git 查询。
+    #[serde(default)]
+    pub refs_cleaned: bool,
+}
+
+/// 兼容旧的单执行收尾记录；再次写库时只写按 seq 分组的表。
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct StoredOverrides {
+    extra_attempts: BTreeMap<String, u32>,
+    loops: BTreeMap<String, LoopOverride>,
+    closeouts: BTreeMap<u64, ResumeCloseout>,
+    closeout: Option<ResumeCloseout>,
+    merges: BTreeMap<String, MergeOverride>,
+    merge_dispatches: BTreeSet<u64>,
+    cancel_handled: BTreeSet<u64>,
+    cancel_complete: bool,
+    refs_cleaned: bool,
+}
+
+impl From<StoredOverrides> for Overrides {
+    fn from(mut stored: StoredOverrides) -> Self {
+        if let Some(old) = stored.closeout {
+            stored.closeouts.entry(old.seq).or_insert(old);
+        }
+        Self {
+            extra_attempts: stored.extra_attempts,
+            loops: stored.loops,
+            closeouts: stored.closeouts,
+            merges: stored.merges,
+            merge_dispatches: stored.merge_dispatches,
+            cancel_handled: stored.cancel_handled,
+            cancel_complete: stored.cancel_complete,
+            refs_cleaned: stored.refs_cleaned,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MergeOverride {
+    pub role: Option<String>,
+    pub action: Option<FlowMergeAction>,
+}
+
+pub(super) fn resolver(node: &FlowNode) -> Option<&FlowResolve> {
+    match node {
+        FlowNode::Parallel { resolve, .. } | FlowNode::Map { resolve, .. } => resolve.as_ref(),
+        _ => None,
+    }
+}
+
+/// 没开过会话的合并被打断才是 git 合并本身中断；会话中断仍是冲突处理失败。
+pub(super) fn git_merge_interrupted(exec: &FlowExec) -> bool {
+    exec.merge.is_some() && exec.session_id.is_none() && exec.error.as_ref().is_some_and(|e| e.code == "interrupted")
+}
+
+impl Overrides {
+    pub fn closeout_mut(&mut self, seq: u64) -> &mut ResumeCloseout {
+        self.closeouts.entry(seq).or_insert_with(|| ResumeCloseout { seq, ..Default::default() })
+    }
 }
 
 /// 当前执行恢复时要重做的收尾。轮次 0 表示还没有结束过一轮。
@@ -82,8 +157,14 @@ pub fn pos_key(node: &str, at: &[FlowAt]) -> String {
     s
 }
 
+/// 合并位置的恢复键；parallel 的不同分支共享 at，所以还必须带序号。
+pub(super) fn merge_key(node: &str, at: &[FlowAt], index: u32) -> String {
+    format!("merge:{}#{index}", pos_key(node, at))
+}
+
 // ---- 定义的索引 ----
 
+#[derive(Clone)]
 struct Info<'a> {
     /// 先序编号：定义里从上到下的顺序。
     pre: usize,
@@ -96,6 +177,7 @@ struct Info<'a> {
     node: &'a FlowNode,
 }
 
+#[derive(Clone)]
 struct Index<'a> {
     nodes: HashMap<&'a str, Info<'a>>,
 }
@@ -118,6 +200,14 @@ impl<'a> Index<'a> {
                         let mut path = choices.clone();
                         path.push((pre, i));
                         stack.extend(body.iter().rev().map(|n| (n, chain.clone(), path.clone())));
+                    }
+                }
+                FlowNode::Parallel { branches, .. } => {
+                    // 和 choice 一样保留分支路径，分支不增加执行位置。
+                    for (i, branch) in branches.iter().enumerate().rev() {
+                        let mut path = choices.clone();
+                        path.push((pre, i));
+                        stack.extend(branch.body.iter().rev().map(|n| (n, chain.clone(), path.clone())));
                     }
                 }
                 FlowNode::Loop { body, .. } | FlowNode::Map { body, .. } => {
@@ -342,6 +432,24 @@ pub fn item_start_sha(flow: &Flow, execs: &[FlowExec], at: &[FlowAt]) -> Option<
 /// 下一步做什么。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
+    /// 同一层分叉动作必须先一起落库，parallel 的各分支才共享分叉点。
+    Fork {
+        node: String,
+        at: Vec<FlowAt>,
+        indices: Vec<u32>,
+        map: bool,
+    },
+    LaneDone {
+        no: u32,
+    },
+    Merge {
+        no: u32,
+    },
+    Resolve {
+        seq: u64,
+    },
+    /// 遍历器内部保留分支的书写顺序；对外由 plan 展平。
+    Actions(Vec<Action>),
     /// 有 `running`、`waiting` 或 `unknown` 的执行：调用方先把它处理完。
     Busy,
     /// 启动一次 `agent` 步骤的执行。`retry_of` 是被重来的那条失败执行的 `seq`。
@@ -389,7 +497,16 @@ pub enum Plan {
     Done,
 }
 
+/// 每条顺序车道此刻能做的动作，根车道的 lane 为空。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Action {
+    pub lane: Option<u32>,
+    pub plan: Plan,
+}
+
 struct Walker<'a> {
+    lanes: &'a [LaneRow],
+    lane: Option<u32>,
     execs: &'a [FlowExec],
     ov: &'a Overrides,
     idx: Index<'a>,
@@ -427,7 +544,7 @@ fn test_holds(t: &FlowTest, v: Option<&Value>) -> bool {
 
 impl<'a> Walker<'a> {
     fn at_pos(&self, node: &str, at: &[FlowAt]) -> Vec<&'a FlowExec> {
-        self.execs.iter().filter(|e| e.node == node && e.at == at).collect()
+        self.execs.iter().filter(|e| e.node == node && e.at == at && e.merge.is_none()).collect()
     }
 
     fn pause(reason: FlowPauseReason, node: Option<&str>, at: &[FlowAt], detail: Option<&str>) -> Plan {
@@ -436,6 +553,13 @@ impl<'a> Walker<'a> {
 
     /// 顺序地走一个块。第一个还没做完的步骤给出动作；整块都做完了返回 `None`。
     fn walk(&self, body: &'a [FlowNode], at: &[FlowAt], depth: usize) -> Option<Plan> {
+        if self.execs.iter().any(|e| {
+            e.lane == self.lane
+                && e.merge.is_none()
+                && matches!(e.status, FlowExecStatus::Running | FlowExecStatus::Waiting | FlowExecStatus::Unknown)
+        }) {
+            return Some(Plan::Busy);
+        }
         if depth > MAX_NEST {
             return Some(Self::pause(FlowPauseReason::Error, None, at, Some("nesting")));
         }
@@ -472,13 +596,166 @@ impl<'a> Walker<'a> {
                 }
             }
             FlowNode::Gate { id, form, of, .. } => self.gate(id, *form, of.as_ref(), at),
+            FlowNode::Map { id, body, parallel, .. } if *parallel > 1 => {
+                let (_, count) = map_items(&self.idx, self.execs, id, at);
+                self.parallel(id, at, count, *parallel, Some(body), depth)
+            }
             FlowNode::Map { id, body, .. } => {
                 let (_, count) = map_items(&self.idx, self.execs, id, at);
                 (1..=count).find_map(|i| self.walk(body, &at_plus(at, id, i), depth + 1))
             }
             FlowNode::Loop { id, max, until, body, .. } => self.loop_(id, *max, until, body, at, depth),
+            FlowNode::Parallel { id, branches, .. } if !(2..=8).contains(&branches.len()) => {
+                Some(Self::pause(FlowPauseReason::Error, Some(id), at, Some("unsupported")))
+            }
+            FlowNode::Parallel { id, branches, .. } => {
+                self.parallel(id, at, branches.len() as u32, branches.len() as u32, None, depth)
+            }
             FlowNode::Unknown => Some(Self::pause(FlowPauseReason::Error, None, at, Some("unsupported"))),
         }
+    }
+
+    fn parallel(
+        &self,
+        id: &str,
+        at: &[FlowAt],
+        count: u32,
+        width: u32,
+        map_body: Option<&'a Vec<FlowNode>>,
+        depth: usize,
+    ) -> Option<Plan> {
+        let position = |i| if map_body.is_some() { at_plus(at, id, i) } else { at.to_vec() };
+        let mut here: Vec<_> = self
+            .lanes
+            .iter()
+            .filter(|l| {
+                l.lane.node == id
+                    && l.lane.parent == self.lane
+                    && (1..=count).any(|i| l.lane.index == i && l.lane.at == position(i))
+            })
+            .collect();
+        here.sort_by_key(|l| l.lane.index);
+        if here.len() == count as usize && here.iter().all(|l| l.finished) {
+            return None;
+        }
+        let active = here.iter().filter(|l| !l.finished).count() as u32;
+        let indices: Vec<_> = (1..=count)
+            .filter(|i| !here.iter().any(|l| l.lane.index == *i))
+            .take(width.saturating_sub(active) as usize)
+            .collect();
+        let mut actions = Vec::new();
+        // 先从已完成的前一条合并，再让 map 的下一条从新提交分叉。
+        let first = here.iter().filter(|l| !l.finished).min_by_key(|l| l.lane.index).map(|l| l.lane.no);
+        for l in here.iter().filter(|l| !l.finished) {
+            let lane = &l.lane;
+            let latest_merge = self.execs.iter().rev().find(|e| e.merge.as_ref().is_some_and(|m| m.lane == lane.no));
+            let plan = match lane.status {
+                FlowLaneStatus::Conflict | FlowLaneStatus::Merging
+                    if latest_merge.is_some_and(|e| e.status == FlowExecStatus::Failed) =>
+                {
+                    let latest = latest_merge;
+                    let key = merge_key(id, &lane.at, lane.index);
+                    let resolve = self.idx.nodes.get(id).and_then(|i| resolver(i.node));
+                    let retries = resolve.map_or(0, |r| r.retries);
+                    let extra = self.ov.extra_attempts.get(&key).copied().unwrap_or(0);
+                    let history: Vec<_> = self
+                        .execs
+                        .iter()
+                        .filter(|e| {
+                            e.merge.as_ref().is_some_and(|m| m.lane == lane.no) && e.status == FlowExecStatus::Failed
+                        })
+                        .collect();
+                    let exempt = history
+                        .iter()
+                        .filter(|e| {
+                            e.error.as_ref().is_some_and(|e| {
+                                matches!(e.code.as_str(), "taken_over" | "worktree_missing" | "worktree_failed")
+                            })
+                        })
+                        .count();
+                    let interrupted =
+                        usize::from(history.iter().any(|e| e.error.as_ref().is_some_and(|e| e.code == "interrupted")));
+                    let used = (history.len() - exempt - interrupted) as u32;
+                    if latest.is_some() && first == Some(lane.no) && used < 1 + retries + extra {
+                        Some(Plan::Merge { no: lane.no })
+                    } else {
+                        Some(Self::pause(
+                            if latest.is_some_and(git_merge_interrupted) {
+                                FlowPauseReason::Error
+                            } else {
+                                FlowPauseReason::MergeConflict
+                            },
+                            Some(id),
+                            &lane.at,
+                            Some(latest.and_then(|e| e.error.as_ref()).map_or("conflict", |e| e.code.as_str())),
+                        ))
+                    }
+                }
+                FlowLaneStatus::Done if first == Some(lane.no) => {
+                    let failures = self
+                        .execs
+                        .iter()
+                        .filter(|e| {
+                            e.merge.as_ref().is_some_and(|m| m.lane == lane.no)
+                                && e.error.as_ref().is_some_and(|e| e.code == "git_state")
+                        })
+                        .count() as u32;
+                    let resumed =
+                        self.ov.extra_attempts.get(&merge_key(id, &lane.at, lane.index)).copied().unwrap_or(0);
+                    if failures > resumed {
+                        Some(Self::pause(FlowPauseReason::GitState, Some(id), &lane.at, Some("git_state")))
+                    } else {
+                        Some(Plan::Merge { no: lane.no })
+                    }
+                }
+                FlowLaneStatus::Merging => self
+                    .execs
+                    .iter()
+                    .rev()
+                    .find(|e| {
+                        e.merge.as_ref().is_some_and(|m| m.lane == lane.no)
+                            && e.status == FlowExecStatus::Running
+                            && e.session_id.is_none()
+                            && e.merge.as_ref().is_some_and(|m| !m.conflicts.is_empty())
+                    })
+                    .map(|e| Plan::Resolve { seq: e.seq }),
+                FlowLaneStatus::Conflict => {
+                    Some(Self::pause(FlowPauseReason::MergeConflict, Some(id), &lane.at, Some("conflict")))
+                }
+                FlowLaneStatus::Done => None,
+                _ => {
+                    let body = match map_body {
+                        Some(body) => body.as_slice(),
+                        None => match self.idx.nodes.get(id).map(|i| i.node) {
+                            Some(FlowNode::Parallel { branches, .. }) => {
+                                branches[(lane.index - 1) as usize].body.as_slice()
+                            }
+                            _ => return Some(Self::pause(FlowPauseReason::Error, Some(id), at, Some("unsupported"))),
+                        },
+                    };
+                    let child = Walker {
+                        execs: self.execs,
+                        ov: self.ov,
+                        lanes: self.lanes,
+                        lane: Some(lane.no),
+                        idx: self.idx.clone(),
+                    };
+                    child.walk(body, &lane.at, depth + 1).or(Some(Plan::LaneDone { no: lane.no }))
+                }
+            };
+            match plan {
+                Some(Plan::Actions(inner)) => actions.extend(inner),
+                Some(Plan::Busy) | None => {}
+                Some(plan) => actions.push(Action { lane: Some(lane.no), plan }),
+            }
+        }
+        if !indices.is_empty() {
+            actions.push(Action {
+                lane: self.lane,
+                plan: Plan::Fork { node: id.to_string(), at: at.to_vec(), indices, map: map_body.is_some() },
+            });
+        }
+        Some(Plan::Actions(actions))
     }
 
     fn attempt(&self, step: &FlowNode, id: &str, retries: u32, at: &[FlowAt]) -> Option<Plan> {
@@ -554,7 +831,12 @@ impl<'a> Walker<'a> {
     fn end_commit(&self, round_at: &[FlowAt]) -> Option<&'a str> {
         self.execs
             .iter()
-            .filter(|e| e.status == FlowExecStatus::Ok && e.at.starts_with(round_at) && e.output_sha.is_some())
+            .filter(|e| {
+                e.status == FlowExecStatus::Ok
+                    && e.lane == self.lane
+                    && e.at.starts_with(round_at)
+                    && e.output_sha.is_some()
+            })
             .max_by_key(|e| e.seq)
             .and_then(|e| e.output_sha.as_deref())
     }
@@ -611,21 +893,56 @@ impl<'a> Walker<'a> {
 /// 假定 `flow` 通过了 [`super::validate::check`]（没有错误）；没通过的输入不会 panic，
 /// 遇到不认识的步骤、过深的嵌套时给出 `Pause { reason: Error }`，`loop` 的轮数有硬上限。
 /// 每次调用都从头走一遍定义，所以结果只取决于库里的东西，daemon 重启之后接着算得到一样的结果。
-pub fn plan(flow: &Flow, execs: &[FlowExec], ov: &Overrides) -> Plan {
-    let busy = |s| matches!(s, FlowExecStatus::Running | FlowExecStatus::Waiting | FlowExecStatus::Unknown);
-    if execs.iter().any(|e| busy(e.status)) {
-        return Plan::Busy;
+pub fn plan(flow: &Flow, execs: &[FlowExec], ov: &Overrides, lanes: &[LaneRow]) -> Vec<Action> {
+    let w = Walker { execs, ov, lanes, lane: None, idx: Index::new(&flow.body) };
+    let p = w.walk(&flow.body, &[], 0).unwrap_or(Plan::Done);
+    match p {
+        Plan::Actions(actions) => actions,
+        Plan::Busy => vec![],
+        plan => vec![Action { lane: None, plan }],
     }
-    let w = Walker { execs, ov, idx: Index::new(&flow.body) };
-    w.walk(&flow.body, &[], 0).unwrap_or(Plan::Done)
 }
 
 /// 找到使调度暂停的循环位置和轮次（§ 30.10）。循环体含有 agent 步骤，所以结束的轮次在执行记录中有对应位置。
 pub fn paused_loop(flow: &Flow, execs: &[FlowExec], ov: &Overrides, reason: FlowPauseReason) -> Option<(String, u32)> {
-    let Plan::Pause { reason: found, node: Some(node), at, .. } = plan(flow, execs, ov) else { return None };
-    if found != reason || !matches!(reason, FlowPauseReason::LoopMax | FlowPauseReason::NoProgress) {
+    let node = plan(flow, execs, ov, &[]).into_iter().find_map(|a| match a.plan {
+        Plan::Pause { reason: found, node, .. } if found == reason => node,
+        _ => None,
+    })?;
+    paused_loop_in_lanes(
+        flow,
+        execs,
+        ov,
+        &FlowPause { reason, node: Some(node), seq: None, resume_at_ms: None, detail: None },
+        &[],
+    )
+}
+
+/// 恢复必须针对实际写下的暂停；别的车道在暂停期间也可能失败。
+pub fn paused_loop_in_lanes(
+    flow: &Flow,
+    execs: &[FlowExec],
+    ov: &Overrides,
+    pause: &FlowPause,
+    lanes: &[LaneRow],
+) -> Option<(String, u32)> {
+    if !matches!(pause.reason, FlowPauseReason::LoopMax | FlowPauseReason::NoProgress) {
         return None;
     }
+    let expected_at = pause.seq.and_then(|seq| execs.iter().find(|e| e.seq == seq)).and_then(|e| {
+        let i = e.at.iter().position(|a| Some(a.node.as_str()) == pause.node.as_deref())?;
+        Some(e.at[..i].to_vec())
+    });
+    let (node, at) = plan(flow, execs, ov, lanes).into_iter().find_map(|a| match a.plan {
+        Plan::Pause { reason, node: Some(node), at, .. }
+            if reason == pause.reason
+                && Some(&node) == pause.node.as_ref()
+                && expected_at.as_ref().is_none_or(|expected| *expected == at) =>
+        {
+            Some((node, at))
+        }
+        _ => None,
+    })?;
     let round = execs
         .iter()
         .filter(|e| e.at.starts_with(&at))
@@ -728,12 +1045,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn plan(flow: &Flow, execs: &[FlowExec], ov: &Overrides) -> Plan {
+        super::plan(flow, execs, ov, &[]).into_iter().next().map(|a| a.plan).unwrap_or(Plan::Busy)
+    }
+
     fn at(p: &[(&str, u32)]) -> Vec<FlowAt> {
         p.iter().map(|(n, i)| FlowAt { node: n.to_string(), index: *i }).collect()
     }
 
     fn exec(seq: u64, node: &str, p: &[(&str, u32)], status: FlowExecStatus) -> FlowExec {
         FlowExec {
+            lane: None,
+            merge: None,
             branch: None,
             seq,
             node: node.into(),
@@ -1144,7 +1467,7 @@ mod tests {
     }
 
     fn mp(id: &str, over: FlowRef, body: Vec<FlowNode>) -> FlowNode {
-        FlowNode::Map { id: id.into(), title: None, over, max: 5, body }
+        FlowNode::Map { parallel: 1, resolve: None, id: id.into(), title: None, over, max: 5, body }
     }
 
     fn list_out(fields: &[&str]) -> FlowOutput {
@@ -1159,8 +1482,388 @@ mod tests {
             plan(&flow, &[], &none),
             Plan::Pause { reason: FlowPauseReason::Error, node: None, at: vec![], detail: Some("unsupported".into()) }
         );
+        let flow = with_body(vec![FlowNode::Parallel {
+            id: "p".into(),
+            title: None,
+            branches: vec![FlowLaneBody { title: None, body: vec![agent_node("a", vec![])] }],
+            resolve: None,
+        }]);
+        assert_eq!(
+            plan(&flow, &[], &none),
+            Plan::Pause {
+                reason: FlowPauseReason::Error,
+                node: Some("p".into()),
+                at: vec![],
+                detail: Some("unsupported".into())
+            }
+        );
         let flow = with_body(vec![]);
         assert_eq!(plan(&flow, &[], &none), Plan::Done);
+    }
+
+    #[test]
+    fn parallel_index_preserves_branch_order_and_shared_positions() {
+        let flow = with_body(
+            serde_json::from_value(json!([
+                {"kind":"parallel","id":"p","branches":[
+                    {"body":[{"kind":"agent","id":"left","title":"Left","role":"r","prompt":"go",
+                        "outputs":{"value":{"type":"text"}}}]},
+                    {"body":[{"kind":"agent","id":"right","role":"r","prompt":"go",
+                        "inputs":[{"ref":{"step":"left","field":"value"}}]}]}
+                ]},
+                {"kind":"agent","id":"after","role":"r","prompt":"go",
+                    "inputs":[{"ref":{"step":"left","field":"value"}}]}
+            ]))
+            .unwrap(),
+        );
+        let mut record = ok(1, "left", &[], &[("value", json!("branch output"))]);
+        record.lane = Some(1);
+        let history = [record];
+        assert_eq!(find_node(&flow.body, "left").unwrap().id(), Some("left"));
+        assert_eq!(resolve(&flow, &history, &r("left", "value"), "after", &[]), Some(&json!("branch output")));
+        let inputs = inputs_for(&flow, &history, "after", &[]);
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].label, "Left");
+        assert_eq!(inputs[0].value, "branch output");
+        // 同一轮跨分支仍然不可见，到了同一个 loop 的下一轮才可以。
+        assert!(resolve(&flow, &history, &r("left", "value"), "right", &[]).is_none());
+        let flow = with_body(vec![lp("l", 2, flow.body)]);
+        let history = [ok(1, "left", &[("l", 1)], &[("value", json!("previous"))])];
+        assert!(inputs_for(&flow, &history, "right", &at(&[("l", 1)])).is_empty());
+        let inputs = inputs_for(&flow, &history, "right", &at(&[("l", 2)]));
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].value, "previous");
+        let inputs = inputs_for(&flow, &history, "after", &at(&[("l", 1)]));
+        assert_eq!(inputs[0].value, "previous");
+    }
+
+    #[test]
+    fn parallel_index_collects_checks_in_nested_branches() {
+        let nodes: Vec<FlowNode> = serde_json::from_value(json!([
+            {"kind":"parallel","id":"p","branches":[
+                {"body":[{"kind":"check","id":"a","name":"alpha"}]},
+                {"body":[{"kind":"choice","id":"c","branches":[{"when":{"all":[]},"body":[
+                    {"kind":"map","id":"m","max":1,"parallel":2,"over":{"step":"x","field":"items"},
+                     "body":[{"kind":"check","id":"z","name":"zed"}]}
+                ]}]}]}
+            ]}
+        ]))
+        .unwrap();
+        assert_eq!(check_names(&nodes), ["alpha", "zed"].into());
+        assert_eq!(find_node(&nodes, "z").unwrap().id(), Some("z"));
+    }
+
+    #[test]
+    fn serial_map_keeps_serial_execution() {
+        let flow = with_body(
+            serde_json::from_value(json!([
+                {"kind":"agent","id":"items","role":"r","prompt":"plan"},
+                {"kind":"map","id":"m","max":2,"parallel":1,"over":{"step":"items","field":"items"},
+                 "body":[{"kind":"agent","id":"work","role":"r","prompt":"go"}]}
+            ]))
+            .unwrap(),
+        );
+        let mut history = vec![ok(1, "items", &[], &[("items", json!([{"name":"one"},{"name":"two"}]))])];
+        let overrides = Overrides::default();
+        assert_eq!(plan(&flow, &history, &overrides), start("work", &[("m", 1)]));
+        history.push(exec(2, "work", &[("m", 1)], FlowExecStatus::Running));
+        assert_eq!(plan(&flow, &history, &overrides), Plan::Busy);
+        history[1].status = FlowExecStatus::Ok;
+        assert_eq!(plan(&flow, &history, &overrides), start("work", &[("m", 2)]));
+        history.push(ok(3, "work", &[("m", 2)], &[]));
+        assert_eq!(plan(&flow, &history, &overrides), Plan::Done);
+    }
+
+    fn parallel_flow(body: Value) -> Flow {
+        with_body(serde_json::from_value(body).unwrap())
+    }
+
+    fn lane(no: u32, node: &str, index: u32, pos: &[(&str, u32)], parent: Option<u32>) -> LaneRow {
+        LaneRow {
+            finished: false,
+            worktree_id: None,
+            lane: FlowLane {
+                no,
+                node: node.into(),
+                index,
+                at: at(pos),
+                parent,
+                status: FlowLaneStatus::Running,
+                fork_sha: "fork".into(),
+                worktree: None,
+                hold: None,
+            },
+        }
+    }
+
+    fn in_lane(mut e: FlowExec, no: u32) -> FlowExec {
+        e.lane = Some(no);
+        e
+    }
+
+    fn two_branches() -> Flow {
+        parallel_flow(json!([
+            {"kind":"parallel","id":"p","branches":[
+                {"body":[{"kind":"agent","id":"a","role":"r","prompt":"a"}]},
+                {"body":[{"kind":"agent","id":"b","role":"r","prompt":"b"}]}
+            ]},
+            {"kind":"agent","id":"after","role":"r","prompt":"after"}
+        ]))
+    }
+
+    #[test]
+    fn parallel_branches_run_independently_and_merge_in_order() {
+        let flow = two_branches();
+        let ov = Overrides::default();
+        assert!(matches!(&super::plan(&flow, &[], &ov, &[])[0].plan, Plan::Fork {indices, ..} if indices == &[1,2]));
+        let mut lanes = vec![lane(1, "p", 1, &[], None), lane(2, "p", 2, &[], None)];
+        let planned = super::plan(&flow, &[], &ov, &lanes);
+        assert_eq!(
+            planned,
+            vec![Action { lane: Some(1), plan: start("a", &[]) }, Action { lane: Some(2), plan: start("b", &[]) }]
+        );
+        let running = in_lane(exec(1, "a", &[], FlowExecStatus::Running), 1);
+        assert_eq!(super::plan(&flow, std::slice::from_ref(&running), &ov, &lanes), vec![planned[1].clone()]);
+        lanes[1].lane.status = FlowLaneStatus::Done;
+        assert!(super::plan(&flow, &[running], &ov, &lanes).is_empty(), "later branch waits for first");
+        lanes[0].lane.status = FlowLaneStatus::Done;
+        assert_eq!(super::plan(&flow, &[], &ov, &lanes), vec![Action { lane: Some(1), plan: Plan::Merge { no: 1 } }]);
+        lanes[0].finished = true;
+        assert_eq!(super::plan(&flow, &[], &ov, &lanes), vec![Action { lane: Some(2), plan: Plan::Merge { no: 2 } }]);
+        lanes[1].finished = true;
+        assert_eq!(super::plan(&flow, &[], &ov, &lanes), vec![Action { lane: None, plan: start("after", &[]) }]);
+        let history = [in_lane(ok(1, "a", &[], &[("value", json!("branch"))]), 1)];
+        assert_eq!(
+            resolve(&flow, &history, &FlowRef { step: "a".into(), field: "value".into() }, "after", &[]),
+            Some(&json!("branch"))
+        );
+    }
+
+    #[test]
+    fn merge_failure_seen_after_another_pause_is_reported_before_retrying() {
+        let flow = two_branches();
+        let mut lanes = vec![lane(1, "p", 1, &[], None), lane(2, "p", 2, &[], None)];
+        lanes[0].finished = true;
+        lanes[1].lane.status = FlowLaneStatus::Conflict;
+        assert!(matches!(
+            &super::plan(&flow, &[], &Overrides::default(), &lanes)[0].plan,
+            Plan::Pause { reason: FlowPauseReason::MergeConflict, .. }
+        ));
+        lanes[1].lane.status = FlowLaneStatus::Done;
+        let mut e = failed(4, "p", &[], "git_state");
+        e.merge = Some(FlowMerge { index: 2, lane: 2, conflicts: vec![], how: None });
+        let mut ov = Overrides::default();
+        assert!(matches!(
+            &super::plan(&flow, std::slice::from_ref(&e), &ov, &lanes)[0].plan,
+            Plan::Pause { reason: FlowPauseReason::GitState, .. }
+        ));
+        ov.extra_attempts.insert(merge_key("p", &[], 2), 1);
+        assert!(matches!(&super::plan(&flow, &[e], &ov, &lanes)[0].plan, Plan::Merge { no: 2 }));
+        lanes.reverse();
+        assert!(matches!(&super::plan(&flow, &[], &ov, &lanes)[0].plan, Plan::Merge { no: 2 }));
+    }
+
+    #[test]
+    fn interrupted_merges_retry_as_merging_and_exhaustion_requires_an_error_resume() {
+        let flow = two_branches();
+        let mut lanes = vec![lane(1, "p", 1, &[], None), lane(2, "p", 2, &[], None)];
+        lanes[0].finished = true;
+        lanes[1].lane.status = FlowLaneStatus::Merging;
+        let mut first = failed(3, "p", &[], "interrupted");
+        first.merge = Some(FlowMerge { index: 2, lane: 2, conflicts: vec![], how: None });
+        let mut ov = Overrides::default();
+        assert_eq!(
+            super::plan(&flow, std::slice::from_ref(&first), &ov, &lanes),
+            vec![Action { lane: Some(2), plan: Plan::Merge { no: 2 } }]
+        );
+        let mut second = first.clone();
+        second.seq = 4;
+        let history = vec![first, second];
+        assert!(
+            matches!(&super::plan(&flow,&history,&ov,&lanes)[0].plan,Plan::Pause{reason:FlowPauseReason::Error,detail:Some(code),..} if code=="interrupted")
+        );
+        ov.extra_attempts.insert(merge_key("p", &[], 2), 1);
+        assert!(matches!(&super::plan(&flow, &history, &ov, &lanes)[0].plan, Plan::Merge { no: 2 }));
+        let mut sessions = history.clone();
+        for e in &mut sessions {
+            e.session_id = Some(format!("resolve-{}", e.seq));
+        }
+        assert!(matches!(
+            &super::plan(&flow, &sessions, &Overrides::default(), &lanes)[0].plan,
+            Plan::Pause { reason: FlowPauseReason::MergeConflict, .. }
+        ));
+        for code in ["agent_error", "turn_limit", "agent_unavailable", "conflict", "unresolved"] {
+            let mut failed = history[1].clone();
+            failed.error.as_mut().unwrap().code = code.into();
+            let reason = FlowPauseReason::MergeConflict;
+            assert!(
+                matches!(&super::plan(&flow,&[failed],&Overrides::default(),&lanes)[0].plan,Plan::Pause{reason:got,..} if *got==reason)
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_map_limits_unmerged_items_and_starts_next_after_merge() {
+        let flow = parallel_flow(json!([
+            {"kind":"agent","id":"items","role":"r","prompt":"items"},
+            {"kind":"map","id":"m","max":3,"parallel":2,"over":{"step":"items","field":"items"},"body":[{"kind":"agent","id":"work","role":"r","prompt":"work"}]}
+        ]));
+        let history = vec![ok(1, "items", &[], &[("items", json!([{}, {}, {}]))])];
+        let ov = Overrides::default();
+        assert!(matches!(&super::plan(&flow,&history,&ov,&[])[0].plan,Plan::Fork {indices,..} if indices == &[1,2]));
+        let mut lanes = vec![lane(1, "m", 1, &[("m", 1)], None), lane(2, "m", 2, &[("m", 2)], None)];
+        lanes[0].lane.status = FlowLaneStatus::Done;
+        let plans = super::plan(&flow, &history, &ov, &lanes);
+        assert_eq!(plans.len(), 2);
+        assert!(plans.iter().all(|a| !matches!(a.plan, Plan::Fork { .. })));
+        lanes[0].finished = true;
+        assert!(matches!(&super::plan(&flow,&history,&ov,&lanes)[1].plan,Plan::Fork {indices,..} if indices == &[3]));
+    }
+
+    #[test]
+    fn nested_parallel_uses_parent_lane_and_keeps_siblings_running() {
+        let flow = parallel_flow(json!([{"kind":"parallel","id":"p","branches":[
+            {"body":[{"kind":"parallel","id":"q","branches":[
+                {"body":[{"kind":"agent","id":"a","role":"r","prompt":"a"}]},
+                {"body":[{"kind":"agent","id":"b","role":"r","prompt":"b"}]}
+            ]}]},
+            {"body":[{"kind":"agent","id":"c","role":"r","prompt":"c"}]}
+        ]}]));
+        let lanes = vec![
+            lane(1, "p", 1, &[], None),
+            lane(2, "p", 2, &[], None),
+            lane(3, "q", 1, &[], Some(1)),
+            lane(4, "q", 2, &[], Some(1)),
+        ];
+        let actions = super::plan(&flow, &[], &Overrides::default(), &lanes);
+        assert_eq!(actions.iter().map(|a| a.lane).collect::<Vec<_>>(), vec![Some(3), Some(4), Some(2)]);
+        assert_eq!(
+            actions.iter().map(|a| &a.plan).collect::<Vec<_>>(),
+            vec![&start("a", &[]), &start("b", &[]), &start("c", &[])]
+        );
+    }
+
+    #[test]
+    fn lane_loop_retries_and_progress_only_use_its_own_commits() {
+        let flow = parallel_flow(json!([{"kind":"parallel","id":"p","branches":[
+            {"body":[{"kind":"loop","id":"l","max":4,"until":{"all":[{"ref":{"step":"a","field":"value"},"op":"eq","value":"stop"}]},"body":[{"kind":"agent","id":"a","role":"r","prompt":"a","retries":1}]}]},
+            {"body":[{"kind":"agent","id":"b","role":"r","prompt":"b"}]}
+        ]}]));
+        let lanes = vec![lane(1, "p", 1, &[], None), lane(2, "p", 2, &[], None)];
+        let ov = Overrides::default();
+        let mut history = vec![in_lane(failed(1, "a", &[("l", 1)], "error"), 1)];
+        assert!(matches!(
+            &super::plan(&flow, &history, &ov, &lanes)[0].plan,
+            Plan::Start { attempt: 2, retry_of: Some(1), .. }
+        ));
+        history.push(in_lane(shas(ok(2, "a", &[("l", 1)], &[("value", json!("again"))]), "same", "same"), 1));
+        history.push(in_lane(shas(ok(3, "a", &[("l", 2)], &[("value", json!("again"))]), "same", "same"), 1));
+        history.push(in_lane(shas(ok(4, "b", &[], &[]), "other", "changed"), 2));
+        assert!(matches!(
+            &super::plan(&flow, &history, &ov, &lanes)[0].plan,
+            Plan::Pause { reason: FlowPauseReason::NoProgress, .. }
+        ));
+    }
+
+    #[test]
+    fn loop_with_parallel_counts_parent_merge_commit_for_progress() {
+        let mut flow = two_branches();
+        let parallel = flow.body.remove(0);
+        flow.body = vec![lp("l", 4, vec![parallel])];
+        let mut lanes = Vec::new();
+        let mut history = Vec::new();
+        for round in 1..=2 {
+            for index in 1..=2 {
+                let mut l = lane((round - 1) * 2 + index, "p", index, &[("l", round)], None);
+                l.finished = true;
+                lanes.push(l);
+            }
+            let mut e = shas(ok(round as u64, "p", &[("l", round)], &[]), "same", "same");
+            e.merge = Some(FlowMerge { index: 2, lane: round * 2, conflicts: vec![], how: Some(FlowMergeHow::Clean) });
+            history.push(e);
+        }
+        assert!(matches!(
+            &super::plan(&flow, &history, &Overrides::default(), &lanes)[0].plan,
+            Plan::Pause { reason: FlowPauseReason::NoProgress, .. }
+        ));
+        history[1].output_sha = Some("changed".into());
+        assert!(matches!(&super::plan(&flow, &history, &Overrides::default(), &lanes)[0].plan, Plan::Fork { .. }));
+    }
+
+    #[test]
+    fn paused_loop_selects_the_recorded_node_even_after_another_lane_fails() {
+        let flow = parallel_flow(json!([{"kind":"parallel","id":"p","branches":[
+            {"body":[{"kind":"agent","id":"a","role":"r","prompt":"a"}]},
+            {"body":[{"kind":"loop","id":"lb","max":4,"until":{"all":[{"ref":{"step":"b","field":"value"},"op":"eq","value":"stop"}]},"body":[{"kind":"agent","id":"b","role":"r","prompt":"b"}]}]}
+        ]}]));
+        let lanes = vec![lane(1, "p", 1, &[], None), lane(2, "p", 2, &[], None)];
+        let history = vec![
+            in_lane(failed(3, "a", &[], "error"), 1),
+            in_lane(ok(1, "b", &[("lb", 1)], &[]), 2),
+            in_lane(ok(2, "b", &[("lb", 2)], &[]), 2),
+        ];
+        let pause = FlowPause {
+            reason: FlowPauseReason::NoProgress,
+            node: Some("lb".into()),
+            seq: Some(2),
+            detail: None,
+            resume_at_ms: None,
+        };
+        assert_eq!(
+            paused_loop_in_lanes(&flow, &history, &Overrides::default(), &pause, &lanes),
+            Some(("lb".into(), 2))
+        );
+    }
+
+    #[test]
+    fn two_loop_max_pauses_resume_only_the_loop_shown_to_the_user() {
+        let flow = with_body(vec![FlowNode::Parallel {
+            id: "p".into(),
+            title: None,
+            resolve: None,
+            branches: vec![
+                FlowLaneBody { title: None, body: vec![lp("la", 1, vec![agent_node("a", vec![])])] },
+                FlowLaneBody { title: None, body: vec![lp("lb", 1, vec![agent_node("b", vec![])])] },
+            ],
+        }]);
+        let history = vec![in_lane(ok(1, "a", &[("la", 1)], &[]), 1), in_lane(ok(2, "b", &[("lb", 1)], &[]), 2)];
+        let lanes = vec![lane(1, "p", 1, &[], None), lane(2, "p", 2, &[], None)];
+        let pause = FlowPause {
+            reason: FlowPauseReason::LoopMax,
+            node: Some("lb".into()),
+            seq: Some(2),
+            detail: None,
+            resume_at_ms: None,
+        };
+        assert_eq!(
+            paused_loop_in_lanes(&flow, &history, &Overrides::default(), &pause, &lanes),
+            Some(("lb".into(), 1))
+        );
+    }
+
+    #[test]
+    fn a_running_merge_does_not_block_unfinished_sibling_lanes() {
+        let flow = two_branches();
+        let mut lanes = vec![lane(1, "p", 1, &[], None), lane(2, "p", 2, &[], None)];
+        lanes[0].lane.status = FlowLaneStatus::Merging;
+        let mut merge = exec(2, "p", &[], FlowExecStatus::Running);
+        merge.merge = Some(FlowMerge { index: 1, lane: 1, conflicts: vec!["file".into()], how: None });
+        merge.session_id = Some("resolve".into());
+        assert_eq!(
+            super::plan(&flow, &[merge], &Overrides::default(), &lanes),
+            vec![Action { lane: Some(2), plan: start("b", &[]) }]
+        );
+    }
+
+    #[test]
+    fn old_closeout_json_migrates_into_the_execution_table() {
+        let old = json!({"closeout":{"seq":7,"skip_background_at":2,"reask_gen":3}});
+        let decoded: Overrides = serde_json::from_value(old).unwrap();
+        assert_eq!(decoded.closeouts[&7].skip_background_at, Some(2));
+        assert_eq!(decoded.closeouts[&7].reask_gen, 3);
+        let encoded = serde_json::to_value(&decoded).unwrap();
+        assert!(encoded.get("closeout").is_none());
+        assert_eq!(serde_json::from_value::<Overrides>(encoded).unwrap(), decoded);
     }
 
     #[test]
@@ -1412,6 +2115,8 @@ mod tests {
         flow.body = vec![
             agent_node("lead", vec![("n", FlowOutput::Number)]),
             FlowNode::Map {
+                parallel: 1,
+                resolve: None,
                 id: "m".into(),
                 title: None,
                 over: r("lead", "items"),

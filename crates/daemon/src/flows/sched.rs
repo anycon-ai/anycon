@@ -4,12 +4,11 @@
 //!
 //! 调度器不信任信号的内容，也不保存运行的状态：每次 pass 都从库里重新推出该做什么。它只在内存里记
 //! - 每次运行的执行器：有没有 pass 在跑、跑完要不要再来一次、[`super::exec::RunCache`]、下一次定时（judge 时钟）；
-//! - 每次运行的 `hold`（pass 返回的 [`Next::Idle`] 里的），读取时填进 `FlowRun.hold`（[`Flows::hold_of`]），变了就发 `flow.run_changed`；
+//! - 每次运行完整的车道 hold 快照，读取时填进 `FlowRun.hold`（[`Flows::hold_of`]），正常快照由 pass 更新并广播；
 //!   `Capacity` 的运行数通过 `FlowSignal::raise_held` / `lower_held` 告诉会话那边，`capacity_changed` 才会叫醒调度器；
-//! - 在跑的 pass 数（[`Flows::wait_idle`]）。
+//! - 在跑的 pass 和取消维护任务数（[`Flows::wait_idle`]）。
 //!
-//! 叶子锁（`std::sync::Mutex`），不跨 `.await`，持有期间不取别的锁。调度器任务自己不碰库以外的东西：读运行列表、起 pass、
-//! 发 `flow.run_changed`（`hold` 变了的时候）。
+//! 叶子锁（`std::sync::Mutex`），不跨 `.await`，持有期间不取别的锁。调度器任务读运行列表、起 pass；正常广播由 pass 负责，drive 仅为未管理快照的 pass 和崩溃清理补发。
 //!
 //! 接线：`Ctx.flows`（`daemon.rs`，紧跟 `twin_links`，`Default::default()`）；`Daemon::start` 在 `todo_repeat::spawn` 之后
 //! [`spawn`]；`Daemon::shutdown` 在 `twin.wait_idle()` 之后、`sessions.shutdown_all()` 之前 [`Flows::wait_idle`]
@@ -112,11 +111,12 @@ struct Exec {
     again: bool,
     /// pass 之间的缓存；pass 在跑时它在 pass 手里。
     cache: Option<RunCache>,
-    stuck_reset_ms: Option<u64>,
+    stuck_reset_ms: HashMap<u64, u64>,
     /// 下一次定时（judge 时钟的毫秒）。
     timer_ms: Option<u64>,
     /// 最近一次 pass 返回的 `hold`。
     hold: Option<FlowHold>,
+    capacity_held: bool,
     /// 连续崩溃的 pass 数（正常返回清零）：崩溃之后的重试间隔按它加倍。
     panics: u32,
 }
@@ -126,15 +126,58 @@ struct State {
     execs: HashMap<String, Exec>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HoldSnapshot {
+    /// 引擎书写顺序；None 是根车道，编号大小不能代替嵌套分支的书写顺序。
+    holds: Vec<(Option<u32>, FlowHold)>,
+}
+
+#[derive(Default)]
+pub(crate) struct RunMaintenance {
+    pub refs_deleted: tokio::sync::Mutex<bool>,
+    pub cancel_queued: AtomicBool,
+}
+
+/// 终态维护离开之后回收只有登记表持有的条目；并发的 pass / 移除操作仍持有时由最后一方回收。
+pub(crate) struct MaintenanceReaper {
+    registry: Arc<Mutex<HashMap<String, Arc<RunMaintenance>>>>,
+    executors: Arc<Mutex<State>>,
+    run: String,
+}
+impl Drop for MaintenanceReaper {
+    fn drop(&mut self) {
+        let executors = self.executors.lock().unwrap_or_else(|e| e.into_inner());
+        let mut registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        if !executors.execs.contains_key(&self.run)
+            && registry.get(&self.run).is_some_and(|s| Arc::strong_count(s) == 1)
+        {
+            registry.remove(&self.run);
+        }
+    }
+}
+pub(crate) struct BackgroundGuard {
+    inflight: Arc<AtomicUsize>,
+    idle: Arc<Notify>,
+}
+impl Drop for BackgroundGuard {
+    fn drop(&mut self) {
+        if self.inflight.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.idle.notify_waiters();
+        }
+    }
+}
+
 /// 调度器的共享状态，放在 `Ctx.flows`：执行器表、`hold`、定时、在跑的 pass 数、测试换上的 pass。
 #[derive(Default)]
 pub struct Flows {
+    maintenance: Arc<Mutex<HashMap<String, Arc<RunMaintenance>>>>,
     pub(crate) tasks: super::background::Tasks,
-    state: Mutex<State>,
-    /// 在跑的 pass 任务数（`start_pass` 里加，`drive` 结束时减）。
-    inflight: AtomicUsize,
-    /// 在跑的 pass 数降到 0 时叫醒 [`Flows::wait_idle`]。
-    idle: Notify,
+    state: Arc<Mutex<State>>,
+    lane_holds: Mutex<HashMap<String, HoldSnapshot>>,
+    /// 在跑的 pass 和取消维护任务数；各自的 guard 结束时减。
+    inflight: Arc<AtomicUsize>,
+    /// pass 和取消维护任务全部结束时叫醒 [`Flows::wait_idle`]。
+    idle: Arc<Notify>,
     /// [`Flows::wake_held`] 立的标记，调度器取走。
     kick_held: AtomicBool,
     /// pass 返回之后叫醒调度器重新算下一次醒来的时刻。
@@ -155,20 +198,85 @@ pub struct Flows {
 }
 
 impl Flows {
+    pub(crate) fn maintenance(&self, run: &str) -> Arc<RunMaintenance> {
+        self.maintenance.lock().unwrap_or_else(|e| e.into_inner()).entry(run.into()).or_default().clone()
+    }
+    pub(crate) fn maintenance_reaper(&self, run: &str) -> MaintenanceReaper {
+        MaintenanceReaper { registry: self.maintenance.clone(), executors: self.state.clone(), run: run.into() }
+    }
+    #[cfg(any(test, feature = "testing"))]
+    pub fn maintenance_count(&self) -> usize {
+        self.maintenance.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+    pub(crate) fn background_guard(&self) -> BackgroundGuard {
+        self.inflight.fetch_add(1, Ordering::SeqCst);
+        BackgroundGuard { inflight: self.inflight.clone(), idle: self.idle.clone() }
+    }
+
+    pub(crate) fn set_lane_holds(&self, run: &str, holds: Vec<(Option<u32>, FlowHold)>) -> bool {
+        let mut all = self.lane_holds.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = HoldSnapshot { holds };
+        let changed = all.get(run).cloned().unwrap_or_default() != snapshot;
+        all.insert(run.to_string(), snapshot);
+        changed
+    }
+
+    /// 启动已经落库：只清这条车道的旧 hold，尚未重算的车道保留原顺序和原因。
+    pub(crate) fn started_lane(&self, run: &str, lane: Option<u32>) {
+        let mut all = self.lane_holds.lock().unwrap_or_else(|e| e.into_inner());
+        all.entry(run.to_string()).or_default().holds.retain(|(no, _)| *no != lane);
+    }
+
+    fn waits_for_capacity(&self, run: &str, hold: Option<FlowHold>) -> bool {
+        hold == Some(FlowHold::Capacity)
+            || self
+                .lane_holds
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(run)
+                .is_some_and(|h| h.holds.iter().any(|(_, h)| *h == FlowHold::Capacity))
+    }
+
+    fn capacity_ids(&self) -> Vec<String> {
+        self.state().execs.iter().filter(|(_, e)| e.capacity_held).map(|(id, _)| id.clone()).collect()
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 这次运行此刻为什么 `running` 却没往下走（`FlowRun.hold`，§ 30.7）：最近一次 pass 返回的 `hold`；没有执行器、或者 pass 没说时为 `None`。
+    /// 这次运行此刻为什么 `running` 却没往下走（`FlowRun.hold`，§ 30.7）：最近一次完整的车道快照按书写顺序取第一个；没有快照时回退到执行器返回值。
     /// 叶子锁，不等 pass。
     pub fn hold_of(&self, run_id: &str) -> Option<FlowHold> {
-        self.state().execs.get(run_id).and_then(|e| e.hold)
+        let observed = self
+            .lane_holds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(run_id)
+            .map(|h| h.holds.first().map(|(_, hold)| *hold));
+        observed.unwrap_or_else(|| self.state().execs.get(run_id).and_then(|e| e.hold))
     }
 
     /// 读出来的运行填上 `hold`：`run.status` 是 `running` 时取 [`Flows::hold_of`]，别的状态清掉。`flow.runs`、`flow.run_get`、
     /// 调度器自己发的 `flow.run_changed` 都经过它。
     pub fn fill_hold(&self, run: &mut FlowRun) {
-        run.hold = if run.status == FlowRunStatus::Running { self.hold_of(&run.id) } else { None };
+        let observed = self.lane_holds.lock().unwrap_or_else(|e| e.into_inner()).get(&run.id).cloned();
+        for lane in &mut run.lanes {
+            lane.hold = if run.status == FlowRunStatus::Running {
+                observed
+                    .as_ref()
+                    .and_then(|h| h.holds.iter().find(|(no, _)| *no == Some(lane.no)).map(|(_, hold)| *hold))
+            } else {
+                None
+            };
+        }
+        run.hold = if run.status == FlowRunStatus::Running {
+            observed
+                .map(|h| h.holds.first().map(|(_, hold)| *hold))
+                .unwrap_or_else(|| self.state().execs.get(&run.id).and_then(|e| e.hold))
+        } else {
+            None
+        };
     }
 
     /// 叫醒所有 `hold` 有值的运行（`flow.config_set` 改了 `paused` / `max_sessions` 之后调；不等、不取别的锁）：
@@ -238,14 +346,14 @@ impl Flows {
     }
 
     /// 恢复卡住的运行时重设计时；正在跑的 pass 也能在下次卡住检查前看到它（§ 30.10）。
-    pub(super) fn reset_stuck_clock(&self, run_id: &str, now_ms: u64) {
+    pub(super) fn reset_stuck_clock(&self, run_id: &str, seq: u64, now_ms: u64) {
         if let Some(exec) = self.state().execs.get_mut(run_id) {
-            exec.stuck_reset_ms = Some(now_ms);
+            exec.stuck_reset_ms.insert(seq, now_ms);
         }
     }
 
-    pub(super) fn take_stuck_reset(&self, run_id: &str) -> Option<u64> {
-        self.state().execs.get_mut(run_id).and_then(|e| e.stuck_reset_ms.take())
+    pub(super) fn take_stuck_reset(&self, run_id: &str, seq: u64) -> Option<u64> {
+        self.state().execs.get_mut(run_id).and_then(|e| e.stuck_reset_ms.remove(&seq))
     }
 
     /// 时间参数：生产里是常量；测试构建里 [`FlowHooks`] 的非 0 值优先。
@@ -276,7 +384,7 @@ impl Flows {
         t
     }
 
-    /// 关停时等调度器安静下来：调用前 `shutdown_tx` 已经是 `true`，调度器任务不再起新的 pass；这里等所有在跑的 pass 返回。
+    /// 关停时等调度器和取消维护安静下来：调用前 `shutdown_tx` 已经是 `true`，调度器任务不再起新的 pass；这里等所有在跑的 pass 和维护任务返回。
     /// 不打断 pass（pass 自己在每一步之前看 `shutdown_tx`，不再开始新的 git 和会话）。最多等 [`WAIT_IDLE_MAX`]：
     /// 一个卡住的 pass 不能让 `Daemon::shutdown` 一直挂着，超时记一条只带运行 id 的警告就返回，被放弃的 pass 的后果见
     /// [`WAIT_IDLE_MAX`]。`Daemon::shutdown` 在 `sessions.shutdown_all()` 之前调它。可以调多次。
@@ -343,13 +451,13 @@ impl Flows {
 /// 启动调度器（`Daemon::start` 里调一次）：
 ///
 /// 1. 启动时的恢复（§ 30.8「daemon 重启」，列表读失败就每 `retry_ms` 重试；恢复用信号 `wake`）：`Store::flow_runs_unfinished()` 列出的每次运行——`running`、`waiting`、`paused`
-///    都算——各做一次 pass（收尾和定时在 pass 里重新算出来）。
+///    都算——各做一次 pass（收尾和定时在 pass 里重新算出来）；另扫无根工作区、车道已移除的终态运行补删引用。
 /// 2. 之后循环，`select!`：`c.sessions.flow_signal().notified()`、`shutdown_tx` 变了、最早的定时到了、[`HELD_BACKSTOP_MS`]（只在有
-///    `hold` 的运行时）。每次醒来 `drain()`：列出的运行各起一次 pass；`capacity` 为真时 `hold = Capacity` 的运行都起；兜底到了时所有
+///    `hold` 的运行时）。每次醒来 `drain()`：列出的运行各起一次 pass；`capacity` 为真时任意车道等名额的运行都起；兜底到了时所有
 ///    等名额、等节点取消暂停的运行都起；判断后端忙用单独的 15 秒定时。
 /// 3. 起 pass：这次运行已经有 pass 在跑 → 只记「跑完再来一次」；否则用它的 [`RunCache`]（第一次见到时 `RunCache::new(judge 时钟的现在)`）
 ///    `tokio::spawn` 一个 pass。pass 返回：`Exit` → 丢掉执行器（`hold` 若有，`lower_held`）；`Idle { at_ms, hold }` → 存下缓存、定时和
-///    `hold`（`Capacity` 进出时 `raise_held` / `lower_held`；`hold` 变了就读一次运行、[`Flows::fill_hold`]、发 `flow.run_changed`），
+///    `hold`（`Capacity` 进出时 `raise_held` / `lower_held`；正常 pass 自己更新并广播快照，drive 只为没有管理快照的 pass 补发），
 ///    有「再来一次」就马上再起。pass panic 了（实现的 bug）：记一条只带 `run_id` 的错误，丢掉执行器（它的 `hold` 清掉并广播）；跑着时又来过唤醒的，`retry_ms` 之后用新的缓存再来；不让整个调度器停下。
 /// 4. `shutdown_tx` 为真：不再起新的 pass，退出循环（在跑的由 [`Flows::wait_idle`] 等）。
 ///
@@ -372,7 +480,21 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
             if !recovered && Instant::now() >= recover_at {
                 // 恢复用信号走：测试挡住调度时它们留在信号里，放开之后照常被取走
                 match c.store.flow_runs_unfinished().await {
-                    Ok(ids) => {
+                    Ok(mut ids) => {
+                        match c.store.flow_runs_cancel_cleanup().await {
+                            Ok(cancelled) => ids.extend(cancelled),
+                            Err(_) => {
+                                recover_at = Instant::now() + Duration::from_millis(flows.timings().retry_ms);
+                                continue;
+                            }
+                        }
+                        match super::worktree::startup_ref_cleanup(&c).await {
+                            Ok(ended) => ids.extend(ended),
+                            Err(_) => {
+                                recover_at = Instant::now() + Duration::from_millis(flows.timings().retry_ms);
+                                continue;
+                            }
+                        }
                         ids.iter().for_each(|id| signal.wake(id));
                         recovered = true;
                     }
@@ -430,7 +552,7 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
             let (mut ids, capacity) = signal.drain();
             let kicked = flows.kick_held.swap(false, Ordering::SeqCst);
             if capacity {
-                ids.extend(flows.held_ids(|h| h == FlowHold::Capacity));
+                ids.extend(flows.capacity_ids());
             }
             let backstop_due = any_hold && last_backstop.elapsed() >= backstop;
             if kicked || backstop_due {
@@ -512,9 +634,10 @@ fn start_pass(c: &Arc<Ctx>, run_id: &str) {
             running: false,
             again: false,
             cache: None,
-            stuck_reset_ms: None,
+            stuck_reset_ms: HashMap::new(),
             timer_ms: None,
             hold: None,
+            capacity_held: false,
             panics: 0,
         });
         if e.running {
@@ -563,38 +686,50 @@ async fn drive(c: Arc<Ctx>, run_id: String, mut cache: RunCache) {
             match joined {
                 Ok((Next::Idle { at_ms, hold }, next_cache)) if st.execs.contains_key(&run_id) => {
                     let e = st.execs.get_mut(&run_id).expect("checked above");
+                    // 提前返回没有完成规划：保留最近一次完整的运行和车道 hold 快照。
+                    // 测试替换的 pass 不写快照，仍使用它返回的 hold。
+                    let snapshot = c.flows.lane_holds.lock().unwrap_or_else(|e| e.into_inner()).get(&run_id).cloned();
+                    let hold = snapshot.as_ref().map_or(hold, |s| s.holds.first().map(|(_, h)| *h));
                     let changed = e.hold != hold;
-                    if e.hold != Some(FlowHold::Capacity) && hold == Some(FlowHold::Capacity) {
+                    let capacity = c.flows.waits_for_capacity(&run_id, hold);
+                    if !e.capacity_held && capacity {
                         signal.raise_held();
-                    } else if e.hold == Some(FlowHold::Capacity) && hold != Some(FlowHold::Capacity) {
+                    } else if e.capacity_held && !capacity {
                         signal.lower_held();
                     }
+                    e.capacity_held = capacity;
                     e.hold = hold;
                     e.panics = 0;
                     e.cache = Some(next_cache);
-                    if hold == Some(FlowHold::Capacity) && signal.capacity_epoch() != epoch {
+                    if capacity && signal.capacity_epoch() != epoch {
                         e.again = true;
                     }
-                    (changed, Step::Idle(at_ms))
+                    // 真 pass 在启动或完整规划结束时已经广播；仅没管理快照的 pass 由 drive 兜底。
+                    (changed && snapshot.is_none(), Step::Idle(at_ms))
                 }
                 Ok(_) => {
-                    // 执行器有 `hold` 而运行结束了：把清掉的 `hold` 也发出去
+                    let snapshot = c.flows.lane_holds.lock().unwrap_or_else(|e| e.into_inner()).remove(&run_id);
+                    // 正常 pass 已发布终态；仅替未管理快照的 pass 补发清空 hold。
                     let mut had_hold = false;
                     if let Some(e) = st.execs.remove(&run_id) {
                         had_hold = e.hold.is_some();
-                        if e.hold == Some(FlowHold::Capacity) {
+                        if e.capacity_held {
                             signal.lower_held();
                         }
                     }
-                    (had_hold, Step::Done)
+                    (had_hold && snapshot.is_none(), Step::Done)
                 }
                 Err(err) => {
+                    let snapshot = c.flows.lane_holds.lock().unwrap_or_else(|e| e.into_inner()).remove(&run_id);
                     tracing::error!(run = %run_id, panicked = err.is_panic(), "a flow pass failed");
                     let retry = st.execs.get(&run_id).is_some_and(|e| e.again);
                     let (had_hold, was_capacity) = match st.execs.get_mut(&run_id) {
                         Some(e) => {
-                            let r = (e.hold.is_some(), e.hold == Some(FlowHold::Capacity));
+                            // 启动可能已经清掉旧 hold 并广播；清理崩溃状态时以最新快照为准，避免再发一次相同的空值。
+                            let r =
+                                (snapshot.as_ref().map_or(e.hold.is_some(), |s| !s.holds.is_empty()), e.capacity_held);
                             e.hold = None;
+                            e.capacity_held = false;
                             e.cache = None;
                             r
                         }
@@ -625,7 +760,10 @@ async fn drive(c: Arc<Ctx>, run_id: String, mut cache: RunCache) {
         }
         // 第二步：放开执行器，或者接着跑
         let again = match step {
-            Step::Done => None,
+            Step::Done => {
+                drop(c.flows.maintenance_reaper(&run_id));
+                None
+            }
             Step::Idle(at_ms) => {
                 let mut st = c.flows.state();
                 st.execs.get_mut(&run_id).and_then(|e| {
@@ -658,10 +796,11 @@ impl Drop for DriveGuard {
     fn drop(&mut self) {
         if std::thread::panicking() {
             if let Some(e) = self.c.flows.state().execs.remove(&self.run_id) {
-                if e.hold == Some(FlowHold::Capacity) {
+                if e.capacity_held {
                     self.c.sessions.flow_signal().lower_held();
                 }
             }
+            self.c.flows.lane_holds.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.run_id);
         }
         leave(&self.c.flows);
     }
@@ -723,6 +862,13 @@ pub struct FlowHooks {
     pub retry_ms: std::sync::atomic::AtomicU64,
     /// 设了：pass 写下执行记录之后、开会话之前直接返回 `Idle { at_ms: None, hold: None }`（模拟这当中崩溃；`exec::start_step` 读它）。
     pub stop_after_exec_insert: std::sync::atomic::AtomicBool,
+    /// 合并已计派发、尚未尝试开会话时停止，模拟这两次写之间的重启。
+    pub stop_after_merge_dispatch: std::sync::atomic::AtomicBool,
+    /// 合并 git 已完成、结果尚未写库时模拟进程退出。
+    pub stop_after_merge_git: std::sync::atomic::AtomicBool,
+    /// 取消维护实际捕获现场和启动后台任务的次数，核对持久化完成标记与读取失败的行为。
+    pub cancel_captures: std::sync::atomic::AtomicU64,
+    pub cancel_tasks: std::sync::atomic::AtomicU64,
     /// 设了：调度器不取走信号、不起 pass（只测运行记录的测试用它挡住调度；直接读 `FlowSignal::drain` 的测试也要它，不然信号被调度器取走）。
     /// 设回 `false`：攒着的信号（和重启恢复的信号）最多 50 毫秒之内被取走。daemon 启动之前就要生效时用 [`FlowBoot`]。
     pub no_passes: std::sync::atomic::AtomicBool,
@@ -813,5 +959,26 @@ mod agent_wait_tests {
         assert_eq!(f.agent_waiting(), 1);
         f.set_agent_wait("r2", None);
         assert_eq!(f.agent_waiting(), 0);
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    #[test]
+    fn starting_a_lane_keeps_definition_order_instead_of_lane_number_order() {
+        let flows = Flows::default();
+        flows.set_lane_holds(
+            "r",
+            vec![(Some(3), FlowHold::Judge), (Some(2), FlowHold::Capacity), (None, FlowHold::NodePaused)],
+        );
+        flows.started_lane("r", Some(3));
+        assert_eq!(flows.hold_of("r"), Some(FlowHold::Capacity));
+        flows.started_lane("r", Some(2));
+        assert_eq!(flows.hold_of("r"), Some(FlowHold::NodePaused));
+        flows.started_lane("r", None);
+        assert_eq!(flows.hold_of("r"), None);
+        assert!(!flows.set_lane_holds("r", Vec::new()));
     }
 }

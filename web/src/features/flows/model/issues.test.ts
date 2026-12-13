@@ -26,14 +26,23 @@ it('distinguishes roles and global issues, with a fallback for future codes', ()
   expect(issueText(i18n.t, { code: 'unknown' })).toContain('(unknown)')
 })
 it('recognizes unsupported wire values at any depth', () => {
-  expect(understood(f)).toBe(true)
-  expect(understood({ ...f, format: 2 })).toBe(false)
-  expect(understood({ ...f, warnings: [{ code: 'unknown' }], errors: [{ code: 'unsupported' }] })).toBe(true)
+  expect(understood(f, true)).toBe(true)
+  expect(understood({ ...f, format: 2 }, true)).toBe(false)
+  expect(understood({ ...f, warnings: [{ code: 'unknown' }], errors: [{ code: 'unsupported' }] }, true)).toBe(true)
   expect(understood({ ...f, body: [{ kind: 'choice', id: 'route', branches: [
     { when: { all: [{ op: 'unknown', ref: { step: 'a', field: 'result' }, value: 'pass' }] } },
-  ] }] })).toBe(false)
+  ] }] }, true)).toBe(false)
   for (const step of [{ kind: 'future' }, { kind: 'gate', form: 'future' }, { kind: 'agent', changes: 'future' },
     { kind: 'agent', outputs: { v: { type: 'future' } } }, { kind: 'loop', body: [], until: { all: [{ op: 'future' }] } }]) {
-    expect(understood({ ...f, body: [{ kind: 'choice', id: 'c', branches: [], otherwise: [step as FlowNode] }] })).toBe(false)
+    expect(understood({ ...f, body: [{ kind: 'choice', id: 'c', branches: [], otherwise: [step as FlowNode] }] }, true)).toBe(false)
   }
+})
+
+it('knows parallel validation codes without a field and gates parallel definitions', () => {
+  expect(issueText(i18n.getFixedT('zh'), { code: 'parallel_gate', node: 'a' })).toBe('并行的部分里不能等人：把这一步移到并行之前或之后')
+  expect(issueTarget({ code: 'parallel_gate', node: 'a' })).toEqual({ row: 'step', id: 'a', path: '' })
+  expect(issueText(i18n.getFixedT('zh'), { code: 'too_parallel' })).toBe('同时跑的步骤太多了（最多 16 个）')
+  const p: Flow = { ...f, body: [{ kind: 'parallel', id: 'p', branches: [{ body: [] }, { body: [] }] }] }
+  expect(understood(p, true)).toBe(true)
+  expect(understood(p, false)).toBe(false)
 })

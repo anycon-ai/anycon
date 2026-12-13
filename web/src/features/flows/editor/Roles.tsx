@@ -6,7 +6,7 @@ import { agentDisplayLabel, localizeAgentMode, mirrorAgentProblem } from '@/feat
 import { cleanHintText } from '@/lib/hint'
 import { roleAgents } from '../roleAgent'
 import { Button } from '@/ui/Button'
-import { identifier, renameRole, rows } from '../model/outline'
+import { identifier, normalizeFlow, renameRole, rows } from '../model/outline'
 import { issueTarget } from '../model/issues'
 import { roleLabel, stepLabel } from '../labels'
 import { Control, Identifier, Issues, section } from './Fields'
@@ -18,7 +18,7 @@ export function Roles({ node, flow, issues, change, fresh }: {
   const { editable: agents } = roleAgents(useNodes(s => s.byId[node]))
   const names = Object.keys(flow.roles)
   const [auto, setAuto] = useState(() => new Set(fresh ? ['role'] : []))
-  const steps = rows(flow.body).map(r => r.step)
+  const steps = rows(normalizeFlow(flow).body).map(r => r.step)
   return <section className="space-y-3">
     <h2 className={section}>{t('flows.roles')}</h2>
     {Object.entries(flow.roles).map(([name, role], index) => {
@@ -26,7 +26,7 @@ export function Roles({ node, flow, issues, change, fresh }: {
       const models = agent?.models ?? []
       const model = models.find(m => m.id === role.model) ?? models.find(m => m.default) ?? models[0]
       const modes = agent?.modes?.filter(m => m.risk !== 'dangerous').map(m => localizeAgentMode(t, agent, m)) ?? []
-      const users = steps.filter(s => s.kind === 'agent' && s.role === name)
+      const users = steps.filter(s => (s.kind === 'agent' && s.role === name) || ((s.kind === 'map' || s.kind === 'parallel') && s.resolve?.role === name))
       const update = (patch: Partial<FlowRole>) => change({ ...flow, roles: { ...flow.roles, [name]: { ...role, ...patch } } })
       function rename(id: string) {
         setAuto(prev => { const next = new Set(prev); next.delete(name); return next })

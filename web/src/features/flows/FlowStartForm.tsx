@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link } from '@tanstack/react-router'
-import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowStartParams, type MirrorLink, type NodeInfo } from '@/protocol'
+import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowConfigGetResult, type FlowStartParams, type MirrorLink, type NodeInfo } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
@@ -59,6 +59,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
   const { ready: agents, listed } = roleAgents(entry)
   const hasMirror = listed.some((agent) => agent.host)
   const [links, setLinks] = useState<MirrorLink[]>([])
+  const [slots, setSlots] = useState<number>()
   const [flow, setFlow] = useState<Flow>()
   const [loadingError, setLoadingError] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -83,6 +84,18 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
     )
     return () => { live = false }
   }, [flowId, item.node_id, online, retry])
+
+  const parallelBound = flow?.bounds?.max_parallel ?? 1
+  useEffect(() => {
+    if (!online || parallelBound <= 1) return
+    let live = true
+    setSlots(undefined)
+    void rpc().request<FlowConfigGetResult>(item.node_id, METHODS.FLOW_CONFIG_GET, {}).then(
+      result => { if (live) setSlots(result.config.max_sessions) },
+      () => { if (live) setSlots(undefined) },
+    )
+    return () => { live = false }
+  }, [item.node_id, online, parallelBound])
 
   const bound = flow?.bounds?.max_dispatches
   const maxText = maxInput ?? (bound === undefined ? '' : String(Math.max(1, bound)))
@@ -155,6 +168,13 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
       {flow?.errors?.length && !flow.builtin ? <InvalidFlow node={item.node_id} id={flowId} name={flow.name} />
         : flow?.errors?.length || (flow && bound === undefined) ? <p role="alert" className="text-danger">{t('flows.templateFailed')}</p> : null}
       {bound !== undefined ? <p className="text-fg-muted">{t('flows.worstCase', { count: bound })}</p> : null}
+      {parallelBound > 1 && <>
+        <p className="text-fg-muted">{t('flows.parallelBound', { n: parallelBound })}</p>
+        {slots !== undefined && parallelBound > slots && <p className="text-warning">
+          {t('flows.parallelSlots', { count: slots })}{' '}
+          <Link to="/flows" hash={'flow-settings-' + item.node_id} className="text-accent-text underline">{t('flows.nodeSettings')}</Link>
+        </p>}
+      </>}
       {quota.map((hint) => (
         <p key={hint.nodeId} className={hint.short ? 'text-warning' : 'text-fg-muted'} data-testid="flow-quota" data-short={hint.short}>
           {t('flows.quotaLeft', { name: cleanHintText(hint.name) || hint.nodeId, count: hint.remaining })}

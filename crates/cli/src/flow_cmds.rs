@@ -123,6 +123,7 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
         }
         FlowCmd::Save { file } => {
             let mut flow = read_definition(&file)?;
+            check_parallel_support(&flow, info.capabilities.flow_parallel)?;
             flow.entry("id").or_insert_with(|| json!(uuid::Uuid::new_v4().to_string()));
             display(app, &conn, methods::FLOW_PUT, json!({ "flow": flow }), |saved: &Flow| {
                 format!(
@@ -297,6 +298,31 @@ fn read_definition(path: &Path) -> Result<serde_json::Map<String, Value>> {
     read_json(path)
 }
 
+fn check_parallel_support(flow: &serde_json::Map<String, Value>, supported: bool) -> Result<()> {
+    fn needs_parallel(node: &Value) -> bool {
+        let Some(node) = node.as_object() else { return false };
+        node.get("kind").and_then(Value::as_str) == Some("parallel")
+            || node.get("resolve").is_some_and(|resolve| !resolve.is_null())
+            || (node.get("kind").and_then(Value::as_str) == Some("map")
+                && node.get("parallel").and_then(Value::as_u64).is_some_and(|n| n > 1))
+            || node.get("body").is_some_and(body_needs_parallel)
+            || node.get("otherwise").is_some_and(body_needs_parallel)
+            || node.get("branches").is_some_and(body_needs_parallel)
+    }
+    fn body_needs_parallel(body: &Value) -> bool {
+        body.as_array().is_some_and(|body| body.iter().any(needs_parallel))
+    }
+    if !supported && flow.get("body").is_some_and(body_needs_parallel) {
+        return Err(CliError::new(
+            EXIT_ERROR,
+            "unsupported",
+            "this node does not advertise capabilities.flow_parallel; an older daemon would ignore map.parallel \
+             and resolve and save a parallel map as serial. Upgrade the daemon before saving this definition",
+        ));
+    }
+    Ok(())
+}
+
 async fn todo_id(conn: &Conn, key: &str) -> Result<String> {
     Ok(match todo_cmds::resolve_todo(conn, key, false).await? {
         Ok(todo) => todo.id,
@@ -396,7 +422,17 @@ fn start_params(todo_id: String, args: FlowRunArgs) -> FlowStartParams {
 }
 
 fn resume_params(args: FlowResumeArgs) -> FlowRunResumeParams {
+    let args = args.0;
     FlowRunResumeParams {
+        merge: args.merge.map(|action| FlowResumeMerge {
+            action: match action.as_str() {
+                "agent" => FlowMergeAction::Agent,
+                "resolved" => FlowMergeAction::Resolved,
+                "drop" => FlowMergeAction::Drop,
+                _ => unreachable!("clap validates merge actions"),
+            },
+            role: args.merge_role,
+        }),
         id: args.run,
         limits: limits(args.limits),
         clear: args.no_deadline.then_some(FlowClearLimit::DeadlineMs).into_iter().collect(),
@@ -530,6 +566,94 @@ mod tests {
     use super::*;
     use crate::cli::{Cli, Command};
     use clap::Parser;
+
+    #[test]
+    fn saving_parallel_definitions_requires_the_capability_even_in_nested_bodies() {
+        for node in [
+            json!({"kind":"parallel","id":"p","branches":[]}),
+            json!({"kind":"map","id":"m","parallel":2}),
+            json!({"kind":"map","id":"m","resolve":{"role":"worker"}}),
+        ] {
+            for body in [
+                json!([node.clone()]),
+                json!([{"kind":"loop","body":[node.clone()]}]),
+                json!([{"kind":"choice","branches":[{"body":[node.clone()]}]}]),
+                json!([{"kind":"choice","otherwise":[node.clone()]}]),
+            ] {
+                let flow = json!({"body":body});
+                let err = check_parallel_support(flow.as_object().unwrap(), false).unwrap_err();
+                assert_eq!((err.exit, err.code.as_str()), (1, "unsupported"));
+                assert!(err.message.contains("capabilities.flow_parallel") && err.message.contains("serial"));
+                assert!(check_parallel_support(flow.as_object().unwrap(), true).is_ok());
+            }
+        }
+        for node in [
+            json!({"kind":"map","parallel":1,"resolve":null}),
+            json!({"kind":"map"}),
+            json!({"kind":"future","extra":{"kind":"parallel"}}),
+            json!({"kind":"agent","outputs":{"resolve":{"kind":"text"}}}),
+        ] {
+            let flow = json!({"body":[node]});
+            assert!(check_parallel_support(flow.as_object().unwrap(), false).is_ok());
+        }
+    }
+
+    #[test]
+    fn resume_merge_actions_serialize_without_loop_fields_and_accept_limits() {
+        for (flags, merge) in [
+            (vec!["--merge", "agent"], json!({"action":"agent"})),
+            (vec!["--merge", "agent", "--merge-role", "worker"], json!({"action":"agent","role":"worker"})),
+            (vec!["--merge", "resolved"], json!({"action":"resolved"})),
+            (vec!["--merge", "drop"], json!({"action":"drop"})),
+        ] {
+            let mut args = vec!["anycon", "flow", "resume", "run"];
+            args.extend(flags);
+            args.extend(["--no-deadline", "--max-dispatches", "42"]);
+            let Command::Flow(FlowCmd::Resume(args)) = Cli::try_parse_from(args).unwrap().command else {
+                panic!("expected resume");
+            };
+            assert_eq!(
+                serde_json::to_value(resume_params(args)).unwrap(),
+                json!({
+                    "id":"run", "merge":merge, "clear":["deadline_ms"], "limits":{"max_dispatches":42}
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn clap_rejects_invalid_merge_combinations_before_connecting() {
+        for flags in [
+            vec!["--merge-role", "worker"],
+            vec!["--merge", "resolved", "--merge-role", "worker"],
+            vec!["--merge-role", "worker", "--merge", "drop"],
+            vec!["--merge", "agent", "--again"],
+            vec!["--merge", "resolved", "--proceed"],
+            vec!["--again", "--merge", "drop"],
+            vec!["--merge", "future"],
+            vec!["--merge", "agent", "--merge-role", "bad-role"],
+        ] {
+            let mut args = vec!["anycon", "flow", "resume", "run"];
+            args.extend(flags);
+            let err = Cli::try_parse_from(&args).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{args:?}: {err}");
+        }
+        let help = Cli::try_parse_from(["anycon", "flow", "resume", "--help"]).unwrap_err().to_string();
+        for expected in [
+            "--merge",
+            "agent",
+            "resolved",
+            "drop",
+            "--merge-role",
+            "resolve.role",
+            "git reference",
+            "staged or already committed merge",
+        ] {
+            assert!(help.contains(expected), "{expected}: {help}");
+        }
+        let show_help = Cli::try_parse_from(["anycon", "flow", "show", "--help"]).unwrap_err().to_string();
+        assert!(show_help.contains("step outline"), "{show_help}");
+    }
 
     #[test]
     fn draft_waits_at_least_sixteen_minutes_and_respects_longer_rpc_timeouts() {

@@ -1713,12 +1713,6 @@ impl Sessions {
                 "worktree_remove_failed",
             ));
         }
-        // 运行存下的引用（`refs/anycon/flows/<运行 id>/`）随运行的 worktree 一起清掉；尽力而为，不让移除失败
-        if let (Some(run_id), Some(dir)) = (&row.run_id, &project_dir) {
-            if let Err(e) = crate::flows::git::delete_run_refs(self.d.worktrees.git(), dir, run_id).await {
-                tracing::warn!(run = %run_id, kind = ?e.kind, "could not delete the refs saved by a flow run");
-            }
-        }
         // 会话已经删了的连行一起删；会话还在（已归档）的置 removed
         if session_alive {
             let mut updated = row.clone();
@@ -1726,6 +1720,35 @@ impl Sessions {
             warn_err("save the worktree record", self.d.store.upsert_worktree(&updated).await);
         } else {
             warn_err("delete the worktree record", self.d.store.delete_worktree(&row.id).await);
+        }
+        // 先记下移除结果，再判断是否还有别的工作区；两个车道同时移除也能认出最后一个。
+        // 移除车道不单独删引用；无根工作区且运行已结束时，最后一次移除才清掉全部引用。
+        if let (Some(run_id), Some(dir)) = (&row.run_id, &project_dir) {
+            if row.flow_lane.is_some() {
+                let ctx = self.twin_ctx.read().unwrap().upgrade();
+                if let Some(c) = ctx {
+                    crate::flows::worktree::cleanup_run_refs(
+                        &c.flows.maintenance(run_id),
+                        &self.d.store,
+                        self.d.worktrees.git(),
+                        dir,
+                        run_id,
+                    )
+                    .await;
+                    drop(c.flows.maintenance_reaper(run_id));
+                }
+            } else {
+                match crate::flows::git::delete_run_refs(self.d.worktrees.git(), dir, run_id).await {
+                    Ok(_) => {
+                        if self.d.store.flow_refs_cleaned(run_id).await.is_err() {
+                            tracing::warn!(run=%run_id,code="store","cannot save completed flow reference cleanup");
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(run = %run_id, kind = ?e.kind, "could not delete the refs saved by a flow run")
+                    }
+                }
+            }
         }
         Ok(out)
     }

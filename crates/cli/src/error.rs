@@ -69,6 +69,13 @@ impl CliError {
                 message.push_str(&format!(" ({})", visible(&detail.join(": "))));
             }
             append_call_usage(&mut message, data);
+            if rpc.stable_code() == Some(ErrorCode::Invalid) && data.reason.as_deref() == Some("unresolved") {
+                message.push_str(
+                    ". There are still unresolved merge conflicts. Run anycon flow status <run> to find the \
+                     parent worktree path. Resolve the conflicts there and stage the files with git add, \
+                     then retry --merge resolved",
+                );
+            }
             if !data.names.is_empty() {
                 message.push_str(&format!(" [{}]", visible(&data.names.join(", "))));
             }
@@ -186,6 +193,17 @@ pub type Result<T> = std::result::Result<T, CliError>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unresolved_flow_merges_explain_what_to_fix_and_keep_the_reason() {
+        let mut rpc = RpcError::new(ErrorCode::Invalid, "cannot accept resolution");
+        rpc.data.as_mut().unwrap().reason = Some("unresolved".into());
+        let err = CliError::from_flow_rpc(rpc);
+        assert_eq!((err.exit, err.code.as_str(), err.reason.as_deref()), (2, "invalid", Some("unresolved")));
+        assert!(err.message.contains("still unresolved merge conflicts") && err.message.contains("git add"));
+        assert!(err.message.contains("--merge resolved"));
+        assert!(err.message.contains("anycon flow status <run>") && err.message.contains("parent worktree path"));
+    }
 
     #[test]
     fn flow_draft_refusals_keep_the_rpc_exit_code_reason_and_usage() {

@@ -2,11 +2,11 @@ import type { Flow, FlowNode, FlowRef } from '@/protocol'
 
 export type Step = Exclude<FlowNode, { kind: 'unknown' }>
 export type Kind = Step['kind']
-export type Construct = Extract<Step, { kind: 'loop' | 'choice' | 'map' }>
+export type Construct = Extract<Step, { kind: 'loop' | 'choice' | 'map' | 'parallel' }>
 export type Position = string | number
 
 export function isStep(node: FlowNode): node is Step {
-  return ['agent', 'gate', 'check', 'judge', 'loop', 'map', 'choice'].includes(node.kind)
+  return ['agent', 'gate', 'check', 'judge', 'loop', 'map', 'choice', 'parallel'].includes(node.kind)
 }
 
 export function identifier(title: string, fallback: Kind | 'role' | 'option' | 'field', taken: Iterable<string>): string {
@@ -26,6 +26,7 @@ export function newStep(kind: Kind, flow: Flow, title = ''): Step {
     case 'judge': return { ...common, kind, question: '', values: ['yes', 'no'] }
     case 'loop': return { ...common, kind, max: 3, until: { all: [] }, body: [] }
     case 'map': return { ...common, kind, max: 1, over: { step: '', field: '' }, body: [] }
+    case 'parallel': return { ...common, kind, branches: [{ body: [] }, { body: [] }] }
     case 'choice': return { ...common, kind, branches: [{ when: { all: [] }, body: [] }], otherwise: [] }
   }
 }
@@ -42,6 +43,7 @@ export interface Row {
 export function blocks(node: FlowNode, write = false): FlowNode[][] {
   switch (node.kind) {
     case 'loop': case 'map': return [node.body]
+    case 'parallel': return node.branches.map(b => b.body)
     case 'choice': return [
       ...node.branches.map(b => write ? b.body ??= [] : b.body ?? []),
       write ? node.otherwise ??= [] : node.otherwise ?? [],
@@ -105,7 +107,10 @@ export function renameRole(flow: Flow, name: string, id: string): Flow {
     if (role.differ_from === name) role.differ_from = id
     return [key === name ? id : key, role]
   }))
-  for (const { step } of rows(copy.body)) if (step.kind === 'agent' && step.role === name) step.role = id
+  for (const { step } of rows(copy.body)) {
+    if (step.kind === 'agent' && step.role === name) step.role = id
+    if ((step.kind === 'parallel' || step.kind === 'map') && step.resolve?.role === name) step.resolve.role = id
+  }
   return copy
 }
 
@@ -144,5 +149,16 @@ export function addReview(flow: Flow, pos: Position): Flow {
   const gate = newStep('gate', copy)
   row.body.splice(row.index, 0, { kind: 'gate', id: gate.id, form: 'review', of: row.step.over })
   row.step.over = { step: gate.id, field: 'approved' }
+  return copy
+}
+
+// 校验和保存使用相同定义；输入中的串行值不需要立刻丢掉冲突设置。
+export function normalizeFlow(flow: Flow): Flow {
+  if (!rows(flow.body).some(r => r.step.kind === 'map' && r.step.parallel === 1)) return flow
+  const copy = structuredClone(flow)
+  for (const { step } of rows(copy.body)) if (step.kind === 'map' && step.parallel === 1) {
+    delete step.parallel
+    delete step.resolve
+  }
   return copy
 }

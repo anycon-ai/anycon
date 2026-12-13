@@ -4692,7 +4692,7 @@ FlowExec {
 
 - `[mirror] checks`（缺省 `false`，热加载）：这台机器替镜像设备执行检查的总开关。打开只能在机器上（`anycon config set mirror.checks true`）；`node.set_config` 只接受把它关掉，打开 → `forbidden`（`data.reason = "local_only"`），带节点口令也一样（ADR-85 第 3 条）。`node.info.mirror_checks` 是它的当前值。
 - 关掉时：新的 `mirror.check_start` → `forbidden`（`data.reason = "checks_off"`）；正在跑的远程检查连同进程树杀掉，结果记为 `cancelled`；范围保留。
-- 和 `[mirror] source` 的关系：`source` 关着时镜像设备连不上，远程检查自然也用不了；`checks` 只管检查，不影响镜像 agent。
+- 和 `[mirror] source` 的关系：`source` 关着时镜像设备连不上，远程检查自然也用不了；关掉 `source` 时正在跑的远程检查和关掉 `checks` 一样杀掉、记为 `cancelled`。`checks` 只管检查，不影响镜像 agent。
 
 **C 上：范围**
 
@@ -4711,21 +4711,25 @@ FlowExec {
 **C 上：方法**（加进镜像设备的白名单，§ 29.3）
 
 - `mirror.status` 的结果多一个 `checks?`：开关开着、范围不空时有，`{ projects: [{ project, names, defined: [string] }], remaining, max }`。`defined` 是 `names` 里此刻在 C 上有定义的那些；`remaining` 是今天还剩几次。不带命令行。范围或定义变了，照 § 29.3 发 `mirror.status_changed`。
-- 镜像设备可以用 `blob.put_begin` / `put_chunk` / `put_end` / `discard`，只为上传 bundle：`put_begin` 多一个 `purpose: "git_bundle"`，镜像设备不带它 → `forbidden`。这种 blob 的大小上限是 64 MiB（不受 `sessions.max_attachment_bytes` 限制），每台设备同时至多 2 个，没被 `mirror.check_start` 用掉的 10 分钟后回收。它不能被会话消息引用，`blob.get` 也读不到。
+- 镜像设备可以用 `blob.put_begin` / `put_chunk` / `put_end` / `discard`，只为上传 bundle：`put_begin` 多一个 `purpose: "git_bundle"`，镜像设备不带它 → `forbidden`（`data.reason = "mirror_device"`）；别的设备和本机连接带它 → `forbidden`（`data.reason = "not_mirror_device"`）。这种 blob 的大小上限是 64 MiB（不受 `sessions.max_attachment_bytes` 限制），每台设备同时至多 2 个（上传中的和传完还没用掉的合计），没被 `mirror.check_start` 用掉的 10 分钟后回收。
+  - 它不进 `blobs` 表：文件放在 blob 目录之外的单独目录里，只在内存里登记属于哪台设备、多大、什么时候传完；daemon 启动时清空这个目录。所以它不能被会话消息引用，`blob.get` 读不到，别的设备的 `put_chunk` / `put_end` / `discard` 也碰不到它（`not_found`）；镜像设备的这几个调用也碰不到普通的 blob。
 - **`mirror.check_start { check_id, project, name, base_sha, input_sha, bundle? }`** → `{ accepted_ms }`：
   - `check_id`：B 生成的小写带连字符 UUID，同一个 `check_id` 再来（参数相同）原样返回，不跑第二遍；参数不同 → `invalid`（`data.field = "check_id"`）。
-  - 依次检查，第一个不过的返回（`invalid` 都带 `data.reason`）：开关关着 → `forbidden`（`checks_off`）；（`project`, `name`）不在范围里 → `forbidden`（`out_of_scope`）；项目不存在、不是 git 仓库 → `invalid`（`no_project`）；这条检查在 C 上没有定义 → `invalid`（`undefined`）；今天的次数用完 → `busy`（`budget`）；同时在跑的已经有 `max_checks` 条 → `busy`（`no_capacity`）；C 的仓库里没有 `base_sha` → `invalid`（`base_missing`）；没有 `input_sha` 而没带 `bundle` → `invalid`（`need_bundle`）；`bundle` 不存在、不是 `git_bundle`、`git bundle verify` 不过、导入之后没有 `input_sha` → `invalid`（`bad_bundle`）。
-  - 接受时计一次 `daily_checks`，记一行 `mirror_checks`（见下），在后台开始执行，然后应答。
-- **执行**（C 上，后台）：
-  1. 有 `bundle` 时导入：`git fetch --no-tags <bundle 文件> refs/anycon/check:refs/anycon/remote/<设备 id>/<check_id>`，核对这个引用指向 `input_sha`。没有 `bundle` 时也建这个引用，指向 `input_sha`（防止执行当中被 C 的垃圾回收清掉）。git 调用照 § 10.1 关掉 fsmonitor 和 hook，带超时。
+  - 依次检查，第一个不过的返回（`invalid` 都带 `data.reason`）：开关关着 → `forbidden`（`checks_off`）；（`project`, `name`）不在范围里 → `forbidden`（`out_of_scope`）；项目不存在、不是 git 仓库 → `invalid`（`no_project`）；这条检查在 C 上没有定义 → `invalid`（`undefined`）；今天的次数用完 → `busy`（`budget`）；同时在跑的已经有 `max_checks` 条 → `busy`（`no_capacity`）；C 的仓库里没有 `base_sha` → `invalid`（`base_missing`）；没有 `input_sha` 而没带 `bundle` → `invalid`（`need_bundle`）；`bundle` 不存在（不是这台设备传的、已经回收、C 重启过）→ `invalid`（`bundle_missing`）；`git bundle verify` 不过、导入之后没有 `input_sha` → `invalid`（`bad_bundle`）。C 的仓库里已经有 `input_sha` 时，带来的 `bundle` 不导入，直接删掉。
+  - 带 `bundle` 时在应答之前导入（见下面「执行」第 1 步），导入不了的按上面回 `bad_bundle`。接受时计一次 `daily_checks`，记一行 `mirror_checks`（见下），在后台开始执行，然后应答。
+  - `check_start` 和这台设备别的请求并行处理（同 `mirror.spawn`，导入要几秒）；`check_get` / `check_cancel` 不用等它。
+- **执行**（C 上；第 1 步在 `check_start` 里、应答之前，后面的在后台）：
+  1. 建引用 `refs/anycon/remote/<设备 id>/<check_id>`，指向 `input_sha`（防止执行当中被 C 的垃圾回收清掉）。有 `bundle` 时用导入来建：`git fetch --no-tags <bundle 文件> refs/anycon/check/<check_id>:refs/anycon/remote/<设备 id>/<check_id>`，核对这个引用指向 `input_sha`，然后删掉 bundle 文件。没有 `bundle` 时直接建。git 调用照 § 10.1 关掉 fsmonitor 和 hook，带超时。
   2. 在 C 的项目里建一个临时 worktree：`git worktree add --detach <项目>/.anycon/worktrees/remote-<check_id 前 8 位> <input_sha>`。
   3. 照 § 30.18「执行」第 4、5 步执行 C 上这条检查的定义（用执行那一刻的定义，环境、`ANYCON_AGENT=1`、时限、输出末尾 8 KiB、结尾那一行都相同），工作目录是临时 worktree。
-  4. 不论结果，移除临时 worktree，删掉那个引用和 bundle 文件。
+  4. 不论结果，移除临时 worktree，删掉那个引用。
   5. 结果写进 `mirror_checks`，发 `mirror.check_done`。
 - **`mirror.check_done`**（D→C notification，只推给发起的那台镜像设备）：`{ check_id, status, result?, output?, exit?, error? }`。`status` 是 `done`（有 `result` / `output`）、`failed`（`error.code`：`spawn` 启动不了，`git` 导入或建 worktree 失败，`interrupted` C 在执行当中重启过）、`cancelled`。`exit` 是 `{ code? , signal?: bool, timed_out?: bool }`，只给 B 记审计用。
 - **`mirror.check_get { check_id }`** → 同 `mirror.check_done` 的内容，还在跑时 `status = running`；不存在或已经清掉 → `not_found`。别的设备的 `check_id` → `forbidden`。
 - **`mirror.check_cancel { check_id }`** → `{}`：杀掉进程树，记 `cancelled`；已经结束的是空操作。
 - **`mirror_checks` 表**：check_id（主键）、requester、project、name、input_sha、status、result、output、exit（JSON）、error、started_ms、finished_ms。结束 24 小时后删掉；每台设备至多留 200 行，多了删最早结束的。C 重启时，状态是 `running` 的记为 `failed`（`interrupted`），并清理它们留下的临时 worktree 和引用。
+- **每日次数**另记在表 `mirror_check_days`（requester、day_ms、checks，主键 (requester, day_ms)），做法同 `mirror_turns`（§ 29.3）：`mirror_checks` 的行会被清掉（每台设备至多 200 行，`daily_checks` 却可以到 1000），不能拿来数。
+- **设备被吊销**（补 § 29.3「设备被吊销」）：它正在跑的远程检查连同进程树杀掉，`mirror_checks`、`mirror_check_days` 里它的行和它没用掉的 bundle 一起删掉。
 - **审计**（C 上）：`mirror.check`：`{ requester, check_id, project, name, status, result?, exit_code?, timed_out? }`，结束时记一条，不含命令行和输出。
 - **日志**只带 `check_id`、设备 id 和错误码。
 
@@ -4739,12 +4743,12 @@ FlowExec {
 
 一个放在 C 上的 `check` 步骤：
 
-1. 启动前检查只看节点暂停和截止时间（§ 30.7）：它不占 B 的名额。
+1. 启动前检查只看节点暂停和截止时间（§ 30.7）：它不占 B 的名额。B 发给同一个 C 的、正在跑的远程检查（所有运行、所有车道合计）不超过最近一次 `mirror.status` 里的 `checks.max`：到了上限的步骤先不开始、不建执行，等前面的结束，同名额不够时的等待，不暂停。否则并行的两条车道撞上 `max_checks = 1` 的 C，第二条会被 `no_capacity` 拒绝，让整个运行暂停 5 分钟。
 2. 取运行（或车道，§ 30.21）的 worktree，读此刻的提交作为 `input_sha`；不复核工作区以外的东西，不动工作区。
-3. 建执行（`running`），`FlowExec.node` 是 C 的节点 id。`check_id` 由运行 id 和这条执行的 `seq` 算出来（同 § 30.8 的 `message_id` 的算法，用另一个前缀），所以重发不会跑两遍。
-4. 发 `mirror.check_start`，先不带 `bundle`。回 `need_bundle`：在 B 的项目里 `git bundle create <临时文件> refs/anycon/check`（这个临时引用指向 `input_sha`），只包含 `base_sha..input_sha`（`base_sha` 是运行的 `base_sha`）；超过 64 MiB → 这次执行失败（`error.code = "bundle_too_large"`）。经 blob 通道传给 C（`purpose = "git_bundle"`），再带着 `bundle` 发一次。B 的临时引用和文件用完就删。
-5. 等结果：收到 `mirror.check_done`，或者每 60 秒、每次和 C 重新连上时用 `mirror.check_get` 去取。结果在内存里交接、下一次调度收尾，同本机 `check`。
-6. 收尾：`status = done` → 执行 `ok`，`outputs = { result, output }`，`output_sha = input_sha`，B 的工作区不动（它本来就没被碰过）；审计 `flow.check` 多 `node`。`failed`：`spawn` → 这次执行失败（`spawn`），之后同本机（暂停 `check`，`pause.detail = "spawn"`）；`git` → 失败（`remote_git`），按「失败和重来」；`interrupted` → 同本机的 `interrupted`（每个位置第一次不算次数，重做，用新的 `check_id`：`check_id` 算法里带上 `attempt`）。`cancelled`（C 那边被关掉了开关、被杀掉）→ 按下面「C 不可用」的 `refused` 处理。
+3. 建执行（`running`），`FlowExec.remote_node` 是 C 的节点 id（`FlowExec.node` 已经是步骤 id；本机执行的没有 `remote_node`）。`check_id` 由运行 id、这条执行的 `seq` 和 `attempt` 算出来：同 § 30.8 的 `message_id` 的算法，种子是 `anycon-flow-check:<运行 id>:<seq>:<attempt>`，所以重发不会跑两遍。
+4. 发 `mirror.check_start`，先不带 `bundle`。回 `need_bundle`：在 B 的项目里建临时引用 `refs/anycon/check/<check_id>` 指向 `input_sha`（每个 `check_id` 一个：并行的车道、同一个项目上的几个运行可能同时在打包），`git bundle create <临时文件> refs/anycon/check/<check_id> ^<base_sha>`，只包含 `base_sha..input_sha`（`base_sha` 是运行的 `base_sha`）；超过 64 MiB → 这次执行失败（`error.code = "bundle_too_large"`）。经 blob 通道传给 C（`purpose = "git_bundle"`），再带着 `bundle` 发一次，等应答至多 2 分钟。B 的临时引用和文件用完就删。回 `bundle_missing`（C 重启过、bundle 被回收了）：重新打包上传，再发一次；第二次还是 `bundle_missing` 按 `bad_bundle` 处理。
+5. 等结果：收到 `mirror.check_done`，或者每 60 秒、每次和 C 重新连上时用 `mirror.check_get` 去取。结果在内存里交接、下一次调度收尾，同本机 `check`。B 重启之后，库里 `running` 的远程执行不按 `interrupted` 算：先 `mirror.check_get`；`not_found`（还没被接受过，或者 C 那边已经清掉）就从第 4 步用同一个 `check_id` 重新发。
+6. 收尾：`status = done` → 执行 `ok`，`outputs = { result, output }`，`output_sha = input_sha`，B 的工作区不动（它本来就没被碰过）；审计 `flow.check` 多 `remote_node`。`failed`：`spawn` → 这次执行失败（`spawn`），之后同本机（暂停 `check`，`pause.detail = "spawn"`）；`git` → 失败（`remote_git`），按「失败和重来」；`interrupted` → 同本机的 `interrupted`（每个位置第一次不算次数，重做；新的一次 `attempt` 不同，`check_id` 也就不同）。`cancelled`（C 那边被关掉了开关、被杀掉）→ 按下面「C 不可用」的 `refused` 处理。
 7. 运行被取消：发 `mirror.check_cancel`（C 不在就算了，C 那边的检查会跑完，结果没人取，24 小时后清掉）。
 
 **C 不可用**（沿用 § 30.16 的做法）
@@ -4765,17 +4769,17 @@ FlowExec {
 - `capabilities.flow_remote_check`、`capabilities.mirror_checks`、`node.info.mirror_checks`。
 - `MirrorStatus.checks?`、`MirrorScope` 的 `checks` / `daily_checks` / `max_checks`。
 - `mirror.check_start` / `mirror.check_get` / `mirror.check_cancel`、`mirror.check_done`；`blob.put_begin` 的 `purpose`。
-- `flow.start` 的 `checks`；`FlowRun.checks`；`FlowExec.node`；`FlowPauseReason` 多 `node_unavailable`。
+- `flow.start` 的 `checks`；`FlowRun.checks`；`FlowExec.remote_node`；`FlowPauseReason` 多 `node_unavailable`。
 
-**存储**：迁移 `0037_remote_checks.sql`：`mirror_scopes` 多 `checks`（JSON）、`daily_checks`、`max_checks`；新表 `mirror_checks`；`flow_runs.checks`（JSON）；`flow_execs.node`。
+**存储**：迁移 `0037_remote_checks.sql`：`mirror_scopes` 多 `checks`（JSON）、`daily_checks`、`max_checks`；新表 `mirror_checks`、`mirror_check_days`；`flow_runs.checks`（JSON）；`flow_execs.remote_node`。bundle 不进库。
 
 **客户端**
 
 - **Web**（实现时写进 [web.md § 17](web.md#17-流程) 和 § 16）：
   - 开始运行的表单里，每个 `check` 步骤多一个「在哪里跑」：本机（这个项目上有定义时），以及每个镜像连接里 `mirror.status.checks` 列出了这个名字的节点（「<节点名> · <项目>」）。选了别的节点时写明：「这一步时的代码会传到 <节点名>，在那里执行它上面定义的检查命令」。
   - 运行视图里放在别的节点上的 `check` 一行写「在 <节点名> 上」；`node_unavailable` 的暂停按 `pause.detail` 说人话，同 `agent_unavailable`。
-  - C 的节点设置 →「镜像」→ 设备：每台镜像设备下面多一段「远程检查」，只读：开关的状态、范围（项目和名字）、今天用了几次、同时几条；说明打开和放宽要在机器上运行的命令（带复制按钮）；「关掉」按钮（`node.set_config { mirror.checks: false }`）和「收回这台设备的远程检查」（`mirror.scope_set` 清空 `checks`）。
-- **CLI**（实现时写进 [cli.md § 3.11](cli.md#311-anycon-flow) 和镜像那一节）：
+  - C 的节点设置 →「设备」（[web.md § 16.2](web.md#162-有-agent-的节点节点设置设备)）：每台镜像设备的范围对话框里多一段「远程检查」，只读：开关的状态、范围（项目和名字）、今天用了几次、同时几条；说明打开和放宽要在机器上运行的命令（带复制按钮）；「关掉」按钮（`node.set_config { mirror.checks: false }`）和「收回这台设备的远程检查」（`mirror.scope_set` 清空 `checks`）。
+- **CLI**（实现时写进 [cli.md § 3.11](cli.md#311-anycon-flow) 和本文 § 29.2 的「CLI」一条，`anycon mirror` 的命令写在那里）：
   - B 上 `anycon flow run … --check <步骤 id>=<节点>[:<项目>]`，节点的写法同 `--role`；项目缺省取运行的项目名。
   - C 上 `anycon mirror set-scope --requester <device> [--check <项目>:<名字>]… [--no-checks] [--daily-checks <n>] [--max-checks <n>]`；`anycon mirror scope` 显示这三项和今天的用量。
   - `anycon flow status` 写出每个远程 `check` 在哪个节点上，以及 `node_unavailable` 的原因。
@@ -4783,8 +4787,8 @@ FlowExec {
 
 **测试**
 
-- C 侧：开关关着、范围之外、项目或定义不在、次数和并发、`base_missing`、`need_bundle`、坏的 bundle；同一个 `check_id` 不跑两遍；执行之后临时 worktree 和引用都不在了；重启之后 `running` 的记成 `interrupted` 并清理；`mirror.scope_set` 经 hub 放宽被拒、收紧可以；`node.set_config` 打开 `mirror.checks` 被拒。
-- B 侧（用进程内的假 C）：`flow.start` 的 `checks` 校验；结果和本机 `check` 一样进 `outputs`、驱动 `loop.until`；`need_bundle` 之后带 bundle 重发；C 离线时暂停、回来自己恢复；`budget` 按间隔再试；`out_of_scope` 暂停 `check` 等人；C 重启打断时重做一次不算次数；取消运行时发 `check_cancel`。
+- C 侧：开关关着、范围之外、项目或定义不在、次数和并发、`base_missing`、`need_bundle`、`bundle_missing`、坏的 bundle；bundle 读不到、引用不了，别的设备碰不到；同一个 `check_id` 不跑两遍；关掉 `checks` 或 `source`、吊销设备时正在跑的被杀掉；执行之后临时 worktree 和引用都不在了；重启之后 `running` 的记成 `interrupted` 并清理；`mirror.scope_set` 经 hub 放宽被拒、收紧可以；`node.set_config` 打开 `mirror.checks` 被拒。
+- B 侧（经 hub 连一台进程内的真 C daemon，做法同 `tests/mirror_link.rs`；拒绝、断线这些难造的情况用假的对端）：`flow.start` 的 `checks` 校验；结果和本机 `check` 一样进 `outputs`、驱动 `loop.until`；`need_bundle` 之后带 bundle 重发，`bundle_missing` 之后重新上传；并行的车道对同一个 C 不超过 `checks.max`；B 重启之后先 `check_get` 再决定重发；C 离线时暂停、回来自己恢复；`budget` 按间隔再试；`out_of_scope` 暂停 `check` 等人；C 重启打断时重做一次不算次数；取消运行时发 `check_cancel`。
 - 在两台真实的机器上（一台 macOS、一台 Windows 或 Linux）跑一次：B 上的流程在 C 上跑测试，`loop` 按结果转。
 
 **代价 / 限制**（威胁模型的全文在 ADR-85「代价」，实现时同时改 [architecture.md § 5.6](../architecture.md#56-威胁模型)、`docs/privacy.md` / `docs/privacy.zh-CN.md`、两份 README 的隐私要点和 `SECURITY.md`）

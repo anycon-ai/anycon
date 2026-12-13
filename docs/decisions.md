@@ -3116,3 +3116,14 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 - **两边的仓库要接近**：C 上的克隆没有这次运行的 base，就跑不了。
 - **被忽略的文件不在临时 worktree 里**：每次远程检查都是一份新检出，构建缓存不共享，第一次构建从头来。
 - 威胁模型变了：实现时同时改 [architecture.md § 5.6](architecture.md#56-威胁模型)、`docs/privacy.md` / `docs/privacy.zh-CN.md`、两份 README 的隐私要点和 `SECURITY.md`。
+
+**实现前的规格修订**（[spec/daemon.md § 30.22](spec/daemon.md#3022-远程检查) 已同步；决定本身不变）：
+
+- 执行记录上 C 的节点 id 叫 `FlowExec.remote_node`：`FlowExec.node` 和 `flow_execs.node` 已经是步骤 id，审计 `flow.check` 的 `node` 也是。
+- B 打包用的临时引用按 `check_id` 分开（`refs/anycon/check/<check_id>`）：并行的车道和同一个项目上的几个运行可能同时在打包。
+- B 发给同一个 C 的远程检查不超过 C 给的 `max_checks`，多出来的在 B 上等，不去撞 `no_capacity`：被拒绝会让整个运行暂停 5 分钟。
+- C 上的 bundle 不进 `blobs` 表，放单独的目录、只在内存里登记，所以会话消息和 `blob.get` 都碰不到；C 重启过、bundle 被回收了回 `bundle_missing`，B 重新上传一次，不当成坏 bundle 去等人。
+- C 在应答 `check_start` 之前导入 bundle（这样才能回 `bad_bundle`），所以 `check_start` 和这台设备别的请求并行处理。
+- 每日次数另用一张按天计数的表：`mirror_checks` 每台设备只留 200 行，数不到 1000 次。
+- 关掉 `[mirror] source`、吊销设备时，正在跑的远程检查同关掉 `checks` 一样杀掉；吊销还删掉这台设备的记录。
+- B 重启之后，正在跑的远程执行先向 C 取结果，取不到再用同一个 `check_id` 重发，不按 `interrupted` 重做。

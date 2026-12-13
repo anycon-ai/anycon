@@ -133,6 +133,35 @@ fn released(dir: &Path) -> bool {
     File::options().read(true).write(true).open(dir.join("alive")).unwrap().try_lock().is_ok()
 }
 
+/// 写下 git_state 暂停后，同一次调度还会复核未收尾的执行。Windows 上 git 以工作区为当前目录时不能改名。
+/// 先等调度结束，再以操作成功为准等句柄释放；只重试改名和只读查询，不重试结果断言。
+async fn after_check<T>(r: &Rig, mut op: impl AsyncFnMut() -> Result<T, String>) -> T {
+    let mut last = String::from("waiting for flow close-out");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        r.td().ctx.flows.wait_idle().await;
+        loop {
+            match op().await {
+                Ok(value) => return value,
+                Err(e) => last = e,
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("worktree still unavailable after check: {last}"))
+}
+
+async fn read_git_after_check(r: &Rig, dir: &Path, args: &[&str]) -> String {
+    after_check(r, async || {
+        let out = r.td().ctx.worktrees.git().at(dir).args(args).secs(10).run().await.map_err(|e| e.to_string())?;
+        if !out.success() {
+            return Err(format!("git {args:?} failed: {}", out.err_tail(1000)));
+        }
+        Ok(out.text().trim().to_owned())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn check_keeps_tail_saves_tracked_and_new_files_and_leaves_ignored_files() {
     let mut r = Rig::with(&[("agents.env.FLOW_AGENT_ONLY", "private")]).await;
@@ -157,7 +186,10 @@ async fn check_keeps_tail_saves_tracked_and_new_files_and_leaves_ignored_files()
     assert!(!dir.join("added").exists());
     assert!(dir.join("cache").exists());
     for (name, content) in [("README.md", "changed"), ("added", "new")] {
-        assert_eq!(r.timed_git(&dir, &["show", &format!("refs/anycon/flows/{run}/1:{name}")]).await, content);
+        assert_eq!(
+            read_git_after_check(&r, &dir, &["show", &format!("refs/anycon/flows/{run}/1:{name}")]).await,
+            content
+        );
     }
     r.wait_audit("flow.check", 2).await;
     let audit = r.audit("flow.check").await;
@@ -195,10 +227,13 @@ async fn spawn_failure_saves_and_restores_existing_changes_before_pausing() {
     assert_eq!(exec.status, FlowExecStatus::Failed);
     assert_eq!(exec.error.as_ref().unwrap().code, "spawn");
     assert_eq!(exec.input_sha.as_deref(), Some(input.as_str()));
-    assert_eq!(r.timed_git(&dir, &["rev-parse", "HEAD"]).await, input);
-    assert!(r.timed_git(&dir, &["status", "--porcelain"]).await.is_empty());
+    assert_eq!(read_git_after_check(&r, &dir, &["rev-parse", "HEAD"]).await, input);
+    assert!(read_git_after_check(&r, &dir, &["status", "--porcelain"]).await.is_empty());
     for (name, contents) in [("README.md", "edited"), ("new.txt", "untracked")] {
-        assert_eq!(r.timed_git(&dir, &["show", &format!("refs/anycon/flows/{run}/1:{name}")]).await, contents);
+        assert_eq!(
+            read_git_after_check(&r, &dir, &["show", &format!("refs/anycon/flows/{run}/1:{name}")]).await,
+            contents
+        );
     }
     r.wait_audit("flow.check", 1).await;
     let audit = r.audit("flow.check").await;
@@ -227,10 +262,11 @@ async fn cancelling_before_closeout_git_preserves_check_and_agent_edits() {
         let cancelled: FlowRun = r.f.call(methods::FLOW_RUN_CANCEL, json!({"id":run})).await.unwrap();
         assert_eq!(cancelled.status, FlowRunStatus::Cancelled);
         gate.release.notify_one();
-        r.td().ctx.flows.wait_idle().await;
         assert_eq!(r.execs(&run).await[0].exec.error.as_ref().unwrap().code, "cancelled");
-        assert_eq!(r.timed_git(&dir, &["rev-parse", "HEAD"]).await, input);
-        assert!(r.timed_git(&dir, &["for-each-ref", &format!("refs/anycon/flows/{run}/")]).await.is_empty());
+        assert_eq!(read_git_after_check(&r, &dir, &["rev-parse", "HEAD"]).await, input);
+        assert!(read_git_after_check(&r, &dir, &["for-each-ref", &format!("refs/anycon/flows/{run}/")])
+            .await
+            .is_empty());
         assert_eq!(fs::read_to_string(dir.join("README.md")).unwrap(), "changed");
         assert_eq!(fs::read_to_string(dir.join("added")).unwrap(), "new");
     }
@@ -610,7 +646,9 @@ async fn check_result_survives_git_and_worktree_pauses_until_restore() {
     assert!(wt.join("trace").exists());
     assert_eq!(r.execs(&run).await[0].exec.status, FlowExecStatus::Running);
     // 人把目录移走，恢复时按原分支重建。已经拿到的命令结果不丢，也不再跑一次。
-    fs::rename(&wt, r.td().dir.path().join("saved")).unwrap();
+    let saved = r.td().dir.path().join("saved");
+    after_check(&r, async || fs::rename(&wt, &saved).map_err(|e| format!("rename: {e}"))).await;
+    assert_eq!(fs::read_to_string(saved.join("trace")).unwrap(), "must survive");
     r.resume(&run, json!({})).await.unwrap();
     r.wait_pause(&run, FlowPauseReason::Worktree).await;
     r.resume(&run, json!({})).await.unwrap();

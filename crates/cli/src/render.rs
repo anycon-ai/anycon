@@ -207,11 +207,11 @@ fn agent_unavailable_text(pause: &FlowPause, run: &FlowRun, node_name: &str) -> 
         )),
         "refused" => Some(match pause.resume_at_ms {
             Some(at) => format!(
-                "{node_name} refused this step (scope, capacity or quota). Next automatic retry at {}.",
+                "This step was refused by {node_name} (scope, capacity or quota). Next automatic retry at {}.",
                 flow_utc(at)
             ),
             None => format!(
-                "{node_name} refused this step (scope, capacity or quota). \
+                "This step was refused by {node_name} (scope, capacity or quota). \
                  Resume the run when that is sorted out: anycon flow resume {}.",
                 flow_text(&run.id)
             ),
@@ -239,13 +239,13 @@ fn node_unavailable_text(pause: &FlowPause, run: &FlowRun, links: &[MirrorLink])
         )),
         "refused" => Some(match pause.resume_at_ms {
             Some(at) => format!(
-                "{name} refused this check (daily limit, capacity, or the check was stopped there). Next automatic \
-                 retry at {}.",
+                "This check was refused by {name} (daily limit, capacity, or the check was stopped there). Next \
+                 automatic retry at {}.",
                 flow_utc(at)
             ),
             None => format!(
-                "{name} refused this check (daily limit, capacity, or the check was stopped there). Resume the run \
-                 when that is sorted out: anycon flow resume {run_id}."
+                "This check was refused by {name} (daily limit, capacity, or the check was stopped there). Resume \
+                 the run when that is sorted out: anycon flow resume {run_id}."
             ),
         }),
         _ => None,
@@ -2621,8 +2621,8 @@ mod tests {
         let links = check_links("builder");
         let result = paused_remote_check("node_unavailable", "refused", Some(1796083200000));
         let shown = flow_status(&result, &[], &links, false);
-        // 句首的节点名会大写。
-        assert!(shown.contains("Pause: Builder refused this check"), "{shown}");
+        // 节点名照原样写，不因为在句首而改大小写。
+        assert!(shown.contains("Pause: This check was refused by builder (daily limit"), "{shown}");
         assert!(shown.contains("Next automatic retry at 2026-12-01 00:00:00 UTC."), "{shown}");
         let shown = flow_status(&paused_remote_check("node_unavailable", "refused", None), &[], &links, false);
         assert!(shown.contains("when that is sorted out: anycon flow resume run-id."), "{shown}");
@@ -2671,7 +2671,7 @@ mod tests {
         let shown = flow_status(&paused_on_agent("refused", Some(1796083200000)), &agents, &[], false);
         assert!(
             shown.contains(
-                "Pause: Lab [2J refused this step (scope, capacity or quota). \
+                "Pause: This step was refused by Lab [2J (scope, capacity or quota). \
                  Next automatic retry at 2026-12-01 00:00:00 UTC. (step build, #3)\n"
             ),
             "{shown}"
@@ -2698,7 +2698,10 @@ mod tests {
         // `plan` 用的角色没有解析好的 agent：找不到节点
         result.run.pause.as_mut().unwrap().node = Some("plan".into());
         let shown = flow_status(&result, &[], &[], false);
-        assert!(shown.contains("Pause: The other node refused this step (scope, capacity or quota)."), "{shown}");
+        assert!(
+            shown.contains("Pause: This step was refused by the other node (scope, capacity or quota)."),
+            "{shown}"
+        );
         assert!(shown.contains("(step plan, #3)"), "{shown}");
     }
 

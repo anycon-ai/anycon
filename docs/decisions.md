@@ -3128,3 +3128,4 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 - 关掉 `[mirror] source`、吊销设备时，正在跑的远程检查同关掉 `checks` 一样杀掉；吊销还删掉这台设备的记录。
 - B 重启之后，正在跑的远程执行先向 C 取结果，取不到再用同一个 `check_id` 重发，不按 `interrupted` 重做。
 - 实现时补上的：C 已经把一个 `check_id` 记成 `cancelled` 时，B 换下一代 id 再发（C 按 id 去重，同一个只会拿回那条取消的记录）；上传当中 C 回 `not_found` 同 `bundle_missing`；连接层的拒绝按 `refused` 定时再试，认不出的拒绝原因停下来等人。
+- C 上的临时 worktree 放在 `.anycon/remote-checks/<check_id>`，不和会话的 worktree 共用 `.anycon/worktrees/`：同一个目录下，B 给的 id 前缀可能撞上一个会话 worktree 的目录名，而清理会删掉它。镜像设备被暂停时不接新的检查；项目离开一个名字之前先停掉它上面的远程检查；有远程检查在跑时不装更新。

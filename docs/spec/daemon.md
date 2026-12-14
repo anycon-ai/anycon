@@ -2030,7 +2030,7 @@ macOS（arm64 / x64）和 Linux（arm64 / x64 GNU）的独立 `anycon` 二进制
 - 版本是严格的、比运行版本高的正式 `X.Y.Z`。两个地址由版本和平台拼到 `https://github.com/anycon-ai/anycon/releases/download/v<版本>/`，分别取 `anycon-<target>.tar.gz` 和 `provenance.sigstore.json`。GitHub 发布资产实测跳到 `release-assets.githubusercontent.com`。跳转只允许这两个主机的 HTTPS 443，webpki 验证，最多 4 跳。两个资产合计最多 180 秒，压缩包最多 128 MiB，证明最多 512 KiB。下载放在数据目录下仅属主访问的 `.anycon-update-download-*` 临时目录。下次 daemon 启动会清理残留，进行中事务的目录保留。日志不带回应内容或跳转 URL。
 - 固定 `sigstore-verify` 0.17.0，关 TUF，用内置的 Sigstore public-good trusted root 和 ring。校验不用网络。必须通过 Fulcio 证书链、Rekor inclusion proof、签名 checkpoint 和 inclusion promise（SET）、证书在经过认证的日志时间有效。OIDC issuer 必须是 `https://token.actions.githubusercontent.com`，URI SAN 必须是 `https://github.com/anycon-ai/anycon/.github/workflows/release.yml@refs/tags/v<要安装的版本>`。DSSE 的 in-toto v1 payload 必须为 `https://slsa.dev/provenance/v1`，同一条 subject 要同时匹配包名和已下载压缩包的 SHA-256。缺证据或校验失败即放弃。
 - 解包最多 256 MiB。只写普通的 `anycon` 和许可证文件，校验顶层目录、路径和文件类型。任何符号链接、硬链接、设备或路径穿越均拒绝。原子替换前给候选程序 10 秒跑 `--version`，同时核对成功退出和版本。替换用同安装目录的临时文件加 rename。旧版保留到下一次成功安装。成功时尽力更新 `<安装目录>/../share/doc/anycon` 下的许可证。
-- 自动和远程触发，及默认本机触发，等到没有 `queued` / `starting` / `running` / `waiting_permission` 会话、agent 后台任务或 Twin 正在判断。等待期间 RPC、Twin 和周期项照常运行。首次确认空闲后才尝试锁住新任务入口，并在锁内复查，随后收尾并启动监督进程。
+- 自动和远程触发，及默认本机触发，等到没有 `queued` / `starting` / `running` / `waiting_permission` 会话、agent 后台任务、Twin 正在判断或替镜像设备执行的远程检查（§ 30.22）。等待期间 RPC、Twin 和周期项照常运行。首次确认空闲后才尝试锁住新任务入口，并在锁内复查，随后收尾并启动监督进程。
 - `session.fork` 在整个请求期间持有更新门的读锁，包括复制 scratch 目录和提交新会话。并发执行的 `session.import_list` 和 `session.import` 拿到查询名额后持有这把读锁，直到 RPC 结束。daemon 侧等待超时时释放读锁，查询进程可能仍在后台收尾，期间继续占用查询名额。新的导入查询在安装门持有写锁期间返回 `busy`。已保存但尚未首次发送的 `pending_fork` 是可跨重启恢复的待分叉句柄。
 
 ### 24.8 试启动、回滚和限制
@@ -4705,29 +4705,32 @@ FlowExec {
 | `max_checks` | 1 | 这台设备同时最多几条，1–4 |
 
 - **放宽只在机器上**：`mirror.scope_set` 带这三个字段时，经 hub 来的连接只能收紧（`checks` 是原来的子集、两个数字不大于原来的）；放宽的 → `forbidden`（`data.reason = "local_only"`）。本机通道上随意。`mirror.scope_get` 照常返回这三项。
-- 项目按名字记，规则同检查命令的定义（§ 30.18「跟着项目名」）：项目经 anycon 改名、移进回收站、解除关联时，范围里这个名字的条目一起删掉。
+- 项目按名字记，规则同检查命令的定义（§ 30.18「跟着项目名」）：项目经 anycon 改名、移进回收站、解除关联时，范围里这个名字的条目一起删掉，这个项目上正在跑的远程检查先停掉（记 `cancelled`）、清理完临时 worktree 和引用，再动文件系统。
+- 新加进范围的项目此刻必须存在，否则 `invalid`（`data.field = "checks"`，`data.reason = "no_project"`）：不存在的名字一出现就会被上一条清掉。原来就在范围里的条目不复查。
 - 审计 `mirror.scope_set` 照旧记改了哪些字段。
 
 **C 上：方法**（加进镜像设备的白名单，§ 29.3）
 
 - `mirror.status` 的结果多一个 `checks?`：开关开着、范围不空时有，`{ projects: [{ project, names, defined: [string] }], remaining, max }`。`defined` 是 `names` 里此刻在 C 上有定义的那些；`remaining` 是今天还剩几次。不带命令行。范围或定义变了，照 § 29.3 发 `mirror.status_changed`。
 - 镜像设备可以用 `blob.put_begin` / `put_chunk` / `put_end` / `discard`，只为上传 bundle：`put_begin` 多一个 `purpose: "git_bundle"`，镜像设备不带它 → `forbidden`（`data.reason = "mirror_device"`）；别的设备和本机连接带它 → `forbidden`（`data.reason = "not_mirror_device"`）。这种 blob 的大小上限是 64 MiB（不受 `sessions.max_attachment_bytes` 限制），每台设备同时至多 2 个（上传中的和传完还没用掉的合计），没被 `mirror.check_start` 用掉的 10 分钟后回收。
+  - `[mirror] checks` 或 `source` 关着时 `put_begin` 也回 `forbidden`（`checks_off`）；设备正在被吊销时拒绝。
   - 它不进 `blobs` 表：文件放在 blob 目录之外的单独目录里，只在内存里登记属于哪台设备、多大、什么时候传完；daemon 启动时清空这个目录。所以它不能被会话消息引用，`blob.get` 读不到，别的设备的 `put_chunk` / `put_end` / `discard` 也碰不到它（`not_found`）；镜像设备的这几个调用也碰不到普通的 blob。
 - **`mirror.check_start { check_id, project, name, base_sha, input_sha, bundle? }`** → `{ accepted_ms }`：
   - `check_id`：B 生成的小写带连字符 UUID，同一个 `check_id` 再来（参数相同）原样返回，不跑第二遍；参数不同 → `invalid`（`data.field = "check_id"`）。
-  - 依次检查，第一个不过的返回（`invalid` 都带 `data.reason`）：开关关着 → `forbidden`（`checks_off`）；（`project`, `name`）不在范围里 → `forbidden`（`out_of_scope`）；项目不存在、不是 git 仓库 → `invalid`（`no_project`）；这条检查在 C 上没有定义 → `invalid`（`undefined`）；今天的次数用完 → `busy`（`budget`）；同时在跑的已经有 `max_checks` 条 → `busy`（`no_capacity`）；C 的仓库里没有 `base_sha` → `invalid`（`base_missing`）；没有 `input_sha` 而没带 `bundle` → `invalid`（`need_bundle`）；`bundle` 不存在（不是这台设备传的、已经回收、C 重启过）→ `invalid`（`bundle_missing`）；`git bundle verify` 不过、导入之后没有 `input_sha` → `invalid`（`bad_bundle`）。C 的仓库里已经有 `input_sha` 时，带来的 `bundle` 不导入，直接删掉。
+  - 依次检查，第一个不过的返回（`invalid` 都带 `data.reason`）：开关关着 → `forbidden`（`checks_off`）；（`project`, `name`）不在范围里 → `forbidden`（`out_of_scope`）；项目不存在、不是 git 仓库 → `invalid`（`no_project`）；这条检查在 C 上没有定义 → `invalid`（`undefined`）；这台设备被暂停（范围的 `paused`）→ `busy`（`paused`），正在跑的不杀；今天的次数用完 → `busy`（`budget`）；同时在跑的已经有 `max_checks` 条 → `busy`（`no_capacity`）；C 的仓库里没有 `base_sha` → `invalid`（`base_missing`）；没有 `input_sha` 而没带 `bundle` → `invalid`（`need_bundle`）；`bundle` 不存在（不是这台设备传的、已经回收、C 重启过）→ `invalid`（`bundle_missing`）；`git bundle verify` 不过、导入之后没有 `input_sha` → `invalid`（`bad_bundle`）。C 的仓库里已经有 `input_sha` 时，带来的 `bundle` 不导入，直接删掉。
   - 带 `bundle` 时在应答之前导入（见下面「执行」第 1 步），导入不了的按上面回 `bad_bundle`。接受时计一次 `daily_checks`，记一行 `mirror_checks`（见下），在后台开始执行，然后应答。
-  - `check_start` 和这台设备别的请求并行处理（同 `mirror.spawn`，导入要几秒）；`check_get` / `check_cancel` 不用等它。
+  - `check_start` 和这台设备别的请求并行处理（同 `mirror.spawn`，导入要几秒）；`check_get` / `check_cancel` 不用等它。同一个 `check_id` 的重发先于上面这些检查：已经接受过的原样返回，开关后来关了也一样。C 正在关停时 → `busy`（`closing`）。
 - **执行**（C 上；第 1 步在 `check_start` 里、应答之前，后面的在后台）：
   1. 建引用 `refs/anycon/remote/<设备 id>/<check_id>`，指向 `input_sha`（防止执行当中被 C 的垃圾回收清掉）。有 `bundle` 时用导入来建：`git fetch --no-tags <bundle 文件> refs/anycon/check/<check_id>:refs/anycon/remote/<设备 id>/<check_id>`，核对这个引用指向 `input_sha`，然后删掉 bundle 文件。没有 `bundle` 时直接建。git 调用照 § 10.1 关掉 fsmonitor 和 hook，带超时。
-  2. 在 C 的项目里建一个临时 worktree：`git worktree add --detach <项目>/.anycon/worktrees/remote-<check_id 前 8 位> <input_sha>`。
+  2. 在 C 的项目里建一个临时 worktree：`git worktree add --detach <项目>/.anycon/remote-checks/<check_id> <input_sha>`。目录和会话的 worktree（`.anycon/worktrees/`）分开，名字撞不上；这个路径已经存在 → 失败（`git`），不预先删除。只清理这次自己建的目录。
   3. 照 § 30.18「执行」第 4、5 步执行 C 上这条检查的定义（用执行那一刻的定义，环境、`ANYCON_AGENT=1`、时限、输出末尾 8 KiB、结尾那一行都相同），工作目录是临时 worktree。
   4. 不论结果，移除临时 worktree，删掉那个引用。
   5. 结果写进 `mirror_checks`，发 `mirror.check_done`。
 - **`mirror.check_done`**（D→C notification，只推给发起的那台镜像设备）：`{ check_id, status, result?, output?, exit?, error? }`。`status` 是 `done`（有 `result` / `output`）、`failed`（`error.code`：`spawn` 启动不了，`git` 导入或建 worktree 失败，`interrupted` C 在执行当中重启过）、`cancelled`。`exit` 是 `{ code? , signal?: bool, timed_out?: bool }`，只给 B 记审计用。
 - **`mirror.check_get { check_id }`** → 同 `mirror.check_done` 的内容，还在跑时 `status = running`；不存在或已经清掉 → `not_found`。别的设备的 `check_id` → `forbidden`。
 - **`mirror.check_cancel { check_id }`** → `{}`：杀掉进程树，记 `cancelled`；已经结束的是空操作。
-- **`mirror_checks` 表**：check_id（主键）、requester、project、name、input_sha、status、result、output、exit（JSON）、error、started_ms、finished_ms。结束 24 小时后删掉；每台设备至多留 200 行，多了删最早结束的。C 重启时，状态是 `running` 的记为 `failed`（`interrupted`），并清理它们留下的临时 worktree 和引用。
+- **`mirror_checks` 表**：check_id（主键）、requester、project、name、input_sha、status、result、output、exit（JSON）、error、started_ms、finished_ms。结束 24 小时后删掉；每台设备至多留 200 行，多了删最早结束的。C 重启时，状态是 `running` 的记为 `failed`（`interrupted`），并清理它们留下的临时 worktree 和引用；范围里的项目另外扫一遍 `refs/anycon/remote/` 和 `.anycon/remote-checks/`，清掉没有对应记录的。接受时先记这一行、再建引用。
+- 有远程检查在跑时，安装更新不认为这台节点空闲（§ 24.7）。
 - **每日次数**另记在表 `mirror_check_days`（requester、day_ms、checks，主键 (requester, day_ms)），做法同 `mirror_turns`（§ 29.3）：`mirror_checks` 的行会被清掉（每台设备至多 200 行，`daily_checks` 却可以到 1000），不能拿来数。
 - **设备被吊销**（补 § 29.3「设备被吊销」）：它正在跑的远程检查连同进程树杀掉，`mirror_checks`、`mirror_check_days` 里它的行和它没用掉的 bundle 一起删掉。
 - **审计**（C 上）：`mirror.check`：`{ requester, check_id, project, name, status, result?, exit_code?, timed_out? }`，结束时记一条，不含命令行和输出。

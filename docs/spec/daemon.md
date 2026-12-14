@@ -3466,7 +3466,7 @@ B 上的镜像会话多一个权限模式 `auto`：命令由 A 上 agent 自己�
 
 ## 30. 流程
 
-> **第 1、2、3 期已实现。** [ADR-82](../decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行) 第 1 期的串行引擎支持定义、内置模板、运行、人的暂停和恢复、gate 答复、人接手、限额到点恢复，以及清单项的经过和通知（§ 30.2–§ 30.13），节点公布 `capabilities.flow = true`。第 2 期（路由和编辑）加上 `choice` 构件、`check` 和 `judge` 步骤、`gate` 的提问形式和用一句话起草（§ 30.17–§ 30.20，以及前面各小节里写到这几样的内容），节点另公布 `capabilities.flow_routing = true`。CLI、SDK 和 Web UI 的入口见 § 30.14。第 3 期（并行：`parallel` 构件、并行的 `map` 和合并）见 § 30.21，节点另公布 `capabilities.flow_parallel = true`。第 4 期（跨节点）的第一部分远程检查已定规格，见 § 30.22（[ADR-85](../decisions.md#adr-85-远程检查流程的-check-步骤可以在另一台节点上执行)）；第二部分远程 `agent` 步骤还没有定。
+> **第 1、2、3 期和第 4 期的第一部分已实现。** [ADR-82](../decisions.md#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行) 第 1 期的串行引擎支持定义、内置模板、运行、人的暂停和恢复、gate 答复、人接手、限额到点恢复，以及清单项的经过和通知（§ 30.2–§ 30.13），节点公布 `capabilities.flow = true`。第 2 期（路由和编辑）加上 `choice` 构件、`check` 和 `judge` 步骤、`gate` 的提问形式和用一句话起草（§ 30.17–§ 30.20，以及前面各小节里写到这几样的内容），节点另公布 `capabilities.flow_routing = true`。CLI、SDK 和 Web UI 的入口见 § 30.14。第 3 期（并行：`parallel` 构件、并行的 `map` 和合并）见 § 30.21，节点另公布 `capabilities.flow_parallel = true`。第 4 期（跨节点）的第一部分远程检查已实现，见 § 30.22（[ADR-85](../decisions.md#adr-85-远程检查流程的-check-步骤可以在另一台节点上执行)），B 侧另公布 `capabilities.flow_remote_check = true`，C 侧公布 `capabilities.mirror_checks = true`；第二部分远程 `agent` 步骤还没有定。
 
 ### 30.1 范围
 
@@ -4690,7 +4690,7 @@ FlowExec {
 
 ### 30.22 远程检查
 
-> **第 4 期第一部分，已定规格。** [ADR-85](../decisions.md#adr-85-远程检查流程的-check-步骤可以在另一台节点上执行) 的规格。下面用 B 指运行流程、有项目的节点，C 指执行检查的节点。B 和 C 之间是一条镜像连接（§ 29.2）：B 的镜像设备是 C 的已配对设备，C 在这条连接里是源节点（§ 29 里的 A）。节点公布：B 侧 `capabilities.flow_remote_check = true`（运行可以把 `check` 放到别的节点上），C 侧 `capabilities.mirror_checks = true`（能替镜像设备执行检查）。
+> **第 4 期第一部分，已实现。** [ADR-85](../decisions.md#adr-85-远程检查流程的-check-步骤可以在另一台节点上执行) 的规格。下面用 B 指运行流程、有项目的节点，C 指执行检查的节点。B 和 C 之间是一条镜像连接（§ 29.2）：B 的镜像设备是 C 的已配对设备，C 在这条连接里是源节点（§ 29 里的 A）。节点公布：B 侧 `capabilities.flow_remote_check = true`（运行可以把 `check` 放到别的节点上），C 侧 `capabilities.mirror_checks = true`（能替镜像设备执行检查）。
 
 `check` 步骤可以在 C 上执行：B 把这一步的输入提交传给 C，C 在临时 worktree 里执行 **C 上定义的**同名检查命令（§ 30.18），把结果和输出的末尾传回来。对 B 的运行来说，它和本机的 `check` 只差在哪里执行。
 

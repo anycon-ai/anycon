@@ -24,6 +24,8 @@ mod judge;
 pub mod notice;
 pub mod output;
 mod remote;
+#[cfg(test)]
+mod remote_flow_tests;
 pub mod rpc;
 pub mod run_store;
 pub mod runs;

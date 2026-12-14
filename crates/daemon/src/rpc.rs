@@ -1245,7 +1245,7 @@ impl Rpc {
                 flow: true,
                 flow_routing: true,
                 flow_parallel: true,
-                flow_remote_check: false,
+                flow_remote_check: true,
                 mirror_checks: false,
                 session_fork: true,
                 session_fork_at_turn: true,

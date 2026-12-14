@@ -1,9 +1,11 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, AgentListResult, MirrorScopeGetParams, MirrorScopeGetResult, MirrorScopeSetParams, PeerDevice } from '@/protocol'
 import { describeError } from '@/lib/errors'
 import { cleanHintText } from '@/lib/hint'
 import { rpc } from '@/transport/instance'
+import { useNodes } from '@/stores/nodes'
+import { RemoteChecks } from './RemoteChecks'
 import { Button } from '@/ui/Button'
 import { Field, Input } from '@/ui/Field'
 import { Spinner } from '@/ui/Misc'
@@ -22,6 +24,7 @@ export function MirrorScope({ nodeId, device, online, onClose }: { nodeId: strin
   const requester = device.device_id
   const name = cleanHintText(device.name) || requester
   const loaded = data !== null
+  const checksSupported = useNodes((s) => s.byId[nodeId]?.info?.capabilities.mirror_checks === true)
   useEffect(() => {
     if (!online || loaded) return
     let active = true
@@ -60,8 +63,13 @@ export function MirrorScope({ nodeId, device, online, onClose }: { nodeId: strin
             {!data ? <Button size="sm" disabled={!online} onClick={() => setRetry((value) => value + 1)}>{t('todos.retry')}</Button> : null}
           </div>
         ) : null}
-        {data ? <ScopeForm data={data} requester={requester} disabled={!online || busy} busy={busy} onClose={onClose} onSave={save} />
-          : online && !error ? <Spinner /> : null}
+        {data ? (
+          <ScopeForm data={data} requester={requester} disabled={!online || busy} busy={busy} onClose={onClose} onSave={save}>
+            {checksSupported ? (
+              <RemoteChecks nodeId={nodeId} requester={requester} data={data} disabled={!online || busy} onScope={(scope) => setData((current) => current && { ...current, scope })} />
+            ) : null}
+          </ScopeForm>
+        ) : online && !error ? <Spinner /> : null}
       </div>
     </Dialog>
   )
@@ -75,13 +83,15 @@ function listsDiffer(a: string[], b: string[]): boolean {
   return a.length !== b.length || a.some((id) => !b.includes(id))
 }
 
-function ScopeForm({ data, requester, disabled, busy, onClose, onSave }: {
+function ScopeForm({ data, requester, disabled, busy, onClose, onSave, children }: {
   data: ScopeData
   requester: string
   disabled: boolean
   busy: boolean
   onClose: () => void
   onSave: (params: MirrorScopeSetParams) => Promise<void>
+  /** 自己有按钮、不归「保存」管的段落。 */
+  children?: ReactNode
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -170,6 +180,7 @@ function ScopeForm({ data, requester, disabled, busy, onClose, onSave }: {
           <Input id={`${id}-messages`} type="number" min={0} max={100000} value={messages} onChange={(e) => setMessages(e.target.value)} aria-invalid={messagesInvalid} />
         </Field>
       </fieldset>
+      {children}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outline" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
         <Button type="submit" variant="primary" loading={busy} disabled={disabled || !changed || invalid}>{t('common.save')}</Button>

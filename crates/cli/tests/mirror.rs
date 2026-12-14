@@ -379,7 +379,7 @@ async fn scope_updates_only_selected_fields_and_resolves_requesters() {
     assert_eq!(
         set,
         json!({
-            "agents": ["mock", "fake"], "models": ["m1", "m2"], "max_runs": 4, "daily_turns": 12, "paused": true
+            "agents": ["mock", "fake"], "models": ["m1", "m2"], "max_runs": 4, "daily_turns": 12, "daily_checks": 20, "max_checks": 1, "paused": true
         })
     );
     let after = run(&td, &["mirror", "scope", "--requester", "mirror-1", "--json"]).await.json();
@@ -391,7 +391,7 @@ async fn scope_updates_only_selected_fields_and_resolves_requesters() {
     assert_eq!(
         after,
         json!({
-            "agents": ["mock"], "models": ["m1", "m2"], "max_runs": 4, "daily_turns": 12, "paused": false
+            "agents": ["mock"], "models": ["m1", "m2"], "max_runs": 4, "daily_turns": 12, "daily_checks": 20, "max_checks": 1, "paused": false
         })
     );
     let after =
@@ -401,7 +401,7 @@ async fn scope_updates_only_selected_fields_and_resolves_requesters() {
     assert_eq!(
         after,
         json!({
-            "agents": [], "models": [], "max_runs": 4, "daily_turns": 12, "paused": false
+            "agents": [], "models": [], "max_runs": 4, "daily_turns": 12, "daily_checks": 20, "max_checks": 1, "paused": false
         })
     );
 
@@ -587,7 +587,11 @@ async fn cli_help_conflicts_and_agent_guard_work_without_a_daemon() {
         assert!(help.stdout.lines().any(|line| line.trim_start().starts_with(&format!("{name} "))), "{}", help.stdout);
     }
     let help = anycon(home.path(), &["mirror", "set-scope", "--help"], None, &[]).await;
-    assert!(help.stdout.contains("A new mirror device starts with no agents shared. Use --agent"), "{}", help.stdout);
+    assert!(
+        help.stdout.contains("A new mirror device starts with no agents shared and no remote checks. Use --agent"),
+        "{}",
+        help.stdout
+    );
     assert!(help.stdout.contains("Maximum number of sessions this device can run at the same time"), "{}", help.stdout);
     assert!(help.stdout.contains("Maximum number of messages this device can send per day"), "{}", help.stdout);
     let help = anycon(home.path(), &["new", "--help"], None, &[]).await;

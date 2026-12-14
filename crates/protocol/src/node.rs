@@ -44,6 +44,12 @@ pub struct NodeCapabilities {
     /// 支持流程并行构件、并行逐项和合并（§ 30.21）；旧节点缺省为 false。
     #[serde(default)]
     pub flow_parallel: bool,
+    /// 运行可以把 `check` 步骤放到别的节点上执行（§ 30.22）；旧节点缺省为 false。
+    #[serde(default)]
+    pub flow_remote_check: bool,
+    /// 能替镜像设备执行检查（§ 30.22）；旧节点缺省为 false。开没开见 `node.info.mirror_checks`。
+    #[serde(default)]
+    pub mirror_checks: bool,
     /// 支持 `session.fork`。
     #[serde(default)]
     pub session_fork: bool,
@@ -164,6 +170,9 @@ pub struct NodeInfo {
     /// 当前已开启使用其他节点的镜像 agent。
     #[serde(default)]
     pub mirror_target: bool,
+    /// `[mirror] checks`：当前已开启替镜像设备执行检查（§ 30.22）。
+    #[serde(default)]
+    pub mirror_checks: bool,
     /// 当前 RPC 压缩设置；客户端按它决定发送方式，未知时使用默认值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<NodeTransportSettings>,
@@ -504,6 +513,8 @@ pub enum ConfigEditable {
     /// `node.set_config` 里带节点口令作为主人确认（`password`），或者在节点机器上 `anycon config set`。
     /// 旧版本的 daemon 不收口令：放宽一律拒绝（`tighten_only`）。
     TightenOnly,
+    /// 远程只能关掉；打开要在节点机器上 `anycon config set`，带节点口令也不行（`forbidden`，`data.reason = "local_only"`）。
+    LocalOnly,
     /// 只读：不在白名单里的键不会出现在列表里；出现在这里的 `no` 是被 `ANYCON_*` 环境变量覆盖的键
     /// （环境变量盖过文件，远程改了也不生效）。
     No,

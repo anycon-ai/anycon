@@ -36,6 +36,10 @@ pub const STUCK_CHECK_MS: u64 = 5 * 60 * 1000;
 pub const HELD_BACKSTOP_MS: u64 = 30 * 1000;
 /// 「稍后再试」的间隔：worktree 正被别的操作占着、agent 还在 `Loading`、读写库失败。
 pub const RETRY_MS: u64 = 5 * 1000;
+/// 远程检查多久向执行的节点取一次结果（§ 30.22）。
+pub const REMOTE_POLL_MS: u64 = 60 * 1000;
+/// 等远程检查的结果期间，和节点断开超过这么久就暂停。
+pub const REMOTE_OFFLINE_MS: u64 = 10 * 60 * 1000;
 
 /// pass 用到的时间参数（毫秒）。生产里是上面的常量；测试里可以用 [`FlowHooks`] 改（0 = 用常量）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +48,8 @@ pub struct FlowTimings {
     pub stuck_check_ms: u64,
     pub held_backstop_ms: u64,
     pub retry_ms: u64,
+    pub remote_poll_ms: u64,
+    pub remote_offline_ms: u64,
 }
 
 /// 一次 pass：`(ctx, run_id, 缓存) → (下一步, 缓存)`。缓存按值进出，pass 的 future 是 `'static` 的，可以 `tokio::spawn`。
@@ -172,6 +178,7 @@ impl Drop for BackgroundGuard {
 pub struct Flows {
     maintenance: Arc<Mutex<HashMap<String, Arc<RunMaintenance>>>>,
     pub(crate) tasks: super::background::Tasks,
+    pub(crate) remote: super::remote::Remote,
     state: Arc<Mutex<State>>,
     lane_holds: Mutex<HashMap<String, HoldSnapshot>>,
     /// 在跑的 pass 和取消维护任务数；各自的 guard 结束时减。
@@ -364,6 +371,8 @@ impl Flows {
             stuck_check_ms: STUCK_CHECK_MS,
             held_backstop_ms: HELD_BACKSTOP_MS,
             retry_ms: RETRY_MS,
+            remote_poll_ms: REMOTE_POLL_MS,
+            remote_offline_ms: REMOTE_OFFLINE_MS,
         };
         #[cfg(any(test, feature = "testing"))]
         {
@@ -374,6 +383,8 @@ impl Flows {
                 (&mut t.stuck_check_ms, &h.stuck_check_ms),
                 (&mut t.held_backstop_ms, &h.held_backstop_ms),
                 (&mut t.retry_ms, &h.retry_ms),
+                (&mut t.remote_poll_ms, &h.remote_poll_ms),
+                (&mut t.remote_offline_ms, &h.remote_offline_ms),
             ] {
                 let v = hook.load(Relaxed);
                 if v != 0 {
@@ -468,11 +479,15 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
         let mut shutdown = c.shutdown_tx.subscribe();
         // agent 注册表的变化通知（和 Twin 用的是同一个）：没有运行在等镜像 agent 时只读一个计数
         let mut agents_changed = c.agents.subscribe();
+        let mut nodes_changed = c.mirror_links.subscribe_nodes();
+        let mut config_changed = c.config.subscribe();
         let flows = &c.flows;
         let signal = c.sessions.flow_signal();
         let mut recovered = false;
         let mut recover_at = Instant::now();
         let mut last_backstop = Instant::now();
+        // 打包用的临时引用只在这里清一次：pass 只从下面的循环起，这时还没有任务在打包
+        super::remote::startup_cleanup(&c).await;
         loop {
             if *shutdown.borrow() {
                 break;
@@ -540,6 +555,9 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
                         agents_changed_for_waits(&c);
                     }
                 }
+                // 等节点回来的运行（§ 30.22）：连接变了，或者 `[mirror] target` 改了
+                _ = nodes_changed.changed() => nodes_changed_for_waits(&c),
+                _ = config_changed.changed() => nodes_changed_for_waits(&c),
                 _ = tokio::time::sleep(sleep) => {}
             }
             if *shutdown.borrow() {
@@ -573,6 +591,18 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
             }
         }
     })
+}
+
+/// 和某个节点的连接变了：叫醒在等的节点此刻在线的运行，恢复本身由它的 pass 做。
+fn nodes_changed_for_waits(c: &Arc<Ctx>) {
+    if c.flows.remote.waiting() == 0 || passes_off(&c.flows) || *c.shutdown_tx.borrow() {
+        return;
+    }
+    for (run_id, wait) in c.flows.remote.waits() {
+        if c.mirror_links.node_online(c, &wait.node) {
+            c.sessions.flow_signal().wake(&run_id);
+        }
+    }
 }
 
 /// agent 注册表宣布了变化，而且有运行在等镜像 agent：只做便宜的一半，逐个看它们等的 agent 现在够不够恢复，够就叫醒那次运行。
@@ -860,6 +890,10 @@ pub struct FlowHooks {
     pub held_backstop_ms: std::sync::atomic::AtomicU64,
     /// 稍后再试的间隔（毫秒），代替 [`RETRY_MS`]。
     pub retry_ms: std::sync::atomic::AtomicU64,
+    /// 远程检查取结果的间隔（毫秒），代替 [`REMOTE_POLL_MS`]。
+    pub remote_poll_ms: std::sync::atomic::AtomicU64,
+    /// 远程检查断开多久算不在（毫秒），代替 [`REMOTE_OFFLINE_MS`]。
+    pub remote_offline_ms: std::sync::atomic::AtomicU64,
     /// 设了：pass 写下执行记录之后、开会话之前直接返回 `Idle { at_ms: None, hold: None }`（模拟这当中崩溃；`exec::start_step` 读它）。
     pub stop_after_exec_insert: std::sync::atomic::AtomicBool,
     /// 合并已计派发、尚未尝试开会话时停止，模拟这两次写之间的重启。

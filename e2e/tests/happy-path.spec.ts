@@ -140,9 +140,11 @@ test.describe.serial('happy path', () => {
     await page.getByTestId('option-thinking-low').click()
     await expect(thinking).toHaveAttribute('data-value', 'low')
     await expect(page.getByTestId('option-thinking-low')).toHaveAttribute('data-state', 'checked')
-    // 键盘：滑块上按 → 回到 high
+    // 键盘：滑块上按 → 回到 high，再按 ← 回到 low。留下非默认的 low，第 6 步看它确实传到了 agent
     await page.getByTestId('option-thinking-thumb').press('ArrowRight')
     await expect(thinking).toHaveAttribute('data-value', 'high')
+    await page.getByTestId('option-thinking-thumb').press('ArrowLeft')
+    await expect(thinking).toHaveAttribute('data-value', 'low')
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('option-thinking-low')).toHaveCount(0)
 

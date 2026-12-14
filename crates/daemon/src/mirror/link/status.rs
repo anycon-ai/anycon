@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use anycon_protocol::MirrorStatus;
+use anycon_protocol::{MirrorChecksStatus, MirrorStatus};
 use tokio::sync::{watch, Notify};
 use tokio::time::Instant;
 
@@ -118,12 +118,37 @@ pub(super) fn clean(mut status: MirrorStatus, fallback: &str) -> Option<MirrorSt
             }
         }
     }
+    if let Some(checks) = &mut status.checks {
+        clean_checks(checks);
+    }
     let bytes = serde_json::to_vec(&status).ok()?.len();
     if bytes > MAX_STATUS_BYTES {
         tracing::warn!(length = bytes, "mirror status exceeds the size limit");
         return None;
     }
     Some(status)
+}
+
+/// 范围里至多的项目数和每个项目的检查数（§ 30.22）。
+const MAX_CHECK_PROJECTS: usize = 20;
+const MAX_CHECK_NAMES: usize = 20;
+/// 项目名要原样发回源节点，不能改写：不合格的整个丢掉。
+const MAX_PROJECT_BYTES: usize = 255;
+
+fn clean_checks(checks: &mut MirrorChecksStatus) {
+    checks
+        .projects
+        .retain(|p| !p.project.is_empty() && p.project.len() <= MAX_PROJECT_BYTES && printable_id(&p.project));
+    checks.projects.truncate(MAX_CHECK_PROJECTS);
+    for project in &mut checks.projects {
+        project.names.retain(|name| crate::flows::validate::check_name(name));
+        project.names.truncate(MAX_CHECK_NAMES);
+        let names = &project.names;
+        project.defined.retain(|name| names.contains(name));
+        project.defined.truncate(MAX_CHECK_NAMES);
+    }
+    checks.max = checks.max.clamp(1, 4);
+    checks.remaining = checks.remaining.min(1000);
 }
 
 fn printable_id(id: &str) -> bool {
@@ -145,8 +170,14 @@ fn truncate_chars(text: &mut String, limit: usize) {
 }
 
 pub(super) fn view_changed(old: Option<&MirrorStatus>, new: &MirrorStatus) -> bool {
+    // 和轮数一样，今天还剩几次检查不算视图变化
+    let checks = |s: &MirrorStatus| s.checks.as_ref().map(|c| (c.projects.clone(), c.max));
     old.is_none_or(|old| {
-        old.name != new.name || old.enabled != new.enabled || old.paused != new.paused || old.agents != new.agents
+        old.name != new.name
+            || old.enabled != new.enabled
+            || old.paused != new.paused
+            || old.agents != new.agents
+            || checks(old) != checks(new)
     })
 }
 
@@ -176,6 +207,7 @@ mod tests {
             agents,
             remaining_runs: 1,
             remaining_turns: 8,
+            checks: None,
         }
     }
 

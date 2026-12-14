@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use anycon_protocol::{
     FlowAt, FlowConfig, FlowExec, FlowExecError, FlowExecStatus, FlowGateWait, FlowLimits, FlowNode, FlowPause,
-    FlowReport, FlowRun, FlowRunRole, FlowRunStatus, TodoActor,
+    FlowRemoteCheck, FlowReport, FlowRun, FlowRunRole, FlowRunStatus, TodoActor,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -26,7 +26,7 @@ use crate::store::{Store, StoreError};
 macro_rules! select_runs {
     ($($rest:literal),* $(,)?) => {
         concat!(
-            "SELECT id, todo_id, flow_id, flow_name, project, status, pause, roles, limits, dispatches, last_seq, \
+            "SELECT id, todo_id, flow_id, flow_name, project, status, pause, roles, checks, limits, dispatches, last_seq, \
              started_by, started_ms, finished_ms, worktree_id FROM flow_runs ",
             $($rest),*
         )
@@ -137,6 +137,10 @@ fn row_to_run(r: &SqliteRow) -> Result<FlowRun, StoreError> {
     let roles: BTreeMap<String, FlowRunRole> = from_json(&r.get::<String, _>("roles"))?;
     let limits: FlowLimits = from_json(&r.get::<String, _>("limits"))?;
     let started_by: TodoActor = from_json(&r.get::<String, _>("started_by"))?;
+    let checks: BTreeMap<String, FlowRemoteCheck> = match r.get::<Option<String>, _>("checks") {
+        Some(c) => from_json(&c)?,
+        None => BTreeMap::new(),
+    };
     let pause: Option<FlowPause> = match r.get::<Option<String>, _>("pause") {
         Some(p) => Some(from_json(&p)?),
         None => None,
@@ -153,6 +157,7 @@ fn row_to_run(r: &SqliteRow) -> Result<FlowRun, StoreError> {
         gate: None,
         hold: None,
         roles,
+        checks,
         limits,
         dispatches: r.get::<i64, _>("dispatches") as u32,
         worktree: None,
@@ -168,6 +173,7 @@ fn row_to_exec(r: &SqliteRow) -> Result<FlowExec, StoreError> {
     Ok(FlowExec {
         lane: r.get("lane"),
         merge: opt("merge").map(|s| from_json(&s)).transpose()?,
+        remote_node: opt("remote_node"),
         branch: r.get("branch"),
         seq: r.get::<i64, _>("seq") as u64,
         node: r.get("node"),
@@ -457,17 +463,41 @@ impl Store {
     }
 
     /// 现在在跑的 agent、check 和有会话的 merge 执行数（所有运行合计）：只数 `running` 状态的运行里 `running` 的执行，暂停或在等人的运行占着的会话不算（§ 30.7「容量」）。
+    /// 放到别的节点上的 check 不占本节点的名额，不算（§ 30.22）。
     pub async fn flow_active_sessions(&self) -> Result<u32, StoreError> {
         // 条件里重复部分索引 `flow_execs_active` 的谓词：SQLite 只有在查询带着同一个谓词时才用部分索引，
         // 不然会按 `kind` 扫过所有做过的 agent 执行
         let n: i64 = sqlx::query(
             "SELECT COUNT(*) FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' AND (kind IN ('agent','check') OR (kind = 'merge' AND session_id IS NOT NULL)) \
-             AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
+             AND remote_node IS NULL AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
         )
             .fetch_one(self.pool())
             .await?
             .get(0);
         Ok(n as u32)
+    }
+
+    /// 正在进行中的运行里、放在节点 `node` 上跑着的检查（`(运行 id, seq)`），用来和 C 给的 `max_checks` 比（§ 30.22）。
+    pub(super) async fn flow_remote_running(&self, node: &str) -> Result<Vec<(String, u64)>, StoreError> {
+        // 同 [`Store::flow_active_sessions`]：重复部分索引的谓词，不扫全部历史执行
+        let rows = sqlx::query(
+            "SELECT run_id, seq FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' \
+             AND remote_node = ? AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
+        )
+        .bind(node)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get::<i64, _>(1) as u64)).collect())
+    }
+
+    /// 没结束、有检查放在别的节点上的运行的项目：启动时清理它们留下的临时引用。
+    pub(super) async fn flow_remote_check_projects(&self) -> Result<Vec<String>, StoreError> {
+        Ok(sqlx::query_scalar(
+            "SELECT DISTINCT project FROM flow_runs \
+             WHERE checks IS NOT NULL AND status IN ('running','waiting','paused')",
+        )
+        .fetch_all(self.pool())
+        .await?)
     }
 
     /// 写一条执行记录，同一个事务里把 `flow_runs.last_seq` 设成它的 `seq`（测试和之后的调度用）。
@@ -528,8 +558,8 @@ pub async fn flow_exec_insert_on(
 ) -> Result<(), StoreError> {
     sqlx::query(
         "INSERT INTO flow_execs (run_id, seq, node, kind, at, attempt, status, session_id, input_sha, output_sha, outputs, \
-         branch, draft, report, report_truncated, error, decided_by, started_ms, finished_ms, lane, \"merge\") \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         branch, draft, report, report_truncated, error, decided_by, started_ms, finished_ms, lane, \"merge\", remote_node) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(run_id)
     .bind(e.seq as i64)
@@ -552,6 +582,7 @@ pub async fn flow_exec_insert_on(
     .bind(e.finished_ms.map(|v| v as i64))
     .bind(e.lane)
     .bind(e.merge.as_ref().map(json_of).transpose()?)
+    .bind(&e.remote_node)
     .execute(&mut *conn)
     .await?;
     sqlx::query("UPDATE flow_runs SET last_seq = ? WHERE id = ?")
@@ -697,8 +728,8 @@ pub async fn flow_run_insert_on(conn: &mut SqliteConnection, n: &NewRun) -> Resu
     let r = &n.run;
     sqlx::query(
         "INSERT INTO flow_runs (id, todo_id, flow_id, flow_name, project, base, base_display, base_sha, definition, roles, \
-         status, pause, limits, dispatches, overrides, worktree_id, last_seq, started_by, started_ms, finished_ms) \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'{}',NULL,?,?,?,?)",
+         status, pause, limits, dispatches, overrides, worktree_id, last_seq, started_by, started_ms, finished_ms, checks) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'{}',NULL,?,?,?,?,?)",
     )
     .bind(&r.id)
     .bind(&r.todo_id)
@@ -718,6 +749,7 @@ pub async fn flow_run_insert_on(conn: &mut SqliteConnection, n: &NewRun) -> Resu
     .bind(json_of(&r.started_by)?)
     .bind(r.started_ms as i64)
     .bind(r.finished_ms.map(|v| v as i64))
+    .bind(if r.checks.is_empty() { None } else { Some(json_of(&r.checks)?) })
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -1253,8 +1285,11 @@ mod tests {
         ] {
             assert!(sqlx::query(query).fetch_all(&mut db).await.unwrap().is_empty());
         }
+        sqlx::raw_sql("CREATE TABLE mirror_scopes (requester TEXT)").execute(&mut db).await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0037_remote_checks.sql")).execute(&mut db).await.unwrap();
         let row = sqlx::query("SELECT * FROM flow_execs WHERE seq=1").fetch_one(&mut db).await.unwrap();
         let exec = row_to_exec(&row).unwrap();
+        assert_eq!(exec.remote_node, None);
         assert_eq!(exec.output_sha.as_deref(), Some("out"));
         assert_eq!(exec.branch, None);
     }

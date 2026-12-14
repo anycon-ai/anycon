@@ -608,7 +608,48 @@
     "mergeDropPartNote": "Changes from this part will not be merged. They stay in a git reference and will not be lost. Its step outputs are still available to later steps.",
     "mergeDropItemNote": "Changes from this item will not be merged. They stay in a git reference and will not be lost. Its step outputs are still available to later steps.",
     "reviewBranch": "The changes are on this run’s branch: {{branch}}.",
-    "copyReviewPath": "Copy run worktree path"
+    "copyReviewPath": "Copy run worktree path",
+    "onNode": "On {{name}}",
+    "checkPlace": {
+      "label": "Where to run {{step}}",
+      "choose": "Choose where to run",
+      "local": "This node",
+      "remote": "{{name}} · {{project}}",
+      "offline": "{{name}} · {{project}} (offline)",
+      "note": "The code as of this step is sent to {{name}}, and the check command defined there runs it.",
+      "unavailable": "The node chosen for this step can't run it right now. Choose again.",
+      "errors": {
+        "offline": "The node chosen for step “{{step}}” is offline.",
+        "notLinked": "The node chosen for step “{{step}}” is no longer connected to this node.",
+        "outOfScope": "The node chosen for step “{{step}}” no longer allows this check. Choose again, or change what it allows on that machine."
+      }
+    },
+    "nodeUnavailable": {
+      "reason": {
+        "offline": "{{name}}, which runs this check, is offline",
+        "offlineAnon": "the node that runs this check is offline",
+        "refused": "{{name}} refused this check",
+        "refusedAnon": "the other node refused this check"
+      },
+      "hint": {
+        "offline": "Waiting for {{name}} to come back. The run normally continues by itself when it does; you can also resume it.",
+        "offlineAnon": "Waiting for the other node to come back. The run normally continues by itself when it does; you can also resume it.",
+        "refusedAt": "{{name}} refused this check (daily limit, capacity, or the check was stopped there). It will be tried again at {{time}}.",
+        "refusedAtAnon": "The other node refused this check (daily limit, capacity, or the check was stopped there). It will be tried again at {{time}}.",
+        "refused": "{{name}} refused this check (daily limit, capacity, or the check was stopped there). Resume the run when that is sorted out.",
+        "refusedAnon": "The other node refused this check (daily limit, capacity, or the check was stopped there). Resume the run when that is sorted out."
+      }
+    },
+    "remoteCheck": {
+      "checksOff": "Remote checks are turned off on {{name}}. On that machine, run this command, then resume the run.",
+      "outOfScope": "{{name}} does not allow this node to run check {{check}} in project {{project}}. On that machine, allow it, then resume the run.",
+      "replaces": "--check replaces the whole list, so repeat every check that should stay allowed. `anycon mirror devices` on that machine shows the device ID.",
+      "noProject": "{{name}} has no git project named {{project}}. Add or clone it on that machine, then resume the run.",
+      "undefined": "Check {{check}} is not defined for project {{project}} on {{name}}. Define it on that machine, then resume the run.",
+      "baseMissing": "The clone of {{project}} on {{name}} does not have this run's base commit. Update it on that machine (for example with git fetch), then resume the run.",
+      "badBundle": "{{name}} could not import this run's code into {{project}}. Check that repository on that machine, then resume the run.",
+      "spawn": "The check command could not start on {{name}}. Check its definition on that machine, then resume the run."
+    }
   },
   "inbox": {
     "title": "Inbox",
@@ -809,6 +850,7 @@
           "git_state": "the git state is not usable",
           "worktree": "the worktree could not be prepared",
           "agent_unavailable": "the agent on another node is not available",
+          "node_unavailable": "the node that runs the check is not available",
           "merge_conflict": "merging has conflicts"
         }
       }
@@ -2784,6 +2826,10 @@
             "label": "Use other nodes’ agents on this node",
             "hint": "Turn off to make mirror agents unavailable here, interrupt running mirror sessions and refuse their tool calls. The connections are kept. Turning it back on requires changing the setting on the machine.",
             "hintOwner": "Turn off to make mirror agents unavailable here, interrupt running mirror sessions and refuse their tool calls. The connections are kept. Turning it back on asks for the node password."
+          },
+          "checks": {
+            "label": "Run checks for other nodes",
+            "hint": "Lets flows on connected nodes run check commands on this machine against their code. What each node may run is set under Devices."
           }
         },
         "judge": {
@@ -2841,11 +2887,14 @@
         "rangeText": "Use at most {{max}} characters.",
         "envOverride": "Set by the environment variable {{name}}; it cannot be changed from here.",
         "tightenOnly": "From here this can only be turned off. Run `{{command}}` on the node to turn it on.",
-        "notEditable": "This setting cannot be changed from here."
+        "notEditable": "This setting cannot be changed from here.",
+        "localOnly": "This can only be turned on from the node's machine. Run `{{command}}` there."
       },
       "judgeNone": "Do not use",
       "judgeLocal": "Configure backends in config.toml on this machine.",
-      "judgeLocalManaged": "No backend yet. Add one under node settings → Twin, Judgement backends."
+      "judgeLocalManaged": "No backend yet. Add one under node settings → Twin, Judgement backends.",
+      "localOnly": "From here this can only be turned off. To turn it on, run this on the node's machine:",
+      "localOnlyOn": "You can turn this off here. Turning it back on needs this command on the node's machine:"
     },
     "logs": {
       "open": "View logs",
@@ -4381,7 +4430,22 @@
       "pickModels": "Choose at least one model or allow all models.",
       "sessionsLimit": "Enter a whole number from 1 to 16.",
       "messagesLimit": "Enter a whole number from 0 to 100,000.",
-      "deviceMissing": "This mirror device could not be found on this node."
+      "deviceMissing": "This mirror device could not be found on this node.",
+      "checks": {
+        "title": "Remote checks",
+        "help": "Flows on the other node can run these check commands here, on the code of their run. The commands run directly on this machine without agent permission approval.",
+        "on": "Remote checks are on for this node.",
+        "off": "Remote checks are off for this node.",
+        "none": "This device is not allowed to run any checks.",
+        "used": "Used today: {{used}} of {{limit}}",
+        "concurrent": "Up to {{max}} at a time",
+        "machineOnly": "Turning remote checks on or allowing more only works on this node's machine:",
+        "replaces": "--check replaces the whole list, so repeat every check that should stay allowed.",
+        "turnOff": "Turn off remote checks",
+        "turnOffHint": "Turning off applies to every mirror device and stops checks that are running. Turning back on needs this node's machine.",
+        "revoke": "Remove this device's remote checks",
+        "localOnly": "That can only be done on this node's machine. Use the commands below."
+      }
     },
     "modes": {
       "default": {

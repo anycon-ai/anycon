@@ -319,6 +319,7 @@ pub(super) async fn merge_lane(c: &Arc<Ctx>, l: &Loaded, no: u32) -> Started {
         attempt,
         lane: lane.parent,
         merge: Some(FlowMerge { index: lane.index, lane: no, conflicts: Vec::new(), how: None }),
+        remote_node: None,
         branch: None,
         status: FlowExecStatus::Running,
         session_id: None,

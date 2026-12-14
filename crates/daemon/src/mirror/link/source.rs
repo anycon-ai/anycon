@@ -52,7 +52,7 @@ impl Peer {
         }
     }
 
-    fn request_error(&self, method: &'static str, error: ClientError) -> SourceError {
+    pub(super) fn request_error(&self, method: &'static str, error: ClientError) -> SourceError {
         if method == methods::MIRROR_STATUS && error.rpc.is_none() && error.code == "timeout" {
             tracing::debug!(node_id = %self.node, "mirror status read timed out");
         }
@@ -561,6 +561,7 @@ mod tests {
                 agents: vec![],
                 remaining_runs: 2,
                 remaining_turns: 10,
+                checks: None,
             })
             .unwrap();
         assert_eq!(removed, ["run"]);
@@ -974,6 +975,7 @@ mod tests {
             }],
             remaining_runs: 2,
             remaining_turns: 10,
+            checks: None,
         })
         .unwrap()
     }
@@ -1160,6 +1162,7 @@ mod tests {
                 agents: vec![],
                 remaining_runs: 2,
                 remaining_turns: 10,
+                checks: None,
             })
             .unwrap();
         let stop = tokio::spawn({

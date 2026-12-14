@@ -2734,7 +2734,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 
 ## ADR-82 流程：块结构的多 agent 编排，由人保存、daemon 确定性执行
 
-**状态：第 1、2、3 期已实现**（第 2、3 期写规格时定下来的细节见文末「第 2 期的实现修订」「第 3 期的实现修订」）。分四期落地（第 14 条）。当前行为见 [spec/daemon.md § 30](spec/daemon.md#30-流程)，客户端入口见 [spec/cli.md](spec/cli.md)、[spec/sdk.md](spec/sdk.md) 和 [spec/web.md § 17](spec/web.md#17-流程)。第 3 期的规格在 [spec/daemon.md § 30.21](spec/daemon.md#3021-并行)。第 4 期拆成两部分：远程 `check` 已决定（[ADR-85](#adr-85-远程检查流程的-check-步骤可以在另一台节点上执行)），远程 `agent` 步骤之后再定。
+**状态：第 1、2、3 期和第 4 期的第一部分已实现**（第 2、3 期写规格时定下来的细节见文末「第 2 期的实现修订」「第 3 期的实现修订」）。分四期落地（第 14 条）。当前行为见 [spec/daemon.md § 30](spec/daemon.md#30-流程)，客户端入口见 [spec/cli.md](spec/cli.md)、[spec/sdk.md](spec/sdk.md) 和 [spec/web.md § 17](spec/web.md#17-流程)。第 3 期的规格在 [spec/daemon.md § 30.21](spec/daemon.md#3021-并行)。第 4 期拆成两部分：远程 `check` 已实现（[ADR-85](#adr-85-远程检查流程的-check-步骤可以在另一台节点上执行)），远程 `agent` 步骤之后再定。
 
 **背景**：Twin（[ADR-54](#adr-54-清单决策档案和-twin都在-daemon-上twin-不能批准权限)）已经能让同一项反复派发：最多 20 次，每次带上之前各次的结果，由分拣决定接着派还是结束（[spec/daemon.md § 26.4](spec/daemon.md#264-一次唤醒分拣然后执行)）。但「一个 agent 规划，另一个实现，第三个审查，没通过就再改，直到验证通过」这样的事它做不了，缺四样：
 
@@ -3070,7 +3070,7 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 
 ## ADR-85 远程检查：流程的 `check` 步骤可以在另一台节点上执行
 
-**状态：已决定，已定规格**，见 [spec/daemon.md § 30.22](spec/daemon.md#3022-远程检查)。这是 [ADR-82](#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行) 第 14 条第 4 期（跨节点）的第一部分。下面用 B 指运行流程、有项目的节点，C 指执行检查的节点；B 和 C 之间用的是已有的镜像连接（[ADR-79](#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行)），B 是 C 的一台镜像设备，和镜像里「B 用 A 的 agent」是同一个方向。
+**状态：已实现**，见 [spec/daemon.md § 30.22](spec/daemon.md#3022-远程检查)。这是 [ADR-82](#adr-82-流程块结构的多-agent-编排由人保存daemon-确定性执行) 第 14 条第 4 期（跨节点）的第一部分。下面用 B 指运行流程、有项目的节点，C 指执行检查的节点；B 和 C 之间用的是已有的镜像连接（[ADR-79](#adr-79-镜像会话归项目所在的节点agent-来自别的节点工具在项目那边执行)），B 是 C 的一台镜像设备，和镜像里「B 用 A 的 agent」是同一个方向。
 
 **背景**：ADR-84 之后，「让另一台机器上的 agent 来做某一步」已经由镜像角色做到，代码不用离开项目所在的节点。第 4 期剩下的需求是「某一步要用另一台机器的工具链」。最常见的是在另一种系统上把关：项目在 Mac 上，测试要在 Windows 或 Linux 上也过。这只需要在 C 上跑一条命令、拿回结果，不需要 C 改代码。让 C 上的 agent 改代码、把提交传回 B（远程 `agent` 步骤）要双向传代码、处理远程会话的接手和限额，威胁模型也大得多，先不做，之后再定。
 
@@ -3116,3 +3116,16 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 - **两边的仓库要接近**：C 上的克隆没有这次运行的 base，就跑不了。
 - **被忽略的文件不在临时 worktree 里**：每次远程检查都是一份新检出，构建缓存不共享，第一次构建从头来。
 - 威胁模型变了：实现时同时改 [architecture.md § 5.6](architecture.md#56-威胁模型)、`docs/privacy.md` / `docs/privacy.zh-CN.md`、两份 README 的隐私要点和 `SECURITY.md`。
+
+**实现前的规格修订**（[spec/daemon.md § 30.22](spec/daemon.md#3022-远程检查) 已同步；决定本身不变）：
+
+- 执行记录上 C 的节点 id 叫 `FlowExec.remote_node`：`FlowExec.node` 和 `flow_execs.node` 已经是步骤 id，审计 `flow.check` 的 `node` 也是。
+- B 打包用的临时引用按 `check_id` 分开（`refs/anycon/check/<check_id>`）：并行的车道和同一个项目上的几个运行可能同时在打包。
+- B 发给同一个 C 的远程检查不超过 C 给的 `max_checks`，多出来的在 B 上等，不去撞 `no_capacity`：被拒绝会让整个运行暂停 5 分钟。
+- C 上的 bundle 不进 `blobs` 表，放单独的目录、只在内存里登记，所以会话消息和 `blob.get` 都碰不到；C 重启过、bundle 被回收了回 `bundle_missing`，B 重新上传一次，不当成坏 bundle 去等人。
+- C 在应答 `check_start` 之前导入 bundle（这样才能回 `bad_bundle`），所以 `check_start` 和这台设备别的请求并行处理。
+- 每日次数另用一张按天计数的表：`mirror_checks` 每台设备只留 200 行，数不到 1000 次。
+- 关掉 `[mirror] source`、吊销设备时，正在跑的远程检查同关掉 `checks` 一样杀掉；吊销还删掉这台设备的记录。
+- B 重启之后，正在跑的远程执行先向 C 取结果，取不到再用同一个 `check_id` 重发，不按 `interrupted` 重做。
+- 实现时补上的：C 已经把一个 `check_id` 记成 `cancelled` 时，B 换下一代 id 再发（C 按 id 去重，同一个只会拿回那条取消的记录）；上传当中 C 回 `not_found` 同 `bundle_missing`；连接层的拒绝按 `refused` 定时再试，认不出的拒绝原因停下来等人。
+- C 上的临时 worktree 放在 `.anycon/remote-checks/<check_id>`，不和会话的 worktree 共用 `.anycon/worktrees/`：同一个目录下，B 给的 id 前缀可能撞上一个会话 worktree 的目录名，而清理会删掉它。镜像设备被暂停时不接新的检查；项目离开一个名字之前先停掉它上面的远程检查；有远程检查在跑时不装更新。

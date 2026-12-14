@@ -84,6 +84,8 @@ enum Loosen {
 enum Edit {
     Any,
     Tighten(Loosen),
+    /// 远程只能关掉：打开只能在机器上（`config set`），带节点口令也不行。
+    LocalOnly,
 }
 
 impl Edit {
@@ -91,6 +93,7 @@ impl Edit {
         match self {
             Edit::Any => ConfigEditable::Any,
             Edit::Tighten(_) => ConfigEditable::TightenOnly,
+            Edit::LocalOnly => ConfigEditable::LocalOnly,
         }
     }
 }
@@ -266,6 +269,7 @@ const SPECS: &[Spec] = &[
     Spec { key: "twin.accept_links", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
     Spec { key: "mirror.source", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
     Spec { key: "mirror.target", rule: Rule::Bool, edit: Edit::Tighten(Loosen::BoolOn) },
+    Spec { key: "mirror.checks", rule: Rule::Bool, edit: Edit::LocalOnly },
     Spec { key: "judge.daily_calls", rule: Rule::Int { min: 0, max: 1000 }, edit: Edit::Any },
     Spec { key: "notify.turn_finished", rule: Rule::Enum(&["always", "when_unwatched", "never"]), edit: Edit::Any },
     Spec { key: "notify.session_idle_after", rule: Rule::Duration { min: Duration::ZERO, max: WEEK }, edit: Edit::Any },
@@ -418,11 +422,17 @@ fn known_to_old_clients(i: &ConfigItem) -> bool {
     i.kind != ConfigValueKind::List && !(i.editable == ConfigEditable::TightenOnly && i.kind != ConfigValueKind::Bool)
 }
 
-/// [`items`]，`extended = false`（旧客户端）时只留旧客户端认识的项（[`known_to_old_clients`]），看到的形状和以前完全一样。
+/// [`items`]，`extended = false`（旧客户端）时只留旧客户端认识的项（[`known_to_old_clients`]），看到的形状和以前完全一样：
+/// `local_only` 对它们按 `tighten_only` 报。
 /// 被环境变量覆盖的项 `editable` 是 `no`，按它自己的种类判断，不受影响。
 pub fn items_for(cfg: &Config, env_overridden: &dyn Fn(&str) -> bool, extended: bool) -> Vec<ConfigItem> {
     let mut all = items(cfg, env_overridden);
     if !extended {
+        for item in &mut all {
+            if item.editable == ConfigEditable::LocalOnly {
+                item.editable = ConfigEditable::TightenOnly;
+            }
+        }
         all.retain(known_to_old_clients);
     }
     all
@@ -530,7 +540,7 @@ fn check(cfg: &Config, rule: &Rule, value: &Value) -> Result<(Value, toml_edit::
 /// 主人确认由调用方（[`set`]）在这之后做。
 ///
 /// - 键重复、`changes` 为空、值的类型或取值不对 → `invalid`（`data.field` 是键，`data.reason` 是 `duplicate` / `type` / `range` / `format`）
-/// - 键不在白名单（`not_editable`）、被环境变量覆盖（`env_override`）→ `forbidden`
+/// - 键不在白名单（`not_editable`）、被环境变量覆盖（`env_override`）、打开只能在机器上打开的开关（`local_only`）→ `forbidden`
 pub fn plan(
     cfg: &Config,
     changes: &[ConfigChange],
@@ -561,6 +571,9 @@ pub fn plan(
         // 旧值是当前生效的值（文件里没写的按 agent 键是缺省值）：改成和缺省值一样是空操作
         let old = spec.current.clone();
         if new != old {
+            if matches!(spec.edit, Edit::LocalOnly) && new == json!(true) {
+                return Err(forbidden(key, "local_only", "can only be turned on on the machine itself"));
+            }
             let loosens = matches!(spec.edit, Edit::Tighten(how) if is_loosening(how, &old, &new));
             out.push(Planned { key: key.to_string(), old, new, loosens, toml });
         }
@@ -673,6 +686,27 @@ mod tests {
         assert_eq!(code, ErrorCode::Forbidden);
         assert_eq!(field.as_deref(), Some("direct.enabled"));
         assert_eq!(reason.as_deref(), Some("not_editable"));
+    }
+
+    #[test]
+    fn remote_checks_can_only_be_turned_off_remotely() {
+        let mut cfg = Config::default();
+        assert!(!cfg.mirror.checks);
+        let item = items(&cfg, &no_env).into_iter().find(|i| i.key == "mirror.checks").unwrap();
+        assert_eq!((item.editable, item.kind), (ConfigEditable::LocalOnly, ConfigValueKind::Bool));
+        let old = items_for(&cfg, &no_env, false).into_iter().find(|i| i.key == "mirror.checks").unwrap();
+        assert_eq!(old.editable, ConfigEditable::TightenOnly);
+        assert_eq!(
+            err_of(plan(&cfg, &[ch("mirror.checks", json!(true))], &no_env)),
+            (ErrorCode::Forbidden, Some("mirror.checks".into()), Some("local_only".into()))
+        );
+        // 整个请求一起拒绝：同一批里别的改动也不写
+        assert!(plan(&cfg, &[ch("mirror.source", json!(false)), ch("mirror.checks", json!(true))], &no_env).is_err());
+        assert!(plan(&cfg, &[ch("mirror.checks", json!(false))], &no_env).unwrap().is_empty());
+        cfg.mirror.checks = true;
+        let planned = plan(&cfg, &[ch("mirror.checks", json!(false))], &no_env).unwrap();
+        assert_eq!((planned.len(), planned[0].loosens), (1, false));
+        assert!(plan(&cfg, &[ch("mirror.checks", json!(true))], &no_env).unwrap().is_empty());
     }
 
     #[test]
@@ -939,7 +973,7 @@ mod tests {
                 cfg.preview.enabled = old;
                 cfg.twin.enabled = old;
                 cfg.twin.accept_links = old;
-                cfg.mirror = crate::config::MirrorConfig { source: old, target: old };
+                cfg.mirror = crate::config::MirrorConfig { source: old, target: old, checks: old };
                 let p = plan(&cfg, &[ch(key, json!(new))], &no_env).unwrap();
                 assert_eq!((p.len(), p[0].old.clone(), p[0].new.clone()), (1, json!(old), json!(new)), "{key}");
                 assert_eq!(p[0].loosens, want, "{key}: {old} -> {new}");

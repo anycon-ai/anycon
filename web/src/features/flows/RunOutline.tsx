@@ -1,7 +1,9 @@
 import { useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import type { Flow, FlowExec, FlowNode, FlowPause, FlowRun, FlowAt } from '@/protocol'
+import type { Flow, FlowExec, FlowNode, FlowPause, FlowRun, FlowAt, MirrorLink } from '@/protocol'
+import { CopyCommand } from '@/components/CopyCommand'
+import { cleanHintText } from '@/lib/hint'
 import { JudgeMissing } from './Checks'
 import { judgeError } from './errors'
 import { knownStep } from './model/issues'
@@ -10,8 +12,9 @@ import { MergeResult } from './FlowMerge'
 import { partStatus, samePosition } from './model/parallel'
 import { sentence } from './model/sentence'
 import { roleLabel, stepLabel } from './labels'
+import { checkNodeName, shellArg } from './remoteChecks'
 
-export function PauseDetail({ node, flow, pause }: { node: string; flow?: Flow; pause: FlowPause }) {
+export function PauseDetail({ node, flow, pause, run, links = [] }: { node: string; flow?: Flow; pause: FlowPause; run?: FlowRun; links?: readonly MirrorLink[] }) {
   const { t } = useTranslation()
   const step = flow && pause.node && locate(flow, pause.node)?.step
   if (pause.reason === 'judge') {
@@ -19,6 +22,11 @@ export function PauseDetail({ node, flow, pause }: { node: string; flow?: Flow; 
     if (pause.detail === 'budget') return <p>{t('flows.judgeBudget')}</p>
   }
   if (pause.reason === 'check') {
+    const target = pause.node ? run?.checks?.[pause.node] : undefined
+    if (target) {
+      const name = step && step.kind === 'check' ? step.name : '<name>'
+      return <RemoteCheckDetail detail={pause.detail} name={name} project={target.project} node={target.node} links={links} />
+    }
     if (pause.detail === 'spawn') return <p>{t('flows.spawn')}</p>
     if (pause.detail === 'undefined') return <p>
       {step && step.kind === 'check' ? t('flows.missingChecks', { names: step.name }) : t('flows.undefined')}{' '}
@@ -26,6 +34,45 @@ export function PauseDetail({ node, flow, pause }: { node: string; flow?: Flow; 
     </p>
   }
   return null
+}
+
+/** 放在别的节点上的 `check` 因为那边的设置停下了：说清楚要在哪台节点上做什么（docs/spec/daemon.md § 30.22）。 */
+function RemoteCheckDetail({ detail, name: check, project, node, links }: {
+  detail?: string | null
+  name: string
+  project: string
+  node: string
+  links: readonly MirrorLink[]
+}) {
+  const { t } = useTranslation()
+  const values = { name: checkNodeName(links, node), check, project: cleanHintText(project, 80) }
+  const quoted = shellArg(project, '<project>')
+  switch (detail) {
+    case 'checks_off': return <div className="space-y-1">
+      <p>{t('flows.remoteCheck.checksOff', values)}</p>
+      <CopyCommand command="anycon config set mirror.checks true" />
+    </div>
+    case 'out_of_scope': {
+      const device = links.find(link => link.node_id === node)?.device_id
+      return <div className="space-y-1">
+        <p>{t('flows.remoteCheck.outOfScope', values)}</p>
+        <CopyCommand command={`anycon mirror set-scope --requester ${device ? shellArg(device, '<device>') : '<device>'} --check ${shellArg(`${project}:${check}`, '<project>:<name>')}`} />
+        <p className="text-fg-muted">{t('flows.remoteCheck.replaces')}</p>
+      </div>
+    }
+    case 'no_project': return <p>{t('flows.remoteCheck.noProject', values)}</p>
+    case 'undefined': return <div className="space-y-1">
+      <p>{t('flows.remoteCheck.undefined', values)}</p>
+      <CopyCommand command={`anycon flow check set ${quoted} ${check} -- <command>`} />
+    </div>
+    case 'base_missing': return <p>{t('flows.remoteCheck.baseMissing', values)}</p>
+    case 'bad_bundle': return <p>{t('flows.remoteCheck.badBundle', values)}</p>
+    case 'spawn': return <div className="space-y-1">
+      <p>{t('flows.remoteCheck.spawn', values)}</p>
+      <CopyCommand command={`anycon flow check ls --project ${quoted}`} />
+    </div>
+    default: return null
+  }
 }
 
 function Result({ step, exec }: { step: FlowNode; exec: FlowExec }) {
@@ -66,7 +113,7 @@ function Result({ step, exec }: { step: FlowNode; exec: FlowExec }) {
   }
 }
 
-export function RunOutline({ flow, execs, nodeParam, run }: { flow: Flow; execs: FlowExec[]; nodeParam: string; run?: FlowRun }) {
+export function RunOutline({ flow, execs, nodeParam, run, links = [] }: { flow: Flow; execs: FlowExec[]; nodeParam: string; run?: FlowRun; links?: readonly MirrorLink[] }) {
   const { t } = useTranslation()
   const loops = useMemo(() => new Set(rows(flow.body).filter(r => r.step.kind === 'loop').map(r => r.step.id)), [flow.body])
 
@@ -142,12 +189,14 @@ export function RunOutline({ flow, execs, nodeParam, run }: { flow: Flow; execs:
           {step.kind === 'map' && (step.parallel ?? 1) > 1 ? parallelParts(step, scoped, context) : render(step.body, false, context)}
         </li>
         const branch = entries?.at(-1)?.branch
+        const remote = step.kind === 'check' ? run?.checks?.[id]?.node ?? entries?.at(-1)?.remote_node : undefined
         return <li key={i}>
           <p className={'flex flex-wrap gap-x-2 font-medium' + (entries?.some(e => e.status === 'running') ? ' rounded bg-accent-subtle px-1 text-accent-text' : '')}>
             <span>{title}</span>
             {step.kind === 'agent' && <span>{roleLabel(t, flow.id, step.role, flow.roles[step.role]?.label)}</span>}
             {step.kind === 'gate' && knownStep(step) && <span>{t(`flows.gate.${step.form}`)}</span>}
             {step.kind === 'check' && <code>{step.name}</code>}
+            {remote && <span>{t('flows.onNode', { name: checkNodeName(links, remote) })}</span>}
             {step.kind === 'judge' && <span>{t('flows.kind.judge')}</span>}
             {!entries?.length && <span className="font-normal text-fg-muted">{t('flows.notStarted')}</span>}
           </p>

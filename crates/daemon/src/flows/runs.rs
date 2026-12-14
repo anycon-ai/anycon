@@ -17,6 +17,8 @@ use crate::judge::service::local_day_start;
 use crate::todo_dispatch::{broadcast_event, compute_activity, event_append_on};
 
 type RpcResult<T> = Result<T, RpcError>;
+/// 取消提交的结果：「经过」、要停下的会话、要在别的节点上停下的检查（节点、`check_id`）。
+type Cancelled = (TodoEvent, Vec<String>, Vec<(String, String)>);
 
 /// `flow.runs` 一页的条数：缺省和上限。
 const RUNS_DEFAULT: u32 = 50;
@@ -171,7 +173,9 @@ pub(crate) async fn cancel_active_locked(c: &Ctx, caller: &Caller, todo_id: &str
 pub(crate) async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notify_todo: bool) -> RpcResult<FlowRun> {
     let before = if notify_todo { activity_of(c, &run.todo_id).await } else { None };
     let now = c.judge.clock().now();
-    let committed: Result<Option<(TodoEvent, Vec<String>)>, crate::store::StoreError> = async {
+    // 远程检查的代数记在这上面（改它的写都持清单锁）
+    let overrides = c.store.flow_run_overrides(&run.id).await.ok().flatten().unwrap_or_default();
+    let committed: Result<Option<Cancelled>, crate::store::StoreError> = async {
         // 先取得写事务，避免会话事件落库后，读快照升级写事务遇到 SQLITE_BUSY_SNAPSHOT。
         let mut tx = c.store.pool().begin_with("BEGIN IMMEDIATE").await?;
         // 所有在跑执行的会话：提交之后逐个取消 turn（取消之后执行记录就是 `failed`，之后读不到了）
@@ -184,6 +188,24 @@ pub(crate) async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notif
         .iter()
         .map(|r| sqlx::Row::get(r, 0))
         .collect();
+        // 放在别的节点上、还没结束的检查：提交之后让那边停下（§ 30.22）
+        let remote: Vec<(u64, u32, String)> = sqlx::query(
+            "SELECT seq, attempt, remote_node FROM flow_execs \
+             WHERE run_id = ? AND status = 'running' AND remote_node IS NOT NULL",
+        )
+        .bind(&run.id)
+        .fetch_all(&mut *tx)
+        .await?
+        .iter()
+        .map(|r| (sqlx::Row::get::<i64, _>(r, 0) as u64, sqlx::Row::get::<i64, _>(r, 1) as u32, sqlx::Row::get(r, 2)))
+        .collect();
+        let checks: Vec<(String, String)> = remote
+            .into_iter()
+            .map(|(seq, attempt, node)| {
+                let generation = overrides.closeouts.get(&seq).map_or(0, |v| v.check_gen);
+                (node, super::engine::check_id_gen(&run.id, seq, attempt, generation))
+            })
+            .collect();
         let Some(dispatches) = flow_run_cancel_on(&mut tx, &run.id, now).await? else { return Ok(None) };
         let ev = event_append_on(
             &mut tx,
@@ -193,14 +215,17 @@ pub(crate) async fn cancel_locked(c: &Ctx, caller: &Caller, run: &FlowRun, notif
         )
         .await?;
         tx.commit().await?;
-        Ok(Some((ev, session)))
+        Ok(Some((ev, session, checks)))
     }
     .await;
     // 取消的那一刻运行已经结束了（别的取消先到）：什么也没改
-    let Some((ev, session)) = committed.map_err(internal)? else {
+    let Some((ev, session, checks)) = committed.map_err(internal)? else {
         return Err(invalid("id", "finished", "the flow run has already finished"));
     };
     c.flows.tasks.remove_run(&run.id);
+    for (node, check_id) in checks {
+        super::remote::cancel(c, &node, &check_id);
+    }
     // 仍在清单锁里：让在跑的 turn 停下（会话被删了不算错），再叫醒这次运行。约定：运行已经是 `cancelled`，
     // 调度器退役取消那一刻运行拥有的会话进程，并安排合并现场的保存和恢复，不提交、不启动新的步骤。
     // 这个唤醒不依赖会话自己的状态变化信号（会话已被删、或 turn 早已结束时后者不会来）。

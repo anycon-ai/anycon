@@ -623,6 +623,7 @@ async fn idle(ctx: &crate::Ctx) -> bool {
         && ctx.twin.is_idle()
         && ctx.judge.is_idle()
         && ctx.extractor.is_idle()
+        && ctx.mirror_checks.is_idle()
         && ctx.store.update_jobs_idle().await.unwrap_or(false)
 }
 
@@ -1022,6 +1023,19 @@ mod tests {
         }
         drop(send);
         tokio::time::timeout(timeout, worker).await.unwrap().unwrap();
+        daemon.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_running_remote_check_prevents_an_idle_restart() {
+        let daemon = crate::testutil::TestDaemon::start().await;
+        assert!(idle(&daemon.ctx).await);
+        let check = "0123abcd-1111-4222-8333-444444444444";
+        let held = daemon.ctx.mirror_checks.register("b", "demo", check).unwrap();
+        assert!(!idle(&daemon.ctx).await);
+        drop(held);
+        daemon.ctx.mirror_checks.remove(check);
+        assert!(idle(&daemon.ctx).await);
         daemon.shutdown().await;
     }
 

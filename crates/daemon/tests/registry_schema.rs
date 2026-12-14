@@ -45,6 +45,9 @@ const NOT_CALLED: &[(&str, &str)] = &[
     (methods::MIRROR_RESULT, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
     (methods::MIRROR_SCOPE_GET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
     (methods::MIRROR_SCOPE_SET, "validated with the mock adapter in mirror_requests_and_notifications_match_the_schema"),
+    (methods::MIRROR_CHECK_START, "mirror devices only; results are validated in tests/mirror_checks.rs"),
+    (methods::MIRROR_CHECK_GET, "mirror devices only; results are validated in tests/mirror_checks.rs"),
+    (methods::MIRROR_CHECK_CANCEL, "mirror devices only; tests/mirror_checks.rs covers the call"),
     (methods::MIRROR_LINK, "the network result is covered by tests/mirror_link.rs"),
     (methods::MIRROR_UNLINK, "the network result is covered by tests/mirror_link.rs"),
     (
@@ -614,6 +617,7 @@ async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
     let mut agent_exec = anycon_protocol::FlowExec {
         lane: None,
         merge: None,
+        remote_node: None,
         branch: None,
         seq: 1,
         node: "plan".into(),
@@ -636,6 +640,7 @@ async fn walk_flow(w: &mut Walk<'_>, td: &TestDaemon) {
     let gate_exec = anycon_protocol::FlowExec {
         lane: None,
         merge: None,
+        remote_node: None,
         branch: None,
         seq: 2,
         node: "approve".into(),

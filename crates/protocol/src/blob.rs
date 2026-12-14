@@ -19,10 +19,21 @@ pub struct BlobPutBeginParams {
     /// 任意 `type/subtype`：不合法或空的按 `application/octet-stream` 记录（不报错），大小写和 `;` 之后的参数规整掉。
     /// 声明为 `image/png` `image/jpeg` `image/gif` `image/webp` 的才校验文件头、读宽高。
     pub mime: String,
-    /// 总字节数，`1 ..= sessions.max_attachment_bytes`。
+    /// 总字节数，`1 ..= sessions.max_attachment_bytes`；`purpose = git_bundle` 时是 `1 ..= 64 MiB`。
     pub size: u64,
     /// 整个文件的 SHA-256，64 位小写 hex；`put_end` 校验。
     pub sha256: String,
+    /// 不给 = 会话附件。镜像设备必须给，别的设备和本机连接不能给（§ 30.22）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<BlobPurpose>,
+}
+
+/// 上传的不是会话附件时，它的用途。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlobPurpose {
+    /// 远程检查的 git bundle，只给 `mirror.check_start` 用（§ 30.22）。
+    GitBundle,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -138,6 +138,14 @@ fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
+/// 运行不再需要任何自动恢复、它的车道不再等什么。
+fn forget_waits(c: &Ctx, run_id: &str) {
+    c.flows.set_agent_wait(run_id, None);
+    c.flows.set_lane_holds(run_id, Vec::new());
+    c.flows.remote.set_wait(run_id, None);
+    c.flows.remote.forget_run(run_id);
+}
+
 /// 一次调度（§ 30.7）。调度器在没有别的 pass 在跑这次运行时调用它；pass 内部的错误（读写库失败、会话那边的意外）自己处理：
 /// 记一条只带 `run_id`、`seq` 和错误码的警告，返回 `Idle { at_ms: Some(现在 + FlowTimings::retry_ms) }`，不 panic。
 ///
@@ -162,8 +170,7 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
         let l = match load(c, run_id).await {
             Ok(Load::Run(l)) => *l,
             Ok(Load::Missing) => {
-                c.flows.set_agent_wait(run_id, None);
-                c.flows.set_lane_holds(run_id, Vec::new());
+                forget_waits(c, run_id);
                 return Next::Exit;
             }
             Ok(Load::Snapshot(run)) => {
@@ -196,8 +203,7 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
                 if !l.overrides.refs_cleaned {
                     cleanup_run_refs(c, &l.run).await;
                 }
-                c.flows.set_agent_wait(run_id, None);
-                c.flows.set_lane_holds(run_id, Vec::new());
+                forget_waits(c, run_id);
                 return Next::Exit;
             }
             FlowRunStatus::Cancelled => {
@@ -205,14 +211,13 @@ pub async fn pass(c: &Arc<Ctx>, run_id: &str, cache: &mut RunCache) -> Next {
                 if maintenance == cancel::Maintenance::Complete && !l.overrides.refs_cleaned {
                     cleanup_run_refs(c, &l.run).await;
                 }
-                c.flows.set_agent_wait(run_id, None);
-                c.flows.set_lane_holds(run_id, Vec::new());
+                forget_waits(c, run_id);
                 let retired = retire_cancelled(c, &l).await;
                 return if maintenance == cancel::Maintenance::Retry { retry(c) } else { retired };
             }
             _ => {}
         }
-        if sync_agent_wait(c, &l).await {
+        if sync_agent_wait(c, &l).await || sync_node_wait(c, &l).await {
             continue;
         }
         let timer = resume_timer(&l.run);
@@ -360,14 +365,20 @@ async fn record_choice(
     Ok(won)
 }
 
-/// 带 `resume_at_ms` 的限额暂停和 agent 不可用的暂停（被拒绝之后按间隔再试），重启后从库里重设定时（§ 30.8、§ 30.16）。
+/// 带 `resume_at_ms` 的限额暂停，和 agent 不可用、节点不可用的暂停（被拒绝之后按间隔再试），重启后从库里重设定时
+/// （§ 30.8、§ 30.16、§ 30.22）。
 fn resume_timer(run: &FlowRun) -> Option<u64> {
     if run.status != FlowRunStatus::Paused {
         return None;
     }
     run.pause
         .as_ref()
-        .filter(|p| matches!(p.reason, FlowPauseReason::UsageLimit | FlowPauseReason::AgentUnavailable))?
+        .filter(|p| {
+            matches!(
+                p.reason,
+                FlowPauseReason::UsageLimit | FlowPauseReason::AgentUnavailable | FlowPauseReason::NodeUnavailable
+            )
+        })?
         .resume_at_ms
 }
 
@@ -425,6 +436,37 @@ async fn sync_agent_wait(c: &Arc<Ctx>, l: &Loaded) -> bool {
         Ok(resumed) => resumed,
         Err(e) => {
             tracing::warn!(run = %l.run.id, code = ?e.stable_code(), "cannot resume a flow run whose agent is back");
+            false
+        }
+    }
+}
+
+/// 运行因为执行检查的节点不在线暂停着时，登记它在等哪个节点（连接变化时据此叫醒，见 `sched`）；节点已经回来了就
+/// 马上恢复：暂停写下和登记之间的变化不会再有第二次通知。返回恢复了运行没有。
+async fn sync_node_wait(c: &Arc<Ctx>, l: &Loaded) -> bool {
+    let wait = l.run.pause.as_ref().filter(|p| {
+        l.run.status == FlowRunStatus::Paused
+            && p.reason == FlowPauseReason::NodeUnavailable
+            && p.detail.as_deref() == Some(NODE_OFFLINE)
+    });
+    let wait = wait.and_then(|pause| {
+        let row = l.execs.iter().find(|e| Some(e.exec.seq) == pause.seq)?;
+        Some(super::remote::NodeWait { node: row.exec.remote_node.clone()?, pause: pause.clone() })
+    });
+    let Some(wait) = wait else {
+        if c.flows.remote.waiting() > 0 {
+            c.flows.remote.set_wait(&l.run.id, None);
+        }
+        return false;
+    };
+    c.flows.remote.set_wait(&l.run.id, Some(wait.clone()));
+    if !c.mirror_links.node_online(c, &wait.node) {
+        return false;
+    }
+    match control::resume_node_due(c, &l.run.id, &wait).await {
+        Ok(resumed) => resumed,
+        Err(e) => {
+            tracing::warn!(run = %l.run.id, code = ?e.stable_code(), "cannot resume a flow run whose node is back");
             false
         }
     }
@@ -669,12 +711,8 @@ async fn settle_background(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow) -> Settled {
     }
     c.flows.tasks.remove(&run.id, seq);
     if let (Finish::Won, Some(done)) = (finish, done) {
-        let mut detail = done.audit.clone();
-        detail["seq"] = json!(seq);
-        detail["node"] = json!(exec.node);
-        detail["attempt"] = json!(exec.attempt);
         let action = if check { "flow.check" } else { "flow.judge" };
-        c.audit.record_at(&Caller::flow(&run.id), action, Some(&run.id), detail, now(c)).await;
+        audit_background(c, run, exec, action, done.audit.clone()).await;
     }
     Settled::Changed
 }
@@ -774,6 +812,144 @@ pub(crate) fn closeout_suspended(pause: &FlowPause) -> bool {
     pause.reason == FlowPauseReason::TakenOver || pause.detail.as_deref() == Some(AGENT_EXIT_UNCONFIRMED)
 }
 
+/// 节点不可用的暂停里 `pause.detail` 的两个取值。
+const NODE_OFFLINE: &str = "offline";
+const NODE_REFUSED: &str = "refused";
+
+/// 这条远程检查要发的东西。快照和执行记录对不上时是 `None`。
+fn remote_job(l: &Loaded, exec: &FlowExec, fresh: bool) -> Option<super::remote::Job> {
+    let run = &l.run;
+    let Some(FlowNode::Check { name, .. }) = engine::find_node(&l.flow.body, &exec.node) else { return None };
+    let target = run.checks.get(&exec.node)?;
+    let generation = l.overrides.closeouts.get(&exec.seq).map_or(0, |v| v.check_gen);
+    Some(super::remote::Job {
+        run_id: run.id.clone(),
+        seq: exec.seq,
+        node: exec.remote_node.clone()?,
+        project: target.project.clone(),
+        local_project: run.project.clone(),
+        name: name.clone(),
+        base_sha: l.base_sha.clone(),
+        input_sha: exec.input_sha.clone()?,
+        check_id: engine::check_id_gen(&run.id, exec.seq, exec.attempt, generation),
+        fresh,
+    })
+}
+
+fn start_remote(c: &Arc<Ctx>, job: super::remote::Job) {
+    let (run_id, seq) = (job.run_id.clone(), job.seq);
+    let probe = c.flows.remote.take_probe(&run_id, seq);
+    c.flows.tasks.start(c, &run_id, seq, true, super::remote::run(c.clone(), job, probe));
+}
+
+/// 远程检查（§ 30.22）的收尾。不动这边的 worktree；节点不可用时暂停运行，执行仍是 `running`、不占重来的次数。
+async fn settle_remote(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow) -> Settled {
+    use super::background::{Blocked, State};
+    let run = &l.run;
+    let exec = &row.exec;
+    let seq = exec.seq;
+    let running = run.status == FlowRunStatus::Running;
+    let later = Settled::Wait { at_ms: Some(now(c) + c.flows.timings().retry_ms) };
+    let done = match c.flows.tasks.state(&run.id, seq) {
+        State::Running => return Settled::Wait { at_ms: None },
+        State::Finished(done) => done,
+        // 没有任务：daemon 重启过，或者暂停之后刚恢复。任务自己先向节点取结果
+        State::Interrupted => {
+            if !running || *c.shutdown_tx.borrow() {
+                return Settled::Wait { at_ms: None };
+            }
+            let Some(job) = remote_job(l, exec, false) else {
+                let pause = pause_of(FlowPauseReason::Error, row, Some("snapshot".into()));
+                return pause_settled(c, run, pause, None).await;
+            };
+            start_remote(c, job);
+            return Settled::Wait { at_ms: None };
+        }
+    };
+    if let Some(blocked) = &done.blocked {
+        // 运行不在 `running` 时暂停不了；丢掉结论，回到 `running` 时重新问
+        if !running {
+            c.flows.tasks.remove(&run.id, seq);
+            return Settled::Wait { at_ms: None };
+        }
+        let mut limit_hit = Some(seq);
+        let mut next_gen = None;
+        let pause = match blocked {
+            Blocked::Offline => {
+                // 发现的时候节点已经回来了：不暂停，直接接着做，计一次。否则没有谁会再来叫醒它
+                let online = exec.remote_node.as_deref().is_some_and(|n| c.mirror_links.node_online(c, n));
+                if online && row.limit_hits < engine::AUTO_RESUME_MAX_HITS {
+                    if let Err(e) = bump_limit_hits(c, &run.id, seq).await {
+                        tracing::warn!(run = %run.id, seq, error = %e, "cannot count a remote check retry");
+                        return later;
+                    }
+                    c.flows.remote.probe_next(&run.id, seq);
+                    c.flows.tasks.remove(&run.id, seq);
+                    return Settled::Changed;
+                }
+                pause_of(FlowPauseReason::NodeUnavailable, row, Some(NODE_OFFLINE.into()))
+            }
+            Blocked::Refused { cancelled } => {
+                let mut pause = pause_of(FlowPauseReason::NodeUnavailable, row, Some(NODE_REFUSED.into()));
+                pause.resume_at_ms = engine::refused_resume_at(now(c), row.limit_hits + 1);
+                // 节点上记着这个 `check_id` 已经取消：再发同一个只会拿回那条记录，换下一代
+                next_gen = cancelled.then_some(seq);
+                pause
+            }
+            Blocked::Check(reason) => {
+                limit_hit = None;
+                pause_of(FlowPauseReason::Check, row, Some(reason.clone()))
+            }
+            // 停过又回到 `running` 了：过一会儿起新的任务
+            Blocked::Deferred => {
+                c.flows.tasks.remove(&run.id, seq);
+                return later;
+            }
+        };
+        // 没写成、运行又还在 `running`（或者读不出来）：结论留着，过一会儿再写
+        if !pause_run_with(c, run, pause, limit_hit, next_gen).await
+            && !matches!(c.store.flow_run_get(&run.id).await, Ok(Some(r)) if r.status != FlowRunStatus::Running)
+        {
+            return later;
+        }
+        c.flows.tasks.remove(&run.id, seq);
+        return Settled::Changed;
+    }
+    let result = done.outputs.clone();
+    let fin = ExecFinish {
+        status: if result.is_ok() { FlowExecStatus::Ok } else { FlowExecStatus::Failed },
+        output_sha: exec.input_sha.clone(),
+        error_code: result.as_ref().err().map(|e| e.to_string()),
+        outputs: result.unwrap_or_default(),
+        report: None,
+        finished_ms: now(c),
+    };
+    let finish = finish_exec(c, l, seq, None, None, fin).await;
+    if matches!(finish, Finish::Busy) {
+        return later;
+    }
+    c.flows.tasks.remove(&run.id, seq);
+    if matches!(finish, Finish::Won) {
+        audit_background(c, run, exec, "flow.check", done.audit.clone()).await;
+    }
+    Settled::Changed
+}
+
+async fn bump_limit_hits(c: &Ctx, run_id: &str, seq: u64) -> Result<(), StoreError> {
+    let _lock = c.store.todo_lock().lock().await;
+    let mut tx = c.store.pool().begin().await?;
+    flow_exec_bump_limit_hits_on(&mut tx, run_id, seq).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn audit_background(c: &Ctx, run: &FlowRun, exec: &FlowExec, action: &'static str, mut detail: Value) {
+    detail["seq"] = json!(exec.seq);
+    detail["node"] = json!(exec.node);
+    detail["attempt"] = json!(exec.attempt);
+    c.audit.record_at(&Caller::flow(&run.id), action, Some(&run.id), detail, now(c)).await;
+}
+
 /// 后台执行由 [`settle_background`] 收尾。对 `running` 的 `agent` 执行（§ 30.8「收尾」）。`collect::observe` + `collect::classify` 得出 [`Outcome`]，然后：
 ///
 /// - `NeedSession`：运行不是 `running` 就等。先按 `exec_message_id` 找已经建出来的会话（不重新组装：内容变了 `message_id` 就对不上），
@@ -807,6 +983,9 @@ pub async fn settle(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow, cache: &mut RunCach
         && (row.exec.session_id.is_none() || row.exec.merge.as_ref().is_none_or(|m| m.conflicts.is_empty()))
     {
         return recover_merge(c, l, row).await;
+    }
+    if row.exec.remote_node.is_some() {
+        return settle_remote(c, l, row).await;
     }
     if matches!(row.kind, FlowExecKind::Check | FlowExecKind::Judge) {
         return settle_background(c, l, row).await;
@@ -1630,7 +1809,16 @@ async fn start_step_in_lane(
     if config.paused {
         return Started::Held(FlowHold::NodePaused);
     }
-    if !judge {
+    // 放到别的节点上跑的检查（§ 30.22）：不占本节点的名额，按那个节点的上限算
+    let remote = matches!(step, Some(FlowNode::Check { .. })).then(|| run.checks.get(node)).flatten();
+    if let Some(target) = remote {
+        match super::remote::has_room(c, &target.node).await {
+            Ok(true) => {}
+            Ok(false) => return Started::Held(FlowHold::Capacity),
+            Err(e) => return db_failed(&run.id, &e, later),
+        }
+    }
+    if !judge && remote.is_none() {
         let cap = capacity(c, config.max_sessions, agent);
         match c.store.flow_active_sessions().await {
             Ok(active) if active >= cap => return Started::Held(FlowHold::Capacity),
@@ -1674,7 +1862,7 @@ async fn start_step_in_lane(
             Err(e) => return db_failed(&run.id, &e, later),
         }
     }
-    if let Some(FlowNode::Check { name, .. }) = step {
+    if let Some(FlowNode::Check { name, .. }) = step.filter(|_| remote.is_none()) {
         match super::checks::definitions(c, &run.project).await {
             Ok(defs) if defs.iter().any(|d| d.name == *name) => {}
             Ok(_) => {
@@ -1686,6 +1874,8 @@ async fn start_step_in_lane(
     let prepared = if judge {
         None
     } else {
+        // 远程检查没有碰过这边的 worktree，重来前没有要恢复的
+        let retry_of = retry_of.filter(|_| remote.is_none());
         match prepare_tree(c, l, node, retry_of, later, lane).await {
             Ok(tree) => Some(tree),
             Err(status) => return status,
@@ -1701,7 +1891,14 @@ async fn start_step_in_lane(
         Ok(v) => v,
         Err(e) => return db_failed(&run.id, &e, later),
     };
-    if !judge {
+    if let Some(target) = remote {
+        match super::remote::has_room(c, &target.node).await {
+            Ok(true) => {}
+            Ok(false) => return Started::Held(FlowHold::Capacity),
+            Err(e) => return db_failed(&run.id, &e, later),
+        }
+    }
+    if !judge && remote.is_none() {
         match c.store.flow_active_sessions().await {
             Ok(active) if active >= capacity(c, config.max_sessions, agent) => {
                 return Started::Held(FlowHold::Capacity)
@@ -1728,6 +1925,7 @@ async fn start_step_in_lane(
             }
             FlowExecKind::Agent
         }
+        Some(FlowNode::Check { .. }) if remote.is_some() => FlowExecKind::Check,
         Some(FlowNode::Check { name, .. }) => {
             let Ok(defs) = super::checks::definitions(c, &run.project).await else { return later };
             let Some(def) = defs.into_iter().find(|d| d.name == *name) else {
@@ -1777,6 +1975,7 @@ async fn start_step_in_lane(
     let exec = FlowExec {
         lane,
         merge: None,
+        remote_node: remote.map(|target| target.node.clone()),
         branch: None,
         seq,
         node: node.to_string(),
@@ -1825,6 +2024,13 @@ async fn start_step_in_lane(
     }
     if let Some(job) = job {
         c.flows.tasks.start(c, &run.id, seq, kind == FlowExecKind::Check, job);
+        return Started::Background;
+    }
+    if remote.is_some() {
+        // 执行记录已经在库里：发不出东西时下一次 pass 的收尾会按快照对不上处理
+        if let Some(job) = remote_job(l, &exec, true) {
+            start_remote(c, job);
+        }
         return Started::Background;
     }
     let cell = prepared.expect("agent worktree").cell;
@@ -2336,6 +2542,7 @@ pub async fn enter_gate(
         let exec = FlowExec {
             lane: None,
             merge: None,
+            remote_node: None,
             branch: None,
             seq,
             node: node.to_string(),
@@ -2403,11 +2610,40 @@ fn is_unconfirmed(p: &FlowPause) -> bool {
 /// 已经暂停在别的执行上时，进程退出没确认不改原暂停，返回 `false`；那条执行在恢复后再报告。
 /// `pause.resume_at_ms` 只在真的会定时恢复时给（`engine::limit_resume_at` 有值）。`detail` 可能带 git 的输出：不进日志、不进审计。
 pub async fn pause_run(c: &Arc<Ctx>, run: &FlowRun, pause: FlowPause, limit_hit_seq: Option<u64>) -> bool {
+    pause_run_with(c, run, pause, limit_hit_seq, None).await
+}
+
+/// [`pause_run`]，`check_gen_seq` 有值时同一个事务里把那条远程检查换到下一代 `check_id`（§ 30.22）。
+async fn pause_run_with(
+    c: &Arc<Ctx>,
+    run: &FlowRun,
+    pause: FlowPause,
+    limit_hit_seq: Option<u64>,
+    check_gen_seq: Option<u64>,
+) -> bool {
     let n = now(c);
     let _w = c.store.todo_lock().lock().await;
+    let overrides = match check_gen_seq {
+        Some(seq) => match c.store.flow_run_overrides(&run.id).await {
+            Ok(Some(mut overrides)) => {
+                overrides.closeout_mut(seq).check_gen += 1;
+                Some(overrides)
+            }
+            Ok(None) => return false,
+            Err(e) => {
+                tracing::warn!(run = %run.id, error = %e, "cannot pause a flow run");
+                return false;
+            }
+        },
+        None => None,
+    };
     let wait = Wait::Pause(&pause);
     let wrote: Result<PauseWrite, StoreError> = async {
         let mut tx = c.store.pool().begin().await?;
+        // 只在运行还是 `running` 时写得进去；暂停没写成时事务整个回滚
+        if let Some(overrides) = &overrides {
+            flow_run_set_overrides_on(&mut tx, &run.id, overrides).await?;
+        }
         let mut won =
             flow_run_set_status_on(&mut tx, &run.id, FlowRunStatus::Running, FlowRunStatus::Paused, Some(&pause), None)
                 .await?;

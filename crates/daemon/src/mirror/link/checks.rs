@@ -41,9 +41,12 @@ pub(crate) struct RemoteNode {
     pub(crate) checks: Option<MirrorChecksStatus>,
 }
 
-/// `(节点, check_id)` → 等结果的任务。每条检查只留最新的一份结果，对端发多少都不积压。
+/// 交给等结果的任务的那一端：只留最新的一份结果，对端发多少都不积压。
+type Latest = watch::Sender<Option<MirrorCheck>>;
+
+/// `(节点, check_id)` → 等结果的任务。
 #[derive(Default)]
-pub(super) struct CheckRoutes(Mutex<HashMap<(String, String), watch::Sender<Option<MirrorCheck>>>>);
+pub(super) struct CheckRoutes(Mutex<HashMap<(String, String), Latest>>);
 
 impl CheckRoutes {
     pub(super) fn dispatch(&self, node: &str, notice: RpcNotification) {

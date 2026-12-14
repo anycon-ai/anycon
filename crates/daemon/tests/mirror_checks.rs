@@ -1,6 +1,6 @@
-//! 远程检查的 C 侧（§ 30.22）：通过 RPC 扮演项目节点 B 的镜像设备。检查命令是 sh 脚本，只在 Unix 上跑。
-
-#![cfg(unix)]
+//! 远程检查的 C 侧（§ 30.22）：通过 RPC 扮演项目节点 B 的镜像设备。
+//!
+//! 检查命令要用 shell 时写成 git 的 `!` 别名：由 git 带的 sh 执行，Windows 上也有。
 
 mod common;
 
@@ -79,7 +79,12 @@ impl Fx {
     }
 
     async fn define(&mut self, name: &str, script: &str) {
-        self.local(FLOW_CHECK_SET, json!({"project":"proj","name":name,"command":["/bin/sh","-c",script]})).await;
+        let alias = format!("alias.check=!{script}");
+        self.define_command(name, json!(["git", "-c", alias, "check"])).await;
+    }
+
+    async fn define_command(&mut self, name: &str, command: Value) {
+        self.local(FLOW_CHECK_SET, json!({"project":"proj","name":name,"command":command})).await;
     }
 
     async fn grant(&mut self, mut changes: Value) {
@@ -165,19 +170,39 @@ impl Fx {
 
     /// 临时 worktree 和引用都不在了。
     fn assert_clean(&self) {
-        let worktrees = self.td.git(&self.repo, &["worktree", "list", "--porcelain"]);
-        assert!(!worktrees.contains("remote-"), "{worktrees}");
-        assert_eq!(self.td.git(&self.repo, &["for-each-ref", "refs/anycon"]), "");
-        let dir = self.repo.join(".anycon/worktrees");
-        let left = std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0);
+        self.assert_clean_at(&self.repo);
+    }
+
+    fn assert_clean_at(&self, repo: &Path) {
+        let worktrees = self.td.git(repo, &["worktree", "list", "--porcelain"]);
+        assert!(!worktrees.contains("remote-checks"), "{worktrees}");
+        assert_eq!(self.td.git(repo, &["for-each-ref", "refs/anycon"]), "");
+        let left = std::fs::read_dir(checks_dir(repo)).map(|d| d.count()).unwrap_or(0);
         assert_eq!(left, 0);
-        assert_eq!(self.td.git(&self.repo, &["status", "--porcelain"]), "");
+        assert_eq!(self.td.git(repo, &["status", "--porcelain"]), "");
+    }
+
+    /// 轮询到检查结束。
+    async fn finished(&mut self, n: u32) -> Value {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let got = self.get(n).await;
+            if got["status"] != "running" {
+                return got;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "check {n} did not finish");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn scope_checks(&mut self) -> Value {
+        self.local(MIRROR_SCOPE_GET, json!({"requester":"b"})).await["scope"]["checks"].clone()
     }
 
     /// 一条长时间运行的检查：把自己的进程号写到仓库外面。
     async fn allow_slow(&mut self) -> PathBuf {
         let pid = self.td.dir.path().join("pid");
-        self.allow(&format!("echo $$ > '{0}.tmp'; /bin/mv '{0}.tmp' '{0}'; exec /bin/sleep 120", pid.display())).await;
+        self.allow(&format!("echo $$ > '{0}.tmp'; /bin/mv '{0}.tmp' '{0}'; exec /bin/sleep 120", sh_path(&pid))).await;
         pid
     }
 }
@@ -201,7 +226,9 @@ async fn running_pid(file: &Path) -> String {
     pid
 }
 
+/// 脚本里记下的进程号只在 Unix 上是系统的进程号；Windows 上是 git 的 sh 自己编的，查不了。
 async fn assert_killed(pid: &str) {
+    #[cfg(unix)]
     until("the check process to die", || {
         !std::process::Command::new("/bin/kill")
             .args(["-0", pid])
@@ -211,6 +238,17 @@ async fn assert_killed(pid: &str) {
             .success()
     })
     .await;
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// sh 脚本里的路径。
+fn sh_path(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+fn checks_dir(repo: &Path) -> PathBuf {
+    repo.join(".anycon").join("remote-checks")
 }
 
 #[tokio::test]
@@ -220,7 +258,7 @@ async fn rejects_in_order_then_runs_the_check_on_the_bundled_commit() {
     let runs = f.td.dir.path().join("runs");
     let script = format!(
         "echo run >> '{}'; /bin/cat marker.txt; echo agent=$ANYCON_AGENT session=${{ANYCON_SESSION_ID:-none}}",
-        runs.display()
+        sh_path(&runs)
     );
     f.define("test", &script).await;
     std::fs::create_dir(f.td.workspace.join("plain")).unwrap();
@@ -288,6 +326,11 @@ async fn rejects_in_order_then_runs_the_check_on_the_bundled_commit() {
     let other = f.bundle(99, &input);
     let other = f.upload(&other).await;
     assert_error(f.err(MIRROR_CHECK_START, with("bundle", &other)).await, ErrorCode::Invalid, Some("bad_bundle"));
+    // 引用名对得上，指向的却是别的提交
+    let newer = f.commit_on_b("newer\n");
+    let moved = f.bundle(1, &newer);
+    let moved = f.upload(&moved).await;
+    assert_error(f.err(MIRROR_CHECK_START, with("bundle", &moved)).await, ErrorCode::Invalid, Some("bad_bundle"));
     // 拒绝掉的不计次数、不留记录、不留引用
     assert_eq!(f.remaining().await, 20);
     assert_error(f.err(MIRROR_CHECK_GET, json!({"check_id":check_id(1)})).await, ErrorCode::NotFound, None);
@@ -346,21 +389,32 @@ async fn failing_checks_on_commits_the_node_already_has_need_no_bundle() {
     let bundle = f.upload(&bytes).await;
     let mut p = f.params(2, &base);
     p["bundle"] = json!(bundle);
-    f.define("test", "kill -9 $$").await;
+    f.define_command("test", json!(["git", "--version"])).await;
     f.start(p).await;
     let done = f.done(2).await;
-    assert_eq!(done["result"], "fail");
-    assert_eq!(done["exit"], json!({"signal":true}));
+    assert_eq!(done["result"], "pass");
     assert_eq!(std::fs::read_dir(f.td.ctx.bundles.dir()).unwrap().count(), 0);
     f.assert_clean();
 
     // 启动不了
-    f.local(FLOW_CHECK_SET, json!({"project":"proj","name":"test","command":["/nonexistent/anycon-check"]})).await;
+    f.define_command("test", json!(["anycon-no-such-program"])).await;
     let p = f.params(3, &base);
     f.start(p).await;
     let done = f.done(3).await;
     assert_eq!((done["status"].as_str(), done["error"]["code"].as_str()), (Some("failed"), Some("spawn")));
     f.assert_clean();
+
+    // 被信号杀掉
+    #[cfg(unix)]
+    {
+        f.define_command("test", json!(["/bin/sh", "-c", "kill -9 $$"])).await;
+        let p = f.params(4, &base);
+        f.start(p).await;
+        let done = f.done(4).await;
+        assert_eq!(done["result"], "fail");
+        assert_eq!(done["exit"], json!({"signal":true}));
+        f.assert_clean();
+    }
 }
 
 #[tokio::test]
@@ -509,6 +563,8 @@ async fn turning_off_checks_or_source_kills_running_checks() {
         f.assert_clean();
         let p = f.params(10 + n, &base);
         assert_error(f.err(MIRROR_CHECK_START, p).await, ErrorCode::Forbidden, Some("checks_off"));
+        let upload = begin(1, &"0".repeat(64));
+        assert_error(f.err(BLOB_PUT_BEGIN, upload).await, ErrorCode::Forbidden, Some("checks_off"));
         f.set_config(key, "true");
     }
     // 范围保留
@@ -649,6 +705,16 @@ async fn scope_can_only_be_widened_on_the_machine_and_follows_project_names() {
         let err = client.call::<Value>(&f.td, NODE_SET_CONFIG, on).await.unwrap_err();
         assert_error(err, ErrorCode::Forbidden, Some("local_only"));
     }
+    // 带着节点口令也一样
+    const PASSWORD: &str = "owner password 1";
+    f.local(NODE_SET_ENROLL_PASSWORD, json!({"password":PASSWORD})).await;
+    anycon_daemon::config::set_value(&f.td.paths, "mirror.checks", "false").unwrap();
+    f.td.ctx.config.reload().unwrap();
+    let on = json!({"changes":[{"key":"mirror.checks","value":true}],"password":PASSWORD});
+    let err = phone.call::<Value>(&f.td, NODE_SET_CONFIG, on).await.unwrap_err();
+    assert_error(err, ErrorCode::Forbidden, Some("local_only"));
+    assert!(!f.td.ctx.config.get().mirror.checks);
+
     f.set_config("mirror.checks", "true");
     let off = json!({"changes":[{"key":"mirror.checks","value":false}]});
     phone.call::<Value>(&f.td, NODE_SET_CONFIG, off).await.unwrap();
@@ -673,4 +739,197 @@ async fn scope_can_only_be_widened_on_the_machine_and_follows_project_names() {
     f.b.wait_notification(WAIT, |n| n.method == MIRROR_STATUS_CHANGED).await.expect("status_changed");
     let scope = f.local(MIRROR_SCOPE_GET, json!({"requester":"b"})).await;
     assert!(scope["scope"].get("checks").is_none(), "{scope}");
+}
+
+#[tokio::test]
+async fn scope_accepts_new_projects_only_while_they_exist() {
+    let mut f = Fx::new().await;
+    std::fs::create_dir(f.td.workspace.join("later")).unwrap();
+    let granted = json!([{"project":"proj","names":["test"]},{"project":"later","names":["test"]}]);
+    f.grant(json!({"checks":granted})).await;
+    std::fs::remove_dir(f.td.workspace.join("later")).unwrap();
+    // 原来就在范围里的不复查
+    f.grant(json!({"checks":granted,"daily_checks":5})).await;
+    assert_eq!(f.scope_checks().await, granted);
+    let mut more = granted.clone();
+    more.as_array_mut().unwrap().push(json!({"project":"never","names":["test"]}));
+    let set = json!({"requester":"b","checks":more});
+    let err = f.human.call::<Value>(&f.td, MIRROR_SCOPE_SET, set).await.unwrap_err();
+    assert_eq!(err.data.as_ref().and_then(|d| d.field.as_deref()), Some("checks"));
+    assert_error(err, ErrorCode::Invalid, Some("no_project"));
+    assert_eq!(f.scope_checks().await, granted);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_starts_stay_within_the_concurrency_and_the_daily_budget() {
+    let mut f = Fx::new().await;
+    f.allow_slow().await;
+    let base = f.base.clone();
+    let mut second = f.td.mirror_connection("b");
+    // 先是同时几条的上限，再是每日次数（已经用掉一次，还剩一次）
+    for (first_n, changes, reason, remaining) in
+        [(1, json!({}), "no_capacity", 19), (3, json!({"max_checks":4,"daily_checks":2}), "budget", 0)]
+    {
+        f.grant(changes).await;
+        let (a, b) = (f.params(first_n, &base), f.params(first_n + 1, &base));
+        let (one, two) = tokio::join!(
+            f.b.call::<Value>(&f.td, MIRROR_CHECK_START, a),
+            second.call::<Value>(&f.td, MIRROR_CHECK_START, b)
+        );
+        let (accepted, error) = match (one, two) {
+            (Ok(_), Err(error)) => (first_n, error),
+            (Err(error), Ok(_)) => (first_n + 1, error),
+            other => panic!("expected exactly one of them to be accepted: {other:?}"),
+        };
+        assert_error(error, ErrorCode::Busy, Some(reason));
+        assert_eq!(f.remaining().await, remaining);
+        f.cancel(accepted).await;
+        assert_eq!(f.finished(accepted).await["status"], "cancelled");
+    }
+}
+
+#[tokio::test]
+async fn temporary_directories_never_touch_what_a_check_did_not_create() {
+    let mut f = Fx::new().await;
+    f.allow("exit 0").await;
+    let base = f.base.clone();
+    // 分支 `fix/remote-deadbeef` 的会话 worktree：目录名和 `check_id` 的前 8 位撞上
+    let session = f.repo.join(".anycon").join("worktrees").join("remote-deadbeef");
+    f.td.git(&f.repo, &["worktree", "add", "-q", "-b", "fix/remote-deadbeef", session.to_str().unwrap()]);
+    std::fs::write(session.join("uncommitted.txt"), "work in progress").unwrap();
+    let p = f.params(0xdead_beef, &base);
+    f.start(p).await;
+    assert_eq!(f.done(0xdead_beef).await["result"], "pass");
+    assert_eq!(std::fs::read_to_string(session.join("uncommitted.txt")).unwrap(), "work in progress");
+    assert!(f.td.git(&f.repo, &["worktree", "list", "--porcelain"]).contains("remote-deadbeef"));
+
+    // 这次要用的路径上已经有东西：失败，不动它
+    let taken = checks_dir(&f.repo).join(check_id(2));
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("keep"), "keep").unwrap();
+    let p = f.params(2, &base);
+    f.start(p).await;
+    let done = f.done(2).await;
+    assert_eq!((done["status"].as_str(), done["error"]["code"].as_str()), (Some("failed"), Some("git")));
+    assert!(taken.join("keep").exists());
+}
+
+/// `.anycon` 是链接：建不了临时目录，也不能顺着链接删东西。
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_anycon_directory_is_never_written_or_deleted_through() {
+    let mut f = Fx::new().await;
+    f.allow("exit 0").await;
+    let outside = f.td.dir.path().join("outside");
+    let keep = outside.join("remote-checks").join(check_id(1)).join("keep");
+    std::fs::create_dir_all(keep.parent().unwrap()).unwrap();
+    std::fs::write(&keep, "keep").unwrap();
+    std::os::unix::fs::symlink(&outside, f.repo.join(".anycon")).unwrap();
+    let base = f.base.clone();
+    let p = f.params(1, &base);
+    f.start(p).await;
+    let done = f.done(1).await;
+    assert_eq!((done["status"].as_str(), done["error"]["code"].as_str()), (Some("failed"), Some("git")));
+    assert!(keep.exists());
+    // 启动时的清理也不顺着链接删
+    f.td.restart().await;
+    assert!(keep.exists());
+}
+
+#[tokio::test]
+async fn renaming_or_trashing_the_project_stops_its_checks_and_cleans_up_first() {
+    for trash in [false, true] {
+        let mut f = Fx::new().await;
+        let pid = f.allow_slow().await;
+        let base = f.base.clone();
+        let p = f.params(1, &base);
+        f.start(p).await;
+        let running = running_pid(&pid).await;
+        let moved = if trash {
+            let entry = f.local(WORKSPACE_TRASH, json!({"name":"proj"})).await;
+            f.td.workspace.join(".trash").join(entry["id"].as_str().unwrap())
+        } else {
+            f.local(WORKSPACE_RENAME, json!({"from":"proj","to":"renamed"})).await;
+            f.td.workspace.join("renamed")
+        };
+        // 返回时已经停下、清理完
+        assert_eq!(f.get(1).await, json!({"check_id":check_id(1),"status":"cancelled"}));
+        assert_killed(&running).await;
+        f.assert_clean_at(&moved);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_move_puts_the_scope_entry_back() {
+    let mut f = Fx::new().await;
+    f.allow("exit 0").await;
+    let granted = f.scope_checks().await;
+    // 回收站的位置被一个文件占着
+    let bin = f.td.workspace.join(".trash");
+    std::fs::remove_dir(&bin).unwrap();
+    std::fs::write(&bin, "").unwrap();
+    f.human.call::<Value>(&f.td, WORKSPACE_TRASH, json!({"name":"proj"})).await.unwrap_err();
+    assert_eq!(f.scope_checks().await, granted);
+
+    // 根目录不可写，改名失败
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |mode| std::fs::set_permissions(&f.td.workspace, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o555);
+        let renamed = f.human.call::<Value>(&f.td, WORKSPACE_RENAME, json!({"from":"proj","to":"renamed"})).await;
+        mode(0o755);
+        renamed.unwrap_err();
+        assert_eq!(f.scope_checks().await, granted);
+    }
+}
+
+#[tokio::test]
+async fn a_paused_device_cannot_start_checks_and_running_ones_go_on() {
+    let mut f = Fx::new().await;
+    let pid = f.allow_slow().await;
+    std::fs::create_dir(f.td.workspace.join("plain")).unwrap();
+    f.grant(json!({"checks":[{"project":"proj","names":["test"]},{"project":"plain","names":["test"]}]})).await;
+    let base = f.base.clone();
+    let p = f.params(1, &base);
+    f.start(p).await;
+    running_pid(&pid).await;
+    f.grant(json!({"paused":true})).await;
+    assert_eq!(f.get(1).await["status"], "running");
+    let p = f.params(2, &base);
+    assert_error(f.err(MIRROR_CHECK_START, p.clone()).await, ErrorCode::Busy, Some("paused"));
+    // 范围在前、项目在后
+    let mut other = p.clone();
+    other["name"] = json!("other");
+    assert_error(f.err(MIRROR_CHECK_START, other).await, ErrorCode::Forbidden, Some("out_of_scope"));
+    let mut plain = p;
+    plain["project"] = json!("plain");
+    assert_error(f.err(MIRROR_CHECK_START, plain).await, ErrorCode::Busy, Some("paused"));
+    let status = f.ok(MIRROR_STATUS, json!({})).await;
+    assert_eq!(status["paused"], true);
+    assert_eq!(status["checks"]["remaining"], 19);
+    f.cancel(1).await;
+    f.done(1).await;
+}
+
+#[tokio::test]
+async fn a_start_clears_refs_and_directories_without_a_running_record() {
+    let mut f = Fx::new().await;
+    f.allow("exit 0").await;
+    let base = f.base.clone();
+    let p = f.params(1, &base);
+    f.start(p).await;
+    f.done(1).await;
+    let refname = format!("refs/anycon/remote/b/{}", check_id(2));
+    f.td.git(&f.repo, &["update-ref", &refname, &base]);
+    let left = checks_dir(&f.repo).join(check_id(2));
+    f.td.git(&f.repo, &["worktree", "add", "-q", "--detach", left.to_str().unwrap(), &base]);
+    // 不是按 `check_id` 起名的不动
+    let notes = checks_dir(&f.repo).join("notes");
+    std::fs::create_dir(&notes).unwrap();
+    f.td.restart().await;
+    assert_eq!(f.td.git(&f.repo, &["for-each-ref", "refs/anycon"]), "");
+    assert!(!left.exists());
+    assert!(!f.td.git(&f.repo, &["worktree", "list", "--porcelain"]).contains("remote-checks"));
+    assert!(notes.exists());
 }

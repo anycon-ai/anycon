@@ -1415,8 +1415,8 @@ impl Workspace {
         }
     }
 
-    /// 调用方持命名空间锁。先校验名字并提交检查命令的删除，之后才动目录或关联表（§ 30.18）。
-    /// 操作失败时只恢复原项目的命令，目标名下遗留的命令不能交给新项目。
+    /// 调用方持命名空间锁。先校验名字并提交检查命令和远程检查范围的删除，之后才动目录或关联表（§ 30.18、§ 30.22）。
+    /// 操作失败时只恢复原项目的，目标名下遗留的不能交给新项目。
     async fn change_project_owner(
         &self,
         from: Option<&str>,
@@ -1427,12 +1427,24 @@ impl Workspace {
             self.check_name_free(to)?;
         }
         let removed = self.store.remove_flow_checks(from, to, self.ci()).await.map_err(crate::flows::rpc::internal)?;
-        if let Err(error) = change.await {
-            if let Err(e) = removed.restore(&self.store).await {
-                let kind = e.as_database_error().map(|db| db.kind());
-                tracing::warn!(?kind, "cannot restore project checks");
+        let warn = |e: sqlx::Error| {
+            let kind = e.as_database_error().map(|db| db.kind());
+            tracing::warn!(?kind, "cannot restore project checks");
+        };
+        let scopes = match self.store.remove_mirror_check_projects(from, to, self.ci()).await {
+            Ok(scopes) => scopes,
+            Err(e) => {
+                removed.restore(&self.store).await.unwrap_or_else(warn);
+                return Err(crate::flows::rpc::internal(e));
             }
+        };
+        if let Err(error) = change.await {
+            removed.restore(&self.store).await.unwrap_or_else(warn);
+            scopes.restore(&self.store).await.unwrap_or_else(warn);
             return Err(error);
+        }
+        for requester in &scopes.requesters {
+            self.clients.mirror_status.announce(&self.clients, Some(requester));
         }
         Ok(())
     }

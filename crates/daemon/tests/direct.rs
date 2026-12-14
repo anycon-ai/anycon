@@ -1102,3 +1102,19 @@ async fn established_connection_pings_and_closes_after_silence() {
     .expect("no WebSocket close");
     f.shutdown().await;
 }
+
+#[tokio::test]
+async fn remote_check_scope_can_only_be_tightened_over_a_direct_connection() {
+    let f = Fixture::ephemeral().await;
+    let phone = f.add(ALICE, DeviceKind::Web).await;
+    f.add("mirror-b", DeviceKind::Mirror).await;
+    let port = f.open().await.port;
+    let mut peer = f.direct(port, ALICE, &phone).await;
+    let wider = json!({"requester":"mirror-b","daily_checks":30});
+    let id = peer.request(methods::MIRROR_SCOPE_SET, wider).await;
+    let data = peer.response(&id).await.error.expect("loosening is rejected").data.unwrap();
+    assert_eq!((data.field.as_deref(), data.reason.as_deref()), (Some("daily_checks"), Some("local_only")));
+    let scope: Value = peer.call(methods::MIRROR_SCOPE_SET, json!({"requester":"mirror-b","daily_checks":5})).await;
+    assert_eq!(scope["daily_checks"], 5);
+    f.shutdown().await;
+}

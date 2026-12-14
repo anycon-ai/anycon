@@ -1003,7 +1003,7 @@ pub(crate) async fn revoke(
     let _revoking = Revocation { registry, requester: id };
     drop(admission);
     // 由 hub 的关闭码结束 B 上的会话，避免普通退出先到并把这一轮标为失败。
-    stop_all(c, active, Some(id), Stop::Revoke).await;
+    tokio::join!(stop_all(c, active, Some(id), Stop::Revoke), super::checks::stop_device(c, id));
 
     let admission = device.lock().await;
     let runs: Vec<String> = sqlx::query_scalar("SELECT run_id FROM mirror_runs WHERE requester = ?")
@@ -1098,6 +1098,28 @@ mod tests {
         let error = spawn.await.unwrap_err();
         assert_eq!(error.stable_code(), Some(ErrorCode::Forbidden));
         assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_paired"));
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn bundle_uploads_are_refused_once_revocation_has_started() {
+        use anycon_protocol::{BlobPurpose, BlobPutBeginParams, DeviceKind};
+
+        let td = crate::testutil::TestDaemon::start_mirror_serve(&[("mirror.checks", "true")]).await;
+        let _device = td.mirror_device_client("b", "B").await;
+        // 吊销进行中：配对记录还在
+        td.ctx.mirror_runs.0.lock().unwrap().revoking.insert("b".into());
+        let caller = Caller { device_id: "b".into(), device_name: "B".into(), kind: DeviceKind::Mirror, local: false };
+        let params = BlobPutBeginParams {
+            name: "check.bundle".into(),
+            mime: "application/octet-stream".into(),
+            size: 1,
+            sha256: "0".repeat(64),
+            purpose: Some(BlobPurpose::GitBundle),
+        };
+        let error = super::super::checks::put_bundle(&td.ctx, &caller, params).await.unwrap_err();
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_paired"));
+        assert_eq!(std::fs::read_dir(td.ctx.bundles.dir()).unwrap().count(), 0);
         td.shutdown().await;
     }
 

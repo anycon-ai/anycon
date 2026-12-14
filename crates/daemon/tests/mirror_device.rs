@@ -6,7 +6,7 @@ use std::time::Duration;
 use anycon_agent_api::AgentEvent;
 
 use anycon_crypto::{Handshake, Keypair, Role};
-use anycon_daemon::mirror::serve::{ALLOWED, PUSHED};
+use anycon_daemon::mirror::serve::{ALLOWED, PUSHED, UPLOADS};
 use anycon_daemon::store::PeerRow;
 use anycon_daemon::testutil::{eventually, FakeHubLink, TestDaemon};
 use anycon_protocol::methods::{self, Direction, REGISTRY};
@@ -16,9 +16,6 @@ use serde_json::{json, Value};
 // 连接方法已对人开放，镜像设备仍在请求白名单之外。
 const DENIED: &[&str] = &[
     methods::NODE_MIRROR_LINK_CODE,
-    methods::MIRROR_CHECK_START,
-    methods::MIRROR_CHECK_GET,
-    methods::MIRROR_CHECK_CANCEL,
     methods::NODE_DIRECT_OPEN,
     methods::NODE_DIRECT_CLOSE,
     methods::MIRROR_SCOPE_GET,
@@ -121,11 +118,7 @@ const DENIED: &[&str] = &[
     methods::TWIN_LINK,
     methods::TWIN_LINKS,
     methods::TWIN_UNLINK,
-    methods::BLOB_PUT_BEGIN,
-    methods::BLOB_PUT_CHUNK,
-    methods::BLOB_PUT_END,
     methods::BLOB_GET,
-    methods::BLOB_DISCARD,
     methods::PERMISSION_RESPOND,
     methods::PERMISSION_LIST,
     methods::PREVIEW_OPEN,
@@ -165,7 +158,6 @@ const DENIED: &[&str] = &[
 ];
 
 const NEVER_PUSHED: &[&str] = &[
-    methods::MIRROR_CHECK_DONE,
     methods::MIRROR_CHANGED,
     methods::NODE_UPDATE_CHANGED,
     methods::PAIR_ACK,
@@ -202,7 +194,7 @@ fn check_classification(direction: Direction, allowed: &[&str], denied: &[&str])
 
 #[test]
 fn mirror_requests_and_notifications_are_all_classified() {
-    check_classification(Direction::Request, ALLOWED, DENIED);
+    check_classification(Direction::Request, &[ALLOWED, UPLOADS].concat(), DENIED);
     check_classification(Direction::Notification, PUSHED, NEVER_PUSHED);
     assert_eq!(
         PUSHED.iter().copied().collect::<BTreeSet<_>>(),
@@ -210,7 +202,8 @@ fn mirror_requests_and_notifications_are_all_classified() {
             methods::MIRROR_EVENT,
             methods::MIRROR_CALL,
             methods::MIRROR_CALL_CANCEL,
-            methods::MIRROR_STATUS_CHANGED
+            methods::MIRROR_STATUS_CHANGED,
+            methods::MIRROR_CHECK_DONE
         ]),
     );
 }

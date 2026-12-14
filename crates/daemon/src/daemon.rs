@@ -123,6 +123,8 @@ pub struct Ctx {
     pub sessions: Arc<Sessions>,
     pub(crate) mirror_links: crate::mirror::link::Links,
     pub(crate) mirror_runs: crate::mirror::serve::runs::Registry,
+    pub bundles: crate::mirror::serve::bundles::Bundles,
+    pub(crate) mirror_checks: Arc<crate::mirror::serve::checks::Checks>,
     pub blobs: Arc<Blobs>,
     pub workspace: Arc<Workspace>,
     pub worktrees: Arc<WorktreeMgr>,
@@ -285,6 +287,8 @@ impl Daemon {
                 }
             }));
         }
+        let mirror_checks = Arc::<crate::mirror::serve::checks::Checks>::default();
+        workspace.bind_remote_checks(mirror_checks.clone());
         let outbox = HubOutbox::new();
         let hub_state = HubState::new();
         let enroll = Enroll::new(EnrollDeps {
@@ -349,6 +353,8 @@ impl Daemon {
             sessions: sessions.clone(),
             mirror_links: Default::default(),
             mirror_runs: Default::default(),
+            bundles: crate::mirror::serve::bundles::Bundles::open(&paths)?,
+            mirror_checks,
             blobs,
             workspace: workspace.clone(),
             worktrees,
@@ -373,6 +379,8 @@ impl Daemon {
         sessions.bind_twin(&ctx);
         ctx.twin_links.start(&ctx).await;
         ctx.mirror_links.start(&ctx).await;
+        // 在开始接请求之前收拾上次没跑完的远程检查
+        crate::mirror::serve::checks::recover(&ctx).await;
         let rpc = Rpc::new(ctx.clone());
 
         // 周期探测跳过有进行中会话的 agent；Weak 避免 Agents ↔ Sessions 互相持有
@@ -397,6 +405,7 @@ impl Daemon {
             enroll.spawn_config_watcher(),
             peers.spawn_config_watcher(),
             crate::mirror::serve::runs::spawn_config_watcher(&ctx),
+            crate::mirror::serve::checks::spawn_watcher(&ctx),
         ];
         tasks.extend(preview.spawn_background());
         tasks.push(judge.spawn_cleanup());
@@ -489,7 +498,11 @@ impl Daemon {
         self.ctx.judge.wait_idle().await;
         self.ctx.extractor.wait_idle().await;
         self.ctx.preview.shutdown().await;
-        tokio::join!(self.ctx.sessions.shutdown_all(), crate::mirror::serve::runs::shutdown_all(&self.ctx));
+        tokio::join!(
+            self.ctx.sessions.shutdown_all(),
+            crate::mirror::serve::runs::shutdown_all(&self.ctx),
+            crate::mirror::serve::checks::shutdown(&self.ctx)
+        );
         self.ctx.mirror_links.shutdown().await;
         // 摘掉 agent 进程时被扣留的 `result` 交给了队列，工作任务停之前把它们记进「经过」
         crate::todo_dispatch::flush_all_results(&self.ctx.sessions).await;

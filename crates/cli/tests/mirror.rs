@@ -379,7 +379,7 @@ async fn scope_updates_only_selected_fields_and_resolves_requesters() {
     assert_eq!(
         set,
         json!({
-            "agents": ["mock", "fake"], "models": ["m1", "m2"], "max_runs": 4, "daily_turns": 12, "paused": true
+            "agents": ["mock", "fake"], "models": ["m1", "m2"], "max_runs": 4, "daily_turns": 12, "daily_checks": 20, "max_checks": 1, "paused": true
         })
     );
     let after = run(&td, &["mirror", "scope", "--requester", "mirror-1", "--json"]).await.json();
@@ -391,7 +391,7 @@ async fn scope_updates_only_selected_fields_and_resolves_requesters() {
     assert_eq!(
         after,
         json!({
-            "agents": ["mock"], "models": ["m1", "m2"], "max_runs": 4, "daily_turns": 12, "paused": false
+            "agents": ["mock"], "models": ["m1", "m2"], "max_runs": 4, "daily_turns": 12, "daily_checks": 20, "max_checks": 1, "paused": false
         })
     );
     let after =
@@ -401,7 +401,7 @@ async fn scope_updates_only_selected_fields_and_resolves_requesters() {
     assert_eq!(
         after,
         json!({
-            "agents": [], "models": [], "max_runs": 4, "daily_turns": 12, "paused": false
+            "agents": [], "models": [], "max_runs": 4, "daily_turns": 12, "daily_checks": 20, "max_checks": 1, "paused": false
         })
     );
 

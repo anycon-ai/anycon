@@ -12,6 +12,7 @@ import { useEnroll } from '@/stores/enroll'
 import { setRpc } from '@/transport/instance'
 import { FakeRpc } from '@/test/fakeRpc'
 import { builtinFlow, flowExec, flowRun, mockAgent, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
+import { mirrorLink } from '@/test/fakeMirrorDaemon'
 import { InboxPage } from '@/pages/InboxPage'
 import { inboxNowCountFromStores } from '../model'
 
@@ -194,6 +195,21 @@ it('lists an unavailable-agent pause only when no automatic retry is scheduled, 
   expect(await screen.findByText('Mac refused this step')).toBeInTheDocument()
   expect(await screen.findByText('Mac refused this step (scope, capacity or quota). Resume the run when that is sorted out.')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Resume run' })).toBeInTheDocument()
+})
+
+it('treats an unavailable check node like an unavailable agent and says what to do there', async () => {
+  const checks = { build: { node: 'c'.repeat(32), project: 'app' } }
+  const timed = flowRun({ id: 'timed', status: 'paused', checks, pause: { reason: 'node_unavailable', node: 'build', detail: 'refused', resume_at_ms: 1000 } })
+  const off = flowRun({ id: 'off', status: 'paused', checks, pause: { reason: 'check', node: 'build', detail: 'checks_off' } })
+  rpc.handlers[METHODS.FLOW_RUNS] = () => ({ runs: [timed, off], has_more: false })
+  rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run: off, flow: builtinFlow(), execs: [], has_more: false })
+  rpc.handlers['mirror.links'] = () => ({ links: [mirrorLink({ node_id: 'c'.repeat(32), name: 'Linux box' })] })
+  await syncFlowRuns(N)
+  render(<InboxPage />)
+  expect(screen.getAllByTestId('inbox-row').map((row) => row.dataset.inboxRow)).toEqual([`flow:${N}:off:pause:check:`])
+  await userEvent.setup().click(within(screen.getByTestId('inbox-row')).getByTestId('inbox-row-main'))
+  expect(await screen.findByText('Remote checks are turned off on Linux box. On that machine, run this command, then resume the run.')).toBeInTheDocument()
+  expect(screen.getByText('anycon config set mirror.checks true')).toBeInTheDocument()
 })
 
 it('falls back to a nameless sentence in the inbox when the agent cannot be found', async () => {

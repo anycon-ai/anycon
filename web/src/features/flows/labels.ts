@@ -1,8 +1,9 @@
 import type { TFunction } from 'i18next'
-import type { AgentInfo, Flow, FlowNode, FlowPause, FlowPauseReason, FlowRun } from '@/protocol'
+import type { AgentInfo, Flow, FlowNode, FlowPause, FlowPauseReason, FlowRun, MirrorLink } from '@/protocol'
 import { cleanHintText } from '@/lib/hint'
 import { autoModeUnavailable } from '@/features/mirror/agent'
 import { locate } from './model/outline'
+import { checkNodeName } from './remoteChecks'
 import { isKnownFlowReason } from '@/features/todos/flowReasons'
 
 export const flowRunAnchor = (id: string): string => `flow-run-${id}`
@@ -51,8 +52,12 @@ export function pauseText(t: TFunction, pause: FlowPause, formatTime: (ms: numbe
   flow?: Flow
   roles: FlowRun['roles']
   agents?: readonly AgentInfo[]
+  /** 放在别的节点上的 `check` 和这台节点的镜像连接：`node_unavailable` 用它们写节点名。 */
+  checks?: FlowRun['checks']
+  links?: readonly MirrorLink[]
 }): { label: string; hint?: string } {
   const label = pauseLabel(t, pause.reason)
+  if (pause.reason === 'node_unavailable') return nodeUnavailableText(t, pause, formatTime, label, context)
   if (!pauseNeedsAgent(pause, context?.roles)) return { label }
 
   const step = pause.node && context?.flow ? locate(context.flow, pause.node)?.step : undefined
@@ -75,4 +80,21 @@ export function pauseText(t: TFunction, pause: FlowPause, formatTime: (ms: numbe
   // 只有 `not_ready`、`offline` 是「在等那边的 agent」；缺省或不认识的 detail 只写原因，不许诺什么
   if (pause.detail !== 'not_ready' && pause.detail !== 'offline') return { label }
   return { label: t(`flows.agentUnavailable.reason.waiting${anon}`, who), hint: t(`flows.agentUnavailable.hint.waiting${anon}`, who) }
+}
+
+function nodeUnavailableText(t: TFunction, pause: FlowPause, formatTime: (ms: number) => string, fallback: string, context?: {
+  checks?: FlowRun['checks']
+  links?: readonly MirrorLink[]
+}): { label: string; hint?: string } {
+  const target = pause.node ? context?.checks?.[pause.node] : undefined
+  const name = target ? checkNodeName(context?.links ?? [], target.node) : ''
+  const who = name ? { name } : {}
+  const anon = name ? '' : 'Anon'
+  if (pause.detail === 'offline') {
+    return { label: t(`flows.nodeUnavailable.reason.offline${anon}`, who), hint: t(`flows.nodeUnavailable.hint.offline${anon}`, who) }
+  }
+  if (pause.detail !== 'refused') return { label: fallback }
+  const label = t(`flows.nodeUnavailable.reason.refused${anon}`, who)
+  if (pause.resume_at_ms != null) return { label, hint: t(`flows.nodeUnavailable.hint.refusedAt${anon}`, { ...who, time: formatTime(pause.resume_at_ms) }) }
+  return { label, hint: t(`flows.nodeUnavailable.hint.refused${anon}`, who) }
 }

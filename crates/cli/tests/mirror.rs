@@ -587,7 +587,11 @@ async fn cli_help_conflicts_and_agent_guard_work_without_a_daemon() {
         assert!(help.stdout.lines().any(|line| line.trim_start().starts_with(&format!("{name} "))), "{}", help.stdout);
     }
     let help = anycon(home.path(), &["mirror", "set-scope", "--help"], None, &[]).await;
-    assert!(help.stdout.contains("A new mirror device starts with no agents shared. Use --agent"), "{}", help.stdout);
+    assert!(
+        help.stdout.contains("A new mirror device starts with no agents shared and no remote checks. Use --agent"),
+        "{}",
+        help.stdout
+    );
     assert!(help.stdout.contains("Maximum number of sessions this device can run at the same time"), "{}", help.stdout);
     assert!(help.stdout.contains("Maximum number of messages this device can send per day"), "{}", help.stdout);
     let help = anycon(home.path(), &["new", "--help"], None, &[]).await;

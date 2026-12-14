@@ -600,7 +600,48 @@
     "mergeDropPartNote": "这一支的改动不合并，存在 git 引用里不会丢。它的步骤输出照旧给后面的步骤用。",
     "mergeDropItemNote": "这一条的改动不合并，存在 git 引用里不会丢。它的步骤输出照旧给后面的步骤用。",
     "reviewBranch": "改动在这次运行的分支 {{branch}} 上。",
-    "copyReviewPath": "复制运行的 worktree 路径"
+    "copyReviewPath": "复制运行的 worktree 路径",
+    "onNode": "在 {{name}} 上",
+    "checkPlace": {
+      "label": "{{step}} 在哪里跑",
+      "choose": "选择在哪里跑",
+      "local": "本机",
+      "remote": "{{name}} · {{project}}",
+      "offline": "{{name}} · {{project}}（离线）",
+      "note": "这一步时的代码会传到 {{name}}，在那里执行它上面定义的检查命令。",
+      "unavailable": "为这一步选的节点现在跑不了它，请重新选择。",
+      "errors": {
+        "offline": "为步骤「{{step}}」选的节点现在离线。",
+        "notLinked": "为步骤「{{step}}」选的节点已经不和这台节点连接了。",
+        "outOfScope": "为步骤「{{step}}」选的节点不再开放这条检查。请重新选择，或者到那台机器上改它开放的范围。"
+      }
+    },
+    "nodeUnavailable": {
+      "reason": {
+        "offline": "执行检查的 {{name}} 现在离线",
+        "offlineAnon": "执行检查的节点现在离线",
+        "refused": "{{name}} 拒绝了这次检查",
+        "refusedAnon": "另一个节点拒绝了这次检查"
+      },
+      "hint": {
+        "offline": "在等 {{name}} 回来，通常回来了会自己接着跑，也可以手动恢复。",
+        "offlineAnon": "在等另一个节点回来，通常回来了会自己接着跑，也可以手动恢复。",
+        "refusedAt": "{{name}} 拒绝了这次检查（当天次数、名额，或者检查在那边被停掉了），{{time}} 会自动再试。",
+        "refusedAtAnon": "另一个节点拒绝了这次检查（当天次数、名额，或者检查在那边被停掉了），{{time}} 会自动再试。",
+        "refused": "{{name}} 拒绝了这次检查（当天次数、名额，或者检查在那边被停掉了）。处理好之后恢复运行。",
+        "refusedAnon": "另一个节点拒绝了这次检查（当天次数、名额，或者检查在那边被停掉了）。处理好之后恢复运行。"
+      }
+    },
+    "remoteCheck": {
+      "checksOff": "{{name}} 关掉了远程检查。到那台机器上运行下面的命令，然后恢复运行。",
+      "outOfScope": "{{name}} 没有允许这台节点在项目 {{project}} 上跑检查 {{check}}。到那台机器上放行，然后恢复运行。",
+      "replaces": "--check 会整份替换列表，要保留的检查也得一起写上。设备 ID 可以在那台机器上用 `anycon mirror devices` 查到。",
+      "noProject": "{{name}} 上没有叫 {{project}} 的 git 项目。到那台机器上添加或克隆它，然后恢复运行。",
+      "undefined": "{{name}} 上的项目 {{project}} 没有定义检查 {{check}}。到那台机器上定义，然后恢复运行。",
+      "baseMissing": "{{name}} 上 {{project}} 的克隆里没有这次运行的基线提交。到那台机器上更新它（比如 git fetch），然后恢复运行。",
+      "badBundle": "{{name}} 没能把这次运行的代码导入 {{project}}。到那台机器上检查这个仓库，然后恢复运行。",
+      "spawn": "检查命令在 {{name}} 上启动不了。到那台机器上检查它的定义，然后恢复运行。"
+    }
   },
   "inbox": {
     "title": "待处理",
@@ -2749,6 +2790,10 @@
             "label": "在这个节点上使用别的节点的 agent",
             "hint": "关闭后镜像 agent 在这里不可用，正在跑的镜像会话被打断，它们的工具调用一律拒绝；已建立的连接保留。重新打开须在节点机器上修改。",
             "hintOwner": "关闭后镜像 agent 在这里不可用，正在跑的镜像会话被打断，它们的工具调用一律拒绝；已建立的连接保留。重新打开要节点口令。"
+          },
+          "checks": {
+            "label": "替别的节点执行检查",
+            "hint": "允许连接着的节点上的流程在这台机器上对它们的代码执行检查命令。每个节点能跑什么在「设备」里设置。"
           }
         },
         "judge": {
@@ -2806,11 +2851,14 @@
         "rangeText": "最多 {{max}} 个字符。",
         "envOverride": "由环境变量 {{name}} 设置，不能在这里修改。",
         "tightenOnly": "在这里只能关闭。要打开，请在节点上运行 `{{command}}`。",
-        "notEditable": "这个设置不能在这里修改。"
+        "notEditable": "这个设置不能在这里修改。",
+        "localOnly": "只能在节点的机器上打开，请在那里运行 `{{command}}`。"
       },
       "judgeNone": "不使用",
       "judgeLocal": "后端要在这台机器的 config.toml 里配置。",
-      "judgeLocalManaged": "还没有后端。请到节点设置 →“Twin”的“判断后端”里添加。"
+      "judgeLocalManaged": "还没有后端。请到节点设置 →“Twin”的“判断后端”里添加。",
+      "localOnly": "在这里只能关闭。要打开请在节点的机器上运行：",
+      "localOnlyOn": "可以在这里关闭。再打开要在节点的机器上运行："
     },
     "logs": {
       "open": "查看日志",
@@ -4317,7 +4365,22 @@
       "pickModels": "请至少选择一个模型，或开放全部模型。",
       "sessionsLimit": "请输入 1 到 16 之间的整数。",
       "messagesLimit": "请输入 0 到 100,000 之间的整数。",
-      "deviceMissing": "这台节点上找不到对应的镜像设备。"
+      "deviceMissing": "这台节点上找不到对应的镜像设备。",
+      "checks": {
+        "title": "远程检查",
+        "help": "对方节点上的流程可以在这里对它那次运行的代码执行这些检查命令。命令直接在这台机器上执行，不经过 agent 的权限审批。",
+        "on": "这台节点的远程检查开着。",
+        "off": "这台节点的远程检查关着。",
+        "none": "没有允许这台设备跑任何检查。",
+        "used": "今天用了 {{used}} / {{limit}} 次",
+        "concurrent": "同时最多 {{max}} 条",
+        "machineOnly": "打开远程检查或放宽范围只能在这台节点的机器上做：",
+        "replaces": "--check 会整份替换列表，要保留的检查也得一起写上。",
+        "turnOff": "关掉远程检查",
+        "turnOffHint": "关掉对所有镜像设备生效，正在跑的检查会停掉。再打开要到这台节点的机器上。",
+        "revoke": "收回这台设备的远程检查",
+        "localOnly": "这个只能在这台节点的机器上做，用下面的命令。"
+      }
     },
     "modes": {
       "default": {

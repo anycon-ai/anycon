@@ -313,6 +313,13 @@ pub struct FlowRunArgs {
     /// Allow a role to push (repeatable)
     #[arg(long, value_name = "NAME", value_parser = parse_flow_role_name)]
     pub allow_push: Vec<String>,
+    /// Run a check step on another node instead of this one (repeatable)
+    ///
+    /// STEP is the ID of a check step in the flow. The node is written as in --role: its full ID, unique name, or unique
+    /// ID prefix (see `anycon mirror links`). PROJECT is the project on that node and defaults to the name of the run's
+    /// project.
+    #[arg(long, value_name = "STEP=NODE[:PROJECT]", value_parser = parse_flow_check)]
+    pub check: Vec<(String, String)>,
     /// Project for the run (defaults to the to-do's project)
     #[arg(long, value_name = "NAME")]
     pub project: Option<String>,
@@ -445,6 +452,29 @@ fn parse_flow_role(value: &str) -> Result<(String, String, Option<String>), Stri
         return Err("expected NAME=AGENT[:MODEL]".into());
     }
     Ok((parse_flow_role_name(name)?, agent.into(), model.map(str::to_string)))
+}
+
+// 节点名和项目名都可能含 `:`，这里只切出步骤 id，剩下的部分等读到镜像连接之后再解析。
+fn parse_flow_check(value: &str) -> Result<(String, String), String> {
+    let (step, target) =
+        value.split_once('=').filter(|(_, target)| !target.trim().is_empty()).ok_or("expected STEP=NODE[:PROJECT]")?;
+    if parse_flow_role_name(step).is_err() {
+        return Err("step IDs must have 1–32 lowercase letters, digits, or underscores".into());
+    }
+    Ok((step.into(), target.into()))
+}
+
+// 项目名可以含 `:`，检查名不能，所以在最后一个 `:` 处切。
+fn parse_scope_check(value: &str) -> Result<(String, String), String> {
+    let (project, name) =
+        value.rsplit_once(':').filter(|(project, _)| !project.is_empty()).ok_or("expected PROJECT:NAME")?;
+    if name.is_empty()
+        || name.len() > 32
+        || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        return Err("check names must have 1–32 lowercase letters, digits, underscores, or hyphens".into());
+    }
+    Ok((project.into(), name.into()))
 }
 
 fn parse_flow_deadline(time: &str) -> Result<u64, String> {
@@ -1476,6 +1506,42 @@ mod tests {
     }
 
     #[test]
+    fn flow_run_keeps_check_targets_whole() {
+        let cli = parse(&["flow", "run", "todo", "--check", "test=Lab: 2:app", "--check", "lint=abc"]).unwrap();
+        let Command::Flow(FlowCmd::Run(args)) = cli.command else { panic!("expected flow run") };
+        assert_eq!(args.check, [("test".into(), "Lab: 2:app".into()), ("lint".into(), "abc".into())]);
+        for value in ["test", "test=", "=node", "Test=node"] {
+            assert!(parse(&["flow", "run", "todo", "--check", value]).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn mirror_scope_checks_are_parsed_and_limited() {
+        let set = |flags: &[&str]| {
+            let mut args = vec!["mirror", "set-scope", "--requester", "device"];
+            args.extend_from_slice(flags);
+            parse(&args)
+        };
+        let cli = set(&["--check", "a:b:test-1", "--daily-checks", "1000", "--max-checks", "4"]).unwrap();
+        let Command::Mirror(MirrorCmd::SetScope(args)) = cli.command else { panic!("expected set-scope") };
+        assert_eq!(args.check, [("a:b".into(), "test-1".into())]);
+        assert_eq!((args.daily_checks, args.max_checks), (Some(1000), Some(4)));
+        for flags in [
+            &["--check", "test"][..],
+            &["--check", ":test"],
+            &["--check", "app:"],
+            &["--check", "app:Test"],
+            &["--check", "app:test", "--no-checks"],
+            &["--daily-checks", "0"],
+            &["--daily-checks", "1001"],
+            &["--max-checks", "0"],
+            &["--max-checks", "5"],
+        ] {
+            assert!(set(flags).is_err(), "{flags:?}");
+        }
+    }
+
+    #[test]
     fn flow_deadline_accepts_the_same_dates_and_times_as_due() {
         for time in ["2027-12-01", "2027-12-01T09:30Z", "2027-12-01T17:00:00+08:00", "2027-12-01T17:00-05:30"] {
             let cli = parse(&["flow", "run", "todo", "--deadline", time]).unwrap();
@@ -1787,7 +1853,8 @@ pub enum MirrorCmd {
     },
     /// Change what the node that has the agent shares with a mirror device
     ///
-    /// A new mirror device starts with no agents shared. Use --agent to grant access. Fields you omit stay unchanged.
+    /// A new mirror device starts with no agents shared and no remote checks. Use --agent and --check to grant access.
+    /// Fields you omit stay unchanged. Adding or widening remote checks only works on this node's own machine.
     SetScope(MirrorSetScopeArgs),
     /// List mirror devices and their access on the node that has the agent
     Devices,
@@ -1849,6 +1916,21 @@ pub struct MirrorSetScopeArgs {
     /// Maximum number of messages this device can send per day
     #[arg(long, value_name = "N")]
     pub daily_turns: Option<u32>,
+    /// Replace the remote checks this device may run with these (repeatable)
+    ///
+    /// NAME is a check defined on this node for PROJECT (see `anycon flow check ls`). Checks also need
+    /// `anycon config set mirror.checks true` on this machine.
+    #[arg(long, value_name = "PROJECT:NAME", value_parser = parse_scope_check, conflicts_with = "no_checks")]
+    pub check: Vec<(String, String)>,
+    /// Remove every remote check this device may run
+    #[arg(long)]
+    pub no_checks: bool,
+    /// Maximum number of remote checks this device can start per day (1–1000)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000))]
+    pub daily_checks: Option<u32>,
+    /// Maximum number of remote checks this device can run at the same time (1–4)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=4))]
+    pub max_checks: Option<u32>,
     /// Pause this mirror device's access
     #[arg(long, conflicts_with = "resume")]
     pub pause: bool,

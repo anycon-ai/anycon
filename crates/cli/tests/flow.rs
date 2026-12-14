@@ -223,6 +223,66 @@ async fn parallel_save_does_not_send_flow_put_to_an_old_daemon() {
     }
 }
 
+#[tokio::test]
+async fn a_remote_check_is_not_started_on_a_node_without_the_capability() {
+    let todo = "11111111-1111-4111-8111-111111111111";
+    expect_unsupported(&["run", todo, "--check", "test=Lab"], "flow_remote_check").await;
+}
+
+#[tokio::test]
+async fn run_sends_the_remote_checks_with_flow_start() {
+    let todo = "11111111-1111-4111-8111-111111111111";
+    let home = tempfile::tempdir().unwrap();
+    let mut listener = anycon_daemon::local::bind(&Paths::new(home.path()).sock()).unwrap();
+    let server = tokio::spawn(async move {
+        let mut socket = BufReader::new(listener.accept().await.unwrap());
+        let mut calls = Vec::new();
+        let mut line = String::new();
+        while socket.read_line(&mut line).await.unwrap() != 0 {
+            let RpcMessage::Request(request) = RpcMessage::decode(line.as_bytes()).unwrap() else {
+                panic!("expected a request: {line}");
+            };
+            let result = match request.method.as_str() {
+                methods::NODE_INFO => {
+                    let mut capabilities = serde_json::to_value(NodeCapabilities::default()).unwrap();
+                    capabilities["flow"] = json!(true);
+                    capabilities["flow_remote_check"] = json!(true);
+                    json!({
+                        "node_id": "00000000000000000000000000000000", "name": "B", "version": "0.1.0",
+                        "protocol_version": 1, "platform": "test", "capabilities": capabilities, "started_at_ms": 0,
+                    })
+                }
+                methods::MIRROR_LINKS => json!({"links": [{
+                    "node_id": "cccccccccccccccccccccccccccccccc", "name": "Linux box", "fingerprint": "f",
+                    "paired_ms": 0, "online": true,
+                }]}),
+                methods::TODO_GET => json!({
+                    "id": todo, "title": "t", "body": "", "project": "app", "state": "open",
+                    "source": {"kind": "local"}, "unreviewed": false, "created_ms": 0, "updated_ms": 0,
+                }),
+                methods::FLOW_START => json!({}),
+                other => panic!("unexpected request {other}"),
+            };
+            calls.push((request.method.clone(), json!(request.params)));
+            socket.write_all(&RpcMessage::result(request.id, result).encode()).await.unwrap();
+            socket.write_all(b"\n").await.unwrap();
+            line.clear();
+        }
+        calls
+    });
+    let args = ["--local", "--json", "flow", "run", todo, "--check", "test=Linux box", "--check", "lint=Linux box:web"];
+    let result = anycon(home.path(), &args, None, &[]).await;
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let calls = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+    let (_, params) = calls.iter().find(|(method, _)| method == methods::FLOW_START).expect("flow.start");
+    let node = "cccccccccccccccccccccccccccccccc";
+    assert_eq!(params["todo_id"], todo);
+    assert_eq!(
+        params["checks"],
+        json!({"test": {"node": node, "project": "app"}, "lint": {"node": node, "project": "web"}})
+    );
+}
+
 async fn git(repo: &Path, args: &[&str]) {
     let result = tokio::time::timeout(
         Duration::from_secs(15),

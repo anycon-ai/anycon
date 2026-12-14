@@ -15,6 +15,7 @@ import { FlowResume } from './FlowResume'
 import { flowName, flowRunAnchor, pauseText } from './labels'
 import { cancelFlow, isActiveRun, pauseFlow, useFlowRuns } from './service'
 import { useFlowRun } from './useFlowRun'
+import { useMirrorLinks } from './remoteChecks'
 
 export function TodoFlowRuns({ item }: { item: ViewTodo }) {
   const { t } = useTranslation()
@@ -54,10 +55,13 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
     }
   }
 
+  // 有放在别的节点上的 `check` 时才读镜像连接（节点名、镜像设备 id 从这里来）
+  const links = useMirrorLinks(nodeId, online && !!run?.checks && Object.keys(run.checks).length > 0)
+
   const status = run?.status
   const statusKey = status === 'running' || status === 'waiting' || status === 'paused' || status === 'done' || status === 'cancelled' ? status : 'unknown'
   const hold = run?.hold
-  const pause = run?.pause ? pauseText(t, run.pause, (ms) => formatDateTime(ms, i18n.language), { flow: detail?.flow, roles: run.roles, agents }) : undefined
+  const pause = run?.pause ? pauseText(t, run.pause, (ms) => formatDateTime(ms, i18n.language), { flow: detail?.flow, roles: run.roles, agents, checks: run.checks, links }) : undefined
   return (
     <article id={flowRunAnchor(id)} className="scroll-mt-4 space-y-3 rounded-md border border-border p-3 text-sm" data-testid="flow-run">
       <h4 className="font-semibold">{run ? flowName(t, run.flow_id, run.flow_name) : t('flows.run')}</h4>
@@ -73,12 +77,12 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
               <p>
                 {pause?.label}
                 {run.pause.node ? ` · ${cleanStepId(run.pause.node)}` : null}
-                {run.pause.resume_at_ms != null && !(run.pause.reason === 'agent_unavailable' && pause?.hint) ? ` · ${t('flows.autoResume', { time: formatDateTime(run.pause.resume_at_ms, i18n.language) })}` : null}
+                {run.pause.resume_at_ms != null && !((run.pause.reason === 'agent_unavailable' || run.pause.reason === 'node_unavailable') && pause?.hint) ? ` · ${t('flows.autoResume', { time: formatDateTime(run.pause.resume_at_ms, i18n.language) })}` : null}
               </p>
               {pause?.hint ? <p>{pause.hint}</p> : null}
             </>
           ) : null}
-          {run.pause && status === 'paused' && <PauseDetail node={nodeId} flow={detail?.flow} pause={run.pause} />}
+          {run.pause && status === 'paused' && <PauseDetail node={nodeId} flow={detail?.flow} pause={run.pause} run={run} links={links} />}
           {run.pause?.reason === 'merge_conflict' && status === 'paused' && <MergePauseDetail run={run} detail={detail} />}
           {hold ? <p>{t(hold === 'judge' || hold === 'capacity' || hold === 'node_paused' ? `flows.hold.${hold}` : 'flows.unknownStatus')}</p> : null}
         </div>
@@ -89,7 +93,7 @@ function RunCard({ nodeId, id, summary }: { nodeId: string; id: string; summary?
           <Button size="sm" onClick={retry} disabled={!online}>{t('todos.retry')}</Button>
         </p>
       ) : !detail ? <p role="status" className="text-fg-muted">{t(online ? 'flows.loadingRun' : 'flows.runOffline')}</p> : null}
-      {detail ? <RunOutline run={run} flow={detail.flow} execs={detail.execs} nodeParam={shortNodeId(nodeId, order)} /> : null}
+      {detail ? <RunOutline run={run} links={links} flow={detail.flow} execs={detail.execs} nodeParam={shortNodeId(nodeId, order)} /> : null}
       {run?.gate && status === 'waiting' ? <FlowGate key={run.gate.seq} nodeId={nodeId} runId={id} gate={run.gate} detail={detail} loading={online && !detail && !error} disabled={!online || busy} /> : null}
       {run && isActiveRun(run) ? (
         <div className="flex flex-wrap gap-2">

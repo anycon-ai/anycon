@@ -17,10 +17,12 @@ use anycon_protocol::{
     AgentHost, AgentInfo, Flow, FlowAt, FlowBounds, FlowChanges, FlowCheck, FlowCond, FlowConfigGetResult, FlowExec,
     FlowExecStatus, FlowGateForm, FlowHold, FlowIssue, FlowLane, FlowLaneStatus, FlowListResult, FlowMergeHow,
     FlowNode, FlowOp, FlowOption, FlowOutput, FlowPause, FlowPauseReason, FlowRun, FlowRunGetResult, FlowRunRole,
-    FlowRunStatus, FlowRunsResult, FlowValidateResult, FlowValue,
+    FlowRunStatus, FlowRunsResult, FlowValidateResult, FlowValue, MirrorLink,
 };
 
-use crate::output::{clip, clip_to, safe_text, sanitize_label, short_id, table, visible, Out, CLIP_CHARS, CLIP_LINES};
+use crate::output::{
+    clip, clip_to, safe_text, sanitize_label, short_id, table, table_cell, visible, Out, CLIP_CHARS, CLIP_LINES,
+};
 
 fn flow_text(s: &str) -> String {
     visible(s).replace('\n', "\\n")
@@ -50,7 +52,7 @@ fn check_time_limit(ms: u64) -> String {
 }
 
 // 单引号只用于标明参数边界，daemon 按 argv 直接执行（daemon.md § 30.18）。
-fn check_arg(arg: &str) -> String {
+pub(crate) fn check_arg(arg: &str) -> String {
     if !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@+=:,./-".contains(&b)) {
         arg.to_owned()
     } else if arg.chars().any(|c| c.is_control() || anycon_daemon::client::is_invisible_format(c)) {
@@ -218,6 +220,89 @@ fn agent_unavailable_text(pause: &FlowPause, run: &FlowRun, node_name: &str) -> 
     }
 }
 
+/// 执行检查的节点的名字（镜像连接里记的那个）；没有时用节点 id 的前几位。
+fn check_node_name(links: &[MirrorLink], node_id: &str) -> String {
+    let fallback = sanitize_label(&short_id(node_id), 60, "");
+    let name = links.iter().find(|link| link.node_id == node_id).map_or("", |link| link.name.as_str());
+    sanitize_label(name, 60, &fallback)
+}
+
+/// `node_unavailable` 暂停的一句话说明（docs/spec/daemon.md § 30.22）；`detail` 不认识时返回 `None`。
+fn node_unavailable_text(pause: &FlowPause, run: &FlowRun, links: &[MirrorLink]) -> Option<String> {
+    let node = pause.node.as_deref().and_then(|step| run.checks.get(step));
+    let name = node.map_or_else(|| "the other node".into(), |check| check_node_name(links, &check.node));
+    let run_id = flow_text(&run.id);
+    match pause.detail.as_deref()? {
+        "offline" => Some(format!(
+            "Waiting for {name}, which runs this check, to come back online. The run normally continues by itself \
+             when it does; you can also resume it: anycon flow resume {run_id}."
+        )),
+        "refused" => Some(match pause.resume_at_ms {
+            Some(at) => format!(
+                "{name} refused this check (daily limit, capacity, or the check was stopped there). Next automatic \
+                 retry at {}.",
+                flow_utc(at)
+            ),
+            None => format!(
+                "{name} refused this check (daily limit, capacity, or the check was stopped there). Resume the run \
+                 when that is sorted out: anycon flow resume {run_id}."
+            ),
+        }),
+        _ => None,
+    }
+}
+
+/// 放在别的节点上的 `check` 因为那边的设置停下时，说清楚要在那台机器上做什么。
+fn remote_check_hint(pause: &FlowPause, flow: &Flow, run: &FlowRun, links: &[MirrorLink]) -> Option<String> {
+    if pause.reason != FlowPauseReason::Check {
+        return None;
+    }
+    let step = pause.node.as_deref()?;
+    let target = run.checks.get(step)?;
+    let check = match flow_find_node(&flow.body, step) {
+        Some(FlowNode::Check { name, .. }) => flow_text(name),
+        _ => "<name>".into(),
+    };
+    let name = check_node_name(links, &target.node);
+    let project = check_arg(&target.project);
+    let resume = format!("then run `anycon flow resume {}` here.", flow_text(&run.id));
+    let device = links
+        .iter()
+        .find(|link| link.node_id == target.node)
+        .and_then(|link| link.device_id.as_deref())
+        .map_or_else(|| "<device ID>".into(), table_cell);
+    Some(match pause.detail.as_deref()? {
+        "checks_off" => format!(
+            "Remote checks are turned off on {name}. Run `anycon config set mirror.checks true` on that machine, {resume}"
+        ),
+        "out_of_scope" => format!(
+            "{name} does not allow this node to run check {check} in project {project}. On that machine, run \
+             `anycon mirror set-scope --requester {device} --check {}` (--check replaces the whole list, so repeat the \
+             ones to keep), {resume}",
+            check_arg(&format!("{}:{check}", target.project))
+        ),
+        "no_project" => {
+            format!("{name} has no git project named {project}. Add or clone it on that machine, {resume}")
+        }
+        "undefined" => format!(
+            "Check {check} is not defined for project {project} on {name}. Run `anycon flow check set {project} {check} \
+             -- <command>` on that machine, {resume}"
+        ),
+        "base_missing" => format!(
+            "The clone of {project} on {name} does not have this run's base commit. Update it on that machine (for \
+             example with `git fetch`), {resume}"
+        ),
+        "bad_bundle" => format!(
+            "{name} could not import this run's code into {project}. Check that repository on that machine, {resume}"
+        ),
+        "spawn" => format!(
+            "The check command could not start on {name}. Check its definition there with `anycon flow check ls`, \
+             {resume}"
+        ),
+        _ => return None,
+    })
+}
+
 fn is_invalid_settings_pause(pause: &FlowPause) -> bool {
     pause.reason == FlowPauseReason::Error && pause.detail.as_deref() == Some("invalid_settings")
 }
@@ -276,16 +361,19 @@ fn agent_node_name(host: Option<&AgentHost>, node_id: &str) -> String {
     sanitize_label(host.map_or("", |host| host.name.as_str()), 60, &fallback)
 }
 
-fn flow_run_text(run: &FlowRun, status: Option<(&FlowRunGetResult, &[AgentInfo])>) -> String {
+fn flow_run_text(run: &FlowRun, status: Option<(&FlowRunGetResult, &[AgentInfo], &[MirrorLink])>) -> String {
     let mut text = format!("{}  {}  {}\n", flow_text(&run.id), run_state(run.status), flow_text(&run.flow_name));
     let _ = writeln!(text, "To-do: {}  Project: {}", flow_text(&run.todo_id), flow_text(&run.project));
     let _ = writeln!(text, "Dispatches: {}/{}", run.dispatches, run.limits.max_dispatches);
     let _ = writeln!(text, "Deadline: {}", run.limits.deadline_ms.map_or_else(|| "none".into(), flow_utc));
     if let Some(pause) = &run.pause {
-        let sentence =
-            status.filter(|_| pause.reason == FlowPauseReason::AgentUnavailable).and_then(|(result, agents)| {
+        let sentence = status.and_then(|(result, agents, links)| match pause.reason {
+            FlowPauseReason::AgentUnavailable => {
                 agent_unavailable_text(pause, run, &pause_node_name(pause, &result.flow, run, agents))
-            });
+            }
+            FlowPauseReason::NodeUnavailable => node_unavailable_text(pause, run, links),
+            _ => None,
+        });
         if let Some(sentence) = sentence {
             let mut chars = sentence.chars();
             let sentence: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
@@ -305,13 +393,14 @@ fn flow_run_text(run: &FlowRun, status: Option<(&FlowRunGetResult, &[AgentInfo])
             text.push('\n');
         } else {
             flow_pause_line(&mut text, pause);
-            if let Some(hint) =
-                status.and_then(|(result, agents)| flow_auto_unavailable_text(pause, &result.flow, run, agents))
-            {
+            if let Some(hint) = status.and_then(|(result, agents, links)| {
+                flow_auto_unavailable_text(pause, &result.flow, run, agents)
+                    .or_else(|| remote_check_hint(pause, &result.flow, run, links))
+            }) {
                 let _ = writeln!(text, "  {hint}");
             }
         }
-        if let Some((result, _)) = status {
+        if let Some((result, _, _)) = status {
             flow_merge_pause(&mut text, result);
         }
     }
@@ -372,13 +461,13 @@ pub fn flow_runs(result: &FlowRunsResult) -> String {
     text
 }
 
-pub fn flow_status(result: &FlowRunGetResult, agents: &[AgentInfo], verbose: bool) -> String {
-    let mut text = flow_run_text(&result.run, Some((result, agents)));
+pub fn flow_status(result: &FlowRunGetResult, agents: &[AgentInfo], links: &[MirrorLink], verbose: bool) -> String {
+    let mut text = flow_run_text(&result.run, Some((result, agents, links)));
     if result.flow.bounds.max_judge_calls > 0 || result.flow.bounds.max_parallel > 1 {
         let _ = writeln!(text, "Bounds: {}", flow_bounds(result.flow.bounds));
     }
     text.push_str("Steps:\n");
-    let mut status = FlowOutlineStatus { result, shown: BTreeSet::new() };
+    let mut status = FlowOutlineStatus { result, links, shown: BTreeSet::new() };
     flow_outline(&mut text, &result.flow.body, 1, Some(&mut status), verbose, &FlowScope::default());
     // 新版本的未知构件可能包含执行记录，在已知大纲之后显示。
     let mut remaining = std::collections::BTreeMap::<&str, Vec<&FlowExec>>::new();
@@ -391,7 +480,8 @@ pub fn flow_status(result: &FlowRunGetResult, agents: &[AgentInfo], verbose: boo
     for (node, execs) in remaining {
         let _ = writeln!(text, "  {}", flow_text(node));
         for exec in execs {
-            flow_execution(&mut text, exec, "    ", None, verbose, result.run.pause.as_ref());
+            let remote = exec.remote_node.as_deref().map(|node| check_node_name(links, node));
+            flow_execution(&mut text, exec, "    ", None, verbose, result.run.pause.as_ref(), remote.as_deref());
         }
     }
     text
@@ -442,6 +532,7 @@ fn flow_condition(condition: &FlowCond) -> String {
 
 struct FlowOutlineStatus<'a> {
     result: &'a FlowRunGetResult,
+    links: &'a [MirrorLink],
     shown: BTreeSet<u64>,
 }
 
@@ -661,6 +752,7 @@ fn flow_parts(
         if let Some(status) = status.as_deref_mut() {
             for exec in &status.result.execs {
                 if exec.node == id && scope.matches(&exec.at) && exec.merge.as_ref().is_some_and(|m| m.index == index) {
+                    // 合并记录不在别的节点上执行。
                     flow_execution(
                         text,
                         exec,
@@ -668,6 +760,7 @@ fn flow_parts(
                         Some(node),
                         verbose,
                         status.result.run.pause.as_ref(),
+                        None,
                     );
                     status.shown.insert(exec.seq);
                 }
@@ -805,11 +898,17 @@ fn flow_outline(
                     continue;
                 }
                 status.shown.insert(exec.seq);
-                flow_execution(text, exec, &detail_indent, Some(node), verbose, status.result.run.pause.as_ref());
+                let remote = exec.remote_node.as_deref().map(|node| check_node_name(status.links, node));
+                let pause = status.result.run.pause.as_ref();
+                flow_execution(text, exec, &detail_indent, Some(node), verbose, pause, remote.as_deref());
                 started = true;
             }
             if !started {
-                let _ = writeln!(text, "{detail_indent}not started");
+                let _ = write!(text, "{detail_indent}not started");
+                if let Some(check) = status.result.run.checks.get(id) {
+                    let _ = write!(text, " on {}", check_node_name(status.links, &check.node));
+                }
+                text.push('\n');
             }
         }
         match node {
@@ -845,6 +944,7 @@ fn flow_execution(
     node: Option<&FlowNode>,
     verbose: bool,
     pause: Option<&FlowPause>,
+    remote: Option<&str>,
 ) {
     let merge_paused = pause.is_some_and(|p| p.reason == FlowPauseReason::MergeConflict);
     let output = |key: &str| exec.outputs.get(key).and_then(|v| v.as_str());
@@ -875,6 +975,9 @@ fn flow_execution(
     }
     for at in &exec.at {
         let _ = write!(text, " {}[{}]", flow_text(&at.node), at.index);
+    }
+    if let Some(name) = remote {
+        let _ = write!(text, " on {name}");
     }
     if let Some(session) = &exec.session_id {
         let _ = write!(text, " session {}", flow_text(session));
@@ -1837,7 +1940,7 @@ mod tests {
             lane.hold = hold;
             lane.worktree = Some(parallel_worktree("/work\n\t\x1b[2J\u{202e}"));
             result.run.lanes.push(lane);
-            let shown = flow_status(&result, &[], false);
+            let shown = flow_status(&result, &[], &[], false);
             assert!(
                 shown.contains(&format!("First — {expected} (worktree: /work\\n\\t\\x1b[2J\\u{{202e}})")),
                 "{shown}"
@@ -1848,7 +1951,7 @@ mod tests {
         for state in [FlowRunStatus::Done, FlowRunStatus::Cancelled] {
             let mut result = parallel_result();
             result.run.status = state;
-            let shown = flow_status(&result, &[], false);
+            let shown = flow_status(&result, &[], &[], false);
             assert!(shown.contains("First — not started") && shown.contains("part 2 — not started"), "{shown}");
             assert!(!shown.contains("queued"));
         }
@@ -1870,7 +1973,7 @@ mod tests {
                 exec.session_id = Some("session-id".into());
             }
             result.execs.push(exec);
-            let shown = flow_status(&result, &[], false);
+            let shown = flow_status(&result, &[], &[], false);
             assert!(shown.contains(&format!("First — {expected}")), "{shown}");
             assert!(
                 shown.contains(&format!("#1 ok (attempt 1) merge: {}", if how == "future" { "unknown" } else { how })),
@@ -1886,7 +1989,7 @@ mod tests {
         let mut exec = parallel_exec(1, "a", json!([]), json!(null));
         exec.lane = Some(1);
         result.execs.push(exec);
-        assert!(flow_status(&result, &[], false).contains("First — merged"));
+        assert!(flow_status(&result, &[], &[], false).contains("First — merged"));
         for (exec_status, expected) in [
             (FlowExecStatus::Running, "merging"),
             (FlowExecStatus::Failed, "conflict"),
@@ -1894,7 +1997,7 @@ mod tests {
         ] {
             result.execs = vec![parallel_exec(2, "p", json!([]), json!({"index":1,"lane":1}))];
             result.execs[0].status = exec_status;
-            assert!(flow_status(&result, &[], false).contains(&format!("First — {expected}")));
+            assert!(flow_status(&result, &[], &[], false).contains(&format!("First — {expected}")));
         }
     }
 
@@ -1925,7 +2028,7 @@ mod tests {
                 lane.worktree = Some(parallel_worktree("/parent\t\u{2067}"));
                 result.run.lanes.push(lane);
             }
-            let shown = flow_status(&result, &[], false);
+            let shown = flow_status(&result, &[], &[], false);
             assert!(
                 shown.contains("Pause: merge_conflict at p (#7) [unresolved]\n  while merging part 1 of p\n"),
                 "{shown}"
@@ -1953,7 +2056,7 @@ mod tests {
             }
         }
         result.execs[0].merge.as_mut().unwrap().conflicts = (0..23).map(|i| format!("file-{i}")).collect();
-        let shown = flow_status(&result, &[], false);
+        let shown = flow_status(&result, &[], &[], false);
         assert!(shown.contains("Conflict: file-19\n") && shown.contains("3 more files"));
         assert!(!shown.contains("Conflict: file-20"));
         assert_eq!(shown.matches("3 more files").count(), 1, "{shown}");
@@ -1992,7 +2095,7 @@ mod tests {
                 json!([])
             };
             result.execs.push(parallel_exec(7, &id, at, json!({"index":2,"lane":2})));
-            let shown = flow_status(&result, &[], false);
+            let shown = flow_status(&result, &[], &[], false);
             let pause_line = shown.lines().position(|line| line.starts_with("Pause:")).unwrap();
             assert_eq!(shown.lines().nth(pause_line + 1).unwrap(), format!("  {expected}"), "{shown}");
             for control in ['\x1b', '\t', '\u{202e}', '\u{2066}', '\u{2067}'] {
@@ -2019,7 +2122,7 @@ mod tests {
                 panic!("expected parallel")
             };
             *config = resolve.map(|role| serde_json::from_value(json!({"role":role})).unwrap());
-            let shown = flow_status(&result, &[], false);
+            let shown = flow_status(&result, &[], &[], false);
             let role = resolve.unwrap_or("first");
             assert!(shown.contains(&format!("anycon flow resume run --merge agent --merge-role {role}\n")), "{shown}");
         }
@@ -2032,7 +2135,7 @@ mod tests {
         for (seq, id) in [(1, "future"), (2, "other"), (3, "future")] {
             result.execs.push(parallel_exec(seq, id, json!([]), json!(null)));
         }
-        let shown = flow_status(&result, &[], false);
+        let shown = flow_status(&result, &[], &[], false);
         assert_eq!(shown.matches("\n  future\n").count(), 1, "{shown}");
         assert_eq!(shown.matches("\n  other\n").count(), 1, "{shown}");
         let grouped = shown.split("\n  future\n").nth(1).unwrap().split("\n  other\n").next().unwrap();
@@ -2095,7 +2198,7 @@ mod tests {
                 (FlowRunStatus::Cancelled, "not started"),
             ] {
                 result.run.status = run_status;
-                let shown = flow_status(&result, &[], false);
+                let shown = flow_status(&result, &[], &[], false);
                 let first = shown.split("    item 2 —").next().unwrap();
                 for index in 1..=2 {
                     assert!(first.contains(&format!("part {index} — {expected}")), "{shown}");
@@ -2130,14 +2233,14 @@ mod tests {
         let mut queued = parallel_lane(2, "each", 2, "running", json!([{"node":"each","index":2}]));
         queued.hold = Some(FlowHold::Capacity);
         result.run.lanes.push(queued);
-        let shown = flow_status(&result, &[], false);
+        let shown = flow_status(&result, &[], &[], false);
         for expected in ["item 1 — running", "item 2 — queued", "item 3 — queued (worktree: not created)"] {
             assert!(shown.contains(expected), "{expected}: {shown}");
         }
         assert!(!shown.contains("item 4"), "{shown}");
         result.run.lanes.clear();
         result.run.status = FlowRunStatus::Done;
-        let shown = flow_status(&result, &[], false);
+        let shown = flow_status(&result, &[], &[], false);
         for index in 1..=3 {
             assert!(shown.contains(&format!("item {index} — not started")), "{shown}");
         }
@@ -2188,7 +2291,7 @@ mod tests {
             "done",
             json!([{"node":"round","index":2},{"node":"each","index":2}]),
         ));
-        let shown = flow_status(&result, &[], false);
+        let shown = flow_status(&result, &[], &[], false);
         for expected in [
             "item 1 — running",
             "item 2 — waiting to merge",
@@ -2223,7 +2326,7 @@ mod tests {
             "has_more": false,
         }))
         .unwrap();
-        let shown = flow_status(&result, &[], false);
+        let shown = flow_status(&result, &[], &[], false);
         for expected in [
             "Dispatches: 1/8",
             "Deadline: 2026-12-01 00:00:00 UTC",
@@ -2251,13 +2354,13 @@ mod tests {
             }))
             .unwrap(),
         );
-        let shown = flow_status(&result, &[], false);
+        let shown = flow_status(&result, &[], &[], false);
         assert!(shown.contains("Pause: git_state at build (#3) [error\\n\\x1b[2J]"), "{shown}");
         assert!(shown.contains("#3 failed (attempt 2) each[1] work[2] [git_state]"), "{shown}");
         assert!(!shown.contains('\u{1b}'));
         result.run.pause = None;
         result.run.hold = Some(FlowHold::Capacity);
-        assert!(flow_status(&result, &[], false).contains("Hold: waiting for a flow session slot"));
+        assert!(flow_status(&result, &[], &[], false).contains("Hold: waiting for a flow session slot"));
     }
 
     #[test]
@@ -2315,7 +2418,7 @@ mod tests {
             ],"has_more":false
         }))
         .unwrap();
-        let shown = flow_status(&result, &[], false);
+        let shown = flow_status(&result, &[], &[], false);
         assert!(shown.contains("Pick one:\n        | merge — Merge to main now\n      wait — Wait"), "{shown}");
         assert!(!shown.contains("\n      merge —"), "{shown}");
         assert!(shown.contains("Is it good?\n      | #1 ok (attempt 1) → approve"), "{shown}");
@@ -2345,7 +2448,7 @@ mod tests {
             ], "has_more":false
         }))
         .unwrap();
-        let shown = flow_status(&result, &[], false);
+        let shown = flow_status(&result, &[], &[], false);
         for (id, seq) in [("work", 1), ("review", 2)] {
             assert!(shown.contains(&format!("{id} (agent: worker {UNKNOWN_STEP})\n    #{seq} ok")), "{shown}");
         }
@@ -2382,7 +2485,7 @@ mod tests {
                     "outputs":{"value":"wait","reason":"fix \u{1b}[31mtests\nnot started\n#5 ok"}}
             ], "has_more":false
         })).unwrap();
-        for shown in [flow_definition(&result.flow), flow_status(&result, &[], false)] {
+        for shown in [flow_definition(&result.flow), flow_status(&result, &[], &[], false)] {
             for part in [
                 "3 judge calls",
                 "Question: Proceed?",
@@ -2398,7 +2501,7 @@ mod tests {
             }
             assert!(!shown.contains("line one"));
         }
-        let shown = flow_status(&result, &[], true);
+        let shown = flow_status(&result, &[], &[], true);
         for part in [
             "waiting for the judge backend",
             "→ branch 1",
@@ -2411,7 +2514,7 @@ mod tests {
         }
         assert!(!shown.contains('\x1b'));
         result.execs[1].outputs.insert("result".into(), json!("pass"));
-        assert!(flow_status(&result, &[], false).contains("#2 passed"));
+        assert!(flow_status(&result, &[], &[], false).contains("#2 passed"));
         for reason in ["judge", "check"] {
             result.run.pause = Some(serde_json::from_value(json!({"reason":reason,"detail":"detail"})).unwrap());
             assert!(flow_run(&result.run).contains(&format!("Pause: {reason} [detail]")));
@@ -2450,11 +2553,112 @@ mod tests {
         .unwrap()
     }
 
+    const CHECK_NODE: &str = "fedcba9876543210fedc";
+
+    fn paused_remote_check(reason: &str, detail: &str, resume_at_ms: Option<u64>) -> FlowRunGetResult {
+        let mut pause = serde_json::json!({"reason": reason, "node": "test", "seq": 1, "detail": detail});
+        if let Some(at) = resume_at_ms {
+            pause["resume_at_ms"] = at.into();
+        }
+        serde_json::from_value(serde_json::json!({
+            "flow": {
+                "id": "f", "name": "Checks", "format": 1, "builtin": false, "roles": {},
+                "body": [
+                    {"kind": "check", "id": "test", "name": "tests"},
+                    {"kind": "check", "id": "lint", "name": "lint"},
+                ],
+                "created_ms": 0, "updated_ms": 0,
+                "bounds": {"max_dispatches": 0, "max_parallel": 1},
+            },
+            "run": {
+                "id": "run-id", "todo_id": "todo-id", "flow_id": "f", "flow_name": "Checks",
+                "project": "app", "status": "paused", "pause": pause, "roles": {},
+                "checks": {
+                    "test": {"node": CHECK_NODE, "project": "my app"},
+                    "lint": {"node": CHECK_NODE, "project": "my app"},
+                },
+                "limits": {"max_dispatches": 8}, "dispatches": 0, "last_seq": 1,
+                "started_by": {"kind": "local"}, "started_ms": 0,
+            },
+            "execs": [{
+                "run_id": "run-id", "seq": 1, "node": "test", "attempt": 1, "status": "running", "at": [],
+                "remote_node": CHECK_NODE, "started_ms": 0,
+            }],
+            "has_more": false,
+        }))
+        .unwrap()
+    }
+
+    fn check_links(name: &str) -> Vec<MirrorLink> {
+        vec![serde_json::from_value(serde_json::json!({
+            "node_id": CHECK_NODE, "device_id": "mirror-device", "name": name, "fingerprint": "f", "paired_ms": 0,
+            "online": true,
+        }))
+        .unwrap()]
+    }
+
+    #[test]
+    fn flow_status_names_the_node_of_every_remote_check() {
+        let result = paused_remote_check("node_unavailable", "offline", None);
+        let shown = flow_status(&result, &[], &check_links("Linux \u{1b}box"), false);
+        assert!(shown.contains("#1 running (attempt 1) on Linux box\n"), "{shown}");
+        assert!(shown.contains("not started on Linux box\n"), "{shown}");
+        assert!(
+            shown.contains(
+                "Pause: Waiting for Linux box, which runs this check, to come back online. The run normally \
+                 continues by itself when it does; you can also resume it: anycon flow resume run-id. (step test, #1)\n"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains('\u{1b}'));
+        // 读不到镜像连接时用节点 id 的前几位。
+        let shown = flow_status(&result, &[], &[], false);
+        assert!(shown.contains("on fedcba987654\n"), "{shown}");
+    }
+
+    #[test]
+    fn flow_status_explains_a_refused_remote_check() {
+        let links = check_links("builder");
+        let result = paused_remote_check("node_unavailable", "refused", Some(1796083200000));
+        let shown = flow_status(&result, &[], &links, false);
+        // 句首的节点名会大写。
+        assert!(shown.contains("Pause: Builder refused this check"), "{shown}");
+        assert!(shown.contains("Next automatic retry at 2026-12-01 00:00:00 UTC."), "{shown}");
+        let shown = flow_status(&paused_remote_check("node_unavailable", "refused", None), &[], &links, false);
+        assert!(shown.contains("when that is sorted out: anycon flow resume run-id."), "{shown}");
+        let shown = flow_status(&paused_remote_check("node_unavailable", "later", None), &[], &links, false);
+        assert!(shown.contains("Pause: node_unavailable at test (#1) [later]"), "{shown}");
+    }
+
+    #[test]
+    fn flow_status_says_what_to_do_on_the_node_that_refused_the_check() {
+        let links = check_links("builder");
+        let shown = |detail| flow_status(&paused_remote_check("check", detail, None), &[], &links, false).to_string();
+        for (detail, wanted) in [
+            ("checks_off", "`anycon config set mirror.checks true`"),
+            ("out_of_scope", "`anycon mirror set-scope --requester mirror-device --check 'my app:tests'`"),
+            ("no_project", "has no git project named 'my app'"),
+            ("undefined", "`anycon flow check set 'my app' tests -- <command>`"),
+            ("base_missing", "does not have this run's base commit"),
+            ("bad_bundle", "could not import this run's code"),
+            ("spawn", "could not start on builder"),
+        ] {
+            let text = shown(detail);
+            assert!(text.contains(&format!("Pause: check at test (#1) [{detail}]")), "{text}");
+            assert!(text.contains(wanted), "{detail}: {text}");
+            assert!(text.contains("anycon flow resume run-id"), "{text}");
+        }
+        // 本机执行的检查不加这一句。
+        let mut local = paused_remote_check("check", "undefined", None);
+        local.run.checks.clear();
+        assert!(!flow_status(&local, &[], &links, false).contains("flow check set"));
+    }
+
     #[test]
     fn flow_status_explains_an_unavailable_mirrored_agent_in_a_sentence() {
         let agents = [mirrored_agent("claude-code@0123456789abcdef0123", "0123456789abcdef0123", "Lab \u{1b}[2J")];
         for detail in ["not_ready", "offline"] {
-            let shown = flow_status(&paused_on_agent(detail, None), &agents, false);
+            let shown = flow_status(&paused_on_agent(detail, None), &agents, &[], false);
             assert!(
                 shown.contains(
                     "Pause: Waiting for the agent on Lab [2J to become available. The run normally continues by \
@@ -2464,7 +2668,7 @@ mod tests {
             );
             assert!(!shown.contains('\u{1b}'));
         }
-        let shown = flow_status(&paused_on_agent("refused", Some(1796083200000)), &agents, false);
+        let shown = flow_status(&paused_on_agent("refused", Some(1796083200000)), &agents, &[], false);
         assert!(
             shown.contains(
                 "Pause: Lab [2J refused this step (scope, capacity or quota). \
@@ -2472,7 +2676,7 @@ mod tests {
             ),
             "{shown}"
         );
-        let shown = flow_status(&paused_on_agent("refused", None), &agents, false);
+        let shown = flow_status(&paused_on_agent("refused", None), &agents, &[], false);
         assert!(
             shown.contains(
                 "(scope, capacity or quota). Resume the run when that is sorted out: anycon flow resume run-id. (step build, #3)\n"
@@ -2484,7 +2688,7 @@ mod tests {
     #[test]
     fn flow_status_falls_back_to_the_short_node_id_when_the_name_is_empty_once_sanitised() {
         let agents = [mirrored_agent("claude-code@0123456789abcdef0123", "0123456789abcdef0123", "\u{7}\u{1b}")];
-        let shown = flow_status(&paused_on_agent("offline", None), &agents, false);
+        let shown = flow_status(&paused_on_agent("offline", None), &agents, &[], false);
         assert!(shown.contains("Pause: Waiting for the agent on 0123456789ab to become available."), "{shown}");
     }
 
@@ -2493,17 +2697,17 @@ mod tests {
         let mut result = paused_on_agent("refused", None);
         // `plan` 用的角色没有解析好的 agent：找不到节点
         result.run.pause.as_mut().unwrap().node = Some("plan".into());
-        let shown = flow_status(&result, &[], false);
+        let shown = flow_status(&result, &[], &[], false);
         assert!(shown.contains("Pause: The other node refused this step (scope, capacity or quota)."), "{shown}");
         assert!(shown.contains("(step plan, #3)"), "{shown}");
     }
 
     #[test]
     fn flow_status_names_the_node_from_the_agent_id_when_the_agent_is_not_listed() {
-        let shown = flow_status(&paused_on_agent("offline", None), &[], false);
+        let shown = flow_status(&paused_on_agent("offline", None), &[], &[], false);
         assert!(shown.contains("Pause: Waiting for the agent on 0123456789ab to become available."), "{shown}");
         // 不认识的 detail 保留通用格式
-        let shown = flow_status(&paused_on_agent("something_new", None), &[], false);
+        let shown = flow_status(&paused_on_agent("something_new", None), &[], &[], false);
         assert!(shown.contains("Pause: agent_unavailable at build (#3) [something_new]"), "{shown}");
     }
 
@@ -2519,7 +2723,7 @@ mod tests {
         .unwrap();
         for node in ["build", "fallback"] {
             result.run.pause.as_mut().unwrap().node = Some(node.into());
-            assert!(flow_status(&result, &agents, true).contains("Waiting for the agent on Lab"));
+            assert!(flow_status(&result, &agents, &[], true).contains("Waiting for the agent on Lab"));
         }
     }
 
@@ -2527,12 +2731,12 @@ mod tests {
     fn flow_status_adds_auto_mode_recovery_below_the_original_pause() {
         let mut result = paused_on_agent("invalid_settings", None);
         result.run.pause.as_mut().unwrap().reason = FlowPauseReason::Error;
-        let baseline = flow_status(&result, &[], false);
+        let baseline = flow_status(&result, &[], &[], false);
         let pause = "Pause: error at build (#3) [invalid_settings]\n";
         assert!(baseline.contains(pause));
         for (name, shown) in [("Lab \u{1b}[2J\n", "Lab [2J"), ("\u{7}\u{1b}", "0123456789ab")] {
             let agents = [mirrored_agent("claude-code@0123456789abcdef0123", "0123456789abcdef0123", name)];
-            let output = flow_status(&result, &agents, false);
+            let output = flow_status(&result, &agents, &[], false);
             assert_eq!(
                 output,
                 baseline.replace(
@@ -2579,7 +2783,10 @@ mod tests {
             let role = result.run.roles.get_mut("coder").unwrap();
             role.agent = agent.into();
             role.mode = mode.into();
-            assert_eq!(flow_status(&result, std::slice::from_ref(info), false), flow_status(&result, &[], false));
+            assert_eq!(
+                flow_status(&result, std::slice::from_ref(info), &[], false),
+                flow_status(&result, &[], &[], false)
+            );
         }
     }
 

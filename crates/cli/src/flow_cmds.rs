@@ -15,8 +15,9 @@ use crate::cli::{
 use crate::commands::{refuse_inside_agent_session, resolve_mirror_agent, App};
 use crate::conn::Conn;
 use crate::error::{CliError, Result, EXIT_ERROR, EXIT_USAGE};
+use crate::node_links::by_id_or_name;
 use crate::output::{table_cell, visible};
-use crate::{render, todo_cmds};
+use crate::{mirror_cmds, render, todo_cmds};
 
 impl FlowConfigArgs {
     fn params(&self) -> FlowConfigSetParams {
@@ -142,13 +143,16 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
             .await?;
         }
         FlowCmd::Run(args) => {
+            if !args.check.is_empty() {
+                check_remote_support(info.capabilities.flow_remote_check)?;
+            }
             let todo = todo_id(&conn, &args.todo).await?;
             let mut args = args;
             resolve_role_agents(&conn, &mut args.role).await?;
-            display(app, &conn, methods::FLOW_START, start_params(todo, args), |result: &FlowStartResult| {
-                render::flow_run(&result.run)
-            })
-            .await?;
+            let checks = resolve_checks(&conn, &todo, args.project.as_deref(), &args.check).await?;
+            let params = FlowStartParams { checks, ..start_params(todo, args) };
+            display(app, &conn, methods::FLOW_START, params, |result: &FlowStartResult| render::flow_run(&result.run))
+                .await?;
         }
         FlowCmd::Runs { todo } => {
             let todo_id = match todo {
@@ -165,7 +169,8 @@ pub async fn flow(app: &App, cmd: FlowCmd) -> Result<u8> {
             } else {
                 let result: FlowRunGetResult = decode(methods::FLOW_RUN_GET, value)?;
                 let agents = status_agents(&conn, &result).await;
-                print!("{}", render::flow_status(&result, &agents, verbose));
+                let links = status_links(&conn, &result).await;
+                print!("{}", render::flow_status(&result, &agents, &links, verbose));
             }
         }
         FlowCmd::Pause { run } => {
@@ -251,6 +256,106 @@ async fn status_agents(conn: &Conn, result: &FlowRunGetResult) -> Vec<AgentInfo>
         return Vec::new();
     }
     agents_or_empty(conn.call(methods::AGENT_LIST, json!({})).await)
+}
+
+/// 镜像连接只用来把执行检查的节点写成名字，读不到时仍照常显示状态。
+async fn status_links(conn: &Conn, result: &FlowRunGetResult) -> Vec<MirrorLink> {
+    if result.run.checks.is_empty() && result.execs.iter().all(|exec| exec.remote_node.is_none()) {
+        return Vec::new();
+    }
+    mirror_cmds::links(conn).await.map(|result| result.links).unwrap_or_default()
+}
+
+/// 旧节点会忽略 `checks`、把这几步放在本机跑，所以在发请求之前拦下。
+fn check_remote_support(supported: bool) -> Result<()> {
+    if supported {
+        return Ok(());
+    }
+    Err(CliError::new(
+        EXIT_ERROR,
+        "unsupported",
+        "this node does not advertise capabilities.flow_remote_check, so --check cannot be used. Update the daemon first",
+    ))
+}
+
+/// 把 `--check <步骤>=<节点>[:<项目>]` 解析成 `flow.start` 的 `checks`；项目缺省是运行的项目名。
+async fn resolve_checks(
+    conn: &Conn,
+    todo: &str,
+    project: Option<&str>,
+    checks: &[(String, String)],
+) -> Result<BTreeMap<String, FlowRemoteCheck>> {
+    if checks.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let links = mirror_cmds::links(conn).await?.links;
+    let mut targets = Vec::with_capacity(checks.len());
+    for (step, target) in checks {
+        let (node, named) = resolve_check_target(&links, target)?;
+        targets.push((step.clone(), node.node_id.clone(), named));
+    }
+    let run_project = match project {
+        Some(project) => Some(project.to_owned()),
+        None if targets.iter().any(|(_, _, named)| named.is_none()) => {
+            let item: Todo = conn.call(methods::TODO_GET, TodoIdParams { id: todo.to_owned() }).await?;
+            item.project
+        }
+        None => None,
+    };
+    targets
+        .into_iter()
+        .map(|(step, node, named)| {
+            let project = named.or_else(|| run_project.clone()).ok_or_else(|| {
+                CliError::usage("this to-do has no project; pass --project or write --check STEP=NODE:PROJECT")
+            })?;
+            Ok((step, FlowRemoteCheck { node, project }))
+        })
+        .collect()
+}
+
+/// 节点名和项目名都可以含 `:`，做法同 `resolve_role_agent`：每个 `:` 都试一次切法，恰好一种能对上才用。
+fn resolve_check_target<'a>(links: &'a [MirrorLink], target: &str) -> Result<(&'a MirrorLink, Option<String>)> {
+    let cuts = target.match_indices(':').map(|(at, _)| at).filter(|&at| at + 1 < target.len());
+    let mut readings = Vec::new();
+    let mut ambiguous = None;
+    for cut in std::iter::once(None).chain(cuts.map(Some)) {
+        let (node, project) = match cut {
+            Some(at) => (&target[..at], Some(target[at + 1..].to_owned())),
+            None => (target, None),
+        };
+        match by_id_or_name(links, node, |link| &link.node_id, |link| &link.name) {
+            Ok(link) => readings.push((link, project)),
+            Err(matches) if !matches.is_empty() && ambiguous.is_none() => {
+                let ids = matches.iter().map(|link| table_cell(&link.node_id)).collect::<Vec<_>>().join(", ");
+                ambiguous = Some(CliError::usage(format!(
+                    "More than one linked node matches {:?}. Use a full ID ({ids}). See `anycon mirror links`.",
+                    table_cell(node)
+                )));
+            }
+            Err(_) => {}
+        }
+    }
+    match readings.len() {
+        1 => Ok(readings.remove(0)),
+        0 => Err(ambiguous.unwrap_or_else(|| {
+            let node = target.split_once(':').map_or(target, |(node, _)| node);
+            CliError::usage(format!("No linked node matches {:?}. See `anycon mirror links`.", table_cell(node)))
+        })),
+        _ => {
+            let shown = readings
+                .iter()
+                .map(|(link, project)| match project {
+                    Some(project) => format!("{} with project {}", table_cell(&link.node_id), table_cell(project)),
+                    None => table_cell(&link.node_id),
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            Err(CliError::usage(format!(
+                "{:?} can be read in more than one way: {shown}. Use the full node ID to say which.",
+                table_cell(target)
+            )))
+        }
+    }
 }
 
 /// 列表只用来补充暂停说明，读不到时仍照常显示状态。
@@ -992,5 +1097,37 @@ mod tests {
                 request = requests.recv() => panic!("unexpected RPC {}", request.unwrap().method),
             }
         }
+    }
+
+    #[test]
+    fn check_targets_resolve_the_node_and_an_optional_project() {
+        let link = |node_id: &str, name: &str| {
+            serde_json::from_value::<MirrorLink>(json!({
+                "node_id": node_id, "name": name, "fingerprint": "f", "paired_ms": 0, "online": true,
+            }))
+            .unwrap()
+        };
+        let links = [link("aaa111", "Lab"), link("aaa222", "Rack: 2"), link("bbb333", "Twin"), link("ccc444", "Twin")];
+        let read =
+            |target: &str| resolve_check_target(&links, target).map(|(link, project)| (link.node_id.as_str(), project));
+        assert_eq!(read("Lab").unwrap(), ("aaa111", None));
+        assert_eq!(read("Rack: 2").unwrap(), ("aaa222", None));
+        assert_eq!(read("Rack: 2:my:app").unwrap(), ("aaa222", Some("my:app".into())));
+        assert_eq!(read("bbb:app").unwrap(), ("bbb333", Some("app".into())));
+        assert!(read("aaa").unwrap_err().message.contains("More than one linked node matches"));
+        assert!(read("Twin:app").unwrap_err().message.contains("bbb333, ccc444"));
+        assert!(read("nobody:app").unwrap_err().message.starts_with("No linked node matches \"nobody\""));
+        // `a` 是节点、项目 `b` 的读法和节点名 `a:b` 同时成立时要求写节点 id。
+        let both = [link("n1", "a"), link("n2", "a:b")];
+        let error = resolve_check_target(&both, "a:b").unwrap_err();
+        assert!(error.message.contains("more than one way"), "{}", error.message);
+    }
+
+    #[test]
+    fn check_flag_needs_a_node_that_advertises_remote_checks() {
+        assert!(check_remote_support(true).is_ok());
+        let error = check_remote_support(false).unwrap_err();
+        assert_eq!(error.code, "unsupported");
+        assert!(error.message.contains("capabilities.flow_remote_check"));
     }
 }

@@ -1,6 +1,7 @@
 //! 镜像连接的建立、查看、忘记，以及镜像设备的范围管理。
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 
 use anycon_protocol::*;
 use serde_json::json;
@@ -8,9 +9,10 @@ use serde_json::json;
 use crate::cli::{MirrorCmd, MirrorSetScopeArgs};
 use crate::commands::App;
 use crate::conn::Conn;
-use crate::error::{CliError, Result};
+use crate::error::{CliError, Result, EXIT_ERROR};
 use crate::node_links::{by_id_or_name, devices, link_code_pairing_hint, link_error, write_allowed};
 use crate::output::{sanitize_label, table, table_cell};
+use crate::render;
 
 pub async fn mirror(app: &App, cmd: MirrorCmd) -> Result<u8> {
     if matches!(
@@ -32,18 +34,27 @@ pub async fn mirror(app: &App, cmd: MirrorCmd) -> Result<u8> {
             if app.json() {
                 app.out.json_line(&result);
             } else {
-                print_scope(&requester, &result.scope);
+                let info: NodeInfo = conn.call(methods::NODE_INFO, Empty {}).await?;
+                print_scope(&requester, &result.scope, checks_switch(&info));
                 println!("Turns used today: {}", result.used_turns);
+                if checks_switch(&info).is_some() {
+                    println!("Checks used today: {}", result.used_checks);
+                }
             }
         }
         MirrorCmd::SetScope(args) => {
+            let info: NodeInfo = conn.call(methods::NODE_INFO, Empty {}).await?;
             let requester = requester_id(&conn, Some(&args.requester)).await?;
             let params = scope_params(args, requester.clone());
-            let scope: MirrorScope = conn.call(methods::MIRROR_SCOPE_SET, params).await?;
+            check_scope_support(&params, info.capabilities.mirror_checks)?;
+            let scope: MirrorScope = conn
+                .call(methods::MIRROR_SCOPE_SET, params.clone())
+                .await
+                .map_err(|error| scope_error(error, &params))?;
             if app.json() {
                 app.out.json_line(&scope);
             } else {
-                print_scope(&requester, &scope);
+                print_scope(&requester, &scope, checks_switch(&info));
             }
         }
         MirrorCmd::Devices => print_devices(app, &conn).await?,
@@ -213,13 +224,80 @@ fn scope_params(args: MirrorSetScopeArgs, requester: String) -> MirrorScopeSetPa
         max_runs: args.max_runs,
         daily_turns: args.daily_turns,
         paused: (args.pause || args.resume).then_some(args.pause),
-        checks: None,
-        daily_checks: None,
-        max_checks: None,
+        checks: (args.no_checks || !args.check.is_empty()).then(|| group_checks(args.check)),
+        daily_checks: args.daily_checks,
+        max_checks: args.max_checks,
     }
 }
 
-fn print_scope(requester: &str, scope: &MirrorScope) {
+/// 按项目归组，项目和名字都保持第一次出现的顺序。
+fn group_checks(checks: Vec<(String, String)>) -> Vec<MirrorCheckScope> {
+    let mut grouped: Vec<MirrorCheckScope> = Vec::new();
+    for (project, name) in checks {
+        match grouped.iter_mut().find(|entry| entry.project == project) {
+            Some(entry) if entry.names.contains(&name) => {}
+            Some(entry) => entry.names.push(name),
+            None => grouped.push(MirrorCheckScope { project, names: vec![name] }),
+        }
+    }
+    grouped
+}
+
+/// 节点公布了远程检查时返回开关的当前值；旧节点返回 `None`，不显示这几项。
+fn checks_switch(info: &NodeInfo) -> Option<bool> {
+    info.capabilities.mirror_checks.then_some(info.mirror_checks)
+}
+
+/// 旧节点会忽略不认识的字段并回成功，所以在发请求之前拦下。
+fn check_scope_support(params: &MirrorScopeSetParams, supported: bool) -> Result<()> {
+    let wanted = params.checks.is_some() || params.daily_checks.is_some() || params.max_checks.is_some();
+    if wanted && !supported {
+        return Err(CliError::new(
+            EXIT_ERROR,
+            "unsupported",
+            "this node does not advertise capabilities.mirror_checks; update it before changing remote check settings",
+        ));
+    }
+    Ok(())
+}
+
+/// 经 hub 放宽远程检查被拒时，给出要在那台机器上运行的命令。只带远程检查的参数：别的项远程就能改。
+fn scope_error(mut error: CliError, params: &MirrorScopeSetParams) -> CliError {
+    if error.reason.as_deref() != Some("local_only") {
+        return error;
+    }
+    let mut command = format!("anycon mirror set-scope --requester {}", table_cell(&params.requester));
+    if let Some(checks) = &params.checks {
+        if checks.is_empty() {
+            command.push_str(" --no-checks");
+        }
+        for entry in checks {
+            for name in &entry.names {
+                command.push_str(" --check ");
+                command.push_str(&render::check_arg(&format!("{}:{name}", entry.project)));
+            }
+        }
+    }
+    if let Some(n) = params.daily_checks {
+        let _ = write!(command, " --daily-checks {n}");
+    }
+    if let Some(n) = params.max_checks {
+        let _ = write!(command, " --max-checks {n}");
+    }
+    error.message = format!(
+        "Widening remote checks is only possible on the node's own machine, and nothing was changed. Run this there, \
+         without --hub or --node: {command}"
+    );
+    error
+}
+
+fn print_scope(requester: &str, scope: &MirrorScope, checks: Option<bool>) {
+    for line in scope_lines(requester, scope, checks) {
+        println!("{line}");
+    }
+}
+
+fn scope_lines(requester: &str, scope: &MirrorScope, checks: Option<bool>) -> Vec<String> {
     let list = |values: &[String], empty: &str| {
         if values.is_empty() {
             empty.to_owned()
@@ -227,12 +305,33 @@ fn print_scope(requester: &str, scope: &MirrorScope) {
             values.iter().map(|value| table_cell(value)).collect::<Vec<_>>().join(", ")
         }
     };
-    println!("Mirror device {}", table_cell(requester));
-    println!("Paused: {}", yes_no(scope.paused));
-    println!("Agents: {}", list(&scope.agents, "none"));
-    println!("Models: {}", list(&scope.models, "all models of shared agents"));
-    println!("Concurrent run limit: {}", scope.max_runs);
-    println!("Daily turn limit: {}", scope.daily_turns);
+    let mut lines = vec![
+        format!("Mirror device {}", table_cell(requester)),
+        format!("Paused: {}", yes_no(scope.paused)),
+        format!("Agents: {}", list(&scope.agents, "none")),
+        format!("Models: {}", list(&scope.models, "all models of shared agents")),
+        format!("Concurrent run limit: {}", scope.max_runs),
+        format!("Daily turn limit: {}", scope.daily_turns),
+    ];
+    if let Some(on) = checks {
+        let allowed: Vec<String> = scope
+            .checks
+            .iter()
+            .flat_map(|entry| entry.names.iter().map(|name| format!("{}:{name}", entry.project)))
+            .collect();
+        lines.push(
+            if on {
+                "Remote checks on this node: on"
+            } else {
+                "Remote checks on this node: off (turn on with `anycon config set mirror.checks true` on this machine)"
+            }
+            .into(),
+        );
+        lines.push(format!("Allowed checks: {}", list(&allowed, "none")));
+        lines.push(format!("Daily check limit: {}", scope.daily_checks));
+        lines.push(format!("Concurrent check limit: {}", scope.max_checks));
+    }
+    lines
 }
 
 fn yes_no(value: bool) -> &'static str {
@@ -327,7 +426,7 @@ fn share_agent_hint(device_id: Option<&str>) -> String {
     }
 }
 
-async fn links(conn: &Conn) -> Result<MirrorLinksResult> {
+pub(crate) async fn links(conn: &Conn) -> Result<MirrorLinksResult> {
     conn.call(methods::MIRROR_LINKS, Empty {}).await
 }
 
@@ -589,6 +688,77 @@ mod tests {
         let fallback = share_agent_hint(None);
         assert!(fallback.contains("`anycon mirror devices`"));
         assert!(fallback.contains("anycon mirror set-scope --requester <device ID> --agent <id>"));
+    }
+
+    fn set_scope_params(flags: &[&str]) -> MirrorScopeSetParams {
+        let mut args = vec!["anycon", "mirror", "set-scope", "--requester", "device"];
+        args.extend_from_slice(flags);
+        let Command::Mirror(MirrorCmd::SetScope(args)) = Cli::try_parse_from(args).unwrap().command else {
+            unreachable!();
+        };
+        scope_params(args, "device".into())
+    }
+
+    #[test]
+    fn set_scope_groups_checks_by_project() {
+        let flags = ["--check", "app:test", "--check", "web:lint", "--check", "app:lint", "--check", "app:test"];
+        assert_eq!(
+            serde_json::to_value(set_scope_params(&flags)).unwrap(),
+            json!({"requester":"device","checks":[
+                {"project":"app","names":["test","lint"]},
+                {"project":"web","names":["lint"]},
+            ]})
+        );
+        assert_eq!(
+            serde_json::to_value(set_scope_params(&["--no-checks", "--daily-checks", "5", "--max-checks", "2"]))
+                .unwrap(),
+            json!({"requester":"device","checks":[],"daily_checks":5,"max_checks":2})
+        );
+    }
+
+    #[test]
+    fn set_scope_refuses_check_settings_on_an_old_node() {
+        for flags in [&["--no-checks"][..], &["--daily-checks", "5"], &["--max-checks", "2"]] {
+            let error = check_scope_support(&set_scope_params(flags), false).unwrap_err();
+            assert_eq!(error.code, "unsupported");
+            assert!(check_scope_support(&set_scope_params(flags), true).is_ok());
+        }
+        assert!(check_scope_support(&set_scope_params(&["--pause"]), false).is_ok());
+    }
+
+    #[test]
+    fn set_scope_explains_where_widening_checks_works() {
+        let params = set_scope_params(&["--check", "my app:test", "--max-checks", "2", "--agent", "mock"]);
+        let rpc = anycon_daemon::worktree::err_reason(ErrorCode::Forbidden, "refused", "local_only");
+        let error = scope_error(rpc.into(), &params);
+        assert_eq!((error.exit, error.reason.as_deref()), (crate::error::EXIT_DENIED, Some("local_only")));
+        assert!(
+            error.message.ends_with(
+                "without --hub or --node: anycon mirror set-scope --requester device --check 'my app:test' --max-checks 2"
+            ),
+            "{}",
+            error.message
+        );
+        let other = scope_error(CliError::new(1, "not_found", "no such device"), &params);
+        assert_eq!(other.message, "no such device");
+    }
+
+    #[test]
+    fn scope_shows_check_settings_only_when_the_node_supports_them() {
+        let mut scope: MirrorScope =
+            serde_json::from_value(json!({"paused":false,"agents":[],"models":[],"max_runs":1,"daily_turns":20}))
+                .unwrap();
+        assert!(!scope_lines("device", &scope, None).iter().any(|line| line.to_lowercase().contains("check")));
+        let lines = scope_lines("device", &scope, Some(false));
+        assert!(lines.iter().any(|line| line.contains("off (turn on with `anycon config set mirror.checks true`")));
+        assert!(lines.contains(&"Allowed checks: none".to_owned()));
+        assert!(lines.contains(&"Daily check limit: 20".to_owned()));
+        assert!(lines.contains(&"Concurrent check limit: 1".to_owned()));
+        scope.checks = vec![MirrorCheckScope { project: "app\u{1b}".into(), names: vec!["test".into()] }];
+        let lines = scope_lines("device", &scope, Some(true));
+        assert!(lines.contains(&"Remote checks on this node: on".to_owned()));
+        assert!(lines.iter().any(|line| line.starts_with("Allowed checks: app") && line.ends_with(":test")));
+        assert!(lines.iter().all(|line| !line.contains('\u{1b}')));
     }
 
     #[test]

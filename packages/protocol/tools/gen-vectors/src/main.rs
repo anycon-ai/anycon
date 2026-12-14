@@ -184,6 +184,7 @@ fn mirror_vectors() -> Vec<Vector> {
                 }],
                 remaining_runs: 1,
                 remaining_turns: 2,
+                checks: None,
             },
         ),
     ));

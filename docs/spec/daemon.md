@@ -4736,7 +4736,7 @@ FlowExec {
 **B 上：开始运行**（补 § 30.6）
 
 - `flow.start` 多一个参数 `checks?: { <步骤 id>: { node, project } }`：把这个 `check` 步骤放到节点 `node` 的项目 `project` 上执行。不给的步骤在本机执行，同第 2 期。
-- 校验（接在 § 30.6 第 8 条，替换它对这些步骤的检查；下面每一种拒绝都带 `data.field = "checks.<id>"`，客户端据此指出是哪一步）：键不是这份流程里某个 `check` 步骤的 `id` → `invalid`；`node` 不是一条镜像连接的对端 → `invalid`（`data.reason = "not_linked"`）；这个节点最近一次的 `mirror.status` 里没有 `checks`，或者（`project`，这一步的 `name`）不在 `checks.projects` 里、不在 `defined` 里 → `invalid`（`data.reason = "out_of_scope"`）；这个节点此刻不在线 → `agent_unavailable`（同镜像 agent 不可用）。B 用的是存着的 `mirror.status`，可能是几分钟前读的：之后 C 改了范围，表现为运行时被拒绝（见下）。
+- 校验（接在 § 30.6 第 8 条，替换它对这些步骤的检查；下面每一种拒绝都带 `data.field = "checks.<id>"`，客户端据此指出是哪一步）：键不是这份流程里某个 `check` 步骤的 `id` → `invalid`（`data.reason = "unknown_step"`）；`node` 不是一条镜像连接的对端 → `invalid`（`data.reason = "not_linked"`）；这个节点最近一次的 `mirror.status` 里没有 `checks`，或者（`project`，这一步的 `name`）不在 `checks.projects` 里、不在 `defined` 里 → `invalid`（`data.reason = "out_of_scope"`）；这个节点此刻不在线 → `agent_unavailable`（同镜像 agent 不可用）。B 用的是存着的 `mirror.status`，可能是几分钟前读的：之后 C 改了范围，表现为运行时被拒绝（见下）。
 - 解析好的放进运行：`FlowRun.checks?: { <步骤 id>: { node, project } }`，之后不变。
 
 **B 上：执行**（改 § 30.18「执行」）
@@ -4745,10 +4745,10 @@ FlowExec {
 
 1. 启动前检查只看节点暂停和截止时间（§ 30.7）：它不占 B 的名额。B 发给同一个 C 的、正在跑的远程检查（所有运行、所有车道合计）不超过最近一次 `mirror.status` 里的 `checks.max`：到了上限的步骤先不开始、不建执行，等前面的结束，同名额不够时的等待，不暂停。否则并行的两条车道撞上 `max_checks = 1` 的 C，第二条会被 `no_capacity` 拒绝，让整个运行暂停 5 分钟。
 2. 取运行（或车道，§ 30.21）的 worktree，读此刻的提交作为 `input_sha`；不复核工作区以外的东西，不动工作区。
-3. 建执行（`running`），`FlowExec.remote_node` 是 C 的节点 id（`FlowExec.node` 已经是步骤 id；本机执行的没有 `remote_node`）。`check_id` 由运行 id、这条执行的 `seq` 和 `attempt` 算出来：同 § 30.8 的 `message_id` 的算法，种子是 `anycon-flow-check:<运行 id>:<seq>:<attempt>`，所以重发不会跑两遍。
-4. 发 `mirror.check_start`，先不带 `bundle`。回 `need_bundle`：在 B 的项目里建临时引用 `refs/anycon/check/<check_id>` 指向 `input_sha`（每个 `check_id` 一个：并行的车道、同一个项目上的几个运行可能同时在打包），`git bundle create <临时文件> refs/anycon/check/<check_id> ^<base_sha>`，只包含 `base_sha..input_sha`（`base_sha` 是运行的 `base_sha`）；超过 64 MiB → 这次执行失败（`error.code = "bundle_too_large"`）。经 blob 通道传给 C（`purpose = "git_bundle"`），再带着 `bundle` 发一次，等应答至多 2 分钟。B 的临时引用和文件用完就删。回 `bundle_missing`（C 重启过、bundle 被回收了）：重新打包上传，再发一次；第二次还是 `bundle_missing` 按 `bad_bundle` 处理。
+3. 建执行（`running`），`FlowExec.remote_node` 是 C 的节点 id（`FlowExec.node` 已经是步骤 id；本机执行的没有 `remote_node`）。`check_id` 由运行 id、这条执行的 `seq` 和 `attempt` 算出来：同 § 30.8 的 `message_id` 的算法，种子是 `anycon-flow-check:<运行 id>:<seq>:<attempt>`，所以重发不会跑两遍。C 那边已经把这个 `check_id` 记成 `cancelled` 的（见下面「C 不可用」），再发同一个只会拿回那条记录：这时换下一代，种子是 `anycon-flow-check-gen:<运行 id>:<seq>:<attempt>:<代>`（代从 1 起，和暂停一起记在运行里），取消运行时发的也是当前这一代。
+4. 发 `mirror.check_start`，先不带 `bundle`。回 `need_bundle`：在 B 的项目里建临时引用 `refs/anycon/check/<check_id>` 指向 `input_sha`（每个 `check_id` 一个：并行的车道、同一个项目上的几个运行可能同时在打包），`git bundle create <临时文件> refs/anycon/check/<check_id> ^<base_sha>`，只包含 `base_sha..input_sha`（`base_sha` 是运行的 `base_sha`）；超过 64 MiB → 这次执行失败（`error.code = "bundle_too_large"`）；打包本身失败（git 出错、超时）→ 失败（`bundle_failed`）。经 blob 通道传给 C（`purpose = "git_bundle"`），再带着 `bundle` 发一次，等应答至多 2 分钟。B 的临时引用和文件用完就删。回 `bundle_missing`（C 重启过、bundle 被回收了）：重新打包上传，再发一次；第二次还是 `bundle_missing` 按 `bad_bundle` 处理。上传当中 C 回 `not_found`（C 重启过、上传过期）同 `bundle_missing`；别的上传错误按下面的 `refused`。
 5. 等结果：收到 `mirror.check_done`，或者每 60 秒、每次和 C 重新连上时用 `mirror.check_get` 去取。结果在内存里交接、下一次调度收尾，同本机 `check`。B 重启之后，库里 `running` 的远程执行不按 `interrupted` 算：先 `mirror.check_get`；`not_found`（还没被接受过，或者 C 那边已经清掉）就从第 4 步用同一个 `check_id` 重新发。
-6. 收尾：`status = done` → 执行 `ok`，`outputs = { result, output }`，`output_sha = input_sha`，B 的工作区不动（它本来就没被碰过）；审计 `flow.check` 多 `remote_node`。`failed`：`spawn` → 这次执行失败（`spawn`），之后同本机（暂停 `check`，`pause.detail = "spawn"`）；`git` → 失败（`remote_git`），按「失败和重来」；`interrupted` → 同本机的 `interrupted`（每个位置第一次不算次数，重做；新的一次 `attempt` 不同，`check_id` 也就不同）。`cancelled`（C 那边被关掉了开关、被杀掉）→ 按下面「C 不可用」的 `refused` 处理。
+6. 收尾：`status = done` → 执行 `ok`，`outputs = { result, output }`，`output_sha = input_sha`，B 的工作区不动（它本来就没被碰过）；审计 `flow.check` 多 `remote_node`。`failed`：`spawn` → 这次执行失败（`spawn`），之后同本机（暂停 `check`，`pause.detail = "spawn"`）；`git` → 失败（`remote_git`），按「失败和重来」；认不出的失败码 → 失败（`remote_failed`），同 `remote_git`；`interrupted` → 同本机的 `interrupted`（每个位置第一次不算次数，重做；新的一次 `attempt` 不同，`check_id` 也就不同）。`cancelled`（C 那边被关掉了开关、被杀掉）→ 按下面「C 不可用」的 `refused` 处理。
 7. 运行被取消：发 `mirror.check_cancel`（C 不在就算了，C 那边的检查会跑完，结果没人取，24 小时后清掉）。
 
 **C 不可用**（沿用 § 30.16 的做法）
@@ -4756,9 +4756,10 @@ FlowExec {
 | 情况 | 处理 |
 |---|---|
 | C 不在线（发不出去、等不到应答），或者等结果期间断开超过 10 分钟 | 运行暂停，`pause.reason = node_unavailable`（新的取值），`pause.detail = "offline"`；C 重新连上之后自己恢复 |
-| `busy`（`budget`、`no_capacity`）、`mirror.check_done` 是 `cancelled` | `node_unavailable`，`detail = "refused"`，按限额的间隔（5、15、60 分钟）自己再试，之后等人 |
-| `forbidden`（`checks_off`、`out_of_scope`）、`invalid`（`no_project`、`undefined`、`base_missing`、`bad_bundle`） | 运行暂停 `check`，`pause.detail` 是那个原因：要人在 C 上处理（打开开关、放宽范围、定义检查、更新克隆）。恢复时重新发 |
+| `busy`（`budget`、`no_capacity`）、`mirror.check_done` 是 `cancelled`；连接层的拒绝（`not_paired`、`source_off`、`rate_limited`）和 `internal` | `node_unavailable`，`detail = "refused"`，按限额的间隔（5、15、60 分钟）自己再试，之后等人 |
+| `forbidden`（`checks_off`、`out_of_scope`）、`invalid`（`no_project`、`undefined`、`base_missing`、`bad_bundle`），以及认不出的拒绝原因 | 运行暂停 `check`，`pause.detail` 是那个原因：要人在 C 上处理（打开开关、放宽范围、定义检查、更新克隆）。恢复时重新发 |
 
+- 请求失败（超时、连接断开）时 C 看上去仍然在线：不暂停，直接再试，计进和自己恢复同一个次数（至多 10 次），用完了按 `offline` 暂停等人。B 的 `[mirror] target` 关着时按 C 不在线处理。
 - 暂停时执行保持 `running`、不占重来的次数；还没发出去就被拒绝的（`check_start` 没被接受）没有在 C 上留下什么，恢复时用同一个 `check_id` 再发。
 - 已经被 C 接受、正在跑的，B 断开时不重发：重新连上之后先 `mirror.check_get`。
 - 自己恢复的次数、计数、「经过」和推送的规则同 `agent_unavailable`（§ 30.16）：`offline` 和自己恢复的次数用完之后记「经过」并推送，带 `resume_at_ms` 的不记不推。

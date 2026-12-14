@@ -3127,3 +3127,4 @@ ADR-54 否掉主 Twin 的三条理由里，「daemon 只接受连接」是工程
 - 每日次数另用一张按天计数的表：`mirror_checks` 每台设备只留 200 行，数不到 1000 次。
 - 关掉 `[mirror] source`、吊销设备时，正在跑的远程检查同关掉 `checks` 一样杀掉；吊销还删掉这台设备的记录。
 - B 重启之后，正在跑的远程执行先向 C 取结果，取不到再用同一个 `check_id` 重发，不按 `interrupted` 重做。
+- 实现时补上的：C 已经把一个 `check_id` 记成 `cancelled` 时，B 换下一代 id 再发（C 按 id 去重，同一个只会拿回那条取消的记录）；上传当中 C 回 `not_found` 同 `bundle_missing`；连接层的拒绝按 `refused` 定时再试，认不出的拒绝原因停下来等人。

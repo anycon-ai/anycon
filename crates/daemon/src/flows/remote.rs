@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anycon_protocol::{
-    methods, AttachmentRef, BlobPutBeginResult, ErrorCode, FlowPause, FlowRunStatus, MirrorCheck, MirrorCheckIdParams,
-    MirrorCheckStartParams, MirrorCheckStartResult, MirrorCheckStatus, MirrorCheckVerdict,
+    methods, AttachmentRef, BlobIdParams, BlobPurpose, BlobPutBeginParams, BlobPutBeginResult, BlobPutChunkParams,
+    ErrorCode, FlowPause, FlowRunStatus, MirrorCheck, MirrorCheckIdParams, MirrorCheckStartParams,
+    MirrorCheckStartResult, MirrorCheckStatus, MirrorCheckVerdict,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -129,7 +130,7 @@ impl Remote {
         }
     }
 
-    fn held(&self, node: &str) -> Vec<Key> {
+    pub(super) fn held(&self, node: &str) -> Vec<Key> {
         self.slots.lock().unwrap().get(node).map(|held| held.keys().cloned().collect()).unwrap_or_default()
     }
 
@@ -362,7 +363,7 @@ fn not_found(e: &RequestError) -> bool {
 fn transient(e: &RequestError) -> Option<Blocked> {
     match classify(e) {
         blocked @ (Blocked::Offline | Blocked::Refused { .. }) => Some(blocked),
-        Blocked::Check(_) => None,
+        Blocked::Check(_) | Blocked::Deferred => None,
     }
 }
 
@@ -383,8 +384,18 @@ fn classify(e: &RequestError) -> Blocked {
     }
 }
 
+/// 发东西之前重读运行：等名额、打包上传期间人可能暂停了它，不在 `running` 的运行不让节点开始新的工作。
+/// 读不出来也先不发。
+async fn ensure_running(c: &Ctx, job: &Job) -> Result<(), End> {
+    match c.store.flow_run_get(&job.run_id).await {
+        Ok(Some(run)) if run.status == FlowRunStatus::Running => Ok(()),
+        _ => Err(End::Blocked(Blocked::Deferred)),
+    }
+}
+
 /// `mirror.check_start`，需要时打包、上传、带着 bundle 再发一次。`Ok` = C 接受了。
 async fn send(c: &Arc<Ctx>, job: &Job) -> Result<(), End> {
+    ensure_running(c, job).await?;
     let error = match start(c, job, job.params(None), START_TIMEOUT).await {
         Ok(()) => return Ok(()),
         Err(e) => e,
@@ -393,19 +404,25 @@ async fn send(c: &Arc<Ctx>, job: &Job) -> Result<(), End> {
         return Err(End::Blocked(classify(&error)));
     }
     let uploads = c.flows.remote.uploads(&job.node);
-    for round in 0..2 {
+    for _ in 0..2 {
         let _permit = uploads.acquire().await.map_err(|_| End::Blocked(Blocked::Offline))?;
+        ensure_running(c, job).await?;
         let bundle = build_bundle(c, job).await.map_err(End::Failed)?;
-        let blob = upload(c, job, &bundle).await?;
+        let blob = match upload(c, job, &bundle).await {
+            Ok(blob) => blob,
+            // 节点上这次上传没了（重启、过期）：和 `bundle_missing` 一样重新打包上传一次
+            Err(UploadError::Gone) => continue,
+            Err(UploadError::End(end)) => return Err(end),
+        };
         drop(bundle);
+        if let Err(end) = ensure_running(c, job).await {
+            discard(c, job, &blob).await;
+            return Err(end);
+        }
         match start(c, job, job.params(Some(blob.clone())), BUNDLE_START_TIMEOUT).await {
             Ok(()) => return Ok(()),
             // C 重启过、bundle 被回收了：重新打包上传一次
-            Err(e) if e.reason() == Some("bundle_missing") => {
-                if round > 0 {
-                    break;
-                }
-            }
+            Err(e) if e.reason() == Some("bundle_missing") => {}
             Err(e) => {
                 discard(c, job, &blob).await;
                 return Err(End::Blocked(classify(&e)));
@@ -473,42 +490,58 @@ async fn build_bundle(c: &Ctx, job: &Job) -> Result<Bundle, &'static str> {
     .map_err(|_| FAILED)?
 }
 
+/// 上传没成功。
+enum UploadError {
+    /// 节点上已经没有这次上传。
+    Gone,
+    End(End),
+}
+
+/// 上传阶段的错误。开关和范围的拒绝要人处理；别的（大小、校验、占满了）过一会儿再试。
+fn upload_error(e: &RequestError) -> UploadError {
+    let blocked = match e {
+        RequestError::Rejected { code: ErrorCode::NotFound, .. } => return UploadError::Gone,
+        RequestError::Offline => Blocked::Offline,
+        _ if matches!(e.reason(), Some("checks_off" | "out_of_scope")) => classify(e),
+        RequestError::Rejected { .. } => Blocked::Refused { cancelled: false },
+    };
+    UploadError::End(End::Blocked(blocked))
+}
+
 /// 经 blob 通道把 bundle 传给 C，返回 `blob_id`。
-async fn upload(c: &Ctx, job: &Job, bundle: &Bundle) -> Result<String, End> {
-    let data = tokio::fs::read(&bundle.path).await.map_err(|_| End::Failed("bundle_failed"))?;
-    let remote = |e: RequestError| End::Blocked(classify(&e));
-    let begin: BlobPutBeginResult = request(
-        c,
-        job,
-        methods::BLOB_PUT_BEGIN,
-        json!({
-            "name": "check.bundle", "mime": "application/x-git-bundle", "size": data.len(),
-            "sha256": hex::encode(Sha256::digest(&data)), "purpose": "git_bundle",
-        }),
-    )
-    .await
-    .map_err(remote)?;
+async fn upload(c: &Ctx, job: &Job, bundle: &Bundle) -> Result<String, UploadError> {
+    let data = tokio::fs::read(&bundle.path).await.map_err(|_| UploadError::End(End::Failed("bundle_failed")))?;
+    let params = BlobPutBeginParams {
+        name: "check.bundle".into(),
+        mime: "application/x-git-bundle".into(),
+        size: data.len() as u64,
+        sha256: hex::encode(Sha256::digest(&data)),
+        purpose: Some(BlobPurpose::GitBundle),
+    };
+    let begin: BlobPutBeginResult =
+        request(c, job, methods::BLOB_PUT_BEGIN, params).await.map_err(|e| upload_error(&e))?;
     let blob = begin.blob_id;
     let sent = async {
         let chunk = begin.chunk_size;
         if chunk == 0 || chunk > MAX_CHUNK_BYTES {
             return Err(RequestError::Rejected { code: ErrorCode::Internal, reason: Some("bad_reply".into()) });
         }
-        let parts: Vec<(usize, &[u8])> = data.chunks(chunk as usize).enumerate().collect();
+        let parts: Vec<(u32, &[u8])> = (0..).zip(data.chunks(chunk as usize)).collect();
         for batch in parts.chunks(CHUNKS_IN_FLIGHT) {
             let sends = batch.iter().map(|(index, part)| {
-                let params = json!({ "blob_id": blob, "index": index, "data": STANDARD.encode(part) });
+                let params = BlobPutChunkParams { blob_id: blob.clone(), index: *index, data: STANDARD.encode(part) };
                 request::<Value>(c, job, methods::BLOB_PUT_CHUNK, params)
             });
             futures::future::try_join_all(sends).await?;
         }
-        request::<AttachmentRef>(c, job, methods::BLOB_PUT_END, json!({ "blob_id": blob })).await?;
+        let params = BlobIdParams { blob_id: blob.clone() };
+        request::<AttachmentRef>(c, job, methods::BLOB_PUT_END, params).await?;
         Ok(())
     }
     .await;
     if let Err(e) = sent {
         discard(c, job, &blob).await;
-        return Err(remote(e));
+        return Err(upload_error(&e));
     }
     Ok(blob)
 }
@@ -517,14 +550,14 @@ async fn request<T: serde::de::DeserializeOwned>(
     c: &Ctx,
     job: &Job,
     method: &'static str,
-    params: Value,
+    params: impl serde::Serialize,
 ) -> Result<T, RequestError> {
     c.mirror_links.request(c, &job.node, method, params, UPLOAD_TIMEOUT).await
 }
 
 /// 尽力丢掉没用上的 bundle：C 上每台设备只能存两个。
 async fn discard(c: &Ctx, job: &Job, blob: &str) {
-    let params = json!({ "blob_id": blob });
+    let params = BlobIdParams { blob_id: blob.to_string() };
     c.mirror_links.request_detached(c, &job.node, methods::BLOB_DISCARD, params, CANCEL_TIMEOUT);
 }
 
@@ -622,6 +655,22 @@ mod tests {
         assert_eq!(classify(&rejected(ErrorCode::Invalid, "x\n\x1b[1m")), Blocked::Check("x1m".into()));
         let bare = RequestError::Rejected { code: ErrorCode::Forbidden, reason: None };
         assert_eq!(classify(&bare), Blocked::Check("forbidden".into()));
+    }
+
+    #[test]
+    fn upload_errors_are_temporary_unless_the_node_turned_checks_off() {
+        let ends = |e: RequestError| match upload_error(&e) {
+            UploadError::Gone => None,
+            UploadError::End(End::Blocked(blocked)) => Some(blocked),
+            UploadError::End(_) => unreachable!(),
+        };
+        let bare = |code| RequestError::Rejected { code, reason: None };
+        let refused = Some(Blocked::Refused { cancelled: false });
+        assert_eq!(ends(bare(ErrorCode::NotFound)), None);
+        assert_eq!(ends(bare(ErrorCode::Invalid)), refused);
+        assert_eq!(ends(rejected(ErrorCode::Invalid, "hash_mismatch")), refused);
+        assert_eq!(ends(rejected(ErrorCode::Forbidden, "checks_off")), Some(Blocked::Check("checks_off".into())));
+        assert_eq!(ends(RequestError::Offline), Some(Blocked::Offline));
     }
 
     #[test]

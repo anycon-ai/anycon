@@ -26,6 +26,8 @@ pub(super) enum Blocked {
     Refused { cancelled: bool },
     /// 要人在 C 上处理：暂停 `check`，`pause.detail` 是这个原因。
     Check(String),
+    /// 要发的时候运行不在 `running`：什么也没发，运行回到 `running` 时重新来。
+    Deferred,
 }
 
 struct Task {

@@ -900,6 +900,11 @@ async fn settle_remote(c: &Arc<Ctx>, l: &Loaded, row: &ExecRow) -> Settled {
                 limit_hit = None;
                 pause_of(FlowPauseReason::Check, row, Some(reason.clone()))
             }
+            // 停过又回到 `running` 了：过一会儿起新的任务
+            Blocked::Deferred => {
+                c.flows.tasks.remove(&run.id, seq);
+                return later;
+            }
         };
         // 没写成、运行又还在 `running`（或者读不出来）：结论留着，过一会儿再写
         if !pause_run_with(c, run, pause, limit_hit, next_gen).await

@@ -416,25 +416,24 @@ async fn send(c: &Arc<Ctx>, job: &Job) -> Result<(), End> {
         };
         drop(bundle);
         if let Err(end) = ensure_running(c, job).await {
-            discard(c, job, &blob).await;
+            discard(c, &job.node, &blob);
             return Err(end);
         }
-        match start(c, job, job.params(Some(blob.clone())), BUNDLE_START_TIMEOUT).await {
+        match start(c, job, job.params(Some(blob)), BUNDLE_START_TIMEOUT).await {
             Ok(()) => return Ok(()),
             // C 重启过、bundle 被回收了：重新打包上传一次
             Err(e) if e.reason() == Some("bundle_missing") => {}
-            Err(e) => {
-                discard(c, job, &blob).await;
-                return Err(End::Blocked(classify(&e)));
-            }
+            Err(e) => return Err(End::Blocked(classify(&e))),
         }
     }
     Err(End::Blocked(Blocked::Check("bad_bundle".into())))
 }
 
-/// 放在单独的任务里发：运行在请求途中被取消时，这边的 future 会被丢掉，C 却可能已经接受了，要补一个取消。
+/// 放在单独的任务里发：运行在请求途中被取消时，这边的 future 会被丢掉，应答还是要处理。C 可能已经接受了，
+/// 要补一个取消；没接受的话带去的 bundle 它不会用掉，回收之前一直占着名额，要丢掉。
 async fn start(c: &Arc<Ctx>, job: &Job, params: MirrorCheckStartParams, timeout: Duration) -> Result<(), RequestError> {
     let (c, node, run_id, check_id) = (c.clone(), job.node.clone(), job.run_id.clone(), job.check_id.clone());
+    let bundle = params.bundle.clone();
     tokio::spawn(async move {
         let result = c
             .mirror_links
@@ -447,6 +446,12 @@ async fn start(c: &Arc<Ctx>, job: &Job, params: MirrorCheckStartParams, timeout:
             };
             if cancelled {
                 cancel(&c, &node, &check_id);
+            }
+        }
+        // `bundle_missing` 说的就是它那边已经没有了
+        if let (Err(e), Some(blob)) = (&result, &bundle) {
+            if e.reason() != Some("bundle_missing") {
+                discard(&c, &node, blob);
             }
         }
         result.map(|_| ())
@@ -540,7 +545,7 @@ async fn upload(c: &Ctx, job: &Job, bundle: &Bundle) -> Result<String, UploadErr
     }
     .await;
     if let Err(e) = sent {
-        discard(c, job, &blob).await;
+        discard(c, &job.node, &blob);
         return Err(upload_error(&e));
     }
     Ok(blob)
@@ -556,9 +561,9 @@ async fn request<T: serde::de::DeserializeOwned>(
 }
 
 /// 尽力丢掉没用上的 bundle：C 上每台设备只能存两个。
-async fn discard(c: &Ctx, job: &Job, blob: &str) {
+fn discard(c: &Ctx, node: &str, blob: &str) {
     let params = BlobIdParams { blob_id: blob.to_string() };
-    c.mirror_links.request_detached(c, &job.node, methods::BLOB_DISCARD, params, CANCEL_TIMEOUT);
+    c.mirror_links.request_detached(c, node, methods::BLOB_DISCARD, params, CANCEL_TIMEOUT);
 }
 
 fn completion(job: &Job, end: End) -> Completion {
@@ -635,7 +640,7 @@ mod tests {
     #[test]
     fn rejections_map_to_the_three_kinds_of_pause() {
         let refused = Blocked::Refused { cancelled: false };
-        for reason in ["budget", "no_capacity"] {
+        for reason in ["budget", "no_capacity", "paused"] {
             assert_eq!(classify(&rejected(ErrorCode::Busy, reason)), refused, "{reason}");
         }
         for (code, reason) in [
@@ -668,6 +673,8 @@ mod tests {
         let refused = Some(Blocked::Refused { cancelled: false });
         assert_eq!(ends(bare(ErrorCode::NotFound)), None);
         assert_eq!(ends(bare(ErrorCode::Invalid)), refused);
+        // 节点上这台设备的 bundle 已经占满
+        assert_eq!(ends(bare(ErrorCode::Busy)), refused);
         assert_eq!(ends(rejected(ErrorCode::Invalid, "hash_mismatch")), refused);
         assert_eq!(ends(rejected(ErrorCode::Forbidden, "checks_off")), Some(Blocked::Check("checks_off".into())));
         assert_eq!(ends(RequestError::Offline), Some(Blocked::Offline));

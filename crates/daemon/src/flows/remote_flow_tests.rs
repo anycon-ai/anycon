@@ -763,3 +763,29 @@ async fn automatic_resumes_and_direct_retries_share_one_limit() {
     assert_eq!(rig.run(&run).await.status, FlowRunStatus::Paused);
     rig.td.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_bundle_the_node_did_not_accept_is_discarded() {
+    for cancel in [false, true] {
+        let mut rig = Rig::new(1).await;
+        let run = rig.start(vec![agent("a"), check("t")], &["t"]).await;
+        rig.finish_agent(&run, "made.txt").await;
+        refuse(rig.expect(methods::MIRROR_CHECK_START).await, ErrorCode::Invalid, "need_bundle");
+        let blob = "1".repeat(32);
+        receive_upload(&mut rig, &blob).await;
+        let request = rig.expect(methods::MIRROR_CHECK_START).await;
+        // 请求在途时运行被取消：任务丢掉了，应答照样要处理
+        if cancel {
+            let _: FlowRun = rig.c.call(&rig.td, methods::FLOW_RUN_CANCEL, json!({"id":run})).await.unwrap();
+            rig.expect(methods::MIRROR_CHECK_CANCEL).await.reply(json!({}));
+        }
+        refuse(request, ErrorCode::Busy, "paused");
+        let discard = rig.expect(methods::BLOB_DISCARD).await;
+        assert_eq!(discard.params["blob_id"], blob);
+        discard.reply(json!({}));
+        if !cancel {
+            rig.paused(&run, FlowPauseReason::NodeUnavailable, "refused").await;
+        }
+        rig.td.shutdown().await;
+    }
+}

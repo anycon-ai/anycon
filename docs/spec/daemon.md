@@ -2769,7 +2769,9 @@ B 上的会话可以用 A 上的 agent：agent 进程在 A，它的文件和命�
 - **安全事件和审计**：A 上 `mirror_source_linked` / `mirror_source_unlinked`，B 上 `mirror_target_linked` / `mirror_target_unlinked`，各自发给自己的已配对设备。不写短码。
 - **断开**：A 吊销这台设备，这一条连接就没了。B 上 `mirror.unlink { node_id }` 只是 B 忘掉这一条。用过这个 agent 的会话留着历史，agent 变成不可用。
 - **CLI**：
-  - A 上：`anycon mirror link-code`（打印短码和要在 B 上跑的那条命令）、`anycon mirror devices`（列出镜像设备）、`anycon mirror scope [--requester <device>]`、`anycon mirror set-scope --requester <device> [--agent <id>]… [--no-agents] [--model <id>]… [--all-models] [--max-runs <n>] [--daily-turns <n>] [--pause | --resume]`（只改给出的字段；新连上的设备什么都不开放，要用 `--agent` 放行）。
+  - A 上：`anycon mirror link-code`（打印短码和要在 B 上跑的那条命令）、`anycon mirror devices`（列出镜像设备）、`anycon mirror scope [--requester <device>]`、`anycon mirror set-scope --requester <device> [--agent <id>]… [--no-agents] [--model <id>]… [--all-models] [--max-runs <n>] [--daily-turns <n>] [--check <项目>:<名字>]… [--no-checks] [--daily-checks <n>] [--max-checks <n>] [--pause | --resume]`（只改给出的字段；新连上的设备什么都不开放，要用 `--agent` 放行）。
+    - 远程检查（§ 30.22）：`--check` 可重复，按项目归组后整份替换原来的列表，项目名和检查名在最后一个 `:` 处分开；`--no-checks` 清空。`--daily-checks`（1–1000）和 `--max-checks`（1–4）超范围在发请求前报错。节点没有公布 `capabilities.mirror_checks` 时带这几项不发请求，报 `unsupported`（旧节点会忽略它们并回成功）。经 hub 放宽被拒（`local_only`）时写明什么都没改，并给出要在那台机器上运行的命令。
+    - `anycon mirror scope` 另显示开关（`node.info.mirror_checks`）、允许的检查、每天和同时的上限、今天用了几次；`set-scope` 的回执显示除用量以外的这几项。节点没有这个能力时不显示。
   - B 上：`anycon mirror link <code> --peer <A 的节点 id>`（成功后列出 A 开放的 agent；A 还没开放时打印要在 A 上跑的 `set-scope` 命令）、`anycon mirror links`、`anycon mirror unlink <node>`、`anycon mirror trust <node> [--off]`（信任那个节点的审查器，§ 29.14）。
   - 设备和节点可以写完整的 id、完全相等的名字、或者唯一的 id 前缀，按这个先后；对不上或者不唯一就报错并列出候选。别的节点给的名字、模型 id 等打印前去掉控制字符。
   - `anycon new --agent <agent>@<节点 id、名字或前缀>`、`anycon todo run --agent …` 同样解析；镜像 agent 的权限模式按它自己报的三个校验。

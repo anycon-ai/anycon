@@ -121,6 +121,10 @@ pub struct ResumeCloseout {
     /// （[`reask_message_id_gen`]）；沿用旧的话会话把它当重复消息，什么都不发。限额的暂停不动它。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub reask_gen: u32,
+    /// 远程检查的 `check_id` 第几代（§ 30.22）：C 把一次已经接受的检查记成 `cancelled` 之后，同一个 `check_id` 重发只会拿回那条
+    /// 记录、不会再跑，所以加一换一个 id。还没被接受就被拒绝的、断线的都不动它。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub check_gen: u32,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -223,13 +227,13 @@ impl<'a> Index<'a> {
     }
 }
 
-/// 开始运行时查整份定义，包括没有选中的分支。
-pub(super) fn check_names(body: &[FlowNode]) -> std::collections::BTreeSet<&str> {
+/// 开始运行时查整份定义，包括没有选中的分支：每个 `check` 步骤的 id 和它的检查名。
+pub(super) fn check_steps(body: &[FlowNode]) -> std::collections::BTreeMap<&str, &str> {
     Index::new(body)
         .nodes
-        .into_values()
-        .filter_map(|entry| match entry.node {
-            FlowNode::Check { name, .. } => Some(name.as_str()),
+        .into_iter()
+        .filter_map(|(id, entry)| match entry.node {
+            FlowNode::Check { name, .. } => Some((id, name.as_str())),
             _ => None,
         })
         .collect()
@@ -1021,6 +1025,21 @@ pub fn continue_message_id(run_id: &str, seq: u64, hit: u32) -> String {
     derived_message_id(&format!("anycon-flow-continue:{run_id}:{seq}:{hit}"))
 }
 
+/// § 30.22：放到别的节点上的一次检查的 `check_id`（`anycon-flow-check:<运行 id>:<seq>:<attempt>`）。
+/// 同一条执行的重发得到同一个 id，C 按它去重。
+pub fn check_id(run_id: &str, seq: u64, attempt: u32) -> String {
+    derived_message_id(&format!("anycon-flow-check:{run_id}:{seq}:{attempt}"))
+}
+
+/// [`check_id`] 的第 `generation` 代（[`ResumeCloseout::check_gen`]）。第 0 代就是 [`check_id`]；之后的摘要前缀是
+/// `anycon-flow-check-gen:<运行 id>:<seq>:<attempt>:<代>`。
+pub fn check_id_gen(run_id: &str, seq: u64, attempt: u32, generation: u32) -> String {
+    if generation == 0 {
+        return check_id(run_id, seq, attempt);
+    }
+    derived_message_id(&format!("anycon-flow-check-gen:{run_id}:{seq}:{attempt}:{generation}"))
+}
+
 /// § 30.16「恢复时发什么」：agent 不可用之后恢复时，往同一个会话里发「任务再发一遍」那条消息的 `message_id`
 /// （`anycon-flow-resume:<运行 id>:<seq>:<hit>`）。`hit` 是同一条执行第几次因为 agent 不可用而恢复（和 `flow_execs.limit_hits`
 /// 写进库之后的值相同）。摘要前缀和第一条消息、补要、续做的都不同，四类 id 不会撞上；同一次恢复重新发出得到同一个 id，
@@ -1364,6 +1383,9 @@ mod tests {
         assert_eq!(continue_message_id("run-1", 3, 2), "d71792b6-a184-4714-b889-9f6a50abfe00");
         assert_eq!(resume_message_id("run-1", 3, 2), "f78d6cc3-5eda-44b2-a9aa-fd1ce5c9f14e");
         assert_eq!(reask_message_id_gen("run-1", 3, 0), reask_message_id("run-1", 3), "generation 0 keeps the old id");
+        assert_eq!(check_id("run-1", 3, 2), "308767ac-d36c-4b00-af37-b9c8c585d923");
+        assert_eq!(check_id_gen("run-1", 3, 2, 0), check_id("run-1", 3, 2), "generation 0 keeps the spec's id");
+        assert_eq!(check_id_gen("run-1", 3, 2, 1), "5be6b795-98b2-4e93-b13e-4644a08bb4f1");
     }
 
     #[test]
@@ -1382,6 +1404,12 @@ mod tests {
                 for hit in 0..=4u32 {
                     ids.push(continue_message_id(run, seq, hit));
                     ids.push(resume_message_id(run, seq, hit));
+                }
+                for attempt in 1..=3u32 {
+                    ids.push(check_id(run, seq, attempt));
+                    for generation in 1..=3u32 {
+                        ids.push(check_id_gen(run, seq, attempt, generation));
+                    }
                 }
             }
         }
@@ -1550,7 +1578,7 @@ mod tests {
             ]}
         ]))
         .unwrap();
-        assert_eq!(check_names(&nodes), ["alpha", "zed"].into());
+        assert_eq!(check_steps(&nodes), [("a", "alpha"), ("z", "zed")].into());
         assert_eq!(find_node(&nodes, "z").unwrap().id(), Some("z"));
     }
 

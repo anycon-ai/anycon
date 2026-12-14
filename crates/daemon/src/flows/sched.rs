@@ -486,6 +486,8 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
         let mut recovered = false;
         let mut recover_at = Instant::now();
         let mut last_backstop = Instant::now();
+        // 打包用的临时引用只在这里清一次：pass 只从下面的循环起，这时还没有任务在打包
+        super::remote::startup_cleanup(&c).await;
         loop {
             if *shutdown.borrow() {
                 break;
@@ -501,7 +503,6 @@ pub fn spawn(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
                                 continue;
                             }
                         }
-                        super::remote::startup_cleanup(&c).await;
                         match super::worktree::startup_ref_cleanup(&c).await {
                             Ok(ended) => ids.extend(ended),
                             Err(_) => {

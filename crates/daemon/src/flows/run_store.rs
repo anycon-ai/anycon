@@ -479,9 +479,10 @@ impl Store {
 
     /// 正在进行中的运行里、放在节点 `node` 上跑着的检查（`(运行 id, seq)`），用来和 C 给的 `max_checks` 比（§ 30.22）。
     pub(super) async fn flow_remote_running(&self, node: &str) -> Result<Vec<(String, u64)>, StoreError> {
+        // 同 [`Store::flow_active_sessions`]：重复部分索引的谓词，不扫全部历史执行
         let rows = sqlx::query(
-            "SELECT run_id, seq FROM flow_execs WHERE status = 'running' AND remote_node = ? \
-             AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
+            "SELECT run_id, seq FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' \
+             AND remote_node = ? AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
         )
         .bind(node)
         .fetch_all(self.pool())
@@ -489,11 +490,14 @@ impl Store {
         Ok(rows.iter().map(|r| (r.get(0), r.get::<i64, _>(1) as u64)).collect())
     }
 
-    /// 有检查放到过别的节点上的项目：启动时清理它们留下的临时引用。
+    /// 没结束、有检查放在别的节点上的运行的项目：启动时清理它们留下的临时引用。
     pub(super) async fn flow_remote_check_projects(&self) -> Result<Vec<String>, StoreError> {
-        Ok(sqlx::query_scalar("SELECT DISTINCT project FROM flow_runs WHERE checks IS NOT NULL")
-            .fetch_all(self.pool())
-            .await?)
+        Ok(sqlx::query_scalar(
+            "SELECT DISTINCT project FROM flow_runs \
+             WHERE checks IS NOT NULL AND status IN ('running','waiting','paused')",
+        )
+        .fetch_all(self.pool())
+        .await?)
     }
 
     /// 写一条执行记录，同一个事务里把 `flow_runs.last_seq` 设成它的 `seq`（测试和之后的调度用）。

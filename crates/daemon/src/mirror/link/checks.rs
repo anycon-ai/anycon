@@ -94,7 +94,7 @@ impl Links {
 
     /// 这条连接存着的状态和在线情况；没有这条连接是 `None`。
     pub(crate) async fn remote_node(&self, c: &Ctx, node: &str) -> Result<Option<RemoteNode>, StoreError> {
-        let row = store::rows(&c.store).await?.into_iter().find(|row| row.node_id == node);
+        let row = store::row(&c.store, node).await?;
         Ok(row.map(|row| {
             // 连接里的快照比库里的新：库写失败时两者可能不一样
             let status = self.connection(node).and_then(|cn| cn.source.status_snapshot()).or(row.status);

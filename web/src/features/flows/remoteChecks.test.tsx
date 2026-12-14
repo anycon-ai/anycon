@@ -1,8 +1,9 @@
 import type { ComponentProps } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { METHODS, type FlowNode, type FlowPause, type FlowStartParams, type NodeCapabilities } from '@/protocol'
+import { bumpMirrorLinks } from '@/features/mirror/links'
 import i18n from '@/i18n'
 import { builtinFlow, flowExec, flowRun, mockAgent, nodeEntry, nodeInfo, todoItem } from '@/test/factories'
 import { mirrorLink, mirrorStatus } from '@/test/fakeMirrorDaemon'
@@ -102,6 +103,61 @@ describe('choosing where a check runs', () => {
     open()
     const select = await where()
     expect(within(select).getByRole('option', { name: 'Linux box · app (offline)' })).toBeDisabled()
+  })
+
+  it('keeps a node that goes offline selected and blocks the start until it is back', async () => {
+    let online = true
+    rpc.handlers['mirror.links'] = () => ({ links: [builder({ online })] })
+    open()
+    const select = await where()
+    await userEvent.selectOptions(select, 'Linux box · app')
+    expect(start()).toBeEnabled()
+
+    online = false
+    act(() => bumpMirrorLinks(N))
+    expect(await within(select).findByRole('option', { name: 'Linux box · app (offline)' })).toBeDisabled()
+    expect(select).toHaveDisplayValue('Linux box · app (offline)')
+    expect(screen.getByText("The node chosen for this step can't run it right now. Choose again.")).toBeVisible()
+    expect(start()).toBeDisabled()
+
+    online = true
+    act(() => bumpMirrorLinks(N))
+    await waitFor(() => expect(start()).toBeEnabled())
+    expect(select).toHaveDisplayValue('Linux box · app')
+  })
+
+  it('asks again when the chosen node is no longer linked, without falling back to this node', async () => {
+    let links = [builder()]
+    rpc.handlers['mirror.links'] = () => ({ links })
+    open()
+    const select = await where()
+    await userEvent.selectOptions(select, 'Linux box · app')
+
+    links = []
+    act(() => bumpMirrorLinks(N))
+    await waitFor(() => expect(select).toHaveDisplayValue('Choose where to run'))
+    expect(within(select).queryByRole('option', { name: /Linux box/ })).toBeNull()
+    expect(start()).toBeDisabled()
+
+    await userEvent.selectOptions(select, 'This node')
+    expect(start()).toBeEnabled()
+    await userEvent.click(start())
+    expect(startParams()).not.toHaveProperty('checks')
+  })
+
+  it.each([
+    ['agent_unavailable', undefined, 'The node chosen for step “verify” is offline.'],
+    ['invalid', 'not_linked', 'The node chosen for step “verify” is no longer connected to this node.'],
+    ['invalid', 'out_of_scope', 'The node chosen for step “verify” no longer allows this check. Choose again, or change what it allows on that machine.'],
+  ] as const)('explains a %s %s refusal of the chosen node and reads the links again', async (code, reason, text) => {
+    rpc.handlers[METHODS.FLOW_START] = () => { throw rpcError(code, 'checks.verify', reason) }
+    open()
+    await userEvent.selectOptions(await where(), 'Linux box · app')
+    const reads = () => rpc.methods().filter(method => method === 'mirror.links').length
+    const before = reads()
+    await userEvent.click(start())
+    expect(await screen.findByRole('alert')).toHaveTextContent(text)
+    await waitFor(() => expect(reads()).toBe(before + 1))
   })
 
   it('only offers places where the check is listed and defined', () => {

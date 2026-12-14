@@ -1130,4 +1130,88 @@ mod tests {
         assert_eq!(error.code, "unsupported");
         assert!(error.message.contains("capabilities.flow_remote_check"));
     }
+
+    type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
+    /// 按方法名回话的假连接；记下收到的每个请求。
+    fn recording_conn(todo_project: Option<&'static str>) -> (Conn, Calls) {
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::mpsc;
+
+        let (tx, mut requests) = mpsc::unbounded_channel::<crate::conn::Req>();
+        let (_note_tx, notes) = mpsc::unbounded_channel();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        tokio::spawn(async move {
+            while let Some(request) = requests.recv().await {
+                seen.lock().unwrap().push((request.method.clone(), request.params.clone()));
+                let link = |node_id: &str, name: &str| json!({"node_id": node_id, "name": name, "fingerprint": "f", "paired_ms": 0, "online": true});
+                let reply = match request.method.as_str() {
+                    methods::MIRROR_LINKS => json!({"links": [link("aaa111", "Lab"), link("bbb222", "Twin")]}),
+                    methods::TODO_GET => {
+                        let mut item = json!({
+                            "id": "todo-id", "title": "t", "body": "", "state": "open",
+                            "source": {"kind": "local"}, "unreviewed": false, "created_ms": 0, "updated_ms": 0,
+                        });
+                        if let Some(project) = todo_project {
+                            item["project"] = project.into();
+                        }
+                        item
+                    }
+                    other => panic!("unexpected RPC {other}"),
+                };
+                let _ = request.reply.send(Ok(reply));
+            }
+        });
+        (Conn::from_parts(tx, notes, false, None, Arc::new(Mutex::new(None))), calls)
+    }
+
+    fn checks(values: &[(&str, &str)]) -> Vec<(String, String)> {
+        values.iter().map(|(step, target)| (step.to_string(), target.to_string())).collect()
+    }
+
+    fn remote(node: &str, project: &str) -> FlowRemoteCheck {
+        FlowRemoteCheck { node: node.into(), project: project.into() }
+    }
+
+    #[tokio::test]
+    async fn a_check_without_a_project_uses_the_project_of_the_to_do() {
+        let (conn, calls) = recording_conn(Some("app"));
+        let resolved =
+            resolve_checks(&conn, "todo-id", None, &checks(&[("test", "Lab"), ("lint", "Twin:web")])).await.unwrap();
+        assert_eq!(
+            resolved,
+            BTreeMap::from([("test".into(), remote("aaa111", "app")), ("lint".into(), remote("bbb222", "web"))])
+        );
+        let calls = calls.lock().unwrap();
+        let methods_called: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
+        assert_eq!(methods_called, [methods::MIRROR_LINKS, methods::TODO_GET]);
+        assert_eq!(calls[1].1, json!({"id": "todo-id"}));
+    }
+
+    #[tokio::test]
+    async fn the_project_flag_replaces_the_project_of_the_to_do() {
+        let (conn, calls) = recording_conn(Some("app"));
+        let resolved = resolve_checks(&conn, "todo-id", Some("other"), &checks(&[("test", "Lab")])).await.unwrap();
+        assert_eq!(resolved["test"], remote("aaa111", "other"));
+        assert!(calls.lock().unwrap().iter().all(|(method, _)| method != methods::TODO_GET));
+    }
+
+    #[tokio::test]
+    async fn a_check_needs_a_project_from_somewhere() {
+        let (conn, _calls) = recording_conn(None);
+        let error = resolve_checks(&conn, "todo-id", None, &checks(&[("test", "Lab")])).await.unwrap_err();
+        assert_eq!((error.exit, error.message.contains("this to-do has no project")), (EXIT_USAGE, true));
+        // 目标里写了项目就用不到清单项的。
+        let resolved = resolve_checks(&conn, "todo-id", None, &checks(&[("test", "Lab:web")])).await.unwrap();
+        assert_eq!(resolved["test"], remote("aaa111", "web"));
+    }
+
+    #[tokio::test]
+    async fn the_later_of_two_targets_for_one_step_wins() {
+        let (conn, _calls) = recording_conn(Some("app"));
+        let resolved =
+            resolve_checks(&conn, "todo-id", None, &checks(&[("test", "Twin:web"), ("test", "Lab")])).await.unwrap();
+        assert_eq!(resolved, BTreeMap::from([("test".into(), remote("aaa111", "app"))]));
+    }
 }

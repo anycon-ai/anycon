@@ -52,7 +52,7 @@ impl Peer {
         }
     }
 
-    fn request_error(&self, method: &'static str, error: ClientError) -> SourceError {
+    pub(super) fn request_error(&self, method: &'static str, error: ClientError) -> SourceError {
         if method == methods::MIRROR_STATUS && error.rpc.is_none() && error.code == "timeout" {
             tracing::debug!(node_id = %self.node, "mirror status read timed out");
         }

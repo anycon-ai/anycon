@@ -1,6 +1,10 @@
 //! 项目节点 B 的镜像连接、身份、状态同步和动态 agent 登记。对源只发送镜像运行协议。
 
+mod checks;
 mod run;
+#[cfg(test)]
+pub(crate) use checks::test_status;
+pub(crate) use checks::{CheckWatch, RequestError};
 pub(crate) use run::RunEvents;
 mod source;
 mod status;
@@ -20,7 +24,7 @@ use anycon_protocol::{
     MirrorLinkSetParams, MirrorLinksResult, MirrorStatus, MirrorUnlinkParams, RpcError, SecurityEventKind,
 };
 use serde_json::json;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -103,6 +107,8 @@ pub(crate) struct Links {
     active_status_interval_ms: AtomicU64,
     status_probe_age_ms: AtomicU64,
     status_push_interval_ms: AtomicU64,
+    /// 连接上下线、建立或断开时变一次（远程检查按节点等）。
+    nodes_changed: watch::Sender<()>,
 }
 
 impl Default for Links {
@@ -120,6 +126,7 @@ impl Default for Links {
             active_status_interval_ms: AtomicU64::new(ACTIVE_STATUS_INTERVAL.as_millis() as u64),
             status_probe_age_ms: AtomicU64::new(STATUS_PROBE_AGE.as_millis() as u64),
             status_push_interval_ms: AtomicU64::new(STATUS_PUSH_INTERVAL.as_millis() as u64),
+            nodes_changed: watch::channel(()).0,
         }
     }
 }
@@ -450,6 +457,7 @@ impl Links {
         };
         let had_row = store::delete(&c.store, &node).await.map_err(storage_error)?;
         self.sources.lock().unwrap().remove(&node);
+        self.bump_nodes();
         if !removed && !had_row {
             return Err(RpcError::new(ErrorCode::NotFound, "no such mirror link"));
         }
@@ -484,6 +492,7 @@ impl Links {
             monitor: Mutex::default(),
         });
         self.sources.lock().unwrap().insert(row.node_id.clone(), connection.clone());
+        self.bump_nodes();
         connection.register(c, &row.node_id, row.status.as_ref());
         if let Some(events) = events {
             let ctx = self.ctx.lock().unwrap().clone();
@@ -685,6 +694,7 @@ async fn monitor(
             online = ready;
             reason = current_reason;
             changed(&c);
+            c.mirror_links.bump_nodes();
             connection.reprobe(&c);
         }
         if !ready {

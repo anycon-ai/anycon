@@ -284,6 +284,12 @@ export const METHODS = {
   MIRROR_CALL: 'mirror.call',
   MIRROR_CALL_CANCEL: 'mirror.call_cancel',
   MIRROR_STATUS_CHANGED: 'mirror.status_changed',
+  /** B→A，在源节点上执行一次远程检查（docs/spec/daemon.md § 30.22） */
+  MIRROR_CHECK_START: 'mirror.check_start',
+  MIRROR_CHECK_GET: 'mirror.check_get',
+  MIRROR_CHECK_CANCEL: 'mirror.check_cancel',
+  /** A→发起的那台镜像设备 notification，params = MirrorCheck */
+  MIRROR_CHECK_DONE: 'mirror.check_done',
   MIRROR_SCOPE_GET: 'mirror.scope_get',
   MIRROR_SCOPE_SET: 'mirror.scope_set',
   MIRROR_LINK: 'mirror.link',

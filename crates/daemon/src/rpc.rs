@@ -32,7 +32,6 @@ use serde_json::{json, Value};
 use crate::clients::ClientHandle;
 use crate::daemon::Ctx;
 use crate::mirror::serve as mirror;
-use crate::worktree::err_reason;
 
 type RpcResult<T> = Result<T, RpcError>;
 
@@ -1060,13 +1059,7 @@ impl Rpc {
             methods::BLOB_PUT_BEGIN => {
                 let p: BlobPutBeginParams = params(p)?;
                 match (caller.is_mirror_device(), p.purpose) {
-                    (true, Some(BlobPurpose::GitBundle)) => {
-                        let config = c.config.get();
-                        if !config.mirror.source || !config.mirror.checks {
-                            return Err(err_reason(ErrorCode::Forbidden, "remote checks are off", "checks_off"));
-                        }
-                        ok(c.bundles.put_begin(&caller.device_id, p, c.blobs.disk_reserve()).await?)
-                    }
+                    (true, Some(BlobPurpose::GitBundle)) => ok(mirror::checks::put_bundle(c, caller, p).await?),
                     (true, None) => Err(mirror::mirror_device_forbidden()),
                     (false, Some(_)) => Err(mirror::not_mirror_device()),
                     (false, None) => ok(c.blobs.put_begin(&caller.device_id, p).await?),

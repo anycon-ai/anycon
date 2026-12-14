@@ -224,12 +224,15 @@ async fn rejects_in_order_then_runs_the_check_on_the_bundled_commit() {
     );
     f.define("test", &script).await;
     std::fs::create_dir(f.td.workspace.join("plain")).unwrap();
+    std::fs::create_dir(f.td.workspace.join("gone")).unwrap();
     f.grant(json!({"checks":[
         {"project":"proj","names":["test","ghost"]},
         {"project":"plain","names":["test"]},
         {"project":"gone","names":["test"]},
     ]}))
     .await;
+    // 进了范围之后项目没了
+    std::fs::remove_dir(f.td.workspace.join("gone")).unwrap();
 
     // 开关缺省关着：状态里没有 `checks`，不能开始，也不能上传
     let info = f.ok(NODE_INFO, json!({})).await;

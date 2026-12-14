@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use anycon_protocol::{
@@ -45,6 +45,7 @@ use crate::linkrules::{
     check_path_text, deny_table_with, expand_with_home, fold_path, lexical_clean, name_key, nfc, permission_message,
     tcc_table, LinkCtx, LinkRoots, LinkedProblem, PathAliases,
 };
+use crate::mirror::serve::checks::Checks;
 use crate::store::{JobRow, LinkedRow, Store};
 use crate::util::{fmt_compact, now_ms, parse_compact};
 
@@ -278,6 +279,8 @@ pub struct Workspace {
     /// 发现关联项目 `Moved` / `NotAllowed` 时的回调（daemon 接线到 `Sessions::release_project_soon`；
     /// 那边把同一个项目的重复通知合并）。
     problem_hook: RwLock<Option<ProblemHook>>,
+    /// 正在跑的远程检查（daemon 启动时接上）：项目离开一个名字之前要先停掉它上面的（§ 30.22）。
+    remote_checks: OnceLock<Arc<Checks>>,
     /// 串行化「占用项目名」的操作（link / create / clone / rename / trash / restore / promote），让命名空间检查和落盘是一个整体。
     ns_lock: tokio::sync::Mutex<()>,
 }
@@ -362,6 +365,7 @@ impl Workspace {
             shadow_warned: Mutex::new(HashSet::new()),
             roots_warned: Mutex::new(HashSet::new()),
             problem_hook: RwLock::new(None),
+            remote_checks: OnceLock::new(),
             ns_lock: tokio::sync::Mutex::new(()),
         });
         *ws.snapshot.lock().unwrap() = ws.scan_names();
@@ -827,6 +831,10 @@ impl Workspace {
     }
 
     /// daemon 启动时接线：关联项目被发现 `Moved` / `NotAllowed` 时调用（回调里把这个项目所有会话的进程收掉）。
+    pub(crate) fn bind_remote_checks(&self, checks: Arc<Checks>) {
+        let _ = self.remote_checks.set(checks);
+    }
+
     pub fn set_problem_hook(&self, hook: ProblemHook) {
         *self.problem_hook.write().unwrap() = Some(hook);
     }
@@ -1438,6 +1446,10 @@ impl Workspace {
                 return Err(crate::flows::rpc::internal(e));
             }
         };
+        // 范围里已经没有原名，之后到的请求进不来；还在跑的停掉、清理完，再动目录或关联表
+        if let (Some(from), Some(checks)) = (from, self.remote_checks.get()) {
+            checks.stop_project(|project| self.same_project_name(project, from)).await;
+        }
         if let Err(error) = change.await {
             removed.restore(&self.store).await.unwrap_or_else(warn);
             scopes.restore(&self.store).await.unwrap_or_else(warn);

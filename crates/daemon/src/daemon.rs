@@ -124,7 +124,7 @@ pub struct Ctx {
     pub(crate) mirror_links: crate::mirror::link::Links,
     pub(crate) mirror_runs: crate::mirror::serve::runs::Registry,
     pub bundles: crate::mirror::serve::bundles::Bundles,
-    pub(crate) mirror_checks: crate::mirror::serve::checks::Checks,
+    pub(crate) mirror_checks: Arc<crate::mirror::serve::checks::Checks>,
     pub blobs: Arc<Blobs>,
     pub workspace: Arc<Workspace>,
     pub worktrees: Arc<WorktreeMgr>,
@@ -287,6 +287,8 @@ impl Daemon {
                 }
             }));
         }
+        let mirror_checks = Arc::<crate::mirror::serve::checks::Checks>::default();
+        workspace.bind_remote_checks(mirror_checks.clone());
         let outbox = HubOutbox::new();
         let hub_state = HubState::new();
         let enroll = Enroll::new(EnrollDeps {
@@ -352,7 +354,7 @@ impl Daemon {
             mirror_links: Default::default(),
             mirror_runs: Default::default(),
             bundles: crate::mirror::serve::bundles::Bundles::open(&paths)?,
-            mirror_checks: Default::default(),
+            mirror_checks,
             blobs,
             workspace: workspace.clone(),
             worktrees,

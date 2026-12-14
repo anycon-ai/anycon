@@ -3,14 +3,15 @@
 //!
 //! 命令行、输出和 bundle 内容不进日志、不进审计；日志只带 `check_id`、设备 id 和错误码。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anycon_protocol::{
-    methods, DeviceKind, ErrorCode, FlowExecError, MirrorCheck, MirrorCheckExit, MirrorCheckIdParams,
-    MirrorCheckStartParams, MirrorCheckStartResult, MirrorCheckStatus, MirrorCheckVerdict, RpcError, RpcNotification,
+    methods, BlobPutBeginParams, BlobPutBeginResult, DeviceKind, ErrorCode, FlowExecError, MirrorCheck,
+    MirrorCheckExit, MirrorCheckIdParams, MirrorCheckStartParams, MirrorCheckStartResult, MirrorCheckStatus,
+    MirrorCheckVerdict, RpcError, RpcNotification,
 };
 use serde_json::json;
 use sqlx::Row;
@@ -23,7 +24,7 @@ use crate::daemon::Ctx;
 use crate::flows::check::CheckRun;
 use crate::gitops::Git;
 use crate::util::now_ms;
-use crate::worktree::{err_reason, WorktreeMgr, WORKTREES_REL};
+use crate::worktree::{ensure_real_dirs, err_reason};
 
 /// 结束多久之后删掉记录。
 const KEEP_MS: u64 = 24 * 60 * 60 * 1000;
@@ -31,9 +32,14 @@ const KEEP_MS: u64 = 24 * 60 * 60 * 1000;
 const KEEP_PER_DEVICE: u32 = 200;
 /// 清理过期记录和 bundle 的间隔。
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
+/// 临时 worktree 放在项目的这个目录下，按完整的 `check_id` 起名。不和会话 worktree（`.anycon/worktrees/`）
+/// 放在一起，两边的名字撞不上。
+const DIR: [&str; 2] = [".anycon", "remote-checks"];
+/// 远程检查导入的提交存在这下面的引用里。
+const REFS: &str = "refs/anycon/remote";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
+pub(crate) enum Stop {
     /// 取消、开关关掉、设备吊销：记 `cancelled`。
     Cancel,
     /// daemon 关停：只杀进程，记录留着 `running`，下次启动按 `interrupted` 收拾。
@@ -43,8 +49,7 @@ enum Stop {
 /// 一条还没收尾的检查（包括正在接受中的）。
 struct Live {
     requester: String,
-    /// 占着按 `check_id` 前 8 位起名的临时 worktree 目录：只有占到的那条才能动它。
-    owns_directory: bool,
+    project: String,
     stop: watch::Sender<Option<Stop>>,
     /// 执行任务结束时发送端被丢掉。
     done: watch::Receiver<()>,
@@ -60,6 +65,15 @@ impl Live {
             first
         });
     }
+}
+
+/// 登记不上的原因。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// daemon 在关停。
+    Closing,
+    /// 这个 `check_id` 正被别的请求用着。
+    InUse,
 }
 
 #[derive(Default)]
@@ -78,19 +92,28 @@ impl Checks {
         self.0.lock().unwrap().admission.entry(requester.into()).or_default().clone()
     }
 
-    /// 登记一条正在接受的检查。关停中、或者这个 id 正被别人用着时返回 `None`。
-    fn register(&self, requester: &str, check_id: &str) -> Option<(watch::Receiver<Option<Stop>>, watch::Sender<()>)> {
+    /// 登记一条正在接受的检查。
+    pub(crate) fn register(
+        &self,
+        requester: &str,
+        project: &str,
+        check_id: &str,
+    ) -> Result<(watch::Receiver<Option<Stop>>, watch::Sender<()>), Refused> {
         let mut state = self.0.lock().unwrap();
-        if state.closing || state.live.contains_key(check_id) {
-            return None;
+        if state.closing {
+            return Err(Refused::Closing);
+        }
+        if state.live.contains_key(check_id) {
+            return Err(Refused::InUse);
         }
         let (stop, stopped) = watch::channel(None);
         let (finished, done) = watch::channel(());
-        state.live.insert(check_id.into(), Live { requester: requester.into(), owns_directory: false, stop, done });
-        Some((stopped, finished))
+        let live = Live { requester: requester.into(), project: project.into(), stop, done };
+        state.live.insert(check_id.into(), live);
+        Ok((stopped, finished))
     }
 
-    fn remove(&self, check_id: &str) {
+    pub(crate) fn remove(&self, check_id: &str) {
         self.0.lock().unwrap().live.remove(check_id);
     }
 
@@ -103,37 +126,34 @@ impl Checks {
         self.0.lock().unwrap().live.iter().filter(|(id, l)| l.requester == requester && *id != check_id).count()
     }
 
-    /// 占住 `check_id` 的临时 worktree 目录。别的正在跑的检查已经占着同名的就返回 `false`。
-    fn claim_directory(&self, check_id: &str) -> bool {
-        let mut state = self.0.lock().unwrap();
-        let prefix = &check_id[..8];
-        let taken = state.live.iter().any(|(id, l)| id != check_id && l.owns_directory && id.starts_with(prefix));
-        match state.live.get_mut(check_id) {
-            Some(live) if !taken => {
-                live.owns_directory = true;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn owns_directory(&self, check_id: &str) -> bool {
-        self.0.lock().unwrap().live.get(check_id).is_some_and(|l| l.owns_directory)
+    /// 一条没收尾的检查都没有（自动更新判断空闲用）。
+    #[cfg_attr(
+        not(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.0.lock().unwrap().live.is_empty()
     }
 
     /// 让符合条件的检查停下，返回等它们收尾用的接收端。
-    fn signal(&self, how: Stop, requester: Option<&str>) -> Vec<watch::Receiver<()>> {
+    fn signal(&self, how: Stop, matches: impl Fn(&Live) -> bool) -> Vec<watch::Receiver<()>> {
         self.0
             .lock()
             .unwrap()
             .live
             .values()
-            .filter(|l| requester.is_none_or(|r| l.requester == r))
+            .filter(|l| matches(l))
             .map(|l| {
                 l.signal(how);
                 l.done.clone()
             })
             .collect()
+    }
+
+    /// 停掉项目名符合的检查，等它们清理完。项目离开一个名字之前调用：目录挪走以后就清不到了。
+    pub(crate) async fn stop_project(&self, matches: impl Fn(&str) -> bool) {
+        let done = self.signal(Stop::Cancel, |l| matches(&l.project));
+        wait_all(done).await;
     }
 }
 
@@ -157,12 +177,24 @@ fn not_found() -> RpcError {
 fn ref_name(requester: &str, check_id: &str) -> String {
     let device: String =
         requester.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '-' }).collect();
-    format!("refs/anycon/remote/{device}/{check_id}")
+    format!("{REFS}/{device}/{check_id}")
+}
+
+fn checks_dir(project_dir: &Path) -> PathBuf {
+    DIR.iter().fold(project_dir.to_path_buf(), |path, seg| path.join(seg))
 }
 
 fn worktree_path(project_dir: &Path, check_id: &str) -> PathBuf {
-    let name = format!("remote-{}", &check_id[..8]);
-    WORKTREES_REL.split('/').fold(project_dir.to_path_buf(), |path, seg| path.join(seg)).join(name)
+    checks_dir(project_dir).join(check_id)
+}
+
+/// 到临时目录的每一段都是真目录（不是链接）。只有这时才能在里面删东西。
+fn dir_is_real(project_dir: &Path) -> bool {
+    let mut path = project_dir.to_path_buf();
+    DIR.iter().all(|seg| {
+        path.push(seg);
+        std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir())
+    })
 }
 
 fn is_commit_id(s: &str) -> bool {
@@ -207,6 +239,23 @@ enum Outcome {
 
 type Reply = oneshot::Sender<Result<MirrorCheckStartResult, RpcError>>;
 
+/// 镜像设备开始上传检查用的 bundle。持着设备锁判断：吊销一开始就不再收新的上传。
+pub(crate) async fn put_bundle(
+    c: &Ctx,
+    caller: &Caller,
+    p: BlobPutBeginParams,
+) -> Result<BlobPutBeginResult, RpcError> {
+    let device = c.mirror_runs.device(&caller.device_id);
+    let _guard = device.lock().await;
+    c.mirror_runs.check_device(&caller.device_id)?;
+    require_paired(c, &caller.device_id)?;
+    let config = c.config.get();
+    if !config.mirror.source || !config.mirror.checks {
+        return Err(forbidden("checks_off"));
+    }
+    c.bundles.put_begin(&caller.device_id, p, c.blobs.disk_reserve()).await
+}
+
 /// `mirror.check_start`。接受和执行在独立的任务里：请求被丢掉（连接断开）也不会停在半截。
 pub(crate) async fn start(
     c: &Arc<Ctx>,
@@ -233,9 +282,15 @@ async fn run(c: Arc<Ctx>, caller: Caller, p: MirrorCheckStartParams, reply: Repl
             return;
         }
     }
-    let Some((mut stop, _finished)) = c.mirror_checks.register(&caller.device_id, &p.check_id) else {
-        let _ = reply.send(Err(invalid_field("check_id")));
-        return;
+    let (mut stop, _finished) = match c.mirror_checks.register(&caller.device_id, &p.project, &p.check_id) {
+        Ok(registered) => registered,
+        Err(refused) => {
+            let _ = reply.send(Err(match refused {
+                Refused::Closing => busy("closing"),
+                Refused::InUse => invalid_field("check_id"),
+            }));
+            return;
+        }
     };
     c.clients.mirror_owners().insert_check(p.check_id.clone(), caller.device_id.clone());
     let (admitted, accepted_ms) = match admit(&c, &caller, &p).await {
@@ -250,17 +305,19 @@ async fn run(c: Arc<Ctx>, caller: Caller, p: MirrorCheckStartParams, reply: Repl
     drop(guard);
     let _ = reply.send(Ok(MirrorCheckStartResult { accepted_ms }));
 
+    // 这条检查自己建过临时目录没有。执行随时可能被打断，记在执行之外
+    let mut created = false;
     let outcome = tokio::select! {
         biased;
         outcome = stopped(&mut stop) => outcome,
-        outcome = execute(&c, &admitted, &p.input_sha) => outcome,
+        outcome = execute(&c, &admitted, &p.input_sha, &mut created) => outcome,
     };
     if matches!(outcome, Outcome::Shutdown) {
         return;
     }
     let refname = ref_name(&admitted.caller.device_id, &admitted.check_id);
-    if c.mirror_checks.owns_directory(&admitted.check_id) {
-        remove_worktree(&c, &admitted.project_dir, &worktree_path(&admitted.project_dir, &admitted.check_id)).await;
+    if created {
+        remove_worktree(&c, &admitted.project_dir, &admitted.check_id).await;
     }
     delete_ref(&c, &admitted.project_dir, &refname).await;
     finish(&c, &admitted.caller, &admitted.check_id, &admitted.project, &admitted.name, outcome).await;
@@ -299,7 +356,7 @@ async fn previous(c: &Ctx, caller: &Caller, p: &MirrorCheckStartParams) -> Resul
     Ok(Some(row.get::<i64, _>("started_ms") as u64))
 }
 
-/// 按 § 30.22 的顺序依次检查，导入提交，记一次每日次数和一行记录。第一个不过的返回。
+/// 按 § 30.22 的顺序依次检查，记一行记录，导入提交，记一次每日次数。第一个不过的返回。
 async fn admit(c: &Ctx, caller: &Caller, p: &MirrorCheckStartParams) -> Result<(Admitted, u64), RpcError> {
     let requester = caller.device_id.as_str();
     c.mirror_runs.check_device(requester)?;
@@ -315,6 +372,9 @@ async fn admit(c: &Ctx, caller: &Caller, p: &MirrorCheckStartParams) -> Result<(
         .any(|entry| c.workspace.same_project_name(&entry.project, &p.project) && entry.names.contains(&p.name));
     if !in_scope {
         return Err(forbidden("out_of_scope"));
+    }
+    if scope.paused {
+        return Err(busy("paused"));
     }
     let project_dir = c.workspace.project_path(&p.project).map_err(|_| invalid("no_project"))?;
     if !c.worktrees.available() || !crate::workspace::worktree_ready_fresh(&c.env.base, &project_dir).await {
@@ -333,12 +393,13 @@ async fn admit(c: &Ctx, caller: &Caller, p: &MirrorCheckStartParams) -> Result<(
     if c.worktrees.resolve_commit(&project_dir, &p.base_sha).await.is_none() {
         return Err(invalid("base_missing"));
     }
-    let refname = ref_name(requester, &p.check_id);
-    import(c, requester, p, &project_dir, &refname).await?;
     let accepted_ms = now_ms();
-    let recorded = record(c, requester, p, scope.daily_checks, accepted_ms).await;
-    if let Err(error) = recorded {
+    // 先记行、后建引用：中途崩溃时，下次启动凭这一行找到引用
+    record(c, requester, p, accepted_ms).await?;
+    let refname = ref_name(requester, &p.check_id);
+    if let Err(error) = prepare(c, requester, p, &project_dir, &refname, scope.daily_checks).await {
         delete_ref(c, &project_dir, &refname).await;
+        discard(c, &p.check_id).await;
         return Err(error);
     }
     let admitted = Admitted {
@@ -351,16 +412,7 @@ async fn admit(c: &Ctx, caller: &Caller, p: &MirrorCheckStartParams) -> Result<(
     Ok((admitted, accepted_ms))
 }
 
-async fn record(
-    c: &Ctx,
-    requester: &str,
-    p: &MirrorCheckStartParams,
-    daily_checks: u32,
-    now: u64,
-) -> Result<(), RpcError> {
-    if !scope::accept_check(&c.store, requester, daily_checks).await? {
-        return Err(busy("budget"));
-    }
+async fn record(c: &Ctx, requester: &str, p: &MirrorCheckStartParams, now: u64) -> Result<(), RpcError> {
     sqlx::query(
         "INSERT INTO mirror_checks (check_id, requester, project, name, base_sha, input_sha, status, started_ms)
          VALUES (?, ?, ?, ?, ?, ?, 'running', ?)",
@@ -376,6 +428,33 @@ async fn record(
     .await
     .map_err(storage_error)?;
     Ok(())
+}
+
+/// 导入提交，成功了才记一次每日次数。
+async fn prepare(
+    c: &Ctx,
+    requester: &str,
+    p: &MirrorCheckStartParams,
+    project_dir: &Path,
+    refname: &str,
+    daily_checks: u32,
+) -> Result<(), RpcError> {
+    import(c, requester, p, project_dir, refname).await?;
+    if !scope::accept_check(&c.store, requester, daily_checks).await? {
+        return Err(busy("budget"));
+    }
+    Ok(())
+}
+
+/// 没接受成的检查不留记录。
+async fn discard(c: &Ctx, check_id: &str) {
+    let deleted = sqlx::query("DELETE FROM mirror_checks WHERE check_id = ? AND status = 'running'")
+        .bind(check_id)
+        .execute(c.store.pool())
+        .await;
+    if deleted.is_err() {
+        tracing::warn!(check_id, code = "storage", "cannot drop the record of a rejected check");
+    }
 }
 
 fn git(c: &Ctx) -> Git {
@@ -445,22 +524,24 @@ async fn delete_ref(c: &Ctx, project_dir: &Path, refname: &str) {
     git_succeeds(&git(c), project_dir, &["update-ref", "-d", refname], 30).await;
 }
 
-/// 建临时 worktree，执行本机此刻的定义。
-async fn execute(c: &Ctx, check: &Admitted, input_sha: &str) -> Outcome {
+/// 建临时 worktree，执行本机此刻的定义。`created` 在动手建目录时置位，之后由调用方清理。
+async fn execute(c: &Ctx, check: &Admitted, input_sha: &str, created: &mut bool) -> Outcome {
     let requester = check.caller.device_id.as_str();
     let path = worktree_path(&check.project_dir, &check.check_id);
     let failed = |code: &'static str| {
         tracing::warn!(check_id = %check.check_id, device = %requester, code, "remote check failed");
         Outcome::Failed(code)
     };
-    if !c.mirror_checks.claim_directory(&check.check_id)
-        || WorktreeMgr::ensure_dirs(&check.project_dir).is_err()
+    if ensure_real_dirs(&check.project_dir, &DIR, &|_, _| Ok(())).is_err()
         || c.worktrees.ensure_exclude(&check.project_dir).await.is_err()
     {
         return failed("git");
     }
-    // 上次没清干净的同名目录
-    remove_worktree(c, &check.project_dir, &path).await;
+    // 这个路径上已经有东西：不是这次建的，不动它
+    if !matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return failed("git");
+    }
+    *created = true;
     let target = path.to_string_lossy();
     let add = ["worktree", "add", "--detach", &target, input_sha];
     if !git_succeeds(&git(c), &check.project_dir, &add, 300).await {
@@ -477,22 +558,28 @@ async fn execute(c: &Ctx, check: &Admitted, input_sha: &str) -> Outcome {
     }
 }
 
-/// 移除临时 worktree。`--force --force`：建到一半被打断的 worktree 是锁着的。
-async fn remove_worktree(c: &Ctx, project_dir: &Path, path: &Path) {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else { return };
+/// 移除这个功能自己建的临时 worktree 和它在仓库里的登记。只动这一条，不 `prune` 别的 worktree。
+async fn remove_worktree(c: &Ctx, project_dir: &Path, check_id: &str) {
+    if !dir_is_real(project_dir) {
+        return;
+    }
+    let path = worktree_path(project_dir, check_id);
+    let target = path.to_string_lossy();
+    // `--force --force`：建到一半被打断的 worktree 是锁着的；目录已经没了时也靠它删掉登记
+    let remove = ["worktree", "remove", "--force", "--force", &target];
     let git = git(c);
-    if metadata.file_type().is_symlink() {
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
         // 不顺着链接删：`git worktree remove` 会解析它
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path));
     } else {
-        let target = path.to_string_lossy();
-        git_succeeds(&git, project_dir, &["worktree", "remove", "--force", "--force", &target], 120).await;
+        git_succeeds(&git, project_dir, &remove, 120).await;
     }
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-        let path = path.to_path_buf();
-        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(path)).await;
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+        let dir = path.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
+        // 目录删掉之后再清一次登记
+        git_succeeds(&git, project_dir, &remove, 120).await;
     }
-    git_succeeds(&git, project_dir, &["worktree", "prune"], 60).await;
 }
 
 /// 记下结果、推给发起的设备、记审计。
@@ -679,17 +766,54 @@ pub(crate) async fn recover(c: &Ctx) {
         return;
     };
     for (check_id, requester, project, name) in rows {
-        if check_id.len() >= 8 {
-            if let Ok(dir) = c.workspace.project_path(&project) {
-                remove_worktree(c, &dir, &worktree_path(&dir, &check_id)).await;
-                delete_ref(c, &dir, &ref_name(&requester, &check_id)).await;
+        if let Ok(dir) = c.workspace.project_path(&project) {
+            if canonical_uuid(&check_id) {
+                remove_worktree(c, &dir, &check_id).await;
             }
+            delete_ref(c, &dir, &ref_name(&requester, &check_id)).await;
         }
         let device_name = c.peers.record(&requester).map_or_else(|| requester.clone(), |peer| peer.name);
         let caller = Caller { device_id: requester, device_name, kind: DeviceKind::Mirror, local: false };
         finish(c, &caller, &check_id, &project, &name, Outcome::Failed("interrupted")).await;
     }
+    clear_leftovers(c).await;
     sweep(c).await;
+}
+
+/// 启动时清掉范围里各项目下没有对应未完记录的引用和临时目录（项目当时不在、记录没写下来等情况会留下）。
+async fn clear_leftovers(c: &Ctx) {
+    let running = sqlx::query_scalar::<_, String>("SELECT check_id FROM mirror_checks WHERE status = 'running'")
+        .fetch_all(c.store.pool())
+        .await;
+    let (Ok(running), Ok(projects)) = (running, scope::check_projects(&c.store).await) else {
+        tracing::warn!(code = "storage", "cannot clear leftover remote checks");
+        return;
+    };
+    let running: HashSet<String> = running.into_iter().collect();
+    let git = git(c);
+    for project in projects {
+        let Ok(dir) = c.workspace.project_path(&project) else { continue };
+        let listed = git.at(&dir).args(["for-each-ref", "--format=%(refname)", REFS]).secs(30).run().await;
+        if let Some(out) = listed.ok().filter(|out| out.success()) {
+            for refname in String::from_utf8_lossy(&out.stdout).lines() {
+                if refname.rsplit('/').next().is_some_and(|id| !running.contains(id)) {
+                    delete_ref(c, &dir, refname).await;
+                }
+            }
+        }
+        if !dir_is_real(&dir) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(checks_dir(&dir)) else { continue };
+        let left: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| canonical_uuid(name) && !running.contains(name))
+            .collect();
+        for check_id in left {
+            remove_worktree(c, &dir, &check_id).await;
+        }
+    }
 }
 
 /// `[mirror] checks` 或 `source` 关掉时杀掉正在跑的；开关变了告诉镜像设备重读状态；顺带定期清理。
@@ -712,7 +836,7 @@ pub(crate) fn spawn_watcher(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
                         c.clients.mirror_status.announce(&c.clients, None);
                     }
                     if source != source_before || checks != checks_before {
-                        wait_all(c.mirror_checks.signal(Stop::Cancel, None)).await;
+                        wait_all(c.mirror_checks.signal(Stop::Cancel, |_| true)).await;
                     }
                 }
                 _ = tick.tick() => {
@@ -729,7 +853,7 @@ pub(crate) fn spawn_watcher(c: &Arc<Ctx>) -> tokio::task::JoinHandle<()> {
 pub(crate) async fn stop_device(c: &Ctx, requester: &str) {
     let admission = c.mirror_checks.admission(requester);
     let guard = admission.lock().await;
-    let done = c.mirror_checks.signal(Stop::Cancel, Some(requester));
+    let done = c.mirror_checks.signal(Stop::Cancel, |l| l.requester == requester);
     drop(guard);
     wait_all(done).await;
     c.bundles.remove_device(requester);
@@ -738,7 +862,7 @@ pub(crate) async fn stop_device(c: &Ctx, requester: &str) {
 /// daemon 关停：杀掉进程树，记录留给下次启动收拾。
 pub(crate) async fn shutdown(c: &Ctx) {
     c.mirror_checks.0.lock().unwrap().closing = true;
-    wait_all(c.mirror_checks.signal(Stop::Shutdown, None)).await;
+    wait_all(c.mirror_checks.signal(Stop::Shutdown, |_| true)).await;
 }
 
 #[cfg(test)]
@@ -746,14 +870,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_one_running_check_owns_a_temporary_directory_name() {
+    fn registration_tells_a_shutdown_from_an_id_in_use() {
         let checks = Checks::default();
-        let (first, second) = ("0123abcd-1111-4222-8333-444444444444", "0123abcd-5555-4222-8333-444444444444");
-        let _keep = [checks.register("a", first), checks.register("b", second)];
-        assert!(checks.claim_directory(first));
-        assert!(!checks.claim_directory(second));
-        assert!(!checks.owns_directory(second));
-        checks.remove(first);
-        assert!(checks.claim_directory(second));
+        let id = "0123abcd-1111-4222-8333-444444444444";
+        assert!(checks.is_idle());
+        let _first = checks.register("a", "demo", id).unwrap();
+        assert!(!checks.is_idle());
+        assert_eq!(checks.register("b", "demo", id).err(), Some(Refused::InUse));
+        checks.0.lock().unwrap().closing = true;
+        assert_eq!(checks.register("a", "demo", id).err(), Some(Refused::Closing));
+        checks.remove(id);
+        assert!(checks.is_idle());
+    }
+
+    #[tokio::test]
+    async fn a_start_during_shutdown_is_told_to_retry_later() {
+        let td = crate::testutil::TestDaemon::start_mirror_serve(&[("mirror.checks", "true")]).await;
+        shutdown(&td.ctx).await;
+        let caller = Caller { device_id: "b".into(), device_name: "B".into(), kind: DeviceKind::Mirror, local: false };
+        let params = MirrorCheckStartParams {
+            check_id: "0123abcd-1111-4222-8333-444444444444".into(),
+            project: "demo".into(),
+            name: "test".into(),
+            base_sha: "0".repeat(40),
+            input_sha: "1".repeat(40),
+            bundle: None,
+        };
+        let error = start(&td.ctx, &caller, params).await.unwrap_err();
+        assert_eq!(error.stable_code(), Some(ErrorCode::Busy));
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("closing"));
+        td.shutdown().await;
     }
 }

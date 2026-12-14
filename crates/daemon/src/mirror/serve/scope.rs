@@ -290,6 +290,17 @@ pub(crate) async fn set(c: &Ctx, caller: &Caller, p: MirrorScopeSetParams) -> Re
             ));
         }
     }
+    // 新加进范围的项目此刻要在：不存在的项目一出现就会从范围里清掉（§ 30.22），提前写进去只会让人以为开放了。
+    // 原来就在范围里的不复查，收紧时项目可能已经不在了
+    let listed = |project: &str| old.checks.iter().any(|o| c.workspace.same_project_name(&o.project, project));
+    if scope.checks.iter().any(|e| !listed(&e.project) && c.workspace.project_path(&e.project).is_err()) {
+        return Err(crate::remote_config::field_error(
+            ErrorCode::Invalid,
+            "checks",
+            "no_project",
+            "checks: no such project".into(),
+        ));
+    }
     // 没给 `checks` 时不写这一列：这时没拿命名空间锁，不能把读出来的旧值写回去
     sqlx::query(
         "INSERT INTO mirror_scopes
@@ -394,6 +405,18 @@ async fn checks_status(c: &Ctx, requester: &str, scope: &MirrorScope) -> Result<
         remaining: scope.daily_checks.saturating_sub(used_checks(&c.store, requester).await?),
         max: scope.max_checks,
     }))
+}
+
+/// 所有请求方的检查范围里出现过的项目名。
+pub(super) async fn check_projects(store: &Store) -> Result<std::collections::BTreeSet<String>, sqlx::Error> {
+    let rows = sqlx::query_scalar::<_, String>("SELECT checks FROM mirror_scopes WHERE checks != '[]'")
+        .fetch_all(store.pool())
+        .await?;
+    Ok(rows
+        .iter()
+        .flat_map(|checks| serde_json::from_str::<Vec<MirrorCheckScope>>(checks).unwrap_or_default())
+        .map(|entry| entry.project)
+        .collect())
 }
 
 /// 这个项目的检查定义变了：告诉检查范围里有它的镜像设备重读 `mirror.status`。

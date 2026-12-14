@@ -1102,6 +1102,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bundle_uploads_are_refused_once_revocation_has_started() {
+        use anycon_protocol::{BlobPurpose, BlobPutBeginParams, DeviceKind};
+
+        let td = crate::testutil::TestDaemon::start_mirror_serve(&[("mirror.checks", "true")]).await;
+        let _device = td.mirror_device_client("b", "B").await;
+        // 吊销进行中：配对记录还在
+        td.ctx.mirror_runs.0.lock().unwrap().revoking.insert("b".into());
+        let caller = Caller { device_id: "b".into(), device_name: "B".into(), kind: DeviceKind::Mirror, local: false };
+        let params = BlobPutBeginParams {
+            name: "check.bundle".into(),
+            mime: "application/octet-stream".into(),
+            size: 1,
+            sha256: "0".repeat(64),
+            purpose: Some(BlobPurpose::GitBundle),
+        };
+        let error = super::super::checks::put_bundle(&td.ctx, &caller, params).await.unwrap_err();
+        assert_eq!(error.data.unwrap().reason.as_deref(), Some("not_paired"));
+        assert_eq!(std::fs::read_dir(td.ctx.bundles.dir()).unwrap().count(), 0);
+        td.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn mirror_cleanup_removes_the_private_hard_link_and_keeps_user_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("run");

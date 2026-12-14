@@ -408,18 +408,15 @@ async fn send(c: &Arc<Ctx>, job: &Job) -> Result<(), End> {
         let _permit = uploads.acquire().await.map_err(|_| End::Blocked(Blocked::Offline))?;
         ensure_running(c, job).await?;
         let bundle = build_bundle(c, job).await.map_err(End::Failed)?;
-        let blob = match upload(c, job, &bundle).await {
-            Ok(blob) => blob,
+        let unsent = match upload(c, job, &bundle).await {
+            Ok(unsent) => unsent,
             // 节点上这次上传没了（重启、过期）：和 `bundle_missing` 一样重新打包上传一次
             Err(UploadError::Gone) => continue,
             Err(UploadError::End(end)) => return Err(end),
         };
         drop(bundle);
-        if let Err(end) = ensure_running(c, job).await {
-            discard(c, &job.node, &blob);
-            return Err(end);
-        }
-        match start(c, job, job.params(Some(blob)), BUNDLE_START_TIMEOUT).await {
+        ensure_running(c, job).await?;
+        match start(c, job, job.params(Some(unsent.hand_over())), BUNDLE_START_TIMEOUT).await {
             Ok(()) => return Ok(()),
             // C 重启过、bundle 被回收了：重新打包上传一次
             Err(e) if e.reason() == Some("bundle_missing") => {}
@@ -513,8 +510,36 @@ fn upload_error(e: &RequestError) -> UploadError {
     UploadError::End(End::Blocked(blocked))
 }
 
-/// 经 blob 通道把 bundle 传给 C，返回 `blob_id`。
-async fn upload(c: &Ctx, job: &Job, bundle: &Bundle) -> Result<String, UploadError> {
+/// 传给 C、还没交给 `mirror.check_start` 的 bundle。丢掉时让 C 删掉它：上传出错，或者运行在上传途中、传完之后被
+/// 取消或暂停。不删的话它在回收之前一直占着这台设备的名额。
+struct Unsent {
+    c: Arc<Ctx>,
+    node: String,
+    /// `None` = 已经交出去了。
+    blob: Option<String>,
+}
+
+impl Unsent {
+    fn blob(&self) -> String {
+        self.blob.clone().unwrap_or_default()
+    }
+
+    /// 交给 `mirror.check_start`：之后丢不丢掉由 [`start`] 按应答决定。
+    fn hand_over(mut self) -> String {
+        self.blob.take().unwrap_or_default()
+    }
+}
+
+impl Drop for Unsent {
+    fn drop(&mut self) {
+        if let Some(blob) = self.blob.take() {
+            discard(&self.c, &self.node, &blob);
+        }
+    }
+}
+
+/// 经 blob 通道把 bundle 传给 C。
+async fn upload(c: &Arc<Ctx>, job: &Job, bundle: &Bundle) -> Result<Unsent, UploadError> {
     let data = tokio::fs::read(&bundle.path).await.map_err(|_| UploadError::End(End::Failed("bundle_failed")))?;
     let params = BlobPutBeginParams {
         name: "check.bundle".into(),
@@ -523,11 +548,19 @@ async fn upload(c: &Ctx, job: &Job, bundle: &Bundle) -> Result<String, UploadErr
         sha256: hex::encode(Sha256::digest(&data)),
         purpose: Some(BlobPurpose::GitBundle),
     };
-    let begin: BlobPutBeginResult =
-        request(c, job, methods::BLOB_PUT_BEGIN, params).await.map_err(|e| upload_error(&e))?;
-    let blob = begin.blob_id;
+    // `put_begin` 放在单独的任务里：应答之前这个 future 被丢掉时，C 可能已经建好了这次上传；没人接收的结果
+    // 丢掉时一样删。
+    let (c2, node) = (c.clone(), job.node.clone());
+    let (unsent, chunk) = tokio::spawn(async move {
+        let begin: BlobPutBeginResult =
+            c2.mirror_links.request(&c2, &node, methods::BLOB_PUT_BEGIN, params, UPLOAD_TIMEOUT).await?;
+        Ok::<_, RequestError>((Unsent { c: c2, node, blob: Some(begin.blob_id) }, begin.chunk_size))
+    })
+    .await
+    .unwrap_or(Err(RequestError::Offline))
+    .map_err(|e| upload_error(&e))?;
+    let blob = unsent.blob();
     let sent = async {
-        let chunk = begin.chunk_size;
         if chunk == 0 || chunk > MAX_CHUNK_BYTES {
             return Err(RequestError::Rejected { code: ErrorCode::Internal, reason: Some("bad_reply".into()) });
         }
@@ -544,11 +577,7 @@ async fn upload(c: &Ctx, job: &Job, bundle: &Bundle) -> Result<String, UploadErr
         Ok(())
     }
     .await;
-    if let Err(e) = sent {
-        discard(c, &job.node, &blob);
-        return Err(upload_error(&e));
-    }
-    Ok(blob)
+    sent.map(|()| unsent).map_err(|e: RequestError| upload_error(&e))
 }
 
 async fn request<T: serde::de::DeserializeOwned>(
@@ -640,7 +669,7 @@ mod tests {
     #[test]
     fn rejections_map_to_the_three_kinds_of_pause() {
         let refused = Blocked::Refused { cancelled: false };
-        for reason in ["budget", "no_capacity", "paused"] {
+        for reason in ["budget", "no_capacity", "paused", "closing"] {
             assert_eq!(classify(&rejected(ErrorCode::Busy, reason)), refused, "{reason}");
         }
         for (code, reason) in [

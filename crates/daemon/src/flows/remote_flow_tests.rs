@@ -789,3 +789,41 @@ async fn a_bundle_the_node_did_not_accept_is_discarded() {
         rig.td.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn cancelling_during_an_upload_discards_it() {
+    for during in [methods::BLOB_PUT_BEGIN, methods::BLOB_PUT_CHUNK] {
+        let mut rig = Rig::new(1).await;
+        let run = rig.start(vec![agent("a"), check("t")], &["t"]).await;
+        rig.finish_agent(&run, "made.txt").await;
+        refuse(rig.expect(methods::MIRROR_CHECK_START).await, ErrorCode::Invalid, "need_bundle");
+        let blob = "1".repeat(32);
+        let begun = json!({"blob_id":blob,"chunk_size":1 << 19,"expires_at_ms":u64::MAX / 2});
+        let mut pending = rig.expect(methods::BLOB_PUT_BEGIN).await;
+        if during == methods::BLOB_PUT_CHUNK {
+            pending.reply(begun.clone());
+            pending = rig.expect(methods::BLOB_PUT_CHUNK).await;
+        }
+        let _: FlowRun = rig.c.call(&rig.td, methods::FLOW_RUN_CANCEL, json!({"id":run})).await.unwrap();
+        // 后台任务丢掉了（名额跟着放开）
+        assert!(eventually(WAIT, || async { rig.td.ctx.flows.remote.held(NODE).is_empty() }).await);
+        // `put_begin` 的应答这时才到：上传照样要删
+        if during == methods::BLOB_PUT_BEGIN {
+            pending.reply(begun);
+        }
+        let (mut discarded, mut cancelled) = (false, false);
+        while !(discarded && cancelled) {
+            let request = rig.next().await;
+            if request.method == methods::BLOB_DISCARD {
+                assert_eq!(request.params["blob_id"], blob);
+                discarded = true;
+            } else {
+                assert_eq!(request.method, methods::MIRROR_CHECK_CANCEL, "{during}: {}", request.params);
+                cancelled = true;
+            }
+            request.reply(json!({}));
+        }
+        rig.silent().await;
+        rig.td.shutdown().await;
+    }
+}

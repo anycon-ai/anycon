@@ -316,8 +316,9 @@ async fn wait(c: &Ctx, job: &Job, watch: &mut CheckWatch, nodes: &mut tokio::syn
     loop {
         let deadline = lost.map(|since| since + offline_window(c));
         let poll = tokio::select! {
-            Some(check) = watch.events.recv() => {
-                if check.status != MirrorCheckStatus::Running {
+            Ok(()) = watch.events.changed() => {
+                let check = watch.events.borrow_and_update().clone();
+                if let Some(check) = check {
                     return Some(End::Check(check));
                 }
                 false

@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anycon_protocol::{ErrorCode, MirrorCheck, MirrorChecksStatus, RpcNotification};
+use anycon_protocol::{ErrorCode, MirrorCheck, MirrorCheckStatus, MirrorChecksStatus, RpcNotification};
 use serde::{de::DeserializeOwned, Serialize};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 use super::{run::RunRoutes, source::Peer, store, Connection, Links};
 use crate::daemon::Ctx;
@@ -41,16 +41,20 @@ pub(crate) struct RemoteNode {
     pub(crate) checks: Option<MirrorChecksStatus>,
 }
 
-/// `(节点, check_id)` → 等结果的任务。
+/// `(节点, check_id)` → 等结果的任务。每条检查只留最新的一份结果，对端发多少都不积压。
 #[derive(Default)]
-pub(super) struct CheckRoutes(Mutex<HashMap<(String, String), mpsc::UnboundedSender<MirrorCheck>>>);
+pub(super) struct CheckRoutes(Mutex<HashMap<(String, String), watch::Sender<Option<MirrorCheck>>>>);
 
 impl CheckRoutes {
     pub(super) fn dispatch(&self, node: &str, notice: RpcNotification) {
         let Ok(check) = serde_json::from_value::<MirrorCheck>(notice.params) else { return };
+        // 还在跑的通知没有要做的事，也不能盖掉已经到的结果
+        if check.status == MirrorCheckStatus::Running {
+            return;
+        }
         let routes = self.0.lock().unwrap();
         if let Some(sender) = routes.get(&(node.to_string(), check.check_id.clone())) {
-            let _ = sender.send(check);
+            sender.send_replace(Some(check));
         }
     }
 }
@@ -59,15 +63,14 @@ impl CheckRoutes {
 pub(crate) struct CheckWatch {
     routes: Arc<RunRoutes>,
     key: (String, String),
-    sender: mpsc::UnboundedSender<MirrorCheck>,
-    pub(crate) events: mpsc::UnboundedReceiver<MirrorCheck>,
+    pub(crate) events: watch::Receiver<Option<MirrorCheck>>,
 }
 
 impl Drop for CheckWatch {
     fn drop(&mut self) {
         let mut routes = self.routes.checks().0.lock().unwrap();
         // 同一个 check_id 的新任务可能已经换上自己的发送端
-        if routes.get(&self.key).is_some_and(|s| s.same_channel(&self.sender)) {
+        if routes.get(&self.key).is_some_and(|s| s.subscribe().same_channel(&self.events)) {
             routes.remove(&self.key);
         }
     }
@@ -152,10 +155,10 @@ impl Links {
 
     /// 在发 `mirror.check_start` 之前登记：结果可能紧跟着应答到。
     pub(crate) fn watch_check(&self, node: &str, check_id: &str) -> CheckWatch {
-        let (sender, events) = mpsc::unbounded_channel();
+        let (sender, events) = watch::channel(None);
         let key = (node.to_string(), check_id.to_string());
-        self.routes.checks().0.lock().unwrap().insert(key.clone(), sender.clone());
-        CheckWatch { routes: self.routes.clone(), key, sender, events }
+        self.routes.checks().0.lock().unwrap().insert(key.clone(), sender);
+        CheckWatch { routes: self.routes.clone(), key, events }
     }
 
     /// 任何一条连接上线、下线、建立或断开时变一次。

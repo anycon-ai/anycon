@@ -1261,8 +1261,11 @@ mod tests {
         ] {
             assert!(sqlx::query(query).fetch_all(&mut db).await.unwrap().is_empty());
         }
+        sqlx::raw_sql("CREATE TABLE mirror_scopes (requester TEXT)").execute(&mut db).await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0037_remote_checks.sql")).execute(&mut db).await.unwrap();
         let row = sqlx::query("SELECT * FROM flow_execs WHERE seq=1").fetch_one(&mut db).await.unwrap();
         let exec = row_to_exec(&row).unwrap();
+        assert_eq!(exec.remote_node, None);
         assert_eq!(exec.output_sha.as_deref(), Some("out"));
         assert_eq!(exec.branch, None);
     }

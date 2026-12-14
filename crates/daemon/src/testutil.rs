@@ -1391,6 +1391,22 @@ impl TestDaemon {
         Self::start_mirror_serve_hub(overrides, None).await
     }
 
+    /// 同 [`TestDaemon::start_mirror_serve`]，git 配置和 `PATH` 与 [`TestDaemon::start_git`] 一样隔离（远程检查要用仓库）。
+    pub async fn start_mirror_serve_git(overrides: &[(&str, &str)]) -> TestDaemon {
+        let mut overrides = overrides.to_vec();
+        overrides.push(("agents.mock.enabled", "true"));
+        Self::start_inner(
+            &overrides,
+            false,
+            None,
+            Kit::MirrorServe,
+            true,
+            vec![],
+            crate::update::UpdateCheckOptions::off(),
+        )
+        .await
+    }
+
     /// 真实 mock 镜像源，可选连接测试 hub。
     pub async fn start_mirror_serve_hub(overrides: &[(&str, &str)], hub_url: Option<&str>) -> TestDaemon {
         let mut overrides = overrides.to_vec();

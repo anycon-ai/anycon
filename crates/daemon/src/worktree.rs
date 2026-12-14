@@ -841,12 +841,12 @@ impl WorktreeMgr {
     // ------------------------------------------------------------ 创建 / 重建（磁盘）
 
     /// `<项目>/.anycon` 和 `<项目>/.anycon/worktrees`：不存在就建，存在时必须是真目录（不是符号链接、不是文件）。
-    fn ensure_dirs(project_dir: &Path) -> Result<(), String> {
+    pub(crate) fn ensure_dirs(project_dir: &Path) -> Result<(), String> {
         ensure_real_dirs(project_dir, &[".anycon", "worktrees"], &|_, _| Ok(())).map(|_| ())
     }
 
     /// `<git common dir>/info/exclude` 里没有 `/.anycon/` 就追加一行（文件不存在就建）。不改仓库里的 `.gitignore`。
-    async fn ensure_exclude(&self, project_dir: &Path) -> Result<(), String> {
+    pub(crate) async fn ensure_exclude(&self, project_dir: &Path) -> Result<(), String> {
         let out = self.git_ok(project_dir, &["rev-parse", "--git-common-dir"], 10).await?;
         if !out.success() {
             return Err(format!("git rev-parse --git-common-dir failed: {}", out.err_tail(300)));

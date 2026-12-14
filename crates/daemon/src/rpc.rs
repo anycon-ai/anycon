@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use anycon_protocol::{
-    methods, AgentDiagnoseParams, AgentListParams, AgentStatus, BlobGetParams, BlobIdParams, BlobPutBeginParams,
-    BlobPutChunkParams, Empty, ErrorCode, FsListParams, FsReadParams, JobCancelParams, JobStarted,
+    methods, AgentDiagnoseParams, AgentListParams, AgentStatus, BlobGetParams, BlobIdParams, BlobPurpose,
+    BlobPutBeginParams, BlobPutChunkParams, Empty, ErrorCode, FsListParams, FsReadParams, JobCancelParams, JobStarted,
     NodeAttachmentLimits, NodeAuditParams, NodeAuditResult, NodeCapabilities, NodeDeleteJudgeBackendParams,
     NodeDevicesResult, NodeDirectCloseParams, NodeEnrollApproveParams, NodeEnrollIdParams, NodeGetConfigParams,
     NodeInfo, NodeLogsParams, NodePairBeginParams, NodeRevokeDeviceParams, NodeSetAgentDefaultsParams,
@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 use crate::clients::ClientHandle;
 use crate::daemon::Ctx;
 use crate::mirror::serve as mirror;
+use crate::worktree::err_reason;
 
 type RpcResult<T> = Result<T, RpcError>;
 
@@ -191,6 +192,12 @@ impl Rpc {
         };
         match method {
             methods::MIRROR_STATUS => ok(mirror::scope::status(c, caller).await?),
+            methods::MIRROR_CHECK_START => ok(mirror::checks::start(&self.ctx, caller, mirror_params(p)?).await?),
+            methods::MIRROR_CHECK_GET => ok(mirror::checks::get(c, caller, mirror_params(p)?).await?),
+            methods::MIRROR_CHECK_CANCEL => {
+                mirror::checks::cancel(c, caller, mirror_params(p)?).await?;
+                ok(Empty {})
+            }
             methods::MIRROR_SCOPE_GET => ok(mirror::scope::get(c, caller, mirror_params(p)?).await?),
             methods::MIRROR_SCOPE_SET => {
                 mirror::scope::check_field_types(&p)?;
@@ -1049,18 +1056,38 @@ impl Rpc {
             }
 
             // ---------------- blob（附件，ADR-35；不进审计：量大、没有安全意义）----------------
+            // 镜像设备经这几个方法只碰得到它自己的检查 bundle（§ 30.22），碰不到普通的 blob
             methods::BLOB_PUT_BEGIN => {
                 let p: BlobPutBeginParams = params(p)?;
-                ok(c.blobs.put_begin(&caller.device_id, p).await?)
+                match (caller.is_mirror_device(), p.purpose) {
+                    (true, Some(BlobPurpose::GitBundle)) => {
+                        let config = c.config.get();
+                        if !config.mirror.source || !config.mirror.checks {
+                            return Err(err_reason(ErrorCode::Forbidden, "remote checks are off", "checks_off"));
+                        }
+                        ok(c.bundles.put_begin(&caller.device_id, p, c.blobs.disk_reserve()).await?)
+                    }
+                    (true, None) => Err(mirror::mirror_device_forbidden()),
+                    (false, Some(_)) => Err(mirror::not_mirror_device()),
+                    (false, None) => ok(c.blobs.put_begin(&caller.device_id, p).await?),
+                }
             }
             methods::BLOB_PUT_CHUNK => {
                 let p: BlobPutChunkParams = params(p)?;
-                c.blobs.put_chunk(p).await?;
+                if caller.is_mirror_device() {
+                    c.bundles.put_chunk(&caller.device_id, p).await?;
+                } else {
+                    c.blobs.put_chunk(p).await?;
+                }
                 ok(Empty {})
             }
             methods::BLOB_PUT_END => {
                 let p: BlobIdParams = params(p)?;
-                ok(c.blobs.put_end(p).await?)
+                if caller.is_mirror_device() {
+                    ok(c.bundles.put_end(&caller.device_id, p).await?)
+                } else {
+                    ok(c.blobs.put_end(p).await?)
+                }
             }
             methods::BLOB_GET => {
                 let p: BlobGetParams = params(p)?;
@@ -1068,7 +1095,11 @@ impl Rpc {
             }
             methods::BLOB_DISCARD => {
                 let p: BlobIdParams = params(p)?;
-                c.blobs.discard(p).await?;
+                if caller.is_mirror_device() || c.bundles.contains(&p.blob_id) {
+                    c.bundles.discard(&caller.device_id, &p.blob_id)?;
+                } else {
+                    c.blobs.discard(p).await?;
+                }
                 ok(Empty {})
             }
 
@@ -1246,7 +1277,7 @@ impl Rpc {
                 flow_routing: true,
                 flow_parallel: true,
                 flow_remote_check: false,
-                mirror_checks: false,
+                mirror_checks: true,
                 session_fork: true,
                 session_fork_at_turn: true,
                 session_rewind: true,
@@ -1311,6 +1342,8 @@ impl Rpc {
 fn runs_detached(req: &RpcRequest) -> bool {
     match req.method.as_str() {
         methods::MIRROR_SPAWN | methods::MIRROR_SHUTDOWN | methods::MIRROR_FORGET => true,
+        // 导入 bundle 要几秒；`check_get` / `check_cancel` 不用等它
+        methods::MIRROR_CHECK_START => true,
         methods::AGENT_DIAGNOSE | methods::NODE_DOCTOR => true,
         // 向 anycon.ai 取版本号最长等检查器的超时：不堵同一客户端后面的请求
         methods::NODE_UPDATE_CHECK => true,

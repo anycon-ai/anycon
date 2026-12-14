@@ -306,7 +306,7 @@ daemon                      hub                        新客户端
 
 分块在内层，hub 看到的只是若干个 `data` 信封。
 
-**远程检查的 bundle**（[spec/daemon.md § 30.22](spec/daemon.md#3022-远程检查)，`capabilities.mirror_checks`）：`mirror` 种类的设备只能用 `blob.put_begin` / `put_chunk` / `put_end` / `discard` 上传 bundle：`put_begin` 不带 `purpose = "git_bundle"` → `forbidden`（`data.reason = "mirror_device"`）；别的设备和本机连接带它 → `forbidden`（`data.reason = "not_mirror_device"`）。bundle 至多 64 MiB（超了 `invalid` / `too_large`，不受 `sessions.max_attachment_bytes` 限制），每台设备同时至多 2 个（上传中的和传完还没用掉的合计，超了 `busy`）。它和附件分开存，只能被这台设备的 `mirror.check_start` 用：`blob.get`、会话消息和别的设备都碰不到；传完 10 分钟没被用掉、或者 daemon 重启，就没有了。
+**远程检查的 bundle**（[spec/daemon.md § 30.22](spec/daemon.md#3022-远程检查)，`capabilities.mirror_checks`）：`mirror` 种类的设备只能用 `blob.put_begin` / `put_chunk` / `put_end` / `discard` 上传 bundle：`put_begin` 不带 `purpose = "git_bundle"` → `forbidden`（`data.reason = "mirror_device"`）；`[mirror] checks`（或 `source`）关着时 `put_begin` → `forbidden`（`data.reason = "checks_off"`）；别的设备和本机连接带它 → `forbidden`（`data.reason = "not_mirror_device"`）。bundle 至多 64 MiB（超了 `invalid` / `too_large`，不受 `sessions.max_attachment_bytes` 限制），每台设备同时至多 2 个（上传中的和传完还没用掉的合计，超了 `busy`）。它和附件分开存，只能被这台设备的 `mirror.check_start` 用：`blob.get`、会话消息和别的设备都碰不到；传完 10 分钟没被用掉、或者 daemon 重启，就没有了。
 
 ### 5.7 预览（[ADR-39](decisions.md#adr-39-预览-dev-servernoise-隧道里的端口转发)）
 

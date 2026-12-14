@@ -11,7 +11,7 @@
 
 mod background;
 pub mod builtin;
-mod check;
+pub(crate) mod check;
 pub mod checks;
 pub mod collect;
 pub mod compose;

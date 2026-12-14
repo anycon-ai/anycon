@@ -1003,7 +1003,7 @@ pub(crate) async fn revoke(
     let _revoking = Revocation { registry, requester: id };
     drop(admission);
     // 由 hub 的关闭码结束 B 上的会话，避免普通退出先到并把这一轮标为失败。
-    stop_all(c, active, Some(id), Stop::Revoke).await;
+    tokio::join!(stop_all(c, active, Some(id), Stop::Revoke), super::checks::stop_device(c, id));
 
     let admission = device.lock().await;
     let runs: Vec<String> = sqlx::query_scalar("SELECT run_id FROM mirror_runs WHERE requester = ?")

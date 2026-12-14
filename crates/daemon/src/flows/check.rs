@@ -13,14 +13,33 @@ use crate::env::DaemonEnv;
 
 const TAIL: usize = 8192;
 
-pub(super) async fn run(env: &DaemonEnv, def: &FlowCheck, cwd: &Path) -> Completion {
-    let spawn = || Completion { outputs: Err("spawn"), audit: json!({"name":def.name}) };
-    let Some((program, args)) = def.command.split_first() else { return spawn() };
+/// 一次跑完的检查命令。
+pub(crate) struct CheckRun {
+    pub(crate) pass: bool,
+    /// 输出末尾加结尾那一行。
+    pub(crate) output: String,
+    /// `None` = 没有退出码（超时被杀，或被信号终止）。
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) timed_out: bool,
+}
+
+impl CheckRun {
+    pub(crate) fn result(&self) -> &'static str {
+        if self.pass {
+            "pass"
+        } else {
+            "fail"
+        }
+    }
+}
+
+/// 在 `cwd` 里执行这条检查命令；启动不了返回 `None`。丢掉这个 future 会杀掉进程树。
+pub(crate) async fn execute(env: &DaemonEnv, def: &FlowCheck, cwd: &Path) -> Option<CheckRun> {
+    let (program, args) = def.command.split_first()?;
     let program = if program.contains(std::path::is_separator) {
         cwd.join(program)
     } else {
-        let Some(path) = which_all(program, &env.path(), cwd).into_iter().next() else { return spawn() };
-        path
+        which_all(program, &env.path(), cwd).into_iter().next()?
     };
     let mut env = (*env.base).clone();
     env.remove("ANYCON_SESSION_ID");
@@ -30,17 +49,26 @@ pub(super) async fn run(env: &DaemonEnv, def: &FlowCheck, cwd: &Path) -> Complet
         run_merged(MergedSpec { program: &program, args, env: &env, cwd, timeout, head_bytes: 0, tail_bytes: TAIL })
             .await;
     if out.spawn_error.is_some() || out.wait_error.is_some() {
-        return spawn();
+        return None;
     }
-    let result = if !out.timed_out && out.code == Some(0) { "pass" } else { "fail" };
-    let mut audit = json!({"name":def.name,"result":result,"timed_out":out.timed_out});
-    if let Some(code) = out.code {
+    Some(CheckRun {
+        pass: !out.timed_out && out.code == Some(0),
+        output: output(&out, timeout),
+        exit_code: out.code,
+        timed_out: out.timed_out,
+    })
+}
+
+pub(super) async fn run(env: &DaemonEnv, def: &FlowCheck, cwd: &Path) -> Completion {
+    let Some(run) = execute(env, def, cwd).await else {
+        return Completion { outputs: Err("spawn"), audit: json!({"name":def.name}) };
+    };
+    let result = run.result();
+    let mut audit = json!({"name":def.name,"result":result,"timed_out":run.timed_out});
+    if let Some(code) = run.exit_code {
         audit["exit_code"] = json!(code);
     }
-    Completion {
-        outputs: Ok([("result".into(), json!(result)), ("output".into(), json!(output(&out, timeout)))].into()),
-        audit,
-    }
+    Completion { outputs: Ok([("result".into(), json!(result)), ("output".into(), json!(run.output))].into()), audit }
 }
 
 fn output(out: &MergedOutput, timeout: Duration) -> String {

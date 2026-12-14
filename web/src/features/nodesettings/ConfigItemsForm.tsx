@@ -8,6 +8,7 @@ import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { refreshNodeInfo } from '@/features/spaces/manage'
 import { useNodes } from '@/stores/nodes'
+import { CopyCommand } from '@/components/CopyCommand'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Input, Select } from '@/ui/Field'
@@ -40,7 +41,7 @@ async function refreshAgents(nodeId: string): Promise<void> {
 }
 
 /** 这几个原因表示「节点上的状态和这个页面不一致了」（被环境变量接管、开关已被别处放宽……）：重新读一遍。 */
-const STALE_REASONS = new Set(['env_override', 'tighten_only', 'not_editable'])
+const STALE_REASONS = new Set(['env_override', 'tighten_only', 'local_only', 'not_editable'])
 
 /**
  * 「限制」和「Twin」两个标签共用的配置表单（docs/spec/web.md § 4.8，ADR-43）：`node.get_config` 列出能远程看的配置项，
@@ -284,7 +285,9 @@ function LimitRow({ item, owner, judgeManaged, draft, disabled, problem, serverE
   // 只能收紧的开关：旧 daemon（没有主人确认）上，关着就禁用，想打开要在机器上运行 `anycon config set`；
   // 新 daemon 上照常能开，打开时由 daemon 要节点口令
   const tightenLocked = item.editable === 'tighten_only' && item.kind === 'bool' && item.value === false && owner === null
-  const off = disabled || readOnly || tightenLocked
+  // 远程只能关掉的开关（`mirror.checks`，docs/spec/daemon.md § 30.22）：关着时不能在这里打开，节点口令也不行
+  const localOnly = item.editable === 'local_only' && !item.env_override
+  const off = disabled || readOnly || tightenLocked || (item.editable === 'local_only' && item.value !== true)
   const shown = serverError ?? (problem ? problemMessage(item, problem, t) : undefined)
   const range = rangeHint(item, t)
   const judgeLocal = item.key.startsWith('judge.') && item.options?.length === 1 && item.options[0] === ''
@@ -362,6 +365,12 @@ function LimitRow({ item, owner, judgeManaged, draft, disabled, problem, serverE
           {tighten}
         </p>
       ) : null}
+      {localOnly ? (
+        <div className="space-y-1 text-xs text-fg-subtle" data-testid={`limit-local-${item.key}`}>
+          <p>{t(item.value === true ? 'nodeSettings.limits.localOnlyOn' : 'nodeSettings.limits.localOnly')}</p>
+          <CopyCommand command={`anycon config set ${item.key} true`} />
+        </div>
+      ) : null}
       {shown ? (
         <p className="text-xs text-danger" id={errorId} role={serverError ? 'alert' : undefined} data-testid={`limit-error-${item.key}`}>
           {shown}
@@ -400,6 +409,8 @@ function serverMessage(item: ConfigItem, owner: OwnerConfirm | null, code: strin
     case 'tighten_only':
       // 只有旧 daemon（没有主人确认）会回这个原因，命令只对开关有意义
       return owner === null && item.kind === 'bool' ? t('nodeSettings.limits.errors.tightenOnly', { command: `anycon config set ${item.key} true` }) : t('nodeSettings.limits.errors.notEditable')
+    case 'local_only':
+      return t('nodeSettings.limits.errors.localOnly', { command: `anycon config set ${item.key} true` })
     case 'not_editable':
       return t('nodeSettings.limits.errors.notEditable')
     case 'range':

@@ -433,3 +433,38 @@ it('labels all extraction settings, names empty backend choices and refreshes no
   await waitFor(() => expect(useNodes.getState().byId[NODE]?.info?.judge?.extract).toBe('mock'))
   expect(setCalls()).toEqual([{ changes: [{ key: 'rules.extract_auto', value: true }, { key: 'judge.extract', value: 'mock' }], extended: true }])
 })
+
+describe('a switch that can only be turned on at the machine (mirror.checks)', () => {
+  const item = (value: boolean): ConfigItem => ({ key: 'mirror.checks', value, kind: 'bool', editable: 'local_only', env_override: false })
+  const command = 'anycon config set mirror.checks true'
+
+  it('cannot be turned on here and shows the command with a copy button', async () => {
+    items = [item(false)]
+    render(<LimitsTab nodeId={NODE} />)
+    const row = within(await screen.findByTestId('limit-local-mirror.checks'))
+    expect(ctl('mirror.checks')).toBeDisabled()
+    expect(row.getByText(command)).toBeInTheDocument()
+    expect(row.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
+  })
+
+  it('can be turned off, and is locked once it is off', async () => {
+    items = [item(true)]
+    render(<LimitsTab nodeId={NODE} />)
+    await screen.findByTestId('limit-mirror.checks')
+    expect(ctl('mirror.checks')).toBeEnabled()
+    await userEvent.click(ctl('mirror.checks'))
+    await userEvent.click(screen.getByTestId('limits-save'))
+    await waitFor(() => expect(ctl('mirror.checks')).toBeDisabled())
+    expect(setCalls()[0]!.changes).toEqual([{ key: 'mirror.checks', value: false }])
+  })
+
+  it('turns a local_only refusal into a sentence with the command', async () => {
+    items = [item(true)]
+    rpc.handlers['node.set_config'] = () => { throw rpcError('forbidden', 'mirror.checks', 'local_only') }
+    render(<LimitsTab nodeId={NODE} />)
+    await screen.findByTestId('limit-mirror.checks')
+    await userEvent.click(ctl('mirror.checks'))
+    await userEvent.click(screen.getByTestId('limits-save'))
+    expect(await screen.findByTestId('limit-error-mirror.checks')).toHaveTextContent(`This can only be turned on from the node's machine. Run \`${command}\` there.`)
+  })
+})

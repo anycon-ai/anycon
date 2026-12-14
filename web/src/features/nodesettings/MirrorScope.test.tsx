@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockAgent, nodeEntry } from '@/test/factories'
 import { FakeMirrorDaemon, MIRROR_DEVICE, MIRROR_HOST, mirrorInfo, mirroredAgent } from '@/test/fakeMirrorDaemon'
-import { FakeRpc } from '@/test/fakeRpc'
+import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
 import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
@@ -145,5 +145,58 @@ describe('Mirror devices and scope', () => {
     render(<DevicesTab nodeId={MIRROR_HOST} />)
     await screen.findByText('Browser')
     expect(screen.queryByText('This node has turned off sharing its agents with other nodes.')).toBeNull()
+  })
+})
+
+describe('Remote checks in the mirror scope dialog', () => {
+  const info = (over = {}) => mirrorInfo({ capabilities: { ...mirrorInfo().capabilities, mirror_checks: true }, mirror_checks: true, ...over })
+  const section = () => within(screen.getByTestId('mirror-remote-checks'))
+  beforeEach(() => {
+    useNodes.getState().patch(MIRROR_HOST, { info: info() })
+    daemon.scope = { used_turns: 0, used_checks: 3, scope: { ...daemon.scope.scope, checks: [{ project: 'app', names: ['test', 'lint'] }], daily_checks: 20, max_checks: 2 } }
+    rpc.handlers['node.set_config'] = () => ({ items: [] })
+    rpc.handlers['node.info'] = () => info({ mirror_checks: false })
+  })
+
+  it('is absent on a node without the capability', async () => {
+    useNodes.getState().patch(MIRROR_HOST, { info: mirrorInfo() })
+    await openScope()
+    expect(screen.queryByTestId('mirror-remote-checks')).toBeNull()
+  })
+
+  it('shows the switch, scope and usage, with the machine-only commands and no way to widen', async () => {
+    await openScope()
+    expect(section().getByText('Remote checks are on for this node.')).toBeInTheDocument()
+    expect(section().getByText('test, lint')).toBeInTheDocument()
+    expect(section().getByText('Used today: 3 of 20 · Up to 2 at a time')).toBeInTheDocument()
+    expect(section().getByText(`anycon mirror set-scope --requester ${MIRROR_DEVICE} --check <project>:<name>`)).toBeInTheDocument()
+    expect(section().queryByText('anycon config set mirror.checks true')).toBeNull()
+    expect(section().queryByRole('checkbox')).toBeNull()
+    expect(section().queryByRole('textbox')).toBeNull()
+  })
+
+  it('turns the switch off for the node and then says how to turn it on', async () => {
+    await openScope()
+    await userEvent.click(section().getByRole('button', { name: 'Turn off remote checks' }))
+    expect(await section().findByText('Remote checks are off for this node.')).toBeInTheDocument()
+    expect(rpc.calls.find((call) => call.method === 'node.set_config')?.params).toEqual({ changes: [{ key: 'mirror.checks', value: false }] })
+    expect(section().getByText('anycon config set mirror.checks true')).toBeInTheDocument()
+    expect(section().queryByRole('button', { name: 'Turn off remote checks' })).toBeNull()
+  })
+
+  it('removes this device\'s checks by sending an empty list and keeps the dialog open', async () => {
+    rpc.handlers['mirror.scope_set'] = () => ({ ...daemon.scope.scope, checks: [] })
+    await openScope()
+    await userEvent.click(section().getByRole('button', { name: 'Remove this device\'s remote checks' }))
+    expect(await section().findByText('This device is not allowed to run any checks.')).toBeInTheDocument()
+    expect(scopeCalls().map((call) => call.params)).toEqual([{ requester: MIRROR_DEVICE, checks: [] }])
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('explains a local_only refusal', async () => {
+    rpc.handlers['mirror.scope_set'] = () => { throw rpcError('forbidden', undefined, 'local_only') }
+    await openScope()
+    await userEvent.click(section().getByRole('button', { name: 'Remove this device\'s remote checks' }))
+    expect(await section().findByRole('alert')).toHaveTextContent('That can only be done on this node\'s machine.')
   })
 })

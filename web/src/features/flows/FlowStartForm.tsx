@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link } from '@tanstack/react-router'
-import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowConfigGetResult, type FlowStartParams, type MirrorLink, type NodeInfo } from '@/protocol'
+import { METHODS, type AgentInfo, type Flow, type FlowRole, type FlowConfigGetResult, type FlowStartParams, type NodeInfo } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { AgentPicker } from '@/components/AgentPicker'
-import { listMirrorLinks } from '@/features/mirror/links'
+import { bumpMirrorLinks } from '@/features/mirror/links'
 import { useNodeParam } from '@/lib/nav'
 import { Button } from '@/ui/Button'
 import { Input, Select } from '@/ui/Field'
@@ -22,6 +22,8 @@ import { roleLabel } from './labels'
 import { startFlow } from './service'
 import { flowError } from './errors'
 import { defaultRoleAgent, needsApproval, quotaHints, roleAgents } from './roleAgent'
+import { useMirrorLinks } from './remoteChecks'
+import { rows } from './model/outline'
 
 interface RoleChoice {
   agentId: string
@@ -58,7 +60,6 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
   // 镜像 agent 也能担任角色（daemon.md § 30.16）：可用的参与预选，不可用的只在下拉里置灰并写原因
   const { ready: agents, listed } = roleAgents(entry)
   const hasMirror = listed.some((agent) => agent.host)
-  const [links, setLinks] = useState<MirrorLink[]>([])
   const [slots, setSlots] = useState<number>()
   const [flow, setFlow] = useState<Flow>()
   const [loadingError, setLoadingError] = useState(false)
@@ -111,16 +112,12 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
     return { name, role, agent, model, noPush, allowPush: pick?.allowPush === true }
   })
   const mirrorUsed = roles.some((role) => role.agent?.host)
-  useEffect(() => {
-    if (!online || !mirrorUsed) return
-    let live = true
-    void listMirrorLinks(item.node_id).then((result) => { if (live) setLinks(result) }, () => { if (live) setLinks([]) })
-    return () => { live = false }
-  }, [item.node_id, online, mirrorUsed])
+  const remoteChecks = entry?.info?.capabilities.flow_remote_check === true && rows(flow?.body ?? []).some((row) => row.step.kind === 'check')
+  const links = useMirrorLinks(item.node_id, online && (mirrorUsed || remoteChecks))
   const quota = bound === undefined ? [] : quotaHints(roles.flatMap((role) => (role.agent ? [role.agent] : [])), links, bound)
   const needsConfirmation = roles.some((role) => !role.noPush && !role.allowPush)
   const blocked = !online ? t('dispatch.blocked.offline') : !project ? t('dispatch.blocked.noProject') : !worktreeReady ? t('flows.worktreeRequired') : !agents.length ? t('dispatch.blocked.noAgent') : null
-  const requirements = usePrerequisites(item.node_id, flow, project, online, !!rejectedJudge && rejectedJudge === entry?.info)
+  const requirements = usePrerequisites(item.node_id, flow, project, online, !!rejectedJudge && rejectedJudge === entry?.info, links, busy)
   const canStart = flow && requirements.ready && bound !== undefined && !flow.errors?.length && !loadingError && !blocked && !needsConfirmation && maxValid && deadlineValid
 
   async function send() {
@@ -136,6 +133,7 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
       roles: Object.fromEntries(roles.map(({ name, agent, model, noPush }): [string, FlowRole] => [
         name, { agent: agent?.id, ...(model.trim() ? { model: model.trim() } : {}), no_push: noPush },
       ])),
+      ...(Object.keys(requirements.checks).length ? { checks: requirements.checks } : {}),
       limits: { max_dispatches: max, ...(deadline === undefined ? {} : { deadline_ms: deadline }) },
     }
     const signature = JSON.stringify(params)
@@ -150,6 +148,8 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
       onClose()
     } catch (cause) {
       if (cause instanceof RpcCallError && cause.kind === 'rpc') attempt.current = null
+      // 节点按存着的 `mirror.status` 拒绝了选的节点：重读一次，选项跟着更新
+      if (cause instanceof RpcCallError && cause.field?.startsWith('checks.')) bumpMirrorLinks(item.node_id)
       if (cause instanceof RpcCallError && cause.field === 'judge' && cause.reason === 'not_configured') setRejectedJudge(entry?.info)
       else setError(flowError(cause, t))
     } finally {

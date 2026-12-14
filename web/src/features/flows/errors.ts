@@ -5,6 +5,13 @@ import { RpcCallError } from '@/transport/rpcClient'
 export function flowError(cause: unknown, t: TFunction, pause?: string): string {
   if (!(cause instanceof RpcCallError)) return t('errors.rpc.internal')
   if (cause.kind === 'rpc') {
+    // 放在别的节点上的 `check`（`checks.<步骤 id>`，docs/spec/daemon.md § 30.22）
+    if (cause.field?.startsWith('checks.')) {
+      const step = cause.field.slice('checks.'.length).replace(/[^a-z0-9_]/g, '')
+      if (cause.code === 'agent_unavailable') return t('flows.checkPlace.errors.offline', { step })
+      if (cause.reason === 'not_linked') return t('flows.checkPlace.errors.notLinked', { step })
+      if (cause.reason === 'out_of_scope') return t('flows.checkPlace.errors.outOfScope', { step })
+    }
     switch (cause.reason) {
       case 'run_active': return t('flows.activeRun')
       case 'undefined': {

@@ -1,11 +1,13 @@
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import type { Flow, FlowPause } from '@/protocol'
+import type { Flow, FlowPause, MirrorLink } from '@/protocol'
 import { FlowGate } from '@/features/flows/FlowGate'
 import { MergePauseDetail } from '@/features/flows/FlowMerge'
 import { FlowResume } from '@/features/flows/FlowResume'
 import { flowName, flowRunAnchor, pauseNeedsAgent, pauseText } from '@/features/flows/labels'
 import { useFlowRun } from '@/features/flows/useFlowRun'
+import { useMirrorLinks } from '@/features/flows/remoteChecks'
+import { PauseDetail } from '@/features/flows/RunOutline'
 import { holdHandled, unmarkHandled } from '@/features/session/inflight'
 import { formatDateTime } from '@/lib/format'
 import { useNodes } from '@/stores/nodes'
@@ -58,6 +60,9 @@ function GateDetail({ nodeId, run, gate, ...actions }: {
 
 /** 暂停说明需要 agent 的资料时，从流程快照找这一步的角色。 */
 function PauseText({ nodeId, run, pause }: { nodeId: string; run: FlowInboxItem['run']; pause: FlowPause }) {
+  if ((pause.reason === 'node_unavailable' || pause.reason === 'check') && pause.node && run.checks?.[pause.node]) {
+    return <RemoteCheckPause nodeId={nodeId} run={run} pause={pause} />
+  }
   return pauseNeedsAgent(pause, run.roles) ? <PauseWithRunDetail nodeId={nodeId} run={run} pause={pause} /> : <PauseLines run={run} pause={pause} />
 }
 
@@ -66,13 +71,29 @@ function PauseWithRunDetail({ nodeId, run, pause }: { nodeId: string; run: FlowI
   return <PauseLines run={run} pause={pause} flow={detail?.flow} nodeId={nodeId} />
 }
 
-function PauseLines({ run, pause, flow, nodeId }: { run: FlowInboxItem['run']; pause: FlowPause; flow?: Flow; nodeId?: string }) {
+/** 放在别的节点上的 `check` 停下了：节点名从镜像连接来；要在那边处理的，检查名从流程快照来。 */
+function RemoteCheckPause({ nodeId, run, pause }: { nodeId: string; run: FlowInboxItem['run']; pause: FlowPause }) {
+  const links = useMirrorLinks(nodeId, true)
+  return (
+    <>
+      <PauseLines run={run} pause={pause} links={links} />
+      {pause.reason === 'check' ? <RemoteCheckSteps nodeId={nodeId} run={run} pause={pause} links={links} /> : null}
+    </>
+  )
+}
+
+function RemoteCheckSteps({ nodeId, run, pause, links }: { nodeId: string; run: FlowInboxItem['run']; pause: FlowPause; links: MirrorLink[] }) {
+  const { detail } = useFlowRun(nodeId, run.id)
+  return detail ? <PauseDetail node={nodeId} flow={detail.flow} pause={pause} run={run} links={links} /> : null
+}
+
+function PauseLines({ run, pause, flow, nodeId, links }: { run: FlowInboxItem['run']; pause: FlowPause; flow?: Flow; nodeId?: string; links?: MirrorLink[] }) {
   const { t, i18n } = useTranslation()
   const agents = useNodes((s) => {
     const node = nodeId ? s.byId[nodeId] : undefined
     return node?.agentsLoaded ? node.agents : undefined
   })
-  const text = pauseText(t, pause, (ms) => formatDateTime(ms, i18n.language), { flow, roles: run.roles, agents })
+  const text = pauseText(t, pause, (ms) => formatDateTime(ms, i18n.language), { flow, roles: run.roles, agents, checks: run.checks, links })
   return (
     <>
       <p>{text.label}</p>

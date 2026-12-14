@@ -4736,7 +4736,7 @@ FlowExec {
 **B 上：开始运行**（补 § 30.6）
 
 - `flow.start` 多一个参数 `checks?: { <步骤 id>: { node, project } }`：把这个 `check` 步骤放到节点 `node` 的项目 `project` 上执行。不给的步骤在本机执行，同第 2 期。
-- 校验（接在 § 30.6 第 8 条，替换它对这些步骤的检查）：键不是这份流程里某个 `check` 步骤的 `id` → `invalid`（`data.field = "checks.<id>"`）；`node` 不是一条镜像连接的对端 → `invalid`（`data.reason = "not_linked"`）；这个节点最近一次的 `mirror.status` 里没有 `checks`，或者（`project`，这一步的 `name`）不在 `checks.projects` 里、不在 `defined` 里 → `invalid`（`data.reason = "out_of_scope"`）；这个节点此刻不在线 → `agent_unavailable`（同镜像 agent 不可用，`data.field = "checks.<id>"`）。B 用的是存着的 `mirror.status`，可能是几分钟前读的：之后 C 改了范围，表现为运行时被拒绝（见下）。
+- 校验（接在 § 30.6 第 8 条，替换它对这些步骤的检查；下面每一种拒绝都带 `data.field = "checks.<id>"`，客户端据此指出是哪一步）：键不是这份流程里某个 `check` 步骤的 `id` → `invalid`；`node` 不是一条镜像连接的对端 → `invalid`（`data.reason = "not_linked"`）；这个节点最近一次的 `mirror.status` 里没有 `checks`，或者（`project`，这一步的 `name`）不在 `checks.projects` 里、不在 `defined` 里 → `invalid`（`data.reason = "out_of_scope"`）；这个节点此刻不在线 → `agent_unavailable`（同镜像 agent 不可用）。B 用的是存着的 `mirror.status`，可能是几分钟前读的：之后 C 改了范围，表现为运行时被拒绝（见下）。
 - 解析好的放进运行：`FlowRun.checks?: { <步骤 id>: { node, project } }`，之后不变。
 
 **B 上：执行**（改 § 30.18「执行」）

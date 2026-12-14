@@ -16,6 +16,7 @@ use tokio::sync::{broadcast, mpsc, watch, Notify};
 use tokio::time::Instant;
 
 use super::{
+    checks::CheckRoutes,
     source::{Peer, REQUEST_TIMEOUT},
     wire,
 };
@@ -30,7 +31,7 @@ const MAX_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 const REVOKED_RECHECK: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
-pub(super) struct RunRoutes(Mutex<HashMap<String, HashMap<String, Weak<Run>>>>);
+pub(super) struct RunRoutes(Mutex<HashMap<String, HashMap<String, Weak<Run>>>>, CheckRoutes);
 
 impl RunRoutes {
     pub(super) fn install(self: &Arc<Self>, client: &Client) {
@@ -46,6 +47,16 @@ impl RunRoutes {
                 }
             },
         );
+        let receiver = Arc::downgrade(self);
+        client.route_notifications(&[methods::MIRROR_CHECK_DONE], move |node, notice| {
+            if let Some(routes) = receiver.upgrade() {
+                routes.checks().dispatch(node, notice);
+            }
+        });
+    }
+
+    pub(super) fn checks(&self) -> &CheckRoutes {
+        &self.1
     }
 
     fn dispatch(&self, node: &str, notice: RpcNotification) {

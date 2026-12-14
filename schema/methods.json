@@ -901,6 +901,30 @@
   },
   {
     "direction": "request",
+    "name": "mirror.check_start",
+    "params": "MirrorCheckStartParams",
+    "result": "MirrorCheckStartResult"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.check_get",
+    "params": "MirrorCheckIdParams",
+    "result": "MirrorCheck"
+  },
+  {
+    "direction": "request",
+    "name": "mirror.check_cancel",
+    "params": "MirrorCheckIdParams",
+    "result": null
+  },
+  {
+    "direction": "notification",
+    "name": "mirror.check_done",
+    "params": "MirrorCheck",
+    "result": null
+  },
+  {
+    "direction": "request",
     "name": "mirror.scope_get",
     "params": "MirrorScopeGetParams",
     "result": "MirrorScopeGetResult"

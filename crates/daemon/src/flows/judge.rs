@@ -86,6 +86,7 @@ pub(super) async fn call(permit: Permit, req: JudgeRequest, values: Vec<String>)
             .map(|d| [("value".into(), json!(d.value)), ("reason".into(), json!(d.reason))].into())
             .map_err(|e| if e == CallError::Cancelled { "interrupted" } else { error_name(e) }),
         audit,
+        blocked: None,
     }
 }
 

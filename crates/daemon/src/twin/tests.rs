@@ -2225,6 +2225,7 @@ async fn an_item_with_an_active_flow_run_is_not_in_the_twins_scope() {
         gate: None,
         hold: None,
         roles: Default::default(),
+        checks: Default::default(),
         limits: FlowLimits { max_dispatches: 74, deadline_ms: None },
         dispatches: 0,
         worktree: None,

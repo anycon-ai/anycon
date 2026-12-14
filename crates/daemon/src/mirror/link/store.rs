@@ -37,6 +37,17 @@ pub(super) async fn rows(store: &Store) -> Result<Vec<MirrorLink>> {
     Ok(rows.into_iter().map(read_row).collect())
 }
 
+/// 一个节点的那一行。
+pub(super) async fn row(store: &Store, node: &str) -> Result<Option<MirrorLink>> {
+    let row = sqlx::query(
+        "SELECT node_id, name, fingerprint, paired_ms, status, trust_reviewer FROM mirror_links WHERE node_id = ?",
+    )
+    .bind(node)
+    .fetch_optional(store.pool())
+    .await?;
+    Ok(row.map(read_row))
+}
+
 fn read_row(row: sqlx::sqlite::SqliteRow) -> MirrorLink {
     let name: String = row.get("name");
     let status = row

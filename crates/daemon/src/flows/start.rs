@@ -4,7 +4,7 @@
 //! 这一步只记下运行：不建 worktree、不开会话、不调度，运行停在 `running`，之后的调度再接手。
 //! 流程的名字、标题和提示是用户内容：不进日志，不进审计，也不放进错误消息。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anycon_protocol::*;
 use serde_json::json;
@@ -32,6 +32,26 @@ fn with_field(mut e: RpcError, field: String) -> RpcError {
         d.field = Some(field);
     }
     e
+}
+
+/// 一个放到别的节点上的 `check` 步骤（§ 30.22）。用的是存着的 `mirror.status`：之后那个节点改了范围，
+/// 表现为运行时被拒绝。
+async fn check_remote(c: &Ctx, target: &FlowRemoteCheck, name: &str) -> RpcResult<()> {
+    let Some(node) = c.mirror_links.remote_node(c, &target.node).await.map_err(internal)? else {
+        return Err(invalid("checks", "not_linked", "the node is not linked for mirroring"));
+    };
+    let in_scope = node.checks.is_some_and(|checks| {
+        checks.projects.iter().any(|p| {
+            p.project == target.project && p.names.iter().any(|n| n == name) && p.defined.iter().any(|n| n == name)
+        })
+    });
+    if !in_scope {
+        return Err(invalid("checks", "out_of_scope", "the node does not offer this check for this project"));
+    }
+    if !node.online {
+        return Err(RpcError::new(ErrorCode::AgentUnavailable, "the node is not online"));
+    }
+    Ok(())
 }
 
 /// `flow.start`。
@@ -133,8 +153,14 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         }
         break (lock, old, flow, bounds, given, project, base?);
     };
-    // 8. 本机定义，包括所有分支。先去重，再按字节序返回缺少的名字。
-    let mut missing = super::engine::check_names(&flow.body);
+    // 8. 本机定义，包括所有分支。先去重，再按字节序返回缺少的名字。放到别的节点上的步骤不查本机的定义（§ 30.22）。
+    let steps = super::engine::check_steps(&flow.body);
+    if let Some(unknown) = p.checks.keys().find(|id| !steps.contains_key(id.as_str())) {
+        let e = invalid("checks", "unknown_step", "checks names a step that is not a check step of this flow");
+        return Err(with_field(e, format!("checks.{}", name_in_field(unknown))));
+    }
+    let mut missing: BTreeSet<&str> =
+        steps.iter().filter(|(id, _)| !p.checks.contains_key(**id)).map(|(_, name)| *name).collect();
     if !missing.is_empty() {
         for check in super::checks::definitions(c, &project).await? {
             missing.remove(check.name.as_str());
@@ -146,6 +172,10 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
             }
             return Err(e);
         }
+    }
+    for (id, target) in &p.checks {
+        let name = steps.get(id.as_str()).copied().unwrap_or_default();
+        check_remote(c, target, name).await.map_err(|e| with_field(e, format!("checks.{}", name_in_field(id))))?;
     }
     // 9. 这里只看后端，不占用调用或查看预算。
     if bounds.max_judge_calls > 0 && !super::judge::usable(c) {
@@ -189,6 +219,7 @@ pub async fn start(c: &Ctx, caller: &Caller, p: FlowStartParams) -> RpcResult<Fl
         gate: None,
         hold: None,
         roles,
+        checks: p.checks.clone(),
         limits,
         dispatches: 0,
         worktree: None,

@@ -82,6 +82,7 @@ async fn insert_run(td: &TestDaemon, todo: &str, run_id: &str, status: FlowRunSt
         gate: None,
         hold: None,
         roles: Default::default(),
+        checks: Default::default(),
         limits: FlowLimits { max_dispatches: 74, deadline_ms: None },
         dispatches: 0,
         worktree: None,
@@ -107,6 +108,7 @@ fn exec(seq: u64, node: &str, status: FlowExecStatus, started_ms: u64) -> FlowEx
     FlowExec {
         lane: None,
         merge: None,
+        remote_node: None,
         branch: None,
         seq,
         node: node.into(),

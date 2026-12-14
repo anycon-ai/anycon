@@ -106,7 +106,7 @@ async fn stored_project(c: &Ctx, name: &str) -> Result<String> {
     Ok(projects.into_iter().find(|p| c.workspace.same_project_name(p, name)).unwrap_or_else(|| name.to_owned()))
 }
 
-pub(super) async fn definitions(c: &Ctx, project: &str) -> Result<Vec<FlowCheck>> {
+pub(crate) async fn definitions(c: &Ctx, project: &str) -> Result<Vec<FlowCheck>> {
     let project = stored_project(c, project).await?;
     c.store.flow_checks(Some(&project)).await.map_err(internal)
 }
@@ -208,10 +208,11 @@ pub(crate) async fn edit(c: &Ctx, caller: &Caller, p: Value, delete: bool) -> Re
         (
             "flow.check_set",
             detail,
-            json!(FlowCheck { project, name: name.into(), command, timeout_ms, updated_ms: now }),
+            json!(FlowCheck { project: project.clone(), name: name.into(), command, timeout_ms, updated_ms: now }),
         )
     };
     drop(ns);
+    crate::mirror::serve::scope::announce_project(c, &project).await;
     c.audit.record_at(caller, action, Some(&target), detail, now).await;
     Ok(result)
 }

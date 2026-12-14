@@ -88,6 +88,7 @@ async fn get_config_lists_exactly_the_whitelist_with_the_effective_values() {
             "twin.accept_links",
             "mirror.source",
             "mirror.target",
+            "mirror.checks",
             "judge.daily_calls",
             "notify.turn_finished",
             "notify.session_idle_after",

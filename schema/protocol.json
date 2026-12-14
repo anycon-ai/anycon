@@ -554,6 +554,16 @@
       ],
       "type": "object"
     },
+    "BlobPurpose": {
+      "description": "上传的不是会话附件时，它的用途。",
+      "oneOf": [
+        {
+          "const": "git_bundle",
+          "description": "远程检查的 git bundle，只给 `mirror.check_start` 用（§ 30.22）。",
+          "type": "string"
+        }
+      ]
+    },
     "BlobPutBeginParams": {
       "description": "`blob.put_begin`：开始一次上传。",
       "properties": {
@@ -565,12 +575,23 @@
           "description": "展示用的文件名（1–255 字节，不能含 `/` `\\` 和控制字符）。非图片的存储扩展名取自它（清洗过），落到工作目录时也用它\n作文件名；daemon 不用它拼出别的路径。",
           "type": "string"
         },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BlobPurpose"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "不给 = 会话附件。镜像设备必须给，别的设备和本机连接不能给（§ 30.22）。"
+        },
         "sha256": {
           "description": "整个文件的 SHA-256，64 位小写 hex；`put_end` 校验。",
           "type": "string"
         },
         "size": {
-          "description": "总字节数，`1 ..= sessions.max_attachment_bytes`。",
+          "description": "总字节数，`1 ..= sessions.max_attachment_bytes`；`purpose = git_bundle` 时是 `1 ..= 64 MiB`。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -835,6 +856,11 @@
         {
           "const": "tighten_only",
           "description": "收紧不需要确认；放宽（开关 `false` → `true`、列表多出条目、保留期变短……每个键自己的判断）要在\n`node.set_config` 里带节点口令作为主人确认（`password`），或者在节点机器上 `anycon config set`。\n旧版本的 daemon 不收口令：放宽一律拒绝（`tighten_only`）。",
+          "type": "string"
+        },
+        {
+          "const": "local_only",
+          "description": "远程只能关掉；打开要在节点机器上 `anycon config set`，带节点口令也不行（`forbidden`，`data.reason = \"local_only\"`）。",
           "type": "string"
         },
         {
@@ -3833,6 +3859,13 @@
           "description": "校验过的声明输出；`review` 的 `gate` 是 `{ approved: [...] }`。",
           "type": "object"
         },
+        "remote_node": {
+          "description": "在别的节点上执行的 `check`：那个节点的 id（§ 30.22）；本机执行的没有。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "report": {
           "anyOf": [
             {
@@ -5066,6 +5099,11 @@
           "type": "string"
         },
         {
+          "const": "node_unavailable",
+          "description": "执行 `check` 步骤的节点不在线，或者拒绝了这一步（§ 30.22）；`pause.detail` 是 `offline`、`refused`。",
+          "type": "string"
+        },
+        {
           "const": "unknown",
           "description": "这个版本不认识的取值；daemon 自己不产生它。",
           "type": "string"
@@ -5105,6 +5143,24 @@
       "required": [
         "step",
         "field"
+      ],
+      "type": "object"
+    },
+    "FlowRemoteCheck": {
+      "description": "一个 `check` 步骤放在哪个节点、那个节点的哪个项目上执行（§ 30.22）。",
+      "properties": {
+        "node": {
+          "description": "执行检查的节点，必须是一条镜像连接的对端。",
+          "type": "string"
+        },
+        "project": {
+          "description": "那个节点上的项目名。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "project"
       ],
       "type": "object"
     },
@@ -5243,6 +5299,13 @@
     "FlowRun": {
       "description": "一次流程运行（§ 30.5）。",
       "properties": {
+        "checks": {
+          "additionalProperties": {
+            "$ref": "#/definitions/FlowRemoteCheck"
+          },
+          "description": "放到别的节点上执行的 `check` 步骤，按步骤 id（§ 30.22）；开始时定下，之后不变。没列出的在本机执行。",
+          "type": "object"
+        },
         "dispatches": {
           "description": "已经派发了几次。",
           "format": "uint32",
@@ -5678,6 +5741,13 @@
             "string",
             "null"
           ]
+        },
+        "checks": {
+          "additionalProperties": {
+            "$ref": "#/definitions/FlowRemoteCheck"
+          },
+          "description": "把哪些 `check` 步骤放到别的节点上执行，按步骤 id（§ 30.22）。节点公布 `capabilities.flow_remote_check` 时才有用。",
+          "type": "object"
         },
         "flow_id": {
           "description": "一份人保存的流程的 id，或 `builtin:` 开头的内置模板。",
@@ -6721,6 +6791,279 @@
       ],
       "type": "object"
     },
+    "MirrorCheck": {
+      "description": "A → B，一条远程检查：`mirror.check_get` 的结果和 `mirror.check_done` 通知（§ 30.22）。",
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FlowExecError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`status = failed` 时有，`code` 是 `spawn`、`git` 或 `interrupted`。"
+        },
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MirrorCheckExit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "description": "`status = done` 时有：输出末尾加结尾那一行。内容：不进日志、不进审计，按不可信内容处理。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MirrorCheckVerdict"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`status = done` 时有。"
+        },
+        "status": {
+          "$ref": "#/definitions/MirrorCheckStatus"
+        }
+      },
+      "required": [
+        "check_id",
+        "status"
+      ],
+      "type": "object"
+    },
+    "MirrorCheckExit": {
+      "description": "检查命令是怎么结束的，只给 B 记审计用（§ 30.22）。",
+      "properties": {
+        "code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "signal": {
+          "description": "被信号终止。",
+          "type": "boolean"
+        },
+        "timed_out": {
+          "description": "到了时限被杀掉。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "MirrorCheckIdParams": {
+      "description": "B → A，`mirror.check_get` / `mirror.check_cancel` 的参数。",
+      "properties": {
+        "check_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_id"
+      ],
+      "type": "object"
+    },
+    "MirrorCheckProject": {
+      "description": "A → B，范围里一个项目的检查（§ 30.22）。",
+      "properties": {
+        "defined": {
+          "description": "`names` 里此刻在源节点上有定义的那些。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "names": {
+          "description": "范围里的检查名。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "project": {
+          "description": "源节点上的项目名。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "names",
+        "defined"
+      ],
+      "type": "object"
+    },
+    "MirrorCheckScope": {
+      "description": "范围里的一项：这台设备能在源节点的这个项目上跑哪几条检查（§ 30.22）。",
+      "properties": {
+        "names": {
+          "description": "检查名，写法同 `check.name`。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "project": {
+          "description": "源节点上的项目名。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "names"
+      ],
+      "type": "object"
+    },
+    "MirrorCheckStartParams": {
+      "description": "B → A，`mirror.check_start`：在源节点上执行一次检查（§ 30.22）。",
+      "properties": {
+        "base_sha": {
+          "description": "运行的基线提交，源节点的仓库必须已经有它。",
+          "type": "string"
+        },
+        "bundle": {
+          "description": "装着 `base_sha..input_sha` 的 git bundle 的 `blob_id`（`purpose = \"git_bundle\"` 上传）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "check_id": {
+          "description": "B 生成的小写带连字符 UUID；同一个 id、参数相同的重发原样返回，不跑第二遍。",
+          "type": "string"
+        },
+        "input_sha": {
+          "description": "要检查的提交。",
+          "type": "string"
+        },
+        "name": {
+          "description": "检查名；执行的是源节点上定义的同名命令。",
+          "type": "string"
+        },
+        "project": {
+          "description": "源节点上的项目名。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_id",
+        "project",
+        "name",
+        "base_sha",
+        "input_sha"
+      ],
+      "type": "object"
+    },
+    "MirrorCheckStartResult": {
+      "description": "A → B，`mirror.check_start` 的结果。",
+      "properties": {
+        "accepted_ms": {
+          "description": "源节点接受这条检查的时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "accepted_ms"
+      ],
+      "type": "object"
+    },
+    "MirrorCheckStatus": {
+      "description": "远程检查的状态（§ 30.22）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "还在跑。",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "跑完了，有 `result` 和 `output`。",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "没跑成，有 `error`。",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "被取消，或者开关关掉、设备被吊销时杀掉了。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
+    },
+    "MirrorCheckVerdict": {
+      "description": "检查的结论（§ 30.18「结果」）。\n更新的 daemon 发来的、这个版本不认识的取值，在线路上是它原来的字符串，不是字面的 `unknown`：TypeScript 代码要放在 default 分支里处理，不能去匹配 `\"unknown\"`。",
+      "oneOf": [
+        {
+          "const": "pass",
+          "description": "退出码是 0。",
+          "type": "string"
+        },
+        {
+          "const": "fail",
+          "description": "退出码不是 0、被信号终止或超时。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "这个版本不认识的取值；daemon 自己不产生它。",
+          "type": "string"
+        }
+      ]
+    },
+    "MirrorChecksStatus": {
+      "description": "A → B，这条连接此刻能在源节点上跑的检查（§ 30.22）。不带命令行。",
+      "properties": {
+        "max": {
+          "description": "同时最多几条。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projects": {
+          "description": "范围里的项目。",
+          "items": {
+            "$ref": "#/definitions/MirrorCheckProject"
+          },
+          "type": "array"
+        },
+        "remaining": {
+          "description": "本地日内还可以跑几次。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "projects",
+        "remaining",
+        "max"
+      ],
+      "type": "object"
+    },
     "MirrorContent": {
       "description": "B → A，给模型的一个工具结果内容块。",
       "oneOf": [
@@ -7287,8 +7630,29 @@
           },
           "type": "array"
         },
+        "checks": {
+          "description": "能跑的远程检查（§ 30.22）；空列表什么都不能跑。至多 20 个项目，每个至多 20 个名字。",
+          "items": {
+            "$ref": "#/definitions/MirrorCheckScope"
+          },
+          "type": "array"
+        },
+        "daily_checks": {
+          "default": 20,
+          "description": "源节点每个本地日接受的远程检查次数上限，1–1000。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "daily_turns": {
           "description": "源节点每个本地日接受的用户轮数上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_checks": {
+          "default": 1,
+          "description": "同时进行的远程检查数上限，1–4。",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -7344,6 +7708,13 @@
           ],
           "description": "连接目前的范围。"
         },
+        "used_checks": {
+          "default": 0,
+          "description": "源节点本地日内这台设备已使用的远程检查次数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "used_turns": {
           "description": "源节点本地日内这台设备已使用的轮数。",
           "format": "uint32",
@@ -7370,8 +7741,36 @@
             "null"
           ]
         },
+        "checks": {
+          "description": "能跑的远程检查，整份替换；空列表清除。经 hub 只能给原来的子集，放宽只在机器上（§ 30.22）。",
+          "items": {
+            "$ref": "#/definitions/MirrorCheckScope"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "daily_checks": {
+          "description": "每个本地日的远程检查次数上限，1–1000。经 hub 只能调小。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "daily_turns": {
           "description": "源节点每个本地日接受的用户轮数上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_checks": {
+          "description": "同时进行的远程检查数上限，1–4。经 hub 只能调小。",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -7572,6 +7971,17 @@
             "$ref": "#/definitions/MirrorAgent"
           },
           "type": "array"
+        },
+        "checks": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MirrorChecksStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "远程检查（§ 30.22）：A 的开关开着、给这条连接的检查范围不空时给出。"
         },
         "enabled": {
           "description": "A 的镜像源总开关。",
@@ -8032,6 +8442,11 @@
           "description": "支持流程并行构件、并行逐项和合并（§ 30.21）；旧节点缺省为 false。",
           "type": "boolean"
         },
+        "flow_remote_check": {
+          "default": false,
+          "description": "运行可以把 `check` 步骤放到别的节点上执行（§ 30.22）；旧节点缺省为 false。",
+          "type": "boolean"
+        },
         "flow_routing": {
           "default": false,
           "description": "支持流程路由、检查、判断和起草（§ 30.12）。",
@@ -8043,6 +8458,11 @@
         "judge_backends": {
           "default": false,
           "description": "支持 `node.set_judge_backend` / `node.delete_judge_backend`，`node.info.judge.backends[]` 带 `remote_editable`。\n旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
+        "mirror_checks": {
+          "default": false,
+          "description": "能替镜像设备执行检查（§ 30.22）；旧节点缺省为 false。开没开见 `node.info.mirror_checks`。",
           "type": "boolean"
         },
         "mirror_source": {
@@ -8464,6 +8884,11 @@
             }
           ],
           "description": "判断后端的脱敏状态。"
+        },
+        "mirror_checks": {
+          "default": false,
+          "description": "`[mirror] checks`：当前已开启替镜像设备执行检查（§ 30.22）。",
+          "type": "boolean"
         },
         "mirror_source": {
           "default": false,
@@ -18122,6 +18547,9 @@
     "blob_id_params": {
       "$ref": "#/definitions/BlobIdParams"
     },
+    "blob_purpose": {
+      "$ref": "#/definitions/BlobPurpose"
+    },
     "blob_put_begin_params": {
       "$ref": "#/definitions/BlobPutBeginParams"
     },
@@ -18311,6 +18739,9 @@
     "flow_ref": {
       "$ref": "#/definitions/FlowRef"
     },
+    "flow_remote_check": {
+      "$ref": "#/definitions/FlowRemoteCheck"
+    },
     "flow_report": {
       "$ref": "#/definitions/FlowReport"
     },
@@ -18448,6 +18879,36 @@
     },
     "mirror_cancel_params": {
       "$ref": "#/definitions/MirrorCancelParams"
+    },
+    "mirror_check": {
+      "$ref": "#/definitions/MirrorCheck"
+    },
+    "mirror_check_exit": {
+      "$ref": "#/definitions/MirrorCheckExit"
+    },
+    "mirror_check_id_params": {
+      "$ref": "#/definitions/MirrorCheckIdParams"
+    },
+    "mirror_check_project": {
+      "$ref": "#/definitions/MirrorCheckProject"
+    },
+    "mirror_check_scope": {
+      "$ref": "#/definitions/MirrorCheckScope"
+    },
+    "mirror_check_start_params": {
+      "$ref": "#/definitions/MirrorCheckStartParams"
+    },
+    "mirror_check_start_result": {
+      "$ref": "#/definitions/MirrorCheckStartResult"
+    },
+    "mirror_check_status": {
+      "$ref": "#/definitions/MirrorCheckStatus"
+    },
+    "mirror_check_verdict": {
+      "$ref": "#/definitions/MirrorCheckVerdict"
+    },
+    "mirror_checks_status": {
+      "$ref": "#/definitions/MirrorChecksStatus"
     },
     "mirror_content": {
       "$ref": "#/definitions/MirrorContent"
@@ -19282,6 +19743,16 @@
     "mirror_call_cancel",
     "mirror_status_changed",
     "node_mirror_link_code_result",
+    "mirror_check_start_params",
+    "mirror_check_start_result",
+    "mirror_check_id_params",
+    "mirror_check_status",
+    "mirror_check_verdict",
+    "mirror_check_exit",
+    "mirror_check",
+    "mirror_checks_status",
+    "mirror_check_project",
+    "mirror_check_scope",
     "mirror_scope",
     "mirror_scope_get_params",
     "mirror_scope_get_result",
@@ -19527,6 +19998,7 @@
     "flow_gate_wait",
     "flow_run_role",
     "flow_limits",
+    "flow_remote_check",
     "flow_run",
     "flow_at",
     "flow_exec_status",
@@ -19601,6 +20073,7 @@
     "rule_extract_done",
     "attachment_ref",
     "blob_put_begin_params",
+    "blob_purpose",
     "blob_put_begin_result",
     "blob_put_chunk_params",
     "blob_id_params",
@@ -20536,6 +21009,30 @@
       "direction": "notification",
       "name": "mirror.status_changed",
       "params": "Empty",
+      "result": null
+    },
+    {
+      "direction": "request",
+      "name": "mirror.check_start",
+      "params": "MirrorCheckStartParams",
+      "result": "MirrorCheckStartResult"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.check_get",
+      "params": "MirrorCheckIdParams",
+      "result": "MirrorCheck"
+    },
+    {
+      "direction": "request",
+      "name": "mirror.check_cancel",
+      "params": "MirrorCheckIdParams",
+      "result": null
+    },
+    {
+      "direction": "notification",
+      "name": "mirror.check_done",
+      "params": "MirrorCheck",
       "result": null
     },
     {

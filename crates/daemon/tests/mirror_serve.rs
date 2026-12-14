@@ -164,12 +164,16 @@ async fn validates_scope_run_ids_payloads_and_quota() {
     assert_eq!(
         serde_json::to_value(scope).unwrap(),
         json!({
-            "scope":{"paused":false,"agents":[],"models":[],"max_runs":2,"daily_turns":200},"used_turns":0
+            "scope":{"paused":false,"agents":[],"models":[],"max_runs":2,"daily_turns":200,
+                "daily_checks":20,"max_checks":1},
+            "used_turns":0,"used_checks":0
         })
     );
     assert!(rpc(&td, &mut b, MIRROR_STATUS, json!({})).await["agents"].as_array().unwrap().is_empty());
     rejection(&td, &mut b, MIRROR_SPAWN, spawn_params(RUN), "out_of_scope").await;
-    for method in ALLOWED.iter().copied().filter(|m| !matches!(*m, NODE_INFO | MIRROR_STATUS)) {
+    // 远程检查按 `check_id` 认归属，不带 `run_id`（tests/mirror_checks.rs）
+    let without_run = [NODE_INFO, MIRROR_STATUS, MIRROR_CHECK_START, MIRROR_CHECK_GET, MIRROR_CHECK_CANCEL];
+    for method in ALLOWED.iter().copied().filter(|m| !without_run.contains(m)) {
         for p in [json!({}), json!({"run_id":12}), json!({"run_id":"../dir"}), json!({"run_id":RUN.to_uppercase()})] {
             let err = b.call::<Value>(&td, method, p).await.unwrap_err();
             assert_eq!(err.stable_code(), Some(ErrorCode::Invalid), "{method}");

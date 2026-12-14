@@ -798,6 +798,7 @@
           "git_state": "git 的状态不能继续",
           "worktree": "worktree 没能准备好",
           "agent_unavailable": "另一个节点上的 agent 现在不可用",
+          "node_unavailable": "执行检查的节点现在不可用",
           "merge_conflict": "合并时有冲突"
         }
       }

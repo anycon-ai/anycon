@@ -167,7 +167,7 @@ pub fn is_blob_id(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn is_sha256_hex(s: &str) -> bool {
+pub(crate) fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -286,7 +286,7 @@ pub(crate) fn is_forbidden_in_name(c: char) -> bool {
 }
 
 /// 校验展示用文件名：1–255 字节，不含 [`is_forbidden_in_name`] 里的字符。
-fn validate_name(name: &str) -> RpcResult<()> {
+pub(crate) fn validate_name(name: &str) -> RpcResult<()> {
     if name.is_empty() || name.len() > NAME_MAX {
         return Err(RpcError::new(ErrorCode::Invalid, "name must be 1 to 255 bytes"));
     }
@@ -1181,14 +1181,19 @@ fn not_found_upload(id: &str) -> RpcError {
 }
 
 /// `put_end` 的校验结果。
-enum Verdict {
+pub(crate) enum Verdict {
     Hash,
     Mime,
     Io(std::io::Error),
 }
 
 /// 整个文件的 SHA-256 必须等于声明的值；四种图片类型的文件头必须和 mime 一致，返回读到的宽高（读不出、不是图片就是 `None`）。
-fn verify(file: &File, size: u64, mime: &str, want_sha: &str) -> Result<(Option<u32>, Option<u32>), Verdict> {
+pub(crate) fn verify(
+    file: &File,
+    size: u64,
+    mime: &str,
+    want_sha: &str,
+) -> Result<(Option<u32>, Option<u32>), Verdict> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; HASH_BUF];
     let mut off = 0u64;

@@ -1286,6 +1286,8 @@ impl Store {
                 "DELETE FROM mirror_runs WHERE requester = ?",
                 "DELETE FROM mirror_scopes WHERE requester = ?",
                 "DELETE FROM mirror_turns WHERE requester = ?",
+                "DELETE FROM mirror_checks WHERE requester = ?",
+                "DELETE FROM mirror_check_days WHERE requester = ?",
             ] {
                 sqlx::query(query).bind(device_id).execute(&mut *tx).await?;
             }

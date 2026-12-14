@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::TimestampMs;
+use crate::{DeviceId, TimestampMs};
 
 /// 定义的格式版本（§ 30.2 `Flow.format`）。
 pub const FLOW_FORMAT: u32 = 1;
@@ -597,6 +597,8 @@ pub enum FlowPauseReason {
     AgentUnavailable,
     /// 合并有冲突，需要人选择恢复方式。
     MergeConflict,
+    /// 执行 `check` 步骤的节点不在线，或者拒绝了这一步（§ 30.22）；`pause.detail` 是 `offline`、`refused`。
+    NodeUnavailable,
     /// 这个版本不认识的取值；daemon 自己不产生它。
     #[serde(other)]
     Unknown,
@@ -622,6 +624,7 @@ impl FlowPauseReason {
             Self::Judge => "judge",
             Self::AgentUnavailable => "agent_unavailable",
             Self::MergeConflict => "merge_conflict",
+            Self::NodeUnavailable => "node_unavailable",
             Self::Unknown => "unknown",
         }
     }
@@ -681,6 +684,15 @@ pub struct FlowRunRole {
     pub no_push: bool,
 }
 
+/// 一个 `check` 步骤放在哪个节点、那个节点的哪个项目上执行（§ 30.22）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FlowRemoteCheck {
+    /// 执行检查的节点，必须是一条镜像连接的对端。
+    pub node: DeviceId,
+    /// 那个节点上的项目名。
+    pub project: String,
+}
+
 /// 运行的上限，只由人在开始和恢复时给（§ 30.10）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FlowLimits {
@@ -710,6 +722,9 @@ pub struct FlowRun {
     pub hold: Option<FlowHold>,
     /// 开始时解析好的角色。
     pub roles: BTreeMap<String, FlowRunRole>,
+    /// 放到别的节点上执行的 `check` 步骤，按步骤 id（§ 30.22）；开始时定下，之后不变。没列出的在本机执行。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, FlowRemoteCheck>,
     pub limits: FlowLimits,
     /// 已经派发了几次。
     pub dispatches: u32,
@@ -862,6 +877,9 @@ pub struct FlowExec {
     /// 合并的执行才有的记录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge: Option<FlowMerge>,
+    /// 在别的节点上执行的 `check`：那个节点的 id（§ 30.22）；本机执行的没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_node: Option<DeviceId>,
     /// 从 1 起；同一个位置每重来一次加 1。
     pub attempt: u32,
     pub status: FlowExecStatus,
@@ -928,6 +946,9 @@ pub struct FlowStartParams {
     /// 按角色名覆盖流程里写的角色设置。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub roles: BTreeMap<String, FlowRole>,
+    /// 把哪些 `check` 步骤放到别的节点上执行，按步骤 id（§ 30.22）。节点公布 `capabilities.flow_remote_check` 时才有用。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, FlowRemoteCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<FlowStartLimits>,
 }
@@ -1466,6 +1487,7 @@ mod tests {
                     no_push: true,
                 },
             )]),
+            checks: BTreeMap::new(),
             limits: FlowLimits { max_dispatches: 80, deadline_ms: None },
             dispatches: 3,
             worktree: None,
@@ -1478,7 +1500,13 @@ mod tests {
         assert_eq!(v["status"], "paused");
         assert_eq!(v["pause"]["reason"], "loop_max");
         assert!(v.get("gate").is_none() && v.get("worktree").is_none() && v.get("lanes").is_none());
+        assert!(v.get("checks").is_none());
         assert_eq!(serde_json::from_value::<FlowRun>(v).unwrap(), run);
+        let mut remote_run = run.clone();
+        remote_run.checks.insert("test".into(), FlowRemoteCheck { node: "c".into(), project: "p".into() });
+        let v = serde_json::to_value(&remote_run).unwrap();
+        assert_eq!(v["checks"], json!({"test": {"node": "c", "project": "p"}}));
+        assert_eq!(serde_json::from_value::<FlowRun>(v).unwrap(), remote_run);
         let mut parallel_run = run.clone();
         parallel_run.lanes.push(FlowLane {
             no: 1,
@@ -1499,6 +1527,7 @@ mod tests {
         let exec = FlowExec {
             lane: None,
             merge: None,
+            remote_node: None,
             branch: None,
             seq: 2,
             node: "build".into(),
@@ -1517,7 +1546,12 @@ mod tests {
             finished_ms: Some(2),
         };
         let v = serde_json::to_value(&exec).unwrap();
+        assert!(v.get("remote_node").is_none());
         assert_eq!(v["at"][0], json!({"node": "each", "index": 1}));
+        let remote = FlowExec { remote_node: Some("c".into()), ..exec.clone() };
+        let remote_wire = serde_json::to_value(&remote).unwrap();
+        assert_eq!(remote_wire["remote_node"], "c");
+        assert_eq!(serde_json::from_value::<FlowExec>(remote_wire).unwrap(), remote);
         assert_eq!(serde_json::from_value::<FlowExec>(v).unwrap(), exec);
         let mut merging = exec.clone();
         merging.lane = Some(1);
@@ -1548,6 +1582,8 @@ mod tests {
         assert_eq!(serde_json::to_value(FlowPauseReason::AgentUnavailable).unwrap(), json!("agent_unavailable"));
         let r: FlowPauseReason = serde_json::from_value(json!("agent_unavailable")).unwrap();
         assert_eq!(r, FlowPauseReason::AgentUnavailable);
+        assert_eq!(serde_json::to_value(FlowPauseReason::NodeUnavailable).unwrap(), json!("node_unavailable"));
+        assert_eq!(FlowPauseReason::NodeUnavailable.as_str(), "node_unavailable");
 
         let note = FlowRunExec { run_id: "r".into(), exec: bare };
         let v = serde_json::to_value(&note).unwrap();
@@ -1573,6 +1609,7 @@ mod tests {
             project: None,
             base: None,
             roles: BTreeMap::new(),
+            checks: BTreeMap::new(),
             limits: None,
         };
         assert_eq!(serde_json::to_value(&min).unwrap(), json!({ "todo_id": "t", "flow_id": "f" }));

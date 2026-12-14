@@ -36,6 +36,7 @@ fn exec(seq: u64, status: FlowExecStatus, session: &str) -> FlowExec {
     FlowExec {
         lane: None,
         merge: None,
+        remote_node: None,
         branch: None,
         seq,
         node: "build".into(),

@@ -11,7 +11,7 @@
 
 mod background;
 pub mod builtin;
-mod check;
+pub(crate) mod check;
 pub mod checks;
 pub mod collect;
 pub mod compose;
@@ -23,6 +23,9 @@ pub mod git;
 mod judge;
 pub mod notice;
 pub mod output;
+mod remote;
+#[cfg(test)]
+mod remote_flow_tests;
 pub mod rpc;
 pub mod run_store;
 pub mod runs;

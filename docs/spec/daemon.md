@@ -138,6 +138,9 @@ api_key_env = "ANTHROPIC_API_KEY"     # 这样定义的后端只能在机器上�
 enabled = true                        # 可以远程关闭；重新打开要节点口令
 accept_links = true                   # 接受别的节点的 Twin 连接（§ 27.2）；可以远程关闭，重新打开要节点口令
 
+[mirror]                              # 镜像（§ 29）和远程检查（§ 30.22）。热加载
+checks = false                        # 替镜像设备执行检查；只能在机器上打开，远程只能关
+
 [notify]
 turn_finished = "when_unwatched"      # always | when_unwatched | never
 session_idle_after = "30m"
@@ -152,7 +155,7 @@ level = "info"
 retention_days = 7                     # 只在 daemon 启动时清理一次，长期不重启会累积
 ```
 
-`anycon config set` 可改；标 **热加载** 的键改了立即生效：`workspace.link_roots`、`workspace.trash_retention_days`、`workspace.scratch_retention_days`、`hub.group`、`sessions.*`、`permissions.*`（含 `allow_dangerous_modes`、`allow_session_env`）、`agents.probe_interval`、`agents.*.default_*`、`agents.*.enabled`、`agents.*.start_timeout`、`agents.*.dangerous_modes`、整个 `agents.acp.*`（含新增 / 删除一个 ACP agent，不用重启）、`enroll.*`、`notify.*`、`log.level`、`transport.*`、`worktree.*`、`preview.*`、`rules.*`、`judge.*`、`twin.enabled`、`twin.accept_links`、`update.check`。其余需重启，包括 `workspace.root` 和 `workspace.extra_roots`（根的集合在启动时定下来；`config set` 改了它们之后马上按启动时的规则判一遍，配置错误和暂时用不了的根在输出里警告，见 § 10「多个 workspace 根」）。`hub.url` 同时决定 `anycon pair` 给出的配对链接的地址（`${hub.url}/pair#code=…`）。
+`anycon config set` 可改；标 **热加载** 的键改了立即生效：`workspace.link_roots`、`workspace.trash_retention_days`、`workspace.scratch_retention_days`、`hub.group`、`sessions.*`、`permissions.*`（含 `allow_dangerous_modes`、`allow_session_env`）、`agents.probe_interval`、`agents.*.default_*`、`agents.*.enabled`、`agents.*.start_timeout`、`agents.*.dangerous_modes`、整个 `agents.acp.*`（含新增 / 删除一个 ACP agent，不用重启）、`enroll.*`、`notify.*`、`log.level`、`transport.*`、`worktree.*`、`preview.*`、`rules.*`、`judge.*`、`twin.enabled`、`twin.accept_links`、`mirror.source`、`mirror.target`、`mirror.checks`、`update.check`。其余需重启，包括 `workspace.root` 和 `workspace.extra_roots`（根的集合在启动时定下来；`config set` 改了它们之后马上按启动时的规则判一遍，配置错误和暂时用不了的根在输出里警告，见 § 10「多个 workspace 根」）。`hub.url` 同时决定 `anycon pair` 给出的配对链接的地址（`${hub.url}/pair#code=…`）。
 
 **远程修改**（`node.get_config` / `node.set_config`，[ADR-43](../decisions.md#adr-43-远程修改节点配置白名单安全相关的只能收紧)，放宽的确认见 [ADR-75](../decisions.md#adr-75-远程放宽节点配置节点口令作为主人确认)）：客户端（Web 的节点设置各标签、SDK）可以读写下面这张白名单里的键，其余一律不行。只收热加载的键，改完不用重启。「远程」一列：**任意改**；**收紧自由，放宽要口令**（节点口令作为主人确认，下面细说，括号里是这个键「放宽」的方向）。
 
@@ -183,6 +186,7 @@ retention_days = 7                     # 只在 daemon 启动时清理一次，�
 | `judge.extract` / `judge.triage` / `judge.advisor` / `judge.flow` | 枚举：空，或者 `judge.backends` 里已有的一个名字（`options` 里列出这些名字） | 任意改 |
 | `twin.enabled` | 布尔（缺省 `true`）：Twin 的机器级硬开关（§ 26.2） | 收紧自由，放宽要口令（`false` → `true`） |
 | `twin.accept_links` | 布尔（缺省 `true`）：接受别的节点的 Twin 连接（§ 27.2） | 收紧自由，放宽要口令（`false` → `true`） |
+| `mirror.checks` | 布尔（缺省 `false`）：替镜像设备执行检查（§ 30.22） | 只能关掉；打开要在机器上（带口令也不行） |
 | `judge.daily_calls` | 整数 0–1000 | 任意改 |
 | `notify.turn_finished` | `always` \| `when_unwatched` \| `never` | 任意改 |
 | `notify.session_idle_after` | 时长 0–7d | 任意改 |

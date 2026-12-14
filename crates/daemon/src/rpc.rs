@@ -1218,7 +1218,7 @@ impl Rpc {
         NodeInfo {
             mirror_source: mirror::scope::source_enabled(&config),
             mirror_target: config.mirror.target,
-            mirror_checks: false,
+            mirror_checks: config.mirror.checks,
             transport: Some(c.config.get().transport.clone()),
             node_id: self.node_id(),
             name: c.config.get().node_name(),

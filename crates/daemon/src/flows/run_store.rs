@@ -463,17 +463,37 @@ impl Store {
     }
 
     /// 现在在跑的 agent、check 和有会话的 merge 执行数（所有运行合计）：只数 `running` 状态的运行里 `running` 的执行，暂停或在等人的运行占着的会话不算（§ 30.7「容量」）。
+    /// 放到别的节点上的 check 不占本节点的名额，不算（§ 30.22）。
     pub async fn flow_active_sessions(&self) -> Result<u32, StoreError> {
         // 条件里重复部分索引 `flow_execs_active` 的谓词：SQLite 只有在查询带着同一个谓词时才用部分索引，
         // 不然会按 `kind` 扫过所有做过的 agent 执行
         let n: i64 = sqlx::query(
             "SELECT COUNT(*) FROM flow_execs WHERE status IN ('running','waiting') AND status = 'running' AND (kind IN ('agent','check') OR (kind = 'merge' AND session_id IS NOT NULL)) \
-             AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
+             AND remote_node IS NULL AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
         )
             .fetch_one(self.pool())
             .await?
             .get(0);
         Ok(n as u32)
+    }
+
+    /// 正在进行中的运行里、放在节点 `node` 上跑着的检查（`(运行 id, seq)`），用来和 C 给的 `max_checks` 比（§ 30.22）。
+    pub(super) async fn flow_remote_running(&self, node: &str) -> Result<Vec<(String, u64)>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT run_id, seq FROM flow_execs WHERE status = 'running' AND remote_node = ? \
+             AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')",
+        )
+        .bind(node)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get::<i64, _>(1) as u64)).collect())
+    }
+
+    /// 有检查放到过别的节点上的项目：启动时清理它们留下的临时引用。
+    pub(super) async fn flow_remote_check_projects(&self) -> Result<Vec<String>, StoreError> {
+        Ok(sqlx::query_scalar("SELECT DISTINCT project FROM flow_runs WHERE checks IS NOT NULL")
+            .fetch_all(self.pool())
+            .await?)
     }
 
     /// 写一条执行记录，同一个事务里把 `flow_runs.last_seq` 设成它的 `seq`（测试和之后的调度用）。

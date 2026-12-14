@@ -133,6 +133,32 @@ pub(super) async fn resume_agent_due(c: &Ctx, run_id: &str, wait: &super::sched:
     Ok(resume_locked(c, run, None).await?.is_some())
 }
 
+/// 执行检查的节点回来了：恢复因为它不在线而暂停的运行（§ 30.22「C 不可用」）。条件同 [`resume_agent_due`]：
+/// 运行仍停在登记的那一次暂停上、节点此刻在线、这条执行自己恢复的次数没到上限。
+pub(super) async fn resume_node_due(c: &Ctx, run_id: &str, wait: &super::remote::NodeWait) -> Result<bool> {
+    let _lock = c.store.todo_lock().lock().await;
+    let Some(run) = c.store.flow_run_get(run_id).await.map_err(internal)? else { return Ok(false) };
+    if run.status != FlowRunStatus::Paused || run.pause.as_ref() != Some(&wait.pause) {
+        return Ok(false);
+    }
+    if !c.mirror_links.node_online(c, &wait.node) {
+        return Ok(false);
+    }
+    if let Some(seq) = wait.pause.seq {
+        let execs = c.store.flow_execs_all(run_id).await.map_err(internal)?;
+        if execs.iter().any(|e| e.exec.seq == seq && e.limit_hits >= engine::AUTO_RESUME_MAX_HITS) {
+            return Ok(false);
+        }
+    }
+    // 别的车道有人接手：同到点的恢复
+    for sid in c.store.flow_current_sessions(&run.id).await.map_err(internal)? {
+        if c.sessions.flow_view(&sid).await.is_some_and(|v| v.takeover_pending) {
+            return Ok(false);
+        }
+    }
+    Ok(resume_locked(c, run, None).await?.is_some())
+}
+
 /// 调用方持清单锁。定时恢复没有人作操作者，所以不记 `flow_resumed`（§ 30.11）。
 async fn resume_locked(
     c: &Ctx,
@@ -151,7 +177,9 @@ async fn resume_locked(
         {
             return Err(invalid("id", "budget", "the daily flow dispatch budget is still exhausted"));
         }
-        if reason == FlowPauseReason::Check && pause.detail.as_deref() == Some("undefined") {
+        // 放到别的节点上的检查，定义在那边：恢复时重新发，由那边说
+        let remote = pause.node.as_deref().is_some_and(|node| run.checks.contains_key(node));
+        if reason == FlowPauseReason::Check && pause.detail.as_deref() == Some("undefined") && !remote {
             let Load::Run(loaded) = exec::load(c, &run.id).await.map_err(internal)? else {
                 return Err(run_not_found());
             };
@@ -314,6 +342,10 @@ async fn resume_locked(
         _ => write.await?,
     };
     let Some(event) = event else { return Ok(None) };
+    // 恢复的是一条远程检查：节点还不在就马上报，不先等它
+    if let Some(seq) = pause.seq.filter(|_| pause.node.as_deref().is_some_and(|node| run.checks.contains_key(node))) {
+        c.flows.remote.probe_next(&run.id, seq);
+    }
     if reason == FlowPauseReason::Stuck {
         if let Some(seq) = pause.seq {
             c.flows.reset_stuck_clock(&run.id, seq, now);

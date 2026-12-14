@@ -14,7 +14,7 @@ use crate::env::DaemonEnv;
 const TAIL: usize = 8192;
 
 pub(super) async fn run(env: &DaemonEnv, def: &FlowCheck, cwd: &Path) -> Completion {
-    let spawn = || Completion { outputs: Err("spawn"), audit: json!({"name":def.name}) };
+    let spawn = || Completion { outputs: Err("spawn"), audit: json!({"name":def.name}), blocked: None };
     let Some((program, args)) = def.command.split_first() else { return spawn() };
     let program = if program.contains(std::path::is_separator) {
         cwd.join(program)
@@ -40,6 +40,7 @@ pub(super) async fn run(env: &DaemonEnv, def: &FlowCheck, cwd: &Path) -> Complet
     Completion {
         outputs: Ok([("result".into(), json!(result)), ("output".into(), json!(output(&out, timeout)))].into()),
         audit,
+        blocked: None,
     }
 }
 

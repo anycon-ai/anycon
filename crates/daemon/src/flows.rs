@@ -23,6 +23,7 @@ pub mod git;
 mod judge;
 pub mod notice;
 pub mod output;
+mod remote;
 pub mod rpc;
 pub mod run_store;
 pub mod runs;

@@ -465,6 +465,48 @@ pub async fn delete_run_refs(git: &Git, project_dir: &Path, run_id: &str) -> Res
     }
 }
 
+/// 远程检查打包用的临时引用在这下面：`refs/anycon/check/<check_id>`（§ 30.22）。
+pub const CHECK_REFS_PREFIX: &str = "refs/anycon/check";
+/// `git bundle create` 的超时。
+const BUNDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 把 `base_sha..input_sha` 打成 bundle 写到 `out`：建临时引用（bundle 里要有引用名）、打包、不论成败删掉引用。
+/// `check_id` 每次检查一个，并行的车道、同一个项目上的几个运行可以同时打包。在项目目录（主仓库）里跑。
+pub async fn check_bundle(
+    git: &Git,
+    project_dir: &Path,
+    check_id: &str,
+    base_sha: &str,
+    input_sha: &str,
+    out: &Path,
+) -> Result<(), RunGitError> {
+    if crate::todos::check_id(check_id).is_err() || !is_hex_oid(base_sha) || !is_hex_oid(input_sha) {
+        return Err(state("not a commit id"));
+    }
+    let sc = Sc { dir: project_dir, project: project_dir };
+    let name = format!("{CHECK_REFS_PREFIX}/{check_id}");
+    mutate(git, sc, &["update-ref", &name, input_sha], &[], GIT_TIMEOUT).await?;
+    let out = out.to_string_lossy();
+    let exclude = format!("^{base_sha}");
+    let bundled = mutate(git, sc, &["bundle", "create", &out, &name, &exclude], &[], BUNDLE_TIMEOUT).await;
+    let deleted = mutate(git, sc, &["update-ref", "-d", &name], &[], GIT_TIMEOUT).await;
+    bundled?;
+    deleted?;
+    Ok(())
+}
+
+/// 删掉打包留下的全部临时引用。只在启动时、还没有任务在打包时调。
+pub async fn delete_check_refs(git: &Git, project_dir: &Path) -> Result<usize, RunGitError> {
+    let sc = Sc { dir: project_dir, project: project_dir };
+    let prefix = format!("{CHECK_REFS_PREFIX}/");
+    let out = run_ok(git, sc, &["for-each-ref", "--format=%(refname)", &prefix], &[]).await?;
+    let names: Vec<String> = out.text().lines().filter(|l| l.starts_with(&prefix)).map(str::to_string).collect();
+    for name in &names {
+        mutate(git, sc, &["update-ref", "-d", name], &[], GIT_TIMEOUT).await?;
+    }
+    Ok(names.len())
+}
+
 // ---------------------------------------------------------------- 内部
 
 fn state(detail: &str) -> RunGitError {

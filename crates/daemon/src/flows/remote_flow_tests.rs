@@ -3,14 +3,17 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anycon_protocol::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
+use super::background::State;
 use super::engine;
 use super::run_store::ExecRow;
+use super::sched::AnnounceGate;
 use crate::client::{TestRequest, TestTransport};
 use crate::mirror::link::test_status;
 use crate::testutil::{eventually, TestClient, TestDaemon};
@@ -96,6 +99,39 @@ impl Rig {
     }
 
     /// 收下一个 `mirror.check_start` 并接受，返回它的参数。
+    /// 一段时间里 B 什么都没发（读状态不算）。
+    async fn silent(&mut self) {
+        if let Ok(request) = tokio::time::timeout(Duration::from_millis(700), self.next()).await {
+            panic!("unexpected {} {}", request.method, request.params);
+        }
+    }
+
+    /// 同 [`Rig::expect`]，跳过丢掉没用上的 bundle 的请求（它们不等结果，先后不定）。
+    async fn expect_upload(&mut self, method: &str) -> TestRequest {
+        loop {
+            let request = self.next().await;
+            if request.method == methods::BLOB_DISCARD && method != methods::BLOB_DISCARD {
+                request.reply(json!({}));
+                continue;
+            }
+            assert_eq!(request.method, method, "{}", request.params);
+            return request;
+        }
+    }
+
+    /// 重启 B 并重新装上假对端，节点此后给的同时上限是 `max`。
+    async fn restart(&mut self, max: u32) {
+        self.td.restart().await;
+        self.td.ctx.flows.hooks.retry_ms.store(10, Ordering::SeqCst);
+        self.max = max;
+        self.peer = self.td.ctx.mirror_links.add_test_peer(&self.td.ctx, NODE, Some(checks(max))).await;
+        self.c = self.td.local_cli_client();
+    }
+
+    async fn pause(&mut self, id: &str) {
+        let _: FlowRun = self.c.call(&self.td, methods::FLOW_RUN_PAUSE, json!({"id":id})).await.unwrap();
+    }
+
     async fn accept(&mut self) -> Value {
         let request = self.expect(methods::MIRROR_CHECK_START).await;
         let params = request.params.clone();
@@ -395,10 +431,11 @@ async fn a_restart_asks_for_the_result_before_deciding_to_send_again() {
         let mut rig = Rig::new(1).await;
         let run = rig.start(vec![check("t")], &["t"]).await;
         let sent = rig.accept().await;
-        rig.td.restart().await;
-        rig.td.ctx.flows.hooks.retry_ms.store(10, Ordering::SeqCst);
-        rig.peer = rig.td.ctx.mirror_links.add_test_peer(&rig.td.ctx, NODE, Some(checks(1))).await;
-        rig.c = rig.td.local_cli_client();
+        // 打包途中停下留下的临时引用，启动时清掉
+        let stale = "refs/anycon/check/00000000-0000-4000-8000-000000000000";
+        rig.td.git(&rig.repo, &["update-ref", stale, "HEAD"]);
+        rig.restart(1).await;
+        assert!(eventually(WAIT, || async { rig.td.git(&rig.repo, &["for-each-ref", stale]).is_empty() }).await);
         let get = rig.expect(methods::MIRROR_CHECK_GET).await;
         assert_eq!(get.params["check_id"], sent["check_id"]);
         if forgotten {
@@ -553,5 +590,176 @@ async fn cancelling_the_run_cancels_the_check_on_the_node() {
     let cancel = rig.expect(methods::MIRROR_CHECK_CANCEL).await;
     assert_eq!(cancel.params["check_id"], sent["check_id"]);
     cancel.reply(json!({"check_id":sent["check_id"],"status":"cancelled"}));
+    rig.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_run_paused_while_it_waits_for_a_slot_sends_nothing() {
+    let mut rig = Rig::new(2).await;
+    let a = rig.start(vec![check("t")], &["t"]).await;
+    // A 的那条没被节点接受
+    let unanswered = rig.expect(methods::MIRROR_CHECK_START).await;
+    let b = rig.start(vec![check("t")], &["t"]).await;
+    let sent = rig.accept().await;
+    rig.restart(1).await;
+    drop(unanswered);
+
+    let mut gets = [rig.expect(methods::MIRROR_CHECK_GET).await, rig.expect(methods::MIRROR_CHECK_GET).await];
+    if gets[0].params["check_id"] != sent["check_id"] {
+        gets.swap(0, 1);
+    }
+    let [of_b, of_a] = gets;
+    of_b.reply(json!({"check_id":sent["check_id"],"status":"running"}));
+    assert!(eventually(WAIT, || async { rig.td.ctx.flows.remote.held(NODE).iter().any(|(run, _)| *run == b) }).await);
+    refuse(of_a, ErrorCode::NotFound, "");
+    rig.silent().await;
+    rig.pause(&a).await;
+    rig.done(&sent, "pass");
+    rig.finished(&b).await;
+    rig.silent().await;
+    let exec = rig.execs(&a).await.pop().unwrap();
+    assert_eq!((exec.exec.status, exec.limit_hits), (FlowExecStatus::Running, 0));
+    assert_eq!(rig.run(&a).await.pause.unwrap().reason, FlowPauseReason::User);
+
+    rig.resume(&a).await;
+    refuse(rig.expect(methods::MIRROR_CHECK_GET).await, ErrorCode::NotFound, "");
+    let params = rig.accept().await;
+    rig.done(&params, "pass");
+    rig.finished(&a).await;
+    rig.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn two_runs_starting_at_once_do_not_exceed_the_limit_of_the_node() {
+    let mut rig = Rig::new(1).await;
+    let gate = Arc::new(AnnounceGate::default());
+    rig.td.ctx.flows.hooks.gates.lock().unwrap().insert("before_dispatch_lock".into(), gate.clone());
+    let a = rig.start(vec![check("t")], &["t"]).await;
+    // A 过了启动前的检查、还没取清单锁：这时 B 占掉唯一的名额
+    tokio::time::timeout(WAIT, gate.entered.notified()).await.expect("the pass reached the gate");
+    let b = rig.start(vec![check("t")], &["t"]).await;
+    let first = rig.accept().await;
+    assert_eq!(first["check_id"], engine::check_id(&b, 1, 1));
+    gate.release.notify_one();
+    rig.silent().await;
+    assert!(rig.execs(&a).await.is_empty());
+    assert_eq!(rig.run(&a).await.status, FlowRunStatus::Running);
+
+    rig.done(&first, "pass");
+    let second = rig.accept().await;
+    assert_eq!(second["check_id"], engine::check_id(&a, 1, 1));
+    rig.done(&second, "pass");
+    rig.finished(&a).await;
+    rig.finished(&b).await;
+    rig.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_bundle_gone_twice_is_a_bad_bundle() {
+    let mut rig = Rig::new(1).await;
+    let run = rig.start(vec![agent("a"), check("t")], &["t"]).await;
+    rig.finish_agent(&run, "made.txt").await;
+    refuse(rig.expect(methods::MIRROR_CHECK_START).await, ErrorCode::Invalid, "need_bundle");
+    for blob in ["1", "2"] {
+        receive_upload(&mut rig, blob.repeat(32).as_str()).await;
+        refuse(rig.expect(methods::MIRROR_CHECK_START).await, ErrorCode::Invalid, "bundle_missing");
+    }
+    rig.paused(&run, FlowPauseReason::Check, "bad_bundle").await;
+    rig.silent().await;
+    rig.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_upload_the_node_lost_is_done_again_and_other_upload_errors_are_retried_later() {
+    let mut rig = Rig::new(1).await;
+    let run = rig.start(vec![agent("a"), check("t")], &["t"]).await;
+    rig.finish_agent(&run, "made.txt").await;
+    refuse(rig.expect(methods::MIRROR_CHECK_START).await, ErrorCode::Invalid, "need_bundle");
+
+    let begun = |id: &str| json!({"blob_id":id.repeat(32),"chunk_size":1 << 19,"expires_at_ms":u64::MAX / 2});
+    let gone = || RpcError::new(ErrorCode::NotFound, "no such upload");
+    rig.expect_upload(methods::BLOB_PUT_BEGIN).await.reply(begun("1"));
+    rig.expect_upload(methods::BLOB_PUT_CHUNK).await.reject(gone());
+    rig.expect_upload(methods::BLOB_PUT_BEGIN).await.reply(begun("2"));
+    rig.expect_upload(methods::BLOB_PUT_CHUNK).await.reply(json!({}));
+    rig.expect_upload(methods::BLOB_PUT_END).await.reject(gone());
+    rig.paused(&run, FlowPauseReason::Check, "bad_bundle").await;
+
+    rig.resume(&run).await;
+    refuse(rig.expect_upload(methods::MIRROR_CHECK_GET).await, ErrorCode::NotFound, "");
+    refuse(rig.expect_upload(methods::MIRROR_CHECK_START).await, ErrorCode::Invalid, "need_bundle");
+    rig.expect_upload(methods::BLOB_PUT_BEGIN).await.reject(RpcError::new(ErrorCode::Invalid, "too large"));
+    let paused = rig.paused(&run, FlowPauseReason::NodeUnavailable, "refused").await;
+    assert!(paused.pause.unwrap().resume_at_ms.is_some());
+    rig.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelling_after_a_new_id_cancels_the_new_one() {
+    let mut rig = Rig::new(1).await;
+    let run = rig.start(vec![check("t")], &["t"]).await;
+    let first = rig.accept().await;
+    rig.peer.notify(methods::MIRROR_CHECK_DONE, json!({"check_id":first["check_id"],"status":"cancelled"}));
+    rig.paused(&run, FlowPauseReason::NodeUnavailable, "refused").await;
+    rig.resume(&run).await;
+    refuse(rig.expect(methods::MIRROR_CHECK_GET).await, ErrorCode::NotFound, "");
+    rig.accept().await;
+    let _: FlowRun = rig.c.call(&rig.td, methods::FLOW_RUN_CANCEL, json!({"id":run})).await.unwrap();
+    let cancel = rig.expect(methods::MIRROR_CHECK_CANCEL).await;
+    assert_eq!(cancel.params["check_id"], engine::check_id_gen(&run, 1, 1, 1));
+    cancel.reply(json!({}));
+    rig.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn pausing_and_resuming_during_a_remote_check_never_sends_it_twice() {
+    let mut rig = Rig::new(1).await;
+    rig.td.ctx.flows.hooks.remote_offline_ms.store(300, Ordering::SeqCst);
+    let run = rig.start(vec![check("t")], &["t"]).await;
+    let sent = rig.accept().await;
+    // 任务还在等：暂停、恢复什么也不发
+    rig.pause(&run).await;
+    rig.resume(&run).await;
+    rig.silent().await;
+
+    // 暂停期间断开太久，任务放弃了：恢复之后先取结果
+    rig.pause(&run).await;
+    rig.set_online(false);
+    assert!(eventually(WAIT, || async { matches!(rig.td.ctx.flows.tasks.state(&run, 1), State::Interrupted) }).await);
+    assert_eq!(rig.run(&run).await.pause.unwrap().reason, FlowPauseReason::User);
+    rig.set_online(true);
+    assert!(eventually(WAIT, || async { rig.td.ctx.mirror_links.node_online(&rig.td.ctx, NODE) }).await);
+    rig.resume(&run).await;
+    let get = rig.expect(methods::MIRROR_CHECK_GET).await;
+    assert_eq!(get.params["check_id"], sent["check_id"]);
+    get.reply(done(&sent, "pass"));
+    rig.finished(&run).await;
+    assert_eq!(rig.execs(&run).await.len(), 1);
+    rig.td.shutdown().await;
+}
+
+#[tokio::test]
+async fn automatic_resumes_and_direct_retries_share_one_limit() {
+    let mut rig = Rig::new(1).await;
+    rig.td.ctx.judge.clock().set(1_000_000);
+    let run = rig.start(vec![check("t")], &["t"]).await;
+    refuse(rig.expect(methods::MIRROR_CHECK_START).await, ErrorCode::Busy, "budget");
+    rig.paused(&run, FlowPauseReason::NodeUnavailable, "refused").await;
+    rig.td.ctx.judge.clock().set(1_000_000 + 5 * 60_000 + 1);
+    rig.td.ctx.sessions.flow_signal().wake(&run);
+    // 定时恢复用掉一次，还能直接重试 9 次；节点显示在线、请求丢了
+    for _ in 0..10 {
+        drop(rig.expect(methods::MIRROR_CHECK_GET).await);
+    }
+    let paused = rig.paused(&run, FlowPauseReason::NodeUnavailable, "offline").await;
+    assert_eq!(paused.pause.unwrap().resume_at_ms, None);
+    assert_eq!(rig.execs(&run).await[0].limit_hits, engine::AUTO_RESUME_MAX_HITS + 1);
+    rig.silent().await;
+    // 节点断开又回来也不再自动恢复
+    rig.set_online(false);
+    assert!(eventually(WAIT, || async { !rig.td.ctx.mirror_links.node_online(&rig.td.ctx, NODE) }).await);
+    rig.set_online(true);
+    rig.silent().await;
+    assert_eq!(rig.run(&run).await.status, FlowRunStatus::Paused);
     rig.td.shutdown().await;
 }

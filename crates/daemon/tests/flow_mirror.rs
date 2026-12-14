@@ -791,6 +791,8 @@ async fn the_cap_reached_through_direct_recovery_pauses_instead_of_recovering() 
     let sid = r.wait_turn_open(&run).await;
     r.wait_sent().await;
     r.set_hits(&run, 10).await;
+    // 改次数之前读的那一遍 pass 要先做完：否则它拿着旧的次数看到掉线，按没到上限直接恢复
+    r.td.ctx.flows.wait_idle().await;
     r.source.script(vec![done(TurnDoneReason::Completed)]);
     r.source.set_offline(true, true);
     r.source.set_offline(false, false);

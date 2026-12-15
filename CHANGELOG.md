@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Fixed
+
+- On iPhone, tapping the "+" button in a session opened the keyboard on top of the composer, so you could not see what you typed until the keyboard was dismissed. The composer now moves above the keyboard as it did before the button existed.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

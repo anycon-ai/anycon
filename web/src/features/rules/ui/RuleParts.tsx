@@ -9,6 +9,7 @@ import { shortNodeId } from '@/lib/ids'
 import { useNodes } from '@/stores/nodes'
 import { useSessions } from '@/stores/sessions'
 import { Chip, type Tone } from '@/ui/Misc'
+import { cn } from '@/ui/cn'
 import { useMinute } from '@/features/inbox/ui/info'
 import { groupPeers, openRuleAlignment, useRuleSync } from '../groupSync'
 import { isStaleRule, sourceOf, statusOf, type ViewRule } from '../store'
@@ -68,8 +69,11 @@ export function RuleSourceLine({ rule }: { rule: ViewRule }) {
   )
 }
 
-/** 范围、来源、状态、最近一次用到的时间。 */
-export function RuleMeta({ rule, showNode }: { rule: ViewRule; showNode?: boolean }) {
+/**
+ * 范围、来源、状态、最近一次用到的时间。`compact`（规则页的卡片）：合成一行——chip 在前，来源和时间用「 · 」接在后面，
+ * 放不下再折行；内容和分行的写法一样多。
+ */
+export function RuleMeta({ rule, showNode, compact }: { rule: ViewRule; showNode?: boolean; compact?: boolean }) {
   const { t, i18n } = useTranslation()
   useMinute()
   const records = useRuleSync((s) => s.records)
@@ -77,24 +81,40 @@ export function RuleMeta({ rule, showNode }: { rule: ViewRule; showNode?: boolea
   const pending = records.filter((r) => r.rule_id === rule.id && (r.node === rule.node_id || peers.includes(r.node)))
   const failed = pending.some((r) => r.state === 'failed')
   const nodeName = useNodes((s) => s.byId[rule.node_id]?.name)
+  const chips = (
+    <>
+      <RuleStatusChip rule={rule} />
+      {rule.sync === 'group' ? <Chip tone="info" testId="rule-group">{t('rules.group.badge')}</Chip> : null}
+      {pending.length > 0 ? <button type="button" onClick={() => openRuleAlignment(rule.node_id)} className={cn(failed ? 'text-danger' : 'text-fg-muted', compact && 'min-h-6 rounded-sm text-xs underline-offset-2 hover:underline pointer-coarse:min-h-11')} data-testid="rule-sync-status">{failed ? t('rules.group.failed') : t('rules.group.syncing', { count: pending.length })}</button> : null}
+      <Chip tone="info" testId="rule-scope">
+        {ruleScope(t, rule)}
+      </Chip>
+      {showNode ? (
+        <Chip testId="rule-node">{cleanHintText(nodeName) || rule.node_id.slice(0, 8)}</Chip>
+      ) : null}
+    </>
+  )
+  const used = rule.last_injected_ms ? t('rules.lastUsed', { time: formatRelative(rule.last_injected_ms, i18n.language) }) : t('rules.neverUsed')
+  if (compact) {
+    const dot = <span aria-hidden className="text-fg-muted">·</span>
+    return (
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-fg-muted" data-testid="rule-meta">
+        {chips}
+        {dot}
+        <RuleSourceLine rule={rule} />
+        {dot}
+        <span data-testid="rule-last-used">{used}</span>
+      </div>
+    )
+  }
   return (
     <div className="space-y-1" data-testid="rule-meta">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <RuleStatusChip rule={rule} />
-        {rule.sync === 'group' ? <Chip tone="info" testId="rule-group">{t('rules.group.badge')}</Chip> : null}
-        {pending.length > 0 ? <button type="button" onClick={() => openRuleAlignment(rule.node_id)} className={failed ? 'text-danger' : 'text-fg-muted'} data-testid="rule-sync-status">{failed ? t('rules.group.failed') : t('rules.group.syncing', { count: pending.length })}</button> : null}
-        <Chip tone="info" testId="rule-scope">
-          {ruleScope(t, rule)}
-        </Chip>
-        {showNode ? (
-          <Chip testId="rule-node">{cleanHintText(nodeName) || rule.node_id.slice(0, 8)}</Chip>
-        ) : null}
-      </div>
+      <div className="flex flex-wrap items-center gap-1.5">{chips}</div>
       <p className="text-xs text-fg-subtle">
         <RuleSourceLine rule={rule} />
       </p>
       <p className="text-xs text-fg-subtle" data-testid="rule-last-used">
-        {rule.last_injected_ms ? t('rules.lastUsed', { time: formatRelative(rule.last_injected_ms, i18n.language) }) : t('rules.neverUsed')}
+        {used}
       </p>
     </div>
   )

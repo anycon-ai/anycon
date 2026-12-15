@@ -121,9 +121,13 @@ test.describe.serial('规则', () => {
     await expect(page.getByTestId('rules-page')).toBeVisible({ timeout: CONNECT_TIMEOUT })
     await expect(page.getByTestId('rules-add')).toBeEnabled({ timeout: CONNECT_TIMEOUT })
     await page.getByTestId('rules-add').click()
-    await page.getByTestId('rule-editor-text').fill(RULE_A)
-    await page.getByTestId('rule-editor-save').click()
+    // 新建在页面上展开一张草稿卡片，不开对话框
+    const draft = page.getByTestId('rule-new')
+    await expect(draft).toBeVisible()
     await expect(page.getByTestId('rule-editor')).toHaveCount(0)
+    await draft.getByTestId('rule-editor-text').fill(RULE_A)
+    await draft.getByTestId('rule-editor-save').click()
+    await expect(draft).toHaveCount(0)
 
     await page.getByTestId('rules-tab-active').click()
     const card = page.locator('[data-testid="rule-card"]').filter({ hasText: RULE_A })

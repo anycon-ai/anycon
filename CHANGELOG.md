@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
-## [Unreleased]
+## [0.6.1] - 2026-12-15
 
 ### Added
 
@@ -19,6 +19,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - On iPhone, tapping the "+" button in a session opened the keyboard on top of the composer, so you could not see what you typed until the keyboard was dismissed. The composer now moves above the keyboard as it did before the button existed.
 - Dragging the thinking slider to the top level and back left a second, stale circle under the slider's handle.
+- When a model has many thinking levels or long level names, the labels under the slider no longer overlap: only the selected level is shown, plus each end that does not collide with it. The model and thinking popover is also shorter, showing about four models before the list scrolls.
 
 ## [0.6.0] - 2026-12-14
 
@@ -588,7 +589,8 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
-[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.1
 [0.6.0]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.0
 [0.5.3]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.3
 [0.5.2]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.2

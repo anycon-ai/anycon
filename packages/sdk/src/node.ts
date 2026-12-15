@@ -857,7 +857,8 @@ export class Node extends Emitter<NodeEvents> {
     stats: (params: TwinStatsParams = {}): Promise<TwinStatsResult> =>
       this.call('twin.stats', params),
     // 删除 `[from_ms, to_ms)` 里开始、已结束的运行记录；节点 `capabilities.twin_delete_runs` 为 true 才有，只由人调。
-    deleteRuns: (params: TwinDeleteRunsParams): Promise<TwinDeleteRunsResult> => this.call('twin.delete_runs', params),
+    deleteRuns: (params: TwinDeleteRunsParams): Promise<TwinDeleteRunsResult> =>
+      this.call('twin.delete_runs', params),
     questions: (params: TwinQuestionsParams = {}): Promise<TwinQuestionsResult> =>
       this.call('twin.questions', params),
     answer: (params: TwinAnswerParams): Promise<TwinQuestion> => this.call('twin.answer', params),

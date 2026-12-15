@@ -33,7 +33,7 @@ export function Branches({ flow, step, order, issues, render, change, remove, lo
     change(step.kind === 'choice' ? { ...step, branches: reorder(step.branches, index, by) } : { ...step, branches: reorder(step.branches, index, by) })
     reset()
   }
-  const add = !locked && <div className="px-3 py-3">
+  const add = !locked && <div className="px-2 py-3 sm:px-3">
     <button type="button" className={addRow} disabled={branches.length >= 8} onClick={() => change(step.kind === 'choice' ? { ...step, branches: [...step.branches, { when: { all: [] }, body: [] }] } : { ...step, branches: [...step.branches, { body: [] }] })}>
       <Plus aria-hidden className="size-4" />{t('flows.addBranch')}
     </button>
@@ -81,7 +81,7 @@ export function Branches({ flow, step, order, issues, render, change, remove, lo
               </fieldset>
             </Issues>
           </div>}
-          <div className="px-3 pt-3 pb-3">{render(body, i)}</div>
+          <div className="px-2 pt-3 pb-3 sm:px-3">{render(body, i)}</div>
         </div>
       </div>
     })}

@@ -12,7 +12,6 @@ import { roleAgents } from '../roleAgent'
 import { identifier, normalizeFlow, renameRole, rows } from '../model/outline'
 import { issueTarget } from '../model/issues'
 import { Control, grid, Identifier, Issues, moreSummary, section, wide } from './Fields'
-import { addRow } from './StepMenu'
 import { roleName, stepName } from './summary'
 
 /** 角色：每个一张紧凑的卡片（名字和一行摘要），点开在原地展开它的字段。同时只展开一张。 */
@@ -27,9 +26,18 @@ export function Roles({ node, flow, issues, change, fresh, locked }: {
   const [open, setOpen] = useState<string>()
   const steps = rows(normalizeFlow(flow).body).map(r => r.step)
   return <section aria-labelledby={base + '-title'} className="space-y-3">
-    <div>
-      <h2 id={base + '-title'} className={section}>{t('flows.roles')}</h2>
-      <p className="mt-1 text-xs text-fg-muted">{t('flows.rolesHint')}</p>
+    {/* 「添加角色」放在标题这一行的右边：角色是一个、三个还是八个，它都不占卡片格子。 */}
+    <div className="flex items-start gap-3">
+      <div className="min-w-0 flex-1">
+        <h2 id={base + '-title'} className={section}>{t('flows.roles')}</h2>
+        <p className="mt-1 text-xs text-fg-muted">{t('flows.rolesHint')}</p>
+      </div>
+      {!locked && <Button size="sm" className="shrink-0 pointer-coarse:h-11" icon={<Plus aria-hidden className="size-4" />} disabled={names.length >= 8} onClick={() => {
+        const name = identifier('', 'role', names)
+        setAuto(prev => new Set(prev).add(name))
+        change({ ...flow, roles: { ...flow.roles, [name]: {} } })
+        setOpen(name)
+      }}>{t('flows.addRole')}</Button>}
     </div>
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {Object.entries(flow.roles).map(([name, role], index) => {
@@ -61,7 +69,7 @@ export function Roles({ node, flow, issues, change, fresh, locked }: {
           role.agent && role.model && cleanHintText(models.find(m => m.id === role.model)?.label || role.model, 80),
           thinking && t('flows.thinkingShort', { level: cleanHintText(thinking, 40) }),
           role.differ_from && t('flows.differShort', { role: roleName(t, flow, role.differ_from) }),
-        ].filter(Boolean).join(' · ')
+        ].filter((v): v is string => !!v)
         const expanded = open === name
         const panel = base + '-role-' + index
         return <div key={index} className={cn('min-w-0 rounded-lg border border-border bg-surface shadow-xs', expanded && 'border-accent ring-1 ring-accent forced-colors:outline-2 forced-colors:outline-offset-1 forced-colors:outline-[Highlight] forced-colors:[outline-style:solid] sm:col-span-2 lg:col-span-3')}>
@@ -71,7 +79,10 @@ export function Roles({ node, flow, issues, change, fresh, locked }: {
             <span className="min-w-0 flex-1">
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-semibold">{label}</span>
                 {!!problems.length && <Chip tone="danger">{t('flows.needsEdit')}</Chip>}</span>
-              <span className="mt-0.5 line-clamp-2 text-xs text-fg-muted">{brief}</span>
+              {/* 摘要按「 · 」分段：只在分段之间换行，一段太长就截断，完整内容在 title 里。 */}
+              <span title={brief.join(' · ')} className="mt-0.5 flex flex-wrap gap-x-1 text-xs text-fg-muted">
+                {brief.map((part, i) => <span key={i} className="max-w-full truncate">{i < brief.length - 1 ? part + ' · ' : part}</span>)}
+              </span>
             </span>
             <ChevronDown aria-hidden className={cn('mt-1 size-4 shrink-0 text-fg-muted transition-transform', expanded && 'rotate-180')} />
           </button>
@@ -120,12 +131,6 @@ export function Roles({ node, flow, issues, change, fresh, locked }: {
           </div>}
         </div>
       })}
-      {!locked && <button type="button" className={cn(addRow, 'min-h-14 justify-center')} disabled={names.length >= 8} onClick={() => {
-        const name = identifier('', 'role', names)
-        setAuto(prev => new Set(prev).add(name))
-        change({ ...flow, roles: { ...flow.roles, [name]: {} } })
-        setOpen(name)
-      }}><Plus aria-hidden className="size-4" />{t('flows.addRole')}</button>}
     </div>
   </section>
 }

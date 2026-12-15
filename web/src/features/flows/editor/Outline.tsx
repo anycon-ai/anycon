@@ -228,7 +228,7 @@ export function Outline({ node, flow, change, locked, issues, warnings = [], onl
         </fieldset>
       </div>}
       <div className={shade(depth + 1)}>
-        {(s.kind === 'loop' || s.kind === 'map') && <div className="px-3 pt-4 pb-3">{track(s.body, depth + 1, row.order)}</div>}
+        {(s.kind === 'loop' || s.kind === 'map') && <div className="px-2 pt-4 pb-3 sm:px-3">{track(s.body, depth + 1, row.order)}</div>}
         {(s.kind === 'choice' || s.kind === 'parallel') && <Branches flow={flow} step={s} order={row.order} issues={flags} locked={locked}
           change={step => update(row, step)} reset={() => { if (open?.startsWith(key + '/')) setOpen(undefined) }} remove={ask}
           open={i => open === key + '/' + i} toggle={i => setOpen(open === key + '/' + i ? undefined : key + '/' + i)} panelId={i => panel(key + '/' + i)}
@@ -237,30 +237,33 @@ export function Outline({ node, flow, change, locked, issues, warnings = [], onl
     </div>
   }
 
+  /** 每层竖线占的宽度。窄屏上收一档，三层嵌套时最里面的卡片还有足够的宽度。 */
+  const indent = 'relative pl-8 sm:pl-12'
+
   function track(body: FlowNode[], depth = 0, parent?: number, branch?: number): ReactNode {
     const items = body.map((node, i) => ({ node, row: list.find(r => r.body === body && r.index === i) }))
-    const rail = 'before:absolute before:top-6 before:-bottom-[1.875rem] before:left-4 before:w-0.5 before:-translate-x-1/2 before:rounded-full before:bg-border-strong'
+    const rail = 'before:absolute before:top-6 before:-bottom-[1.875rem] before:left-3 before:w-0.5 before:-translate-x-1/2 before:rounded-full before:bg-border-strong sm:before:left-4'
     return <ol className="space-y-5">
       {items.map(({ node, row }, i) => {
         const last = i === items.length - 1 && locked
         const previous = items[i - 1]?.row
-        if (!row || !knownStep(node)) return <li key={i} className={cn('relative pl-12', !last && rail)}>
+        if (!row || !knownStep(node)) return <li key={i} className={cn(indent, !last && rail)}>
           <div className="rounded-lg border border-dashed border-border-strong p-3 text-fg-muted">{t('flows.unknownStep')}</div>
         </li>
         const s = row.step
         const Icon = icons[s.kind]
-        return <li key={i} className={cn('relative pl-12', !last && rail)}>
-          {previous && !locked && <div className="absolute top-[-0.625rem] left-4 z-[1] -translate-x-1/2 -translate-y-1/2">
+        return <li key={i} className={cn(indent, !last && rail)}>
+          {previous && !locked && <div className="absolute top-[-0.625rem] left-3 z-[1] sm:left-4 -translate-x-1/2 -translate-y-1/2">
             <AddStep insert parallel={parallel} name={stepName(t, flow, previous.step)} count={list.length} depth={depth} add={kind => add({ after: previous.order }, kind)} />
           </div>}
-          <span aria-hidden className={cn('absolute left-0 flex size-8 items-center justify-center rounded-lg border text-fg-muted',
-            isConstruct(s) ? 'top-1 border-border-strong bg-bg-muted' : s.kind === 'gate' ? 'top-2.5 border-dashed border-border-strong bg-surface' : 'top-2.5 border-border bg-surface')}>
-            <Icon className="size-4" />
+          <span aria-hidden className={cn('absolute left-0 flex size-6 items-center justify-center rounded-md border text-fg-muted sm:size-8 sm:rounded-lg',
+            isConstruct(s) ? 'top-2 border-border-strong bg-bg-muted sm:top-1' : s.kind === 'gate' ? 'top-2.5 border-dashed border-border-strong bg-surface' : 'top-2.5 border-border bg-surface')}>
+            <Icon className="size-3.5 sm:size-4" />
           </span>
           {isConstruct(s) ? frame({ ...row, step: s }, depth) : card(row, depth)}
         </li>
       })}
-      {!locked && <li className="pl-12"><AddStep parallel={parallel} count={list.length} depth={depth} add={kind => add({ parent, branch }, kind)} /></li>}
+      {!locked && <li className={indent}><AddStep parallel={parallel} count={list.length} depth={depth} add={kind => add({ parent, branch }, kind)} /></li>}
     </ol>
   }
 

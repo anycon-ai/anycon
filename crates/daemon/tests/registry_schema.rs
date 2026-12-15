@@ -947,6 +947,7 @@ async fn walk_twin(w: &mut Walk<'_>) {
     w.call(methods::TWIN_DRY_RUN, json!({})).await;
     w.call(methods::TWIN_RUNS, json!({"limit":20})).await;
     w.call(methods::TWIN_STATS, json!({"days":3})).await;
+    w.call(methods::TWIN_DELETE_RUNS, json!({"from_ms":0,"to_ms":1})).await;
     w.call(methods::TWIN_SET, json!({"paused":true})).await;
     // 没有 Twin 连接时 `twin.links` 是空列表（有连接的在 tests/twin_links.rs）
     let links = w.call(methods::TWIN_LINKS, json!({})).await;

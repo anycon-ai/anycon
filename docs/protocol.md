@@ -369,6 +369,7 @@ daemon                      hub                        新客户端
 | `twin.wake` | C→D | `{}` → `{}` |
 | `twin.dry_run` | C→D | `{}` → `{ run: TwinRun }`；决定含动作参数 `note?` / `question?` / `options?`，只校验不执行，计一次判断调用 |
 | `twin.runs` | C→D | `{ limit?, before_ms? }` → `{ runs: [TwinRun] }` |
+| `twin.delete_runs` | C→D | `capabilities.twin_delete_runs = true` 时可用；`{ from_ms, to_ms }` → `{ deleted }`：删除本机 Twin 在 `[from_ms, to_ms)` 里开始、已结束的运行记录，只由人调（[spec/daemon.md § 26.8](spec/daemon.md#268-rpc)） |
 | `twin.stats` | C→D | `capabilities.twin_stats = true` 时可用（旧 daemon 没有这个字段，读作 false）；`{ days? }` → `{ days: [TwinDayStats] }`，只读（[spec/daemon.md § 26.8](spec/daemon.md#268-rpc)）。该能力同时表示 `twin.get` 带 `last_run` / `next_wake_ms` / `queued` / `deferred`、`TwinRun` 带 `usage` |
 | `twin.questions` | C→D | `{ open_only? }` → `{ questions: [TwinQuestion] }` |
 | `twin.answer` | C→D | `{ id, answer }` → `TwinQuestion` |

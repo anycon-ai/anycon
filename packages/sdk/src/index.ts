@@ -270,6 +270,8 @@ export type {
   TwinRunsParams,
   TwinRunsResult,
   TwinStatsParams,
+  TwinDeleteRunsParams,
+  TwinDeleteRunsResult,
   TwinStatsResult,
   TwinScope,
   TwinSetParams,

@@ -86,6 +86,9 @@ pub struct NodeCapabilities {
     /// （docs/spec/daemon.md § 26.8）。旧 daemon 没有这个字段，读作 false。
     #[serde(default)]
     pub twin_stats: bool,
+    /// 支持 `twin.delete_runs`（删除一段时间里的 Twin 运行记录，docs/spec/daemon.md § 26.8）。旧 daemon 没有这个字段，读作 false。
+    #[serde(default)]
+    pub twin_delete_runs: bool,
     /// 支持 `session.read_file`（读会话里「读文件」调用读的图片 / 文本，docs/protocol.md § 5.4）。旧 daemon 没有这个字段，读作 false。
     #[serde(default)]
     pub session_read_file: bool,

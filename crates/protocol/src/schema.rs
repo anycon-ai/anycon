@@ -76,6 +76,8 @@ pub struct ProtocolSchema {
     pub twin_runs_result: TwinRunsResult,
     pub twin_stats_params: TwinStatsParams,
     pub twin_stats_result: TwinStatsResult,
+    pub twin_delete_runs_params: TwinDeleteRunsParams,
+    pub twin_delete_runs_result: TwinDeleteRunsResult,
     pub twin_run_brief: TwinRunBrief,
     pub twin_day_stats: TwinDayStats,
     pub twin_questions_params: TwinQuestionsParams,

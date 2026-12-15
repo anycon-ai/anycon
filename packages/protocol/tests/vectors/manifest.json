@@ -1372,6 +1372,30 @@
     }
   },
   {
+    "name": "rpc_twin_delete_runs",
+    "type": "rpc",
+    "value": {
+      "id": 30,
+      "jsonrpc": "2.0",
+      "method": "twin.delete_runs",
+      "params": {
+        "from_ms": 1000,
+        "to_ms": 2000
+      }
+    }
+  },
+  {
+    "name": "rpc_twin_delete_runs_result",
+    "type": "rpc",
+    "value": {
+      "id": 30,
+      "jsonrpc": "2.0",
+      "result": {
+        "deleted": 3
+      }
+    }
+  },
+  {
     "name": "rpc_twin_dry_run",
     "type": "rpc",
     "value": {

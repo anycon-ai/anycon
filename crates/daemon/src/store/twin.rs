@@ -381,6 +381,20 @@ impl Store {
         Ok(())
     }
 
+    /// 删除这个请求方在 `[from, to)` 里开始的、已结束的运行，返回删了几条。还在运行的那一次不删（它结束时还会写回来）。
+    /// 运行引用的判断调用留着：今天的调用次数和预算按 `judge_calls` 算，不能因为删了记录就变少。
+    pub async fn delete_twin_runs(&self, requester: &str, from: u64, to: u64) -> Result<u64> {
+        Ok(sqlx::query(
+            "DELETE FROM twin_runs WHERE requester=? AND started_ms>=? AND started_ms<? AND finished_ms IS NOT NULL",
+        )
+        .bind(requester)
+        .bind(from as i64)
+        .bind(to as i64)
+        .execute(self.pool())
+        .await?
+        .rows_affected())
+    }
+
     pub async fn prune_twin(&self, before: u64) -> Result<()> {
         sqlx::query("DELETE FROM twin_runs WHERE finished_ms IS NOT NULL AND started_ms < ?")
             .bind(before as i64)

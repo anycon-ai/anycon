@@ -1003,6 +1003,12 @@
   },
   {
     "direction": "request",
+    "name": "twin.delete_runs",
+    "params": "TwinDeleteRunsParams",
+    "result": "TwinDeleteRunsResult"
+  },
+  {
+    "direction": "request",
     "name": "twin.questions",
     "params": "TwinQuestionsParams",
     "result": "TwinQuestionsResult"

@@ -303,6 +303,8 @@ export const METHODS = {
   TWIN_DRY_RUN: 'twin.dry_run',
   TWIN_RUNS: 'twin.runs',
   TWIN_STATS: 'twin.stats',
+  /** params = TwinDeleteRunsParams → TwinDeleteRunsResult：删除一段时间里开始的、已结束的运行记录；只由人调。 */
+  TWIN_DELETE_RUNS: 'twin.delete_runs',
   TWIN_QUESTIONS: 'twin.questions',
   TWIN_ANSWER: 'twin.answer',
   TWIN_CHANGED: 'twin.changed',

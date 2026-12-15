@@ -30,6 +30,7 @@ export const useTwinLinksTick = create<{ tick: Record<string, number> }>()(() =>
 export const bumpTwinLinks = (id: string): void =>
   useTwinLinksTick.setState((s) => ({ tick: { ...s.tick, [id]: (s.tick[id] ?? 0) + 1 } }))
 export const supportsTwinStats = (id: string): boolean => useNodes.getState().byId[id]?.info?.capabilities.twin_stats === true
+export const supportsTwinDeleteRuns = (id: string): boolean => useNodes.getState().byId[id]?.info?.capabilities.twin_delete_runs === true
 export const supportsTwin = (id: string): boolean => useNodes.getState().byId[id]?.info?.capabilities.twin === true
 export function useTwinAvailable(): boolean {
   return useNodes((s) => s.order.some((id) => s.byId[id]?.info?.capabilities.twin === true))
@@ -52,4 +53,28 @@ export function groupRuns(runs: readonly TwinRun[]): TwinRun[][] {
     else groups.push([run])
   }
   return groups
+}
+
+export interface RunDay {
+  /** 浏览器本地这一天的零点和下一天的零点（`[start, end)`），按天删除时原样交给 `twin.delete_runs`。 */
+  start: number
+  end: number
+  /** 这一天开始的运行，新的在前。 */
+  runs: TwinRun[]
+}
+/** 按浏览器本地日分组，新的一天在前。日界线用本地日期重新构造，夏令时切换日不是 24 小时也不会错位。 */
+export function groupRunsByDay(runs: readonly TwinRun[]): RunDay[] {
+  const days: RunDay[] = []
+  for (const run of runs.toSorted((a, b) => b.started_ms - a.started_ms || b.id.localeCompare(a.id))) {
+    const last = days.at(-1)
+    if (last && run.started_ms >= last.start && run.started_ms < last.end) {
+      last.runs.push(run)
+      continue
+    }
+    const d = new Date(run.started_ms)
+    const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+    const end = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime()
+    days.push({ start, end, runs: [run] })
+  }
+  return days
 }

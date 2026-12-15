@@ -641,6 +641,12 @@ fn main() {
             serde_json::to_value(TwinRunsResult { runs: vec![run.clone()] }).unwrap(),
         ),
         (
+            "delete_runs",
+            methods::TWIN_DELETE_RUNS,
+            serde_json::to_value(TwinDeleteRunsParams { from_ms: 1_000, to_ms: 2_000 }).unwrap(),
+            serde_json::to_value(TwinDeleteRunsResult { deleted: 3 }).unwrap(),
+        ),
+        (
             "stats",
             methods::TWIN_STATS,
             serde_json::to_value(TwinStatsParams { days: Some(7) }).unwrap(),

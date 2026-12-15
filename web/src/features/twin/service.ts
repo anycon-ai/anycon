@@ -1,5 +1,5 @@
 // 所有写操作在线执行；通知合并成一次重读。序号防止旧请求盖掉新快照，清理后在途请求失效。
-import type { TwinAnswerParams, TwinGetResult, TwinQuestion, TwinQuestionNotice, TwinQuestionsResult, TwinRunsResult, TwinSetParams, TwinDryRunResult, TwinStatsResult } from '@/protocol'
+import type { TwinAnswerParams, TwinDeleteRunsResult, TwinGetResult, TwinQuestion, TwinQuestionNotice, TwinQuestionsResult, TwinRun, TwinRunsResult, TwinSetParams, TwinDryRunResult, TwinStatsResult } from '@/protocol'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { useNodes } from '@/stores/nodes'
@@ -99,6 +99,26 @@ export async function dryRunTwin(id: string): Promise<TwinDryRunResult> {
   await syncTwin(id)
   return result
 }
+/**
+ * 删除 `[fromMs, toMs)` 里开始的运行记录（运行记录按天删除）。节点不删还在进行的那一次；本地快照先去掉已结束的，
+ * 不等重读，再重读一次让统计跟上。返回节点删了几条。
+ */
+export async function deleteTwinRuns(id: string, fromMs: number, toMs: number): Promise<number> {
+  requireOnline(id)
+  const started = lifetime(id)
+  const result = await rpc().request<TwinDeleteRunsResult>(id, 'twin.delete_runs', { from_ms: fromMs, to_ms: toMs })
+  checkLifetime(id, started)
+  const cur = useTwin.getState().nodes[id]
+  if (cur) {
+    nextVersion(id)
+    useTwin.getState().patch(id, { runs: cur.runs.filter((r) => !inDeletedRange(r, fromMs, toMs)) })
+  }
+  await syncTwin(id)
+  return result.deleted
+}
+/** 这条运行会不会被 `twin.delete_runs { from_ms, to_ms }` 删掉：在范围里开始、已经结束。 */
+export const inDeletedRange = (r: TwinRun, fromMs: number, toMs: number): boolean =>
+  r.started_ms >= fromMs && r.started_ms < toMs && r.finished_ms != null
 /** 切换趋势区间并按新区间重读；已有的旧区间数据先留着，读到之前不清空。 */
 export async function setTwinStatsRange(id: string, days: number): Promise<void> {
   useTwin.getState().patch(id, { statsDays: days, statsFailed: false })

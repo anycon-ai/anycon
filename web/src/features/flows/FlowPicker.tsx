@@ -19,14 +19,20 @@ export function FlowPicker({ node, routing, flowId, busy, change }: {
 }) {
   const { t } = useTranslation()
   const { items, failed, online } = useLibrary(node, routing)
+  // 「单次会话」在最上面，不进组；下面分「内置模板」「我的流程」两组。
+  const groups = [[t('flows.template'), items?.filter(item => item.builtin)], [t('flows.mine'), items?.filter(item => !item.builtin)]] as const
   return <>
     <label className="block space-y-1 font-medium">
       {t('flows.choose')}
       <Select value={flowId} disabled={busy} onChange={event => change(event.target.value)}>
         <option value="">{t('flows.single')}</option>
-        {routing ? items?.map(item => <option key={item.id} value={item.id} disabled={!!item.errors?.length}>
-          {flowName(t, item.id, item.name)}{item.errors?.length ? ' · ' + t('flows.needsEdit') : ''}
-        </option>) : <option value={BUILTIN_FLOW}>{t('flows.builtin.name')}</option>}
+        {routing ? <>
+          {groups.map(([label, list]) => !!list?.length && <optgroup key={label} label={label}>
+            {list.map(item => <option key={item.id} value={item.id} disabled={!!item.errors?.length}>
+              {flowName(t, item.id, item.name)}{item.errors?.length ? ' · ' + t('flows.needsEdit') : ''}
+            </option>)}
+          </optgroup>)}
+        </> : <optgroup label={t('flows.template')}><option value={BUILTIN_FLOW}>{t('flows.builtin.name')}</option></optgroup>}
       </Select>
     </label>
     {routing && failed && <p role="alert">{t('flows.loadFailed')} <Button disabled={!online} onClick={() => void syncLibrary(node)}>{t('todos.retry')}</Button></p>}

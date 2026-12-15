@@ -17,8 +17,9 @@ interface Library {
 
 export const useLibraries = create<{ nodes: Record<string, Library> }>(() => ({ nodes: {} }))
 const reads = new Map<string, FlowChanged[]>()
-const seeds = new Map<string, { flow: Flow; drafted: boolean }>()
-export function seed(node: string, flow: Flow, drafted = false) { seeds.set(node, { flow, drafted }) }
+// 「复制自」的来源名和定义一样只在内存里，不进历史记录。
+const seeds = new Map<string, { flow: Flow; drafted: boolean; from?: string }>()
+export function seed(node: string, flow: Flow, drafted = false, from?: string) { seeds.set(node, { flow, drafted, ...(from !== undefined && { from }) }) }
 export const pending = (node: string) => seeds.get(node)
 export function clearSeed(node: string) { seeds.delete(node) }
 

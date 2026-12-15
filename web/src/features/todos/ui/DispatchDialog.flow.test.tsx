@@ -186,6 +186,17 @@ it('does not mention approval for a mirrored role whose mode is auto', async () 
   expect(note).not.toHaveTextContent('approval')
 })
 
+it('groups the flows into built-in templates and your flows below the single session', async () => {
+  useNodes.getState().patch(N, { info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_routing: true, worktree: true } }) })
+  rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [builtinFlow(), builtinFlow({ id: 'mine', name: 'My flow', builtin: false })] })
+  render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
+  await screen.findByRole('option', { name: 'My flow' })
+  const picker = screen.getByRole('combobox', { name: 'Which flow to use' })
+  expect(picker.firstElementChild).toHaveTextContent('Single session')
+  expect(within(screen.getByRole('group', { name: 'Built-in templates' })).getAllByRole('option').map(o => o.textContent)).toEqual(['Plan, build, review'])
+  expect(within(screen.getByRole('group', { name: 'Your flows' })).getAllByRole('option').map(o => o.textContent)).toEqual(['My flow'])
+})
+
 it('shows the saved mirror mode and quota alongside a missing check', async () => {
   addMirror({ ...mac, modes: [{ id: 'default', label: 'Default', default: true, risk: 'normal' }, { id: 'auto', label: 'Auto', risk: 'normal', unattended: true }],
     options: [{ id: 'no_push', kind: 'bool', label: 'No push', default: true }] })

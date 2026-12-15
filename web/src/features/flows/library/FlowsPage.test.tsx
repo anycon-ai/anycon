@@ -1,6 +1,6 @@
 import type { HistoryState } from '@tanstack/react-router'
 import type * as Router from '@tanstack/react-router'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { METHODS, type FlowDraftResult, type FlowListResult } from '@/protocol'
@@ -29,6 +29,8 @@ const node = 'n'.repeat(32)
 const info = nodeInfo({ capabilities: { ...nodeInfo().capabilities, flow: true, flow_routing: true }, judge: { backends: [], flow: 'mock', daily_calls: 30 } })
 const saved = { ...builtinFlow(), id: 'mine', name: 'Saved', builtin: false, updated_ms: 4 }
 const config = { paused: false, daily_dispatches: 100, max_sessions: 2 }
+// daemon 发来的 `roles` 按标识符排序。
+const template = { ...builtinFlow(), roles: { coder: {}, planner: {}, reviewer: { differ_from: 'coder' } } }
 let rpc: FakeRpc
 beforeEach(() => {
   navigate.mockReset()
@@ -37,7 +39,7 @@ beforeEach(() => {
   usePrefs.setState({ sidebarNodes: null, sidebarSpace: null })
   rpc = new FakeRpc()
   setRpc(rpc)
-  rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [saved, builtinFlow()] })
+  rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [saved, template] })
   rpc.handlers[METHODS.FLOW_CONFIG_GET] = () => ({ config, today: { dispatches: 1 }, active_sessions: 2 })
   rpc.handlers[METHODS.FLOW_GET] = () => saved
 })
@@ -83,8 +85,6 @@ it('updates config, reads checks on expansion, and copies without writing', asyn
   rpc.handlers[METHODS.FLOW_CONFIG_SET] = () => ({ config: { ...config, paused: true }, today: { dispatches: 2 }, active_sessions: 1 })
   render(<FlowsPage />)
   await screen.findByText('Saved')
-  const links = screen.getAllByRole('link')
-  expect(links.findIndex(el => el.textContent?.includes('Built-in'))).toBeLessThan(links.findIndex(el => el.textContent?.includes('Saved')))
   await user.click(screen.getByRole('switch'))
   expect(rpc.calls.find(c => c.method === METHODS.FLOW_CONFIG_SET)?.params).toEqual({ paused: true })
   act(() => handleNotification(node, METHODS.FLOW_CONFIG_CHANGED, { config: { ...config, max_sessions: 4 } }))
@@ -110,7 +110,7 @@ it.each([[undefined, 960000], [240000, 540000], [720000, 1500000]] as const)('us
   rpc.handlers[METHODS.FLOW_DRAFT] = () => ({ flow: saved, errors: [{ code: 'id' }], warnings: [] })
   const spy = vi.spyOn(rpc, 'request')
   render(<FlowsPage />)
-  fireEvent.click(screen.getByRole('button', { name: /Draft from/ }))
+  await openDraft()
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '  plan  ' } })
   fireEvent.change(screen.getByRole('combobox'), { target: { value: 'proj' } })
   fireEvent.click(screen.getByRole('button', { name: 'Draft' }))
@@ -120,10 +120,15 @@ it.each([[undefined, 960000], [240000, 540000], [720000, 1500000]] as const)('us
   expect(rpc.methods()).not.toContain(METHODS.FLOW_PUT)
 })
 
+async function openDraft() {
+  fireEvent.click(await screen.findByRole('button', { name: 'New flow' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Write a sentence…' }))
+}
+
 it('keeps the description after a refusal and a backend error, ignores a dismissed result', async () => {
   rpc.handlers[METHODS.FLOW_DRAFT] = () => { throw rpcError('invalid', undefined, 'busy') }
   render(<FlowsPage />)
-  fireEvent.click(screen.getByRole('button', { name: /Draft from/ }))
+  await openDraft()
   const submit = screen.getByRole('button', { name: 'Draft' })
   expect(submit).toBeDisabled()
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'keep me' } })
@@ -204,4 +209,84 @@ it('keeps a pending deletion mounted through updates and shows the eventual refu
   expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled()
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+const region = (name: string) => screen.getByRole('region', { name })
+
+it('lists built-in templates and your flows in separate sections', async () => {
+  const user = userEvent.setup()
+  rpc.handlers[METHODS.FLOW_GET] = () => template
+  render(<FlowsPage />)
+  await screen.findByText('Saved')
+  const templates = region('Built-in templates')
+  const row = within(templates).getByRole('listitem')
+  expect(row).toHaveTextContent('Read-only')
+  expect(row).toHaveTextContent(/up to 12 steps/)
+  // 内置模板的角色按步骤先后排，和名字对得上。
+  expect(row).toHaveTextContent('Planner · Builder · Reviewer')
+  expect(row).toHaveTextContent('Up to 74 dispatches')
+  expect(within(row).getByRole('link')).toHaveAttribute('href', '/flows/nnnnnnnn/builtin:plan-build-review')
+  expect(within(row).queryByRole('button', { name: /Actions for/ })).toBeNull()
+  const mine = region('Your flows')
+  expect(within(mine).getByRole('link', { name: /Saved/ })).toBeVisible()
+  expect(within(mine).queryByText('Plan, build, review')).toBeNull()
+  await user.click(within(row).getByRole('button', { name: 'New from this' }))
+  await waitFor(() => expect(navigate).toHaveBeenCalled())
+  expect(pending(node)).toMatchObject({ from: 'Plan, build, review', flow: { name: 'Plan, build, review (copy)', builtin: false } })
+})
+
+it('offers three starts when you have no flows yet', async () => {
+  rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [template] })
+  render(<FlowsPage />)
+  const mine = await screen.findByRole('region', { name: 'Your flows' })
+  expect(mine).toHaveTextContent('You have no flows of your own yet.')
+  fireEvent.click(within(mine).getByRole('button', { name: 'Start from blank' }))
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ params: { node: 'nnnnnnnn', flow: 'new' } }))
+  expect(pending(node)).toBeUndefined()
+  fireEvent.click(within(mine).getByRole('button', { name: 'Start from a template' }))
+  const dialog = await screen.findByRole('dialog', { name: 'New flow' })
+  expect(within(dialog).getByRole('button', { name: /Plan, build, review/ })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  fireEvent.click(within(mine).getByRole('button', { name: 'Draft from a sentence' }))
+  expect(await screen.findByRole('dialog', { name: 'Draft from a sentence' })).toBeVisible()
+})
+
+it('starts a new flow from a template, a sentence or a blank page', async () => {
+  rpc.handlers[METHODS.FLOW_GET] = () => template
+  render(<FlowsPage />)
+  fireEvent.click(await screen.findByRole('button', { name: 'New flow' }))
+  const dialog = await screen.findByRole('dialog', { name: 'New flow' })
+  expect(within(dialog).getByRole('region', { name: /Start from a template/ })).toHaveTextContent('Recommended')
+  fireEvent.click(await within(dialog).findByRole('button', { name: /Plan, build, review/ }))
+  await waitFor(() => expect(navigate).toHaveBeenCalled())
+  expect(pending(node)?.flow.name).toBe('Plan, build, review (copy)')
+  expect(rpc.calls.find(c => c.method === METHODS.FLOW_GET)?.params).toEqual({ id: 'builtin:plan-build-review' })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Create a blank flow' }))
+  expect(navigate).toHaveBeenCalledTimes(2)
+})
+
+it('disables a start that cannot work and says why', async () => {
+  useNodes.getState().setInfo(node, { ...info, judge: { backends: [], flow: null, daily_calls: 30 } })
+  render(<FlowsPage />)
+  fireEvent.click(await screen.findByRole('button', { name: 'New flow' }))
+  const dialog = await screen.findByRole('dialog', { name: 'New flow' })
+  expect(within(dialog).getByRole('button', { name: 'Write a sentence…' })).toBeDisabled()
+  expect(within(dialog).getByText(/needs a judgment backend/)).toBeVisible()
+  expect(within(dialog).getByRole('button', { name: 'Create a blank flow' })).toBeEnabled()
+  act(() => useNodes.getState().patch(node, { conn: 'peer_offline' }))
+  expect(within(dialog).getByRole('button', { name: 'Create a blank flow' })).toBeDisabled()
+  expect(within(dialog).getAllByText('The node is offline.').length).toBeGreaterThan(0)
+})
+
+it('chooses the node inside the new flow dialog when several are selected', async () => {
+  const other = 'o'.repeat(32)
+  useNodes.setState(s => ({ order: [node, other], byId: { ...s.byId, [other]: nodeEntry({ id: other, name: 'Other', info, conn: 'peer_offline' }) } }))
+  render(<FlowsPage />)
+  fireEvent.click(await screen.findByRole('button', { name: 'New flow' }))
+  const dialog = await screen.findByRole('dialog', { name: 'New flow' })
+  const select = within(dialog).getByRole('combobox', { name: 'Node' })
+  expect(select).toHaveValue(node)
+  expect(within(select).getByRole('option', { name: 'Other · The node is offline.' })).toBeTruthy()
+  fireEvent.change(select, { target: { value: other } })
+  expect(within(dialog).getByRole('button', { name: 'Create a blank flow' })).toBeDisabled()
 })

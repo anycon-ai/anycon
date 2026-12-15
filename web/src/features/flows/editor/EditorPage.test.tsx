@@ -8,7 +8,7 @@ import { FakeRpc } from '@/test/fakeRpc'
 import { setRpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { useNodes } from '@/stores/nodes'
-import { forgetLibrary, onFlowChanged } from '../library/store'
+import { forgetLibrary, onFlowChanged, seed } from '../library/store'
 import { EditorPage } from './EditorPage'
 import { Outline } from './Outline'
 import { rows } from '../model/outline'
@@ -114,7 +114,13 @@ it('reuses the UUID after failure, does not send a version and replaces new', as
 it.each([builtinFlow(), { ...flow, format: 2 }, { ...flow, body: [{ kind: 'future' }] }])('opens templates and future steps read-only', async definition => {
   rpc.handlers[METHODS.FLOW_GET] = () => definition
   render(<EditorPage node={node} id="saved" />)
-  expect(await screen.findByLabelText('Flow name')).toHaveAttribute('readonly')
+  if (definition.builtin) {
+    // 内置模板的名字是标题文字，不是置灰的输入框；页首横幅给出「复制一份来修改」。
+    expect(await screen.findByRole('heading', { level: 2, name: 'Plan, build, review' })).toBeVisible()
+    expect(screen.queryByLabelText('Flow name')).toBeNull()
+    expect(screen.getByText(/You can pick this one directly when you dispatch/)).toBeVisible()
+    expect(button('Make a copy to edit')).toBeEnabled()
+  } else expect(await screen.findByLabelText('Flow name')).toHaveAttribute('readonly')
   expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Add step' })).toBeNull()
   // 只读的流程照样能展开看，控件禁用。
@@ -331,4 +337,21 @@ it('offers mirrored roles, explains unavailable agents and saves the chosen mirr
   await check()
   fireEvent.click(button('Save'))
   await waitFor(() => expect(puts()[0]).toMatchObject({ flow: { roles: { writer: { agent: 'a@m1' } } } }))
+})
+
+// 每种情况：读到的定义（新流程是 undefined，复制和起草先放进 seed）、路由里的 id、面包屑的名字、标记。
+type Identity = [string, () => Flow | undefined, string, string, string | null]
+it.each<Identity>([
+  ['a built-in template', () => builtinFlow(), 'saved', 'Plan, build, review', 'Built-in template · read-only'],
+  ['a saved flow', () => flow, 'saved', 'Original', null],
+  ['a blank new flow', () => undefined, 'new', 'Untitled flow', 'Not saved yet'],
+  ['a copy', () => { seed(node, { ...flow, id: 'copy', name: 'Original (copy)' }, false, 'Original'); return undefined }, 'new', 'Original (copy)', 'Copied from “Original”'],
+  ['a draft', () => { seed(node, { ...flow, id: 'draft', name: 'Drafted' }, true); return undefined }, 'new', 'Drafted', 'Drafted from a description'],
+])('names %s in the breadcrumb and marks where it came from', async (_, prepare, id, name, mark) => {
+  const value = prepare()
+  if (value) rpc.handlers[METHODS.FLOW_GET] = () => value
+  render(<EditorPage node={node} id={id} />)
+  expect(await screen.findByRole('heading', { level: 1, name })).toBeVisible()
+  if (mark) expect(screen.getByTestId('flow-mark')).toHaveTextContent(mark)
+  else expect(screen.queryByTestId('flow-mark')).toBeNull()
 })

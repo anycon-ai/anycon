@@ -147,11 +147,23 @@ test.describe.serial('流程', () => {
     await flows.click()
     await expect(page).toHaveURL(/\/flows$/)
     await expect(flows).toHaveAttribute('aria-current', 'page')
-    const builtin = page.getByRole('link', { name: containsText('flows.builtin.name') })
-    await expect(builtin).toContainText(containsText('flows.template'), ready)
+    // 内置模板和自己的流程分两段；模板行标「只读」。
+    const templates = page.getByRole('region', { name: exactText('flows.template') })
+    const builtin = templates.getByRole('link', { name: containsText('flows.builtin.name') })
+    await expect(builtin).toContainText(containsText('flows.readOnly'), ready)
+    await expect(templates.getByRole('button', { name: exactText('flows.basedOn') })).toBeVisible()
     await builtin.click()
+    // 名字是标题文字，只读说明是页首横幅；面包屑最后一段是流程名，旁边标「内置模板 · 只读」。
     await expect(page.getByText(containsText('flows.builtinNote'))).toBeVisible(ready)
-    await expect(field('flows.name')).not.toBeEditable()
+    await expect(
+      page.getByRole('heading', { level: 2, name: exactText('flows.builtin.name') }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('heading', { level: 1, name: exactText('flows.builtin.name') }),
+    ).toBeVisible()
+    await expect(page.getByTestId('flow-mark')).toHaveText(exactText('flows.markBuiltin'))
+    await expect(field('flows.name')).toHaveCount(0)
+    await expect(button('flows.copyToEdit')).toBeVisible()
     // 只读的流程照样能展开一步查看，控件禁用。
     await page
       .getByRole('button', { name: containsText('flows.kind.agent') })
@@ -179,7 +191,9 @@ test.describe.serial('流程', () => {
   })
 
   test('c. 提问、按答案走分支、检查；等节点校验后保存，从流程库重开', async () => {
+    // 「新建流程」先选起点。
     await button('flows.new').click()
+    await button('flows.blankStart').click()
     await field('flows.name').fill(FLOW)
     // daemon 总会加上 “This run’s branch…”。mock 的 ask 模式见到 run 就等审批，plan 模式不会。
     await firstRole().click()

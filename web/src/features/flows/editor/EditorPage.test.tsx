@@ -39,12 +39,16 @@ const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const edit = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } })
 const puts = () => rpc.calls.filter(c => c.method === METHODS.FLOW_PUT).map(c => c.params)
 const check = () => waitFor(() => expect(button('Save')).toBeEnabled(), { timeout: 2500 })
+/** 打开第一张 agent 步骤的卡片（没有标题的步骤按种类命名）。 */
+const openStep = async () => fireEvent.click(await screen.findByRole('button', { name: /^Agent step/ }))
+const openRole = async (name = 'Role 1') => fireEvent.click(await screen.findByRole('button', { name: new RegExp('^' + name) }))
 
 it('discards old validation, shows inline errors and saves using the read version', async () => {
   let first!: (result: FlowValidateResult) => void
   rpc.handlers[METHODS.FLOW_VALIDATE] = () => new Promise<FlowValidateResult>(resolve => { first = resolve })
   rpc.handlers[METHODS.FLOW_PUT] = () => flow
   render(<EditorPage node={node} id="saved" />)
+  await openStep()
   const input = await screen.findByLabelText('Instructions')
   expect(button('Save')).toBeDisabled()
   expect(rpc.methods().filter(m => m === METHODS.FLOW_GET)).toHaveLength(1)
@@ -54,10 +58,13 @@ it('discards old validation, shows inline errors and saves using the read versio
   expect(rpc.methods().filter(m => m === METHODS.FLOW_VALIDATE)).toHaveLength(1)
   rpc.handlers[METHODS.FLOW_VALIDATE] = () => ({ errors: [{ node: 'write', field: 'prompt', code: 'field' }], warnings: [] })
   edit(input, '')
-  await screen.findByText(/Check the required/)
+  // 空着的必填项写缺什么，不标红；行上和底部那一条都是「待填写」。
+  await screen.findByText('No instructions yet')
   await act(async () => first(valid))
   expect(button('Save')).toBeDisabled()
-  expect(input).toHaveAttribute('aria-invalid', 'true')
+  expect(input).toHaveAttribute('aria-invalid', 'false')
+  expect(button(/^Agent step/)).toHaveTextContent('To fill in · No instructions yet')
+  expect(screen.getByText('1 to fill in')).toBeVisible()
   rpc.handlers[METHODS.FLOW_VALIDATE] = () => valid
   edit(input, 'revised')
   await check()
@@ -110,6 +117,12 @@ it.each([builtinFlow(), { ...flow, format: 2 }, { ...flow, body: [{ kind: 'futur
   expect(await screen.findByLabelText('Flow name')).toHaveAttribute('readonly')
   expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Add step' })).toBeNull()
+  // 只读的流程照样能展开看，控件禁用。
+  const row = document.querySelector<HTMLButtonElement>('ol button[aria-expanded]')
+  if (!row) return
+  fireEvent.click(row)
+  expect(row).toHaveAttribute('aria-expanded', 'true')
+  expect(within(document.getElementById(row.getAttribute('aria-controls')!)!).getByLabelText('Step title')).toBeDisabled()
 })
 
 function Editable({ initial = flow }: { initial?: Flow }) {
@@ -132,19 +145,20 @@ it.each([['Loop', 'loop'], ['For each', 'map'], ['Branch', 'choice']])('adds %s 
     await user.keyboard('{Enter}')
   } else await user.click(screen.getByRole('menuitem', { name: label }))
   expect(screen.getByRole('status')).toHaveTextContent('write/0 ' + id + '/0')
-  const row = () => button(/Agent step · write/)
+  const row = () => button(/^Agent step/)
   await user.click(row())
   fireEvent.keyDown(row(), { key: 'ArrowDown', altKey: true })
   expect(screen.getByRole('status')).toHaveTextContent(id + '/0 write/1')
-  expect(row()).toHaveAttribute('aria-current', 'step')
+  expect(row()).toHaveAttribute('aria-expanded', 'true')
   expect(screen.getByLabelText('Instructions')).toHaveValue('Write')
   fireEvent.keyDown(row(), { key: 'ArrowUp', altKey: true })
   expect(screen.getByRole('status')).toHaveTextContent('write/0 ' + id + '/0')
-  expect(row()).toHaveAttribute('aria-current', 'step')
+  expect(row()).toHaveAttribute('aria-expanded', 'true')
   expect(screen.getByLabelText('Instructions')).toHaveValue('Write')
   fireEvent.keyDown(row(), { key: 'ArrowUp', altKey: true })
-  expect(row()).toHaveAttribute('aria-current', 'step')
+  expect(row()).toHaveAttribute('aria-expanded', 'true')
   expect(screen.getByRole('status')).toHaveTextContent('write/0 ' + id + '/0')
+  await waitFor(() => expect(row()).toHaveFocus())
 })
 
 it('restricts enum comparisons and switches to a number input for numeric fields', async () => {
@@ -154,6 +168,7 @@ it('restricts enum comparisons and switches to a number input for numeric fields
       { kind: 'agent', role: 'writer', id: 'score', prompt: 'read', outputs: { n: { type: 'number' }, text: { type: 'text' } } },
     ] },
   ] }} />)
+  fireEvent.click(button(/^Loop/))
   fireEvent.click(button('Add comparison'))
   const select = screen.getByLabelText('Step and field')
   expect(within(select).queryByText(/text/)).toBeNull()
@@ -192,8 +207,13 @@ it('waits for a connection to validate edits, then shows nested output issues fr
   act(() => useNodes.getState().patch(node, { conn: 'ready' }))
   await check()
   fireEvent.click(button('Save'))
-  await screen.findByText(/Check the required/)
+  await waitFor(() => expect(button(/^Agent step/)).toHaveTextContent('Needs changes'))
+  expect(screen.getByText('1 to fix')).toBeVisible()
+  await openStep()
+  // 出错的字段在「更多」里：展开卡片时「更多」也是展开的。
+  expect(screen.getByText(/Check the required/)).toBeVisible()
   expect(screen.getByDisplayValue('3')).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByDisplayValue('3')).toBeVisible()
   expect(button('Save')).toBeDisabled()
 })
 
@@ -203,12 +223,12 @@ it('inserts a review and sends the approved list to the map', async () => {
     { id: 'm', kind: 'map', max: 3, over: { step: 'write', field: 'jobs' }, body: [] },
   ], warnings: [{ node: 'm', field: 'over', code: 'ungated_map' }] })
   render(<EditorPage node={node} id="saved" />)
-  const row = await screen.findByRole('button', { name: /For each · m/ })
+  const row = await screen.findByRole('button', { name: /^For each/ })
   const warning = /An agent wrote this list/
   expect(row.closest('li')).toHaveTextContent(warning)
   expect(within(row.closest('li')!).getByRole('button', { name: /Add a review/ })).toBeEnabled()
   fireEvent.click(row)
-  const panel = within(screen.getByRole('region', { name: 'Steps' }))
+  const panel = within(screen.getByRole('group', { name: 'For each' }))
   expect(panel.getByText(warning)).toBeVisible()
   fireEvent.click(panel.getByRole('button', { name: /Add a review/ }))
   await check()
@@ -217,22 +237,41 @@ it('inserts a review and sends the approved list to the map', async () => {
   expect(body[2]).toMatchObject({ kind: 'map', over: { step: 'gate', field: 'approved' } })
 })
 
-it('returns focus to the active row after dismissing the phone sheet', async () => {
+it('edits in place on a phone too, without a sheet', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
   try {
     const user = userEvent.setup()
     render(<Editable />)
-    const row = button(/Agent step · write/)
+    const row = button(/^Agent step/)
     await user.click(row)
-    expect(within(await screen.findByRole('dialog')).getByLabelText('Instructions')).toBeVisible()
-    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(within(screen.getByRole('group', { name: 'Agent step' })).getByLabelText('Instructions')).toBeVisible()
+    await user.click(button('Collapse'))
     await waitFor(() => expect(row).toHaveFocus())
   } finally { vi.unstubAllGlobals() }
+})
+
+it('focuses the name of a blank flow and only flags it after leaving the field', async () => {
+  rpc.handlers[METHODS.FLOW_VALIDATE] = () => ({ errors: [{ code: 'field', field: 'name' }, { code: 'field', node: 'agent', field: 'prompt' }], warnings: [] })
+  render(<EditorPage node={node} id="new" />)
+  const name = screen.getByLabelText('Flow name')
+  await waitFor(() => expect(name).toHaveFocus())
+  expect(name).toHaveAttribute('placeholder', expect.stringContaining('Plan'))
+  await screen.findByText('2 to fill in', {}, { timeout: 2500 })
+  expect(name).toHaveAttribute('aria-invalid', 'false')
+  expect(screen.queryByText('Enter 1–80 characters.')).toBeNull()
+  // 空白的新流程直接打开第一步。
+  expect(screen.getByLabelText('Instructions')).toBeVisible()
+  fireEvent.blur(name)
+  expect(screen.getByText('Enter 1–80 characters.')).toBeVisible()
+  expect(name).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByText('No flow name yet')).toBeVisible()
 })
 
 it('generates role and step identifiers once and keeps the role reference', async () => {
   render(<EditorPage node={node} id="new" />)
   edit(screen.getByLabelText('Flow name'), 'Draft')
+  await openRole()
   const label = screen.getByLabelText('Display name')
   edit(label, 'QA Reviewer')
   fireEvent.blur(label)
@@ -258,6 +297,8 @@ it('keeps a saved local agent and its settings selectable while the agent is in 
     writer: { agent: 'mock', model: 'mock-large', thinking: 'high', mode: 'plan' },
   } })
   render(<EditorPage node={node} id="saved" />)
+  expect(await screen.findByRole('button', { name: /^Role 1/ })).toHaveTextContent('Mock · Mock Large · Thinking high')
+  await openRole()
   const picker = await screen.findByRole('combobox', { name: 'Agent' })
   expect(within(picker).getAllByRole('option').map(o => o.getAttribute('value'))).toEqual(['', 'mock', 'disabled', 'a@m1'])
   expect(picker).toHaveDisplayValue('Mock')
@@ -280,6 +321,8 @@ it('offers mirrored roles, explains unavailable agents and saves the chosen mirr
   ], 'mirrors')
   rpc.handlers[METHODS.FLOW_PUT] = () => flow
   render(<EditorPage node={node} id="saved" />)
+  expect(await screen.findByRole('button', { name: /^Role 1/ })).toHaveTextContent('Choose when starting')
+  await openRole()
   const picker = await screen.findByRole('combobox', { name: 'Agent' })
   expect(picker).toHaveValue('')
   expect(within(picker).getByRole('option', { name: /Beta.*Mac.*Mirror.*offline/ })).toBeDisabled()

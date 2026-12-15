@@ -18,6 +18,7 @@ const flow = builtinFlow({ id: 'saved', builtin: false, name: 'Original', update
   roles: { writer: {} }, body: [{ kind: 'agent', id: 'write', role: 'writer', prompt: 'Write' }] })
 const unloadBlocked = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
+const openStep = async () => fireEvent.click(await screen.findByRole('button', { name: /^Agent step/ }))
 let history: ReturnType<typeof createBrowserHistory>
 let rpc: FakeRpc
 
@@ -117,6 +118,7 @@ it('guards an edited blank flow until saving replaces the URL and clears both gu
 
 it('replaces the deleted flow route with the recovered flow id', async () => {
   await mount('saved')
+  await openStep()
   fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Recovered work' } })
   act(() => onFlowChanged(node, { id: 'saved', deleted: true }))
   let recovered!: Flow
@@ -131,6 +133,8 @@ it('replaces the deleted flow route with the recovered flow id', async () => {
   await waitFor(() => expect(history.location.pathname).toBe(path + recovered.id))
   expect(recovered.id).toMatch(/^[a-f0-9-]{36}$/)
   expect(replace).toHaveBeenCalledWith(path + recovered.id, expect.anything(), { ignoreBlocker: true })
+  // 换了地址，编辑器按新的流程重新打开，卡片是收着的。
+  await openStep()
   expect(await screen.findByDisplayValue('Recovered work')).toBeVisible()
   expect(await screen.findByText('Saved')).toBeVisible()
   expect(unloadBlocked()).toBe(false)
@@ -166,11 +170,13 @@ it('resets status and guards after accepting the remote version', async () => {
 it('copies the current unsaved definition without asking to discard it', async () => {
   const user = userEvent.setup()
   await mount('saved')
+  await openStep()
   fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'In progress' } })
   expect(unloadBlocked()).toBe(true)
   await user.click(button('More'))
   await user.click(await screen.findByRole('menuitem', { name: 'Make a copy' }))
   expect(await screen.findByDisplayValue('Original (copy)')).toBeVisible()
+  await openStep()
   expect(screen.getByLabelText('Instructions')).toHaveValue('In progress')
   expect(history.location.pathname).toBe(path + 'new')
   expect(screen.queryByRole('dialog')).toBeNull()

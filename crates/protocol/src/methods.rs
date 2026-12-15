@@ -276,6 +276,8 @@ pub const TWIN_DRY_RUN: &str = "twin.dry_run";
 pub const TWIN_RUNS: &str = "twin.runs";
 /// C→D：最近几个本地日的 Twin 统计（`TwinStatsParams` → `TwinStatsResult`），只读。
 pub const TWIN_STATS: &str = "twin.stats";
+/// C→D：删除本机 Twin 在一段时间里开始的、已结束的运行记录（`TwinDeleteRunsParams` → `TwinDeleteRunsResult`）。只由人调。
+pub const TWIN_DELETE_RUNS: &str = "twin.delete_runs";
 pub const TWIN_QUESTIONS: &str = "twin.questions";
 pub const TWIN_ANSWER: &str = "twin.answer";
 pub const TWIN_CHANGED: &str = "twin.changed";
@@ -516,6 +518,7 @@ pub const REGISTRY: &[MethodSpec] = &[
     req(TWIN_DRY_RUN, None, Some("TwinDryRunResult")),
     req(TWIN_RUNS, Some("TwinRunsParams"), Some("TwinRunsResult")),
     req(TWIN_STATS, Some("TwinStatsParams"), Some("TwinStatsResult")),
+    req(TWIN_DELETE_RUNS, Some("TwinDeleteRunsParams"), Some("TwinDeleteRunsResult")),
     req(TWIN_QUESTIONS, Some("TwinQuestionsParams"), Some("TwinQuestionsResult")),
     req(TWIN_ANSWER, Some("TwinAnswerParams"), Some("TwinQuestion")),
     notif(TWIN_CHANGED, "TwinChanged"),

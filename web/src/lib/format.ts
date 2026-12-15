@@ -21,6 +21,8 @@ function perLanguage<T>(make: (lang: string) => T): (lang: string) => T {
 
 const relativeFormat = perLanguage((lang) => new Intl.RelativeTimeFormat(lang, { numeric: 'auto', style: 'short' }))
 const dateFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang))
+const dayFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang, { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' }))
+const timeFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang, { timeStyle: 'short' }))
 const dateTimeFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'short' }))
 const costFormat = perLanguage((lang) => new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 2 }))
 const zeroCostFormat = perLanguage((lang) => new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 0, maximumFractionDigits: 0 }))
@@ -82,6 +84,16 @@ export function formatRelative(ts: number, lang: string, now: number = Date.now(
 
 export function formatDateTime(ts: number, lang: string): string {
   return formatDate(ts, dateTimeFormat(lang))
+}
+
+/** 分组标题用的日期：带星期，不带时间（例如「2026年12月14日周一」「Mon, December 14, 2026」）。 */
+export function formatDay(ts: number, lang: string): string {
+  return formatDate(ts, dayFormat(lang))
+}
+
+/** 只有几点几分（日期已经写在别处时用）。 */
+export function formatTime(ts: number, lang: string): string {
+  return formatDate(ts, timeFormat(lang))
 }
 
 /** 时间戳超出范围（`Invalid Date`）时和 `toLocaleString` 一样返回 "Invalid Date"：`Intl.DateTimeFormat#format` 会抛错。 */

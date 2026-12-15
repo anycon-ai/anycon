@@ -693,6 +693,23 @@ fn pr_line(s: &PrSnapshot) -> String {
     )
 }
 
+/// `twin.delete_runs`：人删除一段时间里的运行记录（Web 的运行记录按天删除）。删了东西就广播 `twin.changed`，
+/// 其他客户端据此重读列表和统计；状态没变也要发，所以不走 `changed`。
+pub async fn delete_runs(c: &Ctx, caller: &Caller, p: TwinDeleteRunsParams) -> Result<TwinDeleteRunsResult> {
+    human(caller)?;
+    if p.to_ms <= p.from_ms {
+        return Err(invalid("to_ms", "out_of_range"));
+    }
+    let deleted = c.store.delete_twin_runs(LOCAL, p.from_ms, p.to_ms).await.map_err(internal)?;
+    if deleted > 0 {
+        let scope = c.store.twin_scope(LOCAL).await.map_err(internal)?;
+        let state = local_status(c, &scope).await?.state;
+        c.twin.pending.lock().unwrap().state = Some(state);
+        c.clients.broadcast(methods::TWIN_CHANGED, TwinChanged { state, run: None });
+    }
+    Ok(TwinDeleteRunsResult { deleted: u32::try_from(deleted).unwrap_or(u32::MAX) })
+}
+
 pub async fn wake(c: &Ctx, caller: &Caller) -> Result<Empty> {
     human(caller)?;
     c.twin.trigger(c, TwinTrigger::Manual).await?;

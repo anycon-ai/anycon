@@ -390,6 +390,60 @@ describe('Twin page when not configured', () => {
   })
 })
 
+describe('Twin page run history by day', () => {
+  const day = 86_400_000
+  const withDelete = (): void =>
+    useNodes.setState((s) => ({ byId: { ...s.byId, [A]: { ...s.byId[A]!, info: { ...s.byId[A]!.info!, capabilities: { ...s.byId[A]!.info!.capabilities, twin_delete_runs: true } } } } }))
+  it('groups runs by local day, newest first, with only the newest day open', async () => {
+    daemon.runs = [twinRun({ id: 'today', started_ms: midnight + 3_600_000, finished_ms: midnight + 3_600_100 }), twinRun({ id: 'yesterday', started_ms: midnight - day + 3_600_000, finished_ms: midnight - day + 3_600_100 })]
+    await load()
+    const days = await screen.findAllByTestId('twin-run-day')
+    expect(days).toHaveLength(2)
+    expect(within(days[0]!).getAllByTestId('twin-run')).toHaveLength(1)
+    expect(within(days[1]!).queryByTestId('twin-run')).not.toBeInTheDocument()
+    expect(days[1]).toHaveTextContent('1 run')
+    // 没有 `twin_delete_runs` 的节点不给删除按钮
+    expect(screen.queryByTestId('twin-delete-day')).not.toBeInTheDocument()
+  })
+  it('a run link opens the day it belongs to', async () => {
+    daemon.runs = [twinRun({ id: 'today', started_ms: midnight + 3_600_000 }), twinRun({ id: 'old', started_ms: midnight - 3 * day })]
+    render(<TwinPage node={A} run="old" />)
+    const days = await screen.findAllByTestId('twin-run-day')
+    expect(within(days[1]!).getByTestId('twin-run')).toBeInTheDocument()
+  })
+  it('deletes a whole day on the node after confirming, and leaves the other days', async () => {
+    withDelete()
+    daemon.runs = [
+      twinRun({ id: 'today', started_ms: midnight + 3_600_000, finished_ms: midnight + 3_600_100 }),
+      twinRun({ id: 'y1', started_ms: midnight - day + 3_600_000, finished_ms: midnight - day + 3_600_100 }),
+      twinRun({ id: 'y2', started_ms: midnight - 1_000, finished_ms: midnight - 900 }),
+    ]
+    await load()
+    const days = await screen.findAllByTestId('twin-run-day')
+    await userEvent.click(within(days[1]!).getByRole('button', { name: "Delete this day's runs" }))
+    const dialog = await screen.findByTestId('twin-delete-day-dialog')
+    expect(dialog).toHaveTextContent('A run still in progress is kept')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.getAllByTestId('twin-run-day')).toHaveLength(1))
+    expect(calls('twin.delete_runs').map((c) => c.params)).toEqual([{ from_ms: new Date(midnight - day).setHours(0, 0, 0, 0), to_ms: midnight }])
+    expect(daemon.runs.map((r) => r.id)).toEqual(['today'])
+    expect(screen.queryByTestId('twin-delete-day-dialog')).not.toBeInTheDocument()
+  })
+  it('keeps the dialog open with the error when deleting fails', async () => {
+    withDelete()
+    daemon.runs = [twinRun({ id: 'today', started_ms: midnight + 3_600_000, finished_ms: midnight + 3_600_100 })]
+    rpc.handlers['twin.delete_runs'] = () => {
+      throw rpcError('internal')
+    }
+    await load()
+    await userEvent.click(await screen.findByRole('button', { name: "Delete this day's runs" }))
+    const dialog = await screen.findByTestId('twin-delete-day-dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument()
+    expect(screen.getAllByTestId('twin-run')).toHaveLength(1)
+  })
+})
+
 describe('Twin page overview', () => {
   it('summarises the configuration on one line with a settings link', async () => {
     set({ scope: { paused: false, projects: ['web', 'api'], agent: 'mock', mode: 'auto', max_sessions: 3, daily_dispatches: 12 } })
@@ -733,6 +787,6 @@ describe('Twin page run history', () => {
   })
   it('reports a cleaned up run', async () => {
     render(<TwinPage node={A} run="gone" />)
-    expect(await screen.findByText('This run is no longer available (records are kept for 90 days).')).toBeInTheDocument()
+    expect(await screen.findByText('This run is no longer available (records are kept for 90 days and can be deleted).')).toBeInTheDocument()
   })
 })

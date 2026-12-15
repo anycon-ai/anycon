@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Twin page: the run history is grouped by day (newest first; older days start folded), and each day has a delete button that removes every run that started that day from the node, including runs not loaded on the page. A run still in progress is kept, and today's judgment-call budget is not affected. Deleted runs no longer count in the trend.
+- Protocol: `twin.delete_runs { from_ms, to_ms }` → `{ deleted }` deletes the local twin's finished runs that started in the range; only a person can call it, and it broadcasts `twin.changed`. `node.info.capabilities.twin_delete_runs` says the daemon has it. The SDK wraps it as `node.twin.deleteRuns`.
+
 ### Fixed
 
 - On iPhone, tapping the "+" button in a session opened the keyboard on top of the composer, so you could not see what you typed until the keyboard was dismissed. The composer now moves above the keyboard as it did before the button existed.

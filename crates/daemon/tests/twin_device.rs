@@ -169,6 +169,7 @@ const DENIED: &[&str] = &[
     methods::TWIN_DRY_RUN,
     methods::TWIN_RUNS,
     methods::TWIN_STATS,
+    methods::TWIN_DELETE_RUNS,
     methods::TWIN_QUESTIONS,
     methods::TWIN_ANSWER,
     methods::TWIN_LINK,

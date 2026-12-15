@@ -19,7 +19,7 @@ import { StatusHead } from '@/features/twin/StatusHead'
 import { ConfigSummary, HealthAlert, TodayTiles } from '@/features/twin/Summary'
 import { NowSections } from '@/features/twin/Now'
 import { Trend } from '@/features/twin/Trend'
-import { syncTwin, wantTwinStats } from '@/features/twin/service'
+import { inDeletedRange, syncTwin, wantTwinStats } from '@/features/twin/service'
 import { useTwin, useTwinNodeIds } from '@/features/twin/store'
 
 export function TwinPage({ node, run }: { node?: string; run?: string }) {
@@ -131,7 +131,7 @@ function TwinCard({ node, runId }: { node: NodeEntry; runId?: string }) {
             </>
           ) : null}
           {runMissing ? <p role="status">{t('twin.runGone')}</p> : null}
-          {entry?.runs.length || configured || runId ? <RunHistory key={runId} nodeId={node.id} runs={[...(entry?.runs ?? []), ...older].filter((r, i, all) => all.findIndex((x) => x.id === r.id) === i)} runId={runId} /> : null}
+          {entry?.runs.length || configured || runId ? <RunHistory key={runId} nodeId={node.id} runs={[...(entry?.runs ?? []), ...older].filter((r, i, all) => all.findIndex((x) => x.id === r.id) === i)} runId={runId} onDeleted={(from, to) => setOlder((old) => old.filter((r) => !inDeletedRange(r, from, to)))} /> : null}
           {(entry?.runs.length ?? 0) >= 50 && before !== 0 ? (
             <Button
               disabled={!online || busy}

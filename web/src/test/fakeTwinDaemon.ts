@@ -1,5 +1,5 @@
 // Twin 界面的假节点：可控制状态、运行和问题，记录协议参数及拒绝。
-import type { TwinAnswerParams, TwinGetParams, TwinGetResult, TwinLink, TwinLinkParams, TwinPeerStatus, TwinQuestion, TwinRun, TwinSetParams, TwinStatsParams, TwinDayStats, TwinUnlinkParams } from '@/protocol'
+import type { TwinAnswerParams, TwinDeleteRunsParams, TwinGetParams, TwinGetResult, TwinLink, TwinLinkParams, TwinPeerStatus, TwinQuestion, TwinRun, TwinSetParams, TwinStatsParams, TwinDayStats, TwinUnlinkParams } from '@/protocol'
 import { type FakeRpc, rpcError } from './fakeRpc'
 export const twinValue = (over: Partial<TwinGetResult> = {}): TwinGetResult => ({
   enabled: true,
@@ -118,6 +118,13 @@ export class FakeTwinDaemon {
     rpc.handlers['twin.runs'] = (raw) => {
       const p = raw as { before_ms?: number; limit?: number }
       return { runs: this.runs.filter((r) => p.before_ms === undefined || r.started_ms < p.before_ms).slice(0, p.limit ?? 50) }
+    }
+    rpc.handlers['twin.delete_runs'] = (raw) => {
+      const p = raw as TwinDeleteRunsParams
+      const gone = (r: TwinRun) => r.started_ms >= p.from_ms && r.started_ms < p.to_ms && r.finished_ms != null
+      const deleted = this.runs.filter(gone).length
+      this.runs = this.runs.filter((r) => !gone(r))
+      return { deleted }
     }
     rpc.handlers['twin.stats'] = (raw) => {
       if (this.failStats) throw rpcError('internal')

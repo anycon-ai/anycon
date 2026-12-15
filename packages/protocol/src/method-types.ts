@@ -223,6 +223,8 @@ import type {
   TrashEntry,
   TwinAnswerParams,
   TwinChanged,
+  TwinDeleteRunsParams,
+  TwinDeleteRunsResult,
   TwinDryRunResult,
   TwinGetParams,
   TwinGetResult,
@@ -401,6 +403,7 @@ export interface RequestMethods {
   'twin.dry_run': { params: Empty; result: TwinDryRunResult }
   'twin.runs': { params: TwinRunsParams; result: TwinRunsResult }
   'twin.stats': { params: TwinStatsParams; result: TwinStatsResult }
+  'twin.delete_runs': { params: TwinDeleteRunsParams; result: TwinDeleteRunsResult }
   'twin.questions': { params: TwinQuestionsParams; result: TwinQuestionsResult }
   'twin.answer': { params: TwinAnswerParams; result: TwinQuestion }
   'twin.link': { params: TwinLinkParams; result: TwinLink }

@@ -70,6 +70,8 @@ import {
   type TwinRunsParams,
   type TwinRunsResult,
   type TwinStatsParams,
+  type TwinDeleteRunsParams,
+  type TwinDeleteRunsResult,
   type TwinStatsResult,
   type TwinSetParams,
   type TwinUnlinkParams,
@@ -854,6 +856,8 @@ export class Node extends Emitter<NodeEvents> {
     // 最近几个本地日的统计（只读、只统计本机 Twin）；`days` 1..=90，缺省 7。节点 `capabilities.twin_stats` 为 true 才有，旧节点回 `unsupported`。
     stats: (params: TwinStatsParams = {}): Promise<TwinStatsResult> =>
       this.call('twin.stats', params),
+    // 删除 `[from_ms, to_ms)` 里开始、已结束的运行记录；节点 `capabilities.twin_delete_runs` 为 true 才有，只由人调。
+    deleteRuns: (params: TwinDeleteRunsParams): Promise<TwinDeleteRunsResult> => this.call('twin.delete_runs', params),
     questions: (params: TwinQuestionsParams = {}): Promise<TwinQuestionsResult> =>
       this.call('twin.questions', params),
     answer: (params: TwinAnswerParams): Promise<TwinQuestion> => this.call('twin.answer', params),

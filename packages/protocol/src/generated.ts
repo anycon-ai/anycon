@@ -1829,6 +1829,8 @@ export interface ProtocolSchema {
   twin_changed: TwinChanged;
   twin_day_stats: TwinDayStats;
   twin_decision: TwinDecision;
+  twin_delete_runs_params: TwinDeleteRunsParams;
+  twin_delete_runs_result: TwinDeleteRunsResult;
   twin_dry_run_result: TwinDryRunResult;
   twin_get_params: TwinGetParams;
   twin_get_result: TwinGetResult;
@@ -4756,6 +4758,10 @@ export interface NodeCapabilities {
    */
   twin?: boolean;
   /**
+   * 支持 `twin.delete_runs`（删除一段时间里的 Twin 运行记录，docs/spec/daemon.md § 26.8）。旧 daemon 没有这个字段，读作 false。
+   */
+  twin_delete_runs?: boolean;
+  /**
    * daemon 提供 `twin.stats`，`twin.get` 带 `last_run` / `next_wake_ms` / `queued` / `deferred`，`TwinRun` 带 `usage`
    * （docs/spec/daemon.md § 26.8）。旧 daemon 没有这个字段，读作 false。
    */
@@ -6927,6 +6933,25 @@ export interface TwinRunCounts {
   done?: number;
   failed?: number;
   idle?: number;
+}
+/**
+ * `twin.delete_runs` 的参数：删除本机 Twin 在 `[from_ms, to_ms)` 里开始的运行记录。日界线由客户端按自己的时区算好再传。
+ */
+export interface TwinDeleteRunsParams {
+  from_ms: number;
+  /**
+   * 不含；必须大于 `from_ms`，否则 `invalid`，`data.field = "to_ms"`。
+   */
+  to_ms: number;
+}
+/**
+ * `twin.delete_runs` 的结果。
+ */
+export interface TwinDeleteRunsResult {
+  /**
+   * 删掉了几条。还没结束的运行不删，也不计入。
+   */
+  deleted: number;
 }
 export interface TwinDryRunResult {
   run: TwinRun;

@@ -5,18 +5,19 @@ import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import type { TwinRun, TwinSkipReason } from '@/protocol'
 import { shortNodeId } from '@/lib/ids'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatDay, formatTime } from '@/lib/format'
 import { describeError } from '@/lib/errors'
 import { useNodes } from '@/stores/nodes'
 import { useTodos } from '@/features/todos/store'
 import { Button } from '@/ui/Button'
+import { Dialog } from '@/ui/Overlay'
 import { cn } from '@/ui/cn'
-import { setTwin } from './service'
-import { groupRuns, useTwin, useTwinNodeIds } from './store'
+import { deleteTwinRuns, setTwin } from './service'
+import { groupRuns, groupRunsByDay, useTwin, useTwinNodeIds, type RunDay } from './store'
 import { usePeerName } from './peer'
 import { usageText } from './usage'
 import { ResultDot, SectionTitle } from './viz'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, Trash2 } from 'lucide-react'
 
 export function Decisions({ nodeId, run }: { nodeId: string; run: TwinRun }) {
   const { t } = useTranslation()
@@ -79,15 +80,107 @@ function DecisionNode({ id }: { id: string }) {
   const name = usePeerName(id)
   return <p data-testid="twin-decision-node">{t('twin.remote.target', { node: name })}</p>
 }
-export function RunHistory({ nodeId, runs, runId }: { nodeId: string; runs: TwinRun[]; runId?: string }) {
-  const { t } = useTranslation()
+/**
+ * 运行记录按浏览器本地日分组，新的一天在前；最新的一天和深链目标所在的那天默认展开。节点支持 `twin_delete_runs` 时
+ * 每天的标题行有删除按钮，删掉节点上这一天开始的全部运行（包括这里还没翻到的），确认之后才删。
+ * `onDeleted` 让调用方把自己另外翻出来的更早的页也去掉。
+ */
+export function RunHistory({ nodeId, runs, runId, onDeleted }: { nodeId: string; runs: TwinRun[]; runId?: string; onDeleted?: (fromMs: number, toMs: number) => void }) {
+  const { t, i18n } = useTranslation()
+  const canDelete = useNodes((s) => s.byId[nodeId]?.conn === 'ready' && s.byId[nodeId]?.info?.capabilities.twin_delete_runs === true)
+  const [deleting, setDeleting] = useState<RunDay | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const days = groupRunsByDay(runs)
+  const remove = async (day: RunDay): Promise<void> => {
+    setBusy(true)
+    setError('')
+    try {
+      await deleteTwinRuns(nodeId, day.start, day.end)
+      onDeleted?.(day.start, day.end)
+      setDeleting(null)
+    } catch (e) {
+      setError(describeError(e, t))
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <section className="space-y-2">
       <SectionTitle>{t('twin.runs')}</SectionTitle>
-      {runs.length ? (
-        // 外框 overflow-hidden（圆角）：里面的展开按钮焦点框往里画（-outline-offset-2），不然被裁掉
+      {days.length ? (
+        <div className="space-y-3">
+          {days.map((day, i) => (
+            <RunDayGroup
+              key={day.start}
+              nodeId={nodeId}
+              day={day}
+              runId={runId}
+              defaultOpen={i === 0 || day.runs.some((r) => r.id === runId)}
+              onDelete={canDelete ? () => setDeleting(day) : undefined}
+            />
+          ))}
+        </div>
+      ) : (
+        <p className="text-sm text-fg-subtle">{t('twin.noRuns')}</p>
+      )}
+      <Dialog
+        open={deleting !== null}
+        onOpenChange={(o) => {
+          if (!o && !busy) {
+            setDeleting(null)
+            setError('')
+          }
+        }}
+        title={t('twin.deleteDayTitle', { date: deleting ? formatDay(deleting.start, i18n.language) : '' })}
+        description={t('twin.deleteDayBody')}
+        closeLabel={t('common.close')}
+        testId="twin-delete-day-dialog"
+      >
+        {error ? (
+          <p role="alert" className="mb-3 text-sm text-danger">
+            {error}
+          </p>
+        ) : null}
+        <div className="flex justify-end gap-2">
+          <Button
+            variant="outline"
+            onClick={() => {
+              setDeleting(null)
+              setError('')
+            }}
+            disabled={busy}
+          >
+            {t('common.cancel')}
+          </Button>
+          <Button variant="danger" loading={busy} onClick={() => deleting && void remove(deleting)} data-testid="twin-delete-day-confirm">
+            {t('twin.deleteDayConfirm')}
+          </Button>
+        </div>
+      </Dialog>
+    </section>
+  )
+}
+function RunDayGroup({ nodeId, day, runId, defaultOpen, onDelete }: { nodeId: string; day: RunDay; runId?: string; defaultOpen: boolean; onDelete?: () => void }) {
+  const { t, i18n } = useTranslation()
+  return (
+    <Collapsible.Root defaultOpen={defaultOpen} className="group/day space-y-1.5" data-testid="twin-run-day">
+      <div className="flex min-h-8 items-center gap-2">
+        <Collapsible.Trigger className="flex min-h-8 min-w-0 grow items-center gap-2 rounded text-left text-sm hover:text-fg">
+          <ChevronRight className="size-3.5 shrink-0 text-fg-subtle transition-transform group-data-[state=open]/day:rotate-90" aria-hidden />
+          <span className="font-medium">{formatDay(day.start, i18n.language)}</span>
+          <span className="text-xs tabular-nums text-fg-subtle">{t('twin.dayRuns', { count: day.runs.length })}</span>
+        </Collapsible.Trigger>
+        {onDelete ? (
+          <Button size="icon-sm" variant="ghost" aria-label={t('twin.deleteDay')} title={t('twin.deleteDay')} onClick={onDelete} data-testid="twin-delete-day">
+            <Trash2 className="size-4" aria-hidden />
+          </Button>
+        ) : null}
+      </div>
+      <Collapsible.Content>
+        {/* 外框 overflow-hidden（圆角）：里面的展开按钮焦点框往里画（-outline-offset-2），不然被裁掉 */}
         <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
-          {groupRuns(runs).map((group) =>
+          {groupRuns(day.runs).map((group) =>
             group.length > 1 ? (
               <Collapsible.Root key={group[0]!.id} defaultOpen={group.some((r) => r.id === runId)} className="group/idle">
                 <Collapsible.Trigger className="flex min-h-10 w-full items-center gap-2 px-3 text-left text-sm text-fg-muted hover:bg-bg-hover focus-visible:-outline-offset-2">
@@ -105,10 +198,8 @@ export function RunHistory({ nodeId, runs, runId }: { nodeId: string; runs: Twin
             ),
           )}
         </div>
-      ) : (
-        <p className="text-sm text-fg-subtle">{t('twin.noRuns')}</p>
-      )}
-    </section>
+      </Collapsible.Content>
+    </Collapsible.Root>
   )
 }
 function RunLine({ nodeId, run, open }: { nodeId: string; run: TwinRun; open: boolean }) {
@@ -121,7 +212,9 @@ function RunLine({ nodeId, run, open }: { nodeId: string; run: TwinRun; open: bo
         {/* 左边是时间、触发和结果，右边是数量和用量；放不下时右边换到下一行，不叠在一起 */}
         <span className="flex min-w-0 grow items-center gap-2">
           <ResultDot run={run} />
-          <span className="shrink-0 tabular-nums">{formatDateTime(run.started_ms, i18n.language)}</span>
+          <span className="shrink-0 tabular-nums" title={formatDateTime(run.started_ms, i18n.language)}>
+            {formatTime(run.started_ms, i18n.language)}
+          </span>
           <span className="min-w-0 truncate text-fg-muted">
             {run.triggers.map((x) => t(`twin.trigger.${x}`)).join(', ')} · {t(`twin.result.${run.result}`)}
           </span>

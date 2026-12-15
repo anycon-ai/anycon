@@ -176,7 +176,14 @@ impl Rpc {
         if caller.is_twin_device() {
             crate::twin_device::authorize(c, caller, method, &p).await?;
         }
-        if matches!(method, methods::TWIN_SET | methods::TWIN_WAKE | methods::TWIN_DRY_RUN | methods::TWIN_ANSWER) {
+        if matches!(
+            method,
+            methods::TWIN_SET
+                | methods::TWIN_WAKE
+                | methods::TWIN_DRY_RUN
+                | methods::TWIN_ANSWER
+                | methods::TWIN_DELETE_RUNS
+        ) {
             crate::twin::human(caller)?;
         }
         let native_query = match method {
@@ -275,6 +282,7 @@ impl Rpc {
                     .map_err(|_| err(ErrorCode::Internal, "twin storage error"))?,
             }),
             methods::TWIN_STATS => ok(crate::twin::stats(c, params(p)?).await?),
+            methods::TWIN_DELETE_RUNS => ok(crate::twin::delete_runs(c, caller, params(p)?).await?),
             methods::TWIN_QUESTIONS => {
                 let p: anycon_protocol::TwinQuestionsParams = params(p)?;
                 ok(anycon_protocol::TwinQuestionsResult {
@@ -1282,6 +1290,7 @@ impl Rpc {
                 todo_repeat_interval: true,
                 todo_repeat_state: true,
                 twin_stats: true,
+                twin_delete_runs: true,
                 session_read_file: true,
                 judge_backends: true,
                 preview_ports_admin: true,

@@ -201,10 +201,46 @@ async fn mcp_writes_are_forbidden_and_reads_work() {
     for method in [methods::TWIN_GET, methods::TWIN_RUNS, methods::TWIN_STATS, methods::TWIN_QUESTIONS] {
         c.call::<Value>(&td, method, json!({})).await.unwrap();
     }
-    for method in [methods::TWIN_SET, methods::TWIN_WAKE, methods::TWIN_DRY_RUN, methods::TWIN_ANSWER] {
-        let params = if method == methods::TWIN_ANSWER { json!({"id":"q","answer":"a"}) } else { json!({}) };
+    for method in
+        [methods::TWIN_SET, methods::TWIN_WAKE, methods::TWIN_DRY_RUN, methods::TWIN_ANSWER, methods::TWIN_DELETE_RUNS]
+    {
+        let params = match method {
+            methods::TWIN_ANSWER => json!({"id":"q","answer":"a"}),
+            methods::TWIN_DELETE_RUNS => json!({"from_ms":0,"to_ms":1}),
+            _ => json!({}),
+        };
         assert_eq!(c.call::<Value>(&td, method, params).await.unwrap_err().stable_code(), Some(ErrorCode::Forbidden));
     }
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn delete_runs_removes_finished_local_runs_in_the_range() {
+    let (td, _) = fixture(false).await;
+    let mut client = td.local_cli_client();
+    let store = &td.ctx.store;
+    for (id, started) in [("before", 999), ("first", 1_000), ("last", 1_999), ("after", 2_000)] {
+        store.save_twin_run(&stat_run(id, started, false, TwinRunResult::Idle, vec![], &[])).await.unwrap();
+    }
+    let mut running = stat_run("running", 1_500, false, TwinRunResult::Idle, vec![], &[]);
+    running.finished_ms = None;
+    store.save_twin_run(&running).await.unwrap();
+    let mut device = stat_run("device", 1_500, false, TwinRunResult::Idle, vec![], &[]);
+    device.requester = "twin-device".into();
+    store.save_twin_run(&device).await.unwrap();
+
+    let r: TwinDeleteRunsResult =
+        client.call(&td, methods::TWIN_DELETE_RUNS, json!({"from_ms":1_000,"to_ms":2_000})).await.unwrap();
+    assert_eq!(r.deleted, 2);
+    assert!(client.wait_notification(Duration::from_secs(5), |n| n.method == methods::TWIN_CHANGED).await.is_some());
+    let mut left: Vec<String> =
+        store.twin_runs(LOCAL, TwinRunsParams::default()).await.unwrap().into_iter().map(|r| r.id).collect();
+    left.sort();
+    assert_eq!(left, ["after", "before", "running"]);
+    assert_eq!(store.twin_runs("twin-device", TwinRunsParams::default()).await.unwrap().len(), 1);
+
+    let err = client.call::<Value>(&td, methods::TWIN_DELETE_RUNS, json!({"from_ms":5,"to_ms":5})).await.unwrap_err();
+    assert_eq!(err.stable_code(), Some(ErrorCode::Invalid));
     td.shutdown().await;
 }
 

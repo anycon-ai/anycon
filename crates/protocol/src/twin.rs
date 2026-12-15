@@ -277,6 +277,21 @@ pub struct TwinRunsResult {
     pub runs: Vec<TwinRun>,
 }
 
+/// `twin.delete_runs` 的参数：删除本机 Twin 在 `[from_ms, to_ms)` 里开始的运行记录。日界线由客户端按自己的时区算好再传。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TwinDeleteRunsParams {
+    pub from_ms: TimestampMs,
+    /// 不含；必须大于 `from_ms`，否则 `invalid`，`data.field = "to_ms"`。
+    pub to_ms: TimestampMs,
+}
+
+/// `twin.delete_runs` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TwinDeleteRunsResult {
+    /// 删掉了几条。还没结束的运行不删，也不计入。
+    pub deleted: u32,
+}
+
 /// `twin.stats` 的参数。只统计本机 Twin。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TwinStatsParams {

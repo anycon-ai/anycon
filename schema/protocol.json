@@ -8553,6 +8553,11 @@
           "description": "支持 Twin 的调度和 RPC。",
           "type": "boolean"
         },
+        "twin_delete_runs": {
+          "default": false,
+          "description": "支持 `twin.delete_runs`（删除一段时间里的 Twin 运行记录，docs/spec/daemon.md § 26.8）。旧 daemon 没有这个字段，读作 false。",
+          "type": "boolean"
+        },
         "twin_stats": {
           "default": false,
           "description": "daemon 提供 `twin.stats`，`twin.get` 带 `last_run` / `next_wake_ms` / `queued` / `deferred`，`TwinRun` 带 `usage`\n（docs/spec/daemon.md § 26.8）。旧 daemon 没有这个字段，读作 false。",
@@ -16934,6 +16939,42 @@
       ],
       "type": "string"
     },
+    "TwinDeleteRunsParams": {
+      "description": "`twin.delete_runs` 的参数：删除本机 Twin 在 `[from_ms, to_ms)` 里开始的运行记录。日界线由客户端按自己的时区算好再传。",
+      "properties": {
+        "from_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to_ms": {
+          "description": "不含；必须大于 `from_ms`，否则 `invalid`，`data.field = \"to_ms\"`。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from_ms",
+        "to_ms"
+      ],
+      "type": "object"
+    },
+    "TwinDeleteRunsResult": {
+      "description": "`twin.delete_runs` 的结果。",
+      "properties": {
+        "deleted": {
+          "description": "删掉了几条。还没结束的运行不删，也不计入。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "deleted"
+      ],
+      "type": "object"
+    },
     "TwinDryRunResult": {
       "properties": {
         "run": {
@@ -19579,6 +19620,12 @@
     "twin_decision": {
       "$ref": "#/definitions/TwinDecision"
     },
+    "twin_delete_runs_params": {
+      "$ref": "#/definitions/TwinDeleteRunsParams"
+    },
+    "twin_delete_runs_result": {
+      "$ref": "#/definitions/TwinDeleteRunsResult"
+    },
     "twin_dry_run_result": {
       "$ref": "#/definitions/TwinDryRunResult"
     },
@@ -19776,6 +19823,8 @@
     "twin_runs_result",
     "twin_stats_params",
     "twin_stats_result",
+    "twin_delete_runs_params",
+    "twin_delete_runs_result",
     "twin_run_brief",
     "twin_day_stats",
     "twin_questions_params",
@@ -21112,6 +21161,12 @@
       "name": "twin.stats",
       "params": "TwinStatsParams",
       "result": "TwinStatsResult"
+    },
+    {
+      "direction": "request",
+      "name": "twin.delete_runs",
+      "params": "TwinDeleteRunsParams",
+      "result": "TwinDeleteRunsResult"
     },
     {
       "direction": "request",

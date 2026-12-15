@@ -1,5 +1,6 @@
 // 规则上的动作：确认 / 否决 / 停用 / 启用（带着看到它时的版本，`if_updated_ms`）、改、改完确认、删除（先确认）。
-// 规则页和「待处理」的详情共用，对话框（编辑器、删除确认）也在这里。失败时 toast 里写原因；别处改过这条规则的，说明并让界面显示新版本。
+// 规则页和「待处理」的详情共用，对话框（编辑器、删除确认）也在这里。规则页传 `inline`：编辑和新建在页面上原地展开，
+// 不开编辑对话框；别处不传，仍是对话框。删除的确认框在哪里都是对话框。失败时 toast 里写原因；别处改过这条规则的，说明并让界面显示新版本。
 import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from '@/stores/ui'
@@ -29,7 +30,7 @@ export interface RuleOps {
 
 export const ruleKey = (r: Pick<ViewRule, 'node_id' | 'id'>): string => `${r.node_id}:${r.id}`
 
-export function useRuleOps({ onSaved, onRemoved, hold, release }: { onSaved?: (rule: ViewRule | null) => void; onRemoved?: (rule: ViewRule) => void; /** 在这里处理的（「待处理」用）：改状态 / 改完确认发出去之前标记，失败了撤掉。 */ hold?: (rule: ViewRule) => void; release?: (rule: ViewRule) => void } = {}): { ops: RuleOps; dialogs: ReactNode } {
+export function useRuleOps({ onSaved, onRemoved, hold, release, inline }: { onSaved?: (rule: ViewRule | null) => void; onRemoved?: (rule: ViewRule) => void; /** 在这里处理的（「待处理」用）：改状态 / 改完确认发出去之前标记，失败了撤掉。 */ hold?: (rule: ViewRule) => void; release?: (rule: ViewRule) => void; /** 规则页：把编辑器在页面上原地展开（同一个表单），代替编辑对话框。 */ inline?: (mode: EditorMode) => void } = {}): { ops: RuleOps; dialogs: ReactNode } {
   const { t } = useTranslation()
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   const [editor, setEditor] = useState<{ mode: EditorMode } | null>(null)
@@ -45,12 +46,13 @@ export function useRuleOps({ onSaved, onRemoved, hold, release }: { onSaved?: (r
       return n
     })
 
+  const openEditor = useMemo(() => inline ?? ((mode: EditorMode) => setEditor({ mode })), [inline])
   const ops = useMemo<RuleOps>(
     () => ({
       busy,
       setStatus: async (rule, status) => {
         if (rule.status === 'pending' && status === 'active' && groupPeers(rule.node_id).length > 0) {
-          setEditor({ mode: { kind: 'edit', rule, confirm: true } })
+          openEditor({ kind: 'edit', rule, confirm: true })
           return false
         }
         const k = ruleKey(rule)
@@ -76,14 +78,14 @@ export function useRuleOps({ onSaved, onRemoved, hold, release }: { onSaved?: (r
         }
         return true
       },
-      edit: (rule, confirm) => setEditor({ mode: { kind: 'edit', rule, confirm } }),
-      add: (nodeIds, project) => setEditor({ mode: { kind: 'add', nodeIds, project } }),
+      edit: (rule, confirm) => openEditor({ kind: 'edit', rule, confirm }),
+      add: (nodeIds, project) => openEditor({ kind: 'add', nodeIds, project }),
       remove: (rule) => {
         setRemoveFail(null)
         setRemoving(rule)
       },
     }),
-    [busy, t, hold, release],
+    [busy, t, hold, release, openEditor],
   )
 
   const dialogs = (

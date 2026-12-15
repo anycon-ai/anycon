@@ -1,40 +1,70 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ChevronDown } from 'lucide-react'
 import type { Flow, FlowIssue, FlowNode } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
-import { useIsWide } from '@/lib/useMediaQuery'
 import { Button } from '@/ui/Button'
-import { Dialog, Sheet } from '@/ui/Overlay'
-import { stepLabel } from '../labels'
+import { Chip } from '@/ui/Misc'
+import { cn } from '@/ui/cn'
+import { Dialog } from '@/ui/Overlay'
 import { issueTarget, issueText, knownIssue, knownStep } from '../model/issues'
 import { insert, moveWithPosition, type Target } from '../model/move'
-import { addReview, consumers, duplicate, identifier, locate, newStep, remove, renameStep, rows, type Kind, type Row, type Step } from '../model/outline'
-import { StepForm } from './StepForm'
-import { icons, StepMenu } from './StepMenu'
+import { addReview, consumers, duplicate, identifier, locate, newStep, remove, renameStep, rows, type Construct, type Kind, type Row, type Step } from '../model/outline'
+import { BlockForm, BlockHead, StepForm } from './StepForm'
+import { AddStep, icons, StepMenu } from './StepMenu'
 import { Branches } from './Branches'
-import { summary } from './summary'
-import { section } from './Fields'
+import { roleName, stepName, summary } from './summary'
+import { annotate, section, type Problem } from './Fields'
+
+const constructs = ['loop', 'map', 'choice', 'parallel']
+const isConstruct = (step: Step): step is Construct => constructs.includes(step.kind)
+/** 块里面的底色按嵌套深浅交替，最外层是页面的 `bg-subtle`；4 层都分得清。 */
+const shade = (depth: number) => depth % 2 ? 'bg-bg' : 'bg-bg-subtle'
+/** 展开的那一张：强调色描边。强制颜色模式下边框都是同一个系统色、阴影被去掉，改画一圈高亮色的轮廓。 */
+const expandedRing = 'border-solid border-accent ring-1 ring-accent forced-colors:outline-2 forced-colors:outline-offset-1 forced-colors:outline-[Highlight] forced-colors:[outline-style:solid]'
+const firstField = 'input:enabled,textarea:enabled,select:enabled'
+
+/** 一步的状态标记：「需要修改」「待填写 · 缺什么」「提醒」，都带文字。 */
+function Status({ flags }: { flags: Problem[] }) {
+  const { t } = useTranslation()
+  const errors = flags.filter(f => !f.warning)
+  const todo = [...new Set(errors.filter(f => f.missing).map(f => t(`flows.missing.${f.missing}`)))]
+  return <>
+    {errors.some(f => !f.missing) && <Chip tone="danger">{t('flows.needsEdit')}</Chip>}
+    {!!todo.length && <Chip tone="warning">{t('flows.incompleteWhat', { what: todo.join(t('flows.listSep')) })}</Chip>}
+    {!errors.length && !!flags.length && <Chip tone="info">{t('flows.warning')}</Chip>}
+  </>
+}
 
 export function Outline({ node, flow, change, locked, issues, warnings = [], online, fresh }: {
   node: string; flow: Flow; change: (flow: Flow) => void; locked: boolean; issues: FlowIssue[]; warnings?: FlowIssue[]; online: boolean; fresh: boolean
 }) {
   const { t } = useTranslation()
-  const wide = useIsWide()
+  const base = useId()
   const parallel = useNodes(s => s.byId[node]?.info?.capabilities.flow_parallel === true)
   const list = rows(flow.body)
-  const [position, select] = useState(0)
-  const [sheet, setSheet] = useState(false)
+  // 同时只展开一处：一步或一个块（`"3"`），或者分支的一支（`"3/1"`）。按大纲里的先后记，增删移动时跟着改。
+  const [open, setOpen] = useState<string | undefined>(() => fresh && list.length ? '0' : undefined)
   const [confirm, setConfirm] = useState<{ flow: Flow; names: string[]; apply: () => void }>()
   const auto = useRef(new Set(fresh ? ['agent'] : []))
-  const selected = list[position]
-  const panel = useRef<HTMLDivElement>(null)
   const buttons = useRef(new Map<number, HTMLButtonElement>())
-  const problems = (step: Step) => issues.filter(i => issueTarget(i).row === 'step' && i.node === step.id)
+  const annotated = annotate(flow, issues, warnings)
+  const problems = (step: Step) => annotated.filter(i => issueTarget(i).row === 'step' && i.node === step.id)
+  const panel = (key: string) => base + '-panel-' + key.replace('/', '-')
 
-  function focus(index: number, open = false) {
-    select(index)
-    if (open && !wide) setSheet(true)
-    else requestAnimationFrame(() => buttons.current.get(index)?.focus())
+  function focus(index: number) {
+    requestAnimationFrame(() => buttons.current.get(index)?.focus())
+  }
+  function enter(key: string) {
+    setOpen(key)
+    requestAnimationFrame(() => {
+      const element = document.getElementById(panel(key))
+      ;(element?.querySelector<HTMLElement>(firstField) ?? element)?.focus()
+    })
+  }
+  function collapse(order: number) {
+    setOpen(undefined)
+    focus(order)
   }
   function update(row: Row, step: Step) {
     const copy = structuredClone(flow)
@@ -48,23 +78,29 @@ export function Outline({ node, flow, change, locked, issues, warnings = [], onl
     if (next === flow) return
     change(next)
     auto.current.add(step.id)
-    focus(locate(next, step.id)!.order, true)
+    const order = locate(next, step.id)!.order
+    // 新的分支先要写条件，直接打开第一支；别的打开它自己的表单。
+    setOpen(kind === 'choice' ? order + '/0' : String(order))
+    focus(order)
   }
   function shift(row: Row, by: -1 | 1) {
     if (locked) return
     const next = moveWithPosition(flow, row.order, by)
     if (!next) return
     change(next.flow)
+    if (open === String(row.order)) setOpen(String(next.order))
+    else if (open) setOpen(undefined)
     focus(next.order)
   }
   function ask(body: FlowNode[], apply: () => void) {
-    setConfirm({ flow, names: consumers(flow, body).map(s => stepLabel(t, flow.id, s)), apply })
+    setConfirm({ flow, names: consumers(flow, body).map(s => stepName(t, flow, s)), apply })
   }
   function drop(row: Row) {
     if (locked) return
     ask([row.step], () => {
       const next = remove(flow, row.order)
       change(next)
+      setOpen(undefined)
       focus(Math.max(0, Math.min(row.order, rows(next.body).length - 1)))
     })
   }
@@ -76,73 +112,166 @@ export function Outline({ node, flow, change, locked, issues, warnings = [], onl
       else if (list[row.order + by]) focus(row.order + by)
     } else if (event.key === 'Enter') {
       event.preventDefault()
-      select(row.order)
-      if (!wide) setSheet(true)
-      else requestAnimationFrame(() => (panel.current?.querySelector<HTMLElement>('input:enabled,textarea:enabled,select:enabled') ?? panel.current)?.focus())
+      enter(String(row.order))
     } else if (event.key === 'Delete' && !event.repeat) drop(row)
+  }
+  function escape(event: KeyboardEvent, order: number) {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    collapse(order)
   }
   function review(row: Row) {
     const next = addReview(flow, row.order)
-    if (next !== flow) { change(next); select(row.order + 1) }
+    if (next === flow) return
+    change(next)
+    if (open === String(row.order)) setOpen(String(row.order + 1))
   }
-  function block(body: FlowNode[], depth = 0, parent?: number, branch?: number): ReactNode {
-    return <ol className={depth ? 'ml-2 border-l border-border pl-2' : ''}>
-      {body.map((step, i) => {
-        const row = list.find(r => r.body === body && r.index === i)
-        if (!row || !knownStep(step)) return <li key={i}>{t('flows.unknownStep')}</li>
-        const { order, step: s } = row
-        const name = stepLabel(t, flow.id, s)
+  function rename(row: Row, id: string) {
+    auto.current.delete(row.step.id)
+    change(renameStep(flow, row.order, id))
+  }
+  function generate(row: Row) {
+    const { id, title, kind } = row.step
+    if (title && auto.current.has(id)) rename(row, identifier(title, kind, list.filter(r => r !== row).map(r => r.step.id)))
+  }
+
+  function toggle(row: Row, expanded: boolean, className: string, children: ReactNode, label?: { name: string; description: string }) {
+    const key = String(row.order)
+    return <button type="button" ref={el => { if (el) buttons.current.set(row.order, el); else buttons.current.delete(row.order) }}
+      aria-expanded={expanded} aria-controls={expanded ? panel(key) : undefined} aria-labelledby={label?.name} aria-describedby={label?.description}
+      className={cn('min-w-0 rounded-md text-left hover:bg-bg-hover active:bg-bg-muted focus-visible:-outline-offset-2', className)}
+      onKeyDown={e => keyboard(e, row)} onClick={() => setOpen(expanded ? undefined : key)}>{children}</button>
+  }
+  function tools(row: Row, name: string, depth: number, expanded: boolean) {
+    return <>
+      {expanded && <Button size="sm" variant="ghost" className="pointer-coarse:h-11" onClick={() => collapse(row.order)}>{t('flows.collapse')}</Button>}
+      {!locked && <StepMenu parallel={parallel} name={name} row={row} count={list.length} depth={depth} add={kind => add({ after: row.order }, kind)}
+        move={by => shift(row, by)} remove={() => drop(row)} duplicate={() => {
+          change(duplicate(flow, row.order))
+          const copy = row.order + rows([row.step]).length
+          setOpen(String(copy))
+          focus(copy)
+        }} />}
+    </>
+  }
+  function ungated(row: Row, flags: Problem[]) {
+    return flags.some(i => i.code === 'ungated_map') && <div className="flex flex-wrap items-center gap-2 border-b border-border bg-warning-subtle px-3 py-2 text-xs text-warning">
+      <span className="min-w-0 flex-1">{t('flows.issue.ungated_map')}</span>
+      {!locked && <Button size="sm" disabled={list.length >= 64} onClick={() => review(row)}>{t('flows.addReview')}</Button>}
+    </div>
+  }
+
+  function card(row: Row, depth: number) {
+    const s = row.step
+    const name = stepName(t, flow, s)
+    const titled = name !== t(`flows.kind.${s.kind}`)
+    const key = String(row.order)
+    const expanded = open === key
+    const flags = problems(s)
+    const text = summary(t, flow, s)
+    const id = base + '-step-' + row.order
+    return <div className={cn('min-w-0 rounded-lg border bg-surface', s.kind === 'gate' ? 'border-dashed border-border-strong' : 'border-border shadow-xs', expanded && expandedRing)}>
+      <div className="flex items-start gap-1 p-1">
+        {toggle(row, expanded, 'flex-1 px-2.5 py-1.5', <>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {/* 名字是种类加标题；角色、状态和摘要作为说明念出来。 */}
+            <span id={id + '-name'} className="font-semibold">{titled
+              ? <><span className="sr-only">{t(`flows.kind.${s.kind}`) + ': ' + name}</span><span aria-hidden>{name}</span></> : name}</span>
+            <span id={id + '-tags'} className="contents">
+              {s.kind === 'agent' ? <Chip tone="accent">{roleName(t, flow, s.role)}</Chip> : titled && <Chip>{t(`flows.kind.${s.kind}`)}</Chip>}
+              <Status flags={flags} />
+            </span>
+          </span>
+          {text && <span id={id + '-summary'} className="mt-0.5 block truncate text-xs text-fg-muted">{text}</span>}
+        </>, { name: id + '-name', description: id + '-tags' + (text ? ' ' + id + '-summary' : '') })}
+        {tools(row, name, depth, expanded)}
+      </div>
+      {expanded && <div id={panel(key)} tabIndex={-1} role="group" aria-label={name} onKeyDown={e => escape(e, row.order)} className="border-t border-border p-3 focus-visible:-outline-offset-2">
+        <fieldset disabled={locked} className="min-w-0">
+          <StepForm node={node} online={online} flow={flow} row={row} issues={flags}
+            change={step => update(row, step)} rename={id => rename(row, id)} generate={() => generate(row)} />
+        </fieldset>
+      </div>}
+    </div>
+  }
+
+  function frame(row: Row & { step: Construct }, depth: number) {
+    const s = row.step
+    const name = stepName(t, flow, s)
+    const kind = t(`flows.kind.${s.kind}`)
+    const key = String(row.order)
+    const expanded = open === key
+    const flags = problems(s)
+    const head = flags.filter(i => !i.warning && !i.missing && knownIssue(i) && i.code !== 'ungated_map' && ['max', 'over'].includes(issueTarget(i).path))
+    return <div className={cn('min-w-0 overflow-hidden rounded-lg border border-border-strong', expanded && expandedRing)}>
+      {/* 句子在左边换行，收起和菜单固定在右上角，窄屏上也不会单独占一行。 */}
+      <div className="flex items-start gap-1 bg-bg-muted p-1">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
+          {toggle(row, expanded, 'flex min-h-8 items-center gap-1 px-2 font-semibold pointer-coarse:min-h-11', <>
+            <span>{name === kind ? kind : kind + ' · ' + name}</span>
+            <ChevronDown aria-hidden className={cn('size-3.5 shrink-0 text-fg-muted transition-transform', expanded && 'rotate-180')} />
+          </>)}
+          <fieldset disabled={locked} className="contents">
+            <BlockHead flow={flow} row={row} issues={flags} change={step => update(row, step)} open={expanded} controls={expanded ? panel(key) : undefined}
+              toggle={() => setOpen(expanded ? undefined : key)} />
+          </fieldset>
+          <Status flags={flags} />
+        </div>
+        <div className="flex shrink-0 items-center">{tools(row, name, depth, expanded)}</div>
+      </div>
+      {!!head.length && <p className="border-t border-border px-3 py-1.5 text-xs text-danger">{[...new Set(head.map(i => issueText(t, i)))].join(' ')}</p>}
+      {ungated(row, flags)}
+      {expanded && <div id={panel(key)} tabIndex={-1} role="group" aria-label={name} onKeyDown={e => escape(e, row.order)} className="border-y border-border bg-surface p-3 focus-visible:-outline-offset-2">
+        <fieldset disabled={locked} className="min-w-0">
+          <BlockForm parallel={parallel} flow={flow} row={row} issues={flags} review={() => review(row)}
+            change={step => update(row, step)} rename={id => rename(row, id)} generate={() => generate(row)} />
+        </fieldset>
+      </div>}
+      <div className={shade(depth + 1)}>
+        {(s.kind === 'loop' || s.kind === 'map') && <div className="px-3 pt-4 pb-3">{track(s.body, depth + 1, row.order)}</div>}
+        {(s.kind === 'choice' || s.kind === 'parallel') && <Branches flow={flow} step={s} order={row.order} issues={flags} locked={locked}
+          change={step => update(row, step)} reset={() => { if (open?.startsWith(key + '/')) setOpen(undefined) }} remove={ask}
+          open={i => open === key + '/' + i} toggle={i => setOpen(open === key + '/' + i ? undefined : key + '/' + i)} panelId={i => panel(key + '/' + i)}
+          render={(children, index) => track(children, depth + 1, row.order, index)} />}
+      </div>
+    </div>
+  }
+
+  function track(body: FlowNode[], depth = 0, parent?: number, branch?: number): ReactNode {
+    const items = body.map((node, i) => ({ node, row: list.find(r => r.body === body && r.index === i) }))
+    const rail = 'before:absolute before:top-6 before:-bottom-[1.875rem] before:left-4 before:w-0.5 before:-translate-x-1/2 before:rounded-full before:bg-border-strong'
+    return <ol className="space-y-5">
+      {items.map(({ node, row }, i) => {
+        const last = i === items.length - 1 && locked
+        const previous = items[i - 1]?.row
+        if (!row || !knownStep(node)) return <li key={i} className={cn('relative pl-12', !last && rail)}>
+          <div className="rounded-lg border border-dashed border-border-strong p-3 text-fg-muted">{t('flows.unknownStep')}</div>
+        </li>
+        const s = row.step
         const Icon = icons[s.kind]
-        const flags = problems(s)
-        return <li key={i} className="py-1">
-          <div className="flex items-center gap-1">
-            <button ref={el => { if (el) buttons.current.set(order, el); else buttons.current.delete(order) }}
-              aria-current={order === position ? 'step' : undefined}
-              className="min-w-0 flex-1 space-y-1 rounded-md p-2 text-left hover:bg-bg-hover aria-current:bg-accent-subtle aria-current:font-semibold forced-colors:aria-current:outline"
-              onKeyDown={e => keyboard(e, row)} onClick={() => { select(order); setSheet(!wide) }}>
-              <span className="flex flex-wrap items-center gap-2"><Icon className="size-4" aria-hidden />{t(`flows.kind.${s.kind}`)} · {name}
-                {!!flags.length && <span className="text-xs text-warning">{t(flags.every(i => warnings.includes(i)) ? 'flows.warning' : 'flows.needsEdit')}</span>}
-              </span>
-              <span className="block text-xs font-normal text-fg-muted">{summary(t, flow, s)}</span>
-            </button>
-            {!locked && <StepMenu parallel={parallel} name={name} row={row} count={list.length} depth={depth} add={kind => add({ after: order }, kind)}
-              move={by => shift(row, by)} remove={() => drop(row)} duplicate={() => {
-                change(duplicate(flow, order))
-                focus(order + rows([s]).length, true)
-              }} />}
-          </div>
-          {flags.some(i => i.code === 'ungated_map') && <div className="text-xs text-warning">{t('flows.issue.ungated_map')}
-            {!locked && <Button size="sm" disabled={list.length >= 64} onClick={() => review(row)}>{t('flows.addReview')}</Button>}</div>}
-          {(s.kind === 'choice' || s.kind === 'parallel') && <Branches flow={flow} step={s} locked={locked} change={step => { update(row, step); select(order) }} remove={ask} render={(children, index) => block(children, depth + 1, order, index)} />}
-          {(s.kind === 'map' || s.kind === 'loop') && block(s.body, depth + 1, order)}
+        return <li key={i} className={cn('relative pl-12', !last && rail)}>
+          {previous && !locked && <div className="absolute top-[-0.625rem] left-4 z-[1] -translate-x-1/2 -translate-y-1/2">
+            <AddStep insert parallel={parallel} name={stepName(t, flow, previous.step)} count={list.length} depth={depth} add={kind => add({ after: previous.order }, kind)} />
+          </div>}
+          <span aria-hidden className={cn('absolute left-0 flex size-8 items-center justify-center rounded-lg border text-fg-muted',
+            isConstruct(s) ? 'top-1 border-border-strong bg-bg-muted' : s.kind === 'gate' ? 'top-2.5 border-dashed border-border-strong bg-surface' : 'top-2.5 border-border bg-surface')}>
+            <Icon className="size-4" />
+          </span>
+          {isConstruct(s) ? frame({ ...row, step: s }, depth) : card(row, depth)}
         </li>
       })}
-      {!locked && <li><StepMenu parallel={parallel} count={list.length} depth={depth} add={kind => add({ parent, branch }, kind)} /></li>}
+      {!locked && <li className="pl-12"><AddStep parallel={parallel} count={list.length} depth={depth} add={kind => add({ parent, branch }, kind)} /></li>}
     </ol>
   }
 
-  function rename(id: string) {
-    if (!selected) return
-    auto.current.delete(selected.step.id)
-    change(renameStep(flow, position, id))
-  }
-  const form = selected && knownStep(selected.step) && <fieldset disabled={locked} className="min-w-0 space-y-2">
-    <StepForm parallel={parallel} key={position} node={node} online={online} flow={flow} row={selected} issues={problems(selected.step)}
-      change={step => update(selected, step)} review={() => review(selected)} rename={rename} generate={() => {
-        const { id, title, kind } = selected.step
-        if (title && auto.current.has(id)) rename(identifier(title, kind, list.filter(r => r !== selected).map(r => r.step.id)))
-      }} />
-    {problems(selected.step).filter(i => !i.field || !knownIssue(i)).map((i, j) => <p className="text-danger" key={j}>{issueText(t, i)}</p>)}
-  </fieldset>
-  return <section className="space-y-3 [overflow-wrap:anywhere]">
-    <h2 className={section}>{t('flows.steps')} · {list.length} / 64</h2>
-    {list.length >= 64 && <p>{t('flows.full')}</p>}
-    <div className="grid items-start gap-4 md:grid-cols-2">
-      <div className="min-w-0">{block(flow.body)}</div>
-      {wide ? form && <div ref={panel} role="region" aria-label={t('flows.steps')} tabIndex={0} className="sticky top-2 max-h-[75dvh] min-w-0 overflow-y-auto rounded-lg border border-border bg-surface p-4">{form}</div> :
-        <Sheet open={sheet && !!form} title={selected ? stepLabel(t, flow.id, selected.step) : ''} closeLabel={t('common.close')}
-          onOpenChange={setSheet} onCloseAutoFocus={e => { e.preventDefault(); buttons.current.get(position)?.focus() }}>{form}</Sheet>}
+  return <section aria-labelledby={base + '-steps'} className="space-y-3 [overflow-wrap:anywhere]">
+    <div>
+      <h2 id={base + '-steps'} className={section}>{t('flows.steps')}</h2>
+      <p className="mt-1 text-xs text-fg-muted">{t('flows.stepsHint')}</p>
     </div>
+    {list.length >= 56 && <p className="text-xs text-fg-muted">{t('flows.stepCount', { n: list.length })}</p>}
+    {list.length >= 64 && <p>{t('flows.full')}</p>}
+    {track(flow.body)}
     {confirm?.flow === flow && <Dialog open onOpenChange={() => setConfirm(undefined)} title={t('flows.removeTitle')} description={t('flows.removeNote')} closeLabel={t('common.close')}>
       {!!confirm.names.length && <p>{t('flows.usedBy', { steps: confirm.names.join(', ') })}</p>}
       <div className="flex justify-end gap-2"><Button onClick={() => setConfirm(undefined)}>{t('common.cancel')}</Button>

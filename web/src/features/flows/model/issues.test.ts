@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
-import type { Flow, FlowCond, FlowNode } from '@/protocol'
+import type { Flow, FlowCond, FlowIssue, FlowNode } from '@/protocol'
 import i18n from '@/i18n'
-import { issueTarget, issueText, understood } from './issues'
+import { issueTarget, issueText, missing, understood } from './issues'
 import { sentence } from './sentence'
 
 const f: Flow = { format: 1, name: '', roles: {}, body: [{ kind: 'check', id: 'a', title: 'Test', name: '' }] }
@@ -45,4 +45,40 @@ it('knows parallel validation codes without a field and gates parallel definitio
   const p: Flow = { ...f, body: [{ kind: 'parallel', id: 'p', branches: [{ body: [] }, { body: [] }] }] }
   expect(understood(p, true)).toBe(true)
   expect(understood(p, false)).toBe(false)
+})
+
+it('tells empty required values apart from wrong ones by the issue field and the current value', () => {
+  const flow: Flow = { format: 1, name: ' ', roles: { r: {} }, body: [
+    { kind: 'agent', id: 'a', role: '', prompt: '', inputs: [{ ref: { step: '', field: '' } }, { ref: { step: 'x', field: 'y' } }] },
+    { kind: 'agent', id: 'b', role: 'r', prompt: 'x'.repeat(9000) },
+    { kind: 'check', id: 'c', name: '' },
+    { kind: 'gate', id: 'g', form: 'question' },
+    { kind: 'gate', id: 'v', form: 'review' },
+    { kind: 'map', id: 'm', max: 1, over: { step: '', field: '' }, body: [] },
+    { kind: 'loop', id: 'l', max: 3, until: { all: [{ ref: { step: '', field: '' }, op: 'eq', value: '' }] }, body: [{ kind: 'check', id: 'd', name: 'x' }] },
+    { kind: 'choice', id: 'h', branches: [{ when: { all: [] } }], otherwise: [] },
+    { kind: 'parallel', id: 'p', branches: [{ body: [] }, { body: [{ kind: 'check', id: 'e', name: 'x' }] }] },
+  ] }
+  const cases: [FlowIssue, string | undefined][] = [
+    [{ code: 'field', field: 'name' }, 'name'],
+    [{ node: 'a', code: 'field', field: 'prompt' }, 'prompt'],
+    [{ node: 'a', code: 'role', field: 'role' }, 'role'],
+    [{ node: 'a', code: 'ref', field: 'inputs[0].ref' }, 'input'],
+    [{ node: 'a', code: 'ref', field: 'inputs[1].ref' }, undefined],
+    [{ node: 'b', code: 'field', field: 'prompt' }, undefined],
+    [{ node: 'c', code: 'field', field: 'name' }, 'check'],
+    [{ node: 'g', code: 'field', field: 'note' }, 'question'],
+    [{ node: 'v', code: 'gate_of', field: 'of' }, 'list'],
+    [{ node: 'm', code: 'ref', field: 'over' }, 'list'],
+    [{ node: 'm', code: 'empty', field: 'body' }, 'steps'],
+    [{ node: 'l', code: 'ref', field: 'until[0].ref' }, 'condition'],
+    [{ node: 'l', code: 'empty', field: 'body' }, undefined],
+    [{ node: 'h', code: 'field', field: 'branches[0].when' }, 'condition'],
+    [{ node: 'h', code: 'empty', field: 'branches' }, 'steps'],
+    [{ node: 'p', code: 'empty', field: 'branches[0].body' }, 'steps'],
+    [{ node: 'p', code: 'empty', field: 'branches[1].body' }, undefined],
+    [{ node: 'gone', code: 'field', field: 'prompt' }, undefined],
+    [{ code: 'too_parallel' }, undefined],
+  ]
+  for (const [issue, expected] of cases) expect([issue, missing(flow, issue)]).toEqual([issue, expected])
 })

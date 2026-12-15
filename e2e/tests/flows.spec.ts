@@ -9,7 +9,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { runCli } from '../helpers/cli.js'
 import { flowDispatchDialog } from '../helpers/flows.js'
 import { commitFile, waitForProjectGit } from '../helpers/git.js'
-import { containsText, exactText } from '../helpers/i18n.js'
+import { containsText, exactText, texts } from '../helpers/i18n.js'
 import { readState } from '../helpers/state.js'
 import { cliJson } from '../helpers/twin.js'
 import { CONNECT_TIMEOUT, TURN_TIMEOUT, pairNewBrowser, type PairedBrowser } from '../helpers/ui.js'
@@ -80,12 +80,26 @@ test.describe.serial('流程', () => {
   const field = (key: string) => page.getByLabel(exactText(key))
   const actions = (name: string) =>
     page.getByRole('button', { name: exactText('flows.actions', { name }) })
+  // 没有标题的步骤按种类命名，它的行菜单是「<种类> 的操作」。
+  const kindActions = (kind: string) =>
+    page.getByRole('button', {
+      name: new RegExp(
+        texts(`flows.kind.${kind}`)
+          .map((name) => exactText('flows.actions', { name }).source)
+          .join('|'),
+      ),
+    })
+  // 角色是紧凑的卡片，点开才有 agent、模式这些字段；没有显示名的角色叫「角色 n」。
+  const firstRole = () =>
+    page.getByRole('button', { name: containsText('flows.roleN', { n: '1' }) })
   const outline = () => page.getByRole('list').filter({ has: actions('Decision') })
   const branches = () => outline().getByRole('list')
+  // 卡片本身在前，「<种类> 的操作」在卡片里面、排在后面。
   const agentStep = () =>
     branches()
       .first()
       .getByRole('button', { name: containsText('flows.kind.agent') })
+      .first()
 
   async function add(kind: 'gate' | 'choice' | 'agent' | 'check') {
     // 外层的添加按钮在所有分支之后；agent 放进第一个分支。
@@ -138,6 +152,11 @@ test.describe.serial('流程', () => {
     await builtin.click()
     await expect(page.getByText(containsText('flows.builtinNote'))).toBeVisible(ready)
     await expect(field('flows.name')).not.toBeEditable()
+    // 只读的流程照样能展开一步查看，控件禁用。
+    await page
+      .getByRole('button', { name: containsText('flows.kind.agent') })
+      .first()
+      .click()
     await expect(field('flows.prompt')).toBeDisabled()
     await expect(button('common.save')).toHaveCount(0)
   })
@@ -163,9 +182,10 @@ test.describe.serial('流程', () => {
     await button('flows.new').click()
     await field('flows.name').fill(FLOW)
     // daemon 总会加上 “This run’s branch…”。mock 的 ask 模式见到 run 就等审批，plan 模式不会。
+    await firstRole().click()
     await field('options.agent').selectOption('mock')
     await field('flows.mode').selectOption('plan')
-    await actions('agent').click()
+    await kindActions('agent').click()
     await menuItem('flows.delete').click()
     await page
       .getByRole('dialog')
@@ -211,7 +231,7 @@ test.describe.serial('流程', () => {
       ['down', branches().last()],
       ['down', outline().locator(':scope > li').nth(2)],
     ] as const) {
-      await actions('check').click()
+      await kindActions('check').click()
       await menuItem(`flows.${direction}`).click()
       await expect(target).toContainText(CHECK)
       await expect(page.getByText(bound)).toBeVisible(ready)

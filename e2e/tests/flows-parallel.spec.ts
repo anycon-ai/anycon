@@ -17,7 +17,7 @@ import type {
 import { runCli } from '../helpers/cli.js'
 import { flowDispatchDialog } from '../helpers/flows.js'
 import { commitFile, git, waitForProjectGit, writeFile } from '../helpers/git.js'
-import { containsText, exactText } from '../helpers/i18n.js'
+import { containsText, exactText, texts } from '../helpers/i18n.js'
 import { readState } from '../helpers/state.js'
 import { cliJson } from '../helpers/twin.js'
 import { CONNECT_TIMEOUT, pairNewBrowser, type PairedBrowser } from '../helpers/ui.js'
@@ -316,9 +316,20 @@ test.describe.serial('并行流程', () => {
     await page.goto('/flows')
     await button('flows.new').click(ready)
     await field('flows.name').fill(FLOW)
+    // 角色是紧凑的卡片，点开才有 agent、模式这些字段；没有显示名的角色叫「角色 n」。
+    await page.getByRole('button', { name: containsText('flows.roleN', { n: '1' }) }).click()
     await field('options.agent').selectOption('mock')
     await field('flows.mode').selectOption('plan')
-    await actions('agent').click()
+    // 没有标题的步骤按种类命名，它的行菜单是「<种类> 的操作」。
+    await page
+      .getByRole('button', {
+        name: new RegExp(
+          texts('flows.kind.agent')
+            .map((name) => exactText('flows.actions', { name }).source)
+            .join('|'),
+        ),
+      })
+      .click()
     await menu('flows.delete').click()
     await page
       .getByRole('dialog')
@@ -329,11 +340,12 @@ test.describe.serial('并行流程', () => {
     await menu('flows.kind.parallel').press('Enter')
     await field('flows.stepTitle').fill(BLOCK)
     await expect(field('flows.resolveWhen')).toHaveValue('pause')
+    // 每一支的名字在那一支的标题行下面展开。
     for (let i = 0; i < 2; i++) {
       await page
-        .getByLabel(containsText('flows.branchName'), { exact: false })
-        .nth(i)
-        .fill(PARTS[i]!)
+        .getByRole('button', { name: exactText('flows.parallelPart', { n: String(i + 1) }) })
+        .click()
+      await page.getByLabel(containsText('flows.branchName'), { exact: false }).fill(PARTS[i]!)
     }
     await expect(page.getByText(exactText('flows.parallelSummary', { n: '2' }))).toBeVisible()
     for (let i = 0; i < 2; i++) {

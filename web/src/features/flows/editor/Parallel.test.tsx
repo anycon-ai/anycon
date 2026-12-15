@@ -35,6 +35,7 @@ function Editable({ body }: { body: FlowNode[] }) {
 }
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const edit = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+const open = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }))
 const saved = () => JSON.parse(screen.getByTestId('definition').textContent ?? '[]') as FlowNode[]
 async function action(name: string, action: string) {
   const user = userEvent.setup()
@@ -51,25 +52,29 @@ it('offers Parallel under More, creates two parts and selects its form immediate
   const option = await screen.findByRole('menuitem', { name: 'Parallel' })
   option.focus()
   await user.keyboard('{Enter}')
-  expect(button(/Parallel · parallel/)).toHaveAttribute('aria-current', 'step')
+  expect(button(/^Parallel/)).toHaveAttribute('aria-expanded', 'true')
   expect(saved()).toEqual([{ kind: 'parallel', id: 'parallel', branches: [{ body: [] }, { body: [] }] }])
   expect(screen.getByLabelText('When merging has conflicts')).toHaveValue('pause')
-  expect(screen.getByLabelText('Branch name 2')).toHaveValue('')
+  expect(screen.getByText('Do together: 2 parts')).toBeVisible()
+  expect(screen.getAllByRole('group').map(g => g.getAttribute('aria-label')).filter(Boolean)).toEqual(['Parallel', 'Part 1', 'Part 2'])
   expect(screen.queryByLabelText('Role')).toBeNull()
 })
 
 it('adds, reorders and deletes parallel parts, keeping at least two and at most eight', async () => {
   render(<Editable body={[p]} />)
+  const parts = () => screen.getAllByRole('group').map(g => g.getAttribute('aria-label')).filter(Boolean)
   expect(screen.getByText('Part: UI')).toBeVisible()
   fireEvent.click(button('Add branch'))
+  open(/^Part 3/)
   edit('Branch name 3', 'Tests')
+  expect(button(/^Part: Tests/)).toHaveAttribute('aria-expanded', 'true')
   await action('Part: Tests', 'Move branch up')
-  expect(screen.getByLabelText('Branch name 2')).toHaveValue('Tests')
+  expect(parts()).toEqual(['Part: UI', 'Part: Tests', 'Part 3'])
   await action('Part: Tests', 'Move branch down')
-  expect(screen.getByLabelText('Branch name 3')).toHaveValue('Tests')
+  expect(parts()).toEqual(['Part: UI', 'Part 2', 'Part: Tests'])
   await action('Part: Tests', 'Delete branch')
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }))
-  expect(screen.queryByLabelText('Branch name 3')).toBeNull()
+  expect(parts()).toEqual(['Part: UI', 'Part 2'])
   await userEvent.setup().click(button('Actions for Part: UI'))
   expect(screen.getByRole('menuitem', { name: 'Delete branch' })).toHaveAttribute('aria-disabled', 'true')
   fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
@@ -79,6 +84,7 @@ it('adds, reorders and deletes parallel parts, keeping at least two and at most 
 
 it('edits resolver fields and defaults, then removes resolve when waiting is selected', () => {
   render(<Editable body={[p]} />)
+  open(/^Parallel/)
   edit('When merging has conflicts', 'agent')
   expect(screen.getByLabelText('Role')).toHaveValue('writer')
   expect(screen.getByLabelText('Additional instructions (optional)')).toHaveValue('')
@@ -93,9 +99,9 @@ it('edits resolver fields and defaults, then removes resolve when waiting is sel
   expect(saved()[0]).not.toHaveProperty('resolve')
 })
 
-it('moves a step into both parallel parts and back out with the keyboard', () => {
+it('moves a step into both parallel parts and back out with the keyboard', async () => {
   render(<Editable body={[{ kind: 'agent', id: 'work', role: 'writer', prompt: '' }, p]} />)
-  const row = () => button(/Agent step · work/)
+  const row = () => button(/^Agent step/)
   fireEvent.keyDown(row(), { key: 'ArrowDown', altKey: true })
   expect(saved()[0]).toMatchObject({ kind: 'parallel', branches: [{ body: [{ id: 'work' }] }, { body: [] }] })
   fireEvent.keyDown(row(), { key: 'ArrowDown', altKey: true })
@@ -106,16 +112,17 @@ it('moves a step into both parallel parts and back out with the keyboard', () =>
   fireEvent.keyDown(row(), { key: 'ArrowUp', altKey: true })
   fireEvent.keyDown(row(), { key: 'ArrowUp', altKey: true })
   expect(saved()).toMatchObject([{ id: 'work' }, { kind: 'parallel' }])
-  expect(row()).toHaveAttribute('aria-current', 'step')
+  await waitFor(() => expect(row()).toHaveFocus())
 })
 
 it('shows map concurrency default 1, resolve above 1 and clears it on returning to serial', () => {
   render(<Editable body={[{ kind: 'map', id: 'each', body: [], max: 3, over: { step: 'list', field: 'items' } }]} />)
+  open(/^For each/)
   expect(screen.getByLabelText('How many items at a time')).toHaveValue(1)
   expect(screen.queryByLabelText('When merging has conflicts')).toBeNull()
   edit('How many items at a time', '2')
   expect(screen.getByLabelText('When merging has conflicts')).toHaveValue('pause')
-  expect(button(/For each · each/)).toHaveTextContent(', 2 at a time')
+  expect(button(/^For each/).closest('li')).toHaveTextContent(', 2 at a time')
   edit('When merging has conflicts', 'agent')
   edit('How many items at a time', '1')
   expect(screen.queryByLabelText('When merging has conflicts')).toBeNull()
@@ -128,6 +135,8 @@ it('shows map concurrency default 1, resolve above 1 and clears it on returning 
 it('hides parallel inputs on a node without the capability', async () => {
   useNodes.getState().setInfo(N, nodeInfo({ capabilities: { ...nodeInfo().capabilities, flow: true, flow_routing: true } }))
   render(<Editable body={[{ kind: 'map', id: 'each', body: [], max: 3, over: { step: 'list', field: 'items' } }]} />)
+  open(/^For each/)
+  expect(screen.getByLabelText('Step title')).toBeVisible()
   expect(screen.queryByLabelText('How many items at a time')).toBeNull()
   const user = userEvent.setup()
   await user.click(screen.getAllByRole('button', { name: 'Add step' }).at(-1)!)
@@ -150,8 +159,11 @@ it('opens parallel definitions read-only without the capability', async () => {
 it('renders fieldless parallel issues on their step and global issues with concurrent bounds', async () => {
   rpc.handlers[METHODS.FLOW_GET] = () => ({ ...definition([p]), bounds: { max_dispatches: 6, max_parallel: 3 }, errors: [{ code: 'parallel_gate', node: 'p' }, { code: 'too_parallel' }] })
   render(<EditorPage node={N} id="mine" />)
-  expect(await screen.findByText(/Parallel parts cannot wait/)).toBeVisible()
+  const block = await screen.findByRole('button', { name: /^Parallel/ })
+  expect(block.parentElement).toHaveTextContent('Needs changes')
   expect(screen.getByText(/Too many steps run at once/)).toBeVisible()
+  fireEvent.click(block)
+  expect(screen.getByText(/Parallel parts cannot wait/)).toBeVisible()
   fireEvent.change(screen.getByLabelText('Flow name'), { target: { value: 'Updated' } })
   rpc.handlers[METHODS.FLOW_VALIDATE] = () => ({ bounds: { max_dispatches: 6, max_parallel: 3 }, errors: [], warnings: [] })
   await waitFor(() => expect(screen.getByText('Up to 3 sessions at a time')).toBeVisible(), { timeout: 2500 })
@@ -159,6 +171,7 @@ it('renders fieldless parallel issues on their step and global issues with concu
 
 it('preserves conflict settings while clearing and retyping map concurrency', () => {
   render(<Editable body={[{ kind: 'map', id: 'each', body: [], max: 3, parallel: 2, resolve: { role: 'reviewer', prompt: 'Keep both changes', retries: 3 }, over: { step: 'list', field: 'items' } }]} />)
+  open(/^For each/)
   edit('How many items at a time', '')
   fireEvent.blur(screen.getByLabelText('How many items at a time'))
   expect(saved()[0]).toMatchObject({ resolve: { role: 'reviewer', prompt: 'Keep both changes', retries: 3 } })
@@ -171,6 +184,7 @@ it('preserves conflict settings while clearing and retyping map concurrency', ()
 it('normalizes 1 to an omitted concurrency field after blur so 1 to 2 to 1 restores the definition', () => {
   const body: FlowNode[] = [{ kind: 'map', id: 'each', body: [], max: 3, over: { step: 'list', field: 'items' } }]
   render(<Editable body={body} />)
+  open(/^For each/)
   edit('How many items at a time', '2')
   fireEvent.blur(screen.getByLabelText('How many items at a time'))
   edit('How many items at a time', '1')
@@ -181,6 +195,7 @@ it('normalizes 1 to an omitted concurrency field after blur so 1 to 2 to 1 resto
 it('returns a serial map to Saved without blur and never sends an empty save after 1 to 2 to 1', async () => {
   rpc.handlers[METHODS.FLOW_GET] = () => definition([{ kind: 'map', id: 'each', body: [], max: 3, over: { step: 'list', field: 'items' } }])
   render(<EditorPage node={N} id="mine" />)
+  fireEvent.click(await screen.findByRole('button', { name: /^For each/ }))
   const count = await screen.findByLabelText('How many items at a time')
   count.focus()
   fireEvent.change(count, { target: { value: '2' } })
@@ -207,6 +222,7 @@ it.each([false, true])('validates and saves a serial map once, normalizing even 
   }
   rpc.handlers[METHODS.FLOW_PUT] = params => (params as { flow: Flow }).flow
   render(<EditorPage node={N} id="mine" />)
+  fireEvent.click(await screen.findByRole('button', { name: /^For each/ }))
   const input = await screen.findByLabelText('How many items at a time')
   input.focus()
   fireEvent.change(input, { target: { value: '1' } })
@@ -228,15 +244,17 @@ it.each([false, true])('validates and saves a serial map once, normalizing even 
 it('counts role usage from the normalized definition while keeping unblurred conflict settings', async () => {
   rpc.handlers[METHODS.FLOW_GET] = () => definition([{ kind: 'map', id: 'each', body: [], max: 3, parallel: 2, resolve: { role: 'reviewer', prompt: 'Keep both sides' }, over: { step: 'list', field: 'items' } }])
   render(<EditorPage node={N} id="mine" />)
+  fireEvent.click(await screen.findByRole('button', { name: /^For each/ }))
   const count = await screen.findByLabelText('How many items at a time')
-  const reviewer = within(screen.getByRole('group', { name: 'reviewer' }))
-  fireEvent.click(reviewer.getByText('More · reviewer'))
+  fireEvent.click(screen.getByRole('button', { name: /^Role 2/ }))
+  const reviewer = within(screen.getByRole('group', { name: 'Role 2' }))
+  fireEvent.click(reviewer.getByText('More'))
   expect(reviewer.getByRole('button', { name: 'Delete role' })).toBeDisabled()
   count.focus()
   fireEvent.change(count, { target: { value: '1' } })
   expect(count).toHaveFocus()
   expect(reviewer.getByRole('button', { name: 'Delete role' })).toBeEnabled()
-  expect(reviewer.queryByText('Used by each')).toBeNull()
+  expect(reviewer.queryByText('Used by For each')).toBeNull()
   fireEvent.change(count, { target: { value: '2' } })
   expect(screen.getByLabelText('Role')).toHaveValue('reviewer')
   expect(screen.getByLabelText('Additional instructions (optional)')).toHaveValue('Keep both sides')

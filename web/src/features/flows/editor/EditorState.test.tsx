@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { METHODS, type FlowValidateResult } from '@/protocol'
 import { builtinFlow, nodeEntry, nodeInfo } from '@/test/factories'
@@ -17,6 +17,7 @@ const node = 'n'.repeat(32)
 const flow = builtinFlow({ id: 'mine', builtin: false, name: 'Original', updated_ms: 2, roles: { writer: {} },
   body: [{ kind: 'agent', id: 'write', role: 'writer', prompt: 'Write' }] })
 const save = () => screen.getByRole('button', { name: 'Save' })
+const openStep = async () => fireEvent.click(await screen.findByRole('button', { name: /^Agent step/ }))
 let rpc: FakeRpc
 
 beforeEach(() => {
@@ -32,8 +33,9 @@ afterEach(() => setRpc(null))
 it.each(['errors', 'warnings'])('keeps the editor usable with future codes in %s', async key => {
   rpc.handlers[METHODS.FLOW_GET] = () => ({ ...flow, [key]: [{ code: 'future', node: 'write', field: 'prompt' }] })
   render(<EditorPage node={node} id="mine" />)
+  expect(await screen.findByRole('button', { name: /^Agent step/ })).toHaveTextContent(key === 'warnings' ? 'Warning' : 'Needs changes')
+  await openStep()
   expect(await screen.findByText(/this version does not understand \(future\)/)).toBeVisible()
-  expect(screen.getByRole('button', { name: /Agent step · write/ })).toHaveTextContent(key === 'warnings' ? 'Warning' : 'Needs changes')
   const input = screen.getByLabelText('Instructions')
   expect(input).toBeEnabled()
   fireEvent.change(input, { target: { value: 'Revised' } })
@@ -48,6 +50,7 @@ it('shows a step-wide issue exactly once, outside the individual enum and list f
   rpc.handlers[METHODS.FLOW_GET] = () => ({ ...flow, errors: [{ node: 'write', code: 'size' }],
     body: [{ ...flow.body[0], outputs: { x: { type: 'enum', values: ['a', 'b'] }, y: { type: 'list', fields: ['title'], max_items: 1 } } }] })
   render(<EditorPage node={node} id="mine" />)
+  await openStep()
   expect(await screen.findByLabelText('Value 1')).toHaveAttribute('aria-invalid', 'false')
   expect(screen.getByLabelText('Item field 1')).toHaveAttribute('aria-invalid', 'false')
   expect(screen.getByText(/Check the size and count/)).toBeVisible()
@@ -65,7 +68,8 @@ it.each([true, false])('asks the node about a missing list entry (exists = %s)',
 
 it('closes the step deletion dialog when a remote edit replaces the definition', async () => {
   render(<EditorPage node={node} id="mine" />)
-  fireEvent.keyDown(await screen.findByRole('button', { name: /Agent step · write/ }), { key: 'Delete' })
+  await openStep()
+  fireEvent.keyDown(await screen.findByRole('button', { name: /^Agent step/ }), { key: 'Delete' })
   expect(await screen.findByRole('dialog')).toHaveTextContent('Delete these steps?')
   const remote = { ...flow, id: 'mine', builtin: false, updated_ms: 3, created_ms: 1, name: 'Newer', bounds: flow.bounds! }
   rpc.handlers[METHODS.FLOW_GET] = () => remote
@@ -78,9 +82,10 @@ it('closes the step deletion dialog when a remote edit replaces the definition',
 
 it('explains why a used role cannot be removed', async () => {
   render(<EditorPage node={node} id="mine" />)
-  fireEvent.click(await screen.findByText(/More · writer/))
+  fireEvent.click(await screen.findByRole('button', { name: /^Role 1/ }))
+  fireEvent.click(within(screen.getByRole('group', { name: 'Role 1' })).getByText('More'))
   expect(screen.getByRole('button', { name: 'Delete role' })).toBeDisabled()
-  expect(screen.getByText('Used by write')).toBeVisible()
+  expect(screen.getByText('Used by Agent step')).toBeVisible()
 })
 
 it('shows draft issues immediately and enables saving only after validating the draft', async () => {
@@ -121,6 +126,7 @@ it.each([true, false])('checks for deletion after reconnect, preserving edits wh
   rpc.handlers[METHODS.FLOW_VALIDATE] = () => ({ errors: [], warnings: [], bounds: flow.bounds })
   await syncLibrary(node)
   render(<EditorPage node={node} id="mine" />)
+  await openStep()
   const input = await screen.findByLabelText('Instructions')
   act(() => useNodes.getState().patch(node, { conn: 'peer_offline' }))
   if (dirty) fireEvent.change(input, { target: { value: 'Offline work' } })

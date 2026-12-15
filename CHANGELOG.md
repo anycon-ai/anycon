@@ -9,6 +9,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Twin page: the run history is grouped by day (newest first; older days start folded), and each day has a delete button that removes every run that started that day from the node, including runs not loaded on the page. A run still in progress is kept, and today's judgment-call budget is not affected. Deleted runs no longer count in the trend.
 - Protocol: `twin.delete_runs { from_ms, to_ms }` → `{ deleted }` deletes the local twin's finished runs that started in the range; only a person can call it, and it broadcasts `twin.changed`. `node.info.capabilities.twin_delete_runs` says the daemon has it. The SDK wraps it as `node.twin.deleteRuns`.
 
+### Changed
+
+- The flow editor is one centered column, the same on desktop and phone. Steps are cards along a line that shows their order: steps that do work are solid cards, steps that wait for you are dashed, and loops, for-each, branches and parallel parts are framed blocks whose settings you change right in their header ("up to [3] rounds, until …", "for each item in [list], up to [10] items"). Clicking a step opens its form in place, with the less common fields under "More"; there is no side panel or bottom sheet any more. Roles are compact cards that open in place. A "+" between steps adds one there. Rows now tell a value that is still empty ("To fill in · No instructions yet") apart from one that needs changes, untitled steps and roles are shown by kind ("Agent step", "Role 1") instead of their identifiers, and the validation result is a bar that stays at the bottom of the editor.
+
 ### Fixed
 
 - On iPhone, tapping the "+" button in a session opened the keyboard on top of the composer, so you could not see what you typed until the keyboard was dismissed. The composer now moves above the keyboard as it did before the button existed.

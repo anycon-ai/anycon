@@ -150,10 +150,12 @@ describe('SettingsControls', () => {
     expect(screen.getByTestId('option-thinking-slider')).toHaveAttribute('data-max', 'true')
     expect(document.querySelectorAll('.thinking-max-burst .thinking-max-spark')).toHaveLength(6)
     expect(document.querySelector('.thinking-max-sheen')).not.toBeNull()
-    // 挪开就卸掉，不留痕
+    // 挪开就卸掉，不留痕：滑块上只剩一个圆点，不是最高档的颜色
     await user.click(screen.getByTestId('option-thinking-high'))
     expect(document.querySelector('.thinking-max-burst')).toBeNull()
     expect(document.querySelector('.thinking-max-range')).toBeNull()
+    expect(screen.getByTestId('option-thinking-thumb').children).toHaveLength(1)
+    expect(document.querySelector('.thinking-max-core')).toBeNull()
   })
 
   it('does not play the max-out moment when the level reaches the top from elsewhere after the user moved off it', async () => {

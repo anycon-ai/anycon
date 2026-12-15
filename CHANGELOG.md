@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - On iPhone, tapping the "+" button in a session opened the keyboard on top of the composer, so you could not see what you typed until the keyboard was dismissed. The composer now moves above the keyboard as it did before the button existed.
+- Dragging the thinking slider to the top level and back left a second, stale circle under the slider's handle.
 
 ## [0.6.0] - 2026-12-14
 

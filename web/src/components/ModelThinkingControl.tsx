@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Popover, Slider } from 'radix-ui'
 import { Brain, Check, ChevronDown, Cpu } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -74,7 +74,7 @@ export function ModelThinkingControl({ agent, value, onChange, stacked, disabled
   const slider = (
     <ThinkingSlider choices={choices} value={value.thinking} onPick={pickThinking} disabled={disabled} pending={isPending('thinking')} idPrefix={idPrefix} />
   )
-  const popoverCls = 'z-50 flex max-h-[min(32rem,var(--radix-popover-content-available-height))] w-72 max-w-[92vw] flex-col rounded-lg border border-border bg-surface shadow-pop'
+  const popoverCls = 'z-50 flex max-h-[min(25rem,var(--radix-popover-content-available-height))] w-72 max-w-[92vw] flex-col rounded-lg border border-border bg-surface shadow-pop'
 
   if (stacked) {
     return (
@@ -234,6 +234,27 @@ function tickLeft(i: number, last: number): string {
   return `calc(${THUMB_REM / 2}rem + (100% - ${THUMB_REM}rem) * ${last === 0 ? 0 : i / last})`
 }
 
+/** 相邻两个等级名之间至少留的空（px）。 */
+const LABEL_GAP_PX = 6
+
+/**
+ * 等级名摆在哪、哪些显示。第一个贴左、最后一个贴右，中间的居中在刻度下；全部放得下就都显示。
+ * 放不下（档多、名字长、弹层窄）时只留当前档（居中在刻度下，但不出两端）和不和它挤在一起的两端。
+ * `widths` 是各等级名的宽，`width` 是整行宽，`thumb` 是滑块直径，都是 px。
+ */
+export function labelLayout(widths: readonly number[], width: number, thumb: number, selected: number): { left: number; visible: boolean }[] {
+  const last = widths.length - 1
+  const center = (i: number): number => thumb / 2 + (width - thumb) * (last === 0 ? 0 : i / last)
+  const edgeLeft = (i: number): number => (i === 0 ? 0 : i === last ? width - widths[i]! : center(i) - widths[i]! / 2)
+  const all = widths.map((_, i) => edgeLeft(i))
+  const fits = all.every((left, i) => i === 0 || left >= all[i - 1]! + widths[i - 1]! + LABEL_GAP_PX)
+  if (fits) return all.map((left) => ({ left, visible: true }))
+  const w = widths[selected] ?? 0
+  const selLeft = Math.max(0, Math.min(width - w, center(selected) - w / 2))
+  const clearOf = (i: number): boolean => i === selected || all[i]! + widths[i]! + LABEL_GAP_PX <= selLeft || all[i]! >= selLeft + w + LABEL_GAP_PX
+  return widths.map((_, i) => (i === selected ? { left: selLeft, visible: true } : { left: all[i]!, visible: (i === 0 || i === last) && clearOf(i) }))
+}
+
 /** 拉满那一刻飞出去的火花的方向（度）。 */
 const SPARKS = [-150, -90, -30, 30, 90, 150]
 
@@ -253,6 +274,27 @@ function ThinkingSlider({ choices, value, onPick, disabled, pending, idPrefix }:
   const shown = choices[index]
   const atMax = last > 0 && index === last
   const shownText = shown ? shown.label || shown.id : ''
+  // 等级名的排布要量出来才知道放不放得下：量整行宽、各名字的宽（字体加载、选中加粗都会变，所以一直观察）
+  const labelsRef = useRef<HTMLDivElement>(null)
+  const [metrics, setMetrics] = useState<{ width: number; widths: number[]; thumb: number } | null>(null)
+  const ids = choices.map((c) => c.id).join('\n')
+  useLayoutEffect(() => {
+    const row = labelsRef.current
+    if (!row) return
+    const measure = (): void => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+      const next = { width: row.clientWidth, widths: [...row.children].map((el) => (el as HTMLElement).offsetWidth), thumb: THUMB_REM * rem }
+      setMetrics((prev) => (prev && prev.width === next.width && prev.thumb === next.thumb && prev.widths.join() === next.widths.join() ? prev : next))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(row)
+    for (const el of row.children) ro.observe(el)
+    return () => ro.disconnect()
+  }, [ids])
+  // 没量到（首帧、测试环境宽都是 0）时按 CSS 摆：两端贴边、中间居中
+  const layout = metrics && metrics.width > 0 && metrics.widths.length === choices.length ? labelLayout(metrics.widths, metrics.width, metrics.thumb, index) : null
 
   if (choices.length === 1) {
     return (
@@ -308,17 +350,19 @@ function ThinkingSlider({ choices, value, onPick, disabled, pending, idPrefix }:
           ) : null}
         </Slider.Thumb>
       </Slider.Root>
-      <div className="relative mt-1 h-4" aria-hidden>
+      <div ref={labelsRef} className="relative mt-1 h-4" aria-hidden>
         {choices.map((c, i) => {
           const selected = i === index
-          const pos = i === 0 ? { left: 0 } : i === last ? { right: 0 } : { left: tickLeft(i, last), transform: 'translateX(-50%)' }
+          const placed = layout?.[i]
+          const pos = placed ? { left: placed.left } : i === 0 ? { left: 0 } : i === last ? { right: 0 } : { left: tickLeft(i, last), transform: 'translateX(-50%)' }
           return (
             <button
               key={c.id}
               type="button"
               tabIndex={-1}
               disabled={disabled}
-              className={cn('absolute top-0 whitespace-nowrap text-[0.6875rem] leading-4', selected ? cn('font-semibold', pending ? 'text-fg-subtle' : 'text-fg') : 'text-fg-subtle hover:text-fg')}
+              // 放不下时藏起来的名字用 invisible（不是不渲染）：还要量它的宽，好在拖到别处时重新排
+              className={cn('absolute top-0 whitespace-nowrap text-[0.6875rem] leading-4', selected ? cn('font-semibold', pending ? 'text-fg-subtle' : 'text-fg') : 'text-fg-subtle hover:text-fg', placed && !placed.visible && 'invisible')}
               style={pos}
               data-testid={`${idPrefix}-thinking-${c.id}`}
               data-state={selected ? 'checked' : 'unchecked'}

@@ -297,9 +297,10 @@ function ThinkingSlider({ choices, value, onPick, disabled, pending, idPrefix }:
           ))}
         </Slider.Track>
         <Slider.Thumb aria-label={t('options.thinking')} aria-valuetext={shownText} className="relative block size-4 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text" data-testid={`${idPrefix}-thinking-thumb`}>
-          <span key={bursting ? burst : 'rest'} className={cn('block size-full rounded-full border-2 border-accent bg-surface shadow-sm', atMax && 'thinking-max-core', bursting && 'thinking-max-pop')} />
+          {/* 圆点和下面的火花是兄弟节点，key 要带前缀区分：同一个 key 时 React 卸不干净，拉回来后会多留一个圆点 */}
+          <span key={bursting ? `core-${burst}` : 'rest'} className={cn('block size-full rounded-full border-2 border-accent bg-surface shadow-sm', atMax && 'thinking-max-core', bursting && 'thinking-max-pop')} />
           {bursting ? (
-            <span key={burst} className="thinking-max-burst" aria-hidden>
+            <span key={`burst-${burst}`} className="thinking-max-burst" aria-hidden>
               {SPARKS.map((a, i) => (
                 <span key={a} className={cn('thinking-max-spark', i % 2 === 1 && 'thinking-max-spark-alt')} style={{ '--spark-angle': `${a}deg` } as CSSProperties} />
               ))}

@@ -666,7 +666,9 @@ html[data-font='lg'] {
 }
 
 /* 手机会话页的输入框从右下角的「＋」浮动按钮展开、收回（ADR-81）：一个 3.5rem 的圆从框的右下角长成整个框，
-   底色从强调色变成输入框的底色；框里的内容晚一点淡入，「＋」淡出。收回反过来。时长和 Composer 里的兜底定时器对应 */
+   底色从强调色变成输入框的底色，「＋」淡出；框里的内容不透明，靠长大的圆露出来。收回反过来，内容淡出。
+   展开时内容不能从透明淡入：textarea 是在动画第一帧聚焦的，iOS Safari 把透明的输入框当成看不见，
+   不把它滚到键盘上面，输入框就一直被键盘盖着。时长和 Composer 里的兜底定时器对应 */
 @keyframes anycon-composer-grow {
   from {
     clip-path: inset(calc(100% - 3.5rem) 0 0 calc(100% - 3.5rem) round 1.75rem);
@@ -705,9 +707,6 @@ html[data-font='lg'] {
 }
 .composer-grow {
   animation: anycon-composer-grow 220ms cubic-bezier(0.2, 0, 0, 1) both;
-}
-.composer-grow > :not(.composer-morph-plus) {
-  animation: anycon-composer-fade-in 140ms 80ms ease-out both;
 }
 .composer-grow > .composer-morph-plus {
   animation: anycon-composer-fade-out 100ms ease-out both;

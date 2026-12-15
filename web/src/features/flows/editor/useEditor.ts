@@ -16,6 +16,8 @@ interface Document {
   check?: FlowValidateResult
   preview?: FlowValidateResult
   drafted?: boolean
+  /** 没保存的新流程从哪来：复制的来源名（只在内存里）、是不是按描述起草的。关掉起草提示不影响它。 */
+  origin?: { from?: string; drafted?: boolean }
   fresh?: boolean
   conflict?: number
   failed?: string
@@ -28,9 +30,9 @@ function loaded(flow: Flow): Document {
 function blank(node: string, parallel: boolean): Document {
   const initial = pending(node)
   if (initial) {
-    const { flow, drafted } = initial
+    const { flow, drafted, from } = initial
     // 起草返回的问题先显示，只有当前定义的校验回复才能启用保存。
-    return { flow, drafted, preview: drafted || !understood(flow, parallel) ? loaded(flow).check : undefined }
+    return { flow, drafted, origin: { from, drafted }, preview: drafted || !understood(flow, parallel) ? loaded(flow).check : undefined }
   }
   const flow: Flow = { id: uuid(), name: '', roles: { role: {} }, format: 1, body: [{ kind: 'agent', id: 'agent', role: 'role', prompt: '' }] }
   return { flow, base: flow, fresh: true }

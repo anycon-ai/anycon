@@ -11,7 +11,9 @@ export const flowRunAnchor = (id: string): string => `flow-run-${id}`
 export const BUILTIN_FLOW = 'builtin:plan-build-review'
 
 const builtinSteps = new Set(['plan', 'approve', 'each', 'work', 'build', 'review', 'wrap'])
-const builtinRoles = new Set(['planner', 'coder', 'reviewer'])
+// 内置模板的角色按它的步骤先后排：规划、实现、审查。
+const builtinRoleOrder = ['planner', 'coder', 'reviewer']
+const builtinRoles = new Set(builtinRoleOrder)
 
 export function flowName(t: TFunction, id: string, name: string): string {
   return id === BUILTIN_FLOW ? t('flows.builtin.name') : cleanHintText(name, 80) || id
@@ -19,6 +21,19 @@ export function flowName(t: TFunction, id: string, name: string): string {
 
 export function roleLabel(t: TFunction, flowId: string | null | undefined, name: string, label?: string | null): string {
   return flowId === BUILTIN_FLOW && builtinRoles.has(name) ? t(`flows.builtin.roles.${name}`) : cleanHintText(label) || name
+}
+
+/**
+ * 列表里一份流程的各角色名。协议里的 `roles` 是按标识符排序的映射，定义里没有别的顺序可循；
+ * 内置模板的角色是已知的，按它的步骤先后排，和模板的名字对得上。
+ */
+export function roleLabels(t: TFunction, flowId: string, roles: Record<string, { label?: string | null }>): string[] {
+  const keys = Object.keys(roles)
+  if (flowId === BUILTIN_FLOW) {
+    const rank = (key: string) => builtinRoleOrder.includes(key) ? builtinRoleOrder.indexOf(key) : builtinRoleOrder.length
+    keys.sort((a, b) => rank(a) - rank(b))
+  }
+  return keys.map(key => roleLabel(t, flowId, key, roles[key]?.label))
 }
 
 export function stepLabel(t: TFunction, flowId: string | null | undefined, node: FlowNode): string {

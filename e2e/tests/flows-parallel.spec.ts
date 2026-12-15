@@ -315,6 +315,7 @@ test.describe.serial('并行流程', () => {
   test('a. 在更多里加并行，两支各一个 mock agent；保存并通过节点校验', async () => {
     await page.goto('/flows')
     await button('flows.new').click(ready)
+    await button('flows.blankStart').click()
     await field('flows.name').fill(FLOW)
     // 角色是紧凑的卡片，点开才有 agent、模式这些字段；没有显示名的角色叫「角色 n」。
     await page.getByRole('button', { name: containsText('flows.roleN', { n: '1' }) }).click()

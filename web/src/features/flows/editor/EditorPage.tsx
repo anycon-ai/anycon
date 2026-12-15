@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useBlocker, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { CircleCheck, Ellipsis } from 'lucide-react'
+import { CircleCheck, Ellipsis, Lock } from 'lucide-react'
 import { useNodes } from '@/stores/nodes'
 import { resolveNodeParam, shortNodeId } from '@/lib/ids'
 import { PageHeader } from '@/components/PageHeader'
 import { Button } from '@/ui/Button'
 import { Dialog } from '@/ui/Overlay'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui/Menu'
+import { cleanHintText } from '@/lib/hint'
 import { flowName } from '../labels'
 import type { Flow, FlowValidateResult } from '@/protocol'
 import { Chip } from '@/ui/Misc'
@@ -24,15 +25,20 @@ export function EditorPage({ node, id }: { node: string; id: string }) {
   const full = useNodes(s => resolveNodeParam(node, s.order))
   const entry = useNodes(s => full ? s.byId[full] : undefined)
   const navigate = useNavigate()
+  const [identity, setIdentity] = useState<Identity>()
   return <div className="flex min-h-0 flex-1 flex-col">
-    <PageHeader onBack={() => void navigate({ to: '/flows' })} crumbs={[{ label: t('flows.title'), to: { to: '/flows' } }, { label: t('flows.outline') }]} />
+    <PageHeader onBack={() => void navigate({ to: '/flows' })} crumbs={[{ label: t('flows.title'), to: { to: '/flows' } }, { label: identity?.name ?? t('flows.outline') }]}
+      meta={identity?.mark && <Chip className="shrink-0" icon={identity.locked ? <Lock aria-hidden className="size-3" /> : undefined} testId="flow-mark">{identity.mark}</Chip>} />
     {full && entry?.info?.capabilities.flow_routing
-      ? <Editor key={full + '/' + id} node={full} id={id} online={entry.conn === 'ready' && !entry.versionMismatch} />
+      ? <Editor key={full + '/' + id} node={full} id={id} online={entry.conn === 'ready' && !entry.versionMismatch} identify={setIdentity} />
       : <p className="p-4">{t('flows.unsupported')}</p>}
   </div>
 }
 
-export function Editor({ node, id, online }: { node: string; id: string; online: boolean }) {
+/** 顶栏上的身份：面包屑最后一段的名字，和旁边的标记（内置模板 · 只读、还没有保存、复制自「…」、按描述起草的）。 */
+interface Identity { name: string; mark?: string; locked?: boolean }
+
+export function Editor({ node, id, online, identify }: { node: string; id: string; online: boolean; identify?: (identity: Identity | undefined) => void }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const create = useNewFlow(true)
@@ -48,6 +54,11 @@ export function Editor({ node, id, online }: { node: string; id: string; online:
   useEffect(() => { if (blank) nameInput.current?.focus() }, [blank])
   const guard = useBlocker({ shouldBlockFn: () => dirty, enableBeforeUnload: dirty, withResolver: true })
   const name = doc ? flowName(t, id, doc.flow.name) : deleting?.name ?? ''
+  const title = !doc ? undefined : doc.flow.builtin ? name : cleanHintText(doc.flow.name, 80) || t('flows.untitled')
+  const origin = doc?.origin
+  const mark = !doc ? undefined : doc.flow.builtin ? t('flows.markBuiltin') : locked ? t('flows.readOnly') : id !== 'new' ? undefined
+    : origin?.from ? t('flows.markCopy', { name: origin.from }) : origin?.drafted ? t('flows.markDrafted') : t('flows.notSaved')
+  useEffect(() => { identify?.(title === undefined ? undefined : { name: title, mark, locked }) }, [identify, title, mark, locked])
   // 删除期间定义可能被替换或移除，由对话框决定何时关闭并显示请求错误。
   const deleteDialog = deleting && <DeleteFlow node={node} id={deleting.id} missing={edit.deleted}
     name={name} close={() => setDeleting(undefined)} done={() => void navigate({ to: '/flows', ignoreBlocker: true })} />
@@ -61,11 +72,20 @@ export function Editor({ node, id, online }: { node: string; id: string; online:
   // 空白的新流程一进来名称就是空的：离开过名称框或者改过之后才说它不对。
   const quiet = !!doc.fresh && !touched
   const nameError = !quiet && (!flow.name.trim() || Array.from(flow.name.trim()).length > 80) ? t('flows.nameLength') : undefined
+  const top: ReactNode = flow.builtin && <div className="space-y-2 border-b border-border px-4 py-3 text-sm">
+    <h2 className="text-lg font-semibold [overflow-wrap:anywhere]">{name}</h2>
+    {/* 内置模板只读：页首横幅说明它能直接派发，要改先复制。 */}
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-bg-subtle px-3 py-2.5">
+      <Lock aria-hidden className="size-4 shrink-0 text-fg-muted" />
+      <p className="min-w-[12rem] flex-1">{t('flows.builtinNote')}</p>
+      <Button variant="primary" size="sm" className="pointer-coarse:h-11" disabled={!online} onClick={() => create(node, flow)}>{t('flows.copyToEdit')}</Button>
+    </div>
+  </div>
   return <>
     {deleteDialog}
-    <div className="flex flex-wrap items-end gap-2 border-b border-border px-4 py-2 text-sm">
+    {top || <div className="flex flex-wrap items-end gap-2 border-b border-border px-4 py-2 text-sm">
       <div className="min-w-0 flex-1"><Issues value={quiet ? [] : issues.filter(i => !i.node)}>
-        <Control readOnly={locked || busy} label={t('flows.name')} path="name" value={flow.builtin ? name : flow.name} inputRef={nameInput}
+        <Control readOnly={locked || busy} label={t('flows.name')} path="name" value={flow.name} inputRef={nameInput}
           placeholder={t('flows.namePlaceholder')} onChange={name => { setTouched(true); change({ ...flow, name }) }} onBlur={() => setTouched(true)} error={nameError} />
       </Issues></div>
       {!locked && <>
@@ -76,15 +96,14 @@ export function Editor({ node, id, online }: { node: string; id: string; online:
         <MenuTrigger asChild><Button size="icon" disabled={busy} aria-label={t('flows.more')}><Ellipsis className="size-4" /></Button></MenuTrigger>
         <MenuContent align="end">
           <MenuItem disabled={!online} onSelect={() => create(node, flow)}>{t('flows.copy')}</MenuItem>
-          {!flow.builtin && <MenuItem danger disabled={!online} onSelect={() => setDeleting({ id, name })}>{t('flows.delete')}</MenuItem>}
+          <MenuItem danger disabled={!online} onSelect={() => setDeleting({ id, name })}>{t('flows.delete')}</MenuItem>
         </MenuContent>
       </Menu>}
-    </div>
+    </div>}
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg-subtle">
       <div className="mx-auto w-full max-w-4xl flex-1 space-y-6 px-3 py-5 text-sm sm:px-4 md:px-6 md:py-7">
         {!online && <p role="status">{t('flows.offline')}</p>}
-        {locked && <p className="rounded-md bg-bg-muted p-3">{t(flow.builtin ? 'flows.builtinNote' : 'flows.unknownNote')}{' '}
-          {flow.builtin && <Button disabled={!online} onClick={() => create(node, flow)}>{t('flows.copy')}</Button>}</p>}
+        {locked && !flow.builtin && <p className="rounded-md bg-bg-muted p-3">{t('flows.unknownNote')}</p>}
         {doc.drafted && <div className="rounded-md bg-info-subtle p-3">{t('flows.drafted')} <Button size="sm" onClick={edit.dismissDraft}>{t('common.dismiss')}</Button></div>}
         {edit.deleted && <p className="rounded-md bg-warning-subtle p-3" role="alert">{t('flows.deletedElsewhere')}</p>}
         {!edit.deleted && (edit.changed || doc.conflict != null) && <div role="alert" className="space-y-2 rounded-md bg-warning-subtle p-3">

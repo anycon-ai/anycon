@@ -52,7 +52,7 @@ export function DraftDialog({ node, close, accept }: { node: string; close: () =
       else setError(flowError(cause, t))
     } finally { if (live.current) setWaiting(false) }
   }
-  return <Dialog open title={t('flows.draftTitle')} description={t('flows.draftHelp')} closeLabel={t('common.close')} onOpenChange={open => !open && dismiss()}>
+  return <Dialog open title={t('flows.draftTitle')} description={t('flows.draftLead')} closeLabel={t('common.close')} onOpenChange={open => !open && dismiss()}>
     <div className="space-y-3 text-sm">
       {(!entry?.info?.judge?.flow || missing) && <JudgeMissing node={node} />}
       <label className="block">{t('flows.describe')}
@@ -67,6 +67,8 @@ export function DraftDialog({ node, close, accept }: { node: string; close: () =
       </label>
       <p className="text-fg-muted">{t('flows.projectHint')}</p>
       {!online && <p>{t('flows.offline')}</p>}
+      {/* 描述交给谁、算几次调用：隐私和计费的事实，放在操作上面当小字。 */}
+      <p className="text-xs text-fg-muted">{t('flows.draftHelp')}</p>
       {error && <p role="alert" className="text-danger">{error}</p>}
       <div className="flex items-center justify-end gap-2">
         <Button onClick={dismiss}>{t(waiting ? 'flows.stopWaiting' : 'common.cancel')}</Button>

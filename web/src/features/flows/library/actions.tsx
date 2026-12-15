@@ -32,10 +32,11 @@ export function useNewFlow(fromEditor = false) {
       const stop = history.subscribe(({ location }) => {
         stop()
         if (location.state.flowSeed !== id) return
+        const from = flowName(t, source.id ?? '', source.name)
         seed(node, {
           ...source, id, builtin: false, created_ms: undefined, updated_ms: undefined,
-          name: drafted ? source.name : t('flows.copyName', { name: Array.from(flowName(t, source.id ?? '', source.name)).slice(0, 73).join('') }),
-        }, drafted)
+          name: drafted ? source.name : t('flows.copyName', { name: Array.from(from).slice(0, 73).join('') }),
+        }, drafted, drafted ? undefined : from)
       })
       unsubscribe.current = stop
     }
@@ -45,6 +46,34 @@ export function useNewFlow(fromEditor = false) {
       ...(fromEditor && { replace: true, ignoreBlocker: true }),
     })
   }, [navigate, history, fromEditor, t])
+}
+
+/** 读出一份流程的定义，复制进编辑器（换新的 `id`，保存之后才存在）。同时只复制一份；节点拒绝时给出原因。 */
+export function useCopyFlow(node: string) {
+  const { t } = useTranslation()
+  const create = useNewFlow()
+  const [copying, setCopying] = useState<string>()
+  const [error, setError] = useState('')
+  const entry = useNodes(s => s.byId[node])
+  const online = entry?.conn === 'ready' && !entry.versionMismatch
+  useEffect(() => {
+    if (!copying || !online) return
+    let live = true
+    void rpc().request<Flow>(node, METHODS.FLOW_GET, { id: copying }).then(
+      flow => { if (live) { setCopying(undefined); create(node, flow) } },
+      cause => { if (live) { setError(flowError(cause, t)); setCopying(undefined) } },
+    )
+    return () => { live = false }
+  }, [copying, node, online, create, t])
+  const copy = useCallback((id: string) => { setError(''); setCopying(id) }, [])
+  return { copy, copying, error }
+}
+
+/** 新建流程的起点在这个节点上能不能用：节点在不在线、有没有起草要用的判断后端。 */
+export function useStarts(node: string | undefined) {
+  const entry = useNodes(s => node ? s.byId[node] : undefined)
+  const online = entry?.conn === 'ready' && !entry.versionMismatch
+  return { online, judge: !!entry?.info?.judge?.flow }
 }
 
 export function DeleteFlow({ node, id, name, missing, close, done }: { node: string; id: string; name: string; missing?: boolean; close: () => void; done: () => void }) {

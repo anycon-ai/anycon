@@ -58,7 +58,7 @@ export function NodeHomePage() {
         heading={false}
         crumbs={[{ label: entry.name }]}
         actions={
-          <Link to="/n/$node/settings" params={{ node: nodeParam }} aria-label={t('node.settings')} title={t('node.settings')} className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg active:bg-bg-muted" data-testid="node-settings-link">
+          <Link to="/n/$node/settings" params={{ node: nodeParam }} aria-label={t('node.settings')} title={t('node.settings')} className="inline-flex size-control shrink-0 items-center pointer-fine:size-7 justify-center rounded-md text-fg-muted hover:bg-bg-hover hover:text-fg active:bg-bg-muted" data-testid="node-settings-link">
             <Settings className="size-4" aria-hidden />
           </Link>
         }

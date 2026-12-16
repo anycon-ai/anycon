@@ -315,7 +315,7 @@ function LinkRow({ url }: { url: string }) {
             target="_blank"
             rel="noopener noreferrer"
             aria-label={t('permission.openLinkLabel')}
-            className="inline-flex h-8 shrink-0 select-none items-center gap-1.5 rounded-md border border-border-strong px-3 text-[0.8125rem] font-medium whitespace-nowrap text-fg transition-colors hover:bg-bg-hover"
+            className="inline-flex h-control-sm shrink-0 select-none items-center gap-1.5 rounded-md border border-border-strong px-3 text-control-sm font-medium whitespace-nowrap text-fg transition-colors hover:bg-bg-hover"
             data-testid="permission-link-open"
           >
             <ExternalLink className="size-3.5" aria-hidden />

@@ -14,7 +14,7 @@ import { Select as RSelect } from 'radix-ui'
 import { Check, ChevronDown } from 'lucide-react'
 import { cn } from './cn'
 import { useDescribedBy } from './Field'
-import { menuItemClass } from './Menu'
+import { indicatorClass, menuItemClass } from './Menu'
 
 const EMPTY = '__anycon-select-empty__'
 const toRadix = (v: string): string => (v === '' ? EMPTY : v)
@@ -41,11 +41,11 @@ export interface SelectProps {
 }
 
 /**
- * 触发器和输入框一个样子：36px 高（粗指针 44px）、`border-strong` 边框、右边一个向下的箭头；文字放不下时截断，不换行。
+ * 触发器和输入框一个样子：常规控件高（`--control-h`，细指针 32px；粗指针 44px）、`border-strong` 边框、右边一个向下的箭头；文字放不下时截断，不换行。
  * `data-value` 是当前值，给测试读（触发器上显示的是选项的文字）。焦点环同输入框，画在框里面。
  */
 const trigger =
-  'inline-flex h-9 w-full min-w-0 items-center gap-2 rounded-md border border-border-strong bg-bg px-3 text-left text-sm text-fg focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-60 aria-invalid:border-danger pointer-coarse:h-11 data-[placeholder]:text-fg-subtle'
+  'inline-flex h-control w-full min-w-0 items-center gap-2 rounded-md border border-border-strong bg-bg px-3 text-left text-sm text-fg focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-60 aria-invalid:border-danger pointer-coarse:h-11 data-[placeholder]:text-fg-subtle'
 
 export function Select({ value, onValueChange, children, placeholder, id, name, disabled, className, title, onBlur, ref, 'aria-label': ariaLabel, 'aria-describedby': describedBy, 'aria-invalid': invalid, 'data-testid': testId }: SelectProps) {
   const describedByAll = useDescribedBy(describedBy)
@@ -62,7 +62,7 @@ export function Select({ value, onValueChange, children, placeholder, id, name, 
             <RSelect.Value placeholder={placeholder} />
           </span>
           <RSelect.Icon className="shrink-0 text-fg-subtle">
-            <ChevronDown className="size-4" aria-hidden />
+            <ChevronDown className="size-icon" aria-hidden />
           </RSelect.Icon>
         </RSelect.Trigger>
         <RSelect.Portal>
@@ -92,8 +92,8 @@ export function Select({ value, onValueChange, children, placeholder, id, name, 
 export function SelectOption({ value, children, description, disabled, testId }: { value: string; children: ReactNode; description?: ReactNode; disabled?: boolean; testId?: string }) {
   return (
     <RSelect.Item value={toRadix(value)} disabled={disabled} data-value={value} data-testid={testId} className={cn(menuItemClass, 'pl-8 group-data-[via=pointer]/select:outline-none pointer-coarse:min-h-11 pointer-coarse:items-center')}>
-      <RSelect.ItemIndicator className="absolute top-2.5 left-2.5 pointer-coarse:top-1/2 pointer-coarse:-translate-y-1/2">
-        <Check className="size-4 text-accent-text" aria-hidden />
+      <RSelect.ItemIndicator className={cn(indicatorClass, 'pointer-coarse:top-1/2 pointer-coarse:-translate-y-1/2')}>
+        <Check className="size-icon text-accent-text" aria-hidden />
       </RSelect.ItemIndicator>
       {/* 长路径之类没有空格的文字在任意位置折行，不撑出弹层 */}
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">

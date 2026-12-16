@@ -125,7 +125,7 @@ export function SetupPage({ code: legacyCode }: { code?: string }) {
 
         {step === 3 && (!pairedId || asked) ? (
           <div className="space-y-4 text-center">
-            <PartyPopper className="mx-auto size-10 text-accent-text" />
+            <PartyPopper className="mx-auto size-10 text-accent-text" strokeWidth={1.5} />
             <h1 className="text-lg font-semibold">{t('setup.doneTitle')}</h1>
             <p className="text-sm text-fg-muted">{t('setup.doneBody')}</p>
             <Button

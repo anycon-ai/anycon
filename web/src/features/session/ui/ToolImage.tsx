@@ -86,7 +86,7 @@ export function ToolImage({ nodeId, sessionId, toolCallId, path }: { nodeId: str
 
 function Message({ children, icon, testId, role }: { children: ReactNode; icon: ReactNode; testId: string; role?: 'alert' }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-2 p-4 text-center text-sm text-fg-muted" data-testid={testId} role={role}>
+    <div className="flex flex-col items-center justify-center gap-2 p-4 text-center text-sm text-fg-muted [&>svg]:stroke-[1.5]" data-testid={testId} role={role}>
       {icon}
       {children}
     </div>

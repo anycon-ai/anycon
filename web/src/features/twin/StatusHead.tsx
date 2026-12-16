@@ -105,7 +105,7 @@ export function StatusHead({ node, onError }: { node: NodeEntry; onError: (messa
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="min-w-0 font-semibold">
-            <Collapsible.Trigger className="group flex min-h-9 min-w-0 items-center gap-1.5 rounded-md text-left" data-testid="twin-toggle">
+            <Collapsible.Trigger className="group flex min-h-control min-w-0 items-center gap-1.5 rounded-md text-left" data-testid="twin-toggle">
               <ChevronRight className="size-4 shrink-0 text-fg-muted transition-transform group-data-[state=open]:rotate-90" aria-hidden />
               <span className="truncate">{node.name}</span>
             </Collapsible.Trigger>
@@ -174,7 +174,7 @@ export function StatusHead({ node, onError }: { node: NodeEntry; onError: (messa
         <div className="space-y-2">
           {!value.scope.projects.length ? <p>{t('twin.noProjectsYet')}</p> : null}
           <MissingTriage node={node} />
-          <Link to="/n/$node/settings" params={{ node: shortNodeId(node.id, order) }} search={{ tab: 'twin' }} className="inline-flex h-9 items-center rounded-md bg-accent px-4 text-sm font-medium text-accent-fg hover:bg-accent-hover" data-testid="twin-setup">
+          <Link to="/n/$node/settings" params={{ node: shortNodeId(node.id, order) }} search={{ tab: 'twin' }} className="inline-flex h-control items-center rounded-md bg-accent px-4 text-sm font-medium text-accent-fg hover:bg-accent-hover" data-testid="twin-setup">
             {t('twin.setUp')}
           </Link>
         </div>

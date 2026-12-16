@@ -59,7 +59,7 @@ export function Settings({ node, online }: { node: string; online: boolean }) {
     {config && stats ? <>
       <div className="flex flex-wrap items-center gap-3">
         <span className="mr-auto">{t('flows.today', { a: stats.today.dispatches, b: config.daily_dispatches, c: stats.active_sessions, d: config.max_sessions })}</span>
-        <label className="flex min-h-9 items-center gap-2">{t('flows.pauseAll')}<Switch checked={config.paused} label={t('flows.pauseAll')} disabled={!online || busy} onCheckedChange={paused => void save({ paused })} /></label>
+        <label className="flex min-h-control items-center gap-2">{t('flows.pauseAll')}<Switch checked={config.paused} label={t('flows.pauseAll')} disabled={!online || busy} onCheckedChange={paused => void save({ paused })} /></label>
         <Button size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>{t('flows.settings')}</Button>
       </div>
       {open && <form key={JSON.stringify(config)} className="flex flex-wrap items-end gap-3 py-3" onSubmit={event => {

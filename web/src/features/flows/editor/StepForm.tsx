@@ -109,7 +109,7 @@ export function StepForm({ flow, row, node, online, issues, change, rename, gene
         <More problems={elsewhere(issues, primary)}>
           {upstream}
           <Outputs outputs={s.outputs} change={outputs => change({ ...s, outputs })} />
-          <label className="flex min-h-9 items-center gap-2"><input type="checkbox" checked={s.changes === 'discard'} onChange={e => change({ ...s, changes: e.target.checked ? 'discard' : 'keep' })} />{t('flows.discard')}</label>
+          <label className="flex min-h-control items-center gap-2"><input type="checkbox" checked={s.changes === 'discard'} onChange={e => change({ ...s, changes: e.target.checked ? 'discard' : 'keep' })} />{t('flows.discard')}</label>
           {id}
         </More>
       </>}
@@ -193,7 +193,7 @@ export function BlockForm({ flow, row, issues, change, rename, generate, review,
 /** 标题栏那句话里的小控件：比表单里的矮一档，粗指针上照样 44px。 */
 /** 那句话按普通文字排，控件是行内的块，标点贴着控件；窄屏上整句折行。 */
 const sentenceClass = 'min-w-0 px-1 text-[0.8125rem] leading-9 [&>*]:align-middle pointer-coarse:leading-[3rem]'
-const inline = 'inline-block h-8 rounded-md border border-border-strong bg-surface text-[0.8125rem] font-medium text-fg focus-visible:-outline-offset-2 disabled:opacity-60 aria-invalid:border-danger pointer-coarse:h-11 pointer-coarse:text-[max(1rem,16px)]'
+const inline = 'inline-block h-control-sm rounded-md border border-border-strong bg-surface text-[0.8125rem] font-medium text-fg focus-visible:-outline-offset-2 disabled:opacity-60 aria-invalid:border-danger pointer-coarse:h-11 pointer-coarse:text-[max(1rem,16px)]'
 
 function InlineCount({ label, path, value, max, change }: { label: string; path: string; value: number; max: number; change: (value: number) => void }) {
   const problem = useProblems(path)

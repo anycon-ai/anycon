@@ -328,7 +328,7 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
                 {noEnter ? null : <ChevronRight className="size-4 shrink-0 text-fg-subtle" aria-hidden />}
               </button>
               {e.linkable ? (
-                <Button size="sm" variant={isSelected ? 'primary' : 'outline'} className="mx-1.5 min-h-9 self-center focus-visible:outline-offset-1" aria-pressed={isSelected} aria-label={t('folderPicker.selectNamed', { name: e.name })} onClick={() => onSelect(e.path)} disabled={loading} icon={isSelected ? <Check className="size-4" /> : undefined} data-testid="folder-select">
+                <Button size="sm" variant={isSelected ? 'primary' : 'outline'} className="mx-1.5 min-h-control self-center focus-visible:outline-offset-1" aria-pressed={isSelected} aria-label={t('folderPicker.selectNamed', { name: e.name })} onClick={() => onSelect(e.path)} disabled={loading} icon={isSelected ? <Check className="size-4" /> : undefined} data-testid="folder-select">
                   {isSelected ? t('folderPicker.selected') : t('folderPicker.select')}
                 </Button>
               ) : null}

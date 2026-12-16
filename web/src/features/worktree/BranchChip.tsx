@@ -94,7 +94,7 @@ export function BranchChip({ worktree, status, onOpen, className }: { worktree?:
       title={label}
       data-testid="session-branch"
       data-state={state ?? 'local'}
-      className={cn('inline-flex min-h-9 max-w-[min(100%,28rem)] min-w-0 shrink items-center rounded-md px-0.5 hover:opacity-80 focus-visible:ring-2 focus-visible:ring-accent/40', className)}
+      className={cn('inline-flex min-h-control max-w-[min(100%,28rem)] min-w-0 shrink items-center rounded-md px-0.5 hover:opacity-80 focus-visible:ring-2 focus-visible:ring-accent/40', className)}
     >
       <span className={cn('inline-flex min-w-0 max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap', tones[tone])}>{body}</span>
     </button>

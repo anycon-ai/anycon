@@ -7,6 +7,7 @@
 // 合并由 tailwind-merge 做，这里按 `src/index.css` 补上项目自己的部分：
 // - `shadow-pop` 是阴影（不然会被当成阴影颜色，和 `shadow-sm` 不冲突）；`animate-pulse-soft` 是动画；
 // - 安全区的 `pt-safe` / `pb-safe-4` 这一族归进对应一边的内边距：调用方写 `pb-safe-4` 时盖掉基础类的 `pb-2`；
+// - 随指针类型变的尺寸 `control` / `control-sm` / `header` / `icon` 是间距值：`h-control` 和 `h-11`、`size-icon` 和 `size-3` 互相覆盖；`text-control-sm` 是字号；
 // - 字号不吃掉前面的 `leading-*`：Tailwind 4 里不带 `/行高` 的字号不直接写 `line-height`，前面的 `leading-*` 照样生效。
 //
 // 颜色 token（`text-fg-muted`、`bg-bg-subtle`）按颜色处理，字号（`text-sm`、`text-[0.8125rem]`）按字号处理，两组互不影响；
@@ -23,6 +24,8 @@ const twMerge = extendTailwindMerge({
     theme: {
       shadow: ['pop'],
       animate: ['pulse-soft'],
+      spacing: ['control', 'control-sm', 'header', 'icon'],
+      text: ['control-sm'],
     },
     classGroups: {
       pt: [{ pt: [isSafeArea] }],

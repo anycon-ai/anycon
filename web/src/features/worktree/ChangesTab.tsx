@@ -311,7 +311,7 @@ function PullRequestRow({ pr, prError, prChecked, loading }: { pr: PullRequestIn
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm" data-testid="git-pr" data-state={pr.state}>
       {href ? (
-        <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-9 items-center gap-1 font-medium text-accent-text hover:underline" title={pr.title} data-testid="git-pr-link">
+        <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-control items-center gap-1 font-medium text-accent-text hover:underline" title={pr.title} data-testid="git-pr-link">
           <GitPullRequest className="size-4 shrink-0" aria-hidden />
           {label}
           <ExternalLink className="size-3 shrink-0" aria-hidden />
@@ -544,7 +544,7 @@ function FileRow({ nodeId, sessionId, against, file, rev, files }: { nodeId: str
   return (
     <li data-testid="diff-file-row" data-path={file.path} data-status={file.status} data-untracked={file.untracked ? 'true' : 'false'}>
       <div className="flex items-center hover:bg-bg-hover">
-        <button type="button" className="flex min-h-9 min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left" aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="diff-file-toggle">
+        <button type="button" className="flex min-h-control min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left" aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="diff-file-toggle">
           {open ? <ChevronDown className="size-4 shrink-0 text-fg-subtle" aria-hidden /> : <ChevronRight className="size-4 shrink-0 text-fg-subtle" aria-hidden />}
           <span className="min-w-0 flex-1">
             <PathLabel path={file.path} title={file.old_path ? `${file.old_path} → ${file.path}` : file.path} />

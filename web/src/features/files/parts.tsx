@@ -27,7 +27,7 @@ export function ErrorBlock({ error, onRetry, testId = 'files-error' }: { error: 
   const { t } = useTranslation()
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center" role="alert" data-testid={testId}>
-      <AlertTriangle className="size-8 text-warning" aria-hidden />
+      <AlertTriangle className="size-8 text-warning" strokeWidth={1.5} aria-hidden />
       <div className="space-y-1">
         <p className="text-sm font-medium">{t('files.errorTitle')}</p>
         <p className="max-w-sm text-sm text-fg-muted">{describeFsError(error, t)}</p>

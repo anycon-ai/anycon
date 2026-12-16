@@ -137,7 +137,7 @@ function TextPreview({ nodeId, path, root, markdown, lang, size, linkTo, extra }
     return (
       <Frame nodeId={nodeId} path={path} size={bytes} icon={icon} toolbar={extra}>
         <Centered testId="files-binary">
-          <FileImageIcon className="size-8 text-fg-subtle" aria-hidden />
+          <FileImageIcon className="size-8 text-fg-subtle" strokeWidth={1.5} aria-hidden />
           <p>{t('files.binary', { bytes: bytes.toLocaleString(i18n.language) })}</p>
         </Centered>
       </Frame>
@@ -242,7 +242,7 @@ function ImagePreview({ nodeId, path, mime, size }: { nodeId: string; path: stri
   if (tooLarge)
     body = (
       <Centered testId="files-image-too-large">
-        <ImageOff className="size-8 text-fg-subtle" aria-hidden />
+        <ImageOff className="size-8 text-fg-subtle" strokeWidth={1.5} aria-hidden />
         <p>{t('files.imageTooLarge', { size: formatBytes(total ?? IMAGE_MAX_BYTES), limit: formatBytes(IMAGE_MAX_BYTES) })}</p>
       </Centered>
     )
@@ -259,7 +259,7 @@ function ImagePreview({ nodeId, path, mime, size }: { nodeId: string; path: stri
   else if (failed)
     body = (
       <Centered testId="files-image-failed">
-        <ImageOff className="size-8 text-fg-subtle" aria-hidden />
+        <ImageOff className="size-8 text-fg-subtle" strokeWidth={1.5} aria-hidden />
         <p>{t('files.imageFailed')}</p>
       </Centered>
     )

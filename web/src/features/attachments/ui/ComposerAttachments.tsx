@@ -60,7 +60,7 @@ function ImageThumb({ nodeId, item, unsupported, onRemove, onRetry }: ChipProps)
           <img src={src} alt={item.name} className="size-full object-cover" draggable={false} />
         </button>
       ) : (
-        <ImageIcon className="absolute inset-0 m-auto size-6 text-fg-subtle" aria-hidden />
+        <ImageIcon className="absolute inset-0 m-auto size-6 text-fg-subtle" strokeWidth={1.5} aria-hidden />
       )}
       <ChipControls item={item} onRemove={onRemove} onRetry={onRetry} />
       {src ? <ImageViewer open={open} onOpenChange={setOpen} image={{ url: src, name: item.name, mime: item.mime, width: item.width, height: item.height, bytes: item.bytes }} /> : null}

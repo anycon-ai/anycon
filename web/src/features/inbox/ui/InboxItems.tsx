@@ -122,7 +122,7 @@ export function InboxRow({
         onClick={() => onSelect(item.key)}
         className="flex min-h-11 w-full min-w-0 items-start gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-bg-hover"
       >
-        <Icon className="mt-0.5 size-4 shrink-0 text-fg-muted" aria-hidden />
+        <Icon className="mt-0.5 size-icon shrink-0 text-fg-muted" aria-hidden />
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="min-w-0 flex-1 truncate font-medium [overflow-wrap:anywhere]">{info.title}</span>
@@ -132,7 +132,7 @@ export function InboxRow({
           {meta ? <span className="mt-0.5 block truncate text-xs text-fg-subtle">{meta}</span> : null}
           {item.kind === 'review' ? <ReviewBriefLine todo={item.todo} /> : null}
         </span>
-        {mode === 'inline' ? <ChevronRight className={cn('mt-1 size-4 shrink-0 text-fg-subtle transition-transform', expanded && 'rotate-90')} aria-hidden /> : null}
+        {mode === 'inline' ? <ChevronRight className={cn('mt-1 size-icon shrink-0 text-fg-subtle transition-transform', expanded && 'rotate-90')} aria-hidden /> : null}
       </button>
       <RowActions item={item} actions={actions} online={info.online} sessionId={info.sessionId} nodeParam={info.nodeParam} selected={selected} onSelect={onSelect} />
       {children}
@@ -180,7 +180,7 @@ function RowActions({ item, actions, online, sessionId, nodeParam, selected, onS
       return (
         <div className="flex flex-wrap gap-2 px-3 pb-2.5 pl-10">
           {sessionId ? (
-            <Link to="/n/$node/s/$session" params={{ node: nodeParam, session: sessionId }} className={cn('inline-flex h-8 select-none items-center rounded-md border border-border-strong px-3 text-[0.8125rem] font-medium text-fg hover:bg-bg-hover', small)} data-testid="inbox-open">
+            <Link to="/n/$node/s/$session" params={{ node: nodeParam, session: sessionId }} className={cn('inline-flex h-control-sm select-none items-center rounded-md border border-border-strong px-3 text-control-sm font-medium text-fg hover:bg-bg-hover', small)} data-testid="inbox-open">
               {t('inbox.open')}
             </Link>
           ) : null}

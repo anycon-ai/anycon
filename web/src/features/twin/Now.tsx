@@ -66,7 +66,7 @@ export function NowSections({ node }: { node: NodeEntry }) {
             {s.ids.map((id) => {
               const open = s.key === 'waiting' ? questions?.find((q) => q.todo_id === id && q.status === 'open') : undefined
               return (
-                <li key={id} className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 py-1.5 text-sm">
+                <li key={id} className="flex min-h-control min-w-0 flex-wrap items-center gap-x-2 py-1.5 text-sm">
                   {open ? (
                     <>
                       <a

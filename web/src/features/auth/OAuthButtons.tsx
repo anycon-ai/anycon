@@ -32,7 +32,7 @@ const linkBase = 'inline-flex shrink-0 select-none items-center justify-center r
 export function OAuthLink({ href, enabled, disabledReason, size = 'md', full, testId, describedBy, children }: { href: string; enabled: boolean; disabledReason?: string; size?: 'sm' | 'md'; full?: boolean; testId?: string; describedBy?: string; children: ReactNode }) {
   if (enabled)
     return (
-      <a href={href} data-testid={testId} className={cn(linkBase, size === 'sm' ? 'h-8 gap-1.5 px-3 text-[0.8125rem]' : 'h-9 gap-2 px-4 text-sm', full && 'w-full')}>
+      <a href={href} data-testid={testId} className={cn(linkBase, size === 'sm' ? 'h-control-sm gap-1.5 px-3 text-control-sm' : 'h-control gap-2 px-4 text-sm', full && 'w-full')}>
         {children}
       </a>
     )

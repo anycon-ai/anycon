@@ -31,7 +31,7 @@ export function ExtractMenu({ nodeId, sessionId, children }: { nodeId: string; s
     <>
       <Menu>
         <MenuTrigger asChild>
-          <Button variant="ghost" size="icon" aria-label={t('rules.extract.more')} data-testid="session-more"><Ellipsis className="size-4" /></Button>
+          <Button variant="ghost" size="icon-bar" aria-label={t('rules.extract.more')} data-testid="session-more"><Ellipsis className="size-4" /></Button>
         </MenuTrigger>
         <MenuContent align="end">
           {children}

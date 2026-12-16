@@ -33,7 +33,7 @@ export function SupportEmailAction({ topic = 'suspended' }: { topic?: SupportTop
       href={contact.href}
       data-testid="banner-support-email"
       title={contact.email}
-      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border-strong px-3 text-[0.8125rem] font-medium whitespace-nowrap text-fg hover:bg-bg-hover"
+      className="inline-flex h-control-sm shrink-0 items-center gap-1.5 rounded-md border border-border-strong px-3 text-control-sm font-medium whitespace-nowrap text-fg hover:bg-bg-hover"
     >
       <Mail className="size-4" aria-hidden />
       {t('help.writeToOperator')}

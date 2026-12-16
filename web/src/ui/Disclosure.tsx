@@ -44,7 +44,7 @@ export function Disclosure({ title, children, open: openProp, defaultOpen = fals
       data-state={state}
       onClick={toggle}
       className={cn(
-        'group/disclosure flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-fg-muted hover:text-fg pointer-coarse:min-h-11',
+        'group/disclosure flex min-h-control w-full min-w-0 items-center gap-1.5 rounded-md text-left text-fg-muted hover:text-fg pointer-coarse:min-h-11',
         triggerClassName,
       )}
       data-testid={testId}

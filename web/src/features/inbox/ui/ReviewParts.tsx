@@ -108,7 +108,7 @@ export function ReviewRowActions({ item, online, selected, onSelect, small }: { 
         {t('todos.reviewPage.rework')}
       </Button>
       {session ? (
-        <Link to="/n/$node/s/$session" params={{ node: shortNodeId(item.nodeId, order), session: session.id }} search={{ view: 'changes' } as never} className={`inline-flex h-8 select-none items-center rounded-md border border-border-strong px-3 text-[0.8125rem] font-medium text-fg hover:bg-bg-hover ${small}`} data-testid="inbox-open-changes">
+        <Link to="/n/$node/s/$session" params={{ node: shortNodeId(item.nodeId, order), session: session.id }} search={{ view: 'changes' } as never} className={`inline-flex h-control-sm select-none items-center rounded-md border border-border-strong px-3 text-control-sm font-medium text-fg hover:bg-bg-hover ${small}`} data-testid="inbox-open-changes">
           {t('inbox.openChanges')}
         </Link>
       ) : null}
@@ -193,12 +193,12 @@ export function ReviewDetail({ item, online }: { item: ReviewInboxItem; online: 
           {t('todos.reviewPage.rework')}
         </Button>
         {session ? (
-          <Link to="/n/$node/s/$session" params={{ node, session: session.id }} search={{ view: 'changes' } as never} className="inline-flex min-h-9 items-center gap-1 rounded-md border border-border-strong px-3 text-sm font-medium hover:bg-bg-hover max-md:min-h-11" data-testid="inbox-detail-open-changes">
+          <Link to="/n/$node/s/$session" params={{ node, session: session.id }} search={{ view: 'changes' } as never} className="inline-flex min-h-control items-center gap-1 rounded-md border border-border-strong px-3 text-sm font-medium hover:bg-bg-hover max-md:min-h-11" data-testid="inbox-detail-open-changes">
             {t('inbox.openChanges')}
             <ExternalLink className="size-3.5" aria-hidden />
           </Link>
         ) : null}
-        <Link to="/todos/$node/$todo/review" params={{ node, todo: item.todo.id }} className="inline-flex min-h-9 items-center text-sm font-medium text-accent-text hover:underline max-md:min-h-11" data-testid="inbox-detail-review-page">
+        <Link to="/todos/$node/$todo/review" params={{ node, todo: item.todo.id }} className="inline-flex min-h-control items-center text-sm font-medium text-accent-text hover:underline max-md:min-h-11" data-testid="inbox-detail-review-page">
           {t('inbox.openReviewPage')}
         </Link>
       </div>

@@ -418,7 +418,7 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
           </>
         )}
         {isReview(item) ? (
-          <Link to="/todos/$node/$todo/review" params={{ node: shortNodeId(item.node_id, order), todo: item.id }} className="inline-flex min-h-9 items-center rounded-md border border-border-strong px-3 text-sm font-medium hover:bg-bg-hover max-md:min-h-11" data-testid="todo-review-link">
+          <Link to="/todos/$node/$todo/review" params={{ node: shortNodeId(item.node_id, order), todo: item.id }} className="inline-flex min-h-control items-center rounded-md border border-border-strong px-3 text-sm font-medium hover:bg-bg-hover max-md:min-h-11" data-testid="todo-review-link">
             {t('todos.reviewPage.open')}
           </Link>
         ) : null}

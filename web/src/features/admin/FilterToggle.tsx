@@ -9,7 +9,7 @@ export function FilterToggle({ on, onChange, children, testId }: { on: boolean; 
       aria-pressed={on}
       onClick={() => onChange(!on)}
       data-testid={testId}
-      className={cn('inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-sm whitespace-nowrap transition-colors', on ? 'border-accent bg-accent-subtle font-medium text-fg' : 'border-border-strong text-fg-muted hover:bg-bg-hover hover:text-fg')}
+      className={cn('inline-flex h-control items-center gap-1.5 rounded-md border px-3 text-sm whitespace-nowrap transition-colors', on ? 'border-accent bg-accent-subtle font-medium text-fg' : 'border-border-strong text-fg-muted hover:bg-bg-hover hover:text-fg')}
     >
       {children}
     </button>

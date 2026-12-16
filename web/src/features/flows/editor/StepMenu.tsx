@@ -9,7 +9,7 @@ import { rows, type Kind, type Row } from '../model/outline'
 export const icons = { agent: Bot, gate: Hand, check: Terminal, loop: Repeat, judge: Scale, choice: GitBranch, map: ListOrdered, parallel: GitFork }
 
 /** 块末尾那一行虚线框的按钮（「＋ 添加步骤」「＋ 添加分支」共用）。 */
-export const addRow = 'flex min-h-9 w-full items-center gap-1.5 rounded-lg border border-dashed border-border-strong px-3 text-left text-[0.8125rem] text-fg-muted hover:bg-bg-hover hover:text-fg active:bg-bg-muted disabled:opacity-50 disabled:hover:bg-transparent pointer-coarse:min-h-11'
+export const addRow = 'flex min-h-control w-full items-center gap-1.5 rounded-lg border border-dashed border-border-strong px-3 text-left text-[0.8125rem] text-fg-muted hover:bg-bg-hover hover:text-fg active:bg-bg-muted disabled:opacity-50 disabled:hover:bg-transparent pointer-coarse:min-h-11'
 
 /**
  * 竖线上两步之间的「＋」：看得见的是 20px 的圆，按钮本身 24px；粗指针上用 `::after` 把点击区扩到 44px，

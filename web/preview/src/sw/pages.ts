@@ -45,10 +45,11 @@ const RETRY_SECONDS = 5
 const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => ESCAPES[c]!)
 
+/** 颜色照抄 Web UI 的 token（bg / fg / fg-strong / fg-muted / bg-hover），和 `boot.css` 一样，改 token 时一起改 */
 const STYLE =
   ':root{color-scheme:light dark}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#fff;color:#17171c}' +
-  'main{max-width:30rem;padding:2rem}h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:.5rem 0;color:#565662}pre{margin:1rem 0 0;padding:.5rem .75rem;border-radius:6px;background:#f1f1f5;color:#565662;font-size:.8rem;white-space:pre-wrap;word-break:break-word}' +
-  '@media(prefers-color-scheme:dark){body{background:#121314;color:#bfbfbf}p{color:#8c8c8c}pre{background:#242526;color:#8c8c8c}}'
+  'main{max-width:30rem;padding:2rem}h1{font-size:1.25rem;margin:0 0 .5rem;color:#09090b}p{margin:.5rem 0;color:#565662}pre{margin:1rem 0 0;padding:.5rem .75rem;border-radius:6px;background:#f1f1f5;color:#565662;font-size:.8rem;white-space:pre-wrap;word-break:break-word}' +
+  '@media(prefers-color-scheme:dark){body{background:#121314;color:#d4d4d4}h1{color:#ededed}p{color:#a3a3a3}pre{background:#242526;color:#a3a3a3}}'
 
 export function errorPageHtml(kind: ErrorKind, lang: Lang, detail?: string): string {
   const e = ENTRIES[kind]

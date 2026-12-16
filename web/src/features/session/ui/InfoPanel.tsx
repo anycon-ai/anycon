@@ -183,7 +183,7 @@ export function InfoPanel(p: InfoPanelProps) {
               <p className="mb-1 text-xs text-fg-subtle">{t('info.rulesNote', { count: injectedRuleCount(p.injectedRules.text) })}</p>
             )}
             {/* 自己滚动的框：可聚焦、带名字，键盘能滚 */}
-            <pre tabIndex={0} role="region" aria-label={t('info.rules')} className="scroll-thin max-h-60 overflow-auto rounded-md border border-border bg-bg-subtle p-2 font-sans text-xs whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="info-rules-text">
+            <pre tabIndex={0} role="region" aria-label={t('info.rules')} className="scroll-thin max-h-60 overflow-auto rounded-md border border-border bg-bg-subtle p-2 font-sans text-xs text-fg whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="info-rules-text">
               {p.injectedRules.text}
             </pre>
           </Field>
@@ -445,7 +445,7 @@ function Card({
   )
 }
 
-/** 一行名称、一行值。值整段显示（长路径折行，不截断），可以选中；名称右侧放这个值的操作（复制、打开）。 */
+/** 一行名称、一行值。值整段显示（长路径折行，不截断），可以选中；名称右侧放这个值的操作（复制、打开）。值用最亮的一档文字，名称是辅助色。 */
 function Field({ label, actions, testId, children }: { label: string; actions?: ReactNode; testId?: string; children: ReactNode }) {
   return (
     <div className="py-1.5 text-sm" data-testid={testId}>
@@ -453,7 +453,7 @@ function Field({ label, actions, testId, children }: { label: string; actions?: 
         <span className="text-xs text-fg-subtle">{label}</span>
         {actions ? <span className="-mr-1.5 flex shrink-0 items-center">{actions}</span> : null}
       </div>
-      <div className="[overflow-wrap:anywhere] select-text">{children}</div>
+      <div className="text-fg-strong [overflow-wrap:anywhere] select-text">{children}</div>
     </div>
   )
 }

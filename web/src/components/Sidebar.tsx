@@ -137,9 +137,9 @@ const press = 'active:bg-fg/15'
 /** 粗指针（触屏）上的小图标按钮放大到 44px。 */
 const coarse44 = '[@media(pointer:coarse)]:size-11'
 /**
- * 当前页那一行（`aria-current="page"`）：浅强调色底。强制颜色模式（Windows 高对比度）会去掉背景，再画一圈细框，不然看不出是哪一行。
+ * 当前页那一行（`aria-current="page"`）：浅强调色底、最亮的一档文字。强制颜色模式（Windows 高对比度）会去掉背景，再画一圈细框，不然看不出是哪一行。
  */
-const here = 'bg-accent-subtle forced-colors:outline-1 forced-colors:-outline-offset-1'
+const here = 'bg-accent-subtle text-fg-strong forced-colors:outline-1 forced-colors:-outline-offset-1'
 /** 左栏导航行的样式：至少 36px 高，触屏上至少 44px。 */
 const row = cn('flex min-h-9 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)
 

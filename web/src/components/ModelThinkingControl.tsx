@@ -160,7 +160,7 @@ function Tags({ tags }: { tags: readonly string[] | undefined }): ReactNode {
 }
 
 const rowCls =
-  'relative flex w-full items-start rounded-md py-2 pl-8 pr-2.5 text-left text-sm hover:bg-bg-hover focus-visible:bg-bg-hover focus-visible:-outline-offset-2 focus-visible:outline-accent-text forced-colors:focus-visible:outline-[Highlight]'
+  'relative flex w-full items-start rounded-md py-2 pl-8 pr-2.5 text-left text-sm hover:bg-bg-hover focus-visible:bg-bg-hover focus-visible:-outline-offset-2 forced-colors:focus-visible:outline-[Highlight]'
 
 /**
  * 模型列表：单选组。上下键、Home / End 在项之间移动焦点，空格 / 回车选中（不是移到哪就选哪：会话里每选一次都是一次
@@ -338,7 +338,7 @@ function ThinkingSlider({ choices, value, onPick, disabled, pending, idPrefix }:
             <span key={c.id} aria-hidden className={cn('absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full', i <= index ? 'bg-accent-fg/70' : 'bg-fg-subtle/60')} style={{ left: tickLeft(i, last) }} />
           ))}
         </Slider.Track>
-        <Slider.Thumb aria-label={t('options.thinking')} aria-valuetext={shownText} className="relative block size-4 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text" data-testid={`${idPrefix}-thinking-thumb`}>
+        <Slider.Thumb aria-label={t('options.thinking')} aria-valuetext={shownText} className="relative block size-4 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid={`${idPrefix}-thinking-thumb`}>
           {/* 圆点和下面的火花是兄弟节点，key 要带前缀区分：同一个 key 时 React 卸不干净，拉回来后会多留一个圆点 */}
           <span key={bursting ? `core-${burst}` : 'rest'} className={cn('block size-full rounded-full border-2 border-accent bg-surface shadow-sm', atMax && 'thinking-max-core', bursting && 'thinking-max-pop')} />
           {bursting ? (

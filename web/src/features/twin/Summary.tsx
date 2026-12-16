@@ -65,7 +65,7 @@ function Kpi({ label, icon: Icon, testId, value, cap, viz, foot }: { label: stri
         <Icon className="size-3.5 shrink-0" aria-hidden />
         {label}
       </dt>
-      <dd className="flex min-w-0 items-baseline gap-1 text-2xl font-semibold tracking-tight">
+      <dd className="flex min-w-0 items-baseline gap-1 text-2xl font-semibold tracking-tight text-fg-strong">
         <span className="min-w-0 break-words">{value}</span>
         {cap !== undefined ? <span className="text-sm font-normal text-fg-subtle"> / {cap}</span> : null}
       </dd>

@@ -52,7 +52,7 @@ export function UserBubble({ block, nodeId, onResend, resent, rewind, readOnly }
     <div className="group relative flex flex-col items-end gap-1.5" data-seq={block.seq} data-testid="message-user" data-delivery={block.deliveryUncertain ? 'uncertain' : undefined}>
       <MessageAttachments nodeId={nodeId} attachments={block.attachments} />
       {block.content || block.attachments.length === 0 ? (
-        <div className={cn('max-w-[min(85%,56rem)] rounded-2xl px-4 py-2.5 text-fg', block.deliveryUncertain ? 'border border-dashed border-warning bg-warning-subtle' : 'bg-bg-muted')}>
+        <div className={cn('max-w-[min(85%,56rem)] rounded-2xl px-4 py-2.5 text-fg-strong', block.deliveryUncertain ? 'border border-dashed border-warning bg-warning-subtle' : 'bg-bg-muted')}>
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{block.content}</p>
         </div>
       ) : null}
@@ -90,7 +90,7 @@ export function PendingBubble({ msg, nodeId, onRetry, onEdit, onDelete }: { msg:
     <div className="flex flex-col items-end gap-1" data-testid="message-user" data-state={msg.state}>
       <MessageAttachments nodeId={nodeId} attachments={msg.attachments ?? []} />
       {msg.content || !msg.attachments?.length ? (
-        <div className={cn('max-w-[min(85%,56rem)] rounded-2xl px-4 py-2.5 text-fg', unsent ? 'border border-dashed border-warning bg-warning-subtle' : 'bg-bg-muted/70')}>
+        <div className={cn('max-w-[min(85%,56rem)] rounded-2xl px-4 py-2.5 text-fg-strong', unsent ? 'border border-dashed border-warning bg-warning-subtle' : 'bg-bg-muted/70')}>
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{msg.content}</p>
         </div>
       ) : null}
@@ -195,7 +195,7 @@ export function ThinkingView({ block }: { block: ThinkingBlock }) {
         <span className={cn('truncate', !block.done && 'animate-pulse-soft')}>{block.done ? t('thinking.done', { seconds: secs }) : t('thinking.running')}</span>
         {hasText ? <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden /> : null}
       </button>
-      {open && hasText ? <div className="ml-1.5 mt-1 border-l-2 border-border pl-3 text-fg-muted"><Markdown text={block.text} streaming={!block.done} local={local} /></div> : null}
+      {open && hasText ? <div className="ml-1.5 mt-1 border-l-2 border-border pl-3 text-fg-muted [--md-strong:currentColor]"><Markdown text={block.text} streaming={!block.done} local={local} /></div> : null}
       {!open && !block.done && lastLines ? <p className="ml-1.5 line-clamp-2 whitespace-pre-wrap border-l-2 border-border pl-3 text-xs text-fg-subtle">{lastLines}</p> : null}
     </div>
   )

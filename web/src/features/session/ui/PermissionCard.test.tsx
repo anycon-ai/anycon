@@ -89,6 +89,17 @@ describe('PermissionCard', () => {
     expect(screen.getByTestId('permission-cwd')).toHaveTextContent('in /work/app/web')
   })
 
+  it('a shell request without a description keeps its own title: the command shows once, in the box below', () => {
+    const { rerender } = render(<PermissionCard block={base} deviceLabel={label} onRespond={() => {}} />)
+    expect(screen.queryByTestId('permission-head')).toBeNull()
+    expect(screen.getByText('Run command')).toBeInTheDocument()
+    expect(screen.getAllByText(/echo hi/)).toHaveLength(1)
+    // 有说明时标题是说明
+    const described: PermissionBlock = { ...base, detail: { tool: { ...base.detail.tool!, input: { command: 'echo hi', description: 'Say hi' } } } }
+    rerender(<PermissionCard block={described} deviceLabel={label} onRespond={() => {}} />)
+    expect(screen.getByTestId('permission-head')).toHaveTextContent('Say hi')
+  })
+
   it('does not hard-code the buttons: an ACP-style two-option request renders just those two', () => {
     const acp: PermissionBlock = { ...base, options: [{ id: 'opt-yes', label: 'Yes please', kind: 'allow_once' }, { id: 'opt-no', label: 'Nope', kind: 'reject_always' }] }
     render(<PermissionCard block={acp} deviceLabel={label} onRespond={() => {}} />)

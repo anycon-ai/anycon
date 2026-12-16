@@ -16,7 +16,7 @@ import { RecordAsRule } from '@/features/rules/ui/RecordAsRule'
 import { AlwaysDoThis } from '@/features/rules/ui/AlwaysDoThis'
 import { openAfterAgentAnswer } from '@/features/rules/followUp'
 import type { PermissionBlock } from '../reducer'
-import { diffStats, syntheticDiff, toolFileChanges } from '../text'
+import { diffStats, syntheticDiff, toolDescription, toolFileChanges } from '../text'
 import { useSessionLocalFiles } from './localFilesContext'
 import { CATEGORY_ICON } from './toolIcons'
 import { ToolHead } from './ToolHead'
@@ -155,8 +155,11 @@ export function PermissionCard({ block, deviceLabel, onRespond, busy, targetMode
         <div className="flex items-start gap-2">
           <HeaderIcon className={cn('mt-0.5 size-4 shrink-0', danger ? 'text-danger' : 'text-warning')} aria-hidden />
           <div className="min-w-0 flex-1">
-            {/* 补丁内容未知时只有标题说得清要做什么（还可能顺带放开一个目录的写权限）：照原样显示标题 */}
-            {block.kind === 'tool' && block.detail.tool && !unknown ? (
+            {/*
+              补丁内容未知时只有标题说得清要做什么（还可能顺带放开一个目录的写权限）：照原样显示标题。
+              shell 命令没有说明时也用原来的标题：命令全文就在下面的 `$ …` 框里，标题再写一遍是重复
+            */}
+            {block.kind === 'tool' && block.detail.tool && !unknown && !(block.detail.tool.category === 'shell' && !toolDescription({ input: block.detail.tool.input, detail: block.detail.tool.detail })) ? (
               // 和对话里的工具行一样是「动词 · 对象」；标题可能很长（多文件补丁带着几个绝对路径）：窄屏上折行，不撑出屏幕
               <p className="text-sm font-semibold" data-testid="permission-head">
                 <ToolHead wrap tool={{ category: block.detail.tool.category, name: block.detail.tool.tool, title: block.title, input: block.detail.tool.input, detail: block.detail.tool.detail }} />

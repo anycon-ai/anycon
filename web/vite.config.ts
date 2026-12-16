@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import { defaultClientConditions, defineConfig, type Plugin } from 'vite'
 import { releaseVersion } from './scripts/release-version'
+import { isShikiDataChunk, SHIKI_ASSET_DIR } from './src/sw/lazyAssets'
 import { thirdPartyLicenses } from './scripts/third-party-licenses'
 
 const hub = process.env.ANYCON_HUB_URL ?? 'http://127.0.0.1:8900'
@@ -47,7 +48,7 @@ export default defineConfig({
   plugins: [
     wasmFallback(),
     // dist/THIRD-PARTY-LICENSES.txt。service worker 单独构建，CSS 里的 preflight 来自 Tailwind，这几个包要显式列出。
-    thirdPartyLicenses({ extra: ['tailwindcss', 'workbox-precaching', 'workbox-routing'] }),
+    thirdPartyLicenses({ extra: ['tailwindcss', 'workbox-expiration', 'workbox-precaching', 'workbox-routing', 'workbox-strategies'] }),
     tanstackRouter({ target: 'react', autoCodeSplitting: true, routesDirectory: './src/routes', generatedRouteTree: './src/routeTree.gen.ts' }),
     react(),
     tailwindcss(),
@@ -91,6 +92,8 @@ export default defineConfig({
       },
       injectManifest: {
         globPatterns: ['**/*.{js,css,html,svg,png,wasm,webmanifest}'],
+        // shiki 的语法 / 主题块第一次用到时才缓存（src/sw/lazyAssets.ts）
+        globIgnores: [`${SHIKI_ASSET_DIR}**`],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
       },
     }),
@@ -115,5 +118,11 @@ export default defineConfig({
     target: 'es2022',
     sourcemap: false,
     chunkSizeWarningLimit: 900,
+    rolldownOptions: {
+      output: {
+        // shiki 的语法 / 主题数据单独放一个目录，预缓存跳过它（src/sw/lazyAssets.ts）
+        chunkFileNames: (chunk) => (isShikiDataChunk(chunk.moduleIds) ? `${SHIKI_ASSET_DIR}[name]-[hash].js` : 'assets/[name]-[hash].js'),
+      },
+    },
   },
 })

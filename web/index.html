@@ -14,8 +14,125 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>Anycon</title>
     <script src="/theme.js"></script>
+    <!--
+      启动画面（spec/web.md § 8）：从打开页面到路由第一次提交（JS 下载、执行，`/_app` 等 /api/me）一直盖着，
+      `__root.tsx` 挂上时把它移掉。放在 #root 外面：React 首次渲染会清空 #root，而路由第一次提交之前什么也不渲染。
+      之后 AppGate 启动传输层期间由 `src/components/BootSplash.tsx` 渲染同样的结构，看起来是同一个画面。
+      样式内联在这里而不放进 index.css：主 CSS 还没下载完时也要能画出来。颜色和 index.css 的 --bg / --bg-muted 一致，
+      明暗跟着 theme.js 套上的 html.dark。CSP 允许内联样式（不允许内联脚本）。
+      动画时长和 BootSplash.tsx 的 BOOT_ANIMATION_MS 一致；那边用负的 animation-delay 对齐到页面时间，换元素时动画不跳。
+    -->
+    <style>
+      .boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 60;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 22px;
+        background: #ffffff;
+        animation: boot-in 240ms ease-out both;
+        animation-delay: var(--boot-in-delay, 150ms);
+      }
+      html.dark .boot-splash {
+        background: #121314;
+      }
+      .boot-mark {
+        width: 56px;
+        height: 56px;
+        animation: boot-breathe 1600ms ease-in-out infinite;
+        animation-delay: var(--boot-delay, 0ms);
+      }
+      .boot-bar {
+        position: relative;
+        width: 112px;
+        height: 3px;
+        overflow: hidden;
+        border-radius: 3px;
+        background: #efeff3;
+      }
+      html.dark .boot-bar {
+        background: #242526;
+      }
+      .boot-bar::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 40%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, #43c7fa, #426bff 55%, #6258f5);
+        animation: boot-slide 1600ms cubic-bezier(0.65, 0, 0.35, 1) infinite;
+        animation-delay: var(--boot-delay, 0ms);
+      }
+      @keyframes boot-in {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+      @keyframes boot-breathe {
+        0%,
+        100% {
+          transform: scale(1);
+          opacity: 1;
+        }
+        50% {
+          transform: scale(0.94);
+          opacity: 0.78;
+        }
+      }
+      @keyframes boot-slide {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(250%);
+        }
+      }
+      @keyframes boot-glow {
+        0%,
+        100% {
+          opacity: 0.3;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-mark {
+          animation: none;
+        }
+        .boot-bar::after {
+          width: 100%;
+          animation-name: boot-glow;
+          animation-timing-function: ease-in-out;
+        }
+      }
+    </style>
   </head>
   <body>
+    <div id="boot-splash" class="boot-splash" aria-hidden="true">
+      <svg class="boot-mark" viewBox="0 0 256 256">
+        <defs>
+          <linearGradient id="boot-base" x1="35" y1="225" x2="170" y2="53" gradientUnits="userSpaceOnUse"><stop stop-color="#294CEB" /><stop offset=".48" stop-color="#426BFF" /><stop offset="1" stop-color="#6258F5" /></linearGradient>
+          <linearGradient id="boot-fold" x1="135" y1="55" x2="232" y2="226" gradientUnits="userSpaceOnUse"><stop stop-color="#9C8AFF" /><stop offset=".4" stop-color="#6655EF" /><stop offset=".72" stop-color="#4935CC" /><stop offset="1" stop-color="#B19AFF" /></linearGradient>
+          <linearGradient id="boot-light" x1="46" y1="214" x2="130" y2="43" gradientUnits="userSpaceOnUse"><stop stop-color="#43C7FA" /><stop offset=".65" stop-color="#557FFF" /><stop offset="1" stop-color="#BBB8FF" /></linearGradient>
+          <clipPath id="boot-clip"><path fill-rule="evenodd" clip-rule="evenodd" d="M119 38 C125 25 137 25 143 39 L211 190 C218 205 227 216 238 222 C219 231 198 226 187 211 L164 175 H94 L74 218 C69 228 59 232 48 230 L23 225 C37 218 47 208 53 194 Z M156.870058 99.129942 A38 38 0 1 0 156.870058 152.870058 A8 8 0 0 0 145.556349 141.556349 A22 22 0 1 1 145.556349 110.443651 A8 8 0 0 0 156.870058 99.129942 Z" /></clipPath>
+        </defs>
+        <g clip-path="url(#boot-clip)">
+          <path d="M119 38 C125 25 137 25 143 39 L211 190 C218 205 227 216 238 222 C219 231 198 226 187 211 L164 175 H94 L74 218 C69 228 59 232 48 230 L23 225 C37 218 47 208 53 194 Z" fill="url(#boot-base)" />
+          <path d="M131 28 C127 51 139 79 151 106 L185 182 C198 212 216 224 238 222 L251 245 H202 L174 208 L138 131 L112 62 Z" fill="url(#boot-fold)" />
+          <path d="M119 38 C123 29 127 27 132 28 C120 43 113 63 105 84 L58 204 C54 216 41 224 23 225 C37 218 47 208 53 194 Z" fill="url(#boot-light)" />
+        </g>
+      </svg>
+      <span class="boot-bar"></span>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

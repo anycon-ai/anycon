@@ -936,7 +936,8 @@ Noise 的 wasm 在主线程同步执行：通常消息很小，开 Worker 得不
 ## 8. PWA
 
 - `vite-plugin-pwa` 用 `injectManifest`：service worker 是自己写的 `src/sw.ts`（只做 workbox 接线，逻辑在 `src/sw/` 的纯函数里，可单测）（workbox 预缓存 + `push` / `notificationclick` / `pushsubscriptionchange`），`display: standalone`，主题色跟随明暗
-- 首次访问后静态资源全部缓存，离线能打开壳子并看缓存的会话
+- 首次访问后静态资源缓存，离线能打开壳子并看缓存的会话。例外是 shiki 的语法 / 主题文件（构建时放在 `assets/shiki/`，约占全部静态资源的三分之一，大多数会话用不到）：不进预缓存，第一次用到时由 service worker 缓存（缓存优先，最多 80 个文件，按最久未用淘汰）。离线时没缓存过的语言显示为不高亮的纯文本
+- 启动画面：从打开页面到出现界面之间不留白屏。`index.html` 里有一块不依赖 JS 和主 CSS 的静态画面（主标呼吸 + 一条细进度条，深浅色跟随主题，减少动态效果时只留进度条的明暗变化），打开 150ms 后才淡入，缓存命中、很快能画出界面时不闪。它一直盖到路由第一次提交（JS 执行完、`/_app` 等到 `/api/me`）；之后 AppGate 启动传输层、首页判断该去哪里的等待期间渲染同样的画面，动画相位按页面时间对齐，看起来是同一个画面
 - 更新策略：新 service worker 就绪后不自动刷新，显示横幅（§ 3.4 第 6 条），避免在用户正看流式输出时刷掉
 - manifest `shortcuts`（主屏图标长按）：「记一项」→ `/capture`，「待处理」→ `/inbox`。名称是英文（manifest 没有按界面语言切换的办法）
 - manifest `share_target`：`action: /capture`、`method: POST`、`enctype: multipart/form-data`，字段 `title` / `text` / `url`。service worker 的 `fetch` 监听**只**处理同源的 `POST /capture`：读出这三个字段（各最多 32 KiB，只收字符串，文件忽略）、写进自己的小库 `anycon-share`、回 303 到 `/capture`，内容不进 URL。`/capture` 页面取出后立刻删掉（1 小时内有效，过期的不显示），把标题、文字、链接拼成输入框里的草稿；**不自动记**。读失败、存失败都照样跳转，日志里不写内容。service worker 没接管时那一次 POST 到 hub，见 § 4.12.1

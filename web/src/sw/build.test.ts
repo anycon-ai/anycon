@@ -1,8 +1,9 @@
 // 构建产物（`bun run --cwd web build` 之后才有 dist/）：service worker 在、预缓存清单已注入、push 相关的事件都登记了。
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { SHIKI_ASSET_DIR, SHIKI_CACHE } from './lazyAssets'
 
 const dist = resolve(dirname(fileURLToPath(import.meta.url)), '../../dist') + '/'
 
@@ -15,6 +16,13 @@ describe.skipIf(!existsSync(`${dist}sw.js`))('built service worker (dist/sw.js)'
     expect(sw).not.toContain('self.__WB_MANIFEST')
     expect(sw).toContain('"url":"index.html"')
     expect(sw).toMatch(/"url":"assets\/index-[^"]+\.js"/)
+  })
+
+  it('leaves the shiki grammars and themes out of the precache and caches them on first use instead', () => {
+    expect(existsSync(`${dist}${SHIKI_ASSET_DIR}`)).toBe(true)
+    expect(readdirSync(`${dist}${SHIKI_ASSET_DIR}`).length).toBeGreaterThan(0)
+    expect(sw).not.toContain(`"url":"${SHIKI_ASSET_DIR}`)
+    expect(hasString(SHIKI_CACHE)).toBe(true)
   })
 
   it('is a classic script a browser can register (no module syntax, nothing left to import)', () => {

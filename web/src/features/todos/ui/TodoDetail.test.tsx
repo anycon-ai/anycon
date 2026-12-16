@@ -175,6 +175,24 @@ describe('editing', () => {
   })
 })
 
+describe('action row', () => {
+  it('has one primary button: “let an agent handle it” for an open item, “done” once it is up for review; delete is a quiet last button', async () => {
+    await show({ id: 't', title: 'x' })
+    expect(screen.getByTestId('todo-dispatch')).toHaveClass('bg-accent')
+    expect(screen.getByTestId('todo-done')).not.toHaveClass('bg-accent')
+    expect(screen.getByTestId('todo-done')).toHaveClass('border-border-strong')
+    const del = screen.getByTestId('todo-delete')
+    expect(del).toHaveClass('ml-auto', 'text-danger')
+    expect(del).not.toHaveClass('border')
+  })
+
+  it('an item up for review: done is the primary button, hand over is not', async () => {
+    await show({ id: 't', title: 'x', state: 'working', activity: 'review' })
+    expect(screen.getByTestId('todo-done')).toHaveClass('bg-accent')
+    expect(screen.getByTestId('todo-dispatch')).not.toHaveClass('bg-accent')
+  })
+})
+
 describe('delete', () => {
   it('asks first; cancelling keeps the item, confirming deletes it', async () => {
     const user = userEvent.setup()

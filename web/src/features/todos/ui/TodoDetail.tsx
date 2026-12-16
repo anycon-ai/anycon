@@ -404,7 +404,8 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
               </Button>
             ) : (
               <>
-                <Button variant="primary" onClick={() => void setTodoState(item, 'done')} data-testid="todo-done">
+                {/* 一行一个主按钮：待验收的项是「完成」，其余是「让 agent 处理」 */}
+                <Button variant={isReview(item) ? 'primary' : 'outline'} onClick={() => void setTodoState(item, 'done')} data-testid="todo-done">
                   {t('todos.done')}
                 </Button>
                 <TwinHandlerButton item={item} />
@@ -425,7 +426,8 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
             {t('spaces.move.title')}
           </Button>
         ) : null}
-        <Button variant="outline-danger" onClick={() => setConfirmDelete(true)} data-testid="todo-delete">
+        {/* 删除靠这一行的末尾、不抢主按钮：文字是危险色，点了还有确认框 */}
+        <Button variant="ghost" onClick={() => setConfirmDelete(true)} className="ml-auto text-danger hover:text-danger active:text-danger" data-testid="todo-delete">
           {t(item.repeat ? 'todos.repeat.delete' : 'todos.delete')}
         </Button>
         {offlineText ? (

@@ -92,4 +92,21 @@ describe('SessionListItem: follow-up and unread', () => {
     render(<SessionListItem session={seed({})} />)
     expect(screen.getByTestId('session-follow-up-toggle')).toBeDisabled()
   })
+
+  it('says “waiting for approval” once: no separate count chip, the count joins the status chip from two on', () => {
+    const { rerender } = render(<SessionListItem session={seed({ status: 'waiting_permission', pending_permissions: 1 })} />)
+    const row = screen.getByTestId('session-list-item')
+    expect(row).toHaveTextContent('Needs approval')
+    expect(row).not.toHaveTextContent('1 waiting')
+    rerender(<SessionListItem session={item({ status: 'waiting_permission', pending_permissions: 2 })} />)
+    expect(screen.getByTestId('session-list-item')).toHaveTextContent('Needs approval · 2')
+    expect(screen.getByTestId('session-list-item')).not.toHaveTextContent('2 waiting')
+  })
+
+  it('drops the preview line when it repeats the title', () => {
+    const { rerender } = render(<SessionListItem session={seed({ title: 'Fix the login bug', preview: 'Fix the login bug' })} />)
+    expect(screen.getAllByText('Fix the login bug')).toHaveLength(1)
+    rerender(<SessionListItem session={item({ title: 'Fix the login bug', preview: 'Done: the token is refreshed now' })} />)
+    expect(screen.getByText('Done: the token is refreshed now')).toBeInTheDocument()
+  })
 })

@@ -41,7 +41,7 @@ export function TwinHandlerButton({ item }: { item: ViewTodo }) {
   if (!h.canToggle) return null
   return (
     <div className="space-y-2">
-      <Button disabled={h.busy} data-testid="todo-twin-handler" onClick={h.toggle}>
+      <Button variant="outline" disabled={h.busy} data-testid="todo-twin-handler" onClick={h.toggle}>
         {t(item.handler === 'twin' ? 'twin.me' : 'twin.give')}
       </Button>
       {h.failed ? <p role="alert">{t('twin.saveFailed')}</p> : null}

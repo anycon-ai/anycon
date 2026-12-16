@@ -354,7 +354,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const attachSupport = attachmentSupport(entry.info, agent)
 
   // 分支 chip 宽屏放在输入框上方靠右，窄屏和其他选项一起在「⚙」底部弹层里；点了切到「改动」
-  const branchChip = (layout: 'inline' | 'stacked') => (gitAvailable ? <BranchChip className={layout === 'inline' ? 'min-h-0' : undefined} worktree={worktree} status={gitStatus} onOpen={openChanges} /> : null)
+  const branchChip = () => (gitAvailable ? <BranchChip worktree={worktree} status={gitStatus} onOpen={openChanges} /> : null)
   const uncommitted = gitStatus?.uncommitted ?? 0
   const forkReason = offline ? t('fork.offline')
     : !agent?.capabilities?.fork ? t('fork.agentUnsupported')
@@ -370,7 +370,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
     agent && selection ? (
       <div>
         <SettingsControls
-          left={layout === 'stacked' ? branchChip(layout) : undefined}
+          left={layout === 'stacked' ? branchChip() : undefined}
           agent={agent}
           value={selection}
           onChange={onChange}
@@ -709,12 +709,12 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
             // 「改动」视图没有输入框：分支 chip 照样留在底部
             gitAvailable ? (
               <div className="shrink-0 border-t border-border px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-1.5 md:px-4" data-testid="changes-footer">
-                {branchChip('inline')}
+                {branchChip()}
               </div>
             ) : null
           ) : showPreview ? null : archived ? (
             <ArchivedBar
-              leading={branchChip('inline')}
+              leading={branchChip()}
               busy={unarchiving}
               disabled={offline}
               running={running}
@@ -740,7 +740,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
                 followUp && !gitAvailable ? null : (
                   <>
                     {followUp ? null : <FollowUpChip disabled={offline || followUpBusy} onMark={() => changeFollowUp(true)} />}
-                    {branchChip('inline')}
+                    {branchChip()}
                   </>
                 )
               }

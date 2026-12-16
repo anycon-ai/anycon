@@ -88,6 +88,19 @@ describe('Button', () => {
     expect(buttonClass()).toBe(buttonClass('secondary', 'md'))
   })
 
+  it('the caller\'s className wins over the base classes of the same kind', () => {
+    render(
+      <Button variant="outline" size="sm" className="h-10 rounded-full px-2 text-base">
+        Round
+      </Button>,
+    )
+    const button = screen.getByRole('button', { name: 'Round' })
+    expect(button).toHaveClass('h-10', 'rounded-full', 'px-2', 'text-base')
+    for (const base of ['h-8', 'rounded-md', 'px-3', 'text-[0.8125rem]']) expect(button).not.toHaveClass(base)
+    // 不同类的基础类不受影响
+    expect(button).toHaveClass('border', 'border-border-strong', 'text-fg', 'inline-flex')
+  })
+
   it('solid status fills use the matching -fg token, not white (white fails on the light dark-mode fills)', () => {
     render(
       <>

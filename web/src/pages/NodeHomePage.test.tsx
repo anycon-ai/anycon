@@ -132,3 +132,13 @@ it('shows direct immediately after the online status in the node header', () => 
   act(() => useNodes.getState().setConn(NODE, 'noise_handshaking', false, true))
   expect(status.queryByTestId('direct-indicator')).toBeNull()
 })
+
+it('on wide screens hides the header status while the node is online (the sidebar switcher shows it) but keeps it for screen readers', () => {
+  mount([])
+  act(() => useNodes.getState().setConn(NODE, 'ready', true, false))
+  const status = screen.getByTestId('node-status')
+  expect(status).toHaveAttribute('data-state', 'ready')
+  expect(status).toHaveClass('md:sr-only')
+  act(() => useNodes.getState().setConn(NODE, 'peer_offline', false, false))
+  expect(screen.getByTestId('node-status')).not.toHaveClass('md:sr-only')
+})

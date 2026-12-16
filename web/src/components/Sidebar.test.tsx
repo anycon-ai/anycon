@@ -210,6 +210,29 @@ describe('unpinned wide-screen sidebar rail', () => {
   })
 })
 
+describe('session rows waiting for approval', () => {
+  const waiting = (pending: number): void => {
+    const a = useSessions.getState().list.a!
+    useSessions.setState({ list: { ...useSessions.getState().list, a: { ...a, status: 'waiting_permission', pending_permissions: pending } } })
+  }
+
+  it('one request: the leading “!” says it, no number at the end; screen readers still hear the count', () => {
+    waiting(1)
+    wrap(<Sidebar nodeId={NODE} />)
+    const row = screen.getAllByRole('link', { name: /In app/ })[0]!
+    expect(row.querySelector('[data-testid="sidebar-session-pending"]')).toBeNull()
+    expect(row).toHaveAccessibleName(/1 waiting/)
+  })
+
+  it('two or more: the number is shown', () => {
+    waiting(2)
+    wrap(<Sidebar nodeId={NODE} />)
+    const row = screen.getAllByRole('link', { name: /In app/ })[0]!
+    expect(row.querySelector('[data-testid="sidebar-session-pending"]')).toHaveTextContent('2')
+    expect(row).toHaveAccessibleName(/2 waiting/)
+  })
+})
+
 describe('toggling the wide-screen sidebar', () => {
   it('⌘/Ctrl+B toggles it, and holding the keys down does not flicker', async () => {
     const user = userEvent.setup()

@@ -549,7 +549,17 @@ function SessionRow({ nodeParam, nodeName, project, id, title, status, pending, 
       ) : null}
       {followUp ? <Flag className="size-3 shrink-0 text-info" aria-label={t('followUp.chip')} data-testid="sidebar-follow-up-flag" /> : null}
       {unread && !active ? <UnreadDot /> : null}
-      {pending > 0 ? <Chip tone="warning">{pending}</Chip> : null}
+      {/* 待审批数：行首已经是「!」，只有一个时不再画数字（状态没显示成等审批时照样画）；读屏总能听到数量 */}
+      {pending > 0 ? (
+        pending > 1 || status !== 'waiting_permission' ? (
+          <Chip tone="warning" testId="sidebar-session-pending">
+            <span aria-hidden>{pending}</span>
+            <span className="sr-only">{t('session.pendingCount', { count: pending })}</span>
+          </Chip>
+        ) : (
+          <span className="sr-only">{t('session.pendingCount', { count: pending })}</span>
+        )
+      ) : null}
     </Link>
   )
 }

@@ -20,7 +20,13 @@ import { commitFile, git, waitForProjectGit, writeFile } from '../helpers/git.js
 import { containsText, exactText, texts } from '../helpers/i18n.js'
 import { readState } from '../helpers/state.js'
 import { cliJson } from '../helpers/twin.js'
-import { CONNECT_TIMEOUT, pairNewBrowser, type PairedBrowser, chooseOption, expectChosen } from '../helpers/ui.js'
+import {
+  CONNECT_TIMEOUT,
+  pairNewBrowser,
+  type PairedBrowser,
+  chooseOption,
+  expectChosen,
+} from '../helpers/ui.js'
 
 const RUN = randomBytes(3).toString('hex')
 const PROJECT = `e2e-parallel-${RUN}`

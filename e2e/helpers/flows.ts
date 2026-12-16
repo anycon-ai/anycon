@@ -30,7 +30,15 @@ export async function flowDispatchDialog(
   const dialog = page.getByTestId('dispatch-dialog')
   await expectChosen(dialog.getByTestId('dispatch-project'), project, ready)
   await expect(dialog.getByTestId('dispatch-workspace-worktree')).toBeChecked(ready)
-  await chooseOption(dialog.getByRole('combobox', { name: exactText('flows.choose') }), { label: flow }, ready)
-  await expectChosen(dialog.getByRole('combobox', { name: exactText('flows.roleAgent', { role: 'role' }) }), 'mock', ready)
+  await chooseOption(
+    dialog.getByRole('combobox', { name: exactText('flows.choose') }),
+    { label: flow },
+    ready,
+  )
+  await expectChosen(
+    dialog.getByRole('combobox', { name: exactText('flows.roleAgent', { role: 'role' }) }),
+    'mock',
+    ready,
+  )
   return dialog
 }

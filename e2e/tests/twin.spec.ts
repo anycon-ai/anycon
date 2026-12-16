@@ -53,7 +53,13 @@ import {
   twinStatus,
   waitForTriage,
 } from '../helpers/twin.js'
-import { CONNECT_TIMEOUT, nodeBase, pairNewBrowser, type PairedBrowser, chooseOption } from '../helpers/ui.js'
+import {
+  CONNECT_TIMEOUT,
+  nodeBase,
+  pairNewBrowser,
+  type PairedBrowser,
+  chooseOption,
+} from '../helpers/ui.js'
 
 const RUN = randomBytes(3).toString('hex')
 const NODE_NAME = `e2e-twin-${RUN}`

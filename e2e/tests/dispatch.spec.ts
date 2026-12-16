@@ -19,7 +19,13 @@ import { expect, test, type Page } from '@playwright/test'
 import { runCli } from '../helpers/cli.js'
 import { makeRepoProject } from '../helpers/git.js'
 import { readState } from '../helpers/state.js'
-import { CONNECT_TIMEOUT, TURN_TIMEOUT, pairNewBrowser, type PairedBrowser, chooseOption } from '../helpers/ui.js'
+import {
+  CONNECT_TIMEOUT,
+  TURN_TIMEOUT,
+  pairNewBrowser,
+  type PairedBrowser,
+  chooseOption,
+} from '../helpers/ui.js'
 
 interface DaemonTodo {
   id: string

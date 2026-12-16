@@ -310,6 +310,10 @@ export async function chooseOption(
 }
 
 /** 下拉当前选中的值（触发器上的 `data-value`）。 */
-export async function expectChosen(trigger: Locator, value: string, opts: { timeout?: number } = {}): Promise<void> {
+export async function expectChosen(
+  trigger: Locator,
+  value: string,
+  opts: { timeout?: number } = {},
+): Promise<void> {
   await expect(trigger).toHaveAttribute('data-value', value, opts)
 }

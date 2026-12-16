@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import type { PermissionBlock } from '../reducer'
 import { PermissionCard } from './PermissionCard'
+import { WorkDirContext } from './workDirContext'
 
 const base: PermissionBlock = {
   type: 'permission',
@@ -57,6 +58,35 @@ describe('PermissionCard', () => {
     const long: PermissionBlock = { ...base, detail: { tool: { ...base.detail.tool!, cwd: '/Users/someone/very/long/path/that/does/not/fit/on/a/phone/screen' } } }
     render(<PermissionCard block={long} deviceLabel={label} onRespond={() => {}} />)
     expect(screen.getByText(/very\/long\/path/).className).toContain('[overflow-wrap:anywhere]')
+  })
+
+  it('titles a tool request like the tool rows (icon · verb · object) and shows the directory only when it is not the working directory', () => {
+    const edit: PermissionBlock = {
+      ...base,
+      title: 'Edit /work/app/src/lib.rs',
+      detail: { tool: { tool: 'Edit', category: 'file_edit', input: { file_path: '/work/app/src/lib.rs' }, cwd: '/work/app', detail: { path: '/work/app/src/lib.rs' } } },
+    }
+    const { rerender } = render(
+      <WorkDirContext.Provider value="/work/app">
+        <PermissionCard block={edit} deviceLabel={label} onRespond={() => {}} />
+      </WorkDirContext.Provider>,
+    )
+    expect(screen.getByTestId('permission-head')).toHaveTextContent('Edit src/lib.rs')
+    expect(within(screen.getByTestId('permission-head')).getByTestId('tool-path')).toHaveAttribute('title', '/work/app/src/lib.rs')
+    // 就在工作目录里跑：不说「in …」
+    expect(screen.queryByTestId('permission-cwd')).toBeNull()
+    // 工作目录下的子目录：相对显示，悬停看完整路径
+    const sub: PermissionBlock = { ...edit, detail: { tool: { ...edit.detail.tool!, cwd: '/work/app/web' } } }
+    rerender(
+      <WorkDirContext.Provider value="/work/app">
+        <PermissionCard block={sub} deviceLabel={label} onRespond={() => {}} />
+      </WorkDirContext.Provider>,
+    )
+    expect(screen.getByTestId('permission-cwd')).toHaveTextContent(/^in web$/)
+    expect(screen.getByTestId('permission-cwd')).toHaveAttribute('title', '/work/app/web')
+    // 不知道工作目录（没有给）：照原样显示
+    rerender(<PermissionCard block={sub} deviceLabel={label} onRespond={() => {}} />)
+    expect(screen.getByTestId('permission-cwd')).toHaveTextContent('in /work/app/web')
   })
 
   it('does not hard-code the buttons: an ACP-style two-option request renders just those two', () => {

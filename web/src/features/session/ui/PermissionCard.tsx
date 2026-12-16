@@ -19,6 +19,9 @@ import type { PermissionBlock } from '../reducer'
 import { diffStats, syntheticDiff, toolFileChanges } from '../text'
 import { useSessionLocalFiles } from './localFilesContext'
 import { CATEGORY_ICON } from './toolIcons'
+import { ToolHead } from './ToolHead'
+import { useWorkDir } from './workDirContext'
+import { displayPath, sameDir } from '../displayPath'
 
 const DiffView = lazy(() => import('./DiffView').then((m) => ({ default: m.DiffView })))
 
@@ -152,8 +155,16 @@ export function PermissionCard({ block, deviceLabel, onRespond, busy, targetMode
         <div className="flex items-start gap-2">
           <HeaderIcon className={cn('mt-0.5 size-4 shrink-0', danger ? 'text-danger' : 'text-warning')} aria-hidden />
           <div className="min-w-0 flex-1">
-            {/* 标题可能很长（多文件补丁带着几个绝对路径）：窄屏上折行，不撑出屏幕 */}
-            <p className="text-sm font-semibold [overflow-wrap:anywhere]">{block.title}</p>
+            {/* 补丁内容未知时只有标题说得清要做什么（还可能顺带放开一个目录的写权限）：照原样显示标题 */}
+            {block.kind === 'tool' && block.detail.tool && !unknown ? (
+              // 和对话里的工具行一样是「动词 · 对象」；标题可能很长（多文件补丁带着几个绝对路径）：窄屏上折行，不撑出屏幕
+              <p className="text-sm font-semibold" data-testid="permission-head">
+                <ToolHead wrap tool={{ category: block.detail.tool.category, name: block.detail.tool.tool, title: block.title, input: block.detail.tool.input, detail: block.detail.tool.detail }} />
+              </p>
+            ) : (
+              // 标题可能很长：窄屏上折行，不撑出屏幕
+              <p className="text-sm font-semibold [overflow-wrap:anywhere]">{block.title}</p>
+            )}
             {block.kind === 'tool' ? <ToolSummary block={block} unknownContent={unknown} /> : null}
           </div>
           <Chip tone={danger ? 'danger' : 'warning'}>{danger ? t('permission.dangerous') : t('permission.waiting')}</Chip>
@@ -461,6 +472,7 @@ function AnsweredQuestions({ questions, answers }: { questions: Question[]; answ
 
 function ToolSummary({ block, unknownContent }: { block: PermissionBlock; unknownContent?: boolean }) {
   const { t } = useTranslation()
+  const workDir = useWorkDir()
   const tool = block.detail.tool
   if (!tool) return null
   const d = tool.detail
@@ -471,6 +483,7 @@ function ToolSummary({ block, unknownContent }: { block: PermissionBlock; unknow
   const reason = block.detail.text ?? (d?.description && d.description !== headline ? d.description : null)
   const diff = tool.category === 'file_edit' ? syntheticDiff({ input: tool.input, detail: d }) : null
   const stats = diff ? diffStats(diff) : null
+  const cwd = tool.cwd && !sameDir(tool.cwd, workDir) ? displayPath(tool.cwd, workDir) : null
   return (
     <div className="mt-1 space-y-1.5">
       {headline !== null ? (
@@ -486,8 +499,12 @@ function ToolSummary({ block, unknownContent }: { block: PermissionBlock; unknow
           {reason}
         </p>
       ) : null}
-      {/* 长路径在任意位置断行：手机上不被卡片裁掉 */}
-      {tool.cwd ? <p className="font-mono text-xs text-fg-subtle [overflow-wrap:anywhere]">{t('permission.cwd', { cwd: tool.cwd })}</p> : null}
+      {/* 就在会话的工作目录里跑时不说；别的目录按工具行的规则显示（工作目录里的相对、外面的 `~` 开头），长路径在任意位置断行 */}
+      {cwd ? (
+        <p className="font-mono text-xs text-fg-subtle [overflow-wrap:anywhere]" title={cwd.full} data-testid="permission-cwd">
+          {t('permission.cwd', { cwd: cwd.dir + cwd.name })}
+        </p>
+      ) : null}
       <Disclosure
         className="text-xs"
         title={

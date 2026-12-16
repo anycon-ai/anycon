@@ -849,10 +849,13 @@ async function shootDesktop(state: State): Promise<void> {
     await port.click()
     const served = page
       .getByRole('listbox')
-      .locator('[role="option"]:is([data-value^="3"], [data-value^="4"], [data-value^="5"], [data-value^="8"])')
+      .locator(
+        '[role="option"]:is([data-value^="3"], [data-value^="4"], [data-value^="5"], [data-value^="8"])',
+      )
       .first()
     await served.waitFor({ timeout: 30_000 })
-    if ((await port.getAttribute('data-value')) !== (await served.getAttribute('data-value'))) await served.click()
+    if ((await port.getAttribute('data-value')) !== (await served.getAttribute('data-value')))
+      await served.click()
     else await page.keyboard.press('Escape')
     await page.getByTestId('preview-frame').waitFor({ timeout: 60_000 })
     await page

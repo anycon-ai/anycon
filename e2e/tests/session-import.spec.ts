@@ -4,7 +4,13 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { runCli } from '../helpers/cli.js'
 import { readState } from '../helpers/state.js'
-import { expectNodeOnline, nodeBase, pairNewBrowser, TURN_TIMEOUT, chooseOption } from '../helpers/ui.js'
+import {
+  expectNodeOnline,
+  nodeBase,
+  pairNewBrowser,
+  TURN_TIMEOUT,
+  chooseOption,
+} from '../helpers/ui.js'
 
 test('take over a terminal session from its project', async ({ browser }, testInfo) => {
   const state = readState()

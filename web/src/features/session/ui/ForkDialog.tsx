@@ -10,10 +10,11 @@ import { describeError } from '@/lib/errors'
 import { rpc } from '@/transport/instance'
 import { RpcCallError } from '@/transport/rpcClient'
 import { Button } from '@/ui/Button'
-import { Select, Textarea } from '@/ui/Field'
+import { Textarea } from '@/ui/Field'
 import { Spinner } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { forkSession } from '../actions'
+import { Select, SelectOption } from '@/ui/Select'
 
 /** `session.fork_check` 和 `session.fork` 的不可用原因 → 文案；不认识的原因（新 daemon）给一句笼统的。 */
 function forkReasonText(reason: string | null | undefined, t: TFunction): string {
@@ -162,12 +163,12 @@ export function ForkDialog({ nodeId, source, atTurn, agentModes, worktreeReady, 
         {chooseMode && allowedModes.length > 0 ? (
           <label className="block space-y-1 text-sm">
             <span>{t('fork.chooseMode')}</span>
-            <Select value={settings.mode ?? ''} onChange={(e) => {
-              setSettings({ ...settings, mode: e.target.value || undefined })
+            <Select value={settings.mode ?? ''} onValueChange={(next) => {
+              setSettings({ ...settings, mode: next || undefined })
               setClear(clear.filter((field) => field !== 'mode'))
             }}>
-              <option value="" disabled>{t('fork.chooseMode')}</option>
-              {allowedModes.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+              <SelectOption value="" disabled>{t('fork.chooseMode')}</SelectOption>
+              {allowedModes.map((item) => <SelectOption key={item.id} value={item.id}>{item.label}</SelectOption>)}
             </Select>
           </label>
         ) : null}

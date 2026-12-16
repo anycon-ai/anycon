@@ -20,7 +20,13 @@ import { commitFile, git, waitForProjectGit, writeFile } from '../helpers/git.js
 import { containsText, exactText, texts } from '../helpers/i18n.js'
 import { readState } from '../helpers/state.js'
 import { cliJson } from '../helpers/twin.js'
-import { CONNECT_TIMEOUT, pairNewBrowser, type PairedBrowser } from '../helpers/ui.js'
+import {
+  CONNECT_TIMEOUT,
+  pairNewBrowser,
+  type PairedBrowser,
+  chooseOption,
+  expectChosen,
+} from '../helpers/ui.js'
 
 const RUN = randomBytes(3).toString('hex')
 const PROJECT = `e2e-parallel-${RUN}`
@@ -319,8 +325,8 @@ test.describe.serial('并行流程', () => {
     await field('flows.name').fill(FLOW)
     // 角色是紧凑的卡片，点开才有 agent、模式这些字段；没有显示名的角色叫「角色 n」。
     await page.getByRole('button', { name: containsText('flows.roleN', { n: '1' }) }).click()
-    await field('options.agent').selectOption('mock')
-    await field('flows.mode').selectOption('plan')
+    await chooseOption(field('options.agent'), 'mock')
+    await chooseOption(field('flows.mode'), 'plan')
     // 没有标题的步骤按种类命名，它的行菜单是「<种类> 的操作」。
     await page
       .getByRole('button', {
@@ -340,7 +346,7 @@ test.describe.serial('并行流程', () => {
     await menu('flows.more').press('ArrowRight')
     await menu('flows.kind.parallel').press('Enter')
     await field('flows.stepTitle').fill(BLOCK)
-    await expect(field('flows.resolveWhen')).toHaveValue('pause')
+    await expectChosen(field('flows.resolveWhen'), 'pause')
     // 每一支的名字在那一支的标题行下面展开。
     for (let i = 0; i < 2; i++) {
       await page

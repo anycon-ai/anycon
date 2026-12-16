@@ -4,17 +4,17 @@ import type { Flow, FlowExec, FlowRun, FlowRunGetResult } from '@/protocol'
 import { CopyButton } from '@/ui/Misc'
 import { locate } from './model/outline'
 import { stepLabel } from './labels'
+import { Disclosure } from '@/ui/Disclosure'
 
 export function ConflictFiles({ files }: { files?: string[] }) {
   const { t } = useTranslation()
   if (!files?.length) return null
-  return <details className="w-full min-w-0">
-    <summary className="cursor-pointer py-1">{t('flows.conflictFiles')}</summary>
+  return <Disclosure className="w-full" title={t('flows.conflictFiles')}>
     <ul className="max-h-64 overflow-auto rounded-md bg-bg-subtle p-2 font-mono text-xs text-fg" aria-label={t('flows.conflictFiles')}>
       {files.slice(0, 20).map((path, i) => <li key={i} className="whitespace-pre [unicode-bidi:plaintext]">{path}</li>)}
     </ul>
     {files.length > 20 && <p>{t('flows.moreConflicts', { n: files.length - 20 })}</p>}
-  </details>
+  </Disclosure>
 }
 
 export function MergeResult({ exec, nodeParam, loops }: { exec: FlowExec; nodeParam: string; loops: ReadonlySet<string> }) {

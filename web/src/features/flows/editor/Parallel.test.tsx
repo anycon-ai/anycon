@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { chooseOption } from '@/test/select'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import type { Flow, FlowNode } from '@/protocol'
 import { METHODS } from '@/protocol'
@@ -35,6 +36,7 @@ function Editable({ body }: { body: FlowNode[] }) {
 }
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const edit = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+const choose = (label: string, value: string) => chooseOption(userEvent, screen.getByLabelText(label), value)
 const open = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }))
 const saved = () => JSON.parse(screen.getByTestId('definition').textContent ?? '[]') as FlowNode[]
 async function action(name: string, action: string) {
@@ -54,7 +56,7 @@ it('offers Parallel under More, creates two parts and selects its form immediate
   await user.keyboard('{Enter}')
   expect(button(/^Parallel/)).toHaveAttribute('aria-expanded', 'true')
   expect(saved()).toEqual([{ kind: 'parallel', id: 'parallel', branches: [{ body: [] }, { body: [] }] }])
-  expect(screen.getByLabelText('When merging has conflicts')).toHaveValue('pause')
+  expect(screen.getByLabelText('When merging has conflicts')).toHaveAttribute('data-value', 'pause')
   expect(screen.getByText('Do together: 2 parts')).toBeVisible()
   expect(screen.getAllByRole('group').map(g => g.getAttribute('aria-label')).filter(Boolean)).toEqual(['Parallel', 'Part 1', 'Part 2'])
   expect(screen.queryByLabelText('Role')).toBeNull()
@@ -82,19 +84,19 @@ it('adds, reorders and deletes parallel parts, keeping at least two and at most 
   expect(button('Add branch')).toBeDisabled()
 })
 
-it('edits resolver fields and defaults, then removes resolve when waiting is selected', () => {
+it('edits resolver fields and defaults, then removes resolve when waiting is selected', async () => {
   render(<Editable body={[p]} />)
   open(/^Parallel/)
-  edit('When merging has conflicts', 'agent')
-  expect(screen.getByLabelText('Role')).toHaveValue('writer')
+  await choose('When merging has conflicts', 'agent')
+  expect(screen.getByLabelText('Role')).toHaveAttribute('data-value', 'writer')
   expect(screen.getByLabelText('Additional instructions (optional)')).toHaveValue('')
   expect(screen.getByLabelText('Retries if resolving fails')).toHaveValue(0)
-  edit('Role', 'reviewer')
+  await choose('Role', 'reviewer')
   edit('Additional instructions (optional)', '你')
   expect(screen.getByText('3 / 8192 bytes')).toBeVisible()
   edit('Retries if resolving fails', '3')
   expect(saved()[0]).toMatchObject({ resolve: { role: 'reviewer', prompt: '你', retries: 3 } })
-  edit('When merging has conflicts', 'pause')
+  await choose('When merging has conflicts', 'pause')
   expect(screen.queryByLabelText('Role')).toBeNull()
   expect(saved()[0]).not.toHaveProperty('resolve')
 })
@@ -115,15 +117,15 @@ it('moves a step into both parallel parts and back out with the keyboard', async
   await waitFor(() => expect(row()).toHaveFocus())
 })
 
-it('shows map concurrency default 1, resolve above 1 and clears it on returning to serial', () => {
+it('shows map concurrency default 1, resolve above 1 and clears it on returning to serial', async () => {
   render(<Editable body={[{ kind: 'map', id: 'each', body: [], max: 3, over: { step: 'list', field: 'items' } }]} />)
   open(/^For each/)
   expect(screen.getByLabelText('How many items at a time')).toHaveValue(1)
   expect(screen.queryByLabelText('When merging has conflicts')).toBeNull()
   edit('How many items at a time', '2')
-  expect(screen.getByLabelText('When merging has conflicts')).toHaveValue('pause')
+  expect(screen.getByLabelText('When merging has conflicts')).toHaveAttribute('data-value', 'pause')
   expect(button(/^For each/).closest('li')).toHaveTextContent(', 2 at a time')
-  edit('When merging has conflicts', 'agent')
+  await choose('When merging has conflicts', 'agent')
   edit('How many items at a time', '1')
   expect(screen.queryByLabelText('When merging has conflicts')).toBeNull()
   expect(saved()[0]).toHaveProperty('resolve')
@@ -176,7 +178,7 @@ it('preserves conflict settings while clearing and retyping map concurrency', ()
   fireEvent.blur(screen.getByLabelText('How many items at a time'))
   expect(saved()[0]).toMatchObject({ resolve: { role: 'reviewer', prompt: 'Keep both changes', retries: 3 } })
   edit('How many items at a time', '3')
-  expect(screen.getByLabelText('Role')).toHaveValue('reviewer')
+  expect(screen.getByLabelText('Role')).toHaveAttribute('data-value', 'reviewer')
   expect(screen.getByLabelText('Additional instructions (optional)')).toHaveValue('Keep both changes')
   expect(screen.getByLabelText('Retries if resolving fails')).toHaveValue(3)
 })
@@ -256,7 +258,7 @@ it('counts role usage from the normalized definition while keeping unblurred con
   expect(reviewer.getByRole('button', { name: 'Delete role' })).toBeEnabled()
   expect(reviewer.queryByText('Used by For each')).toBeNull()
   fireEvent.change(count, { target: { value: '2' } })
-  expect(screen.getByLabelText('Role')).toHaveValue('reviewer')
+  expect(screen.getByLabelText('Role')).toHaveAttribute('data-value', 'reviewer')
   expect(screen.getByLabelText('Additional instructions (optional)')).toHaveValue('Keep both sides')
   expect(reviewer.getByRole('button', { name: 'Delete role' })).toBeDisabled()
 })

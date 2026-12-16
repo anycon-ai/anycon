@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Bot, ChevronDown, ChevronRight, Plus } from 'lucide-react'
+import { Bot, ChevronDown, Plus } from 'lucide-react'
 import type { Flow, FlowIssue, FlowRole } from '@/protocol'
 import { useNodes } from '@/stores/nodes'
 import { agentDisplayLabel, localizeAgentMode, mirrorAgentProblem } from '@/features/mirror/agent'
@@ -11,8 +11,10 @@ import { cn } from '@/ui/cn'
 import { roleAgents } from '../roleAgent'
 import { identifier, normalizeFlow, renameRole, rows } from '../model/outline'
 import { issueTarget } from '../model/issues'
-import { Control, grid, Identifier, Issues, moreSummary, section, wide } from './Fields'
+import { Control, grid, Identifier, Issues, moreTrigger, section, wide } from './Fields'
 import { roleName, stepName } from './summary'
+import { SelectOption } from '@/ui/Select'
+import { Disclosure } from '@/ui/Disclosure'
 
 /** 角色：每个一张紧凑的卡片（名字和一行摘要），点开在原地展开它的字段。同时只展开一张。 */
 export function Roles({ node, flow, issues, change, fresh, locked }: {
@@ -59,9 +61,9 @@ export function Roles({ node, flow, issues, change, fresh, locked }: {
           return target.row === 'role' && target.id === (/^[a-z0-9_]{1,32}$/.test(name) ? name : '?')
         }).map(i => ({ ...i, field: issueTarget(i).path }))
         const choices = (options: { id: string; label: string }[], current?: string | null) => <>
-          <option value="">{t('flows.default')}</option>
-          {current && !options.some(o => o.id === current) && <option disabled value={current}>{cleanHintText(current, 200)}</option>}
-          {options.map(o => <option key={o.id} value={o.id}>{cleanHintText(o.label, 200) || cleanHintText(o.id, 200)}</option>)}
+          <SelectOption value="">{t('flows.default')}</SelectOption>
+          {current && !options.some(o => o.id === current) && <SelectOption disabled value={current}>{cleanHintText(current, 200)}</SelectOption>}
+          {options.map(o => <SelectOption key={o.id} value={o.id}>{cleanHintText(o.label, 200) || cleanHintText(o.id, 200)}</SelectOption>)}
         </>
         const thinking = role.thinking && (model?.thinking?.options.find(o => o.id === role.thinking)?.label ?? role.thinking)
         const brief = [
@@ -92,29 +94,28 @@ export function Roles({ node, flow, issues, change, fresh, locked }: {
                 <Control label={t('flows.label')} path="label" value={flow.builtin ? label : role.label} placeholder={label} onChange={v => update({ label: v || undefined })}
                   onBlur={() => { if (auto.has(name) && role.label) rename(identifier(role.label, 'role', names.filter(n => n !== name))) }} />
                 <Control label={t('options.agent')} path="agent" value={role.agent} onChange={v => update({ agent: v || undefined, model: undefined, thinking: undefined, mode: undefined })}>
-                  <option value="">{t('flows.pickLater')}</option>
-                  {role.agent && !agent && <option disabled value={role.agent}>{t('flows.unavailable')}</option>}
+                  <SelectOption value="">{t('flows.pickLater')}</SelectOption>
+                  {role.agent && !agent && <SelectOption disabled value={role.agent}>{t('flows.unavailable')}</SelectOption>}
                   {agents.map(a => {
                     const blocked = !!a.host && (!a.enabled || a.status !== 'ready')
                     const reason = blocked ? mirrorAgentProblem(t, a) ?? t('agent.status.disabled') : undefined
                     const label = agentDisplayLabel(a) || a.id
                     const host = a.host && (cleanHintText(a.host.name) || a.host.node_id)
-                    return <option key={a.id} value={a.id} disabled={blocked}>
+                    return <SelectOption key={a.id} value={a.id} disabled={blocked}>
                       {[label, host && !label.endsWith(' · ' + host) && host, a.host && t('mirror.kind'), reason].filter(Boolean).join(' · ')}
-                    </option>
+                    </SelectOption>
                   })}
                 </Control>
                 <Control label={t('options.model')} path="model" value={role.model} onChange={v => update({ model: v || undefined, thinking: undefined })}>{choices(models, role.model)}</Control>
                 <Control label={t('flows.thinking')} path="thinking" value={role.thinking} onChange={v => update({ thinking: v || undefined })}>{choices(model?.thinking?.options ?? [], role.thinking)}</Control>
-                <Control label={t('flows.mode')} path="mode" value={role.mode} onChange={v => update({ mode: v || undefined })}>{role.mode && !modes.some(m => m.id === role.mode) && <option disabled value={role.mode}>{t('flows.unavailable')}</option>}
+                <Control label={t('flows.mode')} path="mode" value={role.mode} onChange={v => update({ mode: v || undefined })}>{role.mode && !modes.some(m => m.id === role.mode) && <SelectOption disabled value={role.mode}>{t('flows.unavailable')}</SelectOption>}
                   {choices(modes)}
                 </Control>
                 <Control label={t('flows.differ')} path="differ_from" value={role.differ_from} onChange={v => update({ differ_from: v || undefined })}>
                   {choices(names.filter(n => n !== name).map(id => ({ id, label: roleName(t, flow, id) })), role.differ_from)}
                 </Control>
-                <details className={cn(wide, 'group/more')}>
-                  <summary className={moreSummary}><ChevronRight aria-hidden className="size-4 transition-transform group-open/more:rotate-90" />{t('flows.more')}</summary>
-                  <div className="mt-2 space-y-2">
+                {/* 收起时只隐藏不卸载：标识符的草稿要到提交时才写回流程 */}
+                <Disclosure keepMounted className={wide} triggerClassName={moreTrigger} title={t('flows.more')} contentClassName="mt-2 space-y-2">
                     <Identifier value={name} taken={names} change={rename} />
                     <Button size="sm" disabled={!!users.length} onClick={() => {
                       const roles = { ...flow.roles }
@@ -124,8 +125,7 @@ export function Roles({ node, flow, issues, change, fresh, locked }: {
                       change({ ...flow, roles })
                     }}>{t('flows.removeRole')}</Button>
                     {!!users.length && <p className="text-xs text-fg-muted">{t('flows.usedBy', { steps: users.map(s => stepName(t, flow, s)).join(', ') })}</p>}
-                  </div>
-                </details>
+                </Disclosure>
               </fieldset>
             </Issues>
           </div>}

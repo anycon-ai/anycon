@@ -7,6 +7,7 @@ import { candidates, type Candidate } from '../model/candidates'
 import { operators } from '../model/issues'
 import { stepLabel } from '../labels'
 import { Control, group, Problems } from './Fields'
+import { SelectGroup, SelectOption } from '@/ui/Select'
 
 const matches = (c: Candidate, ref?: FlowRef | null) => c.ref.step === ref?.step && c.ref.field === ref.field
 
@@ -20,12 +21,12 @@ export function RefPicker({ flow, options, value, path, label, change }: {
       const candidate = options.find(c => JSON.stringify(c.ref) === key)
       if (candidate) change(candidate)
     }}>
-    <option value="" disabled>{value?.step ? value.step + '.' + value.field : t('flows.unset')}</option>
+    <SelectOption value="" disabled>{value?.step ? value.step + '.' + value.field : t('flows.unset')}</SelectOption>
     {[...Map.groupBy(options, c => c.source)].map(([step, fields], i) => {
       const title = stepLabel(t, flow.id, step)
-      return <optgroup key={i} label={title}>
-        {fields.map(c => <option key={c.ref.field} value={JSON.stringify(c.ref)}>{title} · {c.ref.field}{c.previous ? ' · ' + t('flows.previous') : ''}</option>)}
-      </optgroup>
+      return <SelectGroup key={i} label={title}>
+        {fields.map(c => <SelectOption key={c.ref.field} value={JSON.stringify(c.ref)}>{title} · {c.ref.field}{c.previous ? ' · ' + t('flows.previous') : ''}</SelectOption>)}
+      </SelectGroup>
     })}
   </Control>
 }
@@ -59,13 +60,13 @@ export function Conditions({ flow, order, path, value, change }: {
           change={({ ref, output }) => update({ ref, op: 'eq', value: output.type === 'enum' ? output.values[0] ?? '' : 0 })} />
         <div className="grid grid-cols-2 gap-2">
           <Control path={field + '.op'} label={t('flows.operator')} value={test.op} onChange={s => update({ op: ops.find(o => o === s) ?? 'eq' })}>
-            {!ops.some(o => o === test.op) && <option disabled value={test.op}>{test.op}</option>}
-            {ops.map(o => <option key={o} value={o}>{t(`flows.op.${o}`)}</option>)}
+            {!ops.some(o => o === test.op) && <SelectOption disabled value={test.op}>{test.op}</SelectOption>}
+            {ops.map(o => <SelectOption key={o} value={o}>{t(`flows.op.${o}`)}</SelectOption>)}
           </Control>
           {output?.type === 'number' ? <NumericValue key={JSON.stringify(test.ref)} value={test.value} change={value => update({ value })} />
             : <Control path={field + '.value'} label={t('flows.value')} value={String(test.value)} onChange={value => update({ value })}>
-              {(output?.type !== 'enum' || !output.values.includes(String(test.value))) && <option disabled value={test.value}>{test.value || '—'}</option>}
-              {output?.type === 'enum' && output.values.map((v, j) => <option value={v} key={j}>{source?.source.kind === 'check' && (v === 'pass' || v === 'fail') ? t(`flows.${v}`) : v}</option>)}
+              {(output?.type !== 'enum' || !output.values.includes(String(test.value))) && <SelectOption disabled value={String(test.value)}>{test.value || '—'}</SelectOption>}
+              {output?.type === 'enum' && output.values.map((v, j) => <SelectOption value={v} key={j}>{source?.source.kind === 'check' && (v === 'pass' || v === 'fail') ? t(`flows.${v}`) : v}</SelectOption>)}
             </Control>}
         </div>
         <Problems path={field} />

@@ -9,10 +9,11 @@ import { useManageSpaces } from '@/stores/manageSpaces'
 import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
-import { Input, Select } from '@/ui/Field'
+import { Input } from '@/ui/Field'
 import { Dialog } from '@/ui/Overlay'
 import { Dot } from '@/ui/Misc'
 import { connectionTone } from './useConnectionLabel'
+import { Select, SelectOption } from '@/ui/Select'
 
 /** 一次设置 / 改名的结果 → 一句话（en / zh 都走 i18n）。 */
 function resultText(t: TFunction, r: GroupResult): string {
@@ -156,12 +157,12 @@ export function ManageSpacesDialog() {
           <section className="space-y-2" aria-label={t('spaces.renameSection')}>
             <h3 className="text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('spaces.renameSection')}</h3>
             <div className="flex flex-wrap items-center gap-2">
-              <Select value={renameKey} onChange={(e) => { setRenameKey(e.target.value); setRenameResults([]); setRenameNote(null); setMergeConfirmed(false) }} aria-label={t('spaces.title')} className="w-auto max-w-48" data-testid="rename-space">
-                <option value="">{t('spaces.pickSpace')}</option>
+              <Select value={renameKey} onValueChange={(next) => { setRenameKey(next); setRenameResults([]); setRenameNote(null); setMergeConfirmed(false) }} aria-label={t('spaces.title')} className="w-auto max-w-48" data-testid="rename-space">
+                <SelectOption value="">{t('spaces.pickSpace')}</SelectOption>
                 {spaces.spaces.map((sp) => (
-                  <option key={sp.key} value={sp.key}>
+                  <SelectOption key={sp.key} value={sp.key}>
                     {sp.label}
-                  </option>
+                  </SelectOption>
                 ))}
               </Select>
               <Input value={renameTo} onChange={(e) => { setRenameTo(e.target.value); setMergeConfirmed(false) }} aria-label={t('spaces.newName')} placeholder={t('spaces.newName')} className="min-w-40 flex-1" aria-invalid={renameProblem ? true : undefined} data-testid="rename-to" />

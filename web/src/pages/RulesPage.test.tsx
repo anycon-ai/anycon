@@ -18,6 +18,7 @@ import { useUi } from '@/stores/ui'
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}, { pathname: '/rules' }))
 
 import { RulesPage } from './RulesPage'
+import { chooseOption } from '@/test/select'
 
 const A = 'a'.repeat(32)
 const B = 'b'.repeat(32)
@@ -263,7 +264,7 @@ describe('writing a rule', () => {
     await load()
     await user.click(screen.getByTestId('rules-add'))
     await user.type(screen.getByTestId('rule-editor-text'), 'Write the failing test first.')
-    await user.selectOptions(screen.getByTestId('rule-editor-scope'), 'web')
+    await chooseOption(user, screen.getByTestId('rule-editor-scope'), 'web')
     await user.click(screen.getByTestId('rule-editor-save'))
     await flush()
     const call = daemon.calls('rule.add')[0]!

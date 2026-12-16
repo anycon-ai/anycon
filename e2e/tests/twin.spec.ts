@@ -53,7 +53,13 @@ import {
   twinStatus,
   waitForTriage,
 } from '../helpers/twin.js'
-import { CONNECT_TIMEOUT, nodeBase, pairNewBrowser, type PairedBrowser } from '../helpers/ui.js'
+import {
+  CONNECT_TIMEOUT,
+  nodeBase,
+  pairNewBrowser,
+  type PairedBrowser,
+  chooseOption,
+} from '../helpers/ui.js'
 
 const RUN = randomBytes(3).toString('hex')
 const NODE_NAME = `e2e-twin-${RUN}`
@@ -299,7 +305,7 @@ test.describe.serial('Twin', () => {
     await expect(page.getByTestId('todos-page')).toBeVisible({ timeout: CONNECT_TIMEOUT })
     await page.getByTestId('sidebar-capture').click()
     await expect(page.getByTestId('capture-bar')).toBeVisible()
-    await page.getByTestId('capture-handler').selectOption('twin')
+    await chooseOption(page.getByTestId('capture-handler'), 'twin')
     await page.getByTestId('capture-project').fill(PROJECT)
     await page.getByTestId('capture-input').fill(TITLE_DISPATCH)
     await page.getByTestId('capture-send').click()

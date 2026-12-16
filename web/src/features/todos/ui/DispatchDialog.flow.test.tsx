@@ -10,6 +10,7 @@ import { setRpc } from '@/transport/instance'
 import { handleNotification } from '@/features/sync/notifications'
 import { resetFlowRuns } from '@/features/flows/service'
 import { DispatchDialog } from './DispatchDialog'
+import { chooseOption, groupsOf, optionsOf, waitForOption } from '@/test/select'
 
 vi.mock('@tanstack/react-router', async (orig) => (await import('@/test/routerMock')).mockRouter(await orig<object>(), vi.fn(), {}))
 
@@ -42,16 +43,16 @@ it('starts the built-in flow with separate role choices, a computed bound, limit
   const close = vi.fn()
   render(<DispatchDialog item={item} open onOpenChange={close} />)
   const picker = screen.getByRole('combobox', { name: 'Which flow to use' })
-  expect(picker).toHaveDisplayValue('Single session')
+  expect(picker).toHaveTextContent(/^Single session$/)
   expect(rpc.methods()).not.toContain(METHODS.FLOW_GET)
-  fireEvent.change(picker, { target: { value: 'builtin:plan-build-review' } })
+  await chooseOption(userEvent, picker, 'builtin:plan-build-review')
 
   expect(await screen.findByText('This flow can dispatch up to 67 sessions.')).toBeInTheDocument()
-  expect(screen.getByRole('combobox', { name: 'Reviewer agent' })).toHaveValue('beta')
+  expect(screen.getByRole('combobox', { name: 'Reviewer agent' })).toHaveAttribute('data-value', 'beta')
   expect(screen.getByRole('spinbutton', { name: 'Dispatch limit' })).toHaveValue(67)
 
-  fireEvent.change(screen.getByRole('combobox', { name: 'Planner model' }), { target: { value: 'fast' } })
-  fireEvent.change(screen.getByRole('combobox', { name: 'Reviewer model' }), { target: { value: 'thorough' } })
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'Planner model' }), 'fast')
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'Reviewer model' }), 'thorough')
   const start = screen.getByRole('button', { name: 'Start flow' })
   expect(start).toBeDisabled()
   fireEvent.click(screen.getByRole('checkbox', { name: /Beta can push.*Reviewer/ }))
@@ -65,9 +66,9 @@ it('starts the built-in flow with separate role choices, a computed bound, limit
   expect(start).toBeDisabled()
   fireEvent.change(deadline, { target: { value: '2099-01-01T10:30' } })
 
-  fireEvent.change(screen.getByTestId('dispatch-project'), { target: { value: 'plain' } })
+  await chooseOption(userEvent, screen.getByTestId('dispatch-project'), 'plain')
   expect(start).toBeDisabled()
-  fireEvent.change(screen.getByTestId('dispatch-project'), { target: { value: 'proj' } })
+  await chooseOption(userEvent, screen.getByTestId('dispatch-project'), 'proj')
   fireEvent.click(start)
   await waitFor(() => expect(close).toHaveBeenCalledWith(false))
   expect(rpc.calls.find((call) => call.method === METHODS.FLOW_START)?.params).toEqual({
@@ -95,12 +96,12 @@ it('hides the flow choice for nodes without the capability', () => {
 it('requires the confirmation again after switching the agent', async () => {
   const user = userEvent.setup()
   render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Which flow to use' }), 'builtin:plan-build-review')
+  await chooseOption(user, screen.getByRole('combobox', { name: 'Which flow to use' }), 'builtin:plan-build-review')
   const check = await screen.findByRole('checkbox', { name: /Beta can push.*Reviewer/ })
   await user.click(check)
   const agent = screen.getByRole('combobox', { name: 'Reviewer agent' })
-  await user.selectOptions(agent, 'alpha')
-  await user.selectOptions(agent, 'beta')
+  await chooseOption(user, agent, 'alpha')
+  await chooseOption(user, agent, 'beta')
   expect(screen.getByRole('checkbox', { name: /Beta can push.*Reviewer/ })).not.toBeChecked()
   act(() => useNodes.getState().patch(N, { conn: 'peer_offline' }))
   expect(screen.getByRole('button', { name: 'Start flow' })).toBeDisabled()
@@ -122,7 +123,7 @@ function macLink(remainingTurns?: number) {
 
 async function openFlow() {
   render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
-  fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'builtin:plan-build-review' } })
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'builtin:plan-build-review')
   await screen.findByText('This flow can dispatch up to 67 sessions.')
 }
 
@@ -134,9 +135,9 @@ it('lists ready local agents in node order while preselecting by id and differ_f
   ], 'locals')
   await openFlow()
   const planner = screen.getByRole('combobox', { name: 'Planner agent' })
-  expect(within(planner).getAllByRole('option').map(o => o.textContent)).toEqual(['Beta', 'Alpha'])
-  expect(planner).toHaveValue('alpha')
-  expect(screen.getByRole('combobox', { name: 'Reviewer agent' })).toHaveValue('beta')
+  expect((await optionsOf(userEvent, planner)).map((o) => o.label)).toEqual(['Beta', 'Alpha'])
+  expect(planner).toHaveAttribute('data-value', 'alpha')
+  expect(screen.getByRole('combobox', { name: 'Reviewer agent' })).toHaveAttribute('data-value', 'beta')
 })
 
 it('lists a mirrored agent with its marker and a disabled one with its reason, and sends the mirrored id', async () => {
@@ -190,11 +191,10 @@ it('groups the flows into built-in templates and your flows below the single ses
   useNodes.getState().patch(N, { info: nodeInfo({ capabilities: { ...nodeInfo().capabilities, todo: true, flow: true, flow_routing: true, worktree: true } }) })
   rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [builtinFlow(), builtinFlow({ id: 'mine', name: 'My flow', builtin: false })] })
   render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
-  await screen.findByRole('option', { name: 'My flow' })
   const picker = screen.getByRole('combobox', { name: 'Which flow to use' })
-  expect(picker.firstElementChild).toHaveTextContent('Single session')
-  expect(within(screen.getByRole('group', { name: 'Built-in templates' })).getAllByRole('option').map(o => o.textContent)).toEqual(['Plan, build, review'])
-  expect(within(screen.getByRole('group', { name: 'Your flows' })).getAllByRole('option').map(o => o.textContent)).toEqual(['My flow'])
+  await waitForOption(userEvent, picker, 'My flow')
+  expect((await optionsOf(userEvent, picker))[0]?.label).toBe('Single session')
+  expect(await groupsOf(userEvent, picker)).toEqual([['Built-in templates', ['Plan, build, review']], ['Your flows', ['My flow']]])
 })
 
 it('shows the saved mirror mode and quota alongside a missing check', async () => {
@@ -208,8 +208,8 @@ it('shows the saved mirror mode and quota alongside a missing check', async () =
   rpc.handlers[METHODS.FLOW_CHECKS] = () => ({ checks: [] })
   rpc.handlers[METHODS.MIRROR_LINKS] = () => ({ links: [macLink(100)] })
   render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
-  await screen.findByRole('option', { name: 'My flow' })
-  fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'mine' } })
+  await waitForOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'My flow')
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'mine')
   expect(await screen.findByText(/Missing checks.*lint/)).toBeVisible()
   expect(screen.getByTestId('flow-mirror-coder')).toHaveTextContent('approval')
   expect(await screen.findByTestId('flow-quota')).toHaveTextContent('100')
@@ -301,21 +301,27 @@ it('lists saved flows, disables invalid ones, checks nested commands on project 
     ] })
   rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [template, saved, { ...saved, id: 'bad', name: 'Broken', errors: [{ code: 'id' }] }] })
   rpc.handlers[METHODS.FLOW_GET] = () => saved
-  rpc.handlers[METHODS.FLOW_CHECKS] = p => ({ checks: (p as { project: string }).project === 'proj' ? [] : [
-    { project: 'next', name: 'test', command: ['cargo', 'test'], timeout_ms: 600000 },
-  ] })
+  // 换项目后的检查列表由测试放行，好看到载入中的那一刻
+  let release = (): void => {}
+  const nextChecks = new Promise<void>(r => { release = r })
+  rpc.handlers[METHODS.FLOW_CHECKS] = async p => {
+    if ((p as { project: string }).project === 'proj') return { checks: [] }
+    await nextChecks
+    return { checks: [{ project: 'next', name: 'test', command: ['cargo', 'test'], timeout_ms: 600000 }] }
+  }
   render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
-  expect(await screen.findByRole('option', { name: /Broken.*Needs changes/ })).toBeDisabled()
+  expect((await waitForOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), /Broken.*Needs changes/)).disabled).toBe(true)
   expect(screen.getByText(/Edit this flow before using it/)).toHaveAttribute('role', 'alert')
   expect(screen.getByRole('link', { name: 'Broken' })).toHaveAttribute('href', '/flows/nnnnnnnn/bad')
-  fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'mine' } })
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'mine')
   expect(await screen.findByText(/Missing checks.*test/)).toBeVisible()
   expect(screen.getByText(/Up to 3 judgment calls.*42/)).toBeVisible()
   expect(screen.getByRole('spinbutton', { name: 'Dispatch limit' })).toHaveValue(1)
   const start = screen.getByRole('button', { name: 'Start flow' })
   expect(start).toBeDisabled()
-  fireEvent.change(screen.getByTestId('dispatch-project'), { target: { value: 'next' } })
+  await chooseOption(userEvent, screen.getByTestId('dispatch-project'), 'next')
   expect(start).toBeDisabled()
+  release()
   expect(await screen.findByText('cargo test')).toBeVisible()
   expect(screen.getByText(/without agent permission/)).toBeVisible()
   expect(start).toBeEnabled()
@@ -343,8 +349,8 @@ it.each(['warnings', 'errors'])('checks the fetched flow for %s even if the summ
   rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [saved] })
   rpc.handlers[METHODS.FLOW_GET] = () => ({ ...saved, [key]: [{ code: 'new_issue' }] })
   render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
-  await screen.findByRole('option', { name: 'My flow' })
-  fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'mine' } })
+  await waitForOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'My flow')
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'mine')
   expect(await screen.findByText(/this version does not understand \(new_issue\)/)).toBeVisible()
   const start = screen.getByRole('button', { name: 'Start flow' })
   if (key === 'warnings') {
@@ -366,8 +372,8 @@ it('renders one linked alert when an already selected flow becomes invalid', asy
   rpc.handlers[METHODS.FLOW_LIST] = () => ({ flows: [saved] })
   rpc.handlers[METHODS.FLOW_GET] = () => saved
   render(<DispatchDialog item={item} open onOpenChange={vi.fn()} />)
-  await screen.findByRole('option', { name: 'My flow' })
-  fireEvent.change(screen.getByRole('combobox', { name: 'Which flow to use' }), { target: { value: 'mine' } })
+  await waitForOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'My flow')
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'Which flow to use' }), 'mine')
   await screen.findByRole('button', { name: 'Start flow' })
   act(() => handleNotification(N, METHODS.FLOW_CHANGED, { id: 'mine', deleted: false, flow: { ...saved, updated_ms: 9, errors: [{ code: 'role' }] } }))
   expect(screen.getByText(/Edit this flow before using it/)).toHaveAttribute('role', 'alert')

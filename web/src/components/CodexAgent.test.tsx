@@ -25,6 +25,7 @@ import { useDrafts } from '@/stores/drafts'
 import { AgentIssueCard, NoAgentsNotice } from './AgentIssueCards'
 import { NewSessionForm } from './NewSessionForm'
 import { SettingsControls } from './SettingsControls'
+import { chooseOption, optionsOf } from '@/test/select'
 
 const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, { node: 'nnnnnnnn' }))
@@ -166,8 +167,8 @@ describe('Codex: settings controls (new-session form, info panel, node defaults)
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ options: expect.objectContaining({ fast_mode: true, plan_mode: true }) }))
 
     const summarySelect = screen.getByLabelText('Reasoning summary')
-    expect(within(summarySelect).getAllByRole('option').map((o) => o.textContent)).toEqual(['auto', 'concise', 'detailed', 'none'])
-    await user.selectOptions(summarySelect, 'detailed')
+    expect((await optionsOf(user, summarySelect)).map((o) => o.label)).toEqual(['auto', 'concise', 'detailed', 'none'])
+    await chooseOption(user, summarySelect, 'detailed')
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ options: expect.objectContaining({ model_reasoning_summary: 'detailed' }) }))
   })
 

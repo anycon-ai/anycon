@@ -28,6 +28,7 @@ import { TwinHandlerButton, TwinReviewReason } from './TodoParts'
 import { Decisions } from './Parts'
 import { useTwin } from './store'
 import { syncTwin } from './service'
+import { chooseOption } from '@/test/select'
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn()))
 const A = 'a'.repeat(32)
 const info = { capabilities: { twin: true, todo: true } } as unknown as NodeInfo
@@ -135,11 +136,11 @@ describe('Twin in to-dos', () => {
     localStorage.setItem('anycon.todoHandler', 'twin')
     useCapture.setState({ text: 'Build a thing' })
     const { unmount } = render(<CaptureForm autoFocus={false} />)
-    expect(screen.getByTestId('capture-handler')).toHaveValue('twin')
+    expect(screen.getByTestId('capture-handler')).toHaveAttribute('data-value', 'twin')
     await userEvent.click(screen.getByTestId('capture-send'))
     await waitFor(() => expect(rpc.calls.some((c) => c.method === 'todo.add')).toBe(true))
     expect(rpc.calls.find((c) => c.method === 'todo.add')?.params).toMatchObject({ handler: 'twin' })
-    await userEvent.selectOptions(screen.getByTestId('capture-handler'), 'me')
+    await chooseOption(userEvent, screen.getByTestId('capture-handler'), 'me')
     expect(localStorage.getItem('anycon.todoHandler')).toBe('me')
     unmount()
     useNodes.getState().patch(A, { info: { ...info, capabilities: { ...info.capabilities, twin: false } } })

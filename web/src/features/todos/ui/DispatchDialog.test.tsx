@@ -15,6 +15,7 @@ import { useTodos } from '../store'
 import { useTodoHistory } from '../history'
 import type { ViewTodo } from '../types'
 import { DispatchDialog } from './DispatchDialog'
+import { chooseOption } from '@/test/select'
 
 const N = 'n'.repeat(32)
 let rpc: FakeRpc
@@ -57,7 +58,7 @@ describe('what is needed before it can be sent', () => {
     render(<DispatchDialog item={item()} open onOpenChange={vi.fn()} />)
     expect(screen.getByTestId('dispatch-blocked')).toHaveAttribute('data-reason', 'noProject')
     expect(screen.getByTestId('dispatch-send')).toBeDisabled()
-    await user.selectOptions(screen.getByTestId('dispatch-project'), 'proj')
+    await chooseOption(user, screen.getByTestId('dispatch-project'), 'proj')
     expect(screen.getByTestId('dispatch-send')).toBeEnabled()
     await user.click(screen.getByTestId('dispatch-send'))
     await waitFor(() => expect(dispatchCalls()).toHaveLength(1))
@@ -72,7 +73,7 @@ describe('what is needed before it can be sent', () => {
     expect(screen.queryByTestId('dispatch-no-isolation')).toBeNull()
     await user.click(screen.getByTestId('dispatch-workspace-local'))
     expect(screen.getByTestId('dispatch-no-isolation')).toHaveTextContent(/no isolation/i)
-    await user.selectOptions(screen.getByTestId('dispatch-project'), 'plain')
+    await chooseOption(user, screen.getByTestId('dispatch-project'), 'plain')
     expect(screen.queryByTestId('dispatch-workspace-worktree')).toBeNull()
     expect(screen.getByTestId('dispatch-no-isolation')).toHaveTextContent(/directly in the project directory/i)
     await user.click(screen.getByTestId('dispatch-send'))
@@ -137,7 +138,7 @@ describe('“no push, no pull request”', () => {
     setup([mockAgent(), claude()])
     render(<DispatchDialog item={item({ project: 'proj' })} open onOpenChange={vi.fn()} />)
     expect(screen.getByTestId('dispatch-no-push-warning')).toBeInTheDocument()
-    await user.selectOptions(screen.getByTestId('dispatch-agent'), 'claude')
+    await chooseOption(user, screen.getByTestId('dispatch-agent'), 'claude')
     expect(screen.queryByTestId('dispatch-no-push-warning')).toBeNull()
     expect(screen.getByTestId('dispatch-send')).toBeEnabled()
   })
@@ -226,9 +227,9 @@ describe('sending', () => {
     await user.click(screen.getByTestId('dispatch-send'))
     expect(await screen.findByTestId('dispatch-error')).toHaveTextContent(/safe to try again|will not start a second/i)
     // 换了 agent：参数变了，新的 message_id
-    await user.selectOptions(screen.getByTestId('dispatch-agent'), 'mock')
+    await chooseOption(user, screen.getByTestId('dispatch-agent'), 'mock')
     await user.click(screen.getByTestId('dispatch-no-push'))
-    await user.selectOptions(screen.getByTestId('dispatch-agent'), 'claude')
+    await chooseOption(user, screen.getByTestId('dispatch-agent'), 'claude')
     await user.click(screen.getByTestId('dispatch-no-push')) // 回到第一次的参数
     await user.click(screen.getByTestId('dispatch-send'))
     await waitFor(() => expect(dispatchCalls()).toHaveLength(2))

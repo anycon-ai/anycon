@@ -2,7 +2,8 @@
 // 以及 Field 把说明 / 错误连到控件的 `aria-describedby` 上。
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { Field, Input, Select, Textarea } from './Field'
+import { Field, Input, Textarea } from './Field'
+import { Select, SelectOption } from './Select'
 
 const classes = (id: string): string[] => screen.getByTestId(id).className.split(/\s+/)
 
@@ -11,12 +12,10 @@ describe('field width', () => {
     render(
       <>
         <Input data-testid="i" />
-        <Select data-testid="s" className="max-w-40" />
         <Textarea data-testid="t" className="min-w-0" />
       </>,
     )
     expect(classes('i')).toContain('w-full')
-    expect(classes('s')).toContain('w-full')
     expect(classes('t')).toContain('w-full')
   })
 
@@ -24,13 +23,10 @@ describe('field width', () => {
     render(
       <>
         <Input data-testid="i" className="w-44" />
-        <Select data-testid="s" className="!h-9 w-auto max-w-48" />
       </>,
     )
     expect(classes('i')).toContain('w-44')
     expect(classes('i')).not.toContain('w-full')
-    expect(classes('s')).toContain('w-auto')
-    expect(classes('s')).not.toContain('w-full')
   })
 })
 
@@ -39,11 +35,10 @@ describe('field font size', () => {
     render(
       <>
         <Input data-testid="i" />
-        <Select data-testid="s" />
         <Textarea data-testid="t" />
       </>,
     )
-    for (const id of ['i', 's', 't']) {
+    for (const id of ['i', 't']) {
       expect(classes(id)).toContain('text-sm')
       expect(classes(id)).toContain('pointer-coarse:text-[max(1rem,16px)]')
     }
@@ -116,8 +111,8 @@ describe('Field hint and error', () => {
   it('without htmlFor still gives the description an id the control points at', () => {
     render(
       <Field label="Level" hint="How much to log">
-        <Select aria-label="Level">
-          <option>info</option>
+        <Select aria-label="Level" value="info" onValueChange={() => {}}>
+          <SelectOption value="info">info</SelectOption>
         </Select>
       </Field>,
     )

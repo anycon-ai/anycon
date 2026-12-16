@@ -5,7 +5,6 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { ChevronRight } from 'lucide-react'
 import type { TwinDayStats } from '@/protocol'
 import { formatDuration } from '@/lib/format'
 import { Button } from '@/ui/Button'
@@ -15,6 +14,7 @@ import { retryTwinStats, setTwinStatsRange } from './service'
 import { useTwin } from './store'
 import { costParts, sumUsage, usageText } from './usage'
 import { SectionTitle, Swatch, WAKE_FILL, WAKE_KINDS, type WakeKind } from './viz'
+import { Disclosure } from '@/ui/Disclosure'
 
 const n = (v: number | undefined): number => v ?? 0
 const wakes = (d: TwinDayStats) => {
@@ -296,12 +296,7 @@ function DayTable({ days }: { days: readonly TwinDayStats[] }) {
   const { t } = useTranslation()
   const th = 'py-1.5 pl-3 text-right text-xs font-medium text-fg-subtle'
   return (
-    <details className="group rounded-lg border border-border">
-      <summary className="flex min-h-10 cursor-pointer list-none items-center gap-1.5 px-3 text-sm text-fg-muted hover:text-fg [&::-webkit-details-marker]:hidden">
-        <ChevronRight className="size-4 shrink-0 transition-transform group-open:rotate-90" aria-hidden />
-        {t('twin.trend.showTable')}
-      </summary>
-      <div className="scroll-thin overflow-x-auto border-t border-border px-3 pb-2">
+    <Disclosure className="rounded-lg border border-border text-sm" triggerClassName="px-3" title={t('twin.trend.showTable')} contentClassName="scroll-thin overflow-x-auto border-t border-border px-3 pb-2">
         <table className="w-full min-w-[40rem] text-sm" data-testid="twin-trend-table">
           <caption className="sr-only">{t('twin.trend.caption')}</caption>
           <thead>
@@ -343,7 +338,6 @@ function DayTable({ days }: { days: readonly TwinDayStats[] }) {
             })}
           </tbody>
         </table>
-      </div>
-    </details>
+    </Disclosure>
   )
 }

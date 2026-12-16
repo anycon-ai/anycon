@@ -17,6 +17,7 @@ vi.mock('@/lib/clipboard', () => ({ copyText: h.copy }))
 
 import { AboutTab } from './LimitsAndAbout'
 import { LogsDialog } from './LogsDialog'
+import { chooseOption } from '@/test/select'
 
 const NODE = 'n'.repeat(32)
 let rpc: FakeRpc
@@ -67,10 +68,10 @@ describe('node logs dialog', () => {
     const user = userEvent.setup()
     render(<LogsDialog nodeId={NODE} open onOpenChange={() => {}} />)
     await screen.findByTestId('logs-output')
-    await user.selectOptions(screen.getByTestId('logs-level'), 'error')
+    await chooseOption(user, screen.getByTestId('logs-level'), 'error')
     await waitFor(() => expect(logCalls()).toHaveLength(2))
     expect(logCalls()[1]).toEqual({ lines: 500, level: 'error' })
-    await user.selectOptions(screen.getByTestId('logs-level'), 'trace')
+    await chooseOption(user, screen.getByTestId('logs-level'), 'trace')
     await waitFor(() => expect(logCalls()).toHaveLength(3))
     expect(logCalls()[2]).toEqual({ lines: 500, level: 'trace' })
   })
@@ -79,7 +80,7 @@ describe('node logs dialog', () => {
     const user = userEvent.setup()
     render(<LogsDialog nodeId={NODE} open onOpenChange={() => {}} />)
     await screen.findByTestId('logs-output')
-    await user.selectOptions(screen.getByTestId('logs-lines'), '1000')
+    await chooseOption(user, screen.getByTestId('logs-lines'), '1000')
     await waitFor(() => expect(logCalls()).toHaveLength(2))
     expect(logCalls()[1]).toEqual({ lines: 1000, level: 'info' })
   })

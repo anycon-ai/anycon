@@ -9,6 +9,7 @@ import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { useUi } from '@/stores/ui'
 import { LimitsTab } from './LimitsTab'
+import { chooseOption, optionsOf } from '@/test/select'
 
 const NODE = 'n'.repeat(32)
 let rpc: FakeRpc
@@ -73,10 +74,10 @@ describe('node settings: the Limits tab', () => {
     expect(ctl('sessions.idle_timeout')).toHaveValue('20m')
     expect(screen.getByText(/0 to 7d, written like 30s, 20m or 2h/)).toBeInTheDocument()
     expect(ctl('permissions.allow_dangerous_modes')).toHaveAttribute('aria-checked', 'true')
-    expect(ctl('worktree.default')).toHaveValue('worktree')
-    expect(within(ctl('worktree.default')).getAllByRole('option').map((o) => o.textContent)).toEqual(['A worktree of its own', 'The project folder'])
+    expect(ctl('worktree.default')).toHaveAttribute('data-value', 'worktree')
+    expect((await optionsOf(userEvent, ctl('worktree.default'))).map((o) => o.label)).toEqual(['A worktree of its own', 'The project folder'])
     expect(ctl('worktree.branch_prefix')).toHaveValue('anycon')
-    expect(ctl('log.level')).toHaveValue('info')
+    expect(ctl('log.level')).toHaveAttribute('data-value', 'info')
     expect(screen.getByLabelText('Concurrent sessions')).toBe(ctl('sessions.max_concurrent'))
     expect(screen.queryByTestId('limit-agents.claude-code.start_timeout')).toBeNull()
     expect(screen.queryByTestId('limits-section-agents')).toBeNull()
@@ -99,7 +100,7 @@ describe('node settings: the Limits tab', () => {
     rpc.handlers['node.info'] = () => ({ capabilities: {} })
     render(<LimitsTab nodeId={NODE} />)
     await screen.findByTestId('limits-section-sessions')
-    await user.selectOptions(ctl('log.level'), 'debug')
+    await chooseOption(user, ctl('log.level'), 'debug')
     await user.click(screen.getByTestId('limits-save'))
     await waitFor(() => expect(setCalls()).toHaveLength(1))
     expect(rpc.methods()).not.toContain('node.info')
@@ -125,7 +126,7 @@ describe('node settings: the Limits tab', () => {
     await user.type(ctl('sessions.max_concurrent'), '8')
     await user.clear(ctl('worktree.branch_prefix'))
     await user.type(ctl('worktree.branch_prefix'), 'team')
-    await user.selectOptions(ctl('log.level'), 'debug')
+    await chooseOption(user, ctl('log.level'), 'debug')
     await user.click(ctl('worktree.auto_archive_on_pr_close'))
     await user.click(screen.getByTestId('limits-save'))
 
@@ -139,7 +140,7 @@ describe('node settings: the Limits tab', () => {
     await waitFor(() => expect(useUi.getState().toasts.map((t) => t.text)).toContain('Settings saved'))
     // 表单显示节点返回的新值，保存按钮又灰了
     expect(ctl('sessions.max_concurrent')).toHaveValue(8)
-    expect(ctl('log.level')).toHaveValue('debug')
+    expect(ctl('log.level')).toHaveAttribute('data-value', 'debug')
     expect(screen.getByTestId('limits-save')).toBeDisabled()
   })
 
@@ -158,10 +159,10 @@ describe('node settings: the Limits tab', () => {
     const user = userEvent.setup()
     render(<LimitsTab nodeId={NODE} />)
     await screen.findByTestId('limits-section-sessions')
-    await user.selectOptions(ctl('worktree.default'), 'local')
+    await chooseOption(user, ctl('worktree.default'), 'local')
     await user.click(ctl('worktree.auto_archive_on_pr_close'))
     await user.click(screen.getByTestId('limits-reset'))
-    expect(ctl('worktree.default')).toHaveValue('worktree')
+    expect(ctl('worktree.default')).toHaveAttribute('data-value', 'worktree')
     expect(ctl('worktree.auto_archive_on_pr_close')).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByTestId('limits-save')).toBeDisabled()
     expect(setCalls()).toEqual([])
@@ -206,7 +207,7 @@ describe('node settings: the Limits tab', () => {
     await screen.findByTestId('limits-section-sessions')
     expect(ctl('sessions.max_concurrent')).toHaveValue(50)
     expect(screen.queryByTestId('limit-error-sessions.max_concurrent')).toBeNull()
-    await user.selectOptions(ctl('log.level'), 'warn')
+    await chooseOption(user, ctl('log.level'), 'warn')
     await user.click(screen.getByTestId('limits-save'))
     await waitFor(() => expect(setCalls()).toHaveLength(1))
     expect(setCalls()[0]!.changes).toEqual([{ key: 'log.level', value: 'warn' }])
@@ -216,7 +217,7 @@ describe('node settings: the Limits tab', () => {
     items = items.map((i) => (i.key === 'log.level' ? { ...i, value: 'INFO' } : i))
     render(<LimitsTab nodeId={NODE} />)
     await screen.findByTestId('limits-section-log')
-    expect(ctl('log.level')).toHaveValue('INFO')
+    expect(ctl('log.level')).toHaveAttribute('data-value', 'INFO')
   })
 
   it('a setting this version has no wording for is shown under its key', async () => {
@@ -287,13 +288,13 @@ describe('node settings: the Limits tab and errors from the node', () => {
     await screen.findByTestId('limits-section-sessions')
     await user.clear(ctl('worktree.branch_prefix'))
     await user.type(ctl('worktree.branch_prefix'), 'main')
-    await user.selectOptions(ctl('log.level'), 'trace')
+    await chooseOption(user, ctl('log.level'), 'trace')
     await user.click(screen.getByTestId('limits-save'))
     expect(await screen.findByTestId('limit-error-worktree.branch_prefix')).toHaveTextContent('This value is not valid.')
     expect(screen.getByTestId('limits-not-saved')).toHaveTextContent('Nothing was saved')
     expect(screen.queryByTestId('limit-error-log.level')).toBeNull()
     expect(ctl('worktree.branch_prefix')).toHaveValue('main')
-    expect(ctl('log.level')).toHaveValue('trace')
+    expect(ctl('log.level')).toHaveAttribute('data-value', 'trace')
     // 改那一项，它的错误就消失
     await user.type(ctl('worktree.branch_prefix'), 'x')
     expect(screen.queryByTestId('limit-error-worktree.branch_prefix')).toBeNull()
@@ -335,10 +336,10 @@ describe('node settings: the Limits tab and errors from the node', () => {
     const user = userEvent.setup()
     render(<LimitsTab nodeId={NODE} />)
     await screen.findByTestId('limits-section-sessions')
-    await user.selectOptions(ctl('log.level'), 'warn')
+    await chooseOption(user, ctl('log.level'), 'warn')
     await user.click(screen.getByTestId('limits-save'))
     await waitFor(() => expect(useUi.getState().toasts.some((t) => t.kind === 'error' && t.text === 'Something went wrong on the node.')).toBe(true))
-    expect(ctl('log.level')).toHaveValue('warn')
+    expect(ctl('log.level')).toHaveAttribute('data-value', 'warn')
     expect(screen.getByTestId('limits-save')).toBeEnabled()
   })
 
@@ -424,10 +425,10 @@ it('labels all extraction settings, names empty backend choices and refreshes no
   expect(screen.getByLabelText('Flow judgment backend')).toBe(ctl('judge.flow'))
   expect(screen.getByText(/judgment steps and drafting flows/)).toBeVisible()
   expect(screen.getByLabelText('Daily judgment calls')).toHaveValue(20)
-  expect(within(ctl('judge.extract')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Do not use', 'mock'])
+  expect((await optionsOf(userEvent, ctl('judge.extract'))).map((o) => o.label)).toEqual(['Do not use', 'mock'])
   expect(screen.getByText('No backend yet. Add one under node settings → Twin, Judgement backends.')).toBeInTheDocument()
   for (const row of screen.getAllByTestId('limit-row')) expect(row.querySelector('p')).not.toBeNull()
-  await user.selectOptions(ctl('judge.extract'), 'mock')
+  await chooseOption(user, ctl('judge.extract'), 'mock')
   await user.click(ctl('rules.extract_auto'))
   await user.click(screen.getByTestId('limits-save'))
   await waitFor(() => expect(useNodes.getState().byId[NODE]?.info?.judge?.extract).toBe('mock'))

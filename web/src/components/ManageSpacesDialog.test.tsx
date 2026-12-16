@@ -11,6 +11,7 @@ import { useManageSpaces } from '@/stores/manageSpaces'
 import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
 import { ManageSpacesDialog } from './ManageSpacesDialog'
+import { chooseOption } from '@/test/select'
 
 const HOME = 'h'.repeat(32)
 const WORK1 = 'w'.repeat(32)
@@ -118,7 +119,7 @@ describe('setting a node’s group', () => {
 
 describe('renaming a space', () => {
   async function rename(user: ReturnType<typeof userEvent.setup>, from: string, to: string): Promise<void> {
-    await user.selectOptions(screen.getByTestId('rename-space'), from)
+    await chooseOption(user, screen.getByTestId('rename-space'), from)
     await user.type(screen.getByTestId('rename-to'), to)
     await user.click(screen.getByTestId('rename-apply'))
   }
@@ -157,7 +158,7 @@ describe('renaming a space', () => {
   it('validates the new name and shows a node’s rejection per node', async () => {
     const user = userEvent.setup()
     render(<ManageSpacesDialog />)
-    await user.selectOptions(screen.getByTestId('rename-space'), 'Work')
+    await chooseOption(user, screen.getByTestId('rename-space'), 'Work')
     await user.click(screen.getByTestId('rename-to'))
     await user.paste('x'.repeat(41))
     expect(screen.getByTestId('rename-apply')).toBeDisabled()
@@ -177,7 +178,7 @@ describe('renaming a space', () => {
 
 describe('renaming and the current selection', () => {
   async function rename(user: ReturnType<typeof userEvent.setup>, from: string, to: string): Promise<void> {
-    await user.selectOptions(screen.getByTestId('rename-space'), from)
+    await chooseOption(user, screen.getByTestId('rename-space'), from)
     await user.clear(screen.getByTestId('rename-to'))
     await user.type(screen.getByTestId('rename-to'), to)
     await user.click(screen.getByTestId('rename-apply'))
@@ -224,7 +225,7 @@ describe('renaming and the current selection', () => {
   it('renaming into the name of another existing space asks first, naming who ends up where; nothing is sent until it is confirmed', async () => {
     const user = userEvent.setup()
     render(<ManageSpacesDialog />)
-    await user.selectOptions(screen.getByTestId('rename-space'), 'Work')
+    await chooseOption(user, screen.getByTestId('rename-space'), 'Work')
     await user.type(screen.getByTestId('rename-to'), 'Home')
     await user.click(screen.getByTestId('rename-apply'))
     expect(screen.getByTestId('merge-confirm')).toHaveTextContent('merges “Work” into “Home”: office, lab, house will all be in “Home”')
@@ -237,7 +238,7 @@ describe('renaming and the current selection', () => {
   it('changing the typed name takes the merge confirmation back', async () => {
     const user = userEvent.setup()
     render(<ManageSpacesDialog />)
-    await user.selectOptions(screen.getByTestId('rename-space'), 'Work')
+    await chooseOption(user, screen.getByTestId('rename-space'), 'Work')
     await user.type(screen.getByTestId('rename-to'), 'Home')
     await user.click(screen.getByTestId('rename-apply'))
     expect(screen.getByTestId('merge-confirm')).toBeInTheDocument()
@@ -248,7 +249,7 @@ describe('renaming and the current selection', () => {
   it('a space that disappeared while the dialog was open says so instead of doing nothing', async () => {
     const user = userEvent.setup()
     render(<ManageSpacesDialog />)
-    await user.selectOptions(screen.getByTestId('rename-space'), 'Work')
+    await chooseOption(user, screen.getByTestId('rename-space'), 'Work')
     await user.type(screen.getByTestId('rename-to'), 'Office')
     // 别的设备把 Work 的两个节点都改到 Home 去了
     useNodes.getState().setInfo(WORK1, info('Home'))
@@ -282,7 +283,7 @@ describe('renaming into a name that only looks like an existing space', () => {
   it('warns that it would create a second space that looks the same, and offers the existing name (which then goes through the merge confirmation)', async () => {
     const user = userEvent.setup()
     render(<ManageSpacesDialog />)
-    await user.selectOptions(screen.getByTestId('rename-space'), 'Work')
+    await chooseOption(user, screen.getByTestId('rename-space'), 'Work')
     await user.type(screen.getByTestId('rename-to'), `Ho${ZWSP}me`)
     const warn = await screen.findByTestId('lookalike-warning')
     expect(warn).toHaveTextContent('looks the same as the existing space “Home”')
@@ -297,7 +298,7 @@ describe('renaming into a name that only looks like an existing space', () => {
   it('an unrelated new name, and the exact name of an existing space, show no look-alike warning', async () => {
     const user = userEvent.setup()
     render(<ManageSpacesDialog />)
-    await user.selectOptions(screen.getByTestId('rename-space'), 'Work')
+    await chooseOption(user, screen.getByTestId('rename-space'), 'Work')
     await user.type(screen.getByTestId('rename-to'), 'Office')
     expect(screen.queryByTestId('lookalike-warning')).toBeNull()
     await user.clear(screen.getByTestId('rename-to'))

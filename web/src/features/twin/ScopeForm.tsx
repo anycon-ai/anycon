@@ -6,7 +6,8 @@ import { agentDisplayLabel, localizeAgentMode } from '@/features/mirror/agent'
 import type { NodeEntry } from '@/stores/nodes'
 import { rpc } from '@/transport/instance'
 import { Button } from '@/ui/Button'
-import { Input, Select } from '@/ui/Field'
+import { Input } from '@/ui/Field'
+import { Select, SelectOption } from '@/ui/Select'
 
 export function ScopeForm({ node, value, busy, onSave, formId = `scope-${node.id}`, hint }: { node: NodeEntry; value: TwinGetResult; busy: boolean; onSave: (params: TwinSetParams) => Promise<void>; formId?: string; hint?: string }) {
   const { t } = useTranslation()
@@ -78,19 +79,19 @@ export function ScopeForm({ node, value, busy, onSave, formId = `scope-${node.id
           {t('twin.agent')}
           <Select
             value={agent}
-            onChange={(e) => {
-              setAgent(e.target.value)
+            onValueChange={(next) => {
+              setAgent(next)
               setModel('')
               setMode('')
             }}
           >
-            <option value="">{t('twin.default')}</option>
+            <SelectOption value="">{t('twin.default')}</SelectOption>
             {node.agents
               .filter((a) => a.enabled || a.host)
               .map((a) => {
-                return <option key={a.id} value={a.id} disabled={!!a.host}>{a.host
+                return <SelectOption key={a.id} value={a.id} disabled={!!a.host}>{a.host
                   ? t('mirror.optionWithReason', { label: agentDisplayLabel(a), reason: t('mirror.twinUnavailable') })
-                  : a.label}</option>
+                  : a.label}</SelectOption>
               })}
           </Select>
         </label>
@@ -108,16 +109,16 @@ export function ScopeForm({ node, value, busy, onSave, formId = `scope-${node.id
         </label>
         <label className="block">
           {t('twin.mode')}
-          <Select disabled={!selected} value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="">
+          <Select disabled={!selected} value={mode} onValueChange={setMode}>
+            <SelectOption value="">
               {t('twin.default')}
               {unattended ? ` · ${unattended.label} (${t('twin.unattended')})` : ''}
-            </option>
+            </SelectOption>
             {modes.map((m) => (
-              <option key={m.id} value={m.id}>
+              <SelectOption key={m.id} value={m.id}>
                 {m.label}
                 {m.unattended ? ` · ${t('twin.unattended')}` : ''}
-              </option>
+              </SelectOption>
             ))}
           </Select>
         </label>

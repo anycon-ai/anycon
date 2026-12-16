@@ -173,7 +173,8 @@ it('copies the current unsaved definition without asking to discard it', async (
   await openStep()
   fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'In progress' } })
   expect(unloadBlocked()).toBe(true)
-  await user.click(button('More'))
+  // 编辑器顶上的「更多」菜单；步骤表单里折起来的「更多」也叫这个名字
+  await user.click(screen.getAllByRole('button', { name: 'More' }).find(b => b.getAttribute('aria-haspopup') === 'menu')!)
   await user.click(await screen.findByRole('menuitem', { name: 'Make a copy' }))
   expect(await screen.findByDisplayValue('Original (copy)')).toBeVisible()
   await openStep()

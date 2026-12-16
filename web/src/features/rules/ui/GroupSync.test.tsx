@@ -17,6 +17,7 @@ import { RuleEditor } from './RuleEditor'
 import { RuleCard } from './RuleCard'
 import { GroupAlignment } from './GroupAlignment'
 import { useRuleOps } from './useRuleOps'
+import { chooseOption, waitForOption } from '@/test/select'
 
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}, { pathname: '/rules' }))
 const A = 'a'.repeat(32), B = 'b'.repeat(32)
@@ -48,9 +49,9 @@ afterEach(async () => {
 it('新建缺省本节点，选同组后参数与持久化期望都是 group', async () => {
   const user = userEvent.setup()
   render(<RuleEditor open onOpenChange={vi.fn()} mode={{ kind: 'add', nodeIds: [A] }} />)
-  expect(screen.getByTestId('rule-editor-sync')).toHaveValue('node')
+  expect(screen.getByTestId('rule-editor-sync')).toHaveAttribute('data-value', 'node')
   await user.type(screen.getByTestId('rule-editor-text'), 'ask first')
-  await user.selectOptions(screen.getByTestId('rule-editor-sync'), 'group')
+  await chooseOption(user, screen.getByTestId('rule-editor-sync'), 'group')
   await user.click(screen.getByTestId('rule-editor-save'))
   await waitFor(() => expect(daemon.calls('rule.add')[0]).toMatchObject({ sync: 'group' }))
   await waitFor(async () => expect(await db.listRuleSync()).toMatchObject([{ node: B, desired: { text: 'ask first', sync: 'group' } }]))
@@ -66,9 +67,9 @@ it('确认待确认规则打开范围编辑器，一次 update 同时 active 与
   const user = userEvent.setup()
   render(<Card />)
   await user.click(screen.getByTestId('rule-confirm'))
-  expect(screen.getByTestId('rule-editor-sync')).toHaveValue('node')
+  expect(screen.getByTestId('rule-editor-sync')).toHaveAttribute('data-value', 'node')
   expect(daemon.calls('rule.update')).toEqual([])
-  await user.selectOptions(screen.getByTestId('rule-editor-sync'), 'group')
+  await chooseOption(user, screen.getByTestId('rule-editor-sync'), 'group')
   await user.click(screen.getByTestId('rule-editor-save'))
   await waitFor(() => expect(daemon.calls('rule.update')).toEqual([{ id: 'one', status: 'active', sync: 'group', if_updated_ms: rule.updated_ms }]))
 })
@@ -78,14 +79,14 @@ it('编辑保留同组范围，改回本节点说明副本保留；项目规则�
   const view = { ...ruleItem({ id: 'one', sync: 'group' }), node_id: A }
   daemon.seed(view)
   const { unmount } = render(<RuleEditor open onOpenChange={vi.fn()} mode={{ kind: 'edit', rule: view, confirm: false }} />)
-  expect(screen.getByTestId('rule-editor-sync')).toHaveValue('group')
+  expect(screen.getByTestId('rule-editor-sync')).toHaveAttribute('data-value', 'group')
   expect(screen.getByText(/leaves other nodes/)).toBeInTheDocument()
-  await user.selectOptions(screen.getByTestId('rule-editor-sync'), 'node')
+  await chooseOption(user, screen.getByTestId('rule-editor-sync'), 'node')
   await user.click(screen.getByTestId('rule-editor-save'))
   await waitFor(() => expect(daemon.calls('rule.update')[0]).toMatchObject({ sync: 'node' }))
   unmount()
   render(<RuleEditor open onOpenChange={vi.fn()} mode={{ kind: 'edit', rule: { ...view, project: 'app', sync: 'node' }, confirm: true }} />)
-  expect(within(screen.getByTestId('rule-editor-sync')).getByRole('option', { name: 'Group nodes' })).toBeDisabled()
+  expect((await waitForOption(user, screen.getByTestId('rule-editor-sync'), 'Group nodes')).disabled).toBe(true)
   expect(screen.getByText('Project rules cannot sync to the group.')).toBeInTheDocument()
 })
 

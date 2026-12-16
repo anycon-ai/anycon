@@ -20,6 +20,7 @@ import {
   nodeBase,
   pairNewBrowser,
   type PairedBrowser,
+  chooseOption,
 } from '../helpers/ui.js'
 
 const SPACE = 'e2e-space'
@@ -82,7 +83,7 @@ test.describe.serial('空间', () => {
     await page.getByTestId('space-manage').click()
     const dialog = page.getByTestId('manage-spaces')
     await expect(dialog).toBeVisible()
-    await dialog.getByTestId('rename-space').selectOption(SPACE)
+    await chooseOption(dialog.getByTestId('rename-space'), SPACE)
     await dialog.getByTestId('rename-to').fill(RENAMED)
     await dialog.getByTestId('rename-apply').click()
     await expect(dialog.getByTestId('rename-results').locator('li')).toHaveAttribute(

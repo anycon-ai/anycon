@@ -9,9 +9,10 @@ import { formatDateTime } from '@/lib/format'
 import { isMultiMode } from '@/lib/oauth'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
-import { Field, Input, Select } from '@/ui/Field'
+import { Field, Input } from '@/ui/Field'
 import { Card, Chip, CopyButton, EmptyState, SectionTitle, Skeleton } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
+import { Select, SelectOption } from '@/ui/Select'
 
 export function InvitesPage() {
   const { t, i18n } = useTranslation()
@@ -93,10 +94,10 @@ export function InvitesPage() {
               <Input id="invite-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('admin.notePlaceholder')} autoFocus maxLength={120} />
             </Field>
             <Field label={t('admin.ttl')} htmlFor="invite-ttl">
-              <Select id="invite-ttl" value={ttl} onChange={(e) => setTtl(e.target.value)}>
-                <option value="24">{t('admin.ttl1d')}</option>
-                <option value="168">{t('admin.ttl7d')}</option>
-                <option value="720">{t('admin.ttl30d')}</option>
+              <Select id="invite-ttl" value={ttl} onValueChange={setTtl}>
+                <SelectOption value="24">{t('admin.ttl1d')}</SelectOption>
+                <SelectOption value="168">{t('admin.ttl7d')}</SelectOption>
+                <SelectOption value="720">{t('admin.ttl30d')}</SelectOption>
               </Select>
             </Field>
             <div className="flex justify-end">

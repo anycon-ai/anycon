@@ -5,6 +5,7 @@ import { METHODS, type FlowCheck, type FlowChecksResult } from '@/protocol'
 import { useNodeParam } from '@/lib/nav'
 import { rpc } from '@/transport/instance'
 import { Button } from '@/ui/Button'
+import { Disclosure } from '@/ui/Disclosure'
 
 export function useChecks(node: string, enabled: boolean, project?: string) {
   const [read, setRead] = useState<{ key: string; checks?: FlowCheck[]; failed?: boolean }>()
@@ -40,8 +41,7 @@ export function CheckList({ node, online }: { node: string; online: boolean }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const { checks, failed, retry } = useChecks(node, online && open)
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="min-h-8 cursor-pointer py-1 pointer-coarse:min-h-11">{t('flows.checks')}</summary>
+  return <Disclosure open={open} onOpenChange={setOpen} title={t('flows.checks')}>
     <p className="text-fg-muted">{t('flows.checkHelp')} <code>{t('flows.checkCommand')}</code>. {t('flows.checkWarning')}</p>
     {failed && <Button onClick={retry}>{t('todos.retry')}</Button>}
     {open && online && !failed && !checks && <p role="status">{t('common.loading')}</p>}
@@ -49,7 +49,7 @@ export function CheckList({ node, online }: { node: string; online: boolean }) {
       <h4 className="font-medium">{project}</h4>
       {list.map(c => <p key={c.name}><CommandLine check={c} /></p>)}
     </section>)}
-  </details>
+  </Disclosure>
 }
 
 export function JudgeMissing({ node }: { node: string }) {

@@ -6,10 +6,11 @@ import { RpcCallError } from '@/transport/rpcClient'
 import { useNodes } from '@/stores/nodes'
 import { Dialog } from '@/ui/Overlay'
 import { Button } from '@/ui/Button'
-import { Select, Textarea } from '@/ui/Field'
+import { Textarea } from '@/ui/Field'
 import { extractRejectedText } from '@/features/rules/extract'
 import { JudgeMissing } from '../Checks'
 import { flowError, judgeError } from '../errors'
+import { Select, SelectOption } from '@/ui/Select'
 
 export function DraftDialog({ node, close, accept }: { node: string; close: () => void; accept: (flow: Flow) => void }) {
   const { t } = useTranslation()
@@ -60,9 +61,9 @@ export function DraftDialog({ node, close, accept }: { node: string; close: () =
       </label>
       <p className={length > 2000 ? 'text-danger' : 'text-fg-muted'}>{length} / 2000</p>
       <label className="block">{t('todos.project')}
-        <Select value={project} disabled={waiting} onChange={event => setProject(event.target.value)}>
-          <option value="">—</option>
-          {entry?.projects.filter(p => !p.missing).map(p => <option key={p.name}>{p.name}</option>)}
+        <Select value={project} disabled={waiting} onValueChange={setProject}>
+          <SelectOption value="">—</SelectOption>
+          {entry?.projects.filter(p => !p.missing).map(p => <SelectOption key={p.name} value={p.name}>{p.name}</SelectOption>)}
         </Select>
       </label>
       <p className="text-fg-muted">{t('flows.projectHint')}</p>

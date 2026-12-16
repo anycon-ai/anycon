@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { cleanHintText } from '@/lib/hint'
 import { useNodes } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
-import { Field, Select, Textarea } from '@/ui/Field'
+import { Field, Textarea } from '@/ui/Field'
 import { Dialog } from '@/ui/Overlay'
 import { addRule, updateRule, type NewRule, type RuleFail } from '../service'
 import { useRules, type ViewRule } from '../store'
@@ -15,6 +15,7 @@ import { codePoints, newRuleId, normalizeRuleText, ruleTextError, TEXT_MAX } fro
 import { failText, textErrorText } from './errors'
 import { groupPeers } from '../groupSync'
 import { RuleText } from './RuleText'
+import { Select, SelectOption } from '@/ui/Select'
 
 export type EditorMode =
   /** 新写一条：从 `nodeIds` 里选节点（只有一个就不问），`project` 是预选的范围。 */
@@ -169,11 +170,11 @@ export function RuleForm({ mode, state, onState, close, onSaved, onSaving, onSav
         {note ? <p className="text-xs text-fg-muted">{mode.kind === 'add' && mode.note ? mode.note : t('rules.editor.note')}</p> : null}
         {mode.kind === 'add' && mode.nodeIds.length > 1 ? (
           <Field label={t('rules.editor.node')} htmlFor={id('node')}>
-            <Select id={id('node')} value={nodeId} onChange={(e) => update({ nodeId: e.target.value })} data-testid="rule-editor-node">
+            <Select id={id('node')} value={nodeId} onValueChange={(next) => update({ nodeId: next })} data-testid="rule-editor-node">
               {mode.nodeIds.map((id) => (
-                <option key={id} value={id}>
+                <SelectOption key={id} value={id}>
                   {cleanHintText(nodes[id]?.name) || id.slice(0, 8)}
-                </option>
+                </SelectOption>
               ))}
             </Select>
           </Field>
@@ -191,20 +192,20 @@ export function RuleForm({ mode, state, onState, close, onSaved, onSaving, onSav
           </p>
         </Field>
         <Field label={t('rules.editor.scope')} htmlFor={id('scope')} hint={t('rules.editor.scopeHint')}>
-          <Select id={id('scope')} value={project} onChange={(e) => update({ project: e.target.value })} data-testid="rule-editor-scope">
-            <option value={ALL}>{t('rules.scope.node')}</option>
+          <Select id={id('scope')} value={project} onValueChange={(next) => update({ project: next })} data-testid="rule-editor-scope">
+            <SelectOption value={ALL}>{t('rules.scope.node')}</SelectOption>
             {projects.map((p) => (
-              <option key={p} value={p}>
+              <SelectOption key={p} value={p}>
                 {t('rules.scope.project', { project: cleanHintText(p) || p })}
-              </option>
+              </SelectOption>
             ))}
           </Select>
         </Field>
         {hasPeers || initial?.sync === 'group' ? (
           <Field label={t('rules.group.scope')} htmlFor={id('sync')} hint={projectLocked ? t('rules.group.projectDisabled') : t('rules.group.localNote')}>
-            <Select id={id('sync')} value={effectiveSync} onChange={(e) => update({ sync: e.target.value === 'group' ? 'group' : 'node' })} data-testid="rule-editor-sync">
-              <option value="node">{t('rules.group.node')}</option>
-              <option value="group" disabled={projectLocked}>{t('rules.group.group')}</option>
+            <Select id={id('sync')} value={effectiveSync} onValueChange={(next) => update({ sync: next === 'group' ? 'group' : 'node' })} data-testid="rule-editor-sync">
+              <SelectOption value="node">{t('rules.group.node')}</SelectOption>
+              <SelectOption value="group" disabled={projectLocked}>{t('rules.group.group')}</SelectOption>
             </Select>
           </Field>
         ) : null}

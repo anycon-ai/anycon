@@ -13,7 +13,7 @@ import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
-import { Input, Select, Textarea } from '@/ui/Field'
+import { Input, Textarea } from '@/ui/Field'
 import { useCapture } from '../capture'
 import { addTodo, deleteTodo } from '../service'
 import { useSupportingNodes } from '../store'
@@ -23,6 +23,7 @@ import { AutoCloseField, RepeatField, useNodeSupportsInterval, useNodeSupportsRe
 import { formOf, repeatFromInput } from '../repeat'
 import { appendToNotes, useNodeSupportsState } from '../state'
 import { KeepStateField, StateExamples } from './StateBits'
+import { Select, SelectGroup, SelectOption } from '@/ui/Select'
 
 /** 本地时间的 `datetime-local` 值 → 毫秒；空 / 不合法 → undefined。 */
 export function dueFromInput(v: string): number | undefined {
@@ -187,38 +188,38 @@ export function CaptureForm({ autoFocus = true, onEscape, compact }: { autoFocus
       <div className={compact ? 'flex flex-wrap items-center gap-2 text-xs text-fg-subtle' : 'grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-3 gap-y-2 text-sm text-fg-muted'} data-testid="capture-options">
         {supporting.length > 1 ? (
           <Opt label={t('todos.toNode')} htmlFor={`${ids}-node`} compact={compact}>
-            <Select id={`${ids}-node`} value={nodeId ?? ''} onChange={(e) => setPickedNode(e.target.value)} className={compact ? '!h-9 w-auto max-w-40' : undefined} data-testid="capture-node">
+            <Select id={`${ids}-node`} value={nodeId ?? ''} onValueChange={setPickedNode} className={compact ? 'w-auto max-w-40' : undefined} data-testid="capture-node">
               {spaces.hasGroups
                 ? [...spaces.spaces.map((sp) => ({ label: sp.label, ids: sp.nodeIds.filter((id) => supporting.includes(id)) })), { label: '', ids: spaces.ungrouped.filter((id) => supporting.includes(id)) }]
                     .filter((g) => g.ids.length > 0)
                     .map((g) => (
-                      <optgroup key={g.label || 'none'} label={g.label || t('spaces.noSpace')}>
+                      <SelectGroup key={g.label || 'none'} label={g.label || t('spaces.noSpace')}>
                         {g.ids.map((id) => (
-                          <option key={id} value={id}>
+                          <SelectOption key={id} value={id}>
                             {nodeLabel(id)}
-                          </option>
+                          </SelectOption>
                         ))}
-                      </optgroup>
+                      </SelectGroup>
                     ))
                 : supporting.map((id) => (
-                    <option key={id} value={id}>
+                    <SelectOption key={id} value={id}>
                       {nodeLabel(id)}
-                    </option>
+                    </SelectOption>
                   ))}
             </Select>
           </Opt>
         ) : null}
         {nodeId && nodes[nodeId]?.info?.capabilities.twin ? (
           <Opt label={t('todos.handlerLabel')} htmlFor={`${ids}-handler`} compact={compact}>
-            <Select id={`${ids}-handler`} value={handler} className={compact ? 'w-auto' : undefined} data-testid="capture-handler" onChange={(e) => {
-              const next = e.target.value === 'twin' ? 'twin' : 'me'
+            <Select id={`${ids}-handler`} value={handler} className={compact ? 'w-auto' : undefined} data-testid="capture-handler" onValueChange={(picked) => {
+              const next = picked === 'twin' ? 'twin' : 'me'
               setHandler(next)
               try { localStorage.setItem('anycon.todoHandler', next) } catch {
                 // 设备偏好不可写不影响记一项。
               }
             }}>
-              <option value="me">{t('twin.me')}</option>
-              <option value="twin">{t('twin.give')}</option>
+              <SelectOption value="me">{t('twin.me')}</SelectOption>
+              <SelectOption value="twin">{t('twin.give')}</SelectOption>
             </Select>
           </Opt>
         ) : null}

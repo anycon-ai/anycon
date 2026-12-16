@@ -14,6 +14,7 @@ vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(
 
 import { AccountsSection } from './AccountsSection'
 import type { AccountsSearch } from './search'
+import { chooseOption } from '@/test/select'
 
 const acct = (id: string, name: string, over: Partial<ApiAdminAccount> = {}): ApiAdminAccount => ({
   id,
@@ -370,7 +371,7 @@ describe('filters, sort and total (ADR-68)', () => {
     const user = userEvent.setup()
     const api = mount()
     await screen.findByTestId('admin-account-me')
-    await user.selectOptions(screen.getByTestId('admin-accounts-status'), 'suspended')
+    await chooseOption(user, screen.getByTestId('admin-accounts-status'), 'suspended')
     await waitFor(() => expect(listCalls(api).at(-1)).toBe('/api/admin/accounts?limit=50&status=suspended'))
     await user.click(screen.getByTestId('admin-accounts-admins'))
     await waitFor(() => expect(listCalls(api).at(-1)).toBe('/api/admin/accounts?limit=50&status=suspended&role=admin'))
@@ -378,14 +379,14 @@ describe('filters, sort and total (ADR-68)', () => {
     await user.click(screen.getByTestId('admin-accounts-quota'))
     await user.click(screen.getByTestId('admin-accounts-online'))
     await waitFor(() => expect(listCalls(api).at(-1)).toBe('/api/admin/accounts?limit=50&status=suspended&role=admin&quota=custom&online=1'))
-    await user.selectOptions(screen.getByTestId('admin-accounts-sort'), 'last_seen_asc')
+    await chooseOption(user, screen.getByTestId('admin-accounts-sort'), 'last_seen_asc')
     await waitFor(() => expect(listCalls(api).at(-1)).toBe('/api/admin/accounts?limit=50&status=suspended&role=admin&quota=custom&online=1&sort=last_seen&order=asc'))
     expect(searches.at(-1)).toEqual({ status: 'suspended', role: 'admin', quota: 'custom', online: 1, sort: 'last_seen', order: 'asc' })
     // 关掉一个过滤，地址里就没有它
     await user.click(screen.getByTestId('admin-accounts-admins'))
     await waitFor(() => expect(searches.at(-1)).toEqual({ status: 'suspended', quota: 'custom', online: 1, sort: 'last_seen', order: 'asc' }))
-    await user.selectOptions(screen.getByTestId('admin-accounts-status'), '')
-    await user.selectOptions(screen.getByTestId('admin-accounts-sort'), 'created_desc')
+    await chooseOption(user, screen.getByTestId('admin-accounts-status'), '')
+    await chooseOption(user, screen.getByTestId('admin-accounts-sort'), 'created_desc')
     await waitFor(() => expect(searches.at(-1)).toEqual({ quota: 'custom', online: 1 }))
   })
 
@@ -393,7 +394,7 @@ describe('filters, sort and total (ADR-68)', () => {
     const api = mount({}, 'me', { search: { q: 'ali', role: 'admin', online: 1, sort: 'last_seen' } })
     await waitFor(() => expect(listCalls(api)[0]).toBe('/api/admin/accounts?limit=50&q=ali&role=admin&online=1&sort=last_seen'))
     expect(screen.getByTestId('admin-account-search')).toHaveValue('ali')
-    expect(screen.getByTestId('admin-accounts-sort')).toHaveValue('last_seen_desc')
+    expect(screen.getByTestId('admin-accounts-sort')).toHaveAttribute('data-value', 'last_seen_desc')
     expect(screen.getByTestId('admin-accounts-online')).toHaveAttribute('aria-pressed', 'true')
     expect(listCalls(api)).toHaveLength(1)
   })

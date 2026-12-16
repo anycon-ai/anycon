@@ -5,11 +5,11 @@ import { useNodeFilter } from '@/lib/nodeFilter'
 import { spaceLabelOf } from '@/lib/spaces'
 import { useNodes } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
-import { Select } from '@/ui/Field'
 import { Dialog } from '@/ui/Overlay'
 import { abandonMove, canDeleteCopy, copyText, crossesSpace, isRunning, isTouched, moveBlock, moveKey, moveText, moveTodo, removeCopy, useMoves, wasAgentAdded } from '../move'
 import { isAgentSource } from '../source'
 import type { ViewTodo } from '../types'
+import { Select, SelectGroup, SelectOption } from '@/ui/Select'
 
 /**
  * 「移到另一个节点…」（spec/web.md § 4.13）：选目标节点（按空间分组），跨空间先确认；两个节点都要在线、这一项没有没发出去的改动。
@@ -105,21 +105,21 @@ export function MoveTodoDialog({ item, open, onOpenChange }: { item: ViewTodo; o
               <Select
                 value={target}
                 disabled={busy || touched}
-                onChange={(e) => {
-                  setPick(e.target.value)
+                onValueChange={(next) => {
+                  setPick(next)
                   setConfirming(false)
                 }}
                 data-testid="move-target"
               >
-                <option value="">{'—'}</option>
+                <SelectOption value="">{'—'}</SelectOption>
                 {groups.map((g) => (
-                  <optgroup key={g.label || 'all'} label={g.label || undefined}>
+                  <SelectGroup key={g.label || 'all'} label={g.label || undefined}>
                     {g.ids.map((id) => (
-                      <option key={id} value={id}>
+                      <SelectOption key={id} value={id}>
                         {name(id)}
-                      </option>
+                      </SelectOption>
                     ))}
-                  </optgroup>
+                  </SelectGroup>
                 ))}
               </Select>
             </label>

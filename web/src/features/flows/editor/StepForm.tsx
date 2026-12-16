@@ -1,6 +1,5 @@
 import { useContext, useId, useRef, useState, type ReactNode } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import { ChevronRight } from 'lucide-react'
 import type { Flow, FlowIssue, FlowOption, FlowResolve } from '@/protocol'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
@@ -9,10 +8,12 @@ import { candidates } from '../model/candidates'
 import { issueTarget, issueText, knownIssue } from '../model/issues'
 import { refLabel, sentence } from '../model/sentence'
 import { identifier, rows, type Construct, type Row, type Step } from '../model/outline'
-import { Control, Count, grid, group, Identifier, Issues, moreSummary, Problems, useProblems, wide, type Problem } from './Fields'
+import { Control, Count, grid, group, Identifier, Issues, moreTrigger, Problems, useProblems, wide, type Problem } from './Fields'
 import { Outputs, Values } from './Outputs'
 import { Conditions, RefPicker } from './Conditions'
 import { roleName } from './summary'
+import { Select, SelectOption } from '@/ui/Select'
+import { Disclosure } from '@/ui/Disclosure'
 
 function Options({ options, change }: { options: FlowOption[]; change: (options: FlowOption[]) => void }) {
   const { t } = useTranslation()
@@ -41,14 +42,11 @@ function Options({ options, change }: { options: FlowOption[]; change: (options:
   </div>
 }
 
-/** 不常用的字段收在这里。里面有问题时一打开就是展开的。 */
+/** 不常用的字段收在这里。里面有问题时一打开就是展开的。收起时字段只隐藏不卸载：标识符的草稿要到提交时才写回流程。 */
 function More({ children, problems }: { children: ReactNode; problems: boolean }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(problems)
-  return <details open={open} onToggle={e => setOpen(e.currentTarget.open)} className={cn(wide, 'group/more')}>
-    <summary className={moreSummary}><ChevronRight aria-hidden className="size-4 transition-transform group-open/more:rotate-90" />{t('flows.more')}</summary>
-    <div className="mt-2 space-y-3">{children}</div>
-  </details>
+  return <Disclosure open={open} onOpenChange={setOpen} keepMounted className={wide} triggerClassName={moreTrigger} title={t('flows.more')} contentClassName="mt-2 space-y-3">{children}</Disclosure>
 }
 
 /** 有没有落在主要字段以外的问题（决定「更多」是不是一打开就展开）。 */
@@ -72,8 +70,8 @@ function StepWide() {
 function RoleSelect({ flow, value, path, change }: { flow: Flow; value: string; path: string; change: (role: string) => void }) {
   const { t } = useTranslation()
   return <Control label={t('flows.role')} path={path} value={value} onChange={change}>
-    {!Object.hasOwn(flow.roles, value) && <option disabled value={value}>{value || '—'}</option>}
-    {Object.keys(flow.roles).map(id => <option key={id} value={id}>{roleName(t, flow, id)}</option>)}
+    {!Object.hasOwn(flow.roles, value) && <SelectOption disabled value={value}>{value || '—'}</SelectOption>}
+    {Object.keys(flow.roles).map(id => <SelectOption key={id} value={id}>{roleName(t, flow, id)}</SelectOption>)}
   </Control>
 }
 
@@ -126,7 +124,7 @@ export function StepForm({ flow, row, node, online, issues, change, rename, gene
         <Control path="form" label={t('flows.form')} value={s.form} onChange={form => {
           if (form === 'review' || form === 'confirm' || form === 'question') change({ ...s, form, of: undefined, options: undefined })
         }}>
-          {['confirm', 'review', 'question'].map(form => <option key={form} value={form}>{t(`flows.gate.${form}`)}</option>)}
+          {['confirm', 'review', 'question'].map(form => <SelectOption key={form} value={form}>{t(`flows.gate.${form}`)}</SelectOption>)}
         </Control>
         {s.form !== 'review' && <div className={wide}><Problems path="of" /></div>}
         {s.form !== 'question' && <div className={wide}><Problems path="options" /></div>}
@@ -235,8 +233,8 @@ export function BlockHead({ flow, row, issues, change, open, toggle, controls }:
               const candidate = options.find(c => key(c.ref) === value)
               if (candidate) change({ ...s, over: candidate.ref, max: candidate.output.type === 'list' ? candidate.output.max_items : s.max })
             }}>
-            <option value="" disabled>{s.over.step ? s.over.step + '.' + s.over.field : t('flows.unset')}</option>
-            {options.map(c => <option key={key(c.ref)} value={key(c.ref)}>{refLabel(t, flow, c.ref)}{c.previous ? ' · ' + t('flows.previous') : ''}</option>)}
+            <SelectOption value="" disabled>{s.over.step ? s.over.step + '.' + s.over.field : t('flows.unset')}</SelectOption>
+            {options.map(c => <SelectOption key={key(c.ref)} value={key(c.ref)}>{refLabel(t, flow, c.ref)}{c.previous ? ' · ' + t('flows.previous') : ''}</SelectOption>)}
           </ListSelect>,
           max: <InlineCount label={t('flows.maxItems')} path="max" value={s.max} max={50} change={max => change({ ...s, max })} />,
         }} />
@@ -250,15 +248,15 @@ export function BlockHead({ flow, row, issues, change, open, toggle, controls }:
 
 function ListSelect({ label, value, onChange, children }: { label: string; value: string; onChange: (value: string) => void; children: ReactNode }) {
   const problem = useProblems('over')
-  return <select aria-label={label} value={value} aria-invalid={!!problem.error} className={cn(inline, 'max-w-56 min-w-0 pr-1 pl-2')} onChange={e => onChange(e.target.value)}>{children}</select>
+  return <Select aria-label={label} value={value} aria-invalid={!!problem.error} className={cn(inline, 'inline-flex w-auto max-w-56 gap-1 px-2 align-middle')} onValueChange={onChange}>{children}</Select>
 }
 
 function Resolve({ flow, value, change }: { flow: Flow; value?: FlowResolve | null; change: (value?: FlowResolve) => void }) {
   const { t } = useTranslation()
   return <div className={group}>
     <Control path="resolve" label={t('flows.resolveWhen')} value={value ? 'agent' : 'pause'} onChange={v => change(v === 'agent' ? { role: Object.keys(flow.roles)[0] ?? '' } : undefined)}>
-      <option value="pause">{t('flows.resolvePause')}</option>
-      <option value="agent">{t('flows.resolveAgent')}</option>
+      <SelectOption value="pause">{t('flows.resolvePause')}</SelectOption>
+      <SelectOption value="agent">{t('flows.resolveAgent')}</SelectOption>
     </Control>
     {value && <>
       <RoleSelect flow={flow} path="resolve.role" value={value.role} change={role => change({ ...value, role })} />

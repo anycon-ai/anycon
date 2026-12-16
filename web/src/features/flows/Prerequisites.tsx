@@ -4,12 +4,12 @@ import type { Flow, FlowRemoteCheck, MirrorLink } from '@/protocol'
 import { cleanHintText } from '@/lib/hint'
 import { useNodes } from '@/stores/nodes'
 import { Button } from '@/ui/Button'
-import { Select } from '@/ui/Field'
 import { rows } from './model/outline'
 import { CommandLine, JudgeMissing, useChecks } from './Checks'
 import { issueText } from './model/issues'
 import { stepLabel } from './labels'
 import { checkNodeName, checkPlaces, placeKey } from './remoteChecks'
+import { Select, SelectOption } from '@/ui/Select'
 
 const LOCAL = 'local'
 
@@ -61,12 +61,12 @@ export function usePrerequisites(node: string, flow: Flow | undefined, project: 
           return <div key={step.id} className="space-y-1 pt-1" data-testid={`flow-check-place-${step.id}`}>
             <label className="block space-y-1">
               <span className="block [overflow-wrap:anywhere]">{label}</span>
-              <Select aria-label={label} disabled={busy} value={valid ? value : ''} onChange={event => setPicked(prev => ({ ...prev, [step.id]: event.target.value }))}>
-                {!valid && <option value="" disabled>{t('flows.checkPlace.choose')}</option>}
-                {local && <option value={LOCAL}>{t('flows.checkPlace.local')}</option>}
-                {places.map(place => <option key={placeKey(place)} value={placeKey(place)} disabled={!place.online}>
+              <Select aria-label={label} disabled={busy} value={valid ? value : ''} onValueChange={(next) => setPicked(prev => ({ ...prev, [step.id]: next }))}>
+                {!valid && <SelectOption value="" disabled>{t('flows.checkPlace.choose')}</SelectOption>}
+                {local && <SelectOption value={LOCAL}>{t('flows.checkPlace.local')}</SelectOption>}
+                {places.map(place => <SelectOption key={placeKey(place)} value={placeKey(place)} disabled={!place.online}>
                   {t(place.online ? 'flows.checkPlace.remote' : 'flows.checkPlace.offline', { name: checkNodeName(links, place.node), project: cleanHintText(place.project, 80) })}
-                </option>)}
+                </SelectOption>)}
               </Select>
             </label>
             {chosen?.online && <p className="text-fg-muted">{t('flows.checkPlace.note', { name: checkNodeName(links, chosen.node) })}</p>}

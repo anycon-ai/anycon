@@ -3,13 +3,14 @@ import { useTranslation } from 'react-i18next'
 import type { FlowRun, FlowRunResumeParams, FlowRunGetResult, FlowResumeMerge } from '@/protocol'
 import { RpcCallError } from '@/transport/rpcClient'
 import { Button } from '@/ui/Button'
-import { Input, Select } from '@/ui/Field'
+import { Input } from '@/ui/Field'
 import { Dialog } from '@/ui/Overlay'
 import { dueFromInput } from '@/features/todos/ui/CaptureForm'
 import { flowError } from './errors'
 import { conflictContext } from './FlowMerge'
 import { pauseLabel, roleLabel } from './labels'
 import { resumeFlow } from './service'
+import { Select, SelectOption } from '@/ui/Select'
 
 export function FlowResume({ nodeId, run, disabled, onAttempt, onFailure, detail }: {
   detail?: Pick<FlowRunGetResult, 'flow' | 'execs'>
@@ -136,13 +137,13 @@ function ResumeDialog({ nodeId, run, disabled, onClose, onAttempt, onFailure }: 
         {changeLoop ? (
           <label className="block space-y-1">
             <span>{t('flows.loopAction')}</span>
-            <Select value={loop ?? ''} onChange={(event) => {
-              const value = event.target.value
+            <Select value={loop ?? ''} onValueChange={(next) => {
+              const value = next
               setLoop(value === 'again' || value === 'proceed' ? value : undefined)
             }}>
-              <option value="">{t('flows.chooseLoop')}</option>
-              <option value="again">{t('flows.again')}</option>
-              <option value="proceed">{t('flows.proceed')}</option>
+              <SelectOption value="">{t('flows.chooseLoop')}</SelectOption>
+              <SelectOption value="again">{t('flows.again')}</SelectOption>
+              <SelectOption value="proceed">{t('flows.proceed')}</SelectOption>
             </Select>
           </label>
         ) : null}
@@ -189,8 +190,8 @@ function MergeResume({ nodeId, run, detail, disabled, onAttempt, onFailure }: {
   return <div className="w-full space-y-3 text-sm">
     <div className="space-y-1">
       <label className="block space-y-1"><span>{t('flows.role')}</span>
-        <Select value={role} disabled={disabled || busy || !ready} onChange={e => setChoice(e.target.value)}>
-          {Object.keys(run.roles).map(name => <option key={name} value={name}>{roleLabel(t, detail?.flow.id, name, detail?.flow.roles[name]?.label)}</option>)}
+        <Select value={role} disabled={disabled || busy || !ready} onValueChange={setChoice}>
+          {Object.keys(run.roles).map(name => <SelectOption key={name} value={name}>{roleLabel(t, detail?.flow.id, name, detail?.flow.roles[name]?.label)}</SelectOption>)}
         </Select>
       </label>
       <Button size="sm" disabled={disabled || busy || !ready || !Object.hasOwn(run.roles, role)} onClick={() => void send({ action: 'agent', role })}>{t('flows.mergeAgent')}</Button>

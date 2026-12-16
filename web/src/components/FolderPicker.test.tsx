@@ -9,6 +9,7 @@ import { setRpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { nodeEntry, nodeInfo } from '@/test/factories'
 import { FolderPicker } from './FolderPicker'
+import { chooseOption } from '@/test/select'
 
 const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, { node: 'nnnnnnnn' }))
@@ -324,9 +325,9 @@ describe('FolderPicker', () => {
     const user = userEvent.setup()
     render(<FolderPicker nodeId={NODE} selected={null} onSelect={() => {}} />)
     await screen.findByTestId('folder-list')
-    const select = screen.getByTestId('folder-roots') as HTMLSelectElement
-    expect(select.value).toBe(HOME)
-    await user.selectOptions(select, '/srv')
+    const select = screen.getByTestId('folder-roots')
+    expect(select).toHaveAttribute('data-value', HOME)
+    await chooseOption(user, select, '/srv')
     await waitFor(() => expect(names()).toEqual(['www']))
     expect(browseCalls.at(-1)).toEqual({ path: '/srv', show_hidden: false })
     expect(screen.getByTestId('folder-up')).toBeDisabled()

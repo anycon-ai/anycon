@@ -38,6 +38,8 @@ import {
   nodeBase,
   pairNewBrowser,
   type PairedBrowser,
+  chooseOption,
+  expectChosen,
 } from '../helpers/ui.js'
 import {
   LANDED_HEADING,
@@ -100,7 +102,7 @@ async function previewFrame(page: Page): Promise<Frame> {
 
 /** 工具条上选「其他端口…」、填端口、点打开。 */
 async function openOtherPort(page: Page, port: number): Promise<void> {
-  await page.getByTestId('preview-port').selectOption('other')
+  await chooseOption(page.getByTestId('preview-port'), 'other')
   await page.getByTestId('preview-other-port').fill(String(port))
   await page.getByTestId('preview-other-open').click()
 }
@@ -123,7 +125,7 @@ async function openPreview(browser: Browser, deviceName: string): Promise<Opened
     // 端口列表加载完（加载中的占位消失）：之后选端口不会和“自动选中第一个”撞在一起
     await expect(page.getByTestId('preview-loading')).toHaveCount(0, { timeout: CONNECT_TIMEOUT })
     await openOtherPort(page, state.upstreamPort)
-    await expect(page.getByTestId('preview-port')).toHaveValue(String(state.upstreamPort))
+    await expectChosen(page.getByTestId('preview-port'), String(state.upstreamPort))
     const frame = page.frameLocator('[data-testid="preview-frame"]')
     await expect(frame.locator('#heading')).toHaveText(PAGE_HEADING, { timeout: FRAME_TIMEOUT })
     const f = await previewFrame(page)

@@ -8,11 +8,12 @@ import { activeOptionsOf, selectModel, type Selection, type SettingsField } from
 import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
-import { Input, Select } from '@/ui/Field'
+import { Input } from '@/ui/Field'
 import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@/ui/Menu'
 import { Chip, Switch } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { ModelThinkingControl } from './ModelThinkingControl'
+import { Select, SelectOption } from '@/ui/Select'
 
 const NO_MODELS: readonly string[] = []
 
@@ -421,12 +422,12 @@ function OptionControl({ option, value, changed, onChange }: { option: ConfigOpt
       <div data-testid={`option-extra-${option.id}`}>
         {labelEl}
         {descEl}
-        <Select className="mt-1" id={id} value={current} onChange={(e) => onChange(e.target.value)}>
-          {stale ? <option value={current}>{current}</option> : null}
+        <Select className="mt-1" id={id} value={current} onValueChange={onChange}>
+          {stale ? <SelectOption value={current}>{current}</SelectOption> : null}
           {choices.map((c) => (
-            <option key={c.id} value={c.id}>
+            <SelectOption key={c.id} value={c.id}>
               {c.label}
-            </option>
+            </SelectOption>
           ))}
         </Select>
       </div>

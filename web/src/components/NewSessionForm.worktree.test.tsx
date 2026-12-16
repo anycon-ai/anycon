@@ -1,5 +1,5 @@
 // 新建会话的「工作位置」（ADR-34，web.md § 4.5）：选项行里的按钮 + 点开的浮层（分段控件、base 下拉、分支名）、初始选择、禁用说明、传给 session.create 的 workspace。
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeInfo, Project, SessionCreateParams, WorkspaceBranchesResult } from '@/protocol'
@@ -14,6 +14,7 @@ import { usePrefs } from '@/stores/prefs'
 import { useSessions } from '@/stores/sessions'
 import { useUi } from '@/stores/ui'
 import { NewSessionForm } from './NewSessionForm'
+import { chooseOption, groupsOf } from '@/test/select'
 
 const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, { node: 'nnnnnnnn' }))
@@ -87,8 +88,8 @@ describe('new-session form: the work-location button', () => {
     expect(screen.getByTestId('new-session-workspace-local')).toHaveAttribute('data-state', 'off')
     const base = screen.getByTestId('new-session-base')
     await waitFor(() => expect(base).toBeEnabled())
-    expect(base).toHaveValue('origin/main')
-    const groups = Array.from(base.querySelectorAll('optgroup')).map((g) => [g.label, Array.from(g.querySelectorAll('option')).map((o) => o.value)])
+    expect(base).toHaveAttribute('data-value', 'origin/main')
+    const groups = await groupsOf(user, base)
     expect(groups).toEqual([
       ['Local branches', ['main', 'dev']],
       ['Remote branches', ['origin/main', 'origin/release']],
@@ -105,7 +106,7 @@ describe('new-session form: the work-location button', () => {
     await openWorkspace(user)
     const base = screen.getByTestId('new-session-base')
     await waitFor(() => expect(base).toBeEnabled())
-    expect(base).toHaveValue('abc1234')
+    expect(base).toHaveAttribute('data-value', 'abc1234')
   })
 
   it('creates the session with workspace { mode: "worktree", base } and no branch when the name is left empty', async () => {
@@ -129,7 +130,7 @@ describe('new-session form: the work-location button', () => {
     await openWorkspace(user)
     const base = screen.getByTestId('new-session-base')
     await waitFor(() => expect(base).toBeEnabled())
-    await user.selectOptions(base, 'dev')
+    await chooseOption(user, base, 'dev')
     await user.type(screen.getByTestId('new-session-branch'), '  anycon/my-fix ')
     // 按钮上显示选的分支名
     expect(screen.getByTestId('new-session-workspace-button')).toHaveTextContent('anycon/my-fix')
@@ -284,7 +285,7 @@ describe('new-session form: failures', () => {
     await waitFor(() => expect(rpc.methods()).toContain('workspace.branches'))
     await openWorkspace(user)
     const base = screen.getByTestId('new-session-base')
-    await waitFor(() => expect(within(base).getByRole('option')).toHaveTextContent('Default'))
+    await waitFor(() => expect(base).toHaveTextContent(/^Default$/))
     expect(base).toBeDisabled()
     await send(user)
     await waitFor(() => expect(createParams()).toBeDefined())

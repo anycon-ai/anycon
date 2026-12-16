@@ -11,10 +11,11 @@ import type { NewProjectMode } from '@/stores/newProject'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
-import { Field, Input, Select } from '@/ui/Field'
+import { Field, Input } from '@/ui/Field'
 import { Dialog } from '@/ui/Overlay'
 import { Segmented } from '@/ui/Misc'
 import { FolderPicker } from './FolderPicker'
+import { Select, SelectOption } from '@/ui/Select'
 
 export type { NewProjectMode }
 
@@ -192,11 +193,11 @@ export function NewProjectDialog({
       <form onSubmit={(e) => void submit(e)} className="space-y-4">
         {onNodeChange && order.length > 1 ? (
           <Field label={t('project.node')} htmlFor="project-new-node">
-            <Select id="project-new-node" data-testid="project-new-node" value={nodeId} onChange={(e) => onNodeChange(e.target.value)} disabled={busy}>
+            <Select id="project-new-node" data-testid="project-new-node" value={nodeId} onValueChange={onNodeChange} disabled={busy}>
               {order.map((id) => (
-                <option key={id} value={id}>
+                <SelectOption key={id} value={id}>
                   {usable(id) ? byId[id]?.name : t('project.nodeOptionUnavailable', { name: byId[id]?.name ?? id.slice(0, 8) })}
-                </option>
+                </SelectOption>
               ))}
             </Select>
           </Field>
@@ -268,11 +269,11 @@ export function NewProjectDialog({
         ) : null}
         {showRoots ? (
           <Field label={t('project.location')} htmlFor="project-new-root" hint={rootUnavailable ? undefined : t('project.locationHint')} error={rootUnavailable ? t('project.rootUnavailableHint') : undefined}>
-            <Select id="project-new-root" data-testid="project-new-root" value={chosenRoot?.path ?? ''} onChange={(e) => setRootPath(e.target.value)} disabled={busy}>
+            <Select id="project-new-root" data-testid="project-new-root" value={chosenRoot?.path ?? ''} onValueChange={setRootPath} disabled={busy}>
               {roots.map((r) => (
-                <option key={r.path} value={r.path} disabled={!r.available}>
+                <SelectOption key={r.path} value={r.path} disabled={!r.available}>
                   {r.available ? (r.primary ? t('project.rootPrimary', { path: r.path }) : r.path) : t('project.rootUnavailable', { path: r.path })}
-                </option>
+                </SelectOption>
               ))}
             </Select>
           </Field>

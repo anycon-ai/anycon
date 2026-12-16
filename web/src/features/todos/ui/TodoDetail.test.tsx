@@ -18,6 +18,7 @@ import { useDrafts } from '../drafts'
 import { useTodoView } from '../store'
 import { TodoDetail } from './TodoDetail'
 import { summary } from '@/test/factories'
+import { chooseOption } from '@/test/select'
 
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}))
 
@@ -166,10 +167,10 @@ describe('editing', () => {
     await user.click(screen.getByTestId('todo-reopen'))
     await flush()
     expect(daemon.todos.get('t')!.state).toBe('open')
-    await user.selectOptions(screen.getByTestId('todo-state'), 'working')
+    await chooseOption(user, screen.getByTestId('todo-state'), 'working')
     await flush()
     expect(daemon.todos.get('t')!.state).toBe('working')
-    await user.selectOptions(screen.getByTestId('todo-state'), 'dropped')
+    await chooseOption(user, screen.getByTestId('todo-state'), 'dropped')
     await flush()
     expect(daemon.todos.get('t')!.state).toBe('dropped')
   })

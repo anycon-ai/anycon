@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { ChevronRight, ListChecks, Plus } from 'lucide-react'
+import { ListChecks, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { TwinStatusBar } from '@/features/twin/Parts'
 import { useTwinAvailable } from '@/features/twin/store'
@@ -25,12 +25,13 @@ import { useIsWide } from '@/lib/useMediaQuery'
 import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
-import { Select } from '@/ui/Field'
 import { Dialog } from '@/ui/Overlay'
 import { EmptyState, Spinner } from '@/ui/Misc'
 import { cn } from '@/ui/cn'
+import { Disclosure } from '@/ui/Disclosure'
 import { cleanOneLine } from '@/features/todos/validate'
 import type { ViewTodo } from '@/features/todos/types'
+import { Select, SelectOption } from '@/ui/Select'
 
 const key = (t: Pick<ViewTodo, 'node_id' | 'id'>): string => `${t.node_id}:${t.id}`
 
@@ -39,6 +40,8 @@ const key = (t: Pick<ViewTodo, 'node_id' | 'id'>): string => `${t.node_id}:${t.i
  * 已关闭（折叠，展开才向节点要，一页页往下翻）。桌面左边列表右边详情；手机上是列表，点一行进下一级页。
  * `selected`：地址里的那一项。`active`：页面此刻在眼前（手机上这一页常驻、藏起来时不处理键）。
  */
+const filterTrigger = 'min-w-0 flex-1 basis-0 gap-1 px-2 text-[0.8125rem]'
+
 export function TodosPage({ selected, active = true }: { selected?: { node: string; todo: string }; active?: boolean }) {
   const twinAvailable = useTwinAvailable()
   const { t } = useTranslation()
@@ -241,26 +244,26 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
           {t('todos.cached', { nodes: cachedNodes.join(', ') })}
         </p>
       ) : null}
-      {/* 三个筛选一行平分。`Select` 自带 `w-full`（`cn` 不合并类，写 `w-auto` 盖不住），宽度交给 `flex-1 basis-0` */}
+      {/* 三个筛选一行平分（`flex-1 basis-0`）。列表栏窄（宽屏上约 26rem）：触发器的内边距和字号收一档，缺省的「全部…」整句放得下 */}
       <div className="flex items-center gap-2" data-testid="todos-filters">
-        <Select aria-label={t('todos.filterProject')} value={filters.project ?? ''} onChange={(e) => setFilters((f) => ({ ...f, project: e.target.value || null }))} className="min-w-0 flex-1 basis-0" data-testid="todos-filter-project">
-          <option value="">{t('todos.allProjects')}</option>
+        <Select aria-label={t('todos.filterProject')} value={filters.project ?? ''} onValueChange={(next) => setFilters((f) => ({ ...f, project: next || null }))} className={filterTrigger} data-testid="todos-filter-project">
+          <SelectOption value="">{t('todos.allProjects')}</SelectOption>
           {projects.map((p) => (
-            <option key={p} value={p}>
+            <SelectOption key={p} value={p}>
               {cleanOneLine(p)}
-            </option>
+            </SelectOption>
           ))}
         </Select>
-        <Select aria-label={t('todos.filterSource')} value={filters.source} onChange={(e) => setFilters((f) => ({ ...f, source: e.target.value as SourceFilter }))} className="min-w-0 flex-1 basis-0" data-testid="todos-filter-source">
-          <option value="all">{t('todos.sourceAll')}</option>
-          <option value="mine">{t('todos.sourceMine')}</option>
-          <option value="agent">{t('todos.sourceAgent')}</option>
+        <Select aria-label={t('todos.filterSource')} value={filters.source} onValueChange={(next) => setFilters((f) => ({ ...f, source: next as SourceFilter }))} className={filterTrigger} data-testid="todos-filter-source">
+          <SelectOption value="all">{t('todos.sourceAll')}</SelectOption>
+          <SelectOption value="mine">{t('todos.sourceMine')}</SelectOption>
+          <SelectOption value="agent">{t('todos.sourceAgent')}</SelectOption>
         </Select>
-        <Select aria-label={t('todos.filterHandler')} value={filters.handler ?? 'all'} onChange={(e) => setFilters((f) => ({ ...f, handler: e.target.value as HandlerFilter }))} className="min-w-0 flex-1 basis-0" data-testid="todos-filter-handler">
-          <option value="all">{t('todos.handlerAll')}</option>
-          <option value="me">{t('todos.handler.me')}</option>
-          {twinAvailable ? <option value="twin">{t('todos.handler.twin')}</option> : null}
-          <option value="agent">{t('todos.handler.agent')}</option>
+        <Select aria-label={t('todos.filterHandler')} value={filters.handler ?? 'all'} onValueChange={(next) => setFilters((f) => ({ ...f, handler: next as HandlerFilter }))} className={filterTrigger} data-testid="todos-filter-handler">
+          <SelectOption value="all">{t('todos.handlerAll')}</SelectOption>
+          <SelectOption value="me">{t('todos.handler.me')}</SelectOption>
+          {twinAvailable ? <SelectOption value="twin">{t('todos.handler.twin')}</SelectOption> : null}
+          <SelectOption value="agent">{t('todos.handler.agent')}</SelectOption>
         </Select>
       </div>
       {multi ? (
@@ -310,41 +313,48 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
       {section('open', t('todos.groups.open'))}
       {groups.repeat.length > 0 ? (
         <section data-testid="todos-group-repeat">
-          <h2 className="text-sm">
-            <button type="button" aria-expanded={repeatOpen} onClick={() => setRepeatOpen((o) => !o)} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-1 text-left text-xs font-semibold tracking-wide text-fg-muted uppercase hover:bg-bg-hover" data-testid="todos-repeat-toggle">
-              <ChevronRight className={cn('size-4 transition-transform', repeatOpen && 'rotate-90')} aria-hidden />
-              {t('todos.groups.repeat')}
-              <span className="rounded-full bg-bg-muted px-1.5 py-0.5 text-[0.6875rem] font-medium normal-case">{groups.repeat.length}</span>
-            </button>
-          </h2>
-          {repeatOpen ? <ul className="mt-1 space-y-2">{groups.repeat.map(row)}</ul> : null}
+          <Disclosure
+            heading="h2"
+            open={repeatOpen}
+            onOpenChange={setRepeatOpen}
+            className="text-xs"
+            triggerClassName="min-h-11 gap-2 rounded-lg px-1 font-semibold tracking-wide uppercase hover:bg-bg-hover"
+            data-testid="todos-repeat-toggle"
+            title={
+              <>
+                {t('todos.groups.repeat')}
+                <span className="rounded-full bg-bg-muted px-1.5 py-0.5 text-[0.6875rem] font-medium normal-case">{groups.repeat.length}</span>
+              </>
+            }
+          >
+            <ul className="mt-1 space-y-2">{groups.repeat.map(row)}</ul>
+          </Disclosure>
         </section>
       ) : null}
       <section data-testid="todos-group-closed">
-        <h2 className="text-sm">
-          <button
-            type="button"
-            aria-expanded={closedExpanded}
-            onClick={() => supporting.forEach((id) => setClosedExpanded(id, !closedExpanded))}
-            className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-fg-muted hover:bg-bg-hover"
-            data-testid="todos-closed-toggle"
-          >
-            <ChevronRight className={cn('size-4 transition-transform', closedExpanded && 'rotate-90')} aria-hidden />
-            <span className="font-medium">{t('todos.groups.closed')}</span>
-            {closedExpanded ? <span className="rounded-full bg-bg-muted px-1.5 py-0.5 text-xs">{groups.closed.length}</span> : null}
-          </button>
-        </h2>
-        {closedExpanded ? (
-          <div className="mt-1 space-y-2">
-            <ul className="space-y-2">{groups.closed.map(row)}</ul>
-            {closedLoading ? <Spinner className="mx-auto size-5" /> : null}
-            {closedMore && !closedLoading ? (
-              <Button size="sm" onClick={() => supporting.forEach((id) => void loadClosed(id, { more: true }))} data-testid="todos-closed-more">
-                {t('todos.loadMore')}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+        <Disclosure
+          heading="h2"
+          open={closedExpanded}
+          onOpenChange={(next) => supporting.forEach((id) => setClosedExpanded(id, next))}
+          className="text-sm"
+          triggerClassName="min-h-11 gap-2 rounded-lg px-2 hover:bg-bg-hover"
+          data-testid="todos-closed-toggle"
+          title={
+            <>
+              <span className="font-medium">{t('todos.groups.closed')}</span>
+              {closedExpanded ? <span className="rounded-full bg-bg-muted px-1.5 py-0.5 text-xs">{groups.closed.length}</span> : null}
+            </>
+          }
+          contentClassName="mt-1 space-y-2"
+        >
+          <ul className="space-y-2">{groups.closed.map(row)}</ul>
+          {closedLoading ? <Spinner className="mx-auto size-5" /> : null}
+          {closedMore && !closedLoading ? (
+            <Button size="sm" onClick={() => supporting.forEach((id) => void loadClosed(id, { more: true }))} data-testid="todos-closed-more">
+              {t('todos.loadMore')}
+            </Button>
+          ) : null}
+        </Disclosure>
       </section>
     </div>
   )

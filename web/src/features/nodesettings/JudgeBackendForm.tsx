@@ -7,7 +7,7 @@ import { RpcCallError } from '@/transport/rpcClient'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
-import { Field, Input, Select } from '@/ui/Field'
+import { Field, Input } from '@/ui/Field'
 import { Segmented } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { applyJudgeSummary } from './JudgeBackends'
@@ -16,6 +16,7 @@ import { OwnerPasswordDialog } from './OwnerPasswordDialog'
 import { formatLimitDuration } from './limits'
 import { backendProblems, oneshotAgents, type BackendDraft } from './judgeBackends'
 import { ownerFailure, type OwnerFailure, type OwnerOutcome } from './ownerConfirm'
+import { Select, SelectOption } from '@/ui/Select'
 
 const EFFORTS: JudgeEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const CUSTOM_MODEL = '__custom'
@@ -139,26 +140,26 @@ export function JudgeBackendForm({ nodeId, backend, onClose }: { nodeId: string;
         {d.kind === 'agent' ? (
           <>
             <Field label={t('judgeBackends.agent')} htmlFor="judge-agent" hint={candidates.length === 0 ? undefined : t('judgeBackends.agentHint')} error={shown('agent') ?? (candidates.length === 0 ? t('judgeBackends.noOneshotAgents') : undefined)}>
-              <Select id="judge-agent" data-testid="judge-agent" value={d.agent} disabled={candidates.length === 0} onChange={(e) => (setCustom(false), set({ agent: e.target.value, model: '' }))}>
+              <Select id="judge-agent" data-testid="judge-agent" value={d.agent} disabled={candidates.length === 0} onValueChange={(next) => (setCustom(false), set({ agent: next, model: '' }))}>
                 {candidates.map((a) => (
-                  <option key={a.id} value={a.id}>
+                  <SelectOption key={a.id} value={a.id}>
                     {a.status === 'ready' ? a.label : t('judgeBackends.agentNotReady', { agent: a.label })}
-                  </option>
+                  </SelectOption>
                 ))}
-                {d.agent && !candidates.some((a) => a.id === d.agent) ? <option value={d.agent}>{d.agent}</option> : null}
+                {d.agent && !candidates.some((a) => a.id === d.agent) ? <SelectOption value={d.agent}>{d.agent}</SelectOption> : null}
               </Select>
             </Field>
             <Field label={t('judgeBackends.model')} htmlFor="judge-model" hint={t('judgeBackends.modelHintAgent')} error={shown('model')}>
               <div className="space-y-2">
                 {models.length > 0 ? (
-                  <Select id="judge-model" data-testid="judge-model-select" value={custom ? CUSTOM_MODEL : d.model} onChange={(e) => (e.target.value === CUSTOM_MODEL ? (setCustom(true), set({ model: '' })) : (setCustom(false), set({ model: e.target.value })))}>
-                    <option value="">{t('judgeBackends.modelDefault')}</option>
+                  <Select id="judge-model" data-testid="judge-model-select" value={custom ? CUSTOM_MODEL : d.model} onValueChange={(next) => (next === CUSTOM_MODEL ? (setCustom(true), set({ model: '' })) : (setCustom(false), set({ model: next })))}>
+                    <SelectOption value="">{t('judgeBackends.modelDefault')}</SelectOption>
                     {models.map((m) => (
-                      <option key={m.id} value={m.id}>
+                      <SelectOption key={m.id} value={m.id}>
                         {m.label || m.id}
-                      </option>
+                      </SelectOption>
                     ))}
-                    <option value={CUSTOM_MODEL}>{t('judgeBackends.modelCustom')}</option>
+                    <SelectOption value={CUSTOM_MODEL}>{t('judgeBackends.modelCustom')}</SelectOption>
                   </Select>
                 ) : null}
                 {models.length === 0 || custom ? <Input id={models.length === 0 ? 'judge-model' : undefined} data-testid="judge-model" aria-label={t('judgeBackends.model')} value={d.model} autoComplete="off" placeholder={t('judgeBackends.modelDefault')} onChange={(e) => set({ model: e.target.value })} /> : null}
@@ -194,12 +195,12 @@ export function JudgeBackendForm({ nodeId, backend, onClose }: { nodeId: string;
               </Field>
               {d.format === 'anthropic' ? (
                 <Field label={t('judgeBackends.effort')} htmlFor="judge-effort" error={shown('effort')}>
-                  <Select id="judge-effort" data-testid="judge-effort" value={d.effort} onChange={(e) => set({ effort: e.target.value })}>
-                    <option value="">{t('judgeBackends.effortDefault')}</option>
+                  <Select id="judge-effort" data-testid="judge-effort" value={d.effort} onValueChange={(next) => set({ effort: next })}>
+                    <SelectOption value="">{t('judgeBackends.effortDefault')}</SelectOption>
                     {EFFORTS.map((x) => (
-                      <option key={x} value={x}>
+                      <SelectOption key={x} value={x}>
                         {x}
-                      </option>
+                      </SelectOption>
                     ))}
                   </Select>
                 </Field>

@@ -11,13 +11,14 @@ import { useNodes } from '@/stores/nodes'
 import { CopyCommand } from '@/components/CopyCommand'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
-import { Input, Select } from '@/ui/Field'
+import { Input } from '@/ui/Field'
 import { Card, SectionTitle, Skeleton, Switch } from '@/ui/Misc'
 import { canManageJudge } from './judgeBackends'
 import { ListEditor } from './ListEditor'
 import { OwnerPasswordDialog } from './OwnerPasswordDialog'
 import { ownerFailure, type OwnerFailure, type OwnerOutcome } from './ownerConfirm'
 import { agentKeyOf, envNames, formatLimitDuration, initialDrafts, isAgentTabKey, isChanged, isWorkspaceTabKey, localProblem, mergeDrafts, sectionOf, toWire, type Draft, type LimitProblem } from './limits'
+import { Select, SelectOption } from '@/ui/Select'
 
 /** Twin 标签管的键：判断后端（`judge.*`）和 Twin 开关（`twin.*`）。 */
 export const isTwinKey = (key: string): boolean => key.startsWith('judge.') || key.startsWith('twin.')
@@ -309,11 +310,11 @@ function LimitRow({ item, owner, judgeManaged, draft, disabled, problem, serverE
       // 节点上的值不在选项里（比如手写的 `INFO`）：照样显示，免得下拉框悄悄显示成别的值
       const all = options.includes(String(draft)) ? options : [String(draft), ...options]
       control = (
-        <Select id={id} data-testid={id} aria-label={label} aria-describedby={describedBy} className="w-auto" value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onChange={(e) => onChange(e.target.value)} onBlur={onBlur}>
+        <Select id={id} data-testid={id} aria-label={label} aria-describedby={describedBy} className="w-auto" value={String(draft)} disabled={off} aria-invalid={shown ? true : undefined} onValueChange={onChange} onBlur={onBlur}>
           {all.map((o) => (
-            <option key={o} value={o}>
+            <SelectOption key={o} value={o}>
               {item.key.startsWith('judge.') && o === '' ? t('nodeSettings.limits.judgeNone') : t(`nodeSettings.limits.options.${item.key}.${o}`, { defaultValue: o })}
-            </option>
+            </SelectOption>
           ))}
         </Select>
       )

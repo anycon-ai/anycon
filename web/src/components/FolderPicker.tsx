@@ -13,8 +13,9 @@ import { useNodes } from '@/stores/nodes'
 import { RpcCallError } from '@/transport/rpcClient'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
-import { Input, Select } from '@/ui/Field'
+import { Input } from '@/ui/Field'
 import { Card, Chip, Spinner, Switch } from '@/ui/Misc'
+import { Select, SelectOption } from '@/ui/Select'
 
 export interface FolderPickerProps {
   nodeId: string
@@ -196,17 +197,17 @@ export function FolderPicker({ nodeId, selected, onSelect, onUnavailable, onLeav
           <Select
             aria-label={t('folderPicker.roots')}
             value={currentRoot}
-            onChange={(e) => void load(e.target.value, showHidden)}
+            onValueChange={(next) => void load(next, showHidden)}
             disabled={loading}
             className="w-auto max-w-[45%] shrink-0 font-mono text-xs"
             data-testid="folder-roots"
           >
             {result.roots.map((r) => (
-              <option key={r} value={r}>
+              <SelectOption key={r} value={r}>
                 {r}
-              </option>
+              </SelectOption>
             ))}
-            {result.roots.includes(currentRoot) ? null : <option value={currentRoot}>{currentRoot}</option>}
+            {result.roots.includes(currentRoot) ? null : <SelectOption value={currentRoot}>{currentRoot}</SelectOption>}
           </Select>
         ) : null}
         {/* 横向滚动的容器会裁掉画在外面的焦点环：面包屑按钮的焦点环画在里面 */}

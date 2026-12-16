@@ -12,6 +12,7 @@ import { forgetLibrary, onFlowChanged, seed } from '../library/store'
 import { EditorPage } from './EditorPage'
 import { Outline } from './Outline'
 import { rows } from '../model/outline'
+import { chooseOption, optionsOf, waitForOption } from '@/test/select'
 
 const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', async orig => ({
@@ -177,12 +178,12 @@ it('restricts enum comparisons and switches to a number input for numeric fields
   fireEvent.click(button(/^Loop/))
   fireEvent.click(button('Add comparison'))
   const select = screen.getByLabelText('Step and field')
-  expect(within(select).queryByText(/text/)).toBeNull()
-  edit(select, JSON.stringify({ step: 'test', field: 'result' }))
-  expect(within(screen.getByLabelText('Comparison')).getAllByRole('option')).toHaveLength(2)
-  expect(screen.getByLabelText('Value')).toHaveValue('pass')
-  edit(select, JSON.stringify({ step: 'score', field: 'n' }))
-  expect(within(screen.getByLabelText('Comparison')).getAllByRole('option')).toHaveLength(6)
+  expect((await optionsOf(userEvent, select)).some((o) => /text/.test(o.label))).toBe(false)
+  await chooseOption(userEvent, select, JSON.stringify({ step: 'test', field: 'result' }))
+  expect(await optionsOf(userEvent, screen.getByLabelText('Comparison'))).toHaveLength(2)
+  expect(screen.getByLabelText('Value')).toHaveAttribute('data-value', 'pass')
+  await chooseOption(userEvent, select, JSON.stringify({ step: 'score', field: 'n' }))
+  expect(await optionsOf(userEvent, screen.getByLabelText('Comparison'))).toHaveLength(6)
   expect(screen.getByRole('spinbutton', { name: 'Value' })).toBeVisible()
 })
 
@@ -306,17 +307,19 @@ it('keeps a saved local agent and its settings selectable while the agent is in 
   expect(await screen.findByRole('button', { name: /^Role 1/ })).toHaveTextContent('Mock · Mock Large · Thinking high')
   await openRole()
   const picker = await screen.findByRole('combobox', { name: 'Agent' })
-  expect(within(picker).getAllByRole('option').map(o => o.getAttribute('value'))).toEqual(['', 'mock', 'disabled', 'a@m1'])
-  expect(picker).toHaveDisplayValue('Mock')
-  expect(screen.getByRole('combobox', { name: 'Model' })).toHaveDisplayValue('Mock Large')
-  expect(screen.getByRole('combobox', { name: 'Thinking level' })).toHaveDisplayValue('high')
-  expect(screen.getByRole('combobox', { name: 'Permission mode' })).toHaveDisplayValue('Plan')
-  for (const name of ['Mock Small', 'low', 'Ask']) expect(screen.getByRole('option', { name })).toBeEnabled()
+  expect((await optionsOf(userEvent, picker)).map(o => o.value)).toEqual(['', 'mock', 'disabled', 'a@m1'])
+  expect(picker).toHaveTextContent(/^Mock$/)
+  expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent(/^Mock Large$/)
+  expect(screen.getByRole('combobox', { name: 'Thinking level' })).toHaveTextContent(/^high$/)
+  expect(screen.getByRole('combobox', { name: 'Permission mode' })).toHaveTextContent(/^Plan$/)
+  for (const [select, name] of [['Model', 'Mock Small'], ['Thinking level', 'low'], ['Permission mode', 'Ask']] as const) {
+    expect((await waitForOption(userEvent, screen.getByRole('combobox', { name: select }), name)).disabled).toBe(false)
+  }
   const user = userEvent.setup()
-  await user.selectOptions(picker, 'disabled')
-  expect(picker).toHaveValue('disabled')
-  await user.selectOptions(picker, 'mock')
-  expect(picker).toHaveValue('mock')
+  await chooseOption(user, picker, 'disabled')
+  expect(picker).toHaveAttribute('data-value', 'disabled')
+  await chooseOption(user, picker, 'mock')
+  expect(picker).toHaveAttribute('data-value', 'mock')
 })
 
 it('offers mirrored roles, explains unavailable agents and saves the chosen mirror', async () => {
@@ -330,10 +333,10 @@ it('offers mirrored roles, explains unavailable agents and saves the chosen mirr
   expect(await screen.findByRole('button', { name: /^Role 1/ })).toHaveTextContent('Choose when starting')
   await openRole()
   const picker = await screen.findByRole('combobox', { name: 'Agent' })
-  expect(picker).toHaveValue('')
-  expect(within(picker).getByRole('option', { name: /Beta.*Mac.*Mirror.*offline/ })).toBeDisabled()
-  await userEvent.setup().selectOptions(picker, within(picker).getByRole('option', { name: 'Alpha · Mac · Mirror' }))
-  expect(screen.getByRole('option', { name: 'Fast Model' })).toHaveValue('fast')
+  expect(picker).toHaveAttribute('data-value', '')
+  expect((await waitForOption(userEvent, picker, /Beta.*Mac.*Mirror.*offline/)).disabled).toBe(true)
+  await chooseOption(userEvent, picker, 'Alpha · Mac · Mirror')
+  expect((await waitForOption(userEvent, screen.getByRole('combobox', { name: 'Model' }), 'Fast Model')).value).toBe('fast')
   await check()
   fireEvent.click(button('Save'))
   await waitFor(() => expect(puts()[0]).toMatchObject({ flow: { roles: { writer: { agent: 'a@m1' } } } }))

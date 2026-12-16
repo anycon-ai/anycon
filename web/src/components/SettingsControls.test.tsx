@@ -6,6 +6,7 @@ import { resolveDefaults, type Selection, type SettingsField } from '@/features/
 import type { AgentInfo, CommandInfo, ConfigOption } from '@/protocol'
 import { mockAgent } from '@/test/factories'
 import { SettingsControls } from './SettingsControls'
+import { chooseOption, optionsOf } from '@/test/select'
 
 function Harness({ onChange, initial, agent = mockAgent(), ...rest }: { onChange?: (s: Selection) => void; initial?: Partial<Selection>; agent?: AgentInfo; dangerousForbidden?: boolean; disabled?: boolean; pending?: ReadonlySet<SettingsField>; layout?: 'inline' | 'stacked' }) {
   const [sel, setSel] = useState<Selection>({ ...resolveDefaults(agent, []), ...initial })
@@ -302,18 +303,19 @@ describe('SettingsControls', () => {
       const user = userEvent.setup()
       render(<Opts option={advisor} onChange={onChange} />)
       const select = await openMore(user)
-      expect(select.tagName).toBe('SELECT')
-      expect([...select.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['Off', 'Opus'])
-      await user.selectOptions(select, 'opus')
+      expect(select).toHaveRole('combobox')
+      expect((await optionsOf(user, select)).map((o) => o.label)).toEqual(['Off', 'Opus'])
+      await chooseOption(user, select, 'opus')
       expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ options: expect.objectContaining({ advisor_model: 'opus' }) }))
     })
 
     it('keeps a stored value that is no longer in the list, shown and selected', async () => {
       const user = userEvent.setup()
       render(<Opts option={advisor} initial="claude-gone-1" />)
-      const select = (await openMore(user)) as HTMLSelectElement
-      expect(select.value).toBe('claude-gone-1')
-      expect([...select.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['claude-gone-1', 'Off', 'Opus'])
+      const select = await openMore(user)
+      expect(select).toHaveAttribute('data-value', 'claude-gone-1')
+      expect(select).toHaveTextContent(/^claude-gone-1$/)
+      expect((await optionsOf(user, select)).map((o) => o.label)).toEqual(['claude-gone-1', 'Off', 'Opus'])
     })
 
     it('stays a plain input without choices', async () => {

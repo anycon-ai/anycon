@@ -15,6 +15,7 @@ import { useTwin } from '@/features/twin/store'
 import { NodeSettingsPage } from '@/pages/NodeSettingsPage'
 import { LimitsTab } from './LimitsTab'
 import { TwinTab } from './TwinTab'
+import { chooseOption, openSelect } from '@/test/select'
 
 const NODE = 'n'.repeat(32)
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), { node: 'n'.repeat(32) }))
@@ -82,9 +83,10 @@ describe('Settings page: the Twin tab', () => {
   it('shows mirror agents as unavailable for automatic dispatch', async () => {
     setNode({ agents: [mockAgent(), mirroredAgent()] })
     render(<TwinTab nodeId={NODE} />)
+    await openSelect(userEvent, await screen.findByRole('combobox', { name: /^Agent/ }))
     const mirror = await screen.findByRole('option', { name: /Codex · Builder.*Mirror agents are unavailable for automatic dispatch/ })
-    expect(mirror).toBeDisabled()
-    expect(screen.getByRole('option', { name: /^Mock$/ })).toBeEnabled()
+    expect(mirror).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('option', { name: /^Mock$/ })).not.toHaveAttribute('aria-disabled')
   })
 
   it('falls back to the first tab for ?tab=twin on a node without Twin', async () => {
@@ -187,9 +189,9 @@ describe('Twin tab: one-click judge setup and deleting a backend keep the form i
     serve(state)
     setNode({ info: withBackends([]), agents: [mockAgent({ id: 'claude-code', label: 'Claude Code', capabilities: oneshot })] })
     render(<TwinTab nodeId={NODE} />)
-    await waitFor(() => expect((screen.getByTestId('limit-judge.triage') as HTMLSelectElement).value).toBe(''))
+    await waitFor(() => expect(screen.getByTestId('limit-judge.triage')).toHaveAttribute('data-value', ''))
     await user.click(await screen.findByTestId('judge-quick-claude-code'))
-    await waitFor(() => expect((screen.getByTestId('limit-judge.triage') as HTMLSelectElement).value).toBe('claude-code'))
+    await waitFor(() => expect(screen.getByTestId('limit-judge.triage')).toHaveAttribute('data-value', 'claude-code'))
     expect(screen.getByTestId('twin-config-reset')).toBeDisabled()
     await user.clear(screen.getByLabelText('Daily judgment calls'))
     await user.type(screen.getByLabelText('Daily judgment calls'), '9')
@@ -205,10 +207,10 @@ describe('Twin tab: one-click judge setup and deleting a backend keep the form i
     serve(state)
     setNode({ info: withBackends([{ name: 'claude-code' }], 'claude-code') })
     render(<TwinTab nodeId={NODE} />)
-    await waitFor(() => expect((screen.getByTestId('limit-judge.triage') as HTMLSelectElement).value).toBe('claude-code'))
+    await waitFor(() => expect(screen.getByTestId('limit-judge.triage')).toHaveAttribute('data-value', 'claude-code'))
     await user.click(screen.getByTestId('judge-delete'))
     await user.click(screen.getByTestId('judge-delete-confirm'))
-    await waitFor(() => expect((screen.getByTestId('limit-judge.triage') as HTMLSelectElement).value).toBe(''))
+    await waitFor(() => expect(screen.getByTestId('limit-judge.triage')).toHaveAttribute('data-value', ''))
     expect(screen.queryByTestId('limit-error-judge.triage')).toBeNull()
     expect(screen.getByTestId('twin-config-reset')).toBeDisabled()
     await user.clear(screen.getByLabelText('Daily judgment calls'))
@@ -225,7 +227,7 @@ describe('Twin tab: judge backends', () => {
     expect(screen.queryByTestId('limit-sessions.max_concurrent')).toBeNull()
     expect(screen.getByLabelText('Daily judgment calls')).toHaveValue(20)
     expect(screen.getByText(/shared by|share these backends/i)).toBeInTheDocument()
-    await user.selectOptions(screen.getByTestId('limit-judge.triage'), 'other')
+    await chooseOption(user, screen.getByTestId('limit-judge.triage'), 'other')
     await user.click(screen.getByTestId('twin-config-save'))
     await waitFor(() => expect(setConfigCalls()).toEqual([{ changes: [{ key: 'judge.triage', value: 'other' }], extended: true }]))
     await waitFor(() => expect(calls('node.info')).toHaveLength(1))

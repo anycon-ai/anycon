@@ -15,6 +15,7 @@ import { useTodos } from '../store'
 import { useTodoHistory } from '../history'
 import type { ViewTodo } from '../types'
 import { DispatchDialog } from './DispatchDialog'
+import { chooseOption } from '@/test/select'
 
 const N = 'n'.repeat(32)
 let rpc: FakeRpc
@@ -56,7 +57,7 @@ describe('rules in the dispatch dialog', () => {
     const user = userEvent.setup()
     render(<DispatchDialog item={item({ project: 'proj' })} open onOpenChange={vi.fn()} />)
     await screen.findByTestId('dispatch-rules-text')
-    await user.selectOptions(screen.getByTestId('dispatch-project'), 'other')
+    await chooseOption(user, screen.getByTestId('dispatch-project'), 'other')
     await waitFor(() => expect(screen.getByTestId('dispatch-rules-text')).toHaveTextContent('Only for the other project.'))
     expect(previewCalls().at(-1)).toMatchObject({ project: 'other' })
     expect(screen.getByTestId('dispatch-rules-count')).toHaveTextContent('1')
@@ -67,7 +68,7 @@ describe('rules in the dispatch dialog', () => {
     render(<DispatchDialog item={item()} open onOpenChange={vi.fn()} />)
     expect(screen.queryByTestId('dispatch-rules')).toBeNull()
     expect(previewCalls()).toEqual([])
-    await user.selectOptions(screen.getByTestId('dispatch-project'), 'other')
+    await chooseOption(user, screen.getByTestId('dispatch-project'), 'other')
     await screen.findByTestId('dispatch-rules-text')
     expect(previewCalls()[0]).toMatchObject({ project: 'other' })
   })
@@ -123,7 +124,7 @@ describe('the rules text always belongs to the project that is selected', () => 
     await waitFor(() => expect(screen.getByTestId('dispatch-send')).toBeEnabled())
     let release: (v: unknown) => void = () => {}
     rpc.handlers['todo.dispatch_preview'] = () => new Promise((r) => (release = r))
-    await user.selectOptions(screen.getByTestId('dispatch-project'), 'other')
+    await chooseOption(user, screen.getByTestId('dispatch-project'), 'other')
     expect(screen.queryByTestId('dispatch-rules-text')).toBeNull()
     expect(screen.queryByText(/Write the failing test first/)).toBeNull()
     expect(screen.getByTestId('dispatch-send')).toBeDisabled()

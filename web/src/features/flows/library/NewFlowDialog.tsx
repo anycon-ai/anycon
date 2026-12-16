@@ -4,7 +4,6 @@ import { FilePlus2, LayoutTemplate, WandSparkles } from 'lucide-react'
 import { useNodes } from '@/stores/nodes'
 import { cleanHintText } from '@/lib/hint'
 import { Button } from '@/ui/Button'
-import { Select } from '@/ui/Field'
 import { Chip } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { JudgeMissing } from '../Checks'
@@ -12,6 +11,7 @@ import { flowName } from '../labels'
 import { useCopyFlow, useNewFlow, useStarts } from './actions'
 import { FlowFacts, useTemplateDescription } from './rows'
 import { syncLibrary, useLibrary } from './store'
+import { Select, SelectOption } from '@/ui/Select'
 
 /**
  * 「新建流程」：先选起点——从内置模板开始（推荐）、用一句话起草、从空白开始。勾了多个节点时节点也在这里选。
@@ -35,8 +35,8 @@ export function NewFlowDialog({ nodes, initial, draft, close }: {
   return <Dialog open size="lg" title={t('flows.new')} description={t('flows.newHint')} closeLabel={t('common.close')} onOpenChange={open => !open && close()}>
     <div className="space-y-3 text-sm">
       {nodes.length > 1 && <label className="block space-y-1 font-medium">{t('flows.chooseNode')}
-        <Select value={node} onChange={event => setNode(event.target.value)}>
-          {nodes.map(id => <option key={id} value={id}>{cleanHintText(byId[id]?.name) || id.slice(0, 8)}{!up(id) && ' · ' + t('flows.nodeOffline')}</option>)}
+        <Select value={node} onValueChange={setNode}>
+          {nodes.map(id => <SelectOption key={id} value={id}>{cleanHintText(byId[id]?.name) || id.slice(0, 8)}{!up(id) && ' · ' + t('flows.nodeOffline')}</SelectOption>)}
         </Select>
       </label>}
       <Option icon={<LayoutTemplate className="size-4" />} title={<>{t('flows.fromTemplate')} <Chip tone="accent">{t('flows.recommended')}</Chip></>} hint={t('flows.fromTemplateHint')} id={base + '-template'}>

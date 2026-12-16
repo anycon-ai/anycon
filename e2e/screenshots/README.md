@@ -1,8 +1,31 @@
 # README 截图
 
-`docs/assets/readme/<语言>/` 里的图由这里的脚本生成：真实的 hub + daemon + Web UI，会话是真实的 Claude Code 会话，不是 mock。界面改了、或者想换示例内容时重新跑一遍。它不属于 CI，也不是测试。
+`docs/assets/readme/<语言>/` 里的配图分为官网演示和本地实拍两组。
 
-## 前提
+## 官网演示配图
+
+以下配图使用 [Anycon 官网](https://anycon.ai/)的演示场景和仓库里的 Logo。运行下方命令可一次生成中英文两个版本。需要联网、Chromium 和 `cwebp`，无需启动 hub、daemon 或 agent。
+
+| 文件 | 内容 |
+| --- | --- |
+| `banner.webp` | 首屏横幅，叠放流程、审批和代码改动界面 |
+| `mobile.webp` | 手机三联图，展示 Twin 分拣、待处理和改动 |
+| `flow.webp` | CSV 导出示例，展示计划审批、实现、审查、返工和验收 |
+| `machines.webp` | 远程检查示意图，左侧用官网的改动界面，右侧的 Linux 终端为示例输出 |
+
+```bash
+bun install
+bun run --cwd e2e install:browsers
+bun e2e/screenshots/showcase.ts
+```
+
+`showcase.ts` 读取官网的中英文页面，按 `data-win` 选定演示时刻，再用仓库里的 Logo 和本机字体排版。中文需要系统有简体中文字体。官网调整演示后，请核对 `screens()` 里的时间点和选择器，检查两种语言的配图内容是否完整。首屏下方的 `hero.webp` 审批动图由下面的本地录制步骤生成。
+
+## 本地实拍截图
+
+其余截图使用本地运行的 hub、daemon 和 Web UI，展示真实的 Claude Code 会话。界面或示例内容有变化时手动运行脚本。CI 不会执行这些步骤。
+
+### 前提
 
 - `claude`（Claude Code）在 `PATH` 里并且已经登录。**会话用的是你这台机器上的 Claude Code 账号，会消耗它的额度**（一种语言大约七个短会话）
 - `cwebp` 和 `img2webp`（都在 `brew install webp` 里），把 PNG 编码成 WebP 和动图
@@ -14,7 +37,7 @@ touch crates/hub/build.rs && cargo build -p anycon-hub -p anycon-cli
 bun run --cwd e2e install:browsers
 ```
 
-## 跑
+### 运行
 
 ```bash
 SHOTS_LANG=en bun e2e/screenshots/capture.ts all
@@ -28,7 +51,7 @@ SHOTS_LANG=zh bun e2e/screenshots/capture.ts all
 | `up` | 建示例 workspace，起 hub 和 daemon（脱离脚本进程，一直跑到 `down`） |
 | `sessions` | 配对一个桌面浏览器，按 `content.ts` 开会话、记清单项、派发一项、跑一条 CLI 命令 |
 | `shoot` | 桌面和手机两个浏览器截图（原始图在 `<SHOTS_ROOT>/raw/`），然后做 `compose` |
-| `compose` | 只用已有的原始图合成首图、三联手机图和终端图，再出隐私模型图，编码后写进 `docs/assets/readme/<语言>/`。不需要 hub 在跑 |
+| `compose` | 只用已有的原始图合成审批场景静态图（`hero.webp`）、旧版三联手机图（`phone.webp`）和终端图，再出隐私模型图，编码后写进 `docs/assets/readme/<语言>/`。不需要 hub 在跑 |
 | `diagram` | 只出隐私模型图 `privacy.webp`：版式在 `frames.ts`，文字在 `content.ts`，不用截图，也不需要 hub、daemon 和 `claude`，不消耗额度。`compose` 最后也会做它 |
 | `record` | 可选，不在 `all` 里。在手机视图里真实走一遍「待处理是空的 → 权限请求到了 → 点开会话 → 点允许 → agent 做完」，逐帧截图，合成动图覆盖 `hero.webp`。要先跑过 `shoot`（背景里的桌面窗口用它截的图），hub 和 daemon 由它自己起 |
 | `down` | 停掉 hub 和 daemon |
@@ -45,17 +68,17 @@ SHOTS_LANG=zh bun e2e/screenshots/capture.ts all
 | `SHOTS_ROOT` | `<系统临时目录>/anycon-screenshots/<语言>` | hub 数据、daemon 的 `ANYCON_HOME`、浏览器配置、日志、原始截图。删掉它就是重来 |
 | `SHOTS_WORKSPACE` | `<SHOTS_ROOT>/workspace` | 示例 workspace。它的绝对路径会出现在截图里（工具调用、工作目录），想要一个短而中性的路径就单独指定；两种语言要用同一个路径时，跑完一种先把目录挪走 |
 | `SHOTS_HUB_PORT` | `18900` | hub 的端口 |
-| `SHOTS_WALLPAPER` | 无 | 首图背景用的桌面壁纸：一张 JPEG / PNG / WebP 的路径（HEIC 和视频壁纸要先转成其中一种）。现在的首图用的是 macOS 27 的「Golden Gate Sunset」的第一帧，3840×2160，转成了 sRGB。壁纸本身不放进仓库。不设就是深色背景，窗口和手机的轮廓看不清，`compose` 和 `record` 会提醒 |
+| `SHOTS_WALLPAPER` | 无 | 审批场景背景用的桌面壁纸：一张 JPEG / PNG / WebP 的路径（HEIC 和视频壁纸要先转成其中一种）。现在的审批动图用的是 macOS 27 的「Golden Gate Sunset」的第一帧，3840×2160，转成了 sRGB。壁纸本身不放进仓库。不设就是深色背景，窗口和手机的轮廓看不清，`compose` 和 `record` 会提醒 |
 | `SHOTS_OUT` | `docs/assets/readme/<语言>` | 输出目录 |
 
-## 文件
+### 文件
 
 - `workspace/`：示例项目的模板，一家虚构的陶瓷店的八个仓库。`seed.ts` 把它们复制出去、各建成一个有几次提交的 git 仓库
 - `content.ts`：两种语言的提示词、清单项、设备名，以及隐私模型图上的文字
 - `capture.ts`：流程和每一张截图
 - `frames.ts`：合成图的版式
 
-## 权限请求怎么答
+### 权限请求怎么答
 
 脚本替你点「允许」，但只在两种情况下（`capture.ts` 的 `mayApprove`）：
 
@@ -66,7 +89,7 @@ SHOTS_LANG=zh bun e2e/screenshots/capture.ts all
 
 `content.ts` 里标了 `leavePending` 的会话故意停在第一条权限请求上：手机截图和「待处理」要用它。
 
-## 截图里不出现什么
+### 截图里不出现什么
 
 - 运行脚本的人自己 agent 账号的数据，截图和录制前用样式藏掉：会话信息面板里的「用量限额」卡片，和 agent 在会话里发的「接近 / 达到用量上限」提示
 - 账号显示名改成 `content.ts` 里的名字；示例仓库的提交作者是虚构的；hub 用管理员 token 登录，没有邮箱

@@ -8,6 +8,7 @@ import { useUi } from '@/stores/ui'
 import { SpaceSwitcher } from './SpaceSwitcher'
 import { ConnectionIcon } from './StatusDot'
 import { DirectIndicator } from './DirectIndicator'
+import { cn } from '@/ui/cn'
 import { Chip, Dot } from '@/ui/Misc'
 import { connectionLabel, connectionTone } from './useConnectionLabel'
 
@@ -118,8 +119,10 @@ export function PageHeader({
         </nav>
       )}
       {meta}
+      {/* 连接状态：≥ 768px 时左栏的节点切换器已经有状态点，连接正常就不再在顶栏说一遍（只留给读屏，e2e 也读它的 data-state）；
+          不正常时照常显示。手机上没有常驻的左栏，一直显示图标 */}
       {showNodeStatus && entry ? (
-        <Chip tone={connectionTone(entry.conn)} testId="node-status" dataState={entry.conn} title={connectionLabel(entry.conn, t)} icon={<><ConnectionIcon conn={entry.conn} />{showDirectStatus ? <DirectIndicator node={entry} /> : null}</>} dotOnMobile className="shrink-0">
+        <Chip tone={connectionTone(entry.conn)} testId="node-status" dataState={entry.conn} title={connectionLabel(entry.conn, t)} icon={<><ConnectionIcon conn={entry.conn} />{showDirectStatus ? <DirectIndicator node={entry} /> : null}</>} dotOnMobile className={cn('shrink-0', entry.conn === 'ready' && 'md:sr-only')}>
           {connectionLabel(entry.conn, t)}
         </Chip>
       ) : null}

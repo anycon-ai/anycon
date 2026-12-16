@@ -9,8 +9,9 @@ import { Button } from '@/ui/Button'
 export function ApprovalBanner({ count, title, onReview, reviewLabel }: { count: number; title: string; onReview: () => void; reviewLabel?: string }) {
   const { t } = useTranslation()
   return (
-    <div role="status" className="flex items-center gap-2 border-t border-warning/40 bg-warning-subtle px-3 py-2 text-sm text-warning md:hidden" data-testid="approval-banner">
-      <ShieldQuestion className="size-4 shrink-0" aria-hidden />
+    // 中性底、正文色字，只有图标和上边框是琥珀色：整条染色会和下面的输入框抢视线
+    <div role="status" className="flex items-center gap-2 border-t border-warning/40 bg-bg-subtle px-3 py-2 text-sm text-fg md:hidden" data-testid="approval-banner">
+      <ShieldQuestion className="size-4 shrink-0 text-warning" aria-hidden />
       <span className="min-w-0 flex-1 truncate">{count > 1 ? t('approval.many', { count }) : t('approval.one', { title })}</span>
       <Button size="sm" variant="outline" onClick={onReview} data-testid="approval-banner-review">
         {reviewLabel ?? t('approval.review')}

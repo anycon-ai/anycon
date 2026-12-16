@@ -30,16 +30,15 @@ const CATEGORY_ICON: Record<ToolCategory, typeof SquareTerminal> = {
   other: Puzzle,
 }
 
-export function optionVariant(kind: PermissionOptionKind): ButtonVariant {
-  switch (kind) {
-    case 'allow_once':
-      return 'primary'
-    case 'allow_always':
-      return 'outline-success'
-    case 'reject_once':
-    case 'reject_always':
-      return 'outline-danger'
-  }
+/**
+ * 答复按钮的外观（DESIGN.md「按钮」：一个区域至多一个主按钮）。
+ * - 第一个 `allow_once`（允许这一次 / 开始实现 / 提交回答）是主按钮；
+ * - 其余选项（本次会话都允许、拒绝、跳过、继续规划）是中性的描边按钮：拒绝不是破坏性操作，不用红色；
+ * - `caution`（切到危险模式、看不到补丁内容）时允许类选项保留危险的外观：主选项实心红，「本次会话都允许」红描边。
+ */
+export function optionVariant(kind: PermissionOptionKind, primary: boolean, caution = false): ButtonVariant {
+  if (caution && optionTone(kind) === 'allow') return primary ? 'danger' : 'outline-danger'
+  return primary ? 'primary' : 'outline'
 }
 
 export function optionTone(kind: PermissionOptionKind): 'allow' | 'reject' {
@@ -160,6 +159,8 @@ export function PermissionCard({ block, deviceLabel, onRespond, busy, targetMode
   }
   // adapter 没给 allow 类选项时才用自带的提交按钮，否则会出现两个「Submit answers」
   const ownSubmit = isQuestion && !block.options.some(submitsAnswers)
+  // 主按钮：第一个「允许这一次」类的选项（自带的提交按钮在时是它）
+  const primaryId = block.options.find((o) => o.kind === 'allow_once')?.id
 
   const danger = block.kind === 'mode_change' && !!targetMode?.dangerous
   // 补丁内容未知（Codex 的审批请求先于对应的 item 到达）：看不到它会改什么，批准要格外小心
@@ -261,7 +262,7 @@ export function PermissionCard({ block, deviceLabel, onRespond, busy, targetMode
 
         {needsNote ? <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('permission.notePlaceholder')} aria-label={t('permission.note')} data-testid="permission-note" /> : null}
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {ownSubmit ? (
             <Button variant="primary" size="sm" disabled={busy || !complete} onClick={() => send({ request_id: block.requestId, answers: submitted() }, afterAnswer())} data-testid="permission-submit-answers">
               {t('permission.submitAnswers')}
@@ -271,7 +272,7 @@ export function PermissionCard({ block, deviceLabel, onRespond, busy, targetMode
             <Button
               key={o.id}
               size="sm"
-              variant={caution && optionTone(o.kind) === 'allow' ? 'danger' : optionVariant(o.kind)}
+              variant={optionVariant(o.kind, o.id === primaryId, caution)}
               disabled={busy || (submitsAnswers(o) && !complete)}
               onClick={() => respond(o)}
               data-testid={`permission-option-${o.id}`}
@@ -281,7 +282,12 @@ export function PermissionCard({ block, deviceLabel, onRespond, busy, targetMode
             </Button>
           ))}
           {recordAsRule && isQuestion ? <AlwaysDoThis nodeId={recordAsRule.nodeId} checked={always} onChange={setAlways} /> : null}
-          {recordAsRule ? <RecordAsRule nodeId={recordAsRule.nodeId} sessionId={recordAsRule.sessionId} block={block} answers={answers} /> : null}
+          {/* 「记成规则」是低频的旁支：靠这一行的末尾，和答复按钮隔开 */}
+          {recordAsRule ? (
+            <div className="ml-auto">
+              <RecordAsRule nodeId={recordAsRule.nodeId} sessionId={recordAsRule.sessionId} block={block} answers={answers} />
+            </div>
+          ) : null}
         </div>
         </div>
       </Card>
@@ -430,7 +436,8 @@ function ToolSummary({ block, unknownContent }: { block: PermissionBlock; unknow
           {reason}
         </p>
       ) : null}
-      {tool.cwd ? <p className="font-mono text-xs text-fg-subtle">{t('permission.cwd', { cwd: tool.cwd })}</p> : null}
+      {/* 长路径在任意位置断行：手机上不被卡片裁掉 */}
+      {tool.cwd ? <p className="font-mono text-xs text-fg-subtle [overflow-wrap:anywhere]">{t('permission.cwd', { cwd: tool.cwd })}</p> : null}
       <button type="button" className="inline-flex items-center gap-1 text-xs text-fg-subtle hover:text-fg" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <ChevronRight className={cn('size-3 transition-transform', open && 'rotate-90')} />
         {t('permission.details')}

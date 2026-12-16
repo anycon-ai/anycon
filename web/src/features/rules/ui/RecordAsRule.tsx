@@ -41,7 +41,7 @@ export function RecordAsRule({ nodeId, sessionId, block, answers }: { nodeId: st
       <Button
         type="button"
         size="sm"
-        variant="outline"
+        variant="ghost"
         disabled={!online}
         title={online ? undefined : t('rules.errors.offline')}
         onClick={() => {

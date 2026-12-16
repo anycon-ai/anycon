@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react'
 import { Loader2 } from 'lucide-react'
 import { cn } from './cn'
 
-export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'outline' | 'outline-danger' | 'outline-success' | 'success'
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'outline' | 'outline-danger' | 'success'
 export type ButtonSize = 'sm' | 'md' | 'lg' | 'icon' | 'icon-sm'
 
 // 禁用（`disabled`）和加载中（`aria-disabled`）是同一个外观。
@@ -14,7 +14,6 @@ const variants: Record<ButtonVariant, string> = {
   ghost: 'text-fg-muted hover:bg-bg-hover hover:text-fg disabled:opacity-40 aria-disabled:opacity-40',
   outline: 'border border-border-strong text-fg hover:bg-bg-hover disabled:opacity-50 aria-disabled:opacity-50',
   'outline-danger': 'border border-danger/50 text-danger hover:bg-danger-subtle disabled:opacity-50 aria-disabled:opacity-50',
-  'outline-success': 'border border-success/60 text-success hover:bg-success-subtle disabled:opacity-50 aria-disabled:opacity-50',
   danger: cn('bg-danger text-danger-fg hover:opacity-90 disabled:opacity-50 aria-disabled:opacity-50', solid),
   success: cn('bg-success text-success-fg hover:opacity-90 disabled:opacity-50 aria-disabled:opacity-50', solid),
 }
@@ -26,7 +25,6 @@ const pressed: Record<ButtonVariant, string> = {
   ghost: 'active:bg-bg-muted active:text-fg',
   outline: 'active:bg-bg-muted',
   'outline-danger': 'active:bg-danger-subtle',
-  'outline-success': 'active:bg-success-subtle',
   danger: 'active:opacity-80',
   success: 'active:opacity-80',
 }

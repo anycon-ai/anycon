@@ -14,12 +14,15 @@ import { cn } from '@/ui/cn'
 import { Chip } from '@/ui/Misc'
 import { SessionDot, SessionStatusIcon, sessionTone, UnreadDot } from './StatusDot'
 
-export function SessionStatusChip({ status, testId, dotOnMobile }: { status: SessionDisplayStatus; testId?: string; dotOnMobile?: boolean }) {
+/** `pending`：等审批的请求数，≥ 2 时并进「等待审批」的 chip（「等待审批 · 2」），不另画一个 chip。 */
+export function SessionStatusChip({ status, testId, dotOnMobile, pending = 0 }: { status: SessionDisplayStatus; testId?: string; dotOnMobile?: boolean; pending?: number }) {
   const { t } = useTranslation()
+  const label = t(`status.session.${status}`)
+  const text = status === 'waiting_permission' && pending > 1 ? `${label} · ${pending}` : label
   return (
     // 图标的形状随状态不同（和左栏的状态点一致）：窄屏上 chip 只剩图标时，状态也不只靠颜色
-    <Chip tone={sessionTone(status)} testId={testId} dotOnMobile={dotOnMobile} pulse={status === 'running' || status === 'starting' || status === 'background'} title={t(`status.session.${status}`)} icon={<SessionStatusIcon status={status} />}>
-      {t(`status.session.${status}`)}
+    <Chip tone={sessionTone(status)} testId={testId} dotOnMobile={dotOnMobile} pulse={status === 'running' || status === 'starting' || status === 'background'} title={text} icon={<SessionStatusIcon status={status} />}>
+      {text}
     </Chip>
   )
 }
@@ -55,7 +58,8 @@ export function SessionListItem({ session, showProject }: { session: SessionItem
                 {t('followUp.chip')}
               </Chip>
             ) : null}
-            {session.pending_permissions > 0 ? <Chip tone="warning">{t('session.pendingCount', { count: session.pending_permissions })}</Chip> : null}
+            {/* 等审批的数量并在右边的状态 chip 里；状态没显示成等审批时（少见）才单独画 */}
+            {session.pending_permissions > 0 && shown !== 'waiting_permission' ? <Chip tone="warning">{t('session.pendingCount', { count: session.pending_permissions })}</Chip> : null}
             {session.archived ? <Chip>{t('session.archived')}</Chip> : null}
           </span>
           <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-fg-subtle">
@@ -70,9 +74,10 @@ export function SessionListItem({ session, showProject }: { session: SessionItem
             ) : null}
             <span>· {formatRelative(session.updated_at_ms, i18n.language)}</span>
           </span>
-          {session.preview ? <span className="mt-1 line-clamp-1 block text-sm text-fg-muted">{session.preview}</span> : null}
+          {/* 摘要和标题一样（新会话的标题取自第一条消息）时不再重复一遍 */}
+          {session.preview && session.preview.trim() !== (session.title ?? '').trim() ? <span className="mt-1 line-clamp-1 block text-sm text-fg-muted">{session.preview}</span> : null}
         </span>
-        <SessionStatusChip status={shown} />
+        <SessionStatusChip status={shown} pending={session.pending_permissions} />
       </Link>
       <button
         type="button"

@@ -40,6 +40,17 @@ describe('Composer', () => {
     expect(screen.getByTestId('composer-input')).toBeEnabled()
   })
 
+  it('the send and stop buttons are round: the caller\'s rounded-full replaces the base rounded-md', () => {
+    const { rerender } = render(<Composer draftKey="s1" onSend={() => {}} />)
+    const send = screen.getByTestId('composer-send')
+    expect(send).toHaveClass('rounded-full')
+    expect(send).not.toHaveClass('rounded-md')
+    rerender(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} running />)
+    const stop = screen.getByTestId('composer-stop')
+    expect(stop).toHaveClass('rounded-full')
+    expect(stop).not.toHaveClass('rounded-md')
+  })
+
   it('in newline mode Enter inserts a line break and Ctrl+Enter sends', async () => {
     usePrefs.setState({ enterBehavior: 'newline' })
     const onSend = vi.fn()

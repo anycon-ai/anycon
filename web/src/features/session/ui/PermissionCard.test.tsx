@@ -35,6 +35,30 @@ describe('PermissionCard', () => {
     expect(screen.getAllByRole('button').filter((b) => b.dataset.testid?.startsWith('permission-option-') || b.getAttribute('data-testid')?.startsWith('permission-option-'))).toHaveLength(3)
   })
 
+  it('has one primary button: allow once is solid, the other options are neutral outlines (deny is not red)', () => {
+    render(<PermissionCard block={base} deviceLabel={label} onRespond={() => {}} />)
+    expect(screen.getByTestId('permission-option-allow')).toHaveClass('bg-accent')
+    for (const id of ['allow_session', 'deny']) {
+      const b = screen.getByTestId(`permission-option-${id}`)
+      expect(b).toHaveClass('border-border-strong')
+      expect(b).not.toHaveClass('bg-accent')
+      expect(b.className).not.toMatch(/danger|success/)
+    }
+  })
+
+  it('makes only the first allow-once option primary when an adapter sends several', () => {
+    const acp: PermissionBlock = { ...base, options: [{ id: 'a', label: 'A', kind: 'allow_once' }, { id: 'b', label: 'B', kind: 'allow_once' }] }
+    render(<PermissionCard block={acp} deviceLabel={label} onRespond={() => {}} />)
+    expect(screen.getByTestId('permission-option-a')).toHaveClass('bg-accent')
+    expect(screen.getByTestId('permission-option-b')).not.toHaveClass('bg-accent')
+  })
+
+  it('wraps a long working directory anywhere instead of letting the card clip it', () => {
+    const long: PermissionBlock = { ...base, detail: { tool: { ...base.detail.tool!, cwd: '/Users/someone/very/long/path/that/does/not/fit/on/a/phone/screen' } } }
+    render(<PermissionCard block={long} deviceLabel={label} onRespond={() => {}} />)
+    expect(screen.getByText(/very\/long\/path/).className).toContain('[overflow-wrap:anywhere]')
+  })
+
   it('does not hard-code the buttons: an ACP-style two-option request renders just those two', () => {
     const acp: PermissionBlock = { ...base, options: [{ id: 'opt-yes', label: 'Yes please', kind: 'allow_once' }, { id: 'opt-no', label: 'Nope', kind: 'reject_always' }] }
     render(<PermissionCard block={acp} deviceLabel={label} onRespond={() => {}} />)
@@ -396,7 +420,7 @@ describe('PermissionCard', () => {
       expect(screen.getByTestId('permission-card')).toHaveAttribute('data-danger', 'true')
       expect(screen.getByTestId('permission-danger')).toHaveTextContent(/YOLO/)
       expect(screen.getByRole('alert')).toBeInTheDocument()
-      expect(screen.getByTestId('permission-option-allow').className).toMatch(/danger/)
+      expect(screen.getByTestId('permission-option-allow')).toHaveClass('bg-danger')
     })
 
     it('shows the mode name instead of the raw id, and no warning for a normal mode', () => {

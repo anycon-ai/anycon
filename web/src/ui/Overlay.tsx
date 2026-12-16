@@ -20,7 +20,7 @@ interface Common {
   placement?: 'center' | 'top'
 }
 
-const overlay = 'fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]'
+const overlay = 'anim-overlay fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]'
 
 /** 右上角的关闭按钮：看得见的是 28px；粗指针（触屏）上用 `::after` 把点击区扩到 44px，外观不变。 */
 const closeButton = 'absolute z-10 rounded-md p-1.5 text-fg-subtle hover:bg-bg-hover hover:text-fg pointer-coarse:after:absolute pointer-coarse:after:-inset-2'
@@ -46,7 +46,7 @@ export function Dialog({ open, onOpenChange, title, description, children, hideT
           {...(description ? {} : { 'aria-describedby': undefined })}
           onEscapeKeyDown={keepOpenWhileComposing}
           className={cn(
-            'fixed left-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 overflow-y-auto rounded-lg border border-border bg-surface p-5 shadow-pop focus:outline-none',
+            'anim-dialog fixed left-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 overflow-y-auto rounded-lg border border-border bg-surface p-5 shadow-pop focus:outline-none',
             placement === 'top' ? 'top-[max(1rem,8dvh)] max-h-[calc(100dvh-6rem)]' : 'top-1/2 max-h-[85dvh] -translate-y-1/2',
             size === 'lg' ? 'max-w-xl' : 'max-w-md',
             className,
@@ -85,9 +85,9 @@ export function Drawer({ side, open, onOpenChange, title, children, closeLabel =
           onCloseAutoFocus={onCloseAutoFocus}
           onEscapeKeyDown={keepOpenWhileComposing}
           className={cn(
-            'fixed inset-y-0 z-50 flex flex-col bg-bg shadow-pop focus:outline-none',
+            'anim-drawer fixed inset-y-0 z-50 flex flex-col bg-bg shadow-pop focus:outline-none',
             width,
-            side === 'left' ? 'left-0 border-r border-border pl-safe' : 'right-0 border-l border-border pr-safe',
+            side === 'left' ? 'anim-drawer-left left-0 border-r border-border pl-safe' : 'anim-drawer-right right-0 border-l border-border pr-safe',
             className,
           )}
         >
@@ -118,7 +118,7 @@ export function Sheet({ open, onOpenChange, title, children, closeLabel = 'Close
           aria-describedby={undefined}
           onEscapeKeyDown={keepOpenWhileComposing}
           onCloseAutoFocus={onCloseAutoFocus}
-          className="fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto rounded-t-xl border-t border-border bg-surface p-4 pr-safe-4 pb-safe-4 pl-safe-4 shadow-pop focus:outline-none"
+          className="anim-sheet fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto rounded-t-xl border-t border-border bg-surface p-4 pr-safe-4 pb-safe-4 pl-safe-4 shadow-pop focus:outline-none"
         >
           <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-border-strong" aria-hidden />
           <RDialog.Title className="mb-3 pr-10 text-sm font-semibold text-fg-muted">{title}</RDialog.Title>

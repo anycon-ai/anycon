@@ -80,7 +80,7 @@ export function WorkspaceButton(props: WorkspacePickerProps) {
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="start" sideOffset={6} collisionPadding={8} className="z-50 w-80 rounded-lg border border-border bg-surface p-3 shadow-pop">
+        <Popover.Content align="start" sideOffset={6} collisionPadding={8} className="anim-pop z-50 w-80 rounded-lg border border-border bg-surface p-3 shadow-pop">
           <WorkspacePicker {...props} />
         </Popover.Content>
       </Popover.Portal>

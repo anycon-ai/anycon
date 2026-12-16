@@ -79,6 +79,47 @@ describe('Toaster', () => {
     }
   })
 
+  describe('exit animation', () => {
+    // jsdom 不跑 CSS：假装关掉的那条挂着退场动画（index.css 的 .anim-toast[data-state='closed']）
+    const realStyle = window.getComputedStyle
+    beforeEach(() => {
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+        const style = realStyle(el, pseudo)
+        if (el instanceof HTMLElement && el.dataset.state === 'closed') return { ...style, animationName: 'anycon-fade-out' } as CSSStyleDeclaration
+        return style
+      })
+    })
+    afterEach(() => vi.restoreAllMocks())
+    // jsdom 没有 AnimationEvent，React 在这里听的是带前缀的 webkitAnimationEnd（浏览器里是 animationend）
+    const endAnimation = (el: Element): void => {
+      act(() => {
+        el.dispatchEvent(new Event('webkitAnimationEnd', { bubbles: true }))
+      })
+    }
+
+    it('a dismissed toast stays in place, closed and inert, until its exit animation ends; the others keep their order', () => {
+      render(<Toaster />)
+      act(() => {
+        toast.info('first')
+        toast.info('second')
+        toast.info('third')
+      })
+      act(() => useUi.getState().dismiss(useUi.getState().toasts[1]!.id))
+      const texts = (): (string | undefined)[] => screen.getAllByRole('listitem', { hidden: true }).map((li) => li.querySelector('span')?.textContent ?? undefined)
+      expect(texts()).toEqual(['first', 'second', 'third'])
+      const leaving = item('second')
+      expect(leaving).toHaveAttribute('data-state', 'closed')
+      expect(leaving).toHaveAttribute('inert')
+      expect(item('first')).toHaveAttribute('data-state', 'open')
+      // 播完才拿掉；里面元素冒上来的 animationend 不算
+      endAnimation(within(leaving).getByRole('button', { hidden: true, name: 'Dismiss' }))
+      expect(leaving).toBeInTheDocument()
+      endAnimation(leaving)
+      expect(screen.queryByText('second', { selector: 'li span' })).toBeNull()
+      expect(texts()).toEqual(['first', 'third'])
+    })
+  })
+
   describe('timing', () => {
     beforeEach(() => vi.useFakeTimers())
     afterEach(() => vi.useRealTimers())

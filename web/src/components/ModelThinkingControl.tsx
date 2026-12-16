@@ -74,7 +74,7 @@ export function ModelThinkingControl({ agent, value, onChange, stacked, disabled
   const slider = (
     <ThinkingSlider choices={choices} value={value.thinking} onPick={pickThinking} disabled={disabled} pending={isPending('thinking')} idPrefix={idPrefix} />
   )
-  const popoverCls = 'z-50 flex max-h-[min(25rem,var(--radix-popover-content-available-height))] w-72 max-w-[92vw] flex-col rounded-lg border border-border bg-surface shadow-pop'
+  const popoverCls = 'anim-pop z-50 flex max-h-[min(25rem,var(--radix-popover-content-available-height))] w-72 max-w-[92vw] flex-col rounded-lg border border-border bg-surface shadow-pop'
 
   if (stacked) {
     return (

@@ -148,7 +148,9 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
     // 等第一次同步完（追赶中的历史会盖掉我们刚并进去的）
     if (wantedSeq === undefined || !nodeId || !phase || phase === 'loading' || catchingUp) return
     let cancelled = false
-    const clearParam = (): void => void navigate({ to: '/n/$node/s/$session', params: { node: nodeParam, session: sessionId }, search: {}, replace: true })
+    // 去掉地址里的 ?seq= 不是换页：resetScroll: false 让路由不做滚动恢复。否则它会把跳转前记下的滚动位置
+    // 盖到消息列表刚定位好的位置上（列表滚动的 scroll 事件下一帧才到，路由这时还没记下新位置）
+    const clearParam = (): void => void navigate({ to: '/n/$node/s/$session', params: { node: nodeParam, session: sessionId }, search: {}, replace: true, resetScroll: false })
     setMainChoice({ sessionId, view: 'chat' })
     if (phase === 'error') {
       clearParam()

@@ -98,7 +98,7 @@ export function SelectOption({ value, children, description, disabled, testId }:
       {/* 长路径之类没有空格的文字在任意位置折行，不撑出弹层 */}
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <RSelect.ItemText>{children}</RSelect.ItemText>
-        {description ? <span className="mt-0.5 block text-xs font-normal text-fg-muted group-data-[highlighted]/item:text-fg">{description}</span> : null}
+        {description ? <span className="mt-0.5 block text-xs font-normal text-fg-muted">{description}</span> : null}
       </span>
     </RSelect.Item>
   )

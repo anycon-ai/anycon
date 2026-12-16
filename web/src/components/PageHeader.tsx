@@ -137,13 +137,13 @@ function CurrentCrumb({ crumb, heading }: { crumb: Crumb; heading: boolean }) {
   const Tag = heading ? 'h1' : 'span'
   if (!crumb.onClick) {
     return (
-      <Tag aria-current="page" className="truncate font-medium">
+      <Tag aria-current="page" className="truncate font-medium text-fg-strong">
         {crumb.label}
       </Tag>
     )
   }
   return (
-    <Tag aria-current="page" className="flex min-w-0 font-medium">
+    <Tag aria-current="page" className="flex min-w-0 font-medium text-fg-strong">
       <button
         type="button"
         onClick={crumb.onClick}

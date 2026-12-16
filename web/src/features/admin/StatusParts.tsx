@@ -29,7 +29,7 @@ export function StatTile({ label, value, testId, to }: { label: string; value: n
   const body = (
     <>
       <span className="block text-xs text-fg-muted">{label}</span>
-      <span className="mt-1 block text-2xl font-semibold text-fg" data-testid={`${testId}-value`}>
+      <span className="mt-1 block text-2xl font-semibold text-fg-strong" data-testid={`${testId}-value`}>
         {new Intl.NumberFormat(i18n.language).format(value)}
       </span>
     </>

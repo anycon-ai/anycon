@@ -243,7 +243,7 @@ function Stat({ id, label, children, zero, sub }: { id: string; label: string; c
   return (
     <div className="min-w-0" data-testid={`twin-trend-${id}`}>
       <dt className="text-xs text-fg-muted">{label}</dt>
-      <dd className={cn('mt-0.5 text-lg font-semibold tracking-tight', zero && 'text-fg-subtle')}>{children}</dd>
+      <dd className={cn('mt-0.5 text-lg font-semibold tracking-tight text-fg-strong', zero && 'text-fg-subtle')}>{children}</dd>
       {sub ? <dd className="text-xs text-fg-muted">{sub}</dd> : null}
     </div>
   )

@@ -226,7 +226,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   }
 
   // 选中项：底色之外还有一圈画在里面的描边（对底色 ≥ 3:1），强制颜色模式下底色被系统统一、描边照样画
-  const rowClass = (id: string): string => cn('flex w-full cursor-pointer rounded-md px-2 py-2 text-sm', active?.id === id && 'bg-accent-subtle outline-2 -outline-offset-2 outline-accent-text')
+  const rowClass = (id: string): string => cn('flex w-full cursor-pointer rounded-md px-2 py-2 text-sm', active?.id === id && 'bg-accent-subtle outline-2 -outline-offset-2 outline-accent')
   const optionProps = (id: string, run: () => void) => ({
     id: domId(id),
     role: 'option' as const,

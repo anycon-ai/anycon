@@ -265,7 +265,7 @@ export function Tabs({ items, value, onValueChange, defaultValue, ariaLabel }: {
             key={it.value}
             value={it.value}
             data-testid={it.testId}
-            className="relative shrink-0 rounded-sm px-3 py-2 text-sm font-medium whitespace-nowrap text-fg-muted hover:text-fg focus-visible:-outline-offset-2 aria-selected:text-fg aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-accent"
+            className="relative shrink-0 rounded-sm px-3 py-2 text-sm font-medium whitespace-nowrap text-fg-muted hover:text-fg focus-visible:-outline-offset-2 aria-selected:text-fg-strong aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-accent"
           >
             {it.label}
           </RTabs.Trigger>

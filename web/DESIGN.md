@@ -5,7 +5,7 @@
 ## 原则
 
 - **手机上能用，桌面上好用。** 手机单栏栈式导航、底部固定输入区、选项收进底部弹层；≥ 768px 左栏常驻；≥ 1200px 三栏。
-- 视觉克制：中性灰 + 一个强调色（靛蓝）。状态色只表达状态（成功 / 警告 / 危险 / 信息），不做装饰。
+- 视觉克制：中性灰 + 一个强调色（Logo 的蓝）。状态色只表达状态（成功 / 警告 / 危险 / 信息），不做装饰。
 - 组件自己写，行为层用 Radix Primitives（焦点管理、键盘可达、ARIA）。图标用 lucide。
 - 所有文案走 i18n（`src/i18n/en.json`、`zh.json`，测试保证两份键一致）。
 
@@ -46,16 +46,17 @@
 | `bg-hover` | `#f1f1f5` | `#2b2c2d` | 悬停 |
 | `surface` | `#ffffff` | `#202122` | 卡片、弹层 |
 | `border` / `border-strong` | `#e4e4ea` / `#cfcfd9` | `#2a2b2c` / `#333536` | 分隔线 / 控件边框 |
-| `fg` / `fg-muted` / `fg-subtle` | `#17171c` / `#565662` / `#858592` | `#bfbfbf` / `#8c8c8c` / `#777879` | 正文 / 次要 / 辅助。文字只用前两档（对各级底色 ≥ 4.5:1）；`fg-subtle` 对底色只有 3.2–4.2:1，见下面的规则 |
-| `accent` / `accent-hover` / `accent-fg` / `accent-subtle` | `#4f46e5` / `#4338ca` / `#fff` / `#eef0ff` | `#297aa0` / `#2b7da3` / `#fff` / `#1f323b` | 主按钮、选中态底、边框 / 焦点环 |
-| `accent-text` | `#4f46e5` | `#48a0c7` | 强调色的文字和图标（链接、选中勾、进行中图标）。深色下 `accent` 做文字对比度不够，所以单独一档 |
-| `success` / `warning` / `danger` / `info`（各带 `-subtle` 底色） | `#166534` `#a16207` `#b91c1c` `#1d4ed8` | `#73c991` `#e5ba7d` `#f48771` `#57a3f8` | 状态；`danger` 同时是危险权限模式的标识色。状态色做文字时对各自的 `-subtle` 底和页面底色都 ≥ 4.5:1（浅色 success / danger 因此用 800 / 700 档：chip 是 12px 的字） |
+| `fg-strong` / `fg` / `fg-muted` / `fg-subtle` | `#09090b` / `#17171c` / `#565662` / `#858592` | `#ededed` / `#d4d4d4` / `#a3a3a3` / `#777879` | 要第一眼看到的字 / 正文 / 次要 / 辅助。文字只用前三档（对各级底色和 `accent-subtle` 都 ≥ 4.5:1）；`fg-subtle` 对底色只有 3.2–4.2:1，见下面的规则 |
+| `accent` / `accent-hover` / `accent-fg` / `accent-subtle` | `#305cff` / `#2449e0` / `#fff` / `#edf1ff` | `#3d66ff` / `#2f58f0` / `#fff` / `#1b2547` | 主按钮、选中态底、边框 / 焦点环、进度条、开关。取 Logo 的蓝（`#305CFF`），两套主题同一个色相；白字 ≥ 4.5:1，作边框 / 焦点环对各级底色 ≥ 3:1；悬停两套主题都是变深 |
+| `accent-text` | `#2850e6` | `#8aa4ff` | 强调色的文字和图标（链接、选中勾、进行中图标）。对各级底色和 `accent-subtle` 都 ≥ 4.5:1；`accent` 做小字不够（深色下只有 3–4.4:1），所以单独一档 |
+| `success` / `warning` / `danger` / `info`（各带 `-subtle` 底色） | `#166534` `#a16207` `#b91c1c` `#0b7285` | `#73c991` `#e5ba7d` `#f48771` `#4fb0cf` | 状态；`danger` 同时是危险权限模式的标识色，`info` 在青色一侧，和强调色的蓝分得开。状态色做文字时对各自的 `-subtle` 底和页面底色都 ≥ 4.5:1（浅色 success / danger 因此用 800 / 700 档：chip 是 12px 的字） |
 | `success-fg` / `warning-fg` / `danger-fg` | `#fff` | `#121314` | 实心状态色底上的文字和图标（危险按钮、成功按钮、徽章、已完成步骤的圆圈）。深色下状态色是浅色调，白字不到 3:1，所以换成深色字。不要在 `bg-danger` 这类底上写 `text-white` |
 | `scrollbar-thumb` | 同 `fg-subtle` | 同 `fg-subtle` | `.scroll-thin` 的滑块（见「滚动条」）；`prefers-contrast: more` 下换成 `fg` |
 | `chart-1` / `chart-2` | `#257de0` / `#f47230` | `#338ced` / `#e76624` | 图表的系列色（`ui/LineChart.tsx`），按顺序分配、不循环。状态色不当系列色用。`chart-2` 对浅色底不到 3:1，所以图表都带数据表 |
 
 规则：
 
+- **`fg-strong` 只给要第一眼看到的字**：页面标题、区块里的卡片标题、对话框标题（`h1`–`h3` 默认就是这一档，写了颜色 class 的小号大写分组标题照旧是 `fg-muted`）；左栏和导航里的当前项；用户自己的消息；Markdown 的标题和加粗（外层整段是次要文字时设 `--md-strong: currentColor` 跟着外层，比如思考内容）；数字块里的大号数字；信息面板里的字段值（项目名、分支名这类）。其余都用 `fg`。
 - **`fg-subtle` 不做要读的文字。** 它只用于图标、装饰（分隔点、占位的「—」）、禁用态、输入框的占位文字，以及需要 ≥ 3:1 的非文字部件（开关关闭时的轨道、滚动条滑块）。说明、提示、区块标题、步骤名这类要读的字用 `fg-muted`。系统要求更高对比度（`prefers-contrast: more`）时 `fg-subtle` 整个换成 `fg-muted` 的值。
 - **强制颜色模式**（Windows 高对比度）下背景色和阴影会被去掉：只靠背景色画出来的东西（状态点、单选的圆点、开关的轨道和滑块、分段控件的选中项、菜单的高亮项）要在 `forced-colors:` 下改用系统色（`CanvasText`、`ButtonText`、`Highlight` / `HighlightText`、`GrayText`），不然整个看不见或分不出状态。
 - 不在组件里写十六进制色值，只用 token。需要半透明时用 `color-mix` 或 Tailwind 的 `/` 透明度写法（`border-danger/50`）。
@@ -98,8 +99,10 @@
 
 ## 暗色
 
-- 配色取自 VS Code「2026 Dark」（`extensions/theme-defaults/themes/2026-dark.json`）：编辑器底 `#121314` → 侧栏 `#191a1b` → 弹层 / 卡片 `#202122`，边框 `#2a2b2c`；层次靠明度差而不是阴影。
-- 强调色是 VS Code 的按钮蓝（`#297aa0`，白字）；作文字 / 图标用 `accent-text`（链接色 `#48a0c7`）。代码高亮用 shiki 的 `dark-plus`（VS Code 的 token 配色）。
+- 底色和边框取自 VS Code「2026 Dark」（`extensions/theme-defaults/themes/2026-dark.json`）：编辑器底 `#121314` → 侧栏 `#191a1b` → 弹层 / 卡片 `#202122`，边框 `#2a2b2c`；层次靠明度差而不是阴影。
+- 文字比主题自带的 `#bfbfbf` / `#8c8c8c` 亮一档：`fg-strong` `#ededed`、`fg` `#d4d4d4`、`fg-muted` `#a3a3a3`、`fg-subtle` `#777879`，对 `bg` 依次约 15.9 / 12.6 / 7.4 / 4.2:1。原来的正文在深底上发灰、标题和正文分不出层级；四档拉开之后，`fg-muted` 对最亮的 `bg-hover` 也有 5.5:1，菜单高亮项里的小字说明不用再换颜色。
+- 强调色和浅色主题同一个色相，取 Logo 的蓝：`accent` `#3d66ff`（比 Logo 的 `#305CFF` 稍亮，作焦点环对 `bg-hover` 才到 3:1；白字 4.6:1），悬停变深到 `#2f58f0`；作文字 / 图标用 `accent-text` `#8aa4ff`。主按钮、链接、选中态、焦点环、进度条、开关因此是同一种蓝，和 Logo 一致。
+- 代码高亮用 shiki 的 `dark-plus`（VS Code 的 token 配色）。
 - `fg-subtle` 没有直接用主题的 `disabledForeground`（`#555555`，对比度不到 3:1），提亮到 `#777879`。
 - 阴影在深色下加深并拉大，只用于浮层（菜单、对话框、toast）。阴影在强制颜色模式下会被去掉，不能拿它表达状态。
 - 图片 / 二维码这类自带底色的内容保持原样（二维码固定白底黑块，保证可扫）。
@@ -124,7 +127,7 @@
 - **当前项**（左栏里正在看的那一行、导航里的当前去处）：`bg-accent-subtle` 底，外加 `aria-current`；底色在强制颜色模式下会被去掉，所以那时另画一圈 1px 的 outline。左栏的行 ≥ 36px 高，按下时有 `active:` 反馈（触屏上没有悬停态）。
 - **分支 chip** `BranchChip`（会话页底部：输入框上方靠右，ADR-34）：`⑂ 分支 ← base ↑N ↓N · N 个未提交`，胶囊保持 chip 大小、外面的按钮 ≥ 36px；`creating` 转圈 + 文字、`missing` / `failed` 警告图标 + 文字、`kept` / `removed` 中性并带状态词，状态不只靠颜色。手机（< 768px）在「⚙」底部弹层里。
 - **单选 / 复选** `RadioChoices` / `CheckboxField`（`ui/Choice.tsx`，Radix RadioGroup / Checkbox）：每项是一整行可点的标签（≥ 36px），可带一行小字说明（`fg-muted`）；归档 / 删除 worktree 的确认框和节点设置的 worktree 删除框用它。单选的圆点在强制颜色模式下画成 `CanvasText`。
-- **菜单** `Menu*`（`ui/Menu.tsx`，Radix DropdownMenu）：指针移上去的高亮是 `bg-hover` 底；键盘走到的项另有一圈焦点环，画在项目里面（菜单自己会滚动），颜色用 `accent-text`（深色下 `accent` 对 `bg-hover` 不到 3:1）。高亮时小字说明换成正文色（深色下 `fg-muted` 对 `bg-hover` 不到 4.5:1）。强制颜色模式下高亮项是 `Highlight` / `HighlightText`。
+- **菜单** `Menu*`（`ui/Menu.tsx`，Radix DropdownMenu）：指针移上去的高亮是 `bg-hover` 底；键盘走到的项另有一圈焦点环，画在项目里面（菜单自己会滚动），和全站一样是 `accent`。强制颜色模式下高亮项是 `Highlight` / `HighlightText`。
 - **下拉** `Select` / `SelectOption` / `SelectGroup`（`ui/Select.tsx`，Radix Select）：全站只有这一套，不用原生 `<select>`（弹层由系统画，深色主题下颜色、圆角、字号都对不上）。触发器和输入框一个样子：36px 高（粗指针 44px）、`border-strong` 边框、`rounded-md`，右侧 `fg-subtle` 的向下箭头，文字放不下就截断；没选时显示 `placeholder`（`fg-subtle`）。弹层和菜单同一套：`surface` 底、选中项前面一个 `accent-text` 的对勾、可带一行小字说明（只在列表里，触发器上不显示）、分组有小标题、项多了自己滚动（细滚动条），高度不超过可用空间；粗指针上每项 ≥ 44px。放在 `Field` 里时自动带上 `aria-describedby`（提示、错误），出错时 `aria-invalid` 让边框变红；要随 `<form>` 提交就给 `name`（渲染一个隐藏输入）。值是字符串，`""` 也是合法的一项（「默认」「不使用」），由组件统一换成内部的占位值，调用处不用管。测试用 `data-testid`（在触发器上）和触发器上的 `data-value` 读当前值；单元测试用 `src/test/select.ts` 的 `chooseOption` / `optionsOf` / `groupsOf` / `waitForOption`，e2e 用 `e2e/helpers/ui.ts` 的 `chooseOption` / `expectChosen`。输入框的候选值（`<datalist>`）不是下拉，照旧用原生的：那里可以自由输入，候选只是提示。
 - **折叠段** `Disclosure`（`ui/Disclosure.tsx`）：取代原生 `<details>` 和手写的展开按钮（清单的「已关闭」「重复」分组、权限卡片的「详情」、图表下的数据表、流程里的报告和输出、编辑器的「更多」等）。标题行是一个 `<button aria-expanded aria-controls>`，整行可点，≥ 36px（粗指针 44px）；箭头在标题前，收起朝右、展开朝下，转动有过渡，减少动态时直接到终态；标题 `fg-muted`，悬停变 `fg`，字号跟外层。收起时内容默认卸载；里面有还没提交的输入（审计页的筛选、编辑器「更多」里的标识符草稿）时用 `keepMounted`，只隐藏不卸载。列表里的分组标题给 `heading`，按钮包在那一级标题里。对话流里的一行灰字（思考行、工具行、答复过的审批行、子 agent 行）不用它：它们是一组，有自己的行样式——文字和正文左边对齐、箭头在行尾、行高很紧。
 - **卡片**：1px `border` + `surface` 底；需要强调时换 `border-warning/50`（待审批）或 `border-danger/50`。

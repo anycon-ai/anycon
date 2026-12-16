@@ -67,7 +67,7 @@ export function AdminLayout() {
                 activeOptions={{ exact: 'exact' in i && i.exact }}
                 data-testid={`admin-nav-${i.id}`}
                 // 窄屏上这一排横向滚动，滚动容器会裁掉画在外面的焦点环：画在里面
-                className="rounded-md px-3 py-2 text-sm whitespace-nowrap text-fg-muted hover:bg-bg-hover focus-visible:-outline-offset-2 active:bg-fg/15 data-[status=active]:bg-accent-subtle data-[status=active]:font-medium data-[status=active]:text-fg forced-colors:data-[status=active]:outline-1 forced-colors:data-[status=active]:-outline-offset-1"
+                className="rounded-md px-3 py-2 text-sm whitespace-nowrap text-fg-muted hover:bg-bg-hover focus-visible:-outline-offset-2 active:bg-fg/15 data-[status=active]:bg-accent-subtle data-[status=active]:font-medium data-[status=active]:text-fg-strong forced-colors:data-[status=active]:outline-1 forced-colors:data-[status=active]:-outline-offset-1"
               >
                 {t(`admin.nav.${i.id}`)}
               </Link>

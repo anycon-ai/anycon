@@ -363,6 +363,48 @@ describe('MessageList', () => {
     })
   })
 
+  it('an allowed tool approval merges into the call it approved: one row with a mark at the end, the sentence first when expanded', async () => {
+    const ask = (id: string, command: string): Event => ({
+      type: 'permission', request_id: id, kind: 'tool', title: 'Run command',
+      detail: { tool: { tool: 'Bash', category: 'shell', input: { command } } },
+      options: [{ id: 'allow', label: 'Allow', kind: 'allow_once' }, { id: 'allow_session', label: 'Allow for this session', kind: 'allow_always' }, { id: 'deny', label: 'Deny', kind: 'reject_once' }],
+    })
+    const call = (id: string, command: string): Event => ({ type: 'tool_call', id, name: 'Bash', title: command, category: 'shell', input: { command }, detail: { command } })
+    const view = buildView(
+      evs([
+        { type: 'turn_start', turn_id: 1, message_id: 'm1' },
+        ask('r1', 'echo hi'),
+        { type: 'permission_resolved', request_id: 'r1', option_id: 'allow_session', by_device: 'me', message: 'go ahead' },
+        call('c1', 'echo hi'),
+        { type: 'tool_result', id: 'c1', output: 'hi', is_error: false, detail: { exit_code: 0 } },
+        // 拒绝的照旧单独一行
+        ask('r2', 'rm -rf /'),
+        { type: 'permission_resolved', request_id: 'r2', option_id: 'deny', by_device: 'me' },
+        // 配不上调用的允许也照旧
+        ask('r3', 'ls'),
+        { type: 'permission_resolved', request_id: 'r3', option_id: 'allow', by_device: 'me' },
+      ]),
+    )
+    render(<MessageList {...props({ blocks: view.blocks, deviceLabel: () => 'you' })} />)
+    const tool = screen.getByTestId('tool-block')
+    const mark = within(tool).getByTestId('permission-card')
+    expect(mark).toHaveAttribute('data-state', 'resolved')
+    expect(mark).toHaveAttribute('data-option', 'allow_session')
+    expect(mark).toHaveAttribute('title', 'Allowed by you (Allow for this session)')
+    expect(mark).toHaveTextContent('Allowed for the session')
+    // 读屏读整句
+    expect(within(tool).getByRole('button', { expanded: false })).toHaveAccessibleName(/Allowed by you \(Allow for this session\)/)
+    const rows = screen.getAllByTestId('permission-card')
+    expect(rows).toHaveLength(3)
+    expect(rows[1]).toHaveTextContent('Denied by you')
+    expect(rows[2]).toHaveTextContent('Run command — Allowed by you (Allow)')
+    await userEvent.click(within(tool).getByRole('button', { expanded: false }))
+    const note = within(tool).getByTestId('tool-approval')
+    expect(note).toHaveTextContent('Allowed by you (Allow for this session)')
+    expect(within(note).getByTestId('permission-message')).toHaveTextContent('go ahead')
+    expect(note.compareDocumentPosition(within(tool).getByTestId('tool-command')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('passes the dangerous-mode flag to mode_change permission cards', () => {
     const view = buildView(
       evs([{ type: 'permission', request_id: 'r9', kind: 'mode_change', title: 'Switch', detail: { mode: 'yolo' }, options: [{ id: 'allow', label: 'Allow', kind: 'allow_once' }] }]),

@@ -9,7 +9,8 @@ import { scrollBehavior } from '@/lib/motion'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { errorSeverity } from '../errors'
-import { latestSyncBlock, type ActivityInfo, type Block, type UserBlock } from '../reducer'
+import { latestSyncBlock, type ActivityInfo, type Block, type PermissionBlock, type UserBlock } from '../reducer'
+import { pairApprovals } from '../approvals'
 import type { LiveFinish } from '../liveTurn'
 import { toolTree } from '../subagents'
 import { AssistantMessage, ErrorView, PendingBubble, PlanCard, SystemLine, ThinkingView, ToolNode, TurnDivider, TurnUsage, UserBubble, type ConflictActions } from './Messages'
@@ -180,6 +181,16 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
   // 最后一轮从源会话末尾分叉（和「⋯」菜单里的「分叉」一样），更早的轮次带 `at_turn`
   const lastDone = visible.findLast((b) => b.type === 'turn_done')
   const tree = toolTree(visible)
+  // 已允许的工具审批并进它批准的那次调用（approvals.ts）：审批自己不再单独一行
+  const approvalOf = new Map<string, PermissionBlock>()
+  const merged = new Set<string>()
+  const byKey = new Map(visible.map((b): [string, Block] => [b.key, b]))
+  for (const [permKey, toolKey] of pairApprovals(visible)) {
+    const pb = byKey.get(permKey)
+    if (pb?.type !== 'permission') continue
+    approvalOf.set(toolKey, pb)
+    merged.add(permKey)
+  }
   // 这一轮 agent 说的全部文字：turn_done 那一行的「复制」用
   let turnText: string[] = []
   for (const b of visible) {
@@ -236,10 +247,12 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
         if (b.text.trim()) turnText.push(b.text.trim())
         rows.push({ key: b.key, node: <AssistantMessage block={b} readOnly={p.readOnly} /> })
         break
-      case 'tool':
+      case 'tool': {
         if (tree.nested.has(b.key)) break
-        rows.push({ key: b.key, node: <ToolNode block={b} tree={tree} />, line: true })
+        const approval = approvalOf.get(b.key)
+        rows.push({ key: b.key, node: <ToolNode block={b} tree={tree} approval={approval ? { block: approval, deviceLabel: p.deviceLabel } : undefined} />, line: true })
         break
+      }
       case 'task':
         rows.push({ key: b.key, node: <TaskPanel task={b.task} /> })
         break
@@ -251,6 +264,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
         rows.push({ key: b.key, node: <PlanCard block={b} /> })
         break
       case 'permission':
+        if (merged.has(b.key)) break
         rows.push({
           key: b.key,
           node: (

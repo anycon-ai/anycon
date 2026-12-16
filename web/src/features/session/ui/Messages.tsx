@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { AlertTriangle, Check, ChevronRight, CircleDashed, Clock, Copy, Image as ImageIcon, ListChecks, Loader2, Pencil, RefreshCw, RotateCw, Trash2, Undo2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -24,6 +24,7 @@ import type { AssistantBlock, ErrorBlock, GitSystemBlock, PlanBlock, SystemBlock
 import { countCalls, subagentState, type ToolTree } from '../subagents'
 import { diffStats, splitLines, syntheticDiff, toolCommand, toolLabel, toolOutputText, toolPath } from '../text'
 import { ForkIcon } from './ForkIcon'
+import { ApprovalBadge, ApprovalNote, type MergedApproval } from './PermissionCard'
 import { useSessionLocalFiles } from './localFilesContext'
 import { ToolImage } from './ToolImage'
 import { useToolFiles } from './toolFilesContext'
@@ -252,11 +253,14 @@ function ToolFrame({ block, head, children, defaultOpen, meta, actions, below }:
   const failed = state === 'error'
   const running = state === 'running'
   const background = state === 'background'
+  const approval = useContext(ApprovalContext)
+  // 并进来的审批也是展开后能看的内容：没有输出的调用照样点得开
+  const expandable = !!children || !!approval
   return (
     // 收起时是一行灰字（失败的是红字），不画卡片；展开的输出 / diff 放在下面的框里
     <div className="text-sm" data-testid="tool-block" data-category={block.category} data-state={state}>
       <div className={STEP_WRAP}>
-        <button type="button" className={cn(STEP_ROW, stepTone(failed))} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!children}>
+        <button type="button" className={cn(STEP_ROW, stepTone(failed))} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!expandable}>
           <StepIcon icon={CATEGORY_ICON[block.category]} spinning={running || background} />
           <span className="flex min-w-0 items-center gap-1.5">{head}</span>
           {/* 各段之间的空格只给读屏和复制的文字用，flex 里不占位置；失败不只靠红色：后面跟一个词 */}
@@ -264,10 +268,12 @@ function ToolFrame({ block, head, children, defaultOpen, meta, actions, below }:
           {background ? <> <span className="shrink-0 text-xs">{t('tool.background')}</span></> : null}
           {meta ? <> {meta}</> : null}
           <TruncationBadges detail={block.result?.detail} />
-          {children ? <StepChevron open={open} /> : null}
+          {approval ? <> <ApprovalBadge approval={approval} /></> : null}
+          {expandable ? <StepChevron open={open} /> : null}
         </button>
         {actions}
       </div>
+      {open && approval ? <div className="mt-1"><ApprovalNote approval={approval} /></div> : null}
       {open && children ? <div className={cn('mt-1 overflow-hidden rounded-lg border', failed ? 'border-danger/60' : 'border-border')}>{children}</div> : null}
       {below}
     </div>
@@ -473,16 +479,18 @@ export function ToolView({ block }: { block: ToolBlock }) {
   }
 }
 
-/** 一次工具调用：启动子 agent 的（或下面挂着子调用的）画成子 agent 块，其余照常。 */
-export function ToolNode({ block, tree }: { block: ToolBlock; tree: ToolTree }) {
+/** 并进这次调用的审批（`pairApprovals`）：由 `ToolNode` 给，每次调用各给各的，子 agent 里的调用拿到的是空。 */
+const ApprovalContext = createContext<MergedApproval | undefined>(undefined)
+
+/** 一次工具调用：启动子 agent 的（或下面挂着子调用的）画成子 agent 块，其余照常。`approval`：批准它的那条审批记录。 */
+export function ToolNode({ block, tree, approval }: { block: ToolBlock; tree: ToolTree; approval?: MergedApproval }) {
   const view = block.category === 'subagent' || tree.children.has(block.toolId) ? <SubagentView block={block} tree={tree} /> : <ToolView block={block} />
-  // 这次调用启动的后台任务（workflow、后台子 agent / 命令）：进度画在工具行下面
-  if (!block.tasks?.length) return view
   return (
-    <>
+    <ApprovalContext.Provider value={approval}>
       {view}
-      <TaskList tasks={block.tasks} />
-    </>
+      {/* 这次调用启动的后台任务（workflow、后台子 agent / 命令）：进度画在工具行下面 */}
+      {block.tasks?.length ? <TaskList tasks={block.tasks} /> : null}
+    </ApprovalContext.Provider>
   )
 }
 
@@ -501,6 +509,7 @@ export function SubagentView({ block, tree }: { block: ToolBlock; tree: ToolTree
   const output = state === 'done' || state === 'error' ? toolOutputText(block) : ''
   const last = kids.at(-1)
   const local = useSessionLocalFiles()
+  const approval = useContext(ApprovalContext)
   return (
     <div className="text-sm" data-testid="tool-block" data-category="subagent" data-state={state}>
       <div className={STEP_WRAP}>
@@ -517,11 +526,13 @@ export function SubagentView({ block, tree }: { block: ToolBlock; tree: ToolTree
           ) : null}
           {state === 'background' ? <> <span className="shrink-0 text-xs">{t('tool.background')}</span></> : null}
           {state === 'error' ? <> <span className="shrink-0 text-xs" data-testid="tool-failed">{t('tool.failed')}</span></> : null}
+          {approval ? <> <ApprovalBadge approval={approval} /></> : null}
           <StepChevron open={open} />
         </button>
       </div>
       {open ? (
         <div className="ml-1.5 mt-1 space-y-1 border-l-2 border-border pl-3" data-testid="subagent-children">
+          {approval ? <ApprovalNote approval={approval} /> : null}
           {kids.map((k) => (
             <ToolNode key={k.key} block={k} tree={tree} />
           ))}

@@ -2095,6 +2095,11 @@
     "allowedAuto": "Allowed automatically by anycon",
     "deniedAuto": "Denied automatically by anycon",
     "resolvedAuto": "Handled automatically by anycon",
+    "badge": {
+      "allowed": "Allowed",
+      "session": "Allowed for the session",
+      "auto": "Allowed automatically"
+    },
     "deniedFolderChanged": "This request was denied because the project folder changed, and the turn was stopped.",
     "requestGone": "This request no longer exists, so it can’t be answered.",
     "openLink": "Open",

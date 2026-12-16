@@ -2067,6 +2067,11 @@
     "allowedAuto": "已被 anycon 自动允许",
     "deniedAuto": "已被 anycon 自动拒绝",
     "resolvedAuto": "已被 anycon 自动处理",
+    "badge": {
+      "allowed": "已允许",
+      "session": "本会话已允许",
+      "auto": "自动允许"
+    },
     "deniedFolderChanged": "这个请求已被拒绝：项目目录变了，本轮已中止。",
     "requestGone": "这个请求已经不存在，无法再答复。",
     "openLink": "打开",

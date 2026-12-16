@@ -2,11 +2,11 @@ import { useEffect } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useDevices } from '@/api/queries'
+import { BootSplash } from '@/components/BootSplash'
 import { homeTarget } from '@/features/unlock/nodes'
 import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
-import { Spinner } from '@/ui/Misc'
 
 /**
  * `/`：这个浏览器有已配对的节点 → `/inbox`（首页是「待处理」，spec/web.md § 2、§ 4.11）；没有，但账号下有节点 → `/unlock`；账号下也没有 → `/setup`，
@@ -44,7 +44,8 @@ export function HomeRedirect() {
       {target.to === 'wait' && devices.isError ? (
         <Button onClick={() => void devices.refetch()}>{t('app.retry')}</Button>
       ) : (
-        <Spinner className="size-6" />
+        // 刚启动时这里紧接在 AppGate 的启动画面后面：用同一个画面，不在中途换成小转圈（spec/web.md § 8）
+        <BootSplash />
       )}
     </div>
   )

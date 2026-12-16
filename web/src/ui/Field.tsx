@@ -38,7 +38,7 @@ export function useDescribedBy(own: string | undefined): string | undefined {
 }
 
 export function Input({ className, ref, 'aria-describedby': describedBy, ...rest }: InputHTMLAttributes<HTMLInputElement> & { ref?: Ref<HTMLInputElement> }) {
-  return <input ref={ref} className={cn(base, widthOf(className), sizeOf(className), 'h-9', className)} aria-describedby={useDescribedBy(describedBy)} {...rest} />
+  return <input ref={ref} className={cn(base, widthOf(className), sizeOf(className), 'h-control', className)} aria-describedby={useDescribedBy(describedBy)} {...rest} />
 }
 
 export function Textarea({ className, ref, 'aria-describedby': describedBy, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement> & { ref?: Ref<HTMLTextAreaElement> }) {

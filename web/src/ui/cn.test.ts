@@ -34,6 +34,14 @@ describe('cn', () => {
     expect(cn('pt-safe', 'pt-3')).toBe('pt-3')
     expect(classes(cn('p-4 pl-safe-4 pr-safe-4 pb-safe-4'))).toEqual(['p-4', 'pb-safe-4', 'pl-safe-4', 'pr-safe-4'])
     expect(classes(cn('py-8', 'pb-safe'))).toEqual(['pb-safe', 'py-8'])
+    // 随指针类型变的尺寸：和数字档互相覆盖
+    expect(cn('h-control', 'h-11')).toBe('h-11')
+    expect(cn('h-9', 'h-control-sm')).toBe('h-control-sm')
+    expect(cn('size-4', 'size-icon')).toBe('size-icon')
+    expect(cn('size-icon', 'size-3')).toBe('size-3')
+    expect(classes(cn('h-header min-h-control'))).toEqual(['h-header', 'min-h-control'])
+    expect(cn('text-control-sm', 'text-base')).toBe('text-base')
+    expect(classes(cn('text-control-sm', 'text-fg-muted'))).toEqual(['text-control-sm', 'text-fg-muted'])
     // 不认识的 class 原样保留
     expect(classes(cn('scroll-thin overflow-auto', 'moment-pop chat-column md'))).toEqual(['chat-column', 'md', 'moment-pop', 'overflow-auto', 'scroll-thin'])
     expect(classes(cn('animate-spin', 'animate-pulse-soft'))).toEqual(['animate-pulse-soft'])

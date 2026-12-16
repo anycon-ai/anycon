@@ -103,6 +103,34 @@ html[data-font='sm'] {
 html[data-font='lg'] {
   font-size: 112.5%;
 }
+/* 密度按指针类型分，不按窗口宽度分（DESIGN.md「字号」「响应式」）。
+   粗指针（触屏）和没有指针的情况用这里的值：界面文字 14px、常规控件 36px、小控件 32px（字 13px）、顶栏 48px、行里的图标 16px；
+   细指针（鼠标 / 触控板）下收一档：13px / 32px / 28px（字 12px）/ 40px / 14px。像素是根字号 16px 时的值，全部写 rem，跟着字号三档一起缩放 */
+:root {
+  --control-h: 2.25rem;
+  --control-h-sm: 2rem;
+  --control-text-sm: 0.8125rem;
+  --header-h: 3rem;
+  --icon-inline: 1rem;
+}
+@media (pointer: fine) {
+  /* 界面文字是 Tailwind 的 text-sm 这一档（.text-sm 用的就是 var(--text-sm)），改变量就是改全部调用处；行高跟着收到 18px */
+  :root {
+    --text-sm: 0.8125rem;
+    --text-sm--line-height: calc(1.125 / 0.8125);
+    --control-h: 2rem;
+    --control-h-sm: 1.75rem;
+    --control-text-sm: 0.75rem;
+    --header-h: 2.5rem;
+    --icon-inline: 0.875rem;
+  }
+  /* 「文字大小 = 小」已经把根字号降到 87.5%，界面文字不再叠加缩一档（不然只剩 11.4px）：仍是 0.875rem = 12.25px。
+     三档的界面文字是 12.25 / 13 / 14.6px，仍然单调 */
+  html[data-font='sm'] {
+    --text-sm: 0.875rem;
+    --text-sm--line-height: calc(1.25 / 0.875);
+  }
+}
 
 @theme inline {
   --breakpoint-xl: 75rem; /* 1200px：三栏布局的断点 */
@@ -141,6 +169,12 @@ html[data-font='lg'] {
   --radius-sm: 0.375rem;
   --radius-md: 0.625rem;
   --radius-lg: 0.875rem;
+  /* 随指针类型变的尺寸（见上面 :root 的说明）：h-control / min-h-control、h-control-sm、h-header、size-icon，小控件的字 text-control-sm */
+  --text-control-sm: var(--control-text-sm);
+  --spacing-control: var(--control-h);
+  --spacing-control-sm: var(--control-h-sm);
+  --spacing-header: var(--header-h);
+  --spacing-icon: var(--icon-inline);
 }
 
 /* 会话区（消息列表、输入框）的栏：正文最宽 72rem，窄于它时随容器自适应；两侧留白随容器宽度分段加大：
@@ -228,6 +262,14 @@ html[data-font='lg'] {
    - `pt-safe` / `pb-safe` / `pl-safe` / `pr-safe`：那一边只有安全区，给那一边没有别的内边距的元素；
    - `pt-safe-N` / `pb-safe-N` / `pl-safe-N` / `pr-safe-N`：那一边取 N 档间距（同 `pt-N`）和安全区的较大值，没有刘海的设备上就是 `pt-N`。
      元素本来有内边距时用这个，不要把 `py-8` 和 `pb-safe` 写在一起（后者会把底边距盖成安全区，没有刘海时是 0） */
+/* 行里跟在文字旁边的图标：直接子元素里 16px（size-4）的 svg 换成 --icon-inline（细指针 14px）。
+   只管直接子元素，嵌在行里的图标按钮不受影响；已经是 size-3.5 / size-3 的不动。用在按钮（非 icon 尺寸）、菜单项、左栏的行、标签页、分段控件、chip 上 */
+@utility inline-icons {
+  & > svg.size-4 {
+    width: var(--icon-inline);
+    height: var(--icon-inline);
+  }
+}
 @utility pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }

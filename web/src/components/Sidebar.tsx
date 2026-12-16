@@ -117,7 +117,8 @@ function SidebarPinIcon({ pinned }: { pinned: boolean }) {
 export function Sidebar({ nodeId, onNavigate, onSearch, pin }: { nodeId: string | undefined; onNavigate?: () => void; onSearch?: () => void; pin?: { pinned: boolean; onToggle: () => void } }) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg-subtle" data-testid="sidebar">
-      <div className="flex items-center gap-2 px-3 pb-2 pt-3">
+      {/* 细指针下这一行和顶栏一样高（--header-h），下沿和右边顶栏的分隔线对齐 */}
+      <div className="flex items-center gap-2 px-3 pb-2 pt-3 pointer-fine:h-header pointer-fine:py-0">
         <Link to="/" onClick={onNavigate} className="mr-auto rounded-md px-1 py-1">
           <Logo />
         </Link>
@@ -140,8 +141,8 @@ const coarse44 = '[@media(pointer:coarse)]:size-11'
  * 当前页那一行（`aria-current="page"`）：浅强调色底、最亮的一档文字。强制颜色模式（Windows 高对比度）会去掉背景，再画一圈细框，不然看不出是哪一行。
  */
 const here = 'bg-accent-subtle text-fg-strong forced-colors:outline-1 forced-colors:-outline-offset-1'
-/** 左栏导航行的样式：至少 36px 高，触屏上至少 44px。 */
-const row = cn('flex min-h-9 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)
+/** 左栏导航行的样式：至少一个常规控件高（--control-h：细指针 32px），触屏上至少 44px；行里的图标随 --icon-inline 变。 */
+const row = cn('inline-icons flex min-h-control items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)
 
 /** 顶层导航：待处理、清单（旁边是「记一项」）。触屏上每行至少 44px 高。 */
 function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
@@ -329,7 +330,7 @@ function SessionTree({ nodeId, onNavigate }: { nodeId: string | undefined; onNav
               <p>{t('sidebar.empty')}</p>
               {/* 左栏没有单独的「新会话」按钮，没有项目就没有「＋」可点：直接在这里打开新建项目对话框 */}
               {newProject ? (
-                <button type="button" onClick={newProject} className={cn('mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-md px-2 py-1 font-medium text-accent-text hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)} data-testid="sidebar-new-project">
+                <button type="button" onClick={newProject} className={cn('inline-icons mt-2 inline-flex min-h-control items-center gap-1.5 rounded-md px-2 py-1 font-medium text-accent-text hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)} data-testid="sidebar-new-project">
                   <FolderPlus className="size-4" aria-hidden />
                   {t('project.new')}
                 </button>
@@ -359,7 +360,7 @@ export function SidebarRail({ nodeId, onSearch, onPin, ...rest }: { nodeId: stri
   const icon = cn('grid size-8 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover hover:text-fg', press, coarse44)
   const todosHere = path === '/todos' || path.startsWith('/todos/')
   return (
-    <div {...rest} className="relative z-10 flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border bg-bg-subtle pt-3 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-testid="sidebar-rail">
+    <div {...rest} className="relative z-10 flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border bg-bg-subtle pt-3 pointer-fine:pt-0.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]" data-testid="sidebar-rail">
       <Link to="/" className="mb-2 rounded-md p-1" aria-label="Anycon">
         <Logo withWord={false} />
       </Link>
@@ -437,7 +438,7 @@ function ProjectBranch({ nodeParam, nodeName, group, activeNode, activeSession, 
           params={{ node: nodeParam, project: name }}
           onClick={onNavigate}
           aria-current={projectHere ? 'page' : undefined}
-          className={cn('flex min-h-9 min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 pr-2 pl-1 text-sm font-medium [@media(pointer:coarse)]:min-h-11', press, projectHere && 'forced-colors:outline-1 forced-colors:-outline-offset-1')}
+          className={cn('inline-icons flex min-h-control min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 pr-2 pl-1 text-sm font-medium [@media(pointer:coarse)]:min-h-11', press, projectHere && 'forced-colors:outline-1 forced-colors:-outline-offset-1')}
         >
           <FolderGit2 className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
           <span className="truncate">{name}</span>
@@ -485,7 +486,7 @@ function SessionFold({ testId, label, count, runningLabel, members, open, onTogg
   const pending = members.reduce((n, s) => n + s.pending_permissions, 0)
   return (
     <div data-testid={testId} data-count={count}>
-      <button type="button" aria-expanded={open} onClick={onToggle} className={cn('flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-fg-muted hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)} data-testid={`${testId}-toggle`}>
+      <button type="button" aria-expanded={open} onClick={onToggle} className={cn('inline-icons flex min-h-control w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-fg-muted hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)} data-testid={`${testId}-toggle`}>
         {open ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
         <span className="min-w-0 flex-1 truncate">{label}</span>
         {members.some(isWorking) ? <span className="size-2 shrink-0 rounded-full bg-accent" role="img" aria-label={runningLabel} /> : null}
@@ -533,7 +534,7 @@ function SessionRow({ nodeParam, nodeName, project, id, title, status, pending, 
       params={{ node: nodeParam, session: id }}
       onClick={onNavigate}
       aria-current={active ? 'page' : undefined}
-      className={cn('flex min-h-9 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press, active && cn(here, 'font-medium'))}
+      className={cn('inline-icons flex min-h-control items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press, active && cn(here, 'font-medium'))}
     >
       <SessionDot status={status} />
       <span className={cn('min-w-0 flex-1 truncate', unread && !active && 'font-semibold')}>{title || id}</span>

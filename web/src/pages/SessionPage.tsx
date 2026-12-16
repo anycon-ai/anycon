@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
-import { CloudOff, FileDiff, Flag, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
+import { FileDiff, Flag, Globe, MessageSquare, PanelRight, PanelRightClose, ShieldAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { Project } from '@/protocol'
@@ -8,7 +8,7 @@ import { SettingsControls } from '@/components/SettingsControls'
 import { Composer, type ComposerOptionsControl } from '@/components/Composer'
 import { autoModeUnavailable, localizeAgentMode } from '@/features/mirror/agent'
 import { PageHeader } from '@/components/PageHeader'
-import { SessionStatusIcon, sessionTone } from '@/components/StatusDot'
+import { ConnectionIcon, SessionStatusIcon, sessionTone } from '@/components/StatusDot'
 import { attachmentSupport } from '@/features/attachments/support'
 import { sessionWorkDir } from '@/features/files/paths'
 import { discardRefs, restoreAttachments } from '@/features/attachments/composerUploads'
@@ -515,7 +515,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
               </Chip>
             ) : null}
             {offline ? (
-              <Chip tone="neutral" testId="session-status" dotOnMobile title={t('status.session.offline')} icon={<CloudOff className="size-3 shrink-0" strokeWidth={2.5} aria-hidden />} className="shrink-0">
+              <Chip tone="neutral" testId="session-status" dotOnMobile title={t('status.session.offline')} icon={<ConnectionIcon conn="peer_offline" />} className="shrink-0">
                 <span data-status="offline">{t('status.session.offline')}</span>
               </Chip>
             ) : (
@@ -566,7 +566,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
             {phone ? null : (
               <>
                 <FollowUpToggle on={followUp} disabled={offline || followUpBusy} onToggle={() => changeFollowUp(!followUp)} />
-                <Button variant="ghost" size="icon" aria-label={t('info.toggle')} onClick={() => (xl ? setPrefs({ infoPanelOpen: !panelOpen }) : setRightDrawer(true))} data-testid="info-toggle">
+                <Button variant="ghost" size="icon-bar" aria-label={t('info.toggle')} onClick={() => (xl ? setPrefs({ infoPanelOpen: !panelOpen }) : setRightDrawer(true))} data-testid="info-toggle">
                   {xl && panelOpen ? <PanelRightClose className="size-4" /> : <PanelRight className="size-4" />}
                 </Button>
               </>

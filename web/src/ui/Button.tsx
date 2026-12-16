@@ -3,7 +3,7 @@ import { Loader2 } from 'lucide-react'
 import { cn } from './cn'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'outline' | 'outline-danger' | 'success'
-export type ButtonSize = 'sm' | 'md' | 'lg' | 'icon' | 'icon-sm'
+export type ButtonSize = 'sm' | 'md' | 'lg' | 'icon' | 'icon-sm' | 'icon-bar'
 
 // 禁用（`disabled`）和加载中（`aria-disabled`）是同一个外观。
 // 实心的几种只靠底色看出是按钮；强制颜色模式（Windows 高对比度）会去掉底色，所以在那时补一圈系统色的边框
@@ -28,12 +28,16 @@ const pressed: Record<ButtonVariant, string> = {
   danger: 'active:opacity-80',
   success: 'active:opacity-80',
 }
+// 高度随指针类型变（index.css 的 --control-h / --control-h-sm）：粗指针 36 / 32px，细指针 32 / 28px；lg 两边都是 44px。
+// sm 的字在细指针下是 12px。非 icon 尺寸里跟在文字旁边的 size-4 图标随 --icon-inline 变（inline-icons），icon / icon-sm 里单独的图标保持 16px。
+// icon-bar 是顶栏（PageHeader）里的图标按钮：粗指针同 icon（36px，手机顶栏不变），细指针同 icon-sm（28px，40px 的顶栏上下各留 6px）
 const sizes: Record<ButtonSize, string> = {
-  sm: 'h-8 px-3 text-[0.8125rem] gap-1.5',
-  md: 'h-9 px-4 text-sm gap-2',
+  sm: 'h-control-sm px-3 text-control-sm gap-1.5 inline-icons',
+  md: 'h-control px-4 text-sm gap-2 inline-icons',
   lg: 'h-11 px-5 text-base gap-2',
-  icon: 'h-9 w-9 justify-center',
+  icon: 'size-control justify-center',
   'icon-sm': 'h-7 w-7 justify-center',
+  'icon-bar': 'size-control pointer-fine:size-7 justify-center',
 }
 
 const base = 'inline-flex shrink-0 select-none items-center rounded-md font-medium whitespace-nowrap transition-colors'

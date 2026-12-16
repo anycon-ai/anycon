@@ -68,7 +68,7 @@ export function SpaceSwitcher({ nodeId, onNavigate, variant = 'sidebar' }: { nod
             <ChevronDown className="size-4 shrink-0 text-fg-subtle" aria-hidden />
           </button>
         ) : (
-          <button type="button" data-testid="node-switcher" className="flex w-full items-center gap-2 rounded-md border border-border-strong bg-bg px-2.5 py-2 text-left text-sm hover:bg-bg-hover">
+          <button type="button" data-testid="node-switcher" className="inline-icons flex w-full items-center gap-2 rounded-md border border-border-strong bg-bg px-2.5 py-2 text-left text-sm hover:bg-bg-hover pointer-fine:py-1.5">
             {spaces.hasGroups ? <Users className="size-4 shrink-0 text-fg-subtle" /> : <Server className="size-4 shrink-0 text-fg-subtle" />}
             <span className="min-w-0 flex-1 truncate font-medium" data-testid="space-label">
               {label}
@@ -84,11 +84,11 @@ export function SpaceSwitcher({ nodeId, onNavigate, variant = 'sidebar' }: { nod
         {spaces.hasGroups ? (
           <>
             <MenuLabel>{t('spaces.title')}</MenuLabel>
-            <MenuItem testId="space-all" icon={allSelected && space === null ? <Check className="size-4" aria-hidden /> : <span className="size-4" />} onSelect={selectAll}>
+            <MenuItem testId="space-all" icon={allSelected && space === null ? <Check className="size-4" aria-hidden /> : <span className="size-icon shrink-0" />} onSelect={selectAll}>
               {t('spaces.all')}
             </MenuItem>
             {spaces.spaces.map((sp) => (
-              <MenuItem key={sp.key} testId="space-item" icon={space === sp.key ? <Check className="size-4" aria-hidden /> : <span className="size-4" />} hint={t('spaces.nodeCount', { count: sp.nodeIds.length })} onSelect={() => selectSpace(sp.key)}>
+              <MenuItem key={sp.key} testId="space-item" icon={space === sp.key ? <Check className="size-4" aria-hidden /> : <span className="size-icon shrink-0" />} hint={t('spaces.nodeCount', { count: sp.nodeIds.length })} onSelect={() => selectSpace(sp.key)}>
                 <span className="truncate">{sp.label}</span>
               </MenuItem>
             ))}

@@ -139,7 +139,7 @@ function AgentCard({ nodeId, agent, offline }: { nodeId: string; agent: AgentInf
         <div data-agent={agent.id} data-status={agent.status}>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="min-w-0 text-base font-semibold">
-              <Collapsible.Trigger className="group flex min-h-9 min-w-0 items-center gap-1.5 rounded-md text-left" aria-controls={bodyId} data-testid="agent-toggle">
+              <Collapsible.Trigger className="group flex min-h-control min-w-0 items-center gap-1.5 rounded-md text-left" aria-controls={bodyId} data-testid="agent-toggle">
                 <ChevronRight className="size-4 shrink-0 text-fg-muted transition-transform group-data-[state=open]:rotate-90" aria-hidden />
                 <AgentLabel agent={agent} />
               </Collapsible.Trigger>

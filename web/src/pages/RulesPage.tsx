@@ -331,7 +331,7 @@ export function RulesPage({ initialTab, focus }: { initialTab?: Tab; focus?: { n
                   )}
                   {staleRules.length > 0 ? (
                     <Collapsible.Root open={staleOpen || holds(staleRules)} onOpenChange={setStaleOpen} className="space-y-2" data-testid="rules-stale">
-                      <Collapsible.Trigger className="group flex min-h-9 items-center gap-1.5 text-sm font-medium text-fg-muted hover:text-fg" data-testid="rules-stale-toggle">
+                      <Collapsible.Trigger className="group flex min-h-control items-center gap-1.5 text-sm font-medium text-fg-muted hover:text-fg" data-testid="rules-stale-toggle">
                         <ChevronRight className="size-4 transition-transform group-data-[state=open]:rotate-90" aria-hidden />
                         {t('rules.stale.title', { count: staleRules.length })}
                       </Collapsible.Trigger>
@@ -345,7 +345,7 @@ export function RulesPage({ initialTab, focus }: { initialTab?: Tab; focus?: { n
                   ) : null}
                   {other.length > 0 ? (
                     <Collapsible.Root open={otherOpen || holds(other)} onOpenChange={setOtherOpen} className="space-y-2" data-testid="rules-inactive">
-                      <Collapsible.Trigger className="group flex min-h-9 items-center gap-1.5 text-sm font-medium text-fg-muted hover:text-fg" data-testid="rules-inactive-toggle">
+                      <Collapsible.Trigger className="group flex min-h-control items-center gap-1.5 text-sm font-medium text-fg-muted hover:text-fg" data-testid="rules-inactive-toggle">
                         <ChevronRight className="size-4 transition-transform group-data-[state=open]:rotate-90" aria-hidden />
                         {t('rules.inactive', { count: other.length })}
                       </Collapsible.Trigger>

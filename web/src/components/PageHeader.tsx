@@ -65,7 +65,7 @@ export function PageHeader({
   const drawerOpen = useUi((s) => s.leftDrawerOpen)
   const setDrawer = useUi((s) => s.setLeftDrawer)
   return (
-    <header className="pt-safe flex min-h-12 shrink-0 items-center gap-2 border-b border-border bg-bg px-3">
+    <header className="pt-safe flex min-h-header shrink-0 items-center gap-2 border-b border-border bg-bg px-3">
       <button
         type="button"
         aria-label={t('sidebar.menu')}

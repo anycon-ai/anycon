@@ -23,7 +23,7 @@ export const tones: Record<Tone, string> = {
  */
 export function Chip({ tone = 'neutral', children, className, testId, title, icon, dataState, dotOnMobile, pulse }: { tone?: Tone; children: ReactNode; className?: string; testId?: string; title?: string; icon?: ReactNode; dataState?: string; dotOnMobile?: boolean; pulse?: boolean }) {
   return (
-    <span data-testid={testId} data-state={dataState} title={title} className={cn('inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap', tones[tone], dotOnMobile && 'max-sm:bg-transparent max-sm:px-1', className)}>
+    <span data-testid={testId} data-state={dataState} title={title} className={cn('inline-icons inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap', tones[tone], dotOnMobile && 'max-sm:bg-transparent max-sm:px-1', className)}>
       {dotOnMobile && !icon ? <Dot tone={tone} pulse={pulse} className="sm:hidden" /> : null}
       {icon}
       <span className={cn('truncate', dotOnMobile && 'max-sm:sr-only')}>{children}</span>
@@ -81,7 +81,8 @@ export function Card({ children, className, testId, tone }: { children: ReactNod
 export function EmptyState({ icon, title, children, action }: { icon?: ReactNode; title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="mx-auto flex max-w-sm flex-col items-center gap-3 px-4 py-12 text-center">
-      {icon ? <div className="text-fg-subtle">{icon}</div> : null}
+      {/* 空状态的图标是 ≥ 24px 的装饰：线宽 1.5（DESIGN.md「图标」），调用方不用每处写 */}
+      {icon ? <div className="text-fg-subtle [&>svg]:stroke-[1.5]">{icon}</div> : null}
       <h2 className="text-base font-semibold">{title}</h2>
       {children ? <p className="text-sm text-fg-muted">{children}</p> : null}
       {action}
@@ -208,10 +209,11 @@ export function Segmented<T extends string>({ value, onChange, options, ariaLabe
           data-testid={o.testId}
           title={o.title}
           className={cn(
-            'rounded-[0.3rem] font-medium text-fg-muted transition-[color,background-color,box-shadow] hover:text-fg focus-visible:-outline-offset-2 disabled:opacity-40 data-[state=on]:bg-surface data-[state=on]:text-fg data-[state=on]:shadow-[0_1px_2px_rgb(0_0_0/0.08),0_1px_3px_rgb(0_0_0/0.06)] data-[state=on]:inset-ring data-[state=on]:inset-ring-black/5 dark:data-[state=on]:bg-fg/15 dark:data-[state=on]:inset-ring-white/5 forced-colors:data-[state=on]:bg-[Highlight] forced-colors:data-[state=on]:text-[HighlightText] forced-colors:data-[state=on]:forced-color-adjust-none',
+            'inline-icons rounded-[0.3rem] font-medium text-fg-muted transition-[color,background-color,box-shadow] hover:text-fg focus-visible:-outline-offset-2 disabled:opacity-40 data-[state=on]:bg-surface data-[state=on]:text-fg data-[state=on]:shadow-[0_1px_2px_rgb(0_0_0/0.08),0_1px_3px_rgb(0_0_0/0.06)] data-[state=on]:inset-ring data-[state=on]:inset-ring-black/5 dark:data-[state=on]:bg-fg/15 dark:data-[state=on]:inset-ring-white/5 forced-colors:data-[state=on]:bg-[Highlight] forced-colors:data-[state=on]:text-[HighlightText] forced-colors:data-[state=on]:forced-color-adjust-none',
             // fill：撑满一行、各项等宽，窄屏上文字换行而不是横向滚动
             fill ? 'min-w-0 flex-1 px-2 text-center leading-tight' : 'whitespace-nowrap',
-            size === 'sm' ? 'px-2 py-1 text-xs' : size === 'lg' ? 'min-h-11 px-4 text-sm' : fill ? 'py-1.5 text-[0.8125rem]' : 'px-3 py-1.5 text-[0.8125rem]',
+            // md 在细指针下整个控件是 --control-h（32px）：项至少是它减去外框上下各 2px，按钮里的字自己竖直居中
+            size === 'sm' ? 'px-2 py-1 text-xs' : size === 'lg' ? 'min-h-11 px-4 text-sm' : cn(fill ? 'py-1.5' : 'px-3 py-1.5', 'text-[0.8125rem] pointer-fine:min-h-[calc(var(--control-h)-0.25rem)] pointer-fine:py-0.5'),
           )}
         >
           {o.label}
@@ -265,7 +267,7 @@ export function Tabs({ items, value, onValueChange, defaultValue, ariaLabel }: {
             key={it.value}
             value={it.value}
             data-testid={it.testId}
-            className="relative shrink-0 rounded-sm px-3 py-2 text-sm font-medium whitespace-nowrap text-fg-muted hover:text-fg focus-visible:-outline-offset-2 aria-selected:text-fg-strong aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-accent"
+            className="inline-icons relative shrink-0 rounded-sm px-3 py-[calc((var(--control-h)-1lh)/2)] text-sm font-medium whitespace-nowrap text-fg-muted hover:text-fg focus-visible:-outline-offset-2 aria-selected:text-fg-strong aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-accent"
           >
             {it.label}
           </RTabs.Trigger>

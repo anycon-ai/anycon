@@ -221,7 +221,7 @@ export function FileTree({ root, rootLabel, selected, selectedIsDir, cache, expa
 }
 
 function RowIcon({ row }: { row: Extract<Row, { kind: 'entry' }> }) {
-  const cls = 'size-4 shrink-0 text-fg-subtle'
+  const cls = 'size-icon shrink-0 text-fg-subtle'
   if (row.isDir) return row.expanded ? <FolderOpen className={cls} aria-hidden /> : <Folder className={cls} aria-hidden />
   return fileKind(row.name).type === 'image' ? <FileImage className={cls} aria-hidden /> : <File className={cls} aria-hidden />
 }

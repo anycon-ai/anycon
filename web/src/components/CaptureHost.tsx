@@ -46,7 +46,7 @@ export function CaptureHost() {
         <div className="min-w-0 flex-1">
           <CaptureForm onEscape={close} compact />
         </div>
-        <button type="button" onClick={close} aria-label={t('common.close')} className="grid size-9 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover" data-testid="capture-close">
+        <button type="button" onClick={close} aria-label={t('common.close')} className="grid size-control shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-bg-hover" data-testid="capture-close">
           <X className="size-4" aria-hidden />
         </button>
       </div>

@@ -138,7 +138,7 @@ function ScopeForm({ data, requester, disabled, busy, onClose, onSave, children 
           <legend className="font-medium">{t('mirror.sharedAgents')}</legend>
           {pickedAgents.length === 0 ? <p className="rounded-md border border-border bg-bg-subtle p-2" role="status">{t('mirror.scope.empty')}</p> : null}
           {agents.map((agent) => (
-            <label key={agent.id} className="flex min-h-9 items-start gap-2">
+            <label key={agent.id} className="flex min-h-control items-start gap-2">
               <input className="mt-1 shrink-0" type="checkbox" disabled={agent.capabilities?.mirrorable !== true} checked={pickedAgents.includes(agent.id)} onChange={(e) => setPickedAgents(toggle(pickedAgents, agent.id, e.target.checked))} />
               <span className="min-w-0">
                 <span className="block truncate">{cleanHintText(agent.label) || agent.id}</span>
@@ -148,7 +148,7 @@ function ScopeForm({ data, requester, disabled, busy, onClose, onSave, children 
             </label>
           ))}
           {pickedAgents.filter((agentId) => !agents.some((agent) => agent.id === agentId)).map((agentId) => (
-            <label key={agentId} className="flex min-h-9 items-start gap-2">
+            <label key={agentId} className="flex min-h-control items-start gap-2">
               <input className="mt-1 shrink-0" type="checkbox" checked onChange={() => setPickedAgents(toggle(pickedAgents, agentId, false))} />
               <span className="min-w-0 [overflow-wrap:anywhere]">{cleanHintText(agentId)} <span className="text-xs text-fg-muted">{t('mirror.scope.agentMissing')}</span></span>
             </label>

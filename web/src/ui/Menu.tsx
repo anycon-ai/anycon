@@ -24,10 +24,15 @@ export function MenuContent({ children, className, align = 'start' }: { children
 /**
  * 菜单项。指针移上去和键盘走到都会让 Radix 把焦点放到这一项并标 `data-highlighted`：底色 `bg-hover` 给指针看；
  * 键盘走到时（`:focus-visible`）另有一圈焦点环，画在项目里面（菜单本身会滚动，往外画会被裁掉）。
+ * 单行的项正好是一个常规控件高（`--control-h`：粗指针 36px，细指针 32px）：上下内边距是控件高减去一行字的行高再对半分；
+ * 带说明小字的两行项按内容撑开。跟在文字前面的 size-4 图标随 `--icon-inline` 变（`inline-icons`）。
  * 强制颜色模式下底色被去掉，高亮改用系统的高亮色。
  */
 export const menuItemClass =
-  'group/item relative flex cursor-pointer select-none items-start gap-2 rounded-md px-2.5 py-2 text-sm focus-visible:-outline-offset-2 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-bg-hover forced-colors:data-[highlighted]:bg-[Highlight] forced-colors:data-[highlighted]:text-[HighlightText] forced-colors:data-[highlighted]:forced-color-adjust-none forced-colors:data-[highlighted]:**:text-[HighlightText]'
+  'group/item inline-icons relative flex cursor-pointer select-none items-start gap-2 rounded-md px-2.5 py-[calc((var(--control-h)-1lh)/2)] text-sm focus-visible:-outline-offset-2 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-bg-hover forced-colors:data-[highlighted]:bg-[Highlight] forced-colors:data-[highlighted]:text-[HighlightText] forced-colors:data-[highlighted]:forced-color-adjust-none forced-colors:data-[highlighted]:**:text-[HighlightText]'
+
+/** 单选 / 多选项前面的勾：和第一行文字竖直居中（控件高减去勾的大小再对半分）。Select 的列表项也用它。 */
+export const indicatorClass = 'absolute left-2.5 top-[calc((var(--control-h)-var(--icon-inline))/2)]'
 
 export function MenuItem({ children, onSelect, danger, disabled, testId, icon, hint }: { children: ReactNode; onSelect?: () => void; danger?: boolean; disabled?: boolean; testId?: string; icon?: ReactNode; hint?: string }) {
   return (
@@ -54,8 +59,8 @@ export const MenuRadioGroup = DropdownMenu.RadioGroup
 export function MenuRadioItem({ value, children, disabled, testId }: { value: string; children: ReactNode; disabled?: boolean; testId?: string }) {
   return (
     <DropdownMenu.RadioItem value={value} disabled={disabled} data-testid={testId} className={cn(menuItemClass, 'pl-8')}>
-      <DropdownMenu.ItemIndicator className="absolute left-2.5 top-2.5">
-        <Check className="size-4 text-accent-text" />
+      <DropdownMenu.ItemIndicator className={indicatorClass}>
+        <Check className="size-icon text-accent-text" />
       </DropdownMenu.ItemIndicator>
       <span className="min-w-0 flex-1">{children}</span>
     </DropdownMenu.RadioItem>
@@ -66,8 +71,8 @@ export function MenuRadioItem({ value, children, disabled, testId }: { value: st
 export function MenuCheckboxItem({ checked, onCheckedChange, children, icon, testId }: { checked: boolean; onCheckedChange: (checked: boolean) => void; children: ReactNode; icon?: ReactNode; testId?: string }) {
   return (
     <DropdownMenu.CheckboxItem checked={checked} onCheckedChange={onCheckedChange} onSelect={(e) => e.preventDefault()} data-testid={testId} className={cn(menuItemClass, 'pl-8')}>
-      <DropdownMenu.ItemIndicator className="absolute left-2.5 top-2.5">
-        <Check className="size-4 text-accent-text" />
+      <DropdownMenu.ItemIndicator className={indicatorClass}>
+        <Check className="size-icon text-accent-text" />
       </DropdownMenu.ItemIndicator>
       {icon}
       <span className="min-w-0 flex-1">{children}</span>

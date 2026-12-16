@@ -76,7 +76,7 @@ export function ClampedBlock({ children, contentClassName, testId }: { children:
           aria-controls={id}
           onClick={toggle}
           data-testid={testId ? `${testId}-toggle` : undefined}
-          className="flex min-h-9 w-full items-center justify-center gap-1 rounded-b-[inherit] border-t border-border px-3 text-sm text-accent-text hover:bg-bg-hover focus-visible:-outline-offset-2 max-md:min-h-11"
+          className="flex min-h-control w-full items-center justify-center gap-1 rounded-b-[inherit] border-t border-border px-3 text-sm text-accent-text hover:bg-bg-hover focus-visible:-outline-offset-2 max-md:min-h-11"
         >
           {open ? <ChevronUp className="size-4" aria-hidden /> : <ChevronDown className="size-4" aria-hidden />}
           {open ? t('common.showLess') : t('common.showAll')}

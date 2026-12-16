@@ -22,7 +22,7 @@ export function RadioChoices<T extends string>({ value, onValueChange, options, 
       {options.map((o) => {
         const id = `${name}-${o.value}`
         return (
-          <div key={o.value} className={cn('flex min-h-9 items-start gap-2.5 rounded-md px-1 py-1.5', o.disabled && 'opacity-50')}>
+          <div key={o.value} className={cn('flex min-h-control items-start gap-2.5 rounded-md px-1 py-1.5', o.disabled && 'opacity-50')}>
             <RadioGroup.Item
               id={id}
               value={o.value}
@@ -47,7 +47,7 @@ export function RadioChoices<T extends string>({ value, onValueChange, options, 
 /** `describedBy`：控件下面另放的说明（不在 label 里的那种）的 id，读屏念完名字再念它。 */
 export function CheckboxField({ id, checked, onCheckedChange, label, hint, disabled, testId, describedBy }: { id: string; checked: boolean; onCheckedChange: (v: boolean) => void; label: ReactNode; hint?: ReactNode; disabled?: boolean; testId?: string; describedBy?: string }) {
   return (
-    <div className={cn('flex min-h-9 items-start gap-2.5 rounded-md px-1 py-1.5', disabled && 'opacity-50')}>
+    <div className={cn('flex min-h-control items-start gap-2.5 rounded-md px-1 py-1.5', disabled && 'opacity-50')}>
       <Checkbox.Root
         id={id}
         checked={checked}

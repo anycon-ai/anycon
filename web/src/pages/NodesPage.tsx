@@ -114,9 +114,9 @@ export function NodesPage() {
                 {locked.map((n) => (
                   <li key={n.id}>
                     <Link to="/unlock/$node" params={{ node: unlockParam(n, account) }} className={rowLink} data-testid="nodes-locked-row">
-                      <Lock className="size-4 shrink-0 text-fg-subtle" aria-hidden />
+                      <Lock className="size-icon shrink-0 text-fg-subtle" aria-hidden />
                       <RowText name={cleanHintText(n.name) || n.id.slice(0, 8)} hint={t('sidebar.lockedHint')} />
-                      <ChevronRight className="size-4 shrink-0 text-fg-subtle" aria-hidden />
+                      <ChevronRight className="size-icon shrink-0 text-fg-subtle" aria-hidden />
                     </Link>
                   </li>
                 ))}
@@ -133,9 +133,9 @@ export function NodesPage() {
                 {[...removed].map((id) => (
                   <li key={id}>
                     <Link to="/n/$node" params={{ node: shortNodeId(id, order) }} className={rowLink} data-testid="nodes-removed-row">
-                      <ServerOff className="size-4 shrink-0 text-fg-subtle" aria-hidden />
+                      <ServerOff className="size-icon shrink-0 text-fg-subtle" aria-hidden />
                       <RowText name={cleanHintText(byId[id]?.name) || id.slice(0, 8)} hint={t('sidebar.removedHint')} />
-                      <ChevronRight className="size-4 shrink-0 text-fg-subtle" aria-hidden />
+                      <ChevronRight className="size-icon shrink-0 text-fg-subtle" aria-hidden />
                     </Link>
                   </li>
                 ))}

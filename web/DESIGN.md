@@ -27,6 +27,11 @@
 - 换设计稿：替换 `public/` 里的 SVG → 把外形路径同步到 `src/components/Logo.tsx`（`Logo.test.tsx` 比对三处路径是否一致）→ 重跑脚本出 PNG。
 - 所有 SVG 的外形是同一条 evenodd 路径；彩色版的三层渐变都裁在这条路径里面。
 
+界面图标（lucide）：
+
+- **尺寸**：跟在文字旁边的图标（按钮 `sm` / `md`、菜单项、左栏的行、标签页、分段控件、chip、列表行）随指针类型变：粗指针 16px、细指针 14px。写 `size-icon`；按钮、菜单项、左栏的行、标签页、分段控件、chip 上用 `inline-icons`，把直接子元素里的 `size-4` 图标换成 `size-icon`，调用方照写 `size-4`。单独的图标按钮（`icon` / `icon-sm` / `icon-bar`）里的图标两边都是 16px；本来就是 `size-3.5` / `size-3` 的小图标不变。
+- **线宽**：用 lucide 的默认值（2），不覆盖，也不写等于默认值的 `strokeWidth={2}`。只有一种例外：≥ 24px 的装饰 / 空状态图标用 `1.5`（`EmptyState` 和工具图片的占位信息自动给，别处写 `strokeWidth={1.5}`）。自己画的 SVG（`StatusDot` 的状态形状和连接图标、图表、进度环、连接示意图、Logo、左栏的钉住图标）按各自的几何需要写，不受这条约束。
+
 ## 颜色 token
 
 用 CSS 变量定义，`@theme inline` 映射成 Tailwind 工具类（`bg-bg`、`text-fg-muted`、`border-border`、`bg-accent` …）。`<html class="dark">` 切换暗色；偏好为「跟随系统」时由 `ThemeEffects` 监听 `prefers-color-scheme`。`index.html` 在首帧前加载 `/theme.js` 套用主题，避免闪白（CSP 不允许内联脚本）。
@@ -76,7 +81,7 @@
 
 - 消息之间的间距是变量 `--msg-gap`（默认 `1.25rem`，紧凑模式 `0.625rem`）。
 - 圆角：`sm 6px`（小控件）、`md 10px`（按钮、输入框）、`lg 14px`（卡片、弹层）；用户消息气泡 `rounded-2xl`、`bg-muted` 浅灰底、正文色字；输入框是 `rounded-2xl` 的圆角框。
-- 点击目标：任何可点的东西至少 24×24px，粗指针（触屏，`pointer-coarse:`）上 44px；常规控件 36px 高（按钮 `md`、左栏的行），手机输入区按钮 40px。看得见的部分更小的（对话框右上角的关闭按钮 28px）在粗指针上用 `::after` 把点击区扩到 44px，外观不变；扩出去的点击区不互相重叠、不伸出屏幕。句子里的链接不算。
+- 点击目标：任何可点的东西至少 24×24px（细指针上最小的是 28px 的小按钮和图标按钮），粗指针（触屏，`pointer-coarse:`）上 44px；常规控件高 `--control-h`（按钮 `md`、输入框、下拉触发器、左栏的行、菜单项、标签页）：粗指针 36px、细指针 32px，手机输入区按钮 40px。看得见的部分更小的（对话框右上角的关闭按钮 28px）在粗指针上用 `::after` 把点击区扩到 44px，外观不变；扩出去的点击区不互相重叠、不伸出屏幕。句子里的链接不算。
 - 安全区（刘海、Home 条；横屏 iPhone 的刘海在左边或右边）是 `index.css` 里的工具类，四个方向都有，和 `p-*` 按 Tailwind 的规则叠：
   - `pt-safe` / `pb-safe` / `pl-safe` / `pr-safe`：那一边只有安全区，给那一边没有别的内边距的元素（顶栏）；
   - `pt-safe-N` / `pb-safe-N` / `pl-safe-N` / `pr-safe-N`：那一边取 N 档间距和安全区的较大值（`pb-safe-4` = `max(1rem, env(safe-area-inset-bottom))`），没有刘海的设备上就是 `pb-4`。元素本来有内边距时用这个：`py-8 pb-safe` 会把底边距盖成安全区，没有刘海时是 0。
@@ -95,7 +100,18 @@
 
 字号一律用 `rem` / `em`，不用 `px`（`px` 不随用户的字号设置变）。`h1`–`h3` 在 base 层带 `text-wrap: balance`，折行时各行长短接近；不给带底色或边框的块用它（它不改变块的宽度，右边会空出一截）。
 
-固定的层级（相对根字号）：页面标题 `1.25rem / 600`，区块标题 `0.75rem / 600 / 大写 / 字距`，正文 `0.9375rem`，控件 `0.8125–0.875rem`，辅助信息 `0.75rem`。代码一律 `--font-mono`，`0.8125rem`。中文回退到 PingFang SC / Noto Sans CJK / 微软雅黑。
+固定的层级（相对根字号）：
+
+| 层级 | 写法 | 粗指针（触屏） | 细指针（鼠标 / 触控板） |
+|---|---|---|---|
+| 页面标题 | `text-xl` / 600 | 20px | 20px |
+| 对话正文、Markdown | `0.9375rem` | 15px | 15px |
+| 界面文字（左栏、菜单、按钮、输入框、标签页、列表行、表格） | `text-sm` | 14px | **13px** |
+| 小控件的字（按钮 `sm`） | `text-control-sm` | 13px | **12px** |
+| 辅助信息、区块标题（`0.75rem / 600 / 大写 / 字距`） | `text-xs` | 12px | 12px |
+| 代码 | `--font-mono`，`0.8125rem` | 13px | 13px |
+
+像素是根字号 16px（「中」档）时的值。`text-sm` 就是「界面文字」这一档：细指针下 `index.css` 把 Tailwind 的 `--text-sm`（和它的行高，收到 18px）改成 `0.8125rem`，所有 `text-sm` 一起变，调用方不写 `pointer-fine:`。「文字大小 = 小」时不叠加：那一档根字号已经是 87.5%，再缩一级界面文字只剩 11.4px，所以 `html[data-font='sm']` 下 `--text-sm` 保持 `0.875rem`（12.25px）；三档的界面文字是 12.25 / 13 / 14.6px，仍然单调。输入框在粗指针上至少 16px（防 iOS 聚焦放大）不受影响。中文回退到 PingFang SC / Noto Sans CJK / 微软雅黑。
 
 ## 暗色
 
@@ -109,7 +125,7 @@
 
 ## 组件约定
 
-- **按钮** `Button`（长得像按钮的链接用 `buttonClass(variant, size)`，不抄 class）：`primary`（每个区域至多一个）/ `secondary` / `outline` / `ghost` / `danger` / `outline-danger` / `success`；`sm` 32px、`md` 36px、`lg` 44px、`icon` 36px。加载态（`loading`）显示转圈、外观同禁用、点了没反应（也不提交表单），但不设 `disabled`：禁用的按钮会丢掉焦点，键盘用户按下去焦点就掉回 `<body>`；用 `aria-disabled` + `aria-busy` 告诉读屏。每种按钮都有按下态（`active:`）：触屏上没有悬停态，全局又关了点击高亮，没有它按下去没有任何变化。
+- **按钮** `Button`（长得像按钮的链接用 `buttonClass(variant, size)`，不抄 class）：`primary`（每个区域至多一个）/ `secondary` / `outline` / `ghost` / `danger` / `outline-danger` / `success`；高度随指针类型变：`sm` 32 / 28px（细指针下字 12px）、`md` 36 / 32px、`icon` 36 / 32px（粗指针 / 细指针），`icon-sm` 两边都是 28px，`lg` 两边都是 44px（登录、配对页的主操作）；`icon-bar` 是顶栏里的图标按钮，粗指针同 `icon`（36px）、细指针同 `icon-sm`（28px）。顶栏 `PageHeader` 高 `--header-h`：粗指针 48px、细指针 40px，里面的文字按钮用 `sm`、图标按钮用 `icon-bar`；左栏顶部 Logo 那一行在细指针下也是 40px，下沿和顶栏的分隔线对齐。加载态（`loading`）显示转圈、外观同禁用、点了没反应（也不提交表单），但不设 `disabled`：禁用的按钮会丢掉焦点，键盘用户按下去焦点就掉回 `<body>`；用 `aria-disabled` + `aria-busy` 告诉读屏。每种按钮都有按下态（`active:`）：触屏上没有悬停态，全局又关了点击高亮，没有它按下去没有任何变化。
 - **主次**：一行动作里只有一个 `primary`，其余用 `outline`；不常用的旁支（「记成规则」）用 `ghost`、放在行尾（`ml-auto`）。删除这类破坏性但有确认框的动作也放行尾，用 `ghost` 加 `text-danger`，不和主按钮抢。
   - 权限 / 计划 / 提问卡片（`PermissionCard`，「待处理」里是同一张）：第一个 `allow_once`（允许这一次、开始实现、提交回答）是 `primary`；本次会话都允许、拒绝、跳过、继续规划是 `outline`——拒绝不是破坏性操作，不用红色。切到危险模式或看不到补丁内容时（卡片是红色调），允许类选项是 `danger` / `outline-danger`。
   - 清单详情：待验收的项主按钮是「完成」，其余状态是「让 agent 处理」；「完成」「交给 Twin」是 `outline`。
@@ -124,12 +140,12 @@
 - **复制按钮** `CopyButton`：结果（「已复制」/「复制失败」）写进按钮后面一个只给读屏的 `role="status"`，不用 toast——模态框打开时 App 根节点是 `aria-hidden`，toast 在那里面读屏听不到。失败看得见：图标换成警告、按钮上显示「复制失败」（只有图标的也显示），过一会儿恢复。反馈期间按钮照样能点。只有图标时才设 `aria-label`，显示文字时文字就是名称。
 - **状态 chip** `Chip`：圆角胶囊，底色用 `*-subtle`、文字用对应状态色。会话状态：运行中 accent、等待审批 warning、出错 danger、其余中性。同一个状态只说一次：会话卡片上不再另挂「1 个待审批」，等审批的请求有 2 个以上时数量并进状态 chip（「等待审批 · 2」）；左栏会话行首已经是「!」，待审批数是 1 时不画数字，≥ 2 才画（读屏的名称里总有数量）；摘要和标题一样时不显示摘要那一行。`dotOnMobile`：窄屏上文字只留给读屏，看得见的是 `icon`；没给 `icon` 时退成一个按语气着色的圆点——圆点只靠颜色，所以要在窄屏上分得清的状态各给一个不同的图标。
 - **状态的形状**（`components/StatusDot.tsx`，状态不只靠颜色）：会话状态各有各的形状——运行中 / 启动中是会呼吸的实心点，空闲是实心点，结束是空心圈，等审批是「!」，排队是钟，中断是暂停，出错是「×」。出错不能画成实心红点：那是「未读」的小红点。节点连接状态也各有图标：已连上是对勾圈，对端离线是断开的云，和 hub 断开是断开的 Wi-Fi，握手失败是拔下的插头，连接中是转圈。形状都画成 `currentColor`、对读屏隐藏，颜色和文字由外面给；顶栏的连接状态和会话状态 chip 用 `dotOnMobile` 并带上这些图标，手机上只剩图标也分得清。顶栏的连接状态（`node-status`）在 ≥ 768px、连接正常时不显示（`md:sr-only`，仍在 DOM 里、读屏读得到）：左栏的节点切换器已经有状态点；其它状态照常显示，手机上一直显示图标。
-- **当前项**（左栏里正在看的那一行、导航里的当前去处）：`bg-accent-subtle` 底，外加 `aria-current`；底色在强制颜色模式下会被去掉，所以那时另画一圈 1px 的 outline。左栏的行 ≥ 36px 高，按下时有 `active:` 反馈（触屏上没有悬停态）。
-- **分支 chip** `BranchChip`（会话页底部：输入框上方靠右，ADR-34）：`⑂ 分支 ← base ↑N ↓N · N 个未提交`，胶囊保持 chip 大小、外面的按钮 ≥ 36px；`creating` 转圈 + 文字、`missing` / `failed` 警告图标 + 文字、`kept` / `removed` 中性并带状态词，状态不只靠颜色。手机（< 768px）在「⚙」底部弹层里。
-- **单选 / 复选** `RadioChoices` / `CheckboxField`（`ui/Choice.tsx`，Radix RadioGroup / Checkbox）：每项是一整行可点的标签（≥ 36px），可带一行小字说明（`fg-muted`）；归档 / 删除 worktree 的确认框和节点设置的 worktree 删除框用它。单选的圆点在强制颜色模式下画成 `CanvasText`。
-- **菜单** `Menu*`（`ui/Menu.tsx`，Radix DropdownMenu）：指针移上去的高亮是 `bg-hover` 底；键盘走到的项另有一圈焦点环，画在项目里面（菜单自己会滚动），和全站一样是 `accent`。强制颜色模式下高亮项是 `Highlight` / `HighlightText`。
-- **下拉** `Select` / `SelectOption` / `SelectGroup`（`ui/Select.tsx`，Radix Select）：全站只有这一套，不用原生 `<select>`（弹层由系统画，深色主题下颜色、圆角、字号都对不上）。触发器和输入框一个样子：36px 高（粗指针 44px）、`border-strong` 边框、`rounded-md`，右侧 `fg-subtle` 的向下箭头，文字放不下就截断；没选时显示 `placeholder`（`fg-subtle`）。弹层和菜单同一套：`surface` 底、选中项前面一个 `accent-text` 的对勾、可带一行小字说明（只在列表里，触发器上不显示）、分组有小标题、项多了自己滚动（细滚动条），高度不超过可用空间；粗指针上每项 ≥ 44px。放在 `Field` 里时自动带上 `aria-describedby`（提示、错误），出错时 `aria-invalid` 让边框变红；要随 `<form>` 提交就给 `name`（渲染一个隐藏输入）。值是字符串，`""` 也是合法的一项（「默认」「不使用」），由组件统一换成内部的占位值，调用处不用管。测试用 `data-testid`（在触发器上）和触发器上的 `data-value` 读当前值；单元测试用 `src/test/select.ts` 的 `chooseOption` / `optionsOf` / `groupsOf` / `waitForOption`，e2e 用 `e2e/helpers/ui.ts` 的 `chooseOption` / `expectChosen`。输入框的候选值（`<datalist>`）不是下拉，照旧用原生的：那里可以自由输入，候选只是提示。
-- **折叠段** `Disclosure`（`ui/Disclosure.tsx`）：取代原生 `<details>` 和手写的展开按钮（清单的「已关闭」「重复」分组、权限卡片的「详情」、图表下的数据表、流程里的报告和输出、编辑器的「更多」等）。标题行是一个 `<button aria-expanded aria-controls>`，整行可点，≥ 36px（粗指针 44px）；箭头在标题前，收起朝右、展开朝下，转动有过渡，减少动态时直接到终态；标题 `fg-muted`，悬停变 `fg`，字号跟外层。收起时内容默认卸载；里面有还没提交的输入（审计页的筛选、编辑器「更多」里的标识符草稿）时用 `keepMounted`，只隐藏不卸载。列表里的分组标题给 `heading`，按钮包在那一级标题里。对话流里的一行灰字（思考行、工具行、答复过的审批行、子 agent 行）不用它：它们是一组，有自己的行样式——文字和正文左边对齐、箭头在行尾、行高很紧。
+- **当前项**（左栏里正在看的那一行、导航里的当前去处）：`bg-accent-subtle` 底，外加 `aria-current`；底色在强制颜色模式下会被去掉，所以那时另画一圈 1px 的 outline。左栏的行至少一个常规控件高（粗指针上 44px，细指针 32px），按下时有 `active:` 反馈（触屏上没有悬停态）。
+- **分支 chip** `BranchChip`（会话页底部：输入框上方靠右，ADR-34）：`⑂ 分支 ← base ↑N ↓N · N 个未提交`，胶囊保持 chip 大小、外面的按钮至少一个常规控件高（`min-h-control`）；`creating` 转圈 + 文字、`missing` / `failed` 警告图标 + 文字、`kept` / `removed` 中性并带状态词，状态不只靠颜色。手机（< 768px）在「⚙」底部弹层里。
+- **单选 / 复选** `RadioChoices` / `CheckboxField`（`ui/Choice.tsx`，Radix RadioGroup / Checkbox）：每项是一整行可点的标签（至少一个常规控件高），可带一行小字说明（`fg-muted`）；归档 / 删除 worktree 的确认框和节点设置的 worktree 删除框用它。单选的圆点在强制颜色模式下画成 `CanvasText`。
+- **菜单** `Menu*`（`ui/Menu.tsx`，Radix DropdownMenu）：指针移上去的高亮是 `bg-hover` 底；键盘走到的项另有一圈焦点环，画在项目里面（菜单自己会滚动），和全站一样是 `accent`。单行的项正好一个常规控件高（粗指针 36px、细指针 32px），带说明小字的两行项按内容撑开；`Select` 的列表项和它一致。强制颜色模式下高亮项是 `Highlight` / `HighlightText`。
+- **下拉** `Select` / `SelectOption` / `SelectGroup`（`ui/Select.tsx`，Radix Select）：全站只有这一套，不用原生 `<select>`（弹层由系统画，深色主题下颜色、圆角、字号都对不上）。触发器和输入框一个样子：常规控件高（细指针 32px，粗指针 44px）、`border-strong` 边框、`rounded-md`，右侧 `fg-subtle` 的向下箭头，文字放不下就截断；没选时显示 `placeholder`（`fg-subtle`）。弹层和菜单同一套：`surface` 底、选中项前面一个 `accent-text` 的对勾、可带一行小字说明（只在列表里，触发器上不显示）、分组有小标题、项多了自己滚动（细滚动条），高度不超过可用空间；粗指针上每项 ≥ 44px。放在 `Field` 里时自动带上 `aria-describedby`（提示、错误），出错时 `aria-invalid` 让边框变红；要随 `<form>` 提交就给 `name`（渲染一个隐藏输入）。值是字符串，`""` 也是合法的一项（「默认」「不使用」），由组件统一换成内部的占位值，调用处不用管。测试用 `data-testid`（在触发器上）和触发器上的 `data-value` 读当前值；单元测试用 `src/test/select.ts` 的 `chooseOption` / `optionsOf` / `groupsOf` / `waitForOption`，e2e 用 `e2e/helpers/ui.ts` 的 `chooseOption` / `expectChosen`。输入框的候选值（`<datalist>`）不是下拉，照旧用原生的：那里可以自由输入，候选只是提示。
+- **折叠段** `Disclosure`（`ui/Disclosure.tsx`）：取代原生 `<details>` 和手写的展开按钮（清单的「已关闭」「重复」分组、权限卡片的「详情」、图表下的数据表、流程里的报告和输出、编辑器的「更多」等）。标题行是一个 `<button aria-expanded aria-controls>`，整行可点，至少一个常规控件高（细指针 32px，粗指针 44px）；箭头在标题前，收起朝右、展开朝下，转动有过渡，减少动态时直接到终态；标题 `fg-muted`，悬停变 `fg`，字号跟外层。收起时内容默认卸载；里面有还没提交的输入（审计页的筛选、编辑器「更多」里的标识符草稿）时用 `keepMounted`，只隐藏不卸载。列表里的分组标题给 `heading`，按钮包在那一级标题里。对话流里的一行灰字（思考行、工具行、答复过的审批行、子 agent 行）不用它：它们是一组，有自己的行样式——文字和正文左边对齐、箭头在行尾、行高很紧。
 - **卡片**：1px `border` + `surface` 底；需要强调时换 `border-warning/50`（待审批）或 `border-danger/50`。
 - **待审批横幅**（手机，`ApprovalBanner`）：中性底（`bg-subtle`）、正文色字，琥珀色只用在图标和上边框（`border-warning/40`）：整条染色会和下面的输入框抢。
 - **数字和图表**（Twin 页「今天」「趋势」）：数字块是底色比卡片暗一档（`bg-subtle`）、不画边框的小块：带图标的标签、大号数字（比例数字，不用 `tabular-nums`）、一条小图、一行脚注；表格和坐标里的数字才用 `tabular-nums`。对上限的用量画细进度条：轨道是同色的 `-subtle`，80% 起换 warning、用满换 danger，旁边总有「还剩 N 次」这样的文字。图是普通的 div，不引入图表库：柱子最宽 24px、顶端 4px 圆角、底端方角，分段之间留 2px 底色的缝、不画边框；网格线是实线细线（`border`）；颜色只用 token，按作用选（主角 accent-text、失败 danger、其余 `fg-subtle`），图例总在，读数放在图外的一行里（不浮在柱子上），每张图都有一张表可看全部数字。改配色或加颜色前用对比度 / 色觉校验过浅深两套底色。
@@ -154,5 +170,7 @@
 | < 768px | 单栏栈式；左栏是抽屉（顶栏菜单按钮）；会话页右栏是抽屉（顶栏「ⓘ」）；选项收进输入框左侧的「⚙」底部弹层 |
 | 768–1199px | 左栏（260px，可取消固定，`⌘B`，状态记在 localStorage；取消固定后留 48px 窄条，悬停浮出）+ 主区；右栏变成右侧抽屉 |
 | ≥ 1200px | 左栏 + 主区 + 右栏（320px，可收起，状态记在 localStorage） |
+
+密度按指针类型分，不按宽度分：粗指针（触屏，包括宽屏的平板）用宽松的一套，细指针（鼠标 / 触控板，包括窄窗口的桌面浏览器）用紧凑的一套（界面文字、控件高、顶栏高、行内图标，见「字号」「间距」「组件约定」）。尺寸写成 `index.css` 里随 `@media (pointer: fine)` 变的变量（`--text-sm`、`--control-h`、`--control-h-sm`、`--control-text-sm`、`--header-h`、`--icon-inline`），类名是 `h-control` / `min-h-control` / `h-control-sm` / `h-header` / `size-icon` / `text-control-sm`，不在调用处写 `pointer-fine:`。
 
 表里的像素是浏览器默认字号 16px 时的值。断点都用 `rem` 写：CSS 里是 Tailwind 的 `sm` / `md` / `xl`（`40rem` / `48rem` / `75rem`），JS 里的媒体查询（`useMediaQuery`）也写 `rem`（`48rem`、`75rem`、`40rem`），不写 `px`——用户调大了浏览器的默认字号时，媒体查询里的 `rem` 跟着变，`px` 不变，两边就会在不同的宽度切换布局。

@@ -8,7 +8,7 @@ export function FollowUpToggle({ on, onToggle, disabled }: { on: boolean; onTogg
   const { t } = useTranslation()
   const label = on ? t('followUp.unmark') : t('followUp.mark')
   return (
-    <Button variant="ghost" size="icon" aria-label={label} title={label} aria-pressed={on} disabled={disabled} onClick={onToggle} className={cn(on && 'text-info')} data-testid="follow-up-toggle">
+    <Button variant="ghost" size="icon-bar" aria-label={label} title={label} aria-pressed={on} disabled={disabled} onClick={onToggle} className={cn(on && 'text-info')} data-testid="follow-up-toggle">
       <Flag className={cn('size-4', on && 'fill-current')} aria-hidden />
     </Button>
   )

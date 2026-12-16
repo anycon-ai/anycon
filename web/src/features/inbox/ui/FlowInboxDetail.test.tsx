@@ -285,7 +285,7 @@ it('retries a failed merge pause snapshot read with an armed small button outsid
   expect(await screen.findByText('Could not load the flow run.')).toHaveClass('text-danger')
   const retry = screen.getByRole('button', { name: 'Retry' })
   expect(retry.closest('p')).toBeNull()
-  expect(retry).toHaveClass('h-8')
+  expect(retry).toHaveClass('h-control-sm')
   await waitFor(() => expect(retry).toBeEnabled(), { timeout: 3000 })
   rpc.handlers[METHODS.FLOW_RUN_GET] = () => ({ run, flow: builtinFlow({ id: 'mine', body: [
     { kind: 'parallel', id: 'p', title: 'Together', branches: [{ body: [] }, { body: [] }] },

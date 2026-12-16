@@ -48,7 +48,7 @@ export function WorkspacePending({ stacked = false }: { stacked?: boolean }) {
   }
   return (
     <div data-testid="new-session-workspace-pending" role="status">
-      <div className="flex min-h-9 items-center gap-3">
+      <div className="flex min-h-control items-center gap-3">
         <span className="shrink-0 text-[0.8125rem] font-medium text-fg-muted">{t('workspace.label')}</span>
         <span className="inline-flex items-center gap-1.5 text-xs text-fg-subtle">
           <Spinner className="size-3.5" />

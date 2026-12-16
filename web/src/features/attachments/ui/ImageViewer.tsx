@@ -113,7 +113,7 @@ export function ImageViewer({ open, onOpenChange, image }: { open: boolean; onOp
                 {describeImage(image)}
               </RDialog.Description>
             </div>
-            <a href={image.url} download={nameForMime(image.name, image.mime)} data-testid="attachment-download" className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border-strong px-3 text-[0.8125rem] font-medium text-fg hover:bg-bg-hover">
+            <a href={image.url} download={nameForMime(image.name, image.mime)} data-testid="attachment-download" className="inline-flex h-control-sm shrink-0 items-center gap-1.5 rounded-md border border-border-strong px-3 text-control-sm font-medium text-fg hover:bg-bg-hover">
               <Download className="size-4" aria-hidden />
               {t('attachment.download')}
             </a>

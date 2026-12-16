@@ -68,7 +68,7 @@ function SelectionCaptureButton() {
         setSel(null)
       }}
       style={{ position: 'fixed', left: Math.max(8, sel.x - 60), top: sel.y + 8 }}
-      className="z-40 inline-flex min-h-9 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-sm font-medium shadow-pop hover:bg-bg-hover"
+      className="z-40 inline-flex min-h-control items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-sm font-medium shadow-pop hover:bg-bg-hover"
       data-testid="selection-add-todo"
     >
       <ListPlus className="size-4" aria-hidden />

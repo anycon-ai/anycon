@@ -380,7 +380,7 @@ export function StatePanel({ item }: { item: ViewTodo }) {
               <p className="text-xs text-fg-subtle">{t('todos.runState.panel.untrusted')}</p>
               <label className="flex flex-col gap-1 text-xs font-medium text-fg-muted">
                 {t('todos.runState.panel.filter')}
-                <Input value={prefix} onChange={(e) => setPrefix(e.target.value)} className="!h-9 w-full max-w-72 font-mono" data-testid="todo-state-prefix" />
+                <Input value={prefix} onChange={(e) => setPrefix(e.target.value)} className="!h-control w-full max-w-72 font-mono" data-testid="todo-state-prefix" />
               </label>
               {page && prefix !== '' ? <p className="text-xs text-fg-subtle">{t('todos.runState.panel.matched', { matched: page.matched, total: page.total })}</p> : null}
               {page === null ? (

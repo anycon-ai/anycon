@@ -171,7 +171,7 @@ function FilesBrowser({ nodeId, entry, path }: { nodeId: string; entry: NodeEntr
             <>
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-bar"
                 aria-label={showHidden ? t('files.hiddenHide') : t('files.hiddenShow')}
                 title={showHidden ? t('files.hiddenHide') : t('files.hiddenShow')}
                 aria-pressed={showHidden}
@@ -180,7 +180,7 @@ function FilesBrowser({ nodeId, entry, path }: { nodeId: string; entry: NodeEntr
               >
                 {showHidden ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
               </Button>
-              <Button variant="ghost" size="icon" aria-label={t('files.refresh')} title={t('files.refresh')} onClick={refresh} disabled={!online} data-testid="files-refresh">
+              <Button variant="ghost" size="icon-bar" aria-label={t('files.refresh')} title={t('files.refresh')} onClick={refresh} disabled={!online} data-testid="files-refresh">
                 <RefreshCw className="size-4" />
               </Button>
             </>
@@ -235,13 +235,13 @@ function ProjectList({ node, entry }: { node: string; entry: NodeEntry }) {
         {sorted.map((p) => (
           <li key={p.name}>
             {p.missing ? (
-              <span className="flex min-h-9 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-fg-subtle" data-testid="files-project-missing">
+              <span className="flex min-h-control items-center gap-2 rounded-md px-2 py-1.5 text-sm text-fg-subtle" data-testid="files-project-missing">
                 <Folder className="size-4 shrink-0" aria-hidden />
                 <span className="min-w-0 truncate">{p.name}</span>
                 <Chip tone="warning">{t('files.missingProject')}</Chip>
               </span>
             ) : (
-              <PathLink node={node} path={p.name} className="flex min-h-9 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-bg-hover" testId="files-project">
+              <PathLink node={node} path={p.name} className="flex min-h-control items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-bg-hover" testId="files-project">
                 <Folder className="size-4 shrink-0 text-fg-subtle" aria-hidden />
                 <span className="min-w-0 truncate">{p.name}</span>
               </PathLink>

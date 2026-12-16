@@ -67,7 +67,7 @@ export function OwnerPasswordDialog({ nodeId, failure, onClose, onSubmit, descri
           </p>
           <p className="text-sm text-fg-muted" data-testid="owner-machine-hint">{machineHint ?? t('ownerConfirm.onTheMachine')}</p>
           <div className="flex flex-wrap justify-end gap-2">
-            <Link to="/n/$node/settings" params={{ node: nodeParam }} search={{ tab: 'enroll' }} onClick={onClose} className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm text-accent-text hover:bg-bg-hover" data-testid="owner-open-enroll">
+            <Link to="/n/$node/settings" params={{ node: nodeParam }} search={{ tab: 'enroll' }} onClick={onClose} className="inline-flex h-control items-center rounded-md border border-border px-3 text-sm text-accent-text hover:bg-bg-hover" data-testid="owner-open-enroll">
               {t('ownerConfirm.openEnroll')}
             </Link>
             <Button variant="primary" onClick={onClose}>

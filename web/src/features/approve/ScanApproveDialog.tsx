@@ -194,7 +194,7 @@ function ScanSession({ onClose }: { onClose: () => void }) {
             <Spinner className="text-white" />
           </div>
         ) : (
-          <ScanLine className="pointer-events-none absolute inset-8 size-auto text-white/70" aria-hidden strokeWidth={0.75} />
+          <ScanLine className="pointer-events-none absolute inset-8 size-auto text-white/70" aria-hidden strokeWidth={1.5} />
         )}
       </div>
 

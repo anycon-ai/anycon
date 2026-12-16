@@ -224,7 +224,7 @@ export function CaptureForm({ autoFocus = true, onEscape, compact }: { autoFocus
           </Opt>
         ) : null}
         <Opt label={t('todos.project')} htmlFor={`${ids}-project`} compact={compact}>
-          <Input id={`${ids}-project`} value={project} onChange={(e) => setProject(e.target.value)} list={`${ids}-projects`} className={compact ? '!h-9 w-32' : undefined} placeholder={t('todos.none')} data-testid="capture-project" />
+          <Input id={`${ids}-project`} value={project} onChange={(e) => setProject(e.target.value)} list={`${ids}-projects`} className={compact ? '!h-control w-32' : undefined} placeholder={t('todos.none')} data-testid="capture-project" />
           <datalist id={`${ids}-projects`}>
             {projects.map((p) => (
               <option key={p} value={p} />
@@ -232,7 +232,7 @@ export function CaptureForm({ autoFocus = true, onEscape, compact }: { autoFocus
           </datalist>
         </Opt>
         <Opt label={t('todos.due')} htmlFor={`${ids}-due`} compact={compact}>
-          <Input id={`${ids}-due`} type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} className={compact ? '!h-9 w-auto' : 'min-w-0'} data-testid="capture-due" />
+          <Input id={`${ids}-due`} type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} className={compact ? '!h-control w-auto' : 'min-w-0'} data-testid="capture-due" />
         </Opt>
         {repeatSupported ? (
           <Opt label={t('todos.repeat.label')} compact={compact}>

@@ -725,8 +725,14 @@ describe('Codex: tool_call shapes (titles and icons come from category and detai
     return buildView(evs(calls.map((c) => ({ ...c }) as never))).blocks
   }
 
-  it('titles each block from detail / title and never shows the item type or the shell wrapper', () => {
+  /** 连在一起的 4 步以上收成一行摘要：先展开。 */
+  async function expandSteps(): Promise<void> {
+    await userEvent.click(within(screen.getByTestId('step-group')).getByRole('button', { expanded: false }))
+  }
+
+  it('titles each block from detail / title and never shows the item type or the shell wrapper', async () => {
     render(<MessageList {...listProps({ blocks: blocks() })} />)
+    await expandSteps()
     const tools = screen.getAllByTestId('tool-block')
     expect(tools.map((t) => t.getAttribute('data-category'))).toEqual(['shell', 'file_edit', 'file_edit', 'mcp', 'subagent', 'search', 'file_read', 'other'])
     const button = (i: number): string => within(tools[i]!).getAllByRole('button')[0]!.textContent ?? ''
@@ -743,24 +749,29 @@ describe('Codex: tool_call shapes (titles and icons come from category and detai
     for (const t of tools) for (const raw of RAW_NAMES) expect(t.textContent).not.toContain(raw)
   })
 
-  it('renders by category: a Codex item type and a Claude Code tool name of the same category look the same, and an unknown name still follows its category (no per-tool icon)', () => {
+  it('renders by category: a Codex item type and a Claude Code tool name of the same category look the same, and an unknown name still follows its category (no per-tool icon)', async () => {
     const mk = (name: string, category: 'shell' | 'file_edit', extra: object = {}) => ({ type: 'tool_call' as const, id: name, name, category, title: 'x', input: {}, ...extra })
     const { container } = render(
       <MessageList
         {...listProps({
-          blocks: buildView(evs([mk('Bash', 'shell'), mk('commandExecution', 'shell'), mk('some-future-shell-tool', 'shell'), mk('Edit', 'file_edit'), mk('fileChange', 'file_edit')])).blocks,
+          blocks: buildView(evs([mk('Bash', 'shell'), mk('commandExecution', 'shell'), mk('some-future-shell-tool', 'shell'), mk('Edit', 'file_edit'), mk('fileChange', 'file_edit')].flatMap((c) => [c, { type: 'tool_result' as const, id: c.id, output: '', is_error: false }]))).blocks,
         })}
       />,
     )
+    await expandSteps()
     const rows = [...container.querySelectorAll('[data-testid="tool-block"]')]
     expect(rows.map((b) => b.getAttribute('data-category'))).toEqual(['shell', 'shell', 'shell', 'file_edit', 'file_edit'])
-    // 收起时是一行灰字：前面不再有图标（只剩末尾的展开箭头 / 运行中转圈）
-    for (const r of rows) expect(r.querySelector('button > svg:first-child')).toBeNull()
+    // 图标只看类别：同一类的几行图标一样，两类之间不一样
+    const icon = (r: Element): string => r.querySelector('button svg')?.getAttribute('class') ?? ''
+    expect(new Set(rows.slice(0, 3).map(icon)).size).toBe(1)
+    expect(new Set(rows.slice(3).map(icon)).size).toBe(1)
+    expect(icon(rows[0]!)).not.toBe(icon(rows[3]!))
   })
 
   it('shows a multi-file fileChange as one diff section per file, named by path', async () => {
     const user = userEvent.setup()
     render(<MessageList {...listProps({ blocks: blocks() })} />)
+    await expandSteps()
     const edit = screen.getAllByTestId('tool-block')[2]!
     await user.click(within(edit).getAllByRole('button')[0]!)
     const files = await within(edit).findAllByTestId('diff-file')

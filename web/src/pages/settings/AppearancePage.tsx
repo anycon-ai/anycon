@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { canVibrate, playChime, vibrateOnce } from '@/features/session/feedback'
 import { zoomPlatform } from '@/lib/zoom'
-import { usePrefs, type EnterBehavior, type FontSize, type LanguagePref, type ThemePref, type ThinkingDisplay } from '@/stores/prefs'
+import { usePrefs, type EnterBehavior, type FontSize, type LanguagePref, type ThemePref, type ThinkingDisplay, type ToolStepsDisplay } from '@/stores/prefs'
 import { Card, Segmented, Switch } from '@/ui/Misc'
 
 function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
@@ -92,6 +92,17 @@ export function AppearancePage() {
               { value: 'collapsed', label: t('appearance.collapsed') },
               { value: 'expanded', label: t('appearance.expanded') },
               { value: 'hidden', label: t('appearance.hidden') },
+            ]}
+          />
+        </Row>
+        <Row label={t('appearance.toolSteps')} hint={t('appearance.toolStepsHint')}>
+          <Segmented<ToolStepsDisplay>
+            ariaLabel={t('appearance.toolSteps')}
+            value={p.toolSteps}
+            onChange={(v) => p.set({ toolSteps: v })}
+            options={[
+              { value: 'grouped', label: t('appearance.toolStepsGrouped') },
+              { value: 'all', label: t('appearance.toolStepsAll') },
             ]}
           />
         </Row>

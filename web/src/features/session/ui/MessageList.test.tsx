@@ -5,6 +5,7 @@ import { ev, evs, resetSeq } from '@/test/factories'
 import { resetViewport, setViewport } from '@/test/viewport'
 import type { PendingMessage } from '@/stores/drafts'
 import type { Event, ToolResultDetail } from '@/protocol'
+import { usePrefs } from '@/stores/prefs'
 import { useUi } from '@/stores/ui'
 import { applyEvents, buildView } from '../reducer'
 import { MessageList, retryableErrorKey, VIRTUALIZE_THRESHOLD, type MessageListProps } from './MessageList'
@@ -884,6 +885,8 @@ describe('workspace tool events', () => {
       { type: 'tool_result', id: call.id, output: outputs[index], detail: results[call.id], is_error: false },
     ])
     render(<MessageList {...props({ blocks: buildView(evs(events)).blocks })} />)
+    // 6 步连在一起，先展开收起的那一段
+    await userEvent.click(within(screen.getByTestId('step-group')).getByRole('button', { expanded: false }))
     const cards = screen.getAllByTestId('tool-block')
     expect(cards.map((card) => card.dataset.category)).toEqual(['file_read', 'file_edit', 'file_edit', 'search', 'search', 'shell'])
     const labels = ['Read input.txt', 'Edit new.txt', 'Edit old.txt', 'Search “*.txt” 1 result docs', 'Search “TODO” 1 result src', 'pwd']
@@ -897,5 +900,131 @@ describe('workspace tool events', () => {
     expect(cards[4]).toHaveTextContent('src')
     expect(within(cards[5]!).getByTestId('tool-command')).toHaveTextContent('$ pwd')
     for (const index of [0, 3, 4, 5]) expect(within(cards[index]!).getByTestId('tool-output')).toHaveTextContent(outputs[index]!)
+  })
+})
+
+describe('consecutive steps', () => {
+  const read = (id: string, path: string): Event[] => [
+    { type: 'tool_call', id, name: 'Read', title: `Read ${path}`, category: 'file_read', input: { file_path: path }, detail: { path } },
+    { type: 'tool_result', id, output: 'text', is_error: false },
+  ]
+  const grep = (id: string): Event[] => [
+    { type: 'tool_call', id, name: 'Grep', title: 'Search', category: 'search', input: { pattern: 'x' }, detail: { query: 'x' } },
+    { type: 'tool_result', id, output: 'a.ts', is_error: false, detail: { match_count: 1 } },
+  ]
+  const shell = (id: string, result: 'ok' | 'fail' | 'running' = 'ok'): Event[] => [
+    { type: 'tool_call', id, name: 'Bash', title: id, category: 'shell', input: { command: id }, detail: { command: id } },
+    ...(result === 'running' ? [] : [{ type: 'tool_result', id, output: '', is_error: result === 'fail', detail: { exit_code: result === 'fail' ? 1 : 0 } } as Event]),
+  ]
+  const start: Event = { type: 'turn_start', turn_id: 1, message_id: 'm1' }
+  const done: Event = { type: 'turn_done', turn_id: 1, reason: 'completed' }
+
+  beforeEach(() => usePrefs.setState({ toolSteps: 'grouped', thinkingDisplay: 'collapsed' }))
+
+  it('a finished turn folds 4 or more consecutive steps into one summary row that reads as a sentence; 3 or fewer stay as rows', async () => {
+    const view = buildView(evs([start, ...read('r1', 'a.ts'), ...grep('g1'), ...read('r2', 'b.ts'), ...shell('false', 'fail'), ...read('r3', 'c.ts'), { type: 'text_delta', text: 'done' }, ...shell('ls'), ...shell('pwd'), done]))
+    render(<MessageList {...props({ blocks: view.blocks })} />)
+    const group = screen.getByTestId('step-group')
+    const button = within(group).getByRole('button', { expanded: false })
+    expect(button).toHaveAccessibleName('5 steps: Read 3, Search 1, Run 1, 1 failed')
+    expect(button).toHaveTextContent('5 steps · Read 3 · Search 1 · Run 1 · 1 failed')
+    expect(within(group).getByTestId('step-group-failed')).toHaveClass('text-danger')
+    // 文字之后的两步不够 4 步，照常是两行
+    expect(screen.getAllByTestId('tool-block')).toHaveLength(2)
+    await userEvent.click(button)
+    expect(within(group).getAllByTestId('tool-block')).toHaveLength(5)
+    expect(within(group).getByTestId('step-group-rows')).toHaveClass('border-l-2')
+  })
+
+  it('while the turn runs, the current run shows its latest 3 steps and folds the earlier ones; it becomes a summary when the turn ends', async () => {
+    const events = [start, ...read('r1', 'a.ts'), ...read('r2', 'b.ts'), ...read('r3', 'c.ts'), ...grep('g1'), ...read('r4', 'd.ts'), ...shell('make', 'running')]
+    const { rerender } = render(<MessageList {...props({ blocks: buildView(evs(events)).blocks, running: true })} />)
+    const group = screen.getByTestId('step-group')
+    expect(group).toHaveAttribute('data-live', 'true')
+    const earlier = within(group).getByRole('button', { name: '3 earlier steps' })
+    expect(screen.getAllByTestId('tool-block').map((b) => b.dataset.category)).toEqual(['search', 'file_read', 'shell'])
+    await userEvent.click(earlier)
+    expect(screen.getAllByTestId('tool-block')).toHaveLength(6)
+    await userEvent.click(earlier)
+    resetSeq()
+    rerender(<MessageList {...props({ blocks: buildView(evs([...events, ...shell('make2'), done])).blocks, running: false })} />)
+    expect(screen.queryAllByTestId('tool-block')).toHaveLength(0)
+    expect(within(screen.getByTestId('step-group')).getByRole('button', { expanded: false })).toHaveAccessibleName(/^7 steps: Read 4, Run 2, Search 1$/)
+  })
+
+  it('never folds a running or failed step of the live run', () => {
+    const events = [start, ...shell('one', 'fail'), ...read('r1', 'a.ts'), ...read('r2', 'b.ts'), ...read('r3', 'c.ts'), ...read('r4', 'd.ts'), ...read('r5', 'e.ts')]
+    render(<MessageList {...props({ blocks: buildView(evs(events)).blocks, running: true })} />)
+    expect(screen.getByRole('button', { name: '2 earlier steps' })).toBeInTheDocument()
+    const shown = screen.getAllByTestId('tool-block')
+    expect(shown.map((b) => b.dataset.state)).toEqual(['error', 'done', 'done', 'done'])
+  })
+
+  it('“Show all” in the appearance settings groups nothing', () => {
+    usePrefs.setState({ toolSteps: 'all' })
+    render(<MessageList {...props({ blocks: buildView(evs([start, ...read('r1', 'a'), ...read('r2', 'b'), ...read('r3', 'c'), ...read('r4', 'd'), ...read('r5', 'e'), done])).blocks })} />)
+    expect(screen.queryByTestId('step-group')).toBeNull()
+    expect(screen.getAllByTestId('tool-block')).toHaveLength(5)
+  })
+
+  it('a subagent is one step (its inner calls do not count); hidden thinking is not a step', () => {
+    usePrefs.setState({ thinkingDisplay: 'hidden' })
+    const events: Event[] = [
+      start,
+      { type: 'thinking_delta', text: 'hmm' },
+      { type: 'thinking_done', duration_ms: 2000 },
+      { type: 'tool_call', id: 'a1', name: 'Task', title: 'Explore', category: 'subagent', input: {} },
+      ...read('r1', 'a.ts').map((e) => (e.type === 'tool_call' ? { ...e, parent_id: 'a1' } : e)),
+      ...read('r2', 'b.ts').map((e) => (e.type === 'tool_call' ? { ...e, parent_id: 'a1' } : e)),
+      { type: 'tool_result', id: 'a1', output: 'found it', is_error: false },
+      ...read('r3', 'c.ts'),
+      ...grep('g1'),
+      ...shell('ls'),
+      done,
+    ]
+    render(<MessageList {...props({ blocks: buildView(evs(events)).blocks })} />)
+    expect(within(screen.getByTestId('step-group')).getByRole('button', { expanded: false })).toHaveAccessibleName('4 steps: Subagent 1, Read 1, Search 1, Run 1')
+  })
+
+  it('a search hit inside a folded run opens it', () => {
+    const events = evs([start, ...read('r1', 'a.ts'), ...read('r2', 'b.ts'), ...read('r3', 'c.ts'), ...read('r4', 'd.ts'), done])
+    const hit = events.find((e) => e.event.type === 'tool_call' && e.event.id === 'r3')!.seq
+    render(<MessageList {...props({ blocks: buildView(events).blocks, focusSeq: hit, onFocused: () => {} })} />)
+    expect(screen.getByTestId('step-group')).toHaveAttribute('data-state', 'open')
+    expect(screen.getAllByTestId('tool-block')).toHaveLength(4)
+  })
+
+  it('keeps a run open while virtualization unmounts and remounts it', async () => {
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return this instanceof HTMLElement && this.dataset.testid === 'message-list' ? 600 : 0
+    })
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return this instanceof HTMLElement && this.dataset.testid === 'message-list' ? 800 : 0
+    })
+    const rowHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.index !== undefined ? 50 : 0
+    })
+    try {
+      const users = Array.from({ length: VIRTUALIZE_THRESHOLD + 5 }, (_, i): Event => ({ type: 'user_message', message_id: `m${i}`, content: `msg ${i}`, by_device: 'me' }))
+      const blocks = buildView(evs([start, ...read('r1', 'a'), ...read('r2', 'b'), ...read('r3', 'c'), ...read('r4', 'd'), done, ...users])).blocks
+      render(<MessageList {...props({ blocks })} />)
+      const list = screen.getByTestId('message-list')
+      // 从底部滚回顶部：第一段在视口里
+      list.scrollTop = 0
+      list.dispatchEvent(new Event('scroll'))
+      const group = await screen.findByTestId('step-group')
+      await userEvent.click(within(group).getByRole('button', { expanded: false }))
+      // 滚到底：那一段被卸掉
+      list.scrollTop = 5000
+      list.dispatchEvent(new Event('scroll'))
+      await vi.waitFor(() => expect(screen.queryByTestId('step-group')).toBeNull())
+      list.scrollTop = 0
+      list.dispatchEvent(new Event('scroll'))
+      expect(await screen.findByTestId('step-group')).toHaveAttribute('data-state', 'open')
+    } finally {
+      height.mockRestore()
+      width.mockRestore()
+      rowHeight.mockRestore()
+    }
   })
 })

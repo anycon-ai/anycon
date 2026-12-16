@@ -7,7 +7,7 @@ import { startTransport } from '@/app/bootstrap'
 import { useAuth } from '@/stores/auth'
 import { useHub } from '@/stores/hub'
 import { Button } from '@/ui/Button'
-import { Spinner } from '@/ui/Misc'
+import { BootSplash } from './BootSplash'
 import { Logo } from './Logo'
 
 /** 登录后的门：启动传输层（载入 IndexedDB 身份与节点、连 hub），就绪后渲染子路由。 */
@@ -37,12 +37,6 @@ export function AppGate({ me }: { me: ApiMe }) {
         <Button onClick={() => location.reload()}>{t('app.reload')}</Button>
       </div>
     )
-  if (!started)
-    return (
-      <div className="flex min-h-dvh flex-col items-center justify-center gap-3">
-        <Logo />
-        <Spinner className="size-5" label={t('app.starting')} />
-      </div>
-    )
+  if (!started) return <BootSplash />
   return <Outlet />
 }

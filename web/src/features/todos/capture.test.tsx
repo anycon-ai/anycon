@@ -21,6 +21,7 @@ import { CaptureForm } from './ui/CaptureForm'
 import { messageLink, openCaptureFromMessage } from './ui/MessageTodoMenu'
 import { defaultTodoNode, quickAdd } from './quickAdd'
 import { resetTodosMemory } from './service'
+import { chooseOption, groupsOf } from '@/test/select'
 
 const A = 'a'.repeat(32)
 const B = 'b'.repeat(32)
@@ -199,7 +200,7 @@ describe('capture bar and sheet', () => {
     useNodes.setState({ byId: { ...useNodes.getState().byId, [B]: nodeEntry({ id: B, name: 'beta', info: info(true), conn: 'ready' }) }, order: [A, B, C] })
     render(<CaptureForm />)
     expect(screen.getByTestId('capture-target')).toHaveTextContent('alpha')
-    await user.selectOptions(screen.getByTestId('capture-node'), B)
+    await chooseOption(user, screen.getByTestId('capture-node'), B)
     expect(screen.getByTestId('capture-target')).toHaveTextContent('beta')
     expect(screen.queryByText('gamma')).toBeNull() // 不支持清单的节点不在选项里
     await user.type(screen.getByTestId('capture-input'), 'to beta{Enter}')
@@ -479,16 +480,16 @@ describe('the default node follows the space', () => {
   it('in a space the bar defaults to the node last used in that space, and says which node and which space it will go to', () => {
     usePrefs.setState({ sidebarSpace: 'Work', lastTodoNode: H, lastTodoNodeBySpace: { Work: W2 } })
     render(<CaptureForm />)
-    expect(screen.getByTestId('capture-node')).toHaveValue(W2)
+    expect(screen.getByTestId('capture-node')).toHaveAttribute('data-value', W2)
     expect(screen.getByTestId('capture-target')).toHaveTextContent('Will be added on lab (space Work).')
   })
 
-  it('with “All” it is the node last used anywhere; the select is grouped by space', () => {
+  it('with “All” it is the node last used anywhere; the select is grouped by space', async () => {
     usePrefs.setState({ lastTodoNode: H, lastTodoNodeBySpace: { Work: W2 } })
     render(<CaptureForm />)
     const select = screen.getByTestId('capture-node')
-    expect(select).toHaveValue(H)
-    expect([...select.querySelectorAll('optgroup')].map((g) => [g.getAttribute('label'), [...g.querySelectorAll('option')].map((o) => o.textContent)])).toEqual([
+    expect(select).toHaveAttribute('data-value', H)
+    expect(await groupsOf(userEvent, select)).toEqual([
       ['Home', ['house']],
       ['Work', ['office', 'lab']],
     ])
@@ -498,7 +499,7 @@ describe('the default node follows the space', () => {
     const user = userEvent.setup()
     usePrefs.setState({ sidebarSpace: 'Work' })
     render(<CaptureForm />)
-    await user.selectOptions(screen.getByTestId('capture-node'), W2)
+    await chooseOption(user, screen.getByTestId('capture-node'), W2)
     await user.type(screen.getByTestId('capture-input'), 'on the lab{Enter}')
     await waitFor(() => expect(usePrefs.getState().lastTodoNodeBySpace).toEqual({ Work: W2 }))
     expect(usePrefs.getState().lastTodoNode).toBe(W2)
@@ -511,14 +512,14 @@ describe('the default node follows the space', () => {
     expect(defaultTodoNode()).toBe(H)
   })
 
-  it('without any group nothing about spaces is shown: a flat select and the plain “Will be added on …” line', () => {
+  it('without any group nothing about spaces is shown: a flat select and the plain “Will be added on …” line', async () => {
     useNodes.setState({
       byId: { [H]: nodeEntry({ id: H, name: 'house', info: grouped(), conn: 'ready' }), [W1]: nodeEntry({ id: W1, name: 'office', info: grouped(), conn: 'ready' }) },
       order: [H, W1],
       loaded: true,
     })
     render(<CaptureForm />)
-    expect(screen.getByTestId('capture-node').querySelectorAll('optgroup')).toHaveLength(0)
+    expect(await groupsOf(userEvent, screen.getByTestId('capture-node'))).toEqual([])
     expect(screen.getByTestId('capture-target')).toHaveTextContent(/^Will be added on house\.$/)
   })
 })

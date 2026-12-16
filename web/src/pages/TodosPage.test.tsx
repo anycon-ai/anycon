@@ -26,6 +26,7 @@ vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(
 vi.mock('@/api/queries', async (orig) => ({ ...(await orig<object>()), useDevices: () => ({ data: undefined, dataUpdatedAt: 0 }) }))
 
 import { TodosPage } from './TodosPage'
+import { chooseOption } from '@/test/select'
 
 const A = 'a'.repeat(32)
 const B = 'b'.repeat(32)
@@ -120,9 +121,9 @@ describe('groups', () => {
 
   it('the “who is handling it” filter narrows the list', async () => {
     await load({ id: 'w', title: 'agent busy', activity: 'working' as never }, { id: 'r', title: 'review me', activity: 'review' as never }, { id: 'o', title: 'later' })
-    await userEvent.selectOptions(screen.getByTestId('todos-filter-handler'), 'agent')
+    await chooseOption(userEvent, screen.getByTestId('todos-filter-handler'), 'agent')
     expect(rows().map((r) => r.getAttribute('data-id'))).toEqual(['w'])
-    await userEvent.selectOptions(screen.getByTestId('todos-filter-handler'), 'me')
+    await chooseOption(userEvent, screen.getByTestId('todos-filter-handler'), 'me')
     expect(rows().map((r) => r.getAttribute('data-id')).sort()).toEqual(['o', 'r'])
   })
 
@@ -176,9 +177,9 @@ describe('groups', () => {
 describe('filters', () => {
   it('by project and by source', async () => {
     await load({ id: 'a', title: 'one', project: 'api' }, { id: 'b', title: 'two', project: 'web' }, { id: 'c', title: 'three', project: 'api', source: { kind: 'agent' }, unreviewed: false })
-    await userEvent.selectOptions(screen.getByTestId('todos-filter-project'), 'api')
+    await chooseOption(userEvent, screen.getByTestId('todos-filter-project'), 'api')
     expect(rows().map((r) => r.getAttribute('data-id')).sort()).toEqual(['a', 'c'])
-    await userEvent.selectOptions(screen.getByTestId('todos-filter-source'), 'agent')
+    await chooseOption(userEvent, screen.getByTestId('todos-filter-source'), 'agent')
     expect(rows().map((r) => r.getAttribute('data-id'))).toEqual(['c'])
   })
 
@@ -587,7 +588,7 @@ describe('an item that left the open list is not necessarily deleted', () => {
     expect(screen.queryByTestId('todo-orphan-save')).toBeNull()
     expect(screen.queryByTestId('todos-orphans')).toBeNull()
     // 项是关闭的：可以重新打开、保存
-    expect(screen.getByTestId('todo-state')).toHaveValue('done')
+    expect(screen.getByTestId('todo-state')).toHaveAttribute('data-value', 'done')
     expect(useDrafts.getState().drafts[`${A}:a`]).toBeDefined()
   })
 

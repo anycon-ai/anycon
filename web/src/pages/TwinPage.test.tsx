@@ -577,6 +577,7 @@ describe('Twin page overview', () => {
         expect(within(summary).getByTestId('twin-trend-dropped')).toHaveTextContent('2')
         expect(within(summary).getByTestId('twin-trend-turnaround')).toHaveTextContent('3m 0s')
         expect(within(summary).getByTestId('twin-trend-cost')).toHaveTextContent('$0.30')
+        await userEvent.click(screen.getByRole('button', { name: 'Day by day' }))
         const table = screen.getByRole('table', { name: 'Twin activity per day, newest first' })
         expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toContain('Date')
         const rows = within(table).getAllByTestId('twin-trend-row')
@@ -614,10 +615,12 @@ describe('Twin page overview', () => {
       it('keeps the day table behind a "Day by day" disclosure', async () => {
         await load()
         await screen.findByTestId('twin-trend-summary')
-        const details = screen.getByTestId('twin-trend-table').closest('details')!
-        expect(details).not.toHaveAttribute('open')
-        await userEvent.click(within(details).getByText('Day by day'))
-        expect(details).toHaveAttribute('open')
+        const toggle = screen.getByRole('button', { name: 'Day by day' })
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByTestId('twin-trend-table')).toBeNull()
+        await userEvent.click(toggle)
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByTestId('twin-trend-table')).toBeVisible()
       })
       it('shows a dash for turnaround when nothing was dispatched or accepted', async () => {
         daemon.statsDays = [twinDay({ runs: { idle: 2 } })]
@@ -631,6 +634,7 @@ describe('Twin page overview', () => {
         await screen.findByTestId('twin-trend-summary')
         await userEvent.click(screen.getByRole('radio', { name: '30 days' }))
         await waitFor(() => expect(calls('twin.stats').some((c) => (c.params as { days: number }).days === 30)).toBe(true))
+        await userEvent.click(screen.getByRole('button', { name: 'Day by day' }))
         await waitFor(() => expect(screen.getAllByTestId('twin-trend-row')).toHaveLength(30))
         const before = calls('twin.stats').length
         act(() => handleNotification(A, 'twin.changed', { state: 'idle' }))

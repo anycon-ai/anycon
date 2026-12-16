@@ -24,6 +24,7 @@ import { CaptureForm } from './CaptureForm'
 import { RepeatField } from './RepeatBits'
 import { TodoDetail } from './TodoDetail'
 import { TodoRow } from './TodoRow'
+import { chooseOption } from '@/test/select'
 
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}))
 
@@ -145,8 +146,8 @@ describe('editing the rule', () => {
     const user = userEvent.setup()
     await show({ id: 't', title: 'Plain' })
     await user.click(screen.getByTestId('todo-edit'))
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-kind'), 'weekly')
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-weekday'), '3')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-kind'), 'weekly')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-weekday'), '3')
     const at = screen.getByTestId('todo-edit-repeat-at')
     await user.clear(at)
     await user.type(at, '08:15')
@@ -161,7 +162,7 @@ describe('editing the rule', () => {
     const user = userEvent.setup()
     await show({ id: 't', title: 'Tpl', repeat: weekly })
     await user.click(screen.getByTestId('todo-edit'))
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-kind'), 'none')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-kind'), 'none')
     await user.click(screen.getByTestId('todo-save'))
     await flush()
     expect(rpc.calls.filter((c) => c.method === 'todo.update').map((c) => c.params)).toEqual([{ id: 't', clear: ['repeat'] }])
@@ -192,7 +193,7 @@ describe('editing the rule', () => {
     const user = userEvent.setup()
     await show({ id: 't', title: 'Weekly', repeat: weekly })
     await user.click(screen.getByTestId('todo-edit'))
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-kind'), 'daily')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-kind'), 'daily')
     // 别处把规则改成了每周三 07:30
     act(() => void daemon.editBehindTheBrowser('t', { repeat: { kind: 'weekly', at: '07:30', weekday: 3 } }))
     await act(async () => {
@@ -209,7 +210,7 @@ describe('editing the rule', () => {
     const user = userEvent.setup()
     await show({ id: 't', title: 'Plain' })
     await user.click(screen.getByTestId('todo-edit'))
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-kind'), 'daily')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-kind'), 'daily')
     await user.clear(screen.getByTestId('todo-edit-repeat-at'))
     await user.click(screen.getByTestId('todo-save'))
     await flush()
@@ -304,13 +305,13 @@ describe('the capture form', () => {
     const user = userEvent.setup()
     render(<CaptureForm />)
     await type('Pay rent')
-    await user.selectOptions(screen.getByTestId('capture-repeat-kind'), 'weekdays')
+    await chooseOption(user, screen.getByTestId('capture-repeat-kind'), 'weekdays')
     await user.click(screen.getByTestId('capture-send'))
     await waitFor(() => expect([...daemon.todos.values()]).toHaveLength(1))
     const sent = rpc.calls.find((c) => c.method === 'todo.add')?.params as { repeat?: unknown }
     expect(sent.repeat).toEqual({ kind: 'weekdays', at: '09:00' })
     // 发出之后表单回到「不重复」
-    expect(screen.getByTestId('capture-repeat-kind')).toHaveValue('none')
+    expect(screen.getByTestId('capture-repeat-kind')).toHaveAttribute('data-value', 'none')
   })
 
   it('an item without a rule sends no repeat, and with a rule it can still go to the twin (each copy does)', async () => {
@@ -322,8 +323,8 @@ describe('the capture form', () => {
     await waitFor(() => expect([...daemon.todos.values()]).toHaveLength(1))
     expect('repeat' in ((rpc.calls.find((c) => c.method === 'todo.add')?.params as object) ?? {}) ? (rpc.calls.find((c) => c.method === 'todo.add')?.params as { repeat?: unknown }).repeat : null).toBeNull()
     await type('Twin rule')
-    await user.selectOptions(screen.getByTestId('capture-handler'), 'twin')
-    await user.selectOptions(screen.getByTestId('capture-repeat-kind'), 'daily')
+    await chooseOption(user, screen.getByTestId('capture-handler'), 'twin')
+    await chooseOption(user, screen.getByTestId('capture-repeat-kind'), 'daily')
     expect(screen.getByTestId('capture-handler')).not.toBeDisabled()
     await user.click(screen.getByTestId('capture-send'))
     await waitFor(() => expect([...daemon.todos.values()]).toHaveLength(2))
@@ -354,7 +355,7 @@ describe('several times a day', () => {
     setNode(true, false, false)
     await show({ id: 't', title: 'Plain' })
     await user.click(screen.getByTestId('todo-edit'))
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-kind'), 'daily')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-kind'), 'daily')
     expect(screen.queryByTestId('todo-edit-repeat-every')).toBeNull()
     expect(screen.queryByTestId('todo-edit-repeat-auto-close')).toBeNull()
   })
@@ -364,9 +365,9 @@ describe('several times a day', () => {
     setNode(true, false, true)
     await show({ id: 't', title: 'Plain' })
     await user.click(screen.getByTestId('todo-edit'))
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-kind'), 'weekdays')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-kind'), 'weekdays')
     expect(screen.queryByTestId('todo-edit-repeat-until')).toBeNull()
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-every'), '120')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-every'), '120')
     expect(screen.getByTestId('todo-edit-repeat-until')).toHaveValue('18:00')
     await user.click(screen.getByTestId('todo-save'))
     await flush()
@@ -378,8 +379,8 @@ describe('several times a day', () => {
     setNode(true, false, true)
     await show({ id: 't', title: 'Plain' })
     await user.click(screen.getByTestId('todo-edit'))
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-kind'), 'daily')
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-every'), '60')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-kind'), 'daily')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-every'), '60')
     const until = screen.getByTestId('todo-edit-repeat-until')
     await user.clear(until)
     await user.type(until, '08:00')
@@ -411,7 +412,7 @@ describe('several times a day', () => {
     setNode(true, false, true)
     await show({ id: 't', title: 'Patrol', repeat: interval })
     await user.click(screen.getByTestId('todo-edit'))
-    await user.selectOptions(screen.getByTestId('todo-edit-repeat-kind'), 'daily')
+    await chooseOption(user, screen.getByTestId('todo-edit-repeat-kind'), 'daily')
     act(() => void daemon.editBehindTheBrowser('t', { repeat: { ...interval, every_min: 30, auto_close: true } }))
     await act(async () => {
       const { handleTodoChanged } = await import('../service')
@@ -428,8 +429,8 @@ describe('several times a day', () => {
     setNode(true, false, true)
     render(<CaptureForm />)
     await user.type(screen.getByTestId('capture-input'), 'Check the build')
-    await user.selectOptions(screen.getByTestId('capture-repeat-kind'), 'weekdays')
-    await user.selectOptions(screen.getByTestId('capture-repeat-every'), '240')
+    await chooseOption(user, screen.getByTestId('capture-repeat-kind'), 'weekdays')
+    await chooseOption(user, screen.getByTestId('capture-repeat-every'), '240')
     await user.click(screen.getByTestId('capture-repeat-auto-close'))
     await user.click(screen.getByTestId('capture-send'))
     await waitFor(() => expect([...daemon.todos.values()]).toHaveLength(1))
@@ -440,7 +441,7 @@ describe('several times a day', () => {
   it('the compact bar has the interval but no auto-close', async () => {
     setNode(true, false, true)
     render(<CaptureForm compact />)
-    await userEvent.setup().selectOptions(screen.getByTestId('capture-repeat-kind'), 'daily')
+    await chooseOption(userEvent.setup(), screen.getByTestId('capture-repeat-kind'), 'daily')
     expect(screen.getByTestId('capture-repeat-every')).toBeInTheDocument()
     expect(screen.queryByTestId('capture-repeat-auto-close')).toBeNull()
   })

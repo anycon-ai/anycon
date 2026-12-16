@@ -11,7 +11,7 @@ import { toast } from '@/stores/ui'
 import { navigateTo } from '@/lib/navigate'
 import { useSessions } from '@/stores/sessions'
 import { Button } from '@/ui/Button'
-import { Input, Select, Textarea } from '@/ui/Field'
+import { Input, Textarea } from '@/ui/Field'
 import { RpcCallError } from '@/transport/rpcClient'
 import { Dialog } from '@/ui/Overlay'
 import { Chip } from '@/ui/Misc'
@@ -37,6 +37,7 @@ import { KeepStateField, RepeatPreview, StateExamples, StatePanel, type PreviewB
 import { TwinEachCopyRow, TwinHandlerButton } from '@/features/twin/TodoParts'
 import { TodoHistory } from './TodoHistory'
 import { fieldErrorText, outboxErrorText } from './errors'
+import { Select, SelectOption } from '@/ui/Select'
 
 /** 毫秒 → `datetime-local` 的值（本地时间，到分钟）。 */
 export function dueToInput(ms: number | null | undefined): string {
@@ -390,11 +391,11 @@ export function TodoDetail({ item, online, onDeleted }: { item: ViewTodo; online
           <>
             <label className="flex items-center gap-2 text-sm font-medium whitespace-nowrap">
               {t('todos.state')}
-              <Select value={item.state} onChange={(e) => void setTodoState(item, e.target.value as ViewTodo['state'], { undo: false })} className="w-auto" data-testid="todo-state">
+              <Select value={item.state} onValueChange={(next) => void setTodoState(item, next as ViewTodo['state'], { undo: false })} className="w-auto" data-testid="todo-state">
                 {states.map((s) => (
-                  <option key={s} value={s}>
+                  <SelectOption key={s} value={s}>
                     {t(`todos.states.${s}`)}
-                  </option>
+                  </SelectOption>
                 ))}
               </Select>
             </label>

@@ -13,6 +13,7 @@ import { handleNotification } from '@/features/sync/notifications'
 import { TwinRulesTabs } from '@/components/TwinRulesTabs'
 import { FlowsPage } from './FlowsPage'
 import { forgetLibrary, pending, recordSave, syncLibrary, useLibraries } from './store'
+import { chooseOption, waitForOption } from '@/test/select'
 
 const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', async orig => {
@@ -112,7 +113,7 @@ it.each([[undefined, 960000], [240000, 540000], [720000, 1500000]] as const)('us
   render(<FlowsPage />)
   await openDraft()
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '  plan  ' } })
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'proj' } })
+  await chooseOption(userEvent, screen.getByRole('combobox'), 'proj')
   fireEvent.click(screen.getByRole('button', { name: 'Draft' }))
   await waitFor(() => expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ to: '/flows/$node/$flow', params: { node: 'nnnnnnnn', flow: 'new' } })))
   expect(spy).toHaveBeenCalledWith(node, METHODS.FLOW_DRAFT, { project: 'proj', description: 'plan' }, expected)
@@ -285,8 +286,8 @@ it('chooses the node inside the new flow dialog when several are selected', asyn
   fireEvent.click(await screen.findByRole('button', { name: 'New flow' }))
   const dialog = await screen.findByRole('dialog', { name: 'New flow' })
   const select = within(dialog).getByRole('combobox', { name: 'Node' })
-  expect(select).toHaveValue(node)
-  expect(within(select).getByRole('option', { name: 'Other · The node is offline.' })).toBeTruthy()
-  fireEvent.change(select, { target: { value: other } })
+  expect(select).toHaveAttribute('data-value', node)
+  await waitForOption(userEvent, select, 'Other · The node is offline.')
+  await chooseOption(userEvent, select, other)
   expect(within(dialog).getByRole('button', { name: 'Create a blank flow' })).toBeDisabled()
 })

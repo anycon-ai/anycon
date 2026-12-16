@@ -15,6 +15,7 @@ import { RpcCallError } from '@/transport/rpcClient'
 import { PreviewView } from './PreviewView'
 import { PORTS_POLL_MS } from './usePreviewPorts'
 import { clearTickets } from './ticket'
+import { chooseOption, optionsOf } from '@/test/select'
 
 const NODE = PREVIEW_NODE
 const SESSION = 'sess_a'
@@ -63,8 +64,8 @@ describe('PreviewView: ports', () => {
     serve([previewPort(5173, { process: 'vite' }), previewPort(80, { source: 'config', process: null }), previewPort(3000, { process: 'node' })])
     render(view())
     const select = await screen.findByTestId('preview-port')
-    await waitFor(() => expect(within(select).getAllByRole('option').length).toBeGreaterThan(1))
-    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['80 · config', '3000 · node', '5173 · vite', 'Other port…'])
+    await waitFor(async () => expect((await optionsOf(userEvent, select)).length).toBeGreaterThan(1))
+    expect((await optionsOf(userEvent, select)).map((o) => o.label)).toEqual(['80 · config', '3000 · node', '5173 · vite', 'Other port…'])
   })
 
   it('opens the lowest listening port by itself (a configured port is not necessarily running)', async () => {
@@ -72,7 +73,7 @@ describe('PreviewView: ports', () => {
     render(view())
     const frame = await screen.findByTestId('preview-frame')
     expect(launchOf(frame).port).toBe(3000)
-    expect(screen.getByTestId('preview-port')).toHaveValue('3000')
+    expect(screen.getByTestId('preview-port')).toHaveAttribute('data-value', '3000')
   })
 
   it('asks for the session’s ports when it opens, and again every 5 seconds while it is visible', async () => {
@@ -97,8 +98,8 @@ describe('PreviewView: ports', () => {
     await screen.findByTestId('preview-frame')
     rpc.handlers['preview.ports'] = () => ({ ports: [previewPort(3000), previewPort(8080, { process: 'python' })], detection: 'ok' })
     await act(async () => void vi.advanceTimersByTime(PORTS_POLL_MS))
-    await waitFor(() => expect(within(screen.getByTestId('preview-port')).getAllByRole('option').map((o) => o.textContent)).toContain('8080 · python'))
-    expect(screen.getByTestId('preview-port')).toHaveValue('3000')
+    await waitFor(async () => expect((await optionsOf(userEvent, screen.getByTestId('preview-port'))).map((o) => o.label)).toContain('8080 · python'))
+    expect(screen.getByTestId('preview-port')).toHaveAttribute('data-value', '3000')
     expect(openCalls()).toHaveLength(1)
   })
 
@@ -125,7 +126,7 @@ describe('PreviewView: ports', () => {
       throw rpcError('internal')
     }
     await act(async () => void vi.advanceTimersByTime(PORTS_POLL_MS))
-    expect(within(screen.getByTestId('preview-port')).getAllByRole('option').map((o) => o.textContent)).toContain('3000 · node')
+    expect((await optionsOf(userEvent, screen.getByTestId('preview-port'))).map((o) => o.label)).toContain('3000 · node')
     expect(screen.queryByTestId('preview-ports-error')).toBeNull()
   })
 
@@ -143,7 +144,7 @@ describe('PreviewView: ports', () => {
     expect(await screen.findByTestId('preview-empty')).toHaveTextContent('No ports yet')
     expect(screen.queryByTestId('preview-frame')).toBeNull()
     expect(screen.getByTestId('preview-open-tab')).toBeDisabled()
-    await user.selectOptions(screen.getByTestId('preview-port'), 'Other port…')
+    await chooseOption(user, screen.getByTestId('preview-port'), 'Other port…')
     await user.type(screen.getByTestId('preview-other-port'), '4000{Enter}')
     expect((await screen.findByTestId('preview-frame')).getAttribute('src')).toContain(PREVIEW_ENTER_PATH)
     expect(openCalls().map((c) => c.params)).toEqual([{ port: 4000, session_id: SESSION }])
@@ -174,7 +175,7 @@ describe('PreviewView: the other-port box', () => {
     const user = userEvent.setup()
     render(view())
     await screen.findByTestId('preview-frame')
-    await user.selectOptions(screen.getByTestId('preview-port'), 'Other port…')
+    await chooseOption(user, screen.getByTestId('preview-port'), 'Other port…')
     for (const bad of ['abc', '0', '65536', '12.5', '-3']) {
       await user.clear(screen.getByTestId('preview-other-port'))
       await user.type(screen.getByTestId('preview-other-port'), `${bad}{Enter}`)
@@ -196,11 +197,11 @@ describe('PreviewView: the other-port box', () => {
       if ((p as PreviewOpenParams).port === 22) throw rpcError('forbidden', undefined, 'port_not_allowed')
       return openResult({ port: (p as PreviewOpenParams).port })
     }
-    await user.selectOptions(screen.getByTestId('preview-port'), 'Other port…')
+    await chooseOption(user, screen.getByTestId('preview-port'), 'Other port…')
     await user.type(screen.getByTestId('preview-other-port'), '22{Enter}')
     expect(await screen.findByTestId('preview-error')).toHaveTextContent('isn’t allowed for preview')
-    expect(screen.getByTestId('preview-port')).toHaveValue('22')
-    expect(within(screen.getByTestId('preview-port')).getAllByRole('option').map((o) => o.textContent)).toEqual(['22', '3000 · node', 'Other port…'])
+    expect(screen.getByTestId('preview-port')).toHaveAttribute('data-value', '22')
+    expect((await optionsOf(userEvent, screen.getByTestId('preview-port'))).map((o) => o.label)).toEqual(['22', '3000 · node', 'Other port…'])
   })
 })
 
@@ -261,11 +262,11 @@ describe('PreviewView: opening', () => {
     await screen.findByTestId('preview-frame')
     await user.clear(screen.getByTestId('preview-path'))
     await user.type(screen.getByTestId('preview-path'), '/deep{Enter}')
-    await user.selectOptions(screen.getByTestId('preview-port'), '5173 · vite')
+    await chooseOption(user, screen.getByTestId('preview-port'), '5173 · vite')
     await waitFor(() => expect(launchOf(screen.getByTestId('preview-frame')).port).toBe(5173))
     expect(launchOf(screen.getByTestId('preview-frame')).path).toBe('/')
     expect(screen.getByTestId('preview-path')).toHaveValue('/')
-    await user.selectOptions(screen.getByTestId('preview-port'), '3000 · node')
+    await chooseOption(user, screen.getByTestId('preview-port'), '3000 · node')
     await waitFor(() => expect(launchOf(screen.getByTestId('preview-frame')).port).toBe(3000))
     expect(openCalls().map((c) => (c.params as PreviewOpenParams).port)).toEqual([3000, 5173])
   })
@@ -348,11 +349,11 @@ describe('PreviewView: opening', () => {
     const user = userEvent.setup()
     const first = render(view({ sessionId: 'sess_remember' }))
     await screen.findByTestId('preview-frame')
-    await user.selectOptions(screen.getByTestId('preview-port'), '5173 · vite')
+    await chooseOption(user, screen.getByTestId('preview-port'), '5173 · vite')
     await waitFor(() => expect(launchOf(screen.getByTestId('preview-frame')).port).toBe(5173))
     first.unmount()
     render(view({ sessionId: 'sess_remember' }))
-    await waitFor(() => expect(screen.getByTestId('preview-port')).toHaveValue('5173'))
+    await waitFor(() => expect(screen.getByTestId('preview-port')).toHaveAttribute('data-value', '5173'))
     expect(launchOf(await screen.findByTestId('preview-frame')).port).toBe(5173)
   })
 })
@@ -425,7 +426,7 @@ describe('PreviewView: stopping', () => {
     expect(await screen.findByTestId('preview-stopped')).toHaveTextContent('Preview stopped')
     expect(useUi.getState().toasts.map((x) => x.text)).toContain('Stopped the preview of port 3000')
     expect(screen.getByTestId('preview-stop')).toBeDisabled()
-    expect(screen.getByTestId('preview-port')).toHaveValue('3000')
+    expect(screen.getByTestId('preview-port')).toHaveAttribute('data-value', '3000')
   })
 
   it('cancelling sends nothing, and a refusal from the node keeps the preview', async () => {
@@ -476,7 +477,7 @@ describe('PreviewView: allowing a refused port', () => {
   const openRefused = async (user: ReturnType<typeof userEvent.setup>): Promise<void> => {
     render(view())
     await screen.findByTestId('preview-frame')
-    await user.selectOptions(screen.getByTestId('preview-port'), 'Other port…')
+    await chooseOption(user, screen.getByTestId('preview-port'), 'Other port…')
     await user.type(screen.getByTestId('preview-other-port'), '22{Enter}')
     await screen.findByTestId('preview-error')
   }
@@ -571,7 +572,7 @@ describe('PreviewView: errors', () => {
     const user = userEvent.setup()
     render(view())
     await waitFor(() => expect(openCalls()).toHaveLength(1))
-    await user.selectOptions(screen.getByTestId('preview-port'), '5173 · vite')
+    await chooseOption(user, screen.getByTestId('preview-port'), '5173 · vite')
     await waitFor(() => expect(launchOf(screen.getByTestId('preview-frame')).port).toBe(5173))
     await act(async () => release?.())
     expect(launchOf(screen.getByTestId('preview-frame')).port).toBe(5173)

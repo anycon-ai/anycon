@@ -8,6 +8,7 @@ import { safeHttpUrl } from '@/lib/url'
 import { useNow } from '@/lib/useNow'
 import { Button, type ButtonVariant } from '@/ui/Button'
 import { cn } from '@/ui/cn'
+import { Disclosure } from '@/ui/Disclosure'
 import { Textarea } from '@/ui/Field'
 import { Card, Chip } from '@/ui/Misc'
 import { RecordAsRule } from '@/features/rules/ui/RecordAsRule'
@@ -410,7 +411,6 @@ function AnsweredQuestions({ questions, answers }: { questions: Question[]; answ
 
 function ToolSummary({ block, unknownContent }: { block: PermissionBlock; unknownContent?: boolean }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
   const tool = block.detail.tool
   if (!tool) return null
   const d = tool.detail
@@ -438,28 +438,30 @@ function ToolSummary({ block, unknownContent }: { block: PermissionBlock; unknow
       ) : null}
       {/* 长路径在任意位置断行：手机上不被卡片裁掉 */}
       {tool.cwd ? <p className="font-mono text-xs text-fg-subtle [overflow-wrap:anywhere]">{t('permission.cwd', { cwd: tool.cwd })}</p> : null}
-      <button type="button" className="inline-flex items-center gap-1 text-xs text-fg-subtle hover:text-fg" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <ChevronRight className={cn('size-3 transition-transform', open && 'rotate-90')} />
-        {t('permission.details')}
-        {stats ? (
-          <span className="ml-1 font-mono">
-            <span className="text-success">+{stats.added}</span> <span className="text-danger">−{stats.removed}</span>
-          </span>
+      <Disclosure
+        className="text-xs"
+        title={
+          <>
+            {t('permission.details')}
+            {stats ? (
+              <span className="ml-1 font-mono">
+                <span className="text-success">+{stats.added}</span> <span className="text-danger">−{stats.removed}</span>
+              </span>
+            ) : null}
+          </>
+        }
+        contentClassName="overflow-hidden rounded-md border border-border bg-bg"
+      >
+        {diff ? (
+          <Suspense fallback={null}>
+            <DiffView diff={diff} />
+          </Suspense>
         ) : null}
-      </button>
-      {open ? (
-        <div className="overflow-hidden rounded-md border border-border bg-bg">
-          {diff ? (
-            <Suspense fallback={null}>
-              <DiffView diff={diff} />
-            </Suspense>
-          ) : null}
-          {/* 自己滚动的框：可聚焦、带名字，键盘能滚；外框 overflow-hidden，焦点环画在里面 */}
-          <pre tabIndex={0} role="region" aria-label={t('tool.input')} className="scroll-thin max-h-60 overflow-auto p-2 font-mono text-xs focus-visible:-outline-offset-2">
-            {JSON.stringify(tool.input, null, 2)}
-          </pre>
-        </div>
-      ) : null}
+        {/* 自己滚动的框：可聚焦、带名字，键盘能滚；外框 overflow-hidden，焦点环画在里面 */}
+        <pre tabIndex={0} role="region" aria-label={t('tool.input')} className="scroll-thin max-h-60 overflow-auto p-2 font-mono text-xs focus-visible:-outline-offset-2">
+          {JSON.stringify(tool.input, null, 2)}
+        </pre>
+      </Disclosure>
     </div>
   )
 }

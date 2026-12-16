@@ -9,6 +9,7 @@ import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { builtinFlow, flowExec, flowRun, nodeEntry, nodeInfo } from '@/test/factories'
 import { FlowResume } from './FlowResume'
 import { resetFlowRuns } from './service'
+import { chooseOption } from '@/test/select'
 
 const N = 'n'.repeat(32)
 let rpc: FakeRpc
@@ -68,7 +69,7 @@ it('can explicitly clear the deadline', async () => {
 it.each([['loop_max', 'again'], ['no_progress', 'proceed']] as const)('requires a loop decision for %s', async (reason, decision) => {
   const { user, dialog, submit } = await openResume(reason)
   expect(submit).toBeDisabled()
-  await user.selectOptions(dialog.getByRole('combobox', { name: 'How to continue the loop' }), decision)
+  await chooseOption(user, dialog.getByRole('combobox', { name: 'How to continue the loop' }), decision)
   await user.click(submit)
   expect(sent()).toEqual({ id: 'r1', loop: decision })
 })
@@ -103,8 +104,8 @@ function conflict() {
 it('preselects the resolver role and sends the agent merge request with the selected role', async () => {
   const user = userEvent.setup()
   render(<FlowResume nodeId={N} {...conflict()} disabled={false} />)
-  expect(screen.getByLabelText('Role')).toHaveValue('reviewer')
-  await user.selectOptions(screen.getByLabelText('Role'), 'writer')
+  expect(screen.getByLabelText('Role')).toHaveAttribute('data-value', 'reviewer')
+  await chooseOption(user, screen.getByLabelText('Role'), 'writer')
   await user.click(screen.getByRole('button', { name: 'Let an agent resolve them' }))
   expect(sent()).toEqual({ id: 'r1', merge: { action: 'agent', role: 'writer' } })
 })
@@ -113,7 +114,7 @@ it('defaults to the first role when no resolve is declared', () => {
   const props = conflict()
   props.detail.flow.body = [{ kind: 'parallel', id: 'p', branches: [{ body: [] }, { body: [] }] }]
   render(<FlowResume nodeId={N} {...props} disabled={false} />)
-  expect(screen.getByLabelText('Role')).toHaveValue('writer')
+  expect(screen.getByLabelText('Role')).toHaveAttribute('data-value', 'writer')
 })
 
 it('sends resolved and explains an unresolved rejection beneath that action', async () => {

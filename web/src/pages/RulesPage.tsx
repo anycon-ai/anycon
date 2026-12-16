@@ -2,7 +2,6 @@
 import { GroupAlignment } from '@/features/rules/ui/GroupAlignment'
 import { groupPeers, useRuleSync } from '@/features/rules/groupSync'
 import { groupOf, displayName } from '@/lib/spaces'
-import { Select } from '@/ui/Field'
 import { ExtractHistory } from '@/features/rules/ui/ExtractHistory'
 import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Plus, ScrollText } from 'lucide-react'
@@ -25,6 +24,7 @@ import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { EmptyState, Segmented, Spinner } from '@/ui/Misc'
 import { cn } from '@/ui/cn'
+import { Select, SelectOption } from '@/ui/Select'
 
 type Tab = 'pending' | 'active'
 
@@ -308,7 +308,7 @@ export function RulesPage({ initialTab, focus }: { initialTab?: Tab; focus?: { n
                         <span className="min-w-0 flex-1 text-xs text-fg-subtle" aria-live="polite">
                           {t('rules.selected', { count: checkedRules.length })}
                         </span>
-                        {bulkHasPeers ? <label>{t('rules.group.scope')}<Select aria-label={t('rules.group.scope')} value={bulkProject ? 'node' : bulkSync} onChange={(e) => setBulkSync(e.target.value === 'group' ? 'group' : 'node')} data-testid="rules-bulk-sync"><option value="node">{t('rules.group.node')}</option><option value="group" disabled={bulkProject}>{t('rules.group.group')}</option></Select>{bulkProject ? <span>{t('rules.group.projectDisabled')}</span> : null}</label> : null}
+                        {bulkHasPeers ? <label>{t('rules.group.scope')}<Select aria-label={t('rules.group.scope')} value={bulkProject ? 'node' : bulkSync} onValueChange={(next) => setBulkSync(next === 'group' ? 'group' : 'node')} data-testid="rules-bulk-sync"><SelectOption value="node">{t('rules.group.node')}</SelectOption><SelectOption value="group" disabled={bulkProject}>{t('rules.group.group')}</SelectOption></Select>{bulkProject ? <span>{t('rules.group.projectDisabled')}</span> : null}</label> : null}
                         <Button size="sm" variant="primary" className="max-md:min-h-11" disabled={checkedRules.length === 0 || bulkBusy || !onlineAll} onClick={() => void bulk('active')} data-testid="rules-bulk-confirm">
                           {t('rules.bulk.confirmSelected')}
                         </Button>

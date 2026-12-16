@@ -13,6 +13,7 @@ import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
+import { Disclosure } from '@/ui/Disclosure'
 import { Chip, CopyButton } from '@/ui/Misc'
 import { MessageTodoMenu } from '@/features/todos/ui/MessageTodoMenu'
 import { errorExplanation, errorExtras, errorSeverity } from '../errors'
@@ -189,13 +190,17 @@ export function ThinkingView({ block }: { block: ThinkingBlock }) {
   const lastLines = splitLines(block.text).filter(Boolean).slice(-2).join('\n')
   const hasText = block.text.trim().length > 0
   return (
-    // 一行灰字（不是卡片）：「思考了 3 秒 ›」，点开在下面缩进显示思考内容
+    // 一行灰字（不是卡片）：「› 思考了 3 秒」，点开在下面缩进显示思考内容；还没有思考文字时不能点
     <div className="text-sm" data-testid="thinking-block" data-done={block.done}>
-      <button type="button" className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-fg-muted hover:text-fg disabled:hover:text-fg-muted" aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!hasText}>
-        <span className={cn('truncate', !block.done && 'animate-pulse-soft')}>{block.done ? t('thinking.done', { seconds: secs }) : t('thinking.running')}</span>
-        {hasText ? <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden /> : null}
-      </button>
-      {open && hasText ? <div className="ml-1.5 mt-1 border-l-2 border-border pl-3 text-fg-muted"><Markdown text={block.text} streaming={!block.done} local={local} /></div> : null}
+      <Disclosure
+        open={open && hasText}
+        onOpenChange={setOpen}
+        disabled={!hasText}
+        title={<span className={cn('truncate', !block.done && 'animate-pulse-soft')}>{block.done ? t('thinking.done', { seconds: secs }) : t('thinking.running')}</span>}
+        contentClassName="ml-1.5 mt-1 border-l-2 border-border pl-3 text-fg-muted"
+      >
+        <Markdown text={block.text} streaming={!block.done} local={local} />
+      </Disclosure>
       {!open && !block.done && lastLines ? <p className="ml-1.5 line-clamp-2 whitespace-pre-wrap border-l-2 border-border pl-3 text-xs text-fg-subtle">{lastLines}</p> : null}
     </div>
   )

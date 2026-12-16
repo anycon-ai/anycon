@@ -116,7 +116,7 @@ describe('an agent’s question', () => {
     expect(screen.getByTestId('record-choice')).toHaveTextContent('pnpm')
     expect(screen.getByTestId('record-choice')).not.toHaveTextContent('Which package manager should I use?')
     expect(screen.getByTestId('rule-editor-text')).toHaveValue('When asked “Which package manager should I use?”, my answer is: pnpm.')
-    expect(screen.getByTestId('rule-editor-scope')).toHaveValue('web')
+    expect(screen.getByTestId('rule-editor-scope')).toHaveAttribute('data-value', 'web')
     expect(screen.getByTestId('rule-editor')).toHaveTextContent('A rule does not approve anything')
   })
 

@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { runCli } from '../helpers/cli.js'
 import { readState } from '../helpers/state.js'
-import { expectNodeOnline, nodeBase, pairNewBrowser, TURN_TIMEOUT } from '../helpers/ui.js'
+import { expectNodeOnline, nodeBase, pairNewBrowser, TURN_TIMEOUT, chooseOption } from '../helpers/ui.js'
 
 test('take over a terminal session from its project', async ({ browser }, testInfo) => {
   const state = readState()
@@ -28,7 +28,7 @@ test('take over a terminal session from its project', async ({ browser }, testIn
     await expectNodeOnline(page)
     await page.getByTestId('project-native-import').click()
     const dialog = page.getByTestId('native-import-dialog')
-    await dialog.getByRole('combobox', { name: 'Agent' }).selectOption('mock')
+    await chooseOption(dialog.getByRole('combobox', { name: 'Agent' }), 'mock')
     await expect(dialog).toContainText('Anycon cannot detect an open terminal session')
     await dialog.getByText('Mock terminal session 1', { exact: true }).click()
     await dialog.getByRole('button', { name: 'Import session' }).click()
@@ -55,7 +55,7 @@ test('take over a terminal session from its project', async ({ browser }, testIn
     await page.goto(projectUrl)
     await expectNodeOnline(page)
     await page.getByTestId('project-native-import').click()
-    await dialog.getByRole('combobox', { name: 'Agent' }).selectOption('mock')
+    await chooseOption(dialog.getByRole('combobox', { name: 'Agent' }), 'mock')
     const existing = page.getByRole('link', { name: /already in anycon/i })
     await expect(existing).toHaveAttribute('href', new RegExp(`/s/${sessionId}$`))
     await existing.click()

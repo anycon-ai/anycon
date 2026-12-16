@@ -4,7 +4,7 @@ import { expect, type Page } from '@playwright/test'
 import { exactText } from './i18n.js'
 import { readState } from './state.js'
 import { cliJson } from './twin.js'
-import { CONNECT_TIMEOUT } from './ui.js'
+import { CONNECT_TIMEOUT, chooseOption, expectChosen } from './ui.js'
 
 export async function flowDispatchDialog(
   page: Page,
@@ -28,15 +28,9 @@ export async function flowDispatchDialog(
   await row.getByTestId('todo-main').click()
   await page.getByTestId('todo-dispatch').click()
   const dialog = page.getByTestId('dispatch-dialog')
-  await expect(dialog.getByTestId('dispatch-project')).toHaveValue(project, ready)
+  await expectChosen(dialog.getByTestId('dispatch-project'), project, ready)
   await expect(dialog.getByTestId('dispatch-workspace-worktree')).toBeChecked(ready)
-  await dialog
-    .getByRole('combobox', { name: exactText('flows.choose') })
-    .selectOption({ label: flow }, ready)
-  await expect(
-    dialog.getByRole('combobox', {
-      name: exactText('flows.roleAgent', { role: 'role' }),
-    }),
-  ).toHaveValue('mock', ready)
+  await chooseOption(dialog.getByRole('combobox', { name: exactText('flows.choose') }), { label: flow }, ready)
+  await expectChosen(dialog.getByRole('combobox', { name: exactText('flows.roleAgent', { role: 'role' }) }), 'mock', ready)
   return dialog
 }

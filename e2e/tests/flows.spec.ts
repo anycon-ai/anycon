@@ -12,7 +12,7 @@ import { commitFile, waitForProjectGit } from '../helpers/git.js'
 import { containsText, exactText, texts } from '../helpers/i18n.js'
 import { readState } from '../helpers/state.js'
 import { cliJson } from '../helpers/twin.js'
-import { CONNECT_TIMEOUT, TURN_TIMEOUT, pairNewBrowser, type PairedBrowser } from '../helpers/ui.js'
+import { CONNECT_TIMEOUT, TURN_TIMEOUT, pairNewBrowser, type PairedBrowser, chooseOption } from '../helpers/ui.js'
 
 const RUN = randomBytes(3).toString('hex')
 const PROJECT = `e2e-flows-${RUN}`
@@ -185,7 +185,8 @@ test.describe.serial('流程', () => {
     await page.goto('/flows')
     await page.getByText(exactText('flows.checks')).click(ready)
     const heading = page.getByRole('heading', { name: PROJECT, exact: true })
-    const group = page.locator('details section').filter({ has: heading })
+    // 展开后每个项目一节；取不再套着别的 section 的那一节
+    const group = page.locator('section:not(:has(section))').filter({ has: heading })
     await expectCommand(group)
     await expect(group.getByRole('button')).toHaveCount(0)
   })
@@ -197,8 +198,8 @@ test.describe.serial('流程', () => {
     await field('flows.name').fill(FLOW)
     // daemon 总会加上 “This run’s branch…”。mock 的 ask 模式见到 run 就等审批，plan 模式不会。
     await firstRole().click()
-    await field('options.agent').selectOption('mock')
-    await field('flows.mode').selectOption('plan')
+    await chooseOption(field('options.agent'), 'mock')
+    await chooseOption(field('flows.mode'), 'plan')
     await kindActions('agent').click()
     await menuItem('flows.delete').click()
     await page
@@ -208,7 +209,7 @@ test.describe.serial('流程', () => {
 
     await add('gate')
     await field('flows.stepTitle').fill('Decision')
-    await field('flows.form').selectOption('question')
+    await chooseOption(field('flows.form'), 'question')
     await field('flows.question').fill(QUESTION)
     for (const [i, label] of [FIRST, SECOND].entries()) {
       await button('flows.addOption').click()
@@ -219,9 +220,9 @@ test.describe.serial('流程', () => {
 
     await add('choice')
     await button('flows.addComparison').click()
-    await field('flows.reference').selectOption({ label: 'Decision · choice' })
-    await field('flows.operator').selectOption('eq')
-    await field('flows.value').selectOption('go_ahead')
+    await chooseOption(field('flows.reference'), { label: 'Decision · choice' })
+    await chooseOption(field('flows.operator'), 'eq')
+    await chooseOption(field('flows.value'), 'go_ahead')
     await add('agent')
     // mock 只回显消息，不声明需要 anycon-output 的输出。
     await field('flows.prompt').fill('Describe this repository.')

@@ -70,8 +70,11 @@ describe('LineChart', () => {
     const plot = screen.getByRole('group', { name: 'Online' })
     expect(plot).toHaveAccessibleDescription(/2 samples from t0 to t1\. Latest: Accounts 4, Devices 10\. Highest: Accounts 4, Devices 10\./)
     expect(screen.getByTestId('c-legend')).toHaveTextContent('AccountsDevices')
-    const table = screen.getByRole('table', { hidden: true })
-    expect(within(table).getAllByRole('row', { hidden: true })).toHaveLength(3)
+    const toggle = screen.getByRole('button', { name: 'Show as a table' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
+    const table = screen.getByRole('table')
+    expect(within(table).getAllByRole('row')).toHaveLength(3)
   })
 
   it('focus shows the latest point; arrow keys move; the readout has time and every value', () => {

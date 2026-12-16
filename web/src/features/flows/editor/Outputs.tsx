@@ -3,6 +3,7 @@ import type { FlowOutput } from '@/protocol'
 import { Button } from '@/ui/Button'
 import { identifier } from '../model/outline'
 import { Control, Count, group, Identifier, Problems } from './Fields'
+import { SelectOption } from '@/ui/Select'
 
 export function Values({ values, change, fields = false }: { values: string[]; change: (v: string[]) => void; fields?: boolean }) {
   const { t } = useTranslation()
@@ -38,7 +39,7 @@ export function Outputs({ outputs = {}, change }: { outputs?: Record<string, Flo
       return <div key={i} className={group}>
         <Identifier value={name} taken={names} label={t('flows.outputName')} path={path} change={id => change(Object.fromEntries(entries.with(i, [id, output])))} />
         <Control label={t('flows.outputType')} path={path + '.type'} value={output.type} onChange={type => update(initial(type))}>
-          {['enum', 'number', 'text', 'list'].map(type => <option key={type} value={type}>{t(`flows.type.${type}`)}</option>)}
+          {['enum', 'number', 'text', 'list'].map(type => <SelectOption key={type} value={type}>{t(`flows.type.${type}`)}</SelectOption>)}
         </Control>
         {output.type === 'enum' && <><Values values={output.values} change={values => update({ ...output, values })} /><Problems path={path + '.values'} /></>}
         {output.type === 'text' && <Count label={t('flows.maxBytes')} path={path + '.max_bytes'} value={output.max_bytes ?? 4096} max={16384} change={max_bytes => update({ ...output, max_bytes })} />}

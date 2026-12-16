@@ -14,6 +14,7 @@ vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(
 
 import { NewProjectDialog, type NewProjectMode } from './NewProjectDialog'
 import { NewProjectHost } from './NewProjectHost'
+import { chooseOption, optionsOf, waitForOption } from '@/test/select'
 
 const NODE = 'n'.repeat(32)
 const HOME = '/home/me'
@@ -352,8 +353,8 @@ describe('NewProjectDialog: opened from anywhere (sidebar, palette, new-session 
     render(<NewProjectHost />)
     act(() => useNewProject.getState().open({ nodeId: NODE, mode: 'empty', then: 'project', pickNode: true }))
     const picker = await screen.findByTestId('project-new-node')
-    expect(picker).toHaveValue(NODE)
-    await user.selectOptions(picker, NODE_B)
+    expect(picker).toHaveAttribute('data-value', NODE)
+    await chooseOption(user, picker, NODE_B)
     await user.type(screen.getByTestId('project-new-name'), 'fresh')
     await user.click(screen.getByTestId('project-new-submit'))
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/n/$node/p/$project', params: { node: 'bbbbbbbb', project: 'fresh' } }))
@@ -374,7 +375,7 @@ describe('NewProjectDialog: opened from anywhere (sidebar, palette, new-session 
     useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, name: 'laptop' }), [NODE_B]: nodeEntry({ id: NODE_B, name: 'mini', conn: 'peer_offline' }) }, order: [NODE, NODE_B], loaded: true })
     render(<NewProjectDialog nodeId={NODE_B} open onOpenChange={vi.fn()} onNodeChange={vi.fn()} />)
     expect(screen.getByTestId('project-new-unavailable')).toHaveTextContent(/offline/)
-    expect(screen.getByRole('option', { name: 'mini (unavailable)' })).toBeInTheDocument()
+    await waitForOption(user, screen.getByTestId('project-new-node'), 'mini (unavailable)')
     await user.type(screen.getByTestId('project-new-name'), 'fresh')
     expect(screen.getByTestId('project-new-submit')).toBeDisabled()
   })
@@ -388,7 +389,7 @@ describe('NewProjectDialog: more than one workspace root', () => {
   const withRoots = (list: WorkspaceRootInfo[]): void => {
     useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, info: nodeInfo({ workspace_roots: list }) }) }, order: [NODE], loaded: true })
   }
-  const optionTexts = () => within(screen.getByTestId('project-new-root')).getAllByRole('option').map((o) => o.textContent)
+  const optionTexts = async () => (await optionsOf(userEvent, screen.getByTestId('project-new-root'))).map((o) => o.label)
   const params = (method: string) => rpc.calls.find((c) => c.method === method)?.params
 
   beforeEach(() => {
@@ -418,8 +419,8 @@ describe('NewProjectDialog: more than one workspace root', () => {
     const user = userEvent.setup()
     withRoots(roots({ path: EXT, primary: false, available: true }))
     mount('empty')
-    expect(screen.getByTestId('project-new-root')).toHaveValue(MAIN)
-    expect(optionTexts()).toEqual([`${MAIN} (default)`, EXT])
+    expect(screen.getByTestId('project-new-root')).toHaveAttribute('data-value', MAIN)
+    expect(await optionTexts()).toEqual([`${MAIN} (default)`, EXT])
     await user.type(screen.getByTestId('project-new-name'), 'fresh')
     await user.click(screen.getByTestId('project-new-submit'))
     await waitFor(() => expect(params('workspace.create')).toBeDefined())
@@ -430,7 +431,7 @@ describe('NewProjectDialog: more than one workspace root', () => {
     const user = userEvent.setup()
     withRoots(roots({ path: EXT, primary: false, available: true }))
     mount('empty')
-    await user.selectOptions(screen.getByTestId('project-new-root'), EXT)
+    await chooseOption(user, screen.getByTestId('project-new-root'), EXT)
     await user.type(screen.getByTestId('project-new-name'), 'far')
     await user.click(screen.getByTestId('project-new-submit'))
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/n/$node/p/$project', params: { node: 'nnnnnnnn', project: 'far' } }))
@@ -441,7 +442,7 @@ describe('NewProjectDialog: more than one workspace root', () => {
     const user = userEvent.setup()
     withRoots(roots({ path: EXT, primary: false, available: true }))
     mount('clone')
-    await user.selectOptions(screen.getByTestId('project-new-root'), EXT)
+    await chooseOption(user, screen.getByTestId('project-new-root'), EXT)
     await user.type(screen.getByTestId('project-clone-url'), 'https://example.com/org/repo.git')
     await user.click(screen.getByTestId('project-new-submit'))
     await waitFor(() => expect(params('workspace.clone')).toBeDefined())
@@ -463,9 +464,9 @@ describe('NewProjectDialog: more than one workspace root', () => {
   it('lists a root that is not mounted as unavailable and cannot be picked', async () => {
     withRoots(roots({ path: GONE, primary: false, available: false }))
     mount('empty')
-    expect(optionTexts()).toEqual([`${MAIN} (default)`, `${GONE} (unavailable)`])
-    expect(within(screen.getByTestId('project-new-root')).getByRole('option', { name: `${GONE} (unavailable)` })).toBeDisabled()
-    expect(screen.getByTestId('project-new-root')).toHaveValue(MAIN)
+    expect(await optionTexts()).toEqual([`${MAIN} (default)`, `${GONE} (unavailable)`])
+    expect((await waitForOption(userEvent, screen.getByTestId('project-new-root'), `${GONE} (unavailable)`)).disabled).toBe(true)
+    expect(screen.getByTestId('project-new-root')).toHaveAttribute('data-value', MAIN)
   })
 
   it('cannot submit while the selected root is unavailable (the primary root vanished), and says why', async () => {
@@ -476,7 +477,7 @@ describe('NewProjectDialog: more than one workspace root', () => {
     expect(screen.getByTestId('project-new-submit')).toBeDisabled()
     expect(screen.getByText(/not available on the node/)).toBeInTheDocument()
     // 换到一个可用的根就好了
-    await user.selectOptions(screen.getByTestId('project-new-root'), EXT)
+    await chooseOption(user, screen.getByTestId('project-new-root'), EXT)
     expect(screen.getByTestId('project-new-submit')).toBeEnabled()
   })
 
@@ -484,9 +485,9 @@ describe('NewProjectDialog: more than one workspace root', () => {
     const user = userEvent.setup()
     withRoots(roots({ path: EXT, primary: false, available: true }))
     const { rerender } = render(<NewProjectDialog nodeId={NODE} open onOpenChange={vi.fn()} initialMode="empty" />)
-    await user.selectOptions(screen.getByTestId('project-new-root'), EXT)
+    await chooseOption(user, screen.getByTestId('project-new-root'), EXT)
     rerender(<NewProjectDialog nodeId={NODE} open={false} onOpenChange={vi.fn()} initialMode="empty" />)
     rerender(<NewProjectDialog nodeId={NODE} open onOpenChange={vi.fn()} initialMode="empty" />)
-    expect(screen.getByTestId('project-new-root')).toHaveValue(MAIN)
+    expect(screen.getByTestId('project-new-root')).toHaveAttribute('data-value', MAIN)
   })
 })

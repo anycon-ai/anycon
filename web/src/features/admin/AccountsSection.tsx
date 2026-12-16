@@ -14,12 +14,13 @@ import { describeError } from '@/lib/errors'
 import { formatDateTime, formatRelative } from '@/lib/format'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
-import { Input, Select } from '@/ui/Field'
+import { Input } from '@/ui/Field'
 import { Card, Chip, Dot, Skeleton } from '@/ui/Misc'
 import { DeleteAccountConfirm } from './DeleteAccountConfirm'
 import { adminErrorText } from './errors'
 import { FilterToggle } from './FilterToggle'
 import { ACCOUNT_SORTS, accountsFilter, accountSortKey, cleanAccountsSearch, withAccountSort, type AccountSortKey, type AccountsSearch } from './search'
+import { Select, SelectOption } from '@/ui/Select'
 
 /** 搜索框停止输入多久后才发请求。 */
 export const SEARCH_DEBOUNCE_MS = 300
@@ -63,19 +64,19 @@ export function AccountsSection({ meId, multi, search, onSearchChange }: { meId:
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-fg-subtle" aria-hidden />
           <Input type="search" value={input} onChange={(e) => setInput(e.target.value)} placeholder={t('admin.accounts.searchPlaceholder')} aria-label={t('admin.accounts.search')} className="pl-9" data-testid="admin-account-search" autoComplete="off" spellCheck={false} />
         </div>
-        <Select className="w-auto" aria-label={t('admin.accounts.sortLabel')} value={accountSortKey(search)} onChange={(e) => onSearchChange(withAccountSort(search, e.target.value as AccountSortKey))} data-testid="admin-accounts-sort">
+        <Select className="w-auto" aria-label={t('admin.accounts.sortLabel')} value={accountSortKey(search)} onValueChange={(next) => onSearchChange(withAccountSort(search, next as AccountSortKey))} data-testid="admin-accounts-sort">
           {ACCOUNT_SORTS.map((k) => (
-            <option key={k} value={k}>
+            <SelectOption key={k} value={k}>
               {t(`admin.accounts.sort.${k}`)}
-            </option>
+            </SelectOption>
           ))}
         </Select>
       </div>
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('admin.accounts.filters')}>
-        <Select className="w-auto" aria-label={t('admin.accounts.statusLabel')} value={search.status ?? ''} onChange={(e) => set({ status: (e.target.value || undefined) as AccountsSearch['status'] })} data-testid="admin-accounts-status">
-          <option value="">{t('admin.accounts.statusAll')}</option>
-          <option value="active">{t('admin.accounts.statusActive')}</option>
-          <option value="suspended">{t('admin.accounts.statusSuspended')}</option>
+        <Select className="w-auto" aria-label={t('admin.accounts.statusLabel')} value={search.status ?? ''} onValueChange={(next) => set({ status: (next || undefined) as AccountsSearch['status'] })} data-testid="admin-accounts-status">
+          <SelectOption value="">{t('admin.accounts.statusAll')}</SelectOption>
+          <SelectOption value="active">{t('admin.accounts.statusActive')}</SelectOption>
+          <SelectOption value="suspended">{t('admin.accounts.statusSuspended')}</SelectOption>
         </Select>
         <FilterToggle on={search.role === 'admin'} onChange={(v) => set({ role: v ? 'admin' : undefined })} testId="admin-accounts-admins">
           {t('admin.accounts.adminsOnly')}

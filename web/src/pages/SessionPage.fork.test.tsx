@@ -22,6 +22,7 @@ vi.mock('@/features/session/actions', async (orig) => ({
 }))
 
 import { SessionPage } from './SessionPage'
+import { chooseOption, optionsOf } from '@/test/select'
 
 const NODE = 'b'.repeat(32)
 const SID = 'sess_a'
@@ -75,7 +76,9 @@ describe('session fork', () => {
     await user.click(screen.getByTestId('menu-session-fork'))
     const dialog = screen.getByRole('dialog')
     expect(await within(dialog).findByText('Uncommitted changes will not be carried over.')).toBeInTheDocument()
-    expect(await within(dialog).findByRole('option', { name: 'Source base (main)' })).toBeInTheDocument()
+    // 继承源会话的底，选中的是那一项（值为空）
+    await waitFor(() => expect(within(dialog).getByTestId('new-session-base')).toHaveTextContent(/^Source base \(main\)$/))
+    expect(within(dialog).getByTestId('new-session-base')).toHaveAttribute('data-value', '')
     if (branch) await user.type(within(dialog).getByLabelText('Branch'), branch)
     await user.type(within(dialog).getByLabelText('First message (optional)'), 'Take the other approach')
     await user.click(within(dialog).getByRole('button', { name: 'Fork session' }))
@@ -147,8 +150,8 @@ describe('session fork', () => {
     await user.click(await dialog.findByRole('button', { name: 'Omit mode' }))
     await user.click(fork)
     const mode = await dialog.findByRole('combobox', { name: 'Choose another permission mode' })
-    expect(within(mode).queryByRole('option', { name: 'YOLO' })).not.toBeInTheDocument()
-    await user.selectOptions(mode, 'plan')
+    expect((await optionsOf(user, mode)).map((o) => o.label)).not.toContain('YOLO')
+    await chooseOption(user, mode, 'plan')
     await user.click(fork)
     await waitFor(() => expect(h.navigate).toHaveBeenCalled())
     const params = rpc.calls.filter((c) => c.method === 'session.fork').at(-1)?.params

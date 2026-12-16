@@ -17,7 +17,6 @@ import { readyAgents, useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
-import { Select } from '@/ui/Field'
 import { Dialog } from '@/ui/Overlay'
 import { countRules, declaresNoPush, describeDispatchError, dispatchTodo, previewDispatch, previewRules } from '../dispatch'
 import { useRules } from '@/features/rules/store'
@@ -27,6 +26,7 @@ import { isHumanSource } from '../source'
 import type { ViewTodo } from '../types'
 import { cleanOneLine } from '../validate'
 import { PromptSegments } from './StateBits'
+import { Select, SelectOption } from '@/ui/Select'
 
 /** 缺了哪个条件就不能派发：给按钮旁边的说明用。 */
 export type DispatchBlock = 'offline' | 'noAgent' | 'mirrorUnavailable' | 'noProject' | 'gitPending' | 'noPushUnsupported' | 'rulesLoading'
@@ -206,13 +206,13 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
     <>
       <label className="block space-y-1 font-medium">
         {t('todos.project')}
-        <Select value={project} disabled={busy} onChange={(e) => setProject(e.target.value)} data-testid="dispatch-project">
-          <option value="">{item.project ? '—' : t('dispatch.pickProject')}</option>
-          {item.project && !projects.some((p) => p.name === item.project) ? <option value={item.project}>{cleanOneLine(item.project)}</option> : null}
+        <Select value={project} disabled={busy} onValueChange={setProject} data-testid="dispatch-project">
+          <SelectOption value="">{item.project ? '—' : t('dispatch.pickProject')}</SelectOption>
+          {item.project && !projects.some((p) => p.name === item.project) ? <SelectOption value={item.project}>{cleanOneLine(item.project)}</SelectOption> : null}
           {projects.map((p) => (
-            <option key={p.name} value={p.name}>
+            <SelectOption key={p.name} value={p.name}>
               {p.name}
-            </option>
+            </SelectOption>
           ))}
         </Select>
       </label>
@@ -257,11 +257,11 @@ export function DispatchDialog({ item, open, onOpenChange }: { item: ViewTodo; o
         {hasMirror ? <AgentPicker agents={choices} value={agent?.id ?? ''} onChange={setAgentId} stacked testId="dispatch-agent" disabled={busy} /> : agents.length > 1 ? (
           <label className="block space-y-1 font-medium">
             {t('options.agent')}
-            <Select value={agent?.id ?? ''} onChange={(e) => setAgentId(e.target.value)} data-testid="dispatch-agent">
+            <Select value={agent?.id ?? ''} onValueChange={setAgentId} data-testid="dispatch-agent">
               {agents.map((a) => (
-                <option key={a.id} value={a.id}>
+                <SelectOption key={a.id} value={a.id}>
                   {cleanHintText(a.label) || a.id}
-                </option>
+                </SelectOption>
               ))}
             </Select>
           </label>

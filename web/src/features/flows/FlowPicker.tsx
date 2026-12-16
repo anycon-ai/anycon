@@ -1,10 +1,10 @@
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useNodeParam } from '@/lib/nav'
-import { Select } from '@/ui/Field'
 import { Button } from '@/ui/Button'
 import { BUILTIN_FLOW, flowName } from './labels'
 import { syncLibrary, useLibrary } from './library/store'
+import { Select, SelectGroup, SelectOption } from '@/ui/Select'
 
 export function InvalidFlow({ node, id, name }: { node: string; id: string; name: string }) {
   const { t } = useTranslation()
@@ -24,15 +24,15 @@ export function FlowPicker({ node, routing, flowId, busy, change }: {
   return <>
     <label className="block space-y-1 font-medium">
       {t('flows.choose')}
-      <Select value={flowId} disabled={busy} onChange={event => change(event.target.value)}>
-        <option value="">{t('flows.single')}</option>
+      <Select value={flowId} disabled={busy} onValueChange={change}>
+        <SelectOption value="">{t('flows.single')}</SelectOption>
         {routing ? <>
-          {groups.map(([label, list]) => !!list?.length && <optgroup key={label} label={label}>
-            {list.map(item => <option key={item.id} value={item.id} disabled={!!item.errors?.length}>
+          {groups.map(([label, list]) => !!list?.length && <SelectGroup key={label} label={label}>
+            {list.map(item => <SelectOption key={item.id} value={item.id} disabled={!!item.errors?.length}>
               {flowName(t, item.id, item.name)}{item.errors?.length ? ' · ' + t('flows.needsEdit') : ''}
-            </option>)}
-          </optgroup>)}
-        </> : <optgroup label={t('flows.template')}><option value={BUILTIN_FLOW}>{t('flows.builtin.name')}</option></optgroup>}
+            </SelectOption>)}
+          </SelectGroup>)}
+        </> : <SelectGroup label={t('flows.template')}><SelectOption value={BUILTIN_FLOW}>{t('flows.builtin.name')}</SelectOption></SelectGroup>}
       </Select>
     </label>
     {routing && failed && <p role="alert">{t('flows.loadFailed')} <Button disabled={!online} onClick={() => void syncLibrary(node)}>{t('todos.retry')}</Button></p>}

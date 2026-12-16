@@ -9,7 +9,7 @@ import { AgentPicker } from '@/components/AgentPicker'
 import { bumpMirrorLinks } from '@/features/mirror/links'
 import { useNodeParam } from '@/lib/nav'
 import { Button } from '@/ui/Button'
-import { Input, Select } from '@/ui/Field'
+import { Input } from '@/ui/Field'
 import { cleanHintText } from '@/lib/hint'
 import { uuid } from '@/lib/ids'
 import { toast } from '@/stores/ui'
@@ -24,6 +24,7 @@ import { flowError } from './errors'
 import { defaultRoleAgent, needsApproval, quotaHints, roleAgents } from './roleAgent'
 import { useMirrorLinks } from './remoteChecks'
 import { rows } from './model/outline'
+import { Select, SelectOption } from '@/ui/Select'
 
 interface RoleChoice {
   agentId: string
@@ -196,8 +197,8 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
                 {hasMirror ? (
                   <AgentPicker agents={listed} value={agent?.id ?? ''} onChange={(id) => setChoices((prev) => ({ ...prev, [name]: { agentId: id, model: '', allowPush: false } }))} stacked={false} label={t('flows.roleAgent', { role: label })} testId={`flow-agent-${name}`} disabled={busy} />
                 ) : (
-                  <Select aria-label={t('flows.roleAgent', { role: label })} value={agent?.id ?? ''} onChange={(event) => setChoices((prev) => ({ ...prev, [name]: { agentId: event.target.value, model: '', allowPush: false } }))}>
-                    {agents.map((option) => <option key={option.id} value={option.id}>{cleanHintText(option.label) || option.id}</option>)}
+                  <Select aria-label={t('flows.roleAgent', { role: label })} value={agent?.id ?? ''} onValueChange={(next) => setChoices((prev) => ({ ...prev, [name]: { agentId: next, model: '', allowPush: false } }))}>
+                    {agents.map((option) => <SelectOption key={option.id} value={option.id}>{cleanHintText(option.label) || option.id}</SelectOption>)}
                   </Select>
                 )}
               </div>
@@ -206,9 +207,9 @@ export function FlowStartForm({ flowId, item, project, worktreeReady, busy, setB
                 {custom ? (
                   <Input aria-label={modelLabel} list={`flow-models-${name}`} placeholder={t('options.modelAgentDefault')} value={model} onChange={(event) => agent && setChoices((prev) => ({ ...prev, [name]: { agentId: agent.id, model: event.target.value, allowPush } }))} />
                 ) : (
-                  <Select aria-label={modelLabel} value={model} disabled={!models.length} onChange={(event) => agent && setChoices((prev) => ({ ...prev, [name]: { agentId: agent.id, model: event.target.value, allowPush } }))}>
-                    <option value="">{t('options.modelAgentDefault')}</option>
-                    {models.map((option) => <option key={option.id} value={option.id}>{cleanHintText(option.label) || option.id}</option>)}
+                  <Select aria-label={modelLabel} value={model} disabled={!models.length} onValueChange={(next) => agent && setChoices((prev) => ({ ...prev, [name]: { agentId: agent.id, model: next, allowPush } }))}>
+                    <SelectOption value="">{t('options.modelAgentDefault')}</SelectOption>
+                    {models.map((option) => <SelectOption key={option.id} value={option.id}>{cleanHintText(option.label) || option.id}</SelectOption>)}
                   </Select>
                 )}
               </label>

@@ -19,7 +19,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { runCli } from '../helpers/cli.js'
 import { makeRepoProject } from '../helpers/git.js'
 import { readState } from '../helpers/state.js'
-import { CONNECT_TIMEOUT, TURN_TIMEOUT, pairNewBrowser, type PairedBrowser } from '../helpers/ui.js'
+import { CONNECT_TIMEOUT, TURN_TIMEOUT, pairNewBrowser, type PairedBrowser, chooseOption } from '../helpers/ui.js'
 
 interface DaemonTodo {
   id: string
@@ -111,7 +111,7 @@ test.describe.serial('让 agent 处理', () => {
 
     // 有别的 agent（比如本机装了 Claude Code）时选 mock
     if ((await page.getByTestId('dispatch-agent').count()) > 0)
-      await page.getByTestId('dispatch-agent').selectOption('mock')
+      await chooseOption(page.getByTestId('dispatch-agent'), 'mock')
     // mock agent 声明了 `no_push`：缺省勾着，没有「这个 agent 挡不住 push」的说明；取消勾选之后写明会让 agent 能 push
     await expect(page.getByTestId('dispatch-no-push')).toBeChecked()
     await expect(page.getByTestId('dispatch-no-push-warning')).toHaveCount(0)

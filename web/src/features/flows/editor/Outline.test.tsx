@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { expect, it } from 'vitest'
 import type { Flow, FlowIssue, FlowNode } from '@/protocol'
 import { Outline } from './Outline'
+import { chooseOption } from '@/test/select'
 
 const step = (id: string, title = id): FlowNode => ({ kind: 'agent', id, title, role: 'writer', prompt: 'Write' })
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
@@ -145,14 +146,14 @@ it('inserts between steps from the line and names untitled steps by kind, not by
   expect(card('one')).not.toHaveTextContent('writer')
 })
 
-it('edits loop and map parameters in the header sentence and the condition right below it', () => {
+it('edits loop and map parameters in the header sentence and the condition right below it', async () => {
   render(<Editable body={[
     { kind: 'agent', id: 'plan', role: 'writer', prompt: 'Plan', outputs: { tasks: { type: 'list', fields: ['title'], max_items: 7 } } },
     { kind: 'map', id: 'each', max: 1, over: { step: '', field: '' }, body: [
       { kind: 'loop', id: 'again', max: 3, until: { all: [] }, body: [step('work')] },
     ] },
   ]} />)
-  fireEvent.change(screen.getByRole('combobox', { name: 'List' }), { target: { value: JSON.stringify(['plan', 'tasks']) } })
+  await chooseOption(userEvent, screen.getByRole('combobox', { name: 'List' }), JSON.stringify(['plan', 'tasks']))
   expect(saved()[1]).toMatchObject({ over: { step: 'plan', field: 'tasks' }, max: 7 })
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Maximum items' }), { target: { value: '9' } })
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Maximum rounds' }), { target: { value: '5' } })

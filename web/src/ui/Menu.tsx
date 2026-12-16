@@ -28,12 +28,12 @@ export function MenuContent({ children, className, align = 'start' }: { children
  * 高亮时小字说明换成正文色：深色下 `fg-muted` 对 `bg-hover` 不到 4.5:1。
  * 强制颜色模式下底色被去掉，高亮改用系统的高亮色。
  */
-const itemCls =
+export const menuItemClass =
   'group/item relative flex cursor-pointer select-none items-start gap-2 rounded-md px-2.5 py-2 text-sm focus-visible:-outline-offset-2 focus-visible:outline-accent-text data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-bg-hover forced-colors:data-[highlighted]:bg-[Highlight] forced-colors:data-[highlighted]:text-[HighlightText] forced-colors:data-[highlighted]:forced-color-adjust-none forced-colors:data-[highlighted]:**:text-[HighlightText]'
 
 export function MenuItem({ children, onSelect, danger, disabled, testId, icon, hint }: { children: ReactNode; onSelect?: () => void; danger?: boolean; disabled?: boolean; testId?: string; icon?: ReactNode; hint?: string }) {
   return (
-    <DropdownMenu.Item data-testid={testId} disabled={disabled} onSelect={onSelect} className={cn(itemCls, danger && 'text-danger')}>
+    <DropdownMenu.Item data-testid={testId} disabled={disabled} onSelect={onSelect} className={cn(menuItemClass, danger && 'text-danger')}>
       {icon}
       <span className="min-w-0 flex-1">
         {children}
@@ -55,7 +55,7 @@ export const MenuRadioGroup = DropdownMenu.RadioGroup
 
 export function MenuRadioItem({ value, children, disabled, testId }: { value: string; children: ReactNode; disabled?: boolean; testId?: string }) {
   return (
-    <DropdownMenu.RadioItem value={value} disabled={disabled} data-testid={testId} className={cn(itemCls, 'pl-8')}>
+    <DropdownMenu.RadioItem value={value} disabled={disabled} data-testid={testId} className={cn(menuItemClass, 'pl-8')}>
       <DropdownMenu.ItemIndicator className="absolute left-2.5 top-2.5">
         <Check className="size-4 text-accent-text" />
       </DropdownMenu.ItemIndicator>
@@ -67,7 +67,7 @@ export function MenuRadioItem({ value, children, disabled, testId }: { value: st
 /** 多选项：点一下只切换勾选，菜单不关（要一次勾几个）。 */
 export function MenuCheckboxItem({ checked, onCheckedChange, children, icon, testId }: { checked: boolean; onCheckedChange: (checked: boolean) => void; children: ReactNode; icon?: ReactNode; testId?: string }) {
   return (
-    <DropdownMenu.CheckboxItem checked={checked} onCheckedChange={onCheckedChange} onSelect={(e) => e.preventDefault()} data-testid={testId} className={cn(itemCls, 'pl-8')}>
+    <DropdownMenu.CheckboxItem checked={checked} onCheckedChange={onCheckedChange} onSelect={(e) => e.preventDefault()} data-testid={testId} className={cn(menuItemClass, 'pl-8')}>
       <DropdownMenu.ItemIndicator className="absolute left-2.5 top-2.5">
         <Check className="size-4 text-accent-text" />
       </DropdownMenu.ItemIndicator>
@@ -79,7 +79,7 @@ export function MenuCheckboxItem({ checked, onCheckedChange, children, icon, tes
 
 export function MenuSub({ label, children, disabled }: { label: string; children: ReactNode; disabled?: boolean }) {
   return <DropdownMenu.Sub>
-    <DropdownMenu.SubTrigger className={itemCls} disabled={disabled}>
+    <DropdownMenu.SubTrigger className={menuItemClass} disabled={disabled}>
       <span className="flex-1">{label}</span><span aria-hidden>›</span>
     </DropdownMenu.SubTrigger>
     <DropdownMenu.Portal>

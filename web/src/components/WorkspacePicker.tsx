@@ -5,9 +5,10 @@ import type { SessionWorkspaceMode, WorkspaceBranchesResult } from '@/protocol'
 import { branchNameProblem, branchPlaceholder } from '@/features/worktree/branch'
 import type { BranchesState } from '@/features/worktree/useBranches'
 import { cn } from '@/ui/cn'
-import { Input, Select } from '@/ui/Field'
+import { Input } from '@/ui/Field'
 import { Segmented, Spinner } from '@/ui/Misc'
 import { optionTrigger } from './SettingsControls'
+import { Select, SelectGroup, SelectOption } from '@/ui/Select'
 
 export interface WorkspacePickerProps {
   mode: SessionWorkspaceMode
@@ -124,11 +125,12 @@ export function WorkspacePicker({ mode, onModeChange, disabled, branches, base, 
                 aria-label={t('workspace.basedOn')}
                 data-testid="new-session-base"
                 className="min-w-0 flex-1"
-                value={value ?? ''}
+                // 没选过（`null`）：有继承来的基准时是那一项（值 `""`），否则显示节点给的默认基准
+                value={value ?? (inheritedBaseLabel || branches.state !== 'ready' ? '' : branches.branches.default_base)}
                 disabled={branches.state !== 'ready'}
-                onChange={(e) => onBaseChange(e.target.value)}
+                onValueChange={onBaseChange}
               >
-                {inheritedBaseLabel && branches.state === 'ready' ? <option value="">{inheritedBaseLabel}</option> : null}
+                {inheritedBaseLabel && branches.state === 'ready' ? <SelectOption value="">{inheritedBaseLabel}</SelectOption> : null}
                 <BaseOptions branches={branches} />
               </Select>
             </label>
@@ -167,29 +169,29 @@ export function WorkspacePicker({ mode, onModeChange, disabled, branches, base, 
 
 function BaseOptions({ branches }: { branches: BranchesState }) {
   const { t } = useTranslation()
-  if (branches.state !== 'ready') return <option value="">{branches.state === 'loading' ? t('workspace.baseLoading') : t('workspace.baseDefault')}</option>
+  if (branches.state !== 'ready') return <SelectOption value="">{branches.state === 'loading' ? t('workspace.baseLoading') : t('workspace.baseDefault')}</SelectOption>
   const b: WorkspaceBranchesResult = branches.branches
   const listed = new Set([...b.local, ...b.remote])
   return (
     <>
-      {listed.has(b.default_base) ? null : <option value={b.default_base}>{b.default_base}</option>}
+      {listed.has(b.default_base) ? null : <SelectOption value={b.default_base}>{b.default_base}</SelectOption>}
       {b.local.length > 0 ? (
-        <optgroup label={t('workspace.localBranches')}>
+        <SelectGroup label={t('workspace.localBranches')}>
           {b.local.map((name) => (
-            <option key={`l:${name}`} value={name}>
+            <SelectOption key={`l:${name}`} value={name}>
               {name}
-            </option>
+            </SelectOption>
           ))}
-        </optgroup>
+        </SelectGroup>
       ) : null}
       {b.remote.length > 0 ? (
-        <optgroup label={t('workspace.remoteBranches')}>
+        <SelectGroup label={t('workspace.remoteBranches')}>
           {b.remote.map((name) => (
-            <option key={`r:${name}`} value={name}>
+            <SelectOption key={`r:${name}`} value={name}>
               {name}
-            </option>
+            </SelectOption>
           ))}
-        </optgroup>
+        </SelectGroup>
       ) : null}
     </>
   )

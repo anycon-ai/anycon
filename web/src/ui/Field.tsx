@@ -1,4 +1,4 @@
-import { createContext, useContext, useId, type InputHTMLAttributes, type ReactNode, type Ref, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { createContext, useContext, useId, type InputHTMLAttributes, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react'
 import { cn } from './cn'
 
 /**
@@ -29,10 +29,10 @@ function sizeOf(className: string | undefined): string {
   return cn(!(className && FONT_SIZE.test(className)) && 'text-sm', !(className && LARGE_FONT.test(className)) && 'pointer-coarse:text-[max(1rem,16px)]')
 }
 
-/** `Field` 里正在显示的说明或错误的 id：放在它里面的 `Input` / `Textarea` / `Select` 并进自己的 `aria-describedby`。 */
+/** `Field` 里正在显示的说明或错误的 id：放在它里面的 `Input` / `Textarea` / `Select`（`ui/Select.tsx`）并进自己的 `aria-describedby`。 */
 const FieldDescription = createContext<string | undefined>(undefined)
 
-function useDescribedBy(own: string | undefined): string | undefined {
+export function useDescribedBy(own: string | undefined): string | undefined {
   const field = useContext(FieldDescription)
   return [own, field].filter(Boolean).join(' ') || undefined
 }
@@ -43,14 +43,6 @@ export function Input({ className, ref, 'aria-describedby': describedBy, ...rest
 
 export function Textarea({ className, ref, 'aria-describedby': describedBy, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement> & { ref?: Ref<HTMLTextAreaElement> }) {
   return <textarea ref={ref} className={cn(base, widthOf(className), sizeOf(className), 'py-2', className)} aria-describedby={useDescribedBy(describedBy)} {...rest} />
-}
-
-export function Select({ className, children, ref, 'aria-describedby': describedBy, ...rest }: SelectHTMLAttributes<HTMLSelectElement> & { ref?: Ref<HTMLSelectElement> }) {
-  return (
-    <select ref={ref} className={cn(base, widthOf(className), sizeOf(className), 'h-9 pr-8', className)} aria-describedby={useDescribedBy(describedBy)} {...rest}>
-      {children}
-    </select>
-  )
 }
 
 /**

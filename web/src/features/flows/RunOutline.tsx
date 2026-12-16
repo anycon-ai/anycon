@@ -13,6 +13,7 @@ import { partStatus, samePosition } from './model/parallel'
 import { sentence } from './model/sentence'
 import { roleLabel, stepLabel } from './labels'
 import { checkNodeName, shellArg } from './remoteChecks'
+import { Disclosure } from '@/ui/Disclosure'
 
 export function PauseDetail({ node, flow, pause, run, links = [] }: { node: string; flow?: Flow; pause: FlowPause; run?: FlowRun; links?: readonly MirrorLink[] }) {
   const { t } = useTranslation()
@@ -80,19 +81,17 @@ function Result({ step, exec }: { step: FlowNode; exec: FlowExec }) {
   const data = exec.outputs
   switch (step.kind) {
     case 'agent':
-      return exec.report || data ? <details className="w-full">
-        <summary className="cursor-pointer py-1">{t('flows.report')}</summary>
+      return exec.report || data ? <Disclosure className="w-full" title={t('flows.report')}>
         <div className="whitespace-pre-wrap text-fg [overflow-wrap:anywhere]">{exec.report?.text}{exec.report?.truncated && '…'}</div>
         {Object.entries(data ?? {}).map(([key, value]) => <p className="whitespace-pre-wrap [overflow-wrap:anywhere]" key={key}><b>{key}</b> · {typeof value === 'string' ? value : JSON.stringify(value)}</p>)}
-      </details> : null
+      </Disclosure> : null
     case 'check':
       if (exec.error?.code === 'spawn') return <span>{t('flows.spawn')}</span>
       return <>
         {data && <b>{t(data.result === 'pass' ? 'flows.pass' : data.result === 'fail' ? 'flows.fail' : 'flows.unknownStatus')}</b>}
-        {typeof data?.output === 'string' && <details className="w-full min-w-0">
-          <summary className="cursor-pointer py-1">{t('flows.output')}</summary>
+        {typeof data?.output === 'string' && <Disclosure className="w-full" title={t('flows.output')}>
           <pre role="region" aria-label={t('flows.output')} tabIndex={0} className="scroll-thin max-h-64 overflow-auto rounded-md bg-bg-subtle p-2 font-mono text-xs text-fg focus-visible:-outline-offset-2">{data.output}</pre>
-        </details>}
+        </Disclosure>}
       </>
     case 'judge':
       return exec.error ? <span>{judgeError(exec.error.code, t)}</span> : <>

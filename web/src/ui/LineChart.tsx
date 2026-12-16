@@ -6,6 +6,7 @@
 import { useId, useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from './cn'
+import { Disclosure } from './Disclosure'
 
 export interface ChartSeries {
   key: string
@@ -238,9 +239,8 @@ export function LineChart({
       <p id={`${id}-summary`} className="sr-only">
         {summary}
       </p>
-      <details className="text-xs">
-        <summary className="cursor-pointer text-fg-muted hover:text-fg">{t('chart.showTable')}</summary>
-        <div className="scroll-thin mt-2 max-h-60 overflow-auto rounded-md border border-border">
+      <Disclosure className="text-xs" title={t('chart.showTable')}>
+        <div className="scroll-thin mt-1 max-h-60 overflow-auto rounded-md border border-border">
           <table className="w-full text-left tabular-nums">
             <caption className="sr-only">{title}</caption>
             <thead className="sticky top-0 bg-bg-subtle text-fg-muted">
@@ -269,7 +269,7 @@ export function LineChart({
             </tbody>
           </table>
         </div>
-      </details>
+      </Disclosure>
     </figure>
   )
 }

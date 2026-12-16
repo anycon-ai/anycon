@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { waitForOption } from '@/test/select'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { mirroredAgent } from '@/test/fakeMirrorDaemon'
@@ -244,7 +245,7 @@ describe('DevicesTab — twin devices', () => {
     useNodes.getState().patch(NODE, { agents: [mirroredAgent({ status: 'disabled', issue: { code: 'host_offline', message: 'Source offline' } })] })
     render(<DevicesTab nodeId={NODE} />)
     await userEvent.click(await screen.findByTestId('device-twin-scope'))
-    expect(await screen.findByRole('option', { name: /Codex · Builder.*Mirror agents are unavailable for automatic dispatch by Twin/ })).toBeDisabled()
+    expect((await waitForOption(userEvent, await screen.findByRole('combobox', { name: /^Agent/ }), /Codex · Builder.*Mirror agents are unavailable for automatic dispatch by Twin/)).disabled).toBe(true)
   })
   it('opens the scope of that connection with nothing opened by default, and saves it with the device id as requester', async () => {
     const user = userEvent.setup()

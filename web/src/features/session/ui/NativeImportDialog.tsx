@@ -10,10 +10,10 @@ import { formatDateTime, formatRelative } from '@/lib/format'
 import { RpcCallError } from '@/transport/rpcClient'
 import { Button } from '@/ui/Button'
 import { RadioChoices } from '@/ui/Choice'
-import { Select } from '@/ui/Field'
 import { Spinner } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { importNativeSession, listNativeSessions } from '../actions'
+import { Select, SelectOption } from '@/ui/Select'
 
 interface Props {
   nodeId: string
@@ -48,10 +48,10 @@ export function NativeImportDialog({ nodeId, nodeParam, project, agents, offline
             {agent ? (
               <label className="block space-y-1 text-sm">
                 <span>{t('nativeImport.agent')}</span>
-                <Select className="w-full" value={agent.id} disabled={saving} onChange={(e) => setAgentId(e.target.value)}>
-                  {agents.map((a) => <option key={a.id} value={a.id} disabled={!!a.host}>{a.host
+                <Select className="w-full" value={agent.id} disabled={saving} onValueChange={setAgentId}>
+                  {agents.map((a) => <SelectOption key={a.id} value={a.id} disabled={!!a.host}>{a.host
                     ? t('mirror.optionWithReason', { label: agentDisplayLabel(a), reason: mirrorAgentProblem(t, a) ?? t('nativeImport.errors.unsupported') })
-                    : a.label}</option>)}
+                    : a.label}</SelectOption>)}
                 </Select>
               </label>
             ) : null}

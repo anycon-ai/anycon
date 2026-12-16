@@ -9,12 +9,13 @@ import { rpc } from '@/transport/instance'
 import { useNodes } from '@/stores/nodes'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
-import { Input, Select } from '@/ui/Field'
+import { Input } from '@/ui/Field'
 import { Card, EmptyState, Spinner } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { describeAllowPortError, describePreviewError, isPortNotAllowed } from './errors'
 import { closePreview, ensureTicket, knownTicket, launchUrl, normalizePreviewPath, refreshTicket, usableTicket } from './ticket'
 import { usePreviewPorts } from './usePreviewPorts'
+import { Select, SelectOption } from '@/ui/Select'
 
 /** iframe 的 sandbox（web.md § 13.1）。**不给** `allow-top-navigation`：预览页不能把 Anycon 自己导航走。 */
 const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads'
@@ -256,22 +257,22 @@ export function PreviewView({ nodeId, sessionId, template, offline }: PreviewVie
             data-testid="preview-port"
             value={otherOpen ? OTHER : selected === null ? '' : String(selected)}
             disabled={offline}
-            onChange={(e) => {
-              if (e.target.value === OTHER) setOtherOpen(true)
-              else choosePort(Number(e.target.value))
+            onValueChange={(next) => {
+              if (next === OTHER) setOtherOpen(true)
+              else choosePort(Number(next))
             }}
           >
             {selected === null && !otherOpen ? (
-              <option value="" disabled>
+              <SelectOption value="" disabled>
                 {t('preview.choosePort')}
-              </option>
+              </SelectOption>
             ) : null}
             {options.map((o) => (
-              <option key={o.port} value={String(o.port)}>
+              <SelectOption key={o.port} value={String(o.port)}>
                 {o.label}
-              </option>
+              </SelectOption>
             ))}
-            <option value={OTHER}>{t('preview.otherPort')}</option>
+            <SelectOption value={OTHER}>{t('preview.otherPort')}</SelectOption>
           </Select>
         </div>
         <form className="min-w-0 flex-1" onSubmit={submitPath}>

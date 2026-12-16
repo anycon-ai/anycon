@@ -1,9 +1,10 @@
 import { createContext, useContext, useId, useState, type ReactNode, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Flow, FlowIssue } from '@/protocol'
-import { Field, Input, Select, Textarea } from '@/ui/Field'
+import { Field, Input, Textarea } from '@/ui/Field'
 import { utf8Bytes } from '@/features/todos/validate'
 import { issueTarget, issueText, knownIssue, missing, type Missing } from '../model/issues'
+import { Select } from '@/ui/Select'
 
 /**
  * 节点报告的问题；`warning` 是提醒（不挡保存）。错误里 `missing` 说明它是必填项还空着（「待填写」），没有就是填错了（「需要修改」）。
@@ -54,7 +55,7 @@ export function Control({ label, path, value, onChange, onBlur, hint, error, lis
   const problem = useProblems(path)
   const props = { id, value: value ?? '', onBlur, 'aria-invalid': !!(problem.error || error) }
   return <Field htmlFor={id} label={label} hint={[problem.todo, hint].filter(Boolean).join(' ') || undefined} error={error || problem.error}>
-    {children ? <Select {...props} onChange={e => onChange(e.target.value)}>{children}</Select>
+    {children ? <Select {...props} onValueChange={onChange}>{children}</Select>
       : bytes ? <>
         <Textarea {...props} rows={4} onChange={e => onChange(e.target.value)} />
         <p className="text-xs text-fg-muted">{t('flows.bytes', { n: utf8Bytes(value ?? ''), max: bytes })}</p>
@@ -98,5 +99,5 @@ export const group = 'min-w-0 space-y-2 rounded-md border border-border p-3'
 export const grid = 'grid min-w-0 gap-3 sm:grid-cols-2'
 export const wide = 'min-w-0 sm:col-span-2'
 
-/** 「更多」的开关：去掉浏览器自带的三角，换成会转的箭头。 */
-export const moreSummary = 'inline-flex min-h-8 cursor-pointer list-none items-center gap-1 rounded-md pr-1 text-[0.8125rem] font-medium text-fg-muted hover:text-fg pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden'
+/** 「更多」（`ui/Disclosure`）的标题行：比字段标签小一号、加粗，和表单里的小标题一致。 */
+export const moreTrigger = 'text-[0.8125rem] font-medium'

@@ -15,6 +15,7 @@ import { Button } from '@/ui/Button'
 import { Field, Input } from '@/ui/Field'
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/ui/Menu'
 import { Skeleton } from '@/ui/Misc'
+import { Disclosure } from '@/ui/Disclosure'
 
 /** 毫秒 ↔ `<input type="datetime-local">` 的值（本地时间，到分钟）。 */
 export function toLocalInput(ms: number | undefined): string {
@@ -84,6 +85,13 @@ export function AuditPage({ search, onSearchChange }: { search: AuditSearch; onS
   const setEvents = (next: string[]): void => onSearchChange(parseAuditSearch({ ...search, event: next.join(',') }))
   const hasFilter = Object.keys(search).length > 0
   const fieldFilterSet = search.account !== undefined || search.device !== undefined || search.actor !== undefined || search.from !== undefined || search.to !== undefined
+  // 设了其中任何一项就展开（进页面时、或地址后来带上了这些筛选）；没设时开合由用户决定
+  const [filtersOpen, setFiltersOpen] = useState(fieldFilterSet)
+  const [filtersWereSet, setFiltersWereSet] = useState(fieldFilterSet)
+  if (fieldFilterSet !== filtersWereSet) {
+    setFiltersWereSet(fieldFilterSet)
+    if (fieldFilterSet) setFiltersOpen(true)
+  }
 
   return (
     <div className="space-y-4" data-testid="admin-audit">
@@ -137,12 +145,18 @@ export function AuditPage({ search, onSearchChange }: { search: AuditSearch; onS
       </div>
 
       {/* 账号、设备、操作者、时间范围收在一个可展开的块里（手机上它们占掉一整屏）；设了其中任何一项就默认展开 */}
-      <details className="rounded-lg border border-border px-4 py-3" open={fieldFilterSet || undefined} data-testid="admin-audit-more-filters">
-        <summary className="cursor-pointer text-sm font-medium text-fg-muted select-none hover:text-fg">{t('admin.auditPage.moreFilters')}</summary>
-        <div className="pt-3">
-          <FieldFilters key={JSON.stringify(search)} search={search} onApply={onSearchChange} />
-        </div>
-      </details>
+      <Disclosure
+        open={filtersOpen}
+        onOpenChange={setFiltersOpen}
+        keepMounted
+        className="rounded-lg border border-border px-4 py-1"
+        triggerClassName="text-sm font-medium"
+        title={t('admin.auditPage.moreFilters')}
+        contentClassName="pb-3 pt-1"
+        data-testid="admin-audit-more-filters"
+      >
+        <FieldFilters key={JSON.stringify(search)} search={search} onApply={onSearchChange} />
+      </Disclosure>
 
       {audit.isLoading ? <Skeleton className="h-40" /> : null}
       {audit.isError ? (

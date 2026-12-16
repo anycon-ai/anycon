@@ -24,6 +24,7 @@ import {
   pairNewBrowser,
   pendingCard,
   type PairedBrowser,
+  chooseOption,
 } from '../helpers/ui.js'
 
 interface DaemonRule {
@@ -148,7 +149,7 @@ test.describe.serial('规则', () => {
     await page.getByTestId('todo-dispatch').click()
     await expect(page.getByTestId('dispatch-dialog')).toBeVisible()
     if ((await page.getByTestId('dispatch-agent').count()) > 0)
-      await page.getByTestId('dispatch-agent').selectOption('mock')
+      await chooseOption(page.getByTestId('dispatch-agent'), 'mock')
     await page.getByTestId('dispatch-no-push').uncheck()
     await expect(page.getByTestId('dispatch-send')).toBeEnabled({ timeout: 45_000 })
     // mock agent 声明了能收系统提示：列出规则文字（纯文字）和条数

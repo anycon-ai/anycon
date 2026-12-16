@@ -12,6 +12,7 @@ import { useUi } from '@/stores/ui'
 import i18n from '@/i18n'
 import { JudgeBackends } from './JudgeBackends'
 import { backendNameFor, readyOneshotAgents } from './judgeBackends'
+import { chooseOption } from '@/test/select'
 
 const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, { node: 'nnnnnnnn' }))
@@ -94,8 +95,8 @@ describe('judge backends: the manager', () => {
     render(<JudgeBackends nodeId={NODE} />)
     await user.click(screen.getByTestId('judge-add'))
     await user.type(screen.getByTestId('judge-name'), 'mine')
-    expect(screen.getByTestId('judge-agent')).toHaveValue('claude-code')
-    await user.selectOptions(screen.getByTestId('judge-model-select'), 'mock-small')
+    expect(screen.getByTestId('judge-agent')).toHaveAttribute('data-value', 'claude-code')
+    await chooseOption(user, screen.getByTestId('judge-model-select'), 'mock-small')
     await user.type(screen.getByTestId('judge-timeout'), '3m')
     await user.click(screen.getByTestId('judge-save'))
     await waitFor(() => expect(judgeOf()).toEqual(after))
@@ -111,7 +112,7 @@ describe('judge backends: the manager', () => {
     render(<JudgeBackends nodeId={NODE} />)
     await user.click(screen.getByTestId('judge-add'))
     await user.type(screen.getByTestId('judge-name'), 'free')
-    await user.selectOptions(screen.getByTestId('judge-model-select'), '__custom')
+    await chooseOption(user, screen.getByTestId('judge-model-select'), '__custom')
     await user.type(screen.getByTestId('judge-model'), 'my-model')
     await user.click(screen.getByTestId('judge-save'))
     await waitFor(() => expect(setCalls()).toHaveLength(1))
@@ -132,7 +133,7 @@ describe('judge backends: the manager', () => {
     expect(setCalls()).toHaveLength(0)
     await user.clear(screen.getByTestId('judge-name'))
     await user.type(screen.getByTestId('judge-name'), 'ok')
-    await user.selectOptions(screen.getByTestId('judge-model-select'), '__custom')
+    await chooseOption(user, screen.getByTestId('judge-model-select'), '__custom')
     await user.type(screen.getByTestId('judge-model'), '-x')
     await user.click(screen.getByTestId('judge-save'))
     expect(await screen.findByText(/cannot contain spaces or control characters, or start with a dash/)).toBeInTheDocument()
@@ -217,7 +218,7 @@ describe('judge backends: the manager', () => {
     render(<JudgeBackends nodeId={NODE} />)
     await user.click(screen.getByTestId('judge-edit'))
     expect(screen.getByTestId('judge-timeout')).toHaveValue('45s')
-    expect(screen.getByTestId('judge-effort')).toHaveValue('high')
+    expect(screen.getByTestId('judge-effort')).toHaveAttribute('data-value', 'high')
     expect(screen.getByTestId('judge-max-tokens')).toHaveValue(4096)
     expect(screen.queryByTestId('judge-edit-note')).toBeNull()
     expect(screen.getByTestId('judge-base-url')).toHaveValue('')

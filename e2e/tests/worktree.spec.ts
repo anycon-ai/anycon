@@ -74,6 +74,8 @@ import {
   pairNewBrowser,
   pendingCard,
   resolvedCards,
+  chooseOption,
+  expectChosen,
 } from '../helpers/ui.js'
 
 test.beforeEach(() => {
@@ -269,7 +271,7 @@ test.describe('每会话 worktree', () => {
           'data-state',
           'on',
         )
-        await expect(page.getByTestId('new-session-base')).toHaveValue('main')
+        await expectChosen(page.getByTestId('new-session-base'), 'main')
         // 仓库根目录 + 有提交：没有「不能开 worktree」的说明
         await expect(page.getByTestId('new-session-workspace-disabled')).toHaveCount(0)
         await sendFirstMessage(page, 'write the notes file please')
@@ -621,11 +623,9 @@ test.describe('每会话 worktree', () => {
       await page.getByTestId('composer-input').fill('write on release')
       await openWorkspacePopover(page)
       const base = page.getByTestId('new-session-base')
-      await expect(base).toHaveValue('main')
-      // 本地分支都在下拉里
-      await expect(base.locator('option[value="release"]')).toHaveCount(1)
-      await base.selectOption('release')
-      await expect(base).toHaveValue('release')
+      await expectChosen(base, 'main')
+      // 本地分支都在下拉里：选得到 release
+      await chooseOption(base, 'release')
 
       // 分支名不合法：浮层里的行内错误，发送被挡住并写明原因
       const branch = page.getByTestId('new-session-branch')
@@ -1123,7 +1123,7 @@ test.describe('每会话 worktree', () => {
         await expect(composer).toHaveAttribute('data-e2e-same-node', '1')
         await expect(composer).toHaveValue('write after the slow git')
         await expect(page.getByTestId('composer-send')).toBeEnabled()
-        await expect(page.getByTestId('new-session-base')).toHaveValue('main')
+        await expectChosen(page.getByTestId('new-session-base'), 'main')
         // 占位期间什么都没发出去：还在新会话页，没有 worktree
         await expectOnNewSessionPage(page, name)
         expect(worktreeNames(project)).toEqual([])

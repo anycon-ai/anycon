@@ -5,9 +5,9 @@ import type { NodeLogLevel, NodeLogsResult } from '@/protocol'
 import { describeError } from '@/lib/errors'
 import { rpc } from '@/transport/instance'
 import { Button } from '@/ui/Button'
-import { Select } from '@/ui/Field'
 import { CopyButton, Spinner } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
+import { Select, SelectOption } from '@/ui/Select'
 
 const LEVELS: NodeLogLevel[] = ['trace', 'debug', 'info', 'warn', 'error']
 const LINE_CHOICES = [200, 500, 1000] as const
@@ -55,21 +55,21 @@ export function LogsDialog({ nodeId, open, onOpenChange }: { nodeId: string; ope
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-sm text-fg-muted">
             {t('nodeSettings.logs.level')}
-            <Select className="w-auto" value={level} onChange={(e) => setLevel(e.target.value as NodeLogLevel)} data-testid="logs-level">
+            <Select className="w-auto" value={level} onValueChange={(next) => setLevel(next as NodeLogLevel)} data-testid="logs-level">
               {LEVELS.map((l) => (
-                <option key={l} value={l}>
+                <SelectOption key={l} value={l}>
                   {t(`nodeSettings.logs.levels.${l}`)}
-                </option>
+                </SelectOption>
               ))}
             </Select>
           </label>
           <label className="flex items-center gap-2 text-sm text-fg-muted">
             {t('nodeSettings.logs.lines')}
-            <Select className="w-24" value={String(lines)} onChange={(e) => setLines(Number(e.target.value))} data-testid="logs-lines">
+            <Select className="w-24" value={String(lines)} onValueChange={(next) => setLines(Number(next))} data-testid="logs-lines">
               {LINE_CHOICES.map((n) => (
-                <option key={n} value={n}>
+                <SelectOption key={n} value={String(n)}>
                   {n}
-                </option>
+                </SelectOption>
               ))}
             </Select>
           </label>

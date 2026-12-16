@@ -24,6 +24,7 @@ import { TodoHistory } from './TodoHistory'
 import { CaptureForm } from './CaptureForm'
 import { useCapture } from '../capture'
 import { PromptSegments } from './StateBits'
+import { chooseOption } from '@/test/select'
 
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), vi.fn(), {}))
 
@@ -232,7 +233,7 @@ describe('a new repeating item', () => {
     const user = userEvent.setup()
     render(<CaptureForm />)
     await user.type(screen.getByTestId('capture-input'), 'Sweep the queue')
-    await user.selectOptions(screen.getByTestId('capture-repeat-kind'), 'daily')
+    await chooseOption(user, screen.getByTestId('capture-repeat-kind'), 'daily')
     await user.click(screen.getByTestId('capture-repeat-keep-state'))
     const usage = await screen.findByTestId('capture-repeat-state-usage')
     const asked = previewCalls().at(-1)!

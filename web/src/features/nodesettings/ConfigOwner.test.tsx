@@ -12,6 +12,7 @@ import { useUi } from '@/stores/ui'
 import { ConfigItemsForm, isTwinKey } from './ConfigItemsForm'
 import { LimitsTab } from './LimitsTab'
 import { WorkspaceTab } from './WorkspaceTab'
+import { chooseOption } from '@/test/select'
 
 const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', async (orig) => mockRouter(await orig<object>(), navigate, { node: 'nnnnnnnn' }))
@@ -370,17 +371,17 @@ describe('config form: reloading after the backend list changes', () => {
     { key: 'judge.daily_calls', value: 20, kind: 'int', editable: 'any', min: 0, max: 1000, ...base },
   ]
   const form = (refetchKey: string) => <ConfigItemsForm nodeId={NODE} include={isTwinKey} prefix="t" refetchKey={refetchKey} />
-  const select = (key: string) => ctl(key) as HTMLSelectElement
+  const select = (key: string) => ctl(key)
 
   it('deleting the backend a slot pointed to leaves a clean form that can save something else', async () => {
     const user = userEvent.setup()
     items = judgeItems('mock', ['', 'mock'])
     const { rerender } = render(form('mock'))
-    await waitFor(() => expect(select('judge.triage').value).toBe('mock'))
+    await waitFor(() => expect(select('judge.triage')).toHaveAttribute('data-value', 'mock'))
     // 节点删后端时同一次写入清掉了选它的位置
     items = judgeItems('', [''])
     rerender(form(''))
-    await waitFor(() => expect(select('judge.triage').value).toBe(''))
+    await waitFor(() => expect(select('judge.triage')).toHaveAttribute('data-value', ''))
     expect(screen.queryByTestId('limit-error-judge.triage')).toBeNull()
     expect(screen.getByTestId('t-reset')).toBeDisabled()
     await user.clear(ctl('judge.daily_calls'))
@@ -395,10 +396,10 @@ describe('config form: reloading after the backend list changes', () => {
     const user = userEvent.setup()
     items = judgeItems('', [''])
     const { rerender } = render(form(''))
-    await waitFor(() => expect(select('judge.triage').value).toBe(''))
+    await waitFor(() => expect(select('judge.triage')).toHaveAttribute('data-value', ''))
     items = judgeItems('claude-code', ['', 'claude-code'])
     rerender(form('claude-code'))
-    await waitFor(() => expect(select('judge.triage').value).toBe('claude-code'))
+    await waitFor(() => expect(select('judge.triage')).toHaveAttribute('data-value', 'claude-code'))
     await user.clear(ctl('judge.daily_calls'))
     await user.type(ctl('judge.daily_calls'), '5')
     await user.click(screen.getByTestId('t-save'))
@@ -410,17 +411,17 @@ describe('config form: reloading after the backend list changes', () => {
     const user = userEvent.setup()
     items = judgeItems('', ['', 'a', 'b'])
     const { rerender } = render(form('a|b'))
-    await waitFor(() => expect(select('judge.triage').value).toBe(''))
+    await waitFor(() => expect(select('judge.triage')).toHaveAttribute('data-value', ''))
     await user.clear(ctl('judge.daily_calls'))
     await user.type(ctl('judge.daily_calls'), '7')
-    await user.selectOptions(select('judge.extract'), 'b')
-    await user.selectOptions(select('judge.triage'), 'a')
+    await chooseOption(user, select('judge.extract'), 'b')
+    await chooseOption(user, select('judge.triage'), 'a')
     // b 被删了
     items = judgeItems('', ['', 'a'])
     rerender(form('a'))
-    await waitFor(() => expect(select('judge.extract').value).toBe(''))
+    await waitFor(() => expect(select('judge.extract')).toHaveAttribute('data-value', ''))
     expect(ctl('judge.daily_calls')).toHaveValue(7)
-    expect(select('judge.triage').value).toBe('a')
+    expect(select('judge.triage')).toHaveAttribute('data-value', 'a')
     await user.click(screen.getByTestId('t-save'))
     await waitFor(() => expect(sets()).toHaveLength(1))
     expect(sets()[0]!.changes).toEqual([{ key: 'judge.triage', value: 'a' }, { key: 'judge.daily_calls', value: 7 }])

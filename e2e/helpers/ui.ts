@@ -288,3 +288,28 @@ export function hubLogLeaks(state: Pick<E2EState, 'tmpDir'>, secrets: string[]):
   }
   return hits
 }
+
+/**
+ * 在 Web UI 的下拉（`ui/Select`，Radix Select）里选一项：点开触发器，在弹出的列表里点那一项，等触发器的 `data-value` 变过去。
+ * `option` 是值（项上的 `data-value`），或 `{ label }`（项的文字）。原生 `<select>` 的 `selectOption` 对它用不了。
+ */
+export async function chooseOption(
+  trigger: Locator,
+  option: string | { label: string | RegExp },
+  opts: { timeout?: number } = {},
+): Promise<void> {
+  await trigger.click(opts)
+  const list = trigger.page().getByRole('listbox')
+  const item =
+    typeof option === 'string'
+      ? list.locator(`[role="option"][data-value=${JSON.stringify(option)}]`)
+      : list.getByRole('option', { name: option.label, exact: typeof option.label === 'string' })
+  const value = typeof option === 'string' ? option : await item.getAttribute('data-value', opts)
+  await item.click(opts)
+  if (value !== null) await expect(trigger).toHaveAttribute('data-value', value, opts)
+}
+
+/** 下拉当前选中的值（触发器上的 `data-value`）。 */
+export async function expectChosen(trigger: Locator, value: string, opts: { timeout?: number } = {}): Promise<void> {
+  await expect(trigger).toHaveAttribute('data-value', value, opts)
+}

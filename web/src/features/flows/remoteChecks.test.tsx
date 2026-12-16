@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { METHODS, type FlowNode, type FlowPause, type FlowStartParams, type NodeCapabilities } from '@/protocol'
@@ -14,6 +14,7 @@ import { FlowStartForm } from './FlowStartForm'
 import { pauseText } from './labels'
 import { checkPlaces, shellArg } from './remoteChecks'
 import { PauseDetail, RunOutline } from './RunOutline'
+import { chooseOption, optionsOf } from '@/test/select'
 
 vi.mock('@tanstack/react-router', async orig => {
   const { mockRouter, StubLink } = await import('@/test/routerMock')
@@ -67,9 +68,9 @@ describe('choosing where a check runs', () => {
   it('defaults to this node and sends the chosen node with a note about the code', async () => {
     open()
     const select = await where()
-    expect(select).toHaveValue('local')
+    expect(select).toHaveAttribute('data-value', 'local')
     expect(screen.queryByText(/is sent to/)).toBeNull()
-    await userEvent.selectOptions(select, 'Linux box · app')
+    await chooseOption(userEvent, select, 'Linux box · app')
     expect(screen.getByText('The code as of this step is sent to Linux box, and the check command defined there runs it.')).toBeVisible()
     expect(screen.queryByText('cargo test')).toBeNull()
     await userEvent.click(start())
@@ -89,11 +90,11 @@ describe('choosing where a check runs', () => {
     localDefined = false
     open()
     const select = await where()
-    expect(select).toHaveValue('')
-    expect(within(select).queryByRole('option', { name: 'This node' })).toBeNull()
+    expect(select).toHaveAttribute('data-value', '')
+    expect((await optionsOf(userEvent, select)).map((o) => o.label)).not.toContain('This node')
     expect(screen.getByText('Missing checks for this project — test')).toBeVisible()
     expect(start()).toBeDisabled()
-    await userEvent.selectOptions(select, 'Linux box · app')
+    await chooseOption(userEvent, select, 'Linux box · app')
     expect(start()).toBeEnabled()
     expect(screen.queryByText(/Missing checks/)).toBeNull()
   })
@@ -102,7 +103,7 @@ describe('choosing where a check runs', () => {
     rpc.handlers['mirror.links'] = () => ({ links: [builder({ online: false })] })
     open()
     const select = await where()
-    expect(within(select).getByRole('option', { name: 'Linux box · app (offline)' })).toBeDisabled()
+    expect((await optionsOf(userEvent, select)).find((o) => o.label === 'Linux box · app (offline)')?.disabled).toBe(true)
   })
 
   it('keeps a node that goes offline selected and blocks the start until it is back', async () => {
@@ -110,20 +111,20 @@ describe('choosing where a check runs', () => {
     rpc.handlers['mirror.links'] = () => ({ links: [builder({ online })] })
     open()
     const select = await where()
-    await userEvent.selectOptions(select, 'Linux box · app')
+    await chooseOption(userEvent, select, 'Linux box · app')
     expect(start()).toBeEnabled()
 
     online = false
     act(() => bumpMirrorLinks(N))
-    expect(await within(select).findByRole('option', { name: 'Linux box · app (offline)' })).toBeDisabled()
-    expect(select).toHaveDisplayValue('Linux box · app (offline)')
+    await waitFor(() => expect(select).toHaveTextContent(/^Linux box · app \(offline\)$/))
+    expect((await optionsOf(userEvent, select)).find((o) => o.label === 'Linux box · app (offline)')?.disabled).toBe(true)
     expect(screen.getByText("The node chosen for this step can't run it right now. Choose again.")).toBeVisible()
     expect(start()).toBeDisabled()
 
     online = true
     act(() => bumpMirrorLinks(N))
     await waitFor(() => expect(start()).toBeEnabled())
-    expect(select).toHaveDisplayValue('Linux box · app')
+    expect(select).toHaveTextContent(/^Linux box · app$/)
   })
 
   it('asks again when the chosen node is no longer linked, without falling back to this node', async () => {
@@ -131,15 +132,15 @@ describe('choosing where a check runs', () => {
     rpc.handlers['mirror.links'] = () => ({ links })
     open()
     const select = await where()
-    await userEvent.selectOptions(select, 'Linux box · app')
+    await chooseOption(userEvent, select, 'Linux box · app')
 
     links = []
     act(() => bumpMirrorLinks(N))
-    await waitFor(() => expect(select).toHaveDisplayValue('Choose where to run'))
-    expect(within(select).queryByRole('option', { name: /Linux box/ })).toBeNull()
+    await waitFor(() => expect(select).toHaveTextContent(/^Choose where to run$/))
+    expect((await optionsOf(userEvent, select)).some((o) => /Linux box/.test(o.label))).toBe(false)
     expect(start()).toBeDisabled()
 
-    await userEvent.selectOptions(select, 'This node')
+    await chooseOption(userEvent, select, 'This node')
     expect(start()).toBeEnabled()
     await userEvent.click(start())
     expect(startParams()).not.toHaveProperty('checks')
@@ -152,7 +153,7 @@ describe('choosing where a check runs', () => {
   ] as const)('explains a %s %s refusal of the chosen node and reads the links again', async (code, reason, text) => {
     rpc.handlers[METHODS.FLOW_START] = () => { throw rpcError(code, 'checks.verify', reason) }
     open()
-    await userEvent.selectOptions(await where(), 'Linux box · app')
+    await chooseOption(userEvent, await where(), 'Linux box · app')
     const reads = () => rpc.methods().filter(method => method === 'mirror.links').length
     const before = reads()
     await userEvent.click(start())

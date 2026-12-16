@@ -115,6 +115,7 @@ describe('AuditPage — filters', () => {
     const user = userEvent.setup()
     const api = mount()
     await screen.findByTestId('admin-audit-9')
+    await user.click(screen.getByTestId('admin-audit-more-filters'))
     await user.type(screen.getByTestId('admin-audit-account'), 'a1')
     await user.type(screen.getByTestId('admin-audit-device'), 'd1')
     await user.type(screen.getByTestId('admin-audit-actor'), 'm1')
@@ -137,6 +138,7 @@ describe('AuditPage — filters', () => {
     const user = userEvent.setup()
     mount()
     await screen.findByTestId('admin-audit-9')
+    await user.click(screen.getByTestId('admin-audit-more-filters'))
     await user.type(screen.getByTestId('admin-audit-from'), '2027-01-03T00:00')
     await user.type(screen.getByTestId('admin-audit-to'), '2027-01-02T00:00')
     expect(screen.getByTestId('admin-audit-apply')).toBeDisabled()
@@ -169,11 +171,11 @@ describe('AuditPage — filters', () => {
   it('the id and time fields are folded away unless one of them is set', async () => {
     mount()
     await screen.findByTestId('admin-audit-9')
-    expect(screen.getByTestId('admin-audit-more-filters')).not.toHaveAttribute('open')
+    expect(screen.getByTestId('admin-audit-more-filters')).toHaveAttribute('aria-expanded', 'false')
     vi.unstubAllGlobals()
     document.body.innerHTML = ''
     mount({ device: 'd1' })
-    expect(await screen.findByTestId('admin-audit-more-filters')).toHaveAttribute('open')
+    expect(await screen.findByTestId('admin-audit-more-filters')).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('datetime-local conversions', () => {

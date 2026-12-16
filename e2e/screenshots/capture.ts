@@ -844,21 +844,16 @@ async function shootDesktop(state: State): Promise<void> {
 
     await openSession(page, state, 'preview')
     await page.getByTestId('main-view-preview').click()
-    // 端口列表是异步取的：等会话自己起的那个端口出现（没有就是 dev server 已经不在了）
+    // 端口列表是异步取的：点开下拉，等会话自己起的那个端口出现（没有就是 dev server 已经不在了）
     const port = page.getByTestId('preview-port')
-    await port
-      .locator('option[value^="4"], option[value^="3"], option[value^="5"], option[value^="8"]')
+    await port.click()
+    const served = page
+      .getByRole('listbox')
+      .locator('[role="option"]:is([data-value^="3"], [data-value^="4"], [data-value^="5"], [data-value^="8"])')
       .first()
-      .waitFor({
-        state: 'attached',
-        timeout: 30_000,
-      })
-    const value = await port.evaluate(
-      (el) =>
-        [...(el as HTMLSelectElement).options].map((o) => o.value).find((v) => /^\d+$/.test(v)) ??
-        '',
-    )
-    if ((await port.inputValue()) !== value) await port.selectOption(value)
+    await served.waitFor({ timeout: 30_000 })
+    if ((await port.getAttribute('data-value')) !== (await served.getAttribute('data-value'))) await served.click()
+    else await page.keyboard.press('Escape')
     await page.getByTestId('preview-frame').waitFor({ timeout: 60_000 })
     await page
       .frameLocator('[data-testid="preview-frame"]')

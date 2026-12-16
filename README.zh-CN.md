@@ -1,23 +1,16 @@
-<p align="center">
-  <img src="web/public/logo.svg" width="80" alt="Anycon logo">
-</p>
+<h1 align="center">
+  <a href="https://anycon.ai/zh/"><img src="docs/assets/readme/zh/banner.webp" width="100%" alt="Anycon — 别再守着 AI 写代码了。Claude Code 和 Codex 在你的电脑上运行，用手机审批命令、验收改动。"></a>
+</h1>
 
-<h1 align="center">Anycon</h1>
+**让 Claude Code、Codex 和[其他编程 agent](#支持的-agent) 在你自己的机器上工作。** 用手机审批命令，把重复任务交给 Twin，或者让一个 agent 写代码，另一个负责审查。
 
-<p align="center">
-  <strong>人离开电脑，agent 不停工。</strong>
-</p>
-
-<p align="center">
-  它在你自己的机器上跑。你用手机浏览器看进展、点批准、派新活。<br>
-  手机上什么都不用装。
-</p>
+开源 · 可自建 · [会话通信端到端加密](#隐私模型)
 
 <p align="center">
   <a href="#快速开始"><strong>快速开始</strong></a> ·
-  <a href="#功能">功能</a> ·
-  <a href="https://hub.anycon.ai">Web UI</a> ·
-  <a href="#文档">文档</a> ·
+  <a href="https://anycon.ai/zh/">观看演示</a> ·
+  <a href="https://anycon.ai/zh/docs/">使用指南</a> ·
+  <a href="https://x.com/Anyconai">关注 X</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -27,198 +20,125 @@
   <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-555" alt="支持 macOS、Linux 和 Windows">
 </p>
 
+## 看看 Anycon 怎么用
+
+出门前让 Claude Code 修一个失败的测试。坐上地铁，发现它在等你批准一条命令。打开手机里的「待处理」，看清命令，点「允许」。测试在电脑上继续跑，结果在手机上就能看。
+
 <p align="center">
-  <img src="docs/assets/readme/zh/hero.webp" width="100%" alt="动图：手机在前，后面是桌面上的 Anycon Web UI。「待处理」本来是空的，agent 的权限请求到了，点开会话，点了三次「允许」，agent 把失败的测试修好">
+  <img src="docs/assets/readme/zh/hero.webp" width="72%" alt="手机收到命令审批请求。开发者逐步批准，Claude Code 在配对的电脑上修好失败的测试。">
 </p>
-
-agent 做到一半停下来，问你能不能运行一条命令，而你在地铁上。掏出手机打开一个网页，看一眼它做了什么，点「允许」，它接着干。趁还没忘，再把下一个想法发过去。
-
-这个网页就是 Anycon。跑 agent 的那台机器（家里的 Mac mini、工作站、服务器）主动出站连一个叫 **hub** 的小中继，你的浏览器在那里和它接上：不需要公网 IP，不需要 VPN，不需要端口转发。
-
-它能驱动 Claude Code、Codex，以及[经 ACP 接入的另外八个 agent](#支持的-agent)。agent 在那台机器上装好并登录了，Anycon 就能用它。
 
 ## 为什么用 Anycon
 
-- **活不等人。** 会话跑在你的机器上，浏览器开不开都在跑。在手机上看进展、批准或拒绝请求、回复，或者开一个新任务。
-- **手机上什么都不用装。** Web UI 就是完整的客户端：任何现代浏览器里的一个网页。不用应用商店，不用 VPN app，不用 SSH 客户端。要不要添加到主屏幕随你。
-- **你的机器，你的订阅。** agent 在你真实的代码目录里工作，本地数据库、GPU、凭据、装好的工具都在。Anycon 运行的是你已经登录的 agent CLI，不转卖 token。
-
-底下还有：
-
-- **端到端加密。** 会话历史留在你的机器上。客户端和 daemon 之间是 Noise 会话，hub 只转发密文、只看到元数据。有一个大的例外，和 Web UI 的代码有关，见[隐私模型](#隐私模型)。
-- **所有 agent 在一处。** 每个 agent 有自己的模型、思考等级和权限模式，客户端从 daemon 那里得知，不内置。
-- **一个容器就能自建。** hub 是一个 Docker 镜像加一个 SQLite 文件。也可以先用公共 hub，之后再搬。代码以 Apache-2.0 发布。
+- **沿用已有的开发环境。** agent 继续用你已有的订阅、代码目录、数据库和工具。关掉浏览器，会话继续跑。
+- **手机上打开浏览器就能用。** 你的机器主动连接中继服务 hub，无需安装手机应用、配置 VPN、公网 IP 或端口转发。
+- **需要你决定的事都在「待处理」。** 跨项目回答问题、批准计划、验收改动，省去逐个查看会话的时间。
 
 ## 快速开始
 
-在跑 agent 的机器上敲几条命令，然后在任何设备上打开一个网页。需要两样东西：那台机器上的 `anycon`，和一个 hub。下面的步骤用 [hub.anycon.ai](https://hub.anycon.ai) 上的公共 hub；用自己的见[自建 hub](#自建-hub)。
+先在电脑上安装并登录一个支持的 agent。下面使用[公共 hub](https://hub.anycon.ai)，也可以[自建 hub](#自建-hub)。
 
-**1. 在跑 agent 的机器上安装 `anycon`**（daemon 和 CLI 是同一个二进制）
+**1. 在运行 agent 的电脑上安装 Anycon。**
 
-| 平台 | 命令 |
-|---|---|
-| macOS、Linux | `curl -fsSL https://github.com/anycon-ai/anycon/releases/latest/download/install.sh \| sh` |
-| Windows（PowerShell） | `irm https://github.com/anycon-ai/anycon/releases/latest/download/install.ps1 \| iex` |
+macOS 或 Linux
 
-安装脚本装到 `~/.local/bin`，这个目录不在 `PATH` 里的话，脚本会打印要加的那一行。这样装的可以自更新：运行 `anycon update`，在 Web UI 的节点设置里点「立即更新」，或者用 `anycon config set update.auto true` 打开自动安装。也可以用 Homebrew（`brew install anycon-ai/tap/anycon`），但之后要用 `brew upgrade anycon` 升级。Windows 安装和从源码构建的也不能自更新。
+```sh
+curl -fsSL https://github.com/anycon-ai/anycon/releases/latest/download/install.sh | sh
+```
 
-**2. 接到 hub 上并启动**
+Windows PowerShell
+
+```powershell
+irm https://github.com/anycon-ai/anycon/releases/latest/download/install.ps1 | iex
+```
+
+macOS 和 Linux 的安装目录是 `~/.local/bin`。如果命令行找不到 `anycon`，先运行 `export PATH="$HOME/.local/bin:$PATH"`。Windows 安装后请新开一个 PowerShell 窗口。
+
+**2. 启动后台服务，获取配对码。**
 
 ```bash
 anycon init
 ```
 
-它逐项解释并问三个问题，直接回车就用建议的答案：hub（公共 hub）、workspace 目录（`~/anycon`）和这台机器的名字（主机名）。写好配置之后，它会问要不要立即启动 daemon 并在以后登录时自启，等 daemon 连上 hub，然后显示 16 位配对短码。
+按回车接受默认的公共 hub、工作区（`~/anycon`）和机器名，也可以自行指定。选择立即启动 daemon 并在登录时自启，再选择配对浏览器。用 `anycon pair` 获取新码，用 `anycon agents` 查看检测到的 agent。
 
-写脚本时把每一项都给全、跳过提问：`anycon init --hub https://hub.anycon.ai --workspace ~/anycon --name mac-mini --yes`，再 `anycon service install`（立即启动 daemon，以后登录时自启；想在前台跑就用 `anycon daemon`）和 `anycon pair`（显示短码和配对链接；`--qr` 画二维码）。
+**3. 用手机打开 [hub.anycon.ai](https://hub.anycon.ai)**，用邮箱登录，输入 16 位配对码。选择工作区里的项目，也可以克隆仓库或关联已有目录。第一条消息可以试试 **「项目的核心功能有哪些测试？告诉我怎么运行。」**
 
-**3. 浏览器打开 [hub.anycon.ai](https://hub.anycon.ai)**，用邮箱登录，输入短码。完成：`~/anycon/` 下每个文件夹都是一个项目，可以直接开始工作。别的什么都不用装：手机上用浏览器打开同一个地址，用同样的办法配对（或者在已经配对的浏览器上批准它）；要不要添加到主屏幕随你。
+[跟着教程用手机修一个 bug](https://anycon.ai/zh/blog/anycon-from-zero/) · [排查安装问题](https://anycon.ai/zh/docs/troubleshooting/)
 
-**还需要一个 agent**：在那台机器上装好并登录，比如 [Claude Code](https://claude.com/product/claude-code) 或 [Codex CLI](https://developers.openai.com/codex/cli)。`anycon agents` 会列出 daemon 找到了哪些 agent。
-
-公共 hub 跑的是和自建 hub 相同的 release，免费套餐每个账号一个节点（一台运行 daemon 的机器）。Web UI 的代码由 hub 下发，用它的 Web UI 就是信任它的运营者（[隐私模型](#隐私模型)）。隐私敏感的使用请自建 hub，或者用 CLI / SDK。它的[服务条款](https://anycon.ai/zh/terms)和[隐私政策](https://anycon.ai/zh/privacy)在 anycon.ai 上。
-
-### 自建 hub
-
-```bash
-docker run -d --name anycon-hub -p 8900:8900 -v anycon-data:/data \
-  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:latest
-docker logs anycon-hub    # 首次启动会打印一次管理员 token
-```
-
-然后第 2 步 `anycon init` 问 hub 时填你的 `ANYCON_PUBLIC_URL`（或者用 `--hub` 传），第 3 步用管理员 token 登录。hub 只提供明文 HTTP，TLS 交给它前面的反向代理。[docs/deploy.md](docs/deploy.md) 有 Caddy / nginx / Traefik / Cloudflare Tunnel 的现成配置、一份 [compose 文件](docker/compose.yml)，以及备份和升级。想让别人自助注册（邮箱验证码或 GitHub / Google 登录，带配额），用 `ANYCON_MODE=multi`（[docs/deploy.md § 9](docs/deploy.md#9-公共-hub-与-multi-模式)）。
+公共 hub 免费套餐每个账号限一个节点（运行 daemon 的机器），含该节点最多 10 台设备。Web UI 由 hub 提供，使用它意味着信任运营者。详见[隐私模型](#隐私模型)、[服务条款](https://anycon.ai/zh/terms/)和[隐私政策](https://anycon.ai/zh/privacy/)。
 
 <details>
-<summary>支持的平台、镜像标签、从源码构建</summary>
+<summary>更新与脚本化安装</summary>
 
-- `anycon` 支持 macOS（Apple 芯片和 Intel）、Linux（x86_64 和 arm64，glibc 2.35 及以上）和 Windows（x64，Windows 10 1809 及以上）。安装脚本装到 `~/.local/bin`；Windows 上装到 `%LOCALAPPDATA%\Programs\anycon\bin` 并加进 PATH，不需要管理员权限。
-- `anycon service install` 在 macOS 上注册 launchd 服务，在 Linux 上注册 systemd 用户服务，在 Windows 上注册一个登录时启动 daemon、没有控制台窗口的计划任务。
-- 自更新（macOS 和 Linux，用安装脚本装的）从 GitHub 下载发布包，离线校验构建来源证明，等没有会话在跑时才重启；新版启动失败就还原二进制和数据库迁移。以 root 运行时不可用。已有的、没有安装标记的独立二进制，在本机运行 `anycon update` 并确认后纳入自更新。见 [docs/spec/daemon.md § 24](docs/spec/daemon.md#24-更新检查)。
-- 每个 [GitHub Release](https://github.com/anycon-ai/anycon/releases) 也附带预构建的二进制、校验和与构建来源证明。
-- hub 镜像有 `linux/amd64` 和 `linux/arm64` 两种架构，标签是 `<版本>`（如 `0.4.5`）、`<主>.<次>`（`0.4`）和 `latest`。生产环境请钉住版本。
-- 从源码构建：在克隆下来的仓库里跑 `cargo install --path crates/cli --locked`（需要较新的 stable Rust 工具链；Windows 上再装一个服务用的、没有控制台窗口的启动器：`cargo install --path crates/windows-launcher --locked`），hub 镜像用 `docker build -f docker/hub.Dockerfile -t anycon-hub .`。
+macOS 和 Linux 上用脚本安装的版本支持 `anycon update`，也可以在节点设置里点「立即更新」，或用 `anycon config set update.auto true` 打开自动安装。用 Homebrew 安装（`brew install anycon-ai/tap/anycon`）后通过 `brew upgrade anycon` 升级。Windows 安装和源码构建不支持自更新。
+
+要跳过向导，在跑 agent 的机器上执行以下命令。想在前台运行时，可以用 `anycon daemon` 代替安装服务。需要二维码时用 `anycon pair --qr`。
+
+```bash
+anycon init --hub https://hub.anycon.ai --workspace ~/anycon --name mac-mini --yes
+anycon service install
+anycon pair
+```
 
 </details>
 
-## 功能
+## 把重复的活交给 Twin
 
-<table>
-<tr>
-<td width="42%" valign="middle">
+**每周一检查依赖更新、跑测试，把这件事交给 Twin。** 设好周期清单项后，Twin 可以让 Claude Code 在独立的 Git worktree 里动手，也可以先问你要升到哪个版本，或暂缓处理。运行记录里能看到它的决定和理由。
 
-### 在手机上，不用装 app
+你指定允许的项目、并发会话数和每天的派发上限。**Twin 不能代你审批权限。** 自动派发要求 agent 支持「不 push、不开 PR」，目前可用的是本机的 Claude Code。
 
-在手机浏览器里打开同一个地址，就是小屏幕上的完整 Web UI：看会话、批准命令、记一项、开新任务。
+<p align="center">
+  <img src="docs/assets/readme/zh/mobile.webp" width="100%" alt="Twin 派发限流任务、询问 SDK 版本。你在「待处理」里回答，在「改动」里检查代码。">
+</p>
 
-想要桌面图标，或者想在 agent 需要你、做完的时候收到推送，就把它添加到主屏幕。iOS 上只有加到主屏幕的网页应用才收得到推送。
+<details>
+<summary>配置 Twin 和第一条规则</summary>
 
-</td>
-<td width="58%" align="center">
-  <img src="docs/assets/readme/zh/phone.webp" width="100%" alt="三个手机画面：一个做完的会话、一个等你批准命令的会话、清单">
-</td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
+1. 打开「节点设置 → Twin」，为「分拣」选择判断后端。可以用本机的 Claude Code，也可以配置模型 API。从浏览器修改后端需要节点口令，在机器上运行 `anycon passwd` 即可设置。
+2. 选择至少有一次提交的 Git 项目，用 Claude Code 执行任务，设定并发会话数和每天的派发上限。第一次点「保存范围」会先试跑。试跑消耗一次判断调用，不执行任务。看过计划再启用 Twin。
+3. 在清单项上点「交给 Twin」。如果要定期执行，设置重复周期，并把每次生成的清单项交给 Twin。你可以在「待处理」里回答问题、验收结果。
 
-### 会话与审批
+用[规则](https://anycon.ai/zh/docs/rules/)告诉 agent「修 bug 前先写一个能复现问题的测试」。agent 提议的规则经你确认才生效，规则本身不授予权限。[Twin 使用指南](https://anycon.ai/zh/docs/twin/)
 
-Markdown 随 agent 的输出流式显示，工具调用、diff、思考过程各有各的呈现。每个会话可以选模型、思考等级和权限模式。
+</details>
 
-权限请求会以卡片出现在每一台已配对的设备上，手边是哪台就在哪台上答复。
+## 多个 agent 按流程协作
 
-</td>
-<td width="58%">
-  <img src="docs/assets/readme/zh/session.webp" width="100%" alt="Web UI 里的一个 Claude Code 会话：左边是项目树，对话里有内嵌的 diff、工具调用和已批准的请求">
-</td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
+**Claude Code 写代码，Codex 审查，你来拍板。**
 
-### 每个会话一个 worktree
+比如给订单加上 CSV 导出。你先批准计划。Codex 审查时发现，客户姓名里的引号会导致导出出错，于是把问题交回 Claude Code。下一轮补上修复和回归测试，最后由你验收全部改动。
 
-每个会话可以在自己的 git worktree 里、自己的分支上工作，几个 agent 可以同时用一个仓库。「改动」标签里看相对 base 分支的 diff、同步 base、跟踪 PR 的状态。
+<p align="center">
+  <img src="docs/assets/readme/zh/flow.webp" width="100%" alt="CSV 导出示例流程。你批准计划，Claude Code 实现，Codex 要求返工，修好后回到你这里验收。">
+</p>
 
-</td>
-<td width="58%">
-  <img src="docs/assets/readme/zh/changes.webp" width="100%" alt="会话的「改动」标签：agent 在它的分支上改了哪些文件，以及其中一个文件的 diff">
-</td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
+每次流程都由你手动启动。打开清单项，点「让 agent 处理」，选择「规划、实现、审查」。设置派发上限并核对每个角色的推送权限。选用本机 Codex 时，需要明确接受它可以推送和创建 PR。daemon 会在流程分支上提交检查点，项目需要至少一次 Git 提交，并配好提交者姓名和邮箱。
 
-### dev server 预览
+你还可以[自定义流程](https://anycon.ai/zh/docs/flows/)，让独立步骤并行执行，根据测试结果走不同分支，或停下来等你答复。
 
-agent 起了 dev server 之后，在会话里直接打开它，电脑和手机上都行。页面经它自己的端到端加密隧道到你的机器，hub 不做明文反代。
+## 用手机验收改动
 
-</td>
-<td width="58%">
-  <img src="docs/assets/readme/zh/preview.webp" width="100%" alt="打开了预览面板的会话，里面是 agent 起的 dev server 提供的商店页面">
-</td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
+**先看看页面效果，再看代码。** 在会话里打开 agent 启动的开发服务器，试用页面，再对照基准分支检查 diff。每个会话都可以有独立的 Git worktree，几个 agent 能同时在一个仓库里工作。
 
-### 待处理和清单
+打开推送通知，agent 需要你时就能收到提醒。iOS 上要先把 Web UI 添加到主屏幕。
 
-「待处理」把所有节点上等你的事列在一页：权限请求、计划、提问、做完等你验收的改动。不用打开任何一个会话就能清完。
+<p align="center">
+  <img src="docs/assets/readme/zh/preview.webp" width="86%" alt="直接在会话里预览开发机器上运行的商店页面。">
+</p>
 
-两下就能记一项，交给 agent 去做，做完回来验收。
+## 跨机器协作
 
-</td>
-<td width="58%">
-  <img src="docs/assets/readme/zh/inbox.webp" width="100%" alt="「待处理」页：一条等批准的命令在列表旁边展开，下面是一项做完等验收的清单项">
-</td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
+**在 Mac 上写代码，在 Linux 上跑测试。** 给流程加一个远程检查步骤。Mac 把这一步的提交发给已连接的 Linux 节点，Linux 在临时 worktree 里运行自己定义的测试命令，把结果和输出末尾传回来。
 
-### 终端、脚本和别的 agent
+<p align="center">
+  <img src="docs/assets/readme/zh/machines.webp" width="100%" alt="远程检查示意图。Mac 发送检查点代码，Linux 运行测试并向 Mac 返回结果。">
+</p>
 
-`anycon new` 把会话流式输出到终端，权限请求就地答复。[TypeScript SDK](packages/sdk) 在脚本里做同样的事。`anycon mcp` 让别的 agent 查看、搜索、驱动你的会话；它没有批准权限请求的工具，审批仍然在你手里。
+[远程检查](https://anycon.ai/zh/blog/two-machines-one-crew/)需要在测试机器上明确开启。**检查命令不经过 agent 的权限审批和沙箱。** 两台节点要在同一个 hub 的同一账号下，且配额允许连接两个节点。公共 hub 免费套餐只含一个节点。
 
-</td>
-<td width="58%">
-  <img src="docs/assets/readme/zh/cli.webp" width="100%" alt="终端里对一个项目运行 anycon new：agent 的工具调用和它的回答">
-</td>
-</tr>
-</table>
-
-**还包括：**
-
-- **Twin**。把清单项交给 Twin，它判断每一项该怎么办，并在你允许的项目里派发会话。它不能批准权限请求，它派出的会话固定带 agent 的「不 push、不开 PR」选项。
-- **规则**。把你要的做法写下来（「先写失败的测试再改实现」），规则会写进派发会话的系统提示。agent 提的规则在你确认之前不起作用。
-- **搜索**。对节点上的会话做全文搜索。
-- **文件**。只读地浏览项目，渲染 Markdown，打开 agent 写的 HTML 报告。
-- **附件**。贴图片给模型看；其它文件复制进会话的工作目录。
-- **文件夹即项目**。在任何客户端都能新建、克隆，或者关联机器上已有的目录。
-- **多台机器**。可以配对任意多个节点，按空间分组，比如家里和公司。
-- **不用短码接入新设备**。登录账号之后，用节点口令解锁，或者在已配对的设备上批准。在机器上运行一次 `anycon passwd` 设口令；它也用来确认已配对设备对节点设置的放宽类改动。
-- **Web Push 和邮件**通知，可安装的 PWA，快捷键和命令面板，中英文界面。
-- **多人用的 hub**。`multi` 模式有自助注册和按账号的配额；管理员有一个管理账号、设备和审计记录的控制台。
-
-```bash
-anycon connect https://hub.anycon.ai --code 7K3P-Q2MX-4FWD-H8RT
-anycon new --project my-app "跑一下测试，把失败的修了"
-```
-
-```ts
-import { connect } from '@anycon/sdk'
-
-const node = await connect('https://hub.anycon.ai', { node: 'mac-mini' })
-const session = await node.sessions.create({ project: 'my-app', agent: 'claude-code' })
-for await (const ev of session.send('跑一下测试，把失败的修了')) {
-  if (ev.type === 'text_delta') process.stdout.write(ev.text)
-  if (ev.type === 'permission') await ev.allow()
-}
-```
-
-## 为什么不直接……
-
-**……用手机 SSH 进 tmux？** 可以，而且如果你要的就是终端，就该用它：Anycon 不做远程 shell。但那样要 VPN 或者开端口，要在手机键盘上敲终端，agent 在等你的时候也没人告诉你，除非自己搭一套。Anycon 给你的是审批按钮、渲染好的 diff，以及打开之后才有的推送通知，机器不用开任何入站端口。
-
-**……用 agent 厂商的云端或 app？** 云端 agent 跑在厂商的沙箱里：代码克隆进容器，依赖重装，内网服务够不到。厂商自己的远程功能只管它自家的 agent。Anycon 把你机器上的所有 agent 放在同一个网页后面，中继还可以自己跑。
-
-**……用带手机伴侣 app 的桌面应用？** 那样每台设备都要装，手机还要过应用商店。Anycon 的客户端是一个网址。
+如果仓库在 Linux 上，Claude Code 登录在 Mac 上，可以用[镜像](https://anycon.ai/zh/docs/mirror/)让 Mac 上的 agent 在 Linux 上读写文件、运行命令。读取的内容和命令输出会传给 Mac 上的 agent。详见[隐私模型](#隐私模型)。
 
 ## 支持的 agent
 
@@ -227,21 +147,28 @@ for await (const ev of session.send('跑一下测试，把失败的修了')) {
 | Claude Code | 原生 adapter（`stream-json` 双向） |
 | Codex | 原生 adapter（`codex app-server`，`codex-cli` ≥ 0.157.0） |
 | Antigravity CLI | 原生 adapter（`agy acp`，`[agents.antigravity]`） |
-| Gemini CLI | ACP v1 adapter；个人用户已于 2026-06-18 迁到 Antigravity CLI |
+| Gemini CLI | ACP v1 adapter |
 | OpenCode、Goose、Kimi Code、Qwen Code、Cursor、GitHub Copilot、Pi | [ACP](https://agentclientprotocol.com) v1 adapter。命令要已经在 daemon 的 `PATH` 里，不会用 `npx` / `uvx` 去下载 |
 | 别的 ACP agent | `anycon config set agents.acp.<名字>.command "<命令>"` |
 
-装了就会自动出现，`anycon config set agents.<id>.enabled false` 关掉（通用 ACP agent 是 `agents.acp.<id>.enabled`）。接下来：用 SDK 把自己的 agent 注册为节点，见[路线图](docs/roadmap.md)。
+装了就会自动出现，`anycon config set agents.<id>.enabled false` 关掉（通用 ACP agent 是 `agents.acp.<id>.enabled`）。各项功能的开发进度见[路线图](docs/roadmap.md)。
 
 ## 代价
 
-- **没有隔离**。agent 以你的用户身份跑在你的机器上，workspace 边界靠 agent 自己的权限审批，不是 OS 级沙箱
-- **机器要常开**，联网、备份都是你的事
-- **模型 API 照样看得到上下文**。你机器上的 Claude Code 依然把提示发给它的模型提供方，Anycon 不改变这一点
+- **agent 以你的用户身份运行**，Anycon 依赖 agent 自己的权限审批，不提供操作系统级沙箱。
+- **机器要保持在线**，备份由你负责。
+- **模型提供方仍会收到上下文**，例如你发给 Claude Code 的提示。
 
-**不做**：终端和远程 shell、编辑器、issue 跟踪、团队协作。
+编辑代码、远程 shell、跟踪 issue 和团队协作仍需使用其他工具。
 
 ## 隐私模型
+
+浏览器和 daemon 都主动连接 hub。会话通信使用 Noise 端到端加密，**会话历史留在你的机器上**。hub 转发密文，能看到设备标识、通信时间和消息大小等元数据。
+
+**Web UI 的代码也由 hub 下发。** 如果 hub 被入侵，攻击者可能下发能读取密钥和会话内容的 JavaScript。敏感项目建议[自建 hub](#自建-hub)，或使用自己安装的 CLI 或 SDK。agent 和你配置的判断后端仍可能向模型提供方发送上下文。
+
+<details>
+<summary>查看数据流向图以及 Twin、镜像和流程的权限边界</summary>
 
 <p align="center">
   <img src="docs/assets/readme/zh/privacy.webp" width="100%" alt="示意图：你的设备（CLI、SDK、Web UI）和你的机器（daemon）之间是一条 Noise 端到端加密的通道，从 hub 中间穿过。hub 转发密文，看得到元数据：哪个设备连哪个设备、什么时候、多少字节，以及设备名、账号标识这类账号信息。会话历史存在你的机器上，agent 也在那里以你的用户身份运行。一条箭头从 hub 指向 Web UI：Web UI 的代码由 hub 下发，用它就是信任这个 hub 的运营者；CLI 和 SDK 的代码是你自己装的">
@@ -256,20 +183,86 @@ for await (const ev of session.send('跑一下测试，把失败的修了')) {
 
 这里只是要点。全文在 [docs/privacy.zh-CN.md](docs/privacy.zh-CN.md)：账号里存了什么、hub 的管理员看得到什么和能做什么、浏览器里存了什么、配对短码、dev server 预览、已配对设备能改哪些节点设置、daemon 检查和安装更新时联系谁，以及 MCP、清单、流程、规则、Twin、Twin 连接、镜像和远程检查各自的确切限制。威胁模型见 [docs/architecture.md § 5.6](docs/architecture.md#56-威胁模型) 和 [SECURITY.md](SECURITY.md)。
 
+</details>
+
+[隐私模型全文](docs/privacy.zh-CN.md) · [安全政策](SECURITY.md)
+
+### 自建 hub
+
+```bash
+docker run -d --name anycon-hub -p 8900:8900 -v anycon-data:/data \
+  -e ANYCON_PUBLIC_URL=https://hub.your-domain.com ghcr.io/anycon-ai/hub:latest
+docker logs anycon-hub    # 首次启动会打印一次管理员 token
+```
+
+hub 提供明文 HTTP，需要在前面配置 TLS 反向代理。运行 `anycon init` 时填入你的 `ANYCON_PUBLIC_URL`，用管理员 token 登录。反向代理配置见[自建指南](https://anycon.ai/zh/docs/self-host/)，备份、升级和多用户模式见[部署文档](docs/deploy.md)。
+
+<details>
+<summary>支持的平台、镜像标签、从源码构建</summary>
+
+- `anycon` 支持 macOS（Apple 芯片和 Intel）、Linux（x86_64 和 arm64，glibc 2.35 及以上）和 Windows（x64，Windows 10 1809 及以上）。安装脚本装到 `~/.local/bin`；Windows 上装到 `%LOCALAPPDATA%\Programs\anycon\bin` 并加进 PATH，不需要管理员权限。
+- `anycon service install` 在 macOS 上注册 launchd 服务，在 Linux 上注册 systemd 用户服务，在 Windows 上注册一个登录时启动 daemon、没有控制台窗口的计划任务。
+- 自更新（macOS 和 Linux，用安装脚本装的）从 GitHub 下载发布包，离线校验构建来源证明，等没有会话在跑时才重启；新版启动失败就还原二进制和数据库迁移。以 root 运行时不可用。已有的、没有安装标记的独立二进制，在本机运行 `anycon update` 并确认后纳入自更新。见 [docs/spec/daemon.md § 24](docs/spec/daemon.md#24-更新检查)。
+- 每个 [GitHub Release](https://github.com/anycon-ai/anycon/releases) 也附带预构建的二进制、校验和与构建来源证明。
+- hub 镜像有 `linux/amd64` 和 `linux/arm64` 两种架构，标签是 `<版本>`（如 `0.6.1`）、`<主>.<次>`（`0.6`）和 `latest`。生产环境请钉住版本。
+- 从源码构建：在克隆下来的仓库里跑 `cargo install --path crates/cli --locked`（需要较新的 stable Rust 工具链；Windows 上再装一个服务用的、没有控制台窗口的启动器：`cargo install --path crates/windows-launcher --locked`），hub 镜像用 `docker build -f docker/hub.Dockerfile -t anycon-hub .`。
+
+</details>
+
 ## 文档
 
-| | |
-|---|---|
-| [架构](docs/architecture.md) | 组件、数据归属、加密模型、workspace |
-| [协议](docs/protocol.md) | 信封、配对握手、JSON-RPC 方法、离线行为 |
-| [功能规格](docs/spec/) | daemon、hub、Web UI、CLI、SDK 各自具体做什么 |
-| [部署](docs/deploy.md) | 自建 hub、反向代理、备份、升级 |
-| [隐私模型](docs/privacy.zh-CN.md) | hub、hub 的运营者、你的设备和 agent 各自看得到什么、能做什么 |
-| [决策记录](docs/decisions.md) | 架构决策（ADR） |
-| [路线图](docs/roadmap.md) | 已经发布了什么、接下来做什么 |
-| [更新日志](CHANGELOG.md) | 每个版本改了什么 |
+[使用指南](https://anycon.ai/zh/docs/) · [CLI](https://anycon.ai/zh/docs/cli/) · [TypeScript SDK](packages/sdk/README.zh-CN.md) · [更新日志](CHANGELOG.md) · [路线图](docs/roadmap.md)
 
-## 开发
+<details>
+<summary>更多界面截图和功能</summary>
+
+<table>
+<tr>
+<td width="50%"><strong>会话与审批</strong><br><img src="docs/assets/readme/zh/session.webp" width="100%" alt="Web UI 里的一个 Claude Code 会话：左边是项目树，对话里有内嵌的 diff、工具调用和已批准的请求"></td>
+<td width="50%"><strong>工作树与改动</strong><br><img src="docs/assets/readme/zh/changes.webp" width="100%" alt="会话的「改动」标签：agent 在它的分支上改了哪些文件，以及其中一个文件的 diff"></td>
+</tr>
+<tr>
+<td width="50%"><strong>待处理与清单</strong><br><img src="docs/assets/readme/zh/inbox.webp" width="100%" alt="「待处理」页：一条等批准的命令在列表旁边展开，下面是一项做完等验收的清单项"></td>
+<td width="50%"><strong>命令行</strong><br><img src="docs/assets/readme/zh/cli.webp" width="100%" alt="终端里对一个项目运行 anycon new：agent 的工具调用和它的回答"></td>
+</tr>
+</table>
+
+还可以搜索会话、浏览项目文件、附加图片和按空间管理节点。CLI 和 SDK 都能驱动会话。MCP 服务让其他 agent 搜索和操作会话，不提供审批工具。
+
+</details>
+
+<details>
+<summary>CLI 和 SDK 示例</summary>
+
+先在运行 daemon 的机器上执行 `anycon pair` 获取配对码。再到另一台电脑上运行以下命令，把示例中的配对码和 `my-app` 换成你的配对码和项目名。
+
+```bash
+anycon connect https://hub.anycon.ai --code 7K3P-Q2MX-4FWD-H8RT
+anycon new --project my-app "跑一下测试，把失败的修了"
+```
+
+[TypeScript SDK](packages/sdk/README.zh-CN.md) 配对后，可以列出内置模板和自建流程，查看每个流程最多会派发多少次会话。把 `mac-mini` 换成你的节点名。
+
+```ts
+import { connect } from '@anycon/sdk'
+
+const node = await connect('https://hub.anycon.ai', { node: 'mac-mini' })
+try {
+  if ((await node.info()).capabilities.flow) {
+    const { flows } = await node.flows.list()
+    for (const flow of flows) console.log(flow.name, flow.bounds.max_dispatches)
+  }
+} finally {
+  await node.close()
+}
+```
+
+</details>
+
+<details>
+<summary>架构、协议和开发命令</summary>
+
+[架构](docs/architecture.md) · [协议](docs/protocol.md) · [功能规格](docs/spec/) · [部署](docs/deploy.md) · [决策记录](docs/decisions.md)
 
 工具链版本钉在 [`mise.toml`](mise.toml)（Rust、bun、Node、just）。
 
@@ -282,8 +275,15 @@ just lint    # fmt、clippy、oxlint、typecheck
 just e2e     # Playwright：真实 hub + daemon + Web UI
 ```
 
-开发流程、约定和最需要帮忙的地方见 [CONTRIBUTING.md](CONTRIBUTING.md)。协议和 API 在 minor 版本之间仍可能变化。问题和不顺手的地方请提 [issue](https://github.com/anycon-ai/anycon/issues)，安全问题按 [SECURITY.md](SECURITY.md) 里的方式报告。
+</details>
 
-## License
+## 加入 Anycon 社区
+
+- 如果 Anycon 让你可以放心离开电脑，欢迎给仓库点个 **Star**。
+- [在 X 上关注 @Anyconai](https://x.com/Anyconai)，看产品演示和版本更新。
+- [报告问题或建议新功能](https://github.com/anycon-ai/anycon/issues)。安全问题请通过[私密渠道](SECURITY.md)报告。
+- [参与贡献](CONTRIBUTING.md)。协议和 API 在次版本之间仍可能变化。
+
+## 开源许可
 
 [Apache-2.0](LICENSE)

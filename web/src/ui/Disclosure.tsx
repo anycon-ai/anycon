@@ -13,8 +13,6 @@ export interface DisclosureProps {
   open?: boolean
   defaultOpen?: boolean
   onOpenChange?: (open: boolean) => void
-  /** 没有可展开的内容：按钮不可点，箭头隐藏但留着位置，内容来了标题不跳 */
-  disabled?: boolean
   /** 标题行同时是这一段的标题（例如列表里的分组）：按钮包在这一级标题里 */
   heading?: 'h2' | 'h3' | 'h4'
   /** 收起时内容不卸载、只隐藏：里面有还没提交的输入（筛选表单）时用，收起再展开不丢。默认收起就卸载 */
@@ -29,7 +27,7 @@ export interface DisclosureProps {
  * 标题 `fg-muted`，指针移上去变 `fg`；整行可点，至少 36px 高（粗指针 44px）。字号跟随外层，箭头按字号缩放。
  * `data-testid` 在按钮上；按钮和内容都标 `data-state`（open / closed）。
  */
-export function Disclosure({ title, children, open: openProp, defaultOpen = false, onOpenChange, disabled, heading: Heading, keepMounted, className, triggerClassName, contentClassName, 'data-testid': testId }: DisclosureProps) {
+export function Disclosure({ title, children, open: openProp, defaultOpen = false, onOpenChange, heading: Heading, keepMounted, className, triggerClassName, contentClassName, 'data-testid': testId }: DisclosureProps) {
   const contentId = useId()
   const [openState, setOpenState] = useState(defaultOpen)
   const open = openProp ?? openState
@@ -44,15 +42,14 @@ export function Disclosure({ title, children, open: openProp, defaultOpen = fals
       aria-expanded={open}
       aria-controls={contentId}
       data-state={state}
-      disabled={disabled}
       onClick={toggle}
       className={cn(
-        'group/disclosure flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-fg-muted enabled:hover:text-fg disabled:cursor-default pointer-coarse:min-h-11',
+        'group/disclosure flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-fg-muted hover:text-fg pointer-coarse:min-h-11',
         triggerClassName,
       )}
       data-testid={testId}
     >
-      <ChevronRight aria-hidden className="size-[1.15em] shrink-0 transition-transform group-disabled/disclosure:invisible group-data-[state=open]/disclosure:rotate-90" />
+      <ChevronRight aria-hidden className="size-[1.15em] shrink-0 transition-transform group-data-[state=open]/disclosure:rotate-90" />
       {title}
     </button>
   )

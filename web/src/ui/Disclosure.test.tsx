@@ -63,15 +63,6 @@ describe('Disclosure', () => {
     expect(screen.getByRole('textbox', { name: 'Account' })).toHaveValue('a1')
   })
 
-  it('disabled: the button cannot be pressed and nothing opens', async () => {
-    const user = userEvent.setup()
-    render(<Disclosure title="Thinking" disabled>body</Disclosure>)
-    const button = screen.getByRole('button', { name: 'Thinking' })
-    expect(button).toBeDisabled()
-    await user.click(button)
-    expect(button).toHaveAttribute('aria-expanded', 'false')
-  })
-
   it('can sit inside a heading', () => {
     render(<Disclosure title="Closed" heading="h2">rows</Disclosure>)
     expect(screen.getByRole('heading', { level: 2, name: 'Closed' })).toContainElement(screen.getByRole('button', { name: 'Closed' }))

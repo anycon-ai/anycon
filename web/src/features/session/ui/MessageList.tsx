@@ -228,6 +228,8 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
         rows.push({ key: b.key, node: <TurnDivider turnId={b.turnId} ts={b.ts} agentStarted={b.agentStarted} /> })
         break
       case 'thinking':
+        // 想完了却没有内容的思考块不占一行（ThinkingView 也不画它），否则会多出一段空的行间距
+        if (b.done && !b.text.trim()) break
         rows.push({ key: b.key, node: <ThinkingView block={b} />, line: true })
         break
       case 'assistant':

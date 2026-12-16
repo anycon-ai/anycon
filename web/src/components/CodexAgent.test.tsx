@@ -352,7 +352,8 @@ describe('Codex: event rendering', () => {
     // 刚开始，还没有任何输出：在跑，且不能说「没有输出」
     let tool = screen.getByTestId('tool-block')
     expect(tool).toHaveAttribute('data-state', 'running')
-    expect(tool).toHaveTextContent('$ cargo test')
+    // 收起的一行是命令本身，不带 `$ `
+    expect(tool).toHaveTextContent('cargo test')
     expect(screen.queryByText('No output')).toBeNull()
     await userEvent.click(within(tool).getByRole('button'))
 
@@ -390,7 +391,7 @@ describe('Codex: event rendering', () => {
     const view = buildView(evs([shellCall('c1', 'rm -rf build'), { type: 'tool_result', id: 'c1', output: '', is_error: true }]))
     render(<MessageList {...listProps({ blocks: view.blocks })} />)
     expect(screen.getByTestId('tool-block')).toHaveAttribute('data-state', 'error')
-    expect(screen.getByTestId('tool-block')).toHaveTextContent('$ rm -rf build')
+    expect(screen.getByTestId('tool-block')).toHaveTextContent('rm -rf build')
     await userEvent.click(within(screen.getByTestId('tool-block')).getByRole('button'))
     expect(screen.getByText('No output')).toBeInTheDocument() // 已经结束了，这时才说没有输出
   })
@@ -466,7 +467,8 @@ describe('Codex: event rendering', () => {
     expect(usage).toHaveTextContent('4.2k in')
     expect(usage).toHaveTextContent('Stopped')
     expect(usage.textContent).not.toContain('$')
-    expect(screen.getByTestId('thinking-block')).toHaveTextContent('Thought for 2 s')
+    // 想完了却没有内容的思考块不画（一行点不开的「思考了 2 秒」没有信息）
+    expect(screen.queryByTestId('thinking-block')).toBeNull()
   })
 
   it('renders a Codex approval request: command, cwd, the reason, and the three options by id', async () => {
@@ -728,7 +730,8 @@ describe('Codex: tool_call shapes (titles and icons come from category and detai
     const tools = screen.getAllByTestId('tool-block')
     expect(tools.map((t) => t.getAttribute('data-category'))).toEqual(['shell', 'file_edit', 'file_edit', 'mcp', 'subagent', 'search', 'file_read', 'other'])
     const button = (i: number): string => within(tools[i]!).getAllByRole('button')[0]!.textContent ?? ''
-    expect(button(0)).toContain('$ cargo test -p core')
+    expect(button(0)).toContain('cargo test -p core')
+    expect(button(0)).not.toContain('$')
     expect(button(1)).toContain('/work/app/src/lib.rs') // 单文件：路径
     expect(button(2)).toContain('Edit 2 files') // 多文件：标题，不是第一个文件的路径
     expect(button(2)).not.toContain('/work/app/new.txt')

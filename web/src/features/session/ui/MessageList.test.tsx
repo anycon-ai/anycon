@@ -189,7 +189,8 @@ describe('MessageList', () => {
     expect(within(reply).getByText('ok').tagName).toBe('STRONG')
     const tool = screen.getByTestId('tool-block')
     expect(tool).toHaveAttribute('data-category', 'shell')
-    expect(tool).toHaveTextContent('$ echo hi')
+    // 收起的一行是命令本身（图标已经说明是命令，不带 `$ `）；展开后的命令块才带
+    expect(within(tool).getByRole('button', { expanded: false })).toHaveTextContent(/^echo hi$/)
     // 命令块默认收起，点标题行才展开
     expect(screen.queryByTestId('tool-output')).toBeNull()
     await userEvent.click(within(tool).getByRole('button', { expanded: false }))
@@ -843,7 +844,7 @@ describe('workspace tool events', () => {
     render(<MessageList {...props({ blocks: buildView(evs(events)).blocks })} />)
     const cards = screen.getAllByTestId('tool-block')
     expect(cards.map((card) => card.dataset.category)).toEqual(['file_read', 'file_edit', 'file_edit', 'search', 'search', 'shell'])
-    const labels = ['input.txt', 'new.txt', 'old.txt', '*.txt', 'TODO', '$ pwd']
+    const labels = ['Read input.txt', 'Edit new.txt', 'Edit old.txt', 'Search “*.txt” 1 result docs', 'Search “TODO” 1 result src', 'pwd']
     for (const [index, card] of cards.entries()) {
       expect(card).toHaveTextContent(labels[index]!)
       await userEvent.click(within(card).getByRole('button', { expanded: false }))

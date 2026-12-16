@@ -1908,7 +1908,8 @@
   },
   "thinking": {
     "running": "思考中…",
-    "done": "思考了 {{seconds}} 秒"
+    "done": "思考了 {{seconds}} 秒",
+    "brief": "思考过"
   },
   "tool": {
     "copyCommand": "复制命令",
@@ -1922,9 +1923,14 @@
     "subagentCalls_other": "{{count}} 次调用",
     "background": "后台运行中",
     "exitCode": "退出码 {{code}}",
-    "read": "读取 {{path}}",
-    "search": "搜索「{{query}}」",
-    "searchResults": "搜索「{{query}}」→ {{count}} 个结果",
+    "verb": {
+      "edit": "编辑",
+      "read": "读取",
+      "search": "搜索",
+      "open": "打开"
+    },
+    "quoted": "「{{query}}」",
+    "results_other": "{{count}} 个结果",
     "truncated": "输出已截断（丢弃 {{bytes}} 字节）",
     "truncatedHint": "输出太大时，节点只保留开头和结尾，丢掉中间部分。",
     "liveTruncated": "实时输出已截断",

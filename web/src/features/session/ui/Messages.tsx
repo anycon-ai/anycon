@@ -1,5 +1,6 @@
 import { lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
-import { AlertTriangle, Bot, Check, ChevronRight, CircleDashed, Clock, Copy, Image as ImageIcon, ListChecks, Loader2, Pencil, RefreshCw, RotateCw, Trash2, Undo2 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+import { AlertTriangle, Check, ChevronRight, CircleDashed, Clock, Copy, Image as ImageIcon, ListChecks, Loader2, Pencil, RefreshCw, RotateCw, Trash2, Undo2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ToolResultDetail } from '@/protocol'
 import { Markdown } from '@/components/Markdown'
@@ -21,12 +22,14 @@ import { describeAttachmentFailure } from '@/features/attachments/errors'
 import { MessageAttachments } from '@/features/attachments/ui/MessageAttachments'
 import type { AssistantBlock, ErrorBlock, GitSystemBlock, PlanBlock, SystemBlock, ThinkingBlock, ToolBlock, TurnDoneBlock, UserBlock } from '../reducer'
 import { countCalls, subagentState, type ToolTree } from '../subagents'
-import { diffStats, splitLines, syntheticDiff, toolCommand, toolDescription, toolFileChanges, toolLabel, toolOutputText, toolPath, toolQuery, toolUrl } from '../text'
+import { diffStats, splitLines, syntheticDiff, toolCommand, toolLabel, toolOutputText, toolPath } from '../text'
 import { ForkIcon } from './ForkIcon'
 import { useSessionLocalFiles } from './localFilesContext'
 import { ToolImage } from './ToolImage'
 import { useToolFiles } from './toolFilesContext'
 import { TaskList, TaskLiveContext } from './Tasks'
+import { PathText, ToolHead } from './ToolHead'
+import { CATEGORY_ICON, THINKING_ICON } from './toolIcons'
 
 const DiffView = lazy(() => import('./DiffView').then((m) => ({ default: m.DiffView })))
 
@@ -184,17 +187,24 @@ export function ThinkingView({ block }: { block: ThinkingBlock }) {
     const id = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(id)
   }, [block.done])
-  if (mode === 'hidden') return null
-  const secs = block.done ? Math.round((block.durationMs ?? 0) / 1000) : Math.max(1, Math.round((now - block.ts) / 1000))
-  const lastLines = splitLines(block.text).filter(Boolean).slice(-2).join('\n')
   const hasText = block.text.trim().length > 0
+  // 想完了却没有内容（有的 agent 只报一个空的思考块）：一行点不开的「思考了 0 秒」没有信息，不画
+  if (mode === 'hidden' || (block.done && !hasText)) return null
+  const ms = block.done ? (block.durationMs ?? 0) : now - block.ts
+  const secs = Math.max(1, Math.round(ms / 1000))
+  const lastLines = splitLines(block.text).filter(Boolean).slice(-2).join('\n')
+  // 不到 1 秒的不报秒数：「思考过」
+  const label = !block.done ? t('thinking.running') : ms < 1000 ? t('thinking.brief') : t('thinking.done', { seconds: secs })
   return (
-    // 一行灰字（不是卡片）：「思考了 3 秒 ›」，点开在下面缩进显示思考内容
+    // 和工具行同一种行：「🧠 思考了 3 秒 ›」，点开在下面缩进显示思考内容
     <div className="text-sm" data-testid="thinking-block" data-done={block.done}>
-      <button type="button" className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-fg-muted hover:text-fg disabled:hover:text-fg-muted" aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!hasText}>
-        <span className={cn('truncate', !block.done && 'animate-pulse-soft')}>{block.done ? t('thinking.done', { seconds: secs }) : t('thinking.running')}</span>
-        {hasText ? <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden /> : null}
-      </button>
+      <div className={STEP_WRAP}>
+        <button type="button" className={cn(STEP_ROW, stepTone(false))} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!hasText}>
+          <StepIcon icon={THINKING_ICON} />
+          <span className={cn('min-w-0 truncate', !block.done && 'animate-pulse-soft')}>{label}</span>
+          {hasText ? <StepChevron open={open} /> : null}
+        </button>
+      </div>
       {open && hasText ? <div className="ml-1.5 mt-1 border-l-2 border-border pl-3 text-fg-muted [--md-strong:currentColor]"><Markdown text={block.text} streaming={!block.done} local={local} /></div> : null}
       {!open && !block.done && lastLines ? <p className="ml-1.5 line-clamp-2 whitespace-pre-wrap border-l-2 border-border pl-3 text-xs text-fg-subtle">{lastLines}</p> : null}
     </div>
@@ -206,10 +216,35 @@ export function ThinkingView({ block }: { block: ThinkingBlock }) {
 const COLLAPSE_LINES = 20
 
 /**
- * 一次工具调用：收起时一行，点开看输出。`actions` 是标题行右边的按钮（标题行本身是一个按钮，不能把按钮套在里面）；
- * `below` 画在输出下面，和展开 / 收起无关。
+ * 工具行、思考行、子 agent 行和收起的步骤共用的一行（web/DESIGN.md「工具行」）：图标槽 · 文字 · 附带信息 · 展开箭头。
+ * 外层用负外边距把悬停的底色往两边多铺一点，图标仍然和正文左边对齐；细指针下 28px 高，粗指针 32px。
  */
-function ToolFrame({ block, summary, summaryTitle, children, defaultOpen, meta, actions, below }: { block: ToolBlock; summary: ReactNode; summaryTitle?: string; children?: ReactNode; defaultOpen?: boolean; meta?: ReactNode; actions?: ReactNode; below?: ReactNode }) {
+export const STEP_WRAP = '-mx-1.5 flex min-w-0 items-center gap-1'
+export const STEP_ROW = 'flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 text-left text-sm enabled:hover:bg-bg-hover pointer-coarse:min-h-8'
+/** 安静的一层：灰字，悬停变正文色；失败的是红字。 */
+export function stepTone(failed: boolean): string {
+  return failed ? 'text-danger' : 'text-fg-muted enabled:hover:text-fg'
+}
+
+/** 固定宽度的图标槽：运行中的转圈也画在这里，行宽不随状态跳。 */
+export function StepIcon({ icon: Icon, spinning }: { icon: LucideIcon; spinning?: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <span className="grid size-3.5 shrink-0 place-items-center">
+      {spinning ? <Loader2 className="size-3.5 animate-spin" role="img" aria-label={t('status.session.running')} /> : <Icon className="size-3.5" aria-hidden />}
+    </span>
+  )
+}
+
+export function StepChevron({ open }: { open: boolean }) {
+  return <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden />
+}
+
+/**
+ * 一次工具调用：收起时一行，点开看输出。`head` 是「动词 · 对象」（`ToolHead`），`meta` 是附带信息（+N −N、结果数）。
+ * `actions` 是这一行右边的按钮（这一行本身是一个按钮，不能把按钮套在里面）；`below` 画在输出下面，和展开 / 收起无关。
+ */
+function ToolFrame({ block, head, children, defaultOpen, meta, actions, below }: { block: ToolBlock; head: ReactNode; children?: ReactNode; defaultOpen?: boolean; meta?: ReactNode; actions?: ReactNode; below?: ReactNode }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(!!defaultOpen)
   // 转到后台的调用（后台命令、Workflow）：结果只是「已在后台启动」，真正的结果在补来的那条（或挂着的任务）里
@@ -217,31 +252,22 @@ function ToolFrame({ block, summary, summaryTitle, children, defaultOpen, meta, 
   const failed = state === 'error'
   const running = state === 'running'
   const background = state === 'background'
-  const header = (
-    <button type="button" className={cn('flex min-w-0 max-w-full items-center gap-1.5 py-0.5 text-left', failed ? 'text-danger' : 'text-fg-muted hover:text-fg disabled:hover:text-fg-muted')} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!children}>
-      <span className="min-w-0 truncate font-mono text-[0.8125rem]" title={summaryTitle}>
-        {summary}
-      </span>
-      {/* 失败不只靠红色：后面跟一个词 */}
-      {failed ? <span className="shrink-0 text-xs" data-testid="tool-failed">{t('tool.failed')}</span> : null}
-      {background ? <span className="shrink-0 text-xs">{t('tool.background')}</span> : null}
-      {running || background ? <Loader2 className="size-3.5 shrink-0 animate-spin" aria-label={t('status.session.running')} /> : null}
-      {meta}
-      <TruncationBadges detail={block.result?.detail} />
-      {children ? <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden /> : null}
-    </button>
-  )
   return (
     // 收起时是一行灰字（失败的是红字），不画卡片；展开的输出 / diff 放在下面的框里
     <div className="text-sm" data-testid="tool-block" data-category={block.category} data-state={state}>
-      {actions ? (
-        <div className="flex max-w-full items-center gap-1">
-          {header}
-          {actions}
-        </div>
-      ) : (
-        header
-      )}
+      <div className={STEP_WRAP}>
+        <button type="button" className={cn(STEP_ROW, stepTone(failed))} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!children}>
+          <StepIcon icon={CATEGORY_ICON[block.category]} spinning={running || background} />
+          <span className="flex min-w-0 items-center gap-1.5">{head}</span>
+          {/* 各段之间的空格只给读屏和复制的文字用，flex 里不占位置；失败不只靠红色：后面跟一个词 */}
+          {failed ? <> <span className="shrink-0 text-xs" data-testid="tool-failed">{t('tool.failed')}</span></> : null}
+          {background ? <> <span className="shrink-0 text-xs">{t('tool.background')}</span></> : null}
+          {meta ? <> {meta}</> : null}
+          <TruncationBadges detail={block.result?.detail} />
+          {children ? <StepChevron open={open} /> : null}
+        </button>
+        {actions}
+      </div>
       {open && children ? <div className={cn('mt-1 overflow-hidden rounded-lg border', failed ? 'border-danger/60' : 'border-border')}>{children}</div> : null}
       {below}
     </div>
@@ -332,7 +358,7 @@ function FileReadView({ block, output, failed }: { block: ToolBlock; output: str
   return (
     <ToolFrame
       block={block}
-      summary={t('tool.read', { path: path ?? block.title })}
+      head={<ToolHead tool={block} />}
       actions={
         canShow ? (
           <button
@@ -366,12 +392,10 @@ export function ToolView({ block }: { block: ToolBlock }) {
   switch (block.category) {
     case 'shell': {
       const command = toolCommand(block)
-      const description = toolDescription(block)
       return (
         <ToolFrame
           block={block}
-          summary={description ? <span className="font-sans">{description}</span> : <>$ {command}</>}
-          summaryTitle={description ?? command}
+          head={<ToolHead tool={block} />}
           meta={exit != null && exit !== 0 ? <Chip tone="danger">{t('tool.exitCode', { code: exit })}</Chip> : undefined}
         >
           <CommandLine command={command} />
@@ -390,8 +414,7 @@ export function ToolView({ block }: { block: ToolBlock }) {
       return (
         <ToolFrame
           block={block}
-          // 一次改多个文件（Codex fileChange）时 detail.path 只是第一个：显示 title（「Edit 3 files」）
-          summary={toolFileChanges(block).length > 1 ? block.title : (toolPath(block) ?? block.title)}
+          head={<ToolHead tool={block} />}
           meta={stats ? <span className="shrink-0 font-mono text-xs"><span className="text-success">+{stats.added}</span> <span className="text-danger">−{stats.removed}</span></span> : undefined}
         >
           {diff ? (
@@ -412,8 +435,15 @@ export function ToolView({ block }: { block: ToolBlock }) {
       return (
         <ToolFrame
           block={block}
-          summary={n != null ? t('tool.searchResults', { query: toolQuery(block) ?? block.title, count: n }) : t('tool.search', { query: toolQuery(block) ?? block.title })}
-          meta={path ? <span className="min-w-0 truncate text-xs" title={path}>{path}</span> : undefined}
+          head={<ToolHead tool={block} />}
+          meta={
+            n != null || path ? (
+              <>
+                {n != null ? <span className="shrink-0 text-xs" data-testid="tool-search-count">{t('tool.results', { count: n })}</span> : null}
+                {path ? <> <PathText path={path} className="text-xs" /></> : null}
+              </>
+            ) : undefined
+          }
         >
           {output ? <Terminal text={output} error={failed} /> : undefined}
         </ToolFrame>
@@ -421,13 +451,13 @@ export function ToolView({ block }: { block: ToolBlock }) {
     }
     case 'web':
       return (
-        <ToolFrame block={block} summary={toolUrl(block) ?? block.title}>
+        <ToolFrame block={block} head={<ToolHead tool={block} />}>
           {output ? <Terminal text={output} error={failed} /> : undefined}
         </ToolFrame>
       )
     default:
       return (
-        <ToolFrame block={block} summary={toolLabel(block)}>
+        <ToolFrame block={block} head={<ToolHead tool={block} />}>
           {hasInput || output ? (
             <div className="space-y-2 p-3">
               {hasInput ? (
@@ -473,21 +503,23 @@ export function SubagentView({ block, tree }: { block: ToolBlock; tree: ToolTree
   const local = useSessionLocalFiles()
   return (
     <div className="text-sm" data-testid="tool-block" data-category="subagent" data-state={state}>
-      <button type="button" className={cn('flex max-w-full items-center gap-1.5 py-0.5 text-left', state === 'error' ? 'text-danger' : 'text-fg-muted hover:text-fg')} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <Bot className="size-3.5 shrink-0" aria-hidden />
-        <span className="min-w-0 truncate font-medium" title={toolLabel(block)}>
-          {toolLabel(block)}
-        </span>
-        {calls > 0 ? (
-          <span className="shrink-0 text-xs" data-testid="subagent-calls">
-            {t('tool.subagentCalls', { count: calls })}
+      <div className={STEP_WRAP}>
+        <button type="button" className={cn(STEP_ROW, stepTone(state === 'error'))} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          <StepIcon icon={CATEGORY_ICON.subagent} spinning={active} />
+          <span className="min-w-0 truncate" title={toolLabel(block)}>
+            {toolLabel(block)}
           </span>
-        ) : null}
-        {state === 'background' ? <span className="shrink-0 text-xs">{t('tool.background')}</span> : null}
-        {state === 'error' ? <span className="shrink-0 text-xs">{t('tool.failed')}</span> : null}
-        {active ? <Loader2 className="size-3.5 shrink-0 animate-spin" aria-label={t('status.session.running')} /> : null}
-        <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} aria-hidden />
-      </button>
+          {calls > 0 ? ' ' : null}
+          {calls > 0 ? (
+            <span className="shrink-0 text-xs" data-testid="subagent-calls">
+              {t('tool.subagentCalls', { count: calls })}
+            </span>
+          ) : null}
+          {state === 'background' ? <> <span className="shrink-0 text-xs">{t('tool.background')}</span></> : null}
+          {state === 'error' ? <> <span className="shrink-0 text-xs" data-testid="tool-failed">{t('tool.failed')}</span></> : null}
+          <StepChevron open={open} />
+        </button>
+      </div>
       {open ? (
         <div className="ml-1.5 mt-1 space-y-1 border-l-2 border-border pl-3" data-testid="subagent-children">
           {kids.map((k) => (

@@ -1933,7 +1933,8 @@
   },
   "thinking": {
     "running": "Thinking…",
-    "done": "Thought for {{seconds}} s"
+    "done": "Thought for {{seconds}} s",
+    "brief": "Thought"
   },
   "tool": {
     "copyCommand": "Copy command",
@@ -1948,9 +1949,15 @@
     "subagentCalls_other": "{{count}} tool calls",
     "background": "running in background",
     "exitCode": "exit {{code}}",
-    "read": "Read {{path}}",
-    "search": "Search “{{query}}”",
-    "searchResults": "Search “{{query}}” → {{count}} results",
+    "verb": {
+      "edit": "Edit",
+      "read": "Read",
+      "search": "Search",
+      "open": "Open"
+    },
+    "quoted": "“{{query}}”",
+    "results_one": "{{count}} result",
+    "results_other": "{{count}} results",
     "truncated": "Output truncated ({{bytes}} bytes dropped)",
     "truncatedHint": "The node keeps the beginning and the end of a very large output and drops the middle.",
     "liveTruncated": "Live output truncated",

@@ -329,6 +329,9 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const showFollowUp = followUp && !showChanges && !showPreview && !archived
   // 底部有没有输入框：「改动」「预览」视图和已归档的会话没有
   const composerShown = !showChanges && !showPreview && !archived
+  // 手机会话页的输入框可以收成浮动按钮（ADR-81）：待审批横幅放在输入区下面、贴着屏幕底边。浮动按钮和展开后的卡片
+  // 都在横幅上沿之上，同一个位置，展开 / 收回的动画衔接，按钮也不盖住横幅里的「查看」
+  const bannerBelow = composerShown && phoneComposer
   // 输入框上面那一行：后台任务 chip（低调的一个 chip，有 workflow、后台子 agent / 命令在干活，点开列出；
   // 会话已经 idle 时，结束后 agent 会自己再跑一轮）和「完成后提醒」条
   const aboveComposer =
@@ -387,6 +390,20 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           onInsertCommand={ctl.insertCommand}
         />
       </div>
+    ) : null
+
+  const approvalBanner =
+    allPending.length > 0 ? (
+      <ApprovalBanner
+        count={allPending.length}
+        title={allPending[0]!.title}
+        className={bannerBelow ? 'pb-[calc(0.5rem+env(safe-area-inset-bottom))]' : undefined}
+        onReview={() => {
+          setMainChoice({ sessionId, view: 'chat' })
+          setScrollTo(null)
+          setTimeout(() => setScrollTo(allPending[0]!.request_id), 0)
+        }}
+      />
     ) : null
 
   const panel = (
@@ -692,17 +709,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
               />
             )}
 
-            {allPending.length > 0 ? (
-              <ApprovalBanner
-                count={allPending.length}
-                title={allPending[0]!.title}
-                onReview={() => {
-                  setMainChoice({ sessionId, view: 'chat' })
-                  setScrollTo(null)
-                  setTimeout(() => setScrollTo(allPending[0]!.request_id), 0)
-                }}
-              />
-            ) : null}
+            {bannerBelow ? null : approvalBanner}
 
             {/* 有输入框时这一行交给输入框放（手机上收起时它在浮动按钮左边） */}
             {composerShown || !aboveComposer ? null : <div className="chat-column flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 pt-2">{aboveComposer}</div>}
@@ -733,33 +740,40 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
                 }}
               />
             ) : (
-              <Composer
-                key={sessionId}
-                draftKey={sessionId}
-                collapsible={phoneComposer}
-                onCollapsedChange={setComposerCollapsed}
-                above={aboveComposer}
-                running={running}
-                queueNotice={!agent?.capabilities?.interject}
-                blockedReason={blockedReason}
-                aside={
-                  followUp && !gitAvailable ? null : (
-                    <>
-                      {followUp ? null : <FollowUpChip disabled={offline || followUpBusy} onMark={() => changeFollowUp(true)} />}
-                      {branchChip()}
-                    </>
-                  )
-                }
-                options={agent ? options : undefined}
-                attachments={attachSupport ? { nodeId, accept: attachSupport.images, files: attachSupport.files, limits: attachSupport.limits, disabledReason: offline ? t('composer.attachOffline') : undefined } : undefined}
-                focusToken={focusToken}
-                autoFocus
-                onStop={() => void cancelTurn(nodeId, sessionId).catch((e: unknown) => toast.error(describeError(e, t)))}
-                onSend={async (text, attachments) => {
-                  const r = await sendMessage(nodeId, sessionId, text, attachments)
-                  if (r.state === 'failed') toast.error(failedText(r.reason, t))
-                }}
-              />
+              // relative：收起时输入框绝对定位在这一块的底部（横幅在下面时就是横幅的上沿）
+              <>
+                <div className="relative shrink-0">
+                  <Composer
+                    key={sessionId}
+                    draftKey={sessionId}
+                    collapsible={phoneComposer}
+                    belowStrip={bannerBelow && !!approvalBanner}
+                    onCollapsedChange={setComposerCollapsed}
+                    above={aboveComposer}
+                    running={running}
+                    queueNotice={!agent?.capabilities?.interject}
+                    blockedReason={blockedReason}
+                    aside={
+                      followUp && !gitAvailable ? null : (
+                        <>
+                          {followUp ? null : <FollowUpChip disabled={offline || followUpBusy} onMark={() => changeFollowUp(true)} />}
+                          {branchChip()}
+                        </>
+                      )
+                    }
+                    options={agent ? options : undefined}
+                    attachments={attachSupport ? { nodeId, accept: attachSupport.images, files: attachSupport.files, limits: attachSupport.limits, disabledReason: offline ? t('composer.attachOffline') : undefined } : undefined}
+                    focusToken={focusToken}
+                    autoFocus
+                    onStop={() => void cancelTurn(nodeId, sessionId).catch((e: unknown) => toast.error(describeError(e, t)))}
+                    onSend={async (text, attachments) => {
+                      const r = await sendMessage(nodeId, sessionId, text, attachments)
+                      if (r.state === 'failed') toast.error(failedText(r.reason, t))
+                    }}
+                  />
+                </div>
+                {bannerBelow ? approvalBanner : null}
+              </>
             )}
           </div>
 

@@ -169,6 +169,20 @@ describe('Composer', () => {
     expect(stop).toContain('forced-colors:border-[ButtonText]')
   })
 
+  it('shows the placeholder on one line, truncated, while the input is empty (the native one stays for screen readers, transparent and unwrapped)', async () => {
+    const user = userEvent.setup()
+    render(<Composer draftKey="s1" onSend={() => {}} placeholder="What should the agent do in api-gateway?" />)
+    const input = screen.getByTestId('composer-input')
+    expect(input).toHaveAttribute('placeholder', 'What should the agent do in api-gateway?')
+    expect(input).toHaveClass('placeholder:text-transparent', 'placeholder:whitespace-nowrap')
+    const shown = screen.getByTestId('composer-placeholder')
+    expect(shown).toHaveTextContent('What should the agent do in api-gateway?')
+    expect(shown).toHaveClass('truncate')
+    expect(shown).toHaveAttribute('aria-hidden')
+    await user.type(input, 'x')
+    expect(screen.queryByTestId('composer-placeholder')).toBeNull()
+  })
+
   describe('send and stop share the bottom-right slot', () => {
     const slot = () => ({ stop: screen.queryByTestId('composer-stop'), send: screen.queryByTestId('composer-send') })
 

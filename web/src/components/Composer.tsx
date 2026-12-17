@@ -78,6 +78,11 @@ export interface ComposerProps {
   onCollapsedChange?: (collapsed: boolean) => void
   /** 输入框上方的一行（会话页的后台任务 chip、「完成后提醒」条）。收起时放在浮动按钮左边。 */
   above?: ReactNode
+  /**
+   * 输入区下面还有东西（手机会话页的待审批横幅）：底部的安全区留给它，这里只留 24px。
+   * 收起时组件绝对定位在容器底部，调用方把它和下面那条放在同一个容器里、它在前，浮动按钮就落在那条的上沿之上。
+   */
+  belowStrip?: boolean
 }
 
 /** 可收起的输入框所处的阶段：`opening` / `closing` 是展开 / 收回的动画在播。 */
@@ -96,7 +101,7 @@ const NO_ITEMS: AttachmentItem[] = []
  * 窄屏一行（选项、「＋」、文字、停止 / 发送），选项在底部弹层里。卡片上方可以放提示和右侧一小块（分支 chip）。
  * 自动增高（最多 10 行）、Enter 规则、草稿持久化、运行中排队、停止。
  */
-export function Composer({ draftKey, onSend, attachments: attach, onStop, running, blockedReason, context, aside, options, notice, queueNotice, placeholder, autoFocus, focusToken, sending, collapsible = false, onCollapsedChange, above }: ComposerProps) {
+export function Composer({ draftKey, onSend, attachments: attach, onStop, running, blockedReason, context, aside, options, notice, queueNotice, placeholder, autoFocus, focusToken, sending, collapsible = false, onCollapsedChange, above, belowStrip = false }: ComposerProps) {
   const { t } = useTranslation()
   const ref = useRef<HTMLTextAreaElement>(null)
   const text = useDrafts((s) => s.byKey[draftKey]?.text ?? '')
@@ -396,6 +401,8 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
       {above}
     </div>
   ) : null
+  // 浮动按钮和展开后的卡片离底下 24px；底下直接是屏幕边时再加安全区，底下还有横幅时安全区归横幅
+  const bottomPad = belowStrip ? 'pb-6' : 'pb-[calc(1.5rem+env(safe-area-inset-bottom))]'
   const morph = phase === 'opening' ? 'composer-grow' : phase === 'closing' ? 'composer-shrink' : undefined
 
   // 「＋」菜单：宽屏是工具栏最左边的一个小按钮（和选项按钮一样高），窄屏是那一行里的圆形图标按钮
@@ -432,30 +439,46 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     </>
   ) : null
 
+  const placeholderText = placeholder ?? t('composer.placeholder')
+  // 字号随指针类型变：iOS Safari 聚焦字号小于 16px 的输入框会放大页面且不缩回，触屏上至少 16px。占位文字跟着用同一个字号
+  const inputFont = 'text-[0.9375rem] leading-6 [@media(pointer:coarse)]:text-[max(0.9375rem,16px)]'
+  const inputPad = wide ? 'px-3 pb-1.5 pt-2.5' : 'px-1.5 py-1.5'
   const input = (
-    <textarea
-      ref={ref}
-      data-testid="composer-input"
-      rows={1}
-      value={text}
-      onChange={(e) => setText(draftKey, e.target.value)}
-      onKeyDown={onKeyDown}
-      onPaste={onPaste}
-      placeholder={placeholder ?? t('composer.placeholder')}
-      aria-label={t('composer.label')}
-      enterKeyHint={enterSends ? 'send' : 'enter'}
-      className={cn(
-        'max-h-[60dvh] min-h-9 resize-none bg-transparent text-[0.9375rem] leading-6 placeholder:text-fg-subtle',
-        // 宽屏占满卡片的宽度、工具栏在下面；窄屏夹在一行按钮中间。上下内边距加起来都是 16px 以内，和增高上限里的 16px 对应
-        wide ? 'block w-full px-3 pb-1.5 pt-2.5' : 'min-w-0 flex-1 px-1.5 py-1.5',
-        // 聚焦样式画在整张卡片上（卡片的 focus-within）；强制颜色模式下没有卡片边框的颜色变化，由 outline-hidden 留下的透明描边被系统画出来
-        'focus:outline-hidden',
-        // iOS Safari 聚焦字号小于 16px 的输入框会放大页面且不缩回：触屏上至少 16px
-        '[@media(pointer:coarse)]:text-[max(0.9375rem,16px)]',
-        // 按内容增高（最多 10 行，和上面脚本的上限一样）；空着时按 rows=1，不按占位文字的行数撑高
-        'supports-[field-sizing:content]:max-h-[min(60dvh,calc(10lh+16px))] supports-[field-sizing:content]:not-placeholder-shown:field-sizing-content',
-      )}
-    />
+    // 占位文字自己画（下面的 span）：浏览器的占位文字在 textarea 里会折行，一行高的框底下露出第二行的上半截；
+    // Chromium 不对 textarea 的 ::placeholder 做 text-overflow，nowrap 之后最后一个字被切掉半个。
+    // 原生的 placeholder 属性留着（读屏读它，:placeholder-shown 决定空着时按一行算高度），只是字透明、不折行
+    <div className={cn('relative', !wide && 'min-w-0 flex-1')}>
+      <textarea
+        ref={ref}
+        data-testid="composer-input"
+        rows={1}
+        value={text}
+        onChange={(e) => setText(draftKey, e.target.value)}
+        onKeyDown={onKeyDown}
+        onPaste={onPaste}
+        placeholder={placeholderText}
+        aria-label={t('composer.label')}
+        enterKeyHint={enterSends ? 'send' : 'enter'}
+        className={cn(
+          'block max-h-[60dvh] min-h-9 w-full resize-none bg-transparent placeholder:whitespace-nowrap placeholder:text-transparent',
+          inputFont,
+          // 宽屏占满卡片的宽度、工具栏在下面；窄屏夹在一行按钮中间。上下内边距加起来都是 16px 以内，和增高上限里的 16px 对应
+          inputPad,
+          // 聚焦样式画在整张卡片上（卡片的 focus-within）；强制颜色模式下没有卡片边框的颜色变化，由 outline-hidden 留下的透明描边被系统画出来
+          'focus:outline-hidden',
+          // 强制颜色模式下系统会改掉透明的字色：那时用原生的占位文字（不折行），不画下面的 span，免得叠成两份
+          'forced-colors:placeholder:text-[GrayText]',
+          // 按内容增高（最多 10 行，和上面脚本的上限一样）；空着时按 rows=1，不按占位文字的行数撑高
+          'supports-[field-sizing:content]:max-h-[min(60dvh,calc(10lh+16px))] supports-[field-sizing:content]:not-placeholder-shown:field-sizing-content',
+        )}
+      />
+      {text.length === 0 ? (
+        // 只占一行，放不下截断成「…」
+        <span className={cn('pointer-events-none absolute inset-x-0 top-0 truncate text-fg-subtle forced-colors:hidden', inputFont, inputPad)} aria-hidden data-testid="composer-placeholder">
+          {placeholderText}
+        </span>
+      ) : null}
+    </div>
   )
 
   // 停止 / 发送：同样大小的圆（细指针 32px、粗指针 40px）。停止不用危险色：它是运行中最常按的按钮，红色实心圆会一直盯着人看，
@@ -522,7 +545,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     >
       {collapsed ? (
         // 收起：右下角的「＋」，和展开后输入框的右下角在同一个位置；上方那一行放在它左边
-        <div className="chat-column flex items-end justify-end gap-3 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+        <div className={cn('chat-column flex items-end justify-end gap-3', bottomPad)}>
           {above ? (
             <div className="pointer-events-auto mr-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-bg/95 px-2 py-1.5 shadow-pop" data-testid="composer-above">
               {above}
@@ -544,7 +567,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
         aboveRow
       )}
       <div
-        className={cn('chat-column relative pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-2', collapsed && 'hidden')}
+        className={cn('chat-column relative pt-2', bottomPad, collapsed && 'hidden')}
         data-testid="composer-dropzone"
         data-dragging={dragging}
         onDragEnter={onDragEnter}

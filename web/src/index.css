@@ -131,6 +131,18 @@ html[data-font='lg'] {
     --text-sm--line-height: calc(1.25 / 0.875);
   }
 }
+/* 动效时长（DESIGN.md「动效」）：fast 给菜单、下拉列表、弹出框和悬停的颜色过渡，base 给对话框、遮罩和提示，
+   slow 给抽屉和底部弹层。退场约为进场的 2/3：进场先快后慢（落到位时是减速的），退场加速离开 */
+:root {
+  --dur-fast: 120ms;
+  --dur-base: 160ms;
+  --dur-slow: 200ms;
+  --dur-fast-exit: 80ms;
+  --dur-base-exit: 100ms;
+  --dur-slow-exit: 140ms;
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: ease-in;
+}
 
 @theme inline {
   --breakpoint-xl: 75rem; /* 1200px：三栏布局的断点 */
@@ -175,6 +187,8 @@ html[data-font='lg'] {
   --spacing-control-sm: var(--control-h-sm);
   --spacing-header: var(--header-h);
   --spacing-icon: var(--icon-inline);
+  /* 没写时长的 transition-* 工具类（按钮的颜色、展开箭头的旋转、开关滑块）都用 --dur-fast */
+  --default-transition-duration: var(--dur-fast);
 }
 
 /* 会话区（消息列表、输入框）的栏：正文最宽 72rem，窄于它时随容器自适应；两侧留白随容器宽度分段加大：
@@ -229,6 +243,14 @@ html[data-font='lg'] {
   button:disabled,
   button[aria-disabled='true'] {
     cursor: not-allowed;
+  }
+  /* 悬停 / 按下的颜色过渡（DESIGN.md「动效」）：按钮、链接（左栏的行、列表行）、标签页默认都带，时长 --dur-fast。
+     焦点环（outline）不在里面，焦点到了立刻画出来。组件自己写了 transition-* 的照旧（utilities 层优先）。
+     菜单项和下拉选项（menuitem* / option）不带：它们的高亮跟着方向键一格一格走，过渡会让高亮拖在按键后面 */
+  :where(a[href], button, summary, [role='button'], [role='tab']):not([role='option'], [role^='menuitem']) {
+    transition-property: color, background-color, border-color, text-decoration-color, fill, stroke;
+    transition-duration: var(--dur-fast);
+    transition-timing-function: ease-out;
   }
   /* 标题折行时各行长短接近，不在下一行只剩一两个字。标题用最亮的一档文字（fg-strong），比正文先被看到；
      写了颜色 class 的（小号大写的分组标题是 fg-muted）照旧，class 在 utilities 层，优先于这里 */
@@ -551,6 +573,127 @@ html[data-font='lg'] {
   -webkit-mask-size: 17.32px 30px;
   mask-size: 17.32px 30px;
 }
+/* 覆盖层的进出场（DESIGN.md「动效」第六类）：靠 Radix 写在元素上的 data-state（open / closed）挂动画，
+   Radix 等 [data-state='closed'] 上的 animationend 再把元素拿掉，所以退场的动画要填住终态（forwards），播完前不闪回来。
+   只动 opacity 和 transform；对话框的居中用的是 translate 属性（Tailwind 的 -translate-x-1/2），和这里的 transform 互不覆盖。
+   进场只写 from（终点是元素自己的样式），退场只写 to（起点是元素当时的样子）。
+   类名：.anim-pop 菜单 / 下拉列表 / 弹出框，.anim-dialog 对话框，.anim-overlay 遮罩，.anim-drawer 抽屉，.anim-sheet 底部弹层，.anim-toast 提示 */
+@keyframes anycon-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes anycon-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+/* 从触发它的那一边移过来 4px：位移量由 data-side 给（下面的 --pop-x / --pop-y） */
+@keyframes anycon-pop-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--pop-x, 0), var(--pop-y, 0));
+  }
+}
+@keyframes anycon-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+@keyframes anycon-dialog-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+/* 抽屉整个宽度滑进来；左右由 --drawer-from 给 */
+@keyframes anycon-drawer-in {
+  from {
+    transform: translateX(var(--drawer-from));
+  }
+}
+@keyframes anycon-drawer-out {
+  to {
+    transform: translateX(var(--drawer-from));
+  }
+}
+@keyframes anycon-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes anycon-sheet-out {
+  to {
+    transform: translateY(100%);
+  }
+}
+@keyframes anycon-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.anim-pop[data-side='bottom'] {
+  --pop-y: -4px;
+}
+.anim-pop[data-side='top'] {
+  --pop-y: 4px;
+}
+.anim-pop[data-side='right'] {
+  --pop-x: -4px;
+}
+.anim-pop[data-side='left'] {
+  --pop-x: 4px;
+}
+.anim-pop[data-state='open'] {
+  animation: anycon-pop-in var(--dur-fast) var(--ease-enter);
+}
+/* 退场只淡出、不移动：关掉的东西不需要再指一次方向 */
+.anim-pop[data-state='closed'] {
+  animation: anycon-fade-out var(--dur-fast-exit) var(--ease-exit) forwards;
+}
+.anim-dialog[data-state='open'] {
+  animation: anycon-dialog-in var(--dur-base) var(--ease-enter);
+}
+.anim-dialog[data-state='closed'] {
+  animation: anycon-dialog-out var(--dur-base-exit) var(--ease-exit) forwards;
+}
+/* 看大图向下滑关掉时，从手指松开的位置淡出（不缩放回中间） */
+.anim-dialog.anim-exit-fade[data-state='closed'] {
+  animation-name: anycon-fade-out;
+}
+.anim-overlay[data-state='open'] {
+  animation: anycon-fade-in var(--dur-base) var(--ease-enter);
+}
+.anim-overlay[data-state='closed'] {
+  animation: anycon-fade-out var(--dur-base-exit) var(--ease-exit) forwards;
+}
+.anim-drawer-left {
+  --drawer-from: -100%;
+}
+.anim-drawer-right {
+  --drawer-from: 100%;
+}
+.anim-drawer[data-state='open'] {
+  animation: anycon-drawer-in var(--dur-slow) var(--ease-enter);
+}
+.anim-drawer[data-state='closed'] {
+  animation: anycon-drawer-out var(--dur-slow-exit) var(--ease-exit) forwards;
+}
+.anim-sheet[data-state='open'] {
+  animation: anycon-sheet-in var(--dur-slow) var(--ease-enter);
+}
+.anim-sheet[data-state='closed'] {
+  animation: anycon-sheet-out var(--dur-slow-exit) var(--ease-exit) forwards;
+}
+.anim-toast[data-state='open'] {
+  animation: anycon-toast-in var(--dur-base) var(--ease-enter);
+}
+.anim-toast[data-state='closed'] {
+  animation: anycon-fade-out var(--dur-base-exit) var(--ease-exit) forwards;
+}
+
 /* 时刻反馈（DESIGN.md「动效」第四类）：一次性、600ms 以内、只由用户动作或任务完成触发、不循环。
    class 由组件在那一刻挂上，之后留着：动画只在元素出现或 class 第一次挂上时播一遍，重渲染不重播。 */
 
@@ -791,6 +934,19 @@ html[data-font='lg'] {
   .composer-shrink,
   .composer-shrink > * {
     animation: none !important;
+  }
+  /* 覆盖层的进出场只留淡入淡出：不位移、不缩放、不滑动，时长不变。出现和消失仍然有过渡，不是一下子跳出来 */
+  .anim-pop[data-state='open'],
+  .anim-dialog[data-state='open'],
+  .anim-drawer[data-state='open'],
+  .anim-sheet[data-state='open'],
+  .anim-toast[data-state='open'] {
+    animation-name: anycon-fade-in;
+  }
+  .anim-dialog[data-state='closed'],
+  .anim-drawer[data-state='closed'],
+  .anim-sheet[data-state='closed'] {
+    animation-name: anycon-fade-out;
   }
   /* 转圈不停，放慢到 6 秒一圈：停住的转圈看不出还在忙 */
   .animate-spin {

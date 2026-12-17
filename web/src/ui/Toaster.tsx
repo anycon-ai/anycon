@@ -33,6 +33,27 @@ export function Toaster() {
   const [hidden, setHidden] = useState(() => typeof document !== 'undefined' && document.visibilityState === 'hidden')
   const canNotify = typeof document !== 'undefined' && typeof (document as AriaNotifyDocument).ariaNotify === 'function'
 
+  // 退场：store 里拿掉的提示先留在原位淡出（data-state="closed"），animationend 后再从 DOM 拿掉。
+  // 留着的这条 inert：点不到、Tab 不到、读屏看不到；没有动画（比如测试环境）时立刻拿掉。id 递增、列表按 id 排，合并后顺序不变
+  const [prevToasts, setPrevToasts] = useState(toasts)
+  const [leaving, setLeaving] = useState<Toast[]>([])
+  if (prevToasts !== toasts) {
+    setPrevToasts(toasts)
+    const gone = prevToasts.filter((x) => !toasts.some((y) => y.id === x.id))
+    if (gone.length > 0) setLeaving((l) => [...l, ...gone])
+  }
+  const shown = [...toasts.map((x) => ({ toast: x, closed: false })), ...leaving.map((x) => ({ toast: x, closed: true }))].sort((a, b) => a.toast.id - b.toast.id)
+  const finishLeave = (id: number): void => setLeaving((l) => l.filter((x) => x.id !== id))
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const still = (x: Toast): boolean => {
+      const el = list?.querySelector<HTMLElement>(`[data-toast-id="${x.id}"]`)
+      const name = el ? getComputedStyle(el).animationName : ''
+      return name !== '' && name !== 'none'
+    }
+    if (!leaving.every(still)) setLeaving((l) => l.filter(still))
+  }, [leaving])
+
   useEffect(() => {
     const onVisibility = (): void => setHidden(document.visibilityState === 'hidden')
     document.addEventListener('visibilitychange', onVisibility)
@@ -116,17 +137,22 @@ export function Toaster() {
     <>
       <section aria-label={t('toast.region')} className="pointer-events-none fixed inset-x-0 top-0 z-[60] p-3 pt-[max(0.75rem,env(safe-area-inset-top))]" data-testid="toaster">
         <ol ref={listRef} className="flex flex-col items-center gap-2" onFocus={onFocus} onBlur={onBlur}>
-          {toasts.map((x) => {
+          {shown.map(({ toast: x, closed }) => {
             const textId = `toast-${x.id}-text`
             return (
               <li
                 key={x.id}
                 data-toast-id={x.id}
                 data-kind={x.kind}
+                data-state={closed ? 'closed' : 'open'}
+                inert={closed}
+                onAnimationEnd={(e) => {
+                  if (closed && e.target === e.currentTarget) finishLeave(x.id)
+                }}
                 onPointerEnter={() => setHoveredId(x.id)}
                 onPointerLeave={() => setHoveredId((h) => (h === x.id ? null : h))}
                 className={cn(
-                  'pointer-events-auto flex max-w-md items-start gap-2 rounded-lg border px-3 py-2 text-sm shadow-pop',
+                  'anim-toast flex data-[state=open]:pointer-events-auto max-w-md items-start gap-2 rounded-lg border px-3 py-2 text-sm shadow-pop',
                   x.kind === 'error' ? 'border-danger/50 bg-danger-subtle text-danger' : x.kind === 'success' ? 'border-success/50 bg-success-subtle text-success' : 'border-border bg-surface text-fg',
                 )}
               >

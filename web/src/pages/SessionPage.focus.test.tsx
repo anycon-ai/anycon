@@ -26,7 +26,8 @@ import { SessionPage } from './SessionPage'
 
 const NODE = 'n'.repeat(32)
 const SID = 'sess_a'
-const clearedParam = { to: '/n/$node/s/$session', params: { node: 'nnnnnnnn', session: SID }, search: {}, replace: true }
+// 去掉 ?seq= 时不让路由做滚动恢复（resetScroll: false），否则会盖掉刚定位好的滚动位置
+const clearedParam = { to: '/n/$node/s/$session', params: { node: 'nnnnnnnn', session: SID }, search: {}, replace: true, resetScroll: false }
 const scrolled = vi.fn()
 
 function seed(phase: 'loading' | 'ready' = 'ready'): void {

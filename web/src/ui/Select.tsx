@@ -73,7 +73,7 @@ export function Select({ value, onValueChange, children, placeholder, id, name, 
             collisionPadding={8}
             data-via={via}
             onKeyDown={() => setVia('keyboard')}
-            className="group/select z-50 max-w-[min(28rem,92vw)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-border bg-surface shadow-pop"
+            className="anim-pop group/select z-50 max-w-[min(28rem,92vw)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-border bg-surface shadow-pop"
           >
             {/* Radix 给 viewport 注入了隐藏滚动条的样式（它本来靠上下的滚动按钮）；这里要看得见的细滚动条，所以用 `!` 盖回去 */}
             <RSelect.Viewport className="scroll-thin max-h-[min(24rem,var(--radix-select-content-available-height))] p-1 [scrollbar-width:thin]!">{children}</RSelect.Viewport>

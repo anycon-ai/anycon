@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import { Check } from 'lucide-react'
 import { cn } from './cn'
@@ -7,13 +7,24 @@ export const Menu = DropdownMenu.Root
 export const MenuTrigger = DropdownMenu.Trigger
 
 export function MenuContent({ children, className, align = 'start' }: { children: ReactNode; className?: string; align?: 'start' | 'end' | 'center' }) {
+  const ref = useRef<HTMLDivElement>(null)
+  // 在菜单外按下、按的是这个菜单自己的触发器时，不当作「点了外面」：触发器自己会开关菜单。
+  // 菜单关掉后还挂着播退场动画、还在听外面的按下；这时再点触发器，触发器把它重新打开，它又把这次按下当成点了外面、
+  // 马上关掉，菜单就打不开了（Radix 的 Popover 自己有这个判断，DropdownMenu 没有）。触发器的 id 在菜单的 aria-labelledby 上
+  const keepOnOwnTrigger = (e: Event): void => {
+    const triggerId = ref.current?.getAttribute('aria-labelledby')
+    const trigger = triggerId ? document.getElementById(triggerId) : null
+    if (trigger && e.target instanceof Node && trigger.contains(e.target)) e.preventDefault()
+  }
   return (
     <DropdownMenu.Portal>
       <DropdownMenu.Content
+        ref={ref}
+        onPointerDownOutside={keepOnOwnTrigger}
         align={align}
         sideOffset={6}
         collisionPadding={8}
-        className={cn('z-50 max-h-[min(24rem,70dvh)] min-w-48 max-w-[min(22rem,92vw)] overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-pop', className)}
+        className={cn('anim-pop z-50 max-h-[min(24rem,70dvh)] min-w-48 max-w-[min(22rem,92vw)] overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-pop', className)}
       >
         {children}
       </DropdownMenu.Content>
@@ -86,7 +97,7 @@ export function MenuSub({ label, children, disabled }: { label: string; children
       <span className="flex-1">{label}</span><span aria-hidden>›</span>
     </DropdownMenu.SubTrigger>
     <DropdownMenu.Portal>
-      <DropdownMenu.SubContent collisionPadding={8} className="z-50 max-h-[70dvh] min-w-36 overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-pop">
+      <DropdownMenu.SubContent collisionPadding={8} className="anim-pop z-50 max-h-[70dvh] min-w-36 overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-pop">
         {children}
       </DropdownMenu.SubContent>
     </DropdownMenu.Portal>

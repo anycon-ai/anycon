@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useContext, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Popover } from 'radix-ui'
 import { ChevronDown, Info, ShieldAlert, ShieldCheck, ShieldHalf, SlidersHorizontal, SquareSlash } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -13,6 +13,7 @@ import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@
 import { Chip, Switch } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { ModelThinkingControl } from './ModelThinkingControl'
+import { ComposerSlotsContext } from './composerSlots'
 import { Select, SelectOption } from '@/ui/Select'
 
 const NO_MODELS: readonly string[] = []
@@ -49,11 +50,19 @@ export interface SettingsControlsProps {
  * 新建会话的项目 / 工作位置 / agent 按钮也用它，好和模型、思考、权限排成一样的一行。
  * `pending`：改动排队中、还没生效，文字用浅色。
  */
+/**
+ * 输入框工具栏里可以截断的标签（项目名、工作位置 / 分支名）：最宽 12rem，放不下时截断成「…」，最窄留 2.5rem。
+ * 用逐字折行 + 只显示一行，而不是 `truncate`：这样标签的最窄宽度是下限而不是整段文字，工具栏按它判断要不要折成两行
+ * （见 SettingsControls 的内联布局），于是先截断、再折行。
+ */
+export const TRUNCATE_LABEL = 'line-clamp-1 min-w-10 max-w-48 whitespace-normal break-all text-left'
+
 export function optionTrigger(stacked: boolean, pending = false): string {
   return stacked
     ? cn('inline-flex w-full max-w-full items-center justify-between gap-1.5 rounded-md border border-border-strong bg-bg px-2.5 py-1.5 text-[0.8125rem] font-medium hover:bg-bg-hover disabled:opacity-50', pending && 'text-fg-subtle')
     : cn(
-        'inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-[0.8125rem] font-medium hover:bg-bg-hover disabled:opacity-50 data-[state=open]:bg-bg-hover',
+        // 不折行：输入框工具栏放不下时只截断标明了可截断的标签（TRUNCATE_LABEL），别的按钮保持整宽，不被挤成竖排
+        'inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-[0.8125rem] font-medium hover:bg-bg-hover disabled:opacity-50 data-[state=open]:bg-bg-hover',
         pending ? 'text-fg-subtle' : 'text-fg-muted hover:text-fg data-[state=open]:text-fg',
       )
 }
@@ -75,6 +84,8 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
   const mode = modes.find((m) => m.id === value.mode)
   const extra = agent.options ?? []
   const stacked = layout === 'stacked'
+  // 在输入框的工具栏里（宽屏）：输入框的「＋」/ 上下文排在左组最前面，停止 / 发送排在右组最后
+  const slots = useContext(ComposerSlotsContext)
   const knownIds = new Set(models.map((m) => m.id))
   const customs = [...new Set([...customModels, ...(value.model && !knownIds.has(value.model) ? [value.model] : [])])]
 
@@ -206,15 +217,19 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
         </>
       ) : (
         <>
-          <div className="flex min-w-0 flex-wrap items-center gap-1">
+          {/* 输入框工具栏里两组各自不折行：左组按最窄宽度（可截断的标签缩到下限）参与折行，所以放不下时先截断标签，
+              再把右组整组折到第二行靠右。单独用时（节点设置页）照旧，组内可以折行 */}
+          <div className={slots ? 'flex grow basis-0 items-center gap-1' : 'flex min-w-0 flex-wrap items-center gap-1'}>
+            {slots?.start}
             {left}
             {modeEl}
             {moreEl}
             {commandsEl}
           </div>
-          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
+          <div className={slots ? 'ml-auto flex max-w-full items-center justify-end gap-1' : 'ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1'}>
             {right}
             {modelThinkingEl}
+            {slots?.end}
           </div>
         </>
       )}

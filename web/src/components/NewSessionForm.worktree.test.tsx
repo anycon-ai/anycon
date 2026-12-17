@@ -57,11 +57,13 @@ beforeEach(async () => {
 afterEach(() => setRpc(null))
 
 describe('new-session form: the work-location button', () => {
-  it('sits in the context tray above the input box, not in the options row below it', () => {
+  it('sits with the project on the left of the input box toolbar, before the permission mode', () => {
     mountForm()
     const button = screen.getByTestId('new-session-workspace-button')
     expect(screen.getByTestId('composer-context')).toContainElement(button)
-    expect(screen.getByTestId('option-controls')).not.toContainElement(button)
+    const start = screen.getByTestId('option-controls').firstElementChild!
+    expect(start).toContainElement(button)
+    expect(button.compareDocumentPosition(screen.getByTestId('option-mode')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('is not offered for a temporary session, a non-git project, or a node without worktree support', () => {

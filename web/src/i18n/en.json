@@ -1579,6 +1579,7 @@
     "recent": "Recent sessions",
     "recentEmpty": "Nothing here yet.",
     "cachedHint": "Showing cached data while the node is offline",
+    "viewLabel": "Project view",
     "viewCards": "Card view",
     "viewList": "List view",
     "unknownTitle": "Node not found",

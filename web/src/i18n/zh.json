@@ -1558,6 +1558,7 @@
     "recent": "最近会话",
     "recentEmpty": "这里还没有内容。",
     "cachedHint": "节点离线，显示的是缓存内容",
+    "viewLabel": "项目的显示方式",
     "viewCards": "卡片视图",
     "viewList": "列表视图",
     "unknownTitle": "找不到这个节点",

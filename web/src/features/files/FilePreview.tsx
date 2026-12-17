@@ -154,7 +154,6 @@ function TextPreview({ nodeId, path, root, markdown, lang, size, linkTo, extra }
   // Markdown 有视图切换；HTML 有「以网页打开」（两者不会同时出现）
   const toolbar = markdown ? (
     <Segmented
-      size="sm"
       ariaLabel={t('files.viewLabel')}
       testId="files-md-view"
       value={shown}

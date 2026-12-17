@@ -179,16 +179,20 @@ export interface SegmentedOption<T extends string> {
   disabled?: boolean
   testId?: string
   title?: string
+  /** 只有图标的项（网格 / 列表）给它一个名字。 */
+  ariaLabel?: string
 }
 
 /**
- * 分段控件（思考等级、主题等）。再次点击当前项不会取消选择。
+ * 分段控件：同一页里换视图（会话页的聊天 / 改动 / 预览、项目卡片的网格 / 列表、图表的时间范围……，DESIGN.md「组件约定」标签页和分段控件），
+ * 也用来选一个设置值（主题、语言……）。再次点击当前项不会取消选择。只有一种大小：项高是常规控件高减去轨道上下各 2px，
+ * 字是界面文字（`text-sm`，随指针类型变），图标随 `--icon-inline` 变。
  * 样式是「轨道 + 浮起的选中块」：轨道不画边框，是叠在所在底色上的一层半透明正文色（放在哪种底上都比它暗一档 / 亮一档）；
  * 选中项是卡片底的圆角块，带细阴影和一圈很淡的内描边，文字从 fg-muted 换成 fg。不用强调色描边：它在顶栏里太抢眼。
  * 深色下 surface 和轨道几乎一样，选中块改用更亮的一层。强制颜色模式下阴影和底色都没了，改成系统的高亮色。
  * 焦点环画在项目里面（负的 outline-offset）：不撑满一行时外框会横向滚动，往外画会被裁掉。
  */
-export function Segmented<T extends string>({ value, onChange, options, ariaLabel, size = 'md', disabled, testId, fill }: { value: T | null; onChange: (v: T) => void; options: SegmentedOption<T>[]; ariaLabel: string; size?: 'sm' | 'md' | 'lg'; disabled?: boolean; testId?: string; fill?: boolean }) {
+export function Segmented<T extends string>({ value, onChange, options, ariaLabel, disabled, testId, fill }: { value: T | null; onChange: (v: T) => void; options: SegmentedOption<T>[]; ariaLabel: string; disabled?: boolean; testId?: string; fill?: boolean }) {
   return (
     <ToggleGroup.Root
       type="single"
@@ -208,12 +212,12 @@ export function Segmented<T extends string>({ value, onChange, options, ariaLabe
           disabled={o.disabled}
           data-testid={o.testId}
           title={o.title}
+          aria-label={o.ariaLabel}
           className={cn(
-            'inline-icons rounded-[0.3rem] font-medium text-fg-muted transition-[color,background-color,box-shadow] hover:text-fg focus-visible:-outline-offset-2 disabled:opacity-40 data-[state=on]:bg-surface data-[state=on]:text-fg data-[state=on]:shadow-[0_1px_2px_rgb(0_0_0/0.08),0_1px_3px_rgb(0_0_0/0.06)] data-[state=on]:inset-ring data-[state=on]:inset-ring-black/5 dark:data-[state=on]:bg-fg/15 dark:data-[state=on]:inset-ring-white/5 forced-colors:data-[state=on]:bg-[Highlight] forced-colors:data-[state=on]:text-[HighlightText] forced-colors:data-[state=on]:forced-color-adjust-none',
+            'inline-icons inline-flex min-h-[calc(var(--control-h)-0.25rem)] items-center justify-center gap-1.5 rounded-[0.3rem] text-sm font-medium text-fg-muted transition-[color,background-color,box-shadow] hover:text-fg focus-visible:-outline-offset-2 disabled:opacity-40 data-[state=on]:bg-surface data-[state=on]:text-fg data-[state=on]:shadow-[0_1px_2px_rgb(0_0_0/0.08),0_1px_3px_rgb(0_0_0/0.06)] data-[state=on]:inset-ring data-[state=on]:inset-ring-black/5 dark:data-[state=on]:bg-fg/15 dark:data-[state=on]:inset-ring-white/5 forced-colors:data-[state=on]:bg-[Highlight] forced-colors:data-[state=on]:text-[HighlightText] forced-colors:data-[state=on]:forced-color-adjust-none',
             // fill：撑满一行、各项等宽，窄屏上文字换行而不是横向滚动
-            fill ? 'min-w-0 flex-1 px-2 text-center leading-tight' : 'whitespace-nowrap',
-            // md 在细指针下整个控件是 --control-h（32px）：项至少是它减去外框上下各 2px，按钮里的字自己竖直居中
-            size === 'sm' ? 'px-2 py-1 text-xs' : size === 'lg' ? 'min-h-11 px-4 text-sm' : cn(fill ? 'py-1.5' : 'px-3 py-1.5', 'text-[0.8125rem] pointer-fine:min-h-[calc(var(--control-h)-0.25rem)] pointer-fine:py-0.5'),
+            // 整个控件是一个常规控件高（--control-h：细指针 32px、粗指针 36px）
+            fill ? 'min-w-0 flex-1 px-2 py-0.5 text-center leading-tight' : 'px-3 py-0.5 whitespace-nowrap',
           )}
         >
           {o.label}
@@ -222,6 +226,17 @@ export function Segmented<T extends string>({ value, onChange, options, ariaLabe
     </ToggleGroup.Root>
   )
 }
+
+/**
+ * 页面级的标签（换的是「去哪一页 / 哪一节」）：`Tabs` 的标签和顶栏里 Twin / 规则 / 流程那一排链接共用。
+ * 当前项（`aria-selected` 或 `aria-current="page"`）是最亮的一档文字 + 贴着这一排底边的 2px 强调色下划线（`::after`，不靠边框压线），
+ * 其余 `fg-muted`。字、图标、左右内边距两处一样；高度由所在的那一排决定（页面里是一个常规控件高，顶栏里撑满顶栏）。
+ */
+export const pageTab = cn(
+  'inline-icons relative flex shrink-0 items-center gap-1.5 rounded-sm px-3 text-sm font-medium whitespace-nowrap text-fg-muted hover:text-fg focus-visible:-outline-offset-2',
+  'aria-selected:text-fg-strong aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-accent',
+  'aria-[current=page]:text-fg-strong aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-0 aria-[current=page]:after:bottom-0 aria-[current=page]:after:border-b-2 aria-[current=page]:after:border-accent',
+)
 
 export interface TabItem {
   value: string
@@ -261,13 +276,13 @@ export function Tabs({ items, value, onValueChange, defaultValue, ariaLabel }: {
       defaultValue={defaultValue ?? items[0]?.value}
       className="flex min-h-0 flex-col"
     >
-      <RTabs.List ref={listRef} aria-label={ariaLabel} className="scroll-thin flex shrink-0 gap-1 overflow-x-auto overscroll-x-contain shadow-[inset_0_-1px_0_var(--border)]">
+      <RTabs.List ref={listRef} aria-label={ariaLabel} className="scroll-thin flex shrink-0 gap-1 overflow-x-auto overscroll-x-contain">
         {items.map((it) => (
           <RTabs.Trigger
             key={it.value}
             value={it.value}
             data-testid={it.testId}
-            className="inline-icons relative shrink-0 rounded-sm px-3 py-[calc((var(--control-h)-1lh)/2)] text-sm font-medium whitespace-nowrap text-fg-muted hover:text-fg focus-visible:-outline-offset-2 aria-selected:text-fg-strong aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-accent"
+            className={cn(pageTab, 'py-[calc((var(--control-h)-1lh)/2)]')}
           >
             {it.label}
           </RTabs.Trigger>

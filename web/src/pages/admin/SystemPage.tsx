@@ -237,7 +237,6 @@ export function SystemPage() {
         <SectionTitle
           action={
             <Segmented
-              size="sm"
               ariaLabel={t('admin.system.range')}
               value={range}
               onChange={setRange}

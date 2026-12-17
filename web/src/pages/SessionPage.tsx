@@ -462,16 +462,17 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const loading = (!open || (open.phase === 'loading' && (view?.blocks.length ?? 0) === 0)) && !justSent
 
   // 顶栏的视图开关：「聊天」一直有；「改动」要 git；「预览」要 hub 和节点都支持（只剩「聊天」时不显示开关）
+  // 图标是分段项的直接子元素：随指针类型变大小（inline-icons），和别的分段控件一样
   const viewOptions: SegmentedOption<MainView>[] = [
     {
       value: 'chat',
       title: t('session.view.chat'),
       testId: 'main-view-chat',
       label: (
-        <span className="inline-flex items-center gap-1.5">
-          <MessageSquare className="size-3.5" aria-hidden />
+        <>
+          <MessageSquare className="size-4" aria-hidden />
           <span className="sr-only sm:not-sr-only">{t('session.view.chat')}</span>
-        </span>
+        </>
       ),
     },
     ...(gitAvailable
@@ -481,15 +482,15 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
             title: t('session.view.changes'),
             testId: 'main-view-changes',
             label: (
-              <span className="inline-flex items-center gap-1.5">
-                <FileDiff className="size-3.5" aria-hidden />
+              <>
+                <FileDiff className="size-4" aria-hidden />
                 <span className="sr-only sm:not-sr-only">{t('session.view.changes')}</span>
                 {uncommitted > 0 ? (
                   <span className="rounded-full bg-bg-muted px-1.5 text-[0.6875rem] leading-4 tabular-nums" title={t('git.chipUncommitted', { count: uncommitted })} data-testid="main-view-changes-count">
                     {uncommitted}
                   </span>
                 ) : null}
-              </span>
+              </>
             ),
           },
         ]
@@ -502,7 +503,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
             testId: 'main-view-preview',
             label: (
               <span className="inline-flex items-center gap-1.5">
-                <Globe className="size-3.5" aria-hidden />
+                <Globe className="size-4" aria-hidden />
                 <span className="sr-only sm:not-sr-only">{t('session.view.preview')}</span>
               </span>
             ),
@@ -529,7 +530,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
           meta={
             <>
               {viewOptions.length > 1 && !phone ? (
-                <Segmented size="sm" ariaLabel={t('session.view.label')} value={mainView} onChange={(v) => setMainChoice({ sessionId, view: v })} testId="main-view" options={viewOptions} />
+                <Segmented ariaLabel={t('session.view.label')} value={mainView} onChange={(v) => setMainChoice({ sessionId, view: v })} testId="main-view" options={viewOptions} />
               ) : null}
               {summary?.todo_id ? <TodoOriginLink nodeId={nodeId} todoId={summary.todo_id} className="inline-flex min-w-0 max-w-40 shrink items-center gap-1 rounded-full bg-bg-muted px-2 py-0.5 text-xs font-medium text-fg-muted hover:text-fg max-sm:hidden" /> : null}
               {dangerousMode ? (

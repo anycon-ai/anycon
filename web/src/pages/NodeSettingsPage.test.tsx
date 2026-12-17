@@ -1,13 +1,13 @@
 // 节点设置的标签由 URL 的 `?tab=` 决定：安全提醒 / 接入请求的推送点进来直达「接入」（ADR-36）。
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enrollInfo, nodeEntry, nodeInfo } from '@/test/factories'
 import { PREVIEW_TEMPLATE, previewNodeInfo } from '@/test/preview'
 import { MIRROR_DEVICE, mirrorInfo } from '@/test/fakeMirrorDaemon'
 import { FakeRpc } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
+import { resetViewport, setViewport } from '@/test/viewport'
 import { setRpc } from '@/transport/instance'
 import { useEnroll } from '@/stores/enroll'
 import { useNodes } from '@/stores/nodes'
@@ -71,7 +71,8 @@ describe('the About tab', () => {
 })
 
 describe('the Preview tab', () => {
-  const tabs = (): Array<string | null> => screen.getAllByRole('tab').map((t) => t.getAttribute('data-testid'))
+  // 各节是左边导航里的链接（设置外壳），不再是 tablist
+  const tabs = (): Array<string | null> => within(screen.getByTestId('node-settings-nav')).getAllByRole('link').map((t) => t.getAttribute('data-testid'))
   const withPreviewNode = (): void => useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, name: 'mac-mini', info: previewNodeInfo() }) }, order: [NODE], loaded: true })
 
   it('is there, between Limits and About, when the hub has preview configured and the node supports it', () => {
@@ -97,12 +98,12 @@ describe('the Preview tab', () => {
     h.template = PREVIEW_TEMPLATE
     withPreviewNode()
     const a = render(<NodeSettingsPage tab="preview" />)
-    expect(screen.getByTestId('tab-preview')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('tab-preview')).toHaveAttribute('aria-current', 'page')
     expect(await screen.findByTestId('preview-tab')).toBeInTheDocument()
     a.unmount()
     h.template = null
     render(<NodeSettingsPage tab="preview" />)
-    expect(screen.getByTestId('tab-agent')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('tab-agent')).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByTestId('preview-tab')).toBeNull()
   })
 
@@ -110,33 +111,29 @@ describe('the Preview tab', () => {
     rpc.handlers['preview.list'] = () => ({ previews: [] })
     h.template = PREVIEW_TEMPLATE
     withPreviewNode()
-    const user = userEvent.setup()
     render(<NodeSettingsPage />)
-    await user.click(screen.getByTestId('tab-preview'))
-    expect(h.navigate).toHaveBeenCalledWith({ to: '/n/$node/settings', params: { node: 'nnnnnnnn' }, search: { tab: 'preview' }, replace: true })
+    expect(screen.getByTestId('tab-preview')).toHaveAttribute('href', '/n/nnnnnnnn/settings?tab=preview')
   })
 })
 
 describe('?tab=', () => {
   it('has an "Access" tab between Devices and Workspace', () => {
     render(<NodeSettingsPage tab="enroll" />)
-    const tabs = screen.getAllByRole('tab').map((t) => t.getAttribute('data-testid'))
+    const tabs = within(screen.getByTestId('node-settings-nav')).getAllByRole('link').map((t) => t.getAttribute('data-testid'))
     expect(tabs).toEqual(['tab-agent', 'tab-devices', 'tab-enroll', 'tab-workspace', 'tab-limits', 'tab-about'])
-    expect(screen.getByTestId('tab-enroll')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('tab-enroll')).toHaveAttribute('aria-current', 'page')
     expect(screen.getByTestId('enroll-tab')).toBeInTheDocument()
   })
 
   it('opens the first tab by default', () => {
     render(<NodeSettingsPage />)
-    expect(screen.getByTestId('tab-agent')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('tab-agent')).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByTestId('enroll-tab')).toBeNull()
   })
 
   it('picking a tab puts it in the URL (so a reload or a shared link lands there)', async () => {
-    const user = userEvent.setup()
     render(<NodeSettingsPage />)
-    await user.click(screen.getByTestId('tab-enroll'))
-    expect(h.navigate).toHaveBeenCalledWith({ to: '/n/$node/settings', params: { node: 'nnnnnnnn' }, search: { tab: 'enroll' }, replace: true })
+    expect(screen.getByTestId('tab-enroll')).toHaveAttribute('href', '/n/nnnnnnnn/settings?tab=enroll')
   })
 
   it('a push with review=1 pops the approval dialog for the waiting request', async () => {
@@ -148,7 +145,7 @@ describe('?tab=', () => {
   it('?tab=limits opens the editable limits form for this node', async () => {
     rpc.handlers['node.get_config'] = () => ({ items: [{ key: 'sessions.max_concurrent', value: 3, kind: 'int', editable: 'any', env_override: false, min: 1, max: 32 }] })
     render(<NodeSettingsPage tab="limits" />)
-    expect(screen.getByTestId('tab-limits')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('tab-limits')).toHaveAttribute('aria-current', 'page')
     expect(await screen.findByTestId('limit-sessions.max_concurrent')).toHaveValue(3)
     expect(rpc.calls.find((c) => c.method === 'node.get_config')!.nodeId).toBe(NODE)
   })
@@ -174,12 +171,12 @@ describe('the Mirror tab', () => {
   it('shows connections only when this node can use agents from other nodes', async () => {
     const old = render(<NodeSettingsPage tab="mirror" />)
     expect(screen.queryByTestId('tab-mirror')).toBeNull()
-    expect(screen.getByTestId('tab-agent')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('tab-agent')).toHaveAttribute('aria-current', 'page')
     old.unmount()
     useNodes.getState().patch(NODE, { info: mirrorInfo() })
     rpc.handlers['mirror.links'] = () => ({ links: [] })
     render(<NodeSettingsPage tab="mirror" />)
-    expect(screen.getByTestId('tab-mirror')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('tab-mirror')).toHaveAttribute('aria-current', 'page')
     expect(await screen.findByText(/No mirror connections yet/)).toBeInTheDocument()
   })
 
@@ -187,5 +184,27 @@ describe('the Mirror tab', () => {
     const validate = Route.options.validateSearch as (s: Record<string, unknown>) => { tab?: string; mirrorDevice?: string }
     expect(validate({ tab: 'devices', mirrorDevice: MIRROR_DEVICE })).toMatchObject({ tab: 'devices', mirrorDevice: MIRROR_DEVICE })
     expect(validate({ tab: 'mirror', mirrorDevice: MIRROR_DEVICE }).mirrorDevice).toBeUndefined()
+  })
+})
+
+// 设置外壳（web/DESIGN.md「设置外壳」）：手机上没有 `?tab=` 时是列表页，点进一节；有 `?tab=` 时直接是那一节，顶栏的返回回到列表页
+describe('on phones', () => {
+  beforeEach(() => setViewport('phone', { hover: false }))
+  afterEach(() => resetViewport())
+
+  it('without ?tab= it is the list of sections, linking to each one', () => {
+    render(<NodeSettingsPage />)
+    const nav = screen.getByTestId('node-settings-nav')
+    expect(within(nav).getAllByRole('link').map((l) => l.getAttribute('data-testid'))).toEqual(['tab-agent', 'tab-devices', 'tab-enroll', 'tab-workspace', 'tab-limits', 'tab-about'])
+    expect(screen.getByTestId('tab-devices')).toHaveAttribute('href', '/n/nnnnnnnn/settings?tab=devices')
+    expect(screen.queryByTestId('node-settings-agent')).toBeNull()
+  })
+
+  it('?tab= opens that section with its title; back returns to the list', () => {
+    render(<NodeSettingsPage tab="enroll" />)
+    expect(screen.queryByTestId('node-settings-nav')).toBeNull()
+    expect(screen.getByRole('heading', { level: 1, name: 'Access' })).toBeInTheDocument()
+    screen.getByTestId('header-back').click()
+    expect(h.navigate).toHaveBeenCalledWith({ to: '/n/$node/settings', params: { node: 'nnnnnnnn' }, search: { tab: undefined }, replace: false })
   })
 })

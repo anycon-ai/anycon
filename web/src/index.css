@@ -112,6 +112,11 @@ html[data-font='lg'] {
   --control-text-sm: 0.8125rem;
   --header-h: 3rem;
   --icon-inline: 1rem;
+  /* 顶层页面内容的三档宽度（DESIGN.md「响应式」）：窄（表单、阅读）、中（列表、设置）、宽（表格、仪表盘）。
+     对话栏（chat-column）是单独的一档，不在这里 */
+  --page-narrow: 44rem;
+  --page-medium: 60rem;
+  --page-wide: 80rem;
 }
 @media (pointer: fine) {
   /* 界面文字是 Tailwind 的 text-sm 这一档（.text-sm 用的就是 var(--text-sm)），改变量就是改全部调用处；行高跟着收到 18px */
@@ -146,6 +151,9 @@ html[data-font='lg'] {
 
 @theme inline {
   --breakpoint-xl: 75rem; /* 1200px：三栏布局的断点 */
+  --container-page-narrow: var(--page-narrow);
+  --container-page-medium: var(--page-medium);
+  --container-page-wide: var(--page-wide);
   --color-bg: var(--bg);
   --color-bg-subtle: var(--bg-subtle);
   --color-bg-muted: var(--bg-muted);

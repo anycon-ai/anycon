@@ -76,7 +76,7 @@ describe('Settings page: the Twin tab', () => {
   it('exists only on nodes that support Twin, between Limits and the rest', async () => {
     render(<NodeSettingsPage tab="twin" />)
     expect(await screen.findByTestId('twin-tab')).toBeInTheDocument()
-    const order = screen.getAllByRole('tab').map((t) => t.textContent)
+    const order = within(screen.getByTestId('node-settings-nav')).getAllByRole('link').map((t) => t.textContent)
     expect(order.indexOf('Twin')).toBe(order.indexOf('Limits') + 1)
   })
 
@@ -93,7 +93,7 @@ describe('Settings page: the Twin tab', () => {
     setNode({ info: info({}, false) })
     render(<NodeSettingsPage tab="twin" />)
     expect(screen.queryByTestId('tab-twin')).toBeNull()
-    expect(screen.getByTestId('tab-agent')).toHaveAttribute('data-state', 'active')
+    expect(screen.getByTestId('tab-agent')).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByTestId('twin-tab')).toBeNull()
   })
 })

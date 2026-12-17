@@ -1,48 +1,52 @@
-import { Link, Outlet } from '@tanstack/react-router'
+import { Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useConfig } from '@/api/queries'
 import { isMultiMode } from '@/lib/oauth'
+import { useIsWide } from '@/lib/useMediaQuery'
 import { PageHeader } from './PageHeader'
+import { SettingsShell, type SettingsNavGroup } from './SettingsShell'
 
+/**
+ * `/settings` 的子布局（外壳见 DESIGN.md「设置外壳」）。导航分两组：跟着账号走的（资料、登录方式、会话、设备、配额）
+ * 和只属于这个浏览器的（通知、外观、本机存储），顺序和原来一样。
+ * 手机上 `/settings` 是列表页，「个人资料」从列表点进 `/settings/profile`；其余各节的地址两边一样，能直接打开。
+ */
 export function SettingsLayout() {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const multi = isMultiMode(useConfig().data)
-  const items = [
-    { to: '/settings', label: t('settings.profile'), exact: true, id: 'profile' },
-    { to: '/settings/login', label: t('settings.login'), id: 'login' },
-    { to: '/settings/sessions', label: t('settings.sessions'), id: 'sessions' },
-    { to: '/settings/devices', label: t('settings.devices'), id: 'devices' },
-    // 配额只有 `multi` 才有
-    ...(multi ? [{ to: '/settings/quota', label: t('settings.quota'), id: 'quota' } as const] : []),
-    { to: '/settings/notifications', label: t('settings.notifications'), id: 'notifications' },
-    { to: '/settings/appearance', label: t('settings.appearance'), id: 'appearance' },
-    { to: '/settings/data', label: t('settings.data'), id: 'data' },
-  ] as const
+  const wide = useIsWide()
+  const pathname = useRouterState({ select: (s) => s.location.pathname }).replace(/\/+$/, '')
+  const section = pathname === '/settings' || pathname === '/settings/profile' ? 'profile' : pathname.slice('/settings/'.length).split('/')[0]
+  const item = (id: string, label: string, to: string) => ({ id, label, testId: `settings-nav-${id}`, to: { to }, current: section === id })
+  const groups: SettingsNavGroup[] = [
+    {
+      title: t('settings.groupAccount'),
+      items: [
+        { ...item('profile', t('settings.profile'), '/settings'), phoneTo: { to: '/settings/profile' } },
+        item('login', t('settings.login'), '/settings/login'),
+        item('sessions', t('settings.sessions'), '/settings/sessions'),
+        item('devices', t('settings.devices'), '/settings/devices'),
+        // 配额只有 `multi` 才有
+        ...(multi ? [item('quota', t('settings.quota'), '/settings/quota')] : []),
+      ],
+    },
+    {
+      title: t('settings.groupBrowser'),
+      items: [item('notifications', t('settings.notifications'), '/settings/notifications'), item('appearance', t('settings.appearance'), '/settings/appearance'), item('data', t('settings.data'), '/settings/data')],
+    },
+  ]
+  const phoneList = !wide && pathname === '/settings'
   return (
-    <>
-      {/* 各个子页在正文里有自己的 <h1>（「外观」……），顶栏的「账号设置」不再是标题 */}
-      <PageHeader root heading={false} crumbs={[{ label: t('settings.title') }]} showNodeStatus={false} />
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 md:flex-row md:p-6">
-          <nav aria-label={t('settings.title')} className="flex shrink-0 gap-1 overflow-x-auto md:w-48 md:flex-col">
-            {items.map((i) => (
-              <Link
-                key={i.to}
-                to={i.to}
-                activeOptions={{ exact: 'exact' in i && i.exact }}
-                data-testid={`settings-nav-${i.id}`}
-                // 窄屏上这一排横向滚动，滚动容器会裁掉画在外面的焦点环：画在里面
-                className="rounded-md px-3 py-2 text-sm whitespace-nowrap text-fg-muted hover:bg-bg-hover focus-visible:-outline-offset-2 active:bg-fg/15 data-[status=active]:bg-accent-subtle data-[status=active]:font-medium data-[status=active]:text-fg-strong forced-colors:data-[status=active]:outline-1 forced-colors:data-[status=active]:-outline-offset-1"
-              >
-                {i.label}
-              </Link>
-            ))}
-          </nav>
-          <div className="min-w-0 flex-1">
-            <Outlet />
-          </div>
-        </div>
-      </div>
-    </>
+    <SettingsShell
+      // 各个子页在正文里有自己的 <h1>（「外观」……），顶栏的「账号设置」不再是标题；手机的列表页上没有别的标题，顶栏的就是
+      header={<PageHeader root heading={phoneList} crumbs={[{ label: t('settings.title') }]} showNodeStatus={false} onBack={!wide && !phoneList ? () => void navigate({ to: '/settings' }) : undefined} />}
+      label={t('settings.title')}
+      groups={groups}
+      testId="settings-nav"
+      phoneList={phoneList}
+    >
+      <Outlet />
+    </SettingsShell>
   )
 }

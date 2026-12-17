@@ -35,6 +35,7 @@ import { useSessions, type SessionItem } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
+import { navHere, navPress, navRow } from '@/ui/navRow'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/ui/Menu'
 import { Chip } from '@/ui/Misc'
 import { Logo } from './Logo'
@@ -147,16 +148,11 @@ export function Sidebar({ nodeId, onNavigate, onSearch, pin }: { nodeId: string 
   )
 }
 
-/** 按下时的反馈（悬停之外再深一档，触屏上没有悬停，只有这个）。 */
-const press = 'active:bg-fg/15'
 /** 粗指针（触屏）上的小图标按钮放大到 44px。 */
 const coarse44 = '[@media(pointer:coarse)]:size-11'
-/**
- * 当前页那一行（`aria-current="page"`）：浅强调色底、最亮的一档文字。强制颜色模式（Windows 高对比度）会去掉背景，再画一圈细框，不然看不出是哪一行。
- */
-const here = 'bg-accent-subtle text-fg-strong forced-colors:outline-1 forced-colors:-outline-offset-1'
-/** 左栏导航行的样式：至少一个常规控件高（--control-h：细指针 32px），触屏上至少 44px；行里的图标随 --icon-inline 变。 */
-const row = cn('inline-icons flex min-h-control items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)
+const press = navPress
+const here = navHere
+const row = navRow
 
 /** 顶层导航：待处理、清单（旁边是「记一项」）。触屏上每行至少 44px 高。 */
 function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {

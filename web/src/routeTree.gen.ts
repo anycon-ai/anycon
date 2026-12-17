@@ -29,6 +29,7 @@ import { Route as AppUnlockNodeRouteImport } from './routes/_app/unlock.$node'
 import { Route as AppShellAdminIndexRouteImport } from './routes/_app/_shell/admin.index'
 import { Route as AppShellAdminAuditRouteImport } from './routes/_app/_shell/admin.audit'
 import { Route as AppShellAdminInvitesRouteImport } from './routes/_app/_shell/admin.invites'
+import { Route as AppShellAdminOverviewRouteImport } from './routes/_app/_shell/admin.overview'
 import { Route as AppShellAdminSystemRouteImport } from './routes/_app/_shell/admin.system'
 import { Route as AppShellFlowsIndexRouteImport } from './routes/_app/_shell/flows.index'
 import { Route as AppShellNNodeRouteImport } from './routes/_app/_shell/n.$node'
@@ -38,6 +39,7 @@ import { Route as AppShellSettingsDataRouteImport } from './routes/_app/_shell/s
 import { Route as AppShellSettingsDevicesRouteImport } from './routes/_app/_shell/settings.devices'
 import { Route as AppShellSettingsLoginRouteImport } from './routes/_app/_shell/settings.login'
 import { Route as AppShellSettingsNotificationsRouteImport } from './routes/_app/_shell/settings.notifications'
+import { Route as AppShellSettingsProfileRouteImport } from './routes/_app/_shell/settings.profile'
 import { Route as AppShellSettingsQuotaRouteImport } from './routes/_app/_shell/settings.quota'
 import { Route as AppShellSettingsSessionsRouteImport } from './routes/_app/_shell/settings.sessions'
 import { Route as AppShellTodosIndexRouteImport } from './routes/_app/_shell/todos.index'
@@ -153,6 +155,11 @@ const AppShellAdminInvitesRoute = AppShellAdminInvitesRouteImport.update({
   path: '/invites',
   getParentRoute: () => AppShellAdminRoute,
 } as any)
+const AppShellAdminOverviewRoute = AppShellAdminOverviewRouteImport.update({
+  id: '/overview',
+  path: '/overview',
+  getParentRoute: () => AppShellAdminRoute,
+} as any)
 const AppShellAdminSystemRoute = AppShellAdminSystemRouteImport.update({
   id: '/system',
   path: '/system',
@@ -200,6 +207,11 @@ const AppShellSettingsNotificationsRoute =
     path: '/notifications',
     getParentRoute: () => AppShellSettingsRoute,
   } as any)
+const AppShellSettingsProfileRoute = AppShellSettingsProfileRouteImport.update({
+  id: '/profile',
+  path: '/profile',
+  getParentRoute: () => AppShellSettingsRoute,
+} as any)
 const AppShellSettingsQuotaRoute = AppShellSettingsQuotaRouteImport.update({
   id: '/quota',
   path: '/quota',
@@ -302,6 +314,7 @@ export interface FileRoutesByFullPath {
   '/unlock/': typeof AppUnlockIndexRoute
   '/admin/audit': typeof AppShellAdminAuditRoute
   '/admin/invites': typeof AppShellAdminInvitesRoute
+  '/admin/overview': typeof AppShellAdminOverviewRoute
   '/admin/system': typeof AppShellAdminSystemRoute
   '/n/$node': typeof AppShellNNodeRouteWithChildren
   '/settings/appearance': typeof AppShellSettingsAppearanceRoute
@@ -309,6 +322,7 @@ export interface FileRoutesByFullPath {
   '/settings/devices': typeof AppShellSettingsDevicesRoute
   '/settings/login': typeof AppShellSettingsLoginRoute
   '/settings/notifications': typeof AppShellSettingsNotificationsRoute
+  '/settings/profile': typeof AppShellSettingsProfileRoute
   '/settings/quota': typeof AppShellSettingsQuotaRoute
   '/settings/sessions': typeof AppShellSettingsSessionsRoute
   '/twin/$node': typeof AppShellTwinNodeRoute
@@ -345,12 +359,14 @@ export interface FileRoutesByTo {
   '/unlock': typeof AppUnlockIndexRoute
   '/admin/audit': typeof AppShellAdminAuditRoute
   '/admin/invites': typeof AppShellAdminInvitesRoute
+  '/admin/overview': typeof AppShellAdminOverviewRoute
   '/admin/system': typeof AppShellAdminSystemRoute
   '/settings/appearance': typeof AppShellSettingsAppearanceRoute
   '/settings/data': typeof AppShellSettingsDataRoute
   '/settings/devices': typeof AppShellSettingsDevicesRoute
   '/settings/login': typeof AppShellSettingsLoginRoute
   '/settings/notifications': typeof AppShellSettingsNotificationsRoute
+  '/settings/profile': typeof AppShellSettingsProfileRoute
   '/settings/quota': typeof AppShellSettingsQuotaRoute
   '/settings/sessions': typeof AppShellSettingsSessionsRoute
   '/twin/$node': typeof AppShellTwinNodeRoute
@@ -392,6 +408,7 @@ export interface FileRoutesById {
   '/_app/unlock/': typeof AppUnlockIndexRoute
   '/_app/_shell/admin/audit': typeof AppShellAdminAuditRoute
   '/_app/_shell/admin/invites': typeof AppShellAdminInvitesRoute
+  '/_app/_shell/admin/overview': typeof AppShellAdminOverviewRoute
   '/_app/_shell/admin/system': typeof AppShellAdminSystemRoute
   '/_app/_shell/n/$node': typeof AppShellNNodeRouteWithChildren
   '/_app/_shell/settings/appearance': typeof AppShellSettingsAppearanceRoute
@@ -399,6 +416,7 @@ export interface FileRoutesById {
   '/_app/_shell/settings/devices': typeof AppShellSettingsDevicesRoute
   '/_app/_shell/settings/login': typeof AppShellSettingsLoginRoute
   '/_app/_shell/settings/notifications': typeof AppShellSettingsNotificationsRoute
+  '/_app/_shell/settings/profile': typeof AppShellSettingsProfileRoute
   '/_app/_shell/settings/quota': typeof AppShellSettingsQuotaRoute
   '/_app/_shell/settings/sessions': typeof AppShellSettingsSessionsRoute
   '/_app/_shell/twin/$node': typeof AppShellTwinNodeRoute
@@ -439,6 +457,7 @@ export interface FileRouteTypes {
     | '/unlock/'
     | '/admin/audit'
     | '/admin/invites'
+    | '/admin/overview'
     | '/admin/system'
     | '/n/$node'
     | '/settings/appearance'
@@ -446,6 +465,7 @@ export interface FileRouteTypes {
     | '/settings/devices'
     | '/settings/login'
     | '/settings/notifications'
+    | '/settings/profile'
     | '/settings/quota'
     | '/settings/sessions'
     | '/twin/$node'
@@ -482,12 +502,14 @@ export interface FileRouteTypes {
     | '/unlock'
     | '/admin/audit'
     | '/admin/invites'
+    | '/admin/overview'
     | '/admin/system'
     | '/settings/appearance'
     | '/settings/data'
     | '/settings/devices'
     | '/settings/login'
     | '/settings/notifications'
+    | '/settings/profile'
     | '/settings/quota'
     | '/settings/sessions'
     | '/twin/$node'
@@ -528,6 +550,7 @@ export interface FileRouteTypes {
     | '/_app/unlock/'
     | '/_app/_shell/admin/audit'
     | '/_app/_shell/admin/invites'
+    | '/_app/_shell/admin/overview'
     | '/_app/_shell/admin/system'
     | '/_app/_shell/n/$node'
     | '/_app/_shell/settings/appearance'
@@ -535,6 +558,7 @@ export interface FileRouteTypes {
     | '/_app/_shell/settings/devices'
     | '/_app/_shell/settings/login'
     | '/_app/_shell/settings/notifications'
+    | '/_app/_shell/settings/profile'
     | '/_app/_shell/settings/quota'
     | '/_app/_shell/settings/sessions'
     | '/_app/_shell/twin/$node'
@@ -704,6 +728,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppShellAdminInvitesRouteImport
       parentRoute: typeof AppShellAdminRoute
     }
+    '/_app/_shell/admin/overview': {
+      id: '/_app/_shell/admin/overview'
+      path: '/overview'
+      fullPath: '/admin/overview'
+      preLoaderRoute: typeof AppShellAdminOverviewRouteImport
+      parentRoute: typeof AppShellAdminRoute
+    }
     '/_app/_shell/admin/system': {
       id: '/_app/_shell/admin/system'
       path: '/system'
@@ -765,6 +796,13 @@ declare module '@tanstack/react-router' {
       path: '/notifications'
       fullPath: '/settings/notifications'
       preLoaderRoute: typeof AppShellSettingsNotificationsRouteImport
+      parentRoute: typeof AppShellSettingsRoute
+    }
+    '/_app/_shell/settings/profile': {
+      id: '/_app/_shell/settings/profile'
+      path: '/profile'
+      fullPath: '/settings/profile'
+      preLoaderRoute: typeof AppShellSettingsProfileRouteImport
       parentRoute: typeof AppShellSettingsRoute
     }
     '/_app/_shell/settings/quota': {
@@ -885,6 +923,7 @@ declare module '@tanstack/react-router' {
 interface AppShellAdminRouteChildren {
   AppShellAdminAuditRoute: typeof AppShellAdminAuditRoute
   AppShellAdminInvitesRoute: typeof AppShellAdminInvitesRoute
+  AppShellAdminOverviewRoute: typeof AppShellAdminOverviewRoute
   AppShellAdminSystemRoute: typeof AppShellAdminSystemRoute
   AppShellAdminIndexRoute: typeof AppShellAdminIndexRoute
   AppShellAdminAccountsIdRoute: typeof AppShellAdminAccountsIdRoute
@@ -894,6 +933,7 @@ interface AppShellAdminRouteChildren {
 const AppShellAdminRouteChildren: AppShellAdminRouteChildren = {
   AppShellAdminAuditRoute: AppShellAdminAuditRoute,
   AppShellAdminInvitesRoute: AppShellAdminInvitesRoute,
+  AppShellAdminOverviewRoute: AppShellAdminOverviewRoute,
   AppShellAdminSystemRoute: AppShellAdminSystemRoute,
   AppShellAdminIndexRoute: AppShellAdminIndexRoute,
   AppShellAdminAccountsIdRoute: AppShellAdminAccountsIdRoute,
@@ -910,6 +950,7 @@ interface AppShellSettingsRouteChildren {
   AppShellSettingsDevicesRoute: typeof AppShellSettingsDevicesRoute
   AppShellSettingsLoginRoute: typeof AppShellSettingsLoginRoute
   AppShellSettingsNotificationsRoute: typeof AppShellSettingsNotificationsRoute
+  AppShellSettingsProfileRoute: typeof AppShellSettingsProfileRoute
   AppShellSettingsQuotaRoute: typeof AppShellSettingsQuotaRoute
   AppShellSettingsSessionsRoute: typeof AppShellSettingsSessionsRoute
   AppShellSettingsIndexRoute: typeof AppShellSettingsIndexRoute
@@ -921,6 +962,7 @@ const AppShellSettingsRouteChildren: AppShellSettingsRouteChildren = {
   AppShellSettingsDevicesRoute: AppShellSettingsDevicesRoute,
   AppShellSettingsLoginRoute: AppShellSettingsLoginRoute,
   AppShellSettingsNotificationsRoute: AppShellSettingsNotificationsRoute,
+  AppShellSettingsProfileRoute: AppShellSettingsProfileRoute,
   AppShellSettingsQuotaRoute: AppShellSettingsQuotaRoute,
   AppShellSettingsSessionsRoute: AppShellSettingsSessionsRoute,
   AppShellSettingsIndexRoute: AppShellSettingsIndexRoute,

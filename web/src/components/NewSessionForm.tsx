@@ -26,7 +26,7 @@ import { Menu, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparat
 import { AgentPicker, MirrorAgentLocation } from './AgentPicker'
 import { Composer } from './Composer'
 import { NoAgentsNotice } from './AgentIssueCards'
-import { optionTrigger, SettingsControls } from './SettingsControls'
+import { optionTrigger, SettingsControls, TRUNCATE_LABEL } from './SettingsControls'
 import { effectiveBase, WorkspaceButton, WorkspacePending, WorkspacePicker, type WorkspacePickerProps } from './WorkspacePicker'
 
 /**
@@ -123,7 +123,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
   // 项目、工作位置：宽屏在输入框顶上的上下文栏里（像桌面端的 agent 应用那样），窄屏和其他选项一起进「⚙」弹层
   const contextControls = (stacked: boolean) =>
     (onProjectChange && entry) || gitPending || showWorkspace ? (
-      <div className={cn('flex', stacked ? 'flex-col items-stretch gap-2' : 'min-w-0 flex-wrap items-center gap-1')} data-testid={stacked ? undefined : 'new-session-context'}>
+      <div className={cn('flex', stacked ? 'flex-col items-stretch gap-2' : 'items-center gap-1')} data-testid={stacked ? undefined : 'new-session-context'}>
         {onProjectChange && entry ? (
           <ProjectPicker
             projects={entry.projects}
@@ -255,7 +255,7 @@ function ProjectPicker({
         <MenuTrigger asChild>
           <button type="button" className={optionTrigger(stacked)} aria-label={`${t('newSession.project')}: ${value ?? t('newSession.scratch')}`} data-testid="new-session-project" data-value={value ?? ''}>
             {value ? <FolderGit2 className="size-3.5 shrink-0 text-fg-subtle" aria-hidden /> : <MessageSquare className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />}
-            <span className="max-w-48 truncate">{value ?? t('newSession.scratch')}</span>
+            <span className={TRUNCATE_LABEL}>{value ?? t('newSession.scratch')}</span>
             <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
           </button>
         </MenuTrigger>

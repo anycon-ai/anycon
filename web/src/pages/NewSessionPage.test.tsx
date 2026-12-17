@@ -36,10 +36,11 @@ describe('NewSessionPage', () => {
     render(<NewSessionPage />)
     expect(screen.getByTestId('new-session-form')).toBeInTheDocument()
     expect(screen.getByTestId('new-session-heading')).toBeInTheDocument()
-    // 项目是输入框顶上上下文栏里的下拉：临时会话 + 各个项目，目录不在了的禁用并说明原因
+    // 项目是输入框工具栏左组里、紧跟「＋」的下拉：临时会话 + 各个项目，目录不在了的禁用并说明原因
     const trigger = screen.getByTestId('new-session-project')
     expect(screen.getByTestId('composer-context')).toContainElement(trigger)
-    expect(screen.getByTestId('option-controls')).not.toContainElement(trigger)
+    expect(screen.getByTestId('composer-toolbar')).toContainElement(screen.getByTestId('composer-context'))
+    expect(screen.getByTestId('option-controls').firstElementChild).toContainElement(trigger)
     expect(trigger).toHaveAttribute('data-value', '')
     await user.click(trigger)
     const missing = await screen.findByTestId('new-session-project-gone')

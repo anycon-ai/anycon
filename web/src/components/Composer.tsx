@@ -17,6 +17,7 @@ import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui/Menu'
 import { Sheet } from '@/ui/Overlay'
+import { ComposerSlotsContext, type ComposerSlots } from './composerSlots'
 import { withCommand } from '@/features/session/slashCommand'
 
 /** 输入区的附件（ADR-35）。不传这个 prop，「＋」菜单里就没有「添加文件或照片」，粘贴 / 拖放也不处理。 */
@@ -49,11 +50,15 @@ export interface ComposerProps {
   running?: boolean
   /** 无法发送的原因（离线创建、没有可用 agent 等）。有值时输入框仍可用，发送按钮禁用。 */
   blockedReason?: string
-  /** 宽屏贴在输入框顶上的上下文栏（新建会话的项目 / 工作位置）。窄屏不显示，调用方把它们放进 `options('stacked')`。 */
+  /** 宽屏工具栏左组里、紧跟「＋」的上下文（新建会话的项目 / 工作位置）。窄屏不显示，调用方把它们放进 `options('stacked')`。 */
   context?: ReactNode
   /** 宽屏输入框上方靠右的一小块（会话页的分支 chip）。窄屏不显示，调用方把它放进 `options('stacked')`。 */
   aside?: ReactNode
-  /** 选项栏（SettingsControls）。宽屏是输入框下面的一行，窄屏收进「⚙」底部弹层（堆叠布局）。 */
+  /**
+   * 选项栏（SettingsControls）。宽屏是卡片里文字下面那一行工具栏，窄屏收进「⚙」底部弹层（堆叠布局）。
+   * 宽屏时「＋」/ 上下文和停止 / 发送由 SettingsControls 从 composerSlots 取来排进它的两组，所以内联布局要渲染 SettingsControls；
+   * 返回 null 时（选项还没准备好）输入框自己排这两头。
+   */
   options?: (layout: 'inline' | 'stacked', ctl: ComposerOptionsControl) => ReactNode
   /** 输入框上方的额外提示（新建会话的「危险模式没被选中」等）。 */
   notice?: ReactNode
@@ -87,7 +92,8 @@ const MAX_ROWS = 10
 const NO_ITEMS: AttachmentItem[] = []
 
 /**
- * 输入区：圆角框里是缩略图、「＋」菜单、输入框、停止 / 发送；框上面可以贴一条上下文栏、右侧可以放一小块，框下面一行是选项。
+ * 输入区：一张卡片。宽屏上面是缩略图和文字，下面一行工具栏（左：「＋」、上下文、权限、更多；右：agent、模型 · 思考、停止 / 发送）；
+ * 窄屏一行（选项、「＋」、文字、停止 / 发送），选项在底部弹层里。卡片上方可以放提示和右侧一小块（分支 chip）。
  * 自动增高（最多 10 行）、Enter 规则、草稿持久化、运行中排队、停止。
  */
 export function Composer({ draftKey, onSend, attachments: attach, onStop, running, blockedReason, context, aside, options, notice, queueNotice, placeholder, autoFocus, focusToken, sending, collapsible = false, onCollapsedChange, above }: ComposerProps) {
@@ -331,6 +337,52 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
   }
 
   const sendLabel = t(running ? (queueNotice ? 'composer.queue' : 'composer.interject') : 'composer.send')
+
+  // ---- 停止 / 发送共用右下角那个位置（web/DESIGN.md「输入框」）----
+  // 空闲：发送。运行中、没写东西：停止占这个位置，发送不显示。运行中、写了东西（或有附件）：发送（排队 / 插话）占这个位置，
+  // 停止退到它左边，变成不抢眼的幽灵按钮。停止始终是同一个元素、排在发送前面，换样子时焦点不丢
+  const hasInput = text.trim().length > 0 || list.length > 0
+  const showStop = !!(running && onStop)
+  const stopInSlot = showStop && !hasInput
+  const showSend = !stopInSlot
+  const sendRef = useRef<HTMLButtonElement>(null)
+  // 焦点在哪个按钮上：它消失或被禁用时（停止在本轮结束后消失、发送在发出后隐藏 / 禁用），把焦点交给发送或输入框，
+  // 都不在就交给输入框，不让焦点掉到 <body>
+  const slotFocus = useRef<'stop' | 'send' | null>(null)
+  const onSlotFocus = (which: 'stop' | 'send') => (): void => {
+    slotFocus.current = which
+  }
+  const onSlotBlur = (e: FocusEvent<HTMLButtonElement>): void => {
+    const el = e.currentTarget
+    if (e.relatedTarget) {
+      slotFocus.current = null
+      return
+    }
+    // 没有下一个焦点：可能是按钮正被移除（交给下面的 layout effect），也可能是点了空白处（按钮还在、还能用，就是真的失焦）
+    setTimeout(() => {
+      if (el.isConnected && !el.disabled && document.activeElement !== el) slotFocus.current = null
+    }, 0)
+  }
+  useLayoutEffect(() => {
+    const was = slotFocus.current
+    if (!was) return
+    const el = was === 'stop' ? stopRef.current : sendRef.current
+    if (el && !el.disabled && document.activeElement === el) return
+    const active = document.activeElement
+    // 焦点已经被别的元素接走（不是掉到 <body>），不抢
+    if (active && active !== document.body && active !== el) {
+      slotFocus.current = null
+      return
+    }
+    slotFocus.current = null
+    // 手机上发出去之后输入框要收起、收键盘（submit 里 blur 了），不再把焦点放回输入框
+    if (collapsible && phase !== 'open') return
+    // 停止消失（本轮结束）→ 发送（能用的话）；发送消失（发出去了，运行中停止占回这个位置）→ 输入框，
+    // 不交给停止：不然键盘用户紧接着再按一下 Enter 就把刚开始的这一轮停掉了
+    const send = sendRef.current
+    if (was === 'stop' && send && !send.disabled) send.focus()
+    else if (!collapsible) ref.current?.focus()
+  })
   const showQueueNotice = queueNotice && running && (text.trim() || readyRefs.length > 0)
   const queued = (className: string) =>
     showQueueNotice ? (
@@ -345,6 +397,120 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     </div>
   ) : null
   const morph = phase === 'opening' ? 'composer-grow' : phase === 'closing' ? 'composer-shrink' : undefined
+
+  // 「＋」菜单：宽屏是工具栏最左边的一个小按钮（和选项按钮一样高），窄屏是那一行里的圆形图标按钮
+  const plusMenu = attach ? (
+    <>
+      <Menu onOpenChange={setMenuOpen}>
+        <MenuTrigger asChild>
+          <Button variant="ghost" size={wide ? 'icon-sm' : 'icon'} aria-label={t('composer.add')} title={t('composer.add')} data-testid="composer-plus" className={wide ? 'shrink-0' : 'shrink-0 rounded-full'}>
+            <Plus className={wide ? 'size-4' : 'size-5'} />
+          </Button>
+        </MenuTrigger>
+        <MenuContent align="start" className="w-60">
+          <MenuItem icon={<Paperclip className="mt-0.5 size-4" />} disabled={!!attach.disabledReason} hint={attach.disabledReason} onSelect={() => fileRef.current?.click()} testId="composer-attach">
+            {t('composer.addFiles')}
+          </MenuItem>
+        </MenuContent>
+      </Menu>
+      <input
+        ref={fileRef}
+        type="file"
+        multiple
+        // 节点收任意文件时不限类型；只收图片（旧 daemon）时列出 agent 收的格式，再加上 image/*（HEIC 等会被转换）
+        accept={attach.files ? undefined : [...attach.accept, 'image/*'].join(',')}
+        className="hidden"
+        tabIndex={-1}
+        aria-hidden
+        disabled={!!attach.disabledReason}
+        data-testid="composer-file-input"
+        onChange={(e) => {
+          handleFiles(Array.from(e.target.files ?? []))
+          e.target.value = '' // 同一个文件可以再选一次
+        }}
+      />
+    </>
+  ) : null
+
+  const input = (
+    <textarea
+      ref={ref}
+      data-testid="composer-input"
+      rows={1}
+      value={text}
+      onChange={(e) => setText(draftKey, e.target.value)}
+      onKeyDown={onKeyDown}
+      onPaste={onPaste}
+      placeholder={placeholder ?? t('composer.placeholder')}
+      aria-label={t('composer.label')}
+      enterKeyHint={enterSends ? 'send' : 'enter'}
+      className={cn(
+        'max-h-[60dvh] min-h-9 resize-none bg-transparent text-[0.9375rem] leading-6 placeholder:text-fg-subtle',
+        // 宽屏占满卡片的宽度、工具栏在下面；窄屏夹在一行按钮中间。上下内边距加起来都是 16px 以内，和增高上限里的 16px 对应
+        wide ? 'block w-full px-3 pb-1.5 pt-2.5' : 'min-w-0 flex-1 px-1.5 py-1.5',
+        // 聚焦样式画在整张卡片上（卡片的 focus-within）；强制颜色模式下没有卡片边框的颜色变化，由 outline-hidden 留下的透明描边被系统画出来
+        'focus:outline-hidden',
+        // iOS Safari 聚焦字号小于 16px 的输入框会放大页面且不缩回：触屏上至少 16px
+        '[@media(pointer:coarse)]:text-[max(0.9375rem,16px)]',
+        // 按内容增高（最多 10 行，和上面脚本的上限一样）；空着时按 rows=1，不按占位文字的行数撑高
+        'supports-[field-sizing:content]:max-h-[min(60dvh,calc(10lh+16px))] supports-[field-sizing:content]:not-placeholder-shown:field-sizing-content',
+      )}
+    />
+  )
+
+  // 停止 / 发送：同样大小的圆（细指针 32px、粗指针 40px）。停止不用危险色：它是运行中最常按的按钮，红色实心圆会一直盯着人看，
+  // 而且停止不会丢东西（已经产生的输出都在）；用中性的实心圆（前景色作底、反色图标）。
+  // 「再按一次 Esc 确认」时加危险色描边（盖住焦点环的强调色）；强制颜色模式下颜色被系统统一，改用双线描边区分
+  const slotButtons = (
+    <>
+      {showStop ? (
+        <Button
+          ref={stopRef}
+          variant="ghost"
+          size="icon"
+          aria-label={t('composer.stop')}
+          title={stopArmed ? t('composer.stopConfirm') : t('composer.stop')}
+          onClick={onStop}
+          onKeyDown={(e) => e.key === 'Escape' && !e.repeat && onEscape()}
+          onFocus={onSlotFocus('stop')}
+          onBlur={onSlotBlur}
+          data-testid="composer-stop"
+          data-armed={stopArmed}
+          data-slot={stopInSlot ? 'main' : 'aside'}
+          className={cn(
+            'size-8 shrink-0 rounded-full pointer-coarse:size-10',
+            stopInSlot && 'bg-fg text-bg hover:bg-fg/85 hover:text-bg active:bg-fg/75 active:text-bg forced-colors:border forced-colors:border-[ButtonText]',
+            stopArmed && 'outline-2 outline-offset-2 outline-danger forced-colors:outline-4 forced-colors:outline-double',
+          )}
+        >
+          <Square className="size-3.5 fill-current" />
+        </Button>
+      ) : null}
+      {showSend ? (
+        <Button ref={sendRef} variant="primary" size="icon" aria-label={sendLabel} title={blockedReason ?? attachBlock ?? sendLabel} onClick={submit} disabled={!canSend} loading={sending} onFocus={onSlotFocus('send')} onBlur={onSlotBlur} data-testid="composer-send" className="size-8 shrink-0 rounded-full pointer-coarse:size-10">
+          <ArrowUp className="size-4" />
+        </Button>
+      ) : null}
+    </>
+  )
+
+  // 宽屏工具栏的两头：左边「＋」和上下文（新建会话的项目 / 工作位置），右边停止 / 发送。
+  // 有选项时由 SettingsControls 把它们排进自己的两组（composerSlots）；没有选项时这里自己排
+  const slots: ComposerSlots = {
+    start:
+      plusMenu || context ? (
+        <>
+          {plusMenu}
+          {context ? (
+            <div className="flex items-center gap-1" data-testid="composer-context">
+              {context}
+            </div>
+          ) : null}
+        </>
+      ) : null,
+    end: slotButtons,
+  }
+  const inlineOptions = wide && options ? options('inline', optionsCtl) : null
 
   return (
     <div
@@ -386,115 +552,67 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
         onDragLeave={onDragLeave}
         onDrop={onDrop}
       >
-        {dragging ? (
-          <div className="pointer-events-none absolute inset-1 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent-subtle/90 text-sm font-medium text-accent-text" data-testid="composer-drop-hint">
-            {attach?.disabledReason ?? (attach?.files ? t('composer.dropHintFiles') : t('composer.dropHint'))}
-          </div>
-        ) : null}
         {notice}
         {blockedReason ? (
-          <p className="mb-1 px-1 text-xs text-warning" data-testid="composer-blocked">
+          <p className="mb-1 text-xs text-warning" data-testid="composer-blocked">
             {blockedReason}
           </p>
         ) : null}
         {wide && aside ? (
-          // 排队提示靠左、分支 chip 靠右，放在同一行
-          <div className="mb-1 flex min-w-0 items-center justify-between gap-3 px-1">
+          // 排队提示靠左、分支 chip 靠右，放在同一行；左右和输入框卡片的边对齐
+          <div className="mb-1 flex min-w-0 items-center justify-between gap-3">
             {queued('')}
             <div className="ml-auto flex min-w-0 items-center justify-end gap-2" data-testid="composer-aside">
               {aside}
             </div>
           </div>
         ) : (
-          queued('mb-1 px-1')
+          queued('mb-1')
         )}
-        {wide && context ? (
-          // 托盘比输入框窄一点、垫在它后面：输入框的圆角压住托盘的下沿
-          <div className="mx-4 -mb-3 rounded-t-2xl border border-b-0 border-border bg-bg-subtle px-2 pb-3.5 pt-1" data-testid="composer-context">
-            {context}
-          </div>
-        ) : null}
-        {/* 聚焦时边框 + 1px 外环合成 2px 的实色强调色描边（对底色 ≥ 3:1） */}
-        <div className={cn('relative rounded-2xl border border-border-strong bg-bg shadow-sm transition-colors focus-within:border-accent focus-within:ring-1 focus-within:ring-accent', morph)} onAnimationEnd={onMorphEnd} data-testid="composer-box">
+        {/* 一张卡片：宽屏上面是文字、下面一行工具栏；窄屏一行（选项、＋、文字、停止 / 发送）。
+            聚焦时只把 1px 边框换成强调色（对底色 ≥ 3:1），不再加外环：工具栏里的按钮有自己的焦点环，卡片再套一圈就成了两层。
+            不设 overflow-hidden：里面按钮的焦点环会伸出卡片边缘 */}
+        <div className={cn('relative rounded-xl border border-border-strong bg-surface shadow-sm transition-colors focus-within:border-accent', morph)} onAnimationEnd={onMorphEnd} data-testid="composer-box">
           {morph ? (
             // 展开时淡出、收回时淡入的「＋」，和浮动按钮里的那个同一个位置
             <span className="composer-morph-plus pointer-events-none absolute bottom-0 right-0 flex size-14 items-center justify-center text-accent-fg" aria-hidden>
               <Plus className="size-6" />
             </span>
           ) : null}
+          {dragging ? (
+            // 盖住整张卡片（连同边框），圆角跟着卡片
+            <div className="pointer-events-none absolute -inset-px z-10 flex items-center justify-center rounded-[inherit] border-2 border-dashed border-accent bg-accent-subtle/90 text-sm font-medium text-accent-text" data-testid="composer-drop-hint">
+              {attach?.disabledReason ?? (attach?.files ? t('composer.dropHintFiles') : t('composer.dropHint'))}
+            </div>
+          ) : null}
           {attach && list.length > 0 ? <ComposerAttachments nodeId={attach.nodeId} items={list} unsupported={unsupported} onRemove={(id) => removeItem(draftKey, attach.nodeId, id)} onRetry={(id) => retryItem(draftKey, id)} /> : null}
-          <div className="flex items-end gap-1 p-2">
-            {!wide && options ? (
-              <Button variant="ghost" size="icon" aria-label={t('composer.options')} onClick={() => setSheet(true)} data-testid="composer-options-button" className="shrink-0 rounded-full">
-                <SlidersHorizontal className="size-4" />
-              </Button>
-            ) : null}
-            {attach ? (
-              <>
-                <Menu onOpenChange={setMenuOpen}>
-                  <MenuTrigger asChild>
-                    <Button variant="ghost" size="icon" aria-label={t('composer.add')} title={t('composer.add')} data-testid="composer-plus" className="shrink-0 rounded-full">
-                      <Plus className="size-5" />
-                    </Button>
-                  </MenuTrigger>
-                  <MenuContent align="start" className="w-60">
-                    <MenuItem icon={<Paperclip className="mt-0.5 size-4" />} disabled={!!attach.disabledReason} hint={attach.disabledReason} onSelect={() => fileRef.current?.click()} testId="composer-attach">
-                      {t('composer.addFiles')}
-                    </MenuItem>
-                  </MenuContent>
-                </Menu>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  multiple
-                  // 节点收任意文件时不限类型；只收图片（旧 daemon）时列出 agent 收的格式，再加上 image/*（HEIC 等会被转换）
-                  accept={attach.files ? undefined : [...attach.accept, 'image/*'].join(',')}
-                  className="hidden"
-                  tabIndex={-1}
-                  aria-hidden
-                  disabled={!!attach.disabledReason}
-                  data-testid="composer-file-input"
-                  onChange={(e) => {
-                    handleFiles(Array.from(e.target.files ?? []))
-                    e.target.value = '' // 同一个文件可以再选一次
-                  }}
-                />
-              </>
-            ) : null}
-            <textarea
-              ref={ref}
-              data-testid="composer-input"
-              rows={1}
-              value={text}
-              onChange={(e) => setText(draftKey, e.target.value)}
-              onKeyDown={onKeyDown}
-              onPaste={onPaste}
-              placeholder={placeholder ?? t('composer.placeholder')}
-              aria-label={t('composer.label')}
-              enterKeyHint={enterSends ? 'send' : 'enter'}
-              className={cn(
-                'max-h-[60dvh] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[0.9375rem] leading-6 placeholder:text-fg-subtle',
-                // 焦点环画在整个框上（框的 focus-within）；强制颜色模式下没有 box-shadow，由 outline-hidden 留下的透明描边被系统画出来
-                'focus:outline-hidden',
-                // iOS Safari 聚焦字号小于 16px 的输入框会放大页面且不缩回：触屏上至少 16px
-                '[@media(pointer:coarse)]:text-[max(0.9375rem,16px)]',
-                // 按内容增高（最多 10 行，和上面脚本的上限一样）；空着时按 rows=1，不按占位文字的行数撑高
-                'supports-[field-sizing:content]:max-h-[min(60dvh,calc(10lh+16px))] supports-[field-sizing:content]:not-placeholder-shown:field-sizing-content',
-              )}
-            />
-            {running && onStop ? (
-              // 危险色底上的图标用 danger-fg（深色主题里白色对比度不够）；Button 的 danger 变体自带 text-white，这里要压过它
-              // 「再按一次 Esc 确认」时描边换成危险色（盖住焦点环的强调色）；强制颜色模式下颜色被系统统一，改用双线描边区分
-              <Button ref={stopRef} variant="danger" size="icon" aria-label={t('composer.stop')} title={stopArmed ? t('composer.stopConfirm') : t('composer.stop')} onClick={onStop} onKeyDown={(e) => e.key === 'Escape' && !e.repeat && onEscape()} data-testid="composer-stop" data-armed={stopArmed} className={cn('shrink-0 rounded-full', stopArmed && 'outline-2 outline-offset-2 outline-danger forced-colors:outline-4 forced-colors:outline-double')}>
-                <Square className="size-4 fill-current" />
-              </Button>
-            ) : null}
-            <Button variant="primary" size="icon" aria-label={sendLabel} title={blockedReason ?? attachBlock ?? sendLabel} onClick={submit} disabled={!canSend} loading={sending} data-testid="composer-send" className="shrink-0 rounded-full">
-              <ArrowUp className="size-4" />
-            </Button>
-          </div>
+          {wide ? (
+            <>
+              {input}
+              <div className="px-1.5 pb-1.5" data-testid="composer-toolbar">
+                {inlineOptions ? (
+                  <ComposerSlotsContext.Provider value={slots}>{inlineOptions}</ComposerSlotsContext.Provider>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <div className="flex grow basis-0 items-center gap-1">{slots.start}</div>
+                    <div className="ml-auto flex max-w-full items-center justify-end gap-1">{slots.end}</div>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="flex items-end gap-1 p-2">
+              {options ? (
+                <Button variant="ghost" size="icon" aria-label={t('composer.options')} onClick={() => setSheet(true)} data-testid="composer-options-button" className="shrink-0 rounded-full">
+                  <SlidersHorizontal className="size-4" />
+                </Button>
+              ) : null}
+              {plusMenu}
+              {input}
+              {slotButtons}
+            </div>
+          )}
         </div>
-        {wide && options ? <div className="mt-1.5">{options('inline', optionsCtl)}</div> : null}
         {!wide && options ? (
           <Sheet open={sheet} onOpenChange={setSheet} title={t('composer.options')} closeLabel={t('common.close')} testId="options-sheet">
             {options('stacked', optionsCtl)}

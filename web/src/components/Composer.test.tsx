@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDrafts } from '@/stores/drafts'
@@ -9,7 +9,7 @@ import { Composer, type ComposerOptionsControl } from './Composer'
 import { SettingsControls } from './SettingsControls'
 
 beforeEach(() => {
-  useDrafts.setState({ byKey: {}, loaded: {}, inflight: {} })
+  useDrafts.setState({ byKey: {}, loaded: {}, inflight: {}, items: {} })
   usePrefs.setState({ enterBehavior: 'send' })
 })
 
@@ -152,19 +152,104 @@ describe('Composer', () => {
     expect(onStop).not.toHaveBeenCalled()
   })
 
-  it('draws a solid focus ring on the whole box, keeps a forced-colors outline on the textarea, and is at least 16px on touch screens', () => {
+  it('marks focus by turning the card border to the accent (no outer ring), keeps a forced-colors outline on the textarea, and is at least 16px on touch screens', () => {
     render(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} running />)
     const box = screen.getByTestId('composer-box')
-    expect(box.className).toContain('focus-within:ring-accent')
-    expect(box.className).not.toMatch(/ring-accent\//)
+    expect(box.className).toContain('focus-within:border-accent')
+    expect(box.className).not.toContain('ring')
+    expect(box.className).not.toContain('overflow-hidden')
     const input = screen.getByTestId('composer-input')
     expect(input.className).toContain('focus:outline-hidden')
     expect(input.className).not.toContain('outline-none')
     expect(input.className).toContain('[@media(pointer:coarse)]:text-[max(0.9375rem,16px)]')
-    // 危险色底上的停止图标用 danger-fg（Button 的 danger 样式自带，深色下白字对浅红底不到 3:1）
+    // 停止是中性的实心圆，不是危险色；强制颜色模式下补一圈系统色边框
     const stop = screen.getByTestId('composer-stop').className
-    expect(stop).toContain('text-danger-fg')
-    expect(stop).not.toContain('text-white')
+    expect(stop).toContain('bg-fg')
+    expect(stop).not.toContain('bg-danger')
+    expect(stop).toContain('forced-colors:border-[ButtonText]')
+  })
+
+  describe('send and stop share the bottom-right slot', () => {
+    const slot = () => ({ stop: screen.queryByTestId('composer-stop'), send: screen.queryByTestId('composer-send') })
+
+    it('idle: only Send, disabled while the input is empty', async () => {
+      const user = userEvent.setup()
+      render(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} />)
+      expect(slot().stop).toBeNull()
+      expect(slot().send).toBeDisabled()
+      await user.type(screen.getByTestId('composer-input'), 'x')
+      expect(slot().send).toBeEnabled()
+    })
+
+    it('running with nothing typed: Stop takes the slot and Send is hidden', () => {
+      render(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} running />)
+      expect(slot().send).toBeNull()
+      expect(slot().stop).toHaveAttribute('data-slot', 'main')
+      expect(slot().stop).toHaveClass('bg-fg')
+    })
+
+    it('running with text: Send (queue / interject) takes the slot, Stop moves to its left as a ghost button', async () => {
+      const user = userEvent.setup()
+      render(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} running queueNotice />)
+      await user.type(screen.getByTestId('composer-input'), 'next')
+      const { stop, send } = slot()
+      expect(send).toBeEnabled()
+      expect(send).toHaveAccessibleName(/queue/i)
+      expect(stop).toHaveAttribute('data-slot', 'aside')
+      expect(stop).not.toHaveClass('bg-fg')
+      expect(stop!.compareDocumentPosition(send!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // 两个按钮一样大、都是圆的
+      for (const el of [stop!, send!]) expect(el).toHaveClass('size-8', 'pointer-coarse:size-10', 'rounded-full')
+    })
+
+    it('running with only an attachment also shows Send', () => {
+      useDrafts.setState({ items: { s1: [{ id: 'a', name: 'a.png', mime: 'image/png', state: 'uploading', progress: 0 }] } })
+      render(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} running attachments={{ nodeId: 'n', accept: ['image/png'] }} />)
+      expect(slot().send).not.toBeNull()
+      expect(slot().stop).toHaveAttribute('data-slot', 'aside')
+    })
+
+    it('focus on Stop stays on it when the slot switches, and moves to Send when the turn ends', async () => {
+      const user = userEvent.setup()
+      const onSend = vi.fn()
+      const { rerender } = render(<Composer draftKey="s1" onSend={onSend} onStop={() => {}} running />)
+      await user.click(screen.getByTestId('composer-input'))
+      await user.keyboard('{Escape}')
+      const stop = screen.getByTestId('composer-stop')
+      expect(stop).toHaveFocus()
+      // 草稿从别处有了内容（回填未发送的消息）：停止退到旁边，还是同一个元素、焦点还在
+      act(() => useDrafts.getState().setText('s1', 'later'))
+      expect(screen.getByTestId('composer-stop')).toBe(stop)
+      expect(stop).toHaveAttribute('data-slot', 'aside')
+      expect(stop).toHaveFocus()
+      act(() => useDrafts.getState().setText('s1', ''))
+      expect(stop).toHaveAttribute('data-slot', 'main')
+      expect(stop).toHaveFocus()
+      // 本轮结束、停止消失：有内容时交给发送，没有时交给输入框，不掉到 <body>
+      act(() => useDrafts.getState().setText('s1', 'later'))
+      rerender(<Composer draftKey="s1" onSend={onSend} onStop={() => {}} />)
+      expect(screen.getByTestId('composer-send')).toHaveFocus()
+    })
+
+    it('focus on Stop goes to the input when the turn ends with nothing typed', async () => {
+      const user = userEvent.setup()
+      const { rerender } = render(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} running />)
+      await user.click(screen.getByTestId('composer-input'))
+      await user.keyboard('{Escape}')
+      expect(screen.getByTestId('composer-stop')).toHaveFocus()
+      rerender(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} />)
+      expect(screen.getByTestId('composer-input')).toHaveFocus()
+    })
+
+    it('sending from the Send button while running puts the focus back in the input, not on Stop', async () => {
+      const user = userEvent.setup()
+      render(<Composer draftKey="s1" onSend={() => {}} onStop={() => {}} running />)
+      await user.type(screen.getByTestId('composer-input'), 'more')
+      screen.getByTestId('composer-send').focus()
+      await user.keyboard('{Enter}')
+      expect(screen.queryByTestId('composer-send')).toBeNull()
+      expect(screen.getByTestId('composer-input')).toHaveFocus()
+    })
   })
 
   it('marks the armed Stop with an outline (kept in forced-colors mode), not only a box-shadow ring', async () => {
@@ -215,6 +300,39 @@ describe('Composer', () => {
   it('renders the options bar inline on wide screens', () => {
     render(<Composer draftKey="s1" onSend={() => {}} options={(layout) => <div data-testid="opts">{layout}</div>} />)
     expect(screen.getByTestId('opts')).toHaveTextContent('inline')
+  })
+
+  it('wide: one card with the text on top and a toolbar below; SettingsControls puts +/context first on the left and Send last on the right', () => {
+    const agent = mockAgent({ commands: [{ name: 'goal' }] })
+    render(
+      <Composer
+        draftKey="s1"
+        onSend={() => {}}
+        attachments={{ nodeId: 'n', accept: ['image/png'] }}
+        context={<span data-testid="ctx">project</span>}
+        options={(layout, ctl) => <SettingsControls agent={agent} value={resolveDefaults(agent, [])} onChange={() => {}} customKey="n:mock" idPrefix="option" layout={layout} onInsertCommand={ctl.insertCommand} right={<span data-testid="agent-picker">agent</span>} />}
+      />,
+    )
+    const box = screen.getByTestId('composer-box')
+    const toolbar = screen.getByTestId('composer-toolbar')
+    expect(box).toContainElement(toolbar)
+    expect(screen.getByTestId('composer-input').compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const controls = screen.getByTestId('option-controls')
+    const start = controls.children[0]!
+    const end = controls.children[1]!
+    expect(start.firstElementChild).toBe(screen.getByTestId('composer-plus'))
+    expect(start).toContainElement(screen.getByTestId('composer-context'))
+    expect(screen.getByTestId('composer-context')).toContainElement(screen.getByTestId('ctx'))
+    expect(start).toContainElement(screen.getByTestId('option-commands'))
+    expect(end.lastElementChild).toBe(screen.getByTestId('composer-send'))
+    expect(end).toContainElement(screen.getByTestId('agent-picker'))
+  })
+
+  it('wide without options (or options not ready yet): the card lays out + and Send itself', () => {
+    render(<Composer draftKey="s1" onSend={() => {}} attachments={{ nodeId: 'n', accept: ['image/png'] }} options={() => null} />)
+    const toolbar = screen.getByTestId('composer-toolbar')
+    expect(toolbar).toContainElement(screen.getByTestId('composer-plus'))
+    expect(toolbar).toContainElement(screen.getByTestId('composer-send'))
   })
 })
 

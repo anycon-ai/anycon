@@ -7,7 +7,7 @@ import type { BranchesState } from '@/features/worktree/useBranches'
 import { cn } from '@/ui/cn'
 import { Input } from '@/ui/Field'
 import { Segmented, Spinner } from '@/ui/Misc'
-import { optionTrigger } from './SettingsControls'
+import { optionTrigger, TRUNCATE_LABEL } from './SettingsControls'
 import { Select, SelectGroup, SelectOption } from '@/ui/Select'
 
 export interface WorkspacePickerProps {
@@ -75,7 +75,7 @@ export function WorkspaceButton(props: WorkspacePickerProps) {
       <Popover.Trigger asChild>
         <button type="button" className={cn(optionTrigger(false), problem && 'text-danger hover:text-danger')} aria-label={`${t('workspace.label')}: ${label}`} title={t('workspace.label')} data-testid="new-session-workspace-button" data-mode={mode}>
           {worktree ? <GitBranch className="size-3.5 shrink-0 text-fg-subtle" aria-hidden /> : <Folder className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />}
-          <span className="max-w-56 truncate">{label}</span>
+          <span className={cn(TRUNCATE_LABEL, 'max-w-56')}>{label}</span>
           <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
         </button>
       </Popover.Trigger>

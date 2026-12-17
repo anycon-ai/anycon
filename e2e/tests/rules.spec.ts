@@ -260,12 +260,17 @@ test.describe.serial('规则', () => {
     await expect(pane.getByTestId('permission-card')).toHaveAttribute('data-state', 'pending')
     // 清理：答复它（允许一次）
     await pane.getByTestId('permission-option-allow').click()
-    // 只看这一条自己：它的卡片不再等答复（共用的 daemon 上别的请求还在不在，和这一步无关）
-    await expect(pane.locator('[data-testid="permission-card"][data-state="pending"]')).toHaveCount(
-      0,
-      {
-        timeout: 15_000,
-      },
-    )
+    // 只看这一条自己：面板里不再有这个会话的、等答复的卡片。答复之后选中会落到相邻的一条上，
+    // 共用的 daemon 上别的用例留下的请求（同样是 run permission）可能补位进来，所以不能数面板里 pending 卡片的个数
+    await expect
+      .poll(
+        async () => {
+          const card = pane.locator('[data-testid="permission-card"][data-state="pending"]')
+          if ((await card.count()) === 0) return 'none pending'
+          return (await pane.getByTestId('inbox-open-session').getAttribute('href')) ?? ''
+        },
+        { timeout: 15_000 },
+      )
+      .not.toMatch(new RegExp(`${permissionSession}$`))
   })
 })

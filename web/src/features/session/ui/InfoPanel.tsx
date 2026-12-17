@@ -1,7 +1,8 @@
 import { injectedRuleCount } from '@/features/rules/injected'
 import { TodoOriginLink } from '@/features/todos/ui/TodoOrigin'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Archive, ArchiveRestore, Bot, ChevronDown, Download, FolderOpen, Pencil, RotateCw, SquareTerminal, Trash2, type LucideIcon } from 'lucide-react'
+import { Archive, ArchiveRestore, ChevronDown, Download, FolderOpen, Pencil, RotateCw, SquareTerminal, Trash2, type LucideIcon } from 'lucide-react'
+import { AgentGlyph } from '@/components/AgentGlyph'
 import { useTranslation } from 'react-i18next'
 import { Collapsible } from 'radix-ui'
 import type { TFunction } from 'i18next'
@@ -22,6 +23,8 @@ import { toolCommand, toolDescription, toolLabel } from '../text'
 
 export interface InfoPanelProps {
   agentLabel: string
+  /** agent 的 id：Agent 一节主 agent 那一行的图形（AgentGlyph）。 */
+  agentId?: string
   /** 会话（主 agent）的状态。 */
   status: SessionStatus
   /** 已加载的事件里的子 agent（`subagentRows`）。 */
@@ -204,7 +207,7 @@ export function InfoPanel(p: InfoPanelProps) {
 
       <Card title={t('info.agents')} titleAside={working > 0 ? t('info.working', { count: working }) : undefined} testId="info-agents" pulse={pulse} collapseKey="agents">
         <AgentRow
-          icon={Bot}
+          glyph={p.agentId ? <AgentGlyph agent={p.agentId} className="mt-0.5" /> : undefined}
           label={p.agentLabel}
           meta={input + output > 0 ? `${t('usage.input', { n: compactNumber(input) })} / ${t('usage.output', { n: compactNumber(output) })}` : undefined}
           aside={<SessionStatusChip status={p.status} />}
@@ -459,10 +462,10 @@ function Field({ label, actions, testId, children }: { label: string; actions?: 
 }
 
 /** 一个 agent：名称（单行截断）和下面一行弱化的用量，右侧是状态。子 agent 按嵌套层数缩进、用 └ 引出。 */
-function AgentRow({ icon: Icon, depth = 0, label, meta, aside, testId, state }: { icon?: LucideIcon; depth?: number; label: string; meta?: string; aside: ReactNode; testId?: string; state?: string }) {
+function AgentRow({ icon: Icon, glyph, depth = 0, label, meta, aside, testId, state }: { icon?: LucideIcon; glyph?: ReactNode; depth?: number; label: string; meta?: string; aside: ReactNode; testId?: string; state?: string }) {
   return (
     <div className={cn('flex min-w-0 items-start gap-2.5 py-1.5 text-sm', INDENT[Math.min(depth, INDENT.length - 1)])} data-testid={testId} data-state={state}>
-      {Icon ? <Icon className="mt-0.5 size-4 shrink-0 text-fg-muted" aria-hidden /> : <span className="shrink-0 text-fg-subtle" aria-hidden>└</span>}
+      {glyph ?? (Icon ? <Icon className="mt-0.5 size-4 shrink-0 text-fg-muted" aria-hidden /> : <span className="shrink-0 text-fg-subtle" aria-hidden>└</span>)}
       <span className="min-w-0 flex-1">
         <span className="block truncate" title={label}>
           {label}

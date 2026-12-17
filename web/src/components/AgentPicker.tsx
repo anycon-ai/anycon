@@ -1,10 +1,11 @@
-import { Bot, ChevronDown, Copy } from 'lucide-react'
+import { ChevronDown, Copy } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo } from '@/protocol'
 import { agentDisplayLabel, mirrorAgentProblem } from '@/features/mirror/agent'
 import { cleanHintText } from '@/lib/hint'
 import { cn } from '@/ui/cn'
 import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@/ui/Menu'
+import { AgentGlyph } from './AgentGlyph'
 import { optionTrigger } from './SettingsControls'
 
 export function AgentLabel({ agent }: { agent: AgentInfo }) {
@@ -46,7 +47,7 @@ export function AgentPicker({ agents, value, onChange, stacked, testId, disabled
       <Menu>
         <MenuTrigger asChild>
           <button type="button" className={optionTrigger(stacked)} disabled={disabled} aria-label={`${label ?? t('options.agent')}: ${current ? agentDisplayLabel(current) : t('mirror.pickAgent')}${current?.host ? `, ${t('mirror.kind')}` : ''}`} data-testid={testId} data-value={value}>
-            <Bot className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
+            <AgentGlyph agent={value} size="sm" />
             {current ? <AgentLabel agent={current} /> : <span className="truncate">{t('mirror.pickAgent')}</span>}
             <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
           </button>
@@ -58,7 +59,10 @@ export function AgentPicker({ agents, value, onChange, stacked, testId, disabled
               const reason = blocked && agent.host ? mirrorAgentProblem(t, agent) ?? t('agent.status.disabled') : null
               return (
                 <MenuRadioItem key={agent.id} value={agent.id} disabled={blocked} testId={`${testId}-${agent.id}`}>
-                  <AgentLabel agent={agent} />
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <AgentGlyph agent={agent.id} size="sm" />
+                    <AgentLabel agent={agent} />
+                  </span>
                   {reason ? <span className="block text-xs text-fg-muted [overflow-wrap:anywhere]">{reason}</span> : null}
                 </MenuRadioItem>
               )

@@ -1,4 +1,4 @@
-import { Bot, User } from 'lucide-react'
+import { Blend, Bot, User } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { SessionDot } from '@/components/StatusDot'
 import { useSessions } from '@/stores/sessions'
@@ -16,7 +16,7 @@ export function HandlerChip({ item }: { item: Pick<ViewTodo, 'activity' | 'state
   if ((group === 'open' && item.handler !== 'twin') || group === 'closed') return null
   const who = handlerOf(item)
   return (
-    <Chip tone={who !== 'me' ? 'info' : 'neutral'} icon={who !== 'me' ? <Bot className="size-3" aria-hidden /> : <User className="size-3" aria-hidden />} testId="todo-handler" dataState={who}>
+    <Chip tone={who !== 'me' ? 'info' : 'neutral'} icon={who === 'twin' ? <Blend className="size-3" aria-hidden /> : who === 'agent' ? <Bot className="size-3" aria-hidden /> : <User className="size-3" aria-hidden />} testId="todo-handler" dataState={who}>
       {t(`todos.handler.${who}`)}
     </Chip>
   )

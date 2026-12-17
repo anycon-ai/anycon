@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { compactNumber, formatCost, formatDateTime, formatRelative } from './format'
+import { compactNumber, formatCost, formatDateTime, formatRelative, formatRelativeCompact } from './format'
 
 describe('compactNumber', () => {
   it('writes token counts with k / M', () => {
@@ -67,5 +67,50 @@ describe('formatDateTime', () => {
 
   it('an out-of-range time does not throw', () => {
     expect(formatDateTime(Number.NaN, 'en')).toBe('Invalid Date')
+  })
+})
+
+describe('formatRelativeCompact', () => {
+  // 本地时间 2026-12-16 10:00
+  const now = new Date(2026, 11, 16, 10, 0, 0).getTime()
+  const ago = (ms: number) => now - ms
+  const MIN = 60_000
+  const HOUR = 60 * MIN
+  const DAY = 24 * HOUR
+
+  it('English: now, minutes, hours, 1d, days, then a short date', () => {
+    expect(formatRelativeCompact(ago(20_000), 'en', now)).toBe('now')
+    expect(formatRelativeCompact(ago(5 * MIN), 'en', now)).toBe('5m')
+    expect(formatRelativeCompact(ago(3 * HOUR + 10 * MIN), 'en', now)).toBe('3h')
+    expect(formatRelativeCompact(ago(30 * HOUR), 'en', now)).toBe('1d')
+    expect(formatRelativeCompact(ago(4 * DAY), 'en', now)).toBe('4d')
+    expect(formatRelativeCompact(new Date(2026, 11, 3, 9, 0).getTime(), 'en', now)).toBe('Dec 3')
+  })
+
+  it('Chinese: 刚刚, 分, 时, 昨天, 天, then month/day', () => {
+    expect(formatRelativeCompact(ago(20_000), 'zh', now)).toBe('刚刚')
+    expect(formatRelativeCompact(ago(5 * MIN), 'zh', now)).toBe('5 分')
+    expect(formatRelativeCompact(ago(3 * HOUR), 'zh', now)).toBe('3 时')
+    expect(formatRelativeCompact(ago(30 * HOUR), 'zh', now)).toBe('昨天')
+    expect(formatRelativeCompact(ago(4 * DAY), 'zh', now)).toBe('4 天')
+    expect(formatRelativeCompact(new Date(2026, 11, 3, 9, 0).getTime(), 'zh', now)).toBe('12/3')
+  })
+
+  it('across midnight it counts elapsed time, not calendar days', () => {
+    const justAfterMidnight = new Date(2026, 11, 16, 0, 10).getTime()
+    const beforeMidnight = new Date(2026, 11, 15, 23, 50).getTime()
+    expect(formatRelativeCompact(beforeMidnight, 'en', justAfterMidnight)).toBe('20m')
+    expect(formatRelativeCompact(beforeMidnight, 'zh', justAfterMidnight)).toBe('20 分')
+  })
+
+  it('across the new year: recent days stay relative; older dates carry the year', () => {
+    const newYear = new Date(2027, 0, 2, 9, 0).getTime()
+    expect(formatRelativeCompact(new Date(2026, 11, 30, 9, 0).getTime(), 'en', newYear)).toBe('3d')
+    expect(formatRelativeCompact(new Date(2026, 10, 1, 9, 0).getTime(), 'en', newYear)).toBe('Nov 1, 2026')
+    expect(formatRelativeCompact(new Date(2026, 10, 1, 9, 0).getTime(), 'zh', newYear)).toBe('2026/11/1')
+  })
+
+  it('a timestamp in the future (clock skew) reads as now', () => {
+    expect(formatRelativeCompact(now + 5 * MIN, 'en', now)).toBe('now')
   })
 })

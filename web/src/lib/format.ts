@@ -19,6 +19,10 @@ function perLanguage<T>(make: (lang: string) => T): (lang: string) => T {
   }
 }
 
+const isZh = (lang: string): boolean => lang.toLowerCase().startsWith('zh')
+// 紧凑写法里的日期：中文「12/3」「2025/12/3」，其它语言「Dec 3」「Dec 3, 2025」
+const shortDateFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang, isZh(lang) ? { month: 'numeric', day: 'numeric' } : { month: 'short', day: 'numeric' }))
+const shortYearDateFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang, isZh(lang) ? { year: 'numeric', month: 'numeric', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' }))
 const relativeFormat = perLanguage((lang) => new Intl.RelativeTimeFormat(lang, { numeric: 'auto', style: 'short' }))
 const dateFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang))
 const dayFormat = perLanguage((lang) => new Intl.DateTimeFormat(lang, { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' }))
@@ -80,6 +84,23 @@ export function formatRelative(ts: number, lang: string, now: number = Date.now(
   if (abs < 86_400_000) return rtf.format(Math.round(diff / 3_600_000), 'hour')
   if (abs < 30 * 86_400_000) return rtf.format(Math.round(diff / 86_400_000), 'day')
   return formatDate(ts, dateFormat(lang))
+}
+
+/**
+ * 列表行尾用的紧凑相对时间：「刚刚」「5 分」「3 时」「昨天」「4 天」「12/3」（英文 `now` / `5m` / `3h` / `1d` / `4d` / `Dec 3`），
+ * 不是今年的带上年份。按经过的时间算：不到 1 分钟、1 小时、24 小时、48 小时（昨天）、7 天，再往前写日期。
+ * 时间在将来（时钟有偏差）时当作「刚刚」。完整的日期时间放在悬停提示里（`formatDateTime`）。
+ */
+export function formatRelativeCompact(ts: number, lang: string, now: number = Date.now()): string {
+  const t = i18next.getFixedT(lang)
+  const ago = Math.max(0, now - ts)
+  if (ago < 60_000) return t('relativeCompact.now')
+  if (ago < 3_600_000) return t('relativeCompact.minutes', { count: Math.floor(ago / 60_000) })
+  if (ago < 86_400_000) return t('relativeCompact.hours', { count: Math.floor(ago / 3_600_000) })
+  if (ago < 2 * 86_400_000) return t('relativeCompact.yesterday')
+  if (ago < 7 * 86_400_000) return t('relativeCompact.days', { count: Math.floor(ago / 86_400_000) })
+  const sameYear = new Date(ts).getFullYear() === new Date(now).getFullYear()
+  return formatDate(ts, sameYear ? shortDateFormat(lang) : shortYearDateFormat(lang))
 }
 
 export function formatDateTime(ts: number, lang: string): string {

@@ -13,7 +13,7 @@ import { useTodoAvailable } from '@/features/todos/store'
 import { quickAdd } from '@/features/todos/quickAdd'
 import { useCapture } from '@/features/todos/capture'
 import { lockedNodes } from '@/features/unlock/nodes'
-import { formatDateTime, formatRelative } from '@/lib/format'
+import { CompactTime } from '@/components/CompactTime'
 import { describeMarkError } from '@/lib/errors'
 import { cleanHintText } from '@/lib/hint'
 import { shortNodeId } from '@/lib/ids'
@@ -301,9 +301,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                         {nodeName(hit.nodeId)}
                       </span>
                     ) : null}
-                    <time className="shrink-0 text-right text-xs text-fg-muted" dateTime={new Date(hit.tsMs).toISOString()} title={formatDateTime(hit.tsMs, i18n.language)}>
-                      {formatRelative(hit.tsMs, i18n.language)}
-                    </time>
+                    {/* 一项元信息的时间：紧凑写法，悬停是完整的日期时间，读屏听到完整的相对时间（和会话行一样） */}
+                    <CompactTime ts={hit.tsMs} className="text-right" testId="palette-hit-time" />
                   </span>
                   <span className="line-clamp-2 w-full break-words pl-7 text-xs text-fg-muted" data-testid="palette-hit-snippet">
                     <SnippetText parts={hit.snippet} />

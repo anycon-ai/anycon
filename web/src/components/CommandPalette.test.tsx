@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeInfo } from '@/protocol'
+import { formatDateTime } from '@/lib/format'
 import { nodeEntry, summary } from '@/test/factories'
 import { FakeRpc, rpcError } from '@/test/fakeRpc'
 import { mockRouter } from '@/test/routerMock'
@@ -166,7 +167,12 @@ describe('command palette — conversation search', () => {
     // 每条有标题、片段（命中词高亮）、时间
     expect(within(rows[0]!).getByTestId('palette-hit-snippet')).toHaveTextContent('a parser bug')
     expect(within(rows[0]!).getByText('parser').tagName).toBe('MARK')
-    expect(rows[0]!.querySelector('time')).toHaveTextContent(/ago/)
+    // 时间是紧凑写法（和会话行一样），悬停是完整的日期时间，读屏听到完整的相对时间
+    const time = within(rows[0]!).getByTestId('palette-hit-time')
+    // （全局的分钟时钟可能比 Date.now() 晚一点，两小时前的命中会写成「1h」，所以只看写法）
+    expect(time).toHaveTextContent(/^\d+h$/)
+    expect(time).toHaveAttribute('title', formatDateTime(Date.parse(time.getAttribute('datetime')!), 'en'))
+    expect(rows[0]).toHaveTextContent(/ ago/)
     expect(screen.getByTestId('palette-content-group')).toHaveTextContent('In conversations')
   })
 

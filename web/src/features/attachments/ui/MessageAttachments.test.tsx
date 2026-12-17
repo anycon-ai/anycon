@@ -212,6 +212,53 @@ describe('image viewer', () => {
     await waitFor(() => expect(screen.queryByTestId('attachment-viewer')).toBeNull())
   })
 
+  /** jsdom 不排版：给图片一个原始尺寸和显示尺寸，再触发 load。 */
+  function sized(img: HTMLElement, natural: [number, number], shown: [number, number]) {
+    for (const [k, v] of [['naturalWidth', natural[0]], ['naturalHeight', natural[1]], ['clientWidth', shown[0]], ['clientHeight', shown[1]]] as const) Object.defineProperty(img, k, { configurable: true, value: v })
+    fireEvent.load(img)
+  }
+
+  it('switches between fitting the window and the actual size when the image is tapped, and the swipe stops closing it at actual size', async () => {
+    const viewer = await open()
+    const img = within(viewer).getByTestId('attachment-viewer-image')
+    expect(within(viewer).queryByTestId('attachment-viewer-zoom')).toBeNull() // 还不知道是不是缩小显示的
+    sized(img, [1280, 800], [320, 200])
+    const zoom = within(viewer).getByTestId('attachment-viewer-zoom')
+    expect(zoom).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(img, { detail: 1, clientX: 10, clientY: 10 })
+    expect(zoom).toHaveAttribute('aria-pressed', 'true')
+    expect(img).toHaveClass('max-w-none')
+    expect(img.parentElement?.style.touchAction).toBe('auto')
+    // 原始大小时单指拖动是平移，不是关闭
+    const p = (type: 'Down' | 'Move' | 'Up', y: number) => fireEvent[`pointer${type}` as 'pointerDown'](img, { pointerId: 1, pointerType: 'touch', clientX: 0, clientY: y })
+    p('Down', 100)
+    p('Move', 300)
+    p('Up', 300)
+    expect(viewer.style.transform).toBe('')
+    // 拖过之后补发的 click 不切换
+    fireEvent.click(img, { detail: 1 })
+    expect(zoom).toHaveAttribute('aria-pressed', 'true')
+    // 键盘：按钮切回去
+    await userEvent.click(zoom)
+    expect(zoom).toHaveAttribute('aria-pressed', 'false')
+    expect(img).not.toHaveClass('max-w-none')
+    expect(screen.getByTestId('attachment-viewer')).toBeInTheDocument()
+  })
+
+  it('offers no zoom for an image already shown at its actual size, and shows the measured size when none was recorded', async () => {
+    await writeCached(ref(1).blob_id, content(1), 'image/png')
+    render(<MessageAttachment nodeId={NODE} att={ref(1, { name: 'small.png', bytes: 2048, width: null, height: null })} />)
+    act(() => io.intersect())
+    await userEvent.click(await screen.findByRole('button', { name: 'Open image small.png' }))
+    const viewer = await screen.findByTestId('attachment-viewer')
+    const img = within(viewer).getByTestId('attachment-viewer-image')
+    sized(img, [64, 48], [64, 48])
+    expect(within(viewer).getByTestId('attachment-viewer-meta')).toHaveTextContent('64×48 · 2.0 KiB')
+    fireEvent.click(img, { detail: 1 })
+    expect(within(viewer).queryByTestId('attachment-viewer-zoom')).toBeNull()
+    expect(img).not.toHaveClass('max-w-none')
+  })
+
   it('on a phone, closes when swiped down; a short or sideways drag, a second finger or a mouse drag springs back', async () => {
     const viewer = await open()
     // 从图上开始滑：图占了对话框的大部分，手指多半落在这里

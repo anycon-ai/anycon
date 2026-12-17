@@ -1,6 +1,6 @@
 // 「读文件」那一行的图片按钮（web.md § 4.6「读文件的图片」）：只在读图片成功、节点支持时出现；点了经 `session.read_file`
 // 按块取，在这一行下面展开，再点收起。
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { FsReadResult, SessionReadFileParams } from '@/protocol'
@@ -90,6 +90,19 @@ describe('image button on file reads', () => {
     expect(screen.queryByTestId('tool-output')).toBeNull()
     await userEvent.click(toggle)
     expect(screen.queryByTestId('tool-image-panel')).toBeNull()
+  })
+
+  it('opens the image in the big-image viewer when clicked, with its name, size and a download', async () => {
+    serve({ toolu_1: png(2048) })
+    renderTool(block())
+    await userEvent.click(screen.getByTestId('tool-image-toggle'))
+    await screen.findByTestId('tool-image')
+    await userEvent.click(screen.getByRole('button', { name: 'Open image tab0.png' }))
+    const viewer = await screen.findByTestId('attachment-viewer')
+    expect(within(viewer).getByRole('heading', { name: 'tab0.png' })).toBeInTheDocument()
+    expect(within(viewer).getByTestId('attachment-viewer-meta')).toHaveTextContent('2.0 KiB')
+    expect(within(viewer).getByTestId('attachment-viewer-image')).toHaveAttribute('src', screen.getByTestId('tool-image').getAttribute('src'))
+    expect(within(viewer).getByTestId('attachment-download')).toHaveAttribute('download', 'tab0.png')
   })
 
   it('is there for an image whose name does not look like one when the result carried an image', () => {

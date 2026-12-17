@@ -2172,6 +2172,7 @@
     "loading": "Loading image {{name}}",
     "download": "Download",
     "downloadFile": "Download {{name}}",
+    "actualSize": "Actual size",
     "downloadFailed": "Couldn't download. Click to try again.",
     "errors": {
       "tooLarge": "The file is larger than this node accepts.",

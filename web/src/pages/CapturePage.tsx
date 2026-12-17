@@ -68,7 +68,7 @@ export function CapturePage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="capture-page">
       <PageHeader crumbs={[{ label: t('todos.addTitle') }]} showNodeStatus={false} />
-      <div className="mx-auto w-full max-w-2xl p-4">{ready ? <CaptureForm /> : null}</div>
+      <div className="mx-auto w-full max-w-page-narrow p-4">{ready ? <CaptureForm /> : null}</div>
     </div>
   )
 }

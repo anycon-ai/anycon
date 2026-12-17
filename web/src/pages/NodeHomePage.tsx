@@ -64,7 +64,7 @@ export function NodeHomePage() {
         }
       />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-4xl space-y-8 p-4 md:p-6">
+        <div className="mx-auto w-full max-w-page-medium space-y-8 p-4 md:p-6">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <h1 className="text-xl font-semibold">{entry.name}</h1>
             {entry.info ? (

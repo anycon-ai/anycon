@@ -189,7 +189,7 @@ export function InboxPage({ active = true, locate, onLocateDone }: { active?: bo
       <PageHeader root spaceSwitcher crumbs={[{ label: t('inbox.title') }]} showNodeStatus={false} />
       <div className="flex min-h-0 flex-1">
         <div className={cn('scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto', mode === 'split' && 'max-w-[26rem] shrink-0 border-r border-border xl:w-[360px] xl:flex-none')} data-testid="inbox-list">
-          <div className="mx-auto max-w-3xl space-y-4 p-3 sm:p-4">
+          <div className="mx-auto max-w-page-narrow space-y-4 p-3 sm:p-4">
             {gone ? <GoneNotice locate={gone} onDismiss={() => setGone(null)} /> : null}
             {target && !located ? <PendingTarget target={target} nodeId={nodeId} onDismiss={() => setTarget(null)} /> : null}
             {outside ? (
@@ -223,7 +223,7 @@ export function InboxPage({ active = true, locate, onLocateDone }: { active?: bo
         </div>
         {mode === 'split' ? (
           <div className="scroll-thin min-w-0 flex-1 overflow-y-auto p-6" data-testid="inbox-detail-pane">
-            <div className="mx-auto max-w-2xl">{detail ?? <p className="text-sm text-fg-subtle">{items.length > 0 ? t('inbox.pickOne') : ''}</p>}</div>
+            <div className="mx-auto max-w-page-narrow">{detail ?? <p className="text-sm text-fg-subtle">{items.length > 0 ? t('inbox.pickOne') : ''}</p>}</div>
           </div>
         ) : null}
       </div>

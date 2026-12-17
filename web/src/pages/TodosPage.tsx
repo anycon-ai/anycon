@@ -238,7 +238,7 @@ export function TodosPage({ selected, active = true }: { selected?: { node: stri
   const closedLoading = supporting.some((id) => nodeState[id]?.closed.loading)
   const empty = flat.length === 0 && groups.closed.length === 0 && groups.repeat.length === 0
   const list = (
-    <div className="mx-auto max-w-3xl space-y-4 p-3 sm:p-4">
+    <div className="mx-auto max-w-page-narrow space-y-4 p-3 sm:p-4">
       {cachedNodes.length > 0 ? (
         <p className="rounded-md border border-border bg-bg-subtle px-3 py-2 text-sm text-fg-muted" role="status" data-testid="todos-cached">
           {t('todos.cached', { nodes: cachedNodes.join(', ') })}

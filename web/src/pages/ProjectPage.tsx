@@ -147,7 +147,7 @@ export function ProjectPage({ project }: { project: string }) {
       <div className="flex min-h-0 flex-1 flex-col">
         {/* 新建会话在单独的空白页（头部「新会话」、左栏项目旁的「＋」），这里只是项目的会话历史和管理 */}
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-3xl space-y-5 p-4 md:p-6">
+          <div className="mx-auto w-full max-w-page-narrow space-y-5 p-4 md:p-6">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl font-semibold">{project}</h1>

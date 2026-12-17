@@ -53,7 +53,7 @@ export function NodesPage() {
     <>
       <PageHeader root heading={false} crumbs={[{ label: t('nodeList.title') }]} />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-3xl space-y-8 p-4 md:p-6">
+        <div className="mx-auto w-full max-w-page-narrow space-y-8 p-4 md:p-6">
           <div>
             <h1 className="text-xl font-semibold">{t('nodeList.title')}</h1>
             <p className="mt-1 text-sm text-fg-muted">{t('nodeList.subtitle')}</p>

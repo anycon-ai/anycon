@@ -173,7 +173,7 @@ function TextPreview({ nodeId, path, root, markdown, lang, size, linkTo, extra }
         <Centered testId="files-empty-file">{t('files.emptyFile')}</Centered>
       ) : markdown && shown === 'rendered' ? (
         <div className="scroll-thin min-h-0 flex-1 overflow-auto" data-testid="files-markdown">
-          <div className="mx-auto max-w-3xl p-4 md:p-6">
+          <div className="mx-auto max-w-page-narrow p-4 md:p-6">
             <Markdown text={text} local={local} />
           </div>
         </div>

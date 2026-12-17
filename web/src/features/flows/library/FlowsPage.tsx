@@ -45,7 +45,7 @@ export function FlowsPage() {
         <Plus className="size-4" /><span className="max-md:sr-only">{t('flows.new')}</span>
       </Button> : null} />
     <div className="min-h-0 flex-1 overflow-y-auto bg-bg-subtle">
-      <div className="mx-auto max-w-4xl space-y-10 px-3 py-5 text-sm sm:px-4 md:px-6 md:py-7">
+      <div className="mx-auto max-w-page-medium space-y-10 px-3 py-5 text-sm sm:px-4 md:px-6 md:py-7">
         {!ids.length && <p>{t('flows.unsupported')}</p>}
         {ids.map(node => <NodeLibrary key={node} node={node} showName={ids.length > 1} starts={starts} />)}
       </div>

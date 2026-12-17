@@ -221,7 +221,7 @@ export function RulesPage({ initialTab, focus }: { initialTab?: Tab; focus?: { n
       />
       <GroupAlignment nodes={alignmentNodes} open={alignmentNode !== null} onOpenChange={(open) => { if (!open) { setAlignmentTarget(null); useRuleSync.setState({ review: null }) } }} />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-3xl space-y-4 p-3 md:p-4">
+        <div className="mx-auto w-full max-w-page-narrow space-y-4 p-3 md:p-4">
           <p className="text-sm text-fg-muted" data-testid="rules-intro">
             {t('rules.intro')}
           </p>

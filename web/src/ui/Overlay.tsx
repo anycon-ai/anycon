@@ -35,8 +35,11 @@ function keepOpenWhileComposing(e: KeyboardEvent): void {
   if (isImeKey(e)) e.preventDefault()
 }
 
-/** 居中对话框。 */
-export function Dialog({ open, onOpenChange, title, description, children, hideTitle, closeLabel = 'Close', testId, size = 'md', placement = 'center', className }: Common & { className?: string }) {
+/**
+ * 居中对话框。`bare`：不要内边距、可见标题和右上角的关闭按钮，内容自己排（命令面板把关闭按钮放进输入行，用 `DialogClose`）；
+ * 标题仍然给读屏。
+ */
+export function Dialog({ open, onOpenChange, title, description, children, hideTitle, closeLabel = 'Close', testId, size = 'md', placement = 'center', className, bare }: Common & { className?: string; bare?: boolean }) {
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
@@ -46,13 +49,14 @@ export function Dialog({ open, onOpenChange, title, description, children, hideT
           {...(description ? {} : { 'aria-describedby': undefined })}
           onEscapeKeyDown={keepOpenWhileComposing}
           className={cn(
-            'anim-dialog fixed left-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 overflow-y-auto rounded-lg border border-border bg-surface p-5 shadow-pop focus:outline-none',
+            'anim-dialog fixed left-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 overflow-y-auto rounded-lg border border-border bg-surface shadow-pop focus:outline-none',
+            !bare && 'p-5',
             placement === 'top' ? 'top-[max(1rem,8dvh)] max-h-[calc(100dvh-6rem)]' : 'top-1/2 max-h-[85dvh] -translate-y-1/2',
             size === 'lg' ? 'max-w-xl' : 'max-w-md',
             className,
           )}
         >
-          {hideTitle ? (
+          {hideTitle || bare ? (
             <VisuallyHidden.Root>
               <RDialog.Title>{title}</RDialog.Title>
             </VisuallyHidden.Root>
@@ -60,13 +64,28 @@ export function Dialog({ open, onOpenChange, title, description, children, hideT
             <RDialog.Title className="pr-8 text-base font-semibold">{title}</RDialog.Title>
           )}
           {description ? <RDialog.Description className="mt-1 text-sm text-fg-muted">{description}</RDialog.Description> : null}
-          <div className="mt-4">{children}</div>
-          <RDialog.Close aria-label={closeLabel} className={cn(closeButton, 'right-3 top-3')}>
-            <X className="size-4" aria-hidden />
-          </RDialog.Close>
+          {bare ? (
+            children
+          ) : (
+            <>
+              <div className="mt-4">{children}</div>
+              <RDialog.Close aria-label={closeLabel} className={cn(closeButton, 'right-3 top-3')}>
+                <X className="size-4" aria-hidden />
+              </RDialog.Close>
+            </>
+          )}
         </RDialog.Content>
       </RDialog.Portal>
     </RDialog.Root>
+  )
+}
+
+/** `bare` 对话框里自己摆的关闭按钮：外观和点击区同右上角那个（28px，粗指针上 44px），不绝对定位。 */
+export function DialogClose({ label, className }: { label: string; className?: string }) {
+  return (
+    <RDialog.Close aria-label={label} className={cn(closeButton, 'relative shrink-0', className)}>
+      <X className="size-4" aria-hidden />
+    </RDialog.Close>
   )
 }
 

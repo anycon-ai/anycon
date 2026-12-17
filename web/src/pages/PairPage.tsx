@@ -37,20 +37,21 @@ export function PairPage({ code: legacyCode }: { code?: string }) {
   }, [pairedId, view, reduced, navigate])
 
   return (
-    <CenterLayout>
+    <CenterLayout
+      footer={
+        hasNodes ? (
+          <Button variant="ghost" onClick={() => void navigate({ to: '/' })}>
+            {t('common.cancel')}
+          </Button>
+        ) : undefined
+      }
+    >
       <Card className="p-5">
         <h1 className="text-lg font-semibold">{t('pair.title')}</h1>
         <p className="mt-1 mb-4 text-sm text-fg-muted">{t('pair.subtitle')}</p>
         <ConnectionDiagram view={view} className="mb-4" />
         <PairForm initialCode={linkCode} fromLink={!!linkCode} onPhase={setPhase} onPaired={setPairedId} />
       </Card>
-      {hasNodes ? (
-        <div className="mt-4 text-center">
-          <Button variant="ghost" onClick={() => void navigate({ to: '/' })}>
-            {t('common.cancel')}
-          </Button>
-        </div>
-      ) : null}
     </CenterLayout>
   )
 }

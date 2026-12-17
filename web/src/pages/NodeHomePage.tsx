@@ -16,7 +16,7 @@ import { usePrefs } from '@/stores/prefs'
 import { useSessions } from '@/stores/sessions'
 import { Button, buttonClass } from '@/ui/Button'
 import { cn } from '@/ui/cn'
-import { Card, Chip, EmptyState, SectionTitle, Skeleton } from '@/ui/Misc'
+import { Card, Chip, EmptyState, SectionTitle, Segmented, Skeleton } from '@/ui/Misc'
 
 export function NodeHomePage() {
   const { t } = useTranslation()
@@ -82,14 +82,19 @@ export function NodeHomePage() {
               <SectionTitle
                 action={
                   <div className="flex items-center gap-1">
-                    <div className="hidden rounded-md border border-border sm:flex">
-                      <button type="button" aria-label={t('node.viewCards')} aria-pressed={view === 'cards'} onClick={() => setPrefs({ projectView: 'cards' })} className={cn('rounded-l-md p-1.5', view === 'cards' ? 'bg-bg-muted' : 'text-fg-subtle')}>
-                        <LayoutGrid className="size-4" />
-                      </button>
-                      <button type="button" aria-label={t('node.viewList')} aria-pressed={view === 'list'} onClick={() => setPrefs({ projectView: 'list' })} className={cn('rounded-r-md p-1.5', view === 'list' ? 'bg-bg-muted' : 'text-fg-subtle')}>
-                        <List className="size-4" />
-                      </button>
-                    </div>
+                    {/* 网格 / 列表是同一页里换视图：分段控件（DESIGN.md「组件约定」标签页和分段控件） */}
+                    <span className="hidden sm:inline-flex">
+                      <Segmented
+                        ariaLabel={t('node.viewLabel')}
+                        value={view}
+                        onChange={(v) => setPrefs({ projectView: v })}
+                        testId="project-view"
+                        options={[
+                          { value: 'cards', label: <LayoutGrid className="size-4" aria-hidden />, ariaLabel: t('node.viewCards'), title: t('node.viewCards') },
+                          { value: 'list', label: <List className="size-4" aria-hidden />, ariaLabel: t('node.viewList'), title: t('node.viewList') },
+                        ]}
+                      />
+                    </span>
                     <Button size="sm" variant="primary" icon={<Plus className="size-4" />} disabled={offline} onClick={() => openNew('empty')} data-testid="project-new">
                       {t('project.new')}
                     </Button>

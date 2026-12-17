@@ -36,7 +36,7 @@ export function UnlockPage() {
 
   if (devices.isError)
     return (
-      <CenterLayout medium>
+      <CenterLayout>
         <Card className="space-y-3 p-5 text-center" testId="unlock-load-failed">
           <p className="text-sm text-danger">{t('unlock.loadFailed')}</p>
           <Button onClick={() => void devices.refetch()}>{t('app.retry')}</Button>
@@ -51,7 +51,13 @@ export function UnlockPage() {
     )
 
   return (
-    <CenterLayout medium>
+    <CenterLayout
+      footer={
+        <Button variant="ghost" onClick={() => void navigate({ to: '/pair' })} data-testid="unlock-use-code">
+          {t('unlock.usePairCode')}
+        </Button>
+      }
+    >
       <Card className="p-5" testId="unlock-list">
         <h1 className="text-lg font-semibold">{t('unlock.list.title')}</h1>
         <p className="mt-1 mb-4 text-sm text-fg-muted">{t('unlock.list.subtitle')}</p>
@@ -82,11 +88,6 @@ export function UnlockPage() {
           ))}
         </ul>
       </Card>
-      <div className="mt-4 text-center">
-        <Button variant="ghost" onClick={() => void navigate({ to: '/pair' })} data-testid="unlock-use-code">
-          {t('unlock.usePairCode')}
-        </Button>
-      </div>
     </CenterLayout>
   )
 }

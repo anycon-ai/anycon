@@ -64,7 +64,6 @@ export function Trend({ nodeId }: { nodeId: string }) {
         id={titleId}
         aside={
           <Segmented
-            size="sm"
             value={String(days) as '7' | '30'}
             onChange={(v) => void setTwinStatsRange(nodeId, Number(v))}
             ariaLabel={t('twin.trend.range')}

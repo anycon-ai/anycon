@@ -133,8 +133,9 @@ export function AppShell() {
               sidebarOpen
                 ? 'relative'
                 : cn(
-                    'absolute inset-y-0 left-full shadow-pop transition-[translate,visibility] duration-200 ease-out motion-reduce:transition-none',
-                    peek ? 'visible translate-x-0' : 'invisible -translate-x-full',
+                    'absolute inset-y-0 left-full shadow-pop transition-[translate,visibility] motion-reduce:transition-none',
+                    // 和抽屉一样：滑出 --dur-slow、先快后慢，收回短一些、加速离开（过渡取变化之后那一边的时长和曲线）
+                    peek ? 'visible translate-x-0 duration-(--dur-slow) ease-(--ease-enter)' : 'invisible -translate-x-full duration-(--dur-slow-exit) ease-(--ease-exit)',
                   ),
             )}
             style={{ width: sidebarWidth }}

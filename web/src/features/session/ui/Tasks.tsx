@@ -221,7 +221,7 @@ export function BackgroundTasksChip({ tasks, count, idle }: { tasks: readonly Ta
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content side="top" align="start" sideOffset={6} collisionPadding={8} className="z-50 w-96 max-w-[92vw] rounded-lg border border-border bg-surface p-3 shadow-pop focus:outline-none" data-testid="background-tasks-list">
+        <Popover.Content side="top" align="start" sideOffset={6} collisionPadding={8} className="anim-pop z-50 w-96 max-w-[92vw] rounded-lg border border-border bg-surface p-3 shadow-pop focus:outline-none" data-testid="background-tasks-list">
           <h3 className="pb-1.5 text-sm font-medium">{t('task.listTitle')}</h3>
           <ul className="scroll-thin max-h-72 space-y-2 overflow-y-auto">
             {tasks.map((task) => (

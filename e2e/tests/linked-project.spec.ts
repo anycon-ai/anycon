@@ -2,7 +2,7 @@
  * 关联本机已有目录为项目（ADR-33）：真实 hub + daemon（mock agent）+ web。
  *
  *   a. 新建项目 →「已有目录」→ 在选择器里输入路径 → 选当前目录 → 名称默认取目录名 → 关联成功进入项目页（已关联 + 路径）；
- *      在里面发「run permission」，权限卡片上的 cwd 就是那个目录（agent 真的在关联目录里跑）；越界路径只给行内错误；
+ *      在里面发「run permission」，agent 的 cwd 就是那个目录（权限卡片在 cwd 等于工作目录时不写「目录 …」）；越界路径只给行内错误；
  *      隐藏目录打开「显示隐藏目录」后才列出，且不能关联（`data-blocked="hidden"`）
  *   b. 从列表移除：项目消失，目录和里面的文件都还在
  *   c. 目录被删掉之后：项目页显示「目录不存在」，没有「新会话」按钮，可以移除
@@ -138,7 +138,9 @@ test.describe('关联已有目录', () => {
       await expect(page).toHaveURL(/\/s\/sess_[0-9A-Za-z]+$/, { timeout: 20_000 })
       const card = pendingCard(page)
       await expect(card).toBeVisible({ timeout: TURN_TIMEOUT })
-      await expect(card).toContainText(dir)
+      // 卡片只在 cwd 不是会话的工作目录时才写「目录 …」：没有这一行，而工作目录就是关联的目录
+      await expect(page.getByTestId('info-workdir')).toContainText(dir)
+      await expect(card.getByTestId('permission-cwd')).toHaveCount(0)
       await card.getByTestId('permission-option-allow').click()
       await expect(page.getByTestId('session-status')).toHaveAttribute('data-status', 'idle', {
         timeout: TURN_TIMEOUT,

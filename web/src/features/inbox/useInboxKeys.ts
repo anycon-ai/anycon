@@ -14,9 +14,12 @@ import { toast } from '@/stores/ui'
 import { permissionBlock } from './block'
 import type { InboxItem } from './derive'
 
-/** 有对话框（不含「待处理」自己从右边滑出的详情）、菜单开着：键盘事件是它们的。 */
+/**
+ * 有对话框（不含「待处理」自己从右边滑出的详情）、菜单开着：键盘事件是它们的。
+ * 已经关掉、还在播退场动画的（`data-state="closed"`）不算：关掉之后马上按的快捷键照常生效。
+ */
 export function overlayOpen(): boolean {
-  return document.querySelector('[role="alertdialog"], [role="menu"], [role="dialog"]:not(.inbox-overlay)') !== null
+  return document.querySelector(':is([role="alertdialog"], [role="menu"], [role="dialog"]:not(.inbox-overlay)):not([data-state="closed"])') !== null
 }
 
 export function useInboxKeys({

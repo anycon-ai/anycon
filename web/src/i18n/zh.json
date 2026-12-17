@@ -1908,7 +1908,26 @@
   },
   "thinking": {
     "running": "思考中…",
-    "done": "思考了 {{seconds}} 秒"
+    "done": "思考了 {{seconds}} 秒",
+    "brief": "思考过"
+  },
+  "steps": {
+    "count_other": "{{count}} 步",
+    "part": "{{kind}} {{count}}",
+    "kind": {
+      "run": "运行",
+      "read": "读取",
+      "edit": "编辑",
+      "search": "搜索",
+      "open": "打开",
+      "subagent": "子 agent",
+      "other": "其他",
+      "thinking": "思考"
+    },
+    "failed_other": "{{count}} 个失败",
+    "sentence": "{{steps}}：{{parts}}",
+    "sep": "，",
+    "earlier_other": "前面还有 {{count}} 步"
   },
   "tool": {
     "copyCommand": "复制命令",
@@ -1922,9 +1941,14 @@
     "subagentCalls_other": "{{count}} 次调用",
     "background": "后台运行中",
     "exitCode": "退出码 {{code}}",
-    "read": "读取 {{path}}",
-    "search": "搜索「{{query}}」",
-    "searchResults": "搜索「{{query}}」→ {{count}} 个结果",
+    "verb": {
+      "edit": "编辑",
+      "read": "读取",
+      "search": "搜索",
+      "open": "打开"
+    },
+    "quoted": "「{{query}}」",
+    "results_other": "{{count}} 个结果",
     "truncated": "输出已截断（丢弃 {{bytes}} 字节）",
     "truncatedHint": "输出太大时，节点只保留开头和结尾，丢掉中间部分。",
     "liveTruncated": "实时输出已截断",
@@ -2061,6 +2085,11 @@
     "allowedAuto": "已被 anycon 自动允许",
     "deniedAuto": "已被 anycon 自动拒绝",
     "resolvedAuto": "已被 anycon 自动处理",
+    "badge": {
+      "allowed": "已允许",
+      "session": "本会话已允许",
+      "auto": "自动允许"
+    },
     "deniedFolderChanged": "这个请求已被拒绝：项目目录变了，本轮已中止。",
     "requestGone": "这个请求已经不存在，无法再答复。",
     "openLink": "打开",
@@ -3205,6 +3234,10 @@
     "collapsed": "折叠",
     "expanded": "展开",
     "hidden": "隐藏",
+    "toolSteps": "工具步骤",
+    "toolStepsHint": "收起：一轮里连续 4 步以上的思考和工具调用收成一行摘要，点开看每一步。",
+    "toolStepsGrouped": "收起",
+    "toolStepsAll": "全部显示",
     "turnSound": "turn 完成时的提示音",
     "turnSoundHint": "你正看着的 turn 完成时轻响一声。打开时会试听一次。",
     "turnVibrate": "turn 完成时震动",

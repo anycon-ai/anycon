@@ -12,7 +12,8 @@ const EDGE_SLACK = 8
  * 菜单和对话框渲染在 portal 里，指针移过去就离开了左栏的矩形；Radix 的模态层还会给 body 加 `pointer-events: none`。
  */
 function engaged(): boolean {
-  return document.documentElement.dataset.resizing !== undefined || document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"]') !== null
+  // 已经关掉、还在播退场动画的（data-state="closed"）不算
+  return document.documentElement.dataset.resizing !== undefined || document.querySelector(':is([role="menu"], [role="dialog"], [role="alertdialog"]):not([data-state="closed"])') !== null
 }
 
 /**

@@ -180,7 +180,7 @@ export function SettingsControls({ agent, value, onChange, disabled, disabledRea
           </button>
         </Popover.Trigger>
         <Popover.Portal>
-          <Popover.Content align="start" sideOffset={6} collisionPadding={8} className="z-50 max-h-[var(--radix-popover-content-available-height)] w-80 space-y-3 overflow-y-auto rounded-lg border border-border bg-surface p-3 shadow-pop">
+          <Popover.Content align="start" sideOffset={6} collisionPadding={8} className="anim-pop z-50 max-h-[var(--radix-popover-content-available-height)] w-80 space-y-3 overflow-y-auto rounded-lg border border-border bg-surface p-3 shadow-pop">
             {extra.map((o) => (
               <OptionControl key={o.id} option={o} value={value.options[o.id]} changed={changedIds.has(o.id)} onChange={(v) => onChange({ ...value, options: { ...value.options, [o.id]: v } })} />
             ))}
@@ -306,7 +306,7 @@ function CommandsControl({ agentLabel, commands, stacked, idPrefix, onInsert }: 
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="start" sideOffset={6} collisionPadding={8} className="z-50 max-h-[var(--radix-popover-content-available-height)] w-80 space-y-2 overflow-y-auto rounded-lg border border-border bg-surface p-3 shadow-pop"
+        <Popover.Content align="start" sideOffset={6} collisionPadding={8} className="anim-pop z-50 max-h-[var(--radix-popover-content-available-height)] w-80 space-y-2 overflow-y-auto rounded-lg border border-border bg-surface p-3 shadow-pop"
           aria-labelledby={titleId}
           onCloseAutoFocus={(e) => {
             if (!picked.current) return

@@ -8,6 +8,8 @@ export type ThemePref = 'system' | 'light' | 'dark'
 export type LanguagePref = 'auto' | 'en' | 'zh'
 export type FontSize = 'sm' | 'md' | 'lg'
 export type ThinkingDisplay = 'collapsed' | 'expanded' | 'hidden'
+/** 对话里连续的思考和工具步骤：grouped 收成一行摘要（docs/spec/web.md § 4.6「连续步骤」）；all 一行一行全部显示。 */
+export type ToolStepsDisplay = 'grouped' | 'all'
 /** auto：桌面 Enter 发送，手机 Enter 换行；send：总是 Enter 发送；newline：总是 Enter 换行（⌘/Ctrl+Enter 发送）。 */
 export type EnterBehavior = 'auto' | 'send' | 'newline'
 export type ProjectView = 'cards' | 'list'
@@ -31,6 +33,7 @@ export interface PrefsState {
   /** 禁止页面缩放（只在 iOS / Android 上起作用，见 lib/zoom.ts）。默认关，保持系统行为。 */
   blockZoom: boolean
   thinkingDisplay: ThinkingDisplay
+  toolSteps: ToolStepsDisplay
   /** 看着的 turn 正常完成时响一声（WebAudio 合成，见 features/session/feedback.ts）。默认关。 */
   turnSound: boolean
   /** 看着的 turn 正常完成时短震一下（只在 Android 上提供）。默认关。 */
@@ -137,6 +140,7 @@ export const usePrefs = create<PrefsState>()(
       compact: false,
       blockZoom: false,
       thinkingDisplay: 'collapsed',
+      toolSteps: 'grouped',
       turnSound: false,
       turnVibrate: false,
       enterBehavior: 'auto',
@@ -198,6 +202,7 @@ export const usePrefs = create<PrefsState>()(
         compact: s.compact,
         blockZoom: s.blockZoom,
         thinkingDisplay: s.thinkingDisplay,
+        toolSteps: s.toolSteps,
         turnSound: s.turnSound,
         turnVibrate: s.turnVibrate,
         enterBehavior: s.enterBehavior,

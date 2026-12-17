@@ -44,11 +44,18 @@ function useSwipeToDismiss(open: boolean, enabled: boolean, close: () => void) {
   const origin = useRef<{ x: number; y: number } | null>(null)
   const dragged = useRef(false)
 
+  // 关的时候留着拖到的位置：退场动画从那里淡出。下次打开时在渲染里就归零（不等 effect），
+  // 新打开的对话框不会先画在上次拖到的地方、再过渡回来
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) setOffset(0)
+  }
+
   useEffect(() => {
     // 对话框在手指还按着时被关掉（Esc、点遮罩）收不到抬起：每次开关都清掉，免得之后的单指滑动被当成双指
     touches.current.clear()
     start.current = null
-    setOffset(0)
     if (!open) return
     const vv = window.visualViewport
     const sync = (): void => setZoomed(pageZoomed())
@@ -85,8 +92,12 @@ function useSwipeToDismiss(open: boolean, enabled: boolean, close: () => void) {
     const s = start.current
     if (!s || s.id !== e.pointerId) return
     const dismiss = dismissVerdict(e.clientX - s.x, e.clientY - s.y, e.timeStamp - s.t, e.pointerType)
-    reset()
-    if (dismiss) close()
+    if (!dismiss) {
+      reset()
+      return
+    }
+    start.current = null
+    close()
   }
   const cancel = (e: PointerEvent): void => {
     // 浏览器接管了这次触摸（平移、缩放）：之后不会有 click，也不算点图
@@ -124,8 +135,14 @@ function useZoom(open: boolean) {
     setCanZoom(img.naturalWidth > img.clientWidth + 1 || img.naturalHeight > img.clientHeight + 1)
   }
 
+  // 关的时候保持原样（退场动画里图不跳）；下次打开时在渲染里就回到适应窗口
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) setZoomed(false)
+  }
+
   useEffect(() => {
-    setZoomed(false)
     if (!open) return
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
@@ -171,14 +188,14 @@ export function ImageViewer({ open, onOpenChange, image }: { open: boolean; onOp
   useEffect(() => setNatural(null), [image.url])
   const meta = describeImage({ width: image.width ?? natural?.width, height: image.height ?? natural?.height, bytes: image.bytes })
   // 跟手时不要过渡（会拖泥带水）；松手弹回去时才有，减弱动效时也没有
-  const settle = swipe.offset === 0 ? 'motion-safe:transition-[transform,opacity] motion-safe:duration-200' : ''
+  const settle = swipe.offset === 0 ? 'motion-safe:transition-[transform,opacity] motion-safe:duration-(--dur-slow)' : ''
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
-        <RDialog.Overlay className={`fixed inset-0 z-40 bg-black/60 backdrop-blur-[1px] ${settle}`} style={{ opacity: dismissOverlayOpacity(swipe.offset) }} />
+        <RDialog.Overlay className={`anim-overlay fixed inset-0 z-40 bg-black/60 backdrop-blur-[1px] ${settle}`} style={{ opacity: dismissOverlayOpacity(swipe.offset) }} />
         <RDialog.Content
           data-testid="attachment-viewer"
-          className={`fixed left-1/2 top-1/2 z-50 flex max-h-[92dvh] w-[calc(100vw-1.5rem)] max-w-4xl -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-lg border border-border bg-surface p-4 shadow-pop focus:outline-none ${settle}`}
+          className={`anim-dialog anim-exit-fade fixed left-1/2 top-1/2 z-50 flex max-h-[92dvh] w-[calc(100vw-1.5rem)] max-w-4xl -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-lg border border-border bg-surface p-4 shadow-pop focus:outline-none ${settle}`}
           style={{ transform: swipe.offset ? `translateY(${swipe.offset}px)` : undefined, touchAction: swipe.touchAction }}
           {...swipe.handlers}
         >

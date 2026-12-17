@@ -3119,6 +3119,8 @@
   },
   "settings": {
     "title": "Account settings",
+    "groupAccount": "Account",
+    "groupBrowser": "This browser",
     "profile": "Profile",
     "login": "Sign-in",
     "sessions": "Browser sessions",

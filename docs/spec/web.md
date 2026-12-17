@@ -478,6 +478,8 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 
 ### 4.8 节点设置 `/n/:node/settings`
 
+布局是设置外壳（[web/DESIGN.md](../../web/DESIGN.md)「设置外壳」），和账号设置、管理一样：宽屏上左边一列导航（下表各节，顺序同表），右边内容栏顶上是这一节的标题。当前一节在 `?tab=` 里（推送、toast 和别处的链接直达某一节），宽屏上切换一节替换历史记录。手机上没有 `?tab=` 时是各节的列表页，点进一节，顶栏的返回回到列表页。下表沿用「标签」的叫法指这些节。
+
 | 标签 | 内容 |
 |---|---|
 | **Agent** | `agent.list` 的结果：每个装了的 agent 一张卡，状态（就绪 / 未登录 / 版本过低 / 异常）、版本、路径、问题提示和修复建议（「在那台机器上运行 `claude` 完成登录」）。**未安装**的 agent 不占卡片、不显示警告：收进最下面的「未安装（n）」一组，默认折叠，展开后每个一行（名字、驱动、说明、可复制的安装命令）；一个装了的都没有时默认展开。「重新检测」按钮。每张 agent 卡都能收起：卡头里 agent 名前的箭头连同名字是收起 / 展开的开关，卡头始终显示名字、状态、版本和驱动，路径、问题提示、默认选项和 Agent 设置在可收起的正文里；默认展开，收起的卡片按节点和 agent 记在本机 localStorage（偏好 `agentCollapsed`，值是 `<节点 id>:<agent id>`）；收起不丢没保存的改动（表单只是隐藏），仅在收起时，新会话默认选项或 Agent 设置有未保存改动，卡头上才显示「未保存」。每个就绪的 agent 下可设置**该节点上的默认选项**（模型、思考、权限模式），存在 daemon（`node.set_agent_defaults`）。下面另有一块 **Agent 设置**：`node.get_config` 里这个 agent 的按 agent 键（`agents.<id>.*` / `agents.acp.<id>.*`，启动超时 `start_timeout`（[ADR-64](../decisions.md#adr-64-agent-启动超时按-agent-配置缺省-2-分钟)）、是否启用 `enabled`、危险模式标记 `dangerous_modes`（字符串列表；`enabled` 重新打开和 `dangerous_modes` 减少条目属于放宽，要节点口令，见「限制」），和「限制」同一个表单（同样的控件、范围提示、本地校验、逐项错误、环境变量覆盖时只读），单独保存（`node.set_config`）：它们不是新会话的默认值，对这个 agent 的所有会话立即生效。文案按键的最后一段取，所以每个 agent 共用一份。节点没列出这个 agent 的键（旧 daemon）时整块不显示。所有 agent 共用的探测间隔 `agents.probe_interval` 在这个标签顶部单独一块，同一个表单，旧 daemon 没有这个键时不显示。`command` / `env` 和新增自定义 ACP agent 不在这里，只能在机器上改 |
@@ -491,6 +493,8 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 | **关于** | daemon 版本、协议版本、系统（`node.info.os` 的 `name`、`version` 和机器架构 `arch`；有 `daemon_arch` 时注明 daemon 程序是另一个架构的版本；没有 `os` 时显示 `platform`）、运行时长、数据库大小、「更新」、「查看日志」。 **更新**：左对齐的一块，第一行是状态加按钮：状态（`aria-live="polite"`）后面跟灰色的次要信息，用「 · 」隔开（发布说明链接、「N 分钟前检查过」`node-update-last-check`，不到 45 秒写「刚刚检查过」，超过 30 天写「检查于 日期」），按钮靠右、放不下时折到下一行。状态按优先级：更新正在进行或失败（下载 / 校验 / 等空闲 / 安装 / 回滚中 / 已回滚，及原因）显示该阶段的文字，忙的阶段带转圈、失败和已回滚带警告图标；否则有已知的正式新版（核对严格 `X.Y.Z` 和固定的 GitHub 发布页链接）显示「有新版本 v…」加发布说明（`node-update`、`node-update-link`）；否则节点已检查过且没关检查、或刚更新完（阶段 `updated`）显示「已是最新 · v…」（刚更新完是新版本号，否则是 daemon 当前版本）；其余情况（旧 daemon 没有 `update`、关了检查、从没检查过）只写「没有已知的更新版本。」，不做「最新」的断言。节点支持 `capabilities.update_check` 且没关检查时有「检查更新」按钮（`node.update_check`，请求期间禁用并显示「正在检查…」，结果和 `node.update_changed` 一样写进节点缓存，失败按 `data.reason` 提示）；节点关了检查（`update.check_disabled`）时没有按钮，改为说明并给出可复制的 `anycon config set update.check true`；旧 daemon 不变。新节点用 `node.info.update` 展示自更新能力，变化通过 `node.update_changed` 刷新。「立即更新」（`node-update-install`，主按钮，走 `node.update`，跳转与下载由 daemon 完成）只在有已知新版、安装方式是安装脚本、远程更新开着、这个版本没有因启动 / 健康检查 / 快照失败被回滚过时才画；其中节点离线、已有安装在进行、请求中是禁用。装不了时不画按钮，下面灰色文字说明原因：Homebrew / Cargo 等给对应升级命令（`brew upgrade anycon` 等）、远程更新关着给 `anycon config set update.remote true`（`node-update-remote-off`）、已回滚过的版本给重试办法。状态下面还有：`update.reason`、安装或回滚期间节点离线时提示在节点机器上用 `anycon doctor` 查看当前状态、上次回滚（警告色）。自动更新开关只显示、不能在这里改：安装脚本装的节点显示一行「自动更新：已开启 / 已关闭」（`node-update-auto`）和「如何更改」展开按钮（`node-update-auto-toggle`，`aria-expanded` / `aria-controls`），点开才就地显示「在节点机器上运行：」和可复制的 `anycon config set update.auto false` / `true`。旧节点保留新版本提示。见 [daemon.md § 24](daemon.md#24-更新检查)。**查看日志**（`node.logs`，daemon.md § 17）打开对话框：按最低级别过滤（默认 info 及以上；trace / debug / info / 警告 / 错误）、选行数（200 / 500 / 1000，默认 500）、「刷新」、「复制」（复制当前显示的全部行）；等宽字体、旧的在上、读完滚到最下面；`truncated` 时注明「更早的行没有显示」；没有日志时说明「这个级别下没有日志」；读取失败显示原因。日志里可能带会话文字的行节点已经去掉了，这里原样显示。节点离线时按钮禁用。下面是「移除这台节点」：给重装了、不再用了的机器，节点离线也能用。确认框写明 hub 不再为它转发连接并删掉它的所有配对、这个浏览器忘记它（配对记录和会话缓存）、那台机器上的项目和会话历史不会被删除、要再用它得在那台机器上 `anycon init --force` 后重新配对。确认后先 `DELETE /api/devices/:id`（404 当作已完成），刷新设备列表，再忘记，然后回 `/`；hub 那一步失败就什么都不动，显示错误，可以重试。账号里别的浏览器之后按 § 2 看到「已从账号移除」 |
 
 ### 4.9 账号设置 `/settings`
+
+布局是设置外壳（[web/DESIGN.md](../../web/DESIGN.md)「设置外壳」）：宽屏上左边一列导航，分「账号」（资料、登录方式、会话、设备、配额）和「这个浏览器」（通知、外观、本机存储）两组，右边是内容栏，各节的标题在内容栏顶上。手机上 `/settings` 是列表页，点进一节，顶栏的返回回到列表页；资料从列表点进 `/settings/profile`（宽屏上 `/settings` 就是资料），其余各节的地址两边一样，能直接打开。
 
 | 子路由 | 内容 |
 |---|---|
@@ -513,9 +517,9 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 
 有效管理员（`GET /api/me` 的 `is_admin`，[hub.md § 2.4](hub.md#24-管理-apiadmin)）才看得到，别人在整个管理区只看到「只有管理员能看」，子页面不挂载、不发任何 `/api/admin/*` 请求。分模块的理由见 [ADR-68](../decisions.md#adr-68-管理控制台概览账号审计系统分开采样和计数器在-hub-里)；页面上只有元数据，没有会话内容。
 
-**布局**：和 `/settings` 同一种做法。桌面上左边一列二级导航，窄屏上导航是内容上方一排可横向滚动的标签。导航项：概览 `/admin`、账号 `/admin/accounts`（账号详情也算它）、审计 `/admin/audit`、系统 `/admin/system`，`single` 里再加邀请 `/admin/invites`（`/api/config` 到之前不显示这一项）。面包屑是「管理 / 模块名」，概览只有「管理」。
+**布局**：和 `/settings`、节点设置共用一个设置外壳（[web/DESIGN.md](../../web/DESIGN.md)「设置外壳」）：宽屏上左边一列二级导航、右边内容栏（宽的那一档，表格和图表放得下）；手机上 `/admin` 是列表页，点进一节，顶栏的返回回到列表页，概览从列表点进 `/admin/overview`。导航项：概览 `/admin`、账号 `/admin/accounts`（账号详情也算它）、审计 `/admin/audit`、系统 `/admin/system`，`single` 里再加邀请 `/admin/invites`（`/api/config` 到之前不显示这一项）。面包屑是「管理 / 模块名」，概览只有「管理」。
 
-**跳转框**（每个模块顶部）：粘贴账号 id、设备 id（包括已吊销的）或完整的邮箱，回车或「前往」→ `GET /api/admin/lookup?q=`（首尾空白去掉，空的不发）→ 去 `/admin/accounts/:id`。`404` 在框下面说「没有匹配的」，提示按名字的一部分找要用账号表的搜索；改输入这句话就消失。它只做正好相等的匹配（ADR-68 第 3 条），反馈邮件里带的账号 id 贴进来就到。
+**跳转框**（宽屏在导航下面，手机在列表页上面）：粘贴账号 id、设备 id（包括已吊销的）或完整的邮箱，回车或「前往」→ `GET /api/admin/lookup?q=`（首尾空白去掉，空的不发）→ 去 `/admin/accounts/:id`。`404` 在框下面说「没有匹配的」，提示按名字的一部分找要用账号表的搜索；改输入这句话就消失。它只做正好相等的匹配（ADR-68 第 3 条），反馈邮件里带的账号 id 贴进来就到。
 
 **刷新**：`GET /api/admin/status` 每 30 秒、`GET /api/admin/series` 每 5 分钟重新拉，只在页面可见、对应的模块开着时（TanStack Query 的 `refetchInterval`，后台不刷）。账号表、审计列表不轮询，处置之后才重新拉。
 

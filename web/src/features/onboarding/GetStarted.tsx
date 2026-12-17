@@ -41,7 +41,7 @@ export function GetStarted({ onHold }: { onHold: (hold: boolean) => void }) {
     <div className="flex min-h-0 flex-1 flex-col" data-testid="get-started">
       <PageHeader root heading={false} crumbs={[{ label: t('onboarding.title') }]} showNodeStatus={false} />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-2xl space-y-6 p-4 sm:p-6">
+        <div className="mx-auto max-w-page-narrow space-y-6 p-4 sm:p-6">
           <header className="space-y-1.5 text-center">
             <h1 className="text-xl font-semibold text-balance">{t('onboarding.headline')}</h1>
             <p className="text-sm text-balance text-fg-muted">{t('onboarding.subline')}</p>

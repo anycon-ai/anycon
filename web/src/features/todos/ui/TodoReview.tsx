@@ -207,7 +207,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="todo-review">
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <div className="mx-auto max-w-3xl space-y-5">
+        <div className="mx-auto max-w-page-narrow space-y-5">
           <header className="space-y-1">
             <h2 className="text-lg font-semibold [overflow-wrap:anywhere]" data-testid="review-title">
               {title}
@@ -373,7 +373,7 @@ export function TodoReview({ item, online }: { item: ViewTodo; online: boolean }
 
       {/* 三个动作固定在底部，手机上一直在 */}
       <div className="shrink-0 border-t border-border bg-bg px-3 pt-2 pb-safe-2" data-testid="review-actions">
-        <div className="mx-auto max-w-3xl space-y-2">
+        <div className="mx-auto max-w-page-narrow space-y-2">
           {reworking ? (
             <div className="space-y-2" data-testid="review-rework-box">
               <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('todos.reviewPage.reworkPlaceholder')} aria-label={t('todos.reviewPage.reworkPlaceholder')} data-testid="review-rework-input" />

@@ -101,7 +101,7 @@ export function Editor({ node, id, online, identify }: { node: string; id: strin
       </Menu>}
     </div>}
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg-subtle">
-      <div className="mx-auto w-full max-w-4xl flex-1 space-y-6 px-3 py-5 text-sm sm:px-4 md:px-6 md:py-7">
+      <div className="mx-auto w-full max-w-page-medium flex-1 space-y-6 px-3 py-5 text-sm sm:px-4 md:px-6 md:py-7">
         {!online && <p role="status">{t('flows.offline')}</p>}
         {locked && !flow.builtin && <p className="rounded-md bg-bg-muted p-3">{t('flows.unknownNote')}</p>}
         {doc.drafted && <div className="rounded-md bg-info-subtle p-3">{t('flows.drafted')} <Button size="sm" onClick={edit.dismissDraft}>{t('common.dismiss')}</Button></div>}
@@ -146,7 +146,7 @@ function Checked({ flow, check, pending }: { flow: Flow; check?: FlowValidateRes
   const bounds = !errors.length && check?.bounds
   const dot = <span aria-hidden className="text-fg-subtle">·</span>
   return <section aria-live="polite" aria-label={t('flows.validation')} className="sticky bottom-0 z-10 border-t border-border bg-bg pb-safe-2">
-    <div className="mx-auto max-w-4xl space-y-1.5 px-3 pt-2 text-xs sm:px-4 md:px-6">
+    <div className="mx-auto max-w-page-medium space-y-1.5 px-3 pt-2 text-xs sm:px-4 md:px-6">
       {!!global.length && <ul className="scroll-thin max-h-32 space-y-1 overflow-y-auto">
         {global.map((p, i) => {
           const target = issueTarget(p)

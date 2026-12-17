@@ -23,7 +23,7 @@ export function NewSessionPage({ project, agent }: { project?: string; agent?: s
             {project ? t('newSession.headingProject', { project }) : t('newSession.headingScratch')}
           </h1>
           {missingProject ? (
-            <div className="mx-auto w-full max-w-3xl px-3 md:px-4">
+            <div className="mx-auto w-full max-w-page-narrow px-3 md:px-4">
               <MissingProjectNotice project={missingProject} />
             </div>
           ) : (

@@ -10,7 +10,7 @@ import { isMultiMode } from '@/lib/oauth'
 import { toast } from '@/stores/ui'
 import { Button } from '@/ui/Button'
 import { Field, Input } from '@/ui/Field'
-import { Card, Chip, CopyButton, EmptyState, SectionTitle, Skeleton } from '@/ui/Misc'
+import { Card, Chip, CopyButton, EmptyState, Skeleton } from '@/ui/Misc'
 import { Dialog } from '@/ui/Overlay'
 import { Select, SelectOption } from '@/ui/Select'
 
@@ -33,15 +33,13 @@ export function InvitesPage() {
   return (
     <>
       <section data-testid="admin-invites">
-        <SectionTitle
-          action={
-            <Button size="sm" variant="primary" icon={<Plus className="size-4" />} onClick={() => { setNote(''); setCreated(null); setOpen(true) }} data-testid="invite-new">
-              {t('admin.inviteNew')}
-            </Button>
-          }
-        >
-          {t('admin.invites')}
-        </SectionTitle>
+        {/* 和管理的其他各节一样，标题是内容栏顶上的 <h1>（DESIGN.md「设置外壳」） */}
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h1 className="text-xl font-semibold">{t('admin.invites')}</h1>
+          <Button size="sm" variant="primary" icon={<Plus className="size-4" />} onClick={() => { setNote(''); setCreated(null); setOpen(true) }} data-testid="invite-new">
+            {t('admin.inviteNew')}
+          </Button>
+        </div>
         <p className="mb-3 text-sm text-fg-muted">{t('admin.invitesHint')}</p>
         {invites.isLoading ? <Skeleton className="h-14" /> : null}
         {invites.data && invites.data.length === 0 ? <p className="text-sm text-fg-subtle">{t('admin.noInvites')}</p> : null}

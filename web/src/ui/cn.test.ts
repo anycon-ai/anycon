@@ -65,4 +65,9 @@ describe('cn', () => {
     ])
     expect(cn('pointer-coarse:h-11', 'pointer-coarse:h-12')).toBe('pointer-coarse:h-12')
   })
+
+  it('the three content widths (max-w-page-*) override other max widths and each other', () => {
+    expect(cn('max-w-3xl', 'max-w-page-narrow')).toBe('max-w-page-narrow')
+    expect(cn('max-w-page-wide', 'max-w-page-medium')).toBe('max-w-page-medium')
+  })
 })

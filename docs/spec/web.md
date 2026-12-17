@@ -127,6 +127,7 @@ TanStack Router，文件式路由。`:node` 是 daemon 的 DeviceId，URL 里用
 
 ### 4.1 登录 `/login`
 
+- 登录、配对、解锁和首次向导是没有左栏的页面，同一种排法：Logo、卡片、卡片下面一排小链接，整组在视口里竖直方向偏上（上下空白约 2 : 3）；内容比视口高时从顶部开始排、可以滚动（`web/DESIGN.md`「无左栏的页面」）
 - 从 `GET /api/config` 拿 `mode` 和启用的登录方式（`login_methods`），没启用的不显示
 - 布局顺序：GitHub / Google 按钮 → 邮箱 → token（折叠在「使用 token」链接后，只在 `single`；只开了 token 时直接显示表单）。passkey 登录还没实现（[roadmap](../roadmap.md)），实现后排在最前面
 - **GitHub / Google**（`login_methods` 里有 `github` / `google` 才显示）：按钮是整页导航（`<a href>`）到 hub 的 `/auth/oauth/<p>/start?next=<登录后回到的路径>`，不是 fetch，授权码流程在 hub 里走完（[hub.md § 2.2.1](hub.md#221-oauth-登录)）。回调只回得到 `public_url`：当前页面的 origin 不是 `config.public_url` 的 origin（局域网 http、IP 直连）时按钮显示但禁用，悬停和按钮下面一行字说明「只能在 `<public_url>` 上使用」

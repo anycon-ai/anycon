@@ -44,7 +44,7 @@ export function UnlockNodePage({ node: param }: { node: string }) {
   if (devices.isPending) return <Loading />
   if (devices.isError) {
     return (
-      <CenterLayout medium>
+      <CenterLayout>
         <Card className="space-y-3 p-5 text-center" testId="unlock-load-failed">
           <p className="text-sm text-danger">{t('unlock.loadFailed')}</p>
           <Button onClick={() => void devices.refetch()}>{t('app.retry')}</Button>
@@ -58,7 +58,25 @@ export function UnlockNodePage({ node: param }: { node: string }) {
 
   const name = cleanHintText(target.name) || t('unlock.thisNode')
   return (
-    <CenterLayout medium>
+    <CenterLayout
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => void navigate({ to: '/pair' })} data-testid="unlock-use-code">
+            {t('unlock.usePairCode')}
+          </Button>
+          {nodes.length > 1 ? (
+            <Button variant="ghost" onClick={() => void navigate({ to: '/unlock' })}>
+              {t('unlock.otherNodes')}
+            </Button>
+          ) : null}
+          {Object.keys(local).length > 0 ? (
+            <Button variant="ghost" onClick={() => void navigate({ to: '/' })}>
+              {t('common.cancel')}
+            </Button>
+          ) : null}
+        </>
+      }
+    >
       <Card className="p-5" testId="unlock-node">
         <div className="mb-1 flex items-center gap-2">
           <Lock className="size-5 text-accent-text" aria-hidden />
@@ -69,21 +87,6 @@ export function UnlockNodePage({ node: param }: { node: string }) {
         <p className="mb-4 text-sm text-fg-muted">{t('unlock.subtitle')}</p>
         <UnlockPanel node={target} online={target.online} onDone={done} onNotFound={notFound} />
       </Card>
-      <div className="mt-4 flex flex-col items-center gap-1">
-        <Button variant="ghost" onClick={() => void navigate({ to: '/pair' })} data-testid="unlock-use-code">
-          {t('unlock.usePairCode')}
-        </Button>
-        {nodes.length > 1 ? (
-          <Button variant="ghost" onClick={() => void navigate({ to: '/unlock' })}>
-            {t('unlock.otherNodes')}
-          </Button>
-        ) : null}
-        {Object.keys(local).length > 0 ? (
-          <Button variant="ghost" onClick={() => void navigate({ to: '/' })}>
-            {t('common.cancel')}
-          </Button>
-        ) : null}
-      </div>
     </CenterLayout>
   )
 }

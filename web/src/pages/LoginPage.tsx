@@ -148,7 +148,17 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
   }
 
   return (
-    <CenterLayout>
+    <CenterLayout
+      footer={
+        <>
+          <LanguageMenu />
+          <button type="button" onClick={() => setHelpOpen(true)} className="inline-flex items-center gap-1.5 text-xs text-fg-subtle hover:text-fg hover:underline" data-testid="login-help">
+            <LifeBuoy className="size-3.5" aria-hidden />
+            {t('help.title')}
+          </button>
+        </>
+      }
+    >
       <Card className="p-5">
         <h1 className="text-lg font-semibold">{t('login.title')}</h1>
         <p className="mt-1 text-sm text-fg-muted">{subtitle}</p>
@@ -241,13 +251,6 @@ export function LoginPage({ redirect, oauthError, provider }: { redirect?: strin
           </div>
         )}
       </Card>
-      <div className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
-        <LanguageMenu />
-        <button type="button" onClick={() => setHelpOpen(true)} className="inline-flex items-center gap-1.5 text-xs text-fg-subtle hover:text-fg hover:underline" data-testid="login-help">
-          <LifeBuoy className="size-3.5" aria-hidden />
-          {t('help.title')}
-        </button>
-      </div>
       {helpOpen ? <HelpDialog open onOpenChange={setHelpOpen} /> : null}
     </CenterLayout>
   )

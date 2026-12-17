@@ -7,7 +7,7 @@ import { NoAgentsNotice } from '@/components/AgentIssueCards'
 import { PageHeader } from '@/components/PageHeader'
 import { ProjectCard } from '@/components/ProjectCard'
 import { PromoteDialog } from '@/components/PromoteDialog'
-import { SessionListItem } from '@/components/SessionListItem'
+import { SessionList, SessionListItem } from '@/components/SessionListItem'
 import { readyAgents } from '@/stores/nodes'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
 import { nodeSystemLabel } from '@/lib/nodeSystem'
@@ -166,7 +166,7 @@ export function NodeHomePage() {
                 {scratch.map((s) => (
                   <li key={s.id} className="flex items-stretch gap-2">
                     <div className="min-w-0 flex-1">
-                      <SessionListItem session={s} />
+                      <SessionListItem session={s} card />
                     </div>
                     <Button variant="outline" size="sm" className="self-center" disabled={offline} onClick={() => setPromote(s.id)}>
                       {t('session.promote')}
@@ -184,13 +184,11 @@ export function NodeHomePage() {
             {recent.length === 0 ? (
               <p className="text-sm text-fg-subtle">{t('node.recentEmpty')}</p>
             ) : (
-              <ul className="space-y-2">
+              <SessionList testId="node-recent-list">
                 {recent.map((s) => (
-                  <li key={s.id}>
-                    <SessionListItem session={s} showProject />
-                  </li>
+                  <SessionListItem key={s.id} session={s} showProject />
                 ))}
-              </ul>
+              </SessionList>
             )}
           </section>
 

@@ -106,7 +106,10 @@ describe('SessionListItem: follow-up and unread', () => {
   it('drops the preview line when it repeats the title', () => {
     const { rerender } = render(<SessionListItem session={seed({ title: 'Fix the login bug', preview: 'Fix the login bug' })} />)
     expect(screen.getAllByText('Fix the login bug')).toHaveLength(1)
+    expect(screen.queryByTestId('session-list-preview')).toBeNull()
     rerender(<SessionListItem session={item({ title: 'Fix the login bug', preview: 'Done: the token is refreshed now' })} />)
-    expect(screen.getByText('Done: the token is refreshed now')).toBeInTheDocument()
+    // 摘要跟在第二行的 agent / 模型后面：「 — 摘要」
+    expect(screen.getByTestId('session-list-preview')).toHaveTextContent('— Done: the token is refreshed now')
+    expect(screen.getByTestId('session-list-meta')).toContainElement(screen.getByTestId('session-list-preview'))
   })
 })

@@ -1,6 +1,6 @@
 import { useLibraryNodes } from '@/features/flows/library/store'
-import { Bot, Workflow } from 'lucide-react'
-import { Fragment, useMemo, useState, type HTMLAttributes, type ReactNode } from 'react'
+import { Blend, Workflow } from 'lucide-react'
+import { createContext, Fragment, useContext, useMemo, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { Bell, ChevronDown, ChevronRight, CornerDownRight, Flag, LifeBuoy, ListChecks, FolderGit2, FolderPlus, Inbox, LogOut, Plus, ScanLine, ScrollText, Search, Settings, Shield, Trash2, User } from 'lucide-react'
@@ -24,6 +24,9 @@ import { useEnroll } from '@/stores/enroll'
 import { shortNodeId } from '@/lib/ids'
 import { useNodeFilter } from '@/lib/nodeFilter'
 import { SessionDot, UnreadDot } from './StatusDot'
+import { AgentGlyph } from './AgentGlyph'
+import { SessionTime } from './SessionTime'
+import { useAgentLabel } from '@/features/session/agentLabel'
 import { useHub } from '@/stores/hub'
 import { useNewProject } from '@/stores/newProject'
 import { useNodes } from '@/stores/nodes'
@@ -40,6 +43,12 @@ import { RemoveDeviceDialog } from './RemoveDeviceDialog'
 import { SignOutDialog } from './SignOutDialog'
 
 const RECENT_PER_PROJECT = 5
+
+/**
+ * 左栏里出现了两种以上 agent：这时每行在状态点后面画 agent 的图形。大多数人只用一种 agent，每行都画同一个图形只是噪音，
+ * 混用时它才有区分作用（web/DESIGN.md「组件约定」左栏的行）。
+ */
+const MixedAgentsContext = createContext(false)
 
 /**
  * 「新建项目」默认建在哪个节点：页面当前所在的节点（在勾选里的话），否则第一个勾选的；对话框里还能换。
@@ -61,6 +70,11 @@ function isWaiting(s: SessionItem): boolean {
 /** 一行上和标注有关的两个字段：未读小红点、是否标了「完成后提醒」。 */
 function marksOf(s: SessionItem): { unread: boolean; followUp?: true } {
   return { unread: isUnread(s), ...(isFollowUp(s) ? { followUp: true as const } : {}) }
+}
+
+/** `SessionRow` 里从会话本身取的那些字段。 */
+function rowOf(s: SessionItem) {
+  return { nodeId: s.node_id, id: s.id, title: s.title, agent: s.agent, at: s.updated_at_ms, status: displayStatus(s), pending: s.pending_permissions, branch: s.worktree?.branch, ...marksOf(s) }
 }
 
 /**
@@ -214,7 +228,8 @@ function TwinEntry({ onNavigate }: { onNavigate?: () => void }) {
   const path = useRouterState({ select: (s) => s.location.pathname })
   if (!twin && !rules && !flows) return null
   const current = path === '/flows' || path.startsWith('/flows/') || path === '/rules' || path === '/twin' || path.startsWith('/twin/')
-  const Icon = twin ? Bot : rules ? ScrollText : Workflow
+  // Twin 有自己的图标（Blend：两个交叠的圆），不和 agent 共用 Bot（web/DESIGN.md「品牌与图标」）
+  const Icon = twin ? Blend : rules ? ScrollText : Workflow
   return (
     <div className="border-t border-border px-2 py-2" data-testid="sidebar-twin-bar">
       <Link to={twin ? '/twin' : rules ? '/rules' : '/flows'} onClick={onNavigate} aria-current={current ? 'page' : undefined} data-testid="sidebar-twin" className={cn(row, current && here)}>
@@ -284,64 +299,67 @@ function SessionTree({ nodeId, onNavigate }: { nodeId: string | undefined; onNav
   )
 
   const scratch = useMemo(() => nestSessions(grouped.scratch), [grouped.scratch])
+  const mixedAgents = useMemo(() => new Set([...grouped.projects.flatMap((g) => g.sessions), ...grouped.scratch].map((s) => s.agent)).size > 1, [grouped])
 
   const showRecent = usePrefs((s) => s.sidebarRecent)
   const recent = useRecentSessions(selected, showRecent)
 
   return (
     // 自己滚动的容器会裁掉画在外面的焦点环（第一行的上沿）：里面的焦点环都画在元素内侧
-    <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 [&_:focus-visible]:-outline-offset-2" aria-label={t('sidebar.sessions')}>
-      {selected.length > 0 ? (
-        <>
-          {recent.length > 0 ? (
-            <div className="mb-2" data-testid="sidebar-recent">
-              <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('sidebar.recent')}</p>
-              {recent.map(({ session: s, childrenRunning }) => (
-                <SessionRow key={s.id} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} project={s.project ?? undefined} id={s.id} title={s.title} status={displayStatus(s)} pending={s.pending_permissions} branch={s.worktree?.branch} active={params.session === s.id} onNavigate={onNavigate} childrenRunning={childrenRunning} {...marksOf(s)} />
-              ))}
-            </div>
-          ) : null}
-          {grouped.projects.length > 0 ? (
-            <div className="flex flex-col gap-2">
-              {grouped.projects.map((g) => (
-                <ProjectBranch
-                  key={`${g.nodeId}:${g.name}`}
-                  nodeParam={paramOf(g.nodeId)}
-                  nodeName={nodeLabel(g.nodeId)}
-                  group={g}
-                  activeNode={params.node}
-                  activeSession={params.session}
-                  activeProject={params.project}
-                  onNavigate={onNavigate}
-                />
-              ))}
-            </div>
-          ) : null}
-          {scratch.top.length > 0 ? (
-            <div className="mt-2">
-              <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('sidebar.scratch')}</p>
-              {scratch.top.map((s) => (
-                <SessionBranch key={s.id} session={s} childSessions={scratch.children.get(s.id)} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} activeSession={params.session} onNavigate={onNavigate} />
-              ))}
-            </div>
-          ) : null}
-          {grouped.projects.length === 0 && grouped.scratch.length === 0 ? (
-            <div className="px-2 py-6 text-center text-sm text-fg-muted" data-testid="sidebar-empty">
-              <p>{t('sidebar.empty')}</p>
-              {/* 左栏没有单独的「新会话」按钮，没有项目就没有「＋」可点：直接在这里打开新建项目对话框 */}
-              {newProject ? (
-                <button type="button" onClick={newProject} className={cn('inline-icons mt-2 inline-flex min-h-control items-center gap-1.5 rounded-md px-2 py-1 font-medium text-accent-text hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)} data-testid="sidebar-new-project">
-                  <FolderPlus className="size-4" aria-hidden />
-                  {t('project.new')}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-        </>
-      ) : (
-        <p className="px-2 py-6 text-center text-sm text-fg-muted">{t('sidebar.noNode')}</p>
-      )}
-    </nav>
+    <MixedAgentsContext.Provider value={mixedAgents}>
+      <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 [&_:focus-visible]:-outline-offset-2" aria-label={t('sidebar.sessions')}>
+        {selected.length > 0 ? (
+          <>
+            {recent.length > 0 ? (
+              <div className="mb-2" data-testid="sidebar-recent">
+                <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('sidebar.recent')}</p>
+                {recent.map(({ session: s, childrenRunning }) => (
+                  <SessionRow key={s.id} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} project={s.project ?? undefined} {...rowOf(s)} active={params.session === s.id} onNavigate={onNavigate} childrenRunning={childrenRunning} />
+                ))}
+              </div>
+            ) : null}
+            {grouped.projects.length > 0 ? (
+              <div className="flex flex-col gap-2">
+                {grouped.projects.map((g) => (
+                  <ProjectBranch
+                    key={`${g.nodeId}:${g.name}`}
+                    nodeParam={paramOf(g.nodeId)}
+                    nodeName={nodeLabel(g.nodeId)}
+                    group={g}
+                    activeNode={params.node}
+                    activeSession={params.session}
+                    activeProject={params.project}
+                    onNavigate={onNavigate}
+                  />
+                ))}
+              </div>
+            ) : null}
+            {scratch.top.length > 0 ? (
+              <div className="mt-2">
+                <p className="px-2 py-1 text-xs font-semibold tracking-wide text-fg-muted uppercase">{t('sidebar.scratch')}</p>
+                {scratch.top.map((s) => (
+                  <SessionBranch key={s.id} session={s} childSessions={scratch.children.get(s.id)} nodeParam={paramOf(s.node_id)} nodeName={nodeLabel(s.node_id)} activeSession={params.session} onNavigate={onNavigate} />
+                ))}
+              </div>
+            ) : null}
+            {grouped.projects.length === 0 && grouped.scratch.length === 0 ? (
+              <div className="px-2 py-6 text-center text-sm text-fg-muted" data-testid="sidebar-empty">
+                <p>{t('sidebar.empty')}</p>
+                {/* 左栏没有单独的「新会话」按钮，没有项目就没有「＋」可点：直接在这里打开新建项目对话框 */}
+                {newProject ? (
+                  <button type="button" onClick={newProject} className={cn('inline-icons mt-2 inline-flex min-h-control items-center gap-1.5 rounded-md px-2 py-1 font-medium text-accent-text hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press)} data-testid="sidebar-new-project">
+                    <FolderPlus className="size-4" aria-hidden />
+                    {t('project.new')}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <p className="px-2 py-6 text-center text-sm text-fg-muted">{t('sidebar.noNode')}</p>
+        )}
+      </nav>
+    </MixedAgentsContext.Provider>
   )
 }
 
@@ -502,7 +520,7 @@ function SessionBranch({ session, childSessions, nodeParam, nodeName, activeSess
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const row = (s: SessionItem, name?: string): ReactNode => (
-    <SessionRow key={s.id} nodeParam={nodeParam} nodeName={name} id={s.id} title={s.title} status={displayStatus(s)} pending={s.pending_permissions} branch={s.worktree?.branch} active={activeSession === s.id} onNavigate={onNavigate} {...marksOf(s)} />
+    <SessionRow key={s.id} nodeParam={nodeParam} nodeName={name} {...rowOf(s)} active={activeSession === s.id} onNavigate={onNavigate} />
   )
   return (
     <Fragment>
@@ -519,24 +537,35 @@ function SessionBranch({ session, childSessions, nodeParam, nodeName, activeSess
 }
 
 /**
+ * 左栏的一行：`状态 · [agent] · 标题 ……… 标记 / 时间`。
  * `project`：不在项目树里的行（Recent）带上所属项目，不然看不出这个会话是哪个项目的。
  * `unread`：未读小红点。`followUp`：标了「完成后提醒」。`childrenRunning`：在干活的子会话数（Recent）。
+ * 行尾有标记（子会话、提醒旗、未读点、待审批数）时标记优先，时间让位（只留给读屏）。
  */
-function SessionRow({ nodeParam, nodeName, project, id, title, status, pending, branch, active, unread, followUp, childrenRunning, onNavigate }: { nodeParam: string; nodeName?: string; project?: string; id: string; title: string; status: SessionDisplayStatus; pending: number; branch?: string; active: boolean; unread?: boolean; followUp?: boolean; childrenRunning?: number; onNavigate?: () => void }) {
+function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, at, status, pending, branch, active, unread, followUp, childrenRunning, onNavigate }: { nodeParam: string; nodeId: string; nodeName?: string; project?: string; id: string; title: string; agent: string; at: number; status: SessionDisplayStatus; pending: number; branch?: string; active: boolean; unread?: boolean; followUp?: boolean; childrenRunning?: number; onNavigate?: () => void }) {
   const { t } = useTranslation()
+  const mixedAgents = useContext(MixedAgentsContext)
+  const agentLabel = useAgentLabel(nodeId, agent)
   const meta = [project, nodeName].filter(Boolean).join(' · ')
+  // 待审批数：行首已经是「!」，只有一个时不再画数字（状态没显示成等审批时照样画）；读屏总能听到数量
+  const pendingChip = pending > 0 && (pending > 1 || status !== 'waiting_permission')
+  const showUnread = !!unread && !active
+  const marked = !!childrenRunning || !!followUp || showUnread || pendingChip
   return (
     <Link
       // 分支名放在悬停提示里（左栏窄，不占位置）
       title={branch ? `${title || id}\n⑂ ${branch}` : undefined}
       data-branch={branch}
+      data-agent={agent}
       to="/n/$node/s/$session"
       params={{ node: nodeParam, session: id }}
       onClick={onNavigate}
       aria-current={active ? 'page' : undefined}
       className={cn('inline-icons flex min-h-control items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-bg-hover [@media(pointer:coarse)]:min-h-11', press, active && cn(here, 'font-medium'))}
+      data-testid="sidebar-session"
     >
       <SessionDot status={status} />
+      {mixedAgents ? <AgentGlyph agent={agent} /> : null}
       <span className={cn('min-w-0 flex-1 truncate', unread && !active && 'font-semibold')}>{title || id}</span>
       {/* 状态点是图形，状态的文字只给读屏（放在标题后面：先听到是哪个会话） */}
       <span className="sr-only">{t(`status.session.${status}`)}</span>
@@ -549,18 +578,17 @@ function SessionRow({ nodeParam, nodeName, project, id, title, status, pending, 
         </Chip>
       ) : null}
       {followUp ? <Flag className="size-3 shrink-0 text-info" aria-label={t('followUp.chip')} data-testid="sidebar-follow-up-flag" /> : null}
-      {unread && !active ? <UnreadDot /> : null}
-      {/* 待审批数：行首已经是「!」，只有一个时不再画数字（状态没显示成等审批时照样画）；读屏总能听到数量 */}
-      {pending > 0 ? (
-        pending > 1 || status !== 'waiting_permission' ? (
-          <Chip tone="warning" testId="sidebar-session-pending">
-            <span aria-hidden>{pending}</span>
-            <span className="sr-only">{t('session.pendingCount', { count: pending })}</span>
-          </Chip>
-        ) : (
+      {showUnread ? <UnreadDot /> : null}
+      {pendingChip ? (
+        <Chip tone="warning" testId="sidebar-session-pending">
+          <span aria-hidden>{pending}</span>
           <span className="sr-only">{t('session.pendingCount', { count: pending })}</span>
-        )
+        </Chip>
+      ) : pending > 0 ? (
+        <span className="sr-only">{t('session.pendingCount', { count: pending })}</span>
       ) : null}
+      <SessionTime ts={at} visuallyHidden={marked} testId="sidebar-session-time" />
+      {mixedAgents ? <span className="sr-only">{agentLabel}</span> : null}
     </Link>
   )
 }

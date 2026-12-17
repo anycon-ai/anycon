@@ -409,6 +409,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   const panel = (
     <InfoPanel
       agentLabel={agent?.label ?? summary?.agent ?? ''}
+      agentId={summary?.agent ?? agent?.id}
       status={status}
       subagents={subagents}
       backgroundCommands={bgCommands}

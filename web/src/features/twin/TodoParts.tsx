@@ -1,6 +1,6 @@
 // 清单中的 Twin 入口和经过（「经过」里每条 Twin 事件是时间线上的一张卡片，见 `HistoryCard`）；处理人变化继续走原有待发队列。
 import { useState, type ReactNode } from 'react'
-import { ArrowLeftRight, Bot, FileText, GitPullRequest, MessageCircleQuestion, Network, Undo2, UserRound, type LucideIcon } from 'lucide-react'
+import { ArrowLeftRight, Blend, FileText, GitPullRequest, MessageCircleQuestion, Network, Undo2, UserRound, type LucideIcon } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import type { TodoEvent } from '@/protocol'
@@ -108,7 +108,7 @@ export function TwinHistoryEvent({ nodeId, event, time }: { nodeId: string; even
   switch (event.kind) {
     case 'twin_decision':
       return (
-        <Frame time={time} icon={Bot} tone="accent" note={event.reason ? t('twin.agentWritten') : undefined} title={t('twin.decision', { action: t(`twin.action.${event.action}`) })} actions={run(event.run_id)}>
+        <Frame time={time} icon={Blend} tone="accent" note={event.reason ? t('twin.agentWritten') : undefined} title={t('twin.decision', { action: t(`twin.action.${event.action}`) })} actions={run(event.run_id)}>
           {event.reason ? <p className="whitespace-pre-wrap break-words">{event.reason}</p> : null}
           {event.skip_reason ? <DecisionSkip reason={event.skip_reason} detail={event.skip_detail} /> : null}
         </Frame>

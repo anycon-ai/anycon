@@ -4919,5 +4919,6 @@
       "subjectWithAccount": "{{subject}} ({{id}})",
       "placeholder": "Describe your question or request here."
     }
-  }
+  },
+  "relativeCompact": { "now": "now", "minutes": "{{count}}m", "hours": "{{count}}h", "yesterday": "1d", "days": "{{count}}d" }
 }

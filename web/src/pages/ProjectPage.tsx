@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { MissingProjectNotice } from '@/components/MissingProjectNotice'
 import { PageHeader } from '@/components/PageHeader'
 import { ProjectBadges } from '@/components/ProjectCard'
-import { SessionListItem } from '@/components/SessionListItem'
+import { SessionList, SessionListItem } from '@/components/SessionListItem'
 import { isWorking } from '@/features/session/group'
 import { isFollowUp } from '@/features/session/marks'
 import { NativeImportDialog } from '@/features/session/ui/NativeImportDialog'
@@ -201,13 +201,11 @@ export function ProjectPage({ project }: { project: string }) {
             {sessions.length === 0 ? (
               <EmptyState title={filter === 'all' ? t('project.noSessions') : t('project.noMatch')}>{filter === 'all' ? t('project.noSessionsHint') : undefined}</EmptyState>
             ) : (
-              <ul className="space-y-2">
+              <SessionList testId="project-session-list">
                 {sessions.map((s) => (
-                  <li key={s.id}>
-                    <SessionListItem session={s} />
-                  </li>
+                  <SessionListItem key={s.id} session={s} />
                 ))}
-              </ul>
+              </SessionList>
             )}
           </div>
         </div>

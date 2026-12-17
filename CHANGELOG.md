@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
+## [Unreleased]
+
+### Added
+
+- Images in a conversation open in the full-size viewer when tapped: images shown under a "Read file" tool row, and images in message text (embedded images and files on the node). An image inside a link still follows the link.
+- The image viewer can switch between fitting the window and actual size: tap the image (or the magnifier button next to its name). At actual size the image scrolls in both directions and the tapped spot stays under your finger, so wide screenshots are readable on a phone; dragging then scrolls instead of swiping the viewer closed.
+
 ## [0.6.1] - 2026-12-15
 
 ### Added

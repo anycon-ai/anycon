@@ -1,11 +1,12 @@
 // 「读文件」调用那一行下面展开的图片（docs/spec/web.md § 4.6「读文件的图片」）：点了才经 `session.read_file` 一块一块取，
-// 显示成 `blob:` 图片。路径由 daemon 从它存的事件里取，这里只给调用的 id。
+// 显示成 `blob:` 图片，点了看大图。路径由 daemon 从它存的事件里取，这里只给调用的 id。
 import { useState, type ReactNode } from 'react'
 import { AlertTriangle, ImageOff, RefreshCw } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { IMAGE_CHUNK_BYTES, IMAGE_MAX_BYTES, readToolImage } from '@/features/files/api'
 import { describeFsError } from '@/features/files/errors'
+import { ViewableImage } from '@/features/attachments/ui/ViewableImage'
 import { useAsync, useObjectUrl } from '@/features/files/hooks'
 import { baseName } from '@/features/files/paths'
 import { formatBytes } from '@/lib/format'
@@ -70,10 +71,12 @@ export function ToolImage({ nodeId, sessionId, toolCallId, path }: { nodeId: str
         {t('files.imageFailed')}
       </Message>
     )
-  else if (url)
+  else if (url && bytes)
     body = (
       <div className="scroll-thin flex max-h-[32rem] justify-center overflow-auto bg-bg-muted p-3">
-        <img src={url} alt={baseName(path)} decoding="async" referrerPolicy="no-referrer" className="max-w-full object-contain" data-testid="tool-image" onError={() => setFailed(true)} />
+        <ViewableImage image={{ url, name: baseName(path), mime: imageMime(bytes), bytes: bytes.length }} className="block" testId="tool-image-open">
+          <img src={url} alt={baseName(path)} decoding="async" referrerPolicy="no-referrer" className="max-w-full object-contain" data-testid="tool-image" onError={() => setFailed(true)} />
+        </ViewableImage>
       </div>
     )
   else body = <Loading progress={progress && progress.total > IMAGE_CHUNK_BYTES ? progress : null} />

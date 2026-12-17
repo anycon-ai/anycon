@@ -1,8 +1,9 @@
-import { memo, useState, type ComponentProps, type ReactNode } from 'react'
+import { createContext, memo, useContext, useState, type ComponentProps, type ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import { ImageOff } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import remarkGfm from 'remark-gfm'
+import { ViewableImage } from '@/features/attachments/ui/ViewableImage'
 import { LOCAL_SCHEME } from '@/features/files/localPaths'
 import { CodeBlock } from './CodeBlock'
 
@@ -25,6 +26,25 @@ function urlTransform(url: string, key: string, node: { tagName?: string }): str
   if (key === 'src' && node.tagName === 'img' && INLINE_IMAGE.test(url)) return url
   if (LOCAL_SCHEME.test(url)) return url
   return defaultUrlTransform(url)
+}
+
+/**
+ * 这段内容在 Markdown 链接里（`[![图](a.png)](链接)`）：图片就不再包成「点了看大图」的按钮——按钮不能放进链接，点了也该照链接走。
+ */
+const InLinkContext = createContext(false)
+export const useInMarkdownLink = (): boolean => useContext(InLinkContext)
+const inLink = (children: ReactNode): ReactNode => <InLinkContext.Provider value>{children}</InLinkContext.Provider>
+
+/** `data:image/png;…` 里的类型（下载时补扩展名用）；别的地址不知道类型。 */
+function dataMime(src: string): string {
+  return /^data:(image\/[a-z+.-]+)[;,]/i.exec(src)?.[1]?.toLowerCase() ?? ''
+}
+
+/** 看大图和下载时用的名字：alt，没有就取地址最后一段（`data:` 地址没有名字）。 */
+function imageName(src: string, alt: string | undefined): string {
+  if (alt) return alt
+  if (src.startsWith('data:')) return 'image'
+  return src.split(/[?#]/, 1)[0]?.split('/').pop() || 'image'
 }
 
 export type ImageSource = { kind: 'inline' } | { kind: 'static' } | { kind: 'remote'; host: string } | { kind: 'blocked' }
@@ -78,6 +98,7 @@ export function classifyImage(src: string, origin: string = location.origin): Im
  */
 function MarkdownImage({ src, alt }: { src: string; alt?: string }) {
   const { t } = useTranslation()
+  const linked = useInMarkdownLink()
   const [state, setState] = useState<'idle' | 'loaded' | 'failed'>('idle')
   const kind = classifyImage(src)
   if (kind.kind === 'blocked') return alt ? <span className="text-fg-subtle">{alt}</span> : null
@@ -89,8 +110,8 @@ function MarkdownImage({ src, alt }: { src: string; alt?: string }) {
         <span className="min-w-0 truncate">{t('markdown.openImage', { host: kind.host })}</span>
       </a>
     )
-  if (kind.kind === 'inline' || kind.kind === 'static' || state === 'loaded')
-    return (
+  if (kind.kind === 'inline' || kind.kind === 'static' || state === 'loaded') {
+    const img = (
       <img
         src={src}
         alt={alt ?? ''}
@@ -101,6 +122,14 @@ function MarkdownImage({ src, alt }: { src: string; alt?: string }) {
         onError={() => kind.kind === 'remote' && setState('failed')}
       />
     )
+    // 远程图片不给看大图：CSP 本来就拦，大图里的下载也不能指向别的主机
+    if (linked || kind.kind === 'remote') return img
+    return (
+      <ViewableImage image={{ url: src, name: imageName(src, alt), mime: dataMime(src) }} className="align-top" testId="md-image-open">
+        {img}
+      </ViewableImage>
+    )
+  }
   return (
     <button
       type="button"
@@ -160,12 +189,16 @@ export const Markdown = memo(function Markdown({ text, streaming, local }: { tex
           a: ({ node: _n, ...props }: ComponentProps<'a'> & { node?: unknown }) => {
             if (local && typeof props.href === 'string' && isLocalUrl(local, props.href)) {
               const path = local.resolve(props.href)
-              if (path !== null) return local.link(path, props.children)
-              return local.unresolved ? local.unresolved(props.href, props.children) : <span>{props.children}</span>
+              if (path !== null) return local.link(path, inLink(props.children))
+              return local.unresolved ? local.unresolved(props.href, inLink(props.children)) : <span>{props.children}</span>
             }
             // `file:` / 盘符路径没人处理：不能变成可点的 href
             if (typeof props.href === 'string' && LOCAL_SCHEME.test(props.href)) return <span>{props.children}</span>
-            return <a {...props} target="_blank" rel="noopener noreferrer" />
+            return (
+              <a {...props} target="_blank" rel="noopener noreferrer">
+                {inLink(props.children)}
+              </a>
+            )
           },
           img: ({ node: _n, src, alt }: ComponentProps<'img'> & { node?: unknown }) => {
             if (local && typeof src === 'string' && src !== '' && isLocalUrl(local, src)) {

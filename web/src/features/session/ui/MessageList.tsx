@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, Loader2 } from 'lucide-react'
 import { Collapsible } from 'radix-ui'
@@ -6,16 +6,20 @@ import { useTranslation } from 'react-i18next'
 import type { PermissionRespondParams } from '@/protocol'
 import type { PendingMessage } from '@/stores/drafts'
 import { scrollBehavior } from '@/lib/motion'
+import { usePrefs } from '@/stores/prefs'
 import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { errorSeverity } from '../errors'
-import { latestSyncBlock, type ActivityInfo, type Block, type UserBlock } from '../reducer'
+import { latestSyncBlock, type ActivityInfo, type Block, type PermissionBlock, type UserBlock } from '../reducer'
+import { pairApprovals } from '../approvals'
 import type { LiveFinish } from '../liveTurn'
-import { toolTree } from '../subagents'
+import { subagentState, toolTree } from '../subagents'
+import { planSteps, summarizeSteps, type StepInfo } from '../steps'
 import { AssistantMessage, ErrorView, PendingBubble, PlanCard, SystemLine, ThinkingView, ToolNode, TurnDivider, TurnUsage, UserBubble, type ConflictActions } from './Messages'
 import { ActivityLine, NoticeLine } from './Notices'
 import { inRewind, rewoundRanges } from '../rewind'
 import { PermissionCard, type SettledReason } from './PermissionCard'
+import { LiveSteps, StepGroup, StepGroupsContext, type StepGroupsState } from './StepGroup'
 import { TaskLiveContext, TaskPanel } from './Tasks'
 
 /** 超过这个行数才启用虚拟化；更短的会话全部渲染（更稳，E2E 也更好查）。 */
@@ -91,10 +95,51 @@ export interface MessageListProps {
   git?: { merging?: boolean; busy?: boolean; onResolve: () => void; onAbort: () => void }
   /** 用户看着时实时结束的那个 turn（`useLiveTurnEnd`）：它的收尾行画对勾，`animate` 时描一遍。 */
   liveFinish?: LiveFinish | null
+  /** 这一轮还在进行：排在最后的那段连续步骤只露出最近 3 步，不收成摘要（`steps.ts`）。 */
+  running?: boolean
 }
 
-/** `line`：一行灰字的块（思考、工具、系统提示、答复过的审批）。连着的几行之间只留很小的间距，像一张列表。`seq`：产生这一行的块的第一个事件的 seq。 */
-type Row = { key: string; node: ReactNode; line?: boolean; seq?: number }
+/**
+ * `line`：一行灰字的块（思考、工具、系统提示、答复过的审批）。连着的几行之间只留很小的间距，像一张列表。`seq`：产生这一行的块的第一个事件的 seq。
+ * `step`：思考行、工具行（一段连续步骤里的一行，见 `steps.ts`）。
+ */
+type Row = { key: string; node: ReactNode; line?: boolean; seq?: number; step?: StepInfo }
+
+/** 消息流那一层读的外观设置：传给 `buildRows`（它不是组件，不能自己读 store）。 */
+interface RowOptions {
+  thinkingHidden: boolean
+  /** 「工具步骤：全部显示」：不分组。 */
+  allSteps: boolean
+}
+
+/**
+ * 把连续步骤按 `planSteps` 收起来：结束的长段换成一行摘要，进行中的那段把较早的收进「前面还有 N 步」。
+ * 摘要行的 key 是这一段第一行的 key 加前缀，展开状态按它记；`focusSeq` 落在这一段里时自动展开。
+ */
+function groupSteps(rows: Row[], live: boolean, opts: RowOptions, focusSeq: number | null | undefined): Row[] {
+  const plan = planSteps(rows.map((r) => r.step), { liveTail: live, all: opts.allSteps })
+  const contains = (indices: number[]): boolean => {
+    if (focusSeq == null) return false
+    const first = rows[indices[0]!]!.seq
+    const next = rows[indices.at(-1)! + 1]?.seq
+    return first !== undefined && first <= focusSeq && (next === undefined || focusSeq < next)
+  }
+  return plan.map((item): Row => {
+    if (item.type === 'row') return rows[item.index]!
+    if (item.type === 'summary') {
+      const first = rows[item.indices[0]!]!
+      const id = `steps-${first.key}`
+      const items = item.indices.map((i) => rows[i]!)
+      return { key: id, seq: first.seq, line: true, node: <StepGroup id={id} summary={summarizeSteps(items.map((r) => r.step!))} items={items} focus={contains(item.indices)} /> }
+    }
+    const indices = [...item.hidden, ...item.shown].sort((a, b) => a - b)
+    const first = rows[indices[0]!]!
+    const id = `steps-${first.key}`
+    const hidden = new Set(item.hidden)
+    const items = indices.map((i) => ({ ...rows[i]!, hidden: hidden.has(i) }))
+    return { key: id, seq: first.seq, line: true, node: <LiveSteps id={id} items={items} hidden={item.hidden.length} focus={contains(item.hidden)} /> }
+  })
+}
 
 /** 定位后高亮多久（和 index.css 里 `.search-flash` 的动画时长一致）。 */
 const FLASH_MS = 2200
@@ -152,8 +197,8 @@ function RewoundRows({ count, rows, focus, restoreAction }: { count: number; row
   )
 }
 
-function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t']): Row[] {
-  const rows: Row[] = []
+function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'], opts: RowOptions): Row[] {
+  let rows: Row[] = []
   // 错误行的重试发送最后一条用户消息。它已在气泡里有重发入口时，只保留气泡上的入口。
   const lastUser = p.blocks.findLast((b) => b.type === 'user')
   // 「自动」模式不可用的说明只给最新的一条错误：更早的 invalid_settings 另有原因
@@ -180,6 +225,16 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
   // 最后一轮从源会话末尾分叉（和「⋯」菜单里的「分叉」一样），更早的轮次带 `at_turn`
   const lastDone = visible.findLast((b) => b.type === 'turn_done')
   const tree = toolTree(visible)
+  // 已允许的工具审批并进它批准的那次调用（approvals.ts）：审批自己不再单独一行
+  const approvalOf = new Map<string, PermissionBlock>()
+  const merged = new Set<string>()
+  const byKey = new Map(visible.map((b): [string, Block] => [b.key, b]))
+  for (const [permKey, toolKey] of pairApprovals(visible)) {
+    const pb = byKey.get(permKey)
+    if (pb?.type !== 'permission') continue
+    approvalOf.set(toolKey, pb)
+    merged.add(permKey)
+  }
   // 这一轮 agent 说的全部文字：turn_done 那一行的「复制」用
   let turnText: string[] = []
   for (const b of visible) {
@@ -193,8 +248,8 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
           const folded = buildRows({
             ...p, blocks: historical, pending: [], readOnly: true, sessionId: undefined, onRespond: undefined,
             onRewind: undefined, onRestoreRewound: undefined, onResendMessage: undefined, onRetryTurn: undefined, onFork: undefined, activity: null, git: undefined,
-            liveFinish: null,
-          }, t)
+            liveFinish: null, running: false,
+          }, t, opts)
           const focusedUser = historical.some((block) => block.type === 'user' && block.seq === p.focusSeq)
           const focus = p.focusSeq != null && (focusedUser || inRewind(b, p.focusSeq, false))
           const restoreAction = b === ranges.at(-1) && p.onRestoreRewound ? (
@@ -228,16 +283,28 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
         rows.push({ key: b.key, node: <TurnDivider turnId={b.turnId} ts={b.ts} agentStarted={b.agentStarted} /> })
         break
       case 'thinking':
-        rows.push({ key: b.key, node: <ThinkingView block={b} />, line: true })
+        // 想完了却没有内容的思考块不占一行（ThinkingView 也不画它），否则会多出一段空的行间距
+        // 外观设置里隐藏了思考的，也不算一步
+        if ((b.done && !b.text.trim()) || opts.thinkingHidden) break
+        rows.push({ key: b.key, node: <ThinkingView block={b} />, line: true, step: { kind: 'thinking', failed: false, running: !b.done } })
         break
       case 'assistant':
         if (b.text.trim()) turnText.push(b.text.trim())
         rows.push({ key: b.key, node: <AssistantMessage block={b} readOnly={p.readOnly} /> })
         break
-      case 'tool':
+      case 'tool': {
         if (tree.nested.has(b.key)) break
-        rows.push({ key: b.key, node: <ToolNode block={b} tree={tree} />, line: true })
+        const approval = approvalOf.get(b.key)
+        // 子 agent 算一步，它内部的调用不算（它们收在子 agent 的块里）
+        const state = subagentState(b, p.tasksLive ?? true)
+        rows.push({
+          key: b.key,
+          node: <ToolNode block={b} tree={tree} approval={approval ? { block: approval, deviceLabel: p.deviceLabel } : undefined} />,
+          line: true,
+          step: { kind: b.category, failed: state === 'error', running: state === 'running' || state === 'background' },
+        })
         break
+      }
       case 'task':
         rows.push({ key: b.key, node: <TaskPanel task={b.task} /> })
         break
@@ -249,6 +316,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
         rows.push({ key: b.key, node: <PlanCard block={b} /> })
         break
       case 'permission':
+        if (merged.has(b.key)) break
         rows.push({
           key: b.key,
           node: (
@@ -292,6 +360,7 @@ function buildRows(p: MessageListProps, t: ReturnType<typeof useTranslation>['t'
     }
     for (let i = start; i < rows.length; i++) rows[i]!.seq ??= b.seq
   }
+  rows = groupSteps(rows, !!p.running, opts, p.focusSeq)
   if (p.activity) rows.push({ key: 'activity', node: <ActivityLine activity={p.activity} />, line: true })
   for (const m of p.pending) {
     rows.push({
@@ -313,7 +382,25 @@ export function MessageList(props: MessageListProps) {
 
 function MessageListView(props: MessageListProps) {
   const { t } = useTranslation()
-  const rows = buildRows(props, t)
+  const thinkingHidden = usePrefs((s) => s.thinkingDisplay === 'hidden')
+  const allSteps = usePrefs((s) => s.toolSteps === 'all')
+  const rows = buildRows(props, t, { thinkingHidden, allSteps })
+  // 收起的步骤哪几段展开了（按这一段第一行的 key）：放在这里，行被虚拟化卸掉再装回来也不丢
+  const [openSteps, setOpenSteps] = useState<ReadonlySet<string>>(() => new Set())
+  const stepGroups = useMemo<StepGroupsState>(
+    () => ({
+      open: openSteps,
+      setOpen: (id, open) =>
+        setOpenSteps((cur) => {
+          if (cur.has(id) === open) return cur
+          const next = new Set(cur)
+          if (open) next.add(id)
+          else next.delete(id)
+          return next
+        }),
+    }),
+    [openSteps],
+  )
   const scrollRef = useRef<HTMLDivElement>(null)
   const [following, setFollowing] = useState(true)
   const [unseen, setUnseen] = useState(false)
@@ -419,54 +506,56 @@ function MessageListView(props: MessageListProps) {
   }, [props.scrollToRequest])
 
   return (
-    <div className="relative min-h-0 flex-1">
-      <div ref={scrollRef} onScroll={onScroll} className="scroll-thin h-full overflow-y-auto" data-testid="message-list">
-        {/* 虚拟化时 relative：行容器的 offsetTop 相对这里量，也就是它在滚动内容里的偏移 */}
-        <div className={cn('chat-column py-4', props.bottomInset && 'pb-[calc(6.5rem+env(safe-area-inset-bottom))]', virtual && 'relative')}>
-          {props.hasMoreOlder ? (
-            <div className="flex justify-center pb-3">
-              <Button variant="outline" size="sm" className="rounded-full bg-surface" onClick={props.onLoadOlder} disabled={props.loadingOlder} data-testid="load-older">
-                {props.loadingOlder ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                {t('session.loadOlder')}
-              </Button>
-            </div>
-          ) : null}
-          {virtual ? (
-            // 行绝对定位在自己的容器里，容器排在顶部留白和「加载更早」后面，第一行不会压在按钮上；`v.start` 含 scrollMargin，要减回去
-            <div ref={listRef} className="relative" style={{ height: virtualizer.getTotalSize() }} data-testid="message-rows">
-              {virtualizer.getVirtualItems().map((v) => {
-                const row = rows[v.index]
-                if (!row) return null
-                return (
-                  <div key={row.key} data-index={v.index} ref={virtualizer.measureElement} className={cn('absolute inset-x-0 top-0', rowGap(rows, v.index), flash === row.key && 'search-flash')} style={{ transform: `translateY(${v.start - scrollMargin}px)` }}>
-                    {row.node}
-                  </div>
-                )
-              })}
-            </div>
-          ) : (
-            rows.map((row, i) => (
-              <div key={row.key} data-index={i} className={cn(rowGap(rows, i), flash === row.key && 'search-flash')}>
-                {row.node}
+    <StepGroupsContext.Provider value={stepGroups}>
+      <div className="relative min-h-0 flex-1">
+        <div ref={scrollRef} onScroll={onScroll} className="scroll-thin h-full overflow-y-auto" data-testid="message-list">
+          {/* 虚拟化时 relative：行容器的 offsetTop 相对这里量，也就是它在滚动内容里的偏移 */}
+          <div className={cn('chat-column py-4', props.bottomInset && 'pb-[calc(6.5rem+env(safe-area-inset-bottom))]', virtual && 'relative')}>
+            {props.hasMoreOlder ? (
+              <div className="flex justify-center pb-3">
+                <Button variant="outline" size="sm" className="rounded-full bg-surface" onClick={props.onLoadOlder} disabled={props.loadingOlder} data-testid="load-older">
+                  {props.loadingOlder ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                  {t('session.loadOlder')}
+                </Button>
               </div>
-            ))
-          )}
+            ) : null}
+            {virtual ? (
+              // 行绝对定位在自己的容器里，容器排在顶部留白和「加载更早」后面，第一行不会压在按钮上；`v.start` 含 scrollMargin，要减回去
+              <div ref={listRef} className="relative" style={{ height: virtualizer.getTotalSize() }} data-testid="message-rows">
+                {virtualizer.getVirtualItems().map((v) => {
+                  const row = rows[v.index]
+                  if (!row) return null
+                  return (
+                    <div key={row.key} data-index={v.index} ref={virtualizer.measureElement} className={cn('absolute inset-x-0 top-0', rowGap(rows, v.index), flash === row.key && 'search-flash')} style={{ transform: `translateY(${v.start - scrollMargin}px)` }}>
+                      {row.node}
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              rows.map((row, i) => (
+                <div key={row.key} data-index={i} className={cn(rowGap(rows, i), flash === row.key && 'search-flash')}>
+                  {row.node}
+                </div>
+              ))
+            )}
+          </div>
         </div>
+        {props.finding ? (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-bg/60" role="status" aria-busy="true" data-testid="message-list-finding">
+            <span className="inline-flex items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted shadow-pop">
+              <Loader2 className="size-4 animate-spin" aria-hidden />
+              {t('session.findingMessage')}
+            </span>
+          </div>
+        ) : null}
+        {!following && unseen ? (
+          // 只有一个圆形向下箭头，文字放进 aria-label / title
+          <Button variant="outline" size="icon" className={cn('absolute left-1/2 -translate-x-1/2 rounded-full bg-surface shadow-pop', props.bottomInset ? 'bottom-[calc(6rem+env(safe-area-inset-bottom))]' : 'bottom-3')} aria-label={t('session.newMessages')} title={t('session.newMessages')} onClick={() => { followingRef.current = true; setFollowing(true); setUnseen(false); scrollToBottom() }} data-testid="new-messages">
+            <ArrowDown className="size-4" />
+          </Button>
+        ) : null}
       </div>
-      {props.finding ? (
-        <div className="absolute inset-0 z-10 flex items-center justify-center bg-bg/60" role="status" aria-busy="true" data-testid="message-list-finding">
-          <span className="inline-flex items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted shadow-pop">
-            <Loader2 className="size-4 animate-spin" aria-hidden />
-            {t('session.findingMessage')}
-          </span>
-        </div>
-      ) : null}
-      {!following && unseen ? (
-        // 只有一个圆形向下箭头，文字放进 aria-label / title
-        <Button variant="outline" size="icon" className={cn('absolute left-1/2 -translate-x-1/2 rounded-full bg-surface shadow-pop', props.bottomInset ? 'bottom-[calc(6rem+env(safe-area-inset-bottom))]' : 'bottom-3')} aria-label={t('session.newMessages')} title={t('session.newMessages')} onClick={() => { followingRef.current = true; setFollowing(true); setUnseen(false); scrollToBottom() }} data-testid="new-messages">
-          <ArrowDown className="size-4" />
-        </Button>
-      ) : null}
-    </div>
+    </StepGroupsContext.Provider>
   )
 }

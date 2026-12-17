@@ -1,7 +1,8 @@
 import { lazy, Suspense, useState, type ReactNode } from 'react'
-import { AlertTriangle, ChevronRight, Clock, ExternalLink, FileEdit, FileText, Globe, HelpCircle, Lock, Puzzle, Search, ShieldAlert, ShieldQuestion, SquareTerminal, Users } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Clock, ExternalLink, HelpCircle, Lock, ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { PermissionOption, PermissionOptionKind, PermissionRespondParams, Question, ToolCategory } from '@/protocol'
+import type { TFunction } from 'i18next'
+import type { PermissionOption, PermissionOptionKind, PermissionRespondParams, Question } from '@/protocol'
 import { Markdown } from '@/components/Markdown'
 import { isRecord } from '@/lib/guards'
 import { safeHttpUrl } from '@/lib/url'
@@ -15,21 +16,14 @@ import { RecordAsRule } from '@/features/rules/ui/RecordAsRule'
 import { AlwaysDoThis } from '@/features/rules/ui/AlwaysDoThis'
 import { openAfterAgentAnswer } from '@/features/rules/followUp'
 import type { PermissionBlock } from '../reducer'
-import { diffStats, syntheticDiff, toolFileChanges } from '../text'
+import { diffStats, syntheticDiff, toolDescription, toolFileChanges } from '../text'
 import { useSessionLocalFiles } from './localFilesContext'
+import { CATEGORY_ICON } from './toolIcons'
+import { ToolHead } from './ToolHead'
+import { useWorkDir } from './workDirContext'
+import { displayPath, sameDir } from '../displayPath'
 
 const DiffView = lazy(() => import('./DiffView').then((m) => ({ default: m.DiffView })))
-
-const CATEGORY_ICON: Record<ToolCategory, typeof SquareTerminal> = {
-  shell: SquareTerminal,
-  file_edit: FileEdit,
-  file_read: FileText,
-  search: Search,
-  web: Globe,
-  subagent: Users,
-  mcp: Puzzle,
-  other: Puzzle,
-}
 
 /**
  * 答复按钮的外观（DESIGN.md「按钮」：一个区域至多一个主按钮）。
@@ -83,22 +77,7 @@ export function PermissionCard({ block, deviceLabel, onRespond, busy, targetMode
 
   if (block.resolved) {
     const { answers, message } = block.resolved
-    const opt = block.options.find((o) => o.id === block.resolved?.optionId)
-    const allowed = opt ? optionTone(opt.kind) === 'allow' : true
-    const who = deviceLabel(block.resolved.byDevice)
-    // daemon 自己答复的（目录变了自动拒绝、超时、取消）：不是某台设备，也不能把原始的 "daemon" 当设备名显示
-    const auto = block.resolved.byDevice === 'daemon'
-    const text = auto
-      ? block.kind === 'question' || !opt
-        ? t('permission.resolvedAuto')
-        : allowed
-          ? t('permission.allowedAuto')
-          : t('permission.deniedAuto')
-      : block.kind === 'question'
-        ? t(allowed ? 'permission.answeredBy' : 'permission.skippedBy', { device: who })
-        : opt
-          ? t(allowed ? 'permission.allowedBy' : 'permission.deniedBy', { device: who })
-          : t('permission.resolvedBy', { device: who })
+    const { text, opt, auto } = resolution(block, deviceLabel, t)
     // 问题和回答留在对话里（旧事件没记回答，只剩一行）；答复附的话（拒绝理由、跳过说明）跟在下面
     const qa = block.kind === 'question' && answers ? <AnsweredQuestions questions={block.detail.questions ?? []} answers={answers} /> : null
     const note = message ? (
@@ -176,8 +155,19 @@ export function PermissionCard({ block, deviceLabel, onRespond, busy, targetMode
         <div className="flex items-start gap-2">
           <HeaderIcon className={cn('mt-0.5 size-4 shrink-0', danger ? 'text-danger' : 'text-warning')} aria-hidden />
           <div className="min-w-0 flex-1">
-            {/* 标题可能很长（多文件补丁带着几个绝对路径）：窄屏上折行，不撑出屏幕 */}
-            <p className="text-sm font-semibold [overflow-wrap:anywhere]">{block.title}</p>
+            {/*
+              补丁内容未知时只有标题说得清要做什么（还可能顺带放开一个目录的写权限）：照原样显示标题。
+              shell 命令没有说明时也用原来的标题：命令全文就在下面的 `$ …` 框里，标题再写一遍是重复
+            */}
+            {block.kind === 'tool' && block.detail.tool && !unknown && !(block.detail.tool.category === 'shell' && !toolDescription({ input: block.detail.tool.input, detail: block.detail.tool.detail })) ? (
+              // 和对话里的工具行一样是「动词 · 对象」；标题可能很长（多文件补丁带着几个绝对路径）：窄屏上折行，不撑出屏幕
+              <p className="text-sm font-semibold" data-testid="permission-head">
+                <ToolHead wrap tool={{ category: block.detail.tool.category, name: block.detail.tool.tool, title: block.title, input: block.detail.tool.input, detail: block.detail.tool.detail }} />
+              </p>
+            ) : (
+              // 标题可能很长：窄屏上折行，不撑出屏幕
+              <p className="text-sm font-semibold [overflow-wrap:anywhere]">{block.title}</p>
+            )}
             {block.kind === 'tool' ? <ToolSummary block={block} unknownContent={unknown} /> : null}
           </div>
           <Chip tone={danger ? 'danger' : 'warning'}>{danger ? t('permission.dangerous') : t('permission.waiting')}</Chip>
@@ -351,6 +341,80 @@ function ExpiryNote({ at }: { at: number }) {
  * 作废的（`settled`）只是一行字，没有任何按钮（同一个请求不能再答复）。
  * `below`：一直显示在这一行下面的内容（问题和回答、答复附的话）。
  */
+/**
+ * 已答复的请求「谁、怎么答的」：daemon 自己答复的（规则自动允许、目录变了自动拒绝、超时、取消）不是某台设备，
+ * 也不能把原始的 "daemon" 当设备名显示。
+ */
+function resolution(block: PermissionBlock, deviceLabel: (deviceId: string) => string, t: TFunction): { text: string; opt: PermissionOption | undefined; auto: boolean } {
+  const resolved = block.resolved
+  const opt = block.options.find((o) => o.id === resolved?.optionId)
+  const allowed = opt ? optionTone(opt.kind) === 'allow' : true
+  const who = deviceLabel(resolved?.byDevice ?? '')
+  const auto = resolved?.byDevice === 'daemon'
+  const text = auto
+    ? block.kind === 'question' || !opt
+      ? t('permission.resolvedAuto')
+      : allowed
+        ? t('permission.allowedAuto')
+        : t('permission.deniedAuto')
+    : block.kind === 'question'
+      ? t(allowed ? 'permission.answeredBy' : 'permission.skippedBy', { device: who })
+      : opt
+        ? t(allowed ? 'permission.allowedBy' : 'permission.deniedBy', { device: who })
+        : t('permission.resolvedBy', { device: who })
+  return { text, opt, auto }
+}
+
+/** 并进工具行的审批（`pairApprovals`）：原来那一行审批记录的块和把设备 id 翻成显示名的函数。 */
+export interface MergedApproval {
+  block: PermissionBlock
+  deviceLabel: (deviceId: string) => string
+}
+
+/** 整句：「已由 你 允许（本次会话都允许）」。 */
+function approvalSentence({ block, deviceLabel }: MergedApproval, t: TFunction): string {
+  const { text, opt } = resolution(block, deviceLabel, t)
+  return opt ? `${text} (${opt.label})` : text
+}
+
+/**
+ * 工具行末尾的小标记：盾牌 + 「已允许」；「本次会话都允许」「规则自动允许」各有各的说法。悬停看整句；读屏读整句
+ * （短词对读屏隐藏，整句放在 sr-only 里）。沿用原来那一行的 `data-testid="permission-card"` 和 `data-option` / `data-by`。
+ */
+export function ApprovalBadge({ approval }: { approval: MergedApproval }) {
+  const { t } = useTranslation()
+  const { block } = approval
+  const { opt, auto } = resolution(block, approval.deviceLabel, t)
+  const short = auto ? t('permission.badge.auto') : opt?.kind === 'allow_always' ? t('permission.badge.session') : t('permission.badge.allowed')
+  const sentence = approvalSentence(approval, t)
+  return (
+    <span className="flex shrink-0 items-center gap-1 text-xs" title={sentence} data-testid="permission-card" data-state="resolved" data-option={block.resolved?.optionId ?? ''} data-by={auto ? 'daemon' : undefined}>
+      <ShieldCheck className="size-3.5" aria-hidden />
+      <span aria-hidden>{short}</span>
+      <span className="sr-only">{sentence}</span>
+    </span>
+  )
+}
+
+/** 工具行展开后输出上面的第一行：整句，后面跟答复附的话。 */
+export function ApprovalNote({ approval }: { approval: MergedApproval }) {
+  const { t } = useTranslation()
+  const message = approval.block.resolved?.message
+  return (
+    <div className="text-sm text-fg-muted" data-testid="tool-approval">
+      <p className="flex items-center gap-1.5">
+        <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
+        {approvalSentence(approval, t)}
+      </p>
+      {message ? (
+        <p className="mt-1 border-l-2 border-border pl-3 whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="permission-message">
+          {message}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
 function ResolvedLine({ block, testState, danger, extra, below, children }: { block: PermissionBlock; testState: 'resolved' | 'settled'; danger?: boolean; extra: Record<string, string | undefined>; below?: ReactNode; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const hasDetail = testState === 'resolved' && !!block.detail.tool
@@ -411,6 +475,7 @@ function AnsweredQuestions({ questions, answers }: { questions: Question[]; answ
 
 function ToolSummary({ block, unknownContent }: { block: PermissionBlock; unknownContent?: boolean }) {
   const { t } = useTranslation()
+  const workDir = useWorkDir()
   const tool = block.detail.tool
   if (!tool) return null
   const d = tool.detail
@@ -421,6 +486,7 @@ function ToolSummary({ block, unknownContent }: { block: PermissionBlock; unknow
   const reason = block.detail.text ?? (d?.description && d.description !== headline ? d.description : null)
   const diff = tool.category === 'file_edit' ? syntheticDiff({ input: tool.input, detail: d }) : null
   const stats = diff ? diffStats(diff) : null
+  const cwd = tool.cwd && !sameDir(tool.cwd, workDir) ? displayPath(tool.cwd, workDir) : null
   return (
     <div className="mt-1 space-y-1.5">
       {headline !== null ? (
@@ -436,8 +502,12 @@ function ToolSummary({ block, unknownContent }: { block: PermissionBlock; unknow
           {reason}
         </p>
       ) : null}
-      {/* 长路径在任意位置断行：手机上不被卡片裁掉 */}
-      {tool.cwd ? <p className="font-mono text-xs text-fg-subtle [overflow-wrap:anywhere]">{t('permission.cwd', { cwd: tool.cwd })}</p> : null}
+      {/* 就在会话的工作目录里跑时不说；别的目录按工具行的规则显示（工作目录里的相对、外面的 `~` 开头），长路径在任意位置断行 */}
+      {cwd ? (
+        <p className="font-mono text-xs text-fg-subtle [overflow-wrap:anywhere]" title={cwd.full} data-testid="permission-cwd">
+          {t('permission.cwd', { cwd: cwd.dir + cwd.name })}
+        </p>
+      ) : null}
       <Disclosure
         className="text-xs"
         title={

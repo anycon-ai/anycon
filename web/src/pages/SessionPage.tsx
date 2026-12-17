@@ -50,6 +50,7 @@ import { sendQuickMessage } from '@/features/worktree/quick'
 import { useGitRefresh } from '@/features/worktree/useGitRefresh'
 import { MessageList } from '@/features/session/ui/MessageList'
 import { SessionFilesProvider, useSessionFiles } from '@/features/session/ui/LocalFiles'
+import { WorkDirContext } from '@/features/session/ui/workDirContext'
 import { ToolFilesContext, type ToolFiles } from '@/features/session/ui/toolFilesContext'
 import { describeError, describeMarkError } from '@/lib/errors'
 import { useCurrentNode, useNodeParam } from '@/lib/nav'
@@ -495,330 +496,334 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
   return (
     <SessionFilesProvider value={localFiles}>
       <ToolFilesContext.Provider value={toolFiles}>
-      <SelectionCapture />
-      <PageHeader
-        root
-        // 手机上节点状态不单独显示：节点不在线时会话状态点本身就是「离线」
-        showNodeStatus={!phone}
-        crumbs={[
-          { label: entry.name, nodeStatus: true, to: { to: '/n/$node', params: { node: nodeParam } } },
-          ...(project ? [{ label: project, to: { to: '/n/$node/p/$project', params: { node: nodeParam, project } } }] : []),
-          { label: title, onClick: () => setRenameOpen(true), actionLabel: t('info.rename'), testId: 'session-title' },
-        ]}
-        meta={
-          <>
-            {viewOptions.length > 1 && !phone ? (
-              <Segmented size="sm" ariaLabel={t('session.view.label')} value={mainView} onChange={(v) => setMainChoice({ sessionId, view: v })} testId="main-view" options={viewOptions} />
-            ) : null}
-            {summary?.todo_id ? <TodoOriginLink nodeId={nodeId} todoId={summary.todo_id} className="inline-flex min-w-0 max-w-40 shrink items-center gap-1 rounded-full bg-bg-muted px-2 py-0.5 text-xs font-medium text-fg-muted hover:text-fg max-sm:hidden" /> : null}
-            {dangerousMode ? (
-              <Chip tone="danger" testId="mode-chip-dangerous" icon={<ShieldAlert className="size-3" aria-hidden />} className="shrink-0 max-sm:hidden">
-                {modeLabel(dangerousMode.id)}
-              </Chip>
-            ) : null}
-            {offline ? (
-              <Chip tone="neutral" testId="session-status" dotOnMobile title={t('status.session.offline')} icon={<ConnectionIcon conn="peer_offline" />} className="shrink-0">
-                <span data-status="offline">{t('status.session.offline')}</span>
-              </Chip>
-            ) : (
-              // 状态各有各的形状（手机上 chip 只剩这个图标），不只靠颜色区分
-              <span className="shrink-0" data-testid="session-status" data-status={status}>
-                <Chip tone={sessionTone(status)} title={t(`status.session.${status}`)} icon={<SessionStatusIcon status={status} />} dotOnMobile>
-                  {t(`status.session.${status}`)}
+        {/* 工具行和审批卡片里的路径相对这个目录显示（和信息面板的「工作目录」同一个来源） */}
+        <WorkDirContext.Provider value={workDir}>
+        <SelectionCapture />
+        <PageHeader
+          root
+          // 手机上节点状态不单独显示：节点不在线时会话状态点本身就是「离线」
+          showNodeStatus={!phone}
+          crumbs={[
+            { label: entry.name, nodeStatus: true, to: { to: '/n/$node', params: { node: nodeParam } } },
+            ...(project ? [{ label: project, to: { to: '/n/$node/p/$project', params: { node: nodeParam, project } } }] : []),
+            { label: title, onClick: () => setRenameOpen(true), actionLabel: t('info.rename'), testId: 'session-title' },
+          ]}
+          meta={
+            <>
+              {viewOptions.length > 1 && !phone ? (
+                <Segmented size="sm" ariaLabel={t('session.view.label')} value={mainView} onChange={(v) => setMainChoice({ sessionId, view: v })} testId="main-view" options={viewOptions} />
+              ) : null}
+              {summary?.todo_id ? <TodoOriginLink nodeId={nodeId} todoId={summary.todo_id} className="inline-flex min-w-0 max-w-40 shrink items-center gap-1 rounded-full bg-bg-muted px-2 py-0.5 text-xs font-medium text-fg-muted hover:text-fg max-sm:hidden" /> : null}
+              {dangerousMode ? (
+                <Chip tone="danger" testId="mode-chip-dangerous" icon={<ShieldAlert className="size-3" aria-hidden />} className="shrink-0 max-sm:hidden">
+                  {modeLabel(dangerousMode.id)}
                 </Chip>
-              </span>
-            )}
-          </>
-        }
-        actions={
-          <>
-            <ExtractMenu key={`${nodeId}:${sessionId}`} nodeId={nodeId} sessionId={sessionId}>
-              {phone || showFork ? <>
-                {phone ? (
-                  <>
-                    {viewOptions.length > 1 ? (
-                      <>
-                        <MenuLabel>{t('session.view.label')}</MenuLabel>
-                        <MenuRadioGroup value={mainView} onValueChange={(v) => setMainChoice({ sessionId, view: v as MainView })}>
-                          {viewOptions.map((o) => (
-                            <MenuRadioItem key={o.value} value={o.value} testId={`menu-${o.testId ?? o.value}`}>
-                              <span className="inline-flex items-center gap-2">
-                                {o.title}
-                                {o.value === 'changes' && uncommitted > 0 ? <span className="rounded-full bg-bg-muted px-1.5 text-[0.6875rem] leading-4 tabular-nums">{uncommitted}</span> : null}
-                              </span>
-                            </MenuRadioItem>
-                          ))}
-                        </MenuRadioGroup>
-                        <MenuSeparator />
-                      </>
-                    ) : null}
-                    <MenuItem icon={<Flag className={followUp ? 'size-4 shrink-0 fill-current text-info' : 'size-4 shrink-0'} aria-hidden />} disabled={offline || followUpBusy} onSelect={() => changeFollowUp(!followUp)} testId="menu-follow-up">
-                      {followUp ? t('followUp.unmark') : t('followUp.mark')}
-                    </MenuItem>
-                    <MenuItem icon={<PanelRight className="size-4 shrink-0" aria-hidden />} onSelect={() => setRightDrawer(true)} testId="menu-info">
-                      {t('info.title')}
-                    </MenuItem>
-                  </>
-                ) : null}
-                {showFork ? <MenuItem icon={<ForkIcon className="size-4 shrink-0" />} disabled={!!forkReason} hint={forkReason} onSelect={() => setForkFrom({})} testId="menu-session-fork">
-                  {t('fork.action')}
-                </MenuItem> : null}
-              </> : null}
-            </ExtractMenu>
-            {phone ? null : (
-              <>
-                <FollowUpToggle on={followUp} disabled={offline || followUpBusy} onToggle={() => changeFollowUp(!followUp)} />
-                <Button variant="ghost" size="icon-bar" aria-label={t('info.toggle')} onClick={() => (xl ? setPrefs({ infoPanelOpen: !panelOpen }) : setRightDrawer(true))} data-testid="info-toggle">
-                  {xl && panelOpen ? <PanelRightClose className="size-4" /> : <PanelRight className="size-4" />}
-                </Button>
-              </>
-            )}
-          </>
-        }
-      />
-      {!offline && mirrorOffline ? (
-        <p role="status" className="border-b border-border bg-bg-muted px-4 py-2 text-sm text-fg-muted" data-testid="mirror-disconnect-status">
-          {t('mirror.sessionOffline')}
-        </p>
-      ) : null}
-      {summary?.imported_from ? (
-        <div className="border-b border-border bg-bg-muted px-4 py-2 text-sm text-fg-muted" data-testid="native-import-origin">
-          <span className="font-medium">{t(summary.imported_from.copy ? 'nativeImport.copyOrigin' : 'nativeImport.takeoverOrigin')}</span>
-          {' '}{t('nativeImport.history')}
-        </div>
-      ) : null}
-      {summary?.forked_from ? <ForkOrigin key={`${nodeId}:${summary.forked_from.session_id}`} nodeId={nodeId} nodeParam={nodeParam} source={summary.forked_from} offline={offline} /> : null}
-      {summary?.origin_session ? <CreatedByOrigin nodeId={nodeId} nodeParam={nodeParam} originId={summary.origin_session} /> : null}
-      <div className="flex min-h-0 flex-1">
-        {/* relative：手机上收起的输入框（浮动按钮）绝对定位在这一栏的底部 */}
-        <div className="relative flex min-w-0 flex-1 flex-col">
-          {showChanges ? (
-            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-3 md:p-4" data-testid="changes-view">
-              <ChangesTab key={sessionId} nodeId={nodeId} sessionId={sessionId} worktree={worktree} running={running} offline={offline} archived={archived} eventConflictFiles={eventConflictFiles} workDir={workDirFiles} dirTemplate={dirTemplate} />
-            </div>
-          ) : showPreview ? (
-            <PreviewView key={sessionId} nodeId={nodeId} sessionId={sessionId} template={previewTemplateOk} offline={offline} />
-          ) : loading ? (
-            <div className="flex-1 space-y-4 p-6">
-              <Skeleton className="ml-auto h-10 w-2/5" />
-              <Skeleton className="h-24 w-4/5" />
-              <div className="flex justify-center">
-                <Spinner label={t('session.loading')} />
+              ) : null}
+              {offline ? (
+                <Chip tone="neutral" testId="session-status" dotOnMobile title={t('status.session.offline')} icon={<ConnectionIcon conn="peer_offline" />} className="shrink-0">
+                  <span data-status="offline">{t('status.session.offline')}</span>
+                </Chip>
+              ) : (
+                // 状态各有各的形状（手机上 chip 只剩这个图标），不只靠颜色区分
+                <span className="shrink-0" data-testid="session-status" data-status={status}>
+                  <Chip tone={sessionTone(status)} title={t(`status.session.${status}`)} icon={<SessionStatusIcon status={status} />} dotOnMobile>
+                    {t(`status.session.${status}`)}
+                  </Chip>
+                </span>
+              )}
+            </>
+          }
+          actions={
+            <>
+              <ExtractMenu key={`${nodeId}:${sessionId}`} nodeId={nodeId} sessionId={sessionId}>
+                {phone || showFork ? <>
+                  {phone ? (
+                    <>
+                      {viewOptions.length > 1 ? (
+                        <>
+                          <MenuLabel>{t('session.view.label')}</MenuLabel>
+                          <MenuRadioGroup value={mainView} onValueChange={(v) => setMainChoice({ sessionId, view: v as MainView })}>
+                            {viewOptions.map((o) => (
+                              <MenuRadioItem key={o.value} value={o.value} testId={`menu-${o.testId ?? o.value}`}>
+                                <span className="inline-flex items-center gap-2">
+                                  {o.title}
+                                  {o.value === 'changes' && uncommitted > 0 ? <span className="rounded-full bg-bg-muted px-1.5 text-[0.6875rem] leading-4 tabular-nums">{uncommitted}</span> : null}
+                                </span>
+                              </MenuRadioItem>
+                            ))}
+                          </MenuRadioGroup>
+                          <MenuSeparator />
+                        </>
+                      ) : null}
+                      <MenuItem icon={<Flag className={followUp ? 'size-4 shrink-0 fill-current text-info' : 'size-4 shrink-0'} aria-hidden />} disabled={offline || followUpBusy} onSelect={() => changeFollowUp(!followUp)} testId="menu-follow-up">
+                        {followUp ? t('followUp.unmark') : t('followUp.mark')}
+                      </MenuItem>
+                      <MenuItem icon={<PanelRight className="size-4 shrink-0" aria-hidden />} onSelect={() => setRightDrawer(true)} testId="menu-info">
+                        {t('info.title')}
+                      </MenuItem>
+                    </>
+                  ) : null}
+                  {showFork ? <MenuItem icon={<ForkIcon className="size-4 shrink-0" />} disabled={!!forkReason} hint={forkReason} onSelect={() => setForkFrom({})} testId="menu-session-fork">
+                    {t('fork.action')}
+                  </MenuItem> : null}
+                </> : null}
+              </ExtractMenu>
+              {phone ? null : (
+                <>
+                  <FollowUpToggle on={followUp} disabled={offline || followUpBusy} onToggle={() => changeFollowUp(!followUp)} />
+                  <Button variant="ghost" size="icon-bar" aria-label={t('info.toggle')} onClick={() => (xl ? setPrefs({ infoPanelOpen: !panelOpen }) : setRightDrawer(true))} data-testid="info-toggle">
+                    {xl && panelOpen ? <PanelRightClose className="size-4" /> : <PanelRight className="size-4" />}
+                  </Button>
+                </>
+              )}
+            </>
+          }
+        />
+        {!offline && mirrorOffline ? (
+          <p role="status" className="border-b border-border bg-bg-muted px-4 py-2 text-sm text-fg-muted" data-testid="mirror-disconnect-status">
+            {t('mirror.sessionOffline')}
+          </p>
+        ) : null}
+        {summary?.imported_from ? (
+          <div className="border-b border-border bg-bg-muted px-4 py-2 text-sm text-fg-muted" data-testid="native-import-origin">
+            <span className="font-medium">{t(summary.imported_from.copy ? 'nativeImport.copyOrigin' : 'nativeImport.takeoverOrigin')}</span>
+            {' '}{t('nativeImport.history')}
+          </div>
+        ) : null}
+        {summary?.forked_from ? <ForkOrigin key={`${nodeId}:${summary.forked_from.session_id}`} nodeId={nodeId} nodeParam={nodeParam} source={summary.forked_from} offline={offline} /> : null}
+        {summary?.origin_session ? <CreatedByOrigin nodeId={nodeId} nodeParam={nodeParam} originId={summary.origin_session} /> : null}
+        <div className="flex min-h-0 flex-1">
+          {/* relative：手机上收起的输入框（浮动按钮）绝对定位在这一栏的底部 */}
+          <div className="relative flex min-w-0 flex-1 flex-col">
+            {showChanges ? (
+              <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-3 md:p-4" data-testid="changes-view">
+                <ChangesTab key={sessionId} nodeId={nodeId} sessionId={sessionId} worktree={worktree} running={running} offline={offline} archived={archived} eventConflictFiles={eventConflictFiles} workDir={workDirFiles} dirTemplate={dirTemplate} />
               </div>
-            </div>
-          ) : (
-            <MessageList
-              nodeId={nodeId}
-              sessionId={sessionId}
-              todoOrigin={summary?.todo_id ? <TodoOriginLink nodeId={nodeId} todoId={summary.todo_id} label={t('permission.fromTodo')} testId="permission-todo" className="inline-flex min-w-0 items-center gap-1 text-accent-text hover:underline" /> : undefined}
-              blocks={view?.blocks ?? []}
-              liveFinish={liveFinish}
-              pending={pending}
-              hasMoreOlder={open?.hasMoreOlder ?? false}
-              loadingOlder={loadingOlder}
-              onLoadOlder={() => {
-                setLoadingOlder(true)
-                // 翻页失败（节点离线 / 超时）要让用户看到，而不是留下一个未处理的 rejection
-                loadOlder(sessionId)
-                  .catch((e: unknown) => toast.error(describeError(e, t)))
-                  .finally(() => setLoadingOlder(false))
-              }}
-              deviceLabel={deviceLabel}
-              respondingIds={responding}
-              settledIds={settled}
-              onRespond={onRespond}
-              onRetryPending={(id) => void resendUnsent(nodeId, sessionId, id)}
-              onEditPending={(id) => {
-                const m = draft?.unsent.find((u) => u.message_id === id)
-                if (!m) return
-                const d = useDrafts.getState()
-                d.removeUnsent(sessionId, id)
-                d.setText(sessionId, (d.byKey[sessionId]?.text ? `${d.byKey[sessionId]!.text}\n` : '') + m.content)
-                // 附件放回输入区；已过期的（daemon 回收了）从本地缓存取回字节重新上传
-                if (m.attachments?.length) {
-                  void restoreAttachments({ draftKey: sessionId, nodeId, accepted: attachSupport?.images ?? [], files: attachSupport?.files, limits: attachSupport?.limits, notify: (n) => toast.info(describeAttachNotice(n, t)) }, m.attachments, { expired: needsReupload(m.error) }).then(({ lost }) => {
-                    if (lost > 0) toast.info(t('message.attachmentLost', { count: lost }))
-                  })
+            ) : showPreview ? (
+              <PreviewView key={sessionId} nodeId={nodeId} sessionId={sessionId} template={previewTemplateOk} offline={offline} />
+            ) : loading ? (
+              <div className="flex-1 space-y-4 p-6">
+                <Skeleton className="ml-auto h-10 w-2/5" />
+                <Skeleton className="h-24 w-4/5" />
+                <div className="flex justify-center">
+                  <Spinner label={t('session.loading')} />
+                </div>
+              </div>
+            ) : (
+              <MessageList
+                nodeId={nodeId}
+                sessionId={sessionId}
+                todoOrigin={summary?.todo_id ? <TodoOriginLink nodeId={nodeId} todoId={summary.todo_id} label={t('permission.fromTodo')} testId="permission-todo" className="inline-flex min-w-0 items-center gap-1 text-accent-text hover:underline" /> : undefined}
+                blocks={view?.blocks ?? []}
+                liveFinish={liveFinish}
+                running={running}
+                pending={pending}
+                hasMoreOlder={open?.hasMoreOlder ?? false}
+                loadingOlder={loadingOlder}
+                onLoadOlder={() => {
+                  setLoadingOlder(true)
+                  // 翻页失败（节点离线 / 超时）要让用户看到，而不是留下一个未处理的 rejection
+                  loadOlder(sessionId)
+                    .catch((e: unknown) => toast.error(describeError(e, t)))
+                    .finally(() => setLoadingOlder(false))
+                }}
+                deviceLabel={deviceLabel}
+                respondingIds={responding}
+                settledIds={settled}
+                onRespond={onRespond}
+                onRetryPending={(id) => void resendUnsent(nodeId, sessionId, id)}
+                onEditPending={(id) => {
+                  const m = draft?.unsent.find((u) => u.message_id === id)
+                  if (!m) return
+                  const d = useDrafts.getState()
+                  d.removeUnsent(sessionId, id)
+                  d.setText(sessionId, (d.byKey[sessionId]?.text ? `${d.byKey[sessionId]!.text}\n` : '') + m.content)
+                  // 附件放回输入区；已过期的（daemon 回收了）从本地缓存取回字节重新上传
+                  if (m.attachments?.length) {
+                    void restoreAttachments({ draftKey: sessionId, nodeId, accepted: attachSupport?.images ?? [], files: attachSupport?.files, limits: attachSupport?.limits, notify: (n) => toast.info(describeAttachNotice(n, t)) }, m.attachments, { expired: needsReupload(m.error) }).then(({ lost }) => {
+                      if (lost > 0) toast.info(t('message.attachmentLost', { count: lost }))
+                    })
+                  }
+                  setFocusToken((n) => n + 1)
+                }}
+                onDeletePending={(id) => {
+                  const m = draft?.unsent.find((u) => u.message_id === id)
+                  // 没发出去的消息删了，它的附件也没人要了
+                  if (m?.attachments?.length) discardRefs(nodeId, m.attachments)
+                  useDrafts.getState().removeUnsent(sessionId, id)
+                }}
+                modelLabel={modelLabel}
+                modeLabel={modeLabel}
+                autoUnavailable={autoModeUnavailable(agent, baseSettings?.mode)}
+                isDangerousMode={isDangerousMode}
+                onRetryTurn={running || offline || archived ? undefined : onRetryTurn}
+                onResendMessage={offline || archived ? undefined : onResendMessage}
+                onRewind={showRewind ? (block) => setRewindTarget({ sessionId, block }) : undefined}
+                onRestoreRewound={showRewind && agent?.capabilities?.rewind_files ? (messageId) => setRewindTarget({ sessionId, block: { messageId, content: '' } }) : undefined}
+                rewindDisabledReason={rewindDisabledReason}
+                // 每一轮末尾复制按钮旁边的分叉：agent 不支持分叉时不放（「⋯」菜单里那一项照旧带着原因）
+                onFork={showFork && agent?.capabilities?.fork ? (atTurn) => setForkFrom(atTurn === undefined ? {} : { atTurn }) : undefined}
+                forkAtTurn={!!entry.info?.capabilities.session_fork_at_turn}
+                forkDisabledReason={forkReason}
+                resentMessageIds={resent}
+                activity={isTurnActive(status) ? view?.activity : null}
+                tasksLive={tasksMayProgress}
+                scrollToRequest={scrollTo}
+                focusSeq={focusSeq}
+                onFocused={() => setFocusSeq(null)}
+                finding={finding}
+                bottomInset={composerShown && phoneComposer && composerCollapsed}
+                git={
+                  worktree
+                    ? {
+                        // 状态读不到（worktree 不可用）时当作没有合并在进行；还没读到（离线 / 刚进入）时不知道，先显示
+                        merging: gitStatus ? gitStatus.merging || gitStatus.conflicts > 0 : wtUsable ? undefined : false,
+                        busy: offline || mergeBusy || archived,
+                        onResolve: () => void sendQuickMessage(nodeId, sessionId, resolveConflictsMessage(t, worktree.branch, worktree.base), t),
+                        onAbort: () => {
+                          setMergeBusy(true)
+                          syncBase(nodeId, sessionId, { abort: true })
+                            .catch((e: unknown) => toast.error(describeGitError(e, t)))
+                            .finally(() => setMergeBusy(false))
+                        },
+                      }
+                    : undefined
                 }
-                setFocusToken((n) => n + 1)
-              }}
-              onDeletePending={(id) => {
-                const m = draft?.unsent.find((u) => u.message_id === id)
-                // 没发出去的消息删了，它的附件也没人要了
-                if (m?.attachments?.length) discardRefs(nodeId, m.attachments)
-                useDrafts.getState().removeUnsent(sessionId, id)
-              }}
-              modelLabel={modelLabel}
-              modeLabel={modeLabel}
-              autoUnavailable={autoModeUnavailable(agent, baseSettings?.mode)}
-              isDangerousMode={isDangerousMode}
-              onRetryTurn={running || offline || archived ? undefined : onRetryTurn}
-              onResendMessage={offline || archived ? undefined : onResendMessage}
-              onRewind={showRewind ? (block) => setRewindTarget({ sessionId, block }) : undefined}
-              onRestoreRewound={showRewind && agent?.capabilities?.rewind_files ? (messageId) => setRewindTarget({ sessionId, block: { messageId, content: '' } }) : undefined}
-              rewindDisabledReason={rewindDisabledReason}
-              // 每一轮末尾复制按钮旁边的分叉：agent 不支持分叉时不放（「⋯」菜单里那一项照旧带着原因）
-              onFork={showFork && agent?.capabilities?.fork ? (atTurn) => setForkFrom(atTurn === undefined ? {} : { atTurn }) : undefined}
-              forkAtTurn={!!entry.info?.capabilities.session_fork_at_turn}
-              forkDisabledReason={forkReason}
-              resentMessageIds={resent}
-              activity={isTurnActive(status) ? view?.activity : null}
-              tasksLive={tasksMayProgress}
-              scrollToRequest={scrollTo}
-              focusSeq={focusSeq}
-              onFocused={() => setFocusSeq(null)}
-              finding={finding}
-              bottomInset={composerShown && phoneComposer && composerCollapsed}
-              git={
-                worktree
-                  ? {
-                      // 状态读不到（worktree 不可用）时当作没有合并在进行；还没读到（离线 / 刚进入）时不知道，先显示
-                      merging: gitStatus ? gitStatus.merging || gitStatus.conflicts > 0 : wtUsable ? undefined : false,
-                      busy: offline || mergeBusy || archived,
-                      onResolve: () => void sendQuickMessage(nodeId, sessionId, resolveConflictsMessage(t, worktree.branch, worktree.base), t),
-                      onAbort: () => {
-                        setMergeBusy(true)
-                        syncBase(nodeId, sessionId, { abort: true })
-                          .catch((e: unknown) => toast.error(describeGitError(e, t)))
-                          .finally(() => setMergeBusy(false))
-                      },
-                    }
-                  : undefined
-              }
-            />
-          )}
+              />
+            )}
 
-          {allPending.length > 0 ? (
-            <ApprovalBanner
-              count={allPending.length}
-              title={allPending[0]!.title}
-              onReview={() => {
-                setMainChoice({ sessionId, view: 'chat' })
-                setScrollTo(null)
-                setTimeout(() => setScrollTo(allPending[0]!.request_id), 0)
-              }}
-            />
-          ) : null}
+            {allPending.length > 0 ? (
+              <ApprovalBanner
+                count={allPending.length}
+                title={allPending[0]!.title}
+                onReview={() => {
+                  setMainChoice({ sessionId, view: 'chat' })
+                  setScrollTo(null)
+                  setTimeout(() => setScrollTo(allPending[0]!.request_id), 0)
+                }}
+              />
+            ) : null}
 
-          {/* 有输入框时这一行交给输入框放（手机上收起时它在浮动按钮左边） */}
-          {composerShown || !aboveComposer ? null : <div className="chat-column flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 pt-2">{aboveComposer}</div>}
+            {/* 有输入框时这一行交给输入框放（手机上收起时它在浮动按钮左边） */}
+            {composerShown || !aboveComposer ? null : <div className="chat-column flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 pt-2">{aboveComposer}</div>}
 
-          <div className="sr-only" aria-live="polite" role="status">
-            {announce}
+            <div className="sr-only" aria-live="polite" role="status">
+              {announce}
+            </div>
+
+            {showChanges ? (
+              // 「改动」视图没有输入框：分支 chip 照样留在底部
+              gitAvailable ? (
+                <div className="shrink-0 border-t border-border px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-1.5 md:px-4" data-testid="changes-footer">
+                  {branchChip()}
+                </div>
+              ) : null
+            ) : showPreview ? null : archived ? (
+              <ArchivedBar
+                leading={branchChip()}
+                busy={unarchiving}
+                disabled={offline}
+                running={running}
+                onStop={() => void cancelTurn(nodeId, sessionId).catch((e: unknown) => toast.error(describeError(e, t)))}
+                onUnarchive={() => {
+                  setUnarchiving(true)
+                  unarchiveSession(nodeId, sessionId)
+                    .catch((e: unknown) => toast.error(describeUnarchiveError(e, t)))
+                    .finally(() => setUnarchiving(false))
+                }}
+              />
+            ) : (
+              <Composer
+                key={sessionId}
+                draftKey={sessionId}
+                collapsible={phoneComposer}
+                onCollapsedChange={setComposerCollapsed}
+                above={aboveComposer}
+                running={running}
+                queueNotice={!agent?.capabilities?.interject}
+                blockedReason={blockedReason}
+                aside={
+                  followUp && !gitAvailable ? null : (
+                    <>
+                      {followUp ? null : <FollowUpChip disabled={offline || followUpBusy} onMark={() => changeFollowUp(true)} />}
+                      {branchChip()}
+                    </>
+                  )
+                }
+                options={agent ? options : undefined}
+                attachments={attachSupport ? { nodeId, accept: attachSupport.images, files: attachSupport.files, limits: attachSupport.limits, disabledReason: offline ? t('composer.attachOffline') : undefined } : undefined}
+                focusToken={focusToken}
+                autoFocus
+                onStop={() => void cancelTurn(nodeId, sessionId).catch((e: unknown) => toast.error(describeError(e, t)))}
+                onSend={async (text, attachments) => {
+                  const r = await sendMessage(nodeId, sessionId, text, attachments)
+                  if (r.state === 'failed') toast.error(failedText(r.reason, t))
+                }}
+              />
+            )}
           </div>
 
-          {showChanges ? (
-            // 「改动」视图没有输入框：分支 chip 照样留在底部
-            gitAvailable ? (
-              <div className="shrink-0 border-t border-border px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-1.5 md:px-4" data-testid="changes-footer">
-                {branchChip()}
-              </div>
-            ) : null
-          ) : showPreview ? null : archived ? (
-            <ArchivedBar
-              leading={branchChip()}
-              busy={unarchiving}
-              disabled={offline}
-              running={running}
-              onStop={() => void cancelTurn(nodeId, sessionId).catch((e: unknown) => toast.error(describeError(e, t)))}
-              onUnarchive={() => {
-                setUnarchiving(true)
-                unarchiveSession(nodeId, sessionId)
-                  .catch((e: unknown) => toast.error(describeUnarchiveError(e, t)))
-                  .finally(() => setUnarchiving(false))
-              }}
-            />
-          ) : (
-            <Composer
-              key={sessionId}
-              draftKey={sessionId}
-              collapsible={phoneComposer}
-              onCollapsedChange={setComposerCollapsed}
-              above={aboveComposer}
-              running={running}
-              queueNotice={!agent?.capabilities?.interject}
-              blockedReason={blockedReason}
-              aside={
-                followUp && !gitAvailable ? null : (
-                  <>
-                    {followUp ? null : <FollowUpChip disabled={offline || followUpBusy} onMark={() => changeFollowUp(true)} />}
-                    {branchChip()}
-                  </>
-                )
-              }
-              options={agent ? options : undefined}
-              attachments={attachSupport ? { nodeId, accept: attachSupport.images, files: attachSupport.files, limits: attachSupport.limits, disabledReason: offline ? t('composer.attachOffline') : undefined } : undefined}
-              focusToken={focusToken}
-              autoFocus
-              onStop={() => void cancelTurn(nodeId, sessionId).catch((e: unknown) => toast.error(describeError(e, t)))}
-              onSend={async (text, attachments) => {
-                const r = await sendMessage(nodeId, sessionId, text, attachments)
-                if (r.state === 'failed') toast.error(failedText(r.reason, t))
-              }}
-            />
-          )}
+          {xl && panelOpen ? (
+            <aside className="hidden w-80 shrink-0 xl:block" aria-label={t('info.title')}>
+              {panel}
+            </aside>
+          ) : null}
         </div>
 
-        {xl && panelOpen ? (
-          <aside className="hidden w-80 shrink-0 xl:block" aria-label={t('info.title')}>
+        {!xl ? (
+          <Drawer side="right" open={rightDrawer} onOpenChange={setRightDrawer} title={t('info.title')} closeLabel={t('common.close')}>
             {panel}
-          </aside>
+          </Drawer>
         ) : null}
-      </div>
 
-      {!xl ? (
-        <Drawer side="right" open={rightDrawer} onOpenChange={setRightDrawer} title={t('info.title')} closeLabel={t('common.close')}>
-          {panel}
-        </Drawer>
-      ) : null}
-
-      {rewindTarget?.sessionId === sessionId ? (
-        <RewindDialog
-          nodeId={nodeId}
-          sessionId={sessionId}
-          messageId={rewindTarget.block.messageId}
-          disabledReason={rewindDisabledReason}
-          onClose={() => setRewindTarget(null)}
-          onRewound={(result) => {
-            if ((useSessions.getState().open[sessionId]?.view.lastSeq ?? 0) < result.seq) {
-              void catchUp(nodeId, sessionId)
-            }
-            if (result.conversation) {
-              const drafts = useDrafts.getState()
-              const previous = drafts.byKey[sessionId]?.text
-              const target = rewindTarget.block.content
-              drafts.setText(sessionId, previous && target ? `${target}\n\n${previous}` : target || previous || '')
-              setFocusToken((n) => n + 1)
-            }
-            setRewindTarget(null)
+        {rewindTarget?.sessionId === sessionId ? (
+          <RewindDialog
+            nodeId={nodeId}
+            sessionId={sessionId}
+            messageId={rewindTarget.block.messageId}
+            disabledReason={rewindDisabledReason}
+            onClose={() => setRewindTarget(null)}
+            onRewound={(result) => {
+              if ((useSessions.getState().open[sessionId]?.view.lastSeq ?? 0) < result.seq) {
+                void catchUp(nodeId, sessionId)
+              }
+              if (result.conversation) {
+                const drafts = useDrafts.getState()
+                const previous = drafts.byKey[sessionId]?.text
+                const target = rewindTarget.block.content
+                drafts.setText(sessionId, previous && target ? `${target}\n\n${previous}` : target || previous || '')
+                setFocusToken((n) => n + 1)
+              }
+              setRewindTarget(null)
+            }}
+          />
+        ) : null}
+        {forkFrom && summary ? (
+          <ForkDialog
+            nodeId={nodeId}
+            source={summary}
+            atTurn={forkFrom.atTurn}
+            agentModes={agent?.modes}
+            branchPrefix={entry.info?.worktree?.branch_prefix}
+            worktreeReady={!!entry.info?.capabilities.worktree && (!!worktree || !!projectMeta?.git?.worktree_ready)}
+            uncommitted={uncommitted}
+            disabledReason={forkReason}
+            onClose={() => setForkFrom(null)}
+            onCreated={(id) => {
+              setForkFrom(null)
+              void navigate({ to: '/n/$node/s/$session', params: { node: nodeParam, session: id } })
+            }}
+          />
+        ) : null}
+        <RenameDialog
+          open={renameOpen}
+          onOpenChange={setRenameOpen}
+          initial={title}
+          onSubmit={async (name) => {
+            await renameSession(nodeId, sessionId, name)
           }}
         />
-      ) : null}
-      {forkFrom && summary ? (
-        <ForkDialog
-          nodeId={nodeId}
-          source={summary}
-          atTurn={forkFrom.atTurn}
-          agentModes={agent?.modes}
-          branchPrefix={entry.info?.worktree?.branch_prefix}
-          worktreeReady={!!entry.info?.capabilities.worktree && (!!worktree || !!projectMeta?.git?.worktree_ready)}
-          uncommitted={uncommitted}
-          disabledReason={forkReason}
-          onClose={() => setForkFrom(null)}
-          onCreated={(id) => {
-            setForkFrom(null)
-            void navigate({ to: '/n/$node/s/$session', params: { node: nodeParam, session: id } })
-          }}
-        />
-      ) : null}
-      <RenameDialog
-        open={renameOpen}
-        onOpenChange={setRenameOpen}
-        initial={title}
-        onSubmit={async (name) => {
-          await renameSession(nodeId, sessionId, name)
-        }}
-      />
+        </WorkDirContext.Provider>
       </ToolFilesContext.Provider>
     </SessionFilesProvider>
   )

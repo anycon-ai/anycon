@@ -1933,7 +1933,29 @@
   },
   "thinking": {
     "running": "Thinking…",
-    "done": "Thought for {{seconds}} s"
+    "done": "Thought for {{seconds}} s",
+    "brief": "Thought"
+  },
+  "steps": {
+    "count_one": "{{count}} step",
+    "count_other": "{{count}} steps",
+    "part": "{{kind}} {{count}}",
+    "kind": {
+      "run": "Run",
+      "read": "Read",
+      "edit": "Edit",
+      "search": "Search",
+      "open": "Open",
+      "subagent": "Subagent",
+      "other": "Other",
+      "thinking": "Think"
+    },
+    "failed_one": "{{count}} failed",
+    "failed_other": "{{count}} failed",
+    "sentence": "{{steps}}: {{parts}}",
+    "sep": ", ",
+    "earlier_one": "{{count}} earlier step",
+    "earlier_other": "{{count}} earlier steps"
   },
   "tool": {
     "copyCommand": "Copy command",
@@ -1948,9 +1970,15 @@
     "subagentCalls_other": "{{count}} tool calls",
     "background": "running in background",
     "exitCode": "exit {{code}}",
-    "read": "Read {{path}}",
-    "search": "Search “{{query}}”",
-    "searchResults": "Search “{{query}}” → {{count}} results",
+    "verb": {
+      "edit": "Edit",
+      "read": "Read",
+      "search": "Search",
+      "open": "Open"
+    },
+    "quoted": "“{{query}}”",
+    "results_one": "{{count}} result",
+    "results_other": "{{count}} results",
     "truncated": "Output truncated ({{bytes}} bytes dropped)",
     "truncatedHint": "The node keeps the beginning and the end of a very large output and drops the middle.",
     "liveTruncated": "Live output truncated",
@@ -2088,6 +2116,11 @@
     "allowedAuto": "Allowed automatically by anycon",
     "deniedAuto": "Denied automatically by anycon",
     "resolvedAuto": "Handled automatically by anycon",
+    "badge": {
+      "allowed": "Allowed",
+      "session": "Allowed for the session",
+      "auto": "Allowed automatically"
+    },
     "deniedFolderChanged": "This request was denied because the project folder changed, and the turn was stopped.",
     "requestGone": "This request no longer exists, so it can’t be answered.",
     "openLink": "Open",
@@ -3247,6 +3280,10 @@
     "collapsed": "Collapsed",
     "expanded": "Expanded",
     "hidden": "Hidden",
+    "toolSteps": "Tool steps",
+    "toolStepsHint": "Collapsed: four or more consecutive thinking and tool steps in a turn become one summary line you can expand.",
+    "toolStepsGrouped": "Collapsed",
+    "toolStepsAll": "Show all",
     "turnSound": "Sound when a turn finishes",
     "turnSoundHint": "A short chime when a turn you are watching finishes. Turning it on plays it once.",
     "turnVibrate": "Vibrate when a turn finishes",

@@ -3,7 +3,9 @@ import { isRecord, nonEmptyString } from '@/lib/guards'
 import type { ToolBlock } from './reducer'
 
 /** 只需要 input / detail 的最小形状，tool_call 块和权限请求都能满足。 */
-type ToolLike = Pick<ToolBlock, 'input' | 'detail'>
+export type ToolLike = Pick<ToolBlock, 'input' | 'detail'>
+/** 工具行的标题用到的字段：工具块和审批请求里的工具都有。 */
+export type ToolHeadLike = Pick<ToolBlock, 'category' | 'name' | 'title' | 'input' | 'detail'>
 
 /** tool_result.output 可能是字符串、对象或数组（协议里是 serde_json::Value，生成的类型是 `unknown`）。 */
 export function outputToText(output: unknown): string {
@@ -43,12 +45,12 @@ function inputField(input: unknown, ...keys: string[]): string | undefined {
   return undefined
 }
 
-export function toolCommand(b: ToolBlock): string {
+export function toolCommand(b: Pick<ToolBlock, 'input' | 'detail' | 'title'>): string {
   return b.detail?.command ?? inputField(b.input, 'command', 'cmd') ?? b.title
 }
 
 /** agent 自己写的命令说明（Claude Code 的 Bash 带 `description`）：有就当命令块收起时的标题。 */
-export function toolDescription(b: ToolBlock): string | undefined {
+export function toolDescription(b: ToolLike): string | undefined {
   return inputField(b.input, 'description')
 }
 
@@ -56,11 +58,11 @@ export function toolPath(b: ToolLike): string | undefined {
   return b.detail?.path ?? inputField(b.input, 'file_path', 'path', 'notebook_path')
 }
 
-export function toolQuery(b: ToolBlock): string | undefined {
+export function toolQuery(b: Pick<ToolBlock, 'input' | 'detail' | 'title'>): string | undefined {
   return b.detail?.query ?? inputField(b.input, 'query', 'pattern')
 }
 
-export function toolUrl(b: ToolBlock): string | undefined {
+export function toolUrl(b: Pick<ToolBlock, 'input' | 'detail' | 'title'>): string | undefined {
   return b.detail?.url ?? inputField(b.input, 'url')
 }
 

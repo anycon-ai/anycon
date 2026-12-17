@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, FileImage as FileImageIcon, FileText, ImageOff } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useInView } from '@/features/attachments/hooks'
-import { Markdown, type LocalFiles } from '@/components/Markdown'
+import { Markdown, useInMarkdownLink, type LocalFiles } from '@/components/Markdown'
+import { ViewableImage } from '@/features/attachments/ui/ViewableImage'
 import { formatBytes } from '@/lib/format'
 import { HIGHLIGHT_MAX_CHARS, highlightCode } from '@/lib/highlight'
 import { cn } from '@/ui/cn'
@@ -288,7 +289,10 @@ export function FileImage({ nodeId, path, alt }: { nodeId: string; path: string;
   const ready = state.status === 'ready' && !state.data.truncated ? state.data.bytes : null
   const url = useObjectUrl(ready, kind.type === 'image' ? kind.mime : '')
   const [failed, setFailed] = useState(false)
+  // 在 Markdown 链接里时不包成看大图的按钮（见 `useInMarkdownLink`）
+  const linked = useInMarkdownLink()
   const label = alt || baseName(path)
+  const img = (src: string) => <img src={src} alt={alt ?? ''} decoding="async" referrerPolicy="no-referrer" className="max-w-full rounded-md" onError={() => setFailed(true)} />
   if (!isImage || failed || state.status === 'error' || (state.status === 'ready' && state.data.truncated))
     return (
       <span className="my-2 inline-flex max-w-full items-center gap-2 text-sm text-fg-subtle" title={path} data-testid="md-local-image-missing">
@@ -298,7 +302,17 @@ export function FileImage({ nodeId, path, alt }: { nodeId: string; path: string;
     )
   return (
     <span ref={ref} className="my-2 inline-block max-w-full align-top" data-testid="md-local-image">
-      {url ? <img src={url} alt={alt ?? ''} decoding="async" referrerPolicy="no-referrer" className="max-w-full rounded-md" onError={() => setFailed(true)} /> : <Skeleton className="h-24 w-48 max-w-full" />}
+      {url ? (
+        linked ? (
+          img(url)
+        ) : (
+          <ViewableImage image={{ url, name: baseName(path), mime: kind.type === 'image' ? kind.mime : '', bytes: ready?.length }} className="block" testId="md-local-image-open">
+            {img(url)}
+          </ViewableImage>
+        )
+      ) : (
+        <Skeleton className="h-24 w-48 max-w-full" />
+      )}
     </span>
   )
 }

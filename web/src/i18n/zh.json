@@ -2111,6 +2111,7 @@
     "loading": "正在加载图片 {{name}}",
     "download": "下载",
     "downloadFile": "下载 {{name}}",
+    "actualSize": "原始大小",
     "downloadFailed": "下载失败，点击重试。",
     "errors": {
       "tooLarge": "文件超过了这个节点接受的大小。",

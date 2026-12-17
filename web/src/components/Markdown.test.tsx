@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { classifyImage, Markdown, STATIC_NAME_MAX, type LocalFiles } from './Markdown'
@@ -109,6 +109,24 @@ describe('Markdown images', () => {
     const srcs = [...container.querySelectorAll('img')].map((i) => i.getAttribute('src'))
     expect(srcs).toEqual(['data:image/png;base64,iVBORw0KGgo=', '/assets/x.png'])
     expect(screen.queryByTestId('md-image-placeholder')).toBeNull()
+  })
+
+  it('opens an inline image in the big-image viewer on click; an image inside a link stays a plain image', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<Markdown text={'![chart](data:image/png;base64,iVBORw0KGgo=)\n\n[![logo](/assets/x.png)](https://example.com)'} />)
+    expect(container.querySelectorAll('a button, button a')).toHaveLength(0)
+    expect(screen.getAllByTestId('md-image-open')).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: 'Open image chart' }))
+    const viewer = await screen.findByTestId('attachment-viewer')
+    expect(within(viewer).getByTestId('attachment-viewer-image')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=')
+    expect(within(viewer).getByTestId('attachment-download')).toHaveAttribute('download', 'chart.png')
+  })
+
+  it('does not offer the viewer for a remote image the user chose to load', async () => {
+    const user = userEvent.setup()
+    render(<Markdown text={'![chart](https://evil.example/x.png)'} />)
+    await user.click(screen.getByTestId('md-image-placeholder'))
+    expect(screen.queryByTestId('md-image-open')).toBeNull()
   })
 
   it('drops javascript: image sources instead of rendering them', () => {

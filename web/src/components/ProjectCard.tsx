@@ -2,9 +2,9 @@ import { Link } from '@tanstack/react-router'
 import { FolderGit2, FolderSymlink, FolderX, GitBranch } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@/protocol'
-import { formatRelative } from '@/lib/format'
 import { cn } from '@/ui/cn'
 import { Chip } from '@/ui/Misc'
+import { CompactTime } from './CompactTime'
 
 /** 项目徽标：关联的目录（kind = linked）标「已关联」，目录不在了（missing）标「目录不存在」。 */
 export function ProjectBadges({ project }: { project: Pick<Project, 'kind' | 'missing'> }) {
@@ -26,7 +26,7 @@ export function ProjectBadges({ project }: { project: Pick<Project, 'kind' | 'mi
 }
 
 export function ProjectCard({ nodeParam, project, view, disabled }: { nodeParam: string; project: Project; view: 'cards' | 'list'; disabled?: boolean }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const linked = project.kind === 'linked'
   const missing = project.missing === true
   const Icon = missing ? FolderX : linked ? FolderSymlink : FolderGit2
@@ -65,7 +65,8 @@ export function ProjectCard({ nodeParam, project, view, disabled }: { nodeParam:
         ) : null}
         {project.git?.dirty ? <Chip tone="warning">{t('project.dirty')}</Chip> : null}
         {project.active_sessions > 0 ? <Chip tone="accent">{t('project.activeSessions', { count: project.active_sessions })}</Chip> : null}
-        {missing ? null : <span>{formatRelative(project.modified_at_ms, i18n.language)}</span>}
+        {/* 和下面会话行的时间同一种紧凑写法：同一页上只有一种说法 */}
+        {missing ? null : <CompactTime ts={project.modified_at_ms} className="text-fg-subtle" testId="project-modified" />}
       </span>
     </Link>
   )

@@ -32,7 +32,7 @@
 - **尺寸**：跟在文字旁边的图标（按钮 `sm` / `md`、菜单项、左栏的行、标签页、分段控件、chip、列表行）随指针类型变：粗指针 16px、细指针 14px。写 `size-icon`；按钮、菜单项、左栏的行、标签页、分段控件、chip 上用 `inline-icons`，把直接子元素里的 `size-4` 图标换成 `size-icon`，调用方照写 `size-4`。单独的图标按钮（`icon` / `icon-sm` / `icon-bar`）里的图标两边都是 16px；本来就是 `size-3.5` / `size-3` 的小图标不变。
 - **线宽**：用 lucide 的默认值（2），不覆盖，也不写等于默认值的 `strokeWidth={2}`。只有一种例外：≥ 24px 的装饰 / 空状态图标用 `1.5`（`EmptyState` 和工具图片的占位信息自动给，别处写 `strokeWidth={1.5}`）。自己画的 SVG（`StatusDot` 的状态形状和连接图标、图表、进度环、连接示意图、Logo、左栏的钉住图标）按各自的几何需要写，不受这条约束。
 - **agent、Twin 和「agent」这个概念各用各的图形**，互不借用：
-  - **具体的 agent**（Claude Code、Codex、mock……）用 `AgentGlyph`（`components/AgentGlyph.tsx`）：一个圆角小方块，`bg-muted` 底、`fg-muted` 字，写 1–2 个字母（`CC`、`Cx`、`M`……），agent id → 字母的对照表只在这个文件里。表里没有的 id 退成 lucide `Bot`。不用任何第三方的商标图形。图形对读屏隐藏，旁边总有看得见的名字或只给读屏的名字。用在 agent 选择器、详情面板的 Agent 一节、会话列表行和左栏的会话行（左栏只在同一列表里有两种及以上 agent 时才画）。
+  - **具体的 agent**（Claude Code、Codex、mock……）用 `AgentGlyph`（`components/AgentGlyph.tsx`）：一个圆角小方块，`bg-muted` 底、`fg-muted` 字，写 1–2 个字母（`CC`、`Cx`、`M`……）。两档：`sm` 方块 16px、字 9px（选项按钮、列表第二行），`md` 18px、字 10px（左栏的行、信息面板）；两个字母靠收字距放下，不再缩字号，agent id → 字母的对照表只在这个文件里。表里没有的 id 退成 lucide `Bot`。不用任何第三方的商标图形。图形对读屏隐藏，旁边总有看得见的名字或只给读屏的名字。用在 agent 选择器、详情面板的 Agent 一节、会话列表行和左栏的会话行（左栏只在同一列表里有两种及以上 agent 时才画）。
   - **Twin** 用 lucide `Blend`（两个重叠的圆）：左栏底部的 Twin 入口、Twin 页的标签、清单里「Twin 处理中」和 Twin 的判断记录。
   - **「agent」这个概念**（不指哪一个）仍是 `Bot`：流程编辑器里的 agent 步骤、对话里的子 agent、清单上「agent 处理中」的标记。
 
@@ -154,12 +154,16 @@
   - 标记优先：有待审批数、未读点、「完成后提醒」旗子、子会话运行中的 chip 时不显示时间（读屏仍读得到）。当前行的未读点不画，时间照常显示。
   - agent 图形只在这一列里有两种及以上 agent 时显示，同时给读屏补上 agent 名；只有一种 agent 时它不提供信息，省下位置给标题。
   - 所有相对时间共用一个按整分钟跳的时钟（`lib/clock.ts` 的 `useMinuteClock`），不给每一行开定时器。
+  - 时间写法的分工：列表行和卡片里作为一项元信息的时间（左栏和列表的行尾、项目卡片的最近修改）用紧凑写法（`CompactTime`），同一页上只有这一种说法；句子里的时间（「2 分钟前发起」「上次检查是 3 天前」）用完整写法（`formatRelative`）。
   - 分支名放在行的 `title` 里，不占行内位置。行读出来的顺序是「标题、状态、时间」。
 - **会话列表行** `SessionListItem`（节点首页「最近会话」、项目页、全部会话）：放在一个 `SessionList` 容器里（`rounded-lg`、1px `border`、`surface` 底），行之间是 1px `border` 分隔线，行本身不带边框；悬停整行 `bg-hover`。细指针下一行约 52px。
-  - 第一行：状态点、标题（`font-medium`，未读时 `font-semibold` 加未读点）、「完成后提醒」「已归档」chip；右边是状态 chip、紧凑时间（右对齐、`tabular-nums`，`title` 是完整时间）。
-  - 第二行（`text-xs`、`fg-muted`）：agent 图形 + 模型（没有模型时写 agent 名，不写 agent id）、项目（`showProject` 时）、分支，再接「— 摘要」。摘要和标题一样时不显示；放不下时截断的是摘要。
+  - 第一行：状态图形、标题（`font-medium`，未读时 `font-semibold` 加未读点）、「完成后提醒」「已归档」chip；右边是状态、紧凑时间（右对齐、`tabular-nums`，`title` 是完整时间）。
+  - 行首的图形是这一行唯一的状态图形。右边的状态只写字（「空闲」「运行中」「等待审批 · 2」，`SessionStatusChip plain`：chip 的颜色和底色照旧，不带图形）。「状态的形状」要求的「形状 + 颜色 + 文字」，桌面上由行首图形 + 右边的字满足，手机上由行首图形 + 只给读屏的状态文字满足。
+  - 第二行（`text-xs`、`fg-muted`）：agent 图形 + 模型（没有模型时写 agent 名，不写 agent id）、项目（`showProject` 时）、分支，再接「— 摘要」。摘要和标题一样时不显示。
+    - 「·」和「—」是单独的元素，左右的间距都是这一行的 `gap`；分支图标和分支名之间是 `gap-1`。
+    - 放不下时先截摘要（截到没有为止），再截分支名，再截项目名；agent 图形和模型名不截。做法：摘要的基准宽度是 0、只占剩下的空间，分支名的收缩系数远大于项目名。
   - 整行是一个链接，只有「完成后提醒」旗子按钮在链接外面（链接里不能套按钮）。
-  - 窄屏仍是两行；右边只剩状态图标（`dotOnMobile`）和时间。
+  - 窄屏仍是两行；右边的状态整个不显示（只给读屏），只剩时间，不用第二个图形顶替。
   - 「临时会话」的每一项仍是单独的卡片（`card`），旁边带「转成项目」按钮。
 - **分支 chip** `BranchChip`（会话页底部：输入框上方靠右，ADR-34）：`⑂ 分支 ← base ↑N ↓N · N 个未提交`，胶囊保持 chip 大小、外面的按钮至少一个常规控件高（`min-h-control`）；`creating` 转圈 + 文字、`missing` / `failed` 警告图标 + 文字、`kept` / `removed` 中性并带状态词，状态不只靠颜色。手机（< 768px）在「⚙」底部弹层里。
 - **单选 / 复选** `RadioChoices` / `CheckboxField`（`ui/Choice.tsx`，Radix RadioGroup / Checkbox）：每项是一整行可点的标签（至少一个常规控件高），可带一行小字说明（`fg-muted`）；归档 / 删除 worktree 的确认框和节点设置的 worktree 删除框用它。单选的圆点在强制颜色模式下画成 `CanvasText`。

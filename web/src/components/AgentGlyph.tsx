@@ -29,11 +29,12 @@ export function agentLetters(id: string): string | undefined {
 
 /**
  * agent 的小图形，`aria-hidden`：名字由旁边的文字或调用方的 `aria-label` / `sr-only` 给。
- * `size`：`sm` 14px（选项按钮、列表第二行里），`md` 16px（左栏的行、信息面板）。
+ * `size`：`sm` 16px、字 9px（选项按钮、列表第二行里），`md` 18px、字 10px（左栏的行、信息面板）。
+ * 两个字母靠 `tracking-tight` 放下，不再缩字号：再小就认不出来了。
  */
 export function AgentGlyph({ agent, size = 'md', className }: { agent: string; size?: 'sm' | 'md'; className?: string }) {
   const letters = agentLetters(agent)
-  const box = size === 'sm' ? 'size-3.5' : 'size-4'
+  const box = size === 'sm' ? 'size-4' : 'size-[1.125rem]'
   if (!letters) return <Bot className={cn(box, 'shrink-0 text-fg-muted', className)} aria-hidden data-agent-glyph={agent} />
   return (
     <span
@@ -41,7 +42,7 @@ export function AgentGlyph({ agent, size = 'md', className }: { agent: string; s
       data-agent-glyph={agent}
       className={cn(
         'inline-grid shrink-0 place-items-center rounded-[0.25rem] bg-bg-muted font-semibold leading-none tracking-tight text-fg-muted select-none',
-        size === 'sm' ? 'size-3.5 text-[0.5rem]' : 'size-4 text-[0.5625rem]',
+        size === 'sm' ? 'text-[0.5625rem]' : 'text-[0.625rem]',
         // 强制颜色模式下底色没了：补一圈系统色的边框，方块还看得出来
         'forced-colors:border forced-colors:border-[CanvasText]',
         box,

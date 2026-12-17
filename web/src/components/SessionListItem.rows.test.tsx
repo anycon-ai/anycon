@@ -35,9 +35,9 @@ describe('session list rows', () => {
     const meta = screen.getByTestId('session-list-meta')
     expect(meta.querySelector('[data-agent-glyph="codex"]')).toHaveTextContent('Cx')
     expect(meta).toHaveTextContent('gpt-6')
-    expect(meta).toHaveTextContent('· app')
+    expect(within(meta).getByTestId('session-list-project')).toHaveTextContent('app')
     expect(within(meta).getByTestId('session-list-branch')).toHaveTextContent('anycon/fix')
-    expect(within(meta).getByTestId('session-list-preview')).toHaveTextContent('— Refreshed the token')
+    expect(within(meta).getByTestId('session-list-preview')).toHaveTextContent('—Refreshed the token')
     // id 不作为文字出现；显示名给读屏、放在悬停提示里
     expect(within(meta).queryByText('codex')).toBeNull()
     expect(within(meta).getByText('Codex')).toHaveClass('sr-only')
@@ -56,6 +56,37 @@ describe('session list rows', () => {
     const text = screen.getByTestId('session-list-item').textContent ?? ''
     expect(text.indexOf('Fix the login bug')).toBeLessThan(text.indexOf('Running'))
     expect(text.indexOf('Running')).toBeLessThan(text.indexOf('3 hr. ago'))
+  })
+
+  it('the leading shape is the only status shape in the row; the status on the right is words only, kept for screen readers on phones', () => {
+    render(<SessionListItem session={item({ id: 'a', status: 'waiting_permission', pending_permissions: 2 })} />)
+    const row = screen.getByTestId('session-list-item')
+    expect(row.querySelectorAll('[data-shape]')).toHaveLength(1)
+    const status = screen.getByTestId('session-list-status')
+    expect(status).toHaveTextContent('Needs approval · 2')
+    expect(status.querySelector('svg, [data-shape]')).toBeNull()
+    expect(status).toHaveClass('max-sm:sr-only')
+  })
+
+  it('separators are elements of their own, so the gap is the same on both sides of each “·”', () => {
+    render(<SessionListItem showProject session={item({ id: 'a', project: 'app', worktree: { id: 'w1', branch: 'anycon/fix', base: 'main', base_sha: 'abc', path: '.anycon/worktrees/fix', state: 'active' }, preview: 'Done' })} />)
+    const meta = screen.getByTestId('session-list-meta')
+    const seps = Array.from(meta.children).filter((c) => c.textContent === '·')
+    expect(seps).toHaveLength(2)
+    for (const sep of seps) expect(sep).toHaveAttribute('aria-hidden')
+    expect(meta).toHaveClass('gap-1.5')
+    expect(within(meta).getByTestId('session-list-branch')).toHaveClass('gap-1')
+  })
+
+  // jsdom 不排版：截断顺序由这几个 flex 属性决定（实际效果在窄屏截图里看）。摘要基准宽度 0、只占剩下的空间，最先没；
+  // 分支名的收缩系数远大于项目名，接着让；agent 图形和模型名不收缩。
+  it('when the second line does not fit: the summary goes first, then the branch, then the project; the glyph and model never shrink', () => {
+    render(<SessionListItem showProject session={item({ id: 'a', settings: { model: 'gpt-6' }, project: 'app', worktree: { id: 'w1', branch: 'anycon/fix', base: 'main', base_sha: 'abc', path: '.anycon/worktrees/fix', state: 'active' }, preview: 'Done' })} />)
+    const meta = screen.getByTestId('session-list-meta')
+    expect(within(meta).getByTestId('session-list-preview')).toHaveClass('flex-1', 'basis-0', 'min-w-0')
+    expect(within(meta).getByTestId('session-list-branch')).toHaveClass('shrink-[100000]')
+    expect(within(meta).getByTestId('session-list-project')).toHaveClass('min-w-0', 'truncate')
+    expect(within(meta).getByText('gpt-6').parentElement).toHaveClass('shrink-0')
   })
 
   it('a list is one bordered block with dividers; rows have no border of their own', () => {

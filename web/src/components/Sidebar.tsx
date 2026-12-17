@@ -25,7 +25,7 @@ import { shortNodeId } from '@/lib/ids'
 import { useNodeFilter } from '@/lib/nodeFilter'
 import { SessionDot, UnreadDot } from './StatusDot'
 import { AgentGlyph } from './AgentGlyph'
-import { SessionTime } from './SessionTime'
+import { CompactTime } from './CompactTime'
 import { useAgentLabel } from '@/features/session/agentLabel'
 import { useHub } from '@/stores/hub'
 import { useNewProject } from '@/stores/newProject'
@@ -587,7 +587,7 @@ function SessionRow({ nodeParam, nodeId, nodeName, project, id, title, agent, at
       ) : pending > 0 ? (
         <span className="sr-only">{t('session.pendingCount', { count: pending })}</span>
       ) : null}
-      <SessionTime ts={at} visuallyHidden={marked} testId="sidebar-session-time" />
+      <CompactTime ts={at} visuallyHidden={marked} testId="sidebar-session-time" />
       {mixedAgents ? <span className="sr-only">{agentLabel}</span> : null}
     </Link>
   )

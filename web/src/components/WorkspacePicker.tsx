@@ -34,33 +34,20 @@ export function effectiveBase(branches: BranchesState, base: string | null): str
 
 /**
  * 项目的 git 元数据还没读到（daemon 冷启动时可能先不带）：占住「工作位置」的位置，说明在读什么。
- * 这时不能当作非 git 项目——发送被挡着，不会悄悄按「当前目录」建会话。内联时是选项行里的一个小标签，堆叠时是一行。
+ * 这时不能当作非 git 项目——发送被挡着，不会悄悄按「当前目录」建会话。在上下文托盘里显示为一个小标签。
  */
-export function WorkspacePending({ stacked = false }: { stacked?: boolean }) {
+export function WorkspacePending() {
   const { t } = useTranslation()
-  if (!stacked) {
-    return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-1 text-[0.8125rem] text-fg-subtle" data-testid="new-session-workspace-pending" role="status">
-        <Spinner className="size-3.5" />
-        {t('workspace.reading')}
-      </span>
-    )
-  }
   return (
-    <div data-testid="new-session-workspace-pending" role="status">
-      <div className="flex min-h-control items-center gap-3">
-        <span className="shrink-0 text-[0.8125rem] font-medium text-fg-muted">{t('workspace.label')}</span>
-        <span className="inline-flex items-center gap-1.5 text-xs text-fg-subtle">
-          <Spinner className="size-3.5" />
-          {t('workspace.reading')}
-        </span>
-      </div>
-    </div>
+    <span className="inline-flex min-h-6 min-w-0 items-center gap-1.5 px-2 py-1 text-[0.8125rem] text-fg-subtle pointer-coarse:min-h-11" data-testid="new-session-workspace-pending" role="status">
+      <Spinner className="size-3.5 shrink-0" />
+      <span className="truncate">{t('workspace.reading')}</span>
+    </span>
   )
 }
 
 /**
- * 选项行里的「工作位置」按钮：`⑂ 新 worktree · main ▾` / `📁 当前目录 ▾`，点开是竖排的 WorkspacePicker。
+ * 上下文托盘里的「工作位置」按钮：`⑂ 新 worktree · main ▾` / `📁 当前目录 ▾`，点开是竖排的 WorkspacePicker。
  * 分支名不合法时按钮标红（发送也被挡着，原因显示在输入框上方）。
  */
 export function WorkspaceButton(props: WorkspacePickerProps) {
@@ -73,9 +60,9 @@ export function WorkspaceButton(props: WorkspacePickerProps) {
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
-        <button type="button" className={cn(optionTrigger(false), problem && 'text-danger hover:text-danger')} aria-label={`${t('workspace.label')}: ${label}`} title={t('workspace.label')} data-testid="new-session-workspace-button" data-mode={mode}>
+        <button type="button" className={cn(optionTrigger(false), 'min-h-6 min-w-0 pointer-coarse:min-h-11', problem && 'text-danger hover:text-danger')} aria-label={`${t('workspace.label')}: ${label}`} title={t('workspace.label')} data-testid="new-session-workspace-button" data-mode={mode}>
           {worktree ? <GitBranch className="size-3.5 shrink-0 text-fg-subtle" aria-hidden /> : <Folder className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />}
-          <span className={cn(TRUNCATE_LABEL, 'max-w-56')}>{label}</span>
+          <span className={TRUNCATE_LABEL}>{label}</span>
           <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
         </button>
       </Popover.Trigger>
@@ -90,7 +77,7 @@ export function WorkspaceButton(props: WorkspacePickerProps) {
 
 /**
  * 新建会话的「工作位置」（web.md § 4.5，ADR-34）：
- * `工作位置 [ 新 worktree ][ 当前目录 ]   基于 [main ▾]   分支 [anycon/自动]`。每项一行（放在「工作位置」按钮的浮层和手机的底部弹层里）。
+ * `工作位置 [ 新 worktree ][ 当前目录 ]   基于 [main ▾]   分支 [anycon/自动]`。每项一行（各宽度都放在「工作位置」按钮的浮层里）。
  */
 export function WorkspacePicker({ mode, onModeChange, disabled, branches, base, onBaseChange, branch, onBranchChange, branchPrefix, inheritedBaseLabel }: WorkspacePickerProps) {
   const { t } = useTranslation()

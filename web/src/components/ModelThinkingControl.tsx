@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Popover, Slider } from 'radix-ui'
 import { Brain, Check, ChevronDown, Cpu } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -100,9 +100,8 @@ export function ModelThinkingControl({ agent, value, onChange, stacked, disabled
           </div>
         ) : null}
         {showThinking ? (
-          <div className="space-y-1" title={titleFor('thinking')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined}>
-            <p className="text-xs font-medium text-fg-subtle">{t('options.thinking')}</p>
-            <div className="rounded-md border border-border-strong bg-bg px-3 pb-2 pt-2.5">{slider}</div>
+          <div className="space-y-1 pb-3" title={titleFor('thinking')} data-testid={`${idPrefix}-thinking`} data-value={value.thinking ?? ''} data-pending={isPending('thinking') || undefined}>
+            {slider}
           </div>
         ) : null}
       </>
@@ -144,8 +143,7 @@ export function ModelThinkingControl({ agent, value, onChange, stacked, disabled
         <Popover.Content align="end" sideOffset={6} collisionPadding={8} aria-label={showModels && showThinking ? t('options.modelAndThinking') : showModels ? t('options.model') : t('options.thinking')} className={popoverCls} data-testid={`${idPrefix}-model-popover`}>
           {showModels ? modelList() : null}
           {showThinking ? (
-            <div className={cn('shrink-0 px-3 pb-2 pt-2.5', showModels && 'border-t border-border')}>
-              <p className="mb-1.5 text-xs font-medium text-fg-subtle">{t('options.thinking')}</p>
+            <div className={cn('shrink-0 px-3 pb-3 pt-2.5', showModels && 'border-t border-border')}>
               {slider}
             </div>
           ) : null}
@@ -226,33 +224,12 @@ function ModelList({ agent, value, customs, idPrefix, onPick, onCustom }: { agen
   )
 }
 
-/** 滑块的直径（rem）：刻度和标签的位置要和 Radix 摆滑块的方式对上（滑块不出轨道两端，见 `tickLeft`）。 */
-const THUMB_REM = 1
+/** 滑块的直径（rem）：刻度的位置要和 Radix 摆滑块的方式对上（滑块不出轨道两端，见 `tickLeft`）。 */
+const THUMB_REM = 1.875
 
 /** 第 i 档的中心：Radix 让滑块留在轨道里，中心从半个滑块走到「100% 减半个滑块」。 */
 function tickLeft(i: number, last: number): string {
   return `calc(${THUMB_REM / 2}rem + (100% - ${THUMB_REM}rem) * ${last === 0 ? 0 : i / last})`
-}
-
-/** 相邻两个等级名之间至少留的空（px）。 */
-const LABEL_GAP_PX = 6
-
-/**
- * 等级名摆在哪、哪些显示。第一个贴左、最后一个贴右，中间的居中在刻度下；全部放得下就都显示。
- * 放不下（档多、名字长、弹层窄）时只留当前档（居中在刻度下，但不出两端）和不和它挤在一起的两端。
- * `widths` 是各等级名的宽，`width` 是整行宽，`thumb` 是滑块直径，都是 px。
- */
-export function labelLayout(widths: readonly number[], width: number, thumb: number, selected: number): { left: number; visible: boolean }[] {
-  const last = widths.length - 1
-  const center = (i: number): number => thumb / 2 + (width - thumb) * (last === 0 ? 0 : i / last)
-  const edgeLeft = (i: number): number => (i === 0 ? 0 : i === last ? width - widths[i]! : center(i) - widths[i]! / 2)
-  const all = widths.map((_, i) => edgeLeft(i))
-  const fits = all.every((left, i) => i === 0 || left >= all[i - 1]! + widths[i - 1]! + LABEL_GAP_PX)
-  if (fits) return all.map((left) => ({ left, visible: true }))
-  const w = widths[selected] ?? 0
-  const selLeft = Math.max(0, Math.min(width - w, center(selected) - w / 2))
-  const clearOf = (i: number): boolean => i === selected || all[i]! + widths[i]! + LABEL_GAP_PX <= selLeft || all[i]! >= selLeft + w + LABEL_GAP_PX
-  return widths.map((_, i) => (i === selected ? { left: selLeft, visible: true } : { left: all[i]!, visible: (i === 0 || i === last) && clearOf(i) }))
 }
 
 /** 拉满那一刻飞出去的火花的方向（度）。 */
@@ -261,49 +238,21 @@ const SPARKS = [-150, -90, -30, 30, 90, 150]
 /**
  * 思考等级的分档滑块。等级按 daemon 给的顺序从浅到深排（daemon.md § 5.2），Web 不自己判断哪个更深。
  * 拖动时只在本地挪，松手（或键盘一步）才提交，免得会话里拖一下发好几次 `session.set_settings`。
- * 下面的等级名点了也能直接选（指针用；键盘和读屏用滑块本身）。
+ * 点圆槽按整条槽上的位置比例换算到对应的一档，和拖动一致；当前等级名显示在标题行右侧。
  * 停在最后一档（且不止一档）时滑轨换成渐变；从下面拉到最后一档那一刻放一次时刻反馈（index.css `.thinking-max-*`）。
  */
 function ThinkingSlider({ choices, value, onPick, disabled, pending, idPrefix }: { choices: Choice[]; value: string | null; onPick: (id: string) => void; disabled?: boolean; pending: boolean; idPrefix: string }) {
   const { t } = useTranslation()
   const [draft, setDraft] = useState<number | null>(null)
   const [burst, setBurst] = useState(0)
+  // 控件接到已提交的新值后清掉本地预览，外部的后续修改也能正常显示
+  useEffect(() => setDraft(null), [value])
   const last = choices.length - 1
   const committed = Math.max(0, choices.findIndex((c) => c.id === value))
   const index = Math.min(draft ?? committed, last)
   const shown = choices[index]
   const atMax = last > 0 && index === last
   const shownText = shown ? shown.label || shown.id : ''
-  // 等级名的排布要量出来才知道放不放得下：量整行宽、各名字的宽（字体加载、选中加粗都会变，所以一直观察）
-  const labelsRef = useRef<HTMLDivElement>(null)
-  const [metrics, setMetrics] = useState<{ width: number; widths: number[]; thumb: number } | null>(null)
-  const ids = choices.map((c) => c.id).join('\n')
-  useLayoutEffect(() => {
-    const row = labelsRef.current
-    if (!row) return
-    const measure = (): void => {
-      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-      const next = { width: row.clientWidth, widths: [...row.children].map((el) => (el as HTMLElement).offsetWidth), thumb: THUMB_REM * rem }
-      setMetrics((prev) => (prev && prev.width === next.width && prev.thumb === next.thumb && prev.widths.join() === next.widths.join() ? prev : next))
-    }
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(measure)
-    ro.observe(row)
-    for (const el of row.children) ro.observe(el)
-    return () => ro.disconnect()
-  }, [ids])
-  // 没量到（首帧、测试环境宽都是 0）时按 CSS 摆：两端贴边、中间居中
-  const layout = metrics && metrics.width > 0 && metrics.widths.length === choices.length ? labelLayout(metrics.widths, metrics.width, metrics.thumb, index) : null
-
-  if (choices.length === 1) {
-    return (
-      <p className={cn('text-sm font-medium', pending && 'text-fg-subtle')} data-testid={`${idPrefix}-thinking-slider`} data-value={shown?.id}>
-        {shownText}
-      </p>
-    )
-  }
-
   // 挪开就清零：堆叠布局里滑块一直挂着，之后别的设备把等级改成最高（不是这里拉的）时不该放动效
   const move = (next: number): void => {
     if (next === last && index !== last) setBurst((b) => b + 1)
@@ -320,63 +269,44 @@ function ThinkingSlider({ choices, value, onPick, disabled, pending, idPrefix }:
 
   return (
     <div data-testid={`${idPrefix}-thinking-slider`} data-value={shown?.id} data-max={atMax || undefined}>
-      <Slider.Root
-        min={0}
-        max={last}
-        step={1}
-        value={[index]}
-        disabled={disabled}
-        onValueChange={([v]) => v !== undefined && move(v)}
-        onValueCommit={([v]) => v !== undefined && commit(v)}
-        className="relative flex h-5 w-full touch-none select-none items-center data-[disabled]:opacity-50"
-      >
-        <Slider.Track className="relative h-1.5 grow rounded-full bg-bg-muted">
-          <Slider.Range className={cn('absolute h-full overflow-hidden rounded-full bg-accent', atMax && 'thinking-max-range')}>
-            {bursting ? <span key={burst} className="thinking-max-sheen" aria-hidden /> : null}
-          </Slider.Range>
-          {choices.map((c, i) => (
-            <span key={c.id} aria-hidden className={cn('absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full', i <= index ? 'bg-accent-fg/70' : 'bg-fg-subtle/60')} style={{ left: tickLeft(i, last) }} />
-          ))}
-        </Slider.Track>
-        <Slider.Thumb aria-label={t('options.thinking')} aria-valuetext={shownText} className="relative block size-4 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid={`${idPrefix}-thinking-thumb`}>
-          {/* 圆点和下面的火花是兄弟节点，key 要带前缀区分：同一个 key 时 React 卸不干净，拉回来后会多留一个圆点 */}
-          <span key={bursting ? `core-${burst}` : 'rest'} className={cn('block size-full rounded-full border-2 border-accent bg-surface shadow-sm', atMax && 'thinking-max-core', bursting && 'thinking-max-pop')} />
-          {bursting ? (
-            <span key={`burst-${burst}`} className="thinking-max-burst" aria-hidden>
-              {SPARKS.map((a, i) => (
-                <span key={a} className={cn('thinking-max-spark', i % 2 === 1 && 'thinking-max-spark-alt')} style={{ '--spark-angle': `${a}deg` } as CSSProperties} />
-              ))}
-            </span>
-          ) : null}
-        </Slider.Thumb>
-      </Slider.Root>
-      <div ref={labelsRef} className="relative mt-1 h-4" aria-hidden>
-        {choices.map((c, i) => {
-          const selected = i === index
-          const placed = layout?.[i]
-          const pos = placed ? { left: placed.left } : i === 0 ? { left: 0 } : i === last ? { right: 0 } : { left: tickLeft(i, last), transform: 'translateX(-50%)' }
-          return (
-            <button
-              key={c.id}
-              type="button"
-              tabIndex={-1}
-              disabled={disabled}
-              // 放不下时藏起来的名字用 invisible（不是不渲染）：还要量它的宽，好在拖到别处时重新排
-              className={cn('absolute top-0 whitespace-nowrap text-[0.6875rem] leading-4', selected ? cn('font-semibold', pending ? 'text-fg-subtle' : 'text-fg') : 'text-fg-subtle hover:text-fg', placed && !placed.visible && 'invisible')}
-              style={pos}
-              data-testid={`${idPrefix}-thinking-${c.id}`}
-              data-state={selected ? 'checked' : 'unchecked'}
-              onClick={() => {
-                move(i)
-                commit(i)
-              }}
-            >
-              {c.label || c.id}
-            </button>
-          )
-        })}
+      <div className="mb-1.5 flex min-w-0 items-center justify-between gap-3">
+        <span className="text-xs font-medium text-fg-subtle">{t('options.thinking')}</span>
+        <span className={cn('text-xs font-medium', pending ? 'text-fg-subtle' : 'text-fg')} data-testid={`${idPrefix}-thinking-current`}>{shownText}</span>
       </div>
-      {shown?.description ? <p className="mt-1.5 text-xs text-fg-subtle">{shown.description}</p> : null}
+      {choices.length > 1 ? (
+        <Slider.Root
+          min={0}
+          max={last}
+          step={1}
+          value={[index]}
+          disabled={disabled}
+          onValueChange={([v]) => v !== undefined && move(v)}
+          onValueCommit={([v]) => v !== undefined && commit(v)}
+          className="relative flex h-7.5 w-full touch-none select-none items-center data-[disabled]:opacity-50"
+        >
+          <Slider.Track className="relative h-6 grow rounded-full bg-bg-muted forced-colors:border forced-colors:border-[ButtonText]">
+            {/* 填充按百分比伸到两端，滑块中心只走到离端点半个直径处；左端和右端最多差 15px，始终由白色滑块盖住 */}
+            <Slider.Range className={cn('absolute h-full overflow-hidden rounded-full bg-accent forced-colors:bg-[Highlight]', atMax && 'thinking-max-range')}>
+              {bursting ? <span key={burst} className="thinking-max-sheen" aria-hidden /> : null}
+            </Slider.Range>
+            {choices.map((c, i) => (
+              <span key={c.id} aria-hidden className={cn('absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full', i <= index ? 'bg-accent-fg/70' : 'bg-fg-subtle/60')} style={{ left: tickLeft(i, last) }} />
+            ))}
+          </Slider.Track>
+          <Slider.Thumb aria-label={t('options.thinking')} aria-valuetext={shownText} className="relative block size-7.5 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid={`${idPrefix}-thinking-thumb`}>
+            {/* 圆点和下面的火花是兄弟节点，key 要带前缀区分：同一个 key 时 React 卸不干净，拉回来后会多留一个圆点 */}
+            <span key={bursting ? `core-${burst}` : 'rest'} className={cn('block size-full rounded-full border border-fg-subtle bg-white shadow-sm forced-colors:border-[ButtonText] forced-colors:bg-[Canvas]', atMax && 'thinking-max-core', bursting && 'thinking-max-pop')} />
+            {bursting ? (
+              <span key={`burst-${burst}`} className="thinking-max-burst" aria-hidden>
+                {SPARKS.map((a, i) => (
+                  <span key={a} className={cn('thinking-max-spark', i % 2 === 1 && 'thinking-max-spark-alt')} style={{ '--spark-angle': `${a}deg` } as CSSProperties} />
+                ))}
+              </span>
+            ) : null}
+          </Slider.Thumb>
+        </Slider.Root>
+      ) : null}
+      {choices.length > 1 && shown?.description ? <p className="mt-1.5 text-xs text-fg-muted">{shown.description}</p> : null}
     </div>
   )
 }

@@ -3,7 +3,7 @@
 // 四档权限模式（含 dangerous）、select + bool 选项、按模型不同的思考等级、not_authenticated + `codex login`、
 // 流式命令输出（tool_output_delta）、计划（plan）、declined 的工具调用。
 import { useState } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockRouter } from '@/test/routerMock'
@@ -63,7 +63,7 @@ function Controls({ agent = codexAgent(), onChange, layout = 'inline', idPrefix 
 type User = ReturnType<typeof userEvent.setup>
 
 /**
- * 思考等级在模型的弹层里（内联布局）：打开之后滑块下面才有各个等级名（`<prefix>-thinking-<id>`，选中的 `data-state=checked`）。
+ * 思考等级在模型的弹层里（内联布局）：打开之后由滑块和标题行显示当前等级。
  * 堆叠布局里滑块直接铺开，不用打开。
  */
 async function openThinking(user: User, prefix = 'option'): Promise<void> {
@@ -71,10 +71,6 @@ async function openThinking(user: User, prefix = 'option'): Promise<void> {
   await user.click(screen.getByTestId(`${prefix}-thinking`))
   await screen.findByTestId(`${prefix}-thinking-slider`)
 }
-/** 滑块下面各等级的 id 和选中状态（按从浅到深）。 */
-const thinkingItems = (prefix = 'option'): Array<[string, string | null]> =>
-  [...screen.getByTestId(`${prefix}-thinking-slider`).querySelectorAll(`[data-testid^="${prefix}-thinking-"][data-state]`)].map((el) => [(el.getAttribute('data-testid') ?? '').replace(`${prefix}-thinking-`, ''), el.getAttribute('data-state')])
-
 describe('Codex: settings controls (new-session form, info panel, node defaults)', () => {
   it('defaults to the flagged model, its own default thinking level, the normal default mode and the declared option defaults', () => {
     const sel = resolveDefaults(codexAgent(), [])
@@ -88,12 +84,9 @@ describe('Codex: settings controls (new-session form, info panel, node defaults)
     expect(screen.getByTestId('option-model')).toHaveTextContent('Codex Large')
     expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-value', 'medium')
     await openThinking(user)
-    expect(thinkingItems()).toEqual([
-      ['low', 'unchecked'],
-      ['medium', 'checked'],
-      ['high', 'unchecked'],
-      ['xhigh', 'unchecked'],
-    ])
+    expect(screen.getByTestId('option-thinking-slider')).toHaveAttribute('data-value', 'medium')
+    expect(screen.getByTestId('option-thinking-thumb')).toHaveAttribute('aria-valuemax', '3')
+    expect(screen.getByTestId('option-thinking-current')).toHaveTextContent('medium')
     await user.keyboard('{Escape}')
     expect(screen.getByTestId('option-mode')).toHaveTextContent('Workspace')
     expect(screen.getByTestId('option-mode')).toHaveAttribute('data-risk', 'normal')
@@ -110,9 +103,11 @@ describe('Codex: settings controls (new-session form, info panel, node defaults)
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'codex-mini', thinking: 'low' }))
     expect(screen.getByTestId('option-thinking')).toHaveAttribute('data-value', 'low')
     // 弹层还开着：滑块已经换成 mini 的那组等级
-    expect(screen.queryByTestId('option-thinking-xhigh')).toBeNull()
-    expect(screen.getByTestId('option-thinking-minimal')).toBeInTheDocument()
-    expect(screen.getByTestId('option-thinking-low')).toHaveAttribute('data-state', 'checked')
+    expect(screen.getByTestId('option-thinking-thumb')).toHaveAttribute('aria-valuemax', '1')
+    expect(screen.getByTestId('option-thinking-slider')).toHaveAttribute('data-value', 'low')
+    act(() => screen.getByTestId('option-thinking-thumb').focus())
+    await user.keyboard('{Home}')
+    expect(screen.getByTestId('option-thinking-current')).toHaveTextContent('minimal')
 
     await user.click(screen.getByTestId('option-model-codex-plain'))
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'codex-plain', thinking: null }))
@@ -178,7 +173,7 @@ describe('Codex: settings controls (new-session form, info panel, node defaults)
     expect(screen.getByTestId('info-model')).toHaveTextContent('Codex Large')
     expect(screen.getByTestId('info-thinking')).toHaveAttribute('data-value', 'medium')
     // 堆叠布局：滑块直接铺在面板里
-    expect(screen.getByTestId('info-thinking-medium')).toHaveAttribute('data-state', 'checked')
+    expect(screen.getByTestId('info-thinking-current')).toHaveTextContent('medium')
     expect(screen.getByTestId('info-mode')).toHaveAttribute('data-value', 'workspace')
     await user.click(screen.getByTestId('info-more'))
     expect(await screen.findByTestId('option-extra-plan_mode')).toBeInTheDocument()
@@ -240,7 +235,7 @@ describe('Codex: new-session form', () => {
     expect(screen.getByTestId('option-model')).toHaveTextContent('Codex Large')
     expect(screen.getByTestId('option-mode')).toHaveTextContent('Workspace')
     await openThinking(user)
-    expect(screen.getByTestId('option-thinking-xhigh')).toBeInTheDocument()
+    expect(screen.getByTestId('option-thinking-thumb')).toHaveAttribute('aria-valuemax', '3')
   })
 
   it('never preselects full_access, even when the node default points at it, and says why', () => {
@@ -293,7 +288,8 @@ describe('Codex: issue card and node settings panel', () => {
     expect(screen.getByTestId('agent-defaults-save')).toBeDisabled()
 
     await openThinking(user, 'default-codex')
-    await user.click(screen.getByTestId('default-codex-thinking-high'))
+    act(() => screen.getByTestId('default-codex-thinking-thumb').focus())
+    await user.keyboard('{ArrowRight}')
     expect(screen.getByTestId('default-codex-thinking')).toHaveAttribute('data-value', 'high')
     await user.click(screen.getByTestId('default-codex-mode'))
     await user.click(await screen.findByTestId('default-codex-mode-auto_review'))

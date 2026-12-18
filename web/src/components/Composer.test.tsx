@@ -1,15 +1,17 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useDrafts } from '@/stores/drafts'
+import { resetDrafts, useDrafts } from '@/stores/drafts'
+import { resetDb } from '@/db'
 import { usePrefs } from '@/stores/prefs'
 import { resolveDefaults } from '@/features/settings/resolve'
 import { mockAgent } from '@/test/factories'
 import { Composer, type ComposerOptionsControl } from './Composer'
 import { SettingsControls } from './SettingsControls'
 
-beforeEach(() => {
-  useDrafts.setState({ byKey: {}, loaded: {}, inflight: {}, items: {} })
+beforeEach(async () => {
+  resetDrafts()
+  await resetDb()
   usePrefs.setState({ enterBehavior: 'send' })
 })
 
@@ -316,7 +318,45 @@ describe('Composer', () => {
     expect(screen.getByTestId('opts')).toHaveTextContent('inline')
   })
 
-  it('wide: one card with the text on top and a toolbar below; SettingsControls puts +/context first on the left and Send last on the right', () => {
+  it.each([true, false])('wide=%s: orders tray, full-width text, toolbar, stop and send for keyboard users', async (wide) => {
+    const media = window.matchMedia.bind(window)
+    const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({ ...media(query), matches: query.includes('min-width') && wide }))
+    try {
+      const user = userEvent.setup()
+      const draftKey = `layout-${wide}`
+      useDrafts.getState().setText(draftKey, 'draft')
+      render(<Composer draftKey={draftKey} onSend={() => {}} onStop={() => {}} running queueNotice notice={<p data-testid="notice">notice</p>} context={<button type="button" data-testid="project">project</button>} attachments={{ nodeId: 'n', accept: ['image/png'] }} options={() => null} />)
+      const tray = screen.getByTestId('composer-context')
+      const box = screen.getByTestId('composer-box')
+      const input = screen.getByTestId('composer-input')
+      const toolbar = screen.getByTestId('composer-toolbar')
+      expect(tray.previousElementSibling).toBe(screen.getByTestId('composer-queue-notice'))
+      expect(tray.nextElementSibling).toBe(box)
+      expect(input.parentElement?.nextElementSibling).toBe(toolbar)
+      expect(toolbar).not.toContainElement(input)
+      expect(screen.queryByTestId('composer-options-button') !== null).toBe(!wide)
+      const send = screen.getByTestId('composer-send')
+      expect(send).toBeEnabled()
+      await user.tab()
+      expect(screen.getByTestId('project')).toHaveFocus()
+      await user.tab()
+      expect(input).toHaveFocus()
+      if (!wide) {
+        await user.tab()
+        expect(screen.getByTestId('composer-options-button')).toHaveFocus()
+      }
+      await user.tab()
+      expect(screen.getByTestId('composer-plus')).toHaveFocus()
+      await user.tab()
+      expect(screen.getByTestId('composer-stop')).toHaveFocus()
+      await user.tab()
+      expect(send).toHaveFocus()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('wide: one card with the text on top and a toolbar below; the tray precedes the card, SettingsControls puts + first on the left and Send last on the right', () => {
     const agent = mockAgent({ commands: [{ name: 'goal' }] })
     render(
       <Composer
@@ -335,7 +375,8 @@ describe('Composer', () => {
     const start = controls.children[0]!
     const end = controls.children[1]!
     expect(start.firstElementChild).toBe(screen.getByTestId('composer-plus'))
-    expect(start).toContainElement(screen.getByTestId('composer-context'))
+    expect(screen.getByTestId('composer-context').nextElementSibling).toBe(box)
+    expect(toolbar).not.toContainElement(screen.getByTestId('composer-context'))
     expect(screen.getByTestId('composer-context')).toContainElement(screen.getByTestId('ctx'))
     expect(start).toContainElement(screen.getByTestId('option-commands'))
     expect(end.lastElementChild).toBe(screen.getByTestId('composer-send'))

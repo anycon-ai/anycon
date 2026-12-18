@@ -27,11 +27,11 @@ import { AgentPicker, MirrorAgentLocation } from './AgentPicker'
 import { Composer } from './Composer'
 import { NoAgentsNotice } from './AgentIssueCards'
 import { optionTrigger, SettingsControls, TRUNCATE_LABEL } from './SettingsControls'
-import { effectiveBase, WorkspaceButton, WorkspacePending, WorkspacePicker, type WorkspacePickerProps } from './WorkspacePicker'
+import { effectiveBase, WorkspaceButton, WorkspacePending, type WorkspacePickerProps } from './WorkspacePicker'
 
 /**
  * 新建会话（`/n/:node/new`）：输入框顶上一条上下文栏（项目、工作位置），下面一行选项——左边权限，右边 agent、模型、思考。
- * 窄屏这些都收进「⚙」底部弹层。发送后创建会话并跳转到会话页。
+ * 项目和工作位置在各宽度都放在托盘里；窄屏的其他选项收进「⚙」底部弹层。发送后创建会话并跳转到会话页。
  * `onProjectChange` 有值时显示项目下拉（选「临时会话」传 undefined）。
  */
 export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChange }: { nodeId: string; project?: string | null; agentId?: string; focus?: boolean; onProjectChange?: (project: string | undefined) => void }) {
@@ -120,22 +120,21 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
     onBranchChange: setBranch,
     branchPrefix: entry?.info?.worktree?.branch_prefix,
   }
-  // 项目、工作位置：宽屏在输入框顶上的上下文栏里（像桌面端的 agent 应用那样），窄屏和其他选项一起进「⚙」弹层
-  const contextControls = (stacked: boolean) =>
+  // 项目、工作位置在卡片上方的托盘里；容器允许收缩，长标签先截断
+  const contextControls =
     (onProjectChange && entry) || gitPending || showWorkspace ? (
-      <div className={cn('flex', stacked ? 'flex-col items-stretch gap-2' : 'items-center gap-1')} data-testid={stacked ? undefined : 'new-session-context'}>
+      <div className="flex min-w-0 items-center gap-1" data-testid="new-session-context">
         {onProjectChange && entry ? (
           <ProjectPicker
             projects={entry.projects}
             value={project ?? undefined}
             onChange={onProjectChange}
-            stacked={stacked}
             // 建好之后回到这一页并选中它（spec/web.md § 4.5）
             onNewProject={entry.info?.capabilities.workspace === false ? undefined : () => useNewProject.getState().open({ nodeId, mode: 'empty', then: 'newSession', pickNode: false })}
             newProjectDisabled={offline}
           />
         ) : null}
-        {gitPending ? <WorkspacePending stacked={stacked} /> : showWorkspace ? stacked ? <WorkspacePicker {...workspaceProps} /> : <WorkspaceButton {...workspaceProps} /> : null}
+        {gitPending ? <WorkspacePending /> : showWorkspace ? <WorkspaceButton {...workspaceProps} /> : null}
       </div>
     ) : undefined
   const notice = (
@@ -167,7 +166,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
         sending={busy}
         blockedReason={blockedReason}
         notice={notice}
-        context={contextControls(false)}
+        context={contextControls}
         placeholder={project ? t('composer.placeholderProject', { project }) : t('composer.placeholderScratch')}
         attachments={support ? { nodeId, accept: support.images, files: support.files, limits: support.limits, disabledReason: offline ? t('composer.attachOffline') : undefined } : undefined}
         options={(layout, ctl) => {
@@ -185,7 +184,6 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
               idPrefix="option"
               layout={layout}
               onInsertCommand={ctl.insertCommand}
-              left={stacked ? contextControls(true) : undefined}
               right={choices.length > 1 || !!agent.host ? <AgentPicker agents={choices} value={agent.id} onChange={setChosen} stacked={stacked} testId="new-session-agent" /> : null}
             />
           )
@@ -227,33 +225,26 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
 // 发送中的气泡没有重试 / 编辑 / 删除
 const noop = (): void => {}
 
-function PickerLabel({ children }: { children: string }) {
-  return <p className="text-xs font-medium text-fg-subtle">{children}</p>
-}
-
 /** 新会话的项目：临时会话 + 节点上的项目（目录不在了的禁用），末尾「新建项目…」。 */
 function ProjectPicker({
   projects,
   value,
   onChange,
-  stacked,
   onNewProject,
   newProjectDisabled,
 }: {
   projects: readonly Project[]
   value: string | undefined
   onChange: (project: string | undefined) => void
-  stacked: boolean
   onNewProject?: () => void
   newProjectDisabled?: boolean
 }) {
   const { t } = useTranslation()
   return (
-    <div className={cn(stacked && 'space-y-1')}>
-      {stacked ? <PickerLabel>{t('newSession.project')}</PickerLabel> : null}
+    <div className="min-w-0">
       <Menu>
         <MenuTrigger asChild>
-          <button type="button" className={optionTrigger(stacked)} aria-label={`${t('newSession.project')}: ${value ?? t('newSession.scratch')}`} data-testid="new-session-project" data-value={value ?? ''}>
+          <button type="button" className={cn(optionTrigger(false), 'min-h-6 min-w-0 pointer-coarse:min-h-11')} aria-label={`${t('newSession.project')}: ${value ?? t('newSession.scratch')}`} data-testid="new-session-project" data-value={value ?? ''}>
             {value ? <FolderGit2 className="size-3.5 shrink-0 text-fg-subtle" aria-hidden /> : <MessageSquare className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />}
             <span className={TRUNCATE_LABEL}>{value ?? t('newSession.scratch')}</span>
             <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />

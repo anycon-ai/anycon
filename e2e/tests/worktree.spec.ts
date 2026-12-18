@@ -122,7 +122,7 @@ async function expectOnNewSessionPage(page: Page, name: string): Promise<void> {
 const PICKER_TIMEOUT = 45_000
 
 /**
- * 等新建会话表单里的「工作位置」按钮（`new-session-workspace-button`，输入框下面选项行里）出现，返回它。
+ * 等新建会话表单里的「工作位置」按钮（`new-session-workspace-button`，输入框卡片上方托盘里）出现，返回它。
  *
  * 不预热 daemon 的 git 缓存：项目的 git 元数据还没到时，这一行先是占位
  * `new-session-workspace-pending`（「正在读取 git 信息…」，发送被挡），读到了才变成按钮（web.md § 4.5）。

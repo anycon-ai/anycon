@@ -66,6 +66,8 @@ export interface ComposerProps {
   /** 运行中输入内容会排队，显示「将在本轮结束后发送」。 */
   queueNotice?: boolean
   placeholder?: string
+  /** 空着时至少占几行（新建会话用 2 行，给输入留出位置；会话页用 1 行，省纵向空间）。 */
+  minRows?: 1 | 2
   autoFocus?: boolean
   /** 改变这个值会把输入框聚焦（比如从「编辑未发送消息」回填后）。 */
   focusToken?: number
@@ -102,7 +104,7 @@ const NO_ITEMS: AttachmentItem[] = []
  * 窄屏工具栏左边选项和「＋」、右边停止 / 发送，选项在底部弹层里。卡片上方可以放提示、上下文托盘和分支 chip。
  * 自动增高（最多 10 行）、Enter 规则、草稿持久化、运行中排队、停止。
  */
-export function Composer({ draftKey, onSend, attachments: attach, onStop, running, blockedReason, context, aside, options, notice, queueNotice, placeholder, autoFocus, focusToken, sending, collapsible = false, onCollapsedChange, above, belowStrip = false }: ComposerProps) {
+export function Composer({ draftKey, onSend, attachments: attach, onStop, running, blockedReason, context, aside, options, notice, queueNotice, placeholder, minRows = 1, autoFocus, focusToken, sending, collapsible = false, onCollapsedChange, above, belowStrip = false }: ComposerProps) {
   const { t } = useTranslation()
   const ref = useRef<HTMLTextAreaElement>(null)
   const text = useDrafts((s) => s.byKey[draftKey]?.text ?? '')
@@ -452,7 +454,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
       <textarea
         ref={ref}
         data-testid="composer-input"
-        rows={1}
+        rows={minRows}
         value={text}
         onChange={(e) => setText(draftKey, e.target.value)}
         onKeyDown={onKeyDown}
@@ -469,8 +471,10 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
           'focus:outline-hidden',
           // 强制颜色模式下系统会改掉透明的字色：那时用原生的占位文字（不折行），不画下面的 span，免得叠成两份
           'forced-colors:placeholder:text-[GrayText]',
-          // 按内容增高（最多 10 行，和上面脚本的上限一样）；空着时按 rows=1，不按占位文字的行数撑高
+          // 按内容增高（最多 10 行，和上面脚本的上限一样）；空着时按 rows（minRows），不按占位文字的行数撑高
           'supports-[field-sizing:content]:max-h-[min(60dvh,calc(10lh+16px))] supports-[field-sizing:content]:not-placeholder-shown:field-sizing-content',
+          // 两行起步：有了内容按内容算高度时也不缩回一行（脚本那条路径由 rows 保底）
+          minRows === 2 && 'min-h-[calc(2lh+16px)]',
         )}
       />
       {text.length === 0 ? (

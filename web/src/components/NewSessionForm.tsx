@@ -163,6 +163,7 @@ export function NewSessionForm({ nodeId, project, agentId, focus, onProjectChang
       <Composer
         draftKey={draftKey}
         autoFocus={focus}
+        minRows={2}
         sending={busy}
         blockedReason={blockedReason}
         notice={notice}

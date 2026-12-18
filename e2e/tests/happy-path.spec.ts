@@ -135,18 +135,19 @@ test.describe.serial('happy path', () => {
     await page.getByTestId('option-model-mock-large').click()
     await expect(model).toHaveAttribute('data-value', 'mock-large')
 
-    // 思考 → low（点滑块下面的等级名；选中的那个 data-state=checked）
+    // 思考 → low（滑块 Home 跳到第一档，标题行显示当前等级）
     await expect(thinking).toBeVisible()
-    await page.getByTestId('option-thinking-low').click()
+    await page.getByTestId('option-thinking-thumb').press('Home')
     await expect(thinking).toHaveAttribute('data-value', 'low')
-    await expect(page.getByTestId('option-thinking-low')).toHaveAttribute('data-state', 'checked')
+    await expect(page.getByTestId('option-thinking-slider')).toHaveAttribute('data-value', 'low')
+    await expect(page.getByTestId('option-thinking-current')).toHaveText('Low')
     // 键盘：滑块上按 → 回到 high，再按 ← 回到 low。留下非默认的 low，第 6 步看它确实传到了 agent
     await page.getByTestId('option-thinking-thumb').press('ArrowRight')
     await expect(thinking).toHaveAttribute('data-value', 'high')
     await page.getByTestId('option-thinking-thumb').press('ArrowLeft')
     await expect(thinking).toHaveAttribute('data-value', 'low')
     await page.keyboard.press('Escape')
-    await expect(page.getByTestId('option-thinking-low')).toHaveCount(0)
+    await expect(page.getByTestId('option-thinking-slider')).toHaveCount(0)
 
     // 权限模式 → plan → 再回 ask
     await mode.click()

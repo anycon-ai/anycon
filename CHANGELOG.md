@@ -9,6 +9,13 @@ All notable changes to this project are documented here. The format follows [Kee
 - Images in a conversation open in the full-size viewer when tapped: images shown under a "Read file" tool row, and images in message text (embedded images and files on the node). An image inside a link still follows the link.
 - The image viewer can switch between fitting the window and actual size: tap the image (or the magnifier button next to its name). At actual size the image scrolls in both directions and the tapped spot stays under your finger, so wide screenshots are readable on a phone; dragging then scrolls instead of swiping the viewer closed.
 
+### Changed
+
+- On a phone the message box has two rows: the text uses the full width on top, and the options, "+", stop and send buttons sit in a row below it. Before, the buttons on both sides left the text only about half the width.
+- On a phone, a new session's project and work location are in a tab above the message box, as on a computer, instead of inside the options sheet.
+- The thinking level slider is a rounded groove with the levels as dots inside it and a large handle, and the selected level's name is shown next to the "Thinking" title instead of a row of names under the slider. Clicking anywhere on the groove picks the level there.
+- Changing the model, thinking level or permission mode of an idle session shows the new value at once instead of after the node answers; if the node refuses, it goes back and says why. Quick changes in a row (two arrow-key steps on the slider) are no longer lost.
+
 ## [0.6.1] - 2026-12-15
 
 ### Added

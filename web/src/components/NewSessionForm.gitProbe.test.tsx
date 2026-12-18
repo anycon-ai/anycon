@@ -1,5 +1,5 @@
 // 新建会话表单：项目还没有 `git` 元数据时（daemon 冷启动，web.md § 4.5）。
-// 选项行里「工作位置」的位置显示占位「正在读取 git 信息…」并补拉一次 `workspace.list`，读完之前不让发送；
+// 托盘里「工作位置」的位置显示占位「正在读取 git 信息…」并补拉一次 `workspace.list`，读完之前不让发送；
 // 补拉回来还是没有 `git` 就按非 git 项目处理，之后 `workspace.changed { updated }` 带来的数据让「工作位置」按钮自己出现。
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -48,7 +48,7 @@ function mountForm(opts: { projects?: Project[]; info?: NodeInfo; conn?: 'ready'
   useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents: [mockAgent()], projects, info, conn }) }, order: [NODE], loaded: true })
   return render(<NewSessionForm nodeId={NODE} project="app" />)
 }
-/** 点开选项行里的「工作位置」按钮，等浮层（里面是 WorkspacePicker）出来；点浮层外面（比如输入框）会关掉它，选择仍留在表单里。 */
+/** 点开托盘里的「工作位置」按钮，等浮层（里面是 WorkspacePicker）出来；点浮层外面（比如输入框）会关掉它，选择仍留在表单里。 */
 async function openWorkspace(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByTestId('new-session-workspace-button'))
   return screen.findByTestId('new-session-workspace-row')

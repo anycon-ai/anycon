@@ -50,13 +50,13 @@ export interface ComposerProps {
   running?: boolean
   /** 无法发送的原因（离线创建、没有可用 agent 等）。有值时输入框仍可用，发送按钮禁用。 */
   blockedReason?: string
-  /** 宽屏工具栏左组里、紧跟「＋」的上下文（新建会话的项目 / 工作位置）。窄屏不显示，调用方把它们放进 `options('stacked')`。 */
+  /** 卡片上方的上下文托盘（新建会话的项目 / 工作位置），宽屏和窄屏都显示。 */
   context?: ReactNode
   /** 宽屏输入框上方靠右的一小块（会话页的分支 chip）。窄屏不显示，调用方把它放进 `options('stacked')`。 */
   aside?: ReactNode
   /**
    * 选项栏（SettingsControls）。宽屏是卡片里文字下面那一行工具栏，窄屏收进「⚙」底部弹层（堆叠布局）。
-   * 宽屏时「＋」/ 上下文和停止 / 发送由 SettingsControls 从 composerSlots 取来排进它的两组，所以内联布局要渲染 SettingsControls；
+   * 宽屏时「＋」和停止 / 发送由 SettingsControls 从 composerSlots 取来排进它的两组，所以内联布局要渲染 SettingsControls；
    * 返回 null 时（选项还没准备好）输入框自己排这两头。
    */
   options?: (layout: 'inline' | 'stacked', ctl: ComposerOptionsControl) => ReactNode
@@ -97,8 +97,8 @@ const MAX_ROWS = 10
 const NO_ITEMS: AttachmentItem[] = []
 
 /**
- * 输入区：一张卡片。宽屏上面是缩略图和文字，下面一行工具栏（左：「＋」、上下文、权限、更多；右：agent、模型 · 思考、停止 / 发送）；
- * 窄屏一行（选项、「＋」、文字、停止 / 发送），选项在底部弹层里。卡片上方可以放提示和右侧一小块（分支 chip）。
+ * 输入区：一张卡片，上面是缩略图和占满宽度的文字，下面一行工具栏。宽屏左边「＋」、权限、更多，右边 agent、模型 · 思考、停止 / 发送；
+ * 窄屏工具栏左边选项和「＋」、右边停止 / 发送，选项在底部弹层里。卡片上方可以放提示、上下文托盘和分支 chip。
  * 自动增高（最多 10 行）、Enter 规则、草稿持久化、运行中排队、停止。
  */
 export function Composer({ draftKey, onSend, attachments: attach, onStop, running, blockedReason, context, aside, options, notice, queueNotice, placeholder, autoFocus, focusToken, sending, collapsible = false, onCollapsedChange, above, belowStrip = false }: ComposerProps) {
@@ -442,12 +442,12 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
   const placeholderText = placeholder ?? t('composer.placeholder')
   // 字号随指针类型变：iOS Safari 聚焦字号小于 16px 的输入框会放大页面且不缩回，触屏上至少 16px。占位文字跟着用同一个字号
   const inputFont = 'text-[0.9375rem] leading-6 [@media(pointer:coarse)]:text-[max(0.9375rem,16px)]'
-  const inputPad = wide ? 'px-3 pb-1.5 pt-2.5' : 'px-1.5 py-1.5'
+  const inputPad = 'px-3 pb-1.5 pt-2.5'
   const input = (
     // 占位文字自己画（下面的 span）：浏览器的占位文字在 textarea 里会折行，一行高的框底下露出第二行的上半截；
     // Chromium 不对 textarea 的 ::placeholder 做 text-overflow，nowrap 之后最后一个字被切掉半个。
     // 原生的 placeholder 属性留着（读屏读它，:placeholder-shown 决定空着时按一行算高度），只是字透明、不折行
-    <div className={cn('relative', !wide && 'min-w-0 flex-1')}>
+    <div className="relative min-w-0">
       <textarea
         ref={ref}
         data-testid="composer-input"
@@ -462,7 +462,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
         className={cn(
           'block max-h-[60dvh] min-h-9 w-full resize-none bg-transparent placeholder:whitespace-nowrap placeholder:text-transparent',
           inputFont,
-          // 宽屏占满卡片的宽度、工具栏在下面；窄屏夹在一行按钮中间。上下内边距加起来都是 16px 以内，和增高上限里的 16px 对应
+          // 文字占满卡片的宽度，工具栏在下面。上下内边距加起来都是 16px 以内，和增高上限里的 16px 对应
           inputPad,
           // 聚焦样式画在整张卡片上（卡片的 focus-within）；强制颜色模式下没有卡片边框的颜色变化，由 outline-hidden 留下的透明描边被系统画出来
           'focus:outline-hidden',
@@ -517,22 +517,9 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
     </>
   )
 
-  // 宽屏工具栏的两头：左边「＋」和上下文（新建会话的项目 / 工作位置），右边停止 / 发送。
-  // 有选项时由 SettingsControls 把它们排进自己的两组（composerSlots）；没有选项时这里自己排
-  const slots: ComposerSlots = {
-    start:
-      plusMenu || context ? (
-        <>
-          {plusMenu}
-          {context ? (
-            <div className="flex items-center gap-1" data-testid="composer-context">
-              {context}
-            </div>
-          ) : null}
-        </>
-      ) : null,
-    end: slotButtons,
-  }
+  // 工具栏的两头：左边「＋」，右边停止 / 发送。
+  // 宽屏有选项时由 SettingsControls 排进两组；窄屏在左组加「⚙」
+  const slots: ComposerSlots = { start: plusMenu, end: slotButtons }
   const inlineOptions = wide && options ? options('inline', optionsCtl) : null
 
   return (
@@ -592,7 +579,12 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
         ) : (
           queued('mb-1')
         )}
-        {/* 一张卡片：宽屏上面是文字、下面一行工具栏；窄屏一行（选项、＋、文字、停止 / 发送）。
+        {context ? (
+          <div className="mx-4 -mb-3 min-w-0 rounded-t-xl border border-b-0 border-border bg-bg-subtle px-2 pb-4 pt-1" data-testid="composer-context">
+            {context}
+          </div>
+        ) : null}
+        {/* 一张卡片：上面是文字、下面一行工具栏，宽屏和窄屏共享顺序。
             聚焦时只把 1px 边框换成强调色（对底色 ≥ 3:1），不再加外环：工具栏里的按钮有自己的焦点环，卡片再套一圈就成了两层。
             不设 overflow-hidden：里面按钮的焦点环会伸出卡片边缘 */}
         <div className={cn('relative rounded-xl border border-border-strong bg-surface shadow-sm transition-colors focus-within:border-accent', morph)} onAnimationEnd={onMorphEnd} data-testid="composer-box">
@@ -609,32 +601,24 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
             </div>
           ) : null}
           {attach && list.length > 0 ? <ComposerAttachments nodeId={attach.nodeId} items={list} unsupported={unsupported} onRemove={(id) => removeItem(draftKey, attach.nodeId, id)} onRetry={(id) => retryItem(draftKey, id)} /> : null}
-          {wide ? (
-            <>
-              {input}
-              <div className="px-1.5 pb-1.5" data-testid="composer-toolbar">
-                {inlineOptions ? (
-                  <ComposerSlotsContext.Provider value={slots}>{inlineOptions}</ComposerSlotsContext.Provider>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-1">
-                    <div className="flex grow basis-0 items-center gap-1">{slots.start}</div>
-                    <div className="ml-auto flex max-w-full items-center justify-end gap-1">{slots.end}</div>
-                  </div>
-                )}
+          {input}
+          <div className="px-1.5 pb-1.5" data-testid="composer-toolbar">
+            {inlineOptions ? (
+              <ComposerSlotsContext.Provider value={slots}>{inlineOptions}</ComposerSlotsContext.Provider>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1">
+                <div className="flex min-w-0 grow basis-0 items-center gap-1">
+                  {!wide && options ? (
+                    <Button variant="ghost" size="icon" aria-label={t('composer.options')} onClick={() => setSheet(true)} data-testid="composer-options-button" className="shrink-0 rounded-full">
+                      <SlidersHorizontal className="size-4" />
+                    </Button>
+                  ) : null}
+                  {slots.start}
+                </div>
+                <div className="ml-auto flex max-w-full items-center justify-end gap-1">{slots.end}</div>
               </div>
-            </>
-          ) : (
-            <div className="flex items-end gap-1 p-2">
-              {options ? (
-                <Button variant="ghost" size="icon" aria-label={t('composer.options')} onClick={() => setSheet(true)} data-testid="composer-options-button" className="shrink-0 rounded-full">
-                  <SlidersHorizontal className="size-4" />
-                </Button>
-              ) : null}
-              {plusMenu}
-              {input}
-              {slotButtons}
-            </div>
-          )}
+            )}
+          </div>
         </div>
         {!wide && options ? (
           <Sheet open={sheet} onOpenChange={setSheet} title={t('composer.options')} closeLabel={t('common.close')} testId="options-sheet">

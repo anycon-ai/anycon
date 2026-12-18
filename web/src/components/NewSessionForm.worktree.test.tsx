@@ -1,4 +1,4 @@
-// 新建会话的「工作位置」（ADR-34，web.md § 4.5）：选项行里的按钮 + 点开的浮层（分段控件、base 下拉、分支名）、初始选择、禁用说明、传给 session.create 的 workspace。
+// 新建会话的「工作位置」（ADR-34，web.md § 4.5）：托盘里的按钮 + 点开的浮层（分段控件、base 下拉、分支名）、初始选择、禁用说明、传给 session.create 的 workspace。
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -30,7 +30,7 @@ function mountForm(opts: { projects?: Project[]; info?: NodeInfo | undefined; pr
   return render(<NewSessionForm nodeId={NODE} project={name} />)
 }
 const createParams = () => rpc.calls.find((c) => c.method === 'session.create')?.params as SessionCreateParams | undefined
-/** 点开选项行里的「工作位置」按钮，等浮层（里面是 WorkspacePicker）出来。点浮层外面（比如输入框）会把它关掉，但选择已经记在表单里。 */
+/** 点开托盘里的「工作位置」按钮，等浮层（里面是 WorkspacePicker）出来。点浮层外面（比如输入框）会把它关掉，但选择已经记在表单里。 */
 async function openWorkspace(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByTestId('new-session-workspace-button'))
   return screen.findByTestId('new-session-workspace-row')
@@ -57,12 +57,41 @@ beforeEach(async () => {
 afterEach(() => setRpc(null))
 
 describe('new-session form: the work-location button', () => {
-  it('sits with the project on the left of the input box toolbar, before the permission mode', () => {
+  it('phone: project and work location stay in the tray and work location opens a popover outside the options sheet', async () => {
+    const media = window.matchMedia.bind(window)
+    const spy = vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({ ...media(query), matches: false }))
+    try {
+      const user = userEvent.setup()
+      useNodes.setState({ byId: { [NODE]: nodeEntry({ id: NODE, agents: [mockAgent()], projects: [gitProject('app')], info: nodeInfo() }) }, order: [NODE], loaded: true })
+      const onProjectChange = vi.fn()
+      render(<NewSessionForm nodeId={NODE} project="app" onProjectChange={onProjectChange} />)
+      const tray = screen.getByTestId('composer-context')
+      expect(tray).toContainElement(screen.getByTestId('new-session-project'))
+      expect(tray).toContainElement(screen.getByTestId('new-session-workspace-button'))
+      await openWorkspace(user)
+      expect(screen.getByTestId('new-session-workspace-row')).toBeVisible()
+      expect(screen.queryByTestId('options-sheet')).toBeNull()
+      await user.click(screen.getByTestId('new-session-workspace-local'))
+      expect(screen.getByTestId('new-session-workspace-button')).toHaveAttribute('data-mode', 'local')
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByTestId('new-session-project'))
+      await user.click(screen.getByTestId('new-session-project-scratch'))
+      expect(onProjectChange).toHaveBeenCalledWith(undefined)
+      await user.click(screen.getByTestId('composer-options-button'))
+      const sheet = screen.getByTestId('options-sheet')
+      expect(sheet).not.toContainElement(screen.getByTestId('new-session-project'))
+      expect(sheet).not.toContainElement(screen.getByTestId('new-session-workspace-button'))
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('sits in the tray above the input card, before the permission mode', () => {
     mountForm()
     const button = screen.getByTestId('new-session-workspace-button')
     expect(screen.getByTestId('composer-context')).toContainElement(button)
-    const start = screen.getByTestId('option-controls').firstElementChild!
-    expect(start).toContainElement(button)
+    expect(screen.getByTestId('composer-box')).not.toContainElement(button)
+    expect(screen.getByTestId('composer-context').nextElementSibling).toBe(screen.getByTestId('composer-box'))
     expect(button.compareDocumentPosition(screen.getByTestId('option-mode')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
@@ -242,7 +271,7 @@ describe('new-session form: the branch name', () => {
     await user.type(screen.getByTestId('composer-input'), 'go')
     await openWorkspace(user)
     await user.type(screen.getByTestId('new-session-branch'), name)
-    // 浮层里的红字，选项行里的按钮标红，输入框上方说明为什么发不了
+    // 浮层里的红字，托盘里的按钮标红，输入框上方说明为什么发不了
     expect(screen.getByTestId('new-session-branch')).toHaveAttribute('aria-invalid', 'true')
     expect(screen.getByTestId('new-session-branch-error')).toHaveTextContent('That is not a valid git branch name.')
     expect(screen.getByTestId('new-session-workspace-button')).toHaveClass('text-danger')

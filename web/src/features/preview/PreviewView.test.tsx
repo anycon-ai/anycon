@@ -64,7 +64,7 @@ describe('PreviewView: ports', () => {
     serve([previewPort(5173, { process: 'vite' }), previewPort(80, { source: 'config', process: null }), previewPort(3000, { process: 'node' })])
     render(view())
     const select = await screen.findByTestId('preview-port')
-    await waitFor(async () => expect((await optionsOf(userEvent, select)).length).toBeGreaterThan(1))
+    await waitFor(() => expect(select).toHaveAttribute('data-value', '3000'))
     expect((await optionsOf(userEvent, select)).map((o) => o.label)).toEqual(['80 · config', '3000 · node', '5173 · vite', 'Other port…'])
   })
 
@@ -97,8 +97,11 @@ describe('PreviewView: ports', () => {
     render(view())
     await screen.findByTestId('preview-frame')
     rpc.handlers['preview.ports'] = () => ({ ports: [previewPort(3000), previewPort(8080, { process: 'python' })], detection: 'ok' })
-    await act(async () => void vi.advanceTimersByTime(PORTS_POLL_MS))
-    await waitFor(async () => expect((await optionsOf(userEvent, screen.getByTestId('preview-port'))).map((o) => o.label)).toContain('8080 · python'))
+    // 异步推进轮询并等待响应写入组件，再打开列表读取一次。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PORTS_POLL_MS)
+    })
+    expect((await optionsOf(userEvent, screen.getByTestId('preview-port'))).map((o) => o.label)).toContain('8080 · python')
     expect(screen.getByTestId('preview-port')).toHaveAttribute('data-value', '3000')
     expect(openCalls()).toHaveLength(1)
   })

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentInfo, PermissionRespondParams, SessionSettings, SessionStatus } from '@/protocol'
 import { describeError, isDangerousModeRejection } from '@/lib/errors'
@@ -14,6 +14,17 @@ import { respondPermission, setSessionSettings } from './actions'
 import type { SettledReason } from './ui/PermissionCard'
 
 const NO_PENDING: ReadonlySet<SettingsField> = new Set()
+
+interface AcknowledgedSettings {
+  update: SettingsUpdate
+  baseSettings: SessionSettings | null | undefined
+}
+
+/** 保留 daemon 回复相对 view 的差异，直到 view 已包含它，或首次收到新的设置；不能保留被 daemon 调整掉的请求值。 */
+function retainAcknowledged(acknowledged: AcknowledgedSettings | null, current: Selection | null, baseSettings: SessionSettings | null | undefined): SettingsUpdate | null {
+  if (!acknowledged || baseSettings !== acknowledged.baseSettings) return null
+  return current && isEmptyUpdate(buildSettingsUpdate(current, applyUpdate(current, acknowledged.update))) ? null : acknowledged.update
+}
 
 export const RUNNING_STATES: readonly SessionStatus[] = ['running', 'starting', 'waiting_permission', 'queued']
 export const isRunning = (s: SessionStatus | null | undefined): boolean => !!s && RUNNING_STATES.includes(s)
@@ -35,7 +46,7 @@ export function useDeviceLabel(nodeId: string | undefined): (deviceId: string) =
 
 /**
  * 已有会话的模型 / 思考 / 模式控件的取值与修改（spec/web.md § 5.3）：
- * 空闲时立即 `session.set_settings`；运行中先排队，本轮结束后应用。
+ * 空闲时立即显示并发送 `session.set_settings`，失败时退回服务端值；运行中先排队，本轮结束后应用。
  * 上一次 `set_settings` 还在途中时的新改动也排队（合并进同一个待应用的更新），等它返回再发——不能丢。
  */
 export function useSessionSettings(opts: { nodeId: string; sessionId: string; agent: AgentInfo | undefined; running: boolean; baseSettings: SessionSettings | null | undefined; offline: boolean }) {
@@ -43,14 +54,25 @@ export function useSessionSettings(opts: { nodeId: string; sessionId: string; ag
   const { nodeId, sessionId, agent, running, baseSettings, offline } = opts
   const [queued, setQueued] = useState<SettingsUpdate | null>(null)
   const setLastUsed = usePrefs((s) => s.setLastUsed)
-  /** 有 `set_settings` 在途。ref 供同一个 tick 里的连续调用判断，state 让在途结束时重新渲染、触发下面排队改动的 effect。 */
+  /** ref 拦住同一个 tick 里的并发请求；state 保存发送中的更新，回复后转交 acknowledged，队列不必等实时事件。 */
   const applying = useRef(false)
-  const [inFlight, setInFlight] = useState(false)
+  const [inFlight, setInFlight] = useState<SettingsUpdate | null>(null)
+  const [acknowledged, setAcknowledged] = useState<AcknowledgedSettings | null>(null)
+  const latestBase = useRef(baseSettings)
+  useLayoutEffect(() => { latestBase.current = baseSettings }, [baseSettings])
 
   const current = useMemo<Selection | null>(() => (agent ? selectionFromSettings(agent, baseSettings) : null), [agent, baseSettings])
-  const shown = useMemo<Selection | null>(() => (current && queued ? applyUpdate(current, queued) : current), [current, queued])
-  // 排队中、和会话实际设置不同的那几格：控件上换成浅色，表示还没生效
-  const pending = useMemo(() => (current && shown && queued ? pendingFields(current, shown) : NO_PENDING), [current, shown, queued])
+  const retained = useMemo(() => retainAcknowledged(acknowledged, current, baseSettings), [acknowledged, current, baseSettings])
+  const applied = useMemo<Selection | null>(() => {
+    const accepted = current && retained ? applyUpdate(current, retained) : current
+    return accepted && inFlight ? applyUpdate(accepted, inFlight) : accepted
+  }, [current, retained, inFlight])
+  useEffect(() => {
+    if (acknowledged && !retained) setAcknowledged(null)
+  }, [acknowledged, retained])
+  const shown = useMemo<Selection | null>(() => (applied && queued ? applyUpdate(applied, queued) : applied), [applied, queued])
+  // 只有在途更新之后还排着的改动变浅；已经发出的更新照常显示
+  const pending = useMemo(() => (applied && shown && queued ? pendingFields(applied, shown) : NO_PENDING), [applied, shown, queued])
 
   const apply = useCallback(
     async (update: SettingsUpdate): Promise<void> => {
@@ -60,16 +82,22 @@ export function useSessionSettings(opts: { nodeId: string; sessionId: string; ag
         return
       }
       applying.current = true
-      setInFlight(true)
+      setInFlight(update)
       try {
-        await setSessionSettings(nodeId, sessionId, update)
+        const settings = await setSessionSettings(nodeId, sessionId, update)
+        // open view 的事件可能先于回复，也可能仍在缓冲里；只保留回复相对当前 view 的差异，包含 daemon 调整和默认值。
+        const baseAtReply = latestBase.current
+        const currentAtReply = agent ? selectionFromSettings(agent, baseAtReply) : null
+        const confirmed = agent && currentAtReply ? buildSettingsUpdate(currentAtReply, selectionFromSettings(agent, settings)) : null
+        setAcknowledged(confirmed && !isEmptyUpdate(confirmed) ? { update: confirmed, baseSettings: baseAtReply } : null)
       } catch (e) {
         const dangerous = !!update.settings.mode && (agent?.modes ?? []).some((m) => m.id === update.settings.mode && m.risk === 'dangerous')
         if (isDangerousModeRejection(e, dangerous)) useNodes.getState().patch(nodeId, { dangerousForbidden: true })
         toast.error(describeError(e, t))
       } finally {
         applying.current = false
-        setInFlight(false)
+        // 成功时已转交 acknowledged，失败时直接恢复已有值；队列只等待请求结束，不等待实时事件。
+        setInFlight(null)
       }
     },
     [nodeId, sessionId, agent, t],

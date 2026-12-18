@@ -290,14 +290,32 @@ export function hubLogLeaks(state: Pick<E2EState, 'tmpDir'>, secrets: string[]):
 }
 
 /**
- * 在 Web UI 的下拉（`ui/Select`，Radix Select）里选一项：点开触发器，在弹出的列表里点那一项，等触发器的 `data-value` 变过去。
- * `option` 是值（项上的 `data-value`），或 `{ label }`（项的文字）。原生 `<select>` 的 `selectOption` 对它用不了。
+ * 在 Web UI 的下拉（`ui/Select`）里选一项：Radix 点开列表，原生 select 使用 selectOption，等控件的 `data-value` 变过去。
+ * `option` 是值，或 `{ label }`（项的文字）。
  */
 export async function chooseOption(
   trigger: Locator,
   option: string | { label: string | RegExp },
   opts: { timeout?: number } = {},
 ): Promise<void> {
+  if (await trigger.evaluate((element) => element instanceof HTMLSelectElement, undefined, opts)) {
+    const item =
+      typeof option === 'string'
+        ? trigger.locator(`option:not([hidden])[value=${JSON.stringify(option)}]`)
+        : trigger.getByRole('option', {
+            name: option.label,
+            exact: typeof option.label === 'string',
+          })
+    const value = await item.getAttribute('value', opts)
+    const label = await item.evaluate(
+      (element) => (element instanceof HTMLOptionElement ? element.label : ''),
+      undefined,
+      opts,
+    )
+    await trigger.selectOption({ label, value: value ?? '' }, opts)
+    if (value !== null) await expectChosen(trigger, value, opts)
+    return
+  }
   await trigger.click(opts)
   const list = trigger.page().getByRole('listbox')
   const item =
@@ -316,4 +334,6 @@ export async function expectChosen(
   opts: { timeout?: number } = {},
 ): Promise<void> {
   await expect(trigger).toHaveAttribute('data-value', value, opts)
+  if (await trigger.evaluate((element) => element instanceof HTMLSelectElement, undefined, opts))
+    await expect(trigger).toHaveValue(value, opts)
 }

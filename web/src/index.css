@@ -742,12 +742,22 @@ html[data-font='lg'] {
 /* 思考等级拉满（components/ModelThinkingControl）。常驻的只有静态的样子：滑轨填充从强调色渐变到暖橙（oklch 插值，中间过一段品红），
    滑块描边换成暖橙；输入框下面那颗按钮里的 🧠 也换成暖橙。
    从下面拉到最后一档那一刻放一次时刻反馈：滑块弹一下、几粒火花从滑块飞出、一道光扫过填充，560ms 内播完、不循环。
-   组件只在「刚拉到」时挂上这些元素、换 key 重放；挪开就卸掉。火花飞出的距离不超过滑块到弹层边缘的内边距 */
+   组件只在「刚拉到」时挂上这些元素、换 key 重放；挪开就卸掉。火花从 30px 滑块的边缘飞出，终点在边缘外约 11px；弹层左右和滑块下方都留 12px，容纳各个方向的火花 */
 .thinking-max-range {
   background-image: linear-gradient(90deg in oklch, var(--accent), var(--chart-2));
 }
 .thinking-max-core {
+  border-width: 2px;
   border-color: var(--chart-2);
+}
+@media (forced-colors: active) {
+  .thinking-max-range {
+    background-image: none;
+    background-color: Highlight;
+  }
+  .thinking-max-core {
+    border-color: ButtonText;
+  }
 }
 @keyframes anycon-max-pop {
   0% {
@@ -770,14 +780,14 @@ html[data-font='lg'] {
 }
 @keyframes anycon-max-spark {
   0% {
-    transform: rotate(var(--spark-angle)) translateX(0.375rem) scale(1);
+    transform: rotate(var(--spark-angle)) translateX(0.875rem) scale(1);
     opacity: 1;
   }
   55% {
     opacity: 1;
   }
   100% {
-    transform: rotate(var(--spark-angle)) translateX(1.125rem) scale(0.3);
+    transform: rotate(var(--spark-angle)) translateX(1.625rem) scale(0.3);
     opacity: 0;
   }
 }

@@ -2,7 +2,8 @@
  * 手机会话页的输入区和待审批横幅（ADR-81，spec/web.md § 4.6「输入区」）：真实 hub + daemon + web，触屏的手机视口。
  *
  *   a. 有待审批时横幅贴着屏幕底边，收起的浮动按钮在横幅上沿之上，不盖住横幅里的「查看」
- *   b. 展开后输入框的右下角就是浮动按钮原来的位置（展开 / 收回的动画从这里长出、缩回），也在横幅之上
+ *   b. 展开后的两行输入框占满文字宽度，右下角就是浮动按钮原来的位置，也在横幅之上
+ *   c. 360px 手机的项目和工作位置在卡片上方托盘里选择，长标签截断、不横向溢出
  *
  * daemon 是所有用例共用的：量完要答复掉这里发起的权限请求。留着它，后面的用例（rules、inbox……）在「待处理」里
  * 答复自己的请求之后，选中会落到这一条上。会话可以留着。
@@ -27,12 +28,12 @@ test('手机：浮动按钮在待审批横幅之上，不盖住「查看」；�
 }) => {
   test.setTimeout(120_000)
   const state = readState()
-  const project = `phone-fab-${Date.now() % 100_000}`
+  const project = `phone-fab-with-a-long-project-name-for-the-context-tray-${Date.now() % 100_000}`
   makeRepoProject(state, project)
   const device = await pairNewBrowser(browser, state, {
     deviceName: 'Phone',
     // 手机的判定要没有悬停（useIsPhone）：触屏上下文
-    contextOptions: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
+    contextOptions: { viewport: { width: 360, height: 844 }, hasTouch: true, isMobile: true },
   })
   const page = device.page
   let answered = false
@@ -41,6 +42,48 @@ test('手机：浮动按钮在待审批横幅之上，不盖住「查看」；�
     await page.goto(`${node}/new?project=${project}`)
     const input = page.getByTestId('composer-input')
     await expect(input).toBeVisible({ timeout: CONNECT_TIMEOUT })
+    // 360px 手机上的长项目名和工作位置在托盘里截断，选择入口不经过「⚙」
+    const tray = page.getByTestId('composer-context')
+    const projectPicker = page.getByTestId('new-session-project')
+    const workspace = page.getByTestId('new-session-workspace-button')
+    await expect(tray).toBeVisible()
+    await expect(projectPicker).toHaveAttribute('data-value', project)
+    await expect(workspace).toBeVisible({ timeout: CONNECT_TIMEOUT })
+    await projectPicker.click()
+    await page.getByTestId('new-session-project-scratch').click()
+    await expect(projectPicker).toHaveAttribute('data-value', '')
+    await projectPicker.click()
+    await page.getByTestId(`new-session-project-${project}`).click()
+    await expect(workspace).toBeVisible({ timeout: CONNECT_TIMEOUT })
+    await workspace.click()
+    await expect(page.getByTestId('new-session-workspace-row')).toBeVisible()
+    await expect(page.getByTestId('options-sheet')).toHaveCount(0)
+    await page.getByTestId('new-session-workspace-worktree').click()
+    await page
+      .getByTestId('new-session-branch')
+      .fill('a-long-branch-name-that-must-truncate-in-the-context-tray')
+    await page.keyboard.press('Escape')
+    const trayBounds = (await tray.boundingBox())!
+    const cardBounds = (await page.getByTestId('composer-box').boundingBox())!
+    expect(Math.abs(trayBounds.x - cardBounds.x - 16)).toBeLessThanOrEqual(1)
+    expect(Math.abs(trayBounds.y + trayBounds.height - cardBounds.y - 12)).toBeLessThanOrEqual(1)
+    for (const control of [projectPicker, workspace]) {
+      const bounds = (await control.boundingBox())!
+      expect(bounds.height).toBeGreaterThanOrEqual(44)
+      expect(bounds.x).toBeGreaterThanOrEqual(trayBounds.x)
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(trayBounds.x + trayBounds.width)
+      // 2px 焦点环和 2px 外移都要留在卡片上沿之外
+      expect(bounds.y + bounds.height + 4).toBeLessThanOrEqual(cardBounds.y)
+    }
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+      ),
+    ).toBe(true)
+    // 保留自动分支名，后续权限请求不依赖显式分支是否已存在
+    await workspace.click()
+    await page.getByTestId('new-session-branch').fill('')
+    await page.keyboard.press('Escape')
     await input.fill('run permission: 看一下 CI')
     await page.getByTestId('composer-send').click()
     await expect(page).toHaveURL(/\/s\/sess_[0-9A-Za-z]+$/, { timeout: 20_000 })
@@ -76,6 +119,16 @@ test('手机：浮动按钮在待审批横幅之上，不盖住「查看」；�
     expect(Math.abs(c.x + c.width - (f.x + f.width))).toBeLessThanOrEqual(1)
     expect(Math.abs(c.y + c.height - (f.y + f.height))).toBeLessThanOrEqual(1)
     expect(c.y + c.height).toBeLessThanOrEqual((await banner.boundingBox())!.y)
+
+    // 两行卡片：文字用满宽度，工具栏的所有按钮在它下面；高度增加不改变右下角的锚点
+    const textBounds = (await input.boundingBox())!
+    const toolbarBounds = (await page.getByTestId('composer-toolbar').boundingBox())!
+    expect(textBounds.width).toBeGreaterThanOrEqual(c.width - 2)
+    expect(textBounds.y + textBounds.height).toBeLessThanOrEqual(toolbarBounds.y)
+    expect(c.height).toBeGreaterThanOrEqual(85)
+    const stopBounds = (await page.getByTestId('composer-stop').boundingBox())!
+    expect(stopBounds.y).toBeGreaterThanOrEqual(toolbarBounds.y)
+    expect(stopBounds.height).toBe(40)
 
     // 收尾：答复掉这条请求，横幅随之消失
     await answerPending(page)

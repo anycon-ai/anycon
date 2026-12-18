@@ -7,6 +7,22 @@ const BODY =
 const HOLE =
   'M156.870058 99.129942 A38 38 0 1 0 156.870058 152.870058 A8 8 0 0 0 145.556349 141.556349 A22 22 0 1 1 145.556349 110.443651 A8 8 0 0 0 156.870058 99.129942 Z'
 export const MARK_D = `${BODY} ${HOLE}`
+/** 「新消息」按钮用的变体：同一个 A，中间挖的是圆头的「＋」而不是 C。和 `public/logo-plus.svg` 是同一条路径。 */
+const PLUS =
+  'M140 98 A10 10 0 0 0 120 98 V116 H102 A10 10 0 0 0 102 136 H120 V154 A10 10 0 0 0 140 154 V136 H158 A10 10 0 0 0 158 116 H140 Z'
+export const PLUS_MARK_D = `${BODY} ${PLUS}`
+
+/**
+ * 单色的 A+ 图形，颜色跟 `currentColor`，放在强调色圆底上当「写消息」按钮的图标。
+ * viewBox 取设计稿 `public/logo-plus.svg` 的裁切（240 见方、左上偏移 10/12），让 A 在圆里视觉居中。
+ */
+export function PlusMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="10 12 240 240" className={cn('shrink-0', className)} aria-hidden>
+      <path fill="currentColor" fillRule="evenodd" d={PLUS_MARK_D} />
+    </svg>
+  )
+}
 
 /**
  * 品牌标：彩色主标 + 字标 Anycon。

@@ -2,12 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While on 0.x, any minor release may contain breaking protocol or API changes.
 
-## [Unreleased]
+## [0.6.2] - 2026-12-18
 
 ### Added
 
 - Images in a conversation open in the full-size viewer when tapped: images shown under a "Read file" tool row, and images in message text (embedded images and files on the node). An image inside a link still follows the link.
 - The image viewer can switch between fitting the window and actual size: tap the image (or the magnifier button next to its name). At actual size the image scrolls in both directions and the tapped spot stays under your finger, so wide screenshots are readable on a phone; dragging then scrolls instead of swiping the viewer closed.
+- While the Web UI loads, a splash with the logo and a progress bar is shown instead of a blank page. The installed app also downloads less up front: code highlighting for a language is fetched the first time it is needed (offline, a language never used before shows as plain text).
+- Settings > Appearance > Tool steps: "Collapsed" (the default, see below) or "Show all".
 
 ### Changed
 
@@ -15,6 +17,17 @@ All notable changes to this project are documented here. The format follows [Kee
 - On a phone, a new session's project and work location are in a tab above the message box, as on a computer, instead of inside the options sheet.
 - The thinking level slider is a rounded groove with the levels as dots inside it and a large handle, and the selected level's name is shown next to the "Thinking" title instead of a row of names under the slider. Clicking anywhere on the groove picks the level there.
 - Changing the model, thinking level or permission mode of an idle session shows the new value at once instead of after the node answers; if the node refuses, it goes back and says why. Quick changes in a row (two arrow-key steps on the slider) are no longer lost.
+- Tool calls in a conversation are one line each: an icon, what was done and to what, with paths relative to the session's working directory; a spinner shows while a call runs, and a failed call is red with its exit code. An approved request is no longer a separate record: the call's line ends with a shield and "Allowed", "Allowed for the session" or "Allowed automatically". In a finished turn, four or more thinking and tool steps in a row fold into one summary line you can expand; while a turn runs, only the latest three are shown, with "N earlier steps" above them. The approval card names the action the same way, and its directory line is shown only when it differs from the working directory.
+- On a computer, the message box is one card: the text on top, and one toolbar below with "+", project, work location, permission mode and more on the left and agent, model and thinking and the send button on the right. Labels that do not fit are shortened first; then the right group moves to a second line. Send and stop share the round button in the corner: stop while a turn runs and nothing is typed, send (with stop beside it) once you type. Stop is no longer red.
+- Approval, question and plan cards and the to-do detail have one highlighted button per row ("Allow once"; for a to-do, "Let an agent handle it", or "Done" when it is up for review). "Allow for this session", Deny and Skip are plain buttons, Deny is no longer red, and "Record as rule" and the to-do's Delete are quiet buttons at the end of the row.
+- Each status is shown once: sidebar rows show the number of waiting requests only from two up, session cards drop the separate "1 pending" chip and a preview that repeats the title, and the header no longer says "Online" on a computer while the node is connected.
+- Every dropdown in the Web UI has the same look and keyboard behaviour (check mark on the chosen item, optional description lines, long options wrap), and so does every collapsible section.
+- Colours: in the dark theme text is brighter; titles, the current page in navigation, your own messages and bold text are a stronger shade in both themes; the accent blue is the Logo's blue; and "info" is now cyan, so it no longer looks like "in progress".
+- With a mouse or trackpad the Web UI is denser: interface text is 13px, controls 32px high and the page header 40px. Touch screens keep the larger sizes. Sizes now follow the kind of pointer, not the window width.
+- Menus, dialogs, drawers, sheets and notifications open and close with short animations. With reduced motion turned on in the system, they only fade.
+- Sidebar rows end with a short time ("5m", "3h", "Dec 3") unless a mark takes its place, and show a small letter icon for the agent when the sidebar has sessions from more than one agent. The session lists on the node home and project page are compact two-line rows in one box: title, status and time, then model, project, branch and summary. Twin has its own icon.
+- Account settings, admin and node settings share one layout: a navigation column on the left, with the section's title above its content. Node settings' tabs became that column (the `?tab=` links still work), and account settings is grouped into "Account" and "This browser". On a phone each opens as a list; tapping an entry opens that section, with a back button.
+- Tabs that switch pages are underlined, and controls that switch the view within a page are a segmented control (the node home's grid and list buttons are one now). The command palette has a single input row with the close button in it. The sign-in, pair, unlock and setup pages share one layout.
 
 ## [0.6.1] - 2026-12-15
 
@@ -603,7 +616,8 @@ First public release.
 - `@anycon/protocol` and `@anycon/sdk` on npm, published with provenance.
 - Every artifact ships its third-party license notices.
 
-[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/anycon-ai/anycon/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.2
 [0.6.1]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.1
 [0.6.0]: https://github.com/anycon-ai/anycon/releases/tag/v0.6.0
 [0.5.3]: https://github.com/anycon-ai/anycon/releases/tag/v0.5.3

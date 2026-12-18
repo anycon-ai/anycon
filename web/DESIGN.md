@@ -19,6 +19,7 @@
   | `logo.svg` | 彩色主标（蓝紫渐变 + 折面高光），界面里的 `Logo` 组件内联的就是它 |
   | `favicon.svg` | 浏览器标签页：单色 `#305CFF`，viewBox 裁到 12–244 让小尺寸下更饱满 |
   | `logo-mono-blue.svg` / `logo-mono-black.svg` / `logo-mono-white.svg` | 单色版（`#305CFF` / `#141B2D` / `#FFFFFF`），给只能用单色的场合：深色底用白，打印 / 浅底用黑 |
+  | `logo-plus.svg` | A+ 变体：同一个 A，中间挖的是圆头「＋」。手机上收起的输入框是右下角的圆形按钮，`PlusMark` 组件内联它的路径、颜色跟 `currentColor`，放在强调色圆底上 |
   | `icon-192.png` / `icon-512.png` | PWA（`purpose: any`），透明底的彩色主标 |
   | `icon-maskable-512.png` | PWA（`purpose: maskable`）：白底铺满，主标缩到 0.68 以落在直径 80% 的安全圆内 |
   | `apple-touch-icon.png` | iOS 主屏：180px、白底铺满、不带圆角（系统自己套），主标缩到 0.8 |

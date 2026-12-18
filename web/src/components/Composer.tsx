@@ -17,6 +17,7 @@ import { Button } from '@/ui/Button'
 import { cn } from '@/ui/cn'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui/Menu'
 import { Sheet } from '@/ui/Overlay'
+import { PlusMark } from './Logo'
 import { ComposerSlotsContext, type ComposerSlots } from './composerSlots'
 import { withCommand } from '@/features/session/slashCommand'
 
@@ -531,7 +532,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
       onBlur={onBlur}
     >
       {collapsed ? (
-        // 收起：右下角的「＋」，和展开后输入框的右下角在同一个位置；上方那一行放在它左边
+        // 收起：右下角的 A+ 按钮，和展开后输入框的右下角在同一个位置；上方那一行放在它左边
         <div className={cn('chat-column flex items-end justify-end gap-3', bottomPad)}>
           {above ? (
             <div className="pointer-events-auto mr-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-bg/95 px-2 py-1.5 shadow-pop" data-testid="composer-above">
@@ -547,7 +548,7 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
             data-testid="composer-fab"
             className="pointer-events-auto flex size-14 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg shadow-pop transition-colors hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:bg-accent-hover"
           >
-            <Plus className="size-6" aria-hidden />
+            <PlusMark className="size-10" />
           </button>
         </div>
       ) : (
@@ -589,9 +590,9 @@ export function Composer({ draftKey, onSend, attachments: attach, onStop, runnin
             不设 overflow-hidden：里面按钮的焦点环会伸出卡片边缘 */}
         <div className={cn('relative rounded-xl border border-border-strong bg-surface shadow-sm transition-colors focus-within:border-accent', morph)} onAnimationEnd={onMorphEnd} data-testid="composer-box">
           {morph ? (
-            // 展开时淡出、收回时淡入的「＋」，和浮动按钮里的那个同一个位置
+            // 展开时淡出、收回时淡入的 A+，和浮动按钮里的那个同一个位置、同一个大小
             <span className="composer-morph-plus pointer-events-none absolute bottom-0 right-0 flex size-14 items-center justify-center text-accent-fg" aria-hidden>
-              <Plus className="size-6" />
+              <PlusMark className="size-10" />
             </span>
           ) : null}
           {dragging ? (

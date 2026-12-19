@@ -60,7 +60,7 @@ export function PageHeader({
   heading?: boolean
 }) {
   const { t } = useTranslation()
-  const { entry, nodeId } = useCurrentNode()
+  const { entry } = useCurrentNode()
   const hasGroups = useNodeFilter().spaces.hasGroups
   const drawerOpen = useUi((s) => s.leftDrawerOpen)
   const setDrawer = useUi((s) => s.setLeftDrawer)
@@ -78,7 +78,7 @@ export function PageHeader({
         <Menu className="size-5" aria-hidden />
       </button>
       {root && !onBack ? null : <BackButton onBack={onBack} />}
-      {spaceSwitcher && hasGroups ? <SpaceSwitcher nodeId={nodeId} variant="topbar" /> : null}
+      {spaceSwitcher && hasGroups ? <SpaceSwitcher variant="topbar" /> : null}
       {tabs ? (
         <>
           {title && heading ? <h1 className="sr-only">{title}</h1> : null}

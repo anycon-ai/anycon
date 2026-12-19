@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nodeEntry } from '@/test/factories'
 import { mockRouter } from '@/test/routerMock'
 import { resetViewport, setViewport } from '@/test/viewport'
+import { useNewProject } from '@/stores/newProject'
 import { useNodes } from '@/stores/nodes'
 import { usePrefs } from '@/stores/prefs'
 import { useSessions } from '@/stores/sessions'
@@ -134,16 +135,15 @@ describe('tablet and desktop', () => {
     expect(screen.getByTestId('inbox-live')).toHaveAttribute('aria-live', 'polite')
   })
 
-  it('off a node page, “Node home” and “Node settings” point at the ticked node, not at a last opened node the filter hides', async () => {
+  it('off a node page, new project defaults to the ticked node, not to a last opened node the filter hides', async () => {
     const B = 'b'.repeat(32)
     useNodes.setState({ byId: { [A]: nodeEntry({ id: A, name: 'yahaha' }), [B]: nodeEntry({ id: B, name: 'muhaha' }) }, order: [A, B], loaded: true })
     usePrefs.setState({ lastNode: A, sidebarNodes: [B], sidebarSpace: null })
-    navigate.mockClear()
+    useNewProject.setState({ request: null })
     const user = userEvent.setup()
     render(<AppShell />)
-    await user.click(screen.getByTestId('node-switcher'))
-    await user.click(await screen.findByTestId('node-home'))
-    expect(navigate).toHaveBeenCalledWith({ to: '/n/$node', params: { node: 'bbbbbbbb' } })
+    await user.click(screen.getByTestId('sidebar-new-project-button'))
+    expect(useNewProject.getState().request?.nodeId).toBe(B)
   })
 })
 

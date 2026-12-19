@@ -91,21 +91,15 @@ describe('sidebar navigation', () => {
 })
 
 describe('node menu', () => {
-  it('has “Node home”, the way back to the old home page, next to “Node settings”', async () => {
-    const user = userEvent.setup()
-    wrap(<Sidebar nodeId={NODE} />)
-    await user.click(screen.getByTestId('node-switcher'))
-    await user.click(await screen.findByTestId('node-home'))
-    expect(navigate).toHaveBeenCalledWith({ to: '/n/$node', params: { node: 'nnnnnnnn' } })
-  })
-
-  it('has “Manage nodes”, the list of every node with its home and settings, before “Pair another node”', async () => {
+  it('has “Manage nodes”, the list of every node with its home and settings, before “Pair another node”; no per-node home or settings items', async () => {
     const user = userEvent.setup()
     wrap(<Sidebar nodeId={NODE} />)
     await user.click(screen.getByTestId('node-switcher'))
     const item = await screen.findByTestId('node-list')
     expect(item).toHaveTextContent('Manage nodes')
     expect(item.compareDocumentPosition(screen.getByTestId('node-add')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByText('Node home')).toBeNull()
+    expect(screen.queryByText('Node settings')).toBeNull()
     await user.click(item)
     expect(navigate).toHaveBeenCalledWith({ to: '/nodes' })
   })

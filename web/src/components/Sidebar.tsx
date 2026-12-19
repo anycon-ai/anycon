@@ -123,8 +123,8 @@ function SidebarPinIcon({ pinned }: { pinned: boolean }) {
 }
 
 /**
- * `nodeId`：外壳的当前节点（`activeNodeOf`：页面所在的节点，不在节点上时是上次打开的、勾选里的那台），下拉里的「节点首页」「节点设置」和
- * 新建项目的默认节点用它；左栏显示哪些节点由下拉里的勾选决定。
+ * `nodeId`：外壳的当前节点（`activeNodeOf`：页面所在的节点，不在节点上时是上次打开的、勾选里的那台），新建项目的默认节点
+ * 用它；左栏显示哪些节点由下拉里的勾选决定。
  * `pin`：宽屏左栏才传，Logo 旁边多一个钉住 / 取消钉住按钮。
  * 自上而下：Logo、节点过滤（空间切换）和搜索、导航（「待处理」「清单」，它们只算勾选的节点，所以放在过滤器下面）、会话树、
  * Twin 入口（Twin、规则和流程的入口，带 Twin 的状态）、账号菜单。手机上同一个左栏放在抽屉里（`onNavigate` 关抽屉）。
@@ -253,7 +253,7 @@ function SpaceRow({ nodeId, onNavigate, onSearch }: { nodeId: string | undefined
   return (
     <div className="flex items-stretch gap-2 px-3 pb-2">
       <div className="min-w-0 flex-1">
-        <SpaceSwitcher nodeId={nodeId} onNavigate={onNavigate} />
+        <SpaceSwitcher onNavigate={onNavigate} />
       </div>
       {newProject ? (
         <Button variant="outline" size="icon" className="!h-auto !w-10" aria-label={t('project.new')} title={t('project.new')} onClick={newProject} data-testid="sidebar-new-project-button">

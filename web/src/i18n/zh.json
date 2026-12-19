@@ -173,9 +173,7 @@
     "nodes": "节点",
     "allNodes": "全部节点",
     "nodesSelected": "{{count}} / {{total}} 个节点",
-    "nodeSettings": "节点设置",
     "otherNodesWaiting": "过滤器之外的节点上有 {{count}} 件在等",
-    "nodeHome": "节点首页",
     "manageNodes": "管理节点",
     "addNode": "配对另一个节点",
     "collapse": "折叠",
@@ -788,8 +786,8 @@
   "homeNotice": {
     "title": "首页换成了「待处理」",
     "body": "现在打开 Anycon 先看到「待处理」：需要审批的请求、计划、提问、接入请求和出错的会话，跨所有节点合在一个列表里。",
-    "whereDesktop": "原来的节点首页（项目、临时会话、最近会话）在左栏顶部节点菜单的「节点首页」里。",
-    "wherePhone": "原来的节点首页在菜单（左上角的按钮）顶部节点菜单的「节点首页」里。",
+    "whereDesktop": "原来的节点首页（项目、临时会话、最近会话）在左栏顶部节点菜单的「管理节点」里，点一台节点进去。",
+    "wherePhone": "原来的节点首页在菜单（左上角的按钮）顶部节点菜单的「管理节点」里，点一台节点进去。",
     "ok": "知道了"
   },
   "dispatch": {

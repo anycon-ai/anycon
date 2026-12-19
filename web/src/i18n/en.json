@@ -174,9 +174,7 @@
     "nodes": "Nodes",
     "allNodes": "All nodes",
     "nodesSelected": "{{count}} of {{total}} nodes",
-    "nodeSettings": "Node settings",
     "otherNodesWaiting": "{{count}} waiting on nodes outside the filter",
-    "nodeHome": "Node home",
     "manageNodes": "Manage nodes",
     "addNode": "Pair another node",
     "collapse": "Collapse",
@@ -800,8 +798,8 @@
   "homeNotice": {
     "title": "Your home page is now Inbox",
     "body": "Anycon now opens on Inbox: approvals, plans, questions, device requests and sessions that failed, all in one list across your nodes.",
-    "whereDesktop": "The node home page (projects, temporary sessions, recent sessions) is under Node home in the node menu at the top of the sidebar.",
-    "wherePhone": "The node home page is under Node home in the node menu at the top of the side menu (the button at the top left).",
+    "whereDesktop": "The node home page (projects, temporary sessions, recent sessions) is under Manage nodes in the node menu at the top of the sidebar: pick a node there.",
+    "wherePhone": "The node home page is under Manage nodes in the node menu at the top of the side menu (the button at the top left): pick a node there.",
     "ok": "Got it"
   },
   "dispatch": {

@@ -20,7 +20,7 @@ describe('home notice', () => {
   it('appears once for someone who has not seen it, saying the home page changed and where the node home went', () => {
     render(<HomeNotice />)
     const dialog = screen.getByRole('dialog', { name: 'Your home page is now Inbox' })
-    expect(dialog).toHaveTextContent('Node home')
+    expect(dialog).toHaveTextContent('Manage nodes')
   })
 
   it('on a phone it points at the menu button instead of the sidebar', () => {

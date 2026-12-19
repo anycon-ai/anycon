@@ -177,7 +177,8 @@ mod tests {
 
     #[tokio::test]
     async fn connection_failures_are_classified() {
-        let c = HttpClient::new(Duration::from_secs(2)).unwrap();
+        // Windows 对没人监听的端口不立刻回 RST，会重发 SYN 约 2 秒才报拒绝：超时要比这长，否则这里分成了 Timeout
+        let c = HttpClient::new(Duration::from_secs(10)).unwrap();
         let e = c.get("http://127.0.0.1:1/x", &[]).await.unwrap_err();
         assert!(matches!(e, HttpError::Connect | HttpError::Request), "{e:?}");
         assert_eq!(c.get("not a url", &[]).await.unwrap_err(), HttpError::BadRequest);

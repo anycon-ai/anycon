@@ -401,10 +401,11 @@ describe('node switcher — nodes of the account this browser has not unlocked (
     expect(locked).toHaveLength(1) // 配对过的和不是节点的设备不在里面
     expect(locked[0]).toHaveTextContent('nas')
     expect(locked[0]!.querySelector('svg')).not.toBeNull() // 锁图标
-    // 排在已配对的节点后面、「节点设置」「配对另一台」前面
+    // 排在已配对的节点后面、「管理节点」「配对另一台」前面
     const all = [...screen.getByRole('menu').querySelectorAll('[role^="menuitem"]')].map((e) => e.textContent ?? '')
     expect(all.findIndex((t) => t.includes('nas'))).toBeGreaterThan(all.findIndex((t) => t.includes('test-node')))
-    expect(all.findIndex((t) => t.includes('nas'))).toBeLessThan(all.findIndex((t) => /Node settings|节点设置/.test(t)))
+    expect(all.findIndex((t) => /Manage nodes|管理节点/.test(t))).toBeGreaterThan(-1)
+    expect(all.findIndex((t) => t.includes('nas'))).toBeLessThan(all.findIndex((t) => /Manage nodes|管理节点/.test(t)))
     await user.click(locked[0]!)
     expect(navigate).toHaveBeenCalledWith({ to: '/unlock/$node', params: { node: 'bbbbbbbb' } })
   })

@@ -1052,6 +1052,7 @@ impl Workspace {
                 if std::fs::symlink_metadata(&base).is_ok_and(|md| !md.is_dir()) {
                     return Err(std::io::Error::other("fallback scratch base is not a real directory"));
                 }
+                #[cfg_attr(not(unix), allow(unused_mut))]
                 let mut builder = std::fs::DirBuilder::new();
                 #[cfg(unix)]
                 {

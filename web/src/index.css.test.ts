@@ -30,4 +30,9 @@ describe('index.css', () => {
   it('more contrast lifts fg-subtle to the fg-muted values', () => {
     expect(css).toMatch(/@media \(prefers-contrast: more\)\s*\{\s*:root\s*\{\s*--fg-subtle:\s*var\(--fg-muted\)/)
   })
+
+  it('with the soft keyboard up the shell is pinned to the visual viewport (iOS ignores interactive-widget)', () => {
+    expect(css).toMatch(/:root\[data-keyboard\] \.h-screen-dvh\s*\{[^}]*position:\s*fixed;[^}]*height:\s*var\(--vv-height[^}]*transform:\s*translateY\(var\(--vv-top/)
+    expect(css).toMatch(/@custom-variant keyboard \(&:where\(\[data-keyboard\] \*\)\);/)
+  })
 })

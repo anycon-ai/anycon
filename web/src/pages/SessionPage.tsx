@@ -397,7 +397,7 @@ export function SessionPage({ sessionId, focusSeq: wantedSeq, openView }: { sess
       <ApprovalBanner
         count={allPending.length}
         title={allPending[0]!.title}
-        className={bannerBelow ? 'pb-[calc(0.5rem+env(safe-area-inset-bottom))]' : undefined}
+        className={bannerBelow ? 'pb-[calc(0.5rem+env(safe-area-inset-bottom))] keyboard:pb-2' : undefined}
         onReview={() => {
           setMainChoice({ sessionId, view: 'chat' })
           setScrollTo(null)
